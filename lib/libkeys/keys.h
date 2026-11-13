@@ -1114,25 +1114,33 @@ int	keys_phrase_parse(const char *s, uint8_t key[KEYS_PHRASE_KEY_LEN],
  *     the body sealed under the master: its generation u64, its length
  *     u32, then that many bytes, the rest zeros to KEYS_WORLD_BODY_LEN
  * Each part is sealed under a name with the id in it, so parts of two
- * seals do not open as one file.  The generation is the writer's, its
- * count of seals, so of two files the newer is told.  The home key and
- * the master never rotate, so a password change leaves the file as it
- * is.
+ * seals do not open as one file.  The generation is the writer's, the
+ * monitor's job's time, so of two files the newer is told.  The home key
+ * and the master never rotate, so a password change leaves the file as
+ * it is.
  */
 #define KEYS_WORLD_MAGIC	"SWMWORLD"
+#define KEYS_WORLD_MAGIC_LEN	(sizeof(KEYS_WORLD_MAGIC) - 1)
 #define KEYS_WORLD_VERSION	1
 #define KEYS_WORLD_ID_LEN	12
 #define KEYS_WORLD_HEAD_LEN	(8 + 4 + 4 + KEYS_WORLD_ID_LEN)
 #define KEYS_WORLD_BODY_HDR	(8 + 4)	/* generation, length */
 #define KEYS_WORLD_BODY_LEN	(64 * 1024)
+#define KEYS_WORLD_PT_LEN	(KEYS_WORLD_BODY_HDR + KEYS_WORLD_BODY_LEN)
 #define KEYS_WORLD_LEN		(KEYS_WORLD_HEAD_LEN + \
 				    2 * (KEYS_MASTER_LEN + KEYS_BLOB_OVERHEAD) + \
 				    KEYS_WORLD_BODY_HDR + KEYS_WORLD_BODY_LEN + \
 				    KEYS_BLOB_OVERHEAD)
-/* The file of master, home, generation and body into out.  Its length, or 0. */
+/*
+ * The file of master, home and gen into out, its body the bodylen bytes
+ * at pt + KEYS_WORLD_BODY_HDR, the rest of pt zeros: pt is the caller's
+ * (KEYS_WORLD_PT_LEN bytes), so the plaintext stays where it keeps it,
+ * and its head is written here.  Its length, or 0 (home all zeros too).
+ */
 size_t	keys_world_seal(const uint8_t master[KEYS_MASTER_LEN],
 	    const uint8_t home[KEYS_HOME_KEY_LEN], uint64_t gen,
-	    const uint8_t *body, size_t bodylen, uint8_t *out, size_t cap);
+	    uint8_t pt[KEYS_WORLD_PT_LEN], size_t bodylen, uint8_t *out,
+	    size_t cap);
 /*
  * The file opened by the home key, or with home NULL by the phrase's
  * key: the master into master, the generation into *gen, the body into
@@ -1318,6 +1326,37 @@ struct keys_place_rec {
 int	keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out);
 int	keys_place_rec_parse(const uint8_t *in, size_t len,
 	    struct keys_place_rec *r);
+
+/*
+ * A world's file's body (doc/design-points-later.md, F): what a new box
+ * takes back of the world, its record and its config.
+ *   0 version u32  4 the record, KEYS_PLACE_REC_LEN (keys_place_rec_build)
+ *   then the config's length u32 and keys_config_build's frame of it:
+ *   dom0.conf and the hostname; no fstab and no firmware, the box's;
+ *   the boot digest zeros, the new box's images carrying their own
+ * The record is the place's, less what is this box's or this moment's:
+ * the screen hash, the anchor, the scrub's time, a password change's
+ * old keys, and every flag but F11's.
+ */
+#define KEYS_WORLD_STATE_VERSION	1
+#define KEYS_WORLD_STATE_MAX	(4 + KEYS_PLACE_REC_LEN + 4 + \
+				    KEYS_CONFIG_MAX)
+struct keys_world_state {
+	struct keys_place_rec	rec;
+	size_t			conflen, hostlen;
+	uint8_t			conf[KEYS_CONFIG_CONF_MAX];
+	uint8_t			host[KEYS_CONFIG_HOST_MAX];
+};
+/*
+ * The body of s into out (cap KEYS_WORLD_STATE_MAX), s's record stripped
+ * in place: s is the caller's, where it keeps secrets.  Its length, or 0
+ * (a config keys_config_build refuses).
+ */
+size_t	keys_world_state_build(struct keys_world_state *s, uint8_t *out,
+	    size_t cap);
+/* A body back into s.  0, or -1 (s zeroed). */
+int	keys_world_state_parse(const uint8_t *in, size_t len,
+	    struct keys_world_state *s);
 
 /*
  * A copy's manifest, sealed with keys_blob_seal under the manifest key

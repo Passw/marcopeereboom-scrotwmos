@@ -976,6 +976,25 @@ tth_home_key(void *arg, const char *image, uint8_t *out, size_t len)
 	return (monitor_keys_home_key(out, len));
 }
 
+/* The world's file for a place's job: the dom0's config, the store's record. */
+static size_t
+tth_world(void *arg, const struct keys_place_rec *rec, const uint8_t *key,
+    uint64_t gen, uint8_t *out, size_t cap)
+{
+	size_t	rv = 0;
+	int	rfd, sfd;
+
+	if ((rfd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return (0);
+	if ((sfd = tth_store_open(arg)) >= 0) {
+		rv = monitor_keys_world_seal(rfd, sfd, rec, key, gen, out,
+		    cap);
+		(void)close(sfd);
+	}
+	(void)close(rfd);
+	return (rv);
+}
+
 /* A VM's disk's or a root's key: keys_data_key of its label. */
 static int
 tth_image_key(void *arg, const char *label, uint8_t *out, size_t len)
@@ -1220,6 +1239,7 @@ static const struct tt_host	monitor_tt_host = {
 	.adopt = tth_adopt,
 	.home_key = tth_home_key,
 	.image_key = tth_image_key,
+	.world = tth_world,
 	.screen_hash = tth_screen_hash,
 	.screen_check = tth_screen_check,
 	.session_ns = tth_session_ns,

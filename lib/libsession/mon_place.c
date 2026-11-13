@@ -932,6 +932,24 @@ read_back(struct backup_vm *vm, const char *name, const uint8_t *want,
 	}
 }
 
+/*
+ * p's len bytes put as name and read back off the place, buf read_back's:
+ * BACKUP_*, -1 no answer, or PUT_LOST (put, but not what reads back).
+ */
+#define PUT_LOST	(-2)
+static int
+file_put(struct backup_vm *vm, const char *name, const uint8_t *p,
+    size_t len, uint8_t *buf)
+{
+	int	rc;
+
+	if ((rc = backup_vm_put(vm, name, p, len)) != BACKUP_OK)
+		return (rc);
+	if ((rc = read_back(vm, name, p, len, buf)) == CHUNKS_NONE)
+		return (-1);
+	return (rc == 0 ? BACKUP_OK : rc == 1 ? PUT_LOST : BACKUP_IO);
+}
+
 /* A header put as name and read back off the place: BACKUP_*, or -1. */
 static int
 hdr_write(struct backup_vm *vm, const char *name,
@@ -940,13 +958,9 @@ hdr_write(struct backup_vm *vm, const char *name,
 	uint8_t	back[HDR_READ];
 	int	rc;
 
-	if ((rc = backup_vm_put(vm, name, hdr, KEYS_PLACE_HDR_LEN)) !=
-	    BACKUP_OK)
-		return (rc);
-	if ((rc = read_back(vm, name, hdr, KEYS_PLACE_HDR_LEN, back)) ==
-	    CHUNKS_NONE)
-		return (-1);
-	return (rc == 0 ? BACKUP_OK : BACKUP_IO);
+	/* place_hdr_put's word for one not read back: BACKUP_IO. */
+	rc = file_put(vm, name, hdr, KEYS_PLACE_HDR_LEN, back);
+	return (rc == PUT_LOST ? BACKUP_IO : rc);
 }
 
 int
@@ -1054,13 +1068,10 @@ pins_make(struct work *w, const struct keys_pins_era *old)
 	if ((slen = keys_pins_seal(w->j->rec.place.manifest, &np, sealed,
 	    sizeof(sealed))) == 0)
 		rc = end(w, PLACE_FAILED, "the pins do not seal");
-	else if ((e = backup_vm_put(w->vm, KEYS_PINS_NAME, sealed, slen)) !=
-	    BACKUP_OK)
-		rc = end(w, code_of(e), NULL);
-	else if ((e = read_back(w->vm, KEYS_PINS_NAME, sealed, slen,
-	    w->buf)) != 0)
-		rc = end(w, e == 1 ? PLACE_FAILED : PLACE_UNREACHABLE,
-		    e == 1 ? "the pins did not read back" : NULL);
+	else if ((e = file_put(w->vm, KEYS_PINS_NAME, sealed, slen,
+	    w->buf)) != BACKUP_OK)
+		rc = end(w, e == PUT_LOST ? PLACE_FAILED : code_of(e),
+		    e == PUT_LOST ? "the pins did not read back" : NULL);
 out:
 	explicit_bzero(&prev, sizeof(prev));
 	explicit_bzero(&np, sizeof(np));
@@ -1084,6 +1095,25 @@ pins_load(struct work *w)
 		return (end(w, PLACE_UNREACHABLE, NULL));
 	if (rc == 0)
 		w->pins = &jp;
+	return (PLACE_COPIED);
+}
+
+/*
+ * A pair of files, name[1] then name[0], each its bad[] one alone, put
+ * and read back: so one of the two is whole whatever stops the job.
+ */
+static int
+pair_put(struct work *w, const char *const name[2], const uint8_t *p,
+    size_t len, const int bad[2], const char *why)
+{
+	int	k, rc;
+
+	w->stage = "PUT";
+	for (k = 1; k >= 0; k--)
+		if (bad[k] && (rc = file_put(w->vm, name[k], p, len,
+		    w->buf)) != BACKUP_OK)
+			return (end(w, rc == PUT_LOST ? PLACE_FAILED :
+			    code_of(rc), rc == PUT_LOST ? why : NULL));
 	return (PLACE_COPIED);
 }
 
@@ -1142,19 +1172,32 @@ hdr_check(struct work *w)
 		return (end(w, PLACE_REFUSED, "its directory share/ holds "
 		    "another share's copies: swmtool place restore --share "
 		    "takes them, or move them away"));
-	w->stage = "PUT";
-	for (k = 1; k >= 0; k--)
-		if (bad[k] && (rc = hdr_write(w->vm, hn[k], want)) !=
-		    BACKUP_OK)
-			return (end(w, rc == BACKUP_IO ? PLACE_FAILED :
-			    code_of(rc), rc == BACKUP_IO ? "a header written "
-			    "did not read back" : NULL));
+	if ((rc = pair_put(w, hn, want, KEYS_PLACE_HDR_LEN, bad,
+	    "a header written did not read back")) != PLACE_COPIED)
+		return (rc);
 	if (w->j->rec.flags & KEYS_PLACE_PENDING)
 		w->o->rewrapped = w->j->rec.place.gen;
 	else if (bad[0] || bad[1])
 		w->hdr_fixed = bad[0] && bad[1] ? "headers h1 and h0" :
 		    bad[0] ? "header h0" : "header h1";
 	return (PLACE_COPIED);
+}
+
+/*
+ * The world's file (doc/design-points-later.md, F), sealed in the
+ * monitor, beside the headers: a new one each job, w1 then w0.  None
+ * given (no magic), none put.
+ */
+static int
+world_put(struct work *w)
+{
+	static const char *const	name[2] = { "w0", "w1" };
+	static const int		both[2] = { 1, 1 };
+
+	if (memcmp(w->j->world, KEYS_WORLD_MAGIC, KEYS_WORLD_MAGIC_LEN) != 0)
+		return (PLACE_COPIED);
+	return (pair_put(w, name, w->j->world, KEYS_WORLD_LEN, both,
+	    "the world's file written did not read back"));
 }
 
 int
@@ -1660,6 +1703,7 @@ place_run(struct backup_vm *vm, const struct place_job *j,
 		rc = make(w);
 	else if ((rc = mount_place(w)) == PLACE_COPIED &&
 	    (rc = hdr_check(w)) == PLACE_COPIED &&
+	    (rc = world_put(w)) == PLACE_COPIED &&
 	    (rc = pins_load(w)) == PLACE_COPIED)
 		rc = j->mode == PLACE_JOB_SCRUB ? scrub(w) : copy(w);
 	if (w->hdr_fixed != NULL) {

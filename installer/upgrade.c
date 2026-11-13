@@ -74,6 +74,7 @@
 #include "installer/appliance.h"
 #include "installer/firmware.h"
 #include "lib/libbus/bus_msg.h"	/* BUS_NET_BLOCK: the VM's address */
+#include "lib/libcompat/rw.h"
 #include "lib/libcompat/timingsafe.h"
 #include "lib/libsession/backup_vm.h"	/* swmtool place's backup VM */
 #include "lib/libsession/beneath.h"
@@ -5004,6 +5005,7 @@ out:
 }
 
 static int	add_place(struct add_in *, int, const uint8_t *);
+static int	place_phrase_say(const uint8_t *);
 static int	add_close(const char *);
 
 /*
@@ -5035,6 +5037,11 @@ add_on(int espfd, void *arg)
 	explicit_bzero(&kw, sizeof(kw));
 	if (!ok) {
 		warnx("wrong username or password");
+		goto out;
+	}
+	/* place phrase: the master's alone, nothing else of the world read. */
+	if (in->place == 'p') {
+		rc = place_phrase_say(master);
 		goto out;
 	}
 	if (blob_open(espfd, master, KEYS_BLOB_CONFIG, in->user, UPGRADE_SLOTS,
@@ -7410,8 +7417,52 @@ static int	place_others_look(struct add_in *, struct backup_vm *,
 		    const struct place_at *);
 
 /*
- * place init, show and restore, on the ESP (add_on): the world's master,
- * its config and home read; in->pass still whole.  0, or -1 said.
+ * The world's recovery phrase (doc/design-points-later.md, F), from its
+ * master, numbered, four words a line, to a terminal alone and never
+ * through stdio's buffer: with it a new box opens the world's file on any
+ * of its places, the password forgotten.  0, or -1 said.
+ */
+static int
+place_phrase_say(const uint8_t *master)
+{
+	static const char	head[] = "The recovery phrase.  Write it on "
+	    "paper and keep it away from the box\nand from the place: with "
+	    "the place it opens the world's backups with no\npassword.  "
+	    "swmtool place phrase shows it again.\n";
+	uint8_t			key[KEYS_PHRASE_KEY_LEN];
+	char			w[KEYS_PHRASE_MAX], *p, *sp;
+	char			out[KEYS_PHRASE_WORDS * 16];
+	size_t			n = 0;
+	int			i = 0, rc = -1;
+
+	if (!isatty(STDOUT_FILENO)) {
+		warnx("place phrase: shown on a terminal alone: run swmtool "
+		    "place phrase there");
+		return (-1);
+	}
+	keys_phrase_key(master, key);
+	keys_phrase_words(key, w);
+	explicit_bzero(key, sizeof(key));
+	for (p = strtok_r(w, " ", &sp); p != NULL;
+	    p = strtok_r(NULL, " ", &sp)) {
+		i++;
+		n += (size_t)snprintf(out + n, sizeof(out) - n, "%3d %-9s%s", i,
+		    p, i % 4 == 0 ? "\n" : "");
+	}
+	if (fflush(stdout) == 0 && write_exact(STDOUT_FILENO, head,
+	    sizeof(head) - 1, NULL) == 0 && write_exact(STDOUT_FILENO, out, n,
+	    NULL) == 0)
+		rc = 0;
+	else
+		warn("place phrase");
+	explicit_bzero(w, sizeof(w));
+	explicit_bzero(out, sizeof(out));
+	return (rc);
+}
+
+/*
+ * place init, show, phrase and restore, on the ESP (add_on): the world's
+ * master, its config and home read; in->pass still whole.  0, or -1 said.
  */
 static int
 add_place(struct add_in *in, int espfd, const uint8_t *master)
@@ -7603,6 +7654,9 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 	rc = 0;
 	printf("place: %s at %s\n", adopted ? "adopted, its copies kept," :
 	    "made", rec.addr);
+	/* Off a terminal, the line above says where it is shown. */
+	if (in->place == 'i')
+		(void)place_phrase_say(master);
 vm:
 	if (place_vm_done(&vm, &dfd) != 0)
 		rc = -1;
@@ -8465,6 +8519,8 @@ usage_place(void)
 	    "                          [<at>] <user> <place> <path>\n"
 	    "       swmtool place show [--passwords <file>] [--esp <dev>] "
 	    "<user>\n"
+	    "       swmtool place phrase [--passwords <file>] [--esp <dev>] "
+	    "<user>\n"
 	    "       swmtool place list [--passwords <file>] [--session <name>] "
 	    "[--share | --root] [--check]\n"
 	    "                          [<at>] <place> <path> <user>\n"
@@ -8558,7 +8614,8 @@ cmd_place(int argc, char **argv)
 		else
 			break;
 	memset(&at, 0, sizeof(at));
-	n = strcmp(verb, "init") == 0 ? 3 : strcmp(verb, "show") == 0 ? 1 :
+	n = strcmp(verb, "init") == 0 ? 3 : strcmp(verb, "show") == 0 ||
+	    strcmp(verb, "phrase") == 0 ? 1 :
 	    strcmp(verb, "list") == 0 ? 3 : strcmp(verb, "open") == 0 ||
 	    strcmp(verb, "restore") == 0 ? 4 : 0;
 	restore = strcmp(verb, "restore") == 0;
@@ -8573,14 +8630,17 @@ cmd_place(int argc, char **argv)
 	    strcmp(verb, "open") != 0 && !restore) ||
 	    /* A root's copies listed or restored, never opened (design D). */
 	    (root && (share || (strcmp(verb, "list") != 0 && !restore))) ||
-	    (strcmp(verb, "show") == 0 && (tap != NULL || ip != NULL ||
-	    acct != NULL || uuid != NULL))) {
+	    ((strcmp(verb, "show") == 0 || strcmp(verb, "phrase") == 0) &&
+	    (tap != NULL || ip != NULL || acct != NULL || uuid != NULL))) {
 		usage_place();
 		return (2);
 	}
-	/* The world's name, not a path: last, or init's and show's first. */
-	user = argv[strcmp(verb, "init") == 0 || strcmp(verb, "show") == 0 ?
-	    i : argc - 1];
+	/*
+	 * The world's name, not a path: last, or first for init, show and
+	 * phrase.
+	 */
+	user = argv[strcmp(verb, "init") == 0 || strcmp(verb, "show") == 0 ||
+	    strcmp(verb, "phrase") == 0 ? i : argc - 1];
 	if (user[0] == '.' || user[0] == '\0' || strchr(user, '/') != NULL ||
 	    ((strcmp(verb, "open") == 0 || restore) &&
 	    points_hour_parse(argv[i], &t) != 0)) {
@@ -8592,7 +8652,7 @@ cmd_place(int argc, char **argv)
 	if (as_root("place", "the place's disk, the store") != 0)
 		return (1);
 	/* The place: init's after the world, list's first, open's after HOUR. */
-	if (strcmp(verb, "show") != 0) {
+	if (strcmp(verb, "show") != 0 && strcmp(verb, "phrase") != 0) {
 		n = strcmp(verb, "init") == 0 || strcmp(verb, "open") == 0 ||
 		    restore ? i + 1 : i;
 		if (place_at_parse(&at, argv[n], argv[n + 1], uuid, tap,

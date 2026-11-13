@@ -331,6 +331,7 @@ begin_tests(void)
 	memset(r.screen, 0x33, sizeof(r.screen));
 	memset(r.place.manifest, 0x44, sizeof(r.place.manifest));
 	memset(r.place.names, 0x55, sizeof(r.place.names));
+	memset(r.place.home, 0x77, sizeof(r.place.home));
 	r.wifi[0].ssid_len = 4;
 	memset(r.wifi[0].pass, 0x66, KEYS_WIFI_PASS_MIN);
 	launch_rc = 0;
@@ -341,17 +342,19 @@ begin_tests(void)
 	    zero(launched.old, sizeof(launched.old)) &&
 	    zero(launched.screen, sizeof(launched.screen)) &&
 	    zero(launched.wifi, sizeof(launched.wifi)) &&
+	    zero(launched.place.home, sizeof(launched.place.home)) &&
 	    launched.place.manifest[0] == 0x44 && launched.place.names[0] ==
 	    0x55 && stored.place.master[0] == 0x11 && stored.old[0] == 0x22 &&
-	    stored.wifi[0].pass[0] == 0x66,
-	    "begin: the job has no place master, old master, screen hash or "
-	    "Wi-Fi network, its manifest and names keys; the store's record "
-	    "keeps them");
+	    stored.wifi[0].pass[0] == 0x66 && stored.place.home[0] == 0x77,
+	    "begin: the job has no place master, old master, screen hash, "
+	    "Wi-Fi network or home key (the world's file opens under it), its "
+	    "manifest and names keys; the store's record keeps them");
 	(void)tm_place_begin(&r, &j, PLACE_JOB_SCRUB, &was, fake_write,
 	    fake_launch, NULL);
 	tally_check(zero(launched.place.master,
 	    sizeof(launched.place.master)) &&
 	    zero(launched.old, sizeof(launched.old)) &&
+	    zero(launched.place.home, sizeof(launched.place.home)) &&
 	    launched.place.manifest[0] == 0x44, "begin: a scrub's job "
 	    "stripped the same");
 	memset(&r, 0, sizeof(r));

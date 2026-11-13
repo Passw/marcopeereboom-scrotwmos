@@ -35,6 +35,10 @@
 const char	*fh_store;
 
 uint64_t	fh_skew_ms;
+int		fh_net = TM_NET_NO;
+int		fh_worlds;
+uint64_t	fh_world_gen;
+uint8_t		fh_world_key[KEYS_HOME_KEY_LEN];
 
 /* The fake host: every answer fixed, the record a plain struct. */
 static uint64_t
@@ -90,6 +94,8 @@ fh_record(void *arg, int dfd, const char *dir, struct keys_place_rec *r)
 	(void)close(fd);
 	if (n != (ssize_t)sizeof(*r))
 		return (-1);
+	/* As the store gives it back: a record keeps no home key. */
+	explicit_bzero(r->place.home, sizeof(r->place.home));
 	return (r->kind == KEYS_PLACE_NONE ? 1 : 0);
 }
 
@@ -152,6 +158,32 @@ fh_home_key(void *arg, const char *image, uint8_t *out, size_t len)
 	return (0);
 }
 
+/* The world's file: under a master of zeros, as fh_dir's. */
+static size_t
+fh_world(void *arg, const struct keys_place_rec *rec, const uint8_t *key,
+    uint64_t gen, uint8_t *out, size_t cap)
+{
+	static const uint8_t		m[KEYS_MASTER_LEN];
+	static struct keys_world_state	s;
+	static uint8_t			pt[KEYS_WORLD_PT_LEN];
+	size_t				n;
+
+	fh_worlds++;
+	fh_world_gen = gen;
+	memcpy(fh_world_key, key, sizeof(fh_world_key));
+	memset(&s, 0, sizeof(s));
+	memset(pt, 0, sizeof(pt));
+	s.rec = *rec;
+	memcpy(s.conf, "points = on\n", 12);
+	s.conflen = 12;
+	memcpy(s.host, "fh", 2);
+	s.hostlen = 2;
+	if ((n = keys_world_state_build(&s, pt + KEYS_WORLD_BODY_HDR,
+	    KEYS_WORLD_BODY_LEN)) == 0)
+		return (0);
+	return (keys_world_seal(m, key, gen, pt, n, out, cap));
+}
+
 /* An image's own key, a VM's or a root's: none held here either. */
 static int
 fh_image_key(void *arg, const char *label, uint8_t *out, size_t len)
@@ -188,7 +220,7 @@ static int
 fh_vm_net(void *arg, uint32_t kind, int reach, int *busy, int *wait)
 {
 	*busy = *wait = 0;
-	return (TM_NET_NO);
+	return (fh_net);
 }
 
 static pid_t
@@ -218,6 +250,7 @@ const struct tt_host	fh = {
 	.adopt = fh_adopt,
 	.home_key = fh_home_key,
 	.image_key = fh_image_key,
+	.world = fh_world,
 	.screen_hash = fh_key,
 	.screen_check = fh_check,
 	.session_ns = fh_session_ns,

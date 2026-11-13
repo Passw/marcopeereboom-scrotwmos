@@ -62,15 +62,23 @@ struct monitor_secrets {
 	int	home_present;
 	/* The place record a job starts from (monitor_keys_place_scratch). */
 	struct keys_place_rec	place;
+	/*
+	 * A world's file being sealed (monitor_keys_world_seal): the world's
+	 * record, the state it carries, its body's plaintext.
+	 */
+	struct keys_place_rec	world;
+	struct keys_world_state	state;
+	uint8_t			pt[KEYS_WORLD_PT_LEN];
 };
 static struct monitor_secrets	*ms;
 
 /*
- * One mapping, two pages (the place record's Wi-Fi passwords are a page
- * of their own): every secret and every flag is wiped on fork.
+ * One mapping (the place record's Wi-Fi passwords are a page of their
+ * own, a world's file's plaintext sixteen): every secret and every flag
+ * is wiped on fork.
  */
-_Static_assert(sizeof(struct monitor_secrets) <= 2 * 4096,
-    "the monitor's secrets fit two pages");
+_Static_assert(sizeof(struct monitor_secrets) <= 32 * 4096,
+    "the monitor's secrets fit thirty-two pages");
 #ifndef MADV_WIPEONFORK
 #error "MADV_WIPEONFORK is how a session child is kept from the keys"
 #endif
@@ -252,6 +260,72 @@ monitor_keys_session_key(const char *id, uint8_t *out, size_t outlen)
 	if (!monitor_keys_have() || out == NULL || outlen != KEYS_DATA_KEY_LEN)
 		return (-1);
 	return (keys_data_key(ms->master, id, out));
+}
+
+/*
+ * rel beneath rootfd, whole, into buf: its length, or -1 (not read, or
+ * longer than max).
+ */
+static ssize_t
+file_whole(int rootfd, const char *rel, uint8_t *buf, size_t max)
+{
+	ssize_t	n = 0;
+	size_t	len = 0;
+	uint8_t	more;
+	int	fd;
+
+	if ((fd = openat_beneath(rootfd, rel, O_RDONLY, 0, 0)) < 0)
+		return (-1);
+	while (len < max && (n = read(fd, buf + len, max - len)) > 0)
+		len += (size_t)n;
+	if (n >= 0 && read(fd, &more, 1) != 0)
+		n = -1;
+	(void)close(fd);
+	return (n < 0 ? -1 : (ssize_t)len);
+}
+
+size_t
+monitor_keys_world_seal(int rootfd, int storefd,
+    const struct keys_place_rec *rec, const uint8_t *key, uint64_t gen,
+    uint8_t *out, size_t cap)
+{
+	struct keys_world_state	*s;
+	ssize_t			 c, h;
+	uint8_t			 hb[KEYS_CONFIG_HOST_MAX + 1];
+	size_t			 n, rv = 0;
+
+	if (!monitor_keys_have())
+		return (0);
+	s = &ms->state;
+	memset(s, 0, sizeof(*s));
+	memset(ms->pt, 0, sizeof(ms->pt));
+	s->rec = *rec;
+	/* The settings and the Wi-Fi networks: the world's, not a place's. */
+	if (monitor_keys_place(storefd, &ms->world) < 0 ||
+	    (c = file_whole(rootfd, KEYS_CONFIG_CONF_FILE, s->conf,
+	    sizeof(s->conf))) < 0 ||
+	    (h = file_whole(rootfd, KEYS_CONFIG_HOST_FILE, hb,
+	    sizeof(hb))) < 0)
+		goto out;
+	/* /etc/hostname as it is kept: one name, a newline after it or none. */
+	if (h > 0 && hb[h - 1] == '\n')
+		h--;
+	if ((size_t)h > sizeof(s->host))
+		goto out;
+	memcpy(s->host, hb, (size_t)h);
+	s->rec.settings = ms->world.settings;
+	memcpy(s->rec.wifi, ms->world.wifi, sizeof(s->rec.wifi));
+	s->conflen = (size_t)c;
+	s->hostlen = (size_t)h;
+	if ((n = keys_world_state_build(s, ms->pt + KEYS_WORLD_BODY_HDR,
+	    KEYS_WORLD_BODY_LEN)) != 0)
+		rv = keys_world_seal(ms->master, key, gen, ms->pt, n, out,
+		    cap);
+out:
+	explicit_bzero(&ms->world, sizeof(ms->world));
+	explicit_bzero(s, sizeof(*s));
+	explicit_bzero(ms->pt, sizeof(ms->pt));
+	return (rv);
 }
 
 int

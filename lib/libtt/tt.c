@@ -1647,12 +1647,13 @@ monitor_place_disk(struct tt *t, struct tt_home *h, int mode)
 	return (dfd);
 }
 
-/* The job's end and its thinning's gate, from the home and the record. */
+/* The job's end, its thinning's gate and the world's file, from its record. */
 static void
 monitor_place_job(struct tt *t, const struct tt_home *ms,
     const struct keys_place_rec *rec, struct place_job *j)
 {
 	struct tm_clock	ck;
+	uint8_t		key[KEYS_HOME_KEY_LEN];
 	struct stat	st;
 	time_t		copied;
 
@@ -1667,6 +1668,16 @@ monitor_place_job(struct tt *t, const struct tt_home *ms,
 		copied = 0;
 	monitor_clock(t, ms, copied, &ck);
 	j->thin_wait = !ck.thin;
+	/*
+	 * The world's file under the key the place's header holds (a record
+	 * keeps none), its generation the job's time.
+	 */
+	if (tt_home_key(t, ms, key, sizeof(key)) != 0 ||
+	    t->host.world(t->host.arg, rec, key, (uint64_t)j->now, j->world,
+	    sizeof(j->world)) != KEYS_WORLD_LEN)
+		warnx("monitor: %s: the world's file not sealed: none put "
+		    "this job", tt_place_word(t));
+	explicit_bzero(key, sizeof(key));
 }
 
 /*
@@ -3636,25 +3647,26 @@ monitor_place_make_disk(const struct tt_home *h, dev_t dev, const char **why)
 }
 
 /*
- * The make's key child started with the password and the home key, both
+ * The make's key child started with the password and h's key, the one
+ * every job seals its world's file under (a VM's disk's, its own), both
  * wiped here after: the bus child's end of its socket, or -1 and why.
  */
 static int
-monitor_place_keys_start(struct tt *t, char *pass, const char *label,
+monitor_place_keys_start(struct tt *t, const struct tt_home *h, char *pass,
     const char **why)
 {
 	uint8_t	home[KEYS_HOME_KEY_LEN];
 	int	kv[2] = { -1, -1 }, cm[2] = { -1, -1 }, kfd = -1, i;
 	pid_t	pid = -1;
 
-	if (tt_home_key(t, NULL, home, sizeof(home)) != 0) {
+	if (tt_home_key(t, h, home, sizeof(home)) != 0) {
 		*why = "the home's key is not held";
 		return (-1);
 	}
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, kv) != 0 ||
 	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cm) != 0 ||
 	    fcntl(cm[0], F_SETFL, O_NONBLOCK) != 0 ||
-	    (pid = monitor_place_keys_fork(pass, home, label, kv[1],
+	    (pid = monitor_place_keys_fork(pass, home, h->label, kv[1],
 	    cm[1])) < 0)
 		*why = "no key child for it";
 	explicit_bzero(home, sizeof(home));
@@ -3696,7 +3708,7 @@ monitor_place_make(struct tt *t, struct tt_home *h, dev_t dev, char *pass,
 	*why = "the backup VM did not start";
 	if ((dfd = monitor_place_make_disk(h, dev, why)) < 0)
 		return (-1);
-	if ((kfd = monitor_place_keys_start(t, pass, h->label, why)) < 0) {
+	if ((kfd = monitor_place_keys_start(t, h, pass, why)) < 0) {
 		(void)close(dfd);
 		return (-1);
 	}

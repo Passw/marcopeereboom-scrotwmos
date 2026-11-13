@@ -641,6 +641,127 @@ test_share_mount(const uint8_t blob[KEYS_HANDOFF_LEN],
 	tally_check(rmdir(root) == 0, "share: nothing of it is left");
 }
 
+/* path's bytes, made anew. */
+static int
+put_file(const char *path, const void *p, size_t len)
+{
+	int	fd, ok;
+
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
+	    0644)) < 0)
+		return (0);
+	ok = write(fd, p, len) == (ssize_t)len;
+	return (close(fd) == 0 && ok);
+}
+
+/*
+ * The world's file as the monitor seals it (monitor_keys_world_seal,
+ * doc/design-points-later.md, F): a session's place record, the world's
+ * settings and Wi-Fi networks from the world's record in the store, the
+ * dom0's config read whole off its root; opened by the place header's
+ * home key to the master and all of them.  A dom0.conf too long, or no
+ * hostname, or no master held: none sealed.
+ */
+static void
+test_world_seal(const uint8_t blob[KEYS_HANDOFF_LEN],
+    const uint8_t master[KEYS_MASTER_LEN])
+{
+	static struct keys_place_rec	w, r;
+	static struct keys_world_state	s;
+	static uint8_t			out[KEYS_WORLD_LEN];
+	static uint8_t			body[KEYS_WORLD_BODY_LEN];
+	static char			big[KEYS_CONFIG_CONF_MAX + 1];
+	static uint8_t			rb[KEYS_PLACE_REC_LEN];
+	uint8_t				hk[KEYS_HOME_KEY_LEN];
+	uint8_t				got[KEYS_MASTER_LEN];
+	struct keys_place		q;
+	char				store[] = "/tmp/tmk.ws.XXXXXX";
+	char				root[] = "/tmp/tmk.wr.XXXXXX";
+	char				p[PATH_MAX];
+	char				name[KEYS_BLOB_NAME_LEN + 1];
+	uint64_t			gen;
+	size_t				n;
+	int				sfd = -1, rfd = -1, ok;
+
+	printf("--- the world's file ---\n");
+	memset(hk, 0x6b, sizeof(hk));
+	ok = mkdtemp(store) != NULL && mkdtemp(root) != NULL &&
+	    (sfd = open(store, O_RDONLY | O_DIRECTORY)) >= 0 &&
+	    (rfd = open(root, O_RDONLY | O_DIRECTORY)) >= 0 &&
+	    mkdirat(rfd, "etc", 0755) == 0 &&
+	    mkdirat(rfd, "etc/scrotwmos", 0755) == 0;
+	(void)snprintf(p, sizeof(p), "%s/" KEYS_CONFIG_CONF_FILE, root);
+	ok = ok && put_file(p, "points = on\n", 12);
+	(void)snprintf(p, sizeof(p), "%s/" KEYS_CONFIG_HOST_FILE, root);
+	ok = ok && put_file(p, "tango\n", 6) &&
+	    monitor_keys_ingest(blob, KEYS_HANDOFF_LEN) == 0;
+	/* The world's record: its settings and its Wi-Fi network. */
+	memset(&w, 0, sizeof(w));
+	w.settings.speed = 3;
+	memcpy(w.wifi[0].ssid, "home", 4);
+	w.wifi[0].ssid_len = 4;
+	(void)strlcpy(w.wifi[0].pass, "wifipass", sizeof(w.wifi[0].pass));
+	/* A session's: its place, none of the world's networks. */
+	memset(&r, 0, sizeof(r));
+	r.kind = KEYS_PLACE_USB;
+	(void)strlcpy(r.addr, "usb:1234/marco", sizeof(r.addr));
+	ok = ok && monitor_keys_place_write(sfd, &w) == 0 &&
+	    keys_place_new(&r.place, hk, "home-marco") == 0 &&
+	    keys_place_header(&r.place, "pw", r.hdr, sizeof(r.hdr)) ==
+	    KEYS_PLACE_HDR_LEN;
+	/* As the store gives it back: a record keeps no home key. */
+	ok = ok && keys_place_rec_build(&r, rb) == 0 &&
+	    keys_place_rec_parse(rb, sizeof(rb), &r) == 0;
+	tally_check(ok && r.place.home[0] == 0 && monitor_keys_world_seal(rfd,
+	    sfd, &r, r.place.home, 7, out, sizeof(out)) == 0, "world: a "
+	    "record from the store keeps no home key: none sealed under zeros");
+	tally_check(ok && monitor_keys_world_seal(rfd, sfd, &r, hk, 7, out,
+	    sizeof(out)) == KEYS_WORLD_LEN &&
+	    keys_place_open(r.hdr, sizeof(r.hdr), "pw", NULL, &q) == 0 &&
+	    keys_world_open(out, sizeof(out), q.home, NULL, got, &gen, body,
+	    sizeof(body), &n) == 0 &&
+	    eq(got, master, KEYS_MASTER_LEN) && gen == 7 &&
+	    keys_world_state_parse(body, n, &s) == 0 &&
+	    strcmp(s.rec.addr, "usb:1234/marco") == 0 &&
+	    s.rec.settings.speed == 3 && s.rec.wifi[0].ssid_len == 4 &&
+	    strcmp(s.rec.wifi[0].pass, "wifipass") == 0 && s.conflen == 12 &&
+	    memcmp(s.conf, "points = on\n", 12) == 0 && s.hostlen == 5 &&
+	    memcmp(s.host, "tango", 5) == 0, "world: sealed under the held "
+	    "master, opened as a new box opens it, the password, the header, "
+	    "its home key: the session's place, "
+	    "the world's settings and Wi-Fi, the dom0's config, the "
+	    "hostname's newline left");
+	memset(big, 'x', sizeof(big));
+	(void)snprintf(p, sizeof(p), "%s/" KEYS_CONFIG_CONF_FILE, root);
+	tally_check(put_file(p, big, sizeof(big)) &&
+	    monitor_keys_world_seal(rfd, sfd, &r, hk, 7, out, sizeof(out)) == 0,
+	    "world: a dom0.conf too long, none sealed");
+	(void)put_file(p, "points = on\n", 12);
+	(void)snprintf(p, sizeof(p), "%s/" KEYS_CONFIG_HOST_FILE, root);
+	tally_check(unlink(p) == 0 && monitor_keys_world_seal(rfd, sfd, &r,
+	    hk, 7, out, sizeof(out)) == 0, "world: no hostname, none sealed");
+	(void)put_file(p, "tango", 5);
+	monitor_keys_clear();
+	tally_check(monitor_keys_world_seal(rfd, sfd, &r, hk, 7, out,
+	    sizeof(out)) == 0, "world: no master held, none sealed");
+	explicit_bzero(&s, sizeof(s));
+	explicit_bzero(&w, sizeof(w));
+	explicit_bzero(&r, sizeof(r));
+	explicit_bzero(&q, sizeof(q));
+	if (keys_blob_name(master, KEYS_BLOB_PLACE, NULL, name) == 0)
+		(void)unlinkat(sfd, name, 0);
+	(void)unlinkat(rfd, KEYS_CONFIG_CONF_FILE, 0);
+	(void)unlinkat(rfd, KEYS_CONFIG_HOST_FILE, 0);
+	(void)unlinkat(rfd, "etc/scrotwmos", AT_REMOVEDIR);
+	(void)unlinkat(rfd, "etc", AT_REMOVEDIR);
+	if (sfd >= 0)
+		(void)close(sfd);
+	if (rfd >= 0)
+		(void)close(rfd);
+	(void)rmdir(store);
+	(void)rmdir(root);
+}
+
 int
 main(void)
 {
@@ -652,7 +773,7 @@ main(void)
 	uint8_t	got[KEYS_DATA_KEY_LEN], want[KEYS_DATA_KEY_LEN];
 	char	kname[KEYS_BLOB_NAME_LEN + 1], kwant[KEYS_BLOB_NAME_LEN + 1];
 
-	tally_plan(81);
+	tally_plan(86);
 	printf("=== monitor_keys ===\n");
 
 	memset(master, 0x33, sizeof(master));
@@ -795,6 +916,7 @@ main(void)
 	test_load_file(blob);
 	test_share_blob(blob, master);
 	test_share_mount(blob, master);
+	test_world_seal(blob, master);
 
 	return (tally_done());
 }

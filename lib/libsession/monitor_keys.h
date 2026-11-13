@@ -61,6 +61,21 @@ int	monitor_keys_have(void);
 int	monitor_keys_session_key(const char *id, uint8_t *out, size_t outlen);
 
 /*
+ * A world's file for rec's place (keys_world_seal, doc/design-points-
+ * later.md, F) into out, its plaintext on the held pages alone: rec, the
+ * world's settings and Wi-Fi networks from its record in storefd, and its
+ * config, KEYS_CONFIG_CONF_FILE and KEYS_CONFIG_HOST_FILE beneath rootfd,
+ * each whole; the master sealed under key, the one the place's header
+ * holds (KEYS_HOME_KEY_LEN), and under the phrase's, the body under the
+ * master, with gen.  KEYS_WORLD_LEN, or 0 (no master held, a record or
+ * config not read, one too long, a key of zeros).
+ */
+struct keys_place_rec;
+size_t	monitor_keys_world_seal(int rootfd, int storefd,
+	    const struct keys_place_rec *rec, const uint8_t *key, uint64_t gen,
+	    uint8_t *out, size_t cap);
+
+/*
  * The world's mark (world_mark.h) from the held master, by the label
  * MONITOR_KEYS_MARK_ID, which no image's label can be: its grammar
  * (session_image_path_valid) has no space.  0, or -1 with no master held.

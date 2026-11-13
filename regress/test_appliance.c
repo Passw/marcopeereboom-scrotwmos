@@ -3851,7 +3851,7 @@ open_run(const char *log, const char *espdev, const char *pf,
 }
 
 /* The swmtool open and close legs, by bit; each set is a leg that failed. */
-#define OPEN_LEGS	11
+#define OPEN_LEGS	12
 static const char *const	open_leg[OPEN_LEGS] = {
 	"swmtool open: read-only, the root's mark, the home; no write",
 	"swmtool open refused: open twice; add refused while open",
@@ -3869,6 +3869,8 @@ static const char *const	open_leg[OPEN_LEGS] = {
 	"a copy under another key refused; open beside an open; a VM "
 	"session's under its disk's own key",
 	"swmtool open --esp: a name alone is under /dev; one not there refused",
+	"swmtool place phrase: the master's 24 words on a terminal, "
+	"numbered; off one, or a wrong password, refused, no word said",
 };
 
 /*
@@ -4376,6 +4378,99 @@ root_point_legs(const char *espdev, const char *store, const char *pf,
 	return (ok ? 0 : -1);
 }
 
+/*
+ * av run with its stdout a pty's slave, as a person at a terminal has it,
+ * its stderr to /dev/null: what it wrote into out, NUL-ended.  Its exit
+ * status, or -1 (killed at the deadline, or never ran).
+ */
+static int
+run_tty_out(char *const av[], char *out, size_t cap)
+{
+	long long	end = now_ms() + TTY_WAIT_MS;
+	size_t		len = 0;
+	ssize_t		n;
+	pid_t		pid;
+	int		m, sl, st, nul;
+
+	out[0] = '\0';
+	if (openpty(&m, &sl, NULL, NULL, NULL) != 0)
+		return (-1);
+	(void)fflush(NULL);
+	if ((pid = fork()) == 0) {
+		if ((nul = open("/dev/null", O_WRONLY)) < 0 ||
+		    dup2(sl, STDOUT_FILENO) < 0 ||
+		    dup2(nul, STDERR_FILENO) < 0)
+			_exit(127);
+		execv(av[0], av);
+		_exit(127);
+	}
+	(void)close(sl);
+	/* The slave shut at its end: EIO. */
+	while (pid > 0 && now_ms() < end && len + 1 < cap &&
+	    (n = read(m, out + len, cap - 1 - len)) > 0)
+		len += (size_t)n;
+	out[len] = '\0';
+	(void)close(m);
+	if (pid < 0)
+		return (-1);
+	if (waitpid(pid, &st, WNOHANG) == 0) {
+		(void)kill(pid, SIGKILL);
+		(void)waitpid(pid, &st, 0);
+		return (-1);
+	}
+	return (WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+}
+
+/*
+ * swmtool place phrase (doc/design-points-later.md, F): marco's world's
+ * recovery phrase on a terminal, each word numbered as keys_phrase_words
+ * writes the master's; off a terminal, refused with no word said; a
+ * wrong password refused and no word said.  No VM.
+ */
+static int
+phrase_legs(const char *espdev, const char *pf,
+    const uint8_t master[KEYS_MASTER_LEN])
+{
+	static char	got[4096];
+	uint8_t		key[KEYS_PHRASE_KEY_LEN];
+	char		w[KEYS_PHRASE_MAX], want[32], first[16], line[160];
+	char		*p, *sp, *av[9];
+	int		i = 0, ok;
+
+	keys_phrase_key(master, key);
+	keys_phrase_words(key, w);
+	explicit_bzero(key, sizeof(key));
+	(void)snprintf(first, sizeof(first), "%.*s", (int)strcspn(w, " "), w);
+	av[0] = swmtool;
+	av[1] = (char *)"place";
+	av[2] = (char *)"phrase";
+	av[3] = w_esp;
+	av[4] = (char *)espdev;
+	av[5] = w_passwords;
+	av[6] = (char *)pf;
+	av[7] = (char *)users[0];
+	av[8] = NULL;
+	(void)snprintf(line, sizeof(line), "%s %s\n", users[0], passes[0]);
+	puts_to(pf, line, 0600);
+	ok = run_tty_out(av, got, sizeof(got)) == 0;
+	for (p = strtok_r(w, " ", &sp); ok && p != NULL;
+	    p = strtok_r(NULL, " ", &sp)) {
+		(void)snprintf(want, sizeof(want), "%3d %-9s", ++i, p);
+		ok = strstr(got, want) != NULL;
+	}
+	ok = ok && i == KEYS_PHRASE_WORDS && run_log("lph0", NULL, NULL,
+	    av) == 1 && logged("lph0", "shown on a terminal alone") &&
+	    !logged_quiet("lph0", first);
+	(void)snprintf(line, sizeof(line), "%s %s\n", users[0], "wrong");
+	puts_to(pf, line, 0600);
+	ok = ok && run_log("lph1", NULL, NULL, av) == 1 &&
+	    logged("lph1", "wrong username or password") &&
+	    !logged_quiet("lph1", first);
+	explicit_bzero(w, sizeof(w));
+	explicit_bzero(got, sizeof(got));
+	return (ok ? 0 : -1);
+}
+
 static int
 place_legs(const char *espdev, const char *pf, const char *store,
     const uint8_t master[KEYS_MASTER_LEN],
@@ -4429,7 +4524,8 @@ place_legs(const char *espdev, const char *pf, const char *store,
 	av[13] = (char *)"backups";
 	av[14] = NULL;
 	ok = ok && run_log("lp11", NULL, NULL, av) == 0 &&
-	    logged("lp11", "place: made at usb:");
+	    logged("lp11", "place: made at usb:") &&
+	    logged("lp11", "run swmtool place phrase there");
 	av[2] = (char *)"show";
 	av[12] = NULL;
 	ok = ok && run_log("lp12", NULL, NULL, av) == 0 &&
@@ -4718,6 +4814,8 @@ open_legs(const char *espdev, const char *smnt, const char *store,
 	if (point_legs(espdev, store, pf, master, home, maps) != 0 ||
 	    root_point_legs(espdev, store, pf, smnt, master, roots[0]) != 0)
 		bad |= 1 << 8;
+	if (phrase_legs(espdev, pf, master) != 0)
+		bad |= 1 << 11;
 	if ((rc = place_legs(espdev, pf, store, master, dmaster,
 	    roots[3])) == 1)
 		open_skip |= 1 << 9;

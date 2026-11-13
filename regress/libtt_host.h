@@ -23,6 +23,15 @@
 extern const char		*fh_store;
 /* Added to the monotonic clock the host gives: a test's time passed. */
 extern uint64_t			 fh_skew_ms;
+/*
+ * The backup VM's network the host says (TM_NET_NO by default: no job
+ * starts); and each world's file sealed: how many, the last one's
+ * generation and key.
+ */
+extern int			 fh_net;
+extern int			 fh_worlds;
+extern uint64_t			 fh_world_gen;
+extern uint8_t			 fh_world_key[KEYS_HOME_KEY_LEN];
 extern const struct tt_host	 fh;
 
 int	fh_dir(void *, const char *session, char *out);

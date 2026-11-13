@@ -144,13 +144,15 @@ tm_place_unmark(struct keys_place_rec *r, uint32_t was)
 }
 
 /*
- * The job's copy: no key that opens the place's header (the child's),
- * and none of the world's Wi-Fi passphrases, which no job reads.
+ * The job's copy: no key that opens the place's header or the world's
+ * file (the child's, which holds that file sealed), and none of the
+ * world's Wi-Fi passphrases, which no job reads.
  */
 static void
 place_strip(struct keys_place_rec *j)
 {
 	explicit_bzero(j->place.master, sizeof(j->place.master));
+	explicit_bzero(j->place.home, sizeof(j->place.home));
 	explicit_bzero(j->old, sizeof(j->old));
 	explicit_bzero(j->screen, sizeof(j->screen));
 	explicit_bzero(j->wifi, sizeof(j->wifi));

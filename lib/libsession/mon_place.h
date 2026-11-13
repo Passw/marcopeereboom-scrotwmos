@@ -95,6 +95,12 @@ struct place_job {
 	 */
 	int			keys_fd;
 	char			path[SESSION_NAME_MAX];
+	/*
+	 * The world's file (doc/design-points-later.md, F), sealed in the
+	 * monitor, which holds the master: put as w1 then w0 beside the
+	 * headers, each read back.  All zeros: none, nothing put.
+	 */
+	uint8_t			world[KEYS_WORLD_LEN];
 };
 
 struct place_out {

@@ -69,11 +69,13 @@ put_str(uint8_t *p, size_t len, const char *s)
  * are these.
  */
 #define FILE_MAGIC_LEN	8
+_Static_assert(sizeof(KEYS_PLACE_MAGIC) - 1 == FILE_MAGIC_LEN &&
+    KEYS_WORLD_MAGIC_LEN == FILE_MAGIC_LEN, "each file's magic is 8 bytes");
 static int
 file_head_ok(const uint8_t *p, const char *magic, uint32_t version)
 {
-	return (memcmp(p, magic, FILE_MAGIC_LEN) == 0 && le_get32(p + 8) == version &&
-	    le_get32(p + 12) == 0);
+	return (memcmp(p, magic, FILE_MAGIC_LEN) == 0 &&
+	    le_get32(p + 8) == version && le_get32(p + 12) == 0);
 }
 
 /* A string field back: NUL inside its len, or -1. */
@@ -1063,7 +1065,7 @@ _Static_assert(WORLD_NAME_MAX - 1 <= KEYS_COPY_NAME_LEN,
 #define WORLD_OFF_HOME	KEYS_WORLD_HEAD_LEN
 #define WORLD_OFF_PHR	(WORLD_OFF_HOME + WORLD_SEALED_M)
 #define WORLD_OFF_BODY	(WORLD_OFF_PHR + WORLD_SEALED_M)
-#define WORLD_BODY_PT	(KEYS_WORLD_BODY_HDR + KEYS_WORLD_BODY_LEN)
+#define WORLD_BODY_PT	KEYS_WORLD_PT_LEN
 #define WORLD_PT_GEN	0
 #define WORLD_PT_LEN	8
 _Static_assert(WORLD_OFF_ID + KEYS_WORLD_ID_LEN == KEYS_WORLD_HEAD_LEN &&
@@ -1092,43 +1094,43 @@ world_name(char out[WORLD_NAME_MAX], const char *part, const uint8_t *id)
 size_t
 keys_world_seal(const uint8_t master[KEYS_MASTER_LEN],
     const uint8_t home[KEYS_HOME_KEY_LEN], uint64_t gen,
-    const uint8_t *body, size_t bodylen, uint8_t *out, size_t cap)
+    uint8_t pt[KEYS_WORLD_PT_LEN], size_t bodylen, uint8_t *out, size_t cap)
 {
-	static uint8_t	pt[WORLD_BODY_PT];
 	uint8_t		hkey[KEYS_MASTER_LEN];
 	uint8_t		pkey[KEYS_PHRASE_KEY_LEN];
 	uint8_t		*id = out + WORLD_OFF_ID;
 	char		nh[WORLD_NAME_MAX], np[WORLD_NAME_MAX];
 	char		nb[WORLD_NAME_MAX];
-	size_t		rv = 0;
+	size_t		rv = 0, i;
+	uint8_t		any = 0;
 
-	if (cap < KEYS_WORLD_LEN || bodylen > KEYS_WORLD_BODY_LEN)
+	/* A home key of zeros is no key: anyone would open the master. */
+	for (i = 0; i < KEYS_HOME_KEY_LEN; i++)
+		any |= home[i];
+	if (cap < KEYS_WORLD_LEN || bodylen > KEYS_WORLD_BODY_LEN || any == 0)
 		return (0);
 	memset(out, 0, KEYS_WORLD_LEN);
 	if (keys_random(id, KEYS_WORLD_ID_LEN) != 0) {
 		explicit_bzero(out, KEYS_WORLD_LEN);
 		return (0);
 	}
-	memcpy(out, KEYS_WORLD_MAGIC, FILE_MAGIC_LEN);
+	memcpy(out, KEYS_WORLD_MAGIC, KEYS_WORLD_MAGIC_LEN);
 	le_put32(out + 8, KEYS_WORLD_VERSION);
 	world_name(nh, WORLD_HOME, id);
 	world_name(np, WORLD_PHRASE, id);
 	world_name(nb, WORLD_BODY, id);
-	memset(pt, 0, sizeof(pt));
 	le_put64(pt + WORLD_PT_GEN, gen);
 	le_put32(pt + WORLD_PT_LEN, (uint32_t)bodylen);
-	if (bodylen > 0)
-		memcpy(pt + KEYS_WORLD_BODY_HDR, body, bodylen);
 	keys_world_home_key(home, hkey);
 	keys_phrase_key(master, pkey);
 	if (keys_blob_seal(hkey, nh, master, KEYS_MASTER_LEN,
 	    out + WORLD_OFF_HOME, WORLD_SEALED_M) == WORLD_SEALED_M &&
 	    keys_blob_seal(pkey, np, master, KEYS_MASTER_LEN,
 	    out + WORLD_OFF_PHR, WORLD_SEALED_M) == WORLD_SEALED_M &&
-	    keys_blob_seal(master, nb, pt, sizeof(pt), out + WORLD_OFF_BODY,
-	    KEYS_WORLD_LEN - WORLD_OFF_BODY) == KEYS_WORLD_LEN - WORLD_OFF_BODY)
+	    keys_blob_seal(master, nb, pt, KEYS_WORLD_PT_LEN,
+	    out + WORLD_OFF_BODY, KEYS_WORLD_LEN - WORLD_OFF_BODY) ==
+	    KEYS_WORLD_LEN - WORLD_OFF_BODY)
 		rv = KEYS_WORLD_LEN;
-	explicit_bzero(pt, sizeof(pt));
 	explicit_bzero(hkey, sizeof(hkey));
 	explicit_bzero(pkey, sizeof(pkey));
 	if (rv == 0)
@@ -1189,4 +1191,83 @@ out:
 		explicit_bzero(body, KEYS_WORLD_BODY_LEN);
 	}
 	return (rv);
+}
+
+/* The body's parts, where each starts. */
+#define STATE_OFF_REC	4
+#define STATE_OFF_CONF	(STATE_OFF_REC + KEYS_PLACE_REC_LEN)
+_Static_assert(KEYS_WORLD_STATE_MAX <= KEYS_WORLD_BODY_LEN,
+    "a world's state fits its file's body");
+
+/* A config as the body carries it: no fstab, no firmware, boot zeros. */
+static void
+state_config(const struct keys_world_state *s, struct keys_config *c)
+{
+	static const uint8_t	boot[KEYS_CONFIG_BOOT_LEN];
+
+	memset(c, 0, sizeof(*c));
+	c->f[KEYS_CONFIG_CONF] = s->conf;
+	c->len[KEYS_CONFIG_CONF] = s->conflen;
+	c->f[KEYS_CONFIG_HOST] = s->host;
+	c->len[KEYS_CONFIG_HOST] = s->hostlen;
+	c->f[KEYS_CONFIG_BOOT] = boot;
+	c->len[KEYS_CONFIG_BOOT] = sizeof(boot);
+}
+
+size_t
+keys_world_state_build(struct keys_world_state *s, uint8_t *out,
+    size_t cap)
+{
+	struct keys_config	c;
+	struct keys_place_rec	*r = &s->rec;
+	size_t			n;
+
+	if (cap < KEYS_WORLD_STATE_MAX || s->conflen > sizeof(s->conf) ||
+	    s->hostlen > sizeof(s->host))
+		return (0);
+	/* What is this box's or this moment's stays behind. */
+	r->flags &= KEYS_PLACE_TM;
+	explicit_bzero(r->old, sizeof(r->old));
+	explicit_bzero(r->old_manifest, sizeof(r->old_manifest));
+	explicit_bzero(r->old_names, sizeof(r->old_names));
+	explicit_bzero(r->screen, sizeof(r->screen));
+	r->scrubbed = 0;
+	memset(&r->anchor, 0, sizeof(r->anchor));
+	state_config(s, &c);
+	le_put32(out, KEYS_WORLD_STATE_VERSION);
+	if (keys_place_rec_build(r, out + STATE_OFF_REC) != 0 ||
+	    (n = keys_config_build(&c, out + STATE_OFF_CONF + 4,
+	    cap - STATE_OFF_CONF - 4)) == 0) {
+		explicit_bzero(out, KEYS_WORLD_STATE_MAX);
+		return (0);
+	}
+	le_put32(out + STATE_OFF_CONF, (uint32_t)n);
+	return (STATE_OFF_CONF + 4 + n);
+}
+
+int
+keys_world_state_parse(const uint8_t *in, size_t len,
+    struct keys_world_state *s)
+{
+	static const uint8_t	zero_boot[KEYS_CONFIG_BOOT_LEN];
+	struct keys_config	c;
+	size_t			n;
+
+	memset(s, 0, sizeof(*s));
+	if (len < STATE_OFF_CONF + 4 ||
+	    le_get32(in) != KEYS_WORLD_STATE_VERSION ||
+	    keys_place_rec_parse(in + STATE_OFF_REC, KEYS_PLACE_REC_LEN,
+	    &s->rec) != 0 || (n = le_get32(in + STATE_OFF_CONF)) !=
+	    len - STATE_OFF_CONF - 4 ||
+	    keys_config_parse(in + STATE_OFF_CONF + 4, n, &c) != 0 ||
+	    c.len[KEYS_CONFIG_FSTAB] != 0 || c.len[KEYS_CONFIG_FW] != 0 ||
+	    memcmp(c.f[KEYS_CONFIG_BOOT], zero_boot, sizeof(zero_boot)) != 0) {
+		explicit_bzero(s, sizeof(*s));
+		return (-1);
+	}
+	s->conflen = c.len[KEYS_CONFIG_CONF];
+	memcpy(s->conf, c.f[KEYS_CONFIG_CONF], s->conflen);
+	s->hostlen = c.len[KEYS_CONFIG_HOST];
+	memcpy(s->host, c.f[KEYS_CONFIG_HOST], s->hostlen);
+	return (0);
 }

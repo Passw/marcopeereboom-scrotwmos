@@ -1008,6 +1008,19 @@ test_phrase(void)
 	explicit_bzero(w, sizeof(w));
 }
 
+/* body's len bytes sealed, laid in a plaintext buffer as a caller lays it. */
+static size_t
+seal(const uint8_t *m, uint64_t gen, const uint8_t *body, size_t len,
+    uint8_t *out, size_t cap)
+{
+	static uint8_t	pt[KEYS_WORLD_PT_LEN];
+
+	memset(pt, 0, sizeof(pt));
+	if (len <= KEYS_WORLD_BODY_LEN)
+		memcpy(pt + KEYS_WORLD_BODY_HDR, body, len);
+	return (keys_world_seal(m, home, gen, pt, len, out, cap));
+}
+
 static void
 test_world(void)
 {
@@ -1030,14 +1043,21 @@ test_world(void)
 	keys_phrase_key(m, k);
 	keys_phrase_key(m2, k2);
 
-	tally_check(keys_world_seal(m, home, 7, body, 100, f, sizeof(f)) ==
-	    KEYS_WORLD_LEN && keys_world_seal(m, home, 8, body, sizeof(body),
+	tally_check(seal(m, 7, body, 100, f, sizeof(f)) ==
+	    KEYS_WORLD_LEN && seal(m, 8, body, sizeof(body),
 	    g, sizeof(g)) == KEYS_WORLD_LEN, "world: one size, a short body "
 	    "or a full one");
-	tally_check(keys_world_seal(m, home, 9, body, sizeof(body) + 1, g,
+	tally_check(seal(m, 9, body, sizeof(body) + 1, g,
 	    sizeof(g)) == 0, "world: a body too long refused");
-	tally_check(keys_world_seal(m, home, 9, body, 100, g, sizeof(g) - 1) ==
+	tally_check(seal(m, 9, body, 100, g, sizeof(g) - 1) ==
 	    0, "world: a buffer too small refused");
+	{
+		static uint8_t	pt[KEYS_WORLD_PT_LEN], z[KEYS_HOME_KEY_LEN];
+
+		memset(pt, 0, sizeof(pt));
+		tally_check(keys_world_seal(m, z, 9, pt, 0, g, sizeof(g)) ==
+		    0, "world: a home key of zeros refused");
+	}
 	tally_check(keys_world_open(f, sizeof(f), home, NULL, got, &gen, out,
 	    sizeof(out), &n) == 0 && memcmp(got, m, sizeof(m)) == 0 &&
 	    gen == 7 && n == 100 && memcmp(out, body, n) == 0,
@@ -1046,7 +1066,7 @@ test_world(void)
 	    sizeof(out), &n) == 0 && memcmp(got, m, sizeof(m)) == 0 &&
 	    gen == 7 && n == 100 && memcmp(out, body, n) == 0,
 	    "world: opened by the phrase's key, the same");
-	(void)keys_world_seal(m, home, 8, body, sizeof(body), g, sizeof(g));
+	(void)seal(m, 8, body, sizeof(body), g, sizeof(g));
 	tally_check(keys_world_open(g, sizeof(g), NULL, k, got, &gen, out,
 	    sizeof(out), &n) == 0 && n == sizeof(body) &&
 	    memcmp(out, body, n) == 0, "world: a full body back");
@@ -1090,7 +1110,7 @@ test_world(void)
 	    "the master and body zeroed");
 
 	/* Two seals' parts do not open as one file. */
-	(void)keys_world_seal(m, home, 8, body, 100, g, sizeof(g));
+	(void)seal(m, 8, body, 100, g, sizeof(g));
 	memcpy(g + KEYS_WORLD_HEAD_LEN + 2 * (KEYS_MASTER_LEN +
 	    KEYS_BLOB_OVERHEAD), f + KEYS_WORLD_HEAD_LEN + 2 *
 	    (KEYS_MASTER_LEN + KEYS_BLOB_OVERHEAD), KEYS_WORLD_LEN -
@@ -1127,10 +1147,116 @@ test_world(void)
 	explicit_bzero(m, sizeof(m));
 }
 
+static void
+test_world_state(void)
+{
+	static struct keys_world_state	s, t;
+	static uint8_t			b[KEYS_WORLD_STATE_MAX];
+	static const uint8_t		boot[KEYS_CONFIG_BOOT_LEN];
+	struct keys_place		p;
+	struct keys_config		c;
+	uint8_t				master[KEYS_PLACE_KEY_LEN];
+	size_t				n, m;
+
+	memset(&s, 0, sizeof(s));
+	memset(home, 0x5a, sizeof(home));
+	s.rec.kind = KEYS_PLACE_SMB;
+	(void)snprintf(s.rec.addr, sizeof(s.rec.addr), "smb://nas/b/marco");
+	(void)snprintf(s.rec.pass, sizeof(s.rec.pass), "secret");
+	(void)keys_place_new(&s.rec.place, home, "home-marco");
+	(void)keys_place_header(&s.rec.place, "pw", s.rec.hdr,
+	    sizeof(s.rec.hdr));
+	memcpy(master, s.rec.place.master, sizeof(master));
+	s.rec.flags = KEYS_PLACE_PENDING | KEYS_PLACE_UNCLEAN | KEYS_PLACE_TM;
+	memset(s.rec.screen, 7, sizeof(s.rec.screen));
+	memset(s.rec.old, 4, sizeof(s.rec.old));
+	memset(s.rec.old_manifest, 5, sizeof(s.rec.old_manifest));
+	memset(s.rec.old_names, 6, sizeof(s.rec.old_names));
+	s.rec.scrubbed = 1792900800;
+	(void)snprintf(s.rec.anchor.copy, sizeof(s.rec.anchor.copy), "c1");
+	memcpy(s.rec.wifi[0].ssid, "home", 4);
+	s.rec.wifi[0].ssid_len = 4;
+	(void)strlcpy(s.rec.wifi[0].pass, "wifipass",
+	    sizeof(s.rec.wifi[0].pass));
+	s.rec.settings.speed = 3;
+	s.rec.settings.tap = KEYS_SET_ON;
+	memcpy(s.conf, "points = on\n", 12);
+	s.conflen = 12;
+	memcpy(s.host, "tango", 5);
+	s.hostlen = 5;
+
+	n = keys_world_state_build(&s, b, sizeof(b));
+	tally_check(n != 0 && keys_world_state_parse(b, n, &t) == 0 &&
+	    t.rec.kind == KEYS_PLACE_SMB && strcmp(t.rec.pass, "secret") == 0 &&
+	    memcmp(t.rec.place.master, master, sizeof(master)) == 0 &&
+	    keys_place_open(t.rec.hdr, KEYS_PLACE_HDR_LEN, NULL,
+	    t.rec.place.master, &p) == 0 && memcmp(p.home, home,
+	    sizeof(home)) == 0 && t.conflen == 12 &&
+	    memcmp(t.conf, "points = on\n", 12) == 0 && t.hostlen == 5 &&
+	    memcmp(t.host, "tango", 5) == 0, "state: the record and config "
+	    "back, its header opened by its place master to the home key");
+	tally_check(t.rec.wifi[0].ssid_len == 4 &&
+	    strcmp(t.rec.wifi[0].pass, "wifipass") == 0 &&
+	    t.rec.settings.speed == 3 && t.rec.settings.tap == KEYS_SET_ON,
+	    "state: the Wi-Fi network and its passphrase, the settings, back");
+	tally_check(t.rec.flags == KEYS_PLACE_TM && is_zero(t.rec.screen,
+	    sizeof(t.rec.screen)) && is_zero(t.rec.old, sizeof(t.rec.old)) &&
+	    is_zero(t.rec.old_manifest, sizeof(t.rec.old_manifest)) &&
+	    is_zero(t.rec.old_names, sizeof(t.rec.old_names)) &&
+	    t.rec.scrubbed == 0 && is_zero(&t.rec.anchor,
+	    sizeof(t.rec.anchor)) && is_zero(s.rec.screen,
+	    sizeof(s.rec.screen)), "state: the box's and the moment's left "
+	    "behind, stripped in the caller's copy: screen hash, old keys, "
+	    "scrub, anchor, flags but F11's");
+	b[0] ^= 1;
+	tally_check(keys_world_state_parse(b, n, &t) == -1 &&
+	    is_zero(&t, sizeof(t)), "state: another version refused, "
+	    "nothing given");
+	b[0] ^= 1;
+	tally_check(keys_world_state_parse(b, n - 1, &t) == -1,
+	    "state: a short body refused");
+
+	/* A config the box's own fields in: refused. */
+	memset(&c, 0, sizeof(c));
+	c.f[KEYS_CONFIG_CONF] = s.conf;
+	c.len[KEYS_CONFIG_CONF] = 12;
+	c.f[KEYS_CONFIG_FSTAB] = (const uint8_t *)"LABEL=x /x xfs\n";
+	c.len[KEYS_CONFIG_FSTAB] = 15;
+	c.f[KEYS_CONFIG_HOST] = s.host;
+	c.len[KEYS_CONFIG_HOST] = 5;
+	c.f[KEYS_CONFIG_BOOT] = boot;
+	c.len[KEYS_CONFIG_BOOT] = sizeof(boot);
+	m = keys_config_build(&c, b + 4 + KEYS_PLACE_REC_LEN + 4,
+	    sizeof(b) - 4 - KEYS_PLACE_REC_LEN - 4);
+	b[4 + KEYS_PLACE_REC_LEN] = (uint8_t)m;
+	b[4 + KEYS_PLACE_REC_LEN + 1] = (uint8_t)(m >> 8);
+	tally_check(m != 0 && keys_world_state_parse(b, 4 + KEYS_PLACE_REC_LEN +
+	    4 + m, &t) == -1, "state: a config carrying an fstab refused");
+
+	s.conflen = 0;
+	tally_check(keys_world_state_build(&s, b, sizeof(b)) == 0,
+	    "state: no dom0.conf refused");
+	memcpy(s.conf, "a\0b", 3);
+	s.conflen = 3;
+	tally_check(keys_world_state_build(&s, b, sizeof(b)) == 0,
+	    "state: a dom0.conf with a NUL refused");
+	s.conflen = 12;
+	memcpy(s.conf, "points = on\n", 12);
+	memcpy(s.host, "flo rp", 6);
+	s.hostlen = 6;
+	tally_check(keys_world_state_build(&s, b, sizeof(b)) == 0,
+	    "state: a hostname not a hostname refused");
+	s.hostlen = sizeof(s.host) + 1;
+	tally_check(keys_world_state_build(&s, b, sizeof(b)) == 0,
+	    "state: a hostname too long refused");
+	explicit_bzero(&s, sizeof(s));
+	explicit_bzero(&t, sizeof(t));
+}
+
 int
 main(void)
 {
-	tally_plan(154);
+	tally_plan(165);
 	(void)signal(SIGALRM, SIG_DFL);
 	(void)alarm(WATCHDOG_S);
 	printf("a backup place's keys:\n");
@@ -1145,5 +1271,6 @@ main(void)
 	test_anchor_name();
 	test_phrase();
 	test_world();
+	test_world_state();
 	return (tally_done());
 }

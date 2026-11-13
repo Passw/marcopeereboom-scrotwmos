@@ -783,6 +783,8 @@ help(void)
 	    "  place init USER PLACE PATH  a backup place for USER's home: "
 	    "a disk, NFS or SMB\n"
 	    "  place show USER           where USER's place is, or none\n"
+	    "  place phrase USER         the world's recovery phrase, for "
+	    "paper\n"
 	    "  place list PLACE PATH USER  the place's copies, by the hour\n"
 	    "  place open HOUR PLACE PATH USER  a copy at /mnt/USER/place\n"
 	    "  place restore HOUR PLACE PATH USER  in rescue: USER's home "

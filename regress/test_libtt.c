@@ -34,6 +34,7 @@
 #include "tally.h"
 #include "lib/libsession/mon_place.h"	/* PLACE_REC */
 #include "lib/libsession/mon_points.h"
+#include "lib/libsession/mon_tm.h"	/* TM_NET_* */
 
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -206,7 +207,7 @@ main(void)
 	const char			*why;
 	char				 pass[8] = "";
 
-	tally_plan(52);
+	tally_plan(53);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	fh_store = store;
 	if (mkdtemp(store) == NULL || (t = tt_new(&fh, 1)) == NULL) {
@@ -463,6 +464,7 @@ main(void)
 		 */
 		{
 			struct helper_disk_place	pa, ps;
+			time_t				t0, t1;
 
 			/* a's points on: its job due, the share's after it. */
 			ok = rec_io("a", &ra, 0) == 0;
@@ -513,6 +515,30 @@ main(void)
 			tally_check(ok && (s.place.flags &
 			    HELPER_PLACE_F_NONET) != 0, "another session's "
 			    "place, its job not ended: the share's goes on");
+			/*
+			 * The share's job again, the network there this time
+			 * (the VM never starts here): the world's file sealed
+			 * for it under the share's key, its generation the
+			 * job's time.
+			 */
+			t0 = time(NULL);
+			fh_net = TM_NET_SWITCH;
+			fh_worlds = 0;
+			ok = home_add(t, TT_SHARE_SLOT, TT_SHARE) == 0;
+			past_at = 0;
+			for (i = 0; i < 64 && fh_worlds == 0; i++)
+				tick_past(t);
+			t1 = time(NULL);
+			fh_net = TM_NET_NO;
+			ok = ok && rec_io(TT_SHARE, &rs, 0) == 0 &&
+			    keys_place_open(rs.hdr, sizeof(rs.hdr), NULL,
+			    rs.place.master, &q) == 0;
+			tally_check(ok && fh_worlds > 0 &&
+			    memcmp(fh_world_key, q.home, sizeof(q.home)) == 0 &&
+			    fh_world_gen >= (uint64_t)t0 &&
+			    fh_world_gen <= (uint64_t)t1, "a job's world's "
+			    "file: sealed under the key its header holds, its "
+			    "generation the job's time (%d)", fh_worlds);
 
 		}
 		explicit_bzero(&q, sizeof(q));

@@ -82,6 +82,15 @@ struct tt_host {
 	/* The key of image, a session's home's or TT_SHARE's. */
 	int			(*home_key)(void *, const char *image,
 				    uint8_t *, size_t);
+	/*
+	 * The world's file for a place's job (keys_world_seal under the
+	 * master, which libtt never holds): rec's state, sealed under key,
+	 * the one its header holds (KEYS_HOME_KEY_LEN), with gen, into out.
+	 * KEYS_WORLD_LEN, or 0.
+	 */
+	size_t			(*world)(void *, const struct keys_place_rec *,
+				    const uint8_t *key, uint64_t gen,
+				    uint8_t *out, size_t cap);
 	int			(*screen_hash)(void *, uint8_t *, size_t);
 	int			(*screen_check)(void *, const char *pass,
 				    int *throttled);
