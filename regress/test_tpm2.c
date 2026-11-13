@@ -233,14 +233,16 @@ with_tpm(const char *dev)
 	    t.rc);
 	memset(out, 0xa5, sizeof(out));
 	rc = tpm2_unseal(&t, &s, out, sizeof(out), &len);
-	tally_check(rc != 0 && t.rc != 0 && len == 0 && out[0] == 0,
-	    "unseal: another PCR 8, refused, rc 0x%x", t.rc);
+	tally_check(rc != 0 && TPM2_RC_POLICY_FAIL(t.rc) && len == 0 &&
+	    out[0] == 0, "unseal: another PCR 8, refused, a policy fail, "
+	    "rc 0x%x", t.rc);
 	none_left(fd, "a refused unseal");
 
 	d.priv[d.privlen - 1] ^= 1;
 	rc = tpm2_unseal(&t, &d, out, sizeof(out), &len);
-	tally_check(rc != 0 && t.rc != 0,
-	    "unseal: a changed object, refused, rc 0x%x", t.rc);
+	tally_check(rc != 0 && t.rc != 0 && !TPM2_RC_POLICY_FAIL(t.rc),
+	    "unseal: a changed object, refused, no policy fail, rc 0x%x",
+	    t.rc);
 	none_left(fd, "a refused load");
 
 	explicit_bzero(out, sizeof(out));

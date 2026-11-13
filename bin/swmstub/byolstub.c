@@ -195,17 +195,15 @@ must_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const char *a,
 
 /* The notes the TPM boot shows over the prompt; the prompt repeats them. */
 static const CHAR16	first_boot[] =
-    u"THE TPM HAS NOT LEARNED THIS BOOT YET: A NEW INSTALL OR AN UPDATE.\r\n"
-    u"IT CAN LEARN IT ONLY AFTER THE DISK IS OPEN, SO TYPE YOUR PASSWORD\r\n"
-    u"THIS ONE TIME.  FROM THE NEXT BOOT THE BOX STARTS ON ITS OWN, ITS\r\n"
-    u"SCREEN LOCKED.";
+    u"NOTE: TPM seal missing. Login required to reseal TPM.";
 static const CHAR16	tpm_uncapped[] =
-    u"?TPM ERROR -- THE TPM DID NOT TAKE THE BOOT'S LAST MEASURE: TYPE\r\n"
-    u"YOUR PASSWORD.";
+    u"?TPM ERROR: PCR 8 cap failed";
 static const CHAR16	tpm_refused[] =
-    u"?TPM ERROR -- THE TPM DID NOT OPEN THE DISK.  THE BOOT OR THE TPM\r\n"
-    u"CHANGED: TYPE YOUR PASSWORD.  THE BOX SEALS ITS BOOT AGAIN AFTER, AND\r\n"
-    u"THE NEXT BOOT STARTS ON ITS OWN.";
+    u"?TPM ERROR: disk not opened";
+static const CHAR16	tpm_changed[] =
+    u"?TPM ERROR: disk not opened\r\n"
+    u"WARNING: no install or update since last boot: power off; "
+    u"tampering suspected";
 
 /* Free kernel k's vmlinuz and initrd, if read. */
 static void
@@ -232,8 +230,9 @@ has_tpm_slot(const struct keys_wrap *kw)
 
 /*
  * The TPM's try: ver's sealed KEK unsealed, the master opened with it.
- * 0 with master; 1 when ver has no sealed file (the first boot); -1 when
- * it did not open.
+ * 0 with master; 1 when ver has no sealed file (the first boot); -2 when
+ * the PCRs are not the sealed values (the boot changed); -1 when it did
+ * not open otherwise.
  */
 static int
 tpm_try(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const struct keys_wrap *kw,
@@ -243,16 +242,18 @@ tpm_try(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const struct keys_wrap *kw,
 	uint8_t	kek[KEYS_KEK_LEN];
 	void	*buf;
 	UINTN	len;
-	int	rc = -1;
+	int	rc = -1, u;
 
 	if (path16(path, PATH_MAX16, ver, "/" KEYS_BYOL_TPM_FILE) != 0)
 		return (-1);
 	if (esp_read(image, st, path, TPM2_SEALED_MAX, &buf, &len) !=
 	    EFI_SUCCESS)
 		return (1);
-	if (tpm_unseal(st->BootServices, buf, len, kek, sizeof(kek)) == 0 &&
-	    keys_unwrap_tpm(kw, kek, master) >= 0)
+	u = tpm_unseal(st->BootServices, buf, len, kek, sizeof(kek));
+	if (u == 0 && keys_unwrap_tpm(kw, kek, master) >= 0)
 		rc = 0;
+	else if (u == -2)
+		rc = -2;
 	st->BootServices->FreePool(buf);
 	explicit_bzero(kek, sizeof(kek));
 	stack_wipe();
@@ -341,8 +342,8 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		if (!held) {
 			rc = tpm_try(image, st, &kw, vers[k], master);
 			by_tpm = rc == 0;
-			note = rc == 1 ? first_boot : rc < 0 ? tpm_refused :
-			    (const CHAR16 *)0;
+			note = rc == 1 ? first_boot : rc == -2 ? tpm_changed :
+			    rc < 0 ? tpm_refused : (const CHAR16 *)0;
 		}
 		if (tpm_cap(bs) != 0 && by_tpm) {
 			explicit_bzero(master, sizeof(master));

@@ -585,7 +585,8 @@ void	con_halt(void) __attribute__((noreturn));
  * buffer into KEYS_BYOL_TPM_PCR, what names it in the log; tpm_cap
  * extends it once more, so nothing after it unseals what the boot's
  * values open.  Each 0, or -1: no TPM, or the extend failed.
- * tpm_unseal: the sealed file's KEK, 0, or -1 with kek zero.
+ * tpm_unseal: the sealed file's KEK, 0; -2 with kek zero when the PCRs
+ * are not the sealed values; -1 with kek zero otherwise.
  */
 int	tpm_measure(EFI_BOOT_SERVICES *, const void *, UINTN, const char *what);
 int	tpm_cap(EFI_BOOT_SERVICES *);

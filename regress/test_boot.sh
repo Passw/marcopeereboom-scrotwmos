@@ -358,7 +358,7 @@ else
 	    --expect "USERNAME: " --send marco \
 	    --expect "PASSWORD: " --send-env SWM_TEST_PASS \
 	    --nogo "not sealed" --nogo "seal failed" --done "sealed in /boot/efi"
-	grep -aq 'THE TPM HAS NOT LEARNED THIS BOOT YET' "$WORK/tpm-first.log" &&
+	grep -aq 'NOTE: TPM seal missing. Login required to reseal TPM.' "$WORK/tpm-first.log" &&
 	    [ $TRC -eq 0 ] &&
 	    pass "tpm: the first boot says why, takes the password, seals" ||
 	    { tpm_said first; fail "tpm: the first boot (rc=$TRC)"; }
@@ -389,7 +389,7 @@ else
 	    --expect "USERNAME: " --send marco \
 	    --expect "PASSWORD: " --send-env SWM_TEST_PASS \
 	    --nogo "not sealed" --nogo "seal failed" --done "TPMCHECK end"
-	grep -aq 'THE TPM DID NOT OPEN THE DISK' "$WORK/tpm-changed.log" &&
+	grep -aq 'WARNING: no install or update since last boot: power off; tampering suspected' "$WORK/tpm-changed.log" &&
 	    grep -aq 'sealed in /boot/efi' "$WORK/tpm-changed.log" &&
 	    [ $TRC -eq 0 ] &&
 	    pass "tpm: a changed command line is refused, asked, sealed again" ||

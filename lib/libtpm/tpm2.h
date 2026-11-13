@@ -48,6 +48,12 @@
  * disk only makes the unseal fail, the policy is in the object.
  */
 #define TPM2_SEALED_VERSION	1
+
+/*
+ * A response code that is TPM_RC_POLICY_FAIL, any session's: a policy
+ * not met, as an unseal whose PCRs are not the sealed values gives.
+ */
+#define TPM2_RC_POLICY_FAIL(rc)	(((rc) & 0x080) != 0 && ((rc) & 0x03f) == 0x01d)
 #define TPM2_SEALED_MAX		(1 + 4 + 2 + TPM2_PUB_MAX + 2 + TPM2_PRIV_MAX)
 
 /*

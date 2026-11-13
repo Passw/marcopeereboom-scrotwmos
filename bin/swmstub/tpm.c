@@ -106,8 +106,11 @@ tpm_unseal(EFI_BOOT_SERVICES *bs, const void *file, UINTN len, UINT8 *kek,
 	tpm2_init(&t, xfer, p);
 	if (tpm2_unseal(&t, &s, kek, kek_len, &got) == 0 && got == kek_len)
 		rc = 0;
-	else
+	else {
 		explicit_bzero(kek, kek_len);
+		if (TPM2_RC_POLICY_FAIL(t.rc))
+			rc = -2;
+	}
 	explicit_bzero(&t, sizeof(t));
 	return (rc);
 }
