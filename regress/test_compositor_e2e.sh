@@ -27,7 +27,7 @@ LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
 XCLIENT="$(dirname "$TEST_CLIENT")/x11_test_client"
 
-PLAN=131
+PLAN=137
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -258,11 +258,13 @@ echo ""
 echo "--- test 2: client surface through full pipeline ---"
 
 # Launch test client connected to scrotwmd's wayland.  Long duration:
-# this window stays alive through the whole visual tour below.
+# this window stays alive through the whole visual tour below, until
+# test 10 kills it.  The tour runs past 120 s; with less, the window
+# was gone by itself, and test 10 saw no cleanup.
 env -u DISPLAY \
 WAYLAND_DISPLAY="$SWD_SOCKET" \
 XDG_RUNTIME_DIR="$WORKDIR" \
-"$TEST_CLIENT" -t "e2e-test" -d 120000 > "$WORKDIR/client.out" 2>"$WORKDIR/client.err" &
+"$TEST_CLIENT" -t "e2e-test" -d 600000 > "$WORKDIR/client.out" 2>"$WORKDIR/client.err" &
 CLIENT_PID=$!
 
 # Wait for the compositor to log that it received the surface via bus.
@@ -2661,6 +2663,126 @@ else
 		fail "9x: another X11 window has its close while Chromium is up"
 		;;
 	esac
+fi
+
+# ── Test 9w: the pointer goes off an open menu ──────────────────────
+#
+# An open menu's grab cleared the pointer focus on every other
+# program's surface (xdg_pointer_grab_enter): with gvim's menu open,
+# Firefox had no hover, no scroll and no click, and the click that
+# closed the menu was lost.  The menu stays open while the pointer is
+# on the other window, which has the hover and the scroll; a click
+# there closes the menu and reaches the window.  In a session
+# (scrotwmd) and on the host (byol's windows).
+echo ""
+echo "--- test 9w: the pointer goes off an open menu ---"
+
+# mp_leg <socket> <what>: two windows on socket, a menu open in the
+# one on the left, the pointer to the right one, a scroll and a click.
+mp_leg() {
+	_ps="$1"; _pw="$2"
+	exec 8<> "$MPWORK/$_pw.a.cmd"
+	exec 9<> "$MPWORK/$_pw.b.cmd"
+	leg_spawn "$MPWORK" "$_ps" "$TESTAPP" -t first -d 30000 \
+	    < "$MPWORK/$_pw.a.cmd" > "$MPWORK/$_pw.a.log" &
+	MPA=$!
+	leg_started "$MPA"
+	wait_log '^CONFIGURED .*tiled' "$MPWORK/$_pw.a.log" 50 || true
+	leg_spawn "$MPWORK" "$_ps" "$TESTAPP" -t second -d 30000 \
+	    < "$MPWORK/$_pw.b.cmd" > "$MPWORK/$_pw.b.log" &
+	MPB=$!
+	leg_started "$MPB"
+	wait_log '^CONFIGURED .*tiled' "$MPWORK/$_pw.b.log" 50 || true
+	sleep 0.5
+	mpenv "$WLRCTL" pointer move -9000 -9000 || true
+	mpenv "$WLRCTL" pointer move 320 400 || true
+	mpenv "$WLRCTL" pointer click left || true
+	# The menu's window: the one the click on the left reached.
+	if wait_log '^BUTTON .* release' "$MPWORK/$_pw.a.log" 20; then
+		_pm=a; _po=b; echo popup >&8
+	else
+		_pm=b; _po=a; echo popup >&9
+	fi
+	wait_log '^POPUP_MAPPED' "$MPWORK/$_pw.$_pm.log" 50 || true
+
+	_pe=$(lines_matching "$MPWORK/$_pw.$_po.log" '^POINTER_ENTER')
+	mpenv "$WLRCTL" pointer move 640 0 || true
+	if grep -q '^POPUP_MAPPED' "$MPWORK/$_pw.$_pm.log" &&
+	    wait_lines_above "$MPWORK/$_pw.$_po.log" '^POINTER_ENTER' \
+	    "$_pe" 50; then
+		pass "$_pw: the pointer enters the other window"
+	else
+		grep -v COMMITTED "$MPWORK/$_pw.a.log" "$MPWORK/$_pw.b.log" |
+		    sed 's/^/    /' | tail -8
+		fail "$_pw: the pointer enters the other window"
+	fi
+
+	_pa=$(lines_matching "$MPWORK/$_pw.$_po.log" '^AXIS')
+	mpenv "$WLRCTL" pointer scroll 5 0 || true
+	if wait_lines_above "$MPWORK/$_pw.$_po.log" '^AXIS' "$_pa" 50 &&
+	    grep -q '^POPUP_MAPPED' "$MPWORK/$_pw.$_pm.log" &&
+	    ! grep -q '^POPUP_DONE' "$MPWORK/$_pw.$_pm.log"; then
+		pass "$_pw: a scroll reaches it, the menu stays open"
+	else
+		fail "$_pw: a scroll reaches it, the menu stays open"
+	fi
+
+	_pb=$(lines_matching "$MPWORK/$_pw.$_po.log" '^BUTTON .* press')
+	mpenv "$WLRCTL" pointer click left || true
+	if wait_lines_above "$MPWORK/$_pw.$_po.log" '^BUTTON .* press' \
+	    "$_pb" 50 &&
+	    wait_log '^POPUP_DONE' "$MPWORK/$_pw.$_pm.log" 50; then
+		pass "$_pw: a click there closes the menu and reaches it"
+	else
+		grep -v COMMITTED "$MPWORK/$_pw.a.log" "$MPWORK/$_pw.b.log" |
+		    sed 's/^/    /' | tail -8
+		fail "$_pw: a click there closes the menu and reaches it"
+	fi
+	exec 8>&- 9>&-
+	leg_stop "$MPA"
+	leg_stop "$MPB"
+}
+
+if [ -z "$WLRCTL" ] || [ ! -x "$TESTAPP" ]; then
+	skip_note "need wlrctl and wl_testapp" 6
+else
+	MPWORK=$(mktemp -d)
+	leg_dir "$MPWORK"
+	cat > "$MPWORK/swm.conf" <<EOF2
+bar_enabled		= 0
+wayland_output_width	= 1280
+wayland_output_height	= 800
+session_isolation[pop]	= none
+session_daemon[pop]	= $SCROTWMD
+session_default		= pop
+EOF2
+	WLR_BACKENDS=headless \
+	WLR_RENDERER="${WLR_RENDERER:-pixman}" \
+	XDG_RUNTIME_DIR="$MPWORK" \
+	"$SWM_WL" -f "$MPWORK/swm.conf" > "$MPWORK/wm.log" 2>&1 &
+	MPWM=$!
+	leg_started "$MPWM"
+	mpenv() {
+		env -u DISPLAY WAYLAND_DISPLAY="$MPHOST" \
+		    XDG_RUNTIME_DIR="$MPWORK" "$@" 2>> "$MPWORK/wm.log"
+	}
+	MPHOST=$(wl_socket "$MPWORK/wm.log" "$MPWORK" 100) || true
+	wait_log "wayland socket:" "$MPWORK/wm.log" 100 || true
+	MPSOCK=$(sed -n 's/.*wayland socket: //p' "$MPWORK/wm.log" | head -1)
+	if [ -z "$MPHOST" ] || [ -z "$MPSOCK" ]; then
+		tail -5 "$MPWORK/wm.log" | sed 's/^/    /'
+		for _pw in session host; do
+			fail "$_pw: the pointer enters the other window"
+			fail "$_pw: a scroll reaches it, the menu stays open"
+			fail "$_pw: a click there closes the menu and reaches it"
+		done
+	else
+		mkfifo "$MPWORK/session.a.cmd" "$MPWORK/session.b.cmd" \
+		    "$MPWORK/host.a.cmd" "$MPWORK/host.b.cmd"
+		mp_leg "$MPSOCK" session
+		mp_leg "$MPHOST" host
+	fi
+	leg_stop "$MPWM"
 fi
 
 # ── Test 10: surface cleanup on client exit ──────────────────────────

@@ -196,9 +196,8 @@ static struct wlr_compositor		*wl_compositor;
 static struct wlr_scene			*scene;
 static struct wlr_scene_tree		*surface_tree;
 /*
- * The surface the host's pointer is over: set on ENTER, so a motion or
- * button — which the host sends without a surface id — knows which
- * window its coordinates belong to.
+ * The window the host's pointer was last over, NULL for none: a LEAVE
+ * of another window leaves the pointer where it is.
  */
 static struct swd_surface		*ptr_ss;
 static struct wlr_scene_output_layout	*scene_layout;
@@ -1375,6 +1374,21 @@ bus_handle_key(struct bus_msg *msg)
 }
 
 /*
+ * An open menu's grab of the pointer, NULL with none.
+ */
+static struct wlr_xdg_popup_grab *
+menu_grab(void)
+{
+	struct wlr_xdg_popup_grab	*g;
+
+	wl_list_for_each(g, &xdg_shell->popup_grabs, link)
+		if (g->seat == seat &&
+		    seat->pointer_state.grab == &g->pointer_grab)
+			return (g);
+	return (NULL);
+}
+
+/*
  * Deliver a host pointer position to the client under it, at correct
  * surface-local coordinates.
  *
@@ -1394,21 +1408,32 @@ bus_handle_key(struct bus_msg *msg)
  * wlr_scene_node_at finds the surface there (subsurface included) and
  * returns the coordinates in that surface's own frame, which is what
  * the seat wants.  One path for every guest surface, CSD or not.
+ *
+ * The window is the one the host's pointer is over, named in the
+ * message, not the one the host's ENTER gave the keys: the host sends
+ * a motion onto another window before that window's ENTER, so the
+ * motion was mapped onto the window left, and the window under the
+ * pointer had no enter until the next motion.
  */
 static void
-pointer_deliver(double gx, double gy, int has_button, uint32_t button,
-    uint32_t state)
+pointer_deliver(uint64_t surface_id, double gx, double gy, int has_button,
+    uint32_t button, uint32_t state)
 {
+	struct swd_surface		*ss;
 	struct wlr_scene_node		*node;
 	struct wlr_scene_buffer		*sbuf;
 	struct wlr_scene_surface	*ssurf;
+	struct wlr_xdg_popup_grab	*g;
 	int				 nx, ny;
 	double				 sx, sy;
+	bool				 other;
 
-	if (ptr_ss == NULL || ptr_ss->scene_tree == NULL)
+	ss = surface_find(surface_id);
+	if (ss == NULL || !ss->mapped || ss->scene_tree == NULL)
 		return;
-	if (!wlr_scene_node_coords(&ptr_ss->scene_tree->node, &nx, &ny))
+	if (!wlr_scene_node_coords(&ss->scene_tree->node, &nx, &ny))
 		return;
+	ptr_ss = ss;
 
 	node = wlr_scene_node_at(&scene->tree.node,
 	    (double)nx + gx, (double)ny + gy, &sx, &sy);
@@ -1425,9 +1450,29 @@ pointer_deliver(double gx, double gy, int has_button, uint32_t button,
 		return;
 	}
 
-	/* notify_enter is idempotent: it re-enters only on a surface change. */
-	wlr_seat_pointer_notify_enter(seat, ssurf->surface, sx, sy);
+	/*
+	 * notify_enter is idempotent: it re-enters only on a surface
+	 * change.  Past an open menu's grab when the surface is another
+	 * program's: the grab clears the pointer focus there
+	 * (xdg_pointer_grab_enter), so with one program's menu open
+	 * another had no hover, scroll or click.  The menu stays open, as
+	 * it does for the keys.  A held button keeps the grab's way: the
+	 * press's surface has the pointer until the release.
+	 */
+	g = menu_grab();
+	other = g != NULL &&
+	    wl_resource_get_client(ssurf->surface->resource) != g->client;
+	if (other && seat->pointer_state.button_count == 0)
+		wlr_seat_pointer_enter(seat, ssurf->surface, sx, sy);
+	else
+		wlr_seat_pointer_notify_enter(seat, ssurf->surface, sx, sy);
 	wlr_seat_pointer_notify_motion(seat, now_msec(), sx, sy);
+	/*
+	 * A press outside the menu's program closes the menu (popup_done)
+	 * and goes on to the surface under the pointer.
+	 */
+	if (has_button && state == WL_POINTER_BUTTON_STATE_PRESSED && other)
+		wlr_seat_pointer_end_grab(seat);
 	if (has_button)
 		wlr_seat_pointer_notify_button(seat, now_msec(), button, state);
 	wlr_seat_pointer_notify_frame(seat);
@@ -1441,13 +1486,15 @@ bus_handle_pointer(struct bus_msg *msg)
 	button = (uint32_t)msg->u.pointer.button;
 
 	if (button == 0) {
-		pointer_deliver((double)msg->u.pointer.x,
+		pointer_deliver(msg->u.pointer.surface_id,
+		    (double)msg->u.pointer.x,
 		    (double)msg->u.pointer.y, 0, 0, 0);
 	} else {
 		state = (msg->u.pointer.state == BUS_BTN_PRESSED) ?
 		    WL_POINTER_BUTTON_STATE_PRESSED :
 		    WL_POINTER_BUTTON_STATE_RELEASED;
-		pointer_deliver((double)msg->u.pointer.x,
+		pointer_deliver(msg->u.pointer.surface_id,
+		    (double)msg->u.pointer.x,
 		    (double)msg->u.pointer.y, 1, button, state);
 	}
 }
@@ -1495,24 +1542,21 @@ bus_handle_enter(struct bus_msg *msg)
 	 */
 	memset(&mods, 0, sizeof(mods));
 	wlr_seat_keyboard_enter(seat, surface, NULL, 0, &mods);
-
-	/*
-	 * The window the host's pointer coordinates now belong to.  Pointer
-	 * focus itself is set by the first motion/button through
-	 * pointer_deliver(), which hit-tests the scene for the real surface
-	 * (this window or a subsurface) at correct surface-local
-	 * coordinates -- a fixed center would be both the wrong surface and
-	 * the wrong offset for a CSD client.
-	 */
-	ptr_ss = ss;
 }
 
 static void
 bus_handle_leave(struct bus_msg *msg)
 {
-	(void)msg;
-	ptr_ss = NULL;
 	wlr_seat_keyboard_clear_focus(seat);	/* past any grab, as an enter */
+	/*
+	 * The pointer leaves with the keys only from the window it is on:
+	 * the host sends the motion onto the next window before this
+	 * window's LEAVE.
+	 */
+	if (ptr_ss == NULL ||
+	    ptr_ss != surface_find(msg->u.enter_leave.surface_id))
+		return;
+	ptr_ss = NULL;
 	wlr_seat_pointer_notify_clear_focus(seat);
 	wlr_seat_pointer_notify_frame(seat);
 }

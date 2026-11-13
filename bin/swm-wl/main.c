@@ -5683,6 +5683,62 @@ new_kb_shortcuts_inhibitor_handler(struct wl_listener *listener, void *data)
 }
 
 /*
+ * An open menu's grab of the pointer, NULL with none.
+ */
+static struct wlr_xdg_popup_grab *
+menu_grab(void)
+{
+	struct wlr_xdg_popup_grab	*g;
+
+	wl_list_for_each(g, &xdg_shell->popup_grabs, link)
+		if (g->seat == seat &&
+		    seat->pointer_state.grab == &g->pointer_grab)
+			return (g);
+	return (NULL);
+}
+
+/*
+ * The pointer enters the surface under it, past an open menu's grab.
+ * The grab clears the pointer focus on another program's surface
+ * (xdg_pointer_grab_enter): with gvim's menu open, Firefox had no
+ * hover, scroll or click.  The menu stays open, as it does for the
+ * keys.  A held button keeps the grab's way: the press's surface has
+ * the pointer until the release.
+ */
+static void
+pointer_enter(struct wlr_surface *surface, double sx, double sy)
+{
+	struct wlr_xdg_popup_grab	*g;
+
+	g = menu_grab();
+	if (g != NULL && seat->pointer_state.button_count == 0 &&
+	    wl_resource_get_client(surface->resource) != g->client)
+		wlr_seat_pointer_enter(seat, surface, sx, sy);
+	else
+		wlr_seat_pointer_notify_enter(seat, surface, sx, sy);
+}
+
+/*
+ * A press outside an open menu's program closes the menu (popup_done)
+ * and the press goes on to the surface under the pointer.  The grab
+ * ends a menu only on a press over no surface (xdg_pointer_grab_button),
+ * now that the pointer enters another program's surface.  surface is
+ * the seat's surface under the pointer, NULL for none or a bus window.
+ */
+static void
+menu_press_outside(struct wlr_surface *surface)
+{
+	struct wlr_xdg_popup_grab	*g;
+
+	if ((g = menu_grab()) == NULL)
+		return;
+	if (surface != NULL &&
+	    wl_resource_get_client(surface->resource) == g->client)
+		return;
+	wlr_seat_pointer_end_grab(seat);
+}
+
+/*
  * Re-evaluate pointer focus after the scene graph changes (e.g. a new
  * window maps and is raised on top of the surface that previously held
  * pointer focus).  Without this, the new surface never receives
@@ -5721,7 +5777,7 @@ recheck_pointer_focus(void)
 	}
 
 	if (surface != NULL)
-		wlr_seat_pointer_notify_enter(seat, surface, sx, sy);
+		pointer_enter(surface, sx, sy);
 	else {
 		cursor_shape("default");
 		wlr_seat_pointer_notify_clear_focus(seat);
@@ -5900,7 +5956,7 @@ process_cursor_motion(uint32_t time)
 	}
 
 	if (surface != NULL) {
-		wlr_seat_pointer_notify_enter(seat, surface, sx, sy);
+		pointer_enter(surface, sx, sy);
 		wlr_seat_pointer_notify_motion(seat, time, sx, sy);
 	} else {
 		wlr_seat_pointer_notify_clear_focus(seat);
@@ -6143,6 +6199,8 @@ passthrough:
 
 		if (!session_locked() && btn_ww != NULL &&
 		    wl_win_is_bus(btn_ww)) {
+			if (event->state == WL_POINTER_BUTTON_STATE_PRESSED)
+				menu_press_outside(NULL);
 			/* Window-geometry-relative coordinates. */
 			bsx = cursor->x - btn_ww->w.g.x;
 			bsy = cursor->y - btn_ww->w.g.y;
@@ -6151,6 +6209,9 @@ passthrough:
 			    bsx, bsy,
 			    event->button, event->state);
 		} else {
+			if (event->state == WL_POINTER_BUTTON_STATE_PRESSED)
+				menu_press_outside(
+				    seat->pointer_state.focused_surface);
 			wlr_seat_pointer_notify_button(seat,
 			    event->time_msec,
 			    event->button, event->state);
