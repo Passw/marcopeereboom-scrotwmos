@@ -337,24 +337,44 @@ part_name(const char *disk, int n)
 	return (xasprintf("%s%s%d", disk, digit ? "p" : "", n));
 }
 
+/* The uuid a command line's rd.luks.uuid names: install.h. */
+int
+plan_luks_uuid(FILE *f, char *uuid, size_t cap)
+{
+	char	 line[4096], *u;
+	size_t	 n;
+
+	if (fgets(line, sizeof(line), f) == NULL ||
+	    (u = strstr(line, "rd.luks.uuid=")) == NULL)
+		return (-1);
+	u += strlen("rd.luks.uuid=");
+	if ((n = strcspn(u, " \t\n")) == 0 || n >= cap)
+		return (-1);
+	memcpy(uuid, u, n);
+	uuid[n] = '\0';
+	return (0);
+}
+
 /*
- * The ESP made vfat; a dom0's backup disk, when named, erased whole and
- * made one xfs of the UUID given (its place's address names it); and the
- * swap named filled with ciphertext under a key
- * read from /dev/urandom and never kept (the key size is what is read), so
- * what is used and what is not look alike.  "-" fills nothing: there is no
+ * The ESP made vfat, of the volume id given (byol's fstab names it), or
+ * of mkfs's own with "-"; a dom0's backup disk, when named, erased whole
+ * and made one xfs of the UUID given (its place's address names it); and
+ * the swap named filled with ciphertext under a key read from
+ * /dev/urandom and never kept (the key size is what is read), so what is
+ * used and what is not look alike.  "-" fills nothing: there is no
  * swap, or it is left as it was (swap_fill = no).  After the fill udev is
  * let settle, which may still hold the mapping (a settle that fails or
  * times out is no reason to stop), and the mapping is closed; one
  * cryptsetup still knows after that is closed once more and stops the
  * step, and so the install.  Until that close, a failure -- the close's
  * own included -- settles and closes it (the EXIT trap):
- *   <esp> <swap to fill|-> [<backup disk> <its uuid>]
+ *   <esp> <its volume id|-> <swap to fill|-> [<backup disk> <its uuid>]
  */
 static const char	format_script[] =
 	"set -eu\n"
-	"esp=$1 swap=$2 bk=${3:--} bku=${4:-}\n"
-	"mkfs.vfat -F 32 -n " INSTALL_LABEL_ESP " \"$esp\" >/dev/null\n"
+	"esp=$1 espid=$2 swap=$3 bk=${4:--} bku=${5:-}\n"
+	"if [ \"$espid\" = - ]; then set --; else set -- -i \"$espid\"; fi\n"
+	"mkfs.vfat -F 32 \"$@\" -n " INSTALL_LABEL_ESP " \"$esp\" >/dev/null\n"
 	"if [ \"$bk\" != - ]; then\n"
 	"\twipefs -a -q \"$bk\"\n"
 	"\tmkfs.xfs -q -f -m uuid=\"$bku\" \"$bk\"\n"
@@ -385,8 +405,9 @@ step_head(struct plan *p, char *heading)
 int
 plan_compute(const struct install_answer *ans, const char *disk,
     const char *target, const char *tool, const char *rel, const char *conf,
-    const char *passphrase, const char *luks_uuid, unsigned long swap_mib,
-    const char *swap_uuid, struct plan *p)
+    const char *passphrase, const char *luks_uuid, const char *root_uuid,
+    const char *esp_id, unsigned long swap_mib, const char *swap_uuid,
+    struct plan *p)
 {
 	char		*tree = xasprintf("%s/" APPLIANCE_BYOL_NAME, rel);
 	char		*own = xasprintf("%s/" APPLIANCE_REPO_NAME, rel);
@@ -403,7 +424,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	char		*bootx64 = xasprintf("%s/boot/efi/EFI/BOOT/BOOTX64.EFI",
 			    target);
 	char		*zone = xasprintf("/usr/share/zoneinfo/%s", ans->timezone);
-	char		*creds;
+	char		*creds, *xfsuuid = NULL, *espuuid = NULL, *u;
 	int		 rc = -1;
 	/*
 	 * byol is always encrypted: the root partition becomes a LUKS2
@@ -420,11 +441,22 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	char		*rootdev = xasprintf("/dev/mapper/%s", mapname);
 
 	memset(p, 0, sizeof(*p));
-	if (passphrase == NULL || luks_uuid == NULL ||
+	if (passphrase == NULL || luks_uuid == NULL || root_uuid == NULL ||
+	    esp_id == NULL || strlen(esp_id) != 8 ||
 	    (swap_mib != 0 && swap_uuid == NULL)) {
-		warnx("byol: no password, no LUKS uuid or no swap uuid");
+		warnx("byol: no password, no LUKS, root or ESP id, or no swap "
+		    "uuid");
 		goto out;
 	}
+	/*
+	 * The filesystems by the ids pinned: the root xfs's UUID (mkfs.xfs
+	 * -m uuid=), the ESP's volume id (mkfs.vfat -i), named as blkid
+	 * names it, XXXX-XXXX in capitals.
+	 */
+	xfsuuid = xasprintf("uuid=%s", root_uuid);
+	espuuid = xasprintf("%.4s-%.4s", esp_id, esp_id + 4);
+	for (u = espuuid; *u != '\0'; u++)
+		*u = (char)toupper((unsigned char)*u);
 
 	/*
 	 * The disk: a GPT with an ESP, swap when asked, and one root, /boot
@@ -475,7 +507,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * new key from /dev/urandom at each boot (crypttab, below).
 	 */
 	step_cmd(p, "format the ESP, fill the swap", NULL, "sh", "-c",
-	    format_script, "format", esp, swap != NULL &&
+	    format_script, "format", esp, esp_id, swap != NULL &&
 	    strcmp(ans->swap_fill, "yes") == 0 ? swap : "-", (char *)NULL);
 	p->step[p->n - 1].clean = 1;
 	step_head(p, swap == NULL ? xstrdup("Formatting: boot, encrypted "
@@ -517,8 +549,8 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	    (char *)NULL);
 	step_mark_secret(p);
 	step_cmd(p, "format the root (xfs)", NULL,
-	    "mkfs.xfs", "-q", "-f", "-L", INSTALL_LABEL_ROOT, rootdev,
-	    (char *)NULL);
+	    "mkfs.xfs", "-q", "-f", "-m", xfsuuid, "-L", INSTALL_LABEL_ROOT,
+	    rootdev, (char *)NULL);
 
 	step_cmd(p, "mount the root", NULL,
 	    "mount", rootdev, target, (char *)NULL);
@@ -583,17 +615,17 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	p->step[p->n - 1].ignore_fail = 1;
 
 	/*
-	 * fstab and the kernel's command line reference the filesystem
-	 * labels, not UUIDs, so nothing here depends on a value a command
-	 * produced.  The ESP holds the stub's keys: root's alone.
+	 * fstab and the kernel's command line name the filesystems by the
+	 * ids pinned: nothing here depends on a value a command produced,
+	 * and another disk's labels (another install's, beside this one)
+	 * never stand in.  The ESP holds the stub's keys: root's alone.
 	 */
-	step_write(p, "write fstab (by label)",
+	step_write(p, "write fstab (by UUID)",
 	    xasprintf("%s/etc/fstab", target),
 	    xasprintf("# /etc/fstab -- generated by swmtool install\n"
-	    "LABEL=" INSTALL_LABEL_ROOT "  /          xfs   defaults"
-	    "          0 1\n"
-	    "LABEL=" INSTALL_LABEL_ESP "        /boot/efi  vfat  "
-	    "noatime,umask=0077  0 2\n%s", swap != NULL ?
+	    "UUID=%s  /          xfs   defaults          0 1\n"
+	    "UUID=%s  /boot/efi  vfat  noatime,umask=0077  0 2\n%s",
+	    root_uuid, espuuid, swap != NULL ?
 	    "/dev/mapper/" PLAN_SWAP_MAPPER "  none  swap  defaults,nofail"
 	    "  0 0\n" : ""), 0644);
 	/*
@@ -619,7 +651,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 
 	{
 		/*
-		 * The stub's command line: the root by its label; the
+		 * The stub's command line: the root by its UUID; the
 		 * container by its pinned UUID, opened by dracut with the
 		 * root's key from the stub's initrd; the answer's serial
 		 * console beside tty0, so real glass still works.
@@ -633,10 +665,10 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		    "mkdir", "-p", kdir, (char *)NULL);
 		step_write(p, "write the kernel's command line",
 		    xasprintf("%s/cmdline", kdir),
-		    xasprintf("root=LABEL=" INSTALL_LABEL_ROOT
-		    " ro quiet loglevel=3 video=efifb:nobgrt%s rd.luks.uuid=%s"
-		    " rd.luks.key=" KEYS_ROOTKEY_PATH ":/\n",
-		    cons, luks_uuid), 0644);
+		    xasprintf("root=UUID=%s ro quiet loglevel=3 "
+		    "video=efifb:nobgrt%s rd.luks.uuid=%s rd.luks.key="
+		    KEYS_ROOTKEY_PATH ":/\n", root_uuid, cons, luks_uuid),
+		    0644);
 		free(cons);
 		free(kdir);
 	}
@@ -796,6 +828,8 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	free(xbpsd);
 	free(bootx64);
 	free(zone);
+	free(xfsuuid);
+	free(espuuid);
 	return (rc);
 }
 
@@ -998,7 +1032,7 @@ plan_appliance(const char *disk, const struct appliance_disk *d,
 		    d->swap_mib, d->swap_fill ? ", random fill" : "",
 		    d->backup != NULL ? ", backup disk" : "");
 	step_cmd(p, fdesc, NULL, "sh", "-c", format_script, "format",
-	    d->esp, fill, d->backup, d->backup_uuid, (char *)NULL);
+	    d->esp, "-", fill, d->backup, d->backup_uuid, (char *)NULL);
 	p->step[p->n - 1].clean = 1;
 	free(fdesc);
 

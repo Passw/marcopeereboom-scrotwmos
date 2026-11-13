@@ -48,6 +48,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -853,4 +854,45 @@ esp_pick(const char *sysroot, const char *devroot, FILE *in, FILE *out,
 		return (-2);
 	}
 	return (0);
+}
+
+/* byol's root on its ESP's disk, by the uuid pinned: install.h. */
+int
+disk_luks_part(const char *diskdir, const char *devroot, const char *uuid,
+    char *dev, size_t cap)
+{
+	const char	*name = strrchr(diskdir, '/');
+	DIR		*d;
+	struct dirent	*e;
+	size_t		 nlen, len = 0;
+	int		 found = 0;
+
+	name = name != NULL ? name + 1 : diskdir;
+	nlen = strlen(name);
+	if ((d = opendir(diskdir)) == NULL) {
+		warn("%s", diskdir);
+		return (-1);
+	}
+	while ((e = readdir(d)) != NULL) {
+		char	 p[PATH_MAX], fn[DOM0_LABEL_MAX];
+
+		if (strncmp(e->d_name, name, nlen) != 0 ||
+		    e->d_name[nlen] == '\0' || snprintf(p, sizeof(p),
+		    "%s/%s", devroot, e->d_name) >= (int)sizeof(p) ||
+		    dom0_label_of(p, DOM0_LABEL_LUKS_UUID, fn) != 0 ||
+		    strcasecmp(fn, uuid) != 0)
+			continue;
+		if (found++ == 0)
+			len = (size_t)snprintf(dev, cap, "%s", p);
+	}
+	(void)closedir(d);
+	if (found == 1 && len < cap)
+		return (0);
+	if (found == 0)
+		warnx("%s: no LUKS root %s", name, uuid);
+	else if (found > 1)
+		warnx("%s: %d LUKS roots %s", name, found, uuid);
+	else
+		warnx("%s: name too long", name);
+	return (-1);
 }

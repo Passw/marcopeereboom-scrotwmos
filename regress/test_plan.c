@@ -28,6 +28,7 @@
 
 #include <err.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +40,9 @@
 #define WATCHDOG_S	20
 #define UUID		"abcd1234-0000-4000-8000-0123456789ab"
 #define SWAPUUID	"5a5a5a5a-0000-4000-8000-0123456789ab"
+/* The ids the caller pins: the root xfs's UUID, the ESP's volume id. */
+#define RU		"0123abcd-0000-4000-8000-00000000beef"
+#define EI		"a1b2c3d4"
 
 
 static void
@@ -151,7 +155,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_rc;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(75);
+	tally_plan(77);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -175,7 +179,8 @@ main(void)
 
 	ans = answer_from(good);
 	tally_check(plan_compute(ans, "/dev/vda", "/mnt", "/opt/swmtool",
-	    "/rel", "# the config\n", "s3kr1t", UUID, 2048, SWAPUUID, &p) == 0,
+	    "/rel", "# the config\n", "s3kr1t", UUID, RU, EI, 2048, SWAPUUID,
+	    &p) == 0,
 	    "plan_compute succeeds");
 
 	/* --- partition --- */
@@ -203,14 +208,19 @@ main(void)
 				i_fmt = (int)k;
 		tally_check(i_fmt >= 0 && cmd_has(&p.step[i_fmt],
 		    "/dev/vda2") && strstr(p.step[i_fmt].argv[2],
-		    "mkfs.vfat -F 32 -n " INSTALL_LABEL_ESP) != NULL,
-		    "the ESP is vfat, on vda1; the swap, vda2, filled");
+		    "mkfs.vfat -F 32 \"$@\" -n " INSTALL_LABEL_ESP) != NULL &&
+		    strcmp(p.step[i_fmt].argv[4], "/dev/vda1") == 0 &&
+		    strcmp(p.step[i_fmt].argv[5], EI) == 0,
+		    "the ESP is vfat, on vda1, its volume id pinned; the swap, "
+		    "vda2, filled");
 	}
 	i_mkroot = find_cmd(&p, "mkfs.xfs");
 	tally_check(i_mkroot >= 0 &&
 	    cmd_has(&p.step[i_mkroot], "/dev/mapper/swmroot-vda3") &&
-	    cmd_has(&p.step[i_mkroot], INSTALL_LABEL_ROOT),
-	    "the root is xfs, on vda3's mapper, labelled void-root");
+	    cmd_has(&p.step[i_mkroot], INSTALL_LABEL_ROOT) &&
+	    cmd_has(&p.step[i_mkroot], "uuid=" RU),
+	    "the root is xfs, on vda3's mapper, labelled void-root, its UUID "
+	    "pinned");
 	/* No boot loader reads the xfs: mkfs.xfs's own features. */
 	tally_check(i_mkroot >= 0 && !cmd_has(&p.step[i_mkroot],
 	    "exchange=0,nrext64=0") && !cmd_has(&p.step[i_mkroot], "parent=0"),
@@ -257,12 +267,13 @@ main(void)
 		    "ignored");
 	}
 
-	/* --- fstab by label, not UUID --- */
+	/* --- fstab by the pinned ids, not labels --- */
 	i_fstab = find_write(&p, "/etc/fstab");
 	tally_check(i_fstab >= 0 &&
-	    strstr(p.step[i_fstab].content, "LABEL=" INSTALL_LABEL_ROOT) &&
-	    strstr(p.step[i_fstab].content, "LABEL=" INSTALL_LABEL_ESP),
-	    "fstab references the filesystem labels, not UUIDs");
+	    strstr(p.step[i_fstab].content, "UUID=" RU "  /  ") &&
+	    strstr(p.step[i_fstab].content, "UUID=A1B2-C3D4  /boot/efi") &&
+	    strstr(p.step[i_fstab].content, "LABEL=") == NULL,
+	    "fstab names the root and the ESP by their pinned ids");
 	/*
 	 * --- the swap: its partition by a pinned uuid, a new key at each
 	 * boot (crypttab, its line alone), in fstab ---
@@ -446,7 +457,7 @@ main(void)
 		int			 same = 1;
 
 		tally_check(plan_compute(ans4, "/dev/vda", "/mnt", "t", "r",
-		    "c", "s3kr1t", UUID, 0, NULL, &sp) == 0,
+		    "c", "s3kr1t", UUID, RU, EI, 0, NULL, &sp) == 0,
 		    "plan_compute succeeds with sessions");
 		/* After the config and its record (fill byol-generated). */
 		at = (size_t)find_write(&sp, "/etc/scrotwmos/swm-wl.conf") + 2;
@@ -487,7 +498,7 @@ main(void)
 		int			 nd = 0;
 
 		tally_check(plan_compute(ans6, "/dev/vda", "/mnt", "t", "r",
-		    "c", "s3kr1t", UUID, 0, NULL, &sp) == 0,
+		    "c", "s3kr1t", UUID, RU, EI, 0, NULL, &sp) == 0,
 		    "plan_compute succeeds, dark by default");
 		for (k = 0; k < sp.n; k++) {
 			const struct step	*st = &sp.step[k];
@@ -516,7 +527,7 @@ main(void)
 		int			 ig;
 
 		tally_check(plan_compute(ans2, "/dev/vda", "/mnt", "t", "r",
-		    "c", "s3kr1t", UUID, 0, NULL, &sp) == 0,
+		    "c", "s3kr1t", UUID, RU, EI, 0, NULL, &sp) == 0,
 		    "plan_compute succeeds with a serial console");
 		ig = find_write(&sp, "/mnt/etc/kernel/cmdline");
 		tally_check(ig >= 0 && strstr(sp.step[ig].content,
@@ -532,14 +543,57 @@ main(void)
 		answer_free(ans2);
 	}
 
+	/*
+	 * The root's uuid back from a command line (plan_luks_uuid), as
+	 * update and session read it from the ESP's: the one rd.luks.uuid
+	 * names; none, an empty one or one too long, none.
+	 */
+	{
+		static const struct {
+			const char	*line, *want;
+		} cl[] = {
+		    { "root=UUID=" RU " ro rd.luks.uuid=" UUID
+		      " rd.luks.key=/swm-root.key:/\n", UUID },
+		    { "ro rd.luks.uuid=" UUID "\n", UUID },
+		    { "root=LABEL=void-root ro quiet\n", NULL },
+		    { "ro rd.luks.uuid= quiet\n", NULL },
+		    { "ro rd.luks.uuid=" UUID "0123456789abcdef0123456789abcdef"
+		      "\n", NULL },
+		    { "", NULL } };
+		char	u[64];
+		size_t	k;
+		FILE	*f;
+		int	r, ok = 1;
+
+		for (k = 0; k < sizeof(cl) / sizeof(cl[0]); k++) {
+			if ((f = fmemopen((void *)(uintptr_t)cl[k].line,
+			    strlen(cl[k].line) + 1, "r")) == NULL)
+				err(1, "fmemopen");
+			r = plan_luks_uuid(f, u, sizeof(u));
+			(void)fclose(f);
+			if (cl[k].want != NULL ? r != 0 ||
+			    strcmp(u, cl[k].want) != 0 : r != -1)
+				ok = 0;
+		}
+		tally_check(ok, "the root's uuid: the cmdline's rd.luks.uuid, "
+		    "else none");
+	}
+
 	/* byol is always encrypted: no password, no plan. */
 	{
 		struct install_answer	*ans5 = answer_from(good);
 		struct plan		 np;
 
 		tally_check(plan_compute(ans5, "/dev/vda", "/mnt", "t", "r",
-		    "c", NULL, NULL, 0, NULL, &np) == -1 && np.n == 0,
+		    "c", NULL, NULL, RU, EI, 0, NULL, &np) == -1 && np.n == 0,
 		    "no password: no plan, byol is always encrypted");
+		plan_free(&np);
+		tally_check(plan_compute(ans5, "/dev/vda", "/mnt", "t", "r",
+		    "c", "s3kr1t", UUID, NULL, EI, 0, NULL, &np) == -1 &&
+		    np.n == 0 && plan_compute(ans5, "/dev/vda", "/mnt", "t",
+		    "r", "c", "s3kr1t", UUID, RU, "a1b2", 0, NULL, &np) == -1 &&
+		    np.n == 0,
+		    "no root UUID or no whole ESP id: no plan, nothing by label");
 		plan_free(&np);
 		answer_free(ans5);
 	}
@@ -555,8 +609,8 @@ main(void)
 		int			 imk = -1, ird = -1;
 
 		tally_check(plan_compute(ans7, "/dev/vda", "/mnt", "t", "r",
-		    "c", "s3kr1t", "abcd1234-0000-4000-8000-0123456789ab", 0,
-		    NULL, &tp) == 0, "tpm = yes: plan_compute succeeds");
+		    "c", "s3kr1t", "abcd1234-0000-4000-8000-0123456789ab", RU,
+		    EI, 0, NULL, &tp) == 0, "tpm = yes: plan_compute succeeds");
 		for (k = 0; k < tp.n; k++) {
 			if (tp.step[k].kind != STEP_CMD ||
 			    strcmp(tp.step[k].argv[0], "t") != 0 ||
@@ -595,7 +649,7 @@ main(void)
 		int			 i_ct, i_close, i_umnt2;
 
 		tally_check(plan_compute(ans3, "/dev/vda", "/mnt", "t", "r",
-		    "c", "s3kr1t", uuid, 0, NULL, &ep) == 0,
+		    "c", "s3kr1t", uuid, RU, EI, 0, NULL, &ep) == 0,
 		    "plan_compute succeeds with encryption");
 
 		/* Find the luksFormat step by role (a teardown 'close' precedes it). */
@@ -666,12 +720,13 @@ main(void)
 
 		/*
 		 * byol's stub, not GRUB: the kernel's command line names the
-		 * root by its label, the container by its uuid, and the root's
+		 * root by its UUID, the container by its uuid, and the root's
 		 * key in the stub's initrd.
 		 */
 		i_cmd2 = find_write(&ep, "/mnt/etc/kernel/cmdline");
 		tally_check(i_cmd2 >= 0 &&
-		    strstr(ep.step[i_cmd2].content, "root=LABEL=void-root ") &&
+		    strncmp(ep.step[i_cmd2].content, "root=UUID=" RU " ",
+		    strlen("root=UUID=" RU " ")) == 0 &&
 		    strstr(ep.step[i_cmd2].content, "rd.luks.uuid=") &&
 		    strstr(ep.step[i_cmd2].content, uuid) &&
 		    strstr(ep.step[i_cmd2].content,

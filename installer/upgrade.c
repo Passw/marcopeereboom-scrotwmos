@@ -1535,38 +1535,57 @@ creds_ask_on(int espfd, void *arg)
 /*
  * byol's update (doc/design-byol-update.md): swmtool update finds byol's
  * ESP by KEYS_BYOL_DIR's keys.wrap on it, where a dom0's has its own at
- * the top.  upgrade_mounted's fn: into arg, an int[2], byol and the TPM
- * on.  0; -1 said when byol's keys.wrap does not read: whether the TPM
- * is on is not known, and a stub laid over a keys.wrap it cannot read
- * would not boot.
+ * the top.  upgrade_mounted's fn: into arg, a struct byol_look, byol,
+ * the TPM on, and the root's uuid, the ESP's command line's
+ * rd.luks.uuid (the one install pinned).  0; -1 said when byol's
+ * keys.wrap does not read: whether the TPM is on is not known, and a
+ * stub laid over a keys.wrap it cannot read would not boot; or when the
+ * command line names no root.
  */
+struct byol_look {
+	int	byol;
+	int	tpm;
+	char	luks[64];
+};
+
 static int
 byol_look_on(int espfd, void *arg)
 {
-	int	*b = arg, d, on = 0;
+	struct byol_look	*b = arg;
+	FILE			*f = NULL;
+	int			 d, fd = -1, on = 0;
 
 	if ((d = openat(espfd, KEYS_BYOL_DIR, O_RDONLY | O_DIRECTORY |
 	    O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return (0);
-	b[0] = faccessat(d, PROVISION_WRAP_NAME, F_OK,
+	b->byol = faccessat(d, PROVISION_WRAP_NAME, F_OK,
 	    AT_SYMLINK_NOFOLLOW) == 0;
-	if (b[0] && (on = preboot_tpm_is_on(d)) < 0)
+	if (b->byol && (on = preboot_tpm_is_on(d)) < 0)
 		warnx("keys.wrap: unreadable; nothing changed");
-	b[1] = on == 1;
+	b->tpm = on == 1;
+	if (b->byol && on >= 0 && ((fd = openat(d, "cmdline", O_RDONLY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0 || (f = fdopen(fd, "r")) == NULL ||
+	    plan_luks_uuid(f, b->luks, sizeof(b->luks)) != 0)) {
+		warnx("cmdline: no rd.luks.uuid; nothing changed");
+		on = -1;
+	}
+	if (f != NULL)
+		(void)fclose(f);
+	else if (fd >= 0)
+		(void)close(fd);
 	(void)close(d);
 	return (on < 0 ? -1 : 0);
 }
 
 /*
- * The byol root's partition on esp's disk: the last one of the install's
- * (partition 3, or 2 with no swap) with a LUKS header, into out.  0, or
+ * The byol root's partition on esp's disk: the one whose LUKS header
+ * has uuid, the one install pinned (disk_luks_part), into out.  0, or
  * -1 said.
  */
 static int
-byol_root_of(const char *esp, char *out, size_t cap)
+byol_root_of(const char *esp, const char *uuid, char *out, size_t cap)
 {
-	char	 sys[PATH_MAX], dir[PATH_MAX], *disk, *part, magic[6];
-	int	 n, fd, got;
+	char	 sys[PATH_MAX], dir[PATH_MAX];
 
 	(void)snprintf(sys, sizeof(sys), "/sys/class/block/%s/..",
 	    dev_base(esp));
@@ -1574,30 +1593,7 @@ byol_root_of(const char *esp, char *out, size_t cap)
 		warn("%s", sys);
 		return (-1);
 	}
-	if (asprintf(&disk, "/dev/%s", dev_base(dir)) < 0) {
-		warn("asprintf");
-		return (-1);
-	}
-	for (n = 3; n >= 2; n--) {
-		part = part_name(disk, n);
-		got = 0;
-		if ((fd = open(part, O_RDONLY | O_CLOEXEC)) >= 0) {
-			got = read(fd, magic, sizeof(magic)) ==
-			    (ssize_t)sizeof(magic) &&
-			    memcmp(magic, "LUKS\xba\xbe", 6) == 0;
-			(void)close(fd);
-		}
-		if (got)
-			(void)snprintf(out, cap, "%s", part);
-		free(part);
-		if (got) {
-			free(disk);
-			return (0);
-		}
-	}
-	warnx("%s: no LUKS root beside ESP %s", disk, esp);
-	free(disk);
-	return (-1);
+	return (disk_luks_part(dir, "/dev", uuid, out, cap));
 }
 
 /*
@@ -1772,9 +1768,11 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	char			*dm = NULL, *own = NULL;
 	const char		*target;
 	size_t			 plen = 0;
-	int			 b[2] = { 0, 0 }, rc = 1, closed = 1;
+	struct byol_look	 b;
+	int			 rc = 1, closed = 1;
 	int			 refused = 0;
 
+	memset(&b, 0, sizeof(b));
 	memset(&open, 0, sizeof(open));
 	memset(&up, 0, sizeof(up));
 	memset(&bs, 0, sizeof(bs));
@@ -1786,13 +1784,13 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 		warnx("RELEASE: not beside swmtool");
 		goto out;
 	}
-	if (upgrade_mounted(esp, efi, byol_look_on, b) != 0)
+	if (upgrade_mounted(esp, efi, byol_look_on, &b) != 0)
 		goto out;
-	if (!b[0]) {
+	if (!b.byol) {
 		rc = -1;
 		goto out;
 	}
-	if (byol_root_of(esp, root, sizeof(root)) != 0)
+	if (byol_root_of(esp, b.luks, root, sizeof(root)) != 0)
 		goto out;
 	(void)fflush(stdout);
 	/* Asked: a wrong one asked again, before anything opens. */
@@ -1854,7 +1852,7 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	 * Under the stick the kernel hook seals nothing (no event log) and
 	 * lays each kernel's directory again, its seal not with it.
 	 */
-	if (bs.host && b[1])
+	if (bs.host && b.tpm)
 		printf("NOTE: password required at next boot to reseal TPM\n");
 	if (rc != 0 && !bs.host && !refused && closed)
 		warnx("STOPPED: box still boots; swmtool update again");
@@ -7016,16 +7014,18 @@ byol_session(const char *esp, const char *efi, const char *passfile,
 	char			*myrel = NULL, *own = NULL, *kern = NULL;
 	char			*map = NULL, *dm = NULL, *pass = NULL;
 	size_t			 plen = 0;
-	int			 lk[2] = { 0, 0 }, rc = 1;
+	struct byol_look	 lk;
+	int			 rc = 1;
 
+	memset(&lk, 0, sizeof(lk));
 	memset(&b, 0, sizeof(b));
 	memset(&plan, 0, sizeof(plan));
 	b.esp = esp != NULL ? esp : "";
 	b.repo = repo;
 	if (esp != NULL) {
-		if (upgrade_mounted(esp, efi, byol_look_on, lk) != 0)
+		if (upgrade_mounted(esp, efi, byol_look_on, &lk) != 0)
 			return (1);
-		if (!lk[0])
+		if (!lk.byol)
 			return (-1);
 	} else if (unshare(CLONE_NEWNS) != 0 ||
 	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) {
@@ -7053,7 +7053,7 @@ byol_session(const char *esp, const char *efi, const char *passfile,
 			printf("RESTART: swm-wl\n");
 		goto out;
 	}
-	if (byol_root_of(esp, root, sizeof(root)) != 0)
+	if (byol_root_of(esp, lk.luks, root, sizeof(root)) != 0)
 		goto out;
 	(void)fflush(stdout);
 	/* Asked: a wrong one asked again, before anything opens. */

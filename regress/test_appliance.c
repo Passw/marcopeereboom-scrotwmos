@@ -1383,7 +1383,9 @@ byol_sessions_lay(const char *conf, const struct install_answer *ans)
 	(void)snprintf(sh, sizeof(sh), "%s/etc/scrotwmos", target);
 	if (mkdirs(sh, 0755) != 0 || plan_compute(ans, "/dev/sdz", target,
 	    tool, rel, conf, "s3kr1t",
-	    "abcd1234-0000-4000-8000-0123456789ab", 0, NULL, &pl) != 0)
+	    "abcd1234-0000-4000-8000-0123456789ab",
+	    "0123abcd-0000-4000-8000-00000000beef", "a1b2c3d4", 0, NULL,
+	    &pl) != 0)
 		return (-1);
 	for (k = 0; k < pl.n && strcmp(pl.step[k].desc, "write the "
 	    "compositor's config, its sessions'") != 0; k++)
@@ -9332,7 +9334,8 @@ lay_down(struct built *b)
 		    strstr(fv[2], "--keyfile-size") == NULL &&
 		    strstr(fv[2], "sfdisk") == NULL &&
 		    strcmp(fv[4], FAKE_DISK "p1") == 0 &&
-		    strcmp(fv[5], FAKE_DISK "p2") == 0 && fv[6] == NULL &&
+		    strcmp(fv[5], "-") == 0 &&
+		    strcmp(fv[6], FAKE_DISK "p2") == 0 && fv[7] == NULL &&
 		    strcmp(plan.step[3].desc,
 		    "Formatting: boot, 5120 MiB swap, random fill") == 0;
 		plan_free(&plan);
@@ -9357,7 +9360,8 @@ lay_down(struct built *b)
 		ok = planned && strcmp(av[6], "5120") == 0 &&
 		    strcmp(av[8], FAKE_DISK "p2") == 0 &&
 		    strcmp(fv[4], FAKE_DISK "p1") == 0 &&
-		    strcmp(fv[5], "-") == 0 && fv[6] == NULL &&
+		    strcmp(fv[5], "-") == 0 && strcmp(fv[6], "-") == 0 &&
+		    fv[7] == NULL &&
 		    strcmp(plan.step[3].desc,
 		    "Formatting: boot, 5120 MiB swap") == 0;
 		if (planned)
@@ -9372,7 +9376,7 @@ lay_down(struct built *b)
 		fv = ok ? plan.step[3].argv : NULL;
 		ok = ok && strcmp(av[6], "0") == 0 && strcmp(av[8], "-") == 0 &&
 		    strcmp(av[9], FAKE_DISK "p2") == 0 &&
-		    strcmp(fv[5], "-") == 0 &&
+		    strcmp(fv[6], "-") == 0 &&
 		    strstr(plan.step[1].desc, "swap") == NULL &&
 		    strstr(plan.step[3].desc, "swap") == NULL;
 		plan_free(&plan);
@@ -9386,7 +9390,8 @@ lay_down(struct built *b)
 	/*
 	 * A backup disk (backup_disk): the format step erases it whole and
 	 * makes it one xfs of its UUID, the place's address; still five
-	 * steps.  Run with stand-in tools, no swap: nothing mapped.
+	 * steps.  Run with stand-in tools, no swap: nothing mapped; the
+	 * ESP of the volume id given (byol's), where a dom0's gives "-".
 	 */
 	TEST("the plan with a backup disk: erased, one xfs of its uuid");
 	{
@@ -9420,8 +9425,9 @@ lay_down(struct built *b)
 		ok = ok && strcmp(plan.step[3].desc,
 		    "Formatting: boot, backup disk") == 0 &&
 		    strcmp(fv[4], FAKE_DISK "p1") == 0 &&
-		    strcmp(fv[5], "-") == 0 && strcmp(fv[6], bk) == 0 &&
-		    strcmp(fv[7], bu) == 0 && fv[8] == NULL;
+		    strcmp(fv[5], "-") == 0 && strcmp(fv[6], "-") == 0 &&
+		    strcmp(fv[7], bk) == 0 && strcmp(fv[8], bu) == 0 &&
+		    fv[9] == NULL;
 		at("bkfake", fake, sizeof(fake));
 		(void)mkdir(fake, 0755);
 		at("bkformat.sh", sc, sizeof(sc));
@@ -9438,13 +9444,13 @@ lay_down(struct built *b)
 		puts_to(cmd, buf, 0755);
 		(void)unlink(lg);
 		(void)snprintf(cmd, sizeof(cmd), "env -i "
-		    "PATH='%s:/usr/bin:/bin' sh '%s' " FAKE_DISK "p1 - '%s' "
-		    "'%s' >/dev/null 2>&1", fake, sc, bk, bu);
+		    "PATH='%s:/usr/bin:/bin' sh '%s' " FAKE_DISK "p1 a1b2c3d4 "
+		    "- '%s' '%s' >/dev/null 2>&1", fake, sc, bk, bu);
 		st = ok ? system(cmd) : -1;
 		got = slurp(lg, &glen);
 		m = got != NULL ? (char *)got : "";
-		ok = ok && st == 0 && strcmp(m, "mkfs.vfat -F 32 -n ESP "
-		    FAKE_DISK "p1\nwipefs -a -q /dev/sdq\n"
+		ok = ok && st == 0 && strcmp(m, "mkfs.vfat -F 32 -i a1b2c3d4 "
+		    "-n ESP " FAKE_DISK "p1\nwipefs -a -q /dev/sdq\n"
 		    "mkfs.xfs -q -f -m uuid=" BK_UUID " /dev/sdq\n") == 0;
 		if (!ok)
 			printf("\n    log: %s", m);
@@ -9537,7 +9543,7 @@ lay_down(struct built *b)
 				(void)snprintf(esp, sizeof(esp), "%s",
 				    plan.step[3].argv[4]);
 				(void)snprintf(swap, sizeof(swap), "%s",
-				    plan.step[3].argv[5]);
+				    plan.step[3].argv[6]);
 			}
 			plan_free(&plan);
 			(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"
@@ -9558,7 +9564,7 @@ lay_down(struct built *b)
 				(void)unlink(keep);
 			(void)unlink(lg);
 			(void)snprintf(cmd, sizeof(cmd), "env -i "
-			    "PATH='%s:/usr/bin:/bin' sh '%s' '%s' '%s' "
+			    "PATH='%s:/usr/bin:/bin' sh '%s' '%s' - '%s' "
 			    ">/dev/null 2>'%s'; r=$?; "
 			    "ls -A /dev/mapper > '%s'; exit $r", fake, sc, esp,
 			    swap, ef, ls);

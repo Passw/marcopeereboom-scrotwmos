@@ -58,13 +58,16 @@
 #define XFS_LABEL_LEN	12
 /*
  * LUKS2 binary header: magic "LUKS\xba\xbe" at 0, its version (big-endian,
- * 16 bits) at 6, label[48] at 24.  LUKS1 has the same magic, version 1, and
- * no label: its cipher name is at 8, 32 bytes, over the label's offset.
+ * 16 bits) at 6, label[48] at 24, uuid[40] at 168.  LUKS1 has the same
+ * magic, version 1, the uuid where LUKS2 has it, and no label: its cipher
+ * name is at 8, 32 bytes, over the label's offset.
  */
 #define LUKS_VERSION_OFF	6
 #define LUKS_VERSION_2		2
 #define LUKS_LABEL_OFF		24
 #define LUKS_LABEL_LEN		48
+#define LUKS_UUID_OFF		168
+#define LUKS_UUID_LEN		40
 /*
  * FAT32 boot sector: "FAT32   " at 82, the volume label at 71, eleven
  * bytes padded with spaces, 0x55 0xaa at 510.  The installer makes its ESP
@@ -216,6 +219,10 @@ dom0_label_of(const char *dev, int kind, char fn[DOM0_LABEL_MAX])
 	    sb[LUKS_VERSION_OFF + 1] == LUKS_VERSION_2) {
 		memcpy(fn, sb + LUKS_LABEL_OFF, LUKS_LABEL_LEN);
 		fn[LUKS_LABEL_LEN] = '\0';
+	} else if (kind == DOM0_LABEL_LUKS_UUID &&
+	    memcmp(sb, "LUKS\xba\xbe", 6) == 0) {
+		memcpy(fn, sb + LUKS_UUID_OFF, LUKS_UUID_LEN);
+		fn[LUKS_UUID_LEN] = '\0';
 	} else if (kind == DOM0_LABEL_VFAT &&
 	    memcmp(sb + FAT32_TYPE_OFF, "FAT32   ", 8) == 0 &&
 	    sb[FAT_SIG_OFF] == 0x55 && sb[FAT_SIG_OFF + 1] == 0xaa) {

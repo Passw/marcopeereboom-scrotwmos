@@ -49,7 +49,7 @@ MAPPER=swminstalltest
 
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/repo_check.sh"
-PLAN=20
+PLAN=23
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 # byol's tree, the one list (mk-byol-tree.sh): its binaries built.
@@ -71,6 +71,7 @@ TARGET="$WORK/target"
 CHECK="$WORK/check"
 LOG="$WORK/install.log"
 LOOP=""
+DLOOP=""
 mkdir -p "$TARGET" "$CHECK"
 
 cleanup() {
@@ -95,7 +96,12 @@ cleanup() {
 			    "${_m#/dev/mapper/}" 2>/dev/null
 		done
 	fi
+	for _m in /dev/mapper/swmsession-*; do
+		[ -e "$_m" ] && sudo -n cryptsetup close "${_m#/dev/mapper/}" \
+		    2>/dev/null
+	done
 	[ -n "$LOOP" ] && sudo -n losetup -d "$LOOP" 2>/dev/null || true
+	[ -n "$DLOOP" ] && sudo -n losetup -d "$DLOOP" 2>/dev/null || true
 	if grep -q " $WORK" /proc/mounts 2>/dev/null; then
 		echo "test_install: WARNING: mounts remain under $WORK;" \
 		    "refusing to rm -rf. Clean up by hand." >&2
@@ -164,7 +170,7 @@ if sudo -n env SWM_LUKS_PASSPHRASE="$PW" SWM_TARGET="$TARGET" \
 else
 	sed 's/^/    /' "$LOG" | tail -40
 	fail "swmtool install failed"
-	skip_note "install did not complete; skipping the on-disk checks" 17
+	skip_note "install did not complete; skipping the on-disk checks" 20
 	tally_done
 fi
 
@@ -205,9 +211,18 @@ else
 	fail "no initramfs under /boot"
 fi
 
-sudo -n grep -q 'LABEL=void-root' "$CHECK/etc/fstab" 2>/dev/null \
-	&& pass "fstab references the root label" \
-	|| fail "fstab does not reference the root label"
+# The root and the ESP by the ids install pinned: the ones on the disk.
+_ru=$(sudo -n blkid -s UUID -o value "/dev/mapper/$MAPPER" 2>/dev/null)
+_eu=$(sudo -n blkid -s UUID -o value "${LOOP}p1" 2>/dev/null)
+[ -n "$_ru" ] && [ -n "$_eu" ] &&
+    sudo -n grep -q "^UUID=$_ru  /  " "$CHECK/etc/fstab" 2>/dev/null &&
+    sudo -n grep -q "^UUID=$_eu  /boot/efi  " "$CHECK/etc/fstab" \
+    2>/dev/null &&
+    ! sudo -n grep -q 'LABEL=' "$CHECK/etc/fstab" 2>/dev/null &&
+    sudo -n grep -q "^root=UUID=$_ru " "$CHECK/etc/kernel/cmdline" \
+    2>/dev/null \
+	&& pass "fstab and the cmdline name the root and the ESP by UUID" \
+	|| fail "fstab or the cmdline does not name them by UUID"
 
 sudo -n grep -qx "$HOSTNAME" "$CHECK/etc/hostname" 2>/dev/null \
 	&& pass "the hostname is set" \
@@ -275,5 +290,75 @@ sudo -n grep -q "XKB_DEFAULT_LAYOUT" "$CHECK/etc/sv/swm-wl/run" 2>/dev/null \
 sudo -n test -s "$CHECK/etc/scrotwmos/install-manifest.txt" \
 	&& pass "the package manifest was recorded (reproducibility)" \
 	|| fail "no package manifest recorded"
+
+# --- swmtool session under the stick: byol's root by the uuid pinned ---
+# The disk as the stick finds it, nothing open; beside it a second disk
+# whose partition has a LUKS header of the same uuid (a copy's).  The
+# root is the partition on the ESP's disk whose LUKS uuid is the ESP's
+# cmdline's rd.luks.uuid; a cmdline with an unknown one, or none, opens
+# nothing.
+sudo -n umount "$CHECK/boot/efi" "$CHECK" 2>/dev/null
+sudo -n cryptsetup close "$MAPPER" 2>/dev/null
+ESPM="$WORK/espm"
+mkdir -p "$ESPM" "$WORK/efi" "$WORK/sroot"
+# The passwords file, root's, as the stick's swmtool takes it.
+printf '%s %s\n' "$USER_NAME" "$PW" |
+    sudo -n sh -c 'umask 077; cat > "$1"' _ "$WORK/pw"
+sudo -n mount "${LOOP}p1" "$ESPM" &&
+    LU=$(sudo -n sed -n 's/.*rd\.luks\.uuid=\([^ ]*\).*/\1/p' \
+    "$ESPM/EFI/scrotwmos/cmdline") &&
+    sudo -n cp "$ESPM/EFI/scrotwmos/cmdline" "$WORK/cmdline.kept"
+sudo -n umount "$ESPM" 2>/dev/null
+truncate -s 16M "$WORK/copy.img"
+printf 'label: gpt\ntype=linux\n' | sfdisk -q "$WORK/copy.img" > /dev/null &&
+    DLOOP=$(sudo -n losetup -fP --show "$WORK/copy.img") &&
+    printf 'LUKS\272\276\000\002' | sudo -n dd of="${DLOOP}p1" \
+    conv=notrunc status=none &&
+    printf '%s' "$LU" | sudo -n dd of="${DLOOP}p1" bs=1 seek=168 \
+    conv=notrunc status=none || DLOOP_BAD=1
+# session list, as root, the ESP and the root mounted at the test's.
+session() {
+	sudo -n env SWM_EFI="$WORK/efi" SWM_TARGET="$WORK/sroot" "$SWMTOOL" \
+	    session --esp "${LOOP#/dev/}p1" --passwords "$WORK/pw" \
+	    --release "$WORK/release" list > "$WORK/session.out" 2>&1
+}
+# the ESP's cmdline, edited by the sed expression given.
+esp_cmdline() {
+	sudo -n mount "${LOOP}p1" "$ESPM" &&
+	    sudo -n sed -i "$1" "$ESPM/EFI/scrotwmos/cmdline"
+	_rc=$?
+	sudo -n umount "$ESPM" 2>/dev/null
+	return $_rc
+}
+said() {
+	grep -q "$1" "$WORK/session.out"
+}
+
+session
+_rc=$?
+[ -n "$LU" ] && [ -z "${DLOOP_BAD:-}" ] && [ $_rc -eq 0 ] &&
+    said "Unlocking root ${LOOP#/dev/}p3" &&
+    ! said "Unlocking root ${DLOOP#/dev/}" &&
+    ! ls /dev/mapper/swmsession-* > /dev/null 2>&1 \
+	&& pass "session: the root of the pinned uuid, the ESP's disk's alone" \
+	|| { sed 's/^/    /' "$WORK/session.out" | tail -10
+	     fail "session: not the root of the pinned uuid (rc=$_rc)"; }
+
+esp_cmdline "s/rd\.luks\.uuid=[^ ]*/rd.luks.uuid=0badbad0-0000-4000-8000-000000000000/"
+session
+_rc=$?
+[ $_rc -ne 0 ] && said "no LUKS root 0badbad0-" && ! said "Unlocking root" \
+	&& pass "session: a cmdline's uuid on no partition opens nothing" \
+	|| { sed 's/^/    /' "$WORK/session.out" | tail -10
+	     fail "session: an unknown uuid opened a root (rc=$_rc)"; }
+
+esp_cmdline "s/ *rd\.luks\.uuid=[^ ]*//"
+session
+_rc=$?
+[ $_rc -ne 0 ] && said "cmdline: no rd.luks.uuid; nothing changed" &&
+    ! said "Unlocking root" \
+	&& pass "session: a cmdline with no rd.luks.uuid opens nothing" \
+	|| { sed 's/^/    /' "$WORK/session.out" | tail -10
+	     fail "session: no rd.luks.uuid, a root opened (rc=$_rc)"; }
 
 tally_done

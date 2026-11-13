@@ -210,25 +210,22 @@ out:
 static int
 luks_dev(char *dev, size_t cap)
 {
-	char	 line[4096], *u, *e;
+	char	 u[64];
 	FILE	*f;
+	int	 rc;
 
 	if ((f = fopen("/etc/kernel/cmdline", "r")) == NULL) {
 		warn("preboot: /etc/kernel/cmdline");
 		return (-1);
 	}
-	if (fgets(line, sizeof(line), f) == NULL)
-		line[0] = '\0';
+	rc = plan_luks_uuid(f, u, sizeof(u));
 	fclose(f);
-	if ((u = strstr(line, "rd.luks.uuid=")) == NULL) {
+	if (rc != 0) {
 		warnx("preboot: /etc/kernel/cmdline names no rd.luks.uuid; "
 		    "give --luks");
 		return (-1);
 	}
-	u += strlen("rd.luks.uuid=");
-	e = u + strcspn(u, " \t\n");
-	if (e == u || (size_t)snprintf(dev, cap, "/dev/disk/by-uuid/%.*s",
-	    (int)(e - u), u) >= cap)
+	if ((size_t)snprintf(dev, cap, "/dev/disk/by-uuid/%s", u) >= cap)
 		return (-1);
 	return (0);
 }

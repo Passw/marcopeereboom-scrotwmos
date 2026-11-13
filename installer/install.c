@@ -337,12 +337,13 @@ byol_release_why(const char *rel, int sessions)
 }
 
 /*
- * A pinned random (v4) UUID for the LUKS container, so the kernel cmdline
- * can name it without depending on a value cryptsetup
- * produced -- and so it can later be the keys.wrap binding id.  Caller frees.
+ * A pinned random (v4) UUID: the LUKS container's, so the kernel cmdline
+ * can name it without depending on a value cryptsetup produced -- and so
+ * it can later be the keys.wrap binding id -- and the root xfs's, the
+ * swap's and the backup disk's.  Caller frees.
  */
 static char *
-gen_luks_uuid(void)
+gen_uuid(void)
 {
 	uint8_t	b[16];
 	char	*u;
@@ -422,7 +423,8 @@ cmd_install(int argc, char **argv)
 	const char		*devroot = NULL;
 	char			*disk = NULL, *passphrase = NULL;
 	char			*luks_uuid = NULL, *rel = NULL, *self = NULL;
-	char			*swap_uuid = NULL;
+	char			*swap_uuid = NULL, *root_uuid = NULL, esp_id[9];
+	uint8_t			 esp_b[4];
 	char			*backup = NULL, *backup_uuid = NULL;
 	unsigned long		 swap_mib = 0;
 	char			*conf = NULL;
@@ -695,13 +697,23 @@ cmd_install(int argc, char **argv)
 		    (ans.password_hash = make_hash(passphrase)) == NULL)
 			goto out;
 	}
-	if (byol && (luks_uuid = gen_luks_uuid()) == NULL) {
+	if (byol && (luks_uuid = gen_uuid()) == NULL) {
 		warnx("could not generate a LUKS uuid");
 		goto out;
 	}
-	if (byol && swap_mib != 0 && (swap_uuid = gen_luks_uuid()) == NULL) {
+	if (byol && swap_mib != 0 && (swap_uuid = gen_uuid()) == NULL) {
 		warnx("could not generate the swap's uuid");
 		goto out;
+	}
+	if (byol) {
+		/* The root xfs's UUID and the ESP's volume id, pinned. */
+		if ((root_uuid = gen_uuid()) == NULL ||
+		    getentropy(esp_b, sizeof(esp_b)) != 0) {
+			warnx("could not generate the filesystems' ids");
+			goto out;
+		}
+		(void)snprintf(esp_id, sizeof(esp_id), "%02x%02x%02x%02x",
+		    esp_b[0], esp_b[1], esp_b[2], esp_b[3]);
 	}
 
 	if (worlds) {
@@ -754,7 +766,7 @@ cmd_install(int argc, char **argv)
 		t.fill = self;
 		/* The backup disk's xfs: a new UUID, its place's address. */
 		if (backup != NULL) {
-			if ((backup_uuid = gen_luks_uuid()) == NULL) {
+			if ((backup_uuid = gen_uuid()) == NULL) {
 				warnx("backup_disk: no uuid");
 				goto out;
 			}
@@ -801,7 +813,8 @@ cmd_install(int argc, char **argv)
 		}
 		if ((conf = appliance_byol_conf(&ans)) == NULL ||
 		    plan_compute(&ans, disk, target, self, rel, conf,
-		    passphrase, luks_uuid, swap_mib, swap_uuid, &plan) != 0)
+		    passphrase, luks_uuid, root_uuid, esp_id, swap_mib,
+		    swap_uuid, &plan) != 0)
 			goto out;
 	}
 	have_plan = 1;
@@ -893,6 +906,7 @@ out:
 	wipe_free(&passphrase);		/* only set if we goto'd before the wipe */
 	free(luks_uuid);
 	free(swap_uuid);
+	free(root_uuid);
 	free(backup);
 	free(backup_uuid);
 	if (diskfd >= 0)

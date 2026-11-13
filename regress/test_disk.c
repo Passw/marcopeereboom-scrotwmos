@@ -308,6 +308,88 @@ claim_legs(void)
 	claim_cleanup();
 }
 
+/*
+ * A partition at sysroot-relative dir and its node dev: a LUKS header of
+ * version v (1 or 2) and the uuid given, as cryptsetup luksFormat --uuid
+ * writes it.
+ */
+static void
+mkluks(const char *dir, const char *dev, const char *uuid, int v)
+{
+	unsigned char	 hdr[512];
+	FILE		*f;
+
+	mkpart(dir, NULL, dev, NULL);
+	memset(hdr, 0, sizeof(hdr));
+	memcpy(hdr, "LUKS\xba\xbe", 6);
+	hdr[7] = (unsigned char)v;
+	memcpy(hdr + 168, uuid, strlen(uuid));
+	if ((f = fopen(dev, "w")) == NULL)
+		err(1, "fopen %s", dev);
+	if (fwrite(hdr, sizeof(hdr), 1, f) != 1 || fclose(f) != 0)
+		err(1, "write %s", dev);
+}
+
+#define LU_ROOT		"0123abcd-0000-4000-8000-00000000beef"
+#define LU_OTHER	"fedc4321-0000-4000-8000-00000000cafe"
+#define LU_ONE		"11111111-0000-4000-8000-000000000001"
+
+/*
+ * byol's root on its ESP's disk sdv (disk_luks_part): the partition of
+ * the uuid pinned, whatever its number, in either case; a LUKS
+ * container of another uuid beside it never; another disk's (sdy, a
+ * second byol's) never, of the same uuid too: sdv alone is read; a
+ * LUKS1 header's uuid as a LUKS2's; two of the uuid on the one disk (a
+ * copy) none.
+ */
+static void
+luks_tests(const char *fx, const char *dv)
+{
+	char	disk[400], ydisk[400], p[600], q[600], want[600], dev[600];
+
+	(void)snprintf(disk, sizeof(disk), "%s/devices/pci0/ata1/sdv", fx);
+	(void)snprintf(p, sizeof(p), "%s/sdv3", disk);
+	(void)snprintf(q, sizeof(q), "%s/sdv3", dv);
+	mkluks(p, q, LU_OTHER, 2);
+	(void)snprintf(p, sizeof(p), "%s/sdv4", disk);
+	(void)snprintf(q, sizeof(q), "%s/sdv4", dv);
+	mkluks(p, q, LU_ROOT, 2);
+	(void)snprintf(p, sizeof(p), "%s/devices/pci0/ata2/sdy/sdy2", fx);
+	(void)snprintf(q, sizeof(q), "%s/sdy2", dv);
+	mkluks(p, q, "aaaaaaaa-0000-4000-8000-000000000001", 2);
+
+	(void)snprintf(want, sizeof(want), "%s/sdv4", dv);
+	tally_check(disk_luks_part(disk, dv, LU_ROOT, dev, sizeof(dev)) ==
+	    0 && strcmp(dev, want) == 0,
+	    "byol's root: the partition of the uuid pinned, not the last");
+	tally_check(disk_luks_part(disk, dv,
+	    "0123ABCD-0000-4000-8000-00000000BEEF", dev, sizeof(dev)) == 0 &&
+	    strcmp(dev, want) == 0, "byol's root: the uuid in capitals too");
+	tally_check(disk_luks_part(disk, dv,
+	    "aaaaaaaa-0000-4000-8000-000000000001", dev, sizeof(dev)) == -1 &&
+	    disk_luks_part(disk, dv, LU_ROOT, dev, 8) == -1,
+	    "byol's root: another disk's never; a name too long, none");
+	(void)snprintf(ydisk, sizeof(ydisk), "%s/devices/pci0/ata2/sdy", fx);
+	(void)snprintf(p, sizeof(p), "%s/sdy3", ydisk);
+	(void)snprintf(q, sizeof(q), "%s/sdy3", dv);
+	mkluks(p, q, LU_ROOT, 2);
+	tally_check(disk_luks_part(disk, dv, LU_ROOT, dev, sizeof(dev)) ==
+	    0 && strcmp(dev, want) == 0,
+	    "byol's root: the same uuid on another disk, never read");
+	(void)snprintf(p, sizeof(p), "%s/sdy4", ydisk);
+	(void)snprintf(q, sizeof(q), "%s/sdy4", dv);
+	mkluks(p, q, LU_ONE, 1);
+	(void)snprintf(want, sizeof(want), "%s/sdy4", dv);
+	tally_check(disk_luks_part(ydisk, dv, LU_ONE, dev, sizeof(dev)) ==
+	    0 && strcmp(dev, want) == 0,
+	    "byol's root: a LUKS1 header's uuid");
+	(void)snprintf(p, sizeof(p), "%s/sdv5", disk);
+	(void)snprintf(q, sizeof(q), "%s/sdv5", dv);
+	mkluks(p, q, LU_ROOT, 2);
+	tally_check(disk_luks_part(disk, dv, LU_ROOT, dev, sizeof(dev)) ==
+	    -1, "byol's root: two of the uuid on its disk, none taken");
+}
+
 /* esp_pick's kind: sdv1 a dom0's, any other a byol's. */
 static const char *
 fake_kind(const char *part, void *arg)
@@ -405,7 +487,7 @@ main(void)
 	struct sigaction	sa;
 	char			mpath[64];
 
-	tally_plan(82);
+	tally_plan(88);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -798,6 +880,7 @@ main(void)
 		    devs[usb].esp[0] == '\0',
 		    "an install: a partition named swmdata, its ESP by label");
 		esp_tests(fx, dv);
+		luks_tests(fx, dv);
 		n = block_scan(fx, NULL, devs, 8);
 		for (i = 0, usb = -1; i < n; i++)
 			if (strcmp(devs[i].name, "sdu") == 0)

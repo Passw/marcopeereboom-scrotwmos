@@ -438,15 +438,25 @@ struct plan {
  * sessions' roots its worlds' repo and kernels), its compositor's config
  * conf (appliance_byol_conf).  plan is zeroed first.  byol is always
  * encrypted: passphrase is its one password (the login's, the boot's,
- * the disk's) and luks_uuid the container's pinned uuid; swap_mib of swap
+ * the disk's) and luks_uuid the container's pinned uuid; root_uuid and
+ * esp_id (8 hex digits), pinned too, the root xfs's UUID and the ESP's
+ * volume id: fstab and the kernel's command line name the filesystems
+ * by them, so another disk's labels never stand in; swap_mib of swap
  * (0: none) on a partition of the pinned uuid swap_uuid.
- * Returns 0, or -1 (said) when either is NULL; allocation failure calls
+ * Returns 0, or -1 (said) when one is NULL; allocation failure calls
  * err(3) and exits.
  */
 int	plan_compute(const struct install_answer *ans, const char *disk,
 	    const char *target, const char *tool, const char *rel,
 	    const char *conf, const char *passphrase, const char *luks_uuid,
-	    unsigned long swap_mib, const char *swap_uuid, struct plan *plan);
+	    const char *root_uuid, const char *esp_id, unsigned long swap_mib,
+	    const char *swap_uuid, struct plan *plan);
+/*
+ * The LUKS container's uuid that rd.luks.uuid names on f's first line
+ * (a kernel command line: /etc/kernel/cmdline, the ESP's copy), into
+ * uuid.  0, or -1: none, or not in cap.
+ */
+int	plan_luks_uuid(FILE *f, char *uuid, size_t cap);
 /*
  * byol's update (swmtool update, by the stick), its root opened and
  * mounted at target first (plan_byol_open): the ESP esp under it; the
@@ -688,6 +698,14 @@ int	disk_usb(const char *sysroot, const char *path);
 int	esp_pick(const char *sysroot, const char *devroot, FILE *in,
 	    FILE *out, const char *(*kind)(const char *, void *), void *arg,
 	    char *dev, size_t cap);
+/*
+ * byol's root: the partition of the disk at diskdir (its sysfs
+ * directory, the ESP's disk) whose LUKS header has the uuid install
+ * pinned (rd.luks.uuid), its node under devroot into dev.  No other
+ * disk's, and not by its number.  0; -1 said: none, or two.
+ */
+int	disk_luks_part(const char *diskdir, const char *devroot,
+	    const char *uuid, char *dev, size_t cap);
 
 /* Where a plan's disk may be named by its serial: udev's links. */
 #define INSTALL_DISK_BYID	"/dev/disk/by-id/"

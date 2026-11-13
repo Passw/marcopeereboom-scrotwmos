@@ -24,10 +24,12 @@
 #
 # The install is a byol (the Void base, its kernel and byol's boot stub,
 # filled by swmtool fill byol from a byol tree made here).
-# serial_console is a real install answer, so nothing is tampered with
-# after the install.  swm-wl itself does not composite headless (no
-# VT/DRM to observe here); that is proven on real glass, not in this
-# test.
+# serial_console is a real install answer.  The login and rescue boot
+# beside a decoy ESP and a decoy void-root xfs, another install's
+# labels; a check service put in the root (check_lay) says the ids of
+# / and /boot/efi on the serial console: the ones install pinned.
+# swm-wl itself does not composite headless (no VT/DRM to observe
+# here); that is proven on real glass, not in this test.
 #
 # Test box only: root, the Void toolchain, a repo, /dev/kvm and the edk2
 # firmware -- each a clean skip when absent.
@@ -39,7 +41,7 @@
 # changed command line on the ESP is refused by the TPM, the password
 # asked, the session not locked and the unseal still refused, the box
 # seals again; and the boot after asks nothing again.  A check service
-# put in the root (tpmcheck_lay) says the session's lock and the unseal
+# put in the root (check_lay) says the session's lock and the unseal
 # (tpm_unseal) on the serial console.
 #
 # usage: sh test_boot.sh
@@ -59,7 +61,7 @@ CRYPT_PASS="correct horse battery staple"
 
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/repo_check.sh"
-PLAN=12
+PLAN=14
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 # byol's tree, the one list (mk-byol-tree.sh): its binaries built.
@@ -173,6 +175,49 @@ build_image() {
 	return $_rc
 }
 
+# check_lay <img> <name> <script> [<bin>]: the check service name, its
+# run script, and bin in /usr/local/bin, in img's root, opened with the
+# password under the mapper name cleanup closes.  The ids its root and
+# its ESP were made with into LAY_ROOT and LAY_ESP.
+check_lay() {
+	LOOP=$(sudo -n losetup -fP --show "$1") || return 1
+	_m="swmroot-${LOOP#/dev/}p3"
+	_r="$WORK/troot"
+	mkdir -p "$_r"
+	LAY_ESP=$(sudo -n blkid -s UUID -o value "${LOOP}p1")
+	printf '%s' "$CRYPT_PASS" | sudo -n cryptsetup open "${LOOP}p3" \
+	    "$_m" --key-file - &&
+	    LAY_ROOT=$(sudo -n blkid -s UUID -o value "/dev/mapper/$_m") &&
+	    sudo -n mount "/dev/mapper/$_m" "$_r" &&
+	    sudo -n install -D -m 0755 "$3" "$_r/etc/sv/$2/run" &&
+	    { [ -z "${4:-}" ] || sudo -n install -D -m 0755 "$4" \
+	    "$_r/usr/local/bin/${4##*/}"; } &&
+	    sudo -n ln -sfn "/etc/sv/$2" \
+	    "$_r/etc/runit/runsvdir/default/$2"
+	_rc=$?
+	sudo -n umount "$_r" 2>/dev/null
+	sudo -n cryptsetup close "$_m" 2>/dev/null
+	sudo -n losetup -d "$LOOP" 2>/dev/null
+	LOOP=""
+	return $_rc
+}
+
+# The ESP check, each boot: the ids of the filesystems at / and at
+# /boot/efi, as "ESPCHECK root=<uuid> esp=<id>", then "ESPCHECK end",
+# what a boot waits for.
+cat > "$WORK/espcheck" <<'CHECK'
+#!/bin/sh
+exec > /dev/console 2>&1
+i=0
+while ! mountpoint -q /boot/efi && [ $i -lt 30 ]; do
+	sleep 1
+	i=$((i + 1))
+done
+echo "ESPCHECK root=$(findmnt -no UUID /) esp=$(findmnt -no UUID /boot/efi)"
+echo "ESPCHECK end"
+exec sv down espcheck
+CHECK
+
 # ---- the install, then its boots ----
 CBOOT=$((BOOT_SECS + 60))	# encrypted boot: the stub's unwrap, slower
 EIMG="$WORK/crypt.img"
@@ -180,21 +225,38 @@ if build_image crypt "$EIMG" qcryptbox; then
 	pass "encrypted: swmtool install produced the LUKS image"
 else
 	fail "encrypted: swmtool install failed"
-	skip_note "no encrypted image to boot" 4
+	skip_note "no encrypted image to boot" 6
 	tally_done
 fi
 
+# A second disk beside it with byol's labels, an ESP and a void-root xfs
+# (another install's): the root and the ESP are found by the ids install
+# pinned, so these never stand in.
+DESP="$WORK/decoy-esp.img"; DROOT="$WORK/decoy-root.img"
+truncate -s 64M "$DESP" && truncate -s 320M "$DROOT" &&
+    mkfs.vfat -F 32 -i 0badcafe -n ESP "$DESP" > /dev/null 2>&1 &&
+    mkfs.xfs -q -L void-root "$DROOT" ||
+    { fail "no decoy disks (mkfs.vfat, mkfs.xfs)"; exit 1; }
+DECOY_ESP=$(blkid -s UUID -o value "$DESP")
+check_lay "$EIMG" espcheck "$WORK/espcheck" &&
+    [ -n "$LAY_ROOT" ] && [ -n "$LAY_ESP" ] &&
+    [ "$LAY_ESP" != "$DECOY_ESP" ] ||
+    { fail "encrypted: the ESP check not laid"; exit 1; }
+WANT="ESPCHECK root=$LAY_ROOT esp=$LAY_ESP"
+
 # Positive: byol's boot stub (amber, BYOL's banner) asks the login,
 # unwraps keys.wrap with the passphrase, and hands the root's key to
-# dracut, which opens the root without asking.
+# dracut, which opens the root without asking: its own root, the decoy
+# disks beside it.
 EVARS="$WORK/crypt-vars.fd"; ELOG="$WORK/crypt-boot.log"
 cp "$OVMF_VARS" "$EVARS"
 SWM_TEST_PASS="$CRYPT_PASS" timeout $((CBOOT + 60)) "$DRIVER" \
     --img "$EIMG" --ovmf "$OVMF" --vars "$EVARS" \
+    --disk "$DESP" --disk "$DROOT" \
     --expect "USERNAME: " --send marco \
     --expect "PASSWORD: " --send-env SWM_TEST_PASS \
     --nogo "Enter passphrase for" \
-    --done "hostname to 'qcryptbox'" --timeout "$CBOOT" \
+    --done "ESPCHECK end" --timeout "$CBOOT" \
     > "$ELOG" 2>"$WORK/crypt-driver.log"
 ERC=$?
 
@@ -205,26 +267,37 @@ grep -aq 'BYOL -- BRING YOUR OWN LINUX' "$ELOG" 2>/dev/null &&
 	     fail "encrypted: no boot stub's prompt seen"; }
 
 [ $ERC -eq 0 ] \
-	&& pass "encrypted: the login booted, dracut asked nothing" \
+	&& pass "encrypted: the login booted its own root, decoys beside" \
 	|| { sed 's/^/    /' "$ELOG" 2>/dev/null | tail -20; \
 	     fail "encrypted: did not unlock+reach userspace (rc=$ERC)"; }
 
-# Rescue: the same passphrase, the kernels listed, the one picked boots.
+grep -aq "$WANT" "$ELOG" \
+	&& pass "encrypted: / and /boot/efi are the pinned ids, not the decoy's" \
+	|| { grep -a ESPCHECK "$ELOG"; echo "    want: $WANT"; \
+	     fail "encrypted: / or /boot/efi not the pinned one"; }
+
+# Rescue: the same passphrase, the kernels listed, the one picked boots
+# its own root, the decoys beside it.
 RVARS="$WORK/crypt-rescue-vars.fd"; RLOG="$WORK/crypt-rescue.log"
 cp "$OVMF_VARS" "$RVARS"
 SWM_TEST_PASS="$CRYPT_PASS" timeout $((CBOOT + 60)) "$DRIVER" \
     --img "$EIMG" --ovmf "$OVMF" --vars "$RVARS" \
+    --disk "$DESP" --disk "$DROOT" \
     --expect "USERNAME: " --send rescue \
     --expect "PASSWORD: " --send-env SWM_TEST_PASS \
     --expect "BOOT [1]: " --send 1 \
     --nogo "Enter passphrase for" \
-    --done "hostname to 'qcryptbox'" --timeout "$CBOOT" \
+    --done "ESPCHECK end" --timeout "$CBOOT" \
     > "$RLOG" 2>"$WORK/crypt-rescue-driver.log"
 RRC=$?
 [ $RRC -eq 0 ] && grep -aq 'RESCUE KERNELS:' "$RLOG" \
 	&& pass "encrypted: rescue listed the kernels, booted the one picked" \
 	|| { sed 's/^/    /' "$RLOG" 2>/dev/null | tail -20; \
 	     fail "encrypted: rescue did not boot (rc=$RRC)"; }
+grep -aq "$WANT" "$RLOG" \
+	&& pass "encrypted: rescue's / and /boot/efi are the pinned ids" \
+	|| { grep -a ESPCHECK "$RLOG"; echo "    want: $WANT"; \
+	     fail "encrypted: rescue's / or /boot/efi not the pinned one"; }
 
 # Negative control: a WRONG password must NOT unlock -- what proves the
 # key is required, not merely that an encrypted image boots.  The stub
@@ -318,30 +391,6 @@ echo "TPMCHECK end"
 exec sv down tpmcheck
 CHECK
 
-# tpmcheck_lay: the check service and tpm_unseal in the TPM image's root,
-# opened with the password, under the mapper name cleanup closes.
-tpmcheck_lay() {
-	LOOP=$(sudo -n losetup -fP --show "$TIMG") || return 1
-	_m="swmroot-${LOOP#/dev/}p3"
-	_r="$WORK/troot"
-	mkdir -p "$_r"
-	printf '%s' "$CRYPT_PASS" | sudo -n cryptsetup open "${LOOP}p3" \
-	    "$_m" --key-file - &&
-	    sudo -n mount "/dev/mapper/$_m" "$_r" &&
-	    sudo -n install -D -m 0755 "$WORK/tpmcheck" \
-	    "$_r/etc/sv/tpmcheck/run" &&
-	    sudo -n install -D -m 0755 "$UNSEAL" \
-	    "$_r/usr/local/bin/tpm_unseal" &&
-	    sudo -n ln -sfn /etc/sv/tpmcheck \
-	    "$_r/etc/runit/runsvdir/default/tpmcheck"
-	_rc=$?
-	sudo -n umount "$_r" 2>/dev/null
-	sudo -n cryptsetup close "$_m" 2>/dev/null
-	sudo -n losetup -d "$LOOP" 2>/dev/null
-	LOOP=""
-	return $_rc
-}
-
 TIMG="$WORK/tpm.img"
 if ! command -v swtpm > /dev/null 2>&1; then
 	skip_note "no swtpm: the TPM's boots" 7
@@ -365,7 +414,8 @@ else
 
 	# Then the TPM opens the disk: no prompt; the session locked, and
 	# the booted system cannot unseal.
-	tpmcheck_lay || fail "tpm: the check service not laid"
+	check_lay "$TIMG" tpmcheck "$WORK/tpmcheck" "$UNSEAL" ||
+	    fail "tpm: the check service not laid"
 	tpm_boot second --nogo "USERNAME: " --nogo "TPM ERROR" \
 	    --done "TPMCHECK end"
 	[ $TRC -eq 0 ] && pass "tpm: the next boot asks nothing" ||
