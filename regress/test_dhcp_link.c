@@ -66,11 +66,13 @@
 
 static int	failures;
 static int	tests;
+static void	log_dump(void);
 
 #define CHECK(cond, name) do {						\
 	tests++;							\
 	if (!(cond)) {							\
 		fprintf(stderr, "FAIL: %s\n", (name));			\
+		log_dump();						\
 		failures++;						\
 	} else {							\
 		fprintf(stderr, "  ok: %s\n", (name));			\
@@ -79,8 +81,21 @@ static int	tests;
 
 #define PLAN		34		/* the checks every leg makes */
 #define MIN_MS		(NET_DHCP_BACKOFF_MIN * 1000)
-/* A DISCOVER's jitter and the poll and the box's load around it. */
-#define JIT_MS		(NET_DHCP_JITTER + 500)
+/*
+ * The rows check the engine's decisions, not the box's scheduler: this
+ * build's engine (-DNET_DHCP_TRACE) puts in each packet's sname what it
+ * decided the send on, on its own clock -- the send's time, the planned
+ * time that fired, the last LINK_UP it read and the last reply it took --
+ * and dhcp_serve logs it.  "At once on an edge" is a plan no later than
+ * that LINK_UP's read; a wait is the plan less the last send's time,
+ * its backoff and JIT_MS either way.  The engine runs at nice 19, so on
+ * a loaded box its sends come late: wall-clock bounds are SANE_MS, a
+ * sanity limit only, and each wait is for its event, not a set time.
+ */
+#define JIT_MS		NET_DHCP_JITTER
+#define SANE_MS		5000
+/* The engine's longest run of unanswered reboot REQUESTs, ms. */
+#define REBOOT_WAITS	(NET_DHCP_REBOOT_TRIES * (MIN_MS + JIT_MS))
 #define LEASE_ADDR	"10.9.0.50"
 
 /*
@@ -118,6 +133,8 @@ struct seen {
 	char		cls[8];		/* select, renew, reboot */
 	uint32_t	xid;
 	char		ciaddr[16], req[16], sid[16];
+	int		traced;		/* the engine's decision came */
+	long long	at, plan, link, rx;	/* its clock: net_dhcp.c */
 };
 
 /* One leg's state. */
@@ -163,7 +180,7 @@ serve_read(void)
 {
 	struct seen	*e;
 	ssize_t		 n;
-	char		*nl, *line;
+	char		*nl, *line, *t;
 	char		 kind[16];
 
 	while (L.blen < sizeof(L.buf) - 1 &&
@@ -176,6 +193,10 @@ serve_read(void)
 		e = &L.log[L.nlog];
 		if (L.nlog < (int)(sizeof(L.log) / sizeof(L.log[0])))
 			memset(e, 0, sizeof(*e));
+		if (L.nlog < (int)(sizeof(L.log) / sizeof(L.log[0])) &&
+		    (t = strstr(line, " trace t ")) != NULL)
+			e->traced = sscanf(t, " trace t %lld %lld %lld %lld",
+			    &e->at, &e->plan, &e->link, &e->rx) == 4;
 		if (L.nlog < (int)(sizeof(L.log) / sizeof(L.log[0])) &&
 		    sscanf(line, "dhcp_serve: seen %lld %15s", &e->ms,
 		    kind) == 2) {
@@ -311,6 +332,113 @@ first(const char *cls, long long ms)
 		    !L.log[i].disc && strcmp(L.log[i].cls, cls) == 0))
 			return (&L.log[i]);
 	return (NULL);
+}
+
+/*
+ * first(), waited for: pumped until that line comes or the clock passes
+ * by, the latest the engine's waits allow.  Its line, or NULL.
+ */
+static const struct seen *
+first_by(const char *cls, long long ms, long long by)
+{
+	const struct seen	*s;
+
+	while ((s = first(cls, ms)) == NULL && e2e_ms() <= by)
+		(void)pump(50, NULL);
+	return (s);
+}
+
+/* The highest LINK_UP read that a traced line before ms names; -1. */
+static long long
+link_before(long long ms)
+{
+	long long	l = -1;
+	int		i;
+
+	for (i = 0; i < L.nlog; i++)
+		if (L.log[i].traced && L.log[i].ms < ms && L.log[i].link > l)
+			l = L.log[i].link;
+	return (l);
+}
+
+/*
+ * The first line of a kind at or after ms that the engine decided on a
+ * LINK_UP read after link -- the reaction to a later edge, never a send
+ * it had planned before -- waited for until by.  Its line, or NULL.
+ */
+static const struct seen *
+first_link(const char *cls, long long ms, long long link, long long by)
+{
+	int	i;
+
+	for (;;) {
+		for (i = 0; i < L.nlog; i++)
+			if (L.log[i].ms >= ms && L.log[i].traced &&
+			    L.log[i].link > link && (cls == NULL ? L.log[i].disc :
+			    !L.log[i].disc && strcmp(L.log[i].cls, cls) == 0))
+				return (&L.log[i]);
+		if (e2e_ms() > by)
+			return (NULL);
+		(void)pump(50, NULL);
+	}
+}
+
+/* Sent at once on the LINK_UP it names: planned no later than its read. */
+static int
+at_once(const struct seen *x)
+{
+	return (x != NULL && x->traced && x->plan <= x->link);
+}
+
+static int	waited(const struct seen *, const struct seen *, long long);
+
+/*
+ * One reboot exchange from ms: its REQUESTs one xid, each after the
+ * first a retry the engine planned MIN_MS (JIT_MS either way) after the
+ * one before -- sent before it read the reply, on a box that ran it
+ * late -- and none decided after rx (the reply's read; -1: unknown).
+ * Their count into *n.
+ */
+static int
+one_exchange(long long ms, long long rx, int *n)
+{
+	const struct seen	*p = NULL;
+	int			 i, ok = 1;
+
+	*n = 0;
+	for (i = 0; i < L.nlog; i++) {
+		if (L.log[i].disc || L.log[i].ms < ms ||
+		    strcmp(L.log[i].cls, "reboot") != 0)
+			continue;
+		if (!L.log[i].traced || (p != NULL && (L.log[i].xid != p->xid ||
+		    !waited(&L.log[i], p, MIN_MS))) ||
+		    (rx >= 0 && L.log[i].at > rx))
+			ok = 0;
+		p = &L.log[i];
+		(*n)++;
+	}
+	return (ok && *n >= 1);
+}
+
+/* x planned ms after p's send, JIT_MS either way: the engine's wait. */
+static int
+waited(const struct seen *x, const struct seen *p, long long ms)
+{
+	return (x != NULL && p != NULL && x->traced && p->traced &&
+	    x->plan - p->at >= ms - JIT_MS && x->plan - p->at <= ms + JIT_MS);
+}
+
+/* A failed row's evidence: the leg's lines, with the engine's decisions. */
+static void
+log_dump(void)
+{
+	int	i;
+
+	for (i = 0; i < L.nlog; i++)
+		fprintf(stderr, "    %lld %s %s xid %08x at %lld plan %lld link "
+		    "%lld rx %lld\n", L.log[i].ms, L.log[i].disc ? "DISCOVER" :
+		    "REQUEST", L.log[i].disc ? "-" : L.log[i].cls, L.log[i].xid,
+		    L.log[i].at, L.log[i].plan, L.log[i].link, L.log[i].rx);
 }
 
 /* Whether xid was any line's before ms. */
@@ -501,9 +629,10 @@ leg_fail(const char *what)
 /*
  * boot: the link admin down until the start, as the net VM's uplink is:
  * no edge through the start, the baseline taken after it, one DISCOVER
- * xid in the first backoff, no reboot REQUEST; and the first DISCOVER
- * within JIT_MS of the start, though the engine's clock reads BOOT_MS
- * (the net VM's, a second after its boot).
+ * xid then the lease, no reboot REQUEST; and the first DISCOVER planned
+ * at the start's LINK_UP, though the engine's clock reads BOOT_MS (the
+ * net VM's, a second after its boot): a plan at the last DISCOVER and a
+ * backoff from 0 would be MIN_MS on that clock, past the read.
  */
 static int
 leg_boot(void)
@@ -514,7 +643,7 @@ leg_boot(void)
 
 	if (leg_up("reboot", 3600) != 0)
 		return (leg_skip("boot"));
-	(void)pump(MIN_MS - 500, NULL);
+	(void)pump(2 * SANE_MS, is_bound);
 	xid = first(NULL, 0) != NULL ? first(NULL, 0)->xid : 0;
 	for (i = 0; i < L.nlog; i++)
 		other += L.log[i].disc && L.log[i].xid != xid;
@@ -522,26 +651,27 @@ leg_boot(void)
 	    "boot: no edge through the start; the baseline after it");
 	CHECK(xid != 0 && other == 0 && count("reboot", 0) == 0 &&
 	    is_bound(),
-	    "boot: one DISCOVER xid in the first backoff, no reboot REQUEST");
+	    "boot: one DISCOVER xid, then the lease; no reboot REQUEST");
 	d = first(NULL, 0);
-	CHECK(d != NULL && d->ms - L.start_ms <= JIT_MS,
-	    "boot: the first DISCOVER at once, the clock near boot");
+	CHECK(at_once(d) && d->ms - L.start_ms <= SANE_MS,
+	    "boot: the first DISCOVER planned at the start's LINK_UP, the "
+	    "clock near boot");
 	leg_down();
 	return (0);
 }
 
 /*
  * reboot: bound, a flap, one reboot REQUEST -- ciaddr 0, option 50 the
- * lease, no 54, a new xid -- ACKed with a new name server: the address
- * never off dc0, never unbound, no DISCOVER, the lease changed in place,
- * the same engine.
+ * lease, no 54, a new xid, at once on the edge -- ACKed with a new name
+ * server: the address never off dc0, never unbound, no DISCOVER, the
+ * lease changed in place, the same engine.
  */
 static int
 leg_reboot(void)
 {
 	const struct seen	*r;
-	long long		 t, up;
-	int			 n;
+	long long		 t, up, by;
+	int			 n, nr;
 	pid_t			 pid;
 	uint32_t		 dns;
 
@@ -556,16 +686,19 @@ leg_reboot(void)
 		return (leg_skip("reboot"));
 	up = e2e_ms();
 	n = L.nedge;
-	(void)pump(4000, NULL);
-	r = first("reboot", t);
 	(void)inet_pton(AF_INET, "10.9.0.54", &dns);
+	(void)edge_wait(SANE_MS);
+	r = first_by("reboot", t, e2e_ms() + SANE_MS);
+	for (by = e2e_ms() + SANE_MS; L.nd.lease.dns[0] != dns &&
+	    e2e_ms() <= by; )
+		(void)pump(50, NULL);
 	CHECK(n == 0 && L.nedge == 1 && L.edge[0] >= up,
 	    "reboot: one edge, at the up");
-	CHECK(r != NULL && count("reboot", t) == 1 &&
+	CHECK(r != NULL && one_exchange(t, -1, &nr) && at_once(r) &&
 	    strcmp(r->ciaddr, "none") == 0 && strcmp(r->req, LEASE_ADDR) == 0 &&
 	    strcmp(r->sid, "none") == 0 && !xid_before(r->xid, t),
-	    "reboot: one REQUEST, ciaddr 0, option 50 the lease, no 54, a new "
-	    "xid");
+	    "reboot: one exchange, its REQUEST at once on the edge, ciaddr 0, "
+	    "option 50 the lease, no 54, a new xid");
 	CHECK(L.dels == 0 && L.lost == 0 && count(NULL, t) == 0,
 	    "reboot: the address never off dc0, never unbound, no DISCOVER");
 	CHECK(L.nd.bound && L.nd.lease.dns[0] == dns && L.nd.pid == pid,
@@ -575,7 +708,11 @@ leg_reboot(void)
 	return (0);
 }
 
-/* reboot twice: a second flap while REBOOTING goes again, a new xid. */
+/*
+ * reboot twice: a second flap while REBOOTING goes again at once on its
+ * LINK_UP, a new xid -- the REQUEST decided on the second read, never
+ * the first's retry.
+ */
 static int
 leg_twice(void)
 {
@@ -587,27 +724,30 @@ leg_twice(void)
 	if (!bound())
 		return (leg_fail("twice"));
 	t = e2e_ms();
-	if (flap(300) != 0 || (e = edge_wait(2500)) == 0)
+	if (flap(300) != 0 || edge_wait(SANE_MS) == 0 ||
+	    (a = first_by("reboot", t, e2e_ms() + SANE_MS)) == NULL)
 		return (leg_fail("twice"));
-	(void)pump(500, NULL);
-	if (flap(300) != 0 || (e = edge_wait(2500)) == 0)
+	if (flap(300) != 0 || (e = edge_wait(SANE_MS)) == 0)
 		return (leg_fail("twice"));
-	(void)pump(1000, NULL);
-	a = first("reboot", t);
-	b = a != NULL ? first("reboot", a->ms + 1) : NULL;
-	CHECK(a != NULL && b != NULL && b->xid != a->xid &&
-	    b->ms >= e && b->ms <= e + 1000,
-	    "twice: an edge while REBOOTING: a REQUEST at once, a new xid");
+	b = first_link("reboot", a->ms + 1, a->link, e2e_ms() + SANE_MS);
+	CHECK(b != NULL && b->xid != a->xid && at_once(b) &&
+	    b->ms - e <= SANE_MS,
+	    "twice: an edge while REBOOTING: a REQUEST at once on it, a new "
+	    "xid");
 	leg_down();
 	return (0);
 }
 
-/* rebootnak: NAK; unbound between the leases; DISCOVER at once; .60. */
+/*
+ * rebootnak: NAK; unbound between the leases; a DISCOVER planned at the
+ * NAK's arrival; .60.
+ */
 static int
 leg_nak(void)
 {
 	const struct seen	*r, *d;
-	long long		 t;
+	long long		 t, by;
+	int			 nr;
 
 	if (leg_up("rebootnak", 3600) != 0)
 		return (leg_skip("nak"));
@@ -616,12 +756,14 @@ leg_nak(void)
 	t = e2e_ms();
 	if (flap(300) != 0)
 		return (leg_skip("nak"));
-	(void)pump(6000, NULL);
-	r = first("reboot", t);
-	d = r != NULL ? first(NULL, r->ms) : NULL;
-	CHECK(r != NULL && count("reboot", t) == 1 && d != NULL &&
-	    d->ms - r->ms <= 1000,
-	    "nak: one reboot REQUEST, NAKed; a DISCOVER within 1 s");
+	r = first_by("reboot", t, e2e_ms() + SANE_MS);
+	d = r != NULL ? first_by(NULL, r->ms, e2e_ms() + SANE_MS) : NULL;
+	for (by = e2e_ms() + SANE_MS;
+	    strcmp(bound_addr(), "10.9.0.60") != 0 && e2e_ms() <= by; )
+		(void)pump(50, NULL);
+	CHECK(r != NULL && d != NULL && d->traced &&
+	    one_exchange(t, d->rx, &nr) && d->plan == d->rx && d->rx >= r->at,
+	    "nak: one reboot exchange, NAKed; a DISCOVER planned at the NAK");
 	CHECK(L.lost == 1 && L.dels >= 1 &&
 	    strcmp(bound_addr(), "10.9.0.60") == 0,
 	    "nak: the lease lost between, then the new one");
@@ -634,7 +776,7 @@ static int
 leg_silent(void)
 {
 	const struct seen	*d;
-	long long		 t;
+	long long		 t, e, by;
 	uint32_t		 dns;
 
 	if (leg_up("rebootsilent", 3600) != 0)
@@ -644,9 +786,13 @@ leg_silent(void)
 	t = e2e_ms();
 	if (flap(300) != 0)
 		return (leg_skip("silent"));
-	(void)pump(NET_DHCP_REBOOT_TRIES * MIN_MS + 4000, NULL);
-	d = first(NULL, t);
+	if ((e = edge_wait(SANE_MS)) == 0)
+		return (leg_fail("silent"));
+	d = first_by(NULL, e, e + REBOOT_WAITS + SANE_MS);
 	(void)inet_pton(AF_INET, "10.9.0.54", &dns);
+	for (by = e2e_ms() + SANE_MS; d != NULL && L.nd.lease.dns[0] != dns &&
+	    e2e_ms() <= by; )
+		(void)pump(50, NULL);
 	CHECK(d != NULL && count("reboot", t) == NET_DHCP_REBOOT_TRIES &&
 	    first("reboot", d->ms) == NULL,
 	    "silent: NET_DHCP_REBOOT_TRIES reboot REQUESTs, then a DISCOVER");
@@ -660,34 +806,38 @@ leg_silent(void)
 
 /*
  * dark: after a silent reboot, an edge in SELECTING with the address
- * held asks for it again -- a reboot REQUEST, no DISCOVER for 2 backoffs.
+ * held asks for it again -- a reboot REQUEST at once on it, and no
+ * DISCOVER until its tries are spent, by the engine's clock.
  */
 static int
 leg_dark(void)
 {
-	const struct seen	*d;
-	long long		 t, e;
+	const struct seen	*r, *d;
+	long long		 e, lk;
 	int			 n;
 
 	if (leg_up("expiry", 3600) != 0)
 		return (leg_skip("dark"));
 	if (!bound())
 		return (leg_fail("dark"));
-	t = e2e_ms();
 	if (flap(300) != 0)
 		return (leg_skip("dark"));
-	(void)pump(NET_DHCP_REBOOT_TRIES * MIN_MS + 2000, NULL);
-	if ((d = first(NULL, t)) == NULL)
+	if ((e = edge_wait(SANE_MS)) == 0 ||
+	    first_by(NULL, e, e + REBOOT_WAITS + SANE_MS) == NULL)
 		return (leg_fail("dark"));
-	if (flap(300) != 0 || (e = edge_wait(2500)) == 0)
+	if (flap(300) != 0 || (e = edge_wait(SANE_MS)) == 0)
 		return (leg_fail("dark"));
-	(void)pump(MIN_MS - 500, NULL);
-	n = count("reboot", e);
-	(void)pump(MIN_MS, NULL);
-	CHECK(n == 1 && first("reboot", e)->ms <= e + 1000 &&
-	    count(NULL, e) == 0 && L.dels == 0,
+	lk = link_before(e);
+	r = first_link("reboot", 0, lk, e2e_ms() + SANE_MS);
+	d = first_link(NULL, 0, lk, e2e_ms() + REBOOT_WAITS + SANE_MS);
+	n = r != NULL && d != NULL ? count("reboot", r->ms) -
+	    count("reboot", d->ms) : -1;
+	CHECK(at_once(r) && d != NULL && d->traced &&
+	    n == NET_DHCP_REBOOT_TRIES &&
+	    d->at - r->at >= NET_DHCP_REBOOT_TRIES * (MIN_MS - JIT_MS) &&
+	    L.dels == 0,
 	    "dark: SELECTING with the address held: a reboot REQUEST at once, "
-	    "no DISCOVER");
+	    "no DISCOVER until its tries are spent");
 	leg_down();
 	return (0);
 }
@@ -719,13 +869,11 @@ leg_long(void)
 }
 
 /*
- * The longest a server that has just become reachable waits for the
- * engine's next DISCOVER, by the server's own times: the backoff's cap,
- * 8 s (RFC 2131 4.1's doubling, capped low), and JIT_MS.  The lease
- * within LEASE_MS of the DISCOVER the server answers.
+ * The longest the engine plans between two DISCOVERs, on its clock: the
+ * backoff's cap, 8 s (RFC 2131 4.1's doubling, capped low), and the
+ * jitter.
  */
-#define FIND_MS		(NET_DHCP_BACKOFF_MAX * 1000 + JIT_MS)
-#define LEASE_MS	2000
+#define GAP_MS		(NET_DHCP_BACKOFF_MAX * 1000 + JIT_MS)
 
 /* The lease's time since ms: printed, for the before and after. */
 static long long
@@ -737,19 +885,30 @@ took(const char *what, long long ms)
 	return (d);
 }
 
+/* The first edge net_dhcp_link said at or after ms: its time, or 0. */
+static long long
+edge_after(long long ms)
+{
+	int	i;
+
+	for (i = 0; i < L.nedge; i++)
+		if (L.edge[i] >= ms)
+			return (L.edge[i]);
+	return (0);
+}
+
 /*
  * carrier: dc0 up with no carrier (ds0 down), its carrier CARRIER_MS
- * later: the first DISCOVER goes at that edge, not before it into a link
- * that drops it -- the server sees it within a carrier read (1 s) and
- * JIT_MS of the carrier, not at a backoff (the third, 12 s from the
- * start, before).
+ * later: the first DISCOVER goes at that edge, planned at its LINK_UP,
+ * not before it into a link that drops it, not at a backoff (the third,
+ * 12 s from the start, before).
  */
 #define CARRIER_MS	5000
 static int
 leg_carrier(void)
 {
 	const struct seen	*x;
-	long long		 c, d;
+	long long		 c, e, d;
 
 	if (leg_upx("ok", 3600, 0, 1) != 0)
 		return (leg_skip("carrier"));
@@ -757,15 +916,17 @@ leg_carrier(void)
 	c = e2e_ms();
 	if (ds0(1) != 0)
 		return (leg_skip("carrier"));
-	if (pump(10000, is_bound))
+	if (pump(2 * SANE_MS, is_bound))
 		L.bound_ms = e2e_ms();
 	(void)took("carrier late, carrier to lease", c);
-	x = first(NULL, c);
-	d = x != NULL ? x->ms - c : -1;
-	fprintf(stderr, "  time: carrier late, carrier to DISCOVER: %lld ms\n",
+	e = edge_after(c);
+	x = first(NULL, 0);
+	d = x != NULL && e != 0 ? x->ms - e : -1;
+	fprintf(stderr, "  time: carrier late, edge to DISCOVER: %lld ms\n",
 	    d);
-	CHECK(d >= 0 && d <= 1000 + JIT_MS && L.nd.bound,
-	    "carrier: no carrier at the start: a DISCOVER at its edge, a lease");
+	CHECK(e != 0 && at_once(x) && d >= 0 && d <= SANE_MS && L.nd.bound,
+	    "carrier: no carrier at the start: the first DISCOVER at its "
+	    "edge's LINK_UP, a lease");
 	leg_down();
 	return (0);
 }
@@ -774,18 +935,18 @@ leg_carrier(void)
  * stp: the server quiet its first quiet seconds, as a switch port that
  * forwards nothing until spanning tree lets it (about 30 s), or one
  * down longer; PID 1 starts an engine again 5 s after one ends, as
- * net_watch does (GUEST_DHCP_RETRY_MS).  One engine throughout, its
- * DISCOVERs at most the cap and the jitter apart: the first the server
- * answers within FIND_MS of its quiet's end, and the lease within
- * LEASE_MS of that DISCOVER, by the server's times.
+ * net_watch does (GUEST_DHCP_RETRY_MS).  One engine throughout, each
+ * DISCOVER planned at most GAP_MS after the one before, on its clock;
+ * the first after the quiet's end is the one answered -- its select
+ * REQUEST, same xid, planned at the OFFER's arrival -- and the lease.
  */
 static int
 leg_stp(int quiet)
 {
 	char		 name[96];
-	long long	 d, f, again = 0, gap = 0, end;
-	int		 i, ends = 0;
-	const struct seen *p = NULL, *x;
+	long long	 f, again = 0, gap = 0, end;
+	int		 i, ends = 0, untraced = 0;
+	const struct seen *p = NULL, *x, *r;
 
 	if (leg_upx("ok", 3600, quiet, 0) != 0)
 		return (leg_skip("stp"));
@@ -808,8 +969,9 @@ leg_stp(int quiet)
 	for (i = 0; i < L.nlog; i++) {
 		if (!L.log[i].disc)
 			continue;
-		if (p != NULL && L.log[i].ms - p->ms > gap)
-			gap = L.log[i].ms - p->ms;
+		untraced += !L.log[i].traced;
+		if (p != NULL && L.log[i].plan - p->at > gap)
+			gap = L.log[i].plan - p->at;
 		p = &L.log[i];
 	}
 	(void)snprintf(name, sizeof(name), "quiet %d s, answer to lease",
@@ -817,15 +979,18 @@ leg_stp(int quiet)
 	(void)took(name, L.quiet_ms);
 	x = first(NULL, L.quiet_ms);
 	f = x != NULL ? x->ms - L.quiet_ms : -1;
-	d = x != NULL && L.nd.bound ? L.bound_ms - x->ms : -1;
+	r = x != NULL ? first("select", x->ms) : NULL;
 	fprintf(stderr, "  time: quiet %d s, answer to DISCOVER: %lld ms\n",
 	    quiet, f);
-	(void)snprintf(name, sizeof(name), "stp %d s: a DISCOVER within "
-	    "FIND_MS of the server's answer, the lease LEASE_MS after", quiet);
-	CHECK(f >= 0 && f <= FIND_MS && d >= 0 && d <= LEASE_MS, name);
+	(void)snprintf(name, sizeof(name), "stp %d s: the first DISCOVER "
+	    "after the quiet answered, its REQUEST at the OFFER; the lease",
+	    quiet);
+	CHECK(f >= 0 && f <= GAP_MS + SANE_MS && r != NULL &&
+	    r->xid == x->xid && r->traced && r->plan == r->rx &&
+	    L.nd.bound, name);
 	(void)snprintf(name, sizeof(name), "stp %d s: one engine, its "
-	    "DISCOVERs at most the cap apart", quiet);
-	CHECK(ends == 0 && gap <= FIND_MS, name);
+	    "DISCOVERs planned at most GAP_MS apart", quiet);
+	CHECK(ends == 0 && untraced == 0 && gap <= GAP_MS, name);
 	leg_down();
 	return (0);
 }
@@ -834,7 +999,7 @@ leg_stp(int quiet)
 static int
 leg_foreign(void)
 {
-	long long	t;
+	long long	t, e;
 
 	if (leg_up("rebootforeign", 3600) != 0)
 		return (leg_skip("foreign"));
@@ -843,7 +1008,9 @@ leg_foreign(void)
 	t = e2e_ms();
 	if (flap(300) != 0)
 		return (leg_skip("foreign"));
-	(void)pump(NET_DHCP_REBOOT_TRIES * MIN_MS + 3000, NULL);
+	if ((e = edge_wait(SANE_MS)) == 0)
+		return (leg_fail("foreign"));
+	(void)first_by(NULL, e, e + REBOOT_WAITS + SANE_MS);
 	CHECK(count("reboot", t) == NET_DHCP_REBOOT_TRIES &&
 	    count(NULL, t) >= 1 && L.dels == 0 && L.lost == 0 &&
 	    strcmp(bound_addr(), LEASE_ADDR) == 0,
@@ -856,13 +1023,15 @@ leg_foreign(void)
 /*
  * expiry: a 16 s lease (T1 8 s, T2 14 s), the server silent after it; the
  * flap at the bind + 2 s: the reboot sends, then SELECTING with the
- * address held -- a DISCOVER before it goes -- and the address off by
- * expiry + 0.5 s, no later.
+ * address held -- a DISCOVER before it goes -- and the address off at
+ * expiry, not before: the first DISCOVER after it is planned no sooner
+ * than the ACK's arrival (which the reboot REQUEST names) and 16 s, by
+ * the engine's clock; off within SANE_MS of it by the wall.
  */
 static int
 leg_expiry(void)
 {
-	const struct seen	*d;
+	const struct seen	*d, *rb, *dl;
 	long long		 b, x;
 
 	if (leg_up("expiry", 16) != 0)
@@ -874,13 +1043,20 @@ leg_expiry(void)
 	(void)pump((int)(b + 2000 - e2e_ms()), NULL);
 	if (flap(300) != 0)
 		return (leg_skip("expiry"));
-	(void)pump((int)(x + 500 - e2e_ms()), NULL);
+	while (L.dels == 0 && e2e_ms() <= x + SANE_MS)
+		(void)pump(50, NULL);
 	d = first(NULL, b);
+	rb = first("reboot", b);
+	dl = L.del_ms != 0 ? first_by(NULL, L.del_ms, e2e_ms() + SANE_MS) :
+	    NULL;
 	CHECK(count("reboot", b) == NET_DHCP_REBOOT_TRIES && d != NULL &&
 	    L.del_ms != 0 && d->ms < L.del_ms,
 	    "expiry: the reboot sends, then SELECTING with the address held");
-	CHECK(L.dels >= 1 && L.del_ms <= x + 500 && !L.nd.bound && L.lost == 1,
-	    "expiry: the address off dc0 by expiry + 0.5 s");
+	CHECK(rb != NULL && rb->traced && dl != NULL && dl->traced &&
+	    dl->plan >= rb->rx + 16000 && L.dels >= 1 &&
+	    L.del_ms <= x + SANE_MS && !L.nd.bound && L.lost == 1,
+	    "expiry: the address off at expiry, not before, by the engine's "
+	    "clock");
 	leg_down();
 	return (0);
 }
@@ -889,9 +1065,10 @@ leg_expiry(void)
 static int
 leg_renew(const char *mode, int past_t2)
 {
-	const struct seen	*r;
+	const struct seen	*r, *rb;
 	long long		 b, e;
 	char			 name[96];
+	int			 nr;
 
 	if (leg_up(mode, 3600) != 0)
 		return (leg_skip(mode));
@@ -899,76 +1076,81 @@ leg_renew(const char *mode, int past_t2)
 		return (leg_fail(mode));
 	b = L.bound_ms;
 	r = NULL;
-	while (e2e_ms() < b + 6000) {
+	while (e2e_ms() < b + 6000 + SANE_MS) {
 		(void)pump(100, NULL);
 		r = first("renew", past_t2 ? b + 2000 : b);
 		if (r != NULL)
 			break;
 	}
-	if (r == NULL || flap(200) != 0 || (e = edge_wait(2500)) == 0)
+	if (r == NULL || flap(200) != 0 || (e = edge_wait(SANE_MS)) == 0)
 		return (leg_fail(mode));
-	(void)pump(1500, NULL);
+	rb = first_by("reboot", e, e2e_ms() + SANE_MS);
+	/* An ACK ends it: no retry, the soonest MIN - JIT after. */
+	(void)pump(MIN_MS - JIT_MS, NULL);
 	(void)snprintf(name, sizeof(name), "%s: an edge after a %s: one "
-	    "reboot REQUEST at once", mode, past_t2 ? "rebind" : "renewal");
-	CHECK(count("reboot", e) == 1 && first("reboot", e)->ms <= e + 1000,
-	    name);
+	    "reboot exchange, at once", mode, past_t2 ? "rebind" : "renewal");
+	CHECK(one_exchange(e, -1, &nr) && at_once(rb), name);
 	leg_down();
 	return (0);
 }
 
 /*
- * selecting, soon: the server silent to DISCOVER; an edge just after D2
- * -- the next DISCOVER at D2 + MIN, a new xid, the one after MIN later.
+ * selecting, soon: the server silent to DISCOVER; an edge read before D2
+ * + MIN -- the next DISCOVER planned at D2 + MIN exactly (the flap's
+ * floor, no jitter), a new xid; the one after MIN later, the jitter
+ * either way.
  */
 static int
 leg_soon(void)
 {
 	const struct seen	*d2, *x, *y;
-	long long		 e;
 
 	if (leg_up("silentdisc", 3600) != 0)
 		return (leg_skip("soon"));
-	d2 = disc_wait(2, 3 * MIN_MS);
-	if (d2 == NULL || flap(100) != 0 || (e = edge_wait(1500)) == 0 ||
-	    e > d2->ms + 2000)
+	d2 = disc_wait(2, 3 * MIN_MS + SANE_MS);
+	if (d2 == NULL || !d2->traced || flap(100) != 0 ||
+	    edge_wait(SANE_MS) == 0)
 		return (leg_fail("soon"));
-	(void)pump(2 * MIN_MS + 1000, NULL);
-	x = first(NULL, d2->ms + 1);
-	y = x != NULL ? first(NULL, x->ms + 1) : NULL;
-	CHECK(x != NULL && x->xid != d2->xid &&
-	    x->ms >= d2->ms + MIN_MS - 1000 && x->ms <= d2->ms + MIN_MS + 1000,
-	    "soon: the next DISCOVER at D2 + MIN, a new xid");
-	CHECK(y != NULL && y->ms - x->ms >= MIN_MS - JIT_MS &&
-	    y->ms - x->ms <= MIN_MS + JIT_MS,
+	x = first_link(NULL, d2->ms + 1, d2->link, e2e_ms() + MIN_MS +
+	    SANE_MS);
+	/* The edge read too late for this leg: the box, not the engine. */
+	if (x == NULL || x->link >= d2->at + MIN_MS)
+		return (leg_fail("soon"));
+	y = first_by(NULL, x->ms + 1, e2e_ms() + MIN_MS + JIT_MS + SANE_MS);
+	CHECK(x->xid != d2->xid && x->plan == d2->at + MIN_MS,
+	    "soon: the next DISCOVER planned at D2 + MIN, a new xid");
+	CHECK(waited(y, x, MIN_MS),
 	    "soon: the one after MIN later (the backoff reset)");
 	leg_down();
 	return (0);
 }
 
-/* selecting, late: an edge at D2 + MIN + 1 s: a DISCOVER at once. */
+/*
+ * selecting, late: an edge read past D2 + MIN, before the backoff's next
+ * DISCOVER could be due (D2 + MAX - JIT): a DISCOVER at once on it, a
+ * new xid; the next MIN later, the jitter either way.
+ */
 static int
 leg_late(void)
 {
 	const struct seen	*d2, *x, *y;
-	long long		 e;
 
 	if (leg_up("silentdisc", 3600) != 0)
 		return (leg_skip("late"));
-	d2 = disc_wait(2, 3 * MIN_MS);
-	if (d2 == NULL)
+	d2 = disc_wait(2, 3 * MIN_MS + SANE_MS);
+	if (d2 == NULL || !d2->traced)
 		return (leg_fail("late"));
 	(void)pump((int)(d2->ms + MIN_MS + 200 - e2e_ms()), NULL);
-	if (flap(100) != 0 || (e = edge_wait(1500)) == 0 ||
-	    e > d2->ms + 2 * MIN_MS - 1000)
+	if (flap(100) != 0 || edge_wait(SANE_MS) == 0)
 		return (leg_fail("late"));
-	(void)pump(MIN_MS + 1500, NULL);
-	x = first(NULL, e);
-	y = x != NULL ? first(NULL, x->ms + 1) : NULL;
-	CHECK(x != NULL && x->xid != d2->xid && x->ms <= e + 1000,
-	    "late: a DISCOVER within 1 s of the edge, a new xid");
-	CHECK(y != NULL && y->ms - x->ms >= MIN_MS - JIT_MS &&
-	    y->ms - x->ms <= MIN_MS + JIT_MS,
-	    "late: the next MIN later");
+	x = first_link(NULL, d2->ms + 1, d2->link, e2e_ms() + SANE_MS);
+	if (x == NULL || x->link < d2->at + MIN_MS ||
+	    x->link >= d2->at + NET_DHCP_BACKOFF_MAX * 1000 - JIT_MS)
+		return (leg_fail("late"));
+	y = first_by(NULL, x->ms + 1, e2e_ms() + MIN_MS + JIT_MS + SANE_MS);
+	CHECK(x->xid != d2->xid && at_once(x),
+	    "late: a DISCOVER at once on the edge, a new xid");
+	CHECK(waited(y, x, MIN_MS), "late: the next MIN later");
 	leg_down();
 	return (0);
 }
@@ -978,21 +1160,19 @@ static int
 leg_requesting(void)
 {
 	const struct seen	*d, *x;
-	long long		 e;
 
 	if (leg_up("silentreq", 3600) != 0)
 		return (leg_skip("requesting"));
-	d = disc_wait(1, 2 * MIN_MS);
-	(void)pump(500, NULL);
-	if (d == NULL || count("select", 0) < 1)
+	d = disc_wait(1, 2 * MIN_MS + SANE_MS);
+	if (d == NULL || !d->traced ||
+	    first_by("select", 0, e2e_ms() + SANE_MS) == NULL)
 		return (leg_fail("requesting"));
 	(void)pump((int)(d->ms + MIN_MS + 1000 - e2e_ms()), NULL);
-	if (flap(100) != 0 || (e = edge_wait(1500)) == 0)
+	if (flap(100) != 0 || edge_wait(SANE_MS) == 0)
 		return (leg_fail("requesting"));
-	(void)pump(1500, NULL);
-	x = first(NULL, e);
-	CHECK(x != NULL && x->xid != d->xid && x->ms <= e + 1000,
-	    "requesting: an edge: a DISCOVER within 1 s, a new xid");
+	x = first_link(NULL, d->ms + 1, d->link, e2e_ms() + SANE_MS);
+	CHECK(x != NULL && x->xid != d->xid && at_once(x),
+	    "requesting: an edge: a DISCOVER at once on it, a new xid");
 	leg_down();
 	return (0);
 }

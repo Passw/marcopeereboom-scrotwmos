@@ -35,6 +35,10 @@
  *	nontp		no time server: a test whose clock is its own
  *			(test_travel's nfs leg) has no NTP step it
  *
+ * Each "seen" line ends with " trace t AT PLAN LINK RX" when the request
+ * carries one in its sname: a test build's engine says there what it
+ * decided the send on (net_dhcp.c engine_send; test_dhcp_link.c).
+ *
  * The INIT-REBOOT modes (4c-2, test_dhcp_link.c) tell a reboot REQUEST
  * -- ciaddr 0, option 50, no option 54 -- from a select one (option 54)
  * and a renewal (ciaddr set), and answer the reboot one from 10.9.0.2:
@@ -168,6 +172,7 @@ main(int argc, char *argv[])
 	const char		*mode, *yi, *cls;
 	char			b1[INET_ADDRSTRLEN], b2[INET_ADDRSTRLEN];
 	char			b3[INET_ADDRSTRLEN];
+	char			sname[64];
 	time_t			end;
 	long long		quiet = 0;
 	ssize_t			n;
@@ -215,14 +220,24 @@ main(int argc, char *argv[])
 		cls = sid != 0 ? "select" : ciaddr != 0 ? "renew" : "reboot";
 		reboot = type == 3 && sid == 0 && ciaddr == 0 && req != 0;
 		reboots += reboot;
+		/*
+		 * A test build's engine says, in sname, what it decided the
+		 * send on (net_dhcp.c engine_send): "t AT PLAN LINK RX".
+		 */
+		memcpy(sname, in + 44, 63);
+		sname[63] = '\0';
+		if (strncmp(sname, "t ", 2) != 0 ||
+		    strspn(sname, "t -0123456789") != strlen(sname))
+			sname[0] = '\0';
 		if (type == 1)
-			printf("dhcp_serve: seen %lld DISCOVER xid %08x\n",
-			    mono_ms(), ntohl(xid));
+			printf("dhcp_serve: seen %lld DISCOVER xid %08x%s%s\n",
+			    mono_ms(), ntohl(xid), sname[0] ? " trace " : "",
+			    sname);
 		else
 			printf("dhcp_serve: seen %lld REQUEST %s xid %08x "
-			    "ciaddr %s req %s sid %s\n", mono_ms(), cls,
+			    "ciaddr %s req %s sid %s%s%s\n", mono_ms(), cls,
 			    ntohl(xid), a4(ciaddr, b1), a4(req, b2),
-			    a4(sid, b3));
+			    a4(sid, b3), sname[0] ? " trace " : "", sname);
 		fflush(stdout);
 		if (mono_ms() < quiet) {
 			printf("dhcp_serve: quiet\n");

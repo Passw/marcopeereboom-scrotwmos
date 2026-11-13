@@ -60,11 +60,12 @@
 /*
  * The engine's timing (RFC 2131 4.1, capped low: one desk): a DISCOVER's
  * backoff in seconds, doubled from MIN to MAX and from MIN again at each
- * carrier edge, each wait JITTER ms more or less at random; and a
- * REQUEST's and an INIT-REBOOT's tries, a count.  An engine looks
- * for a server for as long as it runs: MAX and JITTER are the longest a
- * server that becomes reachable (a switch port out of spanning tree,
- * about 30 s after carrier) waits for the next DISCOVER.
+ * carrier edge; a REQUEST's and an INIT-REBOOT's tries, a count, MIN
+ * apart; every wait before a send JITTER ms more or less at random.  An
+ * engine looks for a server for as long as it runs: MAX and JITTER are
+ * the longest a server that becomes reachable (a switch port out of
+ * spanning tree, up to NET_DHCP_STP_MS after carrier) waits for the next
+ * DISCOVER.
  */
 #define NET_DHCP_BACKOFF_MIN	4
 #define NET_DHCP_BACKOFF_MAX	8
@@ -76,17 +77,45 @@
  * The dom0's NIC pick again (net_dhcp_moved), with no lease: not sooner
  * than REPICK_MIN after an engine starts, so links that flap cannot spin
  * it; at once to another NIC with carrier when its own has none; and to
- * the next NIC with carrier by index (around) after ROTATE with no lease
- * on a NIC that has carrier -- past a switch port's spanning tree (about
- * 30 s), the cap and the exchange, so a port that is late is not left
- * before its server can answer.  ms.
+ * the next NIC with carrier by index (around) after ROTATE with carrier
+ * and no sign of a server.  ROTATE is a switch port's worst wait before
+ * it forwards (STP_MS: 802.1D max age 20 s and two forward delays of
+ * 15 s) and two DISCOVER waits at their longest: a late port gets two
+ * DISCOVERs through before it is left.  Its clock (net_dhcp.quiet_ms)
+ * starts again at each LINK_UP sent and each lease lost; only a lease is
+ * progress.  An exchange (the engine in REQUESTING, one xid, OFFER to
+ * END or BOUND) holds a move off while it is in flight, at most
+ * EXCHANGE_MS, REQUEST_TRIES waits at their longest; past ROTATE, one
+ * exchange alone may hold it, so a server that NAKs each time or never
+ * ACKs keeps the NIC ROTATE and one exchange at most.  ms.
  */
 #define NET_DHCP_REPICK_MIN	5000
-#define NET_DHCP_ROTATE		45000
+#define NET_DHCP_EXCHANGE_MS	(NET_DHCP_REQUEST_TRIES * \
+	(NET_DHCP_BACKOFF_MIN * 1000 + NET_DHCP_JITTER))
+#define NET_DHCP_STP_MS		50000
+#define NET_DHCP_ROTATE		(NET_DHCP_STP_MS + \
+	2 * (NET_DHCP_BACKOFF_MAX * 1000 + NET_DHCP_JITTER))
 
 /*
- * "no offer" in the log (net_dhcp_link): first after NOOFFER_SAY with
- * carrier and no lease, then each NOOFFER_AGAIN while that lasts.  ms.
+ * A NIC the dom0 brings up (net_dhcp_moved, the start's pick), a slot
+ * each, as many as the wired NICs listed: brought up once at most -- one
+ * put down after stays down -- and one whose bring-up fails tried again
+ * UP_RETRY_MS later, doubled each time, UP_TRIES times in all.
+ */
+#define NET_DHCP_UP_RETRY_MS	5000
+#define NET_DHCP_UP_TRIES	5
+struct net_dhcp_nic {
+	unsigned int	index;		/* 0: a free slot */
+	int		up;		/* came up once: never again */
+	int		tries;		/* bring-ups that failed */
+	long long	next_ms;	/* the next try, CLOCK_MONOTONIC */
+};
+
+/*
+ * "no offer" in the log (net_dhcp_link): first NOOFFER_SAY after the
+ * engine was last told LINK_UP, or last lost a lease, with carrier now;
+ * then each NOOFFER_AGAIN while that lasts.  With offers since and no
+ * lease, "offers, no lease" instead, at the same times.  ms.
  */
 #define NET_DHCP_NOOFFER_SAY	60000
 #define NET_DHCP_NOOFFER_AGAIN	600000
@@ -101,10 +130,16 @@
 /*
  * One record, engine to monitor.  Addresses are network byte order.
  * BOUND carries a lease; LOST says the lease is gone (NAK or expiry).
+ * An exchange is the engine in REQUESTING for one offer, one xid: OFFER
+ * says it starts, END that it ended with no lease (a NAK, its tries
+ * spent, an edge, the expiry), each with that xid and nothing more; a
+ * BOUND ends it with the lease.
  */
 #define NET_DHCP_MAGIC		0x44484350U	/* "DHCP" */
 #define NET_DHCP_OP_BOUND	1U
 #define NET_DHCP_OP_LOST	2U
+#define NET_DHCP_OP_OFFER	3U
+#define NET_DHCP_OP_END		4U
 struct net_dhcp_lease {
 	uint32_t	magic;
 	uint32_t	op;
@@ -115,6 +150,7 @@ struct net_dhcp_lease {
 	uint32_t	dns[NET_DHCP_DNS_MAX];
 	uint32_t	nntp;
 	uint32_t	ntp[NET_DHCP_NTP_MAX];
+	uint32_t	xid;		/* OFFER, END: the exchange's; else 0 */
 };
 
 /* The monitor's side of one engine. */
@@ -150,13 +186,30 @@ struct net_dhcp {
 	 */
 	int			 link_owed;
 	/*
-	 * The engine's start, and when it last had no lease (its start, or
-	 * the net_dhcp_link before the lease went), CLOCK_MONOTONIC ms; and
-	 * when "no offer" was last said, 0: not yet.
+	 * CLOCK_MONOTONIC ms: the engine's start; quiet_ms, when the engine
+	 * last started to ask with no lease -- a LINK_UP sent (it DISCOVERs
+	 * then), a lease gone -- 0 before the first LINK_UP; when "no offer"
+	 * was last said, 0: not since quiet_ms; and the OFFERs since then.
 	 */
 	long long		 started_ms;
-	long long		 unbound_ms;
+	long long		 quiet_ms;
 	long long		 said_ms;
+	int			 offers;
+	/*
+	 * The exchange in flight: its xid and start (CLOCK_MONOTONIC ms; 0:
+	 * none), from its OFFER to its END or a lease; and the one exchange
+	 * that has held a move past ROTATE since quiet_ms (its xid; 0: none).
+	 */
+	uint32_t		 exch_xid;
+	long long		 exch_ms;
+	uint32_t		 hold_xid;
+	/*
+	 * The NICs the dom0 brought up, or tried to: nnics slots, grown as
+	 * NICs are met (index 0: a free one); kept across the engine's
+	 * restarts.
+	 */
+	struct net_dhcp_nic	*nics;
+	size_t			 nnics;
 	/*
 	 * Its default route's metric, set by the caller before the start:
 	 * multihome's two leases, the lower one carries.  0: the kernel's.
@@ -186,6 +239,9 @@ int	net_dhcp_init(struct net_dhcp *nd, const char *resolv,
  * first, then the lowest index), turn IPv6 off on it, bring it up and
  * start the engine on it; its carrier's count is nd->ups's baseline, and
  * with carrier LINK_UP goes at once (without, at net_dhcp_link's edge).
+ * With no name, each wired NIC is brought up first, as nd->nics allows
+ * (once each; one that failed when due again), so its carrier is read;
+ * one that came up once and is admin down now is no candidate.
  * `max_ifindex` > 0 accepts only NICs whose index is at most that.  -2
  * when there is no NIC to take, -1 on a failure.  Stub: -1.
  */
@@ -195,25 +251,42 @@ int	net_dhcp_start(struct net_dhcp *nd, const char *ifname,
 /*
  * Whether the dom0's NIC (net_dhcp_start with no name) should be another:
  * its engine runs and has no lease, and net_dhcp_repick names another
- * wired NIC, index at most max_ifindex (0: any), each brought up so its
- * carrier is read (one plugged in late too).  1 and that NIC's name into
- * name: the caller stops the engine and starts one on it.  An address
- * held stays (nd->bound): such an engine is never moved.  Stub: 0.
+ * wired NIC, index at most max_ifindex (0: any; -1: the NICs the dom0
+ * may take not known yet -- the cold-plug window -- so none).  It reads
+ * the engine's own link only, until net_dhcp_repick_due says a move can
+ * happen; then the links, as a read; and only then does it bring up a
+ * NIC, by its slot in nd->nics: one never up before, or
+ * one whose bring-up failed and is due again, so its carrier is read.
+ * A NIC that came up once and was put down stays down.  1 and
+ * that NIC's name into name: the caller stops the engine and starts one
+ * on it.  An address held stays (nd->bound): such an engine is never
+ * moved.  Stub: 0.
  */
-int	net_dhcp_moved(const struct net_dhcp *nd, int max_ifindex,
-	    char *name, size_t len);
+int	net_dhcp_moved(struct net_dhcp *nd, int max_ifindex, char *name,
+	    size_t len);
 
 /*
- * The choice net_dhcp_moved makes, from the links c (net_if_cands), the
- * engine's NIC cur and its carrier (1 up), the engine's age and the time
- * with no lease (ms): the slot of the NIC to move to, or -1 to stay (the
- * timing at NET_DHCP_REPICK_MIN and NET_DHCP_ROTATE).  Only a wired NIC
- * with carrier, never cur.  It reads no link.
+ * Whether a move can happen at all, from the engine's own link alone:
+ * its carrier (1 up), its age, the time since quiet_ms (0: none yet),
+ * the age of the exchange in flight (-1: none), ms, and whether that
+ * exchange may hold the move (no other has past ROTATE).  Not sooner
+ * than NET_DHCP_REPICK_MIN after the start; with no carrier, at once;
+ * with carrier, after NET_DHCP_ROTATE quiet, unless an exchange in
+ * flight under NET_DHCP_EXCHANGE_MS may hold it.  It reads no link.
+ */
+int	net_dhcp_repick_due(int cur_carrier, long long age_ms,
+	    long long quiet_ms, long long exch_ms, int may_hold);
+
+/*
+ * Which NIC, once net_dhcp_repick_due says a move is due: from the
+ * links c (net_if_cands), the engine's NIC cur and its carrier (1 up).
+ * Its own with no carrier: the lowest index with carrier; with carrier:
+ * the next index with carrier after its own, around.  The slot, or -1
+ * to stay.  Only a wired NIC with carrier, never cur.  It reads no link.
  */
 struct net_if_cand;
 int	net_dhcp_repick(const struct net_if_cand *c, size_t n,
-	    const char *cur, int cur_carrier, long long age_ms,
-	    long long unbound_ms);
+	    const char *cur, int cur_carrier);
 
 /*
  * The highest interface index present now: every NIC that appears later
@@ -297,6 +370,7 @@ struct net_dhcp_req {
 	uint32_t	ciaddr;		/* renewing: the bound address */
 	uint32_t	reqip;		/* option 50; 0: none */
 	uint32_t	server;		/* option 54; 0: none */
+	const char	*sname;		/* BOOTP sname, a test build's trace; NULL */
 };
 
 /* A reply the engine parsed. */
@@ -337,7 +411,10 @@ int	net_dhcp_parse(const uint8_t *pkt, size_t len, int csum_ready,
 void	net_dhcp_timers(const struct net_dhcp_reply *rp, uint32_t *lease,
 	    uint32_t *t1, uint32_t *t2);
 
-/* The monitor's check of an engine record.  1: apply it; 0: refuse it. */
+/*
+ * The monitor's check of an engine record: a BOUND, no xid (0), a lease
+ * in shape.  1: apply it; 0: refuse it.
+ */
 int	net_dhcp_lease_valid(const struct net_dhcp_lease *l);
 
 /* Format the resolver file of a lease.  -1 when it does not fit. */

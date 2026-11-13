@@ -530,6 +530,10 @@ $(B)/test_mon_async: private CFLAGS += $(UBSAN)
 $(B)/test_net_dhcp: ../lib/libsession/net_dhcp.c $(LIBSESSION) $(LIBCOMPAT) \
     ../lib/libsession/net_dhcp.h
 $(B)/test_net_dhcp: private CFLAGS += -DSWM_DOM0_DHCP
+# The links, the engine's own link and the monitor's clock, for
+# net_dhcp_moved's rows (test_net_dhcp.c says which).
+$(B)/test_net_dhcp: private LDLIBS += \
+    -Wl,--wrap=net_if_cands,--wrap=net_if_up_nov6,--wrap=nl_link_get,--wrap=clock_gettime
 
 $(B)/test_dmcrypt: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_dmcrypt.c $(RO)/tally.o -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 $(B)/test_dmcrypt: test_dmcrypt.c $(RO)/tally.o $(LIBSESSION) $(LIBCOMPAT) FORCE | $(B)
@@ -661,7 +665,8 @@ $(B)/test_net_dhcp_wire: $(RO)/e2e.o $(LIBSESSION) $(LIBCOMPAT)
 # 4c-2 on a wire, in C (root): the engine told the link came up again,
 # dhcp_serve its server; the monitor side built in, as test_net_dhcp.
 # CLOCK_BOOTTIME wrapped: the engine reads it near boot, as in the net VM.
-$(B)/test_dhcp_link: private cmd_cc = $(CC) $(CFLAGS) -DSWM_DOM0_DHCP $(LDFLAGS) -Wl,--wrap=clock_gettime -o $@ test_dhcp_link.c e2e.c ../lib/libsession/net_dhcp.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+# NET_DHCP_TRACE: the engine says in each packet what it decided it on.
+$(B)/test_dhcp_link: private cmd_cc = $(CC) $(CFLAGS) -DSWM_DOM0_DHCP -DNET_DHCP_TRACE $(LDFLAGS) -Wl,--wrap=clock_gettime -o $@ test_dhcp_link.c e2e.c ../lib/libsession/net_dhcp.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 $(B)/test_dhcp_link: test_dhcp_link.c e2e.c e2e.h ../lib/libsession/net_dhcp.c ../lib/libsession/net_dhcp.h $(LIBSESSION) $(LIBCOMPAT) FORCE | $(B)
 	$(call if_changed,cc)
 

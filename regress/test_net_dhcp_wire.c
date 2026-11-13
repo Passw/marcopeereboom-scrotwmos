@@ -665,8 +665,14 @@ leg_unplug(void)
 		show();
 		tally_fail("unplug: never bound, so never unplugged");
 	}
-	/* Never bound, the file was never written: nothing emptied it. */
-	tally_check(seen(&T.rl, "run: bound") && ns_lines("^nameserver") == 0,
+	/*
+	 * Never bound, the file was never written: nothing emptied it.  The
+	 * exit is said in net_dhcp_stop before its lease_remove empties the
+	 * file; "run: engine ended" comes after the stop returns.
+	 */
+	tally_check(seen(&T.rl, "run: bound") &&
+	    await(&T.rl, "run: engine ended", 3000) != -1 &&
+	    ns_lines("^nameserver") == 0,
 	    "unplug: the resolver file is emptied");
 	finish("unplug");
 }

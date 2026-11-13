@@ -7190,9 +7190,9 @@ static void	uevent_relay_pump(void) { }
  * after a resume or a cable plugged back, has the engine ask again.  An
  * engine with no lease moves (net_dhcp_moved): at once to a NIC with
  * carrier when its own has none (a cable moved, a NIC plugged in late),
- * and to the next NIC with carrier after NET_DHCP_ROTATE with none (a
- * port that came back while another had no server); one that holds an
- * address stays.
+ * and to the next NIC with carrier after NET_DHCP_ROTATE with no sign
+ * of a server (a port that came back while another had none); not while
+ * the cold-plug window is open; one that holds an address stays.
  */
 #define MONITOR_DHCP_RETRY_MS		5000
 #define MONITOR_DHCP_BACKOFF_MS		60000
@@ -7210,15 +7210,26 @@ monitor_dhcp_backoff(void)
 	    MONITOR_DHCP_RETRY_MS, MONITOR_DHCP_BACKOFF_MS);
 }
 
+/*
+ * The cold-plug window is open: with allow_hotplug off, which NICs are
+ * the boot's (monitor_dhcp_maxidx) is not known yet, so no NIC is taken
+ * again -- nor brought up -- until it is.
+ */
+static int
+monitor_dhcp_cold(void)
+{
+	return (!privsep_allow_hotplug && monitor_dhcp_maxidx == 0);
+}
+
 static void
 monitor_dhcp_tick(void)
 {
 	long long	now = monitor_now_ms();
-	char		name[IFNAMSIZ];
+	char		name[IFNAMSIZ], was[IFNAMSIZ];
 
 	if (!monitor_dhcp_on)
 		return;
-	if (!privsep_allow_hotplug && monitor_dhcp_maxidx == 0 &&
+	if (monitor_dhcp_cold() &&
 	    now >= monitor_dhcp_start_ms + MONITOR_DHCP_COLDPLUG_MS)
 		monitor_dhcp_maxidx = net_dhcp_ifindex_max();
 	/* The NIC's name stays after the engine stops: the baseline holds. */
@@ -7228,16 +7239,27 @@ monitor_dhcp_tick(void)
 		    net_dhcp_ups(monitor_dhcp.ifname)) == -1)
 			warnx("monitor: dhcp: %s: link edge not sent to the "
 			    "engine", monitor_dhcp.ifname);
-		/* No lease here, another NIC with carrier: that one. */
+		/*
+		 * No lease here, another NIC with carrier: that one.  Said
+		 * when it is done, as it is: a start that fails leaves the
+		 * next to the pick by carrier (net_dhcp_start with no name).
+		 */
 		if (monitor_dhcp.fd >= 0 && net_dhcp_moved(&monitor_dhcp,
-		    monitor_dhcp_maxidx, name, sizeof(name))) {
-			warnx("monitor: dhcp: %s: no lease; %s next",
-			    monitor_dhcp.ifname, name);
+		    monitor_dhcp_cold() ? -1 : monitor_dhcp_maxidx, name,
+		    sizeof(name))) {
+			(void)strlcpy(was, monitor_dhcp.ifname, sizeof(was));
 			net_dhcp_stop(&monitor_dhcp);
 			monitor_dns_drop();
 			if (net_dhcp_start(&monitor_dhcp, name,
-			    monitor_dhcp_maxidx) != 0)
+			    monitor_dhcp_maxidx) == 0)
+				warnx("monitor: dhcp: %s: no lease; moved to %s",
+				    was, name);
+			else {
+				warnx("monitor: dhcp: %s: no lease; %s not "
+				    "started; next, a pick by carrier", was,
+				    name);
 				monitor_dhcp_backoff();
+			}
 		}
 	}
 	if (monitor_dhcp.fd >= 0 || now < monitor_dhcp_next_ms)

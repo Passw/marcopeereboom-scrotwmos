@@ -104,6 +104,8 @@ _Static_assert(NET_DHCP_UID != NET_TRUNK_UID,
 #define BOOTP_CIADDR		12
 #define BOOTP_YIADDR		16
 #define BOOTP_CHADDR		28
+#define BOOTP_SNAME		44
+#define BOOTP_SNAME_LEN		64
 #define BOOTP_COOKIE		236
 #define BOOTP_OPTIONS		240
 #define BOOTP_MIN		300	/* RFC 1542: pad a request to this */
@@ -241,6 +243,9 @@ net_dhcp_build(uint8_t *buf, size_t len, const struct net_dhcp_req *rq)
 		put16(bp + BOOTP_FLAGS, BOOTP_BROADCAST);
 	memcpy(bp + BOOTP_CIADDR, &rq->ciaddr, 4);
 	memcpy(bp + BOOTP_CHADDR, rq->mac, ETH_ALEN);
+	if (rq->sname != NULL)
+		(void)strlcpy((char *)bp + BOOTP_SNAME, rq->sname,
+		    BOOTP_SNAME_LEN);
 	memcpy(bp + BOOTP_COOKIE, cookie, sizeof(cookie));
 
 	/* 38 bytes at most: well inside the 60 the minimum message leaves. */
@@ -524,7 +529,9 @@ net_dhcp_lease_valid(const struct net_dhcp_lease *l)
 {
 	uint32_t	a, m, r, inv, both;
 
-	if (l->magic != NET_DHCP_MAGIC || l->op != NET_DHCP_OP_BOUND)
+	/* A lease has no xid: one would make each renewal look new. */
+	if (l->magic != NET_DHCP_MAGIC || l->op != NET_DHCP_OP_BOUND ||
+	    l->xid != 0)
 		return (0);
 	a = ntohl(l->addr);
 	m = ntohl(l->mask);
@@ -604,6 +611,11 @@ struct engine {
 	struct net_dhcp_reply	offer;
 	long long		next, t1, t2, expiry;	/* ms */
 	long long		disc;			/* the last DISCOVER */
+	/*
+	 * The last LINK_UP read and the last reply taken, -1 before one:
+	 * what a send was decided on, as a test build traces it.
+	 */
+	long long		link_at, rx_at;
 };
 
 /* engine.disc before the first DISCOVER: none to space the next from. */
@@ -630,7 +642,7 @@ engine_xid(struct engine *e)
 }
 
 /*
- * A DISCOVER's wait, randomized by -NET_DHCP_JITTER..+NET_DHCP_JITTER ms
+ * A wait before a send, randomized by -NET_DHCP_JITTER..+NET_DHCP_JITTER ms
  * (RFC 2131 4.1), so clients a power cut started together do not ask in
  * step.  xorshift32 from a start-up seed of its own: no secret.
  */
@@ -646,6 +658,13 @@ engine_jitter(struct engine *e)
 	return ((long long)(x % (2 * NET_DHCP_JITTER + 1)) - NET_DHCP_JITTER);
 }
 
+/* The next retransmit, secs from now, randomized (RFC 2131 4.1): each. */
+static void
+engine_wait(struct engine *e, long long now, int secs)
+{
+	e->next = now + (long long)secs * 1000 + engine_jitter(e);
+}
+
 /*
  * Broadcast one request.  The socket is SOCK_RAW and bound to the NIC,
  * so the engine writes the Ethernet header and sends with no address: the
@@ -653,10 +672,13 @@ engine_jitter(struct engine *e)
  * other send).  A NIC gone ends the engine.
  */
 static void
-engine_send(struct engine *e, int type, uint32_t ciaddr, uint32_t reqip,
-    uint32_t server)
+engine_send(struct engine *e, long long now, int type, uint32_t ciaddr,
+    uint32_t reqip, uint32_t server)
 {
 	struct net_dhcp_req	rq;
+#ifdef NET_DHCP_TRACE
+	char			trace[BOOTP_SNAME_LEN];
+#endif
 	uint8_t			frame[ETH_HLEN + NET_DHCP_PKT_MAX];
 	size_t			n;
 
@@ -667,6 +689,16 @@ engine_send(struct engine *e, int type, uint32_t ciaddr, uint32_t reqip,
 	rq.ciaddr = ciaddr;
 	rq.reqip = reqip;
 	rq.server = server;
+#ifdef NET_DHCP_TRACE
+	/*
+	 * The decision, on the engine's clock, in sname: now, the plan that
+	 * fired (e->next, not yet moved), the LINK_UP and the reply it was
+	 * made on.  A test reads it in the server's log (test_dhcp_link).
+	 */
+	(void)snprintf(trace, sizeof(trace), "t %lld %lld %lld %lld", now,
+	    e->next, e->link_at, e->rx_at);
+	rq.sname = trace;
+#endif
 	if ((n = net_dhcp_build(frame + ETH_HLEN, NET_DHCP_PKT_MAX, &rq)) == 0)
 		_exit(ENGINE_EXIT_SETUP);
 	memset(frame, 0xff, ETH_ALEN);
@@ -685,11 +717,33 @@ engine_tell(struct engine *e, const struct net_dhcp_lease *l)
 		_exit(ENGINE_EXIT_MONITOR);
 }
 
+/* An exchange (REQUESTING, one xid) starts or ends: the monitor told. */
+static void
+engine_exchange(struct engine *e, uint32_t op)
+{
+	struct net_dhcp_lease	l;
+
+	memset(&l, 0, sizeof(l));
+	l.magic = NET_DHCP_MAGIC;
+	l.op = op;
+	l.xid = e->xid;
+	engine_tell(e, &l);
+}
+
+/* REQUESTING left with no lease, whatever the path: END. */
+static void
+engine_leave(struct engine *e)
+{
+	if (e->state == S_REQUESTING)
+		engine_exchange(e, NET_DHCP_OP_END);
+}
+
 static void
 engine_lose(struct engine *e, long long now)
 {
 	struct net_dhcp_lease	l;
 
+	engine_leave(e);
 	memset(&l, 0, sizeof(l));
 	l.magic = NET_DHCP_MAGIC;
 	l.op = NET_DHCP_OP_LOST;
@@ -763,9 +817,9 @@ engine_timeout(struct engine *e, long long now)
 		engine_xid(e);
 		e->backoff = NET_DHCP_BACKOFF_MIN;
 		e->state = S_SELECTING;
-		engine_send(e, NET_DHCP_DISCOVER, 0, 0, 0);
+		engine_send(e, now, NET_DHCP_DISCOVER, 0, 0, 0);
 		e->disc = now;
-		e->next = now + e->backoff * 1000 + engine_jitter(e);
+		engine_wait(e, now, e->backoff);
 		break;
 	case S_SELECTING:
 		/*
@@ -777,19 +831,20 @@ engine_timeout(struct engine *e, long long now)
 		 */
 		if (e->backoff < NET_DHCP_BACKOFF_MAX)
 			e->backoff *= 2;
-		engine_send(e, NET_DHCP_DISCOVER, 0, 0, 0);
+		engine_send(e, now, NET_DHCP_DISCOVER, 0, 0, 0);
 		e->disc = now;
-		e->next = now + e->backoff * 1000 + engine_jitter(e);
+		engine_wait(e, now, e->backoff);
 		break;
 	case S_REQUESTING:
 		if (e->tries++ >= NET_DHCP_REQUEST_TRIES) {
+			engine_leave(e);
 			e->state = S_INIT;
 			e->next = now;
 			break;
 		}
-		engine_send(e, NET_DHCP_REQUEST, 0, e->offer.yiaddr,
+		engine_send(e, now, NET_DHCP_REQUEST, 0, e->offer.yiaddr,
 		    e->offer.server);
-		e->next = now + NET_DHCP_BACKOFF_MIN * 1000;
+		engine_wait(e, now, NET_DHCP_BACKOFF_MIN);
 		break;
 	case S_REBOOTING:
 		if (e->tries++ >= NET_DHCP_REBOOT_TRIES) {
@@ -797,8 +852,8 @@ engine_timeout(struct engine *e, long long now)
 			e->next = now;
 			break;
 		}
-		engine_send(e, NET_DHCP_REQUEST, 0, e->addr, 0);
-		e->next = now + NET_DHCP_BACKOFF_MIN * 1000;
+		engine_send(e, now, NET_DHCP_REQUEST, 0, e->addr, 0);
+		engine_wait(e, now, NET_DHCP_BACKOFF_MIN);
 		break;
 	case S_BOUND:
 		engine_xid(e);
@@ -814,7 +869,7 @@ engine_timeout(struct engine *e, long long now)
 		 * renewal is broadcast with ciaddr set: the REBINDING form,
 		 * which every server answers.
 		 */
-		engine_send(e, NET_DHCP_REQUEST, e->addr, 0, 0);
+		engine_send(e, now, NET_DHCP_REQUEST, e->addr, 0, 0);
 		e->next = engine_retry(now, e->state == S_RENEWING ? e->t2 :
 		    e->expiry);
 		break;
@@ -834,6 +889,7 @@ engine_link(struct engine *e, long long now)
 {
 	long long	soon;
 
+	engine_leave(e);
 	if (e->addr != 0) {
 		engine_xid(e);
 		e->state = S_REBOOTING;
@@ -871,7 +927,8 @@ engine_monitor(struct engine *e)
 	if (n != 1 || b[0] != NET_DHCP_LINK_UP ||
 	    (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0)
 		return (-1);
-	engine_link(e, engine_now());
+	e->link_at = engine_now();
+	engine_link(e, e->link_at);
 	return (0);
 }
 
@@ -932,11 +989,13 @@ engine_packet(struct engine *e, const uint8_t *frame, size_t n,
 	    net_dhcp_parse(frame + ETH_HLEN, n - ETH_HLEN, csum_ready, e->xid,
 	    e->mac, &rp) != 0)
 		return;
+	e->rx_at = now;
 	switch (e->state) {
 	case S_SELECTING:
 		if (rp.type != NET_DHCP_OFFER)
 			return;
 		e->offer = rp;
+		engine_exchange(e, NET_DHCP_OP_OFFER);
 		e->state = S_REQUESTING;
 		e->tries = 0;
 		e->next = now;
@@ -947,8 +1006,9 @@ engine_packet(struct engine *e, const uint8_t *frame, size_t n,
 		if (rp.type == NET_DHCP_ACK)
 			engine_bind(e, &rp, now);
 		else if (rp.type == NET_DHCP_NAK) {
+			engine_leave(e);
 			e->state = S_INIT;
-			e->next = now + NET_DHCP_BACKOFF_MIN * 1000;
+			engine_wait(e, now, NET_DHCP_BACKOFF_MIN);
 		}
 		break;
 	case S_REBOOTING:
@@ -1030,6 +1090,7 @@ engine_run(const uint8_t mac[ETH_ALEN], int ifindex, pid_t parent)
 	if (e.jit == 0)
 		e.jit = 1;	/* xorshift's one fixed point */
 	e.disc = DISC_NONE;
+	e.link_at = e.rx_at = -1;
 
 	/*
 	 * Lowest priority: a spinning engine does not starve the desktop.
@@ -1221,25 +1282,42 @@ monitor_ms(void)
 }
 
 /*
- * No lease with carrier for NET_DHCP_NOOFFER_SAY: said, then each
- * NOOFFER_AGAIN.  The carrier is read only when a line is due.
+ * The engine starts to ask with no lease from now: a LINK_UP sent, a
+ * lease lost.  An OFFER is not such a start: only a lease is progress.
+ */
+static void
+quiet_from(struct net_dhcp *nd)
+{
+	nd->quiet_ms = monitor_ms();
+	nd->said_ms = 0;
+	nd->offers = 0;
+	nd->hold_xid = 0;
+}
+
+/*
+ * No lease for NET_DHCP_NOOFFER_SAY since the engine was last told to
+ * ask (quiet_ms), with carrier now: said, then each NOOFFER_AGAIN --
+ * "no offer", or "offers, no lease" when a server offered and never
+ * gave one.  The carrier is read only when a line is due.
  */
 static void
 noffer_say(struct net_dhcp *nd, long long now)
 {
-	long long	d = now - nd->unbound_ms;
+	long long	d = now - nd->quiet_ms;
 
-	if (nd->bound) {
-		nd->unbound_ms = now;
-		nd->said_ms = 0;
+	if (nd->bound || nd->quiet_ms == 0)
 		return;
-	}
 	if (d < NET_DHCP_NOOFFER_SAY || (nd->said_ms != 0 &&
 	    now - nd->said_ms < NET_DHCP_NOOFFER_AGAIN) ||
 	    net_dhcp_carrier(nd->ifname) != 1)
 		return;
 	nd->said_ms = now;
-	warnx("%s: dhcp: %s: no offer %llds", nd->who, nd->ifname, d / 1000);
+	if (nd->offers > 0)
+		warnx("%s: dhcp: %s: offers, no lease %llds (%d offers)",
+		    nd->who, nd->ifname, d / 1000, nd->offers);
+	else
+		warnx("%s: dhcp: %s: no offer %llds", nd->who, nd->ifname,
+		    d / 1000);
 }
 
 int
@@ -1262,6 +1340,7 @@ net_dhcp_link(struct net_dhcp *nd, long ups)
 		return (edge ? -1 : 0);
 	}
 	nd->link_owed = 0;
+	quiet_from(nd);
 	return (edge);
 }
 
@@ -1280,22 +1359,138 @@ net_dhcp_ifindex_max(void)
 	return (max > INT_MAX ? 0 : (int)max);
 }
 
+/*
+ * nd's slot for the NIC index; with add, a free one taken, the table
+ * grown when none is (no cap: a slot per NIC met).  NULL: none, or no
+ * memory to grow it, said.
+ */
+static struct net_dhcp_nic *
+nic_slot(struct net_dhcp *nd, unsigned int index, int add)
+{
+	struct net_dhcp_nic	*free_slot = NULL, *t;
+	size_t			 i, nn;
+
+	for (i = 0; i < nd->nnics; i++) {
+		if (nd->nics[i].index == index)
+			return (&nd->nics[i]);
+		if (nd->nics[i].index == 0 && free_slot == NULL)
+			free_slot = &nd->nics[i];
+	}
+	if (!add)
+		return (NULL);
+	if (free_slot == NULL) {
+		nn = nd->nnics == 0 ? 4 : nd->nnics * 2;
+		if ((t = reallocarray(nd->nics, nn, sizeof(*t))) == NULL) {
+			warn("%s: dhcp: a NIC's state", nd->who);
+			return (NULL);
+		}
+		memset(t + nd->nnics, 0, (nn - nd->nnics) * sizeof(*t));
+		free_slot = t + nd->nnics;
+		nd->nics = t;
+		nd->nnics = nn;
+	}
+	memset(free_slot, 0, sizeof(*free_slot));
+	free_slot->index = index;
+	return (free_slot);
+}
+
+/*
+ * The one action of a pick: bring up each wired NIC of c (a read-only
+ * listing) that nd->nics says may be -- never up before, or failed and
+ * due again -- and note how it went.  A NIC no longer listed frees its
+ * slot (a USB NIC gone; back, it has another index).  Whether any came
+ * up, so the caller reads the links again.
+ */
+static int
+nics_up(struct net_dhcp *nd, const struct net_if_cand *c, size_t n,
+    long long now)
+{
+	struct net_dhcp_nic	*s;
+	size_t			 i, j;
+	int			 any = 0;
+
+	for (j = 0; j < nd->nnics; j++) {
+		for (i = 0; i < n && c[i].index != nd->nics[j].index; i++)
+			continue;
+		if (i == n)
+			nd->nics[j].index = 0;
+	}
+	for (i = 0; i < n; i++) {
+		if (!c[i].wired || (s = nic_slot(nd, c[i].index, 1)) == NULL ||
+		    s->up || s->tries >= NET_DHCP_UP_TRIES || now < s->next_ms)
+			continue;
+		if (net_if_up_nov6(c[i].name) == 0) {
+			s->up = any = 1;
+			continue;
+		}
+		s->next_ms = now + ((long long)NET_DHCP_UP_RETRY_MS << s->tries);
+		if (++s->tries == NET_DHCP_UP_TRIES)
+			warnx("%s: dhcp: %s: not brought up; given up", nd->who,
+			    c[i].name);
+	}
+	return (any);
+}
+
+/*
+ * The links, index at most max, as a read; then those nics_up brings up.
+ * A NIC that came up once and is admin down now was put down: no
+ * candidate (wired 0), for a move or the start's pick, which would
+ * bring it up again.
+ */
+static size_t
+nics_read(struct net_dhcp *nd, int max, struct net_if_cand **c,
+    long long now)
+{
+	struct net_dhcp_nic	*s;
+	struct nl_link		 l;
+	size_t			 i, n;
+
+	n = net_if_cands(c, max, INT_MAX);
+	if (*c != NULL && nics_up(nd, *c, n, now)) {
+		free(*c);
+		n = net_if_cands(c, max, INT_MAX);
+	}
+	for (i = 0; *c != NULL && i < n; i++)
+		if ((*c)[i].wired &&
+		    (s = nic_slot(nd, (*c)[i].index, 0)) != NULL && s->up &&
+		    (nl_link_get((*c)[i].name, 0, &l) != 0 ||
+		    (l.flags & IFF_UP) == 0))
+			(*c)[i].wired = 0;
+	return (n);
+}
+
+/*
+ * The question (may a move happen, which NIC) reads links and changes
+ * none; the one action, bringing up a NIC so its carrier can be read
+ * (nics_up), is taken only once a move can happen, on the start pick's
+ * candidates (wired, index at most max_ifindex).  Past ROTATE, the
+ * exchange in flight holds the move, and is noted: one exchange alone.
+ */
 int
-net_dhcp_moved(const struct net_dhcp *nd, int max_ifindex, char *name,
+net_dhcp_moved(struct net_dhcp *nd, int max_ifindex, char *name,
     size_t len)
 {
 	struct net_if_cand	*c;
-	long long		 now = monitor_ms();
+	long long		 now = monitor_ms(), quiet, exch;
 	size_t			 n;
-	int			 w;
+	int			 w, cur, may;
 
-	if (nd->fd == -1 || nd->bound)
+	if (nd->fd == -1 || nd->bound || max_ifindex < 0)
 		return (0);
-	n = net_if_cands(&c, max_ifindex, 1);
+	quiet = nd->quiet_ms != 0 ? now - nd->quiet_ms : 0;
+	exch = nd->exch_ms != 0 ? now - nd->exch_ms : -1;
+	may = nd->hold_xid == 0 || nd->hold_xid == nd->exch_xid;
+	cur = net_dhcp_carrier(nd->ifname);
+	if (!net_dhcp_repick_due(cur, now - nd->started_ms, quiet, exch,
+	    may)) {
+		if (cur == 1 && quiet >= NET_DHCP_ROTATE && exch >= 0)
+			nd->hold_xid = nd->exch_xid;	/* this one held it */
+		return (0);
+	}
+	n = nics_read(nd, max_ifindex, &c, now);
 	if (c == NULL)
 		return (0);
-	w = net_dhcp_repick(c, n, nd->ifname, net_dhcp_carrier(nd->ifname),
-	    now - nd->started_ms, now - nd->unbound_ms);
+	w = net_dhcp_repick(c, n, nd->ifname, cur);
 	if (w != -1 && strlcpy(name, c[w].name, len) >= len)
 		w = -1;
 	free(c);
@@ -1499,6 +1694,10 @@ net_dhcp_start(struct net_dhcp *nd, const char *ifname, int max_ifindex)
 	uint8_t			 b = NET_DHCP_LINK_UP;
 	int			 s = -1, pkt = -1, sv[2] = { -1, -1 }, one = 1;
 	int			 carrier;
+	struct net_if_cand	*c;
+	struct net_dhcp_nic	*up;
+	size_t			 n;
+	int			 w;
 
 	if (nd->fd != -1)
 		return (-1);
@@ -1511,9 +1710,19 @@ net_dhcp_start(struct net_dhcp *nd, const char *ifname, int max_ifindex)
 		if (strlcpy(nd->ifname, ifname, sizeof(nd->ifname)) >=
 		    sizeof(nd->ifname))
 			return (-1);
-	} else if (net_if_pick(nd->ifname, sizeof(nd->ifname),
-	    max_ifindex, 1) != 0)
-		return (-2);
+	} else {
+		/* The wired NICs up as nd->nics allows, then their carrier. */
+		n = nics_read(nd, max_ifindex, &c, monitor_ms());
+		if (c == NULL)
+			return (-2);
+		if ((w = net_if_choose(c, n)) == -1 ||
+		    strlcpy(nd->ifname, c[w].name, sizeof(nd->ifname)) >=
+		    sizeof(nd->ifname)) {
+			free(c);
+			return (-2);
+		}
+		free(c);
+	}
 
 	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) < 0)
 		goto fail;
@@ -1536,6 +1745,9 @@ net_dhcp_start(struct net_dhcp *nd, const char *ifname, int max_ifindex)
 	memcpy(mac, ifr.ifr_hwaddr.sa_data, ETH_ALEN);
 	if (net_if_up_nov6(nd->ifname) != 0)
 		goto fail;
+	/* Its own NIC up: noted, so no pick brings it up again. */
+	if ((up = nic_slot(nd, (unsigned int)nd->ifindex, 1)) != NULL)
+		up->up = 1;
 	(void)close(s);
 	s = -1;
 	/*
@@ -1580,8 +1792,10 @@ net_dhcp_start(struct net_dhcp *nd, const char *ifname, int max_ifindex)
 	(void)close(sv[1]);
 	nd->fd = sv[0];
 	nd->pid = pid;
-	nd->started_ms = nd->unbound_ms = monitor_ms();
-	nd->said_ms = 0;
+	nd->started_ms = monitor_ms();
+	nd->quiet_ms = nd->said_ms = nd->exch_ms = 0;
+	nd->exch_xid = nd->hold_xid = 0;
+	nd->offers = 0;
 	/*
 	 * Queued before the engine reads: a new socket's room takes it.  If
 	 * not, owed: net_dhcp_link sends it again.
@@ -1591,6 +1805,8 @@ net_dhcp_start(struct net_dhcp *nd, const char *ifname, int max_ifindex)
 	if (nd->link_owed)
 		warn("%s: dhcp: %s: link up not sent to the engine yet",
 		    nd->who, nd->ifname);
+	else if (carrier)
+		quiet_from(nd);
 	warnx("%s: dhcp: %s", nd->who, nd->ifname);
 	return (0);
 fail:
@@ -1618,7 +1834,25 @@ net_dhcp_dispatch(struct net_dhcp *nd)
 		return (errno == EAGAIN || errno == EINTR ? 0 : -1);
 	if (n != (ssize_t)sizeof(l) || l.magic != NET_DHCP_MAGIC)
 		return (-1);	/* EOF, or not a record: the engine is done */
+	/*
+	 * An exchange starts (it may hold a move; it is no progress), or ends
+	 * with no lease.  An END for another xid is an old one's: nothing.
+	 */
+	if (l.op == NET_DHCP_OP_OFFER) {
+		nd->exch_xid = l.xid;
+		nd->exch_ms = monitor_ms();
+		nd->offers++;
+		return (0);
+	}
+	if (l.op == NET_DHCP_OP_END) {
+		if (l.xid == nd->exch_xid)
+			nd->exch_ms = 0;
+		return (0);
+	}
+	if (l.op == NET_DHCP_OP_LOST && l.xid != 0)
+		return (-1);	/* LOST carries nothing: not a record */
 	if (l.op == NET_DHCP_OP_LOST) {
+		quiet_from(nd);
 		if (nd->bound)
 			warnx("%s: dhcp: %s: the lease is gone", nd->who,
 			    nd->ifname);
@@ -1631,6 +1865,7 @@ net_dhcp_dispatch(struct net_dhcp *nd)
 		    nd->ifname);
 		return (-1);
 	}
+	nd->exch_ms = 0;	/* a lease ends the exchange */
 	if (nd->bound && memcmp(&l, &nd->lease, sizeof(l)) == 0) {
 		/* A renewal, nothing changed; after an edge, said once. */
 		if (nd->holds)
@@ -1731,7 +1966,7 @@ net_dhcp_ifindex_max(void)
 }
 
 int
-net_dhcp_moved(const struct net_dhcp *nd, int max_ifindex, char *name,
+net_dhcp_moved(struct net_dhcp *nd, int max_ifindex, char *name,
     size_t len)
 {
 	(void)nd;
@@ -1807,16 +2042,25 @@ net_dhcp_edge(long *was, long now)
 }
 
 int
+net_dhcp_repick_due(int cur_carrier, long long age_ms, long long quiet_ms,
+    long long exch_ms, int may_hold)
+{
+	if (age_ms < NET_DHCP_REPICK_MIN)
+		return (0);
+	if (cur_carrier != 1)
+		return (1);
+	if (quiet_ms < NET_DHCP_ROTATE)
+		return (0);
+	return (!(may_hold && exch_ms >= 0 && exch_ms < NET_DHCP_EXCHANGE_MS));
+}
+
+int
 net_dhcp_repick(const struct net_if_cand *c, size_t n, const char *cur,
-    int cur_carrier, long long age_ms, long long unbound_ms)
+    int cur_carrier)
 {
 	size_t		i, low = n, after = n;
 	unsigned int	ci = 0;
 
-	if (age_ms < NET_DHCP_REPICK_MIN)
-		return (-1);
-	if (cur_carrier == 1 && unbound_ms < NET_DHCP_ROTATE)
-		return (-1);
 	for (i = 0; i < n; i++)
 		if (strcmp(c[i].name, cur) == 0)
 			ci = c[i].index;

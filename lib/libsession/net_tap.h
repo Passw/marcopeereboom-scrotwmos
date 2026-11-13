@@ -182,11 +182,13 @@ int	net_if_choose(const struct net_if_cand *c, size_t n);
 int	net_if_pick(char *name, size_t len, int max, int up);
 
 /*
- * The links net_if_pick weighs, index at most max (0: any), each wired
- * one brought up first with up, as there: into *out, which the caller
- * frees, and their count.  *out NULL when they cannot be listed.
+ * The links net_if_pick weighs, index at most max (0: any): into *out,
+ * which the caller frees, and their count.  Each wired one whose index
+ * is above up_after (0..INT_MAX) is brought up first, so its carrier can
+ * be read; INT_MAX changes no link, a read only.  A link past max
+ * is never brought up.  *out NULL when they cannot be listed.
  */
-size_t	net_if_cands(struct net_if_cand **out, int max, int up);
+size_t	net_if_cands(struct net_if_cand **out, int max, int up_after);
 
 /* IPv6 off on a link, then up: an uplink, dom0's or the net VM's.  0, -1. */
 int	net_if_up_nov6(const char *name);

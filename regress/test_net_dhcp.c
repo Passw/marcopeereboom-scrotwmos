@@ -22,6 +22,9 @@
  * No root.  The live exchange is test_net_dhcp_wire.c (root, network
  * namespaces); the link's up edge on a wire, test_dhcp_link.c.
  * And the up edge's pieces: the edge, the IFF_UP gate, net_dhcp_link.
+ * The dom0's pick again (net_dhcp_moved) with the links, the engine's
+ * own link and the monitor's clock wrapped (--wrap=net_if_cands,
+ * nl_link_get, clock_gettime): which links it reads, which it brings up.
  * Built with SWM_DOM0_DHCP from net_dhcp.c directly.
  *
  * Every parse reads a copy of the packet that ends flush against a page
@@ -30,6 +33,7 @@
  */
 
 #include "lib/libsession/net_dhcp.h"
+#include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_tap.h"
 #include "lib/libcompat/strl.h"
 #include "tally.h"
@@ -41,10 +45,12 @@
 #include <netinet/in.h>
 
 #include <err.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 
@@ -662,6 +668,8 @@ test_valid(void)
 
 	BENT(l.magic = 0, "valid: a bad magic is refused");
 	BENT(l.op = NET_DHCP_OP_LOST, "valid: a LOST record is no lease");
+	BENT(l.xid = 7, "valid: a lease with an xid is refused (each renewal "
+	    "would look new)");
 	BENT(l.mask = ip4("255.0.255.0"), "valid: a split mask is refused");
 	BENT(l.mask = ip4("255.255.255.254"), "valid: a /31 is refused");
 	BENT(l.mask = ip4("255.255.255.255"), "valid: a /32 is refused");
@@ -846,6 +854,19 @@ test_dispatch(void)
 	(void)send(sv[1], &l, sizeof(l), 0);
 	tally_check(net_dhcp_dispatch(&nd) == 0 && nd.bound,
 	    "dispatch: a renewal that changes nothing applies nothing");
+	l = good();
+	l.xid = 7;
+	(void)send(sv[1], &l, sizeof(l), 0);
+	tally_check(net_dhcp_dispatch(&nd) == -1 && nd.bound &&
+	    memcmp(&nd.lease, &l, sizeof(l)) != 0,
+	    "dispatch: a renewal with an xid ends it, nothing applied");
+	memset(&l, 0, sizeof(l));
+	l.magic = NET_DHCP_MAGIC;
+	l.op = NET_DHCP_OP_LOST;
+	l.xid = 7;
+	(void)send(sv[1], &l, sizeof(l), 0);
+	tally_check(net_dhcp_dispatch(&nd) == -1 && nd.bound,
+	    "dispatch: LOST with an xid ends it, the lease not dropped");
 	nd.bound = 0;
 	tally_check(net_dhcp_dispatch(&nd) == 0,
 	    "dispatch: no record waiting is not an end");
@@ -1061,13 +1082,14 @@ test_pick(void)
 }
 
 /*
- * The dom0's pick again (net_dhcp_repick), each NIC's carrier as
- * net_if_cands read it with the links brought up: a NIC plugged in late
- * with carrier taken when the engine's own has none; none sooner than
- * REPICK_MIN after a start; a NIC with carrier and no lease kept until
- * ROTATE, then the next with carrier by index, around (a port back from
- * a blip after the move to one with no server); a NIC that is not
- * wired, or has no carrier, never.  net_dhcp_moved: an engine with a
+ * The dom0's pick again: when (net_dhcp_repick_due) -- none sooner than
+ * REPICK_MIN after a start, at once with no carrier, after ROTATE with
+ * carrier and no lease, not while an OFFER's exchange can still end in
+ * one -- and which (net_dhcp_repick), each NIC's carrier as
+ * net_if_cands read it: a NIC plugged in late with carrier taken when
+ * the engine's own has none; with carrier, the next by index, around
+ * (a port back from a blip after the move to one with no server); a NIC
+ * that is not wired, or has no carrier, never.  net_dhcp_moved: an engine with a
  * lease (an address held) never moves, and no link is read.
  */
 static void
@@ -1076,28 +1098,39 @@ test_repick(void)
 	struct net_if_cand	c[4];
 	struct net_dhcp		nd;
 	char			name[IFNAMSIZ];
-	const long long		M = NET_DHCP_REPICK_MIN, R = NET_DHCP_ROTATE;
+	const long long		M = NET_DHCP_REPICK_MIN, R = NET_DHCP_ROTATE,
+				X = NET_DHCP_EXCHANGE_MS;
+
+	tally_check(!net_dhcp_repick_due(0, M - 1, 0, -1, 1) &&
+	    net_dhcp_repick_due(0, M, 0, -1, 1),
+	    "due: not sooner than REPICK_MIN after the start; no carrier: at "
+	    "once");
+	tally_check(!net_dhcp_repick_due(1, R, R - 1, -1, 1) &&
+	    net_dhcp_repick_due(1, R, R, -1, 1),
+	    "due: carrier and no lease: after ROTATE quiet");
+	tally_check(!net_dhcp_repick_due(1, R, R, X - 1, 1) &&
+	    net_dhcp_repick_due(1, R, R, X, 1) &&
+	    net_dhcp_repick_due(1, R, R, 0, 0) &&
+	    net_dhcp_repick_due(0, M, 0, 0, 1),
+	    "due: an exchange in flight holds a rotate EXCHANGE_MS at most, "
+	    "and only the one allowed to");
 
 	memset(c, 0, sizeof(c));
 	c[0] = (struct net_if_cand){ "eth0", 4, 1, 0 };
-	tally_check(net_dhcp_repick(c, 1, "eth0", 0, M, M) == -1,
+	tally_check(net_dhcp_repick(c, 1, "eth0", 0) == -1,
 	    "repick: no carrier anywhere: stay");
 	c[1] = (struct net_if_cand){ "eth1", 9, 1, 1 };
-	tally_check(net_dhcp_repick(c, 2, "eth0", 0, M, M) == 1,
+	tally_check(net_dhcp_repick(c, 2, "eth0", 0) == 1,
 	    "repick: no carrier here, a late NIC with it: that one");
-	tally_check(net_dhcp_repick(c, 2, "eth0", 0, M - 1, M - 1) == -1,
-	    "repick: not sooner than REPICK_MIN after the start");
 	c[0].carrier = 1;
-	tally_check(net_dhcp_repick(c, 2, "eth1", 1, R, R - 1) == -1,
-	    "repick: carrier, no lease for less than ROTATE: stay");
-	tally_check(net_dhcp_repick(c, 2, "eth1", 1, R, R) == 0,
-	    "repick: blip: back to eth0, around, after ROTATE");
+	tally_check(net_dhcp_repick(c, 2, "eth1", 1) == 0,
+	    "repick: blip: back to eth0, around");
 	c[2] = (struct net_if_cand){ "eth2", 6, 1, 0 };
 	c[3] = (struct net_if_cand){ "wlan0", 5, 0, 1 };
-	tally_check(net_dhcp_repick(c, 4, "eth0", 1, R, R) == 1,
+	tally_check(net_dhcp_repick(c, 4, "eth0", 1) == 1,
 	    "repick: the next index with carrier, never wireless or none");
 	c[1].carrier = 0;
-	tally_check(net_dhcp_repick(c, 4, "eth0", 1, R, R) == -1,
+	tally_check(net_dhcp_repick(c, 4, "eth0", 1) == -1,
 	    "repick: no other NIC with carrier: stay");
 
 	if (net_dhcp_init(&nd, NULL, "test") != 0)
@@ -1108,10 +1141,428 @@ test_repick(void)
 	    "moved: a lease held: never");
 }
 
+/*
+ * The links net_dhcp_moved sees, through the wraps.  F: the box's
+ * links.  net_if_cands lists them (index at most max), each call counted,
+ * and one that would bring a link up (up_after not INT_MAX) counted
+ * apart: net_dhcp_moved never asks it to.  net_if_up_nov6 brings one up:
+ * its tries counted, its first fail ones failing, then up, its carrier
+ * carrier_up; down, admin down as nl_link_get reads it.  own: the
+ * engine's link's carrier as nl_link_get reads it.  now:
+ * CLOCK_MONOTONIC's ms.  Off: all real.
+ */
+static struct {
+	int		 on;
+	struct {
+		struct net_if_cand c;
+		int		 up, carrier_up;
+		int		 fail;	/* bring-ups that fail first */
+		int		 tries;	/* bring-ups asked */
+		int		 down;	/* admin down: put down */
+	}		 f[24];
+	size_t		 nf;
+	int		 calls, ups_asked, last_max;
+	int		 own_carrier;
+	long long	 now;
+} W;
+
+size_t	__real_net_if_cands(struct net_if_cand **, int, int);
+size_t	__wrap_net_if_cands(struct net_if_cand **, int, int);
+int	__real_net_if_up_nov6(const char *);
+int	__wrap_net_if_up_nov6(const char *);
+int	__real_nl_link_get(const char *, int, struct nl_link *);
+int	__wrap_nl_link_get(const char *, int, struct nl_link *);
+int	__real_clock_gettime(clockid_t, struct timespec *);
+int	__wrap_clock_gettime(clockid_t, struct timespec *);
+
+size_t
+__wrap_net_if_cands(struct net_if_cand **out, int max, int up_after)
+{
+	struct net_if_cand	*c;
+	size_t			 i, n = 0;
+
+	if (!W.on)
+		return (__real_net_if_cands(out, max, up_after));
+	W.calls++;
+	W.ups_asked += up_after != INT_MAX;
+	W.last_max = max;
+	if ((c = calloc(W.nf + 1, sizeof(*c))) == NULL)
+		err(1, "calloc");
+	for (i = 0; i < W.nf; i++)
+		if (max <= 0 || W.f[i].c.index <= (unsigned int)max)
+			c[n++] = W.f[i].c;
+	*out = c;
+	return (n);
+}
+
+int
+__wrap_net_if_up_nov6(const char *name)
+{
+	size_t	i;
+
+	if (!W.on)
+		return (__real_net_if_up_nov6(name));
+	for (i = 0; i < W.nf && strcmp(W.f[i].c.name, name) != 0; i++)
+		continue;
+	if (i == W.nf)
+		return (-1);
+	W.f[i].tries++;
+	if (W.f[i].fail > 0) {
+		W.f[i].fail--;
+		return (-1);
+	}
+	W.f[i].up = 1;
+	W.f[i].c.carrier = W.f[i].carrier_up;
+	return (0);
+}
+
+int
+__wrap_nl_link_get(const char *name, int index, struct nl_link *l)
+{
+	size_t	i;
+
+	if (!W.on)
+		return (__real_nl_link_get(name, index, l));
+	memset(l, 0, sizeof(*l));
+	l->flags = IFF_UP;
+	for (i = 0; i < W.nf; i++)
+		if (strcmp(W.f[i].c.name, name) == 0 && W.f[i].down)
+			l->flags = 0;
+	l->carrier = W.own_carrier;
+	l->ups = -1;
+	return (0);
+}
+
+int
+__wrap_clock_gettime(clockid_t id, struct timespec *ts)
+{
+	if (!W.on || id != CLOCK_MONOTONIC)
+		return (__real_clock_gettime(id, ts));
+	ts->tv_sec = (time_t)(W.now / 1000);
+	ts->tv_nsec = (long)(W.now % 1000) * 1000000L;
+	return (0);
+}
+
+/* stderr into a pipe for one call's lines: whether they hold text. */
+static int	said_fd[2], said_err = -1;
+
+static void
+said_begin(void)
+{
+	(void)fflush(stderr);
+	if (pipe(said_fd) != 0 || (said_err = dup(STDERR_FILENO)) == -1 ||
+	    dup2(said_fd[1], STDERR_FILENO) == -1)
+		err(1, "said: pipe");
+}
+
+static int
+said_end(const char *text)
+{
+	char	b[1024];
+	ssize_t	n;
+
+	(void)fflush(stderr);
+	(void)dup2(said_err, STDERR_FILENO);
+	(void)close(said_err);
+	(void)close(said_fd[1]);
+	n = read(said_fd[0], b, sizeof(b) - 1);
+	(void)close(said_fd[0]);
+	b[n > 0 ? n : 0] = '\0';
+	return (strstr(b, text) != NULL);
+}
+
+/* One engine record of op for xid, through the socket, dispatched. */
+static int
+record(struct net_dhcp *nd, int sv1, uint32_t op, uint32_t xid)
+{
+	struct net_dhcp_lease	l;
+
+	memset(&l, 0, sizeof(l));
+	l.magic = NET_DHCP_MAGIC;
+	l.op = op;
+	l.xid = xid;
+	return (send(sv1, &l, sizeof(l), 0) == (ssize_t)sizeof(l) &&
+	    net_dhcp_dispatch(nd) == 0);
+}
+
+/*
+ * A server on the engine's port that offers and never gives a lease,
+ * from q (quiet_ms) on: an exchange each period ms, xid a new one each,
+ * ended len ms after its OFFER (0: a NAK at once; 20 s: no ACK, its
+ * tries spent).  The monitor's tick each 1 s.  When net_dhcp_moved
+ * moves, ms after q; -1: never within limit.
+ */
+static long long
+offers_no_lease(struct net_dhcp *nd, int sv1, long long q, long long period,
+    long long len, long long limit)
+{
+	char		name[IFNAMSIZ];
+	long long	t, next_offer = 0, end_at = -1;
+	uint32_t	xid = 0x1000, open = 0;
+
+	nd->quiet_ms = nd->started_ms = q;
+	nd->exch_ms = 0;
+	nd->exch_xid = nd->hold_xid = 0;
+	for (t = 0; t <= limit; t += 1000) {
+		W.now = q + t;
+		if (open != 0 && t >= end_at) {
+			if (!record(nd, sv1, NET_DHCP_OP_END, open))
+				return (-2);
+			open = 0;
+		}
+		if (t >= next_offer) {
+			open = ++xid;
+			if (!record(nd, sv1, NET_DHCP_OP_OFFER, open))
+				return (-2);
+			end_at = t + len;
+			next_offer = t + period;
+			if (len == 0) {
+				if (!record(nd, sv1, NET_DHCP_OP_END, open))
+					return (-2);
+				open = 0;
+			}
+		}
+		if (net_dhcp_moved(nd, 0, name, sizeof(name)))
+			return (t);
+	}
+	return (-1);
+}
+
+/*
+ * net_dhcp_moved, the question apart from the action: between moves it
+ * reads the engine's own link and no other, and brings none up; when a
+ * move can happen it lists the links as a read (never a bring-up in the
+ * listing), then brings up, by each NIC's slot in nd->nics, only one
+ * never up before -- one that came up and was put down stays down -- or
+ * one whose bring-up failed and is due again (5 s, doubled, 5 tries,
+ * then never), and never one past max_ifindex (a NIC after the
+ * cold-plug window), nor any while the window is open (-1).  An exchange
+ * (OFFER to END) holds a move past ROTATE while in flight, one exchange
+ * alone: a server that NAKs each time, or never ACKs, keeps the NIC
+ * ROTATE and one exchange at most.  A LINK_UP sent starts "no offer"'s
+ * clock, so time without carrier is never counted.
+ */
+static void
+test_moved(void)
+{
+	struct net_dhcp		nd;
+	char			name[IFNAMSIZ];
+	const long long		T0 = 1000000, R = NET_DHCP_ROTATE,
+				X = NET_DHCP_EXCHANGE_MS;
+	long long		t, tries_at[NET_DHCP_UP_TRIES + 1];
+	int			sv[2], r, k;
+
+	if (net_dhcp_init(&nd, NULL, "test") != 0 ||
+	    socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0)
+		err(1, "moved: setup");
+	memset(&W, 0, sizeof(W));
+	W.f[0].c = (struct net_if_cand){ "eth0", 2, 1, 0 };
+	W.f[1].c = (struct net_if_cand){ "eth1", 3, 1, -1 };	/* put down */
+	W.f[1].carrier_up = 1;
+	W.f[2].c = (struct net_if_cand){ "usb0", 7, 1, -1 };	/* new */
+	W.f[2].carrier_up = 1;
+	W.nf = 3;
+	W.on = 1;
+	(void)strlcpy(nd.ifname, "eth0", sizeof(nd.ifname));
+	nd.fd = sv[0];
+	nd.started_ms = nd.quiet_ms = T0;
+	/* eth0 and eth1 came up at the start's pick. */
+	if ((nd.nics = calloc(2, sizeof(*nd.nics))) == NULL)
+		err(1, "moved: calloc");
+	nd.nnics = 2;
+	nd.nics[0] = (struct net_dhcp_nic){ 2, 1, 0, 0 };
+	nd.nics[1] = (struct net_dhcp_nic){ 3, 1, 0, 0 };
+	W.f[1].down = 1;
+
+	W.own_carrier = 1;
+	W.now = T0 + NET_DHCP_REPICK_MIN;
+	tally_check(net_dhcp_moved(&nd, 0, name, sizeof(name)) == 0 &&
+	    W.calls == 0,
+	    "moved: carrier, quiet under ROTATE: its own link read, no other");
+	W.own_carrier = 0;
+	W.now = T0 + NET_DHCP_REPICK_MIN - 1;
+	tally_check(net_dhcp_moved(&nd, 0, name, sizeof(name)) == 0 &&
+	    W.calls == 0,
+	    "moved: no carrier, under REPICK_MIN: no other link read");
+	W.now = T0 + NET_DHCP_REPICK_MIN;
+	tally_check(net_dhcp_moved(&nd, -1, name, sizeof(name)) == 0 &&
+	    W.calls == 0,
+	    "moved: the cold-plug window open: no link read, none up");
+	r = net_dhcp_moved(&nd, 5, name, sizeof(name));
+	tally_check(r == 0 && W.calls == 1 && W.last_max == 5 &&
+	    W.f[1].tries == 0 && W.f[2].tries == 0,
+	    "moved: one put down, one past the window: a read, neither up");
+	r = net_dhcp_moved(&nd, 0, name, sizeof(name));
+	tally_check(r == 1 && strcmp(name, "usb0") == 0 && W.f[2].tries == 1 &&
+	    W.f[1].tries == 0 && W.ups_asked == 0,
+	    "moved: a NIC plugged in since: brought up, taken; one put down "
+	    "stays down");
+	W.f[2].up = 0;		/* put down after: never up again */
+	W.f[2].c.carrier = -1;
+	W.now += 3600000;
+	r = net_dhcp_moved(&nd, 0, name, sizeof(name));
+	tally_check(r == 0 && W.f[2].tries == 1,
+	    "moved: a NIC that came up once is not brought up again");
+
+	/* usb1 never comes up (its firmware never loads). */
+	W.f[3].c = (struct net_if_cand){ "usb1", 9, 1, -1 };
+	W.f[3].carrier_up = 1;
+	W.f[3].fail = 1000;
+	W.nf = 4;
+	t = W.now;
+	for (k = 0; k <= NET_DHCP_UP_TRIES; k++)
+		tries_at[k] = -1;
+	while (W.now <= t + 3600000) {
+		(void)net_dhcp_moved(&nd, 0, name, sizeof(name));
+		if (W.f[3].tries <= NET_DHCP_UP_TRIES &&
+		    tries_at[W.f[3].tries] == -1)
+			tries_at[W.f[3].tries] = W.now - t;
+		W.now += 1000;
+	}
+	tally_check(W.f[3].tries == NET_DHCP_UP_TRIES && tries_at[1] == 0 &&
+	    tries_at[2] == NET_DHCP_UP_RETRY_MS &&
+	    tries_at[3] == 3 * NET_DHCP_UP_RETRY_MS &&
+	    tries_at[4] == 7 * NET_DHCP_UP_RETRY_MS &&
+	    tries_at[5] == 15 * NET_DHCP_UP_RETRY_MS,
+	    "moved: a bring-up that fails: tried again 5 s later, doubled, "
+	    "UP_TRIES in all, then never");
+	tally_check(W.f[1].tries == 0 && W.f[2].tries == 1 && W.f[0].tries == 0,
+	    "moved: meanwhile no NIC that came up once brought up again");
+	W.nf = 3;
+
+	/* A server that offers and never gives a lease: carrier, usb0 too. */
+	W.own_carrier = 1;
+	W.f[2].c.carrier = 1;
+	t = offers_no_lease(&nd, sv[1], W.now, 4000, 0, 2 * R);
+	tally_check(t >= R && t <= R + X,
+	    "moved: a NAK each time: the NIC kept ROTATE and one exchange at "
+	    "most");
+	t = offers_no_lease(&nd, sv[1], W.now + 1000, 30000, X, 2 * R);
+	tally_check(t >= R && t <= R + X,
+	    "moved: never an ACK (each exchange its tries spent): kept ROTATE "
+	    "and one exchange at most");
+
+	/* An exchange in flight at ROTATE holds the move till it ends. */
+	nd.quiet_ms = nd.started_ms = W.now + 1000;
+	nd.exch_ms = 0;
+	nd.hold_xid = 0;
+	W.now = nd.quiet_ms + R - 1000;
+	r = record(&nd, sv[1], NET_DHCP_OP_OFFER, 0x77);
+	W.now += 11000;
+	r = r && net_dhcp_moved(&nd, 0, name, sizeof(name)) == 0 &&
+	    nd.quiet_ms + R < W.now && nd.offers >= 1;
+	r = r && record(&nd, sv[1], NET_DHCP_OP_END, 0x77);
+	tally_check(r && net_dhcp_moved(&nd, 0, name, sizeof(name)) == 1,
+	    "moved: an exchange in flight at ROTATE holds the move till its "
+	    "END, then it goes");
+	r = record(&nd, sv[1], NET_DHCP_OP_OFFER, 0x78);
+	tally_check(r && net_dhcp_moved(&nd, 0, name, sizeof(name)) == 1,
+	    "moved: a second exchange past ROTATE holds nothing");
+	tally_check(net_dhcp_repick_due(1, R, R, -1, 1) && R > 60000 &&
+	    R >= NET_DHCP_STP_MS + 2 * (NET_DHCP_BACKOFF_MAX * 1000 +
+	    NET_DHCP_JITTER),
+	    "moved: ROTATE past a port's 50 s and two DISCOVER waits");
+
+	/* "no offer": from the LINK_UP sent, carrier now. */
+	nd.quiet_ms = 0;
+	nd.ups = 5;
+	W.now += 600000;
+	said_begin();
+	r = net_dhcp_link(&nd, 5);
+	tally_check(!said_end("no offer") && r == 0 && nd.quiet_ms == 0,
+	    "no offer: no LINK_UP sent yet: no clock, not said");
+	r = net_dhcp_link(&nd, 6);
+	tally_check(r == 1 && nd.quiet_ms == W.now && nd.offers == 0,
+	    "no offer: the clock from the LINK_UP sent at the up edge");
+	W.now += NET_DHCP_NOOFFER_SAY - 1;
+	said_begin();
+	(void)net_dhcp_link(&nd, 6);
+	tally_check(!said_end("no offer"),
+	    "no offer: not before NOOFFER_SAY since the edge");
+	W.now += 1;
+	said_begin();
+	(void)net_dhcp_link(&nd, 6);
+	tally_check(said_end("no offer 60s"),
+	    "no offer: said at NOOFFER_SAY since the edge, its time from it");
+	W.now += NET_DHCP_NOOFFER_AGAIN;
+	said_begin();
+	r = record(&nd, sv[1], NET_DHCP_OP_OFFER, 0x99);
+	(void)net_dhcp_link(&nd, 6);
+	tally_check(r && said_end("offers, no lease 660s"),
+	    "no offer: offers and no lease: said so, at the same times");
+	W.on = 0;
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+}
+
+/*
+ * The per-NIC slots: no cap -- twenty wired NICs met at once each get a
+ * slot and are brought up once -- and the start's pick goes through
+ * them: a NIC that came up once and is admin down now (put down) is
+ * neither chosen nor brought up again; up, it is the pick it was.
+ */
+static void
+test_nics(void)
+{
+	struct net_dhcp		nd;
+	char			name[IFNAMSIZ];
+	size_t			i;
+	int			all = 1;
+
+	if (net_dhcp_init(&nd, NULL, "test") != 0)
+		err(1, "nics: init");
+	memset(&W, 0, sizeof(W));
+	for (i = 0; i < 20; i++) {
+		(void)snprintf(W.f[i].c.name, sizeof(W.f[i].c.name), "n%02zu",
+		    i);
+		W.f[i].c.index = 10 + (unsigned int)i;
+		W.f[i].c.wired = 1;
+		W.f[i].c.carrier = -1;
+	}
+	W.nf = 20;
+	W.on = 1;
+	W.now = 1000000;
+	(void)strlcpy(nd.ifname, "n00", sizeof(nd.ifname));
+	nd.fd = 0;
+	nd.started_ms = nd.quiet_ms = W.now - NET_DHCP_REPICK_MIN;
+	W.own_carrier = 0;
+	(void)net_dhcp_moved(&nd, 0, name, sizeof(name));
+	for (i = 0; i < 20; i++)
+		all &= W.f[i].tries == 1;
+	tally_check(all && nd.nnics >= 20,
+	    "nics: twenty NICs met: a slot each, each brought up once, no cap");
+	free(nd.nics);
+
+	if (net_dhcp_init(&nd, NULL, "test") != 0 ||
+	    (nd.nics = calloc(2, sizeof(*nd.nics))) == NULL)
+		err(1, "nics: init");
+	nd.nnics = 2;
+	nd.nics[0] = (struct net_dhcp_nic){ 2, 1, 0, 0 };
+	nd.nics[1] = (struct net_dhcp_nic){ 3, 1, 0, 0 };
+	memset(&W, 0, sizeof(W));
+	W.f[0].c = (struct net_if_cand){ "zzt0", 2, 1, -1 };
+	W.f[0].down = 1;
+	W.f[1].c = (struct net_if_cand){ "zzt1", 3, 1, 0 };
+	W.nf = 2;
+	W.on = 1;
+	W.now = 1000000;
+	/* The names are no link here: the start stops at their index. */
+	(void)net_dhcp_start(&nd, NULL, 0);
+	tally_check(strcmp(nd.ifname, "zzt1") == 0 && W.f[0].tries == 0,
+	    "nics: the start's pick: a NIC put down after it came up is "
+	    "neither chosen nor brought up");
+	W.f[0].down = 0;
+	(void)net_dhcp_start(&nd, NULL, 0);
+	tally_check(strcmp(nd.ifname, "zzt0") == 0,
+	    "nics: the start's pick: up again, the lowest index is chosen");
+	W.on = 0;
+	free(nd.nics);
+}
+
 int
 main(void)
 {
-	tally_plan(151);
+	tally_plan(176);
 	guard_init();
 	test_build();
 	test_parse();
@@ -1124,5 +1575,7 @@ main(void)
 	test_holds();
 	test_pick();
 	test_repick();
+	test_moved();
+	test_nics();
 	return (tally_done());
 }
