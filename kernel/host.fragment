@@ -341,8 +341,10 @@ CONFIG_PANIC_ON_OOPS=y
 # NVMe: the installer (this kernel with the live installer as its
 # initramfs) must see a machine's NVMe disk to install onto it, and the
 # dom0 installed there must see it to boot and open swmdata.  SATA/AHCI
-# and USB storage are in the base already.
+# and USB storage are in the base already.  NVME_HWMON is a disk's
+# temperature, its SMART log's, for F8.
 CONFIG_BLK_DEV_NVME=y
+CONFIG_NVME_HWMON=y
 
 # Intel VMD ("RAID On" in many laptops' firmware): the NVMe disk sits
 # behind it, invisible without it -- to the installer and to the dom0.
