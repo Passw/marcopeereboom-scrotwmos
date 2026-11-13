@@ -27,7 +27,7 @@ LOCK_CLIENT="$(dirname "$TEST_CLIENT")/wl_lock_client"
 VKBD="$(dirname "$TEST_CLIENT")/wl_vkbd"
 XCLIENT="$(dirname "$TEST_CLIENT")/x11_test_client"
 
-PLAN=157
+PLAN=160
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 WM_PID=""
 CLIENT_PID=""
@@ -2957,9 +2957,12 @@ MP_FOUR_CHECKS="the windows are where the layout puts them
 a release over another window goes to the window pressed
 after it, the pointer enters past a menu again
 a pointer gone with its button down leaves none held
-a menu stays open across keys to another session, a click elsewhere closes it
-a session below bus minor 14 hears of no press outside
-a session of minor 14 with a menu hears one, as the left button"
+a menu where the last input went closes on a click elsewhere, told as the left button
+a session that says a menu open but had no input hears of no press
+a session below bus minor 14 has its MENU refused
+a menu, keys since to another session: a click elsewhere tells it nothing
+a release while the screen locks goes to the window pressed
+a release after the pressed window closed: the pointer enters past a menu again"
 
 mp_fail_four() {
 	while read -r _c; do
@@ -2969,10 +2972,11 @@ $MP_FOUR_CHECKS
 EOF2
 }
 
-# mp_fcmd <window> <command>: to s1, s2 (session A), t (session B), h.
+# mp_fcmd <window> <command>: to s1, s2 (session A), t (session B), h;
+# s3 (session A) once s1 is gone.
 mp_fcmd() {
 	case "$1" in
-	s1)	echo "$2" >&3 ;;
+	s1|s3)	echo "$2" >&3 ;;
 	s2)	echo "$2" >&4 ;;
 	t)	echo "$2" >&5 ;;
 	h)	echo "$2" >&6 ;;
@@ -3002,6 +3006,7 @@ mp_four() {
 		leg_spawn "$MPWORK" "$_s" "$TESTAPP" -t "$_n" -d 120000 \
 		    <&$_fd > "$_fl.$_n.log" &
 		MP4P="$MP4P $!"
+		eval "MP4PID_$_n=$!"
 		leg_started $!
 		[ $_n = t ] && continue		# hidden on workspace 2
 		wait_log '^CONFIGURED .*tiled' "$_fl.$_n.log" 50 || true
@@ -3009,23 +3014,7 @@ mp_four() {
 	wait_log '^MAPPED' "$_fl.t.log" 50 || true
 	sleep 0.5
 	# Which window each cell of workspace 1 has: a click on each.
-	MP4X_t=0; MP4Y_t=0
-	for _c in 320:400 960:200 960:600; do
-		mp_home "${_c%%:*}" "${_c#*:}"
-		for _n in s1 s2 h; do
-			eval "_b_$_n=\$(lines_matching \"$_fl.$_n.log\" \
-			    '^BUTTON .* release')"
-		done
-		mpenv "$WLRCTL" pointer click left || true
-		for _n in s1 s2 h; do
-			eval "_b=\$_b_$_n"
-			if wait_lines_above "$_fl.$_n.log" '^BUTTON .* release' \
-			    "$_b" 10; then
-				eval "MP4X_$_n=${_c%%:*}; MP4Y_$_n=${_c#*:}"
-				break
-			fi
-		done
-	done
+	mp_probe s1 s2 h
 	if [ -z "${MP4X_s1:-}" ] || [ -z "${MP4X_s2:-}" ] ||
 	    [ -z "${MP4X_h:-}" ]; then
 		grep -v COMMITTED "$_fl".*.log | sed 's/^/    /' | tail -12
@@ -3101,9 +3090,54 @@ mp_four() {
 		fail "four: a pointer gone with its button down leaves none held"
 	fi
 
-	# A menu in s1, keys to t (another session, on workspace 2), back
-	# to 1, then a click on h: the menu stays open across the keys, and
-	# the click closes it.
+	# A click on s1 (the session's input), a menu there, then a right
+	# click on h: the menu closes, told as the left button.
+	mp_fat s1
+	mpenv "$WLRCTL" pointer click left || true
+	_pm=$(lines_matching "$_fl.s1.log" '^POPUP_MAPPED')
+	_pd=$(lines_matching "$_fl.s1.log" '^POPUP_DONE')
+	mp_fcmd s1 popup
+	wait_lines_above "$_fl.s1.log" '^POPUP_MAPPED' "$_pm" 50 || true
+	mp_fat h
+	_told=$(lines_matching "$MPWORK/wm.log" \
+	    'session pop: told of a press outside its menu')
+	_rx=$(lines_matching "$MPWORK/wm.log" \
+	    'bus rx a press outside, button 272$')
+	mpenv "$WLRCTL" pointer click right || true
+	if wait_lines_above "$_fl.s1.log" '^POPUP_DONE' "$_pd" 50 &&
+	    wait_lines_above "$MPWORK/wm.log" \
+	    'bus rx a press outside, button 272$' "$_rx" 50; then
+		pass "four: a menu where the last input went closes on a click elsewhere, told as the left button"
+	else
+		grep -v COMMITTED "$_fl.s1.log" | sed 's/^/    /' | tail -6
+		fail "four: a menu where the last input went closes on a click elsewhere, told as the left button"
+	fi
+	# menu14 says a menu open and never had the user's input: the
+	# host says each it tells, at once, so after pop's line there is
+	# none of menu14's.
+	if wait_lines_above "$MPWORK/wm.log" \
+	    'session pop: told of a press outside its menu' "$_told" 50 &&
+	    ! grep -q 'session menu14: told' "$MPWORK/wm.log" &&
+	    ! grep -q 'menu_session: minor 14: POINTER' "$MPWORK/wm.log"; then
+		pass "four: a session that says a menu open but had no input hears of no press"
+	else
+		grep 'told\|menu_session' "$MPWORK/wm.log" | sed 's/^/    /' |
+		    tail -6
+		fail "four: a session that says a menu open but had no input hears of no press"
+	fi
+	if wait_log 'session menu13: MENU below bus minor 14, refused' \
+	    "$MPWORK/wm.log" 50; then
+		pass "four: a session below bus minor 14 has its MENU refused"
+	else
+		grep 'menu13' "$MPWORK/wm.log" | sed 's/^/    /' | tail -4
+		fail "four: a session below bus minor 14 has its MENU refused"
+	fi
+
+	# A menu in s1, keys since to t (another session, workspace 2),
+	# then a click on h: s1 is not told.  Then a click on s2 closes it
+	# in its session; by then the host has said all it told.
+	mp_fat s1
+	mpenv "$WLRCTL" pointer click left || true
 	_pm=$(lines_matching "$_fl.s1.log" '^POPUP_MAPPED')
 	_pd=$(lines_matching "$_fl.s1.log" '^POPUP_DONE')
 	mp_fcmd s1 popup
@@ -3116,42 +3150,125 @@ mp_four() {
 	_fo=$(lines_matching "$_fl.t.log" '^FOCUS_OUT')
 	mpenv "$WTYPE" -M alt -P 1 -p 1 -m alt || true
 	wait_lines_above "$_fl.t.log" '^FOCUS_OUT' "$_fo" 50 || true
-	_open=0
-	lines_above "$_fl.s1.log" '^POPUP_DONE' "$_pd" || _open=1
+	_told=$(lines_matching "$MPWORK/wm.log" \
+	    'session pop: told of a press outside its menu')
 	mp_fat h
-	_told=$(lines_matching "$MPWORK/wm.log" '^swm-wl: a press outside:')
-	_m14=$(lines_matching "$MPWORK/wm.log" \
-	    'menu_session: minor 14: POINTER surface 0 button 272 press')
-	mpenv "$WLRCTL" pointer click right || true
-	if [ "$_open" = 1 ] &&
-	    lines_above "$_fl.t.log" '^KEY press' "$_kt" &&
-	    wait_lines_above "$_fl.s1.log" '^POPUP_DONE' "$_pd" 50; then
-		pass "four: a menu stays open across keys to another session, a click elsewhere closes it"
+	mpenv "$WLRCTL" pointer click left || true
+	mp_fat s2
+	mpenv "$WLRCTL" pointer click left || true
+	if lines_above "$_fl.t.log" '^KEY press' "$_kt" &&
+	    wait_lines_above "$_fl.s1.log" '^POPUP_DONE' "$_pd" 50 &&
+	    ! lines_above "$MPWORK/wm.log" \
+	    'session pop: told of a press outside its menu' "$_told"; then
+		pass "four: a menu, keys since to another session: a click elsewhere tells it nothing"
 	else
 		grep -v COMMITTED "$_fl.s1.log" "$_fl.t.log" |
 		    sed 's/^/    /' | tail -8
-		fail "four: a menu stays open across keys to another session, a click elsewhere closes it"
+		fail "four: a menu, keys since to another session: a click elsewhere tells it nothing"
 	fi
-	if wait_lines_above "$MPWORK/wm.log" '^swm-wl: a press outside:' \
-	    "$_told" 50 &&
-	    ! grep -q 'session menu13: a press outside' "$MPWORK/wm.log" &&
-	    ! grep -q 'menu_session: minor 13: POINTER' "$MPWORK/wm.log"; then
-		pass "four: a session below bus minor 14 hears of no press outside"
+
+	# A press on s1 held while the screen locks: its release, while
+	# locked, is still s1's.
+	exec 7<> "$MPWORK/four.v.cmd"
+	leg_spawn "$MPWORK" "$MPHOST" "$VPTR" < "$MPWORK/four.v.cmd" \
+	    > "$MPWORK/four.v.log" &
+	_vp=$!
+	leg_started "$_vp"
+	wait_log '^READY' "$MPWORK/four.v.log" 50 || true
+	mp_fat s1
+	_b1=$(lines_matching "$_fl.s1.log" '^BUTTON .* press')
+	echo press >&7
+	wait_lines_above "$_fl.s1.log" '^BUTTON .* press' "$_b1" 50 || true
+	: > "$MPWORK/four.lock.log"
+	mpenv "$LOCK_CLIENT" -u -d 4000 > "$MPWORK/four.lock.log" &
+	_lk=$!
+	leg_started "$_lk"
+	wait_log '^LOCKED' "$MPWORK/four.lock.log" 50 || true
+	_r1=$(lines_matching "$_fl.s1.log" '^BUTTON .* release')
+	echo release >&7
+	wait_lines_above "$MPWORK/four.v.log" '^SENT' 1 50 || true
+	_unl=0
+	grep -q '^UNLOCKED' "$MPWORK/four.lock.log" && _unl=1
+	if grep -q '^LOCKED' "$MPWORK/four.lock.log" && [ "$_unl" = 0 ] &&
+	    wait_lines_above "$_fl.s1.log" '^BUTTON .* release' "$_r1" 50
+	then
+		pass "four: a release while the screen locks goes to the window pressed"
 	else
-		grep 'press outside\|menu_session' "$MPWORK/wm.log" |
-		    sed 's/^/    /' | tail -6
-		fail "four: a session below bus minor 14 hears of no press outside"
+		sed 's/^/    /' "$MPWORK/four.lock.log" | tail -3
+		grep -v COMMITTED "$_fl.s1.log" | sed 's/^/    /' | tail -4
+		fail "four: a release while the screen locks goes to the window pressed"
 	fi
-	if wait_lines_above "$MPWORK/wm.log" \
-	    'menu_session: minor 14: POINTER surface 0 button 272 press' \
-	    "$_m14" 50; then
-		pass "four: a session of minor 14 with a menu hears one, as the left button"
+	wait_log '^UNLOCKED' "$MPWORK/four.lock.log" 100 || true
+	leg_stop "$_lk"
+
+	# A press on s1 held, s1 gone, the release over h: the session
+	# counts it all the same.  Then a menu in s2 and a new window s3
+	# of the session: the pointer enters s3 past the menu.
+	mp_fat s1
+	_b1=$(lines_matching "$_fl.s1.log" '^BUTTON .* press')
+	echo press >&7
+	wait_lines_above "$_fl.s1.log" '^BUTTON .* press' "$_b1" 50 || true
+	_gone=$(lines_matching "$MPWORK/wm.log" \
+	    'session pop: surface .* destroyed')
+	leg_stop "$MP4PID_s1"
+	wait_lines_above "$MPWORK/wm.log" 'session pop: surface .* destroyed' \
+	    "$_gone" 50 || true
+	mp_fat h
+	echo release >&7
+	wait_lines_above "$MPWORK/four.v.log" '^SENT' 3 50 || true
+	echo quit >&7
+	exec 7>&-
+	leg_stop "$_vp"
+	exec 3>&-
+	exec 3<> "$_fl.s3.cmd"
+	: > "$_fl.s3.log"
+	leg_spawn "$MPWORK" "$MPSA" "$TESTAPP" -t s3 -d 120000 <&3 \
+	    > "$_fl.s3.log" &
+	MP4P="$MP4P $!"
+	leg_started $!
+	wait_log '^CONFIGURED .*tiled' "$_fl.s3.log" 50 || true
+	sleep 0.5
+	MP4X_s1=; MP4X_s2=; MP4X_h=; MP4X_s3=
+	mp_probe s2 h s3
+	# On s2 first: the move to s3 then is a motion onto it.
+	[ -n "$MP4X_s2" ] && mp_fat s2
+	_pm=$(lines_matching "$_fl.s2.log" '^POPUP_MAPPED')
+	mp_fcmd s2 popup
+	wait_lines_above "$_fl.s2.log" '^POPUP_MAPPED' "$_pm" 50 || true
+	_pe=$(lines_matching "$_fl.s3.log" '^POINTER_ENTER')
+	[ -n "$MP4X_s3" ] && mp_fat s3
+	if [ -n "$MP4X_s2" ] && [ -n "$MP4X_s3" ] &&
+	    lines_above "$_fl.s2.log" '^POPUP_MAPPED' "$_pm" &&
+	    wait_lines_above "$_fl.s3.log" '^POINTER_ENTER' "$_pe" 50; then
+		pass "four: a release after the pressed window closed: the pointer enters past a menu again"
 	else
-		grep 'menu_session' "$MPWORK/wm.log" | sed 's/^/    /' | tail -6
-		fail "four: a session of minor 14 with a menu hears one, as the left button"
+		grep -v COMMITTED "$_fl.s2.log" "$_fl.s3.log" |
+		    sed 's/^/    /' | tail -8
+		fail "four: a release after the pressed window closed: the pointer enters past a menu again"
 	fi
 	exec 3>&- 4>&- 5>&- 6>&-
 	leg_stop $MP4P
+}
+
+# mp_probe <window>...: each window's cell of workspace 1 (a click on
+# each of the three) in MP4X_<w>, MP4Y_<w>.
+mp_probe() {
+	for _c in 320:400 960:200 960:600; do
+		mp_home "${_c%%:*}" "${_c#*:}"
+		for _n in "$@"; do
+			eval "_b_$_n=\$(lines_matching \"$_fl.$_n.log\" \
+			    '^BUTTON .* release')"
+		done
+		mpenv "$WLRCTL" pointer click left || true
+		for _n in "$@"; do
+			eval "_b=\$_b_$_n"
+			if wait_lines_above "$_fl.$_n.log" '^BUTTON .* release' \
+			    "$_b" 10; then
+				eval "MP4X_$_n=${_c%%:*}; MP4Y_$_n=${_c#*:}"
+				break
+			fi
+		done
+	done
 }
 
 # mp_synced_f <window>: the window has all the compositor sent.
@@ -3163,8 +3280,8 @@ mp_synced_f() {
 
 MENUS="$(dirname "$TEST_CLIENT")/menu_session"
 if [ -z "$WLRCTL" ] || [ ! -x "$TESTAPP" ] || [ ! -x "$VPTR" ] ||
-    [ -z "$WTYPE" ] || [ ! -x "$MENUS" ]; then
-	skip_note "need wlrctl, wtype, wl_testapp, wl_vptr and menu_session" 26
+    [ -z "$WTYPE" ] || [ ! -x "$MENUS" ] || [ ! -x "$LOCK_CLIENT" ]; then
+	skip_note "need wlrctl, wtype, wl_testapp, wl_vptr and menu_session" 29
 else
 	MPWORK=$(mktemp -d)
 	leg_dir "$MPWORK"
@@ -3201,7 +3318,7 @@ EOF2
 	MP_EXTRA=
 	for _f in session.a session.b host.a host.b cross.a cross.b \
 	    session.v host.v hidden.a hidden.b four.s1 four.s2 four.t four.h \
-	    four.v probe; do
+	    four.v four.s3 probe; do
 		mkfifo "$MPWORK/$_f.cmd"
 	done
 	if mp_wm default; then

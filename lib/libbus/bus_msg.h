@@ -511,8 +511,9 @@ struct bus_key {
 /*
  * BUS_MSG_POINTER.  surface_id 0 is none of the session's windows: a
  * press there is a press outside them all, and closes a menu the
- * session has open.  dom0 sends it only at BUS_MINOR_MENU or more, to a
- * session whose MENU said open, with button BTN_LEFT, x and y 0: no
+ * session has open.  dom0 sends it only at BUS_MINOR_MENU or more, to
+ * the session the user gave the last press or key, if its MENU said
+ * open, once for each MENU open; with button BTN_LEFT, x and y 0: no
  * more of a press elsewhere than that there was one.
  */
 struct bus_pointer {

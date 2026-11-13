@@ -171,8 +171,9 @@ struct bus_session {
 	/* First FRAME_DAMAGE seen (diagnostic for black sessions). */
 	bool			 saw_frame;
 
-	/* MENU said a menu of it is open (minor 14). */
+	/* MENU said a menu of it is open (minor 14); a bad one said. */
 	bool			 menu_open;
+	bool			 said_menu_bad;
 
 	/* Last xkb keymap shipped to the session (identity only). */
 	struct xkb_keymap	*sent_keymap;
@@ -2175,8 +2176,18 @@ bus_session_handle_msg(struct bus_session *bs, struct bus_msg *msg)
 		handle_surface_request(bs, msg);
 		break;
 	case BUS_MSG_MENU:
+		/* Said once a session, however many it sends. */
 		if (bus_msg_validate_menu(&msg->u.menu) != 0) {
-			warnx("session %s: invalid MENU", bs->name);
+			if (!bs->said_menu_bad)
+				warnx("session %s: invalid MENU", bs->name);
+			bs->said_menu_bad = true;
+			break;
+		}
+		if (bs->conn.peer_minor < BUS_MINOR_MENU) {
+			if (!bs->said_menu_bad)
+				warnx("session %s: MENU below bus minor %d, "
+				    "refused", bs->name, BUS_MINOR_MENU);
+			bs->said_menu_bad = true;
 			break;
 		}
 		bs->menu_open = msg->u.menu.open != 0;
@@ -2811,6 +2822,12 @@ bus_session_send_keymap(struct bus_session *bs, struct wlr_keyboard *kb)
 	bs->sent_keymap = xkb_keymap_ref(kb->keymap);
 }
 
+/*
+ * The session the user gave the last press or key, NULL for none or
+ * the host's: only it can hear of a press outside its menu.
+ */
+static struct bus_session	*input_bs;
+
 int
 bus_session_send_key(struct bus_session *bs, uint64_t surface_id,
     uint32_t keycode, uint32_t state, uint32_t mods)
@@ -2826,6 +2843,8 @@ bus_session_send_key(struct bus_session *bs, uint64_t surface_id,
 	msg.u.key.state = (state == WL_KEYBOARD_KEY_STATE_PRESSED) ?
 	    BUS_KEY_PRESSED : BUS_KEY_RELEASED;
 	msg.u.key.mods = mods;
+	if (state == WL_KEYBOARD_KEY_STATE_PRESSED)
+		input_bs = bs;
 
 	wlr_log(WLR_DEBUG, "bus tx KEY session=%s surface=%llu "
 	    "keycode=%u state=%s mods=0x%x",
@@ -2855,6 +2874,9 @@ bus_session_send_pointer(struct bus_session *bs, uint64_t surface_id,
 	msg.u.pointer.button = button;
 	msg.u.pointer.state = (state == WL_POINTER_BUTTON_STATE_PRESSED) ?
 	    BUS_BTN_PRESSED : BUS_BTN_RELEASED;
+	if (button != 0 && surface_id != 0 &&
+	    state == WL_POINTER_BUTTON_STATE_PRESSED)
+		input_bs = bs;
 
 	wlr_log(WLR_DEBUG, "bus tx POINTER session=%s surface=%llu "
 	    "pos=%.1f,%.1f btn=%u state=%s",
@@ -2868,33 +2890,31 @@ bus_session_send_pointer(struct bus_session *bs, uint64_t surface_id,
 }
 
 /*
- * A press on a window of target, NULL for none of a session's: each
- * other session with a menu open (MENU) hears a press on surface 0,
- * none of its windows, and closes it (bus_msg.h).  Only at
+ * A press on a window of target, NULL for none of a session's.  The
+ * session the user gave the last press or key, if another and if it
+ * said a menu open (MENU), hears a press on surface 0, none of its
+ * windows, and closes the menu (bus_msg.h); once for each MENU open.
+ * No other session hears of it: one that says a menu open with no
+ * input of the user's learns nothing of presses elsewhere.  Only at
  * BUS_MINOR_MENU or more: below it, scrotwmd took any POINTER as one on
  * the window with the keys.  No button, place or time of the press
- * goes with it.  Then one line says who was told, for the test that a
- * session below the minor is not.
+ * goes with it.
  */
 void
 bus_session_press_outside(struct bus_session *target)
 {
 	struct bus_session	*bs;
-	int			 n = 0;
 
-	wl_list_for_each(bs, &bus_sessions, link) {
-		if (bs == target || !bs->menu_open)
-			continue;
-		if (bs->conn.peer_minor < BUS_MINOR_MENU)
-			continue;
-		if (bus_session_send_pointer(bs, 0, 0.0, 0.0, BTN_LEFT,
-		    WL_POINTER_BUTTON_STATE_PRESSED) == 0)
-			warnx("session %s: a press outside its menu",
-			    bs->name);
-		n++;
-	}
-	if (n > 0)
-		warnx("a press outside: %d session(s) with a menu told", n);
+	bs = input_bs;
+	input_bs = NULL;	/* the press is target's input now */
+	if (bs == NULL || bs == target || !bs->menu_open ||
+	    bs->conn.peer_minor < BUS_MINOR_MENU)
+		return;
+	bs->menu_open = false;
+	if (bus_session_send_pointer(bs, 0, 0.0, 0.0, BTN_LEFT,
+	    WL_POINTER_BUTTON_STATE_PRESSED) == 0)
+		warnx("session %s: told of a press outside its menu",
+		    bs->name);
 }
 
 int
@@ -3393,6 +3413,9 @@ static void
 bus_session_destroy(struct bus_session *bs)
 {
 	warnx("session %s: destroying", bs->name);
+	press_session_gone(bs);
+	if (input_bs == bs)
+		input_bs = NULL;
 
 	/* Destroy all surfaces belonging to this session. */
 	bus_session_destroy_surfaces(bs);

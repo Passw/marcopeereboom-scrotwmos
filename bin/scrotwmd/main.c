@@ -1515,6 +1515,10 @@ pointer_deliver(uint64_t surface_id, double gx, double gy, int has_button,
 	double				 sx, sy;
 
 	if (surface_id == 0) {
+		/* Once a menu at most (swm-wl bus_session_press_outside). */
+		if (has_button && state == WL_POINTER_BUTTON_STATE_PRESSED)
+			wlr_log(WLR_INFO, "bus rx a press outside, button %u",
+			    button);
 		pointer_outside(has_button &&
 		    state == WL_POINTER_BUTTON_STATE_PRESSED);
 		return;

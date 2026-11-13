@@ -304,6 +304,7 @@ void	border_create(struct wl_win *);
 void	border_update(struct wl_win *, bool);
 void	end_interactive(void);
 void	press_win_gone(struct wl_win *);
+void	press_session_gone(struct bus_session *);
 /* A window's surface going: before its listeners are removed, and after. */
 void	wl_win_gone(struct wl_win *);
 void	wl_win_free(struct wl_win *);

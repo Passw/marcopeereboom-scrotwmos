@@ -53,18 +53,6 @@ static struct wl_listener	 menu_grab_begin;
 static struct wl_listener	 menu_grab_end;
 static struct wl_listener	 menu_seat_destroy;
 
-/* Whether grab is a menu's (a popup grab of this shell). */
-static int
-menu_is_grab(struct wlr_seat_pointer_grab *grab)
-{
-	struct wlr_xdg_popup_grab	*g;
-
-	wl_list_for_each(g, &menu_shell->popup_grabs, link)
-		if (&g->pointer_grab == grab)
-			return (1);
-	return (0);
-}
-
 static void
 menu_say(int open)
 {
@@ -75,20 +63,17 @@ menu_say(int open)
 		menu_changed(open);
 }
 
+/*
+ * Open or not is the seat's grab now, at each begin and end: a grab
+ * that takes the place of a menu's (a drag from it) ends the menu's
+ * with no end of its own.
+ */
 static void
-menu_begin(struct wl_listener *l, void *data)
+menu_grab_changed(struct wl_listener *l, void *data)
 {
 	(void)l;
-	if (menu_is_grab(data))
-		menu_say(1);
-}
-
-static void
-menu_end(struct wl_listener *l, void *data)
-{
-	(void)l;
-	if (menu_is_grab(data))
-		menu_say(0);
+	(void)data;
+	menu_say(wl_menu_grab() != NULL);
 }
 
 /* The seat gone: wlroots asserts none listens to it then. */
@@ -111,9 +96,9 @@ wl_menu_init(struct wlr_xdg_shell *shell, struct wlr_seat *seat,
 	menu_shell = shell;
 	menu_seat = seat;
 	menu_changed = changed;
-	menu_grab_begin.notify = menu_begin;
+	menu_grab_begin.notify = menu_grab_changed;
 	wl_signal_add(&seat->events.pointer_grab_begin, &menu_grab_begin);
-	menu_grab_end.notify = menu_end;
+	menu_grab_end.notify = menu_grab_changed;
 	wl_signal_add(&seat->events.pointer_grab_end, &menu_grab_end);
 	menu_seat_destroy.notify = menu_seat_gone;
 	wl_signal_add(&seat->events.destroy, &menu_seat_destroy);

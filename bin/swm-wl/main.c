@@ -5853,21 +5853,33 @@ pointer_focus(struct wl_win *ww)
 }
 
 /*
- * Where the held press went (Wayland's implicit grab): the drag's
- * motion and the release go there, wherever the pointer is.  wlroots
- * keeps that for a surface of the seat; a session's window is no
- * surface of it, so the release went to whatever was under the
- * pointer, and the session never heard its press end.  PRESS_GONE: the
- * press's window went away, its release goes nowhere.
+ * Where a held press on a session's window went (Wayland's implicit
+ * grab): the drag's motion and the release go to that window, wherever
+ * the pointer is.  A session's window is no surface of the seat, so the
+ * release went to whatever was under the pointer, and the session never
+ * heard its press end.  A press on a host surface (PRESS_SEAT) keeps
+ * no window: its release goes to the seat, whose focus follows the
+ * pointer as wlroots moves it, onto another window or a session's.
  */
-static enum { PRESS_NONE, PRESS_SEAT, PRESS_BUS, PRESS_GONE } press_to;
-static struct wl_win	*press_ww;	/* PRESS_BUS's window */
+static enum { PRESS_NONE, PRESS_SEAT, PRESS_BUS } press_to;
+static struct wl_win		*press_ww;	/* NULL once it is gone */
+static struct bus_session	*press_bs;	/* NULL once it is gone */
+static uint64_t			 press_sid;	/* press_ww's, kept */
 
+/* The press's window gone: its release still goes, by its id. */
 void
 press_win_gone(struct wl_win *ww)
 {
-	if (press_to == PRESS_BUS && press_ww == ww) {
-		press_to = PRESS_GONE;
+	if (press_ww == ww)
+		press_ww = NULL;
+}
+
+/* The press's session gone: nothing more goes to it. */
+void
+press_session_gone(struct bus_session *bs)
+{
+	if (press_bs == bs) {
+		press_bs = NULL;
 		press_ww = NULL;
 	}
 }
@@ -6172,8 +6184,11 @@ passthrough:
 		 * on a border rect whose local coords are wrong).
 		 */
 		struct wlr_scene_node	*btn_node;
-		struct wl_win		*btn_ww;
+		struct wl_win		*btn_ww, *to_ww;
+		struct bus_session	*to_bs;
+		uint64_t		 to_sid;
 		double			 bsx, bsy;
+		int			 pressed, drop;
 
 		btn_node = wlr_scene_node_at(&scene->tree.node,
 		    cursor->x, cursor->y, &bsx, &bsy);
@@ -6184,39 +6199,49 @@ passthrough:
 			btn_ww = NULL;
 
 		/*
-		 * The first button down picks where the press goes, and
-		 * the release and each button till the last is up go
-		 * there too (press_to).
+		 * The first button down on a session's window keeps the
+		 * release and each button till the last is up in that
+		 * window (press_to).  The release always goes, its window
+		 * gone or the screen locked since: the session counts the
+		 * buttons held, and one never let go keeps its menus the
+		 * grab's way for good.  No new press while locked, none
+		 * once the session is gone.
 		 */
-		if (event->state == WL_POINTER_BUTTON_STATE_PRESSED &&
-		    wl_menu_held() == 1) {
+		pressed = event->state == WL_POINTER_BUTTON_STATE_PRESSED;
+		if (pressed && wl_menu_held() == 1) {
 			press_to = btn_ww != NULL ? PRESS_BUS : PRESS_SEAT;
 			press_ww = btn_ww;
-		} else if (press_to == PRESS_GONE) {
-			if (wl_menu_held() == 0)
-				press_to = PRESS_NONE;
-			return;
-		} else if (press_to == PRESS_BUS)
-			btn_ww = session_locked() ? NULL : press_ww;
-		else if (press_to == PRESS_SEAT)
-			btn_ww = NULL;
+			press_bs = btn_ww != NULL ? btn_ww->bus_session : NULL;
+			press_sid = btn_ww != NULL ? btn_ww->bus_surface_id : 0;
+		}
+		to_ww = btn_ww;
+		to_bs = btn_ww != NULL ? btn_ww->bus_session : NULL;
+		to_sid = btn_ww != NULL ? btn_ww->bus_surface_id : 0;
+		drop = 0;
+		if (press_to == PRESS_BUS) {
+			to_ww = press_ww;
+			to_bs = press_bs;
+			to_sid = press_sid;
+			drop = to_bs == NULL || (pressed && session_locked());
+		} else if (press_to == PRESS_SEAT)
+			to_bs = NULL;
 		if (wl_menu_held() == 0) {
 			press_to = PRESS_NONE;
 			press_ww = NULL;
+			press_bs = NULL;
 		}
+		if (drop)
+			return;
 
-		if (btn_ww != NULL) {
-			if (event->state == WL_POINTER_BUTTON_STATE_PRESSED) {
+		if (to_bs != NULL) {
+			if (pressed) {
 				wl_menu_press(NULL);
-				bus_session_press_outside(
-				    btn_ww->bus_session);
+				bus_session_press_outside(to_bs);
 			}
-			/* Window-geometry-relative coordinates. */
-			bsx = cursor->x - btn_ww->w.g.x;
-			bsy = cursor->y - btn_ww->w.g.y;
-			bus_session_send_pointer(btn_ww->bus_session,
-			    btn_ww->bus_surface_id,
-			    bsx, bsy,
+			/* Window-geometry-relative; its window gone, 0,0. */
+			bsx = to_ww != NULL ? cursor->x - to_ww->w.g.x : 0.0;
+			bsy = to_ww != NULL ? cursor->y - to_ww->w.g.y : 0.0;
+			bus_session_send_pointer(to_bs, to_sid, bsx, bsy,
 			    event->button, event->state);
 		} else {
 			if (event->state == WL_POINTER_BUTTON_STATE_PRESSED) {
