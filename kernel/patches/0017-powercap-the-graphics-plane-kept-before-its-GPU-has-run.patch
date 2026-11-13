@@ -1,0 +1,35 @@
+powercap: the graphics plane kept before its GPU has run
+
+rapl_check_domain() skips a domain whose energy counter reads zero when
+the driver probes.  The graphics plane (PP1, "uncore" on a client CPU)
+counts only once its GPU has run, so on a boot whose integrated GPU has
+not drawn yet, as a dom0 whose screen comes up after the driver, the
+zone is never made and its power never read: an Intel NUC11PAHi5 had
+intel-rapl:0:1 on one boot and not on the next.
+
+So PP1 is kept when its counter reads, zero or not.  A CPU with no PP1
+register still fails the read and is skipped, and a domain whose
+interface has no status register at all (reg 0) is skipped before any
+read.  Every other domain keeps the zero test: a client's DRAM counter
+reads, and reads zero.  The cost: a client CPU with no GPU has a PP1
+zone that stays at zero.
+
+Check: drivers/powercap/intel_rapl_common.c 	if (!ra.value && domain != RAPL_DOMAIN_PP1)
+
+--- a/drivers/powercap/intel_rapl_common.c
++++ b/drivers/powercap/intel_rapl_common.c
+@@ -980,7 +980,13 @@
+ 	 */
+ 
+ 	ra.mask = ENERGY_STATUS_MASK;
+-	if (rp->priv->read_raw(get_rid(rp), &ra, false) || !ra.value)
++	if (!ra.reg.val || rp->priv->read_raw(get_rid(rp), &ra, false))
++		return -ENODEV;
++	/*
++	 * The graphics plane counts only once its GPU has run: zero at a
++	 * boot whose GPU has not drawn yet, so a counter that reads is it.
++	 */
++	if (!ra.value && domain != RAPL_DOMAIN_PP1)
+ 		return -ENODEV;
+ 
+ 	return 0;

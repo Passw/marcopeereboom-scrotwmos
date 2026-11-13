@@ -161,7 +161,8 @@ CONFIG_SENSORS_W83627HF=y
 
 # The CPU's power for F8: RAPL's energy counters (powercap's
 # intel-rapl:N energy_uj, an Intel's since Sandy Bridge, an AMD's since
-# Zen), the monitor their watts.  Read, never a limit set.
+# Zen), the monitor their watts.  Read, never a limit set.  The GPU's
+# zone is kept before its GPU has run (kernel/patches/0017).
 CONFIG_POWERCAP=y
 CONFIG_INTEL_RAPL=y
 # CONFIG_SENSORS_NCT6775 is not set
