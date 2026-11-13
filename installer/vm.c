@@ -78,6 +78,7 @@
 #define VM_QMP_WAIT_S	15	/* qemu's start to its QMP greeting */
 #define VM_CONSOLE_ESC	0x1d	/* Ctrl-] */
 #define VM_CON_TTY	256	/* bytes a terminal's POLLOUT takes (n_tty) */
+#define VM_SV_DOWN	"down"	/* a service's down file */
 #define VM_PATH		128	/* a VM's paths: its name is VM_NAME_MAX */
 
 /* runit's status file (runsv.c update_status): 20 bytes. */
@@ -128,17 +129,14 @@ p_link(char *b, size_t n, const char *name, int temp)
 	(void)snprintf(b, n, VM_SERVICE "/vm-%s%s", name, temp ? ".temp" : "");
 }
 
-/*
- * name's down file, in its service (temp: its temporary one): sv_down
- * lays it, enable takes it, list reads it.
- */
+/* name's down file, in its service (temp: its temporary one). */
 static void
 p_down(char *b, size_t n, const char *name, int temp)
 {
 	char	dir[VM_PATH];
 
 	p_svdir(dir, sizeof(dir), name, temp);
-	(void)snprintf(b, n, "%s/down", dir);
+	(void)snprintf(b, n, "%s/" VM_SV_DOWN, dir);
 }
 
 /* name's YAML, read whole into *buf (malloc'd).  0, or -1 said. */
@@ -379,16 +377,11 @@ sv_file(const char *dir, const char *name, const char *words, mode_t mode)
 	return (0);
 }
 
-/* name's down file laid, at p_down's path (temp: its temporary one's). */
+/* The down file laid in dir, a service (p_svdir's). */
 static int
-sv_down(const char *name, int temp)
+sv_down(const char *dir)
 {
-	char	down[PATH_MAX], *base;
-
-	p_down(down, sizeof(down), name, temp);
-	base = strrchr(down, '/');
-	*base++ = '\0';
-	return (sv_file(down, base, "", 0644));
+	return (sv_file(dir, VM_SV_DOWN, "", 0644));
 }
 
 /*
@@ -430,7 +423,7 @@ sv_lay(const char *name, int temp)
 	if (sv_file(dir, "run", run, 0755) != 0 ||
 	    sv_file(ctl, "t", term, 0755) != 0 ||
 	    (temp && (sv_file(dir, "finish", fin, 0755) != 0 ||
-	    sv_down(name, temp) != 0)))
+	    sv_down(dir) != 0)))
 		goto out;
 	rc = 0;
 out:
@@ -454,7 +447,7 @@ sv_link(const char *name, int temp)
 	p_svdir(dir, sizeof(dir), name, temp);
 	p_link(link, sizeof(link), name, temp);
 	if (lstat(link, &sb) != 0) {
-		if (sv_down(name, temp) != 0)
+		if (sv_down(dir) != 0)
 			return (-1);
 		if (symlink(dir, link) != 0) {
 			warn("%s", link);
@@ -1112,7 +1105,7 @@ vm_enable(const char *name, int on)
 	p_svdir(dir, sizeof(dir), name, 0);
 	p_down(down, sizeof(down), name, 0);
 	if (!on) {
-		if (access(dir, F_OK) == 0 && sv_down(name, 0) != 0)
+		if (access(dir, F_OK) == 0 && sv_down(dir) != 0)
 			return (1);
 		printf("%s: autostart off\n", name);
 		return (0);
