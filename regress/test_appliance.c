@@ -10892,6 +10892,13 @@ byol_fill(struct built *b)
 		l = readlink(p, q, sizeof(q) - 1);
 		q[l > 0 ? l : 0] = '\0';
 		ok = ok && strcmp(q, "/etc/sv/dhcpcd") == 0;
+		/* Its flags: no ARP probe, no start delay, as the stick. */
+		at("fb/etc/sv/dhcpcd/conf", p, sizeof(p));
+		got = ok ? slurp(p, &glen) : NULL;
+		ok = got != NULL && strstr((char *)got,
+		    "\nOPTS='-M -q -A --nodelay'\n") != NULL &&
+		    stat(p, &sb) == 0 && (sb.st_mode & 07777) == 0644;
+		free(got);
 		/* Its clock: openntpd on. */
 		at("fb/etc/runit/runsvdir/default/openntpd", p, sizeof(p));
 		l = readlink(p, q, sizeof(q) - 1);

@@ -3340,7 +3340,7 @@ swmtool-nokey: $(LIBKEYS) swmtool-test
 # runs only the suites whose inputs changed since they passed: each
 # stamp's prerequisites are what its suite runs and reads.
 ROOT_OK = $(OK)/root
-ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_net_dhcp_wire test_dhcp_link test_media_dhcp test_swm_ntp_live test_dmcrypt test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
+ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_net_dhcp_wire test_dhcp_link test_media_dhcp test_byol_dhcp test_swm_ntp_live test_dmcrypt test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
 ROOT_OKS = $(addprefix $(ROOT_OK)/,$(ROOT_SUITES))
 $(ROOT_OK):
 	mkdir -p $@
@@ -3475,6 +3475,13 @@ $(ROOT_OK)/test_swm_ntp_live: $(B)/runbox test_swm_ntp_live.sh tally.sh \
     | $(ROOT_OK)
 	@echo "=== Running swm-ntp live as root (its sandbox, namespaces) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_swm_ntp_live.sh $(B)
+	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_byol_dhcp: $(B)/runbox test_byol_dhcp.sh tally.sh $(B)/dhcp_serve \
+    $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
+	@echo "=== Running byol's dhcpcd service, timed (its conf, dhcpcd) ==="
+	@$(BOX) env FAIL_ON_SKIP=1 sh test_byol_dhcp.sh $(B)
 	@echo ""
 	@touch $@
 

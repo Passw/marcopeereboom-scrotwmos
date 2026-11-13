@@ -40,9 +40,10 @@
  *	foot's font, the scrotwmos tree (tree: the release's byol, laid
  *	out as the launcher walks it), the compositor's config directory
  *	(its config is the plan's: appliance_byol_conf) and runit service
- *	for user on VT 2, dhcpcd, openntpd and acpid enabled, VT 2's getty
- *	not, wheel root's by sudoers.d/wheel, and with serial (the
- *	answer's serial_console) a getty on that port at its speed.
+ *	for user on VT 2, dhcpcd (no ARP probe, no start delay), openntpd
+ *	and acpid enabled, VT 2's getty not, wheel root's by
+ *	sudoers.d/wheel, and with serial (the answer's serial_console) a
+ *	getty on that port at its speed.
  *
  *   swmtool fill byol-update <tree> <mnt>
  *	A byol root's update (swmtool update, which refused an older tree:
@@ -1148,6 +1149,18 @@ byol_tpm(int rootfd)
 	return (rc);
 }
 
+/*
+ * byol's dhcpcd: Void's service with its own flags (-M -q, its run's
+ * default when no conf sets OPTS) and two more, as the install stick's:
+ * -A, no RFC 5227 ARP probe of the lease (4-7 s), and --nodelay, no
+ * random wait before its first DISCOVER.  dhcpcd.conf stays the
+ * package's (IPv6, hooks).  Carrier is dhcpcd's: master mode starts on
+ * each link's carrier up, no wait of its own.
+ */
+static const char	byol_dhcpcd_conf[] = "# scrotwmos: no ARP probe, "
+    "no start delay.\n"
+    "OPTS='-M -q -A --nodelay'\n";
+
 /* byol's sudoers.d/wheel: the login user is in wheel. */
 static const char	byol_sudoers[] = "%wheel ALL=(ALL:ALL) ALL\n";
 
@@ -1284,6 +1297,17 @@ byol_scripts(int rootfd, const char *user, const char *keyboard)
 	}
 	rc = fill_file_at(d, "05-swm-wl.sh", byol_sv_stop,
 	    strlen(byol_sv_stop), 0644);
+	(void)close(d);
+	if (rc != 0)
+		goto out;
+	if (dirs_in(rootfd, "etc/sv/dhcpcd") != 0 ||
+	    (d = dir_in(rootfd, "etc/sv/dhcpcd")) < 0) {
+		warn("etc/sv/dhcpcd in the image");
+		rc = -1;
+		goto out;
+	}
+	rc = fill_file_at(d, "conf", byol_dhcpcd_conf,
+	    strlen(byol_dhcpcd_conf), 0644);
 	(void)close(d);
 	if (rc != 0 || (rc = byol_lock(rootfd)) != 0 ||
 	    (rc = byol_tpm(rootfd)) != 0)
