@@ -40,6 +40,7 @@
  */
 
 #include "installer/vm.h"
+#include "lib/libcompat/rw.h"
 
 #include <sys/fsuid.h>
 #include <sys/socket.h>
@@ -73,6 +74,7 @@
 #define VM_QMP_WAIT_S	15	/* qemu's start to its QMP greeting */
 #define VM_QMP_LINE	65536
 #define VM_CONSOLE_ESC	0x1d	/* Ctrl-] */
+#define VM_CON_TTY	256	/* bytes a terminal's POLLOUT takes (n_tty) */
 #define VM_PATH		128	/* a VM's paths: its name is VM_NAME_MAX */
 
 /* runit's status file (runsv.c update_status): 20 bytes. */
@@ -757,21 +759,25 @@ con_sig(int sig)
 		con_quit = 1;
 }
 
-/* All of n bytes to fd.  0, or -1. */
-static int
-put(int fd, const char *b, size_t n)
-{
-	ssize_t	r;
+/* One way of the console's: bytes read, their write waiting. */
+struct con_buf {
+	char	b[4096];
+	size_t	n;
+};
 
-	while (n > 0) {
-		if ((r = write(fd, b, n)) < 0) {
-			if (errno == EINTR)
-				continue;
-			return (-1);
-		}
-		b += r;
-		n -= (size_t)r;
-	}
+/*
+ * One write of what cb holds, max bytes at most, to fd; the rest stays.
+ * 0 (EINTR and EAGAIN too: the next poll), or -1, fd closed or failed.
+ */
+static int
+con_flush(int fd, struct con_buf *cb, size_t max)
+{
+	ssize_t	w;
+
+	if ((w = write(fd, cb->b, cb->n < max ? cb->n : max)) < 0)
+		return (errno == EINTR || errno == EAGAIN ? 0 : -1);
+	memmove(cb->b, cb->b + w, cb->n - (size_t)w);
+	cb->n -= (size_t)w;
 	return (0);
 }
 
@@ -781,23 +787,40 @@ put(int fd, const char *b, size_t n)
  * of input, the socket closed, a signal.  A window's new size has
  * nowhere to go (qemu's socket carries bytes alone): SIGWINCH is taken
  * and the relay goes on.
+ *
+ * No write waits outside the loop's one poll: each way's bytes wait in
+ * a con_buf for their fd's POLLOUT.  The socket is non-blocking; the
+ * terminal is not ours to change, so it is written VM_CON_TTY bytes a
+ * POLLOUT, what a terminal's POLLOUT has room for, and any write a
+ * signal breaks ends the relay.  The terminal is always read: Ctrl-]
+ * is always seen, and what the guest does not take past a full buffer
+ * is dropped.
  */
 static int
 vm_console(const char *name)
 {
 	struct sigaction	 sa;
 	struct termios		 was, raw;
-	struct pollfd		 pfd[2];
+	struct pollfd		 pfd[3];
+	struct con_buf		*in, *out;
 	const char		*why = "left";
 	char			 p[PATH_MAX], b[4096], *esc;
+	size_t			 k;
 	ssize_t			 r;
-	int			 fd, tty, rc = 0;
+	int			 fd, tty, closed = 0, rc = 0;
 
 	(void)snprintf(p, sizeof(p), VM_RUN "/%s/console", name);
 	if ((fd = sock_open(p)) < 0) {
 		warn("%s", p);
 		return (1);
 	}
+	if (fcntl(fd, F_SETFL, O_NONBLOCK) != 0 ||
+	    (in = calloc(2, sizeof(*in))) == NULL) {
+		warn("%s", p);
+		(void)close(fd);
+		return (1);
+	}
+	out = in + 1;
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = con_sig;
 	(void)sigemptyset(&sa.sa_mask);
@@ -815,49 +838,67 @@ vm_console(const char *name)
 			tty = 0;
 	}
 	(void)snprintf(b, sizeof(b), "console %s: Ctrl-] leaves\r\n", name);
-	(void)put(STDERR_FILENO, b, strlen(b));
+	(void)write_exact(STDERR_FILENO, b, strlen(b), &con_quit);
 	pfd[0].fd = STDIN_FILENO;
-	pfd[1].fd = fd;
-	pfd[0].events = pfd[1].events = POLLIN;
+	pfd[0].events = POLLIN;
+	pfd[2].events = POLLOUT;
 	while (!con_quit) {
-		if (poll(pfd, 2, -1) < 0) {
+		/* The socket gone, its last bytes out first. */
+		if (closed && out->n == 0) {
+			why = "closed";
+			break;
+		}
+		pfd[1].fd = closed ? -1 : fd;
+		pfd[1].events = (out->n == 0 ? POLLIN : 0) |
+		    (in->n > 0 ? POLLOUT : 0);
+		pfd[2].fd = out->n > 0 ? STDOUT_FILENO : -1;
+		if (poll(pfd, 3, -1) < 0) {
 			if (errno == EINTR)
 				continue;
 			why = "poll failed";
 			rc = 1;
 			break;
 		}
-		if (pfd[1].revents != 0) {
-			if ((r = read(fd, b, sizeof(b))) <= 0) {
-				if (r < 0 && errno == EINTR)
-					continue;
-				why = "closed";
-				break;
-			}
-			if (put(STDOUT_FILENO, b, (size_t)r) != 0) {
-				why = "output closed";
-				break;
-			}
+		if (pfd[1].revents & POLLIN) {
+			if ((r = read(fd, out->b, sizeof(out->b))) > 0)
+				out->n = (size_t)r;
+			else if (r == 0 || (errno != EINTR &&
+			    errno != EAGAIN))
+				closed = 1;
+		} else if (pfd[1].revents & (POLLHUP | POLLERR | POLLNVAL))
+			closed = 1;
+		if ((pfd[1].revents & POLLOUT) && con_flush(fd, in,
+		    in->n) != 0)
+			closed = 1;
+		if (pfd[2].revents & (POLLERR | POLLHUP | POLLNVAL) ||
+		    ((pfd[2].revents & POLLOUT) && con_flush(STDOUT_FILENO,
+		    out, VM_CON_TTY) != 0)) {
+			why = "output closed";
+			break;
 		}
-		if (pfd[0].revents != 0) {
-			if ((r = read(STDIN_FILENO, b, sizeof(b))) <= 0) {
-				if (r < 0 && errno == EINTR)
-					continue;
-				break;
-			}
-			esc = memchr(b, VM_CONSOLE_ESC, (size_t)r);
-			if (put(fd, b, esc != NULL ? (size_t)(esc - b) :
-			    (size_t)r) != 0) {
-				why = "closed";
-				break;
-			}
-			if (esc != NULL)
-				break;
+		if (pfd[0].revents == 0)
+			continue;
+		if ((r = read(STDIN_FILENO, b, sizeof(b))) <= 0) {
+			if (r < 0 && (errno == EINTR || errno == EAGAIN))
+				continue;
+			break;
+		}
+		esc = memchr(b, VM_CONSOLE_ESC, (size_t)r);
+		k = esc != NULL ? (size_t)(esc - b) : (size_t)r;
+		if (k > sizeof(in->b) - in->n)
+			k = sizeof(in->b) - in->n;
+		memcpy(in->b + in->n, b, k);
+		in->n += k;
+		if (esc != NULL) {
+			if (!closed)
+				(void)con_flush(fd, in, in->n);
+			break;
 		}
 	}
 	if (tty)
 		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &was);
 	(void)close(fd);
+	free(in);
 	fprintf(stderr, "\nconsole %s: %s\n", name, why);
 	return (rc);
 }

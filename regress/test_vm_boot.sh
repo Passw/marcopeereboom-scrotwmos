@@ -32,6 +32,7 @@
 #   console    a line to the guest and its answer back; Ctrl-] leaves
 #	       on a terminal (script): raw, the terminal as it was after;
 #	       closed by the VM's stop: said, the terminal as it was
+#	       a terminal that takes nothing: a TERM still ends it
 #   restart    powered down, up again: a new pid, a second boot
 #   crash      qemu killed: runit starts it again, a new pid
 #   stop       QMP system_powerdown: the guest says its power button,
@@ -136,6 +137,16 @@ if [ "${2:-}" = inner ]; then
 	{ sleep 0.5; printf "ping\r"; sleep 2; printf "\035"; sleep 0.5; } |
 	    timeout 30 script -qec "stty -g > $W/tty0; $SWMTOOL vm console t1;
 	    stty -g > $W/tty1" /dev/null > "$W/con3.out" 2>&1
+	# a terminal that takes nothing: the guest's echo fills it in 10 s,
+	# then a TERM ends the relay (no write waits outside its poll)
+	mkfifo "$W/stuck"
+	sleep 30 < "$W/stuck" &
+	H=$!
+	yes ping | timeout --preserve-status -k 5 10 "$SWMTOOL" vm console t1 > "$W/stuck" \
+	    2> "$W/stuck.err"
+	echo "STUCK=$?" >> "$R"
+	kill "$H" 2> /dev/null
+	wait "$H" 2> /dev/null
 
 	# restart: down by its power button, up again
 	rm -f /run/vm/t1/serial.log
@@ -215,7 +226,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=18
+PLAN=19
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 for _p in unshare qemu-system-x86_64 runsvdir modprobe zstd cpio sha256sum \
@@ -307,6 +318,12 @@ if grep -q "echo ping boots=1" "$W/con3.out" && [ -s "$W/tty0" ] &&
 else
 	cat "$W/con3.out"
 	fail "console on a terminal: no line, or the terminal left changed"
+fi
+if [ "${STUCK:-}" = 0 ] && grep -q "console t1: left" "$W/stuck.err"; then
+	pass "console, its output taking nothing: a TERM ends it"
+else
+	cat "$W/stuck.err"
+	fail "console, its output taking nothing: ${STUCK:-?}, not ended by TERM"
 fi
 # restart
 if [ "${RESTART:-}" = 0 ] && [ -n "${PID2:-}" ] && [ "$PID2" != - ] &&
