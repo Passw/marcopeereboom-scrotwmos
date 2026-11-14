@@ -1,0 +1,4 @@
+m: &a 1G
+n: *a
+k: !!str x
+%YAML 1.1

@@ -1,0 +1,402 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+
+#
+# test_vm_boot -- swmtool vm end to end: a small guest from its YAML under
+# qemu (KVM when the vm user may, else TCG) and runit.  The guest is this
+# host's kernel and vm_guest_init, the modules it needs unpacked beside
+# it; its disk counts its boots.  All of it in mount, PID and net
+# namespaces of the test's own: tmpfs over /etc/sv, /var/lib and /run,
+# a vm user in a passwd and group bound over the host's, the test's own
+# runsvdir on /var/service.  The host's files, services and network are
+# not touched; the guest's network is qemu's user mode.
+#
+#   start      swmtool vm start: up, its pid qemu's (vm-t1), the vm user's
+#   list       name, state up, that pid, an uptime
+#   console    a line to the guest and its answer back; Ctrl-] leaves
+#	       on a terminal (script): raw, the terminal as it was after;
+#	       closed by the VM's stop: said, the terminal as it was
+#   restart    powered down, up again: a new pid, a second boot
+#   crash      qemu killed: runit starts it again, a new pid
+#   stop       QMP system_powerdown: the guest says its power button,
+#	       qemu ends; list says down
+#   temp       --temp: up as temp, the guest writes, the disk after it as
+#	       before, its service gone after it stops
+#   refused    a YAML with a map under a key: file:line, nothing started
+#   enable     enable: no down file, nothing started; disable: down again;
+#	       a YAML with snapshot refused
+#
+# usage: sh test_vm_boot.sh [builddir]  (root)
+
+set -u
+
+B="${1:-../build/regress}"
+case "$B" in /*) ;; *) B="$PWD/$B" ;; esac
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SWMTOOL="$ROOT/build/installer/swmtool"
+KV=$(uname -r)
+KERNEL=/boot/vmlinuz-$KV
+VMUID=64123
+VD=/var/lib/scrotwmos/vm
+
+# Wait till the serial log says the guest's ready line, n of them.
+ready() {
+	_i=0
+	while [ "$_i" -lt 600 ]; do
+		_n=$(cat /run/vm/t1/serial.log 2>/dev/null |
+		    grep -c "vm_guest_init: ready")
+		[ "$_n" -ge "${1:-1}" ] && return 0
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	return 1
+}
+
+# The pid list gives t1.
+pid_of() {
+	"$SWMTOOL" vm list | awk '$1 == "t1" { print $3 }'
+}
+
+# The namespaces' half: each result a KEY=value line in $W/res.
+if [ "${2:-}" = inner ]; then
+	W=$3
+	R=$W/res
+	mount --make-rprivate /
+	mount -t tmpfs tmpfs /run
+	mount -t tmpfs tmpfs /etc/sv
+	mount -t tmpfs tmpfs /var/lib
+	mkdir -p /run/runit/runsvdir/current "$VD"
+	cp /etc/passwd "$W/passwd"
+	cp /etc/group "$W/group"
+	echo "vm:x:$VMUID:$VMUID::$VD:/sbin/nologin" >> "$W/passwd"
+	echo "vm:x:$VMUID:" >> "$W/group"
+	sed -i 's/^\(kvm:[^:]*:[0-9]*:\)\(.*\)$/\1\2,vm/; s/^\(kvm:[^:]*:[0-9]*:\),vm$/\1vm/' \
+	    "$W/group"
+	mount --bind "$W/passwd" /etc/passwd
+	mount --bind "$W/group" /etc/group
+	cp "$KERNEL" "$VD/bzImage"
+	cp "$W/guest.cpio" "$VD/guest.cpio"
+	dd if=/dev/zero of="$VD/t1.img" bs=1M count=4 2>/dev/null
+	chown "$VMUID:$VMUID" "$VD/t1.img"
+	cat > "$VD/t1.yaml" <<-EOF
+	# test_vm_boot's guest
+	machine: q35
+	accel: [kvm, tcg]
+	m: 256
+	kernel: $VD/bzImage
+	initrd: guest.cpio
+	append: console=ttyS0 panic=-1
+	display: none
+	serial: file:/run/vm/t1/serial.log
+	drive: file=t1.img,format=raw,if=virtio
+	netdev: user,id=n0
+	device: virtio-net-pci,netdev=n0,romfile=
+	no-reboot:
+	EOF
+	printf 'm: 256\ndrive:\n  file: t1.img\n' > "$VD/bad.yaml"
+	printf 'm: 256\nsnapshot:\n' > "$VD/tmp.yaml"
+	PATH=/usr/bin:/usr/sbin:/bin:/sbin runsvdir -P /var/service \
+	    > "$W/runsvdir.log" 2>&1 &
+
+	# start
+	"$SWMTOOL" vm start t1 > "$W/start.out" 2>&1
+	echo "START=$?" >> "$R"
+	P=$(pid_of)
+	echo "PID=$P" >> "$R"
+	echo "COMM=$(cat "/proc/$P/comm" 2>/dev/null)" >> "$R"
+	echo "QUID=$(awk '/^Uid:/ { print $2 }' "/proc/$P/status")" >> "$R"
+	"$SWMTOOL" vm list > "$W/list1.out" 2>&1
+	ready 1 && echo "READY1=yes" >> "$R"
+
+	# console: a line there and back, then Ctrl-]
+	{ sleep 0.5; printf 'ping\n'; sleep 2; printf '\035'; } |
+	    timeout 30 "$SWMTOOL" vm console t1 > "$W/con.out" \
+	    2> "$W/con.err"
+	echo "CON=$?" >> "$R"
+	# on a terminal: raw, and as it was after Ctrl-]
+	{ sleep 0.5; printf "ping\r"; sleep 2; printf "\035"; sleep 0.5; } |
+	    timeout 30 script -qec "stty -g > $W/tty0; $SWMTOOL vm console t1;
+	    stty -g > $W/tty1" /dev/null > "$W/con3.out" 2>&1
+
+	# restart: down by its power button, up again
+	rm -f /run/vm/t1/serial.log
+	"$SWMTOOL" vm restart t1 > "$W/restart.out" 2>&1
+	echo "RESTART=$?" >> "$R"
+	echo "PID2=$(pid_of)" >> "$R"
+	ready 1 && echo "READY2=yes" >> "$R"
+
+	# crash: runit starts it again
+	rm -f /run/vm/t1/serial.log
+	kill -KILL "$(pid_of)"
+	_i=0
+	while [ "$_i" -lt 100 ]; do
+		_p=$(pid_of)
+		case $_p in ''|-|"$(sed -n 's/^PID2=//p' "$R")") ;;
+		*) break ;;
+		esac
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	echo "PID3=$(pid_of)" >> "$R"
+	ready 1 && echo "READY3=yes" >> "$R"
+
+	# stop
+	"$SWMTOOL" vm stop t1 > "$W/stop.out" 2>&1
+	echo "STOP=$?" >> "$R"
+	cp /run/vm/t1/serial.log "$W/serial1.log" 2>/dev/null
+	"$SWMTOOL" vm list > "$W/list2.out" 2>&1
+	head -c 16 "$VD/t1.img" | tr -d '\0' > "$W/disk1"
+	sha256sum < "$VD/t1.img" > "$W/sha1"
+
+	# temp
+	rm -f /run/vm/t1/serial.log
+	"$SWMTOOL" vm start --temp t1 > "$W/temp.out" 2>&1
+	echo "TEMP=$?" >> "$R"
+	"$SWMTOOL" vm list > "$W/list3.out" 2>&1
+	[ -L /var/service/vm-t1.temp ] && echo "TEMPLINK=yes" >> "$R"
+	ready 1 && echo "READY4=yes" >> "$R"
+	{ sleep 0.5; printf 'ping\n'; sleep 2; printf '\035'; } |
+	    timeout 30 "$SWMTOOL" vm console t1 > "$W/con2.out" 2>/dev/null
+	# a console the VM's stop closes: the terminal as it was
+	sleep 8 | timeout 30 script -qec "stty -g > $W/tty2;
+	    $SWMTOOL vm console t1; stty -g > $W/tty3" /dev/null \
+	    > "$W/con4.out" 2>&1 &
+	C=$!
+	sleep 1
+	"$SWMTOOL" vm stop t1 > "$W/stop2.out" 2>&1
+	wait "$C"
+	echo "STOP2=$?" >> "$R"
+	_i=0
+	while [ -L /var/service/vm-t1.temp ] && [ "$_i" -lt 100 ]; do
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	[ -L /var/service/vm-t1.temp ] || echo "TEMPGONE=yes" >> "$R"
+	sha256sum < "$VD/t1.img" > "$W/sha2"
+	"$SWMTOOL" vm list > "$W/list4.out" 2>&1
+
+	# refused
+	"$SWMTOOL" vm start bad > "$W/bad.out" 2>&1
+	echo "BAD=$?" >> "$R"
+	[ -e /etc/sv/vm-bad ] || [ -e /var/service/vm-bad ] ||
+	    echo "BADNONE=yes" >> "$R"
+
+	# enable, disable
+	"$SWMTOOL" vm enable t1 > "$W/enable.out" 2>&1
+	echo "ENABLE=$?" >> "$R"
+	[ -e /etc/sv/vm-t1/down ] || echo "NODOWN=yes" >> "$R"
+	sleep 1
+	"$SWMTOOL" vm list > "$W/list5.out" 2>&1
+	"$SWMTOOL" vm disable t1 > "$W/disable.out" 2>&1
+	echo "DISABLE=$?" >> "$R"
+	[ -e /etc/sv/vm-t1/down ] && echo "DOWN=yes" >> "$R"
+	"$SWMTOOL" vm enable tmp > "$W/enabletmp.out" 2>&1
+	echo "ENABLETMP=$?" >> "$R"
+	exit 0
+fi
+
+. "$(dirname "$0")/tally.sh"
+PLAN=18
+
+[ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
+for _p in unshare qemu-system-x86_64 runsvdir modprobe zstd cpio sha256sum \
+    script; do
+	command -v "$_p" > /dev/null 2>&1 || skip "no $_p"
+done
+[ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
+[ -x "$B/vm_guest_init" ] || skip "vm_guest_init not built"
+[ -r "$KERNEL" ] || skip "no $KERNEL to boot"
+[ -f "/lib/modules/$KV/modules.dep" ] || skip "no /lib/modules/$KV"
+
+W=$(mktemp -d "${TMPDIR:-/tmp}/vmboot.XXXXXX")
+chmod 755 "$W"
+cleanup() {
+	trap : INT TERM HUP
+	rm -rf "$W"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+
+# The guest's archive: its /init, its modules unpacked, their order.
+G=$W/guest
+mkdir -p "$G/dev" "$G/lib"
+cp "$B/vm_guest_init" "$G/init"
+: > "$G/modules.list"
+for _m in virtio_pci virtio_console virtio_blk button evdev; do
+	modprobe -S "$KV" --show-depends "$_m" 2>/dev/null |
+	    sed -n 's/^insmod \([^ ]*\).*/\1/p'
+done | awk '!seen[$0]++' | while read -r _f; do
+	_o="$G${_f%.zst}"
+	_o="${_o%.xz}"
+	_o="${_o%.gz}"
+	mkdir -p "$(dirname "$_o")"
+	case $_f in
+	*.zst) zstd -q -d -c "$_f" > "$_o" ;;
+	*.xz) xz -d -c "$_f" > "$_o" ;;
+	*.gz) gzip -d -c "$_f" > "$_o" ;;
+	*) cp "$_f" "$_o" ;;
+	esac
+	echo "${_o#"$G"}" >> "$G/modules.list"
+done
+[ -s "$G/modules.list" ] || skip "no modules for $KV"
+(cd "$G" && find . | cpio -o -H newc --quiet) > "$W/guest.cpio" ||
+    skip "no archive"
+
+timeout 600 unshare --mount --pid --net --fork --mount-proc \
+    sh "$0" "$B" inner "$W"
+[ -r "$W/res" ] || skip "the namespaces did not run"
+. "$W/res"
+
+# start
+if [ "${START:-}" = 0 ] && grep -qx "t1: up, pid ${PID:-x}" "$W/start.out" &&
+    [ "${COMM:-}" = vm-t1 ] && [ "${QUID:-}" = "$VMUID" ]; then
+	pass "start: up, pid $PID qemu's (vm-t1), the vm user's"
+else
+	cat "$W/start.out" "$W/runsvdir.log"
+	fail "start: ${START:-?}, comm ${COMM:-none}, uid ${QUID:-none}"
+fi
+if awk -v p="${PID:-x}" '$1 == "t1" && $2 == "up" && $3 == p &&
+    $4 ~ /^[0-9]+s$/ { ok = 1 } END { exit !ok }' "$W/list1.out" &&
+    head -1 "$W/list1.out" | grep -q '^name  *state  *pid  *uptime$'; then
+	pass "list: t1 up, its pid, an uptime"
+else
+	cat "$W/list1.out"
+	fail "list: t1 not up with its pid"
+fi
+if [ "${READY1:-}" = yes ]; then
+	pass "start: the guest booted (its ready line)"
+else
+	cat "$W/serial1.log" 2>/dev/null | tail -20
+	fail "start: the guest never said ready"
+fi
+# console
+if [ "${CON:-}" = 0 ] && grep -q "echo ping boots=1" "$W/con.out" &&
+    grep -q "console t1: Ctrl-] leaves" "$W/con.err" &&
+    grep -q "console t1: left" "$W/con.err"; then
+	pass "console: ping there, its echo back, Ctrl-] leaves"
+else
+	cat "$W/con.out" "$W/con.err"
+	fail "console: no line relayed (${CON:-?})"
+fi
+if grep -q "echo ping boots=1" "$W/con3.out" && [ -s "$W/tty0" ] &&
+    cmp -s "$W/tty0" "$W/tty1"; then
+	pass "console on a terminal: a line relayed, the terminal as it was"
+else
+	cat "$W/con3.out"
+	fail "console on a terminal: no line, or the terminal left changed"
+fi
+# restart
+if [ "${RESTART:-}" = 0 ] && [ -n "${PID2:-}" ] && [ "$PID2" != - ] &&
+    [ "$PID2" != "$PID" ] && [ "${READY2:-}" = yes ] &&
+    grep -qx "t1: powerdown" "$W/restart.out"; then
+	pass "restart: powered down, up again, pid $PID2"
+else
+	cat "$W/restart.out"
+	fail "restart: ${RESTART:-?}, pid ${PID2:-none}"
+fi
+# crash
+if [ -n "${PID3:-}" ] && [ "$PID3" != - ] && [ "$PID3" != "$PID2" ] &&
+    [ "${READY3:-}" = yes ]; then
+	pass "crash: qemu killed, runit started it again, pid $PID3"
+else
+	fail "crash: no restart (${PID3:-none})"
+fi
+# stop
+if [ "${STOP:-}" = 0 ] && grep -qx "t1: powerdown" "$W/stop.out" &&
+    grep -qx "t1: down" "$W/stop.out" &&
+    grep -q "vm_guest_init: power button" "$W/serial1.log"; then
+	pass "stop: system_powerdown, the guest's power button, down"
+else
+	cat "$W/stop.out"
+	tail -5 "$W/serial1.log" 2>/dev/null
+	fail "stop: ${STOP:-?}, not powered down"
+fi
+if awk '$1 == "t1" && $2 == "down" && $3 == "-" { ok = 1 }
+    END { exit !ok }' "$W/list2.out"; then
+	pass "list: t1 down after stop"
+else
+	cat "$W/list2.out"
+	fail "list: t1 not down after stop"
+fi
+if [ "$(cat "$W/disk1")" = "boots 3" ]; then
+	pass "disk: three boots counted (start, restart, crash)"
+else
+	fail "disk: '$(cat "$W/disk1")', not boots 3"
+fi
+# temp
+if [ "${TEMP:-}" = 0 ] && grep -q "^t1: up, temp, pid " "$W/temp.out" &&
+    awk '$1 == "t1" && $2 == "temp" { ok = 1 } END { exit !ok }' \
+    "$W/list3.out" && [ "${TEMPLINK:-}" = yes ] &&
+    [ "${READY4:-}" = yes ]; then
+	pass "temp: up as temp, its own service, booted"
+else
+	cat "$W/temp.out" "$W/list3.out"
+	fail "temp: ${TEMP:-?}, not up as temp"
+fi
+if grep -q "echo ping boots=4" "$W/con2.out"; then
+	pass "temp: the guest wrote its disk (boots 4) as it ran"
+else
+	cat "$W/con2.out"
+	fail "temp: no boots 4 in the run"
+fi
+if [ "${STOP2:-}" = 0 ] && cmp -s "$W/sha1" "$W/sha2"; then
+	pass "temp: the disk after it as before (-snapshot)"
+else
+	cat "$W/stop2.out"
+	fail "temp: the disk changed"
+fi
+if [ "${TEMPGONE:-}" = yes ] && awk '$1 == "t1" && $2 == "down" { ok = 1 }
+    END { exit !ok }' "$W/list4.out"; then
+	pass "temp: its service gone after it stopped"
+else
+	cat "$W/list4.out"
+	fail "temp: its service stayed"
+fi
+if grep -q "console t1: closed" "$W/con4.out" && [ -s "$W/tty2" ] &&
+    cmp -s "$W/tty2" "$W/tty3"; then
+	pass "console closed by the VM's stop: said, the terminal as it was"
+else
+	cat "$W/con4.out"
+	fail "console closed: not said, or the terminal left changed"
+fi
+# refused
+if [ "${BAD:-}" = 1 ] && [ "${BADNONE:-}" = yes ] &&
+    grep -q "$VD/bad.yaml:3: drive: a map under it" "$W/bad.out"; then
+	pass "refused: file:line said, nothing started"
+else
+	cat "$W/bad.out"
+	fail "refused: ${BAD:-?}"
+fi
+# enable, disable
+if [ "${ENABLE:-}" = 0 ] && [ "${NODOWN:-}" = yes ] &&
+    grep -qx "t1: autostart on" "$W/enable.out" &&
+    awk '$1 == "t1" && $2 == "down" { ok = 1 } END { exit !ok }' \
+    "$W/list5.out"; then
+	pass "enable: no down file, nothing started"
+else
+	cat "$W/enable.out" "$W/list5.out"
+	fail "enable: ${ENABLE:-?}"
+fi
+if [ "${DISABLE:-}" = 0 ] && [ "${DOWN:-}" = yes ] &&
+    [ "${ENABLETMP:-}" = 1 ] &&
+    grep -q "tmp: temp, no autostart" "$W/enabletmp.out"; then
+	pass "disable: the down file; a temp VM's enable refused"
+else
+	cat "$W/disable.out" "$W/enabletmp.out"
+	fail "disable: ${DISABLE:-?}, enable tmp ${ENABLETMP:-?}"
+fi
+tally_done

@@ -62,7 +62,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_ga
 	$(B)/test_guru_set \
 	$(B)/test_conflex $(B)/test_answer \
 	$(B)/test_plan \
-	$(B)/test_disk $(B)/test_execute $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
+	$(B)/test_disk $(B)/test_execute $(B)/test_vm_conf $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
 	$(B)/test_media_done $(B)/test_tpm2
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_dom0_floor $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_netfw $(B)/test_net_wifi $(B)/test_mon_wifi $(B)/test_gpu_top $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_qz $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
@@ -287,6 +287,12 @@ $(B)/test_disk: private CFLAGS += -D_GNU_SOURCE
 $(B)/test_execute: ../installer/execute.c ../installer/plan.c \
     ../lib/libsession/beneath.c $(LIBCOMPAT) ../installer/install.h
 $(B)/test_execute: private CFLAGS += -D_GNU_SOURCE
+
+# swmtool vm's readers, a VM's YAML (libyaml's events) and QMP's lines, on
+# vm_conf.c and vm_qmp.c alone, under UBSan.
+$(B)/test_vm_conf: ../installer/vm_conf.c ../installer/vm_qmp.c ../installer/vm.h
+$(B)/test_vm_conf: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
+$(B)/test_vm_conf: private LDLIBS += -lyaml
 
 # The keys.wrap boot-crypto core, against libkeys (OpenBSD crypto).
 $(B)/test_keys: $(LIBKEYS)
@@ -645,6 +651,12 @@ $(B)/test_firmware: private CFLAGS += -D_GNU_SOURCE
 # world root has no libc of its own.
 $(B)/xbps_standin: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ xbps_standin.c
 $(B)/xbps_standin: xbps_standin.c FORCE | $(B)
+	$(call if_changed,cc)
+
+# test_vm_boot.sh's guest's /init, static: its archive has no libc.
+$(B)/vm_guest_init: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ \
+		vm_guest_init.c
+$(B)/vm_guest_init: vm_guest_init.c FORCE | $(B)
 	$(call if_changed,cc)
 
 # The same file built with the TEST key's value and without its flag, as a
@@ -1254,6 +1266,16 @@ $(B)/fuzz_vq_chain: private FUZZ_CFLAGS += -Wall -Wextra -Werror
 $(B)/fuzz_mon_hang: ../lib/libsession/mon_hang.c ../lib/libsession/mon_hang.h
 $(B)/fuzz_mon_hang: private FUZZ_CFLAGS += -Wall -Wextra -Werror
 
+# swmtool vm's readers (installer/vm_conf.c, vm_qmp.c): a VM's YAML through
+# libyaml's events, its link libyaml's; QMP's lines.  Their corpora are VMs
+# as a user writes them and qemu's own lines.
+$(B)/fuzz_vm_conf: private cmd_cc = clang $(FUZZ_FLAGS) $(FUZZ_CFLAGS) -o $@ \
+		$(filter %.c %.o,$^) -lyaml
+$(B)/fuzz_vm_conf: ../installer/vm_conf.c ../installer/vm.h
+$(B)/fuzz_vm_conf: private FUZZ_CFLAGS += -Wall -Wextra -Werror -D_GNU_SOURCE
+$(B)/fuzz_vm_qmp: ../installer/vm_qmp.c ../installer/vm.h
+$(B)/fuzz_vm_qmp: private FUZZ_CFLAGS += -Wall -Wextra -Werror
+
 # vkr's decoder, Venus's in virglrenderer (doc/design-vmm-gfx.md):
 # vkr_cs.c and vkr_transport.c from the pinned source as
 # virglrenderer.patch leaves it, which mk/agent.mk fetches, unpacks,
@@ -1345,14 +1367,15 @@ $(B)/test_vgfx_vkr_gfxvm: test_vgfx_vkr.c $(RO)/tally.o $(VKRG_OBJS) FORCE | $(B
 
 fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
     $(B)/fuzz_vgfx_frame $(B)/fuzz_vgfx_import $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk $(B)/fuzz_gfxvm_agent \
-    $(B)/fuzz_vq_chain
+    $(B)/fuzz_vq_chain $(B)/fuzz_vm_conf $(B)/fuzz_vm_qmp
 	mkdir -p $(B)/fuzz_bus_msg.corpus $(B)/fuzz_vgpu.corpus \
 		$(B)/fuzz_vgfx.corpus $(B)/fuzz_vgfx_wire.corpus \
 		$(B)/fuzz_vgfx_frame.corpus $(B)/fuzz_vgfx_import.corpus \
 		$(B)/fuzz_vkr_cs.corpus \
 		$(B)/fuzz_pci.corpus $(B)/fuzz_mon_hang.corpus \
 		$(B)/fuzz_vgfx_trunk.corpus $(B)/fuzz_gfxvm_agent.corpus \
-		$(B)/fuzz_vq_chain.corpus
+		$(B)/fuzz_vq_chain.corpus $(B)/fuzz_vm_conf.corpus \
+		$(B)/fuzz_vm_qmp.corpus
 	$(B)/fuzz_bus_msg -max_total_time=60 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_bus_msg.corpus fuzz_bus_msg.corpus
 	$(B)/fuzz_vgpu -max_total_time=60 -max_len=270000 -close_fd_mask=2 \
@@ -1385,6 +1408,12 @@ fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
 	$(B)/fuzz_vq_chain -max_total_time=60 -max_len=4096 \
 		-close_fd_mask=2 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_vq_chain.corpus fuzz_vq_chain.corpus
+	$(B)/fuzz_vm_conf -max_total_time=60 -max_len=4096 \
+		-artifact_prefix=$(B)/ $(B)/fuzz_vm_conf.corpus \
+		fuzz_vm_conf.corpus
+	$(B)/fuzz_vm_qmp -max_total_time=60 -max_len=4096 \
+		-artifact_prefix=$(B)/ $(B)/fuzz_vm_qmp.corpus \
+		fuzz_vm_qmp.corpus
 
 # Each harness run under -close_fd_mask=2 writes BUG's reason to a copy
 # of stderr made before the mask.  SWM_FUZZ_BUG makes the harness BUG on
@@ -1393,7 +1422,7 @@ fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
 fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
     $(B)/fuzz_vgfx_wire $(B)/fuzz_vgfx_frame $(B)/fuzz_vgfx_import \
     $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk \
-    $(B)/fuzz_gfxvm_agent $(B)/fuzz_vq_chain
+    $(B)/fuzz_gfxvm_agent $(B)/fuzz_vq_chain $(B)/fuzz_vm_conf $(B)/fuzz_vm_qmp
 	rm -rf $(B)/fuzz_check
 	mkdir -p $(B)/fuzz_check/bus $(B)/fuzz_check/vgpu \
 		$(B)/fuzz_check/vgfx $(B)/fuzz_check/vgfx_wire \
@@ -1401,7 +1430,8 @@ fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
 		$(B)/fuzz_check/vkr_cs \
 		$(B)/fuzz_check/pci $(B)/fuzz_check/mon_hang \
 		$(B)/fuzz_check/vgfx_trunk $(B)/fuzz_check/gfxvm_agent \
-		$(B)/fuzz_check/vq_chain
+		$(B)/fuzz_check/vq_chain $(B)/fuzz_check/vm_conf \
+		$(B)/fuzz_check/vm_qmp
 	$(B)/fuzz_bus_msg -seed=1 -runs=2000000 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_check/bus fuzz_bus_msg.corpus
 	$(B)/fuzz_vgpu -seed=1 -runs=50000 -max_len=270000 \
@@ -1436,6 +1466,12 @@ fuzz-check: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx \
 	$(B)/fuzz_vq_chain -seed=1 -runs=500000 -max_len=4096 \
 		-close_fd_mask=2 -artifact_prefix=$(B)/ \
 		$(B)/fuzz_check/vq_chain fuzz_vq_chain.corpus
+	$(B)/fuzz_vm_conf -seed=1 -runs=200000 -max_len=4096 \
+		-artifact_prefix=$(B)/ $(B)/fuzz_check/vm_conf \
+		fuzz_vm_conf.corpus
+	$(B)/fuzz_vm_qmp -seed=1 -runs=500000 -max_len=4096 \
+		-artifact_prefix=$(B)/ $(B)/fuzz_check/vm_qmp \
+		fuzz_vm_qmp.corpus
 	@mkdir -p $(B)/fuzz_check/bug
 	@for f in fuzz_vgfx_wire fuzz_vgfx_frame fuzz_vgfx_import fuzz_vkr_cs \
 	    fuzz_pci fuzz_vq_chain; do \
@@ -1946,6 +1982,7 @@ SUITES = test_tally \
 	test_plan \
 	test_disk \
 	test_execute \
+	test_vm_conf \
 	test_install_guard \
 	test_release_sign \
 	test_world_repo \
@@ -2254,6 +2291,12 @@ $(OK)/test_disk: $(B)/test_disk | $(OK)
 $(OK)/test_execute: $(B)/test_execute | $(OK)
 	@echo "=== Running install plan-executor tests ==="
 	@$(B)/test_execute
+	@echo ""
+	@touch $@
+
+$(OK)/test_vm_conf: $(B)/test_vm_conf | $(OK)
+	@echo "=== Running swmtool vm's readers (a VM's YAML, QMP's lines) ==="
+	@$(B)/test_vm_conf
 	@echo ""
 	@touch $@
 
@@ -3384,7 +3427,7 @@ swmtool-nokey: $(LIBKEYS) swmtool-test
 # runs only the suites whose inputs changed since they passed: each
 # stamp's prerequisites are what its suite runs and reads.
 ROOT_OK = $(OK)/root
-ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_net_dhcp_wire test_dhcp_link test_media_dhcp test_byol_dhcp test_swm_ntp_live test_dmcrypt test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
+ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_net_dhcp_wire test_dhcp_link test_media_dhcp test_byol_dhcp test_byol_lan0 test_vm_boot test_swm_ntp_live test_dmcrypt test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
 ROOT_OKS = $(addprefix $(ROOT_OK)/,$(ROOT_SUITES))
 $(ROOT_OK):
 	mkdir -p $@
@@ -3526,6 +3569,20 @@ $(ROOT_OK)/test_byol_dhcp: $(B)/runbox test_byol_dhcp.sh tally.sh $(B)/dhcp_serv
     $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
 	@echo "=== Running byol's dhcpcd service, timed (its conf, dhcpcd) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_byol_dhcp.sh $(B)
+	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_byol_lan0: $(B)/runbox test_byol_lan0.sh tally.sh $(B)/dhcp_serve \
+    $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
+	@echo "=== Running byol's bridge lan0 (fill byol-lan0, its dhcpcd conf) ==="
+	@$(BOX) env FAIL_ON_SKIP=1 sh test_byol_lan0.sh $(B)
+	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_vm_boot: $(B)/runbox test_vm_boot.sh tally.sh $(B)/vm_guest_init \
+    $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
+	@echo "=== Running swmtool vm end to end (a guest from its YAML, qemu, runit) ==="
+	@$(BOX) env FAIL_ON_SKIP=1 sh test_vm_boot.sh $(B)
 	@echo ""
 	@touch $@
 

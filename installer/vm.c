@@ -1,0 +1,960 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * swmtool vm -- byol's VMs: Void's qemu, each VM a runit service.
+ *
+ *   swmtool vm start [--temp] <name>	run it (a temporary VM: -snapshot)
+ *   swmtool vm stop <name>		QMP system_powerdown, then a kill
+ *   swmtool vm restart <name>		stop, start
+ *   swmtool vm list			name, state, pid, uptime
+ *   swmtool vm console <name>		its console on this terminal
+ *   swmtool vm enable|disable <name>	autostart at boot, or not
+ *   swmtool vm run [--temp] <name>	runit's: qemu, as the vm user
+ *
+ * A VM is VM_DIR/<name>.yaml (vm_conf.c).  Its service, /etc/sv/vm-<name>,
+ * runs `swmtool vm run <name>`, which reads the YAML, makes VM_RUN/<name>
+ * the vm user's (QMP's and the console's sockets), and execs qemu in the
+ * foreground as that user: runsv is its parent and starts it again after
+ * a crash.  The service is linked in /var/service once started; its down
+ * file, there unless enabled, keeps runsv from starting it at boot.
+ *
+ * A temporary VM (--temp, or a YAML with snapshot) runs with -snapshot:
+ * its writes are discarded.  Its service is VM_RUN/<name>.sv, a tmpfs's,
+ * linked as vm-<name>.temp, with a down file and started once (no restart
+ * after a crash); its finish removes the link, so the service goes when
+ * the VM stops, and a boot finds none.
+ */
+
+#include "installer/vm.h"
+
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/utsname.h>
+
+#include <dirent.h>
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <limits.h>
+#include <poll.h>
+#include <pwd.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+
+#define VM_SV		"/etc/sv"
+#define VM_SERVICE	"/var/service"
+#define VM_STOP_WAIT_S	60	/* system_powerdown to a kill */
+#define VM_KILL_WAIT_S	5	/* SIGTERM to SIGKILL */
+#define VM_SV_WAIT_S	15	/* runsvdir's scan is 5 s */
+#define VM_QMP_WAIT_S	15	/* qemu's start to its QMP greeting */
+#define VM_QMP_LINE	65536
+#define VM_CONSOLE_ESC	0x1d	/* Ctrl-] */
+#define VM_PATH		128	/* a VM's paths: its name is VM_NAME_MAX */
+
+/* runit's status file (runsv.c update_status): 20 bytes. */
+#define SV_STATUS_LEN	20
+#define TAI_UNIX	4611686018427387914ULL	/* 2^62 + 10 */
+
+/* A service's state, from supervise/status. */
+struct sv {
+	int	up;		/* run or finish, a pid */
+	pid_t	pid;
+	time_t	since;		/* its last change, unix time */
+};
+
+static void
+vm_usage(void)
+{
+	fprintf(stderr, "usage: swmtool vm start [--temp] <name>\n"
+	    "       swmtool vm stop | restart | console <name>\n"
+	    "       swmtool vm enable | disable <name>\n"
+	    "       swmtool vm list\n");
+}
+
+/* The paths of name's: its YAML, run dir, services and their links. */
+static void
+p_yaml(char *b, size_t n, const char *name)
+{
+	(void)snprintf(b, n, VM_DIR "/%s.yaml", name);
+}
+
+static void
+p_rundir(char *b, size_t n, const char *name)
+{
+	(void)snprintf(b, n, VM_RUN "/%s", name);
+}
+
+static void
+p_svdir(char *b, size_t n, const char *name, int temp)
+{
+	if (temp)
+		(void)snprintf(b, n, VM_RUN "/%s.sv", name);
+	else
+		(void)snprintf(b, n, VM_SV "/vm-%s", name);
+}
+
+static void
+p_link(char *b, size_t n, const char *name, int temp)
+{
+	(void)snprintf(b, n, VM_SERVICE "/vm-%s%s", name, temp ? ".temp" : "");
+}
+
+/* name's YAML, read whole into *buf (malloc'd).  0, or -1 said. */
+static int
+yaml_read(const char *name, char **buf, size_t *len, char *file, size_t fn)
+{
+	ssize_t	r;
+	size_t	n = 0;
+	char	*b;
+	int	fd;
+
+	p_yaml(file, fn, name);
+	if ((fd = open(file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		warn("%s", file);
+		return (-1);
+	}
+	if ((b = malloc(VM_CONF_MAX + 1)) == NULL) {
+		warn("malloc");
+		(void)close(fd);
+		return (-1);
+	}
+	while (n <= VM_CONF_MAX &&
+	    (r = read(fd, b + n, VM_CONF_MAX + 1 - n)) != 0) {
+		if (r < 0) {
+			if (errno == EINTR)
+				continue;
+			warn("%s", file);
+			free(b);
+			(void)close(fd);
+			return (-1);
+		}
+		n += (size_t)r;
+	}
+	(void)close(fd);
+	*buf = b;
+	*len = n;
+	return (0);
+}
+
+/* qemu for this machine: qemu-system-<uname -m>. */
+static void
+qemu_bin(char *b, size_t n)
+{
+	struct utsname	u;
+
+	if (uname(&u) != 0)
+		(void)strlcpy(u.machine, "x86_64", sizeof(u.machine));
+	(void)snprintf(b, n, "qemu-system-%s", u.machine);
+}
+
+/* name's argv, its YAML read and checked; *snapshot as the YAML says. */
+static int
+vm_argv_of(const char *name, int temp, struct vm_argv *a, int *snapshot)
+{
+	char	file[PATH_MAX], qemu[96], why[512], *buf;
+	size_t	len;
+	int	rc;
+
+	if (yaml_read(name, &buf, &len, file, sizeof(file)) != 0)
+		return (-1);
+	qemu_bin(qemu, sizeof(qemu));
+	memset(a, 0, sizeof(*a));
+	rc = vm_argv_make(qemu, name, temp, file, buf, len, a, snapshot, why,
+	    sizeof(why));
+	free(buf);
+	if (rc != 0) {
+		warnx("%s", why);
+		vm_argv_free(a);
+	}
+	return (rc);
+}
+
+/* The vm user's ids.  0, or -1 said. */
+static int
+vm_user(uid_t *uid, gid_t *gid)
+{
+	struct passwd	*pw;
+
+	if ((pw = getpwnam(VM_USER)) == NULL) {
+		warnx("no user " VM_USER);
+		return (-1);
+	}
+	if (pw->pw_uid == 0) {
+		warnx("user " VM_USER ": root");
+		return (-1);
+	}
+	*uid = pw->pw_uid;
+	*gid = pw->pw_gid;
+	return (0);
+}
+
+static void
+nap_ms(long ms)
+{
+	struct timespec	ts = { ms / 1000, (ms % 1000) * 1000000L };
+
+	while (nanosleep(&ts, &ts) != 0 && errno == EINTR)
+		;
+}
+
+/* Does a runsv hold the service at link (its supervise/ok open)? */
+static int
+sv_held(const char *link)
+{
+	char	p[PATH_MAX];
+	int	fd;
+
+	(void)snprintf(p, sizeof(p), "%s/supervise/ok", link);
+	if ((fd = open(p, O_WRONLY | O_NONBLOCK | O_CLOEXEC)) < 0)
+		return (0);
+	(void)close(fd);
+	return (1);
+}
+
+/* The service at link's state.  0, or -1 when no runsv holds it. */
+static int
+sv_status(const char *link, struct sv *s)
+{
+	unsigned char	b[SV_STATUS_LEN];
+	char		p[PATH_MAX];
+	uint64_t	tai = 0;
+	int		fd, i;
+	ssize_t		r;
+
+	memset(s, 0, sizeof(*s));
+	if (!sv_held(link))
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/supervise/status", link);
+	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	r = read(fd, b, sizeof(b));
+	(void)close(fd);
+	if (r != (ssize_t)sizeof(b))
+		return (-1);
+	for (i = 0; i < 8; i++)
+		tai = tai << 8 | b[i];
+	s->pid = (pid_t)((uint32_t)b[12] | (uint32_t)b[13] << 8 |
+	    (uint32_t)b[14] << 16 | (uint32_t)b[15] << 24);
+	s->up = b[19] != 0 && s->pid != 0;
+	s->since = tai > TAI_UNIX ? (time_t)(tai - TAI_UNIX) : 0;
+	return (0);
+}
+
+/* One control character to the runsv at link.  0, or -1 said. */
+static int
+sv_ctl(const char *link, char c)
+{
+	char	p[PATH_MAX];
+	int	fd;
+
+	(void)snprintf(p, sizeof(p), "%s/supervise/control", link);
+	if ((fd = open(p, O_WRONLY | O_NONBLOCK | O_CLOEXEC)) < 0) {
+		warn("%s", p);
+		return (-1);
+	}
+	if (write(fd, &c, 1) != 1) {
+		warn("%s", p);
+		(void)close(fd);
+		return (-1);
+	}
+	(void)close(fd);
+	return (0);
+}
+
+/* Wait till the service at link is held (held 1) or let go (0). */
+static int
+sv_wait_held(const char *link, int held, int secs)
+{
+	int	i;
+
+	for (i = 0; i < secs * 10; i++) {
+		if (sv_held(link) == held)
+			return (0);
+		nap_ms(100);
+	}
+	return (-1);
+}
+
+/* Wait till the service at link is down.  0, or -1 at secs. */
+static int
+sv_wait_down(const char *link, int secs)
+{
+	struct sv	s;
+	int		i;
+
+	for (i = 0; i < secs * 10; i++) {
+		if (sv_status(link, &s) != 0 || !s.up)
+			return (0);
+		nap_ms(100);
+	}
+	return (-1);
+}
+
+/* words, a file of the service's at dir.  0, or -1 said. */
+static int
+sv_file(const char *dir, const char *name, const char *words, mode_t mode)
+{
+	char	p[PATH_MAX], t[PATH_MAX];
+	size_t	n = strlen(words);
+	int	fd;
+
+	(void)snprintf(p, sizeof(p), "%s/%s", dir, name);
+	(void)snprintf(t, sizeof(t), "%s/.%s.new", dir, name);
+	(void)unlink(t);
+	if ((fd = open(t, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+	    O_CLOEXEC, mode)) < 0) {
+		warn("%s", t);
+		return (-1);
+	}
+	if (write(fd, words, n) != (ssize_t)n || fchmod(fd, mode) != 0 ||
+	    close(fd) != 0) {
+		warn("%s", t);
+		(void)unlink(t);
+		return (-1);
+	}
+	if (rename(t, p) != 0) {
+		warn("%s", p);
+		(void)unlink(t);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * name's service laid (temp: its temporary one): its run, `swmtool vm
+ * run`, by the path of the swmtool running now; a temporary one's down
+ * file and finish.  0, or -1 said.
+ */
+static int
+sv_lay(const char *name, int temp)
+{
+	char	dir[VM_PATH], exe[PATH_MAX], link[VM_PATH], *run = NULL;
+	char	*fin = NULL;
+	ssize_t	n;
+	int	rc = -1;
+
+	if ((n = readlink("/proc/self/exe", exe, sizeof(exe) - 1)) <= 0) {
+		warn("/proc/self/exe");
+		return (-1);
+	}
+	exe[n] = '\0';
+	if (strchr(exe, '\'') != NULL) {
+		warnx("%s: a quote in its path", exe);
+		return (-1);
+	}
+	p_svdir(dir, sizeof(dir), name, temp);
+	p_link(link, sizeof(link), name, temp);
+	if (temp && mkdir(VM_RUN, 0755) != 0 && errno != EEXIST) {
+		warn(VM_RUN);
+		return (-1);
+	}
+	if (mkdir(dir, 0755) != 0 && errno != EEXIST) {
+		warn("%s", dir);
+		return (-1);
+	}
+	if (asprintf(&run, "#!/bin/sh\n# scrotwmos: swmtool vm, VM %s\n"
+	    "exec 2>&1\nexec '%s' vm run %s%s\n", name, exe,
+	    temp ? "--temp " : "", name) < 0 || (temp && asprintf(&fin,
+	    "#!/bin/sh\n# scrotwmos: a temporary VM's service goes when it "
+	    "stops.\nexec rm -f %s\n", link) < 0)) {
+		warn("asprintf");
+		goto out;
+	}
+	if (sv_file(dir, "run", run, 0755) != 0 ||
+	    (temp && (sv_file(dir, "finish", fin, 0755) != 0 ||
+	    sv_file(dir, "down", "", 0644) != 0)))
+		goto out;
+	rc = 0;
+out:
+	free(run);
+	free(fin);
+	return (rc);
+}
+
+/*
+ * The service at dir held by runit: linked in /var/service, a down file
+ * first when it is new (a link alone would start it), and waited for.
+ * 0, or -1 said.
+ */
+static int
+sv_link(const char *dir, const char *link)
+{
+	struct stat	sb;
+
+	if (lstat(link, &sb) != 0) {
+		if (sv_file(dir, "down", "", 0644) != 0)
+			return (-1);
+		if (symlink(dir, link) != 0) {
+			warn("%s", link);
+			return (-1);
+		}
+	}
+	if (sv_wait_held(link, 1, VM_SV_WAIT_S) != 0) {
+		warnx("%s: no runsv", link);
+		return (-1);
+	}
+	return (0);
+}
+
+/* A unix socket at path, connected.  fd, or -1 (errno). */
+static int
+sock_open(const char *path)
+{
+	struct sockaddr_un	sun;
+	struct stat		sb;
+	int			fd;
+
+	if (lstat(path, &sb) != 0)
+		return (-1);
+	if (!S_ISSOCK(sb.st_mode)) {
+		errno = ENOTSOCK;
+		return (-1);
+	}
+	memset(&sun, 0, sizeof(sun));
+	sun.sun_family = AF_UNIX;
+	if (strlcpy(sun.sun_path, path, sizeof(sun.sun_path)) >=
+	    sizeof(sun.sun_path)) {
+		errno = ENAMETOOLONG;
+		return (-1);
+	}
+	if ((fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)) < 0)
+		return (-1);
+	if (connect(fd, (struct sockaddr *)&sun, sizeof(sun)) != 0) {
+		(void)close(fd);
+		return (-1);
+	}
+	return (fd);
+}
+
+/* QMP's lines, read into b. */
+struct qmp {
+	int	fd;
+	char	b[VM_QMP_LINE];
+	size_t	n;
+};
+
+/* The next message's kind, an error's desc in desc; QMP_BAD at ms. */
+static enum qmp_kind
+qmp_next(struct qmp *q, int ms, char *desc, size_t cap)
+{
+	struct pollfd	pfd = { q->fd, POLLIN, 0 };
+	enum qmp_kind	k;
+	char		*nl;
+	size_t		len;
+	ssize_t		r;
+
+	for (;;) {
+		if ((nl = memchr(q->b, '\n', q->n)) != NULL) {
+			len = (size_t)(nl - q->b);
+			k = qmp_msg(q->b, len, desc, cap);
+			memmove(q->b, nl + 1, q->n - len - 1);
+			q->n -= len + 1;
+			return (k);
+		}
+		if (q->n == sizeof(q->b))
+			return (QMP_BAD);
+		if (poll(&pfd, 1, ms) <= 0)
+			return (QMP_BAD);
+		if ((r = read(q->fd, q->b + q->n, sizeof(q->b) - q->n)) <= 0)
+			return (QMP_BAD);
+		q->n += (size_t)r;
+	}
+}
+
+/* cmd executed: its return, events skipped.  0, or -1 (its error said). */
+static int
+qmp_exec(struct qmp *q, const char *cmd)
+{
+	enum qmp_kind	k;
+	char		line[128], desc[256];
+	int		n;
+
+	n = snprintf(line, sizeof(line), "{\"execute\":\"%s\"}\n", cmd);
+	if (write(q->fd, line, (size_t)n) != n)
+		return (-1);
+	while ((k = qmp_next(q, 5000, desc, sizeof(desc))) == QMP_EVENT)
+		;
+	if (k == QMP_ERROR)
+		warnx("qmp %s: %s", cmd, desc);
+	return (k == QMP_RETURN ? 0 : -1);
+}
+
+/* name's QMP, greeted and in command mode.  0, or -1. */
+static int
+qmp_open(const char *name, struct qmp *q)
+{
+	char	p[PATH_MAX], desc[8];
+
+	(void)snprintf(p, sizeof(p), VM_RUN "/%s/qmp", name);
+	q->n = 0;
+	if ((q->fd = sock_open(p)) < 0)
+		return (-1);
+	if (qmp_next(q, 5000, desc, sizeof(desc)) != QMP_GREETING ||
+	    qmp_exec(q, "qmp_capabilities") != 0) {
+		(void)close(q->fd);
+		return (-1);
+	}
+	return (0);
+}
+
+/* Is the VM up, a service up at either link?  Which: *temp. */
+static int
+vm_up(const char *name, int *temp, struct sv *s)
+{
+	char	link[VM_PATH];
+
+	for (*temp = 1; *temp >= 0; (*temp)--) {
+		p_link(link, sizeof(link), name, *temp);
+		if (sv_status(link, s) == 0 && s->up)
+			return (1);
+	}
+	*temp = 0;
+	return (0);
+}
+
+static int
+vm_start(const char *name, int temp)
+{
+	struct vm_argv	 a;
+	struct qmp	*q;
+	struct sv	 s;
+	char		 dir[VM_PATH], link[VM_PATH];
+	uid_t		 uid;
+	gid_t		 gid;
+	int		 snapshot, t, i, rc = 1;
+
+	/* The YAML first: a bad one is said here, not in a service log. */
+	if (vm_argv_of(name, temp, &a, &snapshot) != 0)
+		return (1);
+	vm_argv_free(&a);
+	temp |= snapshot;
+	if (vm_user(&uid, &gid) != 0)
+		return (1);
+	if (vm_up(name, &t, &s)) {
+		if (t == temp) {
+			printf("%s: up, pid %ld\n", name, (long)s.pid);
+			return (0);
+		}
+		warnx("%s: up%s", name, t ? ", temp" : "");
+		return (1);
+	}
+	p_svdir(dir, sizeof(dir), name, temp);
+	p_link(link, sizeof(link), name, temp);
+	/* A temporary VM's last service let go of before the next. */
+	if (temp && sv_wait_held(dir, 0, VM_SV_WAIT_S) != 0) {
+		warnx("%s: its last runsv holds on", dir);
+		return (1);
+	}
+	if (sv_lay(name, temp) != 0 || sv_link(dir, link) != 0 ||
+	    sv_ctl(link, temp ? 'o' : 'u') != 0)
+		return (1);
+	if ((q = malloc(sizeof(*q))) == NULL) {
+		warn("malloc");
+		return (1);
+	}
+	for (i = 0; i < VM_QMP_WAIT_S * 10; i++) {
+		if (qmp_open(name, q) == 0) {
+			(void)close(q->fd);
+			break;
+		}
+		nap_ms(100);
+	}
+	free(q);
+	if (i == VM_QMP_WAIT_S * 10)
+		warnx("%s: no QMP in %d s", name, VM_QMP_WAIT_S);
+	else if (sv_status(link, &s) == 0 && s.up) {
+		printf("%s: up%s, pid %ld\n", name, temp ? ", temp" : "",
+		    (long)s.pid);
+		rc = 0;
+	} else
+		warnx("%s: down", name);
+	return (rc);
+}
+
+static int
+vm_stop(const char *name)
+{
+	struct qmp	*q;
+	struct sv	 s;
+	char		 link[VM_PATH];
+	int		 temp, said = 0;
+
+	if (!vm_up(name, &temp, &s)) {
+		printf("%s: down\n", name);
+		return (0);
+	}
+	p_link(link, sizeof(link), name, temp);
+	/* Wanted down, no signal: runsv starts it no more. */
+	if (sv_ctl(link, 'o') != 0)
+		return (1);
+	if ((q = malloc(sizeof(*q))) == NULL) {
+		warn("malloc");
+		return (1);
+	}
+	if (qmp_open(name, q) == 0) {
+		if (qmp_exec(q, "system_powerdown") == 0) {
+			printf("%s: powerdown\n", name);
+			said = 1;
+		}
+		(void)close(q->fd);
+	}
+	free(q);
+	if (!said)
+		warnx("%s: no QMP", name);
+	else if (sv_wait_down(link, VM_STOP_WAIT_S) == 0) {
+		printf("%s: down\n", name);
+		return (0);
+	}
+	printf("%s: kill\n", name);
+	if (sv_ctl(link, 'd') == 0 && sv_wait_down(link, VM_KILL_WAIT_S) == 0)
+		return (0);
+	if (sv_ctl(link, 'k') == 0 && sv_wait_down(link, VM_KILL_WAIT_S) == 0)
+		return (0);
+	warnx("%s: still up", name);
+	return (1);
+}
+
+static int
+vm_restart(const char *name)
+{
+	struct sv	s;
+	int		temp;
+
+	if (vm_up(name, &temp, &s) && vm_stop(name) != 0)
+		return (1);
+	return (vm_start(name, temp));
+}
+
+/* secs as its two largest units: 45s, 12m, 3h4m, 2d5h. */
+static void
+uptime_str(char *b, size_t n, time_t secs)
+{
+	if (secs < 0)
+		secs = 0;
+	if (secs < 60)
+		(void)snprintf(b, n, "%llds", (long long)secs);
+	else if (secs < 3600)
+		(void)snprintf(b, n, "%lldm", (long long)secs / 60);
+	else if (secs < 86400)
+		(void)snprintf(b, n, "%lldh%lldm", (long long)secs / 3600,
+		    (long long)secs % 3600 / 60);
+	else
+		(void)snprintf(b, n, "%lldd%lldh", (long long)secs / 86400,
+		    (long long)secs % 86400 / 3600);
+}
+
+/* A YAML's name, VM_DIR's <name>.yaml. */
+static int
+is_yaml(const struct dirent *d)
+{
+	size_t	n = strlen(d->d_name);
+	char	name[VM_NAME_MAX + 1];
+
+	if (n <= 5 || n - 5 > VM_NAME_MAX ||
+	    strcmp(d->d_name + n - 5, ".yaml") != 0)
+		return (0);
+	memcpy(name, d->d_name, n - 5);
+	name[n - 5] = '\0';
+	return (vm_name_ok(name));
+}
+
+static int
+vm_list(void)
+{
+	struct dirent	**d = NULL;
+	struct sv	  s;
+	struct stat	  sb;
+	char		  name[VM_NAME_MAX + 1], up[32], pid[16];
+	int		  n, i, temp, isup;
+
+	if ((n = scandir(VM_DIR, &d, is_yaml, alphasort)) < 0) {
+		if (errno != ENOENT) {
+			warn(VM_DIR);
+			return (1);
+		}
+		n = 0;
+	}
+	printf("%-*s %-5s %-8s %s\n", VM_NAME_MAX / 2, "name", "state", "pid",
+	    "uptime");
+	for (i = 0; i < n; i++) {
+		(void)snprintf(name, sizeof(name), "%.*s",
+		    (int)strlen(d[i]->d_name) - 5, d[i]->d_name);
+		free(d[i]);
+		if ((isup = vm_up(name, &temp, &s))) {
+			(void)snprintf(pid, sizeof(pid), "%ld", (long)s.pid);
+			uptime_str(up, sizeof(up), time(NULL) - s.since);
+		} else {
+			(void)strlcpy(pid, "-", sizeof(pid));
+			(void)strlcpy(up, "-", sizeof(up));
+		}
+		printf("%-*s %-5s %-8s %s\n", VM_NAME_MAX / 2, name,
+		    !isup ? "down" : temp ? "temp" : "up", pid, up);
+	}
+	free(d);
+	/* No bridge: a Wi-Fi uplink, which a bridge cannot take. */
+	if (stat("/sys/class/net/lan0", &sb) != 0)
+		printf("lan0: none\n");
+	return (0);
+}
+
+static volatile sig_atomic_t	con_quit;
+
+static void
+con_sig(int sig)
+{
+	if (sig != SIGWINCH)
+		con_quit = 1;
+}
+
+/* All of n bytes to fd.  0, or -1. */
+static int
+put(int fd, const char *b, size_t n)
+{
+	ssize_t	r;
+
+	while (n > 0) {
+		if ((r = write(fd, b, n)) < 0) {
+			if (errno == EINTR)
+				continue;
+			return (-1);
+		}
+		b += r;
+		n -= (size_t)r;
+	}
+	return (0);
+}
+
+/*
+ * The console: its socket and this terminal, each to the other; the
+ * terminal raw, and as it was again on every way out: Ctrl-], the end
+ * of input, the socket closed, a signal.  A window's new size has
+ * nowhere to go (qemu's socket carries bytes alone): SIGWINCH is taken
+ * and the relay goes on.
+ */
+static int
+vm_console(const char *name)
+{
+	struct sigaction	 sa;
+	struct termios		 was, raw;
+	struct pollfd		 pfd[2];
+	const char		*why = "left";
+	char			 p[PATH_MAX], b[4096], *esc;
+	ssize_t			 r;
+	int			 fd, tty, rc = 0;
+
+	(void)snprintf(p, sizeof(p), VM_RUN "/%s/console", name);
+	if ((fd = sock_open(p)) < 0) {
+		warn("%s", p);
+		return (1);
+	}
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = con_sig;
+	(void)sigemptyset(&sa.sa_mask);
+	(void)sigaction(SIGINT, &sa, NULL);
+	(void)sigaction(SIGTERM, &sa, NULL);
+	(void)sigaction(SIGHUP, &sa, NULL);
+	(void)sigaction(SIGQUIT, &sa, NULL);
+	(void)sigaction(SIGWINCH, &sa, NULL);
+	(void)signal(SIGPIPE, SIG_IGN);
+	tty = isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &was) == 0;
+	if (tty) {
+		raw = was;
+		cfmakeraw(&raw);
+		if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) != 0)
+			tty = 0;
+	}
+	(void)snprintf(b, sizeof(b), "console %s: Ctrl-] leaves\r\n", name);
+	(void)put(STDERR_FILENO, b, strlen(b));
+	pfd[0].fd = STDIN_FILENO;
+	pfd[1].fd = fd;
+	pfd[0].events = pfd[1].events = POLLIN;
+	while (!con_quit) {
+		if (poll(pfd, 2, -1) < 0) {
+			if (errno == EINTR)
+				continue;
+			why = "poll failed";
+			rc = 1;
+			break;
+		}
+		if (pfd[1].revents != 0) {
+			if ((r = read(fd, b, sizeof(b))) <= 0) {
+				if (r < 0 && errno == EINTR)
+					continue;
+				why = "closed";
+				break;
+			}
+			if (put(STDOUT_FILENO, b, (size_t)r) != 0) {
+				why = "output closed";
+				break;
+			}
+		}
+		if (pfd[0].revents != 0) {
+			if ((r = read(STDIN_FILENO, b, sizeof(b))) <= 0) {
+				if (r < 0 && errno == EINTR)
+					continue;
+				break;
+			}
+			esc = memchr(b, VM_CONSOLE_ESC, (size_t)r);
+			if (put(fd, b, esc != NULL ? (size_t)(esc - b) :
+			    (size_t)r) != 0) {
+				why = "closed";
+				break;
+			}
+			if (esc != NULL)
+				break;
+		}
+	}
+	if (tty)
+		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &was);
+	(void)close(fd);
+	fprintf(stderr, "\nconsole %s: %s\n", name, why);
+	return (rc);
+}
+
+static int
+vm_enable(const char *name, int on)
+{
+	struct vm_argv	a;
+	char		dir[VM_PATH], link[VM_PATH], down[PATH_MAX];
+	int		snapshot;
+
+	if (vm_argv_of(name, 0, &a, &snapshot) != 0)
+		return (1);
+	vm_argv_free(&a);
+	p_svdir(dir, sizeof(dir), name, 0);
+	p_link(link, sizeof(link), name, 0);
+	(void)snprintf(down, sizeof(down), "%s/down", dir);
+	if (!on) {
+		if (access(dir, F_OK) == 0 && sv_file(dir, "down", "", 0644) !=
+		    0)
+			return (1);
+		printf("%s: autostart off\n", name);
+		return (0);
+	}
+	if (snapshot) {
+		warnx("%s: temp, no autostart", name);
+		return (1);
+	}
+	if (sv_lay(name, 0) != 0 || sv_link(dir, link) != 0)
+		return (1);
+	if (unlink(down) != 0 && errno != ENOENT) {
+		warn("%s", down);
+		return (1);
+	}
+	printf("%s: autostart on\n", name);
+	return (0);
+}
+
+/*
+ * runit's run: the YAML read, VM_RUN/<name> the vm user's, then qemu
+ * exec'd as that user, in VM_DIR (a disk's path may be its own).
+ */
+static int
+vm_run(const char *name, int temp)
+{
+	struct vm_argv	a;
+	char		dir[VM_PATH];
+	uid_t		uid;
+	gid_t		gid;
+	int		snapshot, fd;
+
+	if (vm_argv_of(name, temp, &a, &snapshot) != 0 ||
+	    vm_user(&uid, &gid) != 0)
+		return (1);
+	p_rundir(dir, sizeof(dir), name);
+	if ((mkdir(VM_RUN, 0755) != 0 && errno != EEXIST) ||
+	    (mkdir(dir, 0700) != 0 && errno != EEXIST)) {
+		warn("%s", dir);
+		return (1);
+	}
+	if ((fd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0 || fchown(fd, uid, gid) != 0 ||
+	    fchmod(fd, 0700) != 0) {
+		warn("%s", dir);
+		return (1);
+	}
+	(void)close(fd);
+	if (chdir(VM_DIR) != 0) {
+		warn(VM_DIR);
+		return (1);
+	}
+	if (initgroups(VM_USER, gid) != 0 || setgid(gid) != 0 ||
+	    setuid(uid) != 0) {
+		warn("user " VM_USER);
+		return (1);
+	}
+	if (setuid(0) == 0) {
+		warnx("user " VM_USER ": root again");
+		return (1);
+	}
+	execvp(a.v[0], a.v);
+	warn("%s", a.v[0]);
+	return (1);
+}
+
+int
+cmd_vm(int argc, char **argv)
+{
+	const char	*cmd;
+	int		 temp = 0;
+
+	if (argc < 2) {
+		vm_usage();
+		return (2);
+	}
+	cmd = argv[1];
+	argc -= 2;
+	argv += 2;
+	if (strcmp(cmd, "list") == 0 && argc == 0)
+		return (vm_list());
+	if ((strcmp(cmd, "start") == 0 || strcmp(cmd, "run") == 0) &&
+	    argc == 2 && strcmp(argv[0], "--temp") == 0) {
+		temp = 1;
+		argc--;
+		argv++;
+	}
+	if (argc != 1) {
+		vm_usage();
+		return (2);
+	}
+	if (!vm_name_ok(argv[0])) {
+		warnx("%s: not a VM name", argv[0]);
+		return (2);
+	}
+	if (strcmp(cmd, "start") == 0)
+		return (vm_start(argv[0], temp));
+	if (strcmp(cmd, "stop") == 0)
+		return (vm_stop(argv[0]));
+	if (strcmp(cmd, "restart") == 0)
+		return (vm_restart(argv[0]));
+	if (strcmp(cmd, "console") == 0)
+		return (vm_console(argv[0]));
+	if (strcmp(cmd, "enable") == 0 || strcmp(cmd, "disable") == 0)
+		return (vm_enable(argv[0], strcmp(cmd, "enable") == 0));
+	if (strcmp(cmd, "run") == 0)
+		return (vm_run(argv[0], temp));
+	vm_usage();
+	return (2);
+}

@@ -1,0 +1,326 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * QMP's messages, read for the few things swmtool vm asks: one JSON
+ * object a line, its kind by its one known key (QMP, return, error,
+ * event), and an error's desc.  The whole line is held to JSON's
+ * grammar (RFC 8259), nested at most QMP_DEPTH deep; what is not is
+ * QMP_BAD.  An error's desc is kept printable ASCII: it goes to a
+ * terminal.
+ */
+
+#include "installer/vm.h"
+
+#include <string.h>
+
+#define QMP_DEPTH	32
+
+/* Where a read is: the bytes, their end, and the depth now. */
+struct rd {
+	const char	*p;
+	const char	*end;
+	int		 depth;
+};
+
+static int	value(struct rd *);
+
+static void
+ws(struct rd *r)
+{
+	while (r->p < r->end && (*r->p == ' ' || *r->p == '\t' ||
+	    *r->p == '\n' || *r->p == '\r'))
+		r->p++;
+}
+
+static int
+hex(char c)
+{
+	if (c >= '0' && c <= '9')
+		return (c - '0');
+	if (c >= 'a' && c <= 'f')
+		return (c - 'a' + 10);
+	if (c >= 'A' && c <= 'F')
+		return (c - 'A' + 10);
+	return (-1);
+}
+
+/*
+ * A string, at its quote: its characters into out (cap bytes, NUL
+ * ended; NULL: kept nowhere), each one not printable ASCII a '?', and
+ * past it.  0, or -1.
+ */
+static int
+string(struct rd *r, char *out, size_t cap)
+{
+	size_t	n = 0;
+	int	c, i, h;
+
+	if (r->p >= r->end || *r->p != '"')
+		return (-1);
+	r->p++;
+	for (;;) {
+		if (r->p >= r->end)
+			return (-1);
+		c = (unsigned char)*r->p++;
+		if (c == '"')
+			break;
+		if (c < 0x20)
+			return (-1);
+		if (c == '\\') {
+			if (r->p >= r->end)
+				return (-1);
+			switch (c = *r->p++) {
+			case '"': case '\\': case '/':
+				break;
+			case 'b': case 'f': case 'n': case 'r': case 't':
+				c = '?';
+				break;
+			case 'u':
+				for (c = 0, i = 0; i < 4; i++) {
+					if (r->p >= r->end ||
+					    (h = hex(*r->p++)) < 0)
+						return (-1);
+					c = c * 16 + h;
+				}
+				break;
+			default:
+				return (-1);
+			}
+		}
+		if (c < 0x20 || c > 0x7e)
+			c = '?';
+		if (out != NULL && n + 1 < cap)
+			out[n++] = (char)c;
+	}
+	if (out != NULL && cap > 0)
+		out[n] = '\0';
+	return (0);
+}
+
+static int
+number(struct rd *r)
+{
+	const char	*s = r->p;
+
+	if (r->p < r->end && *r->p == '-')
+		r->p++;
+	if (r->p >= r->end || *r->p < '0' || *r->p > '9')
+		return (-1);
+	if (*r->p == '0')
+		r->p++;
+	else
+		while (r->p < r->end && *r->p >= '0' && *r->p <= '9')
+			r->p++;
+	if (r->p < r->end && *r->p == '.') {
+		r->p++;
+		if (r->p >= r->end || *r->p < '0' || *r->p > '9')
+			return (-1);
+		while (r->p < r->end && *r->p >= '0' && *r->p <= '9')
+			r->p++;
+	}
+	if (r->p < r->end && (*r->p == 'e' || *r->p == 'E')) {
+		r->p++;
+		if (r->p < r->end && (*r->p == '+' || *r->p == '-'))
+			r->p++;
+		if (r->p >= r->end || *r->p < '0' || *r->p > '9')
+			return (-1);
+		while (r->p < r->end && *r->p >= '0' && *r->p <= '9')
+			r->p++;
+	}
+	return (r->p > s ? 0 : -1);
+}
+
+static int
+word(struct rd *r, const char *w)
+{
+	size_t	n = strlen(w);
+
+	if ((size_t)(r->end - r->p) < n || memcmp(r->p, w, n) != 0)
+		return (-1);
+	r->p += n;
+	return (0);
+}
+
+/*
+ * An object, at its brace.  Each member's key compared with want: the
+ * value of the first that is want, a string, into out (cap bytes); *got
+ * set when one was.  want NULL: none kept.  0, or -1.
+ */
+static int
+object(struct rd *r, const char *want, char *out, size_t cap, int *got)
+{
+	char	key[16];
+	int	rc = -1;
+
+	if (++r->depth > QMP_DEPTH)
+		return (-1);
+	r->p++;
+	ws(r);
+	if (r->p < r->end && *r->p == '}') {
+		r->p++;
+		rc = 0;
+		goto out;
+	}
+	for (;;) {
+		ws(r);
+		if (string(r, key, sizeof(key)) != 0)
+			goto out;
+		ws(r);
+		if (r->p >= r->end || *r->p++ != ':')
+			goto out;
+		ws(r);
+		if (want != NULL && !*got && strcmp(key, want) == 0 &&
+		    r->p < r->end && *r->p == '"') {
+			if (string(r, out, cap) != 0)
+				goto out;
+			*got = 1;
+		} else if (value(r) != 0)
+			goto out;
+		ws(r);
+		if (r->p >= r->end)
+			goto out;
+		if (*r->p == '}') {
+			r->p++;
+			break;
+		}
+		if (*r->p++ != ',')
+			goto out;
+	}
+	rc = 0;
+out:
+	r->depth--;
+	return (rc);
+}
+
+static int
+array(struct rd *r)
+{
+	int	rc = -1;
+
+	if (++r->depth > QMP_DEPTH)
+		return (-1);
+	r->p++;
+	ws(r);
+	if (r->p < r->end && *r->p == ']') {
+		r->p++;
+		rc = 0;
+		goto out;
+	}
+	for (;;) {
+		ws(r);
+		if (value(r) != 0)
+			goto out;
+		ws(r);
+		if (r->p >= r->end)
+			goto out;
+		if (*r->p == ']') {
+			r->p++;
+			break;
+		}
+		if (*r->p++ != ',')
+			goto out;
+	}
+	rc = 0;
+out:
+	r->depth--;
+	return (rc);
+}
+
+static int
+value(struct rd *r)
+{
+	int	got = 0;
+
+	if (r->p >= r->end)
+		return (-1);
+	switch (*r->p) {
+	case '{':
+		return (object(r, NULL, NULL, 0, &got));
+	case '[':
+		return (array(r));
+	case '"':
+		return (string(r, NULL, 0));
+	case 't':
+		return (word(r, "true"));
+	case 'f':
+		return (word(r, "false"));
+	case 'n':
+		return (word(r, "null"));
+	default:
+		return (number(r));
+	}
+}
+
+enum qmp_kind
+qmp_msg(const char *buf, size_t len, char *desc, size_t cap)
+{
+	struct rd	 r = { buf, buf + len, 0 };
+	enum qmp_kind	 kind = QMP_BAD, k;
+	char		 key[16];
+	int		 got = 0;
+
+	if (cap > 0)
+		desc[0] = '\0';
+	ws(&r);
+	if (r.p >= r.end || *r.p != '{')
+		return (QMP_BAD);
+	r.p++;
+	r.depth = 1;
+	ws(&r);
+	if (r.p < r.end && *r.p == '}')
+		return (QMP_BAD);
+	for (;;) {
+		ws(&r);
+		if (string(&r, key, sizeof(key)) != 0)
+			goto bad;
+		ws(&r);
+		if (r.p >= r.end || *r.p++ != ':')
+			goto bad;
+		ws(&r);
+		k = strcmp(key, "QMP") == 0 ? QMP_GREETING :
+		    strcmp(key, "return") == 0 ? QMP_RETURN :
+		    strcmp(key, "error") == 0 ? QMP_ERROR :
+		    strcmp(key, "event") == 0 ? QMP_EVENT : QMP_BAD;
+		if (k != QMP_BAD && kind != QMP_BAD)
+			goto bad;		/* two kinds */
+		if (k != QMP_BAD)
+			kind = k;
+		if (k == QMP_ERROR) {
+			if (r.p >= r.end || *r.p != '{' ||
+			    object(&r, "desc", desc, cap, &got) != 0)
+				goto bad;
+		} else if (value(&r) != 0)
+			goto bad;
+		ws(&r);
+		if (r.p >= r.end)
+			goto bad;
+		if (*r.p == '}') {
+			r.p++;
+			break;
+		}
+		if (*r.p++ != ',')
+			goto bad;
+	}
+	ws(&r);
+	if (r.p != r.end)
+		goto bad;
+	return (kind);
+bad:
+	if (cap > 0)
+		desc[0] = '\0';
+	return (QMP_BAD);
+}

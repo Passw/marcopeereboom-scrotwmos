@@ -12654,7 +12654,7 @@ swmtool_cli(struct built *b)
 			    (dv[1] = (char *)"bogus") != NULL &&
 			    run_log("uhelp2", NULL, NULL, dv) == 2 &&
 			    logged("uhelp2", " session, place, share, world, "
-			    "release\n") &&
+			    "release, vm\n") &&
 			    logged("uhelp2", "swmtool help: what each command "
 			    "does\n"))
 				PASS();
@@ -12987,6 +12987,104 @@ swmtool_cli(struct built *b)
 				FAILM("taken, or root not first");
 		}
 	}
+}
+
+/*
+ * The uplink a byol install went out on (fill_uplink_wired, swmtool fill
+ * byol-lan0), on a fake /proc/net/route and /sys/class/net: wired is the
+ * default route's link, Ethernet, no radio, not a bridge; its MAC kept.
+ */
+static void
+byol_uplink(struct built *b)
+{
+	static const char	hdr[] = "Iface\tDestination\tGateway \tFlags\t"
+	    "RefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n";
+	static const char *const	nics[][3] = {
+		/* name, type, what else it has */
+		{ "eth0", "1", NULL },
+		{ "wlan0", "1", "wireless" },
+		{ "wlp1s0", "1", "phy80211" },
+		{ "br0", "1", "bridge" },
+		{ "tun0", "65534", NULL },
+		{ "eth1", "1", NULL },
+	};
+	static const struct {
+		const char	*what;
+		const char	*routes;	/* after the header */
+		int		 rc;
+		const char	*ifn;
+		const char	*mac;
+	} cases[] = {
+		{ "byol uplink: wired, the lowest metric's default route",
+		  "wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n"
+		  "eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n"
+		  "eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n",
+		  1, "eth0", "52:54:00:12:34:56" },
+		{ "byol uplink: Wi-Fi (wireless), none",
+		  "wlan0\t00000000\t0101A8C0\t0003\t0\t0\t50\t00000000\t0\t0\t0\n"
+		  "eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n",
+		  0, "wlan0", NULL },
+		{ "byol uplink: Wi-Fi (phy80211 alone), none",
+		  "wlp1s0\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n",
+		  0, "wlp1s0", NULL },
+		{ "byol uplink: a bridge, none",
+		  "br0\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n",
+		  0, "br0", NULL },
+		{ "byol uplink: not Ethernet (a tun), none",
+		  "tun0\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n",
+		  0, "tun0", NULL },
+		{ "byol uplink: no default route (a down one alone), none",
+		  "eth0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n"
+		  "eth0\t00000000\t0101A8C0\t0002\t0\t0\t0\t00000000\t0\t0\t0\n",
+		  0, "", NULL },
+		{ "byol uplink: a MAC that is no MAC, refused",
+		  "eth1\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n",
+		  -1, "eth1", NULL },
+	};
+	char		 p[800], route[600], net[600], mac[18], ifn[16], *s;
+	size_t		 i;
+	int		 rc;
+
+	(void)b;
+	at("up/net", net, sizeof(net));
+	at("up/route", route, sizeof(route));
+	for (i = 0; i < sizeof(nics) / sizeof(nics[0]); i++) {
+		(void)snprintf(p, sizeof(p), "%s/%s", net, nics[i][0]);
+		(void)mkdirs(p, 0755);
+		(void)snprintf(p, sizeof(p), "%s/%s/type", net, nics[i][0]);
+		puts_to(p, nics[i][1], 0644);
+		(void)snprintf(p, sizeof(p), "%s/%s/address", net, nics[i][0]);
+		puts_to(p, strcmp(nics[i][0], "eth1") == 0 ? "52:54:00:zz:34:56\n"
+		    : "52:54:00:12:34:56\n", 0644);
+		if (nics[i][2] != NULL) {
+			(void)snprintf(p, sizeof(p), "%s/%s/%s", net,
+			    nics[i][0], nics[i][2]);
+			(void)mkdir(p, 0755);
+		}
+	}
+	for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		TEST(cases[i].what);
+		if (asprintf(&s, "%s%s", hdr, cases[i].routes) < 0)
+			err(1, "asprintf");
+		puts_to(route, s, 0644);
+		free(s);
+		memset(mac, 0, sizeof(mac));
+		rc = fill_uplink_wired(route, net, mac, sizeof(mac), ifn,
+		    sizeof(ifn));
+		if (rc == cases[i].rc && strcmp(ifn, cases[i].ifn) == 0 &&
+		    (cases[i].mac == NULL ? mac[0] == '\0' :
+		    strcmp(mac, cases[i].mac) == 0))
+			PASS();
+		else
+			FAILM(ifn);
+	}
+	TEST("byol uplink: no route file, said");
+	at("up/none", route, sizeof(route));
+	if (fill_uplink_wired(route, net, mac, sizeof(mac), ifn,
+	    sizeof(ifn)) == -1)
+		PASS();
+	else
+		FAILM("read");
 }
 
 /* byol's sessions laid down, as root. */
@@ -14212,6 +14310,7 @@ static const struct leg {
 	{ "answer",	answers },
 	{ "fill",	root_files },
 	{ "byol",	byol_fill },
+	{ "byol",	byol_uplink },
 	{ "update",	update_boot },
 	{ "passwd",	passwd_legs },
 	{ "cli",	swmtool_cli },

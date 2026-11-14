@@ -155,7 +155,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_rc;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(77);
+	tally_plan(78);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -344,6 +344,17 @@ main(void)
 		    "the password hash is set via chpasswd stdin (secret, off argv)");
 		tally_check(!cmd_has(&p.step[ip], HASH),
 		    "the password hash is never in argv");
+		/* Then the VMs': qemu's user, never root; the bridge lan0. */
+		tally_check(ip + 2 < (int)p.n &&
+		    strcmp(p.step[ip + 1].argv[0], "chroot") == 0 &&
+		    strcmp(p.step[ip + 1].argv[2], "useradd") == 0 &&
+		    cmd_has(&p.step[ip + 1], "-r") &&
+		    cmd_has(&p.step[ip + 1], "kvm") &&
+		    cmd_has(&p.step[ip + 1], "/sbin/nologin") &&
+		    cmd_has(&p.step[ip + 1], "vm") && strcmp(p.step[ip + 2].argv[0], "/opt/swmtool") == 0 &&
+		    cmd_has(&p.step[ip + 2], "byol-lan0") &&
+		    cmd_has(&p.step[ip + 2], "/mnt"),
+		    "then the vm user, a system one in kvm, and lan0 (byol-lan0)");
 	}
 
 	/* --- order: a real install could run it front to back --- */

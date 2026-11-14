@@ -65,12 +65,13 @@ PROGDIR = $(patsubst %/,%,$(dir $(PROG)))
 # by its label as the dom0 finds its disks (dom0_fstab.c), and drops
 # capabilities for swmtool add's xbps-install as the launcher does
 # (session_caps.c), and maps swmtool open's images as the monitor does
-# (dmcrypt.c); release.c signs a release's kernels with libkeys.  The
+# (dmcrypt.c); release.c signs a release's kernels with libkeys.  vm.c runs
+# byol's VMs (swmtool vm), each a runit service.  The
 # closefrom and timingsafe_bcmp shims are compiled in as source (empty
 # where libc has closefrom) rather than linking the libcompat archive, as
 # are dom0_fstab.c, session_caps.c and dmcrypt.c rather than the
 # libsession archive.
-SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c preboot.c tpm.c provision.c appliance.c fill.c kernels.c firmware.c upgrade.c release.c ../lib/libdigest/sha256.c ../lib/libtpm/tpm2.c ../lib/libsignify/verify.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c ../lib/libcompat/closefrom.c ../lib/libcompat/timingsafe.c ../lib/libcompat/rw.c ../lib/libsession/beneath.c ../lib/libsession/session_rw.c ../lib/libsession/kernel_blob.c ../lib/libsession/dmcrypt.c ../lib/libsession/dom0_fstab.c ../lib/libsession/session_caps.c ../lib/libsession/gpu.c ../lib/libsession/vfio_place.c ../lib/libsession/gpu_rom.c ../lib/libsession/sysfs.c ../lib/libsession/mon_points.c ../lib/libsession/backup_vm.c ../lib/libsession/mon_place.c ../lib/libsession/seccomp.c ../lib/libsession/mon_tm.c
+SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c preboot.c tpm.c provision.c appliance.c fill.c kernels.c firmware.c upgrade.c release.c vm.c vm_conf.c vm_qmp.c ../lib/libdigest/sha256.c ../lib/libtpm/tpm2.c ../lib/libsignify/verify.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c ../lib/libcompat/closefrom.c ../lib/libcompat/timingsafe.c ../lib/libcompat/rw.c ../lib/libsession/beneath.c ../lib/libsession/session_rw.c ../lib/libsession/kernel_blob.c ../lib/libsession/dmcrypt.c ../lib/libsession/dom0_fstab.c ../lib/libsession/session_caps.c ../lib/libsession/gpu.c ../lib/libsession/vfio_place.c ../lib/libsession/gpu_rom.c ../lib/libsession/sysfs.c ../lib/libsession/mon_points.c ../lib/libsession/backup_vm.c ../lib/libsession/mon_place.c ../lib/libsession/seccomp.c ../lib/libsession/mon_tm.c
 
 # libkeys: the keys.wrap / keys_data_key hierarchy provision.c derives the
 # world master and image volume keys from.  Its own Makefile builds the
@@ -88,6 +89,10 @@ SIG_OBJS = $(addprefix $(OBJDIR)/sig_, $(addsuffix .o, $(SIGVENDOR)))
 SIGVCFLAGS = -w $(TREE_BASE) -I$(SIGDIR) -include $(SIGDIR)/compat.h \
     -DSHA512_SMALL -DVERIFYONLY
 LDLIBS += -l:libzstd.a
+
+# swmtool vm reads a VM's YAML with libyaml's event parser (vm_conf.c),
+# linked static as libzstd is.
+LDLIBS += -l:libyaml.a
 
 # crypt(3) for `swmtool plan`'s byol password hash: libcrypt on glibc, in
 # libc on musl (empty there).  The swmtool the build ships is static, made in

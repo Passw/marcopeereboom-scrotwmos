@@ -669,5 +669,14 @@ int	appliance_approvals(const struct install_answer *ans,
  */
 int	fill_byol_files(int rootfd, const char *mnt, const char *user,
 	    const char *keyboard, const char *tree, const char *serial);
+/*
+ * The uplink a byol install went out on: the link of the default route in
+ * route (/proc/net/route's form, the lowest metric's), its name in ifn
+ * (ifcap bytes); wired when net (/sys/class/net) has it Ethernet, with no
+ * radio, and not a bridge, its MAC then in mac (cap bytes).  1 wired, 0
+ * not (Wi-Fi, another kind; ifn "" for no default route), -1 said.
+ */
+int	fill_uplink_wired(const char *route, const char *net, char *mac,
+	    size_t cap, char *ifn, size_t ifcap);
 
 #endif /* SWMTOOL_APPLIANCE_H */

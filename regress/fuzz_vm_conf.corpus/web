@@ -1,0 +1,11 @@
+# a server
+machine: q35,accel=kvm
+cpu: host
+m: 2G
+smp: 2
+drive:
+  - file=web.img,if=virtio,format=raw
+  - file=data.img,if=virtio,format=raw
+netdev: bridge,id=n0,br=lan0
+device: virtio-net-pci,netdev=n0
+display: none

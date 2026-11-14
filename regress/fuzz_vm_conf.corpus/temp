@@ -1,0 +1,8 @@
+---
+m: 1G
+snapshot:
+append: "console=ttyS0 quiet"
+kernel: '/boot/vmlinuz'
+hostfwd: 22:22
+x: 0x10
+...

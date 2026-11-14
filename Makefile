@@ -1225,12 +1225,13 @@ musl_chroot = $(call root_chroot,$(MUSLROOT),$(1),$(MUSL_TBD))
 # static into the prefix, and without the host's libudev.pc libinput and
 # wlroots fail loud when it is missing instead of linking the dynamic one.
 # libzstd-devel: the libzstd.a swmtool links static (installer/Makefile).
+# libyaml-devel: the libyaml.a it links static too (swmtool vm).
 # Made again when the list changes (its stamp holds it); remove MUSLROOT,
 # as root, to start from nothing.
 MUSL_PKGS = base-files base-devel bash bison coreutils curl dash diffutils \
 	expat-devel findutils grep gzip hwids libffi-devel meson ninja patch \
 	pkgconf python3 python3-Mako python3-packaging python3-yaml sed tar \
-	wayland-protocols which xz libzstd-devel
+	wayland-protocols which xz libzstd-devel libyaml-devel
 # Mesa's build tools, mesa_clc and vtn_bindgen2 (mk/agent.mk): LLVM and
 # what turns OpenCL C into SPIR-V; and glslang, which turns the GLSL of
 # the Vulkan runtime anv links into SPIR-V.  None of it is linked into

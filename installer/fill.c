@@ -58,6 +58,11 @@
  *	The install's record of the config a user may edit, each file's
  *	SHA-256, after the plan wrote the last of it (swm-wl.conf).
  *
+ *   swmtool fill byol-lan0 <mnt>
+ *	The uplink the install went out on, when wired, the bridge lan0 on
+ *	the box: its MAC in /etc/sv/dhcpcd/lan0, and /etc/qemu/bridge.conf
+ *	allows lan0.  A Wi-Fi uplink cannot be bridged: none.
+ *
  *   swmtool fill home <uid> <mnt>
  *	A world home: /etc/skel copied in, all of it uid's, the top 0700.
  *
@@ -78,8 +83,11 @@
 #include "lib/libsession/beneath.h"
 #include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT */
 #include "lib/libsession/session_uid.h"	/* SESSION_UID_FLOOR */
+#include "lib/libsession/sysfs.h"	/* sys_line */
 
 #include <sys/stat.h>
+
+#include <net/if.h>		/* IFNAMSIZ */
 
 #include <dirent.h>
 #include <err.h>
@@ -108,12 +116,13 @@ static const char *const	rescue_base[] = { "base-container",
  * wlroots0.20 brings its libraries, fontconfig and xkeyboard-config its
  * font and keymap lookups; openntpd its clock (no dom0 or net VM keeps
  * it); acpid the power button, sudo root for wheel; swaylock and
- * swayidle the screen's lock (byol_lock), xdg-utils a link's browser.
+ * swayidle the screen's lock (byol_lock), xdg-utils a link's browser;
+ * qemu (qemu-common its bridge helper) the VMs of swmtool vm.
  */
 static const char *const	byol_base[] = {
 	"base-system", "linux7.3", "linux-base", "device-mapper", "dosfstools",
 	"wlroots0.20", "fontconfig", "xkeyboard-config", "openntpd", "acpid",
-	"sudo", "swaylock", "swayidle", "xdg-utils", NULL
+	"sudo", "swaylock", "swayidle", "xdg-utils", "qemu-system-amd64", NULL
 };
 
 static int	copy_tree(const char *, const char *, uid_t);
@@ -134,6 +143,7 @@ fill_usage(void)
 	    "<mnt> [serial]\n"
 	    "       swmtool fill byol-update <tree> <mnt>\n"
 	    "       swmtool fill byol-generated <mnt>\n"
+	    "       swmtool fill byol-lan0 <mnt>\n"
 	    "       swmtool fill host <dark|light>\n"
 	    "       swmtool fill home <uid> <mnt>\n"
 	    "       swmtool fill share <gid> <mnt>\n"
@@ -1156,10 +1166,34 @@ byol_tpm(int rootfd)
  * random wait before its first DISCOVER.  dhcpcd.conf stays the
  * package's (IPv6, hooks).  Carrier is dhcpcd's: master mode starts on
  * each link's carrier up, no wait of its own.
+ *
+ * A box the install found on a wired uplink (swmtool fill byol-lan0) has
+ * its MAC in the service's lan0: that NIC goes in the bridge lan0, which
+ * takes its MAC, so its lease stays its own, and dhcpcd runs on lan0
+ * alone; the VMs' taps join lan0 (/etc/qemu/bridge.conf).  Void's run
+ * sources the conf in the service's directory, at each start: lan0 is
+ * made once, the NIC found by its MAC whatever this kernel names it.
  */
 static const char	byol_dhcpcd_conf[] = "# scrotwmos: no ARP probe, "
     "no start delay.\n"
-    "OPTS='-M -q -A --nodelay'\n";
+    "OPTS='-M -q -A --nodelay'\n"
+    "# The wired uplink the install found (its MAC in lan0), in the bridge\n"
+    "# lan0 for the VMs (/etc/qemu/bridge.conf); dhcpcd on lan0 alone.\n"
+    "if read -r mac < lan0 2>/dev/null; then\n"
+    "\tnic=\n"
+    "\tfor d in /sys/class/net/*; do\n"
+    "\t\t[ \"${d##*/}\" != lan0 ] && [ ! -d \"$d/bridge\" ] &&\n"
+    "\t\t    [ \"$(cat \"$d/address\" 2>/dev/null)\" = \"$mac\" ] &&\n"
+    "\t\t    nic=${d##*/}\n"
+    "\tdone\n"
+    "\tif [ -n \"$nic\" ]; then\n"
+    "\t\t[ -d /sys/class/net/lan0 ] ||\n"
+    "\t\t    ip link add lan0 address \"$mac\" type bridge\n"
+    "\t\tip link set \"$nic\" master lan0 up\n"
+    "\t\tip link set lan0 up\n"
+    "\t\tOPTS=\"$OPTS lan0\"\n"
+    "\tfi\n"
+    "fi\n";
 
 /* byol's sudoers.d/wheel: the login user is in wheel. */
 static const char	byol_sudoers[] = "%wheel ALL=(ALL:ALL) ALL\n";
@@ -1976,6 +2010,117 @@ fill_byol_update(int argc, char **argv)
 	return (rc);
 }
 
+/* Is dir/<what> there? */
+static int
+net_has(const char *dir, const char *what)
+{
+	char		p[PATH_MAX];
+	struct stat	sb;
+
+	return (snprintf(p, sizeof(p), "%s/%s", dir, what) < (int)sizeof(p) &&
+	    lstat(p, &sb) == 0);
+}
+
+int
+fill_uplink_wired(const char *route, const char *net, char *mac, size_t cap,
+    char *ifn, size_t ifcap)
+{
+	char		 line[256], name[IFNAMSIZ], type[16], addr[32];
+	char		 dir[PATH_MAX];
+	unsigned long	 dst, gw, mask;
+	unsigned int	 flags;
+	int		 metric, best = -1;
+	size_t		 i;
+	FILE		*f;
+
+	if (ifcap > 0)
+		ifn[0] = '\0';
+	if ((f = fopen(route, "re")) == NULL) {
+		warn("%s", route);
+		return (-1);
+	}
+	while (fgets(line, sizeof(line), f) != NULL)
+		if (sscanf(line, "%15s %lx %lx %x %*d %*d %d %lx", name, &dst,
+		    &gw, &flags, &metric, &mask) == 6 && dst == 0 &&
+		    mask == 0 && (flags & 1) != 0 && strchr(name, '/') ==
+		    NULL && name[0] != '.' && (best < 0 || metric < best)) {
+			best = metric;
+			(void)strlcpy(ifn, name, ifcap);
+		}
+	(void)fclose(f);
+	if (best < 0)
+		return (0);
+	/* Ethernet (ARPHRD_ETHER), no radio, not a bridge. */
+	(void)snprintf(dir, sizeof(dir), "%s/%s", net, ifn);
+	if (sys_line(dir, "type", type, sizeof(type)) != 0 ||
+	    strcmp(type, "1") != 0 || net_has(dir, "wireless") ||
+	    net_has(dir, "phy80211") || net_has(dir, "bridge"))
+		return (0);
+	if (sys_line(dir, "address", addr, sizeof(addr)) != 0 ||
+	    strlen(addr) != 17) {
+		warnx("%s: no MAC", ifn);
+		return (-1);
+	}
+	for (i = 0; i < 17; i++)
+		if (i % 3 == 2 ? addr[i] != ':' :
+		    strchr("0123456789abcdef", addr[i]) == NULL ||
+		    addr[i] == '\0') {
+			warnx("%s: %s: not a MAC", ifn, addr);
+			return (-1);
+		}
+	(void)strlcpy(mac, addr, cap);
+	return (1);
+}
+
+/*
+ * swmtool fill byol-lan0 <mnt>: the uplink this install went out on,
+ * wired, bridged on the box as lan0 for its VMs: its MAC in dhcpcd's
+ * service (byol_dhcpcd_conf), and lan0 allowed to qemu-bridge-helper.  A
+ * Wi-Fi uplink cannot be bridged: no lan0.
+ */
+static int
+fill_byol_lan0(int argc, char **argv)
+{
+	char	mac[18], ifn[IFNAMSIZ], words[20];
+	int	rootfd, d, w, rc = 1;
+
+	if (argc != 2 || argv[1][0] != '/') {
+		fill_usage();
+		return (2);
+	}
+	if ((w = fill_uplink_wired("/proc/net/route", "/sys/class/net", mac,
+	    sizeof(mac), ifn, sizeof(ifn))) < 0)
+		return (1);
+	if (w == 0) {
+		printf("lan0: none, %s\n", ifn[0] == '\0' ? "no uplink" :
+		    "uplink not wired");
+		return (0);
+	}
+	if ((rootfd = open(argv[1], O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("%s", argv[1]);
+		return (1);
+	}
+	(void)snprintf(words, sizeof(words), "%s\n", mac);
+	if (dirs_in(rootfd, "etc/sv/dhcpcd") != 0 ||
+	    (d = dir_in(rootfd, "etc/sv/dhcpcd")) < 0)
+		goto out;
+	w = fill_file_at(d, "lan0", words, strlen(words), 0644);
+	(void)close(d);
+	if (w != 0 || dirs_in(rootfd, "etc/qemu") != 0 ||
+	    (d = dir_in(rootfd, "etc/qemu")) < 0)
+		goto out;
+	w = fill_file_at(d, "bridge.conf", "allow lan0\n", 11, 0644);
+	(void)close(d);
+	if (w == 0) {
+		printf("lan0: %s, %s\n", ifn, mac);
+		rc = 0;
+	}
+out:
+	(void)close(rootfd);
+	return (rc);
+}
+
 /* A byol root. */
 static int
 fill_byol(int argc, char **argv)
@@ -2235,6 +2380,8 @@ cmd_fill(int argc, char **argv)
 		return (fill_byol_update(argc - 1, argv + 1));
 	if (argc >= 2 && strcmp(argv[1], "byol-generated") == 0)
 		return (fill_byol_generated(argc - 1, argv + 1));
+	if (argc >= 2 && strcmp(argv[1], "byol-lan0") == 0)
+		return (fill_byol_lan0(argc - 1, argv + 1));
 	if (argc == 3 && strcmp(argv[1], "host") == 0)
 		return (fill_host(argv[2]));
 	/*

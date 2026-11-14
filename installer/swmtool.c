@@ -45,6 +45,7 @@
 #include <unistd.h>
 
 #include "installer/appliance.h"
+#include "installer/vm.h"
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/helper.h"
 #include "lib/libsession/sysfs.h"
@@ -750,7 +751,7 @@ usage(void)
 	    "add,\n"
 	    "             update-root, open, close, points, unlock, passwd, "
 	    "preboot,\n"
-	    "             firmware, session, place, share, world, release\n"
+	    "             firmware, session, place, share, world, release, vm\n"
 	    "a command's usage: on its misuse, and in man swmtool\n"
 	    "swmtool help: what each command does\n");
 }
@@ -812,6 +813,7 @@ help(void)
 	    "release\n"
 	    "  update-boot [RELEASE]     the boot image alone\n"
 	    "  update-root USER          USER's packages alone\n"
+	    "  vm list|start|stop NAME   byol: its VMs, qemu under runit\n"
 	    "Most take --passwords FILE, --esp DEV and --repo URL; "
 	    "man swmtool: examples.\n");
 }
@@ -896,6 +898,8 @@ main(int argc, char **argv)
 		return (cmd_session(argc - 1, argv + 1));
 	if (strcmp(argv[1], "world") == 0)
 		return (cmd_world(argc - 1, argv + 1));
+	if (strcmp(argv[1], "vm") == 0)
+		return (cmd_vm(argc - 1, argv + 1));
 
 	usage();
 	return (2);
