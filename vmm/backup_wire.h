@@ -62,7 +62,7 @@
 #define BACKUP_PART_LEN		16	/* a .part's random suffix, padded */
 #define BACKUP_READ_MAX		(16U << 20)
 #define BACKUP_UUID_TEXT	40	/* MOUNT's reply: the UUID, NUL-padded */
-#define BACKUP_READ_DIRECT	0x1	/* O_DIRECT where the place has it */
+#define BACKUP_READ_DIRECT	0x1	/* O_DIRECT, IO where the place has none */
 #define BACKUP_MOUNT_RO		0x1	/* MOUNT's flags: read the place only */
 #define BACKUP_MOUNT_MAKE	0x2	/* place init's: path made, not there */
 /* The share's: the path's last directory made, its parent there. */

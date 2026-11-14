@@ -103,8 +103,8 @@ int	place_publish(int dfd, const char *name, const char *part,
 void	place_abort(int dfd, const char *name, const char *part);
 /*
  * len bytes of name from off into buf, nothing of it cached: the file's
- * cache dropped first, and with direct O_DIRECT (falling back when the
- * file system has none).  A hole reads as zeros.  *got the bytes.
+ * cache dropped first, and with direct O_DIRECT, IO when the file system
+ * has none.  A hole reads as zeros.  *got the bytes.
  */
 int	place_read(int dfd, const char *name, uint64_t off, uint32_t len,
 	    int direct, void *buf, uint32_t *got);
