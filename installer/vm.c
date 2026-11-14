@@ -911,7 +911,7 @@ vm_console(const char *name)
 	char			 p[PATH_MAX], b[4096], *esc;
 	size_t			 k;
 	ssize_t			 r;
-	int			 fd, tty, closed = 0, rc = 0;
+	int			 fd, tty, closed = 0, hup = 0, rc = 0;
 
 	(void)snprintf(p, sizeof(p), VM_RUN "/%s/console", name);
 	if ((fd = sock_open(p)) < 0) {
@@ -952,9 +952,10 @@ vm_console(const char *name)
 			why = "closed";
 			break;
 		}
-		pfd[1].fd = closed ? -1 : fd;
 		pfd[1].events = (out->n == 0 ? POLLIN : 0) |
-		    (in->n > 0 ? POLLOUT : 0);
+		    (in->n > 0 && !hup ? POLLOUT : 0);
+		/* Hung up, bytes still to read: no poll till out has room. */
+		pfd[1].fd = closed || (hup && pfd[1].events == 0) ? -1 : fd;
 		pfd[2].fd = out->n > 0 ? STDOUT_FILENO : -1;
 		if (poll(pfd, 3, -1) < 0) {
 			if (errno == EINTR)
@@ -969,11 +970,19 @@ vm_console(const char *name)
 			else if (r == 0 || (errno != EINTR &&
 			    errno != EAGAIN))
 				closed = 1;
-		} else if (pfd[1].revents & (POLLHUP | POLLERR | POLLNVAL))
+		}
+		/*
+		 * A hang up is no end of its bytes: read on till its EOF, the
+		 * guest's last bytes to the terminal.  What it is sent goes.
+		 */
+		if (pfd[1].revents & POLLNVAL)
 			closed = 1;
-		if ((pfd[1].revents & POLLOUT) && con_flush(fd, in,
-		    in->n) != 0)
-			closed = 1;
+		else if ((pfd[1].revents & (POLLHUP | POLLERR)) ||
+		    ((pfd[1].revents & POLLOUT) && con_flush(fd, in,
+		    in->n) != 0)) {
+			hup = 1;
+			in->n = 0;
+		}
 		if (pfd[2].revents & (POLLERR | POLLHUP | POLLNVAL) ||
 		    ((pfd[2].revents & POLLOUT) && con_flush(STDOUT_FILENO,
 		    out, VM_CON_TTY) != 0)) {
@@ -994,7 +1003,7 @@ vm_console(const char *name)
 		memcpy(in->b + in->n, b, k);
 		in->n += k;
 		if (esc != NULL) {
-			if (!closed)
+			if (!closed && !hup)
 				(void)con_flush(fd, in, in->n);
 			break;
 		}

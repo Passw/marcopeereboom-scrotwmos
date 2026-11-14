@@ -21,9 +21,11 @@
  * sector ("boots N"), and says "vm_guest_init: ready" on the kernel's
  * log (the serial port); then each line the console (hvc0) sends it
  * comes back as "echo <line> boots=N", and the ACPI power button
- * (system_powerdown) powers it off, said first.  With dhcp on the
- * kernel's command line it takes a lease on its NIC and says it
- * (test_vm_boot's lan0 leg).  Static: the archive has no libc.
+ * (system_powerdown) powers it off, said first.  The line "burst" comes
+ * back as BURST_LINES lines, "burst end" last, then a power off: the
+ * console closed on bytes not read yet.  With dhcp on the kernel's
+ * command line it takes a lease on its NIC and says it (test_vm_boot's
+ * lan0 leg).  Static: the archive has no libc.
  */
 
 #include <sys/ioctl.h>
@@ -54,6 +56,12 @@
 
 #define BUTTONS	4
 
+/*
+ * 144 KB: past what a pipe, a pty and the relay's buffer hold (about
+ * 80 KB), not past those and qemu's console socket (about 180 KB).
+ */
+#define BURST_LINES	6000
+
 static void __attribute__((format(printf, 1, 2)))
 say(const char *fmt, ...)
 {
@@ -78,6 +86,47 @@ off(void)
 	(void)reboot(RB_POWER_OFF);
 	for (;;)
 		pause();
+}
+
+/* n bytes of b on con, all of them, or a power off. */
+static void
+put_all(int con, const char *b, size_t n)
+{
+	ssize_t	w;
+
+	for (; n > 0; b += w, n -= (size_t)w)
+		if ((w = write(con, b, n)) <= 0)
+			off();
+}
+
+/*
+ * BURST_LINES lines on con, "burst end", a second for qemu, power off.
+ * Written a buffer at a time: qemu's console drops what its socket does
+ * not take, and a line a write fills that socket with small buffers.
+ */
+static void
+burst(int con)
+{
+	char	b[4096], l[32];
+	size_t	n = 0;
+	int	i, k;
+
+	for (i = 0; i <= BURST_LINES; i++) {
+		if (i < BURST_LINES)
+			k = snprintf(l, sizeof(l), "burst %04d 0123456789a\r\n",
+			    i);
+		else
+			k = snprintf(l, sizeof(l), "burst end\r\n");
+		if (n + (size_t)k > sizeof(b)) {
+			put_all(con, b, n);
+			n = 0;
+		}
+		memcpy(b + n, l, (size_t)k);
+		n += (size_t)k;
+	}
+	put_all(con, b, n);
+	sleep(1);
+	off();
 }
 
 static void
@@ -417,6 +466,8 @@ main(void)
 				continue;
 			line[have] = '\0';
 			have = 0;
+			if (strcmp(line, "burst") == 0)
+				burst(con);
 			(void)dprintf(con, "echo %s boots=%d\r\n", line, boots);
 		}
 	}

@@ -34,6 +34,7 @@
 #	       on a terminal (script): raw, the terminal as it was after;
 #	       closed by the VM's stop: said, the terminal as it was
 #	       a terminal that takes nothing: a TERM still ends it
+#	       a burst, then closed by the guest: all of it on the terminal
 #   restart    powered down, up again: a new pid, a second boot
 #   crash      qemu killed: runit starts it again, a new pid
 #   stop       QMP system_powerdown: the guest says its power button,
@@ -230,6 +231,21 @@ if [ "${2:-}" = inner ]; then
 	sha256sum < "$VD/t1.img" > "$W/sha2"
 	"$SWMTOOL" vm list > "$W/list4.out" 2>&1
 
+	# a burst, then the console closed (the guest's power off), the
+	# terminal's reader stopped 5 s: the burst's end still in the
+	# socket at its close; all of it on the terminal
+	rm -f /run/vm/t1/serial.log
+	"$SWMTOOL" vm start --temp t1 > "$W/temp3.out" 2>&1
+	ready 1 && echo "READY7=yes" >> "$R"
+	{ sleep 0.5; printf 'burst\r'; sleep 10; } |
+	    timeout 30 script -qec "$SWMTOOL vm console t1" /dev/null 2>&1 |
+	    { sleep 5; cat; } > "$W/burst.out"
+	_i=0
+	while [ -L /var/service/vm-t1.temp ] && [ "$_i" -lt 100 ]; do
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+
 	# refused
 	"$SWMTOOL" vm start bad > "$W/bad.out" 2>&1
 	echo "BAD=$?" >> "$R"
@@ -314,7 +330,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=23
+PLAN=24
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 for _p in unshare qemu-system-x86_64 runsvdir modprobe zstd cpio sha256sum \
@@ -495,6 +511,15 @@ if grep -q "console t1: closed" "$W/con4.out" && [ -s "$W/tty2" ] &&
 else
 	cat "$W/con4.out"
 	fail "console closed: not said, or the terminal left changed"
+fi
+_n=$(grep -c "burst [0-9][0-9][0-9][0-9] 0123456789" "$W/burst.out")
+if [ "${READY7:-}" = yes ] && [ "$_n" = 6000 ] &&
+    grep -q "burst end" "$W/burst.out" &&
+    grep -q "console t1: closed" "$W/burst.out"; then
+	pass "console: a burst, then closed: all 6000 lines on the terminal"
+else
+	tail -5 "$W/burst.out"
+	fail "console: a burst, then closed: $_n of 6000 lines"
 fi
 # refused
 if [ "${BAD:-}" = 1 ] && [ "${BADNONE:-}" = yes ] &&
