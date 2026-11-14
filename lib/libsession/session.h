@@ -1089,6 +1089,7 @@ int	session_exec_open(const char *path);
 int	session_share_open(struct session_config *cfg, char *errbuf,
 	    size_t errlen);
 void	session_share_close(struct session_config *cfg);
+int	session_dbus_dir(uid_t uid, gid_t gid);
 void	session_dbus_system_start(void);
 /*
  * The share's sessions by name in this one (peers "name:uid,...", as
@@ -1155,17 +1156,12 @@ int	session_host_rootfs_ok(void);
  * fixed names (.old_root, proc, sys, tmp, run, dev, etc; share for a
  * share session) real directories, never links -- in "/" .old_root and
  * share may be absent, the launcher makes them there; etc root's, no
- * group or other write.  In a store root: a bin or usr/bin; etc/passwd,
- * group and nsswitch.conf, when there, files root's with no group or
- * other write, never links (the passwd overlay and the bus read them as
- * root); usr/bin/dbus-daemon's path walked always, so a root with none
- * cannot gain one but by root, and when it has one, what root loads for
- * the bus root's (no group or other write, no link but lib and lib64,
- * whose targets are walked the same way) and no etc/ld.so.preload.  Each
- * mount dst not under /tmp or /run: present in
- * the tree as a directory for a directory src, else not one, no part a
- * link, every directory above it root's with no group or other write.
- * 0, or -1 with errbuf filled.
+ * group or other write.  In a store root: a bin or usr/bin; etc/passwd
+ * and group, when there, files root's with no group or other write,
+ * never links (the passwd overlay reads them as root).  Each mount dst
+ * not under /tmp or /run: present in the tree as a directory for a
+ * directory src, else not one, no part a link, every directory above it
+ * root's with no group or other write.  0, or -1 with errbuf filled.
  */
 int	session_rootfs_ok(int pin, const struct session_config *cfg,
 	    char *errbuf, size_t errlen);

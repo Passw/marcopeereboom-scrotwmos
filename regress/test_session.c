@@ -5450,17 +5450,15 @@ st_file(const char *path, const char *line, mode_t mode)
 
 /*
  * A trusted tree at root: its fixed names, usr/bin, bin a link to it,
- * usr/lib, lib and lib64 links to it, the bus's files (usr/bin/dbus-daemon,
- * usr/share/dbus-1, etc/dbus-1/system.d, etc/ld.so.cache), a marker in
- * etc.  Every part root's, 0755 (files 0644).  0, or -1.
+ * usr/lib, lib and lib64 links to it, var/lib/dbus for the bus's id, a
+ * marker in etc.  Every part root's, 0755 (files 0644).  0, or -1.
  */
 static int
 st_tree(const char *root, const char *marker)
 {
 	static const char	*dirs[] = { "", "/.old_root", "/proc", "/sys",
 		"/tmp", "/run", "/dev", "/etc", "/usr", "/usr/bin", "/usr/lib",
-		"/usr/share", "/usr/share/dbus-1", "/etc/dbus-1",
-		"/etc/dbus-1/system.d", "/var", "/var/lib", "/var/lib/dbus" };
+		"/var", "/var/lib", "/var/lib/dbus" };
 	char			p[SESSION_PATH_MAX];
 	size_t			i;
 
@@ -5477,12 +5475,6 @@ st_tree(const char *root, const char *marker)
 		return (-1);
 	(void)snprintf(p, sizeof(p), "%s/lib64", root);
 	if (symlink("usr/lib", p) != 0)
-		return (-1);
-	(void)snprintf(p, sizeof(p), "%s/usr/bin/dbus-daemon", root);
-	if (st_file(p, "#!/bin/sh\n", 0755) != 0)
-		return (-1);
-	(void)snprintf(p, sizeof(p), "%s/etc/ld.so.cache", root);
-	if (st_file(p, "", 0644) != 0)
 		return (-1);
 	(void)snprintf(p, sizeof(p), "%s/etc/marker", root);
 	return (st_file(p, marker, 0644));
@@ -5677,7 +5669,6 @@ st_row_run(void *arg)
 #define NR		"is not root's"
 #define LK		"not a directory (a link?)"
 #define NOTD		"is not a directory"
-#define BUS		"which root loads for the bus"
 #define ABV		"is not a directory root's"
 #define NIN		"not in the root"
 
@@ -5758,40 +5749,21 @@ static const struct st_row	st_rows[] = {
 	{ "a bin, no usr/bin", { { SO_RM, "bin", NULL, 0 },
 	    { SO_MV, "usr/bin", "usr/xbin", 0 }, { SO_DIR, "bin", NULL, 0 } },
 	    NULL, 0, NULL, NULL, 1, NULL },
-	/* The bus's chain, when there is a dbus-daemon. */
-	{ "dbus-daemon a uid's", O1(SO_CHOWN, "usr/bin/dbus-daemon", NULL,
-	    ST_UID), NULL, 0, NULL, NULL, 0, BUS },
-	{ "dbus-daemon g+w", O1(SO_CHMOD, "usr/bin/dbus-daemon", NULL, 0775),
-	    NULL, 0, NULL, NULL, 0, BUS },
-	{ "dbus-daemon a link", { { SO_RM, "usr/bin/dbus-daemon", NULL, 0 },
-	    { SO_LINK, "usr/bin/dbus-daemon", "true", 0 } }, NULL, 0, NULL,
-	    NULL, 0, "usr/bin/dbus-daemon is a link" },
+	{ "bin a link to usr/xbin, no usr/bin", { { SO_MV, "usr/bin",
+	    "usr/xbin", 0 }, { SO_RM, "bin", NULL, 0 },
+	    { SO_LINK, "bin", "usr/xbin", 0 } }, NULL, 0, NULL, NULL, 1, NULL },
+	{ "bin a link up and out, no usr/bin", { { SO_MV, "usr/bin",
+	    "usr/xbin", 0 }, { SO_RM, "bin", NULL, 0 },
+	    { SO_LINK, "bin", "../lo1", 0 } }, NULL, 0, NULL, NULL, 0,
+	    "no /bin or /usr/bin" },
+	/* Root runs nothing of the tree: the bus is the session uid's. */
 	{ "usr/bin a uid's", O1(SO_CHOWN, "usr/bin", NULL, ST_UID), NULL, 0,
-	    NULL, NULL, 0, ABV },
-	{ "usr/lib a uid's", O1(SO_CHOWN, "usr/lib", NULL, ST_UID), NULL, 0,
-	    NULL, NULL, 0, BUS },
-	{ "lib a link to a uid's", { { SO_DIR, "usr/lib2", NULL, 0 },
-	    { SO_CHOWN, "usr/lib2", NULL, ST_UID }, { SO_RM, "lib", NULL, 0 },
-	    { SO_LINK, "lib", "usr/lib2", 0 } }, NULL, 0, NULL, NULL, 0, BUS },
-	{ "lib64 an absolute link to a uid's", { { SO_DIR, "usr/lib2", NULL, 0 },
-	    { SO_CHOWN, "usr/lib2", NULL, ST_UID }, { SO_RM, "lib64", NULL, 0 },
-	    { SO_LINK, "lib64", "/usr/lib2", 0 } }, NULL, 0, NULL, NULL, 0,
-	    BUS },
-	{ "lib a link up and out", { { SO_RM, "lib", NULL, 0 },
-	    { SO_LINK, "lib", "../lo1", 0 } }, NULL, 0, NULL, NULL, 0,
-	    "a \".\" or \"..\"" },
-	{ "lib a link to a link", { { SO_RM, "lib", NULL, 0 },
-	    { SO_LINK, "lib", "lib64", 0 } }, NULL, 0, NULL, NULL, 0,
-	    "lib64 is a link" },
-	{ "lib a link through a uid's", { { SO_DIR, "usr/u", NULL, 0 },
-	    { SO_CHOWN, "usr/u", NULL, ST_UID }, { SO_RM, "lib", NULL, 0 },
-	    { SO_LINK, "lib", "usr/u/lib", 0 } }, NULL, 0, NULL, NULL, 0, ABV },
-	{ "dbus-daemon a directory", { { SO_RM, "usr/bin/dbus-daemon", NULL,
-	    0 }, { SO_DIR, "usr/bin/dbus-daemon", NULL, 0 } }, NULL, 0, NULL,
-	    NULL, 0, "is not a file" },
-	{ "no dbus-daemon, usr/bin a uid's", { { SO_RM, "usr/bin/dbus-daemon",
-	    NULL, 0 }, { SO_CHOWN, "usr/bin", NULL, ST_UID } }, NULL, 0, NULL,
-	    NULL, 0, ABV },
+	    NULL, NULL, 1, NULL },
+	{ "a uid's dbus-daemon, usr/lib, an ld.so.preload", { { SO_FILE,
+	    "usr/bin/dbus-daemon", NULL, 0 }, { SO_CHOWN, "usr/bin/dbus-daemon",
+	    NULL, ST_UID }, { SO_CHOWN, "usr/lib", NULL, ST_UID },
+	    { SO_FILE, "etc/ld.so.preload", NULL, 0 } }, NULL, 0, NULL, NULL, 1,
+	    NULL },
 	{ "etc/passwd a link", O1(SO_LINK, "etc/passwd", "/.old_root/etc/shadow",
 	    0), NULL, 0, NULL, NULL, 0, "etc/passwd is a link" },
 	{ "etc/passwd a uid's", { { SO_FILE, "etc/passwd", NULL, 0 },
@@ -5800,24 +5772,8 @@ static const struct st_row	st_rows[] = {
 	{ "etc/group g+w", { { SO_FILE, "etc/group", NULL, 0 },
 	    { SO_CHMOD, "etc/group", NULL, 0664 } }, NULL, 0, NULL, NULL, 0,
 	    "which root reads" },
-	{ "etc/nsswitch.conf a directory", O1(SO_DIR, "etc/nsswitch.conf", NULL,
-	    0), NULL, 0, NULL, NULL, 0, "which root reads" },
 	{ "an idmapped submount", O1(SO_IDMAP, "var", NULL, 0), NULL, 0, NULL,
 	    NULL, 0, "idmapped" },
-	{ "usr/share/dbus-1 a link", { { SO_RM, "usr/share/dbus-1", NULL, 0 },
-	    { SO_LINK, "usr/share/dbus-1", "../lib", 0 } }, NULL, 0, NULL, NULL,
-	    0, "usr/share/dbus-1 is a link" },
-	{ "etc/dbus-1 a uid's", O1(SO_CHOWN, "etc/dbus-1", NULL, ST_UID), NULL,
-	    0, NULL, NULL, 0, BUS },
-	{ "etc/dbus-1/system.d g+w", O1(SO_CHMOD, "etc/dbus-1/system.d", NULL,
-	    0775), NULL, 0, NULL, NULL, 0, BUS },
-	{ "etc/ld.so.cache a uid's", O1(SO_CHOWN, "etc/ld.so.cache", NULL,
-	    ST_UID), NULL, 0, NULL, NULL, 0, BUS },
-	{ "an etc/ld.so.preload", O1(SO_FILE, "etc/ld.so.preload", NULL, 0),
-	    NULL, 0, NULL, NULL, 0, "ld.so.preload" },
-	{ "no dbus-daemon: no bus, etc/dbus-1 a uid's", { { SO_RM,
-	    "usr/bin/dbus-daemon", NULL, 0 }, { SO_CHOWN, "etc/dbus-1", NULL,
-	    ST_UID } }, NULL, 0, NULL, NULL, 1, NULL },
 	/* The mount dsts. */
 	{ "dst absent", O1(SO_NONE, "", NULL, 0), NULL, 0, "/usr", "/opt", 0,
 	    NIN },
@@ -5880,8 +5836,8 @@ test_rootfs_store(void)
 			    st_rows[i].what, r);
 			ok = 0;
 		}
-	ASSERT(ok, "rootfs: the store, the label, the fixed names, the bus's "
-	    "chain and each mount dst, one change a row");
+	ASSERT(ok, "rootfs: the store, the label, the fixed names, the files "
+	    "root reads and each mount dst, one change a row");
 	PASS();
 }
 
@@ -5891,10 +5847,10 @@ struct st_launch {
 	int		 swap;		/* frozen: swap t and b */
 	int		 late;		/* frozen: an overlay at its var */
 	int		 noproc;	/* the tree without its proc: refused */
-	int		 bus;		/* a mount of m.sh over the bus */
+	int		 bus;		/* the app filter, its bus looked at */
+	int		 root;		/* uid 0 kept, no filter, rescue's */
 	int		 pw;		/* a marker passwd mounted over etc's */
 	const char	*fakebus;	/* the tree's dbus-daemon: this script */
-	const char	*dst;		/* one mount more: /usr at dst */
 	const char	*xsrc;		/* a mount more: xsrc at /run/x */
 	int		 xro;		/* that mount read-only */
 	char		 dir[64];	/* the report's host dir */
@@ -6031,9 +5987,10 @@ st_unix_peer(unsigned long ino)
 
 /*
  * The bus, while the session runs: the cgroup's dbus-daemon, its exe the
- * tree's (the host's /usr bound there), not the script mounted over it;
- * its uid not 0; none of its sockets the session's bus, the peer of the
- * end the launch handed back (busfd).  Into l->report.
+ * tree's (the host's /usr bound there); its uid, its seccomp mode and its
+ * effective capabilities; none of its sockets the session's bus, the
+ * peer of the end the launch handed back (busfd); its environment's
+ * size, nothing of the app's or the launcher's.  Into l->report.
  */
 static void
 st_bus_look(struct st_launch *l, int busfd)
@@ -6041,12 +5998,13 @@ st_bus_look(struct st_launch *l, int busfd)
 	struct stat	 tree, exe;
 	FILE		*fp;
 	char		 p[SESSION_PATH_MAX], line[256], comm[32];
-	char		 mine[32][32], want[32];
+	char		 mine[32][32], want[32], env[8192];
 	struct stat	 bst;
+	unsigned long long caps = ~0ULL;
 	ssize_t		 n;
 	size_t		 len;
 	int		 pids[64], np = 0, i, j, nm = 0, fd, bus = -1;
-	int		 isexe = 0, uid = -1, held = 0;
+	int		 isexe = 0, uid = -1, filter = -1, held = 0;
 
 	if ((fp = fopen(SESSION_CGROUP_ROOT "/stl/cgroup.procs", "re")) ==
 	    NULL)
@@ -6072,8 +6030,10 @@ st_bus_look(struct st_launch *l, int busfd)
 		(void)snprintf(p, sizeof(p), "/proc/%d/status", bus);
 		if ((fp = fopen(p, "re")) != NULL) {
 			while (fgets(line, sizeof(line), fp) != NULL)
-				if (sscanf(line, "Uid: %d", &uid) == 1)
-					break;
+				if (sscanf(line, "Uid: %d", &uid) != 1 &&
+				    sscanf(line, "Seccomp: %d", &filter) != 1)
+					(void)sscanf(line, "CapEff: %llx",
+					    &caps);
 			(void)fclose(fp);
 		}
 		nm = st_socks(bus, mine, 32);
@@ -6088,11 +6048,18 @@ st_bus_look(struct st_launch *l, int busfd)
 			held = -1;
 		for (j = 0; held == 0 && j < nm; j++)
 			held = strcmp(mine[j], want) == 0;
+		(void)snprintf(p, sizeof(p), "/proc/%d/environ", bus);
+		if ((fd = open(p, O_RDONLY | O_CLOEXEC)) != -1) {
+			n = read(fd, env, sizeof(env));
+			(void)close(fd);
+		} else
+			n = -1;
 	}
 	len = strlen(l->report);
 	(void)snprintf(l->report + len, sizeof(l->report) - len,
-	    "dbus found %d exe %d uid %d held %d\n", bus != -1, isexe, uid,
-	    held);
+	    "dbus found %d exe %d uid %d seccomp %d caps %llx held %d "
+	    "env %zd\n", bus != -1, isexe, uid, filter, caps, held,
+	    bus != -1 ? n : -1);
 }
 
 /* One read-only mount more of cfg's. */
@@ -6118,7 +6085,7 @@ st_launch_run(void *arg)
 	struct session_config	 cfg;
 	const char		*argv[2];
 	char			 p[SESSION_PATH_MAX], script[SESSION_PATH_MAX];
-	char			 mbus[SESSION_PATH_MAX], mpw[SESSION_PATH_MAX];
+	char			 mpw[SESSION_PATH_MAX];
 	pid_t			 pid;
 	int			 i, fd, cg;
 
@@ -6142,7 +6109,7 @@ st_launch_run(void *arg)
 	(void)st_file(ST_T "/etc/group", "root:x:0:\ndbus:x:22:\n", 0644);
 	(void)st_file(ST_T "/var/lib/dbus/machine-id",
 	    "0123456789abcdef0123456789abcdef\n", 0644);
-	/* The tree's own dbus-daemon a script of the row's, root's. */
+	/* The tree's own dbus-daemon a script of the row's. */
 	if (l->fakebus != NULL && (st_file(ST_T "/fakebus", l->fakebus,
 	    0755) != 0 || mount(ST_T "/fakebus", ST_T "/usr/bin/dbus-daemon",
 	    NULL, MS_BIND, NULL) != 0))
@@ -6170,16 +6137,21 @@ st_launch_run(void *arg)
 	cfg.mounts[0].dst = "/run/w";
 	cfg.mounts[0].flags = SESSION_MOUNT_RW;
 	cfg.nmounts = 1;
+	/* The app's environment and the launcher's: never the bus's. */
 	if (l->bus) {
-		(void)snprintf(mbus, sizeof(mbus), "%s/m.sh", l->dir);
-		st_mount(&cfg, mbus, "/usr/bin/dbus-daemon");
+		cfg.seccomp = SESSION_SECCOMP_BASIC;
+		cfg.envp[cfg.nenvp++] = "ST_APP=1";
+		if (setenv("ST_LAUNCHER", "1", 1) != 0)
+			return (205);
+	}
+	if (l->root) {
+		cfg.run_uid = cfg.run_gid = 0;
+		cfg.seccomp = SESSION_SECCOMP_NONE;
 	}
 	if (l->pw) {
 		(void)snprintf(mpw, sizeof(mpw), "%s/pw", l->dir);
 		st_mount(&cfg, mpw, "/etc/passwd");
 	}
-	if (l->dst != NULL)
-		st_mount(&cfg, "/usr", l->dst);
 	if (l->xsrc != NULL) {
 		cfg.mounts[cfg.nmounts].src = l->xsrc;
 		cfg.mounts[cfg.nmounts].dst = "/run/x";
@@ -6210,8 +6182,8 @@ st_launch_run(void *arg)
 			l->report[n > 0 ? n : 0] = '\0';
 			(void)close(fd);
 		}
-		/* The bus, while the session runs: its exe, uid and fds. */
-		if (l->bus)
+		/* The bus, while the session runs: its exe, identity, fds. */
+		if (l->bus || l->root)
 			st_bus_look(l, cfg.bus_fd);
 		(void)snprintf(p, sizeof(p), "%s/go", l->dir);
 		(void)st_file(p, "", 0644);
@@ -6241,8 +6213,8 @@ st_launch_run(void *arg)
 static void
 st_launch_rm(const struct st_launch *l)
 {
-	static const char	*f[] = { "s.sh", "m.sh", "pw", "out", "o.tmp",
-		"go", "ran", "result" };
+	static const char	*f[] = { "s.sh", "pw", "out", "o.tmp", "go",
+		"result" };
 	char			 p[SESSION_PATH_MAX];
 	size_t			 i;
 
@@ -6254,9 +6226,10 @@ st_launch_rm(const struct st_launch *l)
 }
 
 /*
- * A launch row: the report dir (the session uid's, 0700) and its scripts
- * made here, the launch in a store child, the child's result read back.
- * 0, or -1 when the dir could not be made.
+ * A launch row: the report dir (the session uid's, or root's for a row
+ * that keeps uid 0; 0700) and its scripts made here, the launch in a
+ * store child, the child's result read back.  0, or -1 when the dir
+ * could not be made.
  */
 static int
 st_launch(struct st_launch *l, char *res, size_t reslen)
@@ -6265,7 +6238,10 @@ st_launch(struct st_launch *l, char *res, size_t reslen)
 	    "{ echo \"marker $(cat /etc/marker)\"\n"
 	    "  echo \"uid $(id -u)\"\n"
 	    "  echo \"pw $(grep -c zzmark /run/.passwd)\"\n"
-	    "  echo \"busseen $(cat /run/busseen 2>/dev/null)\"; } "
+	    "  echo \"busseen $(cat /run/dbus/busseen 2>/dev/null)\"\n"
+	    "  dbus-send --system --dest=org.freedesktop.DBus --print-reply "
+	    "/org/freedesktop/DBus org.freedesktop.DBus.GetId >/dev/null "
+	    "2>&1; echo \"sysbus $?\"; } "
 	    "> /run/w/o.tmp && "
 	    "mv /run/w/o.tmp /run/w/out\n"
 	    "i=0; while [ ! -e /run/w/go ] && [ $i -lt 300 ]; do sleep 0.1; "
@@ -6277,12 +6253,10 @@ st_launch(struct st_launch *l, char *res, size_t reslen)
 	(void)strlcpy(l->dir, "/var/tmp/scrotwm-stl.XXXXXX", sizeof(l->dir));
 	if (mkdtemp(l->dir) == NULL)
 		return (-1);
-	if (chown(l->dir, SESSION_UID_FLOOR, SESSION_UID_FLOOR) != 0 ||
-	    chmod(l->dir, 0700) != 0 ||
+	if (chown(l->dir, l->root ? 0 : SESSION_UID_FLOOR, l->root ? 0 :
+	    SESSION_UID_FLOOR) != 0 || chmod(l->dir, 0700) != 0 ||
 	    snprintf(p, sizeof(p), "%s/s.sh", l->dir) < 0 ||
 	    st_file(p, body, 0755) != 0 ||
-	    snprintf(p, sizeof(p), "%s/m.sh", l->dir) < 0 ||
-	    st_file(p, "#!/bin/sh\ntouch /run/w/ran\n", 0755) != 0 ||
 	    snprintf(p, sizeof(p), "%s/pw", l->dir) < 0 ||
 	    st_file(p, "zzmark:x:9:9::/:/bin/false\n", 0644) != 0) {
 		st_launch_rm(l);
@@ -6397,49 +6371,54 @@ test_rootfs_pinned(void)
 }
 
 /*
- * The bus starts before any mount of the compositor's: a mount over
- * /usr/bin/dbus-daemon of a script does not change what root ran -- the
- * bus's exe is the root's, the script never ran; the bus runs as its own
- * user and holds no fd of the session's bus.
+ * The bus is the session's own: the tree's dbus-daemon, as the session's
+ * uid, under the app filter, with no capability, holding no fd of the
+ * session's bus; the app reaches it at the system bus's address.  A
+ * session that keeps uid 0, as rescue does, has none: no bus as root.
  */
 static void
 test_rootfs_bus(void)
 {
 	struct st_launch	l;
-	char			res[1024], p[SESSION_PATH_MAX];
-	int			ok, ran, uid = 0;
+	char			res[1024], want[128];
+	int			ok;
 
 	TEST(rootfs_bus);
 	if (!have_cap_sys_admin())
 		SKIP("no CAP_SYS_ADMIN");
-	if (access("/usr/bin/dbus-daemon", X_OK) != 0)
-		SKIP("no /usr/bin/dbus-daemon on this host");
+	if (access("/usr/bin/dbus-daemon", X_OK) != 0 ||
+	    access("/usr/bin/dbus-send", X_OK) != 0)
+		SKIP("no /usr/bin/dbus-daemon or dbus-send on this host");
 	memset(&l, 0, sizeof(l));
 	l.tree = "t\n";
 	l.bus = 1;
 	ASSERT(st_launch(&l, res, sizeof(res)) == 0, "rootfs bus: its dir");
-	(void)snprintf(p, sizeof(p), "%s/ran", l.dir);
-	ran = access(p, F_OK) == 0;
-	ok = strstr(res, "status 0 ") == res &&
-	    strstr(res, "dbus found 1 exe 1 uid ") != NULL &&
-	    sscanf(strstr(res, "dbus found 1 exe 1 uid "),
-	    "dbus found 1 exe 1 uid %d", &uid) == 1 && uid > 0 &&
-	    strstr(res, " held 0\n") != NULL &&
-	    !ran;
+	(void)snprintf(want, sizeof(want), "dbus found 1 exe 1 uid %u "
+	    "seccomp 2 caps 0 held 0 env 0\n", SESSION_UID_FLOOR);
+	ok = strstr(res, "status 0 ") == res && strstr(res, want) != NULL &&
+	    strstr(res, "sysbus 0\n") != NULL;
 	if (!ok)
-		printf("    %s    ran %d\n", res, ran);
+		printf("    %s", res);
 	st_launch_rm(&l);
-	ASSERT(ok, "rootfs bus: the root's own dbus-daemon, not the mount over "
-	    "it; not uid 0; no fd of the session's bus");
+	ASSERT(ok, "rootfs bus: the tree's dbus-daemon as the session's uid, "
+	    "under the app filter, no capability, no fd of the session's bus, "
+	    "no environment, the app's or the launcher's; the app reaches it");
+	memset(&l, 0, sizeof(l));
+	l.tree = "t\n";
+	l.root = 1;
+	ASSERT(st_launch(&l, res, sizeof(res)) == 0, "rootfs bus: its dir");
+	ok = strstr(res, "status 0 ") == res && strstr(res, "uid 0\n") !=
+	    NULL && strstr(res, "dbus found 0 ") != NULL &&
+	    strstr(res, "sysbus 0\n") == NULL;
+	if (!ok)
+		printf("    %s", res);
+	st_launch_rm(&l);
+	ASSERT(ok, "rootfs bus: a session that keeps uid 0, no filter, has no "
+	    "bus: no dbus-daemon in its cgroup, none at the system bus's "
+	    "address");
 	PASS();
 }
 
-/*
- * The host gone before root runs the root's code (#open-rootfs-store):
- * the tree's own dbus-daemon, a script of the row's, sees an empty
- * .old_root; and what it leaves in the launcher's /tmp -- a link -- is
- * never walked through to place a mount.
- */
 /*
  * A mount's src is reached as the session's uid: a
  * src the uid owns binds read-write; a root's tree binds read-only (the
@@ -6510,11 +6489,15 @@ test_mount_src_owner(void)
 	PASS();
 }
 
+/*
+ * The host gone before the root's code runs (#open-rootfs-store): the
+ * tree's own dbus-daemon, a script of the row's, sees an empty .old_root.
+ */
 static void
 test_rootfs_host_gone(void)
 {
 	struct st_launch	l;
-	char			res[1024], want[32];
+	char			res[1024];
 	int			ok;
 
 	TEST(rootfs_host_gone);
@@ -6522,27 +6505,14 @@ test_rootfs_host_gone(void)
 		SKIP("no CAP_SYS_ADMIN");
 	memset(&l, 0, sizeof(l));
 	l.tree = "t\n";
-	l.fakebus = "#!/bin/sh\nls -A /.old_root | wc -l > /run/busseen\n";
+	l.fakebus = "#!/bin/sh\nls -A /.old_root | wc -l > /run/dbus/busseen\n";
 	ASSERT(st_launch(&l, res, sizeof(res)) == 0, "rootfs gone: its dir");
 	ok = strstr(res, "status 0 ") == res &&
 	    strstr(res, "busseen 0\n") != NULL;
 	if (!ok)
 		printf("    %s", res);
 	st_launch_rm(&l);
-	ASSERT(ok, "rootfs gone: root runs the root's code with the host "
-	    "detached");
-	memset(&l, 0, sizeof(l));
-	l.tree = "t\n";
-	l.fakebus = "#!/bin/sh\nmkdir /tmp/x && ln -s x /tmp/a\n";
-	l.dst = "/tmp/a/b";
-	ASSERT(st_launch(&l, res, sizeof(res)) == 0, "rootfs gone: its dir");
-	(void)snprintf(want, sizeof(want), "status %d ", SESSION_EXIT_ROOTFS);
-	ok = strstr(res, want) == res;
-	if (!ok)
-		printf("    %s", res);
-	st_launch_rm(&l);
-	ASSERT(ok, "rootfs gone: a dst through a link in the launcher's /tmp "
-	    "is refused");
+	ASSERT(ok, "rootfs gone: the root's code runs with the host detached");
 	PASS();
 }
 

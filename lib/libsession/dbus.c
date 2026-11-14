@@ -36,6 +36,10 @@
 #include "lib/libsession/session.h"
 #include "lib/libsession/session_uid.h"
 
+#define DBUS_DAEMON		"/usr/bin/dbus-daemon"
+#define DBUS_DIR		"/run/dbus"
+#define DBUS_SYSTEM_ADDRESS	"unix:path=" DBUS_DIR "/system_bus_socket"
+
 /*
  * Copy a real /etc file onto the /run tmpfs with one line appended, then
  * bind the copy over the original.  Per session, so nothing in the
@@ -56,10 +60,12 @@ overlay_append(const char *real, const char *tmp, const char *line)
 	/*
 	 * The copy must be complete, or a passwd cut short (or holding only
 	 * the one appended line, on an open failure) would be bound live
-	 * over the real one -- root and the dbus user gone from the
-	 * session's view.  Any read failure aborts the overlay before the
-	 * bind; the file stays as it was.  Neither is opened through a link:
-	 * root reads the root's own passwd, and writes its own /run.
+	 * over the real one -- root or the session uid's own record gone
+	 * from the session's view, and with the last no bus: dbus-daemon
+	 * cannot start as a uid it cannot name.  Any read failure aborts
+	 * the overlay before the bind; the file stays as it was.  Neither
+	 * is opened through a link: root reads the root's own passwd, and
+	 * writes its own /run.
 	 */
 	in = (fd = open(real, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) == -1 ? NULL :
 	    fdopen(fd, "r");
@@ -208,45 +214,53 @@ session_share_names(const char *peers, gid_t gid, uid_t self)
 }
 
 /*
+ * The bus's directory, uid's: root makes it on the /run tmpfs, so a bus
+ * that runs as uid can bind its socket there.  Never one already there:
+ * a link in its place would aim the socket elsewhere.  0, or -1.
+ */
+int
+session_dbus_dir(uid_t uid, gid_t gid)
+{
+	if (mkdir(DBUS_DIR, 0755) != 0 ||
+	    fchownat(AT_FDCWD, DBUS_DIR, uid, gid, AT_SYMLINK_NOFOLLOW) != 0)
+		return (-1);
+	return (0);
+}
+
+/*
  * Start a D-Bus system bus for the session.  A browser and most desktop
  * programs expect one at /run/dbus/system_bus_socket; without it they
  * spam the log ("Failed to connect to the bus") and lose whatever the
  * bus would carry (power, screensaver inhibit), and a session that is to
- * host system defaults later has nowhere to put them.  Root makes the
- * socket directory and starts dbus-daemon --system, which reads the
- * rootfs system.conf, binds the socket, and drops to the dbus user
- * itself.  --fork returns only once the bus is listening, so a program
- * spawned after this finds it ready; the daemon reparents to PID 1,
- * which reaps it.  Best-effort: a session without a bus still runs.
- * Must be called as root, after the runtime mounts, before the drop.
+ * host system defaults later has nowhere to put them.  --fork returns
+ * only once the bus is listening, so a program spawned after this finds
+ * it ready; the daemon reparents to the session's reaper (the
+ * container's PID 1, the guest's compositor), which reaps it.  It inherits
+ * no fd but stdio: fd 3 is the compositor's bus.  It has no environment:
+ * its address is on its command line and its user in passwd, and the
+ * caller's (the launcher's, LD_PRELOAD and the host's DBUS_* among it;
+ * the kernel command line's in the guest) is no business of a daemon
+ * the session's programs can read, or of what it activates.
+ * Best-effort: a session without a bus still runs.  Must be called
+ * after the runtime mounts.
  *
- * SECURITY: this execs the rootfs's dbus-daemon as root, before the
- * uid/cap drop and outside seccomp.  In the container tier (session.c)
- * that is real host root (there is no user namespace), contained only
- * because its rootfs is trusted and read-only and no untrusted code runs
- * yet -- the browser's process does not exist until after the drop.  The
- * rootfs is trusted: root's store, /srv/<label>, root's all the way and
- * what root loads for the bus root's (session_rootfs_ok); and no mount of
- * the compositor's is in place yet (setup_rootfs_inner starts the bus
- * first), which holds because dbus-daemon reads passwd and group before
- * --fork returns and, as root after, opens only /dev/null.  It inherits
- * no fd but stdio: fd 3 is the compositor's bus.  The VM tier (guest.c)
- * roots on the userland's volume, which is not trusted: this is the
- * volume's first code on guest-std, run as the guest's root, and the VM
- * is the boundary.  A container tier that ever roots on an untrusted
- * (BYOL) rootfs must not start the bus this way: start it after the drop
- * as the session uid.
+ * The caller's own bus, run as the caller, with what the caller holds:
+ * the session uid's, after its drop, so the root's dbus-daemon never
+ * runs with more than the session's own programs have, whatever root it
+ * comes from.  The root's session.conf: no <user> to switch to (the uid
+ * could not), every connection of the uid's allowed, at the system bus's
+ * address -- and so no system.d policy and no system-service
+ * activation.  Its directory is the uid's already: root made it
+ * (session_dbus_dir).  A container's starts in its app (session.c,
+ * child_exec), a VM's in its compositor (guest.c, guest_compositor).
  */
 void
 session_dbus_system_start(void)
 {
-	pid_t	pid, r;
-	int	st;
+	static char *const	noenv[] = { NULL };
+	pid_t			pid, r;
+	int			st;
 
-	if (mkdir("/run/dbus", 0755) != 0 && errno != EEXIST) {
-		warn("dbus: /run/dbus");
-		return;
-	}
 	pid = fork();
 	if (pid < 0) {
 		warn("dbus: fork");
@@ -254,8 +268,9 @@ session_dbus_system_start(void)
 	}
 	if (pid == 0) {
 		closefrom(3);
-		execl("/usr/bin/dbus-daemon", "dbus-daemon", "--system",
-		    "--fork", (char *)NULL);
+		execle(DBUS_DAEMON, "dbus-daemon", "--session",
+		    "--address=" DBUS_SYSTEM_ADDRESS, "--fork", (char *)NULL,
+		    noenv);
 		_exit(127);
 	}
 	do {

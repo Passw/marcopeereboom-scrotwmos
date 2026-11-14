@@ -21,11 +21,10 @@
  * The guest's kernel makes the render node root's, 0600: virtio_gpu
  * names no mode for it, and devtmpfs's default is that.  The compositor
  * and the browsers run as the session's user, so PID 1 gives it to that
- * user before the root's first code runs, the D-Bus daemon as guest
- * root.  0600 keeps it from every uid but the user's and root, the
- * daemon's own once it drops to it too; guest root runs the root's
- * code and reaches any node, and the VM is the boundary for that
- * (session_dbus_system_start).  It holds the node by an O_PATH
+ * user before the root's first code runs, the D-Bus daemon the
+ * compositor starts as that user.  0600 keeps it from every uid but
+ * the user's and root; guest root reaches any node, and the VM is the
+ * boundary for that.  It holds the node by an O_PATH
  * descriptor and changes the node through it: a name the root's tree
  * could swap between a look and a change is never the one changed.
  */

@@ -642,10 +642,11 @@ mount_src_open(const char *src, int flags, const struct session_config *cfg,
  * before the old root is detached: each src cloned from the host through
  * OLD_ROOT (open_tree, as MS_BIND), nosuid, nodev and its read-only flag
  * set on the clone, its type read from the clone.  mounts_place, after the
- * detach and the bus: each clone moved onto its dst's fd (mount_dst_open).
- * So nothing of the host is reachable while root runs the root's code,
- * and no dst is resolved by name at the mount.  validate_mounts refused a
- * dst at or under another's, and a reserved one.  fds[] -1 where none.
+ * detach and the passwd copies: each clone moved onto its dst's fd
+ * (mount_dst_open).  So nothing of the host is reachable while root reads
+ * the root's passwd and group, and no dst is resolved by name at the
+ * mount.  validate_mounts refused a dst at or under another's, and a
+ * reserved one.  fds[] -1 where none.
  */
 static int
 mounts_clone(const struct session_mount *mounts, int nmounts, int *fds,
@@ -3536,56 +3537,26 @@ root_file_ok(const struct stat *st)
 }
 
 /*
- * What root reads or runs from a store root before its drop, beneath it:
- * a directory or a file root's with no group or other write, walked with
- * no link but a top-level one (follow); absent is no fault.  tree_files:
- * the users the passwd overlay and dbus-daemon read, always; bus_chain:
- * what root loads for the bus, when the root has a dbus-daemon.  The files
- * in a directory held so are the root's store's: only root puts them there.
+ * What root reads from a store root before its drop, beneath it: the
+ * users the passwd overlay copies, files root's with no group or other
+ * write, walked with no link; absent is no fault.
  */
-struct tree_item {
-	const char	*rel;
-	int		 follow;
-	int		 dir;
-};
-static const struct tree_item	tree_files[] = {
-	{ "etc/passwd", 0, 0 },
-	{ "etc/group", 0, 0 },
-	{ "etc/nsswitch.conf", 0, 0 },
-};
-static const struct tree_item	bus_chain[] = {
-	{ "lib", 1, 1 },
-	{ "lib64", 1, 1 },
-	{ "usr/lib", 0, 1 },
-	{ "usr/lib/x86_64-linux-gnu", 0, 1 },
-	{ "usr/lib/aarch64-linux-gnu", 0, 1 },
-	{ "usr/share/dbus-1", 0, 1 },
-	{ "usr/share/dbus-1/system.conf", 0, 0 },
-	{ "etc/dbus-1", 0, 1 },
-	{ "etc/dbus-1/system.d", 0, 1 },
-	{ "etc/ld.so.cache", 0, 0 },
-};
-#define N_TREE_FILES	(sizeof(tree_files) / sizeof(tree_files[0]))
-#define N_BUS_CHAIN	(sizeof(bus_chain) / sizeof(bus_chain[0]))
-
-/* Each of the n items it held to its rule; what says why root needs it. */
 static int
-tree_items_ok(int pin, const char *root, const struct tree_item *it,
-    size_t n, const char *what, char *errbuf, size_t errlen)
+tree_files_ok(int pin, const char *root, char *errbuf, size_t errlen)
 {
-	struct stat	st;
-	size_t		i;
-	int		r;
+	static const char	*files[] = { "etc/passwd", "etc/group" };
+	struct stat		 st;
+	size_t			 i;
+	int			 r;
 
-	for (i = 0; i < n; i++) {
-		if ((r = tree_walk(pin, it[i].rel, it[i].follow, &st, errbuf,
-		    errlen)) == -1)
+	for (i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+		if ((r = tree_walk(pin, files[i], 0, &st, errbuf, errlen)) ==
+		    -1)
 			return (-1);
-		if (r == 1 && !(it[i].dir ? root_dir_ok(&st) :
-		    root_file_ok(&st))) {
-			snprintf(errbuf, errlen, "rootfs %s: /%s, %s, is not a "
-			    "%s root's with no group or other write", root,
-			    it[i].rel, what, it[i].dir ? "directory" : "file");
+		if (r == 1 && !root_file_ok(&st)) {
+			snprintf(errbuf, errlen, "rootfs %s: /%s, which root "
+			    "reads, is not a file root's with no group or "
+			    "other write", root, files[i]);
 			return (-1);
 		}
 	}
@@ -3667,7 +3638,6 @@ session_rootfs_ok(int pin, const struct session_config *cfg, char *errbuf,
     size_t errlen)
 {
 	struct stat	st;
-	int		r;
 
 	if (tree_fixed_ok(pin, cfg, errbuf, errlen) != 0)
 		return (-1);
@@ -3679,34 +3649,8 @@ session_rootfs_ok(int pin, const struct session_config *cfg, char *errbuf,
 			    "/usr/bin", cfg->rootfs);
 			return (-1);
 		}
-		if (tree_items_ok(pin, cfg->rootfs, tree_files, N_TREE_FILES,
-		    "which root reads", errbuf, errlen) != 0)
+		if (tree_files_ok(pin, cfg->rootfs, errbuf, errlen) != 0)
 			return (-1);
-		/*
-		 * The bus, best-effort: its path walked always, so a root
-		 * with none cannot gain one but by root; its chain checked
-		 * when it has one.
-		 */
-		r = tree_walk(pin, "usr/bin/dbus-daemon", 0, &st, errbuf,
-		    errlen);
-		if (r == -1)
-			return (-1);
-		if (r == 1 && (!root_file_ok(&st) || tree_items_ok(pin,
-		    cfg->rootfs, bus_chain, N_BUS_CHAIN, "which root loads "
-		    "for the bus", errbuf, errlen) != 0)) {
-			if (!root_file_ok(&st))
-				snprintf(errbuf, errlen, "rootfs %s: "
-				    "/usr/bin/dbus-daemon, which root loads "
-				    "for the bus, is not a file root's with "
-				    "no group or other write", cfg->rootfs);
-			return (-1);
-		}
-		if (r == 1 && (fstatat(pin, "etc/ld.so.preload", &st,
-		    AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT)) {
-			snprintf(errbuf, errlen, "rootfs %s: an "
-			    "/etc/ld.so.preload", cfg->rootfs);
-			return (-1);
-		}
 	}
 	return (tree_dsts_ok(pin, cfg, errbuf, errlen));
 }
@@ -4839,12 +4783,15 @@ setup_rootfs_inner(const struct session_config *cfg)
 	/*
 	 * /run, writable, for the session's D-Bus system bus socket
 	 * (/run/dbus/system_bus_socket).  The rootfs is remounted read-only
-	 * below, so without a tmpfs here the bus has nowhere to bind.
+	 * below, so without a tmpfs here the bus has nowhere to bind.  Its
+	 * directory the session uid's: the bus runs as that uid (child_exec).
 	 */
 	if (mkdir("/run", 0755) != 0 && errno != EEXIST)
 		return (-1);
 	if (mount("tmpfs", "/run", "tmpfs",
 	    MS_NOSUID | MS_NODEV, "mode=0755,size=16m") != 0)
+		return (-1);
+	if (session_dbus_dir(cfg->run_uid, cfg->run_gid) != 0)
 		return (-1);
 
 	/*
@@ -4944,11 +4891,9 @@ setup_rootfs_inner(const struct session_config *cfg)
 		(void)rmdir(OLD_ROOT);
 
 	/*
-	 * The session uid's passwd record, then the system bus -- after the
-	 * host is gone and before any mount of the compositor's is placed
-	 * (#open-rootfs-store): root runs the root's own dbus-daemon, which
-	 * reads passwd and group before --fork returns and, as root after,
-	 * opens only /dev/null; its user and its files are the root's.
+	 * The session uid's passwd record, after the host is gone and before
+	 * any mount of the compositor's is placed (#open-rootfs-store): root
+	 * copies the root's own passwd and group, never a mount over them.
 	 */
 	{
 		char		 hdir[SESSION_PATH_MAX];
@@ -4973,7 +4918,6 @@ setup_rootfs_inner(const struct session_config *cfg)
 			session_share_names(cfg->share_peers, cfg->share_gid,
 			    cfg->run_uid);
 	}
-	session_dbus_system_start();
 
 	/* The clones onto their dsts: the user mounts, then the share. */
 	if (mounts_place(cfg->mounts, cfg->nmounts, mfd, misdir) != 0)
@@ -5347,10 +5291,9 @@ session_home_path(const struct session_config *cfg, char *out, size_t outlen)
 	/*
 	 * Never the environment's HOME: the compositor writes that, and
 	 * the launcher mounts the home as root, so a HOME of /etc would put
-	 * the session's writable home over the root's /etc before a root
-	 * process (dbus-daemon) runs from it.  The session name is checked
-	 * (session_name_valid: no '/', no '.'), so this is one component
-	 * under /home.
+	 * the session's writable home over the root's /etc.  The session
+	 * name is checked (session_name_valid: no '/', no '.'), so this is
+	 * one component under /home.
 	 */
 	if (cfg->name == NULL || cfg->name[0] == '\0')
 		return (-1);
@@ -5635,21 +5578,28 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 			_exit(SESSION_EXIT_SECCOMP);
 	}
 
-	if (cfg->argv != NULL) {
-		/* Custom exec mode.  Reset signal mask before exec. */
-		sigemptyset(&empty);
-		(void)sigprocmask(SIG_SETMASK, &empty, NULL);
+	/* Reset signal mask before the bus and the exec. */
+	sigemptyset(&empty);
+	(void)sigprocmask(SIG_SETMASK, &empty, NULL);
 
+	/*
+	 * A rootfs session's system bus, its own: whatever its root, the
+	 * root's dbus-daemon runs as the target below does -- its uid, its
+	 * capabilities, its filter.  Only after a drop: a session that keeps
+	 * uid 0 (rescue, a root daemon) has no bus, never a root one.
+	 */
+	if (cfg->kind != SESSION_KIND_VM && cfg->kind != SESSION_KIND_GFX &&
+	    cfg->run_uid != 0)
+		session_dbus_system_start();
+
+	if (cfg->argv != NULL) {
+		/* Custom exec mode. */
 		child_build_envp(cfg, full_envp, pathenv, xdgenv);
 
 		execve(cfg->daemon_path, (char *const *)cfg->argv,
 		    full_envp);
 		_exit(SESSION_EXIT_EXEC);
 	}
-
-	/* Reset signal mask before exec. */
-	sigemptyset(&empty);
-	(void)sigprocmask(SIG_SETMASK, &empty, NULL);
 
 	/* Bus mode: daemon_path -f <bus_fd>, and a VM's files. */
 	if (session_bus_argv(cfg, bus_argv, argbuf, sizeof(argbuf)) != 0)

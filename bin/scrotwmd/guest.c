@@ -1053,7 +1053,8 @@ gpu_node(const struct guest_user *u)
 /*
  * The overlay PID 1 took before the switch, bound over the root's Mesa
  * (guest_mesa.h): after /run is mounted, as the overlay's directory goes
- * there, and before the root's first program, the D-Bus daemon, runs.
+ * there, and before the root's first program, the D-Bus daemon the
+ * compositor starts, runs.
  */
 static void
 mesa_bind(int mesa)
@@ -3718,9 +3719,8 @@ guest_init(void)
 	 * are forked, so they inherit an init's headroom, not PID 1's floor. */
 	guest_raise_limits();
 
-	/* Give the session uid a passwd record, then a D-Bus system bus for
-	 * the guest's programs -- as root PID 1 before the compositor is
-	 * forked; /run is the tmpfs runtime_mounts made. */
+	/* Give the session uid a passwd record, for the bus and the
+	 * guest's programs; /run is the tmpfs runtime_mounts made. */
 	session_user_ensure(u.uid, u.gid, u.name, NULL, NULL);
 	/* The share's other sessions, by name, and its group. */
 	if (u.share_gid != 0)
@@ -3729,11 +3729,12 @@ guest_init(void)
 	 * The resolver after the user's /run places, the passwd copies and the
 	 * runtime directory -- a link into one is refused -- and before the
 	 * volume's first code on guest-std, the bus.  The bus's /run/dbus
-	 * comes after: a link there costs the volume its own bus, nothing
-	 * more.
+	 * comes after, the user's: the compositor starts the bus as the user
+	 * (guest_compositor).
 	 */
 	resolv_place(cmdline);
-	session_dbus_system_start();
+	if (session_dbus_dir(u.uid, u.gid) != 0)
+		say_err("dbus: /run/dbus", errno);
 
 	/* The quiesce's port, PID 1's alone: open before the child is. */
 	if (guest_qz_open() != 0)
@@ -3810,6 +3811,13 @@ guest_compositor(struct guest_wire *gw)
 	 */
 	if (user_become(&u) != 0)
 		_exit(1);
+	/*
+	 * The guest's system bus, the user's: its uid, no capability and
+	 * no_new_privs, as a container's.  Not its filter: the compositor
+	 * installs that once its backend is up (main.c); a container's
+	 * bus starts under the app's.
+	 */
+	session_dbus_system_start();
 
 	bus_port_wait(fd, VPORT_TRIES, TICK_MS);
 	guest_say("wire ready\n");
