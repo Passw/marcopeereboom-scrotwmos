@@ -232,9 +232,7 @@ struct bus_session {
 	bool			 ready;
 	bool			 fb_owed;
 	struct wl_event_source	*hello_timer;	/* BUS_HANDSHAKE_TIMEOUT_S */
-	char			 spawn_owed[BUS_SPAWN_OWED][BUS_SPAWN_CMD_MAX];
-	int			 spawn_owed_ws[BUS_SPAWN_OWED];
-	unsigned		 nspawn_owed;
+	struct ans_owed		 owed;		/* spawns held till it is up */
 
 	/* The outbound queue (bus_session_out). */
 	uint32_t		 bus_mask;	/* bus_source's events */
@@ -251,6 +249,7 @@ static struct wl_list		 bus_creating;	/* CREATEs out */
 static bool			 bus_launch_boot;	/* the boot's launches */
 static struct wl_display	*session_dpy;
 static uint32_t			 session_count;
+static uint32_t			 session_creating;	/* CREATEs out */
 /* What a destroy gives a session to end itself (session_bus_hurry). */
 static int			 destroy_ms = BUS_DESTROY_TIMEOUT_MS;
 
@@ -3272,13 +3271,11 @@ bus_session_send_spawn(struct bus_session *bs, const char *cmd, int ws_idx)
 	 * pressed, so the window is owed.  Past the room, said and refused.
 	 */
 	if (!bs->ready) {
-		if (bs->nspawn_owed == BUS_SPAWN_OWED) {
+		if (ans_owed_hold(&bs->owed, cmd, ws_idx) != 0) {
 			warnx("session %s: starting, %u spawns waiting; one "
-			    "more refused", bs->name, bs->nspawn_owed);
+			    "more refused", bs->name, bs->owed.n);
 			return (-1);
 		}
-		memcpy(bs->spawn_owed[bs->nspawn_owed], cmd, len);
-		bs->spawn_owed_ws[bs->nspawn_owed++] = ws_idx;
 		warnx("session %s: starting; the spawn waits for it",
 		    bs->name);
 		return (0);
@@ -3556,6 +3553,25 @@ bus_session_destroy(struct bus_session *bs)
 	free(bs);
 }
 
+/* A spawn held for a start, sent now it is up. */
+static void
+bus_session_owed_run(void *arg, const char *cmd, int ws)
+{
+	(void)bus_session_send_spawn(arg, cmd, ws);
+}
+
+/* The spawns held for a start that never came up: dropped, said; 1 some. */
+static int
+bus_session_owed_drop(struct bus_session *bs)
+{
+	unsigned	n = ans_owed_drop(&bs->owed);
+
+	if (n > 0)
+		warnx("session %s: %u spawn(s) waited for it; dropped",
+		    bs->name, n);
+	return (n > 0);
+}
+
 /*
  * A start that failed: the daemon gone, its stream not the bus, or the
  * deadline past.  Said with what it owed, raised, and the session torn
@@ -3565,9 +3581,7 @@ bus_session_destroy(struct bus_session *bs)
 static int
 bus_session_start_failed(struct bus_session *bs, const char *why)
 {
-	if (bs->nspawn_owed > 0)
-		warnx("session %s: %u spawn(s) waited for it; dropped",
-		    bs->name, bs->nspawn_owed);
+	bus_session_owed_drop(bs);
 	guru_raise(ALERT_START_FAILED, ALERT_OBJ_NONE, bs->name, 1);
 	guru_refresh();
 	return (bus_session_gone(bs, why));
@@ -3593,7 +3607,6 @@ static void
 bus_session_ready(struct bus_session *bs)
 {
 	struct wl_event_loop	*event_loop;
-	unsigned		 i;
 
 	warnx("session %s: handshake ok (peer v%llu.%llu)", bs->name,
 	    (unsigned long long)bs->conn.peer_major,
@@ -3630,10 +3643,7 @@ bus_session_ready(struct bus_session *bs)
 
 	warnx("session %s: launched (pid %d, bus fd %d)",
 	    bs->name, (int)bs->pid, bs->bus_fd);
-	for (i = 0; i < bs->nspawn_owed; i++)
-		(void)bus_session_send_spawn(bs, bs->spawn_owed[i],
-		    bs->spawn_owed_ws[i]);
-	bs->nspawn_owed = 0;
+	(void)ans_owed_take(&bs->owed, bus_session_owed_run, bs);
 }
 
 /*
@@ -3786,6 +3796,7 @@ bus_session_created(int rc, const char *err, void *arg)
 		bs->cfg.gfx_frame = bs->created.frame_fd >= 0 ?
 		    bs->created.frame_fd : 0;
 	}
+	session_creating--;
 	switch (ans_start_answer(&bs->start, rc)) {
 	case ANS_START_DESTROY:
 		(void)close(bs->created.bus_fd);
@@ -3796,10 +3807,17 @@ bus_session_created(int rc, const char *err, void *arg)
 		/* FALLTHROUGH */
 	case ANS_START_GONE:
 		warnx("session %s: ended while it was created", bs->name);
+		/* A spawn held for it never runs: said, raised. */
+		if (bus_session_owed_drop(bs)) {
+			guru_raise(ALERT_START_FAILED, ALERT_OBJ_NONE,
+			    bs->name, 1);
+			guru_refresh();
+		}
 		free(bs);
 		return;
 	case ANS_START_FAILED:
 		warnx("session %s: create failed: %s", bs->name, err);
+		(void)bus_session_owed_drop(bs);
 		bus_session_not_started(bs);
 		free(bs);
 		return;
@@ -3809,6 +3827,7 @@ bus_session_created(int rc, const char *err, void *arg)
 	if (bus_session_up(bs) != 0) {
 		bus_driver_destroy(bs->driver, bs->pid, bs->name,
 		    BUS_DESTROY_TIMEOUT_MS);
+		(void)bus_session_owed_drop(bs);
 		bus_session_not_started(bs);
 		free(bs);
 	}
@@ -3842,7 +3861,8 @@ session_bus_launch(struct swm_session *ss)
 	if (bus_session_starting(ss->name) != NULL)
 		return (0);
 
-	if (session_count >= BUS_MAX_SESSIONS) {
+	if (!ans_start_room(session_count, session_creating,
+	    BUS_MAX_SESSIONS)) {
 		warnx("session %s: session limit reached (%u)",
 		    ss->name, BUS_MAX_SESSIONS);
 		return (-1);
@@ -4069,6 +4089,7 @@ session_bus_launch(struct swm_session *ss)
 	 */
 	if (strcmp(driver_name, "privsep") == 0) {
 		(void)ans_start_begin(&bs->start);
+		session_creating++;
 		wl_list_insert(bus_creating.prev, &bs->clink);
 		privsep_async_create(&bs->cfg, &bs->created,
 		    bus_session_created, bs);
@@ -4398,7 +4419,7 @@ session_bus_stop_all(void)
 int
 session_bus_left(void)
 {
-	return ((int)session_count);
+	return ((int)ans_start_left(session_count, session_creating));
 }
 
 /*

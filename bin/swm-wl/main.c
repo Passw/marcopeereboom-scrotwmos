@@ -452,6 +452,7 @@ privsep_monitor_dead(void)
 	    "panel, session start or unlock through it");
 	guru_raise(ALERT_DOM0_MONITOR, ALERT_OBJ_NONE, NULL, 1);
 	guru_refresh();
+	dom0_lock_monitor_lost();
 }
 
 /* A reply to come, or none: the monitor's end watched readable, or not. */

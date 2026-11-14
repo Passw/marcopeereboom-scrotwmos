@@ -4081,9 +4081,13 @@ f9_sample_rest(unsigned seq)
 	free(fn);
 	f9_appr_build();
 	f9_detail_sample();
-	/* y confirmed on a sample asked after it, never one out before. */
-	if (!ans_f9_ready(&f9_ans, seq, f9d.addr, f9d.ask_act ==
-	    F9_ACT_MEASURE ? "MEASURE" : "APPROVE"))
+	/*
+	 * y confirmed on a sample asked after it, never one out before, and
+	 * only while the row open is still its card and its act.
+	 */
+	if (!ans_f9_ready(&f9_ans, seq, f9d.addr, f9d.ask_act,
+	    f9d.ask_vendor, f9d.ask_device, f9d.ask_act == F9_ACT_MEASURE ?
+	    "MEASURE" : "APPROVE"))
 		return;
 	if (f9_detail_confirm(&f9d))
 		f9_act(&f9d);
@@ -4386,7 +4390,8 @@ f9_detail_keys(xkb_keysym_t sym, bool real)
 		break;
 	case F9_DK_APPROVE:
 		/* A sample asked now; once in, confirmed, then acted on. */
-		ans_f9_yes(&f9_ans);
+		ans_f9_yes(&f9_ans, f9d.addr, f9d.ask_act, f9d.ask_vendor,
+		    f9d.ask_device);
 		f9_sample();
 		panel_draw();
 		break;
@@ -4422,6 +4427,7 @@ f9_key(xkb_keysym_t sym, bool real)
 	if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) &&
 	    f9_detail_rec(&f9d, f9_roms_ok ? &f9_roms : NULL,
 	    f9_view_rec(&f9v, &f9t)) == 0) {
+		ans_f9_cancel(&f9_ans);
 		warnx("panel 9: opening record %s", f9d.addr);
 		f9_answer[0] = f9_answer_at[0] = '\0';
 		f9_appr_build();
@@ -4429,6 +4435,7 @@ f9_key(xkb_keysym_t sym, bool real)
 		panel_draw();
 		return;
 	}
+	ans_f9_cancel(&f9_ans);	/* any open: a y before was not for it */
 	if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter || m) &&
 	    f9_detail_open(&f9d, &f9t, dev) == 0) {
 		warnx("panel 9: opening device %s", f9d.addr);
@@ -6537,6 +6544,7 @@ panel_drop(void)
 	f5_type_end();		/* and a Wi-Fi passphrase half typed */
 	f7_scan_end();		/* and a scan, the monitor's window with it */
 	f7d.port[0] = '\0';	/* and a USB device opened */
+	ans_f9_cancel(&f9_ans);	/* and a y waiting on F9 */
 }
 
 static void
@@ -6789,6 +6797,7 @@ panel_toggle(int n, bool real)
 	case 9:
 		memset(&f9v, 0, sizeof(f9v));
 		memset(&f9d, 0, sizeof(f9d));
+		ans_f9_cancel(&f9_ans);
 		f9_answer[0] = f9_answer_at[0] = '\0';
 		f9_ev.addr[0] = '\0';
 		f9_sample();
@@ -6890,6 +6899,7 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		}
 		if (panel_open == 9 && f9d.addr[0] != '\0') {
 			warnx("panel 9: back to the devices");
+			ans_f9_cancel(&f9_ans);	/* Esc: no y waits */
 			f9d.addr[0] = '\0';
 			f9d.ask = false;
 			panel_draw();

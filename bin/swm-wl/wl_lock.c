@@ -1017,7 +1017,8 @@ dom0_lock_line_text(int idx, char *buf, size_t buflen, uint32_t *fg)
 	}
 	case DOM0_LINE_STATUS:
 	default:
-		strlcpy(buf, ans_lock_status(&dom0_ans, dom0_fail), buflen);
+		strlcpy(buf, ans_lock_status(&dom0_ans, dom0_fail,
+		    privsep_stream_dead()), buflen);
 		break;
 	}
 }
@@ -1094,6 +1095,17 @@ dom0_tty_arm(void)
 		return;
 	}
 	wl_event_source_timer_update(dom0_tty, DOM0_TTY_MS);
+}
+
+/* The stream to the monitor lost: the status line says so, typed again. */
+void
+dom0_lock_monitor_lost(void)
+{
+	if (!dom0_active)
+		return;
+	dom0_typed[DOM0_LINE_STATUS] = 0;
+	dom0_tty_arm();
+	dom0_lock_update_line(DOM0_LINE_STATUS);
 }
 
 /* The count of alerts waiting changed: type its line again. */
@@ -1289,6 +1301,12 @@ dom0_verify_done(int rv, const char *err, void *arg)
 		return;
 	}
 
+	/* The monitor lost: no verdict will ever come; said, not denied. */
+	if (privsep_stream_dead()) {
+		warnx("lock: the monitor is lost: unlock unavailable");
+		dom0_lock_update();
+		return;
+	}
 	/* Denied: clear the field, flag the failure, stay locked. */
 	warnx("lock: the password was refused");
 	dom0_status(true);

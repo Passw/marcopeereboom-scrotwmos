@@ -4205,6 +4205,8 @@ static void
 async_defer_cases(void)
 {
 	static struct helper_sensor_status	s;
+	static struct helper_sensor_status	many[100];
+	int					i;
 
 	privsep_monitor_fd = -1;
 	privsep_async_defer = async_defer;
@@ -4221,6 +4223,17 @@ async_defer_cases(void)
 	    !privsep_async_pending(async_done) &&
 	    !privsep_async_pending(async_done_b),
 	    "each done from the idle run, -1, in order");
+	/* More failed in one go than the room: put by all the same. */
+	async_n = async_deferred = 0;
+	for (i = 0; i < 100; i++)
+		privsep_async_sensor_status(&many[i], 0, async_done,
+		    (void *)(uintptr_t)(i + 1));
+	ASSERT(async_n == 0 && async_deferred == 1,
+	    "100 failed in one go, past the room: none done inside its call");
+	privsep_async_flush();
+	ASSERT(async_n == 100 && async_op[0] == 97 && async_op[3] == 100 &&
+	    !privsep_async_pending(async_done),
+	    "each done from the idle run, in order");
 	privsep_async_defer = NULL;
 	PASS("a call not sent: its done later, never inside it");
 }

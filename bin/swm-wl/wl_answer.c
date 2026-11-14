@@ -100,6 +100,50 @@ ans_start_answer(struct ans_start *s, int rc)
 	return (rc == 0 ? ANS_START_UP : ANS_START_FAILED);
 }
 
+bool
+ans_start_room(unsigned up, unsigned creating, unsigned max)
+{
+	return (up + creating < max);
+}
+
+unsigned
+ans_start_left(unsigned up, unsigned creating)
+{
+	return (up + creating);
+}
+
+int
+ans_owed_hold(struct ans_owed *o, const char *cmd, int ws)
+{
+	if (o->n == ANS_OWED_MAX)
+		return (-1);
+	(void)strlcpy(o->cmd[o->n], cmd, sizeof(o->cmd[o->n]));
+	o->ws[o->n++] = ws;
+	return (0);
+}
+
+unsigned
+ans_owed_take(struct ans_owed *o, void (*run)(void *, const char *, int),
+    void *arg)
+{
+	struct ans_owed	copy = *o;
+	unsigned	i;
+
+	o->n = 0;	/* emptied first: a run may hold again */
+	for (i = 0; i < copy.n; i++)
+		run(arg, copy.cmd[i], copy.ws[i]);
+	return (copy.n);
+}
+
+unsigned
+ans_owed_drop(struct ans_owed *o)
+{
+	unsigned	n = o->n;
+
+	o->n = 0;
+	return (n);
+}
+
 enum ans_dev_do
 ans_dev_answer(bool gone, int rc, bool allow_hotplug)
 {
@@ -149,8 +193,10 @@ ans_lock_verdict(struct ans_lock *l, uintptr_t gen, int rc)
 }
 
 const char *
-ans_lock_status(const struct ans_lock *l, bool fail)
+ans_lock_status(const struct ans_lock *l, bool fail, bool lost)
 {
+	if (lost)
+		return ("MONITOR LOST: UNLOCK UNAVAILABLE");
 	if (l->verifying)
 		return ("CHECKING...");
 	return (fail ? "?ACCESS DENIED" : "READY.");
@@ -163,19 +209,34 @@ ans_f9_sample(struct ans_f9 *f)
 }
 
 void
-ans_f9_yes(struct ans_f9 *f)
+ans_f9_yes(struct ans_f9 *f, const char *addr, int act, uint16_t vendor,
+    uint16_t device)
 {
 	f->confirm = true;
 	f->from = f->sent + 1;
+	(void)strlcpy(f->yaddr, addr, sizeof(f->yaddr));
+	f->yact = act;
+	f->yvendor = vendor;
+	f->ydevice = device;
+}
+
+void
+ans_f9_cancel(struct ans_f9 *f)
+{
+	f->confirm = false;
 }
 
 bool
-ans_f9_ready(struct ans_f9 *f, unsigned seq, const char *addr,
-    const char *tag)
+ans_f9_ready(struct ans_f9 *f, unsigned seq, const char *addr, int act,
+    uint16_t vendor, uint16_t device, const char *tag)
 {
 	if (!f->confirm || seq < f->from)
 		return (false);
 	f->confirm = false;
+	/* Another card, or another act, open now: y was not for it. */
+	if (strcmp(f->yaddr, addr) != 0 || f->yact != act ||
+	    f->yvendor != vendor || f->ydevice != device)
+		return (false);
 	(void)strlcpy(f->addr, addr, sizeof(f->addr));
 	f->tag = tag;
 	return (true);

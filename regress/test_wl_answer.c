@@ -118,6 +118,64 @@ test_start(void)
 	    "start: ended and refused: nothing to destroy");
 }
 
+/*
+ * Sessions whose CREATE is out count as those up: against the limit at
+ * a launch, and in what the end waits for.
+ */
+static void
+test_count(void)
+{
+	CHECK(ans_start_room(2, 1, 4) && !ans_start_room(2, 2, 4) &&
+	    !ans_start_room(0, 4, 4),
+	    "count: CREATEs out count against the limit");
+	CHECK(ans_start_left(0, 2) == 2 && ans_start_left(3, 1) == 4,
+	    "count: the end waits for those created too");
+}
+
+static char	owed_seen[ANS_OWED_MAX + 2][32];
+static int	owed_n;
+
+static void
+owed_run(void *arg, const char *cmd, int ws)
+{
+	(void)arg;
+	(void)snprintf(owed_seen[owed_n++], sizeof(owed_seen[0]), "%s@%d",
+	    cmd, ws);
+}
+
+/*
+ * A spawn during create, held: run once the session is up, in the order
+ * asked, one past the room refused; the session never up, each dropped
+ * and counted for its caller to say and raise.
+ */
+static void
+test_owed(void)
+{
+	struct ans_owed	o;
+	char		cmd[16];
+	int		i, full = 0;
+
+	memset(&o, 0, sizeof(o));
+	CHECK(ans_owed_hold(&o, "xterm", 2) == 0 &&
+	    ans_owed_hold(&o, "firefox", 3) == 0 && owed_n == 0,
+	    "owed: spawns during create held, none run");
+	CHECK(ans_owed_take(&o, owed_run, NULL) == 2 && owed_n == 2 &&
+	    strcmp(owed_seen[0], "xterm@2") == 0 &&
+	    strcmp(owed_seen[1], "firefox@3") == 0 && o.n == 0,
+	    "owed: up: each run once, in order");
+	for (i = 0; i <= ANS_OWED_MAX; i++) {
+		(void)snprintf(cmd, sizeof(cmd), "c%d", i);
+		if (ans_owed_hold(&o, cmd, i) != 0)
+			full++;
+	}
+	CHECK(full == 1 && o.n == ANS_OWED_MAX,
+	    "owed: one past the room refused");
+	owed_n = 0;
+	CHECK(ans_owed_drop(&o) == ANS_OWED_MAX && o.n == 0 &&
+	    ans_owed_take(&o, owed_run, NULL) == 0 && owed_n == 0,
+	    "owed: ended during create: each dropped, counted, never run");
+}
+
 /* M1: a hotplugged device: unwired till its answer; gone first, dropped. */
 static void
 test_dev(void)
@@ -174,14 +232,14 @@ test_lock(void)
 	(void)snprintf(pass, sizeof(pass), "hunter2");
 	len = strlen(pass);
 	CHECK(ans_lock_takes_keys(&l) &&
-	    strcmp(ans_lock_status(&l, false), "READY.") == 0,
+	    strcmp(ans_lock_status(&l, false, false), "READY.") == 0,
 	    "lock: ready, taking keys");
 	CHECK(ans_lock_submit(&l, pass, sizeof(pass), &len, lock_send) == 1 &&
 	    sent_n == 1 && strcmp(sent_pass, "hunter2") == 0 &&
 	    wiped(pass, sizeof(pass)) && len == 0,
 	    "lock: the password sent once, then the buffer wiped");
 	CHECK(!ans_lock_takes_keys(&l) &&
-	    strcmp(ans_lock_status(&l, false), "CHECKING...") == 0,
+	    strcmp(ans_lock_status(&l, false, false), "CHECKING...") == 0,
 	    "lock: CHECKING... and no key while the verdict is out");
 	(void)snprintf(pass, sizeof(pass), "again");
 	len = strlen(pass);
@@ -198,8 +256,11 @@ test_lock(void)
 	    "lock: the older lock's verdict: never unlocks, never clears");
 	CHECK(ans_lock_verdict(&l, sent_gen, -1) == ANS_LOCK_DENIED &&
 	    ans_lock_takes_keys(&l) &&
-	    strcmp(ans_lock_status(&l, true), "?ACCESS DENIED") == 0,
+	    strcmp(ans_lock_status(&l, true, false), "?ACCESS DENIED") == 0,
 	    "lock: its own verdict: denied, keys again");
+	CHECK(strcmp(ans_lock_status(&l, true, true),
+	    "MONITOR LOST: UNLOCK UNAVAILABLE") == 0,
+	    "lock: the monitor lost: said so, never ?ACCESS DENIED");
 }
 
 /*
@@ -214,26 +275,52 @@ test_f9(void)
 
 	memset(&f, 0, sizeof(f));
 	before = ans_f9_sample(&f);
-	ans_f9_yes(&f);
-	CHECK(!ans_f9_ready(&f, before, "0000:01:00.0", "APPROVE"),
-	    "f9: the sample out before y: not acted on");
+	ans_f9_yes(&f, "0000:02:00.0", 1, 0x10de, 0x28b0);
+	CHECK(!ans_f9_ready(&f, before, "0000:02:00.0", 1, 0x10de, 0x28b0,
+	    "APPROVE"), "f9: the sample out before y: not acted on");
 	after = ans_f9_sample(&f);
-	CHECK(ans_f9_ready(&f, after, "0000:02:00.0", "MEASURE") &&
-	    strcmp(f.addr, "0000:02:00.0") == 0 &&
+	CHECK(ans_f9_ready(&f, after, "0000:02:00.0", 1, 0x10de, 0x28b0,
+	    "MEASURE") && strcmp(f.addr, "0000:02:00.0") == 0 &&
 	    strcmp(f.tag, "MEASURE") == 0,
 	    "f9: the sample after y: acted on, labelled with its card");
-	CHECK(!ans_f9_ready(&f, ans_f9_sample(&f), "0000:03:00.0",
-	    "APPROVE") && strcmp(f.addr, "0000:02:00.0") == 0,
+	CHECK(!ans_f9_ready(&f, ans_f9_sample(&f), "0000:02:00.0", 1,
+	    0x10de, 0x28b0, "APPROVE") && strcmp(f.addr, "0000:02:00.0") == 0,
 	    "f9: once: no second act, the label kept");
+
+	/* y on A, Esc, B opened, the sample in: nothing acted on. */
+	ans_f9_yes(&f, "0000:02:00.0", 1, 0x10de, 0x28b0);
+	ans_f9_cancel(&f);		/* Esc */
+	ans_f9_cancel(&f);		/* B opened */
+	CHECK(!ans_f9_ready(&f, ans_f9_sample(&f), "0000:03:00.0", 1,
+	    0x8086, 0x56a0, "APPROVE"),
+	    "f9: y on A, Esc, B opened, a sample: B never approved");
+	/* y on A, Esc, A opened again, the sample in: Esc ended that y. */
+	ans_f9_yes(&f, "0000:02:00.0", 1, 0x10de, 0x28b0);
+	ans_f9_cancel(&f);		/* Esc */
+	ans_f9_cancel(&f);		/* A opened again */
+	CHECK(!ans_f9_ready(&f, ans_f9_sample(&f), "0000:02:00.0", 1,
+	    0x10de, 0x28b0, "APPROVE"),
+	    "f9: y on A, Esc, A reopened, a sample: nothing acted on");
+	/* y on A, B open when the sample comes (no Esc seen): nothing. */
+	ans_f9_yes(&f, "0000:02:00.0", 1, 0x10de, 0x28b0);
+	CHECK(!ans_f9_ready(&f, ans_f9_sample(&f), "0000:03:00.0", 1,
+	    0x8086, 0x56a0, "APPROVE") && !f.confirm,
+	    "f9: y on A, B open when the sample comes: not acted, y gone");
+	ans_f9_yes(&f, "0000:02:00.0", 1, 0x10de, 0x28b0);
+	CHECK(!ans_f9_ready(&f, ans_f9_sample(&f), "0000:02:00.0", 2,
+	    0x10de, 0x28b0, "MEASURE"),
+	    "f9: the same card, another act now: not acted");
 }
 
 int
 main(void)
 {
-	tally_plan(25);
+	tally_plan(36);
 	test_wifi();
 	test_f11();
 	test_start();
+	test_count();
+	test_owed();
 	test_dev();
 	test_lock();
 	test_f9();

@@ -82,6 +82,30 @@ void		ans_start_drop(struct ans_start *);
 enum ans_start_do ans_start_answer(struct ans_start *, int rc);
 
 /*
+ * The sessions counted against BUS_MAX_SESSIONS and at the end's wait:
+ * those up and those whose CREATE is out alike.
+ */
+bool		ans_start_room(unsigned up, unsigned creating, unsigned max);
+unsigned	ans_start_left(unsigned up, unsigned creating);
+
+/*
+ * The spawns held for a session not yet up -- its CREATE out, its guest
+ * booting -- in the order asked, ANS_OWED_MAX at most (one more
+ * refused, -1).  Up, each run in order (ans_owed_take); never up, each
+ * dropped (ans_owed_drop: the count, for its caller to say and raise).
+ */
+#define ANS_OWED_MAX	8
+struct ans_owed {
+	char		cmd[ANS_OWED_MAX][BUS_SPAWN_CMD_MAX];
+	int		ws[ANS_OWED_MAX];
+	unsigned	n;
+};
+int		ans_owed_hold(struct ans_owed *, const char *cmd, int ws);
+unsigned	ans_owed_take(struct ans_owed *,
+		    void (*)(void *, const char *, int), void *);
+unsigned	ans_owed_drop(struct ans_owed *);
+
+/*
  * A hotplugged device held for its DEVICE CHECK: gone before the
  * answer, DROP (nothing wired); kept, WIRE_KEPT; not, WIRE with
  * allow_hotplug, else REFUSE.
@@ -95,7 +119,8 @@ enum ans_dev_do	ans_dev_answer(bool gone, int rc, bool allow_hotplug);
  * (ans_lock_submit: send called, then the buffer wiped whatever came)
  * makes it verifying, which takes no key and says CHECKING...; a verdict
  * for another generation is STALE and touches nothing; its own UNLOCKs
- * or is DENIED.
+ * or is DENIED.  The stream to the monitor lost: MONITOR LOST, unlock
+ * unavailable, never ?ACCESS DENIED, so no password is typed again.
  */
 struct ans_lock {
 	uintptr_t	gen;
@@ -108,23 +133,31 @@ bool		ans_lock_takes_keys(const struct ans_lock *);
 int		ans_lock_submit(struct ans_lock *, char *pass, size_t passsz,
 		    size_t *passlen, void (*send)(const char *, uintptr_t));
 enum ans_lock_do ans_lock_verdict(struct ans_lock *, uintptr_t gen, int rc);
-const char	*ans_lock_status(const struct ans_lock *, bool fail);
+const char	*ans_lock_status(const struct ans_lock *, bool fail, bool lost);
 
 /*
- * F9's y (wl_panel.c): each sample numbered as it is sent; y waits for
- * one sent after it; that one's acted on (ans_f9_ready), its answer
- * labelled with the card acted on, not the row open then.
+ * F9's y (wl_panel.c): bound to its card and act -- the row's address,
+ * its act, its ids -- as y was pressed on it.  Each sample numbered as
+ * it is sent; y waits for one sent after it, and acts on it only while
+ * the row open is still that card with that act (ans_f9_ready); Esc and
+ * any open clear it (ans_f9_cancel).  Its answer labelled with the card
+ * acted on, not the row open then.
  */
 struct ans_f9 {
 	unsigned	sent;
 	unsigned	from;
 	bool		confirm;
-	char		addr[64];
+	char		yaddr[64];	/* y's card */
+	int		yact;
+	uint16_t	yvendor, ydevice;
+	char		addr[64];	/* the card acted on */
 	const char	*tag;
 };
 unsigned	ans_f9_sample(struct ans_f9 *);
-void		ans_f9_yes(struct ans_f9 *);
+void		ans_f9_yes(struct ans_f9 *, const char *addr, int act,
+		    uint16_t vendor, uint16_t device);
+void		ans_f9_cancel(struct ans_f9 *);
 bool		ans_f9_ready(struct ans_f9 *, unsigned seq, const char *addr,
-		    const char *tag);
+		    int act, uint16_t vendor, uint16_t device, const char *tag);
 
 #endif /* _SWM_WL_ANSWER_H_ */

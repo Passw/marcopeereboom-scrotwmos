@@ -351,7 +351,19 @@ struct privsep_async {
 };
 static struct privsep_async	privsep_q[PRIVSEP_ASYNC_MAX];
 static int			privsep_qn;
-static struct privsep_async	privsep_failq[PRIVSEP_ASYNC_MAX * 2];
+/*
+ * The calls failed before they were sent, till the next flush: room for
+ * the queue moved over when the stream dies, and one each for the
+ * callers that may fail in one loop iteration (PRIVSEP_FAIL_CALLERS:
+ * the compositor's are some thirty); past it, grown, never flushed
+ * inline -- a done never runs inside its asker.  No memory to grow it:
+ * the call is lost, said, and the stream dead, failing closed.
+ */
+#define PRIVSEP_FAIL_CALLERS	64
+#define PRIVSEP_FAIL_ROOM	(PRIVSEP_ASYNC_MAX + PRIVSEP_FAIL_CALLERS)
+static struct privsep_async	privsep_failq0[PRIVSEP_FAIL_ROOM];
+static struct privsep_async	*privsep_failq = privsep_failq0;
+static int			privsep_failroom = PRIVSEP_FAIL_ROOM;
 static int			privsep_failn;
 void				(*privsep_async_watch)(int);
 void				(*privsep_async_defer)(void);
@@ -360,12 +372,27 @@ void				(*privsep_async_defer)(void);
 static void
 privsep_async_fail(const struct privsep_async *a, const char *why)
 {
-	struct privsep_async	*f;
+	struct privsep_async	*f, *g;
 
-	if (privsep_failn == (int)(sizeof(privsep_failq) /
-	    sizeof(privsep_failq[0]))) {
-		/* No room even to fail it later: the queue, at once. */
-		privsep_async_flush();
+	if (privsep_failn == privsep_failroom) {
+		if ((g = calloc((size_t)privsep_failroom * 2, sizeof(*g))) ==
+		    NULL) {
+			/*
+			 * No memory to put it by: its done never runs
+			 * inside its asker, so it is lost, said, and the
+			 * stream dead -- nothing more is asked or acted
+			 * on, failing closed.
+			 */
+			warnx("driver-privsep: op %u failed (%s); no room to "
+			    "put it by: lost", a->op, why);
+			privsep_mark_dead("no room to put a failed call by");
+			return;
+		}
+		memcpy(g, privsep_failq, (size_t)privsep_failn * sizeof(*g));
+		if (privsep_failq != privsep_failq0)
+			free(privsep_failq);
+		privsep_failq = g;
+		privsep_failroom *= 2;
 	}
 	f = &privsep_failq[privsep_failn++];
 	*f = *a;
