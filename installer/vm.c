@@ -198,23 +198,33 @@ vm_argv_of(const char *name, int temp, struct vm_argv *a, int *snapshot)
 	return (rc);
 }
 
-/* The vm user's ids.  0, or -1 said. */
+/*
+ * The vm user's ids, looked up once a process (vm top's ticks connect
+ * to each VM's QMP again and again).  0, or -1 said once.
+ */
 static int
 vm_user(uid_t *uid, gid_t *gid)
 {
+	static uid_t	 vuid;
+	static gid_t	 vgid;
+	static int	 rc = 1;	/* 1: not looked up yet */
 	struct passwd	*pw;
 
-	if ((pw = getpwnam(VM_USER)) == NULL) {
-		warnx("no user " VM_USER);
-		return (-1);
+	if (rc == 1) {
+		rc = -1;
+		if ((pw = getpwnam(VM_USER)) == NULL)
+			warnx("no user " VM_USER);
+		else if (pw->pw_uid == 0)
+			warnx("user " VM_USER ": root");
+		else {
+			vuid = pw->pw_uid;
+			vgid = pw->pw_gid;
+			rc = 0;
+		}
 	}
-	if (pw->pw_uid == 0) {
-		warnx("user " VM_USER ": root");
-		return (-1);
-	}
-	*uid = pw->pw_uid;
-	*gid = pw->pw_gid;
-	return (0);
+	*uid = vuid;
+	*gid = vgid;
+	return (rc);
 }
 
 static void
