@@ -2184,9 +2184,13 @@ gfx_serve(int fd, int ffd, uint32_t capset, const char *name)
 			do {
 				n = read(g.fd, buf, sizeof(buf));
 			} while (n == -1 && errno == EINTR);
-			if (n <= 0) {
+			if (n == -1) {
+				why = "read";
+				break;
+			}
+			if (n == 0) {
 				why = "the VMM hung up";
-				rv = n == 0 ? 0 : 1;
+				rv = 0;
 				break;
 			}
 			if (gfx_msg(buf, (size_t)n) != 0) {

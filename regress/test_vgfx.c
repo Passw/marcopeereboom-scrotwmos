@@ -584,6 +584,8 @@ static void
 test_never(void)
 {
 	struct vgw_fence	f;
+	struct vgw_ctx_create	m;
+	struct pollfd		p;
 	uint8_t			junk[40];
 
 	printf("--- what ends the server ---\n");
@@ -621,6 +623,20 @@ test_never(void)
 		(void)send_msg(VGW_FENCE_SIGNALED, &f, sizeof(f));
 		tally_check(ended(stop(), 1),
 		    "a message the VMM does not send: it ends 1");
+		(void)close(logfd);
+	}
+	fake_reset();
+	if (start(NULL, 0) == 0 && hello(VGPU_CAPSET_DRM, NULL)) {
+		/* A reply left unread: the close resets the server's read. */
+		memset(&m, 0, sizeof(m));
+		m.ctx = H0;
+		(void)send_msg(VGW_CTX_CREATE, &m, sizeof(m));
+		p.fd = vmm;
+		p.events = POLLIN;
+		(void)poll(&p, 1, 5000);
+		tally_check(ended(stop(), 1) && strstr(log_text(),
+		    "ended: read;") != NULL,
+		    "a read error on the wire: it ends 1, a read, no hang-up");
 		(void)close(logfd);
 	}
 }
