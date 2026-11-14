@@ -140,7 +140,7 @@ MANPAGES = lib/libswm/scrotwmos.conf.5 installer/swmtool.8 \
 cflags:
 	@echo $(TREE_LEVEL) $(TREE_CFLAGS)
 
-test: $(BUILDDIR)/man.lint libswm libbus libsession libcompat libkeys swmtool swm-ntp scrotwmd
+test: $(BUILDDIR)/man.lint libswm libbus libsession libcompat libkeys swmtool swm-ntp scrotwmd swm-web
 	cd regress && $(MAKE) -Otarget BUILDDIR=$(BUILDDIR) check
 
 # The man pages: mandoc's lint, warnings and up, fails the build; run

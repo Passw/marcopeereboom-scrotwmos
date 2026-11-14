@@ -1802,11 +1802,31 @@ handle_control_msg(const char *msg, size_t len)
 
 /* --- WebSocket callbacks ------------------------------------------------- */
 
+/*
+ * Whether Host is this server by a loopback name or address and its port.
+ * A site that rebinds its name to 127.0.0.1 still sends its own name.
+ */
+static int
+own_host(const char *host)
+{
+	static const char	*names[] = { "localhost", "127.0.0.1", "[::1]" };
+	char			 want[sizeof("localhost:65535")];
+	size_t			 i;
+
+	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		snprintf(want, sizeof(want), "%s:%d", names[i], listen_port);
+		if (strcmp(host, want) == 0)
+			return (1);
+	}
+	return (0);
+}
+
 static int
 callback_http(struct lws *wsi, enum lws_callback_reasons reason,
     void *user, void *in, size_t len)
 {
-	(void)wsi;
+	char	host[128], origin[sizeof("http://") + sizeof(host)];
+
 	(void)user;
 	(void)in;
 	(void)len;
@@ -1814,6 +1834,23 @@ callback_http(struct lws *wsi, enum lws_callback_reasons reason,
 	switch (reason) {
 	case LWS_CALLBACK_HTTP:
 		/* Handled by the mount. */
+		break;
+	case LWS_CALLBACK_HTTP_CONFIRM_UPGRADE:
+		/*
+		 * Every WebSocket is a shell or drives one, so only a page
+		 * this server sent may open it: a browser lets any site
+		 * connect to localhost, but names the site in Origin and
+		 * Host.
+		 */
+		if (lws_hdr_copy(wsi, host, sizeof(host),
+		    WSI_TOKEN_HOST) <= 0 || !own_host(host) ||
+		    lws_hdr_copy(wsi, origin, sizeof(origin),
+		    WSI_TOKEN_ORIGIN) <= 0 ||
+		    strncmp(origin, "http://", 7) != 0 ||
+		    strcmp(origin + 7, host) != 0) {
+			warnx("WebSocket refused: not from this server");
+			return (-1);
+		}
 		break;
 	default:
 		break;
@@ -2417,7 +2454,9 @@ main(int argc, char **argv)
 	};
 	mount.origin = wwwpath;
 
+	/* The shells are the user's: the listen socket is on loopback. */
 	memset(&info, 0, sizeof(info));
+	info.iface = "lo";
 	info.port = listen_port;
 	info.protocols = protocols;
 	info.mounts = &mount;

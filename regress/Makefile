@@ -46,6 +46,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_ga
 	$(B)/test_gpu_rom \
 	$(B)/test_frame_copy $(B)/test_chromium_flags $(B)/test_chromium_lock \
 	$(B)/test_spawn_cmd \
+	$(B)/test_web_listen \
 	$(B)/test_vm_d0 \
 	$(B)/test_gpu_cfg $(B)/test_fbuf \
 	$(B)/test_vm_frames \
@@ -142,6 +143,9 @@ $(B)/test_chromium_flags: private CFLAGS += $(UBSAN)
 # A spawn's command, exec'd when simple (bin/scrotwmd/spawn_cmd.c).
 $(B)/test_spawn_cmd: ../bin/scrotwmd/spawn_cmd.c ../bin/scrotwmd/spawn_cmd.h
 $(B)/test_spawn_cmd: private CFLAGS += $(UBSAN)
+
+# swm-web's shells, the user's alone: loopback, and its own pages.
+$(B)/test_web_listen: private CFLAGS += $(UBSAN)
 
 # The profile's stale lock (bin/scrotwmd/chromium_flags.c), on a fake home.
 $(B)/test_chromium_lock: ../bin/scrotwmd/chromium_flags.c \
@@ -1905,6 +1909,7 @@ SUITES = test_tally \
 	test_frame_copy \
 	test_chromium_flags \
 	test_spawn_cmd \
+	test_web_listen \
 	test_chromium_lock \
 	test_vm_d0 \
 	test_gpu_cfg \
@@ -2120,6 +2125,12 @@ $(OK)/test_chromium_flags: $(B)/test_chromium_flags | $(OK)
 $(OK)/test_spawn_cmd: $(B)/test_spawn_cmd | $(OK)
 	@echo "=== Running a spawn's command, exec'd when simple ==="
 	@$(B)/test_spawn_cmd
+	@echo ""
+	@touch $@
+
+$(OK)/test_web_listen: $(B)/test_web_listen $(BUILDDIR)/bin/swm-web/swm-web | $(OK)
+	@echo "=== Running swm-web's listen socket and origin tests ==="
+	@$(B)/test_web_listen $(BUILDDIR)/bin/swm-web/swm-web
 	@echo ""
 	@touch $@
 
