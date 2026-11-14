@@ -34,6 +34,7 @@
 #	       on a terminal (script): raw, the terminal as it was after;
 #	       closed by the VM's stop: said, the terminal as it was
 #	       a terminal that takes nothing: a TERM still ends it
+#	       a symlink swapped in for a root-only socket: refused
 #	       a burst, then closed by the guest: all of it on the terminal
 #   restart    powered down, up again: a new pid, a second boot
 #   crash      qemu killed: runit starts it again, a new pid
@@ -173,6 +174,24 @@ if [ "${2:-}" = inner ]; then
 	echo "STUCK=$?" >> "$R"
 	kill "$H" 2> /dev/null
 	wait "$H" 2> /dev/null
+
+	# a symlink the vm user swaps into /run/vm/t1 for a root-only
+	# socket: root's connect, under the vm user's fs ids, refused; the
+	# link to a socket the vm user may reach connects
+	mkdir -m 700 /run/vmroot
+	mv /run/vm/t1/console /run/vmroot/console
+	setpriv --reuid="$VMUID" --regid="$VMUID" --clear-groups \
+	    ln -s /run/vmroot/console /run/vm/t1/console
+	{ sleep 0.5; printf '\035'; } | timeout 10 "$SWMTOOL" vm console t1 \
+	    > /dev/null 2> "$W/swap.err"
+	echo "SWAP=$?" >> "$R"
+	chmod 711 /run/vmroot
+	{ sleep 0.5; printf '\035'; } | timeout 10 "$SWMTOOL" vm console t1 \
+	    > /dev/null 2> "$W/swap2.err"
+	echo "SWAP2=$?" >> "$R"
+	rm -f /run/vm/t1/console
+	mv /run/vmroot/console /run/vm/t1/console
+	rmdir /run/vmroot
 
 	# restart: down by its power button, up again
 	rm -f /run/vm/t1/serial.log
@@ -330,7 +349,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=24
+PLAN=25
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 for _p in unshare qemu-system-x86_64 runsvdir modprobe zstd cpio sha256sum \
@@ -437,6 +456,14 @@ if [ "${STUCK:-}" = 0 ] && grep -q "console t1: left" "$W/stuck.err"; then
 else
 	cat "$W/stuck.err"
 	fail "console, its output taking nothing: ${STUCK:-?}, not ended by TERM"
+fi
+if [ "${SWAP:-}" = 1 ] &&
+    grep -q "/run/vm/t1/console: Permission denied" "$W/swap.err" &&
+    [ "${SWAP2:-}" = 0 ] && grep -q "console t1: left" "$W/swap2.err"; then
+	pass "console: a symlink swapped in for a root-only socket refused"
+else
+	cat "$W/swap.err" "$W/swap2.err"
+	fail "console: swapped symlink ${SWAP:-?}, reachable ${SWAP2:-?}"
 fi
 # restart
 if [ "${RESTART:-}" = 0 ] && [ -n "${PID2:-}" ] && [ "$PID2" != - ] &&
