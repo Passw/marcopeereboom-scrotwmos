@@ -789,6 +789,8 @@ help(void)
 	    "  place open HOUR PLACE PATH USER  a copy at /mnt/USER/place\n"
 	    "  place restore HOUR PLACE PATH USER  in rescue: USER's home "
 	    "back from a copy\n"
+	    "  place world PLACE PATH USER  a dead box's world "
+	    "on this new install\n"
 	    "  passwd                    change a world's password\n"
 	    "  preboot passwd USER       byol: change its one password, the "
 	    "login's, the boot's\n"

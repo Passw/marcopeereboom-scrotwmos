@@ -989,6 +989,153 @@ read_len(const char *path, uint8_t *buf, size_t len)
 	return (n == (ssize_t)len);
 }
 
+/* name made under dfd, len bytes of c. */
+static int
+file_of(int dfd, const char *name, int c, size_t len)
+{
+	uint8_t	b[KEYS_WRAP_WIRE_LEN];
+	int	fd, ok;
+
+	memset(b, c, sizeof(b));
+	if ((fd = openat(dfd, name, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
+	    0600)) < 0)
+		return (0);
+	ok = write(fd, b, len) == (ssize_t)len;
+	return (close(fd) == 0 && ok);
+}
+
+/* Every name l lists made, or (gone 0) checked gone; 1 when so. */
+static int
+names_are(int efd, int sfd, int gfd, const struct provision_names *l,
+    int make)
+{
+	size_t	i;
+	int	ok = 1;
+
+	for (i = 0; i < l->nesp; i++)
+		ok &= make ? file_of(efd, l->esp[i], 'e', 16) :
+		    faccessat(efd, l->esp[i], F_OK, 0) != 0;
+	for (i = 0; i < l->nstore; i++)
+		ok &= make ? file_of(sfd, l->store[i], 's', 16) :
+		    faccessat(sfd, l->store[i], F_OK, 0) != 0;
+	for (i = 0; i < l->ngpu; i++)
+		ok &= make ? file_of(gfd, l->gpu[i], 'g', 16) :
+		    faccessat(gfd, l->gpu[i], F_OK, 0) != 0;
+	return (ok);
+}
+
+/*
+ * The journal a restore writes (provision_adding), named as a world's
+ * blobs are (provision_world_names) under two masters: keys.wrap as it
+ * was, what it made is reclaimed and what it leaves kept; keys.wrap
+ * changed (the commit landed), what it made is kept and what it leaves
+ * reclaimed, the install's GPU records with it.  The journal goes
+ * either way.
+ */
+static void
+adding_journal(void)
+{
+	static char			 mn[PROVISION_NAMES_MAX]
+					    [KEYS_BLOB_NAME_LEN + 1];
+	static char			 gn[PROVISION_NAMES_MAX]
+					    [KEYS_BLOB_NAME_LEN + 1];
+	static struct provision_names	 made, gone;
+	static const char		*user[] = { "marco", "marcob" };
+	static uint8_t			 next[KEYS_WRAP_WIRE_LEN];
+	uint8_t				 mold[KEYS_MASTER_LEN];
+	uint8_t				 mnew[KEYS_MASTER_LEN];
+	static char			 gpu[2][KEYS_BLOB_NAME_LEN + 1];
+	char				 ed[600], sd[600], gd[600];
+	size_t				 nm = 0, ng = 0;
+	int				 efd = -1, sfd = -1, gfd = -1, ok;
+
+	memset(mold, 0x61, sizeof(mold));
+	memset(next, 'n', sizeof(next));
+	memset(mnew, 0x62, sizeof(mnew));
+	(void)snprintf(ed, sizeof(ed), "%s/aj-esp", dir);
+	(void)snprintf(sd, sizeof(sd), "%s/aj-store", dir);
+	(void)snprintf(gd, sizeof(gd), "%s/aj-gpu", dir);
+	memset(gpu, 'c', sizeof(gpu));
+	gpu[1][0] = 'd';
+	gpu[0][KEYS_BLOB_NAME_LEN] = gpu[1][KEYS_BLOB_NAME_LEN] = '\0';
+	TEST("a restore's journal: keys.wrap as it was, what it made goes, "
+	    "what it leaves stays");
+	ok = mkdir(ed, 0700) == 0 && mkdir(sd, 0700) == 0 &&
+	    mkdir(gd, 0700) == 0 &&
+	    (efd = open(ed, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0 &&
+	    (sfd = open(sd, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0 &&
+	    (gfd = open(gd, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0 &&
+	    provision_world_names(mold, user, 2, PROVISION_W_SHARE |
+	    PROVISION_W_SWAP, mn, &nm, &made) == 0 &&
+	    provision_world_names(mnew, user, 2, PROVISION_W_SHARE |
+	    PROVISION_W_SWAP | PROVISION_W_KERNELS, gn, &ng, &gone) == 0 &&
+	    (gone.gpu[gone.ngpu++] = gpu[0]) != NULL &&
+	    (gone.gpu[gone.ngpu++] = gpu[1]) != NULL &&
+	    made.nesp == 6 && made.nstore == 3 &&
+	    file_of(efd, PROVISION_WRAP_NAME, 'w', KEYS_WRAP_WIRE_LEN) &&
+	    names_are(efd, sfd, gfd, &gone, 1) &&
+	    provision_adding(efd, sfd, &made, &gone, next) == 0 &&
+	    names_are(efd, sfd, gfd, &made, 1) &&
+	    provision_reclaim(efd, sfd, gfd) == 1 &&
+	    names_are(efd, sfd, gfd, &made, 0) &&
+	    faccessat(efd, gone.esp[0], F_OK, 0) == 0 &&
+	    faccessat(sfd, gone.store[gone.nstore - 1], F_OK, 0) == 0 &&
+	    faccessat(gfd, gpu[1], F_OK, 0) == 0 &&
+	    faccessat(sfd, PROVISION_ADDING, F_OK, 0) != 0;
+	if (ok)
+		PASS();
+	else
+		FAILM("a file made stays, one left goes, or the journal stays");
+
+	TEST("a restore's journal: keys.wrap neither before nor after the "
+	    "change, nothing removed, the journal kept");
+	ok = efd >= 0 && sfd >= 0 &&
+	    provision_adding(efd, sfd, &made, &gone, next) == 0 &&
+	    names_are(efd, sfd, gfd, &made, 1) &&
+	    names_are(efd, sfd, gfd, &gone, 1) &&
+	    file_of(efd, PROVISION_WRAP_NAME, 'x', KEYS_WRAP_WIRE_LEN) &&
+	    provision_reclaim(efd, sfd, gfd) == -1 &&
+	    faccessat(efd, made.esp[0], F_OK, 0) == 0 &&
+	    faccessat(efd, gone.esp[0], F_OK, 0) == 0 &&
+	    faccessat(sfd, PROVISION_ADDING, F_OK, 0) == 0;
+	if (ok)
+		PASS();
+	else
+		FAILM("a file removed, or the journal gone");
+
+	TEST("a restore's journal: keys.wrap the one the change wrote, what "
+	    "it made stays, what it leaves goes, its GPU records too");
+	ok = efd >= 0 && sfd >= 0 &&
+	    file_of(efd, PROVISION_WRAP_NAME, 'n', KEYS_WRAP_WIRE_LEN) &&
+	    provision_reclaim(efd, sfd, gfd) == 1 &&
+	    names_are(efd, sfd, gfd, &gone, 0) &&
+	    faccessat(efd, made.esp[0], F_OK, 0) == 0 &&
+	    faccessat(sfd, made.store[made.nstore - 1], F_OK, 0) == 0 &&
+	    faccessat(sfd, PROVISION_ADDING, F_OK, 0) != 0;
+	if (ok)
+		PASS();
+	else
+		FAILM("a file made goes, one left stays, or the journal stays");
+	if (efd >= 0 && sfd >= 0) {
+		(void)names_are(efd, sfd, gfd, &made, 0);
+		(void)names_are(efd, sfd, gfd, &gone, 0);
+	}
+	if (gfd >= 0) {
+		(void)close(gfd);
+		(void)rmdir(gd);
+	}
+	if (efd >= 0) {
+		(void)unlinkat(efd, PROVISION_WRAP_NAME, 0);
+		(void)close(efd);
+	}
+	if (sfd >= 0) {
+		(void)unlinkat(sfd, PROVISION_ADDING, 0);
+		(void)close(sfd);
+	}
+	(void)rmdir(ed);
+	(void)rmdir(sd);
+}
+
 /*
  * A world's backup place as the install lays one (provision_place_make,
  * _put), with no root: the session's directory on the place holding h1
@@ -1117,7 +1264,8 @@ main(void)
 	char			 smnt[512], imnt[512], store[600];
 	char			 kdir[600], kbad[600], ksha[2][SHA256_HEX];
 
-	tally_unplanned();
+	/* Every assert planned: root runs the disk legs too. */
+	tally_plan(geteuid() != 0 ? 81 : 117);
 	/*
 	 * The report unbuffered: a child the test forks, or provision_out
 	 * flushing before it catches stdout, must not write it out again.
@@ -1818,6 +1966,7 @@ main(void)
 		FAILM("refused, or does not unwrap");
 
 	backup_place();
+	adding_journal();
 
 	/* ---- the images: root only ---- */
 	if (geteuid() != 0) {
@@ -1975,7 +2124,7 @@ main(void)
 		    { "a kernel store, its index not signed so: refused",
 		      "signature does not verify|fill (image 5) failed" },
 		    { "a kernel store, a blob not a zstd frame: refused",
-		      "not a zstd frame|fill (image 5) failed" },
+		      "not zstd frame|fill (image 5) failed" },
 		    { "a kernel store, a blob not its digest: refused",
 		      "digest not index's|fill (image 5) failed" },
 		};

@@ -1185,8 +1185,9 @@ hdr_check(struct work *w)
 
 /*
  * The world's file (doc/design-points-later.md, F), sealed in the
- * monitor, beside the headers: a new one each job, w1 then w0.  None
- * given (no magic), none put.
+ * monitor, beside the headers: a new one each copy, w1 then w0, once the
+ * copy is said to be written (a pull before that finds the place as it
+ * was), and each scrub.  None given (no magic), none put.
  */
 static int
 world_put(struct work *w)
@@ -1200,25 +1201,42 @@ world_put(struct work *w)
 	    "the world's file written did not read back"));
 }
 
+/*
+ * A pair of files, name[0] and name[1], as GET gives them into buf[k]
+ * (len bytes each), untrusted: there[k] the file there, got[k] len when
+ * it came whole, else 0.  0, or -1 no answer.
+ */
+static int
+pair_get(struct backup_vm *vm, const char *const name[2], uint8_t *buf[2],
+    size_t len, uint32_t there[2], uint32_t got[2])
+{
+	size_t	n;
+	int	k, rc;
+
+	for (k = 0; k < 2; k++) {
+		there[k] = got[k] = 0;
+		if ((rc = backup_vm_get(vm, name[k], buf[k], len, &n)) ==
+		    BACKUP_ENOENT)
+			continue;
+		if (rc < 0)
+			return (-1);
+		there[k] = 1;
+		if (rc == BACKUP_OK && n == len)
+			got[k] = (uint32_t)len;
+	}
+	return (0);
+}
+
 int
 place_hdr_fetch(struct backup_vm *vm, struct place_seen *s)
 {
 	static const char *const	hn[2] = { "h0", "h1" };
-	size_t				len;
-	int				k, rc;
+	uint8_t				*b[2];
 
 	memset(s, 0, sizeof(*s));
-	for (k = 0; k < 2; k++) {
-		if ((rc = backup_vm_get(vm, hn[k], s->h[k], sizeof(s->h[k]),
-		    &len)) == BACKUP_ENOENT)
-			continue;
-		if (rc < 0)
-			return (-1);
-		s->there[k] = 1;
-		if (rc == BACKUP_OK && len == sizeof(s->h[k]))
-			s->len[k] = (uint32_t)len;
-	}
-	return (0);
+	b[0] = s->h[0];
+	b[1] = s->h[1];
+	return (pair_get(vm, hn, b, KEYS_PLACE_HDR_LEN, s->there, s->len));
 }
 
 int
@@ -1256,6 +1274,51 @@ place_hdr_open(struct backup_vm *vm, const char *pass, struct keys_place *p,
 	    hdr);
 	explicit_bzero(&s, sizeof(s));
 	return (h);
+}
+
+int
+place_world_fetch(struct backup_vm *vm, struct place_world_seen *s)
+{
+	static const char *const	wn[2] = { "w0", "w1" };
+	uint8_t				*b[2];
+
+	memset(s, 0, sizeof(*s));
+	b[0] = s->w[0];
+	b[1] = s->w[1];
+	return (pair_get(vm, wn, b, KEYS_WORLD_LEN, s->there, s->len));
+}
+
+int
+place_world_pick(const struct place_world_seen *s,
+    const uint8_t home[KEYS_HOME_KEY_LEN],
+    const uint8_t phrase[KEYS_PHRASE_KEY_LEN],
+    uint8_t master[KEYS_MASTER_LEN], struct keys_world_state *st,
+    uint8_t body[KEYS_WORLD_BODY_LEN])
+{
+	uint64_t	gen[2];
+	size_t		n;
+	int		ok[2], k, i, there = 0, got = 0, other = 0;
+
+	/* Which open, and the newer first; then the first whose body parses. */
+	for (k = 0; k < 2; k++) {
+		there |= s->there[k] != 0;
+		ok[k] = s->len[k] == KEYS_WORLD_LEN ? keys_world_open(s->w[k],
+		    KEYS_WORLD_LEN, home, phrase, master, &gen[k], body,
+		    KEYS_WORLD_BODY_LEN, &n) : -1;
+		other |= ok[k] == -2;
+		ok[k] = ok[k] == 0;
+	}
+	k = ok[1] && (!ok[0] || gen[1] > gen[0]) ? 1 : 0;
+	for (i = 0; i < 2 && !got; i++, k = 1 - k)
+		got = ok[k] && keys_world_open(s->w[k], KEYS_WORLD_LEN, home,
+		    phrase, master, &gen[k], body, KEYS_WORLD_BODY_LEN,
+		    &n) == 0 && keys_world_state_parse(body, n, st) == 0;
+	explicit_bzero(body, KEYS_WORLD_BODY_LEN);
+	if (!got) {
+		explicit_bzero(master, KEYS_MASTER_LEN);
+		explicit_bzero(st, sizeof(*st));
+	}
+	return (got ? 1 : other ? -2 : there ? -1 : 0);
 }
 
 int
@@ -1551,6 +1614,8 @@ copy(struct work *w)
 	warnx("monitor: place%s%s%s: the copy is being written",
 	    w->j->leaf[0] != '\0' ? " (" : "", w->j->leaf,
 	    w->j->leaf[0] != '\0' ? ")" : "");
+	if ((rc = world_put(w)) != PLACE_COPIED)
+		return (rc);
 	w->stage = "COPY";
 	rc = backup_vm_copy(w->vm, &bc, w->r, w->sealed, part,
 	    &w->o->written);
@@ -1641,7 +1706,9 @@ shared_say(struct work *w, uint64_t c)
  * (D18): the copy a delta builds on next, never one the place picks.
  * Gone, a manifest not the record's, or a chunk not its hash: damaged,
  * so the monitor drops the anchor and the next copy is whole.  No anchor
- * yet: nothing a delta builds on, "no copy to scrub".
+ * yet: nothing a delta builds on, "no copy to scrub".  The world's file
+ * put first, rot in it mended as the headers' are: a scrub's record is
+ * unclean from its start.
  */
 static int
 scrub(struct work *w)
@@ -1655,7 +1722,8 @@ scrub(struct work *w)
 	long long			 bad;
 	int				 rc;
 
-	if ((rc = list_copies(w)) != PLACE_COPIED)
+	if ((rc = world_put(w)) != PLACE_COPIED ||
+	    (rc = list_copies(w)) != PLACE_COPIED)
 		return (rc);
 	thin(w, "", w->j->now);		/* as a copy's, first */
 	if (a->copy[0] == '\0')
@@ -1703,7 +1771,6 @@ place_run(struct backup_vm *vm, const struct place_job *j,
 		rc = make(w);
 	else if ((rc = mount_place(w)) == PLACE_COPIED &&
 	    (rc = hdr_check(w)) == PLACE_COPIED &&
-	    (rc = world_put(w)) == PLACE_COPIED &&
 	    (rc = pins_load(w)) == PLACE_COPIED)
 		rc = j->mode == PLACE_JOB_SCRUB ? scrub(w) : copy(w);
 	if (w->hdr_fixed != NULL) {

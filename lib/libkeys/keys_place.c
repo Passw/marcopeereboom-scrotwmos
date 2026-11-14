@@ -1156,9 +1156,11 @@ keys_world_open(const uint8_t *in, size_t len,
 	*gen = 0;
 	*bodylen = 0;
 	if ((home == NULL && phrase == NULL) || len != KEYS_WORLD_LEN ||
-	    cap < KEYS_WORLD_BODY_LEN ||
-	    !file_head_ok(in, KEYS_WORLD_MAGIC, KEYS_WORLD_VERSION))
+	    cap < KEYS_WORLD_BODY_LEN)
 		return (-1);
+	if (!file_head_ok(in, KEYS_WORLD_MAGIC, KEYS_WORLD_VERSION))
+		return (memcmp(in, KEYS_WORLD_MAGIC, KEYS_WORLD_MAGIC_LEN) ==
+		    0 && le_get32(in + 8) != KEYS_WORLD_VERSION ? -2 : -1);
 	memcpy(buf, in, KEYS_WORLD_LEN);
 	if (home != NULL) {
 		keys_world_home_key(home, key);

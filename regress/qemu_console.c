@@ -78,10 +78,13 @@
  * controller of its own: a backup place (doc/design-timemachine-place.md),
  * there from the boot, so the box authorizes it in its boot window.
  * --place-out: its controller there, the disk not in until a --plug.
- * --place-slow: the place's disk throttled to 32 KB/s (qemu's own drive
- * throttling), so a copy to it, a boot's delta of a MiB or so, runs
- * half a minute: long enough for a pull, which the guest sees some six
- * seconds after it is asked, or a cut to land inside it.
+ * --place-slow, a step: the place's disk's writes throttled from there on
+ * to 32 KB/s (qemu's own throttling, set over QMP), so a copy to it, a
+ * boot's delta of a MiB or so, runs half a minute: long enough for a
+ * pull, which the guest sees some six seconds after it is asked, or a cut
+ * to land inside it.  A step, not the drive's from its start: the place's
+ * mount replays a log a boot before left dirty (a job cut at its
+ * power-down), at full speed.
  *
  * --plug, --unplug: the place's disk put in (QMP device_add) or pulled
  * (device_del) as a hand does on metal, the kernel told by a hot-plug.
@@ -152,7 +155,8 @@
  * --memdump/--wait/--until/--sleep-wake steps run in argv order (a chord, a
  * screendump, an env var or a file's first line typed then Enter, the
  * mouse moved a little (relative, the PS/2 mouse's events), a dump of all
- * guest RAM, a wait, a wait of at most 120 s for a line on the serial --
+ * guest RAM, a wait, a wait of at most 120 s (or --within N's, before
+ * it) for a line on the serial --
  * --until-next for one that comes after the step begins, not one the log
  * holds -- or a sleep and a wake), then --shot.  The serial keeps draining into the
  * log meanwhile, so a caller can grep the dumped log for what the session
@@ -216,7 +220,7 @@
  * SECONDS, or --powerdown. */
 enum step_kind { STEP_KEY, STEP_SHOT, STEP_TYPE, STEP_TYPE_FILE, STEP_MOVE,
     STEP_DUMP, STEP_POWER, STEP_WAIT, STEP_UNTIL, STEP_SLEEP, STEP_PLUG,
-    STEP_UNPLUG, STEP_CUT, STEP_LINK };
+    STEP_UNPLUG, STEP_CUT, STEP_LINK, STEP_SLOW };
 struct step {
 	enum step_kind	 kind;
 	const char	*arg;
@@ -904,6 +908,16 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 		log_append("\nqemu_console: the place plugged\n",
 		    sizeof("\nqemu_console: the place plugged\n") - 1);
 		break;
+	case STEP_SLOW:
+		if (qmp_command(qmpsock, "{\"execute\":"
+		    "\"block_set_io_throttle\",\"arguments\":{\"device\":"
+		    "\"place\",\"bps\":0,\"bps_rd\":0,\"bps_wr\":32768,"
+		    "\"iops\":0,\"iops_rd\":0,\"iops_wr\":0}}\n",
+		    "block_set_io_throttle", NULL, 0) != 0)
+			fprintf(stderr, "qemu_console: --place-slow failed\n");
+		log_append("\nqemu_console: the place slowed\n",
+		    sizeof("\nqemu_console: the place slowed\n") - 1);
+		break;
 	case STEP_UNPLUG:
 		if (qmp_command(qmpsock, "{\"execute\":\"device_del\","
 		    "\"arguments\":{\"id\":\"placedev\"}}\n", "device_del",
@@ -979,7 +993,7 @@ main(int argc, char **argv)
 	int		 settle = 1, mem = 0;
 	int		 no_kvm = 0, max_answers = 8, nextra = 0, nsteps = 0;
 	int		 usb_kbd = 0, usb_hcd = 0, hotplug = 0, viommu = 0;
-	int		 place_out = 0, place_slow = 0;
+	int		 place_out = 0, within = 0;
 	int		 usb_disk = 0, nvme_disk = 0, net = 0, lan = 0;
 	const char	*tapif = NULL;
 	int		 nonic = 0;
@@ -1025,8 +1039,12 @@ main(int argc, char **argv)
 			steps[nsteps].kind = STEP_UNTIL;
 			steps[nsteps].next = argv[i][7] == '-';
 			steps[nsteps].arg = arg_after(argc, argv, &i, argv[i]);
-			steps[nsteps++].secs = 120;
+			steps[nsteps++].secs = within > 0 ? within : 120;
+			within = 0;
 		}
+		else if (strcmp(argv[i], "--within") == 0)
+			within = parse_pos(arg_after(argc, argv, &i,
+			    "--within"), "--within");
 		else if (strcmp(argv[i], "--wait") == 0) {
 			if (nsteps >= MAX_STEPS)
 				errx(2, "too many steps (max %d)", MAX_STEPS);
@@ -1102,15 +1120,16 @@ main(int argc, char **argv)
 			place = arg_after(argc, argv, &i, "--place");
 		else if (strcmp(argv[i], "--place-out") == 0)
 			place_out = 1;
-		else if (strcmp(argv[i], "--place-slow") == 0)
-			place_slow = 1;
 		else if (strcmp(argv[i], "--plug") == 0 ||
 		    strcmp(argv[i], "--unplug") == 0 ||
-		    strcmp(argv[i], "--cut") == 0) {
+		    strcmp(argv[i], "--cut") == 0 ||
+		    strcmp(argv[i], "--place-slow") == 0) {
 			if (nsteps >= MAX_STEPS)
 				errx(2, "too many steps (max %d)", MAX_STEPS);
-			steps[nsteps].kind = argv[i][2] == 'p' ? STEP_PLUG :
-			    argv[i][2] == 'u' ? STEP_UNPLUG : STEP_CUT;
+			steps[nsteps].kind = strcmp(argv[i], "--plug") == 0 ?
+			    STEP_PLUG : strcmp(argv[i], "--unplug") == 0 ?
+			    STEP_UNPLUG : strcmp(argv[i], "--cut") == 0 ?
+			    STEP_CUT : STEP_SLOW;
 			steps[nsteps++].arg = NULL;
 		}
 		else if (strcmp(argv[i], "--cable-out") == 0 ||
@@ -1228,12 +1247,12 @@ main(int argc, char **argv)
 		if (steps[i].kind == STEP_SLEEP && !s3)
 			errx(2, "--sleep-wake needs --s3");
 		else if ((steps[i].kind == STEP_PLUG ||
-		    steps[i].kind == STEP_UNPLUG) && place == NULL)
-			errx(2, "--plug and --unplug need --place");
+		    steps[i].kind == STEP_UNPLUG ||
+		    steps[i].kind == STEP_SLOW) && place == NULL)
+			errx(2, "--plug, --unplug and --place-slow need "
+			    "--place");
 	if (awbits != NULL && !viommu)
 		errx(2, "--aw-bits needs --viommu");
-	if (place_slow && place == NULL)
-		errx(2, "--place-slow needs --place");
 	if (place_out && place == NULL)
 		errx(2, "--place-out needs --place");
 	if (mem == 0)
@@ -1370,8 +1389,7 @@ main(int argc, char **argv)
 	}
 	if (place != NULL) {
 		if (snprintf(placebuf, sizeof(placebuf),
-		    "file=%s,format=raw,if=none,id=place%s", place,
-		    place_slow ? ",throttling.bps-total=32768" : "") >=
+		    "file=%s,format=raw,if=none,id=place", place) >=
 		    (int)sizeof(placebuf))
 			errx(2, "place path too long");
 		qadd(qargv, &qn, (char *)"-drive");

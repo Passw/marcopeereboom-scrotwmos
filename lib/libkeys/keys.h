@@ -1145,7 +1145,9 @@ size_t	keys_world_seal(const uint8_t master[KEYS_MASTER_LEN],
  * The file opened by the home key, or with home NULL by the phrase's
  * key: the master into master, the generation into *gen, the body into
  * body (cap at least KEYS_WORLD_BODY_LEN), its length into *bodylen.
- * 0, or -1 (master, generation and the body's cap bytes zeroed).
+ * 0, or -1 (master, generation and the body's cap bytes zeroed); -2
+ * when it is a world's file of another version than KEYS_WORLD_VERSION,
+ * which another release reads.
  */
 int	keys_world_open(const uint8_t *in, size_t len,
 	    const uint8_t home[KEYS_HOME_KEY_LEN],

@@ -1137,7 +1137,8 @@ tty_passwords(struct tty_leg *t)
 {
 	struct timespec	 pause = { 0, TTY_POLL_NS };
 	struct termios	 tio;
-	char		 errf[] = "/tmp/appliance-tty.XXXXXX", line[64];
+	char		 errf[] = "/tmp/appliance-tty.XXXXXX";
+	char		 line[KEYS_PHRASE_MAX + 1];	/* a phrase, its newline */
 	long long	 end = now_ms() + TTY_WAIT_MS;
 	size_t		 olen = 0, elen = 0, i;
 	ssize_t		 n;
@@ -1177,6 +1178,7 @@ tty_passwords(struct tty_leg *t)
 		    write(m, line, (size_t)r) != r))
 			ok = 0;
 	}
+	explicit_bzero(line, sizeof(line));	/* a password, or a phrase */
 	/* Its end; killed, if it is still asking, at the deadline. */
 	while ((r = waitpid(pid, &st, WNOHANG)) == 0) {
 		if (now_ms() >= end) {
@@ -3445,7 +3447,11 @@ dev_hash(const char *dev)
 	return (r == 0 ? h : 0);
 }
 
-/* Does pid's readable memory hold s?  1 if so, 0 if not, -1 unread. */
+/*
+ * Does pid's readable memory hold s?  A file's read-only pages hold the
+ * file alone (the wordlist's words are in swmtool's), not read.  1 if so, 0
+ * if not, -1 unread.
+ */
 static int
 mem_holds(pid_t pid, const char *s)
 {
@@ -3466,7 +3472,9 @@ mem_holds(pid_t pid, const char *s)
 	}
 	while (!found && fgets(line, sizeof(line), f) != NULL) {
 		if (sscanf(line, "%lx-%lx %7s", &lo, &hi, perm) != 3 ||
-		    perm[0] != 'r' || strstr(line, "[vvar") != NULL ||
+		    perm[0] != 'r' || (perm[1] != 'w' &&
+		    strchr(line, '/') != NULL) ||
+		    strstr(line, "[vvar") != NULL ||
 		    (buf = malloc(hi - lo)) == NULL)
 			continue;
 		if ((r = pread(fd, buf, hi - lo, (off_t)lo)) > 0 &&
@@ -5515,6 +5523,41 @@ store_kernels(const char *store, uint8_t m[6][KEYS_MASTER_LEN])
 	return (n);
 }
 
+/*
+ * master's kernel store in store: named by it (KEYS_BLOB_KERNELS), opened
+ * by keys_data_key of that name, the release's kernels laid whole in it:
+ * the index want byte for byte, its two blobs, no .new.  1 if so, else 0.
+ */
+static int
+kernels_laid(const char *store, const uint8_t master[KEYS_MASTER_LEN],
+    const uint8_t *want, size_t wlen)
+{
+	struct dmcrypt	 dc;
+	uint8_t		 key[KEYS_DATA_KEY_LEN], *got;
+	char		 nm[KEYS_BLOB_NAME_LEN + 1], img[700], mnt[256];
+	char		 p[700];
+	size_t		 glen;
+	int		 ok;
+
+	ok = keys_blob_name(master, KEYS_BLOB_KERNELS, NULL, nm) == 0 &&
+	    snprintf(img, sizeof(img), "%s/%s", store, nm) > 0 &&
+	    keys_data_key(master, nm, key) == 0 && dom0_mount(img, key, "kern",
+	    &dc, mnt, sizeof(mnt)) == 0;
+	explicit_bzero(key, sizeof(key));
+	if (!ok)
+		return (0);
+	(void)snprintf(p, sizeof(p), "%s/" KERNELS_DIR "/index", mnt);
+	got = slurp(p, &glen);
+	ok = got != NULL && glen == wlen && memcmp(got, want, wlen) == 0;
+	free(got);
+	(void)snprintf(p, sizeof(p), "%s/" KERNELS_DIR ".new", mnt);
+	ok = ok && access(p, F_OK) != 0;
+	(void)snprintf(p, sizeof(p), "%s/" KERNELS_DIR, mnt);
+	ok = ok && entries_of(p) == 4;
+	dom0_umount(mnt, &dc);
+	return (ok);
+}
+
 /* The worlds' records in store, one a world, all of one size: how many. */
 static int
 store_places(const char *store)
@@ -5809,6 +5852,372 @@ share_legs(void)
 		PASS();
 	else
 		FAILM("see lsb0 to lsb2");
+}
+
+/* A tty_leg's child: arg's argv, exec'd. */
+static int
+av_run(void *arg)
+{
+	char *const	*av = arg;
+
+	execv(av[0], av);
+	return (127);
+}
+
+#define IMAGE_KEY	"session_image["
+#define HOME_KEY	"session_home["
+
+/*
+ * The next image label conf names from l on, a session_image or
+ * session_home line's past its last '/': its start into *lab, its
+ * length into *len.  The rest of conf past it, or NULL: none.
+ */
+static const char *
+conf_label_next(const char *l, const char **lab, size_t *len)
+{
+	const char	*b, *e;
+
+	for (; *l != '\0'; l = *e == '\0' ? e : e + 1) {
+		e = l + strcspn(l, "\n");
+		if ((strncmp(l, IMAGE_KEY, sizeof(IMAGE_KEY) - 1) == 0 ||
+		    strncmp(l, HOME_KEY, sizeof(HOME_KEY) - 1) == 0) &&
+		    (b = memrchr(l, '/', (size_t)(e - l))) != NULL) {
+			*lab = b + 1;
+			*len = (size_t)(e - b - 1);
+			return (e);
+		}
+	}
+	return (NULL);
+}
+
+/*
+ * conf's images made another world's: each label's hex digits the next
+ * (f to 0), so no image it names is one on this box.
+ */
+static void
+labels_other(char *conf)
+{
+	const char	*l = conf, *lab;
+	char		*d;
+	size_t		 len, i;
+
+	while ((l = conf_label_next(l, &lab, &len)) != NULL)
+		for (d = conf + (lab - conf), i = 0; i < len; i++)
+			d[i] = d[i] == 'f' ? '0' : d[i] == '9' ? 'a' : d[i] + 1;
+}
+
+/* Is every image conf names in store (there), or none of them (!there)? */
+static int
+conf_images_in(const char *conf, const char *store, int there)
+{
+	const char	*l = conf, *lab;
+	char		 p[700];
+	size_t		 len;
+
+	while ((l = conf_label_next(l, &lab, &len)) != NULL) {
+		(void)snprintf(p, sizeof(p), "%s/%.*s", store, (int)len, lab);
+		if ((access(p, F_OK) == 0) != there)
+			return (0);
+	}
+	return (1);
+}
+
+/*
+ * The world's file of master m at the test's dir/<name>: st's state
+ * (keys_world_state_build strips its record) sealed under m and home.
+ * The plaintext wiped either way.  0, or -1.
+ */
+static int
+world_file_at(const char *name, const uint8_t m[KEYS_MASTER_LEN],
+    const uint8_t home[KEYS_HOME_KEY_LEN], struct keys_world_state *st)
+{
+	static uint8_t	pt[KEYS_WORLD_PT_LEN], wf[KEYS_WORLD_LEN];
+	char		p[600];
+	size_t		n, wl = 0;
+
+	memset(pt, 0, sizeof(pt));
+	if ((n = keys_world_state_build(st, pt + KEYS_WORLD_BODY_HDR,
+	    KEYS_WORLD_BODY_LEN)) != 0)
+		wl = keys_world_seal(m, home, 7, pt, n, wf, sizeof(wf));
+	explicit_bzero(pt, sizeof(pt));
+	if (wl != KEYS_WORLD_LEN)
+		return (-1);
+	at(name, p, sizeof(p));
+	put(p, wf, wl, 0600);
+	return (0);
+}
+
+/*
+ * swmtool place world (doc/design-points-later.md, F; swmtool.8, "A dead
+ * box, a new box"), no VM: a new install's world ab, never booted, made a
+ * dead box's world again from that world's file (--world-file, a TEST
+ * build's), opened by its recovery phrase typed on a terminal.  Its slots
+ * unwrap to the dead box's master; its config, home key, record (the
+ * settings and Wi-Fi) are the file's; the disk key is the box's; its home
+ * made, its other images empty files, its kernel store laid; the
+ * install's blobs, images and journal gone; again, its own already.
+ * First, a file under another world's master on the box (rescue's):
+ * refused, the ESP as it was.  The run cut off before keys.wrap and past
+ * it (SWM_CRASH), each finished by the next run's reclaim.
+ */
+static void
+rekey_legs(struct built *b)
+{
+	static struct keys_world_state	st;
+	static uint8_t			cb[KEYS_CONFIG_MAX], rb[KEYS_PLACE_REC_LEN];
+	static char			conf[KEYS_CONFIG_CONF_MAX + 1];
+	static char			oconf[KEYS_CONFIG_CONF_MAX + 1];
+	static struct tty_leg		tl;
+	struct keys_config		cfg;
+	struct keys_place_rec		rec;
+	struct dmcrypt			dcs;
+	uint8_t				mn[KEYS_MASTER_LEN], mo[KEYS_MASTER_LEN];
+	uint8_t				mr[KEYS_MASTER_LEN], got[KEYS_MASTER_LEN];
+	uint8_t				hk[KEYS_HOME_KEY_LEN];
+	uint8_t				hb[KEYS_HOME_KEY_LEN];
+	uint8_t				disk[KEYS_DISK_KEY_LEN];
+	uint8_t				db[KEYS_DISK_KEY_LEN];
+	uint8_t				pk[KEYS_PHRASE_KEY_LEN];
+	uint8_t				*ix;
+	char				dev[64], p[600], esp[600], efi[600];
+	char				smnt[256], store[300], pf[600], nf[600];
+	char				wfo[600], wfr[600], fill[600];
+	char				ad[700], ks[700];
+	char				kn[KEYS_BLOB_NAME_LEN + 1];
+	char				words[2][KEYS_PHRASE_MAX];
+	char				*av[16];
+	const char			*typed[1];
+	uint64_t			h0;
+	size_t				ixlen;
+	ssize_t				n;
+	int				ok, mounted = 0, rc;
+
+	TEST("swmtool place world: a new install made the dead box's world "
+	    "by its phrase, cut off and run again; another world's refused; "
+	    "again, its own already");
+	memset(&st, 0, sizeof(st));
+	passwords_at("pwwr", 0600, 0);
+	ok = loop_disk("dwr.img", 512, dev, sizeof(dev)) == 0;
+	if (!ok) {
+		FAILM("no loop disk");
+		return;
+	}
+	answer_at("wr.conf", "us", dev, "UTC", REPO, EXTRA_DEFAULT
+	    "swap = none\n");
+	ok = install("wr.conf", "pwwr", "rel", "fill", "lwr", 0) == 0;
+	at("espwr", esp, sizeof(esp));
+	at("efiwr", efi, sizeof(efi));
+	(void)mkdir(esp, 0700);
+	(void)mkdir(efi, 0700);
+	(void)snprintf(p, sizeof(p), "%sp1", dev);
+	/* The install's: ab's master, rescue's, ab's config and the disk key. */
+	ok = ok && mount(p, esp, "vfat", MS_RDONLY, NULL) == 0;
+	ok = ok && unwrap(esp, users[0], passes[0], mn) == 0 &&
+	    unwrap(esp, users[2], passes[2], mr) == 0 &&
+	    (n = open_blob(esp, mn, KEYS_BLOB_CONFIG, users[0], cb,
+	    sizeof(cb))) > 0 && keys_config_parse(cb, (size_t)n, &cfg) == 0 &&
+	    cfg.len[KEYS_CONFIG_CONF] < sizeof(conf) &&
+	    open_blob(esp, mn, KEYS_BLOB_DISK, NULL, disk, sizeof(disk)) ==
+	    KEYS_DISK_KEY_LEN;
+	if (ok) {
+		memcpy(oconf, cfg.f[KEYS_CONFIG_CONF],
+		    cfg.len[KEYS_CONFIG_CONF]);
+		oconf[cfg.len[KEYS_CONFIG_CONF]] = '\0';
+	}
+	(void)umount(esp);
+	/*
+	 * The dead box's world: its own master, home key and images, a
+	 * place's record with settings and a network, its hostname.
+	 */
+	(void)strlcpy(conf, oconf, sizeof(conf));
+	labels_other(conf);
+	ok = ok && strcmp(conf, oconf) != 0 && getentropy(mo, sizeof(mo)) ==
+	    0 && getentropy(hk, sizeof(hk)) == 0;
+	/* swmdata is partition 2: no swap. */
+	(void)snprintf(p, sizeof(p), "%sp2", dev);
+	ok = ok && dom0_mount(p, disk, "swmwr", &dcs, smnt, sizeof(smnt)) ==
+	    0;
+	mounted = ok;
+	(void)snprintf(store, sizeof(store), "%s/images", smnt);
+	ok = ok && conf_images_in(oconf, store, 1) &&
+	    conf_images_in(conf, store, 0);
+	st.rec.kind = KEYS_PLACE_USB;
+	(void)snprintf(st.rec.addr, sizeof(st.rec.addr), "usb:1234/backups");
+	ok = ok && keys_place_new(&st.rec.place, hk, "home-ab") == 0 &&
+	    keys_place_header(&st.rec.place, "old-password", st.rec.hdr,
+	    sizeof(st.rec.hdr)) == KEYS_PLACE_HDR_LEN;
+	memcpy(st.rec.wifi[0].ssid, "home", 4);
+	st.rec.wifi[0].ssid_len = 4;
+	(void)strlcpy(st.rec.wifi[0].pass, "wifipass",
+	    sizeof(st.rec.wifi[0].pass));
+	st.rec.settings.speed = 3;
+	st.rec.settings.tap = KEYS_SET_ON;
+	st.conflen = strlen(conf);
+	memcpy(st.conf, conf, st.conflen);
+	memcpy(st.host, "deadbox", 7);
+	st.hostlen = 7;
+	at("wr.world", wfo, sizeof(wfo));
+	at("wr.rescue", wfr, sizeof(wfr));
+	ok = ok && world_file_at("wr.world", mo, hk, &st) == 0;
+	/* The same world's file, under rescue's master. */
+	ok = ok && world_file_at("wr.rescue", mr, hk, &st) == 0;
+	keys_phrase_key(mo, pk);
+	keys_phrase_words(pk, words[0]);
+	keys_phrase_key(mr, pk);
+	keys_phrase_words(pk, words[1]);
+	explicit_bzero(pk, sizeof(pk));
+
+	at("pwwra", pf, sizeof(pf));
+	at("pwwrb", nf, sizeof(nf));
+	puts_to(pf, "marco banana12\n", 0600);
+	puts_to(nf, "marcob cherry12\n", 0600);
+	at("fill", fill, sizeof(fill));
+	(void)setenv("SWM_EFI", efi, 1);
+	(void)setenv("SWM_SWMDATA", smnt, 1);
+	(void)setenv("SWM_STORE", store, 1);
+	(void)setenv("SWM_FILL", fill, 1);
+	(void)snprintf(p, sizeof(p), "%sp1", dev);
+	av[0] = swmtool;
+	av[1] = (char *)"place";
+	av[2] = w_world;
+	av[3] = (char *)"--phrase";
+	av[4] = (char *)"--world-file";
+	av[5] = wfr;
+	av[6] = w_passwords;
+	av[7] = pf;
+	av[8] = w_new;
+	av[9] = nf;
+	av[10] = w_esp;
+	av[11] = p;
+	av[12] = (char *)"/dev/null";
+	av[13] = (char *)"backups";
+	av[14] = (char *)users[0];
+	av[15] = NULL;
+	tl.b = b;
+	tl.run = av_run;
+	tl.arg = av;
+	tl.typed = typed;
+	tl.ntyped = 1;
+	/* Another world's master on this box: refused, nothing written. */
+	typed[0] = words[1];
+	h0 = dev_hash(p);
+	rc = ok ? tty_passwords(&tl) : -1;
+	ok = ok && rc == 1 && strstr(tl.err, "another world on this box "
+	    "holds the world's keys") != NULL && dev_hash(p) == h0 &&
+	    h0 != 0 && conf_images_in(oconf, store, 1);
+	if (!ok)
+		printf("\n    refusal: exit %d; stdout:\n%s    stderr:\n%s", rc,
+		    tl.out, tl.err);
+	/*
+	 * The dead box's world, cut off before keys.wrap: the install's
+	 * still, the journal and what it made there (the world's kernel
+	 * store among it) for the reclaim.  Then cut off past keys.wrap,
+	 * the reclaim's first: the world's, the install's blobs left, the
+	 * journal there.  Then run again, the reclaim's: its own already,
+	 * each image said.
+	 */
+	av[5] = wfo;
+	typed[0] = words[0];
+	(void)snprintf(ad, sizeof(ad), "%s/%s", store, PROVISION_ADDING);
+	ok = ok && keys_blob_name(mo, KEYS_BLOB_KERNELS, NULL, kn) == 0 &&
+	    snprintf(ks, sizeof(ks), "%s/%s", store, kn) > 0;
+	(void)setenv("SWM_CRASH", "before", 1);
+	rc = ok ? tty_passwords(&tl) : -1;
+	ok = ok && rc == 9 && access(ad, F_OK) == 0 && access(ks, F_OK) == 0 &&
+	    mount(p, esp, "vfat", MS_RDONLY, NULL) == 0;
+	ok = ok && unwrap(esp, users[0], passes[0], got) == 0 &&
+	    memcmp(got, mn, sizeof(got)) == 0;
+	(void)umount(esp);
+	(void)setenv("SWM_CRASH", "after", 1);
+	rc = ok ? tty_passwords(&tl) : -1;
+	(void)unsetenv("SWM_CRASH");
+	ok = ok && rc == 9 && access(ad, F_OK) == 0 &&
+	    mount(p, esp, "vfat", MS_RDONLY, NULL) == 0;
+	ok = ok && unwrap(esp, users[0], passes[0], got) == 0 &&
+	    memcmp(got, mo, sizeof(got)) == 0 && open_blob(esp, mn,
+	    KEYS_BLOB_CONFIG, users[0], cb, sizeof(cb)) > 0;
+	(void)umount(esp);
+	if (!ok)
+		printf("\n    cut off: exit %d; stdout:\n%s    stderr:\n%s", rc,
+		    tl.out, tl.err);
+	rc = ok ? tty_passwords(&tl) : -1;
+	ok = ok && rc == 0 && strstr(tl.out, "place world: the world is its "
+	    "own already.  Its images") != NULL &&
+	    strstr(tl.out, "--session ") != NULL;
+	if (!ok)
+		printf("\n    restore: exit %d; stdout:\n%s    stderr:\n%s", rc,
+		    tl.out, tl.err);
+	ok = ok && mount(p, esp, "vfat", MS_RDONLY, NULL) == 0;
+	ok = ok && unwrap(esp, users[0], passes[0], got) == 0 &&
+	    memcmp(got, mo, sizeof(got)) == 0 && unwrap(esp, users[1],
+	    passes[1], got) == 0 && memcmp(got, mo, sizeof(got)) == 0 &&
+	    unwrap(esp, users[2], passes[2], got) == 0 && memcmp(got, mr,
+	    sizeof(got)) == 0;
+	ok = ok && (n = open_blob(esp, mo, KEYS_BLOB_CONFIG, users[1], cb,
+	    sizeof(cb))) > 0 && keys_config_parse(cb, (size_t)n, &cfg) == 0 &&
+	    cfg.len[KEYS_CONFIG_CONF] == strlen(conf) &&
+	    memcmp(cfg.f[KEYS_CONFIG_CONF], conf, strlen(conf)) == 0 &&
+	    cfg.len[KEYS_CONFIG_HOST] == 7 &&
+	    memcmp(cfg.f[KEYS_CONFIG_HOST], "deadbox", 7) == 0 &&
+	    open_blob(esp, mo, KEYS_BLOB_HOME, NULL, hb, sizeof(hb)) ==
+	    KEYS_HOME_KEY_LEN && memcmp(hb, hk, sizeof(hk)) == 0 &&
+	    open_blob(esp, mo, KEYS_BLOB_DISK, NULL, db, sizeof(db)) ==
+	    KEYS_DISK_KEY_LEN && memcmp(db, disk, sizeof(disk)) == 0 &&
+	    open_blob(esp, mn, KEYS_BLOB_CONFIG, users[0], cb, sizeof(cb)) <
+	    0 && open_blob(esp, mn, KEYS_BLOB_DISK, NULL, db, sizeof(db)) < 0;
+	(void)umount(esp);
+	memset(&rec, 0, sizeof(rec));
+	ok = ok && (n = open_blob(store, mo, KEYS_BLOB_PLACE, NULL, rb,
+	    sizeof(rb))) > 0 && keys_place_rec_parse(rb, (size_t)n, &rec) ==
+	    0 && rec.kind == KEYS_PLACE_NONE && rec.settings.speed == 3 &&
+	    rec.settings.tap == KEYS_SET_ON && rec.wifi[0].ssid_len == 4 &&
+	    memcmp(rec.wifi[0].ssid, "home", 4) == 0 &&
+	    strcmp(rec.wifi[0].pass, "wifipass") == 0;
+	(void)snprintf(p, sizeof(p), "%s/%s", store, PROVISION_ADDING);
+	ok = ok && conf_images_in(conf, store, 1) &&
+	    conf_images_in(oconf, store, 0) && access(p, F_OK) != 0;
+	/* Its VM kernels, rescue's laid under its master; the install's gone. */
+	at("rel/" APPLIANCE_KERNELS_NAME "/index", p, sizeof(p));
+	ix = slurp(p, &ixlen);
+	ok = ok && ix != NULL && kernels_laid(store, mo, ix, ixlen) &&
+	    keys_blob_name(mn, KEYS_BLOB_KERNELS, NULL, kn) == 0 &&
+	    snprintf(p, sizeof(p), "%s/%s", store, kn) > 0 &&
+	    access(p, F_OK) != 0;
+	free(ix);
+	/* Again: its own already, nothing written. */
+	(void)snprintf(p, sizeof(p), "%sp1", dev);
+	h0 = dev_hash(p);
+	rc = ok ? tty_passwords(&tl) : -1;
+	ok = ok && rc == 0 && strstr(tl.out, "the world is its own already") !=
+	    NULL && dev_hash(p) == h0;
+	if (!ok)
+		printf("\n    again: exit %d; stdout:\n%s    stderr:\n%s", rc,
+		    tl.out, tl.err);
+	(void)unsetenv("SWM_EFI");
+	(void)unsetenv("SWM_SWMDATA");
+	(void)unsetenv("SWM_STORE");
+	(void)unsetenv("SWM_FILL");
+	if (mounted)
+		dom0_umount(smnt, &dcs);
+	loop_free(dev);
+	explicit_bzero(&st, sizeof(st));
+	explicit_bzero(&rec, sizeof(rec));
+	explicit_bzero(&cfg, sizeof(cfg));
+	explicit_bzero(cb, sizeof(cb));
+	explicit_bzero(rb, sizeof(rb));
+	explicit_bzero(words, sizeof(words));
+	explicit_bzero(mn, sizeof(mn));
+	explicit_bzero(mo, sizeof(mo));
+	explicit_bzero(mr, sizeof(mr));
+	explicit_bzero(got, sizeof(got));
+	explicit_bzero(hk, sizeof(hk));
+	explicit_bzero(hb, sizeof(hb));
+	explicit_bzero(disk, sizeof(disk));
+	explicit_bzero(db, sizeof(db));
+	if (ok && no_mappers())
+		PASS();
+	else
+		FAILM("the world is not the dead box's, or a refusal wrote");
 }
 
 /* ---- swmtool share: new, leave, on an install with no share -------- */
@@ -7237,8 +7646,9 @@ world_legs(char *espdev, const char *efi, const char *store)
 		puts_to(pw, "marco wrongpass9\n", 0600);
 		wv[3] = pw;
 		ok = ok && script_run("lwr", "add\n", "fill", wv) != 0 &&
-		    logged("lwr", "reclaim: a world added and cut off before "
-		    "keys.wrap") && lstat(j, &sb) != 0 && errno == ENOENT &&
+		    logged("lwr", "reclaim: a change of worlds cut off "
+		    "before keys.wrap") && lstat(j, &sb) != 0 &&
+		    errno == ENOENT &&
 		    entries(efi, espdev) == ne && entries(store, NULL) == ns &&
 		    slots_of(espdev, efi) == n1;
 		/* The store's one time, though the world was refused. */
@@ -14286,8 +14696,7 @@ install_loop(struct built *b)
 		 */
 		TEST("each world's kernel store: its name and key, the kernels");
 		{
-			char	nm[KEYS_BLOB_NAME_LEN + 1], st[300], km[600];
-			char	ix[600];
+			char	nm[KEYS_BLOB_NAME_LEN + 1], st[300], ix[600];
 			uint8_t	*want;
 			size_t	 wlen;
 
@@ -14304,24 +14713,7 @@ install_loop(struct built *b)
 				    (uint64_t)sb.st_size == bytes &&
 				    sb.st_mtim.tv_sec == esp_t.tv_sec &&
 				    sb.st_mtim.tv_nsec == esp_t.tv_nsec &&
-				    keys_data_key(master[k], nm, key) == 0 &&
-				    dom0_mount(img, key, "kern", &dci, home,
-				    sizeof(home)) == 0;
-				if (!ok)
-					break;
-				(void)snprintf(km, sizeof(km), "%s/"
-				    KERNELS_DIR "/index", home);
-				got = slurp(km, &glen);
-				ok = got != NULL && glen == wlen &&
-				    memcmp(got, want, wlen) == 0;
-				free(got);
-				(void)snprintf(km, sizeof(km), "%s/"
-				    KERNELS_DIR ".new", home);
-				ok = ok && access(km, F_OK) != 0;
-				(void)snprintf(km, sizeof(km), "%s/"
-				    KERNELS_DIR, home);
-				ok = ok && entries_of(km) == 4;
-				dom0_umount(home, &dci);
+				    kernels_laid(st, master[k], want, wlen);
 			}
 			free(want);
 		}
@@ -14623,6 +15015,7 @@ install_loop(struct built *b)
 		explicit_bzero(rkey, sizeof(rkey));
 
 		share_legs();
+		rekey_legs(b);
 		share_wizard_legs();
 		session_legs();
 

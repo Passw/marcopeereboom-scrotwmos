@@ -246,11 +246,11 @@ int	provision_place_put(int storefd, int placefd,
 	    const uint8_t master[KEYS_MASTER_LEN], const char *session,
 	    const struct keys_place_rec *r, const struct timespec ts[2]);
 /*
- * A world added and cut off before its keys.wrap (a crash, a power cut):
+ * A change of worlds cut off before its keys.wrap (a crash, a power cut):
  * the store's journal PROVISION_ADDING names its files and keys.wrap's
  * bytes then.  keys.wrap on espfd byte for byte as it was: the files are
- * removed, said; any other: the add landed, or something since changed
- * it, and the journal alone goes.  1 when it removed a journal, 0 when
+ * removed, said; any other: the change landed, or something since
+ * changed it, and the journal alone goes.  1 when it removed a journal, 0 when
  * there was none, -1 said (one that does not parse is left).
  * PROVISION_CRASH_BEFORE and _AFTER (a test's hook, crash_test) end the
  * add just before keys.wrap's rename, or just after it.
@@ -258,7 +258,48 @@ int	provision_place_put(int storefd, int placefd,
 #define PROVISION_ADDING	".adding"
 #define PROVISION_CRASH_BEFORE	1
 #define PROVISION_CRASH_AFTER	2
-int	provision_reclaim(int espfd, int storefd);
+/*
+ * Names of files under the ESP, the store and swmdata's SESSION_GPU_DIR,
+ * as a journal holds them: blob names, image labels, GPU records.
+ */
+#define PROVISION_NAMES_MAX	256
+struct provision_names {
+	const char	*esp[PROVISION_NAMES_MAX];
+	size_t		 nesp;
+	const char	*store[PROVISION_NAMES_MAX];
+	size_t		 nstore;
+	const char	*gpu[PROVISION_NAMES_MAX];
+	size_t		 ngpu;
+};
+/* 1 when a world's blob of kind lives in the store, 0 on the ESP. */
+int	provision_blob_in_store(int kind);
+/*
+ * The blobs of a world of master: each of its nslot slots' boot image
+ * and config (user[] its usernames), its disk and home keys and its
+ * record; with PROVISION_W_SHARE its share's, _SWAP its swap key,
+ * _KERNELS its kernel store.  Each named into names from *nn on, and
+ * listed in l by where it lives.  0, or -1 (more than names or l hold).
+ */
+#define PROVISION_W_SHARE	0x1
+#define PROVISION_W_SWAP	0x2
+#define PROVISION_W_KERNELS	0x4
+int	provision_world_names(const uint8_t master[KEYS_MASTER_LEN],
+	    const char *const user[], size_t nslot, int with,
+	    char names[][KEYS_BLOB_NAME_LEN + 1], size_t *nn,
+	    struct provision_names *l);
+/*
+ * The journal of a change keys.wrap commits, with keys.wrap as it is now,
+ * written whole into the store: made, the files about to be made, which
+ * provision_reclaim removes if keys.wrap is not written after; gone (NULL
+ * none), the files the change leaves behind, which it removes once keys.wrap
+ * is next (KEYS_WRAP_WIRE_LEN bytes), the one the change writes: any other
+ * keys.wrap, and it removes nothing.  0, or -1 said.
+ */
+int	provision_adding(int espfd, int storefd,
+	    const struct provision_names *made,
+	    const struct provision_names *gone, const uint8_t *next);
+/* gpufd: swmdata's SESSION_GPU_DIR, or -1 (its records stay, said). */
+int	provision_reclaim(int espfd, int storefd, int gpufd);
 /* Now, as an install stamp: whole seconds, rounded down to even. */
 int	provision_now(struct timespec *ts);
 /*

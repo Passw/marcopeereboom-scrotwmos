@@ -1133,7 +1133,8 @@ test_world(void)
 	memcpy(g, f, sizeof(f));
 	g[8] ^= 2;
 	tally_check(keys_world_open(g, sizeof(g), home, NULL, got, &gen, out,
-	    sizeof(out), &n) == -1, "world: another version refused");
+	    sizeof(out), &n) == -2 && is_zero(got, sizeof(got)), "world: "
+	    "another version refused, said another release's (-2)");
 	memcpy(g, f, sizeof(f));
 	g[12] = 1;
 	tally_check(keys_world_open(g, sizeof(g), home, NULL, got, &gen, out,

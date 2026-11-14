@@ -498,7 +498,7 @@ else
 	travel() {
 		FAIL_ON_SKIP=1 OVMF=$OVMF OVMF_VARS=$OVMF_VARS TRAVEL_ONLY=$1 \
 		    TRAVEL_NEWBOX=${NEWBOX:-} sh "$REPO/scripts/appliance/slot.sh" \
-		    sudo -n --preserve-env=SWM_WPASS1,SWM_WPASS3,SWM_WPASS4,OVMF,OVMF_VARS,FAIL_ON_SKIP,TRAVEL_ONLY,TRAVEL_NEWBOX \
+		    sudo -n --preserve-env=SWM_WPASS1,SWM_WPASS2,SWM_WPASS3,SWM_WPASS4,OVMF,OVMF_VARS,FAIL_ON_SKIP,TRAVEL_ONLY,TRAVEL_NEWBOX \
 		    "$BUILD/regress/test_travel" "$W/$2.img" "$OUTDIR/$2"
 	}
 	echo "run-install-proof: phase 2 -- disk, stick, travel and travel-net at once, each on a copy of the disk"

@@ -111,6 +111,18 @@
  *   sameback  the nfs disk takes its own place's copy of 18 back, older
  *             than its home.  25: the first point is that copy, copies go
  *             on, and the disk's points are still there, 19's as it was
+ *   dr        (doc/design-points-later.md, F; swmtool.8, "A dead box, a
+ *             new box") the nfs disk the dead box, copies of the second
+ *             install made before newbox boots it the new one.  Its
+ *             phrase written down off the dead box (place phrase, on a
+ *             terminal).  One copy made the world's by the phrase and its
+ *             copies listed by it; the other by the password, the phrase's
+ *             first words shown and taken, each image with a copy
+ *             restored at its newest (ab's home and, copied at 25, its
+ *             root), each with none said (box's and the VMs': no place),
+ *             and booted (29): its home the copy, the sessions whose
+ *             images are empty refused, saying so, a copy taken to the
+ *             place and read back; newbox's install, booted, refused
  *
  * Every boot is checked by its exit, its log's wanted lines and its
  * forbidden ones; a leg not reached is a failure (tally's fixed plan),
@@ -124,11 +136,13 @@
  *
  * usage: test_travel IMG OUTDIR
  *   env: SWM_WPASS1  the first world's (marco's) password
+ *        SWM_WPASS2  its slot B's (marcob), the dr leg's
  *        SWM_WPASS3  the decoy's
  *        SWM_WPASS4  rescue's
  *        OVMF, OVMF_VARS  the firmware and its vars template
  *        TRAVEL_NEWBOX  the second install's disk, written by the leg
- *        TRAVEL_ONLY=nfs  the nfs, nonet, smb and newbox legs alone
+ *        TRAVEL_ONLY=nfs  the nfs, nonet, smb, newbox, sameback and dr
+ *                         legs alone
  *        TRAVEL_ONLY=local  every leg but those, the two halves
  *                         apart run at once on copies of one disk
  */
@@ -149,6 +163,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pty.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -159,10 +174,11 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PLAN		17
-#define BOOTS		29
+#define PLAN		18
+#define BOOTS		30
 #define QZ_BOOT		27		/* the quiesce's: an hour passes in it */
 #define ROOT_BOOT	28		/* the root's copy to the place */
+#define DR_BOOT		29		/* dr: the dead box's world, restored */
 #define SMB_BOOT	20		/* the smb leg's first */
 #define SMB_END		24		/* past its last */
 #define BOOT_S		900	/* a boot's deadline: qemu_console's own is 300 */
@@ -180,10 +196,11 @@
 #define F6_SPAWNED	"'date -u +%Y%m%dT%HZ >> \"$HOME/travel.log\"'"
 #define F5_SPAWNED	"'cat /points/open/travel.log > "
 
-static const char	*img, *outdir, *pass1, *pass3, *pass4, *ovmf;
+static const char	*img, *outdir, *pass1, *pass2, *pass3, *pass4, *ovmf;
 static const char	*ovmf_vars, *bplace;	/* bplace: the boot's place */
 static char		 w[PATH_MAX], place[PATH_MAX + 32], pwf[PATH_MAX + 32];
 static char		 place2[PATH_MAX + 32], pwf4[PATH_MAX + 32];
+static char		 pwnew[PATH_MAX + 32];	/* place world's slot B line */
 static char		 driver[PATH_MAX + 32], keys_open[PATH_MAX + 32];
 static char		 swmtool[PATH_MAX + 32], tree[PATH_MAX];
 static char		 hours[BOOTS][16];
@@ -308,18 +325,24 @@ on_path(const char *name, char *out, size_t len)
 
 /*
  * argv run, its stdout and stderr into out (truncated; NULL /dev/null),
- * PATH and the extra env lines its environment, within secs: its exit
- * status, 1000 past the deadline or killed, -1 not started.
+ * PATH and the extra env lines its environment, within secs.  With tty
+ * its stdin and stdout are a pty's slave, a person at a terminal; typed
+ * (NULL none) is its input, typed before it asks (so never at an
+ * echo-off prompt, which flushes it), on the pty or else a pipe.  Its
+ * exit status, 1000 past the deadline or killed, -1 not started.
  */
 static int
-cmd(const char *const *argv, const char *const *env, const char *out,
-    int secs)
+cmd_typed(const char *const *argv, const char *const *env, const char *out,
+    int secs, const char *typed, int tty)
 {
 	struct e2e_child	 c;
 	char			 path[512], *envp[16], exe[PATH_MAX];
+	char			 buf[4096];
 	const char		*av[96];
 	pid_t			 pid;
-	int			 fd = -1, pfd, st, n = 0;
+	ssize_t			 r;
+	int			 fd = -1, pfd, st, n = 0, m = -1, sl = -1;
+	int			 pp[2] = { -1, -1 };
 
 	for (st = 0; argv[st] != NULL && st < 95; st++)
 		av[st] = argv[st];
@@ -337,34 +360,82 @@ cmd(const char *const *argv, const char *const *env, const char *out,
 	if (out != NULL && (fd = open(out, O_WRONLY | O_CREAT | O_TRUNC |
 	    O_CLOEXEC, 0600)) < 0)
 		return (-1);
+	st = -1;
+	/* What is typed waits in the pty's or the pipe's buffer. */
+	if (tty) {
+		if (openpty(&m, &sl, NULL, NULL, NULL) != 0)
+			goto out;
+		if (fcntl(m, F_SETFD, FD_CLOEXEC) != 0 ||
+		    fcntl(sl, F_SETFD, FD_CLOEXEC) != 0)
+			goto out;
+		if (typed != NULL && write(m, typed, strlen(typed)) !=
+		    (ssize_t)strlen(typed))
+			goto out;
+	} else if (typed != NULL) {
+		if (pipe2(pp, O_CLOEXEC) != 0)
+			goto out;
+		if (write(pp[1], typed, strlen(typed)) !=
+		    (ssize_t)strlen(typed))
+			goto out;
+		(void)close(pp[1]);
+		pp[1] = -1;
+	}
 	memset(&c, 0, sizeof(c));
 	c.argv = (char *const *)(uintptr_t)av;
 	c.envp = envp;
 	c.netns = -1;
-	c.out = fd;
-	c.in = -1;
-	pid = e2e_spawn(&c, &pfd);
-	if (fd >= 0) {
-		(void)close(fd);
-		give(out);
-	}
-	if (pid == -1)
-		return (-1);
+	c.out = sl >= 0 ? sl : fd;
+	c.in = sl >= 0 ? sl : pp[0];
+	if ((pid = e2e_spawn(&c, &pfd)) == -1)
+		goto out;
 	if (pfd == -1) {
 		(void)kill(pid, SIGKILL);
 		while (waitpid(pid, &st, 0) == -1 && errno == EINTR)
 			;
-		return (1000);
+		st = 1000;
+		goto out;
 	}
 	if (e2e_pidfd_wait(pfd, secs * 1000) != 0) {
 		(void)e2e_stop(pid, pfd, 5000);
 		(void)close(pfd);
-		return (1000);
+		st = 1000;
+		goto out;
 	}
 	(void)close(pfd);
 	while (waitpid(pid, &st, 0) == -1 && errno == EINTR)
 		;
-	return (WIFEXITED(st) ? WEXITSTATUS(st) : 1000);
+	st = WIFEXITED(st) ? WEXITSTATUS(st) : 1000;
+out:
+	/*
+	 * The pty's: what it wrote, read once the child is done, never
+	 * waiting: a process left holding the slave keeps it open.
+	 */
+	if (sl >= 0)
+		(void)close(sl);
+	if (m >= 0)
+		(void)fcntl(m, F_SETFL, O_NONBLOCK);
+	while (m >= 0 && (r = read(m, buf, sizeof(buf))) > 0)
+		if (fd >= 0 && write(fd, buf, (size_t)r) != r)
+			break;
+	if (m >= 0)
+		(void)close(m);
+	if (pp[0] >= 0)
+		(void)close(pp[0]);
+	if (pp[1] >= 0)
+		(void)close(pp[1]);
+	if (fd >= 0) {
+		(void)close(fd);
+		give(out);
+	}
+	return (st);
+}
+
+/* cmd_typed's, nothing typed. */
+static int
+cmd(const char *const *argv, const char *const *env, const char *out,
+    int secs)
+{
+	return (cmd_typed(argv, env, out, secs, NULL, 0));
 }
 
 /* A command's first line of output into buf: 0, or -1. */
@@ -423,6 +494,15 @@ part_named(const char *dev, const char *name, char *out, size_t len)
 		e2e_sleep(100);
 	}
 	return (-1);
+}
+
+/* dst a copy of the disk src, its blocks shared where it can: 0, or -1. */
+static int
+disk_copy(const char *src, const char *dst)
+{
+	return (cmd((const char *[]){ "cp", "--reflink=auto",
+	    "--sparse=always", src, dst, NULL }, NULL, NULL, CMD_S) != 0 ?
+	    -1 : 0);
 }
 
 /*
@@ -660,36 +740,64 @@ acct_file(char *path, size_t len)
 	return (close(fd));
 }
 
-/* The network place made the world's by rescue, its backup VM on tap2. */
-static const char	*place_fault;	/* SWM_FAULT for the next run */
-static const char	*place_flag;	/* an option for the next run */
+/*
+ * A place_tool_net run's: SWM_FAULT, the options before the place, what
+ * is typed (on a terminal with tty), and the out file it names.
+ */
+struct place_run {
+	const char		*fault;
+	const char *const	*opts;
+	const char		*typed;
+	int			 tty;
+	char			 out[PATH_MAX + 32];
+};
 
+/*
+ * The network place, rescue's way, its backup VM on tap2: verb init (made
+ * the world's), restore (hour h's copy taken back) or world (the dead
+ * box's world made this disk's), r the run's (NULL: none).  0 when it
+ * did as want says ("!..." a refusal saying ...), else -1.
+ */
 static int
-place_tool_net(const struct netleg *l, const char *h, const char *want)
+place_tool_net(const struct netleg *l, const char *verb, const char *h,
+    struct place_run *r, const char *want)
 {
-	struct disk	 d;
-	char		 out[PATH_MAX + 32], st[PATH_MAX + 64];
-	char		 efi[PATH_MAX + 64], fault[64];
-	char		 vl[PATH_MAX + 64], ac[PATH_MAX + 32];
-	const char	*av[24];
-	int		 rc, n = 0;
+	static struct place_run	 none;
+	struct disk		 d;
+	char			 st[PATH_MAX + 64], efi[PATH_MAX + 64];
+	char			 fault[64], vl[PATH_MAX + 64];
+	char			 sw[PATH_MAX + 64];
+	char			 ac[PATH_MAX + 32];
+	const char		*av[32];
+	size_t			 n = 0, k;
+	int			 rc;
 
-	(void)snprintf(out, sizeof(out), "%s/place-%s-%s%s.out", outdir,
-	    h != NULL ? "restore" : "init", l->name, place_fault != NULL ?
-	    "-fault" : "");
-	(void)snprintf(fault, sizeof(fault), "SWM_FAULT=%s", place_fault !=
-	    NULL ? place_fault : "");
-	place_fault = NULL;
+	if (r == NULL) {
+		memset(&none, 0, sizeof(none));
+		r = &none;
+	}
+	(void)snprintf(r->out, sizeof(r->out), "%s/place-%s-%s%s.out", outdir,
+	    verb, l->name, r->fault != NULL ? "-fault" : "");
+	(void)snprintf(fault, sizeof(fault), "SWM_FAULT=%s", r->fault !=
+	    NULL ? r->fault : "");
 	(void)snprintf(st, sizeof(st), "SWM_STORE=%s/sd/images", w);
+	(void)snprintf(sw, sizeof(sw), "SWM_SWMDATA=%s/sd", w);
 	(void)snprintf(efi, sizeof(efi), "SWM_EFI=%s/efi", w);
 	(void)snprintf(vl, sizeof(vl), "%s/vm.log", w);
+	for (k = 0; r->opts != NULL && r->opts[k] != NULL; k++)
+		;
+	/* The fixed 15 (an SMB account's two), the options, four, a NULL. */
+	if (15 + k + 4 + 1 > sizeof(av) / sizeof(av[0])) {
+		printf("    place %s: %zu options, too many\n", verb, k);
+		return (-1);
+	}
 	if (l->smb && acct_file(ac, sizeof(ac)) != 0)
 		return (-1);
-	if (disk_open(&d, 1, 0, out) != 0)
+	if (disk_open(&d, 1, 0, r->out) != 0)
 		return (-1);
 	av[n++] = swmtool;
 	av[n++] = "place";
-	av[n++] = h != NULL ? "restore" : "init";
+	av[n++] = verb;
 	av[n++] = "--tree";
 	av[n++] = tree;
 	av[n++] = "--vmlog";
@@ -706,18 +814,21 @@ place_tool_net(const struct netleg *l, const char *h, const char *want)
 		av[n++] = "--account";
 		av[n++] = ac;
 	}
-	if (place_flag != NULL)
-		av[n++] = place_flag;
-	place_flag = NULL;
-	av[n++] = h != NULL ? h : WORLD;
+	for (k = 0; r->opts != NULL && r->opts[k] != NULL; k++)
+		av[n++] = r->opts[k];
+	if (strcmp(verb, "init") == 0)
+		av[n++] = WORLD;
+	else if (strcmp(verb, "restore") == 0)
+		av[n++] = h;
 	av[n++] = l->addr;
 	av[n++] = l->path;
-	if (h != NULL)
+	if (strcmp(verb, "init") != 0)
 		av[n++] = WORLD;
 	av[n] = NULL;
-	rc = cmd(av, (const char *[]){ st, efi, fault, NULL }, out, CMD_S);
-	rc = want[0] == '!' ? (rc != 0 && has(out, want + 1) ? 0 : -1) :
-	    rc == 0 && has(out, want) ? 0 : -1;
+	rc = cmd_typed(av, (const char *[]){ st, sw, efi, fault, NULL }, r->out,
+	    CMD_S, r->typed, r->tty);
+	rc = want[0] == '!' ? (rc != 0 && has(r->out, want + 1) ? 0 : -1) :
+	    rc == 0 && has(r->out, want) ? 0 : -1;
 	disk_close(&d);
 	return (rc);
 }
@@ -969,12 +1080,14 @@ read_back(void)
 		npts++;
 	}
 	free(c);
-	/* vm1's disk's points: in its session's directory, its hours. */
+	/*
+	 * vm1's disk's points: in its session's directory, its hours; none
+	 * when it never ran (the dr leg's, its disk empty).
+	 */
 	nvmpts = 0;
-	if (cmd((const char *[]){ keys_open, "-p", esp, WORLD, imgs,
+	c = cmd((const char *[]){ keys_open, "-p", esp, WORLD, imgs,
 	    VM_SESSION, NULL }, (const char *[]){ penv, NULL }, list,
-	    CMD_S) != 0 || (c = slurp(list)) == NULL)
-		goto out;
+	    CMD_S) == 0 ? slurp(list) : NULL;
 	for (l = c; l != NULL && *l != '\0' && nvmpts < (int)(sizeof(vmpts) /
 	    sizeof(vmpts[0])); l = e != NULL ? e + 1 : NULL) {
 		e = strchr(l, '\n');
@@ -1128,6 +1241,9 @@ hour_of(int k)
 		return (t0 + 30 * 3600 - 360);
 	if (k == ROOT_BOOT)
 		return (t0 + 31 * 3600);
+	/* An hour past sameback's (25), the last on the NFS place. */
+	if (k == DR_BOOT)
+		return (hour_of(SMB_BOOT + 5) + 3600);
 	if (k < SMB_BOOT)
 		return (t0 + (time_t)k * 3600);
 	return (d + (time_t)day[k - SMB_BOOT] * 86400 +
@@ -1240,7 +1356,7 @@ boot(int k, const char *user, const char *pass, const char *done,
 	av[n++] = "--done";
 	av[n++] = done;
 	av[n++] = "--nogo";
-	av[n++] = "launch failed";
+	av[n++] = "session ab: launch failed";
 	av[n++] = "--timeout";
 	av[n++] = "300";
 	/*
@@ -1522,6 +1638,67 @@ smb_why(char *why, size_t len)
 	}
 }
 
+/* copy_boot_why's pre when every session launches. */
+static const char *const up_all[] = { "--until", "session vm3: launched",
+    NULL };
+
+/*
+ * Boot k on the network place, its home restored from the copy whose
+ * text is was: pre its steps once every session is up or refused (and
+ * each refused one's band dismissed, or the press is the band's); want
+ * its wanted lines, the press made, a copy taken, and with root ab's
+ * root's copy after (the dr leg restores it).
+ * Then the disk read back (npts its points): its point of k's hour is the
+ * copy, and the NFS copy of that hour is that point.  *why empty when so.
+ */
+static void
+copy_boot_why(int k, const char *const *pre, int root,
+    const char *const *want, const char *was, char *why, size_t len)
+{
+	static const char *const	press[] = { "--key", "meta_l shift f6",
+	    "--until", F6_SPAWNED, "--until", "monitor: place: copied", NULL };
+	static const char *const	ab_root[] = { "--until",
+	    "monitor: place (root): the copy is being written", "--within",
+	    "600", "--until", "monitor: place (ab, root): copied", NULL };
+	const char *const	*part[] = { pre, press, root ? ab_root : NULL };
+	const char		*t, *steps[32] = { "--tap", NETPLACE_TAP1 };
+	char			*c = NULL;
+	int			 r, n = 2;
+	size_t			 p;
+
+	for (p = 0; p < sizeof(part) / sizeof(part[0]); p++)
+		for (; part[p] != NULL && *part[p] != NULL; part[p]++) {
+			if (n == 30) {
+				(void)snprintf(why, len, "boot %d: too many "
+				    "steps", k);
+				return;
+			}
+			steps[n++] = *part[p];
+		}
+	steps[n++] = "--powerdown";
+	steps[n] = NULL;
+	boot(k, WORLD, pass1, "session ab: launched", 0, steps, want,
+	    (const char *[]){ "no network for the backup VM", "not there",
+	    "the copy child died", NULL });
+	(void)snprintf(why, len, "%s", boot_why(k));
+	npts = 0;
+	if (why[0] == '\0' && read_back() != 0)
+		(void)snprintf(why, len, "the disk read back (see read.out)");
+	if (why[0] != '\0')
+		return;
+	if ((t = point_text(hours[k])) == NULL)
+		(void)snprintf(why, len, "no point of %s", hours[k]);
+	else if (strcmp(t, was) != 0)
+		(void)snprintf(why, len, "the first point is not the copy");
+	else if ((r = place_read_net(&nfs_leg_of, hours[k], &c)) != 0)
+		(void)snprintf(why, len, "the NFS copy of %s: %s", hours[k],
+		    r > 0 ? "none" : "the open failed");
+	else if (strcmp(c, t) != 0)
+		(void)snprintf(why, len, "the NFS copy of %s is not its point",
+		    hours[k]);
+	free(c);
+}
+
 /*
  * The newbox leg: *why empty when it did as it should.  hours[18], the
  * NFS leg's last, a delta: the copy's text read off the place first.
@@ -1529,11 +1706,13 @@ smb_why(char *why, size_t len)
 static void
 newbox_why(char *why, size_t len)
 {
-	const char	*t, *box = getenv("TRAVEL_NEWBOX");
-	char		*was = NULL, *c = NULL;
-	int		 r;
+	static const char *const remake[] = { "--remake-homes", NULL };
+	struct place_run	 pr;
+	const char		*box = getenv("TRAVEL_NEWBOX");
+	char			*was = NULL;
 
 	why[0] = '\0';
+	memset(&pr, 0, sizeof(pr));
 	if (box == NULL || access(box, W_OK) != 0) {
 		(void)snprintf(why, len, "no second install (TRAVEL_NEWBOX)");
 		return;
@@ -1564,22 +1743,22 @@ newbox_why(char *why, size_t len)
 	 * redone whole, the box's own point gone, none left that opens
 	 * under no key.
 	 */
-	if (place_tool_net(&nfs_leg_of, hours[18],
+	if (place_tool_net(&nfs_leg_of, "restore", hours[18], NULL,
 	    "!session box: no copy of its home on the place") != 0) {
 		(void)snprintf(why, len, "the restore not refused for box's "
 		    "home (see place-restore-nfs.out)");
 		goto out;
 	}
-	place_fault = "restore-mid";
-	place_flag = "--remake-homes";
-	if (place_tool_net(&nfs_leg_of, hours[18],
+	pr.fault = "restore-mid";
+	pr.opts = remake;
+	if (place_tool_net(&nfs_leg_of, "restore", hours[18], &pr,
 	    "!stopped between the points and the key") != 0) {
 		(void)snprintf(why, len, "the restore did not stop at the "
 		    "hook (see place-restore-nfs-fault.out)");
 		goto out;
 	}
-	place_flag = "--remake-homes";
-	if (place_tool_net(&nfs_leg_of, hours[18],
+	pr.fault = NULL;
+	if (place_tool_net(&nfs_leg_of, "restore", hours[18], &pr,
 	    "session box: its home made anew under the new key") != 0) {
 		(void)snprintf(why, len, "the restore (see "
 		    "place-restore-nfs.out)");
@@ -1592,40 +1771,19 @@ newbox_why(char *why, size_t len)
 		    "s");
 		goto out;
 	}
-	boot(24, WORLD, pass1, "session ab: launched", 0,
-	    (const char *[]){ "--tap", NETPLACE_TAP1, "--until",
-	    "session vm3: launched", "--key", "meta_l shift f6", "--until",
-	    F6_SPAWNED,
-	    "--until", "monitor: place: copied", "--powerdown", NULL },
-	    (const char *[]){ "monitor: points: a point taken",
-	    "session box: launched", "monitor: place: copied", NULL },
-	    (const char *[]){ "no network for the backup VM", "not there",
-	    "the copy child died", NULL });
-	(void)snprintf(why, len, "%s", boot_why(24));
-	npts = 0;
-	if (why[0] == '\0' && read_back() != 0)
-		(void)snprintf(why, len, "the disk read back (see read.out)");
+	copy_boot_why(24, up_all, 0, (const char *[]){
+	    "monitor: points: a point taken", "session box: launched",
+	    "monitor: place: copied", NULL }, was, why, len);
 	if (why[0] != '\0')
 		goto out;
-	if ((t = point_text(hours[24])) == NULL)
-		(void)snprintf(why, len, "no point of %s", hours[24]);
-	else if (npts != 1)
+	if (npts != 1)
 		(void)snprintf(why, len, "%d points, not the copy's alone",
 		    npts);
-	else if (strcmp(t, was) != 0)
-		(void)snprintf(why, len, "the first point is not the copy");
-	else if ((r = place_read_net(&nfs_leg_of, hours[24], &c)) != 0)
-		(void)snprintf(why, len, "the NFS copy of %s: %s", hours[24],
-		    r > 0 ? "none" : "the open failed");
-	else if (strcmp(c, t) != 0)
-		(void)snprintf(why, len, "the NFS copy of %s is not its point",
-		    hours[24]);
-	else if (place_tool_net(&smb_leg_of, hours[21],
+	else if (place_tool_net(&smb_leg_of, "restore", hours[21], NULL,
 	    "!the session has a place") != 0)
 		(void)snprintf(why, len, "another place not refused (see "
 		    "place-restore-smb.out)");
 out:
-	free(c);
 	free(was);
 }
 
@@ -1639,8 +1797,7 @@ static void
 sameback_why(char *why, size_t len)
 {
 	const char	*t;
-	char		*was = NULL, *c = NULL, *old = NULL;
-	int		 r;
+	char		*was = NULL, *old = NULL;
 
 	why[0] = '\0';
 	img = nfsimg;
@@ -1664,7 +1821,7 @@ sameback_why(char *why, size_t len)
 		    "restore");
 		goto out;
 	}
-	if (place_tool_net(&nfs_leg_of, hours[18],
+	if (place_tool_net(&nfs_leg_of, "restore", hours[18], NULL,
 	    "adopted, its copies kept") != 0) {
 		(void)snprintf(why, len, "the restore (see "
 		    "place-restore-nfs.out)");
@@ -1682,37 +1839,339 @@ sameback_why(char *why, size_t len)
 		(void)snprintf(why, len, "the anchor kept past the restore");
 		goto out;
 	}
-	boot(25, WORLD, pass1, "session ab: launched", 0,
-	    (const char *[]){ "--tap", NETPLACE_TAP1, "--until",
-	    "session vm3: launched", "--key", "meta_l shift f6", "--until",
-	    F6_SPAWNED,
-	    "--until", "monitor: place: copied", "--powerdown", NULL },
-	    (const char *[]){ "monitor: points: a point taken",
-	    "monitor: place: copied", NULL },
-	    (const char *[]){ "no network for the backup VM", "not there",
-	    "the copy child died", NULL });
-	(void)snprintf(why, len, "%s", boot_why(25));
-	npts = 0;
-	if (why[0] == '\0' && read_back() != 0)
-		(void)snprintf(why, len, "the disk read back (see read.out)");
-	if (why[0] != '\0')
-		goto out;
-	if ((t = point_text(hours[25])) == NULL)
-		(void)snprintf(why, len, "no point of %s", hours[25]);
-	else if (strcmp(t, was) != 0)
-		(void)snprintf(why, len, "the first point is not the copy");
-	else if ((t = point_text(hours[19])) == NULL || strcmp(t, old) != 0)
+	copy_boot_why(25, up_all, 1, (const char *[]){
+	    "monitor: points: a point taken", "monitor: place: copied",
+	    "monitor: place (ab, root): copied", NULL }, was, why, len);
+	if (why[0] == '\0' && ((t = point_text(hours[19])) == NULL ||
+	    strcmp(t, old) != 0))
 		(void)snprintf(why, len, "19's point lost or changed");
-	else if ((r = place_read_net(&nfs_leg_of, hours[25], &c)) != 0)
-		(void)snprintf(why, len, "the NFS copy of %s: %s", hours[25],
-		    r > 0 ? "none" : "the open failed");
-	else if (strcmp(c, point_text(hours[25])) != 0)
-		(void)snprintf(why, len, "the NFS copy of %s is not its point",
-		    hours[25]);
 out:
-	free(c);
 	free(was);
 	free(old);
+}
+
+/*
+ * The dr leg's disks: drimg and drpimg, copies of the second install
+ * (TRAVEL_NEWBOX) before newbox's first boot; "" when not made.
+ */
+static char	drimg[PATH_MAX + 32], drpimg[PATH_MAX + 32];
+
+static void
+dr_copies(void)
+{
+	const char	*box = getenv("TRAVEL_NEWBOX");
+
+	(void)snprintf(drimg, sizeof(drimg), "%s/dr.img", w);
+	(void)snprintf(drpimg, sizeof(drpimg), "%s/drp.img", w);
+	if (box == NULL || disk_copy(box, drimg) != 0 ||
+	    disk_copy(box, drpimg) != 0)
+		drimg[0] = drpimg[0] = '\0';
+}
+
+/*
+ * place list of session s's copies on the NFS place (its root's with
+ * root), rescue's way, into out: by the password, or with phrase by the
+ * recovery phrase typed.  Its exit status.
+ */
+static int
+place_list_net(const char *s, int root, const char *phrase, const char *out)
+{
+	char		 vl[PATH_MAX + 64];
+	const char	*av[24];
+	int		 n = 0;
+
+	(void)snprintf(vl, sizeof(vl), "%s/vm.log", w);
+	av[n++] = swmtool;
+	av[n++] = "place";
+	av[n++] = "list";
+	av[n++] = "--tree";
+	av[n++] = tree;
+	av[n++] = "--vmlog";
+	av[n++] = vl;
+	if (phrase != NULL)
+		av[n++] = "--phrase";
+	else {
+		av[n++] = "--passwords";
+		av[n++] = pwf;
+	}
+	av[n++] = "--tap";
+	av[n++] = NETPLACE_TAP2;
+	av[n++] = "--ip";
+	av[n++] = NETPLACE_IP2;
+	av[n++] = "--session";
+	av[n++] = s;
+	if (root)
+		av[n++] = "--root";
+	av[n++] = NFS_ADDR;
+	av[n++] = NFS_PATH;
+	av[n++] = WORLD;
+	av[n] = NULL;
+	return (cmd_typed(av, NULL, out, CMD_S, phrase, 0));
+}
+
+/* Is s an hour as the place names one, 20261113T15Z? */
+static int
+is_hour(const char *s)
+{
+	int	i;
+
+	for (i = 0; i < 12; i++)
+		if (i == 8 ? s[i] != 'T' : i == 11 ? s[i] != 'Z' :
+		    s[i] < '0' || s[i] > '9')
+			return (0);
+	return (1);
+}
+
+/*
+ * The newest hour of session s's copies on the NFS place (its root's
+ * with root), by the password, into h; the list in out.  0, or -1 none.
+ */
+static int
+dr_newest(const char *s, int root, char h[16], char *out, size_t olen)
+{
+	char	*t, *p;
+	int	 rc = -1;
+
+	(void)snprintf(out, olen, "%s/place-list-dr-%s%s.out", outdir, s,
+	    root ? "-root" : "");
+	h[0] = '\0';
+	if (place_list_net(s, root, NULL, out) != 0 ||
+	    (t = slurp(out)) == NULL)
+		return (-1);
+	for (p = t; *p != '\0'; p++)
+		if (is_hour(p) && strncmp(p, h, 12) > 0) {
+			memcpy(h, p, 12);
+			h[12] = '\0';
+			rc = 0;
+		}
+	free(t);
+	return (rc);
+}
+
+/*
+ * The recovery phrase off the dead box (nfsimg), as its owner writes it
+ * down: place phrase on a terminal, its 24 numbered words ("%3d %-9s"),
+ * into ph, space-separated, a newline last.  0, or -1.
+ */
+static int
+dr_phrase(char *ph, size_t len)
+{
+	struct disk	 d;
+	char		 out[PATH_MAX + 32], efi[PATH_MAX + 64], *t, *p, *e;
+	char		 st[PATH_MAX + 64];
+	size_t		 o = 0;
+	int		 k = 0, rc;
+
+	(void)snprintf(out, sizeof(out), "%s/place-phrase-dr.out", outdir);
+	(void)snprintf(st, sizeof(st), "SWM_STORE=%s/sd/images", w);
+	(void)snprintf(efi, sizeof(efi), "SWM_EFI=%s/efi", w);
+	img = nfsimg;
+	if (disk_open(&d, 1, 0, out) != 0)
+		return (-1);
+	rc = cmd_typed((const char *[]){ swmtool, "place", "phrase",
+	    "--passwords", pwf, "--esp", d.esp, WORLD, NULL },
+	    (const char *[]){ st, efi, NULL }, out, CMD_S, NULL, 1);
+	disk_close(&d);
+	if (rc != 0 || (t = slurp(out)) == NULL)
+		return (-1);
+	/* Each number in turn, then its word. */
+	for (p = t; k < 24 && (p = strpbrk(p, "0123456789")) != NULL; p = e) {
+		if (strtol(p, &e, 10) != k + 1 || *e != ' ') {
+			e = p + strspn(p, "0123456789");
+			continue;
+		}
+		p = e + strspn(e, " ");
+		e = p + strspn(p, "abcdefghijklmnopqrstuvwxyz");
+		if (e == p || o + (size_t)(e - p) + 2 > len)
+			break;
+		memcpy(ph + o, p, (size_t)(e - p));
+		o += (size_t)(e - p);
+		ph[o++] = ++k < 24 ? ' ' : '\n';
+	}
+	ph[o] = '\0';
+	explicit_bzero(t, strlen(t));
+	free(t);
+	return (k == 24 ? 0 : -1);
+}
+
+/* Does out show the first four of ph's words, numbered, as said? */
+static int
+dr_said(const char *out, const char *ph)
+{
+	char		 want[32];
+	const char	*p = ph;
+	size_t		 n;
+	int		 i;
+
+	for (i = 1; i <= 4; i++, p += n + 1) {
+		n = strcspn(p, " \n");
+		(void)snprintf(want, sizeof(want), "%3d %.*s ", i, (int)n, p);
+		if (!has(out, want))
+			return (0);
+	}
+	return (1);
+}
+
+/*
+ * The dr leg: *why empty when it did as it should (the header's "dr").
+ * The place's newest copy of the world's home is sameback's (25), the
+ * one the restored world boots on, and ab's root's beside it.  Each
+ * image place world says has a copy is restored from its newest one;
+ * box's and the VMs' have none (no place of their own): said so, each
+ * an empty file, and refused at the boot.
+ */
+static void
+dr_why(char *why, size_t len)
+{
+	static const struct netleg	drp = { "drp", NFS_ADDR, NFS_PATH, 0 };
+	static const struct netleg	dr = { "dr", NFS_ADDR, NFS_PATH, 0 };
+	struct place_run		pr;
+	const char			*newer[] = { "--new", pwnew, NULL };
+	const char			*byphrase[] = { "--phrase", "--new",
+					    pwnew, NULL };
+	const char			*opts[] = { "--session", NULL, NULL,
+					    NULL };
+	char				ph[256], hr[16], sess[64];
+	char				out[PATH_MAX + 32], *t = NULL;
+	char				*was = NULL, *l, *e;
+	const char *const		*nc;
+	int				root;
+
+	why[0] = '\0';
+	if (drimg[0] == '\0' || pass2 == NULL) {
+		(void)snprintf(why, len, "no copies of a second install "
+		    "(TRAVEL_NEWBOX), or no slot B password (SWM_WPASS2)");
+		return;
+	}
+	if (dr_newest(SESSION, 0, hr, out, sizeof(out)) != 0 ||
+	    strcmp(hr, hours[25]) != 0) {
+		(void)snprintf(why, len, "the place's newest copy is not "
+		    "sameback's %s (see place-list-dr-%s.out)", hours[25],
+		    SESSION);
+		return;
+	}
+	if (place_read_net(&nfs_leg_of, hr, &was) != 0) {
+		(void)snprintf(why, len, "the NFS copy of %s does not read",
+		    hr);
+		return;
+	}
+	if (dr_phrase(ph, sizeof(ph)) != 0) {
+		(void)snprintf(why, len, "the phrase off the dead box (see "
+		    "place-phrase-dr.out)");
+		goto out;
+	}
+	/* By the phrase: the world's, its copies listed by it. */
+	img = drpimg;
+	memset(&pr, 0, sizeof(pr));
+	pr.opts = byphrase;
+	pr.typed = ph;
+	if (place_tool_net(&drp, "world", NULL, &pr, "the world is its own "
+	    "again") != 0) {
+		(void)snprintf(why, len, "place world --phrase (see "
+		    "place-world-drp.out)");
+		goto out;
+	}
+	(void)snprintf(out, sizeof(out), "%s/place-list-drp.out", outdir);
+	if (place_list_net(SESSION, 0, ph, out) != 0 || !has(out, hr)) {
+		(void)snprintf(why, len, "place list --phrase (see "
+		    "place-list-drp.out)");
+		goto out;
+	}
+	/*
+	 * By the password, on a terminal: its first words shown; "no"
+	 * refused with nothing written, then "yes".
+	 */
+	img = drimg;
+	memset(&pr, 0, sizeof(pr));
+	pr.opts = newer;
+	pr.typed = "no\n";
+	pr.tty = 1;
+	if (place_tool_net(&dr, "world", NULL, &pr, "!not the world's "
+	    "phrase: refused, nothing written") != 0 || !dr_said(pr.out, ph)) {
+		(void)snprintf(why, len, "place world by the password, no (see "
+		    "place-world-dr.out)");
+		goto out;
+	}
+	pr.typed = "yes\n";
+	if (place_tool_net(&dr, "world", NULL, &pr, "the world is its own "
+	    "again") != 0 || !dr_said(pr.out, ph) ||
+	    (t = slurp(pr.out)) == NULL) {
+		(void)snprintf(why, len, "place world by the password (see "
+		    "place-world-dr.out)");
+		goto out;
+	}
+	/* ab's root among those with a copy; the others' said with none. */
+	for (nc = (const char *const[]){ "  --session ab --root",
+	    "session box: no copy of its root on the place: it stays empty",
+	    "session box: no copy of its home on the place: it starts empty",
+	    "session vm1: no copy of its disk", "session vm2: no copy of its "
+	    "disk", "session vm3: no copy of its disk", NULL }; *nc != NULL;
+	    nc++)
+		if (strstr(t, *nc) == NULL) {
+			(void)snprintf(why, len, "place world did not say "
+			    "\"%s\" (see place-world-dr.out)", *nc);
+			goto out;
+		}
+	/* Each image it said with a copy, from its newest. */
+	for (l = t; why[0] == '\0' &&
+	    (l = strstr(l, "  --session ")) != NULL; l = e) {
+		l += strlen("  --session ");
+		e = l + strcspn(l, " \t\r\n");
+		(void)snprintf(sess, sizeof(sess), "%.*s", (int)(e - l), l);
+		root = strncmp(e, " --root", 7) == 0;
+		opts[1] = sess;
+		opts[2] = root ? "--root" : NULL;
+		memset(&pr, 0, sizeof(pr));
+		pr.opts = opts;
+		if (dr_newest(sess, root, hr, out, sizeof(out)) != 0)
+			(void)snprintf(why, len, "%s's %s: no copy on the "
+			    "place (see place-list-dr-%s%s.out)", sess, root ?
+			    "root" : "image", sess, root ? "-root" : "");
+		else if (place_tool_net(&dr, "restore", hr, &pr,
+		    "adopted, its copies kept") != 0)
+			(void)snprintf(why, len, "%s's %s at %s not restored "
+			    "(see place-restore-dr.out)", sess, root ? "root" :
+			    "image", hr);
+	}
+	if (why[0] != '\0')
+		goto out;
+	/*
+	 * Booted: the copy its home, its root restored; each session with an
+	 * empty image refused, saying why; this box's approvals kept, so
+	 * its network, and copies go on.  Its bands, each holding the keys
+	 * till Esc: four refused sessions and the screen's; boot's Esc took
+	 * the first.
+	 */
+	copy_boot_why(DR_BOOT, (const char *[]){ "--until",
+	    "session vm1: launch failed", "--until", "session vm2: launch "
+	    "failed", "--until", "session vm3: launch failed", "--until",
+	    "session box: launch failed", "--wait", "2", "--key", "esc",
+	    "--key", "esc", "--key", "esc", "--key", "esc", "--wait", "2",
+	    NULL }, 0,
+	    (const char *[]){ "monitor: points: a point taken",
+	    "monitor: place: copied", "empty: no copy of it was restored",
+	    "session box: launch failed", "session vm1: launch failed",
+	    "session vm2: launch failed", NULL }, was, why, len);
+	if (why[0] != '\0')
+		goto out;
+	if (npts != 1) {
+		(void)snprintf(why, len, "%d points, not the copy's alone",
+		    npts);
+		goto out;
+	}
+	/* newbox's install, booted: refused. */
+	img = getenv("TRAVEL_NEWBOX");
+	memset(&pr, 0, sizeof(pr));
+	pr.opts = byphrase;
+	pr.typed = ph;
+	if (place_tool_net(&dr, "world", NULL, &pr, "!the world installed "
+	    "has run") != 0)
+		(void)snprintf(why, len, "a booted install not refused (see "
+		    "place-world-dr.out)");
+out:
+	explicit_bzero(ph, sizeof(ph));
+	free(t);
+	free(was);
 }
 
 int
@@ -1727,7 +2186,7 @@ main(int argc, char *argv[])
 	char			 vlog[PATH_MAX + 32];
 	const char		*e;
 	char			*lt;
-	int			 i, k, fd;
+	int			 i, k, fd, prior = 0;
 
 	/*
 	 * TRAVEL_ONLY=nfs: the network legs alone, on the disk as given;
@@ -1738,7 +2197,7 @@ main(int argc, char *argv[])
 	    strcmp(getenv("TRAVEL_ONLY"), "nfs") == 0;
 	only_local = getenv("TRAVEL_ONLY") != NULL &&
 	    strcmp(getenv("TRAVEL_ONLY"), "local") == 0;
-	tally_plan(only_nfs ? 5 : only_local ? PLAN - 5 : PLAN);
+	tally_plan(only_nfs ? 6 : only_local ? PLAN - 6 : PLAN);
 	e2e_signals();
 	if (argc != 3) {
 		fprintf(stderr, "usage: test_travel IMG OUTDIR\n");
@@ -1749,6 +2208,7 @@ main(int argc, char *argv[])
 	printf("time travel on the installed box, through its points and a "
 	    "USB place:\n");
 	pass1 = getenv("SWM_WPASS1");
+	pass2 = getenv("SWM_WPASS2");
 	pass3 = getenv("SWM_WPASS3");
 	pass4 = getenv("SWM_WPASS4");
 	ovmf = (e = getenv("OVMF")) != NULL ? e :
@@ -1761,9 +2221,12 @@ main(int argc, char *argv[])
 	    tree);
 	(void)snprintf(keys_open, sizeof(keys_open),
 	    "%s/build/regress/keys_open_disk", tree);
-	/* swmtool built with the TEST key: its --tree and --vmlog. */
+	/*
+	 * swmtool as rescue has it: the TEST release key (--tree and
+	 * --vmlog) and the release's kernel key (the kernels it lays).
+	 */
 	(void)snprintf(swmtool, sizeof(swmtool),
-	    "%s/build/regress/swmtool-test", tree);
+	    "%s/build/regress/swmtool-proof", tree);
 	if (geteuid() != 0 || pass1 == NULL || pass3 == NULL ||
 	    pass4 == NULL || access(img, R_OK | W_OK) != 0 ||
 	    access(driver, X_OK) != 0 || access(keys_open, X_OK) != 0 ||
@@ -1790,6 +2253,7 @@ main(int argc, char *argv[])
 	bplace = place;
 	(void)snprintf(pwf, sizeof(pwf), "%s/pw", w);
 	(void)snprintf(pwf4, sizeof(pwf4), "%s/pw4", w);
+	(void)snprintf(pwnew, sizeof(pwnew), "%s/pwnew", w);
 	(void)snprintf(vlog, sizeof(vlog), "%s/esp", w);
 	(void)mkdir(vlog, 0700);
 	(void)snprintf(vlog, sizeof(vlog), "%s/sd", w);
@@ -1804,7 +2268,10 @@ main(int argc, char *argv[])
 	if ((fd = open(pwf, O_WRONLY | O_CREAT | O_EXCL, 0600)) < 0 ||
 	    dprintf(fd, "%s %s\n", WORLD, pass1) < 0 || close(fd) != 0 ||
 	    (fd = open(pwf4, O_WRONLY | O_CREAT | O_EXCL, 0600)) < 0 ||
-	    dprintf(fd, "%s %s\n", RESCUE, pass4) < 0 || close(fd) != 0) {
+	    dprintf(fd, "%s %s\n", RESCUE, pass4) < 0 || close(fd) != 0 ||
+	    (pass2 != NULL && ((fd = open(pwnew, O_WRONLY | O_CREAT | O_EXCL,
+	    0600)) < 0 || dprintf(fd, "%sb %s\n", WORLD, pass2) < 0 ||
+	    close(fd) != 0))) {
 		tally_fail("the passwords file");
 		return (tally_done());
 	}
@@ -1822,12 +2289,10 @@ main(int argc, char *argv[])
 	 * only for a world with none, as a user who starts with NFS has.
 	 */
 	(void)snprintf(nfsimg, sizeof(nfsimg), "%s/nfs.img", w);
-	if (cmd((const char *[]){ "cp", "--reflink=auto", "--sparse=always",
-	    img, nfsimg, NULL }, NULL, NULL, CMD_S) != 0)
+	if (disk_copy(img, nfsimg) != 0)
 		nfsimg[0] = '\0';
 	(void)snprintf(smbimg, sizeof(smbimg), "%s/smb.img", w);
-	if (cmd((const char *[]){ "cp", "--reflink=auto", "--sparse=always",
-	    img, smbimg, NULL }, NULL, NULL, CMD_S) != 0)
+	if (disk_copy(img, smbimg) != 0)
 		smbimg[0] = '\0';
 	/* The boots' USB disk, blank: no USB place made in this mode. */
 	if (only_nfs) {
@@ -1893,8 +2358,9 @@ main(int argc, char *argv[])
 	    "its base read back whole first", NULL });
 	/* pulled: as the copy begins; the next boot's copy a delta. */
 	boot(5, WORLD, pass1, "session ab: launched", 0, (const char *[]){
-	    "--place-slow", "--until",
-	    "monitor: place: the copy is being written", "--unplug", "--until", "the place's disk was pulled", "--until",
+	    "--until", "monitor: place: the copy is being written",
+	    "--place-slow", "--unplug", "--until",
+	    "the place's disk was pulled", "--until",
 	    "session vm3: launched", "--key", "meta_l shift f6", "--until",
 	    F6_SPAWNED, "--powerdown", NULL }, (const char *[]){
 	    "monitor: points: a point taken", "qemu_console: the place pulled",
@@ -1910,7 +2376,7 @@ main(int argc, char *argv[])
 	    "the copy child died", NULL });
 	/* powercut: as the copy begins; the next boot the same. */
 	boot(7, WORLD, pass1, "session ab: launched", 0, (const char *[]){
-	    "--place-slow", "--until", "monitor: place: a copy begins",
+	    "--until", "monitor: place: a copy begins", "--place-slow",
 	    "--cut", NULL },
 	    (const char *[]){ "monitor: points: a point taken",
 	    "qemu_console: the power cut", NULL }, (const char *[]){
@@ -2219,11 +2685,16 @@ main(int argc, char *argv[])
 	 * beside ab's in its directory root; place list --root lists it.
 	 */
 	boot(ROOT_BOOT, WORLD, pass1, "session ab: launched", 0,
+	    /*
+	     * The root's job after the home's and the share's, each its
+	     * wait: the root's first copy is whole, a release's size,
+	     * minutes over the emulated USB.
+	     */
 	    (const char *[]){ "--until", "session vm3: launched", "--until",
-	    "monitor: place (ab, root): copied", "--powerdown", NULL },
-	    (const char *[]){ "monitor: place (ab, root): its copies in "
-	    "session ab's place, beside its own",
-	    "monitor: place (ab, root): copied", NULL },
+	    "monitor: place (root): the copy is being written", "--within",
+	    "600", "--until", "monitor: place (ab, root): copied",
+	    "--powerdown", NULL },
+	    (const char *[]){ "monitor: place (ab, root): copied", NULL },
 	    (const char *[]){ "launch failed", NULL });
 	(void)snprintf(why, sizeof(why), "%s", boot_why(ROOT_BOOT));
 	if (why[0] == '\0' && root_listed(hours[ROOT_BOOT]) != 0)
@@ -2245,7 +2716,8 @@ nfs_leg:
 		(void)snprintf(why, sizeof(why), "the rig: %s", k > 0 ?
 		    "no NFS server image (make -C regress netplace-vm)" :
 		    "not up (see nfs-rig.out)");
-	else if (place_tool_net(&nfs_leg_of, NULL, "place: made at nfs:") != 0)
+	else if (place_tool_net(&nfs_leg_of, "init", NULL, NULL,
+	    "place: made at nfs:") != 0)
 		(void)snprintf(why, sizeof(why), "the NFS place not made the "
 		    "world's (see place-init-nfs.out)");
 	else {
@@ -2338,7 +2810,7 @@ nfs_leg:
 		(void)snprintf(why, sizeof(why), "no copy of the disk for it");
 	else if (dhcp_pid <= 0)
 		(void)snprintf(why, sizeof(why), "not reached: the rig not up");
-	else if ((img = smbimg, place_tool_net(&smb_leg_of, NULL,
+	else if ((img = smbimg, place_tool_net(&smb_leg_of, "init", NULL, NULL,
 	    "place: made at smb:")) != 0)
 		(void)snprintf(why, sizeof(why), "the SMB place not made the "
 		    "world's (see place-init-smb.out)");
@@ -2348,11 +2820,17 @@ nfs_leg:
 	    "VM: a whole copy, none more that day, a whole copy the next, "
 	    "each read back by rescue, its point's travel.log%s%s",
 	    why[0] != '\0' ? ": " : "", why);
+	/*
+	 * dr's disks: copies of the second install before newbox boots it,
+	 * never booted.
+	 */
+	dr_copies();
 	/* newbox: the dead box's home back, on a box of its own keys. */
 	if (dhcp_pid <= 0)
 		(void)snprintf(why, sizeof(why), "not reached: the rig not up");
 	else
 		newbox_why(why, sizeof(why));
+	prior = why[0] == '\0';
 	tally_check(why[0] == '\0', "newbox: the place's copy taken as the "
 	    "home of a second install, refused while its other session's home "
 	    "has no copy, made anew with --remake-homes, a restore stopped "
@@ -2365,13 +2843,30 @@ nfs_leg:
 		(void)snprintf(why, sizeof(why), "not reached: the rig not up");
 	else
 		sameback_why(why, sizeof(why));
+	prior = prior && why[0] == '\0';
 	tally_check(why[0] == '\0', "sameback: the world's own place's copy "
 	    "taken back: its anchor gone, its points stay, its first point is "
 	    "the copy, copies go on%s%s", why[0] != '\0' ? ": " : "", why);
+	/* dr: the dead box's world back whole on a new install. */
+	if (dhcp_pid <= 0)
+		(void)snprintf(why, sizeof(why), "not reached: the rig not up");
+	else if (!prior)
+		(void)snprintf(why, sizeof(why), "not reached: newbox or "
+		    "sameback failed, whose disk and copy it takes");
+	else
+		dr_why(why, sizeof(why));
+	tally_check(why[0] == '\0', "dr: the dead box's world on a new "
+	    "install, never booted: its phrase written down; made the world's "
+	    "by the phrase, its copies listed by it; by the password, the "
+	    "phrase's words shown and taken; each image with a copy restored, "
+	    "each with none named; booted: its home the copy, the sessions "
+	    "with empty images refused, copies go on; "
+	    "a booted install refused%s%s", why[0] != '\0' ? ": " : "", why);
 	nfs_rig_down();
 done:
 	(void)unlink(pwf);
 	(void)unlink(pwf4);
+	(void)unlink(pwnew);
 	(void)snprintf(vlog, sizeof(vlog), "%s/vm.log", w);
 	(void)snprintf(why, sizeof(why), "%s/vm.log", outdir);
 	if (rename(vlog, why) == 0)

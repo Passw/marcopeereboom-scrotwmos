@@ -117,6 +117,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <sched.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -925,7 +926,9 @@ ask_keep(const char *prompt, size_t *lenp)
  * each once, echo off, an empty username past lo the last.  Into user and
  * pass, cred_keep's, their lengths in ulen and plen.  Messages name a
  * slot by letter or a line by number, never a username.  How many; -1;
- * or CREDS_UNASKED, a prompt that gave nothing (Ctrl-C, Ctrl-D).
+ * or CREDS_UNASKED, a prompt that gave nothing (Ctrl-C, Ctrl-D).  A slot
+ * whose user[] is set already is kept, neither read nor asked: place
+ * world asks slot B alone, the opener its slot A.
  */
 #define CREDS_UNASKED	(-2)
 static int
@@ -934,13 +937,16 @@ creds(const char *file, int lo, int hi, char *user[UPGRADE_SLOTS],
     size_t plen[UPGRADE_SLOTS])
 {
 	char	 prompt[64], *buf, *cur, *u, *p;
-	int	 s, got = 1;
+	int	 s, got = 1, line = 0, kept = user[0] != NULL;
 
 	if (file != NULL) {
 		if ((buf = appliance_passfile(file)) == NULL)
 			return (-1);
 		cur = buf;
 		for (s = 0; s < hi; s++) {
+			if (user[s] != NULL)
+				continue;
+			line++;
 			if ((got = appliance_passline(&cur, &u, &p)) <= 0)
 				break;
 			if ((user[s] = cred_keep(u, &ulen[s])) == NULL ||
@@ -951,10 +957,11 @@ creds(const char *file, int lo, int hi, char *user[UPGRADE_SLOTS],
 		}
 		if (got < 0 || s < lo)
 			warnx("--passwords: line %d: not \"username password\" "
-			    "(A's, then B's)", s + 1);
+			    "(%s)", line, kept ? "B's alone" : "A's, then B's");
 		else if (s == hi && appliance_passline(&cur, &u, &p) != 0) {
-			warnx("--passwords: more than %s (A's, then B's)",
-			    hi == 1 ? "one line" : "two lines");
+			warnx("--passwords: more than %s (%s)", line == 1 ?
+			    "one line" : "two lines", kept ? "B's alone" :
+			    "A's, then B's");
 			got = -1;
 		}
 		appliance_passfile_free(buf);
@@ -967,6 +974,8 @@ creds(const char *file, int lo, int hi, char *user[UPGRADE_SLOTS],
 	/* No stdio buffer keeps what is typed: only ask_secret's, wiped. */
 	(void)setvbuf(stdin, NULL, _IONBF, 0);
 	for (s = 0; s < hi; s++) {
+		if (user[s] != NULL)
+			continue;
 		(void)snprintf(prompt, sizeof(prompt), "Slot %s username%s",
 		    slot_name[s], s < lo ? "" : " (empty: none)");
 		if ((user[s] = ask_keep(prompt, &ulen[s])) == NULL)
@@ -1216,6 +1225,23 @@ dev_base(const char *dev)
 	const char	*b;
 
 	return ((b = strrchr(dev, '/')) != NULL ? b + 1 : dev);
+}
+
+/*
+ * A test's cut at keys.wrap (SWM_CRASH, on a loop device): "after" past
+ * it, anything else before it; 0 none.  A world added or a place world
+ * cut off there, for the reclaim to find.
+ */
+static int
+crash_hook(const char *esp)
+{
+	const char	*v;
+
+	if ((v = hook(esp, "SWM_CRASH", NULL, "cut off at keys.wrap:")) ==
+	    NULL)
+		return (0);
+	return (strcmp(v, "after") == 0 ? PROVISION_CRASH_AFTER :
+	    PROVISION_CRASH_BEFORE);
 }
 
 /* unlock's swmdata node: UNLOCK_NODE, but SWM_UNLOCK_NODE a test's. */
@@ -2191,12 +2217,29 @@ upgrade_passwd(int espfd, const struct upgrade_passwd_in *in)
 	uint8_t			*master = NULL;
 	uint8_t			 out[KEYS_WRAP_WIRE_LEN];
 	size_t			 olen;
-	int			 slot, renamed = 0, wrote = 0, rc = -1;
+	int			 slot, renamed = 0, wrote = 0, rc = -1, sfd, r;
 
 	memset(&kw, 0, sizeof(kw));
 	if (newpass_bad(in->newpass) || stamp_bad(&in->stamp) ||
 	    update_lock(espfd) != 0 || provision_hold(&sig) != 0)
 		goto early;
+	/*
+	 * A change of worlds cut off before (world_on's reclaim): done or
+	 * undone first, so keys.wrap is the one its journal knows.
+	 */
+	if (in->store != NULL && (sfd = open(in->store, O_RDONLY |
+	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) >= 0) {
+		if ((r = provision_reclaim(espfd, sfd, -1)) == 1 &&
+		    session_store_stamp(sfd) != 0)
+			r = -1;
+		(void)close(sfd);
+		if (r < 0) {
+			warnx("passwd: a change of worlds cut off and not "
+			    "taken back: refused");
+			goto out;
+		}
+		wrote = r == 1;
+	}
 	if ((master = provision_pages(KEYS_MASTER_LEN, "the world's master"))
 	    == NULL || wrap_open(espfd, "passwd", &kw) != 0)
 		goto out;
@@ -2954,6 +2997,21 @@ sess_ask(struct sess_in *in, char *conf[UPGRADE_SLOTS], const char *s, int vm)
 			    '\n'))
 
 /*
+ * The slots a world's config says it has, its "# world_slots" line: 1 or
+ * 2, or 0 when it has none (a config written before the line was).
+ */
+static int
+conf_slots(const char *conf)
+{
+	static const char	key[] = "# world_slots\t\t= ";
+	const char		*y;
+
+	if ((y = strstr(conf, key)) == NULL)
+		return (0);
+	return (atoi(y + sizeof(key) - 1) == 2 ? 2 : 1);
+}
+
+/*
  * The language a world's config gives its containers, the box's: its
  * first session's LANG on the menu, in buf; else C.UTF-8.
  */
@@ -3288,7 +3346,7 @@ session_on(int espfd, void *arg)
 	struct keys_config	 c[UPGRADE_SLOTS];
 	struct prov_sig		 sig;
 	struct timespec		 ts[2];
-	const char		*name[SESSION_MAX + 1], *own;
+	const char		*name[SESSION_MAX + 1];
 	char			*conf[UPGRADE_SLOTS] = { NULL, NULL };
 	char			*gone[UPGRADE_SLOTS + 1][INSTALL_SESSIONS_MAX];
 	/* A root and a home a session. */
@@ -3296,7 +3354,7 @@ session_on(int espfd, void *arg)
 	char			 iso[SESSION_MAX][16], nm[SESSION_MAX][64];
 	char			 own_b[64], img[PATH_MAX], *pick, *y, *l;
 	size_t			 n, ngone = 0, nmade = 0, i, len[UPGRADE_SLOTS];
-	int			 s, vm, wrote = 0, rc = -1, sfd = -1;
+	int			 s, vm, ns, wrote = 0, rc = -1, sfd = -1;
 
 	memset(cfg, 0, sizeof(cfg));
 	memset(gone, 0, sizeof(gone));
@@ -3320,25 +3378,23 @@ session_on(int espfd, void *arg)
 		if ((conf[s] = strndup((const char *)c[s].f[KEYS_CONFIG_CONF],
 		    c[s].len[KEYS_CONFIG_CONF])) == NULL)
 			goto out;
-	/* As many credentials as the world has slots: no half changed. */
-	if ((y = strstr(conf[UPGRADE_A], "# world_slots\t\t= ")) == NULL ?
-	    in->nslot != UPGRADE_SLOTS : atoi(y + 17) != in->nslot) {
+	/*
+	 * As many credentials as the world has slots: no half changed.  A
+	 * config with no count is one made before it: two slots.
+	 */
+	if (((ns = conf_slots(conf[UPGRADE_A])) == 0 ? UPGRADE_SLOTS : ns) !=
+	    in->nslot) {
 		warnx("session: slot A's config says %s slots: give each of "
-		    "them", y == NULL ? "no count of its" : atoi(y + 17) == 1 ?
-		    "one" : "two");
-		y = NULL;
+		    "them", ns == 0 ? "no count of its" : ns == 1 ? "one" :
+		    "two");
 		goto out;
 	}
-	y = NULL;
 	/* The world's own session, which stays; then each named. */
-	if ((own = strstr(conf[UPGRADE_A], "session_default")) == NULL ||
-	    strchr(own, '=') == NULL ||
-	    (own = line_val(own, &n), n == 0 || n >= sizeof(own_b))) {
+	if (conf_get(conf[UPGRADE_A], "session_default", NULL, "", NULL, own_b,
+	    sizeof(own_b)) == NULL) {
 		warnx("session: slot A's config names no session_default");
 		goto out;
 	}
-	memcpy(own_b, own, n);
-	own_b[n] = '\0';
 	if (in->mode != 0) {
 		sess_show(conf, in->mode);
 		rc = 0;
@@ -3634,6 +3690,12 @@ struct world_in {
 	struct timespec	 stamp;
 	int		 crash;			/* SWM_CRASH, a test's */
 	struct plan_held gpu;			/* the box's second GPU */
+	/* place world's: its action, its place, the backup VM's tree. */
+	const char	*act;			/* NULL: asked */
+	const struct place_at *at;
+	const char	*tree;
+	int		 phrase;		/* opened by the phrase */
+	const char	*wfile;		/* a test's world's file, no VM */
 };
 
 /* The keys world holds, in pages of their own: the opener's, then two. */
@@ -3643,6 +3705,14 @@ struct world_keys {
 	uint8_t			disk[KEYS_DISK_KEY_LEN];
 	uint8_t			swap[KEYS_SWAP_KEY_LEN];	/* the opener's */
 	uint8_t			wrap[KEYS_WRAP_WIRE_LEN];
+	/* place world's: the world's file, its state, the keys it gives. */
+	struct place_world_seen	ws;
+	struct keys_world_state	st;
+	uint8_t			body[KEYS_WORLD_BODY_LEN];
+	uint8_t			pk[KEYS_PHRASE_KEY_LEN];
+	uint8_t			home[KEYS_HOME_KEY_LEN];
+	uint8_t			share[KEYS_SHARE_BLOB_LEN];
+	uint8_t			cfg[KEYS_CONFIG_MAX];
 };
 
 /*
@@ -3823,50 +3893,59 @@ unlink_said(int dirfd, const char *name, const char *what)
 }
 
 /*
- * The records and notes of master's held GPUs in swmdata's gpu
- * (doc/design-gpu-handoff.md, "The record"), removed.  Each is named by a
- * GPU's identity and the master, and a GPU may have left the box, so no
- * name is made: each file there that opens under master is the
- * world's.  swmdata not open (the world removed from a stick): said,
- * and they stay, sealed under a master no slot holds now; its gpu not
- * read: said, -1; no gpu there: none.  0, or -1.
+ * swmdata's gpu (doc/design-gpu-handoff.md, "The record") opened: its
+ * fd; -1 none (no gpu there, or swmdata not open); -2 said.
  */
 static int
-gpu_recs_del(const char *swmdata, const char *unlock,
-    const uint8_t master[KEYS_MASTER_LEN])
+gpu_dir_open(const char *swmdata, const char *unlock)
 {
-	struct dirent	*de;
-	DIR		*d;
-	uint8_t		*buf, *pt;
-	size_t		 len, ptlen;
-	int		 dfd, fd, rc = 0;
+	int	fd, dfd;
 
-	if (!swmdata_open(swmdata, unlock)) {
-		warnx("world: swmdata is not open: its GPU records stay, "
-		    "opened by nothing");
-		return (0);
-	}
+	if (!swmdata_open(swmdata, unlock))
+		return (-1);
 	if ((fd = open(swmdata, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0 || (dfd = openat(fd, SESSION_GPU_DIR, O_RDONLY |
 	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
 		if (fd >= 0 && errno == ENOENT) {
 			(void)close(fd);
-			return (0);
+			return (-1);
 		}
-		warn("world: %s/%s: its GPU records stay", swmdata,
-		    SESSION_GPU_DIR);
+		warn("%s/%s", swmdata, SESSION_GPU_DIR);
 		if (fd >= 0)
 			(void)close(fd);
-		return (-1);
+		return (-2);
 	}
 	(void)close(fd);
-	if ((d = fdopendir(dfd)) == NULL) {
-		warn("world: %s/%s: its GPU records stay", swmdata,
-		    SESSION_GPU_DIR);
-		(void)close(dfd);
+	return (dfd);
+}
+
+/*
+ * The records and notes of master's held GPUs in gfd (gpu_dir_open),
+ * named into names from *nn on and listed in l->gpu.  Each is named by a
+ * GPU's identity and the master, and a GPU may have left the box, so no
+ * name is made: each file there that opens under master is the world's.
+ * 0, or -1 said.
+ */
+static int
+gpu_recs_named(int gfd, const uint8_t master[KEYS_MASTER_LEN],
+    char names[][KEYS_BLOB_NAME_LEN + 1], size_t *nn,
+    struct provision_names *l)
+{
+	struct dirent	*de;
+	DIR		*d;
+	uint8_t		*buf, *pt;
+	size_t		 len, ptlen;
+	int		 dfd, rc = 0;
+
+	if ((dfd = fcntl(gfd, F_DUPFD_CLOEXEC, 0)) < 0 ||
+	    (d = fdopendir(dfd)) == NULL) {
+		warn("world: swmdata's %s", SESSION_GPU_DIR);
+		if (dfd >= 0)
+			(void)close(dfd);
 		return (-1);
 	}
-	while ((de = readdir(d)) != NULL) {
+	rewinddir(d);
+	while (rc == 0 && (de = readdir(d)) != NULL) {
 		if ((de->d_type != DT_REG && de->d_type != DT_UNKNOWN) ||
 		    strlen(de->d_name) != KEYS_BLOB_NAME_LEN)
 			continue;
@@ -3875,13 +3954,54 @@ gpu_recs_del(const char *swmdata, const char *unlock,
 		    &len)) == NULL)
 			continue;	/* another's, or not a record */
 		if (keys_blob_open(master, de->d_name, buf, len, &pt,
-		    &ptlen) == 0 && unlink_said(dirfd(d), de->d_name,
-		    "a GPU record of the world") != 0)
-			rc = -1;
+		    &ptlen) == 0) {
+			if (*nn == PROVISION_NAMES_MAX ||
+			    l->ngpu == PROVISION_NAMES_MAX) {
+				warnx("world: more GPU records than %d",
+				    PROVISION_NAMES_MAX);
+				rc = -1;
+			} else {
+				(void)strlcpy(names[*nn], de->d_name,
+				    sizeof(names[0]));
+				l->gpu[l->ngpu++] = names[(*nn)++];
+			}
+		}
 		explicit_bzero(buf, len);
 		free(buf);
 	}
 	(void)closedir(d);
+	return (rc);
+}
+
+/*
+ * master's GPU records in swmdata's gpu removed (gpu_recs_named); swmdata
+ * not open (the world removed from a stick): said, and they stay, sealed
+ * under a master no slot holds now.  0, or -1.
+ */
+static int
+gpu_recs_del(const char *swmdata, const char *unlock,
+    const uint8_t master[KEYS_MASTER_LEN])
+{
+	static char		names[PROVISION_NAMES_MAX]
+				    [KEYS_BLOB_NAME_LEN + 1];
+	struct provision_names	l;
+	size_t			nn = 0, i;
+	int			gfd, rc;
+
+	memset(&l, 0, sizeof(l));
+	if (!swmdata_open(swmdata, unlock)) {
+		warnx("world: swmdata is not open: its GPU records stay, "
+		    "opened by nothing");
+		return (0);
+	}
+	if ((gfd = gpu_dir_open(swmdata, unlock)) < 0)
+		return (gfd == -1 ? 0 : -1);
+	rc = gpu_recs_named(gfd, master, names, &nn, &l);
+	for (i = 0; i < l.ngpu; i++)
+		if (unlink_said(gfd, l.gpu[i], "a GPU record of the world") !=
+		    0)
+			rc = -1;
+	(void)close(gfd);
 	return (rc);
 }
 
@@ -3984,6 +4104,96 @@ world_points_del(int sfd, const uint8_t *master, const char *sess,
 	return (rc);
 }
 
+/* The images a config names, each a session's home or root. */
+struct world_imgs {
+	char	lab[4 * SESSION_MAX][SESSION_IMAGE_LABEL_MAX + 1];
+	char	sess[4 * SESSION_MAX][SESSION_NAME_MAX];
+	char	uid[4 * SESSION_MAX][16];	/* session_uid[]: "" none */
+	int	home[4 * SESSION_MAX];
+	int	vm[4 * SESSION_MAX];		/* its session a VM */
+	int	copy[4 * SESSION_MAX];		/* a copy on the place */
+	size_t	n;
+};
+
+/* Image i of wi a root: its copies in its session's PLACE_ROOT_DIR. */
+#define WORLD_IMG_ROOT(wi, i)	(!(wi)->home[i] && !(wi)->vm[i])
+
+
+/*
+ * conf's session_image[] and session_home[] lines' images added to wi:
+ * each one's label, its session, its uid, and whether it is a home and
+ * its session a VM.  0, or -1 said (more than wi holds).
+ */
+static int
+world_images(const char *conf, struct world_imgs *wi)
+{
+	char		 img[PATH_MAX], *b;
+	const char	*l, *v, *sel;
+	size_t		 vl;
+
+	for (l = conf; *l != '\0'; l = NEXT_LINE(l)) {
+		if ((strncmp(l, "session_image[", 14) != 0 &&
+		    strncmp(l, "session_home[", 13) != 0) ||
+		    l[strcspn(l, "=\n")] != '=' || (v = line_val(l, &vl),
+		    vl >= sizeof(img)))
+			continue;
+		if (wi->n == 4 * SESSION_MAX) {
+			warnx("world: more images than %d", 4 * SESSION_MAX);
+			return (-1);
+		}
+		memcpy(img, v, vl);
+		img[vl] = '\0';
+		if ((b = strrchr(img, '/')) == NULL ||
+		    !session_image_label_valid(b + 1))
+			continue;
+		wi->home[wi->n] = l[8] == 'h';
+		sel = l + (wi->home[wi->n] ? 13 : 14);
+		(void)snprintf(wi->sess[wi->n], sizeof(wi->sess[0]), "%.*s",
+		    (int)strcspn(sel, "]"), sel);
+		if (conf_get(conf, "session_uid", wi->sess[wi->n], "", NULL,
+		    wi->uid[wi->n], sizeof(wi->uid[0])) == NULL)
+			wi->uid[wi->n][0] = '\0';
+		(void)strlcpy(wi->lab[wi->n], b + 1, sizeof(wi->lab[0]));
+		/* img is the label's no more: the isolation's word. */
+		wi->vm[wi->n] = conf_get(conf, "session_isolation",
+		    wi->sess[wi->n], "", NULL, img, sizeof(img)) != NULL &&
+		    strcmp(img, "vm") == 0;
+		wi->n++;
+	}
+	return (0);
+}
+
+/*
+ * The blobs master's world held, gone: each slot's boot and config, the
+ * disk and home keys on espfd; the swap key, kernel store and record on
+ * sfd.  Its share's blob stays (world_del's comment).  0, or -1 said.
+ */
+static int
+world_blobs_del(int espfd, int sfd, const uint8_t *master,
+    char *const user[UPGRADE_SLOTS], int n)
+{
+	static char			names[PROVISION_NAMES_MAX]
+					    [KEYS_BLOB_NAME_LEN + 1];
+	static struct provision_names	l;
+	size_t				nn = 0, i;
+	int				rc = 0;
+
+	memset(&l, 0, sizeof(l));
+	if (provision_world_names(master, (const char *const *)user,
+	    (size_t)n, PROVISION_W_SWAP | PROVISION_W_KERNELS, names, &nn,
+	    &l) != 0) {
+		warnx("world: its blobs' names");
+		return (-1);
+	}
+	for (i = 0; i < l.nesp; i++)
+		if (unlink_said(espfd, l.esp[i], "a blob of the world") != 0)
+			rc = -1;
+	for (i = 0; i < l.nstore; i++)
+		if (unlink_said(sfd, l.store[i], "a blob of the world") != 0)
+			rc = -1;
+	return (rc);
+}
+
 /*
  * A world removed by its slots' credentials (from in->newfile or asked),
  * never the opener's: its slots out of keys.wrap first, the commit (*wrote
@@ -3998,23 +4208,16 @@ static int
 world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
     int *wrote)
 {
-	static const int	 kind[] = { KEYS_BLOB_BOOT, KEYS_BLOB_CONFIG,
-	    KEYS_BLOB_DISK, KEYS_BLOB_HOME, KEYS_BLOB_SWAP, KEYS_BLOB_KERNELS,
-	    KEYS_BLOB_PLACE };
 	struct upgrade_blob	 cfg;
 	struct keys_config	 c;
 	char			*user[UPGRADE_SLOTS] = { NULL, NULL };
 	char			*pass[UPGRADE_SLOTS] = { NULL, NULL };
-	char			 lab[4 * SESSION_MAX][SESSION_IMAGE_LABEL_MAX + 1];
-	char			 sess[4 * SESSION_MAX][SESSION_NAME_MAX];
-	char			 name[KEYS_BLOB_NAME_LEN + 1], img[PATH_MAX];
-	char			*conf = NULL, *l, *b;
-	const char		*sel;
-	const char		*v;
+	static struct world_imgs wi;
+	char			*conf = NULL;
 	size_t			 ulen[UPGRADE_SLOTS] = { 0, 0 };
-	size_t			 plen[UPGRADE_SLOTS] = { 0, 0 }, nlab = 0, vl, j;
-	int			 home[4 * SESSION_MAX];
-	int			 n, s, idx[UPGRADE_SLOTS], renamed = 0, late = 0;
+	size_t			 plen[UPGRADE_SLOTS] = { 0, 0 }, j;
+	int			 n, ns, s, idx[UPGRADE_SLOTS];
+	int			 renamed = 0, late = 0;
 	int			 rc = 1;
 
 	memset(&cfg, 0, sizeof(cfg));
@@ -4044,6 +4247,7 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	}
 	/* Its images, each a line of a config names. */
 	rc = -1;
+	wi.n = 0;
 	for (s = 0; s < n; s++) {
 		if (blob_open(espfd, k->master[1], KEYS_BLOB_CONFIG, user[s],
 		    s, KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD, &cfg) != 0 ||
@@ -4054,37 +4258,15 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 			goto out;
 		}
 		blob_free(&cfg);
-		if (s == 0 && ((b = strstr(conf, "# world_slots\t\t= ")) ==
-		    NULL || atoi(b + 17) != n)) {
+		if (s == 0 && (ns = conf_slots(conf)) != n) {
 			warnx("world: slot A's config says %s slots: give each "
-			    "of them", b == NULL ? "no count of its" :
-			    atoi(b + 17) == 1 ? "one" : "two");
+			    "of them", ns == 0 ? "no count of its" : ns == 1 ?
+			    "one" : "two");
 			rc = 1;
 			goto out;
 		}
-		for (l = conf; *l != '\0'; l = NEXT_LINE(l))
-			if ((strncmp(l, "session_image[", 14) == 0 ||
-			    strncmp(l, "session_home[", 13) == 0) &&
-			    l[strcspn(l, "=\n")] == '=' && (v = line_val(l,
-			    &vl), vl < sizeof(img))) {
-				if (nlab == 4 * SESSION_MAX) {
-					warnx("world: more images than %d",
-					    4 * SESSION_MAX);
-					goto out;
-				}
-				memcpy(img, v, vl);
-				img[vl] = '\0';
-				if ((b = strrchr(img, '/')) != NULL &&
-				    session_image_label_valid(b + 1)) {
-					home[nlab] = l[8] == 'h';
-					sel = l + (home[nlab] ? 13 : 14);
-					(void)snprintf(sess[nlab],
-					    sizeof(sess[0]), "%.*s", (int)strcspn(
-					    sel, "]"), sel);
-					(void)strlcpy(lab[nlab++], b + 1,
-					    sizeof(lab[0]));
-				}
-			}
+		if (world_images(conf, &wi) != 0)
+			goto out;
 		explicit_bzero(conf, strlen(conf));
 		free(conf);
 		conf = NULL;
@@ -4110,20 +4292,12 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	}
 	*wrote = 1;
 	/* Then what it held, which nothing opens now. */
-	rc = late ? -1 : 0;
-	for (j = 0; j < sizeof(kind) / sizeof(kind[0]); j++)
-		for (s = 0; s < (j < 2 ? n : 1); s++)
-			if (keys_blob_name(k->master[1], kind[j], j < 2 ?
-			    user[s] : NULL, name) != 0 ||
-			    unlink_said(kind[j] == KEYS_BLOB_SWAP ||
-			    kind[j] == KEYS_BLOB_KERNELS ||
-			    kind[j] == KEYS_BLOB_PLACE ? sfd : espfd, name,
-			    "a blob of the world") != 0)
-				rc = -1;
-	for (j = 0; j < nlab; j++)
-		if (unlink_said(sfd, lab[j], "an image of the world") != 0 ||
-		    (home[j] && world_points_del(sfd, k->master[1],
-		    sess[j], lab[j]) != 0))
+	rc = late || world_blobs_del(espfd, sfd, k->master[1], user, n) != 0 ?
+	    -1 : 0;
+	for (j = 0; j < wi.n; j++)
+		if (unlink_said(sfd, wi.lab[j], "an image of the world") != 0 ||
+		    (wi.home[j] && world_points_del(sfd, k->master[1],
+		    wi.sess[j], wi.lab[j]) != 0))
 			rc = -1;
 	if (gpu_recs_del(in->swmdata, in->unlock, k->master[1]) != 0)
 		rc = -1;
@@ -4138,6 +4312,9 @@ out:
 	return (rc);
 }
 
+static int	world_restore(struct world_in *, int, int, struct world_keys *,
+		    int, int *);
+
 static int
 world_on(int espfd, void *arg)
 {
@@ -4148,15 +4325,19 @@ world_on(int espfd, void *arg)
 	struct keys_config	 c;
 	struct prov_sig		 sig;
 	struct timespec		 ts[2];
-	char			*act = NULL;
+	const char		*act;
+	char			*asked = NULL;
 	int			 sfd = -1, wrote = 0, rc = -1;
+	int			 idx, gfd, r;
 
 	memset(&cfg, 0, sizeof(cfg));
 	memset(&boot, 0, sizeof(boot));
 	memset(&disk, 0, sizeof(disk));
 	/* Asked before a key is held. */
-	act = ask_choice("World: add one, or remove one", acts, "add");
-	if (stamp_bad(&in->stamp) || update_lock(espfd) != 0 ||
+	if ((act = in->act) == NULL)
+		act = asked = ask_choice("World: add one, or remove one", acts,
+		    "add");
+	if (act == NULL || stamp_bad(&in->stamp) || update_lock(espfd) != 0 ||
 	    provision_hold(&sig) != 0)
 		goto early;
 	if ((sfd = open(in->store, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
@@ -4167,20 +4348,29 @@ world_on(int espfd, void *arg)
 	if ((k = provision_pages(sizeof(*k), "the world's keys")) == NULL ||
 	    wrap_open(espfd, "world", &k->kw) != 0)
 		goto out;
-	/* A world added and cut off before: its files go first. */
-	switch (provision_reclaim(espfd, sfd)) {
+	/* A change of worlds cut off before: done or undone first. */
+	gfd = gpu_dir_open(in->swmdata, in->unlock);
+	r = provision_reclaim(espfd, sfd, gfd);
+	if (gfd >= 0)
+		(void)close(gfd);
+	switch (r) {
 	case -1:
 		goto out;
 	case 1:
 		wrote = 1;	/* files removed: every time one again */
 		break;
 	}
-	if (keys_unwrap(&k->kw, in->user, in->pass, k->master[0]) < 0) {
+	if ((idx = keys_unwrap(&k->kw, in->user, in->pass, k->master[0])) <
+	    0) {
 		warnx("world: no world opens with that username and password");
 		goto out;
 	}
-	explicit_bzero(in->pass, strlen(in->pass));
-	if (strcmp(act, "remove") == 0)
+	/* A restore wraps the world's slots again under this password. */
+	if (strcmp(act, "restore") != 0)
+		explicit_bzero(in->pass, strlen(in->pass));
+	if (strcmp(act, "restore") == 0)
+		rc = world_restore(in, espfd, sfd, k, idx, &wrote);
+	else if (strcmp(act, "remove") == 0)
 		rc = world_del(in, espfd, sfd, k, &wrote);
 	else if (blob_open(espfd, k->master[0], KEYS_BLOB_CONFIG, in->user,
 	    UPGRADE_SLOTS, KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD, &cfg) != 0 ||
@@ -4219,7 +4409,7 @@ out:
 early:
 	update_unlock(espfd);
 	explicit_bzero(in->pass, strlen(in->pass));
-	free(act);
+	free(asked);
 	return (rc);
 }
 
@@ -4230,7 +4420,7 @@ cmd_world(int argc, char **argv)
 	char		 dev[UPGRADE_DEV_MAX];
 	char		*user[UPGRADE_SLOTS] = { NULL, NULL };
 	char		*pass[UPGRADE_SLOTS] = { NULL, NULL };
-	const char	*passfile = NULL, *esp = NULL, *v;
+	const char	*passfile = NULL, *esp = NULL;
 	char		*self = NULL;
 	char		*ownp = NULL, *kernp = NULL;
 	size_t		 ulen[UPGRADE_SLOTS] = { 0, 0 };
@@ -4274,11 +4464,7 @@ cmd_world(int argc, char **argv)
 	/* A loop's ESP, a test's: its NICs SWM_SYS's alone, as an install's. */
 	if (esp_is_loop(esp) && getenv("SWM_SYS") == NULL)
 		in.nics = NULL;
-	/* A test's crash before keys.wrap, a world added cut off. */
-	if ((v = hook(esp, "SWM_CRASH", NULL, "an add cut off at keys.wrap:")) !=
-	    NULL)
-		in.crash = strcmp(v, "after") == 0 ? PROVISION_CRASH_AFTER :
-		    PROVISION_CRASH_BEFORE;
+	in.crash = crash_hook(esp);
 	if (creds(passfile, 1, 1, user, ulen, pass, plen) < 0)
 		goto out;
 	in.user = user[0];
@@ -4341,6 +4527,7 @@ struct add_in {
 	int		 place;		/* swmtool place: 'i'nit, 's'how, 'r'estore */
 	const char	*hour;		/* place restore's */
 	int		 remake;	/* restore --remake-homes */
+	int		 phrase;	/* restore --phrase */
 	/*
 	 * home names an image whose key is its own, keys_data_key of its
 	 * label under the world's master (a VM session's disk), not the
@@ -7393,6 +7580,40 @@ place_vm_done(struct backup_vm *vm, int *dfd)
 }
 
 /*
+ * Whether session sess's directory beneath at's path, its leaf's when leaf
+ * is not "", holds a copy on the place, looked at with vm: 1, or 0 (none,
+ * no directory there, or no VM: said by place_vm).  The directory's
+ * header and world's file are not copies.
+ */
+static int
+place_has_copy(struct backup_vm *vm, const char *tree,
+    const struct place_at *at, const char *sess, const char *leaf)
+{
+	struct place_at	 a = *at;
+	char		 sp[KEYS_PLACE_ADDR_MAX], uuid[BACKUP_UUID_TEXT];
+	size_t		 len, i;
+	int		 dfd, has = 0;
+
+	if (place_sess_path(at->kind == KEYS_PLACE_USB && at->path != NULL ?
+	    at->path : "", sess, sp, sizeof(sp)) != 0 || (leaf[0] != '\0' &&
+	    (strlcat(sp, "/", sizeof(sp)) >= sizeof(sp) ||
+	    strlcat(sp, leaf, sizeof(sp)) >= sizeof(sp)))) {
+		warnx("place: session %s: the path and its name are too long",
+		    sess);
+		return (0);
+	}
+	a.path = sp;
+	if (place_vm(vm, tree, &a, BACKUP_MOUNT_RO, uuid, &dfd) != 0)
+		return (0);
+	/* LIST: the names, NUL-ended. */
+	if (backup_vm_list(vm, &len) == BACKUP_OK)
+		for (i = 0; !has && i < len; i += strlen(vm->buf + i) + 1)
+			has = backup_copy_name_ok(vm->buf + i);
+	(void)place_vm_done(vm, &dfd);
+	return (has);
+}
+
+/*
  * The place's header that pass opens, into p (mon_place.h's) and, when
  * asked, its bytes into hdr: 1, or 0 none there, or -1 said.
  */
@@ -7410,47 +7631,818 @@ place_hdr_opened(struct backup_vm *vm, const char *pass, struct keys_place *p,
 	return (h < 0 ? -1 : h);
 }
 
+/*
+ * The recovery phrase asked, echo off, into its key pk: the words wiped
+ * as soon as they are read.  0, or -1 said.
+ */
+static int
+phrase_ask(uint8_t pk[KEYS_PHRASE_KEY_LEN])
+{
+	char	*phrase;
+	size_t	 len = 0;
+	int	 bad, rc;
+
+	if ((phrase = ask_keep("The recovery phrase, 24 words", &len)) == NULL)
+		return (-1);
+	rc = keys_phrase_parse(phrase, pk, &bad);
+	cred_free(phrase, len);
+	if (rc == -2)
+		warnx("place: a word is wrong: the phrase's check does not "
+		    "match");
+	else if (rc != 0 && bad > KEYS_PHRASE_WORDS)
+		warnx("place: more than %d words", KEYS_PHRASE_WORDS);
+	else if (rc != 0 && bad > 0)
+		warnx("place: word %d is not one of the list", bad);
+	else if (rc != 0)
+		warnx("place: fewer than %d words", KEYS_PHRASE_WORDS);
+	return (rc == 0 ? 0 : -1);
+}
+
+/*
+ * The newer of a directory's world files ws holds, opened by home (its
+ * header's key) or, home NULL, the phrase's key pk: the master into
+ * master, the state into st, body the scratch.  1, 0 none there, -1, or
+ * -2 another release's; either said.
+ */
+static int
+world_file_opened(const struct place_world_seen *ws, const uint8_t *home,
+    const uint8_t *pk, uint8_t *master, struct keys_world_state *st,
+    uint8_t *body)
+{
+	int	h;
+
+	if ((h = place_world_pick(ws, home, pk, master, st, body)) == 0)
+		warnx("place: no world's file there: a place made before "
+		    "them, or no copy since");
+	else if (h == -1)
+		warnx("place: the world's file there does not open with this "
+		    "%s", home != NULL ? "password" : "phrase");
+	else if (h == -2)
+		warnx("place: the world's file there is another release's, "
+		    "which this swmtool does not read: run it from the release "
+		    "the dead box last ran, or a newer one");
+	return (h);
+}
+
+/* What place_phrase_opened holds, on locked pages. */
+struct phrase_pages {
+	struct place_world_seen	ws;
+	struct keys_world_state	st;
+	uint8_t			body[KEYS_WORLD_BODY_LEN];
+	uint8_t			pk[KEYS_PHRASE_KEY_LEN];
+	uint8_t			m[KEYS_MASTER_LEN];
+};
+
+/*
+ * The place's keys, and with hdr its header's bytes, as the world's file
+ * in the directory vm mounts keeps them, that file opened by the
+ * recovery phrase, asked: a list, open or restore whose password is not
+ * the one the header is under.  1, 0 none there, or -1; either said.
+ */
+static int
+place_phrase_opened(struct backup_vm *vm, struct keys_place *p,
+    uint8_t hdr[KEYS_PLACE_HDR_LEN])
+{
+	struct phrase_pages	*pp;
+	int			 h = -1;
+
+	if ((pp = provision_pages(sizeof(*pp), "the world's file")) == NULL)
+		return (-1);
+	if (phrase_ask(pp->pk) != 0)
+		goto out;
+	if (place_world_fetch(vm, &pp->ws) != 0) {
+		warnx("place: the backup VM did not answer");
+		goto out;
+	}
+	if ((h = world_file_opened(&pp->ws, NULL, pp->pk, pp->m, &pp->st,
+	    pp->body)) != 1)
+		goto out;
+	if (keys_place_open(pp->st.rec.hdr, KEYS_PLACE_HDR_LEN, NULL,
+	    pp->st.rec.place.master, p) != 0) {
+		warnx("place: the header the world's file keeps does not open");
+		h = -1;
+	} else if (hdr != NULL)
+		memcpy(hdr, pp->st.rec.hdr, KEYS_PLACE_HDR_LEN);
+out:
+	provision_pages_free(pp, sizeof(*pp));
+	return (h);
+}
+
+/*
+ * Session sess's directory in the store's tt/ under master, opened: its
+ * fd, or -1 with errno (ENOENT: none).
+ */
+static int
+tt_dir_open(int sfd, const uint8_t *master, const char *sess)
+{
+	char	dir[POINTS_DIR_MAX + 1];
+	int	tfd, dfd, e;
+
+	if (keys_tt_dir(master, sess, dir) != 0) {
+		errno = EINVAL;
+		return (-1);
+	}
+	if ((tfd = openat_beneath(sfd, POINTS_STORE_DIR, O_RDONLY |
+	    O_DIRECTORY, 0, 0)) < 0)
+		return (-1);
+	dfd = openat_beneath(tfd, dir, O_RDONLY | O_DIRECTORY, 0, 0);
+	e = errno;
+	(void)close(tfd);
+	errno = e;
+	return (dfd);
+}
+
+/*
+ * 1 when session sess's directory under master shows the session has
+ * run: it holds more than its place's record (a point, an anchor), or it
+ * is there with no record (the monitor makes it at a session's first
+ * boot; an install, only with the record of the place it names); or it
+ * cannot be read.
+ */
+static int
+tt_dir_used(int sfd, const uint8_t *master, const char *sess)
+{
+	struct dirent	*de;
+	DIR		*d;
+	int		 dfd, used = 0, rec = 0;
+
+	if ((dfd = tt_dir_open(sfd, master, sess)) < 0)
+		return (errno != ENOENT);
+	if ((d = fdopendir(dfd)) == NULL) {
+		(void)close(dfd);
+		return (1);
+	}
+	while ((de = readdir(d)) != NULL)
+		if (strcmp(de->d_name, PLACE_REC) == 0)
+			rec = 1;
+		else if (strcmp(de->d_name, ".") != 0 &&
+		    strcmp(de->d_name, "..") != 0)
+			used = 1;
+	(void)closedir(d);
+	return (used || !rec);
+}
+
+static int	image_make(int, const uint8_t *, const uint8_t *, const char *,
+		    const char *const *);
+static int	home_make(int, const uint8_t *, const uint8_t *, const char *,
+		    const char *, const char *);
+static int	phrase_say(const uint8_t *, int, const char *);
 static int	place_home_take(struct add_in *, int, const uint8_t *,
 		    struct backup_vm *, const struct keys_place *, int, int,
 		    const char *, int);
 static int	place_others_look(struct add_in *, struct backup_vm *,
 		    const struct place_at *);
 
+/* What world_rekey takes: the world installed and the world it becomes. */
+struct world_rekey {
+	struct world_keys	*k;	/* [0] the install's, [1] the world's */
+	char			*user[UPGRADE_SLOTS];
+	char			*pass[UPGRADE_SLOTS];
+	int			 idx[UPGRADE_SLOTS];
+	int			 n;
+	struct keys_config	 c[UPGRADE_SLOTS];	/* the install's */
+	struct world_imgs	 nw, ow;	/* the install's, the world's */
+	struct provision_names	 made, gone;	/* the journal's */
+	const char		*fill, *kernels, *swmdata, *unlock;
+	int			 gfd;	/* swmdata's gpu, -1 none */
+	/* This box's approvals, its install's, sealed again for the world. */
+	struct gpu_rom_rec	 rom[HELPER_GPU_ROMS];
+	struct gpu_nic_rec	 nic[UPGRADE_NICS_MAX];
+	size_t			 nrom, nnic;
+	int			 crash;	/* SWM_CRASH, a test's */
+};
+
 /*
- * The world's recovery phrase (doc/design-points-later.md, F), from its
- * master, numbered, four words a line, to a terminal alone and never
- * through stdio's buffer: with it a new box opens the world's file on any
- * of its places, the password forgotten.  0, or -1 said.
+ * The blobs a world's journal names, the world's made and the install's
+ * gone, both the same kinds, so neither list can drift from the other.
+ */
+#define REKEY_W	(PROVISION_W_SHARE | PROVISION_W_SWAP | PROVISION_W_KERNELS)
+
+/* The record the world keeps in the store: its settings and networks. */
+static void
+world_rec_strip(struct keys_place_rec *r)
+{
+	struct keys_settings	set = r->settings;
+	uint32_t		flags = r->flags & KEYS_PLACE_TM;
+
+	explicit_bzero(r, offsetof(struct keys_place_rec, settings));
+	r->kind = KEYS_PLACE_NONE;
+	r->flags = flags;
+	r->settings = set;
+}
+
+/*
+ * Whether world_rekey goes on: 0 go; 1 refused, said (nothing written) when
+ * another world here holds the master, the install has run, the slots
+ * differ, an image the world names is here, or its share has none here;
+ * 2 the install's master is the world's already (a run before it that
+ * was cut off past keys.wrap), said.  r->ow is restore_open's.
  */
 static int
-place_phrase_say(const uint8_t *master)
+rekey_refused(struct world_rekey *r, int espfd, int sfd, const char *conf)
 {
-	static const char	head[] = "The recovery phrase.  Write it on "
-	    "paper and keep it away from the box\nand from the place: with "
-	    "the place it opens the world's backups with no\npassword.  "
-	    "swmtool place phrase shows it again.\n";
-	uint8_t			key[KEYS_PHRASE_KEY_LEN];
-	char			w[KEYS_PHRASE_MAX], *p, *sp;
-	char			out[KEYS_PHRASE_WORDS * 16];
-	size_t			n = 0;
-	int			i = 0, rc = -1;
+	const uint8_t	*mold = r->k->master[1], *mnew = r->k->master[0];
+	char		 name[KEYS_BLOB_NAME_LEN + 1];
+	char		 slab[SESSION_IMAGE_LABEL_MAX + 1];
+	size_t		 i;
+	int		 ns;
+
+	if (timingsafe_bcmp(mold, mnew, KEYS_MASTER_LEN) == 0) {
+		printf("place world: the world is its own already.");
+		return (2);
+	}
+	if (keys_blob_name(mold, KEYS_BLOB_DISK, NULL, name) != 0) {
+		warnx("place world: the world's master names no blob");
+		return (1);
+	}
+	if (faccessat(espfd, name, F_OK, AT_SYMLINK_NOFOLLOW) == 0) {
+		warnx("place world: another world on this box holds the "
+		    "world's keys: refused");
+		return (1);
+	}
+	for (i = 0; i < r->nw.n; i++)
+		if (r->nw.home[i] && tt_dir_used(sfd, mnew, r->nw.sess[i])) {
+			warnx("place world: the world installed has run, "
+			    "its sessions' data its own: refused (install it "
+			    "again, and do not boot it before this)");
+			return (1);
+		}
+	if ((ns = conf_slots(conf)) != r->n) {
+		warnx("place world: the world had %s slots, the install has %d",
+		    ns == 0 ? "no count of its" : ns == 1 ? "one" : "two",
+		    r->n);
+		return (1);
+	}
+	for (i = 0; i < r->ow.n; i++)
+		if (faccessat(sfd, r->ow.lab[i], F_OK, AT_SYMLINK_NOFOLLOW) ==
+		    0) {
+			warnx("place world: an image the world names is on "
+			    "this box already, another world's: refused");
+			return (1);
+		}
+	if (strstr(conf, "session_share[") != NULL &&
+	    share_read(sfd, mnew, r->k->share, slab) != 1) {
+		warnx("place world: the world has a share, the install none: "
+		    "install it with its share");
+		return (1);
+	}
+	return (0);
+}
+
+/*
+ * keys.wrap as the commit writes it, its slots the world's master's, made
+ * first so the journal names it (a reclaim knows it landed), the
+ * passwords wiped; then the journal: what the world gets here, what the
+ * install leaves (its GPU records too).  The install's approvals, this
+ * box's, are listed to be sealed again under the world's master, their
+ * names among what it makes.  0, or -1 said.
+ */
+static int
+rekey_journal(struct world_rekey *r, int espfd, int sfd)
+{
+	static char		 mn[PROVISION_NAMES_MAX]
+				    [KEYS_BLOB_NAME_LEN + 1];
+	static char		 gn[PROVISION_NAMES_MAX]
+				    [KEYS_BLOB_NAME_LEN + 1];
+	struct world_keys	*k = r->k;
+	size_t			 nm = 0, ng = 0, i, more;
+	int			 s;
+
+	for (s = 0; s < r->n; s++)
+		if (keys_rewrap(&k->kw, (unsigned int)r->idx[s], k->master[1],
+		    r->user[s], r->pass[s], 0) != 0) {
+			warnx("place world: slot %s is not wrapped again",
+			    slot_name[s]);
+			return (-1);
+		}
+	for (s = 0; s < r->n; s++)
+		explicit_bzero(r->pass[s], strlen(r->pass[s]));
+	memset(&r->made, 0, sizeof(r->made));
+	memset(&r->gone, 0, sizeof(r->gone));
+	if (keys_serialize(&k->kw, k->wrap, sizeof(k->wrap)) == 0 ||
+	    provision_world_names(k->master[1], (const char *const *)r->user,
+	    (size_t)r->n, REKEY_W, mn, &nm, &r->made) != 0 ||
+	    provision_world_names(k->master[0], (const char *const *)r->user,
+	    (size_t)r->n, REKEY_W, gn, &ng, &r->gone) != 0 ||
+	    (r->gfd >= 0 && gpu_recs_named(r->gfd, k->master[0], gn, &ng,
+	    &r->gone) != 0) ||
+	    r->made.nstore + r->ow.n > PROVISION_NAMES_MAX ||
+	    r->gone.nstore + r->nw.n > PROVISION_NAMES_MAX) {
+		warnx("place world: the journal's names");
+		return (-1);
+	}
+	if (r->gfd >= 0 && (gpu_rom_rec_list(r->gfd, k->master[0], r->rom,
+	    HELPER_GPU_ROMS, &r->nrom, &more) != 0 || more > 0 ||
+	    gpu_nic_rec_list(r->gfd, k->master[0], r->nic, UPGRADE_NICS_MAX,
+	    &r->nnic, &more) != 0 || more > 0)) {
+		warnx("place world: this box's GPU and NIC approvals do not "
+		    "read, or are more than %d of each", HELPER_GPU_ROMS);
+		return (-1);
+	}
+	for (i = 0; i < r->nrom; i++)
+		if (nm == PROVISION_NAMES_MAX || gpu_rom_rec_name(k->master[1],
+		    &r->rom[i].id, mn[nm]) != 0)
+			goto names;
+		else
+			r->made.gpu[r->made.ngpu++] = mn[nm++];
+	for (i = 0; i < r->nnic; i++)
+		if (nm == PROVISION_NAMES_MAX || gpu_nic_rec_name(k->master[1],
+		    &r->nic[i].id, mn[nm]) != 0)
+			goto names;
+		else
+			r->made.gpu[r->made.ngpu++] = mn[nm++];
+	for (i = 0; i < r->ow.n; i++)
+		r->made.store[r->made.nstore++] = r->ow.lab[i];
+	for (i = 0; i < r->nw.n; i++)
+		r->gone.store[r->gone.nstore++] = r->nw.lab[i];
+	return (provision_adding(espfd, sfd, &r->made, &r->gone, k->wrap));
+names:
+	warnx("place world: the journal's names");
+	return (-1);
+}
+
+/*
+ * The world's master's blobs: each slot's boot image (the install's) and
+ * config (the world's conf and host, the install's fstab, firmware and
+ * boot digest), the disk key (the box's), the home key, the swap key and
+ * share (the install's), the world's record, this box's GPU and NIC
+ * approvals (the install's); its kernel store laid from
+ * the VM kernels beside swmtool (rescue's, the release's), as the install
+ * lays it; its homes made empty under the home key, its roots and disks
+ * empty files.  0, or -1 said.
+ */
+static int
+rekey_blobs(struct world_rekey *r, int espfd, int sfd)
+{
+	struct world_keys	*k = r->k;
+	struct keys_world_state	*st = &k->st;
+	const uint8_t		*mold = k->master[1], *mnew = k->master[0];
+	struct upgrade_blob	 b;
+	struct keys_config	 cc;
+	const char		*fill[5];
+	char			 name[KEYS_BLOB_NAME_LEN + 1];
+	char			 slab[SESSION_IMAGE_LABEL_MAX + 1];
+	uint8_t			 gb[KEYS_BLOB_OVERHEAD + GPU_NIC_REC_LEN];
+	size_t			 len, i;
+	int			 s, sw, fd, rc = -1;
+
+	memset(&b, 0, sizeof(b));
+	for (s = 0; s < r->n; s++) {
+		cc = r->c[s];
+		cc.f[KEYS_CONFIG_CONF] = st->conf;
+		cc.len[KEYS_CONFIG_CONF] = st->conflen;
+		cc.f[KEYS_CONFIG_HOST] = st->host;
+		cc.len[KEYS_CONFIG_HOST] = st->hostlen;
+		if (blob_open(espfd, mnew, KEYS_BLOB_BOOT, r->user[s], s,
+		    KEYS_BOOT_BLOB_MAX, &b) != 0 || blob_write(espfd, mold,
+		    KEYS_BLOB_BOOT, r->user[s], b.pt, b.ptlen) != 0 ||
+		    (len = keys_config_build(&cc, k->cfg, sizeof(k->cfg))) ==
+		    0 || blob_write(espfd, mold, KEYS_BLOB_CONFIG, r->user[s],
+		    k->cfg, len) != 0) {
+			warnx("place world: slot %s's boot image or config is "
+			    "not written", slot_name[s]);
+			goto out;
+		}
+		blob_free(&b);
+	}
+	if (blob_open(espfd, mnew, KEYS_BLOB_DISK, NULL, UPGRADE_SLOTS,
+	    KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD, &b) != 0 ||
+	    b.ptlen != KEYS_DISK_KEY_LEN || blob_write(espfd, mold,
+	    KEYS_BLOB_DISK, NULL, b.pt, b.ptlen) != 0 || blob_write(espfd,
+	    mold, KEYS_BLOB_HOME, NULL, k->home, sizeof(k->home)) != 0 ||
+	    (sw = swap_key_read(sfd, mnew, k->swap)) < 0 || (sw &&
+	    blob_write(sfd, mold, KEYS_BLOB_SWAP, NULL, k->swap,
+	    sizeof(k->swap)) != 0) || share_read(sfd, mnew, k->share,
+	    slab) < 0 || blob_write(sfd, mold, KEYS_BLOB_SHARE, NULL,
+	    k->share, sizeof(k->share)) != 0) {
+		warnx("place world: the disk, home, swap or share key is not "
+		    "written");
+		goto out;
+	}
+	world_rec_strip(&st->rec);
+	if (keys_blob_name(mold, KEYS_BLOB_PLACE, NULL, name) != 0 ||
+	    place_rec_store(sfd, name, mold, &st->rec) != 0) {
+		warnx("place world: the world's record is not written");
+		goto out;
+	}
+	for (i = 0; i < r->nrom; i++)
+		if ((len = gpu_rom_rec_seal(mold, &r->rom[i], name, gb,
+		    sizeof(gb))) == 0 || provision_replace_at(r->gfd, name, gb,
+		    len, NULL) != 0)
+			goto gpu;
+	for (i = 0; i < r->nnic; i++)
+		if ((len = gpu_nic_rec_seal(mold, &r->nic[i], name, gb,
+		    sizeof(gb))) == 0 || provision_replace_at(r->gfd, name, gb,
+		    len, NULL) != 0)
+			goto gpu;
+	fill[0] = r->fill;
+	fill[1] = "fill";
+	fill[2] = "kernels";
+	fill[3] = r->kernels;
+	fill[4] = NULL;
+	if (keys_blob_name(mold, KEYS_BLOB_KERNELS, NULL, name) != 0 ||
+	    image_make(sfd, mold, NULL, name, fill) != 0) {
+		warnx("place world: the world's VM kernels are not laid");
+		goto out;
+	}
+	for (i = 0; i < r->ow.n; i++) {
+		if (r->ow.home[i] && r->ow.uid[i][0] != '\0') {
+			if (home_make(sfd, mold, k->home, r->ow.lab[i],
+			    r->ow.uid[i], r->fill) != 0)
+				goto out;
+			continue;
+		}
+		if ((fd = openat(sfd, r->ow.lab[i], O_WRONLY | O_CREAT |
+		    O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600)) < 0) {
+			warn("place world: an image of the world");
+			goto out;
+		}
+		(void)close(fd);
+	}
+	if (fsync(espfd) != 0 || fsync(sfd) != 0 || (r->gfd >= 0 &&
+	    fsync(r->gfd) != 0)) {
+		warn("place world: fsync");
+		goto out;
+	}
+	rc = 0;
+	goto out;
+gpu:
+	warnx("place world: this box's GPU and NIC approvals are not sealed "
+	    "again");
+out:
+	blob_free(&b);
+	explicit_bzero(&cc, sizeof(cc));
+	return (rc);
+}
+
+/*
+ * Each image of the world's with a copy on the place, as place restore
+ * takes it back; then each with none, which stays as it was made.
+ */
+static void
+rekey_said(const struct world_rekey *r)
+{
+	const struct world_imgs	*w = &r->ow;
+	size_t			 i;
+
+	for (i = 0; i < w->n && !w->copy[i]; i++)
+		continue;
+	if (i < w->n)
+		printf("  Its images, each from its copy (swmtool place "
+		    "restore HOUR PLACE PATH USER):\n");
+	for (i = 0; i < w->n; i++)
+		if (w->copy[i])
+			printf("  --session %s%s\t(its %s)\n", w->sess[i],
+			    WORLD_IMG_ROOT(w, i) ? " --root" : "",
+			    w->home[i] && w->uid[i][0] != '\0' ?
+			    "home, empty until then" : w->vm[i] ?
+			    "disk, an empty file until then" :
+			    "root or home, an empty file until then");
+	for (i = 0; i < w->n; i++)
+		if (!w->copy[i])
+			printf("  session %s: no copy of its %s on the "
+			    "place: %s\n", w->sess[i], w->home[i] ? "home" :
+			    w->vm[i] ? "disk" : "root", w->home[i] &&
+			    w->uid[i][0] != '\0' ? "it starts empty" :
+			    "it stays empty, and the session does not start");
+}
+
+/*
+ * The world installed taken over by the world k->st and k->master[1]
+ * name, with no VM: rekey_refused, rekey_journal, rekey_blobs; keys.wrap,
+ * the commit; then the install's files gone, and each image's restore
+ * said.  0, 1 refused, or -1.
+ */
+static int
+world_rekey(struct world_rekey *r, int espfd, int sfd, int *wrote)
+{
+	const uint8_t	*mnew = r->k->master[0];
+	char		*conf;
+	size_t		 i;
+	int		 renamed = 0, rc;
+
+	if ((conf = strndup((const char *)r->k->st.conf,
+	    r->k->st.conflen)) == NULL) {
+		warn("place world");
+		return (-1);
+	}
+	rc = rekey_refused(r, espfd, sfd, conf);
+	explicit_bzero(conf, strlen(conf));
+	free(conf);
+	if (rc == 2)
+		rekey_said(r);
+	if (rc != 0)
+		return (rc == 2 ? 0 : 1);
+	if (rekey_journal(r, espfd, sfd) != 0 ||
+	    rekey_blobs(r, espfd, sfd) != 0)
+		return (-1);
+	/*
+	 * keys.wrap, its slots the world's master's: the commit.  Not sure
+	 * on the disk, every file and the journal stay: the next run's
+	 * reclaim decides by the keys.wrap there.
+	 */
+	if (r->crash == PROVISION_CRASH_BEFORE)
+		_exit(9);	/* a test's crash: the reclaim's to find */
+	if (provision_replace_at(espfd, PROVISION_WRAP_NAME, r->k->wrap,
+	    KEYS_WRAP_WIRE_LEN, &renamed) != 0) {
+		warnx("place world: %s %s", PROVISION_WRAP_NAME, renamed ?
+		    "may not be on the disk: run this again, which goes on "
+		    "from the one there" : "is not written; the world is the "
+		    "install's, run this again");
+		*wrote = renamed;
+		return (-1);
+	}
+	*wrote = 1;
+	if (r->crash == PROVISION_CRASH_AFTER)
+		_exit(9);	/* landed, the journal still there */
+	/* What the install held, which nothing opens now. */
+	rc = 0;
+	for (i = 0; i < r->gone.nesp; i++)
+		if (unlink_said(espfd, r->gone.esp[i], "a blob of the "
+		    "install") != 0)
+			rc = -1;
+	for (i = 0; i < r->gone.nstore; i++)
+		if (unlink_said(sfd, r->gone.store[i], "a file of the "
+		    "install") != 0)
+			rc = -1;
+	for (i = 0; i < r->gone.ngpu; i++)
+		if (unlink_said(r->gfd, r->gone.gpu[i], "a GPU record of the "
+		    "install") != 0)
+			rc = -1;
+	for (i = 0; i < r->nw.n; i++)
+		if (r->nw.home[i] && world_points_del(sfd, mnew, r->nw.sess[i],
+		    r->nw.lab[i]) != 0)
+			rc = -1;
+	if (rc == 0)
+		(void)unlinkat(sfd, PROVISION_ADDING, 0);
+	printf("place world: the world is its own again%s.", rc == 0 ? "" :
+	    "; some of the install's files stay");
+	rekey_said(r);
+	return (rc);
+}
+
+/*
+ * The world installed, opened by its slot A (r->user[0] and the master
+ * k->master[0]): its slot A config into cfg[0] and r->c[0], its world's
+ * name into world, its slots into r->n, its images into r->nw; slot B's
+ * credentials asked (or read from newfile: B's line alone) and its config
+ * when it has two, the lengths into ul and pl.  0, or 1 said.
+ */
+static int
+restore_install(struct world_rekey *r, const char *newfile, int espfd,
+    struct upgrade_blob cfg[UPGRADE_SLOTS], char world[SESSION_NAME_MAX],
+    size_t ul[UPGRADE_SLOTS], size_t pl[UPGRADE_SLOTS])
+{
+	struct world_keys	*k = r->k;
+	char			*conf = NULL;
+	int			 rc = 1;
+
+	if (blob_open(espfd, k->master[0], KEYS_BLOB_CONFIG, r->user[0], 0,
+	    KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD, &cfg[0]) != 0 ||
+	    keys_config_parse(cfg[0].pt, cfg[0].ptlen, &r->c[0]) != 0 ||
+	    (conf = strndup((const char *)r->c[0].f[KEYS_CONFIG_CONF],
+	    r->c[0].len[KEYS_CONFIG_CONF])) == NULL) {
+		warnx("place world: slot A's config does not open");
+		goto out;
+	}
+	if (conf_get(conf, "session_default", NULL, "", NULL, world,
+	    SESSION_NAME_MAX) == NULL) {
+		warnx("place world: slot A's config names no session_default");
+		goto out;
+	}
+	if ((r->n = conf_slots(conf)) == 0) {
+		warnx("place world: slot A's config says no count of its "
+		    "slots");
+		goto out;
+	}
+	if (world_images(conf, &r->nw) != 0)
+		goto out;
+	if (r->n == UPGRADE_SLOTS) {
+		if (creds(newfile, UPGRADE_SLOTS, UPGRADE_SLOTS, r->user, ul,
+		    r->pass, pl) != UPGRADE_SLOTS)
+			goto out;
+		if ((r->idx[1] = keys_unwrap(&k->kw, r->user[1], r->pass[1],
+		    k->master[2])) < 0 || r->idx[1] == r->idx[0] ||
+		    timingsafe_bcmp(k->master[0], k->master[2],
+		    KEYS_MASTER_LEN) != 0) {
+			warnx("place world: slot B does not open this world");
+			goto out;
+		}
+		if (blob_open(espfd, k->master[0], KEYS_BLOB_CONFIG, r->user[1],
+		    1, KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD, &cfg[1]) != 0 ||
+		    keys_config_parse(cfg[1].pt, cfg[1].ptlen, &r->c[1]) != 0) {
+			warnx("place world: slot B's config does not open");
+			goto out;
+		}
+	}
+	rc = 0;
+out:
+	if (conf != NULL)
+		explicit_bzero(conf, strlen(conf));
+	free(conf);
+	return (rc);
+}
+
+/*
+ * The world's file in the world's directory on the place, opened: by the
+ * header under slot A's password, else B's, or by the phrase, asked; a
+ * test's file in place of the VM.  Its master into k->master[1], its
+ * state into k->st, its home key into k->home.  By the password, the
+ * phrase's first words shown, and the owner says yes.  Its images into
+ * r->ow, each with whether the place holds a copy of it.  0, or 1 said.
+ */
+static int
+restore_open(struct world_in *in, struct world_rekey *r, const char *world)
+{
+	struct world_keys	*k = r->k;
+	struct keys_place	 p;
+	struct backup_vm	 vm;
+	struct place_at		 at;
+	char			*ans = NULL, *conf = NULL;
+	size_t			 i;
+	char			 uuid[BACKUP_UUID_TEXT];
+	char			 sp[KEYS_PLACE_ADDR_MAX];
+	int			 h = 0, s, dfd = -1, fd, rc = 1;
+
+	memset(&p, 0, sizeof(p));
+	memset(&vm, 0, sizeof(vm));
+	vm.pid = vm.bus = -1;
+	at = *in->at;
+	if (place_sess_path(at.kind == KEYS_PLACE_USB && at.path != NULL ?
+	    at.path : "", world, sp, sizeof(sp)) != 0) {
+		warnx("place world: the path and the world's name are too "
+		    "long");
+		goto out;
+	}
+	at.path = sp;
+	if (in->phrase && phrase_ask(k->pk) != 0)
+		goto out;
+	if (in->wfile != NULL) {
+		/* A test's: the file as a place holds it, no VM. */
+		if ((fd = open(in->wfile, O_RDONLY | O_CLOEXEC)) >= 0) {
+			if (read_exact(fd, k->ws.w[0], KEYS_WORLD_LEN,
+			    NULL) == 0) {
+				k->ws.there[0] = 1;
+				k->ws.len[0] = KEYS_WORLD_LEN;
+			}
+			(void)close(fd);
+		}
+		h = 1;
+	} else if (place_vm(&vm, in->tree, &at, BACKUP_MOUNT_RO, uuid,
+	    &dfd) == 0) {
+		/* The header takes the password last typed, A's or B's. */
+		for (s = 0; !in->phrase && s < r->n && h != 1; s++)
+			if ((h = place_hdr_open(&vm, r->pass[s], &p,
+			    NULL)) == -2)
+				break;
+		if (in->phrase)
+			h = 1;
+		else if (h == 0)
+			warnx("place world: no place there: no header in %s",
+			    sp);
+		else if (h == -1)
+			warnx("place world: its header opens with neither "
+			    "slot's password: another world's place, or "
+			    "another password (--phrase)");
+		else if (h == -2)
+			warnx("place world: the backup VM did not answer");
+		if (h == 1 && place_world_fetch(&vm, &k->ws) != 0) {
+			warnx("place world: the backup VM did not answer");
+			h = -1;
+		}
+		if (place_vm_done(&vm, &dfd) != 0)
+			h = -1;
+	}
+	if (h != 1 || world_file_opened(&k->ws, in->phrase ? NULL : p.home,
+	    in->phrase ? k->pk : NULL, k->master[1], &k->st, k->body) != 1)
+		goto out;
+	explicit_bzero(k->pk, sizeof(k->pk));
+	explicit_bzero(&k->ws, sizeof(k->ws));
+	/* The home's key: the header the world's file keeps. */
+	if (keys_place_open(k->st.rec.hdr, KEYS_PLACE_HDR_LEN, NULL,
+	    k->st.rec.place.master, &p) != 0) {
+		warnx("place world: the header the world's file keeps does not "
+		    "open");
+		goto out;
+	}
+	memcpy(k->home, p.home, sizeof(k->home));
+	/* The password path: the owner holds the file to the paper. */
+	if (!in->phrase && (phrase_say(k->master[1], 4, "The world's "
+	    "recovery phrase begins:\n") != 0 || (ans = ask_line("Is that the "
+	    "phrase on your paper (yes, no)", "no")) == NULL ||
+	    strcmp(ans, "yes") != 0)) {
+		warnx("place world: not the world's phrase: refused, nothing "
+		    "written");
+		goto out;
+	}
+	/* Its images, each looked for on the place; a test's file has none. */
+	if ((conf = strndup((const char *)k->st.conf, k->st.conflen)) == NULL ||
+	    world_images(conf, &r->ow) != 0) {
+		warnx("place world: the world's images");
+		goto out;
+	}
+	for (i = 0; i < r->ow.n; i++)
+		r->ow.copy[i] = in->wfile != NULL || place_has_copy(&vm,
+		    in->tree, in->at, r->ow.sess[i],
+		    WORLD_IMG_ROOT(&r->ow, i) ? PLACE_ROOT_DIR : "");
+	rc = 0;
+out:
+	if (conf != NULL)
+		explicit_bzero(conf, strlen(conf));
+	free(conf);
+	if (dfd >= 0 || vm.pid >= 0)
+		(void)place_vm_done(&vm, &dfd);
+	free(ans);
+	explicit_bzero(&p, sizeof(p));
+	return (rc);
+}
+
+/*
+ * swmtool place world (doc/design-points-later.md, F): the world just
+ * installed under in->user (slot A, k->master[0] its master, slot idx0)
+ * made the dead box's again: restore_install, restore_open, world_rekey.
+ * By the password it runs on a terminal alone (the phrase's words are
+ * shown there).  0, 1 refused (said), or -1.
+ */
+static int
+world_restore(struct world_in *in, int espfd, int sfd, struct world_keys *k,
+    int idx0, int *wrote)
+{
+	static struct world_rekey	 r;
+	struct upgrade_blob		 cfg[UPGRADE_SLOTS];
+	char				 world[SESSION_NAME_MAX];
+	size_t				 ul[UPGRADE_SLOTS] = { 0, 0 };
+	size_t				 pl[UPGRADE_SLOTS] = { 0, 0 };
+	int				 s, rc = 1;
+
+	memset(&r, 0, sizeof(r));
+	memset(cfg, 0, sizeof(cfg));
+	r.gfd = -1;
+	r.k = k;
+	r.user[0] = in->user;
+	r.pass[0] = in->pass;
+	r.idx[0] = idx0;
+	r.fill = in->fill;
+	r.kernels = in->kernels;
+	r.crash = in->crash;
+	r.swmdata = in->swmdata;
+	r.unlock = in->unlock;
+	if (!in->phrase && (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)))
+		warnx("place world: by the password it asks on a terminal; run "
+		    "it there, or give --phrase");
+	else if (restore_install(&r, in->newfile, espfd, cfg, world, ul,
+	    pl) == 0 && restore_open(in, &r, world) == 0) {
+		if ((r.gfd = gpu_dir_open(in->swmdata, in->unlock)) == -2)
+			warnx("place world: this box's GPU and NIC approvals do "
+			    "not read: refused, nothing written");
+		else
+			rc = world_rekey(&r, espfd, sfd, wrote);
+	}
+	if (r.gfd >= 0)
+		(void)close(r.gfd);
+	for (s = 0; s < UPGRADE_SLOTS; s++)
+		blob_free(&cfg[s]);
+	cred_free(r.user[1], ul[1]);
+	cred_free(r.pass[1], pl[1]);
+	explicit_bzero(k->pk, sizeof(k->pk));
+	explicit_bzero(&k->st, sizeof(k->st));
+	explicit_bzero(&k->ws, sizeof(k->ws));
+	explicit_bzero(k->home, sizeof(k->home));
+	explicit_bzero(k->share, sizeof(k->share));
+	explicit_bzero(&r, sizeof(r));
+	return (rc);
+}
+
+/*
+ * The first nwords of the world's recovery phrase (doc/design-points-
+ * later.md, F), from its master, numbered, four words a line, after head,
+ * to a terminal alone and never through stdio's buffer.  0, or -1 said.
+ */
+static int
+phrase_say(const uint8_t *master, int nwords, const char *head)
+{
+	uint8_t		key[KEYS_PHRASE_KEY_LEN];
+	char		w[KEYS_PHRASE_MAX], *p, *sp;
+	char		out[KEYS_PHRASE_WORDS * 16];
+	size_t		n = 0;
+	int		i = 0, rc = -1;
 
 	if (!isatty(STDOUT_FILENO)) {
-		warnx("place phrase: shown on a terminal alone: run swmtool "
-		    "place phrase there");
+		warnx("place: the phrase is shown on a terminal alone: run "
+		    "swmtool place phrase there");
 		return (-1);
 	}
 	keys_phrase_key(master, key);
 	keys_phrase_words(key, w);
 	explicit_bzero(key, sizeof(key));
-	for (p = strtok_r(w, " ", &sp); p != NULL;
+	for (p = strtok_r(w, " ", &sp); p != NULL && i < nwords;
 	    p = strtok_r(NULL, " ", &sp)) {
 		i++;
 		n += (size_t)snprintf(out + n, sizeof(out) - n, "%3d %-9s%s", i,
-		    p, i % 4 == 0 ? "\n" : "");
+		    p, i % 4 == 0 || i == nwords ? "\n" : "");
 	}
 	if (fflush(stdout) == 0 && write_exact(STDOUT_FILENO, head,
-	    sizeof(head) - 1, NULL) == 0 && write_exact(STDOUT_FILENO, out, n,
+	    strlen(head), NULL) == 0 && write_exact(STDOUT_FILENO, out, n,
 	    NULL) == 0)
 		rc = 0;
 	else
@@ -7458,6 +8450,19 @@ place_phrase_say(const uint8_t *master)
 	explicit_bzero(w, sizeof(w));
 	explicit_bzero(out, sizeof(out));
 	return (rc);
+}
+
+/*
+ * The world's recovery phrase, whole: with it a new box opens the world's
+ * file on any of its places, the password forgotten.  0, or -1 said.
+ */
+static int
+place_phrase_say(const uint8_t *master)
+{
+	return (phrase_say(master, KEYS_PHRASE_WORDS, "The recovery phrase.  "
+	    "Write it on paper and keep it away from the box\nand from the "
+	    "place: with the place it opens the world's backups with no\n"
+	    "password.  swmtool place phrase shows it again.\n"));
 }
 
 /*
@@ -7577,7 +8582,9 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 	 * key and label the home's now; adopted, never written.
 	 */
 	if (in->place == 'r') {
-		if ((h = place_hdr_opened(&vm, in->pass, &p, hdr)) == 0)
+		if ((h = in->phrase ? place_phrase_opened(&vm, &p, hdr) :
+		    place_hdr_opened(&vm, in->pass, &p, hdr)) == 0 &&
+		    !in->phrase)
 			warnx("place restore: no place there: no header");
 		if (h <= 0)
 			goto vm;
@@ -7654,7 +8661,6 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 	rc = 0;
 	printf("place: %s at %s\n", adopted ? "adopted, its copies kept," :
 	    "made", rec.addr);
-	/* Off a terminal, the line above says where it is shown. */
 	if (in->place == 'i')
 		(void)place_phrase_say(master);
 vm:
@@ -7854,7 +8860,8 @@ place_seq_cmp(const void *a, const void *b)
  * swmtool place list: the place's copies, newest first by sequence: the
  * hour (place open's word), the local time, the size; one whose manifest
  * does not open, "damaged".  A data file with no manifest is an orphan,
- * no copy, and never listed: read-only, no sweep took it.  0, or 1 said.
+ * no copy, and never listed: read-only, no sweep took it.  pass NULL: the
+ * place opened by the recovery phrase, asked.  0, or 1 said.
  */
 static int
 place_list(const char *tree, const struct place_at *at, const char *pass,
@@ -7878,7 +8885,8 @@ place_list(const char *tree, const struct place_at *at, const char *pass,
 	vm.pid = vm.bus = -1;
 	if (place_vm(&vm, tree, at, BACKUP_MOUNT_RO, uuid, &dfd) != 0)
 		return (1);
-	if (place_hdr_opened(&vm, pass, &p, NULL) <= 0 ||
+	if ((pass == NULL ? place_phrase_opened(&vm, &p, NULL) :
+	    place_hdr_opened(&vm, pass, &p, NULL)) <= 0 ||
 	    ((pins = place_pins(&vm, &p)), backup_vm_list(&vm, &len)) !=
 	    BACKUP_OK ||
 	    (names = malloc(len + 1)) == NULL ||
@@ -8117,32 +9125,17 @@ static int
 place_others_look(struct add_in *in, struct backup_vm *vm,
     const struct place_at *at)
 {
-	struct place_at	 a = *at;
 	struct add_other *o;
-	char		 sp[KEYS_PLACE_ADDR_MAX], uuid[BACKUP_UUID_TEXT];
-	size_t		 i, len;
-	int		 dfd, rc = 0;
+	size_t		 i;
+	int		 rc = 0;
 
 	for (i = 0; i < in->nother; i++) {
 		o = &in->other[i];
 		if (o->home[0] == '\0')
 			continue;
-		if (place_sess_path(at->kind == KEYS_PLACE_USB && at->path !=
-		    NULL ? at->path : "", o->sess, sp, sizeof(sp)) != 0) {
-			warnx("place restore: session %s: the path and its "
-			    "name are too long", o->sess);
-			return (-1);
-		}
-		a.path = sp;
 		printf("place restore: session %s, its home under the key this "
 		    "restore replaces: its own copies looked for\n", o->sess);
-		if (place_vm(vm, in->tree, &a, BACKUP_MOUNT_RO, uuid,
-		    &dfd) != 0)
-			continue;	/* none there: said by it */
-		/* LIST: the names, NUL-ended; any is a copy or a manifest. */
-		if (backup_vm_list(vm, &len) == BACKUP_OK)
-			o->copy = len > 0;
-		(void)place_vm_done(vm, &dfd);
+		o->copy = place_has_copy(vm, in->tree, at, o->sess, "");
 	}
 	for (i = 0; i < in->nother; i++) {
 		o = &in->other[i];
@@ -8169,6 +9162,38 @@ place_others_look(struct add_in *in, struct backup_vm *vm,
 }
 
 /*
+ * label made in the store, under key (master's data key when NULL), thin,
+ * the store's size, filled by fill's argv.  0, or -1 said.
+ */
+static int
+image_make(int sfd, const uint8_t *master, const uint8_t *key,
+    const char *label, const char *const *fill)
+{
+	struct statvfs	 sv;
+
+	if (fstatvfs(sfd, &sv) != 0) {
+		warn("the store's size");
+		return (-1);
+	}
+	return (provision_image_make(sfd, master, key, label,
+	    (uint64_t)sv.f_blocks * sv.f_frsize, fill));
+}
+
+/* label made a home, empty, for uid (image_make), filled by fill.  0, -1. */
+static int
+home_make(int sfd, const uint8_t *master, const uint8_t *key,
+    const char *label, const char *uid, const char *fill)
+{
+	const char	*argv[5] = { fill, "fill", "home", uid, NULL };
+
+	if (uid[0] == '\0') {
+		warnx("a home: no uid for it");
+		return (-1);
+	}
+	return (image_make(sfd, master, key, label, argv));
+}
+
+/*
  * Session o's home made anew under key, as swmtool world makes one: its
  * points gone (clones of the old home), its image removed, one made
  * empty, filled for its uid, thin, the store's size.  0, or -1 said.
@@ -8177,33 +9202,21 @@ static int
 home_remake(struct add_in *in, const uint8_t *master, int sfd,
     const uint8_t *key, const struct add_other *o)
 {
-	struct statvfs	 sv;
-	const char	*fill[5] = { in->fill, "fill", "home", o->uid, NULL };
 	const char	*label = o->home + sizeof(SESSION_IMAGE_ROOT);
-	char		 dir[POINTS_DIR_MAX + 1];
-	int		 tfd, dfd, rc = -1;
+	int		 dfd, rc = -1;
 
-	if (keys_tt_dir(master, o->sess, dir) != 0 || (tfd = openat_beneath(sfd,
-	    POINTS_STORE_DIR, O_RDONLY | O_DIRECTORY, 0, 0)) < 0) {
-		warn("place restore: session %s: its points", o->sess);
-		return (-1);
-	}
-	if ((dfd = openat_beneath(tfd, dir, O_RDONLY | O_DIRECTORY, 0,
-	    0)) >= 0) {
+	if ((dfd = tt_dir_open(sfd, master, o->sess)) >= 0) {
 		rc = points_all_gone(dfd) == 0 && (unlinkat(dfd, POINTS_ANCHOR,
 		    0) == 0 || errno == ENOENT) ? 0 : -1;
 		(void)close(dfd);
 	} else
 		rc = errno == ENOENT ? 0 : -1;
-	(void)close(tfd);
 	if (rc != 0) {
 		warn("place restore: session %s: its points", o->sess);
 		return (-1);
 	}
-	if (o->uid[0] == '\0' || fstatvfs(sfd, &sv) != 0 ||
-	    (unlinkat(sfd, label, 0) != 0 && errno != ENOENT) ||
-	    provision_image_make(sfd, master, key, label,
-	    (uint64_t)sv.f_blocks * sv.f_frsize, fill) != 0) {
+	if ((unlinkat(sfd, label, 0) != 0 && errno != ENOENT) ||
+	    home_make(sfd, master, key, label, o->uid, in->fill) != 0) {
 		warnx("place restore: session %s: its home is not made anew",
 		    o->sess);
 		return (-1);
@@ -8362,7 +9375,8 @@ place_open(const char *tree, const struct place_at *at, const char *hour,
 	placed = 1;
 	if (place_vm(&vm, tree, at, BACKUP_MOUNT_RO, uuid, &dfd) != 0)
 		goto out;
-	if ((h = place_hdr_opened(&vm, pass, &p, NULL)) == 0)
+	if ((h = pass == NULL ? place_phrase_opened(&vm, &p, NULL) :
+	    place_hdr_opened(&vm, pass, &p, NULL)) == 0 && pass != NULL)
 		warnx("place open: no place there: no header");
 	if (h <= 0 || (fd = place_copy_in(&vm, &p, hour, sfd, part,
 	    damaged_ok ? &bad : NULL)) < 0)
@@ -8522,7 +9536,7 @@ usage_place(void)
 	    "       swmtool place phrase [--passwords <file>] [--esp <dev>] "
 	    "<user>\n"
 	    "       swmtool place list [--passwords <file>] [--session <name>] "
-	    "[--share | --root] [--check]\n"
+	    "[--share | --root] [--check] [--phrase]\n"
 	    "                          [<at>] <place> <path> <user>\n"
 	    "       swmtool place open [--passwords <file>] [--store <dir>] "
 	    "[--session <name>] [--share]\n"
@@ -8530,8 +9544,11 @@ usage_place(void)
 	    "<path> <user>\n"
 	    "       swmtool place restore [--passwords <file>] [--esp <dev>] "
 	    "[--session <name>] [--share | --root]\n"
-	    "                          [--remake-homes] [<at>] <hour> <place> "
-	    "<path> <user>\n"
+	    "                          [--remake-homes] [--phrase] [<at>]\n"
+	    "                          <hour> <place> <path> <user>\n"
+	    "       swmtool place world [--passwords <file>] [--esp <dev>] "
+	    "[--new <file>] [--phrase]\n"
+	    "                          [<at>] <place> <path> <user>\n"
 	    "  <place>: a disk, nfs:<IP>:/<export> or "
 	    "smb://<account>@<IP>/<share>\n"
 	    "  <at>: a disk's: [--uuid <uuid>]; a network place's: --tap <tap> "
@@ -8540,10 +9557,53 @@ usage_place(void)
 }
 
 /*
+ * place world's run (world_restore): the world user's slot A opens,
+ * re-keyed to its own master off the place at; the lock, the reclaim
+ * and the stamps world_on's.  wfile, a test's: the world's file read
+ * from it, no VM.  0, or -1.
+ */
+static int
+place_world_run(const char *esp, const char *efi, const struct place_at *at,
+    const char *tree, int phrase, const char *newfile, const char *wfile,
+    char *user, char *pass)
+{
+	struct world_in	w;
+	char		*self;
+	char		*kernp = NULL;
+	int		 rc;
+
+	memset(&w, 0, sizeof(w));
+	w.wfile = wfile;
+	w.act = "restore";
+	w.at = at;
+	w.tree = tree;
+	w.phrase = phrase;
+	w.newfile = newfile;
+	w.efi = efi;
+	w.user = user;
+	w.pass = pass;
+	w.swmdata = hook(esp, "SWM_SWMDATA", SESSION_SWMDATA_ROOT,
+	    "swmdata mounts at");
+	w.unlock = unlock_node(esp);
+	if ((self = exe_near(NULL)) == NULL)
+		return (-1);
+	w.fill = hook(esp, "SWM_FILL", self, "the images are filled by");
+	w.crash = crash_hook(esp);
+	rc = (w.kernels = own_repo(esp, 1, &kernp)) == NULL ||
+	    (w.store = store_on(esp)) == NULL || provision_now(&w.stamp) !=
+	    0 ? -1 : upgrade_mounted(esp, efi, world_on, &w);
+	free(self);
+	free(kernp);
+	return (rc);
+}
+
+/*
  * swmtool place init [--passwords F] [--esp DEV] [AT] USER PLACE PATH
  * swmtool place show [--passwords F] [--esp DEV] USER
  * swmtool place list [--passwords F] [--session S] [AT] PLACE PATH USER
  * swmtool place open [--passwords F] [--store DIR] [--session S] [AT] HOUR
+ *     PLACE PATH USER
+ * swmtool place world [--passwords F] [--esp DEV] [--new F] [--phrase] [AT]
  *     PLACE PATH USER
  *
  * A session's copies are in its own directory beneath PATH, PATH/S in
@@ -8561,7 +9621,8 @@ cmd_place(int argc, char **argv)
 {
 	struct add_in	 in;
 	struct place_at	 at;
-	char		 dev[UPGRADE_DEV_MAX], top[PATH_MAX], *user, *pass;
+	char		 dev[UPGRADE_DEV_MAX], top[PATH_MAX], *user;
+	char		*pass = NULL;
 	char		 sp[KEYS_PLACE_ADDR_MAX];
 	const char	*passfile = NULL, *esp = NULL, *store = NULL, *efi;
 	const char	*verb, *tap = NULL, *ip = NULL, *acct = NULL;
@@ -8572,6 +9633,9 @@ cmd_place(int argc, char **argv)
 	time_t		 t;
 	int		 i, n, restore, remake = 0, test = 0, rc = 1;
 	int		 damaged_ok = 0, check = 0, share = 0, root = 0;
+	int		 phrase = 0;
+	const char	*newfile = NULL;
+	const char	*wfile = NULL;
 
 	if (argc < 2) {
 		usage_place();
@@ -8603,6 +9667,12 @@ cmd_place(int argc, char **argv)
 			share = 1;
 		else if (strcmp(argv[i], "--root") == 0)
 			root = 1;
+		else if (strcmp(argv[i], "--phrase") == 0)
+			phrase = 1;
+		else if (strcmp(argv[i], "--new") == 0)
+			newfile = argv[++i];
+		else if (strcmp(argv[i], "--world-file") == 0 && test)
+			wfile = argv[++i];
 		else if (strcmp(argv[i], "--damaged-ok") == 0)
 			damaged_ok = 1;
 		else if (strcmp(argv[i], "--check") == 0)
@@ -8616,7 +9686,8 @@ cmd_place(int argc, char **argv)
 	memset(&at, 0, sizeof(at));
 	n = strcmp(verb, "init") == 0 ? 3 : strcmp(verb, "show") == 0 ||
 	    strcmp(verb, "phrase") == 0 ? 1 :
-	    strcmp(verb, "list") == 0 ? 3 : strcmp(verb, "open") == 0 ||
+	    strcmp(verb, "list") == 0 || strcmp(verb, "world") == 0 ? 3 :
+	    strcmp(verb, "open") == 0 ||
 	    strcmp(verb, "restore") == 0 ? 4 : 0;
 	restore = strcmp(verb, "restore") == 0;
 	if (n == 0 || (damaged_ok && strcmp(verb, "open") != 0) ||
@@ -8626,6 +9697,10 @@ cmd_place(int argc, char **argv)
 	    (sess != NULL && strcmp(verb, "list") != 0 &&
 	    strcmp(verb, "open") != 0 && strcmp(verb, "init") != 0 &&
 	    !restore) || (remake && !restore) ||
+	    (phrase && !restore && strcmp(verb, "world") != 0 &&
+	    strcmp(verb, "list") != 0 && strcmp(verb, "open") != 0) ||
+	    (wfile != NULL && (strcmp(verb, "world") != 0 || !phrase)) ||
+	    (newfile != NULL && strcmp(verb, "world") != 0) ||
 	    (share && strcmp(verb, "list") != 0 &&
 	    strcmp(verb, "open") != 0 && !restore) ||
 	    /* A root's copies listed or restored, never opened (design D). */
@@ -8677,8 +9752,10 @@ cmd_place(int argc, char **argv)
 			goto out;
 		}
 	}
-	if ((user = cred_keep(user, &ulen)) == NULL ||
-	    (pass = pass_read(passfile, user, &plen)) == NULL) {
+	/* list and open by the phrase ask no password: the place is all. */
+	if ((user = cred_keep(user, &ulen)) == NULL || (!(phrase &&
+	    (strcmp(verb, "list") == 0 || strcmp(verb, "open") == 0)) &&
+	    (pass = pass_read(passfile, user, &plen)) == NULL)) {
 		cred_free(user, ulen);
 		goto out;
 	}
@@ -8701,13 +9778,18 @@ cmd_place(int argc, char **argv)
 	} else if (strcmp(verb, "list") == 0 || strcmp(verb, "open") == 0)
 		at.path = sp;
 	if (strcmp(verb, "list") == 0)
-		rc = place_list(tree, &at, pass, check);
+		rc = place_list(tree, &at, phrase ? NULL : pass, check);
 	else if (strcmp(verb, "open") == 0) {
 		(void)snprintf(top, sizeof(top), "/mnt/%s", user);
 		rc = place_open(tree, &at, argv[i],
 		    store != NULL ? store : SESSION_IMAGE_ROOT, top, pass,
 		    damaged_ok);
 	} else if ((esp = esp_of("place", esp, dev, &efi)) != NULL) {
+		if (strcmp(verb, "world") == 0) {
+			rc = place_world_run(esp, efi, &at, tree, phrase,
+			    newfile, wfile, user, pass) != 0;
+			goto done;
+		}
 		memset(&in, 0, sizeof(in));
 		in.sfd = -1;
 		for (n = 0; n < ADD_ROOTS_MAX; n++)
@@ -8723,6 +9805,7 @@ cmd_place(int argc, char **argv)
 		in.root = root;
 		in.hour = restore ? argv[i] : NULL;
 		in.remake = remake;
+		in.phrase = phrase;
 		if ((self = exe_near(NULL)) == NULL)
 			goto out;
 		in.fill = hook(esp, "SWM_FILL", self, "the images are filled "
@@ -8732,6 +9815,7 @@ cmd_place(int argc, char **argv)
 		user = in.user;
 		pass = in.pass;
 	}
+done:
 	cred_free(user, ulen);
 	cred_free(pass, plen);
 out:

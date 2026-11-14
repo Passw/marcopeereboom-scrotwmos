@@ -5245,6 +5245,13 @@ monitor_open_image_fd(const char *image, char *errbuf, size_t errlen)
 		(void)close(fd);
 		return (-1);
 	}
+	/* place world makes an image with no copy an empty file. */
+	if (st.st_size == 0) {
+		(void)snprintf(errbuf, errlen, "image %s: empty: no copy of it "
+		    "was restored (swmtool place restore)", image);
+		(void)close(fd);
+		return (-1);
+	}
 	return (fd);
 }
 

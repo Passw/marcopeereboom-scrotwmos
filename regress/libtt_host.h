@@ -32,6 +32,9 @@ extern int			 fh_net;
 extern int			 fh_worlds;
 extern uint64_t			 fh_world_gen;
 extern uint8_t			 fh_world_key[KEYS_HOME_KEY_LEN];
+/* An image's own key, a VM's or a root's, when set (none by default). */
+extern int			 fh_image_on;
+extern uint8_t			 fh_image[KEYS_HOME_KEY_LEN];
 extern const struct tt_host	 fh;
 
 int	fh_dir(void *, const char *session, char *out);

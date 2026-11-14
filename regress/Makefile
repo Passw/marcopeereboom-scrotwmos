@@ -3358,7 +3358,7 @@ appliance-tools: $(B)/qemu_console $(B)/handoff_scan $(B)/keys_open_disk \
 # (make check-appliance) as root.
 $(B)/test_travel: netplace.c $(RO)/e2e.o $(LIBCOMPAT) netplace.h
 $(B)/test_travel: private CFLAGS += -DREGRESS_DIR=\"$(CURDIR)\"
-$(B)/test_travel: | $(B)/qemu_console $(B)/keys_open_disk $(B)/dhcp_serve
+$(B)/test_travel: | $(B)/qemu_console $(B)/keys_open_disk $(B)/dhcp_serve $(B)/swmtool-proof
 
 # F10's sleep and the switch's resume under QEMU (S3, then a QMP wake),
 # on a disk the install proof kept.  KVM box only: /dev/kvm with nested
@@ -3466,6 +3466,13 @@ swmtool-test: $(LIBKEYS)
 swmtool-nokey: $(LIBKEYS) swmtool-test
 	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY= PROG=$(abspath $(B))/swmtool-nokey
 
+# swmtool as the media's rescue has it: the TEST release key (its test
+# hooks, --tree and --vmlog) and the tree's own kernel key, so it lays
+# the release's VM kernels beside it (test_travel's dr leg).  After
+# swmtool-nokey: the three share the installer's objects.
+swmtool-proof: $(LIBKEYS) swmtool-nokey
+	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY=test PROG=$(abspath $(B))/swmtool-proof
+
 # The root suites (check-root), each in its box (runbox) and each a
 # stamp in ROOT_OK, as make check's are in OK: make -j runs them at once,
 # each one's output whole (-O, mk/jobs.mk), and a run after a failure
@@ -3481,6 +3488,7 @@ check-root: $(ROOT_OKS)
 # up to date, so a stamp on them reruns only on a new binary.
 $(B)/swmtool-test: swmtool-test ;
 $(B)/swmtool-nokey: swmtool-nokey ;
+$(B)/swmtool-proof: swmtool-proof ;
 
 $(ROOT_OK)/test_e2elib: $(B)/runbox $(B)/test_e2elib | $(ROOT_OK)
 	@echo "=== Running the e2e library as root (the drop, dumpable, netns) ==="
@@ -3773,7 +3781,7 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: check-ta check-ta-root check-ta-pr check-ta-root-pr $(TA_CHECKS) $(TA_ROOT_CHECKS) netplace-vm check-months check-gfxvm-fuzz check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes measure-volume measure-files nested-handoff check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-backup-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: check-ta check-ta-root check-ta-pr check-ta-root-pr $(TA_CHECKS) $(TA_ROOT_CHECKS) netplace-vm check-months check-gfxvm-fuzz check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes measure-volume measure-files nested-handoff check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey swmtool-proof check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-backup-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

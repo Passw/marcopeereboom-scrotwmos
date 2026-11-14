@@ -38,6 +38,8 @@ uint64_t	fh_skew_ms;
 int		fh_net = TM_NET_NO;
 int		fh_worlds;
 uint64_t	fh_world_gen;
+int		fh_image_on;
+uint8_t		fh_image[KEYS_HOME_KEY_LEN];
 uint8_t		fh_world_key[KEYS_HOME_KEY_LEN];
 
 /* The fake host: every answer fixed, the record a plain struct. */
@@ -184,11 +186,14 @@ fh_world(void *arg, const struct keys_place_rec *rec, const uint8_t *key,
 	return (keys_world_seal(m, key, gen, pt, n, out, cap));
 }
 
-/* An image's own key, a VM's or a root's: none held here either. */
+/* An image's own key, a VM's or a root's: fh_image when on, else none. */
 static int
 fh_image_key(void *arg, const char *label, uint8_t *out, size_t len)
 {
-	return (-1);
+	if (!fh_image_on || len != sizeof(fh_image))
+		return (-1);
+	memcpy(out, fh_image, len);
+	return (0);
 }
 
 static int

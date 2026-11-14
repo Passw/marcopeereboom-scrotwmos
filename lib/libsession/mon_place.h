@@ -162,6 +162,29 @@ int	place_hdr_pick(const struct place_seen *s, const char *pass,
 	    struct keys_place *p, uint8_t hdr[KEYS_PLACE_HDR_LEN]);
 
 /*
+ * A place directory's world files, w0 and w1 (doc/design-points-later.md,
+ * F), as GET gives them, untrusted, as place_seen holds h0 and h1.
+ * place_world_fetch: 0, or -1 no answer.  place_world_pick: the newer
+ * of the two that opens under home (the header's key) or, home NULL,
+ * phrase (keys_phrase_key), its body a world's state: the master into
+ * master, the state into st, body the caller's scratch for the plaintext
+ * (so it is where the caller keeps secrets); 1, 0 none there, -1 there,
+ * none opens, -2 none opens and one is of another version (another
+ * release's).
+ */
+struct place_world_seen {
+	uint32_t	there[2];
+	uint32_t	len[2];
+	uint8_t		w[2][KEYS_WORLD_LEN];
+};
+int	place_world_fetch(struct backup_vm *vm, struct place_world_seen *s);
+int	place_world_pick(const struct place_world_seen *s,
+	    const uint8_t home[KEYS_HOME_KEY_LEN],
+	    const uint8_t phrase[KEYS_PHRASE_KEY_LEN],
+	    uint8_t master[KEYS_MASTER_LEN], struct keys_world_state *st,
+	    uint8_t body[KEYS_WORLD_BODY_LEN]);
+
+/*
  * A make's verdict on a place's headers s (place_make_keys, no VM): a
  * header pass opens is adopted (1) when its label is label and its home
  * key home, refused (-1) when another home's or one of this name under

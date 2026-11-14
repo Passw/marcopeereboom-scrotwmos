@@ -51,6 +51,9 @@
  *              given, w1 and w0 its bytes, opened by the header's home
  *              key; w0's put lost: failed, w1 the new one first; both
  *              rotted, put again
+ *   pick       the world's file picked: the newer that opens, by the
+ *              header's key or the phrase; a torn one passed over;
+ *              another's phrase refused; none there
  */
 
 #ifndef _GNU_SOURCE
@@ -1075,7 +1078,8 @@ restores(int k)
  * new file, w0 the old (w1 first); both rotted, the next job's put both.
  */
 static int
-world_seal(const uint8_t *m, uint64_t gen, uint8_t *out)
+world_seal(const struct keys_place_rec *rec, const uint8_t *m, uint64_t gen,
+    uint8_t *out)
 {
 	static struct keys_world_state	s;
 	static uint8_t			pt[KEYS_WORLD_PT_LEN];
@@ -1084,17 +1088,135 @@ world_seal(const uint8_t *m, uint64_t gen, uint8_t *out)
 
 	memset(&s, 0, sizeof(s));
 	memset(pt, 0, sizeof(pt));
-	s.rec = prec;
+	s.rec = *rec;
 	memcpy(s.conf, "points = on\n", 12);
 	s.conflen = 12;
 	memcpy(s.host, "tango", 5);
 	s.hostlen = 5;
 	ok = (n = keys_world_state_build(&s, pt + KEYS_WORLD_BODY_HDR,
-	    KEYS_WORLD_BODY_LEN)) != 0 && keys_world_seal(m, prec.place.home,
+	    KEYS_WORLD_BODY_LEN)) != 0 && keys_world_seal(m, rec->place.home,
 	    gen, pt, n, out, KEYS_WORLD_LEN) == KEYS_WORLD_LEN;
 	explicit_bzero(&s, sizeof(s));
 	explicit_bzero(pt, sizeof(pt));
 	return (ok);
+}
+
+/*
+ * A place directory's world files picked (place_world_pick), no VM, on a
+ * record of their own: the newer that opens, in w1 or in w0, by the
+ * header's key; a phrase its own master's alone; another's refused; one
+ * that opens to no world's state, or torn, passed over; none there.  And
+ * fetched (place_world_fetch) over the bus from the place agent, byte for
+ * byte.
+ */
+static void
+pick_rows(void)
+{
+	static struct place_world_seen	ws, fs;
+	static struct keys_world_state	st;
+	static struct keys_place_rec	rec;
+	static uint8_t			body[KEYS_WORLD_BODY_LEN];
+	static uint8_t			pt[KEYS_WORLD_PT_LEN];
+	static struct fault		nf[FAULTS_MAX];
+	static const uint8_t		zero[KEYS_MASTER_LEN];
+	struct backup_vm		vm;
+	uint8_t				hk[KEYS_HOME_KEY_LEN];
+	uint8_t				m[KEYS_MASTER_LEN], m2[KEYS_MASTER_LEN];
+	uint8_t				m3[KEYS_MASTER_LEN];
+	uint8_t				got[KEYS_MASTER_LEN];
+	uint8_t				pk[KEYS_PHRASE_KEY_LEN];
+	uint8_t				pk3[KEYS_PHRASE_KEY_LEN];
+	pid_t				pid;
+	int				sv[2], nul, st_;
+
+	memset(hk, 0x5c, sizeof(hk));
+	memset(&rec, 0, sizeof(rec));
+	rec.kind = KEYS_PLACE_USB;
+	(void)snprintf(rec.addr, sizeof(rec.addr), "usb:1234/pick");
+	(void)keys_place_new(&rec.place, hk, "pick");
+	(void)keys_place_header(&rec.place, "pw", rec.hdr, sizeof(rec.hdr));
+	memset(m, 0x44, sizeof(m));
+	memset(m2, 0x45, sizeof(m2));
+	memset(m3, 0x46, sizeof(m3));
+	keys_phrase_key(m, pk);
+	keys_phrase_key(m3, pk3);
+	memset(&ws, 0, sizeof(ws));
+	ws.there[0] = ws.there[1] = 1;
+	ws.len[0] = ws.len[1] = KEYS_WORLD_LEN;
+	/* w0 m's at 7, w1 m2's at 9, both under the header's key. */
+	tally_check(world_seal(&rec, m, 7, ws.w[0]) && world_seal(&rec, m2, 9,
+	    ws.w[1]) && place_world_pick(&ws, hk, NULL, got, &st, body) ==
+	    1 && memcmp(got, m2, sizeof(m2)) == 0 && st.hostlen == 5,
+	    "pick: the header's key opens both, the newer, w1, taken");
+	tally_check(world_seal(&rec, m3, 11, ws.w[0]) &&
+	    place_world_pick(&ws, hk, NULL, got, &st, body) == 1 &&
+	    memcmp(got, m3, sizeof(m3)) == 0, "pick: the newer in w0 taken");
+	(void)world_seal(&rec, m, 7, ws.w[0]);
+	tally_check(place_world_pick(&ws, NULL, pk, got, &st, body) == 1 &&
+	    memcmp(got, m, sizeof(m)) == 0, "pick: a phrase opens its own "
+	    "master's alone");
+	tally_check(place_world_pick(&ws, NULL, pk3, got, &st, body) == -1 &&
+	    memcmp(got, zero, sizeof(got)) == 0, "pick: another world's "
+	    "phrase: there, none opens, no master given");
+	/* w1, the newer, opens to no world's state: w0 taken. */
+	memset(pt, 0, sizeof(pt));
+	memset(pt + KEYS_WORLD_BODY_HDR, 0x77, 100);
+	tally_check(keys_world_seal(m2, hk, 9, pt, 100, ws.w[1],
+	    KEYS_WORLD_LEN) == KEYS_WORLD_LEN && place_world_pick(&ws, hk,
+	    NULL, got, &st, body) == 1 && memcmp(got, m, sizeof(m)) == 0,
+	    "pick: the newer no world's state, the older taken");
+	(void)world_seal(&rec, m2, 9, ws.w[1]);
+	/* w1, the newer, torn: w0 taken. */
+	ws.len[1] = 0;
+	tally_check(place_world_pick(&ws, hk, NULL, got, &st, body) == 1 &&
+	    memcmp(got, m, sizeof(m)) == 0, "pick: the newer torn, the older "
+	    "taken");
+	memset(&fs, 0, sizeof(fs));
+	tally_check(place_world_pick(&fs, NULL, pk, got, &st, body) == 0,
+	    "pick: none there");
+	/* w0 another release's, w1 torn: -2, said so. */
+	ws.w[0][8] ^= 2;
+	tally_check(place_world_pick(&ws, hk, NULL, got, &st, body) == -2 &&
+	    memcmp(got, zero, sizeof(got)) == 0, "pick: another release's "
+	    "file, none other opens: -2, no master given");
+	ws.w[0][8] ^= 2;
+
+	/* Fetched as a job would, over the bus from the place agent. */
+	ws.len[1] = KEYS_WORLD_LEN;
+	(void)unlinkat(pdfd, "w0", 0);
+	(void)unlinkat(pdfd, "w1", 0);
+	if (file_put(pdfd, "w0", ws.w[0], KEYS_WORLD_LEN) != 0 ||
+	    file_put(pdfd, "w1", ws.w[1], KEYS_WORLD_LEN) != 0 ||
+	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0 ||
+	    (nul = open("/dev/null", O_WRONLY | O_CLOEXEC)) < 0) {
+		tally_check(0, "pick: the agent's rig");
+		return;
+	}
+	if ((pid = fork()) == 0) {
+		(void)close(sv[0]);
+		pagent(sv[1], pdfd, -1, nf, nul);
+		_exit(0);
+	}
+	(void)close(sv[1]);
+	(void)close(nul);
+	tally_check(pid > 0 && backup_vm_attach(&vm, sv[0]) == 0 &&
+	    (vm.by_ms = (uint64_t)now_ms() + 10000,
+	    place_world_fetch(&vm, &fs)) == 0 &&
+	    fs.there[0] && fs.there[1] && fs.len[0] == KEYS_WORLD_LEN &&
+	    fs.len[1] == KEYS_WORLD_LEN && memcmp(fs.w[0], ws.w[0],
+	    KEYS_WORLD_LEN) == 0 && memcmp(fs.w[1], ws.w[1],
+	    KEYS_WORLD_LEN) == 0, "pick: w0 and w1 fetched over the bus, "
+	    "byte for byte");
+	(void)close(sv[0]);
+	if (pid > 0) {
+		(void)kill(pid, SIGKILL);
+		(void)waitpid(pid, &st_, 0);
+	}
+	(void)unlinkat(pdfd, "w0", 0);
+	(void)unlinkat(pdfd, "w1", 0);
+	explicit_bzero(&st, sizeof(st));
+	explicit_bzero(&ws, sizeof(ws));
+	explicit_bzero(&fs, sizeof(fs));
 }
 
 static void
@@ -1128,8 +1250,8 @@ world_rows(void)
 	    "world: bytes with no magic: none put");
 
 	rig_init(&r, PLACE_JOB_COPY, -1);
-	rc = world_seal(m, 7, r.j.world) ? pjob(&r, PLACE_JOB_COPY, k++) :
-	    -100;
+	rc = world_seal(&prec, m, 7, r.j.world) ?
+	    pjob(&r, PLACE_JOB_COPY, k++) : -100;
 	tally_check(rc == PLACE_COPIED && file_get(pdfd, "w0", wf,
 	    sizeof(wf)) == KEYS_WORLD_LEN && memcmp(wf, r.j.world,
 	    KEYS_WORLD_LEN) == 0 && file_get(pdfd, "w1", wf, sizeof(wf)) ==
@@ -1147,8 +1269,8 @@ world_rows(void)
 	memcpy(old, r.j.world, sizeof(old));
 	rig_init(&r, PLACE_JOB_COPY, -1);
 	r.f[0] = (struct fault){ BACKUP_PUT, "w0", FAULT_DROP, 0 };
-	rc = world_seal(m, 8, r.j.world) ? pjob(&r, PLACE_JOB_COPY, k++) :
-	    -100;
+	rc = world_seal(&prec, m, 8, r.j.world) ?
+	    pjob(&r, PLACE_JOB_COPY, k++) : -100;
 	tally_check(rc == PLACE_FAILED && strstr(r.o.why, "the world's file "
 	    "written did not read back") != NULL && file_get(pdfd, "w1", wf,
 	    sizeof(wf)) == KEYS_WORLD_LEN && memcmp(wf, r.j.world,
@@ -1157,9 +1279,24 @@ world_rows(void)
 	    "world: w0's put lost: the job failed, w1 already the new file, "
 	    "w0 the old");
 
+	/*
+	 * A copy that ends before it is said to be written (its LIST
+	 * fails): the world's files as they were, as a pull then finds them.
+	 */
+	memcpy(old, r.j.world, sizeof(old));
+	rig_init(&r, PLACE_JOB_COPY, -1);
+	r.f[0] = (struct fault){ BACKUP_LIST, "", BACKUP_IO, 0 };
+	rc = world_seal(&prec, m, 10, r.j.world) ?
+	    pjob(&r, PLACE_JOB_COPY, k++) : -100;
+	tally_check(rc != PLACE_COPIED && rc != -100 && file_get(pdfd, "w1",
+	    wf, sizeof(wf)) == KEYS_WORLD_LEN && memcmp(wf, old,
+	    KEYS_WORLD_LEN) == 0 && file_get(pdfd, "w0", wf, sizeof(wf)) ==
+	    KEYS_WORLD_LEN, "world: a copy ended before it is said written: "
+	    "the world's file not put");
+
 	b = 0x5a;
 	rig_init(&r, PLACE_JOB_SCRUB, -1);
-	rc = world_seal(m, 9, r.j.world) && write_at(pdfd, "w0", &b, 1,
+	rc = world_seal(&prec, m, 9, r.j.world) && write_at(pdfd, "w0", &b, 1,
 	    KEYS_WORLD_LEN - 50) == 0 && write_at(pdfd, "w1", &b, 1,
 	    KEYS_WORLD_LEN - 50) == 0 ? pjob(&r, PLACE_JOB_SCRUB, k++) : -100;
 	tally_check(rc == PLACE_SCRUBBED && file_get(pdfd, "w0", wf,
@@ -1616,6 +1753,7 @@ place_rows(void)
 	runs_rows();
 	rotate_rows(60);
 	world_rows();
+	pick_rows();
 }
 
 /* The scratch directory gone, every file in it and in place/. */
@@ -1839,7 +1977,7 @@ main(void)
 	time_t		t0;
 	int		rc, pfd;
 
-	tally_plan(77);
+	tally_plan(87);
 	printf("the copy child against an agent of the test's own:\n");
 	(void)signal(SIGPIPE, SIG_IGN);
 	cage_test();
