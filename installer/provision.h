@@ -423,6 +423,12 @@ int	provision_stamp_tree(int dirfd, const struct timespec ts[2]);
  */
 int	provision_tree_copy(int srcfd, int dstfd, const struct timespec ts[2]);
 /*
+ * Every regular file under dirfd, and below, reads whole and was given
+ * the modify time t: a tree a close finished (provision_tree_copy's
+ * ts), not one cut off part way.  0, or -1 said.
+ */
+int	provision_tree_times(int dirfd, time_t t);
+/*
  * The root open as fd, mapped under keys_data_key(master, label) by a
  * locked memfd, into map, and mounted, into mnt; closed, either way, as
  * make_image closes one, detach on a failure.  0, or -1.

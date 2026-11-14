@@ -1404,13 +1404,8 @@ vfat_flush(const char *dev)
 	return (rc);
 }
 
-/*
- * The ESP open as espfd copied whole to its twin, the vfat partition dev,
- * mounted in a temporary directory for the copy (provision_tree_copy)
- * and flushed.  0, or -1 said.
- */
-static int
-twin_write(int espfd, const char *dev, const struct timespec ts[2])
+int
+appliance_vfat_copy(int srcfd, const char *dev, const struct timespec ts[2])
 {
 	char	mnt[] = PROVISION_MNT_TEMPLATE;
 	int	fd, rc = -1;
@@ -1421,7 +1416,7 @@ twin_write(int espfd, const char *dev, const struct timespec ts[2])
 	}
 	if (mount(dev, mnt, "vfat", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) !=
 	    0) {
-		warn("mount %s, the ESP's twin", dev);
+		warn("mount %s", dev);
 		(void)rmdir(mnt);
 		return (-1);
 	}
@@ -1429,7 +1424,7 @@ twin_write(int espfd, const char *dev, const struct timespec ts[2])
 	    O_CLOEXEC)) < 0)
 		warn("%s", mnt);
 	else {
-		rc = provision_tree_copy(espfd, fd, ts);
+		rc = provision_tree_copy(srcfd, fd, ts);
 		(void)close(fd);
 	}
 	if (umount2(mnt, UMOUNT_NOFOLLOW) != 0) {
@@ -1459,7 +1454,7 @@ appliance_esp_close(int espfd, const struct timespec ts[2], int need)
 		return (0);
 	}
 	/* Never a commit point: the next close copies the whole ESP again. */
-	if (twin_write(espfd, twin, ts) != 0) {
+	if (appliance_vfat_copy(espfd, twin, ts) != 0) {
 		if (need)
 			return (-1);
 		warnx("the ESP's twin is not written: the next change to the "

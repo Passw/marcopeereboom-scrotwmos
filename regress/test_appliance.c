@@ -13177,13 +13177,16 @@ swmtool_cli(struct built *b)
 			    logged("uhelp", "\n  update-root USER ") &&
 			    logged("uhelp", "\n  place show USER ") &&
 			    logged("uhelp", "\n  place restore HOUR ") &&
+			    logged("uhelp", "\n  place phrase USER ") &&
+			    logged("uhelp", "\n  place world PLACE ") &&
+			    logged("uhelp", "\n  esp restore ") &&
 			    logged("uhelp", "\n  plan [-B dom0|byol] ") &&
 			    logged("uhelp", "\n  install PLAN ") &&
 			    logged("uhelp", "\n  release sign ") &&
 			    (dv[1] = (char *)"bogus") != NULL &&
 			    run_log("uhelp2", NULL, NULL, dv) == 2 &&
 			    logged("uhelp2", " session, place, share, world, "
-			    "release, vm\n") &&
+			    "esp, release, vm\n") &&
 			    logged("uhelp2", "swmtool help: what each command "
 			    "does\n"))
 				PASS();

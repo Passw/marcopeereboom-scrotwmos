@@ -84,6 +84,9 @@
  *   root      boot 28 with the place in: ab's root copied after its home
  *             and the share's, beside ab's in its directory root, and
  *             place list --root lists it
+ *   esp       (doc/design-points-later.md, F) a copy of the disk, its
+ *             ESP's head zeroed, made again from its twin by swmtool esp
+ *             restore (no password), and booted (30)
  *   nfs       the rig's network (regress/netplace.c): the
  *             NFS server on its bridge, the box's uplink on tap1 leased
  *             by dhcp_serve (no time server: the clock stays the test's),
@@ -174,11 +177,12 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PLAN		18
-#define BOOTS		30
+#define PLAN		19
+#define BOOTS		31
 #define QZ_BOOT		27		/* the quiesce's: an hour passes in it */
 #define ROOT_BOOT	28		/* the root's copy to the place */
 #define DR_BOOT		29		/* dr: the dead box's world, restored */
+#define ESP_BOOT	30		/* esp: a dead ESP made again */
 #define SMB_BOOT	20		/* the smb leg's first */
 #define SMB_END		24		/* past its last */
 #define BOOT_S		900	/* a boot's deadline: qemu_console's own is 300 */
@@ -1241,6 +1245,8 @@ hour_of(int k)
 		return (t0 + 30 * 3600 - 360);
 	if (k == ROOT_BOOT)
 		return (t0 + 31 * 3600);
+	if (k == ESP_BOOT)
+		return (t0 + 32 * 3600);
 	/* An hour past sameback's (25), the last on the NFS place. */
 	if (k == DR_BOOT)
 		return (hour_of(SMB_BOOT + 5) + 3600);
@@ -2174,6 +2180,65 @@ out:
 	free(was);
 }
 
+/*
+ * The esp leg: *why empty when it did as it should.  A copy of the disk:
+ * swmdata given as the ESP refused, nothing written; its ESP's first 8
+ * MiB zeroed, swmtool esp restore --esp on it (the twin found beside
+ * it), then booted (ESP_BOOT): the stub opens the world off it.
+ */
+static void
+esp_why(char *why, size_t len)
+{
+	static uint8_t	 zero[1 << 20];
+	const char	*was = img;
+	char		 copy[PATH_MAX + 32], loop[64], esp[80], sd[80];
+	char		 out[PATH_MAX + 32];
+	int		 fd, i, ok;
+
+	why[0] = '\0';
+	(void)snprintf(copy, sizeof(copy), "%s/esp.img", w);
+	(void)snprintf(out, sizeof(out), "%s/esp-restore.out", outdir);
+	if (disk_copy(img, copy) != 0 || attach(copy, 0, loop,
+	    sizeof(loop)) != 0) {
+		(void)snprintf(why, len, "no copy of the disk, or no loop");
+		return;
+	}
+	(void)snprintf(esp, sizeof(esp), "%sp1", loop);
+	(void)snprintf(out, sizeof(out), "%s/esp-restore-sd.out", outdir);
+	if (part_named(loop, "swmdata", sd, sizeof(sd)) != 0 ||
+	    cmd((const char *[]){ swmtool, "esp", "restore", "--esp", sd,
+	    NULL }, NULL, out, CMD_S) == 0 || !has(out, "is not an "
+	    "appliance's ESP")) {
+		(void)snprintf(why, len, "swmdata as the ESP not refused (see "
+		    "esp-restore-sd.out)");
+		detach(loop);
+		return;
+	}
+	(void)snprintf(out, sizeof(out), "%s/esp-restore.out", outdir);
+	ok = (fd = open(esp, O_WRONLY | O_CLOEXEC)) >= 0;
+	for (i = 0; ok && i < 8; i++)
+		ok = write(fd, zero, sizeof(zero)) == (ssize_t)sizeof(zero);
+	if (fd >= 0 && (fsync(fd) != 0 || close(fd) != 0))
+		ok = 0;
+	if (!ok)
+		(void)snprintf(why, len, "the ESP not zeroed");
+	else if (cmd((const char *[]){ swmtool, "esp", "restore", "--esp",
+	    esp, NULL }, NULL, out, CMD_S) != 0 || !has(out, "esp restore: "
+	    "the ESP as it was at ") || !has(out, "esp restore: done"))
+		(void)snprintf(why, len, "esp restore (see esp-restore.out)");
+	detach(loop);
+	if (why[0] != '\0')
+		return;
+	img = copy;
+	boot(ESP_BOOT, WORLD, pass1, "session ab: launched", 0,
+	    (const char *[]){ "--powerdown", NULL }, (const char *[]){
+	    "session ab: launched", NULL }, (const char *[]){ "launch failed",
+	    NULL });
+	(void)snprintf(why, len, "%s", boot_why(ESP_BOOT));
+	img = was;
+	(void)unlink(copy);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -2703,6 +2768,16 @@ main(int argc, char *argv[])
 	tally_check(why[0] == '\0', "root: ab's root copied to the place "
 	    "beside its home, after it, and listed there by rescue%s%s",
 	    why[0] != '\0' ? ": " : "", why);
+
+	/*
+	 * esp (doc/design-points-later.md, F): a copy of the disk, its ESP's
+	 * head zeroed (a dead FAT, the store whole), made again from its twin
+	 * in rescue's way (swmtool esp restore, no password), and booted.
+	 */
+	esp_why(why, sizeof(why));
+	tally_check(why[0] == '\0', "esp: a dead ESP made again from its twin, "
+	    "no password asked, and the world boots off it; swmdata named "
+	    "as the ESP refused%s%s", why[0] != '\0' ? ": " : "", why);
 
 	if (only_local)
 		goto done;

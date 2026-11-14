@@ -497,7 +497,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		    NULL, "sfdisk", disk, (char *)NULL);
 		/* The ESP install's room check counts (appliance_room). */
 		p->step[p->n - 1].input = xasprintf("label: gpt\n"
-		    "size=%dMiB, type=uefi, name=\"EFI System\"\n"
+		    "size=%dMiB, type=uefi, name=\"" INSTALL_PART_ESP "\"\n"
 		    "%s"
 		    "type=linux, name=\"" INSTALL_LABEL_ROOT "\"\n",
 		    INSTALL_BYOL_ESP_MIB, sw);
@@ -1005,7 +1005,8 @@ static const char	part_script[] =
 	"esp_mib) * m))\n"
 	"{\n"
 	"\tprintf 'label: gpt\\n'\n"
-	"\tprintf 'start=%s, size=%s, type=uefi, name=\"EFI System\"\\n' "
+	"\tprintf 'start=%s, size=%s, type=uefi, "
+	"name=\"" INSTALL_PART_ESP "\"\\n' "
 	"\"$m\" \"$((esp_mib * m))\"\n"
 	"\t[ \"$swap_mib\" -eq 0 ] ||\n"
 	"\t    printf 'start=%s, size=%s, type=swap, name=\"swap\"\\n' "

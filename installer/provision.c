@@ -630,6 +630,46 @@ provision_tree_copy(int srcfd, int dstfd, const struct timespec ts[2])
 }
 
 int
+provision_tree_times(int dirfd, time_t t)
+{
+	struct stat	 sb;
+	char		**names;
+	uint8_t		*buf;
+	size_t		 n, i, len;
+	int		 fd, rc = 0;
+
+	if (tree_names(dirfd, &names, &n) != 0)
+		return (-1);
+	for (i = 0; rc == 0 && i < n; i++) {
+		if (fstatat(dirfd, names[i], &sb, AT_SYMLINK_NOFOLLOW) != 0) {
+			warn("%s", names[i]);
+			rc = -1;
+		} else if (S_ISDIR(sb.st_mode)) {
+			if ((fd = openat(dirfd, names[i], O_RDONLY |
+			    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+				warn("%s", names[i]);
+				rc = -1;
+			} else {
+				rc = provision_tree_times(fd, t);
+				(void)close(fd);
+			}
+		} else if (S_ISREG(sb.st_mode)) {
+			if (sb.st_mtime != t) {
+				warnx("%s: not of the tree's one time",
+				    names[i]);
+				rc = -1;
+			} else if ((buf = provision_read(dirfd, names[i],
+			    names[i], 0, KEYS_BOOT_BLOB_MAX, &len)) == NULL)
+				rc = -1;
+			else
+				free(buf);
+		}
+	}
+	tree_names_free(names, n);
+	return (rc);
+}
+
+int
 provision_stamp_tree(int dirfd, const struct timespec ts[2])
 {
 	return (provision_tree_copy(dirfd, dirfd, ts));

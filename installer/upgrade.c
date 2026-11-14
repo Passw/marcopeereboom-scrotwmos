@@ -2767,6 +2767,194 @@ out:
 }
 
 /*
+ * A vfat partition dev mounted read-only at a new temporary directory
+ * mnt, its root open: the fd, or -1 (mnt removed again), said.
+ */
+static int
+esp_ro(const char *dev, char *mnt)
+{
+	int	fd;
+
+	if (mkdtemp(mnt) == NULL) {
+		warn("mkdtemp %s", mnt);
+		return (-1);
+	}
+	if (mount(dev, mnt, "vfat", MS_RDONLY | MS_NOSUID | MS_NODEV |
+	    MS_NOEXEC, NULL) != 0) {
+		(void)rmdir(mnt);
+		return (-1);
+	}
+	if ((fd = open(mnt, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("%s", mnt);
+		(void)umount2(mnt, UMOUNT_NOFOLLOW);
+		(void)rmdir(mnt);
+	}
+	return (fd);
+}
+
+static void
+esp_ro_done(int fd, const char *mnt)
+{
+	(void)close(fd);
+	(void)umount2(mnt, UMOUNT_NOFOLLOW);
+	(void)rmdir(mnt);
+}
+
+/*
+ * esp restore's partitions: the twin by its label and the ESP beside it
+ * by its GPT name (a dead ESP has no label); or given, the ESP as esp_of
+ * names it, only when its GPT name is the ESP's (never swmdata's), and
+ * the twin beside it.  0, or -1 said.
+ */
+static int
+esp_restore_find(const char *given, char esp[UPGRADE_DEV_MAX],
+    char twin[UPGRADE_DEV_MAX])
+{
+	struct stat	 sb, eb;
+	const char	*e, *efi;
+
+	if (given != NULL) {
+		if ((e = esp_of("esp restore", given, esp, &efi)) == NULL)
+			return (-1);
+		if (e != esp)
+			(void)strlcpy(esp, e, UPGRADE_DEV_MAX);
+		if (stat(esp, &eb) != 0 || !S_ISBLK(eb.st_mode) ||
+		    disk_part_beside(eb.st_rdev, INSTALL_PART_ESP, twin,
+		    UPGRADE_DEV_MAX) != 0 || stat(twin, &sb) != 0 ||
+		    sb.st_rdev != eb.st_rdev ||
+		    disk_part_beside(eb.st_rdev, INSTALL_PART_TWIN, twin,
+		    UPGRADE_DEV_MAX) != 0) {
+			warnx("esp restore: %s is not an appliance's ESP with "
+			    "its twin beside it: refused, nothing written",
+			    esp);
+			return (-1);
+		}
+		return (0);
+	}
+	if (dom0_label_dev("esp restore", INSTALL_LABEL_TWIN, DOM0_LABEL_VFAT,
+	    NULL, 0, twin, UPGRADE_DEV_MAX) != 0 || stat(twin, &sb) != 0 ||
+	    disk_part_beside(sb.st_rdev, INSTALL_PART_ESP, esp,
+	    UPGRADE_DEV_MAX) != 0) {
+		warnx("esp restore: no ESP's twin, or no ESP beside it: give "
+		    "--esp");
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * The twin open as tfd whole: keys.wrap parses and every file reads and
+ * is of its time, *t; and no whole ESP newer than it (a rollback: what a
+ * change after took away, a removed password, back).  An ESP that does
+ * not mount, or is not whole (a dead FAT, a restore cut off), is what
+ * this replaces.  0, or -1 said with what to do.
+ */
+static int
+esp_restore_check(int tfd, const char *esp, struct timespec *t)
+{
+	struct keys_wrap	kw;
+	struct stat		sb, eb;
+	struct tm		tm;
+	char			mnt[] = PROVISION_MNT_TEMPLATE;
+	char			when[32], ewhen[32];
+	int			efd, rc;
+
+	rc = wrap_open(tfd, "esp restore: the twin", &kw);
+	explicit_bzero(&kw, sizeof(kw));
+	if (rc != 0 || fstatat(tfd, PROVISION_WRAP_NAME, &sb, 0) != 0 ||
+	    provision_tree_times(tfd, sb.st_mtime) != 0) {
+		warnx("esp restore: the twin is not whole (a copy cut off, or "
+		    "a damaged twin): refused, nothing written; the world comes "
+		    "back on a new install from its place (swmtool place "
+		    "world)");
+		return (-1);
+	}
+	*t = sb.st_mtim;
+	(void)strftime(when, sizeof(when), "%Y-%m-%d %H:%M UTC",
+	    gmtime_r(&sb.st_mtime, &tm));
+	if ((efd = esp_ro(esp, mnt)) < 0)
+		return (0);
+	rc = fstatat(efd, PROVISION_WRAP_NAME, &eb, 0) == 0 &&
+	    eb.st_mtime > sb.st_mtime &&
+	    provision_tree_times(efd, eb.st_mtime) == 0 ? -1 : 0;
+	esp_ro_done(efd, mnt);
+	if (rc != 0) {
+		(void)strftime(ewhen, sizeof(ewhen), "%Y-%m-%d %H:%M UTC",
+		    gmtime_r(&eb.st_mtime, &tm));
+		warnx("esp restore: the ESP is whole and newer (%s) than its "
+		    "twin (%s): refused, nothing written; if it does not boot, "
+		    "swmtool update-boot writes its stub again", ewhen, when);
+	}
+	return (rc);
+}
+
+/*
+ * swmtool esp restore [--esp PART] (doc/design-points-later.md, F): the
+ * ESP made again from its twin, in rescue from the stick, with no
+ * password (esp_restore_find, esp_restore_check): its file system made
+ * again and the twin copied onto it, its one time kept.  0, or 1 said.
+ */
+int
+cmd_esp(int argc, char **argv)
+{
+	struct timespec	 ts[2];
+	struct step	 mk;
+	struct tm	 tm;
+	char		 esp[UPGRADE_DEV_MAX], twin[UPGRADE_DEV_MAX];
+	char		 mnt[] = PROVISION_MNT_TEMPLATE, when[32];
+	char		 m0[] = "mkfs.vfat", m1[] = "-F", m2[] = "32";
+	char		 m3[] = "-n", m4[] = INSTALL_LABEL_ESP;
+	char		*mkfs[] = { m0, m1, m2, m3, m4, esp, NULL };
+	const char	*given = NULL;
+	int		 tfd, rc = 1;
+
+	if (argc == 4 && strcmp(argv[1], "restore") == 0 &&
+	    strcmp(argv[2], "--esp") == 0)
+		given = argv[3];
+	else if (argc != 2 || strcmp(argv[1], "restore") != 0) {
+		warnx("usage: swmtool esp restore [--esp <dev>]");
+		return (2);
+	}
+	if (as_root("esp restore", "it makes the ESP's file system") != 0 ||
+	    esp_restore_find(given, esp, twin) != 0)
+		return (1);
+	if (unshare(CLONE_NEWNS) != 0 ||
+	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) {
+		warn("a mount namespace of its own");
+		return (1);
+	}
+	if ((tfd = esp_ro(twin, mnt)) < 0) {
+		warnx("esp restore: the twin %s does not mount: refused, "
+		    "nothing written; the world comes back on a new install "
+		    "from its place (swmtool place world)", twin);
+		return (1);
+	}
+	if (esp_restore_check(tfd, esp, &ts[0]) != 0)
+		goto out;
+	ts[1] = ts[0];
+	(void)strftime(when, sizeof(when), "%Y-%m-%d %H:%M UTC",
+	    gmtime_r(&ts[0].tv_sec, &tm));
+	printf("esp restore: the ESP as it was at %s, from %s\n", when, twin);
+	memset(&mk, 0, sizeof(mk));
+	mk.argv = mkfs;
+	if (run_cmd(&mk, NULL) != 0) {
+		warnx("esp restore: %s's file system not made: run it again",
+		    esp);
+		goto out;
+	}
+	if (appliance_vfat_copy(tfd, esp, ts) != 0) {
+		warnx("esp restore: the ESP not written whole: run it again");
+		goto out;
+	}
+	printf("esp restore: done\n");
+	rc = 0;
+out:
+	esp_ro_done(tfd, mnt);
+	return (rc);
+}
+
+/*
  * swmtool session: a world's sessions changed in rescue, in both slots'
  * configs, each line asked for edited in place and every other kept.
  */

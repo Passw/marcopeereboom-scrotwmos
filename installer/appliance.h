@@ -306,6 +306,16 @@ int	appliance_esp_boot(const struct appliance *a, const char *esp);
  * point.  0, or -1 said (the stamp).
  */
 int	appliance_esp_close(int espfd, const struct timespec ts[2], int need);
+/*
+ * The tree open as srcfd copied whole onto the vfat partition dev,
+ * mounted in a temporary directory for the copy (provision_tree_copy)
+ * and flushed: the ESP onto its twin at a close, the twin onto the ESP
+ * at esp restore.  0, or -1 said.
+ */
+int	appliance_vfat_copy(int srcfd, const char *dev,
+	    const struct timespec ts[2]);
+/* `swmtool esp restore': the ESP made again from its twin, in rescue. */
+int	cmd_esp(int argc, char **argv);
 
 /* Free a, wiping every password and config first. */
 void	appliance_free(struct appliance *a);

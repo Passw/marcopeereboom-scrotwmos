@@ -433,6 +433,8 @@ struct plan {
  * partition's GPT name and its vfat label, never the ESP's.
  */
 #define INSTALL_PART_TWIN	"ESP twin"
+/* The ESP's GPT name: esp restore finds a dead ESP beside its twin. */
+#define INSTALL_PART_ESP	"EFI System"
 #define INSTALL_LABEL_TWIN	"ESPTWIN"
 /* The install media's one partition (make install-media). */
 #define INSTALL_LABEL_MEDIA	"SWMINSTALL"

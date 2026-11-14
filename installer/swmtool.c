@@ -751,7 +751,8 @@ usage(void)
 	    "add,\n"
 	    "             update-root, open, close, points, unlock, passwd, "
 	    "preboot,\n"
-	    "             firmware, session, place, share, world, release, vm\n"
+	    "             firmware, session, place, share, world, esp, "
+	    "release, vm\n"
 	    "a command's usage: on its misuse, and in man swmtool\n"
 	    "swmtool help: what each command does\n");
 }
@@ -791,6 +792,8 @@ help(void)
 	    "back from a copy\n"
 	    "  place world PLACE PATH USER  a dead box's world "
 	    "on this new install\n"
+	    "  esp restore               in rescue: a dead ESP made again from "
+	    "its twin\n"
 	    "  passwd                    change a world's password\n"
 	    "  preboot passwd USER       byol: change its one password, the "
 	    "login's, the boot's\n"
@@ -890,6 +893,8 @@ main(int argc, char **argv)
 		return (cmd_firmware(argc - 1, argv + 1));
 	if (strcmp(argv[1], "passwd") == 0)
 		return (cmd_passwd(argc - 1, argv + 1));
+	if (strcmp(argv[1], "esp") == 0)
+		return (cmd_esp(argc - 1, argv + 1));
 	if (strcmp(argv[1], "preboot") == 0)
 		return (cmd_preboot(argc - 1, argv + 1));
 	if (strcmp(argv[1], "release") == 0)
