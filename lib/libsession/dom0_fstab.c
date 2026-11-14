@@ -110,7 +110,7 @@ mnt_ok(const char *mnt)
 int
 dom0_fstab_next(FILE *f, struct dom0_fstab_ent *e)
 {
-	char	line[640], opt[32], *p;
+	char	line[640], opt[32], *p, *o, *last;
 
 	while (fgets(line, sizeof(line), f) != NULL) {
 		/* Blank, white or a comment, however indented: skipped. */
@@ -138,10 +138,13 @@ dom0_fstab_next(FILE *f, struct dom0_fstab_ent *e)
 		 * (session_store_stamp).
 		 */
 		e->flags = MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_NOATIME;
-		if (strstr(opt, "ro") != NULL)
-			e->flags |= MS_RDONLY;
-		if (strstr(opt, "crypt") != NULL)
-			e->crypt = 1;
+		for (o = strtok_r(opt, ",", &last); o != NULL;
+		    o = strtok_r(NULL, ",", &last)) {
+			if (strcmp(o, "ro") == 0)
+				e->flags |= MS_RDONLY;
+			else if (strcmp(o, "crypt") == 0)
+				e->crypt = 1;
+		}
 		return (1);
 	}
 	return (0);

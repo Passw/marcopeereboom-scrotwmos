@@ -819,7 +819,7 @@ main(void)
 	char			 label[SESSION_IMAGE_LABEL_MAX + 2];
 	FILE			*f;
 	int			 fd, n = 0, got_swm = 0, got_srv = 0, got_dot = 0;
-	int			 got_ind = 0, got_crlf = 0;
+	int			 got_ind = 0, got_crlf = 0, got_words = 0;
 	int			 bad = 0, refused = 0, rc;
 
 	tally_unplanned();
@@ -838,6 +838,7 @@ main(void)
 	    "LABEL=swmdata /swmdata xfs rw,noexec,crypt\n"
 	    "/dev/vdb /srv/session-root xfs ro\n"
 	    "/dev/vdl /srv/a.b_c-d xfs rw\n"
+	    "/dev/vdq /srv/words xfs errors=remount-ro,nocrypt\n"
 	    "/dev/vdm /srv/. xfs rw\n"
 	    "/dev/vdn /srv/ xfs rw\n"
 	    "/dev/vdc /etc xfs rw\n"
@@ -874,6 +875,9 @@ main(void)
 		else if (strcmp(e.mnt, "/srv/crlf") == 0 &&
 		    strcmp(e.fs, "xfs") == 0)
 			got_crlf = 1;
+		else if (strcmp(e.mnt, "/srv/words") == 0 &&
+		    !(e.flags & MS_RDONLY) && !e.crypt)
+			got_words = 1;
 		else
 			bad = 1;
 	}
@@ -888,7 +892,9 @@ main(void)
 	    "rw, and noexec all the same");
 	tally_check(got_ind && got_crlf, "an indented line and a CRLF one are "
 	    "taken, each field whole");
-	tally_check(n == 5 && !bad && refused == 11,
+	tally_check(got_words, "an option is a whole word: errors=remount-ro "
+	    "is not ro, nocrypt is not crypt");
+	tally_check(n == 6 && !bad && refused == 11,
 	    "every other mount point (/srv "
 	    "itself, /srv/., /srv/.., a path, /etc...) and a short line is "
 	    "refused, and counted: 11");
