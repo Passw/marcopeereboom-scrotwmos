@@ -433,47 +433,150 @@ name_cmp(const void *a, const void *b)
 	return (strcmp(*(char *const *)a, *(char *const *)b));
 }
 
-int
-provision_stamp_tree(int dirfd, const struct timespec ts[2])
+static void
+tree_names_free(char **names, size_t n)
+{
+	size_t	i;
+
+	for (i = 0; i < n; i++)
+		free(names[i]);
+	free(names);
+}
+
+/*
+ * The names in dirfd but "." and "..", sorted, into *names (*n of them;
+ * freed with tree_names_free).  A directory that does not read whole is
+ * no list: a short one would thin a copy.  0, or -1 said (none kept).
+ */
+static int
+tree_names(int dirfd, char ***names, size_t *n)
 {
 	DIR		*d;
 	struct dirent	*de;
-	struct stat	 sb;
-	char		**names = NULL, **nn;
-	uint8_t		*buf;
-	size_t		 n = 0, i, len;
+	char		**nn;
 	int		 fd, rc = 0;
 
+	*names = NULL;
+	*n = 0;
 	if ((fd = dup(dirfd)) < 0 || (d = fdopendir(fd)) == NULL) {
-		warn("stamp the ESP");
+		warn("the ESP's names");
 		if (fd >= 0)
 			(void)close(fd);
 		return (-1);
 	}
-	/* Its names first: a file written again changes the directory. */
-	while ((de = readdir(d)) != NULL) {
+	rewinddir(d);
+	for (errno = 0; rc == 0 && (de = readdir(d)) != NULL; errno = 0) {
 		if (strcmp(de->d_name, ".") == 0 ||
 		    strcmp(de->d_name, "..") == 0)
 			continue;
-		if ((nn = reallocarray(names, n + 1, sizeof(*names))) == NULL) {
-			warn("stamp the ESP");
+		if ((nn = reallocarray(*names, *n + 1, sizeof(**names))) ==
+		    NULL) {
 			rc = -1;
 			break;
 		}
-		names = nn;
-		if ((names[n] = strdup(de->d_name)) == NULL) {
-			warn("stamp the ESP");
+		*names = nn;
+		if ((nn[*n] = strdup(de->d_name)) == NULL)
 			rc = -1;
-			break;
-		}
-		n++;
+		else
+			(*n)++;
+	}
+	if (rc != 0 || errno != 0) {
+		warn("the ESP's names");
+		rc = -1;
 	}
 	(void)closedir(d);
-	if (n > 1)
-		qsort(names, n, sizeof(*names), name_cmp);
+	if (rc != 0) {
+		tree_names_free(*names, *n);
+		*names = NULL;
+		*n = 0;
+	} else if (*n > 1)
+		qsort(*names, *n, sizeof(**names), name_cmp);
+	return (rc);
+}
+
+/* name in dirfd gone, a directory with all beneath it.  0, or -1 said. */
+static int
+tree_remove(int dirfd, const char *name)
+{
+	char	**names;
+	size_t	  n, i;
+	int	  fd, rc = 0;
+
+	if (unlinkat(dirfd, name, 0) == 0 || errno == ENOENT)
+		return (0);
+	if (errno != EISDIR && errno != EPERM) {
+		warn("remove %s", name);
+		return (-1);
+	}
+	if ((fd = openat(dirfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("remove %s", name);
+		return (-1);
+	}
+	if (tree_names(fd, &names, &n) != 0) {
+		(void)close(fd);
+		return (-1);
+	}
+	for (i = 0; i < n; i++)
+		if (tree_remove(fd, names[i]) != 0)
+			rc = -1;
+	tree_names_free(names, n);
+	(void)close(fd);
+	if (rc == 0 && unlinkat(dirfd, name, AT_REMOVEDIR) != 0) {
+		warn("remove %s", name);
+		rc = -1;
+	}
+	return (rc);
+}
+
+/*
+ * The directory name of srcfd copied into dstfd's (provision_tree_copy):
+ * made there, or what has its name and is not a directory removed first.
+ * 0, or -1 said.
+ */
+static int
+tree_copy_dir(int srcfd, int dstfd, const char *name, int self,
+    const struct timespec ts[2])
+{
+	struct stat	sb;
+	int		sfd = -1, dfd = -1, rc = -1;
+
+	if (!self && fstatat(dstfd, name, &sb, AT_SYMLINK_NOFOLLOW) == 0 &&
+	    !S_ISDIR(sb.st_mode) && tree_remove(dstfd, name) != 0)
+		return (-1);
+	if ((!self && mkdirat(dstfd, name, 0755) != 0 && errno != EEXIST) ||
+	    (sfd = openat(srcfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0 || (dfd = openat(dstfd, name, O_RDONLY |
+	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+		warn("stamp %s", name);
+	else
+		rc = provision_tree_copy(sfd, dfd, ts);
+	if (sfd >= 0)
+		(void)close(sfd);
+	if (dfd >= 0)
+		(void)close(dfd);
+	return (rc);
+}
+
+int
+provision_tree_copy(int srcfd, int dstfd, const struct timespec ts[2])
+{
+	struct stat	 sb, sd, dd;
+	char		**names, **have;
+	uint8_t		*buf;
+	size_t		 n, nh, i, j, len;
+	int		 rc = 0, self;
+
+	if (fstat(srcfd, &sd) != 0 || fstat(dstfd, &dd) != 0) {
+		warn("the ESP's tree");
+		return (-1);
+	}
+	if (tree_names(srcfd, &names, &n) != 0)
+		return (-1);
+	self = sd.st_dev == dd.st_dev && sd.st_ino == dd.st_ino;
 	/* Each one that can be done is, the rest said: a failed update's. */
 	for (i = 0; i < n; i++) {
-		if (fstatat(dirfd, names[i], &sb, AT_SYMLINK_NOFOLLOW) != 0) {
+		if (fstatat(srcfd, names[i], &sb, AT_SYMLINK_NOFOLLOW) != 0) {
 			/* A stale temp file an earlier name's write removed. */
 			if (errno != ENOENT) {
 				warn("stamp %s", names[i]);
@@ -482,38 +585,54 @@ provision_stamp_tree(int dirfd, const struct timespec ts[2])
 			continue;
 		}
 		if (S_ISDIR(sb.st_mode)) {
-			if ((fd = openat(dirfd, names[i], O_RDONLY |
-			    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
-			    provision_stamp_tree(fd, ts) != 0)
+			if (tree_copy_dir(srcfd, dstfd, names[i], self, ts) != 0)
 				rc = -1;
-			if (fd < 0)
-				warn("stamp %s", names[i]);
-			else
-				(void)close(fd);
 			continue;
 		}
 		/* Written again, its own bytes: born in this pass. */
 		if (S_ISREG(sb.st_mode)) {
-			if ((buf = provision_read(dirfd, names[i], names[i], 0,
+			if ((buf = provision_read(srcfd, names[i], names[i], 0,
 			    KEYS_BOOT_BLOB_MAX, &len)) == NULL ||
-			    provision_replace_at(dirfd, names[i], buf,
+			    (!self && fstatat(dstfd, names[i], &sd,
+			    AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(sd.st_mode) &&
+			    tree_remove(dstfd, names[i]) != 0) ||
+			    provision_replace_at(dstfd, names[i], buf,
 			    len, NULL) != 0)
 				rc = -1;
 			free(buf);
 		}
-		if (utimensat(dirfd, names[i], ts, AT_SYMLINK_NOFOLLOW) != 0) {
+		if (utimensat(dstfd, names[i], ts, AT_SYMLINK_NOFOLLOW) != 0) {
 			warn("stamp %s", names[i]);
 			rc = -1;
 		}
 	}
-	for (i = 0; i < n; i++)
-		free(names[i]);
-	free(names);
-	if (futimens(dirfd, ts) != 0) {
+	/* This directory whole: what the copy has and the source has not. */
+	if (!self && rc == 0) {
+		if (tree_names(dstfd, &have, &nh) != 0)
+			rc = -1;
+		else {
+			for (i = j = 0; i < nh; i++) {
+				while (j < n && strcmp(names[j], have[i]) < 0)
+					j++;
+				if ((j == n || strcmp(names[j], have[i]) != 0) &&
+				    tree_remove(dstfd, have[i]) != 0)
+					rc = -1;
+			}
+			tree_names_free(have, nh);
+		}
+	}
+	tree_names_free(names, n);
+	if (futimens(dstfd, ts) != 0) {
 		warn("stamp a directory of the ESP");
 		rc = -1;
 	}
 	return (rc);
+}
+
+int
+provision_stamp_tree(int dirfd, const struct timespec ts[2])
+{
+	return (provision_tree_copy(dirfd, dirfd, ts));
 }
 
 /*

@@ -411,6 +411,18 @@ uint8_t	*provision_read(int dirfd, const char *path, const char *what,
  */
 int	provision_stamp_tree(int dirfd, const struct timespec ts[2]);
 /*
+ * The tree under srcfd written into dstfd as provision_stamp_tree writes
+ * it again (the stamp is a copy of a tree onto itself): each directory
+ * made, each regular file written with the source's bytes, each given
+ * ts, an entry of the other kind there removed first.  A directory
+ * whose every entry was done, and only then, loses what it holds and
+ * the source's does not, a directory with all beneath it: a source that
+ * failed a read, or a directory that did not read whole, never thins
+ * its copy.  The ESP's twin (doc/design-points-
+ * later.md, F) is written and read back with it.  0, or -1 said.
+ */
+int	provision_tree_copy(int srcfd, int dstfd, const struct timespec ts[2]);
+/*
  * The root open as fd, mapped under keys_data_key(master, label) by a
  * locked memfd, into map, and mounted, into mnt; closed, either way, as
  * make_image closes one, detach on a failure.  0, or -1.

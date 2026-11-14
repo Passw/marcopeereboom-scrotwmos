@@ -1024,6 +1024,108 @@ names_are(int efd, int sfd, int gfd, const struct provision_names *l,
 	return (ok);
 }
 
+/* name under dfd is len bytes of c, with ts's modify time; 1 when so. */
+static int
+file_is(int dfd, const char *name, int c, size_t len, time_t t)
+{
+	struct stat	sb;
+	uint8_t		b[64];
+	size_t		i;
+	int		fd, ok;
+
+	if ((fd = openat(dfd, name, O_RDONLY | O_CLOEXEC)) < 0)
+		return (0);
+	ok = fstat(fd, &sb) == 0 && (size_t)sb.st_size == len &&
+	    sb.st_mtime == t && len <= sizeof(b) &&
+	    read(fd, b, len) == (ssize_t)len;
+	for (i = 0; ok && i < len; i++)
+		ok = b[i] == c;
+	(void)close(fd);
+	return (ok);
+}
+
+/*
+ * The ESP's twin (doc/design-points-later.md, F): a tree copied whole
+ * (provision_tree_copy), its files and a directory, one time, and what
+ * the twin had and the ESP has not gone; a copy onto itself (the stamp)
+ * removes nothing; a source that fails a read leaves the twin's own.
+ */
+static void
+tree_copy(void)
+{
+	struct timespec	ts[2];
+	char		sd[600], td[600];
+	int		sfd = -1, tfd = -1, gfd = -1, fd = -1, ok;
+
+	ts[0].tv_sec = ts[1].tv_sec = TEST_STAMP;
+	ts[0].tv_nsec = ts[1].tv_nsec = 0;
+	(void)snprintf(sd, sizeof(sd), "%s/tc-esp", dir);
+	(void)snprintf(td, sizeof(td), "%s/tc-twin", dir);
+	TEST("the ESP's twin: the tree copied whole, one time, the twin's "
+	    "extras gone, a file where the ESP has a directory replaced");
+	ok = mkdir(sd, 0700) == 0 && mkdir(td, 0700) == 0 &&
+	    (sfd = open(sd, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0 &&
+	    (tfd = open(td, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0 &&
+	    file_of(sfd, "keys.wrap", 'w', 40) && mkdirat(sfd, "EFI", 0700) ==
+	    0 && (gfd = openat(sfd, "EFI", O_RDONLY | O_DIRECTORY |
+	    O_CLOEXEC)) >= 0 && file_of(gfd, "boot", 'b', 20) &&
+	    file_of(tfd, "old", 'o', 8) && mkdirat(tfd, "gone", 0700) == 0 &&
+	    (fd = openat(tfd, "gone", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0 &&
+	    file_of(fd, "x", 'x', 4) &&
+	    file_of(tfd, "EFI", 'z', 3) &&
+	    provision_tree_copy(sfd, tfd, ts) == 0 &&
+	    file_is(tfd, "keys.wrap", 'w', 40, TEST_STAMP) &&
+	    file_is(tfd, "EFI/boot", 'b', 20, TEST_STAMP) &&
+	    faccessat(tfd, "old", F_OK, 0) != 0 &&
+	    faccessat(tfd, "gone", F_OK, 0) != 0;
+	if (fd >= 0)
+		(void)close(fd);
+	if (ok)
+		PASS();
+	else
+		FAILM("a file not the ESP's, a time not one, or an extra kept");
+
+	TEST("the ESP's twin: a copy onto itself (the stamp) removes nothing");
+	ok = sfd >= 0 && provision_tree_copy(sfd, sfd, ts) == 0 &&
+	    file_is(sfd, "keys.wrap", 'w', 40, TEST_STAMP) &&
+	    file_is(sfd, "EFI/boot", 'b', 20, TEST_STAMP);
+	if (ok)
+		PASS();
+	else
+		FAILM("a file lost or changed");
+
+	TEST("the ESP's twin: a source that fails a read leaves the twin's "
+	    "own");
+	ok = sfd >= 0 && tfd >= 0 && file_of(tfd, "old", 'o', 8) &&
+	    (fd = openat(sfd, "huge", O_WRONLY | O_CREAT | O_CLOEXEC, 0600)) >=
+	    0 && ftruncate(fd, (off_t)KEYS_BOOT_BLOB_MAX + 1) == 0 &&
+	    close(fd) == 0 && provision_tree_copy(sfd, tfd, ts) != 0 &&
+	    file_is(tfd, "old", 'o', 8, TEST_STAMP) == 0 &&
+	    faccessat(tfd, "old", F_OK, 0) == 0;
+	if (ok)
+		PASS();
+	else
+		FAILM("the twin thinned by a copy that failed");
+	if (sfd >= 0) {
+		(void)unlinkat(sfd, "huge", 0);
+		(void)unlinkat(sfd, "keys.wrap", 0);
+		(void)close(sfd);
+	}
+	if (gfd >= 0) {
+		(void)unlinkat(gfd, "boot", 0);
+		(void)close(gfd);
+	}
+	if (tfd >= 0) {
+		(void)unlinkat(tfd, "old", 0);
+		(void)unlinkat(tfd, "keys.wrap", 0);
+		(void)unlinkat(tfd, "EFI/boot", 0);
+		(void)unlinkat(tfd, "EFI", AT_REMOVEDIR);
+		(void)close(tfd);
+	}
+	(void)rmdir(sd);
+	(void)rmdir(td);
+}
+
 /*
  * The journal a restore writes (provision_adding), named as a world's
  * blobs are (provision_world_names) under two masters: keys.wrap as it
@@ -1265,7 +1367,7 @@ main(void)
 	char			 kdir[600], kbad[600], ksha[2][SHA256_HEX];
 
 	/* Every assert planned: root runs the disk legs too. */
-	tally_plan(geteuid() != 0 ? 81 : 117);
+	tally_plan(geteuid() != 0 ? 84 : 120);
 	/*
 	 * The report unbuffered: a child the test forks, or provision_out
 	 * flushing before it catches stdout, must not write it out again.
@@ -1966,6 +2068,7 @@ main(void)
 		FAILM("refused, or does not unwrap");
 
 	backup_place();
+	tree_copy();
 	adding_journal();
 
 	/* ---- the images: root only ---- */
