@@ -1,7 +1,7 @@
 BUILDDIR := $(CURDIR)/build
 # The tree's C flags and every core by default (mk/cc.mk, mk/jobs.mk
-# through it); the sub-makes share the jobs.  A run of more than one
-# suite keeps this level serial (.NOTPARALLEL, below).
+# through it); the sub-makes share the jobs, and the suites of a run run
+# at once (REGRESS_SUITES, at the end).
 include $(CURDIR)/mk/cc.mk
 # Rootfs for the container/ns suites; override for a nonstandard path.
 ROOTFS ?= $(HOME)/scrotwmos-root
@@ -129,8 +129,14 @@ stub: $(STUB_EFI) $(SWMINSTALL_EFI) $(BYOLSTUB_EFI)
 $(MKKEYS_BIN): $(LIBSESSION_A) $(LIBKEYS_A) $(LIBCOMPAT_A) FORCE
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $@
 
+# clean removes what every other goal makes, so it runs alone.
 clean:
 	rm -rf $(BUILDDIR)
+ifneq ($(filter clean,$(MAKECMDGOALS)),)
+ifneq ($(filter-out clean,$(MAKECMDGOALS)),)
+$(error make clean, then make $(filter-out clean,$(MAKECMDGOALS)))
+endif
+endif
 
 MANPAGES = lib/libswm/scrotwmos.conf.5 installer/swmtool.8 \
 	installer/swmtool-answer.5 doc/scrotwmos.7 bin/swm-wl/swm-wl.1 \
@@ -140,11 +146,16 @@ MANPAGES = lib/libswm/scrotwmos.conf.5 installer/swmtool.8 \
 cflags:
 	@echo $(TREE_LEVEL) $(TREE_CFLAGS)
 
+# The suites: each a goal of regress/Makefile, its name unless .goal
+# says, and what it tests, its .needs, made first.  Each suite is a make
+# of regress/Makefile of its own, after one make of the run's tools
+# (REGRESS_SUITES, at the end).
+#
 # vmm first: its legs make vmm in build/vmm (test_vmm_args, vmm-brk),
 # the vmm rule's, and find it made.
-test: $(BUILDDIR)/man.lint libswm libbus libsession libcompat libkeys swmtool \
-    swm-ntp scrotwmd swm-web vmm
-	cd regress && $(MAKE) -Otarget BUILDDIR=$(BUILDDIR) check
+test.goal = check
+test.needs = $(BUILDDIR)/man.lint libswm libbus libsession libcompat \
+    libkeys swmtool swm-ntp scrotwmd swm-web vmm
 
 # The man pages: mandoc's lint, warnings and up, fails the build; run
 # again when a page changes.
@@ -153,35 +164,19 @@ $(BUILDDIR)/man.lint: $(MANPAGES)
 	@mkdir -p $(@D) && touch $@
 lint-man: $(BUILDDIR)/man.lint
 
-check-x11: swm-x11 libswm libbus libsession libcompat libkeys
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-x11
+check-x11.needs = swm-x11 scrotwmd libswm libbus libsession libcompat libkeys
+check-wl.needs = swm-wl scrotwmd
+check-e2e.needs = libbus libcompat scrotwmd
+check-compositor-e2e.needs = swm-wl swm-x11 scrotwmd libcompat
+check-x11-e2e.needs = swm-x11
+check-container.needs = swm-wl scrotwmd libcompat
+check-ns.needs = libbus libsession libcompat
+check-seat.needs = swm-wl libsession libcompat
 
-check-wl: swm-wl scrotwmd
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-wl
-
-check-e2e: libbus libcompat scrotwmd
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-e2e
-
-check-compositor-e2e: swm-wl swm-x11 scrotwmd libcompat
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-compositor-e2e
-
-check-x11-e2e: swm-x11
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-x11-e2e
-
-check-container: swm-wl scrotwmd libcompat
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-container
-
-check-ns: libsession libcompat
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-ns ROOTFS=$(ROOTFS)
-
-check-seat: swm-wl libsession libcompat
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-seat
-
-# The musl dom0 swm-wl and swm-vmm the dom0 legs and check-vm-switch
-# run are built in their root (musl-dom0).
-check-root: libswm libbus libsession libcompat libkeys agent swm-ntp swm-wl \
-    scrotwmd musl-dom0
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) MUSLROOT="$(MUSLROOT)" check-root
+# The musl dom0 swm-wl and swm-vmm the dom0 legs run are built in their
+# root (musl-dom0).
+check-root.needs = libswm libbus libsession libcompat libkeys agent \
+    swm-ntp swm-wl scrotwmd swmtool musl-dom0
 
 # The guest agent: scrotwmd, static, linked in the musl root against
 # the dom0 prefix (the musl root section, below).  The blob and
@@ -863,8 +858,7 @@ kernel: $(call KDONE,guest-std) $(call KDONE,netvm) $(call KDONE,backup) \
 
 # The kernel targets' own properties (regress/test_build.sh), after the
 # kernels: it runs make kernel again, so make test does not.
-check-build: kernel
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) MUSLROOT="$(MUSLROOT)" check-build
+check-build.needs = kernel
 
 # The appliance kernel: the host flavor -- EFISTUB PE, CONFIG_MODULES=n,
 # initramfs compiled in -- that swmstub decrypts, verifies and chainloads.
@@ -880,39 +874,30 @@ vmm: $(VMM_BIN)
 
 # The backup VM on its signed image: a place's copies over its bus
 # (regress/test_backup_vm.c).  KVM, as the build user.
-check-backup-vm: libcompat libsession libkeys vmm swm-backup swmtool \
+check-backup-vm.needs = libcompat libsession libkeys vmm swm-backup swmtool \
     $(call KDONE,backup)
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-backup-vm
 
 # Time travel over 92 simulated days (regress/test_months.c): some
 # six hours unpaced, so not in check-all; a test box's nightly, named in
 # doc/testing.md.
-check-months: libcompat libsession libkeys vmm swm-backup swmtool \
-    $(call KDONE,backup)
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-months
+check-months.needs = $(check-backup-vm.needs)
 
-check-vm: swm-wl scrotwmd libcompat vmm $(if $(KX86),agent-swap)
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm ROOTFS=$(ROOTFS) \
-	    MUSLROOT="$(MUSLROOT)"
+check-vm.needs = swm-wl scrotwmd libcompat vmm $(if $(KX86),agent-swap)
 
 # A VM's frames as dma-bufs: only where the monitor reads the GPUs (PID 1
 # on a kernel with pci-stub); elsewhere it fails, it never skips to a
 # pass.  Not in check-all.
-check-vm-dmabuf: libcompat vmm
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm-dmabuf \
-	    ROOTFS=$(ROOTFS) MUSLROOT="$(MUSLROOT)"
+check-vm-dmabuf.needs = libcompat vmm
 
 # F10's sleep and the switch's resume under QEMU, on a kept disk: make
 # it with `make install-proof KEEP_DISK=1 DISK=<path>`, then
 # `make check-sleep-resume IMG=<path>`.
 # Not in check-all: it needs that disk.
-check-sleep-resume: libcompat libsession
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-sleep-resume IMG=$(IMG)
+check-sleep-resume.needs = libcompat libsession
 
 # A VM session's own end at the power button, on the same disk:
 # `make check-power-off IMG=<path>`.  Not in check-all: it needs that disk.
-check-power-off: libcompat libsession
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-power-off IMG=$(IMG)
+check-power-off.needs = libcompat libsession
 
 # The GPUs at boot (doc/gpu.md, the driver policy) under qemu: the host
 # config with a test /init that runs device_gpu_hold.  Compiles a kernel
@@ -987,8 +972,10 @@ nest-l2: $(NEST)/l2/.config $(NEST)/l2.list
 # that holds it and runs the monitor's cycle, and gives it to a guest VM
 # on L2's kernel, signed with the suite's own key.  Builds two kernels
 # (above) and needs nested KVM: not in check-all.
-check-handoff: $(NEST_L1) nest-l2 vmm libsession libkeys libcompat
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) nested-handoff
+check-handoff.goal = nested-handoff
+check-handoff.needs = $(NEST_L1) nest-l2 vmm libsession libkeys libcompat
+check-handoff:
+	$(REGRESS)
 	sh regress/test_handoff_boot.sh $(NEST) $(KOUT)/handoff-check $(BUILDDIR)
 
 # The switch end to end (doc/testing.md) in nested qemu: the net VM takes
@@ -997,11 +984,8 @@ check-handoff: $(NEST_L1) nest-l2 vmm libsession libkeys libcompat
 # Its swm-wl the TEST one (MUSL_WL_TEST), a TEST release's: its
 # GPU_TEST_NIC row gives L1's e1000e whole.  Needs nested KVM: not in
 # check-all.
-check-vm-switch: $(NEST_L1) scrotwmd libcompat libsession $(MUSL_WL_TEST) \
-    $(MUSL_VMM)
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm-switch \
-	    ROOTFS=$(ROOTFS) MUSLROOT="$(MUSLROOT)" \
-	    L1KERNEL=$(abspath $(NEST_L1)) MUSL_WL_TEST=$(MUSL_WL_TEST)
+check-vm-switch.needs = $(NEST_L1) scrotwmd libcompat libsession libkeys \
+    $(MUSL_WL_TEST) $(MUSL_VMM)
 
 # gpu.c's Intel ids against the pinned kernel's macros (pciids.h): the
 # kernel's source only, no kernel build.
@@ -1014,12 +998,9 @@ check-gpu-ids: $(KSRC)/Makefile libsession libcompat
 	    $(BUILDDIR)/lib/libcompat/libcompat.a
 	$(BUILDDIR)/regress/check_gpu_ids
 
-# The device models under ThreadSanitizer: needs clang (regress/Makefile).
-check-fuzz:
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) fuzz-check
-
-check-tsan:
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-tsan
+# check-fuzz, regress/Makefile's fuzz-check, and check-tsan, the device
+# models under ThreadSanitizer (needs clang): regress/Makefile's alone.
+check-fuzz.goal = fuzz-check
 
 # The graft twice, from the pinned sources, each into a kernel source of
 # its own, and the two compared byte for byte: the stamps hold no user,
@@ -1048,33 +1029,24 @@ nv-graft: $(if $(NVGRAFT),$(NVTAR))
 	$(nv_graft)
 .PHONY: check-graft nv-graft
 
-check-kernel: libbus libsession libcompat
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) kvm-tests
+check-kernel.goal = kvm-tests
+check-kernel.needs = libbus libsession libcompat
+check-kernel:
+	$(REGRESS)
 	cd regress && sh test_kernel.sh
 
-check-install: swmtool swm-wl vmm kernel
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-install
-
-check-boot: swmtool scrotwmd kernel
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-boot
-
-check-keys: libkeys
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-keys
+check-install.needs = swmtool swm-wl vmm kernel
+check-boot.needs = swmtool scrotwmd kernel
+check-keys.needs = libkeys
 
 # The session launcher's tests alone, as root; the installer's alone.
-check-session: libsession libcompat
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-session
-
-check-installer: libswm libsession libcompat libkeys swmtool
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-installer
+check-session.needs = libbus libsession libcompat libkeys
+check-installer.needs = libswm libsession libcompat libkeys swmtool
 
 # test_appliance by leg (regress/Makefile, TA_LEGS_ALL): check-ta-<leg>,
 # check-ta every leg, check-ta-pr the legs a change touches; check-ta-root
 # and the rest the same as root.
-check-ta: libswm libsession libcompat libkeys swmtool
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $@
-check-ta-%: libswm libsession libcompat libkeys swmtool
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $@
+check-ta.needs = libswm libsession libcompat libkeys swmtool
 
 # The stubs check-stub and check-hostboot boot: the stub's build on the
 # TEST key, with its test payloads, in a directory of its own; a
@@ -1086,18 +1058,15 @@ $(TEST_STUBS) &: FORCE
 	cd bin/swmstub && $(MAKE) BUILDDIR=$(BUILDDIR)/test RELEASE_KEY=test \
 	    all payload
 
-check-stub: $(TEST_STUBS) libkeys
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-stub \
-	    TEST_STUB=$(TEST_STUB)
+check-stub.needs = $(TEST_STUBS) libkeys libsession libcompat
 
 # The real host EFISTUB kernel boots through the stub (qemu/OVMF).
 # Mirrors check-stub: builds only the cheap test stub key here; the host kernel
 # is a precondition (make kernel-host), and the test skips cleanly when it is
 # absent -- so this never compiles a 14M kernel just to skip on a boxless
-# machine.  check-all builds kernel-host explicitly before this leg.
-check-hostboot: $(TEST_STUBS) libkeys
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-hostboot \
-	    TEST_STUB=$(TEST_STUB)
+# machine.  In a run that builds kernel-host (check-all), after it.
+check-hostboot.needs = $(TEST_STUBS) libkeys libsession libcompat \
+    $(filter kernel-host,$(RUN_GOALS))
 
 # --- the musl dom0 ----------------------------------------------------------
 #
@@ -2392,11 +2361,12 @@ $(MUSL_GFX_FUZZ): $(MUSL_GFX) $(MUSL_GFXVM) regress/fuzz_vgfx_race.c \
     regress/gfx_hw.c regress/gfx_hw.h mk/agent.mk
 	$(dl_fetch)
 	$(call musl_chroot,$(GFX_FUZZ_BUILD))
-check-gfx-fuzz: $(MUSL_GFX_FUZZ) vmm $(if $(KX86),kernel)
+check-gfx-fuzz.goal = check-gfxvm-fuzz
+check-gfx-fuzz.needs = kernel libsession libcompat libkeys
+check-gfx-fuzz: $(MUSL_GFX_FUZZ) vmm
 	unset LD_PRELOAD; sh regress/gfx_fuzz.sh $(MUSLROOT) \
 	    $(MUSLTREE)/bin/vmm-gfx $(BUILDDIR)/gfx-fuzz
-	$(if $(KX86),unset LD_PRELOAD; cd regress && $(MAKE) \
-	    BUILDDIR=$(BUILDDIR) MUSLROOT=$(MUSLROOT) check-gfxvm-fuzz)
+	$(if $(KX86),unset LD_PRELOAD; $(REGRESS))
 
 # The scrotwmos package, in the local repo $(PKGREPO) (make kernel-host
 # extracts it as the dom0's root): no dependencies.  It carries the static
@@ -2972,8 +2942,10 @@ release-stamps:
 # booting in one of the box's machine slots (slot.sh, PROOF_SLOTS).
 # swmtool and swm-vmm on the host: the time travel leg makes its backup
 # place there, as rescue does, and reads each hour back off it.
-check-appliance: media all vmm
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) appliance-tools netplace-vm
+check-appliance.goal = appliance-tools netplace-vm
+check-appliance.needs = media all vmm
+check-appliance:
+	$(REGRESS)
 	MIRROR="$(MIRROR)" sh scripts/appliance/check-appliance.sh
 
 # The install proof alone (run-install-proof.sh), on what it runs made
@@ -2982,35 +2954,80 @@ check-appliance: media all vmm
 # qemu_console older than its source among them.  Its settings pass
 # through when set: make install-proof KEEP_DISK=1 PHASE2=0.
 PROOF_VARS = BASE DISK DISK_GB KEEP_DISK MIRROR NEWBOX PHASE2 UPDATE
-install-proof: media all vmm
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) appliance-tools netplace-vm
+install-proof.goal = appliance-tools netplace-vm
+install-proof.needs = media all vmm
+install-proof:
+	$(REGRESS)
 	env $(foreach v,$(PROOF_VARS),$(if $($(v)),$(v)='$($(v))')) \
 	    sh scripts/appliance/run-install-proof.sh $(PROOF_OUT)
 
-# The whole ladder in one word: build everything, then every suite
-# this box can run, in the order the failures are cheapest to read.
+# The whole ladder in one word: build everything, and every suite this
+# box can run, at once; each suite's output whole as it ends (-O).
 # FAIL_ON_SKIP=1 turns any skipped leg into a failure.
-check-all: all vmm test check-fuzz check-tsan check-build check-gpu-ids check-e2e check-x11 check-wl check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-backup-vm check-gfx check-container check-compositor-e2e check-install check-boot check-stub kernel-host check-hostboot
+CHECK_ALL = all vmm test check-fuzz check-tsan check-build check-gpu-ids check-e2e check-x11 check-wl check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-backup-vm check-gfx check-container check-compositor-e2e check-install check-boot check-stub kernel-host check-hostboot
+check-all: $(CHECK_ALL)
+
+# Each suite is a make of regress/Makefile of its own (REGRESS), after
+# its needs, at once with the run's others; one whose recipe is its own
+# (SUITES_OWN) runs it there.  Their tools are made first, the run's in
+# one make of regress/Makefile (regress-tools, TOOLS_ONLY): two makes of
+# one tree would each make a tool both suites run, one file written by
+# two compilers at once.  The suites' makes find them made.  The tools
+# wait for what they are built from (REGRESS_TOOL_NEEDS) and for the
+# run's build of the tree (all, vmm), which the suites run, a need or a
+# goal; a kernel, a dom0 or the media only the suites that boot them
+# wait for.  A check-ta leg needs what check-ta does.  Under -k a tool
+# that fails stops only its suites: the tools' make makes all it can and
+# its failure is ignored, and a suite whose tool it did not make makes
+# it again in its own make, and fails there.  A need that fails stops
+# them all: the one make of the tools waits for every suite's needs.
+REGRESS_SUITES = test check-x11 check-wl check-e2e check-compositor-e2e \
+    check-x11-e2e check-container check-ns check-seat check-root \
+    check-build check-backup-vm check-months check-vm check-vm-dmabuf \
+    check-sleep-resume check-power-off check-handoff check-vm-switch \
+    check-fuzz check-tsan check-kernel check-install check-boot \
+    check-keys check-session check-installer check-ta check-stub \
+    check-hostboot check-appliance install-proof \
+    $(if $(KX86),check-gfx-fuzz)
+SUITES_OWN = check-handoff check-kernel check-gfx-fuzz check-appliance \
+    install-proof
+REGRESS_TOOL_NEEDS = all libswm libbus libsession libcompat libkeys swmtool \
+    swm-ntp scrotwmd swm-wl swm-x11 swm-web vmm $(TEST_STUBS)
+REGRESS_ARGS = BUILDDIR=$(BUILDDIR) ROOTFS=$(ROOTFS) MUSLROOT="$(MUSLROOT)" \
+    IMG=$(IMG) L1KERNEL=$(abspath $(NEST_L1)) MUSL_WL_TEST=$(MUSL_WL_TEST) \
+    TEST_STUB=$(TEST_STUB)
+REGRESS = cd regress && $(MAKE) $(REGRESS_ARGS) $(or $($@.goal),$@)
+RUN_GOALS = $(patsubst check-all,$(CHECK_ALL),$(MAKECMDGOALS))
+RUN_SUITES = $(filter $(REGRESS_SUITES) check-ta-%,$(RUN_GOALS))
+RUN_NEEDS = $(foreach s,$(RUN_SUITES), \
+    $($(patsubst check-ta-%,check-ta,$(s)).needs))
+KEEP_GOING = $(findstring k,$(firstword -$(MAKEFLAGS)))
+regress-tools: $(filter $(REGRESS_TOOL_NEEDS),$(RUN_NEEDS) $(RUN_GOALS))
+	$(if $(RUN_SUITES),$(if $(KEEP_GOING),-)cd regress && \
+	    $(MAKE) $(REGRESS_ARGS) TOOLS_ONLY=1 \
+	    $(sort $(foreach s,$(RUN_SUITES),$(or $($(s).goal),$(s)))))
+.SECONDEXPANSION:
+$(REGRESS_SUITES): regress-tools $$($$@.needs)
+$(filter-out $(SUITES_OWN),$(REGRESS_SUITES)):
+	$(REGRESS)
+check-ta-%: regress-tools $(check-ta.needs)
+	$(REGRESS)
+
+# test_build.sh (check-build) makes guest-std's blob, its fragment and
+# the agent again in place, and the static swmtool, which reads the host
+# kernel's build and makes it when it has none: in a run of it, a suite
+# that boots them runs after it, never while they are written, and so
+# does kernel-host.
+ifneq ($(filter check-build,$(RUN_GOALS)),)
+check-kernel check-vm check-root check-install check-boot check-backup-vm \
+    check-months check-vm-switch check-hostboot check-gfx-fuzz \
+    kernel-host: | check-build
+endif
 
 regress: swm-x11
 	cd bin/swm-x11/regress && unset LD_PRELOAD && $(DISPLAY_ANY) sh regress.sh
 
-#
-# The order in check-all is load-bearing: check-seat stops the system
-# seat manager, check-vm and check-container share one rootfs and both
-# take sudo, and the X and Wayland suites fight over displays.  Running
-# them at once produces failures that cost an afternoon to disbelieve.
-# So a run of more than one suite (check-all, or two goals that test) is
-# serial at this level, each sub-make still -j.  clean is not a build:
-# make clean all would run the two at once.  A build is a graph of its
-# files, made at once: the kernels' index under its lock (kindex_lock),
-# a root's builds under the root's (root_chroot).
-#
-TEST_GOALS = $(filter test regress check-%,$(MAKECMDGOALS))
-ifneq ($(filter check-all clean,$(MAKECMDGOALS))$(word 2,$(TEST_GOALS)),)
-.NOTPARALLEL:
-endif
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files media-stamps release-files release-stamps pkg-font-stamp swm-backup
+.PHONY: regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files media-stamps release-files release-stamps pkg-font-stamp swm-backup

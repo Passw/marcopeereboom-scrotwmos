@@ -570,7 +570,8 @@ $(B)/keys_open_disk: keys_open_disk.c ../lib/libsession/mon_points.c ../lib/libs
 # boot test and verify-appliance-usb.sh).
 # check-handoff's own programs (the top Makefile's nested builds): L1's
 # /init, static, as L1's initramfs has no library to load; L2's /init,
-# l2_idle, static, built by the top Makefile into L2's initramfs; mkrom
+# l2_idle, static, the top Makefile's nest-l2 makes into L2's initramfs,
+# never nested-handoff's, made while nest-l2 runs; mkrom
 # makes the bochs-display's ROM on L0.  handoff_drive has gpu.c built
 # again with the test rows (GPU_TEST_ROWS), linked ahead of
 # libsession's own.
@@ -593,7 +594,7 @@ $(NB)/handoff_drive: handoff_drive.c ../lib/libsession/gpu.c $(NESTED_LIBS) \
 $(NB)/mkrom: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ mkrom.c
 $(NB)/mkrom: mkrom.c FORCE | $(NB)
 	$(call if_changed,cc)
-nested-handoff: $(NB)/handoff_drive $(NB)/mkrom $(NB)/l2_idle
+nested-handoff: $(NB)/handoff_drive $(NB)/mkrom
 
 $(B)/handoff_scan: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ handoff_scan.c $(LIBKEYS)
 $(B)/handoff_scan: handoff_scan.c $(LIBKEYS) FORCE | $(B)
@@ -1894,6 +1895,13 @@ $(SRC_TREE): suite-trees | $(OK)
 	@$(SRC_FILES) | sha256sum | cmp -s - $@ 2>/dev/null || \
 	    { $(SRC_FILES) | sha256sum > $@; }
 suite-trees:
+# TOOLS_ONLY=1, the top Makefile's regress-tools: the goals' tools made
+# and no test run, so the suites' own makes, at once, find them made.  A
+# test runs in a goal's recipe (check, check-*, fuzz-check) or a stamp's
+# in $(OK): their shell is true, and theirs alone (private).
+ifdef TOOLS_ONLY
+check check-% fuzz-check $(OK)/%: private SHELL = true
+endif
 X86_OKS = $(patsubst $(B)/%,$(OK)/%,$(X86_TESTS))
 $(X86_OKS): $(OK)/%: $(B)/% | $(OK)
 	@echo "=== Running $(B)/$* ==="
@@ -3607,9 +3615,12 @@ $(ROOT_OK)/dom0_panels_root: $(B)/runbox $(B)/test_guru_band \
 	@echo ""
 	@touch $@
 
+# The agent, as the musl swm-wl, the top Makefile's, made after the
+# tools (TOOLS_ONLY): a prerequisite once made.
 $(ROOT_OK)/test_dom0_noexec: $(B)/runbox test_dom0_noexec.sh musl_dom0.sh \
-    tally.sh $(B)/test_session_ns $(BUILDDIR)/agent/scrotwmd \
-    $(wildcard $(MUSLTREE)/bin/swm-wl/dom0/swm-wl) | $(ROOT_OK)
+    tally.sh $(B)/test_session_ns \
+    $(wildcard $(BUILDDIR)/agent/scrotwmd $(MUSLTREE)/bin/swm-wl/dom0/swm-wl) \
+    | $(ROOT_OK)
 	@echo "=== Running dom0 noexec as root (a container on a noexec disk) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(if $(MUSLROOT),MUSLROOT=$(MUSLROOT)) \
 	    sh test_dom0_noexec.sh $(B)/test_session_ns
