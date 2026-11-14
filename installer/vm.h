@@ -31,6 +31,12 @@
 #define VM_CONF_MAX	65536			/* a YAML's bytes */
 #define VM_ARGV_MAX	1024			/* qemu's words */
 
+/*
+ * A stop: QMP's system_powerdown, then this long for the guest to power
+ * off before a kill (vm.c's stop, its control/t; fill.c's 06-vm.sh).
+ */
+#define VM_STOP_WAIT_S	60
+
 /* qemu's argv: n words in v, v[n] NULL. */
 struct vm_argv {
 	char	**v;

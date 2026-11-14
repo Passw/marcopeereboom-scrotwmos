@@ -72,7 +72,6 @@
 #define VM_SV		"/etc/sv"
 #define VM_SWMTOOL	"/usr/local/bin/swmtool"	/* fill.c's byol_links */
 #define VM_SERVICE	"/var/service"
-#define VM_STOP_WAIT_S	60	/* system_powerdown to a kill */
 #define VM_KILL_WAIT_S	5	/* SIGTERM to SIGKILL */
 #define VM_SV_WAIT_S	15	/* runsvdir's scan is 5 s */
 #define VM_QMP_WAIT_S	15	/* qemu's start to its QMP greeting */

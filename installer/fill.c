@@ -78,6 +78,7 @@
  */
 
 #include "installer/appliance.h"
+#include "installer/vm.h"		/* VM_STOP_WAIT_S */
 #include "lib/libdigest/sha256.h"
 #include "lib/libkeys/keys.h"		/* KEYS_BYOL_TPM_ARG */
 #include "lib/libsession/beneath.h"
@@ -1064,15 +1065,15 @@ static const char	byol_sv_stop[] = "# scrotwmos: the compositor ends its "
 
 /*
  * Then swmtool vm's VMs: each one's force-stop is its control/t, QMP's
- * power button, VM_STOP_WAIT_S (60 s) for the guest to power off, then
+ * power button, VM_STOP_WAIT_S (vm.h) for the guest to power off, then
  * runsv's TERM; stage 3's 7 s would kill a server mid-shutdown.  All at
- * once, a wait past the button's and the TERM's.
+ * once, a wait past the button's by BYOL_VM_STOP_SLACK_S, the TERM's.
  */
-#define BYOL_VM_STOP_WAIT_S	"70"
+#define BYOL_VM_STOP_SLACK_S	10
 static const char	byol_vm_stop[] = "# scrotwmos: swmtool vm's VMs power "
     "off first.\n"
     "ls -d /var/service/vm-* > /dev/null 2>&1 &&\n"
-    "    sv -w " BYOL_VM_STOP_WAIT_S " force-stop /var/service/vm-*\n";
+    "    sv -w %d force-stop /var/service/vm-*\n";
 
 /*
  * byol's lock: swaylock black and in the background (the config's
@@ -1327,6 +1328,7 @@ byol_tree(int rootfd, const char *mnt, const char *tree)
 static int
 byol_scripts(int rootfd, const char *user, const char *keyboard)
 {
+	char	 vmstop[sizeof(byol_vm_stop) + 16];
 	char	*run = NULL;
 	int	 d, rc = -1;
 
@@ -1354,9 +1356,11 @@ byol_scripts(int rootfd, const char *user, const char *keyboard)
 	}
 	rc = fill_file_at(d, "05-swm-wl.sh", byol_sv_stop,
 	    strlen(byol_sv_stop), 0644);
-	if (rc == 0)
-		rc = fill_file_at(d, "06-vm.sh", byol_vm_stop,
-		    strlen(byol_vm_stop), 0644);
+	if (rc == 0) {
+		(void)snprintf(vmstop, sizeof(vmstop), byol_vm_stop,
+		    VM_STOP_WAIT_S + BYOL_VM_STOP_SLACK_S);
+		rc = fill_file_at(d, "06-vm.sh", vmstop, strlen(vmstop), 0644);
+	}
 	(void)close(d);
 	if (rc != 0)
 		goto out;
