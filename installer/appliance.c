@@ -758,8 +758,9 @@ appliance_swap_mib(const char *swap, unsigned long long ram)
 /*
  * The disk's layout, a->layout: the ESP (sized for the slots), swap as the
  * answer says (appliance_swap_mib), filled or not as the answer says,
- * swmdata the rest, which must hold APPLIANCE_SWMDATA_MIN_BYTES; and the
- * partitions' names.  0, or -1.
+ * swmdata the rest but the ESP's twin after it, the ESP's size;
+ * swmdata must hold APPLIANCE_SWMDATA_MIN_BYTES; and the partitions'
+ * names.  0, or -1.
  */
 static int
 layout_of(const struct install_answer *ans, const struct appliance_target *t,
@@ -772,13 +773,18 @@ layout_of(const struct install_answer *ans, const struct appliance_target *t,
 	a->layout.swap_mib = appliance_swap_mib(ans->swap, t->ram_bytes);
 	swap = (unsigned long long)a->layout.swap_mib * mib;
 	a->layout.swap_fill = strcmp(ans->swap_fill, "yes") == 0;
-	/* A MiB before the ESP, and one for the backup GPT at the end. */
+	/*
+	 * A MiB before the ESP, and one for the backup GPT at the end;
+	 * after swmdata, the ESP's twin, the ESP's size.
+	 */
 	if (appliance_room(t->disk, t->disk_bytes, a->layout.esp_mib,
-	    a->layout.swap_mib, APPLIANCE_SWMDATA_MIN_BYTES, "swmdata") != 0)
+	    a->layout.swap_mib, APPLIANCE_SWMDATA_MIN_BYTES +
+	    a->layout.esp_mib * mib, "swmdata and the ESP's twin") != 0)
 		return (-1);
 	a->layout.esp = part_name(t->disk, 1);
 	a->layout.swap = swap != 0 ? part_name(t->disk, 2) : NULL;
 	a->layout.swmdata = part_name(t->disk, swap != 0 ? 3 : 2);
+	a->layout.twin = part_name(t->disk, swap != 0 ? 4 : 3);
 	return (0);
 }
 
@@ -822,6 +828,7 @@ appliance_layout(const struct install_answer *ans,
 	free(a->layout.esp);
 	free(a->layout.swap);
 	free(a->layout.swmdata);
+	free(a->layout.twin);
 	free(a->layout.backup);
 	free(a->layout.backup_uuid);
 	memset(&a->layout, 0, sizeof(a->layout));
@@ -1269,34 +1276,76 @@ zero_out(int fd, const char *what, unsigned long long off,
 	return (0);
 }
 
-int
-appliance_shred(void *arg)
+/*
+ * Partition n of the held disk, part, zeroed: only when the kernel says
+ * it is there, and, with name, has that GPT name.  At most the largest
+ * ESP this installer lays down is zeroed (every slot, every blob at its
+ * cap), written through the held disk itself, not a name.  0, or -1.
+ */
+static int
+shred_part(struct appliance *a, const char *part, int n, const char *name)
 {
-	struct appliance	*a = arg;
-	unsigned long long	 start, len, cap;
-	char			 self[32];
-	int			 fd, rc;
+	unsigned long long	start, len, cap;
+	char			self[32], what[32];
+	int			fd, rc;
 
-	/*
-	 * The held disk's partition 1, by the kernel, before the new table
-	 * replaces it; none, nothing to shred.  Up to the largest ESP this
-	 * installer lays down (every slot, every blob at its cap): an old
-	 * install's ESP, not whatever another system put first.
-	 */
-	if (disk_part_extent(a->diskfd, a->layout.esp, &start, &len) != 0)
+	if (disk_part_extent(a->diskfd, part, n, name, &start, &len) != 0)
 		return (0);
 	cap = (unsigned long long)esp_mib(KEYS_BOOT_BLOB_MAX,
 	    KEYS_BOOT_BLOB_MAX, KEYS_MAX_SLOTS, KEYS_MAX_SLOTS,
 	    KEYS_FIRMWARE_MAX) << 20;
 	if (len * 512 > cap)
 		len = cap / 512;
-	/* Written through the held disk itself, not a name. */
 	(void)snprintf(self, sizeof(self), "/proc/self/fd/%d", a->diskfd);
 	if ((fd = open(self, O_WRONLY | O_CLOEXEC)) < 0) {
 		warn("%s", a->disk);
 		return (-1);
 	}
-	rc = zero_out(fd, "the old partition 1", start * 512, len * 512);
+	(void)snprintf(what, sizeof(what), "the old partition %d", n);
+	rc = zero_out(fd, what, start * 512, len * 512);
+	(void)close(fd);
+	return (rc);
+}
+
+int
+appliance_shred(void *arg)
+{
+	struct appliance	*a = arg;
+	char			*twin;
+	int			 n, rc;
+
+	/*
+	 * Before the new table replaces them: partition 1, an old install's
+	 * ESP, not whatever another system put first; and its twin, the
+	 * last partition by its GPT name, 3 or 4 by the old swap.
+	 */
+	rc = shred_part(a, a->layout.esp, 1, NULL);
+	for (n = 3; n <= 4; n++) {
+		twin = part_name(a->disk, n);
+		if (shred_part(a, twin, n, INSTALL_PART_TWIN) != 0)
+			rc = -1;
+		free(twin);
+	}
+	return (rc);
+}
+
+/* The partition path zeroed whole: what an old install left is gone. */
+static int
+zero_part(const char *path)
+{
+	uint64_t	bytes;
+	int		fd, rc;
+
+	if ((fd = open(path, O_WRONLY | O_EXCL | O_CLOEXEC)) < 0) {
+		warn("%s", path);
+		return (-1);
+	}
+	if (ioctl(fd, BLKGETSIZE64, &bytes) != 0) {
+		warn("the size of %s", path);
+		(void)close(fd);
+		return (-1);
+	}
+	rc = zero_out(fd, path, 0, bytes);
 	(void)close(fd);
 	return (rc);
 }
@@ -1307,36 +1356,116 @@ appliance_parts(void *arg)
 	struct appliance	*a = arg;
 	unsigned long long	 esp = a->layout.esp_mib * 2048ULL;
 	unsigned long long	 swap = a->layout.swap_mib * 2048ULL;
+	unsigned long long	 data = 2048 + esp + swap, twin;
 	uint64_t		 bytes;
-	int			 fd, rc;
 
 	/*
 	 * Each new partition the held disk's, by the kernel, and where the
-	 * layout put it (in sectors; the ESP from 1 MiB): a table the
-	 * kernel did not re-read keeps the old ones' numbers and names, and
-	 * nothing may be written to those.
+	 * layout put it (in sectors; the ESP from 1 MiB, the twin a MiB
+	 * before the disk's end, swmdata between): a table the kernel did
+	 * not re-read keeps the old ones' numbers and names, and nothing
+	 * may be written to those.
 	 */
-	if (!disk_part_of(a->diskfd, a->layout.esp, 1, 2048, esp) ||
-	    (a->layout.swap != NULL && !disk_part_of(a->diskfd,
+	if (ioctl(a->diskfd, BLKGETSIZE64, &bytes) != 0) {
+		warn("the size of %s", a->disk);
+		return (-1);
+	}
+	twin = ((bytes >> 20) - 1 - a->layout.esp_mib) * 2048ULL;
+	if (twin <= data || !disk_part_of(a->diskfd, a->layout.esp, 1, 2048,
+	    esp) || (a->layout.swap != NULL && !disk_part_of(a->diskfd,
 	    a->layout.swap, 2, 2048 + esp, swap)) ||
 	    !disk_part_of(a->diskfd, a->layout.swmdata, a->layout.swap !=
-	    NULL ? 3 : 2, 2048 + esp + swap, 0)) {
+	    NULL ? 3 : 2, data, twin - data) ||
+	    !disk_part_of(a->diskfd, a->layout.twin, a->layout.swap != NULL ?
+	    4 : 3, twin, esp)) {
 		warnx("%s: its partitions are not the ones laid out", a->disk);
 		return (-1);
 	}
-	/* The whole ESP zeroed: what an old install left in it is gone. */
-	if ((fd = open(a->layout.esp, O_WRONLY | O_EXCL | O_CLOEXEC)) < 0) {
-		warn("%s", a->layout.esp);
-		return (-1);
+	return (zero_part(a->layout.esp) != 0 || zero_part(a->layout.twin) !=
+	    0 ? -1 : 0);
+}
+
+/*
+ * The vfat partition dev flushed: vfat has no sync_fs, so what its
+ * unmount wrote (the directories, the FAT, the clean bit) reaches the
+ * disk only with a flush of the device itself.  0, or -1 said.
+ */
+static int
+vfat_flush(const char *dev)
+{
+	int	fd, rc = 0;
+
+	if ((fd = open(dev, O_RDONLY | O_CLOEXEC)) < 0 || fsync(fd) != 0) {
+		warn("flush %s", dev);
+		rc = -1;
 	}
-	if (ioctl(fd, BLKGETSIZE64, &bytes) != 0) {
-		warn("the size of %s", a->layout.esp);
+	if (fd >= 0)
 		(void)close(fd);
+	return (rc);
+}
+
+/*
+ * The ESP open as espfd copied whole to its twin, the vfat partition dev,
+ * mounted in a temporary directory for the copy (provision_tree_copy)
+ * and flushed.  0, or -1 said.
+ */
+static int
+twin_write(int espfd, const char *dev, const struct timespec ts[2])
+{
+	char	mnt[] = PROVISION_MNT_TEMPLATE;
+	int	fd, rc = -1;
+
+	if (mkdtemp(mnt) == NULL) {
+		warn("mkdtemp %s", mnt);
 		return (-1);
 	}
-	rc = zero_out(fd, a->layout.esp, 0, bytes);
-	(void)close(fd);
-	return (rc);
+	if (mount(dev, mnt, "vfat", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) !=
+	    0) {
+		warn("mount %s, the ESP's twin", dev);
+		(void)rmdir(mnt);
+		return (-1);
+	}
+	if ((fd = open(mnt, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0)
+		warn("%s", mnt);
+	else {
+		rc = provision_tree_copy(espfd, fd, ts);
+		(void)close(fd);
+	}
+	if (umount2(mnt, UMOUNT_NOFOLLOW) != 0) {
+		warn("umount %s", mnt);
+		return (-1);
+	}
+	(void)rmdir(mnt);
+	return (vfat_flush(dev) != 0 ? -1 : rc);
+}
+
+int
+appliance_esp_close(int espfd, const struct timespec ts[2], int need)
+{
+	struct stat	sb;
+	char		twin[64];
+
+	if (provision_stamp_tree(espfd, ts) != 0)
+		return (-1);
+	if (fstat(espfd, &sb) != 0 || disk_part_beside(sb.st_dev,
+	    INSTALL_PART_TWIN, twin, sizeof(twin)) != 0) {
+		if (need) {
+			warnx("the ESP's twin: none beside the ESP");
+			return (-1);
+		}
+		warnx("the ESP has no twin (an install made before it): it is "
+		    "its only copy");
+		return (0);
+	}
+	/* Never a commit point: the next close copies the whole ESP again. */
+	if (twin_write(espfd, twin, ts) != 0) {
+		if (need)
+			return (-1);
+		warnx("the ESP's twin is not written: the next change to the "
+		    "ESP writes it");
+	}
+	return (0);
 }
 
 /* The paths appliance_esp_boot lays under esp.  0, or -1 said. */
@@ -1491,14 +1620,14 @@ appliance_laydown(void *arg)
 	/*
 	 * Then every file on the ESP written again, in name order, and every
 	 * file and directory given the install's one time: no creation time
-	 * groups one world's blobs.
+	 * groups one world's blobs; then the ESP copied to its twin.
 	 */
 	if (rc == 0) {
 		struct timespec	ts[2];
 
 		ts[0] = ts[1] = a->in.stamp;
 		if ((fd = open(a->esp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-		    O_CLOEXEC)) < 0 || provision_stamp_tree(fd, ts) != 0)
+		    O_CLOEXEC)) < 0 || appliance_esp_close(fd, ts, 1) != 0)
 			rc = -1;
 		if (fd >= 0)
 			(void)close(fd);
@@ -1516,20 +1645,8 @@ appliance_laydown(void *arg)
 		}
 		return (-1);
 	}
-	/*
-	 * vfat has no sync_fs: what the unmount wrote (the directories, the
-	 * FAT, the clean bit) reaches the disk only with a flush of the
-	 * device itself.  A flush that fails leaves the stub unknown to be
-	 * on the disk or not: the install is failed, said so.
-	 */
-	if ((fd = open(a->layout.esp, O_RDONLY | O_CLOEXEC)) < 0 ||
-	    fsync(fd) != 0) {
-		warn("flush %s", a->layout.esp);
-		rc = -1;
-	}
-	if (fd >= 0)
-		(void)close(fd);
-	return (rc);
+	/* A flush that fails leaves the stub unknown to be there: failed. */
+	return (vfat_flush(a->layout.esp) != 0 ? -1 : rc);
 }
 
 unsigned long long
@@ -1590,6 +1707,7 @@ appliance_free(struct appliance *a)
 	free(a->layout.esp);
 	free(a->layout.swap);
 	free(a->layout.swmdata);
+	free(a->layout.twin);
 	free(a->layout.backup);
 	free(a->layout.backup_uuid);
 	free(a->media.stub);

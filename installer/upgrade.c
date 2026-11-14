@@ -800,8 +800,8 @@ out:
 	 * Every ESP file written again and one time again, the blobs written
 	 * whole or not: none says which world changed.
 	 */
-	if (wrote && provision_stamp_tree(espfd, ts) != 0) {
-		warnx("update-boot: ESP times: not one");
+	if (wrote && appliance_esp_close(espfd, ts, 0) != 0) {
+		warnx("update-boot: the ESP's times or its twin: not done");
 		rc = -1;
 	}
 	blob_free(&aboot);
@@ -2280,8 +2280,8 @@ upgrade_passwd(int espfd, const struct upgrade_passwd_in *in)
 		(void)passwd_places(in->store, master, in->newpass);
 out:
 	/* Every ESP file one time again, whether it was written or not. */
-	if (wrote && provision_stamp_tree(espfd, ts) != 0) {
-		warnx("passwd: the ESP's times are not one");
+	if (wrote && appliance_esp_close(espfd, ts, 0) != 0) {
+		warnx("passwd: the ESP's times or its twin: not done");
 		rc = -1;
 	}
 	explicit_bzero(out, sizeof(out));
@@ -2595,8 +2595,8 @@ firmware_refresh(int espfd, struct fw_in *in, struct upgrade_keys *k)
 	rc = 0;
 out:
 	ts[0] = ts[1] = in->stamp;
-	if ((wrote || rc == 0) && provision_stamp_tree(espfd, ts) != 0) {
-		warnx("firmware: the ESP's times are not one");
+	if ((wrote || rc == 0) && appliance_esp_close(espfd, ts, 0) != 0) {
+		warnx("firmware: the ESP's times or its twin: not done");
 		rc = -1;
 	}
 early:
@@ -3518,8 +3518,8 @@ out:
 		warnx("session: the store's times are not one");
 		rc = -1;
 	}
-	if (wrote && provision_stamp_tree(espfd, ts) != 0) {
-		warnx("session: the ESP's times are not one");
+	if (wrote && appliance_esp_close(espfd, ts, 0) != 0) {
+		warnx("session: the ESP's times or its twin: not done");
 		rc = -1;
 	}
 	if (sfd >= 0)
@@ -4394,8 +4394,8 @@ out:
 		rc = -1;
 	}
 	ts[0] = ts[1] = in->stamp;
-	if (wrote && provision_stamp_tree(espfd, ts) != 0) {
-		warnx("world: the ESP's times are not one");
+	if (wrote && appliance_esp_close(espfd, ts, 0) != 0) {
+		warnx("world: the ESP's times or its twin: not done");
 		rc = -1;
 	}
 	if (sfd >= 0)
@@ -6078,9 +6078,10 @@ said:
 	if (rc != 0)
 		warnx("share: the world is not written whole");
 out:
-	if ((wrote && provision_stamp_tree(espfd, ts) != 0) ||
+	if ((wrote && appliance_esp_close(espfd, ts, 0) != 0) ||
 	    (sfd >= 0 && session_store_stamp(sfd) != 0)) {
-		warnx("share: the ESP's or the store's times are not one");
+		warnx("share: the ESP's times, its twin or the store's times: "
+		    "not done");
 		rc = -1;
 	}
 	if (sfd >= 0)
@@ -9277,6 +9278,7 @@ place_home_take(struct add_in *in, int espfd, const uint8_t *master,
     const char *label, int newkey)
 {
 	struct stat		 st;
+	struct timespec		 ts[2];
 	char			 part[PLACE_PART_LEN];
 	size_t			 i;
 	int			 fd, nfd = -1, rc = -1;
@@ -9327,6 +9329,16 @@ place_home_take(struct add_in *in, int espfd, const uint8_t *master,
 		warnx("place restore: the %s's key is not sealed", in->share ?
 		    "share" : "home");
 		goto out;
+	}
+	/* The ESP changed: its closing step, its one time and its twin. */
+	if (!in->share) {
+		if (provision_now(&ts[0]) != 0)
+			goto out;
+		ts[1] = ts[0];
+		if (appliance_esp_close(espfd, ts, 0) != 0) {
+			warnx("place restore: the ESP's times: not one");
+			goto out;
+		}
 	}
 	rc = 0;
 out:

@@ -107,18 +107,21 @@ else
 	LOOP=$(losetup -f --show -P -r "$DISK")
 	_dev=$LOOP
 fi
-# The GPT name read off the device itself (blkid -p), not udev's database,
-# which a partition just attached may not be in yet; and the partition it
-# names waited for, whichever number it is.
+# The GPT entry read off the device itself (blkid -p), not udev's database,
+# which a partition just attached may not be in yet: the ESP by its number,
+# 1 (lsblk lists the partitions as they attached, not by number), swmdata
+# by its name; each waited for.
 _n=0
 while :; do
-	P1=$(lsblk -lnpo NAME "$_dev" | sed -n 2p)
-	P2=
+	P1= P2=
 	for _p in $(lsblk -lnpo NAME "$_dev" | tail -n +2); do
+		[ "$(blkid -p -o value -s PART_ENTRY_NUMBER "$_p" 2>/dev/null)" = \
+		    1 ] && P1=$_p
 		[ "$(blkid -p -o value -s PART_ENTRY_NAME "$_p" 2>/dev/null)" = \
-		    swmdata ] && { P2=$_p; break; }
+		    swmdata ] && P2=$_p
 	done
-	[ -b "$P1" ] && [ -n "$P2" ] && [ -b "$P2" ] && break
+	[ -n "$P1" ] &&
+	    [ -b "$P1" ] && [ -n "$P2" ] && [ -b "$P2" ] && break
 	[ "$_n" -lt 50 ] ||
 	    { echo "read-boot-log: no ESP or no swmdata partition on $DISK" >&2
 	    exit 1; }

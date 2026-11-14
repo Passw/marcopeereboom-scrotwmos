@@ -1574,9 +1574,10 @@ monitor_place_record(struct tt *t, struct tt_home *h, int sfd,
 /*
  * An NFS or SMB place: the backup VM's own port on the net
  * VM's switch, of the booted world's reach.  With no such path no job
- * runs, and F6 says so: never "absent", never dom0's tap.  A port the
- * net VM has not dropped yet waits for the next round.  0 and *net go;
- * else monitor_place_start's answer: -1 none, 1 waits, 2 the retry.
+ * runs, and F6 says so: never "absent", never dom0's tap.  The job waits
+ * while the backup VM before it still holds its port (the net VM drops it
+ * a moment after), or the net VM is not ready.  0 and *net go; else
+ * monitor_place_start's answer: 1 waits, 2 the retry.
  */
 static int
 monitor_place_net(struct tt *t, struct tt_home *ms, uint32_t kind, int *net)
@@ -1592,12 +1593,7 @@ monitor_place_net(struct tt *t, struct tt_home *ms, uint32_t kind, int *net)
 		return (2);
 	}
 	ms->place.nonet = 0;
-	if (*net == TM_NET_SWITCH && busy)
-		return (-1);
-	/* The net VM routes the port once it is ready: the job waits. */
-	if (*net == TM_NET_SWITCH && wait)
-		return (1);
-	return (0);
+	return (*net == TM_NET_SWITCH && (busy || wait) ? 1 : 0);
 }
 
 /* A copy's point: the newest, when the place has not got it; -1 none. */

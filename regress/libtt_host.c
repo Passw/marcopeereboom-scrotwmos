@@ -36,6 +36,7 @@ const char	*fh_store;
 
 uint64_t	fh_skew_ms;
 int		fh_net = TM_NET_NO;
+int		fh_net_busy;	/* vm_net's calls that say a port is held */
 int		fh_worlds;
 uint64_t	fh_world_gen;
 int		fh_image_on;
@@ -224,7 +225,10 @@ fh_session_ns(void *arg, const char *session)
 static int
 fh_vm_net(void *arg, uint32_t kind, int reach, int *busy, int *wait)
 {
-	*busy = *wait = 0;
+	*wait = 0;
+	*busy = fh_net_busy > 0;
+	if (fh_net_busy > 0)
+		fh_net_busy--;
 	return (fh_net);
 }
 

@@ -279,7 +279,8 @@ static const char	*tcase;		/* the case under test */
 #define MIB		(1ULL << 20)
 #define GIB		(1ULL << 30)
 /* A disk with just room: the ESP at its floor, swmdata at its least. */
-#define ROOM		(2 * MIB + APPLIANCE_ESP_MIN_MIB * MIB + \
+/* The ESP and its twin, swmdata between. */
+#define ROOM		(2 * MIB + 2 * APPLIANCE_ESP_MIN_MIB * MIB + \
 			    APPLIANCE_SWMDATA_MIN_BYTES)
 /* What an answer adds when the leg says nothing. */
 #define EXTRA_DEFAULT	"allow_hotplug = yes\n"
@@ -9795,6 +9796,7 @@ lay_down(struct built *b)
 		struct built		 nb;
 		char *const		*av, *const *fv;
 		char			 p2[] = FAKE_DISK "p2";
+		char			 p3[] = FAKE_DISK "p3";
 		int			 planned;
 
 		c.shred = appliance_shred;
@@ -9830,7 +9832,9 @@ lay_down(struct built *b)
 		    strcmp(av[6], "5120") == 0 &&
 		    strcmp(av[7], FAKE_DISK "p1") == 0 &&
 		    strcmp(av[8], FAKE_DISK "p2") == 0 &&
-		    strcmp(av[9], FAKE_DISK "p3") == 0 && av[10] == NULL &&
+		    strcmp(av[9], FAKE_DISK "p3") == 0 &&
+		    strcmp(av[10], FAKE_DISK "p4") == 0 && av[11] == NULL &&
+		    strstr(av[2], "name=\"" INSTALL_PART_TWIN "\"") != NULL &&
 		    strstr(plan.step[1].desc, "swap") != NULL;
 		/* The format: the ESP vfat, swap filled, its mapping closed. */
 		ok = ok && plan.step[3].kind == STEP_CMD &&
@@ -9842,9 +9846,11 @@ lay_down(struct built *b)
 		    "cryptsetup close \"$m\"\ntrap - EXIT\n") != NULL &&
 		    strstr(fv[2], "--keyfile-size") == NULL &&
 		    strstr(fv[2], "sfdisk") == NULL &&
+		    strstr(fv[2], "-n " INSTALL_LABEL_TWIN " ") != NULL &&
 		    strcmp(fv[4], FAKE_DISK "p1") == 0 &&
 		    strcmp(fv[5], "-") == 0 &&
-		    strcmp(fv[6], FAKE_DISK "p2") == 0 && fv[7] == NULL &&
+		    strcmp(fv[6], FAKE_DISK "p4") == 0 &&
+		    strcmp(fv[7], FAKE_DISK "p2") == 0 && fv[8] == NULL &&
 		    strcmp(plan.step[3].desc,
 		    "Formatting: boot, 5120 MiB swap, random fill") == 0;
 		plan_free(&plan);
@@ -9869,23 +9875,27 @@ lay_down(struct built *b)
 		ok = planned && strcmp(av[6], "5120") == 0 &&
 		    strcmp(av[8], FAKE_DISK "p2") == 0 &&
 		    strcmp(fv[4], FAKE_DISK "p1") == 0 &&
-		    strcmp(fv[5], "-") == 0 && strcmp(fv[6], "-") == 0 &&
-		    fv[7] == NULL &&
+		    strcmp(fv[5], "-") == 0 &&
+		    strcmp(fv[6], FAKE_DISK "p4") == 0 &&
+		    strcmp(fv[7], "-") == 0 && fv[8] == NULL &&
 		    strcmp(plan.step[3].desc,
 		    "Formatting: boot, 5120 MiB swap") == 0;
 		if (planned)
 			plan_free(&plan);
 		unbuild(&nb);
-		/* No swap: no partition for it, swmdata the second. */
+		/* No swap: none for it, swmdata the second, the twin third. */
 		d.swap_mib = 0;
 		d.swap = NULL;
 		d.swmdata = p2;
+		d.twin = p3;
 		ok = ok && plan_appliance(FAKE_DISK, &d, &c, &plan) == 0;
 		av = ok ? plan.step[1].argv : NULL;
 		fv = ok ? plan.step[3].argv : NULL;
 		ok = ok && strcmp(av[6], "0") == 0 && strcmp(av[8], "-") == 0 &&
 		    strcmp(av[9], FAKE_DISK "p2") == 0 &&
-		    strcmp(fv[6], "-") == 0 &&
+		    strcmp(av[10], FAKE_DISK "p3") == 0 &&
+		    strcmp(fv[6], FAKE_DISK "p3") == 0 &&
+		    strcmp(fv[7], "-") == 0 &&
 		    strstr(plan.step[1].desc, "swap") == NULL &&
 		    strstr(plan.step[3].desc, "swap") == NULL;
 		plan_free(&plan);
@@ -9911,6 +9921,7 @@ lay_down(struct built *b)
 		char *const		*fv;
 		char			 fake[512], sc[512], lg[512];
 		char			 cmd[4096], p2[] = FAKE_DISK "p2";
+		char			 p3[] = FAKE_DISK "p3";
 		char			 bk[] = "/dev/sdq", bid[sizeof(bu)];
 		uint8_t			*got;
 		size_t			 glen;
@@ -9926,6 +9937,7 @@ lay_down(struct built *b)
 		d.swap_mib = 0;
 		d.swap = NULL;
 		d.swmdata = p2;
+		d.twin = p3;
 		d.backup = bk;
 		d.backup_uuid = bid;
 		ok = plan_appliance(FAKE_DISK, &d, &c, &plan) == 0 &&
@@ -9934,9 +9946,10 @@ lay_down(struct built *b)
 		ok = ok && strcmp(plan.step[3].desc,
 		    "Formatting: boot, backup disk") == 0 &&
 		    strcmp(fv[4], FAKE_DISK "p1") == 0 &&
-		    strcmp(fv[5], "-") == 0 && strcmp(fv[6], "-") == 0 &&
-		    strcmp(fv[7], bk) == 0 && strcmp(fv[8], bu) == 0 &&
-		    fv[9] == NULL;
+		    strcmp(fv[5], "-") == 0 &&
+		    strcmp(fv[6], FAKE_DISK "p3") == 0 &&
+		    strcmp(fv[7], "-") == 0 && strcmp(fv[8], bk) == 0 &&
+		    strcmp(fv[9], bu) == 0 && fv[10] == NULL;
 		at("bkfake", fake, sizeof(fake));
 		(void)mkdir(fake, 0755);
 		at("bkformat.sh", sc, sizeof(sc));
@@ -9954,12 +9967,14 @@ lay_down(struct built *b)
 		(void)unlink(lg);
 		(void)snprintf(cmd, sizeof(cmd), "env -i "
 		    "PATH='%s:/usr/bin:/bin' sh '%s' " FAKE_DISK "p1 a1b2c3d4 "
-		    "- '%s' '%s' >/dev/null 2>&1", fake, sc, bk, bu);
+		    FAKE_DISK "p3 - '%s' '%s' >/dev/null 2>&1", fake, sc, bk,
+		    bu);
 		st = ok ? system(cmd) : -1;
 		got = slurp(lg, &glen);
 		m = got != NULL ? (char *)got : "";
 		ok = ok && st == 0 && strcmp(m, "mkfs.vfat -F 32 -i a1b2c3d4 "
-		    "-n ESP " FAKE_DISK "p1\nwipefs -a -q /dev/sdq\n"
+		    "-n ESP " FAKE_DISK "p1\nmkfs.vfat -F 32 -n "
+		    INSTALL_LABEL_TWIN " " FAKE_DISK "p3\nwipefs -a -q /dev/sdq\n"
 		    "mkfs.xfs -q -f -m uuid=" BK_UUID " /dev/sdq\n") == 0;
 		if (!ok)
 			printf("\n    log: %s", m);
@@ -10006,6 +10021,7 @@ lay_down(struct built *b)
 		struct built		 nb;
 		char			 fake[512], sc[512], lg[512], ef[512];
 		char			 ls[512], keep[512], esp[64], swap[64];
+		char			 twin[64];
 		char			 cmd[4096];
 		const char		*m, *e;
 		uint8_t			*got, *gerr, *gls;
@@ -10051,8 +10067,10 @@ lay_down(struct built *b)
 				puts_to(sc, plan.step[3].argv[2], 0644);
 				(void)snprintf(esp, sizeof(esp), "%s",
 				    plan.step[3].argv[4]);
-				(void)snprintf(swap, sizeof(swap), "%s",
+				(void)snprintf(twin, sizeof(twin), "%s",
 				    plan.step[3].argv[6]);
+				(void)snprintf(swap, sizeof(swap), "%s",
+				    plan.step[3].argv[7]);
 			}
 			plan_free(&plan);
 			(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"
@@ -10073,10 +10091,10 @@ lay_down(struct built *b)
 				(void)unlink(keep);
 			(void)unlink(lg);
 			(void)snprintf(cmd, sizeof(cmd), "env -i "
-			    "PATH='%s:/usr/bin:/bin' sh '%s' '%s' - '%s' "
+			    "PATH='%s:/usr/bin:/bin' sh '%s' '%s' - '%s' '%s' "
 			    ">/dev/null 2>'%s'; r=$?; "
 			    "ls -A /dev/mapper > '%s'; exit $r", fake, sc, esp,
-			    swap, ef, ls);
+			    twin, swap, ef, ls);
 			st = ok ? mapper_ns(cmd) : -1;
 			if (st != -1 && WIFEXITED(st) &&
 			    WEXITSTATUS(st) == MAPPER_NS_UNSET) {
@@ -10365,7 +10383,9 @@ layout(struct built *b)
 			    strcmp(b->app.layout.esp, FAKE_DISK "p1") != 0 ||
 			    (lay[i].mib != 0) != (b->app.layout.swap != NULL) ||
 			    strcmp(b->app.layout.swmdata, lay[i].mib != 0 ?
-			    FAKE_DISK "p3" : FAKE_DISK "p2") != 0) {
+			    FAKE_DISK "p3" : FAKE_DISK "p2") != 0 ||
+			    strcmp(b->app.layout.twin, lay[i].mib != 0 ?
+			    FAKE_DISK "p4" : FAKE_DISK "p3") != 0) {
 				printf("\n    leg %zu: swap %lu MiB: %s", i,
 				    b->app.layout.swap_mib, buf);
 				ok = 0;

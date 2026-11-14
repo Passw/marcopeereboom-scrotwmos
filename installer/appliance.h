@@ -296,6 +296,16 @@ int	appliance_laydown(void *arg);
  * NVRAM entry to lose), synced.  0; or -1 said, neither left.
  */
 int	appliance_esp_boot(const struct appliance *a, const char *esp);
+/*
+ * The ESP's closing step, the install's and each command's that changed
+ * it: every file written again and given ts (provision_stamp_tree), then
+ * the ESP copied whole to its twin (doc/design-points-later.md, F), the
+ * partition beside it named INSTALL_PART_TWIN.  None there, or its copy
+ * failed: with need (the install) -1; else said (an install made before
+ * the twin; the next close copies again) and 0, the twin never a commit
+ * point.  0, or -1 said (the stamp).
+ */
+int	appliance_esp_close(int espfd, const struct timespec ts[2], int need);
 
 /* Free a, wiping every password and config first. */
 void	appliance_free(struct appliance *a);

@@ -374,24 +374,29 @@ plan_luks_uuid(FILE *f, char *uuid, size_t cap)
 
 /*
  * The ESP made vfat, of the volume id given (byol's fstab names it), or
- * of mkfs's own with "-"; a dom0's backup disk, when named, erased whole
- * and made one xfs of the UUID given (its place's address names it); and
- * the swap named filled with ciphertext under a key read from
- * /dev/urandom and never kept (the key size is what is read), so what is
- * used and what is not look alike.  "-" fills nothing: there is no
- * swap, or it is left as it was (swap_fill = no).  After the fill udev is
- * let settle, which may still hold the mapping (a settle that fails or
- * times out is no reason to stop), and the mapping is closed; one
- * cryptsetup still knows after that is closed once more and stops the
- * step, and so the install.  Until that close, a failure -- the close's
- * own included -- settles and closes it (the EXIT trap):
- *   <esp> <its volume id|-> <swap to fill|-> [<backup disk> <its uuid>]
+ * of mkfs's own with "-"; its twin, when named (a dom0's), made vfat of
+ * its own label; a dom0's backup disk, when named, erased whole and made
+ * one xfs of the UUID given (its place's address names it); and the swap
+ * named filled with ciphertext under a key read from /dev/urandom and
+ * never kept (the key size is what is read), so what is used and what is
+ * not look alike.  "-" fills nothing: there is no swap, or it is left as
+ * it was (swap_fill = no).  After the fill udev is let settle, which may
+ * still hold the mapping (a settle that fails or times out is no reason
+ * to stop), and the mapping is closed; one cryptsetup still knows after
+ * that is closed once more and stops the step, and so the install.  Until
+ * that close, a failure -- the close's own included -- settles and closes
+ * it (the EXIT trap):
+ *   <esp> <its volume id|-> <twin|-> <swap to fill|-> [<backup disk>
+ *   <its uuid>]
  */
 static const char	format_script[] =
 	"set -eu\n"
-	"esp=$1 espid=$2 swap=$3 bk=${4:--} bku=${5:-}\n"
+	"esp=$1 espid=$2 twin=$3 swap=$4 bk=${5:--} bku=${6:-}\n"
 	"if [ \"$espid\" = - ]; then set --; else set -- -i \"$espid\"; fi\n"
 	"mkfs.vfat -F 32 \"$@\" -n " INSTALL_LABEL_ESP " \"$esp\" >/dev/null\n"
+	"if [ \"$twin\" != - ]; then\n"
+	"\tmkfs.vfat -F 32 -n " INSTALL_LABEL_TWIN " \"$twin\" >/dev/null\n"
+	"fi\n"
 	"if [ \"$bk\" != - ]; then\n"
 	"\twipefs -a -q \"$bk\"\n"
 	"\tmkfs.xfs -q -f -m uuid=\"$bku\" \"$bk\"\n"
@@ -524,7 +529,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * new key from /dev/urandom at each boot (crypttab, below).
 	 */
 	step_cmd(p, "format the ESP, fill the swap", NULL, "sh", "-c",
-	    format_script, "format", esp, esp_id, swap != NULL &&
+	    format_script, "format", esp, esp_id, "-", swap != NULL &&
 	    strcmp(ans->swap_fill, "yes") == 0 ? swap : "-", (char *)NULL);
 	p->step[p->n - 1].clean = 1;
 	step_head(p, swap == NULL ? xstrdup("Formatting: boot, encrypted "
@@ -982,19 +987,22 @@ plan_byol_name(struct plan *p, const char *now, const char *was,
 /*
  * The appliance's two scripts, embedded (sh -c: no file to change under
  * us), each one command, run with PATH their whole environment.  The GPT
- * -- the ESP from 1 MiB, swap when there is some, swmdata the rest -- each
+ * -- the ESP from 1 MiB, swap when there is some, swmdata the rest but
+ * the ESP's twin, the ESP's size a MiB before the disk's end -- each
  * start and size given in the disk's own sectors, bare, so sfdisk places
  * them exactly there and aligns nothing to a grain of its own (the
  * layout, which appliance_parts proves, is the one authority); every old
  * partition start wiped, udev let settle, the new nodes waited for:
- *   <disk> <esp-mib> <swap-mib> <esp> <swap|-> <swmdata>
+ *   <disk> <esp-mib> <swap-mib> <esp> <swap|-> <swmdata> <twin>
  */
 static const char	part_script[] =
 	"set -eu\n"
-	"disk=$1 esp_mib=$2 swap_mib=$3 esp=$4 swap=$5 swmdata=$6\n"
+	"disk=$1 esp_mib=$2 swap_mib=$3 esp=$4 swap=$5 swmdata=$6 twin=$7\n"
 	"m=$((1048576 / $(blockdev --getss \"$disk\")))\n"
 	"swap_at=$((m + esp_mib * m))\n"
 	"data_at=$((swap_at + swap_mib * m))\n"
+	"twin_at=$((($(blockdev --getsize64 \"$disk\") / 1048576 - 1 - "
+	"esp_mib) * m))\n"
 	"{\n"
 	"\tprintf 'label: gpt\\n'\n"
 	"\tprintf 'start=%s, size=%s, type=uefi, name=\"EFI System\"\\n' "
@@ -1002,13 +1010,16 @@ static const char	part_script[] =
 	"\t[ \"$swap_mib\" -eq 0 ] ||\n"
 	"\t    printf 'start=%s, size=%s, type=swap, name=\"swap\"\\n' "
 	"\"$swap_at\" \"$((swap_mib * m))\"\n"
-	"\tprintf 'start=%s, type=linux, "
+	"\tprintf 'start=%s, size=%s, type=linux, "
 	"name=\"" INSTALL_LABEL_SWMDATA "\"\\n' "
-	"\"$data_at\"\n"
+	"\"$data_at\" \"$((twin_at - data_at))\"\n"
+	"\tprintf 'start=%s, size=%s, type=linux, "
+	"name=\"" INSTALL_PART_TWIN "\"\\n' "
+	"\"$twin_at\" \"$((esp_mib * m))\"\n"
 	"} | sfdisk --quiet --wipe always --wipe-partitions always \"$disk\"\n"
 	"udevadm settle 2>/dev/null || :\n"
 	"_i=0\n"
-	"until [ -b \"$esp\" ] && [ -b \"$swmdata\" ] &&\n"
+	"until [ -b \"$esp\" ] && [ -b \"$swmdata\" ] && [ -b \"$twin\" ] &&\n"
 	"    { [ \"$swap\" = - ] || [ -b \"$swap\" ]; }; do\n"
 	"\t[ $_i -lt 50 ] || { echo \"the partitions never appeared\" >&2; "
 	"exit 1; }\n"
@@ -1037,7 +1048,7 @@ plan_appliance(const char *disk, const struct appliance_disk *d,
 	step_cmd(p, d->swap != NULL ? "Partitioning: boot, swap, data" :
 	    "Partitioning: boot, data", NULL, "sh", "-c",
 	    part_script, "parts",
-	    disk, mib, smib, d->esp, swap, d->swmdata, (char *)NULL);
+	    disk, mib, smib, d->esp, swap, d->swmdata, d->twin, (char *)NULL);
 	p->step[p->n - 1].clean = 1;
 
 	s = plan_push(p);
@@ -1054,7 +1065,8 @@ plan_appliance(const char *disk, const struct appliance_disk *d,
 		    d->swap_mib, d->swap_fill ? ", random fill" : "",
 		    d->backup != NULL ? ", backup disk" : "");
 	step_cmd(p, fdesc, NULL, "sh", "-c", format_script, "format",
-	    d->esp, "-", fill, d->backup, d->backup_uuid, (char *)NULL);
+	    d->esp, "-", d->twin, fill, d->backup, d->backup_uuid,
+	    (char *)NULL);
 	p->step[p->n - 1].clean = 1;
 	free(fdesc);
 

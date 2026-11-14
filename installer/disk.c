@@ -554,18 +554,49 @@ disk_part_of(int diskfd, const char *part, int n, unsigned long long start,
 }
 
 int
-disk_part_extent(int diskfd, const char *part, unsigned long long *start,
-    unsigned long long *size)
+disk_part_extent(int diskfd, const char *part, int n, const char *name,
+    unsigned long long *start, unsigned long long *size)
 {
 	struct stat	d;
-	char		dir[64];
+	char		dir[64], pn[64];
 
 	if (fstat(diskfd, &d) != 0 || !S_ISBLK(d.st_mode) ||
-	    !part_sysfs(d.st_rdev, part, 1, dir, sizeof(dir)))
+	    !part_sysfs(d.st_rdev, part, n, dir, sizeof(dir)) ||
+	    (name != NULL && (sys_uevent(dir, "PARTNAME", pn, sizeof(pn)) !=
+	    0 || strcmp(pn, name) != 0)))
 		return (-1);
 	*start = sys_num(dir, "start", 0);
 	*size = sys_num(dir, "size", 0);
 	return (*size != 0 ? 0 : -1);
+}
+
+int
+disk_part_beside(dev_t part, const char *name, char *out, size_t cap)
+{
+	struct dirent	*e;
+	DIR		*d;
+	char		 dir[64], pd[PATH_MAX], p[PATH_MAX], v[64];
+	int		 rc = -1;
+
+	(void)snprintf(dir, sizeof(dir), "/sys/dev/block/%u:%u/..", major(part),
+	    minor(part));
+	if (realpath(dir, pd) == NULL || (d = opendir(pd)) == NULL)
+		return (-1);
+	while (rc != 0 && (e = readdir(d)) != NULL) {
+		/* A partition of the disk, named name. */
+		if (e->d_name[0] == '.' || snprintf(p, sizeof(p), "%s/%s", pd,
+		    e->d_name) >= (int)sizeof(p) ||
+		    sys_num(p, "partition", 0) == 0 ||
+		    sys_uevent(p, "PARTNAME", v, sizeof(v)) != 0 ||
+		    strcmp(v, name) != 0)
+			continue;
+		/* Its node. */
+		if (sys_uevent(p, "DEVNAME", v, sizeof(v)) == 0 &&
+		    snprintf(out, cap, "/dev/%s", v) < (int)cap)
+			rc = 0;
+	}
+	(void)closedir(d);
+	return (rc);
 }
 
 /* The sysfs directory of the disk /dev/<name> under sysroot into dir. */

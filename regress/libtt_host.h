@@ -29,6 +29,7 @@ extern uint64_t			 fh_skew_ms;
  * generation and key.
  */
 extern int			 fh_net;
+extern int			 fh_net_busy;
 extern int			 fh_worlds;
 extern uint64_t			 fh_world_gen;
 extern uint8_t			 fh_world_key[KEYS_HOME_KEY_LEN];

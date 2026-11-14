@@ -576,7 +576,8 @@ main(void)
 	/*
 	 * v, a VM session's disk, its own place: its job's world's file
 	 * sealed under the disk's own key, the one its header holds, not a
-	 * home's.
+	 * home's; the backup VM before it holding its port a moment, the job
+	 * waits for it and goes on.
 	 */
 	{
 		static struct keys_place_rec	rv;
@@ -594,15 +595,20 @@ main(void)
 		    sizeof(rv.hdr)) == KEYS_PLACE_HDR_LEN &&
 		    rec_io("v", &rv, 1) == 0 && home_add(t, 6, "v") == 0;
 		fh_net = TM_NET_SWITCH;
+		fh_net_busy = 2;
 		fh_worlds = 0;
 		past_at = 0;
-		for (i = 0; i < 64 && fh_worlds == 0; i++)
+		for (i = 0; i < 64 && fh_worlds == 0; i++) {
+			fh_skew_ms += 2001;
 			tick_past(t);
+		}
 		fh_net = TM_NET_NO;
 		fh_image_on = 0;
-		tally_check(ok && fh_worlds > 0 && memcmp(fh_world_key,
-		    fh_image, sizeof(fh_image)) == 0, "a VM's disk's job: the "
-		    "world's file under the disk's own key, its header's");
+		tally_check(ok && fh_net_busy == 0 && fh_worlds > 0 &&
+		    memcmp(fh_world_key, fh_image, sizeof(fh_image)) == 0,
+		    "a VM's disk's job, past a port the backup VM before held: "
+		    "the world's file under the disk's own key, its header's");
+		fh_net_busy = 0;
 		explicit_bzero(&rv, sizeof(rv));
 	}
 

@@ -428,6 +428,12 @@ struct plan {
 #define INSTALL_LABEL_ROOT	"void-root"
 /* The appliance's data partition's GPT name; provision labels its LUKS2. */
 #define INSTALL_LABEL_SWMDATA	"swmdata"
+/*
+ * The ESP's twin (doc/design-points-later.md, F): the appliance's last
+ * partition's GPT name and its vfat label, never the ESP's.
+ */
+#define INSTALL_PART_TWIN	"ESP twin"
+#define INSTALL_LABEL_TWIN	"ESPTWIN"
 /* The install media's one partition (make install-media). */
 #define INSTALL_LABEL_MEDIA	"SWMINSTALL"
 
@@ -508,8 +514,8 @@ void	plan_byol_paths(const struct install_session *s, char *root,
 /*
  * The appliance's disk (a dom0 with worlds): an ESP of esp_mib, a swap
  * partition of swap_mib when there is one (0: none), filled or left as it
- * was, swmdata the rest, and each one's name, made once here and used
- * everywhere.
+ * was, swmdata the rest but the ESP's twin, the last partition, the
+ * ESP's size; each one's name, made once here and used everywhere.
  */
 struct appliance_disk {
 	unsigned long	 esp_mib;
@@ -518,6 +524,7 @@ struct appliance_disk {
 	char		*esp;		/* partition 1 */
 	char		*swap;		/* partition 2, or NULL */
 	char		*swmdata;	/* partition 3 (2 with no swap) */
+	char		*twin;		/* the last: the ESP's twin, esp_mib */
 	/* The backup disk, whole, and its file system's UUID; NULL none. */
 	char		*backup;
 	char		*backup_uuid;
@@ -761,12 +768,20 @@ unsigned long long	disk_bytes(const char *sysroot, const char *path);
 /* Its diskseq, read the same way; 0 if unknown. */
 unsigned long long	disk_seq(const char *sysroot, const char *path);
 /*
- * The extent of part, partition 1 of the disk held open as diskfd by the
- * kernel (as disk_part_of), in 512-byte sectors (sysfs start, size): 0, or
- * -1 when part is not its partition 1.
+ * The extent of part, partition n of the disk held open as diskfd by the
+ * kernel (as disk_part_of), its GPT name name (NULL: any), in 512-byte
+ * sectors (sysfs start, size): 0, or -1 when part is not that.
  */
-int	disk_part_extent(int diskfd, const char *part,
-	    unsigned long long *start, unsigned long long *size);
+int	disk_part_extent(int diskfd, const char *part, int n,
+	    const char *name, unsigned long long *start,
+	    unsigned long long *size);
+/*
+ * The partition beside part (a partition's dev_t) on its disk whose GPT
+ * name is name, its node into out ("/dev/sda4"), by the kernel's sysfs.
+ * 0, or -1: none.
+ */
+int	disk_part_beside(dev_t part, const char *name, char *out,
+	    size_t cap);
 
 /* Where the target is assembled. */
 #define INSTALL_TARGET		"/mnt"

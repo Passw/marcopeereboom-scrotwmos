@@ -207,9 +207,9 @@ loop_on(char *dev, size_t cap)
 static void
 claim_legs(void)
 {
-	struct stat	 d, h;
+	struct stat	 d, h, psb;
 	unsigned long long start = 0, size = 0, seq, oseq;
-	char		 cmd[256], part[80], opart[80];
+	char		 beside[80], cmd[256], opart[80], part[80];
 	int		 fd, hold, c, c2, reg;
 
 	if (atexit(claim_cleanup) != 0)
@@ -217,8 +217,8 @@ claim_legs(void)
 	if ((fd = mkstemp(claim_img)) < 0 || ftruncate(fd, 16 << 20) != 0)
 		err(1, "mkstemp");
 	(void)close(fd);
-	(void)snprintf(cmd, sizeof(cmd), "printf 'label: gpt\\n,\\n' | "
-	    "sfdisk -q '%s' > /dev/null", claim_img);
+	(void)snprintf(cmd, sizeof(cmd), "printf 'label: gpt\\n"
+	    "name=fixture\\n' | sfdisk -q '%s' > /dev/null", claim_img);
 	if (system(cmd) != 0)
 		errx(1, "sfdisk");
 	loop_on(claim_loop, sizeof(claim_loop));
@@ -241,9 +241,16 @@ claim_legs(void)
 	if (c2 >= 0)
 		(void)close(c2);
 
-	tally_check(disk_part_extent(c, part, &start, &size) == 0 &&
-	    start == 2048 && size > 0 && size < 32768,
-	    "partition 1's extent: its start and size, in sectors");
+	tally_check(disk_part_extent(c, part, 1, NULL, &start, &size) == 0 &&
+	    start == 2048 && size > 0 && size < 32768 &&
+	    disk_part_extent(c, part, 1, "fixture", &start, &size) == 0,
+	    "partition 1's extent: its start and size, in sectors, by its "
+	    "number, and by its GPT name");
+	tally_check(stat(part, &psb) == 0 && disk_part_beside(psb.st_rdev,
+	    "fixture", beside, sizeof(beside)) == 0 && strcmp(beside, part) ==
+	    0 && disk_part_beside(psb.st_rdev, "no such name", beside,
+	    sizeof(beside)) == -1, "the partition beside one by its GPT name: "
+	    "its node; none of that name: none");
 	tally_check(disk_part_of(c, part, 1, start, size) == 1 &&
 	    disk_part_of(c, part, 1, start, 0) == 1,
 	    "its partition 1 is the held disk's, where it lies, by the kernel");
@@ -259,16 +266,19 @@ claim_legs(void)
 	if ((reg = open(claim_img, O_RDONLY | O_CLOEXEC)) < 0)
 		err(1, "%s", claim_img);
 	tally_check(disk_part_of(reg, part, 1, start, 0) == 0 &&
-	    disk_part_extent(reg, part, &start, &size) == -1,
+	    disk_part_extent(reg, part, 1, NULL, &start, &size) == -1,
 	    "a disk fd that is not a block device holds no partitions");
 	(void)close(reg);
 	loop_on(other_loop, sizeof(other_loop));
 	(void)snprintf(opart, sizeof(opart), "%sp1", other_loop);
 	tally_check(disk_part_of(c, opart, 1, 2048, 0) == 0,
 	    "another disk's partition 1 (the same image) is not the held one's");
-	tally_check(disk_part_extent(c, opart, &start, &size) == -1 &&
-	    disk_part_extent(c, claim_loop, &start, &size) == -1,
-	    "no extent for another disk's partition, or the disk itself");
+	tally_check(disk_part_extent(c, opart, 1, NULL, &start, &size) == -1 &&
+	    disk_part_extent(c, claim_loop, 1, NULL, &start, &size) == -1 &&
+	    disk_part_extent(c, part, 2, NULL, &start, &size) == -1 &&
+	    disk_part_extent(c, part, 1, "no such name", &start, &size) == -1,
+	    "no extent for another disk's partition, the disk itself, another "
+	    "number or another GPT name");
 	tally_check(disk_bytes(NULL, claim_loop) == 16 << 20,
 	    "the disk's size, from /sys/block");
 	(void)close(c);
@@ -487,7 +497,7 @@ main(void)
 	struct sigaction	sa;
 	char			mpath[64];
 
-	tally_plan(88);
+	tally_plan(89);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -925,7 +935,7 @@ main(void)
 
 	/* --- the kernel's word: an exclusive open (root, loop devices) --- */
 	if (geteuid() != 0)
-		tally_skip_note(20, "disk_claim needs root (loop devices)");
+		tally_skip_note(21, "disk_claim needs root (loop devices)");
 	else
 		claim_legs();
 	tally_check(disk_claim("/dev/swm-no-such-disk", 1, 1) == -1,
