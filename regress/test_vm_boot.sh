@@ -29,7 +29,7 @@
 # the test's own.
 #
 #   start      swmtool vm start: up, its pid qemu's (vm-t1), the vm user's
-#   list       name, state up, that pid, an uptime
+#   list       name, state up, that pid, an uptime; not root: "?", no pid
 #   console    a line to the guest and its answer back; Ctrl-] leaves
 #	       on a terminal (script): raw, the terminal as it was after;
 #	       closed by the VM's stop: said, the terminal as it was
@@ -148,6 +148,9 @@ if [ "${2:-}" = inner ]; then
 	echo "COMM=$(cat "/proc/$P/comm" 2>/dev/null)" >> "$R"
 	echo "QUID=$(awk '/^Uid:/ { print $2 }' "/proc/$P/status")" >> "$R"
 	"$SWMTOOL" vm list > "$W/list1.out" 2>&1
+	# not root: runsv's supervise is 0700 root, so "?", not down
+	setpriv --reuid=65534 --regid=65534 --clear-groups "$SWMTOOL" vm list \
+	    > "$W/listnr.out" 2>&1
 	ready 1 && echo "READY1=yes" >> "$R"
 
 	# console: a line there and back, then Ctrl-]
@@ -311,11 +314,11 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=22
+PLAN=23
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 for _p in unshare qemu-system-x86_64 runsvdir modprobe zstd cpio sha256sum \
-    script ip sv; do
+    script ip sv setpriv; do
 	command -v "$_p" > /dev/null 2>&1 || skip "no $_p"
 done
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
@@ -382,6 +385,14 @@ if awk -v p="${PID:-x}" '$1 == "t1" && $2 == "up" && $3 == p &&
 else
 	cat "$W/list1.out"
 	fail "list: t1 not up with its pid"
+fi
+if awk '$1 == "t1" && $2 == "?" && $3 == "-" { a = 1 }
+    $1 == "t2" && $2 == "down" { b = 1 } END { exit !(a && b) }' \
+    "$W/listnr.out"; then
+	pass "list, not root: t1 '?' (supervise is root's), t2 never run down"
+else
+	cat "$W/listnr.out"
+	fail "list, not root: t1 not '?', or t2 not down"
 fi
 if [ "${READY1:-}" = yes ]; then
 	pass "start: the guest booted (its ready line)"

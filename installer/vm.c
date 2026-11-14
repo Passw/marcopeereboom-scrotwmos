@@ -236,7 +236,11 @@ nap_ms(long ms)
 		;
 }
 
-/* Does a runsv hold the service at link (its supervise/ok open)? */
+/*
+ * Does a runsv hold the service at link (its supervise/ok open)?  1 or
+ * 0, or -1 (errno) when this user cannot know: runsv makes supervise
+ * 0700 root, so not root, a service once run is no proof of down.
+ */
 static int
 sv_held(const char *link)
 {
@@ -245,12 +249,15 @@ sv_held(const char *link)
 
 	(void)snprintf(p, sizeof(p), "%s/supervise/ok", link);
 	if ((fd = open(p, O_WRONLY | O_NONBLOCK | O_CLOEXEC)) < 0)
-		return (0);
+		return (errno == EACCES || errno == EPERM ? -1 : 0);
 	(void)close(fd);
 	return (1);
 }
 
-/* The service at link's state.  0, or -1 when no runsv holds it. */
+/*
+ * The service at link's state.  0, -1 when no runsv holds it, or -2
+ * (errno) when this user cannot know (sv_held).
+ */
 static int
 sv_status(const char *link, struct sv *s)
 {
@@ -261,11 +268,11 @@ sv_status(const char *link, struct sv *s)
 	ssize_t		r;
 
 	memset(s, 0, sizeof(*s));
-	if (!sv_held(link))
-		return (-1);
+	if ((i = sv_held(link)) <= 0)
+		return (i - 1);
 	(void)snprintf(p, sizeof(p), "%s/supervise/status", link);
 	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
-		return (-1);
+		return (errno == EACCES || errno == EPERM ? -2 : -1);
 	r = read(fd, b, sizeof(b));
 	(void)close(fd);
 	if (r != (ssize_t)sizeof(b))
@@ -319,10 +326,10 @@ static int
 sv_wait_down(const char *link, int secs)
 {
 	struct sv	s;
-	int		i;
+	int		i, rc;
 
 	for (i = 0; i < secs * 10; i++) {
-		if (sv_status(link, &s) != 0 || !s.up)
+		if ((rc = sv_status(link, &s)) == -1 || (rc == 0 && !s.up))
 			return (0);
 		nap_ms(100);
 	}
@@ -571,18 +578,29 @@ qmp_open(const char *name, struct qmp *q)
 	return (0);
 }
 
-/* Is the VM up, a service up at either link?  Which: *temp. */
+/*
+ * Is the VM up, a service up at either link?  Which: *temp.  1 or 0, or
+ * -1 (errno) when neither is up and this user cannot know (sv_held).
+ */
 static int
 vm_up(const char *name, int *temp, struct sv *s)
 {
 	char	link[VM_PATH];
+	int	rc, e = 0;
 
 	for (*temp = 1; *temp >= 0; (*temp)--) {
 		p_link(link, sizeof(link), name, *temp);
-		if (sv_status(link, s) == 0 && s->up)
+		if ((rc = sv_status(link, s)) == 0 && s->up)
 			return (1);
+		if (rc == -2)
+			e = errno;
 	}
 	*temp = 0;
+	memset(s, 0, sizeof(*s));
+	if (e != 0) {
+		errno = e;
+		return (-1);
+	}
 	return (0);
 }
 
@@ -595,7 +613,7 @@ vm_start(const char *name, int temp)
 	char		 dir[VM_PATH], link[VM_PATH];
 	uid_t		 uid;
 	gid_t		 gid;
-	int		 snapshot, t, i, rc = 1;
+	int		 snapshot, t, i, up, rc = 1;
 
 	/* The YAML first: a bad one is said here, not in a service log. */
 	if (vm_argv_of(name, temp, &a, &snapshot) != 0)
@@ -604,7 +622,11 @@ vm_start(const char *name, int temp)
 	temp |= snapshot;
 	if (vm_user(&uid, &gid) != 0)
 		return (1);
-	if (vm_up(name, &t, &s)) {
+	if ((up = vm_up(name, &t, &s)) < 0) {
+		warn("%s", name);
+		return (1);
+	}
+	if (up) {
 		if (t == temp) {
 			printf("%s: up, pid %ld\n", name, (long)s.pid);
 			return (0);
@@ -651,9 +673,13 @@ vm_stop(const char *name)
 	struct qmp	*q;
 	struct sv	 s;
 	char		 link[VM_PATH];
-	int		 temp, said = 0;
+	int		 temp, up, said = 0;
 
-	if (!vm_up(name, &temp, &s)) {
+	if ((up = vm_up(name, &temp, &s)) < 0) {
+		warn("%s", name);
+		return (1);
+	}
+	if (!up) {
 		printf("%s: down\n", name);
 		return (0);
 	}
@@ -810,7 +836,7 @@ vm_list(void)
 		(void)snprintf(name, sizeof(name), "%.*s",
 		    (int)strlen(d[i]->d_name) - 5, d[i]->d_name);
 		free(d[i]);
-		if ((isup = vm_up(name, &temp, &s))) {
+		if ((isup = vm_up(name, &temp, &s)) > 0) {
 			(void)snprintf(pid, sizeof(pid), "%ld", (long)s.pid);
 			uptime_str(up, sizeof(up), time(NULL) - s.since);
 		} else {
@@ -818,7 +844,8 @@ vm_list(void)
 			(void)strlcpy(up, "-", sizeof(up));
 		}
 		printf("%-*s %-5s %-8s %s\n", VM_NAME_MAX / 2, name,
-		    !isup ? "down" : temp ? "temp" : "up", pid, up);
+		    isup < 0 ? "?" : !isup ? "down" : temp ? "temp" : "up", pid,
+		    up);
 	}
 	free(d);
 	/* No bridge: a Wi-Fi uplink, which a bridge cannot take. */
