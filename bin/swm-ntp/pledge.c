@@ -25,19 +25,17 @@
  *	"stdio settime proc exec"	the parent, root: set to "stdio
  *				settime" -- its constraints, which were the
  *				proc and exec, are stubbed -- plus wait4, to
- *				reap its engine, and the ptp ioctl
- *				(swm_ntp_parent), matched by its command:
- *				the helper matches one argument, and the
- *				parent opens nothing more once filtered
+ *				reap its engine, ftruncate and fsync, which
+ *				writefreq makes of the drift file readfreq
+ *				opened, and the ptp ioctl (swm_ntp_parent),
+ *				matched by its command: the helper matches
+ *				one argument, and the parent opens nothing
+ *				more once filtered
  *
  * None may make a socket but AF_INET, set the clock (the parent aside),
  * send a signal, or exec.  Any other promise, execpromises, or a second
  * pledge is EINVAL: a pledge only narrows, and ntpd narrows none.
- * Requires no_new_privs, which PID 1 set.  One path of upstream's the
- * parent's list does not hold: writefreq's ftruncate and fsync of the
- * drift file, /var/db/ntpd.drift, which it opens only when /var/db is
- * there -- and the net VM's image has none (readfreq: "creating new",
- * then no file), so the frequency is learned again at each start.
+ * Requires no_new_privs, which PID 1 set.
  */
 
 #include <sys/ioctl.h>
@@ -55,10 +53,12 @@
 #include "lib/libsession/seccomp.h"
 
 /*
- * What every promise set holds: stdio, OpenBSD's, as glibc makes it.
- * adjtime is among it, as OpenBSD's stdio has adjtime(NULL, &old): the
- * engine reads the slew left (getoffset); a set takes CAP_SYS_TIME,
- * which no child holds, and the kernel refuses it.
+ * What every promise set holds: the part of OpenBSD's stdio that all of
+ * ntpd's processes make, as glibc makes it.  adjtime is among it, as
+ * OpenBSD's stdio has adjtime(NULL, &old): the engine reads the slew
+ * left (getoffset); a set takes CAP_SYS_TIME, which no child holds, and
+ * the kernel refuses it.  What one process alone makes of stdio is in
+ * its own list: the parent's ftruncate and fsync, writefreq's.
  */
 #define STDIO								\
 	SECCOMP_ALLOW(SYS_read), SECCOMP_ALLOW(SYS_write),		\
@@ -102,6 +102,7 @@ static const struct seccomp_rule parent[] = {
 	STDIO,
 	SECCOMP_ALLOW(SYS_clock_settime), SECCOMP_ALLOW(SYS_settimeofday),
 	SECCOMP_ALLOW(SYS_wait4),
+	SECCOMP_ALLOW(SYS_ftruncate), SECCOMP_ALLOW(SYS_fsync),
 	SECCOMP_ALLOW_ARG(SYS_ioctl, 1, PTP_SYS_OFFSET_PRECISE),
 };
 

@@ -993,6 +993,34 @@ p_wait4(void)
 	(void)waitpid(-1, &st, WNOHANG);
 }
 
+/* writefreq's ftruncate, on a file opened before the pledge. */
+static void
+p_ftruncate(void)
+{
+	FILE	*fp;
+
+	nnp();
+	if ((fp = tmpfile()) == NULL)
+		_exit(94);
+	if (pledge(promise, NULL) != 0)
+		_exit(91);
+	(void)ftruncate(fileno(fp), 0);
+}
+
+/* writefreq's fsync, on a file opened before the pledge. */
+static void
+p_fsync(void)
+{
+	FILE	*fp;
+
+	nnp();
+	if ((fp = tmpfile()) == NULL)
+		_exit(94);
+	if (pledge(promise, NULL) != 0)
+		_exit(91);
+	(void)fsync(fileno(fp));
+}
+
 static void
 p_kill(void)
 {
@@ -1063,6 +1091,8 @@ test_pledge(void)
 	tally_check(lived(child(p_adjtime)),
 	    "engine: an adjtime read lives (upstream's getoffset)");
 	tally_check(killed(child(p_exec)), "engine: execve kills it");
+	tally_check(killed(child(p_ftruncate)) && killed(child(p_fsync)),
+	    "engine: ftruncate and fsync kill it");
 	tally_check(lived(child(p_again)),
 	    "engine: a second pledge, even narrowing: EINVAL");
 	promise = "stdio dns";
@@ -1076,6 +1106,8 @@ test_pledge(void)
 	tally_check(lived(child(p_adjtime)) && lived(child(p_settime)) &&
 	    lived(child(p_settimeofday)) && lived(child(p_wait4)),
 	    "parent: adjtimex, clock_settime, settimeofday and wait4 live");
+	tally_check(lived(child(p_ftruncate)) && lived(child(p_fsync)),
+	    "parent: writefreq's ftruncate and fsync of the drift file live");
 	tally_check(killed(child(p_kill)), "parent: a signal kills it");
 	tally_check(lived(child(p_ptp)),
 	    "parent: the PTP_SYS_OFFSET_PRECISE ioctl lives -- matched by its "
@@ -1099,7 +1131,7 @@ main(void)
 #ifdef COVER
 	tally_plan(71);
 #else
-	tally_plan(84);
+	tally_plan(86);
 #endif
 	(void)alarm(60);	/* a send that waits is a failure, not a hang */
 	log_init(LOG_TO_STDERR, 0, LOG_DAEMON);
