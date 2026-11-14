@@ -209,6 +209,19 @@ f11_kind(uint32_t kind)
 	    "NFS share" : kind == KEYS_PLACE_SMB ? "SMB share" : "?");
 }
 
+const char *
+panel_copied(char *buf, size_t len, const char *last, int placed,
+    time_t now)
+{
+	time_t	t;
+
+	if (!placed)
+		return ("no place");
+	if (last[0] == '\0' || points_hour_parse(last, &t) != 0)
+		return ("never");
+	return (f11_ago(buf, len, t, now));
+}
+
 /* The last copy a place holds, "none" for none. */
 static const char *
 f11_copy(char *buf, size_t len, const char *last, time_t now)

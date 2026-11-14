@@ -82,19 +82,19 @@ f6_bytes(char *buf, size_t len, long long sectors)
 	return (buf);
 }
 
-#define F6_IMG_ROW	"  %-12.12s %-9s %-5s %10s %11s %11s %10s %10s"
+#define F6_IMG_ROW	"  %-12.12s %-9s %-5s %10s %11s %11s %10s %10s  %s"
 
 void
 f6_img_head(char *raw, size_t len)
 {
 	(void)snprintf(raw, len, F6_IMG_ROW, "session", "kind", "image",
-	    "du", "read/s", "write/s", "read", "written");
+	    "du", "read/s", "write/s", "read", "written", "copied");
 }
 
 void
-f6_img_line(char *raw, size_t len, const struct f6_img *im)
+f6_img_line(char *raw, size_t len, const struct f6_img *im, time_t now)
 {
-	char	a[32], b[32], c[32], d[32], e[32];
+	char	a[32], b[32], c[32], d[32], e[32], f[32];
 
 	(void)snprintf(raw, len, F6_IMG_ROW, im->session,
 	    im->kind == HELPER_DISK_VM ? "vm" :
@@ -106,5 +106,6 @@ f6_img_line(char *raw, size_t len, const struct f6_img *im)
 	    panel_rate(b, sizeof(b), im->kib[0]),
 	    panel_rate(c, sizeof(c), im->kib[1]),
 	    f6_bytes(d, sizeof(d), im->rd),
-	    f6_bytes(e, sizeof(e), im->wr));
+	    f6_bytes(e, sizeof(e), im->wr), im->which == F6_IMG_NONE ? "-" :
+	    panel_copied(f, sizeof(f), im->last, im->placed, now));
 }

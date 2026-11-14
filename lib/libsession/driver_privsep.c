@@ -1001,7 +1001,7 @@ static int
 disk_status_check(void *out, uint32_t arg, char *err, size_t errlen)
 {
 	struct helper_disk_status	*s = out;
-	uint32_t			 i, nimg = 0;
+	uint32_t			 i, k, nimg = 0;
 
 	(void)arg;
 	if (s->n > HELPER_DISK_SESSIONS)
@@ -1015,6 +1015,9 @@ disk_status_check(void *out, uint32_t arg, char *err, size_t errlen)
 		nimg += s->s[i].nimg;
 		s->s[i].name[SESSION_NAME_MAX - 1] = '\0';
 		s->s[i].place.last[sizeof(s->s[i].place.last) - 1] = '\0';
+		for (k = 0; k < s->s[i].nimg; k++)
+			s->s[i].img[k].last[sizeof(s->s[i].img[k].last) - 1] =
+			    '\0';
 	}
 	if (nimg != s->nimg)
 		goto bad;

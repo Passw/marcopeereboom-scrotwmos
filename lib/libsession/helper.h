@@ -497,6 +497,7 @@ _Static_assert(sizeof(struct helper_net_status) ==
 struct helper_disk_image {
 	uint64_t	dev;		/* the dm device, makedev() */
 	uint64_t	bytes;		/* its backing file's blocks, x 512 */
+	char		last[16];	/* its newest copy's hour, "" none */
 };
 /*
  * A session's backup place (doc/design-timemachine-place.md, "What the
@@ -538,7 +539,7 @@ struct helper_disk_status {
 _Static_assert(sizeof(struct helper_disk_place) == 40,
     "helper_disk_place is packed");
 _Static_assert(sizeof(struct helper_disk_session) ==
-    SESSION_NAME_MAX + 8 + 16 * HELPER_DISK_IMAGES + 40,
+    SESSION_NAME_MAX + 8 + 32 * HELPER_DISK_IMAGES + 40,
     "helper_disk_session is packed");
 _Static_assert(sizeof(struct helper_disk_status) ==
     8 + HELPER_DISK_SESSIONS * sizeof(struct helper_disk_session),

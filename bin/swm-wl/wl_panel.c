@@ -1086,6 +1086,8 @@ f6_images_done(int rc, const char *err, void *arg)
 			im->which = k == 1 ? F6_IMG_HOME :
 			    s->kind == HELPER_DISK_VM ? F6_IMG_DISK : F6_IMG_ROOT;
 			im->dev = s->img[k].dev;
+			im->placed = s->place.kind != 0;
+			memcpy(im->last, s->img[k].last, sizeof(im->last));
 			if (s->img[k].bytes != HELPER_DISK_UNREAD)
 				im->mib = (long long)(s->img[k].bytes >> 20);
 			for (j = 0; j < oldn; j++)
@@ -1248,7 +1250,7 @@ f6_line(char *raw, size_t len, int idx)
 	else if (idx == 16)
 		f6_img_head(raw, len);
 	else if (idx >= 17 && idx - 17 < f6i_n)
-		f6_img_line(raw, len, &f6i[idx - 17]);
+		f6_img_line(raw, len, &f6i[idx - 17], time(NULL));
 	else if (idx == 17 + F6_IMAGES && f6i_more > 0)
 		(void)snprintf(raw, len, "  and %d more", f6i_more);
 	else if (idx == 18 + F6_IMAGES && f6i_ok)

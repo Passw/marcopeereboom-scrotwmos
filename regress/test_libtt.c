@@ -231,7 +231,7 @@ main(void)
 	tt_status(t, "zz", 0, &s);
 	tally_check(s.home == 0 && s.npoints == 0,
 	    "a session with no home: home 0, nothing else");
-	tt_place_status(t, "zz", &p);
+	tt_place_status(t, "zz", 0, &p);
 	tally_check(p.state == HELPER_PLACE_NONE && p.kind == 0,
 	    "a session with no home: no place");
 
@@ -477,7 +477,7 @@ main(void)
 			    home_add(t, TT_SHARE_SLOT, TT_SHARE) == 0;
 			past_at = 0;
 			tick_past(t);
-			tt_place_status(t, "a", &pa);
+			tt_place_status(t, "a", 0, &pa);
 			tt_status(t, "a", 1, &s);
 			ps = s.place;
 			tally_check(ok && (pa.flags & HELPER_PLACE_F_NONET) &&
@@ -562,13 +562,13 @@ main(void)
 		ok = home_add_in(t, 5, "p", 0) == 0 && rec_io("p", &rp, 1) == 0;
 		for (i = 0; i < 6; i++)
 			tt_tick(t);
-		tt_place_status(t, "p", &pp);
+		tt_place_status(t, "p", 0, &pp);
 		tally_check(ok && !(pp.flags & HELPER_PLACE_F_NONET),
 		    "a home just added: its copy waits for its hour's point");
 		fh_skew_ms += 61000;
 		for (i = 0; i < 6; i++)
 			tt_tick(t);
-		tt_place_status(t, "p", &pp);
+		tt_place_status(t, "p", 0, &pp);
 		tally_check((pp.flags & HELPER_PLACE_F_NONET) != 0,
 		    "a minute on, no point taken: its copy goes on");
 	}

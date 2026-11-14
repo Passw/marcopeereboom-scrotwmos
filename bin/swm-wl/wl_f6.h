@@ -28,6 +28,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 #define F2_NONE		(-1)	/* a counter that could not be read */
 
@@ -48,12 +49,14 @@ struct f6_img {
 	long long	mib;		/* its du; F2_NONE */
 	long long	rd, wr;		/* sectors; F2_NONE */
 	int		kib[2];		/* read, written a second; F2_NONE */
+	char		last[16];	/* its newest copy's hour, "" none */
+	int		placed;		/* its session has a backup place */
 };
 
 void		 f6_io(const char *, long long *, long long *, uint64_t,
 		    int [2]);
 const char	*f6_bytes(char *, size_t, long long);
 void		 f6_img_head(char *, size_t);
-void		 f6_img_line(char *, size_t, const struct f6_img *);
+void		 f6_img_line(char *, size_t, const struct f6_img *, time_t);
 
 #endif

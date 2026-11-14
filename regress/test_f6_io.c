@@ -28,6 +28,7 @@
  */
 
 #include "bin/swm-wl/wl_f6.h"
+#include "lib/libsession/mon_points.h"	/* points_hour_parse */
 #include "regress/tally.h"
 
 #include <stdbool.h>
@@ -71,6 +72,7 @@ int
 main(void)
 {
 	struct f6_img	 im;
+	time_t		 t = 0;
 	char		 raw[RAW];
 	long long	 rd = F2_NONE, wr = F2_NONE;
 	int		 kib[2];
@@ -124,7 +126,7 @@ main(void)
 	tally_detail("%s", raw);
 	ok = ok && strstr(raw, "read/s") != NULL &&
 	    strstr(raw, "write/s") != NULL &&
-	    strstr(raw, "    read    written") != NULL &&
+	    strstr(raw, "    read    written  copied") != NULL &&
 	    strlen(raw) <= WIDTH;
 	memset(&im, 0, sizeof(im));
 	(void)snprintf(im.session, sizeof(im.session), "live");
@@ -135,21 +137,33 @@ main(void)
 	im.kib[1] = 12;
 	im.rd = 2048LL * 1024 * 5 / 2;		/* 2.5 GiB */
 	im.wr = 2048LL * 700;			/* 700 MiB */
-	f6_img_line(raw, sizeof(raw), &im);
+	(void)snprintf(im.last, sizeof(im.last), "20261114T12Z");
+	im.placed = 1;
+	ok = ok && points_hour_parse(im.last, &t) == 0;
+	f6_img_line(raw, sizeof(raw), &im, t + 3 * 3600 + 5);
 	tally_detail("%s", raw);
 	ok = ok && strlen(raw) <= WIDTH && strcmp(raw, "  live         "
 	    "container home     3.5 GiB   2.0 MiB/s    12 KiB/s    2.5 GiB"
-	    "  700.0 MiB") == 0;
+	    "  700.0 MiB  3 h ago") == 0;
+	/* The widest the column says, within the panel. */
+	f6_img_line(raw, sizeof(raw), &im, t + 9999LL * 86400);
+	ok = ok && strlen(raw) <= WIDTH;
+	im.last[0] = '\0';
+	f6_img_line(raw, sizeof(raw), &im, t);
+	ok = ok && strcmp(raw + strlen(raw) - 7, "  never") == 0;
+	im.placed = 0;
+	f6_img_line(raw, sizeof(raw), &im, t);
+	ok = ok && strcmp(raw + strlen(raw) - 10, "  no place") == 0;
 	im.which = F6_IMG_NONE;
 	im.mib = im.rd = im.wr = F2_NONE;
 	im.kib[0] = im.kib[1] = F2_NONE;
 	im.kind = HELPER_DISK_DAEMON;
-	f6_img_line(raw, sizeof(raw), &im);
+	f6_img_line(raw, sizeof(raw), &im, t);
 	tally_detail("%s", raw);
-	ok = ok && strlen(raw) <= WIDTH && strcmp(raw + strlen(raw) - 21,
-	    "         -          -") == 0;
-	tally_check(ok, "row: read and written past the rates, within %d "
-	    "columns", WIDTH);
+	ok = ok && strlen(raw) <= WIDTH && strcmp(raw + strlen(raw) - 24,
+	    "         -          -  -") == 0;
+	tally_check(ok, "row: read and written past the rates, then the newest "
+	    "copy's age, never or no place, within %d columns", WIDTH);
 
 	ok = strstr(raw, " the ") == NULL && strstr(raw, " a ") == NULL;
 	f6_img_head(raw, sizeof(raw));

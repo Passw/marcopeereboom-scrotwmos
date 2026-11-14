@@ -2454,8 +2454,11 @@ monitor_place_status(const struct tt_home *h, struct helper_disk_place *p)
 	if (pl->nonet)
 		p->flags |= HELPER_PLACE_F_NONET;
 	p->kind = pl->kind;
-	if (pl->running)
+	if (pl->running) {
 		p->state = HELPER_PLACE_RUNNING;
+		memcpy(p->last, pl->have_last ? pl->last.last : pl->newest,
+		    sizeof(p->last));
+	}
 	else if (!pl->have_last && pl->kind != 0) {
 		p->state = HELPER_PLACE_ABSENT;
 		memcpy(p->last, pl->newest, sizeof(p->last));
@@ -2469,15 +2472,22 @@ monitor_place_status(const struct tt_home *h, struct helper_disk_place *p)
 	p->last[sizeof(p->last) - 1] = '\0';
 }
 
-/* session's place, for F6; none when it has no home mapped. */
+/*
+ * session's place, for F6, its home's (a VM's disk's) or with root its
+ * root's; none when that is not mapped.
+ */
 void
-tt_place_status(struct tt *t, const char *session,
+tt_place_status(struct tt *t, const char *session, int root,
     struct helper_disk_place *p)
 {
 	const struct tt_home	*h;
 
 	memset(p, 0, sizeof(*p));
-	if (t != NULL && (h = tt_home_find(t, session)) != NULL)
+	if (t == NULL || (h = tt_home_find(t, session)) == NULL)
+		return;
+	if (root)
+		h = &t->homes[TT_ROOT_SLOT(h - t->homes)];
+	if (h->active)
 		monitor_place_status(h, p);
 }
 

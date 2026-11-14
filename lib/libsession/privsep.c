@@ -4811,6 +4811,8 @@ handle_disk_status(int ctl_fd)
 {
 	static struct helper_disk_status	 out;
 	struct helper_disk_session		*s;
+	struct helper_disk_place		 pl;
+	uint32_t				 k;
 	int					 i;
 
 	memset(&out, 0, sizeof(out));
@@ -4832,7 +4834,13 @@ handle_disk_status(int ctl_fd)
 				    &s->img[s->nimg++]);
 		}
 		out.nimg += s->nimg;
-		tt_place_status(monitor_tt, s->name, &s->place);
+		tt_place_status(monitor_tt, s->name, 0, &s->place);
+		/* Each image's newest copy: a container's root its own. */
+		for (k = 0; k < s->nimg; k++) {
+			tt_place_status(monitor_tt, s->name, k == 0 &&
+			    s->kind == HELPER_DISK_CONTAINER, &pl);
+			memcpy(s->img[k].last, pl.last, sizeof(pl.last));
+		}
 	}
 	return (send_record(ctl_fd, &out, sizeof(out)));
 }

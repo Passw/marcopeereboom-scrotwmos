@@ -201,7 +201,7 @@ void		 tt_unlock(struct tt *, const char *pass);
 void		 tt_stop(struct tt *);
 
 /* The clients' requests, each for one session's home. */
-void		 tt_place_status(struct tt *, const char *session,
+void		 tt_place_status(struct tt *, const char *session, int root,
 		    struct helper_disk_place *);
 /*
  * The clients' requests, each for one session's home, or, share 1, for

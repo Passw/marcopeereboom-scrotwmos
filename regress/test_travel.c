@@ -2439,10 +2439,20 @@ main(int argc, char *argv[])
 	    "monitor: place: copied, its base read back whole first",
 	    NULL }, (const char *[]){ "monitor: place: copied, whole",
 	    "the copy child died", NULL });
-	/* powercut: as the copy begins; the next boot the same. */
+	/*
+	 * powercut: as the copy begins; the next boot the same.  Past its
+	 * point, a write to the home (MOD+Shift+F5's opened.probe, never
+	 * travel.log) and XFS's log flush (30 s) before the cut, so the log
+	 * it leaves dirty is the home's whatever the box's load: the next
+	 * boot's mount replays it, and its point is taken.  The copy cannot
+	 * end first: the backup VM writes some 17 s after it begins, and a
+	 * delta is a chunk at least (KEYS_CHUNK, 1 MiB), past 30 s at the
+	 * 32 KB/s the slowed place takes.
+	 */
 	boot(7, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--until", "monitor: place: a copy begins", "--place-slow",
-	    "--cut", NULL },
+	    "--key", "meta_l shift f5", "--until", F5_SPAWNED, "--wait",
+	    "35", "--cut", NULL },
 	    (const char *[]){ "monitor: points: a point taken",
 	    "qemu_console: the power cut", NULL }, (const char *[]){
 	    "monitor: place: copied", NULL });

@@ -101,6 +101,13 @@ void		f11_listed(struct f11 *, int rc, const char *err);
 
 /* F6's words too: MiB as GiB ("-" for none), the backup place's state. */
 const char	*panel_gib(char *buf, size_t len, long long mib);
+/*
+ * An image's newest copy for F6's copied column: its age ("3 h ago"),
+ * "never" (its session has a place, the image no copy yet), or "no
+ * place".
+ */
+const char	*panel_copied(char *buf, size_t len, const char *last,
+		    int placed, time_t now);
 /* KiB a second as words, KiB/s, MiB/s or GiB/s; "-" below 0. */
 const char	*panel_rate(char *buf, size_t len, int kib);
 /*
