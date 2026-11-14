@@ -2618,17 +2618,20 @@ $(MEDIA_DIR)/media-key: media-stamps
 	    printf 'version=%s\nbuilt=%s\n' "$$v" "$$d"; } > $@.tmp && \
 	    { cmp -s $@.tmp $@ && rm -f $@.tmp || mv $@.tmp $@; }
 
-# swmtool and its manual (man swmtool: mandoc as man), the release
-# (byol's tree and the worlds' repo with it), and media-init as /init;
-# poweroff, halt and reboot, as the media has no init system to ask.
+# swmtool and its manuals (man swmtool, man swmtool-answer: mandoc as
+# man), the release (byol's tree and the worlds' repo with it), and
+# media-init as /init; poweroff, halt and reboot, as the media has no init
+# system to ask.
 $(LIVE)/.staged: $(LIVE)/.base $(SWMTOOL_STATIC) $(MEDIA_DIR)/media-key \
     $(RELEASE_FILES) scripts/appliance/media-init scripts/appliance/media-power \
-    installer/swmtool.8
+    installer/swmtool.8 installer/swmtool-answer.5
 	@echo "install-media: swmtool, the release, media-init"
 	rm -f $@
 	install -D -m 0755 $(SWMTOOL_STATIC) $(LIVE)/opt/scrotwmos/bin/swmtool
 	install -D -m 0644 installer/swmtool.8 \
 	    $(LIVE)/usr/share/man/man8/swmtool.8
+	install -D -m 0644 installer/swmtool-answer.5 \
+	    $(LIVE)/usr/share/man/man5/swmtool-answer.5
 	ln -sf mandoc $(LIVE)/usr/bin/man
 	makewhatis $(LIVE)/usr/share/man
 	rm -rf $(LIVE)/opt/scrotwmos/release
