@@ -5,13 +5,17 @@ temperatures: its ACPI fans (\_TZ.FAN0-2, PNP0C0B) are power resources
 that switch on and off and have no _FST, its WMI (8C5DA44C-...) has the
 LEDs alone, and it has no Super I/O and nothing on its SMBus but the
 RAM's SPD.  Its EC keeps them in its RAM, signed "NUC_EC" at 0: the CPU's
-temperature at 0x0e, three more at 0x11, 0x13 and 0x15 (each after its
-id), and the fan's speed in rpm at 0x32, the high byte first.  Read on a
-NUC11PAHi5 against coretemp under load: 0x0e follows the package's
-temperature, the fan 1210 rpm idle and 1690 loaded.
+temperature at 0x0e and the integrated GPU's at 0x0f, three more at 0x11,
+0x13 and 0x15 (each after its id), and the fan's speed in rpm at 0x32, the
+high byte first.  Read on a NUC11PAHi5 against coretemp under load: 0x0e
+follows the package's temperature, the fan 1210 rpm idle and 1690 loaded.
+Intel's NUC Software Studio (1.17.38) reads 15 bytes from 0x0d and names
+the first three the discrete GPU's (0xff, none), the CPU's and the
+integrated GPU's; it names none of the three after their ids, nor does
+the BIOS or ACPI, so they are not read.
 
-So a hwmon, nuc_ec, reads them through the ACPI EC: fan1_input,
-temp1_input (the CPU, labelled), temp2-4_input.  The layout is the NUC11
+So a hwmon, nuc_ec, reads the named ones through the ACPI EC: fan1_input,
+temp1_input and temp2_input, labelled CPU and GPU.  The layout is the NUC11
 Panther Canyon's, so the board is matched by its name and the EC's
 signature both.
 
@@ -49,7 +53,7 @@ Check: drivers/hwmon/Makefile obj-$(CONFIG_SENSORS_INTEL_NUC_EC)	+= intel-nuc-ec
  obj-$(CONFIG_SENSORS_JC42)	+= jc42.o
 --- /dev/null
 +++ b/drivers/hwmon/intel-nuc-ec.c
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,172 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * The fan and the temperatures an Intel NUC's embedded controller reads.
@@ -71,10 +75,19 @@ Check: drivers/hwmon/Makefile obj-$(CONFIG_SENSORS_INTEL_NUC_EC)	+= intel-nuc-ec
 +
 +#define NUC_EC_SIG		0x00	/* "NUC_EC" */
 +#define NUC_EC_CPU		0x0e	/* degrees C */
++#define NUC_EC_GPU		0x0f	/* the integrated GPU's, degrees C */
 +#define NUC_EC_FAN		0x32	/* rpm, the high byte first */
 +
-+/* The CPU's, then the board's three, each its value after its id. */
-+static const u8 nuc_ec_temp[] = { NUC_EC_CPU, 0x11, 0x13, 0x15 };
++/*
++ * The CPU's and the GPU's, as Intel's NUC Software Studio names them.
++ * The board's three after their ids at 0x10-0x15 nothing names.
++ */
++static const struct {
++	u8		 addr;
++	const char	*label;
++} nuc_ec_temp[] = {
++	{ NUC_EC_CPU, "CPU" }, { NUC_EC_GPU, "GPU" }
++};
 +
 +static int nuc_ec_read(u8 addr, long *val)
 +{
@@ -116,7 +129,7 @@ Check: drivers/hwmon/Makefile obj-$(CONFIG_SENSORS_INTEL_NUC_EC)	+= intel-nuc-ec
 +
 +	if (type == hwmon_fan)
 +		return nuc_ec_fan(val);
-+	ret = nuc_ec_read(nuc_ec_temp[channel], val);
++	ret = nuc_ec_read(nuc_ec_temp[channel].addr, val);
 +	if (!ret)
 +		*val *= 1000;
 +	return ret;
@@ -126,7 +139,7 @@ Check: drivers/hwmon/Makefile obj-$(CONFIG_SENSORS_INTEL_NUC_EC)	+= intel-nuc-ec
 +				    enum hwmon_sensor_types type, u32 attr,
 +				    int channel, const char **str)
 +{
-+	*str = "CPU";
++	*str = nuc_ec_temp[channel].label;
 +	return 0;
 +}
 +
@@ -134,15 +147,13 @@ Check: drivers/hwmon/Makefile obj-$(CONFIG_SENSORS_INTEL_NUC_EC)	+= intel-nuc-ec
 +				       enum hwmon_sensor_types type, u32 attr,
 +				       int channel)
 +{
-+	if (type == hwmon_temp && attr == hwmon_temp_label && channel != 0)
-+		return 0;
 +	return 0444;
 +}
 +
 +static const struct hwmon_channel_info * const nuc_ec_info[] = {
 +	HWMON_CHANNEL_INFO(fan, HWMON_F_INPUT),
-+	HWMON_CHANNEL_INFO(temp, HWMON_T_INPUT | HWMON_T_LABEL, HWMON_T_INPUT,
-+			   HWMON_T_INPUT, HWMON_T_INPUT),
++	HWMON_CHANNEL_INFO(temp, HWMON_T_INPUT | HWMON_T_LABEL,
++			   HWMON_T_INPUT | HWMON_T_LABEL),
 +	NULL
 +};
 +
