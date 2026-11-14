@@ -43,16 +43,17 @@
 # one.  Both loaders turn the firmware watchdog off: a
 # halt stays a halt.
 #
-# usage: sh test_stub.sh
+# usage: sh test_stub.sh <dir of the TEST-key stubs>
 
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-STUB="$ROOT/build/swmstub/swmstub.efi"
-INSTALL="$ROOT/build/swmstub/swminstall.efi"
-PAYLOAD="$ROOT/build/swmstub/payload.efi"
-ROGUE="$ROOT/build/swmstub/rogue_initrd.efi"
-WATCHDOG="$ROOT/build/swmstub/watchdog.efi"
+STUB_DIR="${1:?usage: sh test_stub.sh <dir of the TEST-key stubs>}"
+STUB="$STUB_DIR/swmstub.efi"
+INSTALL="$STUB_DIR/swminstall.efi"
+PAYLOAD="$STUB_DIR/payload.efi"
+ROGUE="$STUB_DIR/rogue_initrd.efi"
+WATCHDOG="$STUB_DIR/watchdog.efi"
 DRIVER="$ROOT/build/regress/qemu_console"
 MKKEYS="$ROOT/build/regress/mkkeys"
 OVMF=/usr/share/qemu/edk2-x86_64-code.fd
@@ -67,11 +68,11 @@ WD_WAIT=25		# watching a halt, past watchdog.efi's 10 s
 . "$ROOT/regress/tally.sh"
 PLAN=69
 
-[ -f "$STUB" ] || skip "no swmstub.efi (make stub)"
-[ -f "$INSTALL" ] || skip "no swminstall.efi (make stub)"
-[ -f "$PAYLOAD" ] || skip "no payload.efi (make -C bin/swmstub payload)"
-[ -f "$ROGUE" ] || skip "no rogue_initrd.efi (make -C bin/swmstub payload)"
-[ -f "$WATCHDOG" ] || skip "no watchdog.efi (make -C bin/swmstub payload)"
+[ -f "$STUB" ] || skip "no swmstub.efi (make check-stub)"
+[ -f "$INSTALL" ] || skip "no swminstall.efi (make check-stub)"
+[ -f "$PAYLOAD" ] || skip "no payload.efi (make check-stub)"
+[ -f "$ROGUE" ] || skip "no rogue_initrd.efi (make check-stub)"
+[ -f "$WATCHDOG" ] || skip "no watchdog.efi (make check-stub)"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
 [ -x "$MKKEYS" ] || skip "no mkkeys (make -C regress)"
 command -v qemu-system-x86_64 > /dev/null 2>&1 || skip "no qemu"

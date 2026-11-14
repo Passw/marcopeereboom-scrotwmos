@@ -1073,19 +1073,28 @@ check-ta: libswm libsession libcompat libkeys swmtool
 check-ta-%: libswm libsession libcompat libkeys swmtool
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $@
 
-check-stub: libkeys
-	cd bin/swmstub && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=test
-	cd bin/swmstub && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=test payload
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-stub
+# The stubs check-stub and check-hostboot boot: the stub's build on the
+# TEST key, with its test payloads, in a directory of its own; a
+# release's stubs are the stub rule's, on RELEASE_KEY.
+TEST_STUB = $(BUILDDIR)/test/swmstub
+TEST_STUBS = $(addprefix $(TEST_STUB)/,swmstub.efi swminstall.efi \
+    byolstub.efi payload.efi rogue_initrd.efi watchdog.efi)
+$(TEST_STUBS) &: FORCE
+	cd bin/swmstub && $(MAKE) BUILDDIR=$(BUILDDIR)/test RELEASE_KEY=test \
+	    all payload
+
+check-stub: $(TEST_STUBS) libkeys
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-stub \
+	    TEST_STUB=$(TEST_STUB)
 
 # The real host EFISTUB kernel boots through the stub (qemu/OVMF).
 # Mirrors check-stub: builds only the cheap test stub key here; the host kernel
 # is a precondition (make kernel-host), and the test skips cleanly when it is
 # absent -- so this never compiles a 14M kernel just to skip on a boxless
 # machine.  check-all builds kernel-host explicitly before this leg.
-check-hostboot: libkeys
-	cd bin/swmstub && $(MAKE) BUILDDIR=$(BUILDDIR) RELEASE_KEY=test
-	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-hostboot
+check-hostboot: $(TEST_STUBS) libkeys
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-hostboot \
+	    TEST_STUB=$(TEST_STUB)
 
 # --- the musl dom0 ----------------------------------------------------------
 #

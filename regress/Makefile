@@ -3324,17 +3324,19 @@ check-installer: $(B)/test_answer $(B)/test_appliance $(B)/test_appliance_releas
 
 # Boots the M6 EFI stub under qemu/OVMF and drives its console.
 # Needs only qemu + edk2 (no disk, no root, no kvm); skips otherwise.
-check-stub: $(BUILDDIR)/swmstub/swmstub.efi $(BUILDDIR)/swmstub/swminstall.efi $(B)/qemu_console $(B)/mkkeys
+# TEST_STUB: the top Makefile's, the stubs on the TEST key.
+check-stub: $(TEST_STUB)/swmstub.efi $(TEST_STUB)/swminstall.efi \
+    $(B)/qemu_console $(B)/mkkeys
 	@echo "=== Running swmstub boot test (qemu/OVMF) ==="
-	@sh test_stub.sh
+	@sh test_stub.sh $(TEST_STUB)
 
 # Boots the real M6 `host` EFISTUB kernel through the stub under qemu/OVMF.
 # Skips cleanly when the host kernel is not built (check-kernel builds
 # guest-std; this needs `make kernel-host`).
-check-hostboot: $(BUILDDIR)/swmstub/swmstub.efi $(B)/qemu_console $(B)/mkkeys \
+check-hostboot: $(TEST_STUB)/swmstub.efi $(B)/qemu_console $(B)/mkkeys \
     $(B)/handoff_scan $(B)/ppm_region
 	@echo "=== Running host EFISTUB kernel boot test (qemu/OVMF) ==="
-	@sh test_host_boot.sh
+	@sh test_host_boot.sh $(TEST_STUB)
 
 # Namespace security tests — require CAP_SYS_ADMIN.
 # Usage: make check-ns ROOTFS=/path/to/rootfs

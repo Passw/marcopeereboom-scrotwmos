@@ -57,13 +57,14 @@
 # Each boot opens F9 and its screendump is read: the IOMMU and a shared
 # group under the vIOMMU, "none" without one.
 #
-# usage: sh test_host_boot.sh
+# usage: sh test_host_boot.sh <dir of the TEST-key stubs>
 #   env: FLAVOR  kernel flavor to boot (default host)
 
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-STUB="$ROOT/build/swmstub/swmstub.efi"
+STUB_DIR="${1:?usage: sh test_host_boot.sh <dir of the TEST-key stubs>}"
+STUB="$STUB_DIR/swmstub.efi"
 DRIVER="$ROOT/build/regress/qemu_console"
 MKKEYS="$ROOT/build/regress/mkkeys"
 SCAN="$ROOT/build/regress/handoff_scan"
@@ -82,7 +83,7 @@ TEST_PASS='correct horse battery staple'	# never echoed; must not leak
 . "$ROOT/regress/iommu_check.sh"
 PLAN=33
 
-[ -f "$STUB" ]   || skip "no swmstub.efi (make check-stub, or make -C bin/swmstub RELEASE_KEY=test)"
+[ -f "$STUB" ]   || skip "no swmstub.efi on the TEST key (make check-hostboot)"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
 [ -x "$MKKEYS" ] || skip "no mkkeys (make -C regress)"
 [ -x "$SCAN" ] || skip "no handoff_scan (make -C regress)"
