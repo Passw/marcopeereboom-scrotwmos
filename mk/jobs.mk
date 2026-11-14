@@ -26,3 +26,16 @@ endif
 ifeq ($(filter -O% --output-sync%,$(MAKEFLAGS)),)
 MAKEFLAGS += -Otarget
 endif
+
+#
+# The host's X displays, which jobs at once share, here or in a suite
+# (regress/Makefile).  An X server started out of a box, Xvfb by
+# -displayfd or swm-wl's Xwayland, takes the lowest one free, and any
+# number of them run at once (DISPLAY_ANY).  A session's
+# xwayland-satellite, where its root has one (a container's), takes a
+# fixed one, :<session uid % 1000> (bin/scrotwmd/main.c, xwl_start),
+# which one of those may have taken: test_container_e2e runs while none
+# of them does (DISPLAY_FIXED).
+#
+DISPLAY_ANY = flock -s /tmp/scrotwmos-display.lock
+DISPLAY_FIXED = flock /tmp/scrotwmos-display.lock

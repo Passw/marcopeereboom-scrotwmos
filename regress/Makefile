@@ -1045,7 +1045,13 @@ $(B)/ns_verifier: ns_verifier.c FORCE | $(B)
 # runs outside it, in the host's network namespace: test_install and
 # test_boot (the mirror), test_container_e2e (its host-net legs) and
 # test_vm_sandbox (DNS over the NAT).  Those make taps, nat entries and
-# scrotwm/<session> cgroups on the host: one run of them at a time.
+# scrotwm/<session> cgroups on the host: one run of them at a time,
+# any checkout's, under the host's lock (HOST), as are the root suites
+# that run no box for another reason: test_ns_security and
+# test_gpu_group (sessions on the host), test_dom0_noexec run by the user
+# (its nstest cgroup, test_ns_security's name), test_seat_monitor (it
+# stops the system seat manager).
+HOST = flock /tmp/scrotwmos-host.lock
 BOX = sudo -n --preserve-env $(B)/runbox
 BOXU = $(BOX) -u
 $(B)/runbox: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) $(TA_MAP) -o $@ runbox.c $(COMPAT)
@@ -2948,36 +2954,36 @@ check-x11: $(TESTS)
 	@$(B)/test_libswm
 	@echo ""
 	@echo "=== Running X11 integration tests ==="
-	@sh test_x11_integration.sh $(BUILDDIR)/bin/swm-x11/swm-x11
+	@$(DISPLAY_ANY) sh test_x11_integration.sh $(BUILDDIR)/bin/swm-x11/swm-x11
 	@echo ""
 
 # Wayland integration tests — headless, no GPU required.
 check-wl: $(B)/wl_globals $(B)/buf_session $(B)/wl_test_client $(B)/wl_testapp $(B)/x11_test_client $(B)/ppm_region $(B)/test_session_ns $(B)/test_guru_band $(B)/wl_lock_client
 	@echo "=== Running Wayland integration tests ==="
-	@sh test_wl_integration.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@$(DISPLAY_ANY) sh test_wl_integration.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 	@echo "=== Running the guru's band (headless, two outputs) ==="
-	@$(B)/test_guru_band $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region
+	@$(DISPLAY_ANY) $(B)/test_guru_band $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region
 	@echo ""
 	@echo "=== Running the clipboard (headless, real clients) ==="
-	@sh test_clipboard.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/wl_testapp \
+	@$(DISPLAY_ANY) sh test_clipboard.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/wl_testapp \
 	    $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@echo ""
 	@echo "=== Running dom0 autorun test (the musl dom0 swm-wl) ==="
-	@sh test_dom0_autorun.sh
+	@$(DISPLAY_ANY) sh test_dom0_autorun.sh
 	@echo ""
 	@echo "=== Running dom0 globals test (the musl dom0 swm-wl) ==="
-	@sh test_dom0_globals.sh $(B)/wl_globals $(B)/buf_session
+	@$(DISPLAY_ANY) sh test_dom0_globals.sh $(B)/wl_globals $(B)/buf_session
 	@echo ""
 	@echo "=== Running dom0 dma-buf test (a scrotwmd session, no screen VM: copy mode) ==="
-	@sh test_dom0_dmabuf.sh $(BUILDDIR)/bin/swm-wl/swm-wl \
+	@$(DISPLAY_ANY) sh test_dom0_dmabuf.sh $(BUILDDIR)/bin/swm-wl/swm-wl \
 	    $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/wl_test_client $(B)/ppm_region
 	@echo ""
 	@echo "=== Running dom0 lock test (the musl dom0 swm-wl) ==="
-	@sh test_dom0_lock.sh $(B)/wl_testapp
+	@$(DISPLAY_ANY) sh test_dom0_lock.sh $(B)/wl_testapp
 	@echo ""
 	@echo "=== Running dom0 noexec test (the musl dom0 swm-wl as PID 1) ==="
-	@sh test_dom0_noexec.sh $(B)/test_session_ns
+	@$(HOST) sh test_dom0_noexec.sh $(B)/test_session_ns
 	@echo ""
 
 # End-to-end tests — bus pipe only, headless, no GPU required.
@@ -2989,16 +2995,16 @@ check-e2e: $(E2E_TESTS)
 # Full compositor e2e — swm-wl + scrotwmd + test client through bus,
 # including rendered-pixel verification via grim (skipped if absent).
 check-compositor-e2e: $(B)/wl_lock_client $(B)/wl_vkbd $(B)/wl_vptr $(B)/menu_session $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/hup_probe $(B)/ignore_term $(B)/garbage_session $(B)/linger_session $(B)/x11_test_client $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/swm-x11/swm-x11 $(BUILDDIR)/bin/scrotwmd/scrotwmd
-	@sh test_log_lines.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
+	@$(DISPLAY_ANY) sh test_log_lines.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@echo "=== Running two-monitor tests ==="
-	@sh test_multihead.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/wl_testapp
+	@$(DISPLAY_ANY) sh test_multihead.sh $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/wl_testapp
 	@echo ""
 	@echo "=== Running two-monitor launcher tests ==="
-	@sh test_multihead_menu.sh $(BUILDDIR)/bin/swm-wl/swm-wl \
+	@$(DISPLAY_ANY) sh test_multihead_menu.sh $(BUILDDIR)/bin/swm-wl/swm-wl \
 		$(B)/wl_test_client $(B)/ppm_region
 	@echo ""
 	@echo "=== Running free-window predicate tests ==="
-	@sh test_win_free.sh \
+	@$(DISPLAY_ANY) sh test_win_free.sh \
 		$(BUILDDIR)/bin/swm-wl/swm-wl \
 		$(B)/wl_testapp \
 		$(BUILDDIR)/bin/swm-x11/swm-x11 \
@@ -3006,7 +3012,7 @@ check-compositor-e2e: $(B)/wl_lock_client $(B)/wl_vkbd $(B)/wl_vptr $(B)/menu_se
 		$(B)/ppm_region
 	@echo ""
 	@echo "=== Running color tests (both backends) ==="
-	@sh test_colors.sh \
+	@$(DISPLAY_ANY) sh test_colors.sh \
 		$(BUILDDIR)/bin/swm-wl/swm-wl \
 		$(B)/wl_testapp \
 		$(BUILDDIR)/bin/swm-x11/swm-x11 \
@@ -3014,7 +3020,7 @@ check-compositor-e2e: $(B)/wl_lock_client $(B)/wl_vkbd $(B)/wl_vptr $(B)/menu_se
 		$(B)/ppm_region
 	@echo ""
 	@echo "=== Running compositor e2e tests ==="
-	@sh test_compositor_e2e.sh \
+	@$(DISPLAY_ANY) sh test_compositor_e2e.sh \
 		$(BUILDDIR)/bin/swm-wl/swm-wl \
 		$(BUILDDIR)/bin/scrotwmd/scrotwmd \
 		$(B)/wl_test_client
@@ -3025,13 +3031,13 @@ check-compositor-e2e: $(B)/wl_lock_client $(B)/wl_vkbd $(B)/wl_vptr $(B)/menu_se
 # tour).  Skips cleanly if Xvfb/xdotool/import are absent.
 check-x11-e2e: $(B)/x11_test_client $(B)/ppm_region $(BUILDDIR)/bin/swm-x11/swm-x11
 	@echo "=== Running swm-x11 e2e tests ==="
-	@sh test_x11_e2e.sh \
+	@$(DISPLAY_ANY) sh test_x11_e2e.sh \
 		$(BUILDDIR)/bin/swm-x11/swm-x11 \
 		$(B)/x11_test_client \
 		$(B)/ppm_region
 	@echo ""
 	@echo "=== Running swm-x11 two-region tests ==="
-	@sh test_x11_regions.sh \
+	@$(DISPLAY_ANY) sh test_x11_regions.sh \
 		$(BUILDDIR)/bin/swm-x11/swm-x11 \
 		$(B)/x11_test_client \
 		$(B)/ppm_region
@@ -3040,9 +3046,9 @@ check-x11-e2e: $(B)/x11_test_client $(B)/ppm_region $(BUILDDIR)/bin/swm-x11/swm-
 # Container e2e — the real deployment path: privsep launch, container
 # session, real apps, rendered-pixel verification.  Needs passwordless
 # sudo + a rootfs; skips cleanly otherwise.
-check-container: $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/x11_test_client $(B)/netprobe $(B)/secprobe $(B)/test_launch_app $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
+check-container: $(B)/runbox $(B)/wl_test_client $(B)/ppm_region $(B)/wl_testapp $(B)/x11_test_client $(B)/netprobe $(B)/secprobe $(B)/test_launch_app $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrotwmd/scrotwmd
 	@echo "=== Running container e2e tests ==="
-	@sh test_container_e2e.sh \
+	@$(HOST) $(DISPLAY_FIXED) sh test_container_e2e.sh \
 		$(BUILDDIR)/bin/swm-wl/swm-wl \
 		$(BUILDDIR)/bin/scrotwmd/scrotwmd \
 		$(B)/wl_test_client
@@ -3168,7 +3174,7 @@ check-vm: $(B)/runbox $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_se
 	@ROOTFS=$(ROOTFS) $(BOXU) sh test_vm_balloon.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 	@echo "=== Running VM sandbox (browser) tests ==="
-	@ROOTFS=$(ROOTFS) sh test_vm_sandbox.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@ROOTFS=$(ROOTFS) $(HOST) sh test_vm_sandbox.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 	@echo "=== Running VM limits tests ==="
 	@ROOTFS=$(ROOTFS) $(BOXU) sh test_vm_limits.sh $(BUILDDIR)/bin/swm-wl/swm-wl
@@ -3219,7 +3225,7 @@ check-vm-dmabuf: $(B)/runbox $(B)/ppm_region
 # only really runs on the test box.
 check-install: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo "=== Running swmtool install integration test ==="
-	@sh test_install.sh
+	@$(HOST) sh test_install.sh
 
 # The serial console driver: a small C expect-alike that watches the
 # guest serial and types a reply when a prompt appears.  Shared by the
@@ -3235,7 +3241,7 @@ $(B)/qemu_console: qemu_console.c ../lib/libcompat/rw.c FORCE | $(B)
 check-boot: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/scrotwmd/scrotwmd \
     $(B)/qemu_console $(B)/tpm_unseal
 	@echo "=== Running swmtool install boot test (qemu/OVMF) ==="
-	@sh test_boot.sh
+	@$(HOST) sh test_boot.sh
 
 # mkkeys lays a test ESP through the installer's provisioner (provision.c)
 # and reads back what a harness needs the way the stub does: the stub
@@ -3625,7 +3631,7 @@ SEAT_CHECK = $(B)/test_seat $(B)/test_seat_live
 # for the duration, so it is not part of plain check.
 check-seat: $(SEAT_CHECK) $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo "=== Running seat tests (requires sudo) ==="
-	@sh test_seat_monitor.sh $(BUILDDIR)/bin/swm-wl/swm-wl
+	@$(HOST) sh test_seat_monitor.sh $(BUILDDIR)/bin/swm-wl/swm-wl
 	@echo ""
 
 # A root in the store carries its .old_root: the launcher makes none.
@@ -3635,10 +3641,10 @@ check-ns: $(NS_TESTS)
 		sudo -n mkdir -p -m 0755 "$(ROOTFS)/.old_root"; \
 		sudo -n cp -f $(B)/ns_verifier "$(ROOTFS)/bin/ns_verifier"; \
 	fi
-	@sudo $(B)/test_ns_security $(ROOTFS)
+	@$(HOST) sudo $(B)/test_ns_security $(ROOTFS)
 	@echo ""
 	@echo "=== Running the gpu container's render node group (requires sudo) ==="
-	@sh test_gpu_group.sh $(B)/test_launch_app $(ROOTFS)
+	@$(HOST) sh test_gpu_group.sh $(B)/test_launch_app $(ROOTFS)
 	@echo ""
 
 clean:

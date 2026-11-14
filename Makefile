@@ -140,7 +140,10 @@ MANPAGES = lib/libswm/scrotwmos.conf.5 installer/swmtool.8 \
 cflags:
 	@echo $(TREE_LEVEL) $(TREE_CFLAGS)
 
-test: $(BUILDDIR)/man.lint libswm libbus libsession libcompat libkeys swmtool swm-ntp scrotwmd swm-web
+# vmm first: its legs make vmm in build/vmm (test_vmm_args, vmm-brk),
+# the vmm rule's, and find it made.
+test: $(BUILDDIR)/man.lint libswm libbus libsession libcompat libkeys swmtool \
+    swm-ntp scrotwmd swm-web vmm
 	cd regress && $(MAKE) -Otarget BUILDDIR=$(BUILDDIR) check
 
 # The man pages: mandoc's lint, warnings and up, fails the build; run
@@ -2990,7 +2993,7 @@ install-proof: media all vmm
 check-all: all vmm test check-fuzz check-tsan check-build check-gpu-ids check-e2e check-x11 check-wl check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-backup-vm check-gfx check-container check-compositor-e2e check-install check-boot check-stub kernel-host check-hostboot
 
 regress: swm-x11
-	cd bin/swm-x11/regress && unset LD_PRELOAD && sh regress.sh
+	cd bin/swm-x11/regress && unset LD_PRELOAD && $(DISPLAY_ANY) sh regress.sh
 
 #
 # The order in check-all is load-bearing: check-seat stops the system
