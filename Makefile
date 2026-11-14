@@ -991,14 +991,14 @@ check-handoff: $(NEST_L1) nest-l2 vmm libsession libkeys libcompat
 # The switch end to end (doc/testing.md) in nested qemu: the net VM takes
 # its uplink whole from the box the dom0 holds as PID 1, so the suite runs
 # in L1 (regress/test_vm_switch_boot.sh), on check-handoff's L1 kernel.
-# The dom0 a TEST release's (RELEASE_KEY=test, as make media): its
+# Its swm-wl the TEST one (MUSL_WL_TEST), a TEST release's: its
 # GPU_TEST_NIC row gives L1's e1000e whole.  Needs nested KVM: not in
 # check-all.
-check-vm-switch: $(NEST_L1)
-	$(MAKE) RELEASE_KEY=test scrotwmd libcompat libsession musl-dom0
+check-vm-switch: $(NEST_L1) scrotwmd libcompat libsession $(MUSL_WL_TEST) \
+    $(MUSL_VMM)
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) check-vm-switch \
 	    ROOTFS=$(ROOTFS) MUSLROOT="$(MUSLROOT)" \
-	    L1KERNEL=$(abspath $(NEST_L1))
+	    L1KERNEL=$(abspath $(NEST_L1)) MUSL_WL_TEST=$(MUSL_WL_TEST)
 
 # gpu.c's Intel ids against the pinned kernel's macros (pciids.h): the
 # kernel's source only, no kernel build.
@@ -1170,6 +1170,9 @@ MUSL_PKGS_STAMP = $(MUSLROOT)/.root-pkgs
 MUSL_PREFIX_DONE = $(MUSLPREFIX)/.prefix-done
 MUSL_WL = $(MUSLTREE)/bin/swm-wl/dom0/swm-wl
 MUSL_VMM = $(MUSLTREE)/vmm/swm-vmm
+# The TEST dom0's swm-wl, in a tree of its own in the tree's directory.
+MUSL_TEST_TBD = $(MUSL_TBD)/test
+MUSL_WL_TEST = $(MUSLROOT)$(MUSL_TEST_TBD)/bin/swm-wl/dom0/swm-wl
 MUSL_GFX = $(MUSLTREE)/bin/vmm-gfx/vmm-gfx
 MUSL_GFXVM = $(MUSLTREE)/bin/vmm-gfx/gfxvm/vmm-gfx
 # The net VM's supplicant, the prefix's own (mk/agent.mk).
@@ -2056,13 +2059,16 @@ swmtool-static: $(SWMTOOL_STATIC)
 # (lib/libsession/net_dhcp.c), 0 stubs it; its stamp rebuilds them when it
 # changes.  Each sub-make keeps its own objects and redoes only what
 # changed (their -MMD, the flags' stamp, swm-wl and vmm-gfx relinked on
-# the prefix's stamp).  DOM0_TEST: 1 for a TEST release (RELEASE_KEY=test)
-# builds swm-wl's crash key in (SWM_TEST_CRASH), the crash proof's, and
-# qemu's e1000e row (GPU_TEST_NIC), the appliance proofs' network; a
-# real release's swm-wl has neither.  The chroot has no wayland-scanner
-# on PATH; the prefix's is named.
+# the prefix's stamp).  The TEST dom0's swm-wl (MUSL_WL_TEST) builds its
+# crash key in (SWM_TEST_CRASH), the crash proof's, and qemu's e1000e row
+# (GPU_TEST_NIC), the appliance proofs' network and check-vm-switch's; a
+# real release's swm-wl has neither.  The two flags are main.o's and
+# libsession's gpu.o's alone: the TEST tree holds libsession and swm-wl,
+# and links the tree's other libraries; swm-vmm takes neither, and is
+# the tree's.  A TEST release (RELEASE_KEY=test) packs the TEST swm-wl;
+# a suite boots the one it names.  The chroot has no wayland-scanner on
+# PATH; the prefix's is named.
 DOM0_DHCP ?= 1
-DOM0_TEST = $(if $(filter test,$(RELEASE_KEY)),1,0)
 MUSL_MALLOC = __libc_malloc_impl|__libc_malloc|__simple_malloc|__malloc_context
 DOM0_SRCS := Makefile mk/cc.mk $(shell find bin/swm-wl lib vmm -type f \( \
 	-name '*.[ch]' -o -name Makefile -o -name '*.xml' -o -name '*.data' \
@@ -2073,15 +2079,24 @@ DOM0_STAMP = $(BUILDDIR)/dom0-flags
 DOM0_VER := $(shell scripts/version.sh)
 DOM0_DATE := $(shell scripts/version.sh -d)
 DOM0_VER_STAMP = $(BUILDDIR)/dom0-version
-DOM0_BUILD = for l in libcompat libswm libbus libsession libkeys; do \
-		make -C lib/$$l $(MUSL_DOM0) DOM0_DHCP=$(DOM0_DHCP) \
-		    HOST_ROOTFS=0 TEST_NIC=$(DOM0_TEST); \
-	done; \
-	make -C bin/swm-wl static $(MUSL_DOM0) \
+# In the chroot: dom0_libs, the tree's libraries but libsession;
+# dom0_wl <tree> <1 for the TEST build>, libsession and swm-wl in <tree>.
+# The TEST tree's other libraries are the tree's (dom0_test_libs).
+DOM0_LIBS = libcompat libswm libbus libkeys
+DOM0_LIB_FLAGS = DOM0=$(MUSL_PBD)/dom0 DOM0_DHCP=$(DOM0_DHCP) HOST_ROOTFS=0
+dom0_libs = for l in $(DOM0_LIBS); do \
+		make -C lib/$$l BUILDDIR=$(MUSL_TBD) $(DOM0_LIB_FLAGS); \
+	done
+dom0_test_libs = for l in $(DOM0_LIBS); do \
+		d=$(MUSL_TEST_TBD)/lib/$$l; mkdir -p $(MUSL_TEST_TBD)/lib && \
+		{ [ -L $$d ] || rm -rf $$d; } && ln -sfn $(MUSL_TBD)/lib/$$l $$d; \
+	done
+dom0_wl = make -C lib/libsession BUILDDIR=$(1) $(DOM0_LIB_FLAGS) \
+	    TEST_NIC=$(2); \
+	make -C bin/swm-wl static BUILDDIR=$(1) DOM0=$(MUSL_PBD)/dom0 \
 	    SCANNER=$(MUSL_PBD)/dom0/prefix/bin/wayland-scanner \
 	    BUILDVERSION=$(DOM0_VER) BUILDDATE=$(DOM0_DATE) \
-	    TEST_CRASH=$(DOM0_TEST); \
-	make -C vmm BUILDDIR=$(MUSL_TBD)
+	    TEST_CRASH=$(2)
 
 # A dom0 binary is the initramfs-as-OS TCB: fully static (no interpreter,
 # no DT_NEEDED: there is no loader and no .so on the dom0), and W^X (no
@@ -2101,9 +2116,8 @@ $(DOM0_STAMP): dom0-stamp
 	@case '$(DOM0_DHCP)' in 0|1) ;; *) \
 	    echo "DOM0_DHCP is 0 or 1" >&2; exit 1 ;; esac
 	@mkdir -p $(BUILDDIR)
-	@printf '%s %s\n' '$(DOM0_DHCP)' '$(DOM0_TEST)' | cmp -s - $@ \
-	    2>/dev/null || \
-	    printf '%s %s\n' '$(DOM0_DHCP)' '$(DOM0_TEST)' > $@
+	@printf '%s\n' '$(DOM0_DHCP)' | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' '$(DOM0_DHCP)' > $@
 dom0-stamp:
 $(DOM0_VER_STAMP): dom0-stamp
 	@[ -n '$(DOM0_VER)' ] || { echo "scripts/version.sh: no version" >&2; \
@@ -2124,71 +2138,72 @@ b1_no_mesa = { nm $(1) | grep -qE ' [Tt] main$$' || \
 	{ [ -z "$$m" ] || { echo "$(2) has Mesa in it: $$m (B1)" >&2; \
 	    exit 1; }; }
 
-# The checks of what was built; a binary that fails one is removed (it is
-# root's: make's own delete on error cannot), or the next make would
-# trust it.
+# dom0_wl_checks <swm-wl> <1 for the TEST build> and dom0_vmm_checks
+# <swm-vmm>: the checks of what was built; a binary that fails one is
+# removed (it is root's: make's own delete on error cannot), or the next
+# make would trust it.
 # What runs before main in PID 1: its libraries' constructors (no Mesa,
 # no libstdc++), 2 with the pins of bin/swm-wl/upstream, 158 when Mesa
 # was linked in.  A new one is read before this number moves.
 DOM0_INIT_MAX = 2
-DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
-	$(call dom0_static,$(MUSL_VMM),swm-vmm) && \
-	{ nm $(MUSL_WL) | grep -q ' T main$$' || \
+dom0_wl_checks = $(call dom0_static,$(1),swm-wl) && \
+	{ nm $(1) | grep -q ' T main$$' || \
 	    { echo "nm cannot read swm-wl's symbols" >&2; exit 1; }; } && \
-	d=0 && { ! nm $(MUSL_WL) | grep -q ' T net_dhcp_parse$$' || d=1; } && \
+	d=0 && { ! nm $(1) | grep -q ' T net_dhcp_parse$$' || d=1; } && \
 	{ [ $$d = $(DOM0_DHCP) ] || { echo "swm-wl has the DHCP client:" \
 	    "$$d, DOM0_DHCP=$(DOM0_DHCP)" >&2; exit 1; }; } && \
-	{ ! grep -qa 'rootfsislash-is-ok-with-me' $(MUSL_WL) || \
+	{ ! grep -qa 'rootfsislash-is-ok-with-me' $(1) || \
 	    { echo "swm-wl takes the host-root flag" >&2; exit 1; }; } && \
-	t=0 && { ! grep -qa 'the TEST release.s crash key' $(MUSL_WL) || \
+	t=0 && { ! grep -qa 'the TEST release.s crash key' $(1) || \
 	    t=1; } && \
-	{ [ $$t = $(DOM0_TEST) ] || { echo "swm-wl has the crash key:" \
-	    "$$t, DOM0_TEST=$(DOM0_TEST)" >&2; exit 1; }; } && \
-	t=0 && { ! grep -qa 'test: e1000e' $(MUSL_WL) || t=1; } && \
-	{ [ $$t = $(DOM0_TEST) ] || { echo "swm-wl gives qemu's e1000e:" \
-	    "$$t, DOM0_TEST=$(DOM0_TEST)" >&2; exit 1; }; } && \
-	$(call b1_no_mesa,$(MUSL_WL),swm-wl) && \
-	$(call b1_no_mesa,$(MUSL_VMM),swm-vmm) && \
-	{ ! nm $(MUSL_WL) | grep -qE ' [A-Za-z] (gbm_[a-z]|egl[A-Z]|gl[A-Z])' || \
+	{ [ $$t = $(2) ] || { echo "swm-wl has the crash key:" \
+	    "$$t, a TEST build $(2)" >&2; exit 1; }; } && \
+	t=0 && { ! grep -qa 'test: e1000e' $(1) || t=1; } && \
+	{ [ $$t = $(2) ] || { echo "swm-wl gives qemu's e1000e:" \
+	    "$$t, a TEST build $(2)" >&2; exit 1; }; } && \
+	$(call b1_no_mesa,$(1),swm-wl) && \
+	{ ! nm $(1) | grep -qE ' [A-Za-z] (gbm_[a-z]|egl[A-Z]|gl[A-Z])' || \
 	    { echo "swm-wl calls GBM, EGL or GL: dom0 draws with the CPU" \
 	    "alone (Rule 1)" >&2; exit 1; }; } && \
-	{ nm $(MUSL_WL) | grep -qE ' [Tt] wlr_pixman_renderer_create$$' && \
-	    ! nm $(MUSL_WL) | grep -qE \
+	{ nm $(1) | grep -qE ' [Tt] wlr_pixman_renderer_create$$' && \
+	    ! nm $(1) | grep -qE \
 	    ' [Tt] wlr_(gles2_renderer|gbm_allocator)_create' || \
 	    { echo "swm-wl does not link the wlroots with no renderer named" \
 	    >&2; exit 1; }; } && \
-	{ ! nm $(MUSL_WL) | grep -qE ' swm_iris_read_async$$' || \
+	{ ! nm $(1) | grep -qE ' swm_iris_read_async$$' || \
 	    { echo "swm-wl defines a hook of Mesa's: swm-screen's alone" \
 	    >&2; exit 1; }; } && \
-	{ ! nm $(MUSL_WL) | \
+	{ ! nm $(1) | \
 	    grep -qE ' [Tt] wlr_drm_lease_v1_manager_create$$' || \
 	    { echo "swm-wl offers DRM leases: a client would hold a file of" \
 	    "dom0's master (doc/design-dom0-priority.md, Rule 3)" >&2; \
 	    exit 1; }; } && \
-	{ ! nm $(MUSL_WL) | grep -qiE 'llvm|clang' || \
+	{ ! nm $(1) | grep -qiE 'llvm|clang' || \
 	    { echo "swm-wl has LLVM or clang in it" >&2; exit 1; }; } && \
-	{ ! nm $(MUSL_WL) | grep -qE ' [TtWw] _*dlopen$$' && \
-	    ! grep -qaE '_gbm\.so|_dri\.so|libgallium[^ ]*\.so' $(MUSL_WL) || \
+	{ ! nm $(1) | grep -qE ' [TtWw] _*dlopen$$' && \
+	    ! grep -qaE '_gbm\.so|_dri\.so|libgallium[^ ]*\.so' $(1) || \
 	    { echo "swm-wl can load a library" >&2; exit 1; }; } && \
-	{ readelf -h $(MUSL_WL) | grep -q 'Type: *DYN' || \
+	{ readelf -h $(1) | grep -q 'Type: *DYN' || \
 	    { echo "swm-wl is not position independent" >&2; exit 1; }; } && \
-	n=$$(readelf -SW $(MUSL_WL) | awk '$$2 == ".init_array" \
+	n=$$(readelf -SW $(1) | awk '$$2 == ".init_array" \
 	    { print int(strtonum("0x" $$6) / 8) }') && \
 	{ [ -n "$$n" ] && [ "$$n" -le $(DOM0_INIT_MAX) ] || \
 	    { echo "swm-wl runs $$n constructors before main, more than" \
 	    "$(DOM0_INIT_MAX) (DOM0_INIT_MAX): read what is new" >&2; \
-	    exit 1; }; } && \
-	{ ! nm $(MUSL_VMM) | grep -qE ' ($(MUSL_MALLOC))$$' || \
+	    exit 1; }; }
+dom0_vmm_checks = $(call dom0_static,$(1),swm-vmm) && \
+	$(call b1_no_mesa,$(1),swm-vmm) && \
+	{ ! nm $(1) | grep -qE ' ($(MUSL_MALLOC))$$' || \
 	    { echo "swm-vmm links musl's allocator: it would map" >&2; exit 1; }; } && \
-	{ nm $(MUSL_VMM) | grep -q ' T brk_morecore$$' || \
+	{ nm $(1) | grep -q ' T brk_morecore$$' || \
 	    { echo "swm-vmm is not on the brk heap" >&2; exit 1; }; }
 
 # The DHCP client is in swm-wl exactly when DOM0_DHCP says (net_dhcp_parse
 # is extern only in a DHCP build); nm must read its symbols, or an absence
 # would prove nothing.  The host-root flag is a dev build's
 # (SWM_HOST_ROOTFS): the dom0's swm-wl has not its words.  The crash
-# key's words and the e1000e row are in swm-wl exactly when DOM0_TEST
-# says.  swm-wl and swm-vmm hold no Mesa (B1; doc/design-gfx-all-vm.md,
+# key's words and the e1000e row are in swm-wl exactly when it is the
+# TEST build.  swm-wl and swm-vmm hold no Mesa (B1; doc/design-gfx-all-vm.md,
 # decision 19):
 # swm-wl draws with pixman alone, on the wlroots built with no renderer
 # named (mk/agent.mk, wlr-pixman), and calls no GBM, EGL or GL; nor does
@@ -2197,14 +2212,26 @@ DOM0_CHECKS = $(call dom0_static,$(MUSL_WL),swm-wl) && \
 # loader).  The VMM's filter kills it on mmap: its heap is the brk heap,
 # and musl's allocator, which maps, is not in it at all.  Built as
 # BUILD_UID in the chroot; check-vm-switch runs swm-vmm as the user.
+# dom0_make <build> <checks> <swm-wl, then what else it built>.
+define dom0_make
+$(call musl_chroot,$(1))
+@( $(2) ) || { sudo -n rm -f $(3); exit 1; }
+sudo -n chmod 0755 $(3)
+sudo -n touch $(3)
+@size $(firstword $(3)) | sed 1d | { read t d b rest; echo "swm-wl:" \
+    "$$(wc -c < $(firstword $(3))) bytes, text $$t data $$d bss $$b"; }
+endef
 $(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
     $(DOM0_VER_STAMP)
-	$(call musl_chroot,$(DOM0_BUILD))
-	@( $(DOM0_CHECKS) ) || { sudo -n rm -f $(MUSL_WL) $(MUSL_VMM); exit 1; }
-	sudo -n chmod 0755 $(MUSL_WL) $(MUSL_VMM)
-	sudo -n touch $(MUSL_WL) $(MUSL_VMM)
-	@size $(MUSL_WL) | sed 1d | { read t d b rest; echo "swm-wl: $$(wc -c \
-	    < $(MUSL_WL)) bytes, text $$t data $$d bss $$b"; }
+	$(call dom0_make,$(dom0_libs); $(call dom0_wl,$(MUSL_TBD),0); \
+	    make -C vmm BUILDDIR=$(MUSL_TBD), \
+	    $(call dom0_wl_checks,$(MUSL_WL),0) && \
+	    $(call dom0_vmm_checks,$(MUSL_VMM)),$(MUSL_WL) $(MUSL_VMM))
+$(MUSL_WL_TEST): $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
+    $(DOM0_VER_STAMP)
+	$(call dom0_make,$(dom0_libs); $(dom0_test_libs); \
+	    $(call dom0_wl,$(MUSL_TEST_TBD),1), \
+	    $(call dom0_wl_checks,$(MUSL_WL_TEST),1),$(MUSL_WL_TEST))
 
 # vmm-gfx (doc/design-vmm-gfx.md), static in the same root against the
 # same prefix: virglrenderer for native context alone, no Venus, no
@@ -2422,13 +2449,22 @@ $(FONT_XBPS): $(FONT_DIR)/mirror
 PKG_DESC = scrotwmos dom0 (fully-static swm-wl, swm-vmm and vmm-gfx, \
 	self-contained)
 
-$(PKG_STAMP): $(MUSL_WL) $(MUSL_VMM) $(MUSL_GFX) \
+# A TEST release's package carries the TEST swm-wl; its stamp names the
+# one taken, so a change of key packs again.
+PKG_WL = $(if $(filter test,$(RELEASE_KEY)),$(MUSL_WL_TEST),$(MUSL_WL))
+PKG_DOM0_STAMP = $(BUILDDIR)/pkg-dom0
+$(PKG_DOM0_STAMP): dom0-stamp
+	@mkdir -p $(BUILDDIR)
+	@printf '%s\n' '$(PKG_WL)' | cmp -s - $@ 2>/dev/null || \
+	    printf '%s\n' '$(PKG_WL)' > $@
+
+$(PKG_STAMP): $(PKG_WL) $(MUSL_VMM) $(PKG_DOM0_STAMP) $(MUSL_GFX) \
     $(FONT_XBPS) scripts/kernel-verify.sh kernel/keys/kernel.pub \
     scripts/appliance/dom0.conf scripts/appliance/dom0-payload.sh
 	@case '$(PKG_COUNT)' in '' | *[!0-9]*) echo "pkg: no commit count" \
 	    "from git: no version for the package" >&2; exit 1 ;; esac
 	rm -rf $(PKG_STAGE)
-	install -D -m 0755 $(MUSL_WL) $(PKG_KT)/bin/swm-wl
+	install -D -m 0755 $(PKG_WL) $(PKG_KT)/bin/swm-wl
 	strip --strip-all $(PKG_KT)/bin/swm-wl
 	install -D -m 0755 $(MUSL_VMM) $(PKG_KT)/bin/swm-vmm
 	strip --strip-all $(PKG_KT)/bin/swm-vmm

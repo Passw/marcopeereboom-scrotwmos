@@ -35,7 +35,7 @@ CFLAGS += -DSWM_HOST_ROOTFS
 endif
 
 # qemu's e1000e given whole (gpu.c's test row): a TEST release's
-# alone, TEST_NIC=1 from the top Makefile's DOM0_TEST, so the appliance
+# alone, TEST_NIC=1 from the top Makefile's TEST dom0, so the appliance
 # proofs' qemu has a network.  The default and a real release: none.
 TEST_NIC ?= 0
 

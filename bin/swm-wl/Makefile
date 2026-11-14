@@ -101,7 +101,7 @@ DOM0_CFLAGS =	$(TREE_LEVEL) $(TREE_CFLAGS) -D_GNU_SOURCE -DWLR_USE_UNSTABLE \
 		-DSWM_DOM0 \
 		-I$(B) \
 		$(DOM0_PC_CFLAGS)
-# A TEST release's swm-wl (the top Makefile's DOM0_TEST): its crash key,
+# A TEST release's swm-wl (the top Makefile's TEST dom0): its crash key,
 # main.c's.
 TEST_CRASH ?=	0
 DOM0_SRCS =	main.c stubs.c guru_set.c wl_answer.c \

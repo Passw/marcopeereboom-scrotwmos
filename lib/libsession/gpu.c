@@ -375,7 +375,7 @@ const struct gpu_row	gpu_rows[] = {
 #if defined(GPU_TEST_ROWS) || defined(GPU_TEST_NIC)
 	/*
 	 * qemu's e1000e, the net VM's proof: check-handoff's, and a TEST
-	 * release's (GPU_TEST_NIC, the top Makefile's DOM0_TEST), so the
+	 * release's (GPU_TEST_NIC, the top Makefile's TEST dom0), so the
 	 * appliance proofs' qemu has a network.  No real release has it.
 	 */
 	{ PCI_VENDOR_INTEL, IDS(ids_test_e1000e), GPU_NET, GPU_DRV_HELD,

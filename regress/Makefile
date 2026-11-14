@@ -3068,9 +3068,9 @@ check-mon-flood: $(B)/runbox $(BUILDDIR)/bin/swm-wl/swm-wl $(BUILDDIR)/bin/scrot
 	    $(BUILDDIR)/bin/scrotwmd/scrotwmd
 
 # The switch suite alone: the one a stage's e2e run is, on the musl
-# swm-wl and swm-vmm the appliance ships (top-level check-vm-switch
-# builds them), this tree's, in its own directory in the root (the top
-# Makefile's MUSL_TBD).
+# swm-wl and swm-vmm a TEST appliance ships, this tree's, in its own
+# directory in the root (the top Makefile's MUSL_TBD); the swm-wl the
+# top Makefile's MUSL_WL_TEST.
 MUSL_ROOTDIR = $(abspath $(if $(MUSLROOT),$(MUSLROOT),$(HOME)/musl-dev))
 MUSLTREE = $(MUSL_ROOTDIR)/muslbuild/tree$(abspath $(CURDIR)/..)
 
@@ -3088,7 +3088,7 @@ check-vm-switch: $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/dhcp_serve \
     $(NB)/vmsw_l1
 	@echo "=== Running VM switch port tests ==="
 	@sh test_vm_switch_boot.sh $(L1KERNEL) $(BUILDDIR) \
-	    $(MUSLTREE)/bin/swm-wl/dom0/swm-wl $(MUSLTREE)/vmm/swm-vmm \
+	    $(MUSL_WL_TEST) $(MUSLTREE)/vmm/swm-vmm \
 	    $(ROOTFS)
 
 # The backup VM booted on its signed image, and the corners that can
