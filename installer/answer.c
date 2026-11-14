@@ -1571,6 +1571,16 @@ answer_parse(const char *path, struct install_answer *ans)
 	}
 	if (!dom0)
 		answer_default(&ans->tpm, "no");
+	/*
+	 * The serial console is byol's: its getty and its stub's command
+	 * line.  A dom0 has no login, and its command line is built into
+	 * its kernel (kernel/host.fragment CONFIG_CMDLINE_OVERRIDE).
+	 */
+	if (ans->serial_console != NULL && dom0) {
+		warnx("%s: serial_console is a byol's", path);
+		answer_free(ans);
+		return (-1);
+	}
 
 	/* hostname is advanced; default it when unset. */
 	answer_default(&ans->hostname, "scrotwmos");
