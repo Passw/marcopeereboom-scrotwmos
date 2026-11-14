@@ -1,0 +1,49 @@
+netfilter: nfnetlink's commands from the init user namespace alone
+
+nfnetlink_rcv() takes a message from a sender with CAP_NET_ADMIN over
+the socket's net namespace (netlink_net_capable).  A process that makes
+a user namespace and a net namespace of its own has that, as any app in
+a session may: its seccomp list allows unshare(CLONE_NEWUSER), which a
+browser's sandbox needs.  So every nfnetlink subsystem's parser --
+nf_tables, ctnetlink, nfnetlink_log, nfnetlink_queue, ipset -- is open
+to every process, and nf_tables is where most public Linux privilege
+escalations of the last years were found (CVE-2022-1015, CVE-2023-32233,
+CVE-2024-1086).  A container shares the host's kernel: an escalation in
+one is dom0.  A VM's kernel is built from this same patched source.
+
+So nfnetlink_rcv() asks for CAP_NET_ADMIN in the init user namespace
+(netlink_capable), before it parses a message or a batch.  What uses
+nfnetlink here has that already: it runs as root in the init user
+namespace.  That is net_nat.c's rules and conntrack flush, called by
+dom0's monitor for the nat VMs (net_nat_ensure and net_nat_lease_hook as
+PID 1, net_nat_ensure at each nat launch, net_nat_ct_flush when one
+stops), by the net VM's init, and by its root-only test.  A browser's
+sandbox (a user namespace, a net namespace and seccomp) does not use
+netfilter and keeps working.  A subscription to a multicast group is not
+a command and is unchanged.
+
+The cost: netfilter in a user namespace, rootless, is gone, on every
+kernel built here, dom0's and each VM's.  podman or docker with a
+network of their own (podman network create, a compose network, rootless
+docker without --iptables=false), firejail --netfilter and unshare -rn
+nft get EPERM.  Rootless podman's and docker's default network (pasta,
+slirp4netns) uses no netfilter and keeps working.
+
+Check: net/netfilter/nfnetlink.c 	if (!netlink_capable(skb, CAP_NET_ADMIN)) {
+
+--- a/net/netfilter/nfnetlink.c
++++ b/net/netfilter/nfnetlink.c
+@@ -656,7 +656,12 @@
+ 	    skb->len < nlh->nlmsg_len)
+ 		return;
+ 
+-	if (!netlink_net_capable(skb, CAP_NET_ADMIN)) {
++	/*
++	 * The init user namespace's CAP_NET_ADMIN, not the net namespace's
++	 * owner's: any process gets that one with a user namespace of its
++	 * own, and with it every subsystem's parser below.
++	 */
++	if (!netlink_capable(skb, CAP_NET_ADMIN)) {
+ 		netlink_ack(skb, nlh, -EPERM, NULL);
+ 		return;
+ 	}

@@ -207,6 +207,17 @@ CONFIG_NF_CT_NETLINK=y
 # CONFIG_NF_NAT_FTP is not set
 # CONFIG_NF_NAT_IRC is not set
 # CONFIG_NF_NAT_SIP is not set
+# No xtables, no packet log, no IPsec netlink (XFRM_USER): the base ships
+# them =y, and nothing here uses one.  net_nat.c speaks nf_tables alone,
+# with no nft_compat; nothing opens iptables' setsockopt, reads NFLOG or
+# configures IPsec.  Each is a parser a user namespace's CAP_NET_ADMIN
+# reaches in its own net namespace.  Kernel patch 0018 closes nfnetlink
+# alone: iptables' setsockopt and the xfrm netlink are not nfnetlink.
+# CONFIG_NETFILTER_XTABLES is not set
+# CONFIG_IP_NF_IPTABLES is not set
+# CONFIG_IP6_NF_IPTABLES is not set
+# CONFIG_NETFILTER_NETLINK_LOG is not set
+# CONFIG_XFRM_USER is not set
 
 # Session images (M7 double-FDE): each session's rootfs/disk is a per-world
 # PLAIN dm-crypt image file on the FDE swmdata.  The dom0 opens it with a bare

@@ -45,11 +45,21 @@
  *     unshare while allowing the clone form -- the same nested userns
  *     by a different door -- left the browsers running UNSANDBOXED.
  *     A nested userns grants caps only inside itself, over resources
- *     the process already owns; it cannot touch the host or leave the
- *     outer pid/mount/net/ipc/cgroup namespaces.  setns only enters a
+ *     the process already owns; it cannot leave the outer
+ *     pid/mount/net/ipc/cgroup namespaces.  setns only enters a
  *     namespace the caller has an fd and permission for -- its own.
- *     Mitigated by host sysctl, the cap drop, and NO_NEW_PRIVS; this
- *     is the line Docker/Flatpak/bwrap draw for the same programs.
+ *     What those caps do reach is the kernel's code for its own
+ *     namespaces, in the one kernel under it, dom0's for a container
+ *     and the VM's for a vm: CAP_NET_ADMIN over a net namespace of
+ *     its own reaches nf_tables.  Every kernel built here takes
+ *     nfnetlink only from the init user namespace's CAP_NET_ADMIN
+ *     (kernel/patches/0018), and dom0's has no xtables or xfrm
+ *     netlink (kernel/host.fragment).  The cap drop and NO_NEW_PRIVS
+ *     act on the outer namespace alone: in its own, the app still
+ *     holds every cap, and the rest of the kernel's namespace code
+ *     stays open to it -- tc's qdiscs, classifiers, actions and
+ *     ematches over rtnetlink above all.  This is the line
+ *     Docker/Flatpak/bwrap draw for the same programs.
  *   ioctl: blanket allow — argument filtering impractical given
  *     DRM/tty/socket diversity.  Render nodes limit DRM surface.
  *   prctl: blanket allow — dangerous ops require capabilities
@@ -160,8 +170,9 @@ static const int seccomp_app[] = {
 	 * container: unshare(CLONE_NEWUSER|CLONE_NEWPID|...) is the probe
 	 * chromium/firefox run at startup, and setns re-enters the
 	 * namespaces the zygote created.  A nested userns grants caps only
-	 * within itself; it cannot escape the outer namespaces or reach
-	 * the host.  See the block comment above.
+	 * within itself; it cannot escape the outer namespaces.  What the
+	 * kernel gives those caps, and what closes it, is in the block
+	 * comment above.
 	 */
 	SYS_unshare, SYS_setns,
 	SYS_exit, SYS_exit_group,

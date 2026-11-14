@@ -27,6 +27,8 @@
  * the kernel refuses the transaction.  As root it also makes conntrack
  * entries of two tags' addresses and flushes one by its tag
  * (net_nat_ct_flush); a kernel with no ctnetlink fails those rows.
+ * Root or not, a child with a user namespace and a net namespace of its
+ * own is refused the transaction too, on a kernel with patch 0018.
  */
 
 #define _GNU_SOURCE	/* unshare(2), CLONE_NEWNET */
@@ -40,6 +42,7 @@
 #include "lib/libsession/session.h"	/* SESSION_REACH_* */
 
 #include <sys/socket.h>
+#include <sys/wait.h>
 
 #include <netinet/in.h>
 #include <linux/netlink.h>
@@ -51,6 +54,7 @@
 
 #include <endian.h>
 #include <errno.h>
+#include <grp.h>
 #include <poll.h>
 #include <sched.h>
 #include <stdio.h>
@@ -733,6 +737,72 @@ test_lease_nets(void)
 	    "lease nets: another held: its own subnet and mask");
 }
 
+#define NOBODY		65534
+
+/* What the child of test_userns says, as its exit status. */
+enum userns_said {
+	USERNS_REFUSED,		/* EPERM: the kernel refused it */
+	USERNS_TAKEN,		/* the ruleset committed */
+	USERNS_ERR,		/* another error */
+	USERNS_NONE		/* no user namespace to make */
+};
+
+/*
+ * A process that makes a user namespace and a net namespace of its own
+ * holds CAP_NET_ADMIN over that net namespace, as any app in a session
+ * can.  dom0's kernel takes nfnetlink only from the init user
+ * namespace's (kernel/patches/0018), so ensure() gets EPERM.  A kernel
+ * without the patch commits the ruleset, in the child's namespace,
+ * which goes with it: a skip, as this kernel is not dom0's.  Root drops
+ * to nobody first: an app has no capability to start from.
+ */
+static void
+test_userns(void)
+{
+	pid_t	pid;
+	int	st;
+
+	if ((pid = fork()) == -1) {
+		tally_fail("userns: fork: %s", strerror(errno));
+		return;
+	}
+	if (pid == 0) {
+		if (geteuid() == 0 && (setgroups(0, NULL) != 0 ||
+		    setresgid(NOBODY, NOBODY, NOBODY) != 0 ||
+		    setresuid(NOBODY, NOBODY, NOBODY) != 0))
+			_exit(USERNS_ERR);
+		if (unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0)
+			_exit(USERNS_NONE);
+		if (net_nat_ensure(NET_TAP_PREFIX, NULL) == 0)
+			_exit(USERNS_TAKEN);
+		if (errno == EPERM)
+			_exit(USERNS_REFUSED);
+		fprintf(stderr, "  userns: ensure: %s\n", strerror(errno));
+		_exit(USERNS_ERR);
+	}
+	if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st)) {
+		tally_fail("userns: the child did not exit");
+		return;
+	}
+	switch (WEXITSTATUS(st)) {
+	case USERNS_REFUSED:
+		tally_pass("userns: CAP_NET_ADMIN of a user namespace's own "
+		    "is refused nfnetlink");
+		break;
+	case USERNS_TAKEN:
+		tally_skip_note(1, "userns: this kernel commits a user "
+		    "namespace's nf_tables rules: no kernel patch 0018");
+		break;
+	case USERNS_NONE:
+		tally_skip_note(1, "userns: unshare refused a user "
+		    "namespace: nothing to ask");
+		break;
+	default:
+		tally_fail("userns: neither refused nor committed");
+		break;
+	}
+}
+
 int
 main(void)
 {
@@ -742,6 +812,7 @@ main(void)
 	tally_unplanned();
 	test_ct_want();
 	test_lease_nets();
+	test_userns();
 	if (geteuid() != 0) {
 		tally_check(net_nat_ensure(NET_TAP_PREFIX, NULL) == -1,
 		    "ensure: without CAP_NET_ADMIN the kernel refuses it");
