@@ -35,6 +35,10 @@
 #	       lan0, none on dc0.
 #   again      the conf again (runsv's restart of dhcpcd): lan0 there,
 #	       dc0 still in it, dhcpcd still told lan0.
+#   nomac      the service's lan0 a MAC no link has: no bridge, dhcpcd
+#	       on every link, its lease on dc0.
+#   noadd      ip link add failing (no bridge module): dc0 in no bridge,
+#	       no lan0, dhcpcd on every link, its lease on dc0.
 #
 # usage: sh test_byol_lan0.sh [builddir]  (root)
 
@@ -79,7 +83,7 @@ if [ "${2:-}" = inner ]; then
 	# The boot: dc0 down and bare, then Void's run line on the conf.
 	ip addr flush dev dc0
 	ip link set dc0 down
-	nsenter -t "$S" -n "$B/dhcp_serve" ds0 ok 3600 30 \
+	nsenter -t "$S" -n "$B/dhcp_serve" ds0 ok 3600 90 \
 	    > "$W/serve.log" 2>&1 &
 	V=$!
 	printf '#!/bin/sh\nexit 0\n' > "$W/hook"
@@ -118,12 +122,63 @@ if [ "${2:-}" = inner ]; then
 	echo "MASTER2=$(basename "$(readlink /sys/class/net/dc0/master)")" \
 	    >> "$W/res"
 	echo "BRIDGES=$(ls -d /sys/class/net/*/bridge | wc -l)" >> "$W/res"
+
+	# The fallbacks: lan0 and dc0 bare again, dhcpcd on every link.
+	ip link set dc0 nomaster
+	ip link del lan0
+	ip addr flush dev dc0
+	ip link set dc0 down
+	# lease DIR KEY: dhcpcd on the conf in DIR, its words and dc0's lease
+	lease() {
+		cd "$1" || return
+		OPTS=
+		. ./conf > "$W/$2.out" 2>&1
+		echo "${2}_OPTS='$OPTS'" >> "$W/res"
+		# shellcheck disable=SC2086
+		dhcpcd -B ${OPTS:--M -q} -f /dev/null -c "$W/hook" \
+		    > "$W/$2.log" 2>&1 &
+		_d=$!
+		_n=0
+		_a=
+		while [ "$_n" -lt 200 ]; do
+			_a=$(ip -4 -o addr show dev dc0 2>/dev/null |
+			    awk '{ print $4 }')
+			[ -n "$_a" ] && break
+			sleep 0.05
+			_n=$((_n + 1))
+		done
+		echo "${2}_ADDR=$_a" >> "$W/res"
+		echo "${2}_MASTER=$(basename "$(readlink \
+		    /sys/class/net/dc0/master)" 2>/dev/null)" >> "$W/res"
+		[ -e /sys/class/net/lan0 ] && echo "${2}_LAN0=yes" >> "$W/res"
+		kill "$_d" 2> /dev/null
+		wait "$_d" 2> /dev/null
+		ip link set dc0 nomaster 2> /dev/null
+		ip link del lan0 2> /dev/null
+		ip addr flush dev dc0
+		ip link set dc0 down
+	}
+	# lan0 names a MAC no link has.
+	mkdir -p "$W/nomac"
+	cp "$R/etc/sv/dhcpcd/conf" "$W/nomac/conf"
+	echo 02:00:00:00:00:99 > "$W/nomac/lan0"
+	lease "$W/nomac" NOMAC
+	# The bridge cannot be made: ip link add fails, as with no bridge
+	# module.
+	mkdir -p "$W/bin"
+	IP=$(command -v ip)
+	printf '#!/bin/sh\ncase "$*" in\n*"link add"*)\n\techo "ip: no bridge" >&2\n\texit 2 ;;\nesac\nexec %s "$@"\n' \
+	    "$IP" > "$W/bin/ip"
+	chmod 755 "$W/bin/ip"
+	PATH="$W/bin:$PATH"
+	lease "$R/etc/sv/dhcpcd" NOADD
+	PATH="${PATH#"$W/bin:"}"
 	kill "$V" "$S" 2> /dev/null
 	exit 0
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=7
+PLAN=9
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 for _p in unshare nsenter ip dhcpcd awk; do
@@ -151,7 +206,7 @@ printf 'modkey = Mod4\n' > "$R/etc/scrotwmos/swm-wl.conf"
 "$SWMTOOL" fill byol-update "$W/tree" "$R" > "$W/out" 2>&1 ||
     { cat "$W/out"; skip "byol-update failed"; }
 
-timeout 60 unshare --net --mount --fork sh "$0" "$B" inner "$W"
+timeout 120 unshare --net --mount --fork sh "$0" "$B" inner "$W"
 [ -r "$W/res" ] || skip "the namespaces did not run"
 grep -q '^SETUP=no' "$W/res" && skip "no veth across the namespaces"
 . "$W/res"
@@ -203,4 +258,19 @@ else
 	cat "$W/again.out"
 	fail "again: the conf complained"
 fi
+for _k in NOMAC NOADD; do
+	eval "_o=\${${_k}_OPTS:-} _a=\${${_k}_ADDR:-} _m=\${${_k}_MASTER:-}"
+	eval "_l=\${${_k}_LAN0:-no}"
+	case $_k in
+	NOMAC) _w="lan0 a MAC no link has" ;;
+	*) _w="ip link add failing" ;;
+	esac
+	if [ "$_o" = "-M -q -A --nodelay" ] && [ "$_a" = 10.9.0.50/24 ] &&
+	    [ -z "$_m" ] && [ "$_l" = no ]; then
+		pass "$_w: no lan0, dhcpcd on every link, the lease on dc0"
+	else
+		sed 's/^/    /' "$W/$_k.out" "$W/$_k.log" 2>/dev/null | tail -20
+		fail "$_w: '$_o', dc0 ${_a:-none}, master ${_m:-none}, lan0 $_l"
+	fi
+done
 tally_done

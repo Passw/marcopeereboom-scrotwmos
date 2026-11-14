@@ -1173,12 +1173,17 @@ byol_tpm(int rootfd)
  * alone; the VMs' taps join lan0 (/etc/qemu/bridge.conf).  Void's run
  * sources the conf in the service's directory, at each start: lan0 is
  * made once, the NIC found by its MAC whatever this kernel names it.
+ * dhcpcd is told lan0 only when lan0 is a bridge, up, with the NIC in
+ * it; else (no NIC of that MAC, a bridge that cannot be made) the NIC
+ * leaves it and dhcpcd runs on every link as before: the box keeps its
+ * network, its VMs have no lan0.
  */
 static const char	byol_dhcpcd_conf[] = "# scrotwmos: no ARP probe, "
     "no start delay.\n"
     "OPTS='-M -q -A --nodelay'\n"
     "# The wired uplink the install found (its MAC in lan0), in the bridge\n"
-    "# lan0 for the VMs (/etc/qemu/bridge.conf); dhcpcd on lan0 alone.\n"
+    "# lan0 for the VMs (/etc/qemu/bridge.conf); dhcpcd on lan0 alone when\n"
+    "# lan0 is up with the NIC in it, else on every link.\n"
     "if read -r mac < lan0 2>/dev/null; then\n"
     "\tnic=\n"
     "\tfor d in /sys/class/net/*; do\n"
@@ -1187,11 +1192,17 @@ static const char	byol_dhcpcd_conf[] = "# scrotwmos: no ARP probe, "
     "\t\t    nic=${d##*/}\n"
     "\tdone\n"
     "\tif [ -n \"$nic\" ]; then\n"
-    "\t\t[ -d /sys/class/net/lan0 ] ||\n"
+    "\t\t[ -d /sys/class/net/lan0/bridge ] ||\n"
     "\t\t    ip link add lan0 address \"$mac\" type bridge\n"
     "\t\tip link set \"$nic\" master lan0 up\n"
     "\t\tip link set lan0 up\n"
-    "\t\tOPTS=\"$OPTS lan0\"\n"
+    "\t\tfl=$(cat /sys/class/net/lan0/flags 2>/dev/null)\n"
+    "\t\tif [ -d \"/sys/class/net/lan0/brif/$nic\" ] &&\n"
+    "\t\t    [ \"${fl%[13579bdf]}\" != \"$fl\" ]; then\n"
+    "\t\t\tOPTS=\"$OPTS lan0\"\n"
+    "\t\telse\n"
+    "\t\t\tip link set \"$nic\" nomaster 2>/dev/null\n"
+    "\t\tfi\n"
     "\tfi\n"
     "fi\n";
 
