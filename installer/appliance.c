@@ -497,8 +497,9 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	/*
 	 * A network: the net VM takes the NICs (net_uplink = auto), an A/B
 	 * world's and the decoy's, whose nat VM it routes; the rescue world's
-	 * is the dom0's lease, on a USB adapter alone, as the dom0 drives no
-	 * PCI NIC.
+	 * is the dom0's lease, which finds no NIC: the dom0 kernel has no NIC
+	 * driver, PCI or USB (kernel/host.fragment), so rescue updates by
+	 * stick.
 	 */
 	if (strcmp(ans->network, "dhcp") == 0)
 		fputs(strcmp(w->kind, "rescue") != 0 ?

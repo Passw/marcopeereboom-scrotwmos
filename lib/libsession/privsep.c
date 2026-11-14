@@ -8077,10 +8077,10 @@ monitor_dhcp_tick(void)
 		monitor_dhcp_closed = 1;
 	}
 	/*
-	 * No NIC to take (-2) is said once: the dom0 drives no PCI NIC, the
-	 * net VM's, so here, rescue's,
-	 * only a USB adapter gives a network; the stick updates.  A failure
-	 * on one backs off.
+	 * No NIC to take (-2) is said once: the dom0 kernel has no NIC
+	 * driver, PCI or USB (kernel/host.fragment); a PCI NIC is the net
+	 * VM's (open-questions.html #open-devroute).  The stick updates.  A
+	 * failure on one backs off.
 	 */
 	switch (net_dhcp_start(&monitor_dhcp, NULL, monitor_dhcp_maxidx)) {
 	case -1:
@@ -8089,7 +8089,7 @@ monitor_dhcp_tick(void)
 	case -2:
 		if (!monitor_dhcp_nonic)
 			warnx("monitor: dhcp: no NIC the dom0 drives: no "
-			    "network here; a USB adapter, or update by stick");
+			    "network here; update by stick");
 		monitor_dhcp_nonic = 1;
 		break;
 	}
