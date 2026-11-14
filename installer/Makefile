@@ -99,12 +99,13 @@ all: $(PROG)
 # Every source but appliance.c compiled once, into objects every swmtool
 # shares (swmtool, swmtool-test, swmtool-nokey, the release's and the
 # media's); appliance.c, the one that reads the key, compiled per binary
-# beside it with that binary's key.
+# beside it with that binary's key, as is its device table (fwmap.c).
 OBJDIR = $(B)/obj
 COMMON_SRCS = $(filter-out appliance.c,$(SRCS))
 COMMON_OBJS = $(addprefix $(OBJDIR)/,$(notdir $(COMMON_SRCS:.c=.o))) \
-	$(OBJDIR)/fwmap.o $(SIG_OBJS)
+	$(SIG_OBJS)
 APP_OBJ = $(PROG).appliance.o
+FWMAP_OBJ = $(PROG).fwmap.o
 vpath %.c ../lib/libswm ../lib/libcompat ../lib/libsession ../lib/libdigest \
 	../lib/libtpm \
 	../lib/libsignify
@@ -116,8 +117,8 @@ $(APP_OBJ): CFLAGS += $(KEY_CFLAGS)
 $(APP_OBJ): appliance.c $(PROG).release FORCE | $(PROGDIR)
 	$(call if_changed,cc)
 cmd_ld = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(COMMON_OBJS) $(APP_OBJ) \
-	$(KEYSLIB) $(LDLIBS)
-$(PROG): $(COMMON_OBJS) $(APP_OBJ) $(KEYSLIB) FORCE | $(PROGDIR)
+	$(FWMAP_OBJ) $(KEYSLIB) $(LDLIBS)
+$(PROG): $(COMMON_OBJS) $(APP_OBJ) $(FWMAP_OBJ) $(KEYSLIB) FORCE | $(PROGDIR)
 	$(call if_changed,ld)
 cmd_cc_sig = $(CC) $(SIGVCFLAGS) -c -o $@ $<
 $(OBJDIR)/sig_%.o: $(SIGDIR)/%.c FORCE | $(OBJDIR)
@@ -128,31 +129,32 @@ $(OBJDIR):
 	mkdir -p $@
 
 # The device table firmware.c picks by (firmware.h), from the host
-# kernel's build and the net VM kernel's (scripts/mkfwmap.sh): made again
-# every make, replaced only when its bytes change.  No host build: an
-# empty table, and swmtool says so -- unless FWMAP_REQUIRE (the release's
-# and the media's swmtool), which must have it.
-FWMAP_KOBJ = $(BUILDDIR)/kernel/obj/host
-FWMAP_NETVM = $(BUILDDIR)/kernel/obj/netvm
-FWMAP_C = $(B)/fwmap.c
-$(FWMAP_C): fwmap-stamp | $(OBJDIR)
-	@if [ -s $(FWMAP_KOBJ)/modules.builtin.modinfo ] && \
+# kernel's build and the net VM kernel's the caller names (FWMAP_KOBJ,
+# FWMAP_NETVM; scripts/mkfwmap.sh): made again every make, replaced only
+# when its bytes change, each make's written under a name of its own:
+# regress's makes, at once, make swmtool-test.  None named: an empty
+# table, and swmtool says so -- unless FWMAP_REQUIRE (the release's and
+# the media's swmtool, the one that names them), which must have it.
+# The tree's swmtools name none, so their table is never that of the
+# kernels a run builds while they are made.
+FWMAP_C = $(PROG).fwmap.c
+$(FWMAP_C): fwmap-stamp | $(PROGDIR)
+	@t=$@.$$$$; trap "rm -f $$t" EXIT; \
+	if [ -s $(FWMAP_KOBJ)/modules.builtin.modinfo ] && \
 	    [ -s $(FWMAP_NETVM)/modules.builtin.modinfo ]; then \
 		sh ../scripts/mkfwmap.sh $(FWMAP_KOBJ)/modules.builtin.modinfo \
 		    "$$(cat $(FWMAP_KOBJ)/include/config/kernel.release)" \
-		    $@.new $(FWMAP_NETVM)/modules.builtin.modinfo >/dev/null; \
+		    $$t $(FWMAP_NETVM)/modules.builtin.modinfo >/dev/null; \
 	elif [ -n "$(FWMAP_REQUIRE)" ]; then \
 		echo "swmtool: no $(FWMAP_KOBJ) or $(FWMAP_NETVM)" \
 		    "modules.builtin.modinfo (make kernel kernel-host): no" \
 		    "device table" >&2; exit 1; \
 	else \
-		sh ../scripts/mkfwmap.sh -e $@.new; \
-	fi
-	@cmp -s $@.new $@ 2>/dev/null || mv $@.new $@
-	@rm -f $@.new
+		sh ../scripts/mkfwmap.sh -e $$t; \
+	fi && { cmp -s $$t $@ 2>/dev/null || mv $$t $@; }
 fwmap-stamp:
-$(OBJDIR)/fwmap.o: cmd_cc = $(CC) $(CFLAGS) -c -o $@ $(FWMAP_C)
-$(OBJDIR)/fwmap.o: $(FWMAP_C) firmware.h FORCE | $(OBJDIR)
+$(FWMAP_OBJ): cmd_cc = $(CC) $(CFLAGS) -c -o $@ $(FWMAP_C)
+$(FWMAP_OBJ): $(FWMAP_C) firmware.h FORCE | $(PROGDIR)
 	$(call if_changed,cc)
 
 # libkeys is the caller's to build (the top Makefile's libkeys, which
@@ -171,7 +173,8 @@ $(PROGDIR):
 
 clean:
 	rm -f $(PROG) $(PROG).release $(APP_OBJ) $(PROG).appliance.d \
-	    $(PROG).cmd $(APP_OBJ).cmd
+	    $(PROG).cmd $(APP_OBJ).cmd $(FWMAP_C) $(FWMAP_OBJ) \
+	    $(FWMAP_OBJ).cmd
 	rm -rf $(OBJDIR)
 
 .PHONY: all clean release-stamp fwmap-stamp
