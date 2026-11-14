@@ -737,71 +737,28 @@ cmd_nic(const char *addr)
 	return (0);
 }
 
+/*
+ * The commands by name alone: each command's arguments are in its own
+ * usage, said on its misuse, and in the manual, not copied here.
+ */
 static void
 usage(void)
 {
 	fprintf(stderr,
-	    "usage: swmtool survey [--json | --nic <address>]\n"
-	    "       swmtool plan [-B dom0|byol] [-o <file>]\n"
-	    "       swmtool install [--dry-run | --which-disk] [--force]\n"
-	    "                       [--allow-real-disk]\n"
-	    "                       [--passphrase-file <file>]\n"
-	    "                       [--passwords <file>] [--batch]\n"
-	    "                       [--log <file>]\n"
-	    "                       <answer-file>\n"
-	    "       swmtool fill root | byol | home | share ...\n"
-	    "       swmtool update [--force] [--passwords <file>]\n"
-	    "                      [--esp <dev>] [--repo <url>]\n"
-	    "                      [--kernels <dir|url>] [<release>]\n"
-	    "       swmtool update-boot [--force] [--passwords <file>]\n"
-	    "                           [--esp <dev>] [<release>]\n"
-	    "       swmtool add [--passwords <file>] [--esp <dev>]\n"
-	    "                   [--repo <url>] [--session <name>] <user>\n"
-	    "                   <pkg> ...\n"
-	    "       swmtool update-root [--passwords <file>] [--esp <dev>]\n"
-	    "                           [--repo <url>] [--kernels <dir|url>]\n"
-	    "                           <user>\n"
-	    "       swmtool open [--rw] [--point <n>] "
-	    "[--passwords <file>]\n"
-	    "                    [--esp <dev>] <user>\n"
-	    "       swmtool close <user>\n"
-	    "       swmtool points [--passwords <file>] [--esp <dev>] <user>\n"
-	    "       swmtool unlock [--passwords <file>] [--esp <dev>] <user>\n"
-	    "       swmtool passwd [--passwords <file>] [--esp <dev>]\n"
-	    "       swmtool preboot make <esp> <user> <luks-device>\n"
-	    "       swmtool preboot passwd [--esp <dir>] [--luks <dev>] "
-	    "<user>\n"
-	    "       swmtool preboot tpm on|off|seal [--esp <dir>]\n"
-	    "       swmtool firmware scan [--repo <url>]\n"
-	    "       swmtool firmware refresh [--repo <url>] "
-	    "[--passwords <file>]\n"
-	    "                        [--esp <dev>]\n"
-	    "       swmtool session [--passwords <file>] [--esp <dev>]\n"
-	    "                       [--repo <url>] [--release <dir>] "
-	    "[list | dump]\n"
-	    "       swmtool place init [--passwords <file>] [--esp <dev>] "
-	    "[<at>]\n"
-	    "                          <user> <place> <path>\n"
-	    "       swmtool place show [--passwords <file>] [--esp <dev>] "
-	    "<user>\n"
-	    "       swmtool place list [--passwords <file>] [<at>] <place> "
-	    "<path> <user>\n"
-	    "       swmtool place open [--passwords <file>] [--store <dir>] "
-	    "[<at>]\n"
-	    "                          <hour> <place> <path> <user>\n"
-	    "         <place>: a disk, nfs:<IP>:/<export> or "
-	    "smb://<account>@<IP>/<share>\n"
-	    "         <at>: a disk's [--uuid <uuid>]; a network's --tap <tap> "
-	    "--ip <ip=>\n"
-	    "               [--account <file>]\n"
-	    "       swmtool share [--passwords <file>] [--esp <dev>]\n"
-	    "                     join|part <user> <session>\n"
-	    "       swmtool world [--passwords <file>] [--new <file>] "
-	    "[--esp <dev>]\n"
-	    "                     [--repo <url>]\n"
-	    "       swmtool release sign {-r | -i} -s key.sec -p key.pub\n"
-	    "                            -v version -d date -o out kernel\n"
+	    "usage: swmtool <command> [<argument> ...]\n"
+	    "  <command>: survey, plan, install, fill, update, update-boot, "
+	    "add,\n"
+	    "             update-root, open, close, points, unlock, passwd, "
+	    "preboot,\n"
+	    "             firmware, session, place, share, world, release\n"
+	    "a command's usage: on its misuse, and in man swmtool\n"
 	    "swmtool help: what each command does\n");
+}
+
+static void
+survey_usage(void)
+{
+	fprintf(stderr, "usage: swmtool survey [--json | --nic <address>]\n");
 }
 
 /*
@@ -824,8 +781,11 @@ help(void)
 	    "  points USER               USER's home's points, by the hour\n"
 	    "  place init USER PLACE PATH  a backup place for USER's home: "
 	    "a disk, NFS or SMB\n"
+	    "  place show USER           where USER's place is, or none\n"
 	    "  place list PLACE PATH USER  the place's copies, by the hour\n"
 	    "  place open HOUR PLACE PATH USER  a copy at /mnt/USER/place\n"
+	    "  place restore HOUR PLACE PATH USER  in rescue: USER's home "
+	    "back from a copy\n"
 	    "  passwd                    change a world's password\n"
 	    "  preboot passwd USER       byol: change its one password, the "
 	    "login's, the boot's\n"
@@ -841,6 +801,15 @@ help(void)
 	    "  firmware scan|refresh     the firmware this machine needs; "
 	    "fetch it\n"
 	    "  survey [--json]           what this machine has\n"
+	    "  plan [-B dom0|byol]       the install's questions, the answers "
+	    "a plan\n"
+	    "  install PLAN              lay down what PLAN describes\n"
+	    "  fill root|byol|home|...   install's step: a root, a home, a "
+	    "share\n"
+	    "  preboot tpm ready         install's step: byol's TPM slot, "
+	    "nothing sealed\n"
+	    "  release sign              sign a kernel or the stub as a "
+	    "release\n"
 	    "  update-boot [RELEASE]     the boot image alone\n"
 	    "  update-root USER          USER's packages alone\n"
 	    "Most take --passwords FILE, --esp DEV and --repo URL; "
@@ -889,12 +858,12 @@ main(int argc, char **argv)
 			    i + 1 < argc && survey_sys_ok())
 				sysroot = argv[++i];
 			else {
-				usage();
+				survey_usage();
 				return (2);
 			}
 		}
 		if (nic != NULL && want_json) {
-			usage();
+			survey_usage();
 			return (2);
 		}
 		return (nic != NULL ? cmd_nic(nic) : cmd_survey());

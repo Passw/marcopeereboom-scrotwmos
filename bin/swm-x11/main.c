@@ -488,9 +488,10 @@ static void
 usage(void)
 {
 	fprintf(stderr,
-	    "usage: swm-x11 [-c file] [-d] [-v]\n"
+	    "usage: swm-x11 [-c file] [-d] [-h] [-v]\n"
 	    "        -c FILE        load configuration file\n"
 	    "        -d             enable debug mode and logging to stderr\n"
+	    "        -h             display this usage and exit\n"
 	    "        -v             display version information and exit\n");
 	exit(1);
 }

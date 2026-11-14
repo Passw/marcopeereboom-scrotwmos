@@ -117,16 +117,6 @@
  * cannot set up ends it with a code of its own, 5 to 8 (vmm_exit.h); a
  * device error and the host's request for the device end a running
  * guest with 9 and 10.
- *
- * usage: swm-vmm [-d blobdir] [-F flavor]
- *                [-k fd [-B] [-K sha256] [-i fd [-I sha256]]]
- *                [-t seconds] [-b fd] [-p [-r fd]] [-M fd] [-m bytes]
- *                [-c vcpus]
- *                [-G path [-R fd [-E fd]]] [-u name:uid:gid]
- *                [-C fd -V fd [-V fd ...] -A addr[,addr...]]
- *                [[-f fd] [-s fd -g gid [-S peers]] [-n fd [-N ip]]
- *                 [-Q fd] |
- *                 -T fd [-D resolver] [-P servers] | -W fd]
  */
 
 #include "vmm/vmm.h"
@@ -921,7 +911,8 @@ main(int argc, char **argv)
 			    " [-c vcpus] [-G path [-R fd [-E fd]]]"
 			    " [-u name:uid:gid]"
 			    " [-C fd -V fd [-V fd ...] -A addr[,addr...] [-U]]"
-			    " [[-f fd] [-s fd -g gid] [-n fd [-N ip]] |"
+			    " [[-f fd] [-s fd -g gid [-S peers]] [-n fd [-N ip]]"
+			    " [-Q fd] |"
 			    " -T fd [-D resolver] [-P servers] |"
 			    " -W fd [-Y n:fd:fd:fd ...]]");
 		}

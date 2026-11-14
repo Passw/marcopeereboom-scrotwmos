@@ -38,7 +38,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=30
+PLAN=31
 
 [ $# -eq 1 ] || { echo "usage: test_vmm_args.sh swm-vmm" >&2; exit 1; }
 VMM=$1
@@ -94,6 +94,8 @@ refused "-C and -V one descriptor" "-C 7 and -V 7 name the same file" \
 # -X, a mode of a VMM with a whole GPU and no DMA map, is gone: a usage
 # error, as any option the VMM does not take.
 refused "-X: not an option" "usage: swm-vmm" -X -C 7 -V 8 -A "$FN" -f 9
+refused "the usage names -S and -Q" \
+    "[-s fd -g gid [-S peers]] [-n fd [-N ip]] [-Q fd] |" -X
 
 # The backup VM: a bus, nothing of a screen; its read-only disk its own,
 # a descriptor open read-only.

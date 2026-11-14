@@ -429,7 +429,7 @@ else
 	    "$(id -u):$(id -g)" > "$WORK/bare.log" 2>&1
 	if [ "$(find "$WORK/bare" -type f -size +0)" = \
 	    "$WORK/bare/swmtool" ] &&
-	    grep -q '^usage: swmtool survey' "$WORK/bare.log"; then
+	    grep -q '^usage: swmtool <command>' "$WORK/bare.log"; then
 		pass "swmtool runs in a root that holds it alone"
 	else
 		sed 's/^/    /' "$WORK/bare.log"
