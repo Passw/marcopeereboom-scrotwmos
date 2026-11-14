@@ -41,6 +41,7 @@
 
 #include "installer/vm.h"
 
+#include <sys/fsuid.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -409,20 +410,27 @@ sv_link(const char *dir, const char *link)
 	return (0);
 }
 
-/* A unix socket at path, connected.  fd, or -1 (errno). */
+/*
+ * A unix socket at path, connected.  fd, or -1 (errno).
+ *
+ * path is in VM_RUN/<name>, the vm user's: qemu, that user, may swap
+ * any name there for a symlink, and connect(2) follows one, so a check
+ * of the path before it (lstat) proves nothing.  Root connects as the
+ * vm user instead: its fs ids that user's (setfsuid, setfsgid, which
+ * drop root's DAC override while they are not 0), its groups that
+ * user's alone, for the connect, then root's again.  A symlink swapped
+ * in reaches only a socket the vm user may reach, never root's.  Not
+ * root: its own ids, which a symlink lends nothing.
+ */
 static int
 sock_open(const char *path)
 {
-	struct sockaddr_un	sun;
-	struct stat		sb;
-	int			fd;
+	struct sockaddr_un	 sun;
+	gid_t			*was = NULL;
+	uid_t			 uid;
+	gid_t			 gid;
+	int			 fd, n = 0, rc, e;
 
-	if (lstat(path, &sb) != 0)
-		return (-1);
-	if (!S_ISSOCK(sb.st_mode)) {
-		errno = ENOTSOCK;
-		return (-1);
-	}
 	memset(&sun, 0, sizeof(sun));
 	sun.sun_family = AF_UNIX;
 	if (strlcpy(sun.sun_path, path, sizeof(sun.sun_path)) >=
@@ -430,10 +438,40 @@ sock_open(const char *path)
 		errno = ENAMETOOLONG;
 		return (-1);
 	}
+	if (geteuid() == 0) {
+		if (vm_user(&uid, &gid) != 0) {
+			errno = EPERM;
+			return (-1);
+		}
+		if ((n = getgroups(0, NULL)) < 0 ||
+		    (was = calloc((size_t)n + 1, sizeof(*was))) == NULL ||
+		    getgroups(n, was) != n || setgroups(1, &gid) != 0) {
+			free(was);
+			return (-1);
+		}
+		(void)setfsgid(gid);
+		(void)setfsuid(uid);
+	}
 	if ((fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)) < 0)
-		return (-1);
-	if (connect(fd, (struct sockaddr *)&sun, sizeof(sun)) != 0) {
-		(void)close(fd);
+		rc = -1;
+	else if (was != NULL && ((uid_t)setfsuid(uid) != uid ||
+	    (gid_t)setfsgid(gid) != gid)) {
+		rc = -1;
+		errno = EPERM;
+	} else
+		rc = connect(fd, (struct sockaddr *)&sun, sizeof(sun));
+	e = errno;
+	if (was != NULL) {
+		(void)setfsuid(0);
+		(void)setfsgid(getegid());
+		if (setgroups((size_t)n, was) != 0)
+			err(1, "setgroups");
+		free(was);
+	}
+	if (rc != 0) {
+		if (fd >= 0)
+			(void)close(fd);
+		errno = e;
 		return (-1);
 	}
 	return (fd);
