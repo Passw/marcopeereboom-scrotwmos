@@ -3579,7 +3579,7 @@ $(ROOT_OK)/test_byol_lan0: $(B)/runbox test_byol_lan0.sh tally.sh $(B)/dhcp_serv
 	@echo ""
 	@touch $@
 
-$(ROOT_OK)/test_vm_boot: $(B)/runbox test_vm_boot.sh tally.sh $(B)/vm_guest_init \
+$(ROOT_OK)/test_vm_boot: $(B)/runbox test_vm_boot.sh tally.sh $(B)/vm_guest_init $(B)/dhcp_serve \
     $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
 	@echo "=== Running swmtool vm end to end (a guest from its YAML, qemu, runit) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_vm_boot.sh $(B)

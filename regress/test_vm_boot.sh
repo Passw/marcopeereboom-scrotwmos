@@ -21,11 +21,12 @@
 # host's kernel and vm_guest_init, the modules it needs unpacked beside
 # it; its disk counts its boots.  All of it in mount, PID and net
 # namespaces of the test's own: tmpfs over /etc/sv, /var/lib and /run,
-# a vm user in a passwd and group bound over the host's, the test's own
-# runsvdir on /var/service, this tree's swmtool, copied, as the installed
-# one (a tmpfs on /usr/local/bin), which the services run.  The host's
-# files, services and network are not touched; the guest's network is
-# qemu's user mode.
+# an overlay on /etc, a vm user in a passwd and group bound over the
+# host's, the test's own runsvdir on /var/service, this tree's swmtool,
+# copied, as the installed one (a tmpfs on /usr/local/bin), which the
+# services run.  The host's files, services and network are not
+# touched; the guests' networks are qemu's user mode and a bridge of
+# the test's own.
 #
 #   start      swmtool vm start: up, its pid qemu's (vm-t1), the vm user's
 #   list       name, state up, that pid, an uptime
@@ -40,11 +41,17 @@
 #   temp       --temp: up as temp, the guest writes, the disk after it as
 #	       before, its service gone after it stops
 #   refused    a YAML with a map under a key: file:line, nothing started
+#   lan0       a bridge in the test's net namespace, bridge.conf allowing
+#	       it on an overlay of /etc (the helper reads
+#	       /etc/qemu/bridge.conf alone), t3 with a bridge netdev and its
+#	       own MAC: its tap in lan0 by qemu-bridge-helper, the guest's
+#	       DHCP lease from dhcp_serve on lan0; no setuid helper, a skip
 #   runit      sv force-stop, as the box's stage 3: control/t's QMP
 #	       system_powerdown, the guest's power button, qemu ended by
 #	       it, no TERM; down
-#   enable     enable: no down file, nothing started; disable: down again;
-#	       a YAML with snapshot refused
+#   enable     enable: no down file, nothing started; a fresh runsvdir, as
+#	       a boot: t1 enabled starts, t2 enabled then disabled does
+#	       not; disable: down again; a YAML with snapshot refused
 #
 # usage: sh test_vm_boot.sh [builddir]  (root)
 
@@ -58,6 +65,7 @@ KV=$(uname -r)
 KERNEL=/boot/vmlinuz-$KV
 VMUID=64123
 VD=/var/lib/scrotwmos/vm
+HELPER=/usr/libexec/qemu-bridge-helper
 
 # Wait till the serial log says the guest's ready line, n of them.
 ready() {
@@ -82,6 +90,9 @@ if [ "${2:-}" = inner ]; then
 	W=$3
 	R=$W/res
 	mount --make-rprivate /
+	# /etc an overlay, its writes the test's: /etc/qemu/bridge.conf
+	mkdir -p "$W/etc.up" "$W/etc.work"
+	mount -t overlay overlay -o lowerdir=/etc,upperdir="$W/etc.up",workdir="$W/etc.work" /etc
 	mount -t tmpfs tmpfs /run
 	mount -t tmpfs tmpfs /etc/sv
 	mount -t tmpfs tmpfs /var/lib
@@ -118,8 +129,16 @@ if [ "${2:-}" = inner ]; then
 	EOF
 	printf 'm: 256\ndrive:\n  file: t1.img\n' > "$VD/bad.yaml"
 	printf 'm: 256\nsnapshot:\n' > "$VD/tmp.yaml"
+	sed 's/t1/t2/g' "$VD/t1.yaml" > "$VD/t2.yaml"
+	cp "$VD/t1.img" "$VD/t2.img"
+	chown "$VMUID:$VMUID" "$VD/t2.img"
+	sed 's/t1/t3/g; s/^append: .*/& dhcp/; s/^netdev: .*/netdev: bridge,id=n0,br=lan0/; s/^device: .*/device: virtio-net-pci,netdev=n0,mac=52:54:00:12:34:03,romfile=/' \
+	    "$VD/t1.yaml" > "$VD/t3.yaml"
+	cp "$VD/t1.img" "$VD/t3.img"
+	chown "$VMUID:$VMUID" "$VD/t3.img"
 	PATH=/usr/bin:/usr/sbin:/bin:/sbin runsvdir -P /var/service \
 	    > "$W/runsvdir.log" 2>&1 &
+	RSD=$!
 
 	# start
 	"$SWMTOOL" vm start t1 > "$W/start.out" 2>&1
@@ -214,6 +233,34 @@ if [ "${2:-}" = inner ]; then
 	[ -e /etc/sv/vm-bad ] || [ -e /var/service/vm-bad ] ||
 	    echo "BADNONE=yes" >> "$R"
 
+	# lan0: a bridge in this net namespace, bridge.conf allowing it
+	# (the overlay's /etc), t3's tap from qemu-bridge-helper, the
+	# guest's lease from dhcp_serve on lan0
+	if [ -u "$HELPER" ]; then
+		mkdir -p /etc/qemu
+		echo "allow lan0" > /etc/qemu/bridge.conf
+		ip link set lo up
+		ip link add lan0 type bridge && ip link set lan0 up &&
+		    echo "BRIDGE=yes" >> "$R"
+		"$B/dhcp_serve" lan0 ok 3600 90 > "$W/serve.log" 2>&1 &
+		DS=$!
+		rm -f /run/vm/t3/serial.log
+		"$SWMTOOL" vm start t3 > "$W/start3.out" 2>&1
+		echo "BRSTART=$?" >> "$R"
+		_i=0
+		while [ "$_i" -lt 600 ] && ! grep -aqs "vm_guest_init: lease" \
+		    /run/vm/t3/serial.log; do
+			sleep 0.1
+			_i=$((_i + 1))
+		done
+		cp /run/vm/t3/serial.log "$W/serial3.log" 2>/dev/null
+		echo "BRIF=$(ip -o link show master lan0 2>/dev/null |
+		    awk -F': ' '{ printf "%s", $2 }')" >> "$R"
+		"$SWMTOOL" vm stop t3 > "$W/stop3.out" 2>&1
+		kill "$DS" 2> /dev/null
+		wait "$DS" 2> /dev/null
+	fi
+
 	# runit's TERM, as the box's stage 3 sends it (06-vm.sh): control/t's
 	# power button, qemu ended by the guest, no TERM
 	rm -f /run/vm/t1/serial.log
@@ -232,24 +279,48 @@ if [ "${2:-}" = inner ]; then
 	[ -e /etc/sv/vm-t1/down ] || echo "NODOWN=yes" >> "$R"
 	sleep 1
 	"$SWMTOOL" vm list > "$W/list5.out" 2>&1
+	# a boot: t2 enabled then disabled, a fresh runsvdir; t1 starts,
+	# t2 does not
+	"$SWMTOOL" vm enable t2 > "$W/enable2.out" 2>&1 &&
+	    "$SWMTOOL" vm disable t2 >> "$W/enable2.out" 2>&1 &&
+	    [ -L /var/service/vm-t2 ] && [ -e /etc/sv/vm-t2/down ] &&
+	    echo "T2LAID=yes" >> "$R"
+	kill -HUP "$RSD"
+	wait "$RSD"
+	_i=0
+	while [ "$_i" -lt 100 ] && { sv status /var/service/vm-t1 ||
+	    sv status /var/service/vm-t2; } > /dev/null 2>&1; do
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	"$SWMTOOL" vm list > "$W/list7.out" 2>&1
+	rm -f /run/vm/t1/serial.log
+	PATH=/usr/bin:/usr/sbin:/bin:/sbin runsvdir -P /var/service \
+	    >> "$W/runsvdir.log" 2>&1 &
+	RSD=$!
+	ready 1 && echo "READY6=yes" >> "$R"
+	"$SWMTOOL" vm list > "$W/list8.out" 2>&1
+	[ -e /run/vm/t2 ] || echo "T2NONE=yes" >> "$R"
 	"$SWMTOOL" vm disable t1 > "$W/disable.out" 2>&1
 	echo "DISABLE=$?" >> "$R"
 	[ -e /etc/sv/vm-t1/down ] && echo "DOWN=yes" >> "$R"
 	"$SWMTOOL" vm enable tmp > "$W/enabletmp.out" 2>&1
 	echo "ENABLETMP=$?" >> "$R"
+	"$SWMTOOL" vm stop t1 > "$W/stop6.out" 2>&1
 	exit 0
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=20
+PLAN=22
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 for _p in unshare qemu-system-x86_64 runsvdir modprobe zstd cpio sha256sum \
-    script; do
+    script ip sv; do
 	command -v "$_p" > /dev/null 2>&1 || skip "no $_p"
 done
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 [ -x "$B/vm_guest_init" ] || skip "vm_guest_init not built"
+[ -x "$B/dhcp_serve" ] || skip "dhcp_serve not built"
 [ -r "$KERNEL" ] || skip "no $KERNEL to boot"
 [ -f "/lib/modules/$KV/modules.dep" ] || skip "no /lib/modules/$KV"
 
@@ -267,7 +338,7 @@ G=$W/guest
 mkdir -p "$G/dev" "$G/lib"
 cp "$B/vm_guest_init" "$G/init"
 : > "$G/modules.list"
-for _m in virtio_pci virtio_console virtio_blk button evdev; do
+for _m in virtio_pci virtio_console virtio_blk virtio_net button evdev; do
 	modprobe -S "$KV" --show-depends "$_m" 2>/dev/null |
 	    sed -n 's/^insmod \([^ ]*\).*/\1/p'
 done | awk '!seen[$0]++' | while read -r _f; do
@@ -422,6 +493,19 @@ else
 	cat "$W/bad.out"
 	fail "refused: ${BAD:-?}"
 fi
+# lan0
+if [ ! -u "$HELPER" ]; then
+	skip_note "lan0: no setuid $HELPER (qemu-common)" 1
+elif [ "${BRIDGE:-}" = yes ] && [ "${BRSTART:-}" = 0 ] &&
+    [ -n "${BRIF:-}" ] &&
+    grep -aq "vm_guest_init: lease 10.9.0.50 on " "$W/serial3.log" &&
+    grep -q "REQUEST -> ACK 10.9.0.50" "$W/serve.log"; then
+	pass "lan0: t3's tap ($BRIF) in it by qemu-bridge-helper, its lease 10.9.0.50"
+else
+	cat "$W/start3.out" "$W/serve.log" 2>/dev/null
+	tail -10 "$W/serial3.log" 2>/dev/null
+	fail "lan0: bridge ${BRIDGE:-no}, start ${BRSTART:-?}, taps '${BRIF:-}', no lease"
+fi
 # runit's TERM
 if [ "${READY5:-}" = yes ] && [ "${SVSTOP:-}" = 0 ] &&
     grep -q "vm_guest_init: power button" "$W/serial5.log" &&
@@ -445,6 +529,17 @@ if [ "${ENABLE:-}" = 0 ] && [ "${NODOWN:-}" = yes ] &&
 else
 	cat "$W/enable.out" "$W/list5.out"
 	fail "enable: ${ENABLE:-?}"
+fi
+if [ "${T2LAID:-}" = yes ] && [ "${READY6:-}" = yes ] &&
+    awk '$1 == "t1" && $2 == "down" { a = 1 } $1 == "t2" && $2 == "down" { b = 1 }
+    END { exit !(a && b) }' "$W/list7.out" &&
+    awk '$1 == "t1" && $2 == "up" && $3 ~ /^[0-9]+$/ { a = 1 }
+    $1 == "t2" && $2 == "down" { b = 1 } END { exit !(a && b) }' \
+    "$W/list8.out" && [ "${T2NONE:-}" = yes ]; then
+	pass "enable: a fresh runsvdir (a boot) starts t1, not the disabled t2"
+else
+	cat "$W/enable2.out" "$W/list7.out" "$W/list8.out"
+	fail "enable: a boot: t1 ${READY6:-not} up, t2 laid ${T2LAID:-no}, run dir ${T2NONE:-there}"
 fi
 if [ "${DISABLE:-}" = 0 ] && [ "${DOWN:-}" = yes ] &&
     [ "${ENABLETMP:-}" = 1 ] &&
