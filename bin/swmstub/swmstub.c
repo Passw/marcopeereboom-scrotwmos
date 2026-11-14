@@ -17,18 +17,17 @@
 /*
  * swmstub: the scrotwmos M6 appliance boot stub.
  *
- * The signed, measured EFI stub that will prompt username + password,
- * unwrap keys.wrap, derive a per-world boot blob's filename and key,
- * authenticate-and-decrypt it, and chainload it -- with no filesystem
- * code of its own (it reads files off the ESP FAT through the firmware).
+ * The EFI stub that prompts username + password, unwraps keys.wrap,
+ * derives a per-world boot blob's filename and key, authenticates and
+ * decrypts it, and chainloads it -- with no filesystem code of its own
+ * (it reads files off the ESP FAT through the firmware).
  *
- * The credential prompt: username (echoed) and password
- * (no echo, the OpenBSD getpass idiom), read off the firmware console.
+ * The credential prompt reads username (echoed) and password (no echo,
+ * the OpenBSD getpass idiom) off the firmware console.
  * Pre-ExitBootServices there is no mlock, no dumpable flag, no process
  * teardown to lean on, so the whole secret discipline reduces to one
  * rule: the password lives in a single buffer and is wiped the instant
- * we are done with it.  The crypto that consumes it lands in a later
- * slice; here we prove capture and the wipe.
+ * we are done with it.
  *
  * One residual we cannot close and do not pretend to: the firmware's own
  * console input implementation buffered every keystroke in its memory,
