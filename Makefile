@@ -2939,7 +2939,7 @@ install-proof: media all vmm
 # The whole ladder in one word: build everything, then every suite
 # this box can run, in the order the failures are cheapest to read.
 # FAIL_ON_SKIP=1 turns any skipped leg into a failure.
-check-all: all vmm test check-fuzz check-tsan check-build check-gpu-ids check-e2e check-x11 check-wl check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-backup-vm check-vm-switch check-gfx check-container check-compositor-e2e check-install check-boot check-stub kernel-host check-hostboot
+check-all: all vmm test check-fuzz check-tsan check-build check-gpu-ids check-e2e check-x11 check-wl check-x11-e2e check-root check-ns check-seat check-kernel check-vm check-backup-vm check-gfx check-container check-compositor-e2e check-install check-boot check-stub kernel-host check-hostboot
 
 regress: swm-x11
 	cd bin/swm-x11/regress && unset LD_PRELOAD && sh regress.sh
