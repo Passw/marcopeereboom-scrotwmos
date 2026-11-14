@@ -1498,6 +1498,50 @@ test_shm_direction(void)
 }
 
 /*
+ * scrotwmd sends SHM_CREATE, its memfd beside it, before it reads
+ * anything; a ping sent then gets its PONG after that message.
+ */
+static void
+test_ping_after_unasked(void)
+{
+	struct bus_conn	cli, srv;
+	struct bus_msg	msg;
+	int		sv[2], pfd[2];
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		return;
+	if (pipe(pfd) != 0) {
+		close(sv[0]);
+		close(sv[1]);
+		return;
+	}
+	bus_conn_init(&cli, sv[0], BUS_ROLE_COMPOSITOR);
+	bus_conn_init(&srv, sv[1], BUS_ROLE_SESSION);
+	cli.handshake_done = srv.handshake_done = 1;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_SHM_CREATE;
+	msg.hdr.len = sizeof(msg.u.shm_create);
+	msg.u.shm_create.shm_id = 1;
+	msg.u.shm_create.size = 4096;
+	tally_check(bus_conn_send_fd(&srv, &msg, pfd[0]) == 0,
+	    "ping: SHM_CREATE sent first");
+	memset(&msg, 0, sizeof(msg));
+	msg.hdr.type = BUS_MSG_PONG;
+	tally_check(bus_conn_send(&srv, &msg) == 0, "ping: PONG queued");
+
+	tally_check(bus_conn_ping(&cli) == 0,
+	    "ping: PONG found past SHM_CREATE");
+	tally_check(bus_conn_recv(&srv, &msg) == 0 &&
+	    msg.hdr.type == BUS_MSG_PING, "ping: peer got the PING");
+
+	close(pfd[0]);
+	close(pfd[1]);
+	close(sv[0]);
+	close(sv[1]);
+}
+
+/*
  * recv_nb must recover after rejecting an invalid message.
  * Write garbage type, verify -1, then write valid PING, verify 0.
  */
@@ -2277,7 +2321,7 @@ main(void)
 	int		sv[2];
 	int		status;
 
-	tally_plan(206);
+	tally_plan(210);
 	fprintf(stderr, "--- test_bus_conn ---\n");
 	/*
 	 * A peer that answers nothing must fail the run, not hang it —
@@ -2380,6 +2424,7 @@ main(void)
 	test_recv_fd_no_fd();
 	test_recv_fd_direction_closes_fd();
 	test_shm_direction();
+	test_ping_after_unasked();
 	test_fd_extra();
 	test_buf_fds();
 	test_buf_queue();

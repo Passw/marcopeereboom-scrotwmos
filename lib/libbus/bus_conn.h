@@ -166,8 +166,8 @@ int		bus_conn_hello_take(struct bus_conn *conn,
 int		bus_conn_handshake_server(struct bus_conn *conn);
 
 /*
- * Send a PING and wait for PONG.  Returns 0 on success,
- * -1 on error or unexpected response.
+ * Send a PING and wait for PONG; what the peer sends before it is
+ * read and dropped.  Returns 0 on success, -1 on error.
  */
 int		bus_conn_ping(struct bus_conn *conn);
 

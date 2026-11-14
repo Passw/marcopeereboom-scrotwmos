@@ -447,11 +447,11 @@ bus_conn_ping(struct bus_conn *conn)
 	if (bus_conn_send(conn, &msg) != 0)
 		return (-1);
 
-	if (bus_conn_recv(conn, &msg) != 0)
-		return (-1);
-
-	if (msg.hdr.type != BUS_MSG_PONG)
-		return (-1);
+	/* The peer talks unasked (scrotwmd's SHM_CREATE): read to the PONG. */
+	do {
+		if (bus_conn_recv(conn, &msg) != 0)
+			return (-1);
+	} while (msg.hdr.type != BUS_MSG_PONG);
 
 	return (0);
 }
