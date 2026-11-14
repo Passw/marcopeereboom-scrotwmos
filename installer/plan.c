@@ -562,7 +562,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	step_cmd(p, "encrypt the root (LUKS2, argon2id)",
 	    passphrase,
 	    "cryptsetup", "luksFormat", "--type", "luks2",
-	    "--pbkdf", "argon2id", "--iter-time", "5000",
+	    "--pbkdf", "argon2id", "--iter-time", INSTALL_ROOT_ITER_MS,
 	    "--cipher", "aes-xts-plain64", "--key-size", "512",
 	    "--uuid", luks_uuid, "--batch-mode", root, (char *)NULL);
 	step_mark_secret(p);

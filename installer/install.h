@@ -436,6 +436,11 @@ struct plan {
 /* The ESP's GPT name: esp restore finds a dead ESP beside its twin. */
 #define INSTALL_PART_ESP	"EFI System"
 #define INSTALL_LABEL_TWIN	"ESPTWIN"
+/*
+ * byol's root passphrase keyslot, argon2id at this many ms: luksFormat's,
+ * and preboot passwd's when it changes or gives the slot back.
+ */
+#define INSTALL_ROOT_ITER_MS	"5000"
 /* The install media's one partition (make install-media). */
 #define INSTALL_LABEL_MEDIA	"SWMINSTALL"
 

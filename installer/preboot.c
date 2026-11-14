@@ -277,12 +277,38 @@ disk_takes(const char *dev, const struct secret *k)
 	return (run_tool("the password on the disk", test, NULL) == 0);
 }
 
+/*
+ * The disk key sealed on the ESP (dirfd, its blob under master) into k,
+ * its memfd: what alone opens a root whose header came back from its
+ * stripped copy (swmtool.8, preboot passwd).  0, or -1.
+ */
+static int
+disk_key(int dirfd, const uint8_t *master, struct secret *k)
+{
+	char	 name[KEYS_BLOB_NAME_LEN + 1];
+	uint8_t	*b, *pt;
+	size_t	 len, ptlen;
+	int	 rc = -1;
+
+	if (keys_blob_name(master, KEYS_BLOB_DISK, NULL, name) != 0 ||
+	    (b = provision_read(dirfd, name, "the disk key", 1,
+	    KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD, &len)) == NULL)
+		return (-1);
+	if (keys_blob_open(master, name, b, len, &pt, &ptlen) == 0 &&
+	    ptlen == KEYS_DISK_KEY_LEN)
+		rc = secret_open(k, pt, ptlen);
+	explicit_bzero(b, len);
+	free(b);
+	return (rc);
+}
+
 static int
 preboot_passwd(const char *esp, const char *luks, const char *user)
 {
 	struct prov_sig	 sig;
 	struct keys_wrap kw;
 	struct secret	 ok = { -1, NULL, 0, "" }, nk = { -1, NULL, 0, "" };
+	struct secret	 dk = { -1, NULL, 0, "" };
 	char		 path[PATH_MAX], dev[PATH_MAX];
 	char		*old = NULL, *n1 = NULL, *n2 = NULL;
 	uint8_t		 mu[KEYS_MASTER_LEN], mr[KEYS_MASTER_LEN];
@@ -290,8 +316,9 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 	uint8_t		*in;
 	size_t		 wlen;
 	const char *const change[] = { "cryptsetup", "luksChangeKey",
-	    "--batch-mode", "--key-file", ok.path, dev, nk.path, NULL };
-	int		 dirfd = -1, held = 0, iu, ir, bad, on, rc = -1;
+	    "--batch-mode", "--pbkdf", "argon2id", "--iter-time",
+	    INSTALL_ROOT_ITER_MS, "--key-file", ok.path, dev, nk.path, NULL };
+	int		 dirfd = -1, held = 0, iu, ir, bad, on, bydk = 0, rc = -1;
 
 	if (geteuid() != 0) {
 		warnx("preboot passwd: as root (it writes the login's "
@@ -362,7 +389,8 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 	if (secret_open(&ok, (const uint8_t *)old, strlen(old)) != 0 ||
 	    secret_open(&nk, (const uint8_t *)n1, strlen(n1)) != 0)
 		goto out;
-	if (!(on = disk_takes(dev, &ok)) && !disk_takes(dev, &nk)) {
+	if (!(on = disk_takes(dev, &ok)) && !disk_takes(dev, &nk) &&
+	    !(bydk = disk_key(dirfd, mu, &dk) == 0 && disk_takes(dev, &dk))) {
 		warnx("preboot passwd: %s opens with neither the password now "
 		    "nor the new one; nothing changed", dev);
 		goto out;
@@ -372,7 +400,22 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 		    "nothing changed", user);
 		goto out;
 	}
-	if (!on)
+	if (bydk) {
+		/* A header back from its stripped copy: the password's slot. */
+		const char *const add[] = { "cryptsetup", "luksAddKey",
+		    "--batch-mode", "--pbkdf", "argon2id", "--iter-time",
+		    INSTALL_ROOT_ITER_MS, "--key-file", dk.path, dev, nk.path,
+		    NULL };
+
+		if (run_tool("luksAddKey", add, NULL) != 0) {
+			warnx("preboot passwd: the login takes the new password, "
+			    "the disk its key alone: run swmtool preboot passwd "
+			    "again, with the same new password");
+			goto out;
+		}
+		printf("preboot passwd: the disk takes the new password again "
+		    "(its header from a copy with the disk key alone)\n");
+	} else if (!on)
 		printf("preboot passwd: the disk takes the new password "
 		    "already\n");
 	else if (run_tool("luksChangeKey", change, NULL) != 0) {
@@ -394,6 +437,7 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 out:
 	secret_close(&ok);
 	secret_close(&nk);
+	secret_close(&dk);
 	if (dirfd != -1)
 		close(dirfd);
 	secret_free(old);
