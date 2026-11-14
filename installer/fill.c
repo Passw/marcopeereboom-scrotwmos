@@ -1063,6 +1063,18 @@ static const char	byol_sv_stop[] = "# scrotwmos: the compositor ends its "
     "sv -w " BYOL_STOP_WAIT_S " force-stop /var/service/swm-wl\n";
 
 /*
+ * Then swmtool vm's VMs: each one's force-stop is its control/t, QMP's
+ * power button, VM_STOP_WAIT_S (60 s) for the guest to power off, then
+ * runsv's TERM; stage 3's 7 s would kill a server mid-shutdown.  All at
+ * once, a wait past the button's and the TERM's.
+ */
+#define BYOL_VM_STOP_WAIT_S	"70"
+static const char	byol_vm_stop[] = "# scrotwmos: swmtool vm's VMs power "
+    "off first.\n"
+    "ls -d /var/service/vm-* > /dev/null 2>&1 &&\n"
+    "    sv -w " BYOL_VM_STOP_WAIT_S " force-stop /var/service/vm-*\n";
+
+/*
  * byol's lock: swaylock black and in the background (the config's
  * autorun runs it bare: autorun has no quoting), after five idle minutes
  * (swayidle), and zzz's suspend hook locks first, through swayidle
@@ -1342,6 +1354,9 @@ byol_scripts(int rootfd, const char *user, const char *keyboard)
 	}
 	rc = fill_file_at(d, "05-swm-wl.sh", byol_sv_stop,
 	    strlen(byol_sv_stop), 0644);
+	if (rc == 0)
+		rc = fill_file_at(d, "06-vm.sh", byol_vm_stop,
+		    strlen(byol_vm_stop), 0644);
 	(void)close(d);
 	if (rc != 0)
 		goto out;

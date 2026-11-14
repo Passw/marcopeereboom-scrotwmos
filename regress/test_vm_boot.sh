@@ -40,6 +40,9 @@
 #   temp       --temp: up as temp, the guest writes, the disk after it as
 #	       before, its service gone after it stops
 #   refused    a YAML with a map under a key: file:line, nothing started
+#   runit      sv force-stop, as the box's stage 3: control/t's QMP
+#	       system_powerdown, the guest's power button, qemu ended by
+#	       it, no TERM; down
 #   enable     enable: no down file, nothing started; disable: down again;
 #	       a YAML with snapshot refused
 #
@@ -211,6 +214,18 @@ if [ "${2:-}" = inner ]; then
 	[ -e /etc/sv/vm-bad ] || [ -e /var/service/vm-bad ] ||
 	    echo "BADNONE=yes" >> "$R"
 
+	# runit's TERM, as the box's stage 3 sends it (06-vm.sh): control/t's
+	# power button, qemu ended by the guest, no TERM
+	rm -f /run/vm/t1/serial.log
+	"$SWMTOOL" vm start t1 > "$W/start5.out" 2>&1
+	ready 1 && echo "READY5=yes" >> "$R"
+	_l=$(wc -l < "$W/runsvdir.log")
+	sv -w 70 force-stop /var/service/vm-t1 > "$W/svstop.out" 2>&1
+	echo "SVSTOP=$?" >> "$R"
+	cp /run/vm/t1/serial.log "$W/serial5.log" 2>/dev/null
+	tail -n +$((_l + 1)) "$W/runsvdir.log" > "$W/svstop.log"
+	"$SWMTOOL" vm list > "$W/list6.out" 2>&1
+
 	# enable, disable
 	"$SWMTOOL" vm enable t1 > "$W/enable.out" 2>&1
 	echo "ENABLE=$?" >> "$R"
@@ -226,7 +241,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=19
+PLAN=20
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 for _p in unshare qemu-system-x86_64 runsvdir modprobe zstd cpio sha256sum \
@@ -406,6 +421,20 @@ if [ "${BAD:-}" = 1 ] && [ "${BADNONE:-}" = yes ] &&
 else
 	cat "$W/bad.out"
 	fail "refused: ${BAD:-?}"
+fi
+# runit's TERM
+if [ "${READY5:-}" = yes ] && [ "${SVSTOP:-}" = 0 ] &&
+    grep -q "vm_guest_init: power button" "$W/serial5.log" &&
+    grep -qx "t1: powerdown" "$W/svstop.log" &&
+    grep -qx "t1: down" "$W/svstop.log" &&
+    ! grep -q "terminating on signal" "$W/svstop.log" &&
+    awk '$1 == "t1" && $2 == "down" { ok = 1 } END { exit !ok }' \
+    "$W/list6.out"; then
+	pass "runit's TERM: control/t's power button, the guest off, no TERM"
+else
+	cat "$W/svstop.out" "$W/svstop.log" "$W/list6.out"
+	tail -5 "$W/serial5.log" 2>/dev/null
+	fail "runit's TERM: ${SVSTOP:-?}, not powered down by control/t"
 fi
 # enable, disable
 if [ "${ENABLE:-}" = 0 ] && [ "${NODOWN:-}" = yes ] &&

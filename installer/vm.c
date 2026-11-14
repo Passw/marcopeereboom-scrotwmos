@@ -24,13 +24,17 @@
  *   swmtool vm console <name>		its console on this terminal
  *   swmtool vm enable|disable <name>	autostart at boot, or not
  *   swmtool vm run [--temp] <name>	runit's: qemu, as the vm user
+ *   swmtool vm term <name>		runit's control/t: the power button
  *
  * A VM is VM_DIR/<name>.yaml (vm_conf.c).  Its service, /etc/sv/vm-<name>,
  * runs `swmtool vm run <name>`, which reads the YAML, makes VM_RUN/<name>
  * the vm user's (QMP's and the console's sockets), and execs qemu in the
  * foreground as that user: runsv is its parent and starts it again after
- * a crash.  The service is linked in /var/service once started; its down
- * file, there unless enabled, keeps runsv from starting it at boot.
+ * a crash.  Its control/t, `swmtool vm term <name>`, makes runit's TERM
+ * (sv down, the box's stage 3) QMP's system_powerdown: runsv waits for
+ * it, VM_STOP_WAIT_S at most, before its own TERM.  The service is
+ * linked in /var/service once started; its down file, there unless
+ * enabled, keeps runsv from starting it at boot.
  *
  * A temporary VM (--temp, or a YAML with snapshot) runs with -snapshot:
  * its writes are discarded.  Its service is VM_RUN/<name>.sv, a tmpfs's,
@@ -350,12 +354,14 @@ sv_file(const char *dir, const char *name, const char *words, mode_t mode)
  * name's service laid (temp: its temporary one): its run, the installed
  * swmtool's `vm run` (VM_SWMTOOL, root's own, never the path of the one
  * running now: a build tree's, or one replaced since); a temporary one's
- * down file and finish.  0, or -1 said.
+ * down file and finish; control/t, the installed swmtool's `vm term`,
+ * which runsv runs for its TERM.  0, or -1 said.
  */
 static int
 sv_lay(const char *name, int temp)
 {
-	char	dir[VM_PATH], link[VM_PATH], *run = NULL, *fin = NULL;
+	char	dir[VM_PATH], link[VM_PATH], ctl[PATH_MAX], *run = NULL;
+	char	*fin = NULL, *term = NULL;
 	int	rc = -1;
 
 	p_svdir(dir, sizeof(dir), name, temp);
@@ -364,19 +370,24 @@ sv_lay(const char *name, int temp)
 		warn(VM_RUN);
 		return (-1);
 	}
-	if (mkdir(dir, 0755) != 0 && errno != EEXIST) {
-		warn("%s", dir);
+	(void)snprintf(ctl, sizeof(ctl), "%s/control", dir);
+	if ((mkdir(dir, 0755) != 0 && errno != EEXIST) ||
+	    (mkdir(ctl, 0755) != 0 && errno != EEXIST)) {
+		warn("%s", ctl);
 		return (-1);
 	}
 	if (asprintf(&run, "#!/bin/sh\n# scrotwmos: swmtool vm, VM %s\n"
 	    "exec 2>&1\nexec " VM_SWMTOOL " vm run %s%s\n", name,
 	    temp ? "--temp " : "", name) < 0 || (temp && asprintf(&fin,
 	    "#!/bin/sh\n# scrotwmos: a temporary VM's service goes when it "
-	    "stops.\nexec rm -f %s\n", link) < 0)) {
+	    "stops.\nexec rm -f %s\n", link) < 0) || asprintf(&term,
+	    "#!/bin/sh\n# scrotwmos: runit's TERM is the VM's power button.\n"
+	    "exec " VM_SWMTOOL " vm term %s\n", name) < 0) {
 		warn("asprintf");
 		goto out;
 	}
 	if (sv_file(dir, "run", run, 0755) != 0 ||
+	    sv_file(ctl, "t", term, 0755) != 0 ||
 	    (temp && (sv_file(dir, "finish", fin, 0755) != 0 ||
 	    sv_file(dir, "down", "", 0644) != 0)))
 		goto out;
@@ -384,6 +395,7 @@ sv_lay(const char *name, int temp)
 out:
 	free(run);
 	free(fin);
+	free(term);
 	return (rc);
 }
 
@@ -659,7 +671,9 @@ vm_stop(const char *name)
 		return (0);
 	}
 	printf("%s: kill\n", name);
-	if (sv_ctl(link, 'd') == 0 && sv_wait_down(link, VM_KILL_WAIT_S) == 0)
+	/* qemu's TERM, not runsv's d: that is control/t, the power button. */
+	if (kill(s.pid, SIGTERM) == 0 && sv_wait_down(link, VM_KILL_WAIT_S) ==
+	    0)
 		return (0);
 	if (sv_ctl(link, 'k') == 0 && sv_wait_down(link, VM_KILL_WAIT_S) == 0)
 		return (0);
@@ -676,6 +690,60 @@ vm_restart(const char *name)
 	if (vm_up(name, &temp, &s) && vm_stop(name) != 0)
 		return (1);
 	return (vm_start(name, temp));
+}
+
+/*
+ * runit's control/t, run by runsv for its TERM (sv down, the box's stage
+ * 3's force-stop, runsvdir's HUP): QMP's system_powerdown, then qemu's
+ * end waited for, its QMP socket closed, VM_STOP_WAIT_S at most.  0,
+ * qemu ended: runsv sends no TERM.  1, no QMP or still up: runsv's TERM.
+ */
+static int
+vm_term(const char *name)
+{
+	struct qmp	*q;
+	struct pollfd	 pfd;
+	struct timespec	 t0, t;
+	long		 left;
+	ssize_t		 r;
+	int		 rc = 1;
+
+	if ((q = malloc(sizeof(*q))) == NULL) {
+		warn("malloc");
+		return (1);
+	}
+	if (qmp_open(name, q) != 0) {
+		warnx("%s: no QMP", name);
+		free(q);
+		return (1);
+	}
+	if (qmp_exec(q, "system_powerdown") == 0) {
+		printf("%s: powerdown\n", name);
+		(void)fflush(stdout);
+		pfd.fd = q->fd;
+		pfd.events = POLLIN;
+		(void)clock_gettime(CLOCK_MONOTONIC, &t0);
+		for (;;) {
+			(void)clock_gettime(CLOCK_MONOTONIC, &t);
+			left = VM_STOP_WAIT_S * 1000L - ((t.tv_sec -
+			    t0.tv_sec) * 1000L + (t.tv_nsec - t0.tv_nsec) /
+			    1000000L);
+			if (left <= 0)
+				break;
+			if (poll(&pfd, 1, (int)left) <= 0)
+				continue;
+			/* Events read and dropped; the end is qemu's exit. */
+			if ((r = read(q->fd, q->b, sizeof(q->b))) == 0 ||
+			    (r < 0 && errno != EINTR && errno != EAGAIN)) {
+				rc = 0;
+				break;
+			}
+		}
+	}
+	(void)close(q->fd);
+	free(q);
+	printf("%s: %s\n", name, rc == 0 ? "down" : "still up, TERM");
+	return (rc);
 }
 
 /* secs as its two largest units: 45s, 12m, 3h4m, 2d5h. */
@@ -1025,6 +1093,8 @@ cmd_vm(int argc, char **argv)
 		return (vm_enable(argv[0], strcmp(cmd, "enable") == 0));
 	if (strcmp(cmd, "run") == 0)
 		return (vm_run(argv[0], temp));
+	if (strcmp(cmd, "term") == 0)
+		return (vm_term(argv[0]));
 	vm_usage();
 	return (2);
 }

@@ -29,7 +29,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="$ROOT/build/installer/swmtool"
 
 . "$ROOT/regress/tally.sh"
-PLAN=19
+PLAN=20
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 
@@ -74,6 +74,10 @@ grep -q '^sv -w 40 force-stop /var/service/swm-wl$' \
     "$R/etc/runit/shutdown.d/05-swm-wl.sh" 2>/dev/null &&
     pass "the power off's hook laid: the compositor stopped first" ||
     fail "no power off hook on an update"
+grep -qxF '    sv -w 70 force-stop /var/service/vm-*' \
+    "$R/etc/runit/shutdown.d/06-vm.sh" 2>/dev/null &&
+    pass "the power off's VM hook laid: each VM's power button, 70 s" ||
+    fail "no power off hook for the VMs on an update"
 grep -qx "OPTS='-M -q -A --nodelay'" "$R/etc/sv/dhcpcd/conf" 2>/dev/null &&
     pass "dhcpcd's flags laid: no ARP probe, no start delay" ||
     fail "no dhcpcd flags on an update"
