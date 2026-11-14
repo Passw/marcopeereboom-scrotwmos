@@ -64,6 +64,7 @@
 #include <unistd.h>
 
 #define VM_SV		"/etc/sv"
+#define VM_SWMTOOL	"/usr/local/bin/swmtool"	/* fill.c's byol_links */
 #define VM_SERVICE	"/var/service"
 #define VM_STOP_WAIT_S	60	/* system_powerdown to a kill */
 #define VM_KILL_WAIT_S	5	/* SIGTERM to SIGKILL */
@@ -343,27 +344,17 @@ sv_file(const char *dir, const char *name, const char *words, mode_t mode)
 }
 
 /*
- * name's service laid (temp: its temporary one): its run, `swmtool vm
- * run`, by the path of the swmtool running now; a temporary one's down
- * file and finish.  0, or -1 said.
+ * name's service laid (temp: its temporary one): its run, the installed
+ * swmtool's `vm run` (VM_SWMTOOL, root's own, never the path of the one
+ * running now: a build tree's, or one replaced since); a temporary one's
+ * down file and finish.  0, or -1 said.
  */
 static int
 sv_lay(const char *name, int temp)
 {
-	char	dir[VM_PATH], exe[PATH_MAX], link[VM_PATH], *run = NULL;
-	char	*fin = NULL;
-	ssize_t	n;
+	char	dir[VM_PATH], link[VM_PATH], *run = NULL, *fin = NULL;
 	int	rc = -1;
 
-	if ((n = readlink("/proc/self/exe", exe, sizeof(exe) - 1)) <= 0) {
-		warn("/proc/self/exe");
-		return (-1);
-	}
-	exe[n] = '\0';
-	if (strchr(exe, '\'') != NULL) {
-		warnx("%s: a quote in its path", exe);
-		return (-1);
-	}
 	p_svdir(dir, sizeof(dir), name, temp);
 	p_link(link, sizeof(link), name, temp);
 	if (temp && mkdir(VM_RUN, 0755) != 0 && errno != EEXIST) {
@@ -375,7 +366,7 @@ sv_lay(const char *name, int temp)
 		return (-1);
 	}
 	if (asprintf(&run, "#!/bin/sh\n# scrotwmos: swmtool vm, VM %s\n"
-	    "exec 2>&1\nexec '%s' vm run %s%s\n", name, exe,
+	    "exec 2>&1\nexec " VM_SWMTOOL " vm run %s%s\n", name,
 	    temp ? "--temp " : "", name) < 0 || (temp && asprintf(&fin,
 	    "#!/bin/sh\n# scrotwmos: a temporary VM's service goes when it "
 	    "stops.\nexec rm -f %s\n", link) < 0)) {

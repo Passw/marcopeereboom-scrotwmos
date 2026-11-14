@@ -22,8 +22,10 @@
 # it; its disk counts its boots.  All of it in mount, PID and net
 # namespaces of the test's own: tmpfs over /etc/sv, /var/lib and /run,
 # a vm user in a passwd and group bound over the host's, the test's own
-# runsvdir on /var/service.  The host's files, services and network are
-# not touched; the guest's network is qemu's user mode.
+# runsvdir on /var/service, this tree's swmtool, copied, as the installed
+# one (a tmpfs on /usr/local/bin), which the services run.  The host's
+# files, services and network are not touched; the guest's network is
+# qemu's user mode.
 #
 #   start      swmtool vm start: up, its pid qemu's (vm-t1), the vm user's
 #   list       name, state up, that pid, an uptime
@@ -79,6 +81,9 @@ if [ "${2:-}" = inner ]; then
 	mount -t tmpfs tmpfs /run
 	mount -t tmpfs tmpfs /etc/sv
 	mount -t tmpfs tmpfs /var/lib
+	mount -t tmpfs -o mode=755 tmpfs /usr/local/bin
+	cp "$W/swmtool" /usr/local/bin/swmtool
+	SWMTOOL=/usr/local/bin/swmtool
 	mkdir -p /run/runit/runsvdir/current "$VD"
 	cp /etc/passwd "$W/passwd"
 	cp /etc/group "$W/group"
@@ -255,6 +260,10 @@ done
 [ -s "$G/modules.list" ] || skip "no modules for $KV"
 (cd "$G" && find . | cpio -o -H newc --quiet) > "$W/guest.cpio" ||
     skip "no archive"
+
+# The swmtool the services run, copied: a make here that relinks the
+# tree's mid-run changes nothing.
+cp "$SWMTOOL" "$W/swmtool" || skip "no copy of swmtool"
 
 timeout 600 unshare --mount --pid --net --fork --mount-proc \
     sh "$0" "$B" inner "$W"
