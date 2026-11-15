@@ -95,3 +95,36 @@ opendir_at(int dirfd)
 		(void)close(fd);
 	return (d);
 }
+
+int
+remove_beneath(int dirfd, const char *name)
+{
+	struct dirent	*de;
+	DIR		*d;
+	int		 fd, saved, rc = 0;
+
+	if (unlinkat(dirfd, name, 0) == 0 || errno == ENOENT)
+		return (0);
+	if (errno != EISDIR && errno != EPERM)
+		return (-1);
+	if ((fd = openat(dirfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0)
+		return (-1);
+	if ((d = fdopendir(fd)) == NULL) {
+		saved = errno;
+		(void)close(fd);
+		errno = saved;
+		return (-1);
+	}
+	while ((de = readdir(d)) != NULL)
+		if (strcmp(de->d_name, ".") != 0 &&
+		    strcmp(de->d_name, "..") != 0 &&
+		    remove_beneath(fd, de->d_name) != 0)
+			rc = -1;
+	saved = errno;
+	(void)closedir(d);
+	if (rc == 0 && unlinkat(dirfd, name, AT_REMOVEDIR) != 0)
+		return (-1);
+	errno = saved;
+	return (rc);
+}

@@ -63,6 +63,7 @@
 
 #include "installer/install.h"
 #include "installer/provision.h"
+#include "lib/libsession/beneath.h"	/* remove_beneath */
 #include "lib/libsession/mon_place.h"	/* place_rec_store, _sess_path */
 #include "lib/libsession/mon_points.h"	/* POINTS_STORE_DIR */
 #include "lib/libsession/session.h"	/* session_image_label_valid */
@@ -498,35 +499,11 @@ tree_names(int dirfd, char ***names, size_t *n)
 static int
 tree_remove(int dirfd, const char *name)
 {
-	char	**names;
-	size_t	  n, i;
-	int	  fd, rc = 0;
-
-	if (unlinkat(dirfd, name, 0) == 0 || errno == ENOENT)
-		return (0);
-	if (errno != EISDIR && errno != EPERM) {
+	if (remove_beneath(dirfd, name) != 0) {
 		warn("remove %s", name);
 		return (-1);
 	}
-	if ((fd = openat(dirfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-	    O_CLOEXEC)) < 0) {
-		warn("remove %s", name);
-		return (-1);
-	}
-	if (tree_names(fd, &names, &n) != 0) {
-		(void)close(fd);
-		return (-1);
-	}
-	for (i = 0; i < n; i++)
-		if (tree_remove(fd, names[i]) != 0)
-			rc = -1;
-	tree_names_free(names, n);
-	(void)close(fd);
-	if (rc == 0 && unlinkat(dirfd, name, AT_REMOVEDIR) != 0) {
-		warn("remove %s", name);
-		rc = -1;
-	}
-	return (rc);
+	return (0);
 }
 
 /*

@@ -40,6 +40,7 @@
 
 #include "installer/vm.h"
 #include "lib/libcompat/rw.h"
+#include "lib/libsession/beneath.h"
 
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -47,7 +48,6 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <ftw.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdio.h>
@@ -195,14 +195,6 @@ vmb_put(const char *path, const void *b, size_t n, mode_t mode)
 	if (rc != 0)
 		warn("%s", path);
 	return (rc);
-}
-
-static int
-rm_one(const char *path, const struct stat *st, int flag, struct FTW *f)
-{
-	if ((flag == FTW_DP ? rmdir(path) : unlink(path)) != 0)
-		warn("%s", path);
-	return (0);
 }
 
 /* A word qemu's options take whole: no comma, no blank, no quote. */
@@ -359,6 +351,43 @@ work(const void *arg, const char *w, const char *self)
 	return (install(r, w, self) != 0);
 }
 
+/*
+ * file in w (wfd, root's again) taken by its fd, never by its name: a
+ * regular file of one link (never another's file, a world-writable one
+ * hard linked in), then root's when root builds, then mode, then still
+ * of one link (one made while it was the vm user's is caught after the
+ * chown, when no more can be made).  A symlink or a hard link the work
+ * left is refused, never followed.  The fd, read-only, into *fdp when
+ * fdp is not NULL.  0, 1 when it is not there, or -1 said.
+ */
+static int
+vmb_own(int wfd, const char *file, int root, mode_t mode, int *fdp)
+{
+	struct stat	sb;
+	int		fd, rc = -1;
+
+	if ((fd = openat(wfd, file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+	    O_CLOEXEC)) < 0) {
+		if (errno == ENOENT)
+			return (1);
+		warn("%s", file);
+		return (-1);
+	}
+	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) || sb.st_nlink != 1)
+		warnx("%s: not a file of its own", file);
+	else if ((root && fchown(fd, 0, 0) != 0) || fchmod(fd, mode) != 0)
+		warn("%s", file);
+	else if (fstat(fd, &sb) != 0 || sb.st_nlink != 1)
+		warnx("%s: not a file of its own", file);
+	else
+		rc = 0;
+	if (rc == 0 && fdp != NULL)
+		*fdp = fd;
+	else
+		(void)close(fd);
+	return (rc);
+}
+
 int
 vmb_build(const char *name, const char *dir_arg, int steps,
     int (*fn)(const void *, const char *, const char *), const void *arg,
@@ -373,6 +402,7 @@ vmb_build(const char *name, const char *dir_arg, int steps,
 	uid_t			 uid = 0;
 	gid_t			 gid = 0;
 	int			 root = geteuid() == 0, st, sent = 0, rc = 1;
+	int			 wfd = -1, dfd = -1;
 
 	if (root && vm_user(&uid, &gid) != 0)
 		return (1);
@@ -439,11 +469,22 @@ vmb_build(const char *name, const char *dir_arg, int steps,
 		}
 	}
 	rc = !WIFEXITED(st) || WEXITSTATUS(st) != 0;
+	/*
+	 * w back to root before anything in it is touched: the vm user
+	 * owned it, and any of its processes (a VM's qemu among them) could
+	 * have left a link where the log or the disk should be.
+	 */
+	if ((wfd = open(w, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0 || (root && (fchown(wfd, 0, 0) != 0 ||
+	    fchmod(wfd, 0700) != 0))) {
+		warn("%s", w);
+		rc = 1;
+		goto out;
+	}
 	/* The console's log beside the image, done or not; root's. */
 	(void)snprintf(q, sizeof(q), "%s/%s.log", dir, name);
-	if (access(vmb_at(p, sizeof(p), w, "console.log"), F_OK) == 0 &&
-	    (rename(p, q) != 0 || (root && lchown(q, 0, 0) != 0) ||
-	    chmod(q, 0444) != 0))
+	if (vmb_own(wfd, "console.log", root, 0444, NULL) == 0 &&
+	    renameat(wfd, "console.log", AT_FDCWD, q) != 0)
 		warn("%s", q);
 	if (rc != 0) {
 		warnx("log: %s", q);
@@ -451,15 +492,31 @@ vmb_build(const char *name, const char *dir_arg, int steps,
 	}
 	(void)snprintf(why, sizeof(why), "Writing %s.qcow2", name);
 	vmb_step(steps, steps, why);
-	vmb_at(p, sizeof(p), w, "disk.qcow2");
-	if (root && lchown(p, 0, 0) != 0) {
-		warn("%s", p);
+	if (vmb_own(wfd, "disk.qcow2", root, 0600, &dfd) != 0) {
 		rc = 1;
 		goto out;
 	}
-	rc = vm_image_seal(dir, name, p, yaml) != 0;
+	/*
+	 * A read lease is refused while anyone has the disk open for
+	 * writing or mapped shared, and breaks no writer: a process the
+	 * work left behind could otherwise change it after its sum.  Held
+	 * until the seal is done.
+	 */
+	if (fcntl(dfd, F_SETLEASE, F_RDLCK) != 0) {
+		warn("disk.qcow2: still open for writing");
+		rc = 1;
+		goto out;
+	}
+	rc = vm_image_seal(dir, name, vmb_at(p, sizeof(p), w, "disk.qcow2"),
+	    yaml) != 0;
 out:
-	(void)nftw(w, rm_one, 16, FTW_DEPTH | FTW_PHYS);
+	if (dfd >= 0)
+		(void)close(dfd);
+	if (wfd >= 0)
+		(void)close(wfd);
+	/* By fd, no link followed: w's directories were the vm user's. */
+	if (remove_beneath(AT_FDCWD, w) != 0)
+		warn("%s", w);
 	if (rc == 0)
 		printf("%s/%s.qcow2\n", dir, name);
 	return (rc);

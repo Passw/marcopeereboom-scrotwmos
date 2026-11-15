@@ -47,4 +47,12 @@ int	mkdir_beneath(int dirfd, const char *path, mode_t mode);
  */
 DIR	*opendir_at(int dirfd);
 
+/*
+ * name in dirfd gone, and when it is a directory all beneath it: each
+ * directory opened by its parent's fd, O_NOFOLLOW, each name removed
+ * by unlinkat, so a link anywhere in it is removed, never followed,
+ * whoever swaps one in.  0, or -1 with errno; what could go is gone.
+ */
+int	remove_beneath(int dirfd, const char *name);
+
 #endif /* SWM_BENEATH_H */

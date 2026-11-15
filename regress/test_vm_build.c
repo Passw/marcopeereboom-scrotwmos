@@ -1,0 +1,331 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_vm_build -- vmb_build (vm_image_fedora.c) after its work, whose
+ * directory w was the vm user's.  Run as root of a user namespace of
+ * its own, so vmb_build takes its root path (w taken back by its fd)
+ * with no privilege: a link the work leaves where the log or the disk
+ * goes is refused, never followed; a disk still open for writing by a
+ * process the work left behind is refused, nothing sealed; a directory
+ * of w that links out is removed, what it pointed at kept; w is gone
+ * after every build; a plain log and disk are taken.
+ */
+
+#include "installer/vm.h"
+#include "lib/libsession/beneath.h"
+#include "tally.h"
+
+#include <sys/stat.h>
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static char	tmp[] = "/tmp/test_vm_build.XXXXXX";
+static char	dir[VMB_DIR], target[VMB_DIR], keep[VMB_DIR], pidf[VMB_DIR];
+static int	sealed;
+
+/* The pieces vmb_build calls that are not its file's. */
+int
+vm_mkdir(const char *d)
+{
+	return (mkdir(d, 0755) != 0 && errno != EEXIST ? -1 : 0);
+}
+
+int
+vm_user(uid_t *uid, gid_t *gid)
+{
+	*uid = getuid();
+	*gid = getgid();
+	return (0);
+}
+
+int
+vm_become(uid_t uid, gid_t gid)
+{
+	return (0);
+}
+
+int
+vm_image_seal(const char *d, const char *image, const char *disk,
+    const char *yaml)
+{
+	sealed = 1;
+	return (0);
+}
+
+static int
+put(const char *path, mode_t mode)
+{
+	int	fd;
+
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
+	    mode)) < 0)
+		return (-1);
+	(void)fchmod(fd, mode);
+	return (close(fd));
+}
+
+/* w/file into b, VMB_PATH bytes.  1 when it does not fit, else 0. */
+static int
+at(char *b, const char *w, const char *file)
+{
+	return (snprintf(b, VMB_PATH, "%s/%s", w, file) >= VMB_PATH);
+}
+
+/* The works: what each leaves in w. */
+static int
+work_log_link(const void *arg, const char *w, const char *self)
+{
+	char	p[VMB_PATH];
+
+	return (at(p, w, "console.log") || symlink(target, p) != 0 ||
+	    at(p, w, "disk.qcow2") || put(p, 0644) != 0);
+}
+
+static int
+work_disk_link(const void *arg, const char *w, const char *self)
+{
+	char	p[VMB_PATH];
+
+	return (at(p, w, "disk.qcow2") || symlink(target, p) != 0);
+}
+
+static int
+work_disk_hard(const void *arg, const char *w, const char *self)
+{
+	char	p[VMB_PATH];
+
+	return (at(p, w, "disk.qcow2") || link(target, p) != 0);
+}
+
+/* The disk held open for writing by a child that outlives the work. */
+static int
+work_writer(const void *arg, const char *w, const char *self)
+{
+	char	p[VMB_PATH], b[32];
+	pid_t	pid;
+	int	fd, pf;
+
+	if (at(p, w, "disk.qcow2") || (fd = open(p, O_RDWR | O_CREAT |
+	    O_CLOEXEC, 0644)) < 0)
+		return (1);
+	if ((pid = fork()) < 0)
+		return (1);
+	if (pid == 0) {
+		(void)setsid();
+		for (;;)
+			(void)pause();
+	}
+	(void)close(fd);
+	(void)snprintf(b, sizeof(b), "%d\n", (int)pid);
+	if ((pf = open(pidf, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
+	    0644)) < 0)
+		return (1);
+	if (write(pf, b, strlen(b)) != (ssize_t)strlen(b)) {
+		(void)close(pf);
+		return (1);
+	}
+	return (close(pf) != 0);
+}
+
+/* A directory of w that links out, beside a plain disk. */
+static int
+work_dir_link(const void *arg, const char *w, const char *self)
+{
+	char	p[VMB_PATH];
+
+	return (at(p, w, "sub") || mkdir(p, 0755) != 0 ||
+	    at(p, w, "sub/out") || symlink(keep, p) != 0 ||
+	    at(p, w, "disk.qcow2") || put(p, 0644) != 0);
+}
+
+static int
+work_plain(const void *arg, const char *w, const char *self)
+{
+	char	p[VMB_PATH];
+
+	return (at(p, w, "console.log") || put(p, 0644) != 0 ||
+	    at(p, w, "disk.qcow2") || put(p, 0644) != 0);
+}
+
+static mode_t
+mode_of(const char *path)
+{
+	struct stat	sb;
+
+	return (lstat(path, &sb) == 0 ? sb.st_mode & 07777 : (mode_t)-1);
+}
+
+static int
+there(const char *name, const char *ext)
+{
+	char		p[VMB_PATH];
+	struct stat	sb;
+
+	(void)snprintf(p, sizeof(p), "%s/%s%s", dir, name, ext);
+	return (lstat(p, &sb) == 0);
+}
+
+/* No w (a .<name>.XXXXXX) left in dir. */
+static int
+no_w(void)
+{
+	struct dirent	*de;
+	DIR		*d;
+	int		 left = 0;
+
+	if ((d = opendir(dir)) == NULL)
+		return (0);
+	while ((de = readdir(d)) != NULL)
+		if (de->d_name[0] == '.' && strcmp(de->d_name, ".") != 0 &&
+		    strcmp(de->d_name, "..") != 0)
+			left = 1;
+	(void)closedir(d);
+	return (!left);
+}
+
+/* id's map file: "0 id 1".  0, or -1. */
+static int
+map(const char *file, unsigned id)
+{
+	char	b[64];
+	int	fd, rc;
+
+	(void)snprintf(b, sizeof(b), "0 %u 1", id);
+	if ((fd = open(file, O_WRONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	rc = write(fd, b, strlen(b)) == (ssize_t)strlen(b) ? 0 : -1;
+	(void)close(fd);
+	return (rc);
+}
+
+/* Root of a user namespace of our own: vmb_build's root path. */
+static int
+ns_root(void)
+{
+	uid_t	uid = getuid();
+	gid_t	gid = getgid();
+	int	fd;
+
+	if (unshare(CLONE_NEWUSER) != 0)
+		return (-1);
+	if ((fd = open("/proc/self/setgroups", O_WRONLY | O_CLOEXEC)) >= 0) {
+		if (write(fd, "deny", 4) != 4) {
+			(void)close(fd);
+			return (-1);
+		}
+		(void)close(fd);
+	}
+	if (map("/proc/self/uid_map", (unsigned)uid) != 0 ||
+	    map("/proc/self/gid_map", (unsigned)gid) != 0)
+		return (-1);
+	return (geteuid() == 0 ? 0 : -1);
+}
+
+/* A case's own target, 0600, and nothing sealed yet. */
+static void
+fresh(const char *name)
+{
+	(void)snprintf(target, sizeof(target), "%s/%s.secret", tmp, name);
+	(void)put(target, 0600);
+	sealed = 0;
+}
+
+int
+main(void)
+{
+	char	p[VMB_PATH];
+	FILE	*f;
+	int	rc, pid = 0;
+
+	tally_plan(10);
+	if (mkdtemp(tmp) == NULL) {
+		tally_fail("mkdtemp");
+		return (tally_done());
+	}
+	if (getuid() != 0 && ns_root() != 0) {
+		tally_fail("no user namespace of our own: %s", strerror(errno));
+		(void)remove_beneath(AT_FDCWD, tmp);
+		return (tally_done());
+	}
+	(void)snprintf(dir, sizeof(dir), "%s/images", tmp);
+	(void)snprintf(keep, sizeof(keep), "%s/keep", tmp);
+	(void)snprintf(pidf, sizeof(pidf), "%s/writer.pid", tmp);
+	(void)mkdir(keep, 0755);
+	(void)snprintf(p, sizeof(p), "%s/file", keep);
+	(void)put(p, 0644);
+
+	fresh("a");
+	rc = vmb_build("a", dir, 2, work_log_link, NULL, NULL);
+	tally_check(mode_of(target) == 0600 && !there("a", ".log"),
+	    "a log linked to another file: that file's mode kept, no log "
+	    "beside the image");
+	tally_check(rc == 0 && sealed && no_w(),
+	    "the disk, a file of its own, sealed; w gone");
+
+	fresh("b");
+	rc = vmb_build("b", dir, 2, work_disk_link, NULL, NULL);
+	tally_check(rc != 0 && !sealed && mode_of(target) == 0600 && no_w(),
+	    "a disk linked to another file: refused, nothing sealed, that "
+	    "file's mode kept");
+
+	fresh("c");
+	(void)chmod(target, 0666);	/* world-writable: a vm user may link it */
+	rc = vmb_build("c", dir, 2, work_disk_hard, NULL, NULL);
+	tally_check(rc != 0 && !sealed && mode_of(target) == 0666 && no_w(),
+	    "a disk hard linked to a world-writable file: refused before its "
+	    "mode or owner is touched, nothing sealed");
+
+	fresh("e");
+	rc = vmb_build("e", dir, 2, work_writer, NULL, NULL);
+	if ((f = fopen(pidf, "r")) != NULL) {
+		if (fscanf(f, "%d", &pid) != 1)
+			pid = 0;
+		(void)fclose(f);
+	}
+	tally_check(pid > 0 && rc != 0 && !sealed,
+	    "a disk still open for writing by what the work left: refused, "
+	    "nothing sealed");
+	if (pid > 0)
+		(void)kill(pid, SIGKILL);
+	tally_check(no_w(), "w gone though a writer held its disk");
+
+	fresh("g");
+	rc = vmb_build("g", dir, 2, work_dir_link, NULL, NULL);
+	(void)snprintf(p, sizeof(p), "%s/file", keep);
+	tally_check(rc == 0 && sealed && mode_of(p) == 0644 && no_w(),
+	    "a directory of w linking out: removed, what it pointed at kept");
+
+	fresh("d");
+	rc = vmb_build("d", dir, 2, work_plain, NULL, NULL);
+	tally_check(rc == 0 && sealed && there("d", ".log") && no_w(),
+	    "a plain log and disk: the log beside the image, the disk sealed");
+	(void)snprintf(p, sizeof(p), "%s/d.log", dir);
+	tally_check(mode_of(p) == 0444, "the log 0444");
+	tally_check(geteuid() == 0, "built as root, of our own namespace");
+
+	(void)remove_beneath(AT_FDCWD, tmp);
+	return (tally_done());
+}
