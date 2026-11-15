@@ -42,6 +42,12 @@
  *	       none is made, nothing sealed.
  *   nomap     vm_become_range over ids the outer namespace does not map:
  *	       the map's write refused, the work never run.
+ *   gate      a work's file setuid and setgid, 06755, in w made 0755:
+ *	       another user (uid 100001) neither opens nor runs it, nor
+ *	       opens w, while the work waits; the gate root's, 0710 (its
+ *	       ACL's mask); gone after.
+ *   noacl     a dir on ramfs, no POSIX ACL: refused, the work never
+ *	       run, nothing left.  No ramfs mount: skipped, said.
  *   kvm0      a KVM build whose group kvm is gid 0: refused before
  *	       anything is made, never run.
  *   nokvm     a KVM build with no group kvm: the same.
@@ -70,6 +76,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <limits.h>
 #include <stddef.h>
 #include <pwd.h>
@@ -78,7 +85,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define NCHECK_IDS	14
+#define NCHECK_IDS	19
 #define NCHECK_KVM	7
 #define PASS_IDS	"ids"
 #define PASS_KVM	"kvm"
@@ -450,6 +457,149 @@ made(const char *dir, const char *name)
 	return (m);
 }
 
+/* gate's pipes: the work's file ready, the probe done, its words. */
+static int	gate_ready[2], gate_done[2], gate_res[2];
+
+/*
+ * The hole vmb_gate closes: a file setuid and setgid to the work's ids,
+ * 0755, in w made 0755; the work waits while another user probes it.
+ */
+static int
+work_gate(const void *arg, const char *w, const char *self)
+{
+	char	p[VMB_PATH], c;
+	int	fd;
+
+	if ((fd = open(vmb_at(p, sizeof(p), w, "x"), O_WRONLY | O_CREAT |
+	    O_EXCL | O_CLOEXEC, 0755)) < 0 || write(fd, "#!/bin/sh\nexit 0\n",
+	    17) != 17 || close(fd) != 0 || chmod(p, 06755) != 0 ||
+	    chmod(w, 0755) != 0)
+		return (1);
+	if (write(gate_ready[1], "", 1) != 1 || read(gate_done[0], &c, 1) != 1)
+		return (1);
+	return (make(vmb_at(p, sizeof(p), w, "disk.qcow2")) != 0);
+}
+
+/* path run: 0 when it ran and exited 0, else its errno. */
+static int
+exec_err(const char *path)
+{
+	pid_t	pid;
+	int	st = 0;
+
+	if ((pid = fork()) == 0) {
+		(void)execl(path, path, (char *)NULL);
+		_exit(errno);
+	}
+	if (pid < 0 || waitpid(pid, &st, 0) != pid)
+		return (-1);
+	return (WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+}
+
+/*
+ * Another user, uid and gid 100001 (a range id not the gate's, as any
+ * local user): once the work says ready, dir's .gate.* found, then its
+ * mode and owner, and w, w/x opened and w/x run, into gate_res.
+ */
+static void
+probe_gate(const char *dir)
+{
+	struct dirent	*e;
+	struct stat	 sb;
+	char		 g[PATH_MAX], q[PATH_MAX + 2], p[PATH_MAX + 4], b[256], c;
+	DIR		*d;
+
+	g[0] = '\0';
+	(void)close(gate_ready[1]);
+	(void)close(gate_done[0]);
+	(void)close(gate_res[0]);
+	if (setgroups(0, NULL) != 0 || setresgid(100001, 100001, 100001) !=
+	    0 || setresuid(100001, 100001, 100001) != 0 ||
+	    read(gate_ready[0], &c, 1) != 1 || (d = opendir(dir)) == NULL)
+		_exit(1);
+	while ((e = readdir(d)) != NULL)
+		if (strncmp(e->d_name, ".gate.", 6) == 0)
+			(void)snprintf(g, sizeof(g), "%s/%s", dir, e->d_name);
+	(void)closedir(d);
+	if (g[0] == '\0' || stat(g, &sb) != 0)
+		_exit(1);
+	(void)snprintf(q, sizeof(q), "%s/w", g);
+	(void)snprintf(p, sizeof(p), "%s/x", q);
+	(void)snprintf(b, sizeof(b), "gate %o uid %d w %d x %d run %d",
+	    (unsigned)(sb.st_mode & 07777), (int)sb.st_uid,
+	    open_err(q, O_RDONLY | O_DIRECTORY),
+	    open_err(p, O_RDONLY), exec_err(p));
+	(void)write(gate_res[1], b, strlen(b));
+	(void)write(gate_done[1], "", 1);
+	_exit(0);
+}
+
+/*
+ * gate: the work's setuid file in w, both 0755, out of another user's
+ * reach while the work runs; the gate gone after.  noacl: a dir on
+ * ramfs, no ACL there: refused before the work runs, nothing left.
+ */
+static void
+gate_check(const char *dir)
+{
+	char		b[256], ra[64], rd[80];
+	ssize_t		n = -1;
+	pid_t		pid;
+	unsigned	mode = 0;
+	int		rc, st = 0, k, uid = -1, ew = 0, ex = 0, er = 0;
+
+	b[0] = '\0';
+	if (pipe(gate_ready) != 0 || pipe(gate_done) != 0 ||
+	    pipe(gate_res) != 0) {
+		tally_fail("pipe: %s", strerror(errno));
+		return;
+	}
+	(void)fflush(stdout);
+	if ((pid = fork()) == 0)
+		probe_gate(dir);
+	(void)close(gate_res[1]);
+	(void)close(gate_done[1]);
+	sealed = 0;
+	rc = pid < 0 ? -1 : vmb_build("gate", dir, 2, 0, work_gate, NULL,
+	    NULL);
+	/* The probe gone, the work not left waiting either way. */
+	(void)close(gate_ready[1]);
+	if (pid > 0) {
+		n = read(gate_res[0], b, sizeof(b) - 1);
+		(void)waitpid(pid, &st, 0);
+	}
+	if (n > 0)
+		b[n] = '\0';
+	(void)close(gate_ready[0]);
+	(void)close(gate_done[0]);
+	(void)close(gate_res[0]);
+	tally_check(rc == 0 && sealed, "a work behind its gate: done, sealed "
+	    "(%d)", rc);
+	k = sscanf(b, "gate %o uid %d w %d x %d run %d", &mode, &uid, &ew,
+	    &ex, &er);
+	tally_check(k == 5 && mode == 0710 && uid == 0, "the gate root's, "
+	    "0710: its ACL's mask the group bits (\"%s\")", b);
+	tally_check(k == 5 && ew == EACCES && ex == EACCES && er == EACCES,
+	    "another user: w 0755 and its setuid, setgid 06755 file neither opened nor "
+	    "run, EACCES (\"%s\")", b);
+	tally_check(!made(dir, "gate"), "the gate removed");
+
+	/* noacl */
+	(void)snprintf(ra, sizeof(ra), "%s/ramfs", tmp);
+	(void)snprintf(rd, sizeof(rd), "%s/images", ra);
+	if (mkdir(ra, 0755) != 0 || mount("ramfs", ra, "ramfs", 0,
+	    "mode=0755") != 0) {
+		tally_skip_note(1, "no ramfs mount: %s", strerror(errno));
+		return;
+	}
+	sealed = 0;
+	rc = vmb_build("noacl", rd, 2, 0, work_ids, NULL, NULL);
+	tally_check(rc == 1 && !sealed && !made(rd, "noacl"), "a dir with no "
+	    "POSIX ACL (ramfs): refused, the work never run, nothing left "
+	    "(%d)", rc);
+	(void)umount(ra);
+}
+
 /* PASS_IDS: the test's gid 0 mapped, vmb_build's own hand-back works. */
 static void
 pass_ids(int abi, int dev)
@@ -517,6 +667,9 @@ pass_ids(int abi, int dev)
 	    "ids the outer namespace does not map: refused (%d)",
 	    WIFEXITED(st) ? WEXITSTATUS(st) : -1);
 	tally_check(access(p, F_OK) != 0, "and the work never ran");
+
+	/* gate */
+	gate_check(dir);
 
 	/*
 	 * kvm0, nokvm: the bound group file written again, not bound

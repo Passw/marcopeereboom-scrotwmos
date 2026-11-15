@@ -494,7 +494,7 @@ int	vmb_word_ok(const char *s);
 char	*vmb_at(char *b, size_t n, const char *w, const char *file);
 
 /*
- * A build: work(arg, w, self) in dir's .<name>.XXXXXX by a child, as
+ * A build: work(arg, w, self) in dir's .<name>.XXXXXX/w by a child, as
  * the build range's root when root runs it (vm_become_range; kvm: with
  * /dev/kvm and vm_kvm's group, either missing refused before anything
  * is made), dir root's still, self swmtool's path; then w/console.log

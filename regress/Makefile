@@ -370,7 +370,8 @@ $(B)/test_vm_range: private CFLAGS += -D_GNU_SOURCE $(UBSAN) \
 # The build range's work for real (vm_range.c under vmb_build), the test
 # again as root of a user and mount namespace of its own: its maps, ids,
 # no tty, Landlock's hold on its writes; a KVM build's kvm group and
-# /dev/kvm; ids not mapped, or no kvm group, refused.
+# /dev/kvm; w out of other users' reach (vmb_gate); ids not mapped, or no
+# kvm group, or no POSIX ACL, refused.
 $(B)/test_vm_ns: ../installer/vm_range.c ../installer/vm_image_fedora.c \
     ../installer/vm_recipe.c ../installer/vm_deps.c ../installer/vm_net.c \
     ../lib/libsession/sysfs.c ../lib/libsession/beneath.c $(VM_FILES_C) \

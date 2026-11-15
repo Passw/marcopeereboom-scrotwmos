@@ -46,7 +46,12 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 
+#include <linux/posix_acl.h>
+#include <linux/posix_acl_xattr.h>
+
+#include <endian.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -63,6 +68,7 @@
 #define VMB_KS_IP	"10.0.2.100"		/* guestfwd's, in slirp's net */
 #define VMB_STAGE2	"images/install.img"	/* anaconda's, in the tree */
 #define VMB_SERVED	"ks.cfg " VMB_STAGE2	/* what guestfwd serves */
+#define VMB_GATE_ACL	5			/* vmb_gate's ACL entries */
 #define VMB_SERVE_MS	10000			/* a request's time */
 #define VMB_FETCH_S	1800			/* a download's */
 #define VMB_INSTALL_S	(3 * 3600)		/* the install's */
@@ -441,6 +447,47 @@ vmb_own(int wfd, const char *file, int root, mode_t mode, int *fdp)
 	return (rc);
 }
 
+/*
+ * gate, root's and 0700, opened to uid alone: an access ACL of --x for
+ * uid and nothing for its group or others (0710 its mode: the mask's
+ * x).  The work's own w beneath
+ * it is out of every other user's reach whatever w's mode, and the
+ * work, not gate's owner, cannot change the ACL.  No ACL on its file
+ * system: refused.  0, or -1 said.
+ */
+static int
+vmb_gate(const char *gate, uid_t uid)
+{
+	static const struct {
+		uint16_t	tag, perm;
+	} ent[VMB_GATE_ACL] = {
+		{ ACL_USER_OBJ, ACL_READ | ACL_WRITE | ACL_EXECUTE },
+		{ ACL_USER, ACL_EXECUTE },
+		{ ACL_GROUP_OBJ, 0 },
+		{ ACL_MASK, ACL_EXECUTE },
+		{ ACL_OTHER, 0 }
+	};
+	struct {
+		struct posix_acl_xattr_header	h;
+		struct posix_acl_xattr_entry	e[VMB_GATE_ACL];
+	} acl;
+	size_t	i;
+
+	acl.h.a_version = htole32(POSIX_ACL_XATTR_VERSION);
+	for (i = 0; i < VMB_GATE_ACL; i++) {
+		acl.e[i].e_tag = htole16(ent[i].tag);
+		acl.e[i].e_perm = htole16(ent[i].perm);
+		acl.e[i].e_id = htole32(ent[i].tag == ACL_USER ?
+		    (uint32_t)uid : (uint32_t)ACL_UNDEFINED_ID);
+	}
+	if (setxattr(gate, "system.posix_acl_access", &acl, sizeof(acl),
+	    0) != 0) {
+		warn("%s: no POSIX ACL", gate);
+		return (-1);
+	}
+	return (0);
+}
+
 int
 vmb_build(const char *name, const char *dir_arg, int steps, int kvm,
     int (*fn)(const void *, const char *, const char *), const void *arg,
@@ -448,7 +495,8 @@ vmb_build(const char *name, const char *dir_arg, int steps, int kvm,
 {
 	struct sigaction	 sa;
 	char			 real[PATH_MAX], dir[VMB_DIR], self[VMB_DIR];
-	char			 w[VMB_DIR + 64], p[VMB_PATH], q[VMB_PATH];
+	char			 g[VMB_DIR + 64], w[VMB_DIR + 72];
+	char			 p[VMB_PATH], q[VMB_PATH];
 	char			 why[128];
 	ssize_t			 n;
 	pid_t			 pid;
@@ -489,10 +537,22 @@ vmb_build(const char *name, const char *dir_arg, int steps, int kvm,
 		warnx("%s: there; a new version is a new name", p);
 		return (1);
 	}
-	(void)snprintf(w, sizeof(w), "%s/.%s.XXXXXX", dir, name);
-	if (mkdtemp(w) == NULL) {
-		warn("%s", w);
+	/*
+	 * w in a gate of root's, 0700, that uid alone passes (vmb_gate):
+	 * whatever the work makes in w, setuid or setgid to its ids among
+	 * them, no other user reaches it, whatever w's mode.
+	 */
+	(void)snprintf(g, sizeof(g), "%s/.%s.XXXXXX", dir, name);
+	if (mkdtemp(g) == NULL) {
+		warn("%s", g);
 		return (1);
+	}
+	(void)snprintf(w, sizeof(w), "%s/w", g);
+	if (root && vmb_gate(g, uid) != 0)
+		goto out;
+	if (mkdir(w, 0700) != 0) {
+		warn("%s", w);
+		goto out;
 	}
 	if (root && chown(w, uid, gid) != 0) {
 		warn("%s", w);
@@ -567,8 +627,8 @@ out:
 	if (wfd >= 0)
 		(void)close(wfd);
 	/* By fd, no link followed: w's directories were the work's. */
-	if (remove_beneath(AT_FDCWD, w) != 0)
-		warn("%s", w);
+	if (remove_beneath(AT_FDCWD, g) != 0)
+		warn("%s", g);
 	if (rc == 0)
 		printf("%s/%s.qcow2\n", dir, name);
 	return (rc);
