@@ -236,6 +236,7 @@
 #include <arpa/inet.h>
 
 #include <dirent.h>
+#include <crypt.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -303,8 +304,8 @@ static const char	*tcase;		/* the case under test */
 			"world_session_ws[vm2] = 10\n" \
 			"world_session_net[vm2] = none\n"
 #define REPO		"https://repo-fastly.voidlinux.org/current"
-/* mapper_ns's own exit: its namespace could not be set up. */
-#define MAPPER_NS_UNSET	125
+/* ns_sh's own exit: its namespace could not be set up. */
+#define NS_UNSET	125
 
 static char	dir[] = "/var/tmp/appliance-test.XXXXXX";
 /*
@@ -1040,28 +1041,28 @@ own_ns(void)
 }
 
 /*
- * sh -c cmd with a /dev/mapper of its own: a tmpfs in a mount namespace
- * of the child's (own_ns), private, so the format script's stand-in
- * cryptsetup makes and removes its mappings there, and the host never
- * sees them.  The wait status, or -1; a namespace that could not be set
- * up (no root and no unprivileged user namespaces, no /dev/mapper) exits
- * MAPPER_NS_UNSET, which sh -c cmd never does here.
+ * sh -c cmd in a mount namespace of the child's (own_ns), private, with
+ * src mounted on on (mount(2)'s type, flags and data): what cmd does
+ * there, the host never sees.  The wait status, or -1; a namespace that
+ * could not be set up (no root and no unprivileged user namespaces, no
+ * on) exits NS_UNSET, which sh -c cmd never does here.
  */
 static int
-mapper_ns(const char *cmd)
+ns_sh(const char *cmd, const char *src, const char *on, const char *type,
+    unsigned long flags, const char *data)
 {
 	pid_t	pid;
 	int	st;
 
+	(void)fflush(NULL);
 	if ((pid = fork()) < 0)
 		return (-1);
 	if (pid == 0) {
 		if (own_ns() != 0 ||
 		    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
-		    mount("swmtest", "/dev/mapper", "tmpfs", MS_NOSUID |
-		    MS_NODEV, "mode=0755") != 0) {
-			warn("mapper_ns");
-			_exit(MAPPER_NS_UNSET);
+		    mount(src, on, type, flags, data) != 0) {
+			warn("ns_sh: %s", on);
+			_exit(NS_UNSET);
 		}
 		execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
 		_exit(127);
@@ -5983,14 +5984,57 @@ world_file_at(const char *name, const uint8_t m[KEYS_MASTER_LEN],
 }
 
 /*
+ * A held GPU's record or note of kind under master, in smnt's gpu, as
+ * the monitor reads them (gpu_rom.h): sealed to its name, its plaintext
+ * the size of a note; the name into name.  0, or -1.
+ */
+static int
+gpu_rec_plant(const char *smnt, const uint8_t master[KEYS_MASTER_LEN],
+    int kind, char name[KEYS_BLOB_NAME_LEN + 1])
+{
+	uint8_t	pt[GPU_ROM_NOTE_LEN], out[GPU_ROM_NOTE_LEN +
+	    KEYS_BLOB_OVERHEAD];
+	char	p[700];
+	size_t	n;
+	int	fd, rc = -1;
+
+	memset(pt, 0x5a, sizeof(pt));
+	if (keys_blob_name(master, kind, "0000:01:00.0 10de:28b8 1458:4108",
+	    name) != 0 || (n = keys_blob_seal(master, name, pt, sizeof(pt),
+	    out, sizeof(out))) == 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/%s/%s", smnt, SESSION_GPU_DIR, name);
+	if ((fd = open(p, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600)) < 0)
+		return (-1);
+	if (write(fd, out, n) == (ssize_t)n)
+		rc = 0;
+	(void)close(fd);
+	return (rc);
+}
+
+/* Do the GPU at rom and the NIC at nic each have a record under master? */
+static int
+approvals_under(int gfd, const uint8_t master[KEYS_MASTER_LEN],
+    const struct gpu_rom_id *rom, const struct gpu_rom_id *nic)
+{
+	struct gpu_rom_rec	r;
+	struct gpu_nic_rec	n;
+
+	return (gpu_rom_rec_read(gfd, master, rom, &r) == 0 &&
+	    gpu_nic_rec_read(gfd, master, nic, &n) == 0);
+}
+
+/*
  * swmtool place world (doc/design-points-later.md, F; swmtool.8, "A dead
  * box, a new box"), no VM: a new install's world ab, never booted, made a
  * dead box's world again from that world's file (--world-file, a TEST
  * build's), opened by its recovery phrase typed on a terminal.  Its slots
  * unwrap to the dead box's master; its config, home key, record (the
  * settings and Wi-Fi) are the file's; the disk key is the box's; its home
- * made, its other images empty files, its kernel store laid; the
- * install's blobs, images and journal gone; again, its own already.
+ * made, its other images empty files, its kernel store laid; this box's
+ * GPU and NIC approvals sealed again under its master; the install's
+ * blobs, images, GPU records and journal gone, rescue's record kept;
+ * again, its own already.
  * First, a file under another world's master on the box (rescue's):
  * refused, the ESP as it was.  The run cut off before keys.wrap and past
  * it (SWM_CRASH), each finished by the next run's reclaim.
@@ -6006,6 +6050,10 @@ rekey_legs(struct built *b)
 	struct keys_config		cfg;
 	struct keys_place_rec		rec;
 	struct dmcrypt			dcs;
+	struct gpu_rom_rec		gr, grd;
+	struct gpu_nic_rec		gnr, gnd;
+	uint8_t				genv[KEYS_BLOB_OVERHEAD +
+					    GPU_ROM_NOTE_LEN];
 	uint8_t				mn[KEYS_MASTER_LEN], mo[KEYS_MASTER_LEN];
 	uint8_t				mr[KEYS_MASTER_LEN], got[KEYS_MASTER_LEN];
 	uint8_t				hk[KEYS_HOME_KEY_LEN];
@@ -6019,13 +6067,14 @@ rekey_legs(struct built *b)
 	char				wfo[600], wfr[600], fill[600];
 	char				ad[700], ks[700];
 	char				kn[KEYS_BLOB_NAME_LEN + 1];
+	char				gn[4][KEYS_BLOB_NAME_LEN + 1];
 	char				words[2][KEYS_PHRASE_MAX];
 	char				*av[16];
 	const char			*typed[1];
 	uint64_t			h0;
-	size_t				ixlen;
+	size_t				ixlen, gl;
 	ssize_t				n;
-	int				ok, mounted = 0, rc;
+	int				ok, mounted = 0, rc, gfd = -1;
 
 	TEST("swmtool place world: a new install made the dead box's world "
 	    "by its phrase, cut off and run again; another world's refused; "
@@ -6076,6 +6125,50 @@ rekey_legs(struct built *b)
 	(void)snprintf(store, sizeof(store), "%s/images", smnt);
 	ok = ok && conf_images_in(oconf, store, 1) &&
 	    conf_images_in(conf, store, 0);
+	/*
+	 * In swmdata's gpu, the install's: this box's approval of a GPU's
+	 * ROM (gn[0]) and of a NIC (gn[1]), a held GPU's note (gn[2]).
+	 * Rescue's record (gn[3]) beside them.
+	 */
+	memset(&gr, 0, sizeof(gr));
+	(void)strlcpy(gr.id.addr, "0000:59:00.0", sizeof(gr.id.addr));
+	gr.id.vendor = 0x1002;
+	gr.id.device = 0x744c;
+	gr.id.subvendor = 0x1458;
+	gr.id.subdevice = 0x2408;
+	gr.src = GPU_ROM_SRC_CARD;
+	gr.len = gr.watched = 65536;
+	memset(gr.sha, 0xa5, sizeof(gr.sha));
+	gr.when = 1794355200;
+	gr.how = GPU_ROM_HOW_INSTALL;
+	memset(&gnr, 0, sizeof(gnr));
+	(void)strlcpy(gnr.id.addr, "0000:02:00.0", sizeof(gnr.id.addr));
+	gnr.id.vendor = 0x8086;
+	gnr.id.device = 0x15f3;
+	gnr.id.subvendor = 0x8086;
+	gnr.group = 12;
+	memset(gnr.kernel, 0x11, sizeof(gnr.kernel));
+	memset(gnr.box, 0x22, sizeof(gnr.box));
+	gnr.when = 1794355200;
+	gnr.how = GPU_ROM_HOW_INSTALL;
+	(void)snprintf(p, sizeof(p), "%s/%s", smnt, SESSION_GPU_DIR);
+	ok = ok && (mkdir(p, 0700) == 0 || errno == EEXIST) &&
+	    (gfd = open(p, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0 &&
+	    (gl = gpu_rom_rec_seal(mn, &gr, gn[0], genv, sizeof(genv))) != 0;
+	if (ok) {
+		(void)snprintf(p, sizeof(p), "%s/%s/%s", smnt, SESSION_GPU_DIR,
+		    gn[0]);
+		put(p, genv, gl, 0600);
+		ok = (gl = gpu_nic_rec_seal(mn, &gnr, gn[1], genv,
+		    sizeof(genv))) != 0;
+	}
+	if (ok) {
+		(void)snprintf(p, sizeof(p), "%s/%s/%s", smnt, SESSION_GPU_DIR,
+		    gn[1]);
+		put(p, genv, gl, 0600);
+		ok = gpu_rec_plant(smnt, mn, KEYS_BLOB_GPU_NOTE, gn[2]) == 0 &&
+		    gpu_rec_plant(smnt, mr, KEYS_BLOB_GPU, gn[3]) == 0;
+	}
 	st.rec.kind = KEYS_PLACE_USB;
 	(void)snprintf(st.rec.addr, sizeof(st.rec.addr), "usb:1234/backups");
 	ok = ok && keys_place_new(&st.rec.place, hk, "home-ab") == 0 &&
@@ -6163,6 +6256,10 @@ rekey_legs(struct built *b)
 	ok = ok && unwrap(esp, users[0], passes[0], got) == 0 &&
 	    memcmp(got, mn, sizeof(got)) == 0;
 	(void)umount(esp);
+	/* The approvals sealed again under the world's, the install's kept. */
+	ok = ok && approvals_under(gfd, mo, &gr.id, &gnr.id) &&
+	    approvals_under(gfd, mn, &gr.id, &gnr.id) &&
+	    faccessat(gfd, gn[2], F_OK, AT_SYMLINK_NOFOLLOW) == 0;
 	(void)setenv("SWM_CRASH", "after", 1);
 	rc = ok ? tty_passwords(&tl) : -1;
 	(void)unsetenv("SWM_CRASH");
@@ -6172,6 +6269,10 @@ rekey_legs(struct built *b)
 	    memcmp(got, mo, sizeof(got)) == 0 && open_blob(esp, mn,
 	    KEYS_BLOB_CONFIG, users[0], cb, sizeof(cb)) > 0;
 	(void)umount(esp);
+	/* Past the commit: the install's records stay for the reclaim. */
+	ok = ok && approvals_under(gfd, mo, &gr.id, &gnr.id) &&
+	    approvals_under(gfd, mn, &gr.id, &gnr.id) &&
+	    faccessat(gfd, gn[2], F_OK, AT_SYMLINK_NOFOLLOW) == 0;
 	if (!ok)
 		printf("\n    cut off: exit %d; stdout:\n%s    stderr:\n%s", rc,
 		    tl.out, tl.err);
@@ -6211,6 +6312,27 @@ rekey_legs(struct built *b)
 	(void)snprintf(p, sizeof(p), "%s/%s", store, PROVISION_ADDING);
 	ok = ok && conf_images_in(conf, store, 1) &&
 	    conf_images_in(oconf, store, 0) && access(p, F_OK) != 0;
+	/*
+	 * This box's approvals, the world's now, as they were; the
+	 * install's records and note gone; rescue's record stays.
+	 */
+	memset(&grd, 0, sizeof(grd));
+	memset(&gnd, 0, sizeof(gnd));
+	ok = ok && gpu_rom_rec_read(gfd, mo, &gr.id, &grd) == 0 &&
+	    grd.src == gr.src && grd.len == gr.len &&
+	    grd.watched == gr.watched && grd.when == gr.when &&
+	    grd.how == gr.how && memcmp(grd.sha, gr.sha, sizeof(gr.sha)) ==
+	    0 && gpu_nic_rec_read(gfd, mo, &gnr.id, &gnd) == 0 &&
+	    gnd.group == gnr.group && gnd.when == gnr.when &&
+	    gnd.how == gnr.how && memcmp(gnd.kernel, gnr.kernel,
+	    sizeof(gnr.kernel)) == 0 && memcmp(gnd.box, gnr.box,
+	    sizeof(gnr.box)) == 0 &&
+	    faccessat(gfd, gn[0], F_OK, AT_SYMLINK_NOFOLLOW) != 0 &&
+	    faccessat(gfd, gn[1], F_OK, AT_SYMLINK_NOFOLLOW) != 0 &&
+	    faccessat(gfd, gn[2], F_OK, AT_SYMLINK_NOFOLLOW) != 0 &&
+	    faccessat(gfd, gn[3], F_OK, AT_SYMLINK_NOFOLLOW) == 0;
+	if (!ok)
+		printf("\n    GPU records: wrong after the reclaim\n");
 	/* Its VM kernels, rescue's laid under its master; the install's gone. */
 	at("rel/" APPLIANCE_KERNELS_NAME "/index", p, sizeof(p));
 	ix = slurp(p, &ixlen);
@@ -6232,6 +6354,8 @@ rekey_legs(struct built *b)
 	(void)unsetenv("SWM_SWMDATA");
 	(void)unsetenv("SWM_STORE");
 	(void)unsetenv("SWM_FILL");
+	if (gfd >= 0)
+		(void)close(gfd);
 	if (mounted)
 		dom0_umount(smnt, &dcs);
 	loop_free(dev);
@@ -6253,6 +6377,135 @@ rekey_legs(struct built *b)
 		PASS();
 	else
 		FAILM("the world is not the dead box's, or a refusal wrote");
+}
+
+/* ---- byol: a root's header back from its stripped copy ------------- */
+
+/*
+ * An /etc at dir/<name> for preboot passwd's login: marco's and root's
+ * passwd, group and shadow lines, and the host's login.defs, ld.so.cache
+ * and nsswitch.conf, what chpasswd and ld.so read.  Its path into etc;
+ * 0, or -1.
+ */
+static int
+etc_fake(const char *name, char *etc, size_t cap)
+{
+	char	p[700], cmd[1024];
+
+	at(name, etc, cap);
+	if (mkdir(etc, 0755) != 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/passwd", etc);
+	puts_to(p, "root:x:0:0::/root:/bin/sh\n"
+	    "marco:x:1000:1000::/home/user:/bin/sh\n", 0644);
+	(void)snprintf(p, sizeof(p), "%s/group", etc);
+	puts_to(p, "root:x:0:\nmarco:x:1000:\n", 0644);
+	(void)snprintf(p, sizeof(p), "%s/shadow", etc);
+	puts_to(p, "root:!:20000::::::\nmarco:!:20000::::::\n", 0600);
+	(void)snprintf(cmd, sizeof(cmd), "for f in login.defs ld.so.cache "
+	    "nsswitch.conf; do [ ! -f /etc/$f ] || cp /etc/$f '%s'/ || "
+	    "exit 1; done", etc);
+	return (system(cmd) == 0 ? 0 : -1);
+}
+
+/* Does etc's shadow give marco a SHA512 hash of pass? */
+static int
+shadow_takes(const char *etc, const char *pass)
+{
+	static const char	 who[] = "\nmarco:";
+	char			 p[700], *sh, *h, *e, *c;
+	size_t			 len;
+	int			 ok = 0;
+
+	(void)snprintf(p, sizeof(p), "%s/shadow", etc);
+	if ((sh = (char *)slurp(p, &len)) == NULL)
+		return (0);
+	if ((h = memmem(sh, len, who, sizeof(who) - 1)) != NULL)
+		h += sizeof(who) - 1;
+	if (h != NULL && (e = memchr(h, ':', len - (size_t)(h - sh))) !=
+	    NULL) {
+		*e = '\0';
+		ok = strncmp(h, "$6$", 3) == 0 && (c = crypt(pass, h)) !=
+		    NULL && strcmp(c, h) == 0;
+	}
+	free(sh);
+	return (ok);
+}
+
+/*
+ * byol's root header lost and put back from its copy (swmtool.8, preboot
+ * passwd): a LUKS2 root, preboot make's disk key a keyslot of it; the
+ * copy, made by the recipe, holds that keyslot alone; the header zeroed,
+ * the root is no LUKS; restored, the old password does not open it;
+ * preboot passwd, in a namespace where etc_fake's is /etc (chpasswd
+ * never writes the host's), opens it by the disk key and gives it the new
+ * password's keyslot again; the login and keys.wrap take the new one.
+ */
+static void
+byol_header_legs(void)
+{
+	static const char	 old[] = "banana12", nw[] = "cherry12";
+	uint8_t			 m[KEYS_MASTER_LEN];
+	char			 dev[64], esp[600], kd[700], hdr[600];
+	char			 etc[600], lg[600], cmd[4096];
+	int			 ok, st = -1;
+
+	TEST("byol: a root's header back from its stripped copy; preboot "
+	    "passwd gives the password its keyslot again");
+	if (loop_disk("dbh.img", 512, dev, sizeof(dev)) != 0) {
+		FAILM("no loop disk");
+		return;
+	}
+	at("bhesp", esp, sizeof(esp));
+	at("bh.hdr", hdr, sizeof(hdr));
+	at("lbh", lg, sizeof(lg));
+	(void)snprintf(kd, sizeof(kd), "%s/" KEYS_BYOL_DIR, esp);
+	ok = mkdir(esp, 0700) == 0 && etc_fake("bhetc", etc, sizeof(etc)) ==
+	    0;
+	/* The root; preboot make: the disk key a keyslot, and keys.wrap. */
+	(void)snprintf(cmd, sizeof(cmd), "{ printf %%s '%s' | cryptsetup "
+	    "luksFormat --type luks2 --batch-mode --pbkdf pbkdf2 "
+	    "--pbkdf-force-iterations 1000 --key-file - '%s' && "
+	    "printf '%%s\\n' '%s' | '%s' preboot make '%s' marco '%s'; } "
+	    ">/dev/null 2>&1", old, dev, old, swmtool, esp, dev);
+	ok = ok && system(cmd) == 0;
+	/* The recipe: the copy, the password's keyslot removed, one left. */
+	(void)snprintf(cmd, sizeof(cmd), "{ umask 077 && cryptsetup "
+	    "luksHeaderBackup '%s' --header-backup-file '%s' && "
+	    "printf %%s '%s' | cryptsetup luksRemoveKey --key-file - '%s' "
+	    "&& [ \"$(cryptsetup luksDump '%s' | grep -c '^  [0-9]*: "
+	    "luks2')\" = 1 ]; } >/dev/null 2>&1", dev, hdr, old, hdr, hdr);
+	ok = ok && system(cmd) == 0;
+	/* The header zeroed: no LUKS.  Restored: the old password refused. */
+	(void)snprintf(cmd, sizeof(cmd), "{ dd if=/dev/zero of='%s' bs=1M "
+	    "count=16 conv=notrunc,fsync status=none && ! cryptsetup isLuks "
+	    "'%s' && cryptsetup luksHeaderRestore --batch-mode '%s' "
+	    "--header-backup-file '%s' && ! printf %%s '%s' | cryptsetup "
+	    "open --test-passphrase --key-file - '%s'; } >/dev/null 2>&1",
+	    dev, dev, dev, hdr, old, dev);
+	ok = ok && system(cmd) == 0;
+	/* preboot passwd: the password now, the new one twice. */
+	(void)snprintf(cmd, sizeof(cmd), "printf '%%s\\n' '%s' '%s' '%s' | "
+	    "'%s' preboot passwd --esp '%s' --luks '%s' marco >'%s' 2>&1",
+	    old, nw, nw, swmtool, esp, dev, lg);
+	ok = ok && (st = ns_sh(cmd, etc, "/etc", NULL, MS_BIND, NULL)) !=
+	    -1 && WIFEXITED(st) && WEXITSTATUS(st) == 0 &&
+	    logged("lbh", "the disk takes the new password again") &&
+	    logged("lbh", "the login, the disk and the boot") &&
+	    !logged_quiet("lbh", old) && !logged_quiet("lbh", nw);
+	if (!ok && st != -1)
+		printf("\n    preboot passwd: wait status %#x\n", st);
+	/* The disk, keys.wrap and the login take the new password. */
+	(void)snprintf(cmd, sizeof(cmd), "printf %%s '%s' | cryptsetup open "
+	    "--test-passphrase --key-file - '%s' >/dev/null 2>&1", nw, dev);
+	ok = ok && system(cmd) == 0 && unwrap(kd, "marco", nw, m) == 0 &&
+	    unwrap(kd, KEYS_RESCUE_USER, nw, m) == 0 && shadow_takes(etc, nw);
+	loop_free(dev);
+	explicit_bzero(m, sizeof(m));
+	if (ok)
+		PASS();
+	else
+		FAILM("the root does not open, or the password has no keyslot");
 }
 
 /* ---- swmtool share: new, leave, on an install with no share -------- */
@@ -7427,35 +7680,6 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		show_log("lu9");
 		FAILM("update ran with swmdata open");
 	}
-}
-
-/*
- * A held GPU's record or note of kind under master, in smnt's gpu, as
- * the monitor reads them (gpu_rom.h): sealed to its name, its plaintext
- * the size of a note; the name into name.  0, or -1.
- */
-static int
-gpu_rec_plant(const char *smnt, const uint8_t master[KEYS_MASTER_LEN],
-    int kind, char name[KEYS_BLOB_NAME_LEN + 1])
-{
-	uint8_t	pt[GPU_ROM_NOTE_LEN], out[GPU_ROM_NOTE_LEN +
-	    KEYS_BLOB_OVERHEAD];
-	char	p[700];
-	size_t	n;
-	int	fd, rc = -1;
-
-	memset(pt, 0x5a, sizeof(pt));
-	if (keys_blob_name(master, kind, "0000:01:00.0 10de:28b8 1458:4108",
-	    name) != 0 || (n = keys_blob_seal(master, name, pt, sizeof(pt),
-	    out, sizeof(out))) == 0)
-		return (-1);
-	(void)snprintf(p, sizeof(p), "%s/gpu/%s", smnt, name);
-	if ((fd = open(p, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600)) < 0)
-		return (-1);
-	if (write(fd, out, n) == (ssize_t)n)
-		rc = 0;
-	(void)close(fd);
-	return (rc);
 }
 
 /*
@@ -10024,7 +10248,7 @@ lay_down(struct built *b)
 	/*
 	 * The format script itself, run with the arguments the plan gives
 	 * it and stand-in tools on its PATH, each saying its arguments to a
-	 * log, in a /dev/mapper of its own (mapper_ns) where the stand-in
+	 * log, in a /dev/mapper of its own (ns_sh) where the stand-in
 	 * cryptsetup makes a mapping on open, removes it on close, and says
 	 * by its status whether it is there (0, or 4 as cryptsetup's).
 	 * swap_fill = yes: a fill that fails is the script's failure, and
@@ -10129,9 +10353,11 @@ lay_down(struct built *b)
 			    ">/dev/null 2>'%s'; r=$?; "
 			    "ls -A /dev/mapper > '%s'; exit $r", fake, sc, esp,
 			    twin, swap, ef, ls);
-			st = ok ? mapper_ns(cmd) : -1;
+			/* A /dev/mapper of its own for the stand-in's maps. */
+			st = ok ? ns_sh(cmd, "swmtest", "/dev/mapper", "tmpfs",
+			    MS_NOSUID | MS_NODEV, "mode=0755") : -1;
 			if (st != -1 && WIFEXITED(st) &&
-			    WEXITSTATUS(st) == MAPPER_NS_UNSET) {
+			    WEXITSTATUS(st) == NS_UNSET) {
 				nons = 1;
 				break;
 			}
@@ -15073,6 +15299,7 @@ install_loop(struct built *b)
 
 		share_legs();
 		rekey_legs(b);
+		byol_header_legs();
 		share_wizard_legs();
 		session_legs();
 
