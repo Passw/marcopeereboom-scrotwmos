@@ -719,12 +719,11 @@ img_build(const char *dir, const char *repo)
 	if (localtime_r(&now, &tm) == NULL ||
 	    strftime(im.name, sizeof(im.name), "void-%Y%m%d", &tm) == 0)
 		return (1);
+	if (vm_mkdir(dir) != 0)
+		return (1);
 	if (realpath(dir, im.dir) == NULL) {
-		if (errno != ENOENT || mkdirs(dir, 0755) != 0 ||
-		    realpath(dir, im.dir) == NULL) {
-			warn("%s", dir);
-			return (1);
-		}
+		warn("%s", dir);
+		return (1);
 	}
 	if (pathf(p, sizeof(p), "%s/%s.qcow2", im.dir, im.name) != 0 ||
 	    pathf(im.work, sizeof(im.work), "%s/.%s.build", im.dir,
@@ -834,11 +833,6 @@ vm_image_build_void(int argc, char **argv)
 		warnx("%s: not a repo", repo);
 		free(repo);
 		return (2);
-	}
-	if (geteuid() != 0) {
-		warnx("vm image build: root's");
-		free(repo);
-		return (1);
 	}
 	rc = img_build(dir, repo);
 	free(repo);

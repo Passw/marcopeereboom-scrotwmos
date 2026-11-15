@@ -50,6 +50,7 @@ HASH='$2b$10$c3dtbGl2ZXRlc3RzYWx0dOHdViWwl4KcRYcVZILcM1zjrEkPlszpe'
 BOOT_S=300
 
 [ "${SWM_VM_IMAGE_LIVE:-0}" = 1 ] || skip "SWM_VM_IMAGE_LIVE unset"
+[ "$(id -u)" = 0 ] || skip "not root: swmtool vm image build needs it"
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || skip "no /dev/kvm"
 for t in qemu-system-x86_64 qemu-img ssh ssh-keygen ssh-keyscan curl \
     mkisofs sha256sum; do

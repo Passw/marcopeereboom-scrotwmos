@@ -698,17 +698,6 @@ yaml_write(const char *path, const struct vm_map *m, const char *head)
 	return (rc);
 }
 
-/* VM_DIR there, root's 0755 when made.  0, or -1 said. */
-static int
-vm_dir(void)
-{
-	if (mkdir(VM_DIR, 0755) != 0 && errno != EEXIST) {
-		warn(VM_DIR);
-		return (-1);
-	}
-	return (0);
-}
-
 /*
  * src copied to dst, a new file, uid's and gid's, 0600.  0, or -1 said,
  * dst gone.
@@ -780,7 +769,7 @@ vm_make(const char *name, const char *const argv[], const char *disk,
 			return (-1);
 		pass = made;
 	}
-	if (vm_user(&uid, &gid) != 0 || vm_dir() != 0)
+	if (vm_user(&uid, &gid) != 0 || vm_mkdir(VM_DIR) != 0)
 		goto out;
 	if (run_tool(argv[0], argv, NULL) != 0) {
 		(void)unlink(disk);
@@ -1348,12 +1337,16 @@ build_usage(void)
 int
 vm_image_build(int argc, char **argv)
 {
+	/* Each builder's programs and files there before its first step. */
 	if (argc >= 1 && strcmp(argv[0], "void") == 0)
-		return (vm_image_build_void(argc - 1, argv + 1));
+		return (vm_need(vm_need_void) != 0 ? 1 :
+		    vm_image_build_void(argc - 1, argv + 1));
 	if (argc >= 1 && vmi_recipe(argv[0]) != NULL)
-		return (vm_image_build_fedora(argc, argv));
+		return (vm_need(vm_need_fedora) != 0 ? 1 :
+		    vm_image_build_fedora(argc, argv));
 	if (argc >= 1 && strcmp(argv[0], VMO_NAME) == 0)
-		return (vm_image_build_openbsd(argc - 1, argv + 1));
+		return (vm_need(vm_need_openbsd) != 0 ? 1 :
+		    vm_image_build_openbsd(argc - 1, argv + 1));
 	build_usage();
 	return (2);
 }

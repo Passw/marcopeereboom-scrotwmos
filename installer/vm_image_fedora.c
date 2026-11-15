@@ -376,10 +376,8 @@ vmb_build(const char *name, const char *dir_arg, int steps,
 
 	if (root && vm_user(&uid, &gid) != 0)
 		return (1);
-	if (mkdir(dir_arg, 0755) != 0 && errno != EEXIST) {
-		warn("%s", dir_arg);
+	if (vm_mkdir(dir_arg) != 0)
 		return (1);
-	}
 	if (realpath(dir_arg, real) == NULL) {
 		warn("%s", dir_arg);
 		return (1);

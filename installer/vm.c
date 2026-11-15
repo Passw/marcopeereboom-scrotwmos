@@ -1327,6 +1327,8 @@ int
 cmd_vm(int argc, char **argv)
 {
 	const char	*cmd;
+	char		 qemu[96];
+	const char	*need[] = { qemu, NULL };
 	int		 temp = 0, keep = 0;
 
 	if (argc < 2) {
@@ -1336,6 +1338,20 @@ cmd_vm(int argc, char **argv)
 	cmd = argv[1];
 	argc -= 2;
 	argv += 2;
+	/* Root first, then what each runs: said before anything is done. */
+	if (strcmp(cmd, "create") == 0 || strcmp(cmd, "clone") == 0 ||
+	    strcmp(cmd, "start") == 0 || (strcmp(cmd, "image") == 0 &&
+	    argc >= 1 && strcmp(argv[0], "build") == 0)) {
+		if (vm_root() != 0)
+			return (1);
+		if (strcmp(cmd, "start") == 0) {
+			qemu_bin(qemu, sizeof(qemu));
+			if (vm_need(need) != 0)
+				return (1);
+		} else if (strcmp(cmd, "image") != 0 &&
+		    vm_need(vm_need_disk) != 0)
+			return (1);
+	}
 	if (strcmp(cmd, "list") == 0 && argc == 0)
 		return (vm_list());
 	if (strcmp(cmd, "top") == 0 && argc == 0)

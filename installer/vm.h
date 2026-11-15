@@ -585,6 +585,35 @@ int	vmo_firmware(const char *json, size_t n, char code[VMB_PATH],
  */
 char	*vmo_yaml(const char *code, const char *vars);
 
+/*
+ * What swmtool vm image build, create, clone and start need of the host
+ * (vm_deps.c): root, then each program (on PATH) or file (absolute) of
+ * the command's need list; a missing one's Void package said with the
+ * command that installs it.  No package is installed.
+ */
+extern const char *const	vm_need_void[], *const vm_need_fedora[],
+				*const vm_need_openbsd[], *const vm_need_disk[];
+
+/*
+ * need's missing packages, programs looked up in path's dirs, files
+ * under root ("": /): "vm: missing <pkgs>; xbps-install -S <pkgs>" into
+ * b (n bytes), "" when none.  How many packages.
+ */
+int	vm_missing(const char *const *need, const char *path, const char *root,
+	    char *b, size_t n);
+
+/* vm_missing on PATH and /, its line on stderr.  0, or -1 said. */
+int	vm_need(const char *const *need);
+
+/* Root, or "vm: needs root" on stderr.  0, or -1. */
+int	vm_root(void);
+
+/*
+ * dir made when missing, each new part 0755 (umask 022), none reached
+ * through a link (mkdir_beneath).  0, or -1 said.
+ */
+int	vm_mkdir(const char *dir);
+
 /* This process the vm user's, for good (vm.c).  0, or -1 said. */
 int	vm_become(uid_t uid, gid_t gid);
 
