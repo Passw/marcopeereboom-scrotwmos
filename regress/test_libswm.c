@@ -167,8 +167,8 @@ TEST(swm_init_installs_default_keybindings)
 }
 
 /*
- * Every action has its line: F1's and scrotwmos.conf(5)'s,
- * at most SWM_ACTION_DESC_MAX, a sentence ending in a full stop, no "--".
+ * Every action has its line: F1's and scrotwmos.conf(5)'s, at most
+ * SWM_ACTION_DESC_MAX, a sentence ending in a full stop, no "--".
  */
 TEST(every_action_has_its_line)
 {
@@ -1947,10 +1947,9 @@ TEST(binding_modkey_control_exhaustive)
 }
 
 /*
- * Workspaces 11..22 on the number row (doc/open-questions.html
- * the F keys): MOD+Ctrl switches, MOD+Ctrl+Shift moves a window, for
- * every build.  MOD+F1..F12 stay workspaces here; only the dom0 build
- * gives them to its panels.
+ * Workspaces 11..22 on the number row: MOD+Ctrl switches, MOD+Ctrl+Shift
+ * moves a window, for every build.  MOD+F1..F12 stay workspaces here; only
+ * the dom0 build gives them to its panels.
  */
 TEST(binding_number_row_ws)
 {

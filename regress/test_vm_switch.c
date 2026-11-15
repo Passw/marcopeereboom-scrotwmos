@@ -15,8 +15,7 @@
  */
 
 /*
- * test_vm_switch -- the switch, live, end to end (doc/open-questions.html
- * #open-netvm): real sessions in a real
+ * test_vm_switch -- the switch, live, end to end: real sessions in a real
  * config under the root monitor.  A VM with no NIC first, then two VMs on
  * the switch (the second nat, which takes it when the net VM routes:
  * stage 5); the monitor starts the net VM's trunk -- swm-vmm -T on the netvm
@@ -2115,10 +2114,9 @@ run1(void)
 	}
 
 	/*
-	 * Jailed: the trunk and a client
-	 * VMM each in a mount namespace not the host's, its root holding
-	 * proc and nothing else.  The trunk is a different launch shape --
-	 * no share, its uplink -- so both.
+	 * Jailed: the trunk and a client VMM each in a mount namespace not
+	 * the host's, its root holding proc and nothing else.  The trunk is a
+	 * different launch shape -- no share, its uplink -- so both.
 	 */
 	row();
 	{
@@ -3180,11 +3178,10 @@ ct_home(char *home, size_t len)
 }
 
 /*
- * The container's root in the roots' store: ROOTFS
- * bound at /srv/vmsw in a mount namespace of the run's own, once, which
- * the monitor it starts inherits (root_store.h).  The launcher makes
- * nothing in a root, so ROOTFS's .old_root is made here if absent, said.
- * The path, or NULL.
+ * The container's root in the roots' store: ROOTFS bound at /srv/vmsw in a
+ * mount namespace of the run's own, once, which the monitor it starts
+ * inherits (root_store.h).  The launcher makes nothing in a root, so ROOTFS's
+ * .old_root is made here if absent, said.  The path, or NULL.
  */
 static const char *
 ct_root(void)

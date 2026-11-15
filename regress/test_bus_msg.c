@@ -957,8 +957,8 @@ test_net_uplink_mode(void)
 }
 
 /*
- * The Wi-Fi records: SCAN and LINK the net VM's alone,
- * JOIN to it; each field's bounds; a byte past a length, refused.
+ * The Wi-Fi records: SCAN and LINK the net VM's alone, JOIN to it; each
+ * field's bounds; a byte past a length, refused.
  */
 static void
 test_net_wifi_records(void)

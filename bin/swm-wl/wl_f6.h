@@ -15,9 +15,9 @@
  */
 
 /*
- * wl_f6.h -- F6's sessions' images (wl_panel.c): a block
- * device's stat read into counts and rates, a count as bytes, and an
- * image's row, with no compositor in them (regress/test_f6_io.c).
+ * wl_f6.h -- F6's sessions' images (wl_panel.c): a block device's stat read
+ * into counts and rates, a count as bytes, and an image's row, with no
+ * compositor in them (regress/test_f6_io.c).
  */
 
 #ifndef SWM_WL_F6_H

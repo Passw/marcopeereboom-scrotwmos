@@ -6813,15 +6813,13 @@ settings_set(const struct keys_settings *s, void (*told)(int, const char *))
 
 #ifdef SWM_DOM0
 /*
- * The lid: a switch device's lid
- * closing sleeps the machine, the lock first (dom0_sleep) -- never as
- * it is added: libinput sends a lid's state as it adds it, and a lid
- * closed at boot sleeps nothing ("Nothing").  Nor on any add, a VT's
- * return's included (#open-wake-vt, "Only record it"): the state sent as
- * the lid is added only sets it -- adding, until an idle callback once
- * the add's events are through.  Each lid's state is kept, for a wake
- * with it still shut (lid_closed).  A switch the monitor refused never
- * gets here.  The dom0 build's only: a dev
+ * The lid: a switch device's lid closing sleeps the machine, the lock first
+ * (dom0_sleep) -- never as it is added: libinput sends a lid's state as it
+ * adds it, and a lid closed at boot sleeps nothing ("Nothing").  Nor on any
+ * add, a VT's return's included: the state sent as the lid is added only sets
+ * it -- adding, until an idle callback once the add's events are through.
+ * Each lid's state is kept, for a wake with it still shut (lid_closed).  A
+ * switch the monitor refused never gets here.  The dom0 build's only: a dev
  * run's lid is the host's.
  */
 struct lid {
@@ -6941,9 +6939,9 @@ new_input_wire(struct wlr_input_device *device, bool kept, bool refused)
 
 #ifdef SWM_DOM0
 /*
- * A device held for its DEVICE CHECK: not wired till the
- * monitor answers, never waited on.  Its destroy before the answer drops
- * the answer: the device is gone, nothing is wired.
+ * A device held for its DEVICE CHECK: not wired till the monitor answers,
+ * never waited on.  Its destroy before the answer drops the answer: the
+ * device is gone, nothing is wired.
  */
 struct input_held {
 	struct wlr_input_device	*device;
@@ -7011,16 +7009,15 @@ new_input_handler(struct wl_listener *listener, void *data)
 		    wlr_libinput_get_device_handle(device));
 
 	/*
-	 * Appliance: the monitor says.  In the boot, its
-	 * debounce, every device is taken and stamped, for a wake; after it,
-	 * a device that appears is the BadUSB vector unless its stamp is kept
-	 * by dom0: one taken at boot, back after a wake, or accepted in
-	 * F7.  Refused, it is not wired to the seat or cursor, so its events
-	 * reach nothing -- unless the operator opted back in with
-	 * allow_hotplug, which lets it in but does not keep it: a keyboard
-	 * not kept cannot do F11's acts that lose history or write a disk
-	 * (wl_gate.h).  Only the PID-1 appliance; a normal session is
-	 * unaffected, and keeps no keyboard.
+	 * Appliance: the monitor says.  In the boot, its debounce, every
+	 * device is taken and stamped, for a wake; after it, a device that
+	 * appears is the BadUSB vector unless its stamp is kept: one taken at
+	 * boot, back after a wake, or accepted in F7.  Refused, it is not
+	 * wired to the seat or cursor, so its events reach nothing -- unless
+	 * the operator opted back in with allow_hotplug, which lets it in but
+	 * does not keep it: a keyboard not kept cannot do F11's acts that
+	 * lose history or write a disk (wl_gate.h).  Only the PID-1
+	 * appliance; a normal session is unaffected, and keeps no keyboard.
 	 */
 #ifdef SWM_DOM0
 	/*
@@ -9489,9 +9486,9 @@ setup_spawn_wayland(void)
 	    " -N $bar_color -n $bar_font_color"
 	    " -S $bar_color_selected -s $bar_font_color_selected", 0, NULL);
 	/*
-	 * The screenshots, run in the world: into
-	 * ~/screenshots, made if missing, each named by its time to the
-	 * nanosecond so none overwrites another; the window's place as $1.
+	 * The screenshots, run in the world: into ~/screenshots, made if
+	 * missing, each named by its time to the nanosecond so none
+	 * overwrites another; the window's place as $1.
 	 */
 	setconfspawn(SWM_ASOP_BASIC, "screenshot_all", "sh -c 'mkdir -p "
 	    "\"$HOME/screenshots\" && grim \"$HOME/screenshots/$(date "
@@ -10137,15 +10134,14 @@ dom0_pid1_bringup(void)
 		    (sv.f_flag & ST_NOSUID) ? ",nosuid" : "",
 		    (sv.f_flag & ST_NOEXEC) ? ",noexec" : "");
 	/*
-	 * The dom0's log (doc/open-questions.html #open-log): every log line
-	 * from here -- ours, the monitor's, the compositor's, the sessions'
-	 * -- goes into the kernel log, which the kernel still echoes to the
-	 * serial console, the F3 panel reads back through the monitor, and
-	 * the monitor saves to swmdata at poweroff/reboot.  As soon as /dev
-	 * is up, before the GPUs' lines: a line written to the console
-	 * itself can take a kernel line inside it, a kernel record cannot.
-	 * Lift the /dev/kmsg rate limit first, or bursts of lines are
-	 * dropped.
+	 * The dom0's log: every log line from here -- ours, the monitor's,
+	 * the compositor's, the sessions' -- goes into the kernel log, which
+	 * the kernel still echoes to the serial console, the F3 panel reads
+	 * back through the monitor, and the monitor saves to swmdata at
+	 * poweroff/reboot.  As soon as /dev is up, before the GPUs' lines: a
+	 * line written to the console itself can take a kernel line inside
+	 * it, a kernel record cannot.  Lift the /dev/kmsg rate limit first,
+	 * or bursts of lines are dropped.
 	 */
 	if ((kfd = open("/proc/sys/kernel/printk_devkmsg",
 	    O_WRONLY | O_CLOEXEC)) >= 0) {

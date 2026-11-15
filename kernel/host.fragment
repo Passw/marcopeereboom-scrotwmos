@@ -27,9 +27,9 @@ CONFIG_EFI_STUB=y
 # up.  The installer is merged over this, so it holds there too.
 CONFIG_EFI_DISABLE_PCI_DMA=y
 
-# The signed cmdline, baked into the PE:
-# universal, safe-to-sign bits only (console).  Per-box bits are applied at
-# runtime by PID 1 / the compositor, never signed.
+# The signed cmdline, baked into the PE: universal, safe-to-sign bits only
+# (console).  Per-box bits are applied at runtime by PID 1 / the compositor,
+# never signed.
 #
 # OVERRIDE makes the baked-in line the ONLY cmdline: without it, EFISTUB
 # APPENDS the built-in to the PE's EFI LoadOptions, so anyone who can
@@ -223,16 +223,16 @@ CONFIG_NF_CT_NETLINK=y
 # PLAIN dm-crypt image file on the FDE swmdata.  The dom0 opens it with a bare
 # DM_DEV_CREATE/DM_TABLE_LOAD ioctl (crypt aes-xts-plain64, keys_data_key as the
 # raw 512-bit key) over a loop-backed file -- NO cryptsetup/libcryptsetup/
-# libdevmapper in the swm-wl-only dom0.  Needs the loop
-# driver, the device-mapper core + the crypt target, and xts(aes) (CRYPTO_XTS
-# selects the SKCIPHER + ECB it wraps; DM_CRYPT selects CBC/ESSIV itself).
-# These are the generic, arch-agnostic symbols: the xts template over the
-# "aes" cipher, the fallback that is always there.  The accelerated xts(aes)
-# that dm-crypt actually picks is arch-specific, so it is in the per-arch
-# half: CRYPTO_AES_NI_INTEL in host.fragment.x86_64 (AES-NI/VAES multi-block
-# XTS), CRYPTO_AES_ARM64_CE_BLK in host.fragment.aarch64 (ARMv8 Crypto
-# Extensions).  Each registers xts(aes) above the template's priority, runs in
-# constant time with no lookup tables, and is held by the fragment check.
+# libdevmapper in the swm-wl-only dom0.  Needs the loop driver, the
+# device-mapper core + the crypt target, and xts(aes) (CRYPTO_XTS selects the
+# SKCIPHER + ECB it wraps; DM_CRYPT selects CBC/ESSIV itself).  These are the
+# generic, arch-agnostic symbols: the xts template over the "aes" cipher, the
+# fallback that is always there.  The accelerated xts(aes) that dm-crypt
+# actually picks is arch-specific, so it is in the per-arch half:
+# CRYPTO_AES_NI_INTEL in host.fragment.x86_64 (AES-NI/VAES multi-block XTS),
+# CRYPTO_AES_ARM64_CE_BLK in host.fragment.aarch64 (ARMv8 Crypto Extensions).
+# Each registers xts(aes) above the template's priority, runs in constant time
+# with no lookup tables, and is held by the fragment check.
 CONFIG_BLK_DEV_LOOP=y
 CONFIG_BLK_DEV_DM=y
 CONFIG_DM_CRYPT=y
@@ -362,11 +362,10 @@ CONFIG_NVME_HWMON=y
 CONFIG_VMD=y
 
 # No NIC driver.  A PCI NIC is the net VM's, passed whole by its IOMMU
-# group, its driver in netvm.fragment
-# #open-devroute); the dom0 only holds it, and has no network of its
-# own.  ETHERNET off takes every PCI driver the base has (e1000e, r8169,
-# tg3 ...); USB_NET_DRIVERS off every USB adapter's, each a parser of
-# what the device and the wire send.  The installer states its own
+# group, its driver in netvm.fragment; the dom0 only holds it, and has no
+# network of its own.  ETHERNET off takes every PCI driver the base has
+# (e1000e, r8169, tg3 ...); USB_NET_DRIVERS off every USB adapter's, each a
+# parser of what the device and the wire send.  The installer states its own
 # (installer.fragment).
 # CONFIG_ETHERNET is not set
 # CONFIG_USB_NET_DRIVERS is not set
@@ -374,9 +373,9 @@ CONFIG_VMD=y
 # No radio.  The base's Wi-Fi core (cfg80211, mac80211) carries no card
 # driver here and no firmware, so it drives nothing; it is a parser
 # every transmitter in range reaches before any key, in the TCB.  Wi-Fi
-# is the net VM's, card and stack.
-# WLAN selects WIRELESS, so both go.  The installer is this kernel with
-# its own radio stated (installer.fragment), for the wizard's Wi-Fi step.
+# is the net VM's, card and stack.  WLAN selects WIRELESS, so both go.  The
+# installer is this kernel with its own radio stated (installer.fragment), for
+# the wizard's Wi-Fi step.
 # CONFIG_WLAN is not set
 # CONFIG_WIRELESS is not set
 

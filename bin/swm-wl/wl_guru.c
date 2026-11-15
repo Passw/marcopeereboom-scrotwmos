@@ -15,18 +15,17 @@
  */
 
 /*
- * wl_guru.c -- the dom0's alerts, drawn (doc/open-questions.html
- * the band).  They wait in the guru's set (guru_set.h),
- * raised by the monitor's two channels' readers and by the compositor
- * itself, never by a client.  The first is drawn as the Amiga's band
- * across the top of every output, over black: amber for recoverable,
- * red for a dead end.  The black covers the output, so the band is
- * dom0's frame there and no pixel of the desktop is beside it
- * at all; a click anywhere on the
- * output is the band's.  Either takes the keyboard until it is
- * continued: a real keyboard's Esc, a dead end's Enter too, or a click
- * on the band.  The band's border blinks between its color and black; its lines are rendered once per draw, never per blink, and a
- * burst of alerts draws once (guru_refresh).  Under the lock the band is
+ * wl_guru.c -- the dom0's alerts, drawn.  They wait in the guru's set
+ * (guru_set.h), raised by the monitor's two channels' readers and by the
+ * compositor itself, never by a client.  The first is drawn as the Amiga's
+ * band across the top of every output, over black: amber for recoverable, red
+ * for a dead end.  The black covers the output, so the band is dom0's frame
+ * there and no pixel of the desktop is beside it (doc/design-gfx-all-vm.md,
+ * decision 7); a click anywhere on the output is the band's.  Either takes
+ * the keyboard until it is continued: a real keyboard's Esc, a dead end's
+ * Enter too, or a click on the band.  The band's border blinks between its
+ * color and black; its lines are rendered once per draw, never per blink, and
+ * a burst of alerts draws once (guru_refresh).  Under the lock the band is
  * hidden and the alerts wait; the dom0 lock shows how many.
  */
 

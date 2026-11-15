@@ -461,7 +461,7 @@ const struct gpu_row	gpu_rows[] = {
 	    NULL },
 	{ GPU_VENDOR_ANY, ANYID, GPU_NET, GPU_DRV_HELD, GPU_VFIO, GPU_UNMEASURED,
 	    "Any PCI network function", "not measured; the net VM's, its "
-	    "IOMMU group whole (open-questions.html, open-devroute)", NULL },
+	    "IOMMU group whole", NULL },
 	/* dev_box_here's alone: the last, matching no device. */
 	{ GPU_VENDOR_ANY, ANYID, GPU_HERE, GPU_DRV_HELD, GPU_VFIO, GPU_ALLOWED,
 	    "Network card measured on this box", "held, gated, given whole, "

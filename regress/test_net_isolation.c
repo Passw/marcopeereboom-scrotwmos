@@ -250,11 +250,11 @@ lan_reached(int ns)
 }
 
 /*
- * What a client reaches: b, the second client, full
- * reaches each LAN range and the internet while a, guest, reaches no
- * LAN; b lan the LAN and not the internet; the lease's subnet, here the
- * internet host's /24, a guest's LAN too and a lan client's; b guest
- * again reaches no LAN -- its address out of both sets.
+ * What a client reaches: b, the second client, full reaches each LAN range
+ * and the internet while a, guest, reaches no LAN; b lan the LAN and not the
+ * internet; the lease's subnet, here the internet host's /24, a guest's LAN
+ * too and a lan client's; b guest again reaches no LAN -- its address out of
+ * both sets.
  */
 static void
 reach_rows(const char *m, const char *ports, const char *oif)
@@ -594,7 +594,7 @@ run(int vlan)
 	d = route(nw_j, BLOCK, BLOCK_MASK, UP1, 0) == 0;
 	if (!vlan)
 		tally_check(a && b && c == 1 && d, "%s: no uplink named: a "
-		    "client reaches up1", m);
+		    "client reaches up1 (not done)", m);
 	else
 		tally_check(a && b && c == 0 && d, "%s: a client's packet "
 		    "goes out the uplink alone", m);

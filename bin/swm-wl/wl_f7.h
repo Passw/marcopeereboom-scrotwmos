@@ -15,11 +15,10 @@
  */
 
 /*
- * wl_f7.h -- F7's USB device detail (wl_panel.c): Enter on a
- * USB row opens it, Esc goes back.  Its lines, a label each, read from a
- * sysfs root once on open, with no compositor in them
- * (regress/test_f7_detail.c).  wl_panel.c asks the monitor for its
- * stamp and draws.
+ * wl_f7.h -- F7's USB device detail (wl_panel.c): Enter on a USB row opens
+ * it, Esc goes back.  Its lines, a label each, read from a sysfs root once on
+ * open, with no compositor in them (regress/test_f7_detail.c).  wl_panel.c
+ * asks the monitor for its stamp and draws.
  */
 
 #ifndef SWM_WL_F7_H

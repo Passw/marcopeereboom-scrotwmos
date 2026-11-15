@@ -27,8 +27,7 @@
  * The file is leased for the VMM's lifetime: a second VMM handed the
  * same file is refused before its guest exists.
  *
- * Threading: QEMU's
- * shape, its iothread and its pool (hw/block/virtio-blk.c,
+ * Threading: QEMU's shape, its iothread and its pool (hw/block/virtio-blk.c,
  * util/thread-pool.c; GPL2, the design taken and no
  * line), with one rule it lacks.  One dispatcher a disk owns the ring:
  * on a QueueNotify it takes every posted chain (vq_take) into a slot,
@@ -109,8 +108,8 @@
 /*
  * No FLUSH: write-through, the disk has no cache the guest need drain.
  * Indirect descriptors: a request is one ring slot whatever its size,
- * so a read beside a ring of writes needs one free, not its whole chain
- * free.  Offered, never a must.
+ * so a read beside a ring of writes needs one free, not its whole chain.
+ * Offered, never a must.
  */
 #define VBLK_FEATURES	(VBLK_F_SIZE_MAX | VBLK_F_SEG_MAX | VF_INDIRECT_DESC)
 /* Read-only: no flush, as there is nothing to sync. */

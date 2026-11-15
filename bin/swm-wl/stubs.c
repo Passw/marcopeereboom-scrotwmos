@@ -423,8 +423,8 @@ setconfsession(uint8_t asop, const char *selector, const char *value,
 			break;
 		case SWM_S_SESSION_NET:
 			/*
-			 * What it reaches; where its
-			 * network comes from is the monitor's.
+			 * What it reaches; where its network comes from is
+			 * the monitor's.
 			 */
 			if (strcasecmp(value, "none") == 0)
 				ss->net = SWM_SESSION_NET_NONE;

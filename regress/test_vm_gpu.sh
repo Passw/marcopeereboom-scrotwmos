@@ -141,7 +141,7 @@
 #      objects freed.  Without sudo, said and skipped.
 #  12. None: it was 11 on -G venus, which dom0's vmm-gfx no longer
 #      serves (8).  The agent drawing on Venus through the gfx VM is
-#      not handled there.
+#      test_vm_gfxvm.sh's leg 11.
 #  13. The VMM killed with its mappings live, vmm-gfx alive, on -G nctx
 #      (as 12, no Venus): the session of 11 and its client, vmm-gfx in its
 #      cgroup, its shmem counted while the client draws; then, let go,

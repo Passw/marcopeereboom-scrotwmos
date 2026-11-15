@@ -15,13 +15,13 @@
  */
 
 /*
- * net_dns -- which resolver the switch's clients are sent to (3c,
- * doc/open-questions.html).  The net VM's PID 1 decides; net_nat_dns
- * writes the decision into the kernel.  The operator's net_dns first,
- * else the lease's first DNS server that one check accepts, else none.
- * A dom0 that holds the lease decides the same for its nat clients, and a
- * byol monitor takes the host's resolver file's servers as the lease's
- * (net_dns_host).  No DNS is parsed here or anywhere in the net VM.
+ * net_dns -- which resolver the switch's clients are sent to.  The net VM's
+ * PID 1 decides; net_nat_dns writes the decision into the kernel.  The
+ * operator's net_dns first, else the lease's first DNS server that one check
+ * accepts, else none.  A dom0 that holds the lease decides the same for its
+ * nat clients, and a byol monitor takes the host's resolver file's servers as
+ * the lease's (net_dns_host).  No DNS is parsed here or anywhere in the net
+ * VM.
  */
 
 #ifndef _NET_DNS_H_

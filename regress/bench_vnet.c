@@ -37,8 +37,9 @@
  *
  * The io thread's CPU clock and its poll count come through a poll(2)
  * interposer: the device's io thread is the only caller that polls
- * more than one descriptor.  Numbers for an aarch64 host are in
- * doc/open-questions.html #open-netvm.
+ * more than one descriptor.  On the aarch64 box, rx on a real tap took
+ * 1.0-1.7 us a frame, against 2.7-3.4 us before one poll a pass; tx stayed
+ * flat.
  */
 
 #define _GNU_SOURCE

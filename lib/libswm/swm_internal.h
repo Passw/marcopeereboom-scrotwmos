@@ -284,8 +284,8 @@ struct swm_session {
 	/*
 	 * What the boot launched it as, after its session_uid checks: a
 	 * spawn starts a session that is down again only as that, never
-	 * as a reload has changed it.  A reload keeps
-	 * these; no parse sets them.
+	 * as a reload has changed it.  A reload keeps these; no parse sets
+	 * them.
 	 */
 	int			 booted;	/* the boot tried to launch it */
 	int			 boot_isolation;

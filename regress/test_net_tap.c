@@ -1323,9 +1323,9 @@ test_agent_time(void)
 }
 
 /*
- * The Wi-Fi records: PID 1's SCAN and LINK onto the bus
- * at minor 10, refused below it and when they do not validate; a JOIN
- * from the bus down PID 1's socket whole, or dropped with no card.
+ * The Wi-Fi records: PID 1's SCAN and LINK onto the bus at minor 10, refused
+ * below it and when they do not validate; a JOIN from the bus down PID 1's
+ * socket whole, or dropped with no card.
  */
 static void
 test_agent_wifi(void)

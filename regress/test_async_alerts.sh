@@ -14,9 +14,8 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# test_async_alerts.sh -- the async channel end to end
-# (doc/open-questions.html #open-chan): a session's end, raised
-# by the root monitor, read and said by the compositor.  swm-wl runs as
+# test_async_alerts.sh -- the async channel end to end: a session's end,
+# raised by the root monitor, read and said by the compositor.  swm-wl runs as
 # root on the headless backend, in a mount namespace with a /run of its
 # own, so its seat socket is nobody else's.  Four container sessions on
 # the host's own root (--rootfsislash-is-ok-with-me), read-only: one

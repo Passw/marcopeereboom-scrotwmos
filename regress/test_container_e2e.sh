@@ -154,11 +154,10 @@ if [ -d "$FED_ROOT/usr/bin" ] && [ -x "$FED_ROOT/usr/bin/foot" ]; then
 	FED_GATE=1
 fi
 
-# The roots' store (doc/open-questions.html #open-rootfs-store): a
-# container's rootfs is /srv/<label>, root's, and the launcher makes
-# nothing in it.  swm-wl runs with ROOTFS bound at /srv/e2e in a mount
-# namespace of its own (see its start below); the tree's mount points are
-# made here once, root's, and said.  /srv itself is made on the host once
+# The roots' store: a container's rootfs is /srv/<label>, root's, and the
+# launcher makes nothing in it.  swm-wl runs with ROOTFS bound at /srv/e2e in
+# a mount namespace of its own (see its start below); the tree's mount points
+# are made here once, root's, and said.  /srv itself is made on the host once
 # if absent, empty, and never removed.
 E2E_ROOT=/srv/e2e
 SCROTWMD_IN=/opt/scrotwmd/$(basename "$SCROTWMD")
@@ -213,8 +212,8 @@ wayland_output_height	= 1600
 # at /share for each session_share session (see the provisioning above).
 share_dir		= $WORKDIR/share
 share_gid		= 500500
-# A byol box: a container no net VM routes gets the
-# host's network; a dev run without this line gives it none.
+# A byol box: a container no net VM routes gets the host's network; a dev run
+# without this line gives it none.
 byol			= 1
 session_isolation[test]	= container
 session_uid[test]	= 500001
@@ -1047,8 +1046,8 @@ echo "--- test 7b: session shape truth ---"
 # inherit whatever workspace the previous block ended on.
 key 5 alt
 
-# net=guest with no net VM, byol = 1: the host's
-# network, said; name resolution and TCP work from inside the session.
+# net=guest with no net VM, byol = 1: the host's network, said; name
+# resolution and TCP work from inside the session.
 if grep -q 'session test: guest, but no net VM routes it: the host.s network' \
     "$LOG"; then
 	pass "guest, no net VM: the monitor gives the host's network, said"

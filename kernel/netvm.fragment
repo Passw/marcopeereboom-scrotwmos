@@ -2,7 +2,7 @@
 # the trunk's guest needs.  A symbol stated here wins over guest-std's
 # (kconfig-check.sh checks this line, not guest-std's).  Its initramfs is
 # guest-std's, the agent as /init, which the trunk's VMM tells its role
-# (swm_net=trunk); doc/open-questions.html #open-netvm.
+# (swm_net=trunk).
 
 # One VLAN device a port: each client is a tag on the trunk.  The VLAN
 # registration protocols (GVRP, MVRP) would parse frames no port may
@@ -96,11 +96,11 @@ CONFIG_NFT_LIMIT=y
 # CONFIG_NETFILTER_INGRESS is not set
 # CONFIG_NETFILTER_EGRESS is not set
 
-# The NICs the monitor passes whole:
-# their drivers are here, never in the dom0's kernel.  Intel's wired
-# parts (e1000e for the I219 and qemu's e1000e, igb, igc) and Realtek's
-# r8169 with its PHY; the base's other drivers that =y would take on
-# are named off, as no box here has one.  guest-std has ETHERNET off.
+# The NICs the monitor passes whole: their drivers are here, never in the
+# dom0's kernel.  Intel's wired parts (e1000e for the I219 and qemu's e1000e,
+# igb, igc) and Realtek's r8169 with its PHY; the base's other drivers that =y
+# would take on are named off, as no box here has one.  guest-std has ETHERNET
+# off.
 CONFIG_ETHERNET=y
 CONFIG_NET_VENDOR_INTEL=y
 CONFIG_E1000E=y
@@ -118,15 +118,14 @@ CONFIG_REALTEK_PHY=y
 # CONFIG_SKY2 is not set
 # CONFIG_FORCEDETH is not set
 
-# The radio: a Wi-Fi card is the net
-# VM's, passed whole with its group as a wired NIC is, and the Wi-Fi core
-# that parses what any transmitter in range sends lives here, never in
-# the dom0.  The cards measured on: Intel's (iwlwifi; the BE200 on the
-# MLD firmware, the AX2xx on MVM) and Qualcomm's QCA9377 (ath10k).  The
-# regulatory database is read only with its signature, by the keys in the
-# kernel's own source; it and the cards' firmware come in the machine's
-# firmware (mon_netfw.h).  No wireless extensions, no mesh, no Intel ME
-# link.
+# The radio: a Wi-Fi card is the net VM's, passed whole with its group as a
+# wired NIC is, and the Wi-Fi core that parses what any transmitter in range
+# sends lives here, never in the dom0.  The cards measured on: Intel's
+# (iwlwifi; the BE200 on the MLD firmware, the AX2xx on MVM) and Qualcomm's
+# QCA9377 (ath10k).  The regulatory database is read only with its signature,
+# by the keys in the kernel's own source; it and the cards' firmware come in
+# the machine's firmware (mon_netfw.h).  No wireless extensions, no mesh, no
+# Intel ME link.
 CONFIG_WIRELESS=y
 CONFIG_CFG80211=y
 CONFIG_CFG80211_REQUIRE_SIGNED_REGDB=y

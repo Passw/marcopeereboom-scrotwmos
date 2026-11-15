@@ -113,10 +113,9 @@ extern int	privsep_allow_hotplug;
 
 /*
  * byol = 1 in swm.conf, which the byol install writes: a container no
- * net VM routes gets the host's network (net_trunk_nat_path,
- * see there).  Read off PID 1 only, before privsep_init(); the
- * monitor inherits it across the fork.  Fail closed: 0, none, as a dev
- * run.
+ * net VM routes gets the host's network (net_trunk_nat_path).  Read off
+ * PID 1 only, before privsep_init(); the monitor inherits it across the fork.
+ * Fail closed: 0, none, as a dev run.
  */
 extern int	privsep_byol;
 /* What a run off PID 1 is called in the logs: "byol", or "a dev run". */
@@ -191,9 +190,8 @@ extern struct session_pins	privsep_pins;
 
 /*
  * net_uplink = auto in the config: the world has a network, the net VM
- * taking the box's PCI NICs whole (open-questions.html #open-devroute);
- * 0, none: unset, or any other value, said.  Set before privsep_init()
- * in both builds.  Fail closed.
+ * taking the box's PCI NICs whole; 0, none: unset, or any other value, said.
+ * Set before privsep_init() in both builds.  Fail closed.
  */
 extern int		privsep_uplink;
 
@@ -463,11 +461,10 @@ int	privsep_wifi(struct helper_wifi *b, char *err, size_t errlen);
  */
 int	privsep_sleep(char *msg, size_t len);
 /*
- * DEVICE, mode
- * a HELPER_DEVICE_*: CHECK asks whether the stamp of the device name names
- * (an input node's sysname, or a USB port) is kept, taken in the boot;
- * SCAN opens F7's window and END ends it; ACCEPT takes the USB device at
- * port name if it is id (vendor << 16 | product; 0 for the other modes),
+ * DEVICE, mode a HELPER_DEVICE_*: CHECK asks whether the stamp of the device
+ * name names (an input node's sysname, or a USB port) is kept, taken in the
+ * boot; SCAN opens F7's window and END ends it; ACCEPT takes the USB device
+ * at port name if it is id (vendor << 16 | product; 0 for the other modes),
  * REMOVE puts it out; KEPT asks whether a USB port's stamp is kept, at
  * any time, taking nothing.  0 for done; -1 for no, no monitor, or a wire
  * error.
@@ -542,12 +539,11 @@ int	monitor_create_answer(int ctl_fd, pid_t pid,
 	    struct session_config *cfg);
 
 /*
- * The power supplies (#open-wake-3, privsep.c), the battery reader's, and
- * its unit test's: under sysroot (/sys) into *p, with draw (F8 open) the
- * first battery's draw and time left too; monitor_power_every, the ms to
- * its next read after *p.  The battery's judge, the monitor's: the
- * reader's record *p at now (ms), 0 for nothing done, the alert code
- * raised, or 1 for the power-off begun.
+ * The power supplies (privsep.c), the battery reader's, and its unit test's:
+ * under sysroot (/sys) into *p, with draw (F8 open) the first battery's draw
+ * and time left too; monitor_power_every, the ms to its next read after *p.
+ * The battery's judge, the monitor's: the reader's record *p at now (ms), 0
+ * for nothing done, the alert code raised, or 1 for the power-off begun.
  */
 void		monitor_power(const char *sysroot, struct helper_power *p,
 		    int draw);
@@ -555,9 +551,9 @@ long long	monitor_power_every(const struct helper_power *p, int f8);
 int		monitor_battery(const struct helper_power *p, long long now);
 
 /*
- * The sensors' pass (#open-fans, privsep.c), the reader's, and its unit
- * test's: under sysroot (/sys) at now (ms), every hwmon's readings into
- * *out; 0 for not yet its time, 1 for a pass done.
+ * The sensors' pass (privsep.c), the reader's, and its unit test's: under
+ * sysroot (/sys) at now (ms), every hwmon's readings into *out; 0 for not yet
+ * its time, 1 for a pass done.
  */
 int	monitor_sensors(const char *sysroot, long long now,
 	    struct helper_sensor_status *out);
@@ -635,10 +631,10 @@ int	monitor_firmware(const char *sysroot, const char *procroot,
 	    struct helper_fw_status *out);
 
 /*
- * The dom0's log on swmdata (privsep.c), the monitor's and its
- * unit test's: open rotates dir's boot-N.log, opens boot-0.log O_APPEND
- * and writes what kmsg holds, 0 or -1; more appends what kmsg has had
- * since; each, one sync; and with end closes both.
+ * The dom0's log on swmdata (privsep.c), the monitor's and its unit test's:
+ * open rotates dir's boot-N.log, opens boot-0.log O_APPEND and writes what
+ * kmsg holds, 0 or -1; more appends what kmsg has had since; each, one sync;
+ * and with end closes both.
  */
 int	monitor_boot_log_open(const char *dir, const char *kmsg);
 void	monitor_boot_log_more(int end);

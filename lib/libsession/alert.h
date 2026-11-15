@@ -18,11 +18,10 @@
 #define _SESSION_ALERT_H_
 
 /*
- * The dom0's alerts (doc/open-questions.html #open-guru, #open-chan).  A
- * code, #DSCCEEEE in the Amiga's layout: D the dead-end digit, 8 a dead
- * end, 0 recoverable; S the subsystem, 1-F; CC the class, 01-FF; EEEE
- * the error, 0001-FFFF.  None of S, CC and EEEE is 0, so no code is 0.
- * An alert's id is its code and the object it is about,
+ * The dom0's alerts.  A code, #DSCCEEEE in the Amiga's layout: D the dead-end
+ * digit, 8 a dead end, 0 recoverable; S the subsystem, 1-F; CC the class,
+ * 01-FF; EEEE the error, 0001-FFFF.  None of S, CC and EEEE is 0, so no code
+ * is 0.  An alert's id is its code and the object it is about,
  * #DSCCEEEE.OOOOOOOO.  One table gives each code two lines: what
  * happened and what to do, there.  scrotwmos(7) carries the
  * same table; test_alert holds the two together.  The monitor raises
@@ -114,10 +113,9 @@
 #define ALERT_NET_KILL		ALERT_CODE(0, ALERT_S_NET, 3, 1)
 #define ALERT_NET_BACKOFF	ALERT_CODE(0, ALERT_S_NET, 4, 1)
 /*
- * No PCI NIC goes to the net VM at power-on (open-questions.html
- * #open-devroute), and why, of the NIC that came furthest
- * (HELPER_NET_UPLINK_*, monitor_uplink_why): none in the box, it shares
- * its IOMMU group, it is in none, its group alone but not held, this
+ * No PCI NIC goes to the net VM at power-on, and why, of the NIC that came
+ * furthest (HELPER_NET_UPLINK_*, monitor_uplink_why): none in the box, it
+ * shares its IOMMU group, it is in none, its group alone but not held, this
  * release has no row for it, its row refuses it as unsafe (excluded),
  * its row says the kernel cannot pass it (impossible), its row is not
  * measured (unmeasured, deferred), or it failed the gate.  A ROM to
@@ -137,9 +135,9 @@
 #define ALERT_SLEEP_REFUSED	ALERT_CODE(0, ALERT_S_POWER, 1, 1)
 
 /*
- * The battery, discharging: at 15% or below, low; at 5% or
- * below, the power-off next (at 3%).  Both amber: the screen stays to
- * save on.
+ * The battery, discharging: at 15% or below, low; at 5% or below, the
+ * power-off next (at 3%).  Both amber: the screen stays to save on ("Amber
+ * band, urgent words").
  */
 #define ALERT_BATTERY_LOW	ALERT_CODE(0, ALERT_S_POWER, 2, 1)
 #define ALERT_BATTERY_OFF	ALERT_CODE(0, ALERT_S_POWER, 2, 2)

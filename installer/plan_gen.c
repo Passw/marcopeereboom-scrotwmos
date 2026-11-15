@@ -572,12 +572,11 @@ plan_ask_gpu(const struct plan_held *h, const char *def, char **v,
 
 /*
  * The sessions beyond the default one, each a VM or a container on
- * workspaces of its own, the default keeping one: an A/B world's
- * sessions, world NULL byol's, whose default is its host.
- * Each its network, its packages (pdef its sets' default), a world
- * session's held GPU (onit: the world's VM has it), and its place in the
- * share when share (byol: always asked; the first join makes it).
- * Written to f as world_session or (byol) session keys.
+ * workspaces of its own, the default keeping one: an A/B world's, world NULL
+ * byol's, whose default is its host.  Each its network, its packages (pdef
+ * its sets' default), a world session's held GPU (onit: the world's VM has
+ * it), and its place in the share when share (byol: always asked; the first
+ * join makes it).  Written to f as world_session or (byol) session keys.
  */
 static void
 ask_sessions(FILE *f, const char *world, int share, const char *pdef,

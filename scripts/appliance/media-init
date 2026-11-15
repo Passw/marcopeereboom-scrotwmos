@@ -134,9 +134,9 @@ enter() {
 	read -r _ < "$TTY"
 }
 
-# The stick's radio: its device's
-# address and the interface, of the wireless interface on the lowest
-# address -- the card the dom0's F5 names (dev_net_unwired) -- or nothing.
+# The stick's radio: its device's address and the interface, of the wireless
+# interface on the lowest address -- the card the dom0's F5 names
+# (dev_net_unwired) -- or nothing.
 wifi_dev() {
 	for _i in /sys/class/net/*; do
 		[ -d "$_i/wireless" ] || continue

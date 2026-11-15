@@ -20,18 +20,17 @@
  * The fixture records in regress/mon_hang/ are built from Linux 7.3's
  * printk formats with kernel/patches/0007, each headed with the source
  * lines it comes from; the records the hardware legs copy from real boxes
- * replace them.  Each form parses from the
- * display GPU's address and i915; every other facility, dictionary,
- * driver, address and text is refused; a comm cannot steer the pid; a
- * bad pid in a record that starts "GPU HANG:" or ends in the notice's
- * words is a hang of no one; the join counts each hang once.  The owner
- * map on a fake proc tree: a held vmm-gfx pid, the cgroup and
- * its Tgid: check, containers, dom0, every malformed or missing file no
- * one, and the grace table's 10 s and 64 entries.  The counts:
- * a VM's band and take, a container's band, the trip on dom0's and no
- * one's hangs or a wedge, the ends that excuse an H with no pid; the
- * reader on a pipe of records and a fake that gives EPIPE, EINVAL and an
- * end.  The bench prints mon_hang_parse's ns a record.
+ * replace them.  Each form parses from the display GPU's address and
+ * i915; every other facility, dictionary, driver, address and text is
+ * refused; a comm cannot steer the pid; a bad pid in a record that starts
+ * "GPU HANG:" or ends in the notice's words is a hang of no one; the join
+ * counts each hang once.  The owner map on a fake proc tree: a held
+ * vmm-gfx pid, the cgroup and its Tgid: check, containers, dom0, every
+ * malformed or missing file no one, and the grace table's 10 s and 64
+ * entries.  The counts: a VM's band and take, a container's band, the
+ * trip on dom0's and no one's hangs or a wedge, the ends that excuse an H
+ * with no pid; the reader on a pipe of records and a fake that gives EPIPE,
+ * EINVAL and an end.  The bench prints mon_hang_parse's ns a record.
  */
 
 #define _GNU_SOURCE	/* pipe2(2) */

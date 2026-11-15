@@ -129,12 +129,11 @@ test_bus_mode_minimal(void)
 }
 
 /*
- * A VM crosses as its reach, never its path: a
- * compositor that fills net with switch puts nat on the wire's far end,
- * the monitor's to place; and its descriptors never cross.  The monitor
- * makes the port itself, so a compositor that fills net_fd or net_port
- * puts nothing on the wire.  A reach past the ladder is no net at all,
- * which the validator refuses.
+ * A VM crosses as its reach, never its path: a compositor that fills net with
+ * switch puts nat on the wire's far end, the monitor's to place; and its
+ * descriptors never cross.  The monitor makes the port itself, so a
+ * compositor that fills net_fd or net_port puts nothing on the wire.  A reach
+ * past the ladder is no net at all, which the validator refuses.
  */
 static void
 test_reach_vm(void)
@@ -2952,7 +2951,7 @@ main(void)
 	return (tally_done());
 }
 
-/* --- The battery's poll ------------------------------------------- */
+/* --- The battery's poll ------------------------------------------------ */
 
 /* One poll: the power supplies under root read, then judged at now. */
 static int
@@ -3109,7 +3108,7 @@ test_battery(void)
 	(void)nftw(p, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
 }
 
-/* --- The sensors' pass (#open-fans) ------------------------------------ */
+/* --- The sensors' pass ------------------------------------------------- */
 
 /*
  * The monitor's pass under a fake sysroot: every hwmon's every fanN_input,
@@ -3481,9 +3480,9 @@ sense_end_cases(const char *r)
 }
 
 /*
- * The battery's reader asked (#open-wake-3): on AC its next read is 5 min
- * on, so a change waits; a fresh read asked (a power_supply uevent) comes
- * at once; F8 open, its draw read and sent at once.
+ * The battery's reader asked: on AC its next read is 5 min on, so a change
+ * waits; a fresh read asked (a power_supply uevent) comes at once; F8 open,
+ * its draw read and sent at once.
  */
 static void
 sense_ask_cases(const char *r)
@@ -3795,9 +3794,9 @@ sense_monitor_cases(const char *r)
 }
 
 /*
- * Each slow kind (#open-fans, #open-wake-3): a hwmon's reading (a NUC's
- * EC), a RAPL zone's energy, a battery's capacity and its power (F8
- * open); then the ends, the asks, the cage and the monitor's side.
+ * Each slow kind: a hwmon's reading (a NUC's EC), a RAPL zone's energy, a
+ * battery's capacity and its power (F8 open); then the ends, the asks, the
+ * cage and the monitor's side.
  */
 static void
 test_sense(void)
@@ -4588,14 +4587,13 @@ fdatasync(int fd)
 }
 
 /*
- * The dom0's log on swmdata: open rotates boot-0..3 to 1..4
- * (boot-4 gone) and writes into boot-0.log what the kernel log held; a
- * record that comes after is in the file once more reads it -- before
- * any close, which a crash or a power loss would never reach -- and the
- * file is open O_APPEND, without O_SYNC, each pass one sync: the loop
- * serves the worlds and a guest says 300 lines in a burst.  After the
- * end nothing more is read.
- * The kernel log is a file here: each read is its next bytes.
+ * The dom0's log on swmdata: open rotates boot-0..3 to 1..4 (boot-4 gone) and
+ * writes into boot-0.log what the kernel log held; a record that comes after
+ * is in the file once more reads it -- before any close, which a crash or a
+ * power loss would never reach -- and the file is open O_APPEND, without
+ * O_SYNC, each pass one sync: the loop serves the worlds and a guest says 300
+ * lines in a burst.  After the end nothing more is read.  The kernel log is a
+ * file here: each read is its next bytes.
  */
 static void
 test_boot_log(void)

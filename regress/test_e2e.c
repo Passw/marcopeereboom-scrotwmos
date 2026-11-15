@@ -1504,11 +1504,10 @@ png_size(const char *path, uint32_t *w, uint32_t *h)
 }
 
 /*
- * The screenshots: the dom0's
- * MOD+s and MOD+Shift+s SPAWN grim in the world; the daemon's screencopy
- * hands grim its own output, and xdg-output places -g.  The screen at its
- * output's size, the window at the place given, each a PNG saved in the
- * session.
+ * The screenshots: the dom0's MOD+s and MOD+Shift+s SPAWN grim in the world;
+ * the daemon's screencopy hands grim its own output, and xdg-output places
+ * -g.  The screen at its output's size, the window at the place given, each a
+ * PNG saved in the session.
  */
 static void
 test_spawn_grim(void)

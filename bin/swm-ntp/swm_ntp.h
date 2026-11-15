@@ -15,10 +15,10 @@
  */
 
 /*
- * swm-ntp -- OpenBSD's ntpd in the net VM,
- * vendored unchanged (VENDOR); what is ours: compat.c (the libc and the
- * stubs), pledge.c (pledge as seccomp), swm_ntp.c (the step's gate and
- * the records that cross to dom0).  The net VM's PID 1 starts it as
+ * swm-ntp -- OpenBSD's ntpd in the net VM, vendored unchanged (VENDOR); what
+ * is ours: compat.c (the libc and the stubs), pledge.c (pledge as seccomp),
+ * swm_ntp.c (the step's gate and the records that cross to dom0).  The net
+ * VM's PID 1 starts it as
  *
  *	swm-ntp -d -f <a.b.c.d[,a.b.c.d...]>
  *

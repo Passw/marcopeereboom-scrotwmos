@@ -126,12 +126,11 @@
 /*
  * A port on the switch, a session's or the backup VM's: the pair's
  * switch end, held for its owner's life so it outlives a restart of the
- * net VM's VMM (doc/open-questions.html #open-netvm); -1 none.  The
- * client end is the VMM's alone.  The monitor never polls it or looks
- * at a frame: a frame the guest sends must never wake root.  Released
- * but its tag not yet dropped by the net VM, it is held: open, and
- * a session's slot not free, until the DROPPED or the reap of the trunk
- * that held it (monitor_port_free).
+ * net VM's VMM; -1 none.  The client end is the VMM's alone.  The monitor
+ * never polls it or looks at a frame: a frame the guest sends must never wake
+ * root.  Released but its tag not yet dropped by the net VM, it is held:
+ * open, and a session's slot not free, until the DROPPED or the reap of the
+ * trunk that held it (monitor_port_free).
  */
 struct monitor_port {
 	int		fd;
@@ -1481,10 +1480,9 @@ note_compositor_exit(int status)
 }
 
 /*
- * The battery (doc/open-questions.html #open-wake-3): the box's init's
- * alone.  Every system battery (type Battery, scope not Device: a HID
- * mouse's capacity is a control transfer to it), the fullest counted --
- * a ThinkPad drains one before the other -- read each
+ * The battery: the box's init's alone.  Every system battery (type Battery,
+ * scope not Device: a HID mouse's capacity is a control transfer to it), the
+ * fullest counted -- a ThinkPad drains one before the other -- read each
  * MONITOR_BAT_DRAIN_MS while one discharges, each MONITOR_BAT_AC_MS
  * otherwise ("Every 5 min"), each MONITOR_BAT_F8_MS while F8 is open
  * (its draw too, read then alone), and at once on a power_supply uevent
@@ -1704,11 +1702,10 @@ monitor_battery(const struct helper_power *p, long long now)
 }
 
 /*
- * The dom0's log: PID 1 points every
- * stderr at /dev/kmsg, and this reads it back, one record a read, for
- * the log on swmdata below and the F3 panel's LOG_TAIL.  fn has each
- * record kfd holds now, from where kfd last read; a record overwritten
- * under the reader (EPIPE) is skipped.
+ * The dom0's log: PID 1 points every stderr at /dev/kmsg, and this reads it
+ * back, one record a read, for the log on swmdata below and the F3 panel's
+ * LOG_TAIL.  fn has each record kfd holds now, from where kfd last read; a
+ * record overwritten under the reader (EPIPE) is skipped.
  */
 static void
 monitor_kmsg_read(int kfd, void (*fn)(char *, size_t, void *), void *arg)
@@ -2171,21 +2168,18 @@ handle_net_status(int ctl_fd)
 /*
  * The kernel's uevents, heard by uevent_relay_pump on the loop's socket,
  * -1 when none: the box's init's for the run (a power_supply event polls
- * the battery), allow_hotplug's too.  Re-sent to
- * libudev-zero's group for the run with allow_hotplug; otherwise only
- * until uevent_relay_until -- MONITOR_WAKE_MS after a sleep's wake
- * (#open-wake-1, "10 s"), or MONITOR_SCAN_MS from F7's scan
- * (#open-wake-2, "30 s") -- and only the devices whose stamp is kept,
- * a USB one authorized; an ACCEPT inside it alone.  uevent_wake_until
- * is a CHECK's window: those, and a VT's return's (#open-wake-vt),
- * which relays and authorizes nothing.
+ * the battery), allow_hotplug's too.  Re-sent to libudev-zero's group for the
+ * run with allow_hotplug; otherwise only until uevent_relay_until --
+ * MONITOR_WAKE_MS after a sleep's wake, or MONITOR_SCAN_MS from F7's scan --
+ * and only the devices whose stamp is kept, a USB one authorized; an ACCEPT
+ * inside it alone.  uevent_wake_until is a CHECK's window: those, and a VT's
+ * return's, which relays and authorizes nothing.
  *
- * The boot: the box's
- * init takes every device until monitor_boot_until, MONITOR_BOOT_MS after
- * the last USB device's add or input's CHECK; every uevent is relayed,
- * every CHECK taken.  With allow_hotplug=0 it waits for the compositor's
- * first CHECK (MONITOR_BOOT_WAIT), so a slow start refuses no boot input.
- * Then, with allow_hotplug=0, device_shut; and 0.
+ * The boot: the box's init takes every device until monitor_boot_until,
+ * MONITOR_BOOT_MS after the last USB device's add or input's CHECK; every
+ * uevent is relayed, every CHECK taken.  With allow_hotplug=0 it waits for
+ * the compositor's first CHECK (MONITOR_BOOT_WAIT), so a slow start refuses
+ * no boot input.  Then, with allow_hotplug=0, device_shut; and 0.
  */
 #define MONITOR_WAKE_MS	10000
 #define MONITOR_SCAN_MS	30000
@@ -2198,11 +2192,10 @@ static long long	monitor_boot_until;	/* ms; 0 once the boot is in */
 static int		uevent_relay_open(void);
 
 /*
- * The stamps of the dom0's devices (a wake, a VT's return,
- * #open-wake-2): every USB device present when the boot window closed,
- * hubs too, each input the compositor took at boot, each device F7's
- * scan accepted; each a hash of the cheap attributes, and of those and
- * the strings.
+ * The stamps of the dom0's devices: every USB device present when the
+ * boot window closed, hubs too, each input the compositor took at boot,
+ * each device F7's scan accepted; each a hash of the cheap attributes,
+ * and of those and the strings.
  */
 #define DEVICE_STAMPS	64
 static struct {
@@ -2232,11 +2225,10 @@ device_port_ok(const char *s)
  * into cheap, then on with serial, manufacturer and product into full
  * when strings (read under the device's lock: only when the cheap one
  * matched; cached at enumeration, an unauthorized device's too).  Any
- * other input's (i8042, i2c-hid, the lid, #open-wake-vt): the path of its
- * inputN's parent under devices (inputN is renumbered on a probe, its
- * parent is not), the inputN's name and id, into both.  An attribute
- * absent counts as empty.  0, 1 when name is neither or lies outside
- * devices, -1 when unreadable.
+ * other input's (i8042, i2c-hid, the lid): the path of its inputN's parent
+ * under devices (inputN is renumbered on a probe, its parent is not), the
+ * inputN's name and id, into both.  An attribute absent counts as empty.  0,
+ * 1 when name is neither or lies outside devices, -1 when unreadable.
  */
 static int
 device_stamp(const char *sysroot, const char *name, int strings,
@@ -2396,11 +2388,11 @@ device_write(const char *sysroot, const char *rel, const char *val)
 }
 
 /*
- * SHUT: the boot window closed.  USB authorization off --
- * usbcore's default, for a root hub that comes later, and each root
- * hub's -- so a device plugged from now on enumerates but binds no
- * driver until accepted; and every USB device present, hubs too, stamped
- * at once.  0, 1 when a write failed (said).
+ * SHUT: the boot window closed.  USB authorization off -- usbcore's default,
+ * for a root hub that comes later, and each root hub's -- so a device plugged
+ * from now on enumerates but binds no driver until accepted; and every USB
+ * device present, hubs too, stamped ("Every USB device present").  0, 1 when
+ * a write failed (said).
  */
 int
 device_shut(const char *sysroot)
@@ -2434,13 +2426,11 @@ device_shut(const char *sysroot)
 }
 
 /*
- * ACCEPT: the USB device
- * at port, unauthorized and still the id F7 drew (vendor << 16 |
- * product), stamped and authorized: its drivers bind.  REMOVE
- * takes one authorized, its stamp
- * dropped and its authorization off: its drivers unbind, and a wake does
- * not take it back.  0, 1 when port is not a USB device, is another id
- * or already so, or the stamp or the write fails.
+ * ACCEPT: the USB device at port, unauthorized and still the id F7 drew
+ * (vendor << 16 | product), stamped and authorized: its drivers bind.
+ * REMOVE: one authorized, its stamp dropped and its authorization off: its
+ * drivers unbind, and a wake does not take it back.  0, 1 when port is not a
+ * USB device, is another id or already so, or the stamp or the write fails.
  */
 int
 device_accept(const char *sysroot, const char *port, uint32_t id,
@@ -2483,10 +2473,10 @@ device_accept(const char *sysroot, const char *port, uint32_t id,
 /*
  * A kernel uevent's payload in a window (privsep.h): 1 to re-send it, 0
  * not.  A USB device's add whose stamp is kept is authorized here, its
- * drivers then binding; the usb subsystem's are never
- * re-sent.  The input subsystem's: every remove (libinput keeps a dead
- * device's syspath otherwise, and takes no new one on it), and an event
- * node's add whose stamp is kept.
+ * drivers then binding; the usb subsystem's are never re-sent.  The input
+ * subsystem's: every remove (libinput keeps a dead device's syspath
+ * otherwise, and takes no new one on it), and an event node's add whose stamp
+ * is kept.
  */
 int
 uevent_wake_pass(const char *sysroot, const char *buf, size_t len)
@@ -2524,9 +2514,8 @@ uevent_wake_pass(const char *sysroot, const char *buf, size_t len)
 }
 
 /*
- * DEVICE: the
- * body, the mode done, the status said.  A CHECK is taken in the boot,
- * and a yes after it only inside a window, a wake's, a VT's return's or
+ * DEVICE: the body, the mode done, the status said.  A CHECK is taken in the
+ * boot, and a yes after it only inside a window, a wake's, a VT's return's or
  * a scan's: outside one, a device copying a kept stamp is not taken.  An
  * ACCEPT only in a wake's or a scan's.  SCAN is the box's init's alone,
  * and only with allow_hotplug=0 ("No, as today"): authorization stays on
@@ -2684,22 +2673,20 @@ monitor_sleep_gap(void)
 }
 
 /*
- * SLEEP: "mem" to
- * /sys/power/state, which returns on the wake; the machine chooses what
- * mem is (/sys/power/mem_sleep).  The compositor has the lock drawn
- * first.  Only the box's init, the appliance's monitor (monitor_time_init:
- * PID 1 of the first PID namespace, not of an unshare's): a dev run's
- * never sleeps the host it runs on.  No body; the reply is a status, or
- * the error.  The relay is bound before the write, so what the kernel
- * says of a resume's devices while userspace is frozen waits in its
- * socket, and runs MONITOR_WAKE_MS after the wake.  A GPU
- * in a guest refuses a sleep that cuts its power; the trunk's NICs end
- * with the trunk first (monitor_trunk_sleep_end).  After the write,
- * the kernel's reason, a line each (mon_sleep_why).  Wake off across
- * the write for each PCI function and USB device with no keyboard
- * below it, back after it (mon_sleep_wake_off), what is off, kept and
- * left on said; the ACPI wake list, what is still on, said at the first
- * sleep.
+ * SLEEP: "mem" to /sys/power/state, which returns on the wake; the machine
+ * chooses what mem is (/sys/power/mem_sleep).  The compositor has the lock
+ * drawn first.  Only the box's init, the appliance's monitor
+ * (monitor_time_init: PID 1 of the first PID namespace, not of an unshare's):
+ * a dev run's never sleeps the host it runs on.  No body; the reply is a
+ * status, or the error.  The relay is bound before the write, so what the
+ * kernel says of a resume's devices while userspace is frozen waits in its
+ * socket, and runs MONITOR_WAKE_MS after the wake.  A GPU in a guest refuses
+ * a sleep that cuts its power; the trunk's NICs end with the trunk first
+ * (monitor_trunk_sleep_end).  After the write, the kernel's reason, a line
+ * each (mon_sleep_why).  Wake off across the write for each PCI function and
+ * USB device with no keyboard below it, back after it (mon_sleep_wake_off),
+ * what is off, kept and left on said; the ACPI wake list, what is still on,
+ * said at the first sleep.
  */
 _Static_assert(MON_SLEEP_LINE <= HELPER_SLEEP_WHY &&
     HELPER_SLEEP_WHY <= HELPER_ERR_MAX, "a sleep's line fits the reply");
@@ -2810,15 +2797,14 @@ monitor_disk_image(const struct dmcrypt *dc, struct helper_disk_image *img)
 }
 
 /*
- * The sensors (doc/open-questions.html #open-fans): the monitor's reader
- * child's (monitor_sense), as a firmware's read -- Dell SMM, a ThinkPad's
- * or a NUC's EC, an ASUS or HP WMI method, an ACPI zone -- takes seconds,
- * and a loop that waits on it waits with every client ("ec is dog slow
- * and must run async").  Every hwmon's every reading, fans, temperatures,
- * voltages, currents and power, then the batteries (monitor_power), in
- * one pass each MONITOR_SENSOR_MS ("read all fans every 5 or 10 second";
- * "the same for temps and other readings"), whether F8 is open or not
- * ("always so we can later react"); SENSOR_STATUS hands the last pass
+ * The sensors: the monitor's reader child's (monitor_sense), as a firmware's
+ * read -- Dell SMM, a ThinkPad's or a NUC's EC, an ASUS or HP WMI method, an
+ * ACPI zone -- takes seconds, and a loop that waits on it waits with every
+ * client ("ec is dog slow and must run async").  Every hwmon's every reading,
+ * fans, temperatures, voltages, currents and power, then the batteries
+ * (monitor_power), in one pass each MONITOR_SENSOR_MS ("read all fans every 5
+ * or 10 second"; "the same for temps and other readings"), whether F8 is open
+ * or not ("always so we can later react"); SENSOR_STATUS hands the last pass
  * the monitor took to F8.
  */
 #define MONITOR_SENSOR_MS	5000
@@ -2943,10 +2929,9 @@ gpu_hold_slots(const char *sysroot, struct gpu_fn *fn, size_t n)
 
 /*
  * Every NIC's unit, its IOMMU group, display GPU or none: the dom0 has
- * no NIC driver, and the net VM takes them (open-questions.html
- * #open-devroute).  Only a group of network functions alone: one that
- * also holds another device (an xHCI, a disk, the chipset) stays the
- * dom0's, and its NIC, not held, goes to no VM.  Said.
+ * no NIC driver, and the net VM takes them.  Only a group of network
+ * functions alone: one that also holds another device (an xHCI, a disk, the
+ * chipset) stays the dom0's, and its NIC, not held, goes to no VM.  Said.
  */
 static void
 net_hold_groups(const char *sysroot, struct dev_box *box)
@@ -3075,9 +3060,9 @@ monitor_gpu_gate(void)
 			    NULL, (uint64_t)monitor_now_ms());
 	/*
 	 * No NIC for the net VM: no network, said once with why, as F5 says
-	 * it (#open-devroute).  One that cycles is past these: its ROM's
-	 * approval raises the GPU's own alert; a reason with no code of
-	 * its own is said in the log alone.
+	 * it.  One that cycles is past these: its ROM's approval raises the
+	 * GPU's own alert; a reason with no code of its own is said in the
+	 * log alone.
 	 */
 	if (privsep_uplink && (devs.box == GPU_BOX_READ ||
 	    devs.box == GPU_BOX_NO_DISPLAY) && !monitor_nics_ok()) {
@@ -3190,14 +3175,13 @@ device_box_scan(const char *sysroot, const char *iomem, const char *cmdline,
 }
 
 /*
- * The GPUs at boot (doc/gpu.md, the driver policy).  The kernel's
- * pci-stub holds every display-class and
- * accelerator-class device (host.fragment's command line); this pass,
- * PID 1's bringup (bin/swm-wl/main.c) as soon as /sys and /dev are up,
- * before anything looks for the display GPU, releases the display
- * GPU to its own driver and keeps the rest for VMs: every other GPU, and
- * the functions of its card in its slot (its vendor's audio, USB-C or
- * UCSI: an AMD APU's slot also holds the CPU's USB and PSP, another
+ * The GPUs at boot (doc/gpu.md, the driver policy).  The kernel's pci-stub
+ * holds every display-class and accelerator-class device (host.fragment's
+ * command line); this pass, PID 1's bringup (bin/swm-wl/main.c) as soon as
+ * /sys and /dev are up, before anything looks for the display GPU, releases
+ * the display GPU to its own driver and keeps the rest for VMs: every other
+ * GPU, and the functions of its card in its slot (its vendor's audio, USB-C
+ * or UCSI: an AMD APU's slot also holds the CPU's USB and PSP, another
  * vendor's, which keep their drivers).  No display GPU found: every GPU
  * released, nothing held.  No pci-stub (a kernel that holds none):
  * nothing written.  The ids not removed: nothing released (it would go
@@ -3798,10 +3782,10 @@ static struct monitor_sense {
 };
 
 /*
- * The battery's reader's records (#open-wake-3): the last one's time,
- * 0 none; when the next is due, past which the battery is unread
- * (ALERT_BATTERY_UNREAD, once); F8 open, as the compositor last said;
- * a fresh read wanted (a power_supply uevent), and the last asked.
+ * The battery's reader's records: the last one's time, 0 none; when the next
+ * is due, past which the battery is unread (ALERT_BATTERY_UNREAD, once); F8
+ * open, as the compositor last said; a fresh read wanted (a power_supply
+ * uevent), and the last asked.
  */
 static long long	monitor_bat_rec;
 static long long	monitor_bat_due;
@@ -5264,12 +5248,11 @@ monitor_open_image_fd(const char *image, char *errbuf, size_t errlen)
 }
 
 /*
- * A disk line not opened, raised: a dead end (swmdata's) on
- * the sync channel, the first of the boot only (a later one is said, not
- * sent); a recoverable code on the async channel.  Before the loop, into
- * pairs made moments before and still empty: nothing waits for room.  A
- * dead end that cannot be sent means the compositor is gone, which the
- * helper wire's hang-up ends.
+ * A disk line not opened, raised: a dead end (swmdata's) on the sync channel,
+ * the first of the boot only (a later one is said, not sent); a recoverable
+ * code on the async channel.  Before the loop, into pairs made moments before
+ * and still empty: nothing waits for room.  A dead end that cannot be sent
+ * means the compositor is gone, which the helper wire's hang-up ends.
  */
 static void
 monitor_disk_alert(int sync_fd, uint32_t code)
@@ -6372,9 +6355,8 @@ monitor_vm_whole(struct session_config *cfg, struct gpu_pick *pick,
 }
 
 /*
- * The NICs for the trunk: each
- * "ready" one gpu_name names, given as a guest's GPU is
- * (monitor_give_whole).  The first one's container is the VMM's, each
+ * The NICs for the trunk: each "ready" one gpu_name names, given as a guest's
+ * GPU is (monitor_give_whole).  The first one's container is the VMM's, each
  * group its own -V, every function in one list.  One its gate holds, the
  * next; one that stays ready ends the list.  The trunk starts with the
  * rest.
@@ -7448,13 +7430,12 @@ handle_create(int ctl_fd)
 	 */
 	cfg.net_tag = monitor_slot_tag(ms);
 	/*
-	 * A nat session means the port.
-	 * With a trunk that can run and an uplink for it, a nat VM or
-	 * container takes the switch and the net VM routes it; without (no
-	 * net VM, as in a rescue world, or no uplink), a VM the dom0's tap
-	 * and NAT below, as before, or none; a container the host's network
-	 * on BYOL, else none, never the dom0's tap
-	 * (net_trunk_nat_path).  The reach goes with it.
+	 * SESSION_NET_NAT means the port.  With a trunk that can run and an
+	 * uplink for it, a nat VM or container takes the switch and the net
+	 * VM routes it; without (no net VM, as in a rescue world, or no
+	 * uplink), a VM the dom0's tap and NAT below, as before, or none; a
+	 * container the host's network on BYOL, else none, never the dom0's
+	 * tap (net_trunk_nat_path).  The reach goes with it.
 	 */
 	if (cfg.net == SESSION_NET_NAT) {
 		ct = cfg.kind == SESSION_KIND_CONTAINER;
@@ -8114,8 +8095,7 @@ monitor_dhcp_tick(void)
 	/*
 	 * No NIC to take (-2) is said once: the dom0 kernel has no NIC
 	 * driver, PCI or USB (kernel/host.fragment); a PCI NIC is the net
-	 * VM's (open-questions.html #open-devroute).  The stick updates.  A
-	 * failure on one backs off.
+	 * VM's.  The stick updates.  A failure on one backs off.
 	 */
 	switch (net_dhcp_start(&monitor_dhcp, NULL, monitor_dhcp_maxidx)) {
 	case -1:
@@ -9939,9 +9919,9 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	/*
 	 * Kernel uevents: relayed for the run with allow_hotplug=1, and for
 	 * the box's init heard always -- a battery's or AC's change polls the
-	 * battery at once -- relayed
-	 * then only inside a window.  A failure loses hotplug and the event,
-	 * not the monitor: the poll's timer stays.
+	 * battery at once -- relayed then only inside a window.  A failure
+	 * loses hotplug and the event, not the monitor: the poll's timer
+	 * stays.
 	 */
 	if ((privsep_allow_hotplug || monitor_time_init) &&
 	    (uevent_fd = uevent_relay_open()) >= 0)
@@ -10730,7 +10710,7 @@ privsep_init(void)
 	 * for the net VM's trunk, relayed by the compositor.  Without it
 	 * privsep does not start, as without the helper wire: a kernel
 	 * before 6.16 cannot make the monitor's end refuse descriptors, and
-	 * 6.16 is the floor (doc/open-questions.html #open-chan).
+	 * 6.16 is the floor.
 	 */
 	if (mon_sync_pair(nv) != 0) {
 		warn("privsep: no sync channel%s", errno == ENOPROTOOPT ?

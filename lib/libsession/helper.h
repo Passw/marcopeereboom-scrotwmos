@@ -284,16 +284,15 @@ struct helper_screen_verify {
 };
 
 /*
- * LOG_TAIL (the dom0's F3 panel, doc/open-questions.html #open-log): the
- * request body is a helper_log_req; the reply is a helper_resp (status 0,
- * no fd, no error) then a helper_log_tail, zeroed and filled.  Of the
- * kernel log's records written from userspace (a kernel record never)
- * that hold match (a substring, ASCII case ignored; "" holds every one)
- * and come before end (a record's seq; 0 is past the newest), the reply
- * is up to HELPER_LOG_LINES of them, oldest first, that end back records
- * before the last; total is how many hold match before end, and end the
- * one the reply counted to: the panel sends it back to keep its page
- * where it is as the log grows and wraps.  back past total gives n 0.
+ * LOG_TAIL (the dom0's F3 panel): the request body is a helper_log_req; the
+ * reply is a helper_resp (status 0, no fd, no error) then a helper_log_tail,
+ * zeroed and filled.  Of the kernel log's records written from userspace (a
+ * kernel record never) that hold match (a substring, ASCII case ignored; ""
+ * holds every one) and come before end (a record's seq; 0 is past the
+ * newest), the reply is up to HELPER_LOG_LINES of them, oldest first, that
+ * end back records before the last; total is how many hold match before end,
+ * and end the one the reply counted to: the panel sends it back to keep its
+ * page where it is as the log grows and wraps.  back past total gives n 0.
  * Each text NUL-terminated and cut to fit.  The monitor makes match
  * NUL-terminated; the compositor checks n against total - back and each
  * NUL.  boot 0 is this boot's kernel log; 1 to HELPER_LOG_BOOTS - 1 a
@@ -323,13 +322,12 @@ _Static_assert(sizeof(struct helper_log_tail) ==
     16 + HELPER_LOG_LINES * HELPER_LOG_LINE, "helper_log_tail is packed");
 
 /*
- * NET_STATUS (the dom0's F5 panel): no
- * request body; the reply is a helper_resp (status 0, no fd, no error)
- * then this, zeroed and filled from what the monitor holds.  The net VM's
- * own lease is the net VM's: no record brings it to the dom0, so it is
- * not here.  Every state is non-zero; the compositor refuses any other
- * value and makes each name NUL-terminated.  Addresses are network byte
- * order, as the lease's (net_dhcp.h).
+ * NET_STATUS (the dom0's F5 panel): no request body; the reply is a
+ * helper_resp (status 0, no fd, no error) then this, zeroed and filled from
+ * what the monitor holds.  The net VM's own lease is the net VM's: no record
+ * brings it to the dom0, so it is not here.  Every state is non-zero; the
+ * compositor refuses any other value and makes each name NUL-terminated.
+ * Addresses are network byte order, as the lease's (net_dhcp.h).
  */
 #define HELPER_NET_UPLINK_NONE	1	/* no net_uplink = auto: no network */
 #define HELPER_NET_UPLINK_HELD	2	/* the net VM's, or ready for it */
@@ -475,15 +473,14 @@ _Static_assert(sizeof(struct helper_net_status) ==
     "helper_net_status is packed");
 
 /*
- * DISK_STATUS (the dom0's F6 panel): no
- * request body; the reply is a helper_resp (status 0, no fd, no error)
- * then this, zeroed and filled: each session the monitor runs, its kind
- * and its images -- the root, or a VM's disk, first, then the home --
- * each its dm device and what its backing file takes on swmdata, its du
- * ("Do du for containers and vms"), and its backup place.  Only this
- * world's: the monitor runs no other's.  Every kind is non-zero; the compositor refuses any other
- * value, an n or an nimg past its bound or the two counts apart, and
- * makes each name NUL-terminated.
+ * DISK_STATUS (the dom0's F6 panel): no request body; the reply is a
+ * helper_resp (status 0, no fd, no error) then this, zeroed and filled: each
+ * session the monitor runs, its kind and its images -- the root, or a VM's
+ * disk, first, then the home -- each its dm device and what its backing file
+ * takes on swmdata, its du ("Do du for containers and vms"), and its backup
+ * place.  Only this world's: the monitor runs no other's.  Every kind is
+ * non-zero; the compositor refuses any other value, an n or an nimg past its
+ * bound or the two counts apart, and makes each name NUL-terminated.
  */
 #define HELPER_DISK_SESSIONS	32	/* MONITOR_MAX_SESSIONS */
 #define HELPER_DISK_IMAGES	2	/* the root or a VM's disk, the home */
@@ -647,20 +644,19 @@ _Static_assert(sizeof(struct helper_gpu_top) == 64 + 40 * HELPER_GPU_ENGINES +
     "helper_gpu_top is packed");
 
 /*
- * DEVICE (the dom0's devices):
- * this body, a mode and a name, an input node's sysname ("event" and
- * digits) or a USB device's port ("1-2.3"), the monitor refusing any
- * other.  CHECK asks whether its stamp is kept, a yes only inside a
- * window; in the boot, the monitor's own debounce, it is
- * taken and stamped.  SCAN, no name: F7's 30 s window; END ends it (Esc,
- * F7 closing).  ACCEPT, a port and the id F7 drew there, vendor << 16 |
- * product: that unauthorized USB device, if it still is that id, stamped
- * and authorized, inside a window.  REMOVE, the same: that authorized
- * one, its stamp dropped and its authorization off.  KEPT, a port: whether
- * its stamp is kept, at any time, nothing taken (F7's detail).  id is 0
- * for every other mode.  TAKE and SHUT are the monitor's alone, refused on the
- * wire.  The reply is a plain helper_resp, status 0 for done, 1 for no (a
- * full set, a bad body, another id, outside a window), no fd, no error.
+ * DEVICE (the dom0's devices): this body, a mode and a name, an input node's
+ * sysname ("event" and digits) or a USB device's port ("1-2.3"), the monitor
+ * refusing any other.  CHECK asks whether its stamp is kept, a yes only
+ * inside a window; in the boot, the monitor's own debounce, it is taken and
+ * stamped.  SCAN, no name: F7's 30 s window; END ends it (Esc, F7 closing).
+ * ACCEPT, a port and the id F7 drew there, vendor << 16 | product: that
+ * unauthorized USB device, if it still is that id, stamped and authorized,
+ * inside a window.  REMOVE, the same: that authorized one, its stamp dropped
+ * and its authorization off.  KEPT, a port: whether its stamp is kept, at any
+ * time, nothing taken (F7's detail).  id is 0 for every other mode.  TAKE and
+ * SHUT are the monitor's alone, refused on the wire.  The reply is a plain
+ * helper_resp, status 0 for done, 1 for no (a full set, a bad body, another
+ * id, outside a window), no fd, no error.
  */
 #define HELPER_DEVICE_TAKE	1
 #define HELPER_DEVICE_CHECK	2
@@ -892,17 +888,16 @@ _Static_assert(sizeof(struct helper_settings) == 20,
     "helper_settings is packed");
 
 /*
- * WIFI: the world's networks, in its
- * place record (keys.h, KEYS_WIFI_SLOTS).  CHOOSE: scan, the net VM's
- * last (net_relay), against the list; the reply's join is the one network
- * to join and its key (mon_wifi_choose), or NONE; no names.  ADD: net,
- * an SSID, a passphrase and whether hidden, F5's, into the slot of its
- * SSID or the first free, written before the answer.  FORGET: net's SSID
- * removed.  LIST: the reply's names, each slot's SSID and flags, no
- * passphrase.  The reply a status then this, mode the request's;
- * refused, an error ("the record does not open", "no slot free", "a
- * request F5 does not make").  The monitor logs no SSID, scan or key;
- * each side wipes this once it is done with it.
+ * WIFI: the world's networks, in its place record (keys.h, KEYS_WIFI_SLOTS).
+ * CHOOSE: scan, the net VM's last (net_relay), against the list; the reply's
+ * join is the one network to join and its key (mon_wifi_choose), or NONE; no
+ * names.  ADD: net, an SSID, a passphrase and whether hidden, F5's, into the
+ * slot of its SSID or the first free, written before the answer.  FORGET:
+ * net's SSID removed.  LIST: the reply's names, each slot's SSID and flags,
+ * no passphrase.  The reply a status then this, mode the request's; refused,
+ * an error ("the record does not open", "no slot free", "a request F5 does
+ * not make").  The monitor logs no SSID, scan or key; each side wipes this
+ * once it is done with it.
  */
 #define HELPER_WIFI_CHOOSE	1
 #define HELPER_WIFI_ADD		2
@@ -932,12 +927,11 @@ _Static_assert(sizeof(struct helper_device) ==
     8 + HELPER_DEVICE_NAME, "helper_device is packed");
 
 /*
- * SENSOR_STATUS (the dom0's F8 panel, doc/open-questions.html #open-fans):
- * the body, helper_sensor_req: f8 1 while F8 is open, so the reader reads
- * the batteries' draw, each MONITOR_SENSOR_MS, as F8 shows them; the
- * reply is a helper_resp (status 0, no fd, no error)
- * then this, zeroed and filled: every reading the kernel has, each
- * hwmon's fanN_input, tempN_input, inN_input, currN_input and
+ * SENSOR_STATUS (the dom0's F8 panel): the body, helper_sensor_req: f8 1
+ * while F8 is open, so the reader reads the batteries' draw, each
+ * MONITOR_SENSOR_MS, as F8 shows them; the reply is a helper_resp (status 0,
+ * no fd, no error) then this, zeroed and filled: every reading the kernel
+ * has, each hwmon's fanN_input, tempN_input, inN_input, currN_input and
  * powerN_input, as the monitor read them on its last pass (each
  * MONITOR_SENSOR_MS), in the hwmons' order, then the kinds', then the
  * channels'.  Then the CPU's power, RAPL's: its hwmon

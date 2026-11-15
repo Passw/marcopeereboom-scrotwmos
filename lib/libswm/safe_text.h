@@ -31,9 +31,8 @@
 
 /*
  * The one sanitiser for text from outside -- a client's app_id, a guest's
- * log line, a disk's label, an SSID.  It belongs at the point of
- * drawing; its first use is a log
- * line, which needs it as much.  Printable ASCII
+ * log line, a disk's label, an SSID.  It sits at the point of drawing;
+ * its first use is a log line, which needs it as much.  Printable ASCII
  * stands for itself; a backslash and every other byte, control, DEL,
  * high, are written \xNN, never blanked: an escape is the evidence of
  * who sent it.  The backslash is \x5c, so every \xNN in the output is

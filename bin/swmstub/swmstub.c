@@ -21,6 +21,7 @@
  * derives a per-world boot blob's filename and key, authenticates and
  * decrypts it, and chainloads it -- with no filesystem code of its own
  * (it reads files off the ESP FAT through the firmware).
+ * See swmstub(8).
  *
  * The credential prompt reads username (echoed) and password (no echo,
  * the OpenBSD getpass idiom) off the firmware console.

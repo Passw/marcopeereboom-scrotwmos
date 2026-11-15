@@ -18,11 +18,10 @@
 #define _NET_RELAY_H_
 
 /*
- * net_relay -- the compositor's rules for the net VM's bus
- * (see below).  The compositor relays the
- * monitor's port plan (mon_sync.h) to the net VM's agent and relays back
- * what it asked for, composing nothing: the agent's handshake, as READY,
- * and a NET_PORT_DROPPED for each DEL it relayed in this generation,
+ * net_relay -- the compositor's rules for the net VM's bus.  The compositor
+ * relays the monitor's port plan (mon_sync.h) to the net VM's agent and
+ * relays back what it asked for, composing nothing: the agent's handshake, as
+ * READY, and a NET_PORT_DROPPED for each DEL it relayed in this generation,
  * once.  Anything else from the trunk -- a surface, a second ACK, a
  * DROPPED it did not ask for -- closes the trunk's bus, and the
  * compositor tells the monitor, which kills the trunk.  The rules live

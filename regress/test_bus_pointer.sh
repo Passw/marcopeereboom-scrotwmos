@@ -65,10 +65,9 @@ PPMREGION="$ROOT/build/regress/ppm_region"
 [ -n "$GRIM" ] && [ -n "$WTYPE" ] && [ -n "$WLRCTL" ] && [ -x "$PPMREGION" ] ||
     skip "grim, wtype, wlrctl or ppm_region not available"
 
-# The roots' store (doc/open-questions.html #open-rootfs-store): a
-# container's rootfs is /srv/<label>, root's, and the launcher makes
-# nothing in it.  swm-wl runs with ROOTFS bound at /srv/e2e in a mount
-# namespace of its own; the tree's mount points are made here once,
+# The roots' store: a container's rootfs is /srv/<label>, root's, and the
+# launcher makes nothing in it.  swm-wl runs with ROOTFS bound at /srv/e2e in
+# a mount namespace of its own; the tree's mount points are made here once,
 # root's, and said.  /srv is made on the host once if absent.
 sudo -n mkdir -p -m 0755 /srv
 for _d in .old_root opt/scrotwmd opt/regress home/work; do

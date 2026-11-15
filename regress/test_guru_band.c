@@ -15,18 +15,16 @@
  */
 
 /*
- * test_guru_band -- the guru's band, drawn by the real swm-wl
- * (doc/open-questions.html #open-guru, #open-chan), headless on
- * two outputs, its pixels read from grim's shots by ppm_region.  Every
+ * test_guru_band -- the guru's band, drawn by the real swm-wl, headless
+ * on two outputs, its pixels read from grim's shots by ppm_region.  Every
  * wait is on the thing itself: a line in a log, or a shot that shows it;
  * none is a sleep standing in for it.
  *
- * Only a real keyboard or pointer continues a band; every
- * device here is a client's (wtype, wlrctl), so the legs prove that a
- * client cannot: its Esc, its Enter, its click and its binding under a
- * band change nothing.  A real device's continue is not reached
- * headless.  Every client's exit status is checked, and a window's own
- * words are the witness of what reached it.
+ * Only a real keyboard or pointer continues a band; every device here is a
+ * client's (wtype, wlrctl), so the legs prove that a client cannot: its Esc,
+ * its Enter, its click and its binding under a band change nothing.  A real
+ * device's continue is not reached headless.  Every client's exit status is
+ * checked, and a window's own words are the witness of what reached it.
  *
  * As a user: a refused spawn raises its alert; the band is amber on both
  * outputs, its border blinks between amber and black, and the bar under
@@ -702,10 +700,10 @@ live_pid(const char *log)
 
 /*
  * A session that is down starts again on the next spawn into it, the
- * boot's way: a none session running the real scrotwmd,
- * its daemon killed (the test's own child's child), is gone; the
- * spawn's key starts it again and the program lands, with no alert --
- * and no reboot is needed.
+ * boot's way: a none session running the real scrotwmd, its daemon killed
+ * (the test's own child's child), is gone; the spawn's key starts it again
+ * and the program lands, with no alert -- where the alert used to be the only
+ * answer until a reboot.
  */
 static void
 relaunch_legs(void)
@@ -1312,10 +1310,10 @@ rows(const char *name, int y0, int y1)
 }
 
 /*
- * The panel fills the output, a grid of the bar font's
- * cells: at 1280x800 with the test's 20-pixel font, 128 columns of 10 by
- * 40 rows of 20, drawn once (k = 1), from the output's corner.  A panel's
- * line i (1..) is at grid row 5 + (i - 1) * 2, one row apart for F3.
+ * The panel fills the output, a grid of the bar font's cells: at 1280x800
+ * with the test's 20-pixel font, 128 columns of 10 by 40 rows of 20, drawn
+ * once (k = 1), from the output's corner.  A panel's line i (1..) is at grid
+ * row 5 + (i - 1) * 2, one row apart for F3.
  *
  * F5's lines 5 and 6 (the Wi-Fi, the uplink), one row apart since F5
  * is one screen, rows 9 and 10: y 182..198 and 202..218, a
@@ -1351,16 +1349,15 @@ rows(const char *name, int y0, int y1)
 #define F10_FOURTH	222, 238
 #define F10_THIRD	182, 198	/* row 9: under the lock, power off */
 /*
- * F9, a line each 20 pixels: line l at y F9_Y(l) to 16
- * below, its iommu line, 2, at 122.  The rest moves with this host's
- * groups: the approval on the line the compositor printed ("panel 9:
- * approve line N"), a line under the gpus line, which is under the
- * groups; two lines under the approval the scrolled lines: the part
- * above the devices (units, the ME's note, the records), as many lines
- * as printed ("panel 9: part N lines"); then the devices' header, and
- * the devices straight under it.  Enter opens a device: its lines from
- * line 1, its class on line 2, "  class      " and six hex digits, 19
- * cells.
+ * F9, a line each 20 pixels: line l at y F9_Y(l) to 16 below, its iommu line,
+ * 2, at 122.  The rest moves with this host's groups: the approval on the
+ * line the compositor printed ("panel 9: approve line N"), a line under the
+ * gpus line, which is under the groups; two lines under the approval the
+ * scrolled lines: the part above the devices (units, the ME's note, the
+ * records), as many lines as printed ("panel 9: part N lines"); then the
+ * devices' header, and the devices straight under it.  Enter opens a device:
+ * its lines from line 1, its class on line 2, "  class      " and six hex
+ * digits, 19 cells.
  */
 #define F9_Y(l)		(82 + 20 * (l))
 #define F9_IOMMU_Y	F9_Y(2)
@@ -1723,8 +1720,8 @@ panel_legs(void)
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 1: closed", 0), "Esc closes it");
 	/*
-	 * The keys are the compositor's: a binding the config
-	 * adds, read again with MOD+q, is one more line when F1 opens next.
+	 * The keys are the compositor's: a binding the config adds, read
+	 * again with MOD+q, is one more line when F1 opens next.
 	 */
 	nk = keys_count(log);
 	nl = lines(log, "panel 1: keys, ");
@@ -1741,10 +1738,9 @@ panel_legs(void)
 	    "closed, nothing is green and the window has the keyboard back");
 
 	/*
-	 * F9 is the IOMMU (About is F1's): its iommu line and
-	 * its device rows end where this host's do, to the cell -- each
-	 * device's state -- below its note, moved down by the length the
-	 * compositor printed.
+	 * F9 is the IOMMU (About is F1's): its iommu line and its device rows
+	 * end where this host's do, to the cell -- each device's state --
+	 * below its note, moved down by the length the compositor printed.
 	 */
 	check(alt("F9") == 0 && seen(log, "panel 9: open", 0) &&
 	    green("p9") == 1, "MOD+F9 draws iommu");
@@ -2172,12 +2168,12 @@ root_panel_legs(void)
 	    rows("PF6img", F6_IMAGE) == 1,
 	    "F6 has live's row among the sessions' images, from DISK_STATUS");
 	/*
-	 * F8's sensors from the monitor's pass (SENSOR_STATUS, #open-fans):
-	 * this host's first hwmon, read here as the monitor reads it, makes
-	 * the row F8 draws: its last cells lit and none past them, which the
-	 * row with no monitor (39 cells) is not, nor a row of another hwmon.
-	 * Its readings are read again by then: a digit more or less moves
-	 * the end a cell.
+	 * F8's sensors from the monitor's pass (SENSOR_STATUS): this host's
+	 * first hwmon, read here as the monitor reads it, makes the row F8
+	 * draws: its last cells lit and none past them, which the row with no
+	 * monitor (39 cells) is not, nor a row of another hwmon.  Its
+	 * readings are read again by then: a digit more or less moves the end
+	 * a cell.
 	 */
 	i = sensor_row_len();
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&

@@ -16,7 +16,7 @@
 
 /*
  * swminstall: the install media's loader, \EFI\BOOT\BOOTX64.EFI on the
- * stick.  See doc/open-questions.html, "swminstall, the media's loader."
+ * stick.  See swmstub(8).
  *
  * The firmware logo stays up while the firmware reads the installer kernel
  * off the stick, so this wipes it first: the stub's green screen and

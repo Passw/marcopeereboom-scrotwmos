@@ -23,11 +23,11 @@
 
 /*
  * A live plain-dm-crypt mapping over a loop-backed image file -- the layer-2
- * encryption for a session image on the FDE swmdata (rule:
- * "no user space shit, ioctl only").  Set up with bare loop + device-mapper
- * ioctls, so the swm-wl-only dom0 gains NO userland dependency (no cryptsetup,
- * no libcryptsetup, no libdevmapper).  Cipher is aes-xts-plain64 with the
- * caller's raw key (keys_data_key -> 64 bytes = 512-bit XTS).
+ * encryption for a session image on the FDE swmdata.  Set up with bare loop +
+ * device-mapper ioctls, so the swm-wl-only dom0 gains NO userland dependency
+ * (no cryptsetup, no libcryptsetup, no libdevmapper).  Cipher is
+ * aes-xts-plain64 with the caller's raw key (keys_data_key -> 64 bytes =
+ * 512-bit XTS).
  */
 #define DMCRYPT_NAME_MAX	128	/* DM_NAME_LEN */
 #define DMCRYPT_NODE_MAX	1024

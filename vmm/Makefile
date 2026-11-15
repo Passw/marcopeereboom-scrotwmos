@@ -79,8 +79,8 @@ SIGVCFLAGS = -w $(TREE_BASE) -I$(SIGDIR) -include $(SIGDIR)/compat.h \
 PROG = $(B)/swm-vmm
 
 # Static and position independent on every libc: under the monitor the
-# VMM's root is empty, so there is no
-# loader to find, and -static-pie keeps the ASLR plain -static gives up.
+# VMM's root is empty, so there is no loader to find, and -static-pie keeps
+# the ASLR plain -static gives up.
 LDFLAGS += -static-pie
 CFLAGS += -fPIE
 READELF ?= readelf

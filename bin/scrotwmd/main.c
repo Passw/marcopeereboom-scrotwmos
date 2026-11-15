@@ -5190,10 +5190,9 @@ main(int argc, char *argv[])
 	scene_layout = wlr_scene_attach_output_layout(scene, output_layout);
 
 	/*
-	 * Screenshots: the dom0's
-	 * MOD+s and MOD+Shift+s spawn grim here; it captures this daemon's
-	 * own output -- the world's own pixels, never the dom0's or a
-	 * neighbour's -- and needs xdg-output for -g's place.
+	 * Screenshots: the dom0's MOD+s and MOD+Shift+s spawn grim here; it
+	 * captures this daemon's own output -- the world's own pixels, never
+	 * the dom0's or a neighbour's -- and needs xdg-output for -g's place.
 	 */
 	wlr_screencopy_manager_v1_create(wl_dpy);
 	wlr_xdg_output_manager_v1_create(wl_dpy, output_layout);

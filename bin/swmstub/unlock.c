@@ -104,7 +104,7 @@ unlock_halt(void)
  * reset and three more tries.  The power button still works.  Keys read
  * before stay in the drivers' ring buffers, which nothing zeroes.  A
  * reset before the third failure is not stopped: about two guesses per
- * warm reset (see doc/open-questions.html).
+ * warm reset.
  */
 static void __attribute__((noreturn))
 lockout(EFI_SYSTEM_TABLE *st)

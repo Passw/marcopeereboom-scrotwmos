@@ -15,11 +15,10 @@
  */
 
 /*
- * net_ntp -- which servers the net VM's ntpd asks (see
- * see below): the operator's net_ntp (dom0.conf),
- * else the applied lease's option 42, each server held to net_dns_ok as a
- * resolver is.  The net VM's PID 1 decides, and
- * starts swm-ntp on the list (bin/swm-ntp).  No NTP is parsed here.
+ * net_ntp -- which servers the net VM's ntpd asks: the operator's net_ntp
+ * (dom0.conf), else the applied lease's option 42, each server held to
+ * net_dns_ok as a resolver is.  The net VM's PID 1 decides, and starts
+ * swm-ntp on the list (bin/swm-ntp).  No NTP is parsed here.
  */
 
 #ifndef _NET_NTP_H_

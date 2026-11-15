@@ -17,14 +17,14 @@
 /*
  * Plain/LUKS2 dm-crypt over a loop-backed image, via bare loop + device-mapper
  * ioctls -- the layer-2 session-image encryption for the swm-wl-only dom0 with
- * NO cryptsetup/libdevmapper ("no user space,
- * ioctl only").  The dm-crypt table is "crypt aes-xts-plain64 <keyhex> 0
- * <loopdev> <data_offset>"; the key (keys_data_key, 64 bytes = 512-bit XTS) is
- * hex-formatted into that line only transiently and wiped, and the load/remove
- * ioctls carry DM_SECURE_DATA_FLAG so the kernel scrubs its own copy too.  For
- * a LUKS2 image the data area is mapped past the header with the VOLUME key,
- * skipping the keyslot -- the keyslots (cryptsetup-created at install/rescue,
- * which do have tools) stay as the maintenance unlock path.
+ * NO cryptsetup/libdevmapper.  The dm-crypt table is "crypt aes-xts-plain64
+ * <keyhex> 0 <loopdev> <data_offset>"; the key (keys_data_key, 64 bytes =
+ * 512-bit XTS) is hex-formatted into that line only transiently and wiped,
+ * and the load/remove ioctls carry DM_SECURE_DATA_FLAG so the kernel scrubs
+ * its own copy too.  For a LUKS2 image the data area is mapped past the
+ * header with the VOLUME key, skipping the keyslot -- the keyslots
+ * (cryptsetup-created at install/rescue, which do have tools) stay as the
+ * maintenance unlock path.
  *
  * The same open maps a BLOCK DEVICE (the layer-1 swmdata partition): the table
  * then names the device itself (major:minor) and no loop is attached.

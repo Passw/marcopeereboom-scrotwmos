@@ -15,16 +15,15 @@
  */
 
 /*
- * net_time -- the monitor's rules for dom0's clock (see
- * doc/open-questions.html).  The net VM's ntpd keeps the net VM's clock;
- * one number crosses, d = the net VM's clock minus dom0's, in ns, and
- * the monitor decides here what dom0 does with it: an OFFSET to the
- * kernel's PLL, within a budget; one STEP a boot past what the PLL takes
- * at once (ntpd -s at boot); a
- * floor that only dom0's own clock writes.  Every time here is
- * CLOCK_BOOTTIME, never CLOCK_REALTIME, which the monitor moves.  No
- * system call is made here: net_time_offset_tx and net_time_step_tx fill
- * what the monitor hands clock_adjtime, so a table proves it.
+ * net_time -- the monitor's rules for dom0's clock.  The net VM's ntpd keeps
+ * the net VM's clock; one number crosses, d = the net VM's clock minus
+ * dom0's, in ns, and the monitor decides here what dom0 does with it: an
+ * OFFSET to the kernel's PLL, within a budget; one STEP a boot past what the
+ * PLL takes at once (ntpd -s at boot); a floor that only
+ * dom0's own clock writes.  Every time here is CLOCK_BOOTTIME, never
+ * CLOCK_REALTIME, which the monitor moves.  No system call is made here:
+ * net_time_offset_tx and net_time_step_tx fill what the monitor hands
+ * clock_adjtime, so a table proves it.
  */
 
 #ifndef _NET_TIME_H_

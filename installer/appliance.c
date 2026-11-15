@@ -22,13 +22,11 @@
  * world has one root, named anew at random (label_new), its slots share:
  * A and B switch the boot image, never the root.  A container world has a
  * home, named the same way, its slots share; a VM world's home is inside
- * its image; so is a VM session's, one image its
- * slots share.  An A/B world a session of which is in its share
- * (world_share, world_session_share: each asked, none by default) has
- * one more image, its share, mounted by its dom0 at SESSION_SHARE_ROOT
- * for those sessions alone.  The configs are
- * the ones the stick proved, less its test probes.  Nothing here touches
- * a disk.
+ * its image; so is a VM session's, one image its slots share.  An A/B world a
+ * session of which is in its share (world_share, world_session_share: each
+ * asked, none by default) has one more image, its share, mounted by its dom0
+ * at SESSION_SHARE_ROOT for those sessions alone.  The configs are the ones
+ * the stick proved, less its test probes.  Nothing here touches a disk.
  */
 
 #include "installer/appliance.h"

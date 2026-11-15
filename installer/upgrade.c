@@ -15,9 +15,8 @@
  */
 
 /*
- * swmtool update-boot -- the boot update, run in rescue (open-questions.html,
- * #open-update: "The boot update: boot alone, no
- * root").
+ * swmtool update-boot -- the boot update, run in rescue: the boot alone,
+ * never the root.
  *
  *   swmtool update-boot [--force] [--passwords FILE] [--esp DEV]
  *                       [--stub PATH|URL] [RELEASE]
@@ -3881,9 +3880,9 @@ out:
 
 /*
  * swmtool world: a world added with the install's questions, or one
- * removed by its own credentials.  The world that
- * opens -- the operator's -- gives the disk key, the boot image and the
- * dom0's lines; rescue reaches no other world.
+ * removed by its own credentials.  The world that opens -- the operator's --
+ * gives the disk key, the boot image and the dom0's lines; rescue reaches no
+ * other world.
  */
 struct world_in {
 	const char	*store, *fill, *repo, *own, *efi, *newfile;

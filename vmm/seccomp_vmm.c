@@ -42,16 +42,14 @@
  * control socket (shut for writing), not the bus (the compositor's end
  * takes none, and main refuses a bus whose own end would), not its
  * stdio (main refuses a socket there); a socket
- * the launcher leaked above stdio is the launcher's to close
- * (doc/open-questions.html #open-netvm, 5b, 5d, 3a).  The gfx VM's
- * (-W) runs without the share's calls too, with the trunk's
- * (gfxvm_rules): recvmsg takes a descriptor on -W alone, and no call
- * sets a socket option, so every port stays an end that takes none.
- * What holds beside it: the VMM runs as the session's own uid, which
- * owns no other process, in mount, IPC, UTS and cgroup namespaces of
- * its own and its netns, its root an empty read-only tmpfs with only
- * its own subset=pid /proc (lib/libsession/session.c, setup_vmm_root).
- * It opens no host file by name:
+ * the launcher leaked above stdio is the launcher's to close.  The gfx VM's
+ * (-W) runs without the share's calls too, with the trunk's (gfxvm_rules):
+ * recvmsg takes a descriptor on -W alone, and no call sets a socket option,
+ * so every port stays an end that takes none.  What holds beside it: the VMM
+ * runs as the session's own uid, which owns no other process, in mount, IPC,
+ * UTS and cgroup namespaces of its own and its netns, its root an empty
+ * read-only tmpfs with only its own subset=pid /proc
+ * (lib/libsession/session.c, setup_vmm_root).  It opens no host file by name:
  * the share's opens stay beneath the share's detached clone, whose
  * ".." stops at its own root.  What it does not hold: an escaped guest
  * can speak on the descriptors the VMM holds -- its disk, the bus

@@ -198,11 +198,10 @@ run_kicked(int why)
 
 /*
  * Guest RAM is a memfd another process could map (vmm-gfx never does,
- * doc/design-vm-gpu.md decision 5):
- * the guest stores a word and spins; once it is halted a child -- a
- * separate process -- maps the memfd and finds the guest's word, and
- * writes one the VMM's own mapping then reads.  The memfd is sealed
- * against resizing.
+ * doc/design-vm-gpu.md decision 5): the guest stores a word and spins; once
+ * it is halted a child -- a separate process -- maps the memfd and finds the
+ * guest's word, and writes one the VMM's own mapping then reads.  The memfd
+ * is sealed against resizing.
  */
 static void
 shared_ram(void)
@@ -318,12 +317,11 @@ smp_vm(struct vm *vm, int n, int crash_ap)
 
 
 /*
- * More than one vcpu: the halt reaches
- * every vcpu and vm_run comes back with all of them joined; a halt from
- * another thread before the APs exist, and after they are gone, signals
- * no thread that is not there; one AP's triple fault ends the guest as a
- * crash; the deadline reaches spinning APs; and the run works under the
- * VMM's own seccomp filter, which allows no clone.
+ * More than one vcpu: the halt reaches every vcpu and vm_run comes back with
+ * all of them joined; a halt from another thread before the APs exist, and
+ * after they are gone, signals no thread that is not there; one AP's triple
+ * fault ends the guest as a crash; the deadline reaches spinning APs; and the
+ * run works under the VMM's own seccomp filter, which allows no clone.
  */
 static void
 smp(void)

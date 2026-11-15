@@ -508,14 +508,13 @@ v_pkgsets(const char *s)
 }
 
 /*
- * A world's session fields, each from its closed
- * menu, never free text: a config the compositor refuses costs both
- * slots.  A container's network, language and process limit (512 is too
- * few for firefox); a VM's network alone, its locale in its image.
- * The language is the keyboard's (answer_lang), the wizard asks none.
- * The network is what the session reaches: guest,
- * the default, the internet alone; lan, the LAN alone; full, both;
- * none, 127.0.0.1 alone.  Where it comes from is the kind's: the switch
+ * A world's session fields, each from its closed menu, never free text: a
+ * config the compositor refuses costs both slots.  A container's network,
+ * language and process limit (512 is too few for firefox); a VM's network
+ * alone, its locale in its image.  The language is the keyboard's
+ * (answer_lang), the wizard asks none.  The network is what the session
+ * reaches: guest, the default, the internet alone; lan, the LAN alone; full,
+ * both; none, 127.0.0.1 alone.  Where it comes from is the kind's: the switch
  * the net VM routes for an A/B world (net_uplink = auto).  A dom0 with
  * no network has none alone on its menu.
  */
@@ -1161,9 +1160,9 @@ world_shape(const char *path, struct install_world *w, int dhcp,
 	 * Each session field on its kind's menu, the one with no network on
 	 * a dom0 with none (3c-1: a VM has no NIC); none on rescue, whose
 	 * session is pinned (session_rescue_ok: the dom0's network), nor on
-	 * a decoy, always guest, "something that seemingly works"
-	 * to an onlooker.  Not given: the default; with no network, or
-	 * on rescue, the no-network menu's.
+	 * a decoy, always guest, "something that seemingly works".  Not
+	 * given: the default; with no network, or on rescue, the no-network
+	 * menu's.
 	 */
 	vm = strcmp(w->isolation, "vm") == 0;
 	for (j = 0; j < NWORLD_FIELDS; j++) {

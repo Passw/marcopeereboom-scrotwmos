@@ -1614,9 +1614,9 @@ privsep_wifi(struct helper_wifi *b, char *err, size_t errlen)
 }
 
 /*
- * DEVICE: name (a sysname, a
- * port, or ""), its mode and ACCEPT's id, sent.  The reply carries no fd
- * and no error, just the status: 0 for done, -1 for no or no answer.
+ * DEVICE: name (a sysname, a port, or ""), its mode and ACCEPT's id, sent.
+ * The reply carries no fd and no error, just the status: 0 for done, -1 for
+ * no or no answer.
  */
 int
 privsep_device(const char *name, uint32_t mode, uint32_t id)

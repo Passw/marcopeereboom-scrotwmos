@@ -55,9 +55,8 @@
  * net_switch.h).  It takes no -n or -N, as it is the net device; no -s,
  * as its filter has no share (seccomp_vmm.c); a bus (-f) only one that
  * takes no descriptor (SO_PASSRIGHTS off), and no framebuffer on it, as
- * the net VM is headless; and
- * no socket for stdio: its filter lets sendmsg through, which can carry
- * a descriptor the filter cannot see.
+ * the net VM is headless; and no socket for stdio: its filter lets sendmsg
+ * through, which can carry a descriptor the filter cannot see.
  *
  * -W makes the guest the gfx VM (doc/design-gfx-vm.md): <fd> is the
  * control socket the monitor sends each client's port on, and the
@@ -653,11 +652,11 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	 * (quiet; its dmesg keeps the rest).  Its clock is
 	 * kvm-clock: ptp_kvm's cross-timestamp, dom0's clock beside
 	 * its own, is had on no other, and an invariant TSC makes the
-	 * guest pick tsc (3d-0, doc/open-questions.html).  Its rootfs, a
-	 * tmpfs the kernel caps at half of RAM, holds the whole of its
-	 * 128 MiB: the initramfs unpacked into it is 40 MiB against a cap
-	 * of ~44, and nothing writes there after; an agent that outgrows
-	 * RAM should fail as out of memory, not at an arbitrary half.
+	 * guest pick tsc.  Its rootfs, a tmpfs the kernel caps at half of
+	 * RAM, holds the whole of its 128 MiB: the initramfs unpacked into it
+	 * is 40 MiB against a cap of ~44, and nothing writes there after; an
+	 * agent that outgrows RAM should fail as out of memory, not at an
+	 * arbitrary half.
 	 *
 	 * The gfx VM is told its role the same way, and only -W tells it
 	 * (doc/design-gfx-vm.md, decision 25); none of the words above but
@@ -967,8 +966,7 @@ main(int argc, char **argv)
 	/*
 	 * Whole devices: the container, the groups and the functions
 	 * together, on a plain VM or the trunk -- no host-visible region (no
-	 * 3D path) (doc/design-vm-vfio.md, "The descriptors"; doc/open-questions.html
-	 * #open-devroute).
+	 * 3D path) (doc/design-vm-vfio.md, "The descriptors").
 	 */
 	if ((vfc >= 0 || nvfg > 0 || vfa != NULL) &&
 	    (vfc < 0 || nvfg == 0 || vfa == NULL))

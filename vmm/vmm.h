@@ -267,9 +267,9 @@ int	vm_stopping(void);
 #define VBLK_REQ_MAX	((uint64_t)VBLK_SEG_MAX * VBLK_SIZE_MAX)
 #define VBLK_SECTOR	512
 /*
- * The disk's pool: the queue's depth above, and
- * the workers that serve it.  CFLAGS may say others, for the experiment
- * (regress/test_vm_session.sh's numbers chose these).
+ * The disk's pool: the queue's depth above, and the workers that serve it.
+ * CFLAGS may say others, for the experiment (regress/test_vm_session.sh's
+ * numbers chose these).
  */
 #ifndef VBLK_THREADS
 #define VBLK_THREADS	4

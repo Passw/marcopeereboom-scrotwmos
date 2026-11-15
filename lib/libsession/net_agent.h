@@ -19,12 +19,12 @@
 
 /*
  * net_agent -- the net VM's agent, one bus message at a time
- * (bus_msg.h's receiver rules).
- * The compositor relays the monitor's port plan; the agent asks PID 1 to
- * bring a port up on its ADD and down on its DEL, and answers every DEL
- * with a DROPPED once nothing keyed on the tag remains.  It keeps no
- * other state: a fresh net VM holds nothing, and the plan is replayed to
- * it.  It touches no device: PID 1 does the port's ioctls.
+ * (bus_msg.h's receiver rules).  The compositor relays the monitor's port
+ * plan; the agent asks PID 1 to bring a port up on its ADD and down on its
+ * DEL, and answers every DEL with a DROPPED once nothing keyed on the tag
+ * remains.  It keeps no other state: a fresh net VM holds nothing, and the
+ * plan is replayed to it.  It touches no device: PID 1 does the port's
+ * ioctls.
  */
 
 #include <sys/types.h>

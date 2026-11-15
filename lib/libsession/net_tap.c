@@ -165,7 +165,7 @@ net_tap_open(struct net_tap *nt)
 	 * Strict reverse-path filtering on the tap: net_nat's rules hold a
 	 * guest to the block and to a /30's .2, and this holds it to its own
 	 * .2 -- unless the host's conf/all/rp_filter is 2, as the kernel
-	 * takes the looser of the two (not handled).  Disable IPv6 on the
+	 * takes the looser of the two (not handled yet).  Disable IPv6 on the
 	 * tap: guests are IPv4-only, routed and NAT'd, so a v6 path would be
 	 * an unfiltered way to the host and other guests.
 	 */

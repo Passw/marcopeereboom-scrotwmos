@@ -18,11 +18,10 @@
 #define _MON_ASYNC_H_
 
 /*
- * mon_async -- the monitor's async channel to the compositor
- * (doc/open-questions.html #open-chan): droppable.  What the monitor
- * says unprompted whose loss leaves nothing in a wrong state, because
- * the monitor has already acted: the alerts (alert.h), but the dead
- * ends, which go on the sync channel (mon_sync.h).  A one-way pair: the
+ * mon_async -- the monitor's async channel to the compositor: droppable.
+ * What the monitor says unprompted whose loss leaves nothing in a wrong
+ * state, because the monitor has already acted: the alerts (alert.h), but the
+ * dead ends, which go on the sync channel (mon_sync.h).  A one-way pair: the
  * monitor shuts its own end for reading, and Linux mirrors that to the
  * peer, so any send from the compositor's end is EPIPE; neither end
  * takes a descriptor.  The monitor never waits on it: a record that
@@ -144,10 +143,10 @@ void	mon_async_pass(struct mon_async *m, uint64_t now);
  * that does not is refused: its descriptor closed, counted, and said with
  * its reason, never its bytes, at most one line a second.  EAGAIN ends
  * the burst.  Any other failed read but EPROTO is the monitor's end gone,
- * as the monitor takes its own (#open-chan): the refusals not yet said
- * are, the end is closed (m->fd -1), and *ended is 1; else 0.  The number
- * taken.  The compositor's end has no pass: a refusal held is said with
- * the next one a second on, or when the end goes.
+ * as the monitor takes its own: the refusals not yet said are, the end is
+ * closed (m->fd -1), and *ended is 1; else 0.  The number taken.  The
+ * compositor's end has no pass: a refusal held is said with the next one a
+ * second on, or when the end goes.
  */
 size_t	mon_async_read(struct mon_async *m, struct mon_async_rec *out,
 	    size_t max, uint64_t now, int *ended);

@@ -2810,9 +2810,9 @@ static struct mon_async		 mon_async_end = { .fd = -1 };
 /*
  * The async channel (mon_async.h): at most a burst a wakeup, each alert
  * taken raised to the guru (wl_guru.c), which says it, and drawn once
- * for the burst.  The read
- * refuses, and says, what it does not take; the monitor's end gone, it
- * closes ours, and the source goes: nothing else rides on it.
+ * for the burst.  The read refuses, and says, what it does not take; the
+ * monitor's end gone, it closes ours, and the source goes: nothing else rides
+ * on it.
  */
 static int
 mon_async_readable(int fd, uint32_t mask, void *data)

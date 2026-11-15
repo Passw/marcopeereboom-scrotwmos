@@ -16,12 +16,11 @@
 
 
 /*
- * net_trunk -- the monitor's side of the net VM's trunk (see
- * doc/open-questions.html #open-netvm): the monitor's own child, as its
- * DHCP engine is, never a session slot.  This file keeps the book -- which
- * ports the trunk was sent, when it may start again -- and makes the
- * trunk's config; the monitor (privsep.c) launches it, polls its control
- * end and reaps it.
+ * net_trunk -- the monitor's side of the net VM's trunk: the monitor's own
+ * child, as its DHCP engine is, never a session slot.  This file keeps the
+ * book -- which ports the trunk was sent, when it may start again -- and
+ * makes the trunk's config; the monitor (privsep.c) launches it, polls its
+ * control end and reaps it.
  *
  * The book: a bit a tag (tag = slot + 1), set when the trunk took the
  * port's ADD.  The monitor's tick sends an ADD for every live port whose

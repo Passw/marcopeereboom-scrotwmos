@@ -552,10 +552,10 @@ parsebinding(const char *bindstr, uint16_t *mod, enum swm_binding_type *type,
 
 /*
  * The inverse of parsebinding(): bp's chord as a config writes it, for F1
- * -- the modkey MOD, then Shift, Control, any other ModN, the
- * key's name (get_keysym_string, the backend's) or ButtonN, each joined by
- * "+"; ANYMOD for any modifier, REPLAY for its flag.  0, or -1 with buf
- * empty when the key has no name or the chord does not fit.
+ * -- the modkey MOD, then Shift, Control, any other ModN, the key's name
+ * (get_keysym_string, the backend's) or ButtonN, each joined by "+"; ANYMOD
+ * for any modifier, REPLAY for its flag.  0, or -1 with buf empty when the
+ * key has no name or the chord does not fit.
  */
 int
 binding_chord(const struct swm_binding *bp, char *buf, size_t len)

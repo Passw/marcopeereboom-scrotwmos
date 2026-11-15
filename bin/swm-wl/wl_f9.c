@@ -15,13 +15,12 @@
  */
 
 /*
- * wl_f9.c -- F9's device table (wl_panel.c): a row a PCI
- * function, its kind, ids, driver, group, who has it and its state, the
- * bridges last; the records' table; the part above the device table and
- * the table share F9's scrolled lines, the table straight under the part.
- * Enter opens a row's detail: the lines F9 had of that device in its GPU
- * part, a label each, and what Enter asks there: a ROM's approval, a
- * NIC's measure, its approval.
+ * wl_f9.c -- F9's device table (wl_panel.c): a row a PCI function, its kind,
+ * ids, driver, group, who has it and its state, the bridges last; the
+ * records' table; the part above the device table and the table share F9's
+ * scrolled lines, the table straight under the part.  Enter opens a row's
+ * detail: the lines F9 had of that device in its GPU part, a label each, and
+ * what Enter asks there: a ROM's approval, a NIC's measure, its approval.
  */
 
 #include "bin/swm-wl/wl_f9.h"

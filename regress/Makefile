@@ -788,7 +788,7 @@ $(B)/bulk_serve: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ bulk_serve.c
 $(B)/bulk_serve: bulk_serve.c FORCE | $(B)
 	$(call if_changed,cc)
 
-# A template's own end clears its mark (#open-destroy), as root.
+# A template's own end clears its mark, as root.
 $(B)/test_template_end: $(RO)/e2e.o $(LIBSESSION) $(LIBCOMPAT)
 
 # The switch, live, end to end (5b-5d, 3a-3d, stage 4), as root.
@@ -943,10 +943,10 @@ $(RO)/tally.o: tally.c FORCE | $(RO)
 $(RO)/e2e.o: private cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 $(RO)/e2e.o: e2e.c FORCE | $(RO)
 	$(call if_changed,cc)
-# The device models under clang's ThreadSanitizer: two vcpus at a
-# register block at once (test_two_vcpus) is a
-# race reported if a device's mutex is missing, which a plain build of the
-# same test cannot see.  clang, since gcc has no libtsan here.
+# The device models under clang's ThreadSanitizer: two vcpus at a register
+# block at once (test_two_vcpus) is a race reported if a device's mutex is
+# missing, which a plain build of the same test cannot see.  clang, since gcc
+# has no libtsan here.
 TSAN_CC ?= clang
 TS = $(B)/tsan
 TSAN_FLAGS = $(CFLAGS) -fsanitize=thread -O1 -pthread
@@ -1319,8 +1319,8 @@ $(B)/fuzz_gfxvm_agent: ../lib/libsession/gfxvm_agent.c \
 $(B)/fuzz_gfxvm_agent: private FUZZ_CFLAGS += -Wall -Wextra -Werror
 
 # The chain walk, a ring and its indirect tables in guest RAM, against a
-# walk written from the spec.
-# Its corpus one good direct chain, one good table, one of each refusal.
+# walk written from the spec.  Its corpus one good direct chain, one good
+# table, one of each refusal.
 $(B)/fuzz_vq_chain: ../vmm/virtqueue.c ../vmm/virtqueue.h \
     ../vmm/virtio_mmio.h ../vmm/vmm.h
 $(B)/fuzz_vq_chain: private FUZZ_CFLAGS += -Wall -Wextra -Werror

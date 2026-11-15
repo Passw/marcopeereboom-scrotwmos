@@ -15,8 +15,8 @@
  */
 
 /*
- * wl_f6.c -- F6's sessions' images (wl_panel.c): what is read
- * from a block device's stat and how an image's row says it.
+ * wl_f6.c -- F6's sessions' images (wl_panel.c): what is read from a block
+ * device's stat and how an image's row says it.
  */
 
 #include "bin/swm-wl/wl_f6.h"

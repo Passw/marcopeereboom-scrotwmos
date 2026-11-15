@@ -332,18 +332,18 @@ WHY=$(SWM_WPASS="$TEST_PASS" ram_why "$SCAN" "$RAM/ram.elf" "$WORK/esp" \
 	&& pass "guest RAM: no handoff copy, the monitor's master only" \
 	|| fail "guest RAM: $WHY"
 
-# F9 on the glass, behind the vIOMMU: MOD+F9 drew the
-# IOMMU line as "VT-d, 1 unit" -- its last three cells lit (to x 208 at
-# 1280x800, 8-pixel cells from x 8) and dark past them -- and the two non-bridge
-# functions of the ICH9 device (00:1f.2, 00:1f.3), one group, marked
-# shared (x 624..672).  The panel's body line i is at y 64 + 16 * i (its
-# iommu line, 2, at 96..112).  Its rows are not fixed: the scrolled lines
-# start two lines under the approval ("panel 9: approve line N"); the
-# part above the device table (its units, the ME's note, the records) is
-# as many lines as the panel says ("panel 9: part N lines", in the
-# console's log); then the devices' header, the seven devices straight
-# under it, 00:1f.2 and 00:1f.3 the last two, the bridges after them.
-# dark: ppm_region's share under its band (exit 1), not an error (2).
+# F9 on the glass, behind the vIOMMU: MOD+F9 drew the IOMMU line as
+# "VT-d, 1 unit" -- its last three cells lit (to x 208 at 1280x800, 8-pixel
+# cells from x 8) and dark past them -- and the two non-bridge functions of
+# the ICH9 device (00:1f.2, 00:1f.3), one group, marked shared (x 624..672).
+# The panel's body line i is at y 64 + 16 * i (its iommu line, 2, at 96..112).
+# Its rows are not fixed: the scrolled lines start two lines under the
+# approval ("panel 9: approve line N"); the part above the device table (its
+# units, the ME's note, the records) is as many lines as the panel says
+# ("panel 9: part N lines", in the console's log); then the devices' header,
+# the seven devices straight under it, 00:1f.2 and 00:1f.3 the last two, the
+# bridges after them.  dark: ppm_region's share under its band (exit 1), not
+# an error (2).
 dark() {
 	"$PPM" "$@" 0.01 100 >/dev/null 2>&1
 	[ $? -eq 1 ]

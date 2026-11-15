@@ -122,10 +122,9 @@ session_net_vm_nic(int net)
 }
 
 /*
- * What a session reaches:
- * session_net's word, the compositor's to send.  The LAN is 10/8,
- * 172.16/12, 192.168/16, 169.254/16 and the uplink's own subnet.  0 is
- * invalid.
+ * What a session reaches: session_net's word, the compositor's to send.  The
+ * LAN is 10/8, 172.16/12, 192.168/16, 169.254/16 and the uplink's own subnet.
+ * 0 is invalid.
  */
 #define SESSION_REACH_NONE	1	/* no network */
 #define SESSION_REACH_GUEST	2	/* the internet, not the LAN */
@@ -258,11 +257,11 @@ session_name_valid(const char *name)
  * compromised compositor cannot name an arbitrary root-owned file and turn the
  * VM-disk/dm-crypt path into an arbitrary-file read primitive.  CONTRACT for
  * the swmdata unlock/installer: mount the per-appliance image store here (it is
- * on the FDE swmdata pool; see doc/open-questions.html /pool).  Fail-closed: if
- * this dir is absent, image sessions are refused.  It is SESSION_IMAGE_STORE
- * in the swmdata disk, which a world mounts at SESSION_SWMDATA_ROOT (the one
- * place its fstab may mount a disk besides /srv, dom0_fstab); the installer
- * makes the store there (installer/provision.c).
+ * on the FDE swmdata pool).  Fail-closed: if this dir is absent, image
+ * sessions are refused.  It is SESSION_IMAGE_STORE in the swmdata disk, which
+ * a world mounts at SESSION_SWMDATA_ROOT (the one place its fstab may mount a
+ * disk besides /srv, dom0_fstab); the installer makes the store there
+ * (installer/provision.c).
  */
 #define SESSION_SWMDATA_ROOT	"/swmdata"
 /*
@@ -280,12 +279,11 @@ session_name_valid(const char *name)
  */
 #define SESSION_GPU_DIR		"gpu"
 /*
- * A container's root: SESSION_ROOTS_ROOT "/" and a label, root's store
- * (doc/open-questions.html #open-rootfs-store).  The compositor names a
- * root and the launcher, root until its drop, pivots into it and runs its
- * bus: so only root may put a tree there, and only root may change what
- * the launcher resolves in it.  /srv: the appliance's roots are there,
- * and dom0_fstab lets a root disk mount at /srv/<name>.
+ * A container's root: SESSION_ROOTS_ROOT "/" and a label, root's store.  The
+ * compositor names a root and the launcher, root until its drop, pivots into
+ * it and runs its bus: so only root may put a tree there, and only root may
+ * change what the launcher resolves in it.  /srv: the appliance's roots are
+ * there, and dom0_fstab lets a root disk mount at /srv/<name>.
  */
 #define SESSION_ROOTS_ROOT	"/srv"
 /*
@@ -382,12 +380,11 @@ session_store_path_valid(const char *store, const char *path)
 }
 /*
  * Every image in the store opened as dirfd given the store's one time,
- * access and modify, and the store its own the same (one time for
- * all).  The one time
- * is the oldest modify time of the store and its files (a .part passed
- * by), as points_oldest reads it at boot: a write just now, an update's
- * or a rescue's, moved the store's own to now, and the points before it
- * would leave every lister.  Regular files, and time travel's directory
+ * access and modify, and the store its own the same: one time for all.  The
+ * one time is the oldest modify time of the store and its files (a .part
+ * passed by), as points_oldest reads it at boot: a write just now, an
+ * update's or a rescue's, moved the store's own to now, and the points before
+ * it would leave every lister.  Regular files, and time travel's directory
  * (POINTS_STORE_DIR), each session's directory in it and their files;
  * no other directory, never through a link.  0, or -1 when any was not
  * stamped.
@@ -1134,15 +1131,14 @@ void	session_template_unlock(int lock_fd, int clean);
 int	session_same_inode(int fd, const char *path);
 
 /*
- * A container's root, pinned (doc/open-questions.html #open-rootfs-store):
- * path is store "/" <label> (session_store_path_valid), or "/" (the tests'
- * root: refused unless session_allow_host_rootfs, in a SWM_HOST_ROOTFS build).
- * Walked from "/" a part at a time, no
- * link: "/", each part of store and the label root's with no group or
- * other write.  Then the label's mount and every mount below it: a local
- * filesystem (xfs, ext2/3/4, btrfs, tmpfs, erofs, squashfs), not idmapped.
- * "/" is held to the owner rule alone.  *pin gets an O_PATH fd of the
- * root; 0, or -1 with errbuf filled (errbuf is required, as in
+ * A container's root, pinned: path is store "/" <label>
+ * (session_store_path_valid), or "/" (the tests' root: refused unless
+ * session_allow_host_rootfs, in a SWM_HOST_ROOTFS build).  Walked from "/" a
+ * part at a time, no link: "/", each part of store and the label root's with
+ * no group or other write.  Then the label's mount and every mount below it:
+ * a local filesystem (xfs, ext2/3/4, btrfs, tmpfs, erofs, squashfs), not
+ * idmapped.  "/" is held to the owner rule alone.  *pin gets an O_PATH fd of
+ * the root; 0, or -1 with errbuf filled (errbuf is required, as in
  * session_rootfs_ok).  session_launch calls it before its fork with
  * SESSION_ROOTS_ROOT; the store is an argument for the tests.
  */

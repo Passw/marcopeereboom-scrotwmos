@@ -2624,8 +2624,8 @@ $(LIVE)/.base: $(MEDIA_DIR)/live-pkgs $(MEDIA_DIR)/netvm-modinfo
 	@[ -s $(LIVE)/etc/ssl/certs/ca-certificates.crt ] || \
 	    { echo "install-media: the live system has no CA bundle (the" \
 	    "mirror is https)" >&2; exit 1; }
-# The stick's Wi-Fi: of the firmware
-# packages, the files its NIC and radio drivers ask for alone.
+# The stick's Wi-Fi: of the firmware packages, the files its NIC and radio
+# drivers ask for alone.
 	sudo -n sh scripts/appliance/live-firmware.sh $(LIVE) \
 	    $(MEDIA_DIR)/netvm-modinfo
 # The build user's tree from here: the kernel's initramfs maps it to 0.

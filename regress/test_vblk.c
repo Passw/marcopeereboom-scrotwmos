@@ -71,10 +71,9 @@
 #define Q_AVAIL		0x10800ULL
 #define Q_USED		0x10c00ULL
 /*
- * Indirect tables: a chain
- * the pool cases post at head h has its own, three entries, at
- * CH_TABLE(h) when tables are on; TABLE_BUF holds one a case builds
- * whole, up to the queue's size of entries.
+ * Indirect tables: a chain the pool cases post at head h has its own, three
+ * entries, at CH_TABLE(h) when tables are on; TABLE_BUF holds one a case
+ * builds whole, up to the queue's size of entries.
  */
 #define CH_TABLE(h)	(0x12000ULL + (uint64_t)((h) / 3) * 0x40)
 #define TABLE_BUF	0x14000ULL
@@ -1015,10 +1014,9 @@ test_hostile(void)
 }
 
 /*
- * Indirect tables: a read, a
- * write and a FLUSH each through a table, the bytes and the status
- * against the file; the head's own WRITE flag ignored, as the spec says;
- * the largest table, the queue's size of entries, taken.
+ * Indirect tables: a read, a write and a FLUSH each through a table, the
+ * bytes and the status against the file; the head's own WRITE flag ignored,
+ * as the spec says; the largest table, the queue's size of entries, taken.
  */
 static void
 test_indirect(void)

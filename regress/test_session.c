@@ -2632,11 +2632,10 @@ net_open_fails(int how)
 }
 
 /*
- * The floor: privsep does
- * not start without the sync channel.  In a child, as root: the helper
- * wire takes the two lowest free descriptors and the sync pair's first
- * end the third, whose setsockopt fails ENOPROTOOPT, as a kernel before
- * 6.16 fails it.  privsep_init returns -1, says why on stderr, forks
+ * The floor: privsep does not start without the sync channel.  In a child, as
+ * root: the helper wire takes the two lowest free descriptors and the sync
+ * pair's first end the third, whose setsockopt fails ENOPROTOOPT, as a kernel
+ * before 6.16 fails it.  privsep_init returns -1, says why on stderr, forks
  * nothing, and leaves nothing open.  Its stderr goes to a file the
  * parent reads back.  The child runs in a mount namespace of its own,
  * with its own /run, so a privsep_init that forks anyway touches
@@ -4395,9 +4394,9 @@ test_validate_rootfs_host(void)
 }
 
 /*
- * A container's or a daemon's rootfs is root's store's (#open-rootfs-store):
- * /srv and one label, or "/" (the flag); a VM's is a placeholder.  Each
- * refusal says the rule; an image path is no root, a root path no image.
+ * A container's or a daemon's rootfs is root's store's: /srv and one label,
+ * or "/" (the flag); a VM's is a placeholder.  Each refusal says the rule; an
+ * image path is no root, a root path no image.
  */
 static void
 test_validate_rootfs_store(void)
@@ -4716,8 +4715,8 @@ test_validate_all_net_policies(void)
 }
 
 /*
- * A nat or a switch path carries its reach: guest,
- * lan or full; none, 0 or past full is refused.  Other paths take any.
+ * A nat or a switch path carries its reach: guest, lan or full; none, 0 or
+ * past full is refused.  Other paths take any.
  */
 static void
 test_validate_reach(void)
@@ -5394,7 +5393,7 @@ test_launch_no_rootfs(void)
 	PASS();
 }
 
-/* --- a container's root, root's store (#open-rootfs-store) ----------- */
+/* --- a container's root, root's store -------------------------------- */
 
 #define ST_UID		500099		/* a uid's: not root */
 #define ST_T		SESSION_ROOTS_ROOT "/t"
@@ -6420,10 +6419,10 @@ test_rootfs_bus(void)
 }
 
 /*
- * A mount's src is reached as the session's uid: a
- * src the uid owns binds read-write; a root's tree binds read-only (the
- * uid reads it) but not read-write (it cannot write it); a src the uid
- * cannot read is refused even read-only.
+ * A mount's src is reached as the session's uid: a src the uid owns binds
+ * read-write; a root's tree binds read-only (the uid reads it) but not
+ * read-write (it cannot write it); a src the uid cannot read is refused even
+ * read-only.
  */
 static void
 test_mount_src_owner(void)
@@ -6490,8 +6489,8 @@ test_mount_src_owner(void)
 }
 
 /*
- * The host gone before the root's code runs (#open-rootfs-store): the
- * tree's own dbus-daemon, a script of the row's, sees an empty .old_root.
+ * The host gone before the root's code runs: the tree's own dbus-daemon, a
+ * script of the row's, sees an empty .old_root.
  */
 static void
 test_rootfs_host_gone(void)
@@ -9078,14 +9077,13 @@ out:
 }
 
 /*
- * A VMM's jail from inside: a VM-kind
- * session whose daemon is vmjail_probe, with a share, /dev/kvm and a
- * session uid, reports what an escaped guest would find -- the root holds
- * only proc, /proc only itself, no host file by name, the share's ".."
- * stays at the share's root, nothing open but what its options name --
- * and its namespaces, which must not be ours.  Each fails on a launcher
- * that leaves the VMM in the host's mount namespace.  Its memory lock
- * limit the launcher's own, and with a whole GPU its RAM.
+ * A VMM's jail from inside: a VM-kind session whose daemon is vmjail_probe,
+ * with a share, /dev/kvm and a session uid, reports what an escaped guest
+ * would find -- the root holds only proc, /proc only itself, no host file by
+ * name, the share's ".."  stays at the share's root, nothing open but what
+ * its options name -- and its namespaces, which must not be ours.  Each fails
+ * on a launcher that leaves the VMM in the host's mount namespace.  Its
+ * memory lock limit the launcher's own, and with a whole GPU its RAM.
  */
 /*
  * A probe's report on the bus, until "end" or ten seconds, a newline

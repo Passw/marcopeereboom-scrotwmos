@@ -345,11 +345,11 @@ boot_disk_why() {
 	    echo "the other install's swmdata was not named and left"
 }
 
-# <boot log> <session>: the network (open-questions.html #open-devroute).
-# ab and the decoy: the net VM was given qemu's NIC whole, the install's
-# record of it approved, and its DHCP client bound qemu's user network
-# (--net); the session on the switch.  rescue: the dom0 drives no PCI
-# NIC, and says so: no network, the stick updates.  Why not.
+# <boot log> <session>: the network.  ab and the decoy: the net VM was given
+# qemu's NIC whole, the install's record of it approved, and its DHCP client
+# bound qemu's user network (--net); the session on the switch.  rescue: the
+# dom0 drives no PCI NIC, and says so: no network, the stick updates.  Why
+# not.
 net_why() {
 	tr -d '\r' < "$1" > "$W/net.log"
 	if [ "$2" = rescue ]; then

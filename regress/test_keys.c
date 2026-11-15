@@ -347,14 +347,13 @@ test_sign_keypair(void)
 
 /*
  * The signed image: [sig || header || image], the header one struct
- * encoded big-endian, the signature over its SHA-512.
- * Every field is laid where keys.h says, into a poisoned buffer; the
- * decoder refuses a wrong magic, format or reserved field; the key number
- * is the first bytes of the public key's SHA-512; sign carries the given
- * arch, handoff, version and date and fills the digest, length, key
- * number and a fresh nonce; verify refuses every tamper, a wrong key, a
- * number not the key's, a wrong length, and on every failure leaves the
- * header zeroed.
+ * encoded big-endian, the signature over its SHA-512.  Every field is laid
+ * where keys.h says, into a poisoned buffer; the decoder refuses a wrong
+ * magic, format or reserved field; the key number is the first bytes of the
+ * public key's SHA-512; sign carries the given arch, handoff, version and
+ * date and fills the digest, length, key number and a fresh nonce; verify
+ * refuses every tamper, a wrong key, a number not the key's, a wrong length,
+ * and on every failure leaves the header zeroed.
  */
 static void
 test_image_sign(void)

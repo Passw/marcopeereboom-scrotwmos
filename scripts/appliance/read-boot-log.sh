@@ -154,9 +154,9 @@ mount -o ro,norecovery,nouuid,nosymfollow,nodev,nosuid,noexec "/dev/mapper/$MAP"
     "$W/swm"
 mkdir -p "$OUTDIR"
 chown "${SUDO_USER:-root}" "$OUTDIR" 2>/dev/null || true
-# The image store's times (one time): the store's
-# own and each image's access and modify, in seconds, no link followed.
-# The names are random, and every world holding the disk key sees them.
+# The image store's times (one time for all): the store's own and each image's
+# access and modify, in seconds, no link followed.  The names are random, and
+# every world holding the disk key sees them.
 (cd "$W/swm/images" && stat -c '%X %Y %n' . *) > "$OUTDIR/images.times"
 chown "${SUDO_USER:-root}" "$OUTDIR/images.times" 2>/dev/null || true
 chmod 0644 "$OUTDIR/images.times"

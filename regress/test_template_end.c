@@ -15,13 +15,12 @@
  */
 
 /*
- * test_template_end -- a template's own end clears its mark
- * (doc/open-questions.html #open-destroy).  A template is a VM whose
- * session_disk is a file, so it runs only where swm-wl runs on a host (a
- * byol world, a dev run); no appliance has one.  The root monitor, headless,
- * launches one template VM with no network; the test reads the image's
- * dirty mark while it runs, then tells the compositor to end (TERM), which
- * destroys the session: its SHUTDOWN, the grace, its own end.  Rows:
+ * test_template_end -- a template's own end clears its mark.  A template is a
+ * VM whose session_disk is a file, so it runs only where swm-wl runs on a
+ * host (a byol world, a dev run); no appliance has one.  The root monitor,
+ * headless, launches one template VM with no network; the test reads the
+ * image's dirty mark while it runs, then tells the compositor to end (TERM),
+ * which destroys the session: its SHUTDOWN, the grace, its own end.  Rows:
  *
  *   1  the session launched, its image marked dirty;
  *   2  the destroy: its guest powered itself off, stopped by no signal;

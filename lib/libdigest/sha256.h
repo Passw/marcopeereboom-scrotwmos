@@ -22,10 +22,9 @@
  * and holds them against the launcher's digest, or the signed
  * index's for the blob.  In-process rather
  * than sha256sum(1): the verifier's fork is the VMM's one exec today
- * and is to go when verification moves in-process
- * (doc/open-questions.html).  Small because
- * it hashes buffers bounded by a guest's RAM, far below the 2^61
- * bytes the length field allows.
+ * and is to go when verification moves in-process.  Small because it hashes
+ * buffers bounded by a guest's RAM, far below the 2^61 bytes the length field
+ * allows.
  */
 
 #ifndef _SHA256_H_

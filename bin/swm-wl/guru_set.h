@@ -18,10 +18,9 @@
 #define _GURU_SET_H_
 
 /*
- * guru_set -- the alerts that wait to be shown (doc/open-questions.html
- * #open-guru, #open-chan), apart from their drawing (the band).
- * At most GURU_SET_MAX, merged by (code, object, name) with a count: a
- * slot is reused, so another session's end is never merged into this
+ * guru_set -- the alerts that wait to be shown, apart from their drawing (the
+ * band).  At most GURU_SET_MAX, merged by (code, object, name) with a
+ * count: a slot is reused, so another session's end is never merged into this
  * one's.  When full, the oldest of the lowest class goes (alert_rank: a
  * hostile end above the other ends), a dead end never; an alert below
  * every one waiting is the one that goes, and so is a dead end when all

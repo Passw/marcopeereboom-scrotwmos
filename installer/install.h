@@ -41,7 +41,7 @@
  * password (provision refuses one shorter): one character, never empty.
  * Below INSTALL_PASSPHRASE_ADVISE the installer says so and takes it: the
  * weakest world password bounds the FDE against an offline attack on the
- * ESP, and that is a recommendation, not a rule (open-questions.html).
+ * ESP, and that is a recommendation, not a rule.
  */
 #define INSTALL_PASSPHRASE_MIN		1
 #define INSTALL_PASSPHRASE_ADVISE	12
@@ -315,9 +315,9 @@ extern const char *const	answer_gpu_menu[];
 #define ROOT_NVIDIA_IGNORE	"ignorepkg=nvidia-dkms\n" \
 	"ignorepkg=nvidia-firmware\nignorepkg=nvidia-gtklibs\n"
 /*
- * A world's session field: its answer key, the
- * wizard's question, a container's menu or a VM's, and that menu when
- * the dom0 has no network; a kind with no row for a key takes none.
+ * A world's session field: its answer key, the wizard's question, a
+ * container's menu or a VM's, and that menu when the dom0 has no network; a
+ * kind with no row for a key takes none.
  */
 struct world_menu {
 	const char		*key;

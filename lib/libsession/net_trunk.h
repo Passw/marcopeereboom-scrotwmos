@@ -39,7 +39,7 @@ struct session_config;
  * The net VM's RAM: its conntrack table at the full count (NET_NAT_CT_NEED)
  * in half its free memory, beside its
  * NICs' drivers, rings and firmware; all of it pinned for their DMA
- * (open-questions.html #open-devroute: 256 MiB with a device).
+ * (256 MiB with a device).
  *
  * Its cgroup's memory.max is that and the VMM's own.  Given a card, the
  * guest RAM is pinned whole, so the VMM's own is all the room left:
@@ -212,11 +212,10 @@ void	net_trunk_killed(struct net_trunk *t, int ours);
  * trunk can run and the net VM has a NIC (nic); else the dom0's tap when the dom0
  * holds a lease (a dev run always); else none.  A container: the switch
  * on the same terms, its tap its port; else, on BYOL (byol = 1, privsep.h),
- * the host's network; else none, a dev run too,
- * never the dom0's tap; none too as uid 0, which
- * could turn its netns's IPv6 back on through /proc/sys/net.
- * SESSION_NET_SWITCH, SESSION_NET_NAT (the dom0's tap),
- * SESSION_NET_HOST or SESSION_NET_NONE.
+ * the host's network; else none, a dev run too, never the dom0's tap;
+ * none too as uid 0, which could turn its netns's IPv6 back on
+ * through /proc/sys/net.  SESSION_NET_SWITCH, SESSION_NET_NAT (the dom0's
+ * tap), SESSION_NET_HOST or SESSION_NET_NONE.
  */
 /*
  * Whether a nat session has no network for want of a NIC alone: none now

@@ -15,14 +15,13 @@
  */
 
 /*
- * wl_f7.c -- F7's USB device detail (wl_panel.c): Enter on a
- * USB row, a label a line, from sysfs.  Every file read here but the
- * three strings is one the kernel answers without the device's lock;
- * the bus power is the raw descriptors', not bMaxPower's (which locks).
- * The strings (manufacturer, product, serial) lock it: read only while
- * no probe can hold it (f7_detail_safe).  Nothing is followed but the
- * device's own directories: a node is a real directory under an
- * interface, never a link.
+ * wl_f7.c -- F7's USB device detail (wl_panel.c): Enter on a USB row, a label
+ * a line, from sysfs.  Every file read here but the three strings is one the
+ * kernel answers without the device's lock; the bus power is the raw
+ * descriptors', not bMaxPower's (which locks).  The strings (manufacturer,
+ * product, serial) lock it: read only while no probe can hold it
+ * (f7_detail_safe).  Nothing is followed but the device's own directories: a
+ * node is a real directory under an interface, never a link.
  */
 
 #include "bin/swm-wl/wl_f7.h"

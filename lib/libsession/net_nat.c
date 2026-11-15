@@ -997,16 +997,16 @@ net_nat_ensure(const char *ports, const char *oif)
 	 * (an address on a port) leads nowhere -- and to the lease's own
 	 * subnet, a LAN outside the ranges next, dropped but from a source
 	 * in lan; client to client, every source; client to 10/8, 172.16/12,
-	 * 192.168/16 and 169.254/16, dropped but from a source in lan
-	 * alone; from anywhere, to the client block out
-	 * anything but a port: a reply de-NATed after its port went, before
-	 * its flush, is not routed out by default; and last, a source in
-	 * nowan, the jump to nowan: to the LAN ranges accepted, then to
-	 * nowan-lease, which net_nat_lease fills -- to its subnet accepted
-	 * -- and the rest dropped.  Everything else from a port falls through
-	 * and is masqueraded.  The chain policy stays accept, so what does
-	 * not come from a port is the uplink chains' to judge.  dns-fwd is
-	 * made here, never flushed here, so a second call keeps it.
+	 * 192.168/16 and 169.254/16, dropped but from a source in lan; from
+	 * anywhere, to the client block out anything but a port: a reply
+	 * de-NATed after its port went, before its flush, is not routed out
+	 * by default; and last, a source in nowan, the jump to nowan: to the
+	 * LAN ranges accepted, then to nowan-lease, which net_nat_lease fills
+	 * -- to its subnet accepted -- and the rest dropped.  Everything else
+	 * from a port falls through and is masqueraded.  The chain policy
+	 * stays accept, so what does not come from a port is the uplink
+	 * chains' to judge.  dns-fwd is made here, never flushed here, so a
+	 * second call keeps it.
 	 */
 	nat_chain_jump(&b, req, seq++, NAT_CHAIN_DNSFWD);
 	nat_chain_jump(&b, req, seq++, NAT_CHAIN_NOWAN);
@@ -1144,10 +1144,10 @@ net_nat_lease(const char *ports, const char *oif, uint32_t net,
 	}
 	/*
 	 * To the lease's own subnet, and to the one in force till now: a
-	 * guest's dropped.  A nowan source's accepted to
-	 * the lease's alone: the old one's route may already be gone, and
-	 * an accept there would go out the default route, the internet.
-	 * The second uplink's subnet is a lease's as well.
+	 * guest's dropped.  A nowan source's accepted to the lease's alone:
+	 * the old one's route may already be gone, and an accept there would
+	 * go out the default route, the internet.  The second uplink's subnet
+	 * is a lease's as well.
 	 */
 	if (mask != 0) {
 		lan_rule(&b, req, seq++, NAT_CHAIN_LEASE, ports, net & mask,

@@ -195,12 +195,11 @@ int	net_if_up_nov6(const char *name);
 int	net_if_addr_up(int s, const char *name, uint32_t addr, uint32_t mask);
 
 /*
- * The net VM's side of a port (per tag,
- * 5d): net_port_policy before any port -- forwarding off, strict reverse
- * path, ARP only on the device asked, no redirects, on conf/all and
- * conf/default; then net_port_up for a tag's ADD -- the VLAN device
- * <lower>.<tag> with the tag's gateway, net_tap_plan(tag)'s host end, up
- * -- all or nothing: a port it could not finish is taken down again; and
+ * The net VM's side of a port: net_port_policy before any port -- forwarding
+ * off, strict reverse path, ARP only on the device asked, no redirects, on
+ * conf/all and conf/default; then net_port_up for a tag's ADD -- the VLAN
+ * device <lower>.<tag> with the tag's gateway, net_tap_plan(tag)'s host end,
+ * up -- all or nothing: a port it could not finish is taken down again; and
  * net_port_down for its DEL -- the device removed, which takes its
  * address, routes and neighbours before it returns, so nothing keyed on
  * the tag is left while the net VM has no conntrack (stage 3's flush

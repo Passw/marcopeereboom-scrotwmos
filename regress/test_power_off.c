@@ -16,12 +16,11 @@
 
 /*
  * test_power_off -- a VM session's own end at the power button, under
- * QEMU (doc/open-questions.html #open-destroy).  An installed appliance
- * disk boots on OVMF, the decoy world's user logs in -- its session is a
- * VM -- and once its guest answers the bus handshake QMP presses the
- * power button.  The end tells every session to stop (its SHUTDOWN); the
- * guest powers itself off and its bus closing destroys the session.  The
- * log must show:
+ * QEMU.  An installed appliance disk boots on OVMF, the decoy world's user
+ * logs in -- its session is a VM -- and once its guest answers the bus
+ * handshake QMP presses the power button.  The end tells every session to
+ * stop (its SHUTDOWN); the guest powers itself off and its bus closing
+ * destroys the session.  The log must show:
  *
  *   A  the session destroyed;
  *   B  after the end told it to stop, its guest powered itself off, and
@@ -388,14 +387,14 @@ main(int argc, char *argv[])
 	e2e_log_close(&l);
 
 	/*
-	 * D: the log on swmdata as it comes.  The logs read after
-	 * that clean power-off (a); a boot cut at the session's handshake --
-	 * qemu ended, no shutdown -- and a clean one after it, whose mount
-	 * replays swmdata's journal; the logs read again (b).  The cut boot
-	 * rotated at its start and wrote as it ran: b's boot-1.log is its
-	 * own, past the handshake, and b's boot-2.log is a's boot-0.log.  A
-	 * log written only at the exit loses the cut boot whole: b's boot-1
-	 * would be a's boot-0.
+	 * D: the log on swmdata as it comes.  The logs read after that clean
+	 * power-off (a); a boot cut at the session's handshake -- qemu ended,
+	 * no shutdown -- and a clean one after it, whose mount replays
+	 * swmdata's journal; the logs read again (b).  The cut boot rotated
+	 * at its start and wrote as it ran: b's boot-1.log is its own, past
+	 * the handshake, and b's boot-2.log is a's boot-0.log.  A log written
+	 * only at the exit loses the cut boot whole: b's boot-1 would be a's
+	 * boot-0.
 	 */
 	(void)snprintf(la, sizeof(la), "%s/a", dir);
 	(void)snprintf(lb, sizeof(lb), "%s/b", dir);

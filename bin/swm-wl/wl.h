@@ -470,11 +470,11 @@ void			 trunk_mode_again(void);
 void			 panel_net_sampled(void);
 
 /*
- * The input devices the backend handed the compositor (main.c), for F7
- * (the panel): each its name (the device's own
- * words), kind, libinput sysname, when it came (CLOCK_MONOTONIC ms),
- * whether the hotplug lock refused it, and whether it is gone.  At most
- * INPUT_RECS; a full record reuses the oldest gone, else the oldest.
+ * The input devices the backend handed the compositor (main.c), for F7: each
+ * its name (the device's own words), kind, libinput sysname, when it came
+ * (CLOCK_MONOTONIC ms), whether the hotplug lock refused it, and whether it
+ * is gone.  At most INPUT_RECS; a full record reuses the oldest gone, else
+ * the oldest.
  */
 #define INPUT_RECS		16
 #define INPUT_REC_KEYBOARD	1

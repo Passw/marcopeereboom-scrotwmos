@@ -18,11 +18,10 @@
 #define _SESSION_NET_WIFI_H_
 
 /*
- * net_wifi -- the net VM's words with its wpa_supplicant
- * alone: its scan's text read into the
- * bus's record, and the dom0's one choice made the supplicant's network
- * commands.  Pure: the agent owns the control socket.  Nothing here logs
- * an SSID, a scan or a key.
+ * net_wifi -- the net VM's words with its wpa_supplicant: its scan's text
+ * read into the bus's record, and the dom0's one choice made the supplicant's
+ * network commands.  Pure: the agent owns the control socket.  Nothing here
+ * logs an SSID, a scan or a key.
  */
 
 #include <stddef.h>

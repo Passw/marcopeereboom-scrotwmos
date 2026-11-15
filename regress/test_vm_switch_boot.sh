@@ -16,11 +16,10 @@
 #
 # test_vm_switch_boot.sh -- check-vm-switch in nested QEMU.  The net VM
 # takes its uplink whole, a PCI NIC through VFIO, from the box the dom0
-# holds as PID 1, so the suite runs
-# in a box of its own, L1: QEMU q35 with an emulated Intel IOMMU, the
-# host's config (check-handoff's L1 kernel), and the build host's own
-# tree, read-only over 9p, its build directory writable (vmsw_l1).  L1's
-# devices:
+# holds as PID 1, so the suite runs in a box of its own, L1: QEMU q35 with an
+# emulated Intel IOMMU, the host's config (check-handoff's L1 kernel), and the
+# build host's own tree, read-only over 9p, its build directory writable
+# (vmsw_l1).  L1's devices:
 #   the uplink: qemu's e1000e (the TEST release's row, GPU_TEST_NIC),
 #     alone in its group behind a root port of its own, at the suite's
 #     pinned MAC: the dom0 holds it and the net VM takes it whole;

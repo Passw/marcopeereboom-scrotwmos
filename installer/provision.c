@@ -938,8 +938,7 @@ unmount_private(char *mnt, int detach)
  * sees the install move through the long package fetch.  The fill is root in
  * the installer's own namespaces, as trusted as the installer (its world-root
  * script, or the stick's copy): it can read this process and reach the
- * mappings.  Confining it is an open question (doc/open-questions.html,
- * 2c-iii).  0, or -1.
+ * mappings.  It is not confined yet.  0, or -1.
  */
 static int
 fill_image(const struct prov_install *in, size_t idx, const char *mnt)
@@ -2432,8 +2431,7 @@ provision(const struct prov_install *in)
 	 * and the config; per world the disk key, and the home key if any.
 	 * A crash from here to keys.wrap leaves blobs and no keys.wrap: not an
 	 * install, and the installer makes the ESP afresh.  A world added
-	 * leaves them, and its images, with no slot to open them: they stay
-	 * behind.
+	 * leaves them, and its images, with no slot to open them: they stay.
 	 */
 	if (in->wrap != NULL) {
 		if (adding_write(k, in) != 0)

@@ -501,8 +501,8 @@ test_worlds(void)
 }
 
 /*
- * A world's session fields: its kind's defaults,
- * each from its menu, every refusal.
+ * A world's session fields: its kind's defaults, each from its menu, every
+ * refusal.
  */
 static void
 test_world_fields(void)
@@ -604,8 +604,7 @@ test_world_fields(void)
 }
 
 /*
- * A world's VM sessions: taken, their network by
- * the dom0's, each refusal.
+ * A world's VM sessions: taken, their network by the dom0's, each refusal.
  */
 static void
 test_world_sessions(void)

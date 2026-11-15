@@ -69,13 +69,12 @@ CONFIG_USB_NET_AX88179_178A=y
 CONFIG_USB_NET_CDCETHER=y
 CONFIG_USB_NET_CDC_NCM=y
 
-# The stick's radio (open-questions.html #open-devroute: one
-# kernel config for the dom0 and the stick, the radio stated where it is
-# used): the Wi-Fi core and the drivers of the cards measured on, as the
-# net VM's (netvm.fragment).  Its firmware and regulatory.db the live
-# tree carries (scripts/appliance/live-firmware.sh), and wpa_supplicant;
-# the wizard's Wi-Fi step joins with it (media-init).  The dom0 has none
-# of it (host.fragment).
+# The stick's radio (one kernel config for the dom0 and the stick, the radio
+# stated where it is used): the Wi-Fi core and the drivers of the cards
+# measured on, as the net VM's (netvm.fragment).  Its firmware and
+# regulatory.db the live tree carries (scripts/appliance/live-firmware.sh),
+# and wpa_supplicant; the wizard's Wi-Fi step joins with it (media-init).  The
+# dom0 has none of it (host.fragment).
 CONFIG_WIRELESS=y
 CONFIG_CFG80211=y
 CONFIG_CFG80211_REQUIRE_SIGNED_REGDB=y

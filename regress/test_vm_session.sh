@@ -27,8 +27,7 @@ SWM_WL="${1:?usage: $0 <swm-wl>}"
 # its own body plus the five per-leg cases: vm_pixels 15, vm_app 9
 # (three applications, three asserts each), vm_menu 6, vm_two 8,
 # vm_tiles 5.  Leg 2 alone: vm_load 5 and the cut 2, the disk under a
-# throttled write; vm_clip 5,
-# the VM's clipboard.
+# throttled write; vm_clip 5, the VM's clipboard.
 PLAN=136
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
@@ -307,11 +306,11 @@ program[vcm]		= wl_testapp -t vcm -e 'focus'
 bind[vcm]		= MOD+Shift+F5
 EOF
 
-# The VMM's jail, from outside, as root:
-# a mount, IPC, UTS and cgroup namespace of its own; a root of two mounts,
-# a read-only tmpfs and a subset=pid proc, hidepid=invisible; no kvm group
-# (/dev/kvm is a descriptor it holds), and not its own binary's descriptor
-# (that was the exec's alone).  $1 the VMM's pid, $2 the session.
+# The VMM's jail, from outside, as root: a mount, IPC, UTS and cgroup
+# namespace of its own; a root of two mounts, a read-only tmpfs and a
+# subset=pid proc, hidepid=invisible; no kvm group (/dev/kvm is a descriptor
+# it holds), and not its own binary's descriptor (that was the exec's alone).
+# $1 the VMM's pid, $2 the session.
 vmm_jail() {
 	_p=$1
 	_ok=1
@@ -1242,11 +1241,10 @@ vm_tiles() {
 	fi
 }
 
-# The disk under load: the
-# session's cgroup has its disk's device throttled to VM_LOAD_BPS with
-# io.max, the pace of a USB stick; in the guest, a 1 GiB
-# write streams with its fsync, and beside it a binary not yet in the
-# guest's cache is exec'd and timed.  With one in-order io thread that
+# The disk under load: the session's cgroup has its disk's device throttled to
+# VM_LOAD_BPS with io.max, the pace of the stick the glass run had; in the
+# guest, a 1 GiB write streams with its fsync, and beside it a binary not yet
+# in the guest's cache is exec'd and timed.  With one in-order io thread that
 # exec waited behind the ring of writes, tens of seconds; with requests
 # in flight at once it does not.  Then eight files of known bytes, each
 # fsynced and said, and the 1 GiB read back direct, for the record.  The
@@ -1304,10 +1302,10 @@ vm_load() {
 	wait_log 'swmload_wrote$' "$SERIAL" 3000 || _went=0
 	vm_load_key i swmload_files
 	vm_load_key n swmload_done
-	# Indirect tables: the
-	# guest's driver took VIRTIO_F_INDIRECT_DESC, bit 28 of its features
-	# (sysfs, one character a bit); then a cold read of firefox's
-	# libxul.so beside a 512 MiB fsync, timed for the record, no bound.
+	# Indirect tables: the guest's driver took VIRTIO_F_INDIRECT_DESC, bit
+	# 28 of its features (sysfs, one character a bit); then a cold read of
+	# firefox's libxul.so beside a 512 MiB fsync, timed for the record, no
+	# bound.
 	vm_load_key F4 'swmload_tables=[01]'
 	vm_load_key z swmload_xul_done
 	if [ "$_went" = 1 ]; then
@@ -2037,9 +2035,8 @@ else
 	if [ -n "$VM_PID" ]; then
 		# Writes in flight at the kill, many: sixteen cut writers at
 		# once, each a 4 MiB file fsynced and said at a time, until one
-		# has said its fourth, then the SIGKILL, the throttle still on
-		# (doc/open-questions.html#open-blk-indirect).  The disk
-		# is read after (the cut).
+		# has said its fourth, then the SIGKILL, the throttle still
+		# on.  The disk is read after (the cut).
 		if [ -n "$WTYPE" ]; then
 			_sock=$(sed -n 's/.*Running on Wayland display \(.*\)$/\1/p' "$LOG" | head -1)
 			_wsn=$(lines_matching "$LOG" "workspace 2 shown")

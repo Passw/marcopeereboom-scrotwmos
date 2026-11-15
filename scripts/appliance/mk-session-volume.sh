@@ -56,10 +56,9 @@ make -C "$REPO" rootfs ROOTFS="$ROOTFS" ROOTFS_STAMPS="$ROOTFS.stamps" \
     ROOTFS_SUDO=
 
 # Pre-create the container's bind-mount TARGET directories: the launcher makes
-# nothing in a root (doc/open-questions.html #open-rootfs-store), so a mount's
-# dst must be in the tree.  /home/work is the writable home bound from
-# /srv/work; /opt/scrotwmd holds the session daemon, installed below (a config
-# may still bind its own over it).
+# nothing in a root, so a mount's dst must be in the tree.  /home/work is the
+# writable home bound from /srv/work; /opt/scrotwmd holds the session daemon,
+# installed below (a config may still bind its own over it).
 # mktemp -d makes the rootfs root 0700; the container runs as its session_uid
 # (>=500000) and must TRAVERSE / to reach /usr/bin, so the root must be 0755 or
 # every exec is EACCES.  mkvolume copies these perms into the volume.

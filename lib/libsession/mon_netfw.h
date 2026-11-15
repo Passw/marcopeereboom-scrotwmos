@@ -18,11 +18,10 @@
 #define _SESSION_MON_NETFW_H_
 
 /*
- * mon_netfw -- the machine's firmware for the net VM's NICs
- * (passed whole).  The dom0 holds no NIC driver;
- * the trunk's kernel does, and asks for the files its NICs need.  The
- * stub laid the machine's checked set (KEYS_BLOB_FIRMWARE) under the
- * dom0's /lib/firmware, and its network cards' files again under
+ * mon_netfw -- the machine's firmware for the net VM's NICs.  The dom0 holds
+ * no NIC driver; the trunk's kernel does, and asks for the files its NICs
+ * need.  The stub laid the machine's checked set (KEYS_BLOB_FIRMWARE) under
+ * the dom0's /lib/firmware, and its network cards' files again under
  * KEYS_FIRMWARE_NETVM; the trunk is given those alone, read again
  * into records (keys_firmware_rec) and laid as the stub lays them
  * (keys_firmware_cpio), its second initramfs: -i and its digest -I, as a

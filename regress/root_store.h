@@ -15,10 +15,9 @@
  */
 
 /*
- * The roots' store for a test that launches a tree it was given
- * (doc/open-questions.html #open-rootfs-store): a container's rootfs is
- * SESSION_ROOTS_ROOT "/" <label>, root's.  In a mount namespace of the
- * caller's own, propagation private first, a tmpfs 0755 at
+ * The roots' store for a test that launches a tree it was given: a
+ * container's rootfs is SESSION_ROOTS_ROOT "/" <label>, root's.  In a mount
+ * namespace of the caller's own, propagation private first, a tmpfs 0755 at
  * SESSION_ROOTS_ROOT, and the tree bound at <label> there, with its own
  * submounts: nothing of the host's store is touched, and the tree is not
  * written.  SESSION_ROOTS_ROOT is made on the host once if absent, root's,

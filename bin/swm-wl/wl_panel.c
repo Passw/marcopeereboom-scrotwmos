@@ -15,18 +15,16 @@
  */
 
 /*
- * wl_panel.c -- the dom0's panels:
- * MOD+F1..F12, drawn by the compositor over the focused output, never by
- * a client.  One is open at a time.  While it is, the input is the dom0's
- * (dom0_owns_input): every key press is the panel's, and a click reaches
- * nothing (guru_button).  MOD+Fn only opens its panel; Esc closes it, and
- * a panel a real keyboard opened only a real Esc closes, so no program can
- * take the user's panel away and leave its own fake showing.  Under the
- * lock only F10 opens, above the lock, and the lock keeps its seat.
- * Built: F1 help, F2 top, F3 log, F4 alerts, F5 network, F6 disks, F7
- * devices, F8 machine, F9 iommu, F10 power, F11 time travel
- * (wl_f11.c), F12 settings.  And one with no Fn key: MOD+Shift+W, the
- * iconified windows.
+ * wl_panel.c -- the dom0's panels: MOD+F1..F12, drawn by the compositor over
+ * the focused output, never by a client.  One is open at a time.  While it
+ * is, the input is the dom0's (dom0_owns_input): every key press is the
+ * panel's, and a click reaches nothing (guru_button).  MOD+Fn only opens its
+ * panel; Esc closes it, and a panel a real keyboard opened only a real Esc
+ * closes, so no program can take the user's panel away and leave its own fake
+ * showing.  Under the lock only F10 opens, above the lock, and the lock keeps
+ * its seat.  Built: F1 help, F2 top, F3 log, F4 alerts, F5 network, F6 disks,
+ * F7 devices, F8 machine, F9 iommu, F10 power, F11 time travel (wl_f11.c),
+ * F12 settings.  And one with no Fn key: MOD+Shift+W, the iconified windows.
  * Its words are ours but the world's, the sessions', the disks' and the
  * links' names, the cpu's model and the log's lines, which are escaped.
  */
@@ -539,13 +537,12 @@ f2_line(char *raw, size_t len, int idx)
 }
 
 /*
- * F2 opened on a session: Enter on its row.  A
- * container's processes, from its cgroup's cgroup.procs (a leaf the
- * monitor made, root's, which the world cannot write) and /proc: each
- * its pid, its share of one cpu since the last sample, its resident
- * memory, its name (the world's own words, escaped when drawn) and how
- * long it has run; the busiest first, as many rows as the body holds
- * about the selection.  At most F2_PIDS_MAX are read a sample, since a
+ * F2 opened on a session: Enter on its row.  A container's processes, from
+ * its cgroup's cgroup.procs (a leaf the monitor made, root's, which the world
+ * cannot write) and /proc: each its pid, its share of one cpu since the last
+ * sample, its resident memory, its name (the world's own words, escaped when
+ * drawn) and how long it has run; the busiest first, as many rows as the body
+ * holds about the selection.  At most F2_PIDS_MAX are read a sample, since a
  * world makes as many as its cap allows; its tasks are on line 1.  A VM
  * is opaque: its processes are the guest's.  Sampled on open and once a
  * second, only while open.  One row apart.
@@ -763,19 +760,17 @@ f2_detail_line(char *raw, size_t len, int idx)
 }
 
 /*
- * F6 disks: the whole disks the kernel has, each its size,
- * whether it is removable, and its reads and writes a second with the
- * last minute as a graph; below, the dom0's mounts on those disks, each
- * its df, /swmdata's too ("swmdata's df is the only true
- * number"); then the sessions' images, each its du, from the monitor.
- * One row apart.  Enter opens a disk: its reads and writes apart, and its
- * partitions, each its size and, mounted, where and its df.  "open a
- * disk should not open a world": nothing is read from inside a
- * partition -- no label, no UUID, no image on it -- and a mount on a
- * loop device, an image's, is never shown.  The disks and the mounts
- * are sampled on open (a first statfs can be slow, a vfat's), the
- * partitions on Enter; the reads and writes once a second, in the
- * rings.
+ * F6 disks: the whole disks the kernel has, each its size, whether it is
+ * removable, and its reads and writes a second with the last minute as a
+ * graph; below, the dom0's mounts on those disks, each its df, /swmdata's too
+ * ("We need to df swmdata that's the only true number"); then the sessions'
+ * images, each its du, from the monitor.  One row apart.  Enter opens a disk:
+ * its reads and writes apart, and its partitions, each its size and, mounted,
+ * where and its df.  "open a disk should not open a world": nothing is read
+ * from inside a partition -- no label, no UUID, no image on it -- and a mount
+ * on a loop device, an image's, is never shown.  The disks and the mounts are
+ * sampled on open (a first statfs can be slow, a vfat's), the partitions on
+ * Enter; the reads and writes once a second, in the rings.
  */
 #define F6_ROWS		5
 #define F6_MOUNTS	8
@@ -1315,35 +1310,31 @@ f6_detail_line(char *raw, size_t len, int idx)
 		(void)snprintf(raw, len, "  and %d more", f6p_more);
 }
 /*
- * F7 usb: the dom0's devices.  The input devices
- * the compositor was handed, from its record (main.c): each its name --
- * the device's own words, escaped when drawn: a BadUSB names itself what
- * it likes -- its kind, where it is plugged (its phys), when it came,
- * and whether it was taken, refused by the hotplug lock, or is gone,
- * newest first.  Then the USB devices, not the hubs but a waiting one,
- * each its port,
- * vendor and product, its firmware's release (bcdDevice) and class, not
- * its name (its lock, f7_line) and no
- * time (a sysfs node's times move).  A device of class 00 or ef
+ * F7 usb: "Name the dom0's devices".  The input devices the compositor was
+ * handed, from its record (main.c): each its name -- the device's own words,
+ * escaped when drawn: a BadUSB names itself what it likes -- its kind, where
+ * it is plugged (its phys), when it came, and whether it was taken, refused
+ * by the hotplug lock, or is gone, newest first.  Then the USB devices, not
+ * the hubs but a waiting one, each its port, vendor and product, its
+ * firmware's release (bcdDevice) and class, not its name (its lock, f7_line)
+ * and no time (a sysfs node's times move).  A device of class 00 or ef
  * (miscellaneous) says nothing by its class: its interfaces' classes are
  * shown, every configuration's, from its descriptors as the kernel cached
- * them at enumeration -- read without the device's lock, a waiting one's
- * too: what an accept binds.  A class not known, or none read: "unknown".
- * Then the
- * outputs, each its name,
- * make and model, mode, scale and place, and the one with the focus.
- * Nothing from inside a world.  One row apart, sampled on open.  Its scan
- * key, r (rescan), asks the monitor for a 30 s window, and the
- * USB devices plugged in since the boot, unauthorized -- no driver -- are
- * listed first as waiting, sampled each tick while it lasts; Up and Down
- * mark one, Enter accepts it, Esc ends
- * the scan.  d (delete) removes the marked one (#open-wake-5): its
- * authorization off, shown removed until a scan brings it back.  A real
- * keyboard's alone.  F7 is not open under the lock, so neither is its
- * scan ("No, refused").  The keys first on the foot, so its cut never
- * takes one.
- * Enter on a USB row, not one a scan accepts, opens its detail ("Enter
- * should print more information about the usb device", wl_f7.c); Esc
+ * them at enumeration -- read without the device's lock, a waiting one's too:
+ * what an accept binds.  A class not known, or none read: "unknown".
+ * Then the outputs, each
+ * its name, make and model, mode, scale and place, and the one with the
+ * focus.  Nothing from inside a world.  One row apart, sampled on open.  Its
+ * scan: r (rescan) asks the monitor for a 30 s window, and the USB devices
+ * plugged in since the boot, unauthorized -- no driver -- are listed first as
+ * waiting, sampled each tick while it lasts; Up and Down mark one, Enter
+ * accepts it ("an explict accept this device"), Esc ends the scan.  d
+ * (delete) removes the marked one: its authorization off, shown removed until
+ * a scan brings it back.  A real keyboard's alone.  F7 is not open under the
+ * lock, so neither is its scan ("No, refused").  The keys first on the foot,
+ * so its cut never takes one ("d for delete and r for rescan, mentioned at
+ * the bottom").  Enter on a USB row, not one a scan accepts, opens its detail
+ * ("Enter should print more information about the usb device", wl_f7.c); Esc
  * goes back.
  */
 #define F7_INPUTS	10
@@ -1666,15 +1657,14 @@ f7_line(char *raw, size_t len, int idx)
 }
 
 /*
- * F8 machine: the cpus, each core's use, the memory and the
- * swap, the battery, its draw and its time left, and how long it has
- * been up, from /proc and /sys; never the kernel's command line.  Below,
- * one row apart, each hwmon's readings, as the monitor read them
- * (SENSOR_STATUS): its fans, temperatures, voltages, currents and power;
- * then each firmware that says its version (FW_STATUS): the BIOS, the
- * microcode, a GPU's blobs, each disk's.  Sampled on open and once a
- * second while open; the rings from the start.  Each session's memory is
- * F2's ("F2 opened, plus F2 list").
+ * F8 machine: the cpus, each core's use, the memory and the swap, the
+ * battery, its draw and its time left, and how long it has been up, from
+ * /proc and /sys; never the kernel's command line.  Below, one row apart,
+ * each hwmon's readings, as the monitor read them (SENSOR_STATUS): its fans,
+ * temperatures, voltages, currents and power; then each firmware that says
+ * its version (FW_STATUS): the BIOS, the microcode, a GPU's blobs, each
+ * disk's.  Sampled on open and once a second while open; the rings from the
+ * start.  Each session's memory is on F2, opened or listed.
  */
 #define F8_SENS_LINE	10	/* the sensors' first, then one row apart */
 #define F8_SENS_ROWS	16	/* the hwmons listed at most */
@@ -2316,13 +2306,12 @@ f4_key(xkb_keysym_t sym, bool real)
 }
 
 /*
- * F10 power, a menu (#open-panels-v3): lock the screen, sleep (the lock
- * first), reboot, power off, each on Enter; under the
- * lock, no lock; under the items, the last sleep's line, the monitor's
- * why it ended.  Enter acts only when a real keyboard opened F10,
- * pressed it, and F10 is drawn, as the power off alone did.  None of
- * these is 0.  The selection is the item, never its place: a client
- * that locks or unlocks changes the list, and a real Enter must never
+ * F10 power, a menu: lock the screen, sleep (the lock first), reboot, power
+ * off, each on Enter; under the lock, no lock; under the items, the last
+ * sleep's line, the monitor's why it ended.  Enter acts only when a real
+ * keyboard opened F10, pressed it, and F10 is drawn, as the power off alone
+ * did.  None of these is 0.  The selection is the item, never its place: a
+ * client that locks or unlocks changes the list, and a real Enter must never
  * land on an item it did not choose.
  */
 #define F10_LOCK	1
@@ -2668,11 +2657,10 @@ f3_clear(void)
 /*
  * F5 network: the uplink, the net VM, the dom0's own address and where
  * the sessions sit, as the monitor holds them (NET_STATUS).  The net VM's
- * lease is the net VM's and not here.  Then the net VM's Wi-Fi
- * too: its link, and a row a network,
- * each the last scan saw and each of the world's list (WIFI, LIST: names,
- * never a passphrase).  Up and Down pick one; Enter on one not in the
- * list takes its passphrase, typed masked, Enter keeps it (WIFI, ADD),
+ * lease is the net VM's and not here.  Then the net VM's Wi-Fi: its link, and
+ * a row a network, each the last scan saw and each of the world's list (WIFI,
+ * LIST: names, never a passphrase).  Up and Down pick one; Enter on one not
+ * in the list takes its passphrase, typed masked, Enter keeps it (WIFI, ADD),
  * Esc drops it; a hidden one (a row a security) takes its name first,
  * typed in clear, and is saved KEYS_WIFI_HIDDEN, so the net VM asks for
  * it by name; Delete forgets one of the list (FORGET).  A real
@@ -3623,15 +3611,14 @@ f5_line(char *raw, size_t len, int idx)
 }
 
 /*
- * F9 iommu: what the machine has to keep a device from
- * the memory it was not given, and how it is set.  The cpu's
- * virtualization; the IOMMU's kind; the groups' domain types counted,
- * DMA-FQ said lazy; the paths a VM can get on the GPUs (GPU_STATUS);
- * then, scrolled, each unit, a VT-d unit's interrupt remapping, queued
- * invalidation, pass-through, scalable mode and posted interrupts from
- * its cap and ecap (the VT-d spec's bits), an AMD-Vi unit's features as
- * hex; the Intel ME or the AMD PSP, from the monitor's FW_STATUS: each
- * reads every page and no IOMMU stops it, so F9 says so whenever one
+ * F9 iommu: what the machine has to keep a device from the memory it was not
+ * given, and how it is set.  The cpu's virtualization; the IOMMU's kind; the
+ * groups' domain types counted, DMA-FQ said lazy; the paths a VM can get on
+ * the GPUs (GPU_STATUS); then, scrolled, each unit, a VT-d unit's interrupt
+ * remapping, queued invalidation, pass-through, scalable mode and posted
+ * interrupts from its cap and ecap (the VT-d spec's bits), an AMD-Vi unit's
+ * features as hex; the Intel ME or the AMD PSP, from the monitor's FW_STATUS:
+ * each reads every page and no IOMMU stops it, so F9 says so whenever one
  * answered; the approval records (GPU_ROMS); then the device table
  * (wl_f9.c): a row each PCI function, the bridges last.  Enter opens a
  * row's detail (wl_f9.c), a GPU's lines among it, Esc goes back; m on a
@@ -4462,7 +4449,7 @@ f9_key(xkb_keysym_t sym, bool real)
  * About, line i (0..4): the version (scripts/version.sh), the commit's
  * date, the kernel, the world's name (outside words, escaped when drawn),
  * the BIOS and the microcode (FW_STATUS, read as F1 opens).  F1's
- * About.
+ * About ("about goes in help").
  */
 static void
 about_line(char *raw, size_t len, int i)
@@ -4515,12 +4502,12 @@ about_line(char *raw, size_t len, int i)
 }
 
 /*
- * F1 help: the window manager explained, live.  "keys" is
- * every binding the compositor holds when F1 opens, its chord and its
- * action's line (the action table's, scrotwmos.conf(5)'s words); the
- * tutorial names the key each step is bound to now; the rest is the man
- * page's text and the dom0's own.  Up and Down move between the sections,
- * Page Up and Page Down scroll the one selected.
+ * F1 help: the window manager explained, live.  "keys" is every binding the
+ * compositor holds when F1 opens, its chord and its action's line (the action
+ * table's, scrotwmos.conf(5)'s words); the tutorial names the key each step
+ * is bound to now; the rest is the man page's text and the dom0's own.  Up
+ * and Down move between the sections, Page Up and Page Down scroll the one
+ * selected.
  */
 #define F1_SECTIONS	10
 #define F1_KEYS		256	/* the bindings listed at most */
@@ -5855,13 +5842,13 @@ panel_graphs(const struct panel_grid *g, const float fg[4],
 }
 
 /*
- * Draw the open panel over its whole output: a black
- * cover; a grid of the bar font's cells scaled to the output; the title
- * bar, inverse, with the panel's name, the alerts waiting, the world and
- * the clock; the tabs F1..F12; a border round the body; the panel's lines
- * inside it and its keys on the hint line at the foot.  Every line goes
- * through safe_text, drawn with markup off.  Drawn anew on open, on a
- * layout change, and once a second while open, for the clock.
+ * Draw the open panel over its whole output: a black cover; a grid of the bar
+ * font's cells scaled to the output; the title bar, inverse, with the panel's
+ * name, the alerts waiting, the world and the clock; the tabs F1..F12; a
+ * border round the body; the panel's lines inside it and its keys on the hint
+ * line at the foot.  Every line goes through safe_text, drawn with markup
+ * off.  Drawn anew on open, on a layout change, and once a second while open,
+ * for the clock.
  */
 static void
 panel_draw(void)
@@ -6146,8 +6133,8 @@ f2_arm(bool on)
 /*
  * A key on F2: Up and Down select a session; Delete asks to end it and y
  * ends it, the existing DESTROY, only when a real keyboard opened the
- * panel and pressed both.  Enter ends nothing: it is the
- * key a person presses for "done".
+ * panel and pressed both.  Enter ends nothing: it is the key a person presses
+ * for "done".
  */
 static void
 f2_key(xkb_keysym_t sym, enum key_trust key)
@@ -6430,9 +6417,8 @@ f7_act(uint32_t mode, const char *port, uint32_t id)
 }
 
 /*
- * A key on F7, a real keyboard's only on an F7 a real
- * keyboard opened: Up and Down mark a USB device; d removes the one
- * marked if it has its driver,
+ * A key on F7, a real keyboard's only on an F7 a real keyboard opened: Up and
+ * Down mark a USB device; d removes the one marked if it has its driver,
  * shown removed until a scan.  r scans -- the monitor opens its window,
  * refused with allow_hotplug=1 or off the appliance -- and while it
  * lasts Enter accepts a waiting device marked.

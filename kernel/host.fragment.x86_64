@@ -126,17 +126,17 @@ CONFIG_I2C_AMD_MP2=y
 # MTL included).
 CONFIG_INTEL_IDLE=y
 
-# Fans and temperatures, read by the monitor for F8.  The
-# CPU's: coretemp (Intel, each core's thermal MSR) and k10temp (AMD, each
-# node's SMN or PCI register).  A desktop board's fans: its Super I/O
-# chip on the LPC bus, found by its id at the ports 0x2e and 0x4e: ITE
-# IT87xx, Fintek F71xxx and the Winbond W83627HF family.  Built in, each
-# writes its own entry key to both ports on every machine at boot.
-# nct6775, nct6683 and w83627ehf are not here: on a chip they do not know
-# they still write "return to wait for key" (superio_exit), which takes an
-# ITE chip out of the configuration mode it87 keeps it in -- the IT8792E,
-# IT8795E and IT87952E on Gigabyte boards, whose access hangs on it
-# (it87.c, FEAT_NOCONF).  A Nuvoton board's fan is then not read.
+# Fans and temperatures, read by the monitor for F8.  The CPU's: coretemp
+# (Intel, each core's thermal MSR) and k10temp (AMD, each node's SMN or PCI
+# register).  A desktop board's fans: its Super I/O chip on the LPC bus, found
+# by its id at the ports 0x2e and 0x4e: ITE IT87xx, Fintek F71xxx and the
+# Winbond W83627HF family.  Built in, each writes its own entry key to both
+# ports on every machine at boot.  nct6775, nct6683 and w83627ehf are not
+# here: on a chip they do not know they still write "return to wait for key"
+# (superio_exit), which takes an ITE chip out of the configuration mode it87
+# keeps it in -- the IT8792E, IT8795E and IT87952E on Gigabyte boards, whose
+# access hangs on it (it87.c, FEAT_NOCONF).  A Nuvoton board's fan is then not
+# read.
 #
 # A laptop's or a board's fans, through its firmware: Dell SMM, ThinkPad
 # (its ACPI EC), ASUS laptops (WMI), ASUS boards (WMI and EC), HP (WMI),
@@ -228,13 +228,12 @@ CONFIG_DRM_XE=y
 CONFIG_SYSFB_SIMPLEFB=y
 CONFIG_DRM_SIMPLEDRM=y
 
-# GPUs for VMs (doc/gpu.md).  pci-stub
-# holds every display-class device at boot (host.fragment's command
-# line); VFIO gives one whole to a VM: the group and container model,
-# type1, no iommufd (its own allow_unsafe_interrupts, which the gate does
-# not read).  Pinned off: VFIO with no IOMMU, vfio-pci's VGA region and
-# its Intel onboard GPU quirks (no onboard GPU goes to a VM), SR-IOV,
-# PCI peer-to-peer DMA, and the paths a Thunderbolt or hot-plugged GPU
+# GPUs for VMs (doc/gpu.md).  pci-stub holds every display-class device at
+# boot (host.fragment's command line); VFIO gives one whole to a VM: the group
+# and container model, type1, no iommufd (its own allow_unsafe_interrupts,
+# which the gate does not read).  Pinned off: VFIO with no IOMMU, vfio-pci's
+# VGA region and its Intel onboard GPU quirks (no onboard GPU goes to a VM),
+# SR-IOV, PCI peer-to-peer DMA, and the paths a Thunderbolt or hot-plugged GPU
 # would arrive by (USB4, PCIe, ACPI and SHPC hotplug).  The VGA arbiter
 # names the boot VGA device the monitor releases.  i915's error capture
 # names the process a GPU hang blames.
@@ -258,12 +257,11 @@ CONFIG_DRM_I915_CAPTURE_ERROR=y
 # CONFIG_HOTPLUG_PCI_SHPC is not set
 
 # A GPU hang stalls the dom0 ~0.1 s, not 0.64 s or 7.5 s (a default, no
-# setting).  A context that does not
-# yield within the timeout is reset so the next runs: the dom0's
-# compositor waits that long behind a session's hung or hogging batch.
-# i915's copy and video engines take PREEMPT_TIMEOUT, Gen12's render and
-# compute engines PREEMPT_TIMEOUT_COMPUTE; xe's is in microseconds and
-# covers every engine but GSC's.  The prompts are under EXPERT.
+# setting).  A context that does not yield within the timeout is reset so the
+# next runs: the dom0's compositor waits that long behind a session's hung or
+# hogging batch.  i915's copy and video engines take PREEMPT_TIMEOUT, Gen12's
+# render and compute engines PREEMPT_TIMEOUT_COMPUTE; xe's is in microseconds
+# and covers every engine but GSC's.  The prompts are under EXPERT.
 CONFIG_DRM_I915_PREEMPT_TIMEOUT=100
 CONFIG_DRM_I915_PREEMPT_TIMEOUT_COMPUTE=100
 CONFIG_DRM_XE_PREEMPT_TIMEOUT=100000

@@ -572,14 +572,13 @@ as_session_end(struct as_session *as)
 
 /*
  * The session's own uid must reach a mount's src with the mode the bind
- * needs: the launcher is root and binds the
- * src through OLD_ROOT, so without this it could bind a host path the
- * uid could never open, and a read-write bind of a root's tree (a
- * /srv/<label>, which is root's) would write it.  Opened O_PATH as the
- * dropped uid, so the kernel judges every directory on the way as it
- * would the session's own walk -- a world's share (2770, a group the
- * walk does not hold) stops it, whatever the src names past it -- then
- * faccessat2 against that uid: R_OK, plus X_OK for a directory, plus
+ * needs: the launcher is root and binds the src through OLD_ROOT, so without
+ * this it could bind a host path the uid could never open, and a read-write
+ * bind of a root's tree (a /srv/<label>, which is root's) would write it.
+ * Opened O_PATH as the dropped uid, so the kernel judges every directory on
+ * the way as it would the session's own walk -- a world's share (2770, a
+ * group the walk does not hold) stops it, whatever the src names past it --
+ * then faccessat2 against that uid: R_OK, plus X_OK for a directory, plus
  * W_OK for a read-write bind.  A root's tree is refused read-write (the
  * uid cannot write it) and allowed read-only (it can read it); /srv/work,
  * the uid's own, passes read-write.  run_uid 0 (a rescue or root session)
@@ -638,15 +637,14 @@ mount_src_open(const char *src, int flags, const struct session_config *cfg,
 }
 
 /*
- * The user bind mounts, in two steps (#open-rootfs-store).  mounts_clone,
- * before the old root is detached: each src cloned from the host through
- * OLD_ROOT (open_tree, as MS_BIND), nosuid, nodev and its read-only flag
- * set on the clone, its type read from the clone.  mounts_place, after the
- * detach and the passwd copies: each clone moved onto its dst's fd
- * (mount_dst_open).  So nothing of the host is reachable while root reads
- * the root's passwd and group, and no dst is resolved by name at the
- * mount.  validate_mounts refused a dst at or under another's, and a
- * reserved one.  fds[] -1 where none.
+ * The user bind mounts, in two steps.  mounts_clone, before the old root is
+ * detached: each src cloned from the host through OLD_ROOT (open_tree, as
+ * MS_BIND), nosuid, nodev and its read-only flag set on the clone, its type
+ * read from the clone.  mounts_place, after the detach and the passwd copies:
+ * each clone moved onto its dst's fd (mount_dst_open).  So nothing of the
+ * host is reachable while root reads the root's passwd and group, and no dst
+ * is resolved by name at the mount.  validate_mounts refused a dst at or
+ * under another's, and a reserved one.  fds[] -1 where none.
  */
 static int
 mounts_clone(const struct session_mount *mounts, int nmounts, int *fds,
@@ -1244,7 +1242,7 @@ session_rescue_ok(struct session_config *cfg, const char *rescue,
 	 * bus mode, on its own image (keyed under its own master), with the
 	 * resolver bind alone; setup_rescue keeps anything the compositor
 	 * writes out of its view.  The compositor still owns rescue's keyboard
-	 * and screen (open-update's residual).
+	 * and screen.
 	 */
 	if (!rescue_pinned(cfg)) {
 		if (errbuf != NULL)
@@ -1639,14 +1637,14 @@ session_config_validate(const struct session_config *cfg,
 		}
 
 		/*
-		 * A container's or a daemon's root is root's
-		 * (#open-rootfs-store): SESSION_ROOTS_ROOT "/" and one label.
-		 * "/" is a daemon's -- no isolation: it runs on the host's
-		 * root (driver_none), which the privsep monitor refuses
-		 * anyway -- and a container's only in a dev build that allows
-		 * it (the tests).  A VM never pivots, nor a vmm-gfx: its
-		 * rootfs is a placeholder.  The tree is checked from the pin
-		 * at launch (session_rootfs_ok).
+		 * A container's or a daemon's root is root's:
+		 * SESSION_ROOTS_ROOT "/" and one label.  "/" is a daemon's --
+		 * no isolation: it runs on the host's root (driver_none),
+		 * which the privsep monitor refuses anyway -- and a
+		 * container's only in a dev build that allows it (the tests).
+		 * A VM never pivots, nor a vmm-gfx: its rootfs is a
+		 * placeholder.  The tree is checked from the pin at launch
+		 * (session_rootfs_ok).
 		 */
 		if (cfg->kind != SESSION_KIND_VM &&
 		    cfg->kind != SESSION_KIND_GFX &&
@@ -1703,8 +1701,8 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 	/*
-	 * A nat or a switch path reaches what its reach says
-	 * it may: guest, lan or full, never none.
+	 * A nat or a switch path reaches what its reach says: guest, lan or
+	 * full, never none.
 	 */
 	if ((cfg->net == SESSION_NET_NAT || cfg->net == SESSION_NET_SWITCH) &&
 	    (cfg->reach < SESSION_REACH_GUEST ||
@@ -2601,10 +2599,10 @@ session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 			return (-1);
 		}
 		/*
-		 * Write-through: a write is on the medium
-		 * when the guest hears it is, and the guest, told the disk has
-		 * no write cache, never asks for a FLUSH that would drain dom0's
-		 * whole backlog at the stick's pace with the guest's filesystem
+		 * Write-through: a write is on the medium when the guest
+		 * hears it is, and the guest, told the disk has no write
+		 * cache, never asks for a FLUSH that would drain dom0's whole
+		 * backlog at the stick's pace with the guest's filesystem
 		 * stood behind it.
 		 */
 		dfd = open(cfg->image_node, O_RDWR | O_DSYNC | O_CLOEXEC |
@@ -3000,8 +2998,8 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		 * monitor's DHCP on (monitor_nat_nic), which set them first.
 		 */
 		/*
-		 * Its reach before its guest runs, so
-		 * before the tap carries a packet.
+		 * Its reach before its guest runs, so before the tap carries
+		 * a packet.
 		 */
 		if ((getpid() == 1 && net_nat_ct_size(0) != 0) ||
 		    net_nat_ensure(NET_TAP_PREFIX, NULL) != 0 ||
@@ -4892,8 +4890,8 @@ setup_rootfs_inner(const struct session_config *cfg)
 
 	/*
 	 * The session uid's passwd record, after the host is gone and before
-	 * any mount of the compositor's is placed (#open-rootfs-store): root
-	 * copies the root's own passwd and group, never a mount over them.
+	 * any mount of the compositor's is placed: root copies the root's own
+	 * passwd and group, never a mount over them.
 	 */
 	{
 		char		 hdir[SESSION_PATH_MAX];
@@ -5064,16 +5062,15 @@ setup_gfx_root(const struct session_config *cfg)
 }
 
 /*
- * A VMM's root (doc/arch.html): an empty
- * tmpfs, read-only, holding /proc and nothing else.  Everything the VMM
- * uses is a descriptor the launcher opened -- the binary it execs, the
- * guest's files, /dev/kvm, the share's detached clone -- so a guest that
- * escapes into the VMM finds no host file by name.  /proc is the VMM's
- * own only (subset=pid: no /proc/sys, no kcore; hidepid=invisible: no
- * process but its uid's, and that uid owns nothing else), kept because the
- * share reopens its files through /proc/self/fd.  A vmm-gfx's is the same
- * root with no /proc, its render node and its sysfs subset in it
- * (setup_gfx_root), each read-only too.
+ * A VMM's root (doc/arch.html): an empty tmpfs, read-only, holding /proc and
+ * nothing else.  Everything the VMM uses is a descriptor the launcher opened
+ * -- the binary it execs, the guest's files, /dev/kvm, the share's detached
+ * clone -- so a guest that escapes into the VMM finds no host file by name.
+ * /proc is the VMM's own only (subset=pid: no /proc/sys, no kcore;
+ * hidepid=invisible: no process but its uid's, and that uid owns nothing
+ * else), kept because the share reopens its files through /proc/self/fd.  A
+ * vmm-gfx's is the same root with no /proc, its render node and its sysfs
+ * subset in it (setup_gfx_root), each read-only too.
  *
  * Called in the new mount namespace, still root.  The tmpfs is made
  * detached (fsmount) and moved onto /proc of this namespace's copy -- a
@@ -5241,14 +5238,14 @@ setup_rootfs(const struct session_config *cfg)
 	}
 
 	/*
-	 * The pinned root (#open-rootfs-store): child_setup made it the cwd
-	 * before the unshare, so "." is this namespace's copy of it.  Cloned
-	 * whole, moved onto itself, and pivoted into by relative names: the
-	 * path is never walked again.  A store root is read-only, nosuid and
-	 * nodev from the clone on (the launcher writes nothing in it), and its
-	 * mounts are checked again once they are this namespace's.  "/" (the
-	 * tests') is cloned as it was bound, read-write until
-	 * remount_recursive_ro, and gets its .old_root made, as it always did.
+	 * The pinned root: child_setup made it the cwd before the unshare, so
+	 * "." is this namespace's copy of it.  Cloned whole, moved onto
+	 * itself, and pivoted into by relative names: the path is never
+	 * walked again.  A store root is read-only, nosuid and nodev from the
+	 * clone on (the launcher writes nothing in it), and its mounts are
+	 * checked again once they are this namespace's.  "/" (the tests') is
+	 * cloned as it was bound, read-write until remount_recursive_ro, and
+	 * gets its .old_root made, as it always did.
 	 */
 	host = strcmp(cfg->rootfs, "/") == 0;
 	if ((tree = open_tree(AT_FDCWD, ".", OPEN_TREE_CLONE | AT_RECURSIVE |
@@ -6295,9 +6292,9 @@ session_launch(struct session_config *cfg)
 
 	/*
 	 * A container's or a daemon's root, pinned and checked here, root,
-	 * before the fork (#open-rootfs-store): only root can change what was
-	 * checked, and the child uses this fd, never the path.  A VM never
-	 * pivots, nor a vmm-gfx; an image session roots on its image.
+	 * before the fork: only root can change what was checked, and the
+	 * child uses this fd, never the path.  A VM never pivots, nor a
+	 * vmm-gfx; an image session roots on its image.
 	 */
 	if (cfg->kind != SESSION_KIND_VM && cfg->kind != SESSION_KIND_GFX &&
 	    cfg->image == NULL && (session_rootfs_pin(cfg->rootfs,

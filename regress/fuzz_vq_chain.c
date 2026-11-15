@@ -16,10 +16,10 @@
 
 /*
  * fuzz_vq_chain -- libFuzzer harness for the chain walk (vmm/virtqueue.c,
- * vq_chain): a ring and its
- * tables in guest RAM, the walk's answer against a reference walk written
- * here from the spec's text (virtio 1.2, split virtqueues, the descriptor
- * table and indirect descriptors), never from vq_chain.
+ * vq_chain): a ring and its tables in guest RAM, the walk's answer against a
+ * reference walk written here from the spec's text (virtio 1.2, split
+ * virtqueues, the descriptor table and indirect descriptors), never from
+ * vq_chain.
  *
  * An input is four bytes, then guest RAM from address 0 (the rest of RAM
  * zero):

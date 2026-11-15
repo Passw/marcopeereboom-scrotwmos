@@ -22,8 +22,8 @@
  * kernels).  A loader links exactly one, so neither takes the other's
  * kernel.  The key rides inside the loader, so trusting it follows from
  * trusting the loader.  Nothing yet signs the loader for Secure Boot or
- * measures it (doc/open-questions.html, "Secure Boot & measured boot."),
- * so whoever writes the ESP replaces the loader, and its key, with it.
+ * measures it, so whoever writes the ESP
+ * replaces the loader, and its key, with it.
  *
  * There is DELIBERATELY no default.  A loader that verifies against an
  * unnamed key is a signing backdoor: whoever holds that key's secret can

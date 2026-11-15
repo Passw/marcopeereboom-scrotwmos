@@ -377,7 +377,7 @@ grep -qx "world\[ab\]	= ab" "$W/dom0.plan" &&
 # A container asked its network (host, on no menu, asked again), the
 # ladder unsaid, guest by default, and process limit, its language
 # the keyboard's, not asked; a
-# decoy VM nothing, nothing said; rescue none (#open-net-ladder).
+# decoy VM nothing, nothing said; rescue none.
 _say="guest: the internet only; lan: the LAN only; full: both; none: no"
 _say="$_say network."
 grep -q "Network (guest/lan/full/none) \[guest\]" "$W/dom0.out" &&
@@ -393,9 +393,9 @@ grep -q "Network (guest/lan/full/none) \[guest\]" "$W/dom0.out" &&
     ! grep -q "^world_\(net\|lang\|pids_max\)\[rescue\]" "$W/dom0.plan" &&
     pass "dom0: a decoy VM is asked nothing, nothing said; rescue nothing" ||
     { show "$W/dom0.plan"; fail "dom0: the decoy's or rescue's fields"; }
-# An A/B world's VM sessions: a world's name, host
-# or a session's name asked again, bad or taken workspaces, or the
-# world's last, asked again, the network a VM's.
+# An A/B world's VM sessions: a world's name, host or a session's name asked
+# again, bad or taken workspaces, or the world's last, asked again, the
+# network a VM's.
 grep -q "Session for ab \[none\]: " "$W/dom0.out" &&
     grep -q "'ab': taken, host" "$W/dom0.out" &&
     grep -q "'host': taken, host" "$W/dom0.out" &&

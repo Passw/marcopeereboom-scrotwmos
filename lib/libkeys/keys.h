@@ -295,7 +295,7 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
  *                   one image per master in the image store on swmdata,
  *                   under keys_data_key(master, that name): the VM
  *                   kernels the world's VMs boot, their signed index
- *                   with them (doc/open-questions.html, open-vm-kernels).
+ *                   with them.
  *   KEYS_BLOB_PLACE  the world's record: KEYS_PLACE_REC_LEN bytes
  *                   (keys_place_rec_build) in the store, one a world,
  *                   written at install: its settings (F12), and of parts
@@ -598,10 +598,10 @@ int	keys_rootkey_cpio(const uint8_t disk_key[KEYS_DISK_KEY_LEN],
  * boot field is exactly KEYS_CONFIG_BOOT_LEN bytes, binary: the SHA-512 of
  * the encoded header of the slot's boot image (keys_image_hdr_digest), so
  * the stub refuses a config and a boot image that are not one pair -- a
- * torn update, or a blob put back from another.
- * keys_config_build writes the plaintext (0 when a field does not pass, or
- * outcap is short); keys_config_parse checks it and points c at the fields
- * inside pt (-1 on any deviation).
+ * torn update, or a blob put back from another.  keys_config_build writes the
+ * plaintext (0 when a field does not pass, or outcap is short);
+ * keys_config_parse checks it and points c at the fields inside pt (-1 on any
+ * deviation).
  *
  * keys_config_cpio lays the archive the stub serves before the handoff: the
  * two directories the files live in (root, 0755, so the archive does not
@@ -921,9 +921,9 @@ int	keys_image_hdr_digest(const uint8_t *signed_img, size_t len,
  * signing keys the appliance uses are made with this: the RELEASE key (signs
  * dom0 kernels; stashed offline) and the INSTALLER key (signs installer
  * kernels).  The ENDORSED CONFIG key, once designed to sign dom0.conf, is
- * retired (open-questions.html): a world's dom0.conf is its
- * sealed config blob, covered by the world master only ("sealed, not
- * signed"), and its private half in rescue was dropped.
+ * retired: a world's dom0.conf is its sealed config blob, covered by the
+ * world master only ("sealed, not signed"), and its private half in rescue
+ * was dropped.
  *
  * KEY-SEPARATION INVARIANT (the whole trust model rests on it): the roles
  * are kept apart by the keys, one key per purpose (the signify way) -- the
@@ -935,9 +935,8 @@ int	keys_image_hdr_digest(const uint8_t *signed_img, size_t len,
  * KEYS_HANDOFF_VERSION for a dom0 kernel the stub runs (dom0.signed),
  * KEYS_IMAGE_NO_HANDOFF for the stub itself (swmstub.signed), which it
  * must never run.  A loader never picks a key by the header.  Any other
- * new artifact type gets a key of its own (open-questions.html, "a key per
- * purpose") -- otherwise one artifact could be replayed where another is
- * expected.
+ * new artifact type gets a key of its own -- otherwise one artifact could be
+ * replayed where another is expected.
  *
  * sk is seed(32)||pk(32); the seed IS the private key.  keys_sign_keypair
  * cannot wipe sk (it is the caller's output buffer), so the CALLER must
@@ -1252,16 +1251,16 @@ int	keys_settings_ok(const struct keys_settings *s);
 #define KEYS_PLACE_ANCHOR_LEN	(KEYS_COPY_NAME_LEN + 16 + 8 + \
 				    KEYS_PLACE_MAN_HASH_LEN + 8 + 8 + 8 + 8)
 /*
- * The world's Wi-Fi networks:
- * KEYS_WIFI_SLOTS fixed slots of KEYS_WIFI_SLOT_LEN bytes, a slot all
- * zeros empty.  Each its SSID (1 to KEYS_WIFI_SSID_MAX bytes, any bytes,
- * as the air carries it), KEYS_WIFI_HIDDEN for a network that is asked
- * for by name (a directed probe, never otherwise), KEYS_WIFI_SAE for one
- * saved as WPA3 alone, and its passphrase, kept, not a PMK: 8 to
- * KEYS_WIFI_PASS_MAX printable ASCII, the SAE password, or to
- * KEYS_WIFI_PSK_MAX the WPA2 passphrase.  Only an SAE slot's password
- * leaves the monitor; a WPA2 slot's goes as its PMK, bound to its SSID.
- * Fixed and padded, so the record's length says nothing of how many.
+ * The world's Wi-Fi networks: KEYS_WIFI_SLOTS fixed slots of
+ * KEYS_WIFI_SLOT_LEN bytes, a slot all zeros empty.  Each its SSID (1 to
+ * KEYS_WIFI_SSID_MAX bytes, any bytes, as the air carries it),
+ * KEYS_WIFI_HIDDEN for a network that is asked for by name (a directed probe,
+ * never otherwise), KEYS_WIFI_SAE for one saved as WPA3 alone, and its
+ * passphrase, kept, not a PMK: 8 to KEYS_WIFI_PASS_MAX printable ASCII, the
+ * SAE password, or to KEYS_WIFI_PSK_MAX the WPA2 passphrase.  Only an SAE
+ * slot's password leaves the monitor; a WPA2 slot's goes as its PMK, bound to
+ * its SSID.  Fixed and padded, so the record's length says nothing of how
+ * many.
  */
 #define KEYS_WIFI_SLOTS		16
 #define KEYS_WIFI_SLOT_LEN	128

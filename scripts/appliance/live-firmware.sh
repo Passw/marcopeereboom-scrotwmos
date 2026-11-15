@@ -14,11 +14,10 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# live-firmware.sh -- the stick's firmware
-# #open-devroute): of the firmware packages the live tree installed
-# (linux-firmware-network, wireless-regdb), only the files the stick's
-# NIC and radio drivers ask for -- every MODULE_FIRMWARE name in the net
-# VM kernel's modules.builtin.modinfo, the same drivers installer.fragment
+# live-firmware.sh -- the stick's firmware: of the firmware packages the live
+# tree installed (linux-firmware-network, wireless-regdb), only the files the
+# stick's NIC and radio drivers ask for -- every MODULE_FIRMWARE name in the
+# net VM kernel's modules.builtin.modinfo, the same drivers installer.fragment
 # states -- each as it is or compressed, and regulatory.db with its
 # signature.  The rest removed; what is kept said.
 #

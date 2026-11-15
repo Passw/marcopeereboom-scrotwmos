@@ -18,10 +18,9 @@
 #define _SESSION_MON_WIFI_H_
 
 /*
- * mon_wifi -- the dom0's one Wi-Fi choice
- * #open-devroute): the world's networks, its sealed record's
- * (keys.h, KEYS_WIFI_SLOTS), matched against the net VM's scan, and the
- * one it is to join sent with its key -- WPA3's password where both the
+ * mon_wifi -- the dom0's one Wi-Fi choice: the world's networks, its sealed
+ * record's (keys.h, KEYS_WIFI_SLOTS), matched against the net VM's scan, and
+ * the one it is to join sent with its key -- WPA3's password where both the
  * network and the record allow it, else WPA2's PMK, never a WPA2
  * passphrase.  Pure; nothing said.
  */

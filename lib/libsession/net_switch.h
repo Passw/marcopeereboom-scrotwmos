@@ -15,9 +15,7 @@
  */
 
 /*
- * net_switch -- the dom0 end of the net VM: a fixed L2 switch.  The
- * design is in doc/open-questions.html
- * #open-netvm.
+ * net_switch -- the dom0 end of the net VM: a fixed L2 switch.
  *
  * A port is one client link: a connected AF_UNIX SOCK_SEQPACKET socket,
  * one message one untagged Ethernet frame.  The monitor makes the pair,
@@ -121,11 +119,10 @@
  * is a broken release, and the trunk stops.  There is no reply -- the
  * trunk shuts its side for writing -- so a port the switch refuses is
  * known only from the trunk's log; the monitor keeps its own book of
- * tags and slots and sends only what fits.  What the monitor owes (5b,
- * doc/open-questions.html #open-netvm): its end is close-on-exec and
- * held by the monitor alone, or the EOF that stops the trunk never
- * comes; after the trunk's shutdown that end reads EOF for ever, so it
- * is never polled for input and the trunk's death is learned from its
+ * tags and slots and sends only what fits.  What the monitor owes: its end is
+ * close-on-exec and held by the monitor alone, or the EOF that stops the
+ * trunk never comes; after the trunk's shutdown that end reads EOF for ever,
+ * so it is never polled for input and the trunk's death is learned from its
  * pid; SO_PASSRIGHTS is off on it.  Until 5d a tag comes back with its
  * slot, as the net VM never hears it was dropped; from 5d a tag is sent
  * again only after the net VM's agent has dropped it.

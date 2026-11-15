@@ -15,14 +15,13 @@
  */
 
 /*
- * A world's kernel store laid (doc/open-questions.html, open-vm-kernels):
- * the release's VM kernels, each blob zstd-compressed as <sha256>.zst
- * beside the signed index that names it by its digest, unpacked into
- * the store's KERNELS_DIR as <sha256>, the index and its signature last.
- * The directory is built whole beside the one there and swapped for it
- * in one step (fill_dir_replace): a run cut off leaves the old store
- * whole.  Nothing is written before the index's signature checks under
- * the kernel key swmtool is built with.
+ * A world's kernel store laid: the release's VM kernels, each blob
+ * zstd-compressed as <sha256>.zst beside the signed index that names it by
+ * its digest, unpacked into the store's KERNELS_DIR as <sha256>, the index
+ * and its signature last.  The directory is built whole beside the one there
+ * and swapped for it in one step (fill_dir_replace): a run cut off leaves the
+ * old store whole.  Nothing is written before the index's signature checks
+ * under the kernel key swmtool is built with.
  */
 
 #include "installer/appliance.h"

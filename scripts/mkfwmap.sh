@@ -19,12 +19,10 @@
 # every built-in driver that declares firmware (MODULE_FIRMWARE), its
 # firmware names and the device ids it claims (MODULE_DEVICE_TABLE's
 # aliases), as C.  Neither kernel has modules, so their drivers are all
-# there; the net VM's carry the NICs it is given whole
-# while the installer's are the host's
-# and the net VM's.  Only
-# device ids are kept ("<bus>:...", acpi*: and dmi*: too): a driver that
-# claims no device is one every machine takes (none since cfg80211,
-# which asked regulatory.db, left the dom0).
+# there; the net VM's carry the NICs it is given whole, the installer's are
+# the host's and the net VM's.  Only device ids are kept ("<bus>:...", acpi*:
+# and dmi*: too): a driver that claims no device is one every machine takes
+# (none since cfg80211, which asked regulatory.db, left the dom0).
 #
 # usage: sh scripts/mkfwmap.sh <modules.builtin.modinfo> <release> <out.c>
 #            [<modules.builtin.modinfo> ...]

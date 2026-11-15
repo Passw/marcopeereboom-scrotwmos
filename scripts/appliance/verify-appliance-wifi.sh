@@ -104,10 +104,10 @@ die() {
 	exit 1
 }
 
-# What the join's boot log measures:
-# the lease after F5's save ($2 ms), the trunk's DMA pin of its RAM, the
-# net VM's free memory as its supplicant starts, each kernel's "Run
-# /init" (the dom0's first, then each guest's on its own clock).
+# What the join's boot log measures: the lease after F5's save ($2 ms), the
+# trunk's DMA pin of its RAM, the net VM's free memory as its supplicant
+# starts, each kernel's "Run /init" (the dom0's first, then each guest's on
+# its own clock).
 measure() {
 	echo "  measured: the lease ${2:-?} ms after F5's save"
 	awk '

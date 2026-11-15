@@ -297,7 +297,7 @@ static const char	*tcase;		/* the case under test */
 #define SHARE_EXTRA	EXTRA_DEFAULT "world[work] = ab\n" \
 			"world_users[work] = ann,annb\n" \
 			"world_share[ab] = yes\nworld_share[work] = yes\n"
-/* Two VM sessions of ab (#open-world-sessions): vm1 guest, vm2 none. */
+/* Two VM sessions of ab: vm1 guest, vm2 none. */
 #define VMS		"world_session[vm1] = ab\n" \
 			"world_session_ws[vm1] = 3-5,9\n" \
 			"world_session[vm2] = ab\n" \
@@ -9564,11 +9564,10 @@ lay_down(struct built *b)
 		FAILM("a slot routes a workspace to the host");
 
 	/*
-	 * A world's session fields, by default and as
-	 * answered: a container's network, LANG beside TERM and process
-	 * limit, no resolver bind; rescue's the defaults, no net line and
-	 * the resolver bind; a VM's network alone, guest
-	 * with DHCP, none without, no session_ram.
+	 * A world's session fields, by default and as answered: a container's
+	 * network, LANG beside TERM and process limit, no resolver bind;
+	 * rescue's the defaults, no net line and the resolver bind; a VM's
+	 * network alone, guest with DHCP, none without, no session_ram.
 	 */
 	TEST("each world's session fields, by default and as answered");
 	{

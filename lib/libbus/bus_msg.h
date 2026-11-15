@@ -224,13 +224,12 @@
 
 /*
  * The net VM's ports -- between the compositor and the net VM's agent
- * alone, and only with a peer
- * at minor 8 or more.  The net VM routes for its clients; each client is
- * a switch port the net VM sees as an 802.1Q VLAN, named by the port's
- * tag.  ADD and DEL give the net VM's router a port as it comes and goes;
- * DROPPED answers a DEL.  The monitor plans the port -- the tag is its
- * session slot + 1, the address net_tap_plan(tag)'s, a function of the
- * tag alone, so the address is a check the receiver makes (addr ==
+ * alone, and only with a peer at minor 8 or more.  The net VM routes for its
+ * clients; each client is a switch port the net VM sees as an 802.1Q VLAN,
+ * named by the port's tag.  ADD and DEL give the net VM's router a port as it
+ * comes and goes; DROPPED answers a DEL.  The monitor plans the port -- the
+ * tag is its session slot + 1, the address net_tap_plan(tag)'s, a function of
+ * the tag alone, so the address is a check the receiver makes (addr ==
  * plan(tag)) -- and the compositor relays the plan as it is, composing
  * none.  The port's rate is the switch's, in dom0, and never crosses.
  * "Holds" below means "was ADDed and not yet DELed".
@@ -255,21 +254,19 @@
 #define BUS_MSG_NET_PORT_DROPPED 0x0602	/* session -> compositor: forgotten */
 
 /*
- * The net VM's time: d, the net VM's clock
- * minus dom0's, read on its /dev/ptp_kvm while its ntpd is synced -- an
- * OFFSET for dom0's PLL, or the one STEP of a boot.  The net VM's agent
- * alone sends it, at minor 3 or more; the compositor relays it to the
- * monitor, which judges it (net_time.h).  Every other session that sends
- * one loses its bus.
+ * The net VM's time: d, the net VM's clock minus dom0's, read on its
+ * /dev/ptp_kvm while its ntpd is synced -- an OFFSET for dom0's PLL, or the
+ * one STEP of a boot.  The net VM's agent alone sends it, at minor 3 or more;
+ * the compositor relays it to the monitor, which judges it (net_time.h).
+ * Every other session that sends one loses its bus.
  */
 #define BUS_MSG_NET_TIME	0x0603	/* net VM -> compositor: d */
 
 /*
- * The net VM's Wi-Fi: its agent
- * alone sends SCAN, the networks a scan found, and LINK, its link's
- * state; the compositor alone sends it JOIN, the one network the dom0
- * chose from the world's list, with its key, or none.  At minor
- * BUS_MINOR_NET_WIFI or more, both ways.  Each is fixed and padded, and
+ * The net VM's Wi-Fi: its agent alone sends SCAN, the networks a scan found,
+ * and LINK, its link's state; the compositor alone sends it JOIN, the one
+ * network the dom0 chose from the world's list, with its key, or none.  At
+ * minor BUS_MINOR_NET_WIFI or more, both ways.  Each is fixed and padded, and
  * none is ever logged past its type: an SSID, a scan and a key each say
  * where a person is.
  */
@@ -759,7 +756,7 @@ struct bus_spawn {
 struct bus_net_port_add {
 	uint64_t	tag;	/* the port, BUS_NET_TAG_MIN..MAX */
 	uint64_t	addr;	/* the client's address, a /30's .2 */
-	uint64_t	reach;	/* BUS_NET_REACH_* (#open-net-ladder) */
+	uint64_t	reach;	/* BUS_NET_REACH_* */
 };
 
 /* BUS_MSG_NET_PORT_DEL — the port is gone. */

@@ -15,13 +15,12 @@
  */
 
 /*
- * Two vcpus at one device at once, for
- * the device tests that play the driver: each of two threads reads
- * InterruptStatus and acks it, reads the status, puts the test's one
- * valid chain on the avail ring -- under a driver lock, as a guest's
- * driver holds its own -- and notifies outside it, many times over.  The
- * device's mutex orders them: every chain posted is served.  Built by
- * check-tsan (clang's ThreadSanitizer), an access outside that mutex, on
+ * Two vcpus at one device at once, for the device tests that play the driver:
+ * each of two threads reads InterruptStatus and acks it, reads the status,
+ * puts the test's one valid chain on the avail ring -- under a driver lock,
+ * as a guest's driver holds its own -- and notifies outside it, many times
+ * over.  The device's mutex orders them: every chain posted is served.  Built
+ * by check-tsan (clang's ThreadSanitizer), an access outside that mutex, on
  * the registers or down the request path, is a race reported, which a
  * plain build cannot see.
  *

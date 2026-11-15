@@ -91,26 +91,24 @@
 #      i915 a reply, the relay's p99 under a tenth of BUS_EXPORT_MS;
 #      each DEL taken, each slot's vmm-gfx ended clean, the cgroups
 #      removed.
-#  11. The agent's own guest as a client on Venus, through the gfx VM:
-#      its compositor says its path, GLES2 on the
-#      device, zink's GL_RENDERER and the host's GPU in the Venus
-#      driver's name; a client spawned in the session draws a known
-#      color, and a frame the guest sends holds it; the session ends
-#      clean.  A vgpu_client on the other slot, as in 8.
+#  11. The agent's own guest as a client on Venus, through the gfx VM: its
+#      compositor says its path, GLES2 on the device, zink's GL_RENDERER and
+#      the host's GPU in the Venus driver's name; a client spawned in the
+#      session draws a known color, and a frame the guest sends holds it; the
+#      session ends clean.  A vgpu_client on the other slot, as in 8.
 #  12. The same on a volume of ROOTFS (default ~/scrotwmos-root): a
 #      child the compositor spawns has MESA_LOADER_DRIVER_OVERRIDE=zink,
 #      without which the root's Mesa draws with llvmpipe on Venus.
-#  13. A slot's vmm-gfx killed inside the gfx VM, as
-#      test_vm_gpu.sh's leg 11 kills dom0's: an initramfs appended that
-#      holds regress/gfxvm_kill as /init and the shipped agent as /agent,
-#      so the gfx VM is the image's and slot 1's vmm-gfx is killed by its
-#      pid once client a has drawn.  Two agent sessions on Venus, a on
-#      slot 1 and b on slot 2, each a client drawing a known color.  PID
-#      1 says the jail's end, the agent ends a's tag, a's VMM ends the
-#      device; a draws on until its Mesa says the GPU lost and wlroots
-#      tells its compositor, which lives to a clean end.  b draws on, a
-#      frame at a new size, nothing broken; slot 1's next client, a new
-#      tag, gets its vmm-gfx, its Venus context and its ring.
+#  13. A slot's vmm-gfx killed inside the gfx VM, as test_vm_gpu.sh's leg 11
+#      kills dom0's: an initramfs appended that holds regress/gfxvm_kill as
+#      /init and the shipped agent as /agent, so the gfx VM is the image's and
+#      slot 1's vmm-gfx is killed by its pid once client a has drawn.  Two
+#      agent sessions on Venus, a on slot 1 and b on slot 2, each a client
+#      drawing a known color.  PID 1 says the jail's end, the agent ends a's
+#      tag, a's VMM ends the device; a draws on until its Mesa says the GPU
+#      lost and wlroots tells its compositor, which lives to a clean end.  b
+#      draws on, a frame at a new size, nothing broken; slot 1's next client,
+#      a new tag, gets its vmm-gfx, its Venus context and its ring.
 #
 # Needs /dev/kvm and the gfxvm blob (make kernel, x86_64), cpio,
 # vgpu_client, vgfx_fake, vgfx_fake_static and vm_wire_test.  Measured on
