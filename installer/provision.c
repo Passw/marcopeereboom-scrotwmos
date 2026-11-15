@@ -134,10 +134,8 @@ struct prov_keys {
 	char			blob[PROVISION_ESP_FILES_MAX]
 				    [KEYS_BLOB_NAME_LEN + 1];
 	size_t			nblob;
-	/* The swap key, A/B's and rescue's one (swap_blobs). */
-	uint8_t			swap[KEYS_SWAP_KEY_LEN];
-	/* The store's blobs, each world's share, swap and record. */
-	char			sblob[3 * PROV_WORLDS_MAX]
+	/* The store's blobs, each world's share and record. */
+	char			sblob[2 * PROV_WORLDS_MAX]
 				    [KEYS_BLOB_NAME_LEN + 1];
 	size_t			nsblob;
 	/* Each world's kernel store's name, from its master. */
@@ -1562,7 +1560,7 @@ int
 provision_blob_in_store(int kind)
 {
 	return (kind == KEYS_BLOB_SHARE || kind == KEYS_BLOB_PLACE ||
-	    kind == KEYS_BLOB_SWAP || kind == KEYS_BLOB_KERNELS);
+	    kind == KEYS_BLOB_KERNELS);
 }
 
 int
@@ -1572,8 +1570,7 @@ provision_world_names(const uint8_t master[KEYS_MASTER_LEN],
     struct provision_names *l)
 {
 	static const int	world[] = { KEYS_BLOB_DISK, KEYS_BLOB_HOME,
-	    KEYS_BLOB_PLACE, KEYS_BLOB_SHARE, KEYS_BLOB_SWAP,
-	    KEYS_BLOB_KERNELS };
+	    KEYS_BLOB_PLACE, KEYS_BLOB_SHARE, KEYS_BLOB_KERNELS };
 	size_t			i, ns = 2 * nslot;
 	int			kind;
 
@@ -1581,7 +1578,6 @@ provision_world_names(const uint8_t master[KEYS_MASTER_LEN],
 		kind = i < ns ? (i % 2 ? KEYS_BLOB_CONFIG : KEYS_BLOB_BOOT) :
 		    world[i - ns];
 		if ((kind == KEYS_BLOB_SHARE && !(with & PROVISION_W_SHARE)) ||
-		    (kind == KEYS_BLOB_SWAP && !(with & PROVISION_W_SWAP)) ||
 		    (kind == KEYS_BLOB_KERNELS &&
 		    !(with & PROVISION_W_KERNELS)))
 			continue;
@@ -1664,8 +1660,7 @@ adding_write(struct prov_keys *k, const struct prov_install *in)
 		for (i = 0; i < wo->nslot; i++)
 			user[i] = wo->slot[i].user;
 		if (provision_world_names(k->master[w], user, wo->nslot,
-		    PROVISION_W_SHARE | (wo->swap ? PROVISION_W_SWAP : 0),
-		    names, &nn, &made) != 0)
+		    PROVISION_W_SHARE, names, &nn, &made) != 0)
 			return (-1);
 	}
 	for (i = 0; i < in->nimage; i++) {
@@ -1897,35 +1892,6 @@ place_blobs(struct prov_keys *k, const struct prov_install *in)
 		if (sblob_put(k, w, KEYS_BLOB_PLACE, none, sizeof(none)) != 0)
 			return (-1);
 	return (0);
-}
-
-/*
- * A swap blob for each world that swaps (prov_world: A/B and rescue on a
- * disk with swap, never the decoy), every one the same key (rescue
- * reads what A/B paged out), sealed under each such
- * world's master: the one in->swap_key gives (a world added: the
- * opener's), or one random key made here.  The monitor maps the swap
- * partition with it at every boot.  A world with no blob runs with no
- * swap.  0, or -1.
- */
-static int
-swap_blobs(struct prov_keys *k, const struct prov_install *in)
-{
-	size_t	 w;
-	int	 rc = 0;
-
-	if (in->swap_key != NULL)
-		memcpy(k->swap, in->swap_key, sizeof(k->swap));
-	else if (keys_random(k->swap, sizeof(k->swap)) != 0) {
-		warnx("keys_random (swap key)");
-		return (-1);
-	}
-	for (w = 0; rc == 0 && w < in->nworld; w++)
-		if (in->worlds[w].swap)
-			rc = sblob_put(k, w, KEYS_BLOB_SWAP, k->swap,
-			    sizeof(k->swap));
-	explicit_bzero(k->swap, sizeof(k->swap));	/* its last use */
-	return (rc);
 }
 
 /*
@@ -2467,8 +2433,7 @@ provision(const struct prov_install *in)
 	if ((k->swmfd >= 0 && (swmdata_make(k) != 0 ||
 	    nic_records(k, in) != 0)) ||
 	    (k->storefd >= 0 && (share_blobs(k, in) != 0 ||
-	    swap_blobs(k, in) != 0 || place_blobs(k, in) != 0 ||
-	    place_puts(k, in) != 0)))
+	    place_blobs(k, in) != 0 || place_puts(k, in) != 0)))
 		goto out;
 	worlds_done(k, in, 0);
 

@@ -822,8 +822,6 @@ int
 appliance_layout(const struct install_answer *ans,
     const struct appliance_target *t, struct appliance *a)
 {
-	size_t	w;
-
 	free(a->layout.esp);
 	free(a->layout.swap);
 	free(a->layout.swmdata);
@@ -842,10 +840,6 @@ appliance_layout(const struct install_answer *ans,
 		return (-1);
 	}
 	a->in.backup_uuid = a->layout.backup_uuid;
-	/* Swap for every world but the decoy, on a disk with swap. */
-	for (w = 0; w < ans->nworld && w < PROV_WORLDS_MAX; w++)
-		a->world[w].swap = a->layout.swap != NULL &&
-		    strcmp(ans->world[w].kind, "decoy") != 0;
 	return (0);
 }
 

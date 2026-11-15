@@ -874,19 +874,10 @@ boot_world() {
 	    _why=$(panel_why "$_log" "$OUTDIR/$_u")
 	[ -n "$_why" ] || [ -z "$_pd" ] ||
 	    _why=$(gpu_f9_why "$_log" "$_f9")
-	# The swap, under the one static key (KEYS_BLOB_SWAP); the
-	# decoy has none.
-	if [ -z "$_why" ]; then
-		_sw=0
-		tr -d '\r' < "$_log" |
-		    grep -aq "monitor: swap on$" && _sw=1
-		_swp=
-		[ "$_u" != decoy ] || _swp="no swap (the decoy)"
-		if [ "$_u" = decoy ] && [ "$_sw" = 1 ]; then
-			_why="the decoy has swap"
-		elif [ "$_u" != decoy ] && [ "$_sw" = 0 ]; then
-			_why="swap not on"
-		fi
+	# The swap, under a key of this boot alone, in every world.
+	if [ -z "$_why" ] && ! tr -d '\r' < "$_log" |
+	    grep -aq "monitor: swap on$"; then
+		_why="swap not on"
 	fi
 	# The world's VM kernels: its kernel store, mounted once.
 	if [ -z "$_why" ] && [ "$(tr -d '\r' < "$_log" |
@@ -1051,7 +1042,7 @@ boot_world() {
 			magick "$_s" "${_s%.ppm}.png" 2>/dev/null
 		done
 	fi
-	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, no firmware missing, ${_swp:-swap on}, lock denied then granted, IOMMU strict, swmdata from the boot disk${OTHER_DISK:+, another install's left}${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, a point of the home taken as it mounts and read back, the end drawn, F9 shows a held second GPU by doc/gpu.md's row, F12's change saved, no value logged}${_f12c:+, F12's setting back after the first slot's power off}"
+	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, no firmware missing, swap on, lock denied then granted, IOMMU strict, swmdata from the boot disk${OTHER_DISK:+, another install's left}${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, a point of the home taken as it mounts and read back, the end drawn, F9 shows a held second GPU by doc/gpu.md's row, F12's change saved, no value logged}${_f12c:+, F12's setting back after the first slot's power off}"
 }
 
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }

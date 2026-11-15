@@ -5699,27 +5699,27 @@ monitor_kernels_close(void)
 	monitor_store_stamp();	/* its use moved the store's times */
 }
 
-/* The world's swap, up for the box's life (privsep.h). */
+/* The swap, up for the box's life (privsep.h). */
 static struct dmcrypt	monitor_swap;
 static int		monitor_swap_up;
 
 /*
  * The swap partition beside swmdata (swap_part_find: the GPT name the
- * install gave, on swmdata's disk) mapped plain under key at node.  Key
- * is the caller's to wipe.  0, or -1 said.
+ * install gave, on swmdata's disk) mapped plain at node under a key made
+ * here, random, never stored: what the last boot paged out no key reads.
+ * 0, 1 no swap partition, or -1 said.
  */
 static int
-monitor_swap_map(const uint8_t *key, size_t keylen, const char *node)
+monitor_swap_map(const char *node)
 {
+	uint8_t		key[SWAP_KEY_LEN];
 	char		dev[300], err[128];
 	struct stat	sb;
-	int		fd;
+	int		fd, rc;
 
 	if (monitor_swm_dev[0] == '\0' || swap_part_find("/sys/class/block",
-	    monitor_swm_dev, dev, sizeof(dev)) != 0) {
-		warnx("monitor: no swap partition beside swmdata");
-		return (-1);
-	}
+	    monitor_swm_dev, dev, sizeof(dev)) != 0)
+		return (1);
 	if ((fd = open(dev, O_RDWR | O_CLOEXEC | O_NOFOLLOW)) < 0 ||
 	    fstat(fd, &sb) != 0 || !S_ISBLK(sb.st_mode)) {
 		warn("monitor: the swap partition %s", dev);
@@ -5732,8 +5732,15 @@ monitor_swap_map(const uint8_t *key, size_t keylen, const char *node)
 		(void)close(fd);
 		return (-1);
 	}
+	if (getentropy(key, sizeof(key)) != 0) {
+		warn("monitor: the swap's key");
+		(void)close(fd);
+		return (-1);
+	}
 	/* dmcrypt_open owns fd, on failure too. */
-	if (dmcrypt_open(fd, key, keylen, 0, node, NULL, &monitor_swap) != 0) {
+	rc = dmcrypt_open(fd, key, sizeof(key), 0, node, NULL, &monitor_swap);
+	explicit_bzero(key, sizeof(key));	/* its last use */
+	if (rc != 0) {
 		warnx("monitor: the swap partition does not map");
 		return (-1);
 	}
@@ -5771,23 +5778,11 @@ monitor_swap_header(void)
 int
 monitor_swap_open(void)
 {
-	uint8_t		key[KEYS_SWAP_KEY_LEN];
 	char		node[SESSION_PATH_MAX];
-	int		fd, rc;
+	int		rc;
 
-	if ((fd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC)) < 0)
-		return (1);
-	rc = monitor_keys_swap(fd, key, sizeof(key));
-	(void)close(fd);
-	if (rc == 0) {
-		(void)snprintf(node, sizeof(node), "%s/.swap",
-		    MONITOR_IMAGE_NODE_DIR);
-		rc = monitor_swap_map(key, sizeof(key), node);
-	} else if (rc < 0)
-		warnx("monitor: the swap's blob does not open");
-	explicit_bzero(key, sizeof(key));	/* its last use */
-	if (rc != 0)
+	(void)snprintf(node, sizeof(node), "%s/.swap", MONITOR_IMAGE_NODE_DIR);
+	if ((rc = monitor_swap_map(node)) != 0)
 		return (rc);
 	if (monitor_swap_header() != 0)
 		goto fail;

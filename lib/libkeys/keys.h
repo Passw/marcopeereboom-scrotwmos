@@ -296,13 +296,6 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
  *                   one blob of one size per world.  It lives in the
  *                   image store on swmdata, not the ESP: the monitor,
  *                   which holds the master, opens it.
- *   KEYS_BLOB_SWAP  the swap key, one per master, KEYS_SWAP_KEY_LEN
- *                   bytes: one random key, made at provisioning when the
- *                   disk has swap, the same in every A/B world and rescue
- *                   (rescue reads what A/B paged out, a kdump later),
- *                   sealed under each one's master, in the store; the
- *                   decoy has none.  The monitor maps the swap partition
- *                   with it (plain dm-crypt) at every boot.
  *   KEYS_BLOB_FIRMWARE the machine's firmware, one on the ESP for every
  *                   world: named and keyed not by a master but by
  *                   keys_firmware_master, from the disk key every world
@@ -338,7 +331,6 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
 #define KEYS_BLOB_CONFIG	3
 #define KEYS_BLOB_SHARE		4
 #define KEYS_BLOB_FIRMWARE	5
-#define KEYS_BLOB_SWAP		6
 #define KEYS_BLOB_GPU		7
 #define KEYS_BLOB_GPU_NOTE	8
 #define KEYS_BLOB_KERNELS	9
@@ -347,7 +339,6 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
 #define KEYS_DISK_KEY_LEN	64	/* raw aes-256-xts volume key */
 #define KEYS_HOME_KEY_LEN	64	/* raw aes-256-xts volume key */
 #define KEYS_SHARE_KEY_LEN	64	/* raw aes-256-xts volume key */
-#define KEYS_SWAP_KEY_LEN	64	/* raw aes-256-xts, plain dm-crypt */
 /* A share blob's plaintext: the key, the label NUL-padded to an id's max. */
 #define KEYS_SHARE_BLOB_LEN	(KEYS_SHARE_KEY_LEN + KEYS_DATA_ID_MAX)
 /* The tools seal and open both keys through one buffer size. */
@@ -361,10 +352,9 @@ _Static_assert(KEYS_HOME_KEY_LEN == KEYS_DISK_KEY_LEN,
  * KEYS_BLOB_GPU_NOTE and KEYS_BLOB_NIC ("0000:01:00.0 10de:28b8
  * 1458:4108": its address, its ids and its subsystem's), no longer
  * than KEYS_WORLD_USER_MAX; it is framed by its length in the hash, as a
- * username is.  It must be NULL
- * for KEYS_BLOB_DISK, KEYS_BLOB_HOME, KEYS_BLOB_SHARE, KEYS_BLOB_SWAP,
- * KEYS_BLOB_KERNELS and KEYS_BLOB_FIRMWARE (whose "master" is
- * keys_firmware_master's).
+ * username is.  It must be NULL for KEYS_BLOB_DISK, KEYS_BLOB_HOME,
+ * KEYS_BLOB_SHARE, KEYS_BLOB_KERNELS and KEYS_BLOB_FIRMWARE (whose
+ * "master" is keys_firmware_master's).
  * 0 on success; -1 on a bad kind or user, with out set to "".
  */
 int	keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,

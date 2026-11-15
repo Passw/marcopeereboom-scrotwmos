@@ -1167,13 +1167,13 @@ adding_journal(void)
 	    (efd = open(ed, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0 &&
 	    (sfd = open(sd, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0 &&
 	    (gfd = open(gd, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0 &&
-	    provision_world_names(mold, user, 2, PROVISION_W_SHARE |
-	    PROVISION_W_SWAP, mn, &nm, &made) == 0 &&
+	    provision_world_names(mold, user, 2, PROVISION_W_SHARE, mn, &nm,
+	    &made) == 0 &&
 	    provision_world_names(mnew, user, 2, PROVISION_W_SHARE |
-	    PROVISION_W_SWAP | PROVISION_W_KERNELS, gn, &ng, &gone) == 0 &&
+	    PROVISION_W_KERNELS, gn, &ng, &gone) == 0 &&
 	    (gone.gpu[gone.ngpu++] = gpu[0]) != NULL &&
 	    (gone.gpu[gone.ngpu++] = gpu[1]) != NULL &&
-	    made.nesp == 6 && made.nstore == 3 &&
+	    made.nesp == 6 && made.nstore == 2 &&
 	    file_of(efd, PROVISION_WRAP_NAME, 'w', KEYS_WRAP_WIRE_LEN) &&
 	    names_are(efd, sfd, gfd, &gone, 1) &&
 	    provision_adding(efd, sfd, &made, &gone, next) == 0 &&

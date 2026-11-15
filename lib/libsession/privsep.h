@@ -140,11 +140,11 @@ int	monitor_share_open(void);
 void	monitor_share_close(void);
 
 /*
- * The world's swap (privsep.c), the monitor's at boot: the partition
- * the install named "swap" on swmdata's disk (swap_part_find), mapped
- * plain under the world's own static key (monitor_keys_swap), a fresh
- * header written, then swapon.  0 on, 1 the world has no swap key (a
- * disk with none, or the decoy), -1 failed (nothing left).
+ * The swap (privsep.c), the monitor's at boot: the partition the
+ * install named "swap" on swmdata's disk (swap_part_find), mapped plain
+ * under a random key made for this boot alone and wiped at once, a
+ * fresh header written, then swapon.  0 on, 1 the disk has no swap, -1
+ * failed (nothing left).
  * monitor_swap_close turns it off and unmaps it.
  */
 int	monitor_swap_open(void);

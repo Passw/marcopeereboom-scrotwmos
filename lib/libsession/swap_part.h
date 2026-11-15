@@ -16,10 +16,10 @@
 
 /*
  * swap_part -- the appliance's swap: the partition of swmdata's disk the
- * installer named "swap" (its GPT name), mapped by the monitor with the
- * world's own swap key (KEYS_BLOB_SWAP), the same each boot of that
- * world.  No system call but reads of sysfs is made here: the header is
- * built in a caller's buffer, so a table proves it.
+ * installer named "swap" (its GPT name), mapped by the monitor under a
+ * random key of SWAP_KEY_LEN made each boot and never stored.  No
+ * system call but reads of sysfs is made here: the header is built in a
+ * caller's buffer, so a table proves it.
  */
 
 #ifndef _SWAP_PART_H_
@@ -30,6 +30,8 @@
 
 /* The partition's GPT name, as the installer's part_script writes it. */
 #define SWAP_PART_NAME		"swap"
+/* Its key, raw aes-xts-plain64 of 512 bits, plain dm-crypt. */
+#define SWAP_KEY_LEN		64
 /* mkswap's version 1 header: its magic ends page 0. */
 #define SWAP_HDR_MAGIC		"SWAPSPACE2"
 #define SWAP_HDR_MAGIC_LEN	10

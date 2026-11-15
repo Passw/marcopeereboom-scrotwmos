@@ -128,7 +128,6 @@ struct prov_world {
 	size_t			 nslot;
 	int			 home;		/* the world has a home */
 	int			 share;		/* the world shares space */
-	int			 swap;		/* a swap key (never the decoy) */
 	/*
 	 * Its session's name when its home is backed up to the install's
 	 * backup place (backup_uuid): a home of its own, an A/B world's;
@@ -178,9 +177,6 @@ struct prov_install {
 	 */
 	const struct keys_wrap	*wrap;
 	const uint8_t		*disk;		/* KEYS_DISK_KEY_LEN */
-	/* A world added: the swap key the others hold (KEYS_SWAP_KEY_LEN), the
-	 * opener's; NULL: a new install makes one. */
-	const uint8_t		*swap_key;
 	int			 storefd;
 	/*
 	 * The machine's firmware, keys_firmware_rec's plaintext (firmware.h),
@@ -276,12 +272,11 @@ int	provision_blob_in_store(int kind);
 /*
  * The blobs of a world of master: each of its nslot slots' boot image
  * and config (user[] its usernames), its disk and home keys and its
- * record; with PROVISION_W_SHARE its share's, _SWAP its swap key,
- * _KERNELS its kernel store.  Each named into names from *nn on, and
- * listed in l by where it lives.  0, or -1 (more than names or l hold).
+ * record; with PROVISION_W_SHARE its share's, _KERNELS its kernel
+ * store.  Each named into names from *nn on, and listed in l by where
+ * it lives.  0, or -1 (more than names or l hold).
  */
 #define PROVISION_W_SHARE	0x1
-#define PROVISION_W_SWAP	0x2
 #define PROVISION_W_KERNELS	0x4
 int	provision_world_names(const uint8_t master[KEYS_MASTER_LEN],
 	    const char *const user[], size_t nslot, int with,

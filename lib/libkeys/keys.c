@@ -67,7 +67,6 @@ static const char disk_name_label[] = "swm-disk-blob-name";
 static const char home_name_label[] = "swm-home-blob-name";
 static const char config_name_label[] = "swm-config-blob-name";
 static const char share_name_label[] = "swm-share-blob-name";
-static const char swap_name_label[] = "swm-swap-blob-name";
 static const char fw_name_label[] = "swm-fw-blob-name";
 static const char gpu_name_label[] = "swm-gpu-blob-name";
 static const char gpu_note_label[] = "swm-gpu-note-name";
@@ -86,7 +85,6 @@ _Static_assert(sizeof(blob_name_label) <= NAME_LABEL_MAX &&
     sizeof(disk_name_label) <= NAME_LABEL_MAX &&
     sizeof(home_name_label) <= NAME_LABEL_MAX &&
     sizeof(share_name_label) <= NAME_LABEL_MAX &&
-    sizeof(swap_name_label) <= NAME_LABEL_MAX &&
     sizeof(fw_name_label) <= NAME_LABEL_MAX &&
     sizeof(gpu_name_label) <= NAME_LABEL_MAX &&
     sizeof(gpu_note_label) <= NAME_LABEL_MAX &&
@@ -295,16 +293,13 @@ keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 	 */
 	if (kind == KEYS_BLOB_DISK || kind == KEYS_BLOB_HOME ||
 	    kind == KEYS_BLOB_SHARE || kind == KEYS_BLOB_FIRMWARE ||
-	    kind == KEYS_BLOB_SWAP || kind == KEYS_BLOB_KERNELS ||
-	    kind == KEYS_BLOB_PLACE) {
+	    kind == KEYS_BLOB_KERNELS || kind == KEYS_BLOB_PLACE) {
 		if (kind == KEYS_BLOB_DISK)
 			label = disk_name_label;
 		else if (kind == KEYS_BLOB_HOME)
 			label = home_name_label;
 		else if (kind == KEYS_BLOB_SHARE)
 			label = share_name_label;
-		else if (kind == KEYS_BLOB_SWAP)
-			label = swap_name_label;
 		else if (kind == KEYS_BLOB_KERNELS)
 			label = kernels_name_label;
 		else if (kind == KEYS_BLOB_PLACE)

@@ -14802,13 +14802,14 @@ install_loop(struct built *b)
 			}
 			ok = ok && n == BASE_IMAGES && named;
 			/*
-			 * No share: a blob a world all the same, each none;
-			 * and the swap's, A/B's and rescue's, one size too.
+			 * No share: a blob a world all the same, each none.
+			 * No swap key (64 bytes, sealed, as the store held
+			 * one): the monitor makes one each boot.
 			 */
 			ok = ok && store_blobs_of(store, KEYS_BLOB_NAME_LEN,
 			    KEYS_SHARE_BLOB_LEN + KEYS_BLOB_OVERHEAD) == 3 &&
 			    store_blobs_of(store, KEYS_BLOB_NAME_LEN,
-			    KEYS_SWAP_KEY_LEN + KEYS_BLOB_OVERHEAD) == 2;
+			    64 + KEYS_BLOB_OVERHEAD) == 0;
 			for (k = 0; ok && k < 3; k++) {
 				memset(buf, 1, KEYS_SHARE_BLOB_LEN);
 				ok = open_blob(store, master[k],
@@ -14851,32 +14852,6 @@ install_loop(struct built *b)
 			PASS();
 		else
 			FAILM("swmdata, an image or a root is wrong (a mode?)");
-
-		/*
-		 * The swap: one static key A/B and rescue hold, each world's
-		 * blob under its own master (rescue reads what A/B paged
-		 * out); the decoy none (KEYS_BLOB_SWAP).
-		 */
-		TEST("swap key: A/B's and rescue's one, the decoy none");
-		{
-			uint8_t	sk[3][KEYS_SWAP_KEY_LEN];
-			char	st[300], nm[KEYS_BLOB_NAME_LEN + 1], bp[600];
-
-			(void)snprintf(st, sizeof(st), "%s/images", smnt);
-			for (k = 0, ok = swm_up && named; ok && k < 2; k++)
-				ok = open_blob(st, master[k], KEYS_BLOB_SWAP,
-				    NULL, sk[k], sizeof(sk[k])) ==
-				    KEYS_SWAP_KEY_LEN;
-			ok = ok && memcmp(sk[0], sk[1], sizeof(sk[0])) == 0 &&
-			    keys_blob_name(master[2], KEYS_BLOB_SWAP, NULL,
-			    nm) == 0 && snprintf(bp, sizeof(bp), "%s/%s", st,
-			    nm) > 0 && access(bp, F_OK) != 0 && errno == ENOENT;
-			explicit_bzero(sk, sizeof(sk));
-		}
-		if (ok)
-			PASS();
-		else
-			FAILM("a swap key missing, not one, or the decoy's");
 
 		/*
 		 * The NICs (SWM_SYS, nic_sys): each world's record of the one

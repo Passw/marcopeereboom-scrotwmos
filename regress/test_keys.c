@@ -1642,11 +1642,6 @@ test_ab_slots(void)
 	tally_check(keys_blob_name(master, KEYS_BLOB_SHARE, "marco",
 	    db) == -1 &&
 	    db[0] == '\0', "ab: a user on the share name is refused");
-	/* sha512sum of 32 x 0x11 then "swm-swap-blob-name", first 8. */
-	tally_check(keys_blob_name(master, KEYS_BLOB_SWAP, NULL, db) == 0 &&
-	    strcmp(db, "8705679f16a981bb") == 0 && strcmp(db, nb) != 0 &&
-	    keys_blob_name(master, KEYS_BLOB_SWAP, "marco", db) == -1 &&
-	    db[0] == '\0', "ab: swap name KAT (no user), not the share's");
 	/* sha512sum of 32 x 0x11 then "swm-kernel-blob-name", first 8. */
 	tally_check(keys_blob_name(master, KEYS_BLOB_KERNELS, NULL, db) == 0 &&
 	    strcmp(db, "ce39b20d079e5087") == 0 && strcmp(db, nb) != 0 &&
@@ -2352,7 +2347,7 @@ main(void)
 	uint8_t			buf[KEYS_WRAP_WIRE_LEN];
 	uint8_t			id1[KEYS_ID_LEN], id2[KEYS_ID_LEN];
 
-	tally_plan(364);
+	tally_plan(363);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
