@@ -20,7 +20,7 @@
  *   swmtool vm start [--temp] <name>	run it (a temporary VM: -snapshot)
  *   swmtool vm stop <name>		QMP system_powerdown, then a kill
  *   swmtool vm restart <name>		stop, start
- *   swmtool vm list			name, state, pid, uptime, boot
+ *   swmtool vm list			name, state, pid, uptime, boot, mac, ip
  *   swmtool vm top			each VM's row, a second apart (vm_top.c)
  *   swmtool vm console <name>		its console on this terminal
  *   swmtool vm enable|disable <name>	autostart at boot, or not
@@ -54,12 +54,15 @@
 
 #include "installer/vm.h"
 #include "lib/libcompat/rw.h"
+#include "lib/libsession/net_nl.h"
 
 #include <sys/fsuid.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/utsname.h>
+
+#include <arpa/inet.h>
 
 #include <dirent.h>
 #include <err.h>
@@ -155,23 +158,22 @@ p_down(char *b, size_t n, const char *name, int temp)
 	(void)snprintf(b, n, "%s/" VM_SV_DOWN, dir);
 }
 
-/* name's YAML, read whole into *buf (malloc'd).  0, or -1 said. */
+/* name's YAML, read whole into *buf (malloc'd).  0, or -1 (errno). */
 static int
 yaml_read(const char *name, char **buf, size_t *len, char *file, size_t fn)
 {
 	ssize_t	r;
 	size_t	n = 0;
 	char	*b;
-	int	fd;
+	int	fd, e;
 
 	p_yaml(file, fn, name);
-	if ((fd = open(file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
-		warn("%s", file);
+	if ((fd = open(file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return (-1);
-	}
 	if ((b = malloc(VM_CONF_MAX + 1)) == NULL) {
-		warn("malloc");
+		e = errno;
 		(void)close(fd);
+		errno = e;
 		return (-1);
 	}
 	while (n <= VM_CONF_MAX &&
@@ -179,9 +181,10 @@ yaml_read(const char *name, char **buf, size_t *len, char *file, size_t fn)
 		if (r < 0) {
 			if (errno == EINTR)
 				continue;
-			warn("%s", file);
+			e = errno;
 			free(b);
 			(void)close(fd);
+			errno = e;
 			return (-1);
 		}
 		n += (size_t)r;
@@ -211,8 +214,10 @@ vm_argv_of(const char *name, int temp, struct vm_argv *a, int *snapshot)
 	size_t	len;
 	int	rc;
 
-	if (yaml_read(name, &buf, &len, file, sizeof(file)) != 0)
+	if (yaml_read(name, &buf, &len, file, sizeof(file)) != 0) {
+		warn("%s", file);
 		return (-1);
+	}
 	qemu_bin(qemu, sizeof(qemu));
 	memset(a, 0, sizeof(*a));
 	rc = vm_argv_make(qemu, name, temp, file, buf, len, a, snapshot, why,
@@ -955,21 +960,61 @@ vm_boot(const char *name)
 	return (errno == ENOENT ? "on" : "?");
 }
 
+/*
+ * name's MAC (vm_mac, its YAML's) into mac, and as list says it into s:
+ * "-" when it has none, "?" when its YAML is not read or no VM's.  1
+ * when it has one, else 0.
+ */
+static int
+vm_mac_of(const char *name, uint8_t mac[VM_MAC_LEN], char *s, size_t n)
+{
+	struct vm_argv	a;
+	char		file[PATH_MAX], why[512], *buf;
+	size_t		len;
+	int		snapshot, rc = -1;
+
+	memset(&a, 0, sizeof(a));
+	if (yaml_read(name, &buf, &len, file, sizeof(file)) == 0) {
+		if (vm_conf_parse(file, buf, len, &a, &snapshot, why,
+		    sizeof(why)) == 0)
+			rc = vm_mac(&a, mac);
+		free(buf);
+		vm_argv_free(&a);
+	}
+	if (rc == 1)
+		(void)snprintf(s, n, "%02x:%02x:%02x:%02x:%02x:%02x", mac[0],
+		    mac[1], mac[2], mac[3], mac[4], mac[5]);
+	else
+		(void)strlcpy(s, rc == 0 ? "-" : "?", n);
+	return (rc == 1);
+}
+
+/*
+ * A VM's address is its MAC's in lan0's neighbour table, read once, no
+ * packet sent: the guest's own ARP put it there (lan0_link.c's
+ * arp_accept), or the box's talk with it.  No lan0: none read.
+ */
 static int
 vm_list(void)
 {
 	struct vm_name	*names;
-	struct stat	 sb;
+	struct nl_link	 lan0;
+	struct nl_neigh	*nb = NULL;
 	enum vm_state	 st;
-	char		 up[32], pid[16];
+	uint8_t		 mac[VM_MAC_LEN];
+	char		 up[32], pid[16], ms[18], ip[INET_ADDRSTRLEN];
 	pid_t		 p;
 	time_t		 since;
-	int		 n, i;
+	int		 n, i, at, nn = 0, bridge;
 
 	if ((n = vm_scan(&names)) < 0)
 		return (1);
-	printf("%-*s %-5s %-8s %-7s %s\n", VM_NAME_MAX / 2, "name", "state",
-	    "pid", "uptime", "boot");
+	if ((bridge = nl_link_get("lan0", 0, &lan0) == 0) &&
+	    ((nb = calloc(NL_NEIGH_MAX, sizeof(*nb))) == NULL ||
+	    (nn = nl_neigh_dump(lan0.index, nb, NL_NEIGH_MAX)) < 0))
+		nn = 0;
+	printf("%-*s %-5s %-8s %-7s %-4s %-17s %s\n", VM_NAME_MAX / 2, "name",
+	    "state", "pid", "uptime", "boot", "mac", "ip");
 	for (i = 0; i < n; i++) {
 		if ((st = vm_state(names[i].s, &p, &since)) == VM_UP ||
 		    st == VM_TEMP) {
@@ -979,14 +1024,19 @@ vm_list(void)
 			(void)strlcpy(pid, "-", sizeof(pid));
 			(void)strlcpy(up, "-", sizeof(up));
 		}
-		printf("%-*s %-5s %-8s %-7s %s\n", VM_NAME_MAX / 2, names[i].s,
-		    st == VM_DOWN ? "down" : st == VM_TEMP ? "temp" :
-		    st == VM_UNKNOWN ? "?" : "up", pid, up,
-		    vm_boot(names[i].s));
+		(void)strlcpy(ip, "-", sizeof(ip));
+		if (vm_mac_of(names[i].s, mac, ms, sizeof(ms)) &&
+		    st != VM_DOWN && (at = nl_neigh_by_mac(nb, nn, mac)) >= 0)
+			(void)inet_ntop(AF_INET, &nb[at].addr, ip, sizeof(ip));
+		printf("%-*s %-5s %-8s %-7s %-4s %-17s %s\n", VM_NAME_MAX / 2,
+		    names[i].s, st == VM_DOWN ? "down" : st == VM_TEMP ?
+		    "temp" : st == VM_UNKNOWN ? "?" : "up", pid, up,
+		    vm_boot(names[i].s), ms, ip);
 	}
 	free(names);
+	free(nb);
 	/* No bridge: a Wi-Fi uplink, which a bridge cannot take. */
-	if (stat("/sys/class/net/lan0", &sb) != 0)
+	if (!bridge)
 		printf("lan0: none\n");
 	return (0);
 }

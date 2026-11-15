@@ -20,7 +20,8 @@
 /*
  * net_nl -- netlink messages built in a buffer and sent to the kernel,
  * no library: nftables' batches (net_nat.c), a link's state
- * (nl_link_get) and a generic family's id (nl_genl_family).
+ * (nl_link_get), its neighbours (nl_neigh_dump) and a generic family's
+ * id (nl_genl_family).
  */
 
 #include <net/if.h>			/* IFNAMSIZ */
@@ -120,5 +121,36 @@ int	 nl_link_parse(const struct nlmsghdr *h, struct nl_link *l);
 int	 nl_link_move(int fd, int index, int ns, const char *name);
 /* Link index up, or down, over the rtnetlink socket fd: 0, or -1. */
 int	 nl_link_up(int fd, int index, int up);
+/*
+ * Link index's IPv4 setting conf (IPV4_DEVCONF_*, linux/ip.h, its
+ * net.ipv4.conf sysctl) to value, over the rtnetlink socket fd: 0, or
+ * -1.  The link group hears the change: an RTM_NEWLINK of the link.
+ */
+int	 nl_link_inet_conf(int fd, int index, int conf, uint32_t value);
+
+/*
+ * An IPv4 neighbour as rtnetlink says it (RTM_NEWNEIGH): its link, its
+ * address, its MAC -- an entry with none (incomplete, failed) is no
+ * neighbour -- and the clock ticks since the kernel last updated it,
+ * UINT32_MAX when not said.
+ */
+#define NL_NEIGH_MAX	1024		/* gc_thresh3's default */
+struct nl_neigh {
+	int		index;
+	uint32_t	addr;			/* network order */
+	uint8_t		mac[NL_LINK_MAC];
+	uint32_t	age;
+};
+
+/* One message h into n: 0, or -1 when h is no IPv4 neighbour with a MAC. */
+int	 nl_neigh_parse(const struct nlmsghdr *h, struct nl_neigh *n);
+/*
+ * Link index's IPv4 neighbours, a dump, into v, max at most; none sent,
+ * the kernel's table read.  Bounded: a poll of 1 s a read and
+ * NL_DUMP_READS (net_nl.c) reads.  Their count, or -1.
+ */
+int	 nl_neigh_dump(int index, struct nl_neigh *v, int max);
+/* The newest of v's n neighbours with MAC mac: its index in v, or -1. */
+int	 nl_neigh_by_mac(const struct nl_neigh *v, int n, const uint8_t *mac);
 
 #endif

@@ -447,7 +447,7 @@ fi
 if awk -v p="${PID:-x}" '$1 == "t1" && $2 == "up" && $3 == p &&
     $4 ~ /^[0-9]+s$/ { ok = 1 } END { exit !ok }' "$W/list1.out" &&
     head -1 "$W/list1.out" |
-    grep -q '^name  *state  *pid  *uptime  *boot$'; then
+    grep -q '^name  *state  *pid  *uptime  *boot  *mac  *ip$'; then
 	pass "list: t1 up, its pid, an uptime"
 else
 	cat "$W/list1.out"

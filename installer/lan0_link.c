@@ -29,10 +29,19 @@
  * lan0, on any link gone, or when the socket overran.  No lan0, or no
  * NIC in it: nothing.  No link but lan0 is ever set.  Dead, runit starts
  * it again, and its start syncs.
+ *
+ * A VM's address, for swmtool vm list, is its MAC's in lan0's neighbour
+ * table, which holds a host only once the box has talked to it.  Each
+ * lan0 the sync finds (a new one, a new index) gets arp_accept 1: a
+ * guest's gratuitous ARP of its address -- dhcpcd's announce of its
+ * lease, NetworkManager's announce, OpenBSD's kernel's as dhcpleased
+ * adds the address -- is then an entry, its MAC and address.  The box
+ * sends nothing.  Set once a lan0: the change is lan0's news again.
  */
 
 #include <sys/socket.h>
 
+#include <linux/ip.h>			/* IPV4_DEVCONF_ARP_ACCEPT */
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 
@@ -56,6 +65,7 @@
 
 static int	lan0_index;		/* lan0 at the last sync; 0: none */
 static int	nic_index;		/* its NIC then; 0: none */
+static int	conf_index;		/* the lan0 given arp_accept; 0: none */
 
 /* lan0's port with lan0's MAC into nic: 0, or -1 (none). */
 static int
@@ -90,6 +100,12 @@ lan0_sync(int rq)
 	if (nl_link_get(LAN0, 0, &br) != 0)
 		return;
 	lan0_index = br.index;
+	if (br.index != conf_index) {
+		conf_index = br.index;
+		if (nl_link_inet_conf(rq, br.index, IPV4_DEVCONF_ARP_ACCEPT,
+		    1) != 0)
+			warn(LAN0 " arp_accept");
+	}
 	if (lan0_nic(&br, &nic) != 0)
 		return;
 	nic_index = nic.index;

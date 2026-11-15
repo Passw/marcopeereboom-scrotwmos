@@ -21,6 +21,7 @@
 #include <netinet/in.h>			/* htonl */
 #include <linux/genetlink.h>
 #include <linux/if_link.h>
+#include <linux/neighbour.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 
@@ -431,4 +432,146 @@ nl_link_up(int fd, int index, int up)
 	rv = nl_talk(fd, b, 1);
 	free(b);
 	return (rv);
+}
+
+/*
+ * IFLA_AF_SPEC's AF_INET, its IFLA_INET_CONF, the one setting: the kernel
+ * sets it as its sysctl does (inet_set_link_af).
+ */
+int
+nl_link_inet_conf(int fd, int index, int conf, uint32_t value)
+{
+	struct nlbuf		*b;
+	struct ifinfomsg	 ifi;
+	size_t			 spec, af, cnf;
+	int			 rv;
+
+	if ((b = calloc(1, sizeof(*b))) == NULL)
+		return (-1);
+	memset(&ifi, 0, sizeof(ifi));
+	ifi.ifi_family = AF_UNSPEC;
+	ifi.ifi_index = index;
+	nl_msg(b, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK, 1, &ifi,
+	    sizeof(ifi));
+	spec = nl_nest(b, IFLA_AF_SPEC);
+	af = nl_nest(b, AF_INET);
+	cnf = nl_nest(b, IFLA_INET_CONF);
+	nl_attr(b, (uint16_t)conf, &value, sizeof(value));
+	nl_nest_end(b, cnf);
+	nl_nest_end(b, af);
+	nl_nest_end(b, spec);
+	nl_msg_end(b);
+	rv = nl_talk(fd, b, 1);
+	free(b);
+	return (rv);
+}
+
+int
+nl_neigh_parse(const struct nlmsghdr *h, struct nl_neigh *n)
+{
+	const struct ndmsg	*ndm;
+	const struct rtattr	*a;
+	struct nda_cacheinfo	 ci;
+	int			 len, dst = 0, mac = 0;
+
+	memset(n, 0, sizeof(*n));
+	n->age = UINT32_MAX;
+	if (h->nlmsg_type != RTM_NEWNEIGH ||
+	    h->nlmsg_len < NLMSG_LENGTH(sizeof(*ndm)))
+		return (-1);
+	ndm = NLMSG_DATA(h);
+	if (ndm->ndm_family != AF_INET || ndm->ndm_ifindex <= 0)
+		return (-1);
+	n->index = ndm->ndm_ifindex;
+	len = (int)(h->nlmsg_len - NLMSG_LENGTH(sizeof(*ndm)));
+	for (a = (const struct rtattr *)((const uint8_t *)ndm +
+	    NLMSG_ALIGN(sizeof(*ndm))); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
+		switch (a->rta_type) {
+		case NDA_DST:
+			dst = RTA_PAYLOAD(a) == sizeof(n->addr);
+			if (dst)
+				memcpy(&n->addr, RTA_DATA(a), sizeof(n->addr));
+			break;
+		case NDA_LLADDR:
+			mac = RTA_PAYLOAD(a) == NL_LINK_MAC;
+			if (mac)
+				memcpy(n->mac, RTA_DATA(a), NL_LINK_MAC);
+			break;
+		case NDA_CACHEINFO:
+			if (RTA_PAYLOAD(a) >= sizeof(ci)) {
+				memcpy(&ci, RTA_DATA(a), sizeof(ci));
+				n->age = ci.ndm_updated;
+			}
+			break;
+		default:
+			break;
+		}
+	}
+	return (dst && mac ? 0 : -1);
+}
+
+/*
+ * A dump's reads: the kernel fills one at each, from its table, so a few
+ * hold NL_NEIGH_MAX; the cap only keeps a dump from going on for ever.
+ */
+#define NL_DUMP_READS	64
+
+int
+nl_neigh_dump(int index, struct nl_neigh *v, int max)
+{
+	static uint8_t	 r[32768];
+	struct nlbuf	 b;
+	struct ndmsg	 ndm;
+	struct nlmsghdr	*h;
+	struct pollfd	 p;
+	ssize_t		 n;
+	int		 fd, len, reads, got = 0, done = 0;
+
+	memset(&b, 0, sizeof(b));
+	memset(&ndm, 0, sizeof(ndm));
+	ndm.ndm_family = AF_INET;
+	ndm.ndm_ifindex = index;
+	nl_msg(&b, RTM_GETNEIGH, NLM_F_REQUEST | NLM_F_DUMP, 1, &ndm,
+	    sizeof(ndm));
+	nl_msg_end(&b);
+	if (b.over || (fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_ROUTE)) == -1)
+		return (-1);
+	if (send(fd, b.buf, b.len, 0) != (ssize_t)b.len) {
+		(void)close(fd);
+		return (-1);
+	}
+	p.fd = fd;
+	p.events = POLLIN;
+	for (reads = 0; done == 0 && reads < NL_DUMP_READS; reads++) {
+		if (poll(&p, 1, 1000) != 1 ||
+		    (n = recv(fd, r, sizeof(r), MSG_TRUNC)) <= 0 ||
+		    (size_t)n > sizeof(r))
+			break;
+		len = (int)n;
+		for (h = (struct nlmsghdr *)r; done == 0 && NLMSG_OK(h, len);
+		    h = NLMSG_NEXT(h, len)) {
+			if (h->nlmsg_type == NLMSG_DONE)
+				done = 1;
+			else if (h->nlmsg_type == NLMSG_ERROR)
+				done = -1;
+			else if (got < max && nl_neigh_parse(h, &v[got]) == 0 &&
+			    v[got].index == index)
+				got++;
+		}
+	}
+	(void)close(fd);
+	return (done == 1 ? got : -1);
+}
+
+int
+nl_neigh_by_mac(const struct nl_neigh *v, int n, const uint8_t *mac)
+{
+	int	i, at = -1;
+
+	for (i = 0; i < n; i++)
+		if (memcmp(v[i].mac, mac, NL_LINK_MAC) == 0 &&
+		    (at == -1 || v[i].age < v[at].age))
+			at = i;
+	return (at);
 }

@@ -84,7 +84,7 @@
 #define VM_SEED_ID	16		/* the id's random bytes */
 #define VM_KEYS_MAX	65536		/* authorized_keys' bytes */
 #define VM_DISK_MAX	15		/* a disk size: 20G */
-#define VM_MAC_LEN	18		/* 52:54:00:xx:xx:xx, NUL ended */
+#define VM_MAC_STR	18		/* 52:54:00:xx:xx:xx, NUL ended */
 #define VM_MAC_TRIES	256
 #define VM_USER_MAX	32
 #define VM_PASS_LEN	20		/* a new password's letters */
@@ -326,7 +326,7 @@ text_load(struct vm_text *t, const char *self)
  * ...) when t has the one before.  Added to t.  0, or -1 said.
  */
 static int
-mac_new(struct vm_text *t, const char *name, char mac[VM_MAC_LEN])
+mac_new(struct vm_text *t, const char *name, char mac[VM_MAC_STR])
 {
 	uint8_t	d[SHA256_LEN];
 	char	s[VM_NAME_MAX + 16];
@@ -338,7 +338,7 @@ mac_new(struct vm_text *t, const char *name, char mac[VM_MAC_LEN])
 		else
 			(void)snprintf(s, sizeof(s), "%s#%d", name, i);
 		sha256(s, strlen(s), d);
-		(void)snprintf(mac, VM_MAC_LEN, "52:54:00:%02x:%02x:%02x",
+		(void)snprintf(mac, VM_MAC_STR, "52:54:00:%02x:%02x:%02x",
 		    d[0], d[1], d[2]);
 		if (strcasestr(t->b, mac) == NULL)
 			return (text_add(t, mac, strlen(mac)));
@@ -821,7 +821,7 @@ vm_create(const char *name, const char *image, const char *size,
 	struct stat	 sb;
 	char		 img[PATH_MAX], frag[PATH_MAX], qcow[PATH_MAX];
 	char		 drv[PATH_MAX], dev[96], head[160], why[512];
-	char		 mac[VM_MAC_LEN], dsize[VM_DISK_MAX + 1], *pass = NULL;
+	char		 mac[VM_MAC_STR], dsize[VM_DISK_MAX + 1], *pass = NULL;
 	char		 vars[PATH_MAX], vf[128];
 	const char	*argv[] = { "qemu-img", "create", "-q", "-f", "qcow2",
 	    "-F", "qcow2", "-b", img, qcow, dsize, NULL };
@@ -921,13 +921,13 @@ out:
  */
 static char *
 clone_value(const char *v, const char *src, const char *dst,
-    struct vm_text *t, char mac[VM_MAC_LEN], int has[3])
+    struct vm_text *t, char mac[VM_MAC_STR], int has[3])
 {
 	static const char *const	ext[] = { ".qcow2", ".seed.img",
 	    ".vars.fd" };
 	FILE				*f;
 	const char			*s, *e;
-	char				*b = NULL, p[PATH_MAX], m[VM_MAC_LEN];
+	char				*b = NULL, p[PATH_MAX], m[VM_MAC_STR];
 	size_t				 len, k, i, n;
 	int				 hit;
 
@@ -962,7 +962,7 @@ clone_value(const char *v, const char *src, const char *dst,
 				return (NULL);
 			}
 			if (mac[0] == '\0')
-				(void)strlcpy(mac, m, VM_MAC_LEN);
+				(void)strlcpy(mac, m, VM_MAC_STR);
 			(void)fprintf(f, "mac=%s", m);
 		} else if (!hit)
 			(void)fwrite(s, 1, k, f);
@@ -985,7 +985,7 @@ vm_clone(const char *src, const char *dst)
 	struct stat	 sb;
 	enum vm_state	 st;
 	char		 from[PATH_MAX], qcow[PATH_MAX], yaml[PATH_MAX];
-	char		 drv[PATH_MAX], head[128], mac[VM_MAC_LEN], *nv;
+	char		 drv[PATH_MAX], head[128], mac[VM_MAC_STR], *nv;
 	char		 vars[PATH_MAX];
 	const char	*argv[] = { "qemu-img", "convert", "-q", "-O", "qcow2",
 	    from, qcow, NULL };

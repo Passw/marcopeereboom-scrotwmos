@@ -718,3 +718,68 @@ out:
 	vm_argv_free(&y);
 	return (rc);
 }
+
+/* Two hex digits at s into *b: 0, or -1. */
+static int
+hex2(const char *s, uint8_t *b)
+{
+	int	i, d;
+
+	*b = 0;
+	for (i = 0; i < 2; i++) {
+		if (s[i] >= '0' && s[i] <= '9')
+			d = s[i] - '0';
+		else if (s[i] >= 'a' && s[i] <= 'f')
+			d = s[i] - 'a' + 10;
+		else if (s[i] >= 'A' && s[i] <= 'F')
+			d = s[i] - 'A' + 10;
+		else
+			return (-1);
+		*b = (uint8_t)(*b << 4 | d);
+	}
+	return (0);
+}
+
+/*
+ * A MAC at s as qemu takes it, six pairs of hex digits, a ':' or '-'
+ * between, its end the word's or a ','.  0, or -1.
+ */
+static int
+mac_parse(const char *s, uint8_t mac[VM_MAC_LEN])
+{
+	int	i;
+
+	for (i = 0; i < VM_MAC_LEN; i++, s += 3)
+		if (hex2(s, &mac[i]) != 0 || (i < VM_MAC_LEN - 1 ?
+		    s[2] != ':' && s[2] != '-' : s[2] != ',' && s[2] != '\0'))
+			return (-1);
+	return (0);
+}
+
+/*
+ * Each -device's and -nic's value, its key=value parts: a ',' ends one,
+ * ",," is a comma in a value (qemu's).
+ */
+int
+vm_mac(const struct vm_argv *a, uint8_t mac[VM_MAC_LEN])
+{
+	const char	*w;
+	size_t		 i, j;
+	int		 at;
+
+	for (i = 0; i + 1 < a->n; i++) {
+		if (strcmp(a->v[i], "-device") != 0 &&
+		    strcmp(a->v[i], "-nic") != 0)
+			continue;
+		w = a->v[i + 1];
+		for (j = 0, at = 1; w[j] != '\0'; j++) {
+			if (at && strncmp(w + j, "mac=", 4) == 0)
+				return (mac_parse(w + j + 4, mac) == 0 ? 1 :
+				    -1);
+			at = w[j] == ',' && w[j + 1] != ',';
+			if (w[j] == ',' && !at)
+				j++;
+		}
+	}
+	return (0);
+}

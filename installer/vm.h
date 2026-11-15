@@ -120,6 +120,13 @@ int		 vm_map_merge(struct vm_map *m, const char *file,
 /* m as YAML, head (NULL: none) first: malloc'd, NUL ended; NULL: memory. */
 char		*vm_map_yaml(const struct vm_map *m, const char *head);
 
+/*
+ * A VM's MAC: the first mac= of a -device or -nic in a, the YAML's words
+ * (vm_conf_parse), into mac.  1; 0, none; -1, not a MAC.
+ */
+#define VM_MAC_LEN	6
+int	vm_mac(const struct vm_argv *a, uint8_t mac[VM_MAC_LEN]);
+
 /* What a QMP message is (vm_qmp.c). */
 enum qmp_kind {
 	QMP_BAD = 0,

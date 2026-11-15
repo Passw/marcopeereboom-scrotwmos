@@ -62,7 +62,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_ga
 	$(B)/test_guru_set \
 	$(B)/test_conflex $(B)/test_answer \
 	$(B)/test_plan \
-	$(B)/test_disk $(B)/test_execute $(B)/test_vm_conf $(B)/test_vm_top $(B)/test_vm_image_fedora $(B)/test_vm_image_openbsd $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
+	$(B)/test_disk $(B)/test_execute $(B)/test_vm_conf $(B)/test_vm_addr $(B)/test_vm_top $(B)/test_vm_image_fedora $(B)/test_vm_image_openbsd $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
 	$(B)/test_media_done $(B)/test_tpm2
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_dom0_floor $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_netfw $(B)/test_net_wifi $(B)/test_mon_wifi $(B)/test_gpu_top $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_qz $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
@@ -324,6 +324,13 @@ $(B)/test_vm_image_openbsd: ../installer/vm_recipe_openbsd.c \
     test_vm_image_openbsd.sigshort test_vm_image_openbsd.json \
     test_vm_image_openbsd.uefi test_vm_image_openbsd.bios
 $(B)/test_vm_image_openbsd: private CFLAGS += -D_GNU_SOURCE $(UBSAN) -DTEST_DIR=\"$(CURDIR)\"
+
+# swmtool vm list's MAC and address: a YAML's MAC (vm_conf.c), the
+# kernel's neighbour messages (net_nl.c) made here, a MAC's newest.
+$(B)/test_vm_addr: ../installer/vm_conf.c ../lib/libsession/net_nl.c \
+    ../installer/vm.h ../lib/libsession/net_nl.h
+$(B)/test_vm_addr: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
+$(B)/test_vm_addr: private LDLIBS += -lyaml
 
 # swmtool vm top's numbers and screen (vm_fmt.c) on fake /proc lines and
 # recorded query-blockstats replies (vm_qmp.c), its taps (vm_net.c) on a
@@ -2041,6 +2048,7 @@ SUITES = test_tally \
 	test_disk \
 	test_execute \
 	test_vm_conf \
+	test_vm_addr \
 	test_vm_top \
 	test_vm_image_fedora \
 	test_vm_seed_fedora \
@@ -2407,6 +2415,12 @@ $(OK)/test_vm_seed_openbsd: test_vm_seed_openbsd.sh tally.sh \
     ../installer/vm_image_openbsd/swmseed-openbsd.sh | $(OK)
 	@echo "=== Running the OpenBSD image's seed script (sandbox root, seed) ==="
 	@sh test_vm_seed_openbsd.sh ../installer/vm_image_openbsd/swmseed-openbsd.sh
+	@echo ""
+	@touch $@
+
+$(OK)/test_vm_addr: $(B)/test_vm_addr | $(OK)
+	@echo "=== Running swmtool vm list's MAC and address (YAML, neighbour messages) ==="
+	@$(B)/test_vm_addr
 	@echo ""
 	@touch $@
 
@@ -3582,7 +3596,7 @@ swmtool-proof: $(LIBKEYS) swmtool-nokey
 # runs only the suites whose inputs changed since they passed: each
 # stamp's prerequisites are what its suite runs and reads.
 ROOT_OK = $(OK)/root
-ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_net_dhcp_wire test_dhcp_link test_media_dhcp test_byol_dhcp test_byol_lan0 test_vm_boot test_vm_image test_swm_ntp_live test_dmcrypt test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
+ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_net_dhcp_wire test_dhcp_link test_media_dhcp test_byol_dhcp test_byol_lan0 test_vm_boot test_vm_image test_vm_addr_ns test_swm_ntp_live test_dmcrypt test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
 ROOT_OKS = $(addprefix $(ROOT_OK)/,$(ROOT_SUITES))
 $(ROOT_OK):
 	mkdir -p $@
@@ -3732,6 +3746,13 @@ $(ROOT_OK)/test_byol_lan0: $(B)/runbox test_byol_lan0.sh tally.sh $(B)/dhcp_serv
     $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
 	@echo "=== Running byol's bridge lan0 (fill byol-lan0, its dhcpcd conf) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_byol_lan0.sh $(B)
+	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_vm_addr_ns: $(B)/runbox test_vm_addr_ns.sh tally.sh $(B)/dhcp_serve \
+    $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
+	@echo "=== Running swmtool vm list's MAC and address (lan0, dhcpcd, a gratuitous ARP) ==="
+	@$(BOX) env FAIL_ON_SKIP=1 sh test_vm_addr_ns.sh $(B)
 	@echo ""
 	@touch $@
 

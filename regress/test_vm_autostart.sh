@@ -124,7 +124,8 @@ boot() {
 	awk -v n="$2" '$1 == n { print $5 }' "$1"
 }
 
-if head -1 "$W/list.out" | grep -q '^name  *state  *pid  *uptime  *boot$' &&
+if head -1 "$W/list.out" |
+    grep -q '^name  *state  *pid  *uptime  *boot  *mac  *ip$' &&
     [ "$(boot "$W/list.out" en)" = on ]; then
 	pass "on: linked, no down file"
 else
