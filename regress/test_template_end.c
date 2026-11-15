@@ -194,27 +194,29 @@ unstage(void)
 		printf("  left %s: %s\n", tree, strerror(errno));
 }
 
-/* The volume tool, from rootfs, to img: 0 or -1. */
+/* make volume, from rootfs, to img: 0 or -1. */
 static int
 volume(const char *rootfs)
 {
-	char			 vlog[PATH_MAX], tool[PATH_MAX];
-	char			*argv[6], *envp[2];
+	char			 vlog[PATH_MAX];
+	char			*argv[9], *envp[2];
 	struct e2e_child	 c;
 	pid_t			 pid;
 	int			 fd, st = -1;
 
-	(void)snprintf(tool, sizeof(tool), "%s/scripts/mkvolume.sh", root);
-	(void)snprintf(vlog, sizeof(vlog), "%s/mkvolume.log", dir);
+	(void)snprintf(vlog, sizeof(vlog), "%s/volume.log", dir);
 	if ((fd = open(vlog, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
 	    0644)) == -1)
 		return (-1);
 	argv[0] = (char *)"/bin/sh";
-	argv[1] = tool;
-	argv[2] = (char *)rootfs;
-	argv[3] = img;
-	argv[4] = (char *)"2G";
-	argv[5] = NULL;
+	argv[1] = (char *)"-c";
+	argv[2] = (char *)E2E_MAKE_VOLUME;
+	argv[3] = (char *)"sh";
+	argv[4] = root;
+	argv[5] = (char *)rootfs;
+	argv[6] = img;
+	argv[7] = (char *)"2G";
+	argv[8] = NULL;
 	envp[0] = (char *)"PATH=/usr/sbin:/usr/bin:/sbin:/bin";
 	envp[1] = NULL;
 	memset(&c, 0, sizeof(c));
@@ -229,7 +231,7 @@ volume(const char *rootfs)
 		while (waitpid(pid, &st, 0) == -1 && errno == EINTR)
 			;
 	if (pid <= 0 || !WIFEXITED(st) || WEXITSTATUS(st) != 0) {
-		printf("    the volume tool failed; its log %s\n", vlog);
+		printf("    make volume failed; its log %s\n", vlog);
 		return (-1);
 	}
 	/* The launcher opens it as the session's uid; the dir passable. */
@@ -418,7 +420,7 @@ main(int argc, char *argv[])
 		(void)unlink(img);
 		(void)unlink(conf);
 		(void)unlink(logp);
-		(void)snprintf(exe, sizeof(exe), "%s/mkvolume.log", dir);
+		(void)snprintf(exe, sizeof(exe), "%s/volume.log", dir);
 		(void)unlink(exe);
 		(void)rmdir(rundir);
 		if (rmdir(dir) != 0)

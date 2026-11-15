@@ -219,7 +219,7 @@ session_reach_net(int reach)
  * A container's LANG when its config sets none (child_build_envp).
  * C.UTF-8 is the one UTF-8 locale every rootfs has with nothing
  * generated (glibc builds it in, musl has no other), and the one a VM
- * volume gets when nothing asks for another (mkvolume.sh).
+ * volume gets when nothing asks for another (make volume).
  */
 #define SESSION_DEFAULT_LANG	"C.UTF-8"
 /* A child's envp: the caller's entries, PATH, XDG, SHELL, LANG, HOME, NULL. */

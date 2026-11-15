@@ -304,7 +304,6 @@ static struct {
 	char		 bulkd[PATH_MAX];
 	char		 dnsd[PATH_MAX];
 	char		 ntpd[PATH_MAX];
-	char		 mkvol[PATH_MAX];
 	struct e2e_op	 op;
 	uid_t		 swm_uid;		/* _swm, the compositor's */
 	uint8_t		 master[KEYS_MASTER_LEN];	/* the run's world's */
@@ -1329,7 +1328,7 @@ volumes(void)
 	};
 	struct e2e_child	 c;
 	char			 img[PATH_MAX], lp[PATH_MAX];
-	char			*argv[6], *envp[4], bufs[1][PATH_MAX + 32];
+	char			*argv[9], *envp[4], bufs[1][PATH_MAX + 32];
 	size_t			 i;
 	pid_t			 pid;
 	int			 fd, st;
@@ -1342,11 +1341,14 @@ volumes(void)
 		if ((fd = run_file(lp, 0)) == -1)
 			return (-1);
 		argv[0] = (char *)"/bin/sh";
-		argv[1] = V.mkvol;
-		argv[2] = V.rootfs;
-		argv[3] = img;
-		argv[4] = (char *)"4G";
-		argv[5] = NULL;
+		argv[1] = (char *)"-c";
+		argv[2] = (char *)E2E_MAKE_VOLUME;
+		argv[3] = (char *)"sh";
+		argv[4] = V.root;
+		argv[5] = V.rootfs;
+		argv[6] = img;
+		argv[7] = (char *)"4G";
+		argv[8] = NULL;
 		op_env(envp, bufs, NULL, NULL);
 		memset(&c, 0, sizeof(c));
 		c.argv = argv;
@@ -1360,7 +1362,7 @@ volumes(void)
 		if (pid > 0)
 			(void)waitpid(pid, &st, 0);
 		if (pid <= 0 || !WIFEXITED(st) || WEXITSTATUS(st) != 0) {
-			printf("    the volume tool failed; its log %s\n", lp);
+			printf("    make volume failed; its log %s\n", lp);
 			return (-1);
 		}
 		if (strcmp(vs[i].n, SW2) == 0 && stub_link(img) != 0) {
@@ -3921,8 +3923,6 @@ main(int argc, char *argv[])
 	(void)snprintf(V.dnsd, sizeof(V.dnsd), "%s/build/regress/dns_serve",
 	    V.root);
 	(void)snprintf(V.ntpd, sizeof(V.ntpd), "%s/build/regress/ntp_serve",
-	    V.root);
-	(void)snprintf(V.mkvol, sizeof(V.mkvol), "%s/scripts/mkvolume.sh",
 	    V.root);
 	/*
 	 * The kept directory, root's and readable, made first: what the run

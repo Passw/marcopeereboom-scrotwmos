@@ -34,8 +34,8 @@
  * It is stated once, here beside the reader that enforces it: the
  * reader refuses a longer value rather than shortening it, so a
  * writer that accepted more would build a volume the guest boots with
- * no LANG at all.  scripts/mkvolume.sh carries the same number and
- * regress/test_mkvolume.sh asserts the two still agree.
+ * no LANG at all.  mk/volume.mk carries the same number and
+ * regress/test_volume.sh asserts the two still agree.
  */
 #define CONF_LOCALE_MAX		64
 

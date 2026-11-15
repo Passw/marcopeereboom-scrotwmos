@@ -318,4 +318,11 @@ int	e2e_run(const char *const argv[]);
 #define E2E_WATCH_DIR	"/run/scrotwmos-regress"
 int	e2e_watch(const char *, int, int (*)(int, char **), int, char **);
 
+/*
+ * make volume (mk/volume.mk) for a test that runs as root, as /bin/sh's
+ * -c with "sh", the tree, the rootfs, the volume and its size after it.
+ */
+#define E2E_MAKE_VOLUME	"exec make -s -f \"$1/mk/volume.mk\" volume " \
+	"ROOTFS=\"$2\" VOLUME=\"$3\" VOLUME_SIZE=\"$4\" VOLUME_SUDO="
+
 #endif /* REGRESS_E2E_H */

@@ -18,7 +18,7 @@
  * test_modules — the agent's module-list parser, on every shape of
  * list: with and without a final newline, blank lines, an empty list,
  * one-character lines, and more lines than the agent will honour.
- * mkguestrd writes every line with a newline, which is why the bug
+ * make guestrd writes every line with a newline, which is why the bug
  * this proves against (the last byte of an unterminated last line
  * dropped) never showed in a boot.
  */

@@ -1790,7 +1790,7 @@ measure-files:
 
 # The measure's guest volume: the test page (vm_d0.html), the browsers'
 # settings beside it, vm_color_client and gl_probe in the root ROOT, then its
-# volume VOL made again from it (scripts/mkvolume.sh), as root.
+# volume VOL made again from it (make volume).
 measure-volume: $(B)/vm_color_client $(B)/gl_probe
 	@[ -n "$(ROOT)" ] && [ -n "$(VOL)" ] && [ -f "$(ROOT)/etc/os-release" ] || \
 	    { echo "measure-volume: ROOT=<a guest root> VOL=<its volume>" >&2; \
@@ -1801,8 +1801,9 @@ measure-volume: $(B)/vm_color_client $(B)/gl_probe
 	sudo -n install -D -m 0755 $(B)/vm_color_client \
 	    $(ROOT)/usr/local/bin/vm_color_client
 	sudo -n install -D -m 0755 $(B)/gl_probe $(ROOT)/usr/local/bin/gl_probe
-	sudo -n env MKVOLUME_REBUILD=1 sh ../scripts/mkvolume.sh $(ROOT) \
-	    $(VOL) $${VOLSIZE:-8G}
+	rm -f $(VOL)
+	$(MAKE) -C .. volume ROOTFS=$(abspath $(ROOT)) VOLUME=$(abspath $(VOL)) \
+	    VOLUME_SIZE=$${VOLSIZE:-8G}
 
 # What the card probes run as root on the host (regress/ada_hold.sh and
 # its callers).
@@ -2199,7 +2200,7 @@ SUITES = test_tally \
 	test_count \
 	test_modules \
 	test_osrelease \
-	test_mkguestrd \
+	test_guestrd \
 	test_rootfs
 OKS = $(addprefix $(OK)/,$(SUITES)) $(X86_OKS) $(OK)/cover
 
@@ -3194,9 +3195,9 @@ $(OK)/test_osrelease: $(B)/test_osrelease | $(OK)
 	@echo ""
 	@touch $@
 
-$(OK)/test_mkguestrd: test_mkguestrd.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
-	@echo "=== Running initramfs builder tests ==="
-	@sh test_mkguestrd.sh
+$(OK)/test_guestrd: test_guestrd.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
+	@echo "=== Running make guestrd tests ==="
+	@sh test_guestrd.sh
 	@echo ""
 	@touch $@
 
@@ -3441,8 +3442,8 @@ check-vm: $(B)/runbox $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_se
     $(B)/vm_color_client $(B)/win_copy $(B)/pci_client $(B)/panic_client \
     vmm-pcitest $(B)/trunk_echo $(B)/trunk_bench \
     $(B)/vgfx_fake_static $(B)/jail_probe $(B)/gfxvm_kill
-	@echo "=== Running volume tool tests ==="
-	@$(BOXU) sh test_mkvolume.sh
+	@echo "=== Running make volume tests ==="
+	@$(BOXU) sh test_volume.sh
 	@echo ""
 	@echo "=== Running VM session tests ==="
 	@ROOTFS=$(ROOTFS) $(BOXU) sh test_vm_session.sh $(BUILDDIR)/bin/swm-wl/swm-wl

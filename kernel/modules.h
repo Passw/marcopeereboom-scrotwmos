@@ -16,7 +16,7 @@
 
 /*
  * The module list an initramfs carries for the agent: one path per
- * line, in load order, as mkguestrd writes it.  The parser is its own
+ * line, in load order, as make guestrd writes it.  The parser is its own
  * file so a host test can hand it every shape of list; the agent
  * (init.c) only ever sees the one the archive brought.
  */

@@ -25,7 +25,7 @@
 # One root serves any number of sessions and both tiers: a container
 # binds it from the roots' store, /srv/<label>, root's, so no tree a user
 # can write steers the launcher; the VM tier makes a disk of it
-# (scripts/mkvolume.sh).  The launcher makes nothing in a root, so its
+# (make volume).  The launcher makes nothing in a root, so its
 # mount points are made here.
 #
 # Each step is a target; its stamp is in ROOTFS_STAMPS, outside the

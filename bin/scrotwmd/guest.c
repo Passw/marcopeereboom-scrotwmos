@@ -326,7 +326,7 @@ read_line(const char *file, char *buf, size_t len)
  * The modules the initramfs brought, when it brought any, from one of
  * its lists: a host kernel is modular, and our devices are files
  * under /lib/modules until they are inserted (MODULES_LIST,
- * mkguestrd's); our own blob has every driver built in but NVIDIA's
+ * make guestrd's); our own blob has every driver built in but NVIDIA's
  * and nouveau, their modules, the DRM helpers first, for a VM with a
  * whole NVIDIA GPU (MODULES_GPU, read when the VMM gave the gpu-fw
  * archive, that GPU's sign; nouveau last, the GPU already NVIDIA's, so
@@ -390,7 +390,7 @@ modules_load(const char *list)
 				continue;
 			}
 			/*
-			 * A plain ELF is inserted as it is, and mkguestrd
+			 * A plain ELF is inserted as it is, and make guestrd
 			 * packs nothing else; anything else is handed to
 			 * the kernel to unpack, if it speaks the format.
 			 */

@@ -570,11 +570,10 @@ else
 	# (bin/scrotwmd/main.c, spawn_build_envp).  On a volume of ROOTFS,
 	# a spawned env shows it.
 	VOL="$WORK/root.vol"
-	if [ ! -d "$ROOTFS" ] || ! sudo -n sh "$ROOT/scripts/mkvolume.sh" \
-	    "$ROOTFS" "$VOL" 4G > "$WORK/vol.log" 2>&1; then
+	if [ ! -d "$ROOTFS" ] || ! make_volume "$ROOTFS" "$VOL" 4G \
+	    > "$WORK/vol.log" 2>&1; then
 		skip_note "the root's programs on Venus: no volume of $ROOTFS" 3
 	else
-		sudo -n chown "$(id -u)" "$VOL"
 		agent_venus root "-D \"$VOL\"" env \
 		    "MESA_LOADER_DRIVER_OVERRIDE="
 		T="the root's programs on Venus through the gfx VM"

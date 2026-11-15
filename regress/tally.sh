@@ -364,16 +364,25 @@ guest_blob() {
 }
 
 # guest_disk <name> <uid>: DISK, a guest's disk made once from $ROOTFS
-# by the volume tool in VOLDIR, a fresh build/regress/<name>.XXXXXX.
+# by make volume in VOLDIR, a fresh build/regress/<name>.XXXXXX.
 # A flipped VM runs as its session_uid and the monitor opens the disk as
 # that uid, so the disk is uid's and VOLDIR (mktemp makes it 0700) and
 # every directory above it up to / must let others through: a 0700
 # home is a skip, not a confusing boot failure.  (Not sudo -u: a box's
-# sudoers may forbid an arbitrary uid.)  $WORKDIR keeps the tool's log.
+# sudoers may forbid an arbitrary uid.)  $WORKDIR keeps make's log.
 # A scratch directory of this run's, $1.<pid>.XXXXXX, the pid the
 # script's: sweep_dead takes one only once its run is gone.
 run_dir() {
 	mktemp -d "$1.$$.XXXXXX"
+}
+
+# make_volume <rootfs> <volume> <size> [VAR=value ...]: make volume
+# (mk/volume.mk), its own graph and none of the calling make's flags.
+make_volume() {
+	_mv_r=$1 _mv_v=$2 _mv_s=$3
+	shift 3
+	MAKEFLAGS= MAKELEVEL= make -s -f "$ROOT/mk/volume.mk" volume \
+	    ROOTFS="$_mv_r" VOLUME="$_mv_v" VOLUME_SIZE="$_mv_s" "$@"
 }
 
 # What a run killed outright (no trap fires on -9) left at $1.<pid>.*,
@@ -402,10 +411,9 @@ guest_disk() {
 	mkdir -p "$ROOT/build/regress"
 	VOLDIR=$(run_dir "$ROOT/build/regress/$1")
 	DISK="$VOLDIR/disk.img"
-	sudo -n sh "$ROOT/scripts/mkvolume.sh" "$ROOTFS" "$DISK" 4G \
-	    > "$WORKDIR/mkvolume.log" 2>&1 || {
-		sed 's/^/    /' "$WORKDIR/mkvolume.log"
-		skip "the volume tool failed"
+	make_volume "$ROOTFS" "$DISK" 4G > "$WORKDIR/volume.log" 2>&1 || {
+		sed 's/^/    /' "$WORKDIR/volume.log"
+		skip "make volume failed"
 	}
 	sudo -n chown "$2:$2" "$DISK" || skip "cannot own the disk"
 	chmod 0755 "$VOLDIR"

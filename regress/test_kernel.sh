@@ -3,7 +3,7 @@
 # says hello, tampering and unknown flavors are refused; then swm-vmm
 # end to end — bus wire, halt, deadline, pixel window, disk, the -k
 # path on the blob itself — and the host's own kernel direct-loaded
-# with mkguestrd's initramfs.  qemu stands in only where swm-vmm
+# with make guestrd's initramfs.  qemu stands in only where swm-vmm
 # cannot run.
 #
 # usage: sh test_kernel.sh [blobdir]
@@ -1016,16 +1016,16 @@ else
 	# ── the host's own kernel ────────────────────────────────────────
 	#
 	# Not our blob: the kernel the host runs, as it is on /boot, with
-	# the initramfs mkguestrd builds from our agent and the host's
+	# the initramfs make guestrd builds from our agent and the host's
 	# modules.  It finds the serial port and our devices through the
 	# ACPI tables, inserts the modules, mounts the disk, and counts —
 	# the same proof as the blob's, on the kernel a real VM boots.
-	# Needs the kernel readable, its modules, modprobe, mkfs.xfs, and
-	# zstd where the modules are packed with it.
+	# Needs the kernel readable, its modules, modprobe, mkfs.xfs, cpio,
+	# and zstd where the modules are packed with it.
 	HOSTK="/boot/vmlinuz-$(uname -r)"
 	HOSTMODS="/lib/modules/$(uname -r)"
 	_tools=1
-	for _t in mkfs.xfs modprobe; do
+	for _t in mkfs.xfs modprobe cpio; do
 		command -v "$_t" > /dev/null 2>&1 || _tools=0
 	done
 	if [ -d "$HOSTMODS" ] && \
@@ -1034,11 +1034,13 @@ else
 		_tools=0
 	fi
 	if [ ! -r "$HOSTK" ] || [ ! -d "$HOSTMODS" ] || [ "$_tools" -ne 1 ]; then
-		skip_note "host kernel $HOSTK, its modules, mkfs.xfs, modprobe or zstd missing" 10
-	elif ! sh "$ROOT/scripts/mkguestrd.sh" "$HOSTK" "$ROOT/build/agent/scrotwmd" \
-	    "$WORK/guest.cpio" > "$WORK/mkguestrd.log" 2>&1; then
-		sed 's/^/    /' "$WORK/mkguestrd.log" | tail -5
-		fail "mkguestrd could not build the host kernel's initramfs"
+		skip_note "host kernel $HOSTK, its modules, mkfs.xfs, modprobe, cpio or zstd missing" 10
+	elif ! MAKEFLAGS= MAKELEVEL= make -s -f "$ROOT/mk/guestrd.mk" guestrd \
+	    GUESTRD_KERNEL="$HOSTK" GUESTRD_AGENT="$ROOT/build/agent/scrotwmd" \
+	    GUESTRD="$WORK/guest.cpio" GUESTRD_STAMPS="$WORK/guestrd" \
+	    > "$WORK/guestrd.log" 2>&1; then
+		sed 's/^/    /' "$WORK/guestrd.log" | tail -5
+		fail "make guestrd could not build the host kernel's initramfs"
 		fail "host kernel: the record: not reached"
 		fail "host kernel: the console: not reached"
 		fail "host kernel: the agent boots: not reached"
@@ -1052,7 +1054,7 @@ else
 		# What the builder resolved, from its own word; the agent's
 		# count must match it, and the kernel's own lines must show
 		# the disk the modules brought.
-		_want=$(sed -n 's/^mkguestrd: .* modules://p' "$WORK/mkguestrd.log" | \
+		_want=$(sed -n 's/^guestrd: .* modules://p' "$WORK/guestrd.log" | \
 		    wc -w | tr -d ' ')
 		truncate -s 512M "$WORK/hostdisk.img"
 		mkfs.xfs -q "$WORK/hostdisk.img" > "$WORK/mkfs-host.log" 2>&1 || \
@@ -1113,16 +1115,16 @@ else
 			    "$WORK/vmm-host1.txt" | sed 's/^/    /'
 			fail "host kernel: the console is not ttyS0"
 		fi
-		# mkguestrd was given only the kernel file; the archive it
+		# make guestrd was given only the kernel file; the archive it
 		# built must name the running kernel, and the agent under it
-		# must find no skew and insert every module on the builder's
+		# must find no skew and insert every module on the build's
 		# list.  That the version came from the header and not from
-		# uname is test_mkguestrd's decoy case.
-		if grep -q "for $(uname -r)," "$WORK/mkguestrd.log" && \
+		# uname is test_guestrd's decoy case.
+		if grep -q "for $(uname -r)," "$WORK/guestrd.log" && \
 		    grep -q "^vmm [0-9][0-9]*| guest-std modules $_want loaded for $(uname -r)" \
 		    "$WORK/vmm-host1.txt" && \
 		    ! grep -q 'guest-std kernel skew' "$WORK/vmm-host1.txt"; then
-			pass "host kernel: mkguestrd's archive names $(uname -r), the agent finds no skew and inserted all $_want modules"
+			pass "host kernel: make guestrd's archive names $(uname -r), the agent finds no skew and inserted all $_want modules"
 		else
 			grep -E 'guest-std|module' "$WORK/vmm-host1.txt" | tail -8 | \
 			    sed 's/^/    /'

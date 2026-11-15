@@ -132,9 +132,8 @@ trap 'exit 1' INT TERM HUP
 mkdir -p "$ROOT/build/regress"
 VOLDIR=$(mktemp -d "$ROOT/build/regress/swm-vmdb.XXXXXX")
 DISK="$VOLDIR/disk.img"
-sudo -n sh "$ROOT/scripts/mkvolume.sh" "$ROOTFS" "$DISK" 4G \
-    > "$WORKDIR/mkvolume.log" 2>&1 || {
-	sed 's/^/    /' "$WORKDIR/mkvolume.log"
+make_volume "$ROOTFS" "$DISK" 4G > "$WORKDIR/volume.log" 2>&1 || {
+	sed 's/^/    /' "$WORKDIR/volume.log"
 	exit 1
 }
 chmod 0711 "$VOLDIR"

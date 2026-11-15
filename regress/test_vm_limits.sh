@@ -83,10 +83,9 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
-if ! sudo -n sh "$ROOT/scripts/mkvolume.sh" "$ROOTFS" "$DISK" 2G \
-    > "$WORK/vol.log" 2>&1; then
+if ! make_volume "$ROOTFS" "$DISK" 2G > "$WORK/vol.log" 2>&1; then
 	sed 's/^/    /' "$WORK/vol.log"
-	skip_note "the volume tool failed" 1
+	skip_note "make volume failed" 1
 	tally_done
 fi
 chmod 0755 "$VOLDIR"

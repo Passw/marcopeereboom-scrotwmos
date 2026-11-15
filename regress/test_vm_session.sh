@@ -182,16 +182,14 @@ VOLDIR=$(run_dir "$ROOT/build/regress/swm-vm")
 DISK="$VOLDIR/disk.img"
 DISK2="$VOLDIR/disk2.img"
 SUDO_RAN=1
-sudo -n env VOLUME_LANG="$VM_LANG" sh "$ROOT/scripts/mkvolume.sh" \
-    "$ROOTFS" "$DISK2" 4G \
-    > "$WORKDIR/mkvolume2.log" 2>&1 || {
-	sed 's/^/    /' "$WORKDIR/mkvolume2.log"
+make_volume "$ROOTFS" "$DISK2" 4G VOLUME_LANG="$VM_LANG" \
+    > "$WORKDIR/volume2.log" 2>&1 || {
+	sed 's/^/    /' "$WORKDIR/volume2.log"
 	exit 1
 }
-sudo -n env VOLUME_LANG="$VM_LANG" sh "$ROOT/scripts/mkvolume.sh" \
-    "$ROOTFS" "$DISK" 4G \
-    > "$WORKDIR/mkvolume.log" 2>&1 || {
-	sed 's/^/    /' "$WORKDIR/mkvolume.log"
+make_volume "$ROOTFS" "$DISK" 4G VOLUME_LANG="$VM_LANG" \
+    > "$WORKDIR/volume.log" 2>&1 || {
+	sed 's/^/    /' "$WORKDIR/volume.log"
 	exit 1
 }
 

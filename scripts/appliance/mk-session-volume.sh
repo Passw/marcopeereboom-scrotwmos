@@ -18,7 +18,7 @@
 # reproducibly, from code.  No hand assembly.
 #
 #   make rootfs (void, full app suite)  ->  a rootfs directory
-#   mkvolume.sh (fallocate + mkfs.xfs + fill + chown)  ->  a sparse XFS volume
+#   make volume (fallocate + mkfs.xfs + fill)  ->  a sparse XFS volume
 #   xfs_admin -L  ->  label it swm-work so the dom0's fstab mounts it by label
 #
 # The result is the read-only rootfs the container session binds
@@ -34,7 +34,7 @@ set -eu
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 BUILD=${BUILD:-$REPO/build}
 _home=$HOME; [ -n "${SUDO_USER:-}" ] && _home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
-OUT=${1:-$_home/work.img}
+OUT=$(realpath -m -- "${1:-$_home/work.img}")
 SIZE=${2:-4G}
 LABEL=${LABEL:-swm-work}
 
@@ -61,7 +61,7 @@ make -C "$REPO" rootfs ROOTFS="$ROOTFS" ROOTFS_STAMPS="$ROOTFS.stamps" \
 # installed below (a config may still bind its own over it).
 # mktemp -d makes the rootfs root 0700; the container runs as its session_uid
 # (>=500000) and must TRAVERSE / to reach /usr/bin, so the root must be 0755 or
-# every exec is EACCES.  mkvolume copies these perms into the volume.
+# every exec is EACCES.  make volume copies these perms into the volume.
 chmod 0755 "$ROOTFS"
 
 echo "mk-session-volume: pre-creating mountpoints (the launcher makes none)"
@@ -73,10 +73,11 @@ mkdir -p "$ROOTFS/.old_root" "$ROOTFS/opt/scrotwmd" "$ROOTFS/home/work"
 echo "mk-session-volume: installing the session daemon (static agent)"
 install -m 0755 "$AGENT" "$ROOTFS/opt/scrotwmd/scrotwmd"
 
-echo "mk-session-volume: packing the rootfs into an XFS volume (mkvolume.sh) -> $OUT"
-# mkvolume refuses an existing volume; MKVOLUME_REBUILD lifts that for a rebuild.
+echo "mk-session-volume: packing the rootfs into an XFS volume (make volume) -> $OUT"
+# make volume leaves a volume that exists alone; a rebuild removes it first.
 rm -f "$OUT"
-MKVOLUME_REBUILD=1 sh "$REPO/scripts/mkvolume.sh" "$ROOTFS" "$OUT" "$SIZE"
+make -C "$REPO" volume ROOTFS="$ROOTFS" VOLUME="$OUT" VOLUME_SIZE="$SIZE" \
+    VOLUME_SUDO=
 
 echo "mk-session-volume: labelling $OUT as $LABEL (the dom0 fstab mounts by label)"
 xfs_admin -L "$LABEL" "$OUT"
