@@ -283,7 +283,8 @@ $(KTAR):
 	@case $(KHOSTARCH) in x86_64|aarch64) ;; *) echo "kernel: unsupported" \
 	    "arch: $(KHOSTARCH)" >&2; exit 1 ;; esac
 	mkdir -p $(@D)
-	curl -fsSL --proto '=https' --max-time 1800 -o $@.$$$$ \
+	curl -fsSL --retry 3 --retry-all-errors --proto '=https' \
+	    --max-time 1800 -o $@.$$$$ \
 	    https://cdn.kernel.org/pub/linux/kernel/v$(firstword $(subst ., ,$(KVER))).x/linux-$(KVER).tar.xz && \
 	    mv $@.$$$$ $@ || \
 	    { rm -f $@.$$$$; echo "kernel: fetching linux-$(KVER) failed" >&2; exit 1; }
@@ -328,7 +329,8 @@ $(NVTAR):
 	@[ -n "$(NVVER)" ] && [ -n "$(NVSHA)" ] || \
 	    { echo "kernel: kernel/nvidia/upstream malformed" >&2; exit 1; }
 	mkdir -p $(@D)
-	curl -fsSL --proto '=https' --max-time 1800 -o $@.$$$$ \
+	curl -fsSL --retry 3 --retry-all-errors --proto '=https' \
+	    --max-time 1800 -o $@.$$$$ \
 	    https://github.com/NVIDIA/open-gpu-kernel-modules/archive/refs/tags/$(NVVER).tar.gz && \
 	    mv $@.$$$$ $@ || \
 	    { rm -f $@.$$$$; echo "kernel: fetching open-gpu-kernel-modules" \

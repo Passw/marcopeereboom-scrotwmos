@@ -656,8 +656,8 @@ define lib_fetch
 $(TAR_$(1)):
 	@mkdir -p $$(@D)
 	@echo "agent: fetching $(1)-$(VER_$(1))"
-	@t=$$$$(mktemp $$@.XXXXXX) && { curl -fsSL --proto '=https' \
-	    --proto-redir '=https' -o $$$$t $(URL_$(1)) || { rm -f $$$$t; \
+	@t=$$$$(mktemp $$@.XXXXXX) && { curl -fsSL --retry 3 --retry-all-errors \
+	    --proto '=https' --proto-redir '=https' -o $$$$t $(URL_$(1)) || { rm -f $$$$t; \
 	    echo "agent: cannot fetch $(URL_$(1))" >&2; exit 1; }; } && \
 	    got=$$$$(sha256sum $$$$t | cut -d' ' -f1) && \
 	    { [ "$$$$got" = "$(SHA_$(1))" ] || { rm -f $$$$t; echo "agent:" \
