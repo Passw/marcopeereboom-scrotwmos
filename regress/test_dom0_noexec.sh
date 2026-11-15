@@ -16,7 +16,7 @@
 #
 
 # test_dom0_noexec.sh -- nothing the dom0 can write can run, and a
-# container still runs its world's programs (doc/appliance-os.md, "Two
+# container still runs its world's programs (doc/appliance-os.md, "Three
 # programs, and nothing else").
 #
 # The dom0 as PID 1: the fully-static musl dom0 swm-wl is started as PID 1

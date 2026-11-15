@@ -25,7 +25,7 @@
 # mkkeys (main's fixtures) are every leg's.  A path a run reads, or its
 # build, unbuilt, likewise (reads, below).  A path of test_appliance's in
 # narrow runs, for that binary, only the legs given there: a short list,
-# each line proven by the legs' coverage (doc/testing.md says how).  A doc
+# each line proven by the legs' coverage.  A doc
 # runs none; a path in nothing above runs none.  A diff that fails is
 # every leg.
 
