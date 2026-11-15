@@ -37,22 +37,26 @@
 #   no root   sshd refuses root, with the user's key
 #   id        the seed's id stored, a machine-id
 #   grow      a 20G overlay, as create makes one: the root grown to it
+#   powerdown QMP system_powerdown, as swmtool vm stop sends it: acpid's
+#             shutdown, qemu ended by itself in 30 s, the root clean
 #
-# usage: sh test_vm_image_void_live.sh <swmtool> <vm_seed>
+# usage: sh test_vm_image_void_live.sh <swmtool> <vm_seed> <qmp>
 
 set -u
 
-SWMTOOL="${1:?usage: test_vm_image_void_live.sh <swmtool> <vm_seed>}"
-VM_SEED="${2:?usage: test_vm_image_void_live.sh <swmtool> <vm_seed>}"
+SWMTOOL="${1:?usage: test_vm_image_void_live.sh <swmtool> <vm_seed> <qmp>}"
+VM_SEED="${2:?usage: test_vm_image_void_live.sh <swmtool> <vm_seed> <qmp>}"
+QMP="${3:?usage: test_vm_image_void_live.sh <swmtool> <vm_seed> <qmp>}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=9
+PLAN=10
+DOWN_S=30
 PW=seed-pw-1
 QEMU=qemu-system-x86_64
 
 [ "${SWM_VM_IMAGE_LIVE:-0}" = 1 ] || skip "SWM_VM_IMAGE_LIVE=1 not set"
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || skip "no /dev/kvm"
-for _c in "$QEMU" qemu-img ssh ssh-keygen unshare; do
+for _c in "$QEMU" qemu-img ssh ssh-keygen unshare debugfs; do
 	command -v "$_c" > /dev/null 2>&1 || skip "no $_c"
 done
 
@@ -102,7 +106,7 @@ else
 fi
 
 if [ -z "$IMG" ]; then
-	skip_note "no image to boot" 8
+	skip_note "no image to boot" 9
 	tally_done
 fi
 
@@ -128,6 +132,7 @@ mkfifo "$W/con.in" "$W/con.out"
     -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$PORT-:22" \
     -device virtio-net-pci,netdev=n0 -device virtio-rng-pci \
     -chardev "pipe,id=con,path=$W/con" -device virtio-serial \
+    -qmp "unix:$W/qmp.sock,server=on,wait=off" \
     -device virtconsole,chardev=con > "$W/qemu.out" 2>&1 &
 QPID=$!
 cat "$W/con.out" > "$W/con.log" &
@@ -202,5 +207,35 @@ done
     pass "grow: the root to the 20G disk (${_kb}K)" ||
     fail "grow: ${_kb:-none}K" "$($SSH -i "$W/key" tester@127.0.0.1 \
     cat /var/log/swmseed.log 2>&1)"
+
+# The power button, as swmtool vm stop presses it: acpid's shutdown, qemu
+# gone by itself in DOWN_S (stop's own wait is 60 s), the root clean.
+_t0=$(date +%s)
+"$QMP" "$W/qmp.sock" powerdown > "$W/qmp.out" 2>&1
+_i=0
+while [ $_i -lt $((DOWN_S * 2)) ] && kill -0 "$QPID" 2>/dev/null; do
+	sleep 0.5
+	_i=$((_i + 1))
+done
+_dt=$(($(date +%s) - _t0))
+if kill -0 "$QPID" 2>/dev/null; then
+	fail "powerdown: qemu up after ${DOWN_S} s" \
+	    "$(cat "$W/qmp.out"; tail -c 300 "$W/con.log")"
+else
+	wait "$QPID" 2>/dev/null
+	QPID=
+	qemu-img convert -O raw "$W/disk.qcow2" "$W/raw" 2>/dev/null
+	_st=$(debugfs -R stats "$W/raw?offset=1048576" 2>/dev/null)
+	rm -f "$W/raw"
+	# acpid's shutdown -P its wall on hvc0; the journal let go: an
+	# unmount, not a kill.
+	grep -q "system is going down" "$W/con.log" &&
+	    printf '%s\n' "$_st" | grep -q "^Filesystem state: *clean" &&
+	    ! printf '%s\n' "$_st" | grep -q needs_recovery &&
+	    pass "powerdown: acpid's, qemu gone in ${_dt} s, the root clean" ||
+	    fail "powerdown: not clean (${_dt} s)" \
+	    "$(tail -c 400 "$W/con.log"; printf '%s\n' "$_st" |
+	    grep -E '^Filesystem (state|features)')"
+fi
 
 tally_done

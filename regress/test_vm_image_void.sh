@@ -40,7 +40,7 @@ SWMTOOL="${1:?usage: test_vm_image_void.sh <swmtool> <vm_seed>}"
 VM_SEED="${2:?usage: test_vm_image_void.sh <swmtool> <vm_seed>}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=20
+PLAN=21
 GRUB=/usr/lib/grub/i386-pc
 KVER=9.9.9_1
 
@@ -91,7 +91,7 @@ mkdir -p "$W/d/linux/boot"
 echo kernel > "$W/d/linux/boot/vmlinuz-$KVER"
 echo initrd > "$W/d/linux/boot/initramfs-$KVER.img"
 for _p in base-minimal linux openssh dhcpcd opendoas openntpd \
-    e2fsprogs; do
+    e2fsprogs acpid; do
 	pkg "$_p"
 done
 # The tools': grub-mkimage and its modules, qemu-img; base-files their
@@ -184,9 +184,16 @@ dbg "stat /boot/vmlinuz" | grep -q "link dest: \"vmlinuz-$KVER\"" &&
 _sv=$(dbg "ls /etc/runit/runsvdir/default" | tr -s ' \t' '\n' |
     grep -v '^$' |
     grep -v '^[0-9(]' | grep -v '^\.' | sort | tr '\n' ' ')
-[ "$_sv" = "agetty-hvc0 dhcpcd openntpd sshd swmseed " ] &&
-    pass "services: hvc0's getty, dhcpcd, ntpd, sshd, swmseed" ||
+[ "$_sv" = "acpid agetty-hvc0 dhcpcd openntpd sshd swmseed " ] &&
+    pass "services: acpid, hvc0's getty, dhcpcd, ntpd, sshd, swmseed" ||
     fail "services: $_sv"
+dbg "stat /etc/runit/runsvdir/default/acpid" |
+    grep -q 'link dest: "/etc/sv/acpid"' &&
+    dbg "ls /var/db/xbps" | tr -s ' \t' '\n' | grep '^pkgdb' |
+    while read -r _db; do dbg "cat /var/db/xbps/$_db"; done |
+    grep -q "<string>acpid-" &&
+    pass "acpid: installed, its service linked (the power button)" ||
+    fail "acpid" "$(dbg 'stat /etc/runit/runsvdir/default/acpid')"
 ! dbg "ls /etc/ssh" | grep -q ssh_host_ &&
     ! dbg "ls /etc" | grep -q machine-id &&
     dbg "cat /etc/shadow" | grep -q '^root:!:' &&

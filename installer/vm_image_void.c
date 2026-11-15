@@ -83,9 +83,12 @@
 /*
  * The VM's packages; linux's firmware ignored (img_ignore).  e2fsprogs
  * for resize2fs (swmseed's grow); sfdisk and partx are util-linux's.
+ * acpid for the power button (QMP system_powerdown, swmtool vm stop):
+ * its handler.sh runs shutdown -P on button/power.
  */
 static const char *const	img_pkgs[] = { "base-minimal", "linux",
-    "openssh", "dhcpcd", "opendoas", "openntpd", "e2fsprogs", NULL };
+    "openssh", "dhcpcd", "opendoas", "openntpd", "e2fsprogs", "acpid",
+    NULL };
 /* The tools root's: its /lib links, GRUB, qemu-img. */
 static const char *const	img_tools[] = { "base-files", "grub",
     "qemu-img", NULL };
@@ -95,7 +98,7 @@ static const char *const	img_grub_mods[] = { "biosdisk", "part_msdos",
 
 /* runit's services the VM runs; the VT getties go (no screen). */
 static const char *const	img_services[] = { "dhcpcd", "sshd",
-    "openntpd", "agetty-hvc0", "swmseed", NULL };
+    "openntpd", "agetty-hvc0", "swmseed", "acpid", NULL };
 
 static const char	img_ignore[] =
     "# scrotwmos: a VM has no such hardware (swmtool vm image build).\n"

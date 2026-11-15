@@ -744,6 +744,12 @@ $(B)/vm_seed: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ vm
 $(B)/vm_seed: vm_seed.c FORCE | $(B)
 	$(call if_changed,cc)
 
+# The ACPI power button over QMP, as swmtool vm stop presses it
+# (vm-image-void-live).
+$(B)/qmp: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ ../scripts/appliance/qmp.c
+$(B)/qmp: ../scripts/appliance/qmp.c FORCE | $(B)
+	$(call if_changed,cc)
+
 $(B)/dhcp_serve: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ dhcp_serve.c
 $(B)/dhcp_serve: dhcp_serve.c FORCE | $(B)
 	$(call if_changed,cc)
@@ -2465,9 +2471,9 @@ $(OK)/test_vm_image_void: test_vm_image_void.sh tally.sh \
 # The same for real, opt-in: the Void mirror, booted under KVM with a
 # seed (make -C regress vm-image-void-live; the network and /dev/kvm).
 vm-image-void-live: test_vm_image_void_live.sh tally.sh \
-    $(BUILDDIR)/installer/swmtool $(B)/vm_seed
+    $(BUILDDIR)/installer/swmtool $(B)/vm_seed $(B)/qmp
 	@SWM_VM_IMAGE_LIVE=1 sh test_vm_image_void_live.sh \
-	    $(BUILDDIR)/installer/swmtool $(B)/vm_seed
+	    $(BUILDDIR)/installer/swmtool $(B)/vm_seed $(B)/qmp
 .PHONY: vm-image-void-live
 
 $(OK)/test_install_guard: test_install_guard.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
