@@ -165,6 +165,12 @@ CONFIG_SENSORS_W83627HF=y
 # zone is kept before its GPU has run (kernel/patches/0017).
 CONFIG_POWERCAP=y
 CONFIG_INTEL_RAPL=y
+# No /dev/cpu/*/msr and no iopl or ioperm: lockdown refuses them, and
+# off they are not there at all.  RAPL and the temperature drivers read
+# their MSRs and ports in the kernel.  MODIFY_LDT stays: a container's
+# Wine needs it.
+# CONFIG_X86_MSR is not set
+# CONFIG_X86_IOPL_IOPERM is not set
 # CONFIG_SENSORS_NCT6775 is not set
 # CONFIG_SENSORS_NCT6683 is not set
 # CONFIG_SENSORS_W83627EHF is not set

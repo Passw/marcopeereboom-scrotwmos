@@ -2120,6 +2120,7 @@ SUITES = test_tally \
 	test_home_keys \
 	test_ping_range \
 	test_kcfg_loader \
+	test_kcfg_lockdown \
 	test_kernel_patches \
 	test_fork_sites \
 	test_panel_menu \
@@ -2651,6 +2652,12 @@ $(OK)/test_ping_range: test_ping_range.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 $(OK)/test_kcfg_loader: test_kcfg_loader.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running loader kernels test (no firmware command line) ==="
 	@sh test_kcfg_loader.sh
+	@echo ""
+	@touch $@
+
+$(OK)/test_kcfg_lockdown: test_kcfg_lockdown.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
+	@echo "=== Running dom0 kernel lockdown test (the pinned lines) ==="
+	@sh test_kcfg_lockdown.sh
 	@echo ""
 	@touch $@
 

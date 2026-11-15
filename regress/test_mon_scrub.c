@@ -587,7 +587,7 @@ cfg_make(const char *addr, uint16_t errs)
 	c[0x40] = 0x10;
 	c[0x41] = 0;
 	c[0x4a] = (uint8_t)errs;
-	c[0x4b] = 0xc0;		/* a mark the write-back of two bytes clears */
+	c[0x4b] = 0xc0;		/* a mark a write-back of two bytes would clear */
 	c[0x52] = 0x81;		/* Link Status: gen 1, x8, the link down */
 	c[0x70] = 5;		/* Target Link Speed */
 	(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s/config", sysr,
@@ -619,7 +619,7 @@ cfg_link(const char *addr, uint16_t sta, uint8_t target)
 	(void)fclose(f);
 }
 
-/* Device Status as last written: the bits written back, the mark gone. */
+/* Device Status as the config file holds it: the mark too. */
 static int
 cfg_errs(const char *addr)
 {
@@ -883,10 +883,10 @@ test_routine(void)
 	(void)writes(w, sizeof(w), &mine);
 	check(strstr(w, GPU0 "/reset 1") != NULL &&
 	    strstr(w, BRIDGE "/reset_subordinate 1") != NULL && !mine &&
-	    said(GPU0 " errors 0x5 cleared") && said(BRIDGE " errors 0;") &&
-	    cfg_errs(GPU0) == 0x0005 && cfg_errs(BRIDGE) == 0xc000,
+	    said(GPU0 " errors 0x5;") && said(BRIDGE " errors 0;") &&
+	    cfg_errs(GPU0) == 0xc005 && cfg_errs(BRIDGE) == 0xc000,
 	    "its hold: FLR, the bus reset (the card alone), the error bits "
-	    "read and cleared, by the child alone");
+	    "read, config space not written, by the child alone");
 
 	faults_off();
 	f_bind = 1;

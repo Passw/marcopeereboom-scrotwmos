@@ -314,6 +314,15 @@ CONFIG_USER_NS=y
 # stays up (kernel/umh.c, kernel/reboot.c __orderly_poweroff).
 CONFIG_STATIC_USERMODEHELPER=y
 CONFIG_STATIC_USERMODEHELPER_PATH="/dev/null"
+# No SysRq: a key, or a write to /proc/sysrq-trigger, that reboots, kills
+# every process or dumps memory, past the lock screen.  The power button
+# is the compositor's (FN_POWEROFF).  The installer states its own.
+# CONFIG_MAGIC_SYSRQ is not set
+# No ACPI table from outside the firmware: an initrd's kernel/firmware/
+# acpi (the stub serves the dom0's initrds), or an SSDT from an EFI
+# variable the command line names.  Each is AML the kernel runs.
+# CONFIG_ACPI_TABLE_UPGRADE is not set
+# CONFIG_EFI_CUSTOM_SSDT_OVERLAYS is not set
 # CONFIG_BPF_SYSCALL is not set
 # CONFIG_LEGACY_TIOCSTI is not set
 # CONFIG_KPROBES is not set
@@ -351,6 +360,19 @@ CONFIG_DEBUG_WX=y
 # from guest traffic) must reboot via panic=10, not limp on in a half-corrupt
 # PID-1 kernel with held locks -- convert oops to panic.
 CONFIG_PANIC_ON_OOPS=y
+
+# Lockdown, confidentiality, forced by the config, not by a cmdline word:
+# root cannot change the running kernel or read its memory.  It refuses
+# writes to PCI config space and BARs through sysfs and /proc (the
+# monitor only reads config space there; VFIO is not under lockdown),
+# I/O ports, MSRs, perf's interrupt registers, and what the trims above
+# took out already.  EARLY: in force before the command line's
+# parameters are parsed, and on whatever CONFIG_LSM or an lsm= word
+# names (security/lsm_init.c early_security_init).  No SECURITYFS: no
+# file shows or raises the level; the boot log says it.
+CONFIG_SECURITY_LOCKDOWN_LSM=y
+CONFIG_SECURITY_LOCKDOWN_LSM_EARLY=y
+CONFIG_LOCK_DOWN_KERNEL_FORCE_CONFIDENTIALITY=y
 
 # NVMe: the installer (this kernel with the live installer as its
 # initramfs) must see a machine's NVMe disk to install onto it, and the

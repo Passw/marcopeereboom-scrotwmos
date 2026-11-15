@@ -207,13 +207,26 @@ out:
 #define PCIE_LNKCTL2	0x30
 #define LNKSTA_DLLLA	0x2000		/* Data Link Layer Link Active */
 
-/* The PCI Express capability's offset in config space cfg, or 0. */
+/*
+ * Function addr's config space into cfg, through sysfs and read only:
+ * lockdown refuses a write there.  Its PCI Express capability's offset,
+ * or 0.
+ */
 static unsigned int
-pcie_cap(const uint8_t *cfg)
+pcie_read(const struct mon_scrub *s, const char *addr, uint8_t cfg[256])
 {
+	char		path[PATH_MAX];
 	unsigned int	p, hops;
+	ssize_t		n;
+	int		fd;
 
-	if ((cfg[0x06] & 0x10) == 0)
+	if (snprintf(path, sizeof(path), "%s/bus/pci/devices/%s/config",
+	    s->sysroot, addr) >= (int)sizeof(path) ||
+	    (fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY)) == -1)
+		return (0);
+	n = pread(fd, cfg, 256, 0);
+	(void)close(fd);
+	if (n != 256 || (cfg[0x06] & 0x10) == 0)
 		return (0);
 	for (p = cfg[0x34] & 0xfc, hops = 0; p >= 0x40 && hops < 48;
 	    p = cfg[p + 1] & 0xfc, hops++)
@@ -227,19 +240,10 @@ static int
 link_read(const struct mon_scrub *s, const char *addr, uint16_t *sta,
     uint16_t *ctl2)
 {
-	char		path[PATH_MAX];
 	uint8_t		cfg[256];
-	unsigned int	p = 0;
-	int		fd;
+	unsigned int	p;
 
-	if (snprintf(path, sizeof(path), "%s/bus/pci/devices/%s/config",
-	    s->sysroot, addr) >= (int)sizeof(path) ||
-	    (fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY)) == -1)
-		return (-1);
-	if (pread(fd, cfg, sizeof(cfg), 0) == (ssize_t)sizeof(cfg))
-		p = pcie_cap(cfg);
-	(void)close(fd);
-	if (p == 0)
+	if ((p = pcie_read(s, addr, cfg)) == 0)
 		return (-1);
 	*sta = (uint16_t)(cfg[p + PCIE_LNKSTA] | cfg[p + PCIE_LNKSTA + 1] << 8);
 	*ctl2 = (uint16_t)(cfg[p + PCIE_LNKCTL2] |
@@ -342,46 +346,25 @@ hold_reset(const struct mon_scrub *s, char *text)
 
 /*
  * Function addr's error bits, from its PCI Express capability's Device
- * Status in its config space through sysfs: said, and cleared by
- * writing them back (they are write-1-to-clear).  AER is off; these
- * are plain registers.
+ * Status, said.  AER is off; these are plain registers.  They stay set
+ * (write-1-to-clear, and lockdown refuses the write), so a hold says
+ * again what an earlier hold in the boot said.
  */
 static void
 hold_errs(const struct mon_scrub *s, char *text, const char *addr)
 {
-	char		path[PATH_MAX];
-	uint8_t		cfg[256], b[2];
-	unsigned int	p = 0;
-	uint16_t	e;
-	int		fd;
+	uint8_t		cfg[256];
+	unsigned int	p;
 
 	if (addr[0] == '\0')
 		return;
-	if (snprintf(path, sizeof(path), "%s/bus/pci/devices/%s/config",
-	    s->sysroot, addr) >= (int)sizeof(path) ||
-	    (fd = open(path, O_RDWR | O_CLOEXEC | O_NOCTTY)) == -1) {
+	if ((p = pcie_read(s, addr, cfg)) == 0) {
 		mon_text_add(text, MON_SCRUB_TEXT, "%s: errors not read", addr);
 		return;
 	}
-	if (pread(fd, cfg, sizeof(cfg), 0) == (ssize_t)sizeof(cfg))
-		p = pcie_cap(cfg);
-	if (p == 0) {
-		mon_text_add(text, MON_SCRUB_TEXT, "%s: no PCI Express "
-		    "capability", addr);
-		(void)close(fd);
-		return;
-	}
-	e = (uint16_t)(cfg[p + PCIE_DEVSTA] | cfg[p + PCIE_DEVSTA + 1] << 8) &
-	    DEVSTA_ERRS;
-	b[0] = (uint8_t)e;
-	b[1] = 0;
-	if (e == 0)
-		mon_text_add(text, MON_SCRUB_TEXT, "%s errors 0", addr);
-	else
-		mon_text_add(text, MON_SCRUB_TEXT, "%s errors %#x %s", addr, e,
-		    pwrite(fd, b, sizeof(b), p + PCIE_DEVSTA) ==
-		    (ssize_t)sizeof(b) ? "cleared" : "NOT cleared");
-	(void)close(fd);
+	mon_text_add(text, MON_SCRUB_TEXT, "%s errors %#x", addr,
+	    (unsigned int)(cfg[p + PCIE_DEVSTA] |
+	    cfg[p + PCIE_DEVSTA + 1] << 8) & DEVSTA_ERRS);
 }
 
 /* Function addr held now: override pci-stub, no driver but pci-stub. */
