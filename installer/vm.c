@@ -272,7 +272,7 @@ sv_status(const char *link, struct sv *s)
 		return (i - 1);
 	(void)snprintf(p, sizeof(p), "%s/supervise/status", link);
 	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
-		return (errno == EACCES || errno == EPERM ? -2 : -1);
+		return (-1);
 	r = read(fd, b, sizeof(b));
 	(void)close(fd);
 	if (r != (ssize_t)sizeof(b))
