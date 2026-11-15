@@ -36,6 +36,8 @@ own licenses, not listed here.
 
 ISC license, the text above, each with its own copyright line:
   lib/libkeys/VENDOR/bcrypt_pbkdf.c        Ted Unangst
+  lib/libkeys/VENDOR/sha1.c                Joel Sing
+  lib/libkeys/VENDOR/pkcs5_pbkdf2.c        Damien Bergamini
   lib/libsignify/sha512.c                  Joel Sing
   lib/libcompat/strl.c                     Todd C. Miller
   lib/libswmhack/swm_hack.c                Marco Peereboom, Ryan McBride,
@@ -54,6 +56,8 @@ Public domain:
                                            Tanja Lange, Peter Schwabe,
                                            Bo-Yin Yang
   lib/libsignify/crypto_api.[ch]           Ted Unangst
+  lib/libkeys/VENDOR/sha1.h                Steve Reid
+  bin/swmstub/rt.c explicit_bzero          Matthew Dempsky (OpenBSD)
   vmm/VENDOR/malloc-2.8.6.c                Doug Lea (CC0)
 
 lib/libkeys/VENDOR/blowfish.c, blf.h:
@@ -220,6 +224,32 @@ SUCH DAMAGE.
 lib/libsession/seat_proto.h (seatd 0.9.1, MIT):
 
 Copyright 2020 Kenny Levinsen
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation
+files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use, copy,
+modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+lib/libkeys/VENDOR/bip39-english.txt (BIP-39's English wordlist, MIT:
+"This BIP falls under the MIT License", bip-0039.mediawiki):
+
+Its authors: Marek Palatinus, Pavol Rusnak, Aaron Voisine and Sean
+Bowe.  The BIP states no copyright line of its own.
 
 Permission is hereby granted, free of charge, to any person
 obtaining a copy of this software and associated documentation
