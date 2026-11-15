@@ -323,7 +323,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * scrubs the stack copies before LoadImage.
 	 */
 	sc.ok = 0;
-	(void)unlock(st, &look, pinned_warning(), &kw, user, master,
+	(void)unlock(st, &look, pinned_warning(), &kw, user, master, NULL,
 	    screen_live, &sc);
 
 	/*

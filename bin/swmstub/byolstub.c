@@ -193,17 +193,42 @@ must_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const char *a,
 	}
 }
 
-/* The notes the TPM boot shows over the prompt; the prompt repeats them. */
+/*
+ * The notes the TPM boot shows over the prompt; the prompt repeats them.
+ * D's, the TPM and the password, have no password to fall back on: the
+ * recovery code, typed as the password of KEYS_RECOVERY_USER.
+ */
+#define TPM_CHANGED \
+    u"?TPM ERROR: disk not opened\r\n" \
+    u"WARNING: no install or update since last boot: power off; " \
+    u"tampering suspected"
+#define TPM_RECOVERY \
+    u"\r\nNOTE: recovery code required (user " KEYS_RECOVERY_USER u")"
 static const CHAR16	first_boot[] =
     u"NOTE: TPM seal missing. Login required to reseal TPM.";
 static const CHAR16	tpm_uncapped[] =
     u"?TPM ERROR: PCR 8 cap failed";
 static const CHAR16	tpm_refused[] =
     u"?TPM ERROR: disk not opened";
-static const CHAR16	tpm_changed[] =
-    u"?TPM ERROR: disk not opened\r\n"
-    u"WARNING: no install or update since last boot: power off; "
-    u"tampering suspected";
+static const CHAR16	tpm_changed[] = TPM_CHANGED;
+static const CHAR16	d_first_boot[] =
+    u"NOTE: TPM seal missing." TPM_RECOVERY;
+static const CHAR16	d_refused[] =
+    u"?TPM ERROR: disk not opened" TPM_RECOVERY;
+static const CHAR16	d_changed[] = TPM_CHANGED TPM_RECOVERY;
+
+/* The note for tpm_try's rc, B's or (d) D's; none when it unsealed. */
+static const CHAR16 *
+tpm_note(int d, int rc)
+{
+	if (rc == 0)
+		return ((const CHAR16 *)0);
+	if (rc == 1)
+		return (d ? d_first_boot : first_boot);
+	if (rc == -2)
+		return (d ? d_changed : tpm_changed);
+	return (d ? d_refused : tpm_refused);
+}
 
 /* Free kernel k's vmlinuz and initrd, if read. */
 static void
@@ -216,48 +241,43 @@ kernel_free(EFI_BOOT_SERVICES *bs, void **kern, void **rd)
 	*kern = *rd = NULL;
 }
 
-/* keys.wrap has a TPM slot. */
+/* keys.wrap has a slot of type. */
 static int
-has_tpm_slot(const struct keys_wrap *kw)
+has_slot(const struct keys_wrap *kw, uint8_t type)
 {
 	unsigned int	i;
 
 	for (i = 0; i < kw->nslots && i < KEYS_MAX_SLOTS; i++)
-		if (kw->slot[i].type == KEYS_SLOT_TPM)
+		if (kw->slot[i].type == type)
 			return (1);
 	return (0);
 }
 
 /*
- * The TPM's try: ver's sealed KEK unsealed, the master opened with it.
- * 0 with master; 1 when ver has no sealed file (the first boot); -2 when
- * the PCRs are not the sealed values (the boot changed); -1 when it did
- * not open otherwise.
+ * The TPM's try: ver's sealed KEK unsealed.  0 with kek; 1 when ver has
+ * no sealed file (the first boot); -2 when the PCRs are not the sealed
+ * values (the boot changed); -1 when it did not unseal otherwise.
  */
 static int
-tpm_try(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const struct keys_wrap *kw,
-    const char *ver, uint8_t master[KEYS_MASTER_LEN])
+tpm_try(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const char *ver,
+    uint8_t kek[KEYS_KEK_LEN])
 {
 	CHAR16	path[PATH_MAX16];
-	uint8_t	kek[KEYS_KEK_LEN];
 	void	*buf;
 	UINTN	len;
-	int	rc = -1, u;
+	int	u;
 
 	if (path16(path, PATH_MAX16, ver, "/" KEYS_BYOL_TPM_FILE) != 0)
 		return (-1);
 	if (esp_read(image, st, path, TPM2_SEALED_MAX, &buf, &len) !=
 	    EFI_SUCCESS)
 		return (1);
-	u = tpm_unseal(st->BootServices, buf, len, kek, sizeof(kek));
-	if (u == 0 && keys_unwrap_tpm(kw, kek, master) >= 0)
-		rc = 0;
-	else if (u == -2)
-		rc = -2;
+	u = tpm_unseal(st->BootServices, buf, len, kek, KEYS_KEK_LEN);
 	st->BootServices->FreePool(buf);
-	explicit_bzero(kek, sizeof(kek));
 	stack_wipe();
-	return (rc);
+	if (u != 0)
+		explicit_bzero(kek, KEYS_KEK_LEN);
+	return (u == 0 ? 0 : u == -2 ? -2 : -1);
 }
 
 EFI_STATUS EFIAPI
@@ -274,8 +294,10 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	char				 vers[KERNELS_MAX][VER_MAX + 1];
 	CHAR16				 dir[PATH_MAX16];
 	uint8_t				 master[KEYS_MASTER_LEN];
+	uint8_t				 kek[KEYS_KEK_LEN];
 	uint8_t				*disk;
 	char				*cmd;
+	const char			*targ;
 	void				*buf, *kern = NULL, *rd = NULL;
 	const CHAR16			*note = (const CHAR16 *)0;
 	UINTN				 len, cmd_len, kern_len, rd_len, n;
@@ -285,6 +307,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	EFI_HANDLE			 child;
 	EFI_STATUS			 s;
 	int				 rc, rescue = 0, held, by_tpm = 0;
+	int				 d, kek_ok = 0, tpm_pw = 0;
 
 	rt_init(bs);
 	handoff_init(bs, rootkey, sizeof(rootkey));
@@ -322,16 +345,20 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		cmd_len--;
 
 	/*
-	 * With a TPM slot: the newest kernel read and measured, the TPM
-	 * asked, then the cap, whatever it answered, so the booted system
-	 * cannot unseal.  Not when a key was held: rescue, or the password.
-	 * A cap that fails leaves PCR 8 as sealed: the master the TPM gave
-	 * is wiped and the password asked, so no boot the TPM alone opened
-	 * runs with the KEK still unsealable (a password boot's root holds
-	 * the KEK already).
+	 * With a TPM slot (B) or TPM-and-password slots (D): the newest
+	 * kernel read and measured, the TPM asked, then the cap, whatever it
+	 * answered, so the booted system cannot unseal.  B: the KEK alone
+	 * opens the master; not when a key was held: rescue, or the
+	 * password.  A cap that fails leaves PCR 8 as sealed: the master the
+	 * TPM gave is wiped and the password asked, so no boot the TPM alone
+	 * opened runs with the KEK still unsealable (a password boot's root
+	 * holds the KEK already).  D: the KEK goes to the prompt, and the
+	 * password with it opens the master; every D boot is a password
+	 * boot, so a failed cap costs nothing.
 	 */
 	k = 0;
-	if (has_tpm_slot(&kw)) {
+	d = has_slot(&kw, KEYS_SLOT_TPM_PASSWORD);
+	if (d || has_slot(&kw, KEYS_SLOT_TPM)) {
 		must_read(image, st, vers[k], "/vmlinuz", KERNEL_MAX, &kern,
 		    &kern_len);
 		must_read(image, st, vers[k], "/initrd", INITRD_MAX, &rd,
@@ -339,11 +366,15 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		(void)tpm_measure(bs, kern, kern_len, "scrotwmos kernel");
 		(void)tpm_measure(bs, rd, rd_len, "scrotwmos initrd");
 		(void)tpm_measure(bs, cmd, cmd_len, "scrotwmos cmdline");
-		if (!held) {
-			rc = tpm_try(image, st, &kw, vers[k], master);
-			by_tpm = rc == 0;
-			note = rc == 1 ? first_boot : rc == -2 ? tpm_changed :
-			    rc < 0 ? tpm_refused : (const CHAR16 *)0;
+		if (d || !held) {
+			rc = tpm_try(image, st, vers[k], kek);
+			kek_ok = rc == 0;
+			if (kek_ok && !d) {
+				by_tpm = keys_unwrap_tpm(&kw, kek, master) >= 0;
+				if (!by_tpm)
+					rc = -1;
+			}
+			note = tpm_note(d, rc);
 		}
 		if (tpm_cap(bs) != 0 && by_tpm) {
 			explicit_bzero(master, sizeof(master));
@@ -357,12 +388,15 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 			puts16(st, note);
 			puts16(st, u"\r\n\r\n");
 		}
-		(void)unlock(st, &look, note, &kw, user, master, NULL, NULL);
+		rc = unlock(st, &look, note, &kw, user, master,
+		    d && kek_ok ? kek : NULL, NULL, NULL);
+		tpm_pw = kw.slot[rc].type == KEYS_SLOT_TPM_PASSWORD;
 		rescue = strlen(user) == sizeof(KEYS_RESCUE_USER) - 1 &&
 		    memcmp(user, KEYS_RESCUE_USER,
 		    sizeof(KEYS_RESCUE_USER)) == 0;
 		explicit_bzero(user, sizeof(user));
 	}
+	explicit_bzero(kek, sizeof(kek));
 	explicit_bzero(&kw, sizeof(kw));
 	(void)st->ConOut->ClearScreen(st->ConOut);
 
@@ -393,9 +427,12 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 
 	/*
 	 * Its command line, a line of ASCII, as the kernel's UTF-16; after a
-	 * TPM boot, KEYS_BYOL_TPM_ARG after it: the session starts locked.
+	 * TPM boot, KEYS_BYOL_TPM_ARG after it: the session starts locked;
+	 * after D's, KEYS_BYOL_TPMPW_ARG: its seal held, none needed.
 	 */
-	arg = by_tpm ? sizeof(KEYS_BYOL_TPM_ARG) : 0;	/* ' ' and it */
+	targ = by_tpm ? KEYS_BYOL_TPM_ARG : tpm_pw ? KEYS_BYOL_TPMPW_ARG :
+	    NULL;
+	arg = targ != NULL ? strlen(targ) + 1 : 0;	/* ' ' and it */
 	if (bs->AllocatePool(EfiLoaderData, (cmd_len + arg + 1) *
 	    sizeof(CHAR16), (void **)&cmd16) != EFI_SUCCESS) {
 		puts16(st, u"?OUT OF MEMORY  ERROR\r\n");
@@ -406,7 +443,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	if (arg > 0) {
 		cmd16[i++] = u' ';
 		for (len = 0; len < arg - 1; len++)
-			cmd16[i++] = (CHAR16)KEYS_BYOL_TPM_ARG[len];
+			cmd16[i++] = (CHAR16)targ[len];
 	}
 	cmd16[i] = 0;
 	bs->FreePool(cmd);

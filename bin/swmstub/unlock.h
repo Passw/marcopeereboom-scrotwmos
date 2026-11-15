@@ -45,13 +45,15 @@ void	unlock_halt(void) __attribute__((noreturn));
 
 /*
  * USERNAME and PASSWORD until keys.wrap opens: DENY_TRIES, a wait that
- * doubles, then the lockout.  On success the slot, user and master;
- * live, when not NULL, runs first with the master and the password, the
- * one moment both are there (swmstub's screen hash).
+ * doubles, then the lockout.  tpm, when not NULL, the key the TPM gave
+ * back: the TPM-and-password slots are tried with it first (byolstub's
+ * D).  On success the slot, user and master; live, when not NULL, runs
+ * first with the master and the password, the one moment both are there
+ * (swmstub's screen hash).
  */
 int	unlock(EFI_SYSTEM_TABLE *, const struct con_look *, const CHAR16 *warn,
 	    const struct keys_wrap *, char user[UNLOCK_USER_MAX],
-	    uint8_t master[KEYS_MASTER_LEN],
+	    uint8_t master[KEYS_MASTER_LEN], const uint8_t *tpm,
 	    void (*live)(const uint8_t *, const char *, void *), void *arg);
 
 /*

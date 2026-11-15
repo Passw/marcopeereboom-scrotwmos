@@ -164,7 +164,7 @@ handoff_offer(EFI_SYSTEM_TABLE *st, UINTN len)
 int
 unlock(EFI_SYSTEM_TABLE *st, const struct con_look *look, const CHAR16 *warn,
     const struct keys_wrap *kw, char user[UNLOCK_USER_MAX],
-    uint8_t master[KEYS_MASTER_LEN],
+    uint8_t master[KEYS_MASTER_LEN], const uint8_t *tpm,
     void (*live)(const uint8_t *, const char *, void *), void *arg)
 {
 	char	pass[UNLOCK_PASS_MAX];
@@ -191,7 +191,12 @@ unlock(EFI_SYSTEM_TABLE *st, const struct con_look *look, const CHAR16 *warn,
 		 * username selects the slot, so a wrong username and a wrong
 		 * password are the same "unlock failed", by design.
 		 */
-		rc = keys_unwrap(kw, user, pass, master);
+		rc = -1;
+		if (tpm != NULL)
+			rc = keys_unwrap_tpm_password(kw, tpm, user, pass,
+			    master);
+		if (rc < 0)
+			rc = keys_unwrap(kw, user, pass, master);
 		if (rc >= 0 && live != NULL)
 			live(master, pass, arg);
 		explicit_bzero(pass, sizeof(pass));
