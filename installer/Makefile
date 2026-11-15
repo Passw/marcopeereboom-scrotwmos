@@ -21,7 +21,7 @@ CFLAGS += $(TREE_CFLAGS)
 # Repo-root includes ("installer/install.h", "lib/libswm/conflex.h") and
 # getline(3)/asprintf(3) under _GNU_SOURCE, as libswm builds them.
 CFLAGS += -D_GNU_SOURCE
-# Bound at load: lib/libkeys/keys.c hash_stack_wipe.
+# Bound at load: lib/libkeys/keys.c keys_stack_wipe.
 LDFLAGS += -Wl,-z,now
 
 # The release key the appliance's boot image must be signed with

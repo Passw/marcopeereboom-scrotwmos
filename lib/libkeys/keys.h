@@ -1110,9 +1110,10 @@ int	keys_place_hdr_none(const uint8_t h[KEYS_PLACE_HDR_LEN]);
  * 32-byte key derived from the world's master, so the box keeps nothing
  * for it and can show it again, written as 24 words of the BIP-39
  * English list (VENDOR/bip39-english.txt): its 256 bits and an 8-bit
- * checksum, the first byte of the key's SHA-512, 11 bits a word, the
- * first bit first.  A word is read whole or by its first four letters
- * or more, in any case, words apart by any white space.
+ * checksum, the first byte of the key's SHA-256, 11 bits a word, the
+ * first bit first: BIP-39's words and checksum, not its seed.  A word
+ * is read whole or by its first four letters or more, in any case,
+ * words apart by any white space.
  */
 #define KEYS_PHRASE_KEY_LEN	32
 #define KEYS_PHRASE_WORDS	24

@@ -39,13 +39,11 @@
 #include <unistd.h>
 
 #define WATCHDOG_S	60
-/* The zero key's last word: its checksum byte, SHA-512(32 zeros)[0] = 0x50. */
-#define KAT_LAST	"anxiety"
 /*
  * Master 0x11 x 32: its phrase's key, SHA-512(master || "swm-phrase-key")
- * cut to 32 bytes, and its words, the key and its checksum byte read 11
- * bits at a time, first bit first -- both worked out with sha512sum and
- * the list, apart from this code.
+ * cut to 32 bytes, and its words, the key and its checksum byte, the
+ * first of its SHA-256, read 11 bits at a time, first bit first -- both
+ * worked out with sha512sum, sha256sum and the list, apart from this code.
  */
 static const uint8_t KAT_PHRASE_KEY[KEYS_PHRASE_KEY_LEN] = {
 	0x2c, 0x0b, 0xcf, 0x4a, 0x7c, 0xae, 0xbf, 0x4e,
@@ -55,7 +53,47 @@ static const uint8_t KAT_PHRASE_KEY[KEYS_PHRASE_KEY_LEN] = {
 };
 #define KAT_PHRASE	"clown fury spoon welcome typical point repeat pink " \
 			"win fuel gallery place salon paddle crush until " \
-			"decorate dream high jelly you curve left river"
+			"decorate dream high jelly you curve left route"
+/*
+ * BIP-39's English vectors for 256 bits of entropy (trezor/python-mnemonic
+ * vectors.json, the reference implementation's): entropy, its words.
+ */
+static const struct {
+	const char	*entropy;
+	const char	*words;
+} BIP39[] = {
+	{ "0000000000000000000000000000000000000000000000000000000000000000",
+	  "abandon abandon abandon abandon abandon abandon abandon abandon "
+	  "abandon abandon abandon abandon abandon abandon abandon abandon "
+	  "abandon abandon abandon abandon abandon abandon abandon art" },
+	{ "7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f",
+	  "legal winner thank year wave sausage worth useful legal winner "
+	  "thank year wave sausage worth useful legal winner thank year wave "
+	  "sausage worth title" },
+	{ "8080808080808080808080808080808080808080808080808080808080808080",
+	  "letter advice cage absurd amount doctor acoustic avoid letter "
+	  "advice cage absurd amount doctor acoustic avoid letter advice cage "
+	  "absurd amount doctor acoustic bless" },
+	{ "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+	  "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo "
+	  "zoo zoo zoo zoo zoo zoo vote" },
+	{ "68a79eaca2324873eacc50cb9c6eca8cc68ea5d936f98787c60c7ebc74e6ce7c",
+	  "hamster diagram private dutch cause delay private meat slide "
+	  "toddler razor book happy fancy gospel tennis maple dilemma loan "
+	  "word shrug inflict delay length" },
+	{ "9f6a2878b2520799a44ef18bc7df394e7061a224d2c33cd015b157d746869863",
+	  "panda eyebrow bullet gorilla call smoke muffin taste mesh discover "
+	  "soft ostrich alcohol speed nation flash devote level hobby quick "
+	  "inner drive ghost inside" },
+	{ "066dca1a2bb7e8a1db2832148ce9933eea0f3ac9548d793112d9a95c9407efad",
+	  "all hour make first leader extend hole alien behind guard gospel "
+	  "lava path output census museum junior mass reopen famous sing "
+	  "advance salt reform" },
+	{ "f585c11aec520db57dd353c69554b21a89b20fb0650966fa0a9d6f74fd989d8f",
+	  "void come effort suffer camp survey warrior heavy shoot primary "
+	  "clutch crush open amazing screen patrol group space point ten "
+	  "exist slush involve unfold" },
+};
 /* The record's current header: before the settings, its last block. */
 #define REC_HDR		(KEYS_PLACE_REC_V2_LEN - KEYS_SETTINGS_LEN - \
 			    KEYS_PLACE_HDR_LEN)
@@ -972,12 +1010,18 @@ test_phrase(void)
 	    memcmp(back, k, sizeof(k)) == 0, "phrase: by four letters, upper "
 	    "case, any space");
 
-	/* The all-zeros key: 23 "abandon"s and its checksum's word. */
-	memset(back, 0, sizeof(back));
-	keys_phrase_words(back, w);
-	tally_check(strncmp(w, "abandon abandon ", 16) == 0 &&
-	    strcmp(w + strlen(w) - strlen(KAT_LAST), KAT_LAST) == 0,
-	    "phrase: the zero key's words");
+	/* BIP-39's vectors, each key its entropy: its words, and back. */
+	for (i = 0; i < sizeof(BIP39) / sizeof(BIP39[0]); i++) {
+		for (n = 0; n < sizeof(k2); n++)
+			if (sscanf(BIP39[i].entropy + n * 2, "%2hhx",
+			    &k2[n]) != 1)
+				break;
+		keys_phrase_words(k2, w);
+		tally_check(n == sizeof(k2) && strcmp(w, BIP39[i].words) == 0 &&
+		    keys_phrase_parse(w, back, &bad) == 0 &&
+		    memcmp(back, k2, sizeof(k2)) == 0,
+		    "phrase: BIP-39's vector %zu, its words and back", i);
+	}
 
 	keys_phrase_words(k, w);
 	(void)strlcpy(t, w, sizeof(t));
@@ -1257,7 +1301,7 @@ test_world_state(void)
 int
 main(void)
 {
-	tally_plan(165);
+	tally_plan(172);
 	(void)signal(SIGALRM, SIG_DFL);
 	(void)alarm(WATCHDOG_S);
 	printf("a backup place's keys:\n");

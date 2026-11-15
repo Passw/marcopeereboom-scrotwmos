@@ -189,12 +189,13 @@ keys_slot_kek(const char *user, const char *pass, const uint8_t *salt,
 }
 
 /*
- * Zero the stack keys_hash ran on.  sha512.c's block function leaves
- * the message schedule and its working words in its locals: for a
- * message with a secret in it (a master, a disk key) that is a copy of
- * it, and the monitor hashes the master all its life, so the copy would
- * stay.  Called right after, from the same frame, its array lies on
- * keys_hash's freed frames (bin/swmstub/rt.c stack_wipe, for bcrypt).
+ * Zero the stack a hash ran on: keys_hash, or the phrase's SHA-256
+ * (keys_phrase.c).  The block function leaves the message schedule and
+ * its working words in its locals: for a message with a secret in it
+ * (a master, a disk key) that is a copy of it, and the monitor hashes
+ * the master all its life, so the copy would stay.  Called right after,
+ * from the same frame, its array lies on the hash's freed frames
+ * (bin/swmstub/rt.c stack_wipe, for bcrypt).
  * What links this must bind at load (-Wl,-z,now): a lazy binding's
  * first call of explicit_bzero runs the resolver below this frame, and
  * it saves the vector registers there, the master in them from memcpy,
@@ -202,8 +203,8 @@ keys_slot_kek(const char *user, const char *pass, const uint8_t *salt,
  */
 #define HASH_WIPE_SPAN	4096
 
-static void __attribute__((noinline))
-hash_stack_wipe(void)
+void __attribute__((noinline))
+keys_stack_wipe(void)
 {
 	uint8_t	buf[HASH_WIPE_SPAN];
 
@@ -215,7 +216,7 @@ void __attribute__((noinline))
 keys_secret_hash(uint8_t dg[KEYS_HASH_LEN], const uint8_t *m, size_t n)
 {
 	keys_hash(dg, m, n);
-	hash_stack_wipe();
+	keys_stack_wipe();
 }
 
 void

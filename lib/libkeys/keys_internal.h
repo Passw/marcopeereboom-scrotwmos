@@ -37,6 +37,9 @@ int	bcrypt_pbkdf(const char *, size_t, const uint8_t *, size_t,
 int	keys_slot_kek(const char *user, const char *pass, const uint8_t *salt,
 	    uint32_t rounds, const uint8_t *tpm, uint8_t kek[KEYS_KEK_LEN]);
 
+/* Zero the stack a hash of a secret just ran on (keys.c). */
+void	keys_stack_wipe(void);
+
 /* SHA-512 of a message with a secret in it: keys_hash, then its stack wiped. */
 void	keys_secret_hash(uint8_t dg[KEYS_HASH_LEN], const uint8_t *m, size_t n);
 

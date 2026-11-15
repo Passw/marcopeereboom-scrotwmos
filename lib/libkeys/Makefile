@@ -46,7 +46,7 @@ LIB = $(B)/libkeys.a
 # blowfish -- NaCl has no bcrypt), its crypto_hash_sha512 routed to
 # TweetNaCl's crypto_hash_sha512_tweet.
 OWN_OBJS = $(B)/keys.o $(B)/keys_admin.o $(B)/keys_place.o $(B)/keys_phrase.o \
-	$(B)/aead.o $(B)/secretbox.o $(B)/sigfile.o
+	$(B)/aead.o $(B)/secretbox.o $(B)/sigfile.o $(B)/sha256.o
 VEND_OBJS = $(B)/bcrypt_pbkdf.o $(B)/blowfish.o $(B)/tweetnacl.o \
 	$(B)/sha512.o $(B)/sha1.o $(B)/pkcs5_pbkdf2.o
 OBJS = $(OWN_OBJS) $(VEND_OBJS)
@@ -76,7 +76,7 @@ $(B)/keys_place.o: keys_place.c keys.h keys_internal.h VENDOR/tweetnacl.h \
 # The recovery phrase's words: the vendored list, each one a C string.
 $(B)/keys_phrase.o: cmd_cc = $(CC) $(OWN_CFLAGS) -I$(B) -c -o $@ keys_phrase.c
 $(B)/keys_phrase.o: keys_phrase.c keys.h keys_internal.h \
-    $(B)/bip39_english.h | $(B)
+    ../libdigest/sha256.h $(B)/bip39_english.h | $(B)
 cmd_words = sed 's/.*/"&",/' $< > $@.tmp && mv $@.tmp $@
 $(B)/bip39_english.h: VENDOR/bip39-english.txt FORCE | $(B)
 	$(call if_changed,words)
@@ -84,6 +84,9 @@ $(B)/aead.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ aead.c
 $(B)/aead.o: aead.c aead.h VENDOR/tweetnacl.h | $(B)
 $(B)/secretbox.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ secretbox.c
 $(B)/secretbox.o: secretbox.c secretbox.h ../libcompat/le.h | $(B)
+# The phrase's checksum, BIP-39's: the tree's SHA-256 (lib/libdigest).
+$(B)/sha256.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ ../libdigest/sha256.c
+$(B)/sha256.o: ../libdigest/sha256.c ../libdigest/sha256.h | $(B)
 # The signify file format keys_admin.c reads the release keys in.
 $(B)/sigfile.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ ../libsignify/file.c
 $(B)/sigfile.o: ../libsignify/file.c ../libsignify/file.h | $(B)

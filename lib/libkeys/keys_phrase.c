@@ -17,10 +17,13 @@
 /*
  * keys_phrase.c -- the recovery phrase as words (keys.h, "The recovery
  * phrase"): 264 bits, the key and its checksum byte, 11 bits a word.
+ * The words and checksum are BIP-39's for 256 bits of entropy; the key
+ * is not BIP-39's seed.
  */
 
 #include <string.h>
 
+#include "lib/libdigest/sha256.h"
 #include "lib/libkeys/keys.h"
 #include "lib/libkeys/keys_internal.h"
 
@@ -39,13 +42,17 @@ _Static_assert(KEYS_PHRASE_WORDS * WORD_BITS == PHRASE_BYTES * 8,
 _Static_assert(KEYS_PHRASE_MAX == KEYS_PHRASE_WORDS * (WORD_MAX + 1),
     "the longest phrase, its gaps and its NUL fill KEYS_PHRASE_MAX");
 
-/* The checksum byte: the first of the key's SHA-512. */
+/*
+ * The checksum byte: the first of the key's SHA-256, as BIP-39's.  The
+ * wipe takes the hash's context and schedule off the stack.
+ */
 static uint8_t
 phrase_sum(const uint8_t key[KEYS_PHRASE_KEY_LEN])
 {
-	uint8_t	dg[KEYS_HASH_LEN], c;
+	uint8_t	dg[SHA256_LEN], c;
 
-	keys_secret_hash(dg, key, KEYS_PHRASE_KEY_LEN);
+	sha256(key, KEYS_PHRASE_KEY_LEN, dg);
+	keys_stack_wipe();
 	c = dg[0];
 	explicit_bzero(dg, sizeof(dg));
 	return (c);

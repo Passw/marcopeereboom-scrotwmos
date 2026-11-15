@@ -93,8 +93,8 @@ bip39-english.txt
       https://raw.githubusercontent.com/bitcoin/bips/master/bip-0039/english.txt
     fetched 2026-11-13, sha256
       2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda.
-    keys_phrase.c writes a recovery phrase in it; the checksum and the
-    key are ours, not BIP-39's seed.
+    keys_phrase.c writes a recovery phrase in it, its words and
+    checksum BIP-39's; the key is ours, not BIP-39's seed.
 
 Elsewhere in the tree, from OpenBSD
 -----------------------------------
