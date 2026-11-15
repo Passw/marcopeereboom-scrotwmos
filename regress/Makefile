@@ -301,7 +301,8 @@ VM_FILES_C = $(BUILDDIR)/installer/obj/vm_files.c
 $(VM_FILES_C): FORCE
 	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) $(abspath $@)
 $(B)/test_vm_image_fedora: ../installer/vm_recipe.c $(VM_FILES_C) \
-    ../lib/libcompat/rw.c ../installer/vm.h test_vm_image_fedora.keyring \
+    ../lib/libcompat/rw.c ../lib/libdigest/sha256.c ../installer/vm.h \
+    test_vm_image_fedora.keyring \
     test_vm_image_fedora.sum test_vm_image_fedora.sumbad \
     test_vm_image_fedora.f45sum
 $(B)/test_vm_image_fedora: private CFLAGS += -D_GNU_SOURCE $(UBSAN) -DTEST_DIR=\"$(CURDIR)\"

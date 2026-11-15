@@ -25,7 +25,9 @@
 # removed after.  Its qemus are its own children, user-mode net alone.
 #
 #   build     exit 0; the image 0444, its .sha256 true, its .log the
-#             install's last word, its .yaml
+#             install's last word, stage2 fetched from 10.0.2.100 (the
+#             build's checked copy) and the release key rpm holds
+#             (dnf's import, its signature check's), its .yaml
 #   boot      a clone (qcow2 over the image), the seed a vvfat disk,
 #             FAT12, no partition table, labelled SWMSEED: the
 #             console's login prompt says the seed's hostname
@@ -41,7 +43,7 @@ set -u
 
 SWMTOOL="${1:?usage: test_vm_image_fedora_live.sh <swmtool>}"
 . "$(dirname "$0")/tally.sh"
-PLAN=10
+PLAN=12
 
 IMG=fedora-45
 HOST=swm-live
@@ -84,6 +86,17 @@ fi
     grep -q 'swm-image: done' "$D/$IMG.log" && [ -s "$D/$IMG.yaml" ] &&
     pass "build: image 0444, .sha256 true, .log done, .yaml" ||
     fail "build: its files" "$(ls -l "$D" 2>&1)"
+# The packages checked by dnf against the pinned key: rpm holds it,
+# dnf's import at its first check, the console says.
+grep -aq 'gpg-pubkey-4f50a6114cd5c6976a7f1179655a4b02f577861e-' \
+    "$D/$IMG.log" 2>/dev/null &&
+    pass "build: the release key, dnf's, in the image's rpm" ||
+    fail "build: no release key in the .log"
+# stage2 from the build's own checked copy, guestfwd's, not the mirror.
+grep -aq 'anaconda: successfully fetched stage2 from http://10.0.2.100' \
+    "$D/$IMG.log" 2>/dev/null &&
+    pass "build: stage2 from 10.0.2.100, the checked copy" ||
+    fail "build: no stage2 from 10.0.2.100 in the .log"
 [ -f "$D/$IMG.qcow2" ] || { tally_done; exit; }
 
 # boot: a clone, a seed

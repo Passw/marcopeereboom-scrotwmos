@@ -21,17 +21,19 @@
  *   swmtool vm image build <recipe> [--dir DIR]
  *	the recipe (vm_recipe.c) run: its release's signed CHECKSUM
  *	fetched and checked by gpgv against the key baked in, the pxeboot
- *	kernel and initrd fetched and checked against the recipe's
- *	sha256s, then the OS's unattended net install in a temporary
- *	qemu: user-mode net alone, a new sparse qcow2, the kickstart
- *	(vm_recipe.c) served by qemu's guestfwd, the install's console a
- *	log.  It ends when qemu exits; vm_image_seal (vm_image.c) then
- *	lays <dir>/<recipe>.qcow2 with .sha256, .log and .yaml.  dir is
+ *	kernel and initrd and anaconda's stage2 (images/install.img)
+ *	fetched and checked against the recipe's sha256s (a mismatch
+ *	builds nothing, no qemu run), then the OS's unattended net
+ *	install in a temporary qemu: user-mode net alone, a new sparse
+ *	qcow2, the kickstart (vm_recipe.c) and the checked stage2 served
+ *	by qemu's guestfwd, the install's console a log.  It ends when
+ *	qemu exits; vm_image_seal (vm_image.c) then lays
+ *	<dir>/<recipe>.qcow2 with .sha256, .log and .yaml.  dir is
  *	VM_IMAGES by default.  As root, the work runs as the vm user in a
  *	directory of its own; dir and the image stay root's.
- *   swmtool vm image serve <file>
+ *   swmtool vm image serve <dir> <path>...
  *	guestfwd's command: one HTTP request on stdin, its answer on
- *	stdout (vmi_serve).
+ *	stdout (vmi_serve): a GET of /<path>, dir/<path> streamed.
  *
  * BIOS boot: SeaBIOS, qemu's own; no OVMF on the host.
  */
@@ -56,11 +58,13 @@
 
 #define VMB_QEMU	"qemu-system-x86_64"
 #define VMB_KS_IP	"10.0.2.100"		/* guestfwd's, in slirp's net */
+#define VMB_STAGE2	"images/install.img"	/* anaconda's, in the tree */
+#define VMB_SERVED	"ks.cfg " VMB_STAGE2	/* what guestfwd serves */
 #define VMB_SERVE_MS	10000			/* a request's time */
 #define VMB_FETCH_S	1800			/* a download's */
 #define VMB_INSTALL_S	(3 * 3600)		/* the install's */
 #define VMB_KILL_S	5			/* SIGTERM to SIGKILL */
-#define VMB_STEPS	5
+#define VMB_STEPS	6
 #define VMB_DIR		256			/* dir's, and swmtool's, path */
 #define VMB_PATH	512			/* a path in it */
 
@@ -140,18 +144,14 @@ fetch(const char *url, const char *path)
 	return (0);
 }
 
-/* path's sha256 the recipe's want.  0, or -1 said. */
+/* path's sha256 the recipe's want (vmi_pin).  0, or -1 said. */
 static int
 sum_is(const char *path, const char *want)
 {
-	char	hex[SHA256_HEX];
+	char	why[VMB_PATH + 2 * SHA256_HEX + 64];
 
-	if (vm_image_sha256(path, hex) != 0) {
-		warn("%s", path);
-		return (-1);
-	}
-	if (strcmp(hex, want) != 0) {
-		warnx("%s: sha256 %s, not the recipe's %s", path, hex, want);
+	if (vmi_pin(path, want, why, sizeof(why)) != 0) {
+		warnx("%s", why);
 		return (-1);
 	}
 	return (0);
@@ -235,10 +235,10 @@ install(const struct vmi_recipe *r, const char *w, const char *self)
 	(void)snprintf(drive, sizeof(drive),
 	    "file=%s,if=virtio,format=qcow2", disk);
 	(void)snprintf(net, sizeof(net), "user,id=n0,guestfwd=tcp:" VMB_KS_IP
-	    ":80-cmd:%s vm image serve %s", self, ks);
+	    ":80-cmd:%s vm image serve %s " VMB_SERVED, self, w);
 	(void)snprintf(con, sizeof(con), "file,id=con,path=%s", log);
 	(void)snprintf(app, sizeof(app), "inst.ks=http://" VMB_KS_IP
-	    "/ks.cfg inst.stage2=%s/os/ inst.text console=hvc0", r->tree);
+	    "/ks.cfg inst.stage2=http://" VMB_KS_IP "/ inst.text console=hvc0");
 	{
 		const char	*argv[] = { VMB_QEMU, "-name", name, "-machine",
 		    "q35,accel=kvm", "-cpu", "host", "-m", "3G", "-smp", "2",
@@ -282,9 +282,9 @@ install(const struct vmi_recipe *r, const char *w, const char *self)
 }
 
 /*
- * The work in w: the CHECKSUM, the kernel and the initrd fetched and
- * checked, then the install.  The child's of build, the vm user's when
- * root runs the build.  0, or 1 said.
+ * The work in w: the CHECKSUM, the kernel, the initrd and stage2
+ * (install.img) fetched and checked, then the install.  The child's of
+ * build, the vm user's when root runs the build.  0, or 1 said.
  */
 static int
 work(const struct vmi_recipe *r, const char *w, const char *self)
@@ -322,8 +322,18 @@ work(const struct vmi_recipe *r, const char *w, const char *self)
 	if (fetch(url, at(p, sizeof(p), w, "initrd.img")) != 0 ||
 	    sum_is(p, r->initrd_sha256) != 0)
 		return (1);
+	/* anaconda's stage2: guestfwd serves it from w (VMB_SERVED). */
+	step(4, "Fetching install.img");
+	(void)snprintf(url, sizeof(url), "%s/os/" VMB_STAGE2, r->tree);
+	if (mkdir(at(q, sizeof(q), w, "images"), 0755) != 0) {
+		warn("%s", q);
+		return (1);
+	}
+	if (fetch(url, at(p, sizeof(p), w, VMB_STAGE2)) != 0 ||
+	    sum_is(p, r->stage2_sha256) != 0)
+		return (1);
 	(void)snprintf(why, sizeof(why), "Installing %s", r->name);
-	step(4, why);
+	step(5, why);
 	return (install(r, w, self) != 0);
 }
 
@@ -424,7 +434,7 @@ build(const struct vmi_recipe *r, const char *dir_arg)
 		goto out;
 	}
 	(void)snprintf(why, sizeof(why), "Writing %s.qcow2", r->name);
-	step(5, why);
+	step(6, why);
 	at(p, sizeof(p), w, "disk.qcow2");
 	if (root && lchown(p, 0, 0) != 0) {
 		warn("%s", p);
@@ -468,12 +478,12 @@ vm_image_build_fedora(int argc, char **argv)
 
 /* guestfwd's: stderr is the guest's socket too. */
 int
-vm_image_serve(const char *file)
+vm_image_serve(const char *dir, const char *const *paths, int npaths)
 {
 	int	nul;
 
 	if ((nul = open("/dev/null", O_WRONLY)) >= 0)
 		(void)dup2(nul, STDERR_FILENO);
-	return (vmi_serve(STDIN_FILENO, STDOUT_FILENO, file,
+	return (vmi_serve(STDIN_FILENO, STDOUT_FILENO, dir, paths, npaths,
 	    VMB_SERVE_MS) < 0);
 }

@@ -366,6 +366,7 @@ struct vmi_recipe {
 	const char		*iso_sha256;	/* pinned, each */
 	const char		*kernel_sha256;	/* os/images/pxeboot/vmlinuz */
 	const char		*initrd_sha256;	/* .../initrd.img */
+	const char		*stage2_sha256;	/* os/images/install.img */
 	const unsigned char	*keyring;	/* gpgv's: the release's key */
 	const size_t		*keyring_len;
 	const unsigned char	*key_asc;	/* the same key, armored: rpm's */
@@ -392,10 +393,12 @@ char	*vmi_yaml(const struct vmi_recipe *r);
 
 /*
  * One HTTP request read from in, VMI_REQ_MAX bytes and ms at most: a GET
- * of /<file's base name> answered on out with file, anything else 404.
- * 0 served, 1 404, -1 a write failed.
+ * of /<path>, one of npaths paths, answered on out with dir/<path>
+ * streamed, its Content-Length its size; anything else 404.  0 served,
+ * 1 404, -1 a write failed or the file ended short.
  */
-int	vmi_serve(int in, int out, const char *file, int ms);
+int	vmi_serve(int in, int out, const char *dir, const char *const *paths,
+	    int npaths, int ms);
 
 /*
  * A CHECKSUM's text, len bytes: name's one "SHA256 (name) = <hex>" line's
@@ -412,13 +415,16 @@ int	vmi_signed_sum(const char *gpgv, const char *keyring,
 	    const char *sumfile, const char *home, const char *name,
 	    char hex[SHA256_HEX], char *err, size_t errlen);
 
+/* path's sha256 want, the recipe's pin.  0, or -1 with why in err. */
+int	vmi_pin(const char *path, const char *want, char *err, size_t errlen);
+
 /*
  * swmtool vm image build <recipe> [--dir DIR] (vm_image_fedora.c), argv
- * the recipe and its options; swmtool vm image serve <file>, guestfwd's
- * command (vmi_serve).  0, 1, or 2 (usage).
+ * the recipe and its options; swmtool vm image serve <dir> <path>...,
+ * guestfwd's command (vmi_serve).  0, 1, or 2 (usage).
  */
 int	vm_image_build_fedora(int argc, char **argv);
-int	vm_image_serve(const char *file);
+int	vm_image_serve(const char *dir, const char *const *paths, int npaths);
 
 /* This process the vm user's, for good (vm.c).  0, or -1 said. */
 int	vm_become(uid_t uid, gid_t gid);

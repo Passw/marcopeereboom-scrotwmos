@@ -33,7 +33,7 @@
  *   swmtool vm pass <name>		its password
  *   swmtool vm image list | rm <image>	the base images
  *   swmtool vm image build <os> ...	a base image (vm_image.c)
- *   swmtool vm image serve <file>	guestfwd's, a build's kickstart
+ *   swmtool vm image serve <dir> <path>...  guestfwd's, a build's files
  *
  * A VM is VM_DIR/<name>.yaml (vm_conf.c).  Its service, /etc/sv/vm-<name>,
  * runs `swmtool vm run <name>`, which reads the YAML, makes VM_RUN/<name>
@@ -1303,9 +1303,10 @@ cmd_vm(int argc, char **argv)
 	if (strcmp(cmd, "image") == 0 && argc >= 1 &&
 	    strcmp(argv[0], "build") == 0)
 		return (vm_image_build(argc - 1, argv + 1));
-	if (strcmp(cmd, "image") == 0 && argc == 2 &&
+	if (strcmp(cmd, "image") == 0 && argc >= 3 &&
 	    strcmp(argv[0], "serve") == 0)
-		return (vm_image_serve(argv[1]));
+		return (vm_image_serve(argv[1], (const char *const *)argv + 2,
+		    argc - 2));
 	if (strcmp(cmd, "create") == 0 && argc >= 3)
 		return (vm_create_args(argc, argv));
 	if (strcmp(cmd, "clone") == 0 && argc == 2) {

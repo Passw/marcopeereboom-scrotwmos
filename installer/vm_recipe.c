@@ -19,18 +19,24 @@
  * here.  A new version is a new name and a new recipe.
  *
  * fedora-45: Fedora 45's Everything tree, its netinst's pxeboot kernel
- * and initrd.  Fedora 45's key is vm_image_fedora/fedora-45.asc
- * (RPM-GPG-KEY-fedora-45-primary, rpm's) and fedora-45.gpg (the same,
- * gpg --dearmor'd, gpgv's): 4F50 A611 4CD5 C697 6A7F 1179 655A 4B02
- * F577 861E, as fedoraproject.org/security lists it.  It signs the
- * release's CHECKSUM, which names the netinst ISO's
- * sha256, pinned here; the kernel's and the initrd's are the ones in
- * that ISO (images/pxeboot), pinned too.
+ * and initrd, and anaconda's stage2 (images/install.img).  Fedora 45's
+ * key is vm_image_fedora/fedora-45.asc (RPM-GPG-KEY-fedora-45-primary,
+ * rpm's) and fedora-45.gpg (the same, gpg --dearmor'd, gpgv's): 4F50
+ * A611 4CD5 C697 6A7F 1179 655A 4B02 F577 861E, as
+ * fedoraproject.org/security lists it.  It signs the release's
+ * CHECKSUM, which names the netinst ISO's sha256, pinned here; the
+ * kernel's, the initrd's and stage2's are the ones in that ISO, pinned
+ * too.  A new release's, the same way: its CHECKSUM checked by gpgv
+ * against the key, the netinst fetched and its sha256 the CHECKSUM's,
+ * then out of it (isoinfo -R -x) /images/pxeboot/vmlinuz,
+ * /images/pxeboot/initrd.img and /images/install.img, each one's
+ * sha256sum the pin.  The build fetches the three from the tree's
+ * os/images and refuses one not its pin.
  *
  * And the recipe's pieces, no build run (vm_image_fedora.c runs one):
  * the kickstart a recipe gives, the HTTP answer qemu's guestfwd asks for
- * it, the signed CHECKSUM read through gpgv, and the qemu options the
- * image's OS needs.
+ * it and stage2, a file's sha256 against its pin, the signed CHECKSUM
+ * read through gpgv, and the qemu options the image's OS needs.
  */
 
 #include "installer/vm.h"
@@ -40,6 +46,7 @@
 #include <sys/wait.h>
 
 #include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <stdint.h>
@@ -63,6 +70,8 @@ static const struct vmi_recipe	recipes[] = {
 		    "be9231d8bdc18aeda1b6f0e20c7a1d1c",
 		.initrd_sha256 = "10ab651769a6e93ab574306c19af3892"
 		    "2d8b0f398f1c49e11b7d2466668215f4",
+		.stage2_sha256 = "a72a94cf11bdc03a60db1cc614cb2fb8"
+		    "890d8af36e7ea39e91dd5ef3234ff161",
 		.keyring = vmi_fedora_45_gpg,
 		.keyring_len = &vmi_fedora_45_gpg_len,
 		.key_asc = vmi_fedora_45_asc,
@@ -83,22 +92,24 @@ vmi_recipe(const char *name)
 }
 
 #define VMI_REQ_MAX	4096		/* a request's bytes, headers too */
-#define VMI_FILE_MAX	(1024 * 1024)	/* the file served */
+#define VMI_CHUNK	65536		/* a served file's read */
 #define VMI_SUM_MAX	65536		/* a CHECKSUM's signed text */
 #define VMI_EOF		"SWMSEED_EOF"	/* the kickstart's here-documents */
+#define VMI_KEY		"/tmp/swm-release.asc"	/* the key, the installer's */
 
 /*
- * The kickstart: text, no X, a plain ext4 root on a BIOS boot disk, the
+ * The kickstart: cmdline (no question asked: an error ends the install,
+ * not a prompt), no X, a plain ext4 root on a BIOS boot disk, the
  * minimal set from the release and its updates by metalink, util-linux
  * (sfdisk, partx) and e2fsprogs (resize2fs) for swmseed's grow, each
- * package laid again with its signature checked, the seed's script and
+ * package's signature checked before it is laid, the seed's script and
  * units, sshd key auth alone (wheel's sudo, Fedora's own rule, asks the
  * seed's password), a getty on hvc0, poweroff.  Its last %post line
  * says it is done on the console, the build's proof the install ran
  * whole.
  */
 static const char	ks_head[] =
-	"text\n"
+	"cmdline\n"
 	"skipx\n"
 	"lang C.UTF-8\n"
 	"keyboard us\n"
@@ -128,11 +139,28 @@ static const char	ks_packages[] =
 	"e2fsprogs\n"
 	"%end\n";
 
-static const char	ks_verify[] =
-	"rpmkeys --import /tmp/swm-release.asc\n"
-	"rm -f /tmp/swm-release.asc\n"
-	"dnf -y --setopt=pkg_gpgcheck=1 --setopt=localpkg_gpgcheck=1 "
-	    "reinstall '*'\n";
+/*
+ * %pre's repo file, the installer's own gone: the release and its
+ * updates by metalink, gpgcheck on, the recipe's key the one key.
+ * anaconda turns dnf's gpgcheck off and its url and repo commands take
+ * none; a repo file's gpgcheck holds.  dnf checks every package before
+ * rpm lays one, the key imported at the first; a package the key did
+ * not sign fails the install.  %post says the key rpm holds on the
+ * console, rpm -q gpg-pubkey: dnf's import, as anaconda's own fails
+ * (it reads /etc/pki/rpm-gpg, Fedora 45's keys are in /usr/share).
+ * %pre's last line puts dracut's word on where stage2 came from (its
+ * journal's) on the console: the build's own, 10.0.2.100.
+ */
+static const char	ks_repo[] =
+	"[%s]\n"
+	"name=%s\n"
+	"metalink=https://mirrors.fedoraproject.org/metalink?repo=%s%s"
+	    "&arch=x86_64\n"
+	"enabled=1\n"
+	"gpgcheck=1\n"
+	"repo_gpgcheck=0\n"
+	"gpgkey=file://" VMI_KEY "\n"
+	"skip_if_unavailable=False\n";
 
 static const char	ks_sshd[] =
 	"cat > /etc/ssh/sshd_config.d/10-swm.conf <<'" VMI_EOF "'\n"
@@ -144,12 +172,13 @@ static const char	ks_sshd[] =
 	    "sshd.service chronyd.service serial-getty@hvc0.service\n"
 	"rm -f /etc/ssh/ssh_host_*\n"
 	": > /etc/machine-id\n"
+	"rpm -q gpg-pubkey > /dev/hvc0\n"
 	"restorecon -R /usr/libexec/swmseed /etc/systemd/system /etc/ssh "
 	    "/etc/machine-id\n"
 	"printf '" VMI_DONE "\\n' > /dev/hvc0\n"
 	"%end\n";
 
-/* A file of the kickstart's %post: here-document to path, its mode. */
+/* A file of a kickstart script: here-document to path, its mode. */
 static void
 ks_file(FILE *f, const char *path, const char *mode,
     const unsigned char *b, size_t n)
@@ -172,22 +201,21 @@ vmi_ks(const struct vmi_recipe *r, size_t *len)
 		return (NULL);
 	fprintf(f, "# swmtool vm image build %s\n", r->name);
 	(void)fputs(ks_head, f);
-	fprintf(f, "url --metalink=\"https://mirrors.fedoraproject.org/"
-	    "metalink?repo=fedora-%s&arch=x86_64\"\n", r->release);
-	fprintf(f, "repo --name=updates --metalink=\"https://"
-	    "mirrors.fedoraproject.org/metalink?repo=updates-released-f%s"
-	    "&arch=x86_64\"\n", r->release);
 	(void)fputs(ks_packages, f);
+	(void)fputs("%pre --erroronfail\nset -e\n", f);
+	ks_file(f, VMI_KEY, "0644", r->key_asc, *r->key_asc_len);
+	(void)fputs("rm -f /etc/yum.repos.d/*.repo "
+	    "/usr/share/dnf5/repos.d/*.repo\n"
+	    "cat > /etc/yum.repos.d/swm.repo <<'" VMI_EOF "'\n", f);
+	fprintf(f, ks_repo, "fedora", "fedora", "fedora-", r->release);
+	fprintf(f, ks_repo, "updates", "updates", "updates-released-f",
+	    r->release);
+	/* Where dracut fetched stage2 from, its journal says: the console. */
+	(void)fputs(VMI_EOF "\njournalctl -b -o cat --no-pager | grep -m 1 "
+	    "'anaconda: successfully fetched stage2' > /dev/hvc0 || :\n"
+	    "%end\n", f);
 	(void)fputs("%post --erroronfail\nset -e\n"
 	    "mkdir -p /usr/libexec /var/lib/swmseed\n", f);
-	/*
-	 * anaconda installs the packages unchecked: rpm takes the release's
-	 * key, the recipe's, and dnf lays every package again, each one's
-	 * signature checked.  One not signed by it fails the install.
-	 */
-	ks_file(f, "/tmp/swm-release.asc", "0600", r->key_asc,
-	    *r->key_asc_len);
-	(void)fputs(ks_verify, f);
 	ks_file(f, "/usr/libexec/swmseed", "0755", vmi_swmseed_sh,
 	    vmi_swmseed_sh_len);
 	ks_file(f, "/etc/systemd/system/swmseed.service", "0644",
@@ -228,62 +256,55 @@ mono_ms(void)
 	return ((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 
-/* The request in req: GET of /<base of file>, HTTP/1.x.  1 or 0. */
+/* The request in req: GET of /<path>, HTTP/1.x.  1 or 0. */
 static int
-req_ok(const char *req, const char *file)
+req_ok(const char *req, const char *path)
 {
-	const char	*base, *p, *sp;
+	const char	*p, *sp;
 
-	base = strrchr(file, '/');
-	base = base != NULL ? base + 1 : file;
 	if (strncmp(req, "GET /", 5) != 0)
 		return (0);
 	p = req + 5;
 	if ((sp = strchr(p, ' ')) == NULL || (size_t)(sp - p) !=
-	    strlen(base) || *base == '\0' || strncmp(p, base, sp - p) != 0)
+	    strlen(path) || *path == '\0' || strncmp(p, path, sp - p) != 0)
 		return (0);
 	return (strncmp(sp, " HTTP/1.", 8) == 0 && (sp[8] == '0' ||
 	    sp[8] == '1') && (sp[9] == '\r' || sp[9] == '\n'));
 }
 
-/* file, whole, VMI_FILE_MAX at most, into *buf (malloc'd).  0, or -1. */
+/* dir/path opened, a regular file, its size in *len.  The fd, or -1. */
 static int
-file_read(const char *file, char **buf, size_t *len)
+file_open(const char *dir, const char *path, off_t *len)
 {
 	struct stat	st;
-	char		*b;
-	int		 fd;
+	char		p[PATH_MAX];
+	int		fd;
 
-	if ((fd = open(file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+	if ((size_t)snprintf(p, sizeof(p), "%s/%s", dir, path) >= sizeof(p) ||
+	    (fd = open(p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return (-1);
-	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
-	    st.st_size > VMI_FILE_MAX ||
-	    (b = malloc((size_t)st.st_size + 1)) == NULL) {
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
 		(void)close(fd);
 		return (-1);
 	}
-	if (read_exact(fd, b, (size_t)st.st_size, NULL) != 0) {
-		free(b);
-		(void)close(fd);
-		return (-1);
-	}
-	(void)close(fd);
-	*buf = b;
-	*len = (size_t)st.st_size;
-	return (0);
+	*len = st.st_size;
+	return (fd);
 }
 
 int
-vmi_serve(int in, int out, const char *file, int ms)
+vmi_serve(int in, int out, const char *dir, const char *const *paths,
+    int npaths, int ms)
 {
 	static const char	nf[] = "HTTP/1.0 404 Not Found\r\n"
 	    "Content-Length: 0\r\nConnection: close\r\n\r\n";
 	struct pollfd		 pfd;
-	char			 req[VMI_REQ_MAX + 1], head[160], *body;
-	size_t			 n = 0, len;
+	char			 req[VMI_REQ_MAX + 1], head[192];
+	char			 buf[VMI_CHUNK];
+	size_t			 n = 0;
 	ssize_t			 r;
+	off_t			 len, sent;
 	int64_t			 end = mono_ms() + ms, left;
-	int			 whole = 0, rc;
+	int			 whole = 0, rc, i, fd = -1;
 
 	pfd.fd = in;
 	pfd.events = POLLIN;
@@ -306,15 +327,32 @@ vmi_serve(int in, int out, const char *file, int ms)
 		    strstr(req, "\n\n") != NULL);
 	}
 	req[n] = '\0';
-	if (!whole || !req_ok(req, file) || file_read(file, &body, &len) != 0)
+	for (i = 0; whole && i < npaths; i++)
+		if (req_ok(req, paths[i])) {
+			fd = file_open(dir, paths[i], &len);
+			break;
+		}
+	if (fd < 0)
 		return (write_exact(out, nf, sizeof(nf) - 1, NULL) != 0 ? -1 :
 		    1);
+	/* Streamed: its size from fstat, never the whole in memory. */
 	(void)snprintf(head, sizeof(head), "HTTP/1.0 200 OK\r\n"
-	    "Content-Type: text/plain\r\nContent-Length: %zu\r\n"
-	    "Connection: close\r\n\r\n", len);
-	rc = write_exact(out, head, strlen(head), NULL) != 0 ||
-	    write_exact(out, body, len, NULL) != 0 ? -1 : 0;
-	free(body);
+	    "Content-Type: application/octet-stream\r\n"
+	    "Content-Length: %jd\r\nConnection: close\r\n\r\n",
+	    (intmax_t)len);
+	rc = write_exact(out, head, strlen(head), NULL) != 0 ? -1 : 0;
+	for (sent = 0; rc == 0 && sent < len; sent += r) {
+		n = len - sent < (off_t)sizeof(buf) ? (size_t)(len - sent) :
+		    sizeof(buf);
+		if ((r = read(fd, buf, n)) < 0 && errno == EINTR) {
+			r = 0;
+			continue;
+		}
+		/* Short of its Content-Length: the close says so. */
+		if (r <= 0 || write_exact(out, buf, (size_t)r, NULL) != 0)
+			rc = -1;
+	}
+	(void)close(fd);
 	return (rc);
 }
 
@@ -411,5 +449,46 @@ vmi_signed_sum(const char *gpgv, const char *keyring, const char *sumfile,
 		return (-1);
 	}
 	free(buf);
+	return (0);
+}
+
+int
+vmi_pin(const char *path, const char *want, char *err, size_t errlen)
+{
+	struct sha256_ctx	 c;
+	uint8_t			 d[SHA256_LEN];
+	char			 hex[SHA256_HEX], *b;
+	ssize_t			 r;
+	int			 fd;
+
+	if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+	    (b = malloc(VMI_CHUNK)) == NULL) {
+		(void)snprintf(err, errlen, "%s: %s", path, strerror(errno));
+		if (fd >= 0)
+			(void)close(fd);
+		return (-1);
+	}
+	sha256_init(&c);
+	while ((r = read(fd, b, VMI_CHUNK)) != 0) {
+		if (r < 0) {
+			if (errno == EINTR)
+				continue;
+			(void)snprintf(err, errlen, "%s: %s", path,
+			    strerror(errno));
+			free(b);
+			(void)close(fd);
+			return (-1);
+		}
+		sha256_update(&c, b, (size_t)r);
+	}
+	free(b);
+	(void)close(fd);
+	sha256_final(&c, d);
+	sha256_tohex(d, hex);
+	if (strcmp(hex, want) != 0) {
+		(void)snprintf(err, errlen, "%s: sha256 %s, not the recipe's "
+		    "%s", path, hex, want);
+		return (-1);
+	}
 	return (0);
 }
