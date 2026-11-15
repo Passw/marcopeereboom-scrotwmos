@@ -18,6 +18,13 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MK="$ROOT/mk/rootfs.mk"
 
+# make test passes ROOTFS= to regress: a make sets a command-line
+# variable in its children's environment and in MAKEFLAGS after "-- ".
+# This file's makes take only the words it gives them; the parent's
+# flags (its -j, its jobserver) stand.
+unset ROOTFS
+MAKEFLAGS=${MAKEFLAGS:+${MAKEFLAGS%%-- *}}
+
 . "$ROOT/regress/tally.sh"
 PLAN=18
 

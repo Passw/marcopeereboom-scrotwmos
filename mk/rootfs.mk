@@ -323,8 +323,10 @@ $(FEDORA_DIR)/manifest.json: $(FEDORA_DIR)/arch
 	    "$(FEDORA_BASE)/manifests/$$(cat $<)" -o $@.tmp
 	mv $@.tmp $@
 # The layers: the digests in "layers":[...], which holds no "]" of its
-# own, so the config blob before it is not one.  Each layer's extract
-# follows the one before it; the blobs are intermediate, gone after.
+# own, so the config blob before it is not one.  Each layer's fetch
+# follows the extract before it, under -j too: a layer that fails
+# leaves the ones before it extracted.  The blobs are intermediate,
+# gone after.
 $(FEDORA_DIR)/layers.mk: $(FEDORA_DIR)/manifest.json
 	@l=$$(awk -v RS='' '{ i = index($$0, "\"layers\":["); if (i) { \
 	    s = substr($$0, i + 10); print substr(s, 1, index(s, "]") - 1) \
@@ -332,8 +334,9 @@ $(FEDORA_DIR)/layers.mk: $(FEDORA_DIR)/manifest.json
 	    [ -n "$$l" ] || { echo "rootfs: fedora: no layers in the" \
 	    "manifest" >&2; exit 1; }; p='$$(RS)/flavor'; { for h in $$l; do \
 	    printf '$$(FEDORA_DIR)/x-%s: $$(FEDORA_DIR)/blob-%s %s\n' \
-	    $$h $$h "$$p"; printf '.INTERMEDIATE: $$(FEDORA_DIR)/blob-%s\n' \
-	    $$h; p='$$(FEDORA_DIR)/x-'$$h; done; printf '$$(RS)/base: %s\n' \
+	    $$h $$h "$$p"; printf '$$(FEDORA_DIR)/blob-%s: | %s\n' $$h "$$p"; \
+	    printf '.INTERMEDIATE: $$(FEDORA_DIR)/blob-%s\n' $$h; \
+	    p='$$(FEDORA_DIR)/x-'$$h; done; printf '$$(RS)/base: %s\n' \
 	    "$$p"; } > $@.tmp
 	mv $@.tmp $@
 $(FEDORA_DIR)/blob-%:
