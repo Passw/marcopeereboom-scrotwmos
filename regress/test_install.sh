@@ -129,7 +129,7 @@ LOOP=$(sudo -n losetup -fP --show "$IMG") || {
 # Build the answer file naming the loop device explicitly (it is blank).
 # byol by name: an unset base is dom0, which takes worlds.  No hash, as
 # the wizard writes it: install makes the login's from byol's one
-# password, handed to it by env.  A swap of 1G, filled.
+# password, handed to it on a pipe.  A swap of 1G, filled.
 cat > "$WORK/answer" <<EOF
 base = byol
 keyboard = $KBD
@@ -148,8 +148,9 @@ _held=""
 if sudo -n mkswap "$LOOP" > /dev/null 2>&1 &&
     sudo -n swapon "$LOOP" 2>/dev/null; then
 	_held=1
-	sudo -n env SWM_LUKS_PASSPHRASE="$PW" SWM_TARGET="$TARGET" \
-	    SWM_RELEASE="$WORK/release" "$SWMTOOL" install "$WORK/answer" \
+	printf '%s\n' "$PW" | sudo -n env SWM_TARGET="$TARGET" \
+	    SWM_RELEASE="$WORK/release" "$SWMTOOL" install \
+	    --passphrase-file - "$WORK/answer" \
 	    > "$WORK/held.log" 2>&1
 	_rc=$?
 	sudo -n swapoff "$LOOP" 2>/dev/null || true
@@ -163,8 +164,9 @@ if sudo -n mkswap "$LOOP" > /dev/null 2>&1 &&
 fi
 [ -n "$_held" ] || skip_note "mkswap/swapon on the loop failed" 1
 
-if sudo -n env SWM_LUKS_PASSPHRASE="$PW" SWM_TARGET="$TARGET" \
-    SWM_RELEASE="$WORK/release" "$SWMTOOL" install "$WORK/answer" \
+if printf '%s\n' "$PW" | sudo -n env SWM_TARGET="$TARGET" \
+    SWM_RELEASE="$WORK/release" "$SWMTOOL" install \
+    --passphrase-file - "$WORK/answer" \
     > "$LOG" 2>&1; then
 	pass "swmtool install ran to completion"
 else

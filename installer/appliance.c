@@ -1022,19 +1022,34 @@ appliance_passfile(const char *file)
 	char		*buf = NULL;
 	size_t		 len = 0;
 	ssize_t		 r;
-	int		 fd;
+	int		 fd, in = strcmp(file, "-") == 0;
 
-	/* O_NONBLOCK: a FIFO fails the regular-file check, it does not hang. */
-	if ((fd = open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
-	    O_CLOEXEC)) < 0) {
-		warn("--passwords %s", file);
+	/*
+	 * "-" is the standard input.  A path is opened O_NONBLOCK: a FIFO
+	 * fails the regular-file check, it does not hang.
+	 */
+	if (in)
+		fd = fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, 0);
+	else
+		fd = open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0) {
+		warn("%s", file);
 		return (NULL);
 	}
-	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) ||
-	    sb.st_uid != geteuid() || (sb.st_mode & 077) != 0 ||
-	    sb.st_size > APPLIANCE_PASSFILE_MAX) {
-		warnx("--passwords %s: a regular file of the installer's own, "
-		    "mode 0600 or less, at most %d bytes", file,
+	if (fstat(fd, &sb) != 0) {
+		warn("%s", file);
+		goto fail;
+	}
+	/*
+	 * The standard input's pipe has no owner or mode to check: its
+	 * writer is the caller.  A FIFO by path is refused: a reader that
+	 * opens before its writer reads an empty end.
+	 */
+	if (!(in && S_ISFIFO(sb.st_mode)) &&
+	    (!S_ISREG(sb.st_mode) || sb.st_uid != geteuid() ||
+	    (sb.st_mode & 077) != 0 || sb.st_size > APPLIANCE_PASSFILE_MAX)) {
+		warnx("%s: a pipe on -, or a regular file of the installer's "
+		    "own, mode 0600 or less, at most %d bytes", file,
 		    APPLIANCE_PASSFILE_MAX);
 		goto fail;
 	}
@@ -1043,17 +1058,17 @@ appliance_passfile(const char *file)
 		goto fail;
 	}
 	(void)mlock(buf, APPLIANCE_PASSFILE_MAX + 1);
-	/* To its end: a file that grew past the cap is refused, not cut. */
+	/* To its end: one that grew past the cap is refused, not cut. */
 	while ((r = read(fd, buf + len, APPLIANCE_PASSFILE_MAX + 1 - len)) != 0) {
 		if (r < 0) {
 			if (errno == EINTR)
 				continue;
-			warn("--passwords %s", file);
+			warn("%s", file);
 			goto fail;
 		}
 		len += (size_t)r;
 		if (len > APPLIANCE_PASSFILE_MAX) {
-			warnx("--passwords %s: over %d bytes", file,
+			warnx("%s: over %d bytes", file,
 			    APPLIANCE_PASSFILE_MAX);
 			goto fail;
 		}

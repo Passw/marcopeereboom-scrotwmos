@@ -39,7 +39,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 
 . "$ROOT/regress/tally.sh"
-PLAN=44
+PLAN=50
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 command -v openssl > /dev/null 2>&1 || skip "no openssl"
@@ -56,7 +56,7 @@ trap 'exit 1' INT TERM HUP
 # answer <password> <file>: a well-formed answer naming a real (non-loop)
 # device that does not exist on this box, so nothing can be harmed even
 # if the guard failed; its login's hash is the password's, byol's one
-# password, handed to install by SWM_LUKS_PASSPHRASE.
+# password.
 answer() {
 	{
 		printf 'base = byol\nkeyboard = us\n'
@@ -70,10 +70,17 @@ answer() {
 }
 GPASS=guard-password-1
 answer "$GPASS" "$WORK/answer"
-export SWM_LUKS_PASSPHRASE="$GPASS"
+
+# pw <password> <install args>: install with the password on a pipe, by
+# --passphrase-file -: never in argv or the environment.
+pw() {
+	_p=$1
+	shift
+	printf '%s\n' "$_p" | "$SWMTOOL" install --passphrase-file - "$@"
+}
 
 # 1: a real-disk target is refused before anything happens.
-out=$("$SWMTOOL" install -S "$WORK/sys" "$WORK/answer" 2>&1)
+out=$(pw "$GPASS" -S "$WORK/sys" "$WORK/answer" 2>&1)
 rc=$?
 [ $rc -eq 3 ] && pass "install to a non-loop disk exits 3 (unwritten)" \
 	|| fail "install to a non-loop disk exited $rc, not 3" "$out"
@@ -91,7 +98,7 @@ rc=$?
 
 # 3: --allow-real-disk clears the loop guard; a fixture disk (-S) is then
 #    refused before anything runs -- before the root check, so as any user.
-out=$("$SWMTOOL" install -S "$WORK/sys" --allow-real-disk "$WORK/answer" 2>&1)
+out=$(pw "$GPASS" -S "$WORK/sys" --allow-real-disk "$WORK/answer" 2>&1)
 rc=$?
 { [ $rc -eq 3 ] &&
     echo "$out" | grep -q "names a test fixture: nothing is executed"; } \
@@ -102,7 +109,7 @@ rc=$?
 #     the root check: a non-root run stops there, before any step.
 sed 's|^disk = .*|disk = /dev/loop987|' "$WORK/answer" > "$WORK/loop"
 if [ "$(id -u)" -ne 0 ]; then
-	out=$("$SWMTOOL" install "$WORK/loop" 2>&1)
+	out=$(pw "$GPASS" "$WORK/loop" 2>&1)
 	rc=$?
 	{ [ $rc -eq 3 ] && echo "$out" | grep -q "must run as root"; } \
 		&& pass "a loop target reaches the root check, and stops there" \
@@ -337,7 +344,7 @@ exec 7>&-
 #       words -- here the loop guard's refusal -- never go into it.  (A
 #       closed stdout is the same fix; a dry run cannot show it: its plan
 #       sits in stdio's buffer until the exit, when the log is closed.)
-"$SWMTOOL" install -S "$WORK/sys" --log "$WORK/c2.log" "$WORK/answer" \
+pw "$GPASS" -S "$WORK/sys" --log "$WORK/c2.log" "$WORK/answer" \
     >/dev/null 2>&-
 rc=$?
 { [ $rc -eq 3 ] && [ -f "$WORK/c2.log" ] && [ ! -s "$WORK/c2.log" ]; } &&
@@ -367,15 +374,15 @@ rc=$?
 	|| fail "a static address exited $rc, not 3" "$out"
 
 # 5: byol is always encrypted: no password is refused (before any disk
-#    work), and so is one that is not the one the hash is of.
-out=$(SWM_LUKS_PASSPHRASE= "$SWMTOOL" install -S "$WORK/sys" "$WORK/answer" \
-    2>&1)
+#    work), and so is one that is not the one the hash is of.  The
+#    environment is no way in: install never reads a password there.
+out=$(SWM_LUKS_PASSPHRASE="$GPASS" "$SWMTOOL" install -S "$WORK/sys" \
+    "$WORK/answer" < /dev/null 2>&1)
 rc=$?
 [ $rc -eq 3 ] && echo "$out" | grep -q "no password supplied" \
-	&& pass "an empty password is refused (exit 3)" \
-	|| fail "empty password not refused" "$out"
-out=$(SWM_LUKS_PASSPHRASE=not-the-password "$SWMTOOL" install -S \
-    "$WORK/sys" "$WORK/answer" 2>&1)
+	&& pass "no file, no terminal: refused; the environment unread" \
+	|| fail "a password was taken with no file and no terminal" "$out"
+out=$(pw not-the-password -S "$WORK/sys" "$WORK/answer" 2>&1)
 rc=$?
 [ $rc -eq 3 ] &&
     echo "$out" | grep -q "byol: password: not password_hash's" \
@@ -386,7 +393,7 @@ rc=$?
 #     login's hash itself, as a dom0's are asked; the disk's checks then
 #     refuse this one.
 grep -v '^password_hash' "$WORK/answer" > "$WORK/nohash"
-out=$("$SWMTOOL" install -S "$WORK/sys" "$WORK/nohash" 2>&1)
+out=$(pw "$GPASS" -S "$WORK/sys" "$WORK/nohash" 2>&1)
 rc=$?
 [ $rc -eq 3 ] && echo "$out" | grep -q "not a loop device" &&
     ! echo "$out" | grep -q "password" \
@@ -414,8 +421,7 @@ echo 8388608 > "$WORK/sys/swmtool-guard-small/size"
 echo 0 > "$WORK/sys/swmtool-guard-small/removable"
 sed 's|^disk = .*|disk = /dev/swmtool-guard-small|' "$WORK/answer" \
     > "$WORK/small"
-out=$(SWM_LUKS_PASSPHRASE= "$SWMTOOL" install -S "$WORK/sys" "$WORK/small" \
-    < /dev/null 2>&1)
+out=$("$SWMTOOL" install -S "$WORK/sys" "$WORK/small" < /dev/null 2>&1)
 rc=$?
 [ $rc -ne 0 ] && echo "$out" | grep -q "no room for the root" &&
     ! echo "$out" | grep -q "password" \
@@ -425,7 +431,7 @@ rc=$?
 # 6: a short passphrase is taken, said (no floor past one character,
 # 305f18f): the install goes on to the disk's checks, which refuse this one.
 answer short "$WORK/enc"
-out=$(SWM_LUKS_PASSPHRASE=short "$SWMTOOL" install -S "$WORK/sys" "$WORK/enc" 2>&1)
+out=$(pw short -S "$WORK/sys" "$WORK/enc" 2>&1)
 rc=$?
 [ $rc -eq 3 ] && echo "$out" | grep -qx "WEAK PASSWORD: under 12 characters" &&
     echo "$out" | grep -q "not a loop device" \
@@ -435,15 +441,13 @@ rc=$?
 # 6a-6b: the advice's boundary (INSTALL_PASSPHRASE_ADVISE, 12): eleven
 # characters are advised against, twelve are not; both go on to the guard.
 answer abcdefghijk "$WORK/enc"
-out=$(SWM_LUKS_PASSPHRASE=abcdefghijk "$SWMTOOL" install -S "$WORK/sys" \
-    "$WORK/enc" 2>&1)
+out=$(pw abcdefghijk -S "$WORK/sys" "$WORK/enc" 2>&1)
 rc=$?
 [ $rc -eq 3 ] && echo "$out" | grep -q "WEAK PASSWORD" \
 	&& pass "eleven characters: advised against, taken (exit 3)" \
 	|| fail "eleven characters not advised against" "$out"
 answer abcdefghijkl "$WORK/enc"
-out=$(SWM_LUKS_PASSPHRASE=abcdefghijkl "$SWMTOOL" install -S "$WORK/sys" \
-    "$WORK/enc" 2>&1)
+out=$(pw abcdefghijkl -S "$WORK/sys" "$WORK/enc" 2>&1)
 rc=$?
 [ $rc -eq 3 ] && ! echo "$out" | grep -q "WEAK PASSWORD" \
 	&& echo "$out" | grep -q "not a loop device" \
@@ -452,11 +456,61 @@ rc=$?
 
 # 7: a newline-only passphrase file is refused (not a zero-length key).
 printf '\n' > "$WORK/pp"
+chmod 600 "$WORK/pp"
 out=$("$SWMTOOL" install -S "$WORK/sys" --passphrase-file "$WORK/pp" "$WORK/enc" 2>&1)
 rc=$?
 [ $rc -eq 3 ] && echo "$out" | grep -q "no password supplied" \
 	&& pass "a blank passphrase file is refused (exit 3)" \
 	|| fail "blank passphrase file not refused" "$out"
+
+# 7a-7g: the passphrase file is read as a --passwords file
+# (appliance_passfile): a regular file of the user's own, 0600, is
+# taken, its CRLF dropped; one others can read is refused, as is one
+# over 8 KiB, file or pipe; a FIFO by path is refused (a pipe is -, the
+# standard input), and so is /dev/stdin, a link.
+printf '%s\r\n' "$GPASS" > "$WORK/pp"
+chmod 600 "$WORK/pp"
+out=$("$SWMTOOL" install -S "$WORK/sys" --passphrase-file "$WORK/pp" \
+    "$WORK/answer" 2>&1)
+rc=$?
+[ $rc -eq 3 ] && echo "$out" | grep -q "not a loop device" &&
+    ! echo "$out" | grep -q "password" \
+	&& pass "a 0600 passphrase file, CRLF: taken, then the disk refused" \
+	|| fail "a 0600 passphrase file was not taken" "$out"
+chmod 644 "$WORK/pp"
+out=$("$SWMTOOL" install -S "$WORK/sys" --passphrase-file "$WORK/pp" \
+    "$WORK/answer" 2>&1)
+rc=$?
+[ $rc -eq 3 ] && echo "$out" | grep -q "regular file of the installer's own" \
+	&& pass "a 0644 passphrase file is refused (exit 3)" \
+	|| fail "a 0644 passphrase file was taken" "$out"
+dd if=/dev/zero bs=8193 count=1 2>/dev/null | tr '\0' a > "$WORK/pp"
+chmod 600 "$WORK/pp"
+out=$("$SWMTOOL" install -S "$WORK/sys" --passphrase-file "$WORK/pp" \
+    "$WORK/answer" 2>&1)
+rc=$?
+[ $rc -eq 3 ] && echo "$out" | grep -q "at most 8192 bytes" \
+	&& pass "a passphrase file over 8 KiB is refused (exit 3)" \
+	|| fail "a passphrase file over 8 KiB was taken" "$out"
+out=$(dd if=/dev/zero bs=8193 count=1 2>/dev/null | tr '\0' a |
+    "$SWMTOOL" install -S "$WORK/sys" --passphrase-file - "$WORK/answer" 2>&1)
+rc=$?
+[ $rc -eq 3 ] && echo "$out" | grep -q "over 8192 bytes" \
+	&& pass "a passphrase over 8 KiB on a pipe is refused (exit 3)" \
+	|| fail "a passphrase over 8 KiB on a pipe was taken" "$out"
+out=$(printf '%s\n' "$GPASS" | "$SWMTOOL" install -S "$WORK/sys" \
+    --passphrase-file /dev/stdin "$WORK/answer" 2>&1)
+rc=$?
+[ $rc -eq 3 ] && echo "$out" | grep -q "no password supplied" \
+	&& pass "/dev/stdin, a link, is refused (exit 3)" \
+	|| fail "/dev/stdin, a link, was followed" "$out"
+mkfifo -m 600 "$WORK/fifo"
+out=$("$SWMTOOL" install -S "$WORK/sys" --passphrase-file "$WORK/fifo" \
+    "$WORK/answer" 2>&1)
+rc=$?
+[ $rc -eq 3 ] && echo "$out" | grep -q "a pipe on -, or a regular file" \
+	&& pass "a FIFO by path is refused, not waited on (exit 3)" \
+	|| fail "a FIFO by path was taken" "$out"
 
 # 8: the dry run of an install leaks NO secret (password or hash).
 _hash=$(sed -n 's/^password_hash = //p' "$WORK/answer")

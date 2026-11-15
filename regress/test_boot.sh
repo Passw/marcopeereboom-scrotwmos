@@ -169,8 +169,9 @@ build_image() {
 		[ -z "$_more" ] || printf '%s\n' "$_more"
 	} > "$_ans"
 
-	if sudo -n env "SWM_LUKS_PASSPHRASE=$CRYPT_PASS" SWM_TARGET="$_target" \
-	    SWM_RELEASE="$WORK/release" "$SWMTOOL" install "$_ans" \
+	if printf '%s\n' "$CRYPT_PASS" | sudo -n env SWM_TARGET="$_target" \
+	    SWM_RELEASE="$WORK/release" "$SWMTOOL" install \
+	    --passphrase-file - "$_ans" \
 	    > "$_ilog" 2>&1; then
 		_rc=0
 	else

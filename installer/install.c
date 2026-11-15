@@ -241,59 +241,27 @@ make_hash(const char *pass)
 
 /*
  * The LUKS passphrase is never in the answer file (a fleet artifact must
- * carry no secret): it comes out of band, from --passphrase-file (first
- * line) or the SWM_LUKS_PASSPHRASE environment.  The environment is
- * cleared of it either way, the instant a copy is taken: every child
+ * carry no secret), nor in argv or the environment, which every child
  * forked later -- root-run, network-fetched package scripts among them
- * -- would otherwise inherit the disk key.  Caller wipes and frees.
+ * -- would inherit: it is the first line of --passphrase-file, without
+ * its CR/LF (a CRLF file must not bake a stray byte into the keyslot).
+ * NULL for an empty one: the FDE is never keyed on nothing.  Caller wipes
+ * and frees.
  */
 static char *
 read_passphrase(const char *file)
 {
-	char		*e = getenv("SWM_LUKS_PASSPHRASE");
-	char		*p = file == NULL && e != NULL ? strdup(e) : NULL;
-	size_t		 n;
+	char	*buf, *p = NULL;
+	size_t	 n;
 
-	/*
-	 * unsetenv drops the pointer alone: the bytes stay in the process's
-	 * environment, which /proc/<pid>/environ shows.  Wipe them first.
-	 */
-	if (e != NULL)
-		explicit_bzero(e, strlen(e));
-	(void)unsetenv("SWM_LUKS_PASSPHRASE");
-	if (file != NULL) {
-		char	*line = NULL;
-		size_t	 cap = 0;
-		ssize_t	 r;
-		FILE	*f;
-
-		if ((f = fopen(file, "r")) == NULL) {
-			warn("open %s", file);
-			return (NULL);
-		}
-		r = getline(&line, &cap, f);
-		(void)fclose(f);
-		if (r < 0) {
-			free(line);
-			return (NULL);
-		}
-		p = line;
-	} else if (p == NULL)
+	if ((buf = appliance_passfile(file)) == NULL)
 		return (NULL);
-	/*
-	 * One canonical form for both sources: strip trailing CR/LF (so a
-	 * CRLF file does not bake a stray byte into the keyslot that makes an
-	 * otherwise-correct passphrase fail to unlock at boot), keep the rest
-	 * verbatim.  An empty result is refused so the FDE is never keyed on
-	 * nothing.
-	 */
-	n = strlen(p);
-	while (n > 0 && (p[n - 1] == '\n' || p[n - 1] == '\r'))
-		p[--n] = '\0';
-	if (n == 0) {
-		wipe_free(&p);
-		return (NULL);
-	}
+	n = strcspn(buf, "\n");
+	while (n > 0 && buf[n - 1] == '\r')
+		n--;
+	if (n > 0 && (p = strndup(buf, n)) == NULL)
+		err(1, "strndup");
+	appliance_passfile_free(buf);
 	return (p);
 }
 
@@ -508,7 +476,7 @@ cmd_install(int argc, char **argv)
 	 * Never dump core: the password hash is in memory on EVERY install
 	 * (encrypted or not), so this must be unconditional and before the
 	 * answer -- with its hash -- is parsed.  It also makes the process's
-	 * /proc entries root-only, closing the environ window for the passphrase.
+	 * /proc entries root-only.
 	 */
 	(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
 
@@ -651,7 +619,8 @@ cmd_install(int argc, char **argv)
 		    (ans.user == NULL && (ans.user = strdup("<user>")) == NULL))
 			err(1, "strdup");
 	} else if (byol) {
-		passphrase = read_passphrase(passfile);
+		if (passfile != NULL)
+			passphrase = read_passphrase(passfile);
 		/*
 		 * The login user and its password together, at the end: a
 		 * plan with no user has it asked here, beside the password.
@@ -678,7 +647,7 @@ cmd_install(int argc, char **argv)
 		}
 		if (passphrase == NULL) {
 			warnx("byol: no password supplied "
-			    "(set SWM_LUKS_PASSPHRASE or --passphrase-file)");
+			    "(--passphrase-file, or at a terminal)");
 			goto out;
 		}
 		if (ans.password_hash != NULL &&

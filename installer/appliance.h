@@ -255,9 +255,10 @@ int	appliance_room(const char *disk, unsigned long long disk_bytes,
 int	appliance_passwords(struct appliance *a, const char *file, int batch);
 
 /*
- * A --passwords file: read whole with read(2) into one locked buffer, a NUL
- * after it, so no stdio buffer keeps a copy; it must be a regular file of
- * the caller's own that no other user can read or write, at most
+ * A secret file (--passwords, --passphrase-file): read whole with read(2)
+ * into one locked buffer, a NUL after it, so no stdio buffer keeps a copy;
+ * a pipe on "-", the standard input, or a regular file of the caller's
+ * own that no other user can read or write; at most
  * APPLIANCE_PASSFILE_MAX bytes.  NULL, said.  appliance_passfile_free
  * wipes and frees it.  appliance_passline takes its next line, at *cur,
  * "username password": 1 with *user and *pass pointing into it and *cur
