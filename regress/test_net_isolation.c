@@ -23,7 +23,8 @@
  * router, not a private or link-local range, and cannot spoof its source
  * -- not even from its own /30's other addresses; that an invalid packet
  * is dropped; and that nothing goes to the client block out a device
- * that is no port.  And what a client reaches (net_nat_reach): full the
+ * that is no port; that no IPv6 is forwarded from or to a client (the
+ * backstop).  And what a client reaches (net_nat_reach): full the
  * LAN and the internet, lan the LAN alone, guest the internet alone.
  *
  * Then the uplink closed as a router closes it (net_nat_uplink_close):
@@ -49,6 +50,7 @@
 #define _GNU_SOURCE	/* setns */
 
 #include "lib/libsession/net_nat.h"
+#include "lib/libsession/net_tap.h"	/* net_sysctl */
 #include "lib/libsession/session.h"	/* SESSION_REACH_* */
 
 #include "e2e.h"
@@ -65,8 +67,8 @@
 #include <string.h>
 #include <unistd.h>
 
-#define PLAN		62
-#define LEG_VLAN	37		/* the vlan run's rows */
+#define PLAN		68
+#define LEG_VLAN	40		/* the vlan run's rows */
 
 #define RESOLVER	A4(192, 168, 0, 53)
 #define RESOLVER2	A4(172, 16, 0, 53)
@@ -80,6 +82,20 @@
 #define PEER_J		A4(198, 18, 0, 1)
 #define DG_SPORT	4444		/* net_udp spoof's */
 #define DG_PORT		4445
+#define V6_PORT		4446
+
+/*
+ * IPv6 (the backstop's rows), in 2001:db8::/32: A's /64 on its port, I's
+ * on up0.  A routes all IPv6 via R, I routes A's /64 via R.
+ */
+static const uint8_t	v6_a[16] = { 0x20, 0x01, 0x0d, 0xb8, 0, 0x0a,
+			    [15] = 2 };
+static const uint8_t	v6_ra[16] = { 0x20, 0x01, 0x0d, 0xb8, 0, 0x0a,
+			    [15] = 1 };
+static const uint8_t	v6_i[16] = { 0x20, 0x01, 0x0d, 0xb8, 0, 0x01,
+			    [15] = 1 };
+static const uint8_t	v6_ri[16] = { 0x20, 0x01, 0x0d, 0xb8, 0, 0x01,
+			    [15] = 0xfe };
 
 /*
  * The hosts I holds, routed to it by R: one in each private and
@@ -435,12 +451,76 @@ bare(void)
 }
 
 /*
+ * IPv6 on dev in ns, its address a/64: DAD off and IPv6 cycled first, so
+ * the link-local neighbour discovery speaks from is never tentative.
+ */
+static int
+v6_dev(int ns, const char *dev, const uint8_t *a)
+{
+	int	rv = -1;
+
+	if (e2e_ns_enter(ns) == 0 &&
+	    net_sysctl("ipv6", "conf/all/accept_dad", "0\n", 0) == 0 &&
+	    net_if_sysctl("ipv6", dev, "accept_dad", "0\n", 0) == 0 &&
+	    net_if_sysctl("ipv6", dev, "disable_ipv6", "1\n", 0) == 0 &&
+	    net_if_sysctl("ipv6", dev, "disable_ipv6", "0\n", 0) == 0 &&
+	    e2e_addr6_add(dev, a, 64) == 0)
+		rv = 0;
+	home();
+	return (rv);
+}
+
+/* IPv6 between A and I through R, forwarding on, no rule: 0, or -1. */
+static int
+wire6(int vlan)
+{
+	int	ok;
+
+	if (v6_dev(nw_a, "gA", v6_a) != 0 ||
+	    v6_dev(nw_r, vlan ? "tr0.2" : "swmt0", v6_ra) != 0 ||
+	    v6_dev(nw_r, "up0", v6_ri) != 0 || v6_dev(nw_i, "iI", v6_i) != 0)
+		return (-1);
+	ok = e2e_ns_enter(nw_r) == 0 &&
+	    net_sysctl("ipv6", "conf/all/forwarding", "1\n", 0) == 0 &&
+	    e2e_ns_enter(nw_a) == 0 && e2e_route6(NULL, 0, v6_ra) == 0 &&
+	    e2e_ns_enter(nw_i) == 0 && e2e_route6(v6_a, 64, v6_ri) == 0;
+	home();
+	return (ok ? 0 : -1);
+}
+
+/*
+ * An IPv6 datagram from ns, from sport, to dst, a receiver bound to dst
+ * in rns: 1 it arrived within 1 s, 0 not, -1 the receiver or the sender
+ * failed.
+ */
+static int
+at6(int ns, uint16_t sport, const uint8_t *dst, int rns)
+{
+	int	fd = -1, sent = -1, r;
+
+	if (e2e_ns_enter(rns) == 0 &&
+	    (fd = e2e_udp6_bound(dst, V6_PORT)) != -1 &&
+	    e2e_ns_enter(ns) == 0)
+		sent = e2e_udp6_send(dst, V6_PORT, sport);
+	home();
+	if (fd == -1 || sent != 0) {
+		if (fd != -1)
+			(void)close(fd);
+		return (-1);
+	}
+	r = e2e_readable(fd, 1000);
+	(void)close(fd);
+	return (r);
+}
+
+/*
  * The extras of this suite's world: I holds a host of each private and
  * link-local range, the resolvers' and PEER, the internet, each routed to
  * it by R; J holds PEER_J, routed to it by R.  I has NO route back to the
  * client block, so a client gets a reply only when its source was
  * masqueraded.  J holds an address of the block that R routes to it, as a
- * released port's would be by default.
+ * released port's would be by default.  And IPv6 between A and I
+ * (wire6).
  */
 static int
 wire(int vlan)
@@ -448,7 +528,7 @@ wire(int vlan)
 	size_t	i;
 	int	ok;
 
-	if (nw_wire(vlan) != 0)
+	if (nw_wire(vlan) != 0 || wire6(vlan) != 0)
 		return (-1);
 	for (i = 0, ok = 1; ok && i < sizeof(held) / sizeof(held[0]); i++)
 		ok = addr(nw_i, "iI", held[i], 32) == 0 &&
@@ -544,7 +624,21 @@ run(int vlan)
 		nw_unwire();
 		exit(tally_done());
 	}
+	/*
+	 * The IPv6 backstop: with no rule R forwards IPv6 both ways between
+	 * a client and the internet; with the rules, neither way.
+	 */
+	a = at6(nw_a, 7201, v6_i, nw_i);
+	b = at6(nw_i, 7202, v6_a, nw_a);
+	if (!tally_check(a == 1 && b == 1, "%s: no rules: IPv6 is forwarded "
+	    "from and to a client", m))
+		tally_detail("out %d, in %d (1 arrived, 0 not, -1 broken)",
+		    a, b);
 	tally_check(ensure(ports, oif) == 0, "%s: the ruleset applies", m);
+	tally_check(at6(nw_a, 7203, v6_i, nw_i) == 0,
+	    "%s: a client's IPv6 is dropped, not forwarded", m);
+	tally_check(at6(nw_i, 7204, v6_a, nw_a) == 0,
+	    "%s: IPv6 to a client is dropped, not forwarded", m);
 	tally_check(reach(nw_a, PEER) == 1,
 	    "%s: a client reaches the internet, masqueraded", m);
 	tally_check(reach(nw_a, ADDR_B) == 0,

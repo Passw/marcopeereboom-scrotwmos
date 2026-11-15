@@ -244,6 +244,14 @@ int	e2e_vlan(const char *, const char *, uint16_t);
 int	e2e_udp_bound(uint32_t, uint16_t);
 /* A UDP datagram to addr:port, from sport (0: the kernel's). */
 int	e2e_udp_send(uint32_t, uint16_t, uint16_t);
+/* An IPv6 address (16 bytes) on name, no DAD: 0, or -1. */
+int	e2e_addr6_add(const char *, const uint8_t *, uint8_t);
+/* An IPv6 route to dst/len (len 0: the default) via gw, added. */
+int	e2e_route6(const uint8_t *, uint8_t, const uint8_t *);
+/* e2e_udp_bound, IPv6 (addr NULL: any), or -1. */
+int	e2e_udp6_bound(const uint8_t *, uint16_t);
+/* e2e_udp_send, IPv6. */
+int	e2e_udp6_send(const uint8_t *, uint16_t, uint16_t);
 /* Whether fd is readable within ms: 1, or 0. */
 int	e2e_readable(int, int);
 /*

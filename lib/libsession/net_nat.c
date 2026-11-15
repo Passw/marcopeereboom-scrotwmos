@@ -370,25 +370,35 @@ match_dport(struct nlbuf *b, uint8_t proto, uint16_t port)
 	expr_cmp(b, NFT_CMP_EQ, &port_be, sizeof(port_be));
 }
 
-/* IP-family table message with just the table name. */
+/*
+ * A table message of family (NFPROTO_IPV4, or NFPROTO_IPV6: the
+ * backstop's) with just the table name.
+ */
 static void
-nat_table(struct nlbuf *b, uint16_t req, uint32_t seq)
+nat_table_af(struct nlbuf *b, uint16_t req, uint32_t seq, uint8_t family)
 {
 	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWTABLE,
-	    req | NLM_F_CREATE, seq, NFPROTO_IPV4, 0);
+	    req | NLM_F_CREATE, seq, family, 0);
 	nl_attr_str(b, NFTA_TABLE_NAME, NAT_TABLE);
 	nl_msg_end(b);
 }
 
-/* A base chain of the given type at the given hook and priority. */
+/* The ip table. */
 static void
-nat_chain(struct nlbuf *b, uint16_t req, uint32_t seq, const char *name,
-    const char *type, uint32_t hook, uint32_t prio)
+nat_table(struct nlbuf *b, uint16_t req, uint32_t seq)
+{
+	nat_table_af(b, req, seq, NFPROTO_IPV4);
+}
+
+/* A base chain of family, of the given type at the given hook and priority. */
+static void
+nat_chain_af(struct nlbuf *b, uint16_t req, uint32_t seq, uint8_t family,
+    const char *name, const char *type, uint32_t hook, uint32_t prio)
 {
 	size_t	h;
 
 	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWCHAIN,
-	    req | NLM_F_CREATE, seq, NFPROTO_IPV4, 0);
+	    req | NLM_F_CREATE, seq, family, 0);
 	nl_attr_str(b, NFTA_CHAIN_TABLE, NAT_TABLE);
 	nl_attr_str(b, NFTA_CHAIN_NAME, name);
 	h = nl_nest(b, NFTA_CHAIN_HOOK);
@@ -397,6 +407,14 @@ nat_chain(struct nlbuf *b, uint16_t req, uint32_t seq, const char *name,
 	nl_nest_end(b, h);
 	nl_attr_str(b, NFTA_CHAIN_TYPE, type);
 	nl_msg_end(b);
+}
+
+/* A base chain of the ip table. */
+static void
+nat_chain(struct nlbuf *b, uint16_t req, uint32_t seq, const char *name,
+    const char *type, uint32_t hook, uint32_t prio)
+{
+	nat_chain_af(b, req, seq, NFPROTO_IPV4, name, type, hook, prio);
 }
 
 /* A regular chain: no hook, reached only by a jump. */
@@ -410,29 +428,45 @@ nat_chain_jump(struct nlbuf *b, uint16_t req, uint32_t seq, const char *name)
 	nl_msg_end(b);
 }
 
-/* Flush a chain: a handle-less DELRULE removes all its rules. */
+/* Flush a chain of family: a handle-less DELRULE removes all its rules. */
 static void
-nat_flush(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain)
+nat_flush_af(struct nlbuf *b, uint16_t req, uint32_t seq, uint8_t family,
+    const char *chain)
 {
 	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_DELRULE, req, seq,
-	    NFPROTO_IPV4, 0);
+	    family, 0);
 	nl_attr_str(b, NFTA_RULE_TABLE, NAT_TABLE);
 	nl_attr_str(b, NFTA_RULE_CHAIN, chain);
 	nl_msg_end(b);
 }
 
+/* Flush a chain of the ip table. */
+static void
+nat_flush(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain)
+{
+	nat_flush_af(b, req, seq, NFPROTO_IPV4, chain);
+}
+
 /*
- * A rule of chain, appended -- the kernel's order is the order written --
- * up to its expressions, whose nest is returned for rule_end.
+ * A rule of chain of family, appended -- the kernel's order is the order
+ * written -- up to its expressions, whose nest is returned for rule_end.
  */
 static size_t
-rule_begin(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain)
+rule_begin_af(struct nlbuf *b, uint16_t req, uint32_t seq, uint8_t family,
+    const char *chain)
 {
 	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE,
-	    req | NLM_F_CREATE | NLM_F_APPEND, seq, NFPROTO_IPV4, 0);
+	    req | NLM_F_CREATE | NLM_F_APPEND, seq, family, 0);
 	nl_attr_str(b, NFTA_RULE_TABLE, NAT_TABLE);
 	nl_attr_str(b, NFTA_RULE_CHAIN, chain);
 	return (nl_nest(b, NFTA_RULE_EXPRESSIONS));
+}
+
+/* A rule of chain of the ip table. */
+static size_t
+rule_begin(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain)
+{
+	return (rule_begin_af(b, req, seq, NFPROTO_IPV4, chain));
 }
 
 static void
@@ -460,6 +494,22 @@ nat_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
 		match_addr(b, 12, snet, smask, sop);	/* ip saddr */
 	if (dmask != 0)
 		match_addr(b, 16, dnet, dmask, NFT_CMP_EQ);	/* ip daddr */
+	expr_drop(b);
+	rule_end(b, exprs);
+}
+
+/*
+ * A rule of chain of family: the interface of key (NFT_META_IIFNAME or
+ * NFT_META_OIFNAME) begins with ports -- drop it.  No address matched,
+ * so one rule serves any family.
+ */
+static void
+port_rule(struct nlbuf *b, uint16_t req, uint32_t seq, uint8_t family,
+    const char *chain, uint32_t key, const char *ports)
+{
+	size_t	exprs = rule_begin_af(b, req, seq, family, chain);
+
+	match_if(b, key, ports, (uint16_t)strlen(ports), NFT_CMP_EQ);
 	expr_drop(b);
 	rule_end(b, exprs);
 }
@@ -927,7 +977,10 @@ net_nat_ensure(const char *ports, const char *oif)
 	struct nlbuf	b;
 	uint32_t	seq = 1;
 	uint16_t	req = NLM_F_REQUEST | NLM_F_ACK;
+	int		ip6;
 
+	if ((ip6 = net_ip6()) == -1)
+		return (-1);
 	nat_begin(&b, seq++);
 
 	/* The table, created if absent. */
@@ -977,7 +1030,8 @@ net_nat_ensure(const char *ports, const char *oif)
 	nat_chain(&b, req, seq++, NAT_CHAIN_IN, NAT_TYPE_FILTER,
 	    NF_INET_LOCAL_IN, FILTER_PRIO);
 	nat_flush(&b, req, seq++, NAT_CHAIN_IN);
-	nat_rule(&b, req, seq++, NAT_CHAIN_IN, ports, 0, 0, 0, 0, 0);
+	port_rule(&b, req, seq++, NFPROTO_IPV4, NAT_CHAIN_IN, NFT_META_IIFNAME,
+	    ports);
 
 	/*
 	 * Forward filter: a client reaches the internet and nothing else it
@@ -1053,6 +1107,24 @@ net_nat_ensure(const char *ports, const char *oif)
 	nowan_jump_rule(&b, req, seq++, ports);
 
 	/*
+	 * The IPv6 backstop, an ip6 table of the same name: IPv6 is turned
+	 * off on each port (net_tap.c), but a port where it is on, or comes
+	 * back, forwards nothing.  Its forward chain drops every IPv6 packet
+	 * in from a port and every one out to a port, keyed on the port as
+	 * the ip table's are.  A kernel with no IPv6 forwards none: no table.
+	 */
+	if (ip6) {
+		nat_table_af(&b, req, seq++, NFPROTO_IPV6);
+		nat_chain_af(&b, req, seq++, NFPROTO_IPV6, NAT_CHAIN_FWD,
+		    NAT_TYPE_FILTER, NF_INET_FORWARD, FILTER_PRIO);
+		nat_flush_af(&b, req, seq++, NFPROTO_IPV6, NAT_CHAIN_FWD);
+		port_rule(&b, req, seq++, NFPROTO_IPV6, NAT_CHAIN_FWD,
+		    NFT_META_IIFNAME, ports);
+		port_rule(&b, req, seq++, NFPROTO_IPV6, NAT_CHAIN_FWD,
+		    NFT_META_OIFNAME, ports);
+	}
+
+	/*
 	 * With an uplink, the net VM's own output: its ntpd's is dropped
 	 * until net_nat_ntp names its servers.
 	 */
@@ -1065,10 +1137,12 @@ net_nat_ensure(const char *ports, const char *oif)
 
 	/*
 	 * The acked messages: the table, nine chains, five flushes, four
-	 * sets and twenty-five rules; with an uplink, ntp-out, its flush and
-	 * its drop -- an NLMSG_ERROR each to collect.
+	 * sets and twenty-five rules; with IPv6, the ip6 table, its forward
+	 * chain, its flush and its two drops; with an uplink, ntp-out, its
+	 * flush and its drop -- an NLMSG_ERROR each to collect.
 	 */
-	return (nat_commit(&b, seq, oif != NULL ? 47 : 44));
+	return (nat_commit(&b, seq, 44 + (ip6 ? 5 : 0) +
+	    (oif != NULL ? 3 : 0)));
 }
 
 /* True when net/mask (host order) lies in one of the forward chain's ranges. */

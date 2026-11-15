@@ -180,6 +180,9 @@ CONFIG_NETFILTER_ADVANCED=y
 CONFIG_NF_CONNTRACK=y
 CONFIG_NF_TABLES=y
 CONFIG_NF_TABLES_IPV4=y
+# The IPv6 backstop: net_nat_ensure's ip6 table, whose forward chain drops
+# IPv6 from and to a port.  dom0 has IPv6, so without it the launch fails.
+CONFIG_NF_TABLES_IPV6=y
 CONFIG_NF_NAT=y
 CONFIG_NFT_NAT=y
 # The masquerade net_nat.c actually emits ("masq") is CONFIG_NFT_MASQ -- a

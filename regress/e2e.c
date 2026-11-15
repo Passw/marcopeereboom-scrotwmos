@@ -1703,6 +1703,59 @@ e2e_route(uint32_t dst, uint32_t mask, uint32_t gw, int add)
 	return (rv);
 }
 
+int
+e2e_addr6_add(const char *name, const uint8_t *addr, uint8_t prefix)
+{
+	struct nlbuf		*b;
+	struct ifaddrmsg	 ifa;
+	uint32_t		 flags = IFA_F_NODAD;
+	int			 rv;
+
+	memset(&ifa, 0, sizeof(ifa));
+	ifa.ifa_family = AF_INET6;
+	ifa.ifa_prefixlen = prefix;
+	if ((ifa.ifa_index = if_nametoindex(name)) == 0)
+		return (-1);
+	if ((b = calloc(1, sizeof(*b))) == NULL)
+		return (-1);
+	nl_msg(b, RTM_NEWADDR, NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE |
+	    NLM_F_EXCL, 1, &ifa, sizeof(ifa));
+	nl_attr(b, IFA_LOCAL, addr, 16);
+	nl_attr(b, IFA_ADDRESS, addr, 16);
+	nl_attr(b, IFA_FLAGS, &flags, sizeof(flags));
+	nl_msg_end(b);
+	rv = e2e_rtnl(b);
+	free(b);
+	return (rv);
+}
+
+int
+e2e_route6(const uint8_t *dst, uint8_t len, const uint8_t *gw)
+{
+	struct nlbuf	*b;
+	struct rtmsg	 rtm;
+	int		 rv;
+
+	memset(&rtm, 0, sizeof(rtm));
+	rtm.rtm_family = AF_INET6;
+	rtm.rtm_dst_len = len;
+	rtm.rtm_table = RT_TABLE_MAIN;
+	rtm.rtm_protocol = RTPROT_BOOT;
+	rtm.rtm_scope = RT_SCOPE_UNIVERSE;
+	rtm.rtm_type = RTN_UNICAST;
+	if ((b = calloc(1, sizeof(*b))) == NULL)
+		return (-1);
+	nl_msg(b, RTM_NEWROUTE, NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE |
+	    NLM_F_EXCL, 1, &rtm, sizeof(rtm));
+	if (len != 0)
+		nl_attr(b, RTA_DST, dst, 16);
+	nl_attr(b, RTA_GATEWAY, gw, 16);
+	nl_msg_end(b);
+	rv = e2e_rtnl(b);
+	free(b);
+	return (rv);
+}
+
 static int
 ethtool(int s, const char *name, uint32_t cmd, uint32_t *data)
 {
@@ -1913,6 +1966,46 @@ e2e_udp_send(uint32_t addr, uint16_t port, uint16_t sport)
 	sin.sin_addr.s_addr = htonl(addr);
 	rv = sendto(s, "\n", 1, 0, (struct sockaddr *)&sin, sizeof(sin)) == 1 ?
 	    0 : -1;
+	(void)close(s);
+	return (rv);
+}
+
+int
+e2e_udp6_bound(const uint8_t *addr, uint16_t port)
+{
+	struct sockaddr_in6	sin6;
+	int			s, one = 1;
+
+	if ((s = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1)
+		return (-1);
+	memset(&sin6, 0, sizeof(sin6));
+	sin6.sin6_family = AF_INET6;
+	if (addr != NULL)
+		memcpy(&sin6.sin6_addr, addr, 16);
+	sin6.sin6_port = htons(port);
+	if (setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)) != 0 ||
+	    setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof(one)) != 0 ||
+	    bind(s, (struct sockaddr *)&sin6, sizeof(sin6)) != 0) {
+		(void)close(s);
+		return (-1);
+	}
+	return (s);
+}
+
+int
+e2e_udp6_send(const uint8_t *addr, uint16_t port, uint16_t sport)
+{
+	struct sockaddr_in6	sin6;
+	int			s, rv;
+
+	if ((s = e2e_udp6_bound(NULL, sport)) == -1)
+		return (-1);
+	memset(&sin6, 0, sizeof(sin6));
+	sin6.sin6_family = AF_INET6;
+	sin6.sin6_port = htons(port);
+	memcpy(&sin6.sin6_addr, addr, 16);
+	rv = sendto(s, "\n", 1, 0, (struct sockaddr *)&sin6,
+	    sizeof(sin6)) == 1 ? 0 : -1;
 	(void)close(s);
 	return (rv);
 }

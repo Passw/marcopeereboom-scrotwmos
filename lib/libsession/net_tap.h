@@ -136,6 +136,9 @@ int	net_sysctl(const char *dir, const char *rest, const char *val,
 int	net_if_sysctl(const char *dir, const char *ifname, const char *leaf,
 	    const char *val, int absent_ok);
 
+/* Whether the kernel has IPv6: 1, 0 (no AF_INET6 at all), or -1. */
+int	net_ip6(void);
+
 /*
  * On the AF_INET socket s: bring name up, its other flags kept; or first
  * give it addr and mask (host order), then up.  -1 with the ioctl's errno.

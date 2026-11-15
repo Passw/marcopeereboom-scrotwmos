@@ -48,6 +48,9 @@
  * rules; masq, lease, nowan-lease, dns-fwd and the sets are made, never
  * flushed, so what net_nat_lease, net_nat_dns and net_nat_reach put there and
  * the counts are kept.  The table is our own.
+ * With IPv6 in the kernel, the same transaction puts an ip6 table of the
+ * same name, the IPv6 backstop: its forward chain drops every IPv6 packet
+ * in from a port and every one out to a port.
  *
  * Needs CAP_NET_ADMIN.
  */

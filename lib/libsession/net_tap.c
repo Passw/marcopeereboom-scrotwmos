@@ -105,6 +105,19 @@ net_if_sysctl(const char *dir, const char *ifname, const char *leaf,
 	return (net_sysctl(dir, rest, val, absent_ok));
 }
 
+/* Whether the kernel has IPv6 (net_tap.h). */
+int
+net_ip6(void)
+{
+	int	s;
+
+	if ((s = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0)) != -1) {
+		(void)close(s);
+		return (1);
+	}
+	return (errno == EAFNOSUPPORT ? 0 : -1);
+}
+
 /* Bring name up, its other flags kept (net_tap.h). */
 int
 net_if_up(int s, const char *name)

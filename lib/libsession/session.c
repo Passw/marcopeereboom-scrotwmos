@@ -2834,11 +2834,8 @@ child_net_port(const struct session_config *cfg, int nl, int idx)
 	char			 buf[2048];
 	int			 ns, s, d, rv, v6, i;
 
-	if ((s = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0)) != -1)
-		(void)close(s);
-	else if (errno != EAFNOSUPPORT)
+	if ((v6 = net_ip6()) == -1)
 		return (-1);
-	v6 = s != -1;
 	if (net_tap_plan(cfg->net_tag, &nt) != 0 ||
 	    net_sysctl("ipv6", "conf/all/disable_ipv6", "1\n", !v6) != 0 ||
 	    net_sysctl("ipv6", "conf/default/disable_ipv6", "1\n", !v6) != 0 ||
