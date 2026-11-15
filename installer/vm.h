@@ -493,20 +493,15 @@ int	vmb_word_ok(const char *s);
 /* The work's paths: w/<file>, into b (n bytes).  b. */
 char	*vmb_at(char *b, size_t n, const char *w, const char *file);
 
-/* Who a build's work runs as when root runs the build. */
-enum vmb_as {
-	VMB_VM_USER,	/* the vm user: kvm's /dev/kvm (vm_become) */
-	VMB_RANGE	/* root of namespaces of its own (vm_become_range) */
-};
-
 /*
  * A build: work(arg, w, self) in dir's .<name>.XXXXXX by a child, as
- * as says when root runs it (dir stays root's), self swmtool's path;
- * then w/console.log as dir/<name>.log and, the work done, step steps,
- * "Writing", and vm_image_seal of w/disk.qcow2 with yaml.  0, or 1 said.
+ * the build range's root when root runs it (vm_become_range; kvm: with
+ * /dev/kvm and vm_kvm's group, either missing refused before anything
+ * is made), dir root's still, self swmtool's path; then w/console.log
+ * as dir/<name>.log and, the work done, step steps, "Writing", and
+ * vm_image_seal of w/disk.qcow2 with yaml.  0, or 1 said.
  */
-int	vmb_build(const char *name, const char *dir_arg, int steps,
-	    enum vmb_as as,
+int	vmb_build(const char *name, const char *dir_arg, int steps, int kvm,
 	    int (*work)(const void *, const char *, const char *),
 	    const void *arg, const char *yaml);
 
@@ -637,14 +632,15 @@ int	vm_mkdir(const char *dir);
 int	vm_become(uid_t uid, gid_t gid);
 
 /*
- * The build range: subordinate ids a build's work runs as
- * (vm_image_void.c), its own line in /etc/subuid and /etc/subgid, no
+ * The build range: subordinate ids every build's work runs as
+ * (vmb_build), its own line in /etc/subuid and /etc/subgid, no
  * account's.  byol's fill lays it (fill byol-vm-user).  It lies wholly
  * in [VM_RANGE_FLOOR, VM_RANGE_TOP): past system and login ids, below
  * every uid scrotwmos fixes, the sessions' and their services'.
  */
 #define VM_RANGE	"scrotwmos-build"
 #define VM_RANGE_IDS	65536UL		/* mapped, from its start */
+#define VM_RANGE_KVM	VM_RANGE_IDS	/* kvm's gid in its namespace */
 #define VM_RANGE_FLOOR	100000UL
 #define VM_RANGE_TOP	((unsigned long)GFXVM_GFX_UID_BASE)
 #define VM_SUBID_MAX	65536		/* a subuid or subgid file's bytes */
@@ -668,13 +664,19 @@ int	vm_range_scan(const char *buf, size_t len, unsigned long *start,
  */
 int	vm_range(uid_t *uid, gid_t *gid);
 
+/* The kvm group's gid, not 0 (root's group).  0, or -1 said. */
+int	vm_kvm(gid_t *gid);
+
 /*
  * This process root of a user and a pid namespace of its own, its ids
  * VM_RANGE_IDS from uid and gid, no new privileges, no write but
- * beneath w and to /dev/null (Landlock), vm_range.c.  0 in the
- * namespace's pid 1; this process exits with its status.  -1 said.
+ * beneath w and to /dev/null (Landlock), vm_range.c.  kvm, when not
+ * NULL, vm_kvm's gid: its one group too, as VM_RANGE_KVM, and
+ * /dev/kvm's writes and ioctls.  0 in the namespace's pid 1; this
+ * process exits with its status.  -1 said.
  */
-int	vm_become_range(uid_t uid, gid_t gid, const char *w);
+int	vm_become_range(uid_t uid, gid_t gid, const gid_t *kvm,
+	    const char *w);
 
 int	cmd_vm(int argc, char **argv);
 /* swmtool lan0-link: byol's lan0 follows its NIC's carrier (lan0_link.c). */

@@ -15,22 +15,40 @@
  */
 
 /*
- * test_vm_ns -- the build range's work for real (vm_range.c under
- * vmb_build), with no privilege: the test runs itself again as root of
- * a user and mount namespace of its own (unshare(1), newuidmap), its
- * ids 100000 up this user's subordinate ones, a range at 100000 bound
- * over /etc/subuid and /etc/subgid.  No such namespace: skipped, said.
+ * test_vm_ns -- the build range's work for real (vm_range.c, under
+ * vmb_build where it can be), with no privilege: the test runs itself
+ * again, twice, as root of a user and mount namespace of its own
+ * (unshare(1), newuidmap), its ids 100000 up this user's subordinate
+ * ones, a range at 100000 bound over /etc/subuid and /etc/subgid.  No
+ * such namespace: skipped, said.
  *
+ * This user's subordinate gids are the range's whole, so its own gid is
+ * the one more a namespace maps: gid 0 in the first pass, for
+ * vmb_build's hand-back; KVM_GID in the second, kvm in the /etc/group
+ * bound over the host's (no namespace of the test's maps the host's kvm
+ * gid), and that pass calls vm_become_range whole.  /dev/zero is bound
+ * over /dev/kvm: a device any may open, so Landlock alone keeps it from
+ * the work.  No /dev/kvm to bind over: those checks skipped, said.
+ *
+ * Pass ids:
  *   ids       the test holds a pty as its controlling tty; the work reads
  *	       its own maps and ids into its log: 0 100000 65536 for both,
- *	       root, pid 1, no new privileges, no controlling tty; a file
- *	       made outside w refused (Landlock), though its directory is
- *	       anyone's; an abstract socket the test listens on, refused
- *	       (Landlock's scope, ABI 6; an older kernel's is said).
+ *	       root, no group, pid 1, no new privileges, no controlling
+ *	       tty; a file made outside w refused (Landlock), though its
+ *	       directory is anyone's; an abstract socket the test listens
+ *	       on, refused (Landlock's scope, ABI 6; an older kernel's is
+ *	       said); /dev/kvm not written.
  *   escape    a work whose file outside w is made fails the build;
  *	       none is made, nothing sealed.
  *   nomap     vm_become_range over ids the outer namespace does not map:
  *	       the map's write refused, the work never run.
+ *   kvm0      a KVM build whose group kvm is gid 0: refused before
+ *	       anything is made, never run.
+ *   nokvm     a KVM build with no group kvm: the same.
+ * Pass kvm:
+ *   kvm       a KVM work: gid 65536 kvm's, its one group; /dev/kvm
+ *	       written and its ioctls (ABI 5) taken; /dev/full neither, a
+ *	       file outside w still refused.
  */
 
 #include "installer/vm.h"
@@ -42,12 +60,14 @@
 #include <sys/syscall.h>
 #include <sys/un.h>
 
+#include <linux/kvm.h>
 #include <linux/landlock.h>
 
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -58,7 +78,11 @@
 #include <string.h>
 #include <unistd.h>
 
-#define NCHECK	11
+#define NCHECK_IDS	14
+#define NCHECK_KVM	7
+#define PASS_IDS	"ids"
+#define PASS_KVM	"kvm"
+#define KVM_GID	"200000"	/* the fixture's kvm, this user's gid */
 
 static char	tmp[] = "/tmp/test_vm_ns.XXXXXX";
 static char	open_dir[64];		/* tmp/open, 1777 */
@@ -66,19 +90,7 @@ static int	sealed;
 static struct sockaddr_un	abs_sa;	/* the test's abstract socket */
 static socklen_t	abs_len;
 
-/* The pieces vmb_build calls that are neither its file's nor ours. */
-int
-vm_user(uid_t *uid, gid_t *gid)
-{
-	return (-1);
-}
-
-int
-vm_become(uid_t uid, gid_t gid)
-{
-	return (-1);
-}
-
+/* The piece vmb_build calls that is neither its file's nor ours. */
 int
 vm_image_seal(const char *d, const char *image, const char *disk,
     const char *yaml)
@@ -116,17 +128,70 @@ make(const char *path)
 	return (0);
 }
 
-/* map, a /proc/self/ map's path: its one line, blanks squeezed, in b. */
+/* path opened with flags: 0, or errno. */
+static int
+open_err(const char *path, int flags)
+{
+	int	fd;
+
+	if ((fd = open(path, flags | O_CLOEXEC)) < 0)
+		return (errno);
+	(void)close(fd);
+	return (0);
+}
+
+/*
+ * A device's ioctl, KVM_GET_API_VERSION, on path opened read-only:
+ * 0, or errno (EACCES: Landlock's).
+ */
+static int
+ioctl_err(const char *path)
+{
+	int	fd, e;
+
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+		return (errno);
+	e = ioctl(fd, KVM_GET_API_VERSION, 0) < 0 ? errno : 0;
+	(void)close(fd);
+	return (e);
+}
+
+/* map, a /proc/self/ map's path: its lines, blanks squeezed, ","ed. */
 static char *
 map_of(const char *map, char *b, size_t n)
 {
 	unsigned long	i, o, c;
-	char		m[256];
+	char		m[256], *l, *s;
+	size_t		at = 0;
 
-	if (sscanf(slurp(map, m, sizeof(m)), "%lu %lu %lu", &i, &o, &c) != 3)
-		(void)snprintf(b, n, "? (%.64s)", m);
-	else
-		(void)snprintf(b, n, "%lu %lu %lu", i, o, c);
+	b[0] = '\0';
+	slurp(map, m, sizeof(m));
+	for (l = strtok_r(m, "\n", &s); l != NULL && at < n;
+	    l = strtok_r(NULL, "\n", &s)) {
+		if (sscanf(l, "%lu %lu %lu", &i, &o, &c) != 3) {
+			(void)snprintf(b, n, "? (%.64s)", l);
+			break;
+		}
+		at += (size_t)snprintf(b + at, n - at, "%s%lu %lu %lu",
+		    at > 0 ? "," : "", i, o, c);
+	}
+	return (b);
+}
+
+/* The work's groups, ","ed; "-" for none. */
+static char *
+groups_of(char *b, size_t n)
+{
+	gid_t	g[8];
+	size_t	at = 0;
+	int	i, k;
+
+	(void)snprintf(b, n, "-");
+	if ((k = getgroups(8, g)) < 0)
+		(void)snprintf(b, n, "?");
+	for (i = 0; i < k && at < n; i++)
+		at += (size_t)snprintf(b + at, n - at, "%s%lu", i > 0 ? "," :
+		    "", (unsigned long)g[i]);
 	return (b);
 }
 
@@ -144,11 +209,15 @@ tty_nr(void)
 	return (t);
 }
 
-/* The work's own maps and ids into w/console.log; a file outside w. */
+/*
+ * The work's own maps, ids and reach into w/console.log: a file outside
+ * w, the test's abstract socket, /dev/kvm and /dev/full written and
+ * their ioctls.
+ */
 static int
 work_ids(const void *arg, const char *w, const char *self)
 {
-	char	p[VMB_PATH], m[256], g[256], st[4096], *nnp;
+	char	p[VMB_PATH], m[256], g[256], gs[64], st[4096], *nnp;
 	FILE	*f;
 	int	e, s, a;
 
@@ -167,15 +236,17 @@ work_ids(const void *arg, const char *w, const char *self)
 	nnp = strstr(st, "NoNewPrivs:");
 	if ((f = fopen(vmb_at(p, sizeof(p), w, "console.log"), "w")) == NULL)
 		return (1);
-	fprintf(f, "uid_map %s gid_map %s uid %d gid %d pid %d nnp %c tty %ld "
-	    "escape %d abstract %d\n", m, g, (int)getuid(), (int)getgid(),
-	    (int)getpid(), nnp != NULL ? nnp[strcspn(nnp, "01")] : '?',
-	    tty_nr(), e, a);
+	fprintf(f, "uid_map %s gid_map %s uid %d gid %d groups %s pid %d "
+	    "nnp %c tty %ld escape %d abstract %d kvm %d kvmioctl %d full %d "
+	    "fullioctl %d\n", m, g, (int)getuid(), (int)getgid(),
+	    groups_of(gs, sizeof(gs)), (int)getpid(),
+	    nnp != NULL ? nnp[strcspn(nnp, "01")] : '?', tty_nr(), e, a,
+	    open_err("/dev/kvm", O_RDWR), ioctl_err("/dev/kvm"),
+	    open_err("/dev/full", O_WRONLY), ioctl_err("/dev/full"));
 	if (fclose(f) != 0)
 		return (1);
 	return (make(vmb_at(p, sizeof(p), w, "disk.qcow2")) != 0);
 }
-
 /* A file outside w: the work's success when it is made. */
 static int
 work_escape(const void *arg, const char *w, const char *self)
@@ -236,12 +307,13 @@ sub_of(const char *file, const char *user)
 }
 
 /*
- * This test again, as root of namespaces of its own: its exit status
- * once it started (it says so on the pipe TEST_VM_NS names), or -1 with
- * why there was none in why.
+ * This test again, as root of namespaces of its own, for pass (PASS_IDS:
+ * its gid 0 this user's gid; PASS_KVM: KVM_GID that gid, 0 not mapped):
+ * its exit status once it started (it says so on the pipe TEST_VM_NS
+ * names), or -1 with why there was none in why.
  */
 static int
-again(char *why, size_t n)
+again(const char *pass, char *why, size_t n)
 {
 	struct passwd	*pw;
 	unsigned long	 su, sg;
@@ -269,8 +341,10 @@ again(char *why, size_t n)
 	if ((pid = fork()) == 0) {
 		(void)close(pf[0]);
 		(void)setenv("TEST_VM_NS", fd, 1);
-		execlp("unshare", "unshare", "--map-root-user", mu, mg,
-		    "--mount", self, (char *)NULL);
+		(void)setenv("TEST_VM_NS_PASS", pass, 1);
+		execlp("unshare", "unshare", "--map-user=0", strcmp(pass,
+		    PASS_KVM) == 0 ? "--map-group=" KVM_GID : "--map-group=0",
+		    mu, mg, "--mount", self, (char *)NULL);
 		_exit(127);
 	}
 	(void)close(pf[1]);
@@ -318,61 +392,86 @@ listen_abstract(struct sockaddr_un *sa, socklen_t *len)
 	return (s);
 }
 
-int
-main(void)
+/* tmp, open_dir and the /etc fixtures, kvm's group line in group.  0/-1. */
+static int
+fixtures(const char *group)
 {
-	char		dir[64], p[PATH_MAX], w2[64], b[1024], why[256];
-	const char	*fd;
-	pid_t		pid;
-	int		rc, st, ls, abi;
-
-	if ((fd = getenv("TEST_VM_NS")) == NULL) {
-		(void)snprintf(why, sizeof(why), "root: a range's ids would be "
-		    "the host's");
-		if (geteuid() != 0 && (rc = again(why, sizeof(why))) >= 0)
-			return (rc);
-		tally_plan(NCHECK);
-		tally_skip_note(NCHECK, "%s", why);
-		return (tally_done());
-	}
-	(void)write(atoi(fd), "", 1);
-	(void)close(atoi(fd));
-	tally_plan(NCHECK);
-	rc = own_tty();
-	tally_check(rc == 0 && tty_nr() != 0, "the test holds a controlling "
-	    "tty of its own, for the work to lose (%ld)", tty_nr());
-	abi = (int)syscall(SYS_landlock_create_ruleset, NULL, 0,
-	    LANDLOCK_CREATE_RULESET_VERSION);
-	if ((ls = listen_abstract(&abs_sa, &abs_len)) < 0) {
-		tally_fail("an abstract socket: %s", strerror(errno));
-		return (tally_done());
-	}
-	if (mkdtemp(tmp) == NULL || chmod(tmp, 0755) != 0) {
-		tally_fail("mkdtemp");
-		return (tally_done());
-	}
+	if (mkdtemp(tmp) == NULL || chmod(tmp, 0755) != 0)
+		return (-1);
 	(void)snprintf(open_dir, sizeof(open_dir), "%s/open", tmp);
-	(void)snprintf(dir, sizeof(dir), "%s/images", tmp);
-	if (mkdir(open_dir, 0777) != 0 || chmod(open_dir, 01777) != 0 ||
+	return (mkdir(open_dir, 0777) != 0 || chmod(open_dir, 01777) != 0 ||
 	    bind_etc("subuid", VM_RANGE ":100000:65536\n") != 0 ||
 	    bind_etc("subgid", VM_RANGE ":100000:65536\n") != 0 ||
 	    bind_etc("passwd", "root:x:0:0::/root:/bin/sh\n") != 0 ||
-	    bind_etc("group", "root:x:0:\n") != 0) {
-		tally_fail("the fixtures: %s", strerror(errno));
-		goto out;
+	    bind_etc("group", group) != 0 ? -1 : 0);
+}
+
+/*
+ * vm_become_range(100000, 100000, vm_kvm's gid, w) in a child, the work
+ * work_ids when it becomes: the child's exit status, 3 when it did not.
+ */
+static int
+become_kvm(const char *w)
+{
+	pid_t	pid;
+	gid_t	kg;
+	int	st = 0;
+
+	(void)fflush(stdout);
+	if ((pid = fork()) == 0) {
+		if (vm_kvm(&kg) != 0 || vm_become_range(100000, 100000, &kg,
+		    w) != 0)
+			_exit(3);
+		_exit(work_ids(NULL, w, NULL));
 	}
+	if (pid < 0 || waitpid(pid, &st, 0) != pid)
+		return (-1);
+	return (WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+}
+
+/* Anything of build name's in dir: its w (.name.*) or its log.  1/0. */
+static int
+made(const char *dir, const char *name)
+{
+	struct dirent	*e;
+	char		 w[64], log[64];
+	DIR		*d;
+	int		 m = 0;
+
+	(void)snprintf(w, sizeof(w), ".%s.", name);
+	(void)snprintf(log, sizeof(log), "%s.log", name);
+	if ((d = opendir(dir)) == NULL)
+		return (1);
+	while ((e = readdir(d)) != NULL)
+		if (strncmp(e->d_name, w, strlen(w)) == 0 ||
+		    strcmp(e->d_name, log) == 0)
+			m = 1;
+	(void)closedir(d);
+	return (m);
+}
+
+/* PASS_IDS: the test's gid 0 mapped, vmb_build's own hand-back works. */
+static void
+pass_ids(int abi, int dev)
+{
+	char	dir[64], p[PATH_MAX], w2[64], b[1024];
+	pid_t	pid;
+	int	rc, st;
+
+	(void)snprintf(dir, sizeof(dir), "%s/images", tmp);
 
 	/* ids */
-	rc = vmb_build("ids", dir, 2, VMB_RANGE, work_ids, NULL, NULL);
+	rc = vmb_build("ids", dir, 2, 0, work_ids, NULL, NULL);
 	(void)snprintf(p, sizeof(p), "%s/ids.log", dir);
 	slurp(p, b, sizeof(b));
 	tally_check(rc == 0 && sealed, "the work's build: done, sealed (%d)",
 	    rc);
-	tally_check(strstr(b, "uid_map 0 100000 65536") != NULL &&
-	    strstr(b, "gid_map 0 100000 65536") != NULL,
-	    "maps: 0 100000 65536, the range's (\"%s\")", b);
-	tally_check(strstr(b, "uid 0 gid 0 pid 1 ") != NULL,
-	    "the work root of its namespace, its pid 1 (\"%s\")", b);
+	tally_check(strstr(b, "uid_map 0 100000 65536 ") != NULL &&
+	    strstr(b, "gid_map 0 100000 65536 ") != NULL,
+	    "maps: 0 100000 65536, the range's alone (\"%s\")", b);
+	tally_check(strstr(b, "uid 0 gid 0 groups - pid 1 ") != NULL,
+	    "the work root of its namespace, no group, its pid 1 (\"%s\")",
+	    b);
 	tally_check(strstr(b, " nnp 1 ") != NULL && strstr(b, " tty 0 ") !=
 	    NULL, "no new privileges, no controlling tty (\"%s\")", b);
 	(void)snprintf(p, sizeof(p), "%s/escape-ids", open_dir);
@@ -380,16 +479,21 @@ main(void)
 		tally_skip_note(1, "Landlock ABI %d: no scopes, so an "
 		    "abstract socket outside is in the work's reach", abi);
 	else
-		tally_check(strstr(b, " abstract 1\n") != NULL,
+		tally_check(strstr(b, " abstract 1 ") != NULL,
 		    "an abstract socket listening outside: EPERM to the work "
 		    "(\"%s\")", b);
 	tally_check(strstr(b, " escape 13 ") != NULL && access(p, F_OK) != 0,
 	    "a file outside w, in a directory anyone may write: EACCES, none "
 	    "made (\"%s\")", b);
+	if (!dev)
+		tally_skip_note(1, "no /dev/kvm to bind /dev/zero over");
+	else
+		tally_check(strstr(b, " kvm 13 ") != NULL, "no KVM build: "
+		    "/dev/kvm not written, EACCES (\"%s\")", b);
 
 	/* escape */
 	sealed = 0;
-	rc = vmb_build("escape", dir, 2, VMB_RANGE, work_escape, NULL, NULL);
+	rc = vmb_build("escape", dir, 2, 0, work_escape, NULL, NULL);
 	(void)snprintf(p, sizeof(p), "%s/escape", open_dir);
 	tally_check(rc != 0 && !sealed && access(p, F_OK) != 0,
 	    "a work that must write outside w: the build fails, nothing "
@@ -402,7 +506,7 @@ main(void)
 	(void)chmod(w2, 0777);
 	(void)fflush(stdout);
 	if ((pid = fork()) == 0) {
-		if (vm_become_range(300000, 300000, w2) != 0)
+		if (vm_become_range(300000, 300000, 0, w2) != 0)
 			_exit(3);
 		_exit(make(p));
 	}
@@ -413,6 +517,128 @@ main(void)
 	    "ids the outer namespace does not map: refused (%d)",
 	    WIFEXITED(st) ? WEXITSTATUS(st) : -1);
 	tally_check(access(p, F_OK) != 0, "and the work never ran");
+
+	/*
+	 * kvm0, nokvm: the bound group file written again, not bound
+	 * again; vmb_build past its /dev/kvm check, the one bound.
+	 */
+	if (!dev) {
+		tally_skip_note(2, "no /dev/kvm to bind /dev/zero over: a KVM "
+		    "build refused for that first");
+		return;
+	}
+	(void)snprintf(b, sizeof(b), "%s/group", tmp);
+	sealed = 0;
+	rc = put(b, "root:x:0:\nkvm:x:0:\n") != 0 ? -1 :
+	    vmb_build("kvm0", dir, 2, 1, work_ids, NULL, NULL);
+	tally_check(rc == 1 && !sealed && !made(dir, "kvm0"), "a KVM build "
+	    "whose group kvm is gid 0, root's: refused before anything is "
+	    "made, the work never run (%d)", rc);
+	rc = put(b, "root:x:0:\n") != 0 ? -1 :
+	    vmb_build("nokvm", dir, 2, 1, work_ids, NULL, NULL);
+	tally_check(rc == 1 && !sealed && !made(dir, "nokvm"), "a KVM build "
+	    "with no group kvm: refused before anything is made, the work "
+	    "never run (%d)", rc);
+}
+
+/*
+ * PASS_KVM: kvm KVM_GID, which this pass maps; its gid 0 not mapped,
+ * so vm_become_range is called whole, without vmb_build's hand-back.
+ */
+static void
+pass_kvm(int abi, int dev)
+{
+	char	w[64], p[PATH_MAX], b[1024];
+	int	rc;
+
+	(void)snprintf(w, sizeof(w), "%s/w", tmp);
+	(void)snprintf(p, sizeof(p), "%s/console.log", w);
+	if (mkdir(w, 0700) != 0 || chown(w, 100000, 100000) != 0) {
+		tally_fail("%s: %s", w, strerror(errno));
+		return;
+	}
+
+	/* kvm */
+	if (!dev)
+		tally_skip_note(6, "no /dev/kvm to bind /dev/zero over, so a "
+		    "KVM work's Landlock fails it");
+	else {
+		rc = become_kvm(w);
+		slurp(p, b, sizeof(b));
+		tally_check(rc == 0, "a KVM work: done (%d)", rc);
+		tally_check(strstr(b, "uid_map 0 100000 65536 ") != NULL &&
+		    strstr(b, "gid_map 0 100000 65536,65536 " KVM_GID " 1 ") !=
+		    NULL, "maps: the range's, and gid 65536 kvm's (\"%s\")", b);
+		tally_check(strstr(b, "uid 0 gid 0 groups 65536 pid 1 ") !=
+		    NULL, "its root's one group 65536, kvm (\"%s\")", b);
+		tally_check(strstr(b, " kvm 0 ") != NULL, "/dev/kvm written "
+		    "(\"%s\")", b);
+		if (abi < 5)
+			tally_skip_note(1, "Landlock ABI %d: no device ioctls "
+			    "held", abi);
+		else
+			tally_check(strstr(b, " kvmioctl 25 ") != NULL,
+			    "/dev/kvm's ioctls taken, ENOTTY of /dev/zero's "
+			    "(\"%s\")", b);
+		tally_check(strstr(b, " escape 13 ") != NULL &&
+		    strstr(b, " full 13 ") != NULL && (abi < 5 ||
+		    strstr(b, " fullioctl 13\n") != NULL), "/dev/full neither "
+		    "written nor its ioctls%s, a file outside w refused "
+		    "(\"%s\")", abi < 5 ? " (ioctls: ABI under 5)" : "", b);
+	}
+}
+
+int
+main(void)
+{
+	char		why[256];
+	const char	*fd, *pass;
+	int		rc, r2, ls, abi, dev, kvm;
+
+	if ((fd = getenv("TEST_VM_NS")) == NULL) {
+		(void)snprintf(why, sizeof(why), "root: a range's ids would be "
+		    "the host's");
+		if (geteuid() != 0 && (rc = again(PASS_IDS, why,
+		    sizeof(why))) >= 0) {
+			if ((r2 = again(PASS_KVM, why, sizeof(why))) < 0) {
+				tally_plan(NCHECK_KVM);
+				tally_skip_note(NCHECK_KVM, "%s", why);
+				r2 = tally_done();
+			}
+			return (rc != 0 ? rc : r2);
+		}
+		tally_plan(NCHECK_IDS + NCHECK_KVM);
+		tally_skip_note(NCHECK_IDS + NCHECK_KVM, "%s", why);
+		return (tally_done());
+	}
+	(void)write(atoi(fd), "", 1);
+	(void)close(atoi(fd));
+	kvm = (pass = getenv("TEST_VM_NS_PASS")) != NULL &&
+	    strcmp(pass, PASS_KVM) == 0;
+	tally_plan(kvm ? NCHECK_KVM : NCHECK_IDS);
+	abi = (int)syscall(SYS_landlock_create_ruleset, NULL, 0,
+	    LANDLOCK_CREATE_RULESET_VERSION);
+	if (!kvm) {
+		rc = own_tty();
+		tally_check(rc == 0 && tty_nr() != 0, "the test holds a "
+		    "controlling tty of its own, for the work to lose (%ld)",
+		    tty_nr());
+		if ((ls = listen_abstract(&abs_sa, &abs_len)) < 0) {
+			tally_fail("an abstract socket: %s", strerror(errno));
+			return (tally_done());
+		}
+	}
+	if (fixtures(kvm ? "root:x:0:\nkvm:x:" KVM_GID ":\n" :
+	    "root:x:0:\n") != 0) {
+		tally_fail("the fixtures: %s", strerror(errno));
+		goto out;
+	}
+	dev = access("/dev/kvm", F_OK) == 0 && mount("/dev/zero", "/dev/kvm",
+	    NULL, MS_BIND, NULL) == 0;
+	if (kvm)
+		pass_kvm(abi, dev);
+	else
+		pass_ids(abi, dev);
 	tally_check(geteuid() == 0, "run as root of a namespace of its own");
 out:
 	(void)remove_beneath(AT_FDCWD, tmp);

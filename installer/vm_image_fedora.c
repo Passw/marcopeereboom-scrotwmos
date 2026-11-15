@@ -29,8 +29,9 @@
  *	by qemu's guestfwd, the install's console a log.  It ends when
  *	qemu exits; vm_image_seal (vm_image.c) then lays
  *	<dir>/<recipe>.qcow2 with .sha256, .log and .yaml.  dir is
- *	VM_IMAGES by default.  As root, the work runs as the vm user in a
- *	directory of its own; dir and the image stay root's.
+ *	VM_IMAGES by default.  As root, the work runs as the build
+ *	range's root (vm_range.c), kvm's group its own, in a directory of
+ *	its own; dir and the image stay root's.
  *   swmtool vm image serve <dir> <path>...
  *	guestfwd's command: one HTTP request on stdin, its answer on
  *	stdout (vmi_serve): a GET of /<path>, dir/<path> streamed.
@@ -348,7 +349,8 @@ install(const struct vmi_recipe *r, const char *w, const char *self)
 /*
  * The work in w: the CHECKSUM, the kernel, the initrd and stage2
  * (install.img) fetched and checked, then the install.  The child's of
- * vmb_build, the vm user's when root runs the build.  0, or 1 said.
+ * vmb_build, the build range's root's when root runs the build.  0, or
+ * 1 said.
  */
 static int
 work(const void *arg, const char *w, const char *self)
@@ -440,7 +442,7 @@ vmb_own(int wfd, const char *file, int root, mode_t mode, int *fdp)
 }
 
 int
-vmb_build(const char *name, const char *dir_arg, int steps, enum vmb_as as,
+vmb_build(const char *name, const char *dir_arg, int steps, int kvm,
     int (*fn)(const void *, const char *, const char *), const void *arg,
     const char *yaml)
 {
@@ -451,12 +453,16 @@ vmb_build(const char *name, const char *dir_arg, int steps, enum vmb_as as,
 	ssize_t			 n;
 	pid_t			 pid;
 	uid_t			 uid = 0;
-	gid_t			 gid = 0;
+	gid_t			 gid = 0, kg = 0;
 	int			 root = geteuid() == 0, st, rc = 1;
 	int			 wfd = -1, dfd = -1;
 
-	if (root && (as == VMB_RANGE ? vm_range(&uid, &gid) :
-	    vm_user(&uid, &gid)) != 0)
+	if (kvm && access("/dev/kvm", F_OK) != 0) {
+		warn("KVM needed, and no /dev/kvm (no kvm module, or nested "
+		    "virtualization off)");
+		return (1);
+	}
+	if (root && (vm_range(&uid, &gid) != 0 || (kvm && vm_kvm(&kg) != 0)))
 		return (1);
 	if (vm_mkdir(dir_arg) != 0)
 		return (1);
@@ -506,8 +512,8 @@ vmb_build(const char *name, const char *dir_arg, int steps, enum vmb_as as,
 	}
 	/* The work in a session of its own: no controlling tty. */
 	if (pid == 0) {
-		if (setsid() < 0 || (root && (as == VMB_RANGE ?
-		    vm_become_range(uid, gid, w) : vm_become(uid, gid)) != 0))
+		if (setsid() < 0 || (root && vm_become_range(uid, gid,
+		    kvm ? &kg : NULL, w) != 0))
 			_exit(1);
 		_exit(fn(arg, w, self));
 	}
@@ -592,7 +598,7 @@ vm_image_build_fedora(int argc, char **argv)
 		warnx("yaml: no memory");
 		return (1);
 	}
-	rc = vmb_build(r->name, dir, VMB_STEPS, VMB_VM_USER, work, r, y);
+	rc = vmb_build(r->name, dir, VMB_STEPS, 1, work, r, y);
 	free(y);
 	return (rc);
 }

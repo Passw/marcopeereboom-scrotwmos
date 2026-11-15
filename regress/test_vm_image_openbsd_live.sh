@@ -59,6 +59,8 @@ done
 
 W=$(mktemp -d "${TMPDIR:-/var/tmp}/test_vm_image_openbsd_live.XXXXXX") ||
     skip "mktemp"
+# 0755: the build's work, not root, reaches its work dir beneath.
+chmod 0755 "$W"
 PIDS=
 cleanup() {
 	for p in $PIDS; do

@@ -16,22 +16,25 @@
 
 /*
  * test_vm_build -- vmb_build (vm_image_fedora.c) after its work, whose
- * directory w was the vm user's.  Run as root of a user namespace of
- * its own, so vmb_build takes its root path (w taken back by its fd)
- * with no privilege: a link the work leaves where the log or the disk
- * goes is refused, never followed; a disk still open for writing by a
- * process the work left behind is refused, nothing sealed; a directory
- * of w that links out is removed, what it pointed at kept; w is gone
- * after every build; a plain log and disk are taken.  The build range's
- * build (VMB_RANGE) becomes the range's root, not the vm user; with no
- * range it is refused before the work.  The becomings are stubs here;
- * test_vm_ns runs the real ones.
+ * directory w was the build range's.  Run as root of a user and mount
+ * namespace of its own, so vmb_build takes its root path (w taken back
+ * by its fd) with no privilege: a link the work leaves where the log or
+ * the disk goes is refused, never followed; a disk still open for
+ * writing by a process the work left behind is refused, nothing sealed;
+ * a directory of w that links out is removed, what it pointed at kept;
+ * w is gone after every build; a plain log and disk are taken.  A KVM
+ * build's work becomes the range's root with kvm, any other's without.
+ * Refused before the work: a build with no range, a KVM build with no
+ * kvm group, and one with no /dev/kvm (the test's own /dev, a tmpfs).
+ * The becoming and the lookups are stubs here; test_vm_ns runs the real
+ * ones.
  */
 
 #include "installer/vm.h"
 #include "lib/libsession/beneath.h"
 #include "tally.h"
 
+#include <sys/mount.h>
 #include <sys/stat.h>
 
 #include <dirent.h>
@@ -45,13 +48,15 @@
 #include <string.h>
 #include <unistd.h>
 
+#define KVM_GID	4242		/* vm_kvm's, a stub's */
+
 static char	tmp[] = "/tmp/test_vm_build.XXXXXX";
 static char	dir[VMB_DIR], target[VMB_DIR], keep[VMB_DIR], pidf[VMB_DIR];
-static int	sealed, ranged;
+static int	sealed, ranged, kvmed;
 
 /*
- * Which became the work's in vmb_build's child: tmp/became, u
- * (vm_become) or r (vm_become_range); 0 when none did.
+ * How the work became the range's in vmb_build's child: tmp/became, k
+ * (with kvm) or r (without); 0 when it did not.
  */
 static void
 become(char c)
@@ -89,21 +94,6 @@ vm_mkdir(const char *d)
 	return (mkdir(d, 0755) != 0 && errno != EEXIST ? -1 : 0);
 }
 
-int
-vm_user(uid_t *uid, gid_t *gid)
-{
-	*uid = getuid();
-	*gid = getgid();
-	return (0);
-}
-
-int
-vm_become(uid_t uid, gid_t gid)
-{
-	become('u');
-	return (0);
-}
-
 /* The range there, unless ranged is -1. */
 int
 vm_range(uid_t *uid, gid_t *gid)
@@ -113,10 +103,19 @@ vm_range(uid_t *uid, gid_t *gid)
 	return (ranged);
 }
 
+/* kvm KVM_GID, unless kvmed is -1. */
 int
-vm_become_range(uid_t uid, gid_t gid, const char *w)
+vm_kvm(gid_t *gid)
 {
-	become('r');
+	*gid = KVM_GID;
+	return (kvmed);
+}
+
+/* k: vm_kvm's gid passed down; r: none; ? another. */
+int
+vm_become_range(uid_t uid, gid_t gid, const gid_t *kvm, const char *w)
+{
+	become(kvm == NULL ? 'r' : *kvm == KVM_GID ? 'k' : '?');
 	return (0);
 }
 
@@ -314,13 +313,21 @@ main(void)
 	FILE	*f;
 	int	rc, pid = 0;
 
-	tally_plan(13);
+	tally_plan(15);
 	if (mkdtemp(tmp) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
 	}
 	if (getuid() != 0 && ns_root() != 0) {
 		tally_fail("no user namespace of our own: %s", strerror(errno));
+		(void)remove_beneath(AT_FDCWD, tmp);
+		return (tally_done());
+	}
+	/* A /dev of our own: its kvm a file, there or not as a case wants. */
+	if (unshare(CLONE_NEWNS) != 0 || mount(NULL, "/", NULL, MS_REC |
+	    MS_PRIVATE, NULL) != 0 || mount("tmpfs", "/dev", "tmpfs", 0,
+	    "mode=0755") != 0 || put("/dev/kvm", 0600) != 0) {
+		tally_fail("a /dev of our own: %s", strerror(errno));
 		(void)remove_beneath(AT_FDCWD, tmp);
 		return (tally_done());
 	}
@@ -332,7 +339,7 @@ main(void)
 	(void)put(p, 0644);
 
 	fresh("a");
-	rc = vmb_build("a", dir, 2, VMB_VM_USER, work_log_link, NULL, NULL);
+	rc = vmb_build("a", dir, 2, 1, work_log_link, NULL, NULL);
 	tally_check(mode_of(target) == 0600 && !there("a", ".log"),
 	    "a log linked to another file: that file's mode kept, no log "
 	    "beside the image");
@@ -340,20 +347,20 @@ main(void)
 	    "the disk, a file of its own, sealed; w gone");
 
 	fresh("b");
-	rc = vmb_build("b", dir, 2, VMB_VM_USER, work_disk_link, NULL, NULL);
+	rc = vmb_build("b", dir, 2, 1, work_disk_link, NULL, NULL);
 	tally_check(rc != 0 && !sealed && mode_of(target) == 0600 && no_w(),
 	    "a disk linked to another file: refused, nothing sealed, that "
 	    "file's mode kept");
 
 	fresh("c");
-	(void)chmod(target, 0666);	/* world-writable: a vm user may link it */
-	rc = vmb_build("c", dir, 2, VMB_VM_USER, work_disk_hard, NULL, NULL);
+	(void)chmod(target, 0666);	/* world-writable: the work may link */
+	rc = vmb_build("c", dir, 2, 1, work_disk_hard, NULL, NULL);
 	tally_check(rc != 0 && !sealed && mode_of(target) == 0666 && no_w(),
 	    "a disk hard linked to a world-writable file: refused before its "
 	    "mode or owner is touched, nothing sealed");
 
 	fresh("e");
-	rc = vmb_build("e", dir, 2, VMB_VM_USER, work_writer, NULL, NULL);
+	rc = vmb_build("e", dir, 2, 1, work_writer, NULL, NULL);
 	if ((f = fopen(pidf, "r")) != NULL) {
 		if (fscanf(f, "%d", &pid) != 1)
 			pid = 0;
@@ -367,29 +374,44 @@ main(void)
 	tally_check(no_w(), "w gone though a writer held its disk");
 
 	fresh("g");
-	rc = vmb_build("g", dir, 2, VMB_VM_USER, work_dir_link, NULL, NULL);
+	rc = vmb_build("g", dir, 2, 1, work_dir_link, NULL, NULL);
 	(void)snprintf(p, sizeof(p), "%s/file", keep);
 	tally_check(rc == 0 && sealed && mode_of(p) == 0644 && no_w(),
 	    "a directory of w linking out: removed, what it pointed at kept");
 
 	fresh("d");
-	rc = vmb_build("d", dir, 2, VMB_VM_USER, work_plain, NULL, NULL);
+	rc = vmb_build("d", dir, 2, 1, work_plain, NULL, NULL);
 	tally_check(rc == 0 && sealed && there("d", ".log") && no_w(),
 	    "a plain log and disk: the log beside the image, the disk sealed");
 	(void)snprintf(p, sizeof(p), "%s/d.log", dir);
 	tally_check(mode_of(p) == 0444, "the log 0444");
-	tally_check(became() == 'u', "the vm user's build: the work the vm "
-	    "user's");
+	tally_check(became() == 'k', "a KVM build: the work the range's root, "
+	    "with vm_kvm's gid");
 
 	fresh("r");
-	rc = vmb_build("r", dir, 2, VMB_RANGE, work_plain, NULL, NULL);
+	rc = vmb_build("r", dir, 2, 0, work_plain, NULL, NULL);
 	tally_check(rc == 0 && sealed && became() == 'r' &&
-	    there("r", ".log") && no_w(), "the range's build: the work the "
-	    "range's root, its disk sealed");
+	    there("r", ".log") && no_w(), "any other build: the work the "
+	    "range's root, no kvm, its disk sealed");
+
+	fresh("q");
+	kvmed = -1;
+	rc = vmb_build("q", dir, 2, 1, work_plain, NULL, NULL);
+	tally_check(rc != 0 && !sealed && became() == 0 &&
+	    !there("q", ".log") && no_w(), "a KVM build with no kvm group: "
+	    "refused before the work, nothing made");
+
+	fresh("k");
+	kvmed = 0;
+	(void)unlink("/dev/kvm");
+	rc = vmb_build("k", dir, 2, 1, work_plain, NULL, NULL);
+	tally_check(rc != 0 && !sealed && became() == 0 &&
+	    !there("k", ".log") && no_w(), "a KVM build with no /dev/kvm: "
+	    "refused before the work, nothing made");
 
 	fresh("n");
 	ranged = -1;
-	rc = vmb_build("n", dir, 2, VMB_RANGE, work_plain, NULL, NULL);
+	rc = vmb_build("n", dir, 2, 0, work_plain, NULL, NULL);
 	tally_check(rc != 0 && !sealed && became() == 0 &&
 	    !there("n", ".log") && no_w(), "no range: refused before the work, "
 	    "nothing made");

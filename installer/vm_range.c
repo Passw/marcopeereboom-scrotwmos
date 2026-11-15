@@ -18,7 +18,7 @@
  * The build range (VM_RANGE): a build's work as root of a user and a pid
  * namespace of its own over subordinate ids no account has, its writes
  * held beneath its work directory.  vmb_build's (vm_image_fedora.c), for
- * vm_image_void.c's work.
+ * every build's work.
  */
 
 #include "installer/vm.h"
@@ -117,15 +117,40 @@ vm_range(uid_t *uid, gid_t *gid)
 	return (0);
 }
 
-/* /proc/<pid>/<file>: "0 base VM_RANGE_IDS".  0, or -1 said. */
-static int
-id_map(pid_t pid, const char *file, unsigned long base)
+int
+vm_kvm(gid_t *gid)
 {
-	char	p[64], b[64];
+	struct group	*gr;
+
+	if ((gr = getgrnam("kvm")) == NULL) {
+		warnx("no group kvm: /dev/kvm's");
+		return (-1);
+	}
+	/* kvm of gid 0 would hand the work root's group. */
+	if (gr->gr_gid == 0) {
+		warnx("group kvm: gid 0, root's");
+		return (-1);
+	}
+	*gid = gr->gr_gid;
+	return (0);
+}
+
+/*
+ * /proc/<pid>/<file>: "0 base VM_RANGE_IDS", then "VM_RANGE_KVM *kvm 1"
+ * when kvm is not NULL; one write, as the kernel takes a map.  0, or -1
+ * said.
+ */
+static int
+id_map(pid_t pid, const char *file, unsigned long base, const gid_t *kvm)
+{
+	char	p[64], b[128];
 	int	fd, n, rc;
 
 	(void)snprintf(p, sizeof(p), "/proc/%d/%s", (int)pid, file);
 	n = snprintf(b, sizeof(b), "0 %lu %lu\n", base, VM_RANGE_IDS);
+	if (kvm != NULL)
+		n += snprintf(b + n, sizeof(b) - (size_t)n, "%lu %lu 1\n",
+		    VM_RANGE_KVM, (unsigned long)*kvm);
 	if ((fd = open(p, O_WRONLY | O_CLOEXEC)) < 0) {
 		warn("%s", p);
 		return (-1);
@@ -160,19 +185,19 @@ ll_rule(int rs, const char *path, int flags, uint64_t access)
 }
 
 /*
- * No write but beneath w, and to /dev/null; reads and runs left.  The
- * rights held: write a file, make and remove each kind, and by the
- * kernel's ABI refer (2), truncate (3) and a device's ioctls (5): every
- * write right this header names.  From ABI 6 no abstract socket and no
- * signal reaches past the work's own.  No Landlock: refused, for the
- * work could write anything its ids own or anyone may write.  0, or -1
- * said.
+ * No write but beneath w, and to /dev/null; with kvm, /dev/kvm written
+ * and its ioctls, qemu's KVM.  Reads and runs left.  The rights held:
+ * write a file, make and remove each kind, and by the kernel's ABI
+ * refer (2), truncate (3) and a device's ioctls (5): every write right
+ * this header names.  From ABI 6 no abstract socket and no signal
+ * reaches past the work's own.  No Landlock: refused, for the work
+ * could write anything its ids own or anyone may write.  0, or -1 said.
  */
 static int
-range_landlock(const char *w)
+range_landlock(const char *w, int kvm)
 {
 	struct landlock_ruleset_attr	ra;
-	uint64_t			wr, null;
+	uint64_t			wr, null, dev;
 	int				abi, rs, rc = -1;
 
 	abi = (int)syscall(SYS_landlock_create_ruleset, NULL, 0,
@@ -188,15 +213,17 @@ range_landlock(const char *w)
 	    LANDLOCK_ACCESS_FS_MAKE_DIR | LANDLOCK_ACCESS_FS_MAKE_REG |
 	    LANDLOCK_ACCESS_FS_MAKE_SOCK | LANDLOCK_ACCESS_FS_MAKE_FIFO |
 	    LANDLOCK_ACCESS_FS_MAKE_BLOCK | LANDLOCK_ACCESS_FS_MAKE_SYM;
-	null = LANDLOCK_ACCESS_FS_WRITE_FILE;
+	null = dev = LANDLOCK_ACCESS_FS_WRITE_FILE;
 	if (abi >= 2)
 		wr |= LANDLOCK_ACCESS_FS_REFER;
 	if (abi >= 3) {
 		wr |= LANDLOCK_ACCESS_FS_TRUNCATE;
 		null |= LANDLOCK_ACCESS_FS_TRUNCATE;
 	}
-	if (abi >= 5)
+	if (abi >= 5) {
 		wr |= LANDLOCK_ACCESS_FS_IOCTL_DEV;
+		dev |= LANDLOCK_ACCESS_FS_IOCTL_DEV;
+	}
 	memset(&ra, 0, sizeof(ra));
 	ra.handled_access_fs = wr;
 	if (abi >= 6)
@@ -208,7 +235,8 @@ range_landlock(const char *w)
 		return (-1);
 	}
 	if (ll_rule(rs, w, O_DIRECTORY, wr) == 0 &&
-	    ll_rule(rs, "/dev/null", 0, null) == 0) {
+	    ll_rule(rs, "/dev/null", 0, null) == 0 &&
+	    (!kvm || ll_rule(rs, "/dev/kvm", 0, dev) == 0)) {
 		if ((rc = (int)syscall(SYS_landlock_restrict_self, rs, 0)) != 0)
 			warn("Landlock");
 	}
@@ -218,14 +246,17 @@ range_landlock(const char *w)
 
 /*
  * The maps by a child left outside the namespaces: root may map any of
- * its ids, the namespace's own root only its one.  pid 1 the work; when
- * it exits the kernel kills what it left, and a signal to this one kills
- * it.  No mount namespace: the work mounts nothing.
+ * its ids, the namespace's own root only its one.  kvm, when not NULL,
+ * the host's kvm gid (vm_kvm), mapped past the range and the work's one
+ * group, as the vm user's qemu has it.  pid 1 the work; when it exits
+ * the kernel kills what it left, and a signal to this one kills it.  No
+ * mount namespace: the work mounts nothing.
  */
 int
-vm_become_range(uid_t uid, gid_t gid, const char *w)
+vm_become_range(uid_t uid, gid_t gid, const gid_t *kvm, const char *w)
 {
 	pid_t	me = getpid(), pid;
+	gid_t	g = VM_RANGE_KVM;
 	char	c;
 	int	fd[2], st, rc;
 
@@ -243,8 +274,8 @@ vm_become_range(uid_t uid, gid_t gid, const char *w)
 		(void)close(fd[1]);
 		if (read(fd[0], &c, 1) != 1)
 			_exit(1);
-		_exit(id_map(me, "uid_map", uid) != 0 ||
-		    id_map(me, "gid_map", gid) != 0);
+		_exit(id_map(me, "uid_map", uid, NULL) != 0 ||
+		    id_map(me, "gid_map", gid, kvm) != 0);
 	}
 	(void)close(fd[0]);
 	if ((rc = unshare(CLONE_NEWUSER | CLONE_NEWPID)) != 0)
@@ -259,9 +290,9 @@ vm_become_range(uid_t uid, gid_t gid, const char *w)
 		}
 	if (rc != 0 || !WIFEXITED(st) || WEXITSTATUS(st) != 0)
 		return (-1);
-	if (setgroups(0, NULL) != 0 || setresgid(0, 0, 0) != 0 ||
-	    setresuid(0, 0, 0) != 0 || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0,
-	    0) != 0) {
+	if (setgroups(kvm != NULL ? 1 : 0, &g) != 0 ||
+	    setresgid(0, 0, 0) != 0 || setresuid(0, 0, 0) != 0 ||
+	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
 		warn(VM_RANGE);
 		return (-1);
 	}
@@ -272,7 +303,7 @@ vm_become_range(uid_t uid, gid_t gid, const char *w)
 	/* pid 1 dies with this one, and with it the namespace. */
 	if (pid == 0)
 		return (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 ?
-		    -1 : range_landlock(w));
+		    -1 : range_landlock(w, kvm != NULL));
 	_exit(vmb_reap(pid, NULL, 0, SIGKILL, 0, &st) >= 0 &&
 	    WIFEXITED(st) ? WEXITSTATUS(st) : 1);
 }

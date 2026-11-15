@@ -820,7 +820,7 @@ vm_image_build_void(int argc, char **argv)
 		return (1);
 	}
 	from.repo = repo;
-	rc = vmb_build(from.name, dir, IMG_STEPS, VMB_RANGE, work, &from,
+	rc = vmb_build(from.name, dir, IMG_STEPS, 0, work, &from,
 	    img_yaml);
 	free(repo);
 	return (rc);

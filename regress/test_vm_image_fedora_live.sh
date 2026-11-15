@@ -63,6 +63,8 @@ done
 
 W=$(mktemp -d "${TMPDIR:-/var/tmp}/test_vm_image_fedora_live.XXXXXX") ||
     skip "mktemp"
+# 0755: the build's work, not root, reaches its work dir beneath.
+chmod 0755 "$W"
 QPID=
 cleanup() {
 	[ -z "$QPID" ] || kill "$QPID" 2>/dev/null

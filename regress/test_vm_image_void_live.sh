@@ -61,6 +61,8 @@ for _c in "$QEMU" qemu-img ssh ssh-keygen unshare debugfs; do
 done
 
 W=$(mktemp -d "${TMPDIR:-/var/tmp}/vmimg.XXXXXX")
+# 0755: the build range's root reaches its work dir beneath.
+chmod 0755 "$W"
 NS=
 if [ "$(id -u)" != 0 ]; then
 	_s=$(sed -n "s/^$(id -un):\([0-9]*\):\([0-9]*\)$/\1 \2/p" \
