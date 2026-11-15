@@ -35,7 +35,8 @@
 #	       closed by the VM's stop: said, the terminal as it was
 #	       a terminal that takes nothing: a TERM still ends it
 #	       a symlink swapped in for a root-only socket: refused
-#	       a burst, then closed by the guest: all of it on the terminal
+#	       hung up, its buffer full (vm_con_drain, no qemu): read to EOF,
+#	       every byte on the terminal
 #   restart    powered down, up again: a new pid, a second boot
 #   crash      qemu killed: runit starts it again, a new pid
 #   stop       QMP system_powerdown: the guest says its power button,
@@ -48,9 +49,9 @@
 #	       /etc/qemu/bridge.conf alone), t3 with a bridge netdev and its
 #	       own MAC: its tap in lan0 by qemu-bridge-helper, the guest's
 #	       DHCP lease from dhcp_serve on lan0; no setuid helper, a skip
-#   runit      sv force-stop, as the box's stage 3: control/t's QMP
-#	       system_powerdown, the guest's power button, qemu ended by
-#	       it, no TERM; down
+#   runit      fill's 06-vm.sh, as the box's stage 3 runs it: control/t's
+#	       QMP system_powerdown, the guest's power button, qemu ended
+#	       by it, no TERM; down
 #   enable     enable: no down file, nothing started; a fresh runsvdir, as
 #	       a boot: t1 enabled starts, t2 enabled then disabled does
 #	       not; disable: down again; a YAML with snapshot refused
@@ -250,20 +251,14 @@ if [ "${2:-}" = inner ]; then
 	sha256sum < "$VD/t1.img" > "$W/sha2"
 	"$SWMTOOL" vm list > "$W/list4.out" 2>&1
 
-	# a burst, then the console closed (the guest's power off), the
-	# terminal's reader stopped 5 s: the burst's end still in the
-	# socket at its close; all of it on the terminal
-	rm -f /run/vm/t1/serial.log
-	"$SWMTOOL" vm start --temp t1 > "$W/temp3.out" 2>&1
-	ready 1 && echo "READY7=yes" >> "$R"
-	{ sleep 0.5; printf 'burst\r'; sleep 10; } |
-	    timeout 30 script -qec "$SWMTOOL vm console t1" /dev/null 2>&1 |
-	    { sleep 5; cat; } > "$W/burst.out"
-	_i=0
-	while [ -L /var/service/vm-t1.temp ] && [ "$_i" -lt 100 ]; do
-		sleep 0.1
-		_i=$((_i + 1))
-	done
+	# the relay's read to EOF after a hang up, no qemu: vm_con_drain
+	# listens on tb's console, its stdout a pipe already full, sends
+	# more than the relay's buffer and closes; every byte on stdout
+	mkdir -p /run/vm/tb
+	chown "$VMUID:$VMUID" /run/vm/tb
+	timeout 30 "$B/vm_con_drain" /run/vm/tb/console "$SWMTOOL" tb \
+	    > "$W/drain.out" 2> "$W/drain.err"
+	echo "DRAIN=$?" >> "$R"
 
 	# refused
 	"$SWMTOOL" vm start bad > "$W/bad.out" 2>&1
@@ -299,13 +294,13 @@ if [ "${2:-}" = inner ]; then
 		wait "$DS" 2> /dev/null
 	fi
 
-	# runit's TERM, as the box's stage 3 sends it (06-vm.sh): control/t's
-	# power button, qemu ended by the guest, no TERM
+	# runit's TERM from fill's 06-vm.sh, run as the box's stage 3 runs
+	# it: control/t's power button, qemu ended by the guest, no TERM
 	rm -f /run/vm/t1/serial.log
 	"$SWMTOOL" vm start t1 > "$W/start5.out" 2>&1
 	ready 1 && echo "READY5=yes" >> "$R"
 	_l=$(wc -l < "$W/runsvdir.log")
-	sv -w 70 force-stop /var/service/vm-t1 > "$W/svstop.out" 2>&1
+	sh "$W/06-vm.sh" > "$W/svstop.out" 2>&1
 	echo "SVSTOP=$?" >> "$R"
 	cp /run/vm/t1/serial.log "$W/serial5.log" 2>/dev/null
 	tail -n +$((_l + 1)) "$W/runsvdir.log" > "$W/svstop.log"
@@ -359,6 +354,7 @@ done
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 [ -x "$B/vm_guest_init" ] || skip "vm_guest_init not built"
 [ -x "$B/dhcp_serve" ] || skip "dhcp_serve not built"
+[ -x "$B/vm_con_drain" ] || skip "vm_con_drain not built"
 [ -r "$KERNEL" ] || skip "no $KERNEL to boot"
 [ -f "/lib/modules/$KV/modules.dep" ] || skip "no /lib/modules/$KV"
 
@@ -399,6 +395,19 @@ done
 # The swmtool the services run, copied: a make here that relinks the
 # tree's mid-run changes nothing.
 cp "$SWMTOOL" "$W/swmtool" || skip "no copy of swmtool"
+
+# The box's power off hook as fill writes it, its wait VM_STOP_WAIT_S's
+# (vm.h): the runit leg runs it, never a copy of its numbers.
+mkdir -p "$W/byol/tree" "$W/byol/root/etc/sv/swm-wl" \
+    "$W/byol/root/etc/scrotwmos" "$W/byol/root/usr/lib/scrotwmos"
+echo "0.0.2 2026-11-11" > "$W/byol/tree/VERSION"
+printf "SWM_USER='alice'\nSWM_KEYBOARD='us'\n" > \
+    "$W/byol/root/etc/sv/swm-wl/run"
+printf 'modkey = Mod4\n' > "$W/byol/root/etc/scrotwmos/swm-wl.conf"
+"$SWMTOOL" fill byol-update "$W/byol/tree" "$W/byol/root" \
+    > "$W/byol.out" 2>&1 &&
+    cp "$W/byol/root/etc/runit/shutdown.d/06-vm.sh" "$W/06-vm.sh" ||
+    skip "no 06-vm.sh from fill byol-update"
 
 timeout 600 unshare --mount --pid --net --fork --mount-proc \
     sh "$0" "$B" inner "$W"
@@ -539,14 +548,11 @@ else
 	cat "$W/con4.out"
 	fail "console closed: not said, or the terminal left changed"
 fi
-_n=$(grep -c "burst [0-9][0-9][0-9][0-9] 0123456789" "$W/burst.out")
-if [ "${READY7:-}" = yes ] && [ "$_n" = 6000 ] &&
-    grep -q "burst end" "$W/burst.out" &&
-    grep -q "console t1: closed" "$W/burst.out"; then
-	pass "console: a burst, then closed: all 6000 lines on the terminal"
+if [ "${DRAIN:-}" = 0 ] && grep -q "console tb: closed" "$W/drain.err"; then
+	pass "console hung up, its buffer full: read to EOF, every byte out"
 else
-	tail -5 "$W/burst.out"
-	fail "console: a burst, then closed: $_n of 6000 lines"
+	cat "$W/drain.out" "$W/drain.err"
+	fail "console hung up, its buffer full: ${DRAIN:-?}, bytes lost"
 fi
 # refused
 if [ "${BAD:-}" = 1 ] && [ "${BADNONE:-}" = yes ] &&

@@ -659,6 +659,11 @@ $(B)/vm_guest_init: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ \
 $(B)/vm_guest_init: vm_guest_init.c FORCE | $(B)
 	$(call if_changed,cc)
 
+# test_vm_boot.sh's console peer: the relay's read to EOF after a hang up.
+$(B)/vm_con_drain: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ vm_con_drain.c
+$(B)/vm_con_drain: vm_con_drain.c FORCE | $(B)
+	$(call if_changed,cc)
+
 # The same file built with the TEST key's value and without its flag, as a
 # release swmtool is: the slot configs a release lays down (no verifier
 # probes, and they still parse), and no leg past them.
@@ -3580,7 +3585,7 @@ $(ROOT_OK)/test_byol_lan0: $(B)/runbox test_byol_lan0.sh tally.sh $(B)/dhcp_serv
 	@touch $@
 
 $(ROOT_OK)/test_vm_boot: $(B)/runbox test_vm_boot.sh tally.sh $(B)/vm_guest_init $(B)/dhcp_serve \
-    $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
+    $(B)/vm_con_drain $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
 	@echo "=== Running swmtool vm end to end (a guest from its YAML, qemu, runit) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_vm_boot.sh $(B)
 	@echo ""
