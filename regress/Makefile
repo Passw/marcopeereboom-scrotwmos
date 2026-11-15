@@ -2054,6 +2054,7 @@ SUITES = test_tally \
 	test_tm_skips \
 	test_dom0_payload \
 	test_conf_man \
+	test_doc_cite \
 	test_libswm \
 	test_safe_text \
 	test_alert \
@@ -2235,6 +2236,13 @@ $(OK)/test_conf_man: test_conf_man.sh ../lib/libswm/config.c \
     ../lib/libswm/scrotwmos.conf.5 $(B)/conf_check | $(OK)
 	@echo "=== Running scrotwmos.conf(5) keyword tests ==="
 	@BUILDDIR=$(BUILDDIR) sh test_conf_man.sh
+	@echo ""
+	@touch $@
+
+# Each citation of a doc heading or numbered item names one there.
+$(OK)/test_doc_cite: test_doc_cite.sh doc_cite.sh tally.sh $(SRC_TREE) | $(OK)
+	@echo "=== Running doc citation tests ==="
+	@sh test_doc_cite.sh
 	@echo ""
 	@touch $@
 

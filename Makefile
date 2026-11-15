@@ -1109,7 +1109,7 @@ check-stub.needs = $(TEST_STUBS) libkeys libsession libcompat
 check-hostboot.needs = $(TEST_STUBS) libkeys libsession libcompat \
     $(filter kernel-host,$(RUN_GOALS))
 
-# --- the musl dom0 ----------------------------------------------------------
+# --- the musl dom0 (doc/building.md, "Build") -------------------------------
 #
 # The dom0 is musl.  Its build root is a Void musl chroot in MUSLROOT, with
 # the toolchain, and in it the static wlroots/libinput prefix mk/agent.mk
@@ -2589,7 +2589,7 @@ $(KOUT)/dom0root.done: $(PKG_STAMP) $(KOUT)/mkkeymap $(KOUT)/keymap-layout \
 $(KOBJ)/host/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/dom0root.done \
     $(KOUT)/dom0.devnodes
 
-# --- the install media -------------------------------------------------------
+# --- the install media (doc/building.md, "Build") ----------------------------
 #
 # The live installer the media boots, each part made again only from what
 # changed: a glibc Void tree (the packages below, from MIRROR), remade when

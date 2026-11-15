@@ -210,7 +210,8 @@ struct dev_box;
 /*
  * The driver the gate reads back on a held GPU's card (checks 1 and 7):
  * pci-stub's in every state of the cycle but "ready", vfio-pci's there
- * (doc/design-gpu-handoff.md, "The gate again").
+ * (doc/design-gpu-handoff.md, "The gate again at every hand-off,
+ * and the topology").
  */
 #define GPU_EXPECT_STUB		0	/* override pci-stub, no driver */
 #define GPU_EXPECT_VFIO		1	/* override and driver vfio-pci */

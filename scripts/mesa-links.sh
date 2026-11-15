@@ -16,7 +16,8 @@
 
 #
 # mesa-links.sh -- what one static binary of the one Mesa build links
-# (doc/design-vm-guest-gpu.md, "What each binary links").
+# (doc/design-vm-guest-gpu.md, "The static Mesa: native context and
+# Venus", what each binary links).
 #
 # The Mesa build holds iris, anv, zink, the Venus driver and the
 # native-context backend; each binary must link only the drivers it
