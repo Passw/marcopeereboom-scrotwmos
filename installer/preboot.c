@@ -71,6 +71,8 @@ preboot_usage(void)
 	    "       swmtool preboot tpm on|off|password|password off|seal "
 	    "[--esp <dir>]\n"
 	    "       swmtool preboot tpm ready --esp <dir> --root <dir>\n"
+	    "       swmtool preboot tpm password --esp <dir> --root <dir> "
+	    "--luks <dev>\n"
 	    "       (the password on stdin)\n");
 }
 
@@ -516,10 +518,13 @@ cmd_preboot(int argc, char **argv)
 				esp = argv[i + 1];
 			else if (strcmp(argv[i], "--root") == 0)
 				root = argv[i + 1];
+			else if (strcmp(argv[i], "--luks") == 0)
+				luks = argv[i + 1];
 			else
 				break;
 		}
-		if (i == argc && (i = preboot_tpm(what, esp, root)) != -2)
+		if (i == argc && (i = preboot_tpm(what, esp, root, luks)) !=
+		    -2)
 			return (i == 0 ? 0 : 1);
 	}
 	if (argc >= 3 && strcmp(argv[1], "passwd") == 0) {

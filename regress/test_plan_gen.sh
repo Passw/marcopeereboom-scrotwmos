@@ -71,7 +71,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=74
+PLAN=75
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -555,10 +555,17 @@ awk '{ print } $0 == "no" && ++n == 2 { print "yes" }' "$W/byol.in" \
     > "$W/tbyol.in"
 GPUS="$W/tpmsys" wizard "$W/tbyol.in" "$W/tbyol.out" "$W/tbyol.plan"
 [ "$_rc" = 0 ] && grep -qx "tpm            = yes" "$W/tbyol.plan" &&
-    grep -q "TPM boot, no password (no/yes) \[no\]: " "$W/tbyol.out" &&
+    grep -q "TPM boot; yes: TPM alone, password: TPM and password \
+(no/yes/password) \[no\]: " "$W/tbyol.out" &&
     ! grep -q "This box has a TPM" "$W/tbyol.out" &&
     pass "byol: a box with a TPM is asked, yes written" ||
     { show "$W/tbyol.out"; fail "byol: the TPM question is wrong"; }
+awk '{ print } $0 == "no" && ++n == 2 { print "password" }' "$W/byol.in" \
+    > "$W/pbyol.in"
+GPUS="$W/tpmsys" wizard "$W/pbyol.in" "$W/pbyol.out" "$W/pbyol.plan"
+[ "$_rc" = 0 ] && grep -qx "tpm            = password" "$W/pbyol.plan" &&
+    pass "byol: a box with a TPM is asked, password written" ||
+    { show "$W/pbyol.out"; fail "byol: tpm = password not written"; }
 # The media installs a byol too: its keyboard asked (no image's keymap),
 # its login and sets, and the media's words (no tool, no "Install it");
 # the VT not given, its refusal names the tool.

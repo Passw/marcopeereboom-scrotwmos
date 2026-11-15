@@ -1109,10 +1109,16 @@ ask_advanced(FILE *f, int dom0, const char *fetch, int *advp)
 		/*
 		 * byol's boot by the TPM, asked only when the box has one
 		 * (its ACPI table: the installer's kernel has no TPM
-		 * driver).  The password stays, the fallback.
+		 * driver).  yes: the TPM alone, the password the fallback;
+		 * password: the TPM and the password, a recovery code the
+		 * fallback.
 		 */
 		if (!dom0 && box_tpm) {
-			s = ask_choice("TPM boot, no password", yesno, "no");
+			const char *const tpm[] = { "no", "yes", "password",
+			    NULL };
+
+			s = ask_choice("TPM boot; yes: TPM alone, password: "
+			    "TPM and password", tpm, "no");
 			fprintf(f, "tpm            = %s\n", s);
 			free(s);
 		}

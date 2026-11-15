@@ -223,6 +223,10 @@ test_worlds(void)
 	    !parses(B "tpm = on\n"),
 	    "tpm: a byol's, yes or no; a dom0's refused");
 	answer_free(&ans);
+	tally_check(parse(B "tpm = password\n", &ans) == 0 &&
+	    streq(ans.tpm, "password") && !parses(D W4 "tpm = password\n"),
+	    "tpm: password, the TPM and the password; a dom0's refused");
+	answer_free(&ans);
 	tally_check(parse(B "serial_console = ttyS0,115200\n", &ans) == 0 &&
 	    streq(ans.serial_console, "ttyS0,115200") &&
 	    !parses(D W4 "serial_console = ttyS0,115200\n"),
@@ -1002,7 +1006,7 @@ main(void)
 	struct install_answer	ans;
 	struct sigaction	sa;
 
-	tally_plan(162);
+	tally_plan(163);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);

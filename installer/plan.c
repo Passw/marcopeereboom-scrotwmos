@@ -429,9 +429,9 @@ step_head(struct plan *p, char *heading)
 int
 plan_compute(const struct install_answer *ans, const char *disk,
     const char *target, const char *tool, const char *rel, const char *conf,
-    const char *passphrase, const char *luks_uuid, const char *root_uuid,
-    const char *esp_id, unsigned long swap_mib, const char *swap_uuid,
-    struct plan *p)
+    const char *passphrase, const char *recovery, const char *luks_uuid,
+    const char *root_uuid, const char *esp_id, unsigned long swap_mib,
+    const char *swap_uuid, struct plan *p)
 {
 	char		*tree = xasprintf("%s/" APPLIANCE_BYOL_NAME, rel);
 	char		*own = xasprintf("%s/" APPLIANCE_REPO_NAME, rel);
@@ -466,10 +466,11 @@ plan_compute(const struct install_answer *ans, const char *disk,
 
 	memset(p, 0, sizeof(*p));
 	if (passphrase == NULL || luks_uuid == NULL || root_uuid == NULL ||
-	    esp_id == NULL || strlen(esp_id) != 8 ||
+	    esp_id == NULL || strlen(esp_id) != 8 || (recovery == NULL &&
+	    strcmp(ans->tpm, "password") == 0) ||
 	    (swap_mib != 0 && swap_uuid == NULL)) {
-		warnx("byol: no password, no LUKS, root or ESP id, or no swap "
-		    "uuid");
+		warnx("byol: no password, no LUKS, root or ESP id, no swap "
+		    "uuid, or no recovery code");
 		goto out;
 	}
 	/*
@@ -565,6 +566,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	    passphrase,
 	    "cryptsetup", "luksFormat", "--type", "luks2",
 	    "--pbkdf", "argon2id", "--iter-time", INSTALL_ROOT_ITER_MS,
+	    "--key-slot", INSTALL_ROOT_KEYSLOT,
 	    "--cipher", "aes-xts-plain64", "--key-size", "512",
 	    "--uuid", luks_uuid, "--batch-mode", root, (char *)NULL);
 	step_mark_secret(p);
@@ -750,13 +752,26 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		 * The TPM's slot and its KEK on the target's root; nothing
 		 * sealed: the installer's kernel has no TPM driver.  The
 		 * first boot asks the password, says why, and the target's
-		 * seal service seals (doc/design-byol-tpm.md).
+		 * seal service seals (doc/design-byol-tpm.md).  password:
+		 * the TPM and the password's slots and the recovery code's,
+		 * the login, the password and the code on stdin; the first
+		 * seal takes the password slots out.
 		 */
 		if (strcmp(ans->tpm, "yes") == 0) {
 			step_cmd(p, "the TPM's slot (swmtool preboot tpm ready)",
 			    passphrase, tool, "preboot", "tpm", "ready",
 			    "--esp", efidir, "--root", target, (char *)NULL);
 			step_mark_secret(p);
+		} else if (strcmp(ans->tpm, "password") == 0) {
+			char	*in = xasprintf("%s\n%s\n%s\n", ans->user,
+			    passphrase, recovery);
+			step_cmd(p, "the TPM and the password's slots "
+			    "(swmtool preboot tpm password)", in, tool,
+			    "preboot", "tpm", "password", "--esp", efidir,
+			    "--root", target, "--luks", root, (char *)NULL);
+			step_mark_secret(p);
+			explicit_bzero(in, strlen(in));
+			free(in);
 		}
 		/*
 		 * Anti-brick: a UEFI box with empty NVRAM boots only the

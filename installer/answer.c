@@ -245,6 +245,13 @@ v_yesno(const char *s)
 	return (strcmp(s, "yes") == 0 || strcmp(s, "no") == 0 ? 0 : -1);
 }
 
+/* tpm: "no", "yes" (the TPM alone), or "password" (the TPM and it). */
+static int
+v_tpm(const char *s)
+{
+	return (v_yesno(s) == 0 || strcmp(s, "password") == 0 ? 0 : -1);
+}
+
 /*
  * swap (a dom0 with worlds): "auto" (RAM at install and a tenth, rounded
  * up to a GiB, at least one),
@@ -780,7 +787,7 @@ static const struct field fields[] = {
 	{ "swap",		offsetof(struct install_answer, swap),		0, v_swap },
 	{ "swap_fill",		offsetof(struct install_answer, swap_fill),	0, v_yesno },
 	{ "dark",		offsetof(struct install_answer, dark),		0, v_yesno },
-	{ "tpm",		offsetof(struct install_answer, tpm),		0, v_yesno },
+	{ "tpm",		offsetof(struct install_answer, tpm),		0, v_tpm },
 	/* byol's package sets; a dom0 world names its own (world_packages). */
 	{ "packages",		offsetof(struct install_answer, packages),	0, v_pkgsets },
 };

@@ -354,7 +354,9 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * opened runs with the KEK still unsealable (a password boot's root
 	 * holds the KEK already).  D: the KEK goes to the prompt, and the
 	 * password with it opens the master; every D boot is a password
-	 * boot, so a failed cap costs nothing.
+	 * boot, so a failed cap costs nothing.  An install's D its first
+	 * seal has not finished keeps the password slots: B's notes, as the
+	 * password opens it.
 	 */
 	k = 0;
 	d = has_slot(&kw, KEYS_SLOT_TPM_PASSWORD);
@@ -374,7 +376,8 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 				if (!by_tpm)
 					rc = -1;
 			}
-			note = tpm_note(d, rc);
+			note = tpm_note(d && !has_slot(&kw,
+			    KEYS_SLOT_PASSWORD), rc);
 		}
 		if (tpm_cap(bs) != 0 && by_tpm) {
 			explicit_bzero(master, sizeof(master));

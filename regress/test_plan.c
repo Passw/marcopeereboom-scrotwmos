@@ -169,7 +169,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_rc;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(79);
+	tally_plan(82);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -193,8 +193,8 @@ main(void)
 
 	ans = answer_from(good);
 	tally_check(plan_compute(ans, "/dev/vda", "/mnt", "/opt/swmtool",
-	    "/rel", "# the config\n", "s3kr1t", UUID, RU, EI, 2048, SWAPUUID,
-	    &p) == 0,
+	    "/rel", "# the config\n", "s3kr1t", NULL, UUID, RU, EI, 2048,
+	    SWAPUUID, &p) == 0,
 	    "plan_compute succeeds");
 
 	/* --- partition --- */
@@ -478,7 +478,7 @@ main(void)
 		int			 same = 1;
 
 		tally_check(plan_compute(ans4, "/dev/vda", "/mnt", "t", "r",
-		    "c", "s3kr1t", UUID, RU, EI, 0, NULL, &sp) == 0,
+		    "c", "s3kr1t", NULL, UUID, RU, EI, 0, NULL, &sp) == 0,
 		    "plan_compute succeeds with sessions");
 		/* After the config and its record (fill byol-generated). */
 		at = (size_t)find_write(&sp, "/etc/scrotwmos/swm-wl.conf") + 2;
@@ -519,7 +519,7 @@ main(void)
 		int			 nd = 0;
 
 		tally_check(plan_compute(ans6, "/dev/vda", "/mnt", "t", "r",
-		    "c", "s3kr1t", UUID, RU, EI, 0, NULL, &sp) == 0,
+		    "c", "s3kr1t", NULL, UUID, RU, EI, 0, NULL, &sp) == 0,
 		    "plan_compute succeeds, dark by default");
 		for (k = 0; k < sp.n; k++) {
 			const struct step	*st = &sp.step[k];
@@ -548,7 +548,7 @@ main(void)
 		int			 ig;
 
 		tally_check(plan_compute(ans2, "/dev/vda", "/mnt", "t", "r",
-		    "c", "s3kr1t", UUID, RU, EI, 0, NULL, &sp) == 0,
+		    "c", "s3kr1t", NULL, UUID, RU, EI, 0, NULL, &sp) == 0,
 		    "plan_compute succeeds with a serial console");
 		ig = find_write(&sp, "/mnt/etc/kernel/cmdline");
 		tally_check(ig >= 0 && strstr(sp.step[ig].content,
@@ -606,13 +606,15 @@ main(void)
 		struct plan		 np;
 
 		tally_check(plan_compute(ans5, "/dev/vda", "/mnt", "t", "r",
-		    "c", NULL, NULL, RU, EI, 0, NULL, &np) == -1 && np.n == 0,
+		    "c", NULL, NULL, NULL, RU, EI, 0, NULL, &np) == -1 &&
+		    np.n == 0,
 		    "no password: no plan, byol is always encrypted");
 		plan_free(&np);
 		tally_check(plan_compute(ans5, "/dev/vda", "/mnt", "t", "r",
-		    "c", "s3kr1t", UUID, NULL, EI, 0, NULL, &np) == -1 &&
+		    "c", "s3kr1t", NULL, UUID, NULL, EI, 0, NULL, &np) == -1 &&
 		    np.n == 0 && plan_compute(ans5, "/dev/vda", "/mnt", "t",
-		    "r", "c", "s3kr1t", UUID, RU, "a1b2", 0, NULL, &np) == -1 &&
+		    "r", "c", "s3kr1t", NULL, UUID, RU, "a1b2", 0, NULL,
+		    &np) == -1 &&
 		    np.n == 0,
 		    "no root UUID or no whole ESP id: no plan, nothing by label");
 		plan_free(&np);
@@ -630,8 +632,8 @@ main(void)
 		int			 imk = -1, ird = -1;
 
 		tally_check(plan_compute(ans7, "/dev/vda", "/mnt", "t", "r",
-		    "c", "s3kr1t", "abcd1234-0000-4000-8000-0123456789ab", RU,
-		    EI, 0, NULL, &tp) == 0, "tpm = yes: plan_compute succeeds");
+		    "c", "s3kr1t", NULL, "abcd1234-0000-4000-8000-0123456789ab",
+		    RU, EI, 0, NULL, &tp) == 0, "tpm = yes: plan_compute succeeds");
 		for (k = 0; k < tp.n; k++) {
 			if (tp.step[k].kind != STEP_CMD ||
 			    strcmp(tp.step[k].argv[0], "t") != 0 ||
@@ -657,6 +659,51 @@ main(void)
 		answer_free(ans7);
 	}
 
+	/*
+	 * --- tpm = password: D's slots after the boot keys, the login, the
+	 * password and the code on stdin; no code, no plan ---
+	 */
+	{
+		struct install_answer	*ans8 = answer_from(
+		    "base = byol\nkeyboard = us\ndisk = largest\nhostname = h\n"
+		    "user = u\ntpm = password\n"
+		    "password_hash = " HASH "\ntimezone = UTC\n");
+		struct plan		 tp;
+		size_t			 k;
+		int			 imk = -1, ipw = -1;
+
+		tally_check(plan_compute(ans8, "/dev/vda", "/mnt", "t", "r",
+		    "c", "s3kr1t", NULL, UUID, RU, EI, 0, NULL, &tp) == -1 &&
+		    tp.n == 0, "tpm = password: no recovery code, no plan");
+		plan_free(&tp);
+		tally_check(plan_compute(ans8, "/dev/vda", "/mnt", "t", "r",
+		    "c", "s3kr1t", "c0de", UUID, RU, EI, 0, NULL, &tp) == 0,
+		    "tpm = password: plan_compute succeeds");
+		for (k = 0; k < tp.n; k++) {
+			if (tp.step[k].kind != STEP_CMD ||
+			    strcmp(tp.step[k].argv[0], "t") != 0 ||
+			    !cmd_has(&tp.step[k], "preboot"))
+				continue;
+			if (strcmp(tp.step[k].argv[2], "make") == 0)
+				imk = (int)k;
+			else if (strcmp(tp.step[k].argv[2], "tpm") == 0)
+				ipw = (int)k;
+		}
+		tally_check(imk >= 0 && ipw == imk + 1 &&
+		    strcmp(tp.step[ipw].argv[3], "password") == 0 &&
+		    strcmp(tp.step[ipw].argv[5], "/mnt/boot/efi") == 0 &&
+		    strcmp(tp.step[ipw].argv[7], "/mnt") == 0 &&
+		    strcmp(tp.step[ipw].argv[8], "--luks") == 0 &&
+		    strcmp(tp.step[ipw].argv[9], "/dev/vda2") == 0 &&
+		    tp.step[ipw].argv[10] == NULL && tp.step[ipw].secret &&
+		    tp.step[ipw].input != NULL &&
+		    strcmp(tp.step[ipw].input, "u\ns3kr1t\nc0de\n") == 0,
+		    "tpm = password: D's slots after the keys, the root's LUKS; "
+		    "the login, the password and the code on stdin, a secret");
+		plan_free(&tp);
+		answer_free(ans8);
+	}
+
 	/* --- encrypted: LUKS the root, and the plan reflects it end to end --- */
 	{
 		struct install_answer	*ans3 = answer_from(
@@ -670,7 +717,7 @@ main(void)
 		int			 i_ct, i_close, i_umnt2;
 
 		tally_check(plan_compute(ans3, "/dev/vda", "/mnt", "t", "r",
-		    "c", "s3kr1t", uuid, RU, EI, 0, NULL, &ep) == 0,
+		    "c", "s3kr1t", NULL, uuid, RU, EI, 0, NULL, &ep) == 0,
 		    "plan_compute succeeds with encryption");
 
 		/* Find the luksFormat step by role (a teardown 'close' precedes it). */

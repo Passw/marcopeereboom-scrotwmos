@@ -424,6 +424,8 @@ cmd_install(int argc, char **argv)
 	char			*disk = NULL, *passphrase = NULL;
 	char			*luks_uuid = NULL, *rel = NULL, *self = NULL;
 	char			*swap_uuid = NULL, *root_uuid = NULL, esp_id[9];
+	char			 recovery[PREBOOT_RECOVERY_LEN + 1];
+	const char		*rcode = NULL;
 	uint8_t			 esp_b[4];
 	char			*backup = NULL, *backup_uuid = NULL;
 	unsigned long		 swap_mib = 0;
@@ -437,6 +439,7 @@ cmd_install(int argc, char **argv)
 
 	memset(&app, 0, sizeof(app));
 	memset(&t, 0, sizeof(t));
+	explicit_bzero(recovery, sizeof(recovery));
 	/*
 	 * What the install lays down has the modes it gives, not its caller's
 	 * umask: 022, which only ever takes bits away (a 0600 file stays so).
@@ -805,15 +808,32 @@ cmd_install(int argc, char **argv)
 		 * plan's TPM on a box with none is refused before the disk
 		 * is touched; a test's loop device has none to look at.
 		 */
-		if (strcmp(ans.tpm, "yes") == 0 && !dry &&
+		if (strcmp(ans.tpm, "no") != 0 && !dry &&
 		    !disk_is_loop(disk) && access(INSTALL_TPM_ACPI, F_OK) != 0) {
-			warnx("the plan says tpm = yes, and this box has no "
-			    "TPM 2.0 (" INSTALL_TPM_ACPI ")");
+			warnx("the plan says tpm = %s, and this box has no "
+			    "TPM 2.0 (" INSTALL_TPM_ACPI ")", ans.tpm);
 			goto out;
+		}
+		/*
+		 * The TPM and the password: the recovery code shown here,
+		 * once, and typed back, before the disk is touched.  No
+		 * terminal, no one to show it to.
+		 */
+		if (strcmp(ans.tpm, "password") == 0) {
+			if (dry)
+				rcode = "<recovery>";
+			else if (batch || !isatty(STDIN_FILENO)) {
+				warnx("tpm = password: its recovery code is "
+				    "shown at the terminal; install at one");
+				goto out;
+			} else if (preboot_recovery_make(recovery) != 0)
+				goto out;
+			else
+				rcode = recovery;
 		}
 		if ((conf = appliance_byol_conf(&ans)) == NULL ||
 		    plan_compute(&ans, disk, target, self, rel, conf,
-		    passphrase, luks_uuid, root_uuid, esp_id, swap_mib,
+		    passphrase, rcode, luks_uuid, root_uuid, esp_id, swap_mib,
 		    swap_uuid, &plan) != 0)
 			goto out;
 	}
@@ -825,6 +845,7 @@ cmd_install(int argc, char **argv)
 	 * are wiped by plan_execute the instant each is consumed.
 	 */
 	wipe_free(&passphrase);
+	explicit_bzero(recovery, sizeof(recovery));
 	if (ans.password_hash != NULL) {
 		explicit_bzero(ans.password_hash, strlen(ans.password_hash));
 		free(ans.password_hash);
@@ -904,6 +925,7 @@ out:
 	free(self);
 	free(conf);
 	wipe_free(&passphrase);		/* only set if we goto'd before the wipe */
+	explicit_bzero(recovery, sizeof(recovery));
 	free(luks_uuid);
 	free(swap_uuid);
 	free(root_uuid);
