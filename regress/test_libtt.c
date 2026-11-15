@@ -38,12 +38,14 @@
 #include "lib/libsession/mon_points.h"
 #include "lib/libsession/mon_tm.h"	/* TM_NET_* */
 
+#include <sys/ptrace.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,6 +53,7 @@
 #include <unistd.h>
 
 #include "libtt_host.h"
+#include "mem_holds.h"
 
 static char	store[] = "/var/tmp/test_libtt.XXXXXX";
 
@@ -201,6 +204,61 @@ pw(const char *s)
 	return (b);
 }
 
+/*
+ * pw's unlock in a worker the test traces, its forks followed: each
+ * child of the worker's looked at in its exit, its memory whole still,
+ * for pw and for master.  1 when one ran and held neither there, 0 when
+ * one held either, -1 none seen; the worker's own end in *wst (0: the
+ * re-wrap children reaped and finished).
+ */
+static int
+rewrap_traced(struct tt *t, const char *want, const char *master, int *wst)
+{
+	char	pass[64];
+	pid_t	w, pid;
+	int	st, sig, n, seen = -1;
+
+	*wst = -1;
+	if ((w = fork()) < 0)
+		return (-1);
+	if (w == 0) {
+		if (ptrace(PTRACE_TRACEME, 0, NULL, NULL) != 0 ||
+		    raise(SIGSTOP) != 0)
+			_exit(2);
+		(void)strlcpy(pass, want, sizeof(pass));
+		tt_unlock(t, pass);
+		explicit_bzero(pass, sizeof(pass));
+		for (n = 0; child_end(t) == 0; n++)
+			;
+		_exit(n > 0 ? 0 : 1);
+	}
+	if (waitpid(w, &st, 0) != w || !WIFSTOPPED(st) ||
+	    ptrace(PTRACE_SETOPTIONS, w, NULL, (void *)(long)
+	    (PTRACE_O_TRACEFORK | PTRACE_O_TRACEEXIT | PTRACE_O_EXITKILL)) !=
+	    0) {
+		(void)kill(w, SIGKILL);
+		(void)waitpid(w, &st, 0);
+		return (-1);
+	}
+	(void)ptrace(PTRACE_CONT, w, NULL, NULL);
+	while ((pid = waitpid(-1, &st, __WALL)) > 0) {
+		if (pid == w && !WIFSTOPPED(st)) {
+			*wst = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+			break;
+		}
+		if (!WIFSTOPPED(st))
+			continue;
+		sig = WSTOPSIG(st);
+		if (st >> 16 == PTRACE_EVENT_EXIT && pid != w)
+			seen = mem_holds(pid, want) == 0 &&
+			    mem_holds(pid, master) == 0 && seen != 0 ? 1 : 0;
+		if (st >> 16 != 0 || sig == SIGSTOP || sig == SIGTRAP)
+			sig = 0;
+		(void)ptrace(PTRACE_CONT, pid, NULL, (void *)(long)sig);
+	}
+	return (seen);
+}
+
 static void
 cleanup(void)
 {
@@ -219,7 +277,7 @@ main(void)
 	const char			*why;
 	char				 pass[8] = "";
 
-	tally_plan(56);
+	tally_plan(58);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	fh_store = store;
 	if (mkdtemp(store) == NULL || (t = tt_new(&fh, 1)) == NULL) {
@@ -643,6 +701,48 @@ main(void)
 		    "the world's file under the disk's own key, its header's");
 		fh_net_busy = 0;
 		explicit_bzero(&rv, sizeof(rv));
+	}
+
+	/*
+	 * v's place's record, its own here, its master known, its header
+	 * under another password than an unlock gives: the re-wrap child,
+	 * followed to its exit, holds neither the password nor that master;
+	 * the record pending, the old master kept, the next generation.
+	 */
+	{
+		static struct keys_place_rec	rw;
+		static const char		mk[] =
+		    "re-wrap's place master, 32 bytes";
+		uint64_t			gen;
+		int				ok, seen, wst = -1;
+
+		memset(&rw, 0, sizeof(rw));
+		rw.kind = KEYS_PLACE_NFS;
+		(void)snprintf(rw.addr, sizeof(rw.addr),
+		    "nfs:198.51.100.8:/n/v");
+		memset(fh_image, 0x6b, sizeof(fh_image));
+		ok = keys_place_new(&rw.place, fh_image, "v-label") == 0;
+		memcpy(rw.place.master, mk, sizeof(rw.place.master));
+		gen = rw.place.gen;
+		ok = ok && keys_place_header(&rw.place, "pw", rw.hdr,
+		    sizeof(rw.hdr)) == KEYS_PLACE_HDR_LEN &&
+		    rec_io("v", &rw, 1) == 0;
+		explicit_bzero(&rw, sizeof(rw));
+		fh_image_on = 1;
+		fh_screen_on = 1;
+		seen = ok ? rewrap_traced(t, "a new unlock pass", mk, &wst) :
+		    -1;
+		tally_check(seen == 1, "the re-wrap child, at its exit, holds "
+		    "neither the password nor the place master");
+		ok = wst == 0 && rec_io("v", &rw, 0) == 0 &&
+		    (rw.flags & KEYS_PLACE_PENDING) &&
+		    rw.place.gen == gen + 1 && memcmp(rw.old, mk,
+		    sizeof(rw.old)) == 0;
+		tally_check(ok, "its record pending: the old master kept, the "
+		    "next generation");
+		fh_screen_on = 0;
+		fh_image_on = 0;
+		explicit_bzero(&rw, sizeof(rw));
 	}
 
 	tt_stop(t);

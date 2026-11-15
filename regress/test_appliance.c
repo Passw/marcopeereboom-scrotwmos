@@ -215,6 +215,7 @@
 #include "lib/libsession/mon_points.h"	/* a home's points */
 #include "lib/libsession/session.h"	/* session_store_stamp */
 #include "lib/libsession/session_caps.h"
+#include "mem_holds.h"
 #include "place_fixture.h"
 
 #include <sys/file.h>	/* flock */
@@ -3447,49 +3448,6 @@ dev_hash(const char *dev)
 			h = (h ^ buf[i]) * 0x100000001b3ULL;
 	(void)close(fd);
 	return (r == 0 ? h : 0);
-}
-
-/*
- * Does pid's readable memory hold s?  A file's read-only pages hold the
- * file alone (the wordlist's words are in swmtool's), not read.  1 if so, 0
- * if not, -1 unread.
- */
-static int
-mem_holds(pid_t pid, const char *s)
-{
-	char		 p[64], line[512], perm[8];
-	unsigned long	 lo, hi;
-	uint8_t		*buf;
-	ssize_t		 r;
-	FILE		*f;
-	int		 fd, found = 0;
-
-	(void)snprintf(p, sizeof(p), "/proc/%ld/maps", (long)pid);
-	if ((f = fopen(p, "r")) == NULL)
-		return (-1);
-	(void)snprintf(p, sizeof(p), "/proc/%ld/mem", (long)pid);
-	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0) {
-		(void)fclose(f);
-		return (-1);
-	}
-	while (!found && fgets(line, sizeof(line), f) != NULL) {
-		if (sscanf(line, "%lx-%lx %7s", &lo, &hi, perm) != 3 ||
-		    perm[0] != 'r' || (perm[1] != 'w' &&
-		    strchr(line, '/') != NULL) ||
-		    strstr(line, "[vvar") != NULL ||
-		    (buf = malloc(hi - lo)) == NULL)
-			continue;
-		if ((r = pread(fd, buf, hi - lo, (off_t)lo)) > 0 &&
-		    memmem(buf, (size_t)r, s, strlen(s)) != NULL) {
-			printf("\n    pid %ld holds '%s' at %s", (long)pid, s,
-			    line);
-			found = 1;
-		}
-		free(buf);
-	}
-	(void)close(fd);
-	(void)fclose(f);
-	return (found);
 }
 
 /* Is every image in store at the store's one time (session_store_stamp)? */

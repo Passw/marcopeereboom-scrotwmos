@@ -578,8 +578,8 @@ $(B)/test_place_tool: netplace.c place_fixture.c $(RO)/e2e.o $(LIBSESSION) \
 $(B)/test_place_tool: private CFLAGS += -D_GNU_SOURCE
 
 # libtt's homes kept apart, through its API, a fake host (make test).
-$(B)/test_libtt: libtt_host.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) \
-    libtt_host.h ../lib/libtt/tt.h
+$(B)/test_libtt: libtt_host.c mem_holds.c $(LIBSESSION) $(LIBKEYS) \
+    $(LIBCOMPAT) libtt_host.h mem_holds.h ../lib/libtt/tt.h
 $(B)/test_libtt: private CFLAGS += -D_GNU_SOURCE
 
 # Two homes' real points on a loop XFS, each opened in its session's
@@ -724,8 +724,8 @@ APPLIANCE_SIG = ../lib/libsignify/verify.c \
 	-Wl,-Bstatic -lzstd -Wl,-Bdynamic
 APPLIANCE_TEST_KEY = $(APPLIANCE_KEY) -DAPPLIANCE_RELEASE_PK_IS_TEST
 APPLIANCE_SRCS = ../installer/appliance.c ../installer/fill.c ../installer/vm_deps.c ../installer/kernels.c ../installer/upgrade.c ../installer/provision.c ../installer/execute.c ../installer/answer.c ../installer/plan.c ../installer/plan_gen.c ../installer/disk.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c
-$(B)/test_appliance: private cmd_cc = $(CC) $(CFLAGS) $(TA_LEG_NAMES) $(APPLIANCE_TEST_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) $(TA_MAP) -o $@ test_appliance.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
-$(B)/test_appliance: test_appliance.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h place_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B) $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin $(B)/keys_open_disk swmtool-test swmtool-nokey
+$(B)/test_appliance: private cmd_cc = $(CC) $(CFLAGS) $(TA_LEG_NAMES) $(APPLIANCE_TEST_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) $(TA_MAP) -o $@ test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
+$(B)/test_appliance: test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h mem_holds.h place_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B) $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin $(B)/keys_open_disk swmtool-test swmtool-nokey
 	$(call if_changed,cc)
 
 $(B)/test_firmware: ../installer/firmware.c ../lib/libsession/beneath.c \
@@ -753,8 +753,8 @@ $(B)/vm_con_drain: vm_con_drain.c FORCE | $(B)
 # The same file built with the TEST key's value and without its flag, as a
 # release swmtool is: the slot configs a release lays down (no verifier
 # probes, and they still parse), and no leg past them.
-$(B)/test_appliance_release: private cmd_cc = $(CC) $(CFLAGS) $(TA_LEG_NAMES) $(APPLIANCE_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
-$(B)/test_appliance_release: test_appliance.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h place_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B) $(B)/mkkeys $(B)/conf_check swmtool-test
+$(B)/test_appliance_release: private cmd_cc = $(CC) $(CFLAGS) $(TA_LEG_NAMES) $(APPLIANCE_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
+$(B)/test_appliance_release: test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h mem_holds.h place_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B) $(B)/mkkeys $(B)/conf_check swmtool-test
 	$(call if_changed,cc)
 
 # Helpers for the dom0 DHCP wire test (test_net_dhcp_wire, root): the

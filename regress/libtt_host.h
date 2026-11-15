@@ -39,6 +39,8 @@ extern uint8_t			 fh_image[KEYS_HOME_KEY_LEN];
 /* The screen's password; a wrong one sets fh_wait, the backoff's wait. */
 #define FH_PASS		"right"
 extern int			 fh_wait;
+/* The screen hash held, a fixed one, when set (none by default). */
+extern int			 fh_screen_on;
 extern const struct tt_host	 fh;
 
 int	fh_dir(void *, const char *session, char *out);

@@ -1383,6 +1383,7 @@ monitor_place_fork(struct place_job *j, int ch, int bus)
 
 	if ((pid = fork()) != 0)
 		return (pid);
+	o.code = PLACE_FAILED;
 	src[0] = ch;
 	src[1] = bus;
 	src[2] = j->point_fd;
@@ -1392,10 +1393,10 @@ monitor_place_fork(struct place_job *j, int ch, int bus)
 	for (i = 0; i < PLACE_FDS; i++)
 		if ((h[i] = src[i] < 0 ? -1 : fcntl(src[i], F_DUPFD_CLOEXEC,
 		    10)) < 0 && src[i] >= 0)
-			_exit(PLACE_FAILED);
+			goto out;
 	for (i = 0; i < PLACE_FDS; i++)
 		if (h[i] >= 0 && dup3(h[i], dst[i], O_CLOEXEC) != dst[i])
-			_exit(PLACE_FAILED);
+			goto out;
 	closefrom(PLACE_FD_KEYS + 1);
 	for (i = 2; i < PLACE_FDS; i++)
 		if (h[i] < 0)
@@ -1404,10 +1405,11 @@ monitor_place_fork(struct place_job *j, int ch, int bus)
 	j->anchor_fd = h[3] >= 0 ? PLACE_FD_ANCHOR : -1;
 	j->keys_fd = h[4] >= 0 ? PLACE_FD_KEYS : -1;
 	if (place_cage() != 0 || backup_vm_attach(&vm, PLACE_FD_BUS) != 0)
-		_exit(PLACE_FAILED);
+		goto out;
 	(void)place_run(&vm, j, &o);
-	explicit_bzero(j, sizeof(*j));
 	(void)write_exact(PLACE_FD_CH, &o, sizeof(o), NULL);
+out:
+	explicit_bzero(j, sizeof(*j));
 	_exit(o.code);
 }
 
@@ -2178,31 +2180,33 @@ monitor_place_finish(struct tt *t)
 
 /*
  * The re-wrap child: the job's keys, home key, label and password, its
- * answer at 3, nothing else of the monitor's.
+ * answer at 3, nothing else of the monitor's.  Its one exit wipes them,
+ * and the password and the screen hash sh: its copies of the monitor's.
  */
 static pid_t
-monitor_rewrap_fork(struct keys_place *p, const char *pass, int ch)
+monitor_rewrap_fork(struct keys_place *p, char *pass, uint8_t *sh, int ch)
 {
 	struct monitor_rewrap_out	o;
 	pid_t				pid;
+	int				rc = 1;
 
 	if ((pid = fork()) != 0)
 		return (pid);
-	if (tt_fds_place(&ch, 1) != 0)
-		_exit(1);
 	memset(&o, 0, sizeof(o));
 	/* D19 overturned: the old password's manifests revoked. */
-	if (keys_place_rotate(p) != 0 ||
-	    keys_place_header(p, pass, o.hdr, sizeof(o.hdr)) != sizeof(o.hdr))
-		_exit(1);
-	memcpy(o.master, p->master, sizeof(o.master));
-	memcpy(o.manifest, p->manifest, sizeof(o.manifest));
-	memcpy(o.names, p->names, sizeof(o.names));
-	o.gen = p->gen;
+	if (tt_fds_place(&ch, 1) == 0 && keys_place_rotate(p) == 0 &&
+	    keys_place_header(p, pass, o.hdr, sizeof(o.hdr)) == sizeof(o.hdr)) {
+		memcpy(o.master, p->master, sizeof(o.master));
+		memcpy(o.manifest, p->manifest, sizeof(o.manifest));
+		memcpy(o.names, p->names, sizeof(o.names));
+		o.gen = p->gen;
+		rc = write_exact(PLACE_FD_CH, &o, sizeof(o), NULL) == 0 ? 0 : 1;
+	}
 	explicit_bzero(p, sizeof(*p));
-	(void)write_exact(PLACE_FD_CH, &o, sizeof(o), NULL);
+	explicit_bzero(pass, strlen(pass));
+	explicit_bzero(sh, KEYS_SCREEN_HASH_LEN);
 	explicit_bzero(&o, sizeof(o));
-	_exit(0);
+	_exit(rc);
 }
 
 /*
@@ -2213,38 +2217,40 @@ monitor_rewrap_fork(struct keys_place *p, const char *pass, int ch)
  */
 static void
 monitor_rewrap_home(struct tt *t, struct tt_home *ms, struct tt_rewrap *w,
-    const uint8_t *sh, const char *pass)
+    uint8_t *sh, char *pass)
 {
-	struct keys_place_rec	 r;
+	struct keys_place_rec	*r;
 	struct keys_place	 p;
 	int			 sfd, cv[2] = { -1, -1 };
 	pid_t			 pid;
 
-	if (w->pid != -1 || (sfd = tt_home_fd(ms)) < 0)
+	/* The record on the secrets' page: the child, its p alone. */
+	if (w->pid != -1 || (r = tt_record_scratch(t)) == NULL ||
+	    (sfd = tt_home_fd(ms)) < 0)
 		return;
 	memset(&p, 0, sizeof(p));
-	if (tt_record(t, ms->dir, sfd, &r) != 0 ||
-	    (timingsafe_bcmp(r.screen, sh, KEYS_SCREEN_HASH_LEN) == 0 &&
-	    !keys_place_hdr_none(r.hdr)))
+	if (tt_record(t, ms->dir, sfd, r) != 0 ||
+	    (timingsafe_bcmp(r->screen, sh, KEYS_SCREEN_HASH_LEN) == 0 &&
+	    !keys_place_hdr_none(r->hdr)))
 		goto out;		/* none, or kept under this one */
-	p = r.place;
+	p = r->place;
 	(void)strlcpy(p.label, ms->label, sizeof(p.label));
 	if (tt_home_key(t, ms, p.home, sizeof(p.home)) != 0 ||
 	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cv) != 0 ||
 	    fcntl(cv[0], F_SETFL, O_NONBLOCK) != 0)
 		goto out;
-	if ((pid = monitor_rewrap_fork(&p, pass, cv[1])) < 0) {
+	if ((pid = monitor_rewrap_fork(&p, pass, sh, cv[1])) < 0) {
 		warn("monitor: place: the re-wrap's fork");
 		goto out;
 	}
 	warnx("monitor: place: %s: the header re-wrapped",
-	    keys_place_hdr_none(r.hdr) ? "the record keeps no header" :
+	    keys_place_hdr_none(r->hdr) ? "the record keeps no header" :
 	    "a new password");
 	tt_owner_set(t, &w->owner, ms);
 	w->pid = pid;
 	w->ch = cv[0];
 	w->done = 0;
-	w->from = r.place.gen;
+	w->from = r->place.gen;
 	w->dfd = sfd;		/* its finish's, its home's */
 	(void)strlcpy(w->dir, ms->dir, sizeof(w->dir));
 	sfd = -1;
@@ -2255,14 +2261,14 @@ out:
 	if (cv[1] >= 0)
 		(void)close(cv[1]);
 	explicit_bzero(&p, sizeof(p));
-	explicit_bzero(&r, sizeof(r));
+	explicit_bzero(r, sizeof(*r));
 	if (sfd >= 0)
 		(void)close(sfd);
 }
 
 /* An unlock granted with pass: each home's re-wrap, when its is due. */
 static void
-monitor_place_rewrap(struct tt *t, const char *pass)
+monitor_place_rewrap(struct tt *t, char *pass)
 {
 	uint8_t	sh[KEYS_SCREEN_HASH_LEN];
 	size_t	i;
@@ -3600,24 +3606,29 @@ monitor_tm_write(struct tt *t, struct tt_home *h, uint32_t tm)
 /*
  * The make's key child (place_make_child): the password, the home key
  * and label, the bus child's socket at 4, its answer to the monitor at
- * 3, nothing else of the monitor's; no bus, no VM.
+ * 3, nothing else of the monitor's; no bus, no VM.  Its one exit wipes
+ * the password and the home key, its copies of the monitor's.
  */
 static pid_t
-monitor_place_keys_fork(const char *pass, const uint8_t *home,
-    const char *label, int kfd, int ch)
+monitor_place_keys_fork(char *pass, uint8_t *home, const char *label,
+    int kfd, int ch)
 {
 	struct place_made	m;
 	pid_t			pid;
-	int			src[2] = { ch, kfd };
+	int			src[2] = { ch, kfd }, rc = 1;
 
 	if ((pid = fork()) != 0)
 		return (pid);
-	if (tt_fds_place(src, 2) != 0)
-		_exit(1);
-	(void)place_make_child(PLACE_FD_BUS, PLACE_FD_CH, pass, home, label,
-	    &m);
+	memset(&m, 0, sizeof(m));
+	if (tt_fds_place(src, 2) == 0) {
+		(void)place_make_child(PLACE_FD_BUS, PLACE_FD_CH, pass, home,
+		    label, &m);
+		rc = 0;
+	}
+	explicit_bzero(pass, strlen(pass));
+	explicit_bzero(home, KEYS_HOME_KEY_LEN);
 	explicit_bzero(&m, sizeof(m));
-	_exit(0);
+	_exit(rc);
 }
 
 /* F11's disk for h's new place: one the box admitted, opened as itself. */
@@ -4200,9 +4211,12 @@ tt_uevent(struct tt *t, const char *buf, size_t len)
 		monitor_place_uevent(t, buf, len);
 }
 
-/* An unlock granted with pass: the place's header re-wrapped if due. */
+/*
+ * An unlock granted with pass: the place's header re-wrapped if due.
+ * pass stays the caller's to wipe; the re-wrap child wipes its copy.
+ */
 void
-tt_unlock(struct tt *t, const char *pass)
+tt_unlock(struct tt *t, char *pass)
 {
 	if (t != NULL)
 		monitor_place_rewrap(t, pass);

@@ -23,6 +23,8 @@
 #include "lib/libsession/mon_place.h"	/* PLACE_REC */
 #include "lib/libsession/mon_tm.h"	/* TM_NET_* */
 
+#include <sys/mman.h>
+
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -40,6 +42,7 @@ int		fh_net_busy;	/* vm_net's calls that say a port is held */
 int		fh_worlds;
 uint64_t	fh_world_gen;
 int		fh_image_on;
+int		fh_screen_on;
 uint8_t		fh_image[KEYS_HOME_KEY_LEN];
 uint8_t		fh_world_key[KEYS_HOME_KEY_LEN];
 
@@ -121,12 +124,26 @@ fh_reseal(void *arg, int dfd, const char *dir)
 	return (0);
 }
 
-static struct keys_place_rec	fh_scratch;
-
+/*
+ * The record's room, on a page wiped in a forked child as the monitor's
+ * secrets' page is (monitor_keys_place_scratch).  NULL if none.
+ */
 static struct keys_place_rec *
 fh_record_scratch(void *arg)
 {
-	return (&fh_scratch);
+	static struct keys_place_rec	*s;
+	void				*p;
+
+	if (s != NULL)
+		return (s);
+	if ((p = mmap(NULL, sizeof(*s), PROT_READ | PROT_WRITE, MAP_PRIVATE |
+	    MAP_ANONYMOUS, -1, 0)) == MAP_FAILED)
+		return (NULL);
+	if (madvise(p, sizeof(*s), MADV_WIPEONFORK) != 0) {
+		(void)munmap(p, sizeof(*s));
+		return (NULL);
+	}
+	return (s = p);
 }
 
 /* A session's directory: its name in hex, zeros after, 32 digits. */
@@ -145,10 +162,14 @@ fh_adopt(void *arg, int dfd, const char *dir, const char *label)
 	return (0);
 }
 
+/* The screen hash, a fixed one when fh_screen_on; else none. */
 static int
-fh_key(void *arg, uint8_t *out, size_t len)
+fh_screen_hash(void *arg, uint8_t *out, size_t len)
 {
-	return (-1);
+	if (!fh_screen_on)
+		return (-1);
+	memset(out, 0x33, len);
+	return (0);
 }
 
 /* The share's key held, a fixed one; a home's not. */
@@ -271,7 +292,7 @@ const struct tt_host	fh = {
 	.home_key = fh_home_key,
 	.image_key = fh_image_key,
 	.world = fh_world,
-	.screen_hash = fh_key,
+	.screen_hash = fh_screen_hash,
 	.screen_check = fh_check,
 	.session_ns = fh_session_ns,
 	.label = fh_label,

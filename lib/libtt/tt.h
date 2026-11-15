@@ -197,7 +197,7 @@ void		 tt_last_points(struct tt *);
 void		 tt_tick(struct tt *);
 int		 tt_reaped(struct tt *, pid_t, int status);
 void		 tt_uevent(struct tt *, const char *buf, size_t len);
-void		 tt_unlock(struct tt *, const char *pass);
+void		 tt_unlock(struct tt *, char *pass);
 void		 tt_stop(struct tt *);
 
 /* The clients' requests, each for one session's home. */
