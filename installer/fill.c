@@ -61,7 +61,13 @@
  *   swmtool fill byol-lan0 <mnt>
  *	The uplink the install went out on, when wired, the bridge lan0 on
  *	the box: its MAC in /etc/sv/dhcpcd/lan0, and /etc/qemu/bridge.conf
- *	allows lan0.  A Wi-Fi uplink cannot be bridged: none.
+ *	allows lan0, the file's own lines kept.  A Wi-Fi uplink cannot be
+ *	bridged: none.  A root with lan0, or swmtool vm's user, is left
+ *	as it is (an update's).
+ *
+ *   swmtool fill byol-vm-user <mnt>
+ *	swmtool vm's user, a system one in kvm with no shell, by useradd
+ *	in the root when it has no vm user; an owner's own vm kept, said.
  *
  *   swmtool fill home <uid> <mnt>
  *	A world home: /etc/skel copied in, all of it uid's, the top 0700.
@@ -145,6 +151,7 @@ fill_usage(void)
 	    "       swmtool fill byol-update <tree> <mnt>\n"
 	    "       swmtool fill byol-generated <mnt>\n"
 	    "       swmtool fill byol-lan0 <mnt>\n"
+	    "       swmtool fill byol-vm-user <mnt>\n"
 	    "       swmtool fill host <dark|light>\n"
 	    "       swmtool fill home <uid> <mnt>\n"
 	    "       swmtool fill share <gid> <mnt>\n"
@@ -2103,50 +2110,226 @@ fill_uplink_wired(const char *route, const char *net, char *mac, size_t cap,
 }
 
 /*
+ * The line of buf that is key (whole), or begins with it; NULL: none.
+ */
+static const char *
+line_at(const char *buf, const char *key, int whole)
+{
+	const char	*s;
+	size_t		 n = strlen(key);
+
+	for (s = buf; s != NULL && *s != '\0';
+	    s = (s = strchr(s, '\n')) != NULL ? s + 1 : NULL)
+		if (strncmp(s, key, n) == 0 &&
+		    (!whole || s[n] == '\n' || s[n] == '\0'))
+			return (s);
+	return (NULL);
+}
+
+/*
+ * The fields of the line of name (in the directory dirfd) beginning
+ * key, split at ':' into l (cap) and f[nf]; their count, 0 none, -1 said.
+ */
+static int
+fields_at(int dirfd, const char *name, const char *key, char *l, size_t cap,
+    char **f, int nf)
+{
+	const char	*s;
+	char		*buf, *p;
+	size_t		 len;
+	int		 n = 0;
+
+	if ((buf = read_at(dirfd, name, &len)) == NULL)
+		return (-1);
+	if ((s = line_at(buf, key, 0)) != NULL) {
+		len = strcspn(s, "\n");
+		if (len >= cap)
+			len = cap - 1;
+		memcpy(l, s, len);
+		l[len] = '\0';
+		for (p = l; p != NULL && n < nf; n++)
+			f[n] = strsep(&p, ":");
+	}
+	free(buf);
+	return (n);
+}
+
+/*
+ * swmtool vm's user in the root rootfd, as fill byol-vm-user's useradd
+ * makes it: VM_USER a system one (uid 1 to 999), VM_DIR its home,
+ * /sbin/nologin, in kvm.  0 none, 1 ours, 2 another's (an owner's own
+ * vm), -1 said.
+ */
+static int
+vm_user_at(int rootfd)
+{
+	char		 pl[1024], gl[4096], *pf[7], *gf[4], *m, *p, *end;
+	unsigned long	 uid;
+	int		 d, np, ng = 0, in = 0;
+
+	if ((d = dir_in(rootfd, "etc")) < 0) {
+		if (errno == ENOENT)
+			return (0);
+		warn("etc in the image");
+		return (-1);
+	}
+	np = fields_at(d, "passwd", VM_USER ":", pl, sizeof(pl), pf, 7);
+	if (np == 7)
+		ng = fields_at(d, "group", "kvm:", gl, sizeof(gl), gf, 4);
+	(void)close(d);
+	if (np < 0 || ng < 0)
+		return (-1);
+	if (np == 0)
+		return (0);
+	if (ng == 4)
+		for (p = gf[3]; (m = strsep(&p, ",")) != NULL;)
+			if (strcmp(m, VM_USER) == 0)
+				in = 1;
+	if (np != 7 || !in || strcmp(pf[5], VM_DIR) != 0 ||
+	    strcmp(pf[6], "/sbin/nologin") != 0)
+		return (2);
+	errno = 0;
+	uid = strtoul(pf[2], &end, 10);
+	return (errno == 0 && *end == '\0' && end != pf[2] && uid >= 1 &&
+	    uid < 1000 ? 1 : 2);
+}
+
+/*
+ * /etc/qemu/bridge.conf in the root rootfd allows lan0: the line added
+ * when it has none, the file's own lines kept.  0, or -1 said.
+ */
+static int
+bridge_allow_lan0(int rootfd)
+{
+	const char	*add = "allow lan0\n";
+	char		*bc;
+	size_t		 len;
+	int		 d, fd, made, rc = -1;
+
+	if (dirs_in(rootfd, "etc/qemu") != 0 ||
+	    (d = dir_in(rootfd, "etc/qemu")) < 0)
+		return (-1);
+	if ((bc = read_at(d, "bridge.conf", &len)) == NULL)
+		goto out;
+	if (line_at(bc, "allow lan0", 1) != NULL) {
+		rc = 0;
+		goto out;
+	}
+	if (len > 0 && bc[len - 1] != '\n')
+		add = "\nallow lan0\n";
+	made = faccessat(d, "bridge.conf", F_OK, AT_SYMLINK_NOFOLLOW) != 0;
+	if ((fd = regular_at(d, "bridge.conf", O_WRONLY | O_CREAT | O_APPEND,
+	    0644)) < 0)
+		goto out;
+	if (write(fd, add, strlen(add)) != (ssize_t)strlen(add) ||
+	    (made && fchmod(fd, 0644) != 0))
+		warn("bridge.conf in the image");
+	else
+		rc = 0;
+	if (close(fd) != 0 && rc == 0) {
+		warn("bridge.conf in the image");
+		rc = -1;
+	}
+out:
+	free(bc);
+	(void)close(d);
+	return (rc);
+}
+
+/*
  * swmtool fill byol-lan0 <mnt>: the uplink this install went out on,
  * wired, bridged on the box as lan0 for its VMs: its MAC in dhcpcd's
  * service (byol_dhcpcd_conf), and lan0 allowed to qemu-bridge-helper.  A
- * Wi-Fi uplink cannot be bridged: no lan0.
+ * Wi-Fi uplink cannot be bridged: no lan0.  A root with our lan0 file
+ * is left as it is: its network stays the one it boots with.  One
+ * without it (an install or update with no wired uplink) gets lan0 on
+ * a wired one.
  */
 static int
 fill_byol_lan0(int argc, char **argv)
 {
 	char	mac[18], ifn[IFNAMSIZ], words[20];
-	int	rootfd, d, w, rc = 1;
+	int	rootfd, d, w, rc = 1, had = 0;
 
 	if (argc != 2 || argv[1][0] != '/') {
 		fill_usage();
 		return (2);
-	}
-	if ((w = fill_uplink_wired("/proc/net/route", "/sys/class/net", mac,
-	    sizeof(mac), ifn, sizeof(ifn))) < 0)
-		return (1);
-	if (w == 0) {
-		printf("lan0: none, %s\n", ifn[0] == '\0' ? "no uplink" :
-		    "uplink not wired");
-		return (0);
 	}
 	if ((rootfd = open(argv[1], O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0) {
 		warn("%s", argv[1]);
 		return (1);
 	}
+	if ((d = dir_in(rootfd, "etc/sv/dhcpcd")) >= 0) {
+		had = faccessat(d, "lan0", F_OK, AT_SYMLINK_NOFOLLOW) == 0;
+		(void)close(d);
+	}
+	if (had) {
+		printf("lan0: unchanged\n");
+		rc = 0;
+		goto out;
+	}
+	if ((w = fill_uplink_wired("/proc/net/route", "/sys/class/net", mac,
+	    sizeof(mac), ifn, sizeof(ifn))) < 0)
+		goto out;
+	if (w == 0) {
+		printf("lan0: none, %s\n", ifn[0] == '\0' ? "no uplink" :
+		    "uplink not wired");
+		rc = 0;
+		goto out;
+	}
+	/* lan0 last: a run cut before it is run again whole. */
 	(void)snprintf(words, sizeof(words), "%s\n", mac);
-	if (dirs_in(rootfd, "etc/sv/dhcpcd") != 0 ||
+	if (bridge_allow_lan0(rootfd) != 0 ||
+	    dirs_in(rootfd, "etc/sv/dhcpcd") != 0 ||
 	    (d = dir_in(rootfd, "etc/sv/dhcpcd")) < 0)
 		goto out;
 	w = fill_file_at(d, "lan0", words, strlen(words), 0644);
-	(void)close(d);
-	if (w != 0 || dirs_in(rootfd, "etc/qemu") != 0 ||
-	    (d = dir_in(rootfd, "etc/qemu")) < 0)
-		goto out;
-	w = fill_file_at(d, "bridge.conf", "allow lan0\n", 11, 0644);
 	(void)close(d);
 	if (w == 0) {
 		printf("lan0: %s, %s\n", ifn, mac);
 		rc = 0;
 	}
 out:
+	(void)close(rootfd);
+	return (rc);
+}
+
+/*
+ * swmtool fill byol-vm-user <mnt>: swmtool vm's user, qemu's, never
+ * root, kvm its /dev/kvm: useradd in the root when it has no VM_USER.
+ * Ours there, nothing; an owner's own, kept and said.
+ */
+static int
+fill_byol_vm_user(int argc, char **argv)
+{
+	const char	*av[] = { "chroot", NULL, "useradd", "-r", "-M",
+	    "-d", VM_DIR, "-s", "/sbin/nologin", "-G", "kvm", VM_USER, NULL };
+	int		 rootfd, rc = 1;
+
+	if (argc != 2 || argv[1][0] != '/') {
+		fill_usage();
+		return (2);
+	}
+	if ((rootfd = open(argv[1], O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("%s", argv[1]);
+		return (1);
+	}
+	av[1] = argv[1];
+	switch (vm_user_at(rootfd)) {
+	case 0:
+		rc = run_tool("useradd", av, NULL) == 0 ? 0 : 1;
+		break;
+	case 1:
+		printf("vm user: unchanged\n");
+		rc = 0;
+		break;
+	case 2:
+		printf("vm user: owner's, not swmtool's\n");
+		rc = 0;
+		break;
+	}
 	(void)close(rootfd);
 	return (rc);
 }
@@ -2412,6 +2595,8 @@ cmd_fill(int argc, char **argv)
 		return (fill_byol_generated(argc - 1, argv + 1));
 	if (argc >= 2 && strcmp(argv[1], "byol-lan0") == 0)
 		return (fill_byol_lan0(argc - 1, argv + 1));
+	if (argc >= 2 && strcmp(argv[1], "byol-vm-user") == 0)
+		return (fill_byol_vm_user(argc - 1, argv + 1));
 	if (argc == 3 && strcmp(argv[1], "host") == 0)
 		return (fill_host(argv[2]));
 	/*

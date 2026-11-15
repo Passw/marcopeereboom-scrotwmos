@@ -106,6 +106,20 @@ cmd_has(const struct step *s, const char *arg)
 	return (0);
 }
 
+/*
+ * "<tool> fill byol-vm-user <target>": swmtool vm's user, useradd's
+ * only when the root has no vm (fill.c's vm_user_at).
+ */
+static int
+vm_user_step(const struct step *s, const char *tool, const char *target)
+{
+	return (s->kind == STEP_CMD && strcmp(s->argv[0], tool) == 0 &&
+	    s->argv[1] != NULL && strcmp(s->argv[1], "fill") == 0 &&
+	    s->argv[2] != NULL && strcmp(s->argv[2], "byol-vm-user") == 0 &&
+	    s->argv[3] != NULL && strcmp(s->argv[3], target) == 0 &&
+	    s->argv[4] == NULL);
+}
+
 static struct install_answer *
 answer_from(const char *body)
 {
@@ -155,7 +169,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_rc;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(78);
+	tally_plan(79);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -344,17 +358,13 @@ main(void)
 		    "the password hash is set via chpasswd stdin (secret, off argv)");
 		tally_check(!cmd_has(&p.step[ip], HASH),
 		    "the password hash is never in argv");
-		/* Then the VMs': qemu's user, never root; the bridge lan0. */
+		/* Then the VMs': the bridge lan0; qemu's user, never root. */
 		tally_check(ip + 2 < (int)p.n &&
-		    strcmp(p.step[ip + 1].argv[0], "chroot") == 0 &&
-		    strcmp(p.step[ip + 1].argv[2], "useradd") == 0 &&
-		    cmd_has(&p.step[ip + 1], "-r") &&
-		    cmd_has(&p.step[ip + 1], "kvm") &&
-		    cmd_has(&p.step[ip + 1], "/sbin/nologin") &&
-		    cmd_has(&p.step[ip + 1], "vm") && strcmp(p.step[ip + 2].argv[0], "/opt/swmtool") == 0 &&
-		    cmd_has(&p.step[ip + 2], "byol-lan0") &&
-		    cmd_has(&p.step[ip + 2], "/mnt"),
-		    "then the vm user, a system one in kvm, and lan0 (byol-lan0)");
+		    strcmp(p.step[ip + 1].argv[0], "/opt/swmtool") == 0 &&
+		    cmd_has(&p.step[ip + 1], "byol-lan0") &&
+		    cmd_has(&p.step[ip + 1], "/mnt") &&
+		    vm_user_step(&p.step[ip + 2], "/opt/swmtool", "/mnt"),
+		    "then lan0 (byol-lan0), and the vm user, a system one in kvm");
 	}
 
 	/* --- order: a real install could run it front to back --- */
@@ -878,8 +888,8 @@ main(void)
 	}
 
 	/*
-	 * byol's update: the ESP, the fill, the kernel hook, then the
-	 * sessions' call; its steps named once the root is open.
+	 * byol's update: the ESP, the fill, lan0 and vm, the kernel hook,
+	 * then the sessions' call; its steps named once the root is open.
 	 */
 	{
 		static const char *const	want[][9] = {
@@ -902,9 +912,18 @@ main(void)
 		/* After the fill: the hook written, /dev /proc /sys, its run. */
 		i_hook = find_write(&up, "/post-install/60-scrotwmos-efi");
 		i_bind = i_hook + 1;
-		i_run = find_cmd(&up, "chroot");
+		for (i_run = -1, k = 0; k < up.n; k++)
+			if (up.step[k].kind == STEP_CMD &&
+			    strcmp(up.step[k].argv[0], "chroot") == 0)
+				i_run = (int)k;
 		tally_check(same, "update: the ESP, then the fill");
-		tally_check(i_hook == 2 && up.n == 8 &&
+		tally_check(up.n > 3 && up.step[2].kind == STEP_CMD &&
+		    strcmp(up.step[2].argv[0], "t") == 0 &&
+		    cmd_has(&up.step[2], "byol-lan0") &&
+		    cmd_has(&up.step[2], "/mnt") &&
+		    vm_user_step(&up.step[3], "t", "/mnt"),
+		    "update: then lan0 (byol-lan0), the vm user, as install's");
+		tally_check(i_hook == 4 && up.n == 10 &&
 		    cmd_has(&up.step[i_bind], "--rbind") &&
 		    cmd_has(&up.step[i_bind + 2], "--rbind") &&
 		    i_run == (int)up.n - 2 && up.step[up.n - 1].kind ==

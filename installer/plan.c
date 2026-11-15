@@ -25,7 +25,6 @@
  */
 
 #include "installer/appliance.h"	/* APPLIANCE_SESSION_UID, _SHARE_GID */
-#include "installer/vm.h"		/* VM_DIR, VM_USER */
 #include "lib/libkeys/keys.h"		/* KEYS_ROOTKEY_PATH, _BYOL_DIR */
 #include "lib/libsession/session.h"	/* SESSION_ROOTS_ROOT, _SHARE_ROOT */
 
@@ -217,6 +216,23 @@ static const char	plan_preboot_hook[] =
 	"/usr/local/bin/swmtool preboot tpm seal ||\n"
 	"    echo \"$0: TPM seal failed; next boot asks password\" >&2\n"
 	"exit 0\n";
+
+/*
+ * swmtool vm's on a byol root at target, install's and update's: the
+ * uplink, when wired, the bridge lan0 for the VMs (swmtool fill
+ * byol-lan0), then qemu's user vm, never root, kvm its /dev/kvm (fill
+ * byol-vm-user).  lan0 first: byol-lan0 leaves a root with our vm as it
+ * is, so a box from before swmtool vm takes both once and a box after
+ * nothing.
+ */
+static void
+plan_byol_vm(const char *target, const char *tool, struct plan *p)
+{
+	step_cmd(p, "Bridging uplink as lan0", NULL,
+	    tool, "fill", "byol-lan0", target, (char *)NULL);
+	step_cmd(p, "Creating vm user", NULL,
+	    tool, "fill", "byol-vm-user", target, (char *)NULL);
+}
 
 void
 plan_byol_share(const char *target, const char *tool, struct plan *p)
@@ -786,16 +802,8 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	explicit_bzero(creds, strlen(creds));	/* step_cmd copied it */
 	free(creds);
 
-	/* swmtool vm's qemu runs as vm, never root; kvm its /dev/kvm. */
-	step_cmd(p, "Creating vm user", NULL,
-	    "chroot", target, "useradd", "-r", "-M", "-d", VM_DIR,
-	    "-s", "/sbin/nologin", "-G", "kvm", VM_USER, (char *)NULL);
-	/*
-	 * The uplink this install went out on, when wired, the bridge lan0
-	 * for the VMs (swmtool fill byol-lan0); a Wi-Fi one, none.
-	 */
-	step_cmd(p, "Bridging uplink as lan0", NULL,
-	    tool, "fill", "byol-lan0", target, (char *)NULL);
+	/* The uplink this install went out on; a Wi-Fi one, no lan0. */
+	plan_byol_vm(target, tool, p);
 
 	/*
 	 * Record exactly which packages this install resolved to, so the
@@ -913,6 +921,8 @@ plan_byol_update(const char *esp, const char *target, const char *tool,
 	/* What install laid from the release, laid again (fill byol). */
 	step_cmd(p, "tree, scripts, config (swmtool fill byol-update)", NULL,
 	    tool, "fill", "byol-update", tree, target, (char *)NULL);
+	/* A box from before swmtool vm: lan0 and vm, as install's. */
+	plan_byol_vm(target, tool, p);
 	step_write(p, "write kernel hook",
 	    xasprintf("%s/etc/kernel.d/post-install/60-scrotwmos-efi",
 	    target), xstrdup(plan_preboot_hook), 0755);
