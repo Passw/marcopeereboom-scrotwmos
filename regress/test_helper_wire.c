@@ -26,6 +26,7 @@
 #include "lib/libsession/alert.h"
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/helper.h"
+#include "lib/libsession/mon_async.h"
 #include "lib/libsession/mon_scrub.h"
 #include "lib/libsession/mon_nicm.h"
 #include "lib/libsession/privsep.h"
@@ -2714,6 +2715,61 @@ fake_sys_rm(const char *path, const struct stat *sb, int flag,
 	return (remove(path));
 }
 
+/*
+ * The boot's SHUT that fails (usbcore's default a directory, so even root's
+ * write fails): ALERT_USB_SHUT once, on the monitor's async end; tried again
+ * each pass, the root hub's default written again, a device plugged since
+ * not stamped; once it holds, owed no more and nothing raised.
+ */
+static void
+shut_retry_cases(const char *r)
+{
+	struct monitor_shut	s = { 1, 0 };
+	struct mon_async	m, c;
+	struct mon_async_rec	rec[4];
+	char			v[8];
+	int			sv[2], ended;
+
+	ASSERT(mon_async_pair(sv) == 0, "the async pair");
+	mon_async_init(&m, sv[0]);
+	mon_async_init(&c, sv[1]);
+	ASSERT(unlink("module/usbcore/parameters/authorized_default") == 0 &&
+	    mkdir("module/usbcore/parameters/authorized_default", 0755) == 0 &&
+	    fake_sys(r, "devices/pci0/usb1/authorized_default", "1") == 0,
+	    "usbcore's default a directory, the root hub's 1");
+	monitor_shut_tick(&s, &m, r, 1000);
+	ASSERT(s.owed && s.said, "a failed SHUT: owed, said");
+	ASSERT(mon_async_read(&c, rec, 4, 1000, &ended) == 1 && !ended &&
+	    rec[0].code == ALERT_USB_SHUT && rec[0].object == ALERT_OBJ_NONE,
+	    "ALERT_USB_SHUT raised");
+	ASSERT(fake_usb(r, "1-9", "c07a", "M9", 98, "1") == 0 &&
+	    fake_sys(r, "devices/pci0/usb1/authorized_default", "1") == 0,
+	    "a device plugged since; the root hub's default 1 again");
+	monitor_shut_tick(&s, &m, r, 2000);
+	ASSERT(s.owed && s.said, "still failing: owed");
+	ASSERT(mon_async_read(&c, rec, 4, 2000, &ended) == 0 && !ended,
+	    "and raised once a spell, not each pass");
+	ASSERT(fake_get(r, "devices/pci0/usb1/authorized_default", v,
+	    sizeof(v)) == 0 && strcmp(v, "0") == 0,
+	    "the retry wrote the root hub's default 0");
+	ASSERT(device_stamp_keep(r, "1-9", HELPER_DEVICE_CHECK) == 1,
+	    "the retry stamped no device plugged since");
+	ASSERT(rmdir("module/usbcore/parameters/authorized_default") == 0 &&
+	    fake_sys(r, "module/usbcore/parameters/authorized_default", "1") ==
+	    0, "usbcore's default a file again");
+	monitor_shut_tick(&s, &m, r, 3000);
+	ASSERT(!s.owed && !s.said, "SHUT holds: owed no more");
+	ASSERT(fake_get(r, "module/usbcore/parameters/authorized_default", v,
+	    sizeof(v)) == 0 && strcmp(v, "0") == 0, "usbcore's default 0");
+	ASSERT(mon_async_read(&c, rec, 4, 3000, &ended) == 0 && !ended,
+	    "nothing raised once it holds");
+	monitor_shut_tick(&s, &m, r, 4000);
+	ASSERT(!s.owed && mon_async_read(&c, rec, 4, 4000, &ended) == 0,
+	    "nothing owed: nothing tried, nothing raised");
+	(void)close(sv[0]);
+	(void)close(sv[1]);
+}
+
 static void
 device_cases(const char *r)
 {
@@ -2804,7 +2860,7 @@ device_cases(const char *r)
 	    "bus/usb/devices/usb1") == 0, "the fake root hub");
 	ASSERT(device_stamp_keep(r, "1-3", HELPER_DEVICE_CHECK) == 1,
 	    "a USB device by its port, not stamped: no");
-	ASSERT(device_shut(r) == 0, "SHUT writes");
+	ASSERT(device_shut(r, 0) == 0, "SHUT writes");
 	ASSERT(fake_get(r, "module/usbcore/parameters/authorized_default",
 	    v, sizeof(v)) == 0 && strcmp(v, "0") == 0,
 	    "SHUT: usbcore's default 0, for a root hub to come");
@@ -2813,6 +2869,7 @@ device_cases(const char *r)
 	    "SHUT: the root hub's default 0");
 	ASSERT(device_stamp_keep(r, "1-3", HELPER_DEVICE_CHECK) == 0,
 	    "SHUT stamped every USB device present, by its port");
+	shut_retry_cases(r);
 	/* ACCEPT: an unauthorized device, stamped and authorized. */
 	ASSERT(fake_usb(r, "1-5", "c077", "M5", 8, "0") == 0 &&
 	    fake_usb(r, "1-6", "c078", "M6", 9, "0") == 0 &&

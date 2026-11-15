@@ -2189,6 +2189,7 @@ static int		uevent_fd = -1;
 static long long	uevent_wake_until;	/* ms; 0 for no window */
 static long long	uevent_relay_until;	/* ms: a wake's or a scan's */
 static long long	monitor_boot_until;	/* ms; 0 once the boot is in */
+static struct monitor_shut	monitor_shut;	/* the boot's SHUT, owed */
 static int		uevent_relay_open(void);
 
 /*
@@ -2372,19 +2373,37 @@ device_stamp_keep(const char *sysroot, const char *name, uint32_t mode)
 	return (0);
 }
 
-/* val into the sysfs file sysroot/rel; 0, or -1 said. */
+/* val into the sysfs file sysroot/rel; 0, or -1 unsaid. */
 static int
-device_write(const char *sysroot, const char *rel, const char *val)
+device_put(const char *sysroot, const char *rel, const char *val)
 {
 	char	path[PATH_MAX];
 	int	r;
 
 	r = snprintf(path, sizeof(path), "%s/%s", sysroot, rel);
-	if (r < 0 || (size_t)r >= sizeof(path) || sys_put(path, val) != 0) {
+	if (r < 0 || (size_t)r >= sizeof(path) || sys_put(path, val) != 0)
+		return (-1);
+	return (0);
+}
+
+/* device_put, a failure said: 0, or -1. */
+static int
+device_write(const char *sysroot, const char *rel, const char *val)
+{
+	if (device_put(sysroot, rel, val) != 0) {
 		warn("monitor: %s", rel);
 		return (-1);
 	}
 	return (0);
+}
+
+/* "0" into sysroot/rel, a failure said unless quiet: 0, or -1. */
+static int
+device_off(const char *sysroot, const char *rel, int quiet)
+{
+	if (quiet)
+		return (device_put(sysroot, rel, "0"));
+	return (device_write(sysroot, rel, "0"));
 }
 
 /*
@@ -2392,18 +2411,20 @@ device_write(const char *sysroot, const char *rel, const char *val)
  * for a root hub that comes later, and each root hub's -- so a device plugged
  * from now on enumerates but binds no driver until accepted; and every USB
  * device present, hubs too, stamped ("Every USB device present").  0, 1 when
- * a write failed (said).
+ * a write failed (said).  again: a failed SHUT's retry (monitor_shut_tick),
+ * the writes alone, unsaid; nothing stamped, as a device plugged since is no
+ * boot device.
  */
 int
-device_shut(const char *sysroot)
+device_shut(const char *sysroot, int again)
 {
 	struct dirent	*de;
 	DIR		*d;
 	char		 path[PATH_MAX], rel[PATH_MAX];
 	int		 no = 0;
 
-	if (device_write(sysroot, "module/usbcore/parameters/"
-	    "authorized_default", "0") != 0)
+	if (device_off(sysroot, "module/usbcore/parameters/"
+	    "authorized_default", again) != 0)
 		no = 1;
 	(void)snprintf(path, sizeof(path), "%s/bus/usb/devices", sysroot);
 	if ((d = opendir(path)) == NULL)
@@ -2415,14 +2436,38 @@ device_shut(const char *sysroot)
 			(void)snprintf(rel, sizeof(rel),
 			    "bus/usb/devices/%s/authorized_default",
 			    de->d_name);
-			if (device_write(sysroot, rel, "0") != 0)
+			if (device_off(sysroot, rel, again) != 0)
 				no = 1;
-		} else if (device_port_ok(de->d_name))
+		} else if (!again && device_port_ok(de->d_name))
 			(void)device_stamp_keep(sysroot, de->d_name,
 			    HELPER_DEVICE_TAKE);
 	}
 	(void)closedir(d);
 	return (no);
+}
+
+/*
+ * The boot's SHUT, while owed: again each pass, its writes alone after the
+ * first; a failed spell said once and ALERT_USB_SHUT raised once, a SHUT
+ * that holds after one said too.
+ */
+void
+monitor_shut_tick(struct monitor_shut *s, struct mon_async *m,
+    const char *sysroot, uint64_t now)
+{
+	if (!s->owed)
+		return;
+	if (device_shut(sysroot, s->said) == 0) {
+		if (s->said)
+			warnx("monitor: USB authorization off");
+		s->owed = s->said = 0;
+		return;
+	}
+	if (s->said)
+		return;
+	s->said = 1;
+	warnx("monitor: USB authorization not all off; again each pass");
+	mon_async_raise(m, ALERT_USB_SHUT, ALERT_OBJ_NONE, NULL, now);
 }
 
 /*
@@ -10147,21 +10192,21 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		/* The sensors' and batteries' readers, their ends polled. */
 		monitor_sense_tick();
 		/*
-		 * The boot is in: with allow_hotplug=0 USB authorization
-		 * off, every USB device stamped; said either way.
+		 * The boot is in: said either way; with allow_hotplug=0 USB
+		 * authorization off, every USB device stamped, owed till
+		 * it holds.
 		 */
 		if (monitor_boot_until != 0 &&
 		    monitor_now_ms() >= monitor_boot_until) {
 			monitor_boot_until = 0;
-			if (privsep_allow_hotplug)
-				warnx("monitor: the boot's devices are in; "
-				    "runtime hotplug allowed (allow_hotplug=1)");
-			else
-				warnx("monitor: the boot's devices are in; "
-				    "runtime hotplug refused (allow_hotplug=0)%s",
-				    device_shut("/sys") == 0 ? "" :
-				    ", USB authorization not all off");
+			warnx("monitor: the boot's devices are in; runtime "
+			    "hotplug %s (allow_hotplug=%d)",
+			    privsep_allow_hotplug ? "allowed" : "refused",
+			    privsep_allow_hotplug ? 1 : 0);
+			monitor_shut.owed = !privsep_allow_hotplug;
 		}
+		monitor_shut_tick(&monitor_shut, &monitor_alerts, "/sys",
+		    (uint64_t)monitor_now_ms());
 		pfd[5].fd = net_trunk_wants_write(&monitor_trunk) ?
 		    monitor_trunk.ctl : -1;
 		pfd[5].events = POLLOUT;

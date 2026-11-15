@@ -517,7 +517,19 @@ int	privsep_nic_measure(uint32_t act, const char *addr, uint16_t vendor,
  */
 int	device_stamp_keep(const char *sysroot, const char *name,
 	    uint32_t mode);
-int	device_shut(const char *sysroot);
+int	device_shut(const char *sysroot, int again);
+/*
+ * The boot's SHUT, owed from the boot window's close with allow_hotplug=0
+ * till it holds: tried each pass of the monitor's loop, never waited on;
+ * a failed spell said once, and ALERT_USB_SHUT on m once.
+ */
+struct mon_async;
+struct monitor_shut {
+	int	owed;		/* SHUT not yet held */
+	int	said;		/* failed: said, ALERT_USB_SHUT raised */
+};
+void	monitor_shut_tick(struct monitor_shut *s, struct mon_async *m,
+	    const char *sysroot, uint64_t now);
 int	device_gpu_hold(const char *sysroot, const char *iomem,
 	    const char *cmdline);
 /* The box device_gpu_hold kept: GPU_BOX_NOT_PID1 until it runs. */

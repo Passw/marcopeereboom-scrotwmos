@@ -172,6 +172,14 @@
 #define ALERT_DOM0_MONITOR	ALERT_CODE(0, ALERT_S_DOM0, 3, 1)
 
 /*
+ * The monitor: USB authorization not all off at the boot window's close
+ * with allow_hotplug=0 (device_shut), so a device plugged binds its
+ * drivers unasked.  Tried again each pass of its loop; raised once till it
+ * holds.  No object.
+ */
+#define ALERT_USB_SHUT		ALERT_CODE(0, ALERT_S_DOM0, 4, 1)
+
+/*
  * A held GPU that an allowed row would give a VM failed the gate's check
  * N (doc/gpu.md, the gate), its first: it is given to no VM.  Raised at
  * boot, once each.  Its object is the GPU (alert_gpu_obj), its name ".".
