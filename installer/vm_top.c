@@ -16,14 +16,16 @@
 
 /*
  * swmtool vm top -- byol's VMs, a row each, a second apart: name, state,
- * CPU%, RSS, the disk's read and write rates, uptime.  The rows are the
- * VMs swmtool vm list finds (vm_scan, vm_state); more than the screen
- * holds, it scrolls to the selected one.
+ * CPU%, RSS, the disk's read and write rates, the net's, uptime.  The
+ * rows are the VMs swmtool vm list finds (vm_scan, vm_state); more than
+ * the screen holds, it scrolls to the selected one.
  *
  * No read waits in the loop.  A reader child scans the VMs and reads
  * each one's /proc/<qemu pid>/stat and status when the loop asks, once a
  * tick, and sends a record each (struct vt_sample) and an empty one
  * last; the loop takes them when they come, and asks again only after.
+ * The net is the reader's too: qemu's taps, each its /dev/net/tun fd
+ * and that fd's fdinfo, and their sysfs counters (vt_net); none, "-".
  * The disk is QMP's query-blockstats, each VM's socket non-blocking in
  * the loop's one poll: connect, greeting, qmp_capabilities, the query,
  * closed, within VT_QMP_MS, or that VM's disk is "-" this tick.  QMP
@@ -77,6 +79,9 @@ struct vt_sample {
 	uint64_t	rss;		/* bytes */
 	int64_t		at_ms;		/* CLOCK_MONOTONIC, read at */
 	int64_t		boot_ms;	/* CLOCK_BOOTTIME, read at */
+	struct vt_taps	taps;		/* its taps, vt_net's */
+	uint64_t	nrx, ntx;	/* their bytes, the guest's in and out */
+	int64_t		net_ms;		/* CLOCK_MONOTONIC, read at */
 };
 
 /* A VM's QMP this tick. */
@@ -100,6 +105,12 @@ struct vt_row {
 	int64_t		 dms0;
 	int		 have_d;
 	int64_t		 rd, wr;
+	/* The net: the last totals, when, of which taps; the rates. */
+	uint64_t	 rx0, tx0;
+	int64_t		 nms0;
+	struct vt_taps	 taps0;
+	int32_t		 npid0;
+	int64_t		 rx, tx;
 	/* QMP: its lines, its state, its deadline. */
 	struct qmp	*q;
 	enum vt_q	 qs;
@@ -189,30 +200,6 @@ sig_default(const sigset_t *mask)
 	(void)sigprocmask(SIG_SETMASK, mask, NULL);
 }
 
-/* path's bytes into b (n), NUL ended.  Its length, or -1. */
-static ssize_t
-slurp(const char *path, char *b, size_t n)
-{
-	ssize_t	r;
-	size_t	at = 0;
-	int	fd;
-
-	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
-		return (-1);
-	while (at + 1 < n && (r = read(fd, b + at, n - 1 - at)) != 0) {
-		if (r < 0) {
-			if (errno == EINTR)
-				continue;
-			(void)close(fd);
-			return (-1);
-		}
-		at += (size_t)r;
-	}
-	(void)close(fd);
-	b[at] = '\0';
-	return ((ssize_t)at);
-}
-
 /*
  * The reader: a scan for each byte the loop sends, a record for each
  * VM and an empty one last; gone when the loop's end closes.  Its
@@ -262,16 +249,19 @@ reader(int fd, const sigset_t *mask)
 			if (i < n && s.state != VM_DOWN && s.pid > 0) {
 				(void)snprintf(p, sizeof(p), "/proc/%d/stat",
 				    (int)s.pid);
-				r = slurp(p, b, sizeof(b));
+				r = vt_slurp(p, b, sizeof(b));
 				s.proc = r > 0 && vt_proc_stat(b, (size_t)r,
 				    &s.cpu, &s.start) == 0;
 				s.at_ms = clock_ms(CLOCK_MONOTONIC);
 				s.boot_ms = clock_ms(CLOCK_BOOTTIME);
 				(void)snprintf(p, sizeof(p),
 				    "/proc/%d/status", (int)s.pid);
-				r = slurp(p, b, sizeof(b));
+				r = vt_slurp(p, b, sizeof(b));
 				s.proc = s.proc && r > 0 &&
 				    vt_proc_rss(b, (size_t)r, &s.rss) == 0;
+				(void)vt_net("/proc", "/sys", (pid_t)s.pid,
+				    &s.taps, &s.nrx, &s.ntx);
+				s.net_ms = clock_ms(CLOCK_MONOTONIC);
 			}
 			if (send(fd, &s, sizeof(s), 0) != (ssize_t)sizeof(s))
 				_exit(0);
@@ -440,6 +430,18 @@ scan_done(struct vt *t)
 		w->ms0 = w->s.at_ms;
 		w->pid0 = w->s.pid;
 		w->have0 = w->s.proc;
+		/* The same taps, by ifindex, of the same qemu a tick on. */
+		if (vt_taps_same(&w->taps0, &w->s.taps) &&
+		    w->npid0 == w->s.pid) {
+			w->rx = vt_rate(w->rx0, w->nms0, w->s.nrx, w->s.net_ms);
+			w->tx = vt_rate(w->tx0, w->nms0, w->s.ntx, w->s.net_ms);
+		} else
+			w->rx = w->tx = -1;
+		w->rx0 = w->s.nrx;
+		w->tx0 = w->s.ntx;
+		w->nms0 = w->s.net_ms;
+		w->taps0 = w->s.taps;
+		w->npid0 = w->s.pid;
 		if (w->s.state == VM_DOWN) {
 			qmp_end(w, 1);
 			w->have_d = 0;
@@ -638,6 +640,8 @@ draw(struct vt *t)
 		v[i].rss = up ? (int64_t)w->s.rss : -1;
 		v[i].rd = w->s.state != VM_DOWN ? w->rd : -1;
 		v[i].wr = w->s.state != VM_DOWN ? w->wr : -1;
+		v[i].rx = w->s.state != VM_DOWN ? w->rx : -1;
+		v[i].tx = w->s.state != VM_DOWN ? w->tx : -1;
 		v[i].up = up ? vt_uptime(w->s.start, w->s.boot_ms, t->hz) : -1;
 	}
 	avail = lines > 2 ? lines - 2 : 0;

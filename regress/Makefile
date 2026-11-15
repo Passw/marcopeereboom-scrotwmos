@@ -295,10 +295,13 @@ $(B)/test_vm_conf: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 $(B)/test_vm_conf: private LDLIBS += -lyaml
 
 # swmtool vm top's numbers and screen (vm_fmt.c) on fake /proc lines and
-# recorded query-blockstats replies (vm_qmp.c), its sizes libcompat's
-# humanize_number; its frames against test_vm_top.screen.
+# recorded query-blockstats replies (vm_qmp.c), its taps (vm_net.c) on a
+# fake /proc and sysfs tree, its sizes libcompat's humanize_number; its
+# frames against test_vm_top.screen.
 $(B)/test_vm_top: ../installer/vm_fmt.c ../installer/vm_qmp.c \
-    ../lib/libcompat/humanize_number.c ../installer/vm.h \
+    ../installer/vm_net.c ../lib/libsession/sysfs.c \
+    ../lib/libsession/beneath.c ../lib/libcompat/humanize_number.c \
+    ../installer/vm.h ../lib/libsession/sysfs.h \
     ../lib/libcompat/humanize_number.h test_vm_top.blockstats test_vm_top.screen
 $(B)/test_vm_top: private CFLAGS += -D_GNU_SOURCE $(UBSAN) -DTEST_DIR=\"$(CURDIR)\"
 
@@ -2316,7 +2319,7 @@ $(OK)/test_vm_conf: $(B)/test_vm_conf | $(OK)
 	@touch $@
 
 $(OK)/test_vm_top: $(B)/test_vm_top test_vm_top.blockstats test_vm_top.screen | $(OK)
-	@echo "=== Running swmtool vm top's numbers and screen (fake /proc, blockstats) ==="
+	@echo "=== Running swmtool vm top's numbers and screen (fake /proc, blockstats, taps) ==="
 	@$(B)/test_vm_top
 	@echo ""
 	@touch $@

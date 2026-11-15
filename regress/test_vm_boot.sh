@@ -30,9 +30,9 @@
 #
 #   start      swmtool vm start: up, its pid qemu's (vm-t1), the vm user's
 #   list       name, state up, that pid, an uptime; not root: "?", no pid
-#   top        t1's row: up, its CPU%, RSS, disk rates (QMP), uptime;
-#	       the VMs down a row of "-"; q leaves, the terminal as it was;
-#	       not root: t1 "?"
+#   top        t1's row: up, its CPU%, RSS, disk rates (QMP), net "-" (user
+#	       net, no tap), uptime; the VMs down a row of "-"; q leaves,
+#	       the terminal as it was; not root: t1 "?"
 #   console    a line to the guest and its answer back; Ctrl-] leaves
 #	       on a terminal (script): raw, the terminal as it was after;
 #	       closed by the VM's stop: said, the terminal as it was
@@ -51,7 +51,8 @@
 #	       it on an overlay of /etc (the helper reads
 #	       /etc/qemu/bridge.conf alone), t3 with a bridge netdev and its
 #	       own MAC: its tap in lan0 by qemu-bridge-helper, the guest's
-#	       DHCP lease from dhcp_serve on lan0; no setuid helper, a skip
+#	       DHCP lease from dhcp_serve on lan0; top's t3 row its tap's rx
+#	       and tx rates, not "-"; no setuid helper, a skip
 #   runit      fill's 06-vm.sh, as the box's stage 3 runs it: control/t's
 #	       QMP system_powerdown, the guest's power button, qemu ended
 #	       by it, no TERM; down
@@ -97,6 +98,8 @@ if [ "${2:-}" = inner ]; then
 	W=$3
 	R=$W/res
 	mount --make-rprivate /
+	# sysfs this net namespace's: lan0 and t3's tap in /sys/class/net
+	mount -t sysfs sysfs /sys
 	# /etc an overlay, its writes the test's: /etc/qemu/bridge.conf
 	mkdir -p "$W/etc.up" "$W/etc.work"
 	mount -t overlay overlay -o lowerdir=/etc,upperdir="$W/etc.up",workdir="$W/etc.work" /etc
@@ -304,6 +307,10 @@ if [ "${2:-}" = inner ]; then
 		cp /run/vm/t3/serial.log "$W/serial3.log" 2>/dev/null
 		echo "BRIF=$(ip -o link show master lan0 2>/dev/null |
 		    awk -F': ' '{ printf "%s", $2 }')" >> "$R"
+		# top: t3's row, its tap's rates
+		{ sleep 3; printf q; sleep 0.5; } |
+		    timeout 30 script -qec "$SWMTOOL vm top" /dev/null \
+		    > "$W/top3.out" 2>&1
 		"$SWMTOOL" vm stop t3 > "$W/stop3.out" 2>&1
 		kill "$DS" 2> /dev/null
 		wait "$DS" 2> /dev/null
@@ -359,7 +366,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=28
+PLAN=29
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 for _p in unshare qemu-system-x86_64 runsvdir modprobe zstd cpio sha256sum \
@@ -457,14 +464,16 @@ fi
 # top
 E=$(printf '\033')
 sed "s/$E\[[0-9;?]*[A-Za-z]//g" "$W/top.out" | tr -d '\r' > "$W/top.txt"
-if grep -qx 'name  *state  *cpu%  *rss  *read/s  *write/s  *uptime' \
+if grep -qx \
+    'name  *state  *cpu%  *rss  *read/s  *write/s  *rx/s  *tx/s  *uptime' \
     "$W/top.txt" &&
     awk '$1 == "t1" && $2 == "up" && $3 ~ /^[0-9]+(\.[0-9])?$/ &&
     $4 ~ /^[0-9.]+[BKMG]$/ && $5 ~ /^[0-9.]+[BKMG]$/ &&
-    $6 ~ /^[0-9.]+[BKMG]$/ && $7 ~ /^[0-9]+s$/ { ok = 1 }
+    $6 ~ /^[0-9.]+[BKMG]$/ && $7 == "-" && $8 == "-" &&
+    $9 ~ /^[0-9]+s$/ { ok = 1 }
     END { exit !ok }' "$W/top.txt" &&
-    grep -qx 'bad  *down  *-  *-  *-  *-  *- *' "$W/top.txt"; then
-	pass "top: t1 up, its cpu%, rss, disk rates and uptime; bad down, -"
+    grep -qx 'bad  *down  *-  *-  *-  *-  *-  *-  *- *' "$W/top.txt"; then
+	pass "top: t1 up, its cpu%, rss, disk rates, no tap -, uptime; bad down, -"
 else
 	tail -12 "$W/top.txt"
 	fail "top: no row of t1's numbers"
@@ -622,6 +631,17 @@ else
 	cat "$W/start3.out" "$W/serve.log" 2>/dev/null
 	tail -10 "$W/serial3.log" 2>/dev/null
 	fail "lan0: bridge ${BRIDGE:-no}, start ${BRSTART:-?}, taps '${BRIF:-}', no lease"
+fi
+sed "s/$E\[[0-9;?]*[A-Za-z]//g" "$W/top3.out" 2>/dev/null | tr -d '\r' \
+    > "$W/top3.txt"
+if [ ! -u "$HELPER" ]; then
+	skip_note "lan0: top: no setuid $HELPER (qemu-common)" 1
+elif awk '$1 == "t3" && $2 == "up" && $7 ~ /^[0-9.]+[BKMG]$/ &&
+    $8 ~ /^[0-9.]+[BKMG]$/ { ok = 1 } END { exit !ok }' "$W/top3.txt"; then
+	pass "lan0: top: t3's rx/s and tx/s, its tap's, not -"
+else
+	grep -a "^t3 " "$W/top3.txt" | tail -3
+	fail "lan0: top: no t3 row with net rates"
 fi
 # runit's TERM
 if [ "${READY5:-}" = yes ] && [ "${SVSTOP:-}" = 0 ] &&

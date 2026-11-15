@@ -27,7 +27,7 @@
  * byol's VMs (swmtool vm): Void's qemu, one runit service each.  A VM is
  * its qemu command line as YAML, VM_DIR/<name>.yaml; vm_conf.c reads it,
  * vm_qmp.c reads QMP's replies, vm.c is the command, vm_top.c its top,
- * vm_fmt.c the top's numbers and screen.
+ * vm_fmt.c the top's numbers and screen, vm_net.c the top's reads.
  */
 #define VM_DIR		"/var/lib/scrotwmos/vm"
 #define VM_RUN		"/run/vm"		/* <name>/qmp, <name>/console */
@@ -160,6 +160,8 @@ struct vt_view {
 	int64_t		 rss;		/* bytes */
 	int64_t		 rd;		/* disk reads, bytes a second */
 	int64_t		 wr;		/* disk writes, bytes a second */
+	int64_t		 rx;		/* net, the guest's in, bytes a second */
+	int64_t		 tx;		/* net, the guest's out, bytes a second */
 	int64_t		 up;		/* uptime, seconds */
 };
 
@@ -182,6 +184,35 @@ int64_t	vt_rate(uint64_t b0, int64_t ms0, uint64_t b1, int64_t ms1);
 
 /* Seconds up: started at start ticks after boot, now boot_ms.  -1: none. */
 int64_t	vt_uptime(uint64_t start, int64_t boot_ms, long hz);
+
+/*
+ * /proc/<pid>/fdinfo/<fd> of a /dev/net/tun fd, len bytes: its "iff:"
+ * interface into ifn (n bytes).  0, or -1: none, or not a name.
+ */
+#define VT_IFNAME_MAX	16	/* IFNAMSIZ */
+int	vt_fdinfo_iff(const char *buf, size_t len, char *ifn, size_t n);
+
+/* path's bytes into b (n), NUL ended.  Its length, or -1 (vm_net.c). */
+ssize_t	vt_slurp(const char *path, char *b, size_t n);
+
+/* A VM's taps: how many, their ifindexes ascending. */
+#define VT_TAP_MAX	32		/* a VM's taps counted */
+struct vt_taps {
+	int32_t	n;
+	int32_t	ifx[VT_TAP_MAX];
+};
+
+/*
+ * pid's taps under proc and sys (/proc, /sys): its /dev/net/tun fds'
+ * interfaces, each once, into *t, their counters summed as the guest
+ * sees them, *rx the taps' tx_bytes, *tx their rx_bytes.  The taps
+ * counted (0: none), or -1: pid's fds not read (vm_net.c).
+ */
+int	vt_net(const char *proc, const char *sys, pid_t pid,
+	    struct vt_taps *t, uint64_t *rx, uint64_t *tx);
+
+/* 1: a and b the same taps, one at least, by ifindex; else 0. */
+int	vt_taps_same(const struct vt_taps *a, const struct vt_taps *b);
 
 /* The header's labels, or a row, in b (n bytes); the name namew wide. */
 void	vt_header(char *b, size_t n, int namew);

@@ -29,11 +29,21 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The columns: state, CPU%, RSS and the rates; uptime last, as long. */
+/*
+ * The columns: state, CPU%, RSS, the disk's rates and the net's; uptime
+ * last, as long.
+ */
 #define VT_STATE_W	5
 #define VT_CPU_W	5
 #define VT_SIZE_W	4	/* humanize_number's, its len 5 */
 #define VT_RATE_W	7	/* "write/s" */
+#define VT_NET_W	4	/* "rx/s", a size */
+#define VT_UP_W		8	/* "9999d23h" */
+/* Past the name to uptime: the columns and their spaces. */
+#define VT_MID_W	(VT_STATE_W + VT_CPU_W + VT_SIZE_W + 2 * VT_RATE_W + \
+			    2 * VT_NET_W + 8)
+/* A name 80 columns hold whole: one longer cut, "~" its last. */
+#define VT_NAME_FIT	(80 - VT_MID_W - VT_UP_W)
 
 void
 vm_uptime_str(char *b, size_t n, time_t secs)
@@ -157,6 +167,33 @@ vt_rate(uint64_t b0, int64_t ms0, uint64_t b1, int64_t ms1)
 	return ((int64_t)(d * 1000 / (uint64_t)(ms1 - ms0)));
 }
 
+int
+vt_fdinfo_iff(const char *buf, size_t len, char *ifn, size_t n)
+{
+	const char	*p = buf, *e = buf + len, *s, *nl;
+	size_t		 w;
+
+	while (p < e) {
+		if ((nl = memchr(p, '\n', (size_t)(e - p))) == NULL)
+			nl = e;
+		if ((size_t)(nl - p) > 4 && memcmp(p, "iff:", 4) == 0) {
+			for (s = p + 4; s < nl && (*s == ' ' || *s == '\t'); s++)
+				;
+			w = (size_t)(nl - s);
+			/* A name sysfs has: no '/' or space, not "." or "..". */
+			if (w == 0 || w >= n || memchr(s, '/', w) != NULL ||
+			    memchr(s, ' ', w) != NULL || (s[0] == '.' &&
+			    (w == 1 || (w == 2 && s[1] == '.'))))
+				return (-1);
+			memcpy(ifn, s, w);
+			ifn[w] = '\0';
+			return (0);
+		}
+		p = nl + 1;
+	}
+	return (-1);
+}
+
 int64_t
 vt_uptime(uint64_t start, int64_t boot_ms, long hz)
 {
@@ -180,15 +217,17 @@ size_str(char *b, size_t n, int64_t v)
 void
 vt_header(char *b, size_t n, int namew)
 {
-	(void)snprintf(b, n, "%-*s %-*s %*s %*s %*s %*s %s", namew, "name",
-	    VT_STATE_W, "state", VT_CPU_W, "cpu%", VT_SIZE_W, "rss",
-	    VT_RATE_W, "read/s", VT_RATE_W, "write/s", "uptime");
+	(void)snprintf(b, n, "%-*s %-*s %*s %*s %*s %*s %*s %*s %s", namew,
+	    "name", VT_STATE_W, "state", VT_CPU_W, "cpu%", VT_SIZE_W, "rss",
+	    VT_RATE_W, "read/s", VT_RATE_W, "write/s", VT_NET_W, "rx/s",
+	    VT_NET_W, "tx/s", "uptime");
 }
 
 void
 vt_row(char *b, size_t n, const struct vt_view *v, int namew)
 {
-	char	cpu[24], rss[8], rd[8], wr[8], up[32];
+	char	cpu[24], rss[8], rd[8], wr[8], rx[8], tx[8], up[32];
+	char	nm[VM_NAME_MAX + 1];
 
 	if (v->cpu10 < 0)
 		(void)snprintf(cpu, sizeof(cpu), "-");
@@ -201,14 +240,22 @@ vt_row(char *b, size_t n, const struct vt_view *v, int namew)
 	size_str(rss, sizeof(rss), v->rss);
 	size_str(rd, sizeof(rd), v->rd);
 	size_str(wr, sizeof(wr), v->wr);
+	size_str(rx, sizeof(rx), v->rx);
+	size_str(tx, sizeof(tx), v->tx);
 	if (v->up < 0)
 		(void)snprintf(up, sizeof(up), "-");
 	else
 		vm_uptime_str(up, sizeof(up), (time_t)v->up);
-	(void)snprintf(b, n, "%-*s %-*s %*s %*s %*s %*s %s", namew, v->name,
-	    VT_STATE_W, v->state == VM_UP ? "up" : v->state == VM_TEMP ?
-	    "temp" : v->state == VM_UNKNOWN ? "?" : "down", VT_CPU_W, cpu,
-	    VT_SIZE_W, rss, VT_RATE_W, rd, VT_RATE_W, wr, up);
+	(void)strlcpy(nm, v->name, sizeof(nm));
+	if (namew >= 2 && namew <= VM_NAME_MAX && strlen(nm) > (size_t)namew) {
+		nm[namew - 1] = '~';
+		nm[namew] = '\0';
+	}
+	(void)snprintf(b, n, "%-*s %-*s %*s %*s %*s %*s %*s %*s %s", namew,
+	    nm, VT_STATE_W, v->state == VM_UP ? "up" :
+	    v->state == VM_TEMP ? "temp" : v->state == VM_UNKNOWN ? "?" :
+	    "down", VT_CPU_W, cpu, VT_SIZE_W, rss, VT_RATE_W, rd, VT_RATE_W, wr,
+	    VT_NET_W, rx, VT_NET_W, tx, up);
 }
 
 int
@@ -261,7 +308,7 @@ vt_screen(char *out, size_t cap, const struct vt_view *v, int n, int sel,
 {
 	char	line[512];
 	size_t	at = 0, w;
-	int	i, namew = 4, avail;
+	int	i, namew = 4, avail, fit;
 
 	if (cols < 1)
 		cols = 1;
@@ -272,6 +319,11 @@ vt_screen(char *out, size_t cap, const struct vt_view *v, int n, int sel,
 	for (i = 0; i < n; i++)
 		if ((w = strlen(v[i].name)) > (size_t)namew)
 			namew = (int)w;
+	/* Uptime whole on 80 columns; a wider screen, longer names. */
+	if ((fit = cols - VT_MID_W - VT_UP_W) < VT_NAME_FIT)
+		fit = VT_NAME_FIT;
+	if (namew > fit)
+		namew = fit;
 	memcpy(out, "\033[H", 3);
 	at = 3;
 	/* The header, the rows, the status: as many as there are lines. */
