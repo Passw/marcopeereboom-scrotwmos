@@ -1,0 +1,278 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * The build range (VM_RANGE): a build's work as root of a user and a pid
+ * namespace of its own over subordinate ids no account has, its writes
+ * held beneath its work directory.  vmb_build's (vm_image_fedora.c), for
+ * vm_image_void.c's work.
+ */
+
+#include "installer/vm.h"
+
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+
+#include <linux/landlock.h>
+
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <pwd.h>
+#include <sched.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+/*
+ * An entry of the account file path (group: /etc/group's, else
+ * /etc/passwd's) whose id is in [start, start + VM_RANGE_IDS): said.
+ * Local files alone, no other NSS source.  0 when none, or -1.
+ */
+static int
+range_taken(const char *path, int group, unsigned long start)
+{
+	struct passwd	*pw;
+	struct group	*gr;
+	const char	*name;
+	FILE		*f;
+	unsigned long	 id;
+	int		 rc = 0;
+
+	if ((f = fopen(path, "re")) == NULL) {
+		warn("%s", path);
+		return (-1);
+	}
+	for (;;) {
+		if (group) {
+			if ((gr = fgetgrent(f)) == NULL)
+				break;
+			id = gr->gr_gid;
+			name = gr->gr_name;
+		} else {
+			if ((pw = fgetpwent(f)) == NULL)
+				break;
+			id = pw->pw_uid;
+			name = pw->pw_name;
+		}
+		if (id >= start && id - start < VM_RANGE_IDS) {
+			warnx("%s: %s's id %lu in " VM_RANGE " %lu:%lu", path,
+			    name, id, start, VM_RANGE_IDS);
+			rc = -1;
+			break;
+		}
+	}
+	(void)fclose(f);
+	return (rc);
+}
+
+int
+vm_range(uid_t *uid, gid_t *gid)
+{
+	static const char *const	 file[2] = { "/etc/subuid",
+	    "/etc/subgid" };
+	unsigned long			 start[2], next;
+	char				 b[VM_SUBID_MAX + 2], why[256];
+	ssize_t				 n;
+	int				 i;
+
+	for (i = 0; i < 2; i++) {
+		if ((n = vt_slurp(file[i], b, sizeof(b))) < 0 &&
+		    errno != ENOENT) {
+			warn("%s", file[i]);
+			return (-1);
+		}
+		if (n >= 0 && vm_range_scan(b, (size_t)n, &start[i], &next,
+		    why, sizeof(why)) != 0) {
+			warnx("%s: %s", file[i], why);
+			return (-1);
+		}
+		if (n < 0 || start[i] == 0) {
+			warnx("%s: no " VM_RANGE " range; swmtool update "
+			    "lays it", file[i]);
+			return (-1);
+		}
+	}
+	if (range_taken("/etc/passwd", 0, start[0]) != 0 ||
+	    range_taken("/etc/group", 1, start[1]) != 0)
+		return (-1);
+	*uid = (uid_t)start[0];
+	*gid = (gid_t)start[1];
+	return (0);
+}
+
+/* /proc/<pid>/<file>: "0 base VM_RANGE_IDS".  0, or -1 said. */
+static int
+id_map(pid_t pid, const char *file, unsigned long base)
+{
+	char	p[64], b[64];
+	int	fd, n, rc;
+
+	(void)snprintf(p, sizeof(p), "/proc/%d/%s", (int)pid, file);
+	n = snprintf(b, sizeof(b), "0 %lu %lu\n", base, VM_RANGE_IDS);
+	if ((fd = open(p, O_WRONLY | O_CLOEXEC)) < 0) {
+		warn("%s", p);
+		return (-1);
+	}
+	rc = write(fd, b, (size_t)n) == n ? 0 : -1;
+	if (close(fd) != 0)
+		rc = -1;
+	if (rc != 0)
+		warn("%s", p);
+	return (rc);
+}
+
+/* A Landlock rule: access beneath path, or to it. */
+static int
+ll_rule(int rs, const char *path, int flags, uint64_t access)
+{
+	struct landlock_path_beneath_attr	pb;
+	int					rc;
+
+	memset(&pb, 0, sizeof(pb));
+	pb.allowed_access = access;
+	if ((pb.parent_fd = open(path, O_PATH | O_NOFOLLOW | O_CLOEXEC |
+	    flags)) < 0) {
+		warn("%s", path);
+		return (-1);
+	}
+	if ((rc = (int)syscall(SYS_landlock_add_rule, rs,
+	    LANDLOCK_RULE_PATH_BENEATH, &pb, 0)) != 0)
+		warn("Landlock: %s", path);
+	(void)close(pb.parent_fd);
+	return (rc);
+}
+
+/*
+ * No write but beneath w, and to /dev/null; reads and runs left.  The
+ * rights held: write a file, make and remove each kind, and by the
+ * kernel's ABI refer (2), truncate (3) and a device's ioctls (5): every
+ * write right this header names.  From ABI 6 no abstract socket and no
+ * signal reaches past the work's own.  No Landlock: refused, for the
+ * work could write anything its ids own or anyone may write.  0, or -1
+ * said.
+ */
+static int
+range_landlock(const char *w)
+{
+	struct landlock_ruleset_attr	ra;
+	uint64_t			wr, null;
+	int				abi, rs, rc = -1;
+
+	abi = (int)syscall(SYS_landlock_create_ruleset, NULL, 0,
+	    LANDLOCK_CREATE_RULESET_VERSION);
+	if (abi < 1) {
+		warnx("Landlock: not in this kernel (lsm=landlock, "
+		    "CONFIG_SECURITY_LANDLOCK): nothing would hold the "
+		    "build's writes to its work directory");
+		return (-1);
+	}
+	wr = LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_REMOVE_DIR |
+	    LANDLOCK_ACCESS_FS_REMOVE_FILE | LANDLOCK_ACCESS_FS_MAKE_CHAR |
+	    LANDLOCK_ACCESS_FS_MAKE_DIR | LANDLOCK_ACCESS_FS_MAKE_REG |
+	    LANDLOCK_ACCESS_FS_MAKE_SOCK | LANDLOCK_ACCESS_FS_MAKE_FIFO |
+	    LANDLOCK_ACCESS_FS_MAKE_BLOCK | LANDLOCK_ACCESS_FS_MAKE_SYM;
+	null = LANDLOCK_ACCESS_FS_WRITE_FILE;
+	if (abi >= 2)
+		wr |= LANDLOCK_ACCESS_FS_REFER;
+	if (abi >= 3) {
+		wr |= LANDLOCK_ACCESS_FS_TRUNCATE;
+		null |= LANDLOCK_ACCESS_FS_TRUNCATE;
+	}
+	if (abi >= 5)
+		wr |= LANDLOCK_ACCESS_FS_IOCTL_DEV;
+	memset(&ra, 0, sizeof(ra));
+	ra.handled_access_fs = wr;
+	if (abi >= 6)
+		ra.scoped = LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET |
+		    LANDLOCK_SCOPE_SIGNAL;
+	if ((rs = (int)syscall(SYS_landlock_create_ruleset, &ra, sizeof(ra),
+	    0)) < 0) {
+		warn("Landlock");
+		return (-1);
+	}
+	if (ll_rule(rs, w, O_DIRECTORY, wr) == 0 &&
+	    ll_rule(rs, "/dev/null", 0, null) == 0) {
+		if ((rc = (int)syscall(SYS_landlock_restrict_self, rs, 0)) != 0)
+			warn("Landlock");
+	}
+	(void)close(rs);
+	return (rc);
+}
+
+/*
+ * The maps by a child left outside the namespaces: root may map any of
+ * its ids, the namespace's own root only its one.  pid 1 the work; when
+ * it exits the kernel kills what it left, and a signal to this one kills
+ * it.  No mount namespace: the work mounts nothing.
+ */
+int
+vm_become_range(uid_t uid, gid_t gid, const char *w)
+{
+	pid_t	me = getpid(), pid;
+	char	c;
+	int	fd[2], st, rc;
+
+	if (pipe2(fd, O_CLOEXEC) != 0) {
+		warn("pipe");
+		return (-1);
+	}
+	if ((pid = fork()) < 0) {
+		warn("fork");
+		(void)close(fd[0]);
+		(void)close(fd[1]);
+		return (-1);
+	}
+	if (pid == 0) {
+		(void)close(fd[1]);
+		if (read(fd[0], &c, 1) != 1)
+			_exit(1);
+		_exit(id_map(me, "uid_map", uid) != 0 ||
+		    id_map(me, "gid_map", gid) != 0);
+	}
+	(void)close(fd[0]);
+	if ((rc = unshare(CLONE_NEWUSER | CLONE_NEWPID)) != 0)
+		warn("unshare");
+	else if ((rc = write(fd[1], "", 1) == 1 ? 0 : -1) != 0)
+		warn("pipe");
+	(void)close(fd[1]);
+	while (waitpid(pid, &st, 0) < 0)
+		if (errno != EINTR) {
+			warn("waitpid");
+			return (-1);
+		}
+	if (rc != 0 || !WIFEXITED(st) || WEXITSTATUS(st) != 0)
+		return (-1);
+	if (setgroups(0, NULL) != 0 || setresgid(0, 0, 0) != 0 ||
+	    setresuid(0, 0, 0) != 0 || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0,
+	    0) != 0) {
+		warn(VM_RANGE);
+		return (-1);
+	}
+	if ((pid = fork()) < 0) {
+		warn("fork");
+		return (-1);
+	}
+	/* pid 1 dies with this one, and with it the namespace. */
+	if (pid == 0)
+		return (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 ?
+		    -1 : range_landlock(w));
+	_exit(vmb_reap(pid, NULL, 0, SIGKILL, 0, &st) >= 0 &&
+	    WIFEXITED(st) ? WEXITSTATUS(st) : 1);
+}

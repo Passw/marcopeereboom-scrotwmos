@@ -16,7 +16,7 @@
 
 /*
  * swmtool vm image build void [--repo URL] [--dir DIR] -- a Void base
- * image for swmtool vm create, made on the host: no installer, nothing
+ * image for swmtool vm create, made on this box: no installer, nothing
  * mounted, no loop device.
  *
  *   VM_IMAGES/void-<YYYYMMDD>.qcow2	the disk, sparse qcow2, 0444
@@ -40,16 +40,21 @@
  * /boot/vmlinuz to the new one).  Its core goes in the gap before the
  * partition, boot.img's code in the MBR: two writes to the file, as
  * grub-bios-setup would make them.  extlinux installs only into a
- * mounted file system, syslinux only onto FAT.  GRUB and qemu-img come
- * from the mirror too, into a tools root of their own (run there by
- * chroot), so the host needs xbps, sfdisk and mke2fs alone, and the
- * image none of them.
+ * mounted file system, syslinux only onto FAT.  GRUB comes from the
+ * mirror too, into a tools root of its own (grub-mkimage run there by
+ * chroot), so the image needs none of it.  The host's qemu-img converts
+ * the disk.
  *
- * The disk converted, vm_image_seal (vm_image.c) lays it with its sum
- * and fragment.  The VM's first boot: swmseed, a runit service sshd
- * waits for, reads the seed (vm_image.c's: a vfat labelled SWMSEED).
- * The console is hvc0, a getty on it; sshd takes keys alone, never
- * root.
+ * All of it is vmb_build's work (vm_image_fedora.c), as root of a user
+ * and a pid namespace of its own over the build range (vm_become_range),
+ * never as the host's root: the packages' scripts and dracut run there,
+ * and mke2fs -d records the owners that namespace sees.  vmb_build takes
+ * the disk and the log back and lays them with vm_image_seal (vm_image.c),
+ * the disk's sum and fragment beside it.
+ *
+ * The VM's first boot: swmseed, a runit service sshd waits for, reads
+ * the seed (vm_image.c's: a vfat labelled SWMSEED).  The console is
+ * hvc0, a getty on it; sshd takes keys alone, never root.
  */
 
 #include "installer/appliance.h"	/* fill_file_at */
@@ -75,7 +80,7 @@
 #define IMG_SECTOR	512
 #define IMG_START	2048		/* its partition from 1 MiB */
 #define IMG_MBR_CODE	440		/* boot.img's code, the MBR's */
-#define IMG_STEPS	7
+#define IMG_STEPS	8		/* the last vmb_build's: Writing */
 #define IMG_REPO_CONF	"/etc/xbps.d/00-repository-main.conf"
 #define IMG_GRUB	"usr/lib/grub/i386-pc"	/* in the tools root */
 #define IMG_UUID	37
@@ -89,9 +94,8 @@
 static const char *const	img_pkgs[] = { "base-minimal", "linux",
     "openssh", "dhcpcd", "opendoas", "openntpd", "e2fsprogs", "acpid",
     NULL };
-/* The tools root's: its /lib links, GRUB, qemu-img. */
-static const char *const	img_tools[] = { "base-files", "grub",
-    "qemu-img", NULL };
+/* The tools root's: its /lib links, GRUB. */
+static const char *const	img_tools[] = { "base-files", "grub", NULL };
 /* GRUB's core: the BIOS disk, the MBR, ext4, its config, a kernel. */
 static const char *const	img_grub_mods[] = { "biosdisk", "part_msdos",
     "ext2", "normal", "linux", NULL };
@@ -318,15 +322,19 @@ static const char	img_xbps[] =
     "esac\n"
     "xbps-install -S -y -r \"$root\" -R \"$repo\" -c \"$cache\" \"$@\"\n";
 
-/* A build's paths. */
+/* What a build is made from: its name, void-<date>, and the mirror. */
+struct img_from {
+	char		 name[32];
+	const char	*repo;
+};
+
+/* The work's paths, in vmb_build's w. */
 struct img {
-	char	name[32];		/* void-<date> */
-	char	dir[PATH_MAX];		/* the images */
-	char	work[PATH_MAX];		/* dir/.<name>.build */
-	char	root[PATH_MAX];		/* work/root, the VM's */
-	char	tools[PATH_MAX];	/* work/tools, GRUB's, qemu-img's */
-	char	cache[PATH_MAX];	/* work/cache, xbps' */
-	char	raw[PATH_MAX];		/* tools/disk.raw */
+	char	root[VMB_PATH];		/* w/root, the VM's */
+	char	tools[VMB_PATH];	/* w/tools, GRUB's */
+	char	cache[VMB_PATH];	/* w/cache, xbps' */
+	char	raw[VMB_PATH];		/* w/disk.raw */
+	char	qcow2[VMB_PATH];	/* w/disk.qcow2, vmb_build's */
 	char	uuid[IMG_UUID];		/* the root's file system */
 	char	kver[64];		/* its kernel */
 };
@@ -681,82 +689,50 @@ out:
 	return (rc);
 }
 
+/* The qcow2, sparse, by the host's qemu-img: vmb_build seals it. */
+static int
+img_convert(const struct img *im)
+{
+	const char *const	av[] = { "qemu-img", "convert", "-f", "raw",
+	    "-O", "qcow2", im->raw, im->qcow2, NULL };
+
+	return (run_tool("qemu-img", av, NULL));
+}
+
 /*
- * The qcow2 (qemu-img in the tools root), sparse; then vm_image_seal:
- * its sum, the YAML, and last the disk itself at its name.
+ * The work in w, vmb_build's, root of namespaces of its own over the
+ * build range when root runs the build: the tools' words to
+ * w/console.log, the disk w/disk.qcow2.  0, or 1 said.
  */
 static int
-img_finish(const struct img *im)
+work(const void *arg, const char *w, const char *self)
 {
-	const char *const	av[] = { "chroot", im->tools, "qemu-img",
-	    "convert", "-O", "qcow2", "/disk.raw", "/disk.qcow2", NULL };
-	char			q[PATH_MAX];
-
-	if (run_tool("qemu-img", av, NULL) != 0 ||
-	    pathf(q, sizeof(q), "%s/%s", im->tools, "disk.qcow2") != 0 ||
-	    vm_image_seal(im->dir, im->name, q, img_yaml) != 0)
-		return (-1);
-	printf("%s/%s.qcow2\n", im->dir, im->name);
-	return (0);
-}
-
-static int
-img_rm(const char *path)
-{
-	const char *const	av[] = { "rm", "-rf", path, NULL };
-
-	return (run_tool("rm", av, NULL));
-}
-
-static int
-img_build(const char *dir, const char *repo)
-{
-	struct img	 im;
-	struct stat	 sb;
-	struct tm	 tm;
-	time_t		 now = time(NULL);
-	char		 p[PATH_MAX];
-	int		 logfd, rootfd, rc = 1;
+	const struct img_from	*from = arg;
+	struct img		 im;
+	char			 log[VMB_PATH];
+	int			 logfd, rootfd, rc = 1;
 
 	memset(&im, 0, sizeof(im));
-	if (localtime_r(&now, &tm) == NULL ||
-	    strftime(im.name, sizeof(im.name), "void-%Y%m%d", &tm) == 0)
-		return (1);
-	if (vm_mkdir(dir) != 0)
-		return (1);
-	if (realpath(dir, im.dir) == NULL) {
-		warn("%s", dir);
-		return (1);
-	}
-	if (pathf(p, sizeof(p), "%s/%s.qcow2", im.dir, im.name) != 0 ||
-	    pathf(im.work, sizeof(im.work), "%s/.%s.build", im.dir,
-	    im.name) != 0 ||
-	    pathf(im.root, sizeof(im.root), "%s/%s", im.work, "root") != 0 ||
-	    pathf(im.tools, sizeof(im.tools), "%s/%s", im.work, "tools") != 0 ||
-	    pathf(im.cache, sizeof(im.cache), "%s/%s", im.work, "cache") != 0 ||
-	    pathf(im.raw, sizeof(im.raw), "%s/%s", im.tools, "disk.raw") != 0)
-		return (1);
-	if (lstat(p, &sb) == 0) {
-		warnx("%s: there already", p);
-		return (1);
-	}
-	if (mkdir(im.work, 0700) != 0) {
-		warn("%s%s", im.work, errno == EEXIST ? ": a build running, "
-		    "or one cut short" : "");
+	vmb_at(im.root, sizeof(im.root), w, "root");
+	vmb_at(im.tools, sizeof(im.tools), w, "tools");
+	vmb_at(im.cache, sizeof(im.cache), w, "cache");
+	vmb_at(im.raw, sizeof(im.raw), w, "disk.raw");
+	vmb_at(im.qcow2, sizeof(im.qcow2), w, "disk.qcow2");
+	if ((logfd = open(vmb_at(log, sizeof(log), w, "console.log"),
+	    O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+	    0644)) < 0) {
+		warn("%s", log);
 		return (1);
 	}
 	if (img_uuid(im.uuid) != 0 || mkdir(im.root, 0755) != 0 ||
-	    mkdir(im.tools, 0755) != 0)
-		goto out;
-	if (pathf(p, sizeof(p), "%s/%s.log", im.dir, im.name) != 0)
-		goto out;
-	if ((logfd = open(p, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW |
-	    O_CLOEXEC, 0644)) < 0) {
-		warn("%s", p);
-		goto out;
+	    mkdir(im.tools, 0755) != 0) {
+		warn("%s", w);
+		(void)close(logfd);
+		return (1);
 	}
 	exec_log(logfd);
-	log_only("%s: from %s, root UUID %s\n", im.name, repo, im.uuid);
+	log_only("%s: from %s, root UUID %s\n", from->name, from->repo,
+	    im.uuid);
 
 	step_begin(IMG_STEPS);
 	step_next("Installing Void");
@@ -772,10 +748,10 @@ img_build(const char *dir, const char *repo)
 		goto fail;
 	}
 	(void)close(rootfd);
-	if (img_install(&im, repo, im.root, img_pkgs) != 0)
+	if (img_install(&im, from->repo, im.root, img_pkgs) != 0)
 		goto fail;
 	step_next("Installing boot tools");
-	if (img_install(&im, repo, im.tools, img_tools) != 0)
+	if (img_install(&im, from->repo, im.tools, img_tools) != 0)
 		goto fail;
 	step_next("Configuring Void");
 	if (img_configure(&im) != 0)
@@ -790,18 +766,16 @@ img_build(const char *dir, const char *repo)
 	if (img_grub(&im) != 0)
 		goto fail;
 	step_next("Converting disk");
-	if (img_finish(&im) != 0)
+	if (img_convert(&im) != 0)
 		goto fail;
-	log_only("%s: kernel %s, done\n", im.name, im.kver);
+	log_only("%s: kernel %s, done\n", from->name, im.kver);
 	rc = 0;
 fail:
 	if (rc != 0)
-		step_fail("see %s", p);
+		step_fail(NULL);
 	step_end();
 	exec_log(-1);
 	(void)close(logfd);
-out:
-	(void)img_rm(im.work);
 	return (rc);
 }
 
@@ -809,6 +783,9 @@ out:
 int
 vm_image_build_void(int argc, char **argv)
 {
+	struct img_from	 from;
+	struct tm	 tm;
+	time_t		 now = time(NULL);
 	const char	*dir = VM_IMAGES;
 	char		*repo = NULL;
 	int		 i, rc;
@@ -837,7 +814,14 @@ vm_image_build_void(int argc, char **argv)
 		free(repo);
 		return (2);
 	}
-	rc = img_build(dir, repo);
+	if (localtime_r(&now, &tm) == NULL || strftime(from.name,
+	    sizeof(from.name), "void-%Y%m%d", &tm) == 0) {
+		free(repo);
+		return (1);
+	}
+	from.repo = repo;
+	rc = vmb_build(from.name, dir, IMG_STEPS, VMB_RANGE, work, &from,
+	    img_yaml);
 	free(repo);
 	return (rc);
 }

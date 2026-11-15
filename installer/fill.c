@@ -68,6 +68,9 @@
  *   swmtool fill byol-vm-user <mnt>
  *	swmtool vm's user, a system one in kvm with no shell, by useradd
  *	in the root when it has no vm user; an owner's own vm kept, said.
+ *	The build range, scrotwmos-build: 65536 ids at the lowest free
+ *	aligned start below the sessions' uids, in /etc/subuid and
+ *	/etc/subgid when they have none.
  *
  *   swmtool fill home <uid> <mnt>
  *	A world home: /etc/skel copied in, all of it uid's, the top 0700.
@@ -2255,45 +2258,97 @@ vm_user_at(int rootfd)
 }
 
 /*
+ * line, its newline, at the end of name in the directory d, whose
+ * words buf (len) read_at gave: after a newline of its own when they end
+ * with none, the file's own lines kept; a new file 0644.  0, or -1 said.
+ */
+static int
+line_add(int d, const char *name, const char *buf, size_t len,
+    const char *line)
+{
+	int	fd, made, rc = -1;
+
+	made = faccessat(d, name, F_OK, AT_SYMLINK_NOFOLLOW) != 0;
+	if ((fd = regular_at(d, name, O_WRONLY | O_CREAT | O_APPEND,
+	    0644)) < 0)
+		return (-1);
+	if ((len > 0 && buf[len - 1] != '\n' && write(fd, "\n", 1) != 1) ||
+	    write(fd, line, strlen(line)) != (ssize_t)strlen(line) ||
+	    (made && fchmod(fd, 0644) != 0))
+		warn("%s in the image", name);
+	else
+		rc = 0;
+	if (close(fd) != 0 && rc == 0) {
+		warn("%s in the image", name);
+		rc = -1;
+	}
+	return (rc);
+}
+
+/*
  * /etc/qemu/bridge.conf in the root rootfd allows lan0: the line added
- * when it has none, the file's own lines kept.  0, or -1 said.
+ * when it has none.  0, or -1 said.
  */
 static int
 bridge_allow_lan0(int rootfd)
 {
-	const char	*add = "allow lan0\n";
-	char		*bc;
-	size_t		 len;
-	int		 d, fd, made, rc = -1;
+	char	*bc;
+	size_t	 len;
+	int	 d, rc = -1;
 
 	if (dirs_in(rootfd, "etc/qemu") != 0 ||
 	    (d = dir_in(rootfd, "etc/qemu")) < 0)
 		return (-1);
-	if ((bc = read_at(d, "bridge.conf", &len)) == NULL)
-		goto out;
-	if (line_at(bc, "allow lan0", 1) != NULL) {
-		rc = 0;
-		goto out;
-	}
-	if (len > 0 && bc[len - 1] != '\n')
-		add = "\nallow lan0\n";
-	made = faccessat(d, "bridge.conf", F_OK, AT_SYMLINK_NOFOLLOW) != 0;
-	if ((fd = regular_at(d, "bridge.conf", O_WRONLY | O_CREAT | O_APPEND,
-	    0644)) < 0)
-		goto out;
-	if (write(fd, add, strlen(add)) != (ssize_t)strlen(add) ||
-	    (made && fchmod(fd, 0644) != 0))
-		warn("bridge.conf in the image");
-	else
-		rc = 0;
-	if (close(fd) != 0 && rc == 0) {
-		warn("bridge.conf in the image");
-		rc = -1;
-	}
-out:
+	if ((bc = read_at(d, "bridge.conf", &len)) != NULL)
+		rc = line_at(bc, "allow lan0", 1) != NULL ? 0 :
+		    line_add(d, "bridge.conf", bc, len, "allow lan0\n");
 	free(bc);
 	(void)close(d);
 	return (rc);
+}
+
+/*
+ * The build range (VM_RANGE, vm_range) in the root rootfd's
+ * etc/subuid and etc/subgid, VM_RANGE_IDS from the start vm_range_scan
+ * finds free in each, in a file with none: both files scanned first,
+ * then both laid or neither.  A file unread or refused, or no start
+ * free, is said and both left: the build refuses, never the install.
+ */
+static void
+range_lay(int rootfd)
+{
+	static const char *const	 file[2] = { "subuid", "subgid" };
+	unsigned long			 start[2], next[2];
+	char				*b[2] = { NULL, NULL }, why[256];
+	char				 line[64];
+	size_t				 len[2];
+	int				 d, i;
+
+	if ((d = dir_in(rootfd, "etc")) < 0) {
+		warn("etc in the image: no " VM_RANGE " laid");
+		return;
+	}
+	for (i = 0; i < 2; i++) {
+		if ((b[i] = read_at(d, file[i], &len[i])) == NULL)
+			(void)strlcpy(why, "unread", sizeof(why));
+		else if (vm_range_scan(b[i], len[i], &start[i], &next[i], why,
+		    sizeof(why)) == 0)
+			continue;
+		warnx("%s in the image: %s; no " VM_RANGE " laid, so vm image "
+		    "build void refuses", file[i], why);
+		goto out;
+	}
+	for (i = 0; i < 2; i++) {
+		if (start[i] != 0)
+			continue;
+		(void)snprintf(line, sizeof(line), VM_RANGE ":%lu:%lu\n",
+		    next[i], VM_RANGE_IDS);
+		(void)line_add(d, file[i], b[i], len[i], line);
+	}
+out:
+	free(b[0]);
+	free(b[1]);
+	(void)close(d);
 }
 
 /*
@@ -2353,7 +2408,8 @@ out:
 /*
  * swmtool fill byol-vm-user <mnt>: swmtool vm's user, qemu's, never
  * root, kvm its /dev/kvm: useradd in the root when it has no VM_USER.
- * Ours there, nothing; an owner's own, kept and said.
+ * Ours there, nothing; an owner's own, kept and said.  Then the build
+ * range, a build's ids, in its /etc/subuid and /etc/subgid (range_lay).
  */
 static int
 fill_byol_vm_user(int argc, char **argv)
@@ -2385,6 +2441,8 @@ fill_byol_vm_user(int argc, char **argv)
 		rc = 0;
 		break;
 	}
+	if (rc == 0)
+		range_lay(rootfd);
 	(void)close(rootfd);
 	return (rc);
 }

@@ -22,7 +22,10 @@
  * goes is refused, never followed; a disk still open for writing by a
  * process the work left behind is refused, nothing sealed; a directory
  * of w that links out is removed, what it pointed at kept; w is gone
- * after every build; a plain log and disk are taken.
+ * after every build; a plain log and disk are taken.  The build range's
+ * build (VMB_RANGE) becomes the range's root, not the vm user; with no
+ * range it is refused before the work.  The becomings are stubs here;
+ * test_vm_ns runs the real ones.
  */
 
 #include "installer/vm.h"
@@ -44,7 +47,40 @@
 
 static char	tmp[] = "/tmp/test_vm_build.XXXXXX";
 static char	dir[VMB_DIR], target[VMB_DIR], keep[VMB_DIR], pidf[VMB_DIR];
-static int	sealed;
+static int	sealed, ranged;
+
+/*
+ * Which became the work's in vmb_build's child: tmp/became, u
+ * (vm_become) or r (vm_become_range); 0 when none did.
+ */
+static void
+become(char c)
+{
+	char	p[VMB_DIR + 16];
+	FILE	*f;
+
+	(void)snprintf(p, sizeof(p), "%s/became", tmp);
+	if ((f = fopen(p, "w")) != NULL) {
+		(void)fputc(c, f);
+		(void)fclose(f);
+	}
+}
+
+static char
+became(void)
+{
+	char	p[VMB_DIR + 16];
+	FILE	*f;
+	int	c = 0;
+
+	(void)snprintf(p, sizeof(p), "%s/became", tmp);
+	if ((f = fopen(p, "r")) != NULL) {
+		if ((c = fgetc(f)) == EOF)
+			c = 0;
+		(void)fclose(f);
+	}
+	return ((char)c);
+}
 
 /* The pieces vmb_build calls that are not its file's. */
 int
@@ -64,6 +100,23 @@ vm_user(uid_t *uid, gid_t *gid)
 int
 vm_become(uid_t uid, gid_t gid)
 {
+	become('u');
+	return (0);
+}
+
+/* The range there, unless ranged is -1. */
+int
+vm_range(uid_t *uid, gid_t *gid)
+{
+	*uid = getuid();
+	*gid = getgid();
+	return (ranged);
+}
+
+int
+vm_become_range(uid_t uid, gid_t gid, const char *w)
+{
+	become('r');
 	return (0);
 }
 
@@ -251,6 +304,7 @@ fresh(const char *name)
 	(void)snprintf(target, sizeof(target), "%s/%s.secret", tmp, name);
 	(void)put(target, 0600);
 	sealed = 0;
+	become(0);
 }
 
 int
@@ -260,7 +314,7 @@ main(void)
 	FILE	*f;
 	int	rc, pid = 0;
 
-	tally_plan(10);
+	tally_plan(13);
 	if (mkdtemp(tmp) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
@@ -278,7 +332,7 @@ main(void)
 	(void)put(p, 0644);
 
 	fresh("a");
-	rc = vmb_build("a", dir, 2, work_log_link, NULL, NULL);
+	rc = vmb_build("a", dir, 2, VMB_VM_USER, work_log_link, NULL, NULL);
 	tally_check(mode_of(target) == 0600 && !there("a", ".log"),
 	    "a log linked to another file: that file's mode kept, no log "
 	    "beside the image");
@@ -286,20 +340,20 @@ main(void)
 	    "the disk, a file of its own, sealed; w gone");
 
 	fresh("b");
-	rc = vmb_build("b", dir, 2, work_disk_link, NULL, NULL);
+	rc = vmb_build("b", dir, 2, VMB_VM_USER, work_disk_link, NULL, NULL);
 	tally_check(rc != 0 && !sealed && mode_of(target) == 0600 && no_w(),
 	    "a disk linked to another file: refused, nothing sealed, that "
 	    "file's mode kept");
 
 	fresh("c");
 	(void)chmod(target, 0666);	/* world-writable: a vm user may link it */
-	rc = vmb_build("c", dir, 2, work_disk_hard, NULL, NULL);
+	rc = vmb_build("c", dir, 2, VMB_VM_USER, work_disk_hard, NULL, NULL);
 	tally_check(rc != 0 && !sealed && mode_of(target) == 0666 && no_w(),
 	    "a disk hard linked to a world-writable file: refused before its "
 	    "mode or owner is touched, nothing sealed");
 
 	fresh("e");
-	rc = vmb_build("e", dir, 2, work_writer, NULL, NULL);
+	rc = vmb_build("e", dir, 2, VMB_VM_USER, work_writer, NULL, NULL);
 	if ((f = fopen(pidf, "r")) != NULL) {
 		if (fscanf(f, "%d", &pid) != 1)
 			pid = 0;
@@ -313,17 +367,32 @@ main(void)
 	tally_check(no_w(), "w gone though a writer held its disk");
 
 	fresh("g");
-	rc = vmb_build("g", dir, 2, work_dir_link, NULL, NULL);
+	rc = vmb_build("g", dir, 2, VMB_VM_USER, work_dir_link, NULL, NULL);
 	(void)snprintf(p, sizeof(p), "%s/file", keep);
 	tally_check(rc == 0 && sealed && mode_of(p) == 0644 && no_w(),
 	    "a directory of w linking out: removed, what it pointed at kept");
 
 	fresh("d");
-	rc = vmb_build("d", dir, 2, work_plain, NULL, NULL);
+	rc = vmb_build("d", dir, 2, VMB_VM_USER, work_plain, NULL, NULL);
 	tally_check(rc == 0 && sealed && there("d", ".log") && no_w(),
 	    "a plain log and disk: the log beside the image, the disk sealed");
 	(void)snprintf(p, sizeof(p), "%s/d.log", dir);
 	tally_check(mode_of(p) == 0444, "the log 0444");
+	tally_check(became() == 'u', "the vm user's build: the work the vm "
+	    "user's");
+
+	fresh("r");
+	rc = vmb_build("r", dir, 2, VMB_RANGE, work_plain, NULL, NULL);
+	tally_check(rc == 0 && sealed && became() == 'r' &&
+	    there("r", ".log") && no_w(), "the range's build: the work the "
+	    "range's root, its disk sealed");
+
+	fresh("n");
+	ranged = -1;
+	rc = vmb_build("n", dir, 2, VMB_RANGE, work_plain, NULL, NULL);
+	tally_check(rc != 0 && !sealed && became() == 0 &&
+	    !there("n", ".log") && no_w(), "no range: refused before the work, "
+	    "nothing made");
 	tally_check(geteuid() == 0, "built as root, of our own namespace");
 
 	(void)remove_beneath(AT_FDCWD, tmp);

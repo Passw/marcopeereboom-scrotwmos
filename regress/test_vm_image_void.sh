@@ -20,7 +20,7 @@
 # from a local repo of the test's own: the VM's packages stand-ins (a
 # kernel of two files, a base of passwd and the files the build must
 # drop), the tools root's this host's grub-mkimage, its i386-pc
-# modules and qemu-img with their libraries.  Then the image read back
+# modules and its libraries.  Then the image read back
 # without a mount: qemu-img to raw, sfdisk, the MBR and the gap against
 # GRUB's own, the ext4 at the partition's offset by debugfs.  Then the
 # image's own swmseed run, as root of a user namespace of its own (its
@@ -28,9 +28,12 @@
 # directory: the seed's mount is the VM's, proved by
 # test_vm_image_void_live.sh, for a vfat needs a block device and root.
 #
-# Not root: the build in a user namespace, its other ids this user's
-# subordinate ones (/etc/subuid).  The host's /etc is read, never
-# written.
+# The build in a mount namespace of its own, a build range of the
+# test's (scrotwmos-build at 100000) bound over /etc/subuid and
+# /etc/subgid.  Not root: in a user namespace too, its ids from 100000
+# this user's subordinate ones, which the build's own namespace maps;
+# the seed's runs map this user's subordinate ids from 1.  The host's
+# /etc is read, never written.
 #
 # usage: sh test_vm_image_void.sh <swmtool> <vm_seed>
 
@@ -40,7 +43,7 @@ SWMTOOL="${1:?usage: test_vm_image_void.sh <swmtool> <vm_seed>}"
 VM_SEED="${2:?usage: test_vm_image_void.sh <swmtool> <vm_seed>}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=21
+PLAN=22
 GRUB=/usr/lib/grub/i386-pc
 KVER=9.9.9_1
 
@@ -50,19 +53,38 @@ for _c in xbps-create xbps-rindex xbps-install sfdisk mke2fs debugfs \
 done
 [ -f "$GRUB/boot.img" ] || skip "no $GRUB"
 ls /var/db/xbps/keys/*.plist > /dev/null 2>&1 || skip "no xbps keys"
+[ -f /etc/subuid ] && [ -f /etc/subgid ] || skip "no /etc/subuid, subgid"
 
+# sub FILE: this user's first range in FILE, "start count".
+sub() {
+	sed -n "s/^$(id -un):\([0-9]*\):\([0-9]*\)$/\1 \2/p" "$1" | head -1
+}
 W=$(mktemp -d "${TMPDIR:-/var/tmp}/vmimg.XXXXXX")
 NS=
+BNS="unshare --mount"
 if [ "$(id -u)" != 0 ]; then
-	_s=$(sed -n "s/^$(id -un):\([0-9]*\):\([0-9]*\)$/\1 \2/p" \
-	    /etc/subuid | head -1)
-	[ -n "$_s" ] || { rmdir "$W"; skip "no /etc/subuid range"; }
-	set -- $_s
-	_n=$(($2 < 65535 ? $2 : 65535))
-	NS="unshare --map-root-user --map-users=$1,1,$_n \
-	    --map-groups=$1,1,$_n"
+	_u=$(sub /etc/subuid) _g=$(sub /etc/subgid)
+	[ -n "$_u" ] && [ -n "$_g" ] ||
+	    { rmdir "$W"; skip "no /etc/subuid, subgid range"; }
+	set -- $_u $_g
+	[ "$2" -ge 65536 ] && [ "$4" -ge 65536 ] ||
+	    { rmdir "$W"; skip "a subordinate range of under 65536 ids"; }
+	NS="unshare --map-root-user --map-users=$1,1,65535 \
+	    --map-groups=$3,1,65535"
+	BNS="unshare --map-root-user --map-users=$1,100000,65536 \
+	    --map-groups=$3,100000,65536 --mount"
 fi
 trap '$NS rm -rf "$W"' EXIT
+# The range's root reaches the images dir and the repo as any other.
+chmod 755 "$W"
+echo scrotwmos-build:100000:65536 > "$W/subuid"
+cp "$W/subuid" "$W/subgid"
+# build: swmtool vm image build void, the test's range over the host's.
+build() {
+	$BNS sh -c 'mount --bind "$1/subuid" /etc/subuid &&
+	    mount --bind "$1/subgid" /etc/subgid && shift && exec "$@"' sh \
+	    "$W" "$SWMTOOL" vm image build void --repo "$W/repo" --dir "$I"
+}
 trap 'exit 1' INT TERM HUP
 
 # pkg <name> [<dir>]: a package of dir (none: of nothing) into the repo.
@@ -94,16 +116,14 @@ for _p in base-minimal linux openssh dhcpcd opendoas openntpd \
     e2fsprogs acpid; do
 	pkg "$_p"
 done
-# The tools': grub-mkimage and its modules, qemu-img; base-files their
-# libraries and loader in usr/lib, linked from lib and lib64 as Void's.
-mkdir -p "$W/d/grub/usr/bin" "$W/d/qemu-img/usr/bin" \
-    "$W/d/base-files/usr/lib"
+# The tools': grub-mkimage and its modules; base-files its libraries
+# and loader in usr/lib, linked from lib and lib64 as Void's.
+mkdir -p "$W/d/grub/usr/bin" "$W/d/base-files/usr/lib"
 cp "$(command -v grub-mkimage)" "$W/d/grub/usr/bin/grub-mkimage"
-cp "$(command -v qemu-img)" "$W/d/qemu-img/usr/bin/qemu-img"
 for _f in "$GRUB"/*.mod "$GRUB"/*.img "$GRUB"/*.lst; do
 	put "$W/d/grub" "$_f"
 done
-ldd "$W/d/grub/usr/bin/grub-mkimage" "$W/d/qemu-img/usr/bin/qemu-img" |
+ldd "$W/d/grub/usr/bin/grub-mkimage" |
     sed -n 's/^[[:space:]]*\([^ ]*\) => \(\/[^ ]*\) .*/\1 \2/p' | sort -u |
     while read -r _n _p; do
 	cp -L "$_p" "$W/d/base-files/usr/lib/${_n##*/}"
@@ -111,20 +131,20 @@ done
 ln -s usr/lib "$W/d/base-files/lib"
 ln -s usr/lib "$W/d/base-files/lib64"
 ln -s lib "$W/d/base-files/usr/lib64"
-for _p in base-files grub qemu-img; do
+for _p in base-files grub; do
 	pkg "$_p"
 done
 xbps-rindex -a "$W"/repo/*.xbps > /dev/null 2>&1 || fail "xbps-rindex"
 
 # The build.
 I=$W/images
-$NS "$SWMTOOL" vm image build void --repo "$W/repo" --dir "$I" \
-    > "$W/build.out" 2>&1
+build > "$W/build.out" 2>&1
 _rc=$?
 IMG=$(ls "$I"/void-*.qcow2 2>/dev/null)
 N=$(basename "${IMG%.qcow2}" 2>/dev/null)
 [ $_rc = 0 ] && [ -n "$IMG" ] && [ -f "$I/$N.log" ] &&
-    grep -q "^\[7/7\] Converting disk" "$W/build.out" &&
+    grep -q "^\[7/8\] Converting disk" "$W/build.out" &&
+    grep -q "^\[8/8\] Writing $N.qcow2" "$W/build.out" &&
     pass "build: done, its steps counted" ||
     fail "build: $_rc" "$(tail -5 "$W/build.out"; tail -5 "$I"/*.log)"
 case $N in void-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9])
@@ -146,7 +166,8 @@ grep -qx "  - virtio-rng-pci" "$I/$N.yaml" &&
     sed -n 's/^file format: //p')" = qcow2 ] &&
     [ "$(du -k "$IMG" | cut -f1)" -lt 65536 ] &&
     pass "qcow2, sparse: an 8G disk in little" || fail "qcow2"
-[ ! -e "$I/.$N.build" ] && pass "no build left" || fail "build left"
+[ -z "$(ls -d "$I/.$N".* 2>/dev/null)" ] && pass "no build left" ||
+    fail "build left"
 
 # The disk read back: raw, its table, the MBR, the gap, the ext4.
 qemu-img convert -O raw "$IMG" "$W/raw" 2>/dev/null
@@ -207,9 +228,12 @@ dbg "cat /etc/doas.conf" | grep -qx "permit persist :wheel" &&
     dbg "cat /etc/sv/sshd/conf" | grep -q /run/swmseed/done &&
     pass "doas: wheel's, its password; sshd: keys alone, after the seed" ||
     fail "doas, sshd"
-$NS "$SWMTOOL" vm image build void --repo "$W/repo" --dir "$I" \
-    > "$W/again.out" 2>&1 && fail "a second build the same day" ||
-    { grep -q "there already" "$W/again.out" &&
+dbg "stat /etc/passwd" | grep -Eq "User: +0 +Group: +0 " &&
+    dbg "stat /boot/grub/grub.cfg" | grep -Eq "User: +0 +Group: +0 " &&
+    pass "owners: root, as the build's namespace saw them" ||
+    fail "owners" "$(dbg 'stat /etc/passwd')"
+build > "$W/again.out" 2>&1 && fail "a second build the same day" ||
+    { grep -q "there; a new version is a new name" "$W/again.out" &&
     pass "a second the same day: refused" ||
     fail "again" "$(cat "$W/again.out")"; }
 

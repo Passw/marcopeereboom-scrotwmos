@@ -62,7 +62,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_ga
 	$(B)/test_guru_set \
 	$(B)/test_conflex $(B)/test_answer \
 	$(B)/test_plan \
-	$(B)/test_disk $(B)/test_execute $(B)/test_vm_conf $(B)/test_vm_addr $(B)/test_vm_top $(B)/test_vm_deps $(B)/test_vm_image_fedora $(B)/test_vm_build $(B)/test_vm_image_openbsd $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
+	$(B)/test_disk $(B)/test_execute $(B)/test_vm_conf $(B)/test_vm_addr $(B)/test_vm_top $(B)/test_vm_deps $(B)/test_vm_image_fedora $(B)/test_vm_build $(B)/test_vm_range $(B)/test_vm_ns $(B)/test_vm_image_openbsd $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
 	$(B)/test_media_done $(B)/test_tpm2
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_dom0_floor $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_netfw $(B)/test_net_wifi $(B)/test_mon_wifi $(B)/test_gpu_top $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_qz $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
@@ -358,6 +358,23 @@ $(B)/test_vm_deps: ../installer/vm_deps.c ../lib/libsession/beneath.c \
     ../installer/vm.h ../lib/libsession/beneath.h $(BUILDDIR)/installer/swmtool
 $(B)/test_vm_deps: private CFLAGS += -D_GNU_SOURCE $(UBSAN) \
     -DSWMTOOL=\"$(abspath $(BUILDDIR))/installer/swmtool\"
+
+# The build range (VM_RANGE): vm_range_scan (vm_deps.c) on fixture words,
+# its laying by swmtool fill byol-vm-user on a sandbox root, and swmtool's
+# refusal of none, or a bad one, bound over /etc/subuid and /etc/subgid.
+$(B)/test_vm_range: ../installer/vm_deps.c ../lib/libsession/beneath.c \
+    ../installer/vm.h ../lib/libsession/beneath.h $(BUILDDIR)/installer/swmtool
+$(B)/test_vm_range: private CFLAGS += -D_GNU_SOURCE $(UBSAN) \
+    -DSWMTOOL=\"$(abspath $(BUILDDIR))/installer/swmtool\"
+
+# The build range's work for real (vm_range.c under vmb_build), the test
+# again as root of a user and mount namespace of its own: its maps, ids,
+# no tty, Landlock's hold on its writes; ids not mapped, refused.
+$(B)/test_vm_ns: ../installer/vm_range.c ../installer/vm_image_fedora.c \
+    ../installer/vm_recipe.c ../installer/vm_deps.c ../installer/vm_net.c \
+    ../lib/libsession/sysfs.c ../lib/libsession/beneath.c $(VM_FILES_C) \
+    ../lib/libcompat/rw.c ../lib/libdigest/sha256.c ../installer/vm.h
+$(B)/test_vm_ns: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 
 # The keys.wrap boot-crypto core, against libkeys (OpenBSD crypto).
 $(B)/test_keys: $(LIBKEYS)
@@ -702,7 +719,7 @@ APPLIANCE_SIG = ../lib/libsignify/verify.c \
 	sc25519.o mod_ge25519.o mod_ed25519.o sha512.o) \
 	-Wl,-Bstatic -lzstd -Wl,-Bdynamic
 APPLIANCE_TEST_KEY = $(APPLIANCE_KEY) -DAPPLIANCE_RELEASE_PK_IS_TEST
-APPLIANCE_SRCS = ../installer/appliance.c ../installer/fill.c ../installer/kernels.c ../installer/upgrade.c ../installer/provision.c ../installer/execute.c ../installer/answer.c ../installer/plan.c ../installer/plan_gen.c ../installer/disk.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c
+APPLIANCE_SRCS = ../installer/appliance.c ../installer/fill.c ../installer/vm_deps.c ../installer/kernels.c ../installer/upgrade.c ../installer/provision.c ../installer/execute.c ../installer/answer.c ../installer/plan.c ../installer/plan_gen.c ../installer/disk.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c
 $(B)/test_appliance: private cmd_cc = $(CC) $(CFLAGS) $(TA_LEG_NAMES) $(APPLIANCE_TEST_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) $(TA_MAP) -o $@ test_appliance.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
 $(B)/test_appliance: test_appliance.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h place_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B) $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin $(B)/keys_open_disk swmtool-test swmtool-nokey
 	$(call if_changed,cc)
@@ -2075,6 +2092,8 @@ SUITES = test_tally \
 	test_vm_deps \
 	test_vm_image_fedora \
 	test_vm_build \
+	test_vm_range \
+	test_vm_ns \
 	test_vm_seed_fedora \
 	test_vm_image_openbsd \
 	test_vm_seed_openbsd \
@@ -2457,6 +2476,18 @@ $(OK)/test_vm_addr: $(B)/test_vm_addr | $(OK)
 $(OK)/test_vm_deps: $(B)/test_vm_deps | $(OK)
 	@echo "=== Running swmtool vm's host check (root, programs, packages, dirs) ==="
 	@$(B)/test_vm_deps
+	@echo ""
+	@touch $@
+
+$(OK)/test_vm_range: $(B)/test_vm_range | $(OK)
+	@echo "=== Running swmtool vm's build range (subuid, subgid: scan, fill, refusal) ==="
+	@$(B)/test_vm_range
+	@echo ""
+	@touch $@
+
+$(OK)/test_vm_ns: $(B)/test_vm_ns | $(OK)
+	@echo "=== Running swmtool vm's build range for real (maps, ids, no tty, Landlock, no map) ==="
+	@$(B)/test_vm_ns
 	@echo ""
 	@touch $@
 

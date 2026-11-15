@@ -43,12 +43,14 @@
 #include "lib/libsession/beneath.h"
 
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -115,29 +117,78 @@ vmb_spawn(const char *const argv[], int in, int out)
 int
 vmb_wait(pid_t pid, const char *what, int timeout_s)
 {
-	time_t	end = time(NULL) + timeout_s, kill_at = 0;
-	pid_t	w;
 	int	st;
 
+	return (vmb_reap(pid, what, timeout_s, SIGTERM, VMB_KILL_S,
+	    &st) == 0 && WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+}
+
+int
+vmb_reap(pid_t pid, const char *what, int timeout_s, int sig, int kill_s,
+    int *st)
+{
+	struct timespec	 ts, *tp;
+	struct pollfd	 p;
+	sigset_t	 hold, old;
+	time_t		 now, at, end = 0, kill_at = 0;
+	pid_t		 w;
+	int		 sent = 0;
+
+	if (timeout_s > 0)
+		end = time(NULL) + timeout_s;
+	(void)sigemptyset(&hold);
+	(void)sigaddset(&hold, SIGINT);
+	(void)sigaddset(&hold, SIGTERM);
+	(void)sigaddset(&hold, SIGHUP);
+	(void)sigprocmask(SIG_BLOCK, &hold, &old);
+	if ((p.fd = (int)syscall(SYS_pidfd_open, pid, 0)) < 0) {
+		warn("pidfd_open");
+		goto fail;
+	}
+	p.events = POLLIN;
 	for (;;) {
-		if ((w = waitpid(pid, &st, WNOHANG)) == pid)
+		now = time(NULL);
+		if (!sent && (vmb_quit || (end != 0 && now >= end))) {
+			if (what != NULL)
+				warnx("%s: %s", what, vmb_quit ? "stopped" :
+				    "timed out");
+			(void)kill(pid, sig);
+			sent = 1;
+			if (kill_s > 0)
+				kill_at = now + kill_s;
+		} else if (kill_at != 0 && now >= kill_at) {
+			(void)kill(pid, SIGKILL);
+			kill_at = 0;
+		}
+		at = sent ? kill_at : end;
+		tp = NULL;
+		if (at != 0) {
+			ts.tv_sec = at > now ? at - now : 0;
+			ts.tv_nsec = 0;
+			tp = &ts;
+		}
+		if (ppoll(&p, 1, tp, &old) < 0 && errno != EINTR) {
+			warn("ppoll");
+			goto fail;
+		}
+		if ((w = waitpid(pid, st, WNOHANG)) == pid)
 			break;
 		if (w < 0 && errno != EINTR) {
 			warn("waitpid");
-			return (-1);
+			goto fail;
 		}
-		if (kill_at == 0 && (vmb_quit || time(NULL) >= end)) {
-			warnx("%s: %s", what, vmb_quit ? "stopped" :
-			    "timed out");
-			(void)kill(pid, SIGTERM);
-			kill_at = time(NULL) + VMB_KILL_S;
-		} else if (kill_at != 0 && time(NULL) >= kill_at)
-			(void)kill(pid, SIGKILL);
-		(void)usleep(200000);
 	}
-	if (kill_at != 0)
-		return (-1);
-	return (WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+	(void)close(p.fd);
+	(void)sigprocmask(SIG_SETMASK, &old, NULL);
+	return (sent);
+fail:
+	(void)kill(pid, SIGKILL);
+	while (waitpid(pid, st, 0) < 0 && errno == EINTR)
+		;
+	if (p.fd >= 0)
+		(void)close(p.fd);
+	(void)sigprocmask(SIG_SETMASK, &old, NULL);
+	return (-1);
 }
 
 int
@@ -355,7 +406,7 @@ work(const void *arg, const char *w, const char *self)
  * file in w (wfd, root's again) taken by its fd, never by its name: a
  * regular file of one link (never another's file, a world-writable one
  * hard linked in), then root's when root builds, then mode, then still
- * of one link (one made while it was the vm user's is caught after the
+ * of one link (one made while it was the work's is caught after the
  * chown, when no more can be made).  A symlink or a hard link the work
  * left is refused, never followed.  The fd, read-only, into *fdp when
  * fdp is not NULL.  0, 1 when it is not there, or -1 said.
@@ -389,7 +440,7 @@ vmb_own(int wfd, const char *file, int root, mode_t mode, int *fdp)
 }
 
 int
-vmb_build(const char *name, const char *dir_arg, int steps,
+vmb_build(const char *name, const char *dir_arg, int steps, enum vmb_as as,
     int (*fn)(const void *, const char *, const char *), const void *arg,
     const char *yaml)
 {
@@ -401,10 +452,11 @@ vmb_build(const char *name, const char *dir_arg, int steps,
 	pid_t			 pid;
 	uid_t			 uid = 0;
 	gid_t			 gid = 0;
-	int			 root = geteuid() == 0, st, sent = 0, rc = 1;
+	int			 root = geteuid() == 0, st, rc = 1;
 	int			 wfd = -1, dfd = -1;
 
-	if (root && vm_user(&uid, &gid) != 0)
+	if (root && (as == VMB_RANGE ? vm_range(&uid, &gid) :
+	    vm_user(&uid, &gid)) != 0)
 		return (1);
 	if (vm_mkdir(dir_arg) != 0)
 		return (1);
@@ -452,27 +504,21 @@ vmb_build(const char *name, const char *dir_arg, int steps,
 		warn("fork");
 		goto out;
 	}
+	/* The work in a session of its own: no controlling tty. */
 	if (pid == 0) {
-		if (root && vm_become(uid, gid) != 0)
+		if (setsid() < 0 || (root && (as == VMB_RANGE ?
+		    vm_become_range(uid, gid, w) : vm_become(uid, gid)) != 0))
 			_exit(1);
 		_exit(fn(arg, w, self));
 	}
 	/* A signal to this one alone goes on to the work. */
-	while (waitpid(pid, &st, 0) < 0) {
-		if (errno != EINTR) {
-			warn("waitpid");
-			goto out;
-		}
-		if (vmb_quit && !sent) {
-			(void)kill(pid, SIGTERM);
-			sent = 1;
-		}
-	}
+	if (vmb_reap(pid, NULL, 0, SIGTERM, 0, &st) < 0)
+		goto out;
 	rc = !WIFEXITED(st) || WEXITSTATUS(st) != 0;
 	/*
-	 * w back to root before anything in it is touched: the vm user
-	 * owned it, and any of its processes (a VM's qemu among them) could
-	 * have left a link where the log or the disk should be.
+	 * w back to root before anything in it is touched: the work's
+	 * user owned it, and any of its processes (a VM's qemu among them)
+	 * could have left a link where the log or the disk should be.
 	 */
 	if ((wfd = open(w, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0 || (root && (fchown(wfd, 0, 0) != 0 ||
@@ -514,7 +560,7 @@ out:
 		(void)close(dfd);
 	if (wfd >= 0)
 		(void)close(wfd);
-	/* By fd, no link followed: w's directories were the vm user's. */
+	/* By fd, no link followed: w's directories were the work's. */
 	if (remove_beneath(AT_FDCWD, w) != 0)
 		warn("%s", w);
 	if (rc == 0)
@@ -546,7 +592,7 @@ vm_image_build_fedora(int argc, char **argv)
 		warnx("yaml: no memory");
 		return (1);
 	}
-	rc = vmb_build(r->name, dir, VMB_STEPS, work, r, y);
+	rc = vmb_build(r->name, dir, VMB_STEPS, VMB_VM_USER, work, r, y);
 	free(y);
 	return (rc);
 }

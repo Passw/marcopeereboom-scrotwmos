@@ -621,7 +621,7 @@ vm_image_build_openbsd(int argc, char **argv)
 		warnx("yaml: no memory");
 		return (1);
 	}
-	rc = vmb_build(VMO_NAME, dir, VMO_STEPS, work, &fw, y);
+	rc = vmb_build(VMO_NAME, dir, VMO_STEPS, VMB_VM_USER, work, &fw, y);
 	free(y);
 	return (rc);
 }
