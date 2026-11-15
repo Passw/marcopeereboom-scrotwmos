@@ -19,10 +19,12 @@
 # directory holding the TEST kernel key is refused, and so is the TEST
 # kernel key named with no TEST build; a secret key that is not the
 # public half's signs nothing; an index and a blob signed by another key
-# are signed again; a goal that signs a kernel stops with no RELEASE_KEY,
-# and a check goal takes the TEST kernel key; make media and make
-# install-media stop with no RELEASE_KEY, and the appliance's proofs make
-# TEST media unasked, their kernels under the TEST kernel key.  On fake
+# are signed again, and a warm tree with no pin made whole; check-root
+# needs the backup VM's blob, and its stamps the index's signature; a
+# goal that signs a kernel stops with no RELEASE_KEY, and a check goal
+# takes the TEST kernel key; make media and make install-media stop with
+# no RELEASE_KEY, and the appliance's proofs make TEST media unasked,
+# their kernels under the TEST kernel key.  On fake
 # blobs, in a directory of its own, with its own pin: no kernel is built
 # and the tree's pin is not touched.
 #
@@ -30,7 +32,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=15
+PLAN=18
 unset MAKEFLAGS MFLAGS RELEASE_KEY KERNEL_KEY_DEFAULT KERNEL_PUB KERNEL_SEC
 
 TPUB=$ROOT/regress/signify/test-kernel.pub
@@ -122,6 +124,47 @@ tmake b2.log $DIRKEY $BLOB &&
     -x "$W/k/Image-fake-$KVER.sig" && cmp -s "$W/kd/kernel.pub" "$W/pin" &&
     pass "a key change re-signs the blob and moves the pin" ||
     { cat "$W/b2.log"; fail "a key change kept the blob's signature"; }
+
+# A warm tree, built before the pin was made from the kernel key: no pin,
+# the blob and the index signed by another key, the flavor's stamp newer
+# than both.  The pin is made, the blob signed again, the index line
+# written and signed again, the stamp touched.  The blob and its config
+# are taken as made (-o), so no kernel is built.
+mkdir -p "$W/w/obj/fake"
+cp "$W/k/Image-fake-$KVER" "$W/w/"
+: > "$W/w/obj/fake/.config"
+signify -S -s "$W/ks/kernel.sec" -m "$W/w/Image-fake-$KVER" \
+    -x "$W/w/Image-fake-$KVER.sig"
+echo "fake $KVER $(sha256sum "$W/w/Image-fake-$KVER" | cut -d' ' -f1)" \
+    "Image-fake-$KVER" > "$W/w/index"
+signify -S -s "$W/ks/kernel.sec" -m "$W/w/index" -x "$W/w/index.sig"
+touch "$W/w/.indexed-fake"
+tmake wh.log -n RELEASE_KEY=test KOUT="$W/w" KPIN="$W/w/pin" \
+    -o "$W/w/Image-fake-$KVER" -o "$W/w/obj/fake/.config" \
+    "$W/w/.indexed-fake"
+grep -q "cp $TPUB $W/w/pin" "$W/wh.log" &&
+    grep -q "\-x $W/w/Image-fake-$KVER.sig.new" "$W/wh.log" &&
+    grep -q "i=$W/w/index;.*-x \$i.sig.new" "$W/wh.log" &&
+    grep -q "^touch $W/w/.indexed-fake" "$W/wh.log" &&
+    pass "a warm tree: the pin made, the blob and the index signed again" ||
+    { cat "$W/wh.log"; fail "a warm tree kept its pin, blob or index"; }
+
+# check-root boots the backup VM (test_appliance's place leg): its blob,
+# signed and indexed under the kernel key, is one of its needs.
+tmake cr.log "--eval=kk-cr: ; @echo \$(check-root.needs)" kk-cr &&
+    grep -q "/.indexed-backup" "$W/cr.log" &&
+    pass "check-root needs the backup VM's signed, indexed blob" ||
+    { cat "$W/cr.log"; fail "check-root does not need the backup blob"; }
+# And its stamps hold to the index's signature: one signed again under
+# a new key runs the suites that resolve it again.
+mkdir -p "$W/bd/kernel"
+: > "$W/bd/kernel/index"
+: > "$W/bd/kernel/index.sig"
+(cd "$ROOT/regress" && make -s BUILDDIR="$W/bd" \
+    "--eval=kk-ta: ; @echo \$(TA_ROOT_IN)" kk-ta) > "$W/ta.log" 2>&1 &&
+    grep -q "$W/bd/kernel/index.sig" "$W/ta.log" &&
+    pass "test_appliance's root stamps hold to the index's signature" ||
+    { cat "$W/ta.log"; fail "the root stamps miss the index's signature"; }
 
 # No default signs a kernel: make kernel names its key.  A check goal
 # takes the TEST kernel key for the kernels it builds.

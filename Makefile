@@ -202,9 +202,11 @@ check-ns.needs = libbus libsession libcompat
 check-seat.needs = swm-wl libsession libcompat
 
 # The musl dom0 swm-wl and swm-vmm the dom0 legs run are built in their
-# root (musl-dom0).
+# root (musl-dom0).  test_appliance's place leg boots the backup VM
+# (BACKUP_VM): its blob signed and indexed under the kernel key, and the
+# pin, made again when the key changes.
 check-root.needs = libswm libbus libsession libcompat libkeys agent \
-    swm-ntp swm-wl scrotwmd swmtool musl-dom0
+    swm-ntp swm-wl scrotwmd swmtool musl-dom0 $(BACKUP_VM)
 
 # The guest agent: scrotwmd, static, linked in the musl root against
 # the dom0 prefix (the musl root section, below).  The blob and
@@ -861,7 +863,7 @@ GFXVM_MAX = 42227609
 # A growth past it is read before the number moves.
 SCREEN_MAX = 18996736
 $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
-    $(KOBJ)/%/.config
+    $(KOBJ)/%/.config scripts/kernel-verify.sh
 	rm -f $@
 	@case $* in guest-std|netvm|backup) n=$$(wc -c < $<); \
 	    [ "$$n" -le $(GUEST_STD_MAX) ] || { echo "kernel: $* is $$n" \
@@ -915,8 +917,8 @@ vmm: $(VMM_BIN)
 
 # The backup VM on its signed image: a place's copies over its bus
 # (regress/test_backup_vm.c).  KVM, as the build user.
-check-backup-vm.needs = libcompat libsession libkeys vmm swm-backup swmtool \
-    $(call KDONE,backup)
+BACKUP_VM = vmm swm-backup $(call KDONE,backup)
+check-backup-vm.needs = libcompat libsession libkeys swmtool $(BACKUP_VM)
 
 # Time travel over 92 simulated days (regress/test_months.c): some
 # six hours unpaced, so not in check-all; a test box's nightly, named in

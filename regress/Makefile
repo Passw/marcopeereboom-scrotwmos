@@ -3691,6 +3691,11 @@ ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vn
 ROOT_OKS = $(addprefix $(ROOT_OK)/,$(ROOT_SUITES))
 $(ROOT_OK):
 	mkdir -p $@
+# The built tree's signed kernels as the launcher reads them (kernel_blob.c):
+# the index, its signature and the pin, and swm-vmm.  A suite that resolves
+# or boots them runs again when a make signs them again, under a new key.
+KERNEL_TREE = $(wildcard $(BUILDDIR)/kernel/index $(BUILDDIR)/kernel/index.sig \
+    ../kernel/keys/kernel.pub $(BUILDDIR)/vmm/swm-vmm)
 check-root: $(ROOT_OKS)
 # The installer's sub-make makes these; it touches neither when it is
 # up to date, so a stamp on them reruns only on a new binary.
@@ -3736,8 +3741,7 @@ $(ROOT_OK)/test_disk: $(B)/runbox $(B)/test_disk | $(ROOT_OK)
 	@touch $@
 
 $(ROOT_OK)/test_session: $(B)/runbox $(B)/test_session $(B)/ignore_term \
-    $(B)/vmjail_probe $(B)/gfxjail_probe \
-    $(wildcard $(BUILDDIR)/kernel/index $(BUILDDIR)/vmm/swm-vmm) | $(ROOT_OK)
+    $(B)/vmjail_probe $(B)/gfxjail_probe $(KERNEL_TREE) | $(ROOT_OK)
 	@echo "=== Running session unit tests as root ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_session
 	@echo ""
@@ -3884,8 +3888,7 @@ $(ROOT_OK)/test_provision: $(B)/runbox $(B)/test_provision $(B)/swmtool-test \
 # Each leg its own stamp, FAIL_ON_SKIP each: a leg that skips fails, and
 # with it check-root, as a skip in the whole run did.
 TA_ROOT_IN = $(B)/runbox $(TA_IN) $(B)/keys_open_disk $(B)/swmtool-test \
-    $(B)/swmtool-nokey \
-    $(wildcard $(BUILDDIR)/kernel/index $(BUILDDIR)/vmm/swm-vmm)
+    $(B)/swmtool-nokey $(KERNEL_TREE)
 TA_ROOT_OKS = $(TA_LEGS_ALL:%=$(ROOT_OK)/test_appliance-%)
 $(ROOT_OK)/test_appliance: $(TA_ROOT_OKS)
 	@touch $@

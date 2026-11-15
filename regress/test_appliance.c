@@ -1410,9 +1410,9 @@ byol_sessions_lay(const char *conf, const struct install_answer *ans)
 	return (rc);
 }
 
-/* dir/<log>, printed, for a failure's reader. */
+/* dir/<log>'s last max bytes, printed, for a failure's reader. */
 static void
-show_log(const char *log)
+show_tail(const char *log, size_t max)
 {
 	uint8_t	*got;
 	size_t	 len;
@@ -1420,9 +1420,17 @@ show_log(const char *log)
 
 	at(log, p, sizeof(p));
 	if ((got = slurp(p, &len)) != NULL) {
-		printf("\n--- %s:\n%s", log, (char *)got);
+		printf("\n--- %s:\n%s", log,
+		    (char *)got + (len > max ? len - max : 0));
 		free(got);
 	}
+}
+
+/* dir/<log>, printed, for a failure's reader. */
+static void
+show_log(const char *log)
+{
+	show_tail(log, SIZE_MAX);
 }
 
 /* Is dir/<rel> of type (S_IFDIR, S_IFREG, S_IFLNK), never followed? */
@@ -4439,6 +4447,9 @@ phrase_legs(const char *espdev, const char *pf,
 	return (ok ? 0 : -1);
 }
 
+/* The end of the backup VM's console a failed place leg prints. */
+#define PLACE_VM_TAIL	4096
+
 static int
 place_legs(const char *espdev, const char *pf, const char *store,
     const uint8_t master[KEYS_MASTER_LEN],
@@ -4491,8 +4502,12 @@ place_legs(const char *espdev, const char *pf, const char *store,
 	av[12] = img;
 	av[13] = (char *)"backups";
 	av[14] = NULL;
-	ok = ok && run_log("lp11", NULL, NULL, av) == 0 &&
-	    logged("lp11", "place: made at usb:") &&
+	/* The first to boot the backup VM: why it did not, swmtool's. */
+	if (ok && run_log("lp11", NULL, NULL, av) != 0) {
+		show_log("lp11");
+		ok = 0;
+	}
+	ok = ok && logged("lp11", "place: made at usb:") &&
 	    logged("lp11", "run swmtool place phrase there");
 	av[2] = (char *)"show";
 	av[12] = NULL;
@@ -4648,6 +4663,9 @@ place_legs(const char *espdev, const char *pf, const char *store,
 		    open_run("lp17", espdev, pf, "close", users[0], "",
 		    0) == 0 && stat("/mnt/marco", &sb) != 0;
 	}
+	/* The backup VM's console, every boot's (--vmlog), its end. */
+	if (!ok)
+		show_tail("place.vm", PLACE_VM_TAIL);
 	(void)unlink(img);
 	(void)unlink(proto);
 	if (sfd >= 0)
