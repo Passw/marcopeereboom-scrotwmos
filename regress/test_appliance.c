@@ -7313,7 +7313,7 @@ dev_sys(const char *name, int shared, char *d, size_t cap)
 	(void)snprintf(p, sizeof(p), "%s/class/dmi/id", d);
 	(void)mkdirs(p, 0755);
 	(void)snprintf(p, sizeof(p), "%s/class/dmi/id/product_uuid", d);
-	puts_to(p, "4c4c4544-0042-3510-8051-b4c04f4e3432\n", 0644);
+	puts_to(p, "12345678-90ab-4cde-8f01-23456789abcd\n", 0644);
 }
 
 /* appliance_approvals with its refusal's words kept off the screen. */

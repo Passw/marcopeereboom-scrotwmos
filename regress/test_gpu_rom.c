@@ -357,8 +357,8 @@ box_ident_cases(int dfd)
 		"00000000-0000-0000-0000-000000000000",
 		"FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
 		"03000200-0400-0500-0006-000700080009",
-		"4c4c4544-0042",
-		"4c4c4544-0042-4810-8052-b4c04f4d3g32",
+		"12345678-90ab",
+		"12345678-90ab-4cde-8f01-23456789abcg",
 		"",
 	};
 	static const char *const	 badser[] = {
@@ -367,7 +367,7 @@ box_ident_cases(int dfd)
 		"None", "   ", "", "00000000", "XXXXXXXX",
 	};
 	static const char		 good[] =
-					    "4C4C4544-0042-4810-8052-B4C04F4D3532";
+					    "12345678-90AB-4CDE-8F01-23456789ABCD";
 	uint8_t				 a[GPU_ROM_SHA], b[GPU_ROM_SHA];
 	size_t				 i;
 
@@ -377,7 +377,7 @@ box_ident_cases(int dfd)
 	    "then not counted");
 	for (i = 0; i < sizeof(baduuid) / sizeof(baduuid[0]); i++)
 		tally_check(box_with(dfd, baduuid[i], NULL, "NUC", a) == -1 &&
-		    box_with(dfd, baduuid[i], "BTNH84300A1F", "NUC", b) == 0,
+		    box_with(dfd, baduuid[i], "SERIAL000042", "NUC", b) == 0,
 		    "the box: uuid \"%s\" a placeholder: none; the serial "
 		    "then", baduuid[i]);
 	for (i = 0; i < sizeof(badser) / sizeof(badser[0]); i++)

@@ -14,7 +14,7 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# vfio_start.sh -- step 19's M4 and M6 on an Ada card
+# vfio_start.sh -- VFIO's M4 and M6 on a Meteor Lake laptop's Ada
 # (doc/design-vm-vfio.md, "The measure"), as root, on Void's kernel.
 # M4, read before the card is taken: its root port's slot, AER, DPC and
 # Root Control; the boot's _OSC lines; vfio's allow_unsafe_interrupts; an

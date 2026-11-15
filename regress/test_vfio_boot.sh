@@ -72,7 +72,7 @@
 #
 # Needs QEMU, nested KVM, cpio, cksum, a static libc, swm-vmm (make vmm)
 # and its census build (make check-vfio builds it).  Compiles two kernels
-# (minutes); not in check-all.  Runs on a test box, with the owner
+# (minutes); not in check-all.  Runs on a Rocket Lake desktop, and on a Meteor Lake laptop with the owner
 # told first.
 #
 # usage: sh regress/test_vfio_boot.sh <kernel source> <out dir> <build dir>

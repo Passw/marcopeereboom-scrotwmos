@@ -44,7 +44,7 @@ cd "$FW"
 # declared iwlwifi-<mac>-<step>-<rf>-<step>-c<core>.ucode is its family;
 # of it, for each MAC stepping, the highest core no higher than the
 # declared one, and the .pnvm (iwlwifi asks the card's own stepping from
-# its highest core down and loads the first it finds; a BE200 is
+# its highest core down and loads the first it finds; a Meteor Lake laptop's BE200 is
 # b0, c101 to c106 in Void's package, a0 c107 declared: c106 is kept).
 sed -n 's/^\(iwlwifi-[a-z0-9]*-\)[a-z0-9][a-z0-9]\(-.*\)-c\([0-9][0-9]*\)\.ucode$/\1 \2 \3/p' \
     "$T" > "$T.fam"

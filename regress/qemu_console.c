@@ -141,7 +141,7 @@
  * gates as metal's.  With --viommu, the vIOMMU caches its entries
  * (caching-mode=on), which qemu requires of a host device behind it, and
  * --aw-bits N makes its address width N, no wider than the host IOMMU's,
- * or qemu refuses the device (often 39).
+ * or qemu refuses the device (39 on a Rocket Lake desktop).
  *
  * --tpm SOCK: a TPM 2.0 on the CRB interface, qemu's emulator device fed
  * by the swtpm listening on the unix socket SOCK (swtpm socket --tpm2

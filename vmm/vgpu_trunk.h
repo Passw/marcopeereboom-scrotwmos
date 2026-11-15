@@ -258,7 +258,7 @@ vgt_client_type(uint32_t type)
 /*
  * A port's byte bucket, port to trunk (decision 20): the trunk's own
  * saturated rate, so one client alone never waits on it, and a burst
- * of 16 ms of it.  Measured on an Intel Core Ultra 7 165H (Linux
+ * of 16 ms of it.  Measured on an Intel Core Ultra 7 165H (, Linux
  * 7.2.10 host, guest-std 7.2.9) with the bucket off,
  * regress/trunk_bench's fair leg (test_vm_trunk.sh): four ports
  * flooding SUBMIT pieces moved 2940 MB/s in all.  The measure sets it again

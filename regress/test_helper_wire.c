@@ -212,10 +212,10 @@ test_full_config(void)
 	in.vm_vcpus = 6;
 
 	/* Mounts. */
-	in.mounts[0].src = "/home/user/code";
+	in.mounts[0].src = "/home/alice/code";
 	in.mounts[0].dst = "/home/user/code";
 	in.mounts[0].flags = SESSION_MOUNT_RW;
-	in.mounts[1].src = "/home/user/.ssh";
+	in.mounts[1].src = "/home/alice/.ssh";
 	in.mounts[1].dst = "/home/user/.ssh";
 	in.mounts[1].flags = SESSION_MOUNT_RO;
 	in.nmounts = 2;
@@ -262,10 +262,10 @@ test_full_config(void)
 	ASSERT(out.vm_vcpus == 6, "vm_vcpus");
 
 	ASSERT(out.nmounts == 2, "nmounts");
-	ASSERT_STR(out.mounts[0].src, "/home/user/code", "mount[0].src");
+	ASSERT_STR(out.mounts[0].src, "/home/alice/code", "mount[0].src");
 	ASSERT_STR(out.mounts[0].dst, "/home/user/code", "mount[0].dst");
 	ASSERT(out.mounts[0].flags == SESSION_MOUNT_RW, "mount[0].flags");
-	ASSERT_STR(out.mounts[1].src, "/home/user/.ssh", "mount[1].src");
+	ASSERT_STR(out.mounts[1].src, "/home/alice/.ssh", "mount[1].src");
 	ASSERT_STR(out.mounts[1].dst, "/home/user/.ssh", "mount[1].dst");
 	ASSERT(out.mounts[1].flags == SESSION_MOUNT_RO, "mount[1].flags");
 

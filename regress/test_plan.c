@@ -147,7 +147,7 @@ static const char *good =
 	"base = byol\n"
 	"keyboard = us\n"
 	"disk = largest-nvme\n"		/* plan_compute takes the disk arg */
-	"hostname = echo\n"
+	"hostname = box1\n"
 	"user = marco\n"
 	"password_hash = " HASH "\n"
 	"timezone = UTC\n";
@@ -325,7 +325,7 @@ main(void)
 		    "the kernel quiet, the firmware's logo not drawn again");
 	}
 	tally_check(find_write(&p, "/etc/hostname") >= 0 &&
-	    strstr(p.step[find_write(&p, "/etc/hostname")].content, "echo"),
+	    strstr(p.step[find_write(&p, "/etc/hostname")].content, "box1"),
 	    "the hostname is written");
 
 	/* --- the boot: byol's stub, no boot loader --- */

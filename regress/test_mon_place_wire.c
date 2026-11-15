@@ -1091,7 +1091,7 @@ world_seal(const struct keys_place_rec *rec, const uint8_t *m, uint64_t gen,
 	s.rec = *rec;
 	memcpy(s.conf, "points = on\n", 12);
 	s.conflen = 12;
-	memcpy(s.host, "tango", 5);
+	memcpy(s.host, "alpha", 5);
 	s.hostlen = 5;
 	ok = (n = keys_world_state_build(&s, pt + KEYS_WORLD_BODY_HDR,
 	    KEYS_WORLD_BODY_LEN)) != 0 && keys_world_seal(m, rec->place.home,
@@ -1261,7 +1261,7 @@ world_rows(void)
 	    NULL, got, &gen, body, sizeof(body), &n) == 0 &&
 	    memcmp(got, m, sizeof(m)) == 0 && gen == 7 &&
 	    keys_world_state_parse(body, n, &s) == 0 && s.hostlen == 5 &&
-	    memcmp(s.host, "tango", 5) == 0 && memcmp(s.rec.place.master,
+	    memcmp(s.host, "alpha", 5) == 0 && memcmp(s.rec.place.master,
 	    prec.place.master, KEYS_PLACE_KEY_LEN) == 0,
 	    "world: opened by the header's home key: the master, the place's "
 	    "keys, the host");

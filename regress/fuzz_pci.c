@@ -27,7 +27,7 @@
  * the harness's own on it, below.
  *
  * An input is a byte that names the guest's address width, as KVM's
- * leaf 0x80000008 gives it -- 0 39 bits, 1 46 bits, 2 38
+ * leaf 0x80000008 gives it -- 0 a Rocket Lake's 39 bits, 1 a Meteor Lake's 46, 2 38
  * bits, 3 36 bits and no 64-bit window, modulo 4 -- then a run of
  * records, each one access, on a bus started afresh:
  *
@@ -252,7 +252,7 @@ int	LLVMFuzzerInitialize(int *, char ***);
 int	LLVMFuzzerTestOneInput(const uint8_t *, size_t);
 
 /*
- * KVM's leaf 0x80000008, EAX -- 39 bits, 46 bits, 38 bits, 36 bits -- and
+ * KVM's leaf 0x80000008, EAX -- Rocket Lake, Meteor Lake, 38 bits, 36 bits -- and
  * where the design's 64-bit window ends for each, 0 for none.
  */
 static const struct {

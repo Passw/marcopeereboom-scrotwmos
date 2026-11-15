@@ -2,7 +2,7 @@ vfio-pci: a held device stays in D0 through suspend-to-idle
 
 vfio-pci has no system sleep ops, so the PCI core saves a held device's
 state and puts it in D3 at suspend.  A GPU's firmware does not survive
-that, and the guest that holds the card is never told: an RTX
+that, and the guest that holds the card is never told: on a Meteor Lake laptop an RTX
 2000 Ada in a VM came back with its registers reading 0xbadf5620, its
 GSP dead, and Xid 119 then 154, "GPU Reset Required", about 7 s after
 the wake.

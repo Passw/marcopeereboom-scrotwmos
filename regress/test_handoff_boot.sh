@@ -63,7 +63,7 @@
 #
 # Needs QEMU, nested KVM, cpio, signify and swm-vmm.  make check-handoff
 # builds first what it boots (the top Makefile's nested builds): L1's
-# and L2's kernels, handoff_drive and mkrom; two kernels, minutes.  Not in check-all.  Runs on a test box, with the owner
+# and L2's kernels, handoff_drive and mkrom; two kernels, minutes.  Not in check-all.  Runs on a Rocket Lake desktop, and on a Meteor Lake laptop with the owner
 # told first.
 #
 # usage: sh regress/test_handoff_boot.sh <nested dir> <out dir>
@@ -219,14 +219,14 @@ boot nic intremap=on $(drive nic) \
 # after.
 if [ -n "${HANDOFF_HOSTNIC:-}" ]; then
 	PLAN=$((PLAN + 7))
-	# Its shipped row's name (gpu.c): an RTL8111 by default.
+	# Its shipped row's name (gpu.c): a Rocket Lake desktop's RTL8111 by default.
 	HN_ROW=${HANDOFF_HOSTNIC_ROW:-Realtek RTL8111/8168, PCIe (r8169)}
 	. "$ROOT/regress/hostdev.sh"
 	trap hostdev_back EXIT
 	hostdev_take "$HANDOFF_HOSTNIC" || die "$HANDOFF_HOSTNIC: not lent"
 	disk hostnic
 	# The vIOMMU's address width no wider than the host IOMMU's (39 on
-	# a Rocket Lake's): qemu refuses a vfio-pci device under a wider one.
+	# a Rocket Lake desktop's): qemu refuses a vfio-pci device under a wider one.
 	boot hostnic intremap=on,aw-bits=39 $(drive hostnic) \
 	    -device "$RP,id=rp1,chassis=1,slot=1,addr=0x4" \
 	    -device "vfio-pci,host=$HANDOFF_HOSTNIC,rombar=0,bus=rp1,addr=0x0"

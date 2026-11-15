@@ -281,7 +281,7 @@ dev_box() {
 		dev_rom "$1" $_a
 	done
 	mkdir -p "$1/class/dmi/id"
-	echo 4c4c4544-0042-3510-8051-b4c04f4e3432 > \
+	echo 12345678-90ab-4cde-8f01-23456789abcd > \
 	    "$1/class/dmi/id/product_uuid"
 	{ cat "$1/bus/pci/devices/0000:59:00.0/rom"
 	  head -c 65024 /dev/zero | tr '\0' '\377'; } | sha256sum |

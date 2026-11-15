@@ -1183,7 +1183,7 @@ test_world_state(void)
 	s.rec.settings.tap = KEYS_SET_ON;
 	memcpy(s.conf, "points = on\n", 12);
 	s.conflen = 12;
-	memcpy(s.host, "tango", 5);
+	memcpy(s.host, "alpha", 5);
 	s.hostlen = 5;
 
 	n = keys_world_state_build(&s, b, sizeof(b));
@@ -1194,7 +1194,7 @@ test_world_state(void)
 	    t.rec.place.master, &p) == 0 && memcmp(p.home, home,
 	    sizeof(home)) == 0 && t.conflen == 12 &&
 	    memcmp(t.conf, "points = on\n", 12) == 0 && t.hostlen == 5 &&
-	    memcmp(t.host, "tango", 5) == 0, "state: the record and config "
+	    memcmp(t.host, "alpha", 5) == 0, "state: the record and config "
 	    "back, its header opened by its place master to the home key");
 	tally_check(t.rec.wifi[0].ssid_len == 4 &&
 	    strcmp(t.rec.wifi[0].pass, "wifipass") == 0 &&

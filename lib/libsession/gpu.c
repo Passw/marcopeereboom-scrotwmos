@@ -448,17 +448,19 @@ const struct gpu_row	gpu_rows[] = {
 	    "not measured; firmware signing not checked", NULL },
 	{ 0x10ec, IDS(ids_rtl8168), GPU_NET, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_ALLOWED, "Realtek RTL8111/8168, PCIe (r8169)",
-	    "echo's: held, gated, given whole, reset by its bridge, given again "
-	    "(check-handoff hostnic); the net VM's lease not measured", NULL },
+	    "on a Rocket Lake desktop: held, gated, given whole, reset by its "
+	    "bridge, given again (check-handoff hostnic); the net VM's lease "
+	    "not measured", NULL },
 	{ 0x168c, IDS(ids_qca9377), GPU_NET, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_ALLOWED, "Qualcomm Atheros QCA9377 Wi-Fi, PCIe (ath10k)",
-	    "echo's: held, gated, given whole, reset by its bridge, given again "
-	    "(check-handoff hostnic); joined (verify-appliance-wifi.sh)", NULL },
+	    "on a Rocket Lake desktop: held, gated, given whole, reset by its "
+	    "bridge, given again (check-handoff hostnic); joined "
+	    "(verify-appliance-wifi.sh)", NULL },
 	{ 0x8086, IDS(ids_be200), GPU_NET, GPU_DRV_HELD, GPU_VFIO,
 	    GPU_ALLOWED, "Intel BE200 Wi-Fi 7, PCIe (iwlwifi)",
-	    "a BE200: held, gated, given whole, given back after each run; "
-	    "joined, on the stick and in the net VM (verify-appliance-wifi.sh)",
-	    NULL },
+	    "on a Meteor Lake laptop: held, gated, given whole, given back after "
+	    "each run; joined, on the stick and in the net VM "
+	    "(verify-appliance-wifi.sh)", NULL },
 	{ GPU_VENDOR_ANY, ANYID, GPU_NET, GPU_DRV_HELD, GPU_VFIO, GPU_UNMEASURED,
 	    "Any PCI network function", "not measured; the net VM's, its "
 	    "IOMMU group whole", NULL },

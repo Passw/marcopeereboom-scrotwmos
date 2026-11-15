@@ -746,7 +746,7 @@ layout(void)
 	static const struct {
 		uint64_t	w, h, m, stride, size;
 	} t[] = {
-		/* As iris lays them out on Rocket Lake and Meteor Lake. */
+		/* As iris lays them out on Rocket Lake and on Meteor Lake. */
 		{ 1, 1, DRM_FORMAT_MOD_LINEAR, 256, PAGE },
 		{ 1366, 768, DRM_FORMAT_MOD_LINEAR, 5632, 4325376 },
 		{ 1920, 1080, DRM_FORMAT_MOD_LINEAR, 7680, 8294400 },

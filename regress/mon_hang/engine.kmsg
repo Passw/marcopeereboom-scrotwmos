@@ -1,6 +1,6 @@
 # A /dev/kmsg record built from Linux 7.3's printk formats with
 # kernel/patches/0001-0007, not captured: the records the hardware legs
-# copy from real hardware replace it.
+# copy from a Rocket Lake desktop and a Meteor Lake laptop replace it.
 # The record: kernel/printk/printk.c:657-676, <pri>,<seq>,<usec>,<flags>;
 # facility 0, so pri is the level.  Its text: drivers/base/core.c:5019-5020
 # "%s %s: " (driver, device), include/drm/drm_print.h:614-615 "[drm] ".

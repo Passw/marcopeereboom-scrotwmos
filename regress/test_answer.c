@@ -909,7 +909,7 @@ test_network(void)
 	/* A disk by its serial: one name under /dev/disk/by-id. */
 #define WD(d)	"keyboard = us\ntimezone = UTC\nworld[ab] = ab\n" \
 		"world_users[ab] = a,b\ndisk = /dev/disk/by-id/" d "\n"
-	tally_check(parses(WD("nvme-Samsung_SSD_980_1TB_S64ANS0T1.2:3")) &&
+	tally_check(parses(WD("nvme-Samsung_SSD_980_1TB_S0SERIAL1.2:3")) &&
 	    parses(WD("wwn-0x5002538e40a1b2c3")),
 	    "disk: a by-id name, its dots and colons, is taken");
 	tally_check(!parses(WD("a/b")) && !parses(WD("..")) &&
@@ -995,7 +995,7 @@ static const char *good =
 	"base = byol\n"
 	"keyboard = us\n"
 	"disk = largest-nvme\n"
-	"hostname = echo\n"
+	"hostname = box1\n"
 	"user = marco\n"
 	"password_hash = " HASH "\n"
 	"timezone = UTC\n";
@@ -1017,7 +1017,7 @@ main(void)
 	tally_check(parse(good, &ans) == 0 &&
 	    streq(ans.keyboard, "us") &&
 	    streq(ans.disk, "largest-nvme") &&
-	    streq(ans.hostname, "echo") &&
+	    streq(ans.hostname, "box1") &&
 	    streq(ans.user, "marco") &&
 	    streq(ans.password_hash, HASH) &&
 	    streq(ans.timezone, "UTC"),

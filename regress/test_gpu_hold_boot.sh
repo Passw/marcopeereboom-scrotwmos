@@ -51,7 +51,7 @@
 #
 # Not here: a function of the GPU's own vendor on a dom0 driver in its
 # slot, moved off it (qemu has no GPU with an audio or USB-C function of
-# its vendor); test_helper_wire writes it, an RTX 2000 Ada shows it.
+# its vendor); test_helper_wire writes it, a Meteor Lake laptop's RTX 2000 Ada shows it.
 #
 # usage: sh regress/test_gpu_hold_boot.sh <kernel source> <out dir>
 #     <build dir>

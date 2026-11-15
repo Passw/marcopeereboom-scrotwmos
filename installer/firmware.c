@@ -409,7 +409,7 @@ fw_open(int rootfd, const char *rel)
  * iwlwifi-<mac>-<step>-<rf>-<step>-c<core>.ucode at its highest core
  * release and the MAC stepping a0, and asks at load for the card's own
  * stepping, from that core down to its lowest, then the family's .pnvm.
- * A name taken as declared lays down none of it (a BE200: b0, c102
+ * A name taken as declared lays down none of it (a Meteor Lake laptop's BE200: b0, c102
  * to c106 in Void's package).  So a declared name of that shape is its
  * family: file, with .zst cut, is the family's ucode at any MAC stepping
  * and a core no higher than the declared one, or its .pnvm.  1 when it

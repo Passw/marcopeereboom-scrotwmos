@@ -6221,7 +6221,7 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 	 * nor for a VM given a card: its guest RAM is pinned for the card's
 	 * DMA, so swap could only take the VMM's own pages, and at the
 	 * bound a swap-out still in flight holds its page, the reclaim
-	 * fails and the kernel kills the VM.
+	 * fails and the kernel kills the VM (a Meteor Lake laptop, the Lexar stick, boot
 	 */
 	if (cfg->kind == SESSION_KIND_GFX || cfg->vfio_container != 0) {
 		if (snprintf_safe(path, sizeof(path), "%s/%s/memory.swap.max",

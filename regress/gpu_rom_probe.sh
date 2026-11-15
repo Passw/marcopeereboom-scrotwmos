@@ -14,7 +14,7 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# gpu_rom_probe.sh -- step 22's M0 on an Ada card
+# gpu_rom_probe.sh -- the hand-off's M0 on a Meteor Lake laptop's Ada
 # (doc/design-gpu-handoff.md, "The measure"), as root, on Void's kernel:
 # the card on vfio-pci, then gpu_rom_probe five times in this boot: the
 # first also through the sysfs rom file, an FLR before the second, a

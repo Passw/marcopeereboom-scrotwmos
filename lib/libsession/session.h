@@ -470,7 +470,7 @@ int	session_store_stamp(int dirfd);
 /*
  * dom0's own: the monitor and what it starts but the VMs and vmm-gfx,
  * which each go to their own.  Its memory.min SESSION_DOM0_MEM_MIN: twice
- * dom0's measured peak, 197 MiB at a 4K output under eight
+ * dom0's measured peak, 197 MiB on a Rocket Lake desktop at a 4K output under eight
  * Chromium tabs in a VM, rounded up to 64 MiB (doc/design-vmm-gfx.md,
  * "Bounds").
  */

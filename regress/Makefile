@@ -1729,13 +1729,13 @@ $(B)/pci_client: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ pci_c
 $(B)/pci_client: pci_client.c FORCE | $(B)
 	$(call if_changed,cc)
 
-# M6 of VFIO on an Ada card (step 19): swm-vmm's start with a whole
+# M6 of VFIO on a Meteor Lake laptop's Ada: swm-vmm's start with a whole
 # GPU, as root on the host (regress/vfio_start.sh).
 $(B)/vfio_start: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ vfio_start.c
 $(B)/vfio_start: vfio_start.c FORCE | $(B)
 	$(call if_changed,cc)
 
-# M0 of the GPU hand-off on an Ada card (step 22): the probe's steps
+# M0 of the GPU hand-off on a Meteor Lake laptop's Ada: the probe's steps
 # 3 to 11 as root on the host (regress/gpu_rom_probe.sh).
 $(B)/gpu_rom_probe: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ gpu_rom_probe.c ../lib/libdigest/sha256.c
 $(B)/gpu_rom_probe: gpu_rom_probe.c ../lib/libdigest/sha256.c \

@@ -849,7 +849,7 @@ test_sources(int card)
 	/*
 	 * The buffer gone, then another output's first SCENE: the first
 	 * output's last SCENE still held the node, which is never read
-	 * again (with the end's windows destroyed, it crashed swm-wl).
+	 * again (on a Rocket Lake desktop, the end's windows destroyed, it crashed swm-wl).
 	 */
 	wlr_scene_node_destroy(&sb->node);
 	gone_sb = sb;
@@ -1345,7 +1345,7 @@ test_ends(void)
 
 /*
  * A window that swaps to a buffer not imported yet: the screen keeps its
- * last frame, never one without the window (a flash, each new
+ * last frame, never one without the window (a flash on a Meteor Lake laptop, each new
  * buffer's first frame), and the reply's SCENE draws it whole.
  */
 static void

@@ -8,7 +8,7 @@
 # the rendered output with grim.
 #
 # Requires: passwordless sudo, a rootfs (ROOTFS env, default
-# /home/user/scrotwmos-root), grim, wtype, and the applications in
+# $HOME/scrotwmos-root), grim, wtype, and the applications in
 # the rootfs.  Skips cleanly when anything is missing — but when it
 # runs, it exercises what `make check` cannot: the privsep launch,
 # the container mount/env policy, and GPU-node renderer selection.
@@ -101,7 +101,7 @@ mkdir -p "$WORKDIR/probe" "$WORKDIR/vaultdata" \
     "$WORKDIR/shared_ro" "$WORKDIR/shared_rw"
 cp "$NETPROBE_BIN" "$WORKDIR/probe/netprobe"
 cp "$(dirname "$NETPROBE_BIN")/secprobe" "$WORKDIR/probe/secprobe"
-# wl_testapp is a host binary under the user's home (0700, the session uid
+# wl_testapp is a host binary under $HOME (0700, the session uid
 # cannot traverse it); stage it where /probe reaches it, like netprobe.
 cp "$TESTAPP_BIN" "$WORKDIR/probe/wl_testapp"
 cp "$X11_BIN" "$WORKDIR/probe/x11_test_client"
@@ -124,7 +124,7 @@ sudo chown 0:500500 "$SHARE_DIR"
 sudo chmod 2775 "$SHARE_DIR"
 
 # Each container runs as its own session_uid, so it needs a home it
-# owns -- not the user's home, which is the host's and is 0700 anyway.
+# owns -- not $HOME, which is the host's and is 0700 anyway.
 # Provision one per session, owned by the uid, the way a VM's volume
 # is provisioned owned.
 mkdir -p "$WORKDIR/home"
@@ -229,7 +229,7 @@ session_mount[test]	= $WORKDIR/home/test /home/test rw
 # A read-only mount for the mount-policy probe below.
 session_mount[test]	= $WORKDIR/shared_ro /ro ro
 # The host test binaries (wl_testapp, netprobe) staged where the uid
-# can reach them, not by their home path.
+# can reach them, not by their home's path.
 session_mount[test]	= $WORKDIR/probe /probe ro
 session_env[test]	= HOME=/home/test
 session_env[test]	= USER=test

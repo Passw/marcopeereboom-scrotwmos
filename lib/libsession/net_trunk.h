@@ -43,7 +43,7 @@ struct session_config;
  *
  * Its cgroup's memory.max is that and the VMM's own.  Given a card, the
  * guest RAM is pinned whole, so the VMM's own is all the room left:
- * 3.1 MiB at its peak with a BE200 (memory.peak 271667200,
+ * 3.1 MiB at its peak with an Intel BE200, the kernel read straight into
  * the guest's RAM; 41.5 MiB
  * when the VMM held a copy of it, which could pass 64 MiB.
  */

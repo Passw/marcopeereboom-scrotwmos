@@ -693,7 +693,7 @@ test_world_seal(const uint8_t blob[KEYS_HANDOFF_LEN],
 	(void)snprintf(p, sizeof(p), "%s/" KEYS_CONFIG_CONF_FILE, root);
 	ok = ok && put_file(p, "points = on\n", 12);
 	(void)snprintf(p, sizeof(p), "%s/" KEYS_CONFIG_HOST_FILE, root);
-	ok = ok && put_file(p, "tango\n", 6) &&
+	ok = ok && put_file(p, "alpha\n", 6) &&
 	    monitor_keys_ingest(blob, KEYS_HANDOFF_LEN) == 0;
 	/* The world's record: its settings and its Wi-Fi network. */
 	memset(&w, 0, sizeof(w));
@@ -726,7 +726,7 @@ test_world_seal(const uint8_t blob[KEYS_HANDOFF_LEN],
 	    s.rec.settings.speed == 3 && s.rec.wifi[0].ssid_len == 4 &&
 	    strcmp(s.rec.wifi[0].pass, "wifipass") == 0 && s.conflen == 12 &&
 	    memcmp(s.conf, "points = on\n", 12) == 0 && s.hostlen == 5 &&
-	    memcmp(s.host, "tango", 5) == 0, "world: sealed under the held "
+	    memcmp(s.host, "alpha", 5) == 0, "world: sealed under the held "
 	    "master, opened as a new box opens it, the password, the header, "
 	    "its home key: the session's place, "
 	    "the world's settings and Wi-Fi, the dom0's config, the "
@@ -740,7 +740,7 @@ test_world_seal(const uint8_t blob[KEYS_HANDOFF_LEN],
 	(void)snprintf(p, sizeof(p), "%s/" KEYS_CONFIG_HOST_FILE, root);
 	tally_check(unlink(p) == 0 && monitor_keys_world_seal(rfd, sfd, &r,
 	    hk, 7, out, sizeof(out)) == 0, "world: no hostname, none sealed");
-	(void)put_file(p, "tango", 5);
+	(void)put_file(p, "alpha", 5);
 	monitor_keys_clear();
 	tally_check(monitor_keys_world_seal(rfd, sfd, &r, hk, 7, out,
 	    sizeof(out)) == 0, "world: no master held, none sealed");

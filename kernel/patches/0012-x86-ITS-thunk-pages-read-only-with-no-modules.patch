@@ -1,6 +1,6 @@
 x86: the ITS thunk pages read-only in a kernel with no modules
 
-On a CPU with Indirect Target Selection (a Rocket Lake), the
+On a CPU with Indirect Target Selection (a Rocket Lake desktop), the
 kernel writes its ITS thunks into execmem pages it maps writable and
 executable, and its_fini_core() means to make them read-only and
 executable with execmem_restore_rox().  That function is an empty stub

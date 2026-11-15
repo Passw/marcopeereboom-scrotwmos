@@ -27,7 +27,7 @@
  * hangs up, or with -x until the guest's nth SUBMIT: then the fake
  * hangs up itself, as a vmm-gfx that dies while the guest waits on it.
  * The capset is one a guest's Mesa takes: native context's names an
- * Intel Rocket Lake GT1 (8086:4c8b), so iris takes the device
+ * Intel Rocket Lake GT1 (a Rocket Lake desktop's, 8086:4c8b), so iris takes the device
  * and asks the host; Venus's is one of virglrenderer's shape, so the
  * Venus driver makes its ring.  The fake answers neither: it never
  * writes the shared page's sequence number nor the ring's head or its

@@ -211,7 +211,7 @@ fail:
  * before it sleeps, on this VMM's CPU and inside its cgroup's cpu.max.
  * A gfx VM halts at each of vkr's ring sleeps: with the poll, the gfx VM
  * and its client took 37.7 CPU-seconds over the measure's 30 s of
- * Chromium at 1080p and missed its frames; without, 16.6 and the
+ * Chromium at 1080p on a Rocket Lake desktop and missed its frames; without, 16.6 and the
  * frames of Venus in dom0 (doc/gpu.md, "The gfx VM against Venus in
  * dom0").  A kernel without the cap keeps its poll, said.
  */

@@ -120,7 +120,7 @@
 #  11. The agent's own guest with the real vmm-gfx as in 7, -G nctx
 #      (doc/design-vm-guest-gpu.md): the compositor's "gpu: native
 #      context", "renderer gles2 (virtio_gpu)" and iris's GL_RENDERER,
-#      Intel's, the host's own name (on an Intel Rocket Lake GT1,
+#      Intel's, the host's own name (on Intel Rocket Lake GT1, a Rocket Lake desktop's
 #      8086:4c8b, exactly "Mesa Intel(R) Graphics (RKL GT1)").  A
 #      client, regress/vm_color_client.c, spawned in the session, draws
 #      a known color at each frame callback, and a frame the guest sends

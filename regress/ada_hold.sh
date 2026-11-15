@@ -14,7 +14,7 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# ada_hold.sh -- an Ada card taken from nvidia for a root test, and
+# ada_hold.sh -- a Meteor Lake laptop's Ada taken from nvidia for a root test, and
 # given back, sourced by regress/vfio_start.sh and
 # regress/gpu_rom_probe.sh.  The caller sets ME (its name, for its
 # lines), DEV (the card's PCI address, its argument), OUT (its directory)

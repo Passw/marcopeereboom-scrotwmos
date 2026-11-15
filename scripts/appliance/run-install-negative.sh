@@ -156,7 +156,7 @@ boot_leg() {
 			return
 		fi
 		# no-repo seals and writes every slot's image (four of 229
-		# MB) before the fill fails, which takes minutes.
+		# MB) before the fill fails: 172 s on a Meteor Lake laptop.
 		if [ "$_t" -ge 600 ]; then
 			stop
 			_why="no INSTALL FAILED in 10 minutes"

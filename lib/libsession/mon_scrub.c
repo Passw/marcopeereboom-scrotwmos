@@ -172,7 +172,7 @@ take_child(const struct mon_scrub *s, int ch)
 		 * Kept in D0: vfio-pci's bind allows runtime PM, and an idle
 		 * function suspends, its root port after it; a NIC there
 		 * answers no config read, and the hold's bus reset waits 69 s
-		 * on it and is refused (a QCA9377 and an RTL8111).
+		 * on it and is refused (a Rocket Lake desktop's QCA9377 and RTL8111).
 		 */
 		(void)snprintf(rel, sizeof(rel),
 		    "bus/pci/devices/%s/power/control", s->job.fn[i]);

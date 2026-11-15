@@ -25,7 +25,7 @@
 
 /*
  * The kernel command line is the one input the guest agent gets that
- * did not come from us, and true the moment a
+ * did not come from us: treat it as hostile, as it is the moment a
  * bootloader is not locked down.  Kept apart from the agent so it can
  * be handed hostile strings by a test without booting anything.
  *

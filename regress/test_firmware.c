@@ -196,7 +196,7 @@ test_pkg(void)
 
 /*
  * Intel's Wi-Fi by family: linux 7.3 declares iwlwifi-bz-a0-fm-c0-c107;
- * the BE200 is the b0 stepping, and Void's linux-firmware-network
+ * a Meteor Lake laptop's BE200 is the b0 stepping, and Void's linux-firmware-network
  * (20260810) ships it c101 to c106 and a .pnvm, each zstd'd and a link to
  * intel/iwlwifi/.  Every one of those is the family's at c107; none of
  * another family, the old API numbers or a core above the declared one.
@@ -237,7 +237,7 @@ test_family(void)
 			fprintf(stderr, "    not taken: %s\n", in[i]);
 			ok = 0;
 		}
-	tally_check(ok, "family: the BE200's files are all its declared "
+	tally_check(ok, "family: a Meteor Lake laptop's BE200 files are all its declared "
 	    "name's: every core up to it, its .pnvm, zstd'd or not");
 	for (i = 0, ok = 1; i < sizeof(out) / sizeof(out[0]); i++)
 		if (firmware_family(decl, out[i])) {
