@@ -37,6 +37,7 @@
 #include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -300,9 +301,14 @@ vm_become_range(uid_t uid, gid_t gid, const gid_t *kvm, const char *w)
 		warn("fork");
 		return (-1);
 	}
-	/* pid 1 dies with this one, and with it the namespace. */
+	/*
+	 * pid 1 dies with this one, and with it the namespace.  HOME and
+	 * TMPDIR w: the caller's are not the range's (root's /root is
+	 * 0700 to it), and Landlock gives the work w alone.
+	 */
 	if (pid == 0)
-		return (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 ?
+		return (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 ||
+		    setenv("HOME", w, 1) != 0 || setenv("TMPDIR", w, 1) != 0 ?
 		    -1 : range_landlock(w, kvm != NULL));
 	_exit(vmb_reap(pid, NULL, 0, SIGKILL, 0, &st) >= 0 &&
 	    WIFEXITED(st) ? WEXITSTATUS(st) : 1);

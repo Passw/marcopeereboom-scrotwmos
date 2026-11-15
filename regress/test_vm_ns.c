@@ -34,10 +34,10 @@
  *   ids       the test holds a pty as its controlling tty; the work reads
  *	       its own maps and ids into its log: 0 100000 65536 for both,
  *	       root, no group, pid 1, no new privileges, no controlling
- *	       tty; a file made outside w refused (Landlock), though its
- *	       directory is anyone's; an abstract socket the test listens
- *	       on, refused (Landlock's scope, ABI 6; an older kernel's is
- *	       said); /dev/kvm not written.
+ *	       tty; HOME and TMPDIR w; a file made outside w refused
+ *	       (Landlock), though its directory is anyone's; an abstract
+ *	       socket the test listens on, refused (Landlock's scope, ABI
+ *	       6; an older kernel's is said); /dev/kvm not written.
  *   escape    a work whose file outside w is made fails the build;
  *	       none is made, nothing sealed.
  *   nomap     vm_become_range over ids the outer namespace does not map:
@@ -85,7 +85,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define NCHECK_IDS	19
+#define NCHECK_IDS	20
 #define NCHECK_KVM	7
 #define PASS_IDS	"ids"
 #define PASS_KVM	"kvm"
@@ -216,10 +216,19 @@ tty_nr(void)
 	return (t);
 }
 
+/* 1 when the environment's name is w, 0 when not or unset. */
+static int
+is_w(const char *name, const char *w)
+{
+	const char	*v = getenv(name);
+
+	return (v != NULL && strcmp(v, w) == 0);
+}
+
 /*
  * The work's own maps, ids and reach into w/console.log: a file outside
  * w, the test's abstract socket, /dev/kvm and /dev/full written and
- * their ioctls.
+ * their ioctls; HOME and TMPDIR w or not.
  */
 static int
 work_ids(const void *arg, const char *w, const char *self)
@@ -245,11 +254,12 @@ work_ids(const void *arg, const char *w, const char *self)
 		return (1);
 	fprintf(f, "uid_map %s gid_map %s uid %d gid %d groups %s pid %d "
 	    "nnp %c tty %ld escape %d abstract %d kvm %d kvmioctl %d full %d "
-	    "fullioctl %d\n", m, g, (int)getuid(), (int)getgid(),
-	    groups_of(gs, sizeof(gs)), (int)getpid(),
+	    "fullioctl %d home %d tmpdir %d\n", m, g, (int)getuid(),
+	    (int)getgid(), groups_of(gs, sizeof(gs)), (int)getpid(),
 	    nnp != NULL ? nnp[strcspn(nnp, "01")] : '?', tty_nr(), e, a,
 	    open_err("/dev/kvm", O_RDWR), ioctl_err("/dev/kvm"),
-	    open_err("/dev/full", O_WRONLY), ioctl_err("/dev/full"));
+	    open_err("/dev/full", O_WRONLY), ioctl_err("/dev/full"),
+	    is_w("HOME", w), is_w("TMPDIR", w));
 	if (fclose(f) != 0)
 		return (1);
 	return (make(vmb_at(p, sizeof(p), w, "disk.qcow2")) != 0);
@@ -624,6 +634,8 @@ pass_ids(int abi, int dev)
 	    b);
 	tally_check(strstr(b, " nnp 1 ") != NULL && strstr(b, " tty 0 ") !=
 	    NULL, "no new privileges, no controlling tty (\"%s\")", b);
+	tally_check(strstr(b, " home 1 tmpdir 1\n") != NULL, "HOME and "
+	    "TMPDIR w, not the caller's (\"%s\")", b);
 	(void)snprintf(p, sizeof(p), "%s/escape-ids", open_dir);
 	if (abi < 6)
 		tally_skip_note(1, "Landlock ABI %d: no scopes, so an "
@@ -735,7 +747,7 @@ pass_kvm(int abi, int dev)
 			    "(\"%s\")", b);
 		tally_check(strstr(b, " escape 13 ") != NULL &&
 		    strstr(b, " full 13 ") != NULL && (abi < 5 ||
-		    strstr(b, " fullioctl 13\n") != NULL), "/dev/full neither "
+		    strstr(b, " fullioctl 13 ") != NULL), "/dev/full neither "
 		    "written nor its ioctls%s, a file outside w refused "
 		    "(\"%s\")", abi < 5 ? " (ioctls: ABI under 5)" : "", b);
 	}
