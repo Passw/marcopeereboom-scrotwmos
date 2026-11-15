@@ -31,13 +31,17 @@
  * plain or quoted scalars are taken, and anything else (anchors,
  * aliases, tags, directives, block scalars, a second document, a map
  * or a list under a key's list, a key twice) is refused at its line.
- * The options the tool sets itself, and the ids it gives, are refused.
+ * The options the tool sets itself, and the ids it gives, are refused;
+ * its own keys (update) are no options of qemu's.  vm_map_merge reads a
+ * fragment into a map, each of its keys replacing the map's, and
+ * vm_map_yaml writes the map back (vm_image.c's create and clone).
  */
 
 #include "installer/vm.h"
 
 #include <yaml.h>
 
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,6 +52,11 @@ static const char *const	vm_reserved[] = {
 	"name", "qmp", "qmp-pretty", "monitor", "mon", "daemonize",
 	"readconfig", NULL
 };
+
+/*
+ * The tool's own keys, none of qemu's: update, the seed's (vm_image.c).
+ */
+static const char *const	vm_tool_keys[] = { "update", NULL };
 
 /* The ids of the tool's own console: swm*, in any option. */
 #define VM_ID_RESERVED	"id=swm"
@@ -194,16 +203,22 @@ id_reserved(const char *v, size_t n)
 }
 
 /*
- * One option: -key, and a scalar's words after it unless it is a plain
- * empty one, a bare flag.  0, or -1 said.
+ * A value's taker: key's value v, n bytes and NUL ended, NULL for a bare
+ * flag.  NULL, or why it is not taken.
+ */
+typedef const char	*(*conf_fn)(void *arg, const char *key, const char *v,
+			    size_t n);
+
+/*
+ * One value: a scalar's, NULL for a plain empty one (a bare flag), to fn.
+ * 0, or -1 said.
  */
 static int
-option(struct vm_argv *a, const char *key, const yaml_event_t *ev,
+option(conf_fn fn, void *arg, const char *key, const yaml_event_t *ev,
     const char *file, char *err, size_t errlen)
 {
-	const char	*v = (const char *)ev->data.scalar.value;
+	const char	*v = (const char *)ev->data.scalar.value, *why;
 	size_t		 n = ev->data.scalar.length;
-	char		 flag[VM_KEY_MAX + 2];
 
 	if (memchr(v, '\0', n) != NULL)
 		return (bad(err, errlen, file, ev->start_mark.line,
@@ -211,18 +226,47 @@ option(struct vm_argv *a, const char *key, const yaml_event_t *ev,
 	if (id_reserved(v, n))
 		return (bad(err, errlen, file, ev->start_mark.line,
 		    "%s: ids swm* are the tool's", key));
-	(void)snprintf(flag, sizeof(flag), "-%s", key);
-	if (argv_add(a, flag, strlen(flag)) != 0 ||
-	    ((n > 0 || ev->data.scalar.style != YAML_PLAIN_SCALAR_STYLE) &&
-	    argv_add(a, v, n) != 0))
-		return (bad(err, errlen, file, ev->start_mark.line,
-		    "%s: too many words", key));
+	if (n == 0 && ev->data.scalar.style == YAML_PLAIN_SCALAR_STYLE)
+		v = NULL;
+	if ((why = fn(arg, key, v, n)) != NULL)
+		return (bad(err, errlen, file, ev->start_mark.line, "%s: %s",
+		    key, why));
 	return (0);
 }
 
-int
-vm_conf_parse(const char *file, const void *buf, size_t len,
-    struct vm_argv *a, int *snapshot, char *err, size_t errlen)
+/* qemu's words: the argv, and snapshot seen. */
+struct argv_take {
+	struct vm_argv	*a;
+	int		*snapshot;
+};
+
+/* -key and its value, the tool's own keys (vm_tool_keys) none of qemu's. */
+static const char *
+argv_take(void *arg, const char *key, const char *v, size_t n)
+{
+	struct argv_take	*t = arg;
+	char			 flag[VM_KEY_MAX + 2];
+	size_t			 i;
+
+	for (i = 0; vm_tool_keys[i] != NULL; i++)
+		if (strcmp(key, vm_tool_keys[i]) == 0)
+			return (NULL);
+	if (strcmp(key, "snapshot") == 0)
+		*t->snapshot = 1;
+	(void)snprintf(flag, sizeof(flag), "-%s", key);
+	if (argv_add(t->a, flag, strlen(flag)) != 0 ||
+	    (v != NULL && argv_add(t->a, v, n) != 0))
+		return ("too many words");
+	return (NULL);
+}
+
+/*
+ * The YAML in buf, each value to fn with its key, in order.  0, or -1
+ * with "file:line: why" in err.
+ */
+static int
+conf_walk(const char *file, const void *buf, size_t len, conf_fn fn,
+    void *arg, char *err, size_t errlen)
 {
 	yaml_parser_t	 p;
 	yaml_event_t	 ev;
@@ -235,7 +279,6 @@ vm_conf_parse(const char *file, const void *buf, size_t len,
 	size_t		 nkeys = 0, items = 0, i, n;
 	int		 rc = -1;
 
-	*snapshot = 0;
 	if (len > VM_CONF_MAX)
 		return (bad(err, errlen, file, 0, "over %d bytes",
 		    VM_CONF_MAX));
@@ -323,13 +366,12 @@ vm_conf_parse(const char *file, const void *buf, size_t len,
 				goto next_out;
 			}
 			nkeys++;
-			if (strcmp(key, "snapshot") == 0)
-				*snapshot = 1;
 			at = AT_VALUE;
 			break;
 		case AT_VALUE:
 			if (ev.type == YAML_SCALAR_EVENT) {
-				if (option(a, key, &ev, file, err, errlen) != 0)
+				if (option(fn, arg, key, &ev, file, err,
+				    errlen) != 0)
 					goto next_out;
 				at = AT_KEY;
 			} else if (ev.type == YAML_SEQUENCE_START_EVENT) {
@@ -352,7 +394,8 @@ vm_conf_parse(const char *file, const void *buf, size_t len,
 				}
 				at = AT_KEY;
 			} else if (ev.type == YAML_SCALAR_EVENT) {
-				if (option(a, key, &ev, file, err, errlen) != 0)
+				if (option(fn, arg, key, &ev, file, err,
+				    errlen) != 0)
 					goto next_out;
 				items++;
 			} else {
@@ -393,6 +436,219 @@ out:
 		free(keys[i]);
 	yaml_parser_delete(&p);
 	return (rc);
+}
+
+int
+vm_conf_parse(const char *file, const void *buf, size_t len,
+    struct vm_argv *a, int *snapshot, char *err, size_t errlen)
+{
+	struct argv_take	t = { a, snapshot };
+
+	*snapshot = 0;
+	return (conf_walk(file, buf, len, argv_take, &t, err, errlen));
+}
+
+void
+vm_map_free(struct vm_map *m)
+{
+	size_t	i, j;
+
+	for (i = 0; i < m->n; i++) {
+		for (j = 0; j < m->o[i].n; j++)
+			free(m->o[i].v[j]);
+		free(m->o[i].v);
+		free(m->o[i].key);
+	}
+	free(m->o);
+	m->o = NULL;
+	m->n = 0;
+}
+
+struct vm_opt *
+vm_map_get(const struct vm_map *m, const char *key)
+{
+	size_t	i;
+
+	for (i = 0; i < m->n; i++)
+		if (strcmp(m->o[i].key, key) == 0)
+			return (&m->o[i]);
+	return (NULL);
+}
+
+/* key's values gone, key kept (or added, last, with none).  NULL: memory. */
+static struct vm_opt *
+map_clear(struct vm_map *m, const char *key)
+{
+	struct vm_opt	*o;
+	size_t		 j;
+
+	if ((o = vm_map_get(m, key)) != NULL) {
+		for (j = 0; j < o->n; j++)
+			free(o->v[j]);
+		o->n = 0;
+		return (o);
+	}
+	if ((o = reallocarray(m->o, m->n + 1, sizeof(*o))) == NULL)
+		return (NULL);
+	m->o = o;
+	o += m->n;
+	memset(o, 0, sizeof(*o));
+	if ((o->key = strdup(key)) == NULL)
+		return (NULL);
+	m->n++;
+	return (o);
+}
+
+void
+vm_map_del(struct vm_map *m, const char *key)
+{
+	struct vm_opt	*o;
+	size_t		 i;
+
+	if ((o = map_clear(m, key)) == NULL)
+		return;
+	free(o->v);
+	free(o->key);
+	i = (size_t)(o - m->o);
+	memmove(o, o + 1, (m->n - i - 1) * sizeof(*o));
+	m->n--;
+}
+
+/* v (n bytes; NULL a bare flag) after o's values.  0, or -1: memory. */
+static int
+opt_add(struct vm_opt *o, const char *v, size_t n)
+{
+	char	**nv, *s = NULL;
+
+	if (v != NULL && (s = strndup(v, n)) == NULL)
+		return (-1);
+	if ((nv = reallocarray(o->v, o->n + 1, sizeof(*nv))) == NULL) {
+		free(s);
+		return (-1);
+	}
+	o->v = nv;
+	o->v[o->n++] = s;
+	return (0);
+}
+
+int
+vm_map_add(struct vm_map *m, const char *key, const char *v)
+{
+	struct vm_opt	*o;
+
+	if ((o = vm_map_get(m, key)) == NULL &&
+	    (o = map_clear(m, key)) == NULL)
+		return (-1);
+	return (opt_add(o, v, v != NULL ? strlen(v) : 0));
+}
+
+/* A fragment's merge: its map, and its key now (its first value clears). */
+struct map_take {
+	struct vm_map	*m;
+	char		 key[VM_KEY_MAX + 1];
+};
+
+static const char *
+map_take(void *arg, const char *key, const char *v, size_t n)
+{
+	struct map_take	*t = arg;
+	struct vm_opt	*o;
+
+	if (strcmp(key, t->key) != 0) {
+		if (map_clear(t->m, key) == NULL)
+			return ("no memory");
+		(void)strlcpy(t->key, key, sizeof(t->key));
+	}
+	if ((o = vm_map_get(t->m, key)) == NULL || opt_add(o, v, n) != 0)
+		return ("no memory");
+	return (NULL);
+}
+
+int
+vm_map_merge(struct vm_map *m, const char *file, const void *buf,
+    size_t len, char *err, size_t errlen)
+{
+	struct map_take	t;
+
+	t.m = m;
+	t.key[0] = '\0';
+	return (conf_walk(file, buf, len, map_take, &t, err, errlen));
+}
+
+/*
+ * A value plain in YAML as it is: a letter, digit, '/' or '.' first, then
+ * those or = , _ + : - alone, no ':' last.  Else double-quoted.
+ */
+static int
+plain_ok(const char *v)
+{
+	size_t	i, n = strlen(v);
+
+	if (n == 0 || !(isalnum((unsigned char)v[0]) || v[0] == '/' ||
+	    v[0] == '.') || v[n - 1] == ':')
+		return (0);
+	for (i = 0; i < n; i++)
+		if (!isalnum((unsigned char)v[i]) &&
+		    strchr("/.=,_+:-", v[i]) == NULL)
+			return (0);
+	return (1);
+}
+
+/* v as a YAML scalar to f: plain, or double-quoted and escaped. */
+static void
+emit_value(FILE *f, const char *v)
+{
+	const unsigned char	*s;
+
+	if (plain_ok(v)) {
+		(void)fputs(v, f);
+		return;
+	}
+	(void)fputc('"', f);
+	for (s = (const unsigned char *)v; *s != '\0'; s++) {
+		if (*s == '"' || *s == '\\')
+			(void)fprintf(f, "\\%c", *s);
+		else if (*s < 0x20 || *s == 0x7f)
+			(void)fprintf(f, "\\x%02x", *s);
+		else
+			(void)fputc(*s, f);
+	}
+	(void)fputc('"', f);
+}
+
+char *
+vm_map_yaml(const struct vm_map *m, const char *head)
+{
+	FILE	*f;
+	char	*b = NULL;
+	size_t	 len, i, j;
+
+	if ((f = open_memstream(&b, &len)) == NULL)
+		return (NULL);
+	if (head != NULL)
+		(void)fputs(head, f);
+	for (i = 0; i < m->n; i++) {
+		(void)fprintf(f, "%s:", m->o[i].key);
+		for (j = 0; j < m->o[i].n; j++) {
+			if (m->o[i].n > 1)
+				(void)fputs("\n  -", f);
+			if (m->o[i].v[j] != NULL) {
+				(void)fputc(' ', f);
+				emit_value(f, m->o[i].v[j]);
+			}
+		}
+		(void)fputc('\n', f);
+	}
+	if (ferror(f) != 0) {
+		(void)fclose(f);
+		free(b);
+		return (NULL);
+	}
+	if (fclose(f) != 0) {
+		free(b);
+		return (NULL);
+	}
+	return (b);
 }
 
 int

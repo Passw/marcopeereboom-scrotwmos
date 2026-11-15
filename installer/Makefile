@@ -66,14 +66,15 @@ PROGDIR = $(patsubst %/,%,$(dir $(PROG)))
 # capabilities for swmtool add's xbps-install as the launcher does
 # (session_caps.c), and maps swmtool open's images as the monitor does
 # (dmcrypt.c); release.c signs a release's kernels with libkeys.  vm.c runs
-# byol's VMs (swmtool vm), each a runit service; vm_top.c is swmtool vm
+# byol's VMs (swmtool vm), each a runit service, vm_image.c its base
+# images and the VMs made from them; vm_top.c is swmtool vm
 # top, its sizes humanize_number(3)'s, libcompat's copy of libbsd's.
 # lan0_link.c is swmtool lan0-link, byol's lan0 after its NIC's carrier,
 # over net_nl.c's rtnetlink.  The closefrom and timingsafe_bcmp shims are
 # compiled in as source (empty where libc has closefrom) rather than
 # linking the libcompat archive, as are dom0_fstab.c, session_caps.c
 # and dmcrypt.c rather than the libsession archive.
-SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c preboot.c tpm.c provision.c appliance.c fill.c kernels.c firmware.c upgrade.c release.c vm.c vm_conf.c vm_qmp.c vm_top.c vm_fmt.c vm_net.c lan0_link.c ../lib/libdigest/sha256.c ../lib/libtpm/tpm2.c ../lib/libsignify/verify.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c ../lib/libcompat/humanize_number.c ../lib/libcompat/closefrom.c ../lib/libcompat/timingsafe.c ../lib/libcompat/rw.c ../lib/libsession/beneath.c ../lib/libsession/session_rw.c ../lib/libsession/kernel_blob.c ../lib/libsession/dmcrypt.c ../lib/libsession/dom0_fstab.c ../lib/libsession/session_caps.c ../lib/libsession/gpu.c ../lib/libsession/vfio_place.c ../lib/libsession/gpu_rom.c ../lib/libsession/sysfs.c ../lib/libsession/mon_points.c ../lib/libsession/backup_vm.c ../lib/libsession/mon_place.c ../lib/libsession/seccomp.c ../lib/libsession/mon_tm.c ../lib/libsession/net_nl.c
+SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c preboot.c tpm.c provision.c appliance.c fill.c kernels.c firmware.c upgrade.c release.c vm.c vm_conf.c vm_image.c vm_qmp.c vm_top.c vm_fmt.c vm_net.c lan0_link.c ../lib/libdigest/sha256.c ../lib/libtpm/tpm2.c ../lib/libsignify/verify.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c ../lib/libcompat/humanize_number.c ../lib/libcompat/closefrom.c ../lib/libcompat/timingsafe.c ../lib/libcompat/rw.c ../lib/libsession/beneath.c ../lib/libsession/session_rw.c ../lib/libsession/kernel_blob.c ../lib/libsession/dmcrypt.c ../lib/libsession/dom0_fstab.c ../lib/libsession/session_caps.c ../lib/libsession/gpu.c ../lib/libsession/vfio_place.c ../lib/libsession/gpu_rom.c ../lib/libsession/sysfs.c ../lib/libsession/mon_points.c ../lib/libsession/backup_vm.c ../lib/libsession/mon_place.c ../lib/libsession/seccomp.c ../lib/libsession/mon_tm.c ../lib/libsession/net_nl.c
 
 # libkeys: the keys.wrap / keys_data_key hierarchy provision.c derives the
 # world master and image volume keys from.  Its own Makefile builds the

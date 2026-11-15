@@ -26,6 +26,12 @@
  *   swmtool vm enable|disable <name>	autostart at boot, or not
  *   swmtool vm run [--temp] <name>	runit's: qemu, as the vm user
  *   swmtool vm term <name>		runit's control/t: the power button
+ *   swmtool vm create <name> <image> <size> [-s disk] [-p]
+ *					a VM over a base image (vm_image.c)
+ *   swmtool vm clone <src> <dst>	a stopped VM copied whole
+ *   swmtool vm rm <name> [-k]		its YAML, service, seed, disk (-k kept)
+ *   swmtool vm pass <name>		its password
+ *   swmtool vm image list | rm <image>	the base images
  *
  * A VM is VM_DIR/<name>.yaml (vm_conf.c).  Its service, /etc/sv/vm-<name>,
  * runs `swmtool vm run <name>`, which reads the YAML, makes VM_RUN/<name>
@@ -57,6 +63,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
 #include <grp.h>
 #include <limits.h>
 #include <poll.h>
@@ -98,7 +105,12 @@ vm_usage(void)
 	fprintf(stderr, "usage: swmtool vm start [--temp] <name>\n"
 	    "       swmtool vm stop | restart | console <name>\n"
 	    "       swmtool vm enable | disable <name>\n"
-	    "       swmtool vm list | top\n");
+	    "       swmtool vm list | top\n"
+	    "       swmtool vm create <name> <image> <size> [-s disk] [-p]\n"
+	    "       swmtool vm clone <src> <dst>\n"
+	    "       swmtool vm rm <name> [-k]\n"
+	    "       swmtool vm pass <name>\n"
+	    "       swmtool vm image list | rm <image>\n");
 }
 
 /* The paths of name's: its YAML, run dir, services and their links. */
@@ -213,7 +225,7 @@ vm_argv_of(const char *name, int temp, struct vm_argv *a, int *snapshot)
  * The vm user's ids, looked up once a process (vm top's ticks connect
  * to each VM's QMP again and again).  0, or -1 said once.
  */
-static int
+int
 vm_user(uid_t *uid, gid_t *gid)
 {
 	static uid_t	 vuid;
@@ -459,6 +471,51 @@ sv_link(const char *name, int temp)
 		return (-1);
 	}
 	return (0);
+}
+
+/* nftw's: a service's entry removed, its files before its directories. */
+static int
+sv_rm_entry(const char *p, const struct stat *sb, int flag, struct FTW *f)
+{
+	(void)sb;
+	(void)flag;
+	(void)f;
+	if (remove(p) != 0) {
+		warn("%s", p);
+		return (-1);
+	}
+	return (0);
+}
+
+int
+vm_sv_remove(const char *name)
+{
+	struct stat	sb;
+	char		dir[VM_PATH], link[VM_PATH];
+
+	p_svdir(dir, sizeof(dir), name, 0);
+	p_link(link, sizeof(link), name, 0);
+	if (lstat(link, &sb) == 0) {
+		if (unlink(link) != 0) {
+			warn("%s", link);
+			return (-1);
+		}
+		/* runsvdir's scan stops its runsv, which lets go. */
+		if (sv_wait_held(dir, 0, VM_SV_WAIT_S) != 0) {
+			warnx("%s: runsv holds on", dir);
+			return (-1);
+		}
+	} else if (errno != ENOENT) {
+		warn("%s", link);
+		return (-1);
+	}
+	if (lstat(dir, &sb) != 0) {
+		if (errno == ENOENT)
+			return (0);
+		warn("%s", dir);
+		return (-1);
+	}
+	return (nftw(dir, sv_rm_entry, 8, FTW_DEPTH | FTW_PHYS) == 0 ? 0 : -1);
 }
 
 /*
@@ -1171,11 +1228,43 @@ vm_run(const char *name, int temp)
 	return (1);
 }
 
+/* create's words: <name> <image> <size>, then -s <disk> and -p, once each. */
+static int
+vm_create_args(int argc, char **argv)
+{
+	const char	*disk = NULL;
+	int		 i, ask = 0;
+
+	for (i = 3; i < argc; i++) {
+		if (strcmp(argv[i], "-s") == 0 && disk == NULL && i + 1 < argc)
+			disk = argv[++i];
+		else if (strcmp(argv[i], "-p") == 0 && !ask)
+			ask = 1;
+		else {
+			vm_usage();
+			return (2);
+		}
+	}
+	if (!vm_name_ok(argv[0])) {
+		warnx("%s: not a VM name", argv[0]);
+		return (2);
+	}
+	if (!vm_image_name_ok(argv[1])) {
+		warnx("%s: not an image name", argv[1]);
+		return (2);
+	}
+	if (!vm_name_ok(argv[2])) {
+		warnx("%s: not a size name", argv[2]);
+		return (2);
+	}
+	return (vm_create(argv[0], argv[1], argv[2], disk, ask));
+}
+
 int
 cmd_vm(int argc, char **argv)
 {
 	const char	*cmd;
-	int		 temp = 0;
+	int		 temp = 0, keep = 0;
 
 	if (argc < 2) {
 		vm_usage();
@@ -1188,11 +1277,39 @@ cmd_vm(int argc, char **argv)
 		return (vm_list());
 	if (strcmp(cmd, "top") == 0 && argc == 0)
 		return (vm_top());
+	if (strcmp(cmd, "image") == 0 && argc == 1 &&
+	    strcmp(argv[0], "list") == 0)
+		return (vm_image_list());
+	if (strcmp(cmd, "image") == 0 && argc == 2 &&
+	    strcmp(argv[0], "rm") == 0) {
+		if (!vm_image_name_ok(argv[1])) {
+			warnx("%s: not an image name", argv[1]);
+			return (2);
+		}
+		return (vm_image_rm(argv[1]));
+	}
+	if (strcmp(cmd, "create") == 0 && argc >= 3)
+		return (vm_create_args(argc, argv));
+	if (strcmp(cmd, "clone") == 0 && argc == 2) {
+		if (!vm_name_ok(argv[0]) || !vm_name_ok(argv[1])) {
+			warnx("%s: not a VM name", vm_name_ok(argv[0]) ?
+			    argv[1] : argv[0]);
+			return (2);
+		}
+		return (vm_clone(argv[0], argv[1]));
+	}
 	if ((strcmp(cmd, "start") == 0 || strcmp(cmd, "run") == 0) &&
 	    argc == 2 && strcmp(argv[0], "--temp") == 0) {
 		temp = 1;
 		argc--;
 		argv++;
+	}
+	if (strcmp(cmd, "rm") == 0 && argc == 2 && (strcmp(argv[0], "-k") ==
+	    0 || strcmp(argv[1], "-k") == 0)) {
+		if (strcmp(argv[0], "-k") == 0)
+			argv++;
+		keep = 1;
+		argc--;
 	}
 	if (argc != 1) {
 		vm_usage();
@@ -1216,6 +1333,10 @@ cmd_vm(int argc, char **argv)
 		return (vm_run(argv[0], temp));
 	if (strcmp(cmd, "term") == 0)
 		return (vm_term(argv[0]));
+	if (strcmp(cmd, "rm") == 0)
+		return (vm_rm(argv[0], keep));
+	if (strcmp(cmd, "pass") == 0)
+		return (vm_pass(argv[0]));
 	vm_usage();
 	return (2);
 }

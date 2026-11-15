@@ -1,0 +1,1161 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+
+/*
+ * swmtool vm's base images, and the VMs made from them (design:
+ * doc/design-byol-vms.md, "Images and clones").
+ *
+ *   swmtool vm create <name> <image> <size> [-s disk] [-p]
+ *   swmtool vm pass <name>
+ *   swmtool vm clone <src> <dst>
+ *   swmtool vm rm <name> [-k]
+ *   swmtool vm image list
+ *   swmtool vm image rm <image>
+ *
+ * An image is VM_IMAGES/<image>.qcow2, built once by its builder, 0444,
+ * never changed; beside it <image>.sha256, <image>.log, and the OS's
+ * fragment, <image>.yaml, when it has one.  A VM made from it has a
+ * sparse qcow2 disk over it, VM_DIR/<name>.qcow2, the vm user's; its
+ * seed, VM_DIR/<name>.seed.img; and its YAML: the base options, the
+ * image's fragment, the size's (VM_RECIPES_ETC's, else VM_RECIPES's
+ * sizes/<size>.yaml), each key of a later one replacing an earlier's,
+ * then the disk, the seed, the net and its NIC appended.  A size's disk
+ * key is the disk's size, no option of qemu's: taken out.
+ *
+ * The seed is a small vfat file system, label SWMSEED, the image's first
+ * boot script's to read: hostname, user, authorized_keys, update, id,
+ * passhash, each a file, one value, no newline after it.  passhash is
+ * the bcrypt hash of the VM's password, a new one each create and clone
+ * (create -p: asked); the password itself is VM_DIR/<name>.pass, root's
+ * alone, shredded by rm.  qemu-img's vvfat driver makes the seed from
+ * a directory of those files, no mount and no mtools (not in byol's packages):
+ * a 1.44M FAT12 floppy, no partition table.
+ *
+ * A VM's MAC is 52:54:00 and its name's sha256's first three bytes; one
+ * another VM's YAML has, the name and "#1", "#2", ... hashed instead.
+ */
+
+#include "installer/vm.h"
+#include "installer/install.h"
+#include "lib/libcompat/humanize_number.h"
+#include "lib/libdigest/sha256.h"
+
+#include <sys/random.h>
+#include <sys/stat.h>
+
+#include <crypt.h>
+#include <dirent.h>
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <pwd.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define VM_SWM_RUN	"/etc/sv/swm-wl/run"	/* SWM_USER='<user>' */
+#define VM_LAN0		"/sys/class/net/lan0"
+#define VM_SEED_LABEL	"SWMSEED"
+#define VM_SEED_ID	16		/* the id's random bytes */
+#define VM_KEYS_MAX	65536		/* authorized_keys' bytes */
+#define VM_DISK_MAX	15		/* a disk size: 20G */
+#define VM_MAC_LEN	18		/* 52:54:00:xx:xx:xx, NUL ended */
+#define VM_MAC_TRIES	256
+#define VM_USER_MAX	32
+#define VM_PASS_LEN	20		/* a new password's letters */
+#define VM_PASS_MAX	256		/* a password's bytes, read */
+#define VM_PASS_COST	12		/* bcrypt's */
+#define VM_HASH_MAX	128
+#define QCOW2_MAGIC	"QFI\xfb"
+
+/* What every VM has before its fragments. */
+static const char	vm_base[] = "machine: q35,accel=kvm\n"
+    "cpu: host\n"
+    "display: none\n";
+
+/* The other VMs' YAML, and the MACs given here, one text to search. */
+struct vm_text {
+	char	*b;
+	size_t	 n;
+};
+
+int
+vm_image_name_ok(const char *image)
+{
+	size_t	i;
+
+	if (!((image[0] >= 'a' && image[0] <= 'z') ||
+	    (image[0] >= 'A' && image[0] <= 'Z') ||
+	    (image[0] >= '0' && image[0] <= '9')))
+		return (0);
+	for (i = 0; image[i] != '\0'; i++)
+		if (i >= VM_IMAGE_MAX || !((image[i] >= 'a' &&
+		    image[i] <= 'z') || (image[i] >= 'A' && image[i] <= 'Z') ||
+		    (image[i] >= '0' && image[i] <= '9') || image[i] == '.' ||
+		    image[i] == '_' || image[i] == '-'))
+			return (0);
+	return (1);
+}
+
+/* A VM's file: VM_DIR/<name><ext>. */
+static void
+p_vm(char *b, size_t n, const char *name, const char *ext)
+{
+	(void)snprintf(b, n, VM_DIR "/%s%s", name, ext);
+}
+
+/* An image's file: VM_IMAGES/<image><ext>. */
+static void
+p_image(char *b, size_t n, const char *image, const char *ext)
+{
+	(void)snprintf(b, n, VM_IMAGES "/%s%s", image, ext);
+}
+
+/*
+ * path's bytes, max at most, into *buf (malloc'd, NUL ended).  0; 1 when
+ * there is none (ENOENT), unsaid; or -1 said.
+ */
+static int
+file_read(const char *path, size_t max, char **buf, size_t *len)
+{
+	ssize_t	r;
+	size_t	n = 0;
+	char	*b;
+	int	fd;
+
+	if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+	    O_CLOEXEC)) < 0) {
+		if (errno == ENOENT)
+			return (1);
+		warn("%s", path);
+		return (-1);
+	}
+	if ((b = malloc(max + 1)) == NULL) {
+		warn("malloc");
+		(void)close(fd);
+		return (-1);
+	}
+	while (n <= max && (r = read(fd, b + n, max + 1 - n)) != 0) {
+		if (r < 0) {
+			if (errno == EINTR)
+				continue;
+			warn("%s", path);
+			goto fail;
+		}
+		n += (size_t)r;
+	}
+	if (n > max) {
+		warnx("%s: over %zu bytes", path, max);
+		goto fail;
+	}
+	(void)close(fd);
+	b[n] = '\0';
+	*buf = b;
+	*len = n;
+	return (0);
+fail:
+	free(b);
+	(void)close(fd);
+	return (-1);
+}
+
+/* path's fragment merged into m.  0; 1 when there is none; or -1 said. */
+static int
+merge_file(struct vm_map *m, const char *path)
+{
+	char	why[512], *b;
+	size_t	n;
+	int	rc;
+
+	if ((rc = file_read(path, VM_CONF_MAX, &b, &n)) != 0)
+		return (rc);
+	if ((rc = vm_map_merge(m, path, b, n, why, sizeof(why))) != 0)
+		warnx("%s", why);
+	free(b);
+	return (rc);
+}
+
+/* Is there a file at path (or one this user cannot see past)?  1 or 0. */
+static int
+there(const char *path)
+{
+	struct stat	sb;
+
+	return (lstat(path, &sb) == 0 || errno != ENOENT);
+}
+
+/* name taken: its YAML, disk or seed there.  1 said, or 0. */
+static int
+vm_taken(const char *name)
+{
+	static const char *const	ext[] = { ".yaml", ".qcow2", ".seed.img",
+	    ".pass" };
+	char				p[PATH_MAX];
+	size_t				i;
+
+	for (i = 0; i < sizeof(ext) / sizeof(ext[0]); i++) {
+		p_vm(p, sizeof(p), name, ext[i]);
+		if (there(p)) {
+			warnx("%s: exists, %s", name, p);
+			return (1);
+		}
+	}
+	return (0);
+}
+
+/* A disk's size, qemu-img's: digits, 1 first, then K, M, G or T.  1/0. */
+static int
+disk_ok(const char *s)
+{
+	size_t	i, n = strlen(s);
+
+	if (n == 0 || n > VM_DISK_MAX || s[0] < '1' || s[0] > '9')
+		return (0);
+	for (i = 1; i < n; i++)
+		if ((s[i] < '0' || s[i] > '9') && (i != n - 1 ||
+		    strchr("KMGT", s[i]) == NULL))
+			return (0);
+	return (1);
+}
+
+/* The size's fragment, the user's before the shipped one.  0, or -1. */
+static int
+size_merge(struct vm_map *m, const char *size)
+{
+	char	p[PATH_MAX];
+	int	rc;
+
+	(void)snprintf(p, sizeof(p), VM_RECIPES_ETC "/sizes/%s.yaml", size);
+	if ((rc = merge_file(m, p)) != 1)
+		return (rc);
+	(void)snprintf(p, sizeof(p), VM_RECIPES "/sizes/%s.yaml", size);
+	if ((rc = merge_file(m, p)) == 1)
+		warnx("%s: no size", size);
+	return (rc == 0 ? 0 : -1);
+}
+
+/* The YAML's update: *boot 1 for boot, 0 for no or none.  0, or -1. */
+static int
+update_of(const struct vm_map *m, int *boot)
+{
+	struct vm_opt	*o;
+
+	*boot = 0;
+	if ((o = vm_map_get(m, "update")) == NULL)
+		return (0);
+	if (o->n == 1 && o->v[0] != NULL && (strcmp(o->v[0], "boot") == 0 ||
+	    strcmp(o->v[0], "no") == 0)) {
+		*boot = strcmp(o->v[0], "boot") == 0;
+		return (0);
+	}
+	warnx("update: boot or no");
+	return (-1);
+}
+
+/* s, n bytes, after t's text.  0, or -1 said. */
+static int
+text_add(struct vm_text *t, const char *s, size_t n)
+{
+	char	*b;
+
+	if ((b = realloc(t->b, t->n + n + 2)) == NULL) {
+		warn("realloc");
+		return (-1);
+	}
+	memcpy(b + t->n, s, n);
+	b[t->n + n] = '\n';
+	b[t->n + n + 1] = '\0';
+	t->b = b;
+	t->n += n + 1;
+	return (0);
+}
+
+/* Every VM's YAML but self's (NULL: none's), in t.  0, or -1 said. */
+static int
+text_load(struct vm_text *t, const char *self)
+{
+	struct vm_name	*names;
+	char		 p[PATH_MAX], *b;
+	size_t		 n;
+	int		 k, i, rc = 0;
+
+	memset(t, 0, sizeof(*t));
+	if ((k = vm_scan(&names)) < 0 || text_add(t, "", 0) != 0)
+		return (-1);
+	for (i = 0; i < k && rc == 0; i++) {
+		if (self != NULL && strcmp(names[i].s, self) == 0)
+			continue;
+		p_vm(p, sizeof(p), names[i].s, ".yaml");
+		if ((rc = file_read(p, VM_CONF_MAX, &b, &n)) == 0) {
+			rc = text_add(t, b, n);
+			free(b);
+		} else if (rc == 1)
+			rc = 0;
+	}
+	free(names);
+	return (rc);
+}
+
+/*
+ * name's MAC into mac: its sha256's first bytes, or its tries' ("#1",
+ * ...) when t has the one before.  Added to t.  0, or -1 said.
+ */
+static int
+mac_new(struct vm_text *t, const char *name, char mac[VM_MAC_LEN])
+{
+	uint8_t	d[SHA256_LEN];
+	char	s[VM_NAME_MAX + 16];
+	int	i;
+
+	for (i = 0; i < VM_MAC_TRIES; i++) {
+		if (i == 0)
+			(void)snprintf(s, sizeof(s), "%s", name);
+		else
+			(void)snprintf(s, sizeof(s), "%s#%d", name, i);
+		sha256(s, strlen(s), d);
+		(void)snprintf(mac, VM_MAC_LEN, "52:54:00:%02x:%02x:%02x",
+		    d[0], d[1], d[2]);
+		if (strcasestr(t->b, mac) == NULL)
+			return (text_add(t, mac, strlen(mac)));
+	}
+	warnx("%s: no free MAC", name);
+	return (-1);
+}
+
+/* The byol user, /etc/sv/swm-wl/run's SWM_USER, into user.  0, or -1. */
+static int
+seed_user(char *user, size_t n)
+{
+	char	*b, *s, *e;
+	size_t	 len;
+	int	 rc = -1;
+
+	if (file_read(VM_SWM_RUN, VM_CONF_MAX, &b, &len) != 0) {
+		warnx(VM_SWM_RUN ": no SWM_USER");
+		return (-1);
+	}
+	for (s = b; s != NULL; s = (s = strchr(s, '\n')) != NULL ? s + 1 :
+	    NULL)
+		if (strncmp(s, "SWM_USER='", 10) == 0)
+			break;
+	if (s != NULL && (e = strchr(s + 10, '\'')) != NULL && e > s + 10 &&
+	    (size_t)(e - s - 10) < n && memchr(s + 10, '\n', (size_t)(e -
+	    s - 10)) == NULL) {
+		memcpy(user, s + 10, (size_t)(e - s - 10));
+		user[e - s - 10] = '\0';
+		rc = 0;
+	} else
+		warnx(VM_SWM_RUN ": no SWM_USER");
+	free(b);
+	return (rc);
+}
+
+/*
+ * user's ~/.ssh/authorized_keys into *buf (malloc'd), none an empty one;
+ * a file there not the user's own regular file refused.  0, or -1 said.
+ */
+static int
+seed_keys(const char *user, char **buf, size_t *len)
+{
+	struct passwd	*pw;
+	struct stat	 sb;
+	char		 p[PATH_MAX];
+	int		 rc;
+
+	if ((pw = getpwnam(user)) == NULL) {
+		warnx("%s: no such user", user);
+		return (-1);
+	}
+	(void)snprintf(p, sizeof(p), "%s/.ssh/authorized_keys", pw->pw_dir);
+	if (lstat(p, &sb) == 0 && (!S_ISREG(sb.st_mode) ||
+	    sb.st_uid != pw->pw_uid)) {
+		warnx("%s: not %s's file", p, user);
+		return (-1);
+	}
+	if ((rc = file_read(p, VM_KEYS_MAX, buf, len)) == 1) {
+		if ((*buf = strdup("")) == NULL) {
+			warn("strdup");
+			return (-1);
+		}
+		*len = 0;
+		rc = 0;
+	}
+	return (rc);
+}
+
+/*
+ * A new password, VM_PASS_LEN letters and digits from the kernel's
+ * random (no bias: bytes past the alphabet's last whole round dropped),
+ * into p.  0, or -1 said.
+ */
+static int
+pass_new(char p[VM_PASS_LEN + 1])
+{
+	static const char	set[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	    "abcdefghijklmnopqrstuvwxyz0123456789";
+	unsigned char		rnd[64];
+	size_t			i, k = 0;
+
+	while (k < VM_PASS_LEN) {
+		if (getrandom(rnd, sizeof(rnd), 0) != (ssize_t)sizeof(rnd)) {
+			warn("getrandom");
+			return (-1);
+		}
+		for (i = 0; i < sizeof(rnd) && k < VM_PASS_LEN; i++)
+			if (rnd[i] < 256 - 256 % (sizeof(set) - 1))
+				p[k++] = set[rnd[i] % (sizeof(set) - 1)];
+	}
+	p[k] = '\0';
+	explicit_bzero(rnd, sizeof(rnd));
+	return (0);
+}
+
+/*
+ * pass's bcrypt hash, $2b$ at VM_PASS_COST, its salt 16 random bytes in
+ * bcrypt's base64, into h (n bytes).  0, or -1 said.
+ */
+static int
+pass_hash(const char *pass, char *h, size_t n)
+{
+	static const char	 b64[] = "./ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	    "abcdefghijklmnopqrstuvwxyz0123456789";
+	struct crypt_data	*cd;
+	unsigned char		 rnd[18];
+	char			 salt[8 + 24 + 1];
+	const char		*r;
+	size_t			 i, k;
+	int			 rc = -1;
+
+	/* 16 bytes, two zeros after: 22 characters, the last 2 bits. */
+	memset(rnd, 0, sizeof(rnd));
+	if (getrandom(rnd, 16, 0) != 16) {
+		warn("getrandom");
+		return (-1);
+	}
+	k = (size_t)snprintf(salt, sizeof(salt), "$2b$%02d$", VM_PASS_COST);
+	for (i = 0; i < sizeof(rnd); i += 3) {
+		salt[k++] = b64[rnd[i] >> 2];
+		salt[k++] = b64[(rnd[i] & 3) << 4 | rnd[i + 1] >> 4];
+		salt[k++] = b64[(rnd[i + 1] & 0xf) << 2 | rnd[i + 2] >> 6];
+		salt[k++] = b64[rnd[i + 2] & 0x3f];
+	}
+	salt[k - 2] = '\0';		/* 24 made, 22 wanted */
+	if ((cd = calloc(1, sizeof(*cd))) == NULL) {
+		warn("calloc");
+		return (-1);
+	}
+	r = crypt_r(pass, salt, cd);
+	if (r == NULL || strncmp(r, salt, strlen(salt)) != 0 ||
+	    strlcpy(h, r, n) >= n)
+		warnx("crypt: no bcrypt");
+	else
+		rc = 0;
+	explicit_bzero(cd, sizeof(*cd));
+	free(cd);
+	return (rc);
+}
+
+/* path overwritten with zeros, synced, then unlinked.  0, or -1 said. */
+static int
+shred(const char *path)
+{
+	struct stat	sb;
+	char		z[512];
+	off_t		at;
+	size_t		k;
+	int		fd;
+
+	if ((fd = open(path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		if (errno == ENOENT)
+			return (0);
+		warn("%s", path);
+		return (-1);
+	}
+	memset(z, 0, sizeof(z));
+	if (fstat(fd, &sb) != 0)
+		goto fail;
+	for (at = 0; at < sb.st_size; at += (off_t)k) {
+		k = sb.st_size - at < (off_t)sizeof(z) ?
+		    (size_t)(sb.st_size - at) : sizeof(z);
+		if (pwrite(fd, z, k, at) != (ssize_t)k)
+			goto fail;
+	}
+	if (fsync(fd) != 0 || close(fd) != 0) {
+		fd = -1;
+		goto fail;
+	}
+	if (unlink(path) != 0) {
+		warn("%s", path);
+		return (-1);
+	}
+	return (0);
+fail:
+	warn("%s", path);
+	if (fd >= 0)
+		(void)close(fd);
+	return (-1);
+}
+
+/* pass, root's alone, a new file at path.  0, or -1 said. */
+static int
+pass_write(const char *path, const char *pass)
+{
+	size_t	n = strlen(pass);
+	int	fd;
+
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+	    O_CLOEXEC, 0600)) < 0) {
+		warn("%s", path);
+		return (-1);
+	}
+	if (fchmod(fd, 0600) != 0 || write(fd, pass, n) != (ssize_t)n ||
+	    close(fd) != 0) {
+		warn("%s", path);
+		(void)shred(path);
+		return (-1);
+	}
+	return (0);
+}
+
+int
+vm_pass(const char *name)
+{
+	char	p[PATH_MAX], *b;
+	size_t	n;
+	int	rc;
+
+	p_vm(p, sizeof(p), name, ".pass");
+	if ((rc = file_read(p, VM_PASS_MAX, &b, &n)) != 0) {
+		if (rc == 1)
+			warnx("%s: no password", name);
+		return (1);
+	}
+	printf("%s\n", b);
+	explicit_bzero(b, n);
+	free(b);
+	return (0);
+}
+
+/* A seed's file: name in dir, its n bytes.  0, or -1 said. */
+static int
+seed_file(const char *dir, const char *name, const char *b, size_t n)
+{
+	char	p[PATH_MAX];
+	int	fd;
+
+	(void)snprintf(p, sizeof(p), "%s/%s", dir, name);
+	if ((fd = open(p, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+	    O_CLOEXEC, 0644)) < 0) {
+		warn("%s", p);
+		return (-1);
+	}
+	if (write(fd, b, n) != (ssize_t)n || close(fd) != 0) {
+		warn("%s", p);
+		return (-1);
+	}
+	return (0);
+}
+
+static const char *const	seed_names[] = {
+	"hostname", "user", "authorized_keys", "update", "id", "passhash"
+};
+#define NSEED	(sizeof(seed_names) / sizeof(seed_names[0]))
+
+/*
+ * name's seed, VM_DIR/<name>.seed.img: its files in a directory of
+ * their own, a vfat image of it by qemu-img's vvfat, 0444; passhash
+ * pass's bcrypt hash, never pass.  0, or -1.
+ */
+static int
+seed_write(const char *name, int boot, const char *pass)
+{
+	uint8_t		 rnd[VM_SEED_ID];
+	char		 dir[128], tmp[PATH_MAX], out[PATH_MAX], p[PATH_MAX];
+	char		 json[PATH_MAX + 128], user[VM_USER_MAX + 1];
+	char		 id[VM_SEED_ID * 2 + 1], hash[VM_HASH_MAX], *keys = NULL;
+	const char	*v[NSEED];
+	const char	*argv[] = { "qemu-img", "convert", "-q", "-f", "vvfat",
+	    "-O", "raw", json, tmp, NULL };
+	size_t		 klen, i, n[NSEED];
+	int		 rc = -1;
+
+	if (seed_user(user, sizeof(user)) != 0 ||
+	    pass_hash(pass, hash, sizeof(hash)) != 0 ||
+	    seed_keys(user, &keys, &klen) != 0)
+		return (-1);
+	if (getrandom(rnd, sizeof(rnd), 0) != (ssize_t)sizeof(rnd)) {
+		warn("getrandom");
+		free(keys);
+		return (-1);
+	}
+	for (i = 0; i < sizeof(rnd); i++)
+		(void)snprintf(id + i * 2, 3, "%02x", rnd[i]);
+	v[0] = name;
+	v[1] = user;
+	v[2] = keys;
+	v[3] = boot ? "boot" : "no";
+	v[4] = id;
+	v[5] = hash;
+	for (i = 0; i < NSEED; i++)
+		n[i] = i == 2 ? klen : strlen(v[i]);
+	(void)snprintf(dir, sizeof(dir), VM_DIR "/.%s.seed.XXXXXX", name);
+	p_vm(tmp, sizeof(tmp), name, ".seed.img.new");
+	p_vm(out, sizeof(out), name, ".seed.img");
+	if (mkdtemp(dir) == NULL) {
+		warn("%s", dir);
+		free(keys);
+		return (-1);
+	}
+	(void)snprintf(json, sizeof(json), "json:{\"driver\":\"vvfat\","
+	    "\"dir\":\"%s\",\"floppy\":true,\"fat-type\":12,"
+	    "\"label\":\"" VM_SEED_LABEL "\"}", dir);
+	(void)unlink(tmp);
+	for (i = 0; i < NSEED; i++)
+		if (seed_file(dir, seed_names[i], v[i], n[i]) != 0)
+			goto out;
+	if (run_tool("qemu-img convert (seed)", argv, NULL) != 0)
+		goto out;
+	if (chmod(tmp, 0444) != 0 || rename(tmp, out) != 0) {
+		warn("%s", out);
+		goto out;
+	}
+	rc = 0;
+out:
+	for (i = 0; i < NSEED; i++) {
+		(void)snprintf(p, sizeof(p), "%s/%s", dir, seed_names[i]);
+		(void)unlink(p);
+	}
+	(void)rmdir(dir);
+	if (rc != 0)
+		(void)unlink(tmp);
+	free(keys);
+	return (rc);
+}
+
+/* The seed's drive, read-only, for name. */
+static void
+seed_drive(char *b, size_t n, const char *name)
+{
+	(void)snprintf(b, n, "file=" VM_DIR "/%s.seed.img,format=raw,"
+	    "if=virtio,readonly=on", name);
+}
+
+/* The disk's drive, for name. */
+static void
+disk_drive(char *b, size_t n, const char *name)
+{
+	(void)snprintf(b, n, "file=" VM_DIR "/%s.qcow2,format=qcow2,"
+	    "if=virtio", name);
+}
+
+/* m's YAML, head first, a new file at path.  0, or -1 said. */
+static int
+yaml_write(const char *path, const struct vm_map *m, const char *head)
+{
+	char	*s;
+	size_t	 n;
+	int	 fd, rc = -1;
+
+	if ((s = vm_map_yaml(m, head)) == NULL) {
+		warn("%s", path);
+		return (-1);
+	}
+	n = strlen(s);
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+	    O_CLOEXEC, 0644)) < 0)
+		warn("%s", path);
+	else if (write(fd, s, n) != (ssize_t)n || close(fd) != 0) {
+		warn("%s", path);
+		(void)unlink(path);
+	} else
+		rc = 0;
+	free(s);
+	return (rc);
+}
+
+/* VM_DIR there, root's 0755 when made.  0, or -1 said. */
+static int
+vm_dir(void)
+{
+	if (mkdir(VM_DIR, 0755) != 0 && errno != EEXIST) {
+		warn(VM_DIR);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * name's new disk at disk (made by argv), the vm user's, its password
+ * (pass; NULL a new one), its seed, then its YAML from m: what was made
+ * gone again on a failure.  0, or -1.
+ */
+static int
+vm_make(const char *name, const char *const argv[], const char *disk,
+    const struct vm_map *m, const char *head, int boot, const char *pass)
+{
+	char	yaml[PATH_MAX], seed[PATH_MAX], pf[PATH_MAX];
+	char	made[VM_PASS_LEN + 1];
+	uid_t	uid;
+	gid_t	gid;
+	int	rc = -1;
+
+	p_vm(yaml, sizeof(yaml), name, ".yaml");
+	p_vm(seed, sizeof(seed), name, ".seed.img");
+	p_vm(pf, sizeof(pf), name, ".pass");
+	if (pass == NULL) {
+		if (pass_new(made) != 0)
+			return (-1);
+		pass = made;
+	}
+	if (vm_user(&uid, &gid) != 0 || vm_dir() != 0)
+		goto out;
+	if (run_tool(argv[0], argv, NULL) != 0) {
+		(void)unlink(disk);
+		goto out;
+	}
+	if (chown(disk, uid, gid) != 0 || chmod(disk, 0600) != 0) {
+		warn("%s", disk);
+		goto fail;
+	}
+	if (pass_write(pf, pass) != 0)
+		goto fail;
+	if (seed_write(name, boot, pass) != 0 ||
+	    yaml_write(yaml, m, head) != 0) {
+		(void)shred(pf);
+		goto fail;
+	}
+	rc = 0;
+	goto out;
+fail:
+	(void)unlink(seed);
+	(void)unlink(disk);
+out:
+	explicit_bzero(made, sizeof(made));
+	return (rc);
+}
+
+int
+vm_create(const char *name, const char *image, const char *size,
+    const char *disk, int ask)
+{
+	struct vm_map	 m = { NULL, 0 };
+	struct vm_text	 t = { NULL, 0 };
+	struct vm_opt	*o;
+	struct stat	 sb;
+	char		 img[PATH_MAX], frag[PATH_MAX], qcow[PATH_MAX];
+	char		 drv[PATH_MAX], dev[96], head[160], why[512];
+	char		 mac[VM_MAC_LEN], dsize[VM_DISK_MAX + 1], *pass = NULL;
+	const char	*argv[] = { "qemu-img", "create", "-q", "-f", "qcow2",
+	    "-F", "qcow2", "-b", img, qcow, dsize, NULL };
+	int		 boot, rc = 1;
+
+	if (disk != NULL && !disk_ok(disk)) {
+		warnx("%s: not a disk size", disk);
+		return (2);
+	}
+	if (vm_taken(name))
+		return (1);
+	p_image(img, sizeof(img), image, ".qcow2");
+	p_image(frag, sizeof(frag), image, ".yaml");
+	p_vm(qcow, sizeof(qcow), name, ".qcow2");
+	if (stat(img, &sb) != 0 || !S_ISREG(sb.st_mode)) {
+		warnx("%s: no image", image);
+		return (1);
+	}
+	if (vm_map_merge(&m, "base", vm_base, sizeof(vm_base) - 1, why,
+	    sizeof(why)) != 0) {
+		warnx("%s", why);
+		goto out;
+	}
+	if (merge_file(&m, frag) < 0 || size_merge(&m, size) != 0)
+		goto out;
+	o = vm_map_get(&m, "disk");
+	if (disk == NULL && (o == NULL || o->n != 1 || o->v[0] == NULL ||
+	    !disk_ok(o->v[0]))) {
+		warnx("%s: no disk size", size);
+		goto out;
+	}
+	(void)strlcpy(dsize, disk != NULL ? disk : o->v[0], sizeof(dsize));
+	vm_map_del(&m, "disk");
+	if (update_of(&m, &boot) != 0 || text_load(&t, NULL) != 0 ||
+	    mac_new(&t, name, mac) != 0)
+		goto out;
+	(void)snprintf(dev, sizeof(dev), "virtio-net-pci,netdev=n0,mac=%s",
+	    mac);
+	disk_drive(drv, sizeof(drv), name);
+	if (vm_map_add(&m, "drive", drv) != 0)
+		goto nomem;
+	seed_drive(drv, sizeof(drv), name);
+	if (vm_map_add(&m, "drive", drv) != 0 ||
+	    vm_map_add(&m, "netdev", stat(VM_LAN0, &sb) == 0 ?
+	    "bridge,id=n0,br=lan0" : "user,id=n0") != 0 ||
+	    vm_map_add(&m, "device", dev) != 0)
+		goto nomem;
+	if (ask && ((pass = ask_secret("password")) == NULL ||
+	    pass[0] == '\0' || strlen(pass) > VM_PASS_MAX)) {
+		warnx("%s: no password", name);
+		goto out;
+	}
+	(void)snprintf(head, sizeof(head), "# swmtool vm create %s %s %s%s%s\n",
+	    name, image, size, disk != NULL ? " -s " : "",
+	    disk != NULL ? disk : "");
+	if (vm_make(name, argv, qcow, &m, head, boot, pass) != 0)
+		goto out;
+	printf("%s: created, %s, %s, %s, %s\n", name, image, size, dsize, mac);
+	rc = 0;
+	goto out;
+nomem:
+	warn("%s", name);
+out:
+	vm_map_free(&m);
+	free(t.b);
+	if (pass != NULL) {
+		explicit_bzero(pass, strlen(pass));
+		free(pass);
+	}
+	return (rc);
+}
+
+/*
+ * A value of src's for dst: each of its comma's parts that is src's
+ * disk or seed (file=, its path whole or in VM_DIR) dst's, each mac= a
+ * new MAC (the first in mac).  *disk, *seed set when it had src's.  The
+ * value (malloc'd), or NULL said.
+ */
+static char *
+clone_value(const char *v, const char *src, const char *dst,
+    struct vm_text *t, char mac[VM_MAC_LEN], int *disk, int *seed)
+{
+	static const char *const	ext[] = { ".qcow2", ".seed.img" };
+	FILE				*f;
+	const char			*s, *e;
+	char				*b = NULL, p[PATH_MAX], m[VM_MAC_LEN];
+	size_t				 len, k, i, n;
+	int				 hit;
+
+	if ((f = open_memstream(&b, &len)) == NULL) {
+		warn("open_memstream");
+		return (NULL);
+	}
+	for (s = v; ; s = e + 1) {
+		e = s + strcspn(s, ",");
+		k = (size_t)(e - s);
+		if (s != v)
+			(void)fputc(',', f);
+		hit = 0;
+		for (i = 0; i < 2 && k > 5 && strncmp(s, "file=", 5) == 0 &&
+		    !hit; i++) {
+			p_vm(p, sizeof(p), src, ext[i]);
+			n = strlen(src);
+			if ((k - 5 == strlen(p) && strncmp(s + 5, p, k - 5) ==
+			    0) || (k - 5 == n + strlen(ext[i]) &&
+			    strncmp(s + 5, src, n) == 0 &&
+			    strncmp(s + 5 + n, ext[i], k - 5 - n) == 0)) {
+				p_vm(p, sizeof(p), dst, ext[i]);
+				(void)fprintf(f, "file=%s", p);
+				*(i == 0 ? disk : seed) = 1;
+				hit = 1;
+			}
+		}
+		if (!hit && k >= 4 && strncmp(s, "mac=", 4) == 0) {
+			if (mac_new(t, dst, m) != 0) {
+				(void)fclose(f);
+				free(b);
+				return (NULL);
+			}
+			if (mac[0] == '\0')
+				(void)strlcpy(mac, m, VM_MAC_LEN);
+			(void)fprintf(f, "mac=%s", m);
+		} else if (!hit)
+			(void)fwrite(s, 1, k, f);
+		if (*e == '\0')
+			break;
+	}
+	if (fclose(f) != 0) {
+		warn("open_memstream");
+		free(b);
+		return (NULL);
+	}
+	return (b);
+}
+
+int
+vm_clone(const char *src, const char *dst)
+{
+	struct vm_map	 m = { NULL, 0 };
+	struct vm_text	 t = { NULL, 0 };
+	struct stat	 sb;
+	enum vm_state	 st;
+	char		 from[PATH_MAX], qcow[PATH_MAX], yaml[PATH_MAX];
+	char		 drv[PATH_MAX], head[128], mac[VM_MAC_LEN], *nv;
+	const char	*argv[] = { "qemu-img", "convert", "-q", "-O", "qcow2",
+	    from, qcow, NULL };
+	pid_t		 pid;
+	time_t		 since;
+	size_t		 i, j;
+	int		 disk = 0, seed = 0, boot, rc = 1;
+
+	p_vm(yaml, sizeof(yaml), src, ".yaml");
+	p_vm(from, sizeof(from), src, ".qcow2");
+	p_vm(qcow, sizeof(qcow), dst, ".qcow2");
+	if (!there(yaml)) {
+		warnx("%s: no VM", src);
+		return (1);
+	}
+	if (vm_taken(dst))
+		return (1);
+	if ((st = vm_state(src, &pid, &since)) != VM_DOWN) {
+		warnx("%s: %s", src, st == VM_UNKNOWN ? "state unknown" : "up");
+		return (1);
+	}
+	if (stat(from, &sb) != 0 || !S_ISREG(sb.st_mode)) {
+		warnx("%s: no disk, %s", src, from);
+		return (1);
+	}
+	mac[0] = '\0';
+	if (merge_file(&m, yaml) != 0 || update_of(&m, &boot) != 0 ||
+	    text_load(&t, NULL) != 0)
+		goto out;
+	for (i = 0; i < m.n; i++)
+		for (j = 0; j < m.o[i].n; j++) {
+			if (m.o[i].v[j] == NULL)
+				continue;
+			if ((nv = clone_value(m.o[i].v[j], src, dst, &t, mac,
+			    &disk, &seed)) == NULL)
+				goto out;
+			free(m.o[i].v[j]);
+			m.o[i].v[j] = nv;
+		}
+	/* Its disk elsewhere, the clone would share it. */
+	if (!disk) {
+		warnx("%s: its YAML has no file=%s", src, from);
+		goto out;
+	}
+	seed_drive(drv, sizeof(drv), dst);
+	if (!seed && vm_map_add(&m, "drive", drv) != 0) {
+		warn("%s", dst);
+		goto out;
+	}
+	(void)snprintf(head, sizeof(head), "# swmtool vm clone %s %s\n", src,
+	    dst);
+	if (vm_make(dst, argv, qcow, &m, head, boot, NULL) != 0)
+		goto out;
+	printf("%s: cloned, %s, %s\n", dst, src, mac[0] != '\0' ? mac :
+	    "no MAC");
+	rc = 0;
+out:
+	vm_map_free(&m);
+	free(t.b);
+	return (rc);
+}
+
+int
+vm_rm(const char *name, int keep)
+{
+	static const char *const	ext[] = { ".yaml", ".seed.img", ".qcow2" };
+	enum vm_state			st;
+	char				p[PATH_MAX];
+	pid_t				pid;
+	time_t				since;
+	size_t				i;
+	int				rc = 0;
+
+	p_vm(p, sizeof(p), name, ".yaml");
+	if (!there(p)) {
+		warnx("%s: no VM", name);
+		return (1);
+	}
+	if ((st = vm_state(name, &pid, &since)) != VM_DOWN) {
+		warnx("%s: %s", name, st == VM_UNKNOWN ? "state unknown" :
+		    "up");
+		return (1);
+	}
+	if (vm_sv_remove(name) != 0)
+		return (1);
+	p_vm(p, sizeof(p), name, ".pass");
+	if (shred(p) != 0)
+		rc = 1;
+	for (i = 0; i < sizeof(ext) / sizeof(ext[0]) - (keep ? 1 : 0); i++) {
+		p_vm(p, sizeof(p), name, ext[i]);
+		if (unlink(p) != 0 && errno != ENOENT) {
+			warn("%s", p);
+			rc = 1;
+		}
+	}
+	if (rc == 0)
+		printf("%s: removed%s\n", name, keep ? ", disk kept" : "");
+	return (rc);
+}
+
+/* An image's file name, <image>.qcow2. */
+static int
+is_image(const struct dirent *d)
+{
+	size_t	n = strlen(d->d_name);
+	char	name[VM_IMAGE_MAX + 1];
+
+	if (n <= 6 || n - 6 > VM_IMAGE_MAX ||
+	    strcmp(d->d_name + n - 6, ".qcow2") != 0)
+		return (0);
+	memcpy(name, d->d_name, n - 6);
+	name[n - 6] = '\0';
+	return (vm_image_name_ok(name));
+}
+
+int
+vm_image_list(void)
+{
+	struct dirent	**d = NULL;
+	struct stat	  sb;
+	struct tm	  tm;
+	char		  p[PATH_MAX], size[8], date[16];
+	int		  n, i;
+
+	if ((n = scandir(VM_IMAGES, &d, is_image, alphasort)) < 0) {
+		if (errno != ENOENT) {
+			warn(VM_IMAGES);
+			return (1);
+		}
+		n = 0;
+	}
+	printf("%-*s %-5s %s\n", VM_IMAGE_MAX / 2, "name", "size", "date");
+	for (i = 0; i < n; i++) {
+		(void)snprintf(p, sizeof(p), VM_IMAGES "/%s", d[i]->d_name);
+		if (stat(p, &sb) != 0 || humanize_number(size, 6, sb.st_size,
+		    "", HN_AUTOSCALE, HN_DECIMAL | HN_NOSPACE | HN_B) < 0)
+			(void)strlcpy(size, "-", sizeof(size));
+		if (localtime_r(&sb.st_mtime, &tm) == NULL ||
+		    strftime(date, sizeof(date), "%Y-%m-%d", &tm) == 0)
+			(void)strlcpy(date, "-", sizeof(date));
+		printf("%-*.*s %-5s %s\n", VM_IMAGE_MAX / 2,
+		    (int)strlen(d[i]->d_name) - 6, d[i]->d_name, size, date);
+		free(d[i]);
+	}
+	free(d);
+	return (0);
+}
+
+/*
+ * A qcow2's backing file, its header's, into b (n bytes), "" when none;
+ * one not absolute is in VM_DIR.  0, or -1: not a qcow2 read.
+ */
+static int
+qcow2_backing(const char *path, char *b, size_t n)
+{
+	unsigned char	h[20];
+	uint64_t	off = 0;
+	uint32_t	len = 0;
+	char		name[PATH_MAX];
+	int		fd, i, rc = -1;
+
+	if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+	    O_CLOEXEC)) < 0)
+		return (-1);
+	if (pread(fd, h, sizeof(h), 0) != (ssize_t)sizeof(h) ||
+	    memcmp(h, QCOW2_MAGIC, 4) != 0)
+		goto out;
+	for (i = 8; i < 16; i++)
+		off = off << 8 | h[i];
+	for (i = 16; i < 20; i++)
+		len = len << 8 | h[i];
+	if (len >= sizeof(name) || (len > 0 &&
+	    pread(fd, name, len, (off_t)off) != (ssize_t)len))
+		goto out;
+	name[len] = '\0';
+	if (len == 0)
+		b[0] = '\0';
+	else
+		(void)snprintf(b, n, "%s%s", name[0] == '/' ? "" : VM_DIR "/",
+		    name);
+	rc = 0;
+out:
+	(void)close(fd);
+	return (rc);
+}
+
+/* A VM's disk's file name, VM_DIR's <name>.qcow2. */
+static int
+is_disk(const struct dirent *d)
+{
+	size_t	n = strlen(d->d_name);
+	char	name[VM_NAME_MAX + 1];
+
+	if (n <= 6 || n - 6 > VM_NAME_MAX ||
+	    strcmp(d->d_name + n - 6, ".qcow2") != 0)
+		return (0);
+	memcpy(name, d->d_name, n - 6);
+	name[n - 6] = '\0';
+	return (vm_name_ok(name));
+}
+
+int
+vm_image_rm(const char *image)
+{
+	static const char *const	  ext[] = { ".qcow2", ".sha256", ".log",
+	    ".yaml" };
+	struct dirent			**d = NULL;
+	struct vm_text			  t = { NULL, 0 };
+	char				  img[PATH_MAX], p[PATH_MAX];
+	char				  b[PATH_MAX];
+	size_t				  i;
+	int				  n, k, rc = 1;
+
+	p_image(img, sizeof(img), image, ".qcow2");
+	if (!there(img)) {
+		warnx("%s: no image", image);
+		return (1);
+	}
+	if ((n = scandir(VM_DIR, &d, is_disk, alphasort)) < 0) {
+		warn(VM_DIR);
+		return (1);
+	}
+	for (k = 0; k < n; k++) {
+		(void)snprintf(p, sizeof(p), VM_DIR "/%s", d[k]->d_name);
+		if (qcow2_backing(p, b, sizeof(b)) == 0 &&
+		    strcmp(b, img) == 0 && text_add(&t, d[k]->d_name,
+		    strlen(d[k]->d_name) - 6) != 0)
+			goto out;
+	}
+	if (t.n > 0) {
+		for (i = 0; i + 1 < t.n; i++)
+			if (t.b[i] == '\n')
+				t.b[i] = ' ';
+		t.b[t.n - 1] = '\0';
+		warnx("%s: in use, %s", image, t.b);
+		goto out;
+	}
+	rc = 0;
+	for (i = 0; i < sizeof(ext) / sizeof(ext[0]); i++) {
+		p_image(p, sizeof(p), image, ext[i]);
+		if (unlink(p) != 0 && errno != ENOENT) {
+			warn("%s", p);
+			rc = 1;
+		}
+	}
+	if (rc == 0)
+		printf("%s: removed\n", image);
+out:
+	for (k = 0; k < n; k++)
+		free(d[k]);
+	free(d);
+	free(t.b);
+	return (rc);
+}

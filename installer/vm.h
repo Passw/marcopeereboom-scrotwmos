@@ -27,10 +27,15 @@
  * byol's VMs (swmtool vm): Void's qemu, one runit service each.  A VM is
  * its qemu command line as YAML, VM_DIR/<name>.yaml; vm_conf.c reads it,
  * vm_qmp.c reads QMP's replies, vm.c is the command, vm_top.c its top,
- * vm_fmt.c the top's numbers and screen, vm_net.c the top's reads.
+ * vm_fmt.c the top's numbers and screen, vm_net.c the top's reads,
+ * vm_image.c the base images and the VMs made from them.
  */
 #define VM_DIR		"/var/lib/scrotwmos/vm"
 #define VM_RUN		"/run/vm"		/* <name>/qmp, <name>/console */
+#define VM_IMAGES	VM_DIR "/images"	/* <image>.qcow2, base images */
+#define VM_RECIPES	"/usr/lib/scrotwmos/vm/recipes"	/* sizes/<size>.yaml */
+#define VM_RECIPES_ETC	"/etc/scrotwmos/vm/recipes"	/* the user's, first */
+#define VM_IMAGE_MAX	64			/* an image's name */
 #define VM_USER		"vm"			/* qemu runs as it */
 #define VM_NAME_MAX	32
 #define VM_CONF_MAX	65536			/* a YAML's bytes */
@@ -72,6 +77,43 @@ int	vm_conf_parse(const char *file, const void *buf, size_t len,
 int	vm_argv_make(const char *qemu, const char *name, int temp,
 	    const char *file, const void *buf, size_t len, struct vm_argv *a,
 	    int *snapshot, char *err, size_t errlen);
+
+/*
+ * A YAML's options as a map (vm_conf.c), in order, each key once: its
+ * values, NULL a bare flag.  vm_image.c's create merges fragments into
+ * one and writes it out.
+ */
+struct vm_opt {
+	char	 *key;
+	char	**v;
+	size_t	  n;
+};
+struct vm_map {
+	struct vm_opt	*o;
+	size_t		 n;
+};
+
+void		 vm_map_free(struct vm_map *m);
+
+/* key's option in m, or NULL. */
+struct vm_opt	*vm_map_get(const struct vm_map *m, const char *key);
+
+/* key gone from m. */
+void		 vm_map_del(struct vm_map *m, const char *key);
+
+/* v (NULL: a bare flag) after key's values, key last when new.  0 or -1. */
+int		 vm_map_add(struct vm_map *m, const char *key, const char *v);
+
+/*
+ * A fragment's YAML (buf, len bytes, read from file) into m: each key it
+ * has replaces m's values, a new key last.  vm_conf_parse's refusals.
+ * 0, or -1 with "file:line: why" in err.
+ */
+int		 vm_map_merge(struct vm_map *m, const char *file,
+		    const void *buf, size_t len, char *err, size_t errlen);
+
+/* m as YAML, head (NULL: none) first: malloc'd, NUL ended; NULL: memory. */
+char		*vm_map_yaml(const struct vm_map *m, const char *head);
 
 /* What a QMP message is (vm_qmp.c). */
 enum qmp_kind {
@@ -143,6 +185,30 @@ int	vm_start(const char *name, int temp);
 int	vm_stop(const char *name);
 int	vm_restart(const char *name);
 int	vm_console(const char *name);
+
+/* The vm user's ids (vm.c).  0, or -1 said. */
+int	vm_user(uid_t *uid, gid_t *gid);
+
+/*
+ * name's service gone (vm.c): its link in /var/service, runsv's hold
+ * waited out, /etc/sv/vm-<name>.  0, or -1 said.
+ */
+int	vm_sv_remove(const char *name);
+
+/*
+ * Base images and the VMs cloned from them (vm_image.c): VM_IMAGES's
+ * <image>.qcow2, each VM's disk VM_DIR/<name>.qcow2 over one, its seed
+ * VM_DIR/<name>.seed.img.  An image's name: [A-Za-z0-9][A-Za-z0-9._-]*,
+ * VM_IMAGE_MAX at most.  1 or 0.
+ */
+int	vm_image_name_ok(const char *image);
+int	vm_create(const char *name, const char *image, const char *size,
+	    const char *disk, int ask);
+int	vm_pass(const char *name);
+int	vm_clone(const char *src, const char *dst);
+int	vm_rm(const char *name, int keep);
+int	vm_image_list(void);
+int	vm_image_rm(const char *image);
 
 /* secs as its two largest units: 45s, 12m, 3h4m, 2d5h (vm_fmt.c). */
 void	vm_uptime_str(char *b, size_t n, time_t secs);

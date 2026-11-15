@@ -73,6 +73,10 @@ done
 install -D -m 0644 "$REPO/kernel/keys/kernel.pub" "$OUT/kernel/keys/kernel.pub"
 install -D -m 0755 "$REPO/scripts/kernel-verify.sh" \
     "$OUT/scripts/kernel-verify.sh"
+# swmtool vm create's sizes, /usr/lib/scrotwmos/vm/recipes/sizes.
+for _f in "$REPO"/vm/recipes/sizes/*.yaml; do
+	install -D -m 0644 "$_f" "$OUT/vm/recipes/sizes/${_f##*/}"
+done
 # The tree's version and date, the dom0's (scripts/version.sh): swmtool
 # update refuses an older tree than the box's.
 install -m 0644 "$BUILD/dom0-version" "$OUT/VERSION"

@@ -124,12 +124,14 @@ static const char *const	rescue_base[] = { "base-container",
  * font and keymap lookups; openntpd its clock (no dom0 or net VM keeps
  * it); acpid the power button, sudo root for wheel; swaylock and
  * swayidle the screen's lock (byol_lock), xdg-utils a link's browser;
- * qemu (qemu-common its bridge helper) the VMs of swmtool vm.
+ * qemu (qemu-common its bridge helper) the VMs of swmtool vm, qemu-img
+ * their disks and seeds (vm_image.c).
  */
 static const char *const	byol_base[] = {
 	"base-system", "linux7.3", "linux-base", "device-mapper", "dosfstools",
 	"wlroots0.20", "fontconfig", "xkeyboard-config", "openntpd", "acpid",
-	"sudo", "swaylock", "swayidle", "xdg-utils", "qemu-system-amd64", NULL
+	"sudo", "swaylock", "swayidle", "xdg-utils", "qemu-system-amd64",
+	"qemu-img", NULL
 };
 
 static int	copy_tree(const char *, const char *, uid_t);

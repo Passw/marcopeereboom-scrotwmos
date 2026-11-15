@@ -1,0 +1,4 @@
+# swmtool vm create's size medium: CPUs, RAM; disk is the disk's size
+smp: 2
+m: 4G
+disk: 40G

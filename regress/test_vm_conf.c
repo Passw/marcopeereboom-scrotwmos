@@ -167,7 +167,7 @@ main(void)
 	int		snap, rc;
 
 	tally_plan((int)(sizeof(conf) / sizeof(conf[0]) +
-	    sizeof(qmp) / sizeof(qmp[0])) + 9);
+	    sizeof(qmp) / sizeof(qmp[0])) + 11);
 
 	for (i = 0; i < sizeof(conf) / sizeof(conf[0]); i++) {
 		memset(&a, 0, sizeof(a));
@@ -227,6 +227,48 @@ main(void)
 	tally_check(rc == 0 && snap == 1 && strcmp(got, "-snapshot|-m|1G") ==
 	    0, "--temp with the YAML's snapshot: one -snapshot (%s)", got);
 	vm_argv_free(&a);
+
+	/* update is the tool's: no word of qemu's. */
+	memset(&a, 0, sizeof(a));
+	rc = vm_conf_parse("f.yaml", "update: boot\nm: 1G\n", 19, &a, &snap,
+	    why, sizeof(why));
+	joined(&a, 0, got, sizeof(got));
+	tally_check(rc == 0 && strcmp(got, "-m|1G") == 0,
+	    "update: no word of qemu's (%s)", got);
+	vm_argv_free(&a);
+
+	/*
+	 * Fragments merged: a later one's key replaces its values, a new key
+	 * last; written out and read back, each value as it was.
+	 */
+	{
+		static const char	f1[] = "m: 1G\ndevice: [a, b]\nS:\n"
+		    "k: ''\n";
+		static const char	f2[] = "m: 4G\ndevice: c\n"
+		    "append: 'console=ttyS0 root=\"/dev/vda\"'\nx: 'y:'\n";
+		struct vm_map		m = { NULL, 0 };
+		char			*y;
+
+		rc = vm_map_merge(&m, "f1", f1, sizeof(f1) - 1, why,
+		    sizeof(why)) | vm_map_merge(&m, "f2", f2, sizeof(f2) - 1,
+		    why, sizeof(why)) | vm_map_add(&m, "device", "d,mac=1") |
+		    vm_map_add(&m, "drive", "file=/v/a.qcow2,if=virtio");
+		vm_map_del(&m, "k");
+		y = vm_map_yaml(&m, "# head\n");
+		memset(&a, 0, sizeof(a));
+		if (rc == 0 && y != NULL)
+			rc = vm_conf_parse("y", y, strlen(y), &a, &snap, why,
+			    sizeof(why));
+		joined(&a, 0, got, sizeof(got));
+		tally_check(rc == 0 && y != NULL && strcmp(got, "-m|4G|-device|"
+		    "c|-device|d,mac=1|-S|-append|console=ttyS0 root=\"/dev/vda\""
+		    "|-x|y:|-drive|file=/v/a.qcow2,if=virtio") == 0 &&
+		    strncmp(y, "# head\nm: 4G\ndevice:\n  - c\n  - d,mac=1\nS:\n",
+		    41) == 0, "map: merged, written, read back (%s)", got);
+		vm_argv_free(&a);
+		free(y);
+		vm_map_free(&m);
+	}
 
 	/* A bad YAML: no command line. */
 	memset(&a, 0, sizeof(a));
