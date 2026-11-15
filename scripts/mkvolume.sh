@@ -19,7 +19,7 @@
 # A guest's disk is a file the launcher opens for it and the VMM
 # presents as virtio-blk; the guest makes it its root.  This makes
 # one: a file of the size asked, an XFS on it, the rootfs directory
-# copied in whole — a Void userland from mkrootfs, or anything with
+# copied in whole — a Void userland from make rootfs, or anything with
 # an /etc/os-release the agent will name — and the file handed to
 # the user whose compositor opens it.  Populated here, before any
 # guest ran, and never mounted by the host after: a volume a guest
@@ -47,7 +47,7 @@
 # directory must be the caller's own.  A rootfs is a directory with an
 # etc/os-release in it and not the host's root.
 #
-# Operator tooling, like mkrootfs: run as root, where the rootfs is,
+# Operator tooling, like make rootfs: run as root, where the rootfs is,
 # and it writes one file.  dom0 never runs it; the appliance never
 # carries it.
 #

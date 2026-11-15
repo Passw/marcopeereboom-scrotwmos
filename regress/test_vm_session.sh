@@ -96,7 +96,7 @@ command -v fallocate > /dev/null 2>&1 || skip "no fallocate (the volume tool all
 sudo -n true 2> /dev/null || skip "no passwordless sudo (the volume tool mounts)"
 cgroup_guard
 ROOTFS="${ROOTFS:-$HOME/scrotwmos-root}"
-[ -x "$ROOTFS/usr/bin/foot" ] || skip "no rootfs with foot at $ROOTFS (scripts/mkrootfs.sh)"
+[ -x "$ROOTFS/usr/bin/foot" ] || skip "no rootfs with foot at $ROOTFS (make rootfs)"
 [ -d "$ROOTFS/usr/share/X11/xkb" ] || skip "no xkb data in $ROOTFS (xkeyboard-config)"
 # Stale blobs boot a different-era agent and fail misleadingly; skip
 # honestly instead (same guard as test_kernel.sh).

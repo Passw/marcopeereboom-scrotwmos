@@ -2107,7 +2107,7 @@ SUITES = test_tally \
 	test_modules \
 	test_osrelease \
 	test_mkguestrd \
-	test_mkrootfs
+	test_rootfs
 OKS = $(addprefix $(OK)/,$(SUITES)) $(X86_OKS) $(OK)/cover
 
 $(OK)/test_tally: test_tally.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
@@ -3016,9 +3016,9 @@ $(OK)/test_mkguestrd: test_mkguestrd.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo ""
 	@touch $@
 
-$(OK)/test_mkrootfs: test_mkrootfs.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
-	@echo "=== Running build tool tests ==="
-	@sh test_mkrootfs.sh
+$(OK)/test_rootfs: test_rootfs.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
+	@echo "=== Running make rootfs tests ==="
+	@sh test_rootfs.sh
 	@echo ""
 	@touch $@
 

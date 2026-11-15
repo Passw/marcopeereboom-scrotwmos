@@ -1263,14 +1263,14 @@ if [ "$UBU_GATE" = 1 ]; then
 	flavor_smoke ubuntu "$UBU_ROOT" u
 else
 	echo ""
-	skip_note "no ubuntu rootfs at $UBU_ROOT (build: sudo ./scripts/mkrootfs.sh -f ubuntu $UBU_ROOT foot)" 1
+	skip_note "no ubuntu rootfs at $UBU_ROOT (build: make rootfs ROOTFS=$UBU_ROOT ROOTFS_FLAVOR=ubuntu ROOTFS_EXTRA=foot)" 1
 fi
 
 if [ "$FED_GATE" = 1 ]; then
 	flavor_smoke fedora "$FED_ROOT" i
 else
 	echo ""
-	skip_note "no fedora rootfs at $FED_ROOT (build: sudo ./scripts/mkrootfs.sh -f fedora $FED_ROOT foot)" 1
+	skip_note "no fedora rootfs at $FED_ROOT (build: make rootfs ROOTFS=$FED_ROOT ROOTFS_FLAVOR=fedora ROOTFS_EXTRA=foot)" 1
 fi
 
 # ── Test 7d: a session's death is contained ────────────────────────────────

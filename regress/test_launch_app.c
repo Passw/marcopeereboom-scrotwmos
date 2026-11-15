@@ -18,7 +18,7 @@
  * test_launch_app — launch a Wayland client inside a namespace.
  *
  * By default uses host / as rootfs.  Pass --rootfs <path> to use a
- * dedicated rootfs (created with scripts/mkrootfs.sh).
+ * dedicated rootfs (made by make rootfs).
  *
  * Usage: sudo test_launch_app [--rootfs <path>] <binary> [args...]
  *

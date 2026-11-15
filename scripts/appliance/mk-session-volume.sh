@@ -17,14 +17,15 @@
 # mk-session-volume.sh -- build the container session's rootfs volume,
 # reproducibly, from code.  No hand assembly.
 #
-#   mkrootfs.sh (void, full app suite)  ->  a rootfs directory
+#   make rootfs (void, full app suite)  ->  a rootfs directory
 #   mkvolume.sh (fallocate + mkfs.xfs + fill + chown)  ->  a sparse XFS volume
 #   xfs_admin -L  ->  label it swm-work so the dom0's fstab mounts it by label
 #
 # The result is the read-only rootfs the container session binds
 # (session_rootfs); it lives in the roots' store, /srv/<label>.  The app
 # set (foot, gvim, firefox, chromium, tmux + xwayland-satellite) is declared in
-# mkrootfs.sh's void_session/void_apps, so a rebuild reproduces it.
+# installer/answer.c's answer_essentials and mk/rootfs.mk's
+# ROOTFS_VOID_APPS, so a rebuild reproduces it.
 #
 # usage: sudo sh scripts/appliance/mk-session-volume.sh [<out-volume>] [<size>]
 #   env: LABEL  filesystem label (default swm-work)
@@ -47,11 +48,12 @@ readelf -l "$AGENT" | grep -q INTERP &&
 command -v xfs_admin >/dev/null 2>&1 || { echo "mk-session-volume: need xfs_admin (xfsprogs)" >&2; exit 1; }
 
 ROOTFS=$(mktemp -d /var/tmp/swm-sessroot.XXXXXX)
-cleanup() { rm -rf "$ROOTFS"; }
+cleanup() { rm -rf "$ROOTFS" "$ROOTFS.stamps"; }
 trap cleanup EXIT INT TERM
 
-echo "mk-session-volume: building the full-suite rootfs (mkrootfs.sh) -> $ROOTFS"
-sh "$REPO/scripts/mkrootfs.sh" "$ROOTFS"
+echo "mk-session-volume: building the full-suite rootfs (make rootfs) -> $ROOTFS"
+make -C "$REPO" rootfs ROOTFS="$ROOTFS" ROOTFS_STAMPS="$ROOTFS.stamps" \
+    ROOTFS_SUDO=
 
 # Pre-create the container's bind-mount TARGET directories: the launcher makes
 # nothing in a root (doc/open-questions.html #open-rootfs-store), so a mount's
@@ -65,8 +67,8 @@ chmod 0755 "$ROOTFS"
 
 echo "mk-session-volume: pre-creating mountpoints (the launcher makes none)"
 #   .old_root  pivot_root(2)'s put_old dir (setup_rootfs);
-#   home/work  the bind-mount target for the writable home.  mkrootfs.sh
-#              already makes /proc /sys /tmp /run /dev /etc and .old_root.
+#   home/work  the bind-mount target for the writable home.  make rootfs
+#              already makes them, with /proc /sys /tmp /run /dev /etc.
 mkdir -p "$ROOTFS/.old_root" "$ROOTFS/opt/scrotwmd" "$ROOTFS/home/work"
 
 echo "mk-session-volume: installing the session daemon (static agent)"
