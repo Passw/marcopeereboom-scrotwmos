@@ -94,6 +94,8 @@ static const struct {
 	{ "device:\n  - e1000\n  - virtconsole,id=swmcon0\n", NULL,
 	  "f.yaml:3: device: ids swm* are the tool's" },
 	{ "append: \"a\\0b\"\n", NULL, "f.yaml:1: append: a NUL in its value" },
+	{ "console: hvc0\n", NULL, "f.yaml:1: console: serial or virtio" },
+	{ "console:\n", NULL, "f.yaml:1: console: serial or virtio" },
 	{ "m: [1G\n", NULL, "f.yaml:" },
 	{ "m: \"1G\n", NULL, "f.yaml:" },
 	{ "\tm: 1G\n", NULL, "f.yaml:1:" },
@@ -167,7 +169,7 @@ main(void)
 	int		snap, rc;
 
 	tally_plan((int)(sizeof(conf) / sizeof(conf[0]) +
-	    sizeof(qmp) / sizeof(qmp[0])) + 11);
+	    sizeof(qmp) / sizeof(qmp[0])) + 13);
 
 	for (i = 0; i < sizeof(conf) / sizeof(conf[0]); i++) {
 		memset(&a, 0, sizeof(a));
@@ -211,6 +213,28 @@ main(void)
 	    "wait=off|-device|virtio-serial,id=swmconbus|"
 	    "-device|virtconsole,chardev=swmcon,id=swmcon0,bus=swmconbus.0|"
 	    "-m|1G") == 0, "argv: name, QMP, console, then the YAML's");
+	vm_argv_free(&a);
+
+	/* console: serial, a serial port on the socket; virtio, the default. */
+	memset(&a, 0, sizeof(a));
+	rc = vm_argv_make("q", "web", 0, "f.yaml", "console: serial\nm: 1G\n",
+	    22, &a, &snap, why, sizeof(why));
+	joined(&a, 0, got, sizeof(got));
+	tally_check(rc == 0 && strcmp(got, "q|-name|"
+	    "web,process=vm-web,debug-threads=on|"
+	    "-qmp|unix:/run/vm/web/qmp,server=on,wait=off|"
+	    "-chardev|socket,id=swmcon,path=/run/vm/web/console,server=on,"
+	    "wait=off|-serial|chardev:swmcon|-m|1G") == 0,
+	    "console: serial, COM1 on the console's socket (%s)", got);
+	vm_argv_free(&a);
+	memset(&a, 0, sizeof(a));
+	rc = vm_argv_make("q", "web", 0, "f.yaml", "console: virtio\nm: 1G\n",
+	    22, &a, &snap, why, sizeof(why));
+	joined(&a, 0, got, sizeof(got));
+	tally_check(rc == 0 && strstr(got, "|-device|virtconsole,chardev="
+	    "swmcon,id=swmcon0,bus=swmconbus.0|-m|1G") != NULL &&
+	    strstr(got, "|-serial|") == NULL, "console: virtio, the "
+	    "virtconsole; no word of qemu's");
 	vm_argv_free(&a);
 
 	/* --temp: -snapshot, last; the YAML's own not said twice. */

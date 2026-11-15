@@ -31,14 +31,17 @@
  * never changed; beside it <image>.sha256, <image>.log, and the OS's
  * fragment, <image>.yaml, when it has one.  build picks the builder by
  * its OS (void: vm_image_void.c; a recipe, fedora-45:
- * vm_image_fedora.c); each ends in vm_image_seal, which lays the sum,
- * the fragment and the disk, the log made 0444.  A VM made from it has
+ * vm_image_fedora.c; openbsd-8.0: vm_image_openbsd.c); each ends in
+ * vm_image_seal, which lays the sum, the fragment and the disk, the log
+ * made 0444.  A VM made from it has
  * a sparse qcow2 disk over it, VM_DIR/<name>.qcow2, the vm user's; its
  * seed, VM_DIR/<name>.seed.img; and its YAML: the base options, the
  * image's fragment, the size's (VM_RECIPES_ETC's, else VM_RECIPES's
  * sizes/<size>.yaml), each key of a later one replacing an earlier's,
  * then the disk, the seed, the net and its NIC appended.  A size's disk
- * key is the disk's size, no option of qemu's: taken out.
+ * key is the disk's size, no option of qemu's: taken out.  A fragment's
+ * vars, a UEFI image's, is its vars template: copied to
+ * VM_DIR/<name>.vars.fd, the VM's own, its pflash drive added.
  *
  * The seed is a small vfat file system, label SWMSEED, the image's first
  * boot script's to read: hostname, user, authorized_keys, update, id,
@@ -211,7 +214,7 @@ static int
 vm_taken(const char *name)
 {
 	static const char *const	ext[] = { ".yaml", ".qcow2", ".seed.img",
-	    ".pass" };
+	    ".pass", ".vars.fd" };
 	char				p[PATH_MAX];
 	size_t				i;
 
@@ -707,15 +710,62 @@ vm_dir(void)
 }
 
 /*
- * name's new disk at disk (made by argv), the vm user's, its password
- * (pass; NULL a new one), its seed, then its YAML from m: what was made
- * gone again on a failure.  0, or -1.
+ * src copied to dst, a new file, uid's and gid's, 0600.  0, or -1 said,
+ * dst gone.
+ */
+static int
+file_copy(const char *src, const char *dst, uid_t uid, gid_t gid)
+{
+	char	b[65536];
+	ssize_t	r;
+	int	in, out, rc = -1;
+
+	if ((in = open(src, O_RDONLY | O_CLOEXEC)) < 0) {
+		warn("%s", src);
+		return (-1);
+	}
+	if ((out = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+	    O_CLOEXEC, 0600)) < 0) {
+		warn("%s", dst);
+		(void)close(in);
+		return (-1);
+	}
+	while ((r = read(in, b, sizeof(b))) != 0) {
+		if (r < 0 && errno == EINTR)
+			continue;
+		if (r < 0 || write(out, b, (size_t)r) != r) {
+			warn("%s", r < 0 ? src : dst);
+			goto out;
+		}
+	}
+	if (fchown(out, uid, gid) != 0 || fchmod(out, 0600) != 0) {
+		warn("%s", dst);
+		goto out;
+	}
+	rc = 0;
+out:
+	(void)close(in);
+	if (close(out) != 0 && rc == 0) {
+		warn("%s", dst);
+		rc = -1;
+	}
+	if (rc != 0)
+		(void)unlink(dst);
+	return (rc);
+}
+
+/*
+ * name's new disk at disk (made by argv), the vm user's, its UEFI vars
+ * (a copy of vars; NULL: none), its password (pass; NULL a new one), its
+ * seed, then its YAML from m: what was made gone again on a failure.
+ * 0, or -1.
  */
 static int
 vm_make(const char *name, const char *const argv[], const char *disk,
-    const struct vm_map *m, const char *head, int boot, const char *pass)
+    const char *vars, const struct vm_map *m, const char *head, int boot,
+    const char *pass)
 {
-	char	yaml[PATH_MAX], seed[PATH_MAX], pf[PATH_MAX];
+	char	yaml[PATH_MAX], seed[PATH_MAX], pf[PATH_MAX], vf[PATH_MAX];
 	char	made[VM_PASS_LEN + 1];
 	uid_t	uid;
 	gid_t	gid;
@@ -724,6 +774,7 @@ vm_make(const char *name, const char *const argv[], const char *disk,
 	p_vm(yaml, sizeof(yaml), name, ".yaml");
 	p_vm(seed, sizeof(seed), name, ".seed.img");
 	p_vm(pf, sizeof(pf), name, ".pass");
+	p_vm(vf, sizeof(vf), name, ".vars.fd");
 	if (pass == NULL) {
 		if (pass_new(made) != 0)
 			return (-1);
@@ -739,6 +790,8 @@ vm_make(const char *name, const char *const argv[], const char *disk,
 		warn("%s", disk);
 		goto fail;
 	}
+	if (vars != NULL && file_copy(vars, vf, uid, gid) != 0)
+		goto fail;
 	if (pass_write(pf, pass) != 0)
 		goto fail;
 	if (seed_write(name, boot, pass) != 0 ||
@@ -750,6 +803,8 @@ vm_make(const char *name, const char *const argv[], const char *disk,
 	goto out;
 fail:
 	(void)unlink(seed);
+	if (vars != NULL)
+		(void)unlink(vf);
 	(void)unlink(disk);
 out:
 	explicit_bzero(made, sizeof(made));
@@ -767,6 +822,7 @@ vm_create(const char *name, const char *image, const char *size,
 	char		 img[PATH_MAX], frag[PATH_MAX], qcow[PATH_MAX];
 	char		 drv[PATH_MAX], dev[96], head[160], why[512];
 	char		 mac[VM_MAC_LEN], dsize[VM_DISK_MAX + 1], *pass = NULL;
+	char		 vars[PATH_MAX], vf[128];
 	const char	*argv[] = { "qemu-img", "create", "-q", "-f", "qcow2",
 	    "-F", "qcow2", "-b", img, qcow, dsize, NULL };
 	int		 boot, rc = 1;
@@ -799,6 +855,24 @@ vm_create(const char *name, const char *image, const char *size,
 	}
 	(void)strlcpy(dsize, disk != NULL ? disk : o->v[0], sizeof(dsize));
 	vm_map_del(&m, "disk");
+	/*
+	 * An image's vars: its UEFI vars' template, a copy the VM's own,
+	 * its second pflash after the image's code.
+	 */
+	vars[0] = '\0';
+	if ((o = vm_map_get(&m, "vars")) != NULL) {
+		if (o->n != 1 || o->v[0] == NULL || o->v[0][0] != '/' ||
+		    strlcpy(vars, o->v[0], sizeof(vars)) >= sizeof(vars)) {
+			warnx("%s: vars: a path", frag);
+			goto out;
+		}
+		vm_map_del(&m, "vars");
+		p_vm(vf, sizeof(vf), name, ".vars.fd");
+		(void)snprintf(drv, sizeof(drv), "if=pflash,unit=1,"
+		    "format=raw,file=%s", vf);
+		if (vm_map_add(&m, "drive", drv) != 0)
+			goto nomem;
+	}
 	if (update_of(&m, &boot) != 0 || text_load(&t, NULL) != 0 ||
 	    mac_new(&t, name, mac) != 0)
 		goto out;
@@ -821,7 +895,8 @@ vm_create(const char *name, const char *image, const char *size,
 	(void)snprintf(head, sizeof(head), "# swmtool vm create %s %s %s%s%s\n",
 	    name, image, size, disk != NULL ? " -s " : "",
 	    disk != NULL ? disk : "");
-	if (vm_make(name, argv, qcow, &m, head, boot, pass) != 0)
+	if (vm_make(name, argv, qcow, vars[0] != '\0' ? vars : NULL, &m, head,
+	    boot, pass) != 0)
 		goto out;
 	printf("%s: created, %s, %s, %s, %s\n", name, image, size, dsize, mac);
 	rc = 0;
@@ -840,15 +915,16 @@ out:
 
 /*
  * A value of src's for dst: each of its comma's parts that is src's
- * disk or seed (file=, its path whole or in VM_DIR) dst's, each mac= a
- * new MAC (the first in mac).  *disk, *seed set when it had src's.  The
- * value (malloc'd), or NULL said.
+ * disk, seed or UEFI vars (file=, its path whole or in VM_DIR) dst's,
+ * each mac= a new MAC (the first in mac).  has[0], [1], [2] set when it
+ * had src's disk, seed, vars.  The value (malloc'd), or NULL said.
  */
 static char *
 clone_value(const char *v, const char *src, const char *dst,
-    struct vm_text *t, char mac[VM_MAC_LEN], int *disk, int *seed)
+    struct vm_text *t, char mac[VM_MAC_LEN], int has[3])
 {
-	static const char *const	ext[] = { ".qcow2", ".seed.img" };
+	static const char *const	ext[] = { ".qcow2", ".seed.img",
+	    ".vars.fd" };
 	FILE				*f;
 	const char			*s, *e;
 	char				*b = NULL, p[PATH_MAX], m[VM_MAC_LEN];
@@ -865,7 +941,7 @@ clone_value(const char *v, const char *src, const char *dst,
 		if (s != v)
 			(void)fputc(',', f);
 		hit = 0;
-		for (i = 0; i < 2 && k > 5 && strncmp(s, "file=", 5) == 0 &&
+		for (i = 0; i < 3 && k > 5 && strncmp(s, "file=", 5) == 0 &&
 		    !hit; i++) {
 			p_vm(p, sizeof(p), src, ext[i]);
 			n = strlen(src);
@@ -875,7 +951,7 @@ clone_value(const char *v, const char *src, const char *dst,
 			    strncmp(s + 5 + n, ext[i], k - 5 - n) == 0)) {
 				p_vm(p, sizeof(p), dst, ext[i]);
 				(void)fprintf(f, "file=%s", p);
-				*(i == 0 ? disk : seed) = 1;
+				has[i] = 1;
 				hit = 1;
 			}
 		}
@@ -910,12 +986,13 @@ vm_clone(const char *src, const char *dst)
 	enum vm_state	 st;
 	char		 from[PATH_MAX], qcow[PATH_MAX], yaml[PATH_MAX];
 	char		 drv[PATH_MAX], head[128], mac[VM_MAC_LEN], *nv;
+	char		 vars[PATH_MAX];
 	const char	*argv[] = { "qemu-img", "convert", "-q", "-O", "qcow2",
 	    from, qcow, NULL };
 	pid_t		 pid;
 	time_t		 since;
 	size_t		 i, j;
-	int		 disk = 0, seed = 0, boot, rc = 1;
+	int		 has[3] = { 0, 0, 0 }, boot, rc = 1;
 
 	p_vm(yaml, sizeof(yaml), src, ".yaml");
 	p_vm(from, sizeof(from), src, ".qcow2");
@@ -943,24 +1020,27 @@ vm_clone(const char *src, const char *dst)
 			if (m.o[i].v[j] == NULL)
 				continue;
 			if ((nv = clone_value(m.o[i].v[j], src, dst, &t, mac,
-			    &disk, &seed)) == NULL)
+			    has)) == NULL)
 				goto out;
 			free(m.o[i].v[j]);
 			m.o[i].v[j] = nv;
 		}
 	/* Its disk elsewhere, the clone would share it. */
-	if (!disk) {
+	if (!has[0]) {
 		warnx("%s: its YAML has no file=%s", src, from);
 		goto out;
 	}
 	seed_drive(drv, sizeof(drv), dst);
-	if (!seed && vm_map_add(&m, "drive", drv) != 0) {
+	if (!has[1] && vm_map_add(&m, "drive", drv) != 0) {
 		warn("%s", dst);
 		goto out;
 	}
 	(void)snprintf(head, sizeof(head), "# swmtool vm clone %s %s\n", src,
 	    dst);
-	if (vm_make(dst, argv, qcow, &m, head, boot, NULL) != 0)
+	/* Its vars, src's copied: its boot entries kept. */
+	p_vm(vars, sizeof(vars), src, ".vars.fd");
+	if (vm_make(dst, argv, qcow, has[2] ? vars : NULL, &m, head, boot,
+	    NULL) != 0)
 		goto out;
 	printf("%s: cloned, %s, %s\n", dst, src, mac[0] != '\0' ? mac :
 	    "no MAC");
@@ -974,7 +1054,8 @@ out:
 int
 vm_rm(const char *name, int keep)
 {
-	static const char *const	ext[] = { ".yaml", ".seed.img", ".qcow2" };
+	static const char *const	ext[] = { ".yaml", ".seed.img",
+	    ".vars.fd", ".qcow2" };
 	enum vm_state			st;
 	char				p[PATH_MAX];
 	pid_t				pid;
@@ -1260,7 +1341,8 @@ build_usage(void)
 {
 	fprintf(stderr, "usage: swmtool vm image build void [--repo URL] "
 	    "[--dir DIR]\n"
-	    "       swmtool vm image build fedora-45 [--dir DIR]\n");
+	    "       swmtool vm image build fedora-45 [--dir DIR]\n"
+	    "       swmtool vm image build openbsd-8.0 [--dir DIR]\n");
 }
 
 int
@@ -1270,6 +1352,8 @@ vm_image_build(int argc, char **argv)
 		return (vm_image_build_void(argc - 1, argv + 1));
 	if (argc >= 1 && vmi_recipe(argv[0]) != NULL)
 		return (vm_image_build_fedora(argc, argv));
+	if (argc >= 1 && strcmp(argv[0], VMO_NAME) == 0)
+		return (vm_image_build_openbsd(argc - 1, argv + 1));
 	build_usage();
 	return (2);
 }

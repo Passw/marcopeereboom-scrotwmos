@@ -1,0 +1,16 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: loading Boot0001 "UEFI QEMU DVD-ROM QM00005 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x2,0xFFFF,0x0)
+BdsDxe: starting Boot0001 "UEFI QEMU DVD-ROM QM00005 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x2,0xFFFF,0x0)
+[2J[01;01H[=3h[2J[01;01H[2J[01;01Hprobing: pc0 com0 mem[640K 7M 20K 997M 9M 2M 248K]
+disk: cd0
+>> OpenBSD/amd64 BOOTX64 3.71
+|/-\|/-\|/-switching console to com0
+>> OpenBSD/amd64 BOOTX64 3.71
+boot> 
+\|/-\cannot open cd0a:/etc/random.seed: No such file or directory
+booting cd0a:/8.0/amd64/bsd.rd: |/-\|/-4387730\|/-\|/-\|/-\|/-\|/-\|/-\|/-\|/-\|/-\ at softraid0: 256 targets
+root on rd0a swap on rd0b dump on rd0b
+WARNING: CHECK AND RESET THE DATE!
+erase ^?, werase ^W, kill ^U, intr ^C, status ^T
+
+Welcome to the OpenBSD/amd64 8.0 installation program.
+(I)nstall, (U)pgrade, (A)utoinstall or (S)hell? 

@@ -256,17 +256,24 @@ mono_ms(void)
 	return ((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 
-/* The request in req: GET of /<path>, HTTP/1.x.  1 or 0. */
+/*
+ * The request in req: GET of /<path>[?query], HTTP/1.x; the query, the
+ * OpenBSD installer's ?path=<release>/<arch>, dropped.  1 or 0.
+ */
 static int
 req_ok(const char *req, const char *path)
 {
-	const char	*p, *sp;
+	const char	*p, *sp, *e;
 
 	if (strncmp(req, "GET /", 5) != 0)
 		return (0);
 	p = req + 5;
-	if ((sp = strchr(p, ' ')) == NULL || (size_t)(sp - p) !=
-	    strlen(path) || *path == '\0' || strncmp(p, path, sp - p) != 0)
+	if ((sp = strchr(p, ' ')) == NULL)
+		return (0);
+	if ((e = memchr(p, '?', (size_t)(sp - p))) == NULL)
+		e = sp;
+	if ((size_t)(e - p) != strlen(path) || *path == '\0' ||
+	    strncmp(p, path, e - p) != 0)
 		return (0);
 	return (strncmp(sp, " HTTP/1.", 8) == 0 && (sp[8] == '0' ||
 	    sp[8] == '1') && (sp[9] == '\r' || sp[9] == '\n'));

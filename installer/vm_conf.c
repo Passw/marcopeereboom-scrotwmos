@@ -32,8 +32,9 @@
  * aliases, tags, directives, block scalars, a second document, a map
  * or a list under a key's list, a key twice) is refused at its line.
  * The options the tool sets itself, and the ids it gives, are refused;
- * its own keys (update) are no options of qemu's.  vm_map_merge reads a
- * fragment into a map, each of its keys replacing the map's, and
+ * its own keys (update; console, serial or virtio: the tool's console a
+ * serial port or a virtconsole) are no options of qemu's.  vm_map_merge
+ * reads a fragment into a map, each of its keys replacing the map's, and
  * vm_map_yaml writes the map back (vm_image.c's create and clone).
  */
 
@@ -54,9 +55,10 @@ static const char *const	vm_reserved[] = {
 };
 
 /*
- * The tool's own keys, none of qemu's: update, the seed's (vm_image.c).
+ * The tool's own keys, none of qemu's: update, the seed's (vm_image.c);
+ * console, its console's kind (vm_argv_make).
  */
-static const char *const	vm_tool_keys[] = { "update", NULL };
+static const char *const	vm_tool_keys[] = { "update", "console", NULL };
 
 /* The ids of the tool's own console: swm*, in any option. */
 #define VM_ID_RESERVED	"id=swm"
@@ -234,10 +236,11 @@ option(conf_fn fn, void *arg, const char *key, const yaml_event_t *ev,
 	return (0);
 }
 
-/* qemu's words: the argv, and snapshot seen. */
+/* qemu's words: the argv, snapshot seen, the console's kind. */
 struct argv_take {
 	struct vm_argv	*a;
 	int		*snapshot;
+	int		 serial;
 };
 
 /* -key and its value, the tool's own keys (vm_tool_keys) none of qemu's. */
@@ -248,6 +251,13 @@ argv_take(void *arg, const char *key, const char *v, size_t n)
 	char			 flag[VM_KEY_MAX + 2];
 	size_t			 i;
 
+	if (strcmp(key, "console") == 0) {
+		if (v == NULL || (strcmp(v, "serial") != 0 &&
+		    strcmp(v, "virtio") != 0))
+			return ("serial or virtio");
+		t->serial = strcmp(v, "serial") == 0;
+		return (NULL);
+	}
 	for (i = 0; vm_tool_keys[i] != NULL; i++)
 		if (strcmp(key, vm_tool_keys[i]) == 0)
 			return (NULL);
@@ -442,7 +452,7 @@ int
 vm_conf_parse(const char *file, const void *buf, size_t len,
     struct vm_argv *a, int *snapshot, char *err, size_t errlen)
 {
-	struct argv_take	t = { a, snapshot };
+	struct argv_take	t = { a, snapshot, 0 };
 
 	*snapshot = 0;
 	return (conf_walk(file, buf, len, argv_take, &t, err, errlen));
@@ -656,12 +666,20 @@ vm_argv_make(const char *qemu, const char *name, int temp, const char *file,
     const void *buf, size_t len, struct vm_argv *a, int *snapshot,
     char *err, size_t errlen)
 {
-	char	w[3][160];
+	struct vm_argv		y = { NULL, 0, 0 };
+	struct argv_take	t = { &y, snapshot, 0 };
+	char			w[3][160];
+	size_t			i;
+	int			rc = -1;
 
 	if (!vm_name_ok(name)) {
 		(void)snprintf(err, errlen, "%s: not a VM name", name);
 		return (-1);
 	}
+	/* The YAML first: its console key picks the tool's console. */
+	*snapshot = 0;
+	if (conf_walk(file, buf, len, argv_take, &t, err, errlen) != 0)
+		goto out;
 	(void)snprintf(w[0], sizeof(w[0]), "%s,process=vm-%s,debug-threads=on",
 	    name, name);
 	(void)snprintf(w[1], sizeof(w[1]),
@@ -671,19 +689,32 @@ vm_argv_make(const char *qemu, const char *name, int temp, const char *file,
 	if (argv_word(a, qemu) != 0 || argv_word(a, "-name") != 0 ||
 	    argv_word(a, w[0]) != 0 || argv_word(a, "-qmp") != 0 ||
 	    argv_word(a, w[1]) != 0 || argv_word(a, "-chardev") != 0 ||
-	    argv_word(a, w[2]) != 0 || argv_word(a, "-device") != 0 ||
+	    argv_word(a, w[2]) != 0) {
+		(void)snprintf(err, errlen, "no memory");
+		goto out;
+	}
+	/* A serial port (COM1), or a virtconsole (hvc0). */
+	if (t.serial ? argv_word(a, "-serial") != 0 ||
+	    argv_word(a, "chardev:swmcon") != 0 :
+	    argv_word(a, "-device") != 0 ||
 	    argv_word(a, "virtio-serial,id=swmconbus") != 0 ||
 	    argv_word(a, "-device") != 0 ||
 	    argv_word(a, "virtconsole,chardev=swmcon,id=swmcon0,"
 	    "bus=swmconbus.0") != 0) {
 		(void)snprintf(err, errlen, "no memory");
-		return (-1);
+		goto out;
 	}
-	if (vm_conf_parse(file, buf, len, a, snapshot, err, errlen) != 0)
-		return (-1);
+	for (i = 0; i < y.n; i++)
+		if (argv_word(a, y.v[i]) != 0) {
+			(void)snprintf(err, errlen, "%s: too many words", file);
+			goto out;
+		}
 	if (temp && !*snapshot && argv_word(a, "-snapshot") != 0) {
 		(void)snprintf(err, errlen, "%s: too many words", file);
-		return (-1);
+		goto out;
 	}
-	return (0);
+	rc = 0;
+out:
+	vm_argv_free(&y);
+	return (rc);
 }

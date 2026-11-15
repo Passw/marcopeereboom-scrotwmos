@@ -62,7 +62,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_ga
 	$(B)/test_guru_set \
 	$(B)/test_conflex $(B)/test_answer \
 	$(B)/test_plan \
-	$(B)/test_disk $(B)/test_execute $(B)/test_vm_conf $(B)/test_vm_top $(B)/test_vm_image_fedora $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
+	$(B)/test_disk $(B)/test_execute $(B)/test_vm_conf $(B)/test_vm_top $(B)/test_vm_image_fedora $(B)/test_vm_image_openbsd $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
 	$(B)/test_media_done $(B)/test_tpm2
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_dom0_floor $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_netfw $(B)/test_net_wifi $(B)/test_mon_wifi $(B)/test_gpu_top $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_qz $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
@@ -306,6 +306,24 @@ $(B)/test_vm_image_fedora: ../installer/vm_recipe.c $(VM_FILES_C) \
     test_vm_image_fedora.sum test_vm_image_fedora.sumbad \
     test_vm_image_fedora.f45sum
 $(B)/test_vm_image_fedora: private CFLAGS += -D_GNU_SOURCE $(UBSAN) -DTEST_DIR=\"$(CURDIR)\"
+
+# swmtool vm image build openbsd-8.0's pieces (vm_recipe_openbsd.c) and
+# vm_recipe.c's serve of its paths, offline; SHA256.sig through libsignify's
+# verifier over the vendored objects swmtool's make built, as swmtool
+# links them, the fixtures signed by a test key.
+VMO_SIG = ../lib/libsignify/verify.c ../lib/libsignify/file.c \
+	../lib/libcompat/timingsafe.c \
+	$(addprefix $(BUILDDIR)/installer/obj/sig_, crypto_api.o fe25519.o \
+	sc25519.o mod_ge25519.o mod_ed25519.o sha512.o)
+$(B)/test_vm_image_openbsd: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c %.o,$^) $(VMO_SIG)
+$(B)/test_vm_image_openbsd: ../installer/vm_recipe_openbsd.c \
+    ../installer/vm_recipe.c $(VM_FILES_C) ../lib/libcompat/rw.c \
+    ../lib/libdigest/sha256.c ../installer/vm.h $(BUILDDIR)/installer/swmtool \
+    test_vm_image_openbsd.pub test_vm_image_openbsd.sig \
+    test_vm_image_openbsd.sigbad test_vm_image_openbsd.sigother \
+    test_vm_image_openbsd.sigshort test_vm_image_openbsd.json \
+    test_vm_image_openbsd.uefi test_vm_image_openbsd.bios
+$(B)/test_vm_image_openbsd: private CFLAGS += -D_GNU_SOURCE $(UBSAN) -DTEST_DIR=\"$(CURDIR)\"
 
 # swmtool vm top's numbers and screen (vm_fmt.c) on fake /proc lines and
 # recorded query-blockstats replies (vm_qmp.c), its taps (vm_net.c) on a
@@ -2026,6 +2044,8 @@ SUITES = test_tally \
 	test_vm_top \
 	test_vm_image_fedora \
 	test_vm_seed_fedora \
+	test_vm_image_openbsd \
+	test_vm_seed_openbsd \
 	test_vm_autostart \
 	test_vm_image_void \
 	test_install_guard \
@@ -2365,6 +2385,28 @@ $(OK)/test_vm_seed_fedora: test_vm_seed_fedora.sh tally.sh \
     ../installer/vm_image_fedora/swmseed.sh | $(OK)
 	@echo "=== Running the Fedora image's first-boot script (sandbox root, seed) ==="
 	@sh test_vm_seed_fedora.sh ../installer/vm_image_fedora/swmseed.sh
+	@echo ""
+	@touch $@
+
+$(OK)/test_vm_image_openbsd: $(B)/test_vm_image_openbsd | $(OK)
+	@echo "=== Running swmtool vm image build openbsd-8.0's pieces (answers, ISO, SHA256.sig, prompt, tree) ==="
+	@$(B)/test_vm_image_openbsd
+	@echo ""
+	@touch $@
+
+# swmtool vm image build openbsd-8.0 for real, two clones booted with
+# seeds under UEFI: opt-in, SWM_VM_IMAGE_LIVE=1 (the network, KVM, about
+# 700 MB); in no suite.
+check-vm-image-openbsd-live: $(BUILDDIR)/installer/swmtool
+	@sh test_vm_image_openbsd_live.sh $(BUILDDIR)/installer/swmtool
+.PHONY: check-vm-image-openbsd-live
+
+# The OpenBSD image's seed script (installer/vm_image_openbsd/
+# swmseed-openbsd.sh) on a sandbox root, its commands fakes.
+$(OK)/test_vm_seed_openbsd: test_vm_seed_openbsd.sh tally.sh \
+    ../installer/vm_image_openbsd/swmseed-openbsd.sh | $(OK)
+	@echo "=== Running the OpenBSD image's seed script (sandbox root, seed) ==="
+	@sh test_vm_seed_openbsd.sh ../installer/vm_image_openbsd/swmseed-openbsd.sh
 	@echo ""
 	@touch $@
 

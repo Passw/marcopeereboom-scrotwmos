@@ -39,6 +39,9 @@
 #	       a VM up refused
 #   rm         a VM up refused; its YAML, service, seed, password, disk
 #	       gone; -k keeps the disk
+#   uefi       an image's vars: create copies the template, the VM's
+#	       own, the vm user's 0600, its pflash after the code; clone
+#	       copies src's; rm takes it
 #   image      list: name, size, date; rm refused while a disk is over
 #	       it, then gone with its sha256, log, fragment
 #
@@ -57,7 +60,7 @@ VMUID=64124
 AUID=64125
 
 . "$(dirname "$0")/tally.sh"
-PLAN=38
+PLAN=41
 
 # t <what> <shell test>: one assert.
 t() {
@@ -208,6 +211,21 @@ if [ "${2:-}" = inner ]; then
 	t "rm -k: the disk kept" '[ $RC = 0 ] && grep -qx "m1: removed, disk kept" "$W/rm2.out" && [ "$(ls $VD | grep "^m1\.")" = m1.qcow2 ]'
 	"$SWMTOOL" vm rm s1 > "$W/rm3.out" 2>&1; RC=$?
 	t "rm: no VM refused" '[ $RC = 1 ] && grep -q "s1: no VM" "$W/rm3.out"'
+
+	# uefi: base-3's fragment as openbsd-8.0's
+	qemu-img create -q -f qcow2 "$IM/base-3.qcow2" 64M
+	head -c 65536 /dev/urandom > "$W/vars.tmpl"
+	printf 'console: serial\nvars: %s\ndrive: if=pflash,unit=0,format=raw,readonly=on,file=/x/code.fd\n' \
+	    "$W/vars.tmpl" > "$IM/base-3.yaml"
+	"$SWMTOOL" vm create e1 base-3 small > "$W/e1.out" 2>&1; RC=$?
+	t "uefi: vars the template's copy, the vm user's 0600; pflash code, then vars; no vars key" '[ $RC = 0 ] && cmp -s "$W/vars.tmpl" $VD/e1.vars.fd && [ "$(stat -c %u:%a $VD/e1.vars.fd)" = "$VMUID:600" ] && [ "$(opt e1 drive | head -1)" = "if=pflash,unit=0,format=raw,readonly=on,file=/x/code.fd" ] && [ "$(opt e1 drive | sed -n 2p)" = "if=pflash,unit=1,format=raw,file=$VD/e1.vars.fd" ] && [ -z "$(opt e1 vars)" ] && [ "$(opt e1 console)" = serial ]'
+	printf 'changed' | dd of=$VD/e1.vars.fd conv=notrunc 2> /dev/null
+	"$SWMTOOL" vm clone e1 e2 > "$W/e2.out" 2>&1; RC=$?
+	t "uefi: clone copies src's vars, its own path" '[ $RC = 0 ] && cmp -s $VD/e1.vars.fd $VD/e2.vars.fd && [ "$(opt e2 drive | sed -n 2p)" = "if=pflash,unit=1,format=raw,file=$VD/e2.vars.fd" ] && [ "$(stat -c %u:%a $VD/e2.vars.fd)" = "$VMUID:600" ]'
+	"$SWMTOOL" vm rm e1 > /dev/null 2>&1
+	"$SWMTOOL" vm rm e2 > /dev/null 2>&1; RC=$?
+	t "uefi: rm takes the vars" '[ $RC = 0 ] && [ ! -e $VD/e1.vars.fd ] && [ ! -e $VD/e2.vars.fd ]'
+	rm -f "$IM"/base-3.*
 
 	# image
 	"$SWMTOOL" vm image list > "$W/il.out" 2>&1; RC=$?

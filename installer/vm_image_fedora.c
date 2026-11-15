@@ -63,12 +63,9 @@
 #define VMB_SERVE_MS	10000			/* a request's time */
 #define VMB_FETCH_S	1800			/* a download's */
 #define VMB_INSTALL_S	(3 * 3600)		/* the install's */
-#define VMB_KILL_S	5			/* SIGTERM to SIGKILL */
 #define VMB_STEPS	6
-#define VMB_DIR		256			/* dir's, and swmtool's, path */
-#define VMB_PATH	512			/* a path in it */
 
-static volatile sig_atomic_t	vmb_quit;
+volatile sig_atomic_t	vmb_quit;
 
 static void
 vmb_sig(int sig)
@@ -76,24 +73,24 @@ vmb_sig(int sig)
 	vmb_quit = 1;
 }
 
-static void
-step(int n, const char *what)
+void
+vmb_step(int n, int steps, const char *what)
 {
-	printf("[%d/%d] %s\n", n, VMB_STEPS, what);
+	printf("[%d/%d] %s\n", n, steps, what);
 	(void)fflush(stdout);
 }
 
-/*
- * argv run, its own process group, stdin /dev/null, timeout_s at most
- * (or a signal to this one): then SIGTERM, SIGKILL VMB_KILL_S after.
- * Its exit status, or -1.
- */
-static int
-run(const char *const argv[], int timeout_s)
+static void
+step(int n, const char *what)
 {
-	time_t	end = time(NULL) + timeout_s, kill_at = 0;
-	pid_t	pid, w;
-	int	st, nul;
+	vmb_step(n, VMB_STEPS, what);
+}
+
+pid_t
+vmb_spawn(const char *const argv[], int in, int out)
+{
+	pid_t	pid;
+	int	nul;
 
 	if ((pid = fork()) < 0) {
 		warn("fork");
@@ -101,13 +98,27 @@ run(const char *const argv[], int timeout_s)
 	}
 	if (pid == 0) {
 		(void)setpgid(0, 0);
-		if ((nul = open("/dev/null", O_RDONLY)) < 0 ||
-		    dup2(nul, STDIN_FILENO) < 0)
+		if (in < 0 && (in = open("/dev/null", O_RDONLY)) < 0)
+			_exit(127);
+		if (out < 0 && (nul = open("/dev/null", O_WRONLY)) >= 0)
+			out = nul;
+		if (dup2(in, STDIN_FILENO) < 0 || (out >= 0 &&
+		    dup2(out, STDOUT_FILENO) < 0))
 			_exit(127);
 		execvp(argv[0], (char *const *)argv);
 		warn("%s", argv[0]);
 		_exit(127);
 	}
+	return (pid);
+}
+
+int
+vmb_wait(pid_t pid, const char *what, int timeout_s)
+{
+	time_t	end = time(NULL) + timeout_s, kill_at = 0;
+	pid_t	w;
+	int	st;
+
 	for (;;) {
 		if ((w = waitpid(pid, &st, WNOHANG)) == pid)
 			break;
@@ -116,7 +127,7 @@ run(const char *const argv[], int timeout_s)
 			return (-1);
 		}
 		if (kill_at == 0 && (vmb_quit || time(NULL) >= end)) {
-			warnx("%s: %s", argv[0], vmb_quit ? "stopped" :
+			warnx("%s: %s", what, vmb_quit ? "stopped" :
 			    "timed out");
 			(void)kill(pid, SIGTERM);
 			kill_at = time(NULL) + VMB_KILL_S;
@@ -129,15 +140,25 @@ run(const char *const argv[], int timeout_s)
 	return (WIFEXITED(st) ? WEXITSTATUS(st) : -1);
 }
 
+int
+vmb_run(const char *const argv[], int timeout_s)
+{
+	pid_t	pid;
+
+	if ((pid = vmb_spawn(argv, -1, STDOUT_FILENO)) < 0)
+		return (-1);
+	return (vmb_wait(pid, argv[0], timeout_s));
+}
+
 /* url into path, by curl over HTTPS alone.  0, or -1 said. */
-static int
-fetch(const char *url, const char *path)
+int
+vmb_fetch(const char *url, const char *path)
 {
 	const char	*argv[] = { "curl", "-fsSL", "--proto", "=https",
 	    "--tlsv1.2", "--retry", "3", "-o", path, url,
 	    NULL };
 
-	if (run(argv, VMB_FETCH_S) != 0) {
+	if (vmb_run(argv, VMB_FETCH_S) != 0) {
 		warnx("%s: not fetched", url);
 		return (-1);
 	}
@@ -145,8 +166,8 @@ fetch(const char *url, const char *path)
 }
 
 /* path's sha256 the recipe's want (vmi_pin).  0, or -1 said. */
-static int
-sum_is(const char *path, const char *want)
+int
+vmb_sum_is(const char *path, const char *want)
 {
 	char	why[VMB_PATH + 2 * SHA256_HEX + 64];
 
@@ -158,8 +179,8 @@ sum_is(const char *path, const char *want)
 }
 
 /* n bytes of b to path, mode, new.  0, or -1 said. */
-static int
-put(const char *path, const void *b, size_t n, mode_t mode)
+int
+vmb_put(const char *path, const void *b, size_t n, mode_t mode)
 {
 	int	fd, rc;
 
@@ -185,15 +206,15 @@ rm_one(const char *path, const struct stat *st, int flag, struct FTW *f)
 }
 
 /* A word qemu's options take whole: no comma, no blank, no quote. */
-static int
-word_ok(const char *s)
+int
+vmb_word_ok(const char *s)
 {
 	return (strpbrk(s, ", \t\n'\"\\") == NULL);
 }
 
 /* The work's paths: w/<file>. */
-static char *
-at(char *b, size_t n, const char *w, const char *file)
+char *
+vmb_at(char *b, size_t n, const char *w, const char *file)
 {
 	(void)snprintf(b, n, "%s/%s", w, file);
 	return (b);
@@ -216,21 +237,21 @@ install(const struct vmi_recipe *r, const char *w, const char *self)
 		warnx("kickstart: no memory");
 		return (-1);
 	}
-	rc = put(at(ks, sizeof(ks), w, "ks.cfg"), t, len, 0644);
+	rc = vmb_put(vmb_at(ks, sizeof(ks), w, "ks.cfg"), t, len, 0644);
 	free(t);
 	if (rc != 0)
 		return (-1);
-	at(disk, sizeof(disk), w, "disk.qcow2");
+	vmb_at(disk, sizeof(disk), w, "disk.qcow2");
 	{
 		const char	*argv[] = { "qemu-img", "create", "-q", "-f",
 		    "qcow2", disk, r->size, NULL };
 
-		if (run(argv, 60) != 0) {
+		if (vmb_run(argv, 60) != 0) {
 			warnx("%s: not made", disk);
 			return (-1);
 		}
 	}
-	at(log, sizeof(log), w, "console.log");
+	vmb_at(log, sizeof(log), w, "console.log");
 	(void)snprintf(name, sizeof(name), "swm-image-%s", r->name);
 	(void)snprintf(drive, sizeof(drive),
 	    "file=%s,if=virtio,format=qcow2", disk);
@@ -246,11 +267,11 @@ install(const struct vmi_recipe *r, const char *w, const char *self)
 		    "-drive", drive, "-netdev", net, "-device",
 		    "virtio-net-pci,netdev=n0", "-chardev", con, "-device",
 		    "virtio-serial-pci", "-device", "virtconsole,chardev=con",
-		    "-kernel", at(kern, sizeof(kern), w, "vmlinuz"),
-		    "-initrd", at(initrd, sizeof(initrd), w, "initrd.img"),
+		    "-kernel", vmb_at(kern, sizeof(kern), w, "vmlinuz"),
+		    "-initrd", vmb_at(initrd, sizeof(initrd), w, "initrd.img"),
 		    "-append", app, NULL };
 
-		if ((rc = run(argv, VMB_INSTALL_S)) != 0) {
+		if ((rc = vmb_run(argv, VMB_INSTALL_S)) != 0) {
 			warnx(VMB_QEMU ": %s", rc < 0 ? "stopped" :
 			    "failed");
 			return (-1);
@@ -284,20 +305,21 @@ install(const struct vmi_recipe *r, const char *w, const char *self)
 /*
  * The work in w: the CHECKSUM, the kernel, the initrd and stage2
  * (install.img) fetched and checked, then the install.  The child's of
- * build, the vm user's when root runs the build.  0, or 1 said.
+ * vmb_build, the vm user's when root runs the build.  0, or 1 said.
  */
 static int
-work(const struct vmi_recipe *r, const char *w, const char *self)
+work(const void *arg, const char *w, const char *self)
 {
+	const struct vmi_recipe	*r = arg;
 	char	p[VMB_PATH], q[VMB_PATH], url[512], sum[VMB_PATH];
 	char	hex[SHA256_HEX], why[512];
 
 	step(1, "Fetching CHECKSUM");
 	(void)snprintf(url, sizeof(url), "%s/%s", r->tree, r->checksum);
-	at(q, sizeof(q), w, "gnupg");
-	if (fetch(url, at(sum, sizeof(sum), w, "CHECKSUM")) != 0 ||
+	vmb_at(q, sizeof(q), w, "gnupg");
+	if (vmb_fetch(url, vmb_at(sum, sizeof(sum), w, "CHECKSUM")) != 0 ||
 	    mkdir(q, 0700) != 0 ||
-	    put(at(p, sizeof(p), w, "keyring.gpg"), r->keyring,
+	    vmb_put(vmb_at(p, sizeof(p), w, "keyring.gpg"), r->keyring,
 	    *r->keyring_len, 0644) != 0)
 		return (1);
 	if (vmi_signed_sum("gpgv", p, sum, q, r->iso, hex, why,
@@ -313,43 +335,39 @@ work(const struct vmi_recipe *r, const char *w, const char *self)
 	step(2, "Fetching vmlinuz");
 	(void)snprintf(url, sizeof(url), "%s/os/images/pxeboot/vmlinuz",
 	    r->tree);
-	if (fetch(url, at(p, sizeof(p), w, "vmlinuz")) != 0 ||
-	    sum_is(p, r->kernel_sha256) != 0)
+	if (vmb_fetch(url, vmb_at(p, sizeof(p), w, "vmlinuz")) != 0 ||
+	    vmb_sum_is(p, r->kernel_sha256) != 0)
 		return (1);
 	step(3, "Fetching initrd.img");
 	(void)snprintf(url, sizeof(url), "%s/os/images/pxeboot/initrd.img",
 	    r->tree);
-	if (fetch(url, at(p, sizeof(p), w, "initrd.img")) != 0 ||
-	    sum_is(p, r->initrd_sha256) != 0)
+	if (vmb_fetch(url, vmb_at(p, sizeof(p), w, "initrd.img")) != 0 ||
+	    vmb_sum_is(p, r->initrd_sha256) != 0)
 		return (1);
 	/* anaconda's stage2: guestfwd serves it from w (VMB_SERVED). */
 	step(4, "Fetching install.img");
 	(void)snprintf(url, sizeof(url), "%s/os/" VMB_STAGE2, r->tree);
-	if (mkdir(at(q, sizeof(q), w, "images"), 0755) != 0) {
+	if (mkdir(vmb_at(q, sizeof(q), w, "images"), 0755) != 0) {
 		warn("%s", q);
 		return (1);
 	}
-	if (fetch(url, at(p, sizeof(p), w, VMB_STAGE2)) != 0 ||
-	    sum_is(p, r->stage2_sha256) != 0)
+	if (vmb_fetch(url, vmb_at(p, sizeof(p), w, VMB_STAGE2)) != 0 ||
+	    vmb_sum_is(p, r->stage2_sha256) != 0)
 		return (1);
 	(void)snprintf(why, sizeof(why), "Installing %s", r->name);
 	step(5, why);
 	return (install(r, w, self) != 0);
 }
 
-/*
- * The build: work in dir's .<name>.XXXXXX by a child, the vm user's when
- * root runs it (dir stays root's; the work dir alone is the vm user's),
- * then the console's log beside the image and, the install done,
- * vm_image_seal: the disk root's when root runs the build.
- */
-static int
-build(const struct vmi_recipe *r, const char *dir_arg)
+int
+vmb_build(const char *name, const char *dir_arg, int steps,
+    int (*fn)(const void *, const char *, const char *), const void *arg,
+    const char *yaml)
 {
 	struct sigaction	 sa;
 	char			 real[PATH_MAX], dir[VMB_DIR], self[VMB_DIR];
 	char			 w[VMB_DIR + 64], p[VMB_PATH], q[VMB_PATH];
-	char			 why[128], *y;
+	char			 why[128];
 	ssize_t			 n;
 	pid_t			 pid;
 	uid_t			 uid = 0;
@@ -376,16 +394,16 @@ build(const struct vmi_recipe *r, const char *dir_arg)
 		return (1);
 	}
 	self[n] = '\0';
-	if (!word_ok(dir) || !word_ok(self)) {
+	if (!vmb_word_ok(dir) || !vmb_word_ok(self)) {
 		warnx("%s, %s: a comma, blank or quote", dir, self);
 		return (1);
 	}
-	(void)snprintf(p, sizeof(p), "%s/%s.qcow2", dir, r->name);
+	(void)snprintf(p, sizeof(p), "%s/%s.qcow2", dir, name);
 	if (access(p, F_OK) == 0) {
 		warnx("%s: there; a new version is a new name", p);
 		return (1);
 	}
-	(void)snprintf(w, sizeof(w), "%s/.%s.XXXXXX", dir, r->name);
+	(void)snprintf(w, sizeof(w), "%s/.%s.XXXXXX", dir, name);
 	if (mkdtemp(w) == NULL) {
 		warn("%s", w);
 		return (1);
@@ -409,7 +427,7 @@ build(const struct vmi_recipe *r, const char *dir_arg)
 	if (pid == 0) {
 		if (root && vm_become(uid, gid) != 0)
 			_exit(1);
-		_exit(work(r, w, self));
+		_exit(fn(arg, w, self));
 	}
 	/* A signal to this one alone goes on to the work. */
 	while (waitpid(pid, &st, 0) < 0) {
@@ -424,8 +442,8 @@ build(const struct vmi_recipe *r, const char *dir_arg)
 	}
 	rc = !WIFEXITED(st) || WEXITSTATUS(st) != 0;
 	/* The console's log beside the image, done or not; root's. */
-	(void)snprintf(q, sizeof(q), "%s/%s.log", dir, r->name);
-	if (access(at(p, sizeof(p), w, "console.log"), F_OK) == 0 &&
+	(void)snprintf(q, sizeof(q), "%s/%s.log", dir, name);
+	if (access(vmb_at(p, sizeof(p), w, "console.log"), F_OK) == 0 &&
 	    (rename(p, q) != 0 || (root && lchown(q, 0, 0) != 0) ||
 	    chmod(q, 0444) != 0))
 		warn("%s", q);
@@ -433,25 +451,19 @@ build(const struct vmi_recipe *r, const char *dir_arg)
 		warnx("log: %s", q);
 		goto out;
 	}
-	(void)snprintf(why, sizeof(why), "Writing %s.qcow2", r->name);
-	step(6, why);
-	at(p, sizeof(p), w, "disk.qcow2");
+	(void)snprintf(why, sizeof(why), "Writing %s.qcow2", name);
+	vmb_step(steps, steps, why);
+	vmb_at(p, sizeof(p), w, "disk.qcow2");
 	if (root && lchown(p, 0, 0) != 0) {
 		warn("%s", p);
 		rc = 1;
 		goto out;
 	}
-	if ((y = vmi_yaml(r)) == NULL) {
-		warnx("yaml: no memory");
-		rc = 1;
-		goto out;
-	}
-	rc = vm_image_seal(dir, r->name, p, y) != 0;
-	free(y);
+	rc = vm_image_seal(dir, name, p, yaml) != 0;
 out:
 	(void)nftw(w, rm_one, 16, FTW_DEPTH | FTW_PHYS);
 	if (rc == 0)
-		printf("%s/%s.qcow2\n", dir, r->name);
+		printf("%s/%s.qcow2\n", dir, name);
 	return (rc);
 }
 
@@ -461,6 +473,8 @@ vm_image_build_fedora(int argc, char **argv)
 {
 	const struct vmi_recipe	*r;
 	const char		*dir = VM_IMAGES;
+	char			*y;
+	int			 rc;
 
 	if (argc < 1 || (r = vmi_recipe(argv[0])) == NULL) {
 		warnx("%s: no such recipe", argc < 1 ? "" : argv[0]);
@@ -473,7 +487,13 @@ vm_image_build_fedora(int argc, char **argv)
 		    "[--dir DIR]\n", r->name);
 		return (2);
 	}
-	return (build(r, dir));
+	if ((y = vmi_yaml(r)) == NULL) {
+		warnx("yaml: no memory");
+		return (1);
+	}
+	rc = vmb_build(r->name, dir, VMB_STEPS, work, r, y);
+	free(y);
+	return (rc);
 }
 
 /* guestfwd's: stderr is the guest's socket too. */

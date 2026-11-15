@@ -19,6 +19,8 @@
 
 #include <sys/types.h>
 
+#include <signal.h>
+
 #include <stddef.h>
 #include <stdint.h>
 #include <time.h>
@@ -73,8 +75,9 @@ int	vm_conf_parse(const char *file, const void *buf, size_t len,
 
 /*
  * The whole command line: qemu, then what the tool adds (the name, QMP,
- * the console), then the YAML's, and -snapshot for a temporary VM (temp,
- * or the YAML's own).  0, or -1 with why in err.
+ * the console: a serial port when the YAML says console: serial, else a
+ * virtconsole), then the YAML's, and -snapshot for a temporary VM
+ * (temp, or the YAML's own).  0, or -1 with why in err.
  */
 int	vm_argv_make(const char *qemu, const char *name, int temp,
 	    const char *file, const void *buf, size_t len, struct vm_argv *a,
@@ -393,8 +396,9 @@ char	*vmi_yaml(const struct vmi_recipe *r);
 
 /*
  * One HTTP request read from in, VMI_REQ_MAX bytes and ms at most: a GET
- * of /<path>, one of npaths paths, answered on out with dir/<path>
- * streamed, its Content-Length its size; anything else 404.  0 served,
+ * of /<path>, one of npaths paths (a ?query after it dropped: OpenBSD's
+ * installer adds one), answered on out with dir/<path> streamed, its
+ * Content-Length its size; anything else 404.  0 served,
  * 1 404, -1 a write failed or the file ended short.
  */
 int	vmi_serve(int in, int out, const char *dir, const char *const *paths,
@@ -425,6 +429,154 @@ int	vmi_pin(const char *path, const char *want, char *err, size_t errlen);
  */
 int	vm_image_build_fedora(int argc, char **argv);
 int	vm_image_serve(const char *dir, const char *const *paths, int npaths);
+
+/*
+ * A builder's pieces (vm_image_fedora.c), each builder's: its work dir's
+ * paths VMB_PATH at most, dir's and swmtool's VMB_DIR; a signal to the
+ * build sets vmb_quit.
+ */
+#define VMB_DIR		256			/* dir's, and swmtool's, path */
+#define VMB_PATH	512			/* a path in it */
+#define VMB_KILL_S	5			/* SIGTERM to SIGKILL */
+extern volatile sig_atomic_t	vmb_quit;
+
+/* "[n/steps] what", a line of its own on stdout. */
+void	vmb_step(int n, int steps, const char *what);
+
+/*
+ * argv started, its own process group, stdin in (-1: /dev/null), stdout
+ * out (-1: /dev/null).  Its pid, or -1 said.
+ */
+pid_t	vmb_spawn(const char *const argv[], int in, int out);
+
+/*
+ * pid waited for, timeout_s at most (or a signal to this one): then
+ * SIGTERM, SIGKILL VMB_KILL_S after, said with what.  Its exit status,
+ * or -1.
+ */
+int	vmb_wait(pid_t pid, const char *what, int timeout_s);
+
+/* argv run (vmb_spawn, stdin /dev/null), waited for (vmb_wait). */
+int	vmb_run(const char *const argv[], int timeout_s);
+
+/* url into path, by curl over HTTPS alone.  0, or -1 said. */
+int	vmb_fetch(const char *url, const char *path);
+
+/* path's sha256 want.  0, or -1 said. */
+int	vmb_sum_is(const char *path, const char *want);
+
+/* n bytes of b to path, mode, new.  0, or -1 said. */
+int	vmb_put(const char *path, const void *b, size_t n, mode_t mode);
+
+/* A word qemu's options take whole: no comma, no blank, no quote.  1/0. */
+int	vmb_word_ok(const char *s);
+
+/* The work's paths: w/<file>, into b (n bytes).  b. */
+char	*vmb_at(char *b, size_t n, const char *w, const char *file);
+
+/*
+ * A build: work(arg, w, self) in dir's .<name>.XXXXXX by a child, the vm
+ * user's when root runs it (dir stays root's), self swmtool's path; then
+ * w/console.log as dir/<name>.log and, the work done, step steps,
+ * "Writing", and vm_image_seal of w/disk.qcow2 with yaml.  0, or 1 said.
+ */
+int	vmb_build(const char *name, const char *dir_arg, int steps,
+	    int (*work)(const void *, const char *, const char *),
+	    const void *arg, const char *yaml);
+
+/*
+ * swmtool vm image build openbsd-8.0 [--dir DIR] (vm_image_openbsd.c):
+ * OpenBSD 8.0's sets fetched and checked by its signify key, an ISO of
+ * its bsd.rd, its autoinstall under UEFI, one prep boot.  0, 1, or 2.
+ */
+int	vm_image_build_openbsd(int argc, char **argv);
+
+/*
+ * openbsd-8.0's pieces, no build run (vm_recipe_openbsd.c).  VMO_FILES
+ * the files fetched from VMO_MIRROR, each checked against SHA256.sig;
+ * the HTTP tree the install reads is www/<VMO_SETS>/ and www/install.conf.
+ */
+#define VMO_NAME	"openbsd-8.0"
+#define VMO_MIRROR	"https://cdn.openbsd.org/pub/OpenBSD/8.0/amd64"
+#define VMO_SETS	"pub/OpenBSD/8.0/amd64"
+#define VMO_DISK	"12G"
+#define VMO_FIRMWARE	"/usr/share/qemu/firmware/60-edk2-x86_64.json"
+#define VMO_PROMPT	"(I)nstall, (U)pgrade, (A)utoinstall or (S)hell? "
+#define VMO_NFILES	10
+extern const char *const	vmo_files[VMO_NFILES];
+
+/* vm_image_openbsd/'s files, baked in (installer/Makefile's vm_files.c). */
+extern const unsigned char	vmi_openbsd_80_base_pub[],
+				vmi_swmseed_openbsd_sh[];
+extern const size_t		vmi_openbsd_80_base_pub_len,
+				vmi_swmseed_openbsd_sh_len;
+
+/*
+ * The install's answers, root's ssh key rootkey (one line): malloc'd,
+ * or NULL.
+ */
+char	*vmo_install_conf(const char *rootkey);
+
+/* disklabel's template, the install's: /, swap, /home last. */
+extern const char	vmo_disklabel[];
+
+/*
+ * The sets' directory's files the install reads (VMO_SETS/): served,
+ * and index.txt's.
+ */
+#define VMO_NTREE	9
+extern const char *const	vmo_tree[VMO_NTREE];
+
+/* index.txt, vmo_tree's files: malloc'd, or NULL. */
+char	*vmo_index(void);
+
+/*
+ * The paths guestfwd's swmtool vm image serve serves, the HTTP tree's,
+ * a blank between each: install.conf, disklabel, vmo_tree's under
+ * VMO_SETS.  Malloc'd, or NULL.
+ */
+char	*vmo_served(void);
+
+/*
+ * The ISO's tree under the work dir: each fetched file (sets/<[0]>)
+ * linked at [1]; efi/ is efi.img's tree.
+ */
+#define VMO_NISO	5
+extern const char *const	vmo_iso[VMO_NISO][2];
+
+/* The ISO's /etc/boot.conf: com0, bsd.rd. */
+extern const char	vmo_boot_conf[];
+
+/*
+ * The signed SHA256.sig at sig checked against the signify key at pub,
+ * then VMO_FILES' sums from it into hex.  0, or -1 with why in err.
+ */
+int	vmo_sums(const char *pub, const char *sig,
+	    char hex[VMO_NFILES][SHA256_HEX], char *err, size_t errlen);
+
+/* The prompt's matcher: bytes fed as they come, a prompt across two. */
+struct vmo_match {
+	char	b[2 * sizeof(VMO_PROMPT)];
+	size_t	n;
+};
+
+/* n bytes of buf fed to m.  1 when VMO_PROMPT is whole in them, or 0. */
+int	vmo_match(struct vmo_match *m, const char *buf, size_t n);
+
+/*
+ * The firmware's JSON (json, n bytes), qemu's description of OVMF: its
+ * executable's filename into code, its nvram-template's into vars (each
+ * VMB_PATH).  0, or -1: not there, or not a word qemu takes whole.
+ */
+int	vmo_firmware(const char *json, size_t n, char code[VMB_PATH],
+	    char vars[VMB_PATH]);
+
+/*
+ * The image's YAML: UEFI, code read-only and a VM's own vars from the
+ * template vars (create's copy), the console a serial port, no VGA, a
+ * virtio RNG.  Malloc'd, or NULL.
+ */
+char	*vmo_yaml(const char *code, const char *vars);
 
 /* This process the vm user's, for good (vm.c).  0, or -1 said. */
 int	vm_become(uid_t uid, gid_t gid);
