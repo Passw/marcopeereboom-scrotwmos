@@ -36,7 +36,9 @@
 #	       against it; create -p's asked one
 #   refused    an existing name, a bad name, no image, no size, a bad -s
 #   clone      a new MAC, id, password; its disk whole, no backing file;
-#	       a VM up refused
+#	       a VM up refused; qemu-img the vm user's: a disk whose header
+#	       names a root-only file its backing file refused, its bytes
+#	       in no VM
 #   rm         a VM up refused; its YAML, service, seed, password, disk
 #	       gone; -k keeps the disk
 #   uefi       an image's vars: create copies the template, the VM's
@@ -60,7 +62,7 @@ VMUID=64124
 AUID=64125
 
 . "$(dirname "$0")/tally.sh"
-PLAN=41
+PLAN=43
 
 # t <what> <shell test>: one assert.
 t() {
@@ -201,8 +203,22 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" vm clone s1 s2 > "$W/s2.out" 2>&1; RC=$?
 	t "clone: one status line" '[ $RC = 0 ] && [ "$(wc -l < "$W/s2.out")" = 1 ] && grep -q "^s2: cloned, s1, 52:54:00:" "$W/s2.out"'
 	t "clone: a new MAC, id, password; hostname its own" '[ "$(mac_of s2)" != "$(mac_of s1)" ] && [ "$(seed s2 id)" != "$(seed s1 id)" ] && [ "$(seed s2 hostname)" = s2 ] && [ "$("$SWMTOOL" vm pass s2)" != "$P" ] && "$SEED" crypt "$("$SWMTOOL" vm pass s2)" "$(seed s2 passhash)"'
-	t "clone: its own disk and seed, no backing file, the vm user's" '[ "$(opt s2 drive | head -1)" = "file=$VD/s2.qcow2,format=qcow2,if=virtio" ] && [ "$(opt s2 drive | sed -n 2p)" = "file=$VD/s2.seed.img,format=raw,if=virtio,readonly=on" ] && ! qemu-img info $VD/s2.qcow2 | grep -q "backing file" && [ "$(vsize $VD/s2.qcow2)" = $((20 << 30)) ] && [ "$(stat -c %u $VD/s2.qcow2)" = $VMUID ]'
+	t "clone: its own disk and seed, no backing file, the vm user's" '[ "$(opt s2 drive | head -1)" = "file=$VD/s2.qcow2,format=qcow2,if=virtio" ] && [ "$(opt s2 drive | sed -n 2p)" = "file=$VD/s2.seed.img,format=raw,if=virtio,readonly=on" ] && ! qemu-img info $VD/s2.qcow2 | grep -q "backing file" && [ "$(vsize $VD/s2.qcow2)" = $((20 << 30)) ] && [ "$(stat -c %u:%a $VD/s2.qcow2)" = "$VMUID:600" ]'
 	t "clone: the rest as src's" '[ "$(opt s2 m)" = 1G ] && [ "$(opt s2 update)" = boot ] && [ "$(opt s2 device | head -1)" = virtio-rng-pci ]'
+
+	# clone, the vm user's qemu-img: a disk whose header (the guest's
+	# to write) names a root-only file its backing file
+	"$SWMTOOL" vm create ev base-1 small > /dev/null 2>&1
+	SEC="swm-secret-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+	( umask 077; printf '%s\n' "$SEC" > "$W/secret" )
+	rm -f $VD/ev.qcow2
+	qemu-img create -q -f qcow2 -F raw -b "$W/secret" $VD/ev.qcow2 1M
+	chown "$VMUID:$VMUID" $VD/ev.qcow2
+	chmod 600 $VD/ev.qcow2
+	"$SWMTOOL" vm clone ev ev2 > "$W/ev2.out" 2>&1; RC=$?
+	t "clone: a backing file root's alone, refused; nothing left" '[ $RC = 1 ] && grep -q "Permission denied" "$W/ev2.out" && [ -z "$(ls $VD | grep "^ev2\.")" ]'
+	t "clone: the root-only file's bytes nowhere in the VMs; root's qemu-img would copy them" 'qemu-img convert -O raw $VD/ev.qcow2 "$W/ctl.raw" && grep -qa "$SEC" "$W/ctl.raw" && ! grep -rqa "$SEC" $VD'
+	"$SWMTOOL" vm rm ev > /dev/null 2>&1
 
 	# rm
 	"$SWMTOOL" vm rm s1 > "$W/rm1.out" 2>&1; RC=$?

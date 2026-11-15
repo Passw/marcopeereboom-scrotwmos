@@ -198,6 +198,9 @@ run_cmd(const struct step *s, char *const envp[])
 		}
 		/* The tool inherits stdio only, never an installer fd. */
 		closefrom(STDERR_FILENO + 1);
+		/* The tool another user's, for good: said, or no exec. */
+		if (s->become != NULL && s->become(s->uid, s->gid) != 0)
+			_exit(126);
 		/*
 		 * Nor the installer's signal state: a caller may hold
 		 * SIGINT/SIGTERM/SIGHUP and ignore SIGPIPE while it cleans
@@ -464,6 +467,43 @@ run_tool_exit(const char *const argv[], char *input)
 	s.ignore_fail = 1;
 	(void)run_cmd(&s, tool_envp);
 	return (cmd_exit);
+}
+
+int
+run_tool_into(const char *desc, const char *const argv[], int dirfd,
+    const char *rel, mode_t mode, int (*become)(uid_t, gid_t), uid_t uid,
+    gid_t gid)
+{
+	struct step	s;
+	int		fd;
+
+	if ((fd = openat_beneath(dirfd, rel, O_WRONLY | O_CREAT | O_EXCL |
+	    O_NOFOLLOW, mode, 0)) < 0) {
+		warn("%s", rel);
+		return (-1);
+	}
+	if (fchown(fd, uid, gid) != 0 || fchmod(fd, mode) != 0) {
+		warn("%s", rel);
+		(void)close(fd);
+		goto fail;
+	}
+	if (close(fd) != 0) {
+		warn("%s", rel);
+		goto fail;
+	}
+	memset(&s, 0, sizeof(s));
+	s.kind = STEP_CMD;
+	s.desc = (char *)desc;
+	s.argv = (char **)argv;
+	s.become = become;
+	s.uid = uid;
+	s.gid = gid;
+	if (run_cmd(&s, tool_envp) == 0)
+		return (0);
+	warnx("%s failed", desc);
+fail:
+	(void)unlinkat(dirfd, rel, 0);
+	return (-1);
 }
 
 /*

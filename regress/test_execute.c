@@ -122,6 +122,21 @@ add_write(struct plan *p, const char *desc, const char *path,
 	s->mode = mode;
 }
 
+/* run_tool_into's become, a test's: the uid and gid handed it its own. */
+static int
+become_self(uid_t uid, gid_t gid)
+{
+	return (uid == getuid() && gid == getgid() ? 0 : -1);
+}
+
+/* run_tool_into's become, refused. */
+static int
+become_fail(uid_t uid, gid_t gid)
+{
+	warnx("become refused");
+	return (-1);
+}
+
 /* Write s to path, whole. */
 static void
 put(const char *path, const char *s)
@@ -199,7 +214,7 @@ main(void)
 	char			fpath[64], marker[64], sink[64];
 	struct stat		st;
 
-	tally_plan(34);
+	tally_plan(40);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -553,6 +568,59 @@ sigdone:
 		    "a copy that fails (a directory) leaves no half file");
 		(void)unlink(src);
 		(void)unlink(lnk);
+	}
+
+	/*
+	 * run_tool_into: rel made here first, O_EXCL, never through a link,
+	 * never above dirfd; the tool, become's, writes it in place; a tool
+	 * or a become that fails: rel gone, and the tool not run.
+	 */
+	{
+		char		 ip[80], lp[80], tp[80], fp[80], bp[80];
+		const char	*tw[] = { "sh", "-c", "printf in > \"$1\"", "sh",
+		    ip, NULL };
+		const char	*tf[] = { "false", NULL };
+		const char	*tm[] = { "touch", marker, NULL };
+		int		 dfd;
+
+		(void)snprintf(ip, sizeof(ip), "%s/into", dir);
+		(void)snprintf(lp, sizeof(lp), "%s/ilnk", dir);
+		(void)snprintf(tp, sizeof(tp), "%s/itgt", dir);
+		(void)snprintf(fp, sizeof(fp), "%s/ifail", dir);
+		(void)snprintf(bp, sizeof(bp), "%s/ibec", dir);
+		if ((dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+			err(1, "%s", dir);
+		tally_check(run_tool_into("into", tw, dfd, "into", 0600,
+		    become_self, getuid(), getgid()) == 0 &&
+		    file_is(ip, "in") && stat(ip, &st) == 0 &&
+		    (st.st_mode & 07777) == 0600 && st.st_uid == getuid(),
+		    "run_tool_into: rel made, 0600, uid's; become handed uid "
+		    "and gid; the tool writes rel");
+		tally_check(run_tool_into("into", tw, dfd, "into", 0600,
+		    become_self, getuid(), getgid()) == -1 &&
+		    file_is(ip, "in"),
+		    "run_tool_into refuses a file there, and leaves it");
+		if (symlink(tp, lp) != 0)
+			err(1, "symlink");
+		tally_check(run_tool_into("into", tw, dfd, "ilnk", 0600,
+		    become_self, getuid(), getgid()) == -1 &&
+		    lstat(tp, &st) != 0 && lstat(lp, &st) == 0 &&
+		    S_ISLNK(st.st_mode),
+		    "run_tool_into never writes through a planted link");
+		tally_check(run_tool_into("esc", tw, dfd, "../exec.esc", 0600,
+		    become_self, getuid(), getgid()) == -1,
+		    "run_tool_into never goes above dirfd");
+		tally_check(run_tool_into("false", tf, dfd, "ifail", 0600,
+		    become_self, getuid(), getgid()) == -1 &&
+		    lstat(fp, &st) != 0,
+		    "run_tool_into: a tool that fails, rel gone");
+		tally_check(run_tool_into("touch", tm, dfd, "ibec", 0600,
+		    become_fail, getuid(), getgid()) == -1 &&
+		    lstat(bp, &st) != 0 && lstat(marker, &st) != 0,
+		    "run_tool_into: become refused, no exec, rel gone");
+		(void)close(dfd);
+		(void)unlink(ip);
+		(void)unlink(lp);
 	}
 
 	/* mkdirs: each component made, or there and a directory. */

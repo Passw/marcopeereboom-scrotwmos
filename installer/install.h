@@ -419,6 +419,9 @@ struct step {
 	int		  clean;	/* STEP_CMD: PATH its whole environment */
 	int		(*call)(void *);	/* STEP_CALL */
 	void		 *arg;		/* STEP_CALL: the caller's, not freed */
+	int		(*become)(uid_t, gid_t); /* STEP_CMD: child's, or NULL */
+	uid_t		  uid;		/* STEP_CMD: become's		  */
+	gid_t		  gid;
 };
 
 struct plan {
@@ -638,6 +641,16 @@ int	run_tool(const char *desc, const char *const argv[], char *input);
  * nowhere.  Its exit status, or -1 (not run, or killed).
  */
 int	run_tool_exit(const char *const argv[], char *input);
+/*
+ * run_tool into rel, a new file beneath dirfd, the tool another user's:
+ * rel made here first (O_EXCL, never through a link), uid's and gid's,
+ * mode; then argv's child become(uid, gid)'s before its exec and writes
+ * rel in place.  What the tool reads it reads with that user's rights,
+ * never root's.  0, or -1 said: rel gone when made here.
+ */
+int	run_tool_into(const char *desc, const char *const argv[], int dirfd,
+	    const char *rel, mode_t mode, int (*become)(uid_t, gid_t),
+	    uid_t uid, gid_t gid);
 /*
  * Copy the regular file from to a new file to under dirfd (AT_FDCWD for a
  * path), mode, never through a link; a failure leaves no half copy.  0, or

@@ -753,10 +753,10 @@ out:
 }
 
 /*
- * name's new disk at disk (made by argv), the vm user's, its UEFI vars
- * (a copy of vars; NULL: none), its password (pass; NULL a new one), its
- * seed, then its YAML from m: what was made gone again on a failure.
- * 0, or -1.
+ * name's new disk at disk, the vm user's (made by argv, run as that
+ * user), its UEFI vars (a copy of vars; NULL: none), its password (pass;
+ * NULL a new one), its seed, then its YAML from m: what was made gone
+ * again on a failure.  0, or -1.
  */
 static int
 vm_make(const char *name, const char *const argv[], const char *disk,
@@ -764,11 +764,10 @@ vm_make(const char *name, const char *const argv[], const char *disk,
     const char *pass)
 {
 	char	yaml[PATH_MAX], seed[PATH_MAX], pf[PATH_MAX], vf[PATH_MAX];
-	char	made[VM_PASS_LEN + 1];
+	char	made[VM_PASS_LEN + 1], rel[NAME_MAX + 1];
 	uid_t	uid;
 	gid_t	gid;
-	mode_t	um;
-	int	ok, rc = -1;
+	int	dfd, ok, rc = -1;
 
 	p_vm(yaml, sizeof(yaml), name, ".yaml");
 	p_vm(seed, sizeof(seed), name, ".seed.img");
@@ -781,18 +780,22 @@ vm_make(const char *name, const char *const argv[], const char *disk,
 	}
 	if (vm_user(&uid, &gid) != 0 || vm_mkdir(VM_DIR) != 0)
 		goto out;
-	/* A clone's disk is the source guest's: no other user's, ever. */
-	um = umask(077);
-	ok = run_tool(argv[0], argv, NULL);
-	(void)umask(um);
-	if (ok != 0) {
-		(void)unlink(disk);
+	/*
+	 * The disk the vm user's, 0600, made by root first; qemu-img that
+	 * user's too: a source disk's header, the guest's to write, never
+	 * root's to follow (a backing file of /etc/shadow: EACCES).
+	 */
+	(void)snprintf(rel, sizeof(rel), "%s.qcow2", name);
+	if ((dfd = open(VM_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn(VM_DIR);
 		goto out;
 	}
-	if (chown(disk, uid, gid) != 0 || chmod(disk, 0600) != 0) {
-		warn("%s", disk);
-		goto fail;
-	}
+	ok = run_tool_into(argv[0], argv, dfd, rel, 0600, vm_become, uid,
+	    gid);
+	(void)close(dfd);
+	if (ok != 0)
+		goto out;
 	if (vars != NULL && file_copy(vars, vf, uid, gid) != 0)
 		goto fail;
 	if (pass_write(pf, pass) != 0)
