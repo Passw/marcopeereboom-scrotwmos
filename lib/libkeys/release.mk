@@ -29,11 +29,24 @@
 # never equal (the invariant: lib/libkeys/keys.h): the build refuses them
 # here, by their bytes.
 #
+# The kernel key (the kernels the build makes and the VM kernels' index,
+# signify's) follows RELEASE_KEY too: test gives the TEST kernel key,
+# regress/signify/test-kernel.pub, whose secret is in the tree beside it;
+# a key directory gives its kernel.pub, its secret SCROTWMOS_KEYDIR's
+# kernel.sec; none gives none, but in a test run, which takes the TEST
+# kernel key alone.  A key directory's is never the TEST kernel key: the
+# launcher's pin has no TEST mark of its own, so only a TEST build carries
+# it.
+#
 # Gives RELEASE_PK and INSTALLER_PK, the C initializers, and RELEASE_PK_TEST
 # and INSTALLER_PK_TEST when that key is a test key, either one -- by its
 # bytes, however it was named or spelled, so a test key passed by value, or
 # in the other's role, still says so.  RELEASE_PK_NOTREL is set for a key
-# directory marked not-a-release.
+# directory marked not-a-release.  KERNEL_PUB and KERNEL_SEC are the
+# kernel key's files, KERNEL_PK its body (pkalg, keynum, key) as a C
+# initializer, and KERNEL_PK_TEST is set when it is the TEST kernel key,
+# by its bytes; TEST_KERNEL_PK is the TEST kernel key's body.
+TEST_KERNEL_PUB := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))../../regress/signify/test-kernel.pub)
 TEST_RELEASE_PK = {0xd7,0x5a,0x98,0x01,0x82,0xb1,0x0a,0xb7,0xd5,0x4b,0xfe,0xd3,0xc9,0x64,0x07,0x3a,0x0e,0xe1,0x72,0xf3,0xda,0xa6,0x23,0x25,0xaf,0x02,0x1a,0x68,0xf7,0x07,0x51,0x1a}
 TEST_INSTALLER_PK = {0x3d,0x40,0x17,0xc3,0xe8,0x43,0x89,0x5a,0x92,0xb7,0x0a,0xa7,0x4d,0x1b,0x7e,0xbc,0x9c,0x98,0x2c,0xcf,0x2e,0xc4,0x96,0x8c,0xc0,0xcd,0x55,0xf1,0x2a,0xf4,0x66,0x0c}
 ifeq ($(RELEASE_KEY),test)
@@ -88,6 +101,32 @@ endif
 ifneq ($(INSTALLER_PK),)
 ifneq ($(filter $(call key_bytes,INSTALLER_PK),$(TEST_PK_BYTES)),)
 INSTALLER_PK_TEST = 1
+endif
+endif
+# The kernel key: KERNEL_KEY, RELEASE_KEY's, or KERNEL_KEY_DEFAULT (test,
+# a test run's: the top Makefile) when RELEASE_KEY names none.
+KERNEL_KEY = $(or $(RELEASE_KEY),$(KERNEL_KEY_DEFAULT))
+SCROTWMOS_KEYDIR ?= $(HOME)/.scrotwmos/signify
+ifeq ($(KERNEL_KEY),test)
+KERNEL_PUB = $(TEST_KERNEL_PUB)
+KERNEL_SEC = $(TEST_KERNEL_PUB:.pub=.sec)
+else ifneq ($(KERNEL_KEY),)
+KERNEL_PUB = $(KERNEL_KEY)/kernel.pub
+KERNEL_SEC = $(SCROTWMOS_KEYDIR)/kernel.sec
+endif
+TEST_KERNEL_PK := $(call signify_pk,$(TEST_KERNEL_PUB),0)
+ifneq ($(KERNEL_PUB),)
+KERNEL_PK := $(call signify_pk,$(KERNEL_PUB),0)
+ifeq ($(KERNEL_PK),)
+$(error $(KERNEL_PUB): not a signify public key)
+endif
+endif
+ifneq ($(KERNEL_PK),)
+ifeq ($(call key_bytes,KERNEL_PK),$(call key_bytes,TEST_KERNEL_PK))
+KERNEL_PK_TEST = 1
+ifneq ($(KERNEL_KEY),test)
+$(error $(KERNEL_PUB): the TEST kernel key, a TEST build's alone)
+endif
 endif
 endif
 

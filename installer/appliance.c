@@ -108,8 +108,9 @@ static const uint8_t	*const installer_pk = NULL;
 #endif
 /*
  * The kernel key: what the release's VM kernel index is signed with, the
- * body of a signify public key (pkalg, keynum, key), built in from the
- * tree's kernel/keys/kernel.pub as the launcher pins that file.
+ * body of a signify public key (pkalg, keynum, key), built in from
+ * RELEASE_KEY's kernel key (lib/libkeys/release.mk), the one the launcher
+ * pins.
  */
 #define APPLIANCE_KERNEL_PK_LEN	(10 + KEYS_SIGN_PK_LEN)
 #ifdef APPLIANCE_KERNEL_PK

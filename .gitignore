@@ -9,3 +9,4 @@ core.*
 *.log
 screen*.png
 regress/qemu_console
+kernel/keys/kernel.pub

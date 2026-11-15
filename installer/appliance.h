@@ -598,7 +598,7 @@ int	fill_kernels(const char *src, const char *mnt, int host);
  */
 int	kernels_fetch(const char *url, const char *dir);
 /*
- * The kernel key built in (KERNEL_PUB, the tree's kernel/keys/kernel.pub):
+ * The kernel key built in (KERNEL_PUB, RELEASE_KEY's kernel key):
  * the signify public key's body, its length in *len.  NULL, said, when
  * none is.
  */

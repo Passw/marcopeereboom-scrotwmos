@@ -42,15 +42,13 @@ endif
 ifdef RELEASE_PK_NOTREL
 KEY_CFLAGS += -DAPPLIANCE_RELEASE_PK_NOT_RELEASE
 endif
-# The kernel key the VM kernels' index is signed with (kernels.c): the
-# tree's, as the launcher pins it; regress builds swmtool-test with its
-# TEST kernel key (regress/signify).  Its body, pkalg and keynum too.
-KERNEL_PUB ?= ../kernel/keys/kernel.pub
-KERNEL_PK := $(call signify_pk,$(KERNEL_PUB),0)
-ifeq ($(KERNEL_PK),)
-$(error $(KERNEL_PUB): not a signify public key)
-endif
+# The kernel key the VM kernels' index is signed with (kernels.c),
+# RELEASE_KEY's (lib/libkeys/release.mk), as the launcher pins it: none,
+# and swmtool lays no kernels.  regress builds swmtool-test with its TEST
+# kernel key (KERNEL_PUB).
+ifdef KERNEL_PK
 KEY_CFLAGS += -DAPPLIANCE_KERNEL_PK='$(KERNEL_PK)'
+endif
 RELEASE_STAMP += $(KERNEL_PK)
 
 B = $(BUILDDIR)/installer

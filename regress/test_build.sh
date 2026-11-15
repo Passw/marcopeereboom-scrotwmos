@@ -53,6 +53,10 @@ AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
 PLAN=95
+# The kernel key the makes below sign with: the caller's RELEASE_KEY, the
+# TEST kernel key when none is given, as a check goal's (KERNEL_KEY_DEFAULT,
+# lib/libkeys/release.mk); the stub's and swmtool's keys stay the caller's.
+export KERNEL_KEY_DEFAULT=test
 
 ARCH=$(uname -m)
 [ "$ARCH" = "x86_64" ] || skip "the guest blob is x86_64 only (this is $ARCH)"
@@ -1407,7 +1411,7 @@ NMAN=nctx-mesa-$NVER.manifest
 NSTAMP=$GPFX/nctx-mesa/.stamp
 NIDX=$OUT/.indexed-nctx-mesa
 KV="$ROOT/scripts/kernel-verify.sh"
-KEYDIR=${SCROTWMOS_KEYDIR:-$HOME/.scrotwmos/signify}
+KSEC=$(mkvar KERNEL_SEC)
 nmake() {
 	_log=$1
 	shift
@@ -1552,12 +1556,12 @@ else
 	fail "gpu-fw: an archive past GPU_FW_MAX was taken"
 fi
 rm -rf "$WORK/fbig"
-if [ ! -f "$KEYDIR/kernel.sec" ]; then
-	skip_note "no kernel key at $KEYDIR to sign an index" 1
+if [ ! -f "$KSEC" ]; then
+	skip_note "no kernel key at $KSEC to sign an index" 1
 elif mkdir "$WORK/fi" && cp "$WORK/finit.zst" "$WORK/fi/gpu-fw-1.0.cpio.zst" &&
     printf 'gpu-fw 1.0 %s gpu-fw-1.0.cpio.zst\n' \
     "$(sha256sum < "$WORK/fi/gpu-fw-1.0.cpio.zst" | cut -c1-64)" \
-    > "$WORK/fi/index" && signify -S -s "$KEYDIR/kernel.sec" \
+    > "$WORK/fi/index" && signify -S -s "$KSEC" \
     -m "$WORK/fi/index" -x "$WORK/fi/index.sig" &&
     ! sh "$KV" gpu-fw "$WORK/fi" > "$WORK/fi.log" 2>&1 &&
     grep -q "refused: an entry named init" "$WORK/fi.log"; then
@@ -1569,8 +1573,8 @@ fi
 # back to bytes already in it goes on top again, as the first line of a
 # name is the one taken; one already the first of its name, beside
 # another name written in turn, is left and the index not signed again.
-if [ ! -f "$KEYDIR/kernel.sec" ]; then
-	skip_note "no kernel key at $KEYDIR to sign an index" 1
+if [ ! -f "$KSEC" ]; then
+	skip_note "no kernel key at $KSEC to sign an index" 1
 else
 	mkdir "$WORK/il" && echo A > "$WORK/il/a" && echo B > "$WORK/il/b"
 	printf '%s\n' 'il:' \
@@ -1581,8 +1585,7 @@ else
 	    '	cp $(KOUT)/index.sig $(KOUT)/sig0' \
 	    '	$(call index_line,guest-std,6.1,$(KOUT)/a)' \
 	    '	$(call index_line,netvm,6.1,$(KOUT)/a)' |
-	    (cd "$ROOT" && make -s -f Makefile -f - KOUT="$WORK/il" \
-	    SCROTWMOS_KEYDIR="$KEYDIR" il) > "$WORK/il.log" 2>&1
+	    (cd "$ROOT" && make -s -f Makefile -f - KOUT="$WORK/il" il) > "$WORK/il.log" 2>&1
 	_a=$(sha256sum < "$WORK/il/a" | cut -c1-64)
 	if [ "$(grep -m1 '^guest-std ' "$WORK/il/index")" = \
 	    "guest-std 6.1 $_a a" ] &&
@@ -1848,12 +1851,12 @@ else
 	# an init, signed into an index of its own with the tree's key.
 	{ nhead; newc nctx-mesa/init 0100755 "x"; ntrail; } |
 	    zstd -q > "$WORK/kvi.zst"
-	if [ ! -f "$KEYDIR/kernel.sec" ]; then
-		skip_note "no kernel key at $KEYDIR to sign an index" 1
+	if [ ! -f "$KSEC" ]; then
+		skip_note "no kernel key at $KSEC to sign an index" 1
 	elif mkdir "$WORK/ki" && cp "$WORK/kvi.zst" "$WORK/ki/$NCPIO" &&
 	    printf 'nctx-mesa %s %s %s\n' "$NVER" \
 	    "$(sha256sum < "$WORK/ki/$NCPIO" | cut -c1-64)" "$NCPIO" \
-	    > "$WORK/ki/index" && signify -S -s "$KEYDIR/kernel.sec" \
+	    > "$WORK/ki/index" && signify -S -s "$KSEC" \
 	    -m "$WORK/ki/index" -x "$WORK/ki/index.sig" &&
 	    ! sh "$KV" nctx-mesa "$WORK/ki" > "$WORK/ki.log" 2>&1 &&
 	    grep -q "refused: an entry named init" "$WORK/ki.log"; then

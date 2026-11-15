@@ -119,6 +119,14 @@ ifneq ($(filter media install-media check-appliance install-proof, \
     $(MAKECMDGOALS)),)
 RELEASE_KEY ?= test
 endif
+# So is the kernel key of a test run (any check goal: one of them builds
+# the kernels it boots) when RELEASE_KEY names none, and only the kernel
+# key: KERNEL_KEY_DEFAULT (lib/libkeys/release.mk).  Any other build
+# that signs a kernel stops without RELEASE_KEY.
+ifneq ($(filter check-% media install-media install-proof, \
+    $(MAKECMDGOALS)),)
+KERNEL_KEY_DEFAULT = test
+endif
 
 # Host tooling: swmtool survey maps hardware to achievable isolation.
 # Self-contained (libc only), so it depends on no library here.
@@ -239,10 +247,10 @@ agent: $(BUILDDIR)/agent/scrotwmd
 #               installer's tree, INSTALLER_ROOT, as its initramfs
 #               (make install-media)
 #
-# The kernel key is SCROTWMOS_KEYDIR's (default ~/.scrotwmos/signify),
-# made there on first use, and must match the tree's kernel/keys/
-# kernel.pub.  KERNEL_FRAGMENT names another guest-std fragment to
-# build against (test_build.sh's copy, so a suite never edits the tree's).
+# The kernel key is KERNEL_KEY's, RELEASE_KEY's (lib/libkeys/release.mk):
+# KERNEL_PUB its public half, KERNEL_SEC its secret.  KERNEL_FRAGMENT names
+# another guest-std fragment to build against (test_build.sh's copy, so
+# a suite never edits the tree's).
 #
 # KCACHE (default ~/.cache/scrotwmos/kernel) is every checkout's: the
 # tarballs, the source by its pin, and each flavor's build tree by what
@@ -262,7 +270,6 @@ KHOSTARCH := $(shell uname -m)
 KARCH = $(if $(filter aarch64,$(KHOSTARCH)),arm64,$(KHOSTARCH))
 KIMAGE = $(if $(filter aarch64,$(KHOSTARCH)),Image,bzImage)
 KBASE = kernel/config.base.$(KHOSTARCH)
-SCROTWMOS_KEYDIR ?= $(HOME)/.scrotwmos/signify
 SWM_KEYMAP_LAYOUT ?= us
 
 # A flavor's config flavor, fragment, per-arch fragment, overlay.
@@ -769,30 +776,41 @@ $(KOBJ)/installer/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/installer.devnodes
 $(KOUT)/Image-%-$(KVER): $(KOBJ)/%/arch/$(KARCH)/boot/$(KIMAGE)
 	cmp -s $< $@ || cp $< $@
 
-# Its signature, with the kernel key; a key made on first use, whose
-# public half the tree then takes.  The tree's key is the one a launcher
-# pins: a key directory that does not match it signs nothing.
-$(KOUT)/Image-%-$(KVER).sig: $(KOUT)/Image-%-$(KVER)
-	@k=$(SCROTWMOS_KEYDIR); if [ ! -f $$k/kernel.sec ]; then \
-		echo "kernel: generating signify keypair in $$k"; \
-		mkdir -p $$k && chmod 700 $$k && \
-		signify -G -n -p $$k/kernel.pub -s $$k/kernel.sec || exit 1; \
-	fi; \
-	if [ ! -f kernel/keys/kernel.pub ]; then \
-		cp $$k/kernel.pub kernel/keys/kernel.pub; \
-	elif ! cmp -s $$k/kernel.pub kernel/keys/kernel.pub; then \
-		echo "kernel: $$k/kernel.pub does not match tree key" \
-		    "kernel/keys/kernel.pub" >&2; exit 1; \
-	fi
-	signify -S -s $(SCROTWMOS_KEYDIR)/kernel.sec -m $< -x $@
+# The kernel key's public half where the launcher pins it, the tree's
+# kernel/keys/kernel.pub (kernel_blob.c, kernel-verify.sh), as the
+# package and byol's tree carry it: KERNEL_PUB, copied when its bytes
+# change.  With no kernel key nothing is signed; the TEST kernel key
+# says so on every make.
+KPIN = kernel/keys/kernel.pub
+KPIN_TEST = kernel: the TEST kernel key, whose secret is public: for testing
+KERNEL_NOKEY = kernel: no kernel key: RELEASE_KEY=test for the TEST keys, \
+    or RELEASE_KEY=<key directory>
+$(KPIN): kernel-pin
+	@[ -n '$(KERNEL_PUB)' ] || { echo "$(KERNEL_NOKEY)" >&2; exit 1; }
+	@$(if $(KERNEL_PK_TEST),echo "$(KPIN_TEST)" >&2;) \
+	mkdir -p $(@D) && { cmp -s $(KERNEL_PUB) $@ || cp $(KERNEL_PUB) $@; }
+kernel-pin:
+.PHONY: kernel-pin
+
+# $(2), the signature of $(1) by the kernel key, made beside and taken
+# only when it verifies under KERNEL_PUB: a secret key that is not the
+# pin's signs nothing.
+ksign = signify -S -s $(KERNEL_SEC) -m $(1) -x $(2).new && \
+	{ signify -Vq -p $(KERNEL_PUB) -m $(1) -x $(2).new || { echo \
+	"kernel: $(KERNEL_SEC) is not the secret half of $(KERNEL_PUB)" >&2; \
+	rm -f $(2).new; false; }; } && mv $(2).new $(2)
+
+# Its signature.
+$(KOUT)/Image-%-$(KVER).sig: $(KOUT)/Image-%-$(KVER) $(KPIN)
+	$(call ksign,$<,$@)
 
 # A line of the signed index: the name $(1), its version $(2), the file
 # $(3), newest first, every other entry kept; the index signed again only
-# when it changed.  A line already the first of its name is left where it
-# is: two names written in turn would otherwise swap places each time,
-# and an index of the same lines be signed again.  Any other line goes on
-# top, as the first line of a name is the one the launcher and
-# kernel-verify.sh take.
+# when it changed, or its signature is not the kernel key's.  A line
+# already the first of its name is left where it is: two names written in
+# turn would otherwise swap places each time, and an index of the same
+# lines be signed again.  Any other line goes on top, as the first line of
+# a name is the one the launcher and kernel-verify.sh take.
 # The file a line goes in: the installer's is its own.  The byol tree on the
 # installer's media holds the index, so with the installer's line in it each
 # installer would remake the next.
@@ -813,10 +831,11 @@ define index_line
 	[ -f $$i ] || : > $$i; \
 	{ printf '%s\n' "$$l"; grep -v "^$(1) $(2) " $$i || :; } > $$i.tmp; \
 	if [ -f $$i.sig ] && \
-	    [ "$$(grep -m1 "^$(1) " $$i)" = "$$l" ]; then \
+	    [ "$$(grep -m1 "^$(1) " $$i)" = "$$l" ] && \
+	    signify -Vq -p $(KERNEL_PUB) -m $$i -x $$i.sig \
+	    2> /dev/null; then \
 		rm -f $$i.tmp; else \
-		mv $$i.tmp $$i && signify -S -s $(SCROTWMOS_KEYDIR)/kernel.sec \
-		    -m $$i -x $$i.sig || exit 1; \
+		mv $$i.tmp $$i && $(call ksign,$$i,$$i.sig) || exit 1; \
 	fi
 endef
 
@@ -1726,7 +1745,7 @@ $(NCTX_DONE): $(GLIBC_DRM) $(GLIBC_MANIFEST) $(CLC_SAME) mk/agent.mk \
 # The archive and the manifest beside the blobs, copied only when their
 # bytes change, and their lines.
 $(KOUT)/.indexed-nctx-mesa: $(NCTX_DONE) scripts/kernel-verify.sh \
-    kernel/keys/kernel.pub
+    $(KPIN)
 	rm -f $@
 	sh scripts/kernel-verify.sh -c $(NCTX_OUT)/$(NCTX_CPIO)
 	mkdir -p $(KOUT)
@@ -1817,7 +1836,7 @@ $(GPUFW_DIR)/scrotwmd $(GPUFW_DIR)/gpu-probe: gpu-compositor ;
 
 $(KOUT)/.indexed-gpu-fw: $(GPUFW_XBPS) $(GPUFW_DIR)/scrotwmd \
     $(GPUFW_DIR)/gpu-probe scripts/kernel-verify.sh \
-    kernel/keys/kernel.pub
+    $(KPIN)
 	rm -rf $@ $(GPUFW_DIR)/tree $(GPUFW_DIR)/x
 	mkdir -p $(GPUFW_DIR)/x
 	zstd -dcq $(GPUFW_XBPS) | tar -C $(GPUFW_DIR)/x -xf - \
@@ -2031,6 +2050,13 @@ agent-swap: $(BUILDDIR)/agent/scrotwmd-swap
 # Held to a dom0 binary's checks (static, W^X), then copied out when its
 # bytes change.
 include lib/libkeys/release.mk
+# A goal that signs a kernel names its key: no default signs one.
+ifneq ($(filter kernel kernel-host kernel-installer nctx-mesa gpu-fw pkg, \
+    $(MAKECMDGOALS)),)
+ifeq ($(KERNEL_KEY),)
+$(error $(KERNEL_NOKEY))
+endif
+endif
 SWMTOOL_STATIC = $(BUILDDIR)/static/swmtool
 MUSL_SWMTOOL = $(MUSLTREE)/installer/swmtool
 SWMTOOL_BUILD = make -C lib/libkeys BUILDDIR=$(MUSL_TBD); \
@@ -2039,7 +2065,7 @@ SWMTOOL_BUILD = make -C lib/libkeys BUILDDIR=$(MUSL_TBD); \
 	    FWMAP_KOBJ=/scrotwmos$(patsubst $(CURDIR)%,%,$(KOBJ))/host \
 	    FWMAP_NETVM=/scrotwmos$(patsubst $(CURDIR)%,%,$(KOBJ))/netvm \
 	    RELEASE_KEY=$(RELEASE_KEY) RELEASE_PK="$(RELEASE_PK)" \
-	    INSTALLER_PK="$(INSTALLER_PK)" \
+	    INSTALLER_PK="$(INSTALLER_PK)" KERNEL_PK="$(KERNEL_PK)" \
 	    RELEASE_PK_NOTREL=$(RELEASE_PK_NOTREL)
 $(SWMTOOL_STATIC): FORCE | musl-root-mirror \
     $(KOBJ)/host/arch/$(KARCH)/boot/$(KIMAGE) \
@@ -2464,7 +2490,7 @@ $(PKG_DOM0_STAMP): dom0-stamp
 	    printf '%s\n' '$(PKG_WL)' > $@
 
 $(PKG_STAMP): $(PKG_WL) $(MUSL_VMM) $(PKG_DOM0_STAMP) $(MUSL_GFX) \
-    $(FONT_XBPS) scripts/kernel-verify.sh kernel/keys/kernel.pub \
+    $(FONT_XBPS) scripts/kernel-verify.sh $(KPIN) \
     scripts/appliance/dom0.conf scripts/appliance/dom0-payload.sh
 	@case '$(PKG_COUNT)' in '' | *[!0-9]*) echo "pkg: no commit count" \
 	    "from git: no version for the package" >&2; exit 1 ;; esac
@@ -2477,7 +2503,7 @@ $(PKG_STAMP): $(PKG_WL) $(MUSL_VMM) $(PKG_DOM0_STAMP) $(MUSL_GFX) \
 	strip --strip-all $(PKG_KT)/bin/vmm-gfx
 	install -D -m 0644 scripts/kernel-verify.sh \
 	    $(PKG_KT)/scripts/kernel-verify.sh
-	install -D -m 0644 kernel/keys/kernel.pub \
+	install -D -m 0644 $(KPIN) \
 	    $(PKG_KT)/kernel/keys/kernel.pub
 # build/, empty: the world's kernel store mounts over it (the monitor).
 	install -d -m 0755 $(PKG_KT)/build
@@ -2901,7 +2927,7 @@ $(REL)/swmstub.signed: $(STUB_EFI) $(REL)/.sign | $(RELEASE_SIGNER)
 # byol's tree: what mk-byol-tree.sh copies.  The kernel index whole, so
 # after every flavor that writes a line in it.
 BYOL_INPUTS = scripts/appliance/mk-byol-tree.sh scripts/kernel-verify.sh \
-	kernel/keys/kernel.pub $(WL_BIN) $(SCROTWMCTL_BIN) \
+	$(KPIN) $(WL_BIN) $(SCROTWMCTL_BIN) \
 	$(BUILDDIR)/agent/scrotwmd $(SWMTOOL_STATIC) $(VMM_BIN) $(VM_KDONE) \
 	$(call KDONE,host) \
 	$(call KBLOB,guest-std) $(MUSL_GFX) $(BYOLSTUB_EFI) $(DOM0_VER_STAMP)
@@ -2917,7 +2943,7 @@ $(REL)/byol/.made: $(BYOL_INPUTS)
 # checked before it replaces the one there: each blob unpacked again and
 # every flavor verified from the index as the launcher will
 # (kernel-verify.sh).  index.sig is made last.
-$(REL)/kernels/index.sig: $(VM_KDONE) scripts/kernel-verify.sh
+$(REL)/kernels/index.sig: $(VM_KDONE) scripts/kernel-verify.sh $(KPIN)
 	@mkdir -p $(REL)
 	rm -rf $(REL)/kernels.new $(REL)/kernels.check
 	mkdir -p $(REL)/kernels.new $(REL)/kernels.check
@@ -2934,8 +2960,7 @@ $(REL)/kernels/index.sig: $(VM_KDONE) scripts/kernel-verify.sh
 		    -o $(REL)/kernels.check/$$s || exit 1; \
 	done < $(REL)/kernels.new/lines
 	rm $(REL)/kernels.new/lines
-	signify -S -s $(SCROTWMOS_KEYDIR)/kernel.sec \
-	    -m $(REL)/kernels.new/index -x $(REL)/kernels.new/index.sig
+	$(call ksign,$(REL)/kernels.new/index,$(REL)/kernels.new/index.sig)
 	cp $(REL)/kernels.new/index $(REL)/kernels.new/index.sig \
 	    $(REL)/kernels.check/
 	for f in $(VM_FLAVORS); do \

@@ -710,11 +710,11 @@ $(B)/test_provision: test_provision.c $(RO)/tally.o ../installer/provision.c ../
 # its root half runs is: swmtool-test, below); the release directory it
 # makes is signed with that key by mkkeys -r.
 include ../lib/libkeys/release.mk
-# The TEST kernel key (regress/signify): swmtool-test's and these tests',
-# which lay the kernels kernels_fixture.h makes and signs with it.
-TEST_KERNEL_PUB = $(CURDIR)/signify/test-kernel.pub
+# The TEST kernel key (release.mk's TEST_KERNEL_PUB, TEST_KERNEL_PK):
+# swmtool-test's and these tests', which lay the kernels
+# kernels_fixture.h makes and signs with it.
 APPLIANCE_KEY = -DAPPLIANCE_RELEASE_PK='$(TEST_RELEASE_PK)' \
-	-DAPPLIANCE_KERNEL_PK='$(call signify_pk,$(TEST_KERNEL_PUB),0)'
+	-DAPPLIANCE_KERNEL_PK='$(TEST_KERNEL_PK)'
 # kernels.c's verifier and zstd, as swmtool links them: the vendored
 # signify objects swmtool-test built, libzstd static.
 APPLIANCE_SIG = ../lib/libsignify/verify.c \
@@ -2112,6 +2112,7 @@ SUITES = test_tally \
 	test_plan_gen \
 	test_byol_conf \
 	test_release_stamp \
+	test_kernel_key \
 	test_dep_names \
 	test_agent_deps \
 	test_keys \
@@ -2594,6 +2595,12 @@ $(OK)/test_byol_conf: test_byol_conf.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 $(OK)/test_release_stamp: test_release_stamp.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running release key stamp test (a key change rebuilds) ==="
 	@sh test_release_stamp.sh
+	@echo ""
+	@touch $@
+
+$(OK)/test_kernel_key: test_kernel_key.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
+	@echo "=== Running the kernel key test (RELEASE_KEY's, signed only with it) ==="
+	@sh test_kernel_key.sh
 	@echo ""
 	@touch $@
 
@@ -3655,11 +3662,12 @@ swmtool-nokey: $(LIBKEYS) swmtool-test
 	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY= PROG=$(abspath $(B))/swmtool-nokey
 
 # swmtool as the media's rescue has it: the TEST release key (its test
-# hooks, --tree and --vmlog) and the tree's own kernel key, so it lays
-# the release's VM kernels beside it (test_travel's dr leg).  After
-# swmtool-nokey: the three share the installer's objects.
+# hooks, --tree and --vmlog) and the kernel key the release's VM kernels
+# are signed with, RELEASE_KEY's (the TEST kernel key when none is given),
+# so it lays them beside it (test_travel's dr leg).  After swmtool-nokey:
+# the three share the installer's objects.
 swmtool-proof: $(LIBKEYS) swmtool-nokey
-	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY=test PROG=$(abspath $(B))/swmtool-proof
+	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY=test KERNEL_PUB=$(or $(KERNEL_PUB),$(TEST_KERNEL_PUB)) PROG=$(abspath $(B))/swmtool-proof
 
 # The root suites (check-root), each in its box (runbox) and each a
 # stamp in ROOT_OK, as make check's are in OK: make -j runs them at once,
