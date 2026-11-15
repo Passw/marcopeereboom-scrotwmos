@@ -117,7 +117,8 @@ vm_usage(void)
 	    "       swmtool vm pass <name>\n"
 	    "       swmtool vm image list | rm <image>\n"
 	    "       swmtool vm image build void [--repo URL] [--dir DIR]\n"
-	    "       swmtool vm image build fedora-45 [--dir DIR]\n");
+	    "       swmtool vm image build fedora-45 [--dir DIR]\n"
+	    "       swmtool vm image build openbsd-8.0 [--dir DIR]\n");
 }
 
 /* The paths of name's: its YAML, run dir, services and their links. */
