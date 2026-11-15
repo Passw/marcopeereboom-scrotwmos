@@ -1,4 +1,3 @@
-# vmm-gfx -- one VM's GPU commands on the display GPU (doc/design-vmm-gfx.md)
 #
 # Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
 #
@@ -14,6 +13,8 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
+
+# vmm-gfx -- one VM's GPU commands on the display GPU (doc/design-vmm-gfx.md)
 #
 # Static only: linked in the musl root against the dom0 prefix that
 # mk/agent.mk builds (virglrenderer, libepoxy, libdrm; anv for the gfx

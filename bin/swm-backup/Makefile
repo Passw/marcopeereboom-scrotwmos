@@ -1,5 +1,3 @@
-# swm-backup -- the backup VM's /init (doc/design-timemachine-place.md,
-# "The backup VM"); static, for its initramfs
 #
 # Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
 #
@@ -15,6 +13,9 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
+
+# swm-backup -- the backup VM's /init (doc/design-timemachine-place.md,
+# "The backup VM"); static, for its initramfs
 
 include ../../mk/cc.mk
 

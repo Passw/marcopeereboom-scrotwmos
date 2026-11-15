@@ -1,4 +1,3 @@
-# bus — wire protocol library
 #
 # Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
 #
@@ -14,6 +13,8 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
+
+# bus — wire protocol library
 
 include ../../mk/cc.mk
 AR ?= ar

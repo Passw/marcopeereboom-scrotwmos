@@ -1,4 +1,3 @@
-# session — namespace-based session isolation (Linux only)
 #
 # Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
 #
@@ -14,6 +13,8 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
+
+# session — namespace-based session isolation (Linux only)
 
 include ../../mk/cc.mk
 AR ?= ar

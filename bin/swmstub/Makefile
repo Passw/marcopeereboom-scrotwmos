@@ -1,4 +1,3 @@
-# swmstub -- the M6 appliance EFI boot stub
 #
 # Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
 #
@@ -14,6 +13,8 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
+
+# swmstub -- the M6 appliance EFI boot stub
 #
 # Freestanding EFI, built with the tree's own gcc and linked straight to a
 # PE32+ EFI application by ld's i386pep emulation (the OpenBSD efiboot

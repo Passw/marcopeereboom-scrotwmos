@@ -1,4 +1,3 @@
-# scrotwmd — headless wlroots compositor (session daemon)
 #
 # Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
 #
@@ -14,6 +13,8 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
+
+# scrotwmd — headless wlroots compositor (session daemon)
 
 include ../../mk/cc.mk
 CFLAGS += $(TREE_CFLAGS)

@@ -1,4 +1,3 @@
-# scrotwmctl — test client for bus protocol
 #
 # Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
 #
@@ -14,6 +13,8 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
+
+# scrotwmctl — test client for bus protocol
 
 include ../../mk/cc.mk
 CFLAGS += $(TREE_CFLAGS)

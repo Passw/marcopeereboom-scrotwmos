@@ -1,4 +1,3 @@
-# libswm — platform-agnostic tiling library
 #
 # Copyright (c) 2009-2026 Marco Peereboom <marco@peereboom.us>
 # Copyright (c) 2009-2011 Ryan McBride <mcbride@countersiege.com>
@@ -24,6 +23,8 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
+
+# libswm — platform-agnostic tiling library
 
 include ../../mk/cc.mk
 AR ?= ar
