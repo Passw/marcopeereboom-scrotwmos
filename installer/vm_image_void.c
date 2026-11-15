@@ -1,0 +1,846 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * swmtool vm image build void [--repo URL] [--dir DIR] -- a Void base
+ * image for swmtool vm create, made on the host: no installer, nothing
+ * mounted, no loop device.
+ *
+ *   VM_IMAGES/void-<YYYYMMDD>.qcow2	the disk, sparse qcow2, 0444
+ *   VM_IMAGES/void-<YYYYMMDD>.sha256	its sha256sum(1) line
+ *   VM_IMAGES/void-<YYYYMMDD>.log	the tools' words
+ *   VM_IMAGES/void-<YYYYMMDD>.yaml	what this OS needs of qemu, beyond
+ *					what create writes
+ *
+ * The root: xbps-install -r into a directory from the Void mirror (the
+ * box's own repository, as byol's fill set it, or --repo), signatures
+ * checked against the keys this box trusts.  base-minimal, linux (its
+ * firmware ignored: a VM has no such hardware), openssh, dhcpcd,
+ * opendoas, openntpd (byol's clock), e2fsprogs (resize2fs: swmseed grows
+ * the root to a larger disk), xbps; dracut and eudev come with linux.
+ * Then the disk: one MBR partition at 1 MiB (sfdisk on the
+ * file), the root's ext4 made from the directory at that offset (mke2fs
+ * -d -E offset), and GRUB for BIOS: SeaBIOS is qemu's default, so the
+ * VM's YAML names no firmware.  GRUB because it reads ext4 itself: the
+ * kernel stays in the root's /boot, and xbps updates it in the VM with
+ * no boot partition and no boot loader run (a kernel hook links
+ * /boot/vmlinuz to the new one).  Its core goes in the gap before the
+ * partition, boot.img's code in the MBR: two writes to the file, as
+ * grub-bios-setup would make them.  extlinux installs only into a
+ * mounted file system, syslinux only onto FAT.  GRUB and qemu-img come
+ * from the mirror too, into a tools root of their own (run there by
+ * chroot), so the host needs xbps, sfdisk and mke2fs alone, and the
+ * image none of them.
+ *
+ * The disk converted, vm_image_seal (vm_image.c) lays it with its sum
+ * and fragment.  The VM's first boot: swmseed, a runit service sshd
+ * waits for, reads the seed (vm_image.c's: a vfat labelled SWMSEED).
+ * The console is hvc0, a getty on it; sshd takes keys alone, never
+ * root.
+ */
+
+#include "installer/appliance.h"	/* fill_file_at */
+#include "installer/install.h"
+#include "installer/vm.h"
+#include "lib/libsession/beneath.h"
+
+#include <sys/stat.h>
+
+#include <dirent.h>
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define IMG_SIZE	(8ULL << 30)	/* the disk, sparse */
+#define IMG_SECTOR	512
+#define IMG_START	2048		/* its partition from 1 MiB */
+#define IMG_MBR_CODE	440		/* boot.img's code, the MBR's */
+#define IMG_STEPS	7
+#define IMG_REPO_CONF	"/etc/xbps.d/00-repository-main.conf"
+#define IMG_GRUB	"usr/lib/grub/i386-pc"	/* in the tools root */
+#define IMG_UUID	37
+
+/*
+ * The VM's packages; linux's firmware ignored (img_ignore).  e2fsprogs
+ * for resize2fs (swmseed's grow); sfdisk and partx are util-linux's.
+ */
+static const char *const	img_pkgs[] = { "base-minimal", "linux",
+    "openssh", "dhcpcd", "opendoas", "openntpd", "e2fsprogs", NULL };
+/* The tools root's: its /lib links, GRUB, qemu-img. */
+static const char *const	img_tools[] = { "base-files", "grub",
+    "qemu-img", NULL };
+/* GRUB's core: the BIOS disk, the MBR, ext4, its config, a kernel. */
+static const char *const	img_grub_mods[] = { "biosdisk", "part_msdos",
+    "ext2", "normal", "linux", NULL };
+
+/* runit's services the VM runs; the VT getties go (no screen). */
+static const char *const	img_services[] = { "dhcpcd", "sshd",
+    "openntpd", "agetty-hvc0", "swmseed", NULL };
+
+static const char	img_ignore[] =
+    "# scrotwmos: a VM has no such hardware (swmtool vm image build).\n"
+    "ignorepkg=linux-firmware-network\n"
+    "ignorepkg=linux-firmware-intel\n"
+    "ignorepkg=linux-firmware-nvidia\n"
+    "ignorepkg=linux-firmware-amd\n"
+    "ignorepkg=sof-firmware\n"
+    "ignorepkg=alsa-firmware\n";
+
+/* dracut runs chrooted at the build, no /sys to read: every driver. */
+static const char	img_dracut[] =
+    "# scrotwmos: built off the VM (swmtool vm image build): all drivers.\n"
+    "hostonly=no\n";
+
+static const char	img_kernel_hook[] =
+    "#!/bin/sh\n"
+    "# scrotwmos: GRUB boots /boot/vmlinuz and /boot/initramfs.img\n"
+    "# (swmtool vm image build): the kernel just installed.\n"
+    "[ -f \"boot/vmlinuz-$2\" ] || exit 0\n"
+    "ln -sfn \"vmlinuz-$2\" boot/vmlinuz\n"
+    "ln -sfn \"initramfs-$2.img\" boot/initramfs.img\n";
+
+static const char	img_sshd[] =
+    "# scrotwmos: keys alone, never root (swmtool vm image build).\n"
+    "PermitRootLogin no\n"
+    "PubkeyAuthentication yes\n"
+    "PasswordAuthentication no\n"
+    "KbdInteractiveAuthentication no\n"
+    "AuthenticationMethods publickey\n";
+
+/* sshd's run sources it: sshd after the seed, 30 s at most. */
+static const char	img_sshd_conf[] =
+    "# scrotwmos: sshd after swmseed (its user, its host keys).\n"
+    "i=0\n"
+    "while [ ! -e /run/swmseed/done ] && [ $i -lt 30 ]; do\n"
+    "\tsleep 1\n"
+    "\ti=$((i + 1))\n"
+    "done\n";
+
+/* The seed's passhash is wheel's password: doas asks for it. */
+static const char	img_doas[] = "permit persist :wheel\n";
+
+static const char	img_seed[] =
+	"#!/bin/sh\n"
+	"# scrotwmos: swmtool vm's seed, once a boot, before sshd (its conf waits\n"
+	"# for done).  The seed: a vfat labelled SWMSEED, read-only, its files\n"
+	"# hostname, user, authorized_keys, passhash ($2b$), update (boot|no), id.\n"
+	"# No seed: the VM boots, ssh with no users.  A new id: new host keys and\n"
+	"# machine-id.  update=boot: xbps-install -Syu, bounded, after done.\n"
+	"R=${SWMSEED_ROOT:-}\n"
+	"run=${SWMSEED_RUN:-/run/swmseed}\n"
+	"seed=${SWMSEED_DIR:-}\n"
+	"lib=$R/var/lib/swmseed\n"
+	"exec >> \"$R/var/log/swmseed.log\" 2>&1\n"
+	"say() { printf 'swmseed: %s\\n' \"$*\"; }\n"
+	"[ -e \"$run/done\" ] && exec pause\n"
+	"mkdir -p \"$run\" \"$lib\"\n"
+	"mnt=\n"
+	"if [ -z \"$seed\" ] && dev=$(blkid -L SWMSEED) && [ -n \"$dev\" ]; then\n"
+	"\tmkdir -p \"$run/mnt\"\n"
+	"\tif mount -t vfat -o ro,nosuid,nodev,noexec \"$dev\" \"$run/mnt\"; then\n"
+	"\t\tseed=$run/mnt mnt=$run/mnt\n"
+	"\telse\n"
+	"\t\tsay \"$dev: not mounted\"\n"
+	"\tfi\n"
+	"fi\n"
+	"[ -n \"$seed\" ] || say \"no seed\"\n"
+	"# A seed file's first line, its CR gone; nothing with none.\n"
+	"val() {\n"
+	"\t[ -n \"$seed\" ] && [ -f \"$seed/$1\" ] &&\n"
+	"\t    sed -n '1{s/\\r$//;p;}' \"$seed/$1\"\n"
+	"}\n"
+	"h=$(val hostname) u=$(val user) p=$(val passhash) up=$(val update)\n"
+	"id=$(val id)\n"
+	"\n"
+	"case $h in\n"
+	"''|-*|*[!A-Za-z0-9.-]*)\n"
+	"\t[ -z \"$h\" ] || say \"hostname $h: refused\"\n"
+	"\th= ;;\n"
+	"esac\n"
+	"[ ${#h} -le 63 ] || { say \"hostname: over 63\"; h=; }\n"
+	"if [ -n \"$h\" ]; then\n"
+	"\tprintf '%s\\n' \"$h\" > \"$R/etc/hostname\"\n"
+	"\thostname \"$h\"\n"
+	"fi\n"
+	"\n"
+	"newid() {\n"
+	"\ttr -d '-' < /proc/sys/kernel/random/uuid > \"$R/etc/machine-id\"\n"
+	"}\n"
+	"case $id in *[!A-Za-z0-9._-]*) say \"id: refused\"; id= ;; esac\n"
+	"[ ${#id} -le 64 ] || { say \"id: over 64\"; id=; }\n"
+	"was=$(cat \"$lib/id\" 2>/dev/null)\n"
+	"if [ -n \"$id\" ] && [ \"$id\" != \"$was\" ]; then\n"
+	"\trm -f \"$R\"/etc/ssh/ssh_host_*\n"
+	"\tssh-keygen -A ${R:+-f \"$R\"} > /dev/null\n"
+	"\tnewid\n"
+	"\tprintf '%s\\n' \"$id\" > \"$lib/id\"\n"
+	"\tsay \"id $id: new host keys, machine-id\"\n"
+	"fi\n"
+	"[ -s \"$R/etc/machine-id\" ] || newid\n"
+	"\n"
+	"case $u in\n"
+	"''|[!a-z_]*|*[!a-z0-9_-]*)\n"
+	"\t[ -z \"$u\" ] || say \"user $u: refused\"\n"
+	"\tu= ;;\n"
+	"esac\n"
+	"[ ${#u} -le 32 ] || { say \"user: over 32\"; u=; }\n"
+	"ent=\n"
+	"if [ -n \"$u\" ]; then\n"
+	"\tent=$(grep \"^$u:\" \"$R/etc/passwd\")\n"
+	"\tif [ -z \"$ent\" ] && useradd ${R:+-R \"$R\"} -m -G wheel -s /bin/sh \\\n"
+	"\t    -p '*' \"$u\"; then\n"
+	"\t\tent=$(grep \"^$u:\" \"$R/etc/passwd\")\n"
+	"\t\tsay \"user $u: made\"\n"
+	"\tfi\n"
+	"fi\n"
+	"uid=$(printf '%s\\n' \"$ent\" | cut -d: -f3)\n"
+	"gid=$(printf '%s\\n' \"$ent\" | cut -d: -f4)\n"
+	"home=$(printf '%s\\n' \"$ent\" | cut -d: -f6)\n"
+	"if [ -n \"$ent\" ] && [ \"$uid\" -lt 1000 ]; then\n"
+	"\tsay \"user $u: a system account, refused\"\n"
+	"\tent=\n"
+	"fi\n"
+	"if [ -n \"$ent\" ]; then\n"
+	"\t# The seed's bcrypt hash its password (the console, doas), or none:\n"
+	"\t# keys alone.  sshd takes keys alone either way.\n"
+	"\tcase $p in\n"
+	"\t'$2b$'[0-9][0-9]'$'*) pw=set ;;\n"
+	"\t*) [ -z \"$p\" ] || say \"passhash: not \\$2b\\$\"; p='*' pw=none ;;\n"
+	"\tesac\n"
+	"\tcase $p in\n"
+	"\t*[!./A-Za-z0-9\\$*]*) say \"passhash: refused\"; p='*' pw=none ;;\n"
+	"\tesac\n"
+	"\tusermod ${R:+-R \"$R\"} -p \"$p\" -a -G wheel \"$u\"\n"
+	"\ts=$R$home/.ssh\n"
+	"\t[ -L \"$s\" ] && rm -f \"$s\"\n"
+	"\tmkdir -p \"$s\"\n"
+	"\tif [ -f \"$seed/authorized_keys\" ]; then\n"
+	"\t\tcp \"$seed/authorized_keys\" \"$s/.authorized_keys.new\" &&\n"
+	"\t\t    mv -f \"$s/.authorized_keys.new\" \"$s/authorized_keys\"\n"
+	"\telse\n"
+	"\t\trm -f \"$s/authorized_keys\"\n"
+	"\tfi\n"
+	"\tchmod 700 \"$s\"\n"
+	"\t[ ! -e \"$s/authorized_keys\" ] || chmod 600 \"$s/authorized_keys\"\n"
+	"\tchown -R \"$uid:$gid\" \"$s\"\n"
+	"\tsay \"user $u: keys, password $pw\"\n"
+	"fi\n"
+	"[ -z \"$mnt\" ] || umount \"$mnt\"\n"
+	": > \"$run/done\"\n"
+	"\n"
+	"# The root to its disk's end: create's disk may be larger than the\n"
+	"# image's.  Each boot, bounded, never fatal: the partition grown when\n"
+	"# it ends short of the disk, then resize2fs (nothing to do once grown).\n"
+	"grow() {\n"
+	"\tdev=$(findmnt -nro SOURCE /) && [ -b \"$dev\" ] || return 0\n"
+	"\t[ \"$(findmnt -nro FSTYPE /)\" = ext4 ] || return 0\n"
+	"\ts=/sys/class/block/${dev##*/}\n"
+	"\t[ -r \"$s/partition\" ] || return 0\n"
+	"\tn=$(cat \"$s/partition\")\n"
+	"\td=$(basename \"$(readlink -f \"$s/..\")\")\n"
+	"\tend=$(($(cat \"$s/start\") + $(cat \"$s/size\")))\n"
+	"\tif [ $(($(cat \"/sys/block/$d/size\") - end)) -ge 2048 ]; then\n"
+	"\t\tsay \"$dev: to the end of /dev/$d\"\n"
+	"\t\techo ', +' | timeout 60 sfdisk -q --no-reread \\\n"
+	"\t\t    --no-tell-kernel -N \"$n\" \"/dev/$d\" &&\n"
+	"\t\t    timeout 60 partx -u -n \"$n\" \"/dev/$d\" ||\n"
+	"\t\t    { say \"$dev: not grown\"; return 0; }\n"
+	"\tfi\n"
+	"\ttimeout 600 resize2fs \"$dev\" > /dev/null 2>&1 ||\n"
+	"\t    say \"$dev: resize2fs failed\"\n"
+	"}\n"
+	"[ -n \"$R\" ] || grow\n"
+	"\n"
+	"if [ \"$up\" = boot ]; then\n"
+	"\t# The network first, 60 s at most; then each xbps-install bounded.\n"
+	"\ti=0\n"
+	"\twhile [ $i -lt 60 ] &&\n"
+	"\t    ! grep -q '^[^\t]*\t00000000\t' /proc/net/route; do\n"
+	"\t\tsleep 1\n"
+	"\t\ti=$((i + 1))\n"
+	"\tdone\n"
+	"\tsay \"update\"\n"
+	"\tif timeout 600 xbps-install -Syu xbps &&\n"
+	"\t    timeout 1800 xbps-install -yu; then\n"
+	"\t\tsay \"update: done\"\n"
+	"\telse\n"
+	"\t\tsay \"update: failed\"\n"
+	"\tfi\n"
+	"fi\n"
+	"exec pause\n"
+;
+
+static const char	img_yaml[] =
+    "# swmtool vm image build void: what this image needs of qemu, beyond\n"
+    "# what swmtool vm create writes.  It boots by SeaBIOS, qemu's\n"
+    "# default: no firmware option.  The RNG feeds sshd's first keys.\n"
+    "device:\n"
+    "  - virtio-rng-pci\n";
+
+/*
+ * xbps-install into a root: <root> <repo> <cache> <package>....  The
+ * repo keys this box trusts first, so xbps checks the mirror's
+ * signatures; a mirror (not a local path) the root's own repository.
+ */
+static const char	img_xbps[] =
+    "set -eu\n"
+    "root=$1 repo=$2 cache=$3\n"
+    "shift 3\n"
+    "mkdir -p \"$root/var/db/xbps/keys\" \"$root/etc/xbps.d\"\n"
+    "cp /var/db/xbps/keys/*.plist \"$root/var/db/xbps/keys/\"\n"
+    "case $repo in\n"
+    "http://*|https://*)\n"
+    "\tprintf 'repository=%s\\n' \"$repo\" \\\n"
+    "\t    > \"$root" IMG_REPO_CONF "\" ;;\n"
+    "esac\n"
+    "xbps-install -S -y -r \"$root\" -R \"$repo\" -c \"$cache\" \"$@\"\n";
+
+/* A build's paths. */
+struct img {
+	char	name[32];		/* void-<date> */
+	char	dir[PATH_MAX];		/* the images */
+	char	work[PATH_MAX];		/* dir/.<name>.build */
+	char	root[PATH_MAX];		/* work/root, the VM's */
+	char	tools[PATH_MAX];	/* work/tools, GRUB's, qemu-img's */
+	char	cache[PATH_MAX];	/* work/cache, xbps' */
+	char	raw[PATH_MAX];		/* tools/disk.raw */
+	char	uuid[IMG_UUID];		/* the root's file system */
+	char	kver[64];		/* its kernel */
+};
+
+static void
+img_usage(void)
+{
+	fprintf(stderr, "usage: swmtool vm image build void [--repo URL] "
+	    "[--dir DIR]\n");
+}
+
+static int	pathf(char *, size_t, const char *, ...)
+    __attribute__((format(printf, 3, 4)));
+
+/* A path into b (n bytes).  0, or -1 said: too long. */
+static int
+pathf(char *b, size_t n, const char *fmt, ...)
+{
+	va_list	ap;
+	int	r;
+
+	va_start(ap, fmt);
+	r = vsnprintf(b, n, fmt, ap);
+	va_end(ap);
+	if (r < 0 || (size_t)r >= n) {
+		warnx("%s: path too long", b);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * The box's mirror: the first repository= of its repository config
+ * (byol's fill writes it), else Void's default.
+ */
+static char *
+img_repo(void)
+{
+	char	*line = NULL, *r = NULL;
+	size_t	 cap = 0;
+	ssize_t	 n;
+	FILE	*f;
+
+	if ((f = fopen(IMG_REPO_CONF, "re")) != NULL) {
+		while (r == NULL && (n = getline(&line, &cap, f)) > 0) {
+			line[strcspn(line, "\r\n")] = '\0';
+			if (strncmp(line, "repository=", 11) == 0)
+				r = strdup(line + 11);
+		}
+		free(line);
+		(void)fclose(f);
+	}
+	return (r != NULL ? r : strdup(INSTALL_REPO_DEFAULT));
+}
+
+static int
+img_uuid(char *u)
+{
+	int	fd;
+
+	if ((fd = open("/proc/sys/kernel/random/uuid", O_RDONLY |
+	    O_CLOEXEC)) < 0 || read(fd, u, IMG_UUID - 1) != IMG_UUID - 1) {
+		warn("uuid");
+		if (fd >= 0)
+			(void)close(fd);
+		return (-1);
+	}
+	(void)close(fd);
+	u[IMG_UUID - 1] = '\0';
+	return (0);
+}
+
+/* xbps-install pkgs into root (img_xbps).  0, or -1 said. */
+static int
+img_install(const struct img *im, const char *repo, const char *root,
+    const char *const *pkgs)
+{
+	const char	*av[32];
+	size_t		 n = 0, i;
+
+	av[n++] = "sh";
+	av[n++] = "-c";
+	av[n++] = img_xbps;
+	av[n++] = "xbps";
+	av[n++] = root;
+	av[n++] = repo;
+	av[n++] = im->cache;
+	for (i = 0; pkgs[i] != NULL; i++)
+		av[n++] = pkgs[i];
+	av[n] = NULL;
+	return (run_tool("xbps-install", av, NULL));
+}
+
+/* words as rel under rootfd, its directory made first.  0, or -1 said. */
+static int
+img_file(int rootfd, const char *rel, const char *words, mode_t mode)
+{
+	char	dir[PATH_MAX], *slash;
+	int	d, rc;
+
+	(void)strlcpy(dir, rel, sizeof(dir));
+	if ((slash = strrchr(dir, '/')) == NULL)
+		return (-1);
+	*slash = '\0';
+	if (mkdir_beneath(rootfd, dir, 0755) != 0 ||
+	    (d = openat_beneath(rootfd, dir, O_RDONLY | O_DIRECTORY, 0,
+	    0)) < 0) {
+		warn("%s in the image", dir);
+		return (-1);
+	}
+	rc = fill_file_at(d, slash + 1, words, strlen(words), mode);
+	(void)close(d);
+	return (rc);
+}
+
+/* A link name -> to in rel under rootfd, replacing one there. */
+static int
+img_link(int rootfd, const char *rel, const char *name, const char *to)
+{
+	int	d;
+
+	if (mkdir_beneath(rootfd, rel, 0755) != 0 ||
+	    (d = openat_beneath(rootfd, rel, O_RDONLY | O_DIRECTORY, 0,
+	    0)) < 0) {
+		warn("%s in the image", rel);
+		return (-1);
+	}
+	if ((unlinkat(d, name, 0) != 0 && errno != ENOENT) ||
+	    symlinkat(to, d, name) != 0) {
+		warn("%s/%s in the image", rel, name);
+		(void)close(d);
+		return (-1);
+	}
+	(void)close(d);
+	return (0);
+}
+
+/*
+ * Each entry of rel under rootfd that starts with pre: the one kernel's
+ * version into kver (pre "vmlinuz-"), or, kver NULL, unlinked.
+ */
+static int
+img_scan(int rootfd, const char *rel, const char *pre, char *kver,
+    size_t kn)
+{
+	struct dirent	*de;
+	DIR		*dp;
+	size_t		 pl = strlen(pre);
+	int		 d, n = 0;
+
+	if ((d = openat_beneath(rootfd, rel, O_RDONLY | O_DIRECTORY, 0,
+	    0)) < 0 || (dp = fdopendir(d)) == NULL) {
+		if (d >= 0)
+			(void)close(d);
+		if (kver == NULL && errno == ENOENT)
+			return (0);
+		warn("%s in the image", rel);
+		return (-1);
+	}
+	while ((de = readdir(dp)) != NULL) {
+		if (strncmp(de->d_name, pre, pl) != 0)
+			continue;
+		if (kver == NULL) {
+			if (unlinkat(dirfd(dp), de->d_name, 0) != 0)
+				warn("%s/%s in the image", rel, de->d_name);
+		} else if (n++ == 0)
+			(void)strlcpy(kver, de->d_name + pl, kn);
+	}
+	(void)closedir(dp);
+	if (kver != NULL && n != 1) {
+		warnx("%s in the image: %d kernels, not one", rel, n);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * The root made a VM: its fstab, GRUB's config and the kernel's links,
+ * the seed, sshd, doas, its services; no host keys, no machine-id, root
+ * locked.
+ */
+static int
+img_configure(struct img *im)
+{
+	char	buf[1024], vmlinuz[96], initrd[96];
+	size_t	i;
+	int	fd, rc = -1;
+
+	if ((fd = open(im->root, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+		warn("%s", im->root);
+		return (-1);
+	}
+	if (img_scan(fd, "boot", "vmlinuz-", im->kver, sizeof(im->kver)) != 0)
+		goto out;
+	(void)snprintf(vmlinuz, sizeof(vmlinuz), "vmlinuz-%s", im->kver);
+	(void)snprintf(initrd, sizeof(initrd), "initramfs-%s.img", im->kver);
+	if (img_link(fd, "boot", "vmlinuz", vmlinuz) != 0 ||
+	    img_link(fd, "boot", "initramfs.img", initrd) != 0 ||
+	    img_file(fd, "etc/kernel.d/post-install/60-swm-boot",
+	    img_kernel_hook, 0755) != 0)
+		goto out;
+	/*
+	 * hvc0 the VM's console, its getty's; tty0 last, /dev/console: the
+	 * kernel opens that before virtio_console loads, and an init with no
+	 * console leaves dracut in its shell.
+	 */
+	(void)snprintf(buf, sizeof(buf), "# scrotwmos: swmtool vm image "
+	    "build.\nset timeout=0\nmenuentry void {\n"
+	    "\tlinux /boot/vmlinuz root=UUID=%s ro quiet console=hvc0 "
+	    "console=tty0\n\tinitrd /boot/initramfs.img\n}\n", im->uuid);
+	if (img_file(fd, "boot/grub/grub.cfg", buf, 0644) != 0)
+		goto out;
+	(void)snprintf(buf, sizeof(buf), "UUID=%s / ext4 rw,relatime 0 1\n"
+	    "tmpfs /tmp tmpfs defaults,nosuid,nodev 0 0\n", im->uuid);
+	if (img_file(fd, "etc/fstab", buf, 0644) != 0 ||
+	    img_file(fd, "etc/hostname", "void\n", 0644) != 0 ||
+	    img_file(fd, "etc/sv/swmseed/run", img_seed, 0755) != 0 ||
+	    img_file(fd, "etc/sv/sshd/conf", img_sshd_conf, 0644) != 0 ||
+	    img_file(fd, "etc/ssh/sshd_config.d/10-swm-vm.conf", img_sshd,
+	    0644) != 0 ||
+	    img_file(fd, "etc/doas.conf", img_doas, 0400) != 0)
+		goto out;
+	for (i = 0; img_services[i] != NULL; i++) {
+		(void)snprintf(buf, sizeof(buf), "/etc/sv/%s", img_services[i]);
+		if (img_link(fd, "etc/runit/runsvdir/default", img_services[i],
+		    buf) != 0)
+			goto out;
+	}
+	if (img_scan(fd, "etc/runit/runsvdir/default", "agetty-tty", NULL,
+	    0) != 0 || img_scan(fd, "etc/ssh", "ssh_host_", NULL, 0) != 0 ||
+	    img_scan(fd, "etc", "machine-id", NULL, 0) != 0)
+		goto out;
+	{
+		const char *const	av[] = { "usermod", "-R", im->root,
+		    "-p", "!", "root", NULL };
+
+		if (run_tool("usermod", av, NULL) != 0)
+			goto out;
+	}
+	rc = 0;
+out:
+	(void)close(fd);
+	return (rc);
+}
+
+/* The raw disk, IMG_SIZE sparse, its one partition from IMG_START. */
+static int
+img_partition(const struct img *im)
+{
+	const char *const	av[] = { "sfdisk", "-q", im->raw, NULL };
+	char			table[] = "label: dos\n"
+	    "start=2048, type=83, bootable\n";
+	int			fd;
+
+	if ((fd = open(im->raw, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+	    0600)) < 0 || ftruncate(fd, (off_t)IMG_SIZE) != 0) {
+		warn("%s", im->raw);
+		if (fd >= 0)
+			(void)close(fd);
+		return (-1);
+	}
+	(void)close(fd);
+	return (run_tool("sfdisk", av, table));
+}
+
+/* The root's ext4, made from its directory, in the partition. */
+static int
+img_mkfs(const struct img *im)
+{
+	char		 opt[64], size[32];
+	const char	*av[] = { "mke2fs", "-q", "-F", "-t", "ext4", "-d",
+	    im->root, "-L", "void", "-U", im->uuid, "-E", opt, im->raw, size,
+	    NULL };
+
+	(void)snprintf(opt, sizeof(opt), "offset=%llu,nodiscard",
+	    (unsigned long long)IMG_START * IMG_SECTOR);
+	(void)snprintf(size, sizeof(size), "%lluk",
+	    (IMG_SIZE - (unsigned long long)IMG_START * IMG_SECTOR) / 1024);
+	return (run_tool("mke2fs", av, (char *)NULL));
+}
+
+/* The file at path whole into *buf, at most max bytes.  Its length, -1. */
+static ssize_t
+img_slurp(const char *path, char **buf, size_t max)
+{
+	struct stat	sb;
+	ssize_t		r = -1;
+	int		fd;
+
+	*buf = NULL;
+	if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+	    fstat(fd, &sb) != 0 || sb.st_size <= 0 ||
+	    (size_t)sb.st_size > max || (*buf = malloc((size_t)sb.st_size)) ==
+	    NULL || read(fd, *buf, (size_t)sb.st_size) != sb.st_size) {
+		warn("%s", path);
+		free(*buf);
+		*buf = NULL;
+	} else
+		r = sb.st_size;
+	if (fd >= 0)
+		(void)close(fd);
+	return (r);
+}
+
+/*
+ * GRUB for BIOS: its core (grub-mkimage in the tools root) in the gap
+ * from sector 1, boot.img's code in the MBR before the table; both are
+ * made for those places (boot.img reads sector 1, the core's blocklist
+ * the sectors after its own), as grub-bios-setup writes them.
+ */
+static int
+img_grub(const struct img *im)
+{
+	const char	*av[16];
+	char		 path[PATH_MAX], *boot = NULL, *core = NULL;
+	ssize_t		 nb, nc;
+	size_t		 n = 0, i;
+	int		 fd = -1, rc = -1;
+
+	av[n++] = "chroot";
+	av[n++] = im->tools;
+	av[n++] = "grub-mkimage";
+	av[n++] = "-O";
+	av[n++] = "i386-pc";
+	av[n++] = "-o";
+	av[n++] = "/core.img";
+	av[n++] = "-p";
+	av[n++] = "(,msdos1)/boot/grub";
+	for (i = 0; img_grub_mods[i] != NULL; i++)
+		av[n++] = img_grub_mods[i];
+	av[n] = NULL;
+	if (run_tool("grub-mkimage", av, NULL) != 0)
+		return (-1);
+	if (pathf(path, sizeof(path), "%s/%s/boot.img", im->tools,
+	    IMG_GRUB) != 0 ||
+	    (nb = img_slurp(path, &boot, IMG_SECTOR)) != IMG_SECTOR ||
+	    pathf(path, sizeof(path), "%s/%s", im->tools, "core.img") != 0 ||
+	    (nc = img_slurp(path, &core, (IMG_START - 1) * IMG_SECTOR)) < 0)
+		goto out;
+	if ((fd = open(im->raw, O_WRONLY | O_CLOEXEC)) < 0 ||
+	    pwrite(fd, boot, IMG_MBR_CODE, 0) != IMG_MBR_CODE ||
+	    pwrite(fd, core, (size_t)nc, IMG_SECTOR) != nc || fsync(fd) != 0) {
+		warn("%s", im->raw);
+		goto out;
+	}
+	rc = 0;
+out:
+	if (fd >= 0)
+		(void)close(fd);
+	free(boot);
+	free(core);
+	return (rc);
+}
+
+/*
+ * The qcow2 (qemu-img in the tools root), sparse; then vm_image_seal:
+ * its sum, the YAML, and last the disk itself at its name.
+ */
+static int
+img_finish(const struct img *im)
+{
+	const char *const	av[] = { "chroot", im->tools, "qemu-img",
+	    "convert", "-O", "qcow2", "/disk.raw", "/disk.qcow2", NULL };
+	char			q[PATH_MAX];
+
+	if (run_tool("qemu-img", av, NULL) != 0 ||
+	    pathf(q, sizeof(q), "%s/%s", im->tools, "disk.qcow2") != 0 ||
+	    vm_image_seal(im->dir, im->name, q, img_yaml) != 0)
+		return (-1);
+	printf("%s/%s.qcow2\n", im->dir, im->name);
+	return (0);
+}
+
+static int
+img_rm(const char *path)
+{
+	const char *const	av[] = { "rm", "-rf", path, NULL };
+
+	return (run_tool("rm", av, NULL));
+}
+
+static int
+img_build(const char *dir, const char *repo)
+{
+	struct img	 im;
+	struct stat	 sb;
+	struct tm	 tm;
+	time_t		 now = time(NULL);
+	char		 p[PATH_MAX];
+	int		 logfd, rootfd, rc = 1;
+
+	memset(&im, 0, sizeof(im));
+	if (localtime_r(&now, &tm) == NULL ||
+	    strftime(im.name, sizeof(im.name), "void-%Y%m%d", &tm) == 0)
+		return (1);
+	if (realpath(dir, im.dir) == NULL) {
+		if (errno != ENOENT || mkdirs(dir, 0755) != 0 ||
+		    realpath(dir, im.dir) == NULL) {
+			warn("%s", dir);
+			return (1);
+		}
+	}
+	if (pathf(p, sizeof(p), "%s/%s.qcow2", im.dir, im.name) != 0 ||
+	    pathf(im.work, sizeof(im.work), "%s/.%s.build", im.dir,
+	    im.name) != 0 ||
+	    pathf(im.root, sizeof(im.root), "%s/%s", im.work, "root") != 0 ||
+	    pathf(im.tools, sizeof(im.tools), "%s/%s", im.work, "tools") != 0 ||
+	    pathf(im.cache, sizeof(im.cache), "%s/%s", im.work, "cache") != 0 ||
+	    pathf(im.raw, sizeof(im.raw), "%s/%s", im.tools, "disk.raw") != 0)
+		return (1);
+	if (lstat(p, &sb) == 0) {
+		warnx("%s: there already", p);
+		return (1);
+	}
+	if (mkdir(im.work, 0700) != 0) {
+		warn("%s%s", im.work, errno == EEXIST ? ": a build running, "
+		    "or one cut short" : "");
+		return (1);
+	}
+	if (img_uuid(im.uuid) != 0 || mkdir(im.root, 0755) != 0 ||
+	    mkdir(im.tools, 0755) != 0)
+		goto out;
+	if (pathf(p, sizeof(p), "%s/%s.log", im.dir, im.name) != 0)
+		goto out;
+	if ((logfd = open(p, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW |
+	    O_CLOEXEC, 0644)) < 0) {
+		warn("%s", p);
+		goto out;
+	}
+	exec_log(logfd);
+	log_only("%s: from %s, root UUID %s\n", im.name, repo, im.uuid);
+
+	step_begin(IMG_STEPS);
+	step_next("Installing Void");
+	if ((rootfd = open(im.root, O_RDONLY | O_DIRECTORY |
+	    O_CLOEXEC)) < 0) {
+		warn("%s", im.root);
+		goto fail;
+	}
+	if (img_file(rootfd, "etc/xbps.d/10-swm-vm.conf", img_ignore,
+	    0644) != 0 || img_file(rootfd, "etc/dracut.conf.d/swm-vm.conf",
+	    img_dracut, 0644) != 0) {
+		(void)close(rootfd);
+		goto fail;
+	}
+	(void)close(rootfd);
+	if (img_install(&im, repo, im.root, img_pkgs) != 0)
+		goto fail;
+	step_next("Installing boot tools");
+	if (img_install(&im, repo, im.tools, img_tools) != 0)
+		goto fail;
+	step_next("Configuring Void");
+	if (img_configure(&im) != 0)
+		goto fail;
+	step_next("Partitioning disk");
+	if (img_partition(&im) != 0)
+		goto fail;
+	step_next("Making file system");
+	if (img_mkfs(&im) != 0)
+		goto fail;
+	step_next("Installing boot loader");
+	if (img_grub(&im) != 0)
+		goto fail;
+	step_next("Converting disk");
+	if (img_finish(&im) != 0)
+		goto fail;
+	log_only("%s: kernel %s, done\n", im.name, im.kver);
+	rc = 0;
+fail:
+	if (rc != 0)
+		step_fail("see %s", p);
+	step_end();
+	exec_log(-1);
+	(void)close(logfd);
+out:
+	(void)img_rm(im.work);
+	return (rc);
+}
+
+/* swmtool vm image build void [--repo URL] [--dir DIR]: argv its options. */
+int
+vm_image_build_void(int argc, char **argv)
+{
+	const char	*dir = VM_IMAGES;
+	char		*repo = NULL;
+	int		 i, rc;
+
+	for (i = 0; i < argc; i += 2) {
+		if (i + 1 == argc) {
+			img_usage();
+			return (2);
+		}
+		if (strcmp(argv[i], "--repo") == 0) {
+			free(repo);
+			if ((repo = strdup(argv[i + 1])) == NULL)
+				err(1, "strdup");
+		} else if (strcmp(argv[i], "--dir") == 0)
+			dir = argv[i + 1];
+		else {
+			img_usage();
+			free(repo);
+			return (2);
+		}
+	}
+	if (repo == NULL && (repo = img_repo()) == NULL)
+		err(1, "strdup");
+	if (!answer_valid("repo", repo)) {
+		warnx("%s: not a repo", repo);
+		free(repo);
+		return (2);
+	}
+	if (geteuid() != 0) {
+		warnx("vm image build: root's");
+		free(repo);
+		return (1);
+	}
+	rc = img_build(dir, repo);
+	free(repo);
+	return (rc);
+}

@@ -25,16 +25,19 @@
  *   swmtool vm rm <name> [-k]
  *   swmtool vm image list
  *   swmtool vm image rm <image>
+ *   swmtool vm image build <os> ...
  *
  * An image is VM_IMAGES/<image>.qcow2, built once by its builder, 0444,
  * never changed; beside it <image>.sha256, <image>.log, and the OS's
- * fragment, <image>.yaml, when it has one.  A VM made from it has a
- * sparse qcow2 disk over it, VM_DIR/<name>.qcow2, the vm user's; its
- * seed, VM_DIR/<name>.seed.img; and its YAML: the base options, the
- * image's fragment, the size's (VM_RECIPES_ETC's, else VM_RECIPES's
- * sizes/<size>.yaml), each key of a later one replacing an earlier's,
- * then the disk, the seed, the net and its NIC appended.  A size's disk
- * key is the disk's size, no option of qemu's: taken out.
+ * fragment, <image>.yaml, when it has one.  build picks the builder by
+ * its OS (void: vm_image_void.c); each ends in vm_image_seal, which
+ * lays the sum, the fragment and the disk, the log made 0444.  A VM
+ * made from it has a sparse qcow2 disk over it, VM_DIR/<name>.qcow2,
+ * the vm user's; its seed, VM_DIR/<name>.seed.img; and its YAML: the
+ * base options, the image's fragment, the size's (VM_RECIPES_ETC's, else
+ * VM_RECIPES's sizes/<size>.yaml), each key of a later one replacing an
+ * earlier's, then the disk, the seed, the net and its NIC appended.  A
+ * size's disk key is the disk's size, no option of qemu's: taken out.
  *
  * The seed is a small vfat file system, label SWMSEED, the image's first
  * boot script's to read: hostname, user, authorized_keys, update, id,
@@ -1158,4 +1161,111 @@ out:
 	free(d);
 	free(t.b);
 	return (rc);
+}
+
+int
+vm_image_sha256(const char *path, char hex[SHA256_HEX])
+{
+	struct sha256_ctx	 c;
+	uint8_t			 d[SHA256_LEN];
+	char			*b;
+	ssize_t			 r;
+	int			 fd;
+
+	if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		warn("%s", path);
+		return (-1);
+	}
+	if ((b = malloc(1 << 20)) == NULL) {
+		warn("malloc");
+		(void)close(fd);
+		return (-1);
+	}
+	sha256_init(&c);
+	while ((r = read(fd, b, 1 << 20)) != 0) {
+		if (r < 0) {
+			if (errno == EINTR)
+				continue;
+			warn("%s", path);
+			free(b);
+			(void)close(fd);
+			return (-1);
+		}
+		sha256_update(&c, b, (size_t)r);
+	}
+	free(b);
+	(void)close(fd);
+	sha256_final(&c, d);
+	sha256_tohex(d, hex);
+	return (0);
+}
+
+/* s, a new file dir/<image><ext>, 0444, one there before gone.  0, -1. */
+static int
+seal_file(const char *dir, const char *image, const char *ext,
+    const char *s)
+{
+	char	p[PATH_MAX];
+	size_t	n = strlen(s);
+	int	fd;
+
+	(void)snprintf(p, sizeof(p), "%s/%s%s", dir, image, ext);
+	if (unlink(p) != 0 && errno != ENOENT) {
+		warn("%s", p);
+		return (-1);
+	}
+	if ((fd = open(p, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+	    O_CLOEXEC, 0444)) < 0) {
+		warn("%s", p);
+		return (-1);
+	}
+	if (fchmod(fd, 0444) != 0 || write(fd, s, n) != (ssize_t)n ||
+	    close(fd) != 0) {
+		warn("%s", p);
+		(void)unlink(p);
+		return (-1);
+	}
+	return (0);
+}
+
+int
+vm_image_seal(const char *dir, const char *image, const char *disk,
+    const char *yaml)
+{
+	char	hex[SHA256_HEX], line[SHA256_HEX + VM_IMAGE_MAX + 16];
+	char	p[PATH_MAX];
+
+	if (vm_image_sha256(disk, hex) != 0)
+		return (-1);
+	(void)snprintf(line, sizeof(line), "%s  %s.qcow2\n", hex, image);
+	if (seal_file(dir, image, ".sha256", line) != 0 ||
+	    (yaml != NULL && seal_file(dir, image, ".yaml", yaml) != 0))
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/%s.log", dir, image);
+	if (chmod(p, 0444) != 0 && errno != ENOENT) {
+		warn("%s", p);
+		return (-1);
+	}
+	(void)snprintf(p, sizeof(p), "%s/%s.qcow2", dir, image);
+	if (chmod(disk, 0444) != 0 || rename(disk, p) != 0) {
+		warn("%s", p);
+		return (-1);
+	}
+	return (0);
+}
+
+static void
+build_usage(void)
+{
+	fprintf(stderr, "usage: swmtool vm image build void [--repo URL] "
+	    "[--dir DIR]\n");
+}
+
+int
+vm_image_build(int argc, char **argv)
+{
+	if (argc >= 1 && strcmp(argv[0], "void") == 0)
+		return (vm_image_build_void(argc - 1, argv + 1));
+	build_usage();
+	return (2);
 }

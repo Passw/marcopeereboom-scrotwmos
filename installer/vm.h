@@ -23,6 +23,8 @@
 #include <stdint.h>
 #include <time.h>
 
+#include "lib/libdigest/sha256.h"
+
 /*
  * byol's VMs (swmtool vm): Void's qemu, one runit service each.  A VM is
  * its qemu command line as YAML, VM_DIR/<name>.yaml; vm_conf.c reads it,
@@ -210,6 +212,26 @@ int	vm_rm(const char *name, int keep);
 int	vm_image_list(void);
 int	vm_image_rm(const char *image);
 
+/*
+ * swmtool vm image build <os> [options] (vm_image.c): argv the OS and
+ * its options, each OS its builder's; void, vm_image_void.c's, argv
+ * its options alone.  0, 1, or 2 (usage).
+ */
+int	vm_image_build(int argc, char **argv);
+int	vm_image_build_void(int argc, char **argv);
+
+/* path's sha256 in hex (vm_image.c).  0, or -1 said. */
+int	vm_image_sha256(const char *path, char hex[SHA256_HEX]);
+
+/*
+ * A build's end (vm_image.c): disk's sha256 as dir/<image>.sha256, yaml
+ * (NULL: none) as dir/<image>.yaml, both 0444; dir/<image>.log 0444
+ * when there; then disk 0444, renamed dir/<image>.qcow2: there, the
+ * image is whole.  disk in dir's file system.  0, or -1 said.
+ */
+int	vm_image_seal(const char *dir, const char *image, const char *disk,
+	    const char *yaml);
+
 /* secs as its two largest units: 45s, 12m, 3h4m, 2d5h (vm_fmt.c). */
 void	vm_uptime_str(char *b, size_t n, time_t secs);
 
@@ -323,6 +345,7 @@ int	vt_key(struct vt_esc *e, unsigned char c, int64_t now);
 
 /* swmtool vm top: the VMs' rows, a second apart (vm_top.c). */
 int	vm_top(void);
+
 
 int	cmd_vm(int argc, char **argv);
 /* swmtool lan0-link: byol's lan0 follows its NIC's carrier (lan0_link.c). */

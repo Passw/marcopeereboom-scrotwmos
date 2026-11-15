@@ -32,6 +32,7 @@
  *   swmtool vm rm <name> [-k]		its YAML, service, seed, disk (-k kept)
  *   swmtool vm pass <name>		its password
  *   swmtool vm image list | rm <image>	the base images
+ *   swmtool vm image build <os> ...	a base image (vm_image.c)
  *
  * A VM is VM_DIR/<name>.yaml (vm_conf.c).  Its service, /etc/sv/vm-<name>,
  * runs `swmtool vm run <name>`, which reads the YAML, makes VM_RUN/<name>
@@ -110,7 +111,8 @@ vm_usage(void)
 	    "       swmtool vm clone <src> <dst>\n"
 	    "       swmtool vm rm <name> [-k]\n"
 	    "       swmtool vm pass <name>\n"
-	    "       swmtool vm image list | rm <image>\n");
+	    "       swmtool vm image list | rm <image>\n"
+	    "       swmtool vm image build void [--repo URL] [--dir DIR]\n");
 }
 
 /* The paths of name's: its YAML, run dir, services and their links. */
@@ -1288,6 +1290,9 @@ cmd_vm(int argc, char **argv)
 		}
 		return (vm_image_rm(argv[1]));
 	}
+	if (strcmp(cmd, "image") == 0 && argc >= 1 &&
+	    strcmp(argv[0], "build") == 0)
+		return (vm_image_build(argc - 1, argv + 1));
 	if (strcmp(cmd, "create") == 0 && argc >= 3)
 		return (vm_create_args(argc, argv));
 	if (strcmp(cmd, "clone") == 0 && argc == 2) {

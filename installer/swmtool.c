@@ -824,6 +824,7 @@ help(void)
 	    "  vm top                    byol: its VMs, a row each, live\n"
 	    "  vm create|clone|rm NAME   byol: a VM from a base image\n"
 	    "  vm image list|rm          byol: the base images\n"
+	    "  vm image build void       byol: a Void base image for its VMs\n"
 	    "  lan0-link                 byol's service: lan0 follows its "
 	    "NIC's carrier\n"
 	    "Most take --passwords FILE, --esp DEV and --repo URL; "

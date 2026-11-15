@@ -694,7 +694,7 @@ $(B)/tap_hold: tap_hold.c FORCE | $(B)
 	$(call if_changed,cc)
 
 # test_vm_image's seed reader, no mount (no mtools on the host), and its
-# bcrypt check.
+# bcrypt check; test_vm_image_void's bcrypt hashes.
 $(B)/vm_seed: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ vm_seed.c -lcrypt
 $(B)/vm_seed: vm_seed.c FORCE | $(B)
 	$(call if_changed,cc)
@@ -2012,6 +2012,7 @@ SUITES = test_tally \
 	test_vm_conf \
 	test_vm_top \
 	test_vm_autostart \
+	test_vm_image_void \
 	test_install_guard \
 	test_release_sign \
 	test_world_repo \
@@ -2344,6 +2345,23 @@ $(OK)/test_vm_autostart: test_vm_autostart.sh tally.sh \
 	@sh test_vm_autostart.sh $(BUILDDIR)/installer/swmtool
 	@echo ""
 	@touch $@
+
+# swmtool vm image build void offline: a local repo of stand-ins, the
+# image read back without a mount, its swmseed on a sandbox root.
+$(OK)/test_vm_image_void: test_vm_image_void.sh tally.sh \
+    $(BUILDDIR)/installer/swmtool $(B)/vm_seed | $(OK)
+	@echo "=== Running swmtool vm image build void (a local repo, swmseed) ==="
+	@sh test_vm_image_void.sh $(BUILDDIR)/installer/swmtool $(B)/vm_seed
+	@echo ""
+	@touch $@
+
+# The same for real, opt-in: the Void mirror, booted under KVM with a
+# seed (make -C regress vm-image-void-live; the network and /dev/kvm).
+vm-image-void-live: test_vm_image_void_live.sh tally.sh \
+    $(BUILDDIR)/installer/swmtool $(B)/vm_seed
+	@SWM_VM_IMAGE_LIVE=1 sh test_vm_image_void_live.sh \
+	    $(BUILDDIR)/installer/swmtool $(B)/vm_seed
+.PHONY: vm-image-void-live
 
 $(OK)/test_install_guard: test_install_guard.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running install guard test (through the binary) ==="

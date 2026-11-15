@@ -17,13 +17,15 @@
 
 /*
  * vm_seed -- test_vm_image's reader of a VM's seed, no mount: the FAT12
- * image's label, its root's names, a file's bytes; and a bcrypt hash
- * checked against a password, crypt(3)'s.
+ * image's label, its root's names, a file's bytes; a bcrypt hash checked
+ * against a password, crypt(3)'s; and a new bcrypt hash of a password
+ * (crypt_gensalt, cost 5), for test_vm_image_void's seeds.
  *
  * usage: vm_seed label <img>
  *        vm_seed ls <img>
  *        vm_seed cat <img> <name>
  *        vm_seed crypt <password> <hash>
+ *        vm_seed hash <password>
  */
 
 #include <crypt.h>
@@ -66,6 +68,13 @@ main(int argc, char **argv)
 	if (argc == 4 && strcmp(argv[1], "crypt") == 0) {
 		r = crypt(argv[2], argv[3]);
 		return (r != NULL && strcmp(r, argv[3]) == 0 ? 0 : 1);
+	}
+	if (argc == 3 && strcmp(argv[1], "hash") == 0) {
+		if ((r = crypt_gensalt("$2b$", 5, NULL, 0)) == NULL ||
+		    (r = crypt(argv[2], r)) == NULL || strncmp(r, "$2b$", 4) != 0)
+			errx(1, "no bcrypt");
+		printf("%s\n", r);
+		return (0);
 	}
 	if (argc < 3 || (f = fopen(argv[2], "r")) == NULL)
 		errx(2, "usage: vm_seed label | ls | cat <img> [name]");
