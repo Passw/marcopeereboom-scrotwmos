@@ -102,16 +102,18 @@
  * now folded into PASSWORD and left reserved so an old container carrying
  * it is refused.
  *
- * 4 and 5 are the TPM-and-password mode's, later: read and kept, never
- * opened, so a keys.wrap that has them still opens here by its other
- * slots.
+ * 4 and 5 are byol's TPM-and-password mode's (D): TPM_PASSWORD wraps the
+ * master under (user, password) mixed with the key the TPM gives back, so
+ * neither opens it alone; RECOVERY_CODE under (KEYS_RECOVERY_USER, the
+ * code), for a TPM that no longer gives the key.  An older stub
+ * reads and keeps both, and never opens them.
  */
 enum keys_slot_type {
 	KEYS_SLOT_UNUSED	= 0,
 	KEYS_SLOT_PASSWORD	= 1,	/* a username+password world	*/
 	KEYS_SLOT_TPM		= 3,	/* the TPM's sealed key		*/
-	KEYS_SLOT_TPM_PASSWORD	= 4,	/* reserved: TPM and password	*/
-	KEYS_SLOT_RECOVERY_CODE	= 5	/* reserved: its recovery code	*/
+	KEYS_SLOT_TPM_PASSWORD	= 4,	/* the TPM and a password	*/
+	KEYS_SLOT_RECOVERY_CODE	= 5	/* D's recovery code		*/
 };
 
 struct keys_slot {
@@ -165,21 +167,22 @@ int	keys_gen_master(uint8_t master[KEYS_MASTER_LEN]);
  * Add a slot that wraps master under (user, pass).  rounds 0 uses the
  * default; a non-zero rounds is clamped to [KEYS_MIN_ROUNDS,
  * KEYS_MAX_ROUNDS].  Returns the new slot index, or -1 (a type not
- * KEYS_SLOT_PASSWORD / no free slot / RNG / crypto failure).  user may be
- * "" but not NULL.
+ * KEYS_SLOT_PASSWORD or KEYS_SLOT_RECOVERY_CODE / no free slot / RNG /
+ * crypto failure).  user may be "" but not NULL.
  */
 int	keys_slot_add(struct keys_wrap *kw, enum keys_slot_type type,
 	    const uint8_t master[KEYS_MASTER_LEN], const char *user,
 	    const char *pass, uint32_t rounds);
 
 /*
- * Try every slot against (user, pass); on the first whose authentication
- * tag verifies, write that slot's master to master_out and return the
- * slot index.  master_out is zeroed on entry, so a failed unwrap (return
- * -1: wrong credential, wrong container id, or tamper) leaves it all-zero,
- * never a stale secret -- a caller that ignores the return does not act on
- * another world's master.  Constant-work across slots is not promised
- * (plausible, not hidden, deniability); the AEAD tag is the authentication.
+ * Try every password and recovery-code slot against (user, pass); on the
+ * first whose authentication tag verifies, write that slot's master to
+ * master_out and return the slot index.  master_out is zeroed on entry,
+ * so a failed unwrap (return -1: wrong credential, wrong container id, or
+ * tamper) leaves it all-zero, never a stale secret -- a caller that
+ * ignores the return does not act on another world's master.
+ * Constant-work across slots is not promised (plausible, not hidden,
+ * deniability); the AEAD tag is the authentication.
  */
 int	keys_unwrap(const struct keys_wrap *kw, const char *user,
 	    const char *pass, uint8_t master_out[KEYS_MASTER_LEN]);
@@ -192,6 +195,15 @@ int	keys_unwrap_tpm(const struct keys_wrap *kw,
 	    const uint8_t kek[KEYS_KEK_LEN], uint8_t master_out[KEYS_MASTER_LEN]);
 
 /*
+ * The TPM-and-password slots tried against (user, pass) mixed with kek,
+ * the key the TPM gave back, as keys_unwrap tries the password slots.
+ * Its index, master_out the master; or -1, master_out zero.
+ */
+int	keys_unwrap_tpm_password(const struct keys_wrap *kw,
+	    const uint8_t kek[KEYS_KEK_LEN], const char *user, const char *pass,
+	    uint8_t master_out[KEYS_MASTER_LEN]);
+
+/*
  * Add the TPM slot: master under kek (random, the caller's, the key the
  * TPM seals).  Its index, or -1: there is one already, the table is full,
  * the container has no id, or no randomness.
@@ -199,6 +211,16 @@ int	keys_unwrap_tpm(const struct keys_wrap *kw,
 int	keys_slot_add_tpm(struct keys_wrap *kw,
 	    const uint8_t master[KEYS_MASTER_LEN],
 	    const uint8_t kek[KEYS_KEK_LEN]);
+
+/*
+ * Add a TPM-and-password slot: master under (user, pass) mixed with kek,
+ * rounds as keys_slot_add's.  Its index, or -1: the table full, the
+ * container with no id, no randomness.
+ */
+int	keys_slot_add_tpm_password(struct keys_wrap *kw,
+	    const uint8_t master[KEYS_MASTER_LEN],
+	    const uint8_t kek[KEYS_KEK_LEN], const char *user, const char *pass,
+	    uint32_t rounds);
 
 /*
  * Remove slot, the slots after it moved down one (keys_slot_add takes the
@@ -212,11 +234,16 @@ int	keys_slot_del(struct keys_wrap *kw, unsigned int slot);
  * the existing slot is preserved and only replaced once the new wrap
  * succeeds, so a failed change never destroys a working keyslot.  Returns
  * 0, or -1 on a bad index, a slot not a password's, RNG / crypto
- * failure.
+ * failure.  keys_rewrap_tpm_password rewraps a TPM-and-password slot,
+ * kek the key the TPM gave back.
  */
 int	keys_rewrap(struct keys_wrap *kw, unsigned int slot,
 	    const uint8_t master[KEYS_MASTER_LEN], const char *user,
 	    const char *pass, uint32_t rounds);
+int	keys_rewrap_tpm_password(struct keys_wrap *kw, unsigned int slot,
+	    const uint8_t master[KEYS_MASTER_LEN],
+	    const uint8_t kek[KEYS_KEK_LEN], const char *user, const char *pass,
+	    uint32_t rounds);
 
 /*
  * Serialize kw to buf (little-endian, fixed layout).  Returns the number
@@ -562,6 +589,7 @@ int	keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
  */
 /* byol's slot for the kernels. */
 #define KEYS_RESCUE_USER	"rescue"
+#define KEYS_RECOVERY_USER	"recovery"	/* D's code is its password */
 #define KEYS_BYOL_DIR		"EFI/scrotwmos"	/* byol's stub's, on the ESP */
 #define KEYS_ROOTKEY_FILE	"swm-root.key"
 #define KEYS_ROOTKEY_PATH	"/" KEYS_ROOTKEY_FILE
@@ -580,13 +608,16 @@ int	keys_rootkey_cpio(const uint8_t disk_key[KEYS_DISK_KEY_LEN],
  * KEYS_BYOL_DIR/<ver>/KEYS_BYOL_TPM_FILE, opens only with those and PCR 4
  * (the stub) and 7 (Secure Boot) as they were.  A boot the TPM opened
  * starts its session locked: the stub adds KEYS_BYOL_TPM_ARG to the
- * kernel's command line, after it measured it.
+ * kernel's command line, after it measured it.  A boot the TPM and the
+ * password opened (D) gets KEYS_BYOL_TPMPW_ARG: unlocked, and its seal
+ * holds, so the seal service seals nothing.
  */
 #define KEYS_BYOL_TPM_FILE	"tpm"
 #define KEYS_BYOL_TPM_PCR	8
 #define KEYS_BYOL_TPM_PCRS	((1U << 4) | (1U << 7) | \
 				    (1U << KEYS_BYOL_TPM_PCR))
 #define KEYS_BYOL_TPM_ARG	"swm.tpm=1"
+#define KEYS_BYOL_TPMPW_ARG	"swm.tpm=2"	/* D: TPM and password */
 
 /*
  * A world's config (KEYS_BLOB_CONFIG): its dom0.conf, dom0.fstab and

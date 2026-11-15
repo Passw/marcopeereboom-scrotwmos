@@ -2352,7 +2352,7 @@ main(void)
 	uint8_t			buf[KEYS_WRAP_WIRE_LEN];
 	uint8_t			id1[KEYS_ID_LEN], id2[KEYS_ID_LEN];
 
-	tally_plan(358);
+	tally_plan(364);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -2609,28 +2609,82 @@ main(void)
 		    eq(out, master, KEYS_MASTER_LEN),
 		    "tpm: the password opens its own slot, the TPM's beside it");
 		tally_check(keys_rewrap(&t, 1, master, "u", "p", R) == -1 &&
+		    keys_rewrap_tpm_password(&t, 1, master, kek, "u", "p",
+		    R) == -1 &&
 		    keys_slot_add(&t, KEYS_SLOT_TPM, master, "u", "p", R) ==
 		    -1, "tpm: no password wraps a TPM slot");
 		tally_check(keys_serialize(&t, tb, sizeof(tb)) ==
 		    KEYS_WRAP_WIRE_LEN && keys_deserialize(&t2, tb,
-		    sizeof(tb)) == 0 && keys_unwrap_tpm(&t2, kek, out) == 1 &&
-		    eq(out, master, KEYS_MASTER_LEN),
+		    sizeof(tb)) == 0 && keys_unwrap_tpm(&t2, kek,
+		    out) == 1 && eq(out, master, KEYS_MASTER_LEN),
 		    "tpm: it opens after a round trip");
 		tb[slot1 + 1] = KEYS_MIN_ROUNDS;
 		tally_check(keys_deserialize(&t2, tb, sizeof(tb)) == -1,
 		    "tpm: a TPM slot with rounds refused");
 		tb[slot1 + 1] = 0;
 		tb[slot1] = KEYS_SLOT_TPM_PASSWORD;
-		tally_check(keys_deserialize(&t2, tb, sizeof(tb)) == 0 &&
-		    keys_unwrap(&t2, "u", "p", out) == 0 &&
-		    keys_unwrap_tpm(&t2, kek, out) == -1,
-		    "tpm: a reserved slot read and kept, never opened");
-		tb[slot1] = KEYS_SLOT_RECOVERY_CODE;
-		tally_check(keys_deserialize(&t2, tb, sizeof(tb)) == 0,
-		    "tpm: the recovery code's reserved slot read");
+		tally_check(keys_deserialize(&t2, tb, sizeof(tb)) == -1,
+		    "tpm: a TPM-and-password slot with no rounds refused");
 		tb[slot1] = 2;
 		tally_check(keys_deserialize(&t2, tb, sizeof(tb)) == -1,
 		    "tpm: 2, the old RECOVERY, still refused");
+	}
+
+	/*
+	 * --- D: the TPM and the password, each slot (user, password) mixed
+	 * with the TPM's key; the recovery code a password-like slot ---
+	 */
+	{
+		struct keys_wrap	d, d2;
+		uint8_t			kek[KEYS_KEK_LEN], kek2[KEYS_KEK_LEN];
+		uint8_t			db[KEYS_WRAP_WIRE_LEN];
+		int			du, dr, dc;
+
+		memset(kek, 0x42, sizeof(kek));
+		memset(kek2, 0x43, sizeof(kek2));
+		keys_init(&d);
+		(void)keys_set_id(&d, id1, KEYS_ID_LEN);
+		du = keys_slot_add_tpm_password(&d, master, kek, "u", "p", R);
+		dr = keys_slot_add_tpm_password(&d, master, kek,
+		    KEYS_RESCUE_USER, "p", R);
+		dc = keys_slot_add(&d, KEYS_SLOT_RECOVERY_CODE, master,
+		    KEYS_RECOVERY_USER, "code", R);
+		tally_check(du == 0 && dr == 1 && dc == 2 &&
+		    d.slot[0].type == KEYS_SLOT_TPM_PASSWORD &&
+		    d.slot[0].rounds == KEYS_MIN_ROUNDS &&
+		    d.slot[2].type == KEYS_SLOT_RECOVERY_CODE,
+		    "d: two TPM-and-password slots and the recovery code");
+		tally_check(keys_unwrap_tpm_password(&d, kek, "u", "p",
+		    out) == 0 && eq(out, master, KEYS_MASTER_LEN) &&
+		    keys_unwrap_tpm_password(&d, kek, KEYS_RESCUE_USER, "p",
+		    out) == 1,
+		    "d: the TPM's key and the password open the master");
+		tally_check(keys_unwrap(&d, "u", "p", out) == -1 &&
+		    all_zero(out, KEYS_MASTER_LEN),
+		    "d: the password alone opens nothing");
+		tally_check(keys_unwrap_tpm(&d, kek, out) == -1 &&
+		    keys_unwrap_tpm_password(&d, kek2, "u", "p", out) == -1 &&
+		    keys_unwrap_tpm_password(&d, kek, "u", "q", out) == -1 &&
+		    all_zero(out, KEYS_MASTER_LEN),
+		    "d: the TPM's key alone, another key, another password: "
+		    "nothing");
+		tally_check(keys_unwrap(&d, KEYS_RECOVERY_USER, "code", out) ==
+		    2 && eq(out, master, KEYS_MASTER_LEN) &&
+		    keys_unwrap_tpm_password(&d, kek, KEYS_RECOVERY_USER,
+		    "code", out) == -1,
+		    "d: the recovery code opens the master, with no TPM");
+		tally_check(keys_rewrap(&d, 0, master, "u", "n", R) == -1 &&
+		    keys_rewrap_tpm_password(&d, 0, master, kek, "u", "n",
+		    R) == 0 &&
+		    keys_unwrap_tpm_password(&d, kek, "u", "n", out) == 0 &&
+		    keys_unwrap_tpm_password(&d, kek, "u", "p", out) == -1,
+		    "d: a new password rewraps with the TPM's key");
+		tally_check(keys_serialize(&d, db, sizeof(db)) ==
+		    KEYS_WRAP_WIRE_LEN && keys_deserialize(&d2, db,
+		    sizeof(db)) == 0 && keys_unwrap_tpm_password(&d2, kek,
+		    "u", "n", out) == 0 && keys_unwrap(&d2,
+		    KEYS_RECOVERY_USER, "code", out) == 2,
+		    "d: it opens after a round trip");
 	}
 
 	/* Boot-blob derivations: deterministic, master-dependent, domain-separated. */

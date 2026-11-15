@@ -30,9 +30,12 @@
 int	bcrypt_pbkdf(const char *, size_t, const uint8_t *, size_t,
 	    uint8_t *, size_t, unsigned int);
 
-/* Derive the key-encrypting key for one slot's salt/rounds. */
+/*
+ * Derive the key-encrypting key for one slot's salt/rounds; tpm, when not
+ * NULL, the TPM's key mixed in (KEYS_SLOT_TPM_PASSWORD).
+ */
 int	keys_slot_kek(const char *user, const char *pass, const uint8_t *salt,
-	    uint32_t rounds, uint8_t kek[KEYS_KEK_LEN]);
+	    uint32_t rounds, const uint8_t *tpm, uint8_t kek[KEYS_KEK_LEN]);
 
 /* SHA-512 of a message with a secret in it: keys_hash, then its stack wiped. */
 void	keys_secret_hash(uint8_t dg[KEYS_HASH_LEN], const uint8_t *m, size_t n);

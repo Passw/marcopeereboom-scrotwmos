@@ -163,7 +163,7 @@ keys_gen_master(uint8_t master[KEYS_MASTER_LEN])
 static int
 slot_wrap(struct keys_slot *s, enum keys_slot_type type,
     const uint8_t id[KEYS_ID_LEN], const uint8_t master[KEYS_MASTER_LEN],
-    const char *user, const char *pass, uint32_t rounds)
+    const char *user, const char *pass, uint32_t rounds, const uint8_t *tpm)
 {
 	uint8_t	kek[KEYS_KEK_LEN];
 	int	rv = -1;
@@ -173,7 +173,7 @@ slot_wrap(struct keys_slot *s, enum keys_slot_type type,
 		return (-1);
 	if (keys_random(s->nonce, KEYS_NONCE_LEN) != 0)
 		return (-1);
-	if (keys_slot_kek(user, pass, s->salt, rounds, kek) != 0) {
+	if (keys_slot_kek(user, pass, s->salt, rounds, tpm, kek) != 0) {
 		explicit_bzero(kek, sizeof(kek));
 		return (-1);
 	}
@@ -200,18 +200,39 @@ keys_slot_add(struct keys_wrap *kw, enum keys_slot_type type,
 	 * is the blob binding, and a zero id would make that binding a silent
 	 * no-op.  keys_set_id must run first.
 	 */
-	if (type != KEYS_SLOT_PASSWORD || user == NULL || pass == NULL ||
-	    kw->nslots >= KEYS_MAX_SLOTS || id_is_zero(kw->id))
+	if ((type != KEYS_SLOT_PASSWORD && type != KEYS_SLOT_RECOVERY_CODE) ||
+	    user == NULL || pass == NULL || kw->nslots >= KEYS_MAX_SLOTS ||
+	    id_is_zero(kw->id))
 		return (-1);
 	idx = kw->nslots;
 	s = &kw->slot[idx];
 	memset(s, 0, sizeof(*s));
-	if (slot_wrap(s, type, kw->id, master, user, pass, rounds) != 0) {
+	if (slot_wrap(s, type, kw->id, master, user, pass, rounds, NULL) != 0) {
 		memset(s, 0, sizeof(*s));
 		return (-1);
 	}
 	kw->nslots++;
 	return ((int)idx);
+}
+
+int
+keys_slot_add_tpm_password(struct keys_wrap *kw,
+    const uint8_t master[KEYS_MASTER_LEN], const uint8_t kek[KEYS_KEK_LEN],
+    const char *user, const char *pass, uint32_t rounds)
+{
+	struct keys_slot	*s;
+
+	if (user == NULL || pass == NULL || kw->nslots >= KEYS_MAX_SLOTS ||
+	    id_is_zero(kw->id))
+		return (-1);
+	s = &kw->slot[kw->nslots];
+	memset(s, 0, sizeof(*s));
+	if (slot_wrap(s, KEYS_SLOT_TPM_PASSWORD, kw->id, master, user, pass,
+	    rounds, kek) != 0) {
+		explicit_bzero(s, sizeof(*s));
+		return (-1);
+	}
+	return ((int)kw->nslots++);
 }
 
 int
@@ -250,37 +271,49 @@ keys_slot_del(struct keys_wrap *kw, unsigned int slot)
 	return (0);
 }
 
+/*
+ * Rewrap slot, of type, with the same master under (user, pass), tpm
+ * mixed in when not NULL.  Atomic: the new wrap is made in scratch and
+ * commits over the live slot only once it succeeded, so a failed change
+ * never destroys a working keyslot.
+ */
+static int
+rewrap(struct keys_wrap *kw, unsigned int slot, enum keys_slot_type type,
+    const uint8_t master[KEYS_MASTER_LEN], const char *user,
+    const char *pass, uint32_t rounds, const uint8_t *tpm)
+{
+	struct keys_slot	scratch;
+
+	if (user == NULL || pass == NULL || slot >= kw->nslots ||
+	    slot >= KEYS_MAX_SLOTS || kw->slot[slot].type != type)
+		return (-1);
+	memset(&scratch, 0, sizeof(scratch));
+	if (slot_wrap(&scratch, type, kw->id, master, user, pass, rounds,
+	    tpm) != 0) {
+		explicit_bzero(&scratch, sizeof(scratch));
+		return (-1);
+	}
+	kw->slot[slot] = scratch;
+	explicit_bzero(&scratch, sizeof(scratch));
+	return (0);
+}
+
 int
 keys_rewrap(struct keys_wrap *kw, unsigned int slot,
     const uint8_t master[KEYS_MASTER_LEN], const char *user,
     const char *pass, uint32_t rounds)
 {
-	struct keys_slot	scratch;
-	struct keys_slot	*s;
-	enum keys_slot_type	 type;
+	return (rewrap(kw, slot, KEYS_SLOT_PASSWORD, master, user, pass,
+	    rounds, NULL));
+}
 
-	if (user == NULL || pass == NULL || slot >= kw->nslots ||
-	    slot >= KEYS_MAX_SLOTS)
-		return (-1);
-	s = &kw->slot[slot];
-	if (s->type != KEYS_SLOT_PASSWORD)
-		return (-1);
-	type = (enum keys_slot_type)s->type;
-
-	/*
-	 * Wrap into scratch first; commit over the live slot only once the
-	 * new wrap has succeeded, so a failed password change never destroys
-	 * the working keyslot.
-	 */
-	memset(&scratch, 0, sizeof(scratch));
-	if (slot_wrap(&scratch, type, kw->id, master, user, pass, rounds)
-	    != 0) {
-		explicit_bzero(&scratch, sizeof(scratch));
-		return (-1);
-	}
-	*s = scratch;
-	explicit_bzero(&scratch, sizeof(scratch));
-	return (0);
+int
+keys_rewrap_tpm_password(struct keys_wrap *kw, unsigned int slot,
+    const uint8_t master[KEYS_MASTER_LEN], const uint8_t kek[KEYS_KEK_LEN],
+    const char *user, const char *pass, uint32_t rounds)
+{
+	return (rewrap(kw, slot, KEYS_SLOT_TPM_PASSWORD, master, user, pass,
+	    rounds, kek));
 }
 
 size_t

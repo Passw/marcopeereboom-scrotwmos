@@ -104,6 +104,7 @@ static const char tt_master_label[] = "swm-tt-master";
 static const char tt_dir_label[] = "swm-tt-dir";
 #define KEYS_DERIVE_LABEL_MAX	16	/* the longest label above, NUL out */
 static const char screen_salt_label[] = "swm-screen-salt";
+static const char tpm_pw_label[] = "swm-tpm-password";
 
 #define KEYS_CRED_MAX	1024	/* username + NUL + password, bounded */
 
@@ -154,14 +155,18 @@ cred_build(const char *user, const char *pass, uint8_t *cred, size_t *credlen)
 
 /*
  * Derive the key-encrypting key for one slot's salt/rounds.  Shared with
- * the write path (keys_admin.c) via keys_internal.h.
+ * the write path (keys_admin.c) via keys_internal.h.  With tpm, the key
+ * the TPM gave back, the KEK is SHA-512(tpm_pw_label || bcrypt's key ||
+ * tpm), cut to KEYS_KEK_LEN: neither the password nor the TPM alone.
  */
 int
 keys_slot_kek(const char *user, const char *pass, const uint8_t *salt,
-    uint32_t rounds, uint8_t kek[KEYS_KEK_LEN])
+    uint32_t rounds, const uint8_t *tpm, uint8_t kek[KEYS_KEK_LEN])
 {
 	uint8_t	cred[KEYS_CRED_MAX];
-	size_t	credlen;
+	uint8_t	mix[sizeof(tpm_pw_label) - 1 + 2 * KEYS_KEK_LEN];
+	uint8_t	dg[KEYS_HASH_LEN];
+	size_t	credlen, l = sizeof(tpm_pw_label) - 1;
 	int	rv;
 
 	if (cred_build(user, pass, cred, &credlen) != 0)
@@ -169,7 +174,18 @@ keys_slot_kek(const char *user, const char *pass, const uint8_t *salt,
 	rv = bcrypt_pbkdf((const char *)cred, credlen, salt, KEYS_SALT_LEN,
 	    kek, KEYS_KEK_LEN, rounds);
 	explicit_bzero(cred, sizeof(cred));
-	return (rv == 0 ? 0 : -1);
+	if (rv != 0)
+		return (-1);
+	if (tpm == NULL)
+		return (0);
+	memcpy(mix, tpm_pw_label, l);
+	memcpy(mix + l, kek, KEYS_KEK_LEN);
+	memcpy(mix + l + KEYS_KEK_LEN, tpm, KEYS_KEK_LEN);
+	keys_secret_hash(dg, mix, sizeof(mix));
+	memcpy(kek, dg, KEYS_KEK_LEN);
+	explicit_bzero(mix, sizeof(mix));
+	explicit_bzero(dg, sizeof(dg));
+	return (0);
 }
 
 /*
@@ -1403,9 +1419,22 @@ keys_image_accept(const uint8_t pubkey[KEYS_SIGN_PK_LEN],
 	return (0);
 }
 
-int
-keys_unwrap(const struct keys_wrap *kw, const char *user, const char *pass,
-    uint8_t master_out[KEYS_MASTER_LEN])
+/*
+ * The slots of a typed credential: without tpm, the password's and the
+ * recovery code's; with it, the TPM-and-password's, each KEK mixed with
+ * tpm (keys_slot_kek).
+ */
+static int
+cred_slot(uint8_t type, const uint8_t *tpm)
+{
+	if (tpm != NULL)
+		return (type == KEYS_SLOT_TPM_PASSWORD);
+	return (type == KEYS_SLOT_PASSWORD || type == KEYS_SLOT_RECOVERY_CODE);
+}
+
+static int
+unwrap_cred(const struct keys_wrap *kw, const char *user, const char *pass,
+    const uint8_t *tpm, uint8_t master_out[KEYS_MASTER_LEN])
 {
 	unsigned int	i;
 	int		found = -1;
@@ -1440,9 +1469,10 @@ keys_unwrap(const struct keys_wrap *kw, const char *user, const char *pass,
 		uint8_t			 scratch[KEYS_MASTER_LEN];
 		int			 ok;
 
-		if (s->type != KEYS_SLOT_PASSWORD)
+		if (!cred_slot(s->type, tpm))
 			continue;
-		if (keys_slot_kek(user, pass, s->salt, s->rounds, kek) != 0) {
+		if (keys_slot_kek(user, pass, s->salt, s->rounds, tpm, kek) !=
+		    0) {
 			explicit_bzero(kek, sizeof(kek));
 			continue;
 		}
@@ -1463,6 +1493,21 @@ keys_unwrap(const struct keys_wrap *kw, const char *user, const char *pass,
 		explicit_bzero(scratch, sizeof(scratch));
 	}
 	return (found);
+}
+
+int
+keys_unwrap(const struct keys_wrap *kw, const char *user, const char *pass,
+    uint8_t master_out[KEYS_MASTER_LEN])
+{
+	return (unwrap_cred(kw, user, pass, NULL, master_out));
+}
+
+int
+keys_unwrap_tpm_password(const struct keys_wrap *kw,
+    const uint8_t kek[KEYS_KEK_LEN], const char *user, const char *pass,
+    uint8_t master_out[KEYS_MASTER_LEN])
+{
+	return (unwrap_cred(kw, user, pass, kek, master_out));
 }
 
 int
@@ -1522,15 +1567,15 @@ keys_deserialize(struct keys_wrap *kw, const uint8_t *buf, size_t buflen)
 		memcpy(s->tag, p, KEYS_TAG_LEN);
 		p += KEYS_TAG_LEN;
 		/*
-		 * Reject a malformed slot: an unknown type, or -- for a
-		 * password slot -- a rounds outside the sane band (a from-disk
-		 * 0xFFFFFFFF would otherwise hang bcrypt_pbkdf at unlock); a
-		 * TPM slot runs no bcrypt, its rounds 0.  The reserved types
-		 * are never opened here: their fields are theirs.
+		 * Reject a malformed slot: an unknown type, or -- for a slot
+		 * opened by a typed credential -- a rounds outside the sane
+		 * band (a from-disk 0xFFFFFFFF would otherwise hang
+		 * bcrypt_pbkdf at unlock); a TPM slot runs no bcrypt, its
+		 * rounds 0.
 		 */
 		if (!type_known(s->type))
 			return (-1);
-		if (s->type == KEYS_SLOT_PASSWORD &&
+		if (s->type != KEYS_SLOT_TPM && s->type != KEYS_SLOT_UNUSED &&
 		    (s->rounds < KEYS_MIN_ROUNDS || s->rounds > KEYS_MAX_ROUNDS))
 			return (-1);
 		if (s->type == KEYS_SLOT_TPM && s->rounds != 0)
