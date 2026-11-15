@@ -32,8 +32,11 @@
  * pgsteal), the hog killed at the host's bound.  Then with
  * session_dom0_floor: the hog killed at scrotwm-gfx's memory.max (its
  * memory.events.local oom), dom0 never reclaimed -- memory.events low 0,
- * pgsteal 0, its memory.current kept -- and still answering at once, its
- * file read again from its cache alone.
+ * pgsteal 0, its page cache (memory.stat file) kept -- and still answering
+ * at once, its file read again from its cache alone.  Not its
+ * memory.current: that holds the charge batch dom0 took ahead on each
+ * CPU, given back when another cgroup's charge takes the CPU's slot, no
+ * page of dom0's reclaimed.
  */
 
 #include "lib/libsession/session.h"
@@ -245,6 +248,7 @@ struct fill {
 	int		hog_killed;	/* by SIGKILL */
 	uint64_t	hog_ooms;	/* scrotwm-gfx's own, at its max */
 	uint64_t	cur0, cur1;	/* dom0's memory.current, before, after */
+	uint64_t	file0, file1;	/* dom0's page cache, before, after */
 	uint64_t	low, pgscan, pgsteal;
 	uint64_t	ms, inblock;	/* dom0's read again */
 };
@@ -305,6 +309,7 @@ fill(int floor, const char *dir, struct fill *f)
 	if (write(in[1], "f", 1) != 1 || read(out[0], value, 1) != 1)
 		goto fail;
 	f->cur0 = number(SESSION_CGROUP_DOM0_NAME "/memory.current");
+	f->file0 = keyed(SESSION_CGROUP_DOM0_NAME "/memory.stat", "file");
 	if ((h = fork()) < 0)
 		goto fail;
 	if (h == 0) {
@@ -319,6 +324,7 @@ fill(int floor, const char *dir, struct fill *f)
 	f->hog_ooms = keyed(SESSION_CGROUP_GFX_NAME "/memory.events.local",
 	    "oom");
 	f->cur1 = number(SESSION_CGROUP_DOM0_NAME "/memory.current");
+	f->file1 = keyed(SESSION_CGROUP_DOM0_NAME "/memory.stat", "file");
 	f->low = keyed(SESSION_CGROUP_DOM0_NAME "/memory.events", "low");
 	f->pgscan = keyed(SESSION_CGROUP_DOM0_NAME "/memory.stat", "pgscan");
 	f->pgsteal = keyed(SESSION_CGROUP_DOM0_NAME "/memory.stat",
@@ -348,12 +354,15 @@ static void
 said(const char *what, const struct fill *f)
 {
 	tally_detail("%s: hog %s, scrotwm-gfx's own oom %llu; dom0 "
-	    "memory.current %llu MiB to %llu, low %llu, pgscan %llu, pgsteal "
-	    "%llu; read again in %llu ms, %llu blocks from the disk", what,
+	    "memory.current %llu MiB to %llu, file %llu MiB to %llu, low %llu, "
+	    "pgscan %llu, pgsteal %llu; read again in %llu ms, %llu blocks "
+	    "from the disk", what,
 	    f->hog_killed ? "killed" : "not killed",
 	    (unsigned long long)f->hog_ooms,
 	    (unsigned long long)(f->cur0 / MIB),
-	    (unsigned long long)(f->cur1 / MIB), (unsigned long long)f->low,
+	    (unsigned long long)(f->cur1 / MIB),
+	    (unsigned long long)(f->file0 / MIB),
+	    (unsigned long long)(f->file1 / MIB), (unsigned long long)f->low,
 	    (unsigned long long)f->pgscan, (unsigned long long)f->pgsteal,
 	    (unsigned long long)f->ms, (unsigned long long)f->inblock);
 }
@@ -394,7 +403,7 @@ fills(const char *dir)
 	tally_check(f.low == 0, "the floor: dom0's memory.events low 0");
 	tally_check(f.pgsteal == 0, "the floor: dom0 never reclaimed, pgsteal "
 	    "0 (pgscan %llu)", (unsigned long long)f.pgscan);
-	tally_check(f.cur1 >= f.cur0, "the floor: dom0's memory.current kept");
+	tally_check(f.file1 >= f.file0, "the floor: dom0's page cache kept");
 	tally_check(f.ms < ANSWER_MS && f.inblock == 0, "the floor: dom0 "
 	    "answers at once, its file from its cache alone");
 	(void)rmdir(root);
