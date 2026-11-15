@@ -208,13 +208,15 @@ static const char	plan_preboot_hook[] =
 	"done > \"$d/kernels.new\" &&\n"
 	"    mv -f \"$d/kernels.new\" \"$d/kernels\" || exit 1\n"
 	"# The TPM on: each kernel sealed to what its boot will measure.\n"
-	"# A failure costs the next boot the password, not the kernel.  No\n"
+	"# A failure costs the next boot the password (D: the recovery\n"
+	"# code), not the kernel.  No\n"
 	"# event log (under the stick: no TPM driver): nothing to seal from,\n"
 	"# and swmtool update says what the next boot asks.\n"
 	"[ -e /etc/swm/tpm.kek ] || exit 0\n"
 	"[ -e /sys/kernel/security/tpm0/binary_bios_measurements ] || exit 0\n"
 	"/usr/local/bin/swmtool preboot tpm seal ||\n"
-	"    echo \"$0: TPM seal failed; next boot asks password\" >&2\n"
+	"    echo \"$0: TPM seal failed; next boot asks password or recovery "
+	"code\" >&2\n"
 	"exit 0\n";
 
 /*

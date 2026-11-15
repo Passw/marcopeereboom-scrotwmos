@@ -259,6 +259,8 @@ int	tmp_path(char *tmp, size_t cap, const char *name);
 
 /* Read a secret from stdin, echo off on a terminal (plan_gen.c); NULL: EOF. */
 char	*ask_secret(const char *prompt);
+/* An asked string wiped and freed; NULL is none (preboot.c). */
+void	secret_free(char *p);
 /*
  * Ask until the answer passes the parser's own check for key (empty_ok:
  * or is empty), saying hint when it does not (plan_gen.c).  Caller frees.
@@ -438,7 +440,8 @@ struct plan {
 #define INSTALL_LABEL_TWIN	"ESPTWIN"
 /*
  * byol's root passphrase keyslot, argon2id at this many ms: luksFormat's,
- * and preboot passwd's when it changes or gives the slot back.
+ * preboot passwd's when it changes or gives the slot back, and preboot tpm
+ * password off's.
  */
 #define INSTALL_ROOT_ITER_MS	"5000"
 /* The install media's one partition (make install-media). */
@@ -804,14 +807,44 @@ int	cmd_install(int argc, char **argv);
 int	cmd_plan(int argc, char **argv);
 /* byol's boot stub's keys (preboot.c). */
 int	cmd_preboot(int argc, char **argv);
+/* The LUKS device rd.luks.uuid names in /etc/kernel/cmdline, into dev. */
+int	preboot_luks_dev(char *dev, size_t cap);
+struct secret;
+struct keys_wrap;
 /*
- * swmtool preboot tpm (tpm.c): what "on", "off" or "seal", byol's ESP at
- * esp; or "ready", the install's, root its root.  0, -1 said, or -2 for
- * another what, or a root with any but ready.
+ * byol's login: keys.wrap's user and rescue slots both open with pass,
+ * to one master -- with tpm, the KEK, D's slots; NULL, the password
+ * slots.  0 with master (KEYS_MASTER_LEN) and the two slots in idx; -1,
+ * master zero.
+ */
+int	preboot_login(const struct keys_wrap *kw, const uint8_t *tpm,
+	    const char *user, const char *pass, uint8_t *master, int idx[2]);
+/* 1 when the disk dev opens with the key in k (its memfd), else 0. */
+int	preboot_disk_takes(const char *dev, const struct secret *k);
+/*
+ * The disk key sealed on the ESP (dirfd, its blob under master) into k,
+ * its memfd: what alone opens a root whose header came back from its
+ * stripped copy, or one with no password keyslot.  0, or -1.
+ */
+int	preboot_disk_key(int dirfd, const uint8_t *master, struct secret *k);
+/*
+ * swmtool preboot tpm (tpm.c): what "on", "off", "password", "password
+ * off" or "seal", byol's ESP at esp; or "ready", the install's, root its
+ * root.  0, -1 said, or -2 for another what, or a root with any but
+ * ready.
  */
 int	preboot_tpm(const char *what, const char *esp, const char *root);
-/* keys.wrap in byol's dirfd (KEYS_BYOL_DIR) has the TPM's slot: 1, 0, or -1. */
-int	preboot_tpm_is_on(int dirfd);
+/*
+ * byol's boot by keys.wrap in dirfd (KEYS_BYOL_DIR): the password alone,
+ * the TPM alone with the password the fallback, or the TPM and the
+ * password (doc/design-byol-tpm.md's modes); -1 said.
+ */
+#define PREBOOT_TPM_A	0
+#define PREBOOT_TPM_B	1
+#define PREBOOT_TPM_D	2
+int	preboot_tpm_mode(int dirfd);
+/* The KEK on the running root (TPM-and-password slots): 0, or -1 said. */
+int	preboot_tpm_kek(uint8_t *kek);	/* KEYS_KEK_LEN */
 
 /* A copy of s, or the installer ends. */
 static inline char *

@@ -1586,9 +1586,9 @@ byol_look_on(int espfd, void *arg)
 		return (0);
 	b->byol = faccessat(d, PROVISION_WRAP_NAME, F_OK,
 	    AT_SYMLINK_NOFOLLOW) == 0;
-	if (b->byol && (on = preboot_tpm_is_on(d)) < 0)
+	if (b->byol && (on = preboot_tpm_mode(d)) < 0)
 		warnx("keys.wrap: unreadable; nothing changed");
-	b->tpm = on == 1;
+	b->tpm = on < 0 ? PREBOOT_TPM_A : on;
 	if (b->byol && on >= 0 && ((fd = openat(d, "cmdline", O_RDONLY |
 	    O_NOFOLLOW | O_CLOEXEC)) < 0 || (f = fdopen(fd, "r")) == NULL ||
 	    plan_luks_uuid(f, b->luks, sizeof(b->luks)) != 0)) {
@@ -1643,11 +1643,13 @@ byol_takes(const char *pass, void *arg)
 
 /*
  * byol's one password, into *passp, its length in *lenp: passfile's one
- * line's, or asked until root takes it (upgrade_pass_until).  0;
+ * line's, or asked until root takes it (upgrade_pass_until).  The root
+ * of a box whose boot takes the TPM and the password (tpm, D) has no
+ * password keyslot: the recovery code is asked.  0;
  * INSTALL_EXIT_UNWRITTEN, the prompt gave nothing; or 1 said.
  */
 static int
-byol_pass(const char *passfile, const char *root, char **passp,
+byol_pass(const char *passfile, const char *root, int tpm, char **passp,
     size_t *lenp)
 {
 	char	*buf, *cur, *u, *p;
@@ -1661,7 +1663,8 @@ byol_pass(const char *passfile, const char *root, char **passp,
 			return (1);
 		}
 		(void)setvbuf(stdin, NULL, _IONBF, 0);
-		r = upgrade_pass_until("Password", byol_takes, (void *)root,
+		r = upgrade_pass_until(tpm == PREBOOT_TPM_D ?
+		    "Recovery code" : "Password", byol_takes, (void *)root,
 		    passp, lenp);
 		return (r < 0 ? 1 : r);
 	}
@@ -1820,7 +1823,7 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 		goto out;
 	(void)fflush(stdout);
 	/* Asked: a wrong one asked again, before anything opens. */
-	if ((rc = byol_pass(passfile, root, &pass, &plen)) != 0)
+	if ((rc = byol_pass(passfile, root, b.tpm, &pass, &plen)) != 0)
 		goto out;
 	rc = 1;
 	if (asprintf(&map, "swmupdate-%s", dev_base(root)) < 0) {
@@ -1878,8 +1881,9 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	 * Under the stick the kernel hook seals nothing (no event log) and
 	 * lays each kernel's directory again, its seal not with it.
 	 */
-	if (bs.host && b.tpm)
-		printf("NOTE: password required at next boot to reseal TPM\n");
+	if (bs.host && b.tpm != PREBOOT_TPM_A)
+		printf("NOTE: %s required at next boot to reseal TPM\n",
+		    b.tpm == PREBOOT_TPM_D ? "recovery code" : "password");
 	if (rc != 0 && !bs.host && !refused && closed)
 		warnx("STOPPED: box still boots; swmtool update again");
 out:
@@ -7552,7 +7556,7 @@ byol_session(const char *esp, const char *efi, const char *passfile,
 		goto out;
 	(void)fflush(stdout);
 	/* Asked: a wrong one asked again, before anything opens. */
-	if ((rc = byol_pass(passfile, root, &pass, &plen)) != 0)
+	if ((rc = byol_pass(passfile, root, lk.tpm, &pass, &plen)) != 0)
 		goto out;
 	rc = 1;
 	b.root = hook(esp, "SWM_TARGET", INSTALL_TARGET, "the root mounts at");

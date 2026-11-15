@@ -1159,13 +1159,15 @@ byol_lock(int rootfd)
  * byol's TPM seal at each boot (doc/design-byol-tpm.md): a boot the
  * password opened, with the TPM on, seals each kernel again to what
  * this boot measured, so the next boots by the TPM after a stub, a
- * firmware or a TPM that changed.  A boot the TPM opened needs none.
- * Once a boot, beside the desktop's start, not before it; then down.
+ * firmware or a TPM that changed.  A boot the TPM opened needs none,
+ * alone (B) or with the password (D); D's recovery code is a password
+ * boot.  Once a boot, beside the desktop's start, not before it; then
+ * down.
  */
 static const char	byol_tpm_seal[] = "#!/bin/sh\n"
     "exec 2>&1\n"
-    "if [ -e /etc/swm/tpm.kek ] && ! grep -qw " KEYS_BYOL_TPM_ARG
-    " /proc/cmdline; then\n"
+    "if [ -e /etc/swm/tpm.kek ] && ! grep -qw -e " KEYS_BYOL_TPM_ARG
+    " -e " KEYS_BYOL_TPMPW_ARG " /proc/cmdline; then\n"
     "\t/usr/local/bin/swmtool preboot tpm seal\n"
     "fi\n"
     "exec sv down swm-tpm-seal\n";

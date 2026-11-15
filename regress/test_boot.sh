@@ -44,6 +44,13 @@
 # put in the root (check_lay) says the session's lock and the unseal
 # (tpm_unseal) on the serial console.
 #
+# Then D on that box, the TPM and the password: swmtool preboot tpm
+# password, run on the box, shows the recovery code and takes it back;
+# the next boot asks the password, the TPM opened, the session unlocked
+# and no seal; the password alone no longer opens the root, the code
+# does; a changed command line asks the code and seals again; and tpm
+# password off makes it B again: no prompt, the password on the root.
+#
 # usage: sh test_boot.sh
 #   env: MIRROR  the repo the install fetches from (default the
 #                installer's, repo-fastly.voidlinux.org)
@@ -61,7 +68,7 @@ CRYPT_PASS="correct horse battery staple"
 
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/repo_check.sh"
-PLAN=14
+PLAN=21
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 # byol's tree, the one list (mk-byol-tree.sh): its binaries built.
@@ -177,7 +184,8 @@ build_image() {
 
 # check_lay <img> <name> <script> [<bin>]: the check service name, its
 # run script, and bin in /usr/local/bin, in img's root, opened with the
-# password under the mapper name cleanup closes.  The ids its root and
+# password (LAY_KEY, when set: D's root takes the recovery code) under
+# the mapper name cleanup closes.  The ids its root and
 # its ESP were made with into LAY_ROOT and LAY_ESP.
 check_lay() {
 	LOOP=$(sudo -n losetup -fP --show "$1") || return 1
@@ -185,7 +193,8 @@ check_lay() {
 	_r="$WORK/troot"
 	mkdir -p "$_r"
 	LAY_ESP=$(sudo -n blkid -s UUID -o value "${LOOP}p1")
-	printf '%s' "$CRYPT_PASS" | sudo -n cryptsetup open "${LOOP}p3" \
+	printf '%s' "${LAY_KEY:-$CRYPT_PASS}" | sudo -n cryptsetup open \
+	    "${LOOP}p3" \
 	    "$_m" --key-file - &&
 	    LAY_ROOT=$(sudo -n blkid -s UUID -o value "/dev/mapper/$_m") &&
 	    sudo -n mount "/dev/mapper/$_m" "$_r" &&
@@ -371,8 +380,7 @@ while sv status swm-tpm-seal 2>/dev/null | grep -q '^run' &&
 	sleep 1
 	i=$((i + 1))
 done
-tpm=0
-grep -qw swm.tpm=1 /proc/cmdline && tpm=1
+tpm=$(sed -n 's/.*swm\.tpm=\([12]\).*/\1/p' /proc/cmdline)
 locked=0 seen=0 i=0
 while [ $seen -eq 0 ] && [ $i -lt 60 ]; do
 	for c in /proc/[0-9]*/comm; do
@@ -386,7 +394,7 @@ while [ $seen -eq 0 ] && [ $i -lt 60 ]; do
 done
 v=$(head -n 1 /boot/efi/EFI/scrotwmos/kernels)
 u=$(/usr/local/bin/tpm_unseal "/boot/efi/EFI/scrotwmos/$v/tpm" 2>&1)
-echo "TPMCHECK tpm=$tpm locked=$locked $u swm-wl=$seen"
+echo "TPMCHECK tpm=${tpm:-0} locked=$locked $u swm-wl=$seen"
 echo "TPMCHECK end"
 exec sv down tpmcheck
 CHECK
@@ -453,6 +461,129 @@ else
 	    --done "hostname to 'qtpmbox'"
 	[ $TRC -eq 0 ] && pass "tpm: after the new seal, it asks nothing" ||
 	    { tpm_said after; fail "tpm: the boot after asked (rc=$TRC)"; }
+fi
+
+# ---- D: the TPM and the password, on the TPM box ----
+# dpw <name> <what>: a service that runs swmtool preboot tpm <what> once,
+# the login and the password typed, the recovery code typed back as the
+# tool shows it: "DPW code=<code> rc=<rc>", then "DPW end".
+dpw() {
+	cat > "$WORK/$1" <<CHECK
+#!/bin/sh
+exec > /dev/console 2>&1
+sleep 3
+i=0
+while sv status swm-tpm-seal 2>/dev/null | grep -q '^run' &&
+    [ \$i -lt 120 ]; do
+	sleep 1
+	i=\$((i + 1))
+done
+d=\$(mktemp -d)
+mkfifo "\$d/in" "\$d/out"
+/usr/local/bin/swmtool preboot tpm $2 < "\$d/in" > "\$d/out" 2>&1 &
+p=\$!
+exec 3> "\$d/in"
+printf 'marco\n%s\n' '$CRYPT_PASS' >&3
+code=
+while IFS= read -r l; do
+	echo "DPW| \$l"
+	case \$l in
+	"RECOVERY CODE: "*)
+		code=\${l#RECOVERY CODE: }
+		printf '%s\n' "\$code" >&3 ;;
+	esac
+done < "\$d/out"
+exec 3>&-
+wait \$p
+echo "DPW code=\$code rc=\$?"
+rm -f /etc/runit/runsvdir/default/$1
+echo "DPW end"
+exec sv down $1
+CHECK
+}
+# root_takes <key>: the TPM image's root opens with key.
+root_takes() {
+	_l=$(sudo -n losetup -fP --show "$TIMG") || return 1
+	printf '%s' "$1" | sudo -n cryptsetup open --test-passphrase \
+	    "${_l}p3" --key-file - 2>/dev/null
+	_rc=$?
+	sudo -n losetup -d "$_l" 2>/dev/null
+	return $_rc
+}
+
+if [ ! -f "$TVARS" ]; then
+	skip_note "no TPM box: D's boots" 7
+else
+	dpw dpw password
+	check_lay "$TIMG" dpw "$WORK/dpw" ||
+	    fail "d: the tpm password service not laid"
+	tpm_boot dpw --nogo "USERNAME: " --done "DPW end"
+	CODE=$(sed -n 's/.*DPW code=\([0-9a-f-]*\) rc=0.*/\1/p' \
+	    "$WORK/tpm-dpw.log" | tr -d '\r' | head -n 1)
+	[ $TRC -eq 0 ] && [ -n "$CODE" ] &&
+	    pass "d: tpm password on the box: the code shown, taken back" ||
+	    { tpm_said dpw; fail "d: tpm password (rc=$TRC)"; }
+
+	tpm_boot d1 --nogo "TPM ERROR" --nogo "TPM seal missing" \
+	    --nogo "sealed in /boot/efi" \
+	    --expect "USERNAME: " --send marco \
+	    --expect "PASSWORD: " --send-env SWM_TEST_PASS \
+	    --done "TPMCHECK end"
+	[ $TRC -eq 0 ] && grep -aq \
+	    'TPMCHECK tpm=2 locked=0 unseal=refused swm-wl=1' \
+	    "$WORK/tpm-d1.log" &&
+	    pass "d: the boot takes the TPM and the password, unlocked" ||
+	    { tpm_said d1; fail "d: the TPM and password boot (rc=$TRC)"; }
+
+	! root_takes "$CRYPT_PASS" && root_takes "$CODE" &&
+	    pass "d: the root takes the recovery code, not the password" ||
+	    fail "d: the root's keyslots"
+
+	TLOOP=$(sudo -n losetup -fP --show "$TIMG") &&
+	    sudo -n mount "${TLOOP}p1" "$WORK/tesp" &&
+	    sudo -n sed -i 's/ panic=30$/ panic=31/' \
+	    "$WORK/tesp/EFI/scrotwmos/cmdline" &&
+	    sudo -n umount "$WORK/tesp"
+	[ -z "${TLOOP:-}" ] || sudo -n losetup -d "$TLOOP" 2>/dev/null || true
+	SWM_TEST_CODE="$CODE"
+	export SWM_TEST_CODE
+	tpm_boot drec \
+	    --expect "USERNAME: " --send recovery \
+	    --expect "PASSWORD: " --send-env SWM_TEST_CODE \
+	    --nogo "not sealed" --nogo "seal failed" --done "TPMCHECK end"
+	[ $TRC -eq 0 ] && grep -aq \
+	    'NOTE: recovery code required (user recovery)' \
+	    "$WORK/tpm-drec.log" && grep -aq 'sealed in /boot/efi' \
+	    "$WORK/tpm-drec.log" && grep -aq \
+	    'TPMCHECK tpm=0 locked=0 unseal=refused swm-wl=1' \
+	    "$WORK/tpm-drec.log" &&
+	    pass "d: a changed boot asks the recovery code, seals again" ||
+	    { tpm_said drec; fail "d: the recovery boot (rc=$TRC)"; }
+
+	tpm_boot d2 --nogo "TPM ERROR" \
+	    --expect "USERNAME: " --send marco \
+	    --expect "PASSWORD: " --send-env SWM_TEST_PASS \
+	    --done "TPMCHECK end"
+	[ $TRC -eq 0 ] && grep -aq 'TPMCHECK tpm=2 ' "$WORK/tpm-d2.log" &&
+	    pass "d: after the new seal, the TPM and the password again" ||
+	    { tpm_said d2; fail "d: the boot after the seal (rc=$TRC)"; }
+
+	dpw dpwoff "password off"
+	LAY_KEY="$CODE" check_lay "$TIMG" dpwoff "$WORK/dpwoff" ||
+	    fail "d: the password off service not laid"
+	tpm_boot doff --expect "USERNAME: " --send marco \
+	    --expect "PASSWORD: " --send-env SWM_TEST_PASS --done "DPW end"
+	[ $TRC -eq 0 ] && grep -aq 'DPW code= rc=0' "$WORK/tpm-doff.log" &&
+	    pass "d: tpm password off on the box" ||
+	    { tpm_said doff; fail "d: tpm password off (rc=$TRC)"; }
+
+	tpm_boot b2 --nogo "USERNAME: " --nogo "TPM ERROR" \
+	    --done "TPMCHECK end"
+	[ $TRC -eq 0 ] && grep -aq 'TPMCHECK tpm=1 locked=1 ' \
+	    "$WORK/tpm-b2.log" && root_takes "$CRYPT_PASS" &&
+	    ! root_takes "$CODE" &&
+	    pass "d: off: the TPM alone again, the password on the root" ||
+	    { tpm_said b2; fail "d: after password off (rc=$TRC)"; }
 fi
 
 tally_done

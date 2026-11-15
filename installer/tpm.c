@@ -20,6 +20,8 @@
  *
  *	swmtool preboot tpm on [--esp <dir>]	the password once
  *	swmtool preboot tpm off [--esp <dir>]
+ *	swmtool preboot tpm password [--esp <dir>]	D: TPM and password
+ *	swmtool preboot tpm password off [--esp <dir>]	D back to B
  *	swmtool preboot tpm seal [--esp <dir>]
  *	swmtool preboot tpm ready --esp <dir> --root <dir>	install's
  *
@@ -45,6 +47,19 @@
  * boot manager app) seals PCR 4 values the next boot does not give:
  * that boot asks the password, and its seal (the runit service) seals
  * what it booted.
+ *
+ * password: D, from A or B.  The username and password, the recovery
+ * code shown and typed back, then the KEK (B's, or a new one), the
+ * stub, the seal: a TPM that does not seal changes nothing more.  Then
+ * the root's LUKS: the code as keyslot TPM_RECOVERY_KEYSLOT, the
+ * password's keyslot out; then keys.wrap: the TPM-and-password slots
+ * (the user's, rescue's) and the code's in, the password slots and B's
+ * TPM slot out.  Each LUKS change made with the disk key and skipped
+ * when made already, so a run stopped anywhere is finished by running it
+ * again: until keys.wrap changes, the password opens the boot.
+ * password off: B again: the password slots and the TPM slot in, the
+ * password's keyslot back; then D's slots and the code's keyslot out.
+ * on and off refuse while D is on: from D, password off first.
  */
 #include <sys/stat.h>
 
@@ -69,6 +84,15 @@
 #define TPM_KEK_NAME	"tpm.kek"
 #define TPM_EVLOG	"/sys/kernel/security/tpm0/binary_bios_measurements"
 #define EVLOG_MAX	(4U << 20)
+
+/*
+ * D's recovery code: RECOVERY_BYTES random, as hex in groups of four
+ * joined by '-'.  On the root's LUKS in its own keyslot, so password off
+ * takes it out by number.
+ */
+#define RECOVERY_BYTES		12
+#define RECOVERY_LEN	(RECOVERY_BYTES * 2 + RECOVERY_BYTES / 2 - 1)
+#define TPM_RECOVERY_KEYSLOT	"31"
 
 #define EV_NO_ACTION			0x00000003
 #define EV_EFI_BOOT_SERVICES_APPLICATION 0x80000003
@@ -448,6 +472,35 @@ kek_read(uint8_t kek[KEYS_KEK_LEN])
 	return (0);
 }
 
+/* kek as root/TPM_KEK_DIR/TPM_KEK_NAME, root's, 0600: 0, or -1 said. */
+static int
+kek_write(const char *root, const uint8_t kek[KEYS_KEK_LEN])
+{
+	char	kdir[PATH_MAX];
+	int	kfd = -1, rc = -1;
+
+	if ((size_t)snprintf(kdir, sizeof(kdir), "%s" TPM_KEK_DIR, root) >=
+	    sizeof(kdir))
+		return (-1);
+	if ((mkdir(kdir, 0700) != 0 && errno != EEXIST) ||
+	    (kfd = open(kdir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) == -1 ||
+	    provision_replace_at(kfd, TPM_KEK_NAME, kek, KEYS_KEK_LEN,
+	    NULL) != 0)
+		warn("preboot tpm: %s/" TPM_KEK_NAME, kdir);
+	else
+		rc = 0;
+	if (kfd != -1)
+		close(kfd);
+	return (rc);
+}
+
+int
+preboot_tpm_kek(uint8_t *kek)
+{
+	return (kek_read(kek));
+}
+
 /* esp/KEYS_BYOL_DIR, opened.  The fd, or -1 said. */
 static int
 byol_open(const char *esp)
@@ -590,29 +643,51 @@ wrap_write(int dirfd, const struct keys_wrap *kw)
 	return (0);
 }
 
-/* The TPM slot's index, or -1. */
+/* The first slot of type's index, or -1. */
 static int
-tpm_slot(const struct keys_wrap *kw)
+slot_of(const struct keys_wrap *kw, uint8_t type)
 {
 	unsigned int	i;
 
 	for (i = 0; i < kw->nslots && i < KEYS_MAX_SLOTS; i++)
-		if (kw->slot[i].type == KEYS_SLOT_TPM)
+		if (kw->slot[i].type == type)
 			return ((int)i);
 	return (-1);
 }
 
+/* Every slot of type out of kw. */
+static void
+slots_del(struct keys_wrap *kw, uint8_t type)
+{
+	int	i;
+
+	while ((i = slot_of(kw, type)) >= 0)
+		(void)keys_slot_del(kw, (unsigned int)i);
+}
+
 int
-preboot_tpm_is_on(int dirfd)
+preboot_tpm_mode(int dirfd)
 {
 	struct keys_wrap	kw;
-	int			on;
+	int			mode;
 
 	if (wrap_read(dirfd, &kw) != 0)
 		return (-1);
-	on = tpm_slot(&kw) >= 0;
+	mode = slot_of(&kw, KEYS_SLOT_TPM_PASSWORD) >= 0 ? PREBOOT_TPM_D :
+	    slot_of(&kw, KEYS_SLOT_TPM) >= 0 ? PREBOOT_TPM_B : PREBOOT_TPM_A;
 	explicit_bzero(&kw, sizeof(kw));
-	return (on);
+	return (mode);
+}
+
+/* D's refusal of on and off: 1 said when D is on, else 0. */
+static int
+d_refused(const struct keys_wrap *kw, const char *what)
+{
+	if (slot_of(kw, KEYS_SLOT_TPM_PASSWORD) < 0)
+		return (0);
+	warnx("preboot tpm: the TPM and the password are on: swmtool "
+	    "preboot tpm password off, then tpm %s", what);
+	return (1);
 }
 
 static int
@@ -620,16 +695,13 @@ tpm_on(const char *esp, const char *root, int seal)
 {
 	struct keys_wrap kw;
 	uint8_t		 master[KEYS_MASTER_LEN], kek[KEYS_KEK_LEN];
-	char		 kdir[PATH_MAX];
 	char		*pass = NULL;
-	int		 dirfd = -1, kfd = -1, rc = -1;
+	int		 dirfd = -1, rc = -1;
 
-	if ((size_t)snprintf(kdir, sizeof(kdir), "%s" TPM_KEK_DIR, root) >=
-	    sizeof(kdir))
-		return (-1);
-	if ((dirfd = byol_open(esp)) == -1 || wrap_read(dirfd, &kw) != 0)
+	if ((dirfd = byol_open(esp)) == -1 || wrap_read(dirfd, &kw) != 0 ||
+	    d_refused(&kw, "on"))
 		goto out;
-	if (tpm_slot(&kw) >= 0) {
+	if (slot_of(&kw, KEYS_SLOT_TPM) >= 0) {
 		printf("preboot tpm: the TPM slot is there already%s\n",
 		    seal ? "; sealing again" : "");
 		rc = seal ? tpm_seal(esp) : 0;
@@ -652,29 +724,17 @@ tpm_on(const char *esp, const char *root, int seal)
 		goto out;
 	}
 	/* The KEK first: a keys.wrap with a slot no KEK opens seals nothing. */
-	if ((mkdir(kdir, 0700) != 0 && errno != EEXIST) ||
-	    (kfd = open(kdir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-	    O_CLOEXEC)) == -1 ||
-	    provision_replace_at(kfd, TPM_KEK_NAME, kek, sizeof(kek),
-	    NULL) != 0) {
-		warn("preboot tpm: %s/" TPM_KEK_NAME, kdir);
-		goto out;
-	}
-	if (stub_lay(esp, root) != 0 || wrap_write(dirfd, &kw) != 0)
+	if (kek_write(root, kek) != 0 || stub_lay(esp, root) != 0 ||
+	    wrap_write(dirfd, &kw) != 0)
 		goto out;
 	printf("preboot tpm: the TPM slot is in keys.wrap; the password "
 	    "slots stay\n");
 	rc = seal ? tpm_seal(esp) : 0;
 out:
-	if (pass != NULL) {
-		explicit_bzero(pass, strlen(pass));
-		free(pass);
-	}
+	secret_free(pass);
 	explicit_bzero(master, sizeof(master));
 	explicit_bzero(kek, sizeof(kek));
 	explicit_bzero(&kw, sizeof(kw));
-	if (kfd != -1)
-		close(kfd);
 	if (dirfd != -1)
 		close(dirfd);
 	return (rc);
@@ -689,10 +749,12 @@ tpm_off(const char *esp)
 	char		 path[PATH_MAX];
 	int		 dirfd = -1, fd, i, rc = -1;
 
-	if ((dirfd = byol_open(esp)) == -1 || wrap_read(dirfd, &kw) != 0)
+	if ((dirfd = byol_open(esp)) == -1 || wrap_read(dirfd, &kw) != 0 ||
+	    d_refused(&kw, "off"))
 		goto out;
 	/* The slot first: after it the TPM opens nothing. */
-	if ((i = tpm_slot(&kw)) >= 0 && (keys_slot_del(&kw, (unsigned)i) !=
+	if ((i = slot_of(&kw, KEYS_SLOT_TPM)) >= 0 &&
+	    (keys_slot_del(&kw, (unsigned)i) !=
 	    0 || wrap_write(dirfd, &kw) != 0))
 		goto out;
 	if ((fd = dup(dirfd)) == -1 || (d = fdopendir(fd)) == NULL) {
@@ -723,6 +785,240 @@ out:
 	return (rc);
 }
 
+/* D's recovery code into code: 0, or -1 said. */
+static int
+recovery_make(char code[RECOVERY_LEN + 1])
+{
+	static const char	hex[] = "0123456789abcdef";
+	uint8_t			r[RECOVERY_BYTES];
+	size_t			i, n = 0;
+
+	if (keys_random(r, sizeof(r)) != 0) {
+		warnx("preboot tpm: no randomness");
+		return (-1);
+	}
+	for (i = 0; i < sizeof(r); i++) {
+		if (i > 0 && i % 2 == 0)
+			code[n++] = '-';
+		code[n++] = hex[r[i] >> 4];
+		code[n++] = hex[r[i] & 0xf];
+	}
+	code[n] = '\0';
+	explicit_bzero(r, sizeof(r));
+	return (0);
+}
+
+/*
+ * The username and the password, asked, and the master into master as
+ * preboot_login opens it (tpm, the KEK: D's slots).  0, or -1 said.
+ */
+static int
+ask_login(const struct keys_wrap *kw, const uint8_t *tpm, char **user,
+    char **pass, uint8_t master[KEYS_MASTER_LEN])
+{
+	int	idx[2];
+
+	if ((*user = ask_line("Username", NULL)) == NULL ||
+	    (*pass = ask_secret("Password")) == NULL)
+		return (-1);
+	if (preboot_login(kw, tpm, *user, *pass, master, idx) != 0) {
+		warnx("preboot tpm: that is not a login and its password on "
+		    "this box");
+		return (-1);
+	}
+	return (0);
+}
+
+static int
+tpm_password(const char *esp)
+{
+	struct keys_wrap kw;
+	struct secret	 dk = { -1, NULL, 0, "" }, pk = { -1, NULL, 0, "" };
+	struct secret	 ck = { -1, NULL, 0, "" };
+	uint8_t		 master[KEYS_MASTER_LEN], kek[KEYS_KEK_LEN];
+	char		 code[RECOVERY_LEN + 1], dev[PATH_MAX];
+	char		*user = NULL, *pass = NULL, *again = NULL;
+	const char *const kill[] = { "cryptsetup", "luksKillSlot",
+	    "--batch-mode", "--key-file", dk.path, dev, TPM_RECOVERY_KEYSLOT,
+	    NULL };
+	const char *const add[] = { "cryptsetup", "luksAddKey",
+	    "--batch-mode", "--key-slot", TPM_RECOVERY_KEYSLOT, "--pbkdf",
+	    "pbkdf2", "--pbkdf-force-iterations", PROVISION_SLOT_ITERS,
+	    "--key-file", dk.path, dev, ck.path, NULL };
+	const char *const rm[] = { "cryptsetup", "luksRemoveKey",
+	    "--batch-mode", "--key-file", pk.path, dev, NULL };
+	int		 dirfd = -1, made = 0, rc = -1;
+
+	explicit_bzero(code, sizeof(code));
+	if ((dirfd = byol_open(esp)) == -1 || wrap_read(dirfd, &kw) != 0)
+		goto out;
+	if (slot_of(&kw, KEYS_SLOT_TPM_PASSWORD) >= 0) {
+		printf("preboot tpm: the TPM and the password are on "
+		    "already\n");
+		rc = 0;
+		goto out;
+	}
+	if (access(TPM_DEV, R_OK | W_OK) != 0) {
+		warn("preboot tpm: %s", TPM_DEV);
+		goto out;
+	}
+	if (preboot_luks_dev(dev, sizeof(dev)) != 0 ||
+	    ask_login(&kw, NULL, &user, &pass, master) != 0)
+		goto out;
+	if (recovery_make(code) != 0)
+		goto out;
+	printf("\nRECOVERY CODE: %s\n\n"
+	    "Write it down.  When the TPM does not open the disk (a new "
+	    "board,\nthe TPM cleared, a boot it refuses), the boot takes "
+	    "USERNAME %s\nand this code as its PASSWORD.  Nothing else "
+	    "opens the disk then.\n\n", code, KEYS_RECOVERY_USER);
+	if ((again = ask_secret("Recovery code, again")) == NULL)
+		goto out;
+	if (strcmp(again, code) != 0) {
+		warnx("preboot tpm: not the code; nothing changed");
+		goto out;
+	}
+
+	/* The KEK, the stub, the seal: a TPM that does not seal, no more. */
+	if (slot_of(&kw, KEYS_SLOT_TPM) >= 0) {
+		if (kek_read(kek) != 0)
+			goto out;
+	} else if (keys_random(kek, sizeof(kek)) != 0 ||
+	    kek_write("", kek) != 0)
+		goto out;
+	else
+		made = 1;
+	if (stub_lay(esp, "") != 0 || tpm_seal(esp) != 0) {
+		warnx("preboot tpm: not sealed; the boot unchanged");
+		goto out;
+	}
+
+	/* The root's LUKS: the code in, the password out. */
+	if (preboot_disk_key(dirfd, master, &dk) != 0) {
+		warnx("preboot tpm: the disk key does not open");
+		goto out;
+	}
+	if (secret_open(&pk, (const uint8_t *)pass, strlen(pass)) != 0 ||
+	    secret_open(&ck, (const uint8_t *)code, strlen(code)) != 0)
+		goto out;
+	(void)run_tool_exit(kill, NULL);	/* a run before stopped */
+	if (run_tool("the recovery code's keyslot", add, NULL) != 0)
+		goto out;
+	if (preboot_disk_takes(dev, &pk) &&
+	    run_tool("the password's keyslot out", rm, NULL) != 0)
+		goto out;
+
+	/* keys.wrap: D's slots in, the password's and the TPM's out. */
+	if (keys_slot_add_tpm_password(&kw, master, kek, user, pass, 0) < 0 ||
+	    keys_slot_add_tpm_password(&kw, master, kek, KEYS_RESCUE_USER, pass,
+	    0) < 0 || keys_slot_add(&kw, KEYS_SLOT_RECOVERY_CODE, master,
+	    KEYS_RECOVERY_USER, code, 0) < 0) {
+		warnx("preboot tpm: D's slots not made");
+		goto out;
+	}
+	slots_del(&kw, KEYS_SLOT_PASSWORD);
+	slots_del(&kw, KEYS_SLOT_TPM);
+	if (wrap_write(dirfd, &kw) != 0) {
+		warnx("preboot tpm: the disk takes the recovery code, not "
+		    "the password; the boot the password: run swmtool "
+		    "preboot tpm password again");
+		goto out;
+	}
+	made = 0;
+	printf("preboot tpm: the boot takes the TPM and the password; the "
+	    "recovery code in keys.wrap and keyslot " TPM_RECOVERY_KEYSLOT
+	    "\n");
+	rc = 0;
+out:
+	if (made && unlink(TPM_KEK_DIR "/" TPM_KEK_NAME) != 0)
+		warn("preboot tpm: " TPM_KEK_DIR "/" TPM_KEK_NAME);
+	secret_close(&dk);
+	secret_close(&pk);
+	secret_close(&ck);
+	secret_free(user);
+	secret_free(pass);
+	secret_free(again);
+	explicit_bzero(code, sizeof(code));
+	explicit_bzero(master, sizeof(master));
+	explicit_bzero(kek, sizeof(kek));
+	explicit_bzero(&kw, sizeof(kw));
+	if (dirfd != -1)
+		close(dirfd);
+	return (rc);
+}
+
+static int
+tpm_password_off(const char *esp)
+{
+	struct keys_wrap kw;
+	struct secret	 dk = { -1, NULL, 0, "" }, pk = { -1, NULL, 0, "" };
+	uint8_t		 master[KEYS_MASTER_LEN], kek[KEYS_KEK_LEN];
+	char		 dev[PATH_MAX];
+	char		*user = NULL, *pass = NULL;
+	const char *const add[] = { "cryptsetup", "luksAddKey",
+	    "--batch-mode", "--pbkdf", "argon2id", "--iter-time",
+	    INSTALL_ROOT_ITER_MS, "--key-file", dk.path, dev, pk.path, NULL };
+	const char *const kill[] = { "cryptsetup", "luksKillSlot",
+	    "--batch-mode", "--key-file", dk.path, dev, TPM_RECOVERY_KEYSLOT,
+	    NULL };
+	int		 dirfd = -1, rc = -1;
+
+	if ((dirfd = byol_open(esp)) == -1 || wrap_read(dirfd, &kw) != 0)
+		goto out;
+	if (slot_of(&kw, KEYS_SLOT_TPM_PASSWORD) < 0) {
+		printf("preboot tpm: the TPM and the password are not on\n");
+		rc = 0;
+		goto out;
+	}
+	if (preboot_luks_dev(dev, sizeof(dev)) != 0 || kek_read(kek) != 0 ||
+	    ask_login(&kw, kek, &user, &pass, master) != 0)
+		goto out;
+
+	/* The root's LUKS: the password back. */
+	if (preboot_disk_key(dirfd, master, &dk) != 0) {
+		warnx("preboot tpm: the disk key does not open");
+		goto out;
+	}
+	if (secret_open(&pk, (const uint8_t *)pass, strlen(pass)) != 0)
+		goto out;
+	if (!preboot_disk_takes(dev, &pk) &&
+	    run_tool("the password's keyslot", add, NULL) != 0)
+		goto out;
+
+	/* keys.wrap: B's slots in, D's out; then the code's keyslot. */
+	if (keys_slot_add(&kw, KEYS_SLOT_PASSWORD, master, user, pass, 0) <
+	    0 || keys_slot_add(&kw, KEYS_SLOT_PASSWORD, master,
+	    KEYS_RESCUE_USER, pass, 0) < 0 ||
+	    keys_slot_add_tpm(&kw, master, kek) < 0) {
+		warnx("preboot tpm: B's slots not made");
+		goto out;
+	}
+	slots_del(&kw, KEYS_SLOT_TPM_PASSWORD);
+	slots_del(&kw, KEYS_SLOT_RECOVERY_CODE);
+	if (wrap_write(dirfd, &kw) != 0) {
+		warnx("preboot tpm: the disk takes the password, the boot the "
+		    "TPM and the password: run swmtool preboot tpm password "
+		    "off again");
+		goto out;
+	}
+	if (run_tool("the recovery code's keyslot out", kill, NULL) != 0)
+		warnx("preboot tpm: the recovery code still opens the disk");
+	printf("preboot tpm: the boot takes the TPM alone; the password "
+	    "the fallback\n");
+	rc = 0;
+out:
+	secret_close(&dk);
+	secret_close(&pk);
+	secret_free(user);
+	secret_free(pass);
+	explicit_bzero(master, sizeof(master));
+	explicit_bzero(kek, sizeof(kek));
+	explicit_bzero(&kw, sizeof(kw));
+	if (dirfd != -1)
+		close(dirfd);
+	return (rc);
+}
+
 int
 preboot_tpm(const char *what, const char *esp, const char *root)
 {
@@ -739,6 +1035,10 @@ preboot_tpm(const char *what, const char *esp, const char *root)
 		return (tpm_on(esp, "", 1));
 	if (strcmp(what, "off") == 0)
 		return (tpm_off(esp));
+	if (strcmp(what, "password") == 0)
+		return (tpm_password(esp));
+	if (strcmp(what, "password off") == 0)
+		return (tpm_password_off(esp));
 	if (strcmp(what, "seal") == 0)
 		return (tpm_seal(esp));
 	return (-2);

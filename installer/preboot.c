@@ -39,6 +39,9 @@
  * changes the password now still opens it, so a run stopped anywhere is
  * finished by running it again with the same answers -- the login set
  * again, the disk that already takes the new password left as it is.
+ * With the TPM and the password (D) the slots are D's, rewrapped with
+ * the KEK on the root, and the disk has no password keyslot: the login,
+ * then keys.wrap.
  */
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -65,7 +68,8 @@ preboot_usage(void)
 	    "       (the disk's passphrase on stdin)\n"
 	    "       swmtool preboot passwd [--esp <dir>] [--luks <dev>] "
 	    "<user>\n"
-	    "       swmtool preboot tpm on|off|seal [--esp <dir>]\n"
+	    "       swmtool preboot tpm on|off|password|password off|seal "
+	    "[--esp <dir>]\n"
 	    "       swmtool preboot tpm ready --esp <dir> --root <dir>\n"
 	    "       (the password on stdin)\n");
 }
@@ -206,9 +210,8 @@ out:
 	return (rc);
 }
 
-/* The LUKS device rd.luks.uuid names in /etc/kernel/cmdline, into dev. */
-static int
-luks_dev(char *dev, size_t cap)
+int
+preboot_luks_dev(char *dev, size_t cap)
 {
 	char	 u[64];
 	FILE	*f;
@@ -230,7 +233,7 @@ luks_dev(char *dev, size_t cap)
 	return (0);
 }
 
-static void
+void
 secret_free(char *p)
 {
 	if (p != NULL) {
@@ -267,23 +270,17 @@ login_passwd(const char *user, const char *nw)
 	return (rc);
 }
 
-/* 1 when the disk opens with the passphrase in k (its memfd), else 0. */
-static int
-disk_takes(const char *dev, const struct secret *k)
+int
+preboot_disk_takes(const char *dev, const struct secret *k)
 {
 	const char *const test[] = { "cryptsetup", "open",
 	    "--test-passphrase", "--key-file", k->path, dev, NULL };
 
-	return (run_tool("the password on the disk", test, NULL) == 0);
+	return (run_tool_exit(test, NULL) == 0);
 }
 
-/*
- * The disk key sealed on the ESP (dirfd, its blob under master) into k,
- * its memfd: what alone opens a root whose header came back from its
- * stripped copy (swmtool.8, preboot passwd).  0, or -1.
- */
-static int
-disk_key(int dirfd, const uint8_t *master, struct secret *k)
+int
+preboot_disk_key(int dirfd, const uint8_t *master, struct secret *k)
 {
 	char	 name[KEYS_BLOB_NAME_LEN + 1];
 	uint8_t	*b, *pt;
@@ -302,6 +299,43 @@ disk_key(int dirfd, const uint8_t *master, struct secret *k)
 	return (rc);
 }
 
+/* Slot i rewrapped under (user, pass): D's with tpm, else a password's. */
+static int
+rewrap(struct keys_wrap *kw, int i, const uint8_t *master, const uint8_t *tpm,
+    const char *user, const char *pass)
+{
+	if (tpm != NULL)
+		return (keys_rewrap_tpm_password(kw, (unsigned int)i, master,
+		    tpm, user, pass, kw->slot[i].rounds));
+	return (keys_rewrap(kw, (unsigned int)i, master, user, pass,
+	    kw->slot[i].rounds));
+}
+
+int
+preboot_login(const struct keys_wrap *kw, const uint8_t *tpm,
+    const char *user, const char *pass, uint8_t *master, int idx[2])
+{
+	uint8_t	mr[KEYS_MASTER_LEN];
+	int	rc = -1;
+
+	if (tpm != NULL) {
+		idx[0] = keys_unwrap_tpm_password(kw, tpm, user, pass,
+		    master);
+		idx[1] = keys_unwrap_tpm_password(kw, tpm, KEYS_RESCUE_USER,
+		    pass, mr);
+	} else {
+		idx[0] = keys_unwrap(kw, user, pass, master);
+		idx[1] = keys_unwrap(kw, KEYS_RESCUE_USER, pass, mr);
+	}
+	if (idx[0] >= 0 && idx[1] >= 0 && idx[0] != idx[1] &&
+	    timingsafe_bcmp(master, mr, sizeof(mr)) == 0)
+		rc = 0;
+	else
+		explicit_bzero(master, KEYS_MASTER_LEN);
+	explicit_bzero(mr, sizeof(mr));
+	return (rc);
+}
+
 static int
 preboot_passwd(const char *esp, const char *luks, const char *user)
 {
@@ -311,14 +345,16 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 	struct secret	 dk = { -1, NULL, 0, "" };
 	char		 path[PATH_MAX], dev[PATH_MAX];
 	char		*old = NULL, *n1 = NULL, *n2 = NULL;
-	uint8_t		 mu[KEYS_MASTER_LEN], mr[KEYS_MASTER_LEN];
+	uint8_t		 mu[KEYS_MASTER_LEN];
+	uint8_t		 kek[KEYS_KEK_LEN], *tpm = NULL;
 	uint8_t		 wrap[KEYS_WRAP_WIRE_LEN];
 	uint8_t		*in;
 	size_t		 wlen;
 	const char *const change[] = { "cryptsetup", "luksChangeKey",
 	    "--batch-mode", "--pbkdf", "argon2id", "--iter-time",
 	    INSTALL_ROOT_ITER_MS, "--key-file", ok.path, dev, nk.path, NULL };
-	int		 dirfd = -1, held = 0, iu, ir, bad, on, bydk = 0, rc = -1;
+	int		 idx[2], dirfd = -1, held = 0, bad, on = 0, bydk = 0;
+	int		 rc = -1;
 
 	if (geteuid() != 0) {
 		warnx("preboot passwd: as root (it writes the login's "
@@ -329,10 +365,10 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 		if ((size_t)snprintf(dev, sizeof(dev), "%s", luks) >=
 		    sizeof(dev))
 			return (-1);
-	} else if (luks_dev(dev, sizeof(dev)) != 0)
+	} else if (preboot_luks_dev(dev, sizeof(dev)) != 0)
 		return (-1);
 	keys_init(&kw);
-	if (mlock(mu, sizeof(mu)) != 0 || mlock(mr, sizeof(mr)) != 0)
+	if (mlock(mu, sizeof(mu)) != 0)
 		warn("preboot passwd: mlock");	/* on, as make */
 	if ((dirfd = byol_dir(esp, 0, path)) == -1 ||
 	    (in = provision_read(dirfd, PROVISION_WRAP_NAME, "keys.wrap", 1,
@@ -345,12 +381,14 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 		goto out;
 	}
 
+	if (preboot_tpm_mode(dirfd) == PREBOOT_TPM_D) {
+		if (preboot_tpm_kek(kek) != 0)
+			goto out;
+		tpm = kek;
+	}
 	if ((old = ask_secret("Password now")) == NULL)
 		goto out;
-	iu = keys_unwrap(&kw, user, old, mu);
-	ir = keys_unwrap(&kw, KEYS_RESCUE_USER, old, mr);
-	if (iu < 0 || ir < 0 || iu == ir ||
-	    timingsafe_bcmp(mu, mr, sizeof(mu)) != 0) {
+	if (preboot_login(&kw, tpm, user, old, mu, idx) != 0) {
 		warnx("preboot passwd: that is not %s's password on this box",
 		    user);
 		goto out;
@@ -368,10 +406,8 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 		    INSTALL_PASSPHRASE_MIN, KEYS_WORLD_PASS_MAX);
 		goto out;
 	}
-	if (keys_rewrap(&kw, (unsigned)iu, mu, user, n1,
-	    kw.slot[iu].rounds) != 0 ||
-	    keys_rewrap(&kw, (unsigned)ir, mu, KEYS_RESCUE_USER, n1,
-	    kw.slot[ir].rounds) != 0 ||
+	if (rewrap(&kw, idx[0], mu, tpm, user, n1) != 0 ||
+	    rewrap(&kw, idx[1], mu, tpm, KEYS_RESCUE_USER, n1) != 0 ||
 	    (wlen = keys_serialize(&kw, wrap, sizeof(wrap))) == 0) {
 		warnx("preboot passwd: keys.wrap");
 		goto out;
@@ -389,8 +425,10 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 	if (secret_open(&ok, (const uint8_t *)old, strlen(old)) != 0 ||
 	    secret_open(&nk, (const uint8_t *)n1, strlen(n1)) != 0)
 		goto out;
-	if (!(on = disk_takes(dev, &ok)) && !disk_takes(dev, &nk) &&
-	    !(bydk = disk_key(dirfd, mu, &dk) == 0 && disk_takes(dev, &dk))) {
+	if (tpm == NULL && !(on = preboot_disk_takes(dev, &ok)) &&
+	    !preboot_disk_takes(dev, &nk) &&
+	    !(bydk = preboot_disk_key(dirfd, mu, &dk) == 0 &&
+	    preboot_disk_takes(dev, &dk))) {
 		warnx("preboot passwd: %s opens with neither the password now "
 		    "nor the new one; nothing changed", dev);
 		goto out;
@@ -400,7 +438,9 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 		    "nothing changed", user);
 		goto out;
 	}
-	if (bydk) {
+	if (tpm != NULL)
+		;	/* D: the root has no password keyslot */
+	else if (bydk) {
 		/* A header back from its stripped copy: the password's slot. */
 		const char *const add[] = { "cryptsetup", "luksAddKey",
 		    "--batch-mode", "--pbkdf", "argon2id", "--iter-time",
@@ -431,8 +471,9 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 		    "again, with the same new password");
 		goto out;
 	}
-	printf("preboot passwd: the login, the disk and the boot (%s, %s) "
-	    "take the new password\n", user, KEYS_RESCUE_USER);
+	printf("preboot passwd: the login, %sthe boot (%s, %s) take the new "
+	    "password\n", tpm == NULL ? "the disk and " : "", user,
+	    KEYS_RESCUE_USER);
 	rc = 0;
 out:
 	secret_close(&ok);
@@ -444,7 +485,7 @@ out:
 	secret_free(n1);
 	secret_free(n2);
 	explicit_bzero(mu, sizeof(mu));
-	explicit_bzero(mr, sizeof(mr));
+	explicit_bzero(kek, sizeof(kek));
 	explicit_bzero(&kw, sizeof(kw));
 	if (held)
 		provision_release(&sig);
@@ -462,9 +503,15 @@ cmd_preboot(int argc, char **argv)
 	if (argc == 5 && strcmp(argv[1], "make") == 0)
 		return (preboot_make(argv[2], argv[3], argv[4]) == 0 ? 0 : 1);
 	if (argc >= 3 && strcmp(argv[1], "tpm") == 0) {
-		const char	*root = NULL;
+		const char	*root = NULL, *what = argv[2];
+		int		 a = 3;
 
-		for (i = 3; i + 1 < argc; i += 2) {
+		if (strcmp(what, "password") == 0 && argc > 3 &&
+		    strcmp(argv[3], "off") == 0) {
+			what = "password off";
+			a = 4;
+		}
+		for (i = a; i + 1 < argc; i += 2) {
 			if (strcmp(argv[i], "--esp") == 0)
 				esp = argv[i + 1];
 			else if (strcmp(argv[i], "--root") == 0)
@@ -472,7 +519,7 @@ cmd_preboot(int argc, char **argv)
 			else
 				break;
 		}
-		if (i == argc && (i = preboot_tpm(argv[2], esp, root)) != -2)
+		if (i == argc && (i = preboot_tpm(what, esp, root)) != -2)
 			return (i == 0 ? 0 : 1);
 	}
 	if (argc >= 3 && strcmp(argv[1], "passwd") == 0) {

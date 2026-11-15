@@ -11756,8 +11756,9 @@ byol_fill(struct built *b)
 		at("fb/etc/sv/swm-tpm-seal/run", p, sizeof(p));
 		got = ok ? slurp(p, &glen) : NULL;
 		ok = got != NULL && strstr((char *)got,
-		    "if [ -e /etc/swm/tpm.kek ] && ! grep -qw swm.tpm=1 "
-		    "/proc/cmdline; then\n\t/usr/local/bin/swmtool preboot "
+		    "if [ -e /etc/swm/tpm.kek ] && ! grep -qw -e swm.tpm=1 "
+		    "-e swm.tpm=2 /proc/cmdline; then\n\t/usr/local/bin/"
+		    "swmtool preboot "
 		    "tpm seal\nfi\nexec sv down swm-tpm-seal\n") != NULL &&
 		    stat(p, &sb) == 0 && (sb.st_mode & 0777) == 0755;
 		free(got);
