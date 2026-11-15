@@ -157,10 +157,10 @@ run_cmd(const struct step *s, char *const envp[])
 		} else {
 			int	nul = open("/dev/null", O_RDONLY);
 
-			if (nul >= 0) {
-				(void)dup2(nul, STDIN_FILENO);
-				(void)close(nul);
-			}
+			/* Never the caller's stdin: a tool must not ask the user. */
+			if (nul < 0 || dup2(nul, STDIN_FILENO) < 0)
+				_exit(126);
+			(void)close(nul);
 		}
 		/* Capture stdout to a file when the step asks for it. */
 		if (s->outpath != NULL) {
