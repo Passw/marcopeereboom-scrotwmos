@@ -3303,6 +3303,31 @@ uid_top_set(char *conf, int top)
 }
 
 /*
+ * A session's root filled as the install fills one, in the fill jail
+ * (fill[12], fill's argv): the release's repo, the worlds' own, its VM
+ * kernels, the session's name, its packages, a container's home or a
+ * VM's none, and its language.
+ */
+static void
+root_fill_argv(const char *fill[12], const char *prog, const char *repo,
+    const char *own, const char *kernels, const char *name, const char *pk,
+    const char *ap, int vm, const char *lang)
+{
+	fill[0] = prog;
+	fill[1] = "fill";
+	fill[2] = "jail";
+	fill[3] = repo;
+	fill[4] = own;
+	fill[5] = kernels;
+	fill[6] = name;
+	fill[7] = pk;
+	fill[8] = ap;
+	fill[9] = vm ? "nohome" : "home";
+	fill[10] = lang;
+	fill[11] = NULL;
+}
+
+/*
  * A session added to the world whose slots' conf these are: its name,
  * isolation, workspaces and the install's menus asked; one root, its
  * slots', made and filled in the fill jail, and a container's home under the
@@ -3421,21 +3446,13 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 			break;
 		(void)snprintf(uid, sizeof(uid), "%d", APPLIANCE_SESSION_UID +
 		    u);
-		fill[0] = in->fill;
-		fill[1] = "fill";
-		if (t < UPGRADE_SLOTS) {
-			fill[2] = "jail";
-			fill[3] = in->repo;
-			fill[4] = in->own;
-			fill[5] = in->kernels;
-			fill[6] = nm;
-			fill[7] = pk;
-			fill[8] = ap;
-			fill[9] = vm ? "nohome" : "home";
-			fill[10] = vm ? conf_lang(conf[UPGRADE_A], lb,
-			    sizeof(lb)) : v[1];
-			fill[11] = NULL;
-		} else {
+		if (t < UPGRADE_SLOTS)
+			root_fill_argv(fill, in->fill, in->repo, in->own,
+			    in->kernels, nm, pk, ap, vm, vm ?
+			    conf_lang(conf[UPGRADE_A], lb, sizeof(lb)) : v[1]);
+		else {
+			fill[0] = in->fill;
+			fill[1] = "fill";
 			fill[2] = "home";
 			fill[3] = uid;
 			fill[4] = NULL;
@@ -4678,6 +4695,8 @@ out:
 #define ADD_ROOTS_MAX	(1 + INSTALL_SESSIONS_MAX)
 struct add_root {
 	char		 img[ADD_CONF_MAX];
+	char		 sess[SESSION_NAME_MAX];
+	int		 empty;		/* update's: made anew (root_refill) */
 	int		 fd;		/* flocked while it is mapped */
 	char		 map[PROVISION_MAPNAME_MAX];
 	char		 mnt[sizeof(PROVISION_MNT_TEMPLATE)];
@@ -4745,6 +4764,7 @@ struct add_in {
 	char		 world[ADD_CONF_MAX], iso[ADD_CONF_MAX];
 	char		 img[ADD_CONF_MAX], home[ADD_CONF_MAX];
 	struct add_root	 r[ADD_ROOTS_MAX];	/* add's one; update's all */
+	char		*conf;		/* update's dom0.conf */
 	size_t		 nr;
 	const char	*kernels;	/* update's: the release's VM kernels */
 	struct add_root	 kr;		/* update's: the world's kernel store */
@@ -4792,6 +4812,7 @@ conf_take(const char *name, const char *sel, enum conf_asop op,
 			*emsg = strdup("more roots than a world has");
 			return (-1);
 		}
+		(void)strlcpy(a->r[a->nr].sess, sel, sizeof(a->r[0].sess));
 		to = a->r[a->nr++].img;
 	} else if (a->lex == 1 && sel != NULL && strcmp(sel, a->sess != NULL ?
 	    a->sess : a->world) == 0)
@@ -5380,8 +5401,73 @@ out:
 }
 
 static int	add_place(struct add_in *, int, const uint8_t *);
+static int	image_make(int, const uint8_t *, const uint8_t *,
+		    const char *, const char *const *);
 static int	place_phrase_say(const uint8_t *);
 static int	add_close(const char *);
+
+/*
+ * update's root label empty: a file of no bytes (place world's, no copy
+ * on the place), or none (a refill cut off after its unlink).  1 or 0.
+ */
+static int
+root_empty(const struct add_in *in, const char *label)
+{
+	struct stat	sb;
+
+	if (fstatat(in->sfd, label, &sb, AT_SYMLINK_NOFOLLOW) != 0)
+		return (errno == ENOENT);
+	return (sb.st_size == 0);
+}
+
+/*
+ * update's empty root r (root_empty) made anew under its label as the
+ * install makes a session's root, from the release (root_fill_argv: the
+ * shell set, a VM's or a container's, the world's language); the
+ * session's own packages, a VM's GPU drivers too, come back by swmtool
+ * add.  Cut off, it is run again.  0, or -1 said.
+ */
+static int
+root_refill(struct add_in *in, const uint8_t *master,
+    const struct add_root *r, const char *label)
+{
+	const char	*fill[12];
+	char		 iso[16], lb[64];
+	int		 vm, rc;
+
+	vm = conf_get(in->conf, "session_isolation", r->sess, "", NULL, iso,
+	    sizeof(iso)) != NULL && strcmp(iso, "vm") == 0;
+	printf("update-root: session %s's root is empty (no copy was "
+	    "restored): made anew from the release\n", r->sess);
+	/* The install's answers when none is given: the shell set alone. */
+	root_fill_argv(fill, in->fill, in->repo, in->own, in->kernels,
+	    r->sess, "shell", "", vm, conf_lang(in->conf, lb, sizeof(lb)));
+	rc = (unlinkat(in->sfd, label, 0) != 0 && errno != ENOENT) ||
+	    image_make(in->sfd, master, NULL, label, fill) != 0 ? -1 : 0;
+	if (rc != 0)
+		warnx("update-root: session %s's root is not made", r->sess);
+	return (rc);
+}
+
+/*
+ * Root k of in, label, flocked (as a session maps it: one in use is
+ * refused) and mapped and mounted.  0, or -1 said.
+ */
+static int
+root_take(struct add_in *in, const uint8_t *master, size_t k,
+    const char *label)
+{
+	if ((in->r[k].fd = openat(in->sfd, label, O_RDWR | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0 || flock(in->r[k].fd, LOCK_EX | LOCK_NB) != 0) {
+		if (in->nr > 1)
+			warn("add: root %zu: not in store, or in use", k + 1);
+		else
+			warn("add: root: not in store, or in use");
+		return (-1);
+	}
+	return (provision_image_open(in->r[k].fd, master, label,
+	    in->r[k].map, in->r[k].mnt) != 0 ? -1 : 0);
+}
 
 /*
  * On the ESP, which it only reads: the world opened, its config read and
@@ -5451,6 +5537,10 @@ add_on(int espfd, void *arg)
 	 * The config's and the username's last use.  A VM's root is a root
 	 * as a container's: the same jail holds xbps to it, its home inside.
 	 */
+	/* But update's copy: an empty root's session read from it. */
+	if (in->update && (in->conf = strndup((const char *)
+	    c.f[KEYS_CONFIG_CONF], c.len[KEYS_CONFIG_CONF])) == NULL)
+		goto out;
 	blob_free(&cfg);
 	explicit_bzero(in->user, strlen(in->user));
 	if (in->sess != NULL && in->img[0] == '\0') {
@@ -5458,6 +5548,8 @@ add_on(int espfd, void *arg)
 		goto out;
 	}
 	(void)strlcpy(in->r[0].img, in->img, sizeof(in->r[0].img));
+	(void)strlcpy(in->r[0].sess, in->sess != NULL ? in->sess : in->world,
+	    sizeof(in->r[0].sess));
 	for (k = 0; k < in->nr; k++)
 		if (!session_image_path_valid(in->r[k].img))
 			break;
@@ -5527,18 +5619,23 @@ add_on(int espfd, void *arg)
 	}
 	for (k = 0; k < in->nr; k++) {
 		label = in->r[k].img + sizeof(SESSION_IMAGE_ROOT);
-		if ((in->r[k].fd = openat(in->sfd, label, O_RDWR | O_NOFOLLOW |
-		    O_CLOEXEC)) < 0 || flock(in->r[k].fd, LOCK_EX |
-		    LOCK_NB) != 0) {
-			if (in->nr > 1)
-				warn("add: root %zu: not in store, or in use",
-				    k + 1);
-			else
-				warn("add: root: not in store, or in use");
+		/* update's empty root: made anew below, once none is in use. */
+		if (in->update && (in->r[k].empty = root_empty(in, label)))
+			continue;
+		if (root_take(in, master, k, label) != 0)
+			goto out;
+	}
+	for (k = 0; k < in->nr; k++) {
+		label = in->r[k].img + sizeof(SESSION_IMAGE_ROOT);
+		if (!in->r[k].empty)
+			continue;
+		if (in->repo == NULL) {
+			warnx("update-root: session %s's root is empty: give "
+			    "--repo to make it anew", in->r[k].sess);
 			goto out;
 		}
-		if (provision_image_open(in->r[k].fd, master, label,
-		    in->r[k].map, in->r[k].mnt) != 0)
+		if (root_refill(in, master, &in->r[k], label) != 0 ||
+		    root_take(in, master, k, label) != 0)
 			goto out;
 	}
 	if (in->update && (add_kernels_on(in, master) != 0 ||
@@ -5547,6 +5644,11 @@ add_on(int espfd, void *arg)
 	rc = 0;
 out:
 	blob_free(&cfg);
+	if (in->conf != NULL) {
+		explicit_bzero(in->conf, strlen(in->conf));
+		free(in->conf);
+		in->conf = NULL;
+	}
 	provision_pages_free(master, KEYS_MASTER_LEN);
 	explicit_bzero(in->pass, strlen(in->pass));
 	return (rc);
@@ -6431,9 +6533,15 @@ static int
 add_roots(struct add_in *in, const char *esp, const char *efi)
 {
 	struct prov_sig	sig;
+	const char	*self;
 	size_t		n;
 	int		rc;
 
+	/* update's (update-root's and update's): an empty root's filler. */
+	if (in->update && ((self = exe_near(NULL)) == NULL ||
+	    (in->fill = hook(esp, "SWM_FILL", self, "the images are filled "
+	    "by")) == NULL))
+		return (1);
 	if (provision_hold(&sig) != 0)
 		return (1);
 	/*
@@ -7971,8 +8079,6 @@ tt_dir_used(int sfd, const uint8_t *master, const char *sess)
 	return (used || !rec);
 }
 
-static int	image_make(int, const uint8_t *, const uint8_t *, const char *,
-		    const char *const *);
 static int	home_make(int, const uint8_t *, const uint8_t *, const char *,
 		    const char *, const char *);
 static int	phrase_say(const uint8_t *, int, const char *);
@@ -8293,7 +8399,8 @@ rekey_said(const struct world_rekey *r)
 			    "place: %s\n", w->sess[i], w->home[i] ? "home" :
 			    w->vm[i] ? "disk" : "root", w->home[i] &&
 			    w->uid[i][0] != '\0' ? "it starts empty" :
-			    "it stays empty, and the session does not start");
+			    "swmtool update-root makes it anew, the "
+			    "release's");
 }
 
 /*

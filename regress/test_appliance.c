@@ -4851,9 +4851,11 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
     const char *home, uint8_t wm[3][KEYS_MASTER_LEN])
 {
 	struct dmcrypt		 dcs;
+	struct stat		 sb;
 	uint64_t		 h0;
 	char			 p3[80], smnt[256], store[300], img[600];
 	char			 pf[600], got[600], fake[300], p[300];
+	char			 keep[320];
 	char			*av[12];
 	uint8_t			*was = NULL;
 	size_t			 wlen = 0;
@@ -4954,6 +4956,38 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	av[10] = NULL;
 	ok = ok && run_log("lu1", NULL, NULL, av) == 2 &&
 	    logged("lu1", "usage: swmtool add");
+	/*
+	 * A root an empty file (place world's, no copy on the place): made
+	 * anew from the release by the fill, as the install makes one, under
+	 * its own label.  The fixture's fill is no root to update: the root
+	 * itself put back after.
+	 */
+	av[9] = NULL;
+	(void)snprintf(img, sizeof(img), "%s/%s", store, roots[0]);
+	(void)snprintf(keep, sizeof(keep), "%s/keep.img", store);
+	ok = ok && rename(img, keep) == 0 && (fd = open(img, O_WRONLY | O_CREAT |
+	    O_EXCL | O_CLOEXEC, 0600)) >= 0 && close(fd) == 0;
+	/* No --repo to make it from: refused, the empty file as it was. */
+	av[4] = w_passwords;
+	av[5] = pf;
+	av[6] = (char *)users[0];
+	av[7] = NULL;
+	ok = ok && run_log("lu4", NULL, "fill", av) == 1 && logged("lu4",
+	    "root is empty: give --repo to make it anew") && stat(img, &sb) ==
+	    0 && sb.st_size == 0 && no_mappers();
+	av[4] = w_repo;
+	av[5] = (char *)"https://mirror.lan/current";
+	av[6] = w_passwords;
+	av[7] = pf;
+	av[8] = (char *)users[0];
+	av[9] = NULL;
+	ok = ok && run_log("lu3", NULL, "fill", av) != -1 &&
+	    logged("lu3", "session "
+	    "ab's root is empty (no copy was restored): made anew from the "
+	    "release") && logged("lu3", "fill-said-this") && stat(img, &sb) ==
+	    0 && sb.st_size > 0 && no_mappers();
+	if (rename(keep, img) != 0)
+		ok = 0;
 	/* --kernels: a dir with no VM kernels refused before a password. */
 	av[4] = (char *)"--kernels";
 	av[5] = (char *)"/nonexistent";

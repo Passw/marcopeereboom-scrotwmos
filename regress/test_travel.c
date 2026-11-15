@@ -2108,7 +2108,8 @@ dr_why(char *why, size_t len)
 	}
 	/* ab's root among those with a copy; the others' said with none. */
 	for (nc = (const char *const[]){ "  --session ab --root",
-	    "session box: no copy of its root on the place: it stays empty",
+	    "session box: no copy of its root on the place: swmtool "
+	    "update-root",
 	    "session box: no copy of its home on the place: it starts empty",
 	    "session vm1: no copy of its disk", "session vm2: no copy of its "
 	    "disk", "session vm3: no copy of its disk", NULL }; *nc != NULL;
