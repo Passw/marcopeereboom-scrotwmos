@@ -2168,6 +2168,23 @@ b1_no_mesa = { nm $(1) | grep -qE ' [Tt] main$$' || \
 	{ [ -z "$$m" ] || { echo "$(2) has Mesa in it: $$m (B1)" >&2; \
 	    exit 1; }; }
 
+# A test switch's words in its binary, its runtime warning: the crash
+# key, qemu's e1000e row, a seccomp census, the PCI test build's device.
+# #error keeps each out of a build without SWM_TEST_BUILD, but a census
+# or TEST build defines that itself, so what ships is read for them.  A
+# new test switch warns at run time in words of its own, named here.
+CRASH_MARK = the TEST release.s crash key
+NIC_MARK = test: e1000e
+CENSUS_MARK = census build, denials are logged
+PCI_MARK = the PCI test build
+TEST_MARKS = $(CRASH_MARK)|$(NIC_MARK)|$(CENSUS_MARK)|$(PCI_MARK)
+# no_test_build <key> <goal> <binary>...: unless the key is test, no
+# binary holds a test switch's words; one grep cannot read is refused too.
+no_test_build = $(if $(filter test,$(1)),:,for f in $(3); do \
+	r=0; grep -qaE '$(TEST_MARKS)' $$f || r=$$?; \
+	[ $$r -eq 1 ] || { echo "$(2): $$f is a test build, or cannot be" \
+	    "read: RELEASE_KEY=test alone takes one" >&2; exit 1; }; done)
+
 # dom0_wl_checks <swm-wl> <1 for the TEST build> and dom0_vmm_checks
 # <swm-vmm>: the checks of what was built; a binary that fails one is
 # removed (it is root's: make's own delete on error cannot), or the next
@@ -2184,11 +2201,11 @@ dom0_wl_checks = $(call dom0_static,$(1),swm-wl) && \
 	    "$$d, DOM0_DHCP=$(DOM0_DHCP)" >&2; exit 1; }; } && \
 	{ ! grep -qa 'rootfsislash-is-ok-with-me' $(1) || \
 	    { echo "swm-wl takes the host-root flag" >&2; exit 1; }; } && \
-	t=0 && { ! grep -qa 'the TEST release.s crash key' $(1) || \
+	t=0 && { ! grep -qa '$(CRASH_MARK)' $(1) || \
 	    t=1; } && \
 	{ [ $$t = $(2) ] || { echo "swm-wl has the crash key:" \
 	    "$$t, a TEST build $(2)" >&2; exit 1; }; } && \
-	t=0 && { ! grep -qa 'test: e1000e' $(1) || t=1; } && \
+	t=0 && { ! grep -qa '$(NIC_MARK)' $(1) || t=1; } && \
 	{ [ $$t = $(2) ] || { echo "swm-wl gives qemu's e1000e:" \
 	    "$$t, a TEST build $(2)" >&2; exit 1; }; } && \
 	$(call b1_no_mesa,$(1),swm-wl) && \
@@ -2481,7 +2498,8 @@ PKG_DESC = scrotwmos dom0 (fully-static swm-wl, swm-vmm and vmm-gfx, \
 	self-contained)
 
 # A TEST release's package carries the TEST swm-wl; its stamp names the
-# one taken, so a change of key packs again.
+# one taken, so a change of key to or from test packs, and reads the
+# package for a test build (no_test_build), again.
 PKG_WL = $(if $(filter test,$(RELEASE_KEY)),$(MUSL_WL_TEST),$(MUSL_WL))
 PKG_DOM0_STAMP = $(BUILDDIR)/pkg-dom0
 $(PKG_DOM0_STAMP): dom0-stamp
@@ -2494,6 +2512,8 @@ $(PKG_STAMP): $(PKG_WL) $(MUSL_VMM) $(PKG_DOM0_STAMP) $(MUSL_GFX) \
     scripts/appliance/dom0.conf scripts/appliance/dom0-payload.sh
 	@case '$(PKG_COUNT)' in '' | *[!0-9]*) echo "pkg: no commit count" \
 	    "from git: no version for the package" >&2; exit 1 ;; esac
+	@$(call no_test_build,$(RELEASE_KEY),pkg,$(PKG_WL) $(MUSL_VMM) \
+	    $(MUSL_GFX))
 	rm -rf $(PKG_STAGE)
 	install -D -m 0755 $(PKG_WL) $(PKG_KT)/bin/swm-wl
 	strip --strip-all $(PKG_KT)/bin/swm-wl
@@ -2592,6 +2612,14 @@ REL = $(RELEASE_OUT)
 RELEASE_FILES = $(REL)/swmstub.efi $(REL)/swmstub.signed $(REL)/keymaps/.made \
 	$(REL)/dom0.signed $(REL)/byol/.made $(REL)/repo/x86_64-repodata \
 	$(REL)/kernels/index.sig
+# What runs that the release carries: byol's programs, the dom0 image's
+# (the package's, dom0.signed's initramfs) and the gfx VM's vmm-gfx.  The
+# worlds' repo packs byol's scrotwmd and swmtool.
+REL_BINS = $(addprefix $(REL)/byol/build/,bin/swm-wl/swm-wl \
+	bin/scrotwmctl/scrotwmctl bin/scrotwmd/scrotwmd static/swmtool \
+	vmm/swm-vmm vmm-gfx/vmm-gfx) \
+	$(addprefix $(KOUT)/dom0root/usr/local/bin/,swm-wl swm-vmm vmm-gfx) \
+	$(KOUT)/vmm-gfx
 MEDIA_DIR = $(BUILDDIR)/media
 LIVE = $(MEDIA_DIR)/live
 INSTALLER_ROOT ?= $(LIVE)
@@ -2693,6 +2721,8 @@ $(LIVE)/.staged: $(LIVE)/.base $(SWMTOOL_STATIC) $(MEDIA_DIR)/media-key \
     $(RELEASE_FILES) scripts/appliance/media-init scripts/appliance/media-power \
     installer/swmtool.8 installer/swmtool-answer.5
 	@echo "install-media: swmtool, the release, media-init"
+	@$(call no_test_build,$(MEDIA_KEY),install-media,$(SWMTOOL_STATIC) \
+	    $(REL_BINS))
 	rm -f $@
 	install -D -m 0755 $(SWMTOOL_STATIC) $(LIVE)/opt/scrotwmos/bin/swmtool
 	install -D -m 0644 installer/swmtool.8 \
@@ -2878,7 +2908,9 @@ release: release-files
 # and the keymap copied; dom0.signed signed again when the host image, the
 # version, the commit's date or the key changes (a signing's nonce is
 # fresh, so an unchanged image is never signed twice); byol's tree and the
-# worlds' repo when what they carry changes.
+# worlds' repo when what they carry changes.  Each make reads what runs
+# for a test build: a file kept from a TEST release's make is not one
+# of another key's.
 release-files: $(RELEASE_FILES)
 	@scripts/version.sh > /dev/null
 	@for f in swmstub.efi swmstub.signed dom0.signed keymaps/us.xkb \
@@ -2888,6 +2920,7 @@ release-files: $(RELEASE_FILES)
 	    kernels/index kernels/index.sig; do \
 	    [ -s $(REL)/$$f ] || \
 	    { echo "release: $$f is missing" >&2; exit 1; }; done
+	@$(call no_test_build,$(RELEASE_KEY),release,$(REL_BINS))
 
 $(REL)/swmstub.efi: $(STUB_EFI)
 	@mkdir -p $(@D)

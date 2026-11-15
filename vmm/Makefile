@@ -28,13 +28,13 @@ B = $(BUILDDIR)/vmm
 # VMM_CENSUS rebuilds seccomp_vmm.o instead of silently keeping the last
 # build's flavor (if_changed, mk/cc.mk) — a census binary must never
 # ship as the enforcing one.
-$(B)/seccomp_vmm.o: CFLAGS += $(if $(VMM_CENSUS),-DSWM_VMM_CENSUS)
+$(B)/seccomp_vmm.o: CFLAGS += $(if $(VMM_CENSUS),-DSWM_VMM_CENSUS -DSWM_TEST_BUILD)
 # The PCI bus's test build (doc/design-vm-pci.md): make vmm VMM_PCI_TEST=1
 # registers the entropy device at 00:01.0, the one function that proves
 # the bus; the shipped VMM's bus 0 is empty.  On main.o, the object that
 # reads it, as the census is, so a flip rebuilds main.o and a test
 # binary never ships as the shipped one.
-$(B)/main.o: CFLAGS += $(if $(VMM_PCI_TEST),-DSWM_VMM_PCI_TEST)
+$(B)/main.o: CFLAGS += $(if $(VMM_PCI_TEST),-DSWM_VMM_PCI_TEST -DSWM_TEST_BUILD)
 
 ARCH := $(shell uname -m)
 

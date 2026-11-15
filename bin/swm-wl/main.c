@@ -5340,7 +5340,11 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 		return;
 	}
 
+#if defined(SWM_TEST_CRASH) && !defined(SWM_TEST_BUILD)
+#error "SWM_TEST_CRASH ends swm-wl on a key: a test build's alone"
+#endif
 #ifdef SWM_TEST_CRASH
+#pragma message "swm-wl: the crash key -- a TEST release's, never ship"
 	/*
 	 * A TEST release's swm-wl alone (make RELEASE_KEY=test): a real
 	 * keyboard's Ctrl+Alt+Shift+Pause ends it on SIGSEGV, so the crash
@@ -10448,6 +10452,10 @@ main(int argc, char **argv)
 	/* byol = 1: a container no net VM routes, the host's (privsep.h). */
 	if (getpid() != 1)
 		privsep_byol = conf_early_bool(conf_file, "byol");
+#ifdef SWM_TEST_CRASH
+	warnx("swm-wl: the TEST release's crash key, Ctrl+Alt+Shift+Pause: "
+	    "never ship it");
+#endif
 
 	/*
 	 * Privilege separation — MUST happen before touching wlroots.

@@ -424,9 +424,13 @@ gfx_seccomp_install(uint32_t capset, int screen)
 	uint32_t		deny = SECCOMP_RET_KILL_PROCESS;
 	int			n = NGFX_RULES;
 
+#if defined(SWM_GFX_CENSUS) && !defined(SWM_TEST_BUILD)
+#error "SWM_GFX_CENSUS logs what the list refuses: a test build's alone"
+#endif
 #ifdef SWM_GFX_CENSUS
+#pragma message "vmm-gfx: seccomp census, denials logged -- never ship"
 	/* The census build: log instead of deny.  Never shipped. */
-	gfx_log("seccomp: census build, denials are logged, not refused");
+	gfx_log("%s", SECCOMP_CENSUS_SAY);
 	deny = SECCOMP_RET_LOG;
 #endif
 	memcpy(rules, gfx_rules, sizeof(gfx_rules));

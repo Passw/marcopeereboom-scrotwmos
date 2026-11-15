@@ -60,6 +60,13 @@
 #define SECCOMP_MAX_RULES	256
 
 /*
+ * What a census build says as it installs its filter, the deny action
+ * SECCOMP_RET_LOG: the top Makefile's CENSUS_MARK reads a binary for it.
+ */
+#define SECCOMP_CENSUS_SAY \
+    "seccomp: census build, denials are logged, not refused"
+
+/*
  * A rule: the syscall, and which argument must equal which value; and a
  * second argument after the first, arg2, which must equal value2 too.
  * The second always comes after the first, so it is never 0, and 0 says

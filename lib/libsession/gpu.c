@@ -318,6 +318,7 @@ const int	gpu_test_nic = 1;
 const int	gpu_test_nic = 0;
 #endif
 #ifdef GPU_TEST_ROWS
+#pragma message "gpu: check-handoff's emulated cards given whole -- never ship"
 /* check-handoff's cards, a test build's alone (regress/test_handoff_boot.sh). */
 static const uint16_t	ids_test_bochs[] = { 0x1111 };	/* bochs-display */
 static const uint16_t	ids_test_virtio[] = { 0x1050 };	/* virtio-gpu-pci */

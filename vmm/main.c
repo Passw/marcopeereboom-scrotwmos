@@ -1157,13 +1157,18 @@ main(int argc, char **argv)
 	 */
 	if (nvfg == 0 && vbal_start(&vm) != 0)
 		errx(VMM_EXIT_FAILURE, "balloon setup failed");
+#if defined(SWM_VMM_PCI_TEST) && !defined(SWM_TEST_BUILD)
+#error "SWM_VMM_PCI_TEST puts a device on bus 0: a test build's alone"
+#endif
 #ifdef SWM_VMM_PCI_TEST
+#pragma message "swm-vmm: the PCI test build's device -- never ship"
 	/*
 	 * The test build's one function on the PCI bus, the entropy device
 	 * at 00:01.0 (make vmm VMM_PCI_TEST=1), first, as the bus takes its
 	 * functions in slot order; the shipped VMM has no function of its
 	 * own on bus 0, and its filter has no route rule (pci_msix).
 	 */
+	warnx("vmm: the PCI test build's entropy device at 00:01.0");
 	if (vrng_start(&vm) != 0)
 		errx(VMM_EXIT_FAILURE, "entropy device setup failed");
 #endif

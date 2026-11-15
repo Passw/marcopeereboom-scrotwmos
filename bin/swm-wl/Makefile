@@ -140,7 +140,7 @@ $(D):
 $(DOM0_OBJS): $(PROTO_HDR) $(PREFIX_DONE)
 # The version and the build, as above.
 $(D)/main.o: DOM0_CFLAGS += $(VERSION_FLAGS) \
-    $(if $(filter 1,$(TEST_CRASH)),-DSWM_TEST_CRASH)
+    $(if $(filter 1,$(TEST_CRASH)),-DSWM_TEST_CRASH -DSWM_TEST_BUILD)
 $(D)/wl_panel.o: DOM0_CFLAGS += $(DATE_FLAGS)
 
 cmd_cc_dom0 = $(CC) $(DOM0_CFLAGS) -MMD -MP -c -o $@ $<

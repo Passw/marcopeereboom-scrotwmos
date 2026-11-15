@@ -1036,7 +1036,7 @@ $(TS)/test_vfio: $(VFIO_SRCS) ../vmm/vmm.h ../vmm/vmm_exit.h ../vmm/pci.h \
 # writes the socket (test_storm); the list as its census build has it,
 # logging, as the sanitizer's own calls are not on it.
 $(TS)/test_vgfx: $(VGFX_DEPS) | $(TS)
-	$(TSAN_CC) $(TSAN_FLAGS) -D_GNU_SOURCE -DSWM_GFX_CENSUS -Ivirgl -o $@ \
+	$(TSAN_CC) $(TSAN_FLAGS) -D_GNU_SOURCE -DSWM_GFX_CENSUS -DSWM_TEST_BUILD -Ivirgl -o $@ \
 		$(VGFX_SRCS)
 
 check-tsan:

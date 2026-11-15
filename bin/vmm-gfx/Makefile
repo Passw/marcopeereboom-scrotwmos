@@ -58,7 +58,7 @@ OBJS +=		$(B)/seccomp.o $(B)/net_switch.o $(B)/net_rec.o
 # list's object alone.  A stamp whose name holds the flag makes a flip
 # rebuild that object, so a census binary never ships as the enforcing
 # one.
-CENSUS_FLAGS =	$(if $(VMM_GFX_CENSUS),-DSWM_GFX_CENSUS)
+CENSUS_FLAGS =	$(if $(VMM_GFX_CENSUS),-DSWM_GFX_CENSUS -DSWM_TEST_BUILD)
 CENSUS_STAMP =	$(B)/.census.$(if $(VMM_GFX_CENSUS),on,off)
 BIN =		$(B)/vmm-gfx
 

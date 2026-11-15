@@ -433,9 +433,13 @@ vmm_seccomp_install(int trunk, int gctl, const int *gfx, int ngfx, int msix,
 	uint32_t		deny = SECCOMP_RET_KILL_PROCESS;
 	int			n = NVMM_RULES, i;
 
+#if defined(SWM_VMM_CENSUS) && !defined(SWM_TEST_BUILD)
+#error "SWM_VMM_CENSUS logs what the list refuses: a test build's alone"
+#endif
 #ifdef SWM_VMM_CENSUS
+#pragma message "swm-vmm: seccomp census, denials logged -- never ship"
 	/* The census build: log instead of deny.  Never shipped. */
-	warnx("seccomp: census build, denials are logged, not refused");
+	warnx("%s", SECCOMP_CENSUS_SAY);
 	deny = SECCOMP_RET_LOG;
 #endif
 	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {

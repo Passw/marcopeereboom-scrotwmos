@@ -20,6 +20,7 @@
 #include <linux/seccomp.h>
 #include <sys/syscall.h>
 
+#include <err.h>
 #include <errno.h>
 
 /* Guard for older kernel headers. */
@@ -383,17 +384,21 @@ _Static_assert(sizeof(seccomp_app) / sizeof(seccomp_app[0])
  * EPERM, the errno a probing program expects (a browser turns its
  * sandbox off, not crashes, when a probe returns EPERM).
  *
- * Build with -DSECCOMP_APP_DEBUG_LOG and it becomes SECCOMP_RET_LOG
- * instead: every non-allowlisted syscall is ALLOWED through and recorded
- * in the audit log (dmesg with no auditd; enable with
- * `sysctl -w kernel.seccomp.actions_logged=log`).  That is how this
+ * Build with -DSECCOMP_APP_DEBUG_LOG -DSWM_TEST_BUILD and it becomes
+ * SECCOMP_RET_LOG instead: every non-allowlisted syscall is ALLOWED
+ * through and recorded in the audit log (dmesg with no auditd; enable
+ * with `sysctl -w kernel.seccomp.actions_logged=log`).  That is how this
  * allowlist is grown -- a new app that dies under the filter runs under
  * a debug build, and its audit lines name the syscalls to add here.  It
  * is a diagnostic, not a shipping mode: LOG allows everything, so the
  * filter enforces nothing.  It found pkey_alloc/pkey_mprotect (the
  * silent browser-tab crash); it will be needed again.
  */
+#if defined(SECCOMP_APP_DEBUG_LOG) && !defined(SWM_TEST_BUILD)
+#error "SECCOMP_APP_DEBUG_LOG enforces nothing: a test build's alone"
+#endif
 #ifdef SECCOMP_APP_DEBUG_LOG
+#pragma message "seccomp_app: denials logged, not refused -- never ship"
 #define SECCOMP_APP_DEFAULT	SECCOMP_RET_LOG
 #else
 #define SECCOMP_APP_DEFAULT	(SECCOMP_RET_ERRNO | EPERM)
@@ -402,6 +407,9 @@ _Static_assert(sizeof(seccomp_app) / sizeof(seccomp_app[0])
 int
 seccomp_app_install(void)
 {
+#ifdef SECCOMP_APP_DEBUG_LOG
+	warnx("%s", SECCOMP_CENSUS_SAY);
+#endif
 	return (seccomp_install(seccomp_app, NSECCOMP_APP,
 	    SECCOMP_APP_DEFAULT));
 }
