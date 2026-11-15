@@ -8774,8 +8774,12 @@ monitor_time_rec(const struct mon_sync_rec *r)
 		    what, (long long)d, privsep_run());
 	else if (rc == -1)
 		warn("time: %s of %lld ns", what, (long long)d);
-	else if (r->tag == NET_TIME_STEP)
+	else if (r->tag == NET_TIME_STEP) {
 		warnx("time: stepped by %lld ns", (long long)d);
+		if (net_time_step_far(d))
+			mon_async_raise(&monitor_alerts, ALERT_NET_TIME_STEP,
+			    ALERT_OBJ_NONE, NULL, (uint64_t)monitor_now_ms());
+	}
 }
 
 /*

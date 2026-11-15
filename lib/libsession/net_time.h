@@ -50,6 +50,8 @@ struct timex;
 #define NET_TIME_PPM_DIV	2000			/* 500 ppm */
 #define NET_TIME_STEP_MIN	NET_TIME_OFFSET_MAX	/* ntpd -s at boot */
 #define NET_TIME_STEP_MAX	(366LL * 86400 * NET_TIME_NS)
+/* A STEP past this is an alert (ALERT_NET_TIME_STEP): 30 days. */
+#define NET_TIME_STEP_FAR	(30LL * 86400 * NET_TIME_NS)
 #define NET_TIME_WINDOW		(60LL * NET_TIME_NS)	/* after READY */
 
 /*
@@ -116,6 +118,9 @@ void	net_time_ready(struct net_time *t, int64_t boot_ns);
  */
 const char	*net_time_judge(struct net_time *t, uint64_t op, int64_t d,
 		    int64_t boot_ns);
+
+/* 1 when a STEP of d moves the clock more than NET_TIME_STEP_FAR, else 0. */
+int	net_time_step_far(int64_t d);
 
 /*
  * What clock_adjtime takes for an OFFSET of d ns: ADJ_OFFSET | ADJ_NANO

@@ -295,6 +295,29 @@ test_step_window(void)
 	    "step: a refused OFFSET leaves the window open");
 }
 
+/*
+ * A STEP over 30 days raises ALERT_NET_TIME_STEP; one of 30 days or under
+ * does not, either way, and 366 days still steps once a boot.
+ */
+static void
+test_step_far(void)
+{
+	const int64_t	day = 86400 * S;
+
+	tally_check(net_time_step_far(31 * day) &&
+	    net_time_step_far(-31 * day) &&
+	    net_time_step_far(NET_TIME_STEP_FAR + 1) &&
+	    net_time_step_far(INT64_MIN),
+	    "step far: over 30 days, either way: the alert");
+	tally_check(!net_time_step_far(29 * day) &&
+	    !net_time_step_far(-29 * day) &&
+	    !net_time_step_far(NET_TIME_STEP_FAR) &&
+	    !net_time_step_far(181 * S),
+	    "step far: 30 days or under: no alert");
+	tally_check(NET_TIME_STEP_MAX == 366 * day,
+	    "step far: the step itself still up to 366 days");
+}
+
 static void
 test_tx(void)
 {
@@ -668,7 +691,7 @@ main(void)
 {
 	char	dir[] = "/tmp/test_net_time.XXXXXX";
 
-	tally_plan(89);
+	tally_plan(92);
 	if (mkdtemp(dir) == NULL ||
 	    (dfd = open(dir, O_RDONLY | O_DIRECTORY)) == -1) {
 		perror(dir);
@@ -677,6 +700,7 @@ main(void)
 	test_judge_gate();
 	test_offset_budget();
 	test_step_window();
+	test_step_far();
 	test_tx();
 	test_take();
 	test_floor_sec();

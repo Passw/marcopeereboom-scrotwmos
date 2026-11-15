@@ -130,6 +130,12 @@
 #define ALERT_NET_NIC_IMPOSSIBLE ALERT_CODE(0, ALERT_S_NET, 5, 7)
 #define ALERT_NET_NIC_NO_GROUP	ALERT_CODE(0, ALERT_S_NET, 5, 8)
 #define ALERT_NET_NIC_NOT_HELD	ALERT_CODE(0, ALERT_S_NET, 5, 9)
+/*
+ * The net VM's time stepped dom0's clock more than 30 days
+ * (NET_TIME_STEP_FAR), at most once a boot: a dead RTC, or a time source
+ * that lies.  Name ".", object ALERT_OBJ_NONE.
+ */
+#define ALERT_NET_TIME_STEP	ALERT_CODE(0, ALERT_S_NET, 6, 1)
 
 /* Sleep: the monitor refused it, or was not asked. */
 #define ALERT_SLEEP_REFUSED	ALERT_CODE(0, ALERT_S_POWER, 1, 1)

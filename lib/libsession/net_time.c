@@ -109,6 +109,12 @@ judge_step(struct net_time *t, int64_t d, int64_t boot_ns)
 	return (NULL);
 }
 
+int
+net_time_step_far(int64_t d)
+{
+	return (mag(d) > NET_TIME_STEP_FAR);
+}
+
 const char *
 net_time_judge(struct net_time *t, uint64_t op, int64_t d, int64_t boot_ns)
 {
