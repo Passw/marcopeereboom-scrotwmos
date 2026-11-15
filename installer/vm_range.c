@@ -21,6 +21,7 @@
  * every build's work.
  */
 
+#include "installer/install.h"
 #include "installer/vm.h"
 
 #include <sys/prctl.h>
@@ -186,6 +187,25 @@ ll_rule(int rs, const char *path, int flags, uint64_t access)
 }
 
 /*
+ * The work's whole environment, so every tool it starts has that alone:
+ * PATH run_cmd's, HOME and TMPDIR w, LANG C.  Nothing of the caller's:
+ * root's /root is 0700 to the range, and SSH_AUTH_SOCK names a path
+ * socket, which Landlock does not scope, so the work could use root's
+ * ssh-agent.  0, or -1 said.
+ */
+static int
+range_env(const char *w)
+{
+	if (clearenv() != 0 || setenv("PATH", INSTALL_EXEC_PATH, 1) != 0 ||
+	    setenv("HOME", w, 1) != 0 || setenv("TMPDIR", w, 1) != 0 ||
+	    setenv("LANG", "C", 1) != 0) {
+		warn("environment");
+		return (-1);
+	}
+	return (0);
+}
+
+/*
  * No write but beneath w, and to /dev/null; with kvm, /dev/kvm written
  * and its ioctls, qemu's KVM.  Reads and runs left.  The rights held:
  * write a file, make and remove each kind, and by the kernel's ABI
@@ -302,14 +322,12 @@ vm_become_range(uid_t uid, gid_t gid, const gid_t *kvm, const char *w)
 		return (-1);
 	}
 	/*
-	 * pid 1 dies with this one, and with it the namespace.  HOME and
-	 * TMPDIR w: the caller's are not the range's (root's /root is
-	 * 0700 to it), and Landlock gives the work w alone.
+	 * pid 1 dies with this one, and with it the namespace.  Its
+	 * environment range_env's alone, none of the caller's.
 	 */
 	if (pid == 0)
 		return (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 ||
-		    setenv("HOME", w, 1) != 0 || setenv("TMPDIR", w, 1) != 0 ?
-		    -1 : range_landlock(w, kvm != NULL));
+		    range_env(w) != 0 ? -1 : range_landlock(w, kvm != NULL));
 	_exit(vmb_reap(pid, NULL, 0, SIGKILL, 0, &st) >= 0 &&
 	    WIFEXITED(st) ? WEXITSTATUS(st) : 1);
 }

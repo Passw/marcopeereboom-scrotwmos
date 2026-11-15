@@ -672,8 +672,9 @@ int	vm_kvm(gid_t *gid);
  * VM_RANGE_IDS from uid and gid, no new privileges, no write but
  * beneath w and to /dev/null (Landlock), vm_range.c.  kvm, when not
  * NULL, vm_kvm's gid: its one group too, as VM_RANGE_KVM, and
- * /dev/kvm's writes and ioctls.  0 in the namespace's pid 1; this
- * process exits with its status.  -1 said.
+ * /dev/kvm's writes and ioctls.  Its environment PATH, HOME and TMPDIR
+ * w, LANG C alone.  0 in the namespace's pid 1; this process exits
+ * with its status.  -1 said.
  */
 int	vm_become_range(uid_t uid, gid_t gid, const gid_t *kvm,
 	    const char *w);

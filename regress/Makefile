@@ -376,7 +376,8 @@ $(B)/test_vm_range: private CFLAGS += -D_GNU_SOURCE $(UBSAN) \
 $(B)/test_vm_ns: ../installer/vm_range.c ../installer/vm_image_fedora.c \
     ../installer/vm_recipe.c ../installer/vm_deps.c ../installer/vm_net.c \
     ../lib/libsession/sysfs.c ../lib/libsession/beneath.c $(VM_FILES_C) \
-    ../lib/libcompat/rw.c ../lib/libdigest/sha256.c ../installer/vm.h
+    ../lib/libcompat/rw.c ../lib/libdigest/sha256.c ../installer/vm.h \
+    ../installer/install.h
 $(B)/test_vm_ns: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 
 # The keys.wrap boot-crypto core, against libkeys (OpenBSD crypto).
