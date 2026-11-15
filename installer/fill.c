@@ -2315,7 +2315,6 @@ fill_byol_lan0(int argc, char **argv)
 		(void)close(d);
 	}
 	if (had) {
-		printf("lan0: unchanged\n");
 		rc = 0;
 		goto out;
 	}
@@ -2323,8 +2322,6 @@ fill_byol_lan0(int argc, char **argv)
 	    sizeof(mac), ifn, sizeof(ifn))) < 0)
 		goto out;
 	if (w == 0) {
-		printf("lan0: none, %s\n", ifn[0] == '\0' ? "no uplink" :
-		    "uplink not wired");
 		rc = 0;
 		goto out;
 	}
@@ -2336,10 +2333,8 @@ fill_byol_lan0(int argc, char **argv)
 		goto out;
 	w = fill_file_at(d, "lan0", words, strlen(words), 0644);
 	(void)close(d);
-	if (w == 0) {
-		printf("lan0: %s, %s\n", ifn, mac);
+	if (w == 0)
 		rc = 0;
-	}
 out:
 	(void)close(rootfd);
 	return (rc);

@@ -352,7 +352,7 @@ grep -q '^SETUP=no' "$W/res" && skip "no veth across the namespaces"
 if [ "${FILL:-}" = 0 ] &&
     [ "$(cat "$R/etc/sv/dhcpcd/lan0" 2>/dev/null)" = "$MAC" ] &&
     [ "$(cat "$R/etc/qemu/bridge.conf" 2>/dev/null)" = "allow lan0" ] &&
-    grep -qx "lan0: dc0, $MAC" "$W/fill.out"; then
+    [ ! -s "$W/fill.out" ]; then
 	pass "install: dc0's MAC in the service's lan0, bridge.conf allows lan0"
 else
 	cat "$W/fill.out"
@@ -360,8 +360,8 @@ else
 fi
 if [ "${NONE:-}" = 0 ] && [ ! -e "$W/none/etc/sv/dhcpcd/lan0" ] &&
     [ ! -e "$W/none/etc/qemu/bridge.conf" ] &&
-    grep -qx "lan0: none, no uplink" "$W/none.out"; then
-	pass "none: no default route, no lan0, said"
+    [ ! -s "$W/none.out" ]; then
+	pass "none: no default route, no lan0, nothing said"
 else
 	cat "$W/none.out"
 	fail "none: a lan0 with no uplink"
