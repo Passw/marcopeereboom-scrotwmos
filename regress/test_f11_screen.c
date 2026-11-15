@@ -26,8 +26,10 @@
  *   keys     every key the keys line names does something; a key it
  *            does not name does nothing (Enter and Delete on the points,
  *            p with a place, d with no point)
- *   cursor   o asks and the box names it; d asks with the count, y then
- *            deletes that count; any other key keeps them
+ *   cursor   o asks and the box names it; on: y turns them on, any
+ *            other key keeps them off; off and d (with the count) ask
+ *            the screen's password, Enter with one does it, with none
+ *            keeps them
  *   back     Esc goes back a level: from a question, from the disks;
  *            on the top level it closes
  *   gate     a refused keyboard asks nothing and acts on nothing
@@ -303,22 +305,40 @@ main(void)
 	    "and p on the points do nothing, d and Enter with no point "
 	    "nothing");
 
-	/* cursor: o asks and names it; d asks the count, y deletes that. */
+	/*
+	 * cursor: o asks and names it; off and d (with the count) ask the
+	 * password, Enter with it does it, with none keeps them; on: y.
+	 */
 	world(true, 40, true, 0);
 	ok = press(XKB_KEY_o) == F11_DRAW && f.ask == HELPER_TM_OFF &&
-	    any_line("Turn points off?") && keys_say("y yes");
-	ok = ok && press(XKB_KEY_n) == F11_DRAW && f.ask == 0 &&
+	    any_line("Turn points off?") && any_line("Password: _") &&
+	    keys_say("type the password    Enter turn off    Esc cancel");
+	ok = ok && press(XKB_KEY_Return) == F11_DRAW && f.ask == 0 &&
 	    !any_line("Turn points off?");
+	(void)press(XKB_KEY_o);
+	ok = ok && type("n") == F11_DRAW && any_line("Password: *_") &&
+	    press(XKB_KEY_Return) == F11_SET && f.ask == 0 &&
+	    strcmp(f.pw.pass, "n") == 0;
+	f11_answer(&f, HELPER_TM_OFF, 0, "");
+	ok = ok && f.pw.len == 0 && f.pw.pass[0] == '\0';
 	ok = ok && press(XKB_KEY_d) == F11_DRAW && f.ask == HELPER_TM_DELETE &&
-	    f.count == 40 && any_line("Delete every point: 40 points?");
-	ok = ok && press(XKB_KEY_y) == F11_SET && f.ask == HELPER_TM_DELETE;
+	    f.count == 40 && any_line("Delete every point: 40 points?") &&
+	    keys_say("Enter delete");
+	ok = ok && press(XKB_KEY_y) == F11_NONE && f.ask == HELPER_TM_DELETE;
+	(void)type("p");
+	(void)type("w");
+	ok = ok && press(XKB_KEY_Return) == F11_SET && f.ask == 0 &&
+	    strcmp(f.pw.pass, "pw") == 0;
 	f11_answer(&f, HELPER_TM_DELETE, 0, "");
-	ok = ok && f.ask == 0 && any_line("The 40 points are being deleted");
+	ok = ok && f.ask == 0 && f.pw.len == 0 &&
+	    any_line("The 40 points are being deleted");
 	world(false, 0, false, 0);
 	ok = ok && press(XKB_KEY_o) == F11_DRAW && f.ask == HELPER_TM_ON &&
-	    any_line("Turn points on?") && any_line("Worst case: about 32 x");
-	tally_check(ok, "cursor: o asks in a box, any other key keeps it; d "
-	    "asks with the count, y does it, the answer names the count");
+	    any_line("Turn points on?") && any_line("Worst case: about 32 x") &&
+	    keys_say("y yes");
+	tally_check(ok, "cursor: o asks in a box; off and d ask the password, "
+	    "d with the count, Enter with one does it, with none keeps them, "
+	    "the answer wipes it and names the count; on: y");
 
 	/* back: Esc a level at a time. */
 	world(true, 3, false, 2);
@@ -387,13 +407,13 @@ main(void)
 	(void)type("p");
 	(void)type("\xc3\xa9");
 	(void)type("w");
-	ok = ok && any_line("Password: ***_") && f.plen == 4;
+	ok = ok && any_line("Password: ***_") && f.pw.len == 4;
 	(void)f11_press(&f, XKB_KEY_BackSpace, NULL, 0, gate, NULL);
-	ok = ok && any_line("Password: **_") && f.plen == 3;
+	ok = ok && any_line("Password: **_") && f.pw.len == 3;
 	d = press(XKB_KEY_Return);
-	ok = ok && d == F11_MAKE && strcmp(f.pass, "p\xc3\xa9") == 0;
+	ok = ok && d == F11_MAKE && strcmp(f.pw.pass, "p\xc3\xa9") == 0;
 	f11_answer(&f, HELPER_TM_PLACE, 1, "the password is wrong");
-	ok = ok && f.plen == 0 && f.pass[0] == '\0' &&
+	ok = ok && f.pw.len == 0 && f.pw.pass[0] == '\0' &&
 	    any_line("Refused: the password is wrong");
 	tally_check(ok, "pass: the box shows a * for each character, Backspace "
 	    "takes one, Enter makes the place, the answer wipes it");

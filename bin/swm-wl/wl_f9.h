@@ -29,6 +29,7 @@
 #ifndef SWM_WL_F9_H
 #define SWM_WL_F9_H
 
+#include "bin/swm-wl/wl_answer.h"	/* ans_pass */
 #include "lib/libsession/gpu.h"		/* struct gpu_fn */
 #include "lib/libsession/helper.h"	/* struct helper_gpu_status */
 
@@ -101,9 +102,10 @@ struct f9_detail {
 	int		n;
 	int		top;		/* first screen line shown */
 	int		act;		/* F9_ACT_*: what Enter asks */
-	bool		ask;		/* asked: y does it */
+	bool		ask;		/* asked: y or pw does it */
 	int		ask_act;	/* the act asked */
 	uint16_t	ask_vendor, ask_device;	/* the card asked */
+	struct ans_pass	pw;		/* a ROM approval's */
 };
 
 /* What Enter asks on a row's detail, y does. */
@@ -119,6 +121,7 @@ struct f9_detail {
 #define F9_ENTER	5
 #define F9_YES		6	/* y */
 #define F9_OTHER	7	/* any other key */
+#define F9_BACK		8	/* Backspace */
 
 /* What a key on a row's detail asks of the panel (f9_detail_press). */
 #define F9_DK_NONE	0
@@ -219,9 +222,13 @@ int	f9_detail_key(struct f9_detail *, int, int, int);
  * An F9_* key on d, rows lines at w columns; real: a real keyboard's on
  * an F9 a real keyboard opened and drew.  Enter on a row with an act
  * (F9_ACT_*) asks, a real keyboard's alone; asked, y does it and any
- * other key does not, the question gone either way.  An F9_DK_*.
+ * other key does not, the question gone either way.  A ROM's approval
+ * asks the screen's password instead: each key utf8's into its box (pw),
+ * Enter with one typed does it, with none does not; a program's key
+ * closes it.  An F9_DK_*.
  */
-int	f9_detail_press(struct f9_detail *, int, bool, int, int);
+int	f9_detail_press(struct f9_detail *, int, const char *, size_t, bool,
+	    int, int);
 /*
  * After F9_DK_APPROVE and a sample of now: whether d's row still has the
  * act asked, the card asked about at its address.  Only then does F9 do

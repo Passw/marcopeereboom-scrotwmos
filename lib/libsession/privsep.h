@@ -348,7 +348,7 @@ void	privsep_async_tm_list(const char *session, int share,
 	    const char *path, uint32_t off, struct helper_tm_rows *,
 	    privsep_done_fn, void *);
 void	privsep_async_tm_set(const char *session, int share, uint32_t mode,
-	    uint32_t count, privsep_done_fn, void *);
+	    uint32_t count, const char *pass, privsep_done_fn, void *);
 void	privsep_async_tm_point(const char *session, int share, uint32_t mode,
 	    time_t hour, privsep_done_fn, void *);
 void	privsep_async_tm_look(const char *session, int share,
@@ -365,7 +365,7 @@ void	privsep_async_device(const char *name, uint32_t mode, uint32_t id,
 void	privsep_async_screen_scene(const char *const *names, size_t n,
 	    privsep_done_fn, void *);
 void	privsep_async_gpu_approve(const char *addr, uint16_t vendor,
-	    uint16_t device, privsep_done_fn, void *);
+	    uint16_t device, const char *pass, privsep_done_fn, void *);
 void	privsep_async_gpu_revoke(const struct helper_gpu_rom *,
 	    privsep_done_fn, void *);
 void	privsep_async_nic_measure(uint32_t act, const char *addr,
@@ -410,10 +410,11 @@ int	privsep_tm_status(const char *session, int share,
 	    struct helper_tm_status *);
 /*
  * TM_SET for session: its points on, off or deleted (HELPER_TM_*, count
- * DELETE's).  0, or -1 with the monitor's reason in err.
+ * DELETE's), pass the screen's password for an off or a delete.  0, or
+ * -1 with the monitor's reason in err.
  */
 int	privsep_tm_set(const char *session, int share, uint32_t mode,
-	    uint32_t count, char *err, size_t errlen);
+	    uint32_t count, const char *pass, char *err, size_t errlen);
 /*
  * TM_SET's PLACE: the USB disk dev made session's place under pass.  0
  * the job started, its end in TM_STATUS; or -1 with the reason in err.
@@ -478,11 +479,11 @@ int	privsep_device(const char *name, uint32_t mode, uint32_t id);
 int	privsep_screen_scene(const char *const *names, size_t n);
 /*
  * F9's approval of the held GPU at addr, the card of vendor and device
- * F9 showed (GPU_APPROVE): the monitor's answer, HELPER_APPROVE_*, or -1
- * with no answer.
+ * F9 showed, under the screen's password pass (GPU_APPROVE): the
+ * monitor's answer, HELPER_APPROVE_*, or -1 with no answer.
  */
 int	privsep_gpu_approve(const char *addr, uint16_t vendor,
-	    uint16_t device);
+	    uint16_t device, const char *pass);
 /*
  * F9's records (GPU_ROMS), checked (gpu_roms_check), into *r: 0, or -1
  * with *r zeroed.

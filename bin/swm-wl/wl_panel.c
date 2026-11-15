@@ -3784,6 +3784,7 @@ static bool			f9_again;	/* asked while one was out */
 static void	f9_sample(void);
 static void	f9_sample_rest(unsigned);
 static struct ans_f9	f9_ans;	/* samples sent, y's, the card acted on */
+static bool		f9_pinned;	/* its password buffers mlocked */
 static void	f9_act(const struct f9_detail *);
 static void	f9_acted(void);
 
@@ -4085,6 +4086,7 @@ f9_sample_rest(unsigned seq)
 		    sizeof(f9_answer));
 		f9_acted();
 	}
+	ans_f9_cancel(&f9_ans);	/* a ROM's password, sent or not */
 }
 
 /*
@@ -4336,7 +4338,7 @@ f9_act(const struct f9_detail *d)
 
 	if (d->ask_act == F9_ACT_ROM) {
 		privsep_async_gpu_approve(d->addr, d->ask_vendor,
-		    d->ask_device, f9_act_done, &rom);
+		    d->ask_device, f9_ans.pass, f9_act_done, &rom);
 		return;
 	}
 	f9_act_act = d->ask_act == F9_ACT_NIC ? HELPER_NICM_APPROVE :
@@ -4348,23 +4350,26 @@ f9_act(const struct f9_detail *d)
 /*
  * A key on a row's detail (f9_detail_press).  On a row with an act
  * (F9_ACT_*: a GPU whose ROM waits, a NIC not measured, one measured),
- * Enter asks; y then does it, any other key asks no more.  A real
+ * Enter asks; y then does it, any other key asks no more; a ROM's asks
+ * the screen's password, Enter sends it.  A real
  * keyboard's alone, on an F9 a real keyboard opened and drew, as F10's
  * Enter.  Before it acts, F9 samples again: the card asked about must
  * still have that act at its address.  Up, Down, Page Up and Page Down
  * scroll it.
  */
 static void
-f9_detail_keys(xkb_keysym_t sym, bool real)
+f9_detail_keys(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
+    bool real)
 {
 	int	key;
 
 	key = sym == XKB_KEY_Up ? F9_UP : sym == XKB_KEY_Down ? F9_DOWN :
 	    sym == XKB_KEY_Prior ? F9_PGUP : sym == XKB_KEY_Next ? F9_PGDN :
 	    sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter ? F9_ENTER :
+	    sym == XKB_KEY_BackSpace ? F9_BACK :
 	    sym == XKB_KEY_y ? F9_YES : F9_OTHER;
-	switch (f9_detail_press(&f9d, key, real && panel_real && panel_drawn,
-	    panel_width, panel_body)) {
+	switch (f9_detail_press(&f9d, key, utf8, utf8_len, real &&
+	    panel_real && panel_drawn, panel_width, panel_body)) {
 	case F9_DK_DRAW:
 		panel_draw();
 		break;
@@ -4380,7 +4385,8 @@ f9_detail_keys(xkb_keysym_t sym, bool real)
 	case F9_DK_APPROVE:
 		/* A sample asked now; once in, confirmed, then acted on. */
 		ans_f9_yes(&f9_ans, f9d.addr, f9d.ask_act, f9d.ask_vendor,
-		    f9d.ask_device);
+		    f9d.ask_device, f9d.pw.pass);
+		ans_pass_clear(&f9d.pw);
 		f9_sample();
 		panel_draw();
 		break;
@@ -4396,7 +4402,7 @@ f9_detail_keys(xkb_keysym_t sym, bool real)
  * Opened, f9_detail_keys; Esc (panel_key) goes back.
  */
 static void
-f9_key(xkb_keysym_t sym, bool real)
+f9_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len, bool real)
 {
 	bool	m;
 	int	key, dev = f9_view_dev(&f9v, &f9t);
@@ -4406,7 +4412,7 @@ f9_key(xkb_keysym_t sym, bool real)
 		return;
 	}
 	if (f9d.addr[0] != '\0') {
-		f9_detail_keys(sym, real);
+		f9_detail_keys(sym, utf8, utf8_len, real);
 		return;
 	}
 	if (f9_evict_key(sym, real))
@@ -4433,7 +4439,7 @@ f9_key(xkb_keysym_t sym, bool real)
 		f9_detail_sample();
 		/* m: the measure asked, as Enter on the row opened asks. */
 		if (m && f9d.act == F9_ACT_MEASURE)
-			(void)f9_detail_press(&f9d, F9_ENTER, real &&
+			(void)f9_detail_press(&f9d, F9_ENTER, NULL, 0, real &&
 			    panel_real && panel_drawn, panel_width,
 			    panel_body);
 		panel_draw();
@@ -5088,9 +5094,9 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 	case F11_SET:
 		panel_draw();
 		f11_act_sent(asked, F11_SET);
-		privsep_async_tm_set(f11.session, f11.share, f11.ask,
-		    f11.ask == HELPER_TM_DELETE ? f11.count : 0, f11_act_done,
-		    NULL);
+		privsep_async_tm_set(f11.session, f11.share, asked,
+		    asked == HELPER_TM_DELETE ? f11.count : 0, f11.pw.pass,
+		    f11_act_done, NULL);
 		break;
 	case F11_LOOK:
 		panel_draw();
@@ -5108,7 +5114,7 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		panel_draw();
 		f11_act_sent(HELPER_TM_PLACE, F11_MAKE);
 		privsep_async_tm_place(f11.session, f11.share, f11.dev,
-		    f11.pass, f11_act_done, NULL);
+		    f11.pw.pass, f11_act_done, NULL);
 		break;
 	}
 	panel_draw();
@@ -6533,6 +6539,7 @@ panel_drop(void)
 	f7_scan_end();		/* and a scan, the monitor's window with it */
 	f7d.port[0] = '\0';	/* and a USB device opened */
 	ans_f9_cancel(&f9_ans);	/* and a y waiting on F9 */
+	ans_pass_clear(&f9d.pw);	/* and a ROM's password half typed */
 }
 
 static void
@@ -6722,7 +6729,7 @@ panel_toggle(int n, bool real)
 		/* And F11's: a client's question never meets a real y. */
 		if (n == 11 && real && !panel_real) {
 			f11.ask = 0;
-			f11_pass_clear(&f11);
+			ans_pass_clear(&f11.pw);
 		}
 		/* And F12's: a client's row never meets a real Left or Right. */
 		if (n == 12 && real && !panel_real)
@@ -6783,6 +6790,13 @@ panel_toggle(int n, bool real)
 		f8_sample();
 		break;
 	case 9:
+		/* Its passwords' buffers pinned once, as F11's. */
+		if (!f9_pinned) {
+			if (mlock(f9d.pw.pass, sizeof(f9d.pw.pass)) != 0 ||
+			    mlock(f9_ans.pass, sizeof(f9_ans.pass)) != 0)
+				warn("panel 9: mlock the password's buffers");
+			f9_pinned = true;
+		}
 		memset(&f9v, 0, sizeof(f9v));
 		memset(&f9d, 0, sizeof(f9d));
 		ans_f9_cancel(&f9_ans);
@@ -6817,7 +6831,7 @@ panel_toggle(int n, bool real)
 	case 11:
 		/* Its password's buffer pinned once, as the lock's. */
 		if (!f11_pinned) {
-			if (mlock(f11.pass, sizeof(f11.pass)) != 0)
+			if (mlock(f11.pw.pass, sizeof(f11.pw.pass)) != 0)
 				warn("panel 11: mlock the password's buffer");
 			f11_pinned = true;
 		}
@@ -6885,11 +6899,19 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 			panel_draw();
 			return;
 		}
+		if (panel_open == 9 && f9d.ask && f9d.ask_act == F9_ACT_ROM) {
+			warnx("panel 9: %s: not approved", f9d.addr);
+			f9d.ask = false;
+			ans_pass_clear(&f9d.pw);
+			panel_draw();
+			return;
+		}
 		if (panel_open == 9 && f9d.addr[0] != '\0') {
 			warnx("panel 9: back to the devices");
 			ans_f9_cancel(&f9_ans);	/* Esc: no y waits */
 			f9d.addr[0] = '\0';
 			f9d.ask = false;
+			ans_pass_clear(&f9d.pw);
 			panel_draw();
 			return;
 		}
@@ -6952,7 +6974,7 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		return;
 	}
 	if (panel_open == 9) {
-		f9_key(sym, real);
+		f9_key(sym, utf8, utf8_len, real);
 		return;
 	}
 	if (panel_open == 3) {

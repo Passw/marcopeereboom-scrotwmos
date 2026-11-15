@@ -1891,7 +1891,8 @@ test_tm(void)
 			    fake_readn(sv[1], &b, sizeof(b)) != 0 ||
 			    !tm_named(b.session, "marco") ||
 			    b.mode != HELPER_TM_DELETE || b.count != 31 ||
-			    b.share != 0 || b.dev != 0 || b.passlen != 0)
+			    b.share != 0 || b.dev != 0 || b.passlen != 6 ||
+			    memcmp(b.pass, "hunter", 7) != 0)
 				_exit(1);
 			memset(&resp, 0, sizeof(resp));
 			resp.magic = HELPER_MAGIC_RESP;
@@ -1907,8 +1908,8 @@ test_tm(void)
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
 		privsep_async_test_revive();	/* a case before may kill it */
-		rv = privsep_tm_set("marco", 0, HELPER_TM_DELETE, 31, err,
-		    sizeof(err));
+		rv = privsep_tm_set("marco", 0, HELPER_TM_DELETE, 31, "hunter",
+		    err, sizeof(err));
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
 		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
@@ -1959,6 +1960,20 @@ test_tm(void)
 	    "TM_SET PLACE: the disk and the password, zeros after it");
 	ASSERT(privsep_tm_place("marco", 0, 0x810, "", err, sizeof(err)) == -1,
 	    "TM_SET PLACE: no password, not sent");
+	/* Off and a delete: no password, not sent; on: none sent. */
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		ASSERT(0, "socketpair");
+	privsep_monitor_fd = sv[0];
+	privsep_async_test_revive();	/* a case before may kill it */
+	ASSERT(privsep_tm_set("marco", 0, HELPER_TM_DELETE, 31, "", err,
+	    sizeof(err)) == -1 && privsep_tm_set("marco", 0, HELPER_TM_OFF, 0,
+	    NULL, err, sizeof(err)) == -1 && recv(sv[1], &cmd, sizeof(cmd),
+	    MSG_DONTWAIT) <= 0, "TM_SET OFF, DELETE: no password, not sent");
+	ASSERT_STR(err, "no password, or one too long",
+	    "TM_SET OFF: the refusal said");
+	privsep_monitor_fd = -1;
+	(void)close(sv[0]);
+	(void)close(sv[1]);
 	/* OPEN: its hour; CLOSE: none. */
 	for (i = 0; i < 2; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
@@ -2037,7 +2052,7 @@ test_tm(void)
 	privsep_monitor_fd = sv[0];
 	privsep_async_test_revive();	/* a case before may kill it */
 	rv = privsep_tm_status(lng, 0, &s);
-	ASSERT(rv == -1 && privsep_tm_set(lng, 0, HELPER_TM_ON, 0, err,
+	ASSERT(rv == -1 && privsep_tm_set(lng, 0, HELPER_TM_ON, 0, NULL, err,
 	    sizeof(err)) == -1 && privsep_tm_place(lng, 0, 0x810, "hunter", err,
 	    sizeof(err)) == -1 && recv(sv[1], &cmd, sizeof(cmd),
 	    MSG_DONTWAIT) <= 0, "TM_*: a session's name too long, not sent");
@@ -2048,7 +2063,7 @@ test_tm(void)
 	privsep_monitor_fd = -1;
 	ASSERT(privsep_tm_status("marco", 0, &s) == -1 &&
 	    privsep_tm_set("marco", 0,
-	    HELPER_TM_ON, 0, err, sizeof(err)) == -1,
+	    HELPER_TM_ON, 0, NULL, err, sizeof(err)) == -1,
 	    "no monitor: -1 and nothing");
 	PASS("test_tm");
 }
@@ -2225,7 +2240,7 @@ test_tm_set_refused(void)
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
 		privsep_async_test_revive();	/* a case before may kill it */
-		rv = privsep_tm_set("marco", 0, HELPER_TM_OFF, 0, err,
+		rv = privsep_tm_set("marco", 0, HELPER_TM_OFF, 0, "hunter", err,
 		    sizeof(err));
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
@@ -2511,6 +2526,36 @@ test_device_wire(void)
 	ASSERT(rv[2] == -1, "a bad magic is no, though its status is 0");
 	ASSERT(privsep_device("event3", HELPER_DEVICE_CHECK, 0) == -1,
 	    "no monitor: no");
+	/* A USB accept: its name and id alone, no password after; done. */
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		ASSERT(0, "socketpair");
+	if ((pid = fork()) == 0) {
+		char	c;
+
+		(void)close(sv[0]);
+		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    cmd.op != HELPER_OP_DEVICE ||
+		    fake_readn(sv[1], &body, sizeof(body)) != 0 ||
+		    body.mode != HELPER_DEVICE_ACCEPT ||
+		    body.id != 0x09511666 || strcmp(body.name, "1-1") != 0 ||
+		    recv(sv[1], &c, 1, MSG_DONTWAIT) != -1)
+			_exit(1);
+		memset(&resp, 0, sizeof(resp));
+		resp.magic = HELPER_MAGIC_RESP;
+		resp.pid = -1;
+		_exit(write(sv[1], &resp, sizeof(resp)) ==
+		    (ssize_t)sizeof(resp) ? 0 : 1);
+	}
+	(void)close(sv[1]);
+	privsep_monitor_fd = sv[0];
+	privsep_async_test_revive();	/* the bad magic killed it */
+	rv[0] = privsep_device("1-1", HELPER_DEVICE_ACCEPT, 0x09511666);
+	privsep_monitor_fd = -1;
+	(void)close(sv[0]);
+	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+		;
+	ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0 && rv[0] == 0,
+	    "a USB accept: no password asked, done");
 	PASS("test_device_wire");
 }
 
@@ -4269,7 +4314,7 @@ async_defer_cases(void)
 	async_n = async_deferred = 0;
 	privsep_async_sensor_status(&s, 0, async_done, NULL);
 	privsep_async_tm_set("a-name-far-too-long-for-any-session-at-all-"
-	    "really", 0, HELPER_TM_ON, 0, async_done_b, NULL);
+	    "really", 0, HELPER_TM_ON, 0, NULL, async_done_b, NULL);
 	ASSERT(async_n == 0 && async_deferred == 1 &&
 	    privsep_async_pending(async_done) &&
 	    privsep_async_pending(async_done_b),
@@ -7318,8 +7363,10 @@ gpu_status_box(struct helper_gpu_status *s)
 
 /*
  * GPU_APPROVE against a fake monitor: the command and the GPU's address
- * whole, its vendor and device; the monitor's answer, approved or each
- * refusal, returned; an answer past HELPER_APPROVE_MAX refused (-1).
+ * whole, its vendor and device, the screen's password, zeros after it;
+ * the monitor's answer, approved or each refusal (the password wrong, its
+ * wait too), returned; an answer past HELPER_APPROVE_MAX refused (-1).  No
+ * password: not sent.
  */
 static void
 test_gpu_approve(void)
@@ -7327,6 +7374,8 @@ test_gpu_approve(void)
 	static const uint32_t		answer[] = { HELPER_APPROVE_OK,
 					    HELPER_APPROVE_AFTER_VM,
 					    HELPER_APPROVE_WRITE,
+					    HELPER_APPROVE_PASS,
+					    HELPER_APPROVE_WAIT,
 					    HELPER_APPROVE_MAX + 1 };
 	struct helper_gpu_approve	body;
 	struct helper_resp		resp;
@@ -7339,6 +7388,8 @@ test_gpu_approve(void)
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 			ASSERT(0, "socketpair");
 		if ((pid = fork()) == 0) {
+			size_t	k;
+
 			(void)close(sv[0]);
 			if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
 			    cmd.magic != HELPER_MAGIC_REQ ||
@@ -7348,6 +7399,9 @@ test_gpu_approve(void)
 			    strcmp(body.addr, "0000:01:00.0") != 0 ||
 			    body.vendor != 0x10de || body.device != 0x2684)
 				_exit(1);
+			for (k = 0; k < sizeof(body.pass); k++)
+				if (body.pass[k] != (k < 6 ? "hunter"[k] : 0))
+					_exit(1);
 			memset(&resp, 0, sizeof(resp));
 			resp.magic = HELPER_MAGIC_RESP;
 			resp.pid = -1;
@@ -7358,18 +7412,30 @@ test_gpu_approve(void)
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
 		privsep_async_test_revive();	/* a case before may kill it */
-		rv = privsep_gpu_approve("0000:01:00.0", 0x10de, 0x2684);
+		rv = privsep_gpu_approve("0000:01:00.0", 0x10de, 0x2684,
+		    "hunter");
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
 		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
 			;
 		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-		    "gpu: GPU_APPROVE: the command, the address and ids whole");
+		    "gpu: GPU_APPROVE: the command, the address, ids and "
+		    "password whole");
 		ASSERT(answer[i] <= HELPER_APPROVE_MAX ?
 		    rv == (int)answer[i] : rv == -1,
 		    "gpu: GPU_APPROVE: the answer returned, one past the "
 		    "refusals refused");
 	}
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		ASSERT(0, "socketpair");
+	privsep_monitor_fd = sv[0];
+	privsep_async_test_revive();	/* a case before may kill it */
+	rv = privsep_gpu_approve("0000:01:00.0", 0x10de, 0x2684, "");
+	ASSERT(rv == -1 && recv(sv[1], &cmd, sizeof(cmd), MSG_DONTWAIT) <= 0,
+	    "gpu: GPU_APPROVE: no password, not sent");
+	privsep_monitor_fd = -1;
+	(void)close(sv[0]);
+	(void)close(sv[1]);
 	PASS("gpu: GPU_APPROVE, its address and its answers");
 }
 

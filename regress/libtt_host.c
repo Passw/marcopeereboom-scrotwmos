@@ -197,10 +197,21 @@ fh_image_key(void *arg, const char *label, uint8_t *out, size_t len)
 	return (0);
 }
 
+/*
+ * The screen's password, FH_PASS: a wrong one opens a wait, as the lock
+ * screen's backoff does, every check in it denied unchecked, until a test
+ * clears fh_wait.
+ */
+int	fh_wait;
+
 static int
 fh_check(void *arg, const char *pass, int *throttled)
 {
-	*throttled = 0;
+	if ((*throttled = fh_wait))
+		return (0);
+	if (strcmp(pass, FH_PASS) == 0)
+		return (1);
+	fh_wait = 1;
 	return (0);
 }
 

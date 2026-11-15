@@ -25,6 +25,7 @@
  */
 
 #include "lib/libbus/bus_msg.h"		/* bus_net_wifi_scan */
+#include "lib/libkeys/keys.h"		/* KEYS_SCREEN_PASS_MAX */
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -136,12 +137,36 @@ enum ans_lock_do ans_lock_verdict(struct ans_lock *, uintptr_t gen, int rc);
 const char	*ans_lock_status(const struct ans_lock *, bool fail, bool lost);
 
 /*
+ * A password box (F11's off, delete and place; F9's ROM approval): a
+ * character's bytes kept, one * shown for it; Backspace takes one back;
+ * Enter is DONE with one typed, EMPTY with none.  Never past
+ * KEYS_SCREEN_PASS_MAX bytes; ans_pass_clear wipes it.
+ */
+#define ANS_PASS_ENTER	1
+#define ANS_PASS_BACK	2
+#define ANS_PASS_CHAR	3	/* utf8's */
+struct ans_pass {
+	char	pass[KEYS_SCREEN_PASS_MAX + 1];
+	size_t	len, chars;
+};
+enum ans_pass_do { ANS_PASS_NONE, ANS_PASS_DRAW, ANS_PASS_EMPTY,
+	ANS_PASS_DONE };
+enum ans_pass_do ans_pass_key(struct ans_pass *, int key, const char *utf8,
+		    size_t utf8_len);
+void		ans_pass_clear(struct ans_pass *);
+/* The box's line, "Password: ***_": at most ANS_PASS_STARS stars. */
+#define ANS_PASS_STARS	60
+#define ANS_PASS_LINE	(sizeof("Password: _") + ANS_PASS_STARS)
+void		ans_pass_line(const struct ans_pass *, char *, size_t);
+
+/*
  * F9's y (wl_panel.c): bound to its card and act -- the row's address,
  * its act, its ids -- as y was pressed on it.  Each sample numbered as
  * it is sent; y waits for one sent after it, and acts on it only while
  * the row open is still that card with that act (ans_f9_ready); Esc and
  * any open clear it (ans_f9_cancel).  Its answer labelled with the card
- * acted on, not the row open then.
+ * acted on, not the row open then.  A ROM's y holds the password typed
+ * for it, wiped by a cancel and by a y not for the row open.
  */
 struct ans_f9 {
 	unsigned	sent;
@@ -150,12 +175,13 @@ struct ans_f9 {
 	char		yaddr[64];	/* y's card */
 	int		yact;
 	uint16_t	yvendor, ydevice;
+	char		pass[KEYS_SCREEN_PASS_MAX + 1];	/* y's */
 	char		addr[64];	/* the card acted on */
 	const char	*tag;
 };
 unsigned	ans_f9_sample(struct ans_f9 *);
 void		ans_f9_yes(struct ans_f9 *, const char *addr, int act,
-		    uint16_t vendor, uint16_t device);
+		    uint16_t vendor, uint16_t device, const char *pass);
 void		ans_f9_cancel(struct ans_f9 *);
 bool		ans_f9_ready(struct ans_f9 *, unsigned seq, const char *addr,
 		    int act, uint16_t vendor, uint16_t device, const char *tag);

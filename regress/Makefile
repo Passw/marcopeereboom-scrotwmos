@@ -1079,8 +1079,9 @@ $(B)/test_vmm_brk: $(BRK_SRCS) $(VMM_BRK) ../vmm/brk_malloc.h ../vmm/fuse_srv.h 
 $(B)/test_panel_gate: ../bin/swm-wl/wl_gate.h
 
 # F11's screen in every state (doc/design-timemachine.md, "The screen").
-$(B)/test_f11_screen: ../bin/swm-wl/wl_f11.c $(LIBSESSION) $(LIBKEYS) \
-    $(LIBCOMPAT) ../bin/swm-wl/wl_f11.h
+$(B)/test_f11_screen: ../bin/swm-wl/wl_f11.c ../bin/swm-wl/wl_answer.c \
+    $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) ../bin/swm-wl/wl_f11.h \
+    ../bin/swm-wl/wl_answer.h
 
 # F2's engine opened on GPU_TOP samples.
 $(B)/test_f2_engine: ../bin/swm-wl/wl_f2.c ../lib/libsession/gpu_top.c \
@@ -1089,8 +1090,9 @@ $(B)/test_f2_engine: ../bin/swm-wl/wl_f2.c ../lib/libsession/gpu_top.c \
 $(B)/test_f2_engine: private CFLAGS += $(UBSAN)
 
 # F6's sessions' images on fake block device stat files.
-$(B)/test_f6_io: ../bin/swm-wl/wl_f6.c ../bin/swm-wl/wl_f11.c $(LIBSESSION) \
-    $(LIBKEYS) $(LIBCOMPAT) ../bin/swm-wl/wl_f6.h ../bin/swm-wl/wl_f11.h
+$(B)/test_f6_io: ../bin/swm-wl/wl_f6.c ../bin/swm-wl/wl_f11.c \
+    ../bin/swm-wl/wl_answer.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) \
+    ../bin/swm-wl/wl_f6.h ../bin/swm-wl/wl_f11.h ../bin/swm-wl/wl_answer.h
 
 # F7's USB device detail on a fake sysfs.
 $(B)/test_f7_detail: ../bin/swm-wl/wl_f7.c $(LIBCOMPAT) ../bin/swm-wl/wl_f7.h
@@ -1100,8 +1102,9 @@ $(B)/test_wl_answer: ../bin/swm-wl/wl_answer.c $(LIBCOMPAT) \
     ../bin/swm-wl/wl_answer.h
 
 # F9's device table on a NUC's functions and GPU_STATUS.
-$(B)/test_f9_table: ../bin/swm-wl/wl_f9.c $(LIBSESSION) $(LIBKEYS) \
-    $(LIBCOMPAT) ../bin/swm-wl/wl_f9.h
+$(B)/test_f9_table: ../bin/swm-wl/wl_f9.c ../bin/swm-wl/wl_answer.c \
+    $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) ../bin/swm-wl/wl_f9.h \
+    ../bin/swm-wl/wl_answer.h
 
 $(B)/test_vmm_serial: ../vmm/serial.c ../vmm/vmm.h
 

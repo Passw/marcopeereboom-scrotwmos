@@ -2024,11 +2024,12 @@ mon_scrub_end(struct dev_box *box, size_t g, int why, int check,
 
 int
 mon_scrub_approve(struct mon_scrub *s, struct dev_box *box, const char *addr,
-    uint16_t vendor, uint16_t device, uint64_t now)
+    uint16_t vendor, uint16_t device, const char *pass, uint64_t now)
 {
 	struct gpu_rom_rec	 rec;
 	struct dev_one		*o = NULL;
 	size_t			 g;
+	int			 throttled = 0;
 
 	for (g = 0; g < box->ng && o == NULL; g++)
 		if (strcmp(box->fn[box->g[g].fi].addr, addr) == 0)
@@ -2052,6 +2053,9 @@ mon_scrub_approve(struct mon_scrub *s, struct dev_box *box, const char *addr,
 		return (HELPER_APPROVE_NOT_ROM);
 	if (s->ops->record == NULL)
 		return (HELPER_APPROVE_NO_WORLD);
+	if (s->ops->screen_check == NULL ||
+	    !s->ops->screen_check(pass, &throttled))
+		return (throttled ? HELPER_APPROVE_WAIT : HELPER_APPROVE_PASS);
 	rec = o->rom;
 	rec.when = now;
 	rec.how = GPU_ROM_HOW_HERE;

@@ -676,8 +676,9 @@ detail_tests(void)
 	    "             shared paths: on",
 	    NULL }) && d.act == F9_ACT_ROM;
 	d.ask = true;
-	ok = ok && dline_is(20, -1, "approve 0000:01:00.0 10de:2684 ROM?   "
-	    "y: yes");
+	d.ask_act = F9_ACT_ROM;
+	ok = ok && dline_is(20, -1, "approve 0000:01:00.0 10de:2684 ROM   "
+	    "Password: _   Enter: approve    Esc: cancel");
 	/* Approved: the answer under the device, its ask gone. */
 	gs.g[0].hand = GPU_HAND_READY;
 	f9_detail_fill(&d, &t, &gs, &roms, NULL, gpu_approve_words(
@@ -691,22 +692,34 @@ detail_tests(void)
 
 	/*
 	 * The panel's keys (f9_detail_press): a program's Enter approves
-	 * nothing; a real Enter asks, y approves once a sample of now
-	 * still has the card waiting; any other key does not.
+	 * nothing; a real Enter asks the screen's password, each character
+	 * a * in its box, Backspace one back; Enter with one typed approves
+	 * once a sample of now still has the card waiting; Enter with none
+	 * does not; a program's key closes the box, the password wiped.
 	 */
 	tower_fill();
 	(void)open_at("0000:01:00.0", NULL, NULL);
-	ok = f9_detail_press(&d, F9_ENTER, false, WIDTH, 20) ==
+	ok = f9_detail_press(&d, F9_ENTER, NULL, 0, false, WIDTH, 20) ==
 	    F9_DK_REFUSED && !d.ask &&
-	    f9_detail_press(&d, F9_ENTER, true, WIDTH, 20) == F9_DK_DRAW &&
-	    d.ask && f9_detail_press(&d, F9_OTHER, true, WIDTH, 20) ==
+	    f9_detail_press(&d, F9_ENTER, NULL, 0, true, WIDTH, 20) ==
+	    F9_DK_DRAW && d.ask &&
+	    f9_detail_press(&d, F9_DOWN, NULL, 0, true, WIDTH, 20) ==
+	    F9_DK_NONE && d.ask &&
+	    f9_detail_press(&d, F9_ENTER, NULL, 0, true, WIDTH, 20) ==
 	    F9_DK_NO && !d.ask;
-	(void)f9_detail_press(&d, F9_ENTER, true, WIDTH, 20);
-	ok = ok && f9_detail_press(&d, F9_YES, false, WIDTH, 20) ==
-	    F9_DK_NO;
-	(void)f9_detail_press(&d, F9_ENTER, true, WIDTH, 20);
-	ok = ok && f9_detail_press(&d, F9_YES, true, WIDTH, 20) ==
-	    F9_DK_APPROVE && !d.ask;
+	(void)f9_detail_press(&d, F9_ENTER, NULL, 0, true, WIDTH, 20);
+	(void)f9_detail_press(&d, F9_OTHER, "x", 1, true, WIDTH, 20);
+	ok = ok && f9_detail_press(&d, F9_YES, "y", 1, false, WIDTH, 20) ==
+	    F9_DK_REFUSED && !d.ask && d.pw.len == 0 && d.pw.pass[0] == '\0';
+	(void)f9_detail_press(&d, F9_ENTER, NULL, 0, true, WIDTH, 20);
+	ok = ok && f9_detail_press(&d, F9_YES, "y", 1, true, WIDTH, 20) ==
+	    F9_DK_DRAW && f9_detail_press(&d, F9_OTHER, "z", 1, true, WIDTH,
+	    20) == F9_DK_DRAW && f9_detail_press(&d, F9_BACK, NULL, 0, true,
+	    WIDTH, 20) == F9_DK_DRAW && strcmp(d.pw.pass, "y") == 0 &&
+	    dline_is(20, -1, "approve 0000:01:00.0 10de:2684 ROM   "
+	    "Password: *_   Enter: approve    Esc: cancel") &&
+	    f9_detail_press(&d, F9_ENTER, NULL, 0, true, WIDTH, 20) ==
+	    F9_DK_APPROVE && !d.ask && strcmp(d.pw.pass, "y") == 0;
 	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
 	ok = ok && f9_detail_confirm(&d);
 	/* Ready in the sample after y: it waits no more, not approved. */
@@ -717,7 +730,7 @@ detail_tests(void)
 	/* Another card at its address while asked: the question gone. */
 	tower_fill();
 	(void)open_at("0000:01:00.0", NULL, NULL);
-	(void)f9_detail_press(&d, F9_ENTER, true, WIDTH, 20);
+	(void)f9_detail_press(&d, F9_ENTER, NULL, 0, true, WIDTH, 20);
 	fn[1].device = 0x2704;
 	gs.g[0].device = 0x2704;
 	f9_table_fill(&t, fn, TOWER, &gs, &roms, NULL);
@@ -726,14 +739,15 @@ detail_tests(void)
 	/* Gone while asked: the question gone, nothing confirmed. */
 	tower_fill();
 	(void)open_at("0000:01:00.0", NULL, NULL);
-	(void)f9_detail_press(&d, F9_ENTER, true, WIDTH, 20);
+	(void)f9_detail_press(&d, F9_ENTER, NULL, 0, true, WIDTH, 20);
 	gs.n = 0;
 	f9_table_fill(&t, fn, 1, &gs, &roms, NULL);
 	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
 	ok = ok && !d.ask && d.act == F9_ACT_NONE &&
 	    !f9_detail_confirm(&d);
-	tally_check(ok, "keys: program's Enter refused; Enter, y approves "
-	    "only card still waiting; swapped or gone: not");
+	tally_check(ok, "keys: program's Enter refused; Enter, password, Enter "
+	    "approves only card still waiting; none typed, program's key, "
+	    "swapped or gone: not");
 
 	/* The NIC in the net VM, its record approved at install. */
 	nuc_fill();
@@ -1157,10 +1171,12 @@ measure_tests(void)
 	    "  row        not in table",
 	    "  record     none",
 	    NULL }) && d.act == F9_ACT_MEASURE &&
-	    f9_detail_press(&d, F9_ENTER, true, WIDTH, 20) == F9_DK_DRAW &&
+	    f9_detail_press(&d, F9_ENTER, NULL, 0, true, WIDTH, 20) ==
+	    F9_DK_DRAW &&
 	    d.ask && dline_is(20, -1, "measure 0000:00:14.3 8086:7e40?   "
 	    "y: yes") &&
-	    f9_detail_press(&d, F9_YES, true, WIDTH, 20) == F9_DK_APPROVE;
+	    f9_detail_press(&d, F9_YES, NULL, 0, true, WIDTH, 20) ==
+	    F9_DK_APPROVE;
 	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
 	ok = ok && f9_detail_confirm(&d) && d.ask_act == F9_ACT_MEASURE;
 	tally_check(ok, "measure: Wi-Fi not measured beside a running net "
@@ -1193,9 +1209,10 @@ measure_tests(void)
 	    dline_is(20, 7, "  approves   net VM gets card") &&
 	    dline_is(20, 8, "  ends       3 sessions") &&
 	    dline_is(20, -1, "Enter: approve    Esc: devices") &&
-	    f9_detail_press(&d, F9_ENTER, true, WIDTH, 20) == F9_DK_DRAW &&
+	    f9_detail_press(&d, F9_ENTER, NULL, 0, true, WIDTH, 20) ==
+	    F9_DK_DRAW &&
 	    dline_is(20, -1, "approve 0000:00:14.3 8086:7e40 NIC?   y: yes") &&
-	    f9_detail_press(&d, F9_OTHER, true, WIDTH, 20) == F9_DK_NO;
+	    f9_detail_press(&d, F9_OTHER, NULL, 0, true, WIDTH, 20) == F9_DK_NO;
 
 	/* The scratch VM by its own name: the measure VM, not the net VM. */
 	gs.g[2].hand = GPU_HAND_IN_USE;
@@ -1249,8 +1266,10 @@ measure_tests(void)
 	    0 && open_at("0000:00:14.3", NULL, NULL) &&
 	    dline_is(20, 5, "  measure    FAILED: check 7: IOMMU group or "
 	    "slot: shared") &&
-	    f9_detail_press(&d, F9_ENTER, true, WIDTH, 20) == F9_DK_DRAW &&
-	    f9_detail_press(&d, F9_YES, true, WIDTH, 20) == F9_DK_APPROVE;
+	    f9_detail_press(&d, F9_ENTER, NULL, 0, true, WIDTH, 20) ==
+	    F9_DK_DRAW &&
+	    f9_detail_press(&d, F9_YES, NULL, 0, true, WIDTH, 20) ==
+	    F9_DK_APPROVE;
 	f9_meas_answer(ans, sizeof(ans), HELPER_NICM_START, HELPER_NICM_GATE,
 	    &gs, "0000:00:14.3");
 	ok = ok && strcmp(ans, "not measured: check 7: IOMMU group or slot: "
@@ -1353,10 +1372,10 @@ words_tests(void)
 	(void)open_at("0000:01:00.0", NULL, NULL);
 	f9_detail_line(&d, WIDTH, 2, -1, raw, sizeof(raw));
 	ok = label_ok(raw) && ok;
-	(void)f9_detail_press(&d, F9_ENTER, true, WIDTH, 20);
+	(void)f9_detail_press(&d, F9_ENTER, NULL, 0, true, WIDTH, 20);
 	f9_detail_line(&d, WIDTH, 2, -1, raw, sizeof(raw));
-	ok = strcmp(raw, "approve 0000:01:00.0 10de:2684 ROM?   y: yes") ==
-	    0 && ok;
+	ok = strcmp(raw, "approve 0000:01:00.0 10de:2684 ROM   Password: _   "
+	    "Enter: approve    Esc: cancel") == 0 && label_ok(raw) && ok;
 	/* A NIC's: its measure asked, its approval. */
 	nuc_fill();
 	nuc_status();
@@ -1368,7 +1387,7 @@ words_tests(void)
 		f9_detail_line(&d, WIDTH, d.n, k, raw, sizeof(raw));
 		ok = label_ok(raw) && ok;
 	}
-	(void)f9_detail_press(&d, F9_ENTER, true, WIDTH, 20);
+	(void)f9_detail_press(&d, F9_ENTER, NULL, 0, true, WIDTH, 20);
 	f9_detail_line(&d, WIDTH, 2, -1, raw, sizeof(raw));
 	ok = label_ok(raw) && ok;
 	for (c = 0; c <= HELPER_NICM_STEP_MAX + 1; c++)

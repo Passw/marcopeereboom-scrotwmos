@@ -951,6 +951,14 @@ f9_has_display(const struct helper_gpu_status *gs)
 	return (false);
 }
 
+/* d's question gone, the password typed for it wiped. */
+static void
+f9_unask(struct f9_detail *d)
+{
+	d->ask = false;
+	ans_pass_clear(&d->pw);
+}
+
 void
 f9_detail_fill(struct f9_detail *d, const struct f9_table *t,
     const struct helper_gpu_status *gs, const struct helper_gpu_roms *roms,
@@ -965,7 +973,7 @@ f9_detail_fill(struct f9_detail *d, const struct f9_table *t,
 	d->act = F9_ACT_NONE;
 	if (d->rec) {
 		f9_drec(d, t, roms);
-		d->ask = false;
+		f9_unask(d);
 		return;
 	}
 	/* Its row: a function by address. */
@@ -974,7 +982,7 @@ f9_detail_fill(struct f9_detail *d, const struct f9_table *t,
 			v = &t->d[i];
 	if (v == NULL) {
 		f9_dadd(d, "device", "%s gone", d->addr);
-		d->ask = false;
+		f9_unask(d);
 		return;
 	}
 	d->vendor = v->vendor;
@@ -993,7 +1001,7 @@ f9_detail_fill(struct f9_detail *d, const struct f9_table *t,
 	/* A question of a card no longer asked so, or not this one, goes. */
 	if (d->act == F9_ACT_NONE || d->act != d->ask_act ||
 	    d->vendor != d->ask_vendor || d->device != d->ask_device)
-		d->ask = false;
+		f9_unask(d);
 	if (d->act == F9_ACT_ROM)
 		f9_dadd(d, "waits", "ROM approval");
 	else if (d->act == F9_ACT_NIC)
@@ -1052,16 +1060,21 @@ void
 f9_detail_line(const struct f9_detail *d, int w, int rows, int i, char *raw,
     size_t len)
 {
+	char	pw[ANS_PASS_LINE];
 	int	k, n;
 
 	raw[0] = '\0';
-	if (i == -1 && d->ask && d->ask_act == F9_ACT_MEASURE)
+	if (i == -1 && d->ask && d->ask_act == F9_ACT_ROM) {
+		ans_pass_line(&d->pw, pw, sizeof(pw));
+		(void)snprintf(raw, len, "approve %s %04x:%04x ROM   %s   "
+		    "Enter: approve    Esc: cancel", d->addr, d->vendor,
+		    d->device, pw);
+	} else if (i == -1 && d->ask && d->ask_act == F9_ACT_MEASURE)
 		(void)snprintf(raw, len, "measure %s %04x:%04x?   y: yes",
 		    d->addr, d->vendor, d->device);
 	else if (i == -1 && d->ask)
-		(void)snprintf(raw, len, "approve %s %04x:%04x %s?   y: yes",
-		    d->addr, d->vendor, d->device,
-		    d->ask_act == F9_ACT_NIC ? "NIC" : "ROM");
+		(void)snprintf(raw, len, "approve %s %04x:%04x NIC?   y: yes",
+		    d->addr, d->vendor, d->device);
 	else if (i == -1)
 		(void)snprintf(raw, len, "%s%sEsc: devices",
 		    f9_detail_lines(d, w) > rows ? "Up/Down scrolls    " : "",
@@ -1106,8 +1119,30 @@ f9_detail_more(const struct f9_detail *d, int w, int rows, bool *above,
 }
 
 int
-f9_detail_press(struct f9_detail *d, int key, bool real, int w, int rows)
+f9_detail_press(struct f9_detail *d, int key, const char *utf8,
+    size_t utf8_len, bool real, int w, int rows)
 {
+	/* A ROM's approval: its password box takes every key. */
+	if (d->ask && d->ask_act == F9_ACT_ROM) {
+		if (!real) {
+			f9_unask(d);
+			return (F9_DK_REFUSED);
+		}
+		switch (ans_pass_key(&d->pw, key == F9_ENTER ? ANS_PASS_ENTER :
+		    key == F9_BACK ? ANS_PASS_BACK : ANS_PASS_CHAR, utf8,
+		    utf8_len)) {
+		case ANS_PASS_DONE:
+			d->ask = false;	/* the password F9 sends next */
+			return (F9_DK_APPROVE);
+		case ANS_PASS_EMPTY:
+			f9_unask(d);
+			return (F9_DK_NO);
+		case ANS_PASS_DRAW:
+			return (F9_DK_DRAW);
+		default:
+			return (F9_DK_NONE);
+		}
+	}
 	if (d->ask) {
 		d->ask = false;
 		return (key == F9_YES && real ? F9_DK_APPROVE : F9_DK_NO);
@@ -1119,6 +1154,7 @@ f9_detail_press(struct f9_detail *d, int key, bool real, int w, int rows)
 		d->ask_act = d->act;
 		d->ask_vendor = d->vendor;
 		d->ask_device = d->device;
+		ans_pass_clear(&d->pw);
 		return (F9_DK_DRAW);
 	}
 	if (key >= F9_UP && key <= F9_PGDN &&

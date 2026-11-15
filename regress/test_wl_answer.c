@@ -275,7 +275,7 @@ test_f9(void)
 
 	memset(&f, 0, sizeof(f));
 	before = ans_f9_sample(&f);
-	ans_f9_yes(&f, "0000:02:00.0", 1, 0x10de, 0x28b0);
+	ans_f9_yes(&f, "0000:02:00.0", 1, 0x10de, 0x28b0, NULL);
 	CHECK(!ans_f9_ready(&f, before, "0000:02:00.0", 1, 0x10de, 0x28b0,
 	    "APPROVE"), "f9: the sample out before y: not acted on");
 	after = ans_f9_sample(&f);
@@ -288,34 +288,74 @@ test_f9(void)
 	    "f9: once: no second act, the label kept");
 
 	/* y on A, Esc, B opened, the sample in: nothing acted on. */
-	ans_f9_yes(&f, "0000:02:00.0", 1, 0x10de, 0x28b0);
+	ans_f9_yes(&f, "0000:02:00.0", 1, 0x10de, 0x28b0, NULL);
 	ans_f9_cancel(&f);		/* Esc */
 	ans_f9_cancel(&f);		/* B opened */
 	CHECK(!ans_f9_ready(&f, ans_f9_sample(&f), "0000:03:00.0", 1,
 	    0x8086, 0x56a0, "APPROVE"),
 	    "f9: y on A, Esc, B opened, a sample: B never approved");
 	/* y on A, Esc, A opened again, the sample in: Esc ended that y. */
-	ans_f9_yes(&f, "0000:02:00.0", 1, 0x10de, 0x28b0);
+	ans_f9_yes(&f, "0000:02:00.0", 1, 0x10de, 0x28b0, NULL);
 	ans_f9_cancel(&f);		/* Esc */
 	ans_f9_cancel(&f);		/* A opened again */
 	CHECK(!ans_f9_ready(&f, ans_f9_sample(&f), "0000:02:00.0", 1,
 	    0x10de, 0x28b0, "APPROVE"),
 	    "f9: y on A, Esc, A reopened, a sample: nothing acted on");
 	/* y on A, B open when the sample comes (no Esc seen): nothing. */
-	ans_f9_yes(&f, "0000:02:00.0", 1, 0x10de, 0x28b0);
+	ans_f9_yes(&f, "0000:02:00.0", 1, 0x10de, 0x28b0, NULL);
 	CHECK(!ans_f9_ready(&f, ans_f9_sample(&f), "0000:03:00.0", 1,
 	    0x8086, 0x56a0, "APPROVE") && !f.confirm,
 	    "f9: y on A, B open when the sample comes: not acted, y gone");
-	ans_f9_yes(&f, "0000:02:00.0", 1, 0x10de, 0x28b0);
+	ans_f9_yes(&f, "0000:02:00.0", 1, 0x10de, 0x28b0, NULL);
 	CHECK(!ans_f9_ready(&f, ans_f9_sample(&f), "0000:02:00.0", 2,
 	    0x10de, 0x28b0, "MEASURE"),
 	    "f9: the same card, another act now: not acted");
+	/* A ROM's y holds its password: kept for the act, wiped otherwise. */
+	ans_f9_yes(&f, "0000:02:00.0", 1, 0x10de, 0x28b0, "pw");
+	CHECK(ans_f9_ready(&f, ans_f9_sample(&f), "0000:02:00.0", 1, 0x10de,
+	    0x28b0, "APPROVE") && strcmp(f.pass, "pw") == 0,
+	    "f9: a ROM's y: its password kept for the act");
+	ans_f9_cancel(&f);
+	CHECK(f.pass[0] == '\0', "f9: the act done: its password wiped");
+	ans_f9_yes(&f, "0000:02:00.0", 1, 0x10de, 0x28b0, "pw");
+	CHECK(!ans_f9_ready(&f, ans_f9_sample(&f), "0000:03:00.0", 1,
+	    0x8086, 0x56a0, "APPROVE") && f.pass[0] == '\0',
+	    "f9: a ROM's y, another card open: its password wiped");
+}
+
+/*
+ * The password box (F11's, F9's): a character's bytes kept, one * each;
+ * Backspace one character back; Enter DONE with one, EMPTY with none.
+ */
+static void
+test_pass(void)
+{
+	struct ans_pass	p;
+	char		raw[96];
+
+	memset(&p, 0, sizeof(p));
+	CHECK(ans_pass_key(&p, ANS_PASS_ENTER, NULL, 0) == ANS_PASS_EMPTY,
+	    "pass: Enter with none: empty");
+	CHECK(ans_pass_key(&p, ANS_PASS_CHAR, "a", 1) == ANS_PASS_DRAW &&
+	    ans_pass_key(&p, ANS_PASS_CHAR, "\xc3\xa9", 2) == ANS_PASS_DRAW &&
+	    ans_pass_key(&p, ANS_PASS_CHAR, NULL, 0) == ANS_PASS_NONE &&
+	    ans_pass_key(&p, ANS_PASS_CHAR, "\t", 1) == ANS_PASS_NONE &&
+	    p.len == 3 && p.chars == 2, "pass: characters kept, controls not");
+	ans_pass_line(&p, raw, sizeof(raw));
+	CHECK(strcmp(raw, "Password: **_") == 0, "pass: one * a character");
+	CHECK(ans_pass_key(&p, ANS_PASS_BACK, NULL, 0) == ANS_PASS_DRAW &&
+	    strcmp(p.pass, "a") == 0 && p.chars == 1 &&
+	    ans_pass_key(&p, ANS_PASS_ENTER, NULL, 0) == ANS_PASS_DONE,
+	    "pass: Backspace a whole character back; Enter with one: done");
+	ans_pass_clear(&p);
+	CHECK(p.len == 0 && p.chars == 0 && p.pass[0] == '\0',
+	    "pass: cleared, wiped");
 }
 
 int
 main(void)
 {
-	tally_plan(36);
+	tally_plan(44);
 	test_wifi();
 	test_f11();
 	test_start();
@@ -324,5 +364,6 @@ main(void)
 	test_dev();
 	test_lock();
 	test_f9();
+	test_pass();
 	return (tally_done());
 }

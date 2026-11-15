@@ -267,13 +267,6 @@ panel_place(char *raw, size_t len, const struct helper_disk_place *p,
 		    "");
 }
 
-void
-f11_pass_clear(struct f11 *f)
-{
-	explicit_bzero(f->pass, sizeof(f->pass));
-	f->plen = f->pchars = 0;
-}
-
 /* F11 opened: the top level, nothing asked. */
 void
 f11_reset(struct f11 *f)
@@ -283,7 +276,7 @@ f11_reset(struct f11 *f)
 	f->sel = f->top = 0;
 	f->ask = 0;
 	f->msg[0] = '\0';
-	f11_pass_clear(f);
+	ans_pass_clear(&f->pw);
 }
 
 /* The rows of the list the level shows. */
@@ -356,9 +349,10 @@ f11_keys(const struct f11 *f, char *raw, size_t len)
 {
 	const struct helper_tm_status	*s = &f->st;
 
-	if (f->ask == HELPER_TM_PLACE)
-		(void)snprintf(raw, len, "type the password    Enter make it    "
-		    "Esc cancel");
+	if (HELPER_TM_ASKS(f->ask))
+		(void)snprintf(raw, len, "type the password    Enter %s    "
+		    "Esc cancel", f->ask == HELPER_TM_PLACE ? "make it" :
+		    f->ask == HELPER_TM_OFF ? "turn off" : "delete");
 	else if (f->ask != 0)
 		(void)snprintf(raw, len, "y yes    any other key no");
 	else if (!f11_live(f))
@@ -598,9 +592,11 @@ f11_box(const struct f11 *f, int k, char *raw, size_t len)
 		else if (k == 3)
 			(void)snprintf(w, sizeof(w), "No new point is taken and "
 			    "no new copy goes to the backup place.");
+		else if (k == 4)
+			ans_pass_line(&f->pw, w, sizeof(w));
 		else if (k == 5)
-			(void)snprintf(w, sizeof(w), "%-36s%s", "y turns them off",
-			    "any other key keeps them on");
+			(void)snprintf(w, sizeof(w), "%-36s%s",
+			    "Enter turns them off", "Esc keeps them on");
 		break;
 	case HELPER_TM_DELETE:
 		n = 5;
@@ -610,9 +606,11 @@ f11_box(const struct f11 *f, int k, char *raw, size_t len)
 		else if (k == 2)
 			(void)snprintf(w, sizeof(w), "The copies on the backup "
 			    "place stay.");
+		else if (k == 3)
+			ans_pass_line(&f->pw, w, sizeof(w));
 		else if (k == 4)
-			(void)snprintf(w, sizeof(w), "%-36s%s", "y deletes them",
-			    "any other key keeps them");
+			(void)snprintf(w, sizeof(w), "%-36s%s",
+			    "Enter deletes them", "Esc keeps them");
 		break;
 	case HELPER_TM_PLACE:
 		n = 5;
@@ -621,10 +619,7 @@ f11_box(const struct f11 *f, int k, char *raw, size_t len)
 			    f->sel < (int)s->ndisks ? s->disks[f->sel].name :
 			    "the disk");
 		} else if (k == 2)
-			(void)snprintf(w, sizeof(w), "Password: %.*s_",
-			    (int)(f->pchars < 60 ? f->pchars : 60),
-			    "************************************************"
-			    "************");
+			ans_pass_line(&f->pw, w, sizeof(w));
 		else if (k == 4)
 			(void)snprintf(w, sizeof(w), "%-36s%s", "Enter makes it",
 			    "Esc cancels");
@@ -1068,40 +1063,32 @@ f11_version_key(struct f11 *f, xkb_keysym_t sym, f11_gate *may, void *arg)
 	return (F11_POINT);
 }
 
-/* A key of the place's password. */
+/*
+ * A key of the password an off, a delete or a place asks (ans_pass_key):
+ * Enter with one typed does it, F11_SET or F11_MAKE, nothing left asked.
+ */
 static enum f11_do
 f11_typed(struct f11 *f, xkb_keysym_t sym, const char *utf8,
     size_t utf8_len)
 {
-	if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
-		if (f->plen == 0) {
-			f->ask = 0;
-			f11_pass_clear(f);
-			return (F11_DRAW);
-		}
+	uint32_t	mode = f->ask;
+
+	switch (ans_pass_key(&f->pw, sym == XKB_KEY_Return ||
+	    sym == XKB_KEY_KP_Enter ? ANS_PASS_ENTER : sym ==
+	    XKB_KEY_BackSpace ? ANS_PASS_BACK : ANS_PASS_CHAR, utf8,
+	    utf8_len)) {
+	case ANS_PASS_EMPTY:
+		f->ask = 0;
+		return (F11_DRAW);
+	case ANS_PASS_DONE:
 		f->ask = 0;
 		(void)snprintf(f->msg, sizeof(f->msg), "working...");
-		return (F11_MAKE);
-	}
-	if (sym == XKB_KEY_BackSpace) {
-		while (f->plen > 0) {
-			f->plen--;
-			if (((unsigned char)f->pass[f->plen] & 0xc0) != 0x80)
-				break;
-		}
-		explicit_bzero(f->pass + f->plen, sizeof(f->pass) - f->plen);
-		if (f->pchars > 0)
-			f->pchars--;
+		return (mode == HELPER_TM_PLACE ? F11_MAKE : F11_SET);
+	case ANS_PASS_DRAW:
 		return (F11_DRAW);
+	default:
+		return (F11_NONE);
 	}
-	if (utf8 != NULL && utf8_len > 0 && (unsigned char)utf8[0] >= 0x20 &&
-	    utf8[0] != 0x7f && f->plen + utf8_len <= KEYS_SCREEN_PASS_MAX) {
-		memcpy(f->pass + f->plen, utf8, utf8_len);
-		f->plen += utf8_len;
-		f->pchars++;
-		return (F11_DRAW);
-	}
-	return (F11_NONE);
 }
 
 /* Ask mode, when the keyboard may. */
@@ -1113,17 +1100,16 @@ f11_ask(struct f11 *f, uint32_t mode, f11_gate *may, void *arg)
 	f->ask = mode;
 	if (mode == HELPER_TM_DELETE)
 		f->count = f->st.npoints;
-	if (mode == HELPER_TM_PLACE) {
+	if (mode == HELPER_TM_PLACE)
 		f->dev = f->st.disks[f->sel].dev;
-		f11_pass_clear(f);
-	}
+	ans_pass_clear(&f->pw);
 	return (F11_DRAW);
 }
 
 /*
  * A key on F11.  On a question y does it, after the gate, and any other
- * key keeps things as they are; in the password box every key is the
- * password's, each one gated.
+ * key keeps things as they are; in the password box (an off, a delete, a
+ * place) every key is the password's, each one gated.
  */
 enum f11_do
 f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
@@ -1133,10 +1119,10 @@ f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
 	char				 p[sizeof(f->path)];
 	uint32_t			 mode;
 
-	if (f->ask == HELPER_TM_PLACE) {
-		if (!may(f, HELPER_TM_PLACE, arg)) {
+	if (HELPER_TM_ASKS(f->ask)) {
+		if (!may(f, f->ask, arg)) {
 			f->ask = 0;
-			f11_pass_clear(f);
+			ans_pass_clear(&f->pw);
 			return (F11_DRAW);
 		}
 		return (f11_typed(f, sym, utf8, utf8_len));
@@ -1244,7 +1230,7 @@ f11_back(struct f11 *f)
 	f->msg[0] = '\0';
 	if (f->ask != 0) {
 		f->ask = 0;
-		f11_pass_clear(f);
+		ans_pass_clear(&f->pw);
 		return (true);
 	}
 	if (f->level == F11_PLACE || f->level == F11_BROWSE) {
@@ -1268,7 +1254,7 @@ void
 f11_answer(struct f11 *f, uint32_t mode, int rc, const char *err)
 {
 	f->ask = 0;
-	f11_pass_clear(f);
+	ans_pass_clear(&f->pw);
 	if (rc != 0)
 		(void)snprintf(f->msg, sizeof(f->msg), "Refused: %s", err);
 	else if (mode == HELPER_TM_ON)

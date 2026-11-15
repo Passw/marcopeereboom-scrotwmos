@@ -109,6 +109,11 @@ struct mon_scrub_ops {
 	int		(*record_drop)(const struct gpu_rom_id *);
 	void		(*note_drop)(const struct gpu_rom_id *);
 	int		(*open)(const char *, int);
+	/*
+	 * pass the screen's, under the lock screen's backoff: 1 a match;
+	 * 0, *throttled set inside its wait.
+	 */
+	int		(*screen_check)(const char *pass, int *throttled);
 };
 
 /* Where a hand-off is. */
@@ -412,11 +417,14 @@ int	mon_scrub_end_why(int status, int *check, uint32_t *alert);
  * HELPER_APPROVE_OTHER: held
  * for its ROM (no record, changed, or a record that does not open), its
  * last probe's reading, as of now (s since 1970), recorded through
- * ops->record; then "to check", whose probe finds the record.  A ROM changed after a guest is refused in this boot.
- * HELPER_APPROVE_OK, or the refusal (helper.h HELPER_APPROVE_*).
+ * ops->record once pass is the screen's (ops->screen_check, last); then
+ * "to check", whose probe finds the record.  A ROM changed after a guest
+ * is refused in this boot.  HELPER_APPROVE_OK, or the refusal (helper.h
+ * HELPER_APPROVE_*).
  */
 int	mon_scrub_approve(struct mon_scrub *, struct dev_box *box,
-	    const char *addr, uint16_t vendor, uint16_t device, uint64_t now);
+	    const char *addr, uint16_t vendor, uint16_t device,
+	    const char *pass, uint64_t now);
 
 /*
  * F9's evict: the record of GPU id removed by ops->record_drop.  The

@@ -53,7 +53,10 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		61	/* v61: SENSOR_STATUS's body,
+#define HELPER_VERSION		62	/* v62: TM_SET's OFF and DELETE
+					 * and GPU_APPROVE carry the
+					 * screen's password;
+					 * v61: SENSOR_STATUS's body,
 					 * f8;
 					 * v60: SENSOR_STATUS's
 					 * batteries, p;
@@ -791,14 +794,15 @@ _Static_assert(sizeof(struct helper_tm_status) ==
  * TM_SET, for session (as TM_STATUS's): its points on, off, every one
  * deleted (count the points the question showed: the delete only while
  * that is still the count), a USB disk made its place (dev its device
- * number, pass the world's password, passlen its length, every byte
- * after it zero), its point of hour opened at /points/open in it, the
+ * number), its point of hour opened at /points/open in it, the
  * one open there closed, or a look for path's versions (relative,
  * beneath the point as TM_LIST's; NUL-terminated, every byte after it
- * zero), its end in TM_STATUS.  Every field
- * the mode does not use zero.  The reply a status, an error string the
- * reason when refused ("busy", the count moved, the password wrong); a
- * place's job then runs, its end in TM_STATUS.  Both sides wipe pass.
+ * zero), its end in TM_STATUS.  Off, a delete and a place carry the
+ * screen's password (HELPER_TM_ASKS): pass, passlen its length, every
+ * byte after it zero.  Every field the mode does not use zero.  The reply
+ * a status, an error string the reason when refused ("busy", the count
+ * moved, the password wrong); a place's job then runs, its end in
+ * TM_STATUS.  Both sides wipe pass.
  */
 #define HELPER_TM_ON		1
 #define HELPER_TM_OFF		2
@@ -807,8 +811,12 @@ _Static_assert(sizeof(struct helper_tm_status) ==
 #define HELPER_TM_OPEN		5	/* hour's point at /points/<h> */
 #define HELPER_TM_CLOSE		6
 #define HELPER_TM_LOOK		7	/* path's versions, every point */
-/* The password's field: its NUL, whole words. */
-#define HELPER_TM_PASS		(KEYS_SCREEN_PASS_MAX + 8)
+/* The modes that carry the screen's password. */
+#define HELPER_TM_ASKS(m)	((m) == HELPER_TM_OFF || \
+				 (m) == HELPER_TM_DELETE || \
+				 (m) == HELPER_TM_PLACE)
+/* A password's field, TM_SET's and GPU_APPROVE's: its NUL, whole words. */
+#define HELPER_PASS		(KEYS_SCREEN_PASS_MAX + 8)
 struct helper_tm_set {
 	char		session[SESSION_NAME_MAX];
 	uint32_t	mode;		/* HELPER_TM_* */
@@ -816,12 +824,12 @@ struct helper_tm_set {
 	uint64_t	dev;		/* PLACE's */
 	int64_t		hour;		/* OPEN's: a point's, UTC */
 	char		path[PATH_MAX];	/* LOOK's */
-	uint32_t	passlen;	/* PLACE's, 1 to KEYS_SCREEN_PASS_MAX */
+	uint32_t	passlen;	/* 1 to KEYS_SCREEN_PASS_MAX */
 	uint32_t	share;		/* 1: the world's share */
-	char		pass[HELPER_TM_PASS];
+	char		pass[HELPER_PASS];
 };
 _Static_assert(sizeof(struct helper_tm_set) == SESSION_NAME_MAX + 32 +
-    PATH_MAX + HELPER_TM_PASS,
+    PATH_MAX + HELPER_PASS,
     "helper_tm_set is packed");
 
 /*
@@ -1139,16 +1147,19 @@ _Static_assert(sizeof(struct helper_gpu_hangs) ==
 /*
  * GPU_APPROVE (F9, doc/design-gpu-approval.md): the held GPU at addr, its
  * ROM as its last probe read it, recorded as approved.  vendor and device
- * are the card F9 showed: another card at addr is refused (OTHER).  The
- * reply is a helper_resp whose status is 0, approved, or the refusal,
- * one of HELPER_APPROVE_*; gpu.c has their words.
+ * are the card F9 showed: another card at addr is refused (OTHER).  pass
+ * the screen's password, NUL-terminated, checked last under the lock
+ * screen's backoff (PASS, WAIT); both sides wipe it.  The reply is a
+ * helper_resp whose status is 0, approved, or the refusal, one of
+ * HELPER_APPROVE_*; gpu.c has their words.
  */
 struct helper_gpu_approve {
 	char		addr[HELPER_GPU_ADDR];	/* dddd:bb:dd.f, NUL'd */
 	uint16_t	vendor, device;
+	char		pass[HELPER_PASS];
 };
-_Static_assert(sizeof(struct helper_gpu_approve) == HELPER_GPU_ADDR + 4,
-    "helper_gpu_approve is packed");
+_Static_assert(sizeof(struct helper_gpu_approve) == HELPER_GPU_ADDR + 4 +
+    HELPER_PASS, "helper_gpu_approve is packed");
 #define HELPER_APPROVE_OK	0
 #define HELPER_APPROVE_NONE	1	/* no such GPU */
 #define HELPER_APPROVE_NOT_ROM	2	/* not held for its ROM */
@@ -1156,7 +1167,9 @@ _Static_assert(sizeof(struct helper_gpu_approve) == HELPER_GPU_ADDR + 4,
 #define HELPER_APPROVE_NO_WORLD	4	/* no world's master, no swmdata */
 #define HELPER_APPROVE_WRITE	5	/* the record not written */
 #define HELPER_APPROVE_OTHER	6	/* another card at addr now */
-#define HELPER_APPROVE_MAX	6
+#define HELPER_APPROVE_PASS	7	/* the password wrong */
+#define HELPER_APPROVE_WAIT	8	/* in the wait a wrong one opened */
+#define HELPER_APPROVE_MAX	8
 
 /*
  * GPU_ROMS (F9): every ROM record of the world's on swmdata, each as F9

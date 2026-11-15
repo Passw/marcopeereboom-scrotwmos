@@ -23,6 +23,7 @@
 #ifndef SWM_WL_F11_H
 #define SWM_WL_F11_H
 
+#include "bin/swm-wl/wl_answer.h"	/* ans_pass */
 #include "lib/libsession/helper.h"	/* helper_tm_status, HELPER_TM_* */
 #include "lib/libsession/net_relay.h"	/* struct net_rate */
 
@@ -59,8 +60,7 @@ struct f11 {
 	uint64_t		 dev;	/* PLACE's, as asked */
 	time_t			 hour;	/* OPEN's, as asked */
 	char			 msg[HELPER_ERR_MAX + 32];
-	char			 pass[KEYS_SCREEN_PASS_MAX + 1];
-	size_t			 plen, pchars;
+	struct ans_pass		 pw;	/* HELPER_TM_ASKS's */
 	/* F11_BROWSE's: the path beneath /points/open, its page from top. */
 	char			 path[PATH_MAX];
 	struct helper_tm_rows	 rows;
@@ -77,8 +77,8 @@ enum f11_do {
 	F11_NONE,	/* nothing: the key is not F11's now */
 	F11_DRAW,
 	F11_SAMPLE,	/* the other image's state asked for, then drawn */
-	F11_SET,	/* privsep_tm_set(session, ask, count), f11_answer */
-	F11_MAKE,	/* privsep_tm_place(session, dev, pass), f11_answer */
+	F11_SET,	/* privsep_tm_set(session, ask, count, pw), answer */
+	F11_MAKE,	/* privsep_tm_place(session, dev, pw), f11_answer */
 	F11_POINT,	/* privsep_tm_point(session, ask, hour), f11_answer */
 	F11_LOOK	/* privsep_tm_look(session, look_path), f11_answer */
 };
@@ -87,7 +87,6 @@ enum f11_do {
 typedef bool	f11_gate(struct f11 *, uint32_t mode, void *arg);
 
 void		f11_reset(struct f11 *);
-void		f11_pass_clear(struct f11 *);
 void		f11_sampled(struct f11 *);
 void		f11_line(const struct f11 *, time_t now, int idx, char *raw,
 		    size_t len);

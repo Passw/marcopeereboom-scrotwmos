@@ -26,7 +26,9 @@
  * runs, its slot taken by another session, hands the new one nothing of
  * the job's; an open of a point not there, a close of none, and an open
  * with no session's namespace each refused, said; a page's or a look's
- * bad path, a look with no point or no key, refused.  No root; real
+ * bad path, a look with no point or no key, refused; an off and a
+ * delete under a wrong password refused, the right one in its wait
+ * refused too, then done.  No root; real
  * points, opened in their sessions, are test_libtt_root's.
  */
 
@@ -189,6 +191,16 @@ child_end(struct tt *t)
 	return (0);
 }
 
+/* s in a buffer of its own: tt_set wipes the password it is given. */
+static char *
+pw(const char *s)
+{
+	static char	b[16];
+
+	(void)snprintf(b, sizeof(b), "%s", s);
+	return (b);
+}
+
 static void
 cleanup(void)
 {
@@ -207,7 +219,7 @@ main(void)
 	const char			*why;
 	char				 pass[8] = "";
 
-	tally_plan(54);
+	tally_plan(56);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	fh_store = store;
 	if (mkdtemp(store) == NULL || (t = tt_new(&fh, 1)) == NULL) {
@@ -247,10 +259,22 @@ main(void)
 	    "point is not opened in dom0") == 0, "a VM's point: no open, no "
 	    "look in dom0");
 
-	/* The switch: b's record alone. */
-	tally_check(tt_set(t, "b", 0, HELPER_TM_OFF, 0, 0, 0, "", pass,
+	/*
+	 * The switch: off asks the screen's password, under its backoff;
+	 * b's record alone.
+	 */
+	tally_check(tt_set(t, "b", 0, HELPER_TM_OFF, 0, 0, 0, "", pw("wrong"),
+	    &why) == -1 && strcmp(why, "the password is wrong") == 0 &&
+	    fh_wait && tt_set(t, "b", 0, HELPER_TM_OFF, 0, 0, 0, "",
+	    pw(FH_PASS), &why) == -1 && strcmp(why, "the password was wrong: "
+	    "wait, then try again") == 0 && (tt_status(t, "b", 0, &s),
+	    s.on == 1) && dir_count("b", PLACE_REC) == 0,
+	    "b's off, a wrong password: refused, then the right one in the "
+	    "wait refused too, nothing written");
+	fh_wait = 0;	/* the wait over */
+	tally_check(tt_set(t, "b", 0, HELPER_TM_OFF, 0, 0, 0, "", pw(FH_PASS),
 	    &why) == 0,
-	    "b's points off");
+	    "b's points off, its password right");
 	tt_status(t, "b", 0, &s);
 	tally_check(s.on == 0 && s.src == HELPER_TM_SRC_F11,
 	    "b: off, set in F11");
@@ -324,9 +348,18 @@ main(void)
 	    &why) == -1 &&
 	    strcmp(why, "the points changed: look again") == 0,
 	    "a's delete with another count: refused");
-	tally_check(tt_set(t, "a", 0, HELPER_TM_DELETE, 3, 0, 0, "", pass,
-	    &why) == 0,
-	    "a's 3 points deleted");
+	tally_check(tt_set(t, "a", 0, HELPER_TM_DELETE, 3, 0, 0, "",
+	    pw("wrong"), &why) == -1 &&
+	    strcmp(why, "the password is wrong") == 0 &&
+	    fh_wait && tt_set(t, "a", 0, HELPER_TM_DELETE, 3, 0, 0, "",
+	    pw(FH_PASS), &why) == -1 && strcmp(why, "the password was wrong: "
+	    "wait, then try again") == 0 && dir_count("a", NULL) == 3,
+	    "a's delete, a wrong password: refused, then the wait; its points "
+	    "kept");
+	fh_wait = 0;
+	tally_check(tt_set(t, "a", 0, HELPER_TM_DELETE, 3, 0, 0, "",
+	    pw(FH_PASS), &why) == 0,
+	    "a's 3 points deleted, its password right");
 	tally_check(tt_set(t, "c", 0, HELPER_TM_ON, 0, 0, 0, "", pass,
 	    &why) == -1 &&
 	    strncmp(why, "busy", 4) == 0, "c waits while a's child runs");
@@ -342,8 +375,8 @@ main(void)
 	 * b's delete; b goes while its child runs and d takes its slot:
 	 * the job ends in b's directory, d is handed nothing of it.
 	 */
-	tally_check(tt_set(t, "b", 0, HELPER_TM_DELETE, 1, 0, 0, "", pass,
-	    &why) == 0,
+	tally_check(tt_set(t, "b", 0, HELPER_TM_DELETE, 1, 0, 0, "",
+	    pw(FH_PASS), &why) == 0,
 	    "b's point deleted");
 	tally_check(tt_home_gone(t, 1) == 0 && home_add(t, 1, "d") == 0,
 	    "b gone mid-job, d in its slot");
@@ -488,8 +521,8 @@ main(void)
 			tt_status(t, "a", 1, &s);
 			tally_check((s.place.flags & HELPER_PLACE_F_NONET) == 0,
 			    "the share waits while a's job has not run");
-			ok = tt_set(t, "a", 0, HELPER_TM_OFF, 0, 0, 0, "", pass,
-			    &why) == 0;
+			ok = tt_set(t, "a", 0, HELPER_TM_OFF, 0, 0, 0, "",
+			    pw(FH_PASS), &why) == 0;
 			for (i = 0; i < 4; i++)
 				tick_past(t);
 			tt_status(t, "a", 1, &s);

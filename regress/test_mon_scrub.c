@@ -512,6 +512,21 @@ fk_open(const char *path, int flags)
 	return (open(path, flags));
 }
 
+/* The screen's password, FK_PASS: a wrong one opens the wait f_wait. */
+#define FK_PASS	"right"
+static int	f_wait;
+
+static int
+fk_screen_check(const char *pass, int *throttled)
+{
+	if ((*throttled = f_wait))
+		return (0);
+	if (strcmp(pass, FK_PASS) == 0)
+		return (1);
+	f_wait = 1;
+	return (0);
+}
+
 static const struct mon_scrub_ops	fk_ops = {
 	.now = fk_now,
 	.fork = fk_fork,
@@ -526,6 +541,7 @@ static const struct mon_scrub_ops	fk_ops = {
 	.record = fk_record,
 	.record_drop = fk_record_drop,
 	.open = fk_open,
+	.screen_check = fk_screen_check,
 };
 
 static int
@@ -1474,20 +1490,28 @@ test_hand(void)
 	hbox.g[0].rom.watched = 32768;
 	hbox.g[0].rom.sha[0] = 0xab;
 	check(mon_scrub_approve(&s, &hbox, "0000:09:00.0", PCI_VENDOR_NVIDIA,
-	    0x28b8, 7) ==
+	    0x28b8, FK_PASS, 7) ==
 	    HELPER_APPROVE_NONE && nrecord == 0, "approve: no such GPU");
 	check(mon_scrub_approve(&s, &hbox, GPU0, PCI_VENDOR_NVIDIA, 0x2684,
-	    7) == HELPER_APPROVE_OTHER && nrecord == 0 &&
+	    FK_PASS, 7) == HELPER_APPROVE_OTHER && nrecord == 0 &&
 	    hbox.g[0].hand == GPU_HAND_HELD,
 	    "approve: other ids than the card at its address: refused");
 	hbox.g[0].rom.id.device = 0x2684;
 	check(mon_scrub_approve(&s, &hbox, GPU0, PCI_VENDOR_NVIDIA, 0x28b8,
-	    7) == HELPER_APPROVE_OTHER && nrecord == 0,
+	    FK_PASS, 7) == HELPER_APPROVE_OTHER && nrecord == 0,
 	    "approve: a reading of other ids than shown: refused");
 	hbox.g[0].rom.id.device = 0x28b8;
+	check(mon_scrub_approve(&s, &hbox, GPU0, PCI_VENDOR_NVIDIA, 0x28b8,
+	    "wrong", 7) == HELPER_APPROVE_PASS && f_wait && nrecord == 0 &&
+	    hbox.g[0].hand == GPU_HAND_HELD,
+	    "approve: a wrong password: refused, the wait opened, still held");
+	check(mon_scrub_approve(&s, &hbox, GPU0, PCI_VENDOR_NVIDIA, 0x28b8,
+	    FK_PASS, 7) == HELPER_APPROVE_WAIT && nrecord == 0 &&
+	    hbox.g[0].hand == GPU_HAND_HELD,
+	    "approve: the right password in the wait: refused, still held");
+	f_wait = 0;	/* the wait over */
 	ok = mon_scrub_approve(&s, &hbox, GPU0, PCI_VENDOR_NVIDIA, 0x28b8,
-	    1793000000) ==
-	    HELPER_APPROVE_OK;
+	    FK_PASS, 1793000000) == HELPER_APPROVE_OK;
 	check(ok && nrecord == 1 && strcmp(recorded.id.addr, GPU0) == 0 &&
 	    recorded.src == GPU_ROM_SRC_CARD && recorded.len == 65536 &&
 	    recorded.watched == 32768 && recorded.sha[0] == 0xab &&
@@ -1496,23 +1520,23 @@ test_hand(void)
 	    "approve: its last reading recorded, as of now; to check, "
 	    "for the full cycle");
 	check(mon_scrub_approve(&s, &hbox, GPU0, PCI_VENDOR_NVIDIA,
-	    0x28b8, 8) ==
+	    0x28b8, FK_PASS, 8) ==
 	    HELPER_APPROVE_NOT_ROM && nrecord == 1,
 	    "approve: a GPU not held for its ROM: refused");
 	hbox.g[0].hand = GPU_HAND_HELD;
 	hbox.g[0].hand_why = GPU_HELD_ROM_CHANGED_VM;
 	check(mon_scrub_approve(&s, &hbox, GPU0, PCI_VENDOR_NVIDIA,
-	    0x28b8, 8) ==
+	    0x28b8, FK_PASS, 8) ==
 	    HELPER_APPROVE_AFTER_VM && nrecord == 1,
 	    "approve: changed after a guest: refused in this boot");
 	hbox.g[0].hand_why = GPU_HELD_RESET;
 	check(mon_scrub_approve(&s, &hbox, GPU0, PCI_VENDOR_NVIDIA,
-	    0x28b8, 8) ==
+	    0x28b8, FK_PASS, 8) ==
 	    HELPER_APPROVE_NOT_ROM, "approve: held for its reset: refused");
 	hbox.g[0].hand_why = GPU_HELD_ROM_CHANGED;
 	f_record = 1;
 	check(mon_scrub_approve(&s, &hbox, GPU0, PCI_VENDOR_NVIDIA,
-	    0x28b8, 8) == HELPER_APPROVE_WRITE &&
+	    0x28b8, FK_PASS, 8) == HELPER_APPROVE_WRITE &&
 	    hbox.g[0].hand == GPU_HAND_HELD, "approve: the record not "
 	    "written: still held");
 	f_record = 0;
@@ -1522,7 +1546,7 @@ test_hand(void)
 		no.record = NULL;
 		mon_scrub_init(&s, &no, sysr, devr);
 		check(mon_scrub_approve(&s, &hbox, GPU0,
-		    PCI_VENDOR_NVIDIA, 0x28b8, 8) ==
+		    PCI_VENDOR_NVIDIA, 0x28b8, FK_PASS, 8) ==
 		    HELPER_APPROVE_NO_WORLD, "approve: no world: refused");
 	}
 	if (hbox.g[0].ready[0] >= 0)
@@ -3158,7 +3182,7 @@ test_nicm_seam(void)
 int
 main(void)
 {
-	tally_plan(211);
+	tally_plan(213);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();

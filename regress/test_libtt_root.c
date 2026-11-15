@@ -1210,6 +1210,7 @@ suite(int argc, char **argv)
 	    "b closed");
 
 	/* A delete of a's points, b's kept. */
+	(void)snprintf(pass, sizeof(pass), "%s", FH_PASS);
 	tally_check(tt_set(t, "a", 0, HELPER_TM_DELETE, 5, 0, 0, "", pass,
 	    &why) == 0 &&
 	    drive(t, gone, "a") == 0 && !point_there(a, hour) &&

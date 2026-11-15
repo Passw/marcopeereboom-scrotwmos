@@ -3844,6 +3844,21 @@ monitor_place_made(struct tt *t, struct place_out *o)
 }
 
 /*
+ * pass the screen's, under the lock screen's backoff (F11's off, delete
+ * and place): NULL, or why not.
+ */
+static const char *
+tt_pass_why(struct tt *t, const char *pass)
+{
+	int	throttled;
+
+	if (t->host.screen_check(t->host.arg, pass, &throttled))
+		return (NULL);
+	return (throttled ? "the password was wrong: wait, then try again" :
+	    "the password is wrong");
+}
+
+/*
  * F11's new place on dev: the session has none yet, the password is
  * the screen's, and the make started.  NULL it runs, or why not.
  */
@@ -3852,17 +3867,15 @@ monitor_tm_place(struct tt *t, struct tt_home *h, dev_t dev, char *pass)
 {
 	struct keys_place_rec	 r;
 	const char		*why = NULL;
-	int			 sfd = -1, throttled;
+	int			 sfd = -1;
 
 	if ((sfd = tt_home_fd(h)) < 0 || tt_record(t, h->dir, sfd, &r) == 0)
 		why = "this session has a place already";
 	explicit_bzero(&r, sizeof(r));
 	if (sfd >= 0)
 		(void)close(sfd);
-	if (why == NULL && !t->host.screen_check(t->host.arg, pass,
-	    &throttled))
-		why = throttled ? "the password was wrong: wait, then try "
-		    "again" : "the password is wrong";
+	if (why == NULL)
+		why = tt_pass_why(t, pass);
 	if (why == NULL && monitor_place_make(t, h, dev, pass, &why) != 0 &&
 	    why == NULL)
 		why = "the backup VM did not start";
@@ -3874,9 +3887,10 @@ monitor_tm_place(struct tt *t, struct tt_home *h, dev_t dev, char *pass)
  * made its place, or its point of hour opened in it or closed, the body
  * checked whole by the host first; then
  * each checked: its home, no point child, copy or re-wrap of its
- * running, a delete's count still the count; a place's: none yet, the
- * password the screen hash's under the lock screen's backoff, the disk
- * as monitor_place_make takes it.  The switch is written to its record
+ * running, a delete's count still the count; a place's: none yet; an
+ * off's, a delete's and a place's password the screen hash's under the
+ * lock screen's backoff (tt_pass_why); a place's disk as
+ * monitor_place_make takes it.  The switch is written to its record
  * before the answer: its rename the commit.  pass is wiped.  0, or -1
  * with the reason in *why.
  */
@@ -3919,7 +3933,11 @@ tt_set(struct tt *t, const char *session, int share, uint32_t mode,
 			*why = "no points to delete";
 		else if ((uint32_t)h->tm.npoints != count)
 			*why = "the points changed: look again";
-	} else if (mode == HELPER_TM_PLACE)
+		else
+			*why = tt_pass_why(t, pass);
+	} else if (mode == HELPER_TM_OFF)
+		*why = tt_pass_why(t, pass);
+	else if (mode == HELPER_TM_PLACE)
 		*why = monitor_tm_place(t, h, (dev_t)dev, pass);
 	else if (mode == HELPER_TM_OPEN || mode == HELPER_TM_CLOSE)
 		*why = monitor_open_start(t, h, img, mode, hour);

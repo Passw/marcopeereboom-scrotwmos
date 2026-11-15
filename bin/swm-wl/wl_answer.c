@@ -16,6 +16,7 @@
 
 #include "bin/swm-wl/wl_answer.h"
 
+#include <stdio.h>
 #include <string.h>
 #include "lib/libcompat/strl.h"
 
@@ -202,6 +203,55 @@ ans_lock_status(const struct ans_lock *l, bool fail, bool lost)
 	return (fail ? "?ACCESS DENIED" : "READY.");
 }
 
+enum ans_pass_do
+ans_pass_key(struct ans_pass *p, int key, const char *utf8, size_t utf8_len)
+{
+	if (key == ANS_PASS_ENTER) {
+		if (p->len > 0)
+			return (ANS_PASS_DONE);
+		ans_pass_clear(p);
+		return (ANS_PASS_EMPTY);
+	}
+	if (key == ANS_PASS_BACK) {
+		while (p->len > 0) {
+			p->len--;
+			if (((unsigned char)p->pass[p->len] & 0xc0) != 0x80)
+				break;
+		}
+		explicit_bzero(p->pass + p->len, sizeof(p->pass) - p->len);
+		if (p->chars > 0)
+			p->chars--;
+		return (ANS_PASS_DRAW);
+	}
+	if (utf8 != NULL && utf8_len > 0 && (unsigned char)utf8[0] >= 0x20 &&
+	    utf8[0] != 0x7f && p->len + utf8_len <= KEYS_SCREEN_PASS_MAX) {
+		memcpy(p->pass + p->len, utf8, utf8_len);
+		p->len += utf8_len;
+		p->chars++;
+		return (ANS_PASS_DRAW);
+	}
+	return (ANS_PASS_NONE);
+}
+
+void
+ans_pass_clear(struct ans_pass *p)
+{
+	explicit_bzero(p->pass, sizeof(p->pass));
+	p->len = p->chars = 0;
+}
+
+void
+ans_pass_line(const struct ans_pass *p, char *raw, size_t len)
+{
+	static const char	stars[] =
+	    "************************************************************";
+
+	_Static_assert(sizeof(stars) - 1 == ANS_PASS_STARS, "a star each");
+	(void)snprintf(raw, len, "Password: %.*s_",
+	    (int)(p->chars < ANS_PASS_STARS ? p->chars : ANS_PASS_STARS),
+	    stars);
+}
+
 unsigned
 ans_f9_sample(struct ans_f9 *f)
 {
@@ -210,7 +260,7 @@ ans_f9_sample(struct ans_f9 *f)
 
 void
 ans_f9_yes(struct ans_f9 *f, const char *addr, int act, uint16_t vendor,
-    uint16_t device)
+    uint16_t device, const char *pass)
 {
 	f->confirm = true;
 	f->from = f->sent + 1;
@@ -218,12 +268,14 @@ ans_f9_yes(struct ans_f9 *f, const char *addr, int act, uint16_t vendor,
 	f->yact = act;
 	f->yvendor = vendor;
 	f->ydevice = device;
+	(void)strlcpy(f->pass, pass != NULL ? pass : "", sizeof(f->pass));
 }
 
 void
 ans_f9_cancel(struct ans_f9 *f)
 {
 	f->confirm = false;
+	explicit_bzero(f->pass, sizeof(f->pass));
 }
 
 bool
@@ -235,8 +287,10 @@ ans_f9_ready(struct ans_f9 *f, unsigned seq, const char *addr, int act,
 	f->confirm = false;
 	/* Another card, or another act, open now: y was not for it. */
 	if (strcmp(f->yaddr, addr) != 0 || f->yact != act ||
-	    f->yvendor != vendor || f->ydevice != device)
+	    f->yvendor != vendor || f->ydevice != device) {
+		explicit_bzero(f->pass, sizeof(f->pass));
 		return (false);
+	}
 	(void)strlcpy(f->addr, addr, sizeof(f->addr));
 	f->tag = tag;
 	return (true);

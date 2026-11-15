@@ -2278,6 +2278,9 @@ gpu_approve_words(uint32_t code)
 		[HELPER_APPROVE_NO_WORLD] = "refused: no world swmdata",
 		[HELPER_APPROVE_WRITE] = "refused: record not written",
 		[HELPER_APPROVE_OTHER] = "refused: other card at address",
+		[HELPER_APPROVE_PASS] = "refused: password wrong",
+		[HELPER_APPROVE_WAIT] = "refused: password wrong; wait, try "
+		    "again",
 	};
 
 	return (code <= HELPER_APPROVE_MAX ? w[code] : "refused: no answer");

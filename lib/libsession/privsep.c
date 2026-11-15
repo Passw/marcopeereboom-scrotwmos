@@ -1028,12 +1028,20 @@ tth_session_ns(void *arg, const char *session)
 	return (-1);
 }
 
+/* pass the screen's, its backoff: F11's TM_SET's, F9's GPU_APPROVE's. */
 static int
-tth_screen_check(void *arg, const char *pass, int *throttled)
+monitor_pass_check(const char *pass, int *throttled)
 {
 	int	noverif;
 
 	return (screen_check(pass, throttled, &noverif));
+}
+
+static int
+tth_screen_check(void *arg, const char *pass, int *throttled)
+{
+	(void)arg;
+	return (monitor_pass_check(pass, throttled));
 }
 
 /* A store path of the session named name's pin as its label; NULL none. */
@@ -4653,7 +4661,7 @@ handle_tm_set(int ctl_fd)
 		explicit_bzero(&b, sizeof(b));
 		return (-1);	/* the stream is dead */
 	}
-	for (i = b.mode == HELPER_TM_PLACE && b.passlen < sizeof(b.pass) ?
+	for (i = HELPER_TM_ASKS(b.mode) && b.passlen < sizeof(b.pass) ?
 	    b.passlen : 0; i < sizeof(b.pass); i++)
 		zeros = zeros && b.pass[i] == '\0';
 	/* LOOK's path, NUL-terminated; every other mode's all zeros. */
@@ -4673,8 +4681,9 @@ handle_tm_set(int ctl_fd)
 	    (b.mode != HELPER_TM_OPEN && b.hour != 0) ||
 	    (b.mode == HELPER_TM_OPEN && b.hour <= 0) ||
 	    (b.mode != HELPER_TM_DELETE && b.count != 0) ||
-	    (b.mode != HELPER_TM_PLACE && (b.dev != 0 || b.passlen != 0)) ||
-	    (b.mode == HELPER_TM_PLACE && (b.passlen == 0 || b.passlen >
+	    (b.mode != HELPER_TM_PLACE && b.dev != 0) ||
+	    (!HELPER_TM_ASKS(b.mode) && b.passlen != 0) ||
+	    (HELPER_TM_ASKS(b.mode) && (b.passlen == 0 || b.passlen >
 	    KEYS_SCREEN_PASS_MAX || memchr(b.pass, '\0', b.passlen) != NULL))) {
 		why = "a request F11 does not make";
 		warnx("monitor: points: F11 refused: %s", why);
@@ -6145,12 +6154,13 @@ static const struct mon_scrub_ops	monitor_scrub_ops = {
 	.note_drop = monitor_gpu_note_drop,
 	.record = monitor_gpu_record,
 	.record_drop = monitor_gpu_record_drop,
+	.screen_check = monitor_pass_check,
 };
 
 /*
  * GPU_APPROVE (F9): the held GPU named approved, its ROM as its last
- * probe read it recorded (mon_scrub_approve).  The reply's status is the
- * answer.
+ * probe read it recorded (mon_scrub_approve), the screen's password
+ * checked there.  The reply's status is the answer.
  */
 static int
 handle_gpu_approve(int ctl_fd)
@@ -6160,13 +6170,16 @@ handle_gpu_approve(int ctl_fd)
 	size_t				g;
 
 	if (readn(ctl_fd, &body, sizeof(body)) != 0) {
+		explicit_bzero(&body, sizeof(body));	/* its password */
 		warnx("monitor: failed to read GPU_APPROVE body");
 		return (-1);	/* stream dead */
 	}
 	body.addr[sizeof(body.addr) - 1] = '\0';
+	body.pass[sizeof(body.pass) - 1] = '\0';
 	status = gpu_addr_ok(body.addr) ? mon_scrub_approve(&monitor_scrub,
 	    &devs, body.addr, body.vendor, body.device,
-	    (uint64_t)time(NULL)) : HELPER_APPROVE_NONE;
+	    body.pass, (uint64_t)time(NULL)) : HELPER_APPROVE_NONE;
+	explicit_bzero(body.pass, sizeof(body.pass));
 	if (status != HELPER_APPROVE_OK)
 		warnx("gpu: %s: %s", body.addr, gpu_approve_words(status));
 	/*
@@ -7774,9 +7787,9 @@ answer:
  */
 /*
  * pass against the screen hash, the lock screen's backoff around it (F11's
- * TM_SET shares it): inside the window a deny opened, a deny without
- * bcrypt, *throttled set; a clock that cannot be read fails closed the
- * same way.  *noverif: no handoff, nothing to verify.  1 a match.
+ * TM_SET and F9's GPU_APPROVE share it): inside the window a deny opened,
+ * a deny without bcrypt, *throttled set; a clock that cannot be read fails
+ * closed the same way.  *noverif: no handoff, nothing to verify.  1 a match.
  */
 static int
 screen_check(const char *pass, int *throttled, int *noverif)

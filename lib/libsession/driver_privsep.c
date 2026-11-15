@@ -1476,14 +1476,36 @@ tm_send(const struct helper_tm_set *b, char *err, size_t errlen)
 }
 
 /*
- * TM_SET for session: mode a HELPER_TM_*, count DELETE's.  0 done, or -1
- * with the monitor's reason (or why it could not be asked) in err.
+ * b's password pass when its mode carries one (HELPER_TM_ASKS): 0, or -1
+ * for none or one past KEYS_SCREEN_PASS_MAX.
+ */
+static int
+tm_pass(struct helper_tm_set *b, const char *pass)
+{
+	size_t	len;
+
+	if (!HELPER_TM_ASKS(b->mode))
+		return (0);
+	if (pass == NULL || (len = strlen(pass)) == 0 ||
+	    len > KEYS_SCREEN_PASS_MAX)
+		return (-1);
+	b->passlen = (uint32_t)len;
+	memcpy(b->pass, pass, len);
+	return (0);
+}
+
+/*
+ * TM_SET for session: mode a HELPER_TM_*, count DELETE's, pass the
+ * screen's password for an off or a delete (NULL for on), wiped here once
+ * sent.  0 done, or -1 with the monitor's reason (or why it could not be
+ * asked) in err.
  */
 int
 privsep_tm_set(const char *session, int share, uint32_t mode,
-    uint32_t count, char *err, size_t errlen)
+    uint32_t count, const char *pass, char *err, size_t errlen)
 {
 	struct helper_tm_set	b;
+	int			rv;
 
 	memset(&b, 0, sizeof(b));
 	if (tm_session(b.session, session) != 0) {
@@ -1493,7 +1515,13 @@ privsep_tm_set(const char *session, int share, uint32_t mode,
 	b.mode = mode;
 	b.count = count;
 	b.share = share != 0;
-	return (tm_send(&b, err, errlen));
+	if (tm_pass(&b, pass) != 0) {
+		(void)snprintf(err, errlen, "no password, or one too long");
+		return (-1);
+	}
+	rv = tm_send(&b, err, errlen);
+	explicit_bzero(&b, sizeof(b));
+	return (rv);
 }
 
 /*
@@ -1548,23 +1576,21 @@ privsep_tm_place(const char *session, int share, uint64_t dev, const char *pass,
     char *err, size_t errlen)
 {
 	struct helper_tm_set	b;
-	size_t			len = strlen(pass);
 	int			rv;
 
-	if (len == 0 || len > KEYS_SCREEN_PASS_MAX) {
+	memset(&b, 0, sizeof(b));
+	b.mode = HELPER_TM_PLACE;
+	if (tm_pass(&b, pass) != 0) {
 		(void)snprintf(err, errlen, "no password, or one too long");
 		return (-1);
 	}
-	memset(&b, 0, sizeof(b));
 	if (tm_session(b.session, session) != 0) {
+		explicit_bzero(&b, sizeof(b));
 		(void)snprintf(err, errlen, "the session's name is too long");
 		return (-1);
 	}
-	b.mode = HELPER_TM_PLACE;
 	b.share = share != 0;
 	b.dev = dev;
-	b.passlen = (uint32_t)len;
-	memcpy(b.pass, pass, len);
 	rv = tm_send(&b, err, errlen);
 	explicit_bzero(&b, sizeof(b));
 	return (rv);
@@ -1664,20 +1690,41 @@ out:
 	return (rc == 0 ? 0 : -1);
 }
 
+/*
+ * GPU_APPROVE's body: addr, the card's ids, the screen's password pass.
+ * 0, or -1 for an address past its field, no password or one past
+ * KEYS_SCREEN_PASS_MAX, no password in *b.
+ */
+static int
+gpu_approve_body(struct helper_gpu_approve *b, const char *addr,
+    uint16_t vendor, uint16_t device, const char *pass)
+{
+	size_t	len = pass != NULL ? strlen(pass) : 0;
+
+	memset(b, 0, sizeof(*b));
+	if (len == 0 || len > KEYS_SCREEN_PASS_MAX ||
+	    strlcpy(b->addr, addr, sizeof(b->addr)) >= sizeof(b->addr))
+		return (-1);
+	b->vendor = vendor;
+	b->device = device;
+	memcpy(b->pass, pass, len);
+	return (0);
+}
+
 int
-privsep_gpu_approve(const char *addr, uint16_t vendor, uint16_t device)
+privsep_gpu_approve(const char *addr, uint16_t vendor, uint16_t device,
+    const char *pass)
 {
 	struct helper_gpu_approve	body;
 	char				err[HELPER_ERR_MAX + 1];
 	int				rc;
 
-	memset(&body, 0, sizeof(body));
-	if (strlcpy(body.addr, addr, sizeof(body.addr)) >= sizeof(body.addr))
+	if (gpu_approve_body(&body, addr, vendor, device, pass) != 0)
 		return (-1);
-	body.vendor = vendor;
-	body.device = device;
-	if ((rc = privsep_call(HELPER_OP_GPU_APPROVE, &body, sizeof(body),
-	    NULL, 0, err, sizeof(err))) < 0)
+	rc = privsep_call(HELPER_OP_GPU_APPROVE, &body, sizeof(body), NULL, 0,
+	    err, sizeof(err));
+	explicit_bzero(&body, sizeof(body));
+	if (rc < 0)
 		warnx("driver-privsep: GPU_APPROVE: %s", err);
 	return (rc < 0 || rc > HELPER_APPROVE_MAX ? -1 : rc);
 }
@@ -1877,14 +1924,16 @@ tm_send_async(struct helper_tm_set *b, privsep_done_fn done, void *arg)
 
 void
 privsep_async_tm_set(const char *session, int share, uint32_t mode,
-    uint32_t count, privsep_done_fn done, void *arg)
+    uint32_t count, const char *pass, privsep_done_fn done, void *arg)
 {
 	struct helper_tm_set	b;
 
 	memset(&b, 0, sizeof(b));
-	if (tm_session(b.session, session) != 0)
-		PRIVSEP_REFUSE("a name, a path or a password too long");
 	b.mode = mode;
+	if (tm_session(b.session, session) != 0 || tm_pass(&b, pass) != 0) {
+		explicit_bzero(&b, sizeof(b));
+		PRIVSEP_REFUSE("a name, a path or a password too long");
+	}
 	b.count = count;
 	b.share = share != 0;
 	tm_send_async(&b, done, arg);
@@ -1925,18 +1974,15 @@ privsep_async_tm_place(const char *session, int share, uint64_t dev,
     const char *pass, privsep_done_fn done, void *arg)
 {
 	struct helper_tm_set	b;
-	size_t			len = strlen(pass);
 
-	if (len == 0 || len > KEYS_SCREEN_PASS_MAX)
-		PRIVSEP_REFUSE("a name, a path or a password too long");
 	memset(&b, 0, sizeof(b));
-	if (tm_session(b.session, session) != 0)
-		PRIVSEP_REFUSE("a name, a path or a password too long");
 	b.mode = HELPER_TM_PLACE;
+	if (tm_session(b.session, session) != 0 || tm_pass(&b, pass) != 0) {
+		explicit_bzero(&b, sizeof(b));
+		PRIVSEP_REFUSE("a name, a path or a password too long");
+	}
 	b.share = share != 0;
 	b.dev = dev;
-	b.passlen = (uint32_t)len;
-	memcpy(b.pass, pass, len);
 	tm_send_async(&b, done, arg);
 }
 
@@ -2021,17 +2067,15 @@ privsep_async_screen_scene(const char *const *names, size_t n,
 
 void
 privsep_async_gpu_approve(const char *addr, uint16_t vendor, uint16_t device,
-    privsep_done_fn done, void *arg)
+    const char *pass, privsep_done_fn done, void *arg)
 {
 	struct helper_gpu_approve	body;
 
-	memset(&body, 0, sizeof(body));
-	if (strlcpy(body.addr, addr, sizeof(body.addr)) >= sizeof(body.addr))
+	if (gpu_approve_body(&body, addr, vendor, device, pass) != 0)
 		PRIVSEP_REFUSE("a name, a path or a password too long");
-	body.vendor = vendor;
-	body.device = device;
 	privsep_async_call(HELPER_OP_GPU_APPROVE, &body, sizeof(body),
 	    NULL, 0, 0, NULL, 0, done, arg);
+	explicit_bzero(&body, sizeof(body));
 }
 
 void

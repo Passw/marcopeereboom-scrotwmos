@@ -193,6 +193,15 @@ hd_roms(void)
 
 static int	hd_record(const struct gpu_rom_rec *);
 
+/* The drive is F9's hand: the password it types, the screen's. */
+static int
+hd_screen_check(const char *pass, int *throttled)
+{
+	(void)pass;
+	*throttled = 0;
+	return (1);
+}
+
 static const struct mon_scrub_ops	hd_ops = {
 	.alert = hd_alert,
 	.say = hd_say,
@@ -201,6 +210,7 @@ static const struct mon_scrub_ops	hd_ops = {
 	.note_drop = hd_note_drop,
 	.record = hd_record,
 	.record_drop = hd_record_drop,
+	.screen_check = hd_screen_check,
 };
 
 /*
@@ -495,7 +505,7 @@ main(void)
 		wait_ms = mon_scrub_tick(&s, box, 0);
 		/*
 		 * The first boot: the GPU held for no record, approved as
-		 * F9's y approves it (mon_scrub_approve); the cycle goes on.
+		 * F9 approves it (mon_scrub_approve); the cycle goes on.
 		 */
 		for (g = 0; !wrote && (strcmp(leg, "first") == 0 || nicleg) &&
 		    s.phase == MON_SCRUB_IDLE && g < box->ng; g++)
@@ -507,7 +517,7 @@ main(void)
 				    box->fn[box->g[g].fi].addr,
 				    (uint16_t)box->fn[box->g[g].fi].vendor,
 				    (uint16_t)box->fn[box->g[g].fi].device,
-				    (uint64_t)time(NULL)));
+				    "typed", (uint64_t)time(NULL)));
 				wrote = 1;
 			}
 		/*
