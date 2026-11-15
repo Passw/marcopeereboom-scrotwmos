@@ -1,0 +1,210 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+
+#
+# swmseed -- a clone's identity from its seed disk, before sshd
+# (swmseed.service; swmtool vm image build bakes it in).  The seed is
+# the vfat (FAT12) file system labelled SWMSEED, a whole disk, found by
+# findfs and mounted read-only:
+#
+#   hostname         the host's name
+#   user             a login: made once, in wheel (sudo)
+#   authorized_keys  that user's, laid at each boot
+#   passhash         that user's password, a bcrypt hash ($2b$), set at
+#                    each boot: the console's login and sudo's; sshd
+#                    takes keys alone
+#   update           boot: dnf -y upgrade once a boot (swmseed-update);
+#                    no, or none: not
+#   id               the clone's: a new one makes new ssh host keys and
+#                    a new /etc/machine-id, then is kept in
+#                    /var/lib/swmseed/id
+#
+# A field that is not well formed is skipped and said; no seed is no
+# work.  Before the seed, each boot, the root grows to its disk's end
+# (grow).  SWMSEED_ROOT is the root it works on: unset at boot, a
+# sandbox in a test, where grow is skipped.
+#
+
+set -u
+
+R=${SWMSEED_ROOT:-}
+RUN=$R/run/swmseed
+MNT=$RUN/mnt
+STATE=$R/var/lib/swmseed
+KEYS_MAX=65536
+
+say() {
+	printf 'swmseed: %s\n' "$*" >&2
+}
+
+# field <name>: the seed's file's first line, CR dropped; "" when none.
+field() {
+	[ -f "$MNT/$1" ] || return 0
+	sed -n '1{s/\r$//;p;}' "$MNT/$1"
+}
+
+# relabel <path>...: SELinux labels, when it has restorecon.
+relabel() {
+	! command -v restorecon >/dev/null || restorecon -R "$@"
+}
+
+# user_home <user>: its home, when in passwd with a uid 1000 or more.
+user_home() {
+	while IFS=: read -r _n _x _uid _gid _g _home _sh; do
+		[ "$_n" = "$1" ] || continue
+		[ "$_uid" -ge 1000 ] 2>/dev/null || return 1
+		printf '%s\n' "$_home"
+		return 0
+	done < "$R/etc/passwd"
+	return 1
+}
+
+# keys <user> <home>: the seed's authorized_keys laid in home's .ssh.
+keys() {
+	_k=$MNT/authorized_keys
+	[ -f "$_k" ] || return 0
+	if [ $(($(wc -c < "$_k"))) -gt "$KEYS_MAX" ]; then
+		say "authorized_keys: too big"
+		return 0
+	fi
+	_d=$R$2/.ssh
+	mkdir -p "$_d" && chmod 0700 "$_d" &&
+	    cp "$_k" "$_d/authorized_keys.new" &&
+	    chmod 0600 "$_d/authorized_keys.new" &&
+	    mv -f "$_d/authorized_keys.new" "$_d/authorized_keys" &&
+	    chown -R "$1:$1" "$_d" || say "authorized_keys: not laid"
+	relabel "$_d"
+}
+
+# pass <user>: the seed's passhash, a bcrypt hash, as user's password.
+pass() {
+	_p=$(field passhash)
+	[ -n "$_p" ] || return 0
+	if ! printf '%s\n' "$_p" |
+	    grep -Eqx '\$2b\$[0-9]{2}\$[./A-Za-z0-9]{53}'; then
+		say "passhash: not a bcrypt hash"
+	elif ! usermod -p "$_p" "$1"; then
+		say "passhash: not set"
+	fi
+}
+
+# grow: the root partition to its disk's end, then its ext4, online:
+# swmtool vm create's disk is larger than the image's.  Each boot,
+# bounded, never fatal; nothing to do once grown.  GPT's backup header
+# goes to the disk's end first, or the partition could not pass the
+# image's.
+grow() {
+	_dev=$(findmnt -nro SOURCE /) && [ -b "$_dev" ] || return 0
+	[ "$(findmnt -nro FSTYPE /)" = ext4 ] || return 0
+	_s=/sys/class/block/${_dev##*/}
+	[ -r "$_s/partition" ] || return 0
+	_n=$(cat "$_s/partition")
+	_d=$(basename "$(readlink -f "$_s/..")")
+	_end=$(($(cat "$_s/start") + $(cat "$_s/size")))
+	if [ $(($(cat "/sys/block/$_d/size") - _end)) -ge 2048 ]; then
+		say "$_dev: to the end of /dev/$_d"
+		timeout 60 sfdisk -q --no-reread --no-tell-kernel \
+		    --relocate gpt-bak-std "/dev/$_d" >/dev/null 2>&1
+		echo ", +" | timeout 60 sfdisk -q --no-reread --no-tell-kernel \
+		    -N "$_n" "/dev/$_d" &&
+		    timeout 60 partx -u -n "$_n" "/dev/$_d" ||
+		    { say "$_dev: not grown"; return 0; }
+	fi
+	timeout 600 resize2fs "$_dev" >/dev/null 2>&1 ||
+	    say "$_dev: resize2fs failed"
+}
+[ -n "$R" ] || grow
+
+udevadm settle --timeout=10 >/dev/null 2>&1 || :
+DEV=$(findfs LABEL=SWMSEED 2>/dev/null)
+if [ -z "$DEV" ]; then
+	say "no seed"
+	exit 0
+fi
+mkdir -p "$MNT" || exit 1
+if ! mount -t vfat -o ro,nodev,nosuid,noexec,umask=077 "$DEV" "$MNT"; then
+	say "seed: not mounted"
+	exit 1
+fi
+trap 'umount "$MNT" 2>/dev/null' EXIT
+
+h=$(field hostname)
+case $h in
+"") ;;
+-*|.*|*[!A-Za-z0-9.-]*)
+	say "hostname: not a name" ;;
+*)
+	if [ ${#h} -gt 253 ]; then
+		say "hostname: too long"
+	else
+		printf '%s\n' "$h" > "$R/etc/hostname"
+		relabel "$R/etc/hostname"
+		[ -n "$R" ] || hostname "$h"
+	fi ;;
+esac
+
+u=$(field user)
+case $u in
+"") ;;
+root|[!a-z_]*|*[!a-z0-9_-]*)
+	say "user: not a name" ;;
+*)
+	if [ ${#u} -gt 32 ]; then
+		say "user: too long"
+	elif ! grep -q "^$u:" "$R/etc/passwd" &&
+	    ! useradd -m -U -G wheel "$u"; then
+		say "user $u: not made"
+	elif ! home=$(user_home "$u"); then
+		say "user $u: a system user"
+	else
+		keys "$u" "$home"
+		pass "$u"
+	fi ;;
+esac
+
+
+rm -f "$RUN/update"
+case $(field update) in
+boot)	: > "$RUN/update" ;;
+""|no)	;;
+*)	say "update: boot or no" ;;
+esac
+
+id=$(field id)
+case $id in
+"") ;;
+*[!A-Za-z0-9-]*)
+	say "id: not an id" ;;
+*)
+	if [ ${#id} -gt 64 ]; then
+		say "id: too long"
+	elif [ "$id" != "$(cat "$STATE/id" 2>/dev/null)" ]; then
+		rm -f "$R"/etc/ssh/ssh_host_*
+		ssh-keygen -A ${R:+-f "$R"} || say "ssh host keys: not made"
+		[ -n "$R" ] || umount /etc/machine-id 2>/dev/null
+		rm -f "$R/etc/machine-id"
+		systemd-machine-id-setup ${R:+--root="$R"} >/dev/null ||
+		    say "machine-id: not made"
+		mkdir -p "$STATE" &&
+		    printf '%s\n' "$id" > "$STATE/id.new" &&
+		    mv -f "$STATE/id.new" "$STATE/id" ||
+		    say "id: not kept"
+		relabel "$R/etc/ssh" "$R/etc/machine-id" "$STATE"
+		say "new id $id"
+	fi ;;
+esac
+exit 0

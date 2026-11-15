@@ -62,7 +62,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_ga
 	$(B)/test_guru_set \
 	$(B)/test_conflex $(B)/test_answer \
 	$(B)/test_plan \
-	$(B)/test_disk $(B)/test_execute $(B)/test_vm_conf $(B)/test_vm_top $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
+	$(B)/test_disk $(B)/test_execute $(B)/test_vm_conf $(B)/test_vm_top $(B)/test_vm_image_fedora $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
 	$(B)/test_media_done $(B)/test_tpm2
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_dom0_floor $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_netfw $(B)/test_net_wifi $(B)/test_mon_wifi $(B)/test_gpu_top $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_qz $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
@@ -293,6 +293,18 @@ $(B)/test_execute: private CFLAGS += -D_GNU_SOURCE
 $(B)/test_vm_conf: ../installer/vm_conf.c ../installer/vm_qmp.c ../installer/vm.h
 $(B)/test_vm_conf: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 $(B)/test_vm_conf: private LDLIBS += -lyaml
+
+# swmtool vm image build fedora-45's pieces (vm_recipe.c), offline;
+# vm_image_fedora/'s files as the installer's make bakes them in (its
+# vm_files.c), and gpgv on the fixtures.
+VM_FILES_C = $(BUILDDIR)/installer/obj/vm_files.c
+$(VM_FILES_C): FORCE
+	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) $(abspath $@)
+$(B)/test_vm_image_fedora: ../installer/vm_recipe.c $(VM_FILES_C) \
+    ../lib/libcompat/rw.c ../installer/vm.h test_vm_image_fedora.keyring \
+    test_vm_image_fedora.sum test_vm_image_fedora.sumbad \
+    test_vm_image_fedora.f45sum
+$(B)/test_vm_image_fedora: private CFLAGS += -D_GNU_SOURCE $(UBSAN) -DTEST_DIR=\"$(CURDIR)\"
 
 # swmtool vm top's numbers and screen (vm_fmt.c) on fake /proc lines and
 # recorded query-blockstats replies (vm_qmp.c), its taps (vm_net.c) on a
@@ -2011,6 +2023,8 @@ SUITES = test_tally \
 	test_execute \
 	test_vm_conf \
 	test_vm_top \
+	test_vm_image_fedora \
+	test_vm_seed_fedora \
 	test_vm_autostart \
 	test_vm_image_void \
 	test_install_guard \
@@ -2328,6 +2342,28 @@ $(OK)/test_execute: $(B)/test_execute | $(OK)
 $(OK)/test_vm_conf: $(B)/test_vm_conf | $(OK)
 	@echo "=== Running swmtool vm's readers (a VM's YAML, QMP's lines) ==="
 	@$(B)/test_vm_conf
+	@echo ""
+	@touch $@
+
+$(OK)/test_vm_image_fedora: $(B)/test_vm_image_fedora | $(OK)
+	@echo "=== Running swmtool vm image build fedora-45's pieces (kickstart, HTTP, CHECKSUM) ==="
+	@$(B)/test_vm_image_fedora
+	@echo ""
+	@touch $@
+
+# swmtool vm image build fedora-45 for real, a clone booted with a seed:
+# opt-in, SWM_VM_IMAGE_LIVE=1 (the network, KVM, about 2 GB); in no suite.
+check-vm-image-fedora-live: $(BUILDDIR)/installer/swmtool
+	@sh test_vm_image_fedora_live.sh $(BUILDDIR)/installer/swmtool
+.PHONY: check-vm-image-fedora-live
+
+# The Fedora image's first-boot script (installer/vm_image_fedora/
+# swmseed.sh) on a sandbox root, its commands fakes; a seed made by
+# mtools, when there.
+$(OK)/test_vm_seed_fedora: test_vm_seed_fedora.sh tally.sh \
+    ../installer/vm_image_fedora/swmseed.sh | $(OK)
+	@echo "=== Running the Fedora image's first-boot script (sandbox root, seed) ==="
+	@sh test_vm_seed_fedora.sh ../installer/vm_image_fedora/swmseed.sh
 	@echo ""
 	@touch $@
 

@@ -30,14 +30,15 @@
  * An image is VM_IMAGES/<image>.qcow2, built once by its builder, 0444,
  * never changed; beside it <image>.sha256, <image>.log, and the OS's
  * fragment, <image>.yaml, when it has one.  build picks the builder by
- * its OS (void: vm_image_void.c); each ends in vm_image_seal, which
- * lays the sum, the fragment and the disk, the log made 0444.  A VM
- * made from it has a sparse qcow2 disk over it, VM_DIR/<name>.qcow2,
- * the vm user's; its seed, VM_DIR/<name>.seed.img; and its YAML: the
- * base options, the image's fragment, the size's (VM_RECIPES_ETC's, else
- * VM_RECIPES's sizes/<size>.yaml), each key of a later one replacing an
- * earlier's, then the disk, the seed, the net and its NIC appended.  A
- * size's disk key is the disk's size, no option of qemu's: taken out.
+ * its OS (void: vm_image_void.c; a recipe, fedora-45:
+ * vm_image_fedora.c); each ends in vm_image_seal, which lays the sum,
+ * the fragment and the disk, the log made 0444.  A VM made from it has
+ * a sparse qcow2 disk over it, VM_DIR/<name>.qcow2, the vm user's; its
+ * seed, VM_DIR/<name>.seed.img; and its YAML: the base options, the
+ * image's fragment, the size's (VM_RECIPES_ETC's, else VM_RECIPES's
+ * sizes/<size>.yaml), each key of a later one replacing an earlier's,
+ * then the disk, the seed, the net and its NIC appended.  A size's disk
+ * key is the disk's size, no option of qemu's: taken out.
  *
  * The seed is a small vfat file system, label SWMSEED, the image's first
  * boot script's to read: hostname, user, authorized_keys, update, id,
@@ -1258,7 +1259,8 @@ static void
 build_usage(void)
 {
 	fprintf(stderr, "usage: swmtool vm image build void [--repo URL] "
-	    "[--dir DIR]\n");
+	    "[--dir DIR]\n"
+	    "       swmtool vm image build fedora-45 [--dir DIR]\n");
 }
 
 int
@@ -1266,6 +1268,8 @@ vm_image_build(int argc, char **argv)
 {
 	if (argc >= 1 && strcmp(argv[0], "void") == 0)
 		return (vm_image_build_void(argc - 1, argv + 1));
+	if (argc >= 1 && vmi_recipe(argv[0]) != NULL)
+		return (vm_image_build_fedora(argc, argv));
 	build_usage();
 	return (2);
 }

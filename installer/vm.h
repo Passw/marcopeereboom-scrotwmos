@@ -215,7 +215,8 @@ int	vm_image_rm(const char *image);
 /*
  * swmtool vm image build <os> [options] (vm_image.c): argv the OS and
  * its options, each OS its builder's; void, vm_image_void.c's, argv
- * its options alone.  0, 1, or 2 (usage).
+ * its options alone; a recipe, vm_image_fedora.c's (below).  0, 1, or
+ * 2 (usage).
  */
 int	vm_image_build(int argc, char **argv);
 int	vm_image_build_void(int argc, char **argv);
@@ -346,6 +347,81 @@ int	vt_key(struct vt_esc *e, unsigned char c, int64_t now);
 /* swmtool vm top: the VMs' rows, a second apart (vm_top.c). */
 int	vm_top(void);
 
+/*
+ * swmtool vm image build <recipe>: a base image, its OS's unattended net
+ * install under a temporary qemu (vm_image_fedora.c) from its recipe
+ * (vm_recipe.c), sealed by vm_image_seal into VM_IMAGES: .log the
+ * install's console, .yaml the qemu options the OS needs past what
+ * swmtool vm create writes.  A VM's boot reads its seed, vm_image.c's
+ * (vm_image_fedora/swmseed.sh).
+ */
+#define VMI_DONE	"swm-image: done"	/* the kickstart's last word */
+
+struct vmi_recipe {
+	const char		*name;		/* the image's: fedora-45 */
+	const char		*release;	/* 45 */
+	const char		*tree;		/* the release's .../x86_64 */
+	const char		*checksum;	/* its signed CHECKSUM, in tree */
+	const char		*iso;		/* the netinst CHECKSUM names */
+	const char		*iso_sha256;	/* pinned, each */
+	const char		*kernel_sha256;	/* os/images/pxeboot/vmlinuz */
+	const char		*initrd_sha256;	/* .../initrd.img */
+	const unsigned char	*keyring;	/* gpgv's: the release's key */
+	const size_t		*keyring_len;
+	const unsigned char	*key_asc;	/* the same key, armored: rpm's */
+	const size_t		*key_asc_len;
+	const char		*size;		/* the disk's, qemu-img's */
+};
+
+/* vm_image_fedora/'s files, baked in (installer/Makefile's vm_files.c). */
+extern const unsigned char	vmi_swmseed_sh[], vmi_swmseed_service[],
+				vmi_swmseed_update_service[],
+				vmi_fedora_45_gpg[], vmi_fedora_45_asc[];
+extern const size_t		vmi_swmseed_sh_len, vmi_swmseed_service_len,
+				vmi_swmseed_update_service_len,
+				vmi_fedora_45_gpg_len, vmi_fedora_45_asc_len;
+
+/* name's recipe, or NULL. */
+const struct vmi_recipe	*vmi_recipe(const char *name);
+
+/* r's kickstart, its length in *len: malloc'd, or NULL. */
+char	*vmi_ks(const struct vmi_recipe *r, size_t *len);
+
+/* r's YAML fragment, malloc'd, or NULL. */
+char	*vmi_yaml(const struct vmi_recipe *r);
+
+/*
+ * One HTTP request read from in, VMI_REQ_MAX bytes and ms at most: a GET
+ * of /<file's base name> answered on out with file, anything else 404.
+ * 0 served, 1 404, -1 a write failed.
+ */
+int	vmi_serve(int in, int out, const char *file, int ms);
+
+/*
+ * A CHECKSUM's text, len bytes: name's one "SHA256 (name) = <hex>" line's
+ * hex in hex.  0, or -1: none, two, or not hex.
+ */
+int	vmi_sum(const char *buf, size_t len, const char *name,
+	    char hex[SHA256_HEX]);
+
+/*
+ * sumfile checked by gpgv against keyring (GNUPGHOME home), its signed
+ * text read for name's sha256 (vmi_sum).  0, or -1 with why in err.
+ */
+int	vmi_signed_sum(const char *gpgv, const char *keyring,
+	    const char *sumfile, const char *home, const char *name,
+	    char hex[SHA256_HEX], char *err, size_t errlen);
+
+/*
+ * swmtool vm image build <recipe> [--dir DIR] (vm_image_fedora.c), argv
+ * the recipe and its options; swmtool vm image serve <file>, guestfwd's
+ * command (vmi_serve).  0, 1, or 2 (usage).
+ */
+int	vm_image_build_fedora(int argc, char **argv);
+int	vm_image_serve(const char *file);
+
+/* This process the vm user's, for good (vm.c).  0, or -1 said. */
+int	vm_become(uid_t uid, gid_t gid);
 
 int	cmd_vm(int argc, char **argv);
 /* swmtool lan0-link: byol's lan0 follows its NIC's carrier (lan0_link.c). */

@@ -33,6 +33,7 @@
  *   swmtool vm pass <name>		its password
  *   swmtool vm image list | rm <image>	the base images
  *   swmtool vm image build <os> ...	a base image (vm_image.c)
+ *   swmtool vm image serve <file>	guestfwd's, a build's kickstart
  *
  * A VM is VM_DIR/<name>.yaml (vm_conf.c).  Its service, /etc/sv/vm-<name>,
  * runs `swmtool vm run <name>`, which reads the YAML, makes VM_RUN/<name>
@@ -112,7 +113,8 @@ vm_usage(void)
 	    "       swmtool vm rm <name> [-k]\n"
 	    "       swmtool vm pass <name>\n"
 	    "       swmtool vm image list | rm <image>\n"
-	    "       swmtool vm image build void [--repo URL] [--dir DIR]\n");
+	    "       swmtool vm image build void [--repo URL] [--dir DIR]\n"
+	    "       swmtool vm image build fedora-45 [--dir DIR]\n");
 }
 
 /* The paths of name's: its YAML, run dir, services and their links. */
@@ -1183,6 +1185,21 @@ vm_enable(const char *name, int on)
 	return (0);
 }
 
+int
+vm_become(uid_t uid, gid_t gid)
+{
+	if (initgroups(VM_USER, gid) != 0 || setgid(gid) != 0 ||
+	    setuid(uid) != 0) {
+		warn("user " VM_USER);
+		return (-1);
+	}
+	if (setuid(0) == 0) {
+		warnx("user " VM_USER ": root again");
+		return (-1);
+	}
+	return (0);
+}
+
 /*
  * runit's run: the YAML read, VM_RUN/<name> the vm user's, then qemu
  * exec'd as that user, in VM_DIR (a disk's path may be its own).
@@ -1216,15 +1233,8 @@ vm_run(const char *name, int temp)
 		warn(VM_DIR);
 		return (1);
 	}
-	if (initgroups(VM_USER, gid) != 0 || setgid(gid) != 0 ||
-	    setuid(uid) != 0) {
-		warn("user " VM_USER);
+	if (vm_become(uid, gid) != 0)
 		return (1);
-	}
-	if (setuid(0) == 0) {
-		warnx("user " VM_USER ": root again");
-		return (1);
-	}
 	execvp(a.v[0], a.v);
 	warn("%s", a.v[0]);
 	return (1);
@@ -1293,6 +1303,9 @@ cmd_vm(int argc, char **argv)
 	if (strcmp(cmd, "image") == 0 && argc >= 1 &&
 	    strcmp(argv[0], "build") == 0)
 		return (vm_image_build(argc - 1, argv + 1));
+	if (strcmp(cmd, "image") == 0 && argc == 2 &&
+	    strcmp(argv[0], "serve") == 0)
+		return (vm_image_serve(argv[1]));
 	if (strcmp(cmd, "create") == 0 && argc >= 3)
 		return (vm_create_args(argc, argv));
 	if (strcmp(cmd, "clone") == 0 && argc == 2) {

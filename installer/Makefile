@@ -70,12 +70,14 @@ PROGDIR = $(patsubst %/,%,$(dir $(PROG)))
 # images and the VMs made from them; vm_top.c is swmtool vm
 # top, its sizes humanize_number(3)'s, libcompat's copy of libbsd's.
 # vm_image_void.c is swmtool vm image build void, a Void base image.
+# vm_image_fedora.c is swmtool vm image build fedora-45, its recipes,
+# kickstart and pieces vm_recipe.c, vm_image_fedora/'s files baked in.
 # lan0_link.c is swmtool lan0-link, byol's lan0 after its NIC's carrier,
 # over net_nl.c's rtnetlink.  The closefrom and timingsafe_bcmp shims are
 # compiled in as source (empty where libc has closefrom) rather than
 # linking the libcompat archive, as are dom0_fstab.c, session_caps.c
 # and dmcrypt.c rather than the libsession archive.
-SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c preboot.c tpm.c provision.c appliance.c fill.c kernels.c firmware.c upgrade.c release.c vm.c vm_conf.c vm_image.c vm_image_void.c vm_qmp.c vm_top.c vm_fmt.c vm_net.c lan0_link.c ../lib/libdigest/sha256.c ../lib/libtpm/tpm2.c ../lib/libsignify/verify.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c ../lib/libcompat/humanize_number.c ../lib/libcompat/closefrom.c ../lib/libcompat/timingsafe.c ../lib/libcompat/rw.c ../lib/libsession/beneath.c ../lib/libsession/session_rw.c ../lib/libsession/kernel_blob.c ../lib/libsession/dmcrypt.c ../lib/libsession/dom0_fstab.c ../lib/libsession/session_caps.c ../lib/libsession/gpu.c ../lib/libsession/vfio_place.c ../lib/libsession/gpu_rom.c ../lib/libsession/sysfs.c ../lib/libsession/mon_points.c ../lib/libsession/backup_vm.c ../lib/libsession/mon_place.c ../lib/libsession/seccomp.c ../lib/libsession/mon_tm.c ../lib/libsession/net_nl.c
+SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c preboot.c tpm.c provision.c appliance.c fill.c kernels.c firmware.c upgrade.c release.c vm.c vm_conf.c vm_image.c vm_image_void.c vm_image_fedora.c vm_recipe.c vm_qmp.c vm_top.c vm_fmt.c vm_net.c lan0_link.c ../lib/libdigest/sha256.c ../lib/libtpm/tpm2.c ../lib/libsignify/verify.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c ../lib/libcompat/humanize_number.c ../lib/libcompat/closefrom.c ../lib/libcompat/timingsafe.c ../lib/libcompat/rw.c ../lib/libsession/beneath.c ../lib/libsession/session_rw.c ../lib/libsession/kernel_blob.c ../lib/libsession/dmcrypt.c ../lib/libsession/dom0_fstab.c ../lib/libsession/session_caps.c ../lib/libsession/gpu.c ../lib/libsession/vfio_place.c ../lib/libsession/gpu_rom.c ../lib/libsession/sysfs.c ../lib/libsession/mon_points.c ../lib/libsession/backup_vm.c ../lib/libsession/mon_place.c ../lib/libsession/seccomp.c ../lib/libsession/mon_tm.c ../lib/libsession/net_nl.c
 
 # libkeys: the keys.wrap / keys_data_key hierarchy provision.c derives the
 # world master and image volume keys from.  Its own Makefile builds the
@@ -112,7 +114,7 @@ all: $(PROG)
 OBJDIR = $(B)/obj
 COMMON_SRCS = $(filter-out appliance.c,$(SRCS))
 COMMON_OBJS = $(addprefix $(OBJDIR)/,$(notdir $(COMMON_SRCS:.c=.o))) \
-	$(SIG_OBJS)
+	$(SIG_OBJS) $(OBJDIR)/vm_files.o
 APP_OBJ = $(PROG).appliance.o
 FWMAP_OBJ = $(PROG).fwmap.o
 vpath %.c ../lib/libswm ../lib/libcompat ../lib/libsession ../lib/libdigest \
@@ -136,6 +138,25 @@ $(OBJDIR)/sig_%.o: $(SIGDIR)/%.c FORCE | $(OBJDIR)
 
 $(OBJDIR):
 	mkdir -p $@
+
+# vm_image_fedora/'s files as C arrays, vmi_<name> and vmi_<name>_len (vm.h):
+# the seed script and units the kickstart lays, the key gpgv checks a
+# release's CHECKSUM with and rpm checks its packages with.  Written
+# under a name of its own, then moved: regress's makes share OBJDIR.
+VM_FILES = vm_image_fedora/swmseed.sh vm_image_fedora/swmseed.service \
+	vm_image_fedora/swmseed-update.service vm_image_fedora/fedora-45.gpg \
+	vm_image_fedora/fedora-45.asc
+$(OBJDIR)/vm_files.c: $(VM_FILES) | $(OBJDIR)
+	@t=$@.$$$$; trap "rm -f $$t" EXIT; \
+	{ echo '#include "installer/vm.h"'; for f in $(VM_FILES); do \
+		n=$$(basename $$f | tr -c 'A-Za-z0-9\n' _); \
+		echo "const unsigned char vmi_$$n[] = {"; \
+		od -An -v -tx1 $$f | sed 's/\([0-9a-f][0-9a-f]\)/0x\1,/g'; \
+		echo "};"; \
+		echo "const size_t vmi_$${n}_len = sizeof(vmi_$$n);"; \
+	done; } > $$t && mv -f $$t $@
+$(OBJDIR)/vm_files.o: $(OBJDIR)/vm_files.c FORCE
+	$(call if_changed,cc)
 
 # The device table firmware.c picks by (firmware.h), from the host
 # kernel's build and the net VM kernel's the caller names (FWMAP_KOBJ,

@@ -1,0 +1,15 @@
+# The seed's update=boot: dnf -y upgrade once a boot, bounded; started,
+# not waited for: boot goes on without it.
+[Unit]
+Description=Seed: dnf upgrade
+Wants=network-online.target
+After=network-online.target swmseed.service
+ConditionPathExists=/run/swmseed/update
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/timeout 1800 /usr/bin/dnf -y upgrade
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

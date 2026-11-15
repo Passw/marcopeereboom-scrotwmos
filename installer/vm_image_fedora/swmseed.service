@@ -1,0 +1,14 @@
+# The clone's identity from its seed disk, before sshd (swmseed).
+[Unit]
+Description=Seed: hostname, user, keys
+After=local-fs.target
+Before=sshd.service sshd-keygen.target systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/swmseed
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target
