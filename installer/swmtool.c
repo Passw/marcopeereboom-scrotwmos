@@ -815,6 +815,8 @@ help(void)
 	    "  update-root USER          USER's packages alone\n"
 	    "  vm list|start|stop NAME   byol: its VMs, qemu under runit\n"
 	    "  vm top                    byol: its VMs, a row each, live\n"
+	    "  lan0-link                 byol's service: lan0 follows its "
+	    "NIC's carrier\n"
 	    "Most take --passwords FILE, --esp DEV and --repo URL; "
 	    "man swmtool: examples.\n");
 }
@@ -901,6 +903,8 @@ main(int argc, char **argv)
 		return (cmd_world(argc - 1, argv + 1));
 	if (strcmp(argv[1], "vm") == 0)
 		return (cmd_vm(argc - 1, argv + 1));
+	if (strcmp(argv[1], "lan0-link") == 0)
+		return (cmd_lan0_link(argc - 1, argv + 1));
 
 	usage();
 	return (2);

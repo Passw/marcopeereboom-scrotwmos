@@ -213,8 +213,8 @@ link_stats(struct nl_link *l, const void *p, size_t n)
  * ETH_ALEN, zeros otherwise (the kernel omits IFLA_PERM_ADDRESS when it
  * has none).  0, or -1 when h is no link.
  */
-static int
-link_parse(const struct nlmsghdr *h, struct nl_link *l)
+int
+nl_link_parse(const struct nlmsghdr *h, struct nl_link *l)
 {
 	const struct ifinfomsg	*ifi;
 	const struct rtattr	*a;
@@ -309,7 +309,7 @@ link_ask(struct nlbuf *b, struct nl_link *l)
 				done = 1;
 				break;
 			}
-			got = link_parse(h, l);
+			got = nl_link_parse(h, l);
 			done = 1;
 			break;
 		}
@@ -405,6 +405,28 @@ nl_link_move(int fd, int index, int ns, const char *name)
 	    sizeof(ifi));
 	nl_attr(b, IFLA_NET_NS_FD, &ns, sizeof(ns));
 	nl_attr_str(b, IFLA_IFNAME, name);
+	nl_msg_end(b);
+	rv = nl_talk(fd, b, 1);
+	free(b);
+	return (rv);
+}
+
+int
+nl_link_up(int fd, int index, int up)
+{
+	struct nlbuf		*b;
+	struct ifinfomsg	 ifi;
+	int			 rv;
+
+	if ((b = calloc(1, sizeof(*b))) == NULL)
+		return (-1);
+	memset(&ifi, 0, sizeof(ifi));
+	ifi.ifi_family = AF_UNSPEC;
+	ifi.ifi_index = index;
+	ifi.ifi_flags = up ? IFF_UP : 0;
+	ifi.ifi_change = IFF_UP;
+	nl_msg(b, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK, 1, &ifi,
+	    sizeof(ifi));
 	nl_msg_end(b);
 	rv = nl_talk(fd, b, 1);
 	free(b);

@@ -28,6 +28,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct nlmsghdr;
+
 /* Above ensure's batch, and above a lease's with NAT_HOST_LANS subnets. */
 #define NLBUF_MAX	16384
 
@@ -105,11 +107,18 @@ struct nl_link {
 
 /* One link, by index, or by name when index is 0: 0, or -1 (none). */
 int	 nl_link_get(const char *name, int index, struct nl_link *l);
+/*
+ * One RTM_NEWLINK message h, as a dump or the link group sends it, into
+ * l: 0, or -1 when h is no link.
+ */
+int	 nl_link_parse(const struct nlmsghdr *h, struct nl_link *l);
 
 /*
  * Link index moved into the netns ns, named name there, over the rtnetlink
  * socket fd (RTM_NEWLINK): 0, or -1.
  */
 int	 nl_link_move(int fd, int index, int ns, const char *name);
+/* Link index up, or down, over the rtnetlink socket fd: 0, or -1. */
+int	 nl_link_up(int fd, int index, int up);
 
 #endif

@@ -259,5 +259,7 @@ int	vt_key(struct vt_esc *e, unsigned char c, int64_t now);
 int	vm_top(void);
 
 int	cmd_vm(int argc, char **argv);
+/* swmtool lan0-link: byol's lan0 follows its NIC's carrier (lan0_link.c). */
+int	cmd_lan0_link(int argc, char **argv);
 
 #endif /* SWMTOOL_VM_H */

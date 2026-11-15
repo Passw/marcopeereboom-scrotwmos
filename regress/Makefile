@@ -688,6 +688,11 @@ $(B)/net_dhcp_run: private cmd_cc = $(CC) $(CFLAGS) -DSWM_DOM0_DHCP $(LDFLAGS) -
 $(B)/net_dhcp_run: net_dhcp_run.c ../lib/libsession/net_dhcp.c ../lib/libsession/net_dhcp.h $(LIBSESSION) $(LIBCOMPAT) FORCE | $(B)
 	$(call if_changed,cc)
 
+# A VM's tap with its fd held open, as qemu's (test_byol_lan0).
+$(B)/tap_hold: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ tap_hold.c
+$(B)/tap_hold: tap_hold.c FORCE | $(B)
+	$(call if_changed,cc)
+
 $(B)/dhcp_serve: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ dhcp_serve.c
 $(B)/dhcp_serve: dhcp_serve.c FORCE | $(B)
 	$(call if_changed,cc)
@@ -3605,7 +3610,7 @@ $(ROOT_OK)/test_byol_dhcp: $(B)/runbox test_byol_dhcp.sh tally.sh $(B)/dhcp_serv
 	@echo ""
 	@touch $@
 
-$(ROOT_OK)/test_byol_lan0: $(B)/runbox test_byol_lan0.sh tally.sh $(B)/dhcp_serve \
+$(ROOT_OK)/test_byol_lan0: $(B)/runbox test_byol_lan0.sh tally.sh $(B)/dhcp_serve $(B)/tap_hold \
     $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
 	@echo "=== Running byol's bridge lan0 (fill byol-lan0, its dhcpcd conf) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_byol_lan0.sh $(B)

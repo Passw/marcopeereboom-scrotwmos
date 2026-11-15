@@ -1189,21 +1189,33 @@ byol_tpm(int rootfd)
  *
  * A box the install found on a wired uplink (swmtool fill byol-lan0) has
  * its MAC in the service's lan0: that NIC goes in the bridge lan0, which
- * takes its MAC, so its lease stays its own, and dhcpcd runs on lan0
- * alone; the VMs' taps join lan0 (/etc/qemu/bridge.conf).  Void's run
- * sources the conf in the service's directory, at each start: lan0 is
- * made once, the NIC found by its MAC whatever this kernel names it.
- * dhcpcd is told lan0 only when lan0 is a bridge, up, with the NIC in
- * it; else (no NIC of that MAC, a bridge that cannot be made) the NIC
- * leaves it and dhcpcd runs on every link as before: the box keeps its
- * network, its VMs have no lan0.
+ * takes its MAC, so its lease stays its own; the VMs' taps join lan0
+ * (/etc/qemu/bridge.conf).  Void's run sources the conf in the service's
+ * directory, at each start: lan0 is made once, the NIC found by its MAC
+ * whatever this kernel names it.  dhcpcd runs on lan0 and on each real
+ * NIC (a link with a device, /sys/class/net/<if>/device), Wi-Fi too, but
+ * the NIC in lan0: its -z (allowinterfaces) list, made here at each
+ * start, so no user's bridge, tun or wg link gets dhcpcd.  -Z
+ * (denyinterfaces) keeps the NIC in lan0 and the VMs' taps
+ * (qemu-bridge-helper's tapN) out.  Void's run expands OPTS unquoted in
+ * the service's directory, so the conf turns globbing off (set -f) for
+ * tap*.  A NIC that comes after the start (a USB Wi-Fi) is on the list
+ * at dhcpcd's next start.  A bridge has carrier while any port has: a
+ * VM's tap would keep lan0's lease and route with the cable out, so
+ * lan0 follows its NIC's carrier (byol_lan0_link) and dhcpcd drops
+ * lan0's lease when the NIC has none; Wi-Fi's route wins.  The list is
+ * made only when lan0 is a bridge with the NIC in it, up or held down
+ * for no carrier; else (no NIC of that MAC, a bridge that cannot be
+ * made) the NIC leaves it and dhcpcd runs on every link as before: the
+ * box keeps its network, its VMs have no lan0.
  */
 static const char	byol_dhcpcd_conf[] = "# scrotwmos: no ARP probe, "
     "no start delay.\n"
     "OPTS='-M -q -A --nodelay'\n"
     "# The wired uplink the install found (its MAC in lan0), in the bridge\n"
-    "# lan0 for the VMs (/etc/qemu/bridge.conf); dhcpcd on lan0 alone when\n"
-    "# lan0 is up with the NIC in it, else on every link.\n"
+    "# lan0 for the VMs (/etc/qemu/bridge.conf).  dhcpcd on every link;\n"
+    "# with the NIC in lan0, on lan0 and the real NICs, not that NIC or\n"
+    "# taps.\n"
     "if read -r mac < lan0 2>/dev/null; then\n"
     "\tnic=\n"
     "\tfor d in /sys/class/net/*; do\n"
@@ -1217,14 +1229,48 @@ static const char	byol_dhcpcd_conf[] = "# scrotwmos: no ARP probe, "
     "\t\tip link set \"$nic\" master lan0 up\n"
     "\t\tip link set lan0 up\n"
     "\t\tfl=$(cat /sys/class/net/lan0/flags 2>/dev/null)\n"
+    "\t\tca=$(cat \"/sys/class/net/$nic/carrier\" 2>/dev/null)\n"
     "\t\tif [ -d \"/sys/class/net/lan0/brif/$nic\" ] &&\n"
-    "\t\t    [ \"${fl%[13579bdf]}\" != \"$fl\" ]; then\n"
-    "\t\t\tOPTS=\"$OPTS lan0\"\n"
+    "\t\t    { [ \"${fl%[13579bdf]}\" != \"$fl\" ] ||\n"
+    "\t\t    [ \"$ca\" != 1 ]; }; then\n"
+    "\t\t\tal=lan0\n"
+    "\t\t\tfor d in /sys/class/net/*; do\n"
+    "\t\t\t\t[ -e \"$d/device\" ] && [ \"${d##*/}\" != \"$nic\" ] &&\n"
+    "\t\t\t\t    al=\"$al,${d##*/}\"\n"
+    "\t\t\tdone\n"
+    "\t\t\tset -f\n"
+    "\t\t\tOPTS=\"$OPTS -z $al -Z $nic,tap*\"\n"
     "\t\telse\n"
     "\t\t\tip link set \"$nic\" nomaster 2>/dev/null\n"
     "\t\tfi\n"
     "\tfi\n"
     "fi\n";
+
+/*
+ * byol's lan0 after its NIC's carrier (swmtool lan0-link, lan0_link.c):
+ * a VM's open tap keeps the bridge's carrier with the cable out, and
+ * with it dhcpcd's lease and route on lan0.  Always on: no lan0, it
+ * does nothing; runit starts it again if it dies.
+ */
+static const char	byol_lan0_link_run[] = "#!/bin/sh\n"
+    "exec 2>&1\n"
+    "exec /usr/local/bin/swmtool lan0-link\n";
+
+static int
+byol_lan0_link(int rootfd)
+{
+	int	d, rc;
+
+	if (dirs_in(rootfd, "etc/sv/lan0-link") != 0 ||
+	    (d = dir_in(rootfd, "etc/sv/lan0-link")) < 0) {
+		warn("etc/sv/lan0-link in the image");
+		return (-1);
+	}
+	rc = fill_file_at(d, "run", byol_lan0_link_run,
+	    strlen(byol_lan0_link_run), 0755);
+	(void)close(d);
+	return (rc);
+}
 
 /* byol's sudoers.d/wheel: the login user is in wheel. */
 static const char	byol_sudoers[] = "%wheel ALL=(ALL:ALL) ALL\n";
@@ -1381,13 +1427,15 @@ byol_scripts(int rootfd, const char *user, const char *keyboard)
 	    strlen(byol_dhcpcd_conf), 0644);
 	(void)close(d);
 	if (rc != 0 || (rc = byol_lock(rootfd)) != 0 ||
-	    (rc = byol_tpm(rootfd)) != 0)
+	    (rc = byol_tpm(rootfd)) != 0 ||
+	    (rc = byol_lan0_link(rootfd)) != 0)
 		goto out;
 	/*
 	 * The services: the compositor, dhcpcd (byol is on the host's DHCP;
 	 * base-system carries it and its service), openntpd and acpid (their
 	 * packages, in byol_base; acpid's handler powers off on the power
-	 * button), the TPM's seal (byol_tpm_seal).  VT 2 is the
+	 * button), the TPM's seal (byol_tpm_seal), lan0 after its NIC's
+	 * carrier (byol_lan0_link_run).  VT 2 is the
 	 * compositor's: its getty goes, the others stay, for the users.  Its
 	 * down file keeps it gone: runit-void's post-install links
 	 * agetty-tty1..4 again at every reconfigure, but for one that has it.
@@ -1401,7 +1449,9 @@ byol_scripts(int rootfd, const char *user, const char *keyboard)
 	    link_in(rootfd, "etc/runit/runsvdir/default", "acpid",
 	    "/etc/sv/acpid") != 0 ||
 	    link_in(rootfd, "etc/runit/runsvdir/default", "swm-tpm-seal",
-	    "/etc/sv/swm-tpm-seal") != 0)
+	    "/etc/sv/swm-tpm-seal") != 0 ||
+	    link_in(rootfd, "etc/runit/runsvdir/default", "lan0-link",
+	    "/etc/sv/lan0-link") != 0)
 		goto out;
 	if (dirs_in(rootfd, "etc/sv/agetty-tty2") != 0 ||
 	    (d = dir_in(rootfd, "etc/sv/agetty-tty2")) < 0) {
