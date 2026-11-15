@@ -1997,6 +1997,7 @@ SUITES = test_tally \
 	test_execute \
 	test_vm_conf \
 	test_vm_top \
+	test_vm_autostart \
 	test_install_guard \
 	test_release_sign \
 	test_world_repo \
@@ -2317,6 +2318,15 @@ $(OK)/test_vm_conf: $(B)/test_vm_conf | $(OK)
 $(OK)/test_vm_top: $(B)/test_vm_top test_vm_top.blockstats test_vm_top.screen | $(OK)
 	@echo "=== Running swmtool vm top's numbers and screen (fake /proc, blockstats) ==="
 	@$(B)/test_vm_top
+	@echo ""
+	@touch $@
+
+# swmtool vm list's boot column: services laid by hand, list read, in a
+# user and mount namespace of its own.
+$(OK)/test_vm_autostart: test_vm_autostart.sh tally.sh \
+    $(BUILDDIR)/installer/swmtool | $(OK)
+	@echo "=== Running swmtool vm list's boot column (enable, disable, temp) ==="
+	@sh test_vm_autostart.sh $(BUILDDIR)/installer/swmtool
 	@echo ""
 	@touch $@
 

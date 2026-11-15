@@ -55,9 +55,10 @@
 #   runit      fill's 06-vm.sh, as the box's stage 3 runs it: control/t's
 #	       QMP system_powerdown, the guest's power button, qemu ended
 #	       by it, no TERM; down
-#   enable     enable: no down file, nothing started; a fresh runsvdir, as
-#	       a boot: t1 enabled starts, t2 enabled then disabled does
-#	       not; disable: down again; a YAML with snapshot refused
+#   enable     enable: no down file, nothing started, list's boot on; a
+#	       fresh runsvdir, as a boot: t1 enabled starts, t2 enabled
+#	       then disabled does not, boot off; disable: down again; a
+#	       YAML with snapshot refused
 #
 # usage: sh test_vm_boot.sh [builddir]  (root)
 
@@ -438,7 +439,8 @@ else
 fi
 if awk -v p="${PID:-x}" '$1 == "t1" && $2 == "up" && $3 == p &&
     $4 ~ /^[0-9]+s$/ { ok = 1 } END { exit !ok }' "$W/list1.out" &&
-    head -1 "$W/list1.out" | grep -q '^name  *state  *pid  *uptime$'; then
+    head -1 "$W/list1.out" |
+    grep -q '^name  *state  *pid  *uptime  *boot$'; then
 	pass "list: t1 up, its pid, an uptime"
 else
 	cat "$W/list1.out"
@@ -638,9 +640,10 @@ fi
 # enable, disable
 if [ "${ENABLE:-}" = 0 ] && [ "${NODOWN:-}" = yes ] &&
     grep -qx "t1: autostart on" "$W/enable.out" &&
-    awk '$1 == "t1" && $2 == "down" { ok = 1 } END { exit !ok }' \
+    awk '$1 == "t1" && $2 == "down" && $5 == "on" { ok = 1 }
+    END { exit !ok }' \
     "$W/list5.out"; then
-	pass "enable: no down file, nothing started"
+	pass "enable: no down file, nothing started; list says boot on"
 else
 	cat "$W/enable.out" "$W/list5.out"
 	fail "enable: ${ENABLE:-?}"
@@ -649,9 +652,10 @@ if [ "${T2LAID:-}" = yes ] && [ "${READY6:-}" = yes ] &&
     awk '$1 == "t1" && $2 == "down" { a = 1 } $1 == "t2" && $2 == "down" { b = 1 }
     END { exit !(a && b) }' "$W/list7.out" &&
     awk '$1 == "t1" && $2 == "up" && $3 ~ /^[0-9]+$/ { a = 1 }
-    $1 == "t2" && $2 == "down" { b = 1 } END { exit !(a && b) }' \
+    $1 == "t2" && $2 == "down" && $5 == "off" { b = 1 }
+    END { exit !(a && b) }' \
     "$W/list8.out" && [ "${T2NONE:-}" = yes ]; then
-	pass "enable: a fresh runsvdir (a boot) starts t1, not the disabled t2"
+	pass "enable: a boot starts t1, not the disabled t2 (boot off)"
 else
 	cat "$W/enable2.out" "$W/list7.out" "$W/list8.out"
 	fail "enable: a boot: t1 ${READY6:-not} up, t2 laid ${T2LAID:-no}, run dir ${T2NONE:-there}"

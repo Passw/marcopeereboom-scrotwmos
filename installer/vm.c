@@ -20,7 +20,7 @@
  *   swmtool vm start [--temp] <name>	run it (a temporary VM: -snapshot)
  *   swmtool vm stop <name>		QMP system_powerdown, then a kill
  *   swmtool vm restart <name>		stop, start
- *   swmtool vm list			name, state, pid, uptime
+ *   swmtool vm list			name, state, pid, uptime, boot
  *   swmtool vm top			each VM's row, a second apart (vm_top.c)
  *   swmtool vm console <name>		its console on this terminal
  *   swmtool vm enable|disable <name>	autostart at boot, or not
@@ -126,6 +126,19 @@ static void
 p_link(char *b, size_t n, const char *name, int temp)
 {
 	(void)snprintf(b, n, VM_SERVICE "/vm-%s%s", name, temp ? ".temp" : "");
+}
+
+/*
+ * name's down file, in its service (temp: its temporary one): sv_down
+ * lays it, enable takes it, list reads it.
+ */
+static void
+p_down(char *b, size_t n, const char *name, int temp)
+{
+	char	dir[VM_PATH];
+
+	p_svdir(dir, sizeof(dir), name, temp);
+	(void)snprintf(b, n, "%s/down", dir);
 }
 
 /* name's YAML, read whole into *buf (malloc'd).  0, or -1 said. */
@@ -366,6 +379,18 @@ sv_file(const char *dir, const char *name, const char *words, mode_t mode)
 	return (0);
 }
 
+/* name's down file laid, at p_down's path (temp: its temporary one's). */
+static int
+sv_down(const char *name, int temp)
+{
+	char	down[PATH_MAX], *base;
+
+	p_down(down, sizeof(down), name, temp);
+	base = strrchr(down, '/');
+	*base++ = '\0';
+	return (sv_file(down, base, "", 0644));
+}
+
 /*
  * name's service laid (temp: its temporary one): its run, the installed
  * swmtool's `vm run` (VM_SWMTOOL, root's own, never the path of the one
@@ -405,7 +430,7 @@ sv_lay(const char *name, int temp)
 	if (sv_file(dir, "run", run, 0755) != 0 ||
 	    sv_file(ctl, "t", term, 0755) != 0 ||
 	    (temp && (sv_file(dir, "finish", fin, 0755) != 0 ||
-	    sv_file(dir, "down", "", 0644) != 0)))
+	    sv_down(name, temp) != 0)))
 		goto out;
 	rc = 0;
 out:
@@ -416,17 +441,20 @@ out:
 }
 
 /*
- * The service at dir held by runit: linked in /var/service, a down file
- * first when it is new (a link alone would start it), and waited for.
- * 0, or -1 said.
+ * name's service (temp: its temporary one) held by runit: linked in
+ * /var/service, a down file first when it is new (a link alone would
+ * start it), and waited for.  0, or -1 said.
  */
 static int
-sv_link(const char *dir, const char *link)
+sv_link(const char *name, int temp)
 {
 	struct stat	sb;
+	char		dir[VM_PATH], link[VM_PATH];
 
+	p_svdir(dir, sizeof(dir), name, temp);
+	p_link(link, sizeof(link), name, temp);
 	if (lstat(link, &sb) != 0) {
-		if (sv_file(dir, "down", "", 0644) != 0)
+		if (sv_down(name, temp) != 0)
 			return (-1);
 		if (symlink(dir, link) != 0) {
 			warn("%s", link);
@@ -655,7 +683,7 @@ vm_start(const char *name, int temp)
 		warnx("%s: its last runsv holds on", dir);
 		return (1);
 	}
-	if (sv_lay(name, temp) != 0 || sv_link(dir, link) != 0 ||
+	if (sv_lay(name, temp) != 0 || sv_link(name, temp) != 0 ||
 	    sv_ctl(link, temp ? 'o' : 'u') != 0)
 		return (1);
 	if ((q = malloc(sizeof(*q))) == NULL) {
@@ -852,6 +880,27 @@ vm_state(const char *name, pid_t *pid, time_t *since)
 	return (temp ? VM_TEMP : VM_UP);
 }
 
+/*
+ * Does name start with the box, as vm_enable and its disable leave it:
+ * its service linked in /var/service, no down file?  "on", "off" (the
+ * down file), "-" (not linked: never enabled, or a --temp run's alone)
+ * or "?" when this user cannot read them.
+ */
+static const char *
+vm_boot(const char *name)
+{
+	struct stat	sb;
+	char		link[VM_PATH], down[PATH_MAX];
+
+	p_link(link, sizeof(link), name, 0);
+	if (stat(link, &sb) != 0)
+		return (errno == ENOENT || errno == ENOTDIR ? "-" : "?");
+	p_down(down, sizeof(down), name, 0);
+	if (lstat(down, &sb) == 0)
+		return ("off");
+	return (errno == ENOENT ? "on" : "?");
+}
+
 static int
 vm_list(void)
 {
@@ -865,8 +914,8 @@ vm_list(void)
 
 	if ((n = vm_scan(&names)) < 0)
 		return (1);
-	printf("%-*s %-5s %-8s %s\n", VM_NAME_MAX / 2, "name", "state", "pid",
-	    "uptime");
+	printf("%-*s %-5s %-8s %-7s %s\n", VM_NAME_MAX / 2, "name", "state",
+	    "pid", "uptime", "boot");
 	for (i = 0; i < n; i++) {
 		if ((st = vm_state(names[i].s, &p, &since)) == VM_UP ||
 		    st == VM_TEMP) {
@@ -876,9 +925,10 @@ vm_list(void)
 			(void)strlcpy(pid, "-", sizeof(pid));
 			(void)strlcpy(up, "-", sizeof(up));
 		}
-		printf("%-*s %-5s %-8s %s\n", VM_NAME_MAX / 2, names[i].s,
+		printf("%-*s %-5s %-8s %-7s %s\n", VM_NAME_MAX / 2, names[i].s,
 		    st == VM_DOWN ? "down" : st == VM_TEMP ? "temp" :
-		    st == VM_UNKNOWN ? "?" : "up", pid, up);
+		    st == VM_UNKNOWN ? "?" : "up", pid, up,
+		    vm_boot(names[i].s));
 	}
 	free(names);
 	/* No bridge: a Wi-Fi uplink, which a bridge cannot take. */
@@ -1053,18 +1103,16 @@ static int
 vm_enable(const char *name, int on)
 {
 	struct vm_argv	a;
-	char		dir[VM_PATH], link[VM_PATH], down[PATH_MAX];
+	char		dir[VM_PATH], down[PATH_MAX];
 	int		snapshot;
 
 	if (vm_argv_of(name, 0, &a, &snapshot) != 0)
 		return (1);
 	vm_argv_free(&a);
 	p_svdir(dir, sizeof(dir), name, 0);
-	p_link(link, sizeof(link), name, 0);
-	(void)snprintf(down, sizeof(down), "%s/down", dir);
+	p_down(down, sizeof(down), name, 0);
 	if (!on) {
-		if (access(dir, F_OK) == 0 && sv_file(dir, "down", "", 0644) !=
-		    0)
+		if (access(dir, F_OK) == 0 && sv_down(name, 0) != 0)
 			return (1);
 		printf("%s: autostart off\n", name);
 		return (0);
@@ -1073,7 +1121,7 @@ vm_enable(const char *name, int on)
 		warnx("%s: temp, no autostart", name);
 		return (1);
 	}
-	if (sv_lay(name, 0) != 0 || sv_link(dir, link) != 0)
+	if (sv_lay(name, 0) != 0 || sv_link(name, 0) != 0)
 		return (1);
 	if (unlink(down) != 0 && errno != ENOENT) {
 		warn("%s", down);
