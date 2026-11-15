@@ -3661,12 +3661,12 @@ out:
 			"-R https://mirror.lan/current/nonfree"
 
 /*
- * update's second line names the session essentials after the repos
- * (answer_essentials, the list fill uses): built here from the same
- * list, so a tool that joins it changes no test; its third is every
- * package, the repos alone.  repos is each line's repos, "-R /.swmrepo"
- * or MIRROR_R; before, what the root's /added held already (add's
- * lines), or "".
+ * update's second line is every package, the repos alone; its third is
+ * -Sy, the session essentials after the repos (answer_essentials, the
+ * list fill uses): built here from the same list, so a tool that joins
+ * it changes no test.  repos is each line's repos, "-R /.swmrepo" or
+ * MIRROR_R; before, what the root's /added held already (add's lines),
+ * or "".
  */
 static const char *
 updated(const char *before, const char *repos)
@@ -3674,13 +3674,13 @@ updated(const char *before, const char *repos)
 	static char	buf[2048];
 	size_t		n, i;
 
-	n = (size_t)snprintf(buf, sizeof(buf), "%s%s xbps\n%s", before, repos,
-	    repos);
+	n = (size_t)snprintf(buf, sizeof(buf), "%s%s xbps\n%s\n-Sy %s", before,
+	    repos, repos, repos);
 	for (i = 0; answer_essentials[i] != NULL && n < sizeof(buf); i++)
 		n += (size_t)snprintf(buf + n, sizeof(buf) - n, " %s",
 		    answer_essentials[i]);
 	if (n < sizeof(buf))
-		n += (size_t)snprintf(buf + n, sizeof(buf) - n, "\n%s\n", repos);
+		n += (size_t)snprintf(buf + n, sizeof(buf) - n, "\n");
 	if (n >= sizeof(buf))
 		errx(1, "updated: the essentials overflow the line");
 	return (buf);

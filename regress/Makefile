@@ -2009,6 +2009,7 @@ SUITES = test_tally \
 	test_install_guard \
 	test_release_sign \
 	test_world_repo \
+	test_xbps_order \
 	test_media_done \
 	test_media_wifi \
 	test_plan_gen \
@@ -2354,6 +2355,12 @@ $(OK)/test_release_sign: test_release_sign.sh $(BUILD_TREE) $(SRC_TREE) | $(OK) 
 $(OK)/test_world_repo: test_world_repo.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running the worlds' repo test (real xbps, the agent an update) ==="
 	@sh test_world_repo.sh
+	@echo ""
+	@touch $@
+
+$(OK)/test_xbps_order: test_xbps_order.sh tally.sh | $(OK)
+	@echo "=== Running update's xbps order test (real xbps, a local repo) ==="
+	@sh test_xbps_order.sh
 	@echo ""
 	@touch $@
 

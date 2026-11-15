@@ -5319,12 +5319,13 @@ jail_exec(const char *root, const char *target, const char *own,
 }
 
 /*
- * The root's own xbps-install -Syu of npkg packages (pkg, then NULL; none:
- * every package), in jail_exec on the root.  0, or -1.
+ * The root's own xbps-install how ("-Syu", or "-Sy": install alone) of
+ * npkg packages (pkg, then NULL; none: every package), in jail_exec on
+ * the root.  0, or -1.
  */
 static int
-add_xbps_run(struct add_in *in, const char *mnt, char *const *pkg,
-    size_t npkg)
+add_xbps_run(struct add_in *in, const char *mnt, const char *how,
+    char *const *pkg, size_t npkg)
 {
 	const char	**av;
 	char		  at[PATH_MAX], nonfree[ADD_CONF_MAX];
@@ -5336,7 +5337,7 @@ add_xbps_run(struct add_in *in, const char *mnt, char *const *pkg,
 		return (-1);
 	}
 	av[n++] = in->xbps;
-	av[n++] = "-Syu";
+	av[n++] = how;
 	/*
 	 * Ours, the agent and swmtool, from the worlds' repo, bound in:
 	 * first, so no mirror's package of the same name stands in for it.
@@ -5391,13 +5392,16 @@ add_nvidia_conf(const char *mnt)
 
 /*
  * add's packages; update's every package, xbps first: xbps-install
- * refuses a system update while xbps itself has one.  update names the
- * session essentials too (answer_essentials, every root's at a fill):
- * named, xbps-install -Syu installs the ones the root lacks, so a tool
- * that joined the list after a world was installed reaches it at the
- * next update; then every package,
- * named none: with names, -u updates the named alone, and the user's
- * own are the rest.
+ * refuses a system update while xbps itself has one.  Then every
+ * package, named none, the user's own too: with names, -u updates the
+ * named alone and pulls their dependencies new, which breaks an
+ * installed package not named that holds the old one (as
+ * dbus-libs-1.16.4_1 broke dbus-x11-1.16.2_2).  Then the
+ * session essentials (answer_essentials, every root's at a fill), -Sy,
+ * no -u: it installs the ones the root lacks and leaves the rest, all
+ * current now, so a tool that joined the list after a world was
+ * installed reaches it at the next update (else it does
+ * not).
  * update's xbps said only when it fails: its words kept aside, then to
  * stderr.
  */
@@ -5413,7 +5417,7 @@ add_xbps(struct add_in *in, const char *mnt)
 
 	if (!in->update)
 		return (in->nvidia && add_nvidia_conf(mnt) != 0 ? -1 :
-		    add_xbps_run(in, mnt, in->pkg, in->npkg));
+		    add_xbps_run(in, mnt, "-Syu", in->pkg, in->npkg));
 	if ((fd = memfd_create("xbps", MFD_CLOEXEC)) < 0) {
 		warn("update: xbps's words");
 		return (-1);
@@ -5421,9 +5425,10 @@ add_xbps(struct add_in *in, const char *mnt)
 	for (ne = 0; answer_essentials[ne] != NULL; ne++)
 		;
 	exec_log(fd);
-	rc = add_xbps_run(in, mnt, first, 1) != 0 ||
-	    add_xbps_run(in, mnt, (char *const *)answer_essentials, ne) != 0 ||
-	    add_xbps_run(in, mnt, in->pkg, 0) != 0 ? -1 : 0;
+	rc = add_xbps_run(in, mnt, "-Syu", first, 1) != 0 ||
+	    add_xbps_run(in, mnt, "-Syu", in->pkg, 0) != 0 ||
+	    add_xbps_run(in, mnt, "-Sy", (char *const *)answer_essentials,
+	    ne) != 0 ? -1 : 0;
 	exec_log(-1);
 	if (rc != 0 && lseek(fd, 0, SEEK_SET) == 0) {
 		(void)fflush(stdout);

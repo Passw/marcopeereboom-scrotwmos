@@ -19,6 +19,8 @@
  * in a world root for swmtool add, which runs it in its sandbox:
  *
  *   xbps_standin -Syu [-R <url>] -R /.swmrepo [<pkg> ...]
+ *   xbps_standin -Sy [-R <url>] -R /.swmrepo <pkg> ...
+ *	(update's essentials: install alone)
  *	(no pkg: swmtool update-root; /.swmrepo: the worlds' repo, bound in)
  *
  * Static, so it runs in a root with no libc of its own.  First it holds
@@ -33,7 +35,8 @@
  * fail-now exits 3; leave-now leaves a child asleep in the root and
  * exits 3; wait-now
  * writes /xready and waits for /xgo (the test's, by /proc/<pid>/root),
- * then is done; any other appends its words after -Syu to /added.
+ * then is done; any other appends its words after -Syu to /added, and
+ * -Sy's after "-Sy ".
  * A root with /broke (the test's): that run removes it and exits 3.
  * "xbps: done" or "xbps: broke" to stdout.
  */
@@ -171,8 +174,9 @@ main(int argc, char **argv)
 	FILE	*f;
 	int	 i;
 
-	if (argc < 2 || strcmp(argv[1], "-Syu") != 0)
-		no("not -Syu");
+	if (argc < 2 || (strcmp(argv[1], "-Syu") != 0 &&
+	    strcmp(argv[1], "-Sy") != 0))
+		no("not -Syu or -Sy");
 	check();
 	/*
 	 * The repos: the worlds' one bound in, its index read through it,
@@ -217,6 +221,8 @@ main(int argc, char **argv)
 	if ((f = fopen("/added", "a")) == NULL)
 		no("no /added");
 	/* Its words, a line; no words (every package), an empty one. */
+	if (strcmp(argv[1], "-Sy") == 0)
+		fputs("-Sy ", f);
 	for (i = 2; i < argc; i++)
 		fprintf(f, "%s%s", argv[i], i + 1 < argc ? " " : "");
 	fputc('\n', f);
