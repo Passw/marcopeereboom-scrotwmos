@@ -112,19 +112,19 @@ $(SCROTWMCTL_BIN): $(LIBBUS_A) $(LIBCOMPAT_A) FORCE
 	cd bin/scrotwmctl && $(MAKE) BUILDDIR=$(BUILDDIR)
 scrotwmctl: $(SCROTWMCTL_BIN)
 
-# A build for the appliance (make media, make install-media, make
-# check-appliance) is a TEST one unless RELEASE_KEY names a key
-# directory: set here, before the stub and swmtool are given it.
-ifneq ($(filter media install-media check-appliance install-proof, \
-    $(MAKECMDGOALS)),)
+# The appliance's proofs (make check-appliance, make install-proof) make
+# TEST media unless RELEASE_KEY names a key directory: media-init reads
+# the plan off fw_cfg only on TEST media.  Set here, before the stub and
+# swmtool are given it.  make media and make install-media take no
+# default: with no RELEASE_KEY they stop, as make release does.
+ifneq ($(filter check-appliance install-proof,$(MAKECMDGOALS)),)
 RELEASE_KEY ?= test
 endif
-# So is the kernel key of a test run (any check goal: one of them builds
-# the kernels it boots) when RELEASE_KEY names none, and only the kernel
-# key: KERNEL_KEY_DEFAULT (lib/libkeys/release.mk).  Any other build
-# that signs a kernel stops without RELEASE_KEY.
-ifneq ($(filter check-% media install-media install-proof, \
-    $(MAKECMDGOALS)),)
+# A check goal's kernel key is TEST too (one of them builds the kernels
+# it boots) when RELEASE_KEY names none, and only the kernel key:
+# KERNEL_KEY_DEFAULT (lib/libkeys/release.mk).  Any other build that
+# signs a kernel stops without RELEASE_KEY.
+ifneq ($(filter check-%,$(MAKECMDGOALS)),)
 KERNEL_KEY_DEFAULT = test
 endif
 
@@ -2589,8 +2589,6 @@ $(KOUT)/dom0root.done: $(PKG_STAMP) $(KOUT)/mkkeymap $(KOUT)/keymap-layout \
 $(KOBJ)/host/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/dom0root.done \
     $(KOUT)/dom0.devnodes
 
-MEDIA_KEY = $(or $(RELEASE_KEY),test)
-
 # --- the install media -------------------------------------------------------
 #
 # The live installer the media boots, each part made again only from what
@@ -2624,7 +2622,7 @@ MEDIA_DIR = $(BUILDDIR)/media
 LIVE = $(MEDIA_DIR)/live
 INSTALLER_ROOT ?= $(LIVE)
 MEDIA_OUT ?= $(BUILDDIR)/install-media.img
-MEDIA_NAME = $(if $(filter test,$(MEDIA_KEY)),test,$(notdir $(abspath $(MEDIA_KEY))))
+MEDIA_NAME = $(notdir $(abspath $(RELEASE_KEY)))
 MEDIA_PKGS = base-files glibc libxcrypt bash coreutils sed grep util-linux \
 	kbd ncurses dosfstools xfsprogs cryptsetup xbps eudev iproute2 dhcpcd \
 	ca-certificates tzdata vim binutils openssh less file procps-ng \
@@ -2642,7 +2640,7 @@ LIVE_TOOLS = sh setsid chvt stty sed tee dmesg udevd udevadm ip dhcpcd \
 # release from the scrotwmos package, the kernels and the worlds' repo;
 # the package from the static dom0 binaries.  sudo -n: the media build
 # loop-mounts.  RELEASE_KEY, RELEASE_SEC and INSTALLER_SEC as make release
-# takes them; the TEST keys when RELEASE_KEY is not given.  The build
+# takes them; with no RELEASE_KEY it stops.  The build
 # roots are held first, before anything is built (.WAIT): each from one
 # mirror, the glibc root from the musl root's, their CLC tools the same,
 # each refusal naming the command that mends it (CLC_SAME).  The package
@@ -2650,18 +2648,19 @@ LIVE_TOOLS = sh setsid chvt stty sed tee dmesg udevd udevadm ip dhcpcd \
 media: $(CLC_SAME) .WAIT $(MEDIA_OUT).sha256
 install-media media-files: $(MEDIA_OUT).sha256
 # A key directory's media: its installer key, the secret half to sign
-# with, and a directory not named test.  Refused before anything builds.
-ifneq ($(filter media install-media check-appliance install-proof, \
-    $(MAKECMDGOALS)),)
-ifneq ($(MEDIA_KEY),test)
-ifeq ($(wildcard $(MEDIA_KEY)/installer.pub),)
-$(error install-media: RELEASE_KEY=$(MEDIA_KEY): no installer.pub)
+# with, and a directory not named test.  Refused before anything builds;
+# no RELEASE_KEY at all, by the release's refusal (below).
+ifneq ($(filter media install-media media-files check-appliance \
+    install-proof,$(MAKECMDGOALS)),)
+ifneq ($(filter-out test,$(RELEASE_KEY)),)
+ifeq ($(wildcard $(RELEASE_KEY)/installer.pub),)
+$(error install-media: RELEASE_KEY=$(RELEASE_KEY): no installer.pub)
 endif
 ifeq ($(wildcard $(INSTALLER_SEC)),)
-$(error install-media: RELEASE_KEY=$(MEDIA_KEY): INSTALLER_SEC, its secret)
+$(error install-media: RELEASE_KEY=$(RELEASE_KEY): INSTALLER_SEC, its secret)
 endif
 ifeq ($(MEDIA_NAME),test)
-$(error install-media: RELEASE_KEY=$(MEDIA_KEY): a key directory named test)
+$(error install-media: RELEASE_KEY=$(RELEASE_KEY): a key directory named test)
 endif
 endif
 endif
@@ -2708,8 +2707,8 @@ $(LIVE)/.base: $(MEDIA_DIR)/live-pkgs $(MEDIA_DIR)/netvm-modinfo
 $(MEDIA_DIR)/media-key: media-stamps
 	@mkdir -p $(@D)
 	@v=$$(scripts/version.sh) && d=$$(scripts/version.sh -d) && \
-	    { printf 'key=%s\n' '$(MEDIA_NAME)'; [ "$(MEDIA_KEY)" = test ] || \
-	    [ ! -e "$(MEDIA_KEY)/not-a-release" ] || printf 'release=no\n'; \
+	    { printf 'key=%s\n' '$(MEDIA_NAME)'; [ "$(RELEASE_KEY)" = test ] || \
+	    [ ! -e "$(RELEASE_KEY)/not-a-release" ] || printf 'release=no\n'; \
 	    printf 'version=%s\nbuilt=%s\n' "$$v" "$$d"; } > $@.tmp && \
 	    { cmp -s $@.tmp $@ && rm -f $@.tmp || mv $@.tmp $@; }
 
@@ -2721,7 +2720,7 @@ $(LIVE)/.staged: $(LIVE)/.base $(SWMTOOL_STATIC) $(MEDIA_DIR)/media-key \
     $(RELEASE_FILES) scripts/appliance/media-init scripts/appliance/media-power \
     installer/swmtool.8 installer/swmtool-answer.5
 	@echo "install-media: swmtool, the release, media-init"
-	@$(call no_test_build,$(MEDIA_KEY),install-media,$(SWMTOOL_STATIC) \
+	@$(call no_test_build,$(RELEASE_KEY),install-media,$(SWMTOOL_STATIC) \
 	    $(REL_BINS))
 	rm -f $@
 	install -D -m 0755 $(SWMTOOL_STATIC) $(LIVE)/opt/scrotwmos/bin/swmtool
@@ -2786,14 +2785,14 @@ endif
 $(MEDIA_DIR)/media-sign: media-stamps
 	@mkdir -p $(@D)
 	@v="$$(cat release/VERSION) $$(git log -1 --format=%ct) $(abspath \
-	    $(MEDIA_KEY))"; printf '%s\n' "$$v" | cmp -s - $@ 2>/dev/null || \
+	    $(RELEASE_KEY))"; printf '%s\n' "$$v" | cmp -s - $@ 2>/dev/null || \
 	    printf '%s\n' "$$v" > $@
 $(MEDIA_DIR)/installer.signed: $(call KDONE,installer) $(MEDIA_DIR)/media-sign \
-    | $(if $(filter test,$(MEDIA_KEY)),$(MKKEYS_BIN),$(SWMTOOL_STATIC))
+    | $(if $(filter test,$(RELEASE_KEY)),$(MKKEYS_BIN),$(SWMTOOL_STATIC))
 	rm -f $@
 	v=$$(cut -d' ' -f1 $(MEDIA_DIR)/media-sign); \
 	d=$$(cut -d' ' -f2 $(MEDIA_DIR)/media-sign); \
-	if [ "$(MEDIA_KEY)" = test ]; then \
+	if [ "$(RELEASE_KEY)" = test ]; then \
 		rm -rf $@.d && mkdir -p $@.d && \
 		env -u SWM_IMAGE_ARCH -u SWM_IMAGE_HANDOFF -u MKKEYS_OTHERKEY \
 		    SWM_IMAGE_VERSION=$$v SWM_IMAGE_DATE=$$d \
@@ -2801,7 +2800,7 @@ $(MEDIA_DIR)/installer.signed: $(call KDONE,installer) $(MEDIA_DIR)/media-sign \
 		mv $@.d/installer.signed $@ && rm -rf $@.d; \
 	else \
 		$(SWMTOOL_STATIC) release sign -i -s $(INSTALLER_SEC) \
-		    -p $(MEDIA_KEY)/installer.pub -v $$v -d $$d -o $@ \
+		    -p $(RELEASE_KEY)/installer.pub -v $$v -d $$d -o $@ \
 		    $(call KBLOB,installer); \
 	fi
 
@@ -2867,10 +2866,12 @@ media-stamps:
 # header's nonce is fresh, so no two signings match.
 SWM_KEYMAP_LAYOUT ?= us
 # Refused before anything builds, the media's release too.
-ifneq ($(filter release media install-media check-appliance \
-    install-proof,$(MAKECMDGOALS)),)
+RELEASE_GOALS = $(filter release media install-media media-files \
+    check-appliance install-proof,$(MAKECMDGOALS))
+ifneq ($(RELEASE_GOALS),)
 ifeq ($(RELEASE_KEY),)
-$(error release: RELEASE_KEY=test, or the key directory)
+$(error $(firstword $(RELEASE_GOALS)): no RELEASE_KEY: RELEASE_KEY=test \
+    for the TEST keys, or RELEASE_KEY=<key directory>)
 endif
 ifneq ($(RELEASE_KEY),test)
 ifeq ($(wildcard $(RELEASE_SEC)),)
