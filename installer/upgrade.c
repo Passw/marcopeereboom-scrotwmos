@@ -9850,8 +9850,8 @@ usage_place(void)
 	    "                          [<at>] <place> <path> <user>\n"
 	    "       swmtool place open [--passwords <file>] [--store <dir>] "
 	    "[--session <name>] [--share]\n"
-	    "                          [--damaged-ok] [<at>] <hour> <place> "
-	    "<path> <user>\n"
+	    "                          [--damaged-ok] [--phrase] [<at>]\n"
+	    "                          <hour> <place> <path> <user>\n"
 	    "       swmtool place restore [--passwords <file>] [--esp <dev>] "
 	    "[--session <name>] [--share | --root]\n"
 	    "                          [--remake-homes] [--phrase] [<at>]\n"
@@ -9910,9 +9910,14 @@ place_world_run(const char *esp, const char *efi, const struct place_at *at,
 /*
  * swmtool place init [--passwords F] [--esp DEV] [AT] USER PLACE PATH
  * swmtool place show [--passwords F] [--esp DEV] USER
- * swmtool place list [--passwords F] [--session S] [AT] PLACE PATH USER
- * swmtool place open [--passwords F] [--store DIR] [--session S] [AT] HOUR
- *     PLACE PATH USER
+ * swmtool place phrase [--passwords F] [--esp DEV] USER
+ * swmtool place list [--passwords F] [--session S] [--share | --root]
+ *     [--check] [--phrase] [AT] PLACE PATH USER
+ * swmtool place open [--passwords F] [--store DIR] [--session S] [--share]
+ *     [--damaged-ok] [--phrase] [AT] HOUR PLACE PATH USER
+ * swmtool place restore [--passwords F] [--esp DEV] [--session S]
+ *     [--share | --root] [--remake-homes] [--phrase] [AT] HOUR PLACE PATH
+ *     USER
  * swmtool place world [--passwords F] [--esp DEV] [--new F] [--phrase] [AT]
  *     PLACE PATH USER
  *

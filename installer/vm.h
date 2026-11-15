@@ -111,7 +111,8 @@ int		 vm_map_add(struct vm_map *m, const char *key, const char *v);
 
 /*
  * A fragment's YAML (buf, len bytes, read from file) into m: each key it
- * has replaces m's values, a new key last.  vm_conf_parse's refusals.
+ * has replaces m's values, a new key last.  vm_conf_parse's refusals,
+ * but for create's keys (disk, vars), which a fragment and a size have.
  * 0, or -1 with "file:line: why" in err.
  */
 int		 vm_map_merge(struct vm_map *m, const char *file,

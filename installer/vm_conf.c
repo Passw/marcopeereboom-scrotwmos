@@ -33,9 +33,11 @@
  * or a list under a key's list, a key twice) is refused at its line.
  * The options the tool sets itself, and the ids it gives, are refused;
  * its own keys (update; console, serial or virtio: the tool's console a
- * serial port or a virtconsole) are no options of qemu's.  vm_map_merge
- * reads a fragment into a map, each of its keys replacing the map's, and
- * vm_map_yaml writes the map back (vm_image.c's create and clone).
+ * serial port or a virtconsole) are no options of qemu's.  create's keys
+ * (disk, vars) are a size's and a fragment's, refused in a VM's own.
+ * vm_map_merge reads a fragment into a map, each of its keys replacing
+ * the map's, and vm_map_yaml writes the map back (vm_image.c's create
+ * and clone).
  */
 
 #include "installer/vm.h"
@@ -59,6 +61,12 @@ static const char *const	vm_reserved[] = {
  * console, its console's kind (vm_argv_make).
  */
 static const char *const	vm_tool_keys[] = { "update", "console", NULL };
+
+/*
+ * create's keys, a size's disk and a fragment's vars: it takes them out
+ * of the YAML it writes, so a VM's own refuses them (vm_argv_make).
+ */
+static const char *const	vm_create_keys[] = { "disk", "vars", NULL };
 
 /* The ids of the tool's own console: swm*, in any option. */
 #define VM_ID_RESERVED	"id=swm"
@@ -251,6 +259,9 @@ argv_take(void *arg, const char *key, const char *v, size_t n)
 	char			 flag[VM_KEY_MAX + 2];
 	size_t			 i;
 
+	for (i = 0; vm_create_keys[i] != NULL; i++)
+		if (strcmp(key, vm_create_keys[i]) == 0)
+			return ("vm create's, not a VM's");
 	if (strcmp(key, "console") == 0) {
 		if (v == NULL || (strcmp(v, "serial") != 0 &&
 		    strcmp(v, "virtio") != 0))

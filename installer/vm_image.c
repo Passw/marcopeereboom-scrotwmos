@@ -35,13 +35,14 @@
  * vm_image_seal, which lays the sum, the fragment and the disk, the log
  * made 0444.  A VM made from it has
  * a sparse qcow2 disk over it, VM_DIR/<name>.qcow2, the vm user's; its
- * seed, VM_DIR/<name>.seed.img; and its YAML: the base options, the
- * image's fragment, the size's (VM_RECIPES_ETC's, else VM_RECIPES's
- * sizes/<size>.yaml), each key of a later one replacing an earlier's,
- * then the disk, the seed, the net and its NIC appended.  A size's disk
- * key is the disk's size, no option of qemu's: taken out.  A fragment's
- * vars, a UEFI image's, is its vars template: copied to
- * VM_DIR/<name>.vars.fd, the VM's own, its pflash drive added.
+ * seed, VM_DIR/<name>.seed.img, the vm user's and 0400; and its YAML:
+ * the base options, the image's fragment, the size's (VM_RECIPES_ETC's,
+ * else VM_RECIPES's sizes/<size>.yaml), each key of a later one
+ * replacing an earlier's, then the disk, the seed, the net and its NIC
+ * appended.  A size's disk key is the disk's size, no option of
+ * qemu's: taken out.  A fragment's vars, a UEFI image's, is its vars
+ * template: copied to VM_DIR/<name>.vars.fd, the VM's own, its pflash
+ * drive added.
  *
  * The seed is a small vfat file system, label SWMSEED, the image's first
  * boot script's to read: hostname, user, authorized_keys, update, id,
@@ -588,11 +589,13 @@ static const char *const	seed_names[] = {
 
 /*
  * name's seed, VM_DIR/<name>.seed.img: its files in a directory of
- * their own, a vfat image of it by qemu-img's vvfat, 0444; passhash
- * pass's bcrypt hash, never pass.  0, or -1.
+ * their own, a vfat image of it by qemu-img's vvfat, the vm user's
+ * (uid, gid) and 0400: passhash, pass's bcrypt hash, never pass, is no
+ * other user's to read.  0, or -1.
  */
 static int
-seed_write(const char *name, int boot, const char *pass)
+seed_write(const char *name, int boot, const char *pass, uid_t uid,
+    gid_t gid)
 {
 	uint8_t		 rnd[VM_SEED_ID];
 	char		 dir[128], tmp[PATH_MAX], out[PATH_MAX], p[PATH_MAX];
@@ -602,7 +605,8 @@ seed_write(const char *name, int boot, const char *pass)
 	const char	*argv[] = { "qemu-img", "convert", "-q", "-f", "vvfat",
 	    "-O", "raw", json, tmp, NULL };
 	size_t		 klen, i, n[NSEED];
-	int		 rc = -1;
+	mode_t		 um;
+	int		 ok, rc = -1;
 
 	if (seed_user(user, sizeof(user)) != 0 ||
 	    pass_hash(pass, hash, sizeof(hash)) != 0 ||
@@ -638,9 +642,14 @@ seed_write(const char *name, int boot, const char *pass)
 	for (i = 0; i < NSEED; i++)
 		if (seed_file(dir, seed_names[i], v[i], n[i]) != 0)
 			goto out;
-	if (run_tool("qemu-img convert (seed)", argv, NULL) != 0)
+	/* The hash in the file qemu-img makes: no other user's, ever. */
+	um = umask(077);
+	ok = run_tool("qemu-img convert (seed)", argv, NULL);
+	(void)umask(um);
+	if (ok != 0)
 		goto out;
-	if (chmod(tmp, 0444) != 0 || rename(tmp, out) != 0) {
+	if (chown(tmp, uid, gid) != 0 || chmod(tmp, 0400) != 0 ||
+	    rename(tmp, out) != 0) {
 		warn("%s", out);
 		goto out;
 	}
@@ -758,7 +767,8 @@ vm_make(const char *name, const char *const argv[], const char *disk,
 	char	made[VM_PASS_LEN + 1];
 	uid_t	uid;
 	gid_t	gid;
-	int	rc = -1;
+	mode_t	um;
+	int	ok, rc = -1;
 
 	p_vm(yaml, sizeof(yaml), name, ".yaml");
 	p_vm(seed, sizeof(seed), name, ".seed.img");
@@ -771,7 +781,11 @@ vm_make(const char *name, const char *const argv[], const char *disk,
 	}
 	if (vm_user(&uid, &gid) != 0 || vm_mkdir(VM_DIR) != 0)
 		goto out;
-	if (run_tool(argv[0], argv, NULL) != 0) {
+	/* A clone's disk is the source guest's: no other user's, ever. */
+	um = umask(077);
+	ok = run_tool(argv[0], argv, NULL);
+	(void)umask(um);
+	if (ok != 0) {
 		(void)unlink(disk);
 		goto out;
 	}
@@ -783,7 +797,7 @@ vm_make(const char *name, const char *const argv[], const char *disk,
 		goto fail;
 	if (pass_write(pf, pass) != 0)
 		goto fail;
-	if (seed_write(name, boot, pass) != 0 ||
+	if (seed_write(name, boot, pass, uid, gid) != 0 ||
 	    yaml_write(yaml, m, head) != 0) {
 		(void)shred(pf);
 		goto fail;

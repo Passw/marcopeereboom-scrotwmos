@@ -156,7 +156,7 @@ if [ "${2:-}" = inner ]; then
 	rm -f "$VD/other.yaml"
 
 	# seed
-	t "seed: label SWMSEED, 0444, the six files" '[ "$("$SEED" label $VD/s1.seed.img)" = "SWMSEED    " ] && [ "$(stat -c %a $VD/s1.seed.img)" = 444 ] && [ "$("$SEED" ls $VD/s1.seed.img | sort | tr "\n" " ")" = "authorized_keys hostname id passhash update user " ]'
+	t "seed: label SWMSEED, the vm user's and 0400, the six files" '[ "$("$SEED" label $VD/s1.seed.img)" = "SWMSEED    " ] && [ "$(stat -c %a:%u $VD/s1.seed.img)" = 400:$VMUID ] && [ "$("$SEED" ls $VD/s1.seed.img | sort | tr "\n" " ")" = "authorized_keys hostname id passhash update user " ]'
 	t "seed: hostname, user, update, no newline" '[ "$(seed s1 hostname | od -An -c | tr -d " \n")" = s1 ] && [ "$(seed s1 user | od -An -c | tr -d " \n")" = alice ] && [ "$(seed s1 update | od -An -c | tr -d " \n")" = boot ] && [ "$(seed m1 update | od -An -c | tr -d " \n")" = no ]'
 	t "seed: authorized_keys alice's, as it is" 'seed s1 authorized_keys | cmp -s - "$W/alice/.ssh/authorized_keys"'
 	t "seed: id 32 hex, each VM its own" 'seed s1 id | grep -qx "[0-9a-f]\{32\}" && [ "$(seed s1 id | wc -c)" = 32 ] && [ "$(seed s1 id)" != "$(seed m1 id)" ]'
