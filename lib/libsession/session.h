@@ -401,9 +401,8 @@ int	session_store_stamp(int dirfd);
 #define SESSION_VM_FILE_MAX	(512ULL << 20)
 /*
  * A container's hard RLIMIT_NOFILE at most this (a rescue session's as
- * it is): the appliance's own limit, and the bound of the kernel's walk
- * of a container's table at a refused GPU raise
- * (doc/design-dom0-priority.md, "What the walk costs").
+ * it is): the appliance's own limit, so a container's file table, kernel
+ * memory, stays small, not the kernel's nr_open (a million slots).
  */
 #define SESSION_CONTAINER_NOFILE	4096
 /*

@@ -16,21 +16,20 @@
 #
 
 #
-# test_fork_sites.sh -- every fork of the monitor and the compositor, and
-# what its child closes before it runs other code
+# test_fork_sites.sh -- every fork of the monitor and the
+# compositor, and what its child closes before it runs other code
 # (doc/design-dom0-priority.md, Rule 3).  The display's master file
-# raises GPU priority for whoever holds it, and dom0's render node file
-# makes GPU objects, so a child holds them only until its sweep or its
-# close-on-exec execve, and
-# runs only the tree's code in between.  The table, the one record of
-# the sites (doc/design-dom0-priority.md points here), names each fork
-# by its file and function (a line number drifts), how many that function
-# has, what the child is, and the function whose sweep the child runs,
-# with the call it sweeps with; "-" with the reason where the child
-# sweeps nothing.  A new fork in bin/swm-wl, lib/libswm, lib/libsession
-# or lib/libtt fails here until it is in the table, a fork gone fails it
-# too, and a sweep the table names must be in its function, in the
-# fork's file or one beside it.
+# sets the screen's modes for whoever holds it, and dom0's render node
+# file makes GPU objects, so a child holds them only until its sweep or
+# its close-on-exec execve, and runs only the tree's code in between.
+# The table, the one record of the sites (doc/design-dom0-priority.md
+# points here), names each fork by its file and function (a line number
+# drifts), how many that function has, what the child is, and the
+# function whose sweep the child runs, with the call it sweeps with;
+# "-" with the reason where the child sweeps nothing.  A new fork in
+# bin/swm-wl, lib/libswm, lib/libsession or lib/libtt fails here until
+# it is in the table, a fork gone fails it too, and a sweep the table
+# names must be in its function, in the fork's file or one beside it.
 #
 # usage: test_fork_sites.sh
 

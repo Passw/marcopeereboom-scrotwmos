@@ -10907,9 +10907,9 @@ privsep_init(void)
 	/*
 	 * Not dumpable by its own call, whatever the suid_dumpable sysctl
 	 * says: the compositor's table holds the display's master file,
-	 * which raises GPU priority (doc/design-dom0-priority.md, Rule 5),
-	 * so no program of its uid may trace it or take its descriptors
-	 * (pidfd_getfd needs the right to trace).
+	 * which sets the screen's modes (doc/design-dom0-priority.md,
+	 * Rule 5), so no program of its uid may trace it or take its
+	 * descriptors (pidfd_getfd needs the right to trace).
 	 */
 	if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) {
 		warn("privsep: PR_SET_DUMPABLE");

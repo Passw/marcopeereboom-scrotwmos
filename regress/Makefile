@@ -1701,13 +1701,6 @@ $(B)/win_copy: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ win_cop
 $(B)/win_copy: win_copy.c ../kernel/fb_cmdline.c ../kernel/fb_cmdline.h FORCE | $(B)
 	$(call if_changed,cc)
 
-# The probe of the kernel's rule for a raised GPU context, run on
-# hardware (doc/design-dom0-priority.md, Tests): static, so it runs as a
-# container's program and on a BYOL root alike.  Built on demand.
-$(B)/gpu_prio: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ gpu_prio.c -lpthread
-$(B)/gpu_prio: gpu_prio.c FORCE | $(B)
-	$(call if_changed,cc)
-
 # The probe in a VM's root (doc/design-vm-guest-gpu.md): dynamic,
 # glibc, so it draws with the Mesa the root's loader finds.  Built on
 # demand, not by all: it needs the host's EGL and Wayland headers.

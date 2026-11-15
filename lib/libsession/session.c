@@ -5474,10 +5474,8 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 	}
 	/*
 	 * A container's descriptors, the hard limit at most
-	 * SESSION_CONTAINER_NOFILE, set while still root: its table, and so
-	 * the kernel's walk of it at each refused GPU raise
-	 * (doc/design-dom0-priority.md, "What the walk costs"), has no more
-	 * slots.  A rescue session, root by design, keeps what it has.
+	 * SESSION_CONTAINER_NOFILE, set while still root.  A rescue session,
+	 * root by design, keeps what it has.
 	 */
 	if (cfg->kind == SESSION_KIND_CONTAINER && !cfg->rescue) {
 		struct rlimit	nofile;

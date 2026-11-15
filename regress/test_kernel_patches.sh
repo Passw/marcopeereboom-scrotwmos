@@ -14,23 +14,21 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# test_kernel_patches.sh -- the kernel patches a session's GPU buffers in
-# dom0 depend on, those the guests' console on hvc0 depends on, the one
-# the monitor's hang blame depends on, and those dom0's GPU priority
-# depends on, and the one that hooks NVIDIA's open driver in, are in the
-# tree, each with the line the build checks in the patched source, a line
-# the patch itself adds; the blame patch's three other lines too; so are
-# the patches to NVIDIA's source, kernel/nvidia/patches, as the graft
-# checks them (the Makefile's graft), and its pin's form.  The
-# patches are one series, numbered in the order they apply, applied to
-# the one pinned source every kernel is built from (the host's, guest-std
-# and netvm).  A
-# kernel bump that drops one fails here; one that no longer applies
-# fails the build.  The constant dom0 reads before it offers modifiers
-# on a part with no LLC is 1 exactly when the ASYNC patch is here.  The
-# guest kernels have no kexec, which the SHUTDOWN patch's kept device
-# relies on.  The source a kernel was built from, when there is one, has
-# every checked line.
+# test_kernel_patches.sh -- the kernel patches a session's GPU buffers
+# in dom0 depend on, those the guests' console on hvc0 depends on,
+# the one the monitor's hang blame depends on, and the one that hooks
+# NVIDIA's open driver in, are in the tree, each with the line the build
+# checks in the patched source, a line the patch itself adds; the blame
+# patch's three other lines too; so are the patches to NVIDIA's source,
+# kernel/nvidia/patches, as the graft checks them (the Makefile's
+# graft), and its pin's form.  The patches are one series, numbered in
+# the order they apply, applied to the one pinned source every kernel
+# is built from (the host's, guest-std and netvm).  A kernel bump that
+# drops one fails here; one that no longer applies fails the build.
+# The constant dom0 reads before it offers modifiers on a part with no
+# LLC is 1 exactly when the ASYNC patch is here.  The guest kernels have
+# no kexec, which the SHUTDOWN patch's kept device relies on.  The source
+# a kernel was built from, when there is one, has every checked line.
 #
 # usage: test_kernel_patches.sh [builddir]
 
@@ -38,7 +36,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export LC_ALL=C
 . "$ROOT/regress/tally.sh"
 BUILDDIR=${1:-$ROOT/build}
-PLAN=51
+PLAN=45
 
 # The patches, by name: what each keeps dom0's frame from.
 PURGE=0001-i915-no-purge-of-a-shared-object.patch
@@ -54,13 +52,6 @@ BOOTWAIT=0006-virtio_console-the-console-port-waited-for-at-boot.patch
 # What it gives the monitor: every hang named by the live process that
 # made the context, or by no one (doc/design-gpu-blame.md).
 BLAME=0007-i915-a-GPU-hang-names-the-live-process.patch
-# What they give dom0's compositor, which has no capabilities: its
-# contexts raised above normal, as the holder of the display's master
-# file (doc/design-dom0-priority.md): the DRM core's rule, and i915's and
-# xe's calls of it.
-PRIO_DRM=0008-drm-priority-by-the-master-s-file.patch
-PRIO_I915=0009-i915-priority-by-the-master-s-file.patch
-PRIO_XE=0010-xe-priority-by-the-master-s-file.patch
 # What it gives a guest with a whole NVIDIA GPU: NVIDIA's open driver,
 # grafted at drivers/gpu/nvidia-open by the Makefile, built
 # in after drm/ (doc/design-vfio-copyout.md, decision 1).
@@ -88,9 +79,8 @@ RAPL_GPU=0017-powercap-the-graphics-plane-kept-before-its-GPU-has-run.patch
 # rest of nfnetlink, reached by a user namespace and a net namespace of
 # its own.  The cost: netfilter in a user namespace, rootless, is gone.
 NFNL_INIT=0018-netfilter-nfnetlink-s-commands-from-the-init-user-namespace-alone.patch
-NAMED="$PURGE $ASYNC $HVCLIST $PANIC $SHUTDOWN $BOOTWAIT $BLAME $PRIO_DRM
-    $PRIO_I915 $PRIO_XE $NVHOOK $ITS_ROX $VFIO_S2IDLE $ZSTD_LEVEL $DEP_COLON
-    $NUC_EC $RAPL_GPU $NFNL_INIT"
+NAMED="$PURGE $ASYNC $HVCLIST $PANIC $SHUTDOWN $BOOTWAIT $BLAME $NVHOOK
+    $ITS_ROX $VFIO_S2IDLE $ZSTD_LEVEL $DEP_COLON $NUC_EC $RAPL_GPU $NFNL_INIT"
 
 # The BLAME patch's other three lines, each file and the line it adds:
 # the error state's lookup, the notice ahead of mark_guilty's returns,
@@ -137,7 +127,7 @@ EOF
 [ $_n = 0 ] && pass "$BLAME adds its three other lines" ||
     fail "$BLAME lacks $_n of its three other lines"
 
-# Every patch in the tree, these ten or another, has such a line.
+# Every patch in the tree, named or not, has such a line.
 _n=0
 for _p in "$ROOT"/kernel/patches/*.patch; do
 	[ -f "$_p" ] || continue
