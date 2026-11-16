@@ -59,7 +59,7 @@
  * another VM's YAML has, the name and "#1", "#2", ... hashed instead.
  */
 
-#include "installer/vm.h"
+#include "installer/sv.h"
 #include "installer/install.h"
 #include "lib/libcompat/humanize_number.h"
 #include "lib/libdigest/sha256.h"
@@ -1385,7 +1385,7 @@ rm_locked(const char *name, int keep)
 		    "up");
 		return (1);
 	}
-	if (vm_sv_remove(name) != 0)
+	if (sv_remove(&vm_kind, name) != 0)
 		return (1);
 	p_vm(p, sizeof(p), name, ".pass");
 	if (shred(p) != 0)

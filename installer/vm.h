@@ -202,11 +202,6 @@ void	qmp_drop(struct qmp *q, size_t len);
 /* One read into b: its bytes, 0 at its end or with b full, or -1. */
 ssize_t	qmp_read(struct qmp *q);
 
-/*
- * A unix socket at path, connected (nonblock: SOCK_NONBLOCK), as the vm
- * user when root (vm.c).  fd, or -1.
- */
-int	sock_open(const char *path, int nonblock);
 
 /* A VM's state, as swmtool vm list says it. */
 enum vm_state {
@@ -235,12 +230,6 @@ int	vm_console(const char *name);
 
 /* The vm user's ids (vm.c).  0, or -1 said. */
 int	vm_user(uid_t *uid, gid_t *gid);
-
-/*
- * name's service gone (vm.c): its link in /var/service, runsv's hold
- * waited out, /etc/sv/vm-<name>.  0, or -1 said.
- */
-int	vm_sv_remove(const char *name);
 
 /*
  * Base images and the VMs cloned from them (vm_image.c): VM_IMAGES's
@@ -718,8 +707,8 @@ int	vm_missing(const char *const *need, const char *path, const char *root,
 /* vm_missing on PATH and /, its line on stderr.  0, or -1 said. */
 int	vm_need(const char *const *need);
 
-/* Root, or "vm: needs root" on stderr.  0, or -1. */
-int	vm_root(void);
+/* Root, or "<kind>: needs root" on stderr (vm, ct).  0, or -1. */
+int	vm_root(const char *kind);
 
 /*
  * dir made when missing, each new part 0755 (umask 022), none reached

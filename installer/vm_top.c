@@ -44,7 +44,7 @@
  * clears below (vt_screen); SIGWINCH draws it again at the new size.
  */
 
-#include "installer/vm.h"
+#include "installer/sv.h"
 #include "lib/libcompat/closefrom.h"
 
 #include <sys/ioctl.h>
@@ -304,7 +304,7 @@ qmp_begin(struct vt_row *w, int64_t now)
 	int	fd;
 
 	(void)snprintf(p, sizeof(p), VM_RUN "/%s/qmp", w->s.name);
-	if ((fd = sock_open(p, 1)) < 0) {
+	if ((fd = sock_open(p, 1, vm_user)) < 0) {
 		w->rd = w->wr = -1;
 		return;
 	}

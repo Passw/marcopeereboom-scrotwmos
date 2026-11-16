@@ -223,10 +223,11 @@ static const char	plan_preboot_hook[] =
  * swmtool vm's on a byol root at target, install's and update's: the
  * uplink, when wired, the bridge lan0 for the VMs (swmtool fill
  * byol-lan0), then qemu's user vm, never root, kvm its /dev/kvm (fill
- * byol-vm-user).  lan0 first: byol-lan0 leaves a root with our vm as it
- * is, so a box from before swmtool vm takes both once and a box after
- * nothing.  Then the NAT bridge vmnat0 on any uplink (fill byol-vmnat),
- * the same words each run, lan0 and the VMs left as they are.
+ * byol-vm-user), and swmtool ct's user ct (fill byol-ct-user).  lan0
+ * first: byol-lan0 leaves a root with our vm as it is, so a box from
+ * before swmtool vm takes both once and a box after nothing.  Then the
+ * NAT bridge vmnat0 on any uplink (fill byol-vmnat), the same words each
+ * run, lan0 and the VMs left as they are.
  */
 static void
 plan_byol_vm(const char *target, const char *tool, struct plan *p)
@@ -235,6 +236,8 @@ plan_byol_vm(const char *target, const char *tool, struct plan *p)
 	    tool, "fill", "byol-lan0", target, (char *)NULL);
 	step_cmd(p, "Creating vm user", NULL,
 	    tool, "fill", "byol-vm-user", target, (char *)NULL);
+	step_cmd(p, "Creating ct user", NULL,
+	    tool, "fill", "byol-ct-user", target, (char *)NULL);
 	step_cmd(p, "Laying NAT bridge vmnat0", NULL,
 	    tool, "fill", "byol-vmnat", target, (char *)NULL);
 }

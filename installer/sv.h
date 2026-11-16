@@ -1,0 +1,145 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef SWMTOOL_SV_H
+#define SWMTOOL_SV_H
+
+#include "installer/vm.h"
+
+/*
+ * A guest runit runs, one service each (sv.c): a VM (vm.c) or a
+ * container (ct.c).  Its YAML is <dir>/<name>.yaml; its sockets are in
+ * <run>/<name>; its service is <sv>/<kind>-<name>, linked in <service>;
+ * a temporary one is <run>/<name>.sv, linked as <kind>-<name>.temp.
+ */
+struct sv_kind {
+	const char	*kind;		/* "vm", "ct": the command, the prefix */
+	const char	*dir;		/* <name>.yaml */
+	const char	*run;		/* <name>/, <name>.sv */
+	const char	*sv;		/* /etc/sv */
+	const char	*service;	/* /var/service */
+	const char	*swmtool;	/* the swmtool its run file execs */
+	int		 term;		/* control/t: swmtool <kind> term */
+	int		(*user)(uid_t *, gid_t *);	/* its sockets' */
+};
+
+/* A service's state, from supervise/status. */
+struct sv {
+	int	up;		/* run or finish, a pid */
+	pid_t	pid;
+	time_t	since;		/* its last change, unix time */
+};
+
+#define SV_PATH		128	/* a guest's paths: its name is VM_NAME_MAX */
+#define SV_WAIT_S	15	/* runsvdir's scan is 5 s */
+
+/* swmtool vm's VMs (vm.c). */
+extern const struct sv_kind	vm_kind;
+
+/* name's service directory, its link and its down file (temp: its own). */
+void	sv_dir(const struct sv_kind *k, char *b, size_t n, const char *name,
+	    int temp);
+void	sv_link_path(const struct sv_kind *k, char *b, size_t n,
+	    const char *name, int temp);
+void	sv_down_path(const struct sv_kind *k, char *b, size_t n,
+	    const char *name, int temp);
+
+void	sv_nap_ms(long ms);
+
+/*
+ * The service at link's state.  0, -1 when no runsv holds it, or -2
+ * (errno) when this user cannot know: runsv's supervise is root's.
+ */
+int	sv_status(const char *link, struct sv *s);
+
+/* One control character to the runsv at link.  0, or -1 said. */
+int	sv_ctl(const char *link, char c);
+
+/* Wait till the service at link is held (held 1) or let go (0). */
+int	sv_wait_held(const char *link, int held, int secs);
+
+/* Wait till the service at link is down.  0, or -1 at secs. */
+int	sv_wait_down(const char *link, int secs);
+
+/*
+ * Is name up, a service up at either link?  Which: *temp.  1 or 0, or
+ * -1 (errno) when neither is up and this user cannot know.
+ */
+int	sv_up(const struct sv_kind *k, const char *name, int *temp,
+	    struct sv *s);
+
+/*
+ * name's service laid (temp: its temporary one): its run, `swmtool <kind>
+ * run [--temp] <name>`; a temporary one's down file and finish, which
+ * removes its link; with k->term, control/t, `swmtool <kind> term
+ * <name>`, which runsv runs for its TERM.  0, or -1 said.
+ */
+int	sv_lay(const struct sv_kind *k, const char *name, int temp);
+
+/*
+ * name's service laid (temp: its temporary one), linked and told to run
+ * (temp: once), name not up before.  0 started, 1 up already (said), or
+ * -1 said.
+ */
+int	sv_start(const struct sv_kind *k, const char *name, int temp);
+
+/* Start name at boot, or not (vm enable, ct enable).  0, or 1 said. */
+int	sv_enable(const struct sv_kind *k, const char *name, int on);
+
+/*
+ * name's service gone: its link in the service directory, runsv's hold
+ * waited out, its directory.  0, or -1 said.
+ */
+int	sv_remove(const struct sv_kind *k, const char *name);
+
+/* "on", "off", "-" (not linked) or "?" (unreadable): list's boot. */
+const char	*sv_boot(const struct sv_kind *k, const char *name);
+
+/* name's state; its run's pid and its service's start, when up. */
+enum vm_state	sv_state(const struct sv_kind *k, const char *name,
+		    pid_t *pid, time_t *since);
+
+/* k's guests by name, sorted: n in *names (malloc'd), or -1 said. */
+int	sv_scan(const struct sv_kind *k, struct vm_name **names);
+
+/*
+ * name's YAML, read whole into *buf (malloc'd), its path in file.  0, or
+ * -1 (errno).
+ */
+int	sv_yaml_read(const struct sv_kind *k, const char *name, char **buf,
+	    size_t *len, char *file, size_t fn);
+
+/*
+ * A unix socket at path, connected (nonblock: SOCK_NONBLOCK); as user's
+ * fs ids when root (sv.c): path is in a directory that user owns.  fd,
+ * or -1.
+ */
+int	sock_open(const char *path, int nonblock,
+	    int (*user)(uid_t *, gid_t *));
+
+/* name's console, <run>/<name>/console, on this terminal; Ctrl-] leaves. */
+int	sv_console(const struct sv_kind *k, const char *name);
+
+/* user's ids, not root's (vm_user, ct_user).  0, or -1 said. */
+int	sv_user(const char *user, uid_t *uid, gid_t *gid);
+
+/*
+ * This process user's, uid and gid, for good: root never again.  0, or
+ * -1 said.
+ */
+int	sv_become(const char *user, uid_t uid, gid_t gid);
+
+#endif /* SWMTOOL_SV_H */

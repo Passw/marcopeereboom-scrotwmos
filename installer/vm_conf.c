@@ -40,11 +40,12 @@
  * and clone).
  */
 
-#include "installer/vm.h"
+#include "installer/ct.h"
 
 #include <yaml.h>
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -286,12 +287,13 @@ argv_take(void *arg, const char *key, const char *v, size_t n)
 }
 
 /*
- * The YAML in buf, each value to fn with its key, in order.  0, or -1
- * with "file:line: why" in err.
+ * The YAML in buf, each value to fn with its key, in order; a key of
+ * reserved's refused.  0, or -1 with "file:line: why" in err.
  */
 static int
-conf_walk(const char *file, const void *buf, size_t len, conf_fn fn,
-    void *arg, char *err, size_t errlen)
+conf_walk(const char *file, const void *buf, size_t len,
+    const char *const *reserved, conf_fn fn, void *arg, char *err,
+    size_t errlen)
 {
 	yaml_parser_t	 p;
 	yaml_event_t	 ev;
@@ -370,8 +372,8 @@ conf_walk(const char *file, const void *buf, size_t len, conf_fn fn,
 			n = ev.data.scalar.length;
 			memcpy(key, ev.data.scalar.value, n);
 			key[n] = '\0';
-			for (i = 0; vm_reserved[i] != NULL; i++)
-				if (strcmp(key, vm_reserved[i]) == 0) {
+			for (i = 0; reserved[i] != NULL; i++)
+				if (strcmp(key, reserved[i]) == 0) {
 					(void)bad(err, errlen, file,
 					    ev.start_mark.line,
 					    "%s: the tool's", key);
@@ -470,7 +472,8 @@ vm_conf_parse(const char *file, const void *buf, size_t len,
 	struct argv_take	t = { a, snapshot, 0 };
 
 	*snapshot = 0;
-	return (conf_walk(file, buf, len, argv_take, &t, err, errlen));
+	return (conf_walk(file, buf, len, vm_reserved, argv_take, &t, err,
+	    errlen));
 }
 
 void
@@ -597,7 +600,8 @@ vm_map_merge(struct vm_map *m, const char *file, const void *buf,
 
 	t.m = m;
 	t.key[0] = '\0';
-	return (conf_walk(file, buf, len, map_take, &t, err, errlen));
+	return (conf_walk(file, buf, len, vm_reserved, map_take, &t, err,
+	    errlen));
 }
 
 /*
@@ -693,7 +697,8 @@ vm_argv_make(const char *qemu, const char *name, int temp, const char *file,
 	}
 	/* The YAML first: its console key picks the tool's console. */
 	*snapshot = 0;
-	if (conf_walk(file, buf, len, argv_take, &t, err, errlen) != 0)
+	if (conf_walk(file, buf, len, vm_reserved, argv_take, &t, err,
+	    errlen) != 0)
 		goto out;
 	(void)snprintf(w[0], sizeof(w[0]), "%s,process=vm-%s,debug-threads=on",
 	    name, name);
@@ -795,6 +800,255 @@ vm_mac(const struct vm_argv *a, uint8_t mac[VM_MAC_LEN])
 			if (w[j] == ',' && !at)
 				j++;
 		}
+	}
+	return (0);
+}
+
+/* ct's keys: one value each, but init's and bind's; no qemu option. */
+static const char *const	ct_keys[] = {
+	"init", "memory", "cpus", "pids", "net", "bind", NULL
+};
+
+/* No key is ct's own past its keys: none reserved but by name. */
+static const char *const	ct_reserved[] = { NULL };
+
+/* init's words: v split at blanks, after the ones before.  NULL, or why. */
+static const char *
+ct_words(struct ct_conf *c, const char *v)
+{
+	const char	*s, *e;
+	size_t		 i;
+
+	for (i = 0; c->init[i] != NULL; i++)
+		;
+	for (s = v; *s != '\0'; s = e) {
+		s += strspn(s, " \t");
+		if (*s == '\0')
+			break;
+		e = s + strcspn(s, " \t");
+		if (i == CT_ARGS_MAX)
+			return ("over " CT_ARGS_MAX_S " words");
+		if ((c->init[i++] = strndup(s, (size_t)(e - s))) == NULL)
+			return ("no memory");
+	}
+	return (NULL);
+}
+
+/*
+ * A size: digits, then K, M, G or T (1024's), bytes without one.  0,
+ * or -1 when not one, or past 2^62.
+ */
+static int
+ct_size(const char *v, int64_t *out)
+{
+	unsigned long long	 n;
+	char			*end;
+	int			 shift = 0;
+
+	if (v[0] < '0' || v[0] > '9')
+		return (-1);
+	errno = 0;
+	n = strtoull(v, &end, 10);
+	if (errno != 0)
+		return (-1);
+	if (*end != '\0') {
+		if (end[1] != '\0' || (shift = *end == 'K' ? 10 : *end == 'M' ?
+		    20 : *end == 'G' ? 30 : *end == 'T' ? 40 : 0) == 0)
+			return (-1);
+	}
+	if (n == 0 || n > (1ULL << 62) >> shift)
+		return (-1);
+	*out = (int64_t)(n << shift);
+	return (0);
+}
+
+/* A whole number in [lo, hi].  0, or -1. */
+static int
+ct_num(const char *v, long long lo, long long hi, long long *out)
+{
+	char	*end;
+
+	if (v[0] < '0' || v[0] > '9')
+		return (-1);
+	errno = 0;
+	*out = strtoll(v, &end, 10);
+	return (errno != 0 || *end != '\0' || *out < lo || *out > hi ? -1 :
+	    0);
+}
+
+/* A path in the root: absolute, no "." or ".." part, no empty part. */
+static int
+ct_path_ok(const char *p)
+{
+	const char	*s, *e;
+	size_t		 n;
+
+	if (p[0] != '/' || p[1] == '\0')
+		return (0);
+	for (s = p + 1; *s != '\0'; s = *e == '/' ? e + 1 : e) {
+		e = s + strcspn(s, "/");
+		n = (size_t)(e - s);
+		if (n == 0 || (n == 1 && s[0] == '.') ||
+		    (n == 2 && s[0] == '.' && s[1] == '.'))
+			return (0);
+		if (*e == '/' && e[1] == '\0')
+			return (0);
+	}
+	return (1);
+}
+
+/* host:path[:ro], each absolute, path a path in the root.  NULL, or why. */
+static const char *
+ct_bind_take(struct ct_conf *c, const char *v)
+{
+	struct ct_bind	*b;
+	char		*w, *host, *path, *ro;
+
+	if (c->nbind == CT_BINDS_MAX)
+		return ("over " CT_BINDS_MAX_S " binds");
+	if ((w = strdup(v)) == NULL)
+		return ("no memory");
+	host = w;
+	path = strchr(w, ':');
+	ro = path != NULL ? strchr(path + 1, ':') : NULL;
+	if (path != NULL)
+		*path++ = '\0';
+	if (ro != NULL)
+		*ro++ = '\0';
+	if (path == NULL || !ct_path_ok(host) || !ct_path_ok(path) ||
+	    (ro != NULL && strcmp(ro, "ro") != 0)) {
+		free(w);
+		return ("host:path or host:path:ro, each absolute, no . or ..");
+	}
+	b = &c->bind[c->nbind];
+	if ((b->host = strdup(host)) == NULL ||
+	    (b->path = strdup(path)) == NULL) {
+		free(b->host);
+		b->host = NULL;
+		free(w);
+		return ("no memory");
+	}
+	b->ro = ro != NULL;
+	c->nbind++;
+	free(w);
+	return (NULL);
+}
+
+/* ct_take's: the config, and net seen (its one value). */
+struct ct_take {
+	struct ct_conf	*c;
+	int		 net;
+};
+
+static const char *
+ct_take(void *arg, const char *key, const char *v, size_t n)
+{
+	struct ct_take	*t = arg;
+	struct ct_conf	*c = t->c;
+	long long	 x;
+	size_t		 i;
+
+	(void)n;
+	for (i = 0; ct_keys[i] != NULL; i++)
+		if (strcmp(key, ct_keys[i]) == 0)
+			break;
+	if (ct_keys[i] == NULL)
+		return ("not a container's key");
+	if (v == NULL)
+		return ("a value");
+	if (strcmp(key, "init") == 0)
+		return (ct_words(c, v));
+	if (strcmp(key, "bind") == 0)
+		return (ct_bind_take(c, v));
+	if (strcmp(key, "memory") == 0)
+		return (c->memory != -1 ? "one value" : ct_size(v, &c->memory) !=
+		    0 ? "a size: digits, then K, M, G or T" : NULL);
+	if (strcmp(key, "cpus") == 0) {
+		if (c->cpus != 0 || ct_num(v, 1, CT_CPUS_MAX, &x) != 0)
+			return ("one number, 1 to " CT_CPUS_MAX_S);
+		c->cpus = (int)x;
+		return (NULL);
+	}
+	if (strcmp(key, "pids") == 0) {
+		if (c->pids != -1 || ct_num(v, 1, CT_PIDS_MAX, &x) != 0)
+			return ("one number, 1 to " CT_PIDS_MAX_S);
+		c->pids = x;
+		return (NULL);
+	}
+	/* net */
+	if (t->net++)
+		return ("one value");
+	if (strcmp(v, "none") == 0)
+		c->net = CT_NET_NONE;
+	else if (strcmp(v, "host") == 0)
+		c->net = CT_NET_HOST;
+	else if (strcmp(v, "lan0") == 0 || strcmp(v, "vmnat0") == 0)
+		return ("lan0 and vmnat0: not yet a container's");
+	else
+		return ("none or host");
+	return (NULL);
+}
+
+void
+ct_conf_free(struct ct_conf *c)
+{
+	size_t	i;
+
+	for (i = 0; c->init[i] != NULL; i++)
+		free(c->init[i]);
+	for (i = 0; i < c->nbind; i++) {
+		free(c->bind[i].host);
+		free(c->bind[i].path);
+	}
+	memset(c, 0, sizeof(*c));
+}
+
+/*
+ * A container's init is no box's: /sbin/init and runit's stages mount,
+ * set the clock and the keymap, load modules.
+ */
+static int
+ct_init_ok(const char *w)
+{
+	const char	*b = strrchr(w, '/');
+
+	b = b != NULL ? b + 1 : w;
+	if (strcmp(b, "init") == 0 || strcmp(b, "runit") == 0 ||
+	    strcmp(b, "runit-init") == 0)
+		return (0);
+	return (strncmp(w, "/etc/runit/", 11) != 0);
+}
+
+int
+ct_conf_parse(const char *file, const void *buf, size_t len,
+    struct ct_conf *c, char *err, size_t errlen)
+{
+	static const char *const	 def[] = { CT_INIT, "-P", CT_SVDIR,
+	    NULL };
+	struct ct_take			 t = { c, 0 };
+	size_t				 i;
+
+	memset(c, 0, sizeof(*c));
+	c->memory = c->pids = -1;
+	if (conf_walk(file, buf, len, ct_reserved, ct_take, &t, err,
+	    errlen) != 0) {
+		ct_conf_free(c);
+		return (-1);
+	}
+	if (c->init[0] == NULL)
+		for (i = 0; def[i] != NULL; i++)
+			if ((c->init[i] = strdup(def[i])) == NULL) {
+				ct_conf_free(c);
+				(void)snprintf(err, errlen, "%s: no memory",
+				    file);
+				return (-1);
+			}
+	if (c->init[0][0] != '/' || !ct_init_ok(c->init[0])) {
+		(void)snprintf(err, errlen, "%s: init: %s: %s", file,
+		    c->init[0], c->init[0][0] != '/' ? "not absolute" :
+		    "a box's init, not a container's");
+		ct_conf_free(c);
+		return (-1);
 	}
 	return (0);
 }

@@ -1,0 +1,1116 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * A container's run step, runit's run (`swmtool ct run <name>`), and
+ * ct exec.  Three processes:
+ *
+ *   run	root first: the cgroup CT_CGROUP/<name> (its limits root's,
+ *		the directory given to the ct user), CT_RUN/<name> the ct
+ *		user's, the console's pty, the binds opened.  Then the ct
+ *		user's for good: it makes <name>/ct, clones the container
+ *		into it, has newuidmap and newgidmap write its maps from the
+ *		ct user's lines, writes CT_RUN/<name>/pid, serves the console
+ *		on CT_RUN/<name>/console, and takes runsv's TERM as the stop:
+ *		a byte to pid 1, then cgroup.kill CT_STOP_WAIT_S on.
+ *   pid 1	the container's, swmtool's own code: root of its user
+ *		namespace, its mount, pid, UTS, IPC and cgroup namespaces
+ *		(and net, but for net: host); the root mounted, /proc, /sys,
+ *		/dev, /run and the binds, then pivot_root.  It starts init,
+ *		reaps what is left to it, and at the stop stops init: a
+ *		runsvdir's services each down by its runsv (runit's own
+ *		stage 3), any other init TERM.  It ends when nothing is left.
+ *   init	the YAML's, as uid 0 of the namespace, the console its
+ *		terminal.
+ *
+ * Every process in the container, and every ct exec's, runs under
+ * ct_filter's seccomp: no namespace, mount, module, key, BPF or clock
+ * call.  None runs with no_new_privs: a set-id program in the root
+ * raises ids within the range alone, and su and ping work.
+ */
+
+#include "installer/ct.h"
+#include "installer/install.h"
+#include "lib/libcompat/closefrom.h"
+#include "lib/libsession/seccomp.h"
+#include "lib/libsession/sysfs.h"
+
+#include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/prctl.h>
+#include <sys/signalfd.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/syscall.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+
+#include <linux/openat2.h>
+#include <linux/sched.h>
+
+#include <dirent.h>
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <limits.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define CT_KILL_WAIT_S	5	/* cgroup.kill to pid 1's end */
+#define CT_CON_BUF	4096
+#define CT_CPU_PERIOD	100000	/* cpu.max's period, us: the kernel's default */
+#define CT_PATH		"/usr/bin:/usr/sbin"	/* Void's runit's */
+
+/* The namespaces a container has; net's but for net: host. */
+#define CT_NS	(CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUTS | \
+	CLONE_NEWIPC)
+#define CT_NS_ALL	(CT_NS | CLONE_NEWNET | CLONE_NEWCGROUP | CLONE_NEWTIME)
+
+/*
+ * Denied in a container: what reaches past it to the host's kernel and
+ * its other users.  Namespaces and mounts are its pid 1's, set up before
+ * this; keys, modules, BPF, perf, io_uring, the clock, the box's power.
+ */
+static const int	ct_denied[] = {
+	SYS_add_key, SYS_keyctl, SYS_request_key,
+	SYS_bpf, SYS_perf_event_open, SYS_userfaultfd,
+	SYS_io_uring_setup, SYS_io_uring_enter, SYS_io_uring_register,
+	SYS_init_module, SYS_finit_module, SYS_delete_module,
+	SYS_kexec_load,
+#ifdef SYS_kexec_file_load
+	SYS_kexec_file_load,
+#endif
+#ifdef SYS_iopl
+	SYS_iopl, SYS_ioperm,
+#endif
+	SYS_swapon, SYS_swapoff, SYS_reboot, SYS_acct, SYS_quotactl,
+	SYS_syslog, SYS_open_by_handle_at, SYS_name_to_handle_at,
+	SYS_mount, SYS_umount2, SYS_pivot_root, SYS_move_mount,
+	SYS_open_tree, SYS_fsopen, SYS_fsconfig, SYS_fsmount, SYS_fspick,
+	SYS_mount_setattr, SYS_setns,
+	SYS_settimeofday, SYS_clock_settime, SYS_clock_adjtime,
+	SYS_adjtimex, SYS_fanotify_init,
+};
+static const struct seccomp_mask	ct_masked[] = {
+	{ SYS_clone, 0, CT_NS_ALL },
+	{ SYS_unshare, 0, CT_NS_ALL },
+};
+/*
+ * clone3 takes its flags by pointer, which seccomp cannot read: ENOSYS,
+ * and libc's clone takes its place (pthread_create's too).
+ */
+static const int	ct_clone3[] = { SYS_clone3 };
+
+#define NELEM(a)	((int)(sizeof(a) / sizeof((a)[0])))
+
+/* ct_filter on this process.  0, or -1 said. */
+static int
+ct_filter(void)
+{
+	if (seccomp_install_deny(ct_clone3, NELEM(ct_clone3),
+	    SECCOMP_RET_ERRNO | ENOSYS) != 0 ||
+	    seccomp_install_deny_masked(ct_denied, NELEM(ct_denied),
+	    ct_masked, NELEM(ct_masked), NULL, SECCOMP_RET_ERRNO | EPERM) !=
+	    0) {
+		warn("seccomp");
+		return (-1);
+	}
+	return (0);
+}
+
+/* words to a cgroup's file, sysfs.c's one write.  0, or -1 said. */
+static int
+put(const char *path, const char *words)
+{
+	if (sys_put(path, words) != 0) {
+		warn("%s", path);
+		return (-1);
+	}
+	return (0);
+}
+
+/* dir/name's owner uid:gid.  0, or -1 said. */
+static int
+own(const char *dir, const char *name, uid_t uid, gid_t gid)
+{
+	char	p[PATH_MAX];
+
+	if (snprintf(p, sizeof(p), "%s%s%s", dir, name[0] ? "/" : "",
+	    name) >= (int)sizeof(p)) {
+		warnx("%s: too long", dir);
+		return (-1);
+	}
+	if (lchown(p, uid, gid) != 0) {
+		warn("%s", p);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * One limit of dir's, a controller's file: with v, the controller handed
+ * down from the root to CT_CGROUP first, then v; without, "max" when the
+ * file is there (a limit an earlier YAML set, gone from this one).  0,
+ * or -1 said.
+ */
+static int
+cg_limit(const char *dir, const char *ctl, const char *file, const char *v)
+{
+	char	p[PATH_MAX], on[16];
+
+	(void)snprintf(p, sizeof(p), "%s/%s", dir, file);
+	if (v == NULL)
+		return (access(p, F_OK) == 0 ? put(p, "max") : 0);
+	(void)snprintf(on, sizeof(on), "+%s", ctl);
+	if (put("/sys/fs/cgroup/cgroup.subtree_control", on) != 0 ||
+	    put(CT_CGROUP "/cgroup.subtree_control", on) != 0)
+		return (-1);
+	return (put(p, v));
+}
+
+/*
+ * The cgroup, root's part: CT_CGROUP/<name> with the YAML's limits (its
+ * files root's: the container cannot raise them), the directory itself
+ * and the files a delegate writes given to the ct user, and this process
+ * moved into its child run: the ct user makes ct beside it, the
+ * container's, and clones into it (CLONE_INTO_CGROUP, <name> the two's
+ * ancestor).
+ */
+static int
+cg_lay(const struct ct_run *r, uid_t cuid, gid_t cgid)
+{
+	static const char *const	 deleg[] = { "", "cgroup.procs",
+	    "cgroup.threads", "cgroup.subtree_control", NULL };
+	const struct ct_conf		*c = r->conf;
+	char				 dir[SV_PATH], p[PATH_MAX];
+	char				 mem[24], cpu[24], pids[24];
+	int				 i;
+
+	(void)snprintf(mem, sizeof(mem), "%lld", (long long)c->memory);
+	(void)snprintf(cpu, sizeof(cpu), "%d %d", c->cpus * CT_CPU_PERIOD,
+	    CT_CPU_PERIOD);
+	(void)snprintf(pids, sizeof(pids), "%lld", (long long)c->pids);
+	(void)snprintf(dir, sizeof(dir), CT_CGROUP "/%s", r->name);
+	if ((mkdir(CT_CGROUP, 0755) != 0 && errno != EEXIST) ||
+	    (mkdir(dir, 0755) != 0 && errno != EEXIST)) {
+		warn("%s", dir);
+		return (-1);
+	}
+	if (cg_limit(dir, "memory", "memory.max", c->memory > 0 ? mem :
+	    NULL) != 0 || cg_limit(dir, "cpu", "cpu.max", c->cpus > 0 ? cpu :
+	    NULL) != 0 || cg_limit(dir, "pids", "pids.max", c->pids > 0 ?
+	    pids : NULL) != 0)
+		return (-1);
+	for (i = 0; deleg[i] != NULL; i++)
+		if (own(dir, deleg[i], cuid, cgid) != 0)
+			return (-1);
+	(void)snprintf(p, sizeof(p), "%s/run", dir);
+	if (mkdir(p, 0755) != 0 && errno != EEXIST) {
+		warn("%s", p);
+		return (-1);
+	}
+	(void)snprintf(mem, sizeof(mem), "%d", (int)getpid());
+	(void)snprintf(p, sizeof(p), "%s/run/cgroup.procs", dir);
+	return (put(p, mem));
+}
+
+/* CT_RUN/<name>, the ct user's alone.  0, or -1 said. */
+static int
+rundir_lay(const char *name, uid_t cuid, gid_t cgid)
+{
+	char	dir[PATH_MAX];
+	int	fd, rc;
+
+	(void)snprintf(dir, sizeof(dir), CT_RUN "/%s", name);
+	if ((mkdir(CT_RUN, 0755) != 0 && errno != EEXIST) ||
+	    (mkdir(dir, 0700) != 0 && errno != EEXIST)) {
+		warn("%s", dir);
+		return (-1);
+	}
+	if ((fd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("%s", dir);
+		return (-1);
+	}
+	rc = fchown(fd, cuid, cgid) == 0 && fchmod(fd, 0700) == 0 ? 0 : -1;
+	if (rc != 0)
+		warn("%s", dir);
+	(void)close(fd);
+	return (rc);
+}
+
+/*
+ * rel beneath dirfd as a mount's target: /proc/self/fd/N of rel opened
+ * with dirfd its root (a link in it resolved there, never on the host)
+ * into p; its fd, for the caller to close.  -1 said.
+ */
+static int
+at_root(int dirfd, const char *rel, char *p, size_t n)
+{
+	struct open_how	how;
+	int		fd;
+
+	memset(&how, 0, sizeof(how));
+	how.flags = O_PATH | O_CLOEXEC;
+	how.resolve = RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS;
+	if ((fd = (int)syscall(SYS_openat2, dirfd, rel, &how,
+	    sizeof(how))) < 0) {
+		warn("%s in the root", rel);
+		return (-1);
+	}
+	(void)snprintf(p, n, "/proc/self/fd/%d", fd);
+	return (fd);
+}
+
+/*
+ * A file system on name in dirfd, one part, made a directory when absent
+ * (mkdirat follows no link; at_root resolves one in the root).  0, or -1
+ * said.
+ */
+static int
+mount_at(int dirfd, const char *name, const char *src, const char *type,
+    unsigned long flags, const char *data)
+{
+	char	p[64];
+	int	fd, rc;
+
+	if (mkdirat(dirfd, name, 0755) != 0 && errno != EEXIST) {
+		warn("%s in the root", name);
+		return (-1);
+	}
+	if ((fd = at_root(dirfd, name, p, sizeof(p))) < 0)
+		return (-1);
+	if ((rc = mount(src, p, type, flags, data)) != 0)
+		warn("%s on %s", type, name);
+	(void)close(fd);
+	return (rc);
+}
+
+/* A file system's root at name in dirfd, opened (O_PATH).  fd, or -1. */
+static int
+dir_at(int dirfd, const char *name)
+{
+	char	p[64];
+	int	fd, d;
+
+	if ((fd = at_root(dirfd, name, p, sizeof(p))) < 0)
+		return (-1);
+	if ((d = open(p, O_PATH | O_DIRECTORY | O_CLOEXEC)) < 0)
+		warn("%s in the root", name);
+	(void)close(fd);
+	return (d);
+}
+
+/*
+ * A bind of src (a path, or /proc/self/fd/N) on rel beneath dirfd; with
+ * file, rel one part, a file made there first.  ro: read-only, the
+ * source's locked flags kept.  0, or -1 said.
+ */
+static int
+bind_at(int dirfd, const char *rel, const char *src, int file, int ro)
+{
+	struct statvfs	sv;
+	unsigned long	fl = MS_REMOUNT | MS_BIND | MS_RDONLY;
+	char		p[64];
+	int		fd, rc;
+
+	if (file && (fd = openat(dirfd, rel, O_WRONLY | O_CREAT |
+	    O_NOFOLLOW | O_CLOEXEC, 0644)) >= 0)
+		(void)close(fd);
+	if ((fd = at_root(dirfd, rel, p, sizeof(p))) < 0)
+		return (-1);
+	if ((rc = mount(src, p, NULL, MS_BIND | MS_REC, NULL)) != 0)
+		warn("%s on %s", src, rel);
+	else if (ro) {
+		if (statvfs(p, &sv) == 0) {
+			fl |= sv.f_flag & ST_NOSUID ? MS_NOSUID : 0;
+			fl |= sv.f_flag & ST_NODEV ? MS_NODEV : 0;
+			fl |= sv.f_flag & ST_NOEXEC ? MS_NOEXEC : 0;
+			fl |= sv.f_flag & ST_NOATIME ? MS_NOATIME : 0;
+			fl |= sv.f_flag & ST_NODIRATIME ? MS_NODIRATIME : 0;
+			fl |= sv.f_flag & ST_RELATIME ? MS_RELATIME : 0;
+		}
+		if ((rc = mount(NULL, p, NULL, fl, NULL)) != 0)
+			warn("%s on %s: read-only", src, rel);
+	}
+	(void)close(fd);
+	return (rc);
+}
+
+/*
+ * /dev: a tmpfs of its own, the host's harmless nodes bound in (no
+ * mknod in a user namespace), a devpts of its own, a shm, an mqueue,
+ * the console the pty's slave.  Each made in the tmpfs, ours alone.
+ */
+static int
+dev_lay(int rootfd, int slave)
+{
+	static const char *const	 node[] = { "null", "zero", "full",
+	    "random", "urandom", "tty", NULL };
+	static const char *const	 link[][2] = { { "pts/ptmx", "ptmx" },
+	    { "/proc/self/fd", "fd" }, { "/proc/self/fd/0", "stdin" },
+	    { "/proc/self/fd/1", "stdout" }, { "/proc/self/fd/2", "stderr" },
+	    { NULL, NULL } };
+	char				 src[32];
+	int				 i, dev, rc = -1;
+
+	if (mount_at(rootfd, "dev", "tmpfs", "tmpfs", MS_NOSUID | MS_NOEXEC,
+	    "mode=0755,size=64k") != 0 || (dev = dir_at(rootfd, "dev")) < 0)
+		return (-1);
+	for (i = 0; node[i] != NULL; i++) {
+		(void)snprintf(src, sizeof(src), "/dev/%s", node[i]);
+		if (bind_at(dev, node[i], src, 1, 0) != 0)
+			goto out;
+	}
+	(void)snprintf(src, sizeof(src), "/proc/self/fd/%d", slave);
+	if (bind_at(dev, "console", src, 1, 0) != 0 ||
+	    mount_at(dev, "pts", "devpts", "devpts", MS_NOSUID | MS_NOEXEC,
+	    "newinstance,ptmxmode=0666,mode=0620,gid=5") != 0 ||
+	    mount_at(dev, "shm", "tmpfs", "tmpfs", MS_NOSUID | MS_NODEV,
+	    "mode=1777") != 0 ||
+	    mount_at(dev, "mqueue", "mqueue", "mqueue", MS_NOSUID | MS_NODEV |
+	    MS_NOEXEC, NULL) != 0)
+		goto out;
+	for (i = 0; link[i][0] != NULL; i++)
+		if (symlinkat(link[i][0], dev, link[i][1]) != 0) {
+			warn("dev/%s in the root", link[i][1]);
+			goto out;
+		}
+	rc = 0;
+out:
+	(void)close(dev);
+	return (rc);
+}
+
+/* /run: a tmpfs, runit's directory in it. */
+static int
+run_lay(int rootfd)
+{
+	int	run, rc;
+
+	if (mount_at(rootfd, "run", "tmpfs", "tmpfs", MS_NOSUID | MS_NODEV,
+	    "mode=0755") != 0 || (run = dir_at(rootfd, "run")) < 0)
+		return (-1);
+	if ((rc = mkdirat(run, "runit", 0755)) != 0)
+		warn("run/runit in the root");
+	(void)close(run);
+	return (rc);
+}
+
+/*
+ * The root's mounts, in pid 1's mount namespace: the root itself (temp:
+ * an overlay on it, its writes in a tmpfs on CT_RUN, which only this
+ * namespace sees), /proc of its pid namespace, /sys with its own net
+ * namespace (read-only; none on the host's), /dev, /run, the binds;
+ * then pivot_root.  0, or -1 said.
+ */
+static int
+root_lay(const struct ct_run *r, int slave)
+{
+	const struct ct_conf	*c = r->conf;
+	char			 root[PATH_MAX], o[3 * PATH_MAX], src[32];
+	size_t			 i;
+	int			 rootfd;
+
+	(void)snprintf(root, sizeof(root), CT_DIR "/%s", r->name);
+	if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) {
+		warn("/: private");
+		return (-1);
+	}
+	if (r->temp) {
+		(void)snprintf(o, sizeof(o), "lowerdir=%s,upperdir=" CT_RUN
+		    "/u,workdir=" CT_RUN "/w,userxattr", root);
+		if (mount("tmpfs", CT_RUN, "tmpfs", MS_NOSUID | MS_NODEV,
+		    "mode=0700") != 0 || mkdir(CT_RUN "/u", 0755) != 0 ||
+		    mkdir(CT_RUN "/w", 0700) != 0 || mount("overlay", root,
+		    "overlay", 0, o) != 0) {
+			warn("%s: temp's overlay", root);
+			return (-1);
+		}
+	} else if (mount(root, root, NULL, MS_BIND | MS_REC, NULL) != 0) {
+		warn("%s", root);
+		return (-1);
+	}
+	if ((rootfd = open(root, O_PATH | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("%s", root);
+		return (-1);
+	}
+	if (mount_at(rootfd, "proc", "proc", "proc", MS_NOSUID | MS_NODEV |
+	    MS_NOEXEC, NULL) != 0 || (c->net == CT_NET_NONE &&
+	    mount_at(rootfd, "sys", "sysfs", "sysfs", MS_RDONLY | MS_NOSUID |
+	    MS_NODEV | MS_NOEXEC, NULL) != 0) || dev_lay(rootfd, slave) != 0 ||
+	    run_lay(rootfd) != 0)
+		goto fail;
+	for (i = 0; i < c->nbind; i++) {
+		(void)snprintf(src, sizeof(src), "/proc/self/fd/%d",
+		    r->bindfd[i]);
+		if (bind_at(rootfd, c->bind[i].path + 1, src, 0,
+		    c->bind[i].ro) != 0)
+			goto fail;
+	}
+	if (fchdir(rootfd) != 0 || syscall(SYS_pivot_root, ".", ".") != 0 ||
+	    umount2(".", MNT_DETACH) != 0 || chdir("/") != 0) {
+		warn("pivot_root");
+		goto fail;
+	}
+	(void)close(rootfd);
+	return (0);
+fail:
+	(void)close(rootfd);
+	return (-1);
+}
+
+/*
+ * A runsvdir's services down, runit's stage 3: runsvdir gone first (it
+ * would start a runsv again), then each runsv told d, the service down,
+ * and x, its own end once it is.  dir: runsvdir's, its first word not an
+ * option.
+ */
+static void
+runsv_down(char *const init[], pid_t pid)
+{
+	struct dirent	*d;
+	DIR		*dp;
+	const char	*dir = NULL;
+	char		 p[PATH_MAX];
+	int		 i, fd;
+
+	for (i = 1; init[i] != NULL; i++)
+		if (init[i][0] != '-') {
+			dir = init[i];
+			break;
+		}
+	(void)kill(pid, SIGTERM);
+	if (dir == NULL || (dp = opendir(dir)) == NULL)
+		return;
+	while ((d = readdir(dp)) != NULL) {
+		if (d->d_name[0] == '.')
+			continue;
+		(void)snprintf(p, sizeof(p), "%s/%s/supervise/control", dir,
+		    d->d_name);
+		if ((fd = open(p, O_WRONLY | O_NONBLOCK | O_CLOEXEC)) < 0)
+			continue;
+		(void)write(fd, "dx", 2);
+		(void)close(fd);
+	}
+	(void)closedir(dp);
+}
+
+/* init's stop: runit's own for a runsvdir, else TERM. */
+static void
+init_stop(char *const init[], pid_t pid)
+{
+	const char	*b = strrchr(init[0], '/');
+
+	if (strcmp(b != NULL ? b + 1 : init[0], "runsvdir") == 0)
+		runsv_down(init, pid);
+	else
+		(void)kill(pid, SIGTERM);
+}
+
+/*
+ * pid 1: init started, then each child reaped till none is left.  The
+ * stop (a byte on stop, or its end: the run gone) stops init; init's
+ * end before a stop ends the rest (KILL).  Its exit: 0 after a stop,
+ * else init's.
+ */
+static void __attribute__((noreturn))
+pid1_reap(char *const init[], pid_t ipid, int stop, int sfd)
+{
+	struct signalfd_siginfo	si;
+	struct pollfd		pfd[2];
+	pid_t			p;
+	char			b;
+	int			st, stopping = 0, rc = 1;
+
+	pfd[0].fd = stop;
+	pfd[0].events = POLLIN;
+	pfd[1].fd = sfd;
+	pfd[1].events = POLLIN;
+	for (;;) {
+		if (poll(pfd, 2, -1) < 0) {
+			if (errno == EINTR)
+				continue;
+			(void)kill(-1, SIGKILL);
+			_exit(1);
+		}
+		if (pfd[0].revents != 0) {
+			if (read(stop, &b, 1) != 1)
+				(void)kill(-1, SIGKILL);
+			else if (!stopping && ipid > 0)
+				init_stop(init, ipid);
+			stopping = 1;
+			pfd[0].fd = -1;
+		}
+		if (pfd[1].revents == 0)
+			continue;
+		(void)read(sfd, &si, sizeof(si));
+		while ((p = waitpid(-1, &st, WNOHANG)) > 0)
+			if (p == ipid) {
+				ipid = 0;
+				rc = WIFEXITED(st) ? WEXITSTATUS(st) : 128 +
+				    WTERMSIG(st);
+				if (!stopping)
+					(void)kill(-1, SIGKILL);
+			}
+		if (p < 0 && errno == ECHILD)
+			_exit(stopping ? 0 : rc);
+	}
+}
+
+/* The ends pid 1 holds: run's, theirs closed in it. */
+struct pid1_fds {
+	int	sync;		/* read: the maps written */
+	int	stop;		/* read: the stop, or its end */
+	int	ready;		/* write: init started */
+	int	slave;		/* the console's */
+};
+
+/* pid 1's start: a child of run's clone, in the namespaces. */
+static void __attribute__((noreturn))
+pid1(const struct ct_run *r, const struct pid1_fds *f)
+{
+	static char		 path[] = "PATH=" CT_PATH, home[] = "HOME=/root";
+	static char		 term[] = "TERM=linux";
+	static char		*env[] = { path, home, term, NULL };
+	sigset_t		 set;
+	pid_t			 ipid;
+	char			 b;
+	size_t			 i;
+	int			 sfd;
+
+	/* The run gone, the container with it. */
+	if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 ||
+	    read(f->sync, &b, 1) != 1)
+		_exit(1);
+	(void)close(f->sync);
+	if (setgroups(0, NULL) != 0 || setresgid(0, 0, 0) != 0 ||
+	    setresuid(0, 0, 0) != 0) {
+		warn("the container's root");
+		_exit(1);
+	}
+	/* Its cgroup its root: <name>/ct, where the clone put it. */
+	if (syscall(SYS_unshare, CLONE_NEWCGROUP) != 0) {
+		warn("unshare");
+		_exit(1);
+	}
+	if (sethostname(r->name, strlen(r->name)) != 0) {
+		warn("sethostname");
+		_exit(1);
+	}
+	if (root_lay(r, f->slave) != 0)
+		_exit(1);
+	/* The host's paths the binds came by: theirs now, none of pid 1's. */
+	for (i = 0; i < r->conf->nbind; i++)
+		(void)close(r->bindfd[i]);
+	if ((r->conf->net == CT_NET_HOST && ct_scope() != 0) ||
+	    ct_filter() != 0)
+		_exit(1);
+	/* run's mask is no pid 1's: SIGCHLD alone held, for its signalfd. */
+	(void)sigemptyset(&set);
+	(void)sigaddset(&set, SIGCHLD);
+	if (sigprocmask(SIG_SETMASK, &set, NULL) != 0 ||
+	    (sfd = signalfd(-1, &set, SFD_CLOEXEC)) < 0) {
+		warn("signalfd");
+		_exit(1);
+	}
+	if ((ipid = fork()) < 0) {
+		warn("fork");
+		_exit(1);
+	}
+	if (ipid == 0) {
+		(void)sigemptyset(&set);
+		(void)sigprocmask(SIG_SETMASK, &set, NULL);
+		if (setsid() < 0 || ioctl(f->slave, TIOCSCTTY, 0) != 0 ||
+		    dup2(f->slave, STDIN_FILENO) < 0 ||
+		    dup2(f->slave, STDOUT_FILENO) < 0 ||
+		    dup2(f->slave, STDERR_FILENO) < 0)
+			_exit(126);
+		closefrom(STDERR_FILENO + 1);
+		(void)umask(022);
+		execve(r->conf->init[0], r->conf->init, env);
+		warn("%s", r->conf->init[0]);
+		_exit(127);
+	}
+	(void)close(f->slave);
+	(void)write(f->ready, "", 1);
+	(void)close(f->ready);
+	pid1_reap(r->conf->init, ipid, f->stop, sfd);
+}
+
+/* newuidmap or newgidmap, pid's map: 0 the range's first, id. */
+static int
+id_map(const char *tool, pid_t pid, unsigned long id)
+{
+	char		 p[16], s[24], n[24];
+	const char	*argv[] = { tool, p, "0", s, n, NULL };
+
+	(void)snprintf(p, sizeof(p), "%d", (int)pid);
+	(void)snprintf(s, sizeof(s), "%lu", id);
+	(void)snprintf(n, sizeof(n), "%lu", CT_RANGE_IDS);
+	return (run_tool(tool, argv, NULL));
+}
+
+/*
+ * The console's socket, CT_RUN/<name>/console, listening, the ct user's
+ * alone (its directory 0700).  fd, or -1 said.
+ */
+static int
+con_listen(const char *name)
+{
+	struct sockaddr_un	sun;
+	int			fd;
+
+	memset(&sun, 0, sizeof(sun));
+	sun.sun_family = AF_UNIX;
+	(void)snprintf(sun.sun_path, sizeof(sun.sun_path), CT_RUN
+	    "/%s/console", name);
+	(void)unlink(sun.sun_path);
+	if ((fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
+	    0)) < 0 || bind(fd, (struct sockaddr *)&sun, sizeof(sun)) != 0 ||
+	    listen(fd, 1) != 0) {
+		warn("%s", sun.sun_path);
+		if (fd >= 0)
+			(void)close(fd);
+		return (-1);
+	}
+	return (fd);
+}
+
+/* CT_RUN/<name>/pid: pid 1's, as the host numbers it.  0, or -1 said. */
+static int
+pid_put(const char *name, pid_t pid)
+{
+	char	p[PATH_MAX], b[16];
+	int	fd, n, rc;
+
+	(void)snprintf(p, sizeof(p), CT_RUN "/%s/pid", name);
+	(void)unlink(p);
+	n = snprintf(b, sizeof(b), "%d\n", (int)pid);
+	if ((fd = open(p, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+	    O_CLOEXEC, 0644)) < 0) {
+		warn("%s", p);
+		return (-1);
+	}
+	rc = write(fd, b, (size_t)n) == n ? 0 : -1;
+	if (close(fd) != 0 || rc != 0) {
+		warn("%s", p);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * <name>/ct, the ct user's, the container's cgroup, emptied of a crashed
+ * run's leftovers: open (O_PATH), for CLONE_INTO_CGROUP.  fd, or -1.
+ */
+static int
+cg_ct(const char *name)
+{
+	char	dir[SV_PATH], p[PATH_MAX];
+	int	fd;
+
+	(void)snprintf(dir, sizeof(dir), CT_CGROUP "/%s/ct", name);
+	if (mkdir(dir, 0755) != 0) {
+		if (errno != EEXIST) {
+			warn("%s", dir);
+			return (-1);
+		}
+		(void)snprintf(p, sizeof(p), "%s/cgroup.kill", dir);
+		(void)put(p, "1");
+	}
+	if ((fd = open(dir, O_PATH | O_DIRECTORY | O_CLOEXEC)) < 0)
+		warn("%s", dir);
+	return (fd);
+}
+
+/* The console's relay: the pty's master and one client, bytes alone. */
+struct con {
+	int	master;
+	int	lfd;
+	int	client;
+	char	out[CT_CON_BUF];	/* to the client */
+	size_t	nout;
+};
+
+/* What pty's master says: to the client, or dropped with none. */
+static void
+con_master(struct con *k)
+{
+	char	b[CT_CON_BUF];
+	ssize_t	r;
+	size_t	n;
+
+	if ((r = read(k->master, b, sizeof(b))) <= 0)
+		return;
+	if (k->client < 0)
+		return;
+	n = (size_t)r < sizeof(k->out) - k->nout ? (size_t)r :
+	    sizeof(k->out) - k->nout;
+	memcpy(k->out + k->nout, b, n);
+	k->nout += n;
+}
+
+static void
+con_client_close(struct con *k)
+{
+	(void)close(k->client);
+	k->client = -1;
+	k->nout = 0;
+}
+
+/* The client's bytes to the master, what it does not take dropped. */
+static void
+con_client(struct con *k, short rev)
+{
+	char	b[CT_CON_BUF];
+	ssize_t	r, w;
+
+	if (rev & POLLIN) {
+		if ((r = read(k->client, b, sizeof(b))) == 0 ||
+		    (r < 0 && errno != EINTR && errno != EAGAIN)) {
+			con_client_close(k);
+			return;
+		}
+		if (r > 0)
+			(void)write(k->master, b, (size_t)r);
+	}
+	if ((rev & POLLOUT) && k->nout > 0) {
+		if ((w = write(k->client, k->out, k->nout)) < 0) {
+			if (errno != EINTR && errno != EAGAIN)
+				con_client_close(k);
+			return;
+		}
+		memmove(k->out, k->out + w, k->nout - (size_t)w);
+		k->nout -= (size_t)w;
+	}
+	if (rev & (POLLHUP | POLLERR | POLLNVAL))
+		con_client_close(k);
+}
+
+/* A new client: the one there, none: a second is closed at once. */
+static void
+con_accept(struct con *k)
+{
+	int	fd;
+
+	if ((fd = accept4(k->lfd, NULL, NULL, SOCK_CLOEXEC |
+	    SOCK_NONBLOCK)) < 0)
+		return;
+	if (k->client >= 0) {
+		(void)close(fd);
+		return;
+	}
+	k->client = fd;
+}
+
+static long
+now_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (ts.tv_sec * 1000L + ts.tv_nsec / 1000000L);
+}
+
+/*
+ * run's loop, the ct user's: the console served, runsv's TERM (or INT,
+ * HUP) the stop, pid 1's end the run's.  Its exit: pid 1's.
+ */
+static int
+run_loop(const char *name, pid_t p1, int stop, struct con *k)
+{
+	struct signalfd_siginfo	si;
+	struct pollfd		pfd[4];
+	sigset_t		set;
+	char			kill_p[PATH_MAX];
+	long			due = -1;
+	int			sfd, st, killed = 0, t;
+
+	(void)sigemptyset(&set);
+	(void)sigaddset(&set, SIGCHLD);
+	(void)sigaddset(&set, SIGTERM);
+	(void)sigaddset(&set, SIGINT);
+	(void)sigaddset(&set, SIGHUP);
+	if ((sfd = signalfd(-1, &set, SFD_CLOEXEC)) < 0) {
+		warn("signalfd");
+		(void)kill(p1, SIGKILL);
+		return (1);
+	}
+	(void)snprintf(kill_p, sizeof(kill_p), CT_CGROUP "/%s/ct/cgroup.kill",
+	    name);
+	for (;;) {
+		pfd[0].fd = sfd;
+		pfd[0].events = POLLIN;
+		pfd[1].fd = k->master;
+		pfd[1].events = POLLIN;
+		pfd[2].fd = k->lfd;
+		pfd[2].events = POLLIN;
+		pfd[3].fd = k->client;
+		pfd[3].events = POLLIN | (k->nout > 0 ? POLLOUT : 0);
+		t = -1;
+		if (due >= 0)
+			t = due > now_ms() ? (int)(due - now_ms()) : 0;
+		if (poll(pfd, 4, t) < 0 && errno != EINTR)
+			break;
+		if (pfd[1].revents & POLLIN)
+			con_master(k);
+		if (pfd[2].revents & POLLIN)
+			con_accept(k);
+		if (pfd[3].fd >= 0 && pfd[3].revents != 0)
+			con_client(k, pfd[3].revents);
+		if (due >= 0 && now_ms() >= due) {
+			printf("%s: still up %d s on, cgroup.kill\n", name,
+			    CT_STOP_WAIT_S);
+			(void)fflush(stdout);
+			(void)put(kill_p, "1");
+			due = killed++ ? -1 : now_ms() + CT_KILL_WAIT_S * 1000L;
+		}
+		if (!(pfd[0].revents & POLLIN) ||
+		    read(sfd, &si, sizeof(si)) != (ssize_t)sizeof(si))
+			continue;
+		if (si.ssi_signo != SIGCHLD) {
+			if (stop >= 0) {
+				printf("%s: stop\n", name);
+				(void)fflush(stdout);
+				(void)write(stop, "", 1);
+				(void)close(stop);
+				stop = -1;
+				due = now_ms() + CT_STOP_WAIT_S * 1000L;
+			}
+			continue;
+		}
+		if (waitpid(p1, &st, WNOHANG) == p1) {
+			(void)close(sfd);
+			return (WIFEXITED(st) ? WEXITSTATUS(st) : 1);
+		}
+	}
+	warn("poll");
+	(void)kill(p1, SIGKILL);
+	(void)close(sfd);
+	return (1);
+}
+
+/* What run leaves: pid, console, the container's cgroup. */
+static void
+run_clean(const char *name)
+{
+	char	p[PATH_MAX];
+
+	(void)snprintf(p, sizeof(p), CT_RUN "/%s/pid", name);
+	(void)unlink(p);
+	(void)snprintf(p, sizeof(p), CT_RUN "/%s/console", name);
+	(void)unlink(p);
+	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/ct", name);
+	(void)rmdir(p);
+}
+
+/*
+ * The ct user's part: the container cloned into <name>/ct with its
+ * namespaces, its maps written, its pid laid, its console served.
+ */
+static int
+run_ct(struct ct_run *r, int master, int slave)
+{
+	struct clone_args	ca;
+	struct pid1_fds		f;
+	struct con		k;
+	sigset_t		set;
+	pid_t			p1;
+	char			b;
+	int			sync[2], stop[2], ready[2], cg, rc;
+
+	(void)sigemptyset(&set);
+	(void)sigaddset(&set, SIGCHLD);
+	(void)sigaddset(&set, SIGTERM);
+	(void)sigaddset(&set, SIGINT);
+	(void)sigaddset(&set, SIGHUP);
+	if (sigprocmask(SIG_BLOCK, &set, NULL) != 0)
+		return (1);
+	memset(&k, 0, sizeof(k));
+	k.master = master;
+	k.client = -1;
+	if ((cg = cg_ct(r->name)) < 0 || (k.lfd = con_listen(r->name)) < 0)
+		return (1);
+	if (pipe2(sync, O_CLOEXEC) != 0 || pipe2(stop, O_CLOEXEC) != 0 ||
+	    pipe2(ready, O_CLOEXEC) != 0) {
+		warn("pipe");
+		return (1);
+	}
+	memset(&ca, 0, sizeof(ca));
+	ca.flags = CT_NS | (r->conf->net == CT_NET_NONE ? CLONE_NEWNET : 0) |
+	    CLONE_INTO_CGROUP;
+	ca.exit_signal = SIGCHLD;
+	ca.cgroup = (uint64_t)cg;
+	if ((p1 = (pid_t)syscall(SYS_clone3, &ca, sizeof(ca))) < 0) {
+		warn("clone3");
+		return (1);
+	}
+	if (p1 == 0) {
+		(void)close(sync[1]);
+		(void)close(stop[1]);
+		(void)close(ready[0]);
+		(void)close(master);
+		(void)close(k.lfd);
+		(void)close(cg);
+		f.sync = sync[0];
+		f.stop = stop[0];
+		f.ready = ready[1];
+		f.slave = slave;
+		pid1(r, &f);
+	}
+	(void)close(sync[0]);
+	(void)close(stop[0]);
+	(void)close(ready[1]);
+	(void)close(slave);
+	(void)close(cg);
+	if (id_map("newuidmap", p1, (unsigned long)r->uid) != 0 ||
+	    id_map("newgidmap", p1, (unsigned long)r->gid) != 0 ||
+	    write(sync[1], "", 1) != 1) {
+		(void)kill(p1, SIGKILL);
+		(void)waitpid(p1, NULL, 0);
+		run_clean(r->name);
+		return (1);
+	}
+	(void)close(sync[1]);
+	/* init started, or pid 1 gone: its words in this log. */
+	if (read(ready[0], &b, 1) != 1 || pid_put(r->name, p1) != 0) {
+		(void)kill(p1, SIGKILL);
+		(void)waitpid(p1, NULL, 0);
+		run_clean(r->name);
+		return (1);
+	}
+	(void)close(ready[0]);
+	printf("%s: up%s, pid 1 %d, %s\n", r->name, r->temp ? ", temp" : "",
+	    (int)p1, r->conf->init[0]);
+	(void)fflush(stdout);
+	rc = run_loop(r->name, p1, stop[1], &k);
+	run_clean(r->name);
+	printf("%s: down, %d\n", r->name, rc);
+	return (rc);
+}
+
+int
+ct_run(struct ct_run *r)
+{
+	uid_t	cuid;
+	gid_t	cgid;
+	int	master, slave;
+
+	if (ct_user(&cuid, &cgid) != 0 || cg_lay(r, cuid, cgid) != 0 ||
+	    rundir_lay(r->name, cuid, cgid) != 0)
+		return (1);
+	if ((master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC)) < 0 ||
+	    grantpt(master) != 0 || unlockpt(master) != 0 ||
+	    (slave = ioctl(master, TIOCGPTPEER, O_RDWR | O_NOCTTY |
+	    O_CLOEXEC)) < 0 || fcntl(master, F_SETFL, O_NONBLOCK) != 0) {
+		warn("pty");
+		return (1);
+	}
+	if (sv_become(CT_USER, cuid, cgid) != 0)
+		return (1);
+	return (run_ct(r, master, slave));
+}
+
+/*
+ * This process in the container pidfd's init is pid 1 of: its cgroup
+ * (the host's path, so first), then each namespace at once by the pidfd
+ * (no pid reused between a check and a join), then its root.  0, or -1
+ * said.
+ */
+static int
+ns_join(const char *name, int pidfd)
+{
+	char	p[PATH_MAX], v[16];
+
+	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/ct/cgroup.procs", name);
+	(void)snprintf(v, sizeof(v), "%d", (int)getpid());
+	if (put(p, v) != 0)
+		return (-1);
+	if (syscall(SYS_setns, pidfd, CT_NS | CLONE_NEWNET |
+	    CLONE_NEWCGROUP) != 0) {
+		warn("setns");
+		return (-1);
+	}
+	if (setgroups(0, NULL) != 0 || setresgid(0, 0, 0) != 0 ||
+	    setresuid(0, 0, 0) != 0) {
+		warn("the container's root");
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * The command, in the container: the caller's TERM alone of its
+ * environment (its terminal is the command's), the container's filter.
+ */
+static void __attribute__((noreturn))
+exec_in(const struct ct_conf *c, char *const argv[])
+{
+	static char		 sh0[] = "/bin/sh", sh1[] = "-l";
+	static char *const	 sh[] = { sh0, sh1, NULL };
+	const char		*t;
+	char			 term[64];
+
+	term[0] = '\0';
+	if ((t = getenv("TERM")) != NULL)
+		(void)strlcpy(term, t, sizeof(term));
+	if (clearenv() != 0 || setenv("PATH", CT_PATH, 1) != 0 ||
+	    setenv("HOME", "/root", 1) != 0 || (term[0] != '\0' &&
+	    setenv("TERM", term, 1) != 0))
+		_exit(126);
+	closefrom(STDERR_FILENO + 1);
+	if (chdir("/") != 0 || (c->net == CT_NET_HOST && ct_scope() != 0) ||
+	    ct_filter() != 0)
+		_exit(126);
+	if (argv[0] == NULL)
+		argv = sh;
+	execvp(argv[0], argv);
+	warn("%s", argv[0]);
+	_exit(127);
+}
+
+int
+ct_exec(const char *name, int pidfd, const struct ct_conf *c,
+    char *const argv[])
+{
+	pid_t	child;
+	int	st;
+
+	if (ns_join(name, pidfd) != 0)
+		return (1);
+	(void)close(pidfd);
+	if ((child = fork()) < 0) {
+		warn("fork");
+		return (1);
+	}
+	if (child == 0)
+		exec_in(c, argv);
+	while (waitpid(child, &st, 0) < 0)
+		if (errno != EINTR) {
+			warn("waitpid");
+			return (1);
+		}
+	return (WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
+}

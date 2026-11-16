@@ -22,7 +22,7 @@
  * packages are its user's (doc/design-byol-update.md).
  */
 
-#include "installer/vm.h"
+#include "installer/ct.h"
 #include "lib/libsession/beneath.h"
 
 #include <sys/stat.h>
@@ -50,6 +50,8 @@ static const struct {
 	{ "mkdir",			"coreutils" },
 	{ "mke2fs",			"e2fsprogs" },
 	{ "mkisofs",			"cdrtools" },
+	{ "newgidmap",			"shadow" },
+	{ "newuidmap",			"shadow" },
 	{ "qemu-img",			"qemu-img" },
 	{ "qemu-system-aarch64",	"qemu-system-aarch64" },
 	{ "qemu-system-x86_64",		"qemu-system-amd64" },
@@ -154,11 +156,11 @@ vm_need(const char *const *need)
 }
 
 int
-vm_root(void)
+vm_root(const char *kind)
 {
 	if (geteuid() == 0)
 		return (0);
-	fprintf(stderr, "vm: needs root\n");
+	fprintf(stderr, "%s: needs root\n", kind);
 	return (-1);
 }
 
@@ -217,12 +219,13 @@ subid_line(const char **p, char *name, size_t n, unsigned long long *start,
 }
 
 /*
- * The first line of buf but the range's that [s, s + n) meets: its name,
- * start and count into err.  1, or 0 when none.
+ * The first line of buf that [s, s + n) meets, but self's own (its name
+ * self, its start s; self NULL: none): its name, start and count into
+ * err.  1, or 0 when none.
  */
 static int
 subid_meets(const char *buf, unsigned long long s, unsigned long long n,
-    char *err, size_t errlen)
+    const char *self, char *err, size_t errlen)
 {
 	unsigned long long	 ls, lc;
 	const char		*p;
@@ -231,24 +234,26 @@ subid_meets(const char *buf, unsigned long long s, unsigned long long n,
 
 	for (p = buf; (r = subid_line(&p, name, sizeof(name), &ls,
 	    &lc)) != 0;)
-		if (r == 1 && strcmp(name, VM_RANGE) != 0 && ls < s + n &&
-		    s < ls + lc) {
+		if (r == 1 && !(self != NULL && strcmp(name, self) == 0 &&
+		    ls == s) && ls < s + n && s < ls + lc) {
 			snprintf(err, errlen, "%s's %llu:%llu", name, ls, lc);
 			return (1);
 		}
 	return (0);
 }
 
-int
-vm_range_scan(const char *buf, size_t len, unsigned long *start,
-    unsigned long *next, char *err, size_t errlen)
+/*
+ * buf's words a subordinate id file's, each line name:start:count, the
+ * file not over VM_SUBID_MAX bytes, no NUL.  0, or -1 with why in err.
+ */
+static int
+subid_check(const char *buf, size_t len, char *err, size_t errlen)
 {
-	unsigned long long	 s, c, rs = 0, rn = 0, b;
+	unsigned long long	 s, c;
 	const char		*p;
-	char			 name[256], who[300];
+	char			 name[256];
 	int			 r, line;
 
-	*start = *next = 0;
 	if (len > VM_SUBID_MAX) {
 		snprintf(err, errlen, "over %d bytes", VM_SUBID_MAX);
 		return (-1);
@@ -258,12 +263,73 @@ vm_range_scan(const char *buf, size_t len, unsigned long *start,
 		return (-1);
 	}
 	for (p = buf, line = 1; (r = subid_line(&p, name, sizeof(name), &s,
-	    &c)) != 0; line++) {
+	    &c)) != 0; line++)
 		if (r < 0) {
 			snprintf(err, errlen, "line %d: not name:start:count",
 			    line);
 			return (-1);
 		}
+	return (0);
+}
+
+/*
+ * [s, s + n) in the window, meeting no line of buf but its own, self's
+ * at s.  0, or -1 with why in err.
+ */
+static int
+subid_own(const char *buf, const char *self, unsigned long long s,
+    unsigned long long n, char *err, size_t errlen)
+{
+	char	who[300];
+
+	if (s < VM_RANGE_FLOOR || n < VM_RANGE_IDS || n > VM_RANGE_TOP - s) {
+		snprintf(err, errlen, "%s %llu:%llu: not %lu ids or more from "
+		    "%lu up, below %lu", self, s, n, VM_RANGE_IDS,
+		    VM_RANGE_FLOOR, VM_RANGE_TOP);
+		return (-1);
+	}
+	if (subid_meets(buf, s, n, self, who, sizeof(who))) {
+		snprintf(err, errlen, "%s %llu:%llu meets %s", self, s, n, who);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * The lowest VM_RANGE_IDS aligned start in the window whose VM_RANGE_IDS
+ * ids meet no line of buf into *next.  0, or -1 with why in err.
+ */
+static int
+subid_free(const char *buf, unsigned long *next, char *err, size_t errlen)
+{
+	unsigned long long	b;
+	char			who[300];
+
+	for (b = (VM_RANGE_FLOOR + VM_RANGE_IDS - 1) / VM_RANGE_IDS *
+	    VM_RANGE_IDS; b + VM_RANGE_IDS <= VM_RANGE_TOP; b += VM_RANGE_IDS)
+		if (!subid_meets(buf, b, VM_RANGE_IDS, NULL, who,
+		    sizeof(who))) {
+			*next = b;
+			return (0);
+		}
+	snprintf(err, errlen, "no %lu ids free from %lu up, below %lu",
+	    VM_RANGE_IDS, VM_RANGE_FLOOR, VM_RANGE_TOP);
+	return (-1);
+}
+
+int
+vm_range_scan(const char *buf, size_t len, unsigned long *start,
+    unsigned long *next, char *err, size_t errlen)
+{
+	unsigned long long	 s, c, rs = 0, rn = 0;
+	const char		*p;
+	char			 name[256];
+	int			 r;
+
+	*start = *next = 0;
+	if (subid_check(buf, len, err, errlen) != 0)
+		return (-1);
+	for (p = buf; (r = subid_line(&p, name, sizeof(name), &s, &c)) != 0;) {
 		if (r != 1 || strcmp(name, VM_RANGE) != 0)
 			continue;
 		if (rn != 0) {
@@ -273,29 +339,37 @@ vm_range_scan(const char *buf, size_t len, unsigned long *start,
 		rs = s;
 		rn = c;
 	}
-	if (rn != 0) {
-		if (rs < VM_RANGE_FLOOR || rn < VM_RANGE_IDS ||
-		    rn > VM_RANGE_TOP - rs) {
-			snprintf(err, errlen, VM_RANGE " %llu:%llu: not %lu "
-			    "ids or more from %lu up, below %lu", rs, rn,
-			    VM_RANGE_IDS, VM_RANGE_FLOOR, VM_RANGE_TOP);
-			return (-1);
+	if (rn == 0)
+		return (subid_free(buf, next, err, errlen));
+	if (subid_own(buf, VM_RANGE, rs, rn, err, errlen) != 0)
+		return (-1);
+	*start = rs;
+	return (0);
+}
+
+int
+ct_range_scan(const char *buf, size_t len, unsigned long start,
+    unsigned long *next, char *err, size_t errlen)
+{
+	unsigned long long	 s, c;
+	const char		*p;
+	char			 name[256];
+	int			 r;
+
+	*next = 0;
+	if (subid_check(buf, len, err, errlen) != 0)
+		return (-1);
+	if (start == 0)
+		return (subid_free(buf, next, err, errlen));
+	for (p = buf; (r = subid_line(&p, name, sizeof(name), &s, &c)) != 0;)
+		if (r == 1 && strcmp(name, CT_USER) == 0 && s == start) {
+			if (c != CT_RANGE_IDS) {
+				snprintf(err, errlen, CT_USER ":%lu:%llu: not "
+				    "%lu ids", start, c, CT_RANGE_IDS);
+				return (-1);
+			}
+			return (subid_own(buf, CT_USER, s, c, err, errlen));
 		}
-		if (subid_meets(buf, rs, rn, who, sizeof(who))) {
-			snprintf(err, errlen, VM_RANGE " %llu:%llu meets %s",
-			    rs, rn, who);
-			return (-1);
-		}
-		*start = rs;
-		return (0);
-	}
-	for (b = (VM_RANGE_FLOOR + VM_RANGE_IDS - 1) / VM_RANGE_IDS *
-	    VM_RANGE_IDS; b + VM_RANGE_IDS <= VM_RANGE_TOP; b += VM_RANGE_IDS)
-		if (!subid_meets(buf, b, VM_RANGE_IDS, who, sizeof(who))) {
-			*next = b;
-			return (0);
-		}
-	snprintf(err, errlen, "no %lu ids free from %lu up, below %lu",
-	    VM_RANGE_IDS, VM_RANGE_FLOOR, VM_RANGE_TOP);
+	snprintf(err, errlen, "no " CT_USER ":%lu:%lu", start, CT_RANGE_IDS);
 	return (-1);
 }

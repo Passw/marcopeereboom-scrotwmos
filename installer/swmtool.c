@@ -45,7 +45,7 @@
 #include <unistd.h>
 
 #include "installer/appliance.h"
-#include "installer/vm.h"
+#include "installer/ct.h"
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/helper.h"
 #include "lib/libsession/sysfs.h"
@@ -838,6 +838,13 @@ help(void)
 	    "  vm image list|rm          byol: the base images\n"
 	    "  vm image build OS         byol: a base image: void, fedora-45, "
 	    "openbsd-8.0\n"
+	    "  ct list                   byol: its containers, Void roots under "
+	    "runit\n"
+	    "  ct start|stop|restart NAME\n"
+	    "                            byol: run a container, or not\n"
+	    "  ct console|enable|disable NAME\n"
+	    "                            byol: its console; at boot or not\n"
+	    "  ct exec NAME [COMMAND]    byol: a command in it, as its root\n"
 	    "  lan0-link                 byol's service: lan0 follows its "
 	    "NIC's carrier\n"
 	    "  vmnat                     byol's service: the VMs' NAT bridge, "
@@ -930,6 +937,8 @@ main(int argc, char **argv)
 		return (cmd_world(argc - 1, argv + 1));
 	if (strcmp(argv[1], "vm") == 0)
 		return (cmd_vm(argc - 1, argv + 1));
+	if (strcmp(argv[1], "ct") == 0)
+		return (cmd_ct(argc - 1, argv + 1));
 	if (strcmp(argv[1], "lan0-link") == 0)
 		return (cmd_lan0_link(argc - 1, argv + 1));
 	if (strcmp(argv[1], "vmnat") == 0)

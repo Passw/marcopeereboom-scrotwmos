@@ -18,11 +18,12 @@
  * The build range (VM_RANGE): a build's work as root of a user and a pid
  * namespace of its own over subordinate ids no account has, its writes
  * held beneath its work directory.  vmb_build's (vm_image_fedora.c), for
- * every build's work.
+ * every build's work.  A container's range (ct_range) is checked the same
+ * way, and its abstract sockets scoped by the same Landlock (ct_scope).
  */
 
 #include "installer/install.h"
-#include "installer/vm.h"
+#include "installer/ct.h"
 
 #include <sys/prctl.h>
 #include <sys/syscall.h>
@@ -48,7 +49,8 @@
  * Local files alone, no other NSS source.  0 when none, or -1.
  */
 static int
-range_taken(const char *path, int group, unsigned long start)
+range_taken(const char *path, int group, unsigned long start,
+    const char *what)
 {
 	struct passwd	*pw;
 	struct group	*gr;
@@ -74,8 +76,8 @@ range_taken(const char *path, int group, unsigned long start)
 			name = pw->pw_name;
 		}
 		if (id >= start && id - start < VM_RANGE_IDS) {
-			warnx("%s: %s's id %lu in " VM_RANGE " %lu:%lu", path,
-			    name, id, start, VM_RANGE_IDS);
+			warnx("%s: %s's id %lu in %s %lu:%lu", path,
+			    name, id, what, start, VM_RANGE_IDS);
 			rc = -1;
 			break;
 		}
@@ -111,12 +113,37 @@ vm_range(uid_t *uid, gid_t *gid)
 			return (-1);
 		}
 	}
-	if (range_taken("/etc/passwd", 0, start[0]) != 0 ||
-	    range_taken("/etc/group", 1, start[1]) != 0)
+	if (range_taken("/etc/passwd", 0, start[0], VM_RANGE) != 0 ||
+	    range_taken("/etc/group", 1, start[1], VM_RANGE) != 0)
 		return (-1);
 	*uid = (uid_t)start[0];
 	*gid = (gid_t)start[1];
 	return (0);
+}
+
+int
+ct_range(uid_t uid, gid_t gid)
+{
+	static const char *const	 file[2] = { "/etc/subuid",
+	    "/etc/subgid" };
+	unsigned long			 id[2] = { uid, gid }, next;
+	char				 b[VM_SUBID_MAX + 2], why[256];
+	ssize_t				 n;
+	int				 i;
+
+	for (i = 0; i < 2; i++) {
+		if ((n = vt_slurp(file[i], b, sizeof(b))) < 0) {
+			warn("%s", file[i]);
+			return (-1);
+		}
+		if (ct_range_scan(b, (size_t)n, id[i], &next, why,
+		    sizeof(why)) != 0) {
+			warnx("%s: %s", file[i], why);
+			return (-1);
+		}
+	}
+	return (range_taken("/etc/passwd", 0, id[0], CT_USER) != 0 ||
+	    range_taken("/etc/group", 1, id[1], CT_USER) != 0 ? -1 : 0);
 }
 
 int
@@ -261,6 +288,33 @@ range_landlock(const char *w, int kvm)
 		if ((rc = (int)syscall(SYS_landlock_restrict_self, rs, 0)) != 0)
 			warn("Landlock");
 	}
+	(void)close(rs);
+	return (rc);
+}
+
+int
+ct_scope(void)
+{
+	struct landlock_ruleset_attr	ra;
+	int				abi, rs, rc;
+
+	abi = (int)syscall(SYS_landlock_create_ruleset, NULL, 0,
+	    LANDLOCK_CREATE_RULESET_VERSION);
+	if (abi < 6) {
+		warnx("Landlock: ABI %d, not 6: nothing would hold a "
+		    "container on the host's network from the host's abstract "
+		    "sockets", abi < 0 ? 0 : abi);
+		return (-1);
+	}
+	memset(&ra, 0, sizeof(ra));
+	ra.scoped = LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET;
+	if ((rs = (int)syscall(SYS_landlock_create_ruleset, &ra, sizeof(ra),
+	    0)) < 0) {
+		warn("Landlock");
+		return (-1);
+	}
+	if ((rc = (int)syscall(SYS_landlock_restrict_self, rs, 0)) != 0)
+		warn("Landlock");
 	(void)close(rs);
 	return (rc);
 }
