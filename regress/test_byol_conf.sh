@@ -76,10 +76,12 @@ grep -q '^sv -w 40 force-stop /var/service/swm-wl$' \
     "$R/etc/runit/shutdown.d/05-swm-wl.sh" 2>/dev/null &&
     pass "the power off's hook laid: the compositor stopped first" ||
     fail "no power off hook on an update"
-grep -qxF '    sv -w 70 force-stop /var/service/vm-*' \
+grep -qxF 'for _swm_g in /var/service/vm-* /var/service/ct-*; do' \
     "$R/etc/runit/shutdown.d/06-vm.sh" 2>/dev/null &&
-    pass "the power off's VM hook laid: each VM's power button, 70 s" ||
-    fail "no power off hook for the VMs on an update"
+    grep -qxF '[ -n "$_swm_guests" ] && sv -w 70 force-stop $_swm_guests' \
+    "$R/etc/runit/shutdown.d/06-vm.sh" 2>/dev/null &&
+    pass "the power off's guest hook laid: the VMs and containers, 70 s" ||
+    fail "no power off hook for the VMs and containers on an update"
 grep -qx "OPTS='-M -q -A --nodelay'" "$R/etc/sv/dhcpcd/conf" 2>/dev/null &&
     pass "dhcpcd's flags laid: no ARP probe, no start delay" ||
     fail "no dhcpcd flags on an update"

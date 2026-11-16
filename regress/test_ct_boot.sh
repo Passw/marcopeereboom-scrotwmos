@@ -20,16 +20,18 @@
 # of this host's runit, dash and coreutils, its one service printing
 # "hello" each second and, at its finish, writing a file on a bind.  In
 # mount, PID and net namespaces of the test's own: a tmpfs over /etc/sv,
-# /var/lib and /run, an overlay on /etc (a ct user, its range in subuid
-# and subgid), the test's own runsvdir on /var/service, this tree's
-# swmtool copied as the installed one.  The cgroup is the host's
-# /sys/fs/cgroup/scrotwmos-ct/t1, removed after; never the sessions'
-# /sys/fs/cgroup/scrotwm.
+# /var/lib, /var/log and /run, an overlay on /etc (a ct user, its range
+# in subuid and subgid), the test's own runsvdir on /var/service, this tree's
+# swmtool copied as the installed one.  The cgroup is runbox's box's
+# scrotwmos-ct/t1, removed after; never the host's or the sessions'.
 #
 #   start      ct start: up; pid 1 the range's root on the host (Uid),
 #	       under seccomp (mode 2), in scrotwmos-ct/t1/ct; list up
 #   ns         exec id -u: 0; hostname t1; /sys/class/net lo alone (net:
 #	       none); the root's own /etc, not the host's
+#   net        lo up; ping_group_range the range's groups
+#   caps       exec's bounding set without CAP_NET_ADMIN, CAP_NET_RAW
+#   exec       on a terminal (script): a pty of the container's devpts
 #   limits     memory.max and pids.max the YAML's; a pid count past
 #	       pids.max refused
 #   service    the root's service run by its own runsvdir (sv status)
@@ -44,14 +46,15 @@
 #	       nothing laid
 #   enable     enable: no down file, boot on; disable: the down file
 #
-# usage: sh test_ct_boot.sh [builddir]  (root)
+# usage: make check-root, which runs it in runbox (sh test_ct_boot.sh
+# <builddir>/regress): never bare, the host's cgroups are not its own
 
 set -u
 
 B="${1:-../build/regress}"
 case "$B" in /*) ;; *) B="$PWD/$B" ;; esac
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SWMTOOL="$ROOT/build/installer/swmtool"
+# The builddir's swmtool: B is its regress/.
+SWMTOOL="$(dirname "$B")/installer/swmtool"
 CTUID=64124
 RANGE=327680
 CD=/var/lib/scrotwmos/ct
@@ -68,7 +71,7 @@ root_make() {
 	ln -s usr/lib "$_r/lib"
 	ln -s usr/lib "$_r/lib64"
 	for _p in runsvdir runsv sv sh dash sleep cat id hostname ls touch \
-	    echo mount unshare; do
+	    echo mount unshare tty; do
 		_f=$(command -v "$_p") || return 1
 		cp -L "$_f" "$_r/usr/bin/$_p"
 		ldd "$_f" 2>/dev/null | awk '/\// { print $(NF - 1) }' |
@@ -100,6 +103,7 @@ if [ "${2:-}" = inner ]; then
 	mount -t tmpfs tmpfs /run
 	mount -t tmpfs tmpfs /etc/sv
 	mount -t tmpfs tmpfs /var/lib
+	mount -t tmpfs tmpfs /var/log
 	mount -t tmpfs -o mode=755 tmpfs /usr/local/bin
 	cp "$W/swmtool" /usr/local/bin/swmtool
 	SWMTOOL=/usr/local/bin/swmtool
@@ -109,7 +113,7 @@ if [ "${2:-}" = inner ]; then
 	echo "ct:x:$CTUID:" >> /etc/group
 	echo "ct:$RANGE:65536" >> /etc/subuid
 	echo "ct:$RANGE:65536" >> /etc/subgid
-	root_make "$CD/t1" || { echo "ROOT=no" >> "$R"; exit 0; }
+	root_make "$CD/t1" || { echo "MADE=no" >> "$R"; exit 0; }
 	mkdir -p "$W/data"
 	chown "$RANGE:$RANGE" "$W/data"
 	cat > "$CD/t1.yaml" <<-EOF
@@ -140,6 +144,13 @@ if [ "${2:-}" = inner ]; then
 	echo "NET=$("$SWMTOOL" ct exec t1 ls /sys/class/net 2>&1 |
 	    tr '\n' ' ')" >> "$R"
 	echo "MARK=$("$SWMTOOL" ct exec t1 cat /etc/marker 2>&1)" >> "$R"
+	echo "LOFLAGS=$("$SWMTOOL" ct exec t1 cat /sys/class/net/lo/flags 2>&1)" >> "$R"
+	echo "PINGG=$("$SWMTOOL" ct exec t1 cat /proc/sys/net/ipv4/ping_group_range 2>&1 |
+	    tr '\t' ' ')" >> "$R"
+	echo "CAPBND=$("$SWMTOOL" ct exec t1 sh -c \
+	    'while read k v; do [ "$k" = CapBnd: ] && echo $v; done < /proc/self/status' 2>&1)" >> "$R"
+	script -qec "$SWMTOOL ct exec t1 tty" /dev/null > "$W/tty.out" 2>&1
+	echo "EXECTTY=$(tr -d '\r' < "$W/tty.out")" >> "$R"
 	echo "MEM=$(cat $CG/t1/memory.max)" >> "$R"
 	echo "PIDS=$(cat $CG/t1/pids.max)" >> "$R"
 	"$SWMTOOL" ct exec t1 sh -c 'i=0; while [ $i -lt 80 ]; do
@@ -192,10 +203,16 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=15
+PLAN=18
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
-for _p in unshare runsvdir runsv sv newuidmap newgidmap ldd; do
+# runbox's cgroup namespace, its cgroup2 the box's alone; the host's
+# scrotwmos-ct, or a live box's, never touched.
+if [ "$(readlink /proc/self/ns/cgroup)" = "$(readlink /proc/1/ns/cgroup)" ]; then
+	echo "test_ct_boot: not in runbox; run it by make check-root" >&2
+	exit 1
+fi
+for _p in unshare runsvdir runsv sv svlogd newuidmap newgidmap ldd script; do
 	command -v "$_p" > /dev/null 2>&1 || skip "no $_p"
 done
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
@@ -219,7 +236,7 @@ timeout 600 unshare --mount --pid --net --fork --mount-proc \
     sh "$0" "$B" inner "$W"
 [ -r "$W/res" ] || skip "the namespaces did not run"
 . "$W/res"
-[ "${ROOT:-}" = no ] && skip "no root made of this host's programs"
+[ "${MADE:-}" = no ] && skip "no root made of this host's programs"
 
 # start
 if [ "${START:-}" = 0 ] && grep -q "^t1: up, pid " "$W/start.out" &&
@@ -238,6 +255,25 @@ if [ "${ID:-}" = 0 ] && [ "${HOST:-}" = t1 ] && [ "${NET:-}" = "lo " ] &&
 	pass "ns: exec as its root, hostname t1, lo alone, its own /etc"
 else
 	fail "ns: id ${ID:-?}, host ${HOST:-?}, net ${NET:-?}, ${MARK:-?}"
+fi
+# lo, ping
+if [ $((${LOFLAGS:-0} & 1)) = 1 ] && [ "${PINGG:-}" = "0 65535" ]; then
+	pass "net: lo up, ICMP echo sockets open to the range's groups"
+else
+	fail "net: lo flags ${LOFLAGS:-?}, ping_group_range ${PINGG:-?}"
+fi
+# caps: CAP_NET_ADMIN (12) and CAP_NET_RAW (13) out of the bounding set
+if [ -n "${CAPBND:-}" ] && [ $((0x${CAPBND} & 0x3000)) = 0 ]; then
+	pass "caps: no CAP_NET_ADMIN or CAP_NET_RAW in exec's bounding set"
+else
+	fail "caps: CapBnd ${CAPBND:-?}"
+fi
+# exec's terminal: a pty of the container's devpts (its first), not the
+# caller's
+if [ "${EXECTTY:-}" = /dev/pts/0 ]; then
+	pass "exec: its own pty, the container's devpts' first"
+else
+	fail "exec: tty ${EXECTTY:-none}"
 fi
 # limits
 if [ "${MEM:-}" = 268435456 ] && [ "${PIDS:-}" = 64 ]; then

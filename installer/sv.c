@@ -275,8 +275,8 @@ sv_down(const char *dir)
 int
 sv_lay(const struct sv_kind *k, const char *name, int temp)
 {
-	char	dir[SV_PATH], link[SV_PATH], ctl[PATH_MAX], *run = NULL;
-	char	*fin = NULL, *term = NULL;
+	char	dir[SV_PATH], link[SV_PATH], ctl[PATH_MAX], logd[PATH_MAX];
+	char	*run = NULL, *fin = NULL, *term = NULL, *log = NULL;
 	int	rc = -1;
 
 	sv_dir(k, dir, sizeof(dir), name, temp);
@@ -286,9 +286,11 @@ sv_lay(const struct sv_kind *k, const char *name, int temp)
 		return (-1);
 	}
 	(void)snprintf(ctl, sizeof(ctl), "%s/control", dir);
+	(void)snprintf(logd, sizeof(logd), "%s/log", dir);
 	if ((mkdir(dir, 0755) != 0 && errno != EEXIST) ||
+	    (mkdir(logd, 0755) != 0 && errno != EEXIST) ||
 	    (k->term && mkdir(ctl, 0755) != 0 && errno != EEXIST)) {
-		warn("%s", k->term ? ctl : dir);
+		warn("%s", dir);
 		return (-1);
 	}
 	if (asprintf(&run, "#!/bin/sh\n# scrotwmos: swmtool %s, %s\n"
@@ -298,11 +300,14 @@ sv_lay(const struct sv_kind *k, const char *name, int temp)
 	    "service goes when it stops.\nexec rm -f %s\n", link) < 0) ||
 	    (k->term && asprintf(&term, "#!/bin/sh\n# scrotwmos: runit's "
 	    "TERM is the guest's power button.\nexec %s %s term %s\n",
-	    k->swmtool, k->kind, name) < 0)) {
+	    k->swmtool, k->kind, name) < 0) ||
+	    asprintf(&log, "#!/bin/sh\nmkdir -p %s/%s-%s\nexec svlogd -tt "
+	    "%s/%s-%s\n", k->log, k->kind, name, k->log, k->kind, name) < 0) {
 		warn("asprintf");
 		goto out;
 	}
 	if (sv_file(dir, "run", run, 0755) != 0 ||
+	    sv_file(logd, "run", log, 0755) != 0 ||
 	    (k->term && sv_file(ctl, "t", term, 0755) != 0) ||
 	    (temp && (sv_file(dir, "finish", fin, 0755) != 0 ||
 	    sv_down(dir) != 0)))
@@ -312,6 +317,7 @@ out:
 	free(run);
 	free(fin);
 	free(term);
+	free(log);
 	return (rc);
 }
 
@@ -644,45 +650,39 @@ con_flush(int fd, struct con_buf *cb, size_t max)
 }
 
 /*
- * The console: its socket and this terminal, each to the other; the
- * terminal raw, and as it was again on every way out: Ctrl-], the end
- * of input, the socket closed, a signal.  A window's new size has
- * nowhere to go (the socket carries bytes alone): SIGWINCH is taken and
- * the relay goes on.
+ * fd, a console's socket or a pty's master, and this terminal, each to
+ * the other: in (-1: none) read to fd, fd's bytes to out.  in, when a
+ * terminal, raw, and as it was again on every way out: with SV_RELAY_ESC,
+ * Ctrl-]; the end of input; fd closed; a signal.  A window's new size
+ * has nowhere to go (a socket carries bytes alone): SIGWINCH is taken
+ * and the relay goes on.
  *
  * No write waits outside the loop's one poll: each way's bytes wait in
- * a con_buf for their fd's POLLOUT.  The socket is non-blocking; the
- * terminal is not ours to change, so it is written SV_CON_TTY bytes a
- * POLLOUT, what a terminal's POLLOUT has room for, and any write a
- * signal breaks ends the relay.  The terminal is always read: Ctrl-]
- * is always seen, and what the guest does not take past a full buffer
- * is dropped.
+ * a con_buf for their fd's POLLOUT.  fd is non-blocking; the terminal
+ * is not ours to change, so it is written SV_CON_TTY bytes a POLLOUT,
+ * what a terminal's POLLOUT has room for, and any write a signal breaks
+ * ends the relay.  in is always read: Ctrl-] is always seen, and what
+ * the guest does not take past a full buffer is dropped.  0, or 1 said.
  */
 int
-sv_console(const struct sv_kind *k, const char *name)
+sv_relay(int fd, const char *name, int in, int out, int flags)
 {
 	struct sigaction	 sa;
 	struct termios		 was, raw;
 	struct pollfd		 pfd[3];
-	struct con_buf		*in, *out;
+	struct con_buf		*cin, *cout;
 	const char		*why = "left";
-	char			 p[PATH_MAX], b[4096], *esc;
+	char			 b[4096], *esc;
 	size_t			 n;
 	ssize_t			 r;
-	int			 fd, tty, closed = 0, hup = 0, rc = 0;
+	int			 tty, closed = 0, hup = 0, rc = 0;
 
-	(void)snprintf(p, sizeof(p), "%s/%s/console", k->run, name);
-	if ((fd = sock_open(p, 0, k->user)) < 0) {
-		warn("%s", p);
-		return (1);
-	}
 	if (fcntl(fd, F_SETFL, O_NONBLOCK) != 0 ||
-	    (in = calloc(2, sizeof(*in))) == NULL) {
-		warn("%s", p);
-		(void)close(fd);
+	    (cin = calloc(2, sizeof(*cin))) == NULL) {
+		warn("%s", name);
 		return (1);
 	}
-	out = in + 1;
+	cout = cin + 1;
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = con_sig;
 	(void)sigemptyset(&sa.sa_mask);
@@ -692,29 +692,32 @@ sv_console(const struct sv_kind *k, const char *name)
 	(void)sigaction(SIGQUIT, &sa, NULL);
 	(void)sigaction(SIGWINCH, &sa, NULL);
 	(void)signal(SIGPIPE, SIG_IGN);
-	tty = isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &was) == 0;
+	tty = in >= 0 && isatty(in) && tcgetattr(in, &was) == 0;
 	if (tty) {
 		raw = was;
 		cfmakeraw(&raw);
-		if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) != 0)
+		if (tcsetattr(in, TCSAFLUSH, &raw) != 0)
 			tty = 0;
 	}
-	(void)snprintf(b, sizeof(b), "console %s: Ctrl-] leaves\r\n", name);
-	(void)write_exact(STDERR_FILENO, b, strlen(b), &con_quit);
-	pfd[0].fd = STDIN_FILENO;
+	if (flags & SV_RELAY_ESC) {
+		(void)snprintf(b, sizeof(b), "console %s: Ctrl-] leaves\r\n",
+		    name);
+		(void)write_exact(STDERR_FILENO, b, strlen(b), &con_quit);
+	}
+	pfd[0].fd = in;
 	pfd[0].events = POLLIN;
 	pfd[2].events = POLLOUT;
 	while (!con_quit) {
-		/* The socket gone, its last bytes out first. */
-		if (closed && out->n == 0) {
+		/* fd gone, its last bytes out first. */
+		if (closed && cout->n == 0) {
 			why = "closed";
 			break;
 		}
-		pfd[1].events = (out->n == 0 ? POLLIN : 0) |
-		    (in->n > 0 && !hup ? POLLOUT : 0);
+		pfd[1].events = (cout->n == 0 ? POLLIN : 0) |
+		    (cin->n > 0 && !hup ? POLLOUT : 0);
 		/* Hung up, bytes still to read: no poll till out has room. */
 		pfd[1].fd = closed || (hup && pfd[1].events == 0) ? -1 : fd;
-		pfd[2].fd = out->n > 0 ? STDOUT_FILENO : -1;
+		pfd[2].fd = cout->n > 0 ? out : -1;
 		if (poll(pfd, 3, -1) < 0) {
 			if (errno == EINTR)
 				continue;
@@ -723,8 +726,8 @@ sv_console(const struct sv_kind *k, const char *name)
 			break;
 		}
 		if (pfd[1].revents & POLLIN) {
-			if ((r = read(fd, out->b, sizeof(out->b))) > 0)
-				out->n = (size_t)r;
+			if ((r = read(fd, cout->b, sizeof(cout->b))) > 0)
+				cout->n = (size_t)r;
 			else if (r == 0 || (errno != EINTR &&
 			    errno != EAGAIN))
 				closed = 1;
@@ -736,41 +739,58 @@ sv_console(const struct sv_kind *k, const char *name)
 		if (pfd[1].revents & POLLNVAL)
 			closed = 1;
 		else if ((pfd[1].revents & (POLLHUP | POLLERR)) ||
-		    ((pfd[1].revents & POLLOUT) && con_flush(fd, in,
-		    in->n) != 0)) {
+		    ((pfd[1].revents & POLLOUT) && con_flush(fd, cin,
+		    cin->n) != 0)) {
 			hup = 1;
-			in->n = 0;
+			cin->n = 0;
 		}
 		if (pfd[2].revents & (POLLERR | POLLHUP | POLLNVAL) ||
-		    ((pfd[2].revents & POLLOUT) && con_flush(STDOUT_FILENO,
-		    out, SV_CON_TTY) != 0)) {
+		    ((pfd[2].revents & POLLOUT) && con_flush(out, cout,
+		    SV_CON_TTY) != 0)) {
 			why = "output closed";
 			break;
 		}
-		if (pfd[0].revents == 0)
+		if (in < 0 || pfd[0].revents == 0)
 			continue;
-		if ((r = read(STDIN_FILENO, b, sizeof(b))) <= 0) {
+		if ((r = read(in, b, sizeof(b))) <= 0) {
 			if (r < 0 && (errno == EINTR || errno == EAGAIN))
 				continue;
 			break;
 		}
-		esc = memchr(b, SV_CONSOLE_ESC, (size_t)r);
+		esc = flags & SV_RELAY_ESC ? memchr(b, SV_CONSOLE_ESC,
+		    (size_t)r) : NULL;
 		n = esc != NULL ? (size_t)(esc - b) : (size_t)r;
-		if (n > sizeof(in->b) - in->n)
-			n = sizeof(in->b) - in->n;
-		memcpy(in->b + in->n, b, n);
-		in->n += n;
+		if (n > sizeof(cin->b) - cin->n)
+			n = sizeof(cin->b) - cin->n;
+		memcpy(cin->b + cin->n, b, n);
+		cin->n += n;
 		if (esc != NULL) {
 			if (!closed && !hup)
-				(void)con_flush(fd, in, in->n);
+				(void)con_flush(fd, cin, cin->n);
 			break;
 		}
 	}
 	if (tty)
-		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &was);
+		(void)tcsetattr(in, TCSAFLUSH, &was);
+	free(cin);
+	if (flags & SV_RELAY_ESC)
+		fprintf(stderr, "\nconsole %s: %s\n", name, why);
+	return (rc);
+}
+
+int
+sv_console(const struct sv_kind *k, const char *name)
+{
+	char	p[PATH_MAX];
+	int	fd, rc;
+
+	(void)snprintf(p, sizeof(p), "%s/%s/console", k->run, name);
+	if ((fd = sock_open(p, 0, k->user)) < 0) {
+		warn("%s", p);
+		return (1);
+	}
+	rc = sv_relay(fd, name, STDIN_FILENO, STDOUT_FILENO, SV_RELAY_ESC);
 	(void)close(fd);
-	free(in);
-	fprintf(stderr, "\nconsole %s: %s\n", name, why);
 	return (rc);
 }
 

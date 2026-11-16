@@ -23,7 +23,8 @@
  * A guest runit runs, one service each (sv.c): a VM (vm.c) or a
  * container (ct.c).  Its YAML is <dir>/<name>.yaml; its sockets are in
  * <run>/<name>; its service is <sv>/<kind>-<name>, linked in <service>;
- * a temporary one is <run>/<name>.sv, linked as <kind>-<name>.temp.
+ * a temporary one is <run>/<name>.sv, linked as <kind>-<name>.temp.  Its
+ * log, svlogd's, is <log>/<kind>-<name>.
  */
 struct sv_kind {
 	const char	*kind;		/* "vm", "ct": the command, the prefix */
@@ -31,6 +32,7 @@ struct sv_kind {
 	const char	*run;		/* <name>/, <name>.sv */
 	const char	*sv;		/* /etc/sv */
 	const char	*service;	/* /var/service */
+	const char	*log;		/* /var/log: <kind>-<name>/, svlogd's */
 	const char	*swmtool;	/* the swmtool its run file execs */
 	int		 term;		/* control/t: swmtool <kind> term */
 	int		(*user)(uid_t *, gid_t *);	/* its sockets' */
@@ -83,7 +85,7 @@ int	sv_up(const struct sv_kind *k, const char *name, int *temp,
 
 /*
  * name's service laid (temp: its temporary one): its run, `swmtool <kind>
- * run [--temp] <name>`; a temporary one's down file and finish, which
+ * run [--temp] <name>`, and its log's, svlogd in <log>/<kind>-<name>; a temporary one's down file and finish, which
  * removes its link; with k->term, control/t, `swmtool <kind> term
  * <name>`, which runsv runs for its TERM.  0, or -1 said.
  */
@@ -132,6 +134,14 @@ int	sock_open(const char *path, int nonblock,
 
 /* name's console, <run>/<name>/console, on this terminal; Ctrl-] leaves. */
 int	sv_console(const struct sv_kind *k, const char *name);
+
+/*
+ * fd (a console's socket, a pty's master) relayed to this terminal: in
+ * (-1 none) to fd, fd to out, till fd closes or in ends (sv.c).  With
+ * SV_RELAY_ESC, Ctrl-] leaves and the relay says so.  0, or 1 said.
+ */
+#define SV_RELAY_ESC	0x1
+int	sv_relay(int fd, const char *name, int in, int out, int flags);
 
 /* user's ids, not root's (vm_user, ct_user).  0, or -1 said. */
 int	sv_user(const char *user, uid_t *uid, gid_t *gid);

@@ -396,8 +396,10 @@ $(B)/test_vm_range: private CFLAGS += -D_GNU_SOURCE $(UBSAN) \
 # swmtool ct's usage and refusals.
 $(B)/test_ct: ../installer/vm_conf.c ../installer/vm_deps.c \
     ../installer/sv.c ../lib/libsession/beneath.c ../lib/libcompat/rw.c \
+    ../lib/libsession/seccomp.c ../lib/libsession/seccomp.h \
     ../installer/ct.h ../installer/sv.h ../installer/vm.h \
-    ../lib/libsession/beneath.h $(BUILDDIR)/installer/swmtool
+    ../lib/libsession/beneath.h ../lib/libcompat/rw.h \
+    $(BUILDDIR)/installer/swmtool
 $(B)/test_ct: private CFLAGS += -D_GNU_SOURCE $(UBSAN) \
     -DSWMTOOL=\"$(abspath $(BUILDDIR))/installer/swmtool\"
 $(B)/test_ct: private LDLIBS += -lyaml

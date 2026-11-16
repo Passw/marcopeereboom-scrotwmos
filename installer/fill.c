@@ -1095,16 +1095,23 @@ static const char	byol_sv_stop[] = "# scrotwmos: the compositor ends its "
     "sv -w " BYOL_STOP_WAIT_S " force-stop /var/service/swm-wl\n";
 
 /*
- * Then swmtool vm's VMs: each one's force-stop is its control/t, QMP's
- * power button, VM_STOP_WAIT_S (vm.h) for the guest to power off, then
- * runsv's TERM; stage 3's 7 s would kill a server mid-shutdown.  All at
- * once, a wait past the button's by BYOL_VM_STOP_SLACK_S, the TERM's.
+ * Then swmtool vm's VMs and swmtool ct's containers: a VM's force-stop
+ * is its control/t, QMP's power button, VM_STOP_WAIT_S (vm.h) for the
+ * guest to power off, then runsv's TERM; a container's is runsv's TERM,
+ * its stop, cgroup.kill CT_STOP_WAIT_S (ct.h) on.  Stage 3's 7 s would
+ * kill a server mid-shutdown.  All at once, a wait past the longer by
+ * BYOL_VM_STOP_SLACK_S.  Stage 3 sources the hook: its own names alone.
  */
 #define BYOL_VM_STOP_SLACK_S	10
-static const char	byol_vm_stop[] = "# scrotwmos: swmtool vm's VMs power "
-    "off first.\n"
-    "ls -d /var/service/vm-* > /dev/null 2>&1 &&\n"
-    "    sv -w %d force-stop /var/service/vm-*\n";
+#define BYOL_VM_STOP_WAIT_S	(VM_STOP_WAIT_S > CT_STOP_WAIT_S ? \
+				VM_STOP_WAIT_S : CT_STOP_WAIT_S)
+static const char	byol_vm_stop[] = "# scrotwmos: swmtool vm's VMs and "
+    "swmtool ct's containers stop first.\n"
+    "_swm_guests=\n"
+    "for _swm_g in /var/service/vm-* /var/service/ct-*; do\n"
+    "    [ -e \"$_swm_g\" ] && _swm_guests=\"$_swm_guests $_swm_g\"\n"
+    "done\n"
+    "[ -n \"$_swm_guests\" ] && sv -w %d force-stop $_swm_guests\n";
 
 /*
  * byol's lock: swaylock black and in the background (the config's
@@ -1445,7 +1452,7 @@ byol_scripts(int rootfd, const char *user, const char *keyboard)
 	    strlen(byol_sv_stop), 0644);
 	if (rc == 0) {
 		(void)snprintf(vmstop, sizeof(vmstop), byol_vm_stop,
-		    VM_STOP_WAIT_S + BYOL_VM_STOP_SLACK_S);
+		    BYOL_VM_STOP_WAIT_S + BYOL_VM_STOP_SLACK_S);
 		rc = fill_file_at(d, "06-vm.sh", vmstop, strlen(vmstop), 0644);
 	}
 	(void)close(d);

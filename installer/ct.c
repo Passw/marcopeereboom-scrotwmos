@@ -56,7 +56,7 @@
 
 /* fill.c's byol_links put the installed swmtool there. */
 static const struct sv_kind	ct_kind = { "ct", CT_DIR, CT_RUN, "/etc/sv",
-    "/var/service", "/usr/local/bin/swmtool", 0, ct_user };
+    "/var/service", "/var/log", "/usr/local/bin/swmtool", 0, ct_user };
 
 /* What ct start needs of the host: the maps' writers (Void's shadow). */
 static const char *const	ct_need[] = { "newuidmap", "newgidmap", NULL };
@@ -227,8 +227,8 @@ ct_start(const char *name, int temp)
 		sv_nap_ms(100);
 	}
 	if (i == CT_UP_WAIT_S * 10)
-		warnx("%s: not up in %d s: its log, /var/log/%s or svlogd's",
-		    name, CT_UP_WAIT_S, link);
+		warnx("%s: not up in %d s: its log, %s/ct-%s/current",
+		    name, CT_UP_WAIT_S, ct_kind.log, name);
 	else if (sv_status(link, &s) == 0 && s.up) {
 		printf("%s: up%s, pid %ld\n", name, temp ? ", temp" : "",
 		    (long)s.pid);

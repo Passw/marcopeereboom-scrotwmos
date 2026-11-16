@@ -20,13 +20,13 @@
 # qemu (KVM when the vm user may, else TCG) and runit.  The guest is this
 # host's kernel and vm_guest_init, the modules it needs unpacked beside
 # it; its disk counts its boots.  All of it in mount, PID and net
-# namespaces of the test's own: tmpfs over /etc/sv, /var/lib and /run,
-# an overlay on /etc, a vm user in a passwd and group bound over the
-# host's, the test's own runsvdir on /var/service, this tree's swmtool,
-# copied, as the installed one (a tmpfs on /usr/local/bin), which the
-# services run.  The host's files, services and network are not
-# touched; the guests' networks are qemu's user mode and a bridge of
-# the test's own.
+# namespaces of the test's own: tmpfs over /etc/sv, /var/lib, /var/log
+# (the services' svlogd) and /run, an overlay on /etc, a vm user in a
+# passwd and group bound over the host's, the test's own runsvdir on
+# /var/service, this tree's swmtool, copied, as the installed one (a
+# tmpfs on /usr/local/bin), which the services run.  The host's files,
+# services and network are not touched; the guests' networks are qemu's
+# user mode and a bridge of the test's own.
 #
 #   start      swmtool vm start: up, its pid qemu's (vm-t1), the vm user's
 #   list       name, state up, that pid, an uptime; not root: "?", no pid
@@ -67,8 +67,8 @@ set -u
 
 B="${1:-../build/regress}"
 case "$B" in /*) ;; *) B="$PWD/$B" ;; esac
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SWMTOOL="$ROOT/build/installer/swmtool"
+# The builddir's swmtool: B is its regress/.
+SWMTOOL="$(dirname "$B")/installer/swmtool"
 KV=$(uname -r)
 KERNEL=/boot/vmlinuz-$KV
 VMUID=64123
@@ -106,6 +106,7 @@ if [ "${2:-}" = inner ]; then
 	mount -t tmpfs tmpfs /run
 	mount -t tmpfs tmpfs /etc/sv
 	mount -t tmpfs tmpfs /var/lib
+	mount -t tmpfs tmpfs /var/log
 	mount -t tmpfs -o mode=755 tmpfs /usr/local/bin
 	cp "$W/swmtool" /usr/local/bin/swmtool
 	SWMTOOL=/usr/local/bin/swmtool

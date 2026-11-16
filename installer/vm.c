@@ -76,7 +76,7 @@
 
 /* fill.c's byol_links put the installed swmtool there. */
 const struct sv_kind	vm_kind = { "vm", VM_DIR, VM_RUN, "/etc/sv",
-    "/var/service", "/usr/local/bin/swmtool", 1, vm_user };
+    "/var/service", "/var/log", "/usr/local/bin/swmtool", 1, vm_user };
 
 static void
 vm_usage(void)

@@ -32,15 +32,20 @@
  *   service   sv_lay (sv.c) into a sandbox: a container's run, no
  *	       control/t; a temporary one's run, down and finish; a VM's
  *	       control/t
+ *   past      seccomp_install_past: a syscall past the last ENOSYS
  *   args      swmtool ct: usage, a bad name, not root, list with none
  */
 
 #include "installer/ct.h"
+#include "lib/libsession/seccomp.h"
 #include "tally.h"
 
+#include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
@@ -247,9 +252,9 @@ t_service(void)
 	char			 sv[PATH_MAX], svc[PATH_MAX], run[PATH_MAX];
 	char			 b[1024];
 	struct sv_kind		 ct = { "ct", "/nonexistent", NULL, NULL,
-	    NULL, "/usr/local/bin/swmtool", 0, no_user };
+	    NULL, "/var/log", "/usr/local/bin/swmtool", 0, no_user };
 	struct sv_kind		 vm = { "vm", "/nonexistent", NULL, NULL,
-	    NULL, "/usr/local/bin/swmtool", 1, no_user };
+	    NULL, "/var/log", "/usr/local/bin/swmtool", 1, no_user };
 
 	(void)snprintf(sv, sizeof(sv), "%s/sv", W);
 	(void)snprintf(svc, sizeof(svc), "%s/service", W);
@@ -265,6 +270,10 @@ t_service(void)
 	    "exec 2>&1\nexec /usr/local/bin/swmtool ct run web\n") == 0 &&
 	    mode_of("sv/ct-web/run") == 0755, "service: its run, 0755 (%s)",
 	    b);
+	slurp("sv/ct-web/log/run", b, sizeof(b));
+	tally_check(strcmp(b, "#!/bin/sh\nmkdir -p /var/log/ct-web\nexec svlogd "
+	    "-tt /var/log/ct-web\n") == 0 && mode_of("sv/ct-web/log/run") ==
+	    0755, "service: its log, svlogd in /var/log/ct-web (%s)", b);
 	tally_check(mode_of("sv/ct-web/control") == (mode_t)-1 &&
 	    mode_of("sv/ct-web/down") == (mode_t)-1,
 	    "service: no control/t (runsv's TERM is the stop), no down");
@@ -281,6 +290,33 @@ t_service(void)
 	slurp("sv/vm-t1/control/t", b, sizeof(b));
 	tally_check(strstr(b, "exec /usr/local/bin/swmtool vm term t1\n") !=
 	    NULL, "service: a VM's control/t, its power button (%s)", b);
+}
+
+/*
+ * seccomp_install_past in a child: pidfd_open, past the last, ENOSYS;
+ * getppid, before it, its answer.
+ */
+static void
+t_past(void)
+{
+	pid_t	pid;
+	int	st;
+
+	if ((pid = fork()) == 0) {
+		if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+		    seccomp_install_past(SYS_pidfd_open - 1,
+		    SECCOMP_RET_ERRNO | ENOSYS) != 0)
+			_exit(2);
+		if (syscall(SYS_pidfd_open, getpid(), 0) != -1 ||
+		    errno != ENOSYS)
+			_exit(3);
+		_exit(getppid() > 0 ? 0 : 4);
+	}
+	st = -1;
+	if (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st))
+		st = WEXITSTATUS(st);
+	tally_check(st == 0, "past: a syscall past the last ENOSYS, one before "
+	    "it answered (%d)", st);
 }
 
 static void
@@ -326,7 +362,7 @@ main(void)
 {
 	char	b[PATH_MAX + 16];
 
-	tally_plan(49);
+	tally_plan(51);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
@@ -334,6 +370,7 @@ main(void)
 	t_conf();
 	t_range();
 	t_service();
+	t_past();
 	t_args();
 	(void)snprintf(b, sizeof(b), "rm -rf -- %s", W);
 	(void)system(b);

@@ -332,3 +332,25 @@ seccomp_install_deny(const int *denylist, int nrules, uint32_t deny)
 {
 	return (install_list(denylist, nrules, deny, SECCOMP_RET_ALLOW));
 }
+
+int
+seccomp_install_past(int last, uint32_t deny)
+{
+	struct sock_filter	filter[PREAMBLE_MAX + 3];
+	int			off = 0;
+
+	if (last <= 0)
+		return (-1);
+	filter[off++] = LD_W(DATA_ARCH);
+	filter[off++] = JEQ(SECCOMP_AUDIT_ARCH, 1, 0);
+	filter[off++] = RET(SECCOMP_RET_KILL_PROCESS);
+	filter[off++] = LD_W(DATA_NR);
+#if SECCOMP_X32_CHECK
+	filter[off++] = JUMP(BPF_JMP | BPF_JGE | BPF_K, X32_SYSCALL_BIT, 0, 1);
+	filter[off++] = RET(SECCOMP_RET_KILL_PROCESS);
+#endif
+	filter[off++] = JUMP(BPF_JMP | BPF_JGT | BPF_K, (uint32_t)last, 0, 1);
+	filter[off++] = RET(deny);
+	filter[off++] = RET(SECCOMP_RET_ALLOW);
+	return (filter_install(filter, off));
+}

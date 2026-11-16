@@ -109,8 +109,8 @@ cmd_has(const struct step *s, const char *arg)
 /*
  * "<tool> fill <what> <target>": byol-vm-user and byol-ct-user, swmtool
  * vm's and ct's users, useradd's only when the root has none (fill.c's
- * guest_user_at);
- * byol-vmnat, the NAT bridge's service and bridge.conf's line.
+ * guest_user_at); byol-vmnat, the NAT bridge's service and bridge.conf's
+ * line.
  */
 static int
 fill_step(const struct step *s, const char *tool, const char *what,
@@ -939,8 +939,9 @@ main(void)
 	}
 
 	/*
-	 * byol's update: the ESP, the fill, lan0, vm, ct and vmnat0, the kernel hook,
-	 * then the sessions' call; its steps named once the root is open.
+	 * byol's update: the ESP, the fill, lan0, vm, ct and vmnat0, the
+	 * kernel hook, then the sessions' call; its steps named once the
+	 * root is open.
 	 */
 	{
 		static const char *const	want[][9] = {

@@ -127,4 +127,10 @@ int	seccomp_install_deny_masked(const int *denylist, int ndeny,
 	    const struct seccomp_mask *masks, int nmasks,
 	    const struct seccomp_ioctls *io, uint32_t deny);
 
+/*
+ * Every syscall numbered past last gets deny: one a kernel newer than
+ * the list has, which the list cannot name.  Everything else is allowed.
+ */
+int	seccomp_install_past(int last, uint32_t deny);
+
 #endif
