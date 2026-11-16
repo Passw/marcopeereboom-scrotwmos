@@ -286,6 +286,23 @@ vm_start(const char *name, int temp)
 	return (rc);
 }
 
+/* The mark of name's kill: VM_DIR/<name>.killed, beside its YAML. */
+static void
+vm_killed_path(const char *name, char *b, size_t n)
+{
+	(void)snprintf(b, n, VM_DIR "/%s.killed", name);
+}
+
+/* name's last stop needed the kill (on), or ended clean. */
+static void
+vm_killed(const char *name, int on)
+{
+	char	p[SV_PATH];
+
+	vm_killed_path(name, p, sizeof(p));
+	sv_killed_mark(p, on);
+}
+
 int
 vm_stop(const char *name)
 {
@@ -321,9 +338,11 @@ vm_stop(const char *name)
 	if (!said)
 		warnx("%s: no QMP", name);
 	else if (sv_wait_down(link, VM_STOP_WAIT_S) == 0) {
+		vm_killed(name, 0);
 		printf("%s: down\n", name);
 		return (0);
 	}
+	vm_killed(name, 1);
 	printf("%s: kill\n", name);
 	/* qemu's TERM, not runsv's d: that is control/t, the power button. */
 	if (kill(s.pid, SIGTERM) == 0 && sv_wait_down(link, VM_KILL_WAIT_S) ==
@@ -369,6 +388,7 @@ vm_term(const char *name)
 	if (qmp_open(name, q) != 0) {
 		warnx("%s: no QMP", name);
 		free(q);
+		vm_killed(name, 1);
 		return (1);
 	}
 	if (qmp_exec(q, "system_powerdown") == 0) {
@@ -396,6 +416,7 @@ vm_term(const char *name)
 	}
 	(void)close(q->fd);
 	free(q);
+	vm_killed(name, rc != 0);
 	printf("%s: %s\n", name, rc == 0 ? "down" : "still up, TERM");
 	return (rc);
 }
@@ -471,7 +492,7 @@ vm_list(int verbose)
 	enum vm_state	 st;
 	uint8_t		 mac[VM_MAC_LEN];
 	char		 up[32], pid[16], ms[18], ip[INET_ADDRSTRLEN];
-	char		 nat[INET_ADDRSTRLEN], img[VM_IMAGE_MAX + 1];
+	char		 nat[INET_ADDRSTRLEN], img[VM_IMAGE_MAX + 1], kp[SV_PATH];
 	pid_t		 p;
 	time_t		 since;
 	int		 n, i, at, nn = 0, bridge, first;
@@ -486,7 +507,7 @@ vm_list(int verbose)
 	    "name", "state", "pid", "uptime", "boot", "mac",
 	    verbose ? INET_ADDRSTRLEN : 0, "ip",
 	    verbose ? INET_ADDRSTRLEN : 0, verbose ? VMNAT_BR : "",
-	    verbose ? "image" : "");
+	    verbose ? " stop image" : "");
 	for (i = 0; i < n; i++) {
 		if ((st = vm_state(names[i].s, &p, &since)) == VM_UP ||
 		    st == VM_TEMP) {
@@ -505,13 +526,17 @@ vm_list(int verbose)
 				(void)inet_ntop(AF_INET, &nb[at].addr, ip,
 				    sizeof(ip));
 		}
-		printf("%-*s %-5s %-8s %-7s %-4s %-17s %-*s%-*s%s\n",
+		printf("%-*s %-5s %-8s %-7s %-4s %-17s %-*s%-*s",
 		    VM_NAME_MAX / 2, names[i].s, st == VM_DOWN ? "down" :
 		    st == VM_TEMP ? "temp" : st == VM_UNKNOWN ? "?" : "up",
 		    pid, up, sv_boot(&vm_kind, names[i].s), ms,
 		    verbose ? INET_ADDRSTRLEN : 0, ip,
-		    verbose ? INET_ADDRSTRLEN : 0, verbose ? nat : "",
-		    verbose ? img : "");
+		    verbose ? INET_ADDRSTRLEN : 0, verbose ? nat : "");
+		if (verbose) {
+			vm_killed_path(names[i].s, kp, sizeof(kp));
+			printf(" %-4s %s", sv_killed(kp), img);
+		}
+		printf("\n");
 	}
 	free(names);
 	free(nb);

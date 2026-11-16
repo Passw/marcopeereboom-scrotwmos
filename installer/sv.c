@@ -826,3 +826,31 @@ sv_become(const char *user, uid_t uid, gid_t gid)
 	}
 	return (0);
 }
+
+void
+sv_killed_mark(const char *path, int on)
+{
+	int	fd;
+
+	if (!on) {
+		if (unlink(path) != 0 && errno != ENOENT)
+			warn("%s", path);
+		return;
+	}
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
+	    0644)) < 0) {
+		warn("%s", path);
+		return;
+	}
+	(void)close(fd);
+}
+
+const char *
+sv_killed(const char *path)
+{
+	struct stat	sb;
+
+	if (lstat(path, &sb) == 0)
+		return (S_ISREG(sb.st_mode) ? "kill" : "?");
+	return (errno == ENOENT ? "-" : "?");
+}

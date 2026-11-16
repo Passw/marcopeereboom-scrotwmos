@@ -1359,7 +1359,7 @@ static int
 rm_locked(const char *name, int keep)
 {
 	static const char *const	ext[] = { ".yaml", ".seed.img",
-	    ".vars.fd", ".build", ".qcow2" };
+	    ".vars.fd", ".build", ".killed", ".qcow2" };
 	enum vm_state			st;
 	char				p[PATH_MAX];
 	pid_t				pid;

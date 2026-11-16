@@ -976,6 +976,30 @@ con_accept(struct con *k)
 	k->client = fd;
 }
 
+/* The console's three fds to poll: the master, the socket, its client. */
+static void
+con_pollfds(const struct con *k, struct pollfd pfd[3])
+{
+	pfd[0].fd = k->master;
+	pfd[0].events = POLLIN;
+	pfd[1].fd = k->lfd;
+	pfd[1].events = POLLIN;
+	pfd[2].fd = k->client;
+	pfd[2].events = POLLIN | (k->nout > 0 ? POLLOUT : 0);
+}
+
+/* What poll said of them, served. */
+static void
+con_serve(struct con *k, const struct pollfd pfd[3])
+{
+	if (pfd[0].revents & POLLIN)
+		con_master(k);
+	if (pfd[1].revents & POLLIN)
+		con_accept(k);
+	if (pfd[2].fd >= 0 && pfd[2].revents != 0)
+		con_client(k, pfd[2].revents);
+}
+
 static long
 now_ms(void)
 {
@@ -983,6 +1007,57 @@ now_ms(void)
 
 	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (ts.tv_sec * 1000L + ts.tv_nsec / 1000000L);
+}
+
+/* run's loop's state: its container, its stop, its deadline. */
+struct run_st {
+	const char	*name;
+	pid_t		 p1;
+	int		 stop;		/* the stop's end; -1 once sent */
+	long		 due;		/* the next deadline, ms; -1 none */
+	int		 killed;	/* cgroup.kills written */
+};
+
+/*
+ * The mark of a stop that needed cgroup.kill: CT_RUN/<name>/killed, the
+ * ct user's (ct list -v), made at the kill, gone at a clean stop.
+ */
+static void
+run_killed(const char *name, int on)
+{
+	char	p[PATH_MAX];
+
+	ct_killed_path(name, p, sizeof(p));
+	sv_killed_mark(p, on);
+}
+
+/* runsv's TERM (or INT, HUP): the stop's byte to pid 1, its deadline. */
+static void
+run_stop(struct run_st *u)
+{
+	if (u->stop < 0)
+		return;
+	printf("%s: stop\n", u->name);
+	(void)fflush(stdout);
+	(void)write(u->stop, "", 1);
+	(void)close(u->stop);
+	u->stop = -1;
+	u->due = now_ms() + CT_STOP_WAIT_S * 1000L;
+}
+
+/* The deadline passed: cgroup.kill, once more CT_KILL_WAIT_S on. */
+static void
+run_kill(struct run_st *u)
+{
+	char	p[PATH_MAX];
+
+	printf("%s: still up %d s on, cgroup.kill\n", u->name,
+	    CT_STOP_WAIT_S);
+	(void)fflush(stdout);
+	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/ct/cgroup.kill", u->name);
+	(void)put(p, "1");
+	run_killed(u->name, 1);
+	u->due = u->killed++ ? -1 : now_ms() + CT_KILL_WAIT_S * 1000L;
 }
 
 /*
@@ -994,10 +1069,9 @@ run_loop(const char *name, pid_t p1, int stop, struct con *k)
 {
 	struct signalfd_siginfo	si;
 	struct pollfd		pfd[4];
+	struct run_st		u = { name, p1, stop, -1, 0 };
 	sigset_t		set;
-	char			kill_p[PATH_MAX];
-	long			due = -1;
-	int			sfd, st, killed = 0, t;
+	int			sfd, st, t;
 
 	(void)sigemptyset(&set);
 	(void)sigaddset(&set, SIGCHLD);
@@ -1009,50 +1083,27 @@ run_loop(const char *name, pid_t p1, int stop, struct con *k)
 		(void)kill(p1, SIGKILL);
 		return (1);
 	}
-	(void)snprintf(kill_p, sizeof(kill_p), CT_CGROUP "/%s/ct/cgroup.kill",
-	    name);
 	for (;;) {
+		con_pollfds(k, pfd + 1);
 		pfd[0].fd = sfd;
 		pfd[0].events = POLLIN;
-		pfd[1].fd = k->master;
-		pfd[1].events = POLLIN;
-		pfd[2].fd = k->lfd;
-		pfd[2].events = POLLIN;
-		pfd[3].fd = k->client;
-		pfd[3].events = POLLIN | (k->nout > 0 ? POLLOUT : 0);
 		t = -1;
-		if (due >= 0)
-			t = due > now_ms() ? (int)(due - now_ms()) : 0;
+		if (u.due >= 0)
+			t = u.due > now_ms() ? (int)(u.due - now_ms()) : 0;
 		if (poll(pfd, 4, t) < 0 && errno != EINTR)
 			break;
-		if (pfd[1].revents & POLLIN)
-			con_master(k);
-		if (pfd[2].revents & POLLIN)
-			con_accept(k);
-		if (pfd[3].fd >= 0 && pfd[3].revents != 0)
-			con_client(k, pfd[3].revents);
-		if (due >= 0 && now_ms() >= due) {
-			printf("%s: still up %d s on, cgroup.kill\n", name,
-			    CT_STOP_WAIT_S);
-			(void)fflush(stdout);
-			(void)put(kill_p, "1");
-			due = killed++ ? -1 : now_ms() + CT_KILL_WAIT_S * 1000L;
-		}
+		con_serve(k, pfd + 1);
+		if (u.due >= 0 && now_ms() >= u.due)
+			run_kill(&u);
 		if (!(pfd[0].revents & POLLIN) ||
 		    read(sfd, &si, sizeof(si)) != (ssize_t)sizeof(si))
 			continue;
-		if (si.ssi_signo != SIGCHLD) {
-			if (stop >= 0) {
-				printf("%s: stop\n", name);
-				(void)fflush(stdout);
-				(void)write(stop, "", 1);
-				(void)close(stop);
-				stop = -1;
-				due = now_ms() + CT_STOP_WAIT_S * 1000L;
-			}
-			continue;
-		}
-		if (waitpid(p1, &st, WNOHANG) == p1) {
+		if (si.ssi_signo != SIGCHLD)
+			run_stop(&u);
+		else if (waitpid(p1, &st, WNOHANG) == p1) {
+			/* A stop that took no kill is clean; no stop, no word. */
+			if (u.stop < 0 && !u.killed)
+				run_killed(name, 0);
 			(void)close(sfd);
 			return (WIFEXITED(st) ? WEXITSTATUS(st) : 1);
 		}

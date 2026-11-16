@@ -152,4 +152,13 @@ int	sv_user(const char *user, uid_t *uid, gid_t *gid);
  */
 int	sv_become(const char *user, uid_t uid, gid_t gid);
 
+/*
+ * The mark of a guest whose last stop needed the kill (sv.c): path made,
+ * a file of no words (on), or gone (a clean stop).  Said, not failed: a
+ * mark is no reason to stop a stop.  sv_killed: list -v's word for it,
+ * "kill", "-" none, "?" unread.
+ */
+void		sv_killed_mark(const char *path, int on);
+const char	*sv_killed(const char *path);
+
 #endif /* SWMTOOL_SV_H */

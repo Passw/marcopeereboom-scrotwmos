@@ -306,7 +306,7 @@ ct_list(int verbose)
 {
 	struct vm_name	*names;
 	enum vm_state	 st;
-	char		 up[32], pid[16], net[8], range[16];
+	char		 up[32], pid[16], net[8], range[16], kp[SV_PATH];
 	pid_t		 p;
 	time_t		 since;
 	int		 n, i;
@@ -314,7 +314,7 @@ ct_list(int verbose)
 	if ((n = sv_scan(&ct_kind, &names)) < 0)
 		return (1);
 	printf("%-*s %-5s %-8s %-7s %-4s%s\n", VM_NAME_MAX / 2, "name",
-	    "state", "pid", "uptime", "boot", verbose ? " net  range" : "");
+	    "state", "pid", "uptime", "boot", verbose ? " net  range  stop" : "");
 	for (i = 0; i < n; i++) {
 		if ((st = sv_state(&ct_kind, names[i].s, &p, &since)) ==
 		    VM_UP || st == VM_TEMP) {
@@ -331,7 +331,8 @@ ct_list(int verbose)
 		if (verbose) {
 			ct_more(names[i].s, net, sizeof(net), range,
 			    sizeof(range));
-			printf(" %-4s %s", net, range);
+			ct_killed_path(names[i].s, kp, sizeof(kp));
+			printf(" %-4s %-6s %s", net, range, sv_killed(kp));
 		}
 		printf("\n");
 	}
@@ -466,4 +467,10 @@ cmd_ct(int argc, char **argv)
 		return (ct_run_of(argv[0], temp));
 	ct_usage();
 	return (2);
+}
+
+void
+ct_killed_path(const char *name, char *b, size_t n)
+{
+	(void)snprintf(b, n, CT_RUN "/%s/" CT_KILLED, name);
 }

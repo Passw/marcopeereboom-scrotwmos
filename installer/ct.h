@@ -27,7 +27,8 @@
  * /etc/subgid.  The root's owner is its range's first uid and gid.
  */
 #define CT_DIR		"/var/lib/scrotwmos/ct"	/* <name>.yaml, <name>/ */
-#define CT_RUN		"/run/ct"		/* <name>/console, <name>/pid */
+#define CT_RUN		"/run/ct"		/* <name>/console, pid, killed */
+#define CT_KILLED	"killed"	/* its last stop needed cgroup.kill */
 #define CT_USER		"ct"			/* the run step's, the ranges' */
 #define CT_CGROUP	"/sys/fs/cgroup/scrotwmos-ct"	/* <name>/{run,ct} */
 #define CT_RANGE_IDS	VM_RANGE_IDS		/* a container's ids */
@@ -148,6 +149,12 @@ int	ct_run(struct ct_run *r);
  */
 int	ct_exec(const char *name, int pidfd, const struct ct_conf *c,
 	    char *const argv[]);
+
+/*
+ * The mark of name's stop that needed cgroup.kill, CT_RUN/<name>/killed:
+ * the run's, the ct user's (ct.c).
+ */
+void	ct_killed_path(const char *name, char *b, size_t n);
 
 int	cmd_ct(int argc, char **argv);
 

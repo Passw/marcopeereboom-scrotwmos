@@ -33,6 +33,8 @@
  *	       control/t; a temporary one's run, down and finish; a VM's
  *	       control/t
  *   past      seccomp_install_past: a syscall past the last ENOSYS
+ *   killed    the kill's mark: made, read, cleared, no link followed;
+ *	       vm list -v and ct list -v say it
  *   args      swmtool ct: usage, a bad name, not root, list with none
  */
 
@@ -102,6 +104,32 @@ mode_of(const char *rel)
 
 	(void)snprintf(p, sizeof(p), "%s/%s", W, rel);
 	return (lstat(p, &sb) == 0 ? sb.st_mode & 07777 : (mode_t)-1);
+}
+
+/*
+ * out has a row whose first word is name and whose eighth is want: the
+ * stop column of both lists, after ip (vm) and after range (ct).
+ */
+static int
+has_row(const char *out, const char *name, const char *want)
+{
+	const char	*l;
+	char		 row[512], w[8][32];
+	size_t		 n;
+
+	for (l = out; *l != '\0'; l += n + (l[n] == '\n')) {
+		n = strcspn(l, "\n");
+		if (n >= sizeof(row))
+			continue;
+		memcpy(row, l, n);
+		row[n] = '\0';
+		if (sscanf(row, "%31s %31s %31s %31s %31s %31s %31s %31s",
+		    w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]) != 8 ||
+		    strcmp(w[0], name) != 0)
+			continue;
+		return (strcmp(w[7], want) == 0);
+	}
+	return (0);
 }
 
 /* cmd's output (stdout and stderr) into out, n bytes; its exit, or -1. */
@@ -319,6 +347,45 @@ t_past(void)
 	    "it answered (%d)", st);
 }
 
+/*
+ * The kill's mark (sv.c): made, read "kill", gone, read "-"; a link
+ * planted at its path not followed.  vm list -v and ct list -v, in a user
+ * and mount namespace of the test's own (tmpfs on /var/lib, /run): a VM
+ * and a container with the mark "kill", one without "-".
+ */
+static void
+t_killed(void)
+{
+	char	p[PATH_MAX], t[PATH_MAX], cmd[2 * PATH_MAX], out[2048];
+	int	rc;
+
+	(void)snprintf(p, sizeof(p), "%s/a.killed", W);
+	sv_killed_mark(p, 1);
+	tally_check(strcmp(sv_killed(p), "kill") == 0, "killed: marked");
+	sv_killed_mark(p, 0);
+	tally_check(strcmp(sv_killed(p), "-") == 0, "killed: cleared");
+	(void)snprintf(t, sizeof(t), "%s/elsewhere", W);
+	(void)symlink(t, p);
+	sv_killed_mark(p, 1);
+	tally_check(access(t, F_OK) != 0 && strcmp(sv_killed(p), "?") == 0,
+	    "killed: a link at its path not followed, read \"?\"");
+	(void)snprintf(cmd, sizeof(cmd), "unshare --map-root-user --mount sh "
+	    "-c 'mount -t tmpfs t /var/lib && mount -t tmpfs t /run && "
+	    "mkdir -p /var/lib/scrotwmos/vm /var/lib/scrotwmos/ct /run/ct/c1 "
+	    "&& cd /var/lib/scrotwmos && echo \"m: 1G\" > vm/v1.yaml && "
+	    "echo \"m: 1G\" > vm/v2.yaml && : > vm/v1.killed && "
+	    "echo \"net: none\" > ct/c1.yaml && echo \"net: none\" > ct/c2.yaml "
+	    "&& : > /run/ct/c1/killed && %s vm list -v && %s ct list -v' "
+	    "2>&1", SWMTOOL, SWMTOOL);
+	rc = run(cmd, out, sizeof(out));
+	tally_check(rc == 0 && strstr(out, " stop image\n") != NULL &&
+	    has_row(out, "v1", "kill") && has_row(out, "v2", "-") &&
+	    strstr(out, " net  range  stop\n") != NULL &&
+	    has_row(out, "c1", "kill") && has_row(out, "c2", "-"),
+	    "killed: list -v says kill for the marked, - else (%d)\n%s", rc,
+	    out);
+}
+
 static void
 t_args(void)
 {
@@ -362,7 +429,7 @@ main(void)
 {
 	char	b[PATH_MAX + 16];
 
-	tally_plan(51);
+	tally_plan(55);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
@@ -371,6 +438,7 @@ main(void)
 	t_range();
 	t_service();
 	t_past();
+	t_killed();
 	t_args();
 	(void)snprintf(b, sizeof(b), "rm -rf -- %s", W);
 	(void)system(b);
