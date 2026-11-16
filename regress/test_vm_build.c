@@ -296,6 +296,87 @@ ns_root(void)
 	return (geteuid() == 0 ? 0 : -1);
 }
 
+/*
+ * A curl of the test's own, first on PATH, run while the host's
+ * /dev/null is still there: each run's arguments a line
+ * of tmp/curl.args; how it ends tmp/curl.mode's: cut (the first run
+ * writes "ab" and ends 18, a run with -C - adds "cd"), cutall (each
+ * ends 18), gone (each ends 22, the server's 404).
+ */
+static int
+fake_curl(void)
+{
+	char	p[VMB_DIR + 16], path[2 * VMB_DIR + 8];
+	FILE	*f;
+
+	(void)snprintf(p, sizeof(p), "%s/bin", tmp);
+	if (mkdir(p, 0755) != 0)
+		return (-1);
+	(void)snprintf(path, sizeof(path), "%s:%s", p, getenv("PATH") ?
+	    getenv("PATH") : "/usr/bin:/bin");
+	(void)snprintf(p, sizeof(p), "%s/bin/curl", tmp);
+	if ((f = fopen(p, "w")) == NULL)
+		return (-1);
+	(void)fprintf(f, "#!/bin/sh\n"
+	    "d=%s\n"
+	    "echo \"$*\" >>\"$d/curl.args\"\n"
+	    "c=; while [ $# -gt 0 ]; do case $1 in\n"
+	    "-o) o=$2; shift ;; -C) [ \"$2\" = - ] && c=1; shift ;; esac\n"
+	    "shift; done\n"
+	    "case $(cat \"$d/curl.mode\") in\n"
+	    "cut) if [ -n \"$c\" ]; then printf cd >>\"$o\"; exit 0; fi\n"
+	    "     printf ab >\"$o\"; exit 18 ;;\n"
+	    "cutall) printf ab >>\"$o\"; exit 18 ;;\n"
+	    "*) exit 22 ;; esac\n", tmp);
+	if (fclose(f) != 0 || chmod(p, 0755) != 0)
+		return (-1);
+	return (setenv("PATH", path, 1));
+}
+
+/* vmb_fetch with tmp/curl.mode mode: its rc; *runs the curl runs. */
+static int
+fetch(const char *mode, int *runs)
+{
+	char	p[VMB_DIR + 16], out[VMB_DIR + 16], b[256];
+	FILE	*f;
+	int	rc;
+
+	(void)snprintf(p, sizeof(p), "%s/curl.mode", tmp);
+	if ((f = fopen(p, "w")) == NULL)
+		return (-2);
+	(void)fputs(mode, f);
+	(void)fclose(f);
+	(void)snprintf(p, sizeof(p), "%s/curl.args", tmp);
+	(void)unlink(p);
+	(void)snprintf(out, sizeof(out), "%s/fetched", tmp);
+	(void)unlink(out);
+	rc = vmb_fetch("https://example.invalid/f", out);
+	*runs = 0;
+	if ((f = fopen(p, "r")) != NULL) {
+		while (fgets(b, sizeof(b), f) != NULL)
+			(*runs)++;
+		(void)fclose(f);
+	}
+	return (rc);
+}
+
+/* tmp/fetched is s. */
+static int
+fetched_is(const char *s)
+{
+	char	p[VMB_DIR + 16], b[16];
+	FILE	*f;
+	size_t	n;
+
+	(void)snprintf(p, sizeof(p), "%s/fetched", tmp);
+	if ((f = fopen(p, "r")) == NULL)
+		return (0);
+	n = fread(b, 1, sizeof(b) - 1, f);
+	(void)fclose(f);
+	b[n] = '\0';
+	return (strcmp(b, s) == 0);
+}
+
 /* A case's own target, 0600, and nothing sealed yet. */
 static void
 fresh(const char *name)
@@ -311,9 +392,9 @@ main(void)
 {
 	char	p[VMB_PATH];
 	FILE	*f;
-	int	rc, pid = 0;
+	int	rc, runs, pid = 0;
 
-	tally_plan(15);
+	tally_plan(18);
 	if (mkdtemp(tmp) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
@@ -323,6 +404,22 @@ main(void)
 		(void)remove_beneath(AT_FDCWD, tmp);
 		return (tally_done());
 	}
+	if (fake_curl() != 0) {
+		tally_fail("a curl of our own: %s", strerror(errno));
+		(void)remove_beneath(AT_FDCWD, tmp);
+		return (tally_done());
+	}
+	rc = fetch("cut", &runs);
+	tally_check(rc == 0 && runs == 2 && fetched_is("abcd"),
+	    "a download cut off: a second curl resumes it (-C -), the file "
+	    "whole");
+	rc = fetch("cutall", &runs);
+	tally_check(rc != 0 && runs == 4, "a download cut off each time: "
+	    "four curl runs, then not fetched");
+	rc = fetch("gone", &runs);
+	tally_check(rc != 0 && runs == 1, "a fetch that fails another way: "
+	    "one curl run, not run again");
+
 	/* A /dev of our own: its kvm a file, there or not as a case wants. */
 	if (unshare(CLONE_NEWNS) != 0 || mount(NULL, "/", NULL, MS_REC |
 	    MS_PRIVATE, NULL) != 0 || mount("tmpfs", "/dev", "tmpfs", 0,

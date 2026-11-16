@@ -71,6 +71,8 @@
 #define VMB_GATE_ACL	5			/* vmb_gate's ACL entries */
 #define VMB_SERVE_MS	10000			/* a request's time */
 #define VMB_FETCH_S	1800			/* a download's */
+#define VMB_FETCH_TRIES	4			/* curl runs, a cut-off resumed */
+#define VMB_CURL_PARTIAL 18			/* curl: a download cut off */
 #define VMB_INSTALL_S	(3 * 3600)		/* the install's */
 #define VMB_STEPS	6
 
@@ -208,15 +210,36 @@ vmb_run(const char *const argv[], int timeout_s)
 	return (vmb_wait(pid, argv[0], timeout_s));
 }
 
-/* url into path, by curl over HTTPS alone.  0, or -1 said. */
+/*
+ * url into path, by curl over HTTPS alone.  curl's --retry takes a
+ * timeout or a 5xx again from the start; a download cut off (curl's 18,
+ * a partial file) is taken on by a new curl that resumes at path's end
+ * (-C -), VMB_FETCH_TRIES in all.  path is removed first, so a file
+ * left there is never resumed.  The sum the caller checks is the
+ * proof.  0, or -1 said.
+ */
 int
 vmb_fetch(const char *url, const char *path)
 {
 	const char	*argv[] = { "curl", "-fsSL", "--proto", "=https",
 	    "--tlsv1.2", "--retry", "3", "-o", path, url,
-	    NULL };
+	    NULL, NULL, NULL };		/* -C -, from the second run */
+	const size_t	 resume = sizeof(argv) / sizeof(argv[0]) - 3;
+	int		 i, rc = -1;
 
-	if (vmb_run(argv, VMB_FETCH_S) != 0) {
+	if (unlink(path) != 0 && errno != ENOENT) {
+		warn("%s", path);
+		return (-1);
+	}
+	for (i = 0; i < VMB_FETCH_TRIES && !vmb_quit; i++) {
+		if (i == 1) {
+			argv[resume] = "-C";
+			argv[resume + 1] = "-";
+		}
+		if ((rc = vmb_run(argv, VMB_FETCH_S)) != VMB_CURL_PARTIAL)
+			break;
+	}
+	if (rc != 0) {
 		warnx("%s: not fetched", url);
 		return (-1);
 	}
