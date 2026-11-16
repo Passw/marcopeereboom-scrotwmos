@@ -43,12 +43,15 @@ REL=$(realpath --relative-to="$ROOT/regress" "$W/b")
 OBJ=$W/b/regress/obj/virtqueue.o
 
 # Every Makefile below the top that writes dependency files, run where it
-# is with a relative BUILDDIR, has the absolute one.
+# is with a relative BUILDDIR, has the absolute one.  VERSION_FILE as the
+# top gives it (mk/version.mk): swm-wl and swm-x11 refuse a make without.
+printf "0.0.1 2026-01-01\n" > "$W/version"
 bad=
 for m in $(cd "$ROOT" && grep -lF -- '-MMD' */Makefile */*/Makefile); do
 	d=$(dirname "$m")
 	r=$(realpath --relative-to="$ROOT/$d" "$W/b")
 	got=$(cd "$ROOT/$d" && make -s BUILDDIR="$r" \
+	    VERSION_FILE="$W/version" \
 	    --eval 'swm-bd: ; @echo $(BUILDDIR)' swm-bd 2> /dev/null)
 	[ "$got" = "$W/b" ] || bad="$bad $d"
 done

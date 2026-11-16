@@ -57,6 +57,7 @@
 #include "installer/ct.h"
 #include "installer/install.h"
 #include "lib/libcompat/closefrom.h"
+#include "lib/libcompat/mount_api.h"
 #include "lib/libsession/seccomp.h"
 #include "lib/libsession/sysfs.h"
 

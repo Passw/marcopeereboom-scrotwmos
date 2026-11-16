@@ -231,7 +231,7 @@ else
 	fail "both: ip $(col "$W/list.out" both 7)"
 fi
 if head -1 "$W/listv.out" | grep -q \
-    '^name  *state  *pid  *uptime  *boot  *mac  *ip  *vmnat0  *image$' &&
+    '^name  *state  *pid  *uptime  *boot  *mac  *ip  *vmnat0  *stop  *image$' &&
     [ "$(col "$W/listv.out" nat 7)" = 10.83.87.2 ] &&
     [ "$(col "$W/listv.out" nat 8)" = 10.83.87.2 ] &&
     [ "$(col "$W/listv.out" both 7)" = - ] &&
