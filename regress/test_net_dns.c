@@ -24,7 +24,10 @@
  * (net_ip_format), a byol nat client's among them.  Byol's host
  * resolver: the host's file found under a root as the host finds it and
  * its servers read (net_dns_host), the pick from them (net_dns_pick), and
- * where its change shows, for the watch (net_dns_host_watch).
+ * where its change shows, for the watch (net_dns_host_watch); and, in a
+ * user and mount namespace of its own over a tmpfs /etc, the watch
+ * (net_dns_hostw) following a link into directories not made yet, and
+ * the pick skipping vmnat0's subnet (net_dns_host_pick).
  */
 
 #define _GNU_SOURCE	/* O_PATH */
@@ -36,12 +39,16 @@
 #include "lib/libsession/session.h"
 #include "tally.h"
 
+#include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 #include <arpa/inet.h>
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -667,10 +674,137 @@ test_ntp_conf(void)
 	    i);
 }
 
+/* --- the host's file watched (net_dns_hostw), in namespaces of its own -- */
+
+#define HOSTW_ROWS	4
+#define HOSTW_SKIP	3	/* the child's exit: no namespace to make */
+
+/* s into the file at path, made or emptied.  0, or -1. */
+static int
+put_file(const char *path, const char *s)
+{
+	int	fd, rv;
+
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
+	    0644)) == -1)
+		return (-1);
+	rv = write(fd, s, strlen(s)) == (ssize_t)strlen(s) ? 0 : -1;
+	return (close(fd) == 0 ? rv : -1);
+}
+
+/* One wait on the watch, 2 s at most: whether a read is due. */
+static int
+hostw_due(struct net_dns_hostw *w)
+{
+	struct pollfd	pfd = { w->fd, POLLIN, 0 };
+
+	return (poll(&pfd, 1, 2000) == 1 && net_dns_hostw_event(w));
+}
+
+/* A namespace's root of its own over a tmpfs /etc.  0, or -1. */
+static int
+hostw_ns(void)
+{
+	char	map[64];
+	uid_t	uid = getuid();
+	gid_t	gid = getgid();
+	int	fd;
+
+	if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0)
+		return (-1);
+	if ((fd = open("/proc/self/setgroups", O_WRONLY | O_CLOEXEC)) != -1) {
+		(void)write(fd, "deny", 4);
+		(void)close(fd);
+	}
+	(void)snprintf(map, sizeof(map), "0 %u 1", (unsigned)uid);
+	if (put_file("/proc/self/uid_map", map) != 0)
+		return (-1);
+	(void)snprintf(map, sizeof(map), "0 %u 1", (unsigned)gid);
+	if (put_file("/proc/self/gid_map", map) != 0 ||
+	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
+	    mount("tmpfs", "/etc", "tmpfs", 0, NULL) != 0)
+		return (-1);
+	return (0);
+}
+
+/*
+ * The child's rows, each a byte '1' or '0' on fd: a link into
+ * directories not there yet, each one made heard and the resolver read
+ * (no restart, no timer); vmnat0's subnet skipped, the next server
+ * taken; it alone, refused; the sessions' pick (mask 0) as it was.
+ */
+static void
+hostw_child(int fd)
+{
+	struct net_dns_hostw	w = NET_DNS_HOSTW_INIT;
+	char			why[96], r[HOSTW_ROWS];
+	uint32_t		ref, net = A(10, 83, 87, 0);
+	uint32_t		mask = A(255, 255, 255, 0);
+
+	if (hostw_ns() != 0 || mkdir("/etc/t", 0755) != 0 ||
+	    symlink("/etc/t/a/b/resolv.conf", "/etc/resolv.conf") != 0 ||
+	    net_dns_hostw_open(&w) != 0)
+		_exit(HOSTW_SKIP);
+	net_dns_hostw_follow(&w);
+	r[0] = net_dns_host_pick(0, 0, &ref, why, sizeof(why)) == 0 &&
+	    mkdir("/etc/t/a", 0755) == 0 && hostw_due(&w) &&
+	    (net_dns_hostw_follow(&w), mkdir("/etc/t/a/b", 0755) == 0) &&
+	    hostw_due(&w) && (net_dns_hostw_follow(&w),
+	    put_file("/etc/t/a/b/resolv.conf", "nameserver 192.0.2.9\n") == 0) &&
+	    hostw_due(&w) && net_dns_host_pick(0, 0, &ref, why,
+	    sizeof(why)) == A(192, 0, 2, 9) ? '1' : '0';
+	(void)put_file("/etc/t/a/b/resolv.conf",
+	    "nameserver 10.83.87.5\nnameserver 192.0.2.9\n");
+	r[1] = net_dns_host_pick(net, mask, &ref, why, sizeof(why)) ==
+	    A(192, 0, 2, 9) ? '1' : '0';
+	(void)put_file("/etc/t/a/b/resolv.conf", "nameserver 10.83.87.5\n");
+	r[2] = net_dns_host_pick(net, mask, &ref, why, sizeof(why)) == 0 &&
+	    ref == A(10, 83, 87, 5) ? '1' : '0';
+	r[3] = net_dns_host_pick(0, 0, &ref, why, sizeof(why)) ==
+	    A(10, 83, 87, 5) ? '1' : '0';
+	(void)write(fd, r, sizeof(r));
+	_exit(0);
+}
+
+static void
+test_hostw(void)
+{
+	char	r[HOSTW_ROWS];
+	pid_t	pid;
+	int	p[2], st;
+
+	memset(r, '0', sizeof(r));
+	if (pipe(p) != 0 || (pid = fork()) == -1) {
+		tally_fail("hostw: pipe or fork: %s", strerror(errno));
+		return;
+	}
+	if (pid == 0) {
+		(void)close(p[0]);
+		hostw_child(p[1]);
+	}
+	(void)close(p[1]);
+	(void)read(p[0], r, sizeof(r));
+	(void)close(p[0]);
+	if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st) ||
+	    WEXITSTATUS(st) == HOSTW_SKIP) {
+		tally_skip_note(HOSTW_ROWS, "hostw: no user and mount "
+		    "namespace of our own");
+		return;
+	}
+	tally_check(r[0] == '1', "hostw: a link into directories not there "
+	    "yet: each one made heard, then the file, its resolver read");
+	tally_check(r[1] == '1', "hostw: vmnat0's subnet skipped, the next "
+	    "server taken");
+	tally_check(r[2] == '1', "hostw: vmnat0's subnet alone: none, it "
+	    "refused");
+	tally_check(r[3] == '1', "hostw: no subnet (the sessions'): the "
+	    "first server, as before");
+}
+
 int
 main(void)
 {
-	tally_plan(107);
+	tally_plan(111);
 	test_ok();
 	test_conf();
 	test_want();
@@ -679,6 +813,7 @@ main(void)
 	test_host_parse();
 	test_host();
 	test_watch();
+	test_hostw();
 	test_ntp();
 	test_ntp_conf_want();
 	test_ntp_conf();

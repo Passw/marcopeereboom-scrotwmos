@@ -22,6 +22,7 @@
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_tap.h"
 
+#include <sys/inotify.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 
@@ -32,6 +33,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -42,9 +44,7 @@ net_dns_ok(uint32_t a, const struct net_dhcp_lease *l)
 {
 	uint32_t	addr, mask;
 
-	if ((a >> 24) == 0 || (a >> 24) == 127 || a >= 0xE0000000U ||
-	    (a & 0xFFFF0000U) == 0xA9FE0000U ||
-	    (a & NET_TAP_BLOCK_MASK) == NET_TAP_BASE)
+	if (net_dns_why(a) != NULL)
 		return (0);
 	if (l == NULL)
 		return (1);
@@ -53,6 +53,22 @@ net_dns_ok(uint32_t a, const struct net_dhcp_lease *l)
 	if (a == addr || a == (addr & mask) || a == (addr | ~mask))
 		return (0);
 	return (1);
+}
+
+const char *
+net_dns_why(uint32_t a)
+{
+	if ((a >> 24) == 0)
+		return ("this network");
+	if ((a >> 24) == 127)
+		return ("a loopback stub alone");
+	if (a >= 0xE0000000U)
+		return ("multicast or reserved");
+	if ((a & 0xFFFF0000U) == 0xA9FE0000U)
+		return ("link-local");
+	if ((a & NET_TAP_BLOCK_MASK) == NET_TAP_BASE)
+		return ("the clients' block");
+	return (NULL);
 }
 
 int
@@ -242,4 +258,122 @@ net_dns_host_watch(const char *link, char *dir, size_t dlen, char *name,
 	    (size_t)snprintf(name, nlen, "%s", s) >= nlen)
 		return (-1);
 	return (0);
+}
+
+#define HOSTW_EVENTS	(IN_CLOSE_WRITE | IN_MOVED_TO | IN_MOVED_FROM | \
+			    IN_CREATE | IN_DELETE | IN_ONLYDIR)
+
+int
+net_dns_hostw_open(struct net_dns_hostw *w)
+{
+	int	e;
+
+	if ((w->fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC)) == -1)
+		return (-1);
+	if ((w->etc = inotify_add_watch(w->fd, "/etc", HOSTW_EVENTS)) ==
+	    -1) {
+		e = errno;
+		(void)close(w->fd);
+		w->fd = -1;
+		errno = e;
+		return (-1);
+	}
+	return (0);
+}
+
+void
+net_dns_hostw_follow(struct net_dns_hostw *w)
+{
+	char		link[PATH_MAX], dir[PATH_MAX], name[NAME_MAX + 1];
+	char		*s;
+	ssize_t		n;
+	int		wd = -1;
+
+	if (w->fd == -1)
+		return;
+	n = readlink("/etc/resolv.conf", link, sizeof(link));
+	if (n > 0 && (size_t)n < sizeof(link))
+		link[n] = '\0';
+	if ((n == -1 || (n > 0 && (size_t)n < sizeof(link))) &&
+	    net_dns_host_watch(n > 0 ? link : NULL, dir, sizeof(dir), name,
+	    sizeof(name)) == 0) {
+		wd = inotify_add_watch(w->fd, dir, HOSTW_EVENTS);
+		/*
+		 * A directory not there yet (/run/NetworkManager at boot):
+		 * its nearest ancestor watched for the name below it, and
+		 * the walk down again at that name's event.
+		 */
+		while (wd == -1 && errno == ENOENT &&
+		    (s = strrchr(dir, '/')) != NULL && s[1] != '\0') {
+			(void)strlcpy(name, s + 1, sizeof(name));
+			s[s == dir ? 1 : 0] = '\0';
+			wd = inotify_add_watch(w->fd, dir, HOSTW_EVENTS);
+		}
+	}
+	if (w->dir != -1 && w->dir != wd && w->dir != w->etc)
+		(void)inotify_rm_watch(w->fd, w->dir);
+	w->dir = wd;
+	(void)strlcpy(w->name, wd != -1 ? name : "", sizeof(w->name));
+}
+
+int
+net_dns_hostw_event(struct net_dns_hostw *w)
+{
+	char				 buf[4096]
+	    __attribute__((aligned(__alignof__(struct inotify_event))));
+	const struct inotify_event	*ev;
+	ssize_t				 n;
+	size_t				 off;
+	int				 due = 0;
+
+	while ((n = read(w->fd, buf, sizeof(buf))) > 0)
+		for (off = 0; off + sizeof(*ev) <= (size_t)n;
+		    off += sizeof(*ev) + ev->len) {
+			ev = (const struct inotify_event *)(buf + off);
+			if (ev->mask & IN_IGNORED && ev->wd == w->dir) {
+				w->dir = -1;
+				due = 1;
+			} else if (ev->mask & IN_Q_OVERFLOW)
+				due = 1;
+			else if (ev->len > 0 && ((ev->wd == w->etc &&
+			    strcmp(ev->name, "resolv.conf") == 0) ||
+			    (ev->wd == w->dir && strcmp(ev->name,
+			    w->name) == 0)))
+				due = 1;
+		}
+	return (due);
+}
+
+uint32_t
+net_dns_host_pick(uint32_t net, uint32_t mask, uint32_t *refused, char *why,
+    size_t len)
+{
+	struct net_dhcp_lease	l;
+	uint32_t		dns, i, j, in = 0;
+	int			root, r = -1;
+
+	*refused = 0;
+	why[0] = '\0';
+	if ((root = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC)) != -1)
+		r = net_dns_host(root, &l);
+	if (r != 0) {
+		(void)snprintf(why, len, "/etc/resolv.conf: %s", errno ==
+		    EINVAL ? "not a regular file" : strerror(errno));
+		if (root != -1)
+			(void)close(root);
+		return (0);
+	}
+	(void)close(root);
+	for (i = j = 0; mask != 0 && i < l.ndns && i < NET_DHCP_DNS_MAX; i++)
+		if ((ntohl(l.dns[i]) & mask) != (net & mask))
+			l.dns[j++] = l.dns[i];
+		else if (in == 0)
+			in = ntohl(l.dns[i]);
+	if (mask != 0)
+		l.ndns = j;
+	if ((dns = net_dns_pick(0, &l, refused)) == 0 && *refused == 0)
+		*refused = in;
+	if (dns == 0 && *refused == 0)
+		(void)strlcpy(why, "no IPv4 server in /etc/resolv.conf", len);
+	return (dns);
 }

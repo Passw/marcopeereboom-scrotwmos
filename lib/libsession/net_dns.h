@@ -19,14 +19,15 @@
  * PID 1 decides; net_nat_dns writes the decision into the kernel.  The
  * operator's net_dns first, else the lease's first DNS server that one check
  * accepts, else none.  A dom0 that holds the lease decides the same for its
- * nat clients, and a byol monitor takes the host's resolver file's servers as
- * the lease's (net_dns_host).  No DNS is parsed here or anywhere in the net
- * VM.
+ * nat clients; a byol monitor, and swmtool vmnat for vmnat0's guests, take
+ * the host's resolver file's servers as the lease's (net_dns_host).  No DNS
+ * is parsed here or anywhere in the net VM.
  */
 
 #ifndef _NET_DNS_H_
 #define _NET_DNS_H_
 
+#include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -41,6 +42,13 @@ struct net_dhcp_lease;
  * address nor its subnet's network or broadcast address.  1 or 0.
  */
 int	net_dns_ok(uint32_t a, const struct net_dhcp_lease *l);
+
+/*
+ * Why a may be no clients' resolver whatever the lease, net_dns_ok's
+ * first check, in words for the log ("a loopback stub alone",
+ * "link-local", ...); NULL when it may be.
+ */
+const char	*net_dns_why(uint32_t a);
 
 /*
  * Whether a key the uplink's config file alone may give -- net_dns,
@@ -123,6 +131,52 @@ int	net_dns_host(int root, struct net_dhcp_lease *l);
  */
 int	net_dns_host_watch(const char *link, char *dir, size_t dlen,
 	    char *name, size_t nlen);
+
+/*
+ * The host's /etc/resolv.conf watched by inotify, a byol monitor's for
+ * its nat clients and swmtool vmnat's for vmnat0's guests: /etc, and the
+ * directory its link's text names (net_dns_host_watch) -- its nearest
+ * ancestor while it is not made, for the name below, so each directory
+ * made down the path is heard -- so a file written in place, one
+ * replaced by rename and a link turned to another target are all heard.
+ * A read is due NET_DNS_HOSTW_SETTLE_MS after the last event: a file
+ * written in steps is read once, whole.
+ */
+#define NET_DNS_HOSTW_SETTLE_MS	250
+struct net_dns_hostw {
+	int	fd;			/* inotify, non-blocking; -1: none */
+	int	etc;			/* /etc's watch */
+	int	dir;			/* the link's directory's; -1: none */
+	char	name[NAME_MAX + 1];	/* the name watched for in it */
+};
+#define NET_DNS_HOSTW_INIT	{ -1, -1, -1, "" }
+
+/* The inotify and /etc's watch.  0, or -1 with errno, w->fd -1. */
+int	net_dns_hostw_open(struct net_dns_hostw *w);
+
+/*
+ * The link's directory's watch, as its text names it now, or its nearest
+ * ancestor's; none for a file.  Before each read: the link may have
+ * turned, or a directory been made.
+ */
+void	net_dns_hostw_follow(struct net_dns_hostw *w);
+
+/*
+ * The watch's events, read till none is left: 1 when one is the file's
+ * (or the link's directory's watch went, or events were lost) and a read
+ * is due; 0 when none is.
+ */
+int	net_dns_hostw_event(struct net_dns_hostw *w);
+
+/*
+ * The host's resolver now (host order): the first server of /etc/
+ * resolv.conf net_dns_pick takes (net_dns_host), one in net/mask (host
+ * order; mask 0: none) skipped -- vmnat0's subnet, whose replies never
+ * pass its DNAT back.  0 when none: *refused the first refused (0:
+ * none), why what else, for the log ("" none).
+ */
+uint32_t	net_dns_host_pick(uint32_t net, uint32_t mask,
+		    uint32_t *refused, char *why, size_t len);
 
 /*
  * Bring the resolver in force (*in_force, host order; 0 none) to want:
