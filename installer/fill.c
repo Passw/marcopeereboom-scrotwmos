@@ -65,6 +65,13 @@
  *	bridged: none.  A root with lan0, or swmtool vm's user, is left
  *	as it is (an update's).
  *
+ *   swmtool fill byol-vmnat <mnt>
+ *	byol's NAT bridge for its VMs, vmnat0, on any uplink: its service,
+ *	/etc/sv/vmnat (swmtool vmnat once a boot, its log svlogd's), on, and
+ *	/etc/qemu/bridge.conf allows vmnat0, the file's own lines kept.
+ *	Install's and every update's, the same words: a second run changes
+ *	nothing.
+ *
  *   swmtool fill byol-vm-user <mnt>
  *	swmtool vm's user, a system one in kvm with no shell, by useradd
  *	in the root when it has no vm user; an owner's own vm kept, said.
@@ -158,6 +165,7 @@ fill_usage(void)
 	    "       swmtool fill byol-update <tree> <mnt>\n"
 	    "       swmtool fill byol-generated <mnt>\n"
 	    "       swmtool fill byol-lan0 <mnt>\n"
+	    "       swmtool fill byol-vmnat <mnt>\n"
 	    "       swmtool fill byol-vm-user <mnt>\n"
 	    "       swmtool fill host <dark|light>\n"
 	    "       swmtool fill home <uid> <mnt>\n"
@@ -1209,26 +1217,32 @@ byol_tpm(int rootfd)
  * NIC (a link with a device, /sys/class/net/<if>/device), Wi-Fi too, but
  * the NIC in lan0: its -z (allowinterfaces) list, made here at each
  * start, so no user's bridge, tun or wg link gets dhcpcd.  -Z
- * (denyinterfaces) keeps the NIC in lan0 and the VMs' taps
- * (qemu-bridge-helper's tapN) out.  Void's run expands OPTS unquoted in
- * the service's directory, so the conf turns globbing off (set -f) for
- * tap*.  A NIC that comes after the start (a USB Wi-Fi) is on the list
- * at dhcpcd's next start.  A bridge has carrier while any port has: a
- * VM's tap would keep lan0's lease and route with the cable out, so
- * lan0 follows its NIC's carrier (byol_lan0_link) and dhcpcd drops
- * lan0's lease when the NIC has none; Wi-Fi's route wins.  The list is
- * made only when lan0 is a bridge with the NIC in it, up or held down
- * for no carrier; else (no NIC of that MAC, a bridge that cannot be
- * made) the NIC leaves it and dhcpcd runs on every link as before: the
- * box keeps its network, its VMs have no lan0.
+ * (denyinterfaces), lan0 or none, keeps the VMs' taps
+ * (qemu-bridge-helper's tapN), the NAT bridge vmnat0 and the sessions'
+ * links (swmt, swmv) out, and the NIC in lan0: a guest's DHCP server
+ * would give the box a lease, a route and a resolver.  Void's run
+ * expands OPTS unquoted in the service's directory, so the conf turns
+ * globbing off (set -f) for tap*.  A NIC that comes after the start (a
+ * USB Wi-Fi) is on the list at dhcpcd's next start.  A bridge has
+ * carrier while any port has: a VM's tap would keep lan0's lease and
+ * route with the cable out, so lan0 follows its NIC's carrier
+ * (byol_lan0_link) and dhcpcd drops lan0's lease when the NIC has none;
+ * Wi-Fi's route wins.  The list is made only when lan0 is a bridge with
+ * the NIC in it, up or held down for no carrier; else (no NIC of that
+ * MAC, a bridge that cannot be made) the NIC leaves it and dhcpcd runs
+ * on every link but the denied: the box keeps its network, its VMs have
+ * no lan0.
  */
 static const char	byol_dhcpcd_conf[] = "# scrotwmos: no ARP probe, "
     "no start delay.\n"
     "OPTS='-M -q -A --nodelay'\n"
+    "# Never on the VMs' taps, the NAT bridge vmnat0 or the sessions'\n"
+    "# links (swmt, swmv): a guest's DHCP server would give the box a\n"
+    "# lease, a route and a resolver.\n"
+    "deny='tap*,vmnat0,swmt*,swmv*'\n"
     "# The wired uplink the install found (its MAC in lan0), in the bridge\n"
-    "# lan0 for the VMs (/etc/qemu/bridge.conf).  dhcpcd on every link;\n"
-    "# with the NIC in lan0, on lan0 and the real NICs, not that NIC or\n"
-    "# taps.\n"
+    "# lan0 for the VMs (/etc/qemu/bridge.conf).  dhcpcd on every other\n"
+    "# link; with the NIC in lan0, on lan0 and the real NICs, not that NIC.\n"
     "if read -r mac < lan0 2>/dev/null; then\n"
     "\tnic=\n"
     "\tfor d in /sys/class/net/*; do\n"
@@ -1251,13 +1265,15 @@ static const char	byol_dhcpcd_conf[] = "# scrotwmos: no ARP probe, "
     "\t\t\t\t[ -e \"$d/device\" ] && [ \"${d##*/}\" != \"$nic\" ] &&\n"
     "\t\t\t\t    al=\"$al,${d##*/}\"\n"
     "\t\t\tdone\n"
-    "\t\t\tset -f\n"
-    "\t\t\tOPTS=\"$OPTS -z $al -Z $nic,tap*\"\n"
+    "\t\t\tOPTS=\"$OPTS -z $al\"\n"
+    "\t\t\tdeny=\"$nic,$deny\"\n"
     "\t\telse\n"
     "\t\t\tip link set \"$nic\" nomaster 2>/dev/null\n"
     "\t\tfi\n"
     "\tfi\n"
-    "fi\n";
+    "fi\n"
+    "set -f\n"
+    "OPTS=\"$OPTS -Z $deny\"\n";
 
 /*
  * byol's lan0 after its NIC's carrier (swmtool lan0-link, lan0_link.c):
@@ -2286,22 +2302,24 @@ line_add(int d, const char *name, const char *buf, size_t len,
 }
 
 /*
- * /etc/qemu/bridge.conf in the root rootfd allows lan0: the line added
- * when it has none.  0, or -1 said.
+ * /etc/qemu/bridge.conf in the root rootfd allows the bridge br: the line
+ * added when it has none.  0, or -1 said.
  */
 static int
-bridge_allow_lan0(int rootfd)
+bridge_allow(int rootfd, const char *br)
 {
-	char	*bc;
+	char	*bc, key[IFNAMSIZ + 8], line[IFNAMSIZ + 9];
 	size_t	 len;
 	int	 d, rc = -1;
 
 	if (dirs_in(rootfd, "etc/qemu") != 0 ||
 	    (d = dir_in(rootfd, "etc/qemu")) < 0)
 		return (-1);
+	(void)snprintf(key, sizeof(key), "allow %s", br);
+	(void)snprintf(line, sizeof(line), "%s\n", key);
 	if ((bc = read_at(d, "bridge.conf", &len)) != NULL)
-		rc = line_at(bc, "allow lan0", 1) != NULL ? 0 :
-		    line_add(d, "bridge.conf", bc, len, "allow lan0\n");
+		rc = line_at(bc, key, 1) != NULL ? 0 :
+		    line_add(d, "bridge.conf", bc, len, line);
 	free(bc);
 	(void)close(d);
 	return (rc);
@@ -2392,7 +2410,7 @@ fill_byol_lan0(int argc, char **argv)
 	}
 	/* lan0 last: a run cut before it is run again whole. */
 	(void)snprintf(words, sizeof(words), "%s\n", mac);
-	if (bridge_allow_lan0(rootfd) != 0 ||
+	if (bridge_allow(rootfd, "lan0") != 0 ||
 	    dirs_in(rootfd, "etc/sv/dhcpcd") != 0 ||
 	    (d = dir_in(rootfd, "etc/sv/dhcpcd")) < 0)
 		goto out;
@@ -2401,6 +2419,74 @@ fill_byol_lan0(int argc, char **argv)
 	if (w == 0)
 		rc = 0;
 out:
+	(void)close(rootfd);
+	return (rc);
+}
+
+/*
+ * byol's NAT bridge for its VMs (swmtool vmnat, vmnat.c): made, its
+ * rules laid, then laid again on each flush it hears of, nftables'
+ * events, no timer.  Void's nftables service, when on, flushes and
+ * loads its ruleset after vmnat at boot as at each restart: heard, and
+ * laid again.  runit has no wait for that service's load (its run is up
+ * before nft -f ends, and it has no check script), and none is needed.
+ * With no /etc/nftables.conf that service's run exits at once and its
+ * finish (nft flush ruleset) runs each second: said here, and the rules
+ * laid again each time, vmnat's log a line at each power of two.  The run's words go to the service's log,
+ * svlogd's in /var/log/vmnat.
+ */
+static const char	byol_vmnat_run[] = "#!/bin/sh\n"
+    "exec 2>&1\n"
+    "if [ -e /var/service/nftables ] && [ ! -r /etc/nftables.conf ]; then\n"
+    "\techo \"vmnat: nftables on, no /etc/nftables.conf: its finish\" \\\n"
+    "\t    \"flushes the ruleset each second\"\n"
+    "fi\n"
+    "exec /usr/local/bin/swmtool vmnat\n";
+static const char	byol_vmnat_log[] = "#!/bin/sh\n"
+    "mkdir -p /var/log/vmnat\n"
+    "exec svlogd -tt /var/log/vmnat\n";
+
+/*
+ * swmtool fill byol-vmnat <mnt>: byol's NAT bridge, VMNAT_BR, on any
+ * uplink: its service and its log, on, and VMNAT_BR allowed to
+ * qemu-bridge-helper.  The same words each run: install's, and an
+ * update's on a box from before it.  lan0, its dhcpcd and the VMs' YAML
+ * are not touched.
+ */
+static int
+fill_byol_vmnat(int argc, char **argv)
+{
+	static const char *const	sv[][2] = {
+		{ "etc/sv/vmnat", byol_vmnat_run },
+		{ "etc/sv/vmnat/log", byol_vmnat_log }
+	};
+	size_t				i;
+	int				rootfd, d, rc = 0;
+
+	if (argc != 2 || argv[1][0] != '/') {
+		fill_usage();
+		return (2);
+	}
+	if ((rootfd = open(argv[1], O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("%s", argv[1]);
+		return (1);
+	}
+	for (i = 0; i < sizeof(sv) / sizeof(sv[0]) && rc == 0; i++) {
+		if (dirs_in(rootfd, sv[i][0]) != 0 ||
+		    (d = dir_in(rootfd, sv[i][0])) < 0) {
+			warn("%s in the image", sv[i][0]);
+			rc = 1;
+			break;
+		}
+		rc = fill_file_at(d, "run", sv[i][1], strlen(sv[i][1]),
+		    0755) != 0;
+		(void)close(d);
+	}
+	if (rc == 0 && (bridge_allow(rootfd, VMNAT_BR) != 0 ||
+	    link_in(rootfd, "etc/runit/runsvdir/default", "vmnat",
+	    "/etc/sv/vmnat") != 0))
+		rc = 1;
 	(void)close(rootfd);
 	return (rc);
 }
@@ -2708,6 +2794,8 @@ cmd_fill(int argc, char **argv)
 		return (fill_byol_generated(argc - 1, argv + 1));
 	if (argc >= 2 && strcmp(argv[1], "byol-lan0") == 0)
 		return (fill_byol_lan0(argc - 1, argv + 1));
+	if (argc >= 2 && strcmp(argv[1], "byol-vmnat") == 0)
+		return (fill_byol_vmnat(argc - 1, argv + 1));
 	if (argc >= 2 && strcmp(argv[1], "byol-vm-user") == 0)
 		return (fill_byol_vm_user(argc - 1, argv + 1));
 	if (argc == 3 && strcmp(argv[1], "host") == 0)

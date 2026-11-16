@@ -51,9 +51,11 @@
 #	       cable out: lan0 down, no lease on it, the default route
 #	       via wl0; the cable back: lan0 up, its lease again.
 #   nomac     the service's lan0 a MAC no link has: no bridge, dhcpcd
-#	       on every link, its lease on dc0.
+#	       on every link but taps, vmnat0, swmt and swmv, its lease
+#	       on dc0.
 #   noadd      ip link add failing (no bridge module): dc0 in no bridge,
-#	       no lan0, dhcpcd on every link, its lease on dc0.
+#	       no lan0, dhcpcd on every link but taps, vmnat0, swmt and
+#	       swmv, its lease on dc0.
 #
 # usage: sh test_byol_lan0.sh [builddir]  (root)
 
@@ -372,7 +374,7 @@ if [ "${BRIDGE:-}" = yes ] && [ "${MASTER:-}" = lan0 ] &&
 else
 	fail "boot: no bridge (${BRIDGE:-no}, master ${MASTER:-none})"
 fi
-_w='-M -q -A --nodelay -z lan0 -Z dc0,tap*'
+_w='-M -q -A --nodelay -z lan0 -Z dc0,tap*,vmnat0,swmt*,swmv*'
 if [ "${OPTS1:-}" = "$_w" ]; then
 	pass "boot: dhcpcd on lan0 and the real NICs, not dc0 or taps ($OPTS1)"
 else
@@ -455,9 +457,10 @@ for _k in NOMAC NOADD; do
 	NOMAC) _w="lan0 a MAC no link has" ;;
 	*) _w="ip link add failing" ;;
 	esac
-	if [ "$_o" = "-M -q -A --nodelay" ] && [ "$_a" = 10.9.0.50/24 ] &&
+	if [ "$_o" = "-M -q -A --nodelay -Z tap*,vmnat0,swmt*,swmv*" ] &&
+	    [ "$_a" = 10.9.0.50/24 ] &&
 	    [ -z "$_m" ] && [ "$_l" = no ]; then
-		pass "$_w: no lan0, dhcpcd on every link, the lease on dc0"
+		pass "$_w: no lan0, dhcpcd on all but the denied, lease on dc0"
 	else
 		sed 's/^/    /' "$W/$_k.out" "$W/$_k.log" 2>/dev/null | tail -20
 		fail "$_w: '$_o', dc0 ${_a:-none}, master ${_m:-none}, lan0 $_l"

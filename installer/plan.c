@@ -225,7 +225,8 @@ static const char	plan_preboot_hook[] =
  * byol-lan0), then qemu's user vm, never root, kvm its /dev/kvm (fill
  * byol-vm-user).  lan0 first: byol-lan0 leaves a root with our vm as it
  * is, so a box from before swmtool vm takes both once and a box after
- * nothing.
+ * nothing.  Then the NAT bridge vmnat0 on any uplink (fill byol-vmnat),
+ * the same words each run, lan0 and the VMs left as they are.
  */
 static void
 plan_byol_vm(const char *target, const char *tool, struct plan *p)
@@ -234,6 +235,8 @@ plan_byol_vm(const char *target, const char *tool, struct plan *p)
 	    tool, "fill", "byol-lan0", target, (char *)NULL);
 	step_cmd(p, "Creating vm user", NULL,
 	    tool, "fill", "byol-vm-user", target, (char *)NULL);
+	step_cmd(p, "Laying NAT bridge vmnat0", NULL,
+	    tool, "fill", "byol-vmnat", target, (char *)NULL);
 }
 
 void
@@ -943,7 +946,7 @@ plan_byol_update(const char *esp, const char *target, const char *tool,
 	/* What install laid from the release, laid again (fill byol). */
 	step_cmd(p, "tree, scripts, config (swmtool fill byol-update)", NULL,
 	    tool, "fill", "byol-update", tree, target, (char *)NULL);
-	/* A box from before swmtool vm: lan0 and vm, as install's. */
+	/* As install's: lan0 and vm on a box from before them; vmnat0. */
 	plan_byol_vm(target, tool, p);
 	step_write(p, "write kernel hook",
 	    xasprintf("%s/etc/kernel.d/post-install/60-scrotwmos-efi",

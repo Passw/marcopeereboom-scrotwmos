@@ -21,7 +21,9 @@
 # With the install's record: a file as written takes the release's
 # words, an edited one is left and said, a deleted one stays deleted, a
 # record of an update cut between its writes (two hashes for a file)
-# takes either, and sudoers' wheel is 0440 whatever wrote it.
+# takes either, and sudoers' wheel is 0440 whatever wrote it.  dhcpcd's
+# conf, sourced with no lan0: never on the taps, vmnat0 or the session
+# links.
 
 set -u
 
@@ -29,7 +31,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="$ROOT/build/installer/swmtool"
 
 . "$ROOT/regress/tally.sh"
-PLAN=20
+PLAN=21
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 
@@ -81,6 +83,11 @@ grep -qxF '    sv -w 70 force-stop /var/service/vm-*' \
 grep -qx "OPTS='-M -q -A --nodelay'" "$R/etc/sv/dhcpcd/conf" 2>/dev/null &&
     pass "dhcpcd's flags laid: no ARP probe, no start delay" ||
     fail "no dhcpcd flags on an update"
+_o=$(cd "$R/etc/sv/dhcpcd" && OPTS= && . ./conf 2> /dev/null &&
+    printf '%s' "$OPTS")
+[ "$_o" = '-M -q -A --nodelay -Z tap*,vmnat0,swmt*,swmv*' ] &&
+    pass "dhcpcd with no lan0: never on taps, vmnat0, swmt or swmv" ||
+    fail "dhcpcd with no lan0: '$_o'"
 L=/var/log/swm-wl.log
 grep -qxF "[ -s $L ] && mv -f $L $L.0" "$R/etc/sv/swm-wl/run" &&
     pass "the run script written again: the last start's log kept" ||

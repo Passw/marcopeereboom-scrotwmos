@@ -840,6 +840,8 @@ help(void)
 	    "openbsd-8.0\n"
 	    "  lan0-link                 byol's service: lan0 follows its "
 	    "NIC's carrier\n"
+	    "  vmnat                     byol's service: the VMs' NAT bridge, "
+	    "vmnat0\n"
 	    "Most take --passwords FILE, --esp DEV and --repo URL; "
 	    "man swmtool: examples.\n");
 }
@@ -930,6 +932,8 @@ main(int argc, char **argv)
 		return (cmd_vm(argc - 1, argv + 1));
 	if (strcmp(argv[1], "lan0-link") == 0)
 		return (cmd_lan0_link(argc - 1, argv + 1));
+	if (strcmp(argv[1], "vmnat") == 0)
+		return (cmd_vmnat(argc - 1, argv + 1));
 
 	usage();
 	return (2);

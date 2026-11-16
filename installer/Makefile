@@ -72,11 +72,13 @@ PROGDIR = $(patsubst %/,%,$(dir $(PROG)))
 # vm_image_fedora.c is swmtool vm image build fedora-45, its recipes,
 # kickstart and pieces vm_recipe.c, vm_image_fedora/'s files baked in.
 # lan0_link.c is swmtool lan0-link, byol's lan0 after its NIC's carrier,
-# over net_nl.c's rtnetlink.  The closefrom and timingsafe_bcmp shims are
+# over net_nl.c's rtnetlink; vmnat.c is swmtool vmnat, byol's NAT bridge
+# for its VMs, over net_nl.c, net_nat.c's nftables and net_tap.c's
+# sysctls.  The closefrom and timingsafe_bcmp shims are
 # compiled in as source (empty where libc has closefrom) rather than
 # linking the libcompat archive, as are dom0_fstab.c, session_caps.c
 # and dmcrypt.c rather than the libsession archive.
-SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c preboot.c tpm.c provision.c appliance.c fill.c kernels.c firmware.c upgrade.c release.c vm.c vm_conf.c vm_image.c vm_image_void.c vm_image_fedora.c vm_recipe.c vm_image_openbsd.c vm_recipe_openbsd.c vm_qmp.c vm_top.c vm_fmt.c vm_net.c vm_deps.c vm_range.c lan0_link.c ../lib/libdigest/sha256.c ../lib/libtpm/tpm2.c ../lib/libsignify/verify.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c ../lib/libcompat/humanize_number.c ../lib/libcompat/closefrom.c ../lib/libcompat/timingsafe.c ../lib/libcompat/rw.c ../lib/libsession/beneath.c ../lib/libsession/session_rw.c ../lib/libsession/kernel_blob.c ../lib/libsession/dmcrypt.c ../lib/libsession/dom0_fstab.c ../lib/libsession/session_caps.c ../lib/libsession/gpu.c ../lib/libsession/vfio_place.c ../lib/libsession/gpu_rom.c ../lib/libsession/sysfs.c ../lib/libsession/mon_points.c ../lib/libsession/backup_vm.c ../lib/libsession/mon_place.c ../lib/libsession/seccomp.c ../lib/libsession/mon_tm.c ../lib/libsession/net_nl.c
+SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c preboot.c tpm.c provision.c appliance.c fill.c kernels.c firmware.c upgrade.c release.c vm.c vm_conf.c vm_image.c vm_image_void.c vm_image_fedora.c vm_recipe.c vm_image_openbsd.c vm_recipe_openbsd.c vm_qmp.c vm_top.c vm_fmt.c vm_net.c vm_deps.c vm_range.c lan0_link.c vmnat.c ../lib/libdigest/sha256.c ../lib/libtpm/tpm2.c ../lib/libsignify/verify.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c ../lib/libcompat/humanize_number.c ../lib/libcompat/closefrom.c ../lib/libcompat/timingsafe.c ../lib/libcompat/rw.c ../lib/libsession/beneath.c ../lib/libsession/session_rw.c ../lib/libsession/kernel_blob.c ../lib/libsession/dmcrypt.c ../lib/libsession/dom0_fstab.c ../lib/libsession/session_caps.c ../lib/libsession/gpu.c ../lib/libsession/vfio_place.c ../lib/libsession/gpu_rom.c ../lib/libsession/sysfs.c ../lib/libsession/mon_points.c ../lib/libsession/backup_vm.c ../lib/libsession/mon_place.c ../lib/libsession/seccomp.c ../lib/libsession/mon_tm.c ../lib/libsession/net_nl.c ../lib/libsession/net_nat.c ../lib/libsession/net_tap.c
 
 # libkeys: the keys.wrap / keys_data_key hierarchy provision.c derives the
 # world master and image volume keys from.  Its own Makefile builds the

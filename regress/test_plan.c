@@ -107,15 +107,17 @@ cmd_has(const struct step *s, const char *arg)
 }
 
 /*
- * "<tool> fill byol-vm-user <target>": swmtool vm's user, useradd's
- * only when the root has no vm (fill.c's vm_user_at).
+ * "<tool> fill <what> <target>": byol-vm-user, swmtool vm's user,
+ * useradd's only when the root has no vm (fill.c's vm_user_at);
+ * byol-vmnat, the NAT bridge's service and bridge.conf's line.
  */
 static int
-vm_user_step(const struct step *s, const char *tool, const char *target)
+fill_step(const struct step *s, const char *tool, const char *what,
+    const char *target)
 {
 	return (s->kind == STEP_CMD && strcmp(s->argv[0], tool) == 0 &&
 	    s->argv[1] != NULL && strcmp(s->argv[1], "fill") == 0 &&
-	    s->argv[2] != NULL && strcmp(s->argv[2], "byol-vm-user") == 0 &&
+	    s->argv[2] != NULL && strcmp(s->argv[2], what) == 0 &&
 	    s->argv[3] != NULL && strcmp(s->argv[3], target) == 0 &&
 	    s->argv[4] == NULL);
 }
@@ -358,13 +360,16 @@ main(void)
 		    "the password hash is set via chpasswd stdin (secret, off argv)");
 		tally_check(!cmd_has(&p.step[ip], HASH),
 		    "the password hash is never in argv");
-		/* Then the VMs': the bridge lan0; qemu's user, never root. */
-		tally_check(ip + 2 < (int)p.n &&
+		/* Then the VMs': lan0; qemu's user, never root; vmnat0. */
+		tally_check(ip + 3 < (int)p.n &&
 		    strcmp(p.step[ip + 1].argv[0], "/opt/swmtool") == 0 &&
 		    cmd_has(&p.step[ip + 1], "byol-lan0") &&
 		    cmd_has(&p.step[ip + 1], "/mnt") &&
-		    vm_user_step(&p.step[ip + 2], "/opt/swmtool", "/mnt"),
-		    "then lan0 (byol-lan0), and the vm user, a system one in kvm");
+		    fill_step(&p.step[ip + 2], "/opt/swmtool", "byol-vm-user",
+		    "/mnt") &&
+		    fill_step(&p.step[ip + 3], "/opt/swmtool", "byol-vmnat",
+		    "/mnt"),
+		    "then lan0 (byol-lan0), the vm user, the bridge vmnat0");
 	}
 
 	/* --- order: a real install could run it front to back --- */
@@ -960,13 +965,14 @@ main(void)
 			    strcmp(up.step[k].argv[0], "chroot") == 0)
 				i_run = (int)k;
 		tally_check(same, "update: the ESP, then the fill");
-		tally_check(up.n > 3 && up.step[2].kind == STEP_CMD &&
+		tally_check(up.n > 4 && up.step[2].kind == STEP_CMD &&
 		    strcmp(up.step[2].argv[0], "t") == 0 &&
 		    cmd_has(&up.step[2], "byol-lan0") &&
 		    cmd_has(&up.step[2], "/mnt") &&
-		    vm_user_step(&up.step[3], "t", "/mnt"),
-		    "update: then lan0 (byol-lan0), the vm user, as install's");
-		tally_check(i_hook == 4 && up.n == 10 &&
+		    fill_step(&up.step[3], "t", "byol-vm-user", "/mnt") &&
+		    fill_step(&up.step[4], "t", "byol-vmnat", "/mnt"),
+		    "update: then lan0, the vm user, vmnat0, as install's");
+		tally_check(i_hook == 5 && up.n == 11 &&
 		    cmd_has(&up.step[i_bind], "--rbind") &&
 		    cmd_has(&up.step[i_bind + 2], "--rbind") &&
 		    i_run == (int)up.n - 2 && up.step[up.n - 1].kind ==
