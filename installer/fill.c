@@ -22,7 +22,7 @@
  *	<home|nohome> <mnt>
  *	A world root: the Void base, the session essentials, the world's
  *	package sets and its own packages from repo, and from own (the
- *	worlds' repo, mk-world-repo.sh) the session agent, scrotwmd, and in
+ *	worlds' repo, mk/world-repo.mk) the session agent, scrotwmd, and in
  *	a rescue root swmtool, which rescue runs: packages, so xbps updates
  *	them as the rest (swmtool update-root) -- one embedded script,
  *	packages_script, the tools we cannot link -- and in C the rest a
@@ -1949,7 +1949,7 @@ run_word(const char *run, const char *name, char *out, size_t cap)
 }
 
 /*
- * The tree's VERSION (mk-byol-tree.sh: "<version> <YYYY-MM-DD>"), d the
+ * The tree's VERSION (mk/byol-tree.mk: "<version> <YYYY-MM-DD>"), d the
  * tree, closed here, into out: "" with none (a box installed before it).
  */
 static void

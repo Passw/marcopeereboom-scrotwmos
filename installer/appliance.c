@@ -243,7 +243,7 @@ appliance_media(const char *dir, struct appliance_media *m)
 	}
 	m->stubsize = (size_t)sb.st_size;
 	if (repo_is(m->repo) != 0) {
-		warnx("%s: the worlds' repo is not there (mk-world-repo.sh)",
+		warnx("%s: the worlds' repo is not there (make release)",
 		    m->repo);
 		goto out;
 	}

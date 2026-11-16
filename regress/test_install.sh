@@ -52,7 +52,7 @@ MAPPER=swminstalltest
 PLAN=23
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
-# byol's tree, the one list (mk-byol-tree.sh): its binaries built.
+# byol's tree, the one list (mk/byol-tree.mk): its binaries built.
 for _b in bin/swm-wl/swm-wl bin/scrotwmctl/scrotwmctl agent/scrotwmd \
     static/swmtool vmm/swm-vmm; do
 	[ -x "$ROOT/build/$_b" ] ||
@@ -116,8 +116,9 @@ trap 'exit 1' INT TERM HUP
 # byol's tree, made here as the release makes it, never in the checkout's
 # build/.  One that fails stops the suite: an install from whatever is
 # lying around would prove the wrong binary.
-sh "$ROOT/scripts/appliance/mk-byol-tree.sh" "$WORK/release/byol" ||
-    { fail "mk-byol-tree.sh failed"; exit 1; }
+make -s --no-print-directory -C "$ROOT" -f mk/byol-tree.mk byol-tree \
+    OUT="$WORK/release/byol" BUILDDIR="$ROOT/build" ||
+    { fail "the byol tree failed"; exit 1; }
 
 # An 8 GiB sparse image, on a partition-scanning loop device.
 truncate -s 8G "$IMG"

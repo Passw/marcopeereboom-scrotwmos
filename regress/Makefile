@@ -2096,6 +2096,7 @@ SUITES = test_tally \
 	test_tm_skips \
 	test_dom0_payload \
 	test_kconfig \
+	test_live_firmware \
 	test_conf_man \
 	test_doc_cite \
 	test_libswm \
@@ -2275,6 +2276,12 @@ $(OK)/test_e2elib: $(B)/test_e2elib $(BUILD_TREE) | $(OK)
 $(OK)/test_kconfig: test_kconfig.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running kernel config read-back tests ==="
 	@sh test_kconfig.sh
+	@echo ""
+	@touch $@
+
+$(OK)/test_live_firmware: test_live_firmware.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
+	@echo "=== Running stick firmware tests ==="
+	@sh test_live_firmware.sh
 	@echo ""
 	@touch $@
 

@@ -14,19 +14,18 @@
 # ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
-# test_world_repo.sh -- the worlds' own repo (mk-world-repo.sh), with real
-# xbps into a root of its own: scrotwmd and swmtool install from it at
-# revision 1, the agent at /opt/scrotwmd/scrotwmd and the tool at
+# test_world_repo.sh -- the worlds' own repo (mk/world-repo.mk), with
+# real xbps into a root of its own: scrotwmd and swmtool install from it
+# at revision 1, the agent at /opt/scrotwmd/scrotwmd and the tool at
 # /usr/local/bin/swmtool, byte for byte; a build at revision 2 is an
 # update, and xbps-install -Syu takes it; a dynamic agent and a revision
-# that is not a number are refused.
+# that is not a number are refused, and no repo is made.
 #
 # usage: sh test_world_repo.sh
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
 PLAN=5
-MK="$ROOT/scripts/appliance/mk-world-repo.sh"
 AGENT="$ROOT/build/agent/scrotwmd"
 TOOL="$ROOT/build/installer/swmtool"
 
@@ -40,8 +39,15 @@ W=$(mktemp -d "${TMPDIR:-/tmp}/wrepo.XXXXXX")
 trap 'rm -rf "$W"' EXIT
 trap 'exit 1' INT TERM HUP
 ver() { xbps-query -r "$W/root" "$1" 2>/dev/null | sed -n 's/^pkgver: //p'; }
+# repo <dir> <agent> <revision>: the repo made as make release makes it,
+# its version file "<commits> <revision>".
+repo() {
+	printf '7 %s\n' "$3" > "$1.ver"
+	make -s --no-print-directory -f "$ROOT/mk/world-repo.mk" world-repo \
+	    OUT="$1" AGENT="$2" TOOL="$TOOL" VER="$1.ver"
+}
 
-sh "$MK" "$W/r1" "$AGENT" "$TOOL" > "$W/r1.log" 2>&1 &&
+repo "$W/r1" "$AGENT" 1 > "$W/r1.log" 2>&1 &&
     mkdir "$W/root" && xbps-install -y -r "$W/root" -R "$W/r1" scrotwmd \
     swmtool > "$W/i1.log" 2>&1 &&
     case $(ver scrotwmd) in scrotwmd-0.*_1) true ;; *) false ;; esac &&
@@ -50,7 +56,7 @@ sh "$MK" "$W/r1" "$AGENT" "$TOOL" > "$W/r1.log" 2>&1 &&
     pass "revision 1: the agent and the tool install, byte for byte" ||
     { cat "$W/r1.log" "$W/i1.log"; fail "revision 1 does not install"; }
 
-SWM_PKG_REV=2 sh "$MK" "$W/r2" "$AGENT" "$TOOL" > "$W/r2.log" 2>&1 &&
+repo "$W/r2" "$AGENT" 2 > "$W/r2.log" 2>&1 &&
     xbps-install -Syu -y -r "$W/root" -R "$W/r2" > "$W/u2.log" 2>&1 &&
     case $(ver scrotwmd) in scrotwmd-0.*_2) true ;; *) false ;; esac &&
     case $(ver swmtool) in swmtool-0.*_2) true ;; *) false ;; esac &&
@@ -64,12 +70,12 @@ scrotwmd-0.*_2)	pass "revision 1 again is no update: 2 stays" ;;
 esac
 
 cp /bin/sh "$W/dyn"
-! sh "$MK" "$W/rd" "$W/dyn" "$TOOL" > "$W/rd.log" 2>&1 &&
-    grep -q "is not static" "$W/rd.log" &&
+! repo "$W/rd" "$W/dyn" 1 > "$W/rd.log" 2>&1 &&
+    grep -q "is not static" "$W/rd.log" && [ ! -e "$W/rd" ] &&
     pass "a dynamic agent is refused" || fail "a dynamic agent was taken"
 
-! SWM_PKG_REV=x sh "$MK" "$W/rx" "$AGENT" "$TOOL" > "$W/rx.log" 2>&1 &&
-    grep -q "is not a number" "$W/rx.log" &&
+! repo "$W/rx" "$AGENT" x > "$W/rx.log" 2>&1 &&
+    grep -q "is not a number" "$W/rx.log" && [ ! -e "$W/rx" ] &&
     pass "a revision that is not a number is refused" ||
     fail "a bad revision was taken"
 

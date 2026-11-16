@@ -30,6 +30,11 @@ include $(CURDIR)/mk/version.mk
 include $(CURDIR)/mk/dom0-payload.mk
 # A kernel's .config read back against its fragments, kconfig_check.
 include $(CURDIR)/mk/kconfig.mk
+# byol's tree, byol_tree; the worlds' repo, world_repo; the stick's
+# firmware, live_firmware.
+include $(CURDIR)/mk/byol-tree.mk
+include $(CURDIR)/mk/world-repo.mk
+include $(CURDIR)/mk/live-firmware.mk
 
 # Each directory's own make, as the file it makes: the sub-make decides
 # what in its directory is out of date and writes the file only when its
@@ -2606,8 +2611,8 @@ $(KOBJ)/host/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/dom0root.done \
 RELEASE_OUT ?= $(BUILDDIR)/release
 REL = $(RELEASE_OUT)
 RELEASE_FILES = $(REL)/swmstub.efi $(REL)/swmstub.signed $(REL)/keymaps/.made \
-	$(REL)/dom0.signed $(REL)/byol/.made $(REL)/repo/x86_64-repodata \
-	$(REL)/kernels/index.sig
+	$(REL)/dom0.signed $(REL)/byol/.made \
+	$(REL)/repo/$(WORLD_ARCH)-repodata $(REL)/kernels/index.sig
 # What runs that the release carries: byol's programs, the dom0 image's
 # (the package's, dom0.signed's initramfs) and the gfx VM's vmm-gfx.  The
 # worlds' repo packs byol's scrotwmd and swmtool.
@@ -2674,7 +2679,8 @@ $(MEDIA_DIR)/netvm-modinfo: $(call KDONE,netvm)
 	@mkdir -p $(@D)
 	@cmp -s $(KOBJ)/netvm/modules.builtin.modinfo $@ 2>/dev/null || \
 	    cp $(KOBJ)/netvm/modules.builtin.modinfo $@
-$(LIVE)/.base: $(MEDIA_DIR)/live-pkgs $(MEDIA_DIR)/netvm-modinfo
+$(LIVE)/.base: $(MEDIA_DIR)/live-pkgs $(MEDIA_DIR)/netvm-modinfo \
+    mk/live-firmware.mk
 	@echo "install-media: the live system, from $(MIRROR)"
 	sudo -n rm -rf $(LIVE)
 	sudo -n install -d $(LIVE)/var/db/xbps/keys
@@ -2693,8 +2699,7 @@ $(LIVE)/.base: $(MEDIA_DIR)/live-pkgs $(MEDIA_DIR)/netvm-modinfo
 	    "mirror is https)" >&2; exit 1; }
 # The stick's Wi-Fi: of the firmware packages, the files its NIC and radio
 # drivers ask for alone.
-	sudo -n sh scripts/appliance/live-firmware.sh $(LIVE) \
-	    $(MEDIA_DIR)/netvm-modinfo
+	$(call live_firmware,$(LIVE),$(word 2,$^),$(MEDIA_DIR)/live-firmware)
 # The build user's tree from here: the kernel's initramfs maps it to 0.
 	sudo -n chown -R $$(id -u):$$(id -g) $(LIVE)
 	touch $@
@@ -2847,10 +2852,10 @@ media-stamps:
 #                 packs it, its date the commit's
 #   keymaps/     each layout an install may pick, compiled (SWM_KEYMAPS)
 #   byol/         byol's scrotwmos tree, as swmtool fill byol copies it
-#                 (mk-byol-tree.sh)
+#                 (mk/byol-tree.mk)
 #   repo/         the worlds' own xbps repo: scrotwmd, every root's agent,
 #                 and swmtool, rescue's, built with RELEASE_KEY, so updates
-#                 are xbps (mk-world-repo.sh)
+#                 are xbps (mk/world-repo.mk)
 #   kernels/      the VM kernels, each blob <sha256>.zst, the index naming
 #                 each by its digest, index.sig by the kernel key: each
 #                 world's kernel store is laid from it (swmtool fill
@@ -2915,7 +2920,7 @@ release-files: $(RELEASE_FILES) $(VERSION_FILE)
 	@for f in swmstub.efi swmstub.signed dom0.signed keymaps/us.xkb \
 	    byol/scripts/kernel-verify.sh byol/build/bin/swm-wl/swm-wl \
 	    byol/build/static/swmtool byol/build/vmm-gfx/vmm-gfx \
-	    byol/build/swmstub/byolstub.efi repo/x86_64-repodata \
+	    byol/build/swmstub/byolstub.efi repo/$(WORLD_ARCH)-repodata \
 	    kernels/index kernels/index.sig; do \
 	    [ -s $(REL)/$$f ] || \
 	    { echo "release: $$f is missing" >&2; exit 1; }; done
@@ -2956,16 +2961,13 @@ $(REL)/swmstub.signed: $(STUB_EFI) $(REL)/.sign | $(RELEASE_SIGNER)
 	rm -f $@
 	$(call release_sign,$$(cut -d' ' -f1 $(REL)/.sign),$$(cut -d' ' -f2 \
 	    $(REL)/.sign),$<,b,swmstub.signed)
-# byol's tree: what mk-byol-tree.sh copies.  The kernel index whole, so
-# after every flavor that writes a line in it.
-BYOL_INPUTS = scripts/appliance/mk-byol-tree.sh scripts/kernel-verify.sh \
-	$(KPIN) $(WL_BIN) $(SCROTWMCTL_BIN) \
-	$(BUILDDIR)/agent/scrotwmd $(SWMTOOL_STATIC) $(VMM_BIN) $(VM_KDONE) \
-	$(call KDONE,host) \
-	$(call KBLOB,guest-std) $(MUSL_GFX) $(BYOLSTUB_EFI) $(VERSION_FILE)
+# byol's tree: what byol_tree copies.  The kernel index whole, so after
+# every flavor that writes a line in it.
+BYOL_INPUTS = mk/byol-tree.mk $(BYOL_SIZES_SET) $(VM_KDONE) \
+	$(call KDONE,host) $(call KBLOB,guest-std) \
+	$(call byol_from,$(call byol_take,$(BUILDDIR),$(MUSL_GFX)))
 $(REL)/byol/.made: $(BYOL_INPUTS)
-	BUILDDIR=$(BUILDDIR) GFX=$(MUSL_GFX) \
-	    sh scripts/appliance/mk-byol-tree.sh $(REL)/byol
+	$(call byol_tree,$(REL)/byol,$(BUILDDIR),$(MUSL_GFX))
 	touch $@
 # The VM kernels a world's kernel store is laid from (swmtool fill kernels,
 # installer/kernels.c): each flavor's blob, the first line of its name in
@@ -3006,13 +3008,14 @@ $(REL)/kernels/index.sig: $(VM_KDONE) scripts/kernel-verify.sh $(KPIN)
 # commit count and SWM_PKG_REV.
 $(REL)/.repo: release-stamps
 	@mkdir -p $(@D)
-	@v="$$(git rev-list --count HEAD) $(or $(SWM_PKG_REV),1)"; \
+	@c=$$(git rev-list --count HEAD) && [ -n "$$c" ] || { echo "release:" \
+	    "no commit count from git: no version for the worlds' repo" >&2; \
+	    exit 1; }; v="$$c $(or $(SWM_PKG_REV),1)"; \
 	    printf '%s\n' "$$v" | cmp -s - $@ 2>/dev/null || \
 	    printf '%s\n' "$$v" > $@
-$(REL)/repo/x86_64-repodata: scripts/appliance/mk-world-repo.sh \
+$(REL)/repo/$(WORLD_ARCH)-repodata: mk/world-repo.mk \
     $(BUILDDIR)/agent/scrotwmd $(SWMTOOL_STATIC) $(REL)/.repo
-	sh scripts/appliance/mk-world-repo.sh $(REL)/repo \
-	    $(BUILDDIR)/agent/scrotwmd $(SWMTOOL_STATIC)
+	$(call world_repo,$(@D),$(word 2,$^),$(word 3,$^),$(word 4,$^))
 release-stamps:
 
 # The media proven in qemu: its screens, an install onto a disk and every

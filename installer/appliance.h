@@ -44,14 +44,14 @@
 #define APPLIANCE_TOOL_DIR	"usr/local/bin"
 #define APPLIANCE_TOOL		"swmtool"
 /*
- * The worlds' repo (mk-world-repo.sh): our packages a root installs, the
+ * The worlds' repo (mk/world-repo.mk): our packages a root installs, the
  * agent every root's, swmtool rescue's.  It is the release's repo, beside
  * the release's swmtool: on the stick and a build box ../release/repo of
  * its swmtool, and in rescue's root a copy at the same place of rescue's
  * (APPLIANCE_REPO_DIR, under APPLIANCE_TOOL_DIR's parent).
  */
 #define APPLIANCE_REPO_NAME	"repo"
-/* byol's scrotwmos tree in the release (mk-byol-tree.sh). */
+/* byol's scrotwmos tree in the release (mk/byol-tree.mk). */
 #define APPLIANCE_BYOL_NAME	"byol"
 #define APPLIANCE_REPO		"../release/" APPLIANCE_REPO_NAME
 #define APPLIANCE_REPO_DIR	"usr/local/release"
