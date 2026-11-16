@@ -88,7 +88,7 @@ void
 f6_img_head(char *raw, size_t len)
 {
 	(void)snprintf(raw, len, F6_IMG_ROW, "session", "kind", "image",
-	    "du", "read/s", "write/s", "read", "written", "copied");
+	    "du", "read/s", "write/s", "read", "written", "backed up");
 }
 
 void

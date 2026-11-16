@@ -126,7 +126,7 @@ main(void)
 	tally_detail("%s", raw);
 	ok = ok && strstr(raw, "read/s") != NULL &&
 	    strstr(raw, "write/s") != NULL &&
-	    strstr(raw, "    read    written  copied") != NULL &&
+	    strstr(raw, "    read    written  backed up") != NULL &&
 	    strlen(raw) <= WIDTH;
 	memset(&im, 0, sizeof(im));
 	(void)snprintf(im.session, sizeof(im.session), "live");
@@ -153,7 +153,7 @@ main(void)
 	ok = ok && strcmp(raw + strlen(raw) - 7, "  never") == 0;
 	im.placed = 0;
 	f6_img_line(raw, sizeof(raw), &im, t);
-	ok = ok && strcmp(raw + strlen(raw) - 10, "  no place") == 0;
+	ok = ok && strcmp(raw + strlen(raw) - 13, "  NOT enabled") == 0;
 	im.which = F6_IMG_NONE;
 	im.mib = im.rd = im.wr = F2_NONE;
 	im.kib[0] = im.kib[1] = F2_NONE;
@@ -163,7 +163,7 @@ main(void)
 	ok = ok && strlen(raw) <= WIDTH && strcmp(raw + strlen(raw) - 24,
 	    "         -          -  -") == 0;
 	tally_check(ok, "row: read and written past the rates, then the newest "
-	    "copy's age, never or no place, within %d columns", WIDTH);
+	    "backup's age, never or NOT enabled, within %d columns", WIDTH);
 
 	ok = strstr(raw, " the ") == NULL && strstr(raw, " a ") == NULL;
 	f6_img_head(raw, sizeof(raw));

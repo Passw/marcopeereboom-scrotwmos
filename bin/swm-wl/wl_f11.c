@@ -17,15 +17,16 @@
 /*
  * wl_f11.c -- F11, the time travel panel (doc/design-timemachine.md,
  * "The screen").  The body's lines keep their rows in every state: line
- * 1 where the user is, 3 to 5 the fields, 7 the answer, 9 the list's
- * header, the list from F11_LIST; a question is a box over the list's
+ * 1 where the user is, F11_FIELD to F11_FIELD_END the fields, a label and
+ * one value each, F11_ANSWER the answer, F11_HEADER the list's header,
+ * the list from F11_LIST; a question is a box over the list's
  * top.  Line 0 is the keys line, at the foot, naming only the keys that
  * work now.  o turns points on or off, d deletes every point, p lists the
  * USB disks to make one the backup place; each asks first, y does it.
  */
 
 #include "bin/swm-wl/wl_f11.h"
-#include "lib/libsession/mon_place.h"	/* place_code_name */
+#include "lib/libsession/mon_place.h"	/* PLACE_* */
 #include "lib/libsession/mon_points.h"	/* POINTS_* */
 
 #include <stdio.h>
@@ -191,24 +192,6 @@ f11_ago(char *buf, size_t len, time_t t, time_t now)
 	return (buf);
 }
 
-/* t as the clock says it, then its distance back from now. */
-static const char *
-f11_when(char *buf, size_t len, time_t t, time_t now)
-{
-	char	c[32], a[24];
-
-	(void)snprintf(buf, len, "%s (%s)", f11_clock(c, sizeof(c), t, now - t <
-	    20 * 3600), f11_ago(a, sizeof(a), t, now));
-	return (buf);
-}
-
-static const char *
-f11_kind(uint32_t kind)
-{
-	return (kind == KEYS_PLACE_USB ? "USB disk" : kind == KEYS_PLACE_NFS ?
-	    "NFS share" : kind == KEYS_PLACE_SMB ? "SMB share" : "?");
-}
-
 const char *
 panel_copied(char *buf, size_t len, const char *last, int placed,
     time_t now)
@@ -216,55 +199,85 @@ panel_copied(char *buf, size_t len, const char *last, int placed,
 	time_t	t;
 
 	if (!placed)
-		return ("no place");
-	if (last[0] == '\0' || points_hour_parse(last, &t) != 0)
+		return ("NOT enabled");
+	if (points_hour_parse(last, &t) != 0)
 		return ("never");
 	return (f11_ago(buf, len, t, now));
 }
 
-/* The last copy a place holds, "none" for none. */
-static const char *
-f11_copy(char *buf, size_t len, const char *last, time_t now)
+const char *
+panel_place_kind(const struct helper_disk_place *p)
 {
-	time_t	t;
-
-	if (last[0] == '\0' || points_hour_parse(last, &t) != 0)
-		return ("none");
-	return (f11_when(buf, len, t, now));
+	switch (p->kind) {
+	case 0:
+		return ("Backups NOT enabled");
+	case KEYS_PLACE_USB:
+		return ("USB disk");
+	case KEYS_PLACE_NFS:
+		return ("NFS share");
+	case KEYS_PLACE_SMB:
+		return ("SMB share");
+	default:
+		return ("unknown");
+	}
 }
 
-void
-panel_place(char *raw, size_t len, const struct helper_disk_place *p,
-    time_t now)
+/* The last job's end, when it is a failure: its words, or NULL. */
+static const char *
+place_failed(const struct helper_disk_place *p)
 {
-	char	c[48], g[32];
+	switch (p->code) {
+	case PLACE_ABSENT:
+		return (p->kind == KEYS_PLACE_USB ? "not plugged in" :
+		    "not reachable");
+	case PLACE_UNREACHABLE:
+		return ("not reachable");
+	case PLACE_LOCKED:
+		return ("locked by another box");
+	case PLACE_FULL:
+		return ("full");
+	case PLACE_WRITER:
+		return ("used by another box");
+	case PLACE_BEHIND:
+		return ("clock behind");
+	case PLACE_DAMAGED:
+		return ("damaged");
+	case PLACE_LATE:
+		return ("timing out");
+	case PLACE_REFUSED:
+	case PLACE_FAILED:
+		return ("failed");
+	default:
+		return (NULL);
+	}
+}
 
-	if (p->state == HELPER_PLACE_NONE && p->kind == 0)
-		(void)snprintf(raw, len, "none");
-	else if (p->flags & HELPER_PLACE_F_OLDHDR)
-		(void)snprintf(raw, len, "%s, still under the old password "
-		    "until the next copy reaches it", f11_kind(p->kind));
-	else if (p->flags & HELPER_PLACE_F_NONET)
-		(void)snprintf(raw, len, "%s, no network, last copy %s",
-		    f11_kind(p->kind), f11_copy(c, sizeof(c), p->last, now));
-	else if (p->flags & HELPER_PLACE_F_LATE && p->state !=
-	    HELPER_PLACE_RUNNING)
-		(void)snprintf(raw, len, "%s, copies keep timing out, last "
-		    "copy %s", f11_kind(p->kind), f11_copy(c, sizeof(c),
-		    p->last, now));
-	else if (p->state == HELPER_PLACE_ABSENT ||
-	    p->state == HELPER_PLACE_NONE)
-		(void)snprintf(raw, len, "%s, not there, last copy %s",
-		    f11_kind(p->kind), f11_copy(c, sizeof(c), p->last, now));
-	else if (p->state == HELPER_PLACE_RUNNING)
-		(void)snprintf(raw, len, "%s, copying", f11_kind(p->kind));
-	else
-		(void)snprintf(raw, len, "%s, last copy %s: %s, %s free%s",
-		    f11_kind(p->kind), f11_copy(c, sizeof(c), p->last, now),
-		    place_code_name((int)p->code), f11_gib(g, sizeof(g),
-		    p->free), p->flags & HELPER_PLACE_F_NOREFLINK ?
-		    ", a whole copy each day" :
-		    "");
+/*
+ * One value, the most pressing first: a backup running, no network for
+ * one, the last one failed, the header under the old password, backups
+ * timing out, none tried yet this boot, then ok.
+ */
+const char *
+panel_place_state(const struct helper_disk_place *p)
+{
+	const char	*w;
+
+	if (p->kind == 0)
+		return ("");
+	if (p->state == HELPER_PLACE_RUNNING)
+		return ("backing up");
+	if (p->flags & HELPER_PLACE_F_NONET)
+		return ("no network");
+	if (p->state == HELPER_PLACE_DONE && (w = place_failed(p)) != NULL)
+		return (w);
+	if (p->flags & HELPER_PLACE_F_OLDHDR)
+		return ("old password");
+	if (p->flags & HELPER_PLACE_F_LATE)
+		return ("timing out");
+	if (p->state != HELPER_PLACE_DONE)
+		return ("not tried yet");
+	return (p->flags & HELPER_PLACE_F_NOREFLINK ? "daily full backups" :
+	    "ok");
 }
 
 /* F11 opened: the top level, nothing asked. */
@@ -298,17 +311,26 @@ f11_sampled(struct f11 *f)
 {
 	int	n = f->ok ? f11_nrows(f) : 0;
 
-	if (f->level == F11_PLACE && f->ok && f->st.place.kind != 0)
-		f->level = F11_TOP;	/* made: the disks are done */
+	/* Made: the disks are done, and what came of it is the answer. */
+	if (f->level == F11_PLACE && f->ok && f->st.place.kind != 0) {
+		f->level = F11_TOP;
+		if (f->st.make == HELPER_TM_MAKE_DONE)
+			(void)snprintf(f->msg, sizeof(f->msg), "%s",
+			    f->st.make_why);
+	}
+	/* An open asked has ended: refused, it is the answer, once. */
+	if (f->opening && f->ok && f->st.open != HELPER_TM_OPEN_RUNNING) {
+		f->opening = false;
+		if (f->st.open == HELPER_TM_OPEN_REFUSED)
+			(void)snprintf(f->msg, sizeof(f->msg), "Not opened: %s",
+			    f->st.open_why);
+	}
 	/* The open refused, or the point closed elsewhere: the points. */
 	if (f->level == F11_BROWSE && f->ok && (f->st.open ==
 	    HELPER_TM_OPEN_REFUSED || (f->st.open != HELPER_TM_OPEN_RUNNING &&
 	    f->st.open_hour != (int64_t)f->hour))) {
 		f->level = F11_TOP;
 		f->sel = f->top = 0;
-		if (f->st.open == HELPER_TM_OPEN_REFUSED)
-			(void)snprintf(f->msg, sizeof(f->msg), "Not opened: %s",
-			    f->st.open_why);
 	}
 	if (f->level == F11_BROWSE)
 		return;		/* its rows are TM_LIST's */
@@ -426,110 +448,97 @@ f11_opened(const struct helper_tm_status *s, int64_t hour)
 	return (false);
 }
 
-/*
- * The Open field: the latest point open in the session, at its own
- * /points/<hour> and at /points/open, how many more are open, or the
- * open's end.
- */
-static void
-f11_open(const struct f11 *f, time_t now, char *raw, size_t len)
-{
-	const struct helper_tm_status	*s = &f->st;
-	char				 a[48], h[POINTS_HOUR_LEN + 1];
-	char				 more[32];
-
-	/* A VM's disk: never mounted in dom0 (doc/design-points-later.md). */
-	if (s->vm)
-		(void)snprintf(raw, len, "  Open      a VM's points are not "
-		    "opened here: rescue rolls the disk back (swmtool "
-		    "points --back)");
-	else if (s->open == HELPER_TM_OPEN_RUNNING)
-		(void)snprintf(raw, len, "  Open      working...");
-	else if (s->open == HELPER_TM_OPEN_REFUSED)
-		(void)snprintf(raw, len, "  Open      not done: %s",
-		    s->open_why);
-	else if (s->open_hour != 0 && points_hour((time_t)s->open_hour,
-	    h) == 0) {
-		more[0] = '\0';
-		if (s->nopened > 1)
-			(void)snprintf(more, sizeof(more), "; %u more open",
-			    s->nopened - 1);
-		(void)snprintf(raw, len, "  Open      %s at %s/open%s%s, %s/%s "
-		    "too%s    c closes it", f11_when(a, sizeof(a),
-		    (time_t)s->open_hour, now), f11_base(f),
-		    f->level == F11_VERSIONS ? "/" : "",
-		    f->level == F11_VERSIONS ? f->look_path : "",
-		    f11_base(f), h, more);
-	}
-}
-
-/* The last point child's end, as the Points field says it. */
+/* An hour ("YYYYMMDDTHHZ") as the clock says it, its day too; "never". */
 static const char *
-f11_last(uint32_t last)
+f11_day(char *buf, size_t len, const char *hour)
 {
-	switch (last) {
-	case POINTS_TAKEN + 1:
-	case POINTS_EXISTS + 1:
-		return ("taken");
-	case POINTS_UNCHANGED + 1:
-		return ("no change this hour");
-	case POINTS_NOREFLINK + 1:
-		return ("this disk cannot keep points: it shares no blocks");
-	case POINTS_THINNED + 1:
-		return ("old points thinned out");
-	case POINTS_FAILED + 1:
-		return ("the last point failed; the next hour takes one again");
+	time_t	t;
+
+	if (points_hour_parse(hour, &t) != 0)
+		return ("never");
+	return (f11_clock(buf, len, t, false));
+}
+
+/* Lines F11_FIELD to F11_FIELD_END, the fields: a label, one value. */
+static void
+f11_field(const struct f11 *f, int idx, char *raw, size_t len)
+{
+	const struct helper_tm_status	*s = &f->st;
+	const struct helper_disk_place	*p = &s->place;
+	const char			*v;
+	char				 a[48], b[32];
+
+	switch (idx) {
+	case F11_FIELD:
+		v = !s->on ? "off" : s->last == POINTS_NOREFLINK + 1 ?
+		    "not possible on this disk" : s->room == POINTS_ROOM_OK ?
+		    "on" : NULL;
+		if (v != NULL)
+			(void)snprintf(raw, len, "  %-14s%s", "Points", v);
+		else
+			(void)snprintf(raw, len, "  %-14s%s under %d%% free",
+			    "Points", s->room == POINTS_ROOM_LOW ? "paused" :
+			    "all deleted", s->room == POINTS_ROOM_LOW ?
+			    POINTS_LOW_PCT : POINTS_FULL_PCT);
+		return;
+	case F11_FIELD + 1:
+		(void)snprintf(raw, len, "  %-14s%u", "Points count",
+		    s->npoints);
+		return;
+	case F11_FIELD + 2:
+		(void)snprintf(raw, len, "  %-14s%s", "Last point",
+		    s->npoints > 0 ? f11_clock(a, sizeof(a),
+		    (time_t)s->hours[0], false) : s->on ? "none yet" : "none");
+		return;
+	case F11_FIELD + 3:
+		(void)snprintf(raw, len, "  %-14s%s of %s", "Free space",
+		    f11_gib(a, sizeof(a), s->store_free), f11_gib(b,
+		    sizeof(b), s->store_size));
+		return;
+	case F11_FIELD + 4:
+		(void)snprintf(raw, len, "  %-14s%s", f->share ? "Share size" :
+		    s->vm ? "Disk size" : "Home size", f11_gib(a, sizeof(a),
+		    s->home_bytes));
+		return;
+	case F11_FIELD + 5:
+		(void)snprintf(raw, len, "  %-14s%s", "Backup",
+		    panel_place_kind(p));
+		return;
 	default:
-		return (NULL);
+		break;
 	}
+	if (p->kind == 0)
+		return;
+	if (idx == F11_FIELD + 6)
+		(void)snprintf(raw, len, "  %-14s%s", "Backup state",
+		    panel_place_state(p));
+	else if (idx == F11_FIELD + 7)
+		(void)snprintf(raw, len, "  %-14s%s", "Last backup",
+		    f11_day(a, sizeof(a), p->last));
+	else if (idx == F11_FIELD_END && p->state == HELPER_PLACE_DONE)
+		(void)snprintf(raw, len, "  %-14s%s", "Backup free",
+		    f11_gib(a, sizeof(a), p->free));
 }
 
-static void
-f11_points(const struct f11 *f, time_t now, char *raw, size_t len)
+/*
+ * The answer line when nothing was answered: an open under way, the
+ * last point failed, or the share's backups waiting for a session's
+ * place.  A refused open is the answer once (f11_sampled).  NULL for
+ * none.
+ */
+static const char *
+f11_idle(const struct f11 *f)
 {
 	const struct helper_tm_status	*s = &f->st;
-	const char			*r = f11_last(s->last);
-	char				 a[48];
 
-	if (!s->on && s->npoints > 0)
-		(void)snprintf(raw, len, "  Points    off         the %u kept "
-		    "points still use space as your home changes", s->npoints);
-	else if (!s->on)
-		(void)snprintf(raw, len, "  Points    off");
-	else if (s->npoints == 0)
-		(void)snprintf(raw, len, "  Points    on          none yet%s%s",
-		    r != NULL ? ": " : "", r != NULL ? r : "");
-	else
-		(void)snprintf(raw, len, "  Points    on          last %s%s%s%s",
-		    f11_when(a, sizeof(a), (time_t)s->hours[0], now),
-		    !s->vm ? "" : s->newest_qz == POINTS_QZ_CLEAN ? ", clean" :
-		    ", crash-consistent", r != NULL ? ": " : "",
-		    r != NULL ? r : "");
-}
-
-static void
-f11_space(const struct f11 *f, char *raw, size_t len)
-{
-	const struct helper_tm_status	*s = &f->st;
-	char				 a[32], b[32], c[32], d[32];
-
-	(void)f11_gib(a, sizeof(a), s->store_free);
-	(void)f11_gib(b, sizeof(b), s->store_size);
-	(void)f11_gib(c, sizeof(c), s->home_bytes);
-	if (s->room == POINTS_ROOM_LOW)
-		(void)snprintf(raw, len, "  Space     %s free of %s: under %d%% "
-		    "free, no new points    home %s", a, b, POINTS_LOW_PCT, c);
-	else if (s->room != POINTS_ROOM_OK)
-		(void)snprintf(raw, len, "  Space     %s free of %s: under %d%% "
-		    "free, every point deleted    home %s", a, b,
-		    POINTS_FULL_PCT, c);
-	else if (s->anchor_bytes > 0)
-		(void)snprintf(raw, len, "  Space     %s free of %s    home %s, "
-		    "%s more for the next backup", a, b, c, f11_gib(d,
-		    sizeof(d), s->anchor_bytes));
-	else
-		(void)snprintf(raw, len, "  Space     %s free of %s    home %s",
-		    a, b, c);
+	if (s->open == HELPER_TM_OPEN_RUNNING)
+		return ("Opening the point.");
+	if (s->last == POINTS_FAILED + 1)
+		return ("The last point failed. The next hour tries again.");
+	if (f->share && s->place.kind == 0)
+		return ("The share is backed up with a session's backup "
+		    "place.");
+	return (NULL);
 }
 
 /* Line k of the box over the list, F11_BOX wide inside its edges. */
@@ -591,7 +600,7 @@ f11_box(const struct f11 *f, int k, char *raw, size_t len)
 			    "and old ones still thin out.", s->npoints);
 		else if (k == 3)
 			(void)snprintf(w, sizeof(w), "No new point is taken and "
-			    "no new copy goes to the backup place.");
+			    "nothing new is backed up.");
 		else if (k == 4)
 			ans_pass_line(&f->pw, w, sizeof(w));
 		else if (k == 5)
@@ -604,8 +613,8 @@ f11_box(const struct f11 *f, int k, char *raw, size_t len)
 			(void)snprintf(w, sizeof(w), "Delete every point: %u "
 			    "points?", f->count);
 		else if (k == 2)
-			(void)snprintf(w, sizeof(w), "The copies on the backup "
-			    "place stay.");
+			(void)snprintf(w, sizeof(w), "The backups on the "
+			    "backup place stay.");
 		else if (k == 3)
 			ans_pass_line(&f->pw, w, sizeof(w));
 		else if (k == 4)
@@ -812,27 +821,39 @@ f11_timeline(const struct f11 *f, char *raw, size_t len)
 		l[sx - 1] = '[';
 		l[sx + 1] = ']';
 	}
-	(void)snprintf(raw, len, "  Timeline  oldest |%s| newest", l);
+	(void)snprintf(raw, len, "  %-14soldest |%s| newest", "Timeline", l);
 }
 
-/* Lines 3 to 5 of the versions: the one under the cursor, its path. */
+/*
+ * The versions' fields: the version open at /points/open, the one its
+ * Path reads, its time; the Timeline.  None open (an open under way): the
+ * Timeline alone.
+ */
 static void
-f11_version_head(const struct f11 *f, time_t now, int idx, char *raw,
-    size_t len)
+f11_version_head(const struct f11 *f, int idx, char *raw, size_t len)
 {
 	const struct helper_tm_status	*s = &f->st;
 	char				 a[48];
+	int				 k, n = f11_nrows(f);
 
-	if (f11_nrows(f) == 0)
+	for (k = 0; k < n; k++)
+		if (s->versions[k].hour == s->open_hour)
+			break;
+	if (n == 0)
 		return;
-	if (idx == 3)
-		(void)snprintf(raw, len, "  Version   %d of %d    %s", f->sel +
-		    1, f11_nrows(f), f11_when(a, sizeof(a),
-		    (time_t)s->versions[f->sel].hour, now));
-	else if (idx == 4)
-		f11_open(f, now, raw, len);
-	else if (idx == 5)
+	if (idx == F11_FIELD + 3)
 		f11_timeline(f, raw, len);
+	else if (k == n)
+		return;
+	else if (idx == F11_FIELD)
+		(void)snprintf(raw, len, "  %-14s%d of %d", "Version", k + 1,
+		    n);
+	else if (idx == F11_FIELD + 1)
+		(void)snprintf(raw, len, "  %-14s%s", "Taken", f11_clock(a,
+		    sizeof(a), (time_t)s->versions[k].hour, false));
+	else if (idx == F11_FIELD + 2)
+		(void)snprintf(raw, len, "  %-14s%s/open/%s", "Path",
+		    f11_base(f), f->look_path);
 }
 
 /* Row k of the list. */
@@ -880,7 +901,7 @@ void
 f11_line(const struct f11 *f, time_t now, int idx, char *raw, size_t len)
 {
 	const struct helper_tm_status	*s = &f->st;
-	char				 a[160];
+	const char			*w;
 
 	raw[0] = '\0';
 	if (idx == 0) {
@@ -909,52 +930,35 @@ f11_line(const struct f11 *f, time_t now, int idx, char *raw, size_t len)
 			    "has no home image.");
 		return;
 	}
-	if (f->level == F11_VERSIONS && idx >= 3 && idx <= 7) {
-		if (idx == 7 && f->msg[0] != '\0')
+	if (f->level == F11_VERSIONS && idx >= F11_FIELD &&
+	    idx <= F11_ANSWER) {
+		if (idx == F11_ANSWER && f->msg[0] != '\0')
 			(void)snprintf(raw, len, "  %s", f->msg);
+		else if (idx == F11_ANSWER && (w = f11_idle(f)) != NULL)
+			(void)snprintf(raw, len, "  %s", w);
 		else
-			f11_version_head(f, now, idx, raw, len);
+			f11_version_head(f, idx, raw, len);
 		return;
 	}
-	switch (idx) {
-	case 3:
-		f11_points(f, now, raw, len);
+	if (idx >= F11_FIELD && idx <= F11_FIELD_END) {
+		f11_field(f, idx, raw, len);
 		return;
-	case 4:
-		f11_space(f, raw, len);
-		return;
-	case 5:
-		if (f->share && s->place.kind == 0)
-			(void)snprintf(raw, len, "  Backup    none        the "
-			    "share's copies go beside a session's, once one "
-			    "has a place");
-		else if (s->place.kind == 0)
-			(void)snprintf(raw, len, "  Backup    none        p makes "
-			    "a USB disk the backup place");
-		else {
-			panel_place(a, sizeof(a), &s->place, now);
-			(void)snprintf(raw, len, "  Backup    %s", a);
-		}
-		return;
-	case 6:
-		f11_open(f, now, raw, len);
-		return;
-	case 7:
+	}
+	if (idx == F11_ANSWER) {
 		if (s->make == HELPER_TM_MAKE_RUNNING)
-			(void)snprintf(raw, len, "  working: the backup place is "
-			    "being made");
+			(void)snprintf(raw, len, "  Making the backup place.");
 		else if (f->msg[0] != '\0')
 			(void)snprintf(raw, len, "  %s", f->msg);
-		else if (s->make == HELPER_TM_MAKE_REFUSED)
+		else if (f->level == F11_PLACE &&
+		    s->make == HELPER_TM_MAKE_REFUSED)
 			(void)snprintf(raw, len, "  Not made: %s", s->make_why);
-		else if (s->make == HELPER_TM_MAKE_DONE)
-			(void)snprintf(raw, len, "  %s", s->make_why);
+		else if ((w = f11_idle(f)) != NULL)
+			(void)snprintf(raw, len, "  %s", w);
 		return;
-	case 9:
+	}
+	if (idx == F11_HEADER) {
 		f11_header(f, raw, len);
 		return;
-	default:
-		break;
 	}
 	if (idx < F11_LIST || idx >= F11_LIST + F11_ROWS)
 		return;
@@ -1268,6 +1272,7 @@ f11_answer(struct f11 *f, uint32_t mode, int rc, const char *err)
 		    "deleted", f->count);
 	else
 		f->msg[0] = '\0';	/* the make's or the open's state says it */
+	f->opening = rc == 0 && mode == HELPER_TM_OPEN;
 	/*
 	 * An open asked: down to its top directory, or from the versions
 	 * the looked path's, or the versions kept (Left, Right); a look: its

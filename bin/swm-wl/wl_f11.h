@@ -35,8 +35,12 @@
 #include <xkbcommon/xkbcommon.h>	/* xkb_keysym_t, XKB_KEY_* */
 
 #define F11_LINES	29	/* the body's, line 0 the keys */
-#define F11_ROWS	19	/* the list's rows, from F11_LIST */
-#define F11_LIST	10
+#define F11_FIELD	3	/* the first field, a label and one value */
+#define F11_FIELD_END	11	/* the last */
+#define F11_ANSWER	12	/* the answer line, under the fields */
+#define F11_HEADER	14	/* the list's header */
+#define F11_ROWS	14	/* the list's rows, from F11_LIST */
+#define F11_LIST	15
 #define F11_WIDTH	106	/* PANEL_COLS less the frame */
 
 #define F11_TOP		0
@@ -59,6 +63,7 @@ struct f11 {
 	uint32_t		 count;	/* DELETE's, as asked */
 	uint64_t		 dev;	/* PLACE's, as asked */
 	time_t			 hour;	/* OPEN's, as asked */
+	bool			 opening;	/* an open asked, not ended */
 	char			 msg[HELPER_ERR_MAX + 32];
 	struct ans_pass		 pw;	/* HELPER_TM_ASKS's */
 	/* F11_BROWSE's: the path beneath /points/open, its page from top. */
@@ -101,9 +106,8 @@ void		f11_listed(struct f11 *, int rc, const char *err);
 /* F6's words too: MiB as GiB ("-" for none), the backup place's state. */
 const char	*panel_gib(char *buf, size_t len, long long mib);
 /*
- * An image's newest copy for F6's copied column: its age ("3 h ago"),
- * "never" (its session has a place, the image no copy yet), or "no
- * place".
+ * An image's last backup for F6's column: its age ("3 h ago"), "never"
+ * (its session has a place, the image no backup yet), or "NOT enabled".
  */
 const char	*panel_copied(char *buf, size_t len, const char *last,
 		    int placed, time_t now);
@@ -146,7 +150,8 @@ int		 panel_nic_role(const struct helper_net_card *nic, uint32_t n,
 const char	*panel_nic_role_name(int role);
 /* A size in bytes as a person reads it: B, KiB, MiB, GiB or TiB. */
 const char	*panel_bytes(char *buf, size_t len, uint64_t b);
-void		 panel_place(char *raw, size_t len,
-		    const struct helper_disk_place *p, time_t now);
+/* The backup place's kind, or "Backups NOT enabled"; its state, "" none. */
+const char	*panel_place_kind(const struct helper_disk_place *p);
+const char	*panel_place_state(const struct helper_disk_place *p);
 
 #endif /* SWM_WL_F11_H */

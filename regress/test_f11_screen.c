@@ -22,7 +22,9 @@
  *   words    no name of the code's on the screen: store, anchor,
  *            reflink, record, world, the install's default
  *   rows     the fields and the list's header keep their lines in every
- *            state: Points 3, Space 4, Backup 5, the header 9
+ *            state, each a label and one value, no ( or ,: Points 3,
+ *            Points count 4, Last point 5, Free space 6, Backup 8, the
+ *            header F11_HEADER
  *   keys     every key the keys line names does something; a key it
  *            does not name does nothing (Enter and Delete on the points,
  *            p with a place, d with no point)
@@ -38,8 +40,8 @@
  *   pass     the password box: one * a character, Backspace, Enter makes
  *   point    Enter opens the point under the cursor, no question; c,
  *            only with one open, closes it; its row says open, the
- *            Open field its time and /points/open, or why it was not
- *            opened; a refused keyboard opens nothing
+ *            answer line why it was not opened; a refused keyboard
+ *            opens nothing
  *   browse   the open asked, its top directory once it is done: line 1
  *            the session, the point's time and the path; directories
  *            first, a name, kind, size and time a row; Enter goes into a
@@ -56,6 +58,7 @@
  */
 
 #include "bin/swm-wl/wl_f11.h"
+#include "lib/libsession/mon_place.h"	/* PLACE_* */
 #include "lib/libsession/mon_points.h"
 #include "regress/tally.h"
 
@@ -140,31 +143,19 @@ world(bool on, uint32_t n, bool place, uint32_t ndisks)
 
 static const char *const	banned[] = { "store", "anchor", "reflink",
 				    "record", "world", "install's default",
-				    "src", "thinned", NULL };
+				    "src", "thinned", "copy", "copies", NULL };
 
-/* Every line's width and words, in state name: false and why on a miss. */
-static bool
-screen_v(const char *name, char *why, size_t len)
-{
-	char	raw[RAW];
-	int	i, b;
-
-	for (i = 0; i < F11_LINES; i++) {
-		line(i, raw, sizeof(raw));
-		if (strlen(raw) > F11_WIDTH) {
-			(void)snprintf(why, len, "%s: line %d is %zu wide: %s",
-			    name, i, strlen(raw), raw);
-			return (false);
-		}
-		for (b = 0; banned[b] != NULL; b++)
-			if (strstr(raw, banned[b]) != NULL) {
-				(void)snprintf(why, len, "%s: line %d says "
-				    "\"%s\": %s", name, i, banned[b], raw);
-				return (false);
-			}
-	}
-	return (true);
-}
+/* The fields the top level draws in every state: a label, one value. */
+static const struct {
+	int		 idx;
+	const char	*label;
+} fields[] = {
+	{ F11_FIELD, "  Points        " },
+	{ F11_FIELD + 1, "  Points count  " },
+	{ F11_FIELD + 2, "  Last point    " },
+	{ F11_FIELD + 3, "  Free space    " },
+	{ F11_FIELD + 5, "  Backup        " },
+};
 
 /* The whole screen's checks, in state name: false and why on a miss. */
 static bool
@@ -187,19 +178,27 @@ screen(const char *name, char *why, size_t len)
 				return (false);
 			}
 	}
-	line(3, raw, sizeof(raw));
-	if (strncmp(raw, "  Points    ", 12) != 0)
-		return (snprintf(why, len, "%s: line 3: %s", name, raw), false);
-	line(4, raw, sizeof(raw));
-	if (strncmp(raw, "  Space     ", 12) != 0)
-		return (snprintf(why, len, "%s: line 4: %s", name, raw), false);
-	line(5, raw, sizeof(raw));
-	if (strncmp(raw, "  Backup    ", 12) != 0)
-		return (snprintf(why, len, "%s: line 5: %s", name, raw), false);
-	line(9, raw, sizeof(raw));
+	for (i = 0; i < (int)(sizeof(fields) / sizeof(fields[0])) &&
+	    f.level != F11_VERSIONS; i++) {
+		line(fields[i].idx, raw, sizeof(raw));
+		if (strncmp(raw, fields[i].label, 16) != 0)
+			return (snprintf(why, len, "%s: line %d: %s", name,
+			    fields[i].idx, raw), false);
+	}
+	/* Every field drawn: a 14-wide label, one value, no ( or ,. */
+	for (i = F11_FIELD; i <= F11_FIELD_END; i++) {
+		line(i, raw, sizeof(raw));
+		if (raw[0] != '\0' && (strlen(raw) <= 16 || raw[2] == ' ' ||
+		    raw[15] != ' ' || raw[16] == ' ' || strchr(raw, '(') !=
+		    NULL || strchr(raw, ',') != NULL))
+			return (snprintf(why, len, "%s: field %d: %s", name, i,
+			    raw), false);
+	}
+	line(F11_HEADER, raw, sizeof(raw));
 	if (strncmp(raw, f.level == F11_PLACE ? "  USB disk" : f.level ==
 	    F11_BROWSE ? "  Name" : "  When", 6) != 0)
-		return (snprintf(why, len, "%s: line 9: %s", name, raw), false);
+		return (snprintf(why, len, "%s: line %d: %s", name, F11_HEADER,
+		    raw), false);
 	return (true);
 }
 
@@ -237,7 +236,7 @@ main(void)
 	/* So the clock's words are the same on every box. */
 	(void)setenv("TZ", "UTC", 1);
 	tzset();
-	tally_plan(21);
+	tally_plan(23);
 
 	/* width, words, rows: every state drawn. */
 	why[0] = '\0';
@@ -254,10 +253,25 @@ main(void)
 	f.st.place.flags = HELPER_PLACE_F_NOREFLINK;
 	f.st.last = POINTS_NOREFLINK + 1;
 	ok = ok && screen("low, no shared blocks", why, sizeof(why));
+	line(F11_FIELD, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Points        not possible on this disk") ==
+	    0;
+	f.st.last = POINTS_TAKEN + 1;
+	line(F11_FIELD, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Points        paused under 5% free") == 0;
 	f.st.room = POINTS_ROOM_FULL;
 	ok = ok && screen("full", why, sizeof(why));
-	line(4, raw, sizeof(raw));
-	ok = ok && strstr(raw, "home 18.0 GiB") != NULL;
+	line(F11_FIELD + 4, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Home size     18.0 GiB") == 0;
+	line(F11_FIELD, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Points        all deleted under 1% free") ==
+	    0;
+	f.st.vm = 1;
+	line(F11_FIELD + 4, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Disk size     18.0 GiB") == 0;
+	world(false, 0, false, 0);
+	line(F11_FIELD + 2, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Last point    none") == 0;
 	world(false, 40, true, 0);
 	(void)press(XKB_KEY_o);
 	ok = ok && screen("asking on", why, sizeof(why));
@@ -281,6 +295,18 @@ main(void)
 	(void)snprintf(f.st.make_why, sizeof(f.st.make_why), "this is the "
 	    "boot disk");
 	ok = ok && screen("not made", why, sizeof(why));
+	/* A refused make is the disks' answer, never the top's. */
+	line(F11_ANSWER, raw, sizeof(raw));
+	ok = ok && raw[0] == '\0';
+	f.level = F11_PLACE;
+	line(F11_ANSWER, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Not made: this is the boot disk") == 0;
+	/* Every place state drawn whole, each its one value. */
+	for (i = 0; i < PLACE_CODES; i++) {
+		world(true, 40, true, 0);
+		f.st.place.code = (uint32_t)i;
+		ok = ok && screen("a place's code", why, sizeof(why));
+	}
 	tally_check(ok, "width, words, rows: every line fits %d columns, no "
 	    "name of the code's, the fields and the header on their lines in "
 	    "every state%s%s", F11_WIDTH, ok ? "" : ": ", why);
@@ -367,14 +393,96 @@ main(void)
 	tally_check(ok, "gate: a refused keyboard's o asks nothing, its y "
 	    "deletes nothing");
 
+	/* place: each state one value, in the user's words. */
+	world(true, 40, true, 0);
+	line(F11_FIELD + 5, raw, sizeof(raw));
+	ok = strcmp(raw, "  Backup        USB disk") == 0;
+	line(F11_FIELD + 6, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Backup state  ok") == 0;
+	line(F11_FIELD + 7, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Last backup   Wed 28 Oct 10:00") == 0;
+	line(F11_FIELD_END, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Backup free   120.0 GiB") == 0;
+	f.st.place.state = HELPER_PLACE_ABSENT;
+	line(F11_FIELD_END, raw, sizeof(raw));
+	ok = ok && raw[0] == '\0' &&
+	    strcmp(panel_place_state(&f.st.place), "not tried yet") == 0;
+	f.st.place.state = HELPER_PLACE_RUNNING;
+	ok = ok && strcmp(panel_place_state(&f.st.place), "backing up") == 0;
+	f.st.place.state = HELPER_PLACE_DONE;
+	f.st.place.code = PLACE_ABSENT;
+	ok = ok && strcmp(panel_place_state(&f.st.place), "not plugged in") ==
+	    0;
+	f.st.place.kind = KEYS_PLACE_NFS;
+	ok = ok && strcmp(panel_place_state(&f.st.place), "not reachable") ==
+	    0 && strcmp(panel_place_kind(&f.st.place), "NFS share") == 0;
+	f.st.place.code = PLACE_FULL;
+	f.st.place.flags = HELPER_PLACE_F_OLDHDR;
+	ok = ok && strcmp(panel_place_state(&f.st.place), "full") == 0;
+	f.st.place.code = PLACE_COPIED;
+	ok = ok && strcmp(panel_place_state(&f.st.place), "old password") == 0;
+	f.st.place.flags = HELPER_PLACE_F_NONET;
+	ok = ok && strcmp(panel_place_state(&f.st.place), "no network") == 0;
+	f.st.place.flags = HELPER_PLACE_F_LATE;
+	ok = ok && strcmp(panel_place_state(&f.st.place), "timing out") == 0;
+	f.st.place.flags = HELPER_PLACE_F_NOREFLINK;
+	ok = ok && strcmp(panel_place_state(&f.st.place),
+	    "daily full backups") == 0;
+	f.st.place.flags = 0;
+	f.st.place.code = PLACE_DAMAGED;
+	ok = ok && strcmp(panel_place_state(&f.st.place), "damaged") == 0;
+	f.st.place.code = PLACE_FAILED;
+	ok = ok && strcmp(panel_place_state(&f.st.place), "failed") == 0;
+	f.st.place.kind = 9;
+	ok = ok && strcmp(panel_place_kind(&f.st.place), "unknown") == 0;
+	world(true, 40, false, 0);
+	line(F11_FIELD + 5, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Backup        Backups NOT enabled") == 0 &&
+	    strcmp(panel_place_state(&f.st.place), "") == 0;
+	for (i = F11_FIELD + 6; i <= F11_FIELD_END; i++) {
+		line(i, raw, sizeof(raw));
+		ok = ok && raw[0] == '\0';
+	}
+	tally_check(ok, "place: Backup its kind or Backups NOT enabled; its "
+	    "state one value, the most pressing first; Last backup, Backup "
+	    "free with one");
+
+	/* answer: the line's words when nothing was answered, and a make's. */
+	world(true, 40, true, 0);
+	f.st.last = POINTS_FAILED + 1;
+	line(F11_ANSWER, raw, sizeof(raw));
+	ok = strcmp(raw, "  The last point failed. The next hour tries "
+	    "again.") == 0;
+	f.st.open = HELPER_TM_OPEN_RUNNING;
+	line(F11_ANSWER, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Opening the point.") == 0;
+	f.st.make = HELPER_TM_MAKE_RUNNING;
+	line(F11_ANSWER, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Making the backup place.") == 0;
+	/* A make done: once, as the answer, then the line is the state's. */
+	world(true, 3, false, 2);
+	(void)press(XKB_KEY_p);
+	f.st.place.kind = KEYS_PLACE_USB;
+	f.st.place.state = HELPER_PLACE_ABSENT;
+	f.st.make = HELPER_TM_MAKE_DONE;
+	(void)snprintf(f.st.make_why, sizeof(f.st.make_why), "Made.");
+	f11_sampled(&f);
+	line(F11_ANSWER, raw, sizeof(raw));
+	ok = ok && f.level == F11_TOP && strcmp(raw, "  Made.") == 0;
+	(void)press(XKB_KEY_Down);
+	line(F11_ANSWER, raw, sizeof(raw));
+	ok = ok && raw[0] == '\0';
+	tally_check(ok, "answer: a failed point, an open, a make under way; a "
+	    "make's end said once, gone at the next key");
+
 	/* list: position, scroll, Home and End. */
 	world(true, 40, true, 0);
-	line(9, raw, sizeof(raw));
-	ok = strstr(raw, "1-19 of 40") != NULL;
+	line(F11_HEADER, raw, sizeof(raw));
+	ok = strstr(raw, "1-14 of 40") != NULL;
 	ok = ok && press(XKB_KEY_End) == F11_DRAW && f.sel == 39 &&
 	    f.top == 40 - F11_ROWS;
-	line(9, raw, sizeof(raw));
-	ok = ok && strstr(raw, "22-40 of 40") != NULL;
+	line(F11_HEADER, raw, sizeof(raw));
+	ok = ok && strstr(raw, "27-40 of 40") != NULL;
 	line(F11_LIST + F11_ROWS - 1, raw, sizeof(raw));
 	ok = ok && raw[0] == '>';
 	ok = ok && press(XKB_KEY_Home) == F11_DRAW && f.sel == 0 && f.top == 0;
@@ -443,36 +551,42 @@ main(void)
 	ok = ok && strstr(raw, "open") != NULL;
 	line(F11_LIST, raw, sizeof(raw));
 	ok = ok && strstr(raw, "open") == NULL;
-	line(6, raw, sizeof(raw));
-	ok = ok && strstr(raw, "/points/open") != NULL &&
-	    strstr(raw, "/points/2026") != NULL &&
-	    strstr(raw, "more open") == NULL &&
-	    strstr(raw, "c closes it") != NULL;
-	/* A second point open: the latest named, the other counted. */
+	/* A second point open: its row says so too. */
 	f.st.opened[1] = f.st.hours[3];
 	f.st.nopened = 2;
 	line(F11_LIST + 3, raw, sizeof(raw));
 	ok = ok && strstr(raw, "open") != NULL;
-	line(6, raw, sizeof(raw));
-	ok = ok && strstr(raw, "; 1 more open") != NULL;
 	f.st.nopened = 1;
 	ok = ok && screen("a point open", why, sizeof(why)) &&
 	    keys_say("c close the point") && press(XKB_KEY_c) == F11_POINT &&
 	    f.ask == HELPER_TM_CLOSE && f.hour == 0;
 	f11_answer(&f, HELPER_TM_CLOSE, 0, "");
+	/* An open refused: the answer once, gone at the next key. */
+	f11_answer(&f, HELPER_TM_OPEN, 0, "");
+	f.level = F11_TOP;
+	f.st.open = HELPER_TM_OPEN_RUNNING;
+	f11_sampled(&f);
+	line(F11_ANSWER, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Opening the point.") == 0;
 	f.st.open = HELPER_TM_OPEN_REFUSED;
 	(void)snprintf(f.st.open_why, sizeof(f.st.open_why), "the point "
 	    "does not map");
-	line(6, raw, sizeof(raw));
-	ok = ok && strstr(raw, "not done: the point does not map") != NULL &&
+	f11_sampled(&f);
+	line(F11_ANSWER, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Not opened: the point does not map") == 0 &&
 	    screen("an open refused", why, sizeof(why));
+	(void)press(XKB_KEY_Down);
+	f11_sampled(&f);
+	line(F11_ANSWER, raw, sizeof(raw));
+	ok = ok && raw[0] == '\0';
 	world(true, 40, true, 0);
 	allow = false;
 	ok = ok && press(XKB_KEY_Return) == F11_DRAW && f.ask == 0;
 	allow = true;
 	tally_check(ok, "point: Enter opens the point under the cursor, no "
-	    "question; c, only with one open, closes it; its row and the Open "
-	    "field say so; a refused keyboard opens nothing%s%s",
+	    "question; c, only with one open, closes it; its row says so; a "
+	    "refused open the answer once; a refused keyboard opens "
+	    "nothing%s%s",
 	    ok ? "" : ": ", why);
 
 	/* browse: the open's top directory, in and up, a page at a time. */
@@ -588,13 +702,14 @@ main(void)
 	f.st.open_hour = f.st.opened[0] = f.st.versions[0].hour;
 	f.st.nopened = 1;
 	f11_sampled(&f);
-	ok = ok && screen_v("versions", why, sizeof(why)) &&
-	    any_line("versions of plan.txt") && any_line("Version   1 of 3") &&
+	ok = ok && screen("versions", why, sizeof(why)) &&
+	    any_line("versions of plan.txt") &&
+	    any_line("  Version       1 of 3") &&
 	    any_line("/points/open/plan.txt") && any_line("[*]") &&
 	    any_line("added") && keys_say("Left older");
 	/* A version of a point thinned since: on the timeline's edge. */
 	f.st.versions[2].hour = f.st.hours[39] - 40 * 3600;
-	line(5, raw, sizeof(raw));
+	line(F11_FIELD + 3, raw, sizeof(raw));
 	ok = ok && strstr(raw, "oldest |-*") != NULL;
 	f.st.versions[2].hour = f.st.hours[8];
 	ok = ok && press(XKB_KEY_Right) == F11_NONE &&
@@ -602,8 +717,11 @@ main(void)
 	ok = ok && press(XKB_KEY_Left) == F11_POINT && f.ask == HELPER_TM_OPEN &&
 	    f.hour == (time_t)f.st.versions[1].hour && f.sel == 1;
 	f11_answer(&f, HELPER_TM_OPEN, 0, "");
-	ok = ok && f.level == F11_VERSIONS && any_line("Version   2 of 3");
+	/* Under way: the version open still the one the head names. */
+	ok = ok && f.level == F11_VERSIONS &&
+	    any_line("  Version       1 of 3");
 	f.st.open_hour = f.st.opened[1] = f.st.versions[1].hour;
+	ok = ok && any_line("  Version       2 of 3");
 	f.st.nopened = 2;
 	ok = ok && press(XKB_KEY_Return) == F11_DRAW &&
 	    f.level == F11_BROWSE && f.path[0] == '\0';
@@ -629,7 +747,10 @@ main(void)
 	    press(XKB_KEY_o) == F11_NONE && press(XKB_KEY_d) == F11_NONE &&
 	    press(XKB_KEY_p) == F11_NONE;
 	ok = ok && screen("share", why, sizeof(why)) &&
-	    any_line("the share's copies go beside a session's");
+	    any_line("  Backup        Backups NOT enabled") &&
+	    any_line("The share is backed up with a session's backup place.");
+	line(F11_FIELD + 4, raw, sizeof(raw));
+	ok = ok && strncmp(raw, "  Share size    ", 16) == 0;
 	ok = ok && press(XKB_KEY_Return) == F11_POINT &&
 	    f.ask == HELPER_TM_OPEN && f.hour == (time_t)f.st.hours[0];
 	f11_answer(&f, HELPER_TM_OPEN, 0, "");
@@ -640,16 +761,13 @@ main(void)
 	line(1, raw, sizeof(raw));
 	ok = ok && strncmp(raw, "Session marco > share > ", 24) == 0 &&
 	    f11_back(&f) && f.level == F11_TOP;
-	line(6, raw, sizeof(raw));
-	ok = ok && strstr(raw, "/points/share/open") != NULL &&
-	    strstr(raw, "/points/share/2026") != NULL;
 	ok = ok && press(XKB_KEY_s) == F11_SAMPLE && !f.share;
 	f.share = true;
 	f11_reset(&f);
 	ok = ok && !f.share;
 	tally_check(ok, "share: s is offered with a share and shows its "
-	    "points, its own view: no switch, delete or place; Enter opens, "
-	    "the Open field names /points/share; s again is the home%s%s",
+	    "points, its own view: no switch, delete or place, Backups NOT "
+	    "enabled and why, Share size; Enter opens; s again is the home%s%s",
 	    ok ? "" : ": ", why);
 
 	/* session: line 1 names it; none, said, and nothing else. */

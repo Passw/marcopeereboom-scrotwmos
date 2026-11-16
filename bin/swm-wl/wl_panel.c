@@ -1173,23 +1173,24 @@ panel_session(char *out, size_t len)
 }
 
 /*
- * F6's last line: the focused workspace's session's backup place, as
- * F11's Backup field; none, its record names none.  A session the
- * monitor does not run (host, or none) has no place: no line.
+ * F6's last line: the focused workspace's session's backup state, in
+ * F11's words, or "Backups NOT enabled".  A session the monitor does
+ * not run (host, or none) has no place: no line.
  */
 static void
 f6_place(char *raw, size_t len)
 {
-	char		pl[160], name[SESSION_NAME_MAX];
-	uint32_t	i;
+	const struct helper_disk_place	*p;
+	char				 name[SESSION_NAME_MAX];
+	uint32_t			 i;
 
 	panel_session(name, sizeof(name));
 	for (i = 0; i < f6ds.n; i++)
 		if (strcmp(f6ds.s[i].name, name) == 0) {
-			panel_place(pl, sizeof(pl), &f6ds.s[i].place,
-			    time(NULL));
-			(void)snprintf(raw, len, "  backup of %s: %s", name,
-			    pl);
+			p = &f6ds.s[i].place;
+			(void)snprintf(raw, len, "  Backup of %s    %s", name,
+			    p->kind != 0 ? panel_place_state(p) :
+			    panel_place_kind(p));
 			return;
 		}
 }
