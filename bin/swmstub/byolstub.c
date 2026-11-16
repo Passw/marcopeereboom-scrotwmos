@@ -196,14 +196,14 @@ must_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const char *a,
 /*
  * The notes the TPM boot shows over the prompt; the prompt repeats them.
  * D's, the TPM and the password, have no password to fall back on: the
- * recovery code, typed as the password of KEYS_RECOVERY_USER.
+ * recovery phrase, typed as the password of KEYS_RECOVERY_USER.
  */
 #define TPM_CHANGED \
     u"?TPM ERROR: disk not opened\r\n" \
     u"WARNING: no install or update since last boot: power off; " \
     u"tampering suspected"
 #define TPM_RECOVERY \
-    u"\r\nNOTE: recovery code required (user " KEYS_RECOVERY_USER u")"
+    u"\r\nNOTE: recovery phrase required (user " KEYS_RECOVERY_USER u")"
 static const CHAR16	first_boot[] =
     u"NOTE: TPM seal missing. Login required to reseal TPM.";
 static const CHAR16	tpm_uncapped[] =
@@ -228,6 +228,48 @@ tpm_note(int d, int rc)
 	if (rc == -2)
 		return (d ? d_changed : tpm_changed);
 	return (d ? d_refused : tpm_refused);
+}
+
+/*
+ * An install's D its first seal has not finished: the recovery phrase,
+ * from the master, shown until a key is pressed.  After the seal the
+ * password alone opens nothing, and the phrase is the way in without the
+ * TPM.
+ */
+static void
+phrase_show(EFI_SYSTEM_TABLE *st, const uint8_t master[KEYS_MASTER_LEN])
+{
+	uint8_t	key[KEYS_PHRASE_KEY_LEN];
+	char	w[KEYS_PHRASE_MAX], line[2], *p;
+	UINTN	i, n;
+
+	keys_phrase_key(master, key);
+	keys_phrase_words(key, w);
+	explicit_bzero(key, sizeof(key));
+	(void)st->ConOut->ClearScreen(st->ConOut);
+	teletype(st, u"RECOVERY PHRASE:\r\n\r\n", TTY_TEXT_US);
+	for (i = 1, p = w; *p != '\0'; i++) {
+		puts16(st, u"  ");
+		putc16(st, i >= 10 ? (CHAR16)(u'0' + i / 10) : u' ');
+		putc16(st, (CHAR16)(u'0' + i % 10));
+		putc16(st, u' ');
+		/* Each word in a column of the longest's width, 8. */
+		for (n = 0; *p != '\0' && *p != ' '; p++, n++)
+			putc16(st, (CHAR16)*p);
+		if (*p == ' ')
+			p++;
+		if (i % 4 == 0)
+			puts16(st, u"\r\n");
+		else
+			for (; n < 10; n++)
+				putc16(st, u' ');
+	}
+	puts16(st, u"\r\nNOTE: write it down. Without the TPM, it opens "
+	    u"the disk (user " KEYS_RECOVERY_USER u").\r\n"
+	    u"PRESS RETURN ");
+	(void)con_read_line(st, line, sizeof(line), 0);
+	explicit_bzero(w, sizeof(w));
+	stack_wipe();
 }
 
 /* Free kernel k's vmlinuz and initrd, if read. */
@@ -356,7 +398,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * password with it opens the master; every D boot is a password
 	 * boot, so a failed cap costs nothing.  An install's D its first
 	 * seal has not finished keeps the password slots: B's notes, as the
-	 * password opens it.
+	 * password opens it, and the recovery phrase shown after it.
 	 */
 	k = 0;
 	d = has_slot(&kw, KEYS_SLOT_TPM_PASSWORD);
@@ -398,6 +440,8 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		    memcmp(user, KEYS_RESCUE_USER,
 		    sizeof(KEYS_RESCUE_USER)) == 0;
 		explicit_bzero(user, sizeof(user));
+		if (d && kw.slot[rc].type == KEYS_SLOT_PASSWORD)
+			phrase_show(st, master);
 	}
 	explicit_bzero(kek, sizeof(kek));
 	explicit_bzero(&kw, sizeof(kw));

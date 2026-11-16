@@ -804,6 +804,7 @@ help(void)
 	    "  preboot tpm password [off]\n"
 	    "                            byol: the TPM and the password "
 	    "open the disk, or not\n"
+	    "  preboot tpm phrase        byol: the recovery phrase again\n"
 	    "  session [list|dump]       sessions (a world's, byol's): list, "
 	    "add, change, remove\n"
 	    "  world                     add or remove a world\n"

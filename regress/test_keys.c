@@ -2347,7 +2347,7 @@ main(void)
 	uint8_t			buf[KEYS_WRAP_WIRE_LEN];
 	uint8_t			id1[KEYS_ID_LEN], id2[KEYS_ID_LEN];
 
-	tally_plan(363);
+	tally_plan(365);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -2627,9 +2627,13 @@ main(void)
 
 	/*
 	 * --- D: the TPM and the password, each slot (user, password) mixed
-	 * with the TPM's key; the recovery code a password-like slot ---
+	 * with the TPM's key; the recovery phrase a password-like slot ---
 	 */
 	{
+		static const char	phr[] = "legal winner thank year wave "
+		    "sausage worth useful legal winner thank yellow";
+		static const char	typed[] = "LEGA\twinn thank year wave "
+		    "saus worth usef  legal\nwinner than yell";
 		struct keys_wrap	d, d2;
 		uint8_t			kek[KEYS_KEK_LEN], kek2[KEYS_KEK_LEN];
 		uint8_t			db[KEYS_WRAP_WIRE_LEN];
@@ -2642,13 +2646,16 @@ main(void)
 		du = keys_slot_add_tpm_password(&d, master, kek, "u", "p", R);
 		dr = keys_slot_add_tpm_password(&d, master, kek,
 		    KEYS_RESCUE_USER, "p", R);
+		tally_check(keys_slot_add(&d, KEYS_SLOT_RECOVERY_CODE, master,
+		    KEYS_RECOVERY_USER, "code", R) == -1 && d.nslots == 2,
+		    "d: a recovery slot of no phrase refused");
 		dc = keys_slot_add(&d, KEYS_SLOT_RECOVERY_CODE, master,
-		    KEYS_RECOVERY_USER, "code", R);
+		    KEYS_RECOVERY_USER, phr, R);
 		tally_check(du == 0 && dr == 1 && dc == 2 &&
 		    d.slot[0].type == KEYS_SLOT_TPM_PASSWORD &&
 		    d.slot[0].rounds == KEYS_MIN_ROUNDS &&
 		    d.slot[2].type == KEYS_SLOT_RECOVERY_CODE,
-		    "d: two TPM-and-password slots and the recovery code");
+		    "d: two TPM-and-password slots and the recovery phrase");
 		tally_check(keys_unwrap_tpm_password(&d, kek, "u", "p",
 		    out) == 0 && eq(out, master, KEYS_MASTER_LEN) &&
 		    keys_unwrap_tpm_password(&d, kek, KEYS_RESCUE_USER, "p",
@@ -2663,11 +2670,16 @@ main(void)
 		    all_zero(out, KEYS_MASTER_LEN),
 		    "d: the TPM's key alone, another key, another password: "
 		    "nothing");
-		tally_check(keys_unwrap(&d, KEYS_RECOVERY_USER, "code", out) ==
+		tally_check(keys_unwrap(&d, KEYS_RECOVERY_USER, phr, out) ==
 		    2 && eq(out, master, KEYS_MASTER_LEN) &&
 		    keys_unwrap_tpm_password(&d, kek, KEYS_RECOVERY_USER,
-		    "code", out) == -1,
-		    "d: the recovery code opens the master, with no TPM");
+		    phr, out) == -1,
+		    "d: the recovery phrase opens the master, with no TPM");
+		tally_check(keys_unwrap(&d, KEYS_RECOVERY_USER, typed, out) ==
+		    2 && eq(out, master, KEYS_MASTER_LEN) &&
+		    keys_unwrap(&d, "u", phr, out) == -1,
+		    "d: typed by four letters, any case or space, the same; "
+		    "another login's, nothing");
 		tally_check(keys_rewrap(&d, 0, master, "u", "n", R) == -1 &&
 		    keys_rewrap_tpm_password(&d, 0, master, kek, "u", "n",
 		    R) == 0 &&
@@ -2678,7 +2690,7 @@ main(void)
 		    KEYS_WRAP_WIRE_LEN && keys_deserialize(&d2, db,
 		    sizeof(db)) == 0 && keys_unwrap_tpm_password(&d2, kek,
 		    "u", "n", out) == 0 && keys_unwrap(&d2,
-		    KEYS_RECOVERY_USER, "code", out) == 2,
+		    KEYS_RECOVERY_USER, phr, out) == 2,
 		    "d: it opens after a round trip");
 	}
 

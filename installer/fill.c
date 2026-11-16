@@ -682,7 +682,7 @@ static const char	rescue_motd[] = "scrotwmos rescue -- root here, on "
     "  swmtool place open HOUR DISK PATH USER  a copy: "
     "/mnt/USER/place\n"
     "  swmtool place phrase USER             USER's recovery phrase, "
-    "24 words\n"
+    "12 words\n"
     "  swmtool place world DISK PATH USER    a dead box's world, on a "
     "new install\n"
     "  swmtool passwd                        change a world's password\n"
@@ -1164,8 +1164,8 @@ byol_lock(int rootfd)
  * password opened, with the TPM on, seals each kernel again to what
  * this boot measured, so the next boots by the TPM after a stub, a
  * firmware or a TPM that changed.  A boot the TPM opened needs none,
- * alone (B) or with the password (D); D's recovery code is a password
- * boot.  Once a boot, beside the desktop's start, not before it; then
+ * alone (B) or with the password (D); D's recovery phrase is a
+ * password boot.  Once a boot, beside the desktop's start, not before it; then
  * down.
  */
 static const char	byol_tpm_seal[] = "#!/bin/sh\n"

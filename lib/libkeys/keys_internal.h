@@ -43,8 +43,13 @@ void	keys_stack_wipe(void);
 /* SHA-512 of a message with a secret in it: keys_hash, then its stack wiped. */
 void	keys_secret_hash(uint8_t dg[KEYS_HASH_LEN], const uint8_t *m, size_t n);
 
-/* The key the home key seals a world file's master under (keys_place.c). */
+/*
+ * The keys a world file's master is sealed under (keys_place.c): the home
+ * key's, and the recovery phrase's.
+ */
 void	keys_world_home_key(const uint8_t home[KEYS_HOME_KEY_LEN],
+	    uint8_t key[KEYS_MASTER_LEN]);
+void	keys_world_phrase_key(const uint8_t phrase[KEYS_PHRASE_KEY_LEN],
 	    uint8_t key[KEYS_MASTER_LEN]);
 
 #endif /* LIBKEYS_KEYS_INTERNAL_H */

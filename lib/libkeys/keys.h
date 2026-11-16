@@ -105,15 +105,15 @@
  * 4 and 5 are byol's TPM-and-password mode's (D): TPM_PASSWORD wraps the
  * master under (user, password) mixed with the key the TPM gives back, so
  * neither opens it alone; RECOVERY_CODE under (KEYS_RECOVERY_USER, the
- * code), for a TPM that no longer gives the key.  An older stub
- * reads and keeps both, and never opens them.
+ * recovery phrase's words), for a TPM that no longer gives the key.  A
+ * stub from before D reads and keeps both, and never opens them.
  */
 enum keys_slot_type {
 	KEYS_SLOT_UNUSED	= 0,
 	KEYS_SLOT_PASSWORD	= 1,	/* a username+password world	*/
 	KEYS_SLOT_TPM		= 3,	/* the TPM's sealed key		*/
 	KEYS_SLOT_TPM_PASSWORD	= 4,	/* the TPM and a password	*/
-	KEYS_SLOT_RECOVERY_CODE	= 5	/* D's recovery code		*/
+	KEYS_SLOT_RECOVERY_CODE	= 5	/* D's recovery phrase	*/
 };
 
 struct keys_slot {
@@ -168,14 +168,17 @@ int	keys_gen_master(uint8_t master[KEYS_MASTER_LEN]);
  * default; a non-zero rounds is clamped to [KEYS_MIN_ROUNDS,
  * KEYS_MAX_ROUNDS].  Returns the new slot index, or -1 (a type not
  * KEYS_SLOT_PASSWORD or KEYS_SLOT_RECOVERY_CODE / no free slot / RNG /
- * crypto failure).  user may be "" but not NULL.
+ * crypto failure / a recovery slot's pass not a phrase).  user may be ""
+ * but not NULL.  A recovery slot's pass is a phrase's words, kept as
+ * keys_phrase_words writes them.
  */
 int	keys_slot_add(struct keys_wrap *kw, enum keys_slot_type type,
 	    const uint8_t master[KEYS_MASTER_LEN], const char *user,
 	    const char *pass, uint32_t rounds);
 
 /*
- * Try every password and recovery-code slot against (user, pass); on the
+ * Try every password and recovery slot against (user, pass), the pass of
+ * KEYS_RECOVERY_USER a phrase read as keys_phrase_canon reads it; on the
  * first whose authentication tag verifies, write that slot's master to
  * master_out and return the slot index.  master_out is zeroed on entry,
  * so a failed unwrap (return -1: wrong credential, wrong container id, or
@@ -579,7 +582,7 @@ int	keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
  */
 /* byol's slot for the kernels. */
 #define KEYS_RESCUE_USER	"rescue"
-#define KEYS_RECOVERY_USER	"recovery"	/* D's code is its password */
+#define KEYS_RECOVERY_USER	"recovery"	/* D: the phrase's login */
 #define KEYS_BYOL_DIR		"EFI/scrotwmos"	/* byol's stub's, on the ESP */
 #define KEYS_ROOTKEY_FILE	"swm-root.key"
 #define KEYS_ROOTKEY_PATH	"/" KEYS_ROOTKEY_FILE
@@ -1097,16 +1100,17 @@ int	keys_place_hdr_none(const uint8_t h[KEYS_PLACE_HDR_LEN]);
 
 /*
  * The recovery phrase (keys_phrase.c; doc/design-points-later.md, F): a
- * 32-byte key derived from the world's master, so the box keeps nothing
- * for it and can show it again, written as 24 words of the BIP-39
- * English list (VENDOR/bip39-english.txt): its 256 bits and an 8-bit
- * checksum, the first byte of the key's SHA-256, 11 bits a word, the
- * first bit first: BIP-39's words and checksum, not its seed.  A word
- * is read whole or by its first four letters or more, in any case,
- * words apart by any white space.
+ * 16-byte key derived from the world's master, so the box keeps nothing
+ * for it and can show it again, written as 12 words of the BIP-39
+ * English list (VENDOR/bip39-english.txt): its 128 bits and a 4-bit
+ * checksum, the first four bits of the key's SHA-256, 11 bits a word,
+ * the first bit first: BIP-39's words and checksum, not its seed.  A
+ * word is read whole or by its first four letters or more, in any case,
+ * words apart by any white space.  The words as keys_phrase_words writes
+ * them are byol D's recovery: KEYS_RECOVERY_USER's password.
  */
-#define KEYS_PHRASE_KEY_LEN	32
-#define KEYS_PHRASE_WORDS	24
+#define KEYS_PHRASE_KEY_LEN	16
+#define KEYS_PHRASE_WORDS	12
 #define KEYS_PHRASE_MAX		(KEYS_PHRASE_WORDS * 9)	/* 8 letters, a gap */
 /* The phrase's key from the master. */
 void	keys_phrase_key(const uint8_t master[KEYS_MASTER_LEN],
@@ -1116,11 +1120,14 @@ void	keys_phrase_words(const uint8_t key[KEYS_PHRASE_KEY_LEN],
 	    char out[KEYS_PHRASE_MAX]);
 /*
  * The words typed back to the key.  0; -1 for a word not on the list or
- * not 24 words, with the first bad word's number (1 to 24, or 25 for
+ * not 12 words, with the first bad word's number (1 to 12, or 13 for
  * one too many, 0 for too few) in *bad; -2 for a checksum that does not
  * match: a word wrong but on the list.  key zeroed on a failure.
  */
 int	keys_phrase_parse(const char *s, uint8_t key[KEYS_PHRASE_KEY_LEN],
+	    int *bad);
+/* The words typed, as keys_phrase_words writes them: parse's return. */
+int	keys_phrase_canon(const char *s, char out[KEYS_PHRASE_MAX],
 	    int *bad);
 
 /*

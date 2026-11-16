@@ -193,7 +193,9 @@ keys_slot_add(struct keys_wrap *kw, enum keys_slot_type type,
     const char *pass, uint32_t rounds)
 {
 	struct keys_slot	*s;
+	char			 words[KEYS_PHRASE_MAX];
 	unsigned int		 idx;
+	int			 bad, rv;
 
 	/*
 	 * Refuse to add a slot to an unbound (all-zero id) container: the id
@@ -204,10 +206,18 @@ keys_slot_add(struct keys_wrap *kw, enum keys_slot_type type,
 	    user == NULL || pass == NULL || kw->nslots >= KEYS_MAX_SLOTS ||
 	    id_is_zero(kw->id))
 		return (-1);
+	/* A recovery slot's password: the phrase, as keys_unwrap reads it. */
+	if (type == KEYS_SLOT_RECOVERY_CODE) {
+		if (keys_phrase_canon(pass, words, &bad) != 0)
+			return (-1);
+		pass = words;
+	}
 	idx = kw->nslots;
 	s = &kw->slot[idx];
 	memset(s, 0, sizeof(*s));
-	if (slot_wrap(s, type, kw->id, master, user, pass, rounds, NULL) != 0) {
+	rv = slot_wrap(s, type, kw->id, master, user, pass, rounds, NULL);
+	explicit_bzero(words, sizeof(words));
+	if (rv != 0) {
 		memset(s, 0, sizeof(*s));
 		return (-1);
 	}

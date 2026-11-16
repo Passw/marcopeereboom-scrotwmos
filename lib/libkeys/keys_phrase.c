@@ -16,8 +16,8 @@
 
 /*
  * keys_phrase.c -- the recovery phrase as words (keys.h, "The recovery
- * phrase"): 264 bits, the key and its checksum byte, 11 bits a word.
- * The words and checksum are BIP-39's for 256 bits of entropy; the key
+ * phrase"): 132 bits, the key and its 4-bit checksum, 11 bits a word.
+ * The words and checksum are BIP-39's for 128 bits of entropy; the key
  * is not BIP-39's seed.
  */
 
@@ -30,21 +30,25 @@
 #define WORD_BITS	11
 #define WORD_MAX	8	/* the list's longest word */
 #define WORD_KEEP	4	/* letters that tell the words apart */
-#define PHRASE_BYTES	(KEYS_PHRASE_KEY_LEN + 1)
+#define SUM_BITS	(KEYS_PHRASE_KEY_LEN * 8 / 32)	/* BIP-39's */
+#define PHRASE_BYTES	(KEYS_PHRASE_KEY_LEN + 1)	/* and the sum's */
 
-static const char *const words[] = {
+/* Arrays, not pointers: the stubs link this, and take no relocations. */
+static const char words[][WORD_MAX + 1] = {
 #include "bip39_english.h"
 };
 _Static_assert(sizeof(words) / sizeof(words[0]) == 1 << WORD_BITS,
     "the wordlist is 2048 words");
-_Static_assert(KEYS_PHRASE_WORDS * WORD_BITS == PHRASE_BYTES * 8,
-    "24 words hold the key and its checksum byte exactly");
+_Static_assert(KEYS_PHRASE_WORDS * WORD_BITS ==
+    KEYS_PHRASE_KEY_LEN * 8 + SUM_BITS,
+    "12 words hold the key and its checksum exactly");
 _Static_assert(KEYS_PHRASE_MAX == KEYS_PHRASE_WORDS * (WORD_MAX + 1),
     "the longest phrase, its gaps and its NUL fill KEYS_PHRASE_MAX");
 
 /*
- * The checksum byte: the first of the key's SHA-256, as BIP-39's.  The
- * wipe takes the hash's context and schedule off the stack.
+ * The checksum: the first SUM_BITS of the key's SHA-256, as BIP-39's, at
+ * the top of a byte.  The wipe takes the hash's context and schedule off
+ * the stack.
  */
 static uint8_t
 phrase_sum(const uint8_t key[KEYS_PHRASE_KEY_LEN])
@@ -53,7 +57,7 @@ phrase_sum(const uint8_t key[KEYS_PHRASE_KEY_LEN])
 
 	sha256(key, KEYS_PHRASE_KEY_LEN, dg);
 	keys_stack_wipe();
-	c = dg[0];
+	c = dg[0] & (uint8_t)(0xff << (8 - SUM_BITS));
 	explicit_bzero(dg, sizeof(dg));
 	return (c);
 }
@@ -150,5 +154,18 @@ keys_phrase_parse(const char *s, uint8_t key[KEYS_PHRASE_KEY_LEN], int *bad)
 out:
 	explicit_bzero(b, sizeof(b));
 	explicit_bzero(tok, sizeof(tok));
+	return (rv);
+}
+
+int
+keys_phrase_canon(const char *s, char out[KEYS_PHRASE_MAX], int *bad)
+{
+	uint8_t	key[KEYS_PHRASE_KEY_LEN];
+	int	rv;
+
+	explicit_bzero(out, KEYS_PHRASE_MAX);
+	if ((rv = keys_phrase_parse(s, key, bad)) == 0)
+		keys_phrase_words(key, out);
+	explicit_bzero(key, sizeof(key));
 	return (rv);
 }

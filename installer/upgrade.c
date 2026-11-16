@@ -1615,18 +1615,36 @@ byol_takes(const char *pass, void *arg)
 }
 
 /*
+ * Does byol's root (arg) open with the recovery phrase typed, its words
+ * as keyslot 31 keeps them (keys_phrase_canon): byol_takes', and 1 for
+ * no phrase.
+ */
+static int
+byol_takes_phrase(const char *pass, void *arg)
+{
+	char	words[KEYS_PHRASE_MAX];
+	int	bad, r = 1;
+
+	if (keys_phrase_canon(pass, words, &bad) == 0)
+		r = byol_takes(words, arg);
+	explicit_bzero(words, sizeof(words));
+	return (r);
+}
+
+/*
  * byol's one password, into *passp, its length in *lenp: passfile's one
  * line's, or asked until root takes it (upgrade_pass_until).  The root
  * of a box whose boot takes the TPM and the password (tpm, D) has no
- * password keyslot: the recovery code is asked.  0;
- * INSTALL_EXIT_UNWRITTEN, the prompt gave nothing; or 1 said.
+ * password keyslot: the recovery phrase is asked, and kept as its words
+ * are on the root.  0; INSTALL_EXIT_UNWRITTEN, the prompt gave nothing;
+ * or 1 said.
  */
 static int
 byol_pass(const char *passfile, const char *root, int tpm, char **passp,
     size_t *lenp)
 {
-	char	*buf, *cur, *u, *p;
-	int	 r;
+	char	*buf, *cur, *u, *p, words[KEYS_PHRASE_MAX];
+	int	 r, bad;
 
 	*passp = NULL;
 	*lenp = 0;
@@ -1637,17 +1655,31 @@ byol_pass(const char *passfile, const char *root, int tpm, char **passp,
 		}
 		(void)setvbuf(stdin, NULL, _IONBF, 0);
 		r = upgrade_pass_until(tpm == PREBOOT_TPM_D ?
-		    "Recovery code" : "Password", byol_takes, (void *)root,
-		    passp, lenp);
-		return (r < 0 ? 1 : r);
+		    "Recovery phrase" : "Password", tpm == PREBOOT_TPM_D ?
+		    byol_takes_phrase : byol_takes, (void *)root, passp, lenp);
+		if (r != 0)
+			return (r < 0 ? 1 : r);
+	} else {
+		if ((buf = cur = appliance_passfile(passfile)) == NULL)
+			return (1);
+		if (appliance_passline(&cur, &u, &p) <= 0 ||
+		    (*passp = cred_keep(p, lenp)) == NULL)
+			warnx("--passwords: no line");
+		appliance_passfile_free(buf);
+		if (*passp == NULL)
+			return (1);
 	}
-	if ((buf = cur = appliance_passfile(passfile)) == NULL)
+	if (tpm != PREBOOT_TPM_D)
+		return (0);
+	r = keys_phrase_canon(*passp, words, &bad);
+	cred_free(*passp, *lenp);
+	*passp = NULL;
+	*lenp = 0;
+	if (r != 0) {
+		warnx("--passwords: not a recovery phrase");
 		return (1);
-	if (appliance_passline(&cur, &u, &p) <= 0 ||
-	    (*passp = cred_keep(p, lenp)) == NULL)
-		warnx("--passwords: no line");
-	appliance_passfile_free(buf);
-	return (*passp == NULL);
+	}
+	return ((*passp = cred_keep(words, lenp)) == NULL);
 }
 
 /*
@@ -1856,7 +1888,7 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	 */
 	if (bs.host && b.tpm != PREBOOT_TPM_A)
 		printf("NOTE: %s required at next boot to reseal TPM\n",
-		    b.tpm == PREBOOT_TPM_D ? "recovery code" : "password");
+		    b.tpm == PREBOOT_TPM_D ? "recovery phrase" : "password");
 	if (rc != 0 && !bs.host && !refused && closed)
 		warnx("STOPPED: box still boots; swmtool update again");
 out:
@@ -7899,7 +7931,7 @@ phrase_ask(uint8_t pk[KEYS_PHRASE_KEY_LEN])
 	size_t	 len = 0;
 	int	 bad, rc;
 
-	if ((phrase = ask_keep("The recovery phrase, 24 words", &len)) == NULL)
+	if ((phrase = ask_keep("The recovery phrase, 12 words", &len)) == NULL)
 		return (-1);
 	rc = keys_phrase_parse(phrase, pk, &bad);
 	cred_free(phrase, len);
@@ -8041,7 +8073,6 @@ tt_dir_used(int sfd, const uint8_t *master, const char *sess)
 
 static int	home_make(int, const uint8_t *, const uint8_t *, const char *,
 		    const char *, const char *);
-static int	phrase_say(const uint8_t *, int, const char *);
 static int	place_home_take(struct add_in *, int, const uint8_t *,
 		    struct backup_vm *, const struct keys_place *, int, int,
 		    const char *, int);
@@ -8580,9 +8611,10 @@ restore_open(struct world_in *in, struct world_rekey *r, const char *world)
 	}
 	memcpy(k->home, p.home, sizeof(k->home));
 	/* The password path: the owner holds the file to the paper. */
-	if (!in->phrase && (phrase_say(k->master[1], 4, "The world's "
-	    "recovery phrase begins:\n") != 0 || (ans = ask_line("Is that the "
-	    "phrase on your paper (yes, no)", "no")) == NULL ||
+	if (!in->phrase && (upgrade_phrase_say(k->master[1], 4,
+	    "The world's recovery phrase begins:\n") != 0 ||
+	    (ans = ask_line("Is that the phrase on your paper (yes, no)",
+	    "no")) == NULL ||
 	    strcmp(ans, "yes") != 0)) {
 		warnx("place world: not the world's phrase: refused, nothing "
 		    "written");
@@ -8671,8 +8703,8 @@ world_restore(struct world_in *in, int espfd, int sfd, struct world_keys *k,
  * later.md, F), from its master, numbered, four words a line, after head,
  * to a terminal alone and never through stdio's buffer.  0, or -1 said.
  */
-static int
-phrase_say(const uint8_t *master, int nwords, const char *head)
+int
+upgrade_phrase_say(const uint8_t *master, int nwords, const char *head)
 {
 	uint8_t		key[KEYS_PHRASE_KEY_LEN];
 	char		w[KEYS_PHRASE_MAX], *p, *sp;
@@ -8712,10 +8744,11 @@ phrase_say(const uint8_t *master, int nwords, const char *head)
 static int
 place_phrase_say(const uint8_t *master)
 {
-	return (phrase_say(master, KEYS_PHRASE_WORDS, "The recovery phrase.  "
-	    "Write it on paper and keep it away from the box\nand from the "
-	    "place: with the place it opens the world's backups with no\n"
-	    "password.  swmtool place phrase shows it again.\n"));
+	return (upgrade_phrase_say(master, KEYS_PHRASE_WORDS,
+	    "The recovery phrase.  Write it on paper and keep it away from "
+	    "the box\nand from the place: with the place it opens the "
+	    "world's backups with no\npassword.  swmtool place phrase shows "
+	    "it again.\n"));
 }
 
 /*

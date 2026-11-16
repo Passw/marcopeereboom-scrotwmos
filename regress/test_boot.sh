@@ -45,11 +45,12 @@
 # (tpm_unseal) on the serial console.
 #
 # Then D on that box, the TPM and the password: swmtool preboot tpm
-# password, run on the box, shows the recovery code and takes it back;
+# password, run on the box, shows the recovery phrase and takes it back;
 # the next boot asks the password, the TPM opened, the session unlocked
-# and no seal; the password alone no longer opens the root, the code
-# does; a changed command line asks the code and seals again; and tpm
-# password off makes it B again: no prompt, the password on the root.
+# and no seal; the password alone no longer opens the root, the phrase
+# does; a changed command line asks the phrase, typed by four letters in
+# capitals, and seals again; and tpm password off makes it B again: no
+# prompt, the password on the root.
 #
 # usage: sh test_boot.sh
 #   env: MIRROR  the repo the install fetches from (default the
@@ -185,7 +186,7 @@ build_image() {
 
 # check_lay <img> <name> <script> [<bin>]: the check service name, its
 # run script, and bin in /usr/local/bin, in img's root, opened with the
-# password (LAY_KEY, when set: D's root takes the recovery code) under
+# password (LAY_KEY, when set: D's root takes the recovery phrase) under
 # the mapper name cleanup closes.  The ids its root and
 # its ESP were made with into LAY_ROOT and LAY_ESP.
 check_lay() {
@@ -466,8 +467,11 @@ fi
 
 # ---- D: the TPM and the password, on the TPM box ----
 # dpw <name> <what>: a service that runs swmtool preboot tpm <what> once,
-# the login and the password typed, the recovery code typed back as the
-# tool shows it: "DPW code=<code> rc=<rc>", then "DPW end".
+# on a terminal (script's pty), each secret after its prompt (its
+# prompt flushes what was typed before it): the login, the password
+# after the login's echo, and the recovery phrase typed back as the
+# tool shows it, numbered:
+# "DPW phrase=<words> rc=<rc>", then "DPW end".
 dpw() {
 	cat > "$WORK/$1" <<CHECK
 #!/bin/sh
@@ -481,22 +485,33 @@ while sv status swm-tpm-seal 2>/dev/null | grep -q '^run' &&
 done
 d=\$(mktemp -d)
 mkfifo "\$d/in" "\$d/out"
-/usr/local/bin/swmtool preboot tpm $2 < "\$d/in" > "\$d/out" 2>&1 &
+script -qec "/usr/local/bin/swmtool preboot tpm $2" /dev/null \\
+    < "\$d/in" > "\$d/out" 2>&1 &
 p=\$!
 exec 3> "\$d/in"
-printf 'marco\n%s\n' '$CRYPT_PASS' >&3
-code=
+printf 'marco\n' >&3
+phrase=
 while IFS= read -r l; do
+	l=\$(printf '%s' "\$l" | tr -d '\r')
 	echo "DPW| \$l"
 	case \$l in
-	"RECOVERY CODE: "*)
-		code=\${l#RECOVERY CODE: }
-		printf '%s\n' "\$code" >&3 ;;
+	*marco)
+		sleep 1
+		printf '%s\n' '$CRYPT_PASS' >&3 ;;
+	" "[" "1][0-9]" "[a-z]*)
+		phrase="\$phrase\$(printf '%s\n' "\$l" | awk '{
+		    for (i = 2; i <= NF; i += 2) printf " %s", \$i }')" ;;
+	*"opens the disk then.")
+		sleep 1
+		set -- \$phrase
+		printf '%s\n' "\$*" >&3 ;;
 	esac
 done < "\$d/out"
 exec 3>&-
 wait \$p
-echo "DPW code=\$code rc=\$?"
+rc=\$?
+set -- \$phrase
+echo "DPW phrase=\$* rc=\$rc"
 rm -f /etc/runit/runsvdir/default/$1
 echo "DPW end"
 exec sv down $1
@@ -519,10 +534,11 @@ else
 	check_lay "$TIMG" dpw "$WORK/dpw" ||
 	    fail "d: the tpm password service not laid"
 	tpm_boot dpw --nogo "USERNAME: " --done "DPW end"
-	CODE=$(sed -n 's/.*DPW code=\([0-9a-f-]*\) rc=0.*/\1/p' \
+	PHRASE=$(sed -n 's/.*DPW phrase=\([a-z ]*\) rc=0.*/\1/p' \
 	    "$WORK/tpm-dpw.log" | tr -d '\r' | head -n 1)
-	[ $TRC -eq 0 ] && [ -n "$CODE" ] &&
-	    pass "d: tpm password on the box: the code shown, taken back" ||
+	set -- $PHRASE
+	[ $TRC -eq 0 ] && [ $# -eq 12 ] &&
+	    pass "d: tpm password on the box: the phrase shown, taken back" ||
 	    { tpm_said dpw; fail "d: tpm password (rc=$TRC)"; }
 
 	tpm_boot d1 --nogo "TPM ERROR" --nogo "TPM seal missing" \
@@ -536,8 +552,8 @@ else
 	    pass "d: the boot takes the TPM and the password, unlocked" ||
 	    { tpm_said d1; fail "d: the TPM and password boot (rc=$TRC)"; }
 
-	! root_takes "$CRYPT_PASS" && root_takes "$CODE" &&
-	    pass "d: the root takes the recovery code, not the password" ||
+	! root_takes "$CRYPT_PASS" && root_takes "$PHRASE" &&
+	    pass "d: the root takes the recovery phrase, not the password" ||
 	    fail "d: the root's keyslots"
 
 	TLOOP=$(sudo -n losetup -fP --show "$TIMG") &&
@@ -546,19 +562,21 @@ else
 	    "$WORK/tesp/EFI/scrotwmos/cmdline" &&
 	    sudo -n umount "$WORK/tesp"
 	[ -z "${TLOOP:-}" ] || sudo -n losetup -d "$TLOOP" 2>/dev/null || true
-	SWM_TEST_CODE="$CODE"
-	export SWM_TEST_CODE
+	SWM_TEST_PHRASE=$(printf '%s\n' "$PHRASE" | awk '{ for (i = 1;
+	    i <= NF; i++) printf "%s%s", (i > 1 ? " " : ""),
+	    toupper(substr($i, 1, 4)) }')
+	export SWM_TEST_PHRASE
 	tpm_boot drec \
 	    --expect "USERNAME: " --send recovery \
-	    --expect "PASSWORD: " --send-env SWM_TEST_CODE \
+	    --expect "PASSWORD: " --send-env SWM_TEST_PHRASE \
 	    --nogo "not sealed" --nogo "seal failed" --done "TPMCHECK end"
 	[ $TRC -eq 0 ] && grep -aq \
-	    'NOTE: recovery code required (user recovery)' \
+	    'NOTE: recovery phrase required (user recovery)' \
 	    "$WORK/tpm-drec.log" && grep -aq 'sealed in /boot/efi' \
 	    "$WORK/tpm-drec.log" && grep -aq \
 	    'TPMCHECK tpm=0 locked=0 unseal=refused swm-wl=1' \
 	    "$WORK/tpm-drec.log" &&
-	    pass "d: a changed boot asks the recovery code, seals again" ||
+	    pass "d: a changed boot asks the recovery phrase, seals again" ||
 	    { tpm_said drec; fail "d: the recovery boot (rc=$TRC)"; }
 
 	tpm_boot d2 --nogo "TPM ERROR" \
@@ -570,11 +588,11 @@ else
 	    { tpm_said d2; fail "d: the boot after the seal (rc=$TRC)"; }
 
 	dpw dpwoff "password off"
-	LAY_KEY="$CODE" check_lay "$TIMG" dpwoff "$WORK/dpwoff" ||
+	LAY_KEY="$PHRASE" check_lay "$TIMG" dpwoff "$WORK/dpwoff" ||
 	    fail "d: the password off service not laid"
 	tpm_boot doff --expect "USERNAME: " --send marco \
 	    --expect "PASSWORD: " --send-env SWM_TEST_PASS --done "DPW end"
-	[ $TRC -eq 0 ] && grep -aq 'DPW code= rc=0' "$WORK/tpm-doff.log" &&
+	[ $TRC -eq 0 ] && grep -aq 'DPW phrase= rc=0' "$WORK/tpm-doff.log" &&
 	    pass "d: tpm password off on the box" ||
 	    { tpm_said doff; fail "d: tpm password off (rc=$TRC)"; }
 
@@ -582,7 +600,7 @@ else
 	    --done "TPMCHECK end"
 	[ $TRC -eq 0 ] && grep -aq 'TPMCHECK tpm=1 locked=1 ' \
 	    "$WORK/tpm-b2.log" && root_takes "$CRYPT_PASS" &&
-	    ! root_takes "$CODE" &&
+	    ! root_takes "$PHRASE" &&
 	    pass "d: off: the TPM alone again, the password on the root" ||
 	    { tpm_said b2; fail "d: after password off (rc=$TRC)"; }
 fi

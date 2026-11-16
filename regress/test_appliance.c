@@ -1388,8 +1388,7 @@ byol_sessions_lay(const char *conf, const struct install_answer *ans)
 	puts_to(tool, sh, 0755);
 	(void)snprintf(sh, sizeof(sh), "%s/etc/scrotwmos", target);
 	if (mkdirs(sh, 0755) != 0 || plan_compute(ans, "/dev/sdz", target,
-	    tool, rel, conf, "s3kr1t", NULL,
-	    "abcd1234-0000-4000-8000-0123456789ab",
+	    tool, rel, conf, "s3kr1t", "abcd1234-0000-4000-8000-0123456789ab",
 	    "0123abcd-0000-4000-8000-00000000beef", "a1b2c3d4", 0, NULL,
 	    &pl) != 0)
 		return (-1);
@@ -3845,7 +3844,7 @@ static const char *const	open_leg[OPEN_LEGS] = {
 	"a copy under another key refused; open beside an open; a VM "
 	"session's under its disk's own key",
 	"swmtool open --esp: a name alone is under /dev; one not there refused",
-	"swmtool place phrase: the master's 24 words on a terminal, "
+	"swmtool place phrase: the master's 12 words on a terminal, "
 	"numbered; off one, or a wrong password, refused, no word said",
 };
 

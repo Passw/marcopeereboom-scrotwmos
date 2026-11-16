@@ -221,7 +221,7 @@ struct install_answer {
 	char	*tpm;		/* byol: "yes" the TPM opens the disk
 				   with no password, the password the
 				   fallback; "password" the TPM and the
-				   password, a recovery code the
+				   password, the recovery phrase the
 				   fallback; "no" (default) the password
 				   (doc/design-byol-tpm.md)		*/
 	char	*packages;	/* byol: package sets on top of the base;
@@ -461,9 +461,7 @@ struct plan {
  * sessions' roots its worlds' repo and kernels), its compositor's config
  * conf (appliance_byol_conf).  plan is zeroed first.  byol is always
  * encrypted: passphrase is its one password (the login's, the boot's,
- * the disk's), recovery the recovery code tpm = password needs (install
- * showed it; else NULL), and luks_uuid the container's pinned uuid;
- * root_uuid and
+ * the disk's), and luks_uuid the container's pinned uuid; root_uuid and
  * esp_id (8 hex digits), pinned too, the root xfs's UUID and the ESP's
  * volume id: fstab and the kernel's command line name the filesystems
  * by them, so another disk's labels never stand in; swap_mib of swap
@@ -473,9 +471,9 @@ struct plan {
  */
 int	plan_compute(const struct install_answer *ans, const char *disk,
 	    const char *target, const char *tool, const char *rel,
-	    const char *conf, const char *passphrase, const char *recovery,
-	    const char *luks_uuid, const char *root_uuid, const char *esp_id,
-	    unsigned long swap_mib, const char *swap_uuid, struct plan *plan);
+	    const char *conf, const char *passphrase, const char *luks_uuid,
+	    const char *root_uuid, const char *esp_id, unsigned long swap_mib,
+	    const char *swap_uuid, struct plan *plan);
 /*
  * The LUKS container's uuid that rd.luks.uuid names on f's first line
  * (a kernel command line: /etc/kernel/cmdline, the ESP's copy), into
@@ -854,15 +852,6 @@ int	preboot_disk_key(int dirfd, const uint8_t *master, struct secret *k);
  */
 int	preboot_tpm(const char *what, const char *esp, const char *root,
 	    const char *luks);
-/*
- * D's recovery code: PREBOOT_RECOVERY_BYTES random, as hex in groups of
- * four joined by '-'.  preboot_recovery_make makes one into code, shows
- * it and asks it back: 0, or -1 said and code zero.
- */
-#define PREBOOT_RECOVERY_BYTES	12
-#define PREBOOT_RECOVERY_LEN	(PREBOOT_RECOVERY_BYTES * 2 + \
-	    PREBOOT_RECOVERY_BYTES / 2 - 1)
-int	preboot_recovery_make(char *code);	/* RECOVERY_LEN + 1 */
 /*
  * byol's boot by keys.wrap in dirfd (KEYS_BYOL_DIR): the password alone,
  * the TPM alone with the password the fallback, or the TPM and the

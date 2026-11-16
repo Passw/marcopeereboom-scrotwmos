@@ -1073,8 +1073,6 @@ _Static_assert(WORLD_OFF_ID + KEYS_WORLD_ID_LEN == KEYS_WORLD_HEAD_LEN &&
     "the world's file's fields are not its documented layout");
 _Static_assert(WORLD_OFF_BODY + WORLD_BODY_PT + KEYS_BLOB_OVERHEAD ==
     KEYS_WORLD_LEN, "the world's file is not its documented length");
-_Static_assert(KEYS_PHRASE_KEY_LEN == KEYS_MASTER_LEN,
-    "the phrase's key seals as a master does");
 
 /* A part's name: its own, then the file's id in hex. */
 static void
@@ -1096,8 +1094,8 @@ keys_world_seal(const uint8_t master[KEYS_MASTER_LEN],
     const uint8_t home[KEYS_HOME_KEY_LEN], uint64_t gen,
     uint8_t pt[KEYS_WORLD_PT_LEN], size_t bodylen, uint8_t *out, size_t cap)
 {
-	uint8_t		hkey[KEYS_MASTER_LEN];
-	uint8_t		pkey[KEYS_PHRASE_KEY_LEN];
+	uint8_t		hkey[KEYS_MASTER_LEN], pkey[KEYS_MASTER_LEN];
+	uint8_t		phrase[KEYS_PHRASE_KEY_LEN];
 	uint8_t		*id = out + WORLD_OFF_ID;
 	char		nh[WORLD_NAME_MAX], np[WORLD_NAME_MAX];
 	char		nb[WORLD_NAME_MAX];
@@ -1122,7 +1120,9 @@ keys_world_seal(const uint8_t master[KEYS_MASTER_LEN],
 	le_put64(pt + WORLD_PT_GEN, gen);
 	le_put32(pt + WORLD_PT_LEN, (uint32_t)bodylen);
 	keys_world_home_key(home, hkey);
-	keys_phrase_key(master, pkey);
+	keys_phrase_key(master, phrase);
+	keys_world_phrase_key(phrase, pkey);
+	explicit_bzero(phrase, sizeof(phrase));
 	if (keys_blob_seal(hkey, nh, master, KEYS_MASTER_LEN,
 	    out + WORLD_OFF_HOME, WORLD_SEALED_M) == WORLD_SEALED_M &&
 	    keys_blob_seal(pkey, np, master, KEYS_MASTER_LEN,
@@ -1167,7 +1167,7 @@ keys_world_open(const uint8_t *in, size_t len,
 		world_name(name, WORLD_HOME, buf + WORLD_OFF_ID);
 		off = WORLD_OFF_HOME;
 	} else {
-		memcpy(key, phrase, KEYS_PHRASE_KEY_LEN);
+		keys_world_phrase_key(phrase, key);
 		world_name(name, WORLD_PHRASE, buf + WORLD_OFF_ID);
 		off = WORLD_OFF_PHR;
 	}

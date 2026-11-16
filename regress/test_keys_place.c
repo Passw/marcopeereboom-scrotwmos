@@ -41,58 +41,41 @@
 #define WATCHDOG_S	60
 /*
  * Master 0x11 x 32: its phrase's key, SHA-512(master || "swm-phrase-key")
- * cut to 32 bytes, and its words, the key and its checksum byte, the
+ * cut to 16 bytes, and its words, the key and its 4-bit checksum, the
  * first of its SHA-256, read 11 bits at a time, first bit first -- both
  * worked out with sha512sum, sha256sum and the list, apart from this code.
  */
 static const uint8_t KAT_PHRASE_KEY[KEYS_PHRASE_KEY_LEN] = {
 	0x2c, 0x0b, 0xcf, 0x4a, 0x7c, 0xae, 0xbf, 0x4e,
 	0xad, 0xad, 0x28, 0xfb, 0x4b, 0xbd, 0x7c, 0x52,
-	0xeb, 0xe9, 0x3d, 0x8d, 0x47, 0x71, 0x39, 0x08,
-	0x51, 0xae, 0x3b, 0xef, 0xf2, 0x6c, 0x9f, 0xcd,
 };
 #define KAT_PHRASE	"clown fury spoon welcome typical point repeat pink " \
-			"win fuel gallery place salon paddle crush until " \
-			"decorate dream high jelly you curve left route"
+			"win fuel gallery pipe"
 /*
- * BIP-39's English vectors for 256 bits of entropy (trezor/python-mnemonic
+ * BIP-39's English vectors for 128 bits of entropy (trezor/python-mnemonic
  * vectors.json, the reference implementation's): entropy, its words.
  */
 static const struct {
 	const char	*entropy;
 	const char	*words;
 } BIP39[] = {
-	{ "0000000000000000000000000000000000000000000000000000000000000000",
+	{ "00000000000000000000000000000000",
 	  "abandon abandon abandon abandon abandon abandon abandon abandon "
-	  "abandon abandon abandon abandon abandon abandon abandon abandon "
-	  "abandon abandon abandon abandon abandon abandon abandon art" },
-	{ "7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f",
+	  "abandon abandon abandon about" },
+	{ "7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f",
 	  "legal winner thank year wave sausage worth useful legal winner "
-	  "thank year wave sausage worth useful legal winner thank year wave "
-	  "sausage worth title" },
-	{ "8080808080808080808080808080808080808080808080808080808080808080",
+	  "thank yellow" },
+	{ "80808080808080808080808080808080",
 	  "letter advice cage absurd amount doctor acoustic avoid letter "
-	  "advice cage absurd amount doctor acoustic avoid letter advice cage "
-	  "absurd amount doctor acoustic bless" },
-	{ "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-	  "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo "
-	  "zoo zoo zoo zoo zoo zoo vote" },
-	{ "68a79eaca2324873eacc50cb9c6eca8cc68ea5d936f98787c60c7ebc74e6ce7c",
-	  "hamster diagram private dutch cause delay private meat slide "
-	  "toddler razor book happy fancy gospel tennis maple dilemma loan "
-	  "word shrug inflict delay length" },
-	{ "9f6a2878b2520799a44ef18bc7df394e7061a224d2c33cd015b157d746869863",
-	  "panda eyebrow bullet gorilla call smoke muffin taste mesh discover "
-	  "soft ostrich alcohol speed nation flash devote level hobby quick "
-	  "inner drive ghost inside" },
-	{ "066dca1a2bb7e8a1db2832148ce9933eea0f3ac9548d793112d9a95c9407efad",
-	  "all hour make first leader extend hole alien behind guard gospel "
-	  "lava path output census museum junior mass reopen famous sing "
-	  "advance salt reform" },
-	{ "f585c11aec520db57dd353c69554b21a89b20fb0650966fa0a9d6f74fd989d8f",
-	  "void come effort suffer camp survey warrior heavy shoot primary "
-	  "clutch crush open amazing screen patrol group space point ten "
-	  "exist slush involve unfold" },
+	  "advice cage above" },
+	{ "ffffffffffffffffffffffffffffffff",
+	  "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong" },
+	{ "9e885d952ad362caeb4efe34a8e91bd2",
+	  "ozone drill grab fiber curtain grace pudding thank cruise elder "
+	  "eight picnic" },
+	{ "c0ba5a8e914111210f2bd131f3d5e08d",
+	  "scheme spot photo card baby mountain device kick cradle pact join "
+	  "borrow" },
 };
 /* The record's current header: before the settings, its last block. */
 #define REC_HDR		(KEYS_PLACE_REC_V2_LEN - KEYS_SETTINGS_LEN - \
@@ -989,7 +972,7 @@ test_phrase(void)
 		if (*p == ' ')
 			words++;
 	tally_check(words == KEYS_PHRASE_WORDS && strlen(w) <
-	    KEYS_PHRASE_MAX, "phrase: 24 words, inside its room");
+	    KEYS_PHRASE_MAX, "phrase: 12 words, inside its room");
 	tally_check(keys_phrase_parse(w, back, &bad) == 0 &&
 	    memcmp(back, k, sizeof(k)) == 0, "phrase: read back to its key");
 
@@ -1009,6 +992,12 @@ test_phrase(void)
 	tally_check(keys_phrase_parse(w, back, &bad) == 0 &&
 	    memcmp(back, k, sizeof(k)) == 0, "phrase: by four letters, upper "
 	    "case, any space");
+	tally_check(keys_phrase_canon(w, t, &bad) == 0 &&
+	    strcmp(t, KAT_PHRASE) == 0, "phrase: those words kept as "
+	    "keys_phrase_words writes them");
+	tally_check(keys_phrase_canon("abandon zoo", t, &bad) == -1 &&
+	    is_zero((uint8_t *)t, KEYS_PHRASE_MAX), "phrase: no words "
+	    "kept from a phrase that is not one");
 
 	/* BIP-39's vectors, each key its entropy: its words, and back. */
 	for (i = 0; i < sizeof(BIP39) / sizeof(BIP39[0]); i++) {
@@ -1034,10 +1023,10 @@ test_phrase(void)
 	(void)strlcpy(t, w, sizeof(t));
 	*strrchr(t, ' ') = '\0';
 	tally_check(keys_phrase_parse(t, back, &bad) == -1 && bad == 0,
-	    "phrase: 23 words refused");
+	    "phrase: 11 words refused");
 	(void)snprintf(t, sizeof(t), "%s zoo", w);
-	tally_check(keys_phrase_parse(t, back, &bad) == -1 && bad == 25,
-	    "phrase: 25 words refused");
+	tally_check(keys_phrase_parse(t, back, &bad) == -1 && bad == 13,
+	    "phrase: 13 words refused");
 	tally_check(keys_phrase_parse("", back, &bad) == -1 && bad == 0,
 	    "phrase: none refused");
 	/* The second word for "zoo", on the list: the checksum's to catch. */

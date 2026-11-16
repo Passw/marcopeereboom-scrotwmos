@@ -79,6 +79,7 @@ static const char anchor_name_label[] = "swm-anchor-name";
 static const char fw_master_label[] = "swm-firmware-master";
 static const char phrase_label[] = "swm-phrase-key";
 static const char world_home_label[] = "swm-world-home";
+static const char world_phrase_label[] = "swm-world-phrase";
 /* keys_blob_name sizes its buffer by the longest name label. */
 #define NAME_LABEL_MAX	sizeof(config_name_label)
 _Static_assert(sizeof(blob_name_label) <= NAME_LABEL_MAX &&
@@ -537,6 +538,24 @@ keys_world_home_key(const uint8_t home[KEYS_HOME_KEY_LEN],
 	/* SHA-512(label || home key): the home key is 64 bytes, not a master. */
 	memcpy(buf, world_home_label, sizeof(world_home_label) - 1);
 	memcpy(buf + sizeof(world_home_label) - 1, home, KEYS_HOME_KEY_LEN);
+	keys_secret_hash(dg, buf, sizeof(buf));
+	memcpy(key, dg, KEYS_MASTER_LEN);
+	explicit_bzero(buf, sizeof(buf));
+	explicit_bzero(dg, sizeof(dg));
+}
+
+void
+keys_world_phrase_key(const uint8_t phrase[KEYS_PHRASE_KEY_LEN],
+    uint8_t key[KEYS_MASTER_LEN])
+{
+	uint8_t	buf[sizeof(world_phrase_label) - 1 +
+		    KEYS_PHRASE_KEY_LEN];
+	uint8_t	dg[KEYS_HASH_LEN];
+
+	/* SHA-512(label || phrase's key): 16 bytes, a master's 32 from it. */
+	memcpy(buf, world_phrase_label, sizeof(world_phrase_label) - 1);
+	memcpy(buf + sizeof(world_phrase_label) - 1, phrase,
+	    KEYS_PHRASE_KEY_LEN);
 	keys_secret_hash(dg, buf, sizeof(buf));
 	memcpy(key, dg, KEYS_MASTER_LEN);
 	explicit_bzero(buf, sizeof(buf));
@@ -1417,7 +1436,7 @@ keys_image_accept(const uint8_t pubkey[KEYS_SIGN_PK_LEN],
 
 /*
  * The slots of a typed credential: without tpm, the password's and the
- * recovery code's; with it, the TPM-and-password's, each KEK mixed with
+ * recovery phrase's; with it, the TPM-and-password's, each KEK mixed with
  * tpm (keys_slot_kek).
  */
 static int
@@ -1432,8 +1451,9 @@ static int
 unwrap_cred(const struct keys_wrap *kw, const char *user, const char *pass,
     const uint8_t *tpm, uint8_t master_out[KEYS_MASTER_LEN])
 {
+	char		words[KEYS_PHRASE_MAX];
 	unsigned int	i;
-	int		found = -1;
+	int		found = -1, bad;
 
 	/*
 	 * Zero the output first: a failed unwrap must leave no stale secret,
@@ -1444,6 +1464,10 @@ unwrap_cred(const struct keys_wrap *kw, const char *user, const char *pass,
 
 	if (user == NULL || pass == NULL)
 		return (-1);
+	/* The recovery slot's password is the phrase as its words are kept. */
+	if (strcmp(user, KEYS_RECOVERY_USER) == 0 &&
+	    keys_phrase_canon(pass, words, &bad) == 0)
+		pass = words;
 	/*
 	 * Try every live slot, and -- deliberately -- do NOT stop at the
 	 * first match.  The username is not stored anywhere, so a wrong or
@@ -1488,6 +1512,7 @@ unwrap_cred(const struct keys_wrap *kw, const char *user, const char *pass,
 		}
 		explicit_bzero(scratch, sizeof(scratch));
 	}
+	explicit_bzero(words, sizeof(words));
 	return (found);
 }
 

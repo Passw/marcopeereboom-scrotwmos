@@ -182,7 +182,8 @@ unlock(EFI_SYSTEM_TABLE *st, const struct con_look *look, const CHAR16 *warn,
 		puts16(st, u"USERNAME: ");
 		(void)con_read_line(st, user, UNLOCK_USER_MAX, 1);
 		puts16(st, u"PASSWORD: ");
-		(void)con_read_line(st, pass, sizeof(pass), 0);
+		(void)con_read_line(st, pass, sizeof(pass),
+		    strcmp(user, KEYS_RECOVERY_USER) == 0);
 
 		/*
 		 * The password goes straight into keys_unwrap -- no copy

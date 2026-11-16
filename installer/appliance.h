@@ -372,6 +372,12 @@ int	upgrade_creds(int espfd, const char *file, struct upgrade_in *in,
 	    char *user[UPGRADE_SLOTS], size_t ulen[UPGRADE_SLOTS],
 	    char *pass[UPGRADE_SLOTS], size_t plen[UPGRADE_SLOTS]);
 /*
+ * The first nwords of the recovery phrase (keys.h) of master, numbered,
+ * after head, to a terminal alone (upgrade.c): 0, or -1 said.
+ */
+int	upgrade_phrase_say(const uint8_t *master, int nwords,
+	    const char *head);
+/*
  * A password asked on the terminal under prompt until take(pass, arg)
  * takes it (0), a miss (1) said "wrong password" and asked again, no
  * limit: into *passp (cred_free's), its length in *lenp.  0;

@@ -172,6 +172,22 @@ strlen(const char *s)
 	return ((size_t)(p - s));
 }
 
+int
+strncmp(const char *a, const char *b, size_t n)
+{
+	for (; n > 0; a++, b++, n--)
+		if (*a != *b || *a == '\0')
+			return ((int)(unsigned char)*a -
+			    (int)(unsigned char)*b);
+	return (0);
+}
+
+int
+strcmp(const char *a, const char *b)
+{
+	return (strncmp(a, b, (size_t)-1));
+}
+
 /*
  * explicit_bzero: a wipe the optimizer may not elide, even when the
  * buffer is dead afterward.  This is OpenBSD's implementation (public
