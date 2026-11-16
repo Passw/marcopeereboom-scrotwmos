@@ -7570,7 +7570,8 @@ handle_create(int ctl_fd)
 	 * on the image inode, not the session name (duplicate names are
 	 * refused separately above), so two different names pointing at one
 	 * image are turned away here.  It is held for the session's life (in
-	 * ms->lock_fd); a dirty mark on the image outlives a crash.
+	 * ms->lock_fd); a dirty mark on the image outlives a crash.  A
+	 * template is a vm (session_config_validate): no veth is set here.
 	 */
 	if (cfg.sclass == SESSION_CLASS_TEMPLATE &&
 	    session_template_lock(&cfg, &lock_fd, errbuf, sizeof(errbuf)) != 0) {
