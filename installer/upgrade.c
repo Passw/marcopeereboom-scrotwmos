@@ -5396,6 +5396,7 @@ static int	add_place(struct add_in *, int, const uint8_t *);
 static int	image_make(int, const uint8_t *, const uint8_t *,
 		    const char *, const char *const *);
 static int	place_phrase_say(const uint8_t *);
+static int	place_phrase_kept(int, const uint8_t *);
 static int	add_close(const char *);
 
 /*
@@ -5477,7 +5478,7 @@ add_on(int espfd, void *arg)
 	uint8_t			*master;
 	FILE			*fp;
 	size_t			 k;
-	int			 ok, rc = -1;
+	int			 ok, rc = -1, sfd;
 
 	memset(&cfg, 0, sizeof(cfg));
 	if ((master = provision_pages(KEYS_MASTER_LEN, "world master")) ==
@@ -5492,9 +5493,21 @@ add_on(int espfd, void *arg)
 		warnx("wrong username or password");
 		goto out;
 	}
-	/* place phrase: the master's alone, nothing else of the world read. */
+	/*
+	 * place phrase: the master's words, then the time they were shown
+	 * into the world's record; nothing else of the world read.
+	 */
 	if (in->place == 'p') {
-		rc = place_phrase_say(master);
+		if ((rc = place_phrase_say(master)) != 0)
+			goto out;
+		if ((sfd = open(in->store, O_RDONLY | O_DIRECTORY |
+		    O_NOFOLLOW | O_CLOEXEC)) < 0) {
+			warn("place phrase: %s", in->store);
+			rc = -1;
+			goto out;
+		}
+		rc = place_phrase_kept(sfd, master);
+		(void)close(sfd);
 		goto out;
 	}
 	if (blob_open(espfd, master, KEYS_BLOB_CONFIG, in->user, UPGRADE_SLOTS,
@@ -8098,7 +8111,10 @@ struct world_rekey {
  */
 #define REKEY_W	(PROVISION_W_SHARE | PROVISION_W_KERNELS)
 
-/* The record the world keeps in the store: its settings and networks. */
+/*
+ * The record the world keeps in the store: its settings, networks and
+ * the phrase's time.
+ */
 static void
 world_rec_strip(struct keys_place_rec *r)
 {
@@ -8746,6 +8762,32 @@ place_phrase_say(const uint8_t *master)
 }
 
 /*
+ * The phrase shown: its time into the world's record in the store, so
+ * F11 takes it as written down, and the store its one time again.  0,
+ * or -1 said.
+ */
+static int
+place_phrase_kept(int sfd, const uint8_t *master)
+{
+	struct keys_place_rec	r;
+	char			name[KEYS_BLOB_NAME_LEN + 1];
+	int			rc;
+
+	memset(&r, 0, sizeof(r));
+	rc = keys_blob_name(master, KEYS_BLOB_PLACE, NULL, name) != 0 ||
+	    place_rec_load(sfd, name, master, &r) < 0 ? -1 : 0;
+	if (rc == 0) {
+		r.phrase = (int64_t)time(NULL);
+		rc = place_rec_store(sfd, name, master, &r) != 0 ||
+		    session_store_stamp(sfd) != 0 ? -1 : 0;
+	}
+	explicit_bzero(&r, sizeof(r));
+	if (rc != 0)
+		warnx("place phrase: the time it was shown is not kept");
+	return (rc);
+}
+
+/*
  * place init, show, phrase and restore, on the ESP (add_on): the world's
  * master, its config and home read; in->pass still whole.  0, or -1 said.
  */
@@ -8941,8 +8983,12 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 	rc = 0;
 	printf("place: %s at %s\n", adopted ? "adopted, its copies kept," :
 	    "made", rec.addr);
-	if (in->place == 'i')
-		(void)place_phrase_say(master);
+	/*
+	 * The place is made whatever comes of the phrase: off a terminal it
+	 * is not shown, and place phrase shows it.
+	 */
+	if (in->place == 'i' && place_phrase_say(master) == 0)
+		(void)place_phrase_kept(sfd, master);
 vm:
 	if (place_vm_done(&vm, &dfd) != 0)
 		rc = -1;

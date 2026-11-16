@@ -1214,6 +1214,7 @@ test_world_state(void)
 	    sizeof(s.rec.wifi[0].pass));
 	s.rec.settings.speed = 3;
 	s.rec.settings.tap = KEYS_SET_ON;
+	s.rec.phrase = 1792900000;
 	memcpy(s.conf, "points = on\n", 12);
 	s.conflen = 12;
 	memcpy(s.host, "alpha", 5);
@@ -1231,8 +1232,9 @@ test_world_state(void)
 	    "back, its header opened by its place master to the home key");
 	tally_check(t.rec.wifi[0].ssid_len == 4 &&
 	    strcmp(t.rec.wifi[0].pass, "wifipass") == 0 &&
-	    t.rec.settings.speed == 3 && t.rec.settings.tap == KEYS_SET_ON,
-	    "state: the Wi-Fi network and its passphrase, the settings, back");
+	    t.rec.settings.speed == 3 && t.rec.settings.tap == KEYS_SET_ON &&
+	    t.rec.phrase == 1792900000, "state: the Wi-Fi network and its "
+	    "passphrase, the settings, the phrase's time, back");
 	tally_check(t.rec.flags == KEYS_PLACE_TM && is_zero(t.rec.screen,
 	    sizeof(t.rec.screen)) && is_zero(t.rec.old, sizeof(t.rec.old)) &&
 	    is_zero(t.rec.old_manifest, sizeof(t.rec.old_manifest)) &&
@@ -1287,10 +1289,63 @@ test_world_state(void)
 	explicit_bzero(&t, sizeof(t));
 }
 
+/*
+ * The phrase's time: the world's, in the settings block's room, so the
+ * record keeps its one size; a settings block of a release before it
+ * reads with never shown.
+ */
+static void
+test_phrase_shown(void)
+{
+	static uint8_t		buf[KEYS_PLACE_REC_LEN];
+	struct keys_place_rec	r, s;
+
+	memset(&r, 0, sizeof(r));
+	r.phrase = 1792900000;
+	tally_check(keys_place_rec_build(&r, buf) == 0 &&
+	    buf[0] == KEYS_PLACE_REC_VERSION &&
+	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	    s.kind == KEYS_PLACE_NONE && s.phrase == 1792900000,
+	    "phrase: no place, the time alone a record, back, one size");
+	r.phrase = 0;
+	tally_check(keys_place_rec_build(&r, buf) == 0 &&
+	    is_zero(buf, sizeof(buf)), "phrase: never shown and nothing else "
+	    "set, all zeros: none");
+	r.phrase = -1;
+	tally_check(keys_place_rec_build(&r, buf) == -1,
+	    "phrase: a time before 1970 refused");
+
+	memset(&r, 0, sizeof(r));
+	memset(home, 0x5a, sizeof(home));
+	r.kind = KEYS_PLACE_USB;
+	(void)snprintf(r.addr, sizeof(r.addr), "usb:1234/marco");
+	(void)keys_place_new(&r.place, home, "home-marco");
+	r.settings.speed = 5;
+	r.phrase = 1792900000;
+	tally_check(keys_place_rec_build(&r, buf) == 0 &&
+	    keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	    s.phrase == 1792900000 && s.settings.speed == 5 &&
+	    s.kind == KEYS_PLACE_USB, "phrase: beside a place and a setting, "
+	    "each back");
+	/* As a release before it wrote the block: never shown. */
+	memset(buf + KEYS_PLACE_REC_V1_LEN + 16, 0, 8);
+	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	    s.phrase == 0 && s.settings.speed == 5,
+	    "phrase: a block with none, never shown, the settings kept");
+	buf[KEYS_PLACE_REC_V1_LEN + 16 + 7] = 0x80;
+	tally_check(keys_place_rec_parse(buf, sizeof(buf), &s) == 0 &&
+	    s.phrase == 0 && s.settings.speed == 5 &&
+	    s.kind == KEYS_PLACE_USB, "phrase: a negative time, never shown, "
+	    "the rest kept");
+	explicit_bzero(&r, sizeof(r));
+	explicit_bzero(&s, sizeof(s));
+	explicit_bzero(buf, sizeof(buf));
+}
+
 int
 main(void)
 {
-	tally_plan(172);
+	tally_plan(178);
 	(void)signal(SIGALRM, SIG_DFL);
 	(void)alarm(WATCHDOG_S);
 	printf("a backup place's keys:\n");
@@ -1304,6 +1359,7 @@ main(void)
 	test_names();
 	test_anchor_name();
 	test_phrase();
+	test_phrase_shown();
 	test_world();
 	test_world_state();
 	return (tally_done());

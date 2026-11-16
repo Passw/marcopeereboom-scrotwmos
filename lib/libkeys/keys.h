@@ -1210,15 +1210,21 @@ int	keys_world_open(const uint8_t *in, size_t len,
  * the networks.  The settings (doc/design-settings.md): F12's, the
  * world's, KEYS_SETTINGS_LEN bytes at the end of version 2, a place or
  * none; each field 0 for not set (the dom0's default), the block's
- * unused bytes zeros.  The anchor (doc/design-timemachine-place.md,
- * D21): the copy the home's anchor was last copied as, its hour and
- * sequence, the SHA-512 of its sealed manifest as the place holds it,
- * and the anchor's inode, birth time and size in the store; copy ""
- * before the first.  Scrubbed: the wall clock's seconds at the newest
- * copy's last scrub, 0 before the first, so the scrub runs once a day
- * across boots.  KEYS_PLACE_REC_LEN bytes, all zeros for none with no
- * switch, no setting and no network set.  Parse: 0 (kind NONE for none,
- * its TM flags, settings and networks kept), or -1 with r zeroed.
+ * unused bytes zeros.  The block's room holds one more of the world's,
+ * never sent to the compositor: phrase, the wall clock's seconds the
+ * recovery phrase was last shown (swmtool place phrase), 0 never; so
+ * the record keeps its one size.  A release before it reads a block
+ * holding the time as the default settings: a write there keeps the
+ * defaults and loses the time (doc/design-settings.md).  The anchor
+ * (doc/design-timemachine-place.md, D21): the copy the home's anchor was
+ * last copied as, its hour and sequence, the SHA-512 of its sealed
+ * manifest as the place holds it, and the anchor's inode, birth time
+ * and size in the store; copy "" before the first.  Scrubbed: the wall
+ * clock's seconds at the newest copy's last scrub, 0 before the first,
+ * so the scrub runs once a day across boots.  KEYS_PLACE_REC_LEN bytes,
+ * all zeros for none with no switch, no setting, no phrase's time and
+ * no network set.  Parse: 0 (kind NONE for none, its TM flags, settings,
+ * phrase's time and networks kept), or -1 with r zeroed.
  * KEYS_PLACE_REC_VERSION 4: the Wi-Fi networks after the
  * version 3 record; a version 3 record, KEYS_PLACE_REC_V3_LEN bytes,
  * reads with none.  Version 3: a password change's era before it,
@@ -1352,6 +1358,7 @@ struct keys_place_rec {
 	uint8_t			hdr[KEYS_PLACE_HDR_LEN];	/* current */
 	struct keys_settings	settings;
 	struct keys_wifi	wifi[KEYS_WIFI_SLOTS];
+	int64_t			phrase;	/* s it was last shown, 0 never */
 };
 int	keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out);
 int	keys_place_rec_parse(const uint8_t *in, size_t len,

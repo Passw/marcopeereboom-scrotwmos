@@ -695,9 +695,10 @@ test_world_seal(const uint8_t blob[KEYS_HANDOFF_LEN],
 	(void)snprintf(p, sizeof(p), "%s/" KEYS_CONFIG_HOST_FILE, root);
 	ok = ok && put_file(p, "alpha\n", 6) &&
 	    monitor_keys_ingest(blob, KEYS_HANDOFF_LEN) == 0;
-	/* The world's record: its settings and its Wi-Fi network. */
+	/* The world's record: its settings, its Wi-Fi network, the phrase's. */
 	memset(&w, 0, sizeof(w));
 	w.settings.speed = 3;
+	w.phrase = 1792900000;
 	memcpy(w.wifi[0].ssid, "home", 4);
 	w.wifi[0].ssid_len = 4;
 	(void)strlcpy(w.wifi[0].pass, "wifipass", sizeof(w.wifi[0].pass));
@@ -724,12 +725,13 @@ test_world_seal(const uint8_t blob[KEYS_HANDOFF_LEN],
 	    keys_world_state_parse(body, n, &s) == 0 &&
 	    strcmp(s.rec.addr, "usb:1234/marco") == 0 &&
 	    s.rec.settings.speed == 3 && s.rec.wifi[0].ssid_len == 4 &&
-	    strcmp(s.rec.wifi[0].pass, "wifipass") == 0 && s.conflen == 12 &&
+	    strcmp(s.rec.wifi[0].pass, "wifipass") == 0 &&
+	    s.rec.phrase == 1792900000 && s.conflen == 12 &&
 	    memcmp(s.conf, "points = on\n", 12) == 0 && s.hostlen == 5 &&
 	    memcmp(s.host, "alpha", 5) == 0, "world: sealed under the held "
 	    "master, opened as a new box opens it, the password, the header, "
-	    "its home key: the session's place, "
-	    "the world's settings and Wi-Fi, the dom0's config, the "
+	    "its home key: the session's place, the world's settings, Wi-Fi "
+	    "and the phrase's time, the dom0's config, the "
 	    "hostname's newline left");
 	memset(big, 'x', sizeof(big));
 	(void)snprintf(p, sizeof(p), "%s/" KEYS_CONFIG_CONF_FILE, root);

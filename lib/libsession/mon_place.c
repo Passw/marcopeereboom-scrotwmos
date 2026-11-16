@@ -1897,12 +1897,14 @@ place_rec_move(int storefd, const char *name, const uint8_t *master,
 		return (1);
 	if (place_rec_load(storefd, name, master, &r) < 0)
 		return (-1);
-	/* The settings and the Wi-Fi networks stay the world's. */
+	/* The settings, the networks and the phrase's time stay the world's. */
 	memset(&s, 0, sizeof(s));
 	s.settings = r.settings;
 	memcpy(s.wifi, r.wifi, sizeof(s.wifi));
+	s.phrase = r.phrase;
 	memset(&r.settings, 0, sizeof(r.settings));
 	explicit_bzero(r.wifi, sizeof(r.wifi));
+	r.phrase = 0;
 	if (memcmp(&r, &zero, sizeof(r)) == 0)
 		rc = 1;		/* the world's alone: moved before */
 	/* Written before a cut that left the old one: it is kept. */

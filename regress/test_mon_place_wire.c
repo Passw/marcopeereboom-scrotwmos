@@ -1892,17 +1892,21 @@ rec_test(void)
 	memcpy(r.wifi[0].ssid, "home", 4);
 	r.wifi[0].ssid_len = 4;
 	(void)snprintf(r.wifi[0].pass, sizeof(r.wifi[0].pass), "password");
+	r.phrase = 1792900000;
 	ok = place_rec_store(sfd, name, m, &r) == 0;
 	tally_check(ok && place_rec_move(sfd, name, m, bfd, mb) == 0 &&
 	    place_rec_load(bfd, PLACE_REC, mb, &got) == 0 &&
 	    strcmp(got.addr, r.addr) == 0 && got.settings.natural == 0 &&
-	    got.wifi[0].ssid_len == 0 && got.wifi[0].pass[0] == '\0',
-	    "rec: the world's place moved in, not its settings or networks");
+	    got.wifi[0].ssid_len == 0 && got.wifi[0].pass[0] == '\0' &&
+	    got.phrase == 0, "rec: the world's place moved in, not its "
+	    "settings, networks or the phrase's time");
 	tally_check(place_rec_load(sfd, name, m, &got) == 1 &&
 	    got.addr[0] == '\0' && got.settings.natural == KEYS_SET_ON &&
 	    got.wifi[0].ssid_len == 4 &&
-	    strcmp(got.wifi[0].pass, "password") == 0,
-	    "rec: the world's record kept, its settings and networks alone");
+	    strcmp(got.wifi[0].pass, "password") == 0 &&
+	    got.phrase == 1792900000, "rec: the world's record kept, its "
+	    "settings, networks and the phrase's time alone");
+	r.phrase = 0;
 	explicit_bzero(r.wifi, sizeof(r.wifi));
 	tally_check(place_rec_move(sfd, name, m, bfd, mb) == 1 &&
 	    place_rec_load(sfd, name, m, &got) == 1 &&

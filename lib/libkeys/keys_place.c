@@ -503,16 +503,19 @@ anchor_parse(const uint8_t *in, struct keys_place_anchor *a)
  *     hdr[KEYS_PLACE_HDR_LEN]: the current header, zeros in a record
  *     made before it was kept
  *     the settings, KEYS_SETTINGS_LEN: speed, profile, natural, tap,
- *     left, rate u8  delay u16  cursor u16  uplink u8, then zeros
+ *     left, rate u8  delay u16  cursor u16  uplink u8, zeros to 16,
+ *     the phrase's time s64 (SET_PHRASE), then zeros
  *     old_manifest, old_names [KEYS_PLACE_KEY_LEN each] (version 3)
  *     the Wi-Fi networks, KEYS_WIFI_LEN (WIFI_OFF, version 4)
- * All zeros: none.  None with F11's switch, a setting or a network set:
- * version, kind 0, the TM flags, the settings, the networks, the rest
- * zeros.
+ * All zeros: none.  None with F11's switch, a setting, the phrase's time
+ * or a network set: version, kind 0, the TM flags, the settings block,
+ * the networks, the rest zeros.
  */
 #define SET_OFF		(KEYS_PLACE_REC_V2_LEN - KEYS_SETTINGS_LEN)
 #define OLD_OFF		KEYS_PLACE_REC_V2_LEN
 #define SET_USED	11
+#define SET_PHRASE	16	/* the block's room: the phrase's time */
+#define SET_PHRASE_LEN	8
 /*
  * Then the Wi-Fi networks, KEYS_WIFI_SLOTS slots: ssid_len u8,
  * ssid[KEYS_WIFI_SSID_MAX], flags u8, pass_len u8,
@@ -633,7 +636,8 @@ settings_build(const struct keys_settings *s, uint8_t *p)
 static int
 settings_parse(const uint8_t *p, struct keys_settings *s)
 {
-	static const uint8_t	zero[KEYS_SETTINGS_LEN - SET_USED];
+	static const uint8_t	zero[KEYS_SETTINGS_LEN - SET_PHRASE -
+				    SET_PHRASE_LEN];
 
 	s->speed = p[0];
 	s->profile = p[1];
@@ -645,7 +649,8 @@ settings_parse(const uint8_t *p, struct keys_settings *s)
 	s->cursor = (uint16_t)(p[8] | p[9] << 8);
 	s->uplink = p[10];
 	s->zero = 0;
-	if (memcmp(p + SET_USED, zero, sizeof(zero)) != 0 ||
+	if (memcmp(p + SET_USED, zero, SET_PHRASE - SET_USED) != 0 ||
+	    memcmp(p + SET_PHRASE + SET_PHRASE_LEN, zero, sizeof(zero)) != 0 ||
 	    !keys_settings_ok(s))
 		return (-1);
 	return (0);
@@ -665,7 +670,7 @@ keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out)
 
 	memset(out, 0, KEYS_PLACE_REC_LEN);
 	if ((r->flags & ~KEYS_PLACE_FLAGS) != 0 || !tm_ok(r->flags) ||
-	    !keys_settings_ok(&r->settings))
+	    !keys_settings_ok(&r->settings) || r->phrase < 0)
 		return (-1);
 	for (n = 0; n < KEYS_WIFI_SLOTS; n++)
 		if (!wifi_ok(&r->wifi[n]))
@@ -675,7 +680,10 @@ keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out)
 		if ((r->flags & ~KEYS_PLACE_TM) != 0)
 			return (-1);
 		if ((settings_build(&r->settings, out + SET_OFF) |
-		    wifi_build(r->wifi, out + WIFI_OFF)) || r->flags != 0) {
+		    wifi_build(r->wifi, out + WIFI_OFF)) || r->flags != 0 ||
+		    r->phrase != 0) {
+			le_put64(out + SET_OFF + SET_PHRASE,
+			    (uint64_t)r->phrase);
 			le_put32(out, KEYS_PLACE_REC_VERSION);
 			le_put32(out + 8, r->flags);
 		}
@@ -722,6 +730,7 @@ keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out)
 	n += KEYS_PLACE_ANCHOR_LEN;
 	memcpy(out + n, r->hdr, KEYS_PLACE_HDR_LEN);
 	(void)settings_build(&r->settings, out + SET_OFF);
+	le_put64(out + SET_OFF + SET_PHRASE, (uint64_t)r->phrase);
 	memcpy(out + OLD_OFF, r->old_manifest, KEYS_PLACE_KEY_LEN);
 	memcpy(out + OLD_OFF + KEYS_PLACE_KEY_LEN, r->old_names,
 	    KEYS_PLACE_KEY_LEN);
@@ -752,12 +761,18 @@ keys_place_rec_parse(const uint8_t *in, size_t len, struct keys_place_rec *r)
 	    ((r->flags = le_get32(in + 8)) & ~KEYS_PLACE_FLAGS) != 0 ||
 	    !tm_ok(r->flags) || le_get32(in + 12) != 0)
 		goto bad;
-	/* Settings that do not read are the defaults, the rest kept. */
+	/*
+	 * Settings that do not read are the defaults, the rest kept; a
+	 * phrase's time that does not read, never shown.
+	 */
 	if (v2 && settings_parse(in + SET_OFF, &r->settings) != 0)
 		memset(&r->settings, 0, sizeof(r->settings));
+	if (v2 && (r->phrase = (int64_t)le_get64(in + SET_OFF +
+	    SET_PHRASE)) < 0)
+		r->phrase = 0;
 	/*
-	 * None, F11's switch, a setting or a network set: those and nothing
-	 * else.
+	 * None, F11's switch, a setting, the phrase's time or a network set:
+	 * those and nothing else.
 	 */
 	if (r->kind == KEYS_PLACE_NONE) {
 		if ((r->flags & ~KEYS_PLACE_TM) != 0 ||

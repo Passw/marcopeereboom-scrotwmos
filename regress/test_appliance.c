@@ -3845,7 +3845,8 @@ static const char *const	open_leg[OPEN_LEGS] = {
 	"session's under its disk's own key",
 	"swmtool open --esp: a name alone is under /dev; one not there refused",
 	"swmtool place phrase: the master's 12 words on a terminal, "
-	"numbered; off one, or a wrong password, refused, no word said",
+	"numbered, the time in the world's record; off one, or a wrong "
+	"password, refused, no word said, the time not moved",
 };
 
 /*
@@ -4399,19 +4400,25 @@ run_tty_out(char *const av[], char *out, size_t cap)
 /*
  * swmtool place phrase (doc/design-points-later.md, F): marco's world's
  * recovery phrase on a terminal, each word numbered as keys_phrase_words
- * writes the master's; off a terminal, refused with no word said; a
- * wrong password refused and no word said.  No VM.
+ * writes the master's, and the time it was shown in the world's record
+ * in the store, the store at its one time; off a terminal, refused with
+ * no word said; a wrong password refused and no word said; neither moves
+ * the time.  No VM.
  */
 static int
-phrase_legs(const char *espdev, const char *pf,
+phrase_legs(const char *espdev, const char *pf, const char *store,
     const uint8_t master[KEYS_MASTER_LEN])
 {
-	static char	got[4096];
-	uint8_t		key[KEYS_PHRASE_KEY_LEN];
-	char		w[KEYS_PHRASE_MAX], want[32], first[16], line[160];
-	char		*p, *sp, *av[9];
-	int		i = 0, ok;
+	static char		got[4096];
+	struct keys_place_rec	r;
+	uint8_t			key[KEYS_PHRASE_KEY_LEN];
+	char			w[KEYS_PHRASE_MAX], want[32], first[16];
+	char			line[160], name[KEYS_BLOB_NAME_LEN + 1];
+	char			*p, *sp, *av[9];
+	time_t			t0 = time(NULL);
+	int			i = 0, ok, sfd = -1;
 
+	memset(&r, 0, sizeof(r));
 	keys_phrase_key(master, key);
 	keys_phrase_words(key, w);
 	explicit_bzero(key, sizeof(key));
@@ -4433,14 +4440,36 @@ phrase_legs(const char *espdev, const char *pf,
 		(void)snprintf(want, sizeof(want), "%3d %-9s", ++i, p);
 		ok = strstr(got, want) != NULL;
 	}
-	ok = ok && i == KEYS_PHRASE_WORDS && run_log("lph0", NULL, NULL,
-	    av) == 1 && logged("lph0", "shown on a terminal alone") &&
+	/* The store first: reading the record moves its access time. */
+	if (ok && i == KEYS_PHRASE_WORDS && !store_one_time(store)) {
+		printf("\n    lph: the store not at its one time\n");
+		ok = 0;
+	}
+	ok = ok && i == KEYS_PHRASE_WORDS &&
+	    (sfd = open(store, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0;
+	ok = ok && keys_blob_name(master, KEYS_BLOB_PLACE, NULL, name) == 0 &&
+	    place_rec_load(sfd, name, master, &r) >= 0;
+	if (ok && (r.phrase < t0 || r.phrase > time(NULL))) {
+		printf("\n    lph: the time kept %lld, not of the run\n",
+		    (long long)r.phrase);
+		ok = 0;
+	}
+	/* A time no run would write: a run that wrongly does is seen. */
+	r.phrase = 1;
+	ok = ok && place_rec_store(sfd, name, master, &r) == 0 &&
+	    session_store_stamp(sfd) == 0;
+	ok = ok && run_log("lph0", NULL, NULL, av) == 1 &&
+	    logged("lph0", "shown on a terminal alone") &&
 	    !logged_quiet("lph0", first);
 	(void)snprintf(line, sizeof(line), "%s %s\n", users[0], "wrong");
 	puts_to(pf, line, 0600);
 	ok = ok && run_log("lph1", NULL, NULL, av) == 1 &&
 	    logged("lph1", "wrong username or password") &&
-	    !logged_quiet("lph1", first);
+	    !logged_quiet("lph1", first) &&
+	    place_rec_load(sfd, name, master, &r) >= 0 && r.phrase == 1;
+	if (sfd >= 0)
+		(void)close(sfd);
+	explicit_bzero(&r, sizeof(r));
 	explicit_bzero(w, sizeof(w));
 	explicit_bzero(got, sizeof(got));
 	return (ok ? 0 : -1);
@@ -4799,7 +4828,7 @@ open_legs(const char *espdev, const char *smnt, const char *store,
 	if (point_legs(espdev, store, pf, master, home, maps) != 0 ||
 	    root_point_legs(espdev, store, pf, smnt, master, roots[0]) != 0)
 		bad |= 1 << 8;
-	if (phrase_legs(espdev, pf, master) != 0)
+	if (phrase_legs(espdev, pf, store, master) != 0)
 		bad |= 1 << 11;
 	if ((rc = place_legs(espdev, pf, store, master, dmaster,
 	    roots[3])) == 1)

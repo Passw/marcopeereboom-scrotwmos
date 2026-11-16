@@ -300,7 +300,10 @@ monitor_keys_world_seal(int rootfd, int storefd,
 	memset(s, 0, sizeof(*s));
 	memset(ms->pt, 0, sizeof(ms->pt));
 	s->rec = *rec;
-	/* The settings and the Wi-Fi networks: the world's, not a place's. */
+	/*
+	 * The settings, the Wi-Fi networks and the phrase's time: the
+	 * world's, not a place's.
+	 */
 	if (monitor_keys_place(storefd, &ms->world) < 0 ||
 	    (c = file_whole(rootfd, KEYS_CONFIG_CONF_FILE, s->conf,
 	    sizeof(s->conf))) < 0 ||
@@ -315,6 +318,7 @@ monitor_keys_world_seal(int rootfd, int storefd,
 	memcpy(s->host, hb, (size_t)h);
 	s->rec.settings = ms->world.settings;
 	memcpy(s->rec.wifi, ms->world.wifi, sizeof(s->rec.wifi));
+	s->rec.phrase = ms->world.phrase;
 	s->conflen = (size_t)c;
 	s->hostlen = (size_t)h;
 	if ((n = keys_world_state_build(s, ms->pt + KEYS_WORLD_BODY_HDR,
