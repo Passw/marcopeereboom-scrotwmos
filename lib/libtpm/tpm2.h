@@ -29,7 +29,9 @@
  * The secret never crosses the bus in clear: seal and unseal each run in
  * a session salted to the storage key (ECDH, P-256), and the secret's
  * parameter is encrypted in it.  The salt's key is random, from the
- * caller's rng, never the TPM's.
+ * caller's rng (a process's keys_random, the stub's rng_buf), never the
+ * TPM's.  The ECDH's stack is wiped with libkeys' keys_stack_wipe: every
+ * reader links libkeys' keys.o.
  *
  * Every PCR is SHA-256's bank.  A PCR set is a mask, bit n PCR n.
  */
@@ -41,6 +43,7 @@
 
 #define TPM2_DIGEST_LEN		32		/* SHA-256 */
 #define TPM2_NAME_LEN		(2 + TPM2_DIGEST_LEN)	/* nameAlg, digest */
+#define TPM2_ECC_LEN		32		/* a P-256 coordinate */
 #define TPM2_PCRS		24
 #define TPM2_BUF_MAX		4096		/* a command, a response */
 #define TPM2_SECRET_MAX		128		/* a sealed secret */
@@ -77,9 +80,7 @@ typedef int	(*tpm2_xfer)(void *arg, const uint8_t *cmd, size_t clen,
  * n random bytes into buf, from the CPU or the firmware, never the TPM: a
  * TPM's answer crosses the bus the salt protects.  0, or -1.
  */
-typedef int	(*tpm2_rng)(uint8_t *buf, size_t n);
-/* A process's: the kernel's, getentropy(2) (tpm2_rng.c). */
-int	tpm2_rng_os(uint8_t *buf, size_t n);
+typedef int	(*tpm2_rng)(void *buf, size_t n);	/* keys_random's */
 
 struct tpm2 {
 	tpm2_xfer	 xfer;
@@ -133,6 +134,19 @@ void	tpm2_extend(uint8_t pcr[TPM2_DIGEST_LEN],
 /* The policy digest of PolicyPCR over mask holding vals. */
 void	tpm2_policy_pcr(uint32_t mask,
 	    const uint8_t vals[TPM2_PCRS][TPM2_DIGEST_LEN],
+	    uint8_t out[TPM2_DIGEST_LEN]);
+
+/*
+ * Part 1's KDFs (11.4.10), SHA-256, as the salted session uses them.
+ * KDFa: n bytes of HMAC(key, [i] || label || 0 || u || v || [n * 8]), i
+ * from 1.  KDFe: one block, H([1] || z || label || 0 || u || v), the ECC
+ * salt.
+ */
+void	tpm2_kdfa(const uint8_t *key, size_t klen, const char *label,
+	    const uint8_t *u, size_t ulen, const uint8_t *v, size_t vlen,
+	    uint8_t *out, size_t n);
+void	tpm2_kdfe(const uint8_t z[TPM2_ECC_LEN], const char *label,
+	    const uint8_t u[TPM2_ECC_LEN], const uint8_t v[TPM2_ECC_LEN],
 	    uint8_t out[TPM2_DIGEST_LEN]);
 
 /* The sealed object's file, and back; decode refuses what is not one. */

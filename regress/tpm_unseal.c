@@ -23,6 +23,7 @@
  * Static: the guest's root has no lib/libtpm.
  */
 
+#include "lib/libkeys/keys.h"
 #include "lib/libtpm/tpm2.h"
 
 #include <err.h>
@@ -65,7 +66,7 @@ main(int argc, char *argv[])
 	(void)close(fd);
 	if ((tfd = open("/dev/tpmrm0", O_RDWR | O_CLOEXEC)) == -1)
 		err(2, "/dev/tpmrm0");
-	tpm2_init(&t, xfer_fd, &tfd, tpm2_rng_os);
+	tpm2_init(&t, xfer_fd, &tfd, keys_random);
 	rc = tpm2_unseal(&t, &s, out, sizeof(out), &len);
 	explicit_bzero(out, sizeof(out));
 	printf("unseal=%s\n", rc == 0 ? "opened" : "refused");

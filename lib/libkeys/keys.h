@@ -141,6 +141,13 @@ struct keys_wrap {
 int	keys_random(void *buf, size_t len);
 
 /*
+ * Zero the stack a computation on a secret just ran on: the frames below
+ * the caller's, freed, still hold its words (keys.c; lib/libtpm's ECDH
+ * calls it too).
+ */
+void	keys_stack_wipe(void);
+
+/*
  * SHA-512 of n bytes, NaCl's crypto_hash: the image's digest, the key
  * number, the firmware's.  OpenBSD's words (lib/libsignify/sha512.c),
  * two and a half times TweetNaCl's bytes; the stub hashes the whole

@@ -616,7 +616,7 @@ int	tpm_unseal(EFI_BOOT_SERVICES *, const void *file, UINTN len,
  */
 void	rng_init(EFI_BOOT_SERVICES *);
 /* Hidden: tpm.c takes its address, which -fPIC reaches by the GOT else. */
-int	rng_buf(UINT8 *buf, UINTN n) __attribute__((visibility("hidden")));
+int	rng_buf(VOID *buf, UINTN n) __attribute__((visibility("hidden")));
 
 /* The Linux initrd hand-over (initrd.c). */
 int	initrd_foreign(EFI_BOOT_SERVICES *);

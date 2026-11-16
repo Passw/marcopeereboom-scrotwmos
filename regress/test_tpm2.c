@@ -34,6 +34,7 @@
  * outlives the process.
  */
 
+#include "lib/libkeys/keys.h"
 #include "lib/libtpm/tpm2.h"
 #include "tally.h"
 
@@ -77,6 +78,8 @@ hex(const char *s, uint8_t *out, size_t n)
 static const uint8_t	*watch;
 static size_t		 watchlen;
 static int		 seen;
+/* An Unseal's response with a byte of its outData changed, when set. */
+static int		 tamper;
 
 static int
 has(const uint8_t *b, size_t n)
@@ -105,12 +108,16 @@ xfer_fd(void *arg, const uint8_t *cmd, size_t clen, uint8_t *rsp,
 	*rlen = (size_t)n;
 	if (has(rsp, *rlen))
 		seen = 1;
+	/* Unseal (0x15e), answered: header, parameterSize, then outData. */
+	if (tamper && clen >= 10 && cmd[8] == 0x01 && cmd[9] == 0x5e &&
+	    *rlen > 16 && rsp[9] == 0)
+		rsp[16] ^= 1;
 	return (0);
 }
 
 /* An rng with nothing to give. */
 static int
-rng_none(uint8_t *b, size_t n)
+rng_none(void *b, size_t n)
 {
 	(void)b;
 	(void)n;
@@ -123,6 +130,7 @@ offline(void)
 	static uint8_t		vals[TPM2_PCRS][TPM2_DIGEST_LEN];
 	struct tpm2_sealed	s, d;
 	uint8_t			pcr[TPM2_DIGEST_LEN], want[TPM2_DIGEST_LEN];
+	uint8_t			want2[40];
 	uint8_t			buf[TPM2_SEALED_MAX + 1];
 	size_t			len;
 
@@ -133,6 +141,40 @@ offline(void)
 	    want, sizeof(want));
 	tally_check(memcmp(pcr, want, sizeof(want)) == 0,
 	    "extend: zero by zero is SHA-256 of 64 zero bytes");
+
+	/*
+	 * KDFa and KDFe, Part 1's formulas, computed apart with Python's
+	 * hmac and hashlib: two blocks cut to 40 bytes; a key longer than
+	 * HMAC's block, hashed first; KDFe's one block.
+	 */
+	{
+		uint8_t	key[70], u[32], v[32], z[32], out[40];
+		size_t	i;
+
+		for (i = 0; i < 32; i++)
+			key[i] = (uint8_t)i;
+		memset(u, 0xaa, 16);
+		memset(v, 0xbb, 16);
+		tpm2_kdfa(key, 32, "ATH", u, 16, v, 16, out, 40);
+		hex("f1f1d2068e2995307dc66156fb1419533c160f789d07d4bfa4c2ed"
+		    "78362b3e42b7e0bf4f53cee46e", want2, 40);
+		tally_check(memcmp(out, want2, 40) == 0,
+		    "kdfa: two blocks, 40 bytes, as computed apart");
+		memset(key, 0x0b, sizeof(key));
+		memset(u, 0xcc, sizeof(u));
+		tpm2_kdfa(key, sizeof(key), "XOR", u, sizeof(u), v, 0, out, 5);
+		hex("2632fa1b66", want2, 5);
+		tally_check(memcmp(out, want2, 5) == 0,
+		    "kdfa: a 70-byte key, hashed first, as computed apart");
+		memset(z, 0x11, sizeof(z));
+		memset(u, 0x22, sizeof(u));
+		memset(v, 0x33, sizeof(v));
+		tpm2_kdfe(z, "SECRET", u, v, out);
+		hex("99a86499d6542b6d5aaece21270df5f68372917b988146068ee79d"
+		    "aeebe28427", want2, 32);
+		tally_check(memcmp(out, want2, 32) == 0,
+		    "kdfe: the ECC salt's, as computed apart");
+	}
 
 	/* PolicyPCR over PCR 8 holding zero. */
 	tpm2_policy_pcr(1U << 8, vals, pcr);
@@ -250,7 +292,7 @@ with_tpm(const char *dev)
 
 	if ((fd = tpm_open(dev)) == -1)
 		err(1, "%s", dev);
-	tpm2_init(&t, xfer_fd, &fd, tpm2_rng_os);
+	tpm2_init(&t, xfer_fd, &fd, keys_random);
 
 	rc = tpm2_pcr_read(&t, (1U << TPM2_PCRS) - 1, vals);
 	tally_check(rc == 0, "pcr: all 24 read, rc 0x%x", t.rc);
@@ -292,6 +334,15 @@ with_tpm(const char *dev)
 	    "unseal: another storage key than the pinned, refused");
 	none_left(fd, "a refused key");
 
+	/* A response not the TPM's: its HMAC does not hold, refused. */
+	tamper = 1;
+	memset(out, 0xa5, sizeof(out));
+	rc = tpm2_unseal(&t, &d, out, sizeof(out), &len);
+	tamper = 0;
+	tally_check(rc != 0 && t.rc == 0 && len == 0 && out[0] == 0,
+	    "unseal: a response byte changed, its HMAC refused");
+	none_left(fd, "a refused response");
+
 	/* No random bytes: no salt, nothing sealed or unsealed. */
 	t.rng = rng_none;
 	rc = tpm2_seal(&t, PCR_SET, vals, secret, sizeof(secret), &v1);
@@ -300,7 +351,7 @@ with_tpm(const char *dev)
 	rc = tpm2_unseal(&t, &d, out, sizeof(out), &len);
 	tally_check(rc != 0 && len == 0, "unseal: no random bytes, refused");
 	none_left(fd, "an unseal with no random bytes");
-	t.rng = tpm2_rng_os;
+	t.rng = keys_random;
 
 	memcpy(bad, vals, sizeof(bad));
 	bad[8][0] ^= 1;
@@ -332,7 +383,7 @@ main(void)
 
 	(void)signal(SIGALRM, fatal_handler);
 	(void)alarm(WATCHDOG_S);
-	tally_plan(11 + 21);
+	tally_plan(14 + 23);
 	offline();
 	if (dev == NULL || *dev == '\0')
 		tally_skip_note(12, "no TPM2_DEV: no TPM to test against");

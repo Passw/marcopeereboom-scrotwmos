@@ -45,6 +45,7 @@
 #include "lib/libtpm/tpm2.h"
 #include "lib/libtpm/VENDOR/uECC.h"
 #include "lib/libdigest/sha256.h"
+#include "lib/libkeys/keys.h"
 
 #include <string.h>
 
@@ -79,7 +80,7 @@
 #define SA_DECRYPT		0x20	/* the command's first parameter */
 #define SA_ENCRYPT		0x40	/* the response's first parameter */
 
-#define P256_LEN		32	/* a coordinate, a scalar */
+#define P256_LEN		TPM2_ECC_LEN
 #define NONCE_LEN		TPM2_DIGEST_LEN
 
 /* TPMA_OBJECT */
@@ -300,7 +301,8 @@ hmac_init(struct hmac *h, const uint8_t *key, size_t klen)
 static void
 hmac_update(struct hmac *h, const void *d, size_t n)
 {
-	sha256_update(&h->in, d, n);
+	if (n > 0)
+		sha256_update(&h->in, d, n);
 }
 
 static void
@@ -315,13 +317,10 @@ hmac_final(struct hmac *h, uint8_t out[TPM2_DIGEST_LEN])
 	explicit_bzero(h, sizeof(*h));
 }
 
-/*
- * KDFa (Part 1, 11.4.10.2), SHA-256: n bytes of HMAC(key, [i] || label ||
- * 0 || u || v || [n * 8]), i from 1.
- */
-static void
-kdfa(const uint8_t *key, size_t klen, const char *label, const uint8_t *u,
-    size_t ulen, const uint8_t *v, size_t vlen, uint8_t *out, size_t n)
+void
+tpm2_kdfa(const uint8_t *key, size_t klen, const char *label,
+    const uint8_t *u, size_t ulen, const uint8_t *v, size_t vlen, uint8_t *out,
+    size_t n)
 {
 	struct hmac	h;
 	uint8_t		ctr[4], bits[4], d[TPM2_DIGEST_LEN];
@@ -346,13 +345,10 @@ kdfa(const uint8_t *key, size_t klen, const char *label, const uint8_t *u,
 	explicit_bzero(d, sizeof(d));
 }
 
-/*
- * KDFe (Part 1, 11.4.10.3), SHA-256, one block: H([1] || z || label || 0 ||
- * u || v), the ECC salt.
- */
-static void
-kdfe(const uint8_t z[P256_LEN], const char *label, const uint8_t u[P256_LEN],
-    const uint8_t v[P256_LEN], uint8_t out[TPM2_DIGEST_LEN])
+void
+tpm2_kdfe(const uint8_t z[TPM2_ECC_LEN], const char *label,
+    const uint8_t u[TPM2_ECC_LEN], const uint8_t v[TPM2_ECC_LEN],
+    uint8_t out[TPM2_DIGEST_LEN])
 {
 	struct sha256_ctx	c;
 	uint8_t			ctr[4];
@@ -390,7 +386,7 @@ sess_xor(const struct sess *s, const uint8_t *newer, size_t nlen,
 
 	if (n > sizeof(mask))
 		return (-1);
-	kdfa(s->key, sizeof(s->key), "XOR", newer, nlen, older, olen, mask,
+	tpm2_kdfa(s->key, sizeof(s->key), "XOR", newer, nlen, older, olen, mask,
 	    n);
 	for (i = 0; i < n; i++)
 		b[i] ^= mask[i];
@@ -619,7 +615,7 @@ sess_start(struct tpm2 *t, const struct srk *k, uint8_t type,
 	    uECC_make_key(q, d, uECC_secp256r1()) != 1 ||
 	    uECC_shared_secret(kq, d, z, uECC_secp256r1()) != 1)
 		goto out;
-	kdfe(z, "SECRET", q, k->x, salt);
+	tpm2_kdfe(z, "SECRET", q, k->x, salt);
 
 	cmd_begin(t, &w, ST_NO_SESSIONS, CC_START_AUTH_SESSION);
 	put32(&w, k->h);		/* tpmKey: the salt's */
@@ -641,13 +637,14 @@ sess_start(struct tpm2 *t, const struct srk *k, uint8_t type,
 		goto out;
 	}
 	memcpy(s->tpm, n, s->tpmlen);
-	kdfa(salt, sizeof(salt), "ATH", s->tpm, s->tpmlen, s->caller,
+	tpm2_kdfa(salt, sizeof(salt), "ATH", s->tpm, s->tpmlen, s->caller,
 	    sizeof(s->caller), s->key, sizeof(s->key));
 	rv = 0;
 out:
 	explicit_bzero(d, sizeof(d));
 	explicit_bzero(z, sizeof(z));
 	explicit_bzero(salt, sizeof(salt));
+	keys_stack_wipe();		/* micro-ecc's frames: d, the point */
 	if (rv != 0)
 		explicit_bzero(s, sizeof(*s));
 	return (rv);

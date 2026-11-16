@@ -44,7 +44,11 @@ cpuid(UINT32 leaf, UINT32 r[4])
 	    "=d"(r[3]) : "a"(leaf), "c"(0));
 }
 
-/* 8 bytes of RDSEED (seed) or RDRAND: 0, or -1 when it stays busy. */
+/*
+ * 8 bytes of RDSEED (seed) or RDRAND: 0, or -1 when it stays busy.  A word
+ * of all ones is no word: a known failure of some CPUs (AMD's RDRAND after
+ * a resume) gives it with the carry set, every time.
+ */
 static int
 cpu_word(int seed, UINT64 *v)
 {
@@ -58,7 +62,7 @@ cpu_word(int seed, UINT64 *v)
 		else
 			__asm__ volatile ("rdrand %0; setc %1" : "=r"(*v),
 			    "=qm"(ok));
-		if (ok)
+		if (ok && *v != ~(UINT64)0)
 			return (0);
 	}
 	return (-1);
@@ -73,9 +77,13 @@ cpu_bytes(UINT8 *b, UINTN n)
 	UINTN	i;
 	int	seed;
 
+	seed = 0;
 	cpuid(0, r);
-	seed = r[0] >= 7 && (cpuid(7, r), (r[1] & (1U << 18)) != 0);
-	cpuid(1, r);
+	if (r[0] >= 7) {
+		cpuid(7, r);
+		seed = (r[1] & (1U << 18)) != 0;	/* RDSEED */
+	}
+	cpuid(1, r);			/* ecx bit 30: RDRAND */
 	if (!seed && (r[2] & (1U << 30)) == 0)
 		return (-1);
 	for (i = 0; i < n; i += sizeof(v)) {
@@ -106,8 +114,9 @@ fw_bytes(UINT8 *b, UINTN n)
 }
 
 int
-rng_buf(UINT8 *buf, UINTN n)
+rng_buf(VOID *out, UINTN n)
 {
+	UINT8			*buf = out;
 	struct sha256_ctx	c;
 	UINT8			cpu[RNG_POOL], fw[RNG_POOL], seed[SHA256_LEN];
 	UINT8			blk[SHA256_LEN], num[4];

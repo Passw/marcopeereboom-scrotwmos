@@ -556,7 +556,7 @@ tpm_seal(const char *esp)
 		warn("preboot tpm: %s", TPM_DEV);
 		goto out;
 	}
-	tpm2_init(&t, xfer, &tfd, tpm2_rng_os);
+	tpm2_init(&t, xfer, &tfd, keys_random);
 	if (tpm2_pcr_read(&t, (1U << 4) | (1U << 7), now) != 0) {
 		warnx("preboot tpm: the PCRs not read (rc 0x%x)", t.rc);
 		goto out;
