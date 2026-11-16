@@ -762,7 +762,7 @@ endef
 # into a stage of its own (DESTDIR), which is listed in
 # $(OUT)/<name>.files beside the stamp and then copied into the prefix:
 # two libraries installing at once each list their own files alone.  The
-# stamp stands only while all of them are there (scripts/prefix-gone.sh).
+# stamp stands only while all of them are there (mk/prefix.mk).
 # This text is part of every stamp: a change to it rebuilds the stack.
 define LIB_BUILD
 	rm -f $@
@@ -881,6 +881,10 @@ define LIB_BUILD
 	@[ -s $(OUT)/$(NAME).files.new ] || \
 	    { echo "agent: $(NAME): its install put nothing in the" \
 	    "prefix" >&2; exit 1; }
+	@! grep -q '[[:space:]*?[%]' $(OUT)/$(NAME).files.new || \
+	    { echo "agent: $(NAME): a file it installed has a space, a" \
+	    "glob character or a % in its name, which its list cannot" \
+	    "hold" >&2; exit 1; }
 	cp -PR $(STAGE)$(PREFIX)/. $(PREFIX)/
 	rm -rf $(STAGE)
 	mv $(OUT)/$(NAME).files.new $(OUT)/$(NAME).files
@@ -944,7 +948,8 @@ $(foreach n,$(NAMES),$(eval $(call lib_stamp,$(n))))
 
 # A library whose stamp stands while what it installed is gone from the
 # prefix builds again, and the ones built against it with it.
-GONE := $(shell sh $(TOP)/scripts/prefix-gone.sh $(OUT) $(NAMES))
+include $(TOP)/mk/prefix.mk
+GONE := $(call prefix_gone,$(OUT),$(NAMES))
 $(foreach n,$(GONE),$(eval $(OUT)/$(n).stamp: agent-gone))
 agent-gone:
 

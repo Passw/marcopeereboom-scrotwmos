@@ -4452,7 +4452,7 @@ f9_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len, bool real)
 }
 
 /*
- * About, line i (0..4): the version (scripts/version.sh), the commit's
+ * About, line i (0..4): the version (mk/version.mk), the commit's
  * date, the kernel, the world's name (outside words, escaped when drawn),
  * the BIOS and the microcode (FW_STATUS, read as F1 opens).  F1's
  * About ("about goes in help").

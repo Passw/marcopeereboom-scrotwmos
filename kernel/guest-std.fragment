@@ -31,7 +31,7 @@ CONFIG_VIRTIO_BLK=y
 # generously hands back RAM it is not using, and the host discards it, so
 # the VMM's RSS follows what the guest actually uses.  PAGE_REPORTING is
 # the guest side of vmm/virtio_balloon.c; BALLOON_COMPACTION is a hidden
-# symbol VIRTIO_BALLOON selects, so it is not named here (kconfig-check.sh
+# symbol VIRTIO_BALLOON selects, so it is not named here (kconfig_check
 # fails a fragment line kconfig does not write back).  CONFIG_MIGRATION
 # is already on in the base config.
 CONFIG_VIRTIO_BALLOON=y
@@ -214,7 +214,7 @@ CONFIG_DEBUG_WX=y
 # They are exploitation primitives useful to an attacker turning a
 # kernel-memory bug into code execution; remove them, at no functional
 # loss.  Off, like the desktop drivers above with no device behind them.
-# kconfig-check.sh fails a fragment line kconfig does not write back, so a
+# kconfig_check fails a fragment line kconfig does not write back, so a
 # selector reintroducing either is caught by name at build time.
 # CONFIG_KPROBES is not set
 # CONFIG_FTRACE is not set

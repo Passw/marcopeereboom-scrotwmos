@@ -337,15 +337,15 @@ printf '%s\n' lib/libgone.a > "$PG/gone.files"
 : > "$PG/kept.stamp"
 : > "$PG/gone.stamp"
 : > "$PG/old.stamp"
-_gone=$(sh "$ROOT/scripts/prefix-gone.sh" "$PG" kept gone old none \
-    2> "$WORK/gone.err" | tr '\n' ' ')
+_gone=$(make -s --no-print-directory -f "$ROOT/mk/prefix.mk" prefix-gone \
+    OUT="$PG" NAMES="kept gone old none" 2> "$WORK/gone.err" | tr '\n' ' ')
 if [ "$_gone" = "gone old " ] &&
     grep -q 'gone: 1 of the files .*(lib/libgone.a first)' "$WORK/gone.err"
 then
 	pass "a library whose files left the prefix builds again"
 else
 	echo "    named: $_gone" && sed 's/^/    /' "$WORK/gone.err"
-	fail "prefix-gone.sh did not name the libraries whose files left"
+	fail "prefix_gone did not name the libraries whose files left"
 fi
 
 # Two trees in one root: each builds in a directory of its own there,
@@ -419,7 +419,7 @@ fi
 # in the musl root): no interpreter and no DT_NEEDED; it runs from a
 # root that holds it alone and /dev/null, no loader and no library; and the
 # plan suite passes on it, the byol password's $6$ hash musl's crypt(3).
-# Its device table is the host kernel's build (FWMAP_REQUIRE).
+# Its device table is the host kernel's build, which it must have.
 STOOL=$(mkvar SWMTOOL_STATIC)
 if [ ! -s "$OUT/obj/host/modules.builtin.modinfo" ]; then
 	skip_note "no host kernel build for swmtool's table (make kernel-host)" 4
@@ -466,14 +466,13 @@ fi
 
 # ── The Mesa for a guest (doc/design-vm-guest-gpu.md) ────────────────
 
-# What each binary links, scripts/mesa-links.sh, the check the build
+# What each binary links, mk/mesa-links.mk, the check the build
 # runs on swm-wl, vmm-gfx and the agent: each refusal on a binary built
 # to break it, beside one built to pass, so a refusal is not a check
 # that refuses everything.  zink's archive and the Venus driver's are
 # small ones of the same shape: zink's names, and the Vulkan dispatch
 # tables zink compiles in as every Vulkan driver does; the Venus
 # driver's vn_ names.
-LINKS="$ROOT/scripts/mesa-links.sh"
 mkdir -p "$WORK/mesa"
 cat > "$WORK/mesa/zink.c" <<-EOF
 	const int swm_zink = 1;
@@ -488,7 +487,12 @@ for a in zink venus; do
 	cc -c -o "$WORK/mesa/$a.o" "$WORK/mesa/$a.c" &&
 	    ar rcs "$WORK/mesa/lib$a.a" "$WORK/mesa/$a.o" || _ar=1
 done
-ZA="-z $WORK/mesa/libzink.a -v $WORK/mesa/libvenus.a"
+# links <role> <binary>: the check run alone on it.
+links() {
+	make -s --no-print-directory -f "$ROOT/mk/mesa-links.mk" \
+	    mesa-links-check ROLE="$1" BIN="$WORK/mesa/$2" \
+	    ZINK="$WORK/mesa/libzink.a" VENUS="$WORK/mesa/libvenus.a"
+}
 
 # mesa_bin <name> <definitions ...>: a binary with main and each name
 # defined; "str:text" puts text in its data.
@@ -510,7 +514,7 @@ mesa_bin() {
 # links_ok <role> <binary> <what>; links_refused <role> <binary> <words>
 # <what>: the check passes, or refuses with words in its line.
 links_ok() {
-	if sh "$LINKS" $ZA "$1" "$WORK/mesa/$2" > "$WORK/mesa/$2.out" 2>&1; then
+	if links "$1" "$2" > "$WORK/mesa/$2.out" 2>&1; then
 		pass "$3"
 	else
 		sed 's/^/    /' "$WORK/mesa/$2.out"
@@ -518,8 +522,8 @@ links_ok() {
 	fi
 }
 links_refused() {
-	if sh "$LINKS" $ZA "$1" "$WORK/mesa/$2" > "$WORK/mesa/$2.out" 2>&1; then
-		fail "$4" "mesa-links.sh passed it"
+	if links "$1" "$2" > "$WORK/mesa/$2.out" 2>&1; then
+		fail "$4" "the link check passed it"
 	elif grep -qF -- "$3" "$WORK/mesa/$2.out"; then
 		pass "$4"
 	else
@@ -1690,7 +1694,7 @@ else
 	fi
 	mkdir -p "$WORK/t/mk" "$WORK/t/bin/swm-wl" "$WORK/t/doc" &&
 	    cp "$ROOT/mk/agent.mk" "$ROOT/mk/cc.mk" "$ROOT/mk/jobs.mk" \
-	    "$WORK/t/mk/" &&
+	    "$ROOT/mk/prefix.mk" "$WORK/t/mk/" &&
 	    cp "$ROOT/doc/design-vmm-gfx.md" "$WORK/t/doc/" &&
 	    (cd "$ROOT/bin/swm-wl" && cp upstream mesa.patch \
 	    virglrenderer.audit nctx-mesa.shaders "$WORK/t/bin/swm-wl/") &&

@@ -1,7 +1,7 @@
 # The gfx VM (doc/design-gfx-vm.md, decision 24): guest-std
 # (guest-std.fragment, merged first) with the controllers its agent's
 # jails need, and less what the gfx VM never uses.  A symbol stated here
-# wins over guest-std's (kconfig-check.sh checks this line, not
+# wins over guest-std's (kconfig_check checks this line, not
 # guest-std's).  Its initramfs is guest-std's, the agent as /init, which
 # the gfx VM's VMM tells its role (swm_gfx=trunk, -W only).  It runs one
 # vmm-gfx a client, each in a jail and a cgroup PID 1 makes at the

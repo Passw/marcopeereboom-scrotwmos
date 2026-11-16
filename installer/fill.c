@@ -2040,7 +2040,7 @@ fill_byol_keyboard(int rootfd, char *buf, size_t cap)
 }
 
 /*
- * Two VERSIONs ("<release>[+g<commit>] <YYYY-MM-DD>", scripts/version.sh)
+ * Two VERSIONs ("<release>[+g<commit>] <YYYY-MM-DD>", mk/version.mk)
  * ordered: the release (release/VERSION) by its numbers, then the
  * commit's date.  The commit itself has no order: one day's two builds
  * are the same age.  <0, 0, >0 as strcmp.

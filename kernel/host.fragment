@@ -289,7 +289,7 @@ CONFIG_USER_NS=y
 
 # Attack-surface trims (carried from guest-std) -- each an exploitation
 # primitive or a driver with no device behind it on the dom0, removed at no
-# functional loss.  kconfig-check.sh fails a fragment line kconfig does not write
+# functional loss.  kconfig_check fails a fragment line kconfig does not write
 # back, so a selector reintroducing one is caught by name at build time.
 # CONFIG_KEXEC is not set
 # CONFIG_KEXEC_FILE is not set

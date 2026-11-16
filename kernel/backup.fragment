@@ -1,7 +1,7 @@
 # The backup VM (doc/design-timemachine-place.md, "The backup VM"):
 # guest-std (guest-std.fragment, merged first) with the file systems a
 # backup place may have, less what the backup does not need.  A symbol
-# stated here wins over guest-std's (kconfig-check.sh checks this line,
+# stated here wins over guest-std's (kconfig_check checks this line,
 # not guest-std's).  Its initramfs is one program, the static swm-backup
 # as /init: no agent, no shell.  It mounts the place, a file system
 # someone else made, so its parsers run here and never in dom0.

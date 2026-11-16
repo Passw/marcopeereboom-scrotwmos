@@ -1,6 +1,6 @@
 # The screen VM (doc/design-gfx-all-vm.md, "The screen VM"):
 # guest-std (guest-std.fragment, merged first) less what the screen does
-# not need.  A symbol stated here wins over guest-std's (kconfig-check.sh
+# not need.  A symbol stated here wins over guest-std's (kconfig_check
 # checks this line, not guest-std's).  Its initramfs is one program, the
 # static swm-screen as /init: no agent, no shell.  Its devices are two:
 # virtio-gpu on native context, and the console port that carries its

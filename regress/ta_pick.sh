@@ -59,7 +59,6 @@ lib/*/Makefile			all
 mk/*				all
 Makefile			all
 scripts/appliance/read-boot-log.sh	install
-scripts/mkfwmap.sh		byol cli install
 kernel/*			byol cli install
 bin/swm-backup/*		install
 '

@@ -225,7 +225,7 @@ case $_k in *.*.*) ;; *) _k=$_k.0 ;; esac
 # it reset.  The guest kernels have no kexec at all: guest-std's
 # fragment says so, netvm's is merged over it and must not turn it back
 # on, and the build checks each .config against them
-# (scripts/kconfig-check.sh).  A guest that gains kexec gets the reset
+# (mk/kconfig.mk).  A guest that gains kexec gets the reset
 # the patch keeps for it; this says it has none to need.
 _g="$ROOT/kernel/guest-std.fragment"
 if grep -qx '# CONFIG_KEXEC is not set' "$_g" &&

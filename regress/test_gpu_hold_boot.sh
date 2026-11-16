@@ -17,7 +17,7 @@
 #
 # test_gpu_hold_boot.sh -- the GPUs at boot on the host kernel's config,
 # in qemu (make check-gpu-hold).  The host config (config.base,
-# host.fragment, host.fragment.x86_64, read back by kconfig-check.sh)
+# host.fragment, host.fragment.x86_64, read back by kconfig_check)
 # with regress/gpu_hold_init.c as its only program (device_gpu_hold, the
 # monitor's pass, linked from libsession), booted five ways:
 #
@@ -99,8 +99,9 @@ cp "$TREE/kernel/config.base.x86_64" "$OUT/obj/.config"
     "$OUT/obj/.config" "$TREE/kernel/host.fragment" \
     "$TREE/kernel/host.fragment.x86_64" "$OUT/local.fragment" >/dev/null)
 make -C "$KSRC" O="$OUT/obj" ARCH=x86_64 olddefconfig >/dev/null
-(cd "$TREE" && sh scripts/kconfig-check.sh "$OUT/obj/.config" \
-    kernel/host.fragment kernel/host.fragment.x86_64)
+(cd "$TREE" && make -s --no-print-directory -f mk/kconfig.mk kconfig-check \
+    CONFIG="$OUT/obj/.config" \
+    FRAGS="kernel/host.fragment kernel/host.fragment.x86_64")
 make -C "$KSRC" O="$OUT/obj" ARCH=x86_64 -j"$(nproc)" bzImage \
     > "$OUT/build.log" 2>&1 || { tail -20 "$OUT/build.log"; exit 1; }
 KERNEL=$OUT/obj/arch/x86/boot/bzImage

@@ -20,7 +20,7 @@
 # legs).  The outer VM (L1) is QEMU q35 with an emulated
 # Intel IOMMU, interrupt remapping on, and our host kernel's config
 # (config.base, host.fragment, host.fragment.x86_64, read back by
-# kconfig-check.sh), its /init regress/vfio_init.c, the root harness: it
+# kconfig_check), its /init regress/vfio_init.c, the root harness: it
 # binds an emulated device, or a slot's functions, behind a PCIe root
 # port to vfio-pci, writes reset_method, sets RLIMIT_MEMLOCK, opens the
 # files, and runs swm-vmm as a user with -C, -V and -A; the inner guest
@@ -119,12 +119,10 @@ kbuild() {
 	(cd "$KSRC" && ./scripts/kconfig/merge_config.sh -m -O "$_obj" \
 	    "$_obj/.config" "$@" "$_obj/local.fragment" > /dev/null)
 	make -C "$KSRC" O="$_obj" ARCH=x86_64 olddefconfig > /dev/null
-	if [ "$_over" = - ]; then
-		(cd "$ROOT" && sh scripts/kconfig-check.sh "$_obj/.config" "$@")
-	else
-		(cd "$ROOT" && sh scripts/kconfig-check.sh -o "$_over" \
-		    "$_obj/.config" "$@")
-	fi || { echo "FAIL: the config in $_obj"; exit 1; }
+	[ "$_over" != - ] || _over=
+	(cd "$ROOT" && make -s --no-print-directory -f mk/kconfig.mk \
+	    kconfig-check CONFIG="$_obj/.config" FRAGS="$*" OVERLAY="$_over") ||
+	    { echo "FAIL: the config in $_obj"; exit 1; }
 	make -C "$KSRC" O="$_obj" ARCH=x86_64 -j"$(nproc)" bzImage \
 	    > "$_obj/build.log" 2>&1 || { tail -20 "$_obj/build.log"; exit 1; }
 }

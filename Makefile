@@ -24,6 +24,13 @@ ROOTFS ?= $(HOME)/scrotwmos-root
 
 all: libcompat libswm libbus libsession libkeys swm-x11 swm-wl swm-web scrotwmd scrotwmctl swmtool
 
+# The build's version, $(VERSION_FILE).
+include $(CURDIR)/mk/version.mk
+# The dom0's three programs and nothing else, dom0_payload_check.
+include $(CURDIR)/mk/dom0-payload.mk
+# A kernel's .config read back against its fragments, kconfig_check.
+include $(CURDIR)/mk/kconfig.mk
+
 # Each directory's own make, as the file it makes: the sub-make decides
 # what in its directory is out of date and writes the file only when its
 # bytes change (if_changed, mk/cc.mk), so the file is the edge the rest
@@ -69,8 +76,9 @@ $(LIBKEYS_A): FORCE
 	cd lib/libkeys && $(MAKE) BUILDDIR=$(BUILDDIR)
 libkeys: $(LIBKEYS_A)
 
-$(X11_BIN): $(LIBSWM_A) $(LIBCOMPAT_A) $(LIBSWMHACK_SO) FORCE
-	cd bin/swm-x11 && $(MAKE) BUILDDIR=$(BUILDDIR)
+$(X11_BIN): $(LIBSWM_A) $(LIBCOMPAT_A) $(LIBSWMHACK_SO) $(VERSION_FILE) FORCE
+	cd bin/swm-x11 && $(MAKE) BUILDDIR=$(BUILDDIR) \
+	    VERSION_FILE=$(VERSION_FILE)
 swm-x11: $(X11_BIN)
 
 # spectrwm's preload library: what swm-x11 spawns opens on its workspace.
@@ -83,8 +91,9 @@ $(WEB_BIN): $(LIBSWM_A) $(LIBCOMPAT_A) FORCE
 swm-web: $(WEB_BIN)
 
 $(WL_BIN): $(LIBSWM_A) $(LIBBUS_A) $(LIBSESSION_A) $(LIBKEYS_A) \
-    $(LIBCOMPAT_A) FORCE
-	cd bin/swm-wl && $(MAKE) BUILDDIR=$(BUILDDIR)
+    $(LIBCOMPAT_A) $(VERSION_FILE) FORCE
+	cd bin/swm-wl && $(MAKE) BUILDDIR=$(BUILDDIR) \
+	    VERSION_FILE=$(VERSION_FILE)
 swm-wl: $(WL_BIN)
 
 $(SCROTWMD_BIN): $(LIBBUS_A) $(LIBCOMPAT_A) FORCE
@@ -219,8 +228,9 @@ agent: $(BUILDDIR)/agent/scrotwmd
 # source pinned in kernel/upstream, fetched once and held to its sha256;
 # a build tree per flavor (KOBJ/<flavor>), so building one never undoes
 # another; its config, the base and the fragments merged and read back
-# (kconfig-check.sh), remade only when their content changes; the image,
-# by kbuild's own make, which redoes only what changed; the blob, copied
+# (kconfig_check, mk/kconfig.mk), remade only when their content
+# changes; the image, by kbuild's own make, which redoes only what
+# changed; the blob, copied
 # only when its bytes change, its signature, and its line in the signed
 # index (newest first, every earlier entry kept), checked as the launcher
 # will (kernel-verify.sh).  A step that fails leaves its target unmade,
@@ -300,7 +310,7 @@ KDONE = $(KOUT)/.indexed-$(1)
 # link.
 kcache_key = $(shell { printf '%s %s\n' $(KSRCKEY) $(KARCH); cat $(KBASE) \
 	$(call kfrag,$(1)) $(call karch,$(1)) $(call kover,$(1)) \
-	scripts/kconfig-check.sh; gcc --version; ld --version; } 2>/dev/null | \
+	mk/kconfig.mk; gcc --version; ld --version; } 2>/dev/null | \
 	sha256sum | cut -c1-16)
 kcache_obj = $(KCACHE)/obj/$(1)-$(call kcache_key,$(1))
 
@@ -644,7 +654,7 @@ kernel-lists:
 # xkb tree ships; mkkeymap links the host's libxkbcommon.  An empty
 # resolv.conf for the dom0's DHCP client to fill.  The compositor's
 # identity, PID 1's mount points, kvm the group /dev/kvm gets; /init the
-# static compositor.  Held to the dom0's three programs (dom0-payload.sh)
+# static compositor.  Held to the dom0's three programs (mk/dom0-payload.mk)
 # as it will be packed.  Remade when the package or the layout changes.
 cmd_mkkeymap = mkdir -p $(@D) && $(CC) $(TREE_LEVEL) $(TREE_CFLAGS) -o $@ $< \
 	$$(pkg-config --cflags --libs xkbcommon) || \
@@ -673,10 +683,10 @@ $(KOBJ)/%/inputs: kernel-inputs
 	    echo "kernel: $* from $(call kcache_obj,$*)"; }
 	@mkdir -p $(@D)
 	@{ cat $(KBASE) $(call kfrag,$*) $(call karch,$*) $(call kover,$*) \
-	    scripts/kconfig-check.sh; printf 'CONFIG_INITRAMFS_SOURCE="$(call kisrc,$*)"\nCONFIG_INITRAMFS_ROOT_UID=$(call kiuid,$*)\nCONFIG_INITRAMFS_ROOT_GID=$(call kigid,$*)\n'; \
+	    mk/kconfig.mk; printf 'CONFIG_INITRAMFS_SOURCE="$(call kisrc,$*)"\nCONFIG_INITRAMFS_ROOT_UID=$(call kiuid,$*)\nCONFIG_INITRAMFS_ROOT_GID=$(call kigid,$*)\n'; \
 	    } | sha256sum | cmp -s - $@ 2>/dev/null || \
 	    { cat $(KBASE) $(call kfrag,$*) $(call karch,$*) $(call kover,$*) \
-	    scripts/kconfig-check.sh; printf 'CONFIG_INITRAMFS_SOURCE="$(call kisrc,$*)"\nCONFIG_INITRAMFS_ROOT_UID=$(call kiuid,$*)\nCONFIG_INITRAMFS_ROOT_GID=$(call kigid,$*)\n'; \
+	    mk/kconfig.mk; printf 'CONFIG_INITRAMFS_SOURCE="$(call kisrc,$*)"\nCONFIG_INITRAMFS_ROOT_UID=$(call kiuid,$*)\nCONFIG_INITRAMFS_ROOT_GID=$(call kigid,$*)\n'; \
 	    } | sha256sum > $@
 kernel-inputs:
 
@@ -706,8 +716,8 @@ $(KOBJ)/%/.config: $(KOBJ)/%/inputs $(KSRC)/Makefile | $(KBASE)
 	    sed -n 's/^CONFIG_\([A-Z0-9_]*\)=m$$/\1/p'); do \
 	        $(KSRC)/scripts/config --file $@ --module $$s || exit 1; done && \
 	    make -C $(KSRC) O=$(@D) ARCH=$(KARCH) olddefconfig >/dev/null; fi
-	sh scripts/kconfig-check.sh $(if $(call kover,$*),-o $(call kover,$*)) \
-	    $@ $(call kfrag,$*) $(call karch,$*) || { rm -f $@; exit 1; }
+	$(call kconfig_check,$@,$(call kfrag,$*) $(call karch,$*), \
+	    $(call kover,$*)) || { rm -f $@; exit 1; }
 
 # The image: kbuild when its config or its initramfs changed, the only
 # inputs that can, as the source is KCACHE's tree by its pin and never
@@ -982,7 +992,7 @@ nest_config = mkdir -p $(1) && \
 	(cd $(KSRC) && ./scripts/kconfig/merge_config.sh -m -O $(1) \
 	    $(1)/.config $(abspath $(4)) $(1)/local.fragment > /dev/null) && \
 	make -C $(KSRC) O=$(1) ARCH=x86_64 olddefconfig > /dev/null && \
-	{ sh scripts/kconfig-check.sh $(if $(2),-o $(2)) $(1)/.config $(4) || \
+	{ $(call kconfig_check,$(1)/.config,$(4),$(2)) || \
 	    { rm -f $(1)/.config; exit 1; }; }
 # nest_image <obj>: kbuild, which finds nothing to do when nothing changed.
 nest_image = env $(KBUILD_ENV) make -C $(KSRC) O=$(1) ARCH=x86_64 \
@@ -990,7 +1000,7 @@ nest_image = env $(KBUILD_ENV) make -C $(KSRC) O=$(1) ARCH=x86_64 \
 	{ tail -20 $(1)/build.log >&2; echo "nested: build failed (full" \
 	"log: $(1)/build.log)" >&2; exit 1; }
 $(NEST)/l1/.config: $(NEST_BASE) $(NEST_L1_FRAGS) regress/nested-l1.fragment \
-    scripts/kconfig-check.sh $(KSRC)/Makefile
+    mk/kconfig.mk $(KSRC)/Makefile
 	$(call nest_config,$(@D),regress/nested-l1.fragment,,$(NEST_L1_FRAGS))
 $(NEST_L1): $(NEST)/l1/.config kernel-image
 	@echo "nested: L1's kernel"
@@ -1001,7 +1011,7 @@ $(NEST)/l2.list: kernel-lists
 	@mkdir -p $(@D)
 	@printf '$(call klist,$(L2_IDLE))' | cmp -s - $@ 2>/dev/null || \
 	    printf '$(call klist,$(L2_IDLE))' > $@
-$(NEST)/l2/.config: $(NEST_BASE) $(NEST_L2_FRAGS) scripts/kconfig-check.sh \
+$(NEST)/l2/.config: $(NEST_BASE) $(NEST_L2_FRAGS) mk/kconfig.mk \
     $(KSRC)/Makefile
 	$(call nest_config,$(@D),,$(NEST)/l2.list,$(NEST_L2_FRAGS))
 # Always kbuild, which finds nothing to do when l2_idle is the same.
@@ -1442,16 +1452,17 @@ musl-root-mirror: | $(MUSL_ROOT_DONE)
 # resolver, or no name resolves there.  It keeps a stamp per library and
 # rebuilds only what changed; this one says it ran to its end.
 # A library whose files are gone from the prefix, its stamp standing,
-# builds again (scripts/prefix-gone.sh); this stamp is made again then,
+# builds again (mk/prefix.mk); this stamp is made again then,
 # or mk/agent.mk would not run to see it.  Read from the host: the
 # stamps and the lists of what each library installed are the root's.
 # The CLC packages' pkgvers are read from the root's database here
 # (clc_pkgver).
 MUSL_AGENT = make -f mk/agent.mk BUILDDIR=$(MUSL_PBD) DL=/dl \
 	CLC_PKGVER=$(call clc_pkgver,$(MUSLROOT))
-MUSL_PREFIX_GONE := $(if $(wildcard $(MUSL_PREFIX_DONE)),$(shell sh \
-	scripts/prefix-gone.sh $(MUSLPREFIX) $(shell awk \
-	'$$1 ~ /^[a-z]/ { print $$1 }' bin/swm-wl/upstream)))
+include $(CURDIR)/mk/prefix.mk
+MUSL_PREFIX_GONE := $(strip $(if $(wildcard $(MUSL_PREFIX_DONE)), \
+	$(call prefix_gone,$(MUSLPREFIX),$(shell awk \
+	'$$1 ~ /^[a-z]/ { print $$1 }' bin/swm-wl/upstream))))
 # What mesa_clc, vtn_bindgen2 and glslangValidator made for iris and anv,
 # checked again here, out of the root, with the host's sha256sum: the
 # root's build made it, and its own tools are its word.  That no output
@@ -1906,12 +1917,13 @@ gpu-fw-noread: $(GPUFW_NOREAD)
 # zink and the Venus driver; vmm-gfx none of zink or the Venus driver
 # (swm-wl links no Mesa at all, B1); none a vtest socket client,
 # RenderDoc or a Vulkan loader
-# (scripts/mesa-links.sh, doc/design-vm-guest-gpu.md), held against
+# (mk/mesa-links.mk, doc/design-vm-guest-gpu.md), held against
 # zink's archives, from the build tree, and the Venus driver's.
-MESA_LINKS = sh scripts/mesa-links.sh \
-	-z $(MESA_BUILD)/src/gallium/drivers/zink/libzink.a \
-	-z $(MESA_BUILD)/src/gallium/winsys/zink/drm/libzinkwinsys.a \
-	-v $(MUSLPREFIX)/prefix/lib/libvulkan_virtio.a
+include $(CURDIR)/mk/mesa-links.mk
+MESA_LINKS = $(call mesa_links,$(1),$(2), \
+	$(MESA_BUILD)/src/gallium/drivers/zink/libzink.a \
+	$(MESA_BUILD)/src/gallium/winsys/zink/drm/libzinkwinsys.a, \
+	$(MUSLPREFIX)/prefix/lib/libvulkan_virtio.a)
 
 # The guest agent, in the root against the dom0 prefix: the same wlroots,
 # Mesa and pins as swm-wl, one static Mesa build for both.  Its checks
@@ -1920,7 +1932,7 @@ MESA_LINKS = sh scripts/mesa-links.sh \
 # none of swm-screen's own symbols: swm_iris_read_async turns implicit
 # sync off in the screen alone, and the agent's clients' buffers keep
 # implicit sync; and the guest's own Mesa, zink and the Venus driver, with none
-# of anv (mesa-links.sh).  Its size printed.  Then split, out of the
+# of anv (mk/mesa-links.mk).  Its size printed.  Then split, out of the
 # root, into the stripped agent and its symbols, each replaced only when
 # its bytes change: an unchanged agent is an unchanged initramfs; the
 # stripped agent held to its bound.  It is this tree's (MUSL_TBD), from
@@ -1992,8 +2004,8 @@ AGENT_CHECKS = $(call dom0_static,$(MUSL_AGENT_FULL),scrotwmd) && \
 	    { echo "scrotwmd runs $$n constructors before main, more than" \
 	    "$(AGENT_INIT_MAX) (AGENT_INIT_MAX): read what is new" >&2; \
 	    exit 1; }; } && \
-	$(MESA_LINKS) scrotwmd $(MUSL_AGENT_FULL)
-$(MUSL_AGENT_FULL): $(MUSL_PREFIX_DONE) $(AGENT_SRCS) scripts/mesa-links.sh
+	$(call MESA_LINKS,scrotwmd,$(MUSL_AGENT_FULL))
+$(MUSL_AGENT_FULL): $(MUSL_PREFIX_DONE) $(AGENT_SRCS) mk/mesa-links.mk
 	$(call musl_chroot,$(AGENT_BUILD))
 	@( $(AGENT_CHECKS) ) || { sudo -n rm -f $@; exit 1; }
 	sudo -n chmod 0755 $@
@@ -2045,7 +2057,7 @@ agent-swap: $(BUILDDIR)/agent/scrotwmd-swap
 # copied, no library beside it.  Linked in the musl root, crypt(3) in
 # musl's libc, its libkeys the root's; it needs no prefix.  The root
 # sees this tree read-only at /scrotwmos, the host kernel's build in it
-# (the device table, FWMAP_REQUIRE), but not the key directory: the keys
+# (the device table, which it must have), but not the key directory: the keys
 # release.mk reads from it here are given to the make inside, which
 # keeps its own stamp of them and relinks only what changed.  The host
 # kernel is built first: its modules.builtin.modinfo is the device table.
@@ -2063,7 +2075,6 @@ SWMTOOL_STATIC = $(BUILDDIR)/static/swmtool
 MUSL_SWMTOOL = $(MUSLTREE)/installer/swmtool
 SWMTOOL_BUILD = make -C lib/libkeys BUILDDIR=$(MUSL_TBD); \
 	make -C installer BUILDDIR=$(MUSL_TBD) LDFLAGS=-static-pie \
-	    FWMAP_REQUIRE=1 \
 	    FWMAP_KOBJ=/scrotwmos$(patsubst $(CURDIR)%,%,$(KOBJ))/host \
 	    FWMAP_NETVM=/scrotwmos$(patsubst $(CURDIR)%,%,$(KOBJ))/netvm \
 	    RELEASE_KEY=$(RELEASE_KEY) RELEASE_PK="$(RELEASE_PK)" \
@@ -2106,11 +2117,6 @@ DOM0_SRCS := Makefile mk/cc.mk $(shell find bin/swm-wl lib vmm -type f \( \
 	-name '*.[ch]' -o -name Makefile -o -name '*.xml' -o -name '*.data' \
 	-o -name '*.mk' \))
 DOM0_STAMP = $(BUILDDIR)/dom0-flags
-# The version and date (scripts/version.sh), read here: the musl root has
-# no git.  The stamp remakes swm-wl when they change.
-DOM0_VER := $(shell scripts/version.sh)
-DOM0_DATE := $(shell scripts/version.sh -d)
-DOM0_VER_STAMP = $(BUILDDIR)/dom0-version
 # In the chroot: dom0_libs, the tree's libraries but libsession;
 # dom0_wl <tree> <1 for the TEST build>, libsession and swm-wl in <tree>.
 # The TEST tree's other libraries are the tree's (dom0_test_libs).
@@ -2127,7 +2133,7 @@ dom0_wl = make -C lib/libsession BUILDDIR=$(1) $(DOM0_LIB_FLAGS) \
 	    TEST_NIC=$(2); \
 	make -C bin/swm-wl static BUILDDIR=$(1) DOM0=$(MUSL_PBD)/dom0 \
 	    SCANNER=$(MUSL_PBD)/dom0/prefix/bin/wayland-scanner \
-	    BUILDVERSION=$(DOM0_VER) BUILDDATE=$(DOM0_DATE) \
+	    VERSION_FILE=/scrotwmos$(patsubst $(CURDIR)%,%,$(VERSION_FILE)) \
 	    TEST_CRASH=$(2)
 
 # A dom0 binary is the initramfs-as-OS TCB: fully static (no interpreter,
@@ -2151,12 +2157,6 @@ $(DOM0_STAMP): dom0-stamp
 	@printf '%s\n' '$(DOM0_DHCP)' | cmp -s - $@ 2>/dev/null || \
 	    printf '%s\n' '$(DOM0_DHCP)' > $@
 dom0-stamp:
-$(DOM0_VER_STAMP): dom0-stamp
-	@[ -n '$(DOM0_VER)' ] || { echo "scripts/version.sh: no version" >&2; \
-	    exit 1; }
-	@mkdir -p $(BUILDDIR)
-	@printf '%s %s\n' '$(DOM0_VER)' '$(DOM0_DATE)' | cmp -s - $@ \
-	    2>/dev/null || printf '%s %s\n' '$(DOM0_VER)' '$(DOM0_DATE)' > $@
 
 # B1 (doc/design-gfx-all-vm.md, "The measure"): a dom0 binary, $(1), named
 # $(2), holds none of Mesa's: iris, GBM, EGL, a Vulkan driver, the shader
@@ -2271,13 +2271,13 @@ sudo -n touch $(3)
     "$$(wc -c < $(firstword $(3))) bytes, text $$t data $$d bss $$b"; }
 endef
 $(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
-    $(DOM0_VER_STAMP)
+    $(VERSION_FILE)
 	$(call dom0_make,$(dom0_libs); $(call dom0_wl,$(MUSL_TBD),0); \
 	    make -C vmm BUILDDIR=$(MUSL_TBD), \
 	    $(call dom0_wl_checks,$(MUSL_WL),0) && \
 	    $(call dom0_vmm_checks,$(MUSL_VMM)),$(MUSL_WL) $(MUSL_VMM))
 $(MUSL_WL_TEST): $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
-    $(DOM0_VER_STAMP)
+    $(VERSION_FILE)
 	$(call dom0_make,$(dom0_libs); $(dom0_test_libs); \
 	    $(call dom0_wl,$(MUSL_TEST_TBD),1), \
 	    $(call dom0_wl_checks,$(MUSL_WL_TEST),1),$(MUSL_WL_TEST))
@@ -2288,7 +2288,7 @@ $(MUSL_WL_TEST): $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
 # in it: each call it makes (bin/vmm-gfx/Makefile).  Its checks: a dom0
 # binary's (static, W^X, position independent); no iris (native context
 # runs no Mesa driver on the host); no LLVM; none of zink or the Venus
-# driver, no vtest socket client, no RenderDoc (mesa-links.sh); no vkr,
+# driver, no vtest socket client, no RenderDoc (mk/mesa-links.mk); no vkr,
 # no anv, no Vulkan entry point (Venus runs in the gfx VM); a bound on
 # what runs before main.  vrend's libepoxy loads GL by name; vmm-gfx
 # never calls it, and its root has no library to load.  Its size
@@ -2331,7 +2331,7 @@ gfx_checks = $(call dom0_static,$(1),$(2)) && \
 	    { echo "$(2) runs $$n constructors before main, more than" \
 	    "$(3) ($(4)): read what is new" >&2; \
 	    exit 1; }; } && \
-	$(MESA_LINKS) vmm-gfx $(1)
+	$(call MESA_LINKS,vmm-gfx,$(1))
 GFX_CHECKS = $(call gfx_checks,$(MUSL_GFX),vmm-gfx,$(GFX_INIT_MAX), \
 	GFX_INIT_MAX) \
 	&& { grep -qa 'a message not a MAPX or EXPORTX' $(MUSL_GFX) && \
@@ -2342,7 +2342,7 @@ GFX_CHECKS = $(call gfx_checks,$(MUSL_GFX),vmm-gfx,$(GFX_INIT_MAX), \
 	    { echo "vmm-gfx has Venus or anv in it: the gfx VM's alone" \
 	    >&2; exit 1; }; }
 $(MUSL_GFX): $(MUSL_PREFIX_DONE) $(GFX_SRCS) Makefile \
-    $(GFX_CENSUS) scripts/mesa-links.sh
+    $(GFX_CENSUS) mk/mesa-links.mk
 	$(call musl_chroot,$(GFX_BUILD))
 	@( $(GFX_CHECKS) ) || { sudo -n rm -f $@; exit 1; }
 	sudo -n chmod 0755 $@
@@ -2377,7 +2377,7 @@ GFXVM_CHECKS = $(call gfx_checks,$(MUSL_GFXVM),vmm-gfx (gfx VM), \
 # After dom0's: the two builds share bin/vmm-gfx's objects and parts, and
 # a parallel make must not write them twice at once.
 $(MUSL_GFXVM): $(MUSL_PREFIX_DONE) $(GFX_SRCS) Makefile \
-    $(GFX_CENSUS) scripts/mesa-links.sh | $(MUSL_GFX)
+    $(GFX_CENSUS) mk/mesa-links.mk | $(MUSL_GFX)
 	$(call musl_chroot,$(GFXVM_BUILD))
 	@( $(GFXVM_CHECKS) ) || { sudo -n rm -f $@; exit 1; }
 	sudo -n chmod 0755 $@
@@ -2451,7 +2451,7 @@ check-gfx-fuzz: $(MUSL_GFX_FUZZ) vmm
 # same way: dom0 only carries them, for a VM.  Its version is the commit
 # count, so a newer build wins xbps' compare (that is what makes
 # xbps-install -u an update).  The tree is held to the dom0's three
-# programs (dom0-payload.sh) before it is packed, and the repo keeps one
+# programs (mk/dom0-payload.mk) before it is packed, and the repo keeps one
 # scrotwmos.  The files it packs are read from the kernel index when the
 # recipe runs, after the kernels and the overlay it depends on.  It
 # depends on each one's index stamp, not the file: a blob made again here
@@ -2511,7 +2511,7 @@ $(PKG_DOM0_STAMP): dom0-stamp
 
 $(PKG_STAMP): $(PKG_WL) $(MUSL_VMM) $(PKG_DOM0_STAMP) $(MUSL_GFX) \
     $(FONT_XBPS) scripts/kernel-verify.sh $(KPIN) \
-    scripts/appliance/dom0.conf scripts/appliance/dom0-payload.sh
+    scripts/appliance/dom0.conf mk/dom0-payload.mk
 	@case '$(PKG_COUNT)' in '' | *[!0-9]*) echo "pkg: no commit count" \
 	    "from git: no version for the package" >&2; exit 1 ;; esac
 	@$(call no_test_build,$(RELEASE_KEY),pkg,$(PKG_WL) $(MUSL_VMM) \
@@ -2540,9 +2540,7 @@ $(PKG_STAMP): $(PKG_WL) $(MUSL_VMM) $(PKG_DOM0_STAMP) $(MUSL_GFX) \
 	    $(PKG_STAGE)/etc/scrotwmos/dom0.conf
 # The builder's umask is not the dom0's: no one but the owner writes.
 	chmod -R go-w $(PKG_STAGE)
-	. scripts/appliance/dom0-payload.sh && \
-	    why=$$(dom0_payload_why $(PKG_STAGE) package) || \
-	    { echo "pkg: refused: $$why" >&2; exit 1; }
+	$(call dom0_payload_check,$(PKG_STAGE),package)
 	cd $(PKG_STAGE) && xbps-create -A $(MUSL_ARCH) -n $(PKGVER) \
 	    -m "Marco Peereboom <marco@peereboom.us>" \
 	    -s "$(PKG_DESC)" \
@@ -2564,7 +2562,7 @@ pkg: $(PKG_STAMP)
 # files.plist's dirs), so the mount points are made here, the kernel
 # store's usr/local/build/ among them.
 $(KOUT)/dom0root.done: $(PKG_STAMP) $(KOUT)/mkkeymap $(KOUT)/keymap-layout \
-    scripts/appliance/dom0-payload.sh
+    mk/dom0-payload.mk
 	rm -f $@
 	r=$(KOUT)/dom0root; rm -rf $$r && mkdir -p $$r && \
 	pkg=$$(ls $(PKGREPO)/scrotwmos-*.$(MUSL_ARCH).xbps | head -1) && \
@@ -2583,10 +2581,8 @@ $(KOUT)/dom0root.done: $(PKG_STAMP) $(KOUT)/mkkeymap $(KOUT)/keymap-layout \
 		install -d $$r/$$d || exit 1; \
 	done && \
 	ln -sf usr/local/bin/swm-wl $$r/init && \
-	chmod -R go-w $$r && \
-	. scripts/appliance/dom0-payload.sh && \
-	why=$$(dom0_payload_why $$r image) || \
-	    { echo "kernel: the dom0 image may not hold it: $$why" >&2; exit 1; }
+	chmod -R go-w $$r
+	$(call dom0_payload_check,$(KOUT)/dom0root,image)
 	touch $@
 $(KOBJ)/host/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/dom0root.done \
     $(KOUT)/dom0.devnodes
@@ -2706,12 +2702,13 @@ $(LIVE)/.base: $(MEDIA_DIR)/live-pkgs $(MEDIA_DIR)/netvm-modinfo
 # What the media is, and its key: by it swmtool plan knows it runs on the
 # media, and media-init says TEST on its screen for the TEST keys, and NOT
 # A RELEASE for a key directory marked not-a-release (the nightly's).
-$(MEDIA_DIR)/media-key: media-stamps
+$(MEDIA_DIR)/media-key: media-stamps $(VERSION_FILE)
 	@mkdir -p $(@D)
-	@v=$$(scripts/version.sh) && d=$$(scripts/version.sh -d) && \
-	    { printf 'key=%s\n' '$(MEDIA_NAME)'; [ "$(RELEASE_KEY)" = test ] || \
+	@{ printf 'key=%s\n' '$(MEDIA_NAME)'; [ "$(RELEASE_KEY)" = test ] || \
 	    [ ! -e "$(RELEASE_KEY)/not-a-release" ] || printf 'release=no\n'; \
-	    printf 'version=%s\nbuilt=%s\n' "$$v" "$$d"; } > $@.tmp && \
+	    printf 'version=%s\nbuilt=%s\n' \
+	    '$(word 1,$(file <$(VERSION_FILE)))' \
+	    '$(word 2,$(file <$(VERSION_FILE)))'; } > $@.tmp && \
 	    { cmp -s $@.tmp $@ && rm -f $@.tmp || mv $@.tmp $@; }
 
 # swmtool and its manuals (man swmtool, man swmtool-answer: mandoc as
@@ -2914,8 +2911,7 @@ release: release-files
 # worlds' repo when what they carry changes.  Each make reads what runs
 # for a test build: a file kept from a TEST release's make is not one
 # of another key's.
-release-files: $(RELEASE_FILES)
-	@scripts/version.sh > /dev/null
+release-files: $(RELEASE_FILES) $(VERSION_FILE)
 	@for f in swmstub.efi swmstub.signed dom0.signed keymaps/us.xkb \
 	    byol/scripts/kernel-verify.sh byol/build/bin/swm-wl/swm-wl \
 	    byol/build/static/swmtool byol/build/vmm-gfx/vmm-gfx \
@@ -2966,7 +2962,7 @@ BYOL_INPUTS = scripts/appliance/mk-byol-tree.sh scripts/kernel-verify.sh \
 	$(KPIN) $(WL_BIN) $(SCROTWMCTL_BIN) \
 	$(BUILDDIR)/agent/scrotwmd $(SWMTOOL_STATIC) $(VMM_BIN) $(VM_KDONE) \
 	$(call KDONE,host) \
-	$(call KBLOB,guest-std) $(MUSL_GFX) $(BYOLSTUB_EFI) $(DOM0_VER_STAMP)
+	$(call KBLOB,guest-std) $(MUSL_GFX) $(BYOLSTUB_EFI) $(VERSION_FILE)
 $(REL)/byol/.made: $(BYOL_INPUTS)
 	BUILDDIR=$(BUILDDIR) GFX=$(MUSL_GFX) \
 	    sh scripts/appliance/mk-byol-tree.sh $(REL)/byol

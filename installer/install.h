@@ -162,7 +162,7 @@ int	fill_font_px(const char *sysroot);
 /* The browsers' scale at that size: "1.5" at FILL_FONT_PX_HIDPI, else 1.0. */
 const char	*fill_scale(int px);
 /*
- * A VERSION (scripts/version.sh, a tree's with its date after a space)
+ * A VERSION (mk/version.mk, a tree's with its date after a space)
  * for the screen, into out: its version word, the date dropped, a
  * commit's hex cut to 7, what follows it kept: "0.0.1",
  * "0.0.1+nogit", "0.0.1+g83367b5", "0.0.1+g83367b5.dirty".

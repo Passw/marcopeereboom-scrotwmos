@@ -16,7 +16,7 @@
 #
 
 # test_dom0_payload.sh -- the dom0 runs three programs: the check the
-# package and image builds run (scripts/appliance/dom0-payload.sh),
+# package and image builds run (mk/dom0-payload.mk),
 # rule by rule.  A good package tree and a good image tree pass; each
 # tree that breaks one rule is refused, and the refusal names it.  The
 # real package, when one has been built, passes too.  No root.
@@ -26,9 +26,18 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-. "$ROOT/scripts/appliance/dom0-payload.sh"
+PLAN=32
+MAKE_BIN=$(command -v make)
+unset MAKEFLAGS MFLAGS MAKELEVEL
 
-PLAN=34
+# dom0_payload_why <tree> <package|image>: the check run alone; what it
+# said on stdout, and 1 when it refused the tree.
+dom0_payload_why() {
+	_o=$("$MAKE_BIN" -s --no-print-directory -f "$ROOT/mk/dom0-payload.mk" \
+	    dom0-payload-check TREE="$1" KIND="$2" 2>&1) && return 0
+	printf '%s\n' "$_o"
+	return 1
+}
 PKG=${1:-}
 [ -z "$PKG" ] || [ ! -f "$PKG" ] ||
     PKG="$(cd "$(dirname "$PKG")" && pwd)/$(basename "$PKG")"
@@ -188,25 +197,6 @@ else
 	echo "    status $_st, said: ${_why:-nothing}"
 	fail "refused: readelf missing"
 fi
-# The builds call it under set -e: as a condition, it still decides.
-good "$T" package
-if sh -ec ". '$ROOT/scripts/appliance/dom0-payload.sh'
-    if ! w=\$(dom0_payload_why '$T' package); then exit 1; fi"; then
-	pass "under set -e a caller sees a good tree pass"
-else
-	fail "under set -e a caller sees a good tree pass"
-fi
-install -D -m 0755 "$WORK/dynamic" "$T/usr/bin/sh"
-_st=0
-sh -ec ". '$ROOT/scripts/appliance/dom0-payload.sh'
-    if ! w=\$(dom0_payload_why '$T' package); then exit 7; fi" || _st=$?
-if [ "$_st" -eq 7 ]; then
-	pass "under set -e a caller sees a bad tree refused"
-else
-	echo "    exit $_st"
-	fail "under set -e a caller sees a bad tree refused"
-fi
-
 # The real package, when there is one: what the builds make passes.
 # A package older than the sources it is built from proves old code.
 _stale=""

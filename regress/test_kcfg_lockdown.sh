@@ -17,7 +17,7 @@
 
 #
 # test_kcfg_lockdown.sh -- the dom0 kernel is locked down, confidentiality,
-# and what lockdown would refuse is not built at all.  kconfig-check.sh
+# and what lockdown would refuse is not built at all.  kconfig_check
 # holds each built .config to the fragments; this holds the fragments to
 # the rule, so a line taken out goes noticed.  The installer, merged over
 # the host (Makefile, kover), turns none back on but SysRq: its media has

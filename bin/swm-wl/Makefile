@@ -16,13 +16,19 @@
 
 include ../../mk/cc.mk
 SCANNER	= wayland-scanner
-# The build's version (scripts/version.sh): VERSION on a release, else
-# VERSION+g<commit>; a tag that disagrees with VERSION stops the build.
-BUILDVERSION :=	$(shell ../../scripts/version.sh)
-ifeq ("$(BUILDVERSION)", "")
-$(error scripts/version.sh: no version)
+# The build's version and the commit's date, from the VERSION_FILE the
+# top make gives (mk/version.mk): VERSION on a release, else
+# VERSION+g<commit>.
+ifneq ($(MAKECMDGOALS),clean)
+ifeq ($(VERSION_FILE),)
+$(error no VERSION_FILE: make swm-wl from the tree's top)
 endif
-BUILDDATE :=	$(shell ../../scripts/version.sh -d)
+BUILDVERSION :=	$(word 1,$(file <$(VERSION_FILE)))
+BUILDDATE :=	$(word 2,$(file <$(VERSION_FILE)))
+ifeq ("$(BUILDDATE)", "")
+$(error no version in $(VERSION_FILE): make swm-wl from the tree's top)
+endif
+endif
 # The release, as F9 says it: release/VERSION, the one place it is set.
 SWM_VERSION :=	$(shell cat ../../release/VERSION)
 # pkg-config asked once, when first used (once, mk/cc.mk).

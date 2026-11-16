@@ -25,11 +25,16 @@
 #
 
 include ../../mk/cc.mk
-# The build's version (scripts/version.sh): VERSION on a release, else
-# VERSION+g<commit>; a tag that disagrees with VERSION stops the build.
-BUILDVERSION :=	$(shell ../../scripts/version.sh)
+# The build's version, from the VERSION_FILE the top make gives
+# (mk/version.mk): VERSION on a release, else VERSION+g<commit>.
+ifneq ($(MAKECMDGOALS),clean)
+ifeq ($(VERSION_FILE),)
+$(error no VERSION_FILE: make swm-x11 from the tree's top)
+endif
+BUILDVERSION :=	$(word 1,$(file <$(VERSION_FILE)))
 ifeq ("$(BUILDVERSION)", "")
-$(error scripts/version.sh: no version)
+$(error no version in $(VERSION_FILE): make swm-x11 from the tree's top)
+endif
 endif
 # The release, as F9 says it: release/VERSION, the one place it is set.
 SWM_VERSION :=	$(shell cat ../../release/VERSION)

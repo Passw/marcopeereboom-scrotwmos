@@ -76,7 +76,7 @@ for _src in $AGENT_SRCS; do
 	fi
 done
 for _src in "$ROOT/kernel"/* "$ROOT/kernel/keys"/* \
-    "$ROOT/scripts/kconfig-check.sh" $AGENT_SRCS; do
+    "$ROOT/mk/kconfig.mk" $AGENT_SRCS; do
 	[ -f "$_src" ] || continue
 	if [ "$_src" -nt "$OUT/.indexed-guest-std" ]; then
 		skip "kernel artifacts older than $_src (rebuild: make kernel)"

@@ -77,6 +77,6 @@ install -D -m 0755 "$REPO/scripts/kernel-verify.sh" \
 for _f in "$REPO"/vm/recipes/sizes/*.yaml; do
 	install -D -m 0644 "$_f" "$OUT/vm/recipes/sizes/${_f##*/}"
 done
-# The tree's version and date, the dom0's (scripts/version.sh): swmtool
+# The tree's version and date, the dom0's (mk/version.mk): swmtool
 # update refuses an older tree than the box's.
-install -m 0644 "$BUILD/dom0-version" "$OUT/VERSION"
+install -m 0644 "$BUILD/version" "$OUT/VERSION"

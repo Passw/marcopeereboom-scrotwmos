@@ -19,7 +19,7 @@
 # refuses a foreign provider (bin/swmstub/initrd.c); the stub offers its
 # own alone.  The kernel would still read an initrd= from the loaded
 # image's LoadOptions: CMDLINE_OVERRIDE, the host fragment's, is what
-# makes it read none.  kconfig-check.sh holds each built .config to the
+# makes it read none.  kconfig_check holds each built .config to the
 # fragments; this holds the fragments to the rule, so the line cannot go
 # unnoticed.  The installer is merged over the host (Makefile, kover).
 #

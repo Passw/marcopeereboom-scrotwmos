@@ -18,7 +18,7 @@
  * The machine's firmware, picked at install and again by swmtool firmware
  * refresh in rescue.  The names come from the devices, never a log: each
  * device's modalias under /sys/bus/ is matched against the device table
- * (firmware_map, mkfwmap.sh), the dom0 kernel's built-in drivers that
+ * (firmware_map, installer/Makefile), the dom0 kernel's built-in drivers that
  * declare firmware, with the ids they claim; a driver that claims none
  * is every machine's (the dom0 has none since cfg80211 left it).  Each
  * such driver's names are taken, as its package ships them; with them,

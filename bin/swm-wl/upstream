@@ -16,7 +16,7 @@ libdisplay-info 0.2.0 f7331fcaf5527251b84c8fb84238d06cd2f458422ce950c80e86c72927
 # doc/design-vm-guest-gpu.md); mesa.patch makes it static.  Last before
 # wlroots: a rebuild of it sees the same prefix a fresh build does (it
 # finds libudev and libdisplay-info).  swm-wl links iris, vmm-gfx anv,
-# the guest's agent iris, zink and the Venus driver (scripts/mesa-links.sh).
+# the guest's agent iris, zink and the Venus driver (mk/mesa-links.mk).
 # Signed by Eric Engestrom, 57551DE15B968F6341C248F68D8E31AFC32428A6,
 # checked when this line was written.
 mesa 26.2.3 1628058a8d2c0615975de5a15ab7bbb9638c50000b5bed9456ff423ea034a81f https://archive.mesa3d.org/mesa-26.2.3.tar.xz

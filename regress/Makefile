@@ -2096,6 +2096,7 @@ SUITES = test_tally \
 	test_e2elib \
 	test_tm_skips \
 	test_dom0_payload \
+	test_kconfig \
 	test_conf_man \
 	test_doc_cite \
 	test_libswm \
@@ -2269,6 +2270,12 @@ $(OK)/test_tm_skips: test_tm_skips.sh tally.sh $(B)/test_mon_place $(B)/test_bac
 $(OK)/test_e2elib: $(B)/test_e2elib $(BUILD_TREE) | $(OK)
 	@echo "=== Running the e2e library (the C tally, the log, /proc, the spawn, the sweep) ==="
 	@FAIL_ON_SKIP= $(B)/test_e2elib
+	@echo ""
+	@touch $@
+
+$(OK)/test_kconfig: test_kconfig.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
+	@echo "=== Running kernel config read-back tests ==="
+	@sh test_kconfig.sh
 	@echo ""
 	@touch $@
 
