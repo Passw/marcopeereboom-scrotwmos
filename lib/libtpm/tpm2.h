@@ -26,6 +26,11 @@
  * each time (CreatePrimary is deterministic) and flushed after, and the
  * sealed object lives outside the TPM, in struct tpm2_sealed.
  *
+ * The secret never crosses the bus in clear: seal and unseal each run in
+ * a session salted to the storage key (ECDH, P-256), and the secret's
+ * parameter is encrypted in it.  The salt's key is random, from the
+ * caller's rng, never the TPM's.
+ *
  * Every PCR is SHA-256's bank.  A PCR set is a mask, bit n PCR n.
  */
 #ifndef LIBTPM_TPM2_H
@@ -35,6 +40,7 @@
 #include <stdint.h>
 
 #define TPM2_DIGEST_LEN		32		/* SHA-256 */
+#define TPM2_NAME_LEN		(2 + TPM2_DIGEST_LEN)	/* nameAlg, digest */
 #define TPM2_PCRS		24
 #define TPM2_BUF_MAX		4096		/* a command, a response */
 #define TPM2_SECRET_MAX		128		/* a sealed secret */
@@ -43,18 +49,22 @@
 
 /*
  * A sealed object's file: a version, the PCR mask its policy is over,
- * its public and private.  The mask is there so a later version can seal
- * to other PCRs and the stub still read this one; a mask changed on the
- * disk only makes the unseal fail, the policy is in the object.
+ * the storage key's name (version 2), its public and private.  The mask
+ * is there so a later version can seal to other PCRs and the stub still
+ * read this one; a mask changed on the disk only makes the unseal fail,
+ * the policy is in the object.  The name pins the storage key the salt
+ * is made to: a key put on the bus in its place is refused.  Version 1,
+ * from before the salt, has no name: it unseals salted, unpinned.
  */
-#define TPM2_SEALED_VERSION	1
+#define TPM2_SEALED_VERSION	2
 
 /*
  * A response code that is TPM_RC_POLICY_FAIL, any session's: a policy
  * not met, as an unseal whose PCRs are not the sealed values gives.
  */
 #define TPM2_RC_POLICY_FAIL(rc)	(((rc) & 0x080) != 0 && ((rc) & 0x03f) == 0x01d)
-#define TPM2_SEALED_MAX		(1 + 4 + 2 + TPM2_PUB_MAX + 2 + TPM2_PRIV_MAX)
+#define TPM2_SEALED_MAX		(1 + 4 + TPM2_NAME_LEN + 2 + TPM2_PUB_MAX + \
+				    2 + TPM2_PRIV_MAX)
 
 /*
  * The transport: the command's bytes in, the response's out (at most
@@ -63,9 +73,18 @@
 typedef int	(*tpm2_xfer)(void *arg, const uint8_t *cmd, size_t clen,
 		    uint8_t *rsp, size_t *rlen);
 
+/*
+ * n random bytes into buf, from the CPU or the firmware, never the TPM: a
+ * TPM's answer crosses the bus the salt protects.  0, or -1.
+ */
+typedef int	(*tpm2_rng)(uint8_t *buf, size_t n);
+/* A process's: the kernel's, getentropy(2) (tpm2_rng.c). */
+int	tpm2_rng_os(uint8_t *buf, size_t n);
+
 struct tpm2 {
 	tpm2_xfer	 xfer;
 	void		*arg;
+	tpm2_rng	 rng;
 	uint32_t	 rc;		/* the last response code; 0 */
 	uint8_t		 cmd[TPM2_BUF_MAX];
 	uint8_t		 rsp[TPM2_BUF_MAX];
@@ -74,13 +93,15 @@ struct tpm2 {
 /* A sealed object, as TPM2_Create gives it and TPM2_Load takes it. */
 struct tpm2_sealed {
 	uint32_t	mask;		/* the PCRs its policy is over */
+	int		pinned;		/* srk holds the storage key's name */
+	uint8_t		srk[TPM2_NAME_LEN];
 	uint16_t	publen;
 	uint16_t	privlen;
 	uint8_t		pub[TPM2_PUB_MAX];
 	uint8_t		priv[TPM2_PRIV_MAX];
 };
 
-void	tpm2_init(struct tpm2 *, tpm2_xfer, void *arg);
+void	tpm2_init(struct tpm2 *, tpm2_xfer, void *arg, tpm2_rng);
 
 /*
  * Seal secret (1 to TPM2_SECRET_MAX bytes) under the storage key, given
@@ -94,8 +115,9 @@ int	tpm2_seal(struct tpm2 *, uint32_t mask,
 
 /*
  * Unseal it, its PCRs as they are now: the secret in out (cap bytes at
- * most), its length in *len.  0, or -1 with out wiped.  Every handle it
- * made is flushed, on every path.
+ * most), its length in *len.  0, or -1 with out wiped (t->rc 0 when it
+ * was ours: a storage key not the pinned one, a response not the TPM's).
+ * Every handle it made is flushed, on every path.
  */
 int	tpm2_unseal(struct tpm2 *, const struct tpm2_sealed *, uint8_t *out,
 	    size_t cap, size_t *len);

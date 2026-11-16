@@ -292,6 +292,21 @@ struct _EFI_TCG2_PROTOCOL {
 	VOID	*GetResultOfSetActivePcrBanks;
 };
 
+/*
+ * EFI_RNG_PROTOCOL (UEFI 2.x, 37.5): the firmware's random bytes.
+ * byolstub's rng.c asks GetRNG with the default algorithm (NULL).
+ */
+#define EFI_RNG_PROTOCOL_GUID \
+	{ 0x3152bca5, 0xeade, 0x433d, \
+	    { 0x86, 0x2e, 0xc0, 0x1c, 0xdc, 0x29, 0x1f, 0x44 } }
+
+typedef struct _EFI_RNG_PROTOCOL EFI_RNG_PROTOCOL;
+struct _EFI_RNG_PROTOCOL {
+	VOID	*GetInfo;
+	EFI_STATUS (EFIAPI *GetRNG)(EFI_RNG_PROTOCOL *This,
+	    EFI_GUID *RNGAlgorithm, UINTN RNGValueLength, UINT8 *RNGValue);
+};
+
 struct _EFI_BOOT_SERVICES {
 	EFI_TABLE_HEADER	Hdr;
 	VOID		       *RaiseTPL;
@@ -594,6 +609,14 @@ int	tpm_measure(EFI_BOOT_SERVICES *, const void *, UINTN, const char *what);
 int	tpm_cap(EFI_BOOT_SERVICES *);
 int	tpm_unseal(EFI_BOOT_SERVICES *, const void *file, UINTN len,
 	    UINT8 *kek, UINTN kek_len);
+/*
+ * The salt's random bytes (rng.c): rng_init names the boot services
+ * whose EFI_RNG_PROTOCOL rng_buf asks; rng_buf is lib/libtpm's tpm2_rng,
+ * 0, or -1 when neither the CPU nor the firmware gives any.
+ */
+void	rng_init(EFI_BOOT_SERVICES *);
+/* Hidden: tpm.c takes its address, which -fPIC reaches by the GOT else. */
+int	rng_buf(UINT8 *buf, UINTN n) __attribute__((visibility("hidden")));
 
 /* The Linux initrd hand-over (initrd.c). */
 int	initrd_foreign(EFI_BOOT_SERVICES *);

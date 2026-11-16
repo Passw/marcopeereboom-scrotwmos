@@ -1,0 +1,26 @@
+Borrowed crypto -- with thanks to Kenneth MacKay
+================================================
+
+lib/libtpm's P-256 is not ours.  It is micro-ecc, vendored byte-for-byte
+from the v1.1 release, no local change:
+
+  https://github.com/kmackay/micro-ecc/archive/refs/tags/v1.1.tar.gz
+  fetched 2026-11-16, sha256
+    0e39fba553f6ae1870c3033201d3eaa61a59bf4aa3bdbabed7a26e1bb5b7e890
+
+Each file's sha256, as in the tarball:
+
+  ffd8b033d2df7568c25a98866bd92b1656f7da82d7f813c0b2eb85ec36611193  LICENSE.txt
+  9e9d8d6771731dce2e084a4469d0dd2e9ac6245c8773766198a83f82d24b6313  curve-specific.inc
+  e0f036628b47fb7180bfaeb0903a41edbbcda8e1ef99098456eb3b1cdcb4531e  platform-specific.inc
+  61bd255c0dca4c69dfc779cc5c1fe1cbff47039d4bb7f37578a88f63b7fca466  types.h
+  fe8f2c228203e927f7a8bc18ca49676090b2ead042cd1842ab9a07b303b30ede  uECC.c
+  9d480aa6920155f68503064bebefb815a82aab318ab305efdcf04674d2a9cba7  uECC.h
+  a8ff7957855e6520674cad4bcaf8f3e752d40f6c3f7501915c3504c777be1e7a  uECC_vli.h
+
+BSD 2-clause (LICENSE.txt).  tpm2.c uses uECC_make_key,
+uECC_shared_secret and uECC_valid_public_key for the salted session's
+ECDH with the TPM's storage key.  Built as lib/libtpm/libtpm.mk says:
+P-256 alone, its own /dev/urandom RNG left out; tpm2.c sets the
+caller's RNG.  The ARM and AVR assembly is not vendored: x86_64 builds
+none of it.

@@ -17,6 +17,7 @@
 # Tests for scrotwmos
 
 include ../mk/cc.mk
+include ../lib/libtpm/libtpm.mk
 CFLAGS += $(TREE_CFLAGS)
 LDFLAGS += -Wl,--gc-sections -Wl,-z,now
 
@@ -545,15 +546,23 @@ $(B)/test_net_wifi: ../lib/libsession/net_wifi.c ../lib/libsession/net_wifi.h \
 $(B)/test_net_wifi: private CFLAGS += $(UBSAN)
 
 # The TPM's commands, freestanding, as the stub and swmtool build them.
-$(B)/test_tpm2: ../lib/libtpm/tpm2.c ../lib/libdigest/sha256.c \
-    ../lib/libtpm/tpm2.h ../lib/libdigest/sha256.h
+$(B)/test_tpm2: ../lib/libtpm/tpm2.c ../lib/libtpm/tpm2_rng.c \
+    ../lib/libdigest/sha256.c ../lib/libtpm/tpm2.h ../lib/libdigest/sha256.h \
+    $(RO)/uECC.o
 $(B)/test_tpm2: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 
 # test_boot's unseal in the guest, static: the guest has no lib/libtpm.
 $(B)/tpm_unseal: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE -static \
-    -o $@ tpm_unseal.c ../lib/libtpm/tpm2.c ../lib/libdigest/sha256.c
-$(B)/tpm_unseal: tpm_unseal.c ../lib/libtpm/tpm2.c ../lib/libdigest/sha256.c \
-    ../lib/libtpm/tpm2.h ../lib/libdigest/sha256.h FORCE | $(B)
+    -o $@ tpm_unseal.c ../lib/libtpm/tpm2.c ../lib/libtpm/tpm2_rng.c \
+    ../lib/libdigest/sha256.c $(RO)/uECC.o
+$(B)/tpm_unseal: tpm_unseal.c ../lib/libtpm/tpm2.c ../lib/libtpm/tpm2_rng.c \
+    ../lib/libdigest/sha256.c ../lib/libtpm/tpm2.h ../lib/libdigest/sha256.h \
+    $(RO)/uECC.o FORCE | $(B)
+	$(call if_changed,cc)
+# libtpm's P-256 (lib/libtpm/libtpm.mk).
+$(RO)/uECC.o: private cmd_cc = $(CC) $(TREE_BASE) $(UECC_CFLAGS) -MMD -MP \
+    -c -o $@ $<
+$(RO)/uECC.o: $(UECC_SRC) FORCE | $(RO)
 	$(call if_changed,cc)
 
 # The trunk's firmware archive: a tree's files as the stub lays them.

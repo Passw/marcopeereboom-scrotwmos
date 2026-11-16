@@ -76,6 +76,7 @@ STUB_CFLAGS = $(STRICT) $(EFI_BASE) -I$(TOP) -MMD -MP
 # wired when the signing/ISO path lands.  Only the key objects need them;
 # `make clean`/`payload` do not, so they build without a key.
 include $(TOP)/lib/libkeys/release.mk
+include $(TOP)/lib/libtpm/libtpm.mk
 ifdef RELEASE_PK
 STUB_KEY = -DSWM_PINNED_PK='$(RELEASE_PK)'
 endif
@@ -153,9 +154,10 @@ INSTALL_OBJS = $(B)/swminstall.o $(B)/key-installer.o $(SHARED_OBJS) \
 $(INSTALL): $(INSTALL_OBJS) FORCE | $(B)
 	$(call if_changed,ld)
 
-# The TPM boot: the firmware's TCG2 protocol (tpm.c) and lib/libtpm's
-# commands; the SHA-256 they compute a policy with is KEYS_OBJS'.
-TPM_OBJS = $(B)/tpm.o $(B)/tpm2.o
+# The TPM boot: the firmware's TCG2 protocol (tpm.c), lib/libtpm's
+# commands and their P-256, and the random bytes the salt takes (rng.c);
+# the SHA-256 they compute a policy with is KEYS_OBJS'.
+TPM_OBJS = $(B)/tpm.o $(B)/tpm2.o $(B)/uECC.o $(B)/rng.o
 BYOL_OBJS = $(B)/byolstub.o $(SHARED_OBJS) $(UNLOCK_OBJS) $(TPM_OBJS) \
     $(KEYS_OBJS) $(VEND_OBJS)
 $(BYOL): $(BYOL_OBJS) FORCE | $(B)
@@ -202,6 +204,9 @@ $(OWN_OBJS): $(B)/%.o: $(TOP)/lib/libkeys/%.c FORCE | $(B)
 # explicit_bzero: string.h declares it with _GNU_SOURCE (rt.c has it).
 $(B)/tpm2.o: cmd_cc = $(CC) $(STUB_CFLAGS) -D_GNU_SOURCE -c $< -o $@
 $(B)/tpm2.o: $(TOP)/lib/libtpm/tpm2.c FORCE | $(B)
+	$(call if_changed,cc)
+$(B)/uECC.o: cmd_cc = $(CC) $(VEND_CFLAGS) $(UECC_CFLAGS) -c $< -o $@
+$(B)/uECC.o: $(UECC_SRC) FORCE | $(B)
 	$(call if_changed,cc)
 # The recovery phrase (keys.o reads the recovery login's words with it)
 # and its checksum's SHA-256; the words, the vendored list, each a C string.

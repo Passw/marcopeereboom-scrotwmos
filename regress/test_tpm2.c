@@ -25,10 +25,13 @@
  * whose handles are this process's alone, or the unix socket of an
  * swtpm of the test's own, tpm2_swtpm.sh): every PCR read, in the TPM's
  * chunks of 8; a secret sealed to PCR 7 and 8 as they are now, through
- * its file, unsealed; sealed to a PCR 8 it does not hold, refused; a
- * sealed object with a byte changed, refused; and after each, no
- * transient object and no session left.  It extends no PCR and writes
- * no NV: nothing it does outlives the process.
+ * its file, unsealed, and its bytes on no command or response; a file
+ * from before the salt, unpinned, unsealed; sealed to a PCR 8 it does
+ * not hold, refused; a sealed object with a byte changed, refused; a
+ * pinned storage key not the TPM's, refused; no random bytes, nothing
+ * sealed or unsealed; and after each, no transient object and no
+ * session left.  It extends no PCR and writes no NV: nothing it does
+ * outlives the process.
  */
 
 #include "lib/libtpm/tpm2.h"
@@ -70,6 +73,22 @@ hex(const char *s, uint8_t *out, size_t n)
 	}
 }
 
+/* What the bus must never carry: the secret's bytes, set by the test. */
+static const uint8_t	*watch;
+static size_t		 watchlen;
+static int		 seen;
+
+static int
+has(const uint8_t *b, size_t n)
+{
+	size_t	i;
+
+	for (i = 0; watch != NULL && i + watchlen <= n; i++)
+		if (memcmp(b + i, watch, watchlen) == 0)
+			return (1);
+	return (0);
+}
+
 static int
 xfer_fd(void *arg, const uint8_t *cmd, size_t clen, uint8_t *rsp,
     size_t *rlen)
@@ -77,12 +96,25 @@ xfer_fd(void *arg, const uint8_t *cmd, size_t clen, uint8_t *rsp,
 	int	fd = *(int *)arg;
 	ssize_t	n;
 
+	if (has(cmd, clen))
+		seen = 1;
 	if (write(fd, cmd, clen) != (ssize_t)clen)
 		return (-1);
 	if ((n = read(fd, rsp, *rlen)) <= 0)
 		return (-1);
 	*rlen = (size_t)n;
+	if (has(rsp, *rlen))
+		seen = 1;
 	return (0);
+}
+
+/* An rng with nothing to give. */
+static int
+rng_none(uint8_t *b, size_t n)
+{
+	(void)b;
+	(void)n;
+	return (-1);
 }
 
 static void
@@ -115,8 +147,12 @@ offline(void)
 	s.privlen = 5;
 	memcpy(s.pub, "pub", 3);
 	memcpy(s.priv, "priv!", 5);
+	tally_check(tpm2_sealed_encode(&s, buf, sizeof(buf), &len) != 0,
+	    "file: no storage key's name, not written");
+	s.pinned = 1;
+	memset(s.srk, 0x5a, sizeof(s.srk));
 	tally_check(tpm2_sealed_encode(&s, buf, sizeof(buf), &len) == 0 &&
-	    len == 1 + 4 + 2 + 3 + 2 + 5, "file: encoded");
+	    len == 1 + 4 + TPM2_NAME_LEN + 2 + 3 + 2 + 5, "file: encoded");
 	tally_check(tpm2_sealed_decode(&d, buf, len) == 0 &&
 	    memcmp(&s, &d, sizeof(s)) == 0, "file: decoded as it was");
 	tally_check(tpm2_sealed_decode(&d, buf, len - 1) != 0,
@@ -127,6 +163,13 @@ offline(void)
 	buf[0] = TPM2_SEALED_VERSION + 1;
 	tally_check(tpm2_sealed_decode(&d, buf, len) != 0,
 	    "file: another version, refused");
+	/* Version 1: no name. */
+	buf[0] = 1;
+	memmove(buf + 5, buf + 5 + TPM2_NAME_LEN, len - 5 - TPM2_NAME_LEN);
+	tally_check(tpm2_sealed_decode(&d, buf, len - TPM2_NAME_LEN) == 0 &&
+	    !d.pinned && d.publen == 3 && d.privlen == 5 &&
+	    memcmp(d.priv, "priv!", 5) == 0,
+	    "file: version 1, from before the salt, read, unpinned");
 	buf[0] = TPM2_SEALED_VERSION;
 	buf[1] = buf[2] = buf[3] = buf[4] = 0;
 	tally_check(tpm2_sealed_decode(&d, buf, len) != 0,
@@ -199,7 +242,7 @@ with_tpm(const char *dev)
 	static uint8_t		vals[TPM2_PCRS][TPM2_DIGEST_LEN];
 	static uint8_t		bad[TPM2_PCRS][TPM2_DIGEST_LEN];
 	static struct tpm2	t;
-	struct tpm2_sealed	s, d;
+	struct tpm2_sealed	s, d, v1;
 	const uint8_t		secret[32] = "a test secret, not a disk's key";
 	uint8_t			out[TPM2_SECRET_MAX], buf[TPM2_SEALED_MAX];
 	size_t			len, flen = 0;
@@ -207,12 +250,14 @@ with_tpm(const char *dev)
 
 	if ((fd = tpm_open(dev)) == -1)
 		err(1, "%s", dev);
-	tpm2_init(&t, xfer_fd, &fd);
+	tpm2_init(&t, xfer_fd, &fd, tpm2_rng_os);
 
 	rc = tpm2_pcr_read(&t, (1U << TPM2_PCRS) - 1, vals);
 	tally_check(rc == 0, "pcr: all 24 read, rc 0x%x", t.rc);
 	none_left(fd, "pcr");
 
+	watch = secret;
+	watchlen = 8;
 	rc = tpm2_seal(&t, PCR_SET, vals, secret, sizeof(secret), &s);
 	tally_check(rc == 0, "seal: to PCR 7, 8 now, rc 0x%x", t.rc);
 	none_left(fd, "seal");
@@ -225,6 +270,37 @@ with_tpm(const char *dev)
 	    memcmp(out, secret, len) == 0, "unseal: the secret back, rc 0x%x",
 	    t.rc);
 	none_left(fd, "unseal");
+	watch = NULL;
+	tally_check(!seen, "seal, unseal: the secret on no command or "
+	    "response");
+
+	/* A file from before the salt: no name, unsealed all the same. */
+	v1 = d;
+	v1.pinned = 0;
+	rc = tpm2_unseal(&t, &v1, out, sizeof(out), &len);
+	tally_check(rc == 0 && len == sizeof(secret) &&
+	    memcmp(out, secret, len) == 0, "unseal: unpinned, the secret "
+	    "back, rc 0x%x", t.rc);
+	none_left(fd, "an unpinned unseal");
+
+	/* A storage key not the one pinned: refused before any load. */
+	v1 = d;
+	v1.srk[TPM2_NAME_LEN - 1] ^= 1;
+	memset(out, 0xa5, sizeof(out));
+	rc = tpm2_unseal(&t, &v1, out, sizeof(out), &len);
+	tally_check(rc != 0 && t.rc == 0 && len == 0 && out[0] == 0,
+	    "unseal: another storage key than the pinned, refused");
+	none_left(fd, "a refused key");
+
+	/* No random bytes: no salt, nothing sealed or unsealed. */
+	t.rng = rng_none;
+	rc = tpm2_seal(&t, PCR_SET, vals, secret, sizeof(secret), &v1);
+	tally_check(rc != 0, "seal: no random bytes, refused");
+	none_left(fd, "a seal with no random bytes");
+	rc = tpm2_unseal(&t, &d, out, sizeof(out), &len);
+	tally_check(rc != 0 && len == 0, "unseal: no random bytes, refused");
+	none_left(fd, "an unseal with no random bytes");
+	t.rng = tpm2_rng_os;
 
 	memcpy(bad, vals, sizeof(bad));
 	bad[8][0] ^= 1;
@@ -256,7 +332,7 @@ main(void)
 
 	(void)signal(SIGALRM, fatal_handler);
 	(void)alarm(WATCHDOG_S);
-	tally_plan(9 + 12);
+	tally_plan(11 + 21);
 	offline();
 	if (dev == NULL || *dev == '\0')
 		tally_skip_note(12, "no TPM2_DEV: no TPM to test against");

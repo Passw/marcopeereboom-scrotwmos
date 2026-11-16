@@ -103,7 +103,8 @@ tpm_unseal(EFI_BOOT_SERVICES *bs, const void *file, UINTN len, UINT8 *kek,
 	if ((p = tcg2(bs)) == (EFI_TCG2_PROTOCOL *)0 ||
 	    tpm2_sealed_decode(&s, file, len) != 0)
 		return (-1);
-	tpm2_init(&t, xfer, p);
+	rng_init(bs);
+	tpm2_init(&t, xfer, p, rng_buf);
 	if (tpm2_unseal(&t, &s, kek, kek_len, &got) == 0 && got == kek_len)
 		rc = 0;
 	else {
