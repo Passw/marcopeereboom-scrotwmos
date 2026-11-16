@@ -1691,7 +1691,7 @@ place_rows(void)
 	}
 	/* The home's points are its clones, as on dom0. */
 	if ((place_probe(pdfd) & BACKUP_P_CLONE) == 0) {
-		tally_skip_note(43, "place: no reflink here");
+		tally_skip_note(59, "place: no reflink here");
 		return;
 	}
 	rig_init(&r, PLACE_JOB_COPY, -1);

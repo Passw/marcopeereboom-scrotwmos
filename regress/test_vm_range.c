@@ -337,6 +337,10 @@ main(void)
 		    out);
 		goto out;
 	}
+	if (strncmp(out, "vm: missing ", 12) == 0) {
+		tally_skip_note(5, "the build's tools first (%s)", out);
+		goto out;
+	}
 	tally_check(rc == 1 && strcmp(out, "swmtool: /etc/subuid: no "
 	    "scrotwmos-build range; swmtool update lays it\n") ==
 	    0, "build, no range: refused, its fix said (%d, \"%s\")", rc, out);
