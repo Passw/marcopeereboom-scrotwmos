@@ -227,8 +227,8 @@ ct_start(const char *name, int temp)
 		sv_nap_ms(100);
 	}
 	if (i == CT_UP_WAIT_S * 10)
-		warnx("%s: not up in %d s: its log, %s/ct-%s/current",
-		    name, CT_UP_WAIT_S, ct_kind.log, name);
+		warnx("%s: not up in %d s: its log, %s/ct-%s%s/current",
+		    name, CT_UP_WAIT_S, ct_kind.log, name, temp ? ".temp" : "");
 	else if (sv_status(link, &s) == 0 && s.up) {
 		printf("%s: up%s, pid %ld\n", name, temp ? ", temp" : "",
 		    (long)s.pid);
@@ -354,14 +354,13 @@ ct_enable(const char *name, int on)
 	return (sv_enable(&ct_kind, name, on));
 }
 
-/* runit's run: what ct_run takes, root's, then ct_run. */
+/* runit's run: what ct_run takes, then ct_run. */
 static int
 ct_run_of(const char *name, int temp)
 {
 	struct ct_conf	c;
 	struct ct_run	r;
-	size_t		i;
-	int		rc = 1;
+	int		rc;
 
 	memset(&r, 0, sizeof(r));
 	if (ct_check(name, &c, &r.uid, &r.gid) != 0)
@@ -369,16 +368,7 @@ ct_run_of(const char *name, int temp)
 	r.name = name;
 	r.conf = &c;
 	r.temp = temp;
-	for (i = 0; i < c.nbind; i++)
-		if ((r.bindfd[i] = open(c.bind[i].host, O_PATH | O_NOFOLLOW |
-		    O_CLOEXEC)) < 0) {
-			warn("%s", c.bind[i].host);
-			goto out;
-		}
 	rc = ct_run(&r);
-out:
-	while (i-- > 0)
-		(void)close(r.bindfd[i]);
 	ct_conf_free(&c);
 	return (rc);
 }

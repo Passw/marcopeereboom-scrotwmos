@@ -24,7 +24,8 @@
  * container (ct.c).  Its YAML is <dir>/<name>.yaml; its sockets are in
  * <run>/<name>; its service is <sv>/<kind>-<name>, linked in <service>;
  * a temporary one is <run>/<name>.sv, linked as <kind>-<name>.temp.  Its
- * log, svlogd's, is <log>/<kind>-<name>.
+ * log, svlogd's, is <log>/ and its link's name: the two's svlogd never
+ * hold one directory's lock at once.
  */
 struct sv_kind {
 	const char	*kind;		/* "vm", "ct": the command, the prefix */

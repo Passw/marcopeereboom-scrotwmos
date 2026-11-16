@@ -70,13 +70,16 @@ root_make() {
 	ln -s usr/bin "$_r/usr/sbin"
 	ln -s usr/lib "$_r/lib"
 	ln -s usr/lib "$_r/lib64"
+	ln -s lib "$_r/usr/lib64"
 	for _p in runsvdir runsv sv sh dash sleep cat id hostname ls touch \
-	    echo mount unshare tty; do
+	    mount unshare tty; do
 		_f=$(command -v "$_p") || return 1
+		case $_f in /*) ;; *) return 1 ;; esac
 		cp -L "$_f" "$_r/usr/bin/$_p"
 		ldd "$_f" 2>/dev/null | awk '/\// { print $(NF - 1) }' |
 		    while read -r _l; do
-			cp -nL "$_l" "$_r/usr/lib/"
+			[ -e "$_r/usr/lib/${_l##*/}" ] ||
+			    cp -L "$_l" "$_r/usr/lib/"
 		done
 	done
 	echo "root:x:0:0::/root:/bin/sh" > "$_r/etc/passwd"
@@ -89,6 +92,12 @@ root_make() {
 	ln -s /run/runit/supervise.hello "$_r/etc/sv/hello/supervise"
 	ln -s /etc/sv/hello "$_r/etc/runit/runsvdir/default/hello"
 	chown -hR "$RANGE:$RANGE" "$_r"
+}
+
+# One result, name='value', its value one line, no quote: res sources it.
+res() {
+	printf "%s='%s'\n" "$1" "$(printf '%s' "$2" | tr -d "'" | tr '\n' ' ')" \
+	    >> "$R"
 }
 
 if [ "${2:-}" = inner ]; then
@@ -113,7 +122,7 @@ if [ "${2:-}" = inner ]; then
 	echo "ct:x:$CTUID:" >> /etc/group
 	echo "ct:$RANGE:65536" >> /etc/subuid
 	echo "ct:$RANGE:65536" >> /etc/subgid
-	root_make "$CD/t1" || { echo "MADE=no" >> "$R"; exit 0; }
+	root_make "$CD/t1" || { res MADE "no"; exit 0; }
 	mkdir -p "$W/data"
 	chown "$RANGE:$RANGE" "$W/data"
 	cat > "$CD/t1.yaml" <<-EOF
@@ -130,73 +139,76 @@ if [ "${2:-}" = inner ]; then
 	    > "$W/runsvdir.log" 2>&1 &
 
 	"$SWMTOOL" ct start t1 > "$W/start.out" 2>&1
-	echo "START=$?" >> "$R"
+	res START "$?"
+	cp /var/log/ct-t1/current "$W/ctlog1" 2>/dev/null
 	P1=$(cat /run/ct/t1/pid 2>/dev/null)
-	echo "P1=$P1" >> "$R"
-	echo "P1UID=$(awk '/^Uid:/ { print $2 }' "/proc/$P1/status")" >> "$R"
-	echo "P1SECCOMP=$(awk '/^Seccomp:/ { print $2 }' \
-	    "/proc/$P1/status")" >> "$R"
-	echo "P1CG=$(cat "/proc/$P1/cgroup")" >> "$R"
+	res P1 "$P1"
+	if [ -n "$P1" ]; then
+		res P1UID "$(awk '/^Uid:/ { print $2 }' "/proc/$P1/status")"
+		res P1SECCOMP "$(awk '/^Seccomp:/ { print $2 }' \
+		    "/proc/$P1/status")"
+		res P1CG "$(cat "/proc/$P1/cgroup")"
+	fi
 	"$SWMTOOL" ct list -v > "$W/list1.out" 2>&1
 
-	echo "ID=$("$SWMTOOL" ct exec t1 id -u 2>&1)" >> "$R"
-	echo "HOST=$("$SWMTOOL" ct exec t1 hostname 2>&1)" >> "$R"
-	echo "NET=$("$SWMTOOL" ct exec t1 ls /sys/class/net 2>&1 |
-	    tr '\n' ' ')" >> "$R"
-	echo "MARK=$("$SWMTOOL" ct exec t1 cat /etc/marker 2>&1)" >> "$R"
-	echo "LOFLAGS=$("$SWMTOOL" ct exec t1 cat /sys/class/net/lo/flags 2>&1)" >> "$R"
-	echo "PINGG=$("$SWMTOOL" ct exec t1 cat /proc/sys/net/ipv4/ping_group_range 2>&1 |
-	    tr '\t' ' ')" >> "$R"
-	echo "CAPBND=$("$SWMTOOL" ct exec t1 sh -c \
-	    'while read k v; do [ "$k" = CapBnd: ] && echo $v; done < /proc/self/status' 2>&1)" >> "$R"
+	res ID "$("$SWMTOOL" ct exec t1 id -u 2>&1)"
+	res HOST "$("$SWMTOOL" ct exec t1 hostname 2>&1)"
+	res NET "$("$SWMTOOL" ct exec t1 ls /sys/class/net 2>&1 |
+	    tr '\n' ' ')"
+	res MARK "$("$SWMTOOL" ct exec t1 cat /etc/marker 2>&1)"
+	res LOFLAGS "$("$SWMTOOL" ct exec t1 cat /sys/class/net/lo/flags 2>&1)"
+	res PINGG "$("$SWMTOOL" ct exec t1 cat /proc/sys/net/ipv4/ping_group_range 2>&1 |
+	    tr '\t' ' ')"
+	res CAPBND "$("$SWMTOOL" ct exec t1 sh -c \
+	    'while read k v; do [ "$k" = CapBnd: ] && echo $v; done < /proc/self/status' 2>&1)"
 	script -qec "$SWMTOOL ct exec t1 tty" /dev/null > "$W/tty.out" 2>&1
-	echo "EXECTTY=$(tr -d '\r' < "$W/tty.out")" >> "$R"
-	echo "MEM=$(cat $CG/t1/memory.max)" >> "$R"
-	echo "PIDS=$(cat $CG/t1/pids.max)" >> "$R"
+	res EXECTTY "$(tr -d '\r' < "$W/tty.out")"
+	res MEM "$(cat $CG/t1/memory.max)"
+	res PIDS "$(cat $CG/t1/pids.max)"
 	"$SWMTOOL" ct exec t1 sh -c 'i=0; while [ $i -lt 80 ]; do
 	    sleep 5 & i=$((i + 1)); done; wait' > "$W/fork.out" 2>&1
 	grep -q "fork\|Resource\|again" "$W/fork.out" &&
-	    echo "FORKCAP=yes" >> "$R"
+	    res FORKCAP "yes"
 	sleep 2
 	"$SWMTOOL" ct exec t1 sv status /etc/runit/runsvdir/default/hello \
 	    > "$W/sv.out" 2>&1
 	"$SWMTOOL" ct exec t1 mount -t tmpfs tmpfs /tmp > "$W/mount.out" 2>&1
-	echo "MOUNT=$?" >> "$R"
+	res MOUNT "$?"
 	"$SWMTOOL" ct exec t1 unshare -U true > "$W/unshare.out" 2>&1
-	echo "UNSHARE=$?" >> "$R"
+	res UNSHARE "$?"
 
 	{ sleep 3; printf '\035'; } | timeout 20 "$SWMTOOL" ct console t1 \
 	    > "$W/con.out" 2> "$W/con.err"
-	echo "CON=$?" >> "$R"
+	res CON "$?"
 
 	"$SWMTOOL" ct stop t1 > "$W/stop.out" 2>&1
-	echo "STOP=$?" >> "$R"
-	[ -e "$W/data/finished" ] && echo "FINISHED=yes" >> "$R"
-	[ -d "$CG/t1/ct" ] || echo "CTGONE=yes" >> "$R"
+	res STOP "$?"
+	[ -e "$W/data/finished" ] && res FINISHED "yes"
+	[ -d "$CG/t1/ct" ] || res CTGONE "yes"
 	"$SWMTOOL" ct list > "$W/list2.out" 2>&1
 
 	"$SWMTOOL" ct start --temp t1 > "$W/temp.out" 2>&1
-	echo "TEMP=$?" >> "$R"
+	res TEMP "$?"
 	"$SWMTOOL" ct exec t1 touch /etc/scratch > "$W/temp2.out" 2>&1
-	echo "TEMPW=$?" >> "$R"
+	res TEMPW "$?"
 	"$SWMTOOL" ct stop t1 > "$W/temp3.out" 2>&1
-	[ -e "$CD/t1/etc/scratch" ] || echo "TEMPGONE=yes" >> "$R"
+	[ -e "$CD/t1/etc/scratch" ] || res TEMPGONE "yes"
 	sleep 6
-	[ -e /var/service/ct-t1.temp ] || echo "TEMPSV=gone" >> "$R"
+	[ -e /var/service/ct-t1.temp ] || res TEMPSV "gone"
 
 	"$SWMTOOL" ct start bad > "$W/bad.out" 2>&1
-	echo "BAD=$?" >> "$R"
-	[ -e /etc/sv/ct-bad ] || echo "BADNONE=yes" >> "$R"
+	res BAD "$?"
+	[ -e /etc/sv/ct-bad ] || res BADNONE "yes"
 	"$SWMTOOL" ct start rootown > "$W/rootown.out" 2>&1
-	echo "ROOTOWN=$?" >> "$R"
+	res ROOTOWN "$?"
 
 	"$SWMTOOL" ct enable t1 > "$W/enable.out" 2>&1
-	echo "ENABLE=$?" >> "$R"
-	[ -e /etc/sv/ct-t1/down ] || echo "NODOWN=yes" >> "$R"
+	res ENABLE "$?"
+	[ -e /etc/sv/ct-t1/down ] || res NODOWN "yes"
 	"$SWMTOOL" ct list > "$W/list3.out" 2>&1
 	"$SWMTOOL" ct disable t1 > "$W/disable.out" 2>&1
-	echo "DISABLE=$?" >> "$R"
-	[ -e /etc/sv/ct-t1/down ] && echo "DOWN=yes" >> "$R"
+	res DISABLE "$?"
+	[ -e /etc/sv/ct-t1/down ] && res DOWN "yes"
 	"$SWMTOOL" ct stop t1 > /dev/null 2>&1
 	rmdir "$CG/t1/ct" "$CG/t1/run" "$CG/t1" 2>/dev/null
 	exit 0
@@ -246,7 +258,7 @@ if [ "${START:-}" = 0 ] && grep -q "^t1: up, pid " "$W/start.out" &&
     { ok = 1 } END { exit !ok }' "$W/list1.out"; then
 	pass "start: up, pid 1 the range's root, seccomp, its cgroup"
 else
-	cat "$W/start.out" "$W/list1.out"
+	cat "$W/start.out" "$W/list1.out" "$W/ctlog1" 2>/dev/null
 	fail "start: ${START:-?}, uid ${P1UID:-?}, seccomp ${P1SECCOMP:-?}, ${P1CG:-?}"
 fi
 # ns
@@ -268,10 +280,11 @@ if [ -n "${CAPBND:-}" ] && [ $((0x${CAPBND} & 0x3000)) = 0 ]; then
 else
 	fail "caps: CapBnd ${CAPBND:-?}"
 fi
-# exec's terminal: a pty of the container's devpts (its first), not the
-# caller's
-if [ "${EXECTTY:-}" = /dev/pts/0 ]; then
-	pass "exec: its own pty, the container's devpts' first"
+# exec's terminal: a pty of the container's devpts (0 is the console's),
+# not the caller's
+case ${EXECTTY:-} in /dev/pts/[1-9]*) _ok=1 ;; *) _ok=0 ;; esac
+if [ "$_ok" = 1 ]; then
+	pass "exec: its own pty, of the container's devpts past the console's"
 else
 	fail "exec: tty ${EXECTTY:-none}"
 fi

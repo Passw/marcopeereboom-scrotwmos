@@ -301,8 +301,9 @@ sv_lay(const struct sv_kind *k, const char *name, int temp)
 	    (k->term && asprintf(&term, "#!/bin/sh\n# scrotwmos: runit's "
 	    "TERM is the guest's power button.\nexec %s %s term %s\n",
 	    k->swmtool, k->kind, name) < 0) ||
-	    asprintf(&log, "#!/bin/sh\nmkdir -p %s/%s-%s\nexec svlogd -tt "
-	    "%s/%s-%s\n", k->log, k->kind, name, k->log, k->kind, name) < 0) {
+	    asprintf(&log, "#!/bin/sh\nmkdir -p %s/%s-%s%s\nexec svlogd -tt "
+	    "%s/%s-%s%s\n", k->log, k->kind, name, temp ? ".temp" : "", k->log,
+	    k->kind, name, temp ? ".temp" : "") < 0) {
 		warn("asprintf");
 		goto out;
 	}
@@ -725,7 +726,9 @@ sv_relay(int fd, const char *name, int in, int out, int flags)
 			rc = 1;
 			break;
 		}
-		if (pfd[1].revents & POLLIN) {
+		/* A pty's master hung up says POLLHUP alone: read its EIO. */
+		if ((pfd[1].events & POLLIN) &&
+		    (pfd[1].revents & (POLLIN | POLLHUP | POLLERR))) {
 			if ((r = read(fd, cout->b, sizeof(cout->b))) > 0)
 				cout->n = (size_t)r;
 			else if (r == 0 || (errno != EINTR &&

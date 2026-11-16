@@ -126,13 +126,12 @@ int	ct_scope(void);
 /* The ct user's ids (ct.c).  0, or -1 said. */
 int	ct_user(uid_t *uid, gid_t *gid);
 
-/* The run step's ends, root's (ct_run.c). */
+/* What the run step takes (ct_run.c). */
 struct ct_run {
 	const char		*name;
 	const struct ct_conf	*conf;
 	uid_t			 uid;		/* the range's first */
 	gid_t			 gid;
-	int			 bindfd[CT_BINDS_MAX];	/* O_PATH, root's */
 	int			 temp;
 };
 
