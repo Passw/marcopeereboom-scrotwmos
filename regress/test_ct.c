@@ -107,14 +107,14 @@ mode_of(const char *rel)
 }
 
 /*
- * out has a row whose first word is name and whose eighth is want: the
- * stop column of both lists, after ip (vm) and after range (ct).
+ * out has a row whose first word is name and whose word col (from 0) is
+ * want: the stop column, after vmnat0 (vm, 8) or after range (ct, 7).
  */
 static int
-has_row(const char *out, const char *name, const char *want)
+has_row(const char *out, const char *name, int col, const char *want)
 {
 	const char	*l;
-	char		 row[512], w[8][32];
+	char		 row[512], w[10][32];
 	size_t		 n;
 
 	for (l = out; *l != '\0'; l += n + (l[n] == '\n')) {
@@ -123,11 +123,11 @@ has_row(const char *out, const char *name, const char *want)
 			continue;
 		memcpy(row, l, n);
 		row[n] = '\0';
-		if (sscanf(row, "%31s %31s %31s %31s %31s %31s %31s %31s",
-		    w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]) != 8 ||
-		    strcmp(w[0], name) != 0)
+		if (sscanf(row, "%31s %31s %31s %31s %31s %31s %31s %31s %31s "
+		    "%31s", w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8],
+		    w[9]) <= col || strcmp(w[0], name) != 0)
 			continue;
-		return (strcmp(w[7], want) == 0);
+		return (strcmp(w[col], want) == 0);
 	}
 	return (0);
 }
@@ -379,9 +379,9 @@ t_killed(void)
 	    "2>&1", SWMTOOL, SWMTOOL);
 	rc = run(cmd, out, sizeof(out));
 	tally_check(rc == 0 && strstr(out, " stop image\n") != NULL &&
-	    has_row(out, "v1", "kill") && has_row(out, "v2", "-") &&
+	    has_row(out, "v1", 8, "kill") && has_row(out, "v2", 8, "-") &&
 	    strstr(out, " net  range  stop\n") != NULL &&
-	    has_row(out, "c1", "kill") && has_row(out, "c2", "-"),
+	    has_row(out, "c1", 7, "kill") && has_row(out, "c2", 7, "-"),
 	    "killed: list -v says kill for the marked, - else (%d)\n%s", rc,
 	    out);
 }
