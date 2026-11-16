@@ -63,7 +63,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_ga
 	$(B)/test_guru_set \
 	$(B)/test_conflex $(B)/test_answer \
 	$(B)/test_plan \
-	$(B)/test_disk $(B)/test_execute $(B)/test_vm_conf $(B)/test_vm_addr $(B)/test_vm_top $(B)/test_vm_deps $(B)/test_vm_image_fedora $(B)/test_vm_build $(B)/test_vm_range $(B)/test_vm_ns $(B)/test_vm_image_openbsd $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
+	$(B)/test_disk $(B)/test_execute $(B)/test_vm_conf $(B)/test_vm_nic $(B)/test_vm_addr $(B)/test_vm_top $(B)/test_vm_deps $(B)/test_vm_image_fedora $(B)/test_vm_build $(B)/test_vm_range $(B)/test_vm_ns $(B)/test_vm_image_openbsd $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
 	$(B)/test_media_done $(B)/test_tpm2
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_byol_ctr_net $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_dom0_floor $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_netfw $(B)/test_net_wifi $(B)/test_mon_wifi $(B)/test_gpu_top $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_qz $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
@@ -294,6 +294,12 @@ $(B)/test_execute: private CFLAGS += -D_GNU_SOURCE
 $(B)/test_vm_conf: ../installer/vm_conf.c ../installer/vm_qmp.c ../installer/vm.h
 $(B)/test_vm_conf: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 $(B)/test_vm_conf: private LDLIBS += -lyaml
+
+# A VM's NICs (vm_nic.c): -n's words, the YAML's lines, the address on
+# vmnat0 picked, the seed's words; on vm_nic.c and vm_conf.c alone.
+$(B)/test_vm_nic: ../installer/vm_nic.c ../installer/vm_conf.c ../installer/vm.h
+$(B)/test_vm_nic: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
+$(B)/test_vm_nic: private LDLIBS += -lyaml
 
 # swmtool vm image build fedora-45's pieces (vm_recipe.c), offline;
 # vm_image_fedora/'s files as the installer's make bakes them in (its
@@ -769,6 +775,17 @@ $(B)/net_dhcp_run: net_dhcp_run.c ../lib/libsession/net_dhcp.c ../lib/libsession
 # A VM's tap with its fd held open, as qemu's (test_byol_lan0).
 $(B)/tap_hold: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ tap_hold.c
 $(B)/tap_hold: tap_hold.c FORCE | $(B)
+	$(call if_changed,cc)
+
+# The session NAT's ruleset for a test's ports, or its table gone, a flush
+# with no nft (test_byol_vmnat, root).
+$(B)/nat_ensure: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ nat_ensure.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
+$(B)/nat_ensure: nat_ensure.c ../lib/libsession/net_nat.h ../lib/libsession/net_nl.h $(LIBSESSION) $(LIBCOMPAT) FORCE | $(B)
+	$(call if_changed,cc)
+
+# A running qemu's VGA text screen, by QMP (test_vmnat_live, root).
+$(B)/vga_text: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ vga_text.c
+$(B)/vga_text: vga_text.c FORCE | $(B)
 	$(call if_changed,cc)
 
 # test_vm_image's seed reader, no mount (no mtools on the host), and its
@@ -2092,6 +2109,7 @@ SUITES = test_tally \
 	test_disk \
 	test_execute \
 	test_vm_conf \
+	test_vm_nic \
 	test_vm_addr \
 	test_vm_top \
 	test_vm_deps \
@@ -2112,6 +2130,7 @@ SUITES = test_tally \
 	test_media_wifi \
 	test_plan_gen \
 	test_byol_conf \
+	test_byol_vmnat_fill \
 	test_release_stamp \
 	test_kernel_key \
 	test_dep_names \
@@ -2431,6 +2450,12 @@ $(OK)/test_vm_conf: $(B)/test_vm_conf | $(OK)
 	@echo ""
 	@touch $@
 
+$(OK)/test_vm_nic: $(B)/test_vm_nic | $(OK)
+	@echo "=== Running a VM's NICs (-n, the YAML, vmnat0's address, the seed) ==="
+	@$(B)/test_vm_nic
+	@echo ""
+	@touch $@
+
 $(OK)/test_vm_image_fedora: $(B)/test_vm_image_fedora | $(OK)
 	@echo "=== Running swmtool vm image build fedora-45's pieces (kickstart, HTTP, CHECKSUM) ==="
 	@$(B)/test_vm_image_fedora
@@ -2471,6 +2496,17 @@ $(OK)/test_vm_image_openbsd: $(B)/test_vm_image_openbsd | $(OK)
 check-vm-image-openbsd-live: $(BUILDDIR)/installer/swmtool
 	@sh test_vm_image_openbsd_live.sh $(BUILDDIR)/installer/swmtool
 .PHONY: check-vm-image-openbsd-live
+
+# vmnat0 with real guests, a void, a fedora-45 and an openbsd-8.0 VM
+# on it and a void one on lan0 too, in namespaces of its own: opt-in,
+# SWM_VM_IMAGE_LIVE=1, root (the network for its builds, KVM, a setuid
+# qemu-bridge-helper; SWM_VMNAT_IMAGES: built images, no build); in no
+# suite.
+check-vmnat-live: test_vmnat_live.sh tally.sh wait.sh \
+    $(BUILDDIR)/installer/swmtool \
+    $(B)/nat_ensure $(B)/dhcp_serve $(B)/vga_text
+	@sh test_vmnat_live.sh $(B)
+.PHONY: check-vmnat-live
 
 # The OpenBSD image's seed script (installer/vm_image_openbsd/
 # swmseed-openbsd.sh) on a sandbox root, its commands fakes.
@@ -2598,6 +2634,14 @@ $(OK)/test_plan_gen: test_plan_gen.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 $(OK)/test_byol_conf: test_byol_conf.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running byol's config update test ==="
 	@sh test_byol_conf.sh
+	@echo ""
+	@touch $@
+
+# byol's NAT bridge's files (fill byol-vmnat): its service, bridge.conf's
+# line, twice the same (a plain directory, as the user).
+$(OK)/test_byol_vmnat_fill: test_byol_vmnat_fill.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
+	@echo "=== Running byol's NAT bridge's files (fill byol-vmnat) ==="
+	@sh test_byol_vmnat_fill.sh
 	@echo ""
 	@touch $@
 
@@ -3690,7 +3734,7 @@ swmtool-proof: $(LIBKEYS) swmtool-nokey
 # runs only the suites whose inputs changed since they passed: each
 # stamp's prerequisites are what its suite runs and reads.
 ROOT_OK = $(OK)/root
-ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_byol_ctr_net test_net_dhcp_wire test_dhcp_link test_media_dhcp test_byol_dhcp test_byol_lan0 test_vm_boot test_vm_image test_vm_addr_ns test_swm_ntp_live test_dmcrypt test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
+ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_byol_ctr_net test_net_dhcp_wire test_dhcp_link test_media_dhcp test_byol_dhcp test_byol_lan0 test_byol_vmnat test_vm_boot test_vm_image test_vm_addr_ns test_swm_ntp_live test_dmcrypt test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
 ROOT_OKS = $(addprefix $(ROOT_OK)/,$(ROOT_SUITES))
 $(ROOT_OK):
 	mkdir -p $@
@@ -3850,6 +3894,14 @@ $(ROOT_OK)/test_byol_lan0: $(B)/runbox test_byol_lan0.sh tally.sh $(B)/dhcp_serv
     $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
 	@echo "=== Running byol's bridge lan0 (fill byol-lan0, its dhcpcd conf) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_byol_lan0.sh $(B)
+	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_byol_vmnat: $(B)/runbox test_byol_vmnat.sh tally.sh wait.sh \
+    $(B)/nat_ensure \
+    $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
+	@echo "=== Running byol's NAT bridge vmnat0 (swmtool vmnat, its rules) ==="
+	@$(BOX) env FAIL_ON_SKIP=1 sh test_byol_vmnat.sh $(B)
 	@echo ""
 	@touch $@
 

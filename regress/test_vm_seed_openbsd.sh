@@ -19,11 +19,11 @@
 # test_vm_seed_openbsd -- the OpenBSD image's seed script
 # (swmseed-openbsd.sh) on a sandbox root, SWMSEED_ROOT: OpenBSD's
 # commands (sysctl, disklabel, mount_msdos, umount, useradd, usermod,
-# chown, hostname, rcctl, fdisk, growfs) are fakes on PATH that log and
-# work in the sandbox; ssh-keygen is the real one, under the sandbox's
-# prefix.  No host mount, no host /etc.  The seed is a directory the
-# fake mount_msdos copies, read-only; the seed disk sd1, no DUID, 2880
-# sectors as disklabel says.
+# chown, hostname, rcctl, fdisk, growfs, ifconfig) are fakes on PATH that
+# log and work in the sandbox; ssh-keygen is the real one, under the
+# sandbox's prefix.  No host mount, no host /etc.  The seed is a
+# directory the fake mount_msdos copies, read-only; the seed disk sd1,
+# no DUID, 2880 sectors as disklabel says.
 #
 #   fresh     hostname in myname, user in wheel, keys, password hash,
 #             doas.conf, update=boot; the first id kept, host keys made
@@ -31,6 +31,9 @@
 #   again     the same id: keys kept, no user made again
 #   new id    host keys and random.seed made again, sshd's restart
 #   bad       each field not well formed: skipped, said, nothing changed
+#   nat       the NIC on vmnat0 by its lladdr (a fake ifconfig): its
+#             hostname.if static, DHCP off, its route after DHCP's; the
+#             resolver one line ours, again; a MAC no NIC has said
 #   no seed   no 2880-sector sd with no DUID: nothing, exit 0
 #   grow      grow in a sandbox: nothing run, exit 0
 #
@@ -41,7 +44,7 @@ set -u
 
 SEED_SH="${1:?usage: test_vm_seed_openbsd.sh <swmseed-openbsd.sh>}"
 . "$(dirname "$0")/tally.sh"
-PLAN=16
+PLAN=19
 
 command -v ssh-keygen >/dev/null || skip "no ssh-keygen"
 W=$(mktemp -d "${TMPDIR:-/tmp}/test_vm_seed_openbsd.XXXXXX") || skip "mktemp"
@@ -92,6 +95,11 @@ EOF
 for _c in usermod chown rcctl fdisk growfs; do
 	fake "$_c" < /dev/null
 done
+fake ifconfig <<'EOF'
+printf 'lo0: flags=2008049<UP,LOOPBACK>\n\tindex 3 priority 0 llprio 3\n'
+printf 'vio0: flags=808843<UP,BROADCAST>\n\tlladdr 52:54:00:aa:bb:01\n'
+printf 'vio1: flags=808843<UP,BROADCAST>\n\tlladdr 52:54:00:aa:bb:02\n'
+EOF
 fake hostname <<'EOF'
 exit 1
 EOF
@@ -202,6 +210,37 @@ run
 grep -q 'user daemon: a system user' "$W/err" && ! logged '^usermod' &&
     pass "bad: a system user, no keys, no password" ||
     fail "bad system" "$(cat "$W/err")"
+
+# nat: the NIC on vmnat0, vio1 by its lladdr: static, its route after
+# DHCP's, DHCP off; the resolver our line, the file's others kept
+printf 'nameserver 192.168.1.1 # resolvd: vio0\nlookup file bind\n' \
+    > "$R/etc/resolv.conf"
+seed nat_mac 52:54:00:aa:bb:02 nat_addr 10.83.87.5/24 nat_gw 10.83.87.1 \
+    nat_dns 192.168.1.1
+run
+printf '!ifconfig vio1 inet -autoconf\ninet 10.83.87.5/24\n!route -qn add -priority 60 default 10.83.87.1\n' \
+    > "$W/hn.want"
+cmp -s "$R/etc/hostname.vio1" "$W/hn.want" &&
+    [ "$(stat -c %a "$R/etc/hostname.vio1")" = 640 ] &&
+    [ ! -e "$R/etc/hostname.vio0" ] && grep -q 'nat vio1: ' "$W/err" &&
+    pass "nat: vio1's hostname.if static, 0640; vio0's left" ||
+    fail "nat: hostname.vio1" "$(cat "$R/etc/hostname.vio1" "$W/err")"
+seed nat_mac 52:54:00:aa:bb:02 nat_addr 10.83.87.6/24 nat_gw 10.83.87.1 \
+    nat_dns 192.168.7.1
+run
+[ "$(grep -c '# swmseed$' "$R/etc/resolv.conf")" = 1 ] &&
+    grep -qx 'nameserver 192.168.7.1 # swmseed' "$R/etc/resolv.conf" &&
+    grep -qx 'lookup file bind' "$R/etc/resolv.conf" &&
+    grep -q '# resolvd: vio0$' "$R/etc/resolv.conf" &&
+    grep -qx 'inet 10.83.87.6/24' "$R/etc/hostname.vio1" &&
+    pass "nat: again, one resolver line ours, the others kept" ||
+    fail "nat: resolv.conf" "$(cat "$R/etc/resolv.conf")"
+seed nat_mac 52:54:00:aa:bb:09 nat_addr 10.83.87.5/24 nat_gw 10.83.87.1
+run
+grep -q 'nat 52:54:00:aa:bb:09: no NIC' "$W/err" &&
+    grep -qx 'inet 10.83.87.6/24' "$R/etc/hostname.vio1" &&
+    pass "nat: a MAC no NIC has, said, nothing written" ||
+    fail "nat: no NIC" "$(cat "$W/err")"
 
 # no seed
 rm -f "$R/dev/sd1c"

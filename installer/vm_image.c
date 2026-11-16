@@ -19,7 +19,7 @@
  * swmtool vm's base images, and the VMs made from them (design:
  * doc/design-byol-vms.md, "Images and clones").
  *
- *   swmtool vm create <name> <image> <size> [-s disk] [-p]
+ *   swmtool vm create <name> <image> <size> [-s disk] [-n nics] [-p]
  *   swmtool vm pass <name>
  *   swmtool vm clone <src> <dst>
  *   swmtool vm rm <name> [-k]
@@ -38,15 +38,17 @@
  * seed, VM_DIR/<name>.seed.img, the vm user's and 0400; and its YAML:
  * the base options, the image's fragment, the size's (VM_RECIPES_ETC's,
  * else VM_RECIPES's sizes/<size>.yaml), each key of a later one
- * replacing an earlier's, then the disk, the seed, the net and its NIC
- * appended.  A size's disk key is the disk's size, no option of
+ * replacing an earlier's, then the disk, the seed, and each NIC's net and
+ * device appended (vm_nic.c: -n's lan0, vmnat0, or both; on vmnat0 an
+ * address picked).  A size's disk key is the disk's size, no option of
  * qemu's: taken out.  A fragment's vars, a UEFI image's, is its vars
  * template: copied to VM_DIR/<name>.vars.fd, the VM's own, its pflash
  * drive added.
  *
  * The seed is a small vfat file system, label SWMSEED, the image's first
  * boot script's to read: hostname, user, authorized_keys, update, id,
- * passhash, each a file, one value, no newline after it.  passhash is
+ * passhash, and for a NIC on vmnat0 nat_mac, nat_addr, nat_gw, nat_dns
+ * (vm_nat_seed), each a file, one value, no newline after it.  passhash is
  * the bcrypt hash of the VM's password, a new one each create and clone
  * (create -p: asked); the password itself is VM_DIR/<name>.pass, root's
  * alone, shredded by rm.  qemu-img's vvfat driver makes the seed from
@@ -61,9 +63,14 @@
 #include "installer/install.h"
 #include "lib/libcompat/humanize_number.h"
 #include "lib/libdigest/sha256.h"
+#include "lib/libsession/net_dhcp.h"
+#include "lib/libsession/net_dns.h"
 
+#include <sys/file.h>		/* flock */
 #include <sys/random.h>
 #include <sys/stat.h>
+
+#include <arpa/inet.h>
 
 #include <crypt.h>
 #include <dirent.h>
@@ -82,10 +89,14 @@
 #define VM_SWM_RUN	"/etc/sv/swm-wl/run"	/* SWM_USER='<user>' */
 #define VM_LAN0		"/sys/class/net/lan0"
 #define VM_SEED_LABEL	"SWMSEED"
+#define VM_LOCK		VM_DIR "/.lock"	/* vm_lock's */
 #define VM_SEED_ID	16		/* the id's random bytes */
 #define VM_KEYS_MAX	65536		/* authorized_keys' bytes */
 #define VM_DISK_MAX	15		/* a disk size: 20G */
-#define VM_MAC_STR	18		/* 52:54:00:xx:xx:xx, NUL ended */
+/* create's head line, at its words' most: name, image, size, -s, -n. */
+#define VM_HEAD_MAX	(sizeof("# swmtool vm create   -s  -n \n") + \
+			    2 * VM_NAME_MAX + VM_IMAGE_MAX + VM_DISK_MAX + \
+			    sizeof(VMNAT_BR))
 #define VM_MAC_TRIES	256
 #define VM_USER_MAX	32
 #define VM_PASS_LEN	20		/* a new password's letters */
@@ -99,10 +110,15 @@ static const char	vm_base[] = "machine: q35,accel=kvm\n"
     "cpu: host\n"
     "display: none\n";
 
-/* The other VMs' YAML, and the MACs given here, one text to search. */
+/*
+ * The other VMs' YAML, and the MACs given here, one text to search; and
+ * each VM's YAML as read (vm_map_merge), m, nm of them.
+ */
 struct vm_text {
-	char	*b;
-	size_t	 n;
+	char		*b;
+	size_t		 n;
+	struct vm_map	*m;
+	size_t		 nm;
 };
 
 int
@@ -210,7 +226,23 @@ there(const char *path)
 	return (lstat(path, &sb) == 0 || errno != ENOENT);
 }
 
-/* name taken: its YAML, disk or seed there.  1 said, or 0. */
+int
+vm_building(const char *name)
+{
+	char	p[PATH_MAX];
+	int	fd, held;
+
+	p_vm(p, sizeof(p), name, ".build");
+	if ((fd = open(p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (0);
+	held = flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+	(void)close(fd);
+	if (held)
+		warnx("%s: being built", name);
+	return (held);
+}
+
+/* name taken: being built, or its YAML, disk or seed there.  1 said; 0. */
 static int
 vm_taken(const char *name)
 {
@@ -219,6 +251,8 @@ vm_taken(const char *name)
 	char				p[PATH_MAX];
 	size_t				i;
 
+	if (vm_building(name))
+		return (1);
 	for (i = 0; i < sizeof(ext) / sizeof(ext[0]); i++) {
 		p_vm(p, sizeof(p), name, ext[i]);
 		if (there(p)) {
@@ -296,24 +330,52 @@ text_add(struct vm_text *t, const char *s, size_t n)
 	return (0);
 }
 
-/* Every VM's YAML but self's (NULL: none's), in t.  0, or -1 said. */
+/* t's text and maps gone. */
+static void
+text_free(struct vm_text *t)
+{
+	size_t	i;
+
+	for (i = 0; i < t->nm; i++)
+		vm_map_free(&t->m[i]);
+	free(t->m);
+	free(t->b);
+	memset(t, 0, sizeof(*t));
+}
+
+/*
+ * Every VM's YAML but self's (NULL: none's), in t: its text and its map.
+ * A YAML not read as one refuses: its address would be given again.
+ * 0, or -1 said.
+ */
 static int
 text_load(struct vm_text *t, const char *self)
 {
 	struct vm_name	*names;
-	char		 p[PATH_MAX], *b;
+	struct vm_map	*m;
+	char		 p[PATH_MAX], why[512], *b;
 	size_t		 n;
 	int		 k, i, rc = 0;
 
 	memset(t, 0, sizeof(*t));
 	if ((k = vm_scan(&names)) < 0 || text_add(t, "", 0) != 0)
 		return (-1);
+	if ((t->m = calloc((size_t)k + 1, sizeof(*t->m))) == NULL) {
+		warn("calloc");
+		free(names);
+		return (-1);
+	}
 	for (i = 0; i < k && rc == 0; i++) {
 		if (self != NULL && strcmp(names[i].s, self) == 0)
 			continue;
 		p_vm(p, sizeof(p), names[i].s, ".yaml");
 		if ((rc = file_read(p, VM_CONF_MAX, &b, &n)) == 0) {
-			rc = text_add(t, b, n);
+			m = &t->m[t->nm++];
+			if (vm_map_merge(m, p, b, n, why, sizeof(why)) != 0) {
+				warnx("%s", why);
+				rc = -1;
+			} else
+				rc = text_add(t, b, n);
 			free(b);
 		} else if (rc == 1)
 			rc = 0;
@@ -410,6 +472,26 @@ seed_keys(const char *user, char **buf, size_t *len)
 	if (rc == 1)
 		warnx("%s: no key; as %s: ssh-keygen -t ed25519", p, user);
 	return (rc == 0 ? 0 : -1);
+}
+
+/*
+ * Whom a VM's seed lets in: the byol user and that user's own key
+ * (seed_user, seed_keys).  Read by create and clone before anything is
+ * made: no key, nothing made.
+ */
+struct who {
+	char	 user[VM_USER_MAX + 1];
+	char	*keys;
+	size_t	 klen;
+};
+
+/* w read.  0, or -1 said. */
+static int
+who_read(struct who *w)
+{
+	memset(w, 0, sizeof(*w));
+	return (seed_user(w->user, sizeof(w->user)) != 0 ||
+	    seed_keys(w->user, &w->keys, &w->klen) != 0 ? -1 : 0);
 }
 
 /*
@@ -585,57 +667,90 @@ seed_file(const char *dir, const char *name, const char *b, size_t n)
 	return (0);
 }
 
+/*
+ * The seed's files; the nat_ ones only for a NIC on VMNAT_BR
+ * (vm_nat_seed), nat_dns only with a resolver.
+ */
 static const char *const	seed_names[] = {
-	"hostname", "user", "authorized_keys", "update", "id", "passhash"
+	"hostname", "user", "authorized_keys", "update", "id", "passhash",
+	"nat_mac", "nat_addr", "nat_gw", "nat_dns"
 };
 #define NSEED	(sizeof(seed_names) / sizeof(seed_names[0]))
 
 /*
- * name's seed, VM_DIR/<name>.seed.img: its files in a directory of
- * their own, a vfat image of it by qemu-img's vvfat, the vm user's
- * (uid, gid) and 0400: passhash, pass's bcrypt hash, never pass, is no
- * other user's to read.  0, or -1.
+ * The host's resolver for a guest on VMNAT_BR: its resolv.conf's first
+ * IPv4 server net_dns_pick takes (a byol monitor's pick for its nat
+ * clients, read once here: the guest's is static).  Host order; 0, none.
+ */
+static uint32_t
+host_dns(void)
+{
+	struct net_dhcp_lease	l;
+	uint32_t		refused;
+	int			root, r;
+
+	if ((root = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return (0);
+	r = net_dns_host(root, &l);
+	(void)close(root);
+	return (r == 0 ? net_dns_pick(0, &l, &refused) : 0);
+}
+
+/*
+ * name's seed, VM_DIR/<name>.seed.img, m its YAML, w its user and key
+ * (who_read): its files in a directory of their own, a vfat image of it
+ * by qemu-img's vvfat, the vm user's (uid, gid) and 0400: passhash,
+ * pass's bcrypt hash, never pass, is no other user's to read.  0, or -1.
  */
 static int
-seed_write(const char *name, int boot, const char *pass, uid_t uid,
-    gid_t gid)
+seed_write(const char *name, const struct vm_map *m, const struct who *w,
+    int boot, const char *pass, uid_t uid, gid_t gid)
 {
-	uint8_t		 rnd[VM_SEED_ID];
-	char		 dir[128], tmp[PATH_MAX], out[PATH_MAX], p[PATH_MAX];
-	char		 json[PATH_MAX + 128], user[VM_USER_MAX + 1];
-	char		 id[VM_SEED_ID * 2 + 1], hash[VM_HASH_MAX], *keys = NULL;
-	const char	*v[NSEED];
-	const char	*argv[] = { "qemu-img", "convert", "-q", "-f", "vvfat",
-	    "-O", "raw", json, tmp, NULL };
-	size_t		 klen, i, n[NSEED];
-	mode_t		 um;
-	int		 ok, rc = -1;
+	struct vm_nat_seed	 ns;
+	uint8_t			 rnd[VM_SEED_ID];
+	char			 dir[128], tmp[PATH_MAX], out[PATH_MAX];
+	char			 p[PATH_MAX], json[PATH_MAX + 128];
+	char			 id[VM_SEED_ID * 2 + 1];
+	char			 hash[VM_HASH_MAX], why[128];
+	const char		*v[NSEED];
+	const char		*argv[] = { "qemu-img", "convert", "-q", "-f",
+	    "vvfat", "-O", "raw", json, tmp, NULL };
+	size_t			 i, n[NSEED];
+	mode_t			 um;
+	int			 nat, ok, rc = -1;
 
-	if (seed_user(user, sizeof(user)) != 0 ||
-	    pass_hash(pass, hash, sizeof(hash)) != 0 ||
-	    seed_keys(user, &keys, &klen) != 0)
+	if ((nat = vm_nat_seed(m, host_dns(), &ns, why, sizeof(why))) < 0) {
+		warnx("%s: %s", name, why);
+		return (-1);
+	}
+	if (nat && ns.dns[0] == '\0')
+		warnx("%s: no resolver in /etc/resolv.conf: none seeded",
+		    name);
+	if (pass_hash(pass, hash, sizeof(hash)) != 0)
 		return (-1);
 	if (getrandom(rnd, sizeof(rnd), 0) != (ssize_t)sizeof(rnd)) {
 		warn("getrandom");
-		free(keys);
 		return (-1);
 	}
 	for (i = 0; i < sizeof(rnd); i++)
 		(void)snprintf(id + i * 2, 3, "%02x", rnd[i]);
 	v[0] = name;
-	v[1] = user;
-	v[2] = keys;
+	v[1] = w->user;
+	v[2] = w->keys;
 	v[3] = boot ? "boot" : "no";
 	v[4] = id;
 	v[5] = hash;
+	v[6] = nat ? ns.mac : NULL;
+	v[7] = nat ? ns.addr : NULL;
+	v[8] = nat ? ns.gw : NULL;
+	v[9] = nat && ns.dns[0] != '\0' ? ns.dns : NULL;
 	for (i = 0; i < NSEED; i++)
-		n[i] = i == 2 ? klen : strlen(v[i]);
+		n[i] = i == 2 ? w->klen : v[i] != NULL ? strlen(v[i]) : 0;
 	(void)snprintf(dir, sizeof(dir), VM_DIR "/.%s.seed.XXXXXX", name);
 	p_vm(tmp, sizeof(tmp), name, ".seed.img.new");
 	p_vm(out, sizeof(out), name, ".seed.img");
 	if (mkdtemp(dir) == NULL) {
 		warn("%s", dir);
-		free(keys);
 		return (-1);
 	}
 	(void)snprintf(json, sizeof(json), "json:{\"driver\":\"vvfat\","
@@ -643,7 +758,8 @@ seed_write(const char *name, int boot, const char *pass, uid_t uid,
 	    "\"label\":\"" VM_SEED_LABEL "\"}", dir);
 	(void)unlink(tmp);
 	for (i = 0; i < NSEED; i++)
-		if (seed_file(dir, seed_names[i], v[i], n[i]) != 0)
+		if (v[i] != NULL &&
+		    seed_file(dir, seed_names[i], v[i], n[i]) != 0)
 			goto out;
 	/* The hash in the file qemu-img makes: no other user's, ever. */
 	um = umask(077);
@@ -665,7 +781,6 @@ out:
 	(void)rmdir(dir);
 	if (rc != 0)
 		(void)unlink(tmp);
-	free(keys);
 	return (rc);
 }
 
@@ -756,21 +871,25 @@ out:
 }
 
 /*
- * name's new disk at disk, the vm user's (made by argv, run as that
- * user), its UEFI vars (a copy of vars; NULL: none), its password (pass;
- * NULL a new one), its seed, then its YAML from m: what was made gone
- * again on a failure.  0, or -1.
+ * name's YAML from m, under VM_DIR's lock (*lk, vm_lock): it holds the
+ * name, its MACs and its address on vmnat0, so the lock goes once it is
+ * written (*lk -1).  Its build lock, <name>.build, taken first and held
+ * to the end: vm rm, vm start and another create or clone of name refuse
+ * while it is (vm_building).  Then its disk at disk, the vm user's (made
+ * by argv, run as that user), its UEFI vars (a copy of vars; NULL:
+ * none), its password (pass; NULL a new one) and its seed: what was made
+ * gone again on a failure, the YAML last.  0, or -1.
  */
 static int
 vm_make(const char *name, const char *const argv[], const char *disk,
     const char *vars, const struct vm_map *m, const char *head, int boot,
-    const char *pass)
+    const char *pass, const struct who *w, int *lk)
 {
 	char	yaml[PATH_MAX], seed[PATH_MAX], pf[PATH_MAX], vf[PATH_MAX];
-	char	made[VM_PASS_LEN + 1], rel[NAME_MAX + 1];
+	char	made[VM_PASS_LEN + 1], rel[NAME_MAX + 1], bp[PATH_MAX];
 	uid_t	uid;
 	gid_t	gid;
-	int	dfd, ok, rc = -1;
+	int	dfd, bfd, ok, rc = -1;
 
 	p_vm(yaml, sizeof(yaml), name, ".yaml");
 	p_vm(seed, sizeof(seed), name, ".seed.img");
@@ -781,7 +900,19 @@ vm_make(const char *name, const char *const argv[], const char *disk,
 			return (-1);
 		pass = made;
 	}
-	if (vm_user(&uid, &gid) != 0 || vm_mkdir(VM_DIR) != 0)
+	p_vm(bp, sizeof(bp), name, ".build");
+	if ((bfd = open(bp, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
+	    0600)) >= 0 && flock(bfd, LOCK_EX | LOCK_NB) != 0) {
+		(void)close(bfd);
+		bfd = -1;
+	}
+	if (bfd < 0)
+		warn("%s", bp);
+	ok = bfd >= 0 && vm_user(&uid, &gid) == 0 &&
+	    yaml_write(yaml, m, head) == 0;
+	(void)close(*lk);
+	*lk = -1;
+	if (!ok)
 		goto out;
 	/*
 	 * The disk the vm user's, 0600, made by root first; qemu-img that
@@ -792,19 +923,18 @@ vm_make(const char *name, const char *const argv[], const char *disk,
 	if ((dfd = open(VM_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0) {
 		warn(VM_DIR);
-		goto out;
+		goto unyaml;
 	}
 	ok = run_tool_into(argv[0], argv, dfd, rel, 0600, vm_become, uid,
 	    gid);
 	(void)close(dfd);
 	if (ok != 0)
-		goto out;
+		goto unyaml;
 	if (vars != NULL && file_copy(vars, vf, uid, gid) != 0)
 		goto fail;
 	if (pass_write(pf, pass) != 0)
 		goto fail;
-	if (seed_write(name, boot, pass, uid, gid) != 0 ||
-	    yaml_write(yaml, m, head) != 0) {
+	if (seed_write(name, m, w, boot, pass, uid, gid) != 0) {
 		(void)shred(pf);
 		goto fail;
 	}
@@ -815,26 +945,100 @@ fail:
 	if (vars != NULL)
 		(void)unlink(vf);
 	(void)unlink(disk);
+unyaml:
+	(void)unlink(yaml);
 out:
+	/* The build done: its lock and file go together. */
+	if (bfd >= 0) {
+		(void)unlink(bp);
+		(void)close(bfd);
+	}
 	explicit_bzero(made, sizeof(made));
 	return (rc);
 }
 
 int
-vm_create(const char *name, const char *image, const char *size,
-    const char *disk, int ask)
+vm_lock(void)
+{
+	int	fd, said = 0;
+
+	if (vm_mkdir(VM_DIR) != 0)
+		return (-1);
+	if ((fd = open(VM_LOCK, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
+	    0600)) < 0) {
+		warn(VM_LOCK);
+		return (-1);
+	}
+	while (flock(fd, said ? LOCK_EX : LOCK_EX | LOCK_NB) != 0) {
+		if (errno == EWOULDBLOCK && !said) {
+			fprintf(stderr, "vm: waiting for another vm create or "
+			    "clone\n");
+			said = 1;
+		} else if (errno != EINTR) {
+			warn(VM_LOCK);
+			(void)close(fd);
+			return (-1);
+		}
+	}
+	return (fd);
+}
+/*
+ * m's address on VMNAT_BR, a free one (vm_nat_pick of t, every VM's
+ * YAML), in place of any it had; as text in addr (n bytes).  0, or -1
+ * said.
+ */
+static int
+nat_take(struct vm_map *m, struct vm_text *t, char *addr, size_t n)
+{
+	struct in_addr	in;
+	uint32_t	a;
+
+	if ((a = vm_nat_pick(t->m, t->nm)) == 0) {
+		warnx("%s: no address free", VMNAT_BR);
+		return (-1);
+	}
+	in.s_addr = htonl(a);
+	(void)inet_ntop(AF_INET, &in, addr, (socklen_t)n);
+	vm_map_del(m, VMNAT_BR);
+	if (vm_map_add(m, VMNAT_BR, addr) != 0) {
+		warn(VMNAT_BR);
+		return (-1);
+	}
+	return (0);
+}
+
+/* The bridge br on this box: 1; or 0, said. */
+static int
+bridge_there(const char *br)
+{
+	struct stat	sb;
+	char		p[PATH_MAX];
+
+	(void)snprintf(p, sizeof(p), "/sys/class/net/%s/bridge", br);
+	if (stat(p, &sb) == 0)
+		return (1);
+	warnx("%s: no bridge", br);
+	return (0);
+}
+
+static int
+create_locked(const char *name, const char *image, const char *size,
+    const char *disk, const char *pass, const struct who *w, int nics,
+    int *lk)
 {
 	struct vm_map	 m = { NULL, 0 };
-	struct vm_text	 t = { NULL, 0 };
+	struct vm_text	 t = { NULL, 0, NULL, 0 };
 	struct vm_opt	*o;
 	struct stat	 sb;
 	char		 img[PATH_MAX], frag[PATH_MAX], qcow[PATH_MAX];
-	char		 drv[PATH_MAX], dev[96], head[160], why[512];
-	char		 mac[VM_MAC_STR], dsize[VM_DISK_MAX + 1], *pass = NULL;
+	char		 drv[PATH_MAX], head[VM_HEAD_MAX], why[512];
+	char		 mac[VM_MAC_STR], macs[2 * (VM_MAC_STR + 2)];
+	char		 addr[INET_ADDRSTRLEN], dsize[VM_DISK_MAX + 1];
 	char		 vars[PATH_MAX], vf[128];
 	const char	*argv[] = { "qemu-img", "create", "-q", "-f", "qcow2",
 	    "-F", "qcow2", "-b", img, qcow, dsize, NULL };
-	int		 boot, rc = 1;
+	const char	*br[2];
+	int		 given = nics, nb = 0, i, boot, rc = 1;
 
 	if (disk != NULL && !disk_ok(disk)) {
 		warnx("%s: not a disk size", disk);
@@ -882,43 +1086,100 @@ vm_create(const char *name, const char *image, const char *size,
 		if (vm_map_add(&m, "drive", drv) != 0)
 			goto nomem;
 	}
-	if (update_of(&m, &boot) != 0 || text_load(&t, NULL) != 0 ||
-	    mac_new(&t, name, mac) != 0)
+	/*
+	 * The NICs: -n's, each bridge there; none given, lan0 when the box
+	 * has it, else qemu's user net.
+	 */
+	if (nics == 0 && stat(VM_LAN0, &sb) == 0)
+		nics = VM_NIC_LAN0;
+	if (nics & VM_NIC_LAN0)
+		br[nb++] = "lan0";
+	if (nics & VM_NIC_VMNAT)
+		br[nb++] = VMNAT_BR;
+	/* An image from before vmnat0: its first boot reads no address. */
+	o = vm_map_get(&m, "seed");
+	if ((nics & VM_NIC_VMNAT) && (o == NULL || o->n != 1 ||
+	    o->v[0] == NULL || atoi(o->v[0]) < VM_SEED_NAT)) {
+		warnx("%s: built before %s, its first boot sets no address on "
+		    "it: build the image again", image, VMNAT_BR);
 		goto out;
-	(void)snprintf(dev, sizeof(dev), "virtio-net-pci,netdev=n0,mac=%s",
-	    mac);
+	}
+	vm_map_del(&m, "seed");
+	for (i = 0; i < nb && given != 0; i++)
+		if (!bridge_there(br[i]))
+			goto out;
+	if (update_of(&m, &boot) != 0 || text_load(&t, NULL) != 0)
+		goto out;
 	disk_drive(drv, sizeof(drv), name);
 	if (vm_map_add(&m, "drive", drv) != 0)
 		goto nomem;
 	seed_drive(drv, sizeof(drv), name);
-	if (vm_map_add(&m, "drive", drv) != 0 ||
-	    vm_map_add(&m, "netdev", stat(VM_LAN0, &sb) == 0 ?
-	    "bridge,id=n0,br=lan0" : "user,id=n0") != 0 ||
-	    vm_map_add(&m, "device", dev) != 0)
+	if (vm_map_add(&m, "drive", drv) != 0)
 		goto nomem;
-	if (ask && ((pass = ask_secret("password")) == NULL ||
-	    pass[0] == '\0' || strlen(pass) > VM_PASS_MAX)) {
-		warnx("%s: no password", name);
+	macs[0] = addr[0] = '\0';
+	for (i = 0; i < (nb > 0 ? nb : 1); i++) {
+		if (mac_new(&t, name, mac) != 0)
+			goto out;
+		if (vm_nic_add(&m, i, nb > 0 ? br[i] : NULL, mac) != 0)
+			goto nomem;
+		(void)snprintf(macs + strlen(macs), sizeof(macs) - strlen(macs),
+		    ", %s", mac);
+	}
+	if ((nics & VM_NIC_VMNAT) && nat_take(&m, &t, addr, sizeof(addr)) != 0)
+		goto out;
+	if ((size_t)snprintf(head, sizeof(head),
+	    "# swmtool vm create %s %s %s%s%s%s%s\n", name, image, size,
+	    disk != NULL ? " -s " : "", disk != NULL ? disk : "",
+	    given != 0 ? " -n " : "", given == 0 ? "" : given ==
+	    VM_NIC_LAN0 ? "lan0" : given == VM_NIC_VMNAT ? VMNAT_BR : "both") >=
+	    sizeof(head)) {
+		warnx("%s: the YAML's head line too long", name);
 		goto out;
 	}
-	(void)snprintf(head, sizeof(head), "# swmtool vm create %s %s %s%s%s\n",
-	    name, image, size, disk != NULL ? " -s " : "",
-	    disk != NULL ? disk : "");
 	if (vm_make(name, argv, qcow, vars[0] != '\0' ? vars : NULL, &m, head,
-	    boot, pass) != 0)
+	    boot, pass, w, lk) != 0)
 		goto out;
-	printf("%s: created, %s, %s, %s, %s\n", name, image, size, dsize, mac);
+	printf("%s: created, %s, %s, %s%s%s%s\n", name, image, size, dsize,
+	    macs, addr[0] != '\0' ? ", " : "", addr);
 	rc = 0;
 	goto out;
 nomem:
 	warn("%s", name);
 out:
 	vm_map_free(&m);
-	free(t.b);
+	text_free(&t);
+	return (rc);
+}
+
+/*
+ * Whom it lets in first (who_read): no key, nothing made.  create -p's
+ * password asked next, never under the lock; then the lock, which
+ * vm_make lets go once the YAML is written.
+ */
+int
+vm_create(const char *name, const char *image, const char *size,
+    const char *disk, int ask, int nics)
+{
+	struct who	 w;
+	char		*pass = NULL;
+	int		 lk, rc = 1;
+
+	if (who_read(&w) != 0)
+		rc = 1;
+	else if (ask && ((pass = ask_secret("password")) == NULL ||
+	    pass[0] == '\0' || strlen(pass) > VM_PASS_MAX))
+		warnx("%s: no password", name);
+	else if ((lk = vm_lock()) >= 0) {
+		rc = create_locked(name, image, size, disk, pass, &w, nics,
+		    &lk);
+		if (lk >= 0)
+			(void)close(lk);
+	}
 	if (pass != NULL) {
 		explicit_bzero(pass, strlen(pass));
 		free(pass);
 	}
+	free(w.keys);
 	return (rc);
 }
 
@@ -1013,16 +1274,18 @@ vm_image_of(const char *yaml, size_t len, char *s, size_t n)
 		(void)strlcpy(s, c, n);
 }
 
-int
-vm_clone(const char *src, const char *dst)
+static int
+clone_locked(const char *src, const char *dst, const struct who *w,
+    int *lk)
 {
 	struct vm_map	 m = { NULL, 0 };
-	struct vm_text	 t = { NULL, 0 };
+	struct vm_text	 t = { NULL, 0, NULL, 0 };
 	struct stat	 sb;
 	enum vm_state	 st;
 	char		 from[PATH_MAX], qcow[PATH_MAX], yaml[PATH_MAX];
 	char		 drv[PATH_MAX], head[160], mac[VM_MAC_STR], *nv, *b;
 	char		 vars[PATH_MAX], img[VM_IMAGE_MAX + 1];
+	char		 addr[INET_ADDRSTRLEN];
 	const char	*argv[] = { "qemu-img", "convert", "-q", "-O", "qcow2",
 	    from, qcow, NULL };
 	pid_t		 pid;
@@ -1038,6 +1301,9 @@ vm_clone(const char *src, const char *dst)
 		return (1);
 	}
 	if (vm_taken(dst))
+		return (1);
+	/* A src being built: its disk is not whole yet. */
+	if (vm_building(src))
 		return (1);
 	if ((st = vm_state(src, &pid, &since)) != VM_DOWN) {
 		warnx("%s: %s", src, st == VM_UNKNOWN ? "state unknown" : "up");
@@ -1071,6 +1337,11 @@ vm_clone(const char *src, const char *dst)
 		warn("%s", dst);
 		goto out;
 	}
+	/* An address on VMNAT_BR a new one: src's is taken. */
+	addr[0] = '\0';
+	if (vm_map_get(&m, VMNAT_BR) != NULL &&
+	    nat_take(&m, &t, addr, sizeof(addr)) != 0)
+		goto out;
 	/* The image src was made over, carried for vm list -v. */
 	if (file_read(yaml, VM_CONF_MAX, &b, &len) != 0)
 		goto out;
@@ -1081,22 +1352,41 @@ vm_clone(const char *src, const char *dst)
 	/* Its vars, src's copied: its boot entries kept. */
 	p_vm(vars, sizeof(vars), src, ".vars.fd");
 	if (vm_make(dst, argv, qcow, has[2] ? vars : NULL, &m, head, boot,
-	    NULL) != 0)
+	    NULL, w, lk) != 0)
 		goto out;
-	printf("%s: cloned, %s, %s\n", dst, src, mac[0] != '\0' ? mac :
-	    "no MAC");
+	printf("%s: cloned, %s, %s%s%s\n", dst, src, mac[0] != '\0' ? mac :
+	    "no MAC", addr[0] != '\0' ? ", " : "", addr);
 	rc = 0;
 out:
 	vm_map_free(&m);
-	free(t.b);
+	text_free(&t);
 	return (rc);
 }
 
+/*
+ * Whom it lets in first (who_read): no key, nothing made.  Then the
+ * lock, which vm_make lets go once the YAML is written.
+ */
 int
-vm_rm(const char *name, int keep)
+vm_clone(const char *src, const char *dst)
+{
+	struct who	w;
+	int		lk, rc = 1;
+
+	if (who_read(&w) == 0 && (lk = vm_lock()) >= 0) {
+		rc = clone_locked(src, dst, &w, &lk);
+		if (lk >= 0)
+			(void)close(lk);
+	}
+	free(w.keys);
+	return (rc);
+}
+
+static int
+rm_locked(const char *name, int keep)
 {
 	static const char *const	ext[] = { ".yaml", ".seed.img",
-	    ".vars.fd", ".qcow2" };
+	    ".vars.fd", ".build", ".qcow2" };
 	enum vm_state			st;
 	char				p[PATH_MAX];
 	pid_t				pid;
@@ -1104,8 +1394,16 @@ vm_rm(const char *name, int keep)
 	size_t				i;
 	int				rc = 0;
 
+	if (vm_building(name))
+		return (1);
 	p_vm(p, sizeof(p), name, ".yaml");
 	if (!there(p)) {
+		/* A build cut before its YAML: its build file alone. */
+		p_vm(p, sizeof(p), name, ".build");
+		if (unlink(p) == 0) {
+			printf("%s: removed, a cut build's file\n", name);
+			return (0);
+		}
 		warnx("%s: no VM", name);
 		return (1);
 	}
@@ -1128,6 +1426,23 @@ vm_rm(const char *name, int keep)
 	}
 	if (rc == 0)
 		printf("%s: removed%s\n", name, keep ? ", disk kept" : "");
+	return (rc);
+}
+
+/*
+ * Under VM_DIR's lock, so no create or clone of name starts while its
+ * files go; refused while it is built (vm_building).  A cut build's
+ * files, its YAML, its build file held by none, go too.
+ */
+int
+vm_rm(const char *name, int keep)
+{
+	int	lk, rc;
+
+	if ((lk = vm_lock()) < 0)
+		return (1);
+	rc = rm_locked(name, keep);
+	(void)close(lk);
 	return (rc);
 }
 
@@ -1238,7 +1553,7 @@ vm_image_rm(const char *image)
 	static const char *const	  ext[] = { ".qcow2", ".sha256", ".log",
 	    ".yaml" };
 	struct dirent			**d = NULL;
-	struct vm_text			  t = { NULL, 0 };
+	struct vm_text			  t = { NULL, 0, NULL, 0 };
 	char				  img[PATH_MAX], p[PATH_MAX];
 	char				  b[PATH_MAX];
 	size_t				  i;
@@ -1282,7 +1597,7 @@ out:
 	for (k = 0; k < n; k++)
 		free(d[k]);
 	free(d);
-	free(t.b);
+	text_free(&t);
 	return (rc);
 }
 
@@ -1356,13 +1671,22 @@ vm_image_seal(const char *dir, const char *image, const char *disk,
     const char *yaml)
 {
 	char	hex[SHA256_HEX], line[SHA256_HEX + VM_IMAGE_MAX + 16];
-	char	p[PATH_MAX];
+	char	p[PATH_MAX], *frag;
+	int	rc;
 
 	if (vm_image_sha256(disk, hex) != 0)
 		return (-1);
 	(void)snprintf(line, sizeof(line), "%s  %s.qcow2\n", hex, image);
-	if (seal_file(dir, image, ".sha256", line) != 0 ||
-	    (yaml != NULL && seal_file(dir, image, ".yaml", yaml) != 0))
+	if (asprintf(&frag, "%s%sseed: %d\n", yaml != NULL ? yaml : "",
+	    yaml != NULL && yaml[0] != '\0' && yaml[strlen(yaml) - 1] !=
+	    '\n' ? "\n" : "", VM_SEED_NAT) < 0) {
+		warn("asprintf");
+		return (-1);
+	}
+	rc = seal_file(dir, image, ".sha256", line) != 0 ||
+	    seal_file(dir, image, ".yaml", frag) != 0;
+	free(frag);
+	if (rc != 0)
 		return (-1);
 	(void)snprintf(p, sizeof(p), "%s/%s.log", dir, image);
 	if (chmod(p, 0444) != 0 && errno != ENOENT) {

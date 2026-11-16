@@ -32,6 +32,11 @@
 #   id               the clone's: a new one makes new ssh host keys and
 #                    a new /etc/machine-id, then is kept in
 #                    /var/lib/swmseed/id
+#   nat_mac, nat_addr, nat_gw, nat_dns
+#                    the NIC on vmnat0, by its MAC: its address, gateway
+#                    and resolver, static, a NetworkManager profile of
+#                    its own (swmseed runs before NetworkManager); no DHCP
+#                    there.  None: that profile gone
 #
 # A field that is not well formed is skipped and said; no seed is no
 # work.  Before the seed, each boot, the root grows to its disk's end
@@ -46,6 +51,7 @@ RUN=$R/run/swmseed
 MNT=$RUN/mnt
 STATE=$R/var/lib/swmseed
 KEYS_MAX=65536
+NMC=$R/etc/NetworkManager/system-connections/swmseed-vmnat0.nmconnection
 
 say() {
 	printf 'swmseed: %s\n' "$*" >&2
@@ -100,6 +106,36 @@ pass() {
 	elif ! usermod -p "$_p" "$1"; then
 		say "passhash: not set"
 	fi
+}
+
+# nat: the NIC on vmnat0 static, a profile bound to its MAC, ahead of
+# any other for that NIC (autoconnect-priority); its default route after
+# a DHCP NIC's (route-metric); no IPv6.  No nat_mac: the profile gone.
+nat() {
+	_m=$(field nat_mac) _a=$(field nat_addr) _g=$(field nat_gw)
+	_d=$(field nat_dns)
+	if [ -z "$_m" ]; then
+		rm -f "$NMC"
+		return 0
+	fi
+	case $_m$_a$_g$_d in
+	*[!0-9a-f:./]*) _m= ;;
+	esac
+	if [ ${#_m} -ne 17 ] || [ -z "$_a" ] || [ -z "$_g" ]; then
+		say "nat: not well formed"
+		return 0
+	fi
+	mkdir -p "${NMC%/*}" && {
+		printf '[connection]\nid=vmnat0\ntype=ethernet\n'
+		printf 'autoconnect-priority=100\n\n'
+		printf '[ethernet]\nmac-address=%s\n\n' "$_m"
+		printf '[ipv4]\nmethod=manual\naddress1=%s,%s\n' "$_a" "$_g"
+		printf 'route-metric=200\n'
+		[ -z "$_d" ] || printf 'dns=%s;\nignore-auto-dns=true\n' "$_d"
+		printf '\n[ipv6]\nmethod=disabled\n'
+	} > "$NMC.new" && chmod 0600 "$NMC.new" && mv -f "$NMC.new" "$NMC" ||
+	    say "nat: not laid"
+	relabel "$NMC"
 }
 
 # grow: the root partition to its disk's end, then its ext4, online:
@@ -183,6 +219,8 @@ boot)	: > "$RUN/update" ;;
 ""|no)	;;
 *)	say "update: boot or no" ;;
 esac
+
+nat
 
 id=$(field id)
 case $id in

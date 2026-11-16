@@ -1,0 +1,178 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * test_vm_nic -- a VM's NICs (vm_nic.c), on vm_nic.c and vm_conf.c
+ * alone: create's -n words; each NIC's netdev and device in the YAML,
+ * lan0's first; the address on vmnat0 picked from every VM's YAML as
+ * read (a quoted value too), past the highest, then the lowest free,
+ * none when .2 to .191 are taken (the rest podman's); the seed's words
+ * for the NIC on vmnat0, and the refusals; the VMNAT_BR key the tool's,
+ * no word of qemu's.
+ */
+
+#include "installer/vm.h"
+#include "tally.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* An address of the subnet, host order, its last byte h. */
+#define NAT(h)	(VMNAT_NET | (h))
+
+/*
+ * The pick of n VMs' YAML as vm reads it (vm_map_merge), the hs[i]'th
+ * "vmnat0: 10.83.87.<h>" each, quoted when quoted.  UINT32_MAX when a
+ * YAML is not read.
+ */
+static uint32_t
+pick_of(const unsigned *hs, size_t n, int quoted)
+{
+	struct vm_map	*ms;
+	char		 y[64], why[128];
+	uint32_t	 a = 0;
+	size_t		 i;
+
+	if ((ms = calloc(n + 1, sizeof(*ms))) == NULL)
+		return (UINT32_MAX);
+	for (i = 0; i < n && a == 0; i++) {
+		(void)snprintf(y, sizeof(y), quoted ?
+		    "m: 1G\nvmnat0: \"10.83.87.%u\"\n" :
+		    "m: 1G\nvmnat0: 10.83.87.%u\n", hs[i]);
+		if (vm_map_merge(&ms[i], "f.yaml", y, strlen(y), why,
+		    sizeof(why)) != 0)
+			a = UINT32_MAX;
+	}
+	if (a == 0)
+		a = vm_nat_pick(ms, n);
+	for (i = 0; i < n; i++)
+		vm_map_free(&ms[i]);
+	free(ms);
+	return (a);
+}
+/* The YAML m makes, past its head; malloc'd. */
+static char *
+yaml_of(const struct vm_map *m)
+{
+	return (vm_map_yaml(m, NULL));
+}
+
+int
+main(void)
+{
+	static const unsigned	two[] = { 2, 3 };
+	static const unsigned	hole[] = { 2, 4, 9 };
+	static const unsigned	top[] = { 3, 191, 200 };
+	unsigned		all[190];
+	struct vm_nat_seed	s;
+	struct vm_argv		a = { NULL, 0, 0 };
+	struct vm_map		m = { NULL, 0 };
+	char			why[128], *y;
+	size_t			i;
+	int			rc, snap = 0;
+
+	tally_plan(18);
+
+	/* -n's words. */
+	tally_check(vm_nics_parse("lan0") == VM_NIC_LAN0 &&
+	    vm_nics_parse("vmnat0") == VM_NIC_VMNAT &&
+	    vm_nics_parse("both") == (VM_NIC_LAN0 | VM_NIC_VMNAT),
+	    "-n: lan0, vmnat0, both");
+	tally_check(vm_nics_parse("") == -1 && vm_nics_parse("lan1") == -1 &&
+	    vm_nics_parse("vmnat0,lan0") == -1 && vm_nics_parse("Both") == -1,
+	    "-n: anything else refused");
+
+	/* The YAML's lines: both, lan0's NIC first. */
+	rc = vm_nic_add(&m, 0, "lan0", "52:54:00:00:00:01") |
+	    vm_nic_add(&m, 1, VMNAT_BR, "52:54:00:00:00:02") |
+	    vm_map_add(&m, VMNAT_BR, "10.83.87.2");
+	y = yaml_of(&m);
+	tally_check(rc == 0 && y != NULL && strcmp(y, "netdev:\n"
+	    "  - bridge,id=n0,br=lan0\n  - bridge,id=n1,br=vmnat0\n"
+	    "device:\n  - virtio-net-pci,netdev=n0,mac=52:54:00:00:00:01\n"
+	    "  - virtio-net-pci,netdev=n1,mac=52:54:00:00:00:02\n"
+	    "vmnat0: 10.83.87.2\n") == 0, "yaml: both, n0 lan0, n1 vmnat0");
+	free(y);
+
+	/* The seed's words: the NIC on vmnat0's MAC, not lan0's. */
+	tally_check(vm_nat_seed(&m, 0xC0A80101U, &s, why, sizeof(why)) == 1 &&
+	    strcmp(s.mac, "52:54:00:00:00:02") == 0 &&
+	    strcmp(s.addr, "10.83.87.2/24") == 0 &&
+	    strcmp(s.gw, "10.83.87.1") == 0 &&
+	    strcmp(s.dns, "192.168.1.1") == 0,
+	    "seed: vmnat0's MAC, its address/24, the gateway, the resolver");
+	tally_check(vm_nat_seed(&m, 0, &s, why, sizeof(why)) == 1 &&
+	    s.dns[0] == '\0', "seed: no resolver, none");
+	vm_map_free(&m);
+
+	/* user net alone, lan0 alone: no NIC on vmnat0, no words. */
+	rc = vm_nic_add(&m, 0, NULL, "52:54:00:00:00:03");
+	y = yaml_of(&m);
+	tally_check(rc == 0 && y != NULL && strcmp(y, "netdev: user,id=n0\n"
+	    "device: virtio-net-pci,netdev=n0,mac=52:54:00:00:00:03\n") == 0 &&
+	    vm_nat_seed(&m, 0, &s, why, sizeof(why)) == 0 && s.mac[0] == '\0',
+	    "yaml: user net, n0; seed: no vmnat0 words");
+	free(y);
+	vm_map_free(&m);
+	rc = vm_nic_add(&m, 0, "lan0", "52:54:00:00:00:04");
+	tally_check(rc == 0 && vm_nat_seed(&m, 0, &s, why, sizeof(why)) == 0,
+	    "seed: lan0 alone, no vmnat0 words");
+	vm_map_free(&m);
+
+	/* Refused: a NIC with no address, an address with no NIC, one off. */
+	(void)vm_nic_add(&m, 0, VMNAT_BR, "52:54:00:00:00:05");
+	tally_check(vm_nat_seed(&m, 0, &s, why, sizeof(why)) == -1 &&
+	    strstr(why, "no address") != NULL, "seed: a NIC, no address: %s",
+	    why);
+	(void)vm_map_add(&m, VMNAT_BR, "10.83.88.5");
+	tally_check(vm_nat_seed(&m, 0, &s, why, sizeof(why)) == -1 &&
+	    strstr(why, "not an address") != NULL,
+	    "seed: an address off the subnet: %s", why);
+	vm_map_del(&m, VMNAT_BR);
+	(void)vm_map_add(&m, VMNAT_BR, "10.83.87.1");
+	tally_check(vm_nat_seed(&m, 0, &s, why, sizeof(why)) == -1,
+	    "seed: the gateway's address refused");
+	vm_map_free(&m);
+	(void)vm_nic_add(&m, 0, "lan0", "52:54:00:00:00:06");
+	(void)vm_map_add(&m, VMNAT_BR, "10.83.87.7");
+	tally_check(vm_nat_seed(&m, 0, &s, why, sizeof(why)) == -1 &&
+	    strstr(why, "no NIC") != NULL, "seed: an address, no NIC: %s",
+	    why);
+	vm_map_free(&m);
+
+	/* The pick: none taken, .2; past the highest; then the lowest. */
+	tally_check(pick_of(two, 0, 0) == NAT(2), "pick: none taken, .2");
+	tally_check(pick_of(two, 2, 0) == NAT(4), "pick: .2 .3 taken, .4");
+	tally_check(pick_of(two, 2, 1) == NAT(4),
+	    "pick: .2 .3 taken, quoted (the YAML as read), .4");
+	tally_check(pick_of(hole, 3, 0) == NAT(10),
+	    "pick: .2 .4 .9 taken, .10 (a removed VM's .3 last)");
+	tally_check(pick_of(top, 3, 0) == NAT(2),
+	    "pick: .191 taken, the lowest free, .2; .200 a container's");
+	for (i = 0; i < 190; i++)
+		all[i] = (unsigned)i + 2;
+	tally_check(pick_of(all, 190, 0) == 0, "pick: .2 to .191 taken, none");
+
+	/* The key the tool's: no word of qemu's. */
+	rc = vm_conf_parse("f.yaml", "vmnat0: 10.83.87.5\nm: 1G\n", 25, &a,
+	    &snap, why, sizeof(why));
+	tally_check(rc == 0 && a.n == 2 && strcmp(a.v[0], "-m") == 0,
+	    "vmnat0: the tool's key, no qemu word");
+	vm_argv_free(&a);
+
+	return (tally_done());
+}

@@ -27,7 +27,7 @@
  *   swmtool vm enable|disable <name>	autostart at boot, or not
  *   swmtool vm run [--temp] <name>	runit's: qemu, as the vm user
  *   swmtool vm term <name>		runit's control/t: the power button
- *   swmtool vm create <name> <image> <size> [-s disk] [-p]
+ *   swmtool vm create <name> <image> <size> [-s disk] [-n nics] [-p]
  *					a VM over a base image (vm_image.c)
  *   swmtool vm clone <src> <dst>	a stopped VM copied whole
  *   swmtool vm rm <name> [-k]		its YAML, service, seed, disk (-k kept)
@@ -112,7 +112,8 @@ vm_usage(void)
 	    "       swmtool vm stop | restart | console <name>\n"
 	    "       swmtool vm enable | disable <name>\n"
 	    "       swmtool vm list [-v] | top\n"
-	    "       swmtool vm create <name> <image> <size> [-s disk] [-p]\n"
+	    "       swmtool vm create <name> <image> <size> [-s disk]\n"
+	    "                         [-n lan0 | vmnat0 | both] [-p]\n"
 	    "       swmtool vm clone <src> <dst>\n"
 	    "       swmtool vm rm <name> [-k]\n"
 	    "       swmtool vm pass <name>\n"
@@ -716,11 +717,20 @@ vm_start(const char *name, int temp)
 	char		 dir[VM_PATH], link[VM_PATH];
 	uid_t		 uid;
 	gid_t		 gid;
-	int		 snapshot, t, i, up, rc = 1;
+	int		 snapshot, t, i, up, lk, rc = 1;
 
-	/* The YAML first: a bad one is said here, not in a service log. */
-	if (vm_argv_of(name, temp, &a, &snapshot) != 0)
+	/*
+	 * Not while it is built, under VM_DIR's lock: no create or clone
+	 * writes its YAML between.  The YAML first: a bad one is said here,
+	 * not in a service log.
+	 */
+	if ((lk = vm_lock()) < 0)
 		return (1);
+	rc = vm_building(name) || vm_argv_of(name, temp, &a, &snapshot) != 0;
+	(void)close(lk);
+	if (rc != 0)
+		return (1);
+	rc = 1;
 	vm_argv_free(&a);
 	temp |= snapshot;
 	if (vm_user(&uid, &gid) != 0)
@@ -1301,16 +1311,22 @@ vm_run(const char *name, int temp)
 	return (1);
 }
 
-/* create's words: <name> <image> <size>, then -s <disk> and -p, once each. */
+/*
+ * create's words: <name> <image> <size>, then -s <disk>, -n <nics> and
+ * -p, once each.
+ */
 static int
 vm_create_args(int argc, char **argv)
 {
 	const char	*disk = NULL;
-	int		 i, ask = 0;
+	int		 i, ask = 0, nics = 0;
 
 	for (i = 3; i < argc; i++) {
 		if (strcmp(argv[i], "-s") == 0 && disk == NULL && i + 1 < argc)
 			disk = argv[++i];
+		else if (strcmp(argv[i], "-n") == 0 && nics == 0 &&
+		    i + 1 < argc && (nics = vm_nics_parse(argv[i + 1])) > 0)
+			i++;
 		else if (strcmp(argv[i], "-p") == 0 && !ask)
 			ask = 1;
 		else {
@@ -1330,7 +1346,7 @@ vm_create_args(int argc, char **argv)
 		warnx("%s: not a size name", argv[2]);
 		return (2);
 	}
-	return (vm_create(argv[0], argv[1], argv[2], disk, ask));
+	return (vm_create(argv[0], argv[1], argv[2], disk, ask, nics));
 }
 
 int

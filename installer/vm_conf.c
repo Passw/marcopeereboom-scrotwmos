@@ -58,15 +58,19 @@ static const char *const	vm_reserved[] = {
 
 /*
  * The tool's own keys, none of qemu's: update, the seed's (vm_image.c);
- * console, its console's kind (vm_argv_make).
+ * console, its console's kind (vm_argv_make); VMNAT_BR, the VM's address
+ * on that bridge (vm_nic.c), the seed's.
  */
-static const char *const	vm_tool_keys[] = { "update", "console", NULL };
+static const char *const	vm_tool_keys[] = { "update", "console",
+    VMNAT_BR, NULL };
 
 /*
- * create's keys, a size's disk and a fragment's vars: it takes them out
- * of the YAML it writes, so a VM's own refuses them (vm_argv_make).
+ * create's keys, a size's disk and a fragment's vars and seed: it takes
+ * them out of the YAML it writes, so a VM's own refuses them
+ * (vm_argv_make).
  */
-static const char *const	vm_create_keys[] = { "disk", "vars", NULL };
+static const char *const	vm_create_keys[] = { "disk", "vars", "seed",
+    NULL };
 
 /* The ids of the tool's own console: swm*, in any option. */
 #define VM_ID_RESERVED	"id=swm"

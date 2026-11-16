@@ -31,6 +31,8 @@
 #   new id    host keys and machine-id made again
 #   bad       each field not well formed: skipped, said, nothing changed
 #   system    a system user's name: no keys laid, no password
+#   nat       the NIC on vmnat0: a static profile by its MAC, 0600; a
+#             bad MAC said, nothing laid; none in the seed, gone
 #   no seed   nothing done, exit 0; grow skipped in a sandbox
 #
 # usage: sh test_vm_seed_fedora.sh <swmseed.sh>
@@ -40,7 +42,7 @@ set -u
 
 SEED_SH="${1:?usage: test_vm_seed_fedora.sh <swmseed.sh>}"
 . "$(dirname "$0")/tally.sh"
-PLAN=23
+PLAN=26
 
 command -v ssh-keygen >/dev/null || skip "no ssh-keygen"
 W=$(mktemp -d "${TMPDIR:-/tmp}/test_vm_seed_fedora.XXXXXX") || skip "mktemp"
@@ -232,6 +234,28 @@ run
 said "user bin: a system user" && [ ! -e "$R/bin/.ssh" ] &&
     ! grep -q '^usermod' "$LOG" &&
     pass "system: no keys, no password" || fail "system"
+
+# nat: the NIC on vmnat0, its own profile by its MAC; none, gone
+NMC=$R/etc/NetworkManager/system-connections/swmseed-vmnat0.nmconnection
+seed nat_mac 52:54:00:aa:bb:cc nat_addr 10.83.87.5/24 nat_gw 10.83.87.1 \
+    nat_dns 192.168.1.1
+run
+[ "$RC" = 0 ] && [ "$(stat -c %a "$NMC")" = 600 ] &&
+    grep -qx 'mac-address=52:54:00:aa:bb:cc' "$NMC" &&
+    grep -qx 'method=manual' "$NMC" &&
+    grep -qx 'address1=10.83.87.5/24,10.83.87.1' "$NMC" &&
+    grep -qx 'dns=192.168.1.1;' "$NMC" && grep -qx 'method=disabled' "$NMC" &&
+    grep -qx 'route-metric=200' "$NMC" && ! grep -q nat "$W/err" &&
+    pass "nat: a static profile by MAC, 0600, its gateway and resolver" ||
+    fail "nat: profile" "$(cat "$NMC" "$W/err")"
+seed nat_mac 52:54:00:aa:bb nat_addr 10.83.87.5/24 nat_gw 10.83.87.1
+run
+said "nat: not well formed" && grep -q 52:54:00:aa:bb:cc "$NMC" &&
+    pass "nat: a short MAC said, the profile kept" || fail "nat: bad MAC"
+seed hostname h2
+run
+[ ! -e "$NMC" ] && pass "nat: none in the seed, the profile gone" ||
+    fail "nat: profile kept"
 
 # no seed
 rm -f "$R/dev/seed"

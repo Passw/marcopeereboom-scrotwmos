@@ -43,7 +43,7 @@ SWMTOOL="${1:?usage: test_vm_image_void.sh <swmtool> <vm_seed>}"
 VM_SEED="${2:?usage: test_vm_image_void.sh <swmtool> <vm_seed>}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=22
+PLAN=24
 GRUB=/usr/lib/grub/i386-pc
 KVER=9.9.9_1
 
@@ -259,7 +259,7 @@ ssh-keygen -q -t ed25519 -N '' -f "$W/key" > /dev/null
 seed_run() {
 	rm -f "$S/run/done"
 	$NS unshare -u env PATH="$W/bin:$PATH" SWMSEED_ROOT="$S" \
-	    SWMSEED_RUN="$S/run" ${1:+SWMSEED_DIR="$1"} \
+	    SWMSEED_RUN="$S/run" SWMSEED_NET="$W/net" ${1:+SWMSEED_DIR="$1"} \
 	    sh -c 'sh "$1"; hostname' sh \
 	    "$W/swmseed" > "$W/hn" 2>&1
 }
@@ -333,5 +333,30 @@ cmp -s "$W/shadow1" "$S/etc/shadow" &&
     grep -q "hostname bad host: refused" "$S/var/log/swmseed.log" &&
     pass "refused: root, a bad hostname" ||
     fail "refused" "$(tail -5 "$S/var/log/swmseed.log")"
+
+# The NIC on vmnat0, eth1 by its MAC: dhcpcd's conf, the image's lines,
+# then its static ones; dhcpcd's run waits for done and takes it.
+mkdir -p "$W/net/eth0" "$W/net/eth1"
+echo 52:54:00:aa:bb:01 > "$W/net/eth0/address"
+echo 52:54:00:aa:bb:02 > "$W/net/eth1/address"
+printf 'hostname\n' > "$S/etc/dhcpcd.conf"
+printf 52:54:00:aa:bb:02 > "$W/seed/nat_mac"
+printf 10.83.87.5/24 > "$W/seed/nat_addr"
+printf 10.83.87.1 > "$W/seed/nat_gw"
+printf 192.168.1.1 > "$W/seed/nat_dns"
+printf 'hostname\n\ninterface eth1\nmetric 2000\nstatic ip_address=10.83.87.5/24\nstatic routers=10.83.87.1\nstatic domain_name_servers=192.168.1.1\n' \
+    > "$W/dhcpcd.want"
+seed_run "$W/seed"
+cmp -s "$W/dhcpcd.want" "$S/run/dhcpcd.conf" &&
+    dbg "cat /etc/sv/dhcpcd/conf" | grep -q /run/swmseed/done &&
+    dbg "cat /etc/sv/dhcpcd/conf" | grep -q -- '-f /run/swmseed/dhcpcd.conf' &&
+    pass "nat: eth1 static by dhcpcd's conf; dhcpcd after the seed" ||
+    fail "nat" "$(cat "$S/run/dhcpcd.conf" "$S/var/log/swmseed.log")"
+printf 52:54:00:aa:bb > "$W/seed/nat_mac"
+seed_run "$W/seed"
+[ ! -e "$S/run/dhcpcd.conf" ] &&
+    grep -q "swmseed: nat: refused" "$S/var/log/swmseed.log" &&
+    pass "nat: a short MAC refused, no conf" ||
+    fail "nat: short MAC" "$(tail -3 "$S/var/log/swmseed.log")"
 
 tally_done

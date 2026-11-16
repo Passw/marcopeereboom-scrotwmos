@@ -29,6 +29,15 @@
 #	       kept; the disk an overlay on the image, the vm user's; -s; a
 #	       user size over the shipped one
 #   net        no lan0: user net; lan0: bridge,br=lan0
+#   nat        -n vmnat0 with no bridge refused; -n vmnat0, -n both: the
+#	       NICs, lan0's first, the address picked past the highest,
+#	       seeded (nat_mac, nat_addr, nat_gw); a clone's a new one; an
+#	       image with no seed key refused; the lock held, a create
+#	       waits and says so; let go, it and the next take two
+#	       addresses; a build lock held, rm, start and create of its
+#	       name refused, and a clone from it; its file left by a cut
+#	       build, rm takes it; a create failing in its build leaves
+#	       nothing; a lone build file, rm takes it
 #   mac        each VM's its own; one another YAML has: another
 #   seed       label SWMSEED; hostname, user, authorized_keys, update,
 #	       id, passhash, no newline after; no password in it;
@@ -66,7 +75,7 @@ VMUID=64124
 AUID=64125
 
 . "$(dirname "$0")/tally.sh"
-PLAN=45
+PLAN=60
 
 # t <what> <shell test>: one assert.
 t() {
@@ -131,6 +140,8 @@ if [ "${2:-}" = inner ]; then
 	done
 	# base-1's OS fragment: its own m (the size's wins), a device, update
 	printf 'm: 512M\ndevice: virtio-rng-pci\nupdate: boot\n' > "$IM/base-1.yaml"
+	# base-2's: the seed key a build writes (vm_image_seal), no options
+	printf 'seed: 2\n' > "$IM/base-2.yaml"
 
 	# create: each size
 	"$SWMTOOL" vm create s1 base-1 small > "$W/s1.out" 2>&1; RC=$?
@@ -223,6 +234,72 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" vm list > "$W/l.out" 2>&1
 	t "list -v: the image each was made over, a clone its src's; list alone none" '[ $RC = 0 ] && head -1 "$W/lv.out" | grep -q " ip  *image$" && [ "$(awk "\$1 == \"s1\" { print \$NF }" "$W/lv.out")" = base-1 ] && [ "$(awk "\$1 == \"s2\" { print \$NF }" "$W/lv.out")" = base-1 ] && [ "$(awk "\$1 == \"m1\" { print \$NF }" "$W/lv.out")" = base-2 ] && head -1 "$W/l.out" | grep -q " ip$" && ! grep -q base- "$W/l.out"'
 
+	# nat: -n vmnat0, -n both; the address picked and seeded; a clone's
+	# a new one
+	"$SWMTOOL" vm create n1 base-2 small -n vmnat0 > "$W/n1.out" 2>&1; RC=$?
+	t "nat: no vmnat0 bridge, refused; nothing left" '[ $RC = 1 ] && grep -q "vmnat0: no bridge" "$W/n1.out" && [ -z "$(ls $VD | grep "^n1\.")" ]'
+	ip link add vmnat0 type bridge
+	ip link add lan0 type bridge
+	"$SWMTOOL" vm create n1 base-2 small -n vmnat0 > "$W/n1.out" 2>&1; RC=$?
+	t "nat: -n vmnat0, n0 on vmnat0, 10.83.87.2, said" '[ $RC = 0 ] && [ "$(opt n1 netdev)" = bridge,id=n0,br=vmnat0 ] && [ "$(opt n1 vmnat0)" = 10.83.87.2 ] && grep -q "^n1: created, base-2, small, 20G, 52:54:00:[0-9a-f:]*, 10.83.87.2$" "$W/n1.out"'
+	t "nat: the seed, the NIC's MAC, its address, the gateway" '[ "$(seed n1 nat_mac)" = "$(mac_of n1)" ] && [ "$(seed n1 nat_addr)" = 10.83.87.2/24 ] && [ "$(seed n1 nat_gw)" = 10.83.87.1 ]'
+	"$SWMTOOL" vm create n2 base-2 small -n both > "$W/n2.out" 2>&1; RC=$?
+	t "nat: -n both, lan0 n0, vmnat0 n1, 10.83.87.3, n1's MAC seeded" '[ $RC = 0 ] && [ "$(opt n2 netdev | tr "\n" " ")" = "bridge,id=n0,br=lan0 bridge,id=n1,br=vmnat0 " ] && [ "$(opt n2 vmnat0)" = 10.83.87.3 ] && [ "$(seed n2 nat_mac)" = "$(opt n2 device | sed -n "2s/.*mac=//p")" ]'
+	"$SWMTOOL" vm clone n2 n3 > "$W/n3.out" 2>&1; RC=$?
+	t "nat: a clone, a new address, its seed's" '[ $RC = 0 ] && [ "$(opt n3 vmnat0)" = 10.83.87.4 ] && [ "$(seed n3 nat_addr)" = 10.83.87.4/24 ] && grep -q ", 10.83.87.4$" "$W/n3.out"'
+	t "nat: a VM on no vmnat0, no nat_ files" '[ -z "$("$SEED" ls $VD/s2.seed.img | grep "^nat_")" ]'
+	"$SWMTOOL" vm create n4 base-1 small -n vmnat0 > "$W/n4.out" 2>&1; RC=$?
+	t "nat: an image from before vmnat0 (no seed key), refused" '[ $RC = 1 ] && grep -q "base-1: built before vmnat0" "$W/n4.out" && [ -z "$(ls $VD | grep "^n4\.")" ]'
+	t "nat: the image's seed key create's, not the VM's" '[ -z "$(opt n1 seed)" ]'
+	# The lock held here: a create waits, says so once, writes
+	# nothing; let go, it goes on, and one after it takes another
+	# address.
+	exec 9> "$VD/.lock"
+	flock 9
+	"$SWMTOOL" vm create c5 base-2 small -n vmnat0 > "$W/c5.out" 2>&1 &
+	_p=$!
+	_n=0
+	while ! grep -q "waiting for another vm create or clone" "$W/c5.out" &&
+	    [ $_n -lt 100 ]; do
+		sleep 0.1
+		_n=$((_n + 1))
+	done
+	sleep 0.5
+	t "nat: the lock held, create waits, says so, writes nothing" '[ "$(grep -c "waiting for another vm create or clone" "$W/c5.out")" = 1 ] && kill -0 $_p && [ ! -e $VD/c5.yaml ]'
+	flock -u 9
+	exec 9>&-
+	wait $_p; R5=$?
+	"$SWMTOOL" vm create c6 base-2 small -n vmnat0 > "$W/c6.out" 2>&1; RC=$?
+	t "nat: let go, it goes on; the next create another address" '[ $RC = 0 ] && [ $R5 = 0 ] && [ -n "$(opt c5 vmnat0)" ] && [ "$(opt c5 vmnat0)" != "$(opt c6 vmnat0)" ] && [ "$(mac_of c5)" != "$(mac_of c6)" ]'
+	# The build lock, held here on n1's build file as a build holds
+	# it: rm, start and create of n1 refused; let go, as a cut build
+	# leaves it, rm takes n1 and its build file.
+	exec 8> "$VD/n1.build"
+	flock 8
+	"$SWMTOOL" vm rm n1 > "$W/b1.out" 2>&1; R1=$?
+	"$SWMTOOL" vm start n1 > "$W/b2.out" 2>&1; R2=$?
+	"$SWMTOOL" vm create n1 base-2 small > "$W/b3.out" 2>&1; RC=$?
+	t "build lock held: rm, start, create of the name refused, said" '[ $R1 = 1 ] && [ $R2 = 1 ] && [ $RC = 1 ] && grep -q "n1: being built" "$W/b1.out" && grep -q "n1: being built" "$W/b2.out" && grep -q "n1: being built" "$W/b3.out" && [ -e $VD/n1.yaml ]'
+	"$SWMTOOL" vm clone n1 n9 > "$W/b5.out" 2>&1; RC=$?
+	t "build lock held: a clone from it refused, nothing made" '[ $RC = 1 ] && grep -q "n1: being built" "$W/b5.out" && [ -z "$(ls $VD | grep "^n9\.")" ]'
+	flock -u 8
+	exec 8>&-
+	"$SWMTOOL" vm rm n1 > "$W/b4.out" 2>&1; RC=$?
+	t "a cut build's file, held by none: rm takes the VM and it" '[ $RC = 0 ] && grep -qx "n1: removed" "$W/b4.out" && [ -z "$(ls -A $VD | grep "^n1\.")" ]'
+	# A create cut in vm_make (a disk qemu-img refuses): nothing left,
+	# its build file neither; a lone build file (a kill before the
+	# YAML): rm takes it.
+	head -c 4096 /dev/urandom > "$IM/bad-1.qcow2"
+	"$SWMTOOL" vm create x8 bad-1 small > "$W/x8.out" 2>&1; RC=$?
+	t "a create failing in its build: nothing left, no build file" '[ $RC = 1 ] && [ -z "$(ls -A $VD | grep "^x8\.")" ]'
+	rm -f "$IM/bad-1.qcow2"
+	: > "$VD/x9.build"
+	"$SWMTOOL" vm rm x9 > "$W/x9.out" 2>&1; RC=$?
+	t "a lone build file, held by none: rm takes it" '[ $RC = 0 ] && grep -qx "x9: removed, a cut build'"'"'s file" "$W/x9.out" && [ ! -e $VD/x9.build ]'
+	for _v in n1 n2 n3 c5 c6; do "$SWMTOOL" vm rm $_v > /dev/null 2>&1; done
+	ip link del vmnat0
+	ip link del lan0
+
 	# clone, the vm user's qemu-img: a disk whose header (the guest's
 	# to write) names a root-only file its backing file
 	"$SWMTOOL" vm create ev base-1 small > /dev/null 2>&1
@@ -275,12 +352,12 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" vm image rm base-1 > "$W/ir4.out" 2>&1; RC=$?
 	t "image rm: no image refused" '[ $RC = 1 ] && grep -q "base-1: no image" "$W/ir4.out"'
 	"$SWMTOOL" vm rm s2 > /dev/null 2>&1
-	t "rm: the clone's password shredded" '[ ! -e $VD/s2.pass ] && [ -z "$(ls -A $VD | grep -v "^images$")" ]'
+	t "rm: the clone's password shredded" '[ ! -e $VD/s2.pass ] && [ -z "$(ls -A $VD | grep -v "^images$\|^\.lock$")" ]'
 	tally_done
 fi
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
-for _p in unshare qemu-img ip mkfifo od cmp; do
+for _p in unshare qemu-img ip mkfifo od cmp flock; do
 	command -v "$_p" > /dev/null 2>&1 || skip "no $_p"
 done
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"

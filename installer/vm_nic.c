@@ -1,0 +1,185 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * A VM's NICs, create's and clone's (vm_image.c): -n's word, each NIC's
+ * netdev and device in the YAML, its address on VMNAT_BR picked, and
+ * that NIC's words for the seed.  No file read, no qemu: regress runs
+ * them on maps and text of its own (test_vm_nic).
+ */
+
+#include "installer/vm.h"
+
+#include <arpa/inet.h>
+#include <net/if.h>			/* IFNAMSIZ */
+
+#include <stdio.h>
+#include <string.h>
+
+/* The NIC i's netdev id: n<i>. */
+#define NIC_ID_MAX	12
+
+int
+vm_nics_parse(const char *s)
+{
+	if (strcmp(s, "lan0") == 0)
+		return (VM_NIC_LAN0);
+	if (strcmp(s, VMNAT_BR) == 0)
+		return (VM_NIC_VMNAT);
+	if (strcmp(s, "both") == 0)
+		return (VM_NIC_LAN0 | VM_NIC_VMNAT);
+	return (-1);
+}
+
+int
+vm_nic_add(struct vm_map *m, int i, const char *br, const char *mac)
+{
+	char	nd[IFNAMSIZ + 32], dev[64];
+
+	if (br != NULL)
+		(void)snprintf(nd, sizeof(nd), "bridge,id=n%d,br=%s", i, br);
+	else
+		(void)snprintf(nd, sizeof(nd), "user,id=n%d", i);
+	(void)snprintf(dev, sizeof(dev), "virtio-net-pci,netdev=n%d,mac=%s",
+	    i, mac);
+	return (vm_map_add(m, "netdev", nd) != 0 ||
+	    vm_map_add(m, "device", dev) != 0 ? -1 : 0);
+}
+
+/* s, an address on VMNAT_BR a guest may have, into *a: 1, or 0. */
+static int
+nat_addr(const char *s, size_t n, uint32_t *a)
+{
+	struct in_addr	in;
+	char		b[16];
+
+	if (n == 0 || n >= sizeof(b))
+		return (0);
+	memcpy(b, s, n);
+	b[n] = '\0';
+	if (inet_pton(AF_INET, b, &in) != 1)
+		return (0);
+	*a = ntohl(in.s_addr);
+	return (*a >= VMNAT_FIRST && *a <= VMNAT_LAST);
+}
+
+uint32_t
+vm_nat_pick(const struct vm_map *m, size_t n)
+{
+	struct vm_opt	*o;
+	uint8_t		 taken[(~VMNAT_MASK + 1) / 8];
+	uint32_t	 a, top = 0, h;
+	size_t		 i, j;
+
+	memset(taken, 0, sizeof(taken));
+	for (i = 0; i < n; i++) {
+		if ((o = vm_map_get(&m[i], VMNAT_BR)) == NULL)
+			continue;
+		for (j = 0; j < o->n; j++) {
+			if (o->v[j] == NULL ||
+			    !nat_addr(o->v[j], strlen(o->v[j]), &a))
+				continue;
+			h = a & ~VMNAT_MASK;
+			taken[h / 8] |= (uint8_t)(1U << (h % 8));
+			if (a > top)
+				top = a;
+		}
+	}
+	for (a = top != 0 ? top + 1 : VMNAT_FIRST; a <= VMNAT_LAST; a++)
+		if (!(taken[(a & ~VMNAT_MASK) / 8] &
+		    (1U << ((a & ~VMNAT_MASK) % 8))))
+			return (a);
+	for (a = VMNAT_FIRST; a <= VMNAT_LAST; a++)
+		if (!(taken[(a & ~VMNAT_MASK) / 8] &
+		    (1U << ((a & ~VMNAT_MASK) % 8))))
+			return (a);
+	return (0);
+}
+
+/*
+ * The value of v's comma part key (with its '='), into b (n bytes): 1,
+ * or 0 when v has none or it does not fit.
+ */
+static int
+part(const char *v, const char *key, char *b, size_t n)
+{
+	size_t	k = strlen(key), len;
+
+	for (;;) {
+		len = strcspn(v, ",");
+		if (len > k && strncmp(v, key, k) == 0) {
+			if (len - k >= n)
+				return (0);
+			memcpy(b, v + k, len - k);
+			b[len - k] = '\0';
+			return (1);
+		}
+		if (v[len] == '\0')
+			return (0);
+		v += len + 1;
+	}
+}
+
+int
+vm_nat_seed(const struct vm_map *m, uint32_t dns, struct vm_nat_seed *s,
+    char *why, size_t len)
+{
+	struct vm_opt	*o;
+	struct in_addr	 in;
+	char		 id[NIC_ID_MAX], b[NIC_ID_MAX];
+	uint32_t	 a;
+	size_t		 j;
+	int		 nic = 0;
+
+	memset(s, 0, sizeof(*s));
+	id[0] = '\0';
+	if ((o = vm_map_get(m, "netdev")) != NULL)
+		for (j = 0; j < o->n && id[0] == '\0'; j++)
+			if (o->v[j] != NULL &&
+			    strncmp(o->v[j], "bridge,", 7) == 0 &&
+			    part(o->v[j], "br=", b, sizeof(b)) &&
+			    strcmp(b, VMNAT_BR) == 0)
+				(void)part(o->v[j], "id=", id, sizeof(id));
+	if (id[0] != '\0' && (o = vm_map_get(m, "device")) != NULL)
+		for (j = 0; j < o->n && !nic; j++)
+			nic = o->v[j] != NULL &&
+			    part(o->v[j], "netdev=", b, sizeof(b)) &&
+			    strcmp(b, id) == 0 &&
+			    part(o->v[j], "mac=", s->mac, sizeof(s->mac));
+	if ((o = vm_map_get(m, VMNAT_BR)) == NULL && id[0] == '\0')
+		return (0);
+	if (o == NULL || !nic) {
+		(void)snprintf(why, len, VMNAT_BR ": %s", o == NULL ?
+		    "a NIC, no address" : "an address, no NIC with a MAC");
+		return (-1);
+	}
+	if (o->n != 1 || o->v[0] == NULL ||
+	    !nat_addr(o->v[0], strlen(o->v[0]), &a)) {
+		(void)snprintf(why, len, VMNAT_BR ": not an address of its "
+		    "subnet");
+		return (-1);
+	}
+	in.s_addr = htonl(a);
+	(void)inet_ntop(AF_INET, &in, s->gw, sizeof(s->gw));
+	(void)snprintf(s->addr, sizeof(s->addr), "%s/%d", s->gw, VMNAT_BITS);
+	in.s_addr = htonl(VMNAT_GW);
+	(void)inet_ntop(AF_INET, &in, s->gw, sizeof(s->gw));
+	if (dns != 0) {
+		in.s_addr = htonl(dns);
+		(void)inet_ntop(AF_INET, &in, s->dns, sizeof(s->dns));
+	}
+	return (1);
+}

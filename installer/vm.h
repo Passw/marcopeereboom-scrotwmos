@@ -73,6 +73,17 @@
 #define VMNAT_FIRST	(VMNAT_NET | 2)
 #define VMNAT_LAST	(VMNAT_NET | 191)
 
+/*
+ * The seed an image's first boot reads, its fragment's create key seed
+ * (vm_image_seal writes it): none, an image from before vmnat0, which
+ * reads no nat_ files; VM_SEED_NAT, one that does.  create -n vmnat0
+ * refuses an image short of it.
+ */
+#define VM_SEED_NAT	2
+
+/* A MAC as text, 52:54:00:xx:xx:xx, NUL ended. */
+#define VM_MAC_STR	18
+
 /* qemu's argv: n words in v, v[n] NULL. */
 struct vm_argv {
 	char	**v;
@@ -237,10 +248,24 @@ int	vm_sv_remove(const char *name);
  */
 int	vm_image_name_ok(const char *image);
 int	vm_create(const char *name, const char *image, const char *size,
-	    const char *disk, int ask);
+	    const char *disk, int ask, int nics);
 int	vm_pass(const char *name);
 int	vm_clone(const char *src, const char *dst);
 int	vm_rm(const char *name, int keep);
+/*
+ * name being built: create or clone holds its build lock,
+ * VM_DIR/<name>.build, from its YAML to its seed (vm_image.c).  1,
+ * said; or 0, a cut build's file too.
+ */
+int	vm_building(const char *name);
+/*
+ * VM_DIR's lock (vm_image.c): create and clone hold it from the names,
+ * MACs and addresses on vmnat0 they read to the YAML they write, rm
+ * while its files go, start while it reads a VM's YAML: two at once
+ * would take, or read, a half one.  Held by another, one line says this
+ * one waits.  Its fd, closed to let go; or -1 said.
+ */
+int	vm_lock(void);
 int	vm_image_list(void);
 int	vm_image_rm(const char *image);
 /*
@@ -249,6 +274,44 @@ int	vm_image_rm(const char *image);
  * none.
  */
 void	vm_image_of(const char *yaml, size_t len, char *s, size_t n);
+
+/*
+ * A VM's NICs (vm_nic.c).  create's -n: lan0, vmnat0, or both, as
+ * VM_NIC_* bits; 0, none given: lan0 when the box has it, else qemu's
+ * user net.  Both: lan0's NIC first, n0, then VMNAT_BR's, n1.
+ */
+#define VM_NIC_LAN0	0x1
+#define VM_NIC_VMNAT	0x2
+/* -n's word as VM_NIC_* bits, or -1. */
+int	vm_nics_parse(const char *s);
+/*
+ * NIC i in m: its netdev, bridge,id=n<i>,br=<br> (br NULL: user,id=n<i>),
+ * and its device, virtio-net-pci,netdev=n<i>,mac=<mac>.  0, or -1
+ * (memory).
+ */
+int	vm_nic_add(struct vm_map *m, int i, const char *br, const char *mac);
+/*
+ * A free address on VMNAT_BR, m every VM's YAML as read (n of them,
+ * each its VMNAT_BR key's address): the one past the highest taken,
+ * else the lowest free, so a removed VM's address comes back last.
+ * Host order; 0, none free.
+ */
+uint32_t	vm_nat_pick(const struct vm_map *m, size_t n);
+/*
+ * The seed's words for m's NIC on VMNAT_BR (the device whose netdev is
+ * the bridge's): its MAC, its address (m's VMNAT_BR key) with the
+ * subnet's bits, VMNAT_GW, and dns (host order; 0: "", none).  1; 0, no
+ * such NIC and no key; -1 with why, one without the other or not well
+ * formed.
+ */
+struct vm_nat_seed {
+	char	mac[VM_MAC_STR];
+	char	addr[20];		/* a.b.c.d/nn */
+	char	gw[16];
+	char	dns[16];
+};
+int	vm_nat_seed(const struct vm_map *m, uint32_t dns,
+	    struct vm_nat_seed *s, char *why, size_t len);
 
 /*
  * swmtool vm image build <os> [options] (vm_image.c): argv the OS and
@@ -264,9 +327,10 @@ int	vm_image_sha256(const char *path, char hex[SHA256_HEX]);
 
 /*
  * A build's end (vm_image.c): disk's sha256 as dir/<image>.sha256, yaml
- * (NULL: none) as dir/<image>.yaml, both 0444; dir/<image>.log 0444
- * when there; then disk 0444, renamed dir/<image>.qcow2: there, the
- * image is whole.  disk in dir's file system.  0, or -1 said.
+ * (NULL: none) and "seed: VM_SEED_NAT" as dir/<image>.yaml, both 0444;
+ * dir/<image>.log 0444 when there; then disk 0444, renamed
+ * dir/<image>.qcow2: there, the image is whole.  disk in dir's file
+ * system.  0, or -1 said.
  */
 int	vm_image_seal(const char *dir, const char *image, const char *disk,
 	    const char *yaml);

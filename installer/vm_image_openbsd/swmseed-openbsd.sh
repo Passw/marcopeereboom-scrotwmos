@@ -36,6 +36,12 @@
 #                    before rc.local); none kept yet is not the kept
 #                    one: a base image booted to update it has keys.
 #                    The rest of the seed is laid each boot.
+#   nat_mac, nat_addr, nat_gw, nat_dns
+#                    the NIC on vmnat0, by its lladdr: its hostname.if
+#                    static, the address and the default route, that
+#                    route after a DHCP NIC's (-priority 60, dhcpleased's
+#                    58); netstart on it; the resolver a line of
+#                    resolv.conf ending "# swmseed".  No DHCP there
 #
 # A field that is not well formed is skipped and said; no seed is no
 # work.  SWMSEED_ROOT is the root it works on: unset at boot, a sandbox
@@ -151,6 +157,48 @@ case $h in
 	fi ;;
 esac
 
+# nat_if <mac>: the interface whose lladdr is mac, ifconfig's.
+nat_if() {
+	ifconfig | awk -v m="$1" '/^[a-z]/ { i = $1; sub(/:$/, "", i) }
+	    $1 == "lladdr" && $2 == m { print i; exit }'
+}
+
+# nat: the NIC on vmnat0 static (above); its resolver line ours alone,
+# the file's other lines kept.
+nat() {
+	_m=$(field nat_mac) _a=$(field nat_addr) _g=$(field nat_gw)
+	_d=$(field nat_dns)
+	[ -n "$_m" ] || return 0
+	case $_m$_a$_g$_d in
+	*[!0-9a-f:./]*) _m= ;;
+	esac
+	if [ ${#_m} -ne 17 ] || [ -z "$_a" ] || [ -z "$_g" ]; then
+		say "nat: not well formed"
+		return 0
+	fi
+	_i=$(nat_if "$_m")
+	if [ -z "$_i" ]; then
+		say "nat $_m: no NIC"
+		return 0
+	fi
+	# DHCP off on it first: the image's hostname.vio0 had it on.
+	printf '!ifconfig %s inet -autoconf\ninet %s\n' "$_i" "$_a" \
+	    > "$R/etc/hostname.$_i.new" &&
+	    printf '!route -qn add -priority 60 default %s\n' "$_g" \
+	    >> "$R/etc/hostname.$_i.new" &&
+	    chmod 0640 "$R/etc/hostname.$_i.new" &&
+	    mv -f "$R/etc/hostname.$_i.new" "$R/etc/hostname.$_i" ||
+	    { say "hostname.$_i: not written"; return 0; }
+	{ grep -v '# swmseed$' "$R/etc/resolv.conf" 2>/dev/null
+	  [ -z "$_d" ] || printf 'nameserver %s # swmseed\n' "$_d"
+	} > "$R/etc/resolv.conf.new" &&
+	    mv -f "$R/etc/resolv.conf.new" "$R/etc/resolv.conf" ||
+	    say "resolv.conf: not written"
+	[ -n "$R" ] || sh /etc/netstart "$_i" ||
+	    say "netstart $_i: failed"
+	say "nat $_i: $_a"
+}
+
 # user_home <user>: its home, when in passwd with a uid 1000 or more.
 user_home() {
 	while IFS=: read -r _n _x _uid _gid _g _home _sh; do
@@ -240,6 +288,8 @@ case $id in
 		say "new id $id"
 	fi ;;
 esac
+
+nat
 
 rm -f "$R/var/run/swmseed-update"
 case $(field update) in

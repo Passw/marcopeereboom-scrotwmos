@@ -134,14 +134,27 @@ static const char	img_sshd[] =
     "KbdInteractiveAuthentication no\n"
     "AuthenticationMethods publickey\n";
 
-/* sshd's run sources it: sshd after the seed, 30 s at most. */
+/* A service's conf, sourced by its run: wait for the seed, 30 s at most. */
+#define IMG_SEED_WAIT \
+    "i=0\n" \
+    "while [ ! -e /run/swmseed/done ] && [ $i -lt 30 ]; do\n" \
+    "\tsleep 1\n" \
+    "\ti=$((i + 1))\n" \
+    "done\n"
+
 static const char	img_sshd_conf[] =
     "# scrotwmos: sshd after swmseed (its user, its host keys).\n"
-    "i=0\n"
-    "while [ ! -e /run/swmseed/done ] && [ $i -lt 30 ]; do\n"
-    "\tsleep 1\n"
-    "\ti=$((i + 1))\n"
-    "done\n";
+    IMG_SEED_WAIT;
+
+/*
+ * dhcpcd after the seed too, with swmseed's conf when the VM has a NIC
+ * on vmnat0 (its static words).
+ */
+static const char	img_dhcpcd_conf[] =
+    "# scrotwmos: dhcpcd after swmseed (the vmnat0 NIC's static address).\n"
+    IMG_SEED_WAIT
+    "[ -r /run/swmseed/dhcpcd.conf ] &&\n"
+    "    OPTS='-M -q -f /run/swmseed/dhcpcd.conf'\n";
 
 /* The seed's passhash is wheel's password: doas asks for it. */
 static const char	img_doas[] = "permit persist :wheel\n";
@@ -153,9 +166,12 @@ static const char	img_seed[] =
 	"# hostname, user, authorized_keys, passhash ($2b$), update (boot|no), id.\n"
 	"# No seed: the VM boots, ssh with no users.  A new id: new host keys and\n"
 	"# machine-id.  update=boot: xbps-install -Syu, bounded, after done.\n"
+	"# nat_mac, nat_addr, nat_gw, nat_dns: the NIC on vmnat0, static, by\n"
+	"# dhcpcd's conf for it (dhcpcd waits for done); no DHCP there.\n"
 	"R=${SWMSEED_ROOT:-}\n"
 	"run=${SWMSEED_RUN:-/run/swmseed}\n"
 	"seed=${SWMSEED_DIR:-}\n"
+	"net=${SWMSEED_NET:-/sys/class/net}\n"
 	"lib=$R/var/lib/swmseed\n"
 	"exec >> \"$R/var/log/swmseed.log\" 2>&1\n"
 	"say() { printf 'swmseed: %s\\n' \"$*\"; }\n"
@@ -251,6 +267,37 @@ static const char	img_seed[] =
 	"\t[ ! -e \"$s/authorized_keys\" ] || chmod 600 \"$s/authorized_keys\"\n"
 	"\tchown -R \"$uid:$gid\" \"$s\"\n"
 	"\tsay \"user $u: keys, password $pw\"\n"
+	"fi\n"
+	"\n"
+	"# The NIC on vmnat0, the link of the seed's nat_mac: static, by a\n"
+	"# dhcpcd conf of the image's own lines and its; its default route\n"
+	"# after a DHCP NIC's (metric).\n"
+	"nm=$(val nat_mac) na=$(val nat_addr)\n"
+	"ng=$(val nat_gw) nd=$(val nat_dns)\n"
+	"rm -f \"$run/dhcpcd.conf\"\n"
+	"if [ -n \"$nm\" ]; then\n"
+	"\tok=1 nif=\n"
+	"\t[ ${#nm} -eq 17 ] || ok=\n"
+	"\tcase $nm$na$ng$nd in *[!0-9a-f:./]*) ok= ;; esac\n"
+	"\t[ -n \"$na\" ] && [ -n \"$ng\" ] || ok=\n"
+	"\t[ -n \"$ok\" ] || say \"nat: refused\"\n"
+	"\tfor d in \"$net\"/*; do\n"
+	"\t\t[ -n \"$ok\" ] &&\n"
+	"\t\t    [ \"$(cat \"$d/address\" 2>/dev/null)\" = \"$nm\" ] &&\n"
+	"\t\t    nif=${d##*/}\n"
+	"\tdone\n"
+	"\tif [ -n \"$nif\" ]; then\n"
+	"\t\t{ cat \"$R/etc/dhcpcd.conf\" 2>/dev/null\n"
+	"\t\t  printf '\\ninterface %s\\nmetric 2000\\n' \"$nif\"\n"
+	"\t\t  printf 'static ip_address=%s\\n' \"$na\"\n"
+	"\t\t  printf 'static routers=%s\\n' \"$ng\"\n"
+	"\t\t  [ -z \"$nd\" ] ||\n"
+	"\t\t      printf 'static domain_name_servers=%s\\n' \"$nd\"\n"
+	"\t\t} > \"$run/dhcpcd.conf\"\n"
+	"\t\tsay \"nat $nif: $na\"\n"
+	"\telif [ -n \"$ok\" ]; then\n"
+	"\t\tsay \"nat $nm: no NIC\"\n"
+	"\tfi\n"
 	"fi\n"
 	"[ -z \"$mnt\" ] || umount \"$mnt\"\n"
 	": > \"$run/done\"\n"
@@ -553,6 +600,7 @@ img_configure(struct img *im)
 	    img_file(fd, "etc/hostname", "void\n", 0644) != 0 ||
 	    img_file(fd, "etc/sv/swmseed/run", img_seed, 0755) != 0 ||
 	    img_file(fd, "etc/sv/sshd/conf", img_sshd_conf, 0644) != 0 ||
+	    img_file(fd, "etc/sv/dhcpcd/conf", img_dhcpcd_conf, 0644) != 0 ||
 	    img_file(fd, "etc/ssh/sshd_config.d/10-swm-vm.conf", img_sshd,
 	    0644) != 0 ||
 	    img_file(fd, "etc/doas.conf", img_doas, 0400) != 0)
