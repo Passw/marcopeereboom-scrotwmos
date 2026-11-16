@@ -43,7 +43,7 @@ SWMTOOL="${1:?usage: test_vm_image_void.sh <swmtool> <vm_seed>}"
 VM_SEED="${2:?usage: test_vm_image_void.sh <swmtool> <vm_seed>}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=24
+PLAN=27
 GRUB=/usr/lib/grub/i386-pc
 KVER=9.9.9_1
 
@@ -100,7 +100,9 @@ put() {
 }
 
 # The VM's: base-minimal with a passwd, a host key, a machine-id and a
-# VT getty the build must drop; linux a kernel and an initramfs.
+# VT getty the build must drop, and runit-void's stage 2, Void's own
+# (the build checks it runs rc.local before runsvdir); linux a
+# kernel and an initramfs.
 B=$W/d/base-minimal
 mkdir -p "$B/etc/ssh" "$B/etc/runit/runsvdir/default" "$B/home"
 printf 'root:x:0:0:root:/root:/bin/sh\n' > "$B/etc/passwd"
@@ -109,6 +111,29 @@ printf 'root:x:0:\nwheel:x:4:\n' > "$B/etc/group"
 echo key > "$B/etc/ssh/ssh_host_ed25519_key"
 echo 0123456789abcdef0123456789abcdef > "$B/etc/machine-id"
 ln -s /etc/sv/agetty-tty1 "$B/etc/runit/runsvdir/default/agetty-tty1"
+cat > "$B/etc/runit/2" <<'EOF'
+#!/bin/sh
+# vim: set ts=4 sw=4 et:
+
+PATH=/usr/bin:/usr/sbin
+
+runlevel=default
+for arg in $(cat /proc/cmdline); do
+    if [ -d /etc/runit/runsvdir/"$arg" ]; then
+        echo "Runlevel detected: '$arg' (via kernel cmdline)"
+        runlevel="$arg"
+    fi
+done
+
+[ -x /etc/rc.local ] && /etc/rc.local
+
+runsvchdir "${runlevel}"
+mkdir -p /run/runit/runsvdir
+ln -s /etc/runit/runsvdir/current /run/runit/runsvdir/current
+
+exec env - PATH=$PATH \
+    runsvdir -P /run/runit/runsvdir/current 'log: ...'
+EOF
 mkdir -p "$W/d/linux/boot"
 echo kernel > "$W/d/linux/boot/vmlinuz-$KVER"
 echo initrd > "$W/d/linux/boot/initramfs-$KVER.img"
@@ -225,9 +250,27 @@ dbg "cat /etc/doas.conf" | grep -qx "permit persist :wheel" &&
     grep -qx "PermitRootLogin no" "$W/sshd" &&
     grep -qx "PasswordAuthentication no" "$W/sshd" &&
     grep -qx "AuthenticationMethods publickey" "$W/sshd" &&
-    dbg "cat /etc/sv/sshd/conf" | grep -q /run/swmseed/done &&
-    pass "doas: wheel's, its password; sshd: keys alone, after the seed" ||
+    pass "doas: wheel's, its password; sshd: keys alone" ||
     fail "doas, sshd"
+# The seed by rc.local, which the image's stage 2 runs before
+# runsvdir: sshd and dhcpcd as runit starts them, no sshd conf; no
+# loop in any script of the image's, swmseed's grow, dhcpcd's conf,
+# its exit hook.
+for _f in /etc/rc.local /etc/sv/swmseed/run /etc/sv/dhcpcd/conf \
+    /etc/dhcpcd.exit-hook; do
+	dbg "cat $_f"
+done > "$W/scripts"
+dbg "stat /etc/rc.local" | grep -q "Mode:  0755" &&
+    dbg "cat /etc/rc.local" | grep -q "blkid -L SWMSEED" &&
+    dbg "cat /etc/sv/swmseed/run" | grep -q "resize2fs" &&
+    dbg "cat /etc/runit/2" | awk '/^\[ -x \/etc\/rc.local \]/ { r = NR }
+    /runsvdir -P/ { s = NR } END { exit !(r && s && r < s) }' &&
+    [ -z "$(dbg 'cat /etc/sv/sshd/conf')" ] &&
+    [ "$(grep -c . "$W/scripts")" -gt 100 ] &&
+    ! grep -Eqw 'while|until|sleep|sv' "$W/scripts" &&
+    pass "rc.local: the seed, stage 2's before runsvdir; no loop" ||
+    fail "rc.local" "$(dbg 'stat /etc/rc.local';
+    grep -Ew 'while|until|sleep|sv' "$W/scripts")"
 dbg "stat /etc/passwd" | grep -Eq "User: +0 +Group: +0 " &&
     dbg "stat /boot/grub/grub.cfg" | grep -Eq "User: +0 +Group: +0 " &&
     pass "owners: root, as the build's namespace saw them" ||
@@ -237,9 +280,13 @@ build > "$W/again.out" 2>&1 && fail "a second build the same day" ||
     pass "a second the same day: refused" ||
     fail "again" "$(cat "$W/again.out")"; }
 
-# The image's swmseed on a sandbox root: its fakes for pause (the
-# service's end), blkid (no seed disk) and xbps-install (its words).
-dbg "cat /etc/sv/swmseed/run" > "$W/swmseed"
+# The image's rc.local, the seed, on a sandbox root as runit's stage 2
+# runs it, then runsvdir: its fakes for blkid (no seed disk),
+# xbps-install (its words) and runsvdir (the host keys and dhcpcd's
+# conf there when it starts).  The exit hook as dhcpcd-run-hooks
+# sources it.
+dbg "cat /etc/rc.local" > "$W/swmseed"
+dbg "cat /etc/dhcpcd.exit-hook" > "$W/hook"
 S=$W/s
 mkdir -p "$S/etc/ssh" "$S/etc/skel" "$S/home" "$S/var/log" \
     "$S/var/lib" "$W/bin" "$W/seed"
@@ -248,30 +295,44 @@ printf 'root:x:0:0:root:/root:/bin/sh\nsshd:x:22:22::/var/empty:/bin/false\n' \
 printf 'root:!:20000::::::\nsshd:!:20000::::::\n' > "$S/etc/shadow"
 printf 'root:x:0:\nwheel:x:4:\nsshd:x:22:\n' > "$S/etc/group"
 printf 'root:::\nwheel:::\nsshd:::\n' > "$S/etc/gshadow"
-printf '#!/bin/sh\nexit 0\n' > "$W/bin/pause"
 printf '#!/bin/sh\nexit 2\n' > "$W/bin/blkid"
 printf '#!/bin/sh\necho "$*" >> %s/xbps.args\n' "$W" > "$W/bin/xbps-install"
-chmod 755 "$W/bin/pause" "$W/bin/blkid" "$W/bin/xbps-install"
+cat > "$W/bin/runsvdir" <<EOF
+#!/bin/sh
+_s=runsvdir
+[ -e "$S/etc/ssh/ssh_host_ed25519_key" ] && _s="\$_s keys"
+[ -e "$S/run/dhcpcd.conf" ] && _s="\$_s conf"
+echo "\$_s" > "$W/sv.args"
+EOF
+chmod 755 "$W/bin/blkid" "$W/bin/xbps-install" "$W/bin/runsvdir"
 PW_HASH=$("$VM_SEED" hash seed-pw)
 ssh-keygen -q -t ed25519 -N '' -f "$W/key" > /dev/null
 
 # seed_run [<seed dir>]: one boot, its hostname after in $W/hn.
 seed_run() {
-	rm -f "$S/run/done"
+	rm -f "$W/sv.args"
 	$NS unshare -u env PATH="$W/bin:$PATH" SWMSEED_ROOT="$S" \
 	    SWMSEED_RUN="$S/run" SWMSEED_NET="$W/net" ${1:+SWMSEED_DIR="$1"} \
-	    sh -c 'sh "$1"; hostname' sh \
+	    sh -c 'sh "$1"; runsvdir; hostname' sh \
 	    "$W/swmseed" > "$W/hn" 2>&1
+}
+# hook_run <reason> [<routers>]: the exit hook, its background job
+# waited for here alone.
+hook_run() {
+	$NS env PATH="$W/bin:$PATH" SWMSEED_ROOT="$S" SWMSEED_RUN="$S/run" \
+	    reason="$1" new_routers="${2:-}" sh -c '. "$1"; wait' sh \
+	    "$W/hook" > /dev/null 2>&1
 }
 field() { grep "^$1:" "$S/etc/$2" | cut -d: -f"$3"; }
 
-# No seed: the box boots, a machine-id, no user.
+# No seed: the box boots, a machine-id, no user; runsvdir after.
 seed_run
 grep -q "swmseed: no seed" "$S/var/log/swmseed.log" &&
-    [ -e "$S/run/done" ] && grep -Eqx '[0-9a-f]{32}' "$S/etc/machine-id" &&
+    grep -Eqx '[0-9a-f]{32}' "$S/etc/machine-id" &&
     [ "$(wc -l < "$S/etc/passwd")" = 2 ] &&
-    pass "no seed: done, a machine-id, no user" ||
-    fail "no seed" "$(cat "$S/var/log/swmseed.log")"
+    [ "$(cat "$W/sv.args")" = runsvdir ] &&
+    pass "no seed: a machine-id, no user; runsvdir after" ||
+    fail "no seed" "$(cat "$S/var/log/swmseed.log" "$W/sv.args")"
 
 # The seed whole.
 echo vmseed > "$W/seed/hostname"
@@ -293,8 +354,9 @@ _s=$S/home/alice/.ssh
     [ "$($NS stat -c %u "$_s/authorized_keys")" = "$_uid" ] &&
     [ "$(cat "$S/var/lib/swmseed/id")" = one ] &&
     ls "$S"/etc/ssh/ssh_host_ed25519_key > /dev/null 2>&1 &&
+    [ "$(cat "$W/sv.args")" = "runsvdir keys" ] &&
     [ ! -e "$W/xbps.args" ] &&
-    pass "seed: hostname, user in wheel, its hash, its keys, host keys" ||
+    pass "seed: hostname, user in wheel, keys, host keys; runsvdir after" ||
     fail "seed" "$(cat "$S/var/log/swmseed.log" "$W/hn")"
 
 # The same id again: the same host keys and machine-id.
@@ -313,12 +375,30 @@ seed_run "$W/seed"
     ! cmp -s "$W/mid1" "$S/etc/machine-id" &&
     [ "$(cat "$S/var/lib/swmseed/id")" = two ] &&
     [ "$(field alice shadow 2)" = '*' ] &&
-    [ "$(cat "$W/xbps.args" 2>/dev/null)" = "-Syu xbps
--yu" ] &&
-    pass "a new id: new keys, machine-id; no passhash: none; update" ||
+    [ -e "$S/run/update" ] && [ ! -e "$W/xbps.args" ] &&
+    grep -q "swmseed: update: on the first route" "$S/var/log/swmseed.log" &&
+    pass "a new id: new keys, machine-id; no passhash: none; update said" ||
     fail "new id" "$(cat "$W/xbps.args" 2>/dev/null; field alice shadow 2)"
 
-# Refused: a system account, a hostname not one.
+# update=boot: the exit hook's, once, on the first static address
+# with a router (a vmnat0 NIC alone: dhcpcd's STATIC, its
+# new_routers the static routers), or the first lease with one; not
+# on one with none, nor on an expiry.
+hook_run EXPIRE 10.0.2.2
+hook_run BOUND
+[ ! -e "$W/xbps.args" ] && hook_run STATIC 10.83.87.1 &&
+    hook_run BOUND 10.0.2.2 && hook_run REBOOT 10.0.2.2 &&
+    [ "$(cat "$W/xbps.args" 2>/dev/null)" = "-Syu xbps
+-yu" ] && grep -q "swmseed: update: done" "$S/var/log/swmseed.log" &&
+    rm -r "$S/run/updating" "$W/xbps.args" &&
+    hook_run BOUND 10.0.2.2 && hook_run STATIC 10.83.87.1 &&
+    [ "$(cat "$W/xbps.args" 2>/dev/null)" = "-Syu xbps
+-yu" ] && grep -q "swmseed: update: done" "$S/var/log/swmseed.log" &&
+    pass "update: the hook's, once, on the first static or lease route" ||
+    fail "update" "$(cat "$W/xbps.args" 2>/dev/null
+    tail -3 "$S/var/log/swmseed.log")"
+
+# Refused: a system account, a hostname not one; update=no.
 echo vmseed > "$S/etc/hostname"
 echo root > "$W/seed/user"
 echo 'bad host' > "$W/seed/hostname"
@@ -331,11 +411,12 @@ cmp -s "$W/shadow1" "$S/etc/shadow" &&
     grep -q "user root: a system account, refused" \
     "$S/var/log/swmseed.log" &&
     grep -q "hostname bad host: refused" "$S/var/log/swmseed.log" &&
-    pass "refused: root, a bad hostname" ||
+    [ ! -e "$S/run/update" ] &&
+    pass "refused: root, a bad hostname; no update" ||
     fail "refused" "$(tail -5 "$S/var/log/swmseed.log")"
 
 # The NIC on vmnat0, eth1 by its MAC: dhcpcd's conf, the image's lines,
-# then its static ones; dhcpcd's run waits for done and takes it.
+# then its static ones; there before runsvdir starts dhcpcd.
 mkdir -p "$W/net/eth0" "$W/net/eth1"
 echo 52:54:00:aa:bb:01 > "$W/net/eth0/address"
 echo 52:54:00:aa:bb:02 > "$W/net/eth1/address"
@@ -348,9 +429,9 @@ printf 'hostname\n\ninterface eth1\nmetric 2000\nstatic ip_address=10.83.87.5/24
     > "$W/dhcpcd.want"
 seed_run "$W/seed"
 cmp -s "$W/dhcpcd.want" "$S/run/dhcpcd.conf" &&
-    dbg "cat /etc/sv/dhcpcd/conf" | grep -q /run/swmseed/done &&
+    [ "$(cat "$W/sv.args")" = "runsvdir keys conf" ] &&
     dbg "cat /etc/sv/dhcpcd/conf" | grep -q -- '-f /run/swmseed/dhcpcd.conf' &&
-    pass "nat: eth1 static by dhcpcd's conf; dhcpcd after the seed" ||
+    pass "nat: eth1 static by dhcpcd's conf; runsvdir after it" ||
     fail "nat" "$(cat "$S/run/dhcpcd.conf" "$S/var/log/swmseed.log")"
 printf 52:54:00:aa:bb > "$W/seed/nat_mac"
 seed_run "$W/seed"
@@ -358,5 +439,24 @@ seed_run "$W/seed"
     grep -q "swmseed: nat: refused" "$S/var/log/swmseed.log" &&
     pass "nat: a short MAC refused, no conf" ||
     fail "nat: short MAC" "$(tail -3 "$S/var/log/swmseed.log")"
+
+# A seed disk that hangs: blkid, then mount, each read of it cut by its
+# bound (a FIFO no one writes); no seed, said, and runsvdir after.
+mkfifo "$W/hang"
+printf '#!/bin/sh\nexec cat %s/hang\n' "$W" > "$W/bin/blkid"
+seed_run
+grep -q "swmseed: blkid: timed out" "$S/var/log/swmseed.log" &&
+    grep -A1 "blkid: timed out" "$S/var/log/swmseed.log" |
+    grep -q "swmseed: no seed" &&
+    grep -q "^runsvdir" "$W/sv.args" && _b=yes
+printf '#!/bin/sh\necho /dev/vdz\n' > "$W/bin/blkid"
+printf '#!/bin/sh\nexec cat %s/hang\n' "$W" > "$W/bin/mount"
+chmod 755 "$W/bin/mount"
+seed_run
+[ "${_b:-}" = yes ] &&
+    grep -q "swmseed: /dev/vdz: not mounted" "$S/var/log/swmseed.log" &&
+    grep -q "^runsvdir" "$W/sv.args" &&
+    pass "a seed disk that hangs: blkid, mount cut, no seed; boot goes on" ||
+    fail "hang" "$(tail -5 "$S/var/log/swmseed.log")"
 
 tally_done

@@ -52,9 +52,10 @@
  * the disk and the log back and lays them with vm_image_seal (vm_image.c),
  * the disk's sum and fragment beside it.
  *
- * The VM's first boot: swmseed, a runit service sshd waits for, reads
- * the seed (vm_image.c's: a vfat labelled SWMSEED).  The console is
- * hvc0, a getty on it; sshd takes keys alone, never root.
+ * Each boot: swmseed, /etc/rc.local, reads the seed (vm_image.c's: a
+ * vfat labelled SWMSEED) before runit starts any service; sshd and
+ * dhcpcd start on its files.  The console is hvc0, a getty on it; sshd
+ * takes keys alone, never root.
  */
 
 #include "installer/appliance.h"	/* fill_file_at */
@@ -84,6 +85,10 @@
 #define IMG_REPO_CONF	"/etc/xbps.d/00-repository-main.conf"
 #define IMG_GRUB	"usr/lib/grub/i386-pc"	/* in the tools root */
 #define IMG_UUID	37
+#define IMG_STAGE2	"etc/runit/2"	/* runit's stage 2: rc.local, runsvdir */
+#define IMG_STAGE2_MAX	(64 << 10)
+#define IMG_RC_LOCAL	"/etc/rc.local"
+#define IMG_RUNSVDIR	"runsvdir -P"
 
 /*
  * The VM's packages; linux's firmware ignored (img_ignore).  e2fsprogs
@@ -134,40 +139,29 @@ static const char	img_sshd[] =
     "KbdInteractiveAuthentication no\n"
     "AuthenticationMethods publickey\n";
 
-/* A service's conf, sourced by its run: wait for the seed, 30 s at most. */
-#define IMG_SEED_WAIT \
-    "i=0\n" \
-    "while [ ! -e /run/swmseed/done ] && [ $i -lt 30 ]; do\n" \
-    "\tsleep 1\n" \
-    "\ti=$((i + 1))\n" \
-    "done\n"
-
-static const char	img_sshd_conf[] =
-    "# scrotwmos: sshd after swmseed (its user, its host keys).\n"
-    IMG_SEED_WAIT;
-
-/*
- * dhcpcd after the seed too, with swmseed's conf when the VM has a NIC
- * on vmnat0 (its static words).
- */
+/* dhcpcd with swmseed's conf when the VM has a NIC on vmnat0. */
 static const char	img_dhcpcd_conf[] =
-    "# scrotwmos: dhcpcd after swmseed (the vmnat0 NIC's static address).\n"
-    IMG_SEED_WAIT
+    "# scrotwmos: swmseed's conf (the vmnat0 NIC's static address).\n"
     "[ -r /run/swmseed/dhcpcd.conf ] &&\n"
     "    OPTS='-M -q -f /run/swmseed/dhcpcd.conf'\n";
 
 /* The seed's passhash is wheel's password: doas asks for it. */
 static const char	img_doas[] = "permit persist :wheel\n";
 
+/*
+ * The seed, /etc/rc.local: Void's stage 2 runs it once a boot, before
+ * runsvdir, so sshd and dhcpcd start on its files (the user, the host
+ * keys, the vmnat0 NIC's conf), a seed or none.
+ */
 static const char	img_seed[] =
 	"#!/bin/sh\n"
-	"# scrotwmos: swmtool vm's seed, once a boot, before sshd (its conf waits\n"
-	"# for done).  The seed: a vfat labelled SWMSEED, read-only, its files\n"
+	"# scrotwmos: swmtool vm's seed, by runit's stage 2 before any service.\n"
+	"# The seed: a vfat labelled SWMSEED, read-only, its files\n"
 	"# hostname, user, authorized_keys, passhash ($2b$), update (boot|no), id.\n"
 	"# No seed: the VM boots, ssh with no users.  A new id: new host keys and\n"
-	"# machine-id.  update=boot: xbps-install -Syu, bounded, after done.\n"
+	"# machine-id.  update=boot: /etc/dhcpcd.exit-hook's, on the first route.\n"
 	"# nat_mac, nat_addr, nat_gw, nat_dns: the NIC on vmnat0, static, by\n"
-	"# dhcpcd's conf for it (dhcpcd waits for done); no DHCP there.\n"
+	"# dhcpcd's conf for it; no DHCP there.\n"
 	"R=${SWMSEED_ROOT:-}\n"
 	"run=${SWMSEED_RUN:-/run/swmseed}\n"
 	"seed=${SWMSEED_DIR:-}\n"
@@ -175,15 +169,25 @@ static const char	img_seed[] =
 	"lib=$R/var/lib/swmseed\n"
 	"exec >> \"$R/var/log/swmseed.log\" 2>&1\n"
 	"say() { printf 'swmseed: %s\\n' \"$*\"; }\n"
-	"[ -e \"$run/done\" ] && exec pause\n"
 	"mkdir -p \"$run\" \"$lib\"\n"
-	"mnt=\n"
-	"if [ -z \"$seed\" ] && dev=$(blkid -L SWMSEED) && [ -n \"$dev\" ]; then\n"
-	"\tmkdir -p \"$run/mnt\"\n"
-	"\tif mount -t vfat -o ro,nosuid,nodev,noexec \"$dev\" \"$run/mnt\"; then\n"
-	"\t\tseed=$run/mnt mnt=$run/mnt\n"
-	"\telse\n"
-	"\t\tsay \"$dev: not mounted\"\n"
+	"# The seed disk's every read bounded, into a copy of root's alone: a\n"
+	"# disk that hangs or fails is no seed, said, and the boot goes on.\n"
+	"if [ -z \"$seed\" ]; then\n"
+	"\tdev=$(timeout -k 5 10 blkid -L SWMSEED)\n"
+	"\t[ $? -ne 124 ] || say \"blkid: timed out\"\n"
+	"\tif [ -n \"$dev\" ]; then\n"
+	"\t\tmkdir -p \"$run/mnt\"\n"
+	"\t\trm -rf \"$run/seed\"\n"
+	"\t\tmkdir -m 700 \"$run/seed\"\n"
+	"\t\tif ! timeout -k 5 10 mount -t vfat -o ro,nosuid,nodev,noexec \\\n"
+	"\t\t    \"$dev\" \"$run/mnt\"; then\n"
+	"\t\t\tsay \"$dev: not mounted\"\n"
+	"\t\telif timeout -k 5 30 cp -R \"$run/mnt/.\" \"$run/seed/\"; then\n"
+	"\t\t\tseed=$run/seed\n"
+	"\t\telse\n"
+	"\t\t\tsay \"$dev: not read\"\n"
+	"\t\tfi\n"
+	"\t\ttimeout -k 5 10 umount \"$run/mnt\" 2>/dev/null\n"
 	"\tfi\n"
 	"fi\n"
 	"[ -n \"$seed\" ] || say \"no seed\"\n"
@@ -299,12 +303,25 @@ static const char	img_seed[] =
 	"\t\tsay \"nat $nm: no NIC\"\n"
 	"\tfi\n"
 	"fi\n"
-	"[ -z \"$mnt\" ] || umount \"$mnt\"\n"
-	": > \"$run/done\"\n"
-	"\n"
-	"# The root to its disk's end: create's disk may be larger than the\n"
-	"# image's.  Each boot, bounded, never fatal: the partition grown when\n"
-	"# it ends short of the disk, then resize2fs (nothing to do once grown).\n"
+	"rm -rf \"$run/seed\"\n"
+	"rm -f \"$run/update\"\n"
+	"if [ \"$up\" = boot ]; then\n"
+	"\t: > \"$run/update\"\n"
+	"\tsay \"update: on the first route\"\n"
+	"fi\n"
+;
+
+/*
+ * swmseed, a runit service: the root to its disk's end, each boot.
+ * create's disk may be larger than the image's.  Bounded, never fatal:
+ * the partition grown when it ends short of the disk, then resize2fs
+ * (nothing to do once grown).
+ */
+static const char	img_grow[] =
+	"#!/bin/sh\n"
+	"# scrotwmos: the root to its disk's end (swmtool vm image build).\n"
+	"exec >> /var/log/swmseed.log 2>&1\n"
+	"say() { printf 'swmseed: %s\\n' \"$*\"; }\n"
 	"grow() {\n"
 	"\tdev=$(findmnt -nro SOURCE /) && [ -b \"$dev\" ] || return 0\n"
 	"\t[ \"$(findmnt -nro FSTYPE /)\" = ext4 ] || return 0\n"
@@ -323,26 +340,34 @@ static const char	img_seed[] =
 	"\ttimeout 600 resize2fs \"$dev\" > /dev/null 2>&1 ||\n"
 	"\t    say \"$dev: resize2fs failed\"\n"
 	"}\n"
-	"[ -n \"$R\" ] || grow\n"
-	"\n"
-	"if [ \"$up\" = boot ]; then\n"
-	"\t# The network first, 60 s at most; then each xbps-install bounded.\n"
-	"\ti=0\n"
-	"\twhile [ $i -lt 60 ] &&\n"
-	"\t    ! grep -q '^[^\t]*\t00000000\t' /proc/net/route; do\n"
-	"\t\tsleep 1\n"
-	"\t\ti=$((i + 1))\n"
-	"\tdone\n"
-	"\tsay \"update\"\n"
-	"\tif timeout 600 xbps-install -Syu xbps &&\n"
-	"\t    timeout 1800 xbps-install -yu; then\n"
-	"\t\tsay \"update: done\"\n"
-	"\telse\n"
-	"\t\tsay \"update: failed\"\n"
-	"\tfi\n"
-	"fi\n"
+	"grow\n"
 	"exec pause\n"
 ;
+
+/*
+ * The seed's update=boot, by dhcpcd-run-hooks (sourced: its names
+ * swm_): once a boot, on the first lease or static address with a
+ * router, in the background, each xbps-install bounded; dhcpcd does
+ * not wait for it.
+ */
+static const char	img_dhcpcd_hook[] =
+	"# scrotwmos: swmseed's update=boot (swmtool vm image build).\n"
+	"swm_run=${SWMSEED_RUN:-/run/swmseed}\n"
+	"case $reason in\n"
+	"BOUND|REBOOT|STATIC)\n"
+	"\tif [ -n \"$new_routers\" ] && [ -e \"$swm_run/update\" ] &&\n"
+	"\t    mkdir \"$swm_run/updating\" 2>/dev/null; then\n"
+	"\t\t(\n"
+	"\t\t\techo \"swmseed: update\"\n"
+	"\t\t\tif timeout 600 xbps-install -Syu xbps &&\n"
+	"\t\t\t    timeout 1800 xbps-install -yu; then\n"
+	"\t\t\t\techo \"swmseed: update: done\"\n"
+	"\t\t\telse\n"
+	"\t\t\t\techo \"swmseed: update: failed\"\n"
+	"\t\t\tfi\n"
+	"\t\t) < /dev/null >> \"${SWMSEED_ROOT:-}/var/log/swmseed.log\" 2>&1 &\n"
+	"\tfi ;;\n"
+	"esac\n";
 
 static const char	img_yaml[] =
     "# swmtool vm image build void: what this image needs of qemu, beyond\n"
@@ -598,8 +623,9 @@ img_configure(struct img *im)
 	    "tmpfs /tmp tmpfs defaults,nosuid,nodev 0 0\n", im->uuid);
 	if (img_file(fd, "etc/fstab", buf, 0644) != 0 ||
 	    img_file(fd, "etc/hostname", "void\n", 0644) != 0 ||
-	    img_file(fd, "etc/sv/swmseed/run", img_seed, 0755) != 0 ||
-	    img_file(fd, "etc/sv/sshd/conf", img_sshd_conf, 0644) != 0 ||
+	    img_file(fd, "etc/rc.local", img_seed, 0755) != 0 ||
+	    img_file(fd, "etc/sv/swmseed/run", img_grow, 0755) != 0 ||
+	    img_file(fd, "etc/dhcpcd.exit-hook", img_dhcpcd_hook, 0644) != 0 ||
 	    img_file(fd, "etc/sv/dhcpcd/conf", img_dhcpcd_conf, 0644) != 0 ||
 	    img_file(fd, "etc/ssh/sshd_config.d/10-swm-vm.conf", img_sshd,
 	    0644) != 0 ||
@@ -685,6 +711,32 @@ img_slurp(const char *path, char **buf, size_t max)
 	if (fd >= 0)
 		(void)close(fd);
 	return (r);
+}
+
+/*
+ * The seed is rc.local's: the root's runit stage 2, /etc/runit/2, must
+ * run it before its runsvdir starts sshd and dhcpcd.  0, or -1 said.
+ */
+static int
+img_stage2(const struct img *im)
+{
+	char	 path[VMB_PATH], *buf, *rc, *sv;
+	ssize_t	 n;
+	int	 ok;
+
+	if (pathf(path, sizeof(path), "%s/%s", im->root, IMG_STAGE2) != 0 ||
+	    (n = img_slurp(path, &buf, IMG_STAGE2_MAX)) < 0)
+		return (-1);
+	rc = memmem(buf, (size_t)n, IMG_RC_LOCAL, sizeof(IMG_RC_LOCAL) - 1);
+	sv = memmem(buf, (size_t)n, IMG_RUNSVDIR, sizeof(IMG_RUNSVDIR) - 1);
+	ok = rc != NULL && sv != NULL && rc < sv;
+	free(buf);
+	if (!ok) {
+		warnx("%s: runs no %s before %s", IMG_STAGE2, IMG_RC_LOCAL,
+		    IMG_RUNSVDIR);
+		return (-1);
+	}
+	return (0);
 }
 
 /*
@@ -802,7 +854,7 @@ work(const void *arg, const char *w, const char *self)
 	if (img_install(&im, from->repo, im.tools, img_tools) != 0)
 		goto fail;
 	step_next("Configuring Void");
-	if (img_configure(&im) != 0)
+	if (img_configure(&im) != 0 || img_stage2(&im) != 0)
 		goto fail;
 	step_next("Partitioning disk");
 	if (img_partition(&im) != 0)

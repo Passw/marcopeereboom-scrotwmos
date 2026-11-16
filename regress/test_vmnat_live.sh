@@ -59,6 +59,9 @@
 #   in        O, its route to the subnet via the host, reaches it not
 #   both      a void VM on lan0 and vmnat0: its vmnat0 address, and the
 #	      default route lan0's DHCP router's, 10.9.0.1
+#   update    the void VM on vmnat0, its seed update=boot (size upd,
+#	      small and update: boot): its log says dhcpcd's exit hook
+#	      started the update on its STATIC address
 #   healed    the table swm-nat gone (nat_ensure -d): the watch lays the
 #	      rules again, said, and a guest reaches O again
 #
@@ -218,6 +221,10 @@ if [ "${2:-}" = inner ]; then
 	printf "#!/bin/sh\nSWM_USER='alice'\nSWM_KEYBOARD='us'\n" \
 	    > /etc/sv/swm-wl/run
 	cp "$ROOT"/vm/recipes/sizes/*.yaml /etc/scrotwmos/vm/recipes/sizes/
+	# small with update: boot, the void VM on vmnat0's: its seed's
+	# update, by dhcpcd's exit hook on its STATIC address.
+	{ cat /etc/scrotwmos/vm/recipes/sizes/small.yaml
+	  echo "update: boot"; } > /etc/scrotwmos/vm/recipes/sizes/upd.yaml
 	rm -f /etc/resolv.conf
 	echo "nameserver 192.0.2.53" > /etc/resolv.conf
 	# Void's nftables service on, with its conf: the run says nothing.
@@ -252,11 +259,11 @@ if [ "${2:-}" = inner ]; then
 	# The VMs: one of each image on vmnat0, a void one on both.
 	VOID=$(cd "$VD/images" && ls void-*.qcow2 | sed -n 's/\.qcow2$//p' |
 	    tail -1)
-	for _v in "v $VOID" "f fedora-45" "o openbsd-8.0" "b $VOID"; do
+	for _v in "v $VOID upd" "f fedora-45" "o openbsd-8.0" "b $VOID"; do
 		set -- $_v
 		_n=vmnat0
 		[ "$1" = b ] && _n=both
-		"$SWMTOOL" vm create "$1" "$2" small -n "$_n" \
+		"$SWMTOOL" vm create "$1" "$2" "${3:-small}" -n "$_n" \
 		    > "$W/$1.create" 2>&1 && echo "CREATE_$1=yes" >> "$R"
 		eval "A_$1=\$(opt $1 vmnat0)"
 		eval "echo \"A_$1=\$A_$1\"" >> "$R"
@@ -329,6 +336,13 @@ if [ "${2:-}" = inner ]; then
 	done
 	at "$O" ip route del 10.83.87.0/24
 
+	# update: the void VM's seed said boot; the hook started it.
+	if [ "${UP_v:-}" = yes ]; then
+		gp v update 'cat /var/log/swmseed.log' &&
+		    grep -qx 'swmseed: update' "$W/v.update" &&
+		    echo "UPDATE_v=yes" >> "$R"
+	fi
+
 	# both: its vmnat0 address, lan0's default route the first.
 	if [ "${UP_b:-}" = yes ]; then
 		gp b addr "$ADDR_CMD"
@@ -356,7 +370,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=29
+PLAN=30
 
 [ "${SWM_VM_IMAGE_LIVE:-0}" = 1 ] || skip "SWM_VM_IMAGE_LIVE unset"
 [ "$(id -u)" = 0 ] || skip "not root"
@@ -473,6 +487,9 @@ for _n in v f o; do
 	    pass "$_os: O, routed via the host, opens nothing to it" ||
 	    fail "$_os: in: route ${INROUTE:-?}, reached ${_x:-no}"
 done
+[ "${UPDATE_v:-}" = yes ] &&
+    pass "void: update=boot, started by dhcpcd's hook on vmnat0" ||
+    fail "void: update" "$(cat "$W/v.update" 2>/dev/null)"
 [ "${CREATE_b:-}" = yes ] && [ "${BOOT_b:-}" = yes ] &&
     [ "${ADDR_b:-}" = yes ] &&
     pass "both: a void VM on lan0 and vmnat0, its vmnat0 address" ||
