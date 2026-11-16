@@ -97,6 +97,9 @@ struct nl_link {
 	unsigned int	type;			/* ARPHRD_* */
 	unsigned int	flags;			/* IFF_* */
 	int		master;			/* IFLA_MASTER; 0: none */
+	int		link;			/* IFLA_LINK; a veth's peer */
+	int		link_nsid;		/* its netns id; -1: this */
+	char		kind[16];		/* IFLA_INFO_KIND; "": none */
 	int		carrier;		/* -1: absent */
 	long		ups;			/* carrier_up_count; -1 */
 	uint8_t		own[NL_LINK_MAC];
@@ -119,6 +122,19 @@ int	 nl_link_parse(const struct nlmsghdr *h, struct nl_link *l);
  * socket fd (RTM_NEWLINK): 0, or -1.
  */
 int	 nl_link_move(int fd, int index, int ns, const char *name);
+/*
+ * A veth pair, name and its peer peer, both in this netns and down, over
+ * the rtnetlink socket fd; a link of either name refused: 0, or -1.
+ */
+int	 nl_veth_add(int fd, const char *name, const char *peer);
+/* Link name deleted over fd; a veth takes its peer with it: 0, or -1. */
+int	 nl_link_del(int fd, const char *name);
+/*
+ * The id this netns gives the netns ns (a descriptor of it), asked over
+ * a socket of this netns: the id, or -1 when it has given none.  A
+ * link's IFLA_LINK_NETNSID is such an id: getting the link gives one.
+ */
+int	 nl_nsid(int ns);
 /* Link index up, or down, over the rtnetlink socket fd: 0, or -1. */
 int	 nl_link_up(int fd, int index, int up);
 /*

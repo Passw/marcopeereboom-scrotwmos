@@ -2488,8 +2488,14 @@ test_validate_net_nic(void)
 		    NULL },
 		{ SESSION_NET_SWITCH, SESSION_KIND_CONTAINER, SESSION_UID_FLOOR,
 		    NULL },
-		/* Its /30 is its tag's: its uid is no index. */
+		/*
+		 * A container's nat is a path the monitor picks: on the
+		 * switch its tag's /30, so any uid; on byol its uid's,
+		 * judged at the open (test_net_open_switch).
+		 */
 		{ SESSION_NET_NAT, SESSION_KIND_CONTAINER, NET_TAP_MAX_INDEX,
+		    NULL },
+		{ SESSION_NET_SWITCH, SESSION_KIND_CONTAINER, NET_TAP_MAX_INDEX,
 		    NULL },
 		{ SESSION_NET_NAT, SESSION_KIND_VM, NET_TAP_MAX_INDEX - 1,
 		    NULL },
@@ -2787,7 +2793,31 @@ test_net_open_switch(void)
 		    cfg.net_fd == 0 && cfg.net_port == 0 &&
 		    cfg.net_ip[0] == '\0' && fcntl(fd, F_GETFD) == -1,
 		    "net open: nat unprivileged: -1, nothing set or open");
+		/* A byol container's nat: its veth, refused the same. */
+		cfg.kind = SESSION_KIND_CONTAINER;
+		cfg.net_fd = cfg.net_port = 77;
+		(void)strlcpy(cfg.net_ip, "stale", sizeof(cfg.net_ip));
+		(void)snprintf(want, sizeof(want), "swmt%u",
+		    (unsigned)cfg.session_uid);
+		ASSERT(session_net_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+		    strstr(errbuf, "cannot bring up veth") != NULL &&
+		    cfg.net_fd == 0 && cfg.net_port == 0 &&
+		    cfg.net_ip[0] == '\0' && if_nametoindex(want) == 0,
+		    "net open: a container's nat unprivileged: -1, no veth, "
+		    "nothing set");
+		cfg.kind = SESSION_KIND_VM;
 	}
+	/* A byol container's nat /30 is its uid's: past the index, refused. */
+	cfg.kind = SESSION_KIND_CONTAINER;
+	cfg.net = SESSION_NET_NAT;
+	cfg.session_uid = NET_TAP_MAX_INDEX;
+	cfg.net_fd = cfg.net_port = 77;
+	ASSERT(session_net_open(&cfg, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "too large for nat networking") != NULL &&
+	    cfg.net_fd == 0 && cfg.net_port == 0,
+	    "net open: a container's nat, its uid past the index: refused");
+	cfg.session_uid = 500042;
+	cfg.kind = SESSION_KIND_VM;
 
 	cfg.net = SESSION_NET_SWITCH;
 	for (i = 0; i < 2; i++) {
@@ -9640,6 +9670,19 @@ test_ct_port_made(void)
 	    "ct port: a swmc3 left persistent: refused, never attached to");
 	ASSERT(tap_persist("swmc3", 0) == 0 && if_nametoindex("swmc3") == 0,
 	    "ct port: the one left taken back, gone");
+	/* A byol container's nat: a tap of its veth's name refused, kept. */
+	default_config(&cfg2);
+	cfg2.kind = SESSION_KIND_CONTAINER;
+	cfg2.net = SESSION_NET_NAT;
+	errbuf[0] = '\0';
+	ASSERT(tap_persist("swmt500000", 1) == 0 &&
+	    session_net_open(&cfg2, errbuf, sizeof(errbuf)) == -1 &&
+	    strstr(errbuf, "cannot bring up veth") != NULL &&
+	    if_nametoindex("swmt500000") != 0,
+	    "ct port: a tap of a nat container's veth name: refused, kept");
+	ASSERT(tap_persist("swmt500000", 0) == 0 &&
+	    if_nametoindex("swmt500000") == 0,
+	    "ct port: that tap taken back, gone");
 	PASS();
 }
 

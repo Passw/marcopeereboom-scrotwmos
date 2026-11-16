@@ -373,9 +373,9 @@ test_reap_backoff(void)
  * READY -- overdue, every time -- never resets the backoff.
  */
 /*
- * The cells where a container would get the dom0's tap, or uid 0 a path,
- * or the host's network off BYOL (the appliance, a dev run) or on the
- * switch.
+ * The cells where a container would get the host's network, or the NAT
+ * off BYOL (the appliance, a dev run), with no lease or on the switch, or
+ * uid 0 a path.
  */
 static int
 nat_path_container_cells(void)
@@ -388,9 +388,9 @@ nat_path_container_cells(void)
 				for (p = 0; p < 2; p++) {
 					n = net_trunk_nat_path(1, r, u, l, p,
 					    1000);
-					bad += n == SESSION_NET_NAT ||
-					    (n == SESSION_NET_HOST &&
-					    (!p || (r && u))) ||
+					bad += n == SESSION_NET_HOST ||
+					    (n == SESSION_NET_NAT &&
+					    (!p || !l || (r && u))) ||
 					    net_trunk_nat_path(1, r, u, l, p,
 					    0) != SESSION_NET_NONE;
 				}
@@ -469,11 +469,11 @@ test_reap_end(void)
 	tally_check(net_trunk_nic_waits(0, 1, 0, 0, 1000) &&
 	    net_trunk_nic_waits(1, 1, 0, 0, 1000) &&
 	    !net_trunk_nic_waits(0, 1, 1, 0, 1000) &&
-	    !net_trunk_nic_waits(1, 1, 0, 1, 1000) &&
+	    !net_trunk_nic_waits(1, 1, 1, 1, 1000) &&
 	    !net_trunk_nic_waits(0, 0, 0, 0, 1000) &&
 	    !net_trunk_nic_waits(1, 1, 0, 0, 0),
 	    "nic waits: none for want of a NIC alone, a VM's or a "
-	    "container's; not one on the dom0's tap or the host's, with no "
+	    "container's; not one on the dom0's tap or BYOL's NAT, with no "
 	    "trunk, or a container as uid 0");
 	tally_check(net_trunk_nat_path(1, 1, 1, 0, 0,
 	    1000) == SESSION_NET_SWITCH &&
@@ -484,18 +484,18 @@ test_reap_end(void)
 	    "else none; as uid 0 none");
 	tally_check(net_trunk_nat_path(1, 1, 1, 0, 1,
 	    1000) == SESSION_NET_SWITCH &&
-	    net_trunk_nat_path(1, 0, 0, 0, 1, 1000) == SESSION_NET_HOST &&
-	    net_trunk_nat_path(1, 1, 0, 1, 1, 1000) == SESSION_NET_HOST &&
-	    net_trunk_nat_path(1, 0, 0, 0, 1, 0) == SESSION_NET_NONE &&
+	    net_trunk_nat_path(1, 0, 0, 1, 1, 1000) == SESSION_NET_NAT &&
+	    net_trunk_nat_path(1, 1, 0, 1, 1, 1000) == SESSION_NET_NAT &&
+	    net_trunk_nat_path(1, 0, 0, 1, 1, 0) == SESSION_NET_NONE &&
 	    net_trunk_nat_path(0, 0, 0, 1, 1, 1000) == SESSION_NET_NAT &&
 	    net_trunk_nat_path(0, 0, 0, 0, 1, 1000) == SESSION_NET_NONE,
 	    "nat path, BYOL: a container on the switch "
-	    "when there is one, else the host's network, as uid 0 none; a VM "
-	    "as on the appliance, never the host's");
+	    "when there is one, else the host's NAT as a VM's, as uid 0 none; "
+	    "a VM as on the appliance");
 	tally_check(nat_path_container_cells() == 0,
-	    "nat path: a container never "
-	    "the dom0's tap, as uid 0 never any path, and never the host's "
-	    "network off BYOL or with the switch, in every cell");
+	    "nat path: a container never the host's network, the NAT on "
+	    "BYOL alone, with a lease and no switch, as uid 0 never any path, "
+	    "in every cell");
 
 	/* The exiting flag read from a stat line, parsed by its last paren. */
 	tally_check(net_trunk_exiting(

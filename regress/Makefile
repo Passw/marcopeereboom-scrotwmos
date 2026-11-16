@@ -66,7 +66,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_ga
 	$(B)/test_disk $(B)/test_execute $(B)/test_vm_conf $(B)/test_vm_addr $(B)/test_vm_top $(B)/test_vm_deps $(B)/test_vm_image_fedora $(B)/test_vm_build $(B)/test_vm_range $(B)/test_vm_ns $(B)/test_vm_image_openbsd $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
 	$(B)/test_media_done $(B)/test_tpm2
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
-SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_dom0_floor $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_netfw $(B)/test_net_wifi $(B)/test_mon_wifi $(B)/test_gpu_top $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_qz $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
+SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_byol_ctr_net $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_dom0_floor $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_netfw $(B)/test_net_wifi $(B)/test_mon_wifi $(B)/test_gpu_top $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_qz $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
 NET_DHCP = $(B)/net_dhcp_run $(B)/dhcp_serve $(B)/ntp_serve $(B)/ntp_launch $(B)/test_dhcp_link $(B)/test_net_dhcp_wire
 SCROTWMD_TESTS = $(B)/test_shm_alloc $(B)/test_gkms
 ISOLATION_TESTS = $(B)/test_isolation
@@ -475,6 +475,9 @@ $(B)/test_net_router: $(RO)/e2e.o net_world.c $(LIBSESSION) $(LIBCOMPAT) \
 # The dataplane isolation test (root): net_nat's ruleset in packets.
 $(B)/test_net_isolation: $(RO)/e2e.o net_world.c $(LIBSESSION) $(LIBCOMPAT) \
     net_world.h
+
+# A byol container's veth, NAT and reach (root), as the monitor makes them.
+$(B)/test_byol_ctr_net: $(RO)/e2e.o $(LIBSESSION) $(LIBCOMPAT) net_world.h
 
 $(B)/test_e2elib: $(RO)/e2e.o $(LIBSESSION) $(LIBCOMPAT) vmsw_re.h
 
@@ -3687,7 +3690,7 @@ swmtool-proof: $(LIBKEYS) swmtool-nokey
 # runs only the suites whose inputs changed since they passed: each
 # stamp's prerequisites are what its suite runs and reads.
 ROOT_OK = $(OK)/root
-ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_net_dhcp_wire test_dhcp_link test_media_dhcp test_byol_dhcp test_byol_lan0 test_vm_boot test_vm_image test_vm_addr_ns test_swm_ntp_live test_dmcrypt test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
+ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_byol_ctr_net test_net_dhcp_wire test_dhcp_link test_media_dhcp test_byol_dhcp test_byol_lan0 test_vm_boot test_vm_image test_vm_addr_ns test_swm_ntp_live test_dmcrypt test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
 ROOT_OKS = $(addprefix $(ROOT_OK)/,$(ROOT_SUITES))
 $(ROOT_OK):
 	mkdir -p $@
@@ -3799,6 +3802,12 @@ $(ROOT_OK)/test_net_isolation: $(B)/runbox $(B)/test_net_isolation \
     | $(ROOT_OK)
 	@echo "=== Running net isolation dataplane test as root ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_net_isolation
+	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_byol_ctr_net: $(B)/runbox $(B)/test_byol_ctr_net | $(ROOT_OK)
+	@echo "=== Running a byol container's veth, NAT and reach as root ==="
+	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_byol_ctr_net
 	@echo ""
 	@touch $@
 

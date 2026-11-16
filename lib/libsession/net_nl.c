@@ -22,8 +22,10 @@
 #include <linux/genetlink.h>
 #include <linux/if_link.h>
 #include <linux/neighbour.h>
+#include <linux/net_namespace.h>	/* NETNSA_* */
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
+#include <linux/veth.h>		/* VETH_INFO_PEER */
 
 #include <errno.h>
 #include <poll.h>
@@ -209,10 +211,31 @@ link_stats(struct nl_link *l, const void *p, size_t n)
 }
 
 /*
+ * IFLA_LINKINFO's n bytes at p: its IFLA_INFO_KIND into l->kind, when it
+ * is a string that fits.
+ */
+static void
+link_kind(struct nl_link *l, const void *p, size_t n)
+{
+	const struct rtattr	*a;
+	size_t			 k;
+	int			 len = (int)n;
+
+	for (a = p; RTA_OK(a, len); a = RTA_NEXT(a, len)) {
+		k = RTA_PAYLOAD(a);
+		if (a->rta_type == IFLA_INFO_KIND && k > 0 &&
+		    k <= sizeof(l->kind) &&
+		    ((const char *)RTA_DATA(a))[k - 1] == '\0')
+			memcpy(l->kind, RTA_DATA(a), k);
+	}
+}
+
+/*
  * One RTM_NEWLINK message h into l: its index, name, type, flags, master,
- * carrier, carrier_up_count, counters and MACs -- a MAC only at exactly
- * ETH_ALEN, zeros otherwise (the kernel omits IFLA_PERM_ADDRESS when it
- * has none).  0, or -1 when h is no link.
+ * link and that link's netns id, kind, carrier, carrier_up_count,
+ * counters and MACs -- a MAC only at exactly ETH_ALEN, zeros otherwise
+ * (the kernel omits IFLA_PERM_ADDRESS when it has none).  0, or -1 when
+ * h is no link.
  */
 int
 nl_link_parse(const struct nlmsghdr *h, struct nl_link *l)
@@ -225,6 +248,7 @@ nl_link_parse(const struct nlmsghdr *h, struct nl_link *l)
 	memset(l, 0, sizeof(*l));
 	l->carrier = -1;
 	l->ups = -1;
+	l->link_nsid = -1;
 	if (h->nlmsg_type != RTM_NEWLINK ||
 	    h->nlmsg_len < NLMSG_LENGTH(sizeof(*ifi)))
 		return (-1);
@@ -246,6 +270,17 @@ nl_link_parse(const struct nlmsghdr *h, struct nl_link *l)
 		case IFLA_MASTER:
 			if (n == sizeof(uint32_t))
 				l->master = (int)*(const uint32_t *)RTA_DATA(a);
+			break;
+		case IFLA_LINK:
+			if (n == sizeof(uint32_t))
+				l->link = (int)*(const uint32_t *)RTA_DATA(a);
+			break;
+		case IFLA_LINK_NETNSID:
+			if (n == sizeof(int32_t))
+				l->link_nsid = *(const int32_t *)RTA_DATA(a);
+			break;
+		case IFLA_LINKINFO:
+			link_kind(l, RTA_DATA(a), n);
 			break;
 		case IFLA_CARRIER:
 			if (n == sizeof(uint8_t))
@@ -274,11 +309,13 @@ nl_link_parse(const struct nlmsghdr *h, struct nl_link *l)
 }
 
 /*
- * One RTM_GETLINK's answer into l, read to the answer or an error.  The
- * kernel answers inside the send, so no read waits.  0, or -1.
+ * One request's answer, the first message of it, given to parse with arg,
+ * read to the answer or an error, over a socket of this netns.  The
+ * kernel answers inside the send, so no read waits.  parse's 0, or -1.
  */
 static int
-link_ask(struct nlbuf *b, struct nl_link *l)
+ask(struct nlbuf *b, int (*parse)(const struct nlmsghdr *, void *),
+    void *arg)
 {
 	static uint8_t	 r[32768];
 	struct nlmsghdr	*h;
@@ -306,17 +343,23 @@ link_ask(struct nlbuf *b, struct nl_link *l)
 				break;
 			}
 			if (h->nlmsg_type == NLMSG_ERROR) {
-				got = -1;	/* no such link, or refused */
+				got = -1;	/* none such, or refused */
 				done = 1;
 				break;
 			}
-			got = nl_link_parse(h, l);
+			got = parse(h, arg);
 			done = 1;
 			break;
 		}
 	}
 	(void)close(fd);
 	return (got);
+}
+
+static int
+link_one(const struct nlmsghdr *h, void *l)
+{
+	return (nl_link_parse(h, l));
 }
 
 int
@@ -333,7 +376,48 @@ nl_link_get(const char *name, int index, struct nl_link *l)
 	if (index == 0)
 		nl_attr_str(&b, IFLA_IFNAME, name);
 	nl_msg_end(&b);
-	return (link_ask(&b, l));
+	return (ask(&b, link_one, l));
+}
+
+/* RTM_NEWNSID's NETNSA_NSID into *(int32_t *)id: 0, or -1. */
+static int
+nsid_one(const struct nlmsghdr *h, void *id)
+{
+	const struct rtattr	*a;
+	int			 len;
+
+	if (h->nlmsg_type != RTM_NEWNSID ||
+	    h->nlmsg_len < NLMSG_LENGTH(sizeof(struct rtgenmsg)))
+		return (-1);
+	len = (int)(h->nlmsg_len - NLMSG_LENGTH(sizeof(struct rtgenmsg)));
+	for (a = (const struct rtattr *)((const uint8_t *)NLMSG_DATA(h) +
+	    NLMSG_ALIGN(sizeof(struct rtgenmsg))); RTA_OK(a, len);
+	    a = RTA_NEXT(a, len))
+		if (a->rta_type == NETNSA_NSID &&
+		    RTA_PAYLOAD(a) == sizeof(int32_t)) {
+			memcpy(id, RTA_DATA(a), sizeof(int32_t));
+			return (0);
+		}
+	return (-1);
+}
+
+int
+nl_nsid(int ns)
+{
+	struct nlbuf	b;
+	struct rtgenmsg	g;
+	uint32_t	fd = (uint32_t)ns;
+	int32_t		id;
+
+	memset(&b, 0, sizeof(b));
+	memset(&g, 0, sizeof(g));
+	g.rtgen_family = AF_UNSPEC;
+	nl_msg(&b, RTM_GETNSID, NLM_F_REQUEST, 1, &g, sizeof(g));
+	nl_attr(&b, NETNSA_FD, &fd, sizeof(fd));
+	nl_msg_end(&b);
+	if (ask(&b, nsid_one, &id) != 0 || id < 0)
+		return (-1);
+	return (id);
 }
 
 /*
@@ -405,6 +489,62 @@ nl_link_move(int fd, int index, int ns, const char *name)
 	nl_msg(b, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK, 1, &ifi,
 	    sizeof(ifi));
 	nl_attr(b, IFLA_NET_NS_FD, &ns, sizeof(ns));
+	nl_attr_str(b, IFLA_IFNAME, name);
+	nl_msg_end(b);
+	rv = nl_talk(fd, b, 1);
+	free(b);
+	return (rv);
+}
+
+/*
+ * IFLA_LINKINFO: kind "veth", its peer in VETH_INFO_PEER, an ifinfomsg
+ * and the peer's own attributes (veth_newlink).  NLM_F_EXCL: a link of
+ * the name already there is refused, never taken.
+ */
+int
+nl_veth_add(int fd, const char *name, const char *peer)
+{
+	struct nlbuf		*b;
+	struct ifinfomsg	 ifi, *pi;
+	size_t			 info, data, p;
+	int			 rv;
+
+	if ((b = calloc(1, sizeof(*b))) == NULL)
+		return (-1);
+	memset(&ifi, 0, sizeof(ifi));
+	ifi.ifi_family = AF_UNSPEC;
+	nl_msg(b, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE |
+	    NLM_F_EXCL, 1, &ifi, sizeof(ifi));
+	nl_attr_str(b, IFLA_IFNAME, name);
+	info = nl_nest(b, IFLA_LINKINFO);
+	nl_attr_str(b, IFLA_INFO_KIND, "veth");
+	data = nl_nest(b, IFLA_INFO_DATA);
+	p = nl_nest(b, VETH_INFO_PEER);
+	if ((pi = nl_put(b, sizeof(*pi))) != NULL)
+		pi->ifi_family = AF_UNSPEC;
+	nl_attr_str(b, IFLA_IFNAME, peer);
+	nl_nest_end(b, p);
+	nl_nest_end(b, data);
+	nl_nest_end(b, info);
+	nl_msg_end(b);
+	rv = nl_talk(fd, b, 1);
+	free(b);
+	return (rv);
+}
+
+int
+nl_link_del(int fd, const char *name)
+{
+	struct nlbuf		*b;
+	struct ifinfomsg	 ifi;
+	int			 rv;
+
+	if ((b = calloc(1, sizeof(*b))) == NULL)
+		return (-1);
+	memset(&ifi, 0, sizeof(ifi));
+	ifi.ifi_family = AF_UNSPEC;
+	nl_msg(b, RTM_DELLINK, NLM_F_REQUEST | NLM_F_ACK, 1, &ifi,
+	    sizeof(ifi));
 	nl_attr_str(b, IFLA_IFNAME, name);
 	nl_msg_end(b);
 	rv = nl_talk(fd, b, 1);

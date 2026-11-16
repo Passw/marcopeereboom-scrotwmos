@@ -15,6 +15,7 @@
  */
 
 #include "net_tap.h"
+#include "lib/libsession/net_nl.h"
 #include "lib/libsession/sysfs.h"
 
 #include <sys/ioctl.h>
@@ -25,6 +26,7 @@
 
 #include <linux/if_tun.h>
 #include <linux/if_vlan.h>
+#include <linux/netlink.h>	/* NETLINK_ROUTE */
 #include <linux/sockios.h>
 
 #include <errno.h>
@@ -149,11 +151,36 @@ net_if_addr_up(int s, const char *name, uint32_t addr, uint32_t mask)
 	return (net_if_up(s, name));
 }
 
+/*
+ * A guest's host end, nt's, made in this netns: its address, up.  Then
+ * strict reverse-path filtering: net_nat's rules hold a guest to the
+ * block and to a /30's .2, and this holds it to its own .2 -- unless the
+ * host's conf/all/rp_filter is 2, as the kernel takes the looser of the
+ * two (not handled yet).  And IPv6 off: guests are IPv4-only, routed and
+ * NAT'd, so a v6 path would be an unfiltered way to the host and other
+ * guests.  0, or -1.
+ */
+static int
+host_end(const struct net_tap *nt)
+{
+	int	s, rv;
+
+	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1)
+		return (-1);
+	rv = net_if_addr_up(s, nt->ifname, nt->host_addr, nt->netmask);
+	(void)close(s);
+	if (rv != 0 ||
+	    net_if_sysctl("ipv4", nt->ifname, "rp_filter", "1\n", 0) != 0 ||
+	    net_if_sysctl("ipv6", nt->ifname, "disable_ipv6", "1\n", 1) != 0)
+		return (-1);
+	return (0);
+}
+
 int
 net_tap_open(struct net_tap *nt)
 {
 	struct ifreq	ifr;
-	int		fd, s;
+	int		fd;
 
 	fd = open("/dev/net/tun", O_RDWR | O_CLOEXEC);
 	if (fd == -1)
@@ -165,33 +192,82 @@ net_tap_open(struct net_tap *nt)
 	 * attached to.
 	 */
 	ifr.ifr_flags = IFF_TAP | IFF_NO_PI | IFF_TUN_EXCL;
-	if (ioctl(fd, TUNSETIFF, &ifr) == -1)
-		goto fail;
-
-	s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	if (s == -1)
-		goto fail;
-	if (net_if_addr_up(s, nt->ifname, nt->host_addr, nt->netmask) != 0)
-		goto fail_s;
-	(void)close(s);
-	/*
-	 * Strict reverse-path filtering on the tap: net_nat's rules hold a
-	 * guest to the block and to a /30's .2, and this holds it to its own
-	 * .2 -- unless the host's conf/all/rp_filter is 2, as the kernel
-	 * takes the looser of the two (not handled yet).  Disable IPv6 on the
-	 * tap: guests are IPv4-only, routed and NAT'd, so a v6 path would be
-	 * an unfiltered way to the host and other guests.
-	 */
-	if (net_if_sysctl("ipv4", nt->ifname, "rp_filter", "1\n", 0) != 0 ||
-	    net_if_sysctl("ipv6", nt->ifname, "disable_ipv6", "1\n", 1) != 0)
-		goto fail;
+	if (ioctl(fd, TUNSETIFF, &ifr) == -1 || host_end(nt) != 0) {
+		(void)close(fd);
+		return (-1);
+	}
 	nt->fd = fd;
 	return (0);
-fail_s:
-	(void)close(s);
-fail:
+}
+
+int
+net_veth_peer(const struct net_tap *nt, char *name, size_t len)
+{
+	int	r;
+
+	r = snprintf(name, len, NET_VETH_PREFIX "%s",
+	    nt->ifname + sizeof(NET_TAP_PREFIX) - 1);
+	return (r < 0 || (size_t)r >= len ? -1 : 0);
+}
+
+/*
+ * A stale veth of name over fd, deleted: a pair whose both ends are still
+ * here, never moved -- one a monitor killed between its open and its
+ * launch left.  A pair whose peer is in another netns is a live
+ * session's, and a link of the name that is no veth -- a tap -- is no
+ * veth of ours: both kept, never touched, and the make that follows
+ * refused (EEXIST).
+ */
+static void
+veth_stale(int fd, const char *name)
+{
+	struct nl_link	l;
+
+	if (nl_link_get(name, 0, &l) == 0 && strcmp(l.kind, "veth") == 0 &&
+	    l.link_nsid == -1)
+		(void)nl_link_del(fd, name);
+}
+
+/*
+ * The pair made in one message, the peer down and with no address, a
+ * stale veth of either name gone first; then the host end as a tap's.  A
+ * failure after the pair takes it down again.
+ */
+int
+net_veth_open(const struct net_tap *nt)
+{
+	char	peer[IFNAMSIZ];
+	int	fd, rv = -1;
+
+	if (net_veth_peer(nt, peer, sizeof(peer)) != 0 ||
+	    (fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_ROUTE)) == -1)
+		return (-1);
+	veth_stale(fd, nt->ifname);
+	veth_stale(fd, peer);
+	if (nl_veth_add(fd, nt->ifname, peer) == 0) {
+		if (host_end(nt) == 0)
+			rv = 0;
+		else
+			(void)nl_link_del(fd, nt->ifname);
+	}
 	(void)close(fd);
-	return (-1);
+	return (rv);
+}
+
+int
+net_veth_close(const struct net_tap *nt)
+{
+	int	fd, rv;
+
+	if ((fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_ROUTE)) == -1)
+		return (-1);
+	rv = nl_link_del(fd, nt->ifname);
+	if (rv != 0 && errno == ENODEV)
+		rv = 0;
+	(void)close(fd);
+	return (rv);
 }
 
 int

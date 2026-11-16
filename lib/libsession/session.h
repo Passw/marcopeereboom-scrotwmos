@@ -49,8 +49,9 @@
  * a path (net_trunk_nat_path).
  */
 #define SESSION_NET_NONE	1	/* new net namespace, 127.0.0.1 alone */
-#define SESSION_NET_HOST	2	/* share host network (no CLONE_NEWNET) */
-#define SESSION_NET_NAT		3	/* routed tap, isolated + NAT'd (VM) */
+#define SESSION_NET_HOST	2	/* host network, rescue's alone */
+#define SESSION_NET_NAT		3	/* routed, isolated + NAT'd: a VM's tap,
+					 * a byol container's veth */
 #define SESSION_NET_SWITCH	4	/* switch port; net VM routes (VM) */
 #define SESSION_NET_TRUNK	5	/* the net VM's trunk (-T): the monitor's
 					 * own, never a config's */
@@ -952,8 +953,11 @@ int	session_backup_config(struct session_config *cfg, const char *daemon,
  * switch: a port pair (net_switch_pair); the switch end lands in
  * cfg->net_port, for the monitor to hold.  Either way the VMM's end lands
  * in cfg->net_fd, inherited by the VMM (passed as -n), and the ip= value
- * in cfg->net_ip.  A no-op unless the config is a VM with a NIC mode
- * (session_net_vm_nic).  0 on success (or nothing to do), -1 with errbuf
+ * in cfg->net_ip.  A container's nat: the same /30, NAT and rules on a
+ * veth (net_veth_open), no fd, its peer moved by the launcher; the
+ * monitor deletes it at the end (net_veth_close).  A no-op unless the
+ * config is a VM with a NIC mode (session_net_vm_nic) or a container on
+ * nat or the switch.  0 on success (or nothing to do), -1 with errbuf
  * filled and nothing left open.
  */
 int	session_net_open(struct session_config *cfg, char *errbuf,

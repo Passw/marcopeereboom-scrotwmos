@@ -27,7 +27,6 @@
 #include "lib/libsession/kernel_blob.h"
 #include "lib/libsession/mon_gfx.h"
 #include "lib/libsession/net_nl.h"
-#include "lib/libsession/net_dns.h"
 #include "lib/libsession/net_tap.h"
 #include "lib/libsession/net_nat.h"
 #include "lib/libsession/net_switch.h"
@@ -65,6 +64,7 @@
 #include <linux/rtnetlink.h>
 #include <linux/sched.h>
 #include <linux/seccomp.h>
+#include <linux/sockios.h>	/* SIOCGSKNS */
 #include <net/if.h>
 #include <net/if_arp.h>
 #include <net/route.h>
@@ -1731,9 +1731,11 @@ session_config_validate(const struct session_config *cfg,
 		return (-1);
 	}
 	/*
-	 * A nat guest's /30 is indexed by session_uid, so the uid must fit
-	 * the index space -- caught here with a clear message rather than as
-	 * a cryptic failure at launch.  A switch guest's is its tag's.
+	 * A nat VM's /30 is indexed by session_uid, so the uid must fit the
+	 * index space -- caught here with a clear message rather than as a
+	 * cryptic failure at launch.  A container's nat is a path the monitor
+	 * picks: on the switch its tag's, on byol its uid's, judged where the
+	 * uid indexes it (session_net_open).  A switch guest's is its tag's.
 	 */
 	if (cfg->net == SESSION_NET_NAT && cfg->kind == SESSION_KIND_VM &&
 	    (unsigned long)cfg->session_uid >= NET_TAP_MAX_INDEX) {
@@ -2810,33 +2812,50 @@ container_port(struct session_config *cfg, const struct net_tap *nt,
 }
 
 /*
+ * A client's /30 (net_tap_plan): on the switch its port's tag's, on
+ * nat its uid's (net_tap.h: two domains, apart by the floor).  0, or -1.
+ */
+static int
+session_net_plan(const struct session_config *cfg, struct net_tap *nt)
+{
+	return (net_tap_plan(cfg->net == SESSION_NET_SWITCH ? cfg->net_tag :
+	    cfg->session_uid, nt));
+}
+
+/*
  * The launcher's half (stage 5), still root, before any drop: IPv6 off in
  * the container's new netns first, so eth0 registers with it off (lo's
  * own back on: ::1 kept) -- IPv6 loaded first, by a socket of its
  * family, so a module a socket of the container's autoloads later cannot
  * bring eth0 its defaults; EAFNOSUPPORT, a kernel with none, has none to
- * turn off.  Then the tap moved here as eth0 in one RTM_NEWLINK on nl, a
+ * turn off.  Then the port moved here as eth0 in one RTM_NEWLINK on nl, a
  * socket opened before the unshare and so still in the monitor's netns,
- * where the tap is, by its index there; the device moved proved the
- * monitor's tap by its fd (TUNGETDEVNETNS: this netns now); whatever it
- * queued in the monitor's netns read and dropped before eth0 is up, so
- * no frame of the container's is read.  Then eth0 the plan's address, lo
- * up, the default route via the gateway.  The rename is not atomic with
- * the move: a failure is a failure either way.  0, or -1.
+ * where the port is, by its index there, idx.  On the switch the port is
+ * the monitor's tap, proved by its fd (TUNGETDEVNETNS: this netns now);
+ * whatever it queued in the monitor's netns read and dropped before eth0
+ * is up, so no frame of the container's is read.  On nat (byol) it is
+ * the veth's peer, proved by its pair: eth0 a veth whose peer is the
+ * host end, its index host in the netns of nl (SIOCGSKNS), named by that
+ * netns's id here -- an index alone is any netns's.  Then eth0 the
+ * plan's address (the tag's on the switch, the uid's on nat), lo up,
+ * the default route via the gateway.  The rename is not atomic with the
+ * move: a failure is a failure either way.  0, or -1.
  */
 static int
-child_net_port(const struct session_config *cfg, int nl, int idx)
+child_net_port(const struct session_config *cfg, int nl, int idx, int host)
 {
 	struct net_tap		 nt;
+	struct nl_link		 l;
 	struct rtentry		 rt;
 	struct sockaddr_in	*sin;
 	struct stat		 dev, here;
 	char			 buf[2048];
-	int			 ns, s, d, rv, v6, i;
+	int			 ns, s, d, rv, v6, i, sw;
 
+	sw = cfg->net == SESSION_NET_SWITCH;
 	if ((v6 = net_ip6()) == -1)
 		return (-1);
-	if (net_tap_plan(cfg->net_tag, &nt) != 0 ||
+	if (session_net_plan(cfg, &nt) != 0 ||
 	    net_sysctl("ipv6", "conf/all/disable_ipv6", "1\n", !v6) != 0 ||
 	    net_sysctl("ipv6", "conf/default/disable_ipv6", "1\n", !v6) != 0 ||
 	    net_sysctl("ipv6", "conf/lo/disable_ipv6", "0\n", !v6) != 0)
@@ -2845,7 +2864,17 @@ child_net_port(const struct session_config *cfg, int nl, int idx)
 		return (-1);
 	if ((rv = nl_link_move(nl, idx, ns, "eth0")) == 0) {
 		rv = -1;
-		if ((d = ioctl(cfg->net_port, TUNGETDEVNETNS)) != -1) {
+		if (!sw) {
+			/* eth0 first: getting it gives nl's netns an id. */
+			if (nl_link_get("eth0", 0, &l) == 0 &&
+			    strcmp(l.kind, "veth") == 0 && l.link == host &&
+			    (d = ioctl(nl, SIOCGSKNS)) != -1) {
+				if (l.link_nsid != -1 &&
+				    l.link_nsid == nl_nsid(d))
+					rv = 0;
+				(void)close(d);
+			}
+		} else if ((d = ioctl(cfg->net_port, TUNGETDEVNETNS)) != -1) {
 			if (fstat(d, &dev) == 0 && fstat(ns, &here) == 0 &&
 			    dev.st_dev == here.st_dev &&
 			    dev.st_ino == here.st_ino)
@@ -2856,7 +2885,8 @@ child_net_port(const struct session_config *cfg, int nl, int idx)
 	(void)close(ns);
 	if (rv != 0)
 		return (-1);
-	for (i = 0; i < 1024 && read(cfg->net_port, buf, sizeof(buf)) > 0; i++)
+	for (i = 0; sw && i < 1024 &&
+	    read(cfg->net_port, buf, sizeof(buf)) > 0; i++)
 		;
 	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1)
 		return (-1);
@@ -2880,7 +2910,7 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 {
 	struct net_tap	nt;
 	char		ip[sizeof(cfg->net_ip)];
-	int		sv[2];
+	int		sv[2], ct;
 
 	cfg->net_fd = 0;
 	cfg->net_port = 0;
@@ -2903,7 +2933,10 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		    nt.guest_addr & 0xff);
 		return (0);
 	}
-	if (cfg->kind != SESSION_KIND_VM || !session_net_vm_nic(cfg->net))
+	/* A container on nat (byol): the NAT path below, on a veth. */
+	ct = cfg->kind == SESSION_KIND_CONTAINER;
+	if (ct ? cfg->net != SESSION_NET_NAT : (cfg->kind != SESSION_KIND_VM ||
+	    !session_net_vm_nic(cfg->net)))
 		return (0);
 	/*
 	 * The trunk's control pair: the VMM's end as its -T, the monitor's
@@ -2933,12 +2966,14 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		    (unsigned)cfg->net_tag);
 		return (-1);
 	}
-	if (net_tap_plan(cfg->net == SESSION_NET_SWITCH ? cfg->net_tag :
-	    cfg->session_uid, &nt) != 0) {
-		snprintf(errbuf, errlen, "net: no address slot for %s %u",
-		    cfg->net == SESSION_NET_SWITCH ? "tag" : "uid",
-		    cfg->net == SESSION_NET_SWITCH ? (unsigned)cfg->net_tag :
-		    (unsigned)cfg->session_uid);
+	if (session_net_plan(cfg, &nt) != 0) {
+		if (cfg->net == SESSION_NET_SWITCH)
+			snprintf(errbuf, errlen, "net: no address slot for "
+			    "tag %u", (unsigned)cfg->net_tag);
+		else
+			snprintf(errbuf, errlen, "net: session_uid %u is too "
+			    "large for nat networking",
+			    (unsigned)cfg->session_uid);
 		return (-1);
 	}
 	/*
@@ -2974,10 +3009,10 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		cfg->net_fd = sv[1];
 		cfg->net_port = sv[0];
 	} else {
-		if (net_tap_open(&nt) != 0) {
+		if ((ct ? net_veth_open(&nt) : net_tap_open(&nt)) != 0) {
 			snprintf(errbuf, errlen,
-			    "net: cannot bring up tap %s: %s",
-			    nt.ifname, strerror(errno));
+			    "net: cannot bring up %s %s: %s",
+			    ct ? "veth" : "tap", nt.ifname, strerror(errno));
 			return (-1);
 		}
 		/*
@@ -3003,12 +3038,15 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		    (getpid() != 1 && net_nat_lease(NET_TAP_PREFIX, NULL, 0,
 		    0, 0, 0, NULL) != 0) || net_nat_reach(cfg->session_uid,
 		    (uint32_t)cfg->reach) != 0 || net_ip_forward(1) != 0) {
-			net_tap_close(&nt);
+			if (ct)
+				(void)net_veth_close(&nt);
+			else
+				net_tap_close(&nt);
 			snprintf(errbuf, errlen,
 			    "net: cannot set up routing and NAT");
 			return (-1);
 		}
-		cfg->net_fd = nt.fd;
+		cfg->net_fd = ct ? 0 : nt.fd;
 	}
 	memcpy(cfg->net_ip, ip, sizeof(cfg->net_ip));
 	if (cfg->net == SESSION_NET_SWITCH)
@@ -3017,9 +3055,9 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		    (nt.guest_addr >> 24) & 0xff, (nt.guest_addr >> 16) & 0xff,
 		    (nt.guest_addr >> 8) & 0xff, nt.guest_addr & 0xff);
 	else
-		warnx("session %s: net tap %s up, guest %u.%u.%u.%u routed, "
+		warnx("session %s: net %s %s up, guest %u.%u.%u.%u routed, "
 		    "masqueraded", cfg->name != NULL ? cfg->name : "-",
-		    nt.ifname,
+		    ct ? "veth" : "tap", nt.ifname,
 		    (nt.guest_addr >> 24) & 0xff, (nt.guest_addr >> 16) & 0xff,
 		    (nt.guest_addr >> 8) & 0xff, nt.guest_addr & 0xff);
 	return (0);
@@ -4584,46 +4622,35 @@ run_file_put(const char *path, const char *line)
 }
 
 /*
- * A container on the switch has its gateway as its resolver (a rule
- * of the net design): "nameserver <gateway>" in a file of its own /run
- * (a tmpfs of its mount namespace: nothing in dom0), bound read-only at
- * /etc/resolv.conf.  A container on the host's network, BYOL's
- * (net_trunk_nat_path), has the host's resolver: the
- * host's /etc/resolv.conf, found through OLD_ROOT as the host finds it
- * (net_dns_host_open: a link resolved in the host's root, not the
- * session's, as the monitor reads it for a nat VM), cloned and bound
- * read-only in the same place; the host's changes made in place show.  A
- * resolv.conf that is a link into /run -- systemd-resolved's -- gets the
- * file made where it points, in that same tmpfs, as a VM's PID 1 does
- * (resolv_bind); a link anywhere else, or no resolv.conf, is refused.
- * Called after pivot_root, OLD_ROOT still there, on the fresh /run and
- * before any mount of the compositor's: nothing on either path is its,
- * and a nat container's mounts never reach /run or /etc/resolv.conf
+ * A container on the switch, or on nat (byol), has its gateway as its
+ * resolver: "nameserver <gateway>" in a file
+ * of its own /run (a tmpfs of its mount namespace: nothing in dom0),
+ * bound read-only at /etc/resolv.conf.  The gateway sends it on: the net
+ * VM, or the byol monitor to the host's resolver (net_gw_dns, privsep.c).
+ * A resolv.conf that is a link into /run -- systemd-resolved's -- gets
+ * the file made where it points, in that same tmpfs, as a VM's PID 1
+ * does (resolv_bind); a link anywhere else, or no resolv.conf, is
+ * refused.  Called after pivot_root, on the fresh /run and before any
+ * mount of the compositor's: nothing on either path is its, and a nat
+ * container's mounts never reach /run or /etc/resolv.conf
  * (session_config_validate).  0, or -1.
  */
 static int
 container_resolver(const struct session_config *cfg)
 {
-	struct mount_attr	attr;
 	struct net_tap		nt;
 	struct stat		st;
-	const char		*place = "/etc/resolv.conf";
 	char			line[64], link[SESSION_PATH_MAX];
 	char			path[SESSION_PATH_MAX];
 	char			*p;
 	ssize_t			n;
-	int			rfd, hfd, cfd = -1, dfd = -1, rv = -1;
 
-	if (lstat("/etc/resolv.conf", &st) != 0)
+	if (lstat("/etc/resolv.conf", &st) != 0 ||
+	    session_net_plan(cfg, &nt) != 0)
 		return (-1);
-	line[0] = '\0';
-	if (cfg->net == SESSION_NET_SWITCH) {
-		if (net_tap_plan(cfg->net_tag, &nt) != 0)
-			return (-1);
-		(void)snprintf(line, sizeof(line), "nameserver %u.%u.%u.%u\n",
-		    nt.host_addr >> 24 & 0xff, nt.host_addr >> 16 & 0xff,
-		    nt.host_addr >> 8 & 0xff, nt.host_addr & 0xff);
-	}
+	(void)snprintf(line, sizeof(line), "nameserver %u.%u.%u.%u\n",
+	    nt.host_addr >> 24 & 0xff, nt.host_addr >> 16 & 0xff,
+	    nt.host_addr >> 8 & 0xff, nt.host_addr & 0xff);
 	if (S_ISLNK(st.st_mode)) {
 		if ((n = readlink("/etc/resolv.conf", link,
 		    sizeof(link))) <= 0 || (size_t)n == sizeof(link))
@@ -4643,49 +4670,17 @@ container_resolver(const struct session_config *cfg)
 				return (-1);
 			*p = '/';
 		}
-		/* The gateway's line, or the place the host's goes on. */
-		if (run_file_put(path, line) != 0)
-			return (-1);
-		if (cfg->net == SESSION_NET_SWITCH)
-			return (0);
-		place = path;
-	} else if (!S_ISREG(st.st_mode))
-		return (-1);
-	else if (cfg->net == SESSION_NET_SWITCH) {
-		if ((mkdir("/run/swm", 0755) != 0 && errno != EEXIST) ||
-		    run_file_put("/run/swm/resolv.conf", line) != 0 ||
-		    mount("/run/swm/resolv.conf", "/etc/resolv.conf", NULL,
-		    MS_BIND, NULL) != 0 ||
-		    mount(NULL, "/etc/resolv.conf", NULL, MS_BIND | MS_REMOUNT |
-		    MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) != 0)
-			return (-1);
-		return (0);
+		return (run_file_put(path, line));
 	}
-
-	/* The host's, a regular file in the host's root, onto place. */
-	if ((rfd = open(OLD_ROOT, O_PATH | O_DIRECTORY | O_NOFOLLOW |
-	    O_CLOEXEC)) == -1)
+	if (!S_ISREG(st.st_mode) ||
+	    (mkdir("/run/swm", 0755) != 0 && errno != EEXIST) ||
+	    run_file_put("/run/swm/resolv.conf", line) != 0 ||
+	    mount("/run/swm/resolv.conf", "/etc/resolv.conf", NULL,
+	    MS_BIND, NULL) != 0 ||
+	    mount(NULL, "/etc/resolv.conf", NULL, MS_BIND | MS_REMOUNT |
+	    MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) != 0)
 		return (-1);
-	hfd = net_dns_host_open(rfd, O_PATH);
-	(void)close(rfd);
-	if (hfd == -1)
-		return (-1);
-	memset(&attr, 0, sizeof(attr));
-	attr.attr_set = MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID |
-	    MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC;
-	if ((cfd = open_tree(hfd, "", OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC |
-	    AT_EMPTY_PATH)) != -1 &&
-	    mount_setattr(cfd, "", AT_EMPTY_PATH, &attr, sizeof(attr)) == 0 &&
-	    (dfd = mount_dst_open(place, 0)) != -1 &&
-	    move_mount(cfd, "", dfd, "", MOVE_MOUNT_F_EMPTY_PATH |
-	    MOVE_MOUNT_T_EMPTY_PATH) == 0)
-		rv = 0;
-	(void)close(hfd);
-	if (cfd != -1)
-		(void)close(cfd);
-	if (dfd != -1)
-		(void)close(dfd);
-	return (rv);
+	return (0);
 }
 
 /*
@@ -4790,11 +4785,11 @@ setup_rootfs_inner(const struct session_config *cfg)
 		return (-1);
 
 	/*
-	 * A container on the switch: its gateway, its resolver; on the
-	 * host's network, the host's.  A rescue session's is its own image's.
+	 * A container on the switch or on nat: its gateway, its resolver.  A
+	 * rescue session's is its own image's.
 	 */
 	if (cfg->kind == SESSION_KIND_CONTAINER && !cfg->rescue &&
-	    (cfg->net == SESSION_NET_SWITCH || cfg->net == SESSION_NET_HOST) &&
+	    (cfg->net == SESSION_NET_SWITCH || cfg->net == SESSION_NET_NAT) &&
 	    container_resolver(cfg) != 0)
 		return (-1);
 
@@ -5647,7 +5642,7 @@ child_setup(const struct session_config *cfg, int sync_fd, int root)
 {
 	sigset_t	old;
 	pid_t		pid, launcher;
-	int		clone_flags, nl, tapidx;
+	int		clone_flags, nl, portidx, hostidx;
 
 	/*
 	 * Wait for the parent to finish cgroup setup.  The parent
@@ -5723,20 +5718,27 @@ child_setup(const struct session_config *cfg, int sync_fd, int root)
 	}
 
 	/*
-	 * A container on the switch: its tap is in this, the
-	 * monitor's, netns until moved into the new one -- by a netlink
-	 * socket opened here, before the unshare, which stays in this
-	 * netns, and the tap's index here.  Both gone before PID 1.
+	 * A container on the switch (stage 5), or on nat (byol): its port,
+	 * the tap or the veth's peer, is in this, the monitor's, netns until
+	 * moved into the new one -- by a netlink socket opened here, before
+	 * the unshare, which stays in this netns, and the port's index here;
+	 * on nat the host end's index too, its proof.  All gone before PID 1.
 	 */
 	nl = -1;
-	tapidx = 0;
+	portidx = hostidx = 0;
 	if (cfg->kind == SESSION_KIND_CONTAINER &&
-	    cfg->net == SESSION_NET_SWITCH) {
-		char	tap[IFNAMSIZ];
+	    (cfg->net == SESSION_NET_SWITCH || cfg->net == SESSION_NET_NAT)) {
+		struct net_tap	nt;
+		char		port[IFNAMSIZ];
 
-		(void)snprintf(tap, sizeof(tap), "swmc%u",
-		    (unsigned)cfg->net_tag);
-		if ((tapidx = (int)if_nametoindex(tap)) == 0 ||
+		if (cfg->net == SESSION_NET_SWITCH)
+			(void)snprintf(port, sizeof(port), "swmc%u",
+			    (unsigned)cfg->net_tag);
+		else if (session_net_plan(cfg, &nt) != 0 ||
+		    net_veth_peer(&nt, port, sizeof(port)) != 0 ||
+		    (hostidx = (int)if_nametoindex(nt.ifname)) == 0)
+			_exit(SESSION_EXIT_NET);
+		if ((portidx = (int)if_nametoindex(port)) == 0 ||
 		    (nl = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
 		    NETLINK_ROUTE)) == -1)
 			_exit(SESSION_EXIT_NET);
@@ -5750,7 +5752,7 @@ child_setup(const struct session_config *cfg, int sync_fd, int root)
 	if (unshare(clone_flags) != 0)
 		_exit(SESSION_EXIT_UNSHARE);
 	if (nl != -1) {
-		if (child_net_port(cfg, nl, tapidx) != 0)
+		if (child_net_port(cfg, nl, portidx, hostidx) != 0)
 			_exit(SESSION_EXIT_NET);
 		(void)close(nl);
 	}

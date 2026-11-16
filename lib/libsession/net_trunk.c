@@ -348,10 +348,8 @@ net_trunk_nat_path(int container, int can_run, int nic, int dom0_lease,
 		return (SESSION_NET_NONE);
 	if (can_run && nic)
 		return (SESSION_NET_SWITCH);
-	if (!container && dom0_lease)
+	if (dom0_lease && (!container || byol))
 		return (SESSION_NET_NAT);
-	if (container && byol)
-		return (SESSION_NET_HOST);
 	return (SESSION_NET_NONE);
 }
 

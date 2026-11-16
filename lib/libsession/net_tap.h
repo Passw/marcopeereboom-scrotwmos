@@ -28,6 +28,13 @@
  * host kernel routes and (a later unit) masquerades.  This is only the
  * device end: the tap, its host address, and IP forwarding.  NAT and
  * the config/argv wiring are separate units.
+ *
+ * A byol container has no VMM to read a tap: its link is a veth pair,
+ * the host end named and addressed as the tap would be, so every rule
+ * keyed on the tap's name holds; its peer is moved into the container's
+ * netns as eth0.  The pair is no fd's: the monitor deletes it at the
+ * session's end, and the next open replaces a pair a killed monitor
+ * left unmoved.
  */
 
 #ifndef _NET_TAP_H_
@@ -111,6 +118,21 @@ int	net_ip_forward(int on);
 
 /* Close the tap, removing the interface.  Idempotent. */
 void	net_tap_close(struct net_tap *nt);
+
+/*
+ * A byol container's veth: the peer's name in this netns until it is
+ * moved, NET_VETH_PREFIX "<index>", never a port's prefix; the pair made
+ * with the host end nt->ifname brought up as net_tap_open brings up a
+ * tap's, the peer down -- a stale pair of the names, both ends here,
+ * replaced; a live one, its peer in another netns, or a tap of the name
+ * refused; and the pair deleted, gone already counted as done.  Each 0,
+ * or -1 (net_veth_open having made nothing that outlives it).  The last
+ * two need CAP_NET_ADMIN.
+ */
+#define NET_VETH_PREFIX		"swmv"
+int	net_veth_peer(const struct net_tap *nt, char *name, size_t len);
+int	net_veth_open(const struct net_tap *nt);
+int	net_veth_close(const struct net_tap *nt);
 
 /*
  * An ifreq for the named interface, zeroed; the second form also sets

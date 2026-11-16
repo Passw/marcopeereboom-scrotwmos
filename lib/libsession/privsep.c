@@ -146,6 +146,8 @@ struct monitor_session {
 	gid_t		share_gid;	/* its share's group; 0 none */
 	int		kind;		/* SESSION_KIND_*: names its end */
 	int		nat;		/* a nat NIC: flushed at its end */
+	uint32_t	veth;		/* a byol container's veth: its /30's
+					 * index, 0 none; deleted at its end */
 	int		active;
 	int		lock_fd;	/* a template's monitor lock + dirty guard; -1 = none */
 	/*
@@ -448,6 +450,20 @@ static long long		monitor_time_floor_ms;	/* last written */
 
 /* The async channel's monitor end (mon_async.h): the alerts, droppable. */
 static struct mon_async		monitor_alerts = { .fd = -1 };
+
+/*
+ * byol: the host's resolver for the nat clients, its file watched and read
+ * (monitor_resolv_read).
+ */
+static struct {
+	int		fd;		/* inotify; -1: none */
+	int		etc;		/* /etc's watch */
+	int		dir;		/* the link's directory's; -1 */
+	char		name[NAME_MAX + 1];	/* its last name */
+	long long	due_ms;		/* a read due; 0: none */
+	uint32_t	dns;		/* in force, host order; 0: none */
+	char		said[160];	/* the last line said */
+} monitor_resolv = { -1, -1, -1, "", 0, 0, "" };
 
 static void	monitor_trunk_kill(const char *why);
 static int	monitor_gfxvm_reaped(pid_t pid, int status);
@@ -1305,6 +1321,18 @@ monitor_session_release(struct monitor_session *ms)
 		mon_gfx_kill(&ms->gfx);
 	}
 	monitor_port_release(&ms->port, monitor_slot_tag(ms));
+	/*
+	 * A byol container's veth: no fd holds it, as a tap's does, so it
+	 * is deleted here, its peer with it, before the flush below.
+	 */
+	if (ms->veth != 0) {
+		struct net_tap	nt;
+
+		if (net_tap_plan(ms->veth, &nt) != 0 ||
+		    net_veth_close(&nt) != 0)
+			warn("session %s: delete its veth", ms->name);
+		ms->veth = 0;
+	}
 	/*
 	 * A nat session's conntrack entries and its cap's count go with it
 	 * (its /30 is its uid's): a dead session's flows hold no room for
@@ -7487,8 +7515,8 @@ handle_create(int ctl_fd)
 	 * uplink for it, a nat VM or container takes the switch and the net
 	 * VM routes it; without (no net VM, as in a rescue world, or no
 	 * uplink), a VM the dom0's tap and NAT below, as before, or none; a
-	 * container the host's network on BYOL, else none, never the dom0's
-	 * tap (net_trunk_nat_path).  The reach goes with it.
+	 * container the same NAT on a veth on BYOL, else none, never the
+	 * dom0's tap (net_trunk_nat_path).  The reach goes with it.
 	 */
 	if (cfg.net == SESSION_NET_NAT) {
 		ct = cfg.kind == SESSION_KIND_CONTAINER;
@@ -7502,10 +7530,6 @@ handle_create(int ctl_fd)
 			warnx("session %s: %s, on the switch: the net VM "
 			    "routes it", cfg.name != NULL ? cfg.name : "-",
 			    session_reach_name(cfg.reach));
-		else if (cfg.net == SESSION_NET_HOST)
-			warnx("session %s: %s, but no net VM routes it: the "
-			    "host's network", cfg.name != NULL ? cfg.name :
-			    "-", session_reach_name(cfg.reach));
 		else if (cfg.net == SESSION_NET_NONE)
 			warnx("session %s: %s, %s", cfg.name != NULL ?
 			    cfg.name : "-", session_reach_name(cfg.reach),
@@ -7522,6 +7546,19 @@ handle_create(int ctl_fd)
 		send_error(ctl_fd, errbuf);
 		goto out_share;
 	}
+	/* Its veth is the slot's from here: every end deletes it. */
+	ms->veth = cfg.kind == SESSION_KIND_CONTAINER &&
+	    cfg.net == SESSION_NET_NAT ? cfg.session_uid : 0;
+	/*
+	 * On byol a nat client asks its gateway, which has nothing to send on
+	 * to when the host's resolver is a loopback stub alone, or none
+	 * (monitor_resolv_read): said, as the client has no DNS.
+	 */
+	if (privsep_byol && cfg.net == SESSION_NET_NAT &&
+	    monitor_resolv.dns == 0)
+		warnx("session %s: no DNS: the host has no resolver a nat "
+		    "client can use (a loopback stub alone, or none)",
+		    cfg.name != NULL ? cfg.name : "-");
 
 	/*
 	 * A template's monitor lock, taken before the launch so a second
@@ -8266,15 +8303,6 @@ monitor_dhcp_ended(void)
 #define MONITOR_RESOLV_EVENTS	(IN_CLOSE_WRITE | IN_MOVED_TO | \
 				    IN_MOVED_FROM | IN_CREATE | IN_DELETE | \
 				    IN_ONLYDIR)
-static struct {
-	int		fd;		/* inotify; -1: none */
-	int		etc;		/* /etc's watch */
-	int		dir;		/* the link's directory's; -1 */
-	char		name[NAME_MAX + 1];	/* its last name */
-	long long	due_ms;		/* a read due; 0: none */
-	uint32_t	dns;		/* in force, host order; 0: none */
-	char		said[160];	/* the last line said */
-} monitor_resolv = { -1, -1, -1, "", 0, 0, "" };
 
 /* The line, unless it was the last said. */
 static void

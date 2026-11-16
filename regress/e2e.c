@@ -1545,8 +1545,10 @@ e2e_rtnl(struct nlbuf *b)
 	return (rv);
 }
 
-int
-e2e_veth(const char *name, const uint8_t *mac, const char *peer, int peer_ns)
+/* A veth, each end at its index (0: the kernel's). */
+static int
+veth(const char *name, int index, const uint8_t *mac, const char *peer,
+    int peer_ns, int peer_index)
 {
 	struct nlbuf		*b;
 	struct ifinfomsg	 ifi;
@@ -1558,8 +1560,10 @@ e2e_veth(const char *name, const uint8_t *mac, const char *peer, int peer_ns)
 		return (-1);
 	memset(&ifi, 0, sizeof(ifi));
 	ifi.ifi_family = AF_UNSPEC;
+	ifi.ifi_index = index;
 	nl_msg(b, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE |
 	    NLM_F_EXCL, 1, &ifi, sizeof(ifi));
+	ifi.ifi_index = peer_index;
 	nl_attr_str(b, IFLA_IFNAME, name);
 	if (mac != NULL)
 		nl_attr(b, IFLA_ADDRESS, mac, 6);
@@ -1579,6 +1583,19 @@ e2e_veth(const char *name, const uint8_t *mac, const char *peer, int peer_ns)
 	rv = e2e_rtnl(b);
 	free(b);
 	return (rv);
+}
+
+int
+e2e_veth(const char *name, const uint8_t *mac, const char *peer, int peer_ns)
+{
+	return (veth(name, 0, mac, peer, peer_ns, 0));
+}
+
+int
+e2e_veth_at(const char *name, int index, const char *peer, int peer_ns,
+    int peer_index)
+{
+	return (veth(name, index, NULL, peer, peer_ns, peer_index));
 }
 
 int

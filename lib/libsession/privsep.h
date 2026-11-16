@@ -113,7 +113,7 @@ extern int	privsep_allow_hotplug;
 
 /*
  * byol = 1 in swm.conf, which the byol install writes: a container no
- * net VM routes gets the host's network (net_trunk_nat_path).  Read off
+ * net VM routes gets the host's NAT, as a VM (net_trunk_nat_path).  Read off
  * PID 1 only, before privsep_init(); the monitor inherits it across the fork.
  * Fail closed: 0, none, as a dev run.
  */

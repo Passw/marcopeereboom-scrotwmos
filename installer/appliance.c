@@ -574,7 +574,7 @@ appliance_byol_session(FILE *f, const struct install_session *s, int u,
 
 /*
  * byol's swm-wl.conf: the host the default session, byol set (a container
- * no net VM routes shares the host's network), and each session as a
+ * no net VM routes is routed by the host as a VM), and each session as a
  * world's is (appliance_session_lines), at its path
  * (doc/design-byol-sessions.md): its uid by its place, a container's
  * language the keyboard's, its process limit its menu's default.  NULL

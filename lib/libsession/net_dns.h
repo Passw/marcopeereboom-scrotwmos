@@ -88,8 +88,8 @@ uint32_t	net_dns_pick(uint32_t conf, const struct net_dhcp_lease *l,
  * a magic link -- and a regular file, judged by an O_PATH descriptor
  * before anything else opens it (a FIFO would block a read's open).  Its
  * descriptor, opened with flags (O_PATH to bind, O_RDONLY to read: the
- * same inode again, through /proc/self/fd), or -1.  A byol container
- * binds it (container_resolver); a byol monitor reads it (net_dns_host).
+ * same inode again, through /proc/self/fd), or -1.  A byol monitor
+ * reads it (net_dns_host).
  */
 int	net_dns_host_open(int root, int flags);
 

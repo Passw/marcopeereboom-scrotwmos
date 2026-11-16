@@ -38,7 +38,7 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 ROOTFS="${ROOTFS:-${HOME}/scrotwmos-root}"
 
-PLAN=81
+PLAN=82
 # foot's background for the tile moves: the other foot in this suite is
 # pure black, and black is what ppm_region reads as an empty region, so
 # the one whose position must be measured gets a color of its own.
@@ -195,8 +195,6 @@ root_mkdirs "$ROOTFS" .old_root share opt/scrotwmd home/test home/vault \
 NETPROBE_TARGET="${NETPROBE_TARGET:-example.com:443}"
 NT_HOST="${NETPROBE_TARGET%:*}"
 NT_PORT="${NETPROBE_TARGET#*:}"
-# The host's resolver, which a container on the host's network sees.
-HOSTRES=$(sha256sum < /etc/resolv.conf | cut -c1-64)
 NT_IP=$(getent ahostsv4 "$NT_HOST" 2>/dev/null | awk '{print $1; exit}')
 NET_GATE=1
 [ -n "$NT_IP" ] || { NET_GATE=0; NT_IP="192.0.2.1"; }
@@ -227,14 +225,14 @@ wayland_output_height	= 1600
 # at /share for each session_share session (see the provisioning above).
 share_dir		= $WORKDIR/share
 share_gid		= 500500
-# A byol box: a container no net VM routes gets the host's network; a dev run
-# without this line gives it none.
+# A byol box: a container no net VM routes gets the host's NAT on a veth;
+# a dev run without this line gives it none.
 byol			= 1
 session_isolation[test]	= container
 session_uid[test]	= 500001
 session_rootfs[test]	= $E2E_ROOT
 session_daemon[test]	= $SCROTWMD_IN
-session_net[test]	= guest
+session_net[test]	= full
 # The session daemon lives under the user's home (0700); reach it through
 # a mount at /opt/scrotwmd, the tree's own mount point (made above),
 # not through the user's home, which the session uid cannot traverse.
@@ -403,7 +401,7 @@ program[ntcp]		= /probe/netprobe hosttcp tcp $NT_IP $NT_PORT
 bind[ntcp]		= MOD+F11
 program[emnt]		= /probe/netprobe eph mounts
 bind[emnt]		= MOD+F12
-program[hres]		= sh -c 'grep -q " /etc/resolv.conf ro," /proc/self/mountinfo && [ "\$(sha256sum < /etc/resolv.conf | cut -c1-64)" = $HOSTRES ] && echo HOSTRES-OK || echo HOSTRES-BAD'
+program[hres]		= sh -c 'grep -q " /etc/resolv.conf ro," /proc/self/mountinfo && grep -qx "nameserver 100.94.132.133" /etc/resolv.conf && echo GWRES-OK || echo GWRES-BAD'
 bind[hres]		= MOD+Shift+r
 EOF
 
@@ -1061,27 +1059,26 @@ echo "--- test 7b: session shape truth ---"
 # inherit whatever workspace the previous block ended on.
 key 5 alt
 
-# net=guest with no net VM, byol = 1: the host's network, said; name
+# net=full with no net VM, byol = 1: the host's NAT on a veth, said; name
 # resolution and TCP work from inside the session.
-if grep -q 'session test: guest, but no net VM routes it: the host.s network' \
-    "$LOG"; then
-	pass "guest, no net VM: the monitor gives the host's network, said"
+if grep -q 'session test: net veth swmt500001 up, guest 100.94.132.134 routed' \
+    "$LOG" && [ -e /sys/class/net/swmt500001 ]; then
+	pass "full, no net VM: on a veth, said, swmt500001 up"
 else
 	grep 'session test' "$LOG" | tail -5 | sed 's/^/    /'
-	fail "guest, no net VM: the host's network not said"
+	fail "full, no net VM: the veth not said"
 fi
 if [ "$NET_GATE" = 1 ]; then
 	key F10 alt
-	wait_marker "] NETPROBE hostnet DNS-OK$" "host net: DNS resolves in-session"
+	wait_marker "] NETPROBE hostnet DNS-OK$" "nat: DNS resolves in-session"
 	key F11 alt
-	wait_marker "] NETPROBE hosttcp TCP-OK$" "host net: TCP connects in-session"
+	wait_marker "] NETPROBE hosttcp TCP-OK$" "nat: TCP connects in-session"
 else
-	skip_note "$NETPROBE_TARGET unreachable from host; host-net asserts skipped" 2
+	skip_note "$NETPROBE_TARGET unreachable from host; nat asserts skipped" 2
 fi
-# Its resolver the host's, bound read-only: the
-# root's own file differs.
+# Its resolver its gateway, bound read-only.
 key r alt shift
-wait_marker "] HOSTRES-OK$" "host net: /etc/resolv.conf the host's, read-only"
+wait_marker "] GWRES-OK$" "nat: /etc/resolv.conf names its gateway, read-only"
 
 # Ephemerality by construction: /tmp is a tmpfs.
 key F12 alt
@@ -1402,6 +1399,15 @@ else
 	# shellcheck disable=SC2086
 	ps -o pid,user,args -p $(echo "$_left" "$_cgleft" | tr ' \n' ',,') \
 	    2>/dev/null | sed 's/^/    /'
+fi
+
+# The test session's veth went with it (monitor_session_release): no fd
+# held it, as a tap's is held.
+if [ ! -e /sys/class/net/swmt500001 ] &&
+    [ ! -e /sys/class/net/swmv500001 ]; then
+	pass "its end: the test session's veth gone"
+else
+	fail "its end: swmt500001 or swmv500001 left"
 fi
 
 echo ""

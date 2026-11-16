@@ -218,6 +218,11 @@ int	e2e_ns_enter(int);
  * address host order.  0, or -1 with errno.
  */
 int	e2e_veth(const char *, const uint8_t *, const char *, int);
+/*
+ * The same, name at index here, peer at peer_index there (0: the
+ * kernel's); the kernel takes a peer's index only beside its own.
+ */
+int	e2e_veth_at(const char *, int, const char *, int, int);
 int	e2e_link_del(const char *);
 /* Link name moved into the netns ns, named newname there: one message. */
 int	e2e_link_move(const char *, const char *, int);
