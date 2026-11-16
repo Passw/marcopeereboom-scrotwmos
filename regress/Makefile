@@ -2559,11 +2559,11 @@ $(OK)/test_vm_top: $(B)/test_vm_top test_vm_top.blockstats test_vm_top.screen | 
 	@echo ""
 	@touch $@
 
-# swmtool vm list's boot column: services laid by hand, list read, in a
-# user and mount namespace of its own.
+# swmtool vm list's boot column and a vmnat0 VM's address: services laid
+# by hand, list read, in a user, mount and net namespace of its own.
 $(OK)/test_vm_autostart: test_vm_autostart.sh tally.sh \
     $(BUILDDIR)/installer/swmtool | $(OK)
-	@echo "=== Running swmtool vm list's boot column (enable, disable, temp) ==="
+	@echo "=== Running swmtool vm list's boot column and vmnat0 address ==="
 	@sh test_vm_autostart.sh $(BUILDDIR)/installer/swmtool
 	@echo ""
 	@touch $@

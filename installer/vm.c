@@ -974,28 +974,37 @@ vm_boot(const char *name)
 
 /*
  * name's MAC (vm_mac, its YAML's) into mac, and as list says it into s:
- * "-" when it has none, "?" when its YAML is not read or no VM's; and
- * the image it was made over into img (vm_image_of), "?" when its YAML
- * is not read.  1 when it has a MAC, else 0.
+ * "-" when it has none, "?" when its YAML is not read or no VM's; the
+ * image it was made over into img (vm_image_of), "?" when its YAML is
+ * not read; and its address on VMNAT_BR (vm_nat_addr) into nat, "-"
+ * when it has none, *first 1 when that NIC is the one of mac.  1 when
+ * it has a MAC, else 0.
  */
 static int
 vm_mac_of(const char *name, uint8_t mac[VM_MAC_LEN], char *s, size_t n,
-    char *img, size_t in)
+    char *img, size_t in, char *nat, size_t nn, int *first)
 {
 	struct vm_argv	a;
+	struct vm_map	m = { NULL, 0 };
 	char		file[PATH_MAX], why[512], *buf;
 	size_t		len;
 	int		snapshot, rc = -1;
 
 	memset(&a, 0, sizeof(a));
 	(void)strlcpy(img, "?", in);
+	(void)strlcpy(nat, "-", nn);
+	*first = 0;
 	if (yaml_read(name, &buf, &len, file, sizeof(file)) == 0) {
 		vm_image_of(buf, len, img, in);
 		if (vm_conf_parse(file, buf, len, &a, &snapshot, why,
 		    sizeof(why)) == 0)
 			rc = vm_mac(&a, mac);
+		if (vm_map_merge(&m, file, buf, len, why, sizeof(why)) == 0 &&
+		    vm_nat_addr(&m, NULL, nat, nn) && rc == 1)
+			*first = vm_nat_addr(&m, mac, nat, nn);
 		free(buf);
 		vm_argv_free(&a);
+		vm_map_free(&m);
 	}
 	if (rc == 1)
 		(void)snprintf(s, n, "%02x:%02x:%02x:%02x:%02x:%02x", mac[0],
@@ -1006,10 +1015,12 @@ vm_mac_of(const char *name, uint8_t mac[VM_MAC_LEN], char *s, size_t n,
 }
 
 /*
- * A VM's address is its MAC's in lan0's neighbour table, read once, no
- * packet sent: the guest's own ARP put it there (lan0_link.c's
- * arp_accept), or the box's talk with it.  No lan0: none read.  -v
- * adds the image each VM was made over.
+ * A VM's address is its first NIC's, the one of its mac.  On lan0, its
+ * MAC's in lan0's neighbour table, read once, no packet sent: the
+ * guest's own ARP put it there (lan0_link.c's arp_accept), or the box's
+ * talk with it; no lan0: none read.  On VMNAT_BR, its YAML's, the
+ * address create picked and seeded.  -v adds each VM's address on
+ * VMNAT_BR, down or up, and the image it was made over.
  */
 static int
 vm_list(int verbose)
@@ -1020,10 +1031,10 @@ vm_list(int verbose)
 	enum vm_state	 st;
 	uint8_t		 mac[VM_MAC_LEN];
 	char		 up[32], pid[16], ms[18], ip[INET_ADDRSTRLEN];
-	char		 img[VM_IMAGE_MAX + 1];
+	char		 nat[INET_ADDRSTRLEN], img[VM_IMAGE_MAX + 1];
 	pid_t		 p;
 	time_t		 since;
-	int		 n, i, at, nn = 0, bridge;
+	int		 n, i, at, nn = 0, bridge, first;
 
 	if ((n = vm_scan(&names)) < 0)
 		return (1);
@@ -1031,9 +1042,11 @@ vm_list(int verbose)
 	    ((nb = calloc(NL_NEIGH_MAX, sizeof(*nb))) == NULL ||
 	    (nn = nl_neigh_dump(lan0.index, nb, NL_NEIGH_MAX)) < 0))
 		nn = 0;
-	printf("%-*s %-5s %-8s %-7s %-4s %-17s %-*s%s\n", VM_NAME_MAX / 2,
+	printf("%-*s %-5s %-8s %-7s %-4s %-17s %-*s%-*s%s\n", VM_NAME_MAX / 2,
 	    "name", "state", "pid", "uptime", "boot", "mac",
-	    verbose ? INET_ADDRSTRLEN : 0, "ip", verbose ? "image" : "");
+	    verbose ? INET_ADDRSTRLEN : 0, "ip",
+	    verbose ? INET_ADDRSTRLEN : 0, verbose ? VMNAT_BR : "",
+	    verbose ? "image" : "");
 	for (i = 0; i < n; i++) {
 		if ((st = vm_state(names[i].s, &p, &since)) == VM_UP ||
 		    st == VM_TEMP) {
@@ -1045,14 +1058,20 @@ vm_list(int verbose)
 		}
 		(void)strlcpy(ip, "-", sizeof(ip));
 		if (vm_mac_of(names[i].s, mac, ms, sizeof(ms), img,
-		    sizeof(img)) && st != VM_DOWN &&
-		    (at = nl_neigh_by_mac(nb, nn, mac)) >= 0)
-			(void)inet_ntop(AF_INET, &nb[at].addr, ip, sizeof(ip));
-		printf("%-*s %-5s %-8s %-7s %-4s %-17s %-*s%s\n",
+		    sizeof(img), nat, sizeof(nat), &first) && st != VM_DOWN) {
+			if (first)
+				(void)strlcpy(ip, nat, sizeof(ip));
+			else if ((at = nl_neigh_by_mac(nb, nn, mac)) >= 0)
+				(void)inet_ntop(AF_INET, &nb[at].addr, ip,
+				    sizeof(ip));
+		}
+		printf("%-*s %-5s %-8s %-7s %-4s %-17s %-*s%-*s%s\n",
 		    VM_NAME_MAX / 2, names[i].s, st == VM_DOWN ? "down" :
 		    st == VM_TEMP ? "temp" : st == VM_UNKNOWN ? "?" : "up",
 		    pid, up, vm_boot(names[i].s), ms,
-		    verbose ? INET_ADDRSTRLEN : 0, ip, verbose ? img : "");
+		    verbose ? INET_ADDRSTRLEN : 0, ip,
+		    verbose ? INET_ADDRSTRLEN : 0, verbose ? nat : "",
+		    verbose ? img : "");
 	}
 	free(names);
 	free(nb);

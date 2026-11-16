@@ -16,9 +16,10 @@
 
 /*
  * A VM's NICs, create's and clone's (vm_image.c): -n's word, each NIC's
- * netdev and device in the YAML, its address on VMNAT_BR picked, and
- * that NIC's words for the seed.  No file read, no qemu: regress runs
- * them on maps and text of its own (test_vm_nic).
+ * netdev and device in the YAML, its address on VMNAT_BR picked, that
+ * NIC's words for the seed, and its address as list says it (vm.c).
+ * No file read, no qemu: regress runs them on maps and text of its own
+ * (test_vm_nic).
  */
 
 #include "installer/vm.h"
@@ -181,5 +182,25 @@ vm_nat_seed(const struct vm_map *m, uint32_t dns, struct vm_nat_seed *s,
 		in.s_addr = htonl(dns);
 		(void)inet_ntop(AF_INET, &in, s->dns, sizeof(s->dns));
 	}
+	return (1);
+}
+
+int
+vm_nat_addr(const struct vm_map *m, const uint8_t *mac, char *s, size_t n)
+{
+	struct vm_nat_seed	ns;
+	uint8_t			b[VM_MAC_LEN];
+	char			why[128];
+	size_t			l;
+
+	if (vm_nat_seed(m, 0, &ns, why, sizeof(why)) != 1)
+		return (0);
+	if (mac != NULL && (vm_mac_parse(ns.mac, b) != 0 ||
+	    memcmp(b, mac, VM_MAC_LEN) != 0))
+		return (0);
+	if ((l = strcspn(ns.addr, "/")) >= n)
+		return (0);
+	memcpy(s, ns.addr, l);
+	s[l] = '\0';
 	return (1);
 }

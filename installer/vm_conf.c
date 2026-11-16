@@ -759,8 +759,8 @@ hex2(const char *s, uint8_t *b)
  * A MAC at s as qemu takes it, six pairs of hex digits, a ':' or '-'
  * between, its end the word's or a ','.  0, or -1.
  */
-static int
-mac_parse(const char *s, uint8_t mac[VM_MAC_LEN])
+int
+vm_mac_parse(const char *s, uint8_t mac[VM_MAC_LEN])
 {
 	int	i;
 
@@ -789,7 +789,7 @@ vm_mac(const struct vm_argv *a, uint8_t mac[VM_MAC_LEN])
 		w = a->v[i + 1];
 		for (j = 0, at = 1; w[j] != '\0'; j++) {
 			if (at && strncmp(w + j, "mac=", 4) == 0)
-				return (mac_parse(w + j + 4, mac) == 0 ? 1 :
+				return (vm_mac_parse(w + j + 4, mac) == 0 ? 1 :
 				    -1);
 			at = w[j] == ',' && w[j + 1] != ',';
 			if (w[j] == ',' && !at)

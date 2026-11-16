@@ -81,11 +81,13 @@ main(void)
 	struct vm_nat_seed	s;
 	struct vm_argv		a = { NULL, 0, 0 };
 	struct vm_map		m = { NULL, 0 };
-	char			why[128], *y;
+	static const uint8_t	mac1[VM_MAC_LEN] = { 0x52, 0x54, 0, 0, 0, 1 };
+	static const uint8_t	mac2[VM_MAC_LEN] = { 0x52, 0x54, 0, 0, 0, 2 };
+	char			why[128], ip[16], *y;
 	size_t			i;
 	int			rc, snap = 0;
 
-	tally_plan(18);
+	tally_plan(21);
 
 	/* -n's words. */
 	tally_check(vm_nics_parse("lan0") == VM_NIC_LAN0 &&
@@ -117,6 +119,23 @@ main(void)
 	    "seed: vmnat0's MAC, its address/24, the gateway, the resolver");
 	tally_check(vm_nat_seed(&m, 0, &s, why, sizeof(why)) == 1 &&
 	    s.dns[0] == '\0', "seed: no resolver, none");
+
+	/* list's address on vmnat0: any NIC's, or its MAC's alone. */
+	ip[0] = '\0';
+	tally_check(vm_nat_addr(&m, NULL, ip, sizeof(ip)) == 1 &&
+	    strcmp(ip, "10.83.87.2") == 0 &&
+	    vm_nat_addr(&m, mac2, ip, sizeof(ip)) == 1 &&
+	    strcmp(ip, "10.83.87.2") == 0, "list: both, vmnat0's address");
+	ip[0] = '\0';
+	tally_check(vm_nat_addr(&m, mac1, ip, sizeof(ip)) == 0 &&
+	    ip[0] == '\0' && vm_nat_addr(&m, NULL, ip, 10) == 0 &&
+	    ip[0] == '\0', "list: lan0's MAC, or no room, none");
+	vm_map_free(&m);
+	(void)vm_nic_add(&m, 0, VMNAT_BR, "52-54-00-00-00-02");
+	(void)vm_map_add(&m, VMNAT_BR, "10.83.87.9");
+	tally_check(vm_nat_addr(&m, mac2, ip, sizeof(ip)) == 1 &&
+	    strcmp(ip, "10.83.87.9") == 0,
+	    "list: vmnat0 alone, its MAC with '-', its address");
 	vm_map_free(&m);
 
 	/* user net alone, lan0 alone: no NIC on vmnat0, no words. */

@@ -16,12 +16,13 @@
 #
 
 #
-# test_vm_autostart -- swmtool vm list's boot column, no runit, no qemu:
-# the services laid by hand as swmtool vm lays them, in a user and mount
-# namespace of the test's own: a tmpfs over the real target of /run,
-# /etc/sv, /var/lib and /var/service, each resolved, and every path it
-# writes checked on one of those before the first write, or no run.  The
-# host's /etc and /var are not touched.
+# test_vm_autostart -- swmtool vm list's boot column, and its ip and
+# vmnat0 columns for a VM on vmnat0, no runit, no qemu:
+# the services laid by hand as swmtool vm lays them, in a user, mount and
+# net namespace of the test's own (no lan0 of the host's): a tmpfs
+# over the real target of /run, /etc/sv, /var/lib and /var/service, each
+# resolved, and every path it writes checked on one of those before the
+# first write, or no run.  The host's /etc and /var are not touched.
 #
 #   on     linked in /var/service, no down file (vm enable)
 #   off    linked, the down file vm disable lays
@@ -29,6 +30,13 @@
 #   new    never linked: "-"
 #   ?      its service dir unreadable, no capabilities: "?"; the others
 #          as before
+#   nat    up, its one NIC on vmnat0: ip its YAML's address
+#   both   up, lan0's NIC first: ip lan0's, not vmnat0's: "-"
+#   -v     the vmnat0 column: nat's and both's address, natd's down
+#          too, "-" for a VM with no NIC there
+#
+# A VM up is runsv's files as runsv lays them: supervise/ok a FIFO held
+# open, supervise/status a pid and its run byte.
 #
 # usage: sh test_vm_autostart.sh <swmtool>
 
@@ -70,6 +78,13 @@ tmpfs_on() {
 	DEVS="$DEVS $(stat -c %d "$_t")"
 }
 
+# nat <n>: a VM's YAML, its one NIC on vmnat0: MAC ...:0<n>, address .<n>.
+nat() {
+	printf 'm: 256\nnetdev: bridge,id=n0,br=vmnat0\n'
+	printf 'device: virtio-net-pci,netdev=n0,mac=52:54:00:5a:00:0%s\n' "$1"
+	printf 'vmnat0: 10.83.87.%s\n' "$1"
+}
+
 # In the namespace: the services laid, then list, root and not.
 inner() {
 	W=$1
@@ -92,7 +107,32 @@ inner() {
 	mkdir -p /run/vm/tmp.sv/control
 	: > /run/vm/tmp.sv/down
 	ln -s /run/vm/tmp.sv /var/service/vm-tmp.temp
+	# On vmnat0: nat and natd its NIC alone, both lan0's NIC first.
+	nat 2 > "$VD/nat.yaml"
+	nat 3 > "$VD/natd.yaml"
+	cat > "$VD/both.yaml" <<-EOF
+	m: 256
+	netdev:
+	  - bridge,id=n0,br=lan0
+	  - bridge,id=n1,br=vmnat0
+	device:
+	  - virtio-net-pci,netdev=n0,mac=52:54:00:5a:00:04
+	  - virtio-net-pci,netdev=n1,mac=52:54:00:5a:00:05
+	vmnat0: 10.83.87.4
+	EOF
+	for v in nat both; do
+		mkdir -p "/etc/sv/vm-$v/supervise"
+		mkfifo "/etc/sv/vm-$v/supervise/ok"
+		ln -s "/etc/sv/vm-$v" "/var/service/vm-$v"
+		# Its 20 bytes: no time, pid 1, want up, run 1.
+		printf '\000\000\000\000\000\000\000\000\000\000\000\000' \
+		    > "/etc/sv/vm-$v/supervise/status"
+		printf '\001\000\000\000\000u\000\001' \
+		    >> "/etc/sv/vm-$v/supervise/status"
+	done
+	exec 3<> /etc/sv/vm-nat/supervise/ok 4<> /etc/sv/vm-both/supervise/ok
 	"$SWMTOOL" vm list > "$W/list.out" 2>&1
+	"$SWMTOOL" vm list -v > "$W/listv.out" 2>&1
 	chmod 000 /etc/sv/vm-unk
 	setpriv --bounding-set=-all --inh-caps=-all "$SWMTOOL" vm list \
 	    > "$W/nocap.out" 2>&1
@@ -104,19 +144,20 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=6
+PLAN=9
 
 case "$SWMTOOL" in /*) ;; *) SWMTOOL="$PWD/$SWMTOOL" ;; esac
 [ -x "$SWMTOOL" ] || skip "no $SWMTOOL"
-for _p in unshare setpriv readlink stat dirname; do
+for _p in unshare setpriv readlink stat dirname mkfifo; do
 	command -v "$_p" > /dev/null || skip "no $_p"
 done
 [ -e /var/service ] || [ -L /var/service ] || skip "no /var/service"
-unshare -Urm true 2> /dev/null || skip "no user namespaces here (unshare -Urm)"
+unshare -Urmn true 2> /dev/null ||
+    skip "no user namespaces here (unshare -Urmn)"
 
 W=$(mktemp -d "${TMPDIR:-/var/tmp}/vmauto.XXXXXX")
 trap 'rm -rf "$W"' EXIT
-unshare -Urm sh "$0" "$SWMTOOL" inner "$W"
+unshare -Urmn sh "$0" "$SWMTOOL" inner "$W"
 [ -s "$W/refused" ] && skip "sandbox: $(cat "$W/refused")"
 
 # boot <file> <name>: name's boot column, the fifth.
@@ -165,6 +206,42 @@ if [ "$(boot "$W/nocap.out" en)" = on ] &&
 else
 	cat "$W/nocap.out"
 	fail "no capabilities: en, dis, new not as before"
+fi
+
+
+# col <file> <name> <n>: name's column n.
+col() {
+	awk -v n="$2" -v c="$3" '$1 == n { print $c }' "$1"
+}
+if [ "$(col "$W/list.out" nat 2)" = up ] &&
+    [ "$(col "$W/list.out" nat 6)" = 52:54:00:5a:00:02 ] &&
+    [ "$(col "$W/list.out" nat 7)" = 10.83.87.2 ] &&
+    [ "$(col "$W/list.out" natd 7)" = - ]; then
+	pass "nat: up, ip its YAML's vmnat0 address; natd down, -"
+else
+	cat "$W/list.out"
+	fail "nat: ip $(col "$W/list.out" nat 7)"
+fi
+if [ "$(col "$W/list.out" both 2)" = up ] &&
+    [ "$(col "$W/list.out" both 6)" = 52:54:00:5a:00:04 ] &&
+    [ "$(col "$W/list.out" both 7)" = - ]; then
+	pass "both: lan0's NIC first, ip lan0's, not heard: -"
+else
+	cat "$W/list.out"
+	fail "both: ip $(col "$W/list.out" both 7)"
+fi
+if head -1 "$W/listv.out" | grep -q \
+    '^name  *state  *pid  *uptime  *boot  *mac  *ip  *vmnat0  *image$' &&
+    [ "$(col "$W/listv.out" nat 7)" = 10.83.87.2 ] &&
+    [ "$(col "$W/listv.out" nat 8)" = 10.83.87.2 ] &&
+    [ "$(col "$W/listv.out" both 7)" = - ] &&
+    [ "$(col "$W/listv.out" both 8)" = 10.83.87.4 ] &&
+    [ "$(col "$W/listv.out" natd 8)" = 10.83.87.3 ] &&
+    [ "$(col "$W/listv.out" en 8)" = - ]; then
+	pass "-v: vmnat0's address, up or down; - with no NIC there"
+else
+	cat "$W/listv.out"
+	fail "-v: vmnat0 column not as its YAMLs say"
 fi
 
 tally_done

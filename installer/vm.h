@@ -159,6 +159,8 @@ char		*vm_map_yaml(const struct vm_map *m, const char *head);
  */
 #define VM_MAC_LEN	6
 int	vm_mac(const struct vm_argv *a, uint8_t mac[VM_MAC_LEN]);
+/* A MAC at s, qemu's words, into mac (vm_conf.c).  0, or -1. */
+int	vm_mac_parse(const char *s, uint8_t mac[VM_MAC_LEN]);
 
 /* What a QMP message is (vm_qmp.c). */
 enum qmp_kind {
@@ -312,6 +314,13 @@ struct vm_nat_seed {
 };
 int	vm_nat_seed(const struct vm_map *m, uint32_t dns,
 	    struct vm_nat_seed *s, char *why, size_t len);
+/*
+ * m's address on VMNAT_BR, a.b.c.d, as vm_nat_seed reads it, into s (n
+ * bytes); with mac, only when its NIC there has that MAC.  1; 0, none:
+ * no NIC there, another MAC, or its words refused.
+ */
+int	vm_nat_addr(const struct vm_map *m, const uint8_t *mac, char *s,
+	    size_t n);
 
 /*
  * swmtool vm image build <os> [options] (vm_image.c): argv the OS and
