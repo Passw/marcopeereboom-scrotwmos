@@ -53,6 +53,7 @@
 
 #define WATCHDOG_S	60
 #define PCR_SET		((1U << 7) | (1U << 8))
+#define TPM_ASSERTS	23	/* with_tpm()'s, skipped with no TPM */
 
 static void
 fatal_handler(int sig)
@@ -383,10 +384,10 @@ main(void)
 
 	(void)signal(SIGALRM, fatal_handler);
 	(void)alarm(WATCHDOG_S);
-	tally_plan(14 + 23);
+	tally_plan(14 + TPM_ASSERTS);
 	offline();
 	if (dev == NULL || *dev == '\0')
-		tally_skip_note(12, "no TPM2_DEV: no TPM to test against");
+		tally_skip_note(TPM_ASSERTS, "no TPM2_DEV: no TPM to test against");
 	else
 		with_tpm(dev);
 	return (tally_done());
