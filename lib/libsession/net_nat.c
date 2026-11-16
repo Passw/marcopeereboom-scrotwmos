@@ -26,6 +26,7 @@
 
 #include <netinet/in.h>			/* htonl, htons */
 #include <linux/netlink.h>
+#include <linux/rtnetlink.h>		/* RTA_OK: an attribute walk */
 #include <linux/netfilter.h>		/* NF_INET_POST_ROUTING, NFPROTO_IPV4 */
 #include <linux/netfilter_ipv4.h>	/* NF_IP_PRI_NAT_DST */
 #include <linux/netfilter/nfnetlink.h>
@@ -55,6 +56,11 @@
 #define NAT_CHAIN_MASQ	"masq"		/* net_nat_lease */
 #define NAT_CHAIN_LEASE	"lease"
 #define NAT_CHAIN_SRC	"source"	/* prerouting, before defrag */
+#define NAT_CHAIN_BRPOST "bridge-post"	/* net_nat_bridge */
+#define NAT_CHAIN_BRFWD	"bridge-fwd"
+#define NAT_BRPOST_RULES 1		/* its masquerade */
+#define NAT_BRFWD_RULES	3		/* its three drops */
+#define NAT_BRFWD6_RULES 2		/* the ip6 table's: in, out */
 #define NAT_SET_CAP	"cap"		/* a client source's flows */
 #define NAT_SET_CAP_ID	1		/* its id in a batch */
 #define NAT_SET_RATE	"rate"		/* a client source's new flows */
@@ -499,34 +505,37 @@ nat_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
 }
 
 /*
- * A rule of chain of family: the interface of key (NFT_META_IIFNAME or
- * NFT_META_OIFNAME) begins with ports -- drop it.  No address matched,
+ * A rule of chain of family: the first len bytes of the interface of key
+ * (NFT_META_IIFNAME or NFT_META_OIFNAME) are name -- strlen, a prefix
+ * (ports); strlen + 1, the whole name -- drop it.  No address matched,
  * so one rule serves any family.
  */
 static void
 port_rule(struct nlbuf *b, uint16_t req, uint32_t seq, uint8_t family,
-    const char *chain, uint32_t key, const char *ports)
+    const char *chain, uint32_t key, const char *name, uint16_t len)
 {
 	size_t	exprs = rule_begin_af(b, req, seq, family, chain);
 
-	match_if(b, key, ports, (uint16_t)strlen(ports), NFT_CMP_EQ);
+	match_if(b, key, name, len, NFT_CMP_EQ);
 	expr_drop(b);
 	rule_end(b, exprs);
 }
 
 /*
- * The masquerade, masq's: a source in the client block, out oif (its
- * whole name) when oif is not NULL, out any device when it is.
+ * The masquerade, of chain: a source in net/mask (host order), out oif
+ * (its whole name; op EQ), or out any device but oif (op NEQ), or out
+ * any device (oif NULL).
  */
 static void
-nat_masq(struct nlbuf *b, uint16_t req, uint32_t seq, const char *oif)
+nat_masq(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
+    uint32_t net, uint32_t mask, const char *oif, uint32_t op)
 {
-	size_t	exprs = rule_begin(b, req, seq, NAT_CHAIN_MASQ);
+	size_t	exprs = rule_begin(b, req, seq, chain);
 
-	match_addr(b, 12, NET_TAP_BASE, NET_TAP_BLOCK_MASK, NFT_CMP_EQ);
+	match_addr(b, 12, net, mask, NFT_CMP_EQ);
 	if (oif != NULL)
 		match_if(b, NFT_META_OIFNAME, oif, (uint16_t)(strlen(oif) + 1),
-		    NFT_CMP_EQ);
+		    op);
 	expr_masq(b);
 	rule_end(b, exprs);
 }
@@ -544,6 +553,25 @@ ct_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
 
 	match_if(b, NFT_META_IIFNAME, iif, len, op);
 	match_ct(b, NFT_CT_STATE, bits);
+	expr_drop(b);
+	rule_end(b, exprs);
+}
+
+/*
+ * A rule of chain, into a link from any other: the egress interface's
+ * first len bytes are name and the ingress's are not -- strlen, a prefix
+ * (ports); strlen + 1, the whole name (a bridge) -- and the packet is no
+ * reply: drop it.  Nothing outside opens a flow into a client.
+ */
+static void
+in_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
+    const char *name, uint16_t len)
+{
+	size_t	exprs = rule_begin(b, req, seq, chain);
+
+	match_if(b, NFT_META_OIFNAME, name, len, NFT_CMP_EQ);
+	match_if(b, NFT_META_IIFNAME, name, len, NFT_CMP_NEQ);
+	match_ct(b, NFT_CT_STATE, CT_UNSOLICITED);
 	expr_drop(b);
 	rule_end(b, exprs);
 }
@@ -1031,7 +1059,7 @@ net_nat_ensure(const char *ports, const char *oif)
 	    NF_INET_LOCAL_IN, FILTER_PRIO);
 	nat_flush(&b, req, seq++, NAT_CHAIN_IN);
 	port_rule(&b, req, seq++, NFPROTO_IPV4, NAT_CHAIN_IN, NFT_META_IIFNAME,
-	    ports);
+	    ports, (uint16_t)strlen(ports));
 
 	/*
 	 * Forward filter: a client reaches the internet and nothing else it
@@ -1054,10 +1082,14 @@ net_nat_ensure(const char *ports, const char *oif)
 	 * 192.168/16 and 169.254/16, dropped but from a source in lan; from
 	 * anywhere, to the client block out anything but a port: a reply
 	 * de-NATed after its port went, before its flush, is not routed out
-	 * by default; and last, a source in nowan, the jump to nowan: to the
-	 * LAN ranges accepted, then to nowan-lease, which net_nat_lease fills
-	 * -- to its subnet accepted -- and the rest dropped.  Everything else
-	 * from a port falls through and is masqueraded.  The chain policy
+	 * by default; a source in nowan, the jump to nowan: to the LAN ranges
+	 * accepted, then to nowan-lease, which net_nat_lease fills -- to its
+	 * subnet accepted -- and the rest dropped; and last, into a port from
+	 * any other device, a packet that is no reply dropped: nothing
+	 * outside opens a flow to a client -- a LAN host routing the block
+	 * via this host, a byol VM masqueraded out a port as its gateway
+	 * (net_nat_bridge).  Everything else from a port falls through and
+	 * is masqueraded.  The chain policy
 	 * stays accept, so what does not come from a port is the uplink
 	 * chains' to judge.  dns-fwd is made here, never flushed here, so a
 	 * second call keeps it.
@@ -1105,6 +1137,7 @@ net_nat_ensure(const char *ports, const char *oif)
 	out_rule(&b, req, seq++, NAT_CHAIN_FWD, NULL, NET_TAP_BASE,
 	    NET_TAP_BLOCK_MASK, ports, (uint16_t)strlen(ports), NULL);
 	nowan_jump_rule(&b, req, seq++, ports);
+	in_rule(&b, req, seq++, NAT_CHAIN_FWD, ports, (uint16_t)strlen(ports));
 
 	/*
 	 * The IPv6 backstop, an ip6 table of the same name: IPv6 is turned
@@ -1119,9 +1152,9 @@ net_nat_ensure(const char *ports, const char *oif)
 		    NAT_TYPE_FILTER, NF_INET_FORWARD, FILTER_PRIO);
 		nat_flush_af(&b, req, seq++, NFPROTO_IPV6, NAT_CHAIN_FWD);
 		port_rule(&b, req, seq++, NFPROTO_IPV6, NAT_CHAIN_FWD,
-		    NFT_META_IIFNAME, ports);
+		    NFT_META_IIFNAME, ports, (uint16_t)strlen(ports));
 		port_rule(&b, req, seq++, NFPROTO_IPV6, NAT_CHAIN_FWD,
-		    NFT_META_OIFNAME, ports);
+		    NFT_META_OIFNAME, ports, (uint16_t)strlen(ports));
 	}
 
 	/*
@@ -1137,11 +1170,11 @@ net_nat_ensure(const char *ports, const char *oif)
 
 	/*
 	 * The acked messages: the table, nine chains, five flushes, four
-	 * sets and twenty-five rules; with IPv6, the ip6 table, its forward
+	 * sets and twenty-six rules; with IPv6, the ip6 table, its forward
 	 * chain, its flush and its two drops; with an uplink, ntp-out, its
 	 * flush and its drop -- an NLMSG_ERROR each to collect.
 	 */
-	return (nat_commit(&b, seq, 44 + (ip6 ? 5 : 0) +
+	return (nat_commit(&b, seq, 45 + (ip6 ? 5 : 0) +
 	    (oif != NULL ? 3 : 0)));
 }
 
@@ -1202,11 +1235,13 @@ net_nat_lease(const char *ports, const char *oif, uint32_t net,
 	nat_flush(&b, req, seq++, NAT_CHAIN_NOWANL);
 	/* The masquerade: out oif, any device (NULL), or none (""). */
 	if (oif == NULL || oif[0] != '\0') {
-		nat_masq(&b, req, seq++, oif);
+		nat_masq(&b, req, seq++, NAT_CHAIN_MASQ, NET_TAP_BASE,
+		    NET_TAP_BLOCK_MASK, oif, NFT_CMP_EQ);
 		want++;
 	}
 	if (also != NULL) {
-		nat_masq(&b, req, seq++, also->oif);
+		nat_masq(&b, req, seq++, NAT_CHAIN_MASQ, NET_TAP_BASE,
+		    NET_TAP_BLOCK_MASK, also->oif, NFT_CMP_EQ);
 		want++;
 	}
 	/* A port's packet out any other device -- all of them for "". */
@@ -1357,6 +1392,125 @@ net_nat_uplink_close(const char *ports)
 	return (nat_commit(&b, seq, 7));
 }
 
+/*
+ * A rule of bridge-fwd, from the bridge br (its whole name): a source not
+ * in net/mask (host order), a guest's spoofed one -- drop it.
+ */
+static void
+bridge_src_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *br,
+    uint32_t net, uint32_t mask)
+{
+	size_t	exprs = rule_begin(b, req, seq, NAT_CHAIN_BRFWD);
+
+	match_if(b, NFT_META_IIFNAME, br, (uint16_t)(strlen(br) + 1),
+	    NFT_CMP_EQ);
+	match_addr(b, 12, net, mask, NFT_CMP_NEQ);	/* ip saddr */
+	expr_drop(b);
+	rule_end(b, exprs);
+}
+
+int
+net_nat_bridge(const char *br, uint32_t net, uint32_t mask)
+{
+	struct nlbuf	b;
+	uint32_t	seq = 1;
+	uint16_t	req = NLM_F_REQUEST | NLM_F_ACK;
+	int		ip6;
+
+	if ((ip6 = net_ip6()) == -1)
+		return (-1);
+	nat_begin(&b, seq++);
+	nat_table(&b, req, seq++);
+
+	/* The masquerade: the subnet out any device but the bridge. */
+	nat_chain(&b, req, seq++, NAT_CHAIN_BRPOST, NAT_TYPE_NAT,
+	    NF_INET_POST_ROUTING, SRCNAT_PRIO);
+	nat_flush(&b, req, seq++, NAT_CHAIN_BRPOST);
+	nat_masq(&b, req, seq++, NAT_CHAIN_BRPOST, net, mask, br,
+	    NFT_CMP_NEQ);
+
+	/*
+	 * Forward: from the bridge, an invalid or untracked packet, which
+	 * the masquerade would pass on as it is, and a source outside the
+	 * subnet dropped; into it from any other device, what is no reply
+	 * dropped.  Guest to guest is the bridge's own (bridge-fwd sees it,
+	 * in and out the bridge, only with br_netfilter); guest out to
+	 * anywhere passes, but into a client of net_nat_ensure's ports,
+	 * whose forward chain drops a flow a non-port opens.
+	 */
+	nat_chain(&b, req, seq++, NAT_CHAIN_BRFWD, NAT_TYPE_FILTER,
+	    NF_INET_FORWARD, FILTER_PRIO);
+	nat_flush(&b, req, seq++, NAT_CHAIN_BRFWD);
+	ct_rule(&b, req, seq++, NAT_CHAIN_BRFWD, br, (uint16_t)(strlen(br) + 1),
+	    NFT_CMP_EQ, NF_CT_STATE_INVALID_BIT | NF_CT_STATE_UNTRACKED_BIT);
+	bridge_src_rule(&b, req, seq++, br, net, mask);
+	in_rule(&b, req, seq++, NAT_CHAIN_BRFWD, br,
+	    (uint16_t)(strlen(br) + 1));
+
+	/* IPv6: nothing forwarded in or out the bridge. */
+	if (ip6) {
+		nat_table_af(&b, req, seq++, NFPROTO_IPV6);
+		nat_chain_af(&b, req, seq++, NFPROTO_IPV6, NAT_CHAIN_BRFWD,
+		    NAT_TYPE_FILTER, NF_INET_FORWARD, FILTER_PRIO);
+		nat_flush_af(&b, req, seq++, NFPROTO_IPV6, NAT_CHAIN_BRFWD);
+		port_rule(&b, req, seq++, NFPROTO_IPV6, NAT_CHAIN_BRFWD,
+		    NFT_META_IIFNAME, br, (uint16_t)(strlen(br) + 1));
+		port_rule(&b, req, seq++, NFPROTO_IPV6, NAT_CHAIN_BRFWD,
+		    NFT_META_OIFNAME, br, (uint16_t)(strlen(br) + 1));
+	}
+
+	/*
+	 * The table, two chains, two flushes and their rules; with IPv6, the
+	 * ip6 table, its chain, its flush and its rules.
+	 */
+	return (nat_commit(&b, seq, 5 + NAT_BRPOST_RULES + NAT_BRFWD_RULES +
+	    (ip6 ? 3 + NAT_BRFWD6_RULES : 0)));
+}
+
+/* nl_dump's fn for nat_rules: a rule, counted at arg. */
+static int
+rule_count1(const struct nlmsghdr *h, void *arg)
+{
+	if (h->nlmsg_type == ((NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE))
+		(*(int *)arg)++;
+	return (0);
+}
+
+/*
+ * How many rules chain of the family's table holds, one GETRULE dump:
+ * the count, 0 when the table or chain is gone, or -1.
+ */
+static int
+nat_rules(uint8_t family, const char *chain)
+{
+	struct nlbuf	b;
+	int		got = 0;
+
+	memset(&b, 0, sizeof(b));
+	nat_msg(&b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_GETRULE,
+	    NLM_F_REQUEST | NLM_F_DUMP, 1, family, 0);
+	nl_attr_str(&b, NFTA_RULE_TABLE, NAT_TABLE);
+	nl_attr_str(&b, NFTA_RULE_CHAIN, chain);
+	nl_msg_end(&b);
+	if (nl_dump(NETLINK_NETFILTER, &b, rule_count1, &got) != 0)
+		return (errno == ENOENT ? 0 : -1);
+	return (got);
+}
+
+int
+net_nat_bridge_laid(void)
+{
+	int	ip6, post, fwd, fwd6 = 0;
+
+	if ((ip6 = net_ip6()) == -1 ||
+	    (post = nat_rules(NFPROTO_IPV4, NAT_CHAIN_BRPOST)) == -1 ||
+	    (fwd = nat_rules(NFPROTO_IPV4, NAT_CHAIN_BRFWD)) == -1 ||
+	    (ip6 && (fwd6 = nat_rules(NFPROTO_IPV6, NAT_CHAIN_BRFWD)) == -1))
+		return (-1);
+	return (post == NAT_BRPOST_RULES && fwd == NAT_BRFWD_RULES &&
+	    (!ip6 || fwd6 == NAT_BRFWD6_RULES));
+}
+
 int
 net_nat_dns(const char *ports, const char *oif, uint32_t dns)
 {
@@ -1477,6 +1631,128 @@ net_nat_ct_flush_masq(uint32_t addr)
 	}
 	return (ct_flush(CTA_TUPLE_REPLY, CTA_IP_V4_DST, htonl(addr),
 	    CT_FILTER_IP_DST));
+}
+
+/*
+ * The attribute of type t in the n bytes of attributes at p: its payload
+ * and, at *len, its length; NULL when absent.
+ */
+static const uint8_t *
+ct_attr(const void *p, size_t n, uint16_t t, size_t *len)
+{
+	const struct rtattr	*a = p;
+	int			 left = (int)n;
+
+	for (; RTA_OK(a, left); a = RTA_NEXT(a, left))
+		if ((a->rta_type & NLA_TYPE_MASK) == t) {
+			*len = RTA_PAYLOAD(a);
+			return (RTA_DATA(a));
+		}
+	return (NULL);
+}
+
+/* net_nat_ct_flush_in's: the subnet, the delete socket, the count. */
+struct ct_in {
+	uint32_t	net, mask;
+	int		fd, gone;
+};
+
+/*
+ * nl_dump's fn: a dumped entry h, when a source off the subnet opened it
+ * into the subnet, deleted by its own tuple, zone and id, on the delete
+ * socket.  0, or -1 when that send fails.
+ */
+static int
+ct_in_del(const struct nlmsghdr *h, void *arg)
+{
+	struct ct_in		*c = arg;
+	struct nlbuf		 b;
+	struct nfgenmsg		 nfg;
+	const uint8_t		*at, *orig, *ip, *s, *d, *z, *id;
+	size_t			 n, on, in, sn, dn, zn, idn;
+	uint32_t		 src, dst;
+
+	if (h->nlmsg_len < NLMSG_SPACE(sizeof(nfg)))
+		return (0);
+	at = (const uint8_t *)NLMSG_DATA(h) + NLMSG_ALIGN(sizeof(nfg));
+	n = h->nlmsg_len - NLMSG_SPACE(sizeof(nfg));
+	if ((orig = ct_attr(at, n, CTA_TUPLE_ORIG, &on)) == NULL ||
+	    (ip = ct_attr(orig, on, CTA_TUPLE_IP, &in)) == NULL ||
+	    (s = ct_attr(ip, in, CTA_IP_V4_SRC, &sn)) == NULL || sn != 4 ||
+	    (d = ct_attr(ip, in, CTA_IP_V4_DST, &dn)) == NULL || dn != 4)
+		return (0);
+	memcpy(&src, s, 4);
+	memcpy(&dst, d, 4);
+	if ((ntohl(dst) & c->mask) != c->net ||
+	    (ntohl(src) & c->mask) == c->net)
+		return (0);
+	memset(&b, 0, sizeof(b));
+	memset(&nfg, 0, sizeof(nfg));
+	nfg.nfgen_family = AF_INET;
+	nfg.version = NFNETLINK_V0;
+	nl_msg(&b, (NFNL_SUBSYS_CTNETLINK << 8) | IPCTNL_MSG_CT_DELETE,
+	    NLM_F_REQUEST, 1, &nfg, sizeof(nfg));
+	nl_attr(&b, CTA_TUPLE_ORIG | NLA_F_NESTED, orig, (uint16_t)on);
+	if ((z = ct_attr(at, n, CTA_ZONE, &zn)) != NULL)
+		nl_attr(&b, CTA_ZONE, z, (uint16_t)zn);
+	if ((id = ct_attr(at, n, CTA_ID, &idn)) != NULL)
+		nl_attr(&b, CTA_ID, id, (uint16_t)idn);
+	nl_msg_end(&b);
+	if (b.over) {
+		errno = EMSGSIZE;
+		return (-1);
+	}
+	if (send(c->fd, b.buf, b.len, 0) != (ssize_t)b.len)
+		return (-1);
+	c->gone++;
+	return (0);
+}
+
+int
+net_nat_ct_flush_in(uint32_t net, uint32_t mask)
+{
+	static uint8_t		 r[4096];
+	struct ct_in		 c;
+	struct nlbuf		 b;
+	struct nfgenmsg		 nfg;
+	struct nlmsghdr		*h;
+	struct nlmsgerr		*e;
+	ssize_t			 n;
+	int			 len, rv;
+
+	memset(&c, 0, sizeof(c));
+	c.net = net & mask;
+	c.mask = mask;
+	if ((c.fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_NETFILTER)) == -1)
+		return (-1);
+	memset(&b, 0, sizeof(b));
+	memset(&nfg, 0, sizeof(nfg));
+	nfg.nfgen_family = AF_INET;
+	nfg.version = NFNETLINK_V0;
+	nl_msg(&b, (NFNL_SUBSYS_CTNETLINK << 8) | IPCTNL_MSG_CT_GET,
+	    NLM_F_REQUEST | NLM_F_DUMP, 1, &nfg, sizeof(nfg));
+	nl_msg_end(&b);
+	rv = nl_dump(NETLINK_NETFILTER, &b, ct_in_del, &c);
+	/*
+	 * ctnetlink runs a delete in its send: each refusal is queued by
+	 * now.  One whose entry ended on its own since the dump (ENOENT)
+	 * is gone as asked.
+	 */
+	while (rv == 0 && (n = recv(c.fd, r, sizeof(r), MSG_DONTWAIT)) > 0) {
+		len = (int)n;
+		for (h = (struct nlmsghdr *)r; NLMSG_OK(h, len);
+		    h = NLMSG_NEXT(h, len)) {
+			e = NLMSG_DATA(h);
+			if (h->nlmsg_type == NLMSG_ERROR && e->error != 0 &&
+			    e->error != -ENOENT) {
+				errno = -e->error;
+				rv = -1;
+			}
+		}
+	}
+	(void)close(c.fd);
+	return (rv == 0 ? c.gone : -1);
 }
 
 uint32_t

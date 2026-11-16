@@ -39,7 +39,8 @@
  * source's (connlimit in the set cap), what the lease chain drops (out
  * any device but the lease's, to its subnet), client to client, and
  * client to 10/8, 172.16/12, 192.168/16 and 169.254/16; and from
- * anywhere, to the block out anything but a port.  What a client
+ * anywhere, to the block out anything but a port; and, into a port from
+ * any other device, a packet that is no reply.  What a client
  * reaches is its source's (net_nat_reach): one in the set lan skips the LAN
  * drops, the lease's subnet's among them, and one in the set nowan jumps last
  * to the chain nowan, which accepts the LAN and drops the rest.  Everything
@@ -171,6 +172,30 @@ int	net_nat_lease_hook(const struct net_dhcp *nd,
 int	net_nat_uplink_close(const char *ports);
 
 /*
+ * byol's NAT bridge for its VMs (swmtool vmnat): in the same table, two
+ * chains of their own (so no other call's flush touches them), rebuilt
+ * in one transaction.  bridge-post, nat at postrouting: a source in
+ * net/mask (host order) out any device but the bridge br (its whole
+ * name) masqueraded, each flow's port at random.  bridge-fwd, filter at
+ * forward: from br, an invalid or untracked packet and a source outside
+ * net/mask dropped; into br from any other device, a packet that is no
+ * reply dropped -- nothing outside opens a flow to a guest.  With IPv6
+ * in the kernel, the ip6 table's bridge-fwd drops every IPv6 packet
+ * in from br and out to br.
+ * Idempotent.  0, or -1.
+ */
+int	net_nat_bridge(const char *br, uint32_t net, uint32_t mask);
+
+/*
+ * net_nat_bridge's rules there, each of them: a GETRULE dump a chain
+ * counts bridge-post's, bridge-fwd's and, with IPv6, the ip6 table's
+ * bridge-fwd's.  A ruleset flushed since (nft flush ruleset, nftables'
+ * finish), a table, chain or rule gone, or a rule added: not laid.
+ * 1, 0 (not laid), or -1.
+ */
+int	net_nat_bridge_laid(void);
+
+/*
  * The clients' resolver: in the same table, two chains of their own,
  * rebuilt in one transaction.  dns, nat at prerouting: from a port (the
  * prefix ports), UDP and TCP to any gateway's 53 go to dns (host order),
@@ -216,6 +241,16 @@ int	net_nat_ct_flush(uint32_t tag);
  * for 0).
  */
 int	net_nat_ct_flush_masq(uint32_t addr);
+
+/*
+ * Flush the conntrack entries a source outside net/mask (host order)
+ * opened into it: one CT_GET dump, and each such entry's CT_DELETE by
+ * its own original tuple, zone and id.  net_nat_bridge's drop of a flow
+ * into the bridge holds a new flow only: one opened while the rules were
+ * gone goes on until this.  The vmnat service after each lay.  Needs
+ * NF_CT_NETLINK.  The count deleted, or -1.
+ */
+int	net_nat_ct_flush_in(uint32_t net, uint32_t mask);
 
 /*
  * The table's size for a current nf_conntrack_max of cur:

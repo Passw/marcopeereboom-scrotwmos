@@ -158,6 +158,12 @@ struct seen {
 	int		masq;
 	uint32_t	masq_flags;
 	int		oif_next;	/* the last meta loaded OIFNAME */
+	int		iif_next;	/* the last meta loaded IIFNAME */
+	struct seen_if {		/* a rule's interface cmp */
+		char		name[16];
+		int		len;
+		uint32_t	op;
+	}		oifm[SEEN_RULES + 1], iifm[SEEN_RULES + 1];
 	char		oif[16];
 	int		l4_next;	/* the last meta loaded L4PROTO */
 	int		proto[SEEN_RULES + 1];	/* its cmp's byte */
@@ -171,6 +177,9 @@ struct seen {
 	int		uid_next;	/* the last meta loaded SKUID */
 	uint32_t	daddr[SEEN_RULES + 1];	/* ip daddr compared to, host */
 	int		daddr_next;	/* the last payload loaded ip daddr */
+	uint32_t	saddr[SEEN_RULES + 1];	/* ip saddr compared to, host */
+	uint32_t	saddr_op[SEEN_RULES + 1];	/* its cmp's op */
+	int		saddr_next;	/* the last payload loaded ip saddr */
 	int		oif_len;	/* the oifname cmp's bytes */
 	uint32_t	fib[SEEN_RULES + 1];	/* a fib's flags; 0: none */
 	uint32_t	fib_result[SEEN_RULES + 1];
@@ -260,6 +269,13 @@ see_expr(struct seen *s, int rule, int nth, const char *name,
 		s->daddr_next = 1;
 		return;
 	}
+	if (rule <= SEEN_RULES && strcmp(name, "payload") == 0 &&
+	    nla_be32(data, NFTA_PAYLOAD_BASE) == NFT_PAYLOAD_NETWORK_HEADER &&
+	    nla_be32(data, NFTA_PAYLOAD_OFFSET) == 12 &&
+	    nla_be32(data, NFTA_PAYLOAD_LEN) == 4) {
+		s->saddr_next = 1;
+		return;
+	}
 	if (strcmp(name, "bitwise") == 0) {
 		/* The mask between a load and its cmp, kept. */
 		if (rule <= SEEN_RULES && data != NULL &&
@@ -322,14 +338,20 @@ see_expr(struct seen *s, int rule, int nth, const char *name,
 			memcpy(&s->daddr[rule], NLA_DATA(v), 4);
 			s->daddr[rule] = ntohl(s->daddr[rule]);
 		}
+		if (s->saddr_next && NLA_LEN(v) == 4) {
+			memcpy(&s->saddr[rule], NLA_DATA(v), 4);
+			s->saddr[rule] = ntohl(s->saddr[rule]);
+			s->saddr_op[rule] = nla_be32(data, NFTA_CMP_OP);
+		}
 	}
-	s->dport_next = s->uid_next = s->daddr_next = 0;
+	s->dport_next = s->uid_next = s->daddr_next = s->saddr_next = 0;
 	if (rule <= SEEN_RULES && strcmp(name, "nat") == 0)
 		s->dnat[rule] = nla_be32(data, NFTA_NAT_TYPE) == NFT_NAT_DNAT;
 	if (rule <= SEEN_RULES && strcmp(name, "immediate") == 0)
 		see_immediate(s, rule, data);
 	if (strcmp(name, "meta") == 0) {
 		s->oif_next = nla_be32(data, NFTA_META_KEY) == NFT_META_OIFNAME;
+		s->iif_next = nla_be32(data, NFTA_META_KEY) == NFT_META_IIFNAME;
 		s->l4_next = nla_be32(data, NFTA_META_KEY) == NFT_META_L4PROTO;
 		s->uid_next = nla_be32(data, NFTA_META_KEY) == NFT_META_SKUID;
 		return;
@@ -347,6 +369,19 @@ see_expr(struct seen *s, int rule, int nth, const char *name,
 		memcpy(s->oif, NLA_DATA(v), (size_t)NLA_LEN(v));
 		s->oif_len = NLA_LEN(v);
 	}
+	if (rule <= SEEN_RULES && strcmp(name, "cmp") == 0 &&
+	    (s->oif_next || s->iif_next) && data != NULL &&
+	    (d = nla_find(NLA_DATA(data), NLA_LEN(data), NFTA_CMP_DATA)) !=
+	    NULL && (v = nla_find(NLA_DATA(d), NLA_LEN(d), NFTA_DATA_VALUE)) !=
+	    NULL && NLA_LEN(v) < (int)sizeof(s->oifm[rule].name)) {
+		struct seen_if	*m = s->oif_next ? &s->oifm[rule] :
+		    &s->iifm[rule];
+
+		memcpy(m->name, NLA_DATA(v), (size_t)NLA_LEN(v));
+		m->len = NLA_LEN(v);
+		m->op = nla_be32(data, NFTA_CMP_OP);
+	}
+	s->iif_next = 0;
 	s->oif_next = 0;
 }
 
@@ -543,16 +578,16 @@ ct_tuple(struct nlbuf *b, uint16_t type, uint32_t src, uint32_t dst,
 }
 
 /*
- * One conntrack message about a UDP flow from src (host order) to
- * 198.51.100.1:9: IPCTNL_MSG_CT_NEW makes it, _GET asks for it.  0 when
- * the kernel acked it (made, or there), -1 with errno otherwise.
+ * One conntrack message about a UDP flow from src to dst (host order),
+ * port 9: IPCTNL_MSG_CT_NEW makes it, _GET asks for it.  0 when the
+ * kernel acked it (made, or there), -1 with errno otherwise.
  */
 static int
-ct_msg(uint16_t op, uint32_t src)
+ct_msg_to(uint16_t op, uint32_t src, uint32_t dst)
 {
 	struct nlbuf	b;
 	struct nfgenmsg	nfg;
-	uint32_t	s = htonl(src), d = htonl(0xc6336401), tmo = htonl(60);
+	uint32_t	s = htonl(src), d = htonl(dst), tmo = htonl(60);
 	uint16_t	flags = NLM_F_REQUEST | NLM_F_ACK;
 	int		fd, rv;
 
@@ -576,6 +611,13 @@ ct_msg(uint16_t op, uint32_t src)
 	rv = nl_talk(fd, &b, 1);
 	(void)close(fd);
 	return (rv);
+}
+
+/* ct_msg_to, to 198.51.100.1. */
+static int
+ct_msg(uint16_t op, uint32_t src)
+{
+	return (ct_msg_to(op, src, 0xc6336401));
 }
 
 /*
@@ -803,6 +845,133 @@ test_userns(void)
 	}
 }
 
+/* --- byol's NAT bridge (net_nat_bridge, swmtool vmnat) ------------------- */
+
+/*
+ * The family's swm-nat chain emptied, one batch: a DELRULE with no
+ * handle.  0, or -1.
+ */
+static int
+chain_flush(uint8_t family, const char *chain)
+{
+	struct nlbuf	b;
+	struct nfgenmsg	nfg;
+	int		fd, rv;
+
+	memset(&b, 0, sizeof(b));
+	memset(&nfg, 0, sizeof(nfg));
+	nfg.version = NFNETLINK_V0;
+	nfg.res_id = htons(NFNL_SUBSYS_NFTABLES);
+	nl_msg(&b, NFNL_MSG_BATCH_BEGIN, NLM_F_REQUEST, 1, &nfg, sizeof(nfg));
+	nl_msg_end(&b);
+	nfg.nfgen_family = family;
+	nfg.res_id = 0;
+	nl_msg(&b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_DELRULE,
+	    NLM_F_REQUEST | NLM_F_ACK, 2, &nfg, sizeof(nfg));
+	nl_attr_str(&b, NFTA_RULE_TABLE, "swm-nat");
+	nl_attr_str(&b, NFTA_RULE_CHAIN, chain);
+	nl_msg_end(&b);
+	nfg.nfgen_family = AF_UNSPEC;
+	nfg.res_id = htons(NFNL_SUBSYS_NFTABLES);
+	nl_msg(&b, NFNL_MSG_BATCH_END, NLM_F_REQUEST, 3, &nfg, sizeof(nfg));
+	nl_msg_end(&b);
+	if ((fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_NETFILTER)) == -1)
+		return (-1);
+	rv = nl_talk(fd, &b, 1);
+	(void)close(fd);
+	return (rv);
+}
+
+/*
+ * bridge-post masquerades the subnet out any device but the bridge;
+ * bridge-fwd drops, from the bridge, an invalid or untracked packet and
+ * a source off the subnet, and into it from any other device what is no
+ * reply.  A second call the same rules.  Laid (net_nat_bridge_laid)
+ * while each chain holds its rules: one chain emptied, not.
+ */
+static void
+test_bridge(void)
+{
+	struct seen	s;
+	int		i;
+
+	for (i = 0; i < 2; i++) {
+		tally_check(net_nat_bridge("vmnat0", 0x0A535700U,
+		    0xFFFFFF00U) == 0, "bridge: committed, call %d", i + 1);
+		memset(&s, 0, sizeof(s));
+		tally_check(rule_walk("bridge-post", &s) == 1 && s.masq &&
+		    strcmp(s.oif, "vmnat0") == 0 &&
+		    s.oif_len == (int)sizeof("vmnat0") &&
+		    s.masq_flags == NF_NAT_RANGE_PROTO_RANDOM_FULLY &&
+		    s.oifm[1].op == NFT_CMP_NEQ && s.saddr[1] == 0x0A535700U &&
+		    s.saddr_op[1] == NFT_CMP_EQ,
+		    "bridge: one masquerade, out any device but vmnat0 by its "
+		    "whole name, call %d", i + 1);
+		memset(&s, 0, sizeof(s));
+		tally_check(rule_walk("bridge-fwd", &s) == 3 && s.ct[1] &&
+		    s.mask[1] == (NF_CT_STATE_INVALID_BIT |
+		    NF_CT_STATE_UNTRACKED_BIT) && s.verdict[1] == NF_DROP &&
+		    !s.ct[2] && s.mask[2] == htonl(0xFFFFFF00U) &&
+		    s.verdict[2] == NF_DROP && s.iifm[2].op == NFT_CMP_EQ &&
+		    s.iifm[2].len == (int)sizeof("vmnat0") &&
+		    strcmp(s.iifm[2].name, "vmnat0") == 0 &&
+		    s.saddr[2] == 0x0A535700U && s.saddr_op[2] == NFT_CMP_NEQ &&
+		    s.ct[3] &&
+		    s.mask[3] == (NF_CT_STATE_BIT(IP_CT_NEW) |
+		    NF_CT_STATE_INVALID_BIT | NF_CT_STATE_UNTRACKED_BIT) &&
+		    s.verdict[3] == NF_DROP && s.iifm[1].op == NFT_CMP_EQ &&
+		    s.iifm[1].len == (int)sizeof("vmnat0") &&
+		    s.oifm[3].op == NFT_CMP_EQ && s.iifm[3].op == NFT_CMP_NEQ &&
+		    s.oifm[3].len == (int)sizeof("vmnat0") &&
+		    s.iifm[3].len == (int)sizeof("vmnat0") &&
+		    strcmp(s.oifm[3].name, "vmnat0") == 0 &&
+		    strcmp(s.iifm[1].name, "vmnat0") == 0 &&
+		    strcmp(s.iifm[3].name, "vmnat0") == 0,
+		    "bridge: forward drops invalid or untracked, a source off "
+		    "the subnet, a flow into vmnat0 from outside, call %d",
+		    i + 1);
+	}
+	tally_check(net_nat_bridge_laid() == 1,
+	    "bridge: laid, each chain's rules");
+	tally_check(chain_flush(NFPROTO_IPV4, "bridge-post") == 0 &&
+	    net_nat_bridge_laid() == 0,
+	    "bridge: bridge-post emptied, the rest there: not laid");
+	tally_check(net_nat_bridge("vmnat0", 0x0A535700U, 0xFFFFFF00U) == 0 &&
+	    net_nat_bridge_laid() == 1, "bridge: laid again, laid");
+	if (net_ip6() == 1)
+		tally_check(chain_flush(NFPROTO_IPV6, "bridge-fwd") == 0 &&
+		    net_nat_bridge_laid() == 0,
+		    "bridge: the ip6 table's bridge-fwd emptied: not laid");
+}
+
+/*
+ * The flows a source off the subnet opened into it flushed
+ * (net_nat_ct_flush_in): one from 192.0.2.2 into 10.83.87.5 goes; the
+ * guest's out to 192.0.2.2, the gateway's into the guest, and one off
+ * the subnet both ways stay.
+ */
+static void
+test_ct_flush_in(void)
+{
+	uint32_t	lan = 0xC0000202U, g = 0x0A535705U, gw = 0x0A535701U;
+	uint32_t	off = 0xC6336402U;
+
+	tally_check(ct_msg_to(IPCTNL_MSG_CT_NEW, lan, g) == 0 &&
+	    ct_msg_to(IPCTNL_MSG_CT_NEW, g, lan) == 0 &&
+	    ct_msg_to(IPCTNL_MSG_CT_NEW, gw, g) == 0 &&
+	    ct_msg_to(IPCTNL_MSG_CT_NEW, lan, off) == 0,
+	    "flush in: four entries made");
+	tally_check(net_nat_ct_flush_in(0x0A535700U, 0xFFFFFF00U) == 1,
+	    "flush in: one entry deleted");
+	tally_check(ct_msg_to(IPCTNL_MSG_CT_GET, lan, g) == -1 &&
+	    errno == ENOENT, "flush in: the one from off the subnet in, gone");
+	tally_check(ct_msg_to(IPCTNL_MSG_CT_GET, g, lan) == 0 &&
+	    ct_msg_to(IPCTNL_MSG_CT_GET, gw, g) == 0 &&
+	    ct_msg_to(IPCTNL_MSG_CT_GET, lan, off) == 0,
+	    "flush in: the guest's out, the gateway's in, one off it, kept");
+}
+
 int
 main(void)
 {
@@ -839,13 +1008,13 @@ main(void)
 	tally_check(rule_count("input") == 1,
 	    "ensure: the input chain drops client -> router");
 	memset(&s, 0, sizeof(s));
-	tally_check(rule_walk("forward", &s) == 15 && s.ct[1] && !s.ct[2] &&
+	tally_check(rule_walk("forward", &s) == 16 && s.ct[1] && !s.ct[2] &&
 	    s.mask[1] == (NF_CT_STATE_INVALID_BIT |
 	    NF_CT_STATE_UNTRACKED_BIT) &&
 	    strcmp(s.first[14], "payload") == 0 && s.verdict[7] == NFT_JUMP &&
 	    strcmp(s.chain[7], "dns-fwd") == 0 && s.verdict[8] == NFT_JUMP &&
 	    strcmp(s.chain[8], "lease") == 0,
-	    "ensure: fifteen forward rules, in the order written: invalid or "
+	    "ensure: sixteen forward rules, in the order written: invalid or "
 	    "untracked first; after the cap the jump to dns-fwd, uplink or "
 	    "none -- dom0's lease fills it too -- then to lease");
 	tally_check(s.lookup[9] == 0 && s.daddr[10] == 0x0A000000U &&
@@ -859,7 +1028,18 @@ main(void)
 	    "ranges dropped from a source not in lan");
 	tally_check(s.lookup[15] == 2 && s.lookup_flags[15] == 0 &&
 	    s.verdict[15] == NFT_JUMP && strcmp(s.chain[15], "nowan") == 0,
-	    "ensure: last, a source in nowan jumps to nowan");
+	    "ensure: then a source in nowan jumps to nowan");
+	tally_check(s.ct[16] && s.mask[16] == (NF_CT_STATE_BIT(IP_CT_NEW) |
+	    NF_CT_STATE_INVALID_BIT | NF_CT_STATE_UNTRACKED_BIT) &&
+	    s.verdict[16] == NF_DROP &&
+	    s.oifm[16].len == (int)strlen(NET_TAP_PREFIX) &&
+	    memcmp(s.oifm[16].name, NET_TAP_PREFIX, s.oifm[16].len) == 0 &&
+	    s.oifm[16].op == NFT_CMP_EQ &&
+	    s.iifm[16].len == (int)strlen(NET_TAP_PREFIX) &&
+	    memcmp(s.iifm[16].name, NET_TAP_PREFIX, s.iifm[16].len) == 0 &&
+	    s.iifm[16].op == NFT_CMP_NEQ,
+	    "ensure: last, into a port from any other device, no reply "
+	    "dropped: nothing outside opens a flow to a client");
 	tally_check(s.ct[4] && s.mask[4] == NF_CT_STATE_BIT(IP_CT_RELATED) &&
 	    s.proto[4] == IPPROTO_ICMP && s.verdict[4] == NF_DROP &&
 	    !s.dynset[4],
@@ -919,13 +1099,13 @@ main(void)
 	    "ensure: with an uplink too, postrouting only jumps to masq");
 	memset(&s, 0, sizeof(s));
 	tally_check(rule_count("input") == 1 && rule_walk("forward",
-	    &s) == 15 &&
+	    &s) == 16 &&
 	    s.ct[1] && s.proto[4] == IPPROTO_ICMP && s.dynset[5] == 2 &&
 	    s.dynset[6] == 1 &&
 	    s.verdict[7] == NFT_JUMP && strcmp(s.chain[7], "dns-fwd") == 0 &&
 	    s.verdict[8] == NFT_JUMP && strcmp(s.chain[8], "lease") == 0 &&
 	    strcmp(s.first[14], "payload") == 0,
-	    "ensure: one input; fifteen forward: after the source drops the "
+	    "ensure: one input; sixteen forward: after the source drops the "
 	    "quote's drop, the rate and the cap, then the jump to dns-fwd -- "
 	    "DNS flows counted -- and then to lease");
 	tally_check(rule_count("source") == 2,
@@ -955,6 +1135,8 @@ main(void)
 	    "ntp: a new list rewrites the chain whole");
 	test_dns();
 	test_ct_flush();
+	test_bridge();
+	test_ct_flush_in();
 
 done:
 	return (tally_done());

@@ -23,9 +23,11 @@
  * router, not a private or link-local range, and cannot spoof its source
  * -- not even from its own /30's other addresses; that an invalid packet
  * is dropped; and that nothing goes to the client block out a device
- * that is no port; that no IPv6 is forwarded from or to a client (the
- * backstop).  And what a client reaches (net_nat_reach): full the
- * LAN and the internet, lan the LAN alone, guest the internet alone.
+ * that is no port; that the internet opens no flow to a client, the
+ * uplink open too (the drop into a port from any other link); that no
+ * IPv6 is forwarded from or to a client (the backstop).  And what a
+ * client reaches (net_nat_reach): full the LAN and the internet, lan the
+ * LAN alone, guest the internet alone.
  *
  * Then the uplink closed as a router closes it (net_nat_uplink_close):
  * the internet opens nothing into the router or through it to a client,
@@ -703,12 +705,14 @@ run(int vlan)
 	/*
 	 * The uplink closed (net_nat_uplink_close), as a router closes it
 	 * before it takes an address.  The internet host routes the client
-	 * block via the router, the way a LAN host could.
+	 * block via the router, the way a LAN host could.  Open, it reaches
+	 * the router -- the close's own control -- and still no client:
+	 * net_nat_ensure's forward chain drops a flow into a port from any
+	 * other link.
 	 */
 	tally_check(route(nw_i, BLOCK, BLOCK_MASK, UP0, 1) == 0 &&
-	    reach(nw_i, UP0) == 1 && reach_from(nw_i, PEER, ADDR_A) == 1,
-	    "%s: open uplink: the internet reaches the router and a client",
-	    m);
+	    reach(nw_i, UP0) == 1 && reach_from(nw_i, PEER, ADDR_A) == 0,
+	    "%s: open uplink: the internet reaches the router, no client", m);
 	/*
 	 * An address of the block routed out a device that is no port: the
 	 * router's own datagram reaches it, nothing is forwarded to it.

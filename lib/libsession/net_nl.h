@@ -20,7 +20,8 @@
 /*
  * net_nl -- netlink messages built in a buffer and sent to the kernel,
  * no library: nftables' batches (net_nat.c), a link's state
- * (nl_link_get), its neighbours (nl_neigh_dump) and a generic family's
+ * (nl_link_get), a new bridge and an address (nl_link_bridge,
+ * nl_addr_set), a link's neighbours (nl_neigh_dump) and a generic family's
  * id (nl_genl_family).
  */
 
@@ -76,6 +77,15 @@ void	 nl_nest_end(struct nlbuf *b, size_t off);
  * refusal when there was one.
  */
 int	 nl_talk(int fd, const struct nlbuf *b, int want);
+/*
+ * A dump: the request b (NLM_F_DUMP) sent on a new socket of netlink
+ * protocol proto, and each message of the answer up to NLMSG_DONE given
+ * to fn with arg; fn returns 0, or -1 with errno to stop.  No cap on
+ * the reads but a poll of 5 s each: the kernel ends a dump.  0, or -1
+ * with errno (the kernel's refusal, fn's, ETIMEDOUT).
+ */
+int	 nl_dump(int proto, const struct nlbuf *b,
+	    int (*fn)(const struct nlmsghdr *, void *), void *arg);
 /*
  * A generic netlink family's id by name, asked on fd, a NETLINK_GENERIC
  * socket: the id, or -1.
@@ -137,6 +147,19 @@ int	 nl_link_del(int fd, const char *name);
 int	 nl_nsid(int ns);
 /* Link index up, or down, over the rtnetlink socket fd: 0, or -1. */
 int	 nl_link_up(int fd, int index, int up);
+/*
+ * A new bridge name, its MAC mac -- set, so a port's own never replaces
+ * it -- over the rtnetlink socket fd: 0, or -1 (EEXIST: one of that
+ * name there).
+ */
+int	 nl_link_bridge(int fd, const char *name,
+	    const uint8_t mac[NL_LINK_MAC]);
+/*
+ * Link index's IPv4 address addr/bits (host order), replacing that
+ * address's prefix and scope when it has it, over the rtnetlink socket
+ * fd: 0, or -1.
+ */
+int	 nl_addr_set(int fd, int index, uint32_t addr, int bits);
 /*
  * Link index's IPv4 setting conf (IPV4_DEVCONF_*, linux/ip.h, its
  * net.ipv4.conf sysctl) to value, over the rtnetlink socket fd: 0, or

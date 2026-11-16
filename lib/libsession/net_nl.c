@@ -188,6 +188,62 @@ nl_talk(int fd, const struct nlbuf *b, int want)
 	return (-1);
 }
 
+int
+nl_dump(int proto, const struct nlbuf *b,
+    int (*fn)(const struct nlmsghdr *, void *), void *arg)
+{
+	static uint8_t	 r[32768];
+	struct nlmsghdr	*h;
+	struct nlmsgerr	*e;
+	struct pollfd	 p;
+	ssize_t		 n;
+	int		 fd, len, done = 0, err = 0;
+
+	if (b->over) {
+		errno = EMSGSIZE;
+		return (-1);
+	}
+	if ((fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, proto)) == -1)
+		return (-1);
+	if (send(fd, b->buf, b->len, 0) != (ssize_t)b->len) {
+		err = errno;
+		(void)close(fd);
+		errno = err;
+		return (-1);
+	}
+	p.fd = fd;
+	p.events = POLLIN;
+	while (done == 0) {
+		if (poll(&p, 1, 5000) != 1) {
+			err = ETIMEDOUT;
+			break;
+		}
+		if ((n = recv(fd, r, sizeof(r), MSG_TRUNC)) <= 0 ||
+		    (size_t)n > sizeof(r)) {
+			err = n < 0 ? errno : EMSGSIZE;
+			break;
+		}
+		len = (int)n;
+		for (h = (struct nlmsghdr *)r; done == 0 && err == 0 &&
+		    NLMSG_OK(h, len); h = NLMSG_NEXT(h, len)) {
+			if (h->nlmsg_type == NLMSG_DONE)
+				done = 1;
+			else if (h->nlmsg_type == NLMSG_ERROR) {
+				e = NLMSG_DATA(h);
+				err = e->error != 0 ? -e->error : EPROTO;
+			} else if (fn(h, arg) != 0)
+				err = errno != 0 ? errno : EIO;
+		}
+		if (err != 0)
+			break;
+	}
+	(void)close(fd);
+	if (done == 1)
+		return (0);
+	errno = err;
+	return (-1);
+}
+
 /*
  * IFLA_STATS64's n bytes at p into l: its bytes, packets and drops, when
  * n holds tx_dropped (a later kernel's is longer, never shorter).
@@ -568,6 +624,56 @@ nl_link_up(int fd, int index, int up)
 	ifi.ifi_change = IFF_UP;
 	nl_msg(b, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK, 1, &ifi,
 	    sizeof(ifi));
+	nl_msg_end(b);
+	rv = nl_talk(fd, b, 1);
+	free(b);
+	return (rv);
+}
+
+int
+nl_link_bridge(int fd, const char *name, const uint8_t mac[NL_LINK_MAC])
+{
+	struct nlbuf		*b;
+	struct ifinfomsg	 ifi;
+	size_t			 info;
+	int			 rv;
+
+	if ((b = calloc(1, sizeof(*b))) == NULL)
+		return (-1);
+	memset(&ifi, 0, sizeof(ifi));
+	ifi.ifi_family = AF_UNSPEC;
+	nl_msg(b, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE |
+	    NLM_F_EXCL, 1, &ifi, sizeof(ifi));
+	nl_attr_str(b, IFLA_IFNAME, name);
+	nl_attr(b, IFLA_ADDRESS, mac, NL_LINK_MAC);
+	info = nl_nest(b, IFLA_LINKINFO);
+	nl_attr_str(b, IFLA_INFO_KIND, "bridge");
+	nl_nest_end(b, info);
+	nl_msg_end(b);
+	rv = nl_talk(fd, b, 1);
+	free(b);
+	return (rv);
+}
+
+int
+nl_addr_set(int fd, int index, uint32_t addr, int bits)
+{
+	struct nlbuf		*b;
+	struct ifaddrmsg	 ifa;
+	uint32_t		 a = htonl(addr);
+	int			 rv;
+
+	if ((b = calloc(1, sizeof(*b))) == NULL)
+		return (-1);
+	memset(&ifa, 0, sizeof(ifa));
+	ifa.ifa_family = AF_INET;
+	ifa.ifa_prefixlen = (uint8_t)bits;
+	ifa.ifa_scope = RT_SCOPE_UNIVERSE;
+	ifa.ifa_index = (uint32_t)index;
+	nl_msg(b, RTM_NEWADDR, NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE |
+	    NLM_F_REPLACE, 1, &ifa, sizeof(ifa));
+	nl_attr(b, IFA_LOCAL, &a, sizeof(a));
+	nl_attr(b, IFA_ADDRESS, &a, sizeof(a));
 	nl_msg_end(b);
 	rv = nl_talk(fd, b, 1);
 	free(b);
