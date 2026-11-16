@@ -302,9 +302,9 @@ uint32_t	vm_nat_pick(const struct vm_map *m, size_t n);
 /*
  * The seed's words for m's NIC on VMNAT_BR (the device whose netdev is
  * the bridge's): its MAC, its address (m's VMNAT_BR key) with the
- * subnet's bits, VMNAT_GW, and dns (host order; 0: "", none).  1; 0, no
- * such NIC and no key; -1 with why, one without the other or not well
- * formed.
+ * subnet's bits, VMNAT_GW, and VMNAT_GW again its resolver: swmtool
+ * vmnat sends its 53 on to the host's.  1; 0, no such NIC and no key;
+ * -1 with why, one without the other or not well formed.
  */
 struct vm_nat_seed {
 	char	mac[VM_MAC_STR];
@@ -312,8 +312,8 @@ struct vm_nat_seed {
 	char	gw[16];
 	char	dns[16];
 };
-int	vm_nat_seed(const struct vm_map *m, uint32_t dns,
-	    struct vm_nat_seed *s, char *why, size_t len);
+int	vm_nat_seed(const struct vm_map *m, struct vm_nat_seed *s,
+	    char *why, size_t len);
 /*
  * m's address on VMNAT_BR, a.b.c.d, as vm_nat_seed reads it, into s (n
  * bytes); with mac, only when its NIC there has that MAC.  1; 0, none:

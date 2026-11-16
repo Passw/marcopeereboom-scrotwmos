@@ -135,8 +135,8 @@ part(const char *v, const char *key, char *b, size_t n)
 }
 
 int
-vm_nat_seed(const struct vm_map *m, uint32_t dns, struct vm_nat_seed *s,
-    char *why, size_t len)
+vm_nat_seed(const struct vm_map *m, struct vm_nat_seed *s, char *why,
+    size_t len)
 {
 	struct vm_opt	*o;
 	struct in_addr	 in;
@@ -178,10 +178,7 @@ vm_nat_seed(const struct vm_map *m, uint32_t dns, struct vm_nat_seed *s,
 	(void)snprintf(s->addr, sizeof(s->addr), "%s/%d", s->gw, VMNAT_BITS);
 	in.s_addr = htonl(VMNAT_GW);
 	(void)inet_ntop(AF_INET, &in, s->gw, sizeof(s->gw));
-	if (dns != 0) {
-		in.s_addr = htonl(dns);
-		(void)inet_ntop(AF_INET, &in, s->dns, sizeof(s->dns));
-	}
+	(void)strlcpy(s->dns, s->gw, sizeof(s->dns));
 	return (1);
 }
 
@@ -193,7 +190,7 @@ vm_nat_addr(const struct vm_map *m, const uint8_t *mac, char *s, size_t n)
 	char			why[128];
 	size_t			l;
 
-	if (vm_nat_seed(m, 0, &ns, why, sizeof(why)) != 1)
+	if (vm_nat_seed(m, &ns, why, sizeof(why)) != 1)
 		return (0);
 	if (mac != NULL && (vm_mac_parse(ns.mac, b) != 0 ||
 	    memcmp(b, mac, VM_MAC_LEN) != 0))

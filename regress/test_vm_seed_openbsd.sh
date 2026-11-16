@@ -33,7 +33,8 @@
 #   bad       each field not well formed: skipped, said, nothing changed
 #   nat       the NIC on vmnat0 by its lladdr (a fake ifconfig): its
 #             hostname.if static, DHCP off, its route after DHCP's; the
-#             resolver one line ours, again; a MAC no NIC has said
+#             resolver one line ours, again, the NIC's resolvd line
+#             dropped and another NIC's kept; a MAC no NIC has said
 #   no seed   no 2880-sector sd with no DUID: nothing, exit 0
 #   grow      grow in a sandbox: nothing run, exit 0
 #
@@ -226,14 +227,17 @@ cmp -s "$R/etc/hostname.vio1" "$W/hn.want" &&
     pass "nat: vio1's hostname.if static, 0640; vio0's left" ||
     fail "nat: hostname.vio1" "$(cat "$R/etc/hostname.vio1" "$W/err")"
 seed nat_mac 52:54:00:aa:bb:02 nat_addr 10.83.87.6/24 nat_gw 10.83.87.1 \
-    nat_dns 192.168.7.1
+    nat_dns 10.83.87.1
+# vio1's old lease's line, as the image build's user net leaves one.
+printf 'nameserver 10.0.2.3 # resolvd: vio1\n' >> "$R/etc/resolv.conf"
 run
 [ "$(grep -c '# swmseed$' "$R/etc/resolv.conf")" = 1 ] &&
-    grep -qx 'nameserver 192.168.7.1 # swmseed' "$R/etc/resolv.conf" &&
+    grep -qx 'nameserver 10.83.87.1 # swmseed' "$R/etc/resolv.conf" &&
+    ! grep -q '# resolvd: vio1$' "$R/etc/resolv.conf" &&
     grep -qx 'lookup file bind' "$R/etc/resolv.conf" &&
     grep -q '# resolvd: vio0$' "$R/etc/resolv.conf" &&
     grep -qx 'inet 10.83.87.6/24' "$R/etc/hostname.vio1" &&
-    pass "nat: again, one resolver line ours, the others kept" ||
+    pass "nat: again, one line ours; vio1's resolvd line gone, vio0's kept" ||
     fail "nat: resolv.conf" "$(cat "$R/etc/resolv.conf")"
 seed nat_mac 52:54:00:aa:bb:09 nat_addr 10.83.87.5/24 nat_gw 10.83.87.1
 run

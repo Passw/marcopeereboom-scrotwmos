@@ -23,7 +23,7 @@
 # another (oh0 here, 192.0.2.1/24; oo0 there, 192.0.2.2/24), and a
 # session client's on a port (swmt0 here, 100.64.0.5/30; cc0 there,
 # 100.64.0.6/30), the session NAT's rules laid by nat_ensure.  The
-# host's network and ruleset are not touched.
+# host's network, ruleset and /etc are not touched.
 #
 #   made      swmtool vmnat, the service's, laid and watching: vmnat0 a
 #	      bridge, its MAC 02:00:0a:53:57:01, 10.83.87.1/24, up; IPv6
@@ -41,6 +41,16 @@
 #	      the session's rules are not there (its count, one way);
 #	      with them, none; nor the LAN host's,
 #	      routing the client block via the host
+#   dns       the host's resolv.conf the test's (an overlay on /etc): a
+#	      guest's query to the gateway's 53 answered by the host's
+#	      resolver, dns_serve on 192.0.2.2 in O, said at the start,
+#	      and one over TCP; resolv.conf replaced by rename, said, the
+#	      next query 192.0.2.3's; the LAN host's query to the
+#	      gateway the host's own dns_serve's there, sent on to none;
+#	      a link to a loopback stub alone, "no DNS" said, the guest's
+#	      query dropped, the host's own on the gateway not reached;
+#	      the stub written again, the same, then the link's target
+#	      replaced: the resolver back, "no DNS" said once
 #   healed    the watch stopped, the table swm-nat gone (nat_ensure -d, a
 #	      flush with no nft): the guest cut off, the LAN host and IPv6
 #	      through, the LAN host's requests into the client (so
@@ -48,7 +58,7 @@
 #	      the guest answered; the watch on: the rules laid again and
 #	      said, one line (none before), that ping's flow flushed and
 #	      its next request dropped, the guest out, the LAN-in, spoof
-#	      and IPv6 drops back
+#	      and IPv6 drops back, the guest's query answered again
 #
 # The watch runs in a PID namespace of its own (unshare --kill-child):
 # the test gone, it is.  Each wait blocks on the write it waits for
@@ -123,6 +133,41 @@ if [ "${2:-}" = inner ]; then
 		gone
 		exit 0
 	}
+	# ask KEY PID [dnstcp]: one A query from PID's namespace to the
+	# gateway's 53, UDP, or TCP with dnstcp (netprobe, the gateway its
+	# resolv.conf's in a mount namespace of its own); KEY=yes when
+	# answered.
+	ask() {
+		at "$2" unshare --mount sh -c 'mount --bind "$1" \
+		    /etc/resolv.conf && exec "$2" q "$3" probe.test' sh \
+		    "$W/gw.resolv" "$B/netprobe" "${3:-dns}" > "$W/ask.out" 2>&1
+		grep -q 'DNS[A-Z]*-OK' "$W/ask.out" && echo "$1=yes" >> "$W/res"
+	}
+	# queries KEY: KEY_Q=<the queries each dns_serve took so far>, .2's,
+	# .3's and the gateway's.
+	queries() {
+		_a=$(grep -c ' type 1$' "$W/dns2.out")
+		_b=$(grep -c ' type 1$' "$W/dns3.out")
+		_c=$(grep -c ' type 1$' "$W/dnsgw.out")
+		echo "$1_Q='$_a $_b $_c'" >> "$W/res"
+	}
+	# nth ERE N: the Nth line of the watch's to match ERE, 10 s at most.
+	nth() {
+		waitfor "$W/vmnat.out" 10 "/$1/ && ++c == $2 { f = 1; exit }
+		    END { exit !f }"
+	}
+
+	# The host's resolv.conf the test's, on an overlay of /etc: its
+	# resolver O's dns_serve on 192.0.2.2.  None of the host's touched.
+	if ! { mkdir -p "$W/etc.up" "$W/etc.work" &&
+	    mount --make-rprivate / &&
+	    mount -t overlay -o lowerdir=/etc,upperdir="$W/etc.up" \
+	    -o workdir="$W/etc.work" overlay /etc; }; then
+		echo "ETC=no" > "$W/res"
+		exit 0
+	fi
+	rm -f /etc/resolv.conf
+	echo "nameserver 192.0.2.2" > /etc/resolv.conf
 
 	# The service's swmtool vmnat: it lays, says so, then watches.  In
 	# a PID namespace of its own, its unshare's ($U) child: unshare
@@ -212,6 +257,62 @@ if [ "${2:-}" = inner ]; then
 	echo "LANROUTE=$?" >> "$W/res"
 	probe LANCLIENT "$O"
 
+	# dns: the guests' resolver, their gateway's 53 sent on to the
+	# host's (O's dns_serve on .2 and .3), a dns_serve of the host's own
+	# on the gateway to show a query not sent on.  Each change of
+	# resolv.conf waited on by its line, the Nth.
+	at "$O" ip addr add 192.0.2.3/24 dev oo0
+	at "$O" "$B/dns_serve" 192.0.2.2 198.51.100.2 170 > "$W/dns2.out" \
+	    2>&1 &
+	PIDS="$PIDS $!"
+	at "$O" "$B/dns_serve" 192.0.2.3 198.51.100.3 170 > "$W/dns3.out" \
+	    2>&1 &
+	PIDS="$PIDS $!"
+	"$B/dns_serve" 10.83.87.1 198.51.100.1 170 > "$W/dnsgw.out" 2>&1 &
+	PIDS="$PIDS $!"
+	for _f in dns2 dns3 dnsgw; do
+		waitline "$W/$_f.out" 10 "up on" || setup_no
+	done
+	echo "nameserver 10.83.87.1" > "$W/gw.resolv"
+	said DNS_SAID 'grep -q "guests. resolver 192\.0\.2\.2, the host" \
+	    "$W/vmnat.out"'
+	ask DNS "$G"
+	queries DNS
+	# tcp: a query over TCP through the same DNAT, the resolver's.
+	ask TCP "$G" dnstcp
+	_a=$(grep -c ' type 1 tcp$' "$W/dns2.out")
+	_b=$(grep -c ' type 1 tcp$' "$W/dnsgw.out")
+	echo "TCP_Q='$_a $_b'" >> "$W/res"
+	# moved: resolv.conf replaced by rename, the next query the new one's.
+	echo "nameserver 192.0.2.3" > /etc/resolv.conf.new &&
+	    mv /etc/resolv.conf.new /etc/resolv.conf
+	said MOVED_SAID 'nth "guests. resolver 192\\.0\\.2\\.3" 1'
+	ask MOVED "$G"
+	queries MOVED
+	# lan: the LAN host's query to the gateway, not the vmnat0 subnet's:
+	# the host's own dns_serve's, never sent on.
+	ask LAN "$O"
+	queries LAN
+	# stub: a link to a loopback stub alone: no DNS, said; a query to the
+	# gateway dropped, not the host's own dns_serve's.
+	mkdir -p "$W/stub"
+	echo "nameserver 127.0.0.53" > "$W/stub/resolv.conf"
+	ln -s "$W/stub/resolv.conf" /etc/resolv.conf.new &&
+	    mv -T /etc/resolv.conf.new /etc/resolv.conf
+	said STUB_SAID 'nth "no DNS: the host has no resolver a guest can use" 1'
+	ask STUB "$G"
+	queries STUB
+	# follow: the stub written again, still none; then the link's target
+	# replaced by rename in its own directory: the resolver back, the
+	# "no DNS" line said once.
+	printf '# again\nnameserver 127.0.0.53\n' > "$W/stub/resolv.conf"
+	echo "nameserver 192.0.2.2" > "$W/stub/resolv.conf.new" &&
+	    mv "$W/stub/resolv.conf.new" "$W/stub/resolv.conf"
+	said FOLLOW_SAID 'nth "guests. resolver 192\\.0\\.2\\.2" 2'
+	echo "NODNS=$(grep -c 'no DNS' "$W/vmnat.out")" >> "$W/res"
+	ask FOLLOW "$G"
+	queries FOLLOW
+
 	# healed: the watch stopped, the table swm-nat gone (nat_ensure -d,
 	# a flush with no nft); then the watch on again: it lays the rules
 	# again, says so once, flushes the flow the LAN host opened in
@@ -247,17 +348,22 @@ if [ "${2:-}" = inner ]; then
 	said IN_HEALED 'reach "$O" 10.83.87.5'
 	said SPOOF_HEALED 'reach "$G" 192.0.2.2 -I 10.9.9.9'
 	said V6_HEALED 'reach "$G" fd00:2::2 -6'
+	ask DNS_HEALED "$G"
+	queries DNS_HEALED
 	echo "LAID1=$(grep -c 'laid again' "$W/vmnat.out")" >> "$W/res"
 	gone
 	exit 0
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=20
+PLAN=27
 
 [ "$(id -u)" = 0 ] || skip "not root"
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 [ -x "$B/nat_ensure" ] || skip "no nat_ensure (make -C regress)"
+for _h in dns_serve netprobe; do
+	[ -x "$B/$_h" ] || skip "no $_h (make -C regress)"
+done
 for _c in ip unshare nsenter ping pgrep; do
 	command -v "$_c" > /dev/null 2>&1 || skip "no $_c"
 done
@@ -267,6 +373,7 @@ trap 'rm -rf "${W:?}"' EXIT
 timeout 180 unshare --net --mount --fork sh "$0" "$B" inner "$W"
 [ -r "$W/res" ] || skip "the namespaces did not run"
 . "$W/res"
+[ "${ETC:-}" = no ] && skip "no overlay on /etc"
 
 _f=${FLAGS:-0x0}
 if [ "${RUN:-}" = 0 ] && [ "${BRIDGE:-}" = yes ] &&
@@ -316,6 +423,33 @@ grep -q '^SETUP=no' "$W/res" && skip "no veth across the namespaces"
     [ "${LANCLIENT:-}" = 0 ] &&
     pass "client: a LAN host routing the block via the host, none in" ||
     fail "client: route ${LANROUTE:-?}, ${LANCLIENT:-?} LAN requests in"
+[ "${DNS_SAID:-}" = yes ] && [ "${DNS:-}" = yes ] &&
+    [ "${DNS_Q:-}" = "1 0 0" ] &&
+    pass "dns: the guest asks its gateway, the host's resolver answers; said" ||
+    fail "dns: said ${DNS_SAID:-no}, answered ${DNS:-no}, queries ${DNS_Q:-?}" \
+    "$(cat "$W/vmnat.out" "$W/ask.out")"
+[ "${TCP:-}" = yes ] && [ "${TCP_Q:-}" = "1 0" ] &&
+    pass "dns: a query over TCP through the same DNAT, the resolver's" ||
+    fail "dns: tcp: answered ${TCP:-no}, queries ${TCP_Q:-?}" \
+    "$(cat "$W/ask.out")"
+[ "${MOVED_SAID:-}" = yes ] && [ "${MOVED:-}" = yes ] &&
+    [ "${MOVED_Q:-}" = "1 1 0" ] &&
+    pass "dns: resolv.conf replaced by rename: said, the next query the new one's" ||
+    fail "dns: moved: said ${MOVED_SAID:-no}, answered ${MOVED:-no}, queries ${MOVED_Q:-?}" \
+    "$(cat "$W/vmnat.out")"
+[ "${LAN:-}" = yes ] && [ "${LAN_Q:-}" = "1 1 1" ] &&
+    pass "dns: the LAN host's query to the gateway the host's own, sent on to none" ||
+    fail "dns: lan: answered ${LAN:-no}, queries ${LAN_Q:-?}"
+[ "${STUB_SAID:-}" = yes ] && [ "${STUB:-}" != yes ] &&
+    [ "${STUB_Q:-}" = "1 1 1" ] &&
+    pass "dns: a loopback stub alone: no DNS, said; the guest's query dropped" ||
+    fail "dns: stub: said ${STUB_SAID:-no}, answered ${STUB:-no}, queries ${STUB_Q:-?}" \
+    "$(cat "$W/vmnat.out")"
+[ "${FOLLOW_SAID:-}" = yes ] && [ "${NODNS:-}" = 1 ] &&
+    [ "${FOLLOW:-}" = yes ] && [ "${FOLLOW_Q:-}" = "2 1 1" ] &&
+    pass "dns: the link's target replaced: its resolver answers; no DNS said once" ||
+    fail "dns: follow: said ${FOLLOW_SAID:-no}, no DNS ${NODNS:-?} times, answered ${FOLLOW:-no}, queries ${FOLLOW_Q:-?}" \
+    "$(cat "$W/vmnat.out")"
 [ "${FLUSH:-}" = 0 ] && [ "${FLUSHED:-}" != yes ] &&
     pass "healed: the table gone, the guest cut off" ||
     fail "healed: table ${FLUSH:-?}, yet a reply" "$(cat "$W/flush.out")"
@@ -336,6 +470,9 @@ grep -q '^SETUP=no' "$W/res" && skip "no veth across the namespaces"
     [ "${SPOOF_HEALED:-}" != yes ] && [ "${V6_HEALED:-}" != yes ] &&
     pass "healed: the LAN-in, spoof and IPv6 drops back" ||
     fail "healed: in ${IN_HEALED:-no}, spoof ${SPOOF_HEALED:-no}, v6 ${V6_HEALED:-no}"
+[ "${DNS_HEALED:-}" = yes ] && [ "${DNS_HEALED_Q:-}" = "3 1 1" ] &&
+    pass "healed: the DNS rule laid again, the guest's query answered" ||
+    fail "healed: dns: answered ${DNS_HEALED:-no}, queries ${DNS_HEALED_Q:-?}"
 [ "${LAID0:-}" = 0 ] && [ "${LAID1:-}" = 1 ] &&
     pass "healed: no 'laid again' line before the heal, one after" ||
     fail "healed: ${LAID0:-?} lines before, ${LAID1:-?} after" \

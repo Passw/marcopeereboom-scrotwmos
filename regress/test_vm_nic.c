@@ -20,8 +20,8 @@
  * lan0's first; the address on vmnat0 picked from every VM's YAML as
  * read (a quoted value too), past the highest, then the lowest free,
  * none when .2 to .191 are taken (the rest podman's); the seed's words
- * for the NIC on vmnat0, and the refusals; the VMNAT_BR key the tool's,
- * no word of qemu's.
+ * for the NIC on vmnat0, its resolver the gateway, and the refusals; the
+ * VMNAT_BR key the tool's, no word of qemu's.
  */
 
 #include "installer/vm.h"
@@ -111,14 +111,13 @@ main(void)
 	free(y);
 
 	/* The seed's words: the NIC on vmnat0's MAC, not lan0's. */
-	tally_check(vm_nat_seed(&m, 0xC0A80101U, &s, why, sizeof(why)) == 1 &&
+	tally_check(vm_nat_seed(&m, &s, why, sizeof(why)) == 1 &&
 	    strcmp(s.mac, "52:54:00:00:00:02") == 0 &&
 	    strcmp(s.addr, "10.83.87.2/24") == 0 &&
-	    strcmp(s.gw, "10.83.87.1") == 0 &&
-	    strcmp(s.dns, "192.168.1.1") == 0,
-	    "seed: vmnat0's MAC, its address/24, the gateway, the resolver");
-	tally_check(vm_nat_seed(&m, 0, &s, why, sizeof(why)) == 1 &&
-	    s.dns[0] == '\0', "seed: no resolver, none");
+	    strcmp(s.gw, "10.83.87.1") == 0,
+	    "seed: vmnat0's MAC, its address/24, the gateway");
+	tally_check(strcmp(s.dns, "10.83.87.1") == 0,
+	    "seed: the resolver the gateway, never the host's");
 
 	/* list's address on vmnat0: any NIC's, or its MAC's alone. */
 	ip[0] = '\0';
@@ -143,32 +142,32 @@ main(void)
 	y = yaml_of(&m);
 	tally_check(rc == 0 && y != NULL && strcmp(y, "netdev: user,id=n0\n"
 	    "device: virtio-net-pci,netdev=n0,mac=52:54:00:00:00:03\n") == 0 &&
-	    vm_nat_seed(&m, 0, &s, why, sizeof(why)) == 0 && s.mac[0] == '\0',
+	    vm_nat_seed(&m, &s, why, sizeof(why)) == 0 && s.mac[0] == '\0',
 	    "yaml: user net, n0; seed: no vmnat0 words");
 	free(y);
 	vm_map_free(&m);
 	rc = vm_nic_add(&m, 0, "lan0", "52:54:00:00:00:04");
-	tally_check(rc == 0 && vm_nat_seed(&m, 0, &s, why, sizeof(why)) == 0,
+	tally_check(rc == 0 && vm_nat_seed(&m, &s, why, sizeof(why)) == 0,
 	    "seed: lan0 alone, no vmnat0 words");
 	vm_map_free(&m);
 
 	/* Refused: a NIC with no address, an address with no NIC, one off. */
 	(void)vm_nic_add(&m, 0, VMNAT_BR, "52:54:00:00:00:05");
-	tally_check(vm_nat_seed(&m, 0, &s, why, sizeof(why)) == -1 &&
+	tally_check(vm_nat_seed(&m, &s, why, sizeof(why)) == -1 &&
 	    strstr(why, "no address") != NULL, "seed: a NIC, no address: %s",
 	    why);
 	(void)vm_map_add(&m, VMNAT_BR, "10.83.88.5");
-	tally_check(vm_nat_seed(&m, 0, &s, why, sizeof(why)) == -1 &&
+	tally_check(vm_nat_seed(&m, &s, why, sizeof(why)) == -1 &&
 	    strstr(why, "not an address") != NULL,
 	    "seed: an address off the subnet: %s", why);
 	vm_map_del(&m, VMNAT_BR);
 	(void)vm_map_add(&m, VMNAT_BR, "10.83.87.1");
-	tally_check(vm_nat_seed(&m, 0, &s, why, sizeof(why)) == -1,
+	tally_check(vm_nat_seed(&m, &s, why, sizeof(why)) == -1,
 	    "seed: the gateway's address refused");
 	vm_map_free(&m);
 	(void)vm_nic_add(&m, 0, "lan0", "52:54:00:00:00:06");
 	(void)vm_map_add(&m, VMNAT_BR, "10.83.87.7");
-	tally_check(vm_nat_seed(&m, 0, &s, why, sizeof(why)) == -1 &&
+	tally_check(vm_nat_seed(&m, &s, why, sizeof(why)) == -1 &&
 	    strstr(why, "no NIC") != NULL, "seed: an address, no NIC: %s",
 	    why);
 	vm_map_free(&m);

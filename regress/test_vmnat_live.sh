@@ -50,8 +50,11 @@
 #	      (vga_text, QMP), no ssh tried
 #   address   its address on its NIC, the seed's, /24
 #   route     its default route via 10.83.87.1
-#   resolver  the seed's, the host's resolv.conf's 192.0.2.53: in the
-#	      guest's resolv.conf, or a link's in systemd-resolved's
+#   resolver  the seed's, the gateway 10.83.87.1: in the guest's
+#	      resolv.conf, or a link's in systemd-resolved's
+#   name      a name looked up in the guest, through the gateway: vmnat
+#	      sends 53 on to the host's resolv.conf's 192.0.2.53, a
+#	      dns_serve on O, which answers 198.51.100.53
 #   peers     it reaches the other two guests
 #   out       it reaches O, which has no route back: masqueraded
 #	      (ping, or on Void, base-minimal, ssh's connect: refused or
@@ -138,6 +141,10 @@ if [ "${2:-}" = inner ]; then
 	    cat /proc/net/route; } 2>&1'
 	RESOLV_CMD='cat /etc/resolv.conf
 	    ! command -v resolvectl > /dev/null 2>&1 || resolvectl dns'
+	# A name's A record, by the guest's own resolver: glibc's getent,
+	# or OpenBSD's getent hosts or host.
+	NAME_CMD='getent ahostsv4 probe.test || getent hosts probe.test ||
+	    host -t A probe.test'
 	# reach_cmd ADDR: a guest's command that ADDR answers.
 	reach_cmd() {
 		echo "if command -v ping > /dev/null 2>&1; then
@@ -175,12 +182,14 @@ if [ "${2:-}" = inner ]; then
 			if (b == "" || $7 + 0 < bm) { b = g; bm = $7 + 0 } }
 		END { exit b != gw }' "$1"
 	}
-	# resolv_ok FILE: the resolver 192.0.2.53, resolv.conf's, or with
-	# systemd-resolved's stub there, a link's (resolvectl dns).
+	# resolv_ok FILE: the resolver the gateway 10.83.87.1 alone,
+	# resolv.conf's, or with systemd-resolved's stub there, a link's
+	# (resolvectl dns).
 	resolv_ok() {
-		grep -q "^nameserver 192\.0\.2\.53" "$1" ||
+		awk '/^nameserver/ { n++; if ($2 != "10.83.87.1") x = 1 }
+		    END { exit !(n && !x) }' "$1" ||
 		    { grep -q "^nameserver 127\.0\.0\.53" "$1" &&
-		    grep -q "^Link .*192\.0\.2\.53" "$1"; }
+		    grep -q "^Link .*10\.83\.87\.1\( \|$\)" "$1"; }
 	}
 	# opt NAME KEY: the VM's YAML's one value of KEY.
 	opt() {
@@ -237,6 +246,11 @@ if [ "${2:-}" = inner ]; then
 	O=$P PIDS="$PIDS $P"
 	ip addr add 192.0.2.1/24 dev oh0
 	at "$O" ip addr add 192.0.2.2/24 dev oo0
+	# The host's resolver, 192.0.2.53, on O.
+	at "$O" ip addr add 192.0.2.53/24 dev oo0
+	at "$O" "$B/dns_serve" 192.0.2.53 198.51.100.53 7200 > "$W/dns.log" \
+	    2>&1 &
+	PIDS="$PIDS $!"
 	ip link add lan0 type bridge && ip link set lan0 up
 	peer dh0 dd0 || { echo "SETUP=no" >> "$R"; exit 0; }
 	D=$P PIDS="$PIDS $P"
@@ -314,6 +328,9 @@ if [ "${2:-}" = inner ]; then
 		    echo "ROUTE_$_n=yes" >> "$R"
 		gp "$_n" resolv "$RESOLV_CMD"
 		resolv_ok "$W/$_n.resolv" && echo "RESOLV_$_n=yes" >> "$R"
+		gp "$_n" name "$NAME_CMD"
+		grep -q "198\.51\.100\.53" "$W/$_n.name" &&
+		    echo "NAME_$_n=yes" >> "$R"
 		_ok=yes
 		: > "$W/$_n.peers"
 		for _m in $GUESTS; do
@@ -370,7 +387,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=30
+PLAN=33
 
 [ "${SWM_VM_IMAGE_LIVE:-0}" = 1 ] || skip "SWM_VM_IMAGE_LIVE unset"
 [ "$(id -u)" = 0 ] || skip "not root"
@@ -381,7 +398,7 @@ for _c in qemu-system-x86_64 qemu-img ssh ssh-keygen unshare nsenter ip \
 done
 [ -u "$HELPER" ] || skip "no setuid $HELPER"
 [ -x "$SWMTOOL" ] || skip "no swmtool (make swmtool)"
-for _h in nat_ensure dhcp_serve vga_text; do
+for _h in nat_ensure dhcp_serve dns_serve vga_text; do
 	[ -x "$B/$_h" ] || skip "no $_h (make -C regress)"
 done
 
@@ -472,8 +489,12 @@ for _n in v f o; do
 	[ "$_x" = yes ] && pass "$_os: its default route via 10.83.87.1" ||
 	    fail "$_os: route" "$(cat "$W/$_n.route" 2>/dev/null)"
 	eval "_x=\${RESOLV_$_n:-}"
-	[ "$_x" = yes ] && pass "$_os: its resolver, the host's 192.0.2.53" ||
+	[ "$_x" = yes ] && pass "$_os: its resolver, the gateway 10.83.87.1" ||
 	    fail "$_os: resolver" "$(cat "$W/$_n.resolv" 2>/dev/null)"
+	eval "_x=\${NAME_$_n:-}"
+	[ "$_x" = yes ] &&
+	    pass "$_os: a name through the gateway, the host's resolver's answer" ||
+	    fail "$_os: name" "$(cat "$W/$_n.name" "$W/dns.log" 2>/dev/null)"
 	eval "_x=\${PEERS_$_n:-}"
 	[ "$_x" = yes ] && pass "$_os: it reaches the other two guests" ||
 	    fail "$_os: peers ${_x:-not run}" \

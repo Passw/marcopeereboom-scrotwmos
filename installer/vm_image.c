@@ -63,8 +63,6 @@
 #include "installer/install.h"
 #include "lib/libcompat/humanize_number.h"
 #include "lib/libdigest/sha256.h"
-#include "lib/libsession/net_dhcp.h"
-#include "lib/libsession/net_dns.h"
 
 #include <sys/file.h>		/* flock */
 #include <sys/random.h>
@@ -667,34 +665,12 @@ seed_file(const char *dir, const char *name, const char *b, size_t n)
 	return (0);
 }
 
-/*
- * The seed's files; the nat_ ones only for a NIC on VMNAT_BR
- * (vm_nat_seed), nat_dns only with a resolver.
- */
+/* The seed's files; the nat_ ones only for a NIC on VMNAT_BR (vm_nat_seed). */
 static const char *const	seed_names[] = {
 	"hostname", "user", "authorized_keys", "update", "id", "passhash",
 	"nat_mac", "nat_addr", "nat_gw", "nat_dns"
 };
 #define NSEED	(sizeof(seed_names) / sizeof(seed_names[0]))
-
-/*
- * The host's resolver for a guest on VMNAT_BR: its resolv.conf's first
- * IPv4 server net_dns_pick takes (a byol monitor's pick for its nat
- * clients, read once here: the guest's is static).  Host order; 0, none.
- */
-static uint32_t
-host_dns(void)
-{
-	struct net_dhcp_lease	l;
-	uint32_t		refused;
-	int			root, r;
-
-	if ((root = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC)) < 0)
-		return (0);
-	r = net_dns_host(root, &l);
-	(void)close(root);
-	return (r == 0 ? net_dns_pick(0, &l, &refused) : 0);
-}
 
 /*
  * name's seed, VM_DIR/<name>.seed.img, m its YAML, w its user and key
@@ -719,13 +695,10 @@ seed_write(const char *name, const struct vm_map *m, const struct who *w,
 	mode_t			 um;
 	int			 nat, ok, rc = -1;
 
-	if ((nat = vm_nat_seed(m, host_dns(), &ns, why, sizeof(why))) < 0) {
+	if ((nat = vm_nat_seed(m, &ns, why, sizeof(why))) < 0) {
 		warnx("%s: %s", name, why);
 		return (-1);
 	}
-	if (nat && ns.dns[0] == '\0')
-		warnx("%s: no resolver in /etc/resolv.conf: none seeded",
-		    name);
 	if (pass_hash(pass, hash, sizeof(hash)) != 0)
 		return (-1);
 	if (getrandom(rnd, sizeof(rnd), 0) != (ssize_t)sizeof(rnd)) {
@@ -743,7 +716,7 @@ seed_write(const char *name, const struct vm_map *m, const struct who *w,
 	v[6] = nat ? ns.mac : NULL;
 	v[7] = nat ? ns.addr : NULL;
 	v[8] = nat ? ns.gw : NULL;
-	v[9] = nat && ns.dns[0] != '\0' ? ns.dns : NULL;
+	v[9] = nat ? ns.dns : NULL;
 	for (i = 0; i < NSEED; i++)
 		n[i] = i == 2 ? w->klen : v[i] != NULL ? strlen(v[i]) : 0;
 	(void)snprintf(dir, sizeof(dir), VM_DIR "/.%s.seed.XXXXXX", name);

@@ -32,7 +32,8 @@
  *	ssh, root's key the build's: the seed's script (/etc/rc.local's
  *	each boot; its grow /etc/rc.securelevel's), sshd keys alone,
  *	installurl the CDN; then root's key, this boot's host and IKE
- *	keys and its random seed taken out, a halt.
+ *	keys, its random seed and the build's resolver (resolvd's lines)
+ *	taken out, a halt.
  *	vm_image_seal lays <dir>/openbsd-8.0.qcow2 with .sha256, .log
  *	(the console, both boots) and .yaml.
  */
@@ -96,6 +97,12 @@ static const char	prep_tail[] =
 	"printf 'PasswordAuthentication no\\nKbdInteractiveAuthentication "
 	    "no\\n' >> /etc/ssh/sshd_config\n"
 	"echo https://cdn.openbsd.org/pub/OpenBSD > /etc/installurl\n"
+	"# the build's user net's resolver, resolvd's: no guest's; resolvd\n"
+	"# stopped first, so it writes it back no more this boot\n"
+	"rcctl stop resolvd >/dev/null 2>&1 || :\n"
+	"{ grep -v '# resolvd: ' /etc/resolv.conf || :; } > "
+	    "/etc/resolv.conf.new\n"
+	"mv -f /etc/resolv.conf.new /etc/resolv.conf\n"
 	"# this boot's: root's key, the host's keys, IKE's, the boot's seed\n"
 	"rm -f /root/.ssh/authorized_keys /etc/ssh/ssh_host_* "
 	    "/etc/random.seed /etc/iked/private/local.key /etc/iked/local.pub "

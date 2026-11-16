@@ -18,11 +18,12 @@
  * netprobe — network truth probe, run INSIDE a session container.
  *
  * Static binary so it works on any distro root.  DNS is a raw UDP
- * query against the first resolv.conf nameserver — deliberately no
- * getaddrinfo: static glibc NSS would dlopen the rootfs's libnss and
- * the probe would measure glibc compatibility, not the network.
+ * query (dnstcp: TCP) against the first resolv.conf nameserver —
+ * deliberately no getaddrinfo: static glibc NSS would dlopen the
+ * rootfs's libnss and the probe would measure glibc compatibility, not
+ * the network.
  *
- * Usage: netprobe <tag> dns <name>
+ * Usage: netprobe <tag> dns|dnstcp <name>
  *        netprobe <tag> tcp <ipv4> <port>
  *        netprobe <tag> self
  *        netprobe <tag> mounts
@@ -35,6 +36,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 
 #include <errno.h>
 #include <poll.h>
@@ -82,18 +84,21 @@ resolv_nameserver(struct in_addr *out)
 }
 
 /*
- * Minimal DNS A query: header + QNAME + QTYPE/QCLASS.  Success is a
- * response with our id, RCODE 0, and at least one answer.
+ * Minimal DNS A query: header + QNAME + QTYPE/QCLASS, over UDP, or over
+ * TCP (tcp: a 2-byte length before each message).  Success is a response
+ * with our id, RCODE 0, and at least one answer.
  */
 static int
-probe_dns(const char *name)
+probe_dns(const char *name, int tcp)
 {
+	struct timeval		 tv = { PROBE_TIMEOUT_MS / 1000, 0 };
 	struct sockaddr_in	 sin;
 	struct pollfd		 pfd;
 	struct in_addr		 ns;
 	uint8_t			 pkt[512], resp[512];
 	const char		*label, *dot;
 	size_t			 off, len;
+	uint8_t			 lp[2];
 	ssize_t			 n;
 	int			 fd, rcode, ancount;
 
@@ -126,9 +131,11 @@ probe_dns(const char *name)
 	pkt[off++] = 0;
 	pkt[off++] = 1;			/* QCLASS IN */
 
-	fd = socket(AF_INET, SOCK_DGRAM, 0);
+	fd = socket(AF_INET, tcp ? SOCK_STREAM : SOCK_DGRAM, 0);
 	if (fd == -1)
 		return (0);
+	(void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+	(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
 	memset(&sin, 0, sizeof(sin));
 	sin.sin_family = AF_INET;
@@ -144,20 +151,29 @@ probe_dns(const char *name)
 		close(fd);
 		return (0);
 	}
-	if (send(fd, pkt, off, 0) == -1) {
+	lp[0] = (uint8_t)(off >> 8);
+	lp[1] = (uint8_t)(off & 0xff);
+	if ((tcp && send(fd, lp, sizeof(lp), 0) != (ssize_t)sizeof(lp)) ||
+	    send(fd, pkt, off, 0) == -1) {
 		close(fd);
 		return (0);
 	}
-
 	pfd.fd = fd;
 	pfd.events = POLLIN;
 	pfd.revents = 0;
-	if (poll(&pfd, 1, PROBE_TIMEOUT_MS) != 1) {
-		close(fd);
-		return (0);
-	}
-
-	n = recv(fd, resp, sizeof(resp), 0);
+	if (tcp) {
+		/* Its length, then that many bytes; SO_RCVTIMEO bounds each. */
+		if (recv(fd, lp, sizeof(lp), MSG_WAITALL) !=
+		    (ssize_t)sizeof(lp) ||
+		    (size_t)(lp[0] << 8 | lp[1]) > sizeof(resp))
+			n = -1;
+		else
+			n = recv(fd, resp, (size_t)(lp[0] << 8 | lp[1]),
+			    MSG_WAITALL);
+	} else if (poll(&pfd, 1, PROBE_TIMEOUT_MS) == 1)
+		n = recv(fd, resp, sizeof(resp), 0);
+	else
+		n = -1;
 	close(fd);
 	if (n < 12)
 		return (0);
@@ -297,7 +313,7 @@ probe_mounts(void)
 static void
 usage(void)
 {
-	fprintf(stderr, "usage: netprobe <tag> dns <name> | "
+	fprintf(stderr, "usage: netprobe <tag> dns|dnstcp <name> | "
 	    "tcp <ipv4> <port> | self | mounts\n");
 	exit(1);
 }
@@ -310,7 +326,9 @@ main(int argc, char **argv)
 	tag = argv[1];
 
 	if (strcmp(argv[2], "dns") == 0 && argc == 4)
-		verdict("DNS", probe_dns(argv[3]));
+		verdict("DNS", probe_dns(argv[3], 0));
+	else if (strcmp(argv[2], "dnstcp") == 0 && argc == 4)
+		verdict("DNSTCP", probe_dns(argv[3], 1));
 	else if (strcmp(argv[2], "tcp") == 0 && argc == 5)
 		verdict("TCP", probe_tcp(argv[3], argv[4]));
 	else if (strcmp(argv[2], "self") == 0 && argc == 3)

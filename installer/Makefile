@@ -73,9 +73,9 @@ PROGDIR = $(patsubst %/,%,$(dir $(PROG)))
 # kickstart and pieces vm_recipe.c, vm_image_fedora/'s files baked in.
 # lan0_link.c is swmtool lan0-link, byol's lan0 after its NIC's carrier,
 # over net_nl.c's rtnetlink; vmnat.c is swmtool vmnat, byol's NAT bridge
-# for its VMs, over net_nl.c, net_nat.c's nftables and net_tap.c's sysctls;
-# vm_nic.c a VM's NICs and its address on that bridge, its resolver the
-# host's (net_dns.c).  The closefrom and timingsafe_bcmp shims are
+# for its VMs, over net_nl.c, net_nat.c's nftables and net_tap.c's sysctls,
+# its guests' resolver the host's (net_dns.c); vm_nic.c a VM's NICs and
+# its address on that bridge.  The closefrom and timingsafe_bcmp shims are
 # compiled in as source (empty where libc has closefrom) rather than
 # linking the libcompat archive, as are dom0_fstab.c, session_caps.c
 # and dmcrypt.c rather than the libsession archive.

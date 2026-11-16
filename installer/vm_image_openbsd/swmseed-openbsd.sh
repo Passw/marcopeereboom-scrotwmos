@@ -41,7 +41,8 @@
 #                    static, the address and the default route, that
 #                    route after a DHCP NIC's (-priority 60, dhcpleased's
 #                    58); netstart on it; the resolver a line of
-#                    resolv.conf ending "# swmseed".  No DHCP there
+#                    resolv.conf ending "# swmseed", resolvd's lines of
+#                    that NIC dropped.  No DHCP there
 #
 # A field that is not well formed is skipped and said; no seed is no
 # work.  SWMSEED_ROOT is the root it works on: unset at boot, a sandbox
@@ -164,7 +165,10 @@ nat_if() {
 }
 
 # nat: the NIC on vmnat0 static (above); its resolver line ours alone,
-# the file's other lines kept.
+# resolvd's lines of that NIC dropped -- a lease's it took before, the
+# image build's user net's among them: it takes none now, and resolvd
+# would keep them ahead of ours -- the file's other lines kept, a lan0
+# NIC's resolvd's among them.
 nat() {
 	_m=$(field nat_mac) _a=$(field nat_addr) _g=$(field nat_gw)
 	_d=$(field nat_dns)
@@ -189,7 +193,8 @@ nat() {
 	    chmod 0640 "$R/etc/hostname.$_i.new" &&
 	    mv -f "$R/etc/hostname.$_i.new" "$R/etc/hostname.$_i" ||
 	    { say "hostname.$_i: not written"; return 0; }
-	{ grep -v '# swmseed$' "$R/etc/resolv.conf" 2>/dev/null
+	{ grep -v -e '# swmseed$' -e "# resolvd: $_i\$" \
+	    "$R/etc/resolv.conf" 2>/dev/null
 	  [ -z "$_d" ] || printf 'nameserver %s # swmseed\n' "$_d"
 	} > "$R/etc/resolv.conf.new" &&
 	    mv -f "$R/etc/resolv.conf.new" "$R/etc/resolv.conf" ||

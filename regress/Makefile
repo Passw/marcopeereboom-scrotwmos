@@ -486,6 +486,8 @@ $(B)/test_swap_part: ../lib/libsession/swap_part.c \
 $(B)/test_swap_part: private CFLAGS += $(UBSAN)
 
 $(B)/test_net_nat: $(LIBSESSION) $(LIBCOMPAT)
+# nl_talk wrapped: a batch's bytes read back with no root (test_net_nat.c).
+$(B)/test_net_nat: private LDLIBS += -Wl,--wrap=nl_talk
 
 $(B)/test_net_router: $(RO)/e2e.o net_world.c $(LIBSESSION) $(LIBCOMPAT) \
     net_world.h
@@ -2516,7 +2518,7 @@ check-vm-image-openbsd-live: $(BUILDDIR)/installer/swmtool
 # suite.
 check-vmnat-live: test_vmnat_live.sh tally.sh wait.sh \
     $(BUILDDIR)/installer/swmtool \
-    $(B)/nat_ensure $(B)/dhcp_serve $(B)/vga_text
+    $(B)/nat_ensure $(B)/dhcp_serve $(B)/dns_serve $(B)/vga_text
 	@sh test_vmnat_live.sh $(B)
 .PHONY: check-vmnat-live
 
@@ -3910,7 +3912,7 @@ $(ROOT_OK)/test_byol_lan0: $(B)/runbox test_byol_lan0.sh tally.sh $(B)/dhcp_serv
 	@touch $@
 
 $(ROOT_OK)/test_byol_vmnat: $(B)/runbox test_byol_vmnat.sh tally.sh wait.sh \
-    $(B)/nat_ensure \
+    $(B)/nat_ensure $(B)/dns_serve $(B)/netprobe \
     $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
 	@echo "=== Running byol's NAT bridge vmnat0 (swmtool vmnat, its rules) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_byol_vmnat.sh $(B)
