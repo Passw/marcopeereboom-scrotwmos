@@ -3060,11 +3060,14 @@ check-all: $(CHECK_ALL)
 # wait for what they are built from (REGRESS_TOOL_NEEDS) and for the
 # run's build of the tree (all, vmm), which the suites run, a need or a
 # goal; a kernel, a dom0 or the media only the suites that boot them
-# wait for.  A check-ta leg needs what check-ta does.  Under -k a tool
-# that fails stops only its suites: the tools' make makes all it can and
-# its failure is ignored, and a suite whose tool it did not make makes
-# it again in its own make, and fails there.  A need that fails stops
-# them all: the one make of the tools waits for every suite's needs.
+# wait for.  They wait for the libraries too: a suite's make makes each
+# archive it links (regress/Makefile), and finds it made, not written
+# by two makes at once.  A check-ta leg needs what check-ta does.
+# Under -k a tool that fails stops only its suites: the tools' make
+# makes all it can and its failure is ignored, and a suite whose tool it
+# did not make makes it again in its own make, and fails there.  A need
+# that fails stops them all: the one make of the tools waits for every
+# suite's needs.
 REGRESS_SUITES = test check-x11 check-wl check-e2e check-compositor-e2e \
     check-x11-e2e check-container check-ns check-seat check-root \
     check-build check-backup-vm check-months check-vm check-vm-dmabuf \
@@ -3086,7 +3089,8 @@ RUN_SUITES = $(filter $(REGRESS_SUITES) check-ta-%,$(RUN_GOALS))
 RUN_NEEDS = $(foreach s,$(RUN_SUITES), \
     $($(patsubst check-ta-%,check-ta,$(s)).needs))
 KEEP_GOING = $(findstring k,$(firstword -$(MAKEFLAGS)))
-regress-tools: $(filter $(REGRESS_TOOL_NEEDS),$(RUN_NEEDS) $(RUN_GOALS))
+regress-tools: $(filter $(REGRESS_TOOL_NEEDS),$(RUN_NEEDS) $(RUN_GOALS)) \
+    $(if $(RUN_SUITES),libcompat libswm libbus libsession libkeys)
 	$(if $(RUN_SUITES),$(if $(KEEP_GOING),-)cd regress && \
 	    $(MAKE) $(REGRESS_ARGS) TOOLS_ONLY=1 \
 	    $(sort $(foreach s,$(RUN_SUITES),$(or $($(s).goal),$(s)))))

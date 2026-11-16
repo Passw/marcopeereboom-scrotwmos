@@ -99,6 +99,18 @@ NS_CHECK = $(B)/test_ns_security $(B)/test_launch_app $(B)/test_session_ns
 
 all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS) $(NS_CHECK) $(VMM_TESTS) $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file $(B)/keys_open_disk $(B)/handoff_scan
 
+# Each archive a suite links is its library's own make, as the top
+# Makefile's: a suite made alone (make -C regress test_x) links the
+# library as its sources are now, not as the last make of the tree left
+# it.  The library's make decides what is out of date and writes the
+# archive only when it changes (if_changed, mk/cc.mk), so one with
+# nothing to do relinks no suite, and says nothing (-s): its compiles
+# say their commands (if_changed) and its errors show.  After all: the
+# first rule is the default goal.
+$(LIBSWM) $(LIBBUS) $(LIBSESSION) $(LIBCOMPAT) $(LIBKEYS): FORCE
+	@$(MAKE) -s --no-print-directory -C ../lib/$(basename $(@F)) \
+	    BUILDDIR=$(BUILDDIR)
+
 # A suite is its own source and the tally, built as one with the sources
 # it compiles, the objects and archives it links and what it waits for,
 # each on a line of its own; a flag of its own is a private variable
