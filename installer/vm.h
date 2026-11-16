@@ -223,6 +223,12 @@ int	vm_clone(const char *src, const char *dst);
 int	vm_rm(const char *name, int keep);
 int	vm_image_list(void);
 int	vm_image_rm(const char *image);
+/*
+ * The base image a VM was made over, from its YAML's first line (the
+ * line vm_create and vm_clone write), into s: "-" when the line names
+ * none.
+ */
+void	vm_image_of(const char *yaml, size_t len, char *s, size_t n);
 
 /*
  * swmtool vm image build <os> [options] (vm_image.c): argv the OS and

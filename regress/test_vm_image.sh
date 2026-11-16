@@ -31,11 +31,15 @@
 #   net        no lan0: user net; lan0: bridge,br=lan0
 #   mac        each VM's its own; one another YAML has: another
 #   seed       label SWMSEED; hostname, user, authorized_keys, update,
-#	       id, passhash, no newline after; no password in it
+#	       id, passhash, no newline after; no password in it;
+#	       authorized_keys the user's id_ed25519.pub alone, never the
+#	       user's own authorized_keys
 #   pass       the password root's alone, 0600; the seed's hash verifies
 #	       against it; create -p's asked one
-#   refused    an existing name, a bad name, no image, no size, a bad -s
+#   refused    an existing name, a bad name, no image, no size, a bad -s;
+#	       no id_ed25519.pub, or an empty one: nothing left
 #   clone      a new MAC, id, password; its disk whole, no backing file;
+#	       list -v: the image each was made over, a clone its src's;
 #	       a VM up refused; qemu-img the vm user's: a disk whose header
 #	       names a root-only file its backing file refused, its bytes
 #	       in no VM
@@ -62,7 +66,7 @@ VMUID=64124
 AUID=64125
 
 . "$(dirname "$0")/tally.sh"
-PLAN=43
+PLAN=45
 
 # t <what> <shell test>: one assert.
 t() {
@@ -114,6 +118,7 @@ if [ "${2:-}" = inner ]; then
 	    /etc/scrotwmos/vm/recipes/sizes "$IM"
 	printf 'ssh-ed25519 AAAAC3Nza alice@box\nssh-rsa AAAAB3 alice@old\n' \
 	    > "$W/alice/.ssh/authorized_keys"
+	printf 'ssh-ed25519 AAAAC3Nzb alice@elm\n' > "$W/alice/.ssh/id_ed25519.pub"
 	chown -R "$AUID:$AUID" "$W/alice"
 	printf "#!/bin/sh\nSWM_USER='alice'\nSWM_KEYBOARD='us'\n" > /etc/sv/swm-wl/run
 	cp "$ROOT"/vm/recipes/sizes/*.yaml /usr/lib/scrotwmos/vm/recipes/sizes/
@@ -160,7 +165,7 @@ if [ "${2:-}" = inner ]; then
 	# seed
 	t "seed: label SWMSEED, the vm user's and 0400, the six files" '[ "$("$SEED" label $VD/s1.seed.img)" = "SWMSEED    " ] && [ "$(stat -c %a:%u $VD/s1.seed.img)" = 400:$VMUID ] && [ "$("$SEED" ls $VD/s1.seed.img | sort | tr "\n" " ")" = "authorized_keys hostname id passhash update user " ]'
 	t "seed: hostname, user, update, no newline" '[ "$(seed s1 hostname | od -An -c | tr -d " \n")" = s1 ] && [ "$(seed s1 user | od -An -c | tr -d " \n")" = alice ] && [ "$(seed s1 update | od -An -c | tr -d " \n")" = boot ] && [ "$(seed m1 update | od -An -c | tr -d " \n")" = no ]'
-	t "seed: authorized_keys alice's, as it is" 'seed s1 authorized_keys | cmp -s - "$W/alice/.ssh/authorized_keys"'
+	t "seed: authorized_keys alice's id_ed25519.pub alone, not authorized_keys" 'seed s1 authorized_keys | cmp -s - "$W/alice/.ssh/id_ed25519.pub" && ! seed s1 authorized_keys | grep -q "alice@box"'
 	t "seed: id 32 hex, each VM its own" 'seed s1 id | grep -qx "[0-9a-f]\{32\}" && [ "$(seed s1 id | wc -c)" = 32 ] && [ "$(seed s1 id)" != "$(seed m1 id)" ]'
 
 	# pass
@@ -183,6 +188,15 @@ if [ "${2:-}" = inner ]; then
 	R4=$RC
 	"$SWMTOOL" vm create x1 base-2 huge > "$W/r5.out" 2>&1; RC=$?
 	t "refused: no image, no size; nothing left" '[ $R4 = 1 ] && [ $RC = 1 ] && grep -q "nosuch: no image" "$W/r4.out" && grep -q "huge: no size" "$W/r5.out" && [ -z "$(ls $VD | grep "^x1")" ]'
+	K="$W/alice/.ssh/id_ed25519.pub"
+	mv "$K" "$K.kept"
+	"$SWMTOOL" vm create x1 base-2 small > "$W/r6.out" 2>&1; RC=$?
+	R6=$RC
+	: > "$K"
+	chown "$AUID:$AUID" "$K"
+	"$SWMTOOL" vm create x1 base-2 small > "$W/r7.out" 2>&1; RC=$?
+	mv "$K.kept" "$K"
+	t "refused: no id_ed25519.pub, an empty one; the fix said, nothing left" '[ $R6 = 1 ] && [ $RC = 1 ] && grep -q "id_ed25519.pub: no key; as alice: ssh-keygen -t ed25519" "$W/r6.out" && grep -q "id_ed25519.pub: no key" "$W/r7.out" && [ -z "$(ls $VD | grep "^x1")" ]'
 
 	# a VM up, as runsv holds it: supervise/ok held open, status up
 	mkdir -p /etc/sv/vm-s1/supervise
@@ -205,6 +219,9 @@ if [ "${2:-}" = inner ]; then
 	t "clone: a new MAC, id, password; hostname its own" '[ "$(mac_of s2)" != "$(mac_of s1)" ] && [ "$(seed s2 id)" != "$(seed s1 id)" ] && [ "$(seed s2 hostname)" = s2 ] && [ "$("$SWMTOOL" vm pass s2)" != "$P" ] && "$SEED" crypt "$("$SWMTOOL" vm pass s2)" "$(seed s2 passhash)"'
 	t "clone: its own disk and seed, no backing file, the vm user's" '[ "$(opt s2 drive | head -1)" = "file=$VD/s2.qcow2,format=qcow2,if=virtio" ] && [ "$(opt s2 drive | sed -n 2p)" = "file=$VD/s2.seed.img,format=raw,if=virtio,readonly=on" ] && ! qemu-img info $VD/s2.qcow2 | grep -q "backing file" && [ "$(vsize $VD/s2.qcow2)" = $((20 << 30)) ] && [ "$(stat -c %u:%a $VD/s2.qcow2)" = "$VMUID:600" ]'
 	t "clone: the rest as src's" '[ "$(opt s2 m)" = 1G ] && [ "$(opt s2 update)" = boot ] && [ "$(opt s2 device | head -1)" = virtio-rng-pci ]'
+	"$SWMTOOL" vm list -v > "$W/lv.out" 2>&1; RC=$?
+	"$SWMTOOL" vm list > "$W/l.out" 2>&1
+	t "list -v: the image each was made over, a clone its src's; list alone none" '[ $RC = 0 ] && head -1 "$W/lv.out" | grep -q " ip  *image$" && [ "$(awk "\$1 == \"s1\" { print \$NF }" "$W/lv.out")" = base-1 ] && [ "$(awk "\$1 == \"s2\" { print \$NF }" "$W/lv.out")" = base-1 ] && [ "$(awk "\$1 == \"m1\" { print \$NF }" "$W/lv.out")" = base-2 ] && head -1 "$W/l.out" | grep -q " ip$" && ! grep -q base- "$W/l.out"'
 
 	# clone, the vm user's qemu-img: a disk whose header (the guest's
 	# to write) names a root-only file its backing file

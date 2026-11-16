@@ -377,8 +377,12 @@ seed_user(char *user, size_t n)
 }
 
 /*
- * user's ~/.ssh/authorized_keys into *buf (malloc'd), none an empty one;
- * a file there not the user's own regular file refused.  0, or -1 said.
+ * The one key the VM takes: user's own, ~/.ssh/id_ed25519.pub, into
+ * *buf (malloc'd).  The VM is the box's, so its login is the box
+ * user's key, never whoever may log in to the box.  None, an empty one,
+ * or a file there not the user's own regular file refused: whether the
+ * key has a passphrase is the user's to choose, so it is never made
+ * here.  0, or -1 said.
  */
 static int
 seed_keys(const char *user, char **buf, size_t *len)
@@ -392,21 +396,20 @@ seed_keys(const char *user, char **buf, size_t *len)
 		warnx("%s: no such user", user);
 		return (-1);
 	}
-	(void)snprintf(p, sizeof(p), "%s/.ssh/authorized_keys", pw->pw_dir);
+	(void)snprintf(p, sizeof(p), "%s/.ssh/id_ed25519.pub", pw->pw_dir);
 	if (lstat(p, &sb) == 0 && (!S_ISREG(sb.st_mode) ||
 	    sb.st_uid != pw->pw_uid)) {
 		warnx("%s: not %s's file", p, user);
 		return (-1);
 	}
-	if ((rc = file_read(p, VM_KEYS_MAX, buf, len)) == 1) {
-		if ((*buf = strdup("")) == NULL) {
-			warn("strdup");
-			return (-1);
-		}
-		*len = 0;
-		rc = 0;
+	if ((rc = file_read(p, VM_KEYS_MAX, buf, len)) == 0 && *len == 0) {
+		free(*buf);
+		*buf = NULL;
+		rc = 1;
 	}
-	return (rc);
+	if (rc == 1)
+		warnx("%s: no key; as %s: ssh-keygen -t ed25519", p, user);
+	return (rc == 0 ? 0 : -1);
 }
 
 /*
@@ -983,6 +986,33 @@ clone_value(const char *v, const char *src, const char *dst,
 	return (b);
 }
 
+/*
+ * The first line: "# swmtool vm create <name> <image> ..." or "# swmtool
+ * vm clone <src> <dst> <image>"; a VM cloned before clone carried it has
+ * none.
+ */
+void
+vm_image_of(const char *yaml, size_t len, char *s, size_t n)
+{
+	char		 cmd[8], a[VM_IMAGE_MAX + 1], b[VM_IMAGE_MAX + 1];
+	char		 c[VM_IMAGE_MAX + 1], line[256];
+	const char	*e;
+	size_t		 l;
+	int		 k;
+
+	(void)strlcpy(s, "-", n);
+	l = (e = memchr(yaml, '\n', len)) != NULL ? (size_t)(e - yaml) : len;
+	if (l >= sizeof(line))
+		return;
+	memcpy(line, yaml, l);
+	line[l] = '\0';
+	k = sscanf(line, "# swmtool vm %7s %64s %64s %64s", cmd, a, b, c);
+	if (k >= 3 && strcmp(cmd, "create") == 0 && vm_image_name_ok(b))
+		(void)strlcpy(s, b, n);
+	else if (k == 4 && strcmp(cmd, "clone") == 0 && vm_image_name_ok(c))
+		(void)strlcpy(s, c, n);
+}
+
 int
 vm_clone(const char *src, const char *dst)
 {
@@ -991,13 +1021,13 @@ vm_clone(const char *src, const char *dst)
 	struct stat	 sb;
 	enum vm_state	 st;
 	char		 from[PATH_MAX], qcow[PATH_MAX], yaml[PATH_MAX];
-	char		 drv[PATH_MAX], head[128], mac[VM_MAC_STR], *nv;
-	char		 vars[PATH_MAX];
+	char		 drv[PATH_MAX], head[160], mac[VM_MAC_STR], *nv, *b;
+	char		 vars[PATH_MAX], img[VM_IMAGE_MAX + 1];
 	const char	*argv[] = { "qemu-img", "convert", "-q", "-O", "qcow2",
 	    from, qcow, NULL };
 	pid_t		 pid;
 	time_t		 since;
-	size_t		 i, j;
+	size_t		 i, j, len;
 	int		 has[3] = { 0, 0, 0 }, boot, rc = 1;
 
 	p_vm(yaml, sizeof(yaml), src, ".yaml");
@@ -1041,8 +1071,13 @@ vm_clone(const char *src, const char *dst)
 		warn("%s", dst);
 		goto out;
 	}
-	(void)snprintf(head, sizeof(head), "# swmtool vm clone %s %s\n", src,
-	    dst);
+	/* The image src was made over, carried for vm list -v. */
+	if (file_read(yaml, VM_CONF_MAX, &b, &len) != 0)
+		goto out;
+	vm_image_of(b, len, img, sizeof(img));
+	free(b);
+	(void)snprintf(head, sizeof(head), "# swmtool vm clone %s %s %s\n",
+	    src, dst, img);
 	/* Its vars, src's copied: its boot entries kept. */
 	p_vm(vars, sizeof(vars), src, ".vars.fd");
 	if (vm_make(dst, argv, qcow, has[2] ? vars : NULL, &m, head, boot,

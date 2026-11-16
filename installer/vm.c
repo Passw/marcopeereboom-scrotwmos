@@ -20,7 +20,8 @@
  *   swmtool vm start [--temp] <name>	run it (a temporary VM: -snapshot)
  *   swmtool vm stop <name>		QMP system_powerdown, then a kill
  *   swmtool vm restart <name>		stop, start
- *   swmtool vm list			name, state, pid, uptime, boot, mac, ip
+ *   swmtool vm list [-v]		name, state, pid, uptime, boot, mac, ip;
+ *					-v: the image it was made over
  *   swmtool vm top			each VM's row, a second apart (vm_top.c)
  *   swmtool vm console <name>		its console on this terminal
  *   swmtool vm enable|disable <name>	autostart at boot, or not
@@ -110,7 +111,7 @@ vm_usage(void)
 	fprintf(stderr, "usage: swmtool vm start [--temp] <name>\n"
 	    "       swmtool vm stop | restart | console <name>\n"
 	    "       swmtool vm enable | disable <name>\n"
-	    "       swmtool vm list | top\n"
+	    "       swmtool vm list [-v] | top\n"
 	    "       swmtool vm create <name> <image> <size> [-s disk] [-p]\n"
 	    "       swmtool vm clone <src> <dst>\n"
 	    "       swmtool vm rm <name> [-k]\n"
@@ -963,11 +964,13 @@ vm_boot(const char *name)
 
 /*
  * name's MAC (vm_mac, its YAML's) into mac, and as list says it into s:
- * "-" when it has none, "?" when its YAML is not read or no VM's.  1
- * when it has one, else 0.
+ * "-" when it has none, "?" when its YAML is not read or no VM's; and
+ * the image it was made over into img (vm_image_of), "?" when its YAML
+ * is not read.  1 when it has a MAC, else 0.
  */
 static int
-vm_mac_of(const char *name, uint8_t mac[VM_MAC_LEN], char *s, size_t n)
+vm_mac_of(const char *name, uint8_t mac[VM_MAC_LEN], char *s, size_t n,
+    char *img, size_t in)
 {
 	struct vm_argv	a;
 	char		file[PATH_MAX], why[512], *buf;
@@ -975,7 +978,9 @@ vm_mac_of(const char *name, uint8_t mac[VM_MAC_LEN], char *s, size_t n)
 	int		snapshot, rc = -1;
 
 	memset(&a, 0, sizeof(a));
+	(void)strlcpy(img, "?", in);
 	if (yaml_read(name, &buf, &len, file, sizeof(file)) == 0) {
+		vm_image_of(buf, len, img, in);
 		if (vm_conf_parse(file, buf, len, &a, &snapshot, why,
 		    sizeof(why)) == 0)
 			rc = vm_mac(&a, mac);
@@ -993,10 +998,11 @@ vm_mac_of(const char *name, uint8_t mac[VM_MAC_LEN], char *s, size_t n)
 /*
  * A VM's address is its MAC's in lan0's neighbour table, read once, no
  * packet sent: the guest's own ARP put it there (lan0_link.c's
- * arp_accept), or the box's talk with it.  No lan0: none read.
+ * arp_accept), or the box's talk with it.  No lan0: none read.  -v
+ * adds the image each VM was made over.
  */
 static int
-vm_list(void)
+vm_list(int verbose)
 {
 	struct vm_name	*names;
 	struct nl_link	 lan0;
@@ -1004,6 +1010,7 @@ vm_list(void)
 	enum vm_state	 st;
 	uint8_t		 mac[VM_MAC_LEN];
 	char		 up[32], pid[16], ms[18], ip[INET_ADDRSTRLEN];
+	char		 img[VM_IMAGE_MAX + 1];
 	pid_t		 p;
 	time_t		 since;
 	int		 n, i, at, nn = 0, bridge;
@@ -1014,8 +1021,9 @@ vm_list(void)
 	    ((nb = calloc(NL_NEIGH_MAX, sizeof(*nb))) == NULL ||
 	    (nn = nl_neigh_dump(lan0.index, nb, NL_NEIGH_MAX)) < 0))
 		nn = 0;
-	printf("%-*s %-5s %-8s %-7s %-4s %-17s %s\n", VM_NAME_MAX / 2, "name",
-	    "state", "pid", "uptime", "boot", "mac", "ip");
+	printf("%-*s %-5s %-8s %-7s %-4s %-17s %-*s%s\n", VM_NAME_MAX / 2,
+	    "name", "state", "pid", "uptime", "boot", "mac",
+	    verbose ? INET_ADDRSTRLEN : 0, "ip", verbose ? "image" : "");
 	for (i = 0; i < n; i++) {
 		if ((st = vm_state(names[i].s, &p, &since)) == VM_UP ||
 		    st == VM_TEMP) {
@@ -1026,13 +1034,15 @@ vm_list(void)
 			(void)strlcpy(up, "-", sizeof(up));
 		}
 		(void)strlcpy(ip, "-", sizeof(ip));
-		if (vm_mac_of(names[i].s, mac, ms, sizeof(ms)) &&
-		    st != VM_DOWN && (at = nl_neigh_by_mac(nb, nn, mac)) >= 0)
+		if (vm_mac_of(names[i].s, mac, ms, sizeof(ms), img,
+		    sizeof(img)) && st != VM_DOWN &&
+		    (at = nl_neigh_by_mac(nb, nn, mac)) >= 0)
 			(void)inet_ntop(AF_INET, &nb[at].addr, ip, sizeof(ip));
-		printf("%-*s %-5s %-8s %-7s %-4s %-17s %s\n", VM_NAME_MAX / 2,
-		    names[i].s, st == VM_DOWN ? "down" : st == VM_TEMP ?
-		    "temp" : st == VM_UNKNOWN ? "?" : "up", pid, up,
-		    vm_boot(names[i].s), ms, ip);
+		printf("%-*s %-5s %-8s %-7s %-4s %-17s %-*s%s\n",
+		    VM_NAME_MAX / 2, names[i].s, st == VM_DOWN ? "down" :
+		    st == VM_TEMP ? "temp" : st == VM_UNKNOWN ? "?" : "up",
+		    pid, up, vm_boot(names[i].s), ms,
+		    verbose ? INET_ADDRSTRLEN : 0, ip, verbose ? img : "");
 	}
 	free(names);
 	free(nb);
@@ -1352,8 +1362,9 @@ cmd_vm(int argc, char **argv)
 		    vm_need(vm_need_disk) != 0)
 			return (1);
 	}
-	if (strcmp(cmd, "list") == 0 && argc == 0)
-		return (vm_list());
+	if (strcmp(cmd, "list") == 0 && (argc == 0 || (argc == 1 &&
+	    strcmp(argv[0], "-v") == 0)))
+		return (vm_list(argc == 1));
 	if (strcmp(cmd, "top") == 0 && argc == 0)
 		return (vm_top());
 	if (strcmp(cmd, "image") == 0 && argc == 1 &&
