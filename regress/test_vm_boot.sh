@@ -322,11 +322,14 @@ if [ "${2:-}" = inner ]; then
 	rm -f /run/vm/t1/serial.log
 	"$SWMTOOL" vm start t1 > "$W/start5.out" 2>&1
 	ready 1 && echo "READY5=yes" >> "$R"
-	_l=$(wc -l < "$W/runsvdir.log")
+	# The run's and control/t's lines, qemu's too: the service's log.
+	_l=$(wc -l < /var/log/vm-t1/current 2>/dev/null || echo 0)
 	sh "$W/06-vm.sh" > "$W/svstop.out" 2>&1
 	echo "SVSTOP=$?" >> "$R"
 	cp /run/vm/t1/serial.log "$W/serial5.log" 2>/dev/null
-	tail -n +$((_l + 1)) "$W/runsvdir.log" > "$W/svstop.log"
+	sleep 1
+	tail -n +$((_l + 1)) /var/log/vm-t1/current 2>/dev/null |
+	    sed 's/^[^ ]* //' > "$W/svstop.log"
 	"$SWMTOOL" vm list > "$W/list6.out" 2>&1
 
 	# enable, disable
