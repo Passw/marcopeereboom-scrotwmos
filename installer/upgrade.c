@@ -6744,14 +6744,13 @@ byol_root_xbps(const char *esp, const char *target, const char *own,
 /*
  * byol's sessions' roots, as update-root updates a world's: each session
  * of target's config at the place the install gives it (byol_root_at),
- * every package (byol_root_xbps).  A headless VM updates itself, and a
- * root elsewhere is the user's: each said and left.  Every root tried.
- * 0, or 1 said.
+ * every package (byol_root_xbps).  A root elsewhere is the user's:
+ * said and left.  Every root tried.  0, or 1 said.
  */
 static int
 byol_roots(const char *esp, const char *target, const char *own)
 {
-	char		 nm[64], iso[16], b[PATH_MAX], at[PATH_MAX];
+	char		 nm[64], iso[16], at[PATH_MAX];
 	char		*conf, *l;
 	int		 r, rc = 0;
 
@@ -6761,11 +6760,6 @@ byol_roots(const char *esp, const char *target, const char *own)
 		if (sscanf(l, "session_isolation[%63[^]]] = %15s", nm, iso) !=
 		    2 || !session_name_valid(nm))
 			continue;
-		if (atoi(conf_get(conf, "session_headless", nm, "", "0", b,
-		    sizeof(b))) != 0) {
-			printf("SESSION %s: headless, skipped\n", nm);
-			continue;
-		}
 		if (byol_root_at(conf, target, nm, strcmp(iso, "vm") == 0,
 		    at) != 0) {
 			printf("SESSION %s: root not at %s, skipped\n", nm,
