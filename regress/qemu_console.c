@@ -89,9 +89,9 @@
  * there from the boot, so the box authorizes it in its boot window.
  * --place-out: its controller there, the disk not in until a --plug.
  * --place-slow, a step: the place's disk's writes throttled from there on
- * to 32 KB/s (qemu's own throttling, set over QMP), so a copy to it, a
- * boot's delta of a MiB or so, runs half a minute: long enough for a
- * pull, which the guest sees some six seconds after it is asked, or a cut
+ * to 4 KB/s (qemu's own throttling, set over QMP), so a copy to it, an
+ * hour's changed extents, tens of KiB, runs longer than a pull takes,
+ * which the guest sees some six seconds after it is asked, or a cut
  * to land inside it.  A step, not the drive's from its start: the place's
  * mount replays a log a boot before left dirty (a job cut at its
  * power-down), at full speed.
@@ -929,7 +929,7 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 	case STEP_SLOW:
 		if (qmp_command(qmpsock, "{\"execute\":"
 		    "\"block_set_io_throttle\",\"arguments\":{\"device\":"
-		    "\"place\",\"bps\":0,\"bps_rd\":0,\"bps_wr\":32768,"
+		    "\"place\",\"bps\":0,\"bps_rd\":0,\"bps_wr\":4096,"
 		    "\"iops\":0,\"iops_rd\":0,\"iops_wr\":0}}\n",
 		    "block_set_io_throttle", NULL, 0) != 0)
 			fprintf(stderr, "qemu_console: --place-slow failed\n");

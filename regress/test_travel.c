@@ -153,6 +153,7 @@
 #define _GNU_SOURCE
 #endif
 
+#include "lib/libkeys/keys.h"	/* KEYS_PHRASE_WORDS */
 #include "regress/e2e.h"
 #include "regress/netplace.h"
 #include "regress/tally.h"
@@ -1369,8 +1370,13 @@ boot(int k, const char *user, const char *pass, const char *done,
 	 * screen VM's band, which has the keys; Esc continues it, or the
 	 * session never sees a press (verify-appliance-usb.sh's the same).
 	 * The band comes after the last session VM: the Esc waits for its
-	 * line, or it can be pressed before the band is up.
+	 * line, or it can be pressed before the band is up.  A boot that
+	 * slows the place does it first, before the band: a copy's delta is
+	 * the extents the hour changed, a few seconds' writes, and the slow
+	 * must be on before them.
 	 */
+	if (*extra != NULL && strcmp(*extra, "--place-slow") == 0)
+		av[n++] = *extra++;
 	av[n++] = "--until";
 	av[n++] = "No screen VM this boot";
 	av[n++] = "--key";
@@ -1955,8 +1961,9 @@ dr_newest(const char *s, int root, char h[16], char *out, size_t olen)
 
 /*
  * The recovery phrase off the dead box (nfsimg), as its owner writes it
- * down: place phrase on a terminal, its 24 numbered words ("%3d %-9s"),
- * into ph, space-separated, a newline last.  0, or -1.
+ * down: place phrase on a terminal, its KEYS_PHRASE_WORDS numbered
+ * words ("%3d %-9s"), into ph, space-separated, a newline last.  0, or
+ * -1.
  */
 static int
 dr_phrase(char *ph, size_t len)
@@ -1980,7 +1987,8 @@ dr_phrase(char *ph, size_t len)
 	if (rc != 0 || (t = slurp(out)) == NULL)
 		return (-1);
 	/* Each number in turn, then its word. */
-	for (p = t; k < 24 && (p = strpbrk(p, "0123456789")) != NULL; p = e) {
+	for (p = t; k < KEYS_PHRASE_WORDS &&
+	    (p = strpbrk(p, "0123456789")) != NULL; p = e) {
 		if (strtol(p, &e, 10) != k + 1 || *e != ' ') {
 			e = p + strspn(p, "0123456789");
 			continue;
@@ -1991,12 +1999,12 @@ dr_phrase(char *ph, size_t len)
 			break;
 		memcpy(ph + o, p, (size_t)(e - p));
 		o += (size_t)(e - p);
-		ph[o++] = ++k < 24 ? ' ' : '\n';
+		ph[o++] = ++k < KEYS_PHRASE_WORDS ? ' ' : '\n';
 	}
 	ph[o] = '\0';
 	explicit_bzero(t, strlen(t));
 	free(t);
-	return (k == 24 ? 0 : -1);
+	return (k == KEYS_PHRASE_WORDS ? 0 : -1);
 }
 
 /* Does out show the first four of ph's words, numbered, as said? */
@@ -2421,10 +2429,15 @@ main(int argc, char *argv[])
 	    NULL }, (const char *[]){ "monitor: points: this hour's is there",
 	    "the copy child died", "copied, whole",
 	    "its base read back whole first", NULL });
-	/* pulled: as the copy begins; the next boot's copy a delta. */
-	boot(5, WORLD, pass1, "session ab: launched", 0, (const char *[]){
-	    "--until", "monitor: place: the copy is being written",
-	    "--place-slow", "--unplug", "--until",
+	/*
+	 * pulled: as the copy begins; the next boot's copy a delta.  The
+	 * place slowed and pulled at the copy's first line: a session starts
+	 * after its home's point, so the hour's delta holds only what the
+	 * boot before wrote, a few writes; slowed before the first of them,
+	 * the copy outlasts the pull, which the guest sees seconds after.
+	 */
+	boot(5, WORLD, pass1, "monitor: place: a copy begins", 0,
+	    (const char *[]){ "--place-slow", "--unplug", "--until",
 	    "the place's disk was pulled", "--until",
 	    "session vm3: launched", "--key", "meta_l shift f6", "--until",
 	    F6_SPAWNED, "--powerdown", NULL }, (const char *[]){
@@ -2445,13 +2458,14 @@ main(int argc, char *argv[])
 	 * travel.log) and XFS's log flush (30 s) before the cut, so the log
 	 * it leaves dirty is the home's whatever the box's load: the next
 	 * boot's mount replays it, and its point is taken.  The copy cannot
-	 * end first: the backup VM writes some 17 s after it begins, and a
-	 * delta is a chunk at least (KEYS_CHUNK, 1 MiB), past 30 s at the
-	 * 32 KB/s the slowed place takes.
+	 * end first: the place is slowed at the copy's first line, before
+	 * its first write (boot()), to the 4 KB/s at which the hour's
+	 * changed extents take longer than the wait to the cut.
 	 */
-	boot(7, WORLD, pass1, "session ab: launched", 0, (const char *[]){
-	    "--until", "monitor: place: a copy begins", "--place-slow",
-	    "--key", "meta_l shift f5", "--until", F5_SPAWNED, "--wait",
+	boot(7, WORLD, pass1, "monitor: place: a copy begins", 0,
+	    (const char *[]){ "--place-slow", "--until",
+	    "session vm3: launched", "--key", "meta_l shift f5", "--until",
+	    F5_SPAWNED, "--wait",
 	    "35", "--cut", NULL },
 	    (const char *[]){ "monitor: points: a point taken",
 	    "qemu_console: the power cut", NULL }, (const char *[]){
