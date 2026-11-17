@@ -18,9 +18,11 @@
 # image.  Opens its ESP read-only, recovers the swmdata disk key with a world's
 # credential the stub's way (keys_open_disk), opens swmdata read-only, and
 # copies the regular files in /swmdata/log (no link, no directory: any world
-# holding the disk key can plant one) to <outdir>.  swmdata and the home
-# mount ro,nosymfollow,nodev,nosuid,noexec.  Everything is opened read-only
-# and torn down on exit; the key file is shredded.
+# holding the disk key can plant one) to <outdir>.  swmdata, the home and
+# the kernel store mount ro,nosymfollow,nodev,nosuid,noexec, each over a
+# copy-on-write snapshot so its log is replayed and the disk is never
+# written (ov_mount); a point is read as it was taken.  Everything is
+# opened read-only and torn down on exit; the key file is shredded.
 #
 # usage: SWM_WPASS=<password> sudo --preserve-env=SWM_WPASS \
 #            sh read-boot-log.sh <disk-or-image> <user> [outdir]
@@ -82,19 +84,43 @@ close_map() {
 }
 cleanup() {
 	umount "$W/kern" 2>/dev/null || true
+	ov_close "$KMAP"
 	cryptsetup close "$KMAP" 2>/dev/null || true
 	umount "$W/point" 2>/dev/null || true
 	cryptsetup close "$PMAP" 2>/dev/null || true
 	umount "$W/home" 2>/dev/null || true
+	ov_close "$HMAP"
 	close_map "$HMAP"
 	umount "$W/swm" 2>/dev/null || true
+	ov_close "$MAP"
 	close_map "$MAP"
 	umount "$W/esp" 2>/dev/null || true
 	[ -n "$LOOP" ] && losetup -d "$LOOP" 2>/dev/null || true
+	[ ! -f "$W/cow.loops" ] || while read -r _l; do
+		losetup -d "$_l" 2>/dev/null || true
+	done < "$W/cow.loops"
 	command -v shred >/dev/null 2>&1 &&
 	    shred -u "$W/disk.key" "$W/home.key" "$W/kern.key" \
 	    2>/dev/null || true
 	rm -rf "$W"
+}
+# A map's XFS mounted with its log replayed and the disk never written:
+# a copy-on-write snapshot over the read-only map, the replay's writes in
+# a sparse file in W, gone at exit.  A file system a boot left with its
+# log not yet written back reads as the next boot sees it; mounted
+# norecovery it shows the older metadata, an image or a file not there
+# yet ("Structure needs cleaning").
+ov_mount() {
+	truncate -s 1G "$W/$1.cow" || return 1
+	_l=$(losetup -f --show "$W/$1.cow") || return 1
+	echo "$_l" >> "$W/cow.loops"
+	dmsetup create "$1-ov" --table "0 $(blockdev --getsz \
+	    "/dev/mapper/$1") snapshot /dev/mapper/$1 $_l N 8" || return 1
+	mount -o ro,nouuid,nosymfollow,nodev,nosuid,noexec "/dev/mapper/$1-ov" \
+	    "$2"
+}
+ov_close() {
+	[ ! -e "/dev/mapper/$1-ov" ] || dmsetup remove "$1-ov" 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM HUP
 mkdir -p "$W/esp" "$W/swm" "$W/home" "$W/kern" "$W/point"
@@ -150,8 +176,7 @@ fi
 cryptsetup open --readonly --type luks2 --volume-key-file "$W/disk.key" \
     "$P2" "$MAP"
 shred -u "$W/disk.key" 2>/dev/null || rm -f "$W/disk.key"
-mount -o ro,norecovery,nouuid,nosymfollow,nodev,nosuid,noexec "/dev/mapper/$MAP" \
-    "$W/swm"
+ov_mount "$MAP" "$W/swm"
 mkdir -p "$OUTDIR"
 chown "${SUDO_USER:-root}" "$OUTDIR" 2>/dev/null || true
 # The image store's times (one time for all): the store's own and each image's
@@ -209,8 +234,7 @@ if [ -n "${READ_HOME:-}" ]; then
 		cryptsetup close "$PMAP"
 	done < "$OUTDIR/points.list"
 	shred -u "$W/home.key" 2>/dev/null || rm -f "$W/home.key"
-	mount -o ro,norecovery,nouuid,nosymfollow,nodev,nosuid,noexec \
-	    "/dev/mapper/$HMAP" "$W/home"
+	ov_mount "$HMAP" "$W/home"
 	# Four levels down, owner and mode by number: enough to see what the
 	# session wrote (an application's profile lives in ~/.config/...).
 	(cd "$W/home" && find . -maxdepth 4 -printf '%U %G %m %p\n' |
@@ -244,8 +268,7 @@ if [ -n "${READ_KERNELS:-}" ]; then
 	cryptsetup open --readonly --type luks2 --volume-key-file \
 	    "$W/kern.key" "$W/swm/images/$_k" "$KMAP"
 	shred -u "$W/kern.key" 2>/dev/null || rm -f "$W/kern.key"
-	mount -o ro,norecovery,nouuid,nosymfollow,nodev,nosuid,noexec \
-	    "/dev/mapper/$KMAP" "$W/kern"
+	ov_mount "$KMAP" "$W/kern"
 	cp "$W/kern/kernel/index" "$OUTDIR/kernels.index"
 	(cd "$W/kern" && find . -printf '%U %G %m %s %p\n' | sort) > \
 	    "$OUTDIR/kernels.ls"
