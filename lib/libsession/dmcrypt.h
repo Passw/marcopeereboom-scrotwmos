@@ -114,7 +114,7 @@ int	dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
  */
 #define DMCRYPT_OPEN_PREFIX	"swo-"
 /*
- * A point F11 opened in its session, or a look's (lib/libtt): the
+ * A point F11 mounted in its session, or a look's (lib/libtt): the
  * monitor's to remove, a killed child's too.
  */
 #define DMCRYPT_POINT_PREFIX	"swp-"

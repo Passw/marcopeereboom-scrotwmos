@@ -423,7 +423,7 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	 * MOD+Shift+F12 that page in firefox; MOD+Shift+F6 the hour by the
 	 * session's clock, a line added to travel.log, the file the time
 	 * travel leg reads back off each point; MOD+Shift+F5 the travel.log of
-	 * the point F11 opened at /points/open.  Each into its home.  The
+	 * the point F11 mounted at /points/<hour>.  Each into its home.  The
 	 * apps the proof opens, when the world's sets bring them:
 	 * MOD+Shift+F3 gvim, MOD+Shift+F4 firefox.  A sharing world's
 	 * MOD+Shift+F8: the session in /share, named by its uid --
@@ -458,7 +458,7 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	    "program[travel]\t\t= sh -c 'date -u +%%Y%%m%%dT%%HZ >> "
 	    "\"$HOME/travel.log\"'\n"
 	    "bind[travel]\t\t= MOD+Shift+F6\n"
-	    "program[pointprobe]\t= sh -c 'cat /points/open/travel.log > "
+	    "program[pointprobe]\t= sh -c 'cat /points/*T??Z/travel.log > "
 	    "\"$HOME/opened.probe\" 2>&1'\n"
 	    "bind[pointprobe]\t= MOD+Shift+F5\n");
 	if (answer_has_set(w->packages, "shell"))

@@ -112,8 +112,9 @@ size_t	points_keep(const time_t *t, size_t n, time_t now, int *keep)
 #define POINTS_DIR_MAX		KEYS_TT_DIR_LEN
 #define POINTS_MAX		512
 struct points_found {
-	time_t	hour;
-	char	name[POINTS_NAME_LEN + 1];
+	time_t		hour;
+	uint64_t	bytes;		/* its file's on disk, st_blocks' */
+	char		name[POINTS_NAME_LEN + 1];
 };
 /*
  * The flat points of one home: each hour from `from` to `to` named by

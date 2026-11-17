@@ -524,11 +524,19 @@ fake_suspended(const char *dm)
 	return (fake_suspended_rc);
 }
 
+/* tm_thin_held's question: the hour at arg is the one mounted. */
+static int
+fake_held(void *arg, time_t hour)
+{
+	return (hour == *(const time_t *)arg);
+}
+
 /* No point until the home mounts; a resumed point is seen as resumed. */
 static void
 point_gate_tests(void)
 {
 	const time_t	hour = 1792900800;
+	time_t		hour_t;
 
 	fake_mounted_rc = 0;
 	tally_check(!tm_point_due(1, hour - 3600, hour, fake_mounted, "n"),
@@ -541,6 +549,25 @@ point_gate_tests(void)
 	    !tm_point_due(0, hour - 3600, hour, fake_mounted, "n") &&
 	    nmounted == 0, "point due: tried this hour, or not mapped: none, "
 	    "the node not opened");
+	{
+		static struct points_job	j;
+		time_t				held = hour - 2 * 3600;
+
+		memset(&j, 0, sizeof(j));
+		(void)strlcpy(j.thin[0], POINTS_ANCHOR, sizeof(j.thin[0]));
+		(void)points_hour(hour - 3600, j.thin[1]);
+		(void)points_hour(held, j.thin[2]);
+		(void)points_hour(hour - 3 * 3600, j.thin[3]);
+		j.nthin = 4;
+		tm_thin_held(&j, fake_held, &held);
+		tally_check(j.nthin == 3 &&
+		    strcmp(j.thin[0], POINTS_ANCHOR) == 0 &&
+		    points_hour_parse(j.thin[1], &hour_t) == 0 &&
+		    hour_t == hour - 3600 &&
+		    points_hour_parse(j.thin[2], &hour_t) == 0 &&
+		    hour_t == hour - 3 * 3600, "thin: a mounted point kept "
+		    "out of the thinning, the rest and the anchor in order");
+	}
 	fake_resume_rc = -1;
 	fake_suspended_rc = 1;
 	tally_check(!tm_resumed("dm", fake_resume, fake_suspended),
@@ -952,7 +979,7 @@ look_tests(void)
 int
 main(void)
 {
-	tally_plan(114);
+	tally_plan(115);
 	printf("time travel's decisions:\n");
 	round_tests();
 	begin_tests();

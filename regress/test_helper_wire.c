@@ -1799,7 +1799,8 @@ test_tm(void)
 			sent.ndisks = 1;
 			memset(sent.disks[0].name, 'd', sizeof(sent.disks[0].name));
 			sent.anchor_bytes = 5ULL << 30;
-			sent.open_hour = 1792900800;
+			sent.mounted[2] = 1;
+			sent.bytes[2] = 7ULL << 30;
 			sent.open = HELPER_TM_OPEN_DONE;
 			memset(sent.open_why, 'w', sizeof(sent.open_why));
 			sent.look = HELPER_TM_OPEN_DONE;
@@ -1867,7 +1868,7 @@ test_tm(void)
 			ASSERT(rv == 0 && s.on == 1 && s.frees[1] == 7 &&
 			    s.npoints == 3 && s.hours[2] == 1792900800 &&
 			    s.anchor_bytes == 5ULL << 30 &&
-			    s.open_hour == 1792900800 &&
+			    s.mounted[2] == 1 && s.bytes[2] == 7ULL << 30 &&
 			    s.open == HELPER_TM_OPEN_DONE &&
 			    s.nversions == 2 && s.look_of == 40 &&
 			    strlen(s.look_why) == sizeof(s.look_why) - 1 &&
@@ -1974,7 +1975,7 @@ test_tm(void)
 	privsep_monitor_fd = -1;
 	(void)close(sv[0]);
 	(void)close(sv[1]);
-	/* OPEN: its hour; CLOSE: none. */
+	/* OPEN and CLOSE: each its hour. */
 	for (i = 0; i < 2; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 			ASSERT(0, "socketpair");
@@ -1985,7 +1986,7 @@ test_tm(void)
 			    fake_readn(sv[1], &b, sizeof(b)) != 0 ||
 			    !tm_named(b.session, "marco") ||
 			    b.mode != (i ? HELPER_TM_CLOSE : HELPER_TM_OPEN) ||
-			    b.hour != (i ? 0 : 1792900800) || b.count != 0 ||
+			    b.hour != 1792900800 || b.count != 0 ||
 			    b.dev != 0 || b.passlen != 0 || b.share != 0)
 				_exit(1);
 			memset(&resp, 0, sizeof(resp));
@@ -2006,7 +2007,7 @@ test_tm(void)
 		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
 			;
 		ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == 0 && rv == 0,
-		    "TM_SET OPEN: its hour; CLOSE: none, zeros");
+		    "TM_SET OPEN and CLOSE: each its hour, zeros");
 	}
 	/* LOOK: its path, zeros after it. */
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)

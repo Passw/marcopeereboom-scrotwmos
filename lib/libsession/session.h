@@ -295,12 +295,14 @@ session_name_valid(const char *name)
 #define SESSION_SHARE_ROOT	"/share"
 /*
  * Inside a container world's root image with a home: a tmpfs of root's
- * the launcher mounts, read-only, its open/ where the monitor moves a
- * point F11 opened (doc/design-timemachine.md, "F11: a point opened in
- * its session"), so the user never types a time.
+ * the launcher mounts, read-only, where the monitor mounts each point
+ * F11's m asks for at /points/<hour>, the share's at /points/share/<hour>
+ * (doc/design-timemachine.md, "F11: disaster recovery").  Its inodes:
+ * itself, share/, and a directory for every point of the home's and of
+ * the share's (POINTS_MAX each).
  */
 #define SESSION_POINTS_ROOT	"/points"
-#define SESSION_POINTS_OPEN	SESSION_POINTS_ROOT "/open"
+#define SESSION_POINTS_INODES	1026
 /*
  * Inside a world's root image: the agent (bus mode's daemon, which the
  * installer's fill puts there), and the resolver file a container binds

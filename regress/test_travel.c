@@ -58,14 +58,12 @@
  *   f11 on    boot 11 again: F11's o, y: on; boot 12: on from the
  *             record, a point taken, and its copy whole, the anchor gone
  *             with the points
- *   f11 open  boot 12 again: F11's Enter opens its point in the
- *             session at /points/open and lists its top directory (no
- *             page refused), v looks for its first row's versions (the
- *             one point: one version), MOD+Shift+F5 copies its
- *             travel.log into the home, c closes it: the copy is the
- *             home's travel.log before that boot's press; then s, the
- *             share's point of the hour opened at /points/share/open
- *             and closed, and the share's copy at ab's place, in its
+ *   f11 mount boot 12 again: F11's m mounts its point in the session
+ *             at /points/<hour>, MOD+Shift+F5 copies its travel.log
+ *             into the home, u unmounts it: the copy is the home's
+ *             travel.log before that boot's press; then s, the share's
+ *             point of the hour mounted at /points/share/<hour> and
+ *             unmounted, and the share's copy at ab's place, in its
  *             directory share/: rescue's place open --share opens it
  *             with the place's password, place restore --share puts
  *             it back, and boot 14 mounts the share
@@ -194,11 +192,11 @@
 #define RESCUE		"rescue"
 /*
  * The session's spawn of MOD+Shift+F6's program (the hour added to
- * travel.log) and MOD+Shift+F5's (the open point's travel.log copied to
- * opened.probe), as its compositor logs the spawn: a press taken.
+ * travel.log) and MOD+Shift+F5's (the mounted point's travel.log copied
+ * to opened.probe), as its compositor logs the spawn: a press taken.
  */
 #define F6_SPAWNED	"'date -u +%Y%m%dT%HZ >> \"$HOME/travel.log\"'"
-#define F5_SPAWNED	"'cat /points/open/travel.log > "
+#define F5_SPAWNED	"'cat /points/*T??Z/travel.log > "
 
 static const char	*img, *outdir, *pass1, *pass2, *pass3, *pass4, *ovmf;
 static const char	*ovmf_vars, *bplace;	/* bplace: the boot's place */
@@ -953,7 +951,7 @@ travel_of(const char *image, const char *role)
 
 /*
  * The home's opened.probe and travel.log, the disk opened read-only for
- * them: the point F11 opened held the home's travel.log as it was before
+ * them: the point F11 mounted held the home's travel.log as it was before
  * boot 12's press, its last line.  NULL, or why not.
  */
 static const char *
@@ -981,7 +979,7 @@ opened_why(void)
 		(void)snprintf(why, sizeof(why), "the home's last hour is not "
 		    "boot 12's");
 	else if (strlen(p) != k || strncmp(p, h, k) != 0)
-		(void)snprintf(why, sizeof(why), "the opened point's "
+		(void)snprintf(why, sizeof(why), "the mounted point's "
 		    "travel.log is not the home's before the press: %.80s", p);
 	free(p);
 	free(h);
@@ -2611,40 +2609,37 @@ main(int argc, char *argv[])
 	    "monitor: points: on, set in F11", NULL }, (const char *[]){
 	    "monitor: points: a point taken (ab)", "F11 refused", NULL });
 	/*
-	 * f11 open: the hour's point opened in the session, read, closed;
-	 * then s, the share's point of the hour opened and closed the same.
+	 * f11 mount: the hour's point mounted in the session, read,
+	 * unmounted; then s, the share's point of the hour the same.  Enter
+	 * shows a point's details first, asking nothing.
 	 */
 	boot(12, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--until", "session vm3: launched", "--key", "meta_l shift f6",
 	    "--until", F6_SPAWNED, "--until", "monitor: place: copied",
-	    "--key", "meta_l f11", "--key", "ret",
-	    "--until", "monitor: points: a point opened in its session",
-	    "--wait", "3", "--key", "v", "--until",
-	    "monitor: points: a look done", "--key", "esc",
+	    "--key", "meta_l f11", "--key", "ret", "--key", "m",
+	    "--until", "monitor: points: a point mounted in its session",
 	    "--key", "esc", "--key", "esc",
 	    "--key", "meta_l shift f5",
-	    "--until", F5_SPAWNED, "--key", "meta_l f11", "--key", "c",
-	    "--until", "monitor: points: the point closed",
-	    "--key", "s", "--key", "ret", "--until",
-	    "monitor: points: a point of the share opened in its session",
-	    "--wait", "3", "--key", "c",
-	    "--until", "monitor: points: the share's point closed",
+	    "--until", F5_SPAWNED, "--key", "meta_l f11", "--wait", "3",
+	    "--key", "u",
+	    "--until", "monitor: points: a point unmounted",
+	    "--key", "s", "--wait", "3", "--key", "m", "--until",
+	    "monitor: points: a point of the share mounted in its session",
+	    "--wait", "3", "--key", "u",
+	    "--until", "monitor: points: a point of the share unmounted",
 	    "--key", "esc", "--powerdown", NULL }, (const char *[]){
 	    "monitor: points: on, set in F11",
 	    "monitor: points: a point taken (ab)",
 	    "monitor: points: a point taken (share)",
 	    "monitor: place: copied, whole",
-	    "monitor: points: a point opened in its session",
-	    "monitor: points: a look done: 1 version",
-	    "monitor: points: the point closed",
-	    "monitor: points: a point of the share opened in its session",
-	    "monitor: points: the share's point closed",
+	    "monitor: points: a point mounted in its session",
+	    "monitor: points: a point unmounted",
+	    "monitor: points: a point of the share mounted in its session",
+	    "monitor: points: a point of the share unmounted",
 	    "monitor: place (share): copied", NULL },
 	    (const char *[]){
 	    "the copy child died", "a scrub is due",
-	    "its base read back whole first", "F11 refused",
-	    "panel 11: the point's directory", "monitor: points: the look:",
-	    NULL });
+	    "its base read back whole first", "F11 refused", NULL });
 	(void)snprintf(why, sizeof(why), "%s", boot_why(10));
 	if (why[0] == '\0')
 		(void)snprintf(why, sizeof(why), "%s", boot_why(11));
@@ -2669,10 +2664,11 @@ main(int argc, char *argv[])
 		if (ow == NULL && place_share_restore(hours[12]) != 0)
 			ow = "the share's copy not restored (see "
 			    "place-restore-share.out)";
-		tally_check(ow == NULL, "f11 open: F11's Enter opened the "
-		    "hour's point at /points/open in the session, it read as "
-		    "the home before the press, c closed it; the share's point "
-		    "opened and closed, its copy in ab's place opened by "
+		tally_check(ow == NULL, "f11 mount: F11's m mounted the "
+		    "hour's point at /points/<hour> in the session, it read as "
+		    "the home before the press, u unmounted it; the share's "
+		    "point mounted and unmounted, its copy in ab's place "
+		    "opened by "
 		    "rescue with the place's password and restored%s%s",
 		    ow != NULL ? ": " : "",
 		    ow != NULL ? ow : "");

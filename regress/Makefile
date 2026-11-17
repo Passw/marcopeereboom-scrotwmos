@@ -630,7 +630,7 @@ $(B)/test_libtt: libtt_host.c mem_holds.c $(LIBSESSION) $(LIBKEYS) \
     $(LIBCOMPAT) libtt_host.h mem_holds.h ../lib/libtt/tt.h
 $(B)/test_libtt: private CFLAGS += -D_GNU_SOURCE
 
-# Two homes' real points on a loop XFS, each opened in its session's
+# Two homes' real points on a loop XFS, each mounted in its session's
 # namespace (check-root; doc/design-libtt.md, decision 2).
 $(B)/test_libtt_root: libtt_host.c $(RO)/e2e.o $(LIBSESSION) $(LIBKEYS) \
     $(LIBCOMPAT) libtt_host.h ../lib/libtt/tt.h

@@ -4633,7 +4633,7 @@ handle_tm_status(int ctl_fd)
 /*
  * TM_LIST: the body checked whole (its session as TM_STATUS's, zero
  * zero, the path NUL-terminated, every byte after it zero), then
- * libtt's page of the open point (tt_list), which checks the path's
+ * libtt's page of the point last mounted (tt_list), which checks the path's
  * parts.
  */
 static int
@@ -4702,8 +4702,8 @@ handle_tm_set(int ctl_fd)
 	if (!tm_session_ok(b.session) ||
 	    b.mode < HELPER_TM_ON || b.mode > HELPER_TM_LOOK ||
 	    b.share > 1 || !zeros ||
-	    (b.mode != HELPER_TM_OPEN && b.hour != 0) ||
-	    (b.mode == HELPER_TM_OPEN && b.hour <= 0) ||
+	    ((b.mode == HELPER_TM_OPEN || b.mode == HELPER_TM_CLOSE) !=
+	    (b.hour > 0)) || b.hour < 0 ||
 	    (b.mode != HELPER_TM_DELETE && b.count != 0) ||
 	    (b.mode != HELPER_TM_PLACE && b.dev != 0) ||
 	    (!HELPER_TM_ASKS(b.mode) && b.passlen != 0) ||

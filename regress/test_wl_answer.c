@@ -75,20 +75,17 @@ test_wifi(void)
 	    "wifi: the net VM gone: dropped");
 }
 
-/* F11's page, state and acts answered for what F11 shows now only. */
+/* M2: F11's state and acts answered for what F11 shows now only. */
 static void
 test_f11(void)
 {
 	struct ans_for	f;
 
-	ans_for_set(&f, "work", 0, "Documents", 40);
-	CHECK(ans_for_same(&f, "work", 0, "Documents", 40),
-	    "f11: the page F11 still shows: applied");
-	CHECK(!ans_for_same(&f, "play", 0, "Documents", 40) &&
-	    !ans_for_same(&f, "work", 1, "Documents", 40) &&
-	    !ans_for_same(&f, "work", 0, "Music", 40) &&
-	    !ans_for_same(&f, "work", 0, "Documents", 0),
-	    "f11: another session, share, path or page since: dropped");
+	ans_for_set(&f, "work", 0);
+	CHECK(ans_for_same(&f, "work", 0),
+	    "f11: the session F11 still shows: applied");
+	CHECK(!ans_for_same(&f, "play", 0) && !ans_for_same(&f, "work", 1),
+	    "f11: another session or share since: dropped");
 }
 
 /*

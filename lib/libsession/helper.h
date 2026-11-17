@@ -53,7 +53,10 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		62	/* v62: TM_SET's OFF and DELETE
+#define HELPER_VERSION		63	/* v63: TM_STATUS's mounted and
+					 * bytes for each point, no open
+					 * hour; TM_SET's CLOSE an hour;
+					 * v62: TM_SET's OFF and DELETE
 					 * and GPU_APPROVE carry the
 					 * screen's password;
 					 * v61: SENSOR_STATUS's body,
@@ -171,7 +174,7 @@
 #define HELPER_OP_TM_STATUS	14	/* F11: the points and the place */
 #define HELPER_OP_TM_SET	15	/* F11: points on, off, deleted */
 #define HELPER_OP_SETTINGS	16	/* F12: the world's settings */
-#define HELPER_OP_TM_LIST	17	/* F11: a page of the open point */
+#define HELPER_OP_TM_LIST	17	/* a page of the point last mounted */
 #define HELPER_OP_WIFI		18	/* F5: the world's networks, a choice */
 #define HELPER_OP_GPU_ROMS	19	/* F9: the world's ROM records */
 #define HELPER_OP_GPU_REVOKE	20	/* F9: a ROM record evicted */
@@ -703,9 +706,10 @@ _Static_assert(sizeof(struct helper_screen_scene) ==
  * its device number, size and name, which F11 offers when there is no
  * place; and the bytes only the anchor holds (the place's next copy's
  * base, mon_points.h points_unshared), as the hour's look last found
- * them, 0 none.  Then the point open in the session at /points/open:
- * its hour (0 none), an open or a close under way or refused, with its
- * words.  Then a look for a path's versions (TM_SET's LOOK): its state,
+ * them, 0 none.  Then the last mount or unmount (TM_SET's OPEN, CLOSE):
+ * under way, done or refused, with its words; and for each of hours,
+ * whether its point is mounted in the session and the bytes its file
+ * takes on disk.  Then a look for a path's versions (TM_SET's LOOK): its state,
  * the points looked at of how many, its words when refused, and when
  * done the versions, newest first: each point where the path changed,
  * its hour, its kind there (HELPER_TM_KIND_*, 0 not there), its size,
@@ -716,14 +720,13 @@ _Static_assert(sizeof(struct helper_screen_scene) ==
 #define HELPER_TM_SRC_F11	1	/* set in F11 */
 #define HELPER_TM_FREES		24
 #define HELPER_TM_POINTS	512	/* POINTS_MAX */
-#define HELPER_TM_OPENED	4	/* points open in a session at once */
 #define HELPER_TM_DISKS		8	/* MONITOR_PLACE_DISKS */
 #define HELPER_TM_MAKE_NONE	0
 #define HELPER_TM_MAKE_RUNNING	1
 #define HELPER_TM_MAKE_DONE	2
 #define HELPER_TM_MAKE_REFUSED	3
 #define HELPER_TM_OPEN_NONE	0
-#define HELPER_TM_OPEN_RUNNING	1	/* an open or a close */
+#define HELPER_TM_OPEN_RUNNING	1	/* a mount or an unmount */
 #define HELPER_TM_OPEN_DONE	2
 #define HELPER_TM_OPEN_REFUSED	3
 #define HELPER_TM_WHAT_CHANGED	1
@@ -768,11 +771,11 @@ struct helper_tm_status {
 	char				make_why[160];
 	struct helper_tm_disk		disks[HELPER_TM_DISKS];
 	uint64_t			anchor_bytes;
-	int64_t				open_hour; /* latest; 0 none */
 	uint32_t			open;	/* HELPER_TM_OPEN_* */
-	uint32_t			nopened; /* <= HELPER_TM_OPENED */
-	int64_t				opened[HELPER_TM_OPENED];
+	uint32_t			pad2;
 	char				open_why[96];
+	uint8_t				mounted[HELPER_TM_POINTS];
+	uint64_t			bytes[HELPER_TM_POINTS];
 	uint32_t			share_there; /* the world has a share */
 	uint32_t			vm;	/* a VM's disk: no open, no look */
 	uint32_t			newest_qz; /* its newest's POINTS_QZ_* */
@@ -787,29 +790,30 @@ _Static_assert(sizeof(struct helper_tm_version) == 40,
     "helper_tm_version is packed");
 _Static_assert(sizeof(struct helper_tm_status) ==
     48 + 8 * HELPER_TM_FREES + 40 + 8 + 8 * HELPER_TM_POINTS + 8 + 160 +
-    32 * HELPER_TM_DISKS + 8 + 16 + 8 * HELPER_TM_OPENED + 96 + 8 + 8 + 16 +
+    32 * HELPER_TM_DISKS + 8 + 8 + 96 + 9 * HELPER_TM_POINTS + 8 + 8 + 16 +
     96 + 40 * HELPER_TM_POINTS, "helper_tm_status is packed");
 
 /*
  * TM_SET, for session (as TM_STATUS's): its points on, off, every one
  * deleted (count the points the question showed: the delete only while
  * that is still the count), a USB disk made its place (dev its device
- * number), its point of hour opened at /points/open in it, the
- * one open there closed, or a look for path's versions (relative,
- * beneath the point as TM_LIST's; NUL-terminated, every byte after it
- * zero), its end in TM_STATUS.  Off, a delete and a place carry the
- * screen's password (HELPER_TM_ASKS): pass, passlen its length, every
- * byte after it zero.  Every field the mode does not use zero.  The reply
- * a status, an error string the reason when refused ("busy", the count
- * moved, the password wrong); a place's job then runs, its end in
- * TM_STATUS.  Both sides wipe pass.
+ * number), its point of hour mounted in it at /points/<hour> (the
+ * share's at /points/share/<hour>), that one unmounted, or a look for
+ * path's versions (relative, beneath the point as TM_LIST's;
+ * NUL-terminated, every byte after it zero), its end in TM_STATUS.
+ * Off, a delete and a place carry the screen's password
+ * (HELPER_TM_ASKS): pass, passlen its length, every byte after it zero.
+ * Every field the mode does not use zero.  The reply a status, an error
+ * string the reason when refused ("busy", the count moved, the password
+ * wrong); a place's job then runs, its end in TM_STATUS.  Both sides
+ * wipe pass.
  */
 #define HELPER_TM_ON		1
 #define HELPER_TM_OFF		2
 #define HELPER_TM_DELETE	3
 #define HELPER_TM_PLACE		4
-#define HELPER_TM_OPEN		5	/* hour's point at /points/<h> */
-#define HELPER_TM_CLOSE		6
+#define HELPER_TM_OPEN		5	/* m: hour's point mounted */
+#define HELPER_TM_CLOSE		6	/* u: hour's point unmounted */
 #define HELPER_TM_LOOK		7	/* path's versions, every point */
 /* The modes that carry the screen's password. */
 #define HELPER_TM_ASKS(m)	((m) == HELPER_TM_OFF || \
@@ -822,7 +826,7 @@ struct helper_tm_set {
 	uint32_t	mode;		/* HELPER_TM_* */
 	uint32_t	count;		/* DELETE's */
 	uint64_t	dev;		/* PLACE's */
-	int64_t		hour;		/* OPEN's: a point's, UTC */
+	int64_t		hour;		/* OPEN's, CLOSE's: a point's, UTC */
 	char		path[PATH_MAX];	/* LOOK's */
 	uint32_t	passlen;	/* 1 to KEYS_SCREEN_PASS_MAX */
 	uint32_t	share;		/* 1: the world's share */
@@ -834,15 +838,15 @@ _Static_assert(sizeof(struct helper_tm_set) == SESSION_NAME_MAX + 32 +
 
 /*
  * TM_LIST (doc/design-timemachine.md, "Browsing it"): a page of the
- * directory path beneath /points/open in session's namespace, the point
- * F11 opened there.  The body: the session as TM_STATUS's, the page's
+ * directory path beneath the point last mounted in session's namespace
+ * (TM_SET's OPEN).  The body: the session as TM_STATUS's, the page's
  * first row, and the path, relative, NUL-terminated, every byte after
  * it zero, no empty part, no "." or ".."; "" the point's top.  The
  * reply a status, then count (the directory's rows) and n rows from
  * off, directories first, each by name: its kind, size and modify time,
  * the name NUL-terminated; or reading 1 and no rows: the monitor's child
  * reads the page, and F11 asks again each tick until it is there.
- * Refused, an error string: none open, no such directory, the child did
+ * Refused, an error string: none mounted, no such directory, the child did
  * not answer.
  */
 #define HELPER_TM_ROWS		32
@@ -853,7 +857,7 @@ _Static_assert(sizeof(struct helper_tm_set) == SESSION_NAME_MAX + 32 +
 struct helper_tm_list {
 	char		session[SESSION_NAME_MAX];
 	uint32_t	off;
-	uint32_t	share;		/* 1: the share's open point */
+	uint32_t	share;		/* 1: the share's point last mounted */
 	char		path[PATH_MAX];
 };
 struct helper_tm_row {

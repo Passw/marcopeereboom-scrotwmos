@@ -105,6 +105,13 @@ void		tm_place_unmark(struct keys_place_rec *r, uint32_t was);
 int	tm_point_due(int mapped, time_t tried, time_t hour,
 	    int (*mounted)(const char *), const char *node);
 /*
+ * j's thinning less each point a session has mounted (held(arg, its
+ * hour) 1): a mounted point is kept until it is unmounted, then the
+ * next thinning takes it.  A name that is no hour (the anchor) stays.
+ */
+void	tm_thin_held(struct points_job *j, int (*held)(void *, time_t),
+	    void *arg);
+/*
  * The home's device dm resumed after a point child: resume(dm), then
  * suspended(dm) (dmcrypt's) asked, a 0 from the resume not trusted
  * alone.  1 resumed and seen so; 0 still suspended: the caller keeps the

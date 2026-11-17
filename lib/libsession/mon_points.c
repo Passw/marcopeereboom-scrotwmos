@@ -203,8 +203,10 @@ points_find(int store_fd, points_name_fn name, const void *arg,
 		    name(arg, label, hour, found[n].name) != 0)
 			return (-1);
 		if (fstatat(store_fd, found[n].name, &st,
-		    AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode))
+		    AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode)) {
+			found[n].bytes = (uint64_t)st.st_blocks * 512;
 			found[n++].hour = t;
+		}
 	}
 	return ((long)n);
 }
@@ -231,6 +233,7 @@ points_list(int dir_fd, time_t to, struct points_found *found, size_t max)
 		    found[k - 1].hour < t; k--)
 			found[k] = found[k - 1];
 		found[k].hour = t;
+		found[k].bytes = (uint64_t)st.st_blocks * 512;
 		(void)strlcpy(found[k].name, de->d_name,
 		    sizeof(found[k].name));
 	}

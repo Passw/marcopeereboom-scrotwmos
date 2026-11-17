@@ -19,13 +19,14 @@
  * fake host (doc/design-libtt.md, decision 2): a store on a loop XFS with
  * reflink, in a mount namespace of the test's, sessions a and b each a
  * home image in it mapped by dmcrypt_open with an XFS mounted, and each a
- * mount namespace of its own with /points/open.  Each home gets its hour's
- * point, in its directory alone, its blocks the home's; a point opens in
- * its own session and no other, both open at once, each read-only with
- * its own files, the point's bytes as they were; a second open replaces
- * the first, its mapping gone; a page (signals landing in its wait)
- * and a look read the session's own; a close takes one and leaves the
- * other; a delete takes one home's points and leaves the other's.  At
+ * mount namespace of its own with /points.  Each home gets its hour's
+ * point, in its directory alone, its blocks the home's; a point mounts in
+ * its own session and no other at /points/<hour>, both at once, each
+ * read-only with its own files, the point's bytes as they were; six of
+ * a session's mounted at once, no limit, each mapped; one mounted again
+ * refused; a page (signals landing in its wait) and a look read the
+ * session's own; an unmount takes that one and leaves the rest; a delete
+ * takes one home's points and leaves the other's.  At
  * the end no mapping, mount or loop.
  * Root, mkfs.xfs and the dm-crypt target, or SKIP (FAIL_ON_SKIP=1 in
  * check-root).  As root it runs under e2e_watch.
@@ -70,6 +71,7 @@
 
 #define WATCHDOG_S	300
 #define WAIT_MS		60000
+#define MOUNT_MORE	8	/* a's older points: ten mounted at once */
 #define RIG_UID		20000	/* the session's user */
 #define RIG_SHARE_GID	20100	/* the share's group: a in it */
 /* The asserts after the rig: what a skip of the rig stands for. */
@@ -246,7 +248,7 @@ put_owned(const struct home *h, const char *name, const char *text,
 static pid_t
 holder(struct home *h)
 {
-	char	p[4 * PATH_MAX], c;
+	char	p[4 * PATH_MAX], o[64], c;
 	pid_t	pid;
 	int	cv[2];
 
@@ -267,15 +269,13 @@ holder(struct home *h)
 	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
 	    mount("tmpfs", h->ns, "tmpfs", 0, "mode=0755") != 0)
 		_exit(1);
-	/* /points as mount_points makes it: a tmpfs of its own, open/, ro. */
+	/* /points as mount_points makes it: a tmpfs of its own, ro. */
+	(void)snprintf(o, sizeof(o), "mode=0755,size=16k,nr_inodes=%d",
+	    SESSION_POINTS_INODES);
 	(void)snprintf(p, sizeof(p), "%s%s", h->ns, SESSION_POINTS_ROOT);
 	if (mkdir(p, 0755) != 0 || mount("tmpfs", p, "tmpfs", MS_NOSUID |
-	    MS_NODEV | MS_NOEXEC, "mode=0755,size=16k,nr_inodes=16") != 0)
+	    MS_NODEV | MS_NOEXEC, o) != 0)
 		_exit(1);
-	(void)snprintf(p, sizeof(p), "%s%s", h->ns, SESSION_POINTS_OPEN);
-	if (mkdir(p, 0755) != 0)
-		_exit(1);
-	(void)snprintf(p, sizeof(p), "%s%s", h->ns, SESSION_POINTS_ROOT);
 	/* Read-only on the mount, as mount_setattr sets it, not the fs. */
 	if (mount(NULL, p, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID |
 	    MS_NODEV | MS_NOEXEC, NULL) != 0)
@@ -525,31 +525,22 @@ file_sum(const char *path)
 	return (n < 0 ? 0 : s);
 }
 
-/* The path name of the open point in h's session, in out. */
-static void
-in_session(const struct home *h, const char *name, char *out, size_t len)
-{
-	(void)snprintf(out, len, "/proc/%d/root%s/%s", (int)h->holder,
-	    SESSION_POINTS_OPEN, name);
-}
-
 /*
- * The path name of name in h's session's open point of hour, the home's
- * or (share) the share's, in out; hour 0 the latest, through open/.
+ * The path name of name in h's session's point of hour, the home's or
+ * (share) the share's, mounted at /points/<hour>, in out.
  */
 static void
 in_session_at(const struct home *h, int share, time_t hour,
     const char *name, char *out, size_t len)
 {
-	char	hr[POINTS_HOUR_LEN + 1] = "open";
+	char	hr[POINTS_HOUR_LEN + 1];
 
-	if (hour != 0)
-		(void)points_hour(hour, hr);
+	(void)points_hour(hour, hr);
 	(void)snprintf(out, len, "/proc/%d/root%s%s/%s/%s", (int)h->holder,
 	    SESSION_POINTS_ROOT, share ? "/share" : "", hr, name);
 }
 
-/* 1 when name in h's session's open point of hour reads as text. */
+/* 1 when name in h's session's point of hour reads as text. */
 static int
 reads_at(const struct home *h, int share, time_t hour, const char *name,
     const char *text)
@@ -569,7 +560,7 @@ reads_at(const struct home *h, int share, time_t hour, const char *name,
 	return (strcmp(b, text) == 0);
 }
 
-/* 1 when h's session has an open point of hour: its directory there. */
+/* 1 when h's session has the point of hour mounted: its directory. */
 static int
 open_at(const struct home *h, int share, time_t hour)
 {
@@ -580,31 +571,13 @@ open_at(const struct home *h, int share, time_t hour)
 	return (access(p, F_OK) == 0);
 }
 
-/* 1 when name, of the open point in h's session, reads as text. */
+/* 1 when name is in h's session's home point of hour. */
 static int
-reads(const struct home *h, const char *name, const char *text)
-{
-	char	p[PATH_MAX], b[64];
-	ssize_t	n;
-	int	fd;
-
-	in_session(h, name, p, sizeof(p));
-	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
-		return (0);
-	n = read(fd, b, sizeof(b) - 1);
-	(void)close(fd);
-	if (n < 0)
-		return (0);
-	b[n] = '\0';
-	return (strcmp(b, text) == 0);
-}
-
-static int
-here(const struct home *h, const char *name)
+here_at(const struct home *h, time_t hour, const char *name)
 {
 	char	p[PATH_MAX];
 
-	in_session(h, name, p, sizeof(p));
+	in_session_at(h, 0, hour, name, p, sizeof(p));
 	return (access(p, F_OK) == 0);
 }
 
@@ -654,7 +627,7 @@ struct view {
 	int		 share;
 };
 
-/* An open, close or look of a session ended, its word in TM_STATUS. */
+/* A mount or unmount of a session's ended, its word in TM_STATUS. */
 static int
 open_ended(struct tt *t, const void *arg)
 {
@@ -675,18 +648,19 @@ look_ended(struct tt *t, const void *arg)
 }
 
 /*
- * Session's point of hour opened, of its home or (share) the share, or
- * the latest closed (hour 0), and its end.  0, or -1.
+ * Session's point of hour, of its home or (share) the share, mounted
+ * (mode HELPER_TM_OPEN) or unmounted (HELPER_TM_CLOSE), and its end.  0,
+ * or -1.
  */
 static int
-image_open(struct tt *t, const char *session, int share, time_t hour)
+image_mount(struct tt *t, const char *session, int share, uint32_t mode,
+    time_t hour)
 {
 	static struct helper_tm_status	s;
 	const char			*why = NULL;
 	char				 pass[8] = "";
 
-	if (tt_set(t, session, share, hour != 0 ? HELPER_TM_OPEN :
-	    HELPER_TM_CLOSE, 0, 0, hour, "", pass, &why) != 0) {
+	if (tt_set(t, session, share, mode, 0, 0, hour, "", pass, &why) != 0) {
 		printf("    %s: %s\n", session, why != NULL ? why : "?");
 		return (-1);
 	}
@@ -699,9 +673,29 @@ image_open(struct tt *t, const char *session, int share, time_t hour)
 }
 
 static int
-point_open(struct tt *t, const struct home *h, time_t hour)
+point_mount(struct tt *t, const struct home *h, time_t hour)
 {
-	return (image_open(t, h->session, 0, hour));
+	return (image_mount(t, h->session, 0, HELPER_TM_OPEN, hour));
+}
+
+static int
+point_unmount(struct tt *t, const struct home *h, time_t hour)
+{
+	return (image_mount(t, h->session, 0, HELPER_TM_CLOSE, hour));
+}
+
+/* hour's point in session's status: mounted, and its bytes some. */
+static int
+status_mounted(struct tt *t, const char *session, int share, time_t hour)
+{
+	static struct helper_tm_status	s;
+	uint32_t			i;
+
+	tt_status(t, session, share, &s);
+	for (i = 0; i < s.npoints; i++)
+		if (s.hours[i] == (int64_t)hour)
+			return (s.mounted[i] && s.bytes[i] > 0);
+	return (0);
 }
 
 /* One pass of the loop. */
@@ -883,7 +877,7 @@ suite(int argc, char **argv)
 	time_t				now, hour, prev;
 	uint64_t			sum;
 	int64_t				un;
-	int				lfd = -1, fd, store_on = 0, i;
+	int				lfd = -1, fd, store_on = 0, i, ok;
 
 	(void)argc;
 	memset(&stray, 0, sizeof(stray));
@@ -979,12 +973,12 @@ suite(int argc, char **argv)
 	tt_status(t, "v", 0, &s);
 	tally_check(s.vm == 1 && !v->mounted && dmcrypt_suspended(v->dc.name) ==
 	    0 && tt_set(t, "v", 0, HELPER_TM_OPEN, 0, 0, hour, "", pass,
-	    &why) == -1 && strcmp(why, "a VM session's point is not opened in "
-	    "dom0") == 0, "a VM's disk: its point taken unmounted, the mapping "
-	    "resumed; F11 says a VM, its point not opened in dom0");
+	    &why) == -1 && strcmp(why, "a VM session's point is not mounted "
+	    "in dom0") == 0, "a VM's disk: its point taken unmounted, the "
+	    "mapping resumed; F11 says a VM, its point not mounted in dom0");
 	tally_check(tt_set(t, "v", 0, HELPER_TM_LOOK, 0, 0, 0, "plan.txt",
 	    pass, &why) == -1 && strcmp(why, "a VM session's point is not "
-	    "opened in dom0") == 0, "a VM's disk: no look for a file's "
+	    "mounted in dom0") == 0, "a VM's disk: no look for a file's "
 	    "versions either");
 	/*
 	 * The quiesce (doc/design-points-later.md, A1): v's guest said
@@ -1016,40 +1010,47 @@ suite(int argc, char **argv)
 	    "b: two points, its end said");
 
 	/*
-	 * An open child killed with the session's /points writable: the
-	 * open refused, /points read-only again, no point left mapped.
+	 * A mount child killed with the session's /points writable: the
+	 * mount refused, /points read-only again, no point left mapped.
 	 */
 	kill_open = 1;
-	tally_check(points_ro(a) && point_open(t, a, hour) == -1 &&
-	    (tt_status(t, "a", 0, &s), strcmp(s.open_why, "the open child "
+	tally_check(points_ro(a) && point_mount(t, a, hour) == -1 &&
+	    (tt_status(t, "a", 0, &s), strcmp(s.open_why, "the mount child "
 	    "died") == 0) && points_ro(a) && !open_at(a, 0, hour),
-	    "an open child killed in /points' write: refused, /points "
-	    "read-only again, nothing open");
+	    "a mount child killed in /points' write: refused, /points "
+	    "read-only again, nothing mounted");
 	kill_open = 0;
 
 	/* a's point, in a's session alone; its bytes as they were. */
 	sum = file_sum(p);
-	tally_check(sum != 0 && point_open(t, a, hour) == 0,
-	    "a's point opened");
-	tally_check(reads(a, "plan.txt", "new a") && here(a, "only-a") &&
-	    !here(a, "only-b"), "a's session reads a's point");
-	tally_check(!here(b, "plan.txt"), "b's session has nothing of a's");
-	in_session(a, "x", p, sizeof(p));
+	tally_check(sum != 0 && point_mount(t, a, hour) == 0 &&
+	    status_mounted(t, "a", 0, hour) && (tt_status(t, "a", 0, &s),
+	    strncmp(s.open_why, "Mounted at /points/", 19) == 0),
+	    "a's point mounted, the status says so, its bytes and its path");
+	tally_check(reads_at(a, 0, hour, "plan.txt", "new a") &&
+	    here_at(a, hour, "only-a") && !here_at(a, hour, "only-b"),
+	    "a's session reads a's point at /points/<hour>");
+	tally_check(!here_at(b, hour, "plan.txt"),
+	    "b's session has nothing of a's");
+	in_session_at(a, 0, hour, "x", p, sizeof(p));
 	tally_check(open(p, O_WRONLY | O_CREAT | O_CLOEXEC, 0644) < 0 &&
-	    errno == EROFS, "a write to the open point: refused");
+	    errno == EROFS, "a write to the mounted point: refused");
 	point_path(a, hour, p, sizeof(p));
 	tally_check(file_sum(p) == sum,
 	    "a's point: its log replayed on the clone, "
 	    "its bytes as they were");
+	tally_check(tt_set(t, "a", 0, HELPER_TM_OPEN, 0, 0, hour, "", pass,
+	    &why) == -1 && strcmp(why, "that point is mounted already") == 0,
+	    "a's point mounted again: refused");
 
 	/* b's beside it: each its own. */
-	tally_check(point_open(t, b, prev) == 0, "b's point of the hour before "
-	    "opened beside a's");
-	tally_check(reads(b, "plan.txt", "old b") && !here(b, "only-b") &&
-	    !here(b, "only-a"), "b's session reads b's point");
-	tally_check(reads(a, "plan.txt", "new a"),
-	    "a's session still reads its "
-	    "own");
+	tally_check(point_mount(t, b, prev) == 0, "b's point of the hour "
+	    "before mounted beside a's");
+	tally_check(reads_at(b, 0, prev, "plan.txt", "old b") &&
+	    !here_at(b, prev, "only-b") && !here_at(b, prev, "only-a"),
+	    "b's session reads b's point");
+	tally_check(reads_at(a, 0, hour, "plan.txt", "new a"),
+	    "a's session still reads its own");
 	tally_check(page_has(t, "a", 0, "only-a") &&
 	    !page_has(t, "a", 0, "only-b") &&
 	    page_has(t, "b", 0, "plan.txt") && !page_has(t, "b", 0, "only-a"),
@@ -1084,27 +1085,28 @@ suite(int argc, char **argv)
 		    "in no point; the user's own: its version");
 	}
 	/*
-	 * The share: its points the world's, opened, browsed
+	 * The share (decision 32): its points the world's, mounted, paged
 	 * and looked in through a, in its group, as a's user, beside a's
 	 * own; b, not in the group, has none of it.
 	 */
 	tt_status(t, "a", 1, &s);
 	tally_check(s.home == 1 && s.share_there && s.npoints == 2 &&
-	    s.nopened == 0 && s.open_hour == 0,
-	    "a's view of the share: its two points, none open");
+	    !s.mounted[0] && !s.mounted[1],
+	    "a's view of the share: its two points, none mounted");
 	tt_status(t, "b", 1, &s);
-	tally_check(s.home == 0 && !s.share_there && image_open(t, "b", 1,
-	    hour) != 0, "b, not in the share's group: no view, no open");
-	tally_check(image_open(t, "a", 1, hour) == 0 &&
+	tally_check(s.home == 0 && !s.share_there && image_mount(t, "b", 1,
+	    HELPER_TM_OPEN, hour) != 0,
+	    "b, not in the share's group: no view, no mount");
+	tally_check(image_mount(t, "a", 1, HELPER_TM_OPEN, hour) == 0 &&
 	    reads_at(a, 1, hour, "pub.txt", "p") &&
-	    reads_at(a, 1, 0, "pub.txt", "p") &&
-	    reads(a, "plan.txt", "new a") && !here(a, "pub.txt"),
-	    "the share's point open in a's session at /points/share/<hour>, "
-	    "its open/ too; a's own point kept at /points/open");
-	tt_status(t, "a", 0, &s);
-	tally_check(s.nopened == 1 && s.open_hour == (int64_t)hour &&
-	    (tt_status(t, "a", 1, &s), s.nopened == 1 &&
-	    s.open_hour == (int64_t)hour), "each view counts its own open");
+	    reads_at(a, 0, hour, "plan.txt", "new a") &&
+	    !here_at(a, hour, "pub.txt"),
+	    "the share's point mounted in a's session at "
+	    "/points/share/<hour>; a's own kept at /points/<hour>");
+	tally_check(status_mounted(t, "a", 0, hour) &&
+	    status_mounted(t, "a", 1, hour) &&
+	    !status_mounted(t, "a", 1, prev),
+	    "each view says its own mounted point");
 	{
 		static struct helper_tm_rows	r;
 		const char			*w = NULL;
@@ -1133,9 +1135,11 @@ suite(int argc, char **argv)
 	    &why) == -1 && strstr(why, "the world's") != NULL &&
 	    point_there(sh, hour) && point_there(sh, prev),
 	    "the share's points: not deleted from a session");
-	tally_check(image_open(t, "a", 1, 0) == 0 && !open_at(a, 1, hour) &&
-	    !reads_at(a, 1, 0, "pub.txt", "p") && reads(a, "plan.txt", "new a"),
-	    "the share's point closed, its open/ gone; a's own kept");
+	tally_check(image_mount(t, "a", 1, HELPER_TM_CLOSE, hour) == 0 &&
+	    !open_at(a, 1, hour) && !reads_at(a, 1, hour, "pub.txt", "p") &&
+	    reads_at(a, 0, hour, "plan.txt", "new a") &&
+	    !status_mounted(t, "a", 1, hour),
+	    "the share's point unmounted, its directory gone; a's own kept");
 
 	/* A look, each home's points alone. */
 	tally_check(look(t, "a", 0, "plan.txt") == 2,
@@ -1143,76 +1147,76 @@ suite(int argc, char **argv)
 	/*
 	 * A child killed between its map and its answer leaves its point
 	 * mapped, named to no one: the opener's end takes it, the points
-	 * open in a's and b's sessions kept.
+	 * mounted in a's and b's sessions kept.
 	 */
 	stray_up(&stray);
 	tally_check(look(t, "b", 0, "only-b") == 1,
 	    "b's look: one version, its own");
 	tally_check(stray.name[0] != '\0' && !mapped(&stray) &&
-	    reads(a, "plan.txt", "new a") && reads(b, "plan.txt", "old b"),
+	    reads_at(a, 0, hour, "plan.txt", "new a") &&
+	    reads_at(b, 0, prev, "plan.txt", "old b"),
 	    "a killed child's point mapping: gone as the opener ends, "
-	    "the open points kept");
+	    "the mounted points kept");
 	stray_down(&stray);
 
 	/*
-	 * Another of a's beside the first: each at
-	 * its own /points/<hour>, open/ the latest, both mapped; the first
-	 * opened again is the latest, nothing mapped anew.
+	 * No limit (decision 26, changed): a's point of the hour before,
+	 * then eight older ones, ten mounted at once (past the eight the
+	 * monitor's list starts with), each at its own /points/<hour>, each
+	 * mapped.
 	 */
-	(void)snprintf(opened, sizeof(opened), "%s.", a->node);
-	(void)points_hour(hour, opened + strlen(opened));
-	tally_check(access(opened, F_OK) == 0 && point_open(t, a, prev) == 0 &&
-	    reads(a, "plan.txt", "old a") && !here(a, "only-a") &&
-	    reads_at(a, 0, prev, "plan.txt", "old a") &&
-	    reads_at(a, 0, hour, "plan.txt", "new a") &&
-	    access(opened, F_OK) == 0,
-	    "a's point of the hour before beside the first: each at its "
-	    "hour's path, open/ the latest, both mapped");
-	tt_status(t, "a", 0, &s);
-	tally_check(s.nopened == 2 && s.open_hour == (int64_t)prev &&
-	    point_open(t, a, hour) == 0 && reads(a, "plan.txt", "new a") &&
-	    s.nopened == 2, "the status names both; the first opened again "
-	    "is the latest, open/ moved");
-	tt_status(t, "a", 0, &s);
-	tally_check(s.nopened == 2 && s.open_hour == (int64_t)hour,
-	    "two open, the latest said");
-	/*
-	 * Three more points of a's, of the home as it is now ("new a"): a
-	 * fifth open evicts the one opened longest ago, prev (hour was
-	 * opened again after it); hour stays mapped.
-	 */
-	(void)snprintf(opened, sizeof(opened), "%s.", a->node);
-	(void)points_hour(prev, opened + strlen(opened));
-	tally_check(point_seed(a, prev - 3600) == 0 &&
-	    point_seed(a, prev - 2 * 3600) == 0 &&
-	    point_seed(a, prev - 3 * 3600) == 0 &&
-	    point_open(t, a, prev - 3600) == 0 &&
-	    point_open(t, a, prev - 2 * 3600) == 0 && open_at(a, 0, prev) &&
-	    access(opened, F_OK) == 0 &&
-	    point_open(t, a, prev - 3 * 3600) == 0 && !open_at(a, 0, prev) &&
-	    access(opened, F_OK) != 0 && open_at(a, 0, hour) &&
-	    reads(a, "plan.txt", "new a"), "a fifth point open: the one open "
-	    "longest, prev, closed and unmapped; four stay, hour among them");
-	tt_status(t, "a", 0, &s);
-	tally_check(s.nopened == 4 && s.open_hour == (int64_t)(prev - 3 *
-	    3600), "four open, the latest the fifth");
+	ok = 1;
+	for (i = 1; i <= MOUNT_MORE; i++)
+		ok = ok && point_seed(a, prev - i * 3600) == 0;
+	tally_check(ok, "rig: eight more of a's points, older");
+	for (i = 0; i <= MOUNT_MORE; i++)
+		ok = ok && point_mount(t, a, prev - i * 3600) == 0;
+	for (i = -1; i <= MOUNT_MORE; i++) {
+		(void)snprintf(opened, sizeof(opened), "%s.", a->node);
+		(void)points_hour(prev - i * 3600, opened + strlen(opened));
+		ok = ok && open_at(a, 0, prev - i * 3600) &&
+		    access(opened, F_OK) == 0;
+	}
+	/* The status lists the points it found: hour's and prev's here. */
+	ok = ok && status_mounted(t, "a", 0, hour) &&
+	    status_mounted(t, "a", 0, prev);
+	tally_check(ok && reads_at(a, 0, prev, "plan.txt", "old a") &&
+	    !here_at(a, prev, "only-a") &&
+	    reads_at(a, 0, prev - MOUNT_MORE * 3600, "plan.txt", "new a") &&
+	    reads_at(a, 0, hour, "plan.txt", "new a"),
+	    "ten of a's points mounted at once, each at its hour's path, "
+	    "each mapped, each its own bytes");
+	/* Mounted points are kept: no delete while one is. */
+	(void)snprintf(pass, sizeof(pass), "%s", FH_PASS);
+	tally_check(tt_set(t, "a", 0, HELPER_TM_DELETE, MOUNT_MORE + 2, 0, 0,
+	    "", pass, &why) == -1 && strcmp(why, "a point is mounted: u "
+	    "unmounts it first") == 0 && point_there(a, prev),
+	    "a delete while a point is mounted: refused, every point kept");
 
-	/* A close takes the latest, open/ the newest left; then all. */
-	tally_check(point_open(t, a, 0) == 0 &&
-	    !open_at(a, 0, prev - 3 * 3600) &&
-	    open_at(a, 0, prev - 2 * 3600) && reads(a, "plan.txt", "new a"),
-	    "a's latest closed, open/ the newest left");
-	tally_check(point_open(t, a, 0) == 0 && point_open(t, a, 0) == 0 &&
-	    point_open(t, a, 0) == 0 && !here(a, "plan.txt") &&
-	    !open_at(a, 0, hour), "a's points all closed");
-	tally_check(reads(b, "plan.txt", "old b"), "b's kept");
-	tally_check(point_open(t, b, 0) == 0 && !here(b, "plan.txt"),
-	    "b closed");
+	/* u takes that one alone, its mapping too; then the rest. */
+	(void)snprintf(opened, sizeof(opened), "%s.", a->node);
+	(void)points_hour(prev - 2 * 3600, opened + strlen(opened));
+	tally_check(point_unmount(t, a, prev - 2 * 3600) == 0 &&
+	    !open_at(a, 0, prev - 2 * 3600) && access(opened, F_OK) != 0 &&
+	    open_at(a, 0, prev - 3600) && open_at(a, 0, prev - 3 * 3600) &&
+	    reads_at(a, 0, hour, "plan.txt", "new a"),
+	    "one of a's unmounted, its mapping gone; the others kept");
+	tally_check(point_unmount(t, a, prev - 2 * 3600) == -1,
+	    "an unmount of a point not mounted: refused");
+	ok = point_unmount(t, a, hour) == 0;
+	for (i = 0; i <= MOUNT_MORE; i++)
+		ok = ok && (i == 2 ||
+		    point_unmount(t, a, prev - i * 3600) == 0);
+	tally_check(ok && !open_at(a, 0, hour) && !open_at(a, 0, prev) &&
+	    !here_at(a, hour, "plan.txt"), "a's points all unmounted");
+	tally_check(reads_at(b, 0, prev, "plan.txt", "old b"), "b's kept");
+	tally_check(point_unmount(t, b, prev) == 0 &&
+	    !here_at(b, prev, "plan.txt"), "b's unmounted");
 
 	/* A delete of a's points, b's kept. */
 	(void)snprintf(pass, sizeof(pass), "%s", FH_PASS);
-	tally_check(tt_set(t, "a", 0, HELPER_TM_DELETE, 5, 0, 0, "", pass,
-	    &why) == 0 &&
+	tally_check(tt_set(t, "a", 0, HELPER_TM_DELETE, MOUNT_MORE + 2, 0, 0,
+	    "", pass, &why) == 0 &&
 	    drive(t, gone, "a") == 0 && !point_there(a, hour) &&
 	    !point_there(a, prev), "a's points deleted");
 	tally_check(point_there(b, hour) && point_there(b, prev) &&

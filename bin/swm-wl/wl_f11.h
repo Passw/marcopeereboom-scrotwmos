@@ -38,6 +38,7 @@
 #define F11_FIELD	3	/* the first field, a label and one value */
 #define F11_FIELD_END	11	/* the last */
 #define F11_ANSWER	12	/* the answer line, under the fields */
+#define F11_SETKEYS	13	/* the settings' keys, over the list */
 #define F11_HEADER	14	/* the list's header */
 #define F11_ROWS	14	/* the list's rows, from F11_LIST */
 #define F11_LIST	15
@@ -45,36 +46,24 @@
 
 #define F11_TOP		0
 #define F11_PLACE	1	/* the USB disks, to make one the place */
-#define F11_BROWSE	2	/* the open point's directories */
-#define F11_VERSIONS	3	/* a path's versions, the movie */
-
-#define F11_ROWS_NEED	0	/* the page is to be asked for */
-#define F11_ROWS_OK	1
-#define F11_ROWS_BAD	2
+#define F11_POINT	2	/* a point's details, Enter's */
 
 struct f11 {
 	char			 session[SESSION_NAME_MAX];	/* "" none */
 	bool			 share;	/* the share's points, by s */
 	struct helper_tm_status	 st;	/* the home's, or the share's */
 	bool			 ok;	/* st is the monitor's answer */
-	int			 level;	/* F11_TOP, F11_PLACE */
+	bool			 reading; /* st asked anew, not here yet */
+	int			 level;	/* F11_TOP, F11_PLACE, F11_POINT */
 	int			 sel, top;
 	uint32_t		 ask;	/* HELPER_TM_*, 0 none */
 	uint32_t		 count;	/* DELETE's, as asked */
 	uint64_t		 dev;	/* PLACE's, as asked */
-	time_t			 hour;	/* OPEN's, as asked */
-	bool			 opening;	/* an open asked, not ended */
+	time_t			 hour;	/* F11_POINT's, m's and u's point */
+	uint32_t		 mount;	/* F11_MOUNT's: OPEN or CLOSE */
+	uint32_t		 mounting; /* that, its child not ended */
 	char			 msg[HELPER_ERR_MAX + 32];
 	struct ans_pass		 pw;	/* HELPER_TM_ASKS's */
-	/* F11_BROWSE's: the path beneath /points/open, its page from top. */
-	char			 path[PATH_MAX];
-	struct helper_tm_rows	 rows;
-	int			 rows_state;	/* F11_ROWS_* */
-	int			 rows_off;	/* the page's first row */
-	char			 rows_why[HELPER_ERR_MAX + 1];
-	/* F11_VERSIONS's: the path looked for; where an open goes next. */
-	char			 look_path[PATH_MAX];
-	int			 open_to;	/* F11_BROWSE, F11_VERSIONS */
 };
 
 /* What a key leaves wl_panel.c to do. */
@@ -84,8 +73,7 @@ enum f11_do {
 	F11_SAMPLE,	/* the other image's state asked for, then drawn */
 	F11_SET,	/* privsep_tm_set(session, ask, count, pw), answer */
 	F11_MAKE,	/* privsep_tm_place(session, dev, pw), f11_answer */
-	F11_POINT,	/* privsep_tm_point(session, ask, hour), f11_answer */
-	F11_LOOK	/* privsep_tm_look(session, look_path), f11_answer */
+	F11_MOUNT	/* privsep_tm_point(session, ask, hour), f11_answer */
 };
 
 /* Whether the keyboard may ask or do mode; on no, it may set f->msg. */
@@ -100,8 +88,6 @@ enum f11_do	f11_press(struct f11 *, xkb_keysym_t sym, const char *utf8,
 bool		f11_back(struct f11 *);
 void		f11_answer(struct f11 *, uint32_t mode, int rc,
 		    const char *err);
-bool		f11_wants_list(const struct f11 *);
-void		f11_listed(struct f11 *, int rc, const char *err);
 
 /* F6's words too: MiB as GiB ("-" for none), the backup place's state. */
 const char	*panel_gib(char *buf, size_t len, long long mib);

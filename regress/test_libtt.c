@@ -311,10 +311,10 @@ main(void)
 	    s.vm == 1 && s.npoints == 2), "a VM's disk: its 2 points, F11 "
 	    "told it is a VM's");
 	tally_check(tt_set(t, "v", 0, HELPER_TM_OPEN, 0, 0, 1, "", pass,
-	    &why) == -1 && strcmp(why, "a VM session's point is not opened "
+	    &why) == -1 && strcmp(why, "a VM session's point is not mounted "
 	    "in dom0") == 0 && tt_set(t, "v", 0, HELPER_TM_LOOK, 0, 0, 0,
 	    "plan.txt", pass, &why) == -1 && strcmp(why, "a VM session's "
-	    "point is not opened in dom0") == 0, "a VM's point: no open, no "
+	    "point is not mounted in dom0") == 0, "a VM's point: no mount, no "
 	    "look in dom0");
 
 	/*
@@ -353,18 +353,18 @@ main(void)
 	    &why) == -1 &&
 	    strcmp(why, "that point is not there any more") == 0,
 	    "an open of an hour with no point: refused");
-	tally_check(tt_set(t, "a", 0, HELPER_TM_CLOSE, 0, 0, 0, "", pass,
+	tally_check(tt_set(t, "a", 0, HELPER_TM_CLOSE, 0, 0, 1, "", pass,
 	    &why) == -1 &&
-	    strcmp(why, "no point is open") == 0,
-	    "a close with none open: refused");
+	    strcmp(why, "that point is not mounted") == 0,
+	    "an unmount of a point not mounted: refused");
 	tt_status(t, "a", 0, &s);
 	tally_check(tt_set(t, "a", 0, HELPER_TM_OPEN, 0, 0,
 	    (time_t)s.hours[0], "", pass, &why) == -1 &&
 	    strcmp(why, "the session's namespace does "
-	    "not open") == 0 && s.open_hour == 0 && s.open == HELPER_TM_OPEN_NONE,
-	    "an open with no session's namespace: refused, none open");
+	    "not open") == 0 && !s.mounted[0] && s.open == HELPER_TM_OPEN_NONE,
+	    "a mount with no session's namespace: refused, none mounted");
 
-	/* A page: a path refused by its parts, then none open. */
+	/* A page: a path refused by its parts, then none mounted. */
 	{
 		static struct helper_tm_rows	r;
 		static const char *const	bad[] = { "/etc", "a/../b", "..",
@@ -377,7 +377,7 @@ main(void)
 		tally_check(ok, "a page: an absolute path, a .. or . part, an "
 		    "empty part, a trailing /: each refused");
 		tally_check(tt_list(t, "a", 0, "Documents/x", 0, &r, &why) ==
-		    -1 && strcmp(why, "no point is open") == 0 && r.n == 0,
+		    -1 && strcmp(why, "no point is mounted") == 0 && r.n == 0,
 		    "a page with no point open: refused, nothing");
 		tally_check(tt_list(t, "zz", 0, "", 0, &r, &why) == -1 &&
 		    strcmp(why, "this session has no home image: no points") ==

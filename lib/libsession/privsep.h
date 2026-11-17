@@ -344,15 +344,10 @@ void	privsep_async_gpu_roms(struct helper_gpu_roms *, privsep_done_fn,
 	    void *);
 void	privsep_async_tm_status(const char *session, int share,
 	    struct helper_tm_status *, privsep_done_fn, void *);
-void	privsep_async_tm_list(const char *session, int share,
-	    const char *path, uint32_t off, struct helper_tm_rows *,
-	    privsep_done_fn, void *);
 void	privsep_async_tm_set(const char *session, int share, uint32_t mode,
 	    uint32_t count, const char *pass, privsep_done_fn, void *);
 void	privsep_async_tm_point(const char *session, int share, uint32_t mode,
 	    time_t hour, privsep_done_fn, void *);
-void	privsep_async_tm_look(const char *session, int share,
-	    const char *path, privsep_done_fn, void *);
 void	privsep_async_tm_place(const char *session, int share, uint64_t dev,
 	    const char *pass, privsep_done_fn, void *);
 void	privsep_async_wifi(struct helper_wifi *, privsep_done_fn, void *);
@@ -422,9 +417,9 @@ int	privsep_tm_set(const char *session, int share, uint32_t mode,
 int	privsep_tm_place(const char *session, int share, uint64_t dev,
 	    const char *pass, char *err, size_t errlen);
 /*
- * TM_SET's OPEN, session's point of hour at /points/open in it, or its
- * CLOSE (hour 0).  0 the child started, its end in TM_STATUS; or -1 with
- * the reason in err.
+ * TM_SET's OPEN, session's point of hour mounted at /points/<hour> in it,
+ * or its CLOSE, that one unmounted.  0 the child started, its end in
+ * TM_STATUS; or -1 with the reason in err.
  */
 int	privsep_tm_point(const char *session, int share, uint32_t mode,
 	    time_t hour, char *err, size_t errlen);
@@ -435,8 +430,8 @@ int	privsep_tm_point(const char *session, int share, uint32_t mode,
 int	privsep_tm_look(const char *session, int share, const char *path,
 	    char *err, size_t errlen);
 /*
- * TM_LIST: a page of path beneath session's open point from row off,
- * into *rows, checked.  0, or -1 with the reason in err.
+ * TM_LIST: a page of path beneath session's point last mounted, from row
+ * off, into *rows, checked.  0, or -1 with the reason in err.
  */
 struct helper_tm_rows;
 int	privsep_tm_list(const char *session, int share, const char *path,

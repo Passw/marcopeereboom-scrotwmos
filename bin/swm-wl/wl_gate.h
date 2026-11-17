@@ -52,7 +52,7 @@ panel_may_act(enum key_trust key, enum key_trust need, bool opened_real,
 
 /*
  * What F11's act needs (doc/design-timemachine.md, decision 14): "on",
- * and a point opened in the session or closed, a real keyboard; off,
+ * and a point mounted in the session or unmounted, a real keyboard; off,
  * Delete and a place lose history or write to a disk, so a keyboard
  * plugged in after boot cannot do them.
  */

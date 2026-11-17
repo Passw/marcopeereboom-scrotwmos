@@ -96,11 +96,11 @@ struct tt_host {
 				    int *throttled);
 	/*
 	 * Session's mount namespace, opened (setns CLONE_NEWNS): where a
-	 * point opens, at /points/open.  An fd the caller closes, or -1.
+	 * point mounts, at /points/<hour>.  An fd the caller closes, or -1.
 	 */
 	int			(*session_ns)(void *, const char *session);
 	/*
-	 * A test's, NULL in the monitor: called in the open child at each
+	 * A test's, NULL in the monitor: called in the mount child at each
 	 * step it takes in the session (tt_open_place), the step's name.
 	 */
 	void			(*open_step)(void *, const char *step);
@@ -206,11 +206,11 @@ void		 tt_place_status(struct tt *, const char *session, int root,
 /*
  * The clients' requests, each for one session's home, or, share 1, for
  * the world's share through that session: its points and copies the
- * share's, the reads and the open points the session's.
+ * share's, the reads and the mounted points the session's.
  */
 void		 tt_status(struct tt *, const char *session, int share,
 		    struct helper_tm_status *);
-/* A page of the open point: 0 in it, 1 being read (ask again), -1 why. */
+/* A page of the point last mounted: 0 in it, 1 being read, -1 why. */
 int		 tt_list(struct tt *, const char *session, int share,
 		    const char *path, uint32_t off, struct helper_tm_rows *,
 		    const char **why);

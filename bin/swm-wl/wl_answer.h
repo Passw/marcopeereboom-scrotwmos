@@ -51,20 +51,15 @@ enum ans_wifi_do ans_wifi_answer(struct ans_wifi *, bool ready, bool radio_off,
 		    const struct bus_net_wifi_scan *now);
 
 /*
- * What an ask was for (F11's state, page and acts): its session, share,
- * path and top kept as it was sent; an answer for another than F11
- * shows now is dropped.
+ * What an ask was for (F11's state and acts): its session and share kept
+ * as it was sent; an answer for another than F11 shows now is dropped.
  */
 struct ans_for {
 	char		session[64];
 	int		share;
-	char		path[4096];
-	long long	top;
 };
-void	ans_for_set(struct ans_for *, const char *session, int share,
-	    const char *path, long long top);
-bool	ans_for_same(const struct ans_for *, const char *session, int share,
-	    const char *path, long long top);
+void	ans_for_set(struct ans_for *, const char *session, int share);
+bool	ans_for_same(const struct ans_for *, const char *session, int share);
 
 /*
  * A session's CREATE out (session_bus_launch): one start of a name at a

@@ -40,8 +40,8 @@ main(void)
 		{ "F11's points off", HELPER_TM_OFF, true },
 		{ "F11's d, every point deleted", HELPER_TM_DELETE, true },
 		{ "F11's place made", HELPER_TM_PLACE, true },
-		{ "F11's Enter, a point opened", HELPER_TM_OPEN, false },
-		{ "F11's c, the point closed", HELPER_TM_CLOSE, false },
+		{ "F11's m, a point mounted", HELPER_TM_OPEN, false },
+		{ "F11's u, a point unmounted", HELPER_TM_CLOSE, false },
 	};
 	static const char *const	keyname[] = { "a program's key",
 					    "a keyboard plugged in after boot's key",

@@ -100,6 +100,23 @@ tm_point_due(int mapped, time_t tried, time_t hour,
 	return (mapped && tried != hour && mounted(node) == 1);
 }
 
+void
+tm_thin_held(struct points_job *j, int (*held)(void *, time_t), void *arg)
+{
+	time_t	hour;
+	size_t	i, k = 0;
+
+	for (i = 0; i < j->nthin && i < POINTS_MAX; i++) {
+		if (points_hour_parse(j->thin[i], &hour) == 0 &&
+		    held(arg, hour))
+			continue;
+		if (k != i)
+			memcpy(j->thin[k], j->thin[i], sizeof(j->thin[0]));
+		k++;
+	}
+	j->nthin = k;
+}
+
 int
 tm_resumed(const char *dm, int (*resume)(const char *),
     int (*suspended)(const char *))

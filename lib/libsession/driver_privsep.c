@@ -1114,7 +1114,6 @@ tm_status_check(void *out, uint32_t arg, char *err, size_t errlen)
 	    s->src > HELPER_TM_SRC_F11 || s->place.state >
 	    HELPER_PLACE_ABSENT || s->make > HELPER_TM_MAKE_REFUSED ||
 	    s->ndisks > HELPER_TM_DISKS || s->open > HELPER_TM_OPEN_REFUSED ||
-	    s->nopened > HELPER_TM_OPENED ||
 	    s->look > HELPER_TM_OPEN_REFUSED ||
 	    s->nversions > HELPER_TM_POINTS || s->look_done > s->look_of)
 		goto bad;
@@ -1445,10 +1444,10 @@ privsep_tm_status(const char *session, int share, struct helper_tm_status *s)
 }
 
 /*
- * TM_LIST: a page of path beneath session's open point from row off,
- * into *r.  0, or -1 with *r zeroed and the reason in err (no monitor, a
- * path or name too long, a refusal, a page past its bound, a row's kind
- * out of range); each name made NUL-terminated.
+ * TM_LIST: a page of path beneath session's point last mounted, from row
+ * off, into *r.  0, or -1 with *r zeroed and the reason in err (no
+ * monitor, a path or name too long, a refusal, a page past its bound, a
+ * row's kind out of range); each name made NUL-terminated.
  */
 int
 privsep_tm_list(const char *session, int share, const char *path, uint32_t off,
@@ -1540,7 +1539,7 @@ privsep_tm_point(const char *session, int share, uint32_t mode,
 		return (-1);
 	}
 	b.mode = mode;
-	b.hour = mode == HELPER_TM_OPEN ? (int64_t)hour : 0;
+	b.hour = (int64_t)hour;
 	b.share = share != 0;
 	return (tm_send(&b, err, errlen));
 }
@@ -1900,19 +1899,6 @@ privsep_async_tm_status(const char *session, int share,
 	    sizeof(*s), sizeof(*s), tm_status_check, 0, done, arg);
 }
 
-void
-privsep_async_tm_list(const char *session, int share, const char *path,
-    uint32_t off, struct helper_tm_rows *r, privsep_done_fn done, void *arg)
-{
-	static struct helper_tm_list	b;
-	char				err[HELPER_ERR_MAX + 1];
-
-	if (tm_list_req(&b, session, share, path, off, err, sizeof(err)) != 0)
-		PRIVSEP_REFUSE("a name, a path or a password too long");
-	privsep_async_call(HELPER_OP_TM_LIST, &b, sizeof(b), r,
-	    sizeof(*r), sizeof(*r), tm_list_check, 0, done, arg);
-}
-
 /* TM_SET's body b, not waited on; b wiped (a place's password) once sent. */
 static void
 tm_send_async(struct helper_tm_set *b, privsep_done_fn done, void *arg)
@@ -1949,22 +1935,7 @@ privsep_async_tm_point(const char *session, int share, uint32_t mode,
 	if (tm_session(b.session, session) != 0)
 		PRIVSEP_REFUSE("a name, a path or a password too long");
 	b.mode = mode;
-	b.hour = mode == HELPER_TM_OPEN ? (int64_t)hour : 0;
-	b.share = share != 0;
-	tm_send_async(&b, done, arg);
-}
-
-void
-privsep_async_tm_look(const char *session, int share, const char *path,
-    privsep_done_fn done, void *arg)
-{
-	static struct helper_tm_set	b;
-
-	memset(&b, 0, sizeof(b));
-	if (tm_session(b.session, session) != 0 ||
-	    strlcpy(b.path, path, sizeof(b.path)) >= sizeof(b.path))
-		PRIVSEP_REFUSE("a name, a path or a password too long");
-	b.mode = HELPER_TM_LOOK;
+	b.hour = (int64_t)hour;
 	b.share = share != 0;
 	tm_send_async(&b, done, arg);
 }
