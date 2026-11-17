@@ -117,11 +117,11 @@ done
 # L1's tree: the marker, the suite's key, the guest's kernel indexed and
 # signed, the VMM, and handoff_drive, which /init names.
 rm -rf "$OUT/rd" "$OUT/key"
-mkdir -p "$OUT/rd/tree/scripts" "$OUT/rd/tree/kernel/keys" \
+mkdir -p "$OUT/rd/tree/kernel/keys" \
     "$OUT/rd/tree/build/kernel" "$OUT/rd/tree/bin" "$OUT/key"
 signify -G -n -p "$OUT/key/kernel.pub" -s "$OUT/key/kernel.sec" ||
     die "signify could not make the suite's key"
-cp "$ROOT/scripts/kernel-verify.sh" "$OUT/rd/tree/scripts/"
+cp "$ROOT/kernel/TREE" "$OUT/rd/tree/kernel/"
 cp "$OUT/key/kernel.pub" "$OUT/rd/tree/kernel/keys/kernel.pub"
 K=$OUT/rd/tree/build/kernel
 # The guest legs' guest-std: a guest that never ends.

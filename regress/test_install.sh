@@ -253,7 +253,7 @@ sudo -n test -L "$CHECK/etc/localtime" \
 	|| fail "the timezone is not set"
 
 sudo -n test -x "$CHECK/usr/lib/scrotwmos/build/bin/swm-wl/swm-wl" \
-	&& sudo -n test -f "$CHECK/usr/lib/scrotwmos/scripts/kernel-verify.sh" \
+	&& sudo -n test -f "$CHECK/usr/lib/scrotwmos/kernel/TREE" \
 	&& pass "the scrotwmos tree is provisioned" \
 	|| fail "the scrotwmos tree is missing"
 

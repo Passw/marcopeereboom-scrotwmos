@@ -55,6 +55,12 @@ SCROTWMCTL_BIN = $(BUILDDIR)/bin/scrotwmctl/scrotwmctl
 NTP_BIN = $(BUILDDIR)/bin/swm-ntp/swm-ntp
 BACKUP_BIN = $(BUILDDIR)/bin/swm-backup/swm-backup
 SWMTOOL_BIN = $(BUILDDIR)/installer/swmtool
+# A VM kernel or an archive checked as the launcher will, from this tree.
+KVERIFY = $(SWMTOOL_BIN) kernel-verify
+# What the check is: a stamp it made is made again when one changes, not
+# on every relink of swmtool, which is built first.
+KVERIFY_SRCS = installer/kernels.c lib/libsession/kernel_blob.c \
+    lib/libsession/kernel_blob.h lib/libsignify/verify.c
 STUB_EFI = $(BUILDDIR)/swmstub/swmstub.efi
 SWMINSTALL_EFI = $(BUILDDIR)/swmstub/swminstall.efi
 BYOLSTUB_EFI = $(BUILDDIR)/swmstub/byolstub.efi
@@ -238,7 +244,7 @@ agent: $(BUILDDIR)/agent/scrotwmd
 # changed; the blob, copied
 # only when its bytes change, its signature, and its line in the signed
 # index (newest first, every earlier entry kept), checked as the launcher
-# will (kernel-verify.sh).  A step that fails leaves its target unmade,
+# will (swmtool kernel-verify).  A step that fails leaves its target unmade,
 # and the next make starts there.
 #
 #   guest-std   a guest's: the static agent as /init
@@ -794,7 +800,7 @@ $(KOUT)/Image-%-$(KVER): $(KOBJ)/%/arch/$(KARCH)/boot/$(KIMAGE)
 	cmp -s $< $@ || cp $< $@
 
 # The kernel key's public half where the launcher pins it, the tree's
-# kernel/keys/kernel.pub (kernel_blob.c, kernel-verify.sh), as the
+# kernel/keys/kernel.pub (kernel_blob.c, swmtool kernel-verify), as the
 # package and byol's tree carry it: KERNEL_PUB, copied when its bytes
 # change.  With no kernel key nothing is signed; the TEST kernel key
 # says so on every make.
@@ -827,7 +833,7 @@ $(KOUT)/Image-%-$(KVER).sig: $(KOUT)/Image-%-$(KVER) $(KPIN)
 # already the first of its name is left where it is: two names written in
 # turn would otherwise swap places each time, and an index of the same
 # lines be signed again.  Any other line goes on top, as the first line of
-# a name is the one the launcher and kernel-verify.sh take.
+# a name is the one the launcher and swmtool kernel-verify take.
 # The file a line goes in: the installer's is its own.  The byol tree on the
 # installer's media holds the index, so with the installer's line in it each
 # installer would remake the next.
@@ -878,7 +884,7 @@ GFXVM_MAX = 42227609
 # A growth past it is read before the number moves.
 SCREEN_MAX = 18996736
 $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
-    $(KOBJ)/%/.config scripts/kernel-verify.sh
+    $(KOBJ)/%/.config $(KVERIFY_SRCS) | $(SWMTOOL_BIN)
 	rm -f $@
 	@case $* in guest-std|netvm|backup) n=$$(wc -c < $<); \
 	    [ "$$n" -le $(GUEST_STD_MAX) ] || { echo "kernel: $* is $$n" \
@@ -892,7 +898,7 @@ $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
 	    "new" >&2; exit 1; } ;; esac
 	$(call index_line,$*,$(KVER),$<)
 	$(kindex_lock) && \
-	    sh scripts/kernel-verify.sh $* $(KOUT) $(KOUT)/$(KINDEX)
+	    $(KVERIFY) -i $(KINDEX) $* $(KOUT)
 	@echo "kernel: done -- $* $(KVER) $(KHOSTARCH)" \
 	    "($$(du -h $< | cut -f1)) signed, indexed"
 	touch $@
@@ -1088,10 +1094,10 @@ nv-graft: $(if $(NVGRAFT),$(NVTAR))
 .PHONY: check-graft nv-graft
 
 check-kernel.goal = kvm-tests
-check-kernel.needs = libbus libsession libcompat
+check-kernel.needs = libbus libsession libcompat swmtool
 check-kernel:
 	$(REGRESS)
-	cd regress && sh test_kernel.sh
+	cd regress && SWMTOOL=$(abspath $(SWMTOOL_BIN)) sh test_kernel.sh
 
 check-install.needs = swmtool swm-wl vmm kernel
 check-boot.needs = swmtool scrotwmd kernel
@@ -1736,9 +1742,9 @@ glibc-root: $(GLIBC_DRM)
 # root (mk/agent.mk's nctx-mesa), with the root's manifest copied in
 # first, so the overlay and the manifest of the root that built it come
 # out together.  The archive is listed before it is signed
-# (kernel-verify.sh -c), then put beside the kernel blobs with that
+# (swmtool kernel-verify -c), then put beside the kernel blobs with that
 # manifest, each with its own line in the signed index, as a blob is:
-# kernel-verify.sh checks both from the index.  dom0 only carries them:
+# swmtool kernel-verify checks both from the index.  dom0 only carries them:
 # it never loads or runs the overlay (decision 4).
 NCTX_VER = $(shell awk '$$1 == "mesa" { print $$2 }' bin/swm-wl/upstream)
 NCTX_OUT = $(GLIBCPREFIX)/nctx-mesa
@@ -1762,17 +1768,17 @@ $(NCTX_DONE): $(GLIBC_DRM) $(GLIBC_MANIFEST) $(CLC_SAME) mk/agent.mk \
 
 # The archive and the manifest beside the blobs, copied only when their
 # bytes change, and their lines.
-$(KOUT)/.indexed-nctx-mesa: $(NCTX_DONE) scripts/kernel-verify.sh \
-    $(KPIN)
+$(KOUT)/.indexed-nctx-mesa: $(NCTX_DONE) $(KVERIFY_SRCS) \
+    $(KPIN) | $(SWMTOOL_BIN)
 	rm -f $@
-	sh scripts/kernel-verify.sh -c $(NCTX_OUT)/$(NCTX_CPIO)
+	$(KVERIFY) -c $(NCTX_OUT)/$(NCTX_CPIO)
 	mkdir -p $(KOUT)
 	for f in $(NCTX_CPIO) $(NCTX_MAN); do cmp -s $(NCTX_OUT)/$$f \
 	    $(KOUT)/$$f || cp $(NCTX_OUT)/$$f $(KOUT)/$$f || exit 1; done
 	$(call index_line,nctx-mesa,$(NCTX_VER),$(KOUT)/$(NCTX_CPIO))
 	$(call index_line,nctx-mesa-manifest,$(NCTX_VER),$(KOUT)/$(NCTX_MAN))
-	$(kindex_lock) && sh scripts/kernel-verify.sh nctx-mesa $(KOUT) && \
-	    sh scripts/kernel-verify.sh nctx-mesa-manifest $(KOUT)
+	$(kindex_lock) && $(KVERIFY) nctx-mesa $(KOUT) && \
+	    $(KVERIFY) nctx-mesa-manifest $(KOUT)
 	@echo "nctx-mesa: $(NCTX_CPIO) $$(wc -c < $(KOUT)/$(NCTX_CPIO))" \
 	    "bytes, sha256 $$(sha256sum < $(KOUT)/$(NCTX_CPIO) | cut -c1-64)"
 	@echo "nctx-mesa: $(NCTX_MAN) sha256" \
@@ -1793,7 +1799,7 @@ nctx-mesa: $(KOUT)/.indexed-nctx-mesa
 # doc/design-gpu-compute.md): gsp_<family>.bin alone, packed as
 # lib/firmware/nvidia/<version>/, the directories above it first, root's,
 # 0644 and 0755, every time the epoch, in name order, uncompressed in a
-# newc archive that zstd packs; listed as kernel-verify.sh lists a
+# newc archive that zstd packs; listed as swmtool kernel-verify lists a
 # gpu-fw archive before it is signed, then put beside the kernel blobs
 # with its line, gpu-fw-<family>, in the signed index; a box's store
 # takes the one its card's row names (installer/kernels.c).  Beside the
@@ -1853,8 +1859,8 @@ $(GPUFW_DIR)/scrotwmd $(GPUFW_DIR)/gpu-probe: gpu-compositor ;
 .PHONY: gpu-compositor
 
 $(KOUT)/.indexed-gpu-fw: $(GPUFW_XBPS) $(GPUFW_DIR)/scrotwmd \
-    $(GPUFW_DIR)/gpu-probe scripts/kernel-verify.sh \
-    $(KPIN)
+    $(GPUFW_DIR)/gpu-probe $(KVERIFY_SRCS) \
+    $(KPIN) | $(SWMTOOL_BIN)
 	rm -rf $@ $(GPUFW_DIR)/tree $(GPUFW_DIR)/x
 	mkdir -p $(GPUFW_DIR)/x
 	zstd -dcq $(GPUFW_XBPS) | tar -C $(GPUFW_DIR)/x -xf - \
@@ -1885,11 +1891,11 @@ $(KOUT)/.indexed-gpu-fw: $(GPUFW_XBPS) $(GPUFW_DIR)/scrotwmd \
 	    (cd $$t && find gpu-compositor lib -print | LC_ALL=C sort | \
 	    cpio -o -H newc -R 0:0 --reproducible --quiet | zstd -19 -q -T1 \
 	    > $(GPUFW_DIR)/$$c) && \
-	    sh scripts/kernel-verify.sh -c $(GPUFW_DIR)/$$c gpu-fw && \
+	    $(KVERIFY) -c $(GPUFW_DIR)/$$c gpu-fw && \
 	    { cmp -s $(GPUFW_DIR)/$$c $(KOUT)/$$c || \
 	    cp $(GPUFW_DIR)/$$c $(KOUT)/$$c; } && \
 	    $(call index_line,gpu-fw-$$f,$(NVVER),$(KOUT)/$$c) && \
-	    sh scripts/kernel-verify.sh gpu-fw-$$f $(KOUT) && \
+	    $(KVERIFY) gpu-fw-$$f $(KOUT) && \
 	    echo "gpu-fw-$$f: $$c $$(wc -c < $(KOUT)/$$c) bytes, sha256" \
 	    "$$(sha256sum < $(KOUT)/$$c | cut -c1-64)" || exit 1; done
 	rm -rf $(GPUFW_DIR)/tree $(GPUFW_DIR)/x
@@ -2449,7 +2455,7 @@ check-gfx-fuzz: $(MUSL_GFX_FUZZ) vmm
 # libinput's device quirks from the prefix (the static build's compiled
 # default is the build tree, not there on the appliance); and the tree a
 # VM's kernel is found and verified in, as the launcher walks up to it
-# from swm-wl (kernel-verify.sh, the marker; kernel.pub; the signed index
+# from swm-wl (kernel/TREE, the marker; kernel.pub; the signed index
 # and the guest-std, netvm, backup, screen and gfxvm blobs), verified here
 # as the launcher will; and beside the blobs the guest's native-context Mesa and the
 # manifest of the glibc root that built it (make nctx-mesa), verified the
@@ -2515,7 +2521,7 @@ $(PKG_DOM0_STAMP): dom0-stamp
 	    printf '%s\n' '$(PKG_WL)' > $@
 
 $(PKG_STAMP): $(PKG_WL) $(MUSL_VMM) $(PKG_DOM0_STAMP) $(MUSL_GFX) \
-    $(FONT_XBPS) scripts/kernel-verify.sh $(KPIN) \
+    $(FONT_XBPS) kernel/TREE $(KPIN) \
     scripts/appliance/dom0.conf mk/dom0-payload.mk
 	@case '$(PKG_COUNT)' in '' | *[!0-9]*) echo "pkg: no commit count" \
 	    "from git: no version for the package" >&2; exit 1 ;; esac
@@ -2528,8 +2534,7 @@ $(PKG_STAMP): $(PKG_WL) $(MUSL_VMM) $(PKG_DOM0_STAMP) $(MUSL_GFX) \
 	strip --strip-all $(PKG_KT)/bin/swm-vmm
 	install -D -m 0755 $(MUSL_GFX) $(PKG_KT)/bin/vmm-gfx
 	strip --strip-all $(PKG_KT)/bin/vmm-gfx
-	install -D -m 0644 scripts/kernel-verify.sh \
-	    $(PKG_KT)/scripts/kernel-verify.sh
+	install -D -m 0644 kernel/TREE $(PKG_KT)/kernel/TREE
 	install -D -m 0644 $(KPIN) \
 	    $(PKG_KT)/kernel/keys/kernel.pub
 # build/, empty: the world's kernel store mounts over it (the monitor).
@@ -2918,7 +2923,7 @@ release: release-files
 # of another key's.
 release-files: $(RELEASE_FILES) $(VERSION_FILE)
 	@for f in swmstub.efi swmstub.signed dom0.signed keymaps/us.xkb \
-	    byol/scripts/kernel-verify.sh byol/build/bin/swm-wl/swm-wl \
+	    byol/kernel/TREE byol/build/bin/swm-wl/swm-wl \
 	    byol/build/static/swmtool byol/build/vmm-gfx/vmm-gfx \
 	    byol/build/swmstub/byolstub.efi repo/$(WORLD_ARCH)-repodata \
 	    kernels/index kernels/index.sig; do \
@@ -2976,8 +2981,9 @@ $(REL)/byol/.made: $(BYOL_INPUTS)
 # signature, by the kernel key as the build's index is.  Made beside and
 # checked before it replaces the one there: each blob unpacked again and
 # every flavor verified from the index as the launcher will
-# (kernel-verify.sh).  index.sig is made last.
-$(REL)/kernels/index.sig: $(VM_KDONE) scripts/kernel-verify.sh $(KPIN)
+# (swmtool kernel-verify).  index.sig is made last.
+$(REL)/kernels/index.sig: $(VM_KDONE) $(KVERIFY_SRCS) $(KPIN) | \
+    $(SWMTOOL_BIN)
 	@mkdir -p $(REL)
 	rm -rf $(REL)/kernels.new $(REL)/kernels.check
 	mkdir -p $(REL)/kernels.new $(REL)/kernels.check
@@ -2998,7 +3004,7 @@ $(REL)/kernels/index.sig: $(VM_KDONE) scripts/kernel-verify.sh $(KPIN)
 	cp $(REL)/kernels.new/index $(REL)/kernels.new/index.sig \
 	    $(REL)/kernels.check/
 	for f in $(VM_FLAVORS); do \
-		sh scripts/kernel-verify.sh $$f $(REL)/kernels.check \
+		$(KVERIFY) $$f $(REL)/kernels.check \
 		    >/dev/null || { echo "release: the kernels' $$f does not" \
 		    "verify" >&2; exit 1; }; \
 	done

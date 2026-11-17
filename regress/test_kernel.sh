@@ -28,7 +28,11 @@ set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-$ROOT/build/kernel}"
-VERIFY="$ROOT/scripts/kernel-verify.sh"
+SWMTOOL="${SWMTOOL:-$ROOT/build/installer/swmtool}"
+# swmtool kernel-verify, run in the tree as the build runs it.
+kv() {
+	(cd "$ROOT" && "$SWMTOOL" kernel-verify "$@")
+}
 
 . "$(cd "$(dirname "$0")" && pwd)/tally.sh"
 
@@ -161,7 +165,7 @@ else
 fi
 
 # ── positive: signature chain verifies ──────────────────────────────
-if sh "$VERIFY" guest-std "$OUT" >/dev/null 2>&1; then
+if kv guest-std "$OUT" >/dev/null 2>&1; then
 	pass "trust chain verifies"
 else
 	fail "trust chain does not verify"
@@ -237,21 +241,21 @@ mkdir -p "$WORK/tampered"
 cp "$OUT/index" "$OUT/index.sig" "$WORK/tampered/"
 cp "$OUT/$BLOB" "$WORK/tampered/$BLOB"
 printf 'X' | dd of="$WORK/tampered/$BLOB" bs=1 seek=4096 conv=notrunc 2>/dev/null
-if sh "$VERIFY" guest-std "$WORK/tampered" >/dev/null 2>&1; then
+if kv guest-std "$WORK/tampered" >/dev/null 2>&1; then
 	fail "tampered blob VERIFIED (trust chain broken)"
 else
 	pass "tampered blob refused"
 fi
 
 # ── negative: flavor missing from index is refused ──────────────────
-if sh "$VERIFY" guest-nonexistent "$OUT" >/dev/null 2>&1; then
+if kv guest-nonexistent "$OUT" >/dev/null 2>&1; then
 	fail "unknown flavor VERIFIED"
 else
 	pass "flavor missing from index refused"
 fi
 
 # ── positive+negative: the in-process verifier (the boot path) ───────
-# scripts/kernel-verify.sh above is the operator's check; this is the C
+# swmtool kernel-verify above is the operator's check; this is the C
 # the VMM actually boots on -- signify Ed25519 over the index, no fork.
 # It needs its own binary, which check-kernel builds via kvm-tests; run
 # standalone without it, note the gap rather than miscount.

@@ -52,7 +52,7 @@ OUT="$ROOT/build/kernel"
 AOUT="$ROOT/build/agent"
 
 . "$ROOT/regress/tally.sh"
-PLAN=95
+PLAN=96
 # The kernel key the makes below sign with: the caller's RELEASE_KEY, the
 # TEST kernel key when none is given, as a check goal's (KERNEL_KEY_DEFAULT,
 # lib/libkeys/release.mk); the stub's and swmtool's keys stay the caller's.
@@ -1414,7 +1414,13 @@ NCPIO=nctx-mesa-$NVER.cpio.zst
 NMAN=nctx-mesa-$NVER.manifest
 NSTAMP=$GPFX/nctx-mesa/.stamp
 NIDX=$OUT/.indexed-nctx-mesa
-KV="$ROOT/scripts/kernel-verify.sh"
+# swmtool kernel-verify, run in the tree as the build runs it.
+SWMTOOL=$(mkvar SWMTOOL_BIN)
+case $SWMTOOL in /*) ;; *) SWMTOOL=$ROOT/$SWMTOOL ;; esac
+kv() {
+	(cd "$ROOT" && "$SWMTOOL" kernel-verify "$@")
+}
+KBH=$ROOT/lib/libsession/kernel_blob.h
 KSEC=$(mkvar KERNEL_SEC)
 nmake() {
 	_log=$1
@@ -1459,9 +1465,9 @@ nhead() {
 ntrail() {
 	newc 'TRAILER!!!' 0 ""
 }
-# The archive $1 refused by kernel-verify.sh -c for the reason $2.
+# The archive $1 refused by swmtool kernel-verify -c for the reason $2.
 nrefused() {
-	! sh "$KV" -c "$1" > "$WORK/kvc.log" 2>&1 &&
+	! kv -c "$1" > "$WORK/kvc.log" 2>&1 &&
 	    grep -qF "refused: $2" "$WORK/kvc.log"
 }
 
@@ -1473,7 +1479,7 @@ nrefused() {
 # lib/firmware/nvidia/ taken, as linux-firmware's between chips are; an
 # entry outside, an init, an absolute link, a link out of
 # lib/firmware/nvidia/ (by its name or by where it leads), a setuid bit
-# and a total past GPU_FW_MAX each refused; and kernel-verify.sh lists
+# and a total past GPU_FW_MAX each refused; and kernel-verify lists
 # the archive its signed gpu-fw line names.
 fhead() {
 	newc lib 040755 ""
@@ -1483,7 +1489,7 @@ fhead() {
 	newc lib/firmware/nvidia/1.0/gsp_ga10x.bin 0100644 "GSP"
 }
 frefused() {
-	! sh "$KV" -c "$1" gpu-fw > "$WORK/kvf.log" 2>&1 &&
+	! kv -c "$1" gpu-fw > "$WORK/kvf.log" 2>&1 &&
 	    grep -qF "refused: $2" "$WORK/kvf.log"
 }
 { newc gpu-compositor 040755 ""
@@ -1492,7 +1498,7 @@ frefused() {
     fhead; newc lib/firmware/nvidia/ad107 040755 ""
     newc lib/firmware/nvidia/ad107/gsp.bin 0120777 "../1.0/gsp_ga10x.bin"
     ntrail; pad 512; } | zstd -q > "$WORK/fok.zst"
-if sh "$KV" -c "$WORK/fok.zst" gpu-fw > /dev/null 2>&1; then
+if kv -c "$WORK/fok.zst" gpu-fw > /dev/null 2>&1; then
 	pass "gpu-fw: the listing takes the compositor, the probe, the" \
 	    "firmware and a relative link in it"
 else
@@ -1549,12 +1555,13 @@ else
 	sed 's/^/    /' "$WORK/kvf.log"
 	fail "gpu-fw: the listing took an archive it must refuse"
 fi
-_max=$(sed -n 's/^GPU_FW_MAX=//p' "$KV")
+_max=$(sed -n 's/^#define GPU_FW_MAX[[:space:]]*\([0-9]*\)ULL$/\1/p' "$KBH")
 mkdir -p "$WORK/fbig/lib/firmware/nvidia" && truncate -s $((_max + 1)) \
     "$WORK/fbig/lib/firmware/nvidia/big" && (cd "$WORK/fbig" &&
     printf 'lib\nlib/firmware\nlib/firmware/nvidia\nlib/firmware/nvidia/big\n' |
     cpio -o -H newc --quiet | zstd -q -T1) > "$WORK/fbig.zst"
-if frefused "$WORK/fbig.zst" "unpacks past GPU_FW_MAX"; then
+if ! kv -c "$WORK/fbig.zst" gpu-fw > "$WORK/kvf.log" 2>&1 &&
+    grep -qF "unpacks past $_max bytes" "$WORK/kvf.log"; then
 	pass "gpu-fw: the listing refuses a total past GPU_FW_MAX"
 else
 	fail "gpu-fw: an archive past GPU_FW_MAX was taken"
@@ -1567,11 +1574,11 @@ elif mkdir "$WORK/fi" && cp "$WORK/finit.zst" "$WORK/fi/gpu-fw-1.0.cpio.zst" &&
     "$(sha256sum < "$WORK/fi/gpu-fw-1.0.cpio.zst" | cut -c1-64)" \
     > "$WORK/fi/index" && signify -S -s "$KSEC" \
     -m "$WORK/fi/index" -x "$WORK/fi/index.sig" &&
-    ! sh "$KV" gpu-fw "$WORK/fi" > "$WORK/fi.log" 2>&1 &&
+    ! kv gpu-fw "$WORK/fi" > "$WORK/fi.log" 2>&1 &&
     grep -q "refused: an entry named init" "$WORK/fi.log"; then
-	pass "gpu-fw: kernel-verify.sh lists the archive its signed line names"
+	pass "gpu-fw: kernel-verify lists the archive its signed line names"
 else
-	fail "gpu-fw: kernel-verify.sh took a signed archive with an init"
+	fail "gpu-fw: kernel-verify took a signed archive with an init"
 fi
 # A line of the index (the Makefile's index_line) moved forward and then
 # back to bytes already in it goes on top again, as the first line of a
@@ -1602,16 +1609,16 @@ else
 	fi
 fi
 if ! sudo -n true 2> /dev/null; then
-	skip_note "no sudo -n to build the overlay in the glibc root" 24
+	skip_note "no sudo -n to build the overlay in the glibc root" 25
 elif ! nmake nctx1.log; then
 	fail "make nctx-mesa failed"
-	skip_note "no overlay for its cases" 23
+	skip_note "no overlay for its cases" 24
 else
 	_l=$(grep '^nctx-mesa ' "$OUT/index" | head -1)
 	set -- $_l
 	if [ $# -eq 4 ] && [ "$2" = "$NVER" ] && [ "$4" = "$NCPIO" ] &&
 	    [ "$3" = "$(sha256sum < "$OUT/$NCPIO" | cut -c1-64)" ] &&
-	    sh "$KV" nctx-mesa "$OUT" > /dev/null 2>&1; then
+	    kv nctx-mesa "$OUT" > /dev/null 2>&1; then
 		pass "the nctx-mesa line, four words, verified"
 	else
 		echo "    $_l"
@@ -1621,7 +1628,7 @@ else
 	set -- $_l
 	if [ $# -eq 4 ] && [ "$2" = "$NVER" ] && [ "$4" = "$NMAN" ] &&
 	    cmp -s "$OUT/$NMAN" "$GMAN" &&
-	    sh "$KV" nctx-mesa-manifest "$OUT" > /dev/null 2>&1; then
+	    kv nctx-mesa-manifest "$OUT" > /dev/null 2>&1; then
 		pass "the nctx-mesa-manifest line: the glibc root's, verified"
 	else
 		echo "    $_l"
@@ -1629,8 +1636,8 @@ else
 	fi
 	mkdir "$WORK/km" && cp "$OUT/index" "$OUT/index.sig" "$OUT/$NMAN" \
 	    "$WORK/km/" && echo 'gcc-0.0_1 0000' >> "$WORK/km/$NMAN"
-	if ! sh "$KV" nctx-mesa-manifest "$WORK/km" > "$WORK/km.log" 2>&1 &&
-	    grep -q "hash MISMATCH" "$WORK/km.log"; then
+	if ! kv nctx-mesa-manifest "$WORK/km" > "$WORK/km.log" 2>&1 &&
+	    grep -qF "its hash is not the index's" "$WORK/km.log"; then
 		pass "a manifest changed after signing is refused"
 	else
 		fail "a manifest changed after signing was taken"
@@ -1759,7 +1766,7 @@ else
 	{ nhead; newc nctx-mesa/lib 040755 ""
 	    newc nctx-mesa/lib/a.so 0100755 "ELF"; ntrail; pad 512; } |
 	    zstd -q > "$WORK/ok.zst"
-	if sh "$KV" -c "$WORK/ok.zst" > /dev/null 2>&1; then
+	if kv -c "$WORK/ok.zst" > /dev/null 2>&1; then
 		pass "the listing takes files and directories, then zeros"
 	else
 		fail "the listing refused a good archive"
@@ -1839,13 +1846,23 @@ else
 	else
 		fail "a second archive after the first was taken"
 	fi
+	# The trailer's own data: the kernel reads it as more stream.
+	{ nhead; newc 'TRAILER!!!' 0 "070701x"; } | zstd -q > "$WORK/tb.zst"
+	if nrefused "$WORK/tb.zst" "bytes past its trailer that are not"
+	then
+		pass "the listing refuses a trailer with data"
+	else
+		fail "a trailer with data was taken"
+	fi
 	# Past the bound unpacked, a sparse file small on disk and in zstd.
-	_max=$(sed -n 's/^NCTX_MESA_MAX=//p' "$KV")
+	_max=$(($(sed -n 's/^#define NCTX_MESA_MAX[^(]*(\(.*\)ULL\(.*\))$/\1\2/p' \
+	    "$KBH")))
 	mkdir -p "$WORK/big/nctx-mesa" && truncate -s $((_max + 1)) \
 	    "$WORK/big/nctx-mesa/big" && (cd "$WORK/big" &&
 	    printf 'nctx-mesa\nnctx-mesa/big\n' | cpio -o -H newc --quiet |
 	    zstd -q -T1) > "$WORK/big.zst"
-	if nrefused "$WORK/big.zst" "unpacks past NCTX_MESA_MAX"; then
+	if ! kv -c "$WORK/big.zst" > "$WORK/kvc.log" 2>&1 &&
+	    grep -qF "unpacks past $_max bytes" "$WORK/kvc.log"; then
 		pass "the listing refuses a total past NCTX_MESA_MAX"
 	else
 		fail "an archive past NCTX_MESA_MAX was taken"
@@ -1862,11 +1879,11 @@ else
 	    "$(sha256sum < "$WORK/ki/$NCPIO" | cut -c1-64)" "$NCPIO" \
 	    > "$WORK/ki/index" && signify -S -s "$KSEC" \
 	    -m "$WORK/ki/index" -x "$WORK/ki/index.sig" &&
-	    ! sh "$KV" nctx-mesa "$WORK/ki" > "$WORK/ki.log" 2>&1 &&
+	    ! kv nctx-mesa "$WORK/ki" > "$WORK/ki.log" 2>&1 &&
 	    grep -q "refused: an entry named init" "$WORK/ki.log"; then
-		pass "kernel-verify.sh lists the archive its signed line names"
+		pass "kernel-verify lists the archive its signed line names"
 	else
-		fail "kernel-verify.sh took a signed archive with an init"
+		fail "kernel-verify took a signed archive with an init"
 	fi
 	# The package, and the dom0 image the media boots, made from it.
 	_pkg=
@@ -1897,8 +1914,8 @@ else
 	if ! (cd "$ROOT" && make gpu-fw) > "$WORK/gpufw.log" 2>&1; then
 		tail -3 "$WORK/gpufw.log" | sed 's/^/    /'
 	fi
-	if sh "$KV" gpu-fw-ga10x "$OUT" > /dev/null 2>&1 &&
-	    sh "$KV" gpu-fw-tu10x "$OUT" > /dev/null 2>&1 &&
+	if kv gpu-fw-ga10x "$OUT" > /dev/null 2>&1 &&
+	    kv gpu-fw-tu10x "$OUT" > /dev/null 2>&1 &&
 	    zstd -dcq "$OUT/$_fw" | cpio -it --quiet 2> /dev/null |
 	    grep -qx "lib/firmware/nvidia/$_fv/gsp_ga10x\.bin" &&
 	    ! { zstd -dcq "$OUT/$_fw" | cpio -it --quiet 2> /dev/null |

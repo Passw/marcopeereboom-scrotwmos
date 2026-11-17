@@ -3582,9 +3582,9 @@ stage_file(const char *src, const char *rel, mode_t mode)
 static int
 stage(void)
 {
-	static const char	*subs[] = { "bin", "etc", "scripts", "kernel",
+	static const char	*subs[] = { "bin", "etc", "kernel",
 		"kernel/keys", "build", "build/kernel" };
-	static const char	*data[] = { "scripts/kernel-verify.sh",
+	static const char	*data[] = { "kernel/TREE",
 		"kernel/keys/kernel.pub", "build/kernel/index",
 		"build/kernel/index.sig" };
 	static const char	*blobs[] = { "guest-std", "netvm" };
@@ -3742,7 +3742,7 @@ run(void *arg)
 		return (tally_done());
 	}
 	bad[0] = '\0';
-	(void)snprintf(p, sizeof(p), "%s/scripts/kernel-verify.sh", V.tree);
+	(void)snprintf(p, sizeof(p), "%s/kernel/TREE", V.tree);
 	(void)tree_ok(p, 0, bad, sizeof(bad));
 	(void)tree_ok(V.vmm, 1, bad, sizeof(bad));
 	if (bad[0] != '\0') {

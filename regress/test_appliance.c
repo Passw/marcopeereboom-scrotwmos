@@ -11610,10 +11610,10 @@ byol_fill(struct built *b)
 		    "bt/build/bin/swm-wl/swm-wl",
 		    "bt/build/bin/scrotwmctl/scrotwmctl",
 		    "bt/build/static/swmtool",
-		    "bt/scripts/kernel-verify.sh" };
+		    "bt/kernel/TREE" };
 		static const char *const	mk[] = { "bt", "bt/build",
 		    "bt/build/bin", "bt/build/bin/swm-wl",
-		    "bt/build/bin/scrotwmctl", "bt/build/static", "bt/scripts",
+		    "bt/build/bin/scrotwmctl", "bt/build/static", "bt/kernel",
 		    "fb", "fb/etc", "fb/etc/runit", "fb/etc/runit/runsvdir",
 		    "fb/etc/runit/runsvdir/default" };
 		uint8_t		*got;
@@ -11645,7 +11645,7 @@ byol_fill(struct built *b)
 		ok = got != NULL && strcmp((char *)got, tree[0]) == 0 &&
 		    stat(p, &sb) == 0 && sb.st_uid == geteuid() &&
 		    (sb.st_mode & 07777) == 0755 &&
-		    is("fb/usr/lib/scrotwmos/scripts/kernel-verify.sh",
+		    is("fb/usr/lib/scrotwmos/kernel/TREE",
 		    S_IFREG);
 		free(got);
 		at("fb/usr/local/bin/swm-wl", p, sizeof(p));
@@ -13447,10 +13447,11 @@ swmtool_cli(struct built *b)
 			    logged("uhelp", "\n  plan [-B dom0|byol] ") &&
 			    logged("uhelp", "\n  install PLAN ") &&
 			    logged("uhelp", "\n  release sign ") &&
+			    logged("uhelp", "\n  kernel-verify FLAVOR ") &&
 			    (dv[1] = (char *)"bogus") != NULL &&
 			    run_log("uhelp2", NULL, NULL, dv) == 2 &&
 			    logged("uhelp2", " session, place, share, world, "
-			    "esp, release, vm\n") &&
+			    "esp, release, vm,\n             kernel-verify\n") &&
 			    logged("uhelp2", "swmtool help: what each command "
 			    "does\n"))
 				PASS();

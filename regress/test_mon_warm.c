@@ -40,7 +40,7 @@
 #define SHA_GFX	"59c86b4e1a4878aa527251555c0a0ca72fe89afd1f17538c25497a2b43136755"
 #define SHA_MAN	"d8c3fb813c5c809fd64a916739df76a3853699717abd920dca2194a5658b131c"
 
-/* The store's index as kernel-verify.sh writes it, the launch's order not. */
+/* The store's index as the release writes it, the launch's order not. */
 static const char index_text[] =
 	"gpu-fw-ga10x 595.112.07 " SHA_FW " " SHA_FW "\n"
 	"nctx-mesa-manifest 26.2.3 " SHA_MAN " " SHA_MAN "\n"

@@ -77,9 +77,9 @@ static char	tree[] = "/tmp/tpl-tree.XXXXXX";
  * kernel as the session's uid and verifies it against the tree's index,
  * and the operator's home need not be passable.
  */
-static const char	*tree_dirs[] = { "bin", "scripts", "kernel",
+static const char	*tree_dirs[] = { "bin", "kernel",
 	"kernel/keys", "build", "build/kernel" };
-static const char	*tree_data[] = { "scripts/kernel-verify.sh",
+static const char	*tree_data[] = { "kernel/TREE",
 	"kernel/keys/kernel.pub", "build/kernel/index",
 	"build/kernel/index.sig" };
 

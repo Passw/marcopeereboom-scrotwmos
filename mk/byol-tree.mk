@@ -18,7 +18,7 @@
 # mk/byol-tree.mk -- byol's scrotwmos tree, the one list: what swmtool
 # fill byol copies under /usr/lib/scrotwmos, laid out as the launcher
 # walks it (session_launcher_tree_root: up from its binary to the
-# directory holding scripts/kernel-verify.sh).  The glibc compositor and
+# directory holding kernel/TREE).  The glibc compositor and
 # scrotwmctl, the static agent, the static swmtool, swm-vmm, byol's boot
 # stub, the signed guest blob with its index and the tree key, the
 # guest's native-context Mesa and its manifest (each by its index line),
@@ -66,7 +66,7 @@ byol_take = $(1)/bin/swm-wl/swm-wl build/bin/swm-wl/swm-wl 0755 \
 	$(1)/swmstub/byolstub.efi build/swmstub/byolstub.efi 0644 \
 	$(if $(2),$(2) build/vmm-gfx/vmm-gfx 0755) \
 	kernel/keys/kernel.pub kernel/keys/kernel.pub 0644 \
-	scripts/kernel-verify.sh scripts/kernel-verify.sh 0755 \
+	kernel/TREE kernel/TREE 0644 \
 	$(foreach f,$(BYOL_SIZES),$(f) $(f) 0644) \
 	$(VERSION_FILE) VERSION 0644
 byol_take_kernel = $(foreach f,index index.sig \

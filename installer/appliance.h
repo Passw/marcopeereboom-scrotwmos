@@ -69,7 +69,7 @@
  * <sha256>, with the index and index.sig, as the launcher reads a blob
  * directory (lib/libsession/kernel_blob.c).  A blob is at most
  * KERNELS_BLOB_MAX unpacked: past gpu-fw's GPU_FW_MAX (113228949,
- * scripts/kernel-verify.sh), the largest, with room.
+ * lib/libsession/kernel_blob.h), the largest, with room.
  */
 #define KERNELS_DIR		"kernel"
 #define KERNELS_BLOB_MAX	(256ULL << 20)
@@ -517,6 +517,8 @@ int	upgrade_fill_jail(const char *mnt, const char *const *av);
 int	cmd_fill(int argc, char **argv);
 /* `swmtool release sign ...': a kernel signed (installer/release.c). */
 int	cmd_release(int argc, char **argv);
+/* `swmtool kernel-verify ...': a blob directory checked (kernels.c). */
+int	cmd_kernel_verify(int argc, char **argv);
 /*
  * A world root's own files, once its packages are in, under the root open
  * as rootfd and never through a link or into a FIFO in it: C.UTF-8, the

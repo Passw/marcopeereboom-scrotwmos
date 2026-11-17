@@ -44,6 +44,45 @@ int	kernel_blob_resolve(const char *root, const char *dopt,
 	    const char *flavor, off_t max, char *blob, size_t blen,
 	    char *hash, size_t hlen, off_t *size, char *errbuf,
 	    size_t errlen);
+/*
+ * kernel_blob_resolve's open, from the blob directory dir and its index
+ * named iname (its signature iname.sig beside it): the build's installer
+ * kernel has an index of its own.
+ */
+int	kernel_blob_open(const char *root, const char *dir, const char *iname,
+	    const char *flavor, off_t max, char *blob, size_t blen,
+	    char *hash, size_t hlen, off_t *size, char *errbuf,
+	    size_t errlen);
+
+/*
+ * The most the native-context overlay may be (doc/design-vm-guest-gpu.md,
+ * "What the archive may hold"), and the GSP firmware archive
+ * (doc/design-vfio-copyout.md, "The guest image for a VM with a whole
+ * GPU"): 102935408 bytes of NVIDIA's two GSP files at 595.112.07, and a
+ * tenth more.  Each the file's size and what it unpacks to.  The monitor
+ * refuses a larger file before it hashes it, and the launcher before it
+ * passes -i: the guest's kernel unpacks the archive into its RAM before
+ * PID 1 could refuse it.
+ */
+#define NCTX_MESA_MAX		(64ULL << 20)
+#define GPU_FW_MAX		113228949ULL
+/* The bound of an archive of kind (nctx-mesa or gpu-fw), or 0 for none. */
+off_t	kernel_archive_max(const char *kind);
+/*
+ * Whether the unpacked archive p, n bytes, may be unpacked over a guest's
+ * initramfs as kind: one newc archive and zeros, no entry named init,
+ * none setuid or setgid, none a hard link, no name or link's target
+ * through a link.  nctx-mesa: the directory nctx-mesa first, every other
+ * entry under it, each a regular file or a directory.  gpu-fw: the
+ * directories gpu-compositor, lib and lib/firmware, the regular files
+ * gpu-compositor/scrotwmd and gpu-compositor/gpu-probe, every other entry
+ * under lib/firmware/; a link only when it is relative and, from its own
+ * directory, stays under lib/firmware/nvidia/, as linux-firmware's links
+ * between chips are.  0, or -1 with why filled.  The caller holds the
+ * stream to kernel_archive_max.
+ */
+int	kernel_archive_why(const uint8_t *p, size_t n, const char *kind,
+	    char *why, size_t wlen);
 
 /*
  * Open rel beneath dirfd as a file nobody vouches for: no symlink and no

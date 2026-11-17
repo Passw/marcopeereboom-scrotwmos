@@ -67,9 +67,9 @@ good() {
 	install -D -m 0755 "$WORK/static" "$1/usr/local/bin/vmm-gfx"
 	install -D -m 0644 /dev/null "$1/etc/scrotwmos/dom0.conf"
 	# build/ empty: the world's kernel store mounts over it.
-	mkdir -p "$1/usr/local/scripts" "$1/usr/local/build"
-	# A script with no execute bit is data: nothing on the dom0 runs it.
-	printf '#!/bin/sh\n' > "$1/usr/local/scripts/kernel-verify.sh"
+	mkdir -p "$1/usr/local/kernel" "$1/usr/local/build"
+	# The tree's marker, data with no execute bit.
+	printf '#!/bin/sh\n' > "$1/usr/local/kernel/TREE"
 	[ "$2" = image ] && ln -s usr/local/bin/swm-wl "$1/init"
 	return 0
 }
@@ -121,8 +121,8 @@ good "$T" package; install -D -m 0755 "$WORK/dynamic" "$T/usr/bin/sh"
 refused "a third program" package 'execute bit.*usr/bin/sh'
 good "$T" package; install -D -m 0644 "$WORK/static" "$T/usr/lib/x.so"
 refused "an ELF with no execute bit" package 'ELF files.*usr/lib/x.so'
-good "$T" package; chmod 0755 "$T/usr/local/scripts/kernel-verify.sh"
-refused "a script made executable" package 'execute bit.*kernel-verify'
+good "$T" package; chmod 0755 "$T/usr/local/kernel/TREE"
+refused "the marker made executable" package 'execute bit.*kernel/TREE'
 good "$T" package; chmod 0744 "$T/etc/scrotwmos/dom0.conf"
 refused "an execute bit for the owner only" package 'execute bit.*dom0.conf'
 good "$T" package; chmod 0654 "$T/etc/scrotwmos/dom0.conf"
@@ -133,8 +133,8 @@ good "$T" package; chmod 4755 "$T/usr/local/bin/swm-wl"
 refused "swm-wl setuid" package 'setuid or setgid.*swm-wl'
 good "$T" package; mkdir -m 2755 "$T/usr/var"
 refused "a setgid directory" package 'setuid or setgid.*usr/var'
-good "$T" package; chmod 0775 "$T/usr/local/scripts"
-refused "a directory the group may write" package 'may write.*usr/local/scripts'
+good "$T" package; chmod 0775 "$T/usr/local/kernel"
+refused "a directory the group may write" package 'may write.*usr/local/kernel'
 good "$T" image; chmod 0757 "$T"
 refused "a top others may write" image 'may write: \.$'
 good "$T" package; chmod 0646 "$T/etc/scrotwmos/dom0.conf"

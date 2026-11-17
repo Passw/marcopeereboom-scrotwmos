@@ -32,6 +32,7 @@
 #include "lib/libsession/session.h"	/* write_exact */
 #include "lib/libsignify/verify.h"
 
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 
@@ -247,12 +248,12 @@ plan_blobs(struct kernels_lay *l, int srcfd, int oldfd, int newfd)
 }
 
 /*
- * The one zstd frame on zfd unpacked to fd, never past size bytes and
- * exactly size of them, hashed as written into hex.  what names the
- * frame.  0, or -1 said.
+ * The one zstd frame on zfd unpacked to fd, never past max bytes, the
+ * count in *gotp, hashed as written into hex.  what names the frame.
+ * 0, or -1 said.
  */
 static int
-unzstd(int zfd, int fd, uint64_t size, char hex[SHA256_HEX],
+unzstd(int zfd, int fd, uint64_t max, uint64_t *gotp, char hex[SHA256_HEX],
     const char *what)
 {
 	struct sha256_ctx	 c;
@@ -300,9 +301,9 @@ unzstd(int zfd, int fd, uint64_t size, char hex[SHA256_HEX],
 				    ZSTD_getErrorName(z));
 				goto out;
 			}
-			if (out.pos > size - got) {
+			if (out.pos > max - got) {
 				warnx("kernels: %s: unpacks past %llu bytes",
-				    what, (unsigned long long)size);
+				    what, (unsigned long long)max);
 				goto out;
 			}
 			if (write_exact(fd, obuf, out.pos, NULL) != 0) {
@@ -313,12 +314,13 @@ unzstd(int zfd, int fd, uint64_t size, char hex[SHA256_HEX],
 			got += out.pos;
 		} while (in.pos < in.size || (z != 0 && out.pos == out.size));
 	}
-	if (z != 0 || got != size) {
+	if (z != 0) {
 		warnx("kernels: %s: cut short", what);
 		goto out;
 	}
 	sha256_final(&c, dg);
 	sha256_tohex(dg, hex);
+	*gotp = got;
 	rc = 0;
 out:
 	ZSTD_freeDStream(ds);
@@ -337,6 +339,7 @@ unpack(const struct kernels_ent *e, int srcfd, int newfd)
 	struct stat	st;
 	char		zst[SHA256_HEX + 4], part[SHA256_HEX + 8], hex[SHA256_HEX];
 	char		why[256];
+	uint64_t	got;
 	int		zfd, fd, rc = -1;
 
 	(void)snprintf(zst, sizeof(zst), "%s.zst", e->sha);
@@ -352,8 +355,12 @@ unpack(const struct kernels_ent *e, int srcfd, int newfd)
 		(void)close(zfd);
 		return (-1);
 	}
-	if (unzstd(zfd, fd, e->size, hex, zst) != 0)
+	if (unzstd(zfd, fd, e->size, &got, hex, zst) != 0)
 		goto out;
+	if (got != e->size) {
+		warnx("kernels: %s: cut short", zst);
+		goto out;
+	}
 	if (strcmp(hex, e->sha) != 0) {
 		warnx("kernels: %s: digest not index's", zst);
 		goto out;
@@ -705,4 +712,138 @@ kernels_fetch(const char *url, const char *dir)
 out:
 	free(l.index);
 	return (rc);
+}
+
+/*
+ * The archive on fd, path, of kind (kernel_archive_max): the file and
+ * what it unpacks to each held to the kind's bound, then the unpacked
+ * archive listed (kernel_archive_why).  0, or -1 said.
+ */
+static int
+archive_check(int fd, const char *path, const char *kind)
+{
+	struct stat	 st;
+	char		 why[512], hex[SHA256_HEX];
+	uint64_t	 got;
+	uint8_t		*p;
+	off_t		 max;
+	int		 mfd, rc;
+
+	if ((max = kernel_archive_max(kind)) == 0) {
+		warnx("kernel-verify: no archive kind %s", kind);
+		return (-1);
+	}
+	if (fstat(fd, &st) != 0) {
+		warn("kernel-verify: %s", path);
+		return (-1);
+	}
+	if (st.st_size > max) {
+		warnx("kernel-verify: %s refused: %lld bytes, past %lld", path,
+		    (long long)st.st_size, (long long)max);
+		return (-1);
+	}
+	if ((mfd = memfd_create("kernel-verify", MFD_CLOEXEC)) < 0) {
+		warn("kernel-verify: memfd_create");
+		return (-1);
+	}
+	if (unzstd(fd, mfd, (uint64_t)max, &got, hex, path) != 0) {
+		warnx("kernel-verify: %s refused", path);
+		(void)close(mfd);
+		return (-1);
+	}
+	if (got == 0) {
+		warnx("kernel-verify: %s refused: not a newc cpio archive", path);
+		(void)close(mfd);
+		return (-1);
+	}
+	p = mmap(NULL, got, PROT_READ, MAP_PRIVATE, mfd, 0);
+	(void)close(mfd);
+	if (p == MAP_FAILED) {
+		warn("kernel-verify: %s", path);
+		return (-1);
+	}
+	rc = kernel_archive_why(p, got, kind, why, sizeof(why));
+	(void)munmap(p, got);
+	if (rc != 0)
+		warnx("kernel-verify: %s refused: %s", path, why);
+	return (rc);
+}
+
+static int
+kernel_verify_usage(void)
+{
+	fprintf(stderr, "usage: swmtool kernel-verify [-i index] flavor "
+	    "[blobdir]\n"
+	    "       swmtool kernel-verify -c archive [nctx-mesa | gpu-fw]\n");
+	return (2);
+}
+
+/*
+ * swmtool kernel-verify: a flavor of a blob directory checked as the
+ * launcher will, from the tree here (kernel/keys/kernel.pub): the index
+ * (blobdir/index, or -i's name in it) under its signature, the blob
+ * against the index's digest, and an archive the guest's kernel unpacks
+ * (nctx-mesa, gpu-fw-<family>) listed as -c lists one.  -c: an archive
+ * alone, of the kind named (nctx-mesa when none), as the build lists one
+ * before it signs it.  0 good, 1 refused, 2 usage.
+ */
+int
+cmd_kernel_verify(int argc, char **argv)
+{
+	const char	*iname = "index", *dir = "build/kernel", *kind = NULL;
+	char		 blob[PATH_MAX], hash[SHA256_HEX], why[512];
+	struct stat	 st;
+	off_t		 size;
+	int		 fd, rc;
+
+	if (argc >= 3 && strcmp(argv[1], "-c") == 0) {
+		if (argc > 4)
+			return (kernel_verify_usage());
+		kind = argc == 4 ? argv[3] : "nctx-mesa";
+		fd = open(argv[2], O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+		if (blob_fdcheck(fd, argv[2], BLOB_ANY_SIZE, &st, why,
+		    sizeof(why)) < 0) {
+			warnx("kernel-verify: %s", why);
+			return (1);
+		}
+		rc = archive_check(fd, argv[2], kind);
+		(void)close(fd);
+		if (rc != 0)
+			return (1);
+		printf("kernel-verify: %s ok (an archive for %s)\n", argv[2],
+		    kind);
+		return (0);
+	}
+	if (argc >= 3 && strcmp(argv[1], "-i") == 0) {
+		iname = argv[2];
+		argc -= 2;
+		argv += 2;
+	}
+	if (argc < 2 || argc > 3 || argv[1][0] == '-' ||
+	    strchr(iname, '/') != NULL)
+		return (kernel_verify_usage());
+	if (argc == 3)
+		dir = argv[2];
+	if ((fd = kernel_blob_open(".", dir, iname, argv[1], BLOB_ANY_SIZE,
+	    blob, sizeof(blob), hash, sizeof(hash), &size, why,
+	    sizeof(why))) < 0) {
+		warnx("kernel-verify: %s", why);
+		return (1);
+	}
+	if (!blob_good(fd, hash)) {
+		warnx("kernel-verify: %s: its hash is not the index's", blob);
+		(void)close(fd);
+		return (1);
+	}
+	if (strcmp(argv[1], "nctx-mesa") == 0)
+		kind = "nctx-mesa";
+	else if (strcmp(argv[1], "gpu-fw") == 0 ||
+	    strncmp(argv[1], KERNELS_GPUFW, strlen(KERNELS_GPUFW)) == 0)
+		kind = "gpu-fw";
+	rc = kind != NULL ? archive_check(fd, blob, kind) : 0;
+	(void)close(fd);
+	if (rc != 0)
+		return (1);
+	printf("kernel-verify: %s ok (%s)\n", argv[1], blob);
+	return (0);
 }

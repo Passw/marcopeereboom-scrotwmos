@@ -2313,7 +2313,7 @@ session_launcher_tree_root(const char *exepath, char *root, size_t rootlen,
 			return (-1);
 		}
 		*p = '\0';
-		if (snprintf(probe, sizeof(probe), "%s/scripts/kernel-verify.sh",
+		if (snprintf(probe, sizeof(probe), "%s/kernel/TREE",
 		    buf) >= (int)sizeof(probe))
 			continue;
 		if (!session_tree_file_ok(probe, owner, 0, why, sizeof(why))) {

@@ -441,9 +441,9 @@ test_vm_files_open(void)
 
 /*
  * The signed blob: resolution (shared with the standalone VMM) and the
- * launcher opening it when the config names no explicit kernel.  A stub
- * kernel-verify.sh stands in for signify -- the real chain is tested
- * by test_kernel.sh; here we prove the C around it: the index
+ * launcher opening it when the config names no explicit kernel.  The
+ * real chain is tested by test_kernel.sh; here we prove the
+ * C around it: the index
  * is parsed, a verifier that says no is refused, and the launcher opens
  * the named blob and records the index's digest.
  */
@@ -560,7 +560,7 @@ nctx_index(const char *tree, const char *dg, int with)
  * here, so it needs no make kernel.  The overlay given only to a VM on
  * the tree's guest-std whose signed index names it and whose file holds
  * to the line's digest within NCTX_MESA_MAX; every other case none, with
- * a line, and nothing left open.  NCTX_MESA_MAX is kernel-verify.sh's.
+ * a line, and nothing left open.
  */
 static void
 test_nctx_open(void)
@@ -568,28 +568,13 @@ test_nctx_open(void)
 	struct session_config	cfg;
 	char			tree[] = "/tmp/nctx-XXXXXX", p[PATH_MAX];
 	char			cmd[2 * PATH_MAX + 64], line[512];
-	char			rroot[PATH_MAX], dg[SESSION_HASH_MAX];
-	unsigned long long	max = 0;
+	char			dg[SESSION_HASH_MAX];
 	FILE			*fp;
 	int			before, fd;
 
 	tests_run++;
 	if (system("command -v signify >/dev/null 2>&1") != 0)
 		SKIP("nctx: no signify");
-	if (repo_root(rroot, sizeof(rroot)) != 0)
-		FAIL("nctx: repo root");
-	if (snprintf(p, sizeof(p), "%s/scripts/kernel-verify.sh", rroot) >=
-	    (int)sizeof(p))
-		FAIL("nctx: path too long");
-	if ((fp = fopen(p, "r")) != NULL) {
-		while (fgets(line, sizeof(line), fp) != NULL)
-			if (sscanf(line, "NCTX_MESA_MAX=%llu", &max) == 1)
-				break;
-		(void)fclose(fp);
-	}
-	ASSERT(max == NCTX_MESA_MAX,
-	    "nctx: NCTX_MESA_MAX is kernel-verify.sh's");
-
 	if (mkdtemp(tree) == NULL)
 		FAIL("nctx: mkdtemp");
 	(void)snprintf(cmd, sizeof(cmd), "mkdir -p %s/kernel/keys "
@@ -691,7 +676,6 @@ test_nctx_open(void)
  * guest-std, whose signed index names it on its gpu-fw line and whose
  * file holds to that digest within GPU_FW_MAX.  Such a VM never gets the
  * overlay, nor any other VM the firmware.
- * GPU_FW_MAX is kernel-verify.sh's.
  */
 static void
 test_gpufw_open(void)
@@ -699,28 +683,14 @@ test_gpufw_open(void)
 	struct session_config	cfg;
 	char			tree[] = "/tmp/gpufw-XXXXXX", p[PATH_MAX];
 	char			cmd[2 * PATH_MAX + 64], line[512];
-	char			rroot[PATH_MAX], dg[SESSION_HASH_MAX];
+	char			dg[SESSION_HASH_MAX];
 	char			text[512];
-	unsigned long long	max = 0;
 	FILE			*fp;
 	int			before, fd;
 
 	tests_run++;
 	if (system("command -v signify >/dev/null 2>&1") != 0)
 		SKIP("gpufw: no signify");
-	if (repo_root(rroot, sizeof(rroot)) != 0)
-		FAIL("gpufw: repo root");
-	if (snprintf(p, sizeof(p), "%s/scripts/kernel-verify.sh", rroot) >=
-	    (int)sizeof(p))
-		FAIL("gpufw: path too long");
-	if ((fp = fopen(p, "r")) != NULL) {
-		while (fgets(line, sizeof(line), fp) != NULL)
-			if (sscanf(line, "GPU_FW_MAX=%llu", &max) == 1)
-				break;
-		(void)fclose(fp);
-	}
-	ASSERT(max == GPU_FW_MAX, "gpufw: GPU_FW_MAX is kernel-verify.sh's");
-
 	if (mkdtemp(tree) == NULL)
 		FAIL("gpufw: mkdtemp");
 	(void)snprintf(cmd, sizeof(cmd), "mkdir -p %s/kernel/keys "
@@ -961,7 +931,7 @@ test_blob(void)
 	 * skip.  The crypto itself is proven in test_signify.c; here we prove
 	 * the resolver C around it -- the entry parsed from verified bytes, a
 	 * bad signature refused, an unlisted flavor and a missing index
-	 * refused.  scripts/kernel-verify.sh is no longer run on this path.
+	 * refused.  No verifier script is run on this path.
 	 */
 	if (repo_root(rroot, sizeof(rroot)) != 0)
 		FAIL("blob: cannot locate the repo root");
@@ -1000,9 +970,6 @@ test_blob(void)
 	snprintf(vdir, sizeof(vdir), "%s/build/vmm", dir);
 	if (mkdir(vdir, 0755) != 0)
 		FAIL("blob: mkdir build/vmm");
-	snprintf(vdir, sizeof(vdir), "%s/scripts", dir);
-	if (mkdir(vdir, 0755) != 0)
-		FAIL("blob: mkdir scripts");
 	snprintf(vdir, sizeof(vdir), "%s/kernel", dir);
 	if (mkdir(vdir, 0755) != 0)
 		FAIL("blob: mkdir kernel");
@@ -1010,7 +977,7 @@ test_blob(void)
 	if (mkdir(vdir, 0755) != 0)
 		FAIL("blob: mkdir kernel/keys");
 
-	snprintf(script, sizeof(script), "%s/scripts/kernel-verify.sh", dir);
+	snprintf(script, sizeof(script), "%s/kernel/TREE", dir);
 	snprintf(index, sizeof(index), "%s/build/kernel/index", dir);
 	snprintf(sig, sizeof(sig), "%s/build/kernel/index.sig", dir);
 	snprintf(pub, sizeof(pub), "%s/kernel/keys/kernel.pub", dir);
@@ -1240,8 +1207,6 @@ test_blob(void)
 	rmdir(vdir);
 	snprintf(kdir, sizeof(kdir), "%s/build", dir);
 	rmdir(kdir);
-	snprintf(vdir, sizeof(vdir), "%s/scripts", dir);
-	rmdir(vdir);
 	snprintf(vdir, sizeof(vdir), "%s/kernel/keys", dir);
 	rmdir(vdir);
 	snprintf(vdir, sizeof(vdir), "%s/kernel", dir);
@@ -1253,7 +1218,7 @@ test_blob(void)
 
 /*
  * The trusted-tree walk (session_launcher_tree_root): it must find the
- * deepest ancestor of the launcher binary whose verifier is a trusted
+ * deepest ancestor of the launcher binary whose marker is a trusted
  * regular file, step over an impostor that is world-writable or a
  * symlink, and refuse when none qualifies.  This is the hardening for
  * the RCE: the tree can never be a directory an attacker planted a
@@ -1283,20 +1248,20 @@ test_launcher_tree(void)
 		SKIP("tree: root not mapped: / trusts no one");
 	if (mkdtemp(dir) == NULL)
 		FAIL("tree: mkdtemp");
-	/* dir/scripts/kernel-verify.sh (good), dir/sub/bin/exe (the binary). */
-	snprintf(target, sizeof(target), "%s/scripts", dir);	mk(target);
+	/* dir/kernel/TREE (good), dir/sub/bin/exe (the binary). */
+	snprintf(target, sizeof(target), "%s/kernel", dir);	mk(target);
 	snprintf(target, sizeof(target), "%s/sub", dir);	mk(target);
 	snprintf(target, sizeof(target), "%s/sub/bin", dir);	mk(target);
-	snprintf(target, sizeof(target), "%s/sub/scripts", dir); mk(target);
+	snprintf(target, sizeof(target), "%s/sub/kernel", dir);	mk(target);
 	snprintf(exe, sizeof(exe), "%s/sub/bin/exe", dir);
 	if (write_file(exe, "#!/bin/sh\n", 0755) != 0)
 		FAIL("tree: write exe");
-	snprintf(marker, sizeof(marker), "%s/scripts/kernel-verify.sh", dir);
-	snprintf(deep, sizeof(deep), "%s/sub/scripts/kernel-verify.sh", dir);
+	snprintf(marker, sizeof(marker), "%s/kernel/TREE", dir);
+	snprintf(deep, sizeof(deep), "%s/sub/kernel/TREE", dir);
 	if (write_file(marker, "x\n", 0755) != 0)
 		FAIL("tree: write marker");
 
-	/* Deepest ancestor wins: sub/scripts is closer to the binary. */
+	/* Deepest ancestor wins: sub/kernel is closer to the binary. */
 	if (write_file(deep, "x\n", 0755) != 0)
 		FAIL("tree: write deep marker");
 	snprintf(target, sizeof(target), "%s/sub", dir);
@@ -1306,33 +1271,33 @@ test_launcher_tree(void)
 	    "tree: the operator is the binary's owner, from the walk's stat");
 	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), NULL,
 	    errbuf, sizeof(errbuf)) == 0 && strcmp(root, target) == 0,
-	    "tree: the deepest ancestor with a trusted verifier wins");
+	    "tree: the deepest ancestor with a trusted marker wins");
 
 	/* A world-writable marker is an impostor: stepped over. */
 	if (chmod(deep, 0757) != 0)		/* group/other writable */
 		FAIL("tree: chmod deep");
 	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), NULL,
 	    errbuf, sizeof(errbuf)) == 0 && strcmp(root, dir) == 0,
-	    "tree: a world-writable verifier is skipped, the clean one wins");
+	    "tree: a world-writable marker is skipped, the clean one wins");
 
 	/* A clean marker in a directory others can write: stepped over. */
 	if (chmod(deep, 0755) != 0)
 		FAIL("tree: chmod deep back");
-	snprintf(target, sizeof(target), "%s/sub/scripts", dir);
+	snprintf(target, sizeof(target), "%s/sub/kernel", dir);
 	if (chmod(target, 0775) != 0)
-		FAIL("tree: chmod scripts g+w");
+		FAIL("tree: chmod kernel g+w");
 	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), NULL,
 	    errbuf, sizeof(errbuf)) == 0 && strcmp(root, dir) == 0,
-	    "tree: a verifier in a writable directory is skipped");
+	    "tree: a marker in a writable directory is skipped");
 	if (chmod(target, 0755) != 0)
-		FAIL("tree: chmod scripts back");
+		FAIL("tree: chmod kernel back");
 
 	/* A symlinked marker is an impostor too (lstat, not stat). */
 	if (unlink(deep) != 0 || symlink(marker, deep) != 0)
 		FAIL("tree: symlink deep");
 	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), NULL,
 	    errbuf, sizeof(errbuf)) == 0 && strcmp(root, dir) == 0,
-	    "tree: a symlinked verifier is skipped, the clean one wins");
+	    "tree: a symlinked marker is skipped, the clean one wins");
 
 	/* Only the impostor left: refused, and the error names it. */
 	unlink(marker);
@@ -1341,21 +1306,21 @@ test_launcher_tree(void)
 	    errbuf, sizeof(errbuf)) == -1 && strstr(errbuf, deep) != NULL,
 	    "tree: with only an impostor, the error names it");
 
-	/* No verifier anywhere above: refused, not a wild pick. */
+	/* No marker anywhere above: refused, not a wild pick. */
 	unlink(deep);
 	errbuf[0] = '\0';
 	ASSERT(session_launcher_tree_root(exe, root, sizeof(root), NULL,
 	    errbuf, sizeof(errbuf)) == -1 && strstr(errbuf, "no trusted tree") != NULL,
-	    "tree: with no trusted verifier above the binary, it is refused");
+	    "tree: with no trusted marker above the binary, it is refused");
 
 	unlink(exe);
 	snprintf(target, sizeof(target), "%s/sub/bin", dir);
 	rmdir(target);
-	snprintf(target, sizeof(target), "%s/sub/scripts", dir);
+	snprintf(target, sizeof(target), "%s/sub/kernel", dir);
 	rmdir(target);
 	snprintf(target, sizeof(target), "%s/sub", dir);
 	rmdir(target);
-	snprintf(target, sizeof(target), "%s/scripts", dir);
+	snprintf(target, sizeof(target), "%s/kernel", dir);
 	rmdir(target);
 	rmdir(dir);
 	tests_passed++;
@@ -1558,10 +1523,10 @@ test_launcher_tree_self(void)
 		SKIP("self: root not mapped: / trusts no one");
 	ASSERT(session_launcher_tree(root, sizeof(root), &owner, errbuf,
 	    sizeof(errbuf)) == 0, "self: the launcher's tree resolves");
-	snprintf(marker, sizeof(marker), "%s/scripts/kernel-verify.sh", root);
+	snprintf(marker, sizeof(marker), "%s/kernel/TREE", root);
 	ASSERT(session_tree_file_ok(marker, owner, 0, NULL, 0) == 1 &&
 	    strncmp(exe, root, strlen(root)) == 0 && exe[strlen(root)] == '/',
-	    "self: the tree holds the binary and a trusted verifier");
+	    "self: the tree holds the binary and a trusted marker");
 	ASSERT(owner == st.st_uid, "self: the operator is the binary's owner");
 	ASSERT(session_launcher_tree(root, sizeof(root), NULL, errbuf,
 	    sizeof(errbuf)) == 0, "self: the owner is optional");

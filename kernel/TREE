@@ -1,0 +1,4 @@
+The marker of a scrotwmos tree: the launcher walks up from its binary to
+the first directory whose kernel/TREE is a regular file that only root
+or the binary's owner can write (session_launcher_tree_root), and takes
+kernel/keys/kernel.pub beside it as the VM kernels' key.

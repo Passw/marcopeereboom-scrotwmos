@@ -274,7 +274,7 @@ read_passphrase(const char *file)
 static int
 byol_release_why(const char *rel, int sessions)
 {
-	static const char *const	need[] = { "scripts/kernel-verify.sh",
+	static const char *const	need[] = { "kernel/TREE",
 	    "build/bin/swm-wl/swm-wl" };
 	char				 p[PATH_MAX];
 	size_t				 i;

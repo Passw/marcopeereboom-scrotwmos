@@ -752,7 +752,8 @@ usage(void)
 	    "             update-root, open, close, points, unlock, passwd, "
 	    "preboot,\n"
 	    "             firmware, session, place, share, world, esp, "
-	    "release, vm\n"
+	    "release, vm,\n"
+	    "             kernel-verify\n"
 	    "a command's usage: on its misuse, and in man swmtool\n"
 	    "swmtool help: what each command does\n");
 }
@@ -823,6 +824,9 @@ help(void)
 	    "  preboot tpm password --root DIR --luks DEV\n"
 	    "                            install's step: byol's TPM and "
 	    "password, at first seal\n"
+	    "  kernel-verify FLAVOR [DIR]\n"
+	    "                            a VM kernel or archive checked as "
+	    "the launcher will\n"
 	    "  release sign              sign a kernel or the stub as a "
 	    "release\n"
 	    "  update-boot [RELEASE]     the boot image alone\n"
@@ -922,6 +926,8 @@ main(int argc, char **argv)
 		return (cmd_esp(argc - 1, argv + 1));
 	if (strcmp(argv[1], "preboot") == 0)
 		return (cmd_preboot(argc - 1, argv + 1));
+	if (strcmp(argv[1], "kernel-verify") == 0)
+		return (cmd_kernel_verify(argc - 1, argv + 1));
 	if (strcmp(argv[1], "release") == 0)
 		return (cmd_release(argc - 1, argv + 1));
 	if (strcmp(argv[1], "add") == 0 || strcmp(argv[1], "open") == 0 ||

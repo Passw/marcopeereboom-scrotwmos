@@ -407,23 +407,6 @@ int	session_store_stamp(int dirfd);
  */
 #define SESSION_CONTAINER_NOFILE	4096
 /*
- * The most the native-context overlay may be (doc/design-vm-guest-gpu.md,
- * "What the archive may hold"): scripts/kernel-verify.sh's NCTX_MESA_MAX,
- * the same number, which test_session holds the two to.  The monitor
- * refuses a larger file before it hashes it, and the launcher before it
- * passes -i: the guest's kernel unpacks the archive into its RAM before
- * PID 1 could refuse it.
- */
-#define NCTX_MESA_MAX		(64ULL << 20)
-/*
- * The most the GSP firmware archive may be (doc/design-vfio-copyout.md,
- * "The guest image for a VM with a whole GPU"): scripts/kernel-verify.sh's
- * GPU_FW_MAX, the same number, which test_session holds the two to; the
- * same rule as NCTX_MESA_MAX's.  102935408 bytes of NVIDIA's two GSP
- * files at 595.112.07, and a tenth more.
- */
-#define GPU_FW_MAX		113228949ULL
-/*
  * The guest RAM a VM gets when session_ram names none: the VMM's own
  * default.  MUST equal vmm/vmm.h VMM_RAM_SIZE -- the launcher validates
  * against this, the VMM applies that, and they must agree.  A
@@ -978,7 +961,7 @@ int	net_ip_format(const struct net_tap *nt, int dns, char *buf,
 /*
  * The trusted tree root, walked up from the launcher binary at exepath
  * (the caller passes readlink("/proc/self/exe")): the first ancestor
- * whose scripts/kernel-verify.sh is a regular file, not group/world
+ * whose kernel/TREE is a regular file, not group/world
  * writable, owned by root or by the binary's owner, in directories held
  * to the same rule up to / (session_tree_file_ok).  Never derived from
  * compositor input.  Exposed for the regression tests.  Returns 0 with
