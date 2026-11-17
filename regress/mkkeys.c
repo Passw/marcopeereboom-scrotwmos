@@ -669,6 +669,7 @@ report_slot(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
 	{
 		struct keys_config	c;
 		uint8_t			dg[KEYS_IMAGE_SHA_LEN];
+		size_t			i;
 
 		/*
 		 * It opens under this slot's master, parses, and names this
@@ -679,6 +680,11 @@ report_slot(const char *dir, const uint8_t master[KEYS_MASTER_LEN],
 		if (keys_image_hdr_digest(s->image, s->imagelen, dg) != 0 ||
 		    memcmp(c.f[KEYS_CONFIG_BOOT], dg, sizeof(dg)) != 0)
 			errx(1, "%s: does not name its boot image", path);
+		/* What the stub measures: test_stub.sh's PCR 8. */
+		printf("mkkeys: '%s' boot header digest ", s->user);
+		for (i = 0; i < sizeof(dg); i++)
+			printf("%02x", dg[i]);
+		printf("\n");
 	}
 	/* The forged header's pair: the boot field is the config's last. */
 	if (forged) {

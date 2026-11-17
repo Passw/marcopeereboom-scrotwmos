@@ -66,7 +66,8 @@ WRONG_USER=mallory				# not a slot in the container
 WD_WAIT=25		# watching a halt, past watchdog.efi's 10 s
 
 . "$ROOT/regress/tally.sh"
-PLAN=69
+. "$ROOT/regress/swtpm.sh"
+PLAN=71
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make check-stub)"
 [ -f "$INSTALL" ] || skip "no swminstall.efi (make check-stub)"
@@ -79,7 +80,11 @@ command -v qemu-system-x86_64 > /dev/null 2>&1 || skip "no qemu"
 [ -f "$OVMF" ] && [ -f "$OVMF_VARS" ] || skip "no edk2 firmware"
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/stub.XXXXXX")
-cleanup() { rm -rf "$WORK" 2>/dev/null; }
+TPID=""		# the swtpm of the measured boot, ours
+cleanup() {
+	[ -z "$TPID" ] || kill "$TPID" 2>/dev/null
+	rm -rf "$WORK" 2>/dev/null
+}
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
@@ -101,7 +106,12 @@ cp "$STUB" "$WORK/esp/EFI/BOOT/BOOTX64.EFI"
 # boot-blob filename (plaintext, this slice), so the stub finds the same
 # name it computes from the master.
 "$MKKEYS" "$WORK/esp/keys.wrap" "$TEST_USER" "$TEST_PASS" "$PAYLOAD" \
+	> "$WORK/mkkeys.log" \
 	|| { fail "mkkeys could not write the keys.wrap fixture"; tally_done; }
+cat "$WORK/mkkeys.log"
+# The digest of the boot image's signed header: what the stub measures.
+HDG=$(sed -n "s/^mkkeys: '$TEST_USER' boot header digest //p" \
+    "$WORK/mkkeys.log")
 
 KVM=""; [ -e /dev/kvm ] || KVM="--no-kvm"
 
@@ -886,5 +896,41 @@ wd_leg inst "$INSTALL" "cannot read installer.signed" \
 	"swminstall: the watchdog is off; its halt stays a halt"
 wd_leg stub "$STUB" "cannot read keys.wrap" \
 	"swmstub: the watchdog is off; its halt stays a halt"
+
+# ---- the measure: under a TPM, PCR 8 is the image's header ----
+# The firmware's TCG2 protocol over swtpm: the stub measures the digest
+# of the image's signed header into PCR 8, before StartImage, and
+# nothing else goes into it.  PCR 8 is then SHA-256(32 zero bytes ||
+# SHA-256(digest)), and the payload reads it.  With no TPM (the boots
+# above) the payload reads none, and the boot is the same.
+tr -d '\r' < "$POK" | grep -aqx "chainload_test: pcr none" \
+	&& pass "swmstub: no TPM: nothing measured, the boot goes on" \
+	|| { grep -a 'chainload_test: pcr' "$POK" | sed 's/^/    /'; \
+	     fail "swmstub: no TPM, yet a PCR read"; }
+if ! command -v swtpm > /dev/null 2>&1; then
+	skip_note "no swtpm: the measured boot" 1
+else
+	tpm_start
+	cp "$OVMF_VARS" "$WORK/vars-tpm.fd"
+	SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 30)) "$DRIVER" \
+	    --esp "$WORK/esp" --ovmf "$OVMF" --vars "$WORK/vars-tpm.fd" $KVM \
+	    --tpm "$WORK/tpm.sock" \
+	    --expect "username: " --send "$TEST_USER" \
+	    --expect "password: " --send-env SWM_TEST_PASS \
+	    --done "chainload_test: payload OK" --timeout "$BOOT_SECS" \
+	    > "$WORK/tpm.log" 2> "$WORK/tpm-drv.log"
+	TRC=$?
+	tpm_stop
+	_d=$(printf '%s' "$HDG" | xxd -r -p | sha256sum | cut -c1-64)
+	WANT=$(printf '%064d%s' 0 "$_d" | xxd -r -p | sha256sum | cut -c1-64)
+	[ $TRC -eq 0 ] && [ ${#HDG} -eq 128 ] &&
+	    tr -d '\r' < "$WORK/tpm.log" | \
+	    grep -aqx "chainload_test: pcr $WANT" \
+		&& pass "swmstub: PCR 8 holds the image's header and nothing else" \
+		|| { grep -a 'chainload_test: pcr' "$WORK/tpm.log" | \
+		     sed 's/^/    /'; echo "    want $WANT"; \
+		     sed 's/^/    /' "$WORK/tpm-drv.log" | tail -3; \
+		     fail "swmstub: PCR 8 is not the image's header (rc=$TRC)"; }
+fi
 
 tally_done

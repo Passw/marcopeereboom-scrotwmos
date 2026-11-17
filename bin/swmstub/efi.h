@@ -598,17 +598,24 @@ void	con_drain(EFI_SYSTEM_TABLE *);
 void	con_halt(void) __attribute__((noreturn));
 
 /*
- * byol's TPM boot (tpm.c, doc/design-byol-tpm.md).  tpm_measure hashes a
- * buffer into KEYS_BYOL_TPM_PCR, what names it in the log; tpm_cap
- * extends it once more, so nothing after it unseals what the boot's
- * values open.  Each 0, or -1: no TPM, or the extend failed.
- * tpm_unseal: the sealed file's KEK, 0; -2 with kek zero when the PCRs
- * are not the sealed values; -1 with kek zero otherwise.
+ * The loaders' measurements (measure.c).  tpm_tcg2: the firmware's TCG2
+ * protocol, or NULL.  tpm_measure hashes a buffer into KEYS_TPM_PCR,
+ * what names it in the log; tpm_cap extends it once more, so nothing
+ * after it unseals what the boot's values open.  Each 0, or -1: no TPM,
+ * or the extend failed.
  */
+EFI_TCG2_PROTOCOL *tpm_tcg2(EFI_BOOT_SERVICES *);
 int	tpm_measure(EFI_BOOT_SERVICES *, const void *, UINTN, const char *what);
 int	tpm_cap(EFI_BOOT_SERVICES *);
+/*
+ * byol's TPM boot (tpm.c, doc/design-byol-tpm.md).  tpm_unseal: the
+ * sealed file's KEK, 0; -2 with kek zero when the PCRs are not the sealed
+ * values; -1 with kek zero otherwise.  tpm_pcr_read: PCR pcr's SHA-256
+ * value into out (32 bytes), 0, or -1.
+ */
 int	tpm_unseal(EFI_BOOT_SERVICES *, const void *file, UINTN len,
 	    UINT8 *kek, UINTN kek_len);
+int	tpm_pcr_read(EFI_BOOT_SERVICES *, UINTN pcr, UINT8 *out);
 /*
  * The salt's random bytes (rng.c): rng_init names the boot services
  * whose EFI_RNG_PROTOCOL rng_buf asks; rng_buf is lib/libtpm's tpm2_rng,

@@ -123,7 +123,9 @@ HDRS = efi.h unlock.h
 SHARED_OBJS = $(B)/rt.o $(B)/esp.o $(B)/con.o $(B)/initrd.o
 # The unlock, the stubs' that open keys.wrap; swminstall opens none.
 UNLOCK_OBJS = $(B)/unlock.o
-STUB_OBJS = $(B)/swmstub.o $(B)/key-release.o $(SHARED_OBJS) $(UNLOCK_OBJS)
+# measure.o: what a loader starts, measured (swminstall measures none).
+STUB_OBJS = $(B)/swmstub.o $(B)/key-release.o $(SHARED_OBJS) $(UNLOCK_OBJS) \
+    $(B)/measure.o
 KEYS_OBJS = $(B)/keys.o $(B)/aead.o $(B)/secretbox.o $(B)/sha512.o \
     $(B)/keys_phrase.o $(B)/sha256.o
 # The boot blob's secretbox and the image's SHA-512 are KEYS_OBJS' own
@@ -158,23 +160,24 @@ $(INSTALL): $(INSTALL_OBJS) FORCE | $(B)
 # commands and their P-256, and the random bytes the salt takes (rng.c);
 # the SHA-256 they compute a policy with is KEYS_OBJS'.
 TPM_OBJS = $(B)/tpm.o $(B)/tpm2.o $(B)/uECC.o $(B)/rng.o
-BYOL_OBJS = $(B)/byolstub.o $(SHARED_OBJS) $(UNLOCK_OBJS) $(TPM_OBJS) \
-    $(KEYS_OBJS) $(VEND_OBJS)
+BYOL_OBJS = $(B)/byolstub.o $(SHARED_OBJS) $(UNLOCK_OBJS) $(B)/measure.o \
+    $(TPM_OBJS) $(KEYS_OBJS) $(VEND_OBJS)
 $(BYOL): $(BYOL_OBJS) FORCE | $(B)
 	$(call if_changed,ld)
 
-# Chainload test payload: a standalone minimal EFI app the boot test loads
-# via the stub's LoadImage/StartImage.  rogue_initrd.efi: the boot test's
-# stand-in for a loader that put its own initrd provider down before the
-# stub, then starts the stub.  watchdog.efi: the boot test's stand-in for
-# a boot manager, which arms the firmware watchdog (for 10 s), then starts
-# a loader.  NOT part of the signed stub, not in `all`; built on demand by
-# the regress target.
+# Chainload test payload: a standalone EFI app the boot test loads via the
+# stub's LoadImage/StartImage; it reads PCR 8 through tpm.c.
+# rogue_initrd.efi: the boot test's stand-in for a loader that put its own
+# initrd provider down before the stub, then starts the stub.
+# watchdog.efi: the boot test's stand-in for a boot manager, which arms
+# the firmware watchdog (for 10 s), then starts a loader.  NOT part of
+# the signed stub, not in `all`; built on demand by the regress target.
 PAYLOAD = $(B)/payload.efi
 ROGUE = $(B)/rogue_initrd.efi
 WATCHDOG = $(B)/watchdog.efi
 payload: $(PAYLOAD) $(ROGUE) $(WATCHDOG)
-$(PAYLOAD): $(B)/chainload_test.o $(B)/rt.o FORCE | $(B)
+$(PAYLOAD): $(B)/chainload_test.o $(B)/rt.o $(B)/measure.o $(TPM_OBJS) \
+    $(KEYS_OBJS) $(VEND_OBJS) FORCE | $(B)
 	$(call if_changed,ld)
 $(ROGUE): $(B)/rogue_initrd.o $(B)/esp.o $(B)/rt.o FORCE | $(B)
 	$(call if_changed,ld)

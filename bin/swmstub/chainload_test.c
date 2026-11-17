@@ -35,6 +35,7 @@
  * loaded image and scans the stub's whole image (ImageBase, ImageSize:
  * code, data, the static archive) for the handoff payload and for the
  * master.  It checks that no handoff EFI variable exists.  It prints
+ * PCR 8, which the stub measured the image into.  It prints
  * verdicts only, never a handoff byte, and wipes its copy.
  */
 #include "efi.h"
@@ -439,6 +440,32 @@ take_handoff(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	    u"no copy in the stub image\r\n");
 }
 
+/*
+ * PCR KEYS_TPM_PCR's SHA-256 value, what the stub measured before it
+ * started this image, for the test to match.  No TPM: "none".
+ */
+static void
+pcr_say(EFI_SYSTEM_TABLE *st)
+{
+	static const char	hex[] = "0123456789abcdef";
+	UINT8			 v[32];
+	CHAR16			 out[65];
+	UINTN			 i;
+
+	say(st, u"chainload_test: pcr ");
+	if (tpm_pcr_read(st->BootServices, KEYS_TPM_PCR, v) != 0) {
+		say(st, u"none\r\n");
+		return;
+	}
+	for (i = 0; i < sizeof(v); i++) {
+		out[2 * i] = (CHAR16)hex[v[i] >> 4];
+		out[2 * i + 1] = (CHAR16)hex[v[i] & 0xf];
+	}
+	out[64] = 0;
+	say(st, out);
+	say(st, u"\r\n");
+}
+
 EFI_STATUS EFIAPI
 efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
@@ -471,6 +498,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		say(st, u"chainload_test: no handoff EFI variable\r\n");
 	else
 		say(st, u"chainload_test: handoff EFI variable FOUND\r\n");
+	pcr_say(st);
 	say(st, u"chainload_test: payload OK\r\n");
 	return (EFI_SUCCESS);
 }

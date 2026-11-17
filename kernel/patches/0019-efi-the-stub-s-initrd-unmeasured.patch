@@ -1,0 +1,46 @@
+efi: the stub's initrd unmeasured, on a config's word
+
+The EFI stub measures the initrd it loads through LoadFile2 into PCR 9
+and logs its digest (efi_load_initrd).  The dom0's initramfs is built
+into the image, and its loader, swmstub, gives it one initrd: the
+handoff, the world's keys.  Its digest in PCR 9 and the event log is a
+digest of key material, different for each world: a quote names the
+world booted.  The loader measures the image it starts into PCR 8
+itself.  EFI_STUB_INITRD_UNMEASURED, off by default, loads the initrd
+unmeasured.  Not for upstream.
+
+Check: drivers/firmware/efi/Kconfig config EFI_STUB_INITRD_UNMEASURED
+
+--- a/drivers/firmware/efi/Kconfig
++++ b/drivers/firmware/efi/Kconfig
+@@ -216,6 +216,18 @@
+ 	  options "efi=disable_early_pci_dma" or "efi=no_disable_early_pci_dma"
+ 	  may be used to override this option.
+ 
++config EFI_STUB_INITRD_UNMEASURED
++	bool "Do not measure the initrd the EFI stub loads"
++	depends on EFI_STUB
++	help
++	  The EFI stub measures the initrd it loads into PCR 9.  A loader
++	  that hands the kernel secrets as its initrd, keys for this boot,
++	  does not want their digest in a PCR and in the event log.  Say Y
++	  to load the initrd unmeasured.  The loader then measures what it
++	  starts itself.
++
++	  If unsure, say N.
++
+ config EFI_EARLYCON
+ 	def_bool y
+ 	depends on SERIAL_EARLYCON && !ARM
+--- a/drivers/firmware/efi/libstub/efi-stub-helper.c
++++ b/drivers/firmware/efi/libstub/efi-stub-helper.c
+@@ -636,7 +636,8 @@
+ 	if (status != EFI_SUCCESS)
+ 		goto failed;
+ 
+-	if (initrd.size > 0 &&
++	if (!IS_ENABLED(CONFIG_EFI_STUB_INITRD_UNMEASURED) &&
++	    initrd.size > 0 &&
+ 	    efi_measure_tagged_event(initrd.base, initrd.size,
+ 				     EFISTUB_EVT_INITRD) == EFI_SUCCESS)
+ 		efi_info("Measured initrd data into PCR 9\n");

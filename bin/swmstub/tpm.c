@@ -16,60 +16,15 @@
 
 /*
  * byol's TPM boot, the stub's half (doc/design-byol-tpm.md): the
- * firmware's EFI_TCG2_PROTOCOL measures what the stub boots and carries
- * lib/libtpm's commands.  No TPM, or a firmware without the protocol:
- * nothing is measured and nothing unseals, and the stub asks the
- * password, as with no TPM slot.
+ * firmware's EFI_TCG2_PROTOCOL carries lib/libtpm's commands (measure.c
+ * measures).  No TPM, or a firmware without the protocol: nothing
+ * unseals, and the stub asks the password, as with no TPM slot.
  */
 #include "efi.h"
-#include "lib/libkeys/keys.h"
 #include "lib/libtpm/tpm2.h"
-
-/* The cap's bytes: any, so long as no boot's measurement is them. */
-static const char	cap[] = "scrotwmos: the TPM's key was taken";
 
 /* The commands' buffers: 8 KiB, static, wiped after the unseal. */
 static struct tpm2	t;
-
-static EFI_TCG2_PROTOCOL *
-tcg2(EFI_BOOT_SERVICES *bs)
-{
-	static EFI_GUID		 guid = EFI_TCG2_PROTOCOL_GUID;
-	EFI_TCG2_PROTOCOL	*p;
-
-	if (bs->LocateProtocol(&guid, (VOID *)0, (VOID **)&p) != EFI_SUCCESS)
-		return ((EFI_TCG2_PROTOCOL *)0);
-	return (p);
-}
-
-int
-tpm_measure(EFI_BOOT_SERVICES *bs, const void *buf, UINTN len,
-    const char *what)
-{
-	EFI_TCG2_PROTOCOL	*p;
-	union {
-		EFI_TCG2_EVENT	e;
-		UINT8		b[sizeof(EFI_TCG2_EVENT) + 64];
-	}			 ev;
-	UINTN			 n = strlen(what);
-
-	if ((p = tcg2(bs)) == (EFI_TCG2_PROTOCOL *)0 || n > 64)
-		return (-1);
-	ev.e.Size = (UINT32)(sizeof(EFI_TCG2_EVENT) + n);
-	ev.e.Header.HeaderSize = sizeof(EFI_TCG2_EVENT_HEADER);
-	ev.e.Header.HeaderVersion = EFI_TCG2_EVENT_HEADER_VERSION;
-	ev.e.Header.PCRIndex = KEYS_BYOL_TPM_PCR;
-	ev.e.Header.EventType = EV_IPL;
-	memcpy(ev.e.Event, what, n);
-	return (p->HashLogExtendEvent(p, 0, (UINT64)(UINTN)buf, len,
-	    &ev.e) == EFI_SUCCESS ? 0 : -1);
-}
-
-int
-tpm_cap(EFI_BOOT_SERVICES *bs)
-{
-	return (tpm_measure(bs, cap, sizeof(cap) - 1, "scrotwmos cap"));
-}
 
 /* lib/libtpm's transport: SubmitCommand, the response's size its own. */
 static int
@@ -100,7 +55,7 @@ tpm_unseal(EFI_BOOT_SERVICES *bs, const void *file, UINTN len, UINT8 *kek,
 	int			 rc = -1;
 
 	explicit_bzero(kek, kek_len);
-	if ((p = tcg2(bs)) == (EFI_TCG2_PROTOCOL *)0 ||
+	if ((p = tpm_tcg2(bs)) == (EFI_TCG2_PROTOCOL *)0 ||
 	    tpm2_sealed_decode(&s, file, len) != 0)
 		return (-1);
 	rng_init(bs);
@@ -111,6 +66,25 @@ tpm_unseal(EFI_BOOT_SERVICES *bs, const void *file, UINTN len, UINT8 *kek,
 		explicit_bzero(kek, kek_len);
 		if (TPM2_RC_POLICY_FAIL(t.rc))
 			rc = -2;
+	}
+	explicit_bzero(&t, sizeof(t));
+	return (rc);
+}
+
+int
+tpm_pcr_read(EFI_BOOT_SERVICES *bs, UINTN pcr, UINT8 *out)
+{
+	EFI_TCG2_PROTOCOL	*p;
+	uint8_t			 vals[TPM2_PCRS][TPM2_DIGEST_LEN];
+	int			 rc = -1;
+
+	if (pcr >= TPM2_PCRS || (p = tpm_tcg2(bs)) == (EFI_TCG2_PROTOCOL *)0)
+		return (-1);
+	rng_init(bs);
+	tpm2_init(&t, xfer, p, rng_buf);
+	if (tpm2_pcr_read(&t, 1U << pcr, vals) == 0) {
+		memcpy(out, vals[pcr], TPM2_DIGEST_LEN);
+		rc = 0;
 	}
 	explicit_bzero(&t, sizeof(t));
 	return (rc);

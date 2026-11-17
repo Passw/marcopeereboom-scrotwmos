@@ -68,6 +68,7 @@ BOOT_SECS="${BOOT_SECS:-90}"
 CRYPT_PASS="correct horse battery staple"
 
 . "$ROOT/regress/tally.sh"
+. "$ROOT/regress/swtpm.sh"
 . "$ROOT/regress/repo_check.sh"
 PLAN=21
 
@@ -331,25 +332,7 @@ NRC=$?
 	     fail "encrypted: a wrong password was not refused (rc=$NRC)"; }
 
 # ---- the TPM: tpm = yes, booted under swtpm ----
-# One swtpm a boot, its state kept in one directory: a reboot resets
-# the PCRs and keeps the TPM.  Started and stopped by its pid, ours.
-tpm_start() {
-	mkdir -p "$WORK/tpm"
-	rm -f "$WORK/tpm.sock"
-	swtpm socket --tpm2 --tpmstate dir="$WORK/tpm" \
-	    --ctrl type=unixio,path="$WORK/tpm.sock" \
-	    > "$WORK/swtpm.log" 2>&1 &
-	TPID=$!
-	_i=0
-	while [ ! -S "$WORK/tpm.sock" ] && [ $_i -lt 50 ]; do
-		sleep 0.1
-		_i=$((_i + 1))
-	done
-}
-tpm_stop() {
-	[ -z "$TPID" ] || { kill "$TPID" 2>/dev/null; wait "$TPID" 2>/dev/null; }
-	TPID=""
-}
+# One swtpm a boot (swtpm.sh), its state kept across the boots.
 # tpm_boot <name> <driver args...>: one boot of the TPM image, its log
 # $WORK/tpm-<name>.log, its rc in TRC.
 TVARS="$WORK/tpm-vars.fd"

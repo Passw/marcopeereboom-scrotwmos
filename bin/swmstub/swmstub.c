@@ -417,6 +417,16 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	image_len = (size_t)ihdr.image_len;
 
 	/*
+	 * Measure the image into KEYS_TPM_PCR before it runs: its header's
+	 * digest, which the signature is over and which names the image's
+	 * own.  It is a release's: two worlds on one release measure the
+	 * same, and a world not yet updated measures its older one.  No TPM:
+	 * nothing is measured, and the boot goes on.
+	 */
+	(void)tpm_measure(st->BootServices, hdg, sizeof(hdg),
+	    "scrotwmos boot image");
+
+	/*
 	 * SLICE 5 INVARIANT (the last secret-scrub before we hand off): the
 	 * master is wiped (its last use, keys_blob_open, has returned), and
 	 * stack_wipe() below scrubs the window the crypto ran on -- bcrypt's

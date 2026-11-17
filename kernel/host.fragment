@@ -278,6 +278,27 @@ CONFIG_BLK_DEV_INITRD=y
 # initramfs source would drop both.  Unselectable on x86 today; pinned for
 # a port where CMDLINE_FORCE makes it selectable.
 # CONFIG_INITRAMFS_FORCE is not set
+# That initrd is the world's: its config, its keymap, its firmware and its
+# keys.  The EFI stub would measure it into PCR 9 and log its digest, which
+# names the world booted (kernel/patches/0019).  It loads it unmeasured;
+# swmstub measures the image it starts into PCR 8: a release's, which a
+# world shares with each world on the same release.
+CONFIG_EFI_STUB_INITRD_UNMEASURED=y
+
+# The TPM, for what dom0 does with the measured boot: its PCRs, its event
+# log and its quotes.  CRB is the interface of a TPM in the CPU's firmware
+# (Intel PTT, AMD fTPM), TIS of a discrete one.  The kernel's own HMAC
+# sessions stay off: the TPM's users salt their own (lib/libtpm).
+# SECURITYFS carries the firmware's event log, tpm0/binary_bios_measurements.
+# The kernel's random pool does not read the TPM: its hwrng thread would
+# poll the chip and credit its bytes in full.  The installer, merged over
+# this, has the driver too.
+CONFIG_TCG_TPM=y
+CONFIG_SECURITYFS=y
+CONFIG_TCG_TIS=y
+CONFIG_TCG_CRB=y
+# CONFIG_TCG_TPM2_HMAC is not set
+# CONFIG_HW_RANDOM_TPM is not set
 CONFIG_DEVTMPFS=y
 CONFIG_DEVTMPFS_MOUNT=y
 

@@ -582,7 +582,7 @@ tpm_seal(const char *esp)
 		ver[strcspn(ver, "\r")] = '\0';
 		if (*ver == '\0' || *ver == '.' || strchr(ver, '/') != NULL)
 			continue;
-		if (pcr8(dirfd, ver, cmd, cmd_len, vals[KEYS_BYOL_TPM_PCR]) !=
+		if (pcr8(dirfd, ver, cmd, cmd_len, vals[KEYS_TPM_PCR]) !=
 		    0 || tpm2_seal(&t, KEYS_BYOL_TPM_PCRS, vals, kek,
 		    sizeof(kek), &s) != 0 || tpm2_sealed_encode(&s, file,
 		    sizeof(file), &flen) != 0) {

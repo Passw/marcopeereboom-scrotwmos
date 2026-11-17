@@ -601,10 +601,19 @@ int	keys_rootkey_cpio(const uint8_t disk_key[KEYS_DISK_KEY_LEN],
 	    uint8_t out[KEYS_ROOTKEY_CPIO_LEN]);
 
 /*
+ * The PCR both loaders measure into, before the image they start.  The
+ * appliance's loader measures the digest of the boot image's signed
+ * header (keys_image_hdr_digest) alone: the kernel, its initramfs and its
+ * command line are in the image, and the config, the username and
+ * keys.wrap are each a world's, so they would name the world booted.
+ */
+#define KEYS_TPM_PCR		8
+
+/*
  * byol's TPM boot (doc/design-byol-tpm.md).  The stub hashes the kernel,
  * the initrd (dracut's, before the key's archive) and the command line
  * (its file's bytes, without the line ends after them), in that order,
- * into PCR KEYS_BYOL_TPM_PCR, from zero; each kernel's sealed KEK,
+ * into PCR KEYS_TPM_PCR, from zero; each kernel's sealed KEK,
  * KEYS_BYOL_DIR/<ver>/KEYS_BYOL_TPM_FILE, opens only with those and PCR 4
  * (the stub) and 7 (Secure Boot) as they were.  A boot the TPM opened
  * starts its session locked: the stub adds KEYS_BYOL_TPM_ARG to the
@@ -613,9 +622,8 @@ int	keys_rootkey_cpio(const uint8_t disk_key[KEYS_DISK_KEY_LEN],
  * holds, so the seal service seals nothing.
  */
 #define KEYS_BYOL_TPM_FILE	"tpm"
-#define KEYS_BYOL_TPM_PCR	8
 #define KEYS_BYOL_TPM_PCRS	((1U << 4) | (1U << 7) | \
-				    (1U << KEYS_BYOL_TPM_PCR))
+				    (1U << KEYS_TPM_PCR))
 #define KEYS_BYOL_TPM_ARG	"swm.tpm=1"
 #define KEYS_BYOL_TPMPW_ARG	"swm.tpm=2"	/* D: TPM and password */
 
