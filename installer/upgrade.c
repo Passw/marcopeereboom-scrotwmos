@@ -287,34 +287,6 @@ hdr_words(const struct keys_image_hdr *h, char *buf, size_t len)
 	return (buf);
 }
 
-/* A release's version and date, said: whose, what. */
-static void
-hdr_said(const char *who, const struct keys_image_hdr *h)
-{
-	char	v[64];
-
-	printf("swmtool: %s: %s\n", who, hdr_words(h, v, sizeof(v)));
-	(void)fflush(stdout);
-}
-
-/*
- * The end, said: the release's SHA-512, its signature and its key's
- * number, the first 8 bytes of each in hex, checked: OK.
- */
-static void
-ok_said(const uint8_t *img, const struct keys_image_hdr *h)
-{
-	char	sha[17], sig[17], key[17];
-	size_t	i;
-
-	for (i = 0; i < 8; i++) {
-		(void)snprintf(sha + 2 * i, 3, "%02x", h->image_sha512[i]);
-		(void)snprintf(sig + 2 * i, 3, "%02x", img[i]);
-		(void)snprintf(key + 2 * i, 3, "%02x", h->keynum[i]);
-	}
-	printf("swmtool: sha512 %s sig %s key %s OK\n", sha, sig, key);
-}
-
 /* Refuse a, older than b, whose it would be: both by version and date. */
 static void
 older_said(const char *a, const struct keys_image_hdr *ha, const char *b,
@@ -1251,7 +1223,6 @@ swmdata_shut(const char *mnt, struct dmcrypt *dc)
 		warnx("swmdata: not closed; power off");
 		return (-1);
 	}
-	printf("swmtool: swmdata: closed\n");
 	return (0);
 }
 
@@ -1413,7 +1384,7 @@ upgrade_mounted(const char *esp, const char *efi, int (*fn)(int, void *),
  * The repo, asked as install asks it, when no --repo and the password is
  * asked, not read; Enter is the default mirror ("an enter should pick the
  * default or whatever the user typed takes over").  A bad one asked
- * again.  The answer, said, for the caller to free; NULL at the end of
+ * again.  The answer, for the caller to free; NULL at the end of
  * input.
  */
 static char *
@@ -1423,10 +1394,8 @@ repo_ask(void)
 
 	while ((asked = ask_line("Package repository",
 	    INSTALL_REPO_DEFAULT)) != NULL) {
-		if (answer_valid("repo", asked)) {
-			printf("swmtool: repo: %s\n", asked);
+		if (answer_valid("repo", asked))
 			return (asked);
-		}
 		warnx("'%s': not https URL or absolute path", asked);
 		free(asked);
 	}
@@ -1995,7 +1964,6 @@ cmd_upgrade(int argc, char **argv)
 		warnx("update-boot: release: %s", why);
 		goto out;
 	}
-	hdr_said("release", &h);
 	in.image = img;
 	in.imagelen = len;
 	/*
@@ -2011,15 +1979,14 @@ cmd_upgrade(int argc, char **argv)
 	    (stub = release_read(sgiven, "stub", &stublen)) == NULL) {
 		if (sgiven != NULL && sgiven != sib)
 			goto out;
-		printf("swmtool: stub: none beside release, loader kept "
-		    "(--stub names one)\n");
+		warnx("stub: none beside release, loader kept "
+		    "(--stub names one)");
 	} else {
 		if ((why = upgrade_stub_bad(in.release_pk, &h, stub, stublen,
 		    &hs)) != NULL) {
 			warnx("update-boot: %s", why);
 			goto out;
 		}
-		hdr_said("stub", &hs);
 		in.stub = stub + KEYS_IMAGE_PREFIX_LEN;
 		in.stublen = (size_t)hs.image_len;
 	}
@@ -2106,12 +2073,15 @@ cmd_upgrade(int argc, char **argv)
 	    NULL) !=
 	    0)
 		goto out;
-	ok_said(img, &h);
 	rc = 0;
 out:
 	step_end();
 	if (swmdata_shut(mnt, &dc) != 0)
 		rc = 1;
+	/* An A/B world's update leaves rescue's and the decoy's roots. */
+	if (rc == 0 && roots && in.nslot == UPGRADE_SLOTS)
+		printf("NOTE: rescue and decoy not updated: run update for "
+		    "each, slot B empty\n");
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		cred_free(user[s], ulen[s]);
 		cred_free(pass[s], plen[s]);
@@ -4961,15 +4931,12 @@ upgrade_nic_put(int gfd, const struct upgrade_nic *nic, size_t n)
 		    nic[i].len, &renamed) != 0) {
 			warnx("NIC %s: approval lost: F5", nic[i].label);
 			rc = -1;
-			continue;
 		}
-		printf("swmtool: NIC %s: approval kept\n", nic[i].label);
 	}
 	if (n > 0 && fsync(gfd) != 0) {
 		warn("update: swmdata/%s", SESSION_GPU_DIR);
 		rc = -1;
 	}
-	(void)fflush(stdout);
 	return (rc);
 }
 
@@ -6489,8 +6456,6 @@ add_repo_refresh(struct add_in *in, const char *mnt)
 	    fill_repo_copy(fd, mnt, in->kernels, APPLIANCE_KERNELS_NAME) != 0 ?
 	    -1 : 0;
 	(void)close(fd);
-	if (rc == 0)
-		printf("swmtool: rescue repo and kernels: current\n");
 	return (rc);
 }
 
@@ -6782,8 +6747,6 @@ byol_roots(const char *esp, const char *target, const char *own)
 			    at + strlen(target));
 			continue;
 		}
-		printf("SESSION %s: packages\n", nm);
-		(void)fflush(stdout);
 		if ((r = byol_root_xbps(esp, target, own, nm, strcmp(iso,
 		    "vm") == 0, at, NULL, 0)) != 0)
 			rc = 1;

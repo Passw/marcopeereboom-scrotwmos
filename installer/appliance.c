@@ -1457,8 +1457,6 @@ appliance_esp_close(int espfd, const struct timespec ts[2], int need)
 			warnx("the ESP's twin: none beside the ESP");
 			return (-1);
 		}
-		warnx("the ESP has no twin (an install made before it): it is "
-		    "its only copy");
 		return (0);
 	}
 	/* Never a commit point: the next close copies the whole ESP again. */

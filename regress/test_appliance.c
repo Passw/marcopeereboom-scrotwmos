@@ -987,6 +987,7 @@ struct tty_leg {
 	int			 echo_on;	/* the echo, after the child */
 	int			(*run)(void *);	/* the child's, else passwords */
 	void			*arg;
+	const char		*first;		/* typed at once, the echo on */
 };
 
 /* Monotonic milliseconds. */
@@ -1160,6 +1161,9 @@ tty_passwords(struct tty_leg *t)
 	if (pid == 0)
 		tty_child(t, sl, po[1], ef);
 	(void)close(po[1]);
+	if (t->first != NULL && write(m, t->first, strlen(t->first)) !=
+	    (ssize_t)strlen(t->first))
+		ok = 0;
 	for (i = 0; ok && i < t->ntyped; i++) {
 		/* Its prompt for line i, then the echo off. */
 		while (ok && count_of(t->out, ": ") -
@@ -5041,7 +5045,8 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	ok = ok && run_log("lu2", NULL, NULL, av) == 0 &&
 	    logged("lu2", "[2/2] Updating root") &&
 	    !logged_quiet("lu2", "xbps: done") &&
-	    logged("lu2", "swmtool: rescue repo and kernels: current\n") &&
+	    !logged_quiet("lu2", "rescue repo and kernels") &&
+	    !logged_quiet("lu2", "NOTE: rescue") &&
 	    root_holds(smnt, wm[1], roots[2], APPLIANCE_REPO_DIR "/"
 	    APPLIANCE_REPO_NAME "/x86_64-repodata", got, sizeof(got)) &&
 	    strcmp(got, "the test repo\n") == 0 &&
@@ -7612,11 +7617,12 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		ok = script_run("lu5", "ftp://nope\n\n", NULL, uv) == 1 &&
 		    logged("lu5", "Package repository [" INSTALL_REPO_DEFAULT
 		    "]: ") && logged("lu5", "'ftp://nope': not https URL") &&
-		    logged("lu5", "swmtool: repo: " INSTALL_REPO_DEFAULT "\n") &&
+		    !logged_quiet("lu5", "swmtool: repo:") &&
 		    logged("lu5", "no terminal to ask on");
 		ok = ok && script_run("lu6", "https://mirror.lan/current\n",
 		    NULL, uv) == 1 &&
-		    logged("lu6", "swmtool: repo: https://mirror.lan/current\n");
+		    logged("lu6", "no terminal to ask on") &&
+		    !logged_quiet("lu6", "swmtool: repo:");
 		uv[2] = w_repo;
 		uv[3] = (char *)"https://mirror.lan/current";
 		uv[4] = w_esp;
@@ -7627,6 +7633,48 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		    !logged_quiet("lu7", "Package repository") &&
 		    !logged_quiet("lu7", "swmtool: repo:") &&
 		    logged("lu7", "no terminal to ask on") && no_mappers();
+	}
+	/* On a terminal, Enter: the root's xbps gets the default repo. */
+	{
+		static struct tty_leg	 tl;
+		static const char	*typed[1];
+		uint8_t			 m[KEYS_MASTER_LEN];
+		char			 smnt[600], own[64], got[2048], *uv[6];
+		char			*sl;
+		const char		*want;
+
+		(void)strlcpy(smnt, store, sizeof(smnt));
+		if ((sl = strrchr(smnt, '/')) != NULL)
+			*sl = '\0';
+		uv[0] = swmtool;
+		uv[1] = w_update;
+		uv[2] = w_esp;
+		uv[3] = espdev;
+		uv[4] = (char *)users[0];
+		uv[5] = NULL;
+		typed[0] = passes[0];
+		tl.run = av_run;
+		tl.arg = uv;
+		tl.first = "\n";
+		tl.typed = typed;
+		tl.ntyped = 1;
+		(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
+		ok = ok && tty_passwords(&tl) == 0;
+		(void)unsetenv("SWM_XBPS");
+		ok = ok && mount(espdev, efi, "vfat", MS_RDONLY, NULL) == 0;
+		ok = ok && unwrap(efi, users[0], passes[0], m) == 0;
+		(void)umount(efi);
+		want = updated("", "-R /.swmrepo -R " INSTALL_REPO_DEFAULT
+		    " -R " INSTALL_REPO_DEFAULT "/nonfree");
+		ok = ok && in_store(store, c[0], "session_image", "ab", own,
+		    sizeof(own)) && root_holds(smnt, m, own, "added", got,
+		    sizeof(got)) && strlen(got) >= strlen(want) &&
+		    strcmp(got + strlen(got) - strlen(want), want) == 0 &&
+		    no_mappers();
+		explicit_bzero(m, sizeof(m));
+		if (!ok)
+			printf("\n    lu5 tty: stdout:\n%s    stderr:\n%s",
+			    tl.out, tl.err);
 	}
 	if (ok && !mounted_under(efi))
 		PASS();
@@ -7674,7 +7722,8 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		uv[9] = NULL;
 		ok = ok && run_log("lu9", NULL, NULL, uv) != 0 &&
 		    logged("lu9", "update: swmdata open already") &&
-		    !logged_quiet("lu9", "] Writing ") && no_mappers();
+		    !logged_quiet("lu9", "] Writing ") &&
+		    !logged_quiet("lu9", "NOTE: rescue") && no_mappers();
 		(void)unsetenv("SWM_SWMDATA");
 	}
 	if (ok && !mounted_under(efi))
@@ -8515,11 +8564,14 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	ok = run_log("lunb", NULL, "fill", upv) != 0 &&
 	    logged("lunb", "slot B: wrong username or password") &&
 	    !logged_quiet("lunb", "Unlocking swmdata") &&
+	    !logged_quiet("lunb", "NOTE: rescue") &&
 	    lstat(unode, &sb) != 0 && !mounted_under(top);
 	puts_to(pf, "marco banana12\nmarcob cherry12\n", 0600);
 	ok = ok && run_log("lunu", NULL, "fill", upv) == 0 &&
 	    logged("lunu", "[4/5] Updating VM kernels\n[5/5] Updating root") &&
-	    logged("lunu", "swmtool: swmdata: closed\n") &&
+	    !logged_quiet("lunu", "swmdata: closed") &&
+	    logged("lunu", "NOTE: rescue and decoy not updated: "
+	    "run update for each, slot B empty\n") &&
 	    lstat(unode, &sb) != 0 && !mounted_under(top);
 	at("lunu", p, sizeof(p));
 	lg = slurp(p, &len);
@@ -8527,6 +8579,13 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	    "[1/5] Unlocking swmdata\n")) != NULL &&
 	    strstr(o, "[3/5] Writing slot A ") != NULL;
 	free(lg);
+	/* Slot B empty, slot A alone: no NOTE. */
+	puts_to(pf, "marco banana12\n", 0600);
+	ok = ok && run_log("lun1", NULL, "fill", upv) == 0 &&
+	    logged("lun1", "[4/4] Updating root") &&
+	    !logged_quiet("lun1", "NOTE: rescue") &&
+	    lstat(unode, &sb) != 0 && !mounted_under(top);
+	puts_to(pf, "marco banana12\nmarcob cherry12\n", 0600);
 	/* session, as after an update on the stick: no unlock first. */
 	sv[0] = swmtool;
 	sv[1] = w_session;
@@ -8538,7 +8597,7 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	ok2 = session_run("luns", "done\n", sv) == 0 &&
 	    logged("luns", "swmtool: swmdata: open at") &&
 	    logged("luns", "nothing changed") &&
-	    logged("luns", "swmtool: swmdata: closed\n") &&
+	    !logged_quiet("luns", "swmdata: closed") &&
 	    lstat(unode, &sb) != 0 && !mounted_under(top);
 	(void)unsetenv("SWM_XBPS");
 	(void)unsetenv("SWM_STORE");
@@ -8549,6 +8608,7 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	else {
 		show_log("lunb");
 		show_log("lunu");
+		show_log("lun1");
 		FAILM("update did not open swmdata first, or not the roots, or "
 		    "left it open");
 	}
@@ -9136,7 +9196,7 @@ nic_rom(struct built *b)
 			(void)snprintf(p, sizeof(p), "%s/%s", gd, nm);
 			put(p, env, len, 0600);
 		}
-		/* Its line caught, as the update says it. */
+		/* Its stdout caught: the update says nothing of a kept one. */
 		(void)fflush(stdout);
 		o1 = dup(STDOUT_FILENO);
 		at("upnic.out", q, sizeof(q));
@@ -9163,9 +9223,7 @@ nic_rom(struct built *b)
 			size_t	 sl;
 			uint8_t	*said = slurp(q, &sl);
 
-			ok = ok && said != NULL && strcmp((char *)said,
-			    "swmtool: NIC 0000:59:00.0 8086:15f3 enp89s0 igc: "
-			    "approval kept\n") == 0;
+			ok = ok && said != NULL && sl == 0;
 			free(said);
 		}
 		ok = ok && gpu_nic_rec_read(gfd, m, &r0.id, &got) == 0 &&
@@ -13549,15 +13607,21 @@ swmtool_cli(struct built *b)
 			TEST("swmtool update-boot: "
 			    "a good release, then root, then "
 			    "the credentials");
-			at("r6/" APPLIANCE_IMAGE, rel, sizeof(rel));
+			at("r6bad/" APPLIANCE_IMAGE, rel, sizeof(rel));
 			uv[2] = w_esp;
 			uv[3] = (char *)"/dev/null";
 			uv[4] = w_passwords;
 			uv[5] = nopw;
 			uv[6] = rel;
 			uv[7] = NULL;
-			ok = run_log("ul1", NULL, NULL, uv) == 1 &&
-			    logged_quiet("ul1", "swmtool: release: 0.0.6 ");
+			/* A bad one, the same words: refused before root. */
+			ok = run_log("ul1b", NULL, NULL, uv) == 1 &&
+			    logged("ul1b", "not signed by release key") &&
+			    !logged_quiet("ul1b", "root only") &&
+			    !logged_quiet("ul1b", "--passwords");
+			at("r6/" APPLIANCE_IMAGE, rel, sizeof(rel));
+			ok = ok && run_log("ul1", NULL, NULL, uv) == 1 &&
+			    !logged_quiet("ul1", "not signed by release key");
 			if (geteuid() != 0)
 				ok = ok && logged("ul1", "root only") &&
 				    !logged_quiet("ul1", "--passwords");
@@ -13576,9 +13640,15 @@ swmtool_cli(struct built *b)
 			for (k = 2; uv[k] != NULL; k++)
 				dv[k + 1] = uv[k];
 			dv[k + 1] = NULL;
-			ok = run_log("uld", NULL, NULL, dv) == 1 &&
+			at("r6bad/" APPLIANCE_IMAGE, rel, sizeof(rel));
+			ok = run_log("uldb", NULL, NULL, dv) == 1 &&
+			    logged("uldb", "not signed by release key") &&
+			    !logged_quiet("uldb", "root only") &&
+			    !logged_quiet("uldb", "--passwords");
+			at("r6/" APPLIANCE_IMAGE, rel, sizeof(rel));
+			ok = ok && run_log("uld", NULL, NULL, dv) == 1 &&
 			    !logged_quiet("uld", "usage") &&
-			    logged_quiet("uld", "swmtool: release: 0.0.6 ");
+			    !logged_quiet("uld", "not signed by release key");
 			if (geteuid() != 0)
 				ok = ok && logged("uld", "root only");
 			else
@@ -13631,7 +13701,7 @@ swmtool_cli(struct built *b)
 			    "by release key") &&
 			    !logged_quiet("ul2", "--passwords") &&
 			    fetched("r6", "ul3", uv, 0) &&
-			    logged_quiet("ul3", "swmtool: release: 0.0.6 ") &&
+			    !logged_quiet("ul3", "not signed by release key") &&
 			    logged("ul3", geteuid() != 0 ? "root only" :
 			    "--passwords") && fetched_left() == left)
 				PASS();
@@ -13644,7 +13714,7 @@ swmtool_cli(struct built *b)
 			if (system("command -v curl >/dev/null 2>&1") != 0)
 				SKIPM("no curl");
 			else if (fetched("r6", "ul5", uv, 1) &&
-			    logged_quiet("ul5", "swmtool: release: 0.0.6 ") &&
+			    !logged_quiet("ul5", "not signed by release key") &&
 			    !logged_quiet("ul5", "fetch release failed") &&
 			    logged("ul5", geteuid() != 0 ? "root only" :
 			    "--passwords") && fetched_left() == left)
@@ -14180,8 +14250,8 @@ vmupd_users(const char *name)
  * on a wired uplink lan0 (its MAC, bridge.conf), once; a Wi-Fi uplink no
  * lan0; a box with them left as it is; a box with our vm user, no lan0
  * (an update with no wired uplink), lan0 on a wired one, once; an
- * owner's bridge.conf kept, lan0 added once; an owner's own vm user kept
- * and said, lan0 laid.
+ * owner's bridge.conf kept, lan0 added once; an owner's own vm user kept,
+ * lan0 laid.
  */
 static void
 byol_vm_update(struct built *b)
@@ -14194,7 +14264,7 @@ byol_vm_update(struct built *b)
 	    "byol vm update: a box with vm, no lan0, wired: lan0 laid",
 	    "byol vm update: then a second update changes nothing",
 	    "byol vm update: an owner's bridge.conf: kept, lan0 allowed once",
-	    "byol vm update: an owner's vm user: lan0, the user kept, said"
+	    "byol vm update: an owner's vm user: lan0, the user kept"
 	};
 	char				*s1, *s2;
 	size_t				 i;
@@ -14317,22 +14387,22 @@ byol_vm_update(struct built *b)
 		FAILM("bridge.conf's lines lost, or lan0 not once");
 	}
 
-	/* An owner's own vm: lan0 laid, the user kept and said. */
+	/* An owner's own vm: lan0 laid, the user kept, unsaid. */
 	TEST(names[7]);
 	ok = vmupd_root("vu-own", VMUPD_OWNER, 0, NULL) == 0;
 	s1 = vmupd_snap("vu-own");
 	ok = ok && vmupd_run("vu-own", 0) == 0 &&
 	    vmupd_is("vu-own", "etc/sv/dhcpcd/lan0", VMUPD_MAC "\n") &&
 	    vmupd_is("vu-own", "etc/qemu/bridge.conf", "allow lan0\n") &&
-	    vmupd_said("vu-own", "vm user: owner's, not swmtool's\n");
+	    !vmupd_said("vu-own", "vm user:");
 	s2 = vmupd_snap("vu-own");
 	/* The users' files, before lan0's in the snap, as they were. */
 	i = (size_t)(strstr(s1, "== etc/sv/dhcpcd/lan0") - s1);
 	ok = ok && strncmp(s1, s2, i + strlen("== etc/sv/dhcpcd/lan0")) == 0;
 	free(s1);
-	/* Then a second update: nothing changed, the user said again. */
+	/* Then a second update: nothing changed, nothing said. */
 	ok = ok && vmupd_run("vu-own", 0) == 0 &&
-	    vmupd_said("vu-own", "vm user: owner's, not swmtool's\n");
+	    !vmupd_said("vu-own", "vm user:");
 	s1 = vmupd_snap("vu-own");
 	ok = ok && strcmp(s1, s2) == 0;
 	free(s1);

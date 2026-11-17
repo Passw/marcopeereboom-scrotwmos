@@ -303,9 +303,10 @@ int	appliance_esp_boot(const struct appliance *a, const char *esp);
  * it: every file written again and given ts (provision_stamp_tree), then
  * the ESP copied whole to its twin (doc/design-points-later.md, F), the
  * partition beside it named INSTALL_PART_TWIN.  None there, or its copy
- * failed: with need (the install) -1; else said (an install made before
- * the twin; the next close copies again) and 0, the twin never a commit
- * point.  0, or -1 said (the stamp).
+ * failed: with need (the install) -1.  Else 0: none there (an install
+ * made before the twin) unsaid; a failed copy said (the next close
+ * copies again), the twin never a commit point.  0, or -1 said (the
+ * stamp).
  */
 int	appliance_esp_close(int espfd, const struct timespec ts[2], int need);
 /*
@@ -631,8 +632,8 @@ int	kernels_flavor_sha(const char *src, const char *flavor,
  * records: N not kept"), each labelled as F5 names it, address and
  * vendor:device, with its netdev and driver on the box under sys when it
  * has them.  Another box's: left.  0, or -1 said.
- * upgrade_nic_put: each written over its old one, "NIC <label>: approval
- * kept" said, the directory synced.  0, or -1 said.
+ * upgrade_nic_put: each written over its old one, the directory
+ * synced.  0, or -1 said.
  */
 #define UPGRADE_NICS_MAX	16
 /* "dddd:bb:dd.f vvvv:dddd", a netdev and a driver: room for all four. */

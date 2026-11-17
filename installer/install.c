@@ -339,8 +339,6 @@ machine_firmware(const struct install_answer *ans,
     const struct appliance_target *t, struct appliance *a,
     const struct appliance_calls *c, struct plan *p)
 {
-	printf("Firmware\n");
-	fflush(stdout);
 	if (firmware_collect(ans->repo, &a->fw, &a->in.fw_len) != 0) {
 		warnx("firmware: not collected; stopped");
 		return (-1);

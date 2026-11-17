@@ -74,7 +74,7 @@
  *
  *   swmtool fill byol-vm-user <mnt>
  *	swmtool vm's user, a system one in kvm with no shell, by useradd
- *	in the root when it has no vm user; an owner's own vm kept, said.
+ *	in the root when it has no vm user; an owner's own vm kept.
  *	The build range, scrotwmos-build: 65536 ids at the lowest free
  *	aligned start below the sessions' uids, in /etc/subuid and
  *	/etc/subgid when they have none.
@@ -1813,7 +1813,6 @@ byol_conf_steps_on(const char *old, size_t oldlen, size_t i, int edited,
 			    "    %s", byol_conf_steps[k].file, line);
 			continue;
 		}
-		printf("CONFIG /%s: line added\n", byol_conf_steps[k].file);
 		if (f == NULL) {
 			if ((f = open_memstream(&out, &len)) == NULL) {
 				warn("open_memstream");
@@ -1838,9 +1837,11 @@ byol_conf_steps_on(const char *old, size_t oldlen, size_t i, int edited,
 /*
  * The config a user may edit, brought to this release's: with the
  * install's record, a file as written takes the release's words whole
- * (or its steps, swm-wl.conf), an edited one is left and said, and the
- * record follows what was written; with none, every file takes its
- * steps and no record is made (what is there now may be the user's).
+ * (or its steps, swm-wl.conf), an edited one is left (said when the
+ * release's words differ from the record; a missing line said, to add
+ * by hand), and the record follows what was written; with none, every
+ * file takes its steps and no record is made (what is there now may be
+ * the user's).
  * A file the box lacks and the record does not name, the install never
  * wrote (a box from before it): laid, as a cold install lays it.
  *
@@ -1856,6 +1857,7 @@ byol_conf_update(int rootfd)
 	char		 rec2[BYOL_NGENERATED][SHA256_HEX];
 	char		 now[BYOL_NGENERATED][SHA256_HEX];
 	char		 next[BYOL_NGENERATED][SHA256_HEX];
+	char		 rel[SHA256_HEX];
 	char		*out[BYOL_NGENERATED], *old, *dir, *name;
 	size_t		 outlen[BYOL_NGENERATED], i, oldlen;
 	const char	*words;
@@ -1875,21 +1877,26 @@ byol_conf_update(int rootfd)
 		edited[i] = !norec && !absent && strcmp(rec[i], now[i]) != 0 &&
 		    (rec2[i][0] == '\0' || strcmp(rec2[i], now[i]) != 0);
 		if (absent && words != NULL) {
-			printf("CONFIG /%s: new\n", byol_generated[i].file);
 			rc = (out[i] = strdup(words)) == NULL ? -1 : 0;
 			outlen[i] = strlen(words);
 		} else if (!norec && !edited[i] && words != NULL) {
 			sha256_hex(words, strlen(words), next[i]);
 			if (strcmp(next[i], now[i]) == 0)
 				continue;
-			printf("CONFIG /%s: rewritten\n",
-			    byol_generated[i].file);
 			rc = (out[i] = strdup(words)) == NULL ? -1 : 0;
 			outlen[i] = strlen(words);
 		} else {
-			if (edited[i] && words != NULL)
-				printf("CONFIG /%s: edited, kept\n",
-				    byol_generated[i].file);
+			/* Kept; said when the release brings other words. */
+			if (edited[i] && words != NULL) {
+				sha256_hex(words, strlen(words), rel);
+				if (strcmp(rel, rec[i]) != 0 &&
+				    strcmp(rel, rec2[i]) != 0)
+					printf("CONFIG /%s: %s, kept; "
+					    "the release's differs\n",
+					    byol_generated[i].file,
+					    now[i][0] == '\0' ? "removed" :
+					    "edited");
+			}
 			if (byol_open_dir(rootfd, byol_generated[i].file, &d,
 			    &dir, &name) != 0)
 				rc = -1;
@@ -2510,9 +2517,9 @@ fill_byol_vmnat(int argc, char **argv)
 
 /*
  * A guest tool's user in the root at mnt: useradd's av (its root av[1],
- * mnt) when the root has none (guest_user_at).  Ours there, nothing; an
- * owner's own, kept and said.  rootfd, mnt's, in *fd for the caller to
- * close.  0, 1 failed or said, 2 usage.
+ * mnt) when the root has none (guest_user_at); one there, ours or an
+ * owner's, kept.  rootfd, mnt's, in *fd for the caller to close.  0, 1
+ * failed, 2 usage.
  */
 static int
 fill_guest_user(int argc, char **argv, const char **av, const char *user,
@@ -2535,11 +2542,7 @@ fill_guest_user(int argc, char **argv, const char **av, const char *user,
 		rc = run_tool("useradd", av, NULL) == 0 ? 0 : 1;
 		break;
 	case 1:
-		printf("%s user: unchanged\n", user);
-		rc = 0;
-		break;
 	case 2:
-		printf("%s user: owner's, not swmtool's\n", user);
 		rc = 0;
 		break;
 	}
