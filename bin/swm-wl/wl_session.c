@@ -73,7 +73,6 @@
 #define BUS_MAX_SESSIONS		32
 #define BUS_DESTROY_TIMEOUT_MS		19000	/* own end, then TERM → KILL */
 #define BUS_HURRY_TIMEOUT_MS		1000	/* its own end past, or never told */
-#define BUS_HANDSHAKE_TIMEOUT_S		30	/* covers a guest kernel boot */
 #define BUS_SPAWN_OWED			8	/* spawns held for a start */
 /*
  * How many messages one session may have served in a single wakeup

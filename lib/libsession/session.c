@@ -5384,6 +5384,26 @@ exec_daemon_checked(const char *path, char *const argv[], char *const envp[])
 }
 
 /*
+ * The monitor's go (cfg->point_gate): one byte, or its end, when the
+ * home's point of the hour is taken or not owed.  Either way it goes on.
+ * Waited for only once every other end of the monitor's is closed and
+ * the monitor's death kills the waiter.
+ */
+static void
+point_gate_wait(const struct session_config *cfg)
+{
+	ssize_t	n;
+	char	go;
+
+	if (cfg->point_gate <= 0)
+		return;
+	do
+		n = read(cfg->point_gate, &go, 1);
+	while (n < 0 && errno == EINTR);
+	(void)close(cfg->point_gate);
+}
+
+/*
  * Harden and exec the target.
  *
  * Bus mode (argv == NULL): exec daemon_path with "-f <bus_fd>".
@@ -5430,6 +5450,12 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 			if (nkeep >= SESSION_KEEP_MAX)
 				_exit(SESSION_EXIT_FDSETUP);
 			keep[nkeep++] = exefd;
+		}
+		/* A VM's gate, waited for below: the monitor's end not kept. */
+		if (cfg->kind == SESSION_KIND_VM && cfg->point_gate > 0) {
+			if (nkeep >= SESSION_KEEP_MAX)
+				_exit(SESSION_EXIT_FDSETUP);
+			keep[nkeep++] = cfg->point_gate;
 		}
 		close_all_but(keep, nkeep);
 		/*
@@ -5543,6 +5569,7 @@ child_exec(const struct session_config *cfg, pid_t launcher, int exefd)
 			_exit(SESSION_EXIT_PDEATH);
 		if (getppid() != launcher)
 			_exit(SESSION_EXIT_PDEATH);
+		point_gate_wait(cfg);	/* its disk's point before its VMM */
 		/*
 		 * No core file of guest RAM.  This stops a file core only (and
 		 * the read-only root has nowhere to put one): a pipe
@@ -5837,37 +5864,41 @@ child_setup(const struct session_config *cfg, int sync_fd, int root)
 	 * alive for child_exec().
 	 */
 	{
-		int	bfd = cfg->bus_fd, keep[2], nkeep = 1;
+		/* Safe: we own this memory post-fork, const is advisory. */
+		struct session_config	*c = (struct session_config *)cfg;
+		int			 bfd = cfg->bus_fd, keep[3], nkeep = 1;
+		int			*fds[2], nfd, i;
 
 		/*
 		 * The share dirfd, opened by the monitor, must survive this
-		 * sweep to reach the bind in setup_rootfs_inner.  Move it
-		 * clear of the bus's slot (3) first, then keep it.
+		 * sweep to reach the bind in setup_rootfs_inner, and the
+		 * point's gate to its wait after the home's mount.  Each
+		 * moved clear of the bus's slot (3) first, then kept.
 		 */
-		if (cfg->share && cfg->share_fd > 0) {
-			int	nfd = fcntl(cfg->share_fd, F_DUPFD_CLOEXEC, 4);
-
-			if (nfd < 0)
+		fds[0] = cfg->share ? &c->share_fd : NULL;
+		fds[1] = &c->point_gate;
+		for (i = 0; i < 2; i++) {
+			if (fds[i] == NULL || *fds[i] <= 0)
+				continue;
+			if ((nfd = fcntl(*fds[i], F_DUPFD_CLOEXEC, 4)) < 0)
 				_exit(SESSION_EXIT_FDSETUP);
-			(void)close(cfg->share_fd);
-			/* Safe: we own this memory post-fork, const is advisory. */
-			((struct session_config *)cfg)->share_fd = nfd;
+			(void)close(*fds[i]);
+			*fds[i] = keep[nkeep++] = nfd;
 		}
 		if (bfd != 3) {
 			if (dup2(bfd, 3) < 0)
 				_exit(SESSION_EXIT_FDSETUP);
 			(void)close(bfd);
 		}
-		((struct session_config *)cfg)->bus_fd = 3;
+		c->bus_fd = 3;
 		keep[0] = 3;
-		if (cfg->share && cfg->share_fd > 0)
-			keep[nkeep++] = cfg->share_fd;
 		close_all_but(keep, nkeep);
 	}
 	(void)sigprocmask(SIG_SETMASK, &old, NULL);
 
 	if (setup_rootfs(cfg) != 0)
 		_exit(SESSION_EXIT_ROOTFS);
+	point_gate_wait(cfg);	/* its home mounted: its point first */
 
 	reaper_exec(cfg, &old);
 	/* NOTREACHED */

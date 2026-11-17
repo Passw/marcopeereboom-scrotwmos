@@ -646,6 +646,14 @@ struct session_config {
 	 */
 	int			 qz_fd;
 	/*
+	 * The session's start held for its home's point of the hour (doc/
+	 * design-timemachine.md): a container waits with its home mounted,
+	 * before its PID 1 runs anything, a VM before its VMM, for one byte
+	 * or the end on it.  The monitor's alone: it keeps the other end
+	 * (libtt's gate).  0 none.
+	 */
+	int			 point_gate;
+	/*
 	 * The screen VM's role (doc/design-gfx-all-vm.md, "The screen VM"),
 	 * the monitor's alone (mon_screen.c): 1 for its VMM and for its
 	 * vmm-gfx, which keeps one capability through its exec,

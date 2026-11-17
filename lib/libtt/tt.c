@@ -25,6 +25,7 @@
 #define _GNU_SOURCE		/* dup3 */
 
 #include "lib/libtt/tt.h"
+#include "lib/libbus/bus_conn.h"	/* BUS_HANDSHAKE_TIMEOUT_S */
 #include "lib/libsession/backup_vm.h"
 #include "lib/libsession/beneath.h"
 #include "lib/libsession/dmcrypt.h"
@@ -157,6 +158,7 @@ struct tt_home {
 	int			last;		/* a last point due (quitting) */
 	int			qz_fd;		/* its quiesce socket: <= 0 none */
 	int			qz_hello;	/* its guest's PID 1 said hello */
+	int			gate;		/* its session held: 0 none */
 	char			session[SESSION_NAME_MAX];
 	char			label[SESSION_PATH_MAX];
 	char			dir[TT_DIR_MAX + 1];
@@ -1989,6 +1991,48 @@ tt_point_awaited(const struct tt *t, const struct tt_home *h)
 	return (monitor_points_on(t, h) && !t->points_noreflink &&
 	    h->pt_hour != tt_hour() &&
 	    tt_now_ms(t) - h->added_ms < MONITOR_POINT_WAIT_MS);
+}
+
+/* The image in slot: its point of the hour running or awaited. */
+static int
+tt_point_held(const struct tt *t, int slot)
+{
+	const struct tt_home	*h = &t->homes[slot];
+
+	return (h->active && ((t->point.pid != -1 && t->point.slot == slot) ||
+	    tt_point_awaited(t, h)));
+}
+
+/*
+ * Each session held at its start (tt_dev's gate) let go once its home's
+ * point of the hour is taken or not owed, and the share's too when it is
+ * in the share: nothing it writes is in the hour's point.  Past TT_GATE_MS
+ * of its add it goes, said: half the compositor's wait for its handshake,
+ * the rest a guest kernel's boot.
+ */
+#define TT_GATE_MS	(BUS_HANDSHAKE_TIMEOUT_S * 1000 / 2)
+static void
+tt_gate_tick(struct tt *t)
+{
+	struct tt_home	*h;
+	size_t		 i;
+	char		 go = 1;
+
+	for (i = 0; i < TT_IMAGES; i++) {
+		h = &t->homes[i];
+		if (!h->active || h->gate <= 0)
+			continue;
+		if (tt_point_held(t, (int)i) || (h->share_gid != 0 &&
+		    tt_point_held(t, TT_SHARE_SLOT))) {
+			if (tt_now_ms(t) - h->added_ms < TT_GATE_MS)
+				continue;
+			warnx("monitor: points: %s: starts before its point "
+			    "of the hour", h->session);
+		}
+		(void)send(h->gate, &go, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+		(void)close(h->gate);
+		h->gate = 0;
+	}
 }
 
 /*
@@ -4317,6 +4361,8 @@ tt_free(struct tt *t)
 	if (t == NULL)
 		return;
 	for (i = 0; i < TT_IMAGES; i++) {
+		if (t->homes[i].gate > 0)
+			(void)close(t->homes[i].gate);
 		if (t->homes[i].dfd >= 0)
 			(void)close(t->homes[i].dfd);
 		free(t->homes[i].open);
@@ -4324,7 +4370,11 @@ tt_free(struct tt *t)
 	free(t);
 }
 
-/* A home mapped in the host's slot: its points from the next hour. */
+/*
+ * A home mapped in the host's slot: its points from its mount, its
+ * session held at its start until the hour's (tt_gate_tick).  Its gate is
+ * libtt's when it is added, the host's to close when not.
+ */
 int
 tt_home_add(struct tt *t, const struct tt_dev *d)
 {
@@ -4336,6 +4386,8 @@ tt_home_add(struct tt *t, const struct tt_dev *d)
 	if (h->dfd >= 0)
 		(void)close(h->dfd);
 	tt_open_drop(h);	/* a slot not given back by tt_home_gone */
+	if (h->gate > 0)
+		(void)close(h->gate);
 	memset(h, 0, sizeof(*h));
 	h->dfd = -1;
 	if (strlcpy(h->session, d->session, sizeof(h->session)) >=
@@ -4357,6 +4409,7 @@ tt_home_add(struct tt *t, const struct tt_dev *d)
 	h->vm = d->vm;
 	h->root = d->root;
 	h->qz_fd = d->vm ? d->qz_fd : -1;
+	h->gate = d->gate > 0 ? d->gate : 0;	/* libtt's from here */
 	h->tm.npoints = -1;
 	h->place.r.poke = 1;
 	h->added_ms = tt_now_ms(t);
@@ -4387,6 +4440,10 @@ tt_home_gone(struct tt *t, int slot)
 	/* Its quiesce socket the host's, closed after this: forgotten. */
 	h->qz_fd = -1;
 	h->qz_hello = 0;
+	if (h->gate > 0) {	/* its session gone: nothing waits */
+		(void)close(h->gate);
+		h->gate = 0;
+	}
 	tt_open_drop(h);	/* its namespace goes with it: the mount too */
 	if (t->lister.owner.slot == slot) {	/* its page: no one asks */
 		if (t->lister.pid != -1 && !t->lister.killed) {
@@ -4454,6 +4511,7 @@ tt_tick(struct tt *t)
 	(void)monitor_open_tick(t);	/* a point mounted in its session */
 	monitor_list_tick(t);	/* a page of a mounted point */
 	monitor_points_tick(t);	/* a home's points */
+	tt_gate_tick(t);	/* the sessions held for them */
 	monitor_place_tick(t);	/* their copies to its place */
 }
 

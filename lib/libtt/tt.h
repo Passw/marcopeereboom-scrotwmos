@@ -156,6 +156,13 @@ struct tt_dev {
 	 * the session, changed only in rescue, never opened or looked in.
 	 */
 	int			 root;
+	/*
+	 * The session's start held (session.h point_gate), the host's end:
+	 * libtt's once added, one byte sent when the hour's point of the
+	 * home (and of the share, the session in it) is taken or not owed
+	 * (tt_point_awaited), or past TT_GATE_MS.  0 none.
+	 */
+	int			 gate;
 };
 
 #define TT_HOMES	32	/* MONITOR_MAX_SESSIONS */

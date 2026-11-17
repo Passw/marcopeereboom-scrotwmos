@@ -174,6 +174,11 @@ struct monitor_session {
 	 * none.
 	 */
 	int		qz_fd;
+	/*
+	 * Its start held for its home's point (monitor_gate_pair), the
+	 * monitor's end until libtt takes it.  0 none.
+	 */
+	int		point_gate;
 	struct dmcrypt	dc_home;
 	/*
 	 * A VM's vmm-gfx on a 3D path (mon_gfx.h): its pid, its end pipe's
@@ -1210,28 +1215,37 @@ static struct tt	*monitor_tt;	/* NULL: time travel off */
 
 /*
  * A session's home, mapped, or a VM session's disk: libtt's to take
- * points of from the next hour.
+ * points of, its session held at its start until the hour's (its gate,
+ * monitor_gate_pair).  A gate libtt does not take is closed: the session
+ * goes.
  */
 static void
-monitor_tt_home(const struct monitor_session *ms)
+monitor_tt_home(struct monitor_session *ms)
 {
 	struct tt_dev	 d;
 
 	memset(&d, 0, sizeof(d));
 	d.vm = !ms->have_dc_home;
-	if ((d.label = monitor_pin_label(ms->name, d.vm)) == NULL)
-		return;
-	d.slot = (int)(ms - msessions);
-	d.session = ms->name;
-	d.dc = d.vm ? &ms->dc : &ms->dc_home;
-	d.qz_fd = d.vm && ms->qz_fd > 0 ? ms->qz_fd : -1;
-	d.reach = ms->port.reach;
-	d.uid = ms->uid;
-	d.gid = ms->uid;	/* session_uid is its group too (run_gid) */
-	d.share_gid = ms->share_gid;
-	if (tt_home_add(monitor_tt, &d) != 0)
-		warnx("monitor: points: session %s: its home not taken",
-		    ms->name);
+	if ((d.label = monitor_pin_label(ms->name, d.vm)) != NULL) {
+		d.slot = (int)(ms - msessions);
+		d.session = ms->name;
+		d.dc = d.vm ? &ms->dc : &ms->dc_home;
+		d.qz_fd = d.vm && ms->qz_fd > 0 ? ms->qz_fd : -1;
+		d.reach = ms->port.reach;
+		d.uid = ms->uid;
+		d.gid = ms->uid;	/* session_uid is its group too (run_gid) */
+		d.share_gid = ms->share_gid;
+		d.gate = ms->point_gate;
+		if (tt_home_add(monitor_tt, &d) == 0)
+			ms->point_gate = 0;	/* libtt's */
+		else
+			warnx("monitor: points: session %s: its home not "
+			    "taken", ms->name);
+	}
+	if (ms->point_gate > 0) {
+		(void)close(ms->point_gate);
+		ms->point_gate = 0;
+	}
 }
 
 /*
@@ -1386,6 +1400,10 @@ monitor_session_release(struct monitor_session *ms)
 	if (ms->qz_fd > 0) {
 		(void)close(ms->qz_fd);
 		ms->qz_fd = 0;
+	}
+	if (ms->point_gate > 0) {
+		(void)close(ms->point_gate);
+		ms->point_gate = 0;
 	}
 	/* What rescue's swmtool open left mapped goes with rescue. */
 	if (monitor_is_rescue(ms->name))
@@ -7374,6 +7392,29 @@ monitor_qz_pair(struct monitor_session *ms, struct session_config *cfg)
 }
 
 /*
+ * A session whose disk libtt takes points of (monitor_points_disk) waits
+ * at its start for the hour's point (doc/design-timemachine.md): a
+ * container with its home mounted, a VM before its VMM.  A SOCK_STREAM
+ * pair: the session's end point_gate, cfg's until the launch; the
+ * monitor's on ms, libtt's from monitor_tt_home, which says go.  None
+ * made, it does not wait.
+ */
+static void
+monitor_gate_pair(struct monitor_session *ms, struct session_config *cfg)
+{
+	int	sv[2];
+
+	if (monitor_tt == NULL || !monitor_points_disk(ms))
+		return;
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
+		warn("monitor: session %s: starts before its point", ms->name);
+		return;
+	}
+	ms->point_gate = sv[0];
+	cfg->point_gate = sv[1];
+}
+
+/*
  * Handle CREATE request.
  * Returns 0 on success or recoverable error (stream is synced).
  * Returns -1 on protocol error (stream is desynced, monitor must exit).
@@ -7724,10 +7765,13 @@ handle_create(int ctl_fd)
 	/*
 	 * The privileged part: create the namespace jail.  A VM on a 3D path
 	 * gets its vmm-gfx first, then its VMM (mon_gfx_launch); the slot
-	 * has its name from here, which vmm-gfx's cgroup is under.
+	 * has its name and kind from here, which vmm-gfx's cgroup is under
+	 * and its points' gate asks for (monitor_points_disk).
 	 */
 	(void)strlcpy(ms->name, name_copy, sizeof(ms->name));
+	ms->kind = cfg.kind;
 	monitor_qz_pair(ms, &cfg);
+	monitor_gate_pair(ms, &cfg);
 	monitor_gfx_gpu(&cfg, &gfxgpu, gfxnode, sizeof(gfxnode));
 	if (gfxvm_slot != 0)
 		child_pid = monitor_gfxvm_client(ms, &cfg, gfxvm_slot,
@@ -7739,6 +7783,11 @@ handle_create(int ctl_fd)
 	if (cfg.qz_fd > 0) {
 		(void)close(cfg.qz_fd);
 		cfg.qz_fd = 0;
+	}
+	/* The session has its gate's end, or nobody does. */
+	if (cfg.point_gate > 0) {
+		(void)close(cfg.point_gate);
+		cfg.point_gate = 0;
 	}
 	/*
 	 * Their standard error, the monitor's to read: the session's own and
@@ -7786,7 +7835,6 @@ handle_create(int ctl_fd)
 	ms->child_pid = child_pid;
 	ms->uid = cfg.session_uid;
 	ms->share_gid = cfg.share ? cfg.share_gid : 0;
-	ms->kind = cfg.kind;
 	ms->nat = cfg.net == SESSION_NET_NAT;
 	ms->lock_fd = lock_fd;		/* -1 unless a template */
 	ms->active = 1;

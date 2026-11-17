@@ -56,6 +56,13 @@
 #define BUS_ROLE_COMPOSITOR	1
 #define BUS_ROLE_SESSION	2
 
+/*
+ * How long a compositor waits for a session's HELLO_ACK after its launch:
+ * a guest kernel's boot, and before it the hold for its home's point
+ * (libtt, TT_GATE_MS).
+ */
+#define BUS_HANDSHAKE_TIMEOUT_S	30
+
 struct bus_conn {
 	int		fd;
 	uint64_t	send_seq;	/* next sequence number to send */

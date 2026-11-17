@@ -28,8 +28,9 @@
  * with no session's namespace each refused, said; a page's or a look's
  * bad path, a look with no point or no key, refused; an off and a
  * delete under a wrong password refused, the right one in its wait
- * refused too, then done.  No root; real
- * points, opened in their sessions, are test_libtt_root's.
+ * refused too, then done; a session's start held while its point is
+ * owed, let go past the bound, at its end, or with points off.  No
+ * root; real points, opened in their sessions, are test_libtt_root's.
  */
 
 #include "lib/libtt/tt.h"
@@ -39,6 +40,7 @@
 #include "lib/libsession/mon_tm.h"	/* TM_NET_* */
 
 #include <sys/ptrace.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -58,6 +60,9 @@
 static char	store[] = "/var/tmp/test_libtt.XXXXXX";
 
 static struct dmcrypt	dcs[TT_IMAGES];
+
+/* The next add's gate (tt_dev), the session's held start: 0 none. */
+static int		add_gate;
 
 /*
  * Session's home in slot, its image a file of the store's; share_gid the
@@ -87,6 +92,7 @@ home_add_in(struct tt *t, int slot, const char *session, gid_t share_gid)
 	d.label = session;
 	d.dc = &dcs[slot];
 	d.reach = 0;
+	d.gate = add_gate;
 	return (tt_home_add(t, &d));
 }
 
@@ -278,7 +284,7 @@ main(void)
 	int				 n;
 	char				 pass[8] = "";
 
-	tally_plan(68);
+	tally_plan(72);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	fh_store = store;
 	if (mkdtemp(store) == NULL || (t = tt_new(&fh, 1)) == NULL) {
@@ -834,6 +840,56 @@ main(void)
 		    p.state == HELPER_PLACE_ABSENT),
 		    "a stopped session's record that does not open: failed, "
 		    "said once and kept; once it ran, read again");
+	}
+
+	/*
+	 * A session's start held for its home's point of the hour (tt_dev's
+	 * gate): held while its point is owed (here never taken: its home
+	 * never mounts), let go past the bound, said; closed when its
+	 * session goes first; with points off, let go at once.
+	 */
+	{
+		struct tt	*off;
+		int		 sv[2], ok;
+		char		 go;
+
+		ok = socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0,
+		    sv) == 0;
+		add_gate = ok ? sv[0] : 0;
+		ok = ok && home_add(t, 22, "h") == 0;
+		add_gate = 0;
+		tt_tick(t);
+		tally_check(ok && recv(sv[1], &go, 1, MSG_DONTWAIT) == -1 &&
+		    errno == EAGAIN, "a session whose point is owed: held at "
+		    "its start");
+		fh_skew_ms += 16000;	/* past the gate's 15 s, in the point's 60 */
+		tt_tick(t);
+		tally_check(ok && recv(sv[1], &go, 1, MSG_DONTWAIT) == 1 &&
+		    recv(sv[1], &go, 1, MSG_DONTWAIT) == 0, "past its bound "
+		    "with no point: let go, said");
+		(void)close(sv[1]);
+		(void)tt_home_gone(t, 22);
+
+		ok = socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0,
+		    sv) == 0;
+		add_gate = ok ? sv[0] : 0;
+		ok = ok && home_add(t, 22, "h") == 0;
+		add_gate = 0;
+		tally_check(ok && tt_home_gone(t, 22) == 0 && recv(sv[1], &go,
+		    1, MSG_DONTWAIT) == 0, "its session gone first: its gate "
+		    "closed, nothing waits");
+		(void)close(sv[1]);
+
+		ok = (off = tt_new(&fh, 0)) != NULL && socketpair(AF_UNIX,
+		    SOCK_STREAM | SOCK_CLOEXEC, 0, sv) == 0;
+		add_gate = ok ? sv[0] : 0;
+		ok = ok && home_add(off, 23, "i") == 0;
+		add_gate = 0;
+		tt_tick(off);
+		tally_check(ok && recv(sv[1], &go, 1, MSG_DONTWAIT) == 1,
+		    "points off: no point owed, no wait");
+		(void)close(sv[1]);
+		tt_free(off);
 	}
 
 	tt_stop(t);
