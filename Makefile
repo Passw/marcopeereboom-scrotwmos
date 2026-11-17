@@ -2942,17 +2942,22 @@ $(REL)/swmstub.efi: $(STUB_EFI)
 # each compiled once by mkkeymap: the installer asks one, and puts its
 # file on the ESP for the stub to serve over the image's own keymap (US
 # too: an image built with another layout is never an install's desktop).
+# Made each run, kept when the files are the same: the stamp moves only
+# when a layout does, so the media is not made again for nothing.
 SWM_KEYMAPS ?= us gb de fr es it nl pt se no dk fi be ch br
 $(REL)/keymaps/.made: $(KOUT)/mkkeymap release-stamps
 	@for l in $(SWM_KEYMAPS); do \
 	    case $$l in '' | *[!a-z0-9_-]*) echo "release: '$$l' is not" \
 	    "a layout" >&2; exit 1 ;; esac; done
-	rm -rf $(@D)
-	mkdir -p $(@D)
+	rm -rf $(@D).tmp
+	mkdir -p $(@D).tmp
 	for l in $(SWM_KEYMAPS); do \
-	    $(KOUT)/mkkeymap $$l > $(@D)/$$l.xkb && [ -s $(@D)/$$l.xkb ] || \
+	    $(KOUT)/mkkeymap $$l > $(@D).tmp/$$l.xkb && \
+	    [ -s $(@D).tmp/$$l.xkb ] || \
 	    { echo "release: mkkeymap $$l failed" >&2; exit 1; }; done
-	touch $@
+	@if [ -e $@ ] && diff -r -x .made $(@D) $(@D).tmp > /dev/null; then \
+	    rm -rf $(@D).tmp; else rm -rf $(@D) && mv $(@D).tmp $(@D) && \
+	    touch $@; fi
 # What a signing says besides the image: the version, the commit's date,
 # the key.
 $(REL)/.sign: release-stamps
