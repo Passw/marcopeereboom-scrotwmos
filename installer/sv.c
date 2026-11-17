@@ -277,6 +277,7 @@ sv_lay(const struct sv_kind *k, const char *name, int temp)
 {
 	char	dir[SV_PATH], link[SV_PATH], ctl[PATH_MAX], logd[PATH_MAX];
 	char	*run = NULL, *fin = NULL, *term = NULL, *log = NULL;
+	char	*done = NULL;
 	int	rc = -1;
 
 	sv_dir(k, dir, sizeof(dir), name, temp);
@@ -293,11 +294,20 @@ sv_lay(const struct sv_kind *k, const char *name, int temp)
 		warn("%s", dir);
 		return (-1);
 	}
+	/* With k->finish, `swmtool <kind> finish <name>` when it stops. */
+	if (k->finish && asprintf(&done, "%s %s finish %s\n", k->swmtool,
+	    k->kind, name) < 0) {
+		warn("asprintf");
+		return (-1);
+	}
 	if (asprintf(&run, "#!/bin/sh\n# scrotwmos: swmtool %s, %s\n"
 	    "exec 2>&1\nexec %s %s run %s%s\n", k->kind, name, k->swmtool,
 	    k->kind, temp ? "--temp " : "", name) < 0 || (temp &&
 	    asprintf(&fin, "#!/bin/sh\n# scrotwmos: a temporary guest's "
-	    "service goes when it stops.\nexec rm -f %s\n", link) < 0) ||
+	    "service goes when it stops.\n%sexec rm -f %s\n",
+	    done != NULL ? done : "", link) < 0) || (!temp && done != NULL &&
+	    asprintf(&fin, "#!/bin/sh\n# scrotwmos: what its run left goes "
+	    "when it stops.\nexec %s", done) < 0) ||
 	    (k->term && asprintf(&term, "#!/bin/sh\n# scrotwmos: runit's "
 	    "TERM is the guest's power button.\nexec %s %s term %s\n",
 	    k->swmtool, k->kind, name) < 0) ||
@@ -310,8 +320,8 @@ sv_lay(const struct sv_kind *k, const char *name, int temp)
 	if (sv_file(dir, "run", run, 0755) != 0 ||
 	    sv_file(logd, "run", log, 0755) != 0 ||
 	    (k->term && sv_file(ctl, "t", term, 0755) != 0) ||
-	    (temp && (sv_file(dir, "finish", fin, 0755) != 0 ||
-	    sv_down(dir) != 0)))
+	    (fin != NULL && sv_file(dir, "finish", fin, 0755) != 0) ||
+	    (temp && sv_down(dir) != 0))
 		goto out;
 	rc = 0;
 out:
@@ -319,6 +329,7 @@ out:
 	free(fin);
 	free(term);
 	free(log);
+	free(done);
 	return (rc);
 }
 
@@ -331,7 +342,8 @@ static int
 sv_link(const struct sv_kind *k, const char *name, int temp)
 {
 	struct stat	sb;
-	char		dir[SV_PATH], link[SV_PATH];
+	char		dir[SV_PATH], link[SV_PATH], tmp[SV_PATH + 8];
+	char		*slash;
 
 	sv_dir(k, dir, sizeof(dir), name, temp);
 	sv_link_path(k, link, sizeof(link), name, temp);
@@ -340,6 +352,24 @@ sv_link(const struct sv_kind *k, const char *name, int temp)
 			return (-1);
 		if (symlink(dir, link) != 0) {
 			warn("%s", link);
+			return (-1);
+		}
+	} else if (sv_held(link) == 0) {
+		/*
+		 * A link runsvdir saw while its target was missing it does
+		 * not take again: a new one renamed over it (a dot name
+		 * runsvdir skips first), never a gap a scan could see.
+		 */
+		slash = strrchr(link, '/');
+		(void)snprintf(tmp, sizeof(tmp), "%.*s/.%s.new",
+		    (int)(slash - link), link, slash + 1);
+		(void)unlink(tmp);
+		/* Down, as a new link's: the caller starts it, or enables. */
+		if (sv_down(dir) != 0)
+			return (-1);
+		if (symlink(dir, tmp) != 0 || rename(tmp, link) != 0) {
+			warn("%s", link);
+			(void)unlink(tmp);
 			return (-1);
 		}
 	}
@@ -364,14 +394,15 @@ sv_rm_entry(const char *p, const struct stat *sb, int flag, struct FTW *f)
 	return (0);
 }
 
-int
-sv_remove(const struct sv_kind *k, const char *name)
+/* name's service, or its temporary one, unlinked, waited for, gone. */
+static int
+sv_remove_one(const struct sv_kind *k, const char *name, int temp)
 {
 	struct stat	sb;
 	char		dir[SV_PATH], link[SV_PATH];
 
-	sv_dir(k, dir, sizeof(dir), name, 0);
-	sv_link_path(k, link, sizeof(link), name, 0);
+	sv_dir(k, dir, sizeof(dir), name, temp);
+	sv_link_path(k, link, sizeof(link), name, temp);
 	if (lstat(link, &sb) == 0) {
 		if (unlink(link) != 0) {
 			warn("%s", link);
@@ -393,6 +424,13 @@ sv_remove(const struct sv_kind *k, const char *name)
 		return (-1);
 	}
 	return (nftw(dir, sv_rm_entry, 8, FTW_DEPTH | FTW_PHYS) == 0 ? 0 : -1);
+}
+
+int
+sv_remove(const struct sv_kind *k, const char *name)
+{
+	return (sv_remove_one(k, name, 0) != 0 ||
+	    sv_remove_one(k, name, 1) != 0 ? -1 : 0);
 }
 
 int

@@ -36,6 +36,7 @@ struct sv_kind {
 	const char	*log;		/* /var/log: <kind>-<name>/, svlogd's */
 	const char	*swmtool;	/* the swmtool its run file execs */
 	int		 term;		/* control/t: swmtool <kind> term */
+	int		 finish;	/* finish: swmtool <kind> finish */
 	int		(*user)(uid_t *, gid_t *);	/* its sockets' */
 };
 
@@ -88,7 +89,8 @@ int	sv_up(const struct sv_kind *k, const char *name, int *temp,
  * name's service laid (temp: its temporary one): its run, `swmtool <kind>
  * run [--temp] <name>`, and its log's, svlogd in <log>/<kind>-<name>; a temporary one's down file and finish, which
  * removes its link; with k->term, control/t, `swmtool <kind> term
- * <name>`, which runsv runs for its TERM.  0, or -1 said.
+ * <name>`, which runsv runs for its TERM; with k->finish, its finish runs
+ * `swmtool <kind> finish <name>` each time its run ends.  0, or -1 said.
  */
 int	sv_lay(const struct sv_kind *k, const char *name, int temp);
 

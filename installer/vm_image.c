@@ -287,7 +287,8 @@ vm_size_merge(struct vm_map *m, const char *size, const char *etc,
 		return (rc);
 	(void)snprintf(p, sizeof(p), "%s/sizes/%s.yaml", lib, size);
 	if ((rc = merge_file(m, p)) == 1)
-		warnx("%s: no size", size);
+		warnx("%s: no size: no %s/sizes/%s.yaml, no %s/sizes/%s.yaml",
+		    size, etc, size, lib, size);
 	return (rc == 0 ? 0 : -1);
 }
 
@@ -413,12 +414,16 @@ seed_user(char *user, size_t n)
 {
 	char	*b, *s, *e;
 	size_t	 len;
-	int	 rc = -1;
+	int	 rc;
 
-	if (vm_file_read(VM_SWM_RUN, VM_CONF_MAX, &b, &len) != 0) {
-		warnx(VM_SWM_RUN ": no SWM_USER");
+	/* None: not byol's box.  Unread: vm_file_read said why. */
+	if ((rc = vm_file_read(VM_SWM_RUN, VM_CONF_MAX, &b, &len)) != 0) {
+		if (rc == 1)
+			warnx("byol only: no box user (SWM_USER in "
+			    VM_SWM_RUN ")");
 		return (-1);
 	}
+	rc = -1;
 	for (s = b; s != NULL; s = (s = strchr(s, '\n')) != NULL ? s + 1 :
 	    NULL)
 		if (strncmp(s, "SWM_USER='", 10) == 0)
@@ -939,6 +944,12 @@ out:
 int
 vm_dir_lock(const char *dir, const char *kind)
 {
+	return (vm_dir_lock_nb(dir, kind, 0));
+}
+
+int
+vm_dir_lock_nb(const char *dir, const char *kind, int nb)
+{
 	char	lock[PATH_MAX];
 	int	fd, said = 0;
 
@@ -951,6 +962,10 @@ vm_dir_lock(const char *dir, const char *kind)
 		return (-1);
 	}
 	while (flock(fd, said ? LOCK_EX : LOCK_EX | LOCK_NB) != 0) {
+		if (errno == EWOULDBLOCK && nb) {
+			(void)close(fd);
+			return (-2);
+		}
 		if (errno == EWOULDBLOCK && !said) {
 			fprintf(stderr, "%s: waiting for another %s create or "
 			    "clone\n", kind, kind);

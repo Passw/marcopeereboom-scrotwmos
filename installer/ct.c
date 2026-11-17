@@ -30,6 +30,7 @@
  *   swmtool ct exec <name> [command ...]  a command in it as its root; a
  *					shell without one
  *   swmtool ct run [--temp] <name>	runit's: the run step (ct_run.c)
+ *   swmtool ct finish <name>		runit's: what the run left, gone
  *   swmtool ct create, clone, rm, pass, image ...	ct_image.c's
  *
  * A container is CT_DIR/<name>.yaml (ct_conf_parse) and its root,
@@ -57,7 +58,7 @@
 
 /* fill.c's byol_links put the installed swmtool there. */
 const struct sv_kind	ct_kind = { "ct", CT_DIR, CT_RUN, "/etc/sv",
-    "/var/service", "/var/log", "/usr/local/bin/swmtool", 0, ct_user };
+    "/var/service", "/var/log", "/usr/local/bin/swmtool", 0, 1, ct_user };
 
 /* What ct start needs of the host: the maps' writers (Void's shadow). */
 static const char *const	ct_need[] = { "newuidmap", "newgidmap", NULL };
@@ -268,37 +269,103 @@ ct_start(const char *name, int temp)
 	return (1);
 }
 
+/*
+ * The container's cgroup emptied: cgroup.kill, then its cgroup.events
+ * read till "populated 0", SV_WAIT_S at most.  0 (none there too), or
+ * -1 said.
+ */
+static int
+ct_cg_kill(const char *name)
+{
+	char	p[PATH_MAX], b[256];
+	ssize_t	n;
+	int	i, fd;
+
+	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/ct/cgroup.kill", name);
+	if ((fd = open(p, O_WRONLY | O_CLOEXEC)) < 0)
+		return (errno == ENOENT ? 0 : -1);
+	n = write(fd, "1", 1);
+	(void)close(fd);
+	if (n != 1) {
+		warn("%s", p);
+		return (-1);
+	}
+	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/ct/cgroup.events", name);
+	for (i = 0; i < SV_WAIT_S * 10; i++) {
+		if ((n = vt_slurp(p, b, sizeof(b))) < 0)
+			return (errno == ENOENT ? 0 : -1);
+		if (strstr(b, "populated 0\n") != NULL)
+			return (0);
+		sv_nap_ms(100);
+	}
+	warnx("%s: its cgroup still holds a process", name);
+	return (-1);
+}
+
+/* What its runs left, under the lock start, clone and rm hold. */
+static int
+ct_clean(const char *name)
+{
+	int	lk, rc;
+
+	if ((lk = vm_dir_lock(CT_DIR, "ct")) < 0)
+		return (-1);
+	rc = ct_cg_clean(name);
+	(void)close(lk);
+	return (rc);
+}
+
+/*
+ * runit's finish, as root, each time its run ends: what it left, but
+ * while a start, clone or rm holds the lock (a start lays it again).
+ */
+static int
+ct_finish(const char *name)
+{
+	int	lk, rc;
+
+	if ((lk = vm_dir_lock_nb(CT_DIR, "ct", 1)) == -2)
+		return (0);
+	if (lk < 0)
+		return (1);
+	rc = ct_cg_clean(name) != 0;
+	(void)close(lk);
+	return (rc);
+}
+
 static int
 ct_stop(const char *name)
 {
 	struct sv	s;
 	char		link[SV_PATH];
-	int		temp, up;
+	int		temp, up, killed = 0;
 
 	if ((up = sv_up(&ct_kind, name, &temp, &s)) < 0) {
 		warn("%s", name);
 		return (1);
 	}
-	if (!up) {
-		printf("%s: down\n", name);
-		return (0);
+	if (up) {
+		sv_link_path(&ct_kind, link, sizeof(link), name, temp);
+		/* runsv's d: wanted down, TERM to the run, which is the stop. */
+		if (sv_ctl(link, 'd') != 0)
+			return (1);
+		printf("%s: stop\n", name);
+		(void)fflush(stdout);
+		/* The run killed leaves pid 1: the cgroup's kill is the end. */
+		if (sv_wait_down(link, CT_STOP_WAIT_S + SV_WAIT_S) != 0) {
+			killed = 1;
+			if (sv_ctl(link, 'k') != 0 ||
+			    sv_wait_down(link, SV_WAIT_S) != 0 ||
+			    ct_cg_kill(name) != 0) {
+				warnx("%s: still up", name);
+				return (1);
+			}
+		}
 	}
-	sv_link_path(&ct_kind, link, sizeof(link), name, temp);
-	/* runsv's d: wanted down, and TERM to the run, which is the stop. */
-	if (sv_ctl(link, 'd') != 0)
+	if (ct_clean(name) != 0)
 		return (1);
-	printf("%s: stop\n", name);
-	(void)fflush(stdout);
-	if (sv_wait_down(link, CT_STOP_WAIT_S + SV_WAIT_S) == 0) {
-		printf("%s: down\n", name);
-		return (0);
-	}
-	if (sv_ctl(link, 'k') == 0 && sv_wait_down(link, SV_WAIT_S) == 0) {
-		printf("%s: down, killed\n", name);
-		return (0);
-	}
-	warnx("%s: still up", name);
-	return (1);
+	printf("%s: down%s\n", name, killed ? ", killed" : "");
+	return (0);
 }
 
 static int
@@ -688,6 +755,8 @@ cmd_ct(int argc, char **argv)
 		return (ct_enable(argv[0], strcmp(cmd, "enable") == 0));
 	if (strcmp(cmd, "run") == 0)
 		return (ct_run_of(argv[0], temp));
+	if (strcmp(cmd, "finish") == 0)
+		return (vm_root("ct") != 0 ? 1 : ct_finish(argv[0]));
 	if (strcmp(cmd, "rm") == 0)
 		return (vm_root("ct") != 0 ? 1 : ct_rm(argv[0], keep));
 	if (strcmp(cmd, "pass") == 0)

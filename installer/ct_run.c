@@ -1237,6 +1237,24 @@ run_loop(const char *name, pid_t p1, int stop, struct con *k)
 	return (1);
 }
 
+int
+ct_cg_clean(const char *name)
+{
+	static const char *const	sub[] = { "/ct", "/run", "" };
+	char				p[PATH_MAX];
+	size_t				i;
+	int				rc = 0;
+
+	for (i = 0; i < sizeof(sub) / sizeof(sub[0]); i++) {
+		(void)snprintf(p, sizeof(p), CT_CGROUP "/%s%s", name, sub[i]);
+		if (rmdir(p) != 0 && errno != ENOENT) {
+			warn("%s", p);
+			rc = -1;
+		}
+	}
+	return (rc);
+}
+
 /* What run leaves: pid, console, the container's cgroup. */
 static void
 run_clean(const char *name)

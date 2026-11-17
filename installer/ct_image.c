@@ -656,6 +656,14 @@ rm_locked(const char *name, int keep)
 	}
 	if (sv_remove(&ct_kind, name) != 0)
 		return (1);
+	/* What its runs left: its cgroups, its pid and console's dir. */
+	if (ct_cg_clean(name) != 0)
+		rc = 1;
+	(void)snprintf(p, sizeof(p), CT_RUN "/%s", name);
+	if (remove_beneath(AT_FDCWD, p) != 0) {
+		warn("%s", p);
+		rc = 1;
+	}
 	p_ct(p, sizeof(p), name, ".pass");
 	if (vm_shred(p) != 0)
 		rc = 1;

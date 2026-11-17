@@ -177,6 +177,13 @@ int	ct_exec(const char *name, int pidfd, const struct ct_conf *c,
 	    char *const argv[]);
 
 /*
+ * A stopped container's cgroups, CT_CGROUP/<name> and its ct and run,
+ * removed; one still holding a process stays, said (ct_run.c).  0, or
+ * -1.
+ */
+int	ct_cg_clean(const char *name);
+
+/*
  * The mark of name's stop that needed cgroup.kill, CT_RUN/<name>/killed:
  * the run's, the ct user's (ct.c).
  */

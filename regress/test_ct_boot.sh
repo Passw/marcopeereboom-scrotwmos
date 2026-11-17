@@ -45,11 +45,16 @@
 #   refused    an init of /sbin/init, a root owned by root: start refused,
 #	       nothing laid
 #   enable     enable: no down file, boot on; disable: the down file
+#   kill       an init that takes no TERM: ct stop's wait runs out, the
+#	       run killed, the cgroup's kill ends pid 1; "down, killed",
+#	       pid 1 and the cgroup gone
 #   create     ct create c1 from an image of 0-up ids (CT_IMAGES): its
 #	       root its new range's, the range's subuid and subgid
 #	       lines, its YAML the size's, its password root's alone
 #   seed       ct start c1: its rc.local, before runsvdir, read the seed
-#	       (hostname, user, the user's own key)
+#	       (hostname, user, the user's own key), its service link one
+#	       runsvdir saw dangling; its runsv kept; ct stop leaves no
+#	       cgroup
 #   clone      ct clone c1 c2: a range of its own, its seed's hostname c2
 #   rm         ct rm: the root, the YAML, the password and the range's
 #	       lines gone; rm -k keeps the root and its range, a second
@@ -208,7 +213,7 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" ct stop t1 > "$W/stop.out" 2>&1
 	res STOP "$?"
 	[ -e "$W/data/finished" ] && res FINISHED "yes"
-	[ -d "$CG/t1/ct" ] || res CTGONE "yes"
+	[ -e "$CG/t1" ] || res CTGONE "yes"
 	"$SWMTOOL" ct list > "$W/list2.out" 2>&1
 
 	"$SWMTOOL" ct start --temp t1 > "$W/temp.out" 2>&1
@@ -234,6 +239,25 @@ if [ "${2:-}" = inner ]; then
 	res DISABLE "$?"
 	[ -e /etc/sv/ct-t1/down ] && res DOWN "yes"
 	"$SWMTOOL" ct stop t1 > /dev/null 2>&1
+	[ -e "$CG/t1" ] || res T1CGEND "gone"
+
+	# An init that takes no TERM: the stop's wait runs out, runsv's
+	# kill takes the run alone, and the cgroup's kill ends pid 1.
+	cp "$CD/t1.yaml" "$W/t1.yaml"
+	cat >> "$CD/t1.yaml" <<-EOF
+	init:
+	  - /usr/bin/sh
+	  - -c
+	  - trap '' TERM; while :; do sleep 1; done
+	EOF
+	"$SWMTOOL" ct start t1 > "$W/kstart.out" 2>&1
+	_kp1=$(cat /run/ct/t1/pid 2>/dev/null)
+	"$SWMTOOL" ct stop t1 > "$W/kstop.out" 2>&1
+	res KSTOP "$?"
+	grep -qx "t1: down, killed" "$W/kstop.out" && res KSAID "yes"
+	[ -n "$_kp1" ] && ! kill -0 "$_kp1" 2>/dev/null && res KP1 "gone"
+	[ -e "$CG/t1" ] || res KCG "gone"
+	cp "$W/t1.yaml" "$CD/t1.yaml"
 
 	# create, its seed, clone, rm: an image, a size, a user with a key.
 	image_make "$CD/images/img-1" || res IMG "no"
@@ -253,12 +277,20 @@ if [ "${2:-}" = inner ]; then
 	res C1PASS "$(stat -c '%u %a %s' "$CD/c1.pass" 2>&1)"
 	res C1YAML "$(grep -c '^memory: 256M$\|^pids: 64$\|^net: none$' \
 	    "$CD/c1.yaml" 2>&1)"
+	# A link runsvdir saw dangling, a scan past: start takes it again.
+	ln -s /etc/sv/ct-c1 /var/service/ct-c1
+	sleep 6
 	"$SWMTOOL" ct start c1 > "$W/c1start.out" 2>&1
 	res C1START "$?"
+	_sv1=$(pgrep -fx "runsv ct-c1")
+	sleep 6
+	[ -n "$_sv1" ] && [ "$(pgrep -fx "runsv ct-c1")" = "$_sv1" ] &&
+	    res STALE "taken"
 	sleep 1
 	res SEEDED "$(cat "$CD/c1/var/seeded" 2>&1)"
 	res SEEDOWN "$(stat -c '%u' "$CD/c1/var/seeded" 2>&1)"
 	"$SWMTOOL" ct stop c1 > /dev/null 2>&1
+	[ -e "$CG/c1" ] || res STOPCG "gone"
 	"$SWMTOOL" ct clone c1 c2 > "$W/clone.out" 2>&1
 	res CLONE "$?"
 	res C2OWN "$(stat -c '%u' "$CD/c2" 2>&1)"
@@ -278,8 +310,12 @@ if [ "${2:-}" = inner ]; then
 	res RMKAGAIN "$?"
 	[ -d "$CD/c1" ] && grep -q "root already kept" "$W/rmk3.out" &&
 	    res RMKAGAINKEPT "yes"
+	# A cgroup a crashed finish left; the dir its start made.
+	mkdir -p "$CG/c1/ct" "$CG/c1/run" /run/ct/c1
+	[ -d "$CG/c1" ] && [ -d /run/ct/c1 ] && res RMRUNWAS "there"
 	"$SWMTOOL" ct rm c1 > "$W/rmk2.out" 2>&1
 	res RMK2 "$?"
+	[ -e "$CG/c1" ] || [ -e /run/ct/c1 ] || res RMRUN "gone"
 	# A cut create's: its own directory and range, rm takes both.
 	_cut=1074724864
 	mkdir -m 700 "$CD/.new.c3" && echo "$_cut" > "$CD/.new.c3/range"
@@ -293,13 +329,11 @@ if [ "${2:-}" = inner ]; then
 	    res CUTGONE "yes"
 	[ -e "$CD/c1" ] || grep -q "^ct:$_r1:" /etc/subuid /etc/subgid ||
 	    res RMKGONE "yes"
-	rmdir "$CG/c1/ct" "$CG/c1/run" "$CG/c1" 2>/dev/null
-	rmdir "$CG/t1/ct" "$CG/t1/run" "$CG/t1" 2>/dev/null
 	exit 0
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=24
+PLAN=25
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 # runbox's cgroup namespace, its cgroup2 the box's alone; the host's
@@ -308,7 +342,8 @@ if [ "$(readlink /proc/self/ns/cgroup)" = "$(readlink /proc/1/ns/cgroup)" ]; the
 	echo "test_ct_boot: not in runbox; run it by make check-root" >&2
 	exit 1
 fi
-for _p in unshare runsvdir runsv sv svlogd newuidmap newgidmap ldd script; do
+for _p in unshare runsvdir runsv sv svlogd newuidmap newgidmap ldd script \
+    pgrep; do
 	command -v "$_p" > /dev/null 2>&1 || skip "no $_p"
 done
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
@@ -414,11 +449,14 @@ else
 	cat "$W/stop.out" "$W/list2.out"
 	fail "stop: ${STOP:-?}"
 fi
-if [ "${FINISHED:-}" = yes ] && [ "${CTGONE:-}" = yes ]; then
-	pass "stop: runit's own, the service's finish run; ct/ removed"
+if [ "${FINISHED:-}" = yes ] && [ "${CTGONE:-}" = yes ] &&
+    [ "${T1CGEND:-}" = gone ]; then
+	pass "stop: runit's own, the service's finish run; its cgroup gone" \
+	    "after each stop"
 else
 	tail -20 "$W/runsvdir.log"
-	fail "stop: finish ${FINISHED:-not run}, ct/ ${CTGONE:-left}"
+	fail "stop: finish ${FINISHED:-not run}, cgroup ${CTGONE:-left}," \
+	    "at the end ${T1CGEND:-left}"
 fi
 # temp
 if [ "${TEMP:-}" = 0 ] && [ "${TEMPW:-}" = 0 ] &&
@@ -463,6 +501,15 @@ else
 	cat "$W/disable.out"
 	fail "disable: ${DISABLE:-?}"
 fi
+# kill
+if [ "${KSTOP:-}" = 0 ] && [ "${KSAID:-}" = yes ] && [ "${KP1:-}" = gone ] &&
+    [ "${KCG:-}" = gone ]; then
+	pass "kill: down, killed; pid 1 and the cgroup gone"
+else
+	cat "$W/kstart.out" "$W/kstop.out"
+	fail "kill: ${KSTOP:-?}, said ${KSAID:-no}, pid 1 ${KP1:-left}," \
+	    "cgroup ${KCG:-left}"
+fi
 # create
 _s=${C1OWN%% *}
 if [ "${CREATE:-}" = 0 ] && [ -n "$_s" ] && [ "$_s" != 0 ] &&
@@ -477,13 +524,16 @@ else
 	    "pass ${C1PASS:-?}, YAML ${C1YAML:-?}"
 fi
 # seed
-if [ "${C1START:-}" = 0 ] &&
+if [ "${C1START:-}" = 0 ] && [ "${STOPCG:-}" = gone ] &&
+    [ "${STALE:-}" = taken ] &&
     [ "${SEEDED:-}" = "c1ctuserssh-ed25519 AAAAtest ctuser@box" ] &&
     [ "${SEEDOWN:-}" = "$_s" ]; then
 	pass "seed: rc.local read it before runsvdir, as the range's root"
 else
 	cat "$W/c1start.out"
-	fail "seed: ${C1START:-?}, \"${SEEDED:-}\", owner ${SEEDOWN:-?}"
+	fail "seed: ${C1START:-?}, stale link ${STALE:-not taken}," \
+	    "stop's cgroup ${STOPCG:-left}," \
+	    "\"${SEEDED:-}\", owner ${SEEDOWN:-?}"
 fi
 # clone
 if [ "${CLONE:-}" = 0 ] && [ -n "${C2OWN:-}" ] &&
@@ -503,12 +553,14 @@ fi
 # rm -k, then rm of its root alone
 if [ "${RMK:-}" = 0 ] && [ "${RMKKEPT:-}" = yes ] &&
     [ "${RMKAGAIN:-}" = 1 ] && [ "${RMKAGAINKEPT:-}" = yes ] &&
-    [ "${RMK2:-}" = 0 ] && [ "${RMKGONE:-}" = yes ]; then
-	pass "rm -k: root and range kept, kept again refused; rm: both gone"
+    [ "${RMK2:-}" = 0 ] && [ "${RMKGONE:-}" = yes ] &&
+    [ "${RMRUNWAS:-}" = there ] && [ "${RMRUN:-}" = gone ]; then
+	pass "rm -k: root and range kept, kept again refused; rm: both, its" \
+	    "cgroup and /run/ct dir gone"
 else
 	cat "$W/rmk.out" "$W/rmk3.out" "$W/rmk2.out"
 	fail "rm -k: ${RMK:-?} ${RMKKEPT:-not kept}, rm: ${RMK2:-?}" \
-	    "${RMKGONE:-kept}"
+	    "${RMKGONE:-kept}, run ${RMRUNWAS:-not there} ${RMRUN:-left}"
 fi
 # a cut create
 if [ "${CUTTAKEN:-}" = 1 ] && grep -q "a cut create" "$W/cut1.out" &&

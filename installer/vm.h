@@ -259,6 +259,8 @@ int	vm_building(const char *name);
 int	vm_lock(void);
 /* dir's lock, dir/.lock, kind's create and clone's (vm_lock's).  fd, -1. */
 int	vm_dir_lock(const char *dir, const char *kind);
+/* vm_dir_lock's, with nb never waiting: -2 when another holds it. */
+int	vm_dir_lock_nb(const char *dir, const char *kind, int nb);
 
 /*
  * What a guest's first boot lets in, vm's and ct's (vm_image.c): the

@@ -290,9 +290,9 @@ t_service(void)
 	char			 sv[PATH_MAX], svc[PATH_MAX], run[PATH_MAX];
 	char			 b[1024];
 	struct sv_kind		 ct = { "ct", "/nonexistent", NULL, NULL,
-	    NULL, "/var/log", "/usr/local/bin/swmtool", 0, no_user };
+	    NULL, "/var/log", "/usr/local/bin/swmtool", 0, 1, no_user };
 	struct sv_kind		 vm = { "vm", "/nonexistent", NULL, NULL,
-	    NULL, "/var/log", "/usr/local/bin/swmtool", 1, no_user };
+	    NULL, "/var/log", "/usr/local/bin/swmtool", 1, 0, no_user };
 
 	(void)snprintf(sv, sizeof(sv), "%s/sv", W);
 	(void)snprintf(svc, sizeof(svc), "%s/service", W);
@@ -315,12 +315,17 @@ t_service(void)
 	tally_check(mode_of("sv/ct-web/control") == (mode_t)-1 &&
 	    mode_of("sv/ct-web/down") == (mode_t)-1,
 	    "service: no control/t (runsv's TERM is the stop), no down");
+	slurp("sv/ct-web/finish", b, sizeof(b));
+	tally_check(strcmp(b, "#!/bin/sh\n# scrotwmos: what its run left goes "
+	    "when it stops.\nexec /usr/local/bin/swmtool ct finish web\n") == 0 &&
+	    mode_of("sv/ct-web/finish") == 0755,
+	    "service: its finish cleans what the run left (%s)", b);
 	tally_check(sv_lay(&ct, "web", 1) == 0, "service: temp laid");
 	slurp("run/web.sv/run", b, sizeof(b));
 	tally_check(strstr(b, "ct run --temp web\n") != NULL,
 	    "service: temp's run --temp (%s)", b);
 	slurp("run/web.sv/finish", b, sizeof(b));
-	tally_check(strstr(b, "exec rm -f ") != NULL &&
+	tally_check(strstr(b, "swmtool ct finish web\nexec rm -f ") != NULL &&
 	    strstr(b, "/service/ct-web.temp\n") != NULL &&
 	    mode_of("run/web.sv/down") == 0644,
 	    "service: temp's finish removes its link; down (%s)", b);
@@ -328,6 +333,8 @@ t_service(void)
 	slurp("sv/vm-t1/control/t", b, sizeof(b));
 	tally_check(strstr(b, "exec /usr/local/bin/swmtool vm term t1\n") !=
 	    NULL, "service: a VM's control/t, its power button (%s)", b);
+	tally_check(mode_of("sv/vm-t1/finish") == (mode_t)-1,
+	    "service: a VM's no finish");
 }
 
 /*
@@ -652,7 +659,7 @@ main(int argc, char **argv)
 
 	if (argc == 3 && strcmp(argv[1], "shift") == 0)
 		return (shift_inner(argv[2]));
-	tally_plan(76);
+	tally_plan(78);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
