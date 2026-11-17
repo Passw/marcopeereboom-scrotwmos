@@ -25,7 +25,7 @@
 #include "bin/swm-wl/wl_gate.h"
 #include "regress/tally.h"
 
-#define NACTS	7
+#define NACTS	9
 
 int
 main(void)
@@ -42,6 +42,8 @@ main(void)
 		{ "F11's place made", HELPER_TM_PLACE, true },
 		{ "F11's m, a point mounted", HELPER_TM_OPEN, false },
 		{ "F11's u, a point unmounted", HELPER_TM_CLOSE, false },
+		{ "F11's n, a point taken now", HELPER_TM_TAKE, false },
+		{ "F11's c, points deleted now", HELPER_TM_CONSOLIDATE, true },
 	};
 	static const char *const	keyname[] = { "a program's key",
 					    "a keyboard plugged in after boot's key",

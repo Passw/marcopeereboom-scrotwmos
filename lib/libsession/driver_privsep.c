@@ -1115,6 +1115,9 @@ tm_status_check(void *out, uint32_t arg, char *err, size_t errlen)
 	    HELPER_PLACE_ABSENT || s->make > HELPER_TM_MAKE_REFUSED ||
 	    s->ndisks > HELPER_TM_DISKS || s->open > HELPER_TM_OPEN_REFUSED ||
 	    s->look > HELPER_TM_OPEN_REFUSED ||
+	    s->now > HELPER_TM_MAKE_REFUSED || (s->now != 0 &&
+	    s->now_mode != HELPER_TM_TAKE &&
+	    s->now_mode != HELPER_TM_CONSOLIDATE) ||
 	    s->nversions > HELPER_TM_POINTS || s->look_done > s->look_of)
 		goto bad;
 	s->place.last[sizeof(s->place.last) - 1] = '\0';

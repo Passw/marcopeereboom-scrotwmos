@@ -275,9 +275,10 @@ main(void)
 	struct helper_disk_place	p;
 	struct tt			*t;
 	const char			*why;
+	int				 n;
 	char				 pass[8] = "";
 
-	tally_plan(58);
+	tally_plan(60);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	fh_store = store;
 	if (mkdtemp(store) == NULL || (t = tt_new(&fh, 1)) == NULL) {
@@ -347,6 +348,20 @@ main(void)
 	    &why) == -1 &&
 	    strcmp(why, "this session has no home image: no points") == 0,
 	    "a session with no home: refused");
+
+	/* F11's n and c: refused with points off; nothing to thin, said. */
+	tally_check(tt_set(t, "b", 0, HELPER_TM_TAKE, 0, 0, 0, "", pass,
+	    &why) == -1 && strcmp(why, "points are off: o turns them on") ==
+	    0, "b's n, points off: refused");
+	tt_status(t, "a", 0, &s);
+	n = (int)s.npoints;
+	tally_check(n > 0 && tt_set(t, "a", 0, HELPER_TM_CONSOLIDATE, 0, 0, 0,
+	    "", pass, &why) == 0 && (tt_status(t, "a", 0, &s),
+	    s.now == HELPER_TM_MAKE_DONE &&
+	    s.now_mode == HELPER_TM_CONSOLIDATE && s.now_count == 0 &&
+	    (int)s.npoints == n) && dir_count("a", NULL) == n,
+	    "a's c, its points this day's: nothing to delete, done at once, "
+	    "every one kept");
 
 	/* An open: refused before any child, each why said. */
 	tally_check(tt_set(t, "a", 0, HELPER_TM_OPEN, 0, 0, 1, "", pass,

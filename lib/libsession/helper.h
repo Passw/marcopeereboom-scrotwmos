@@ -55,7 +55,9 @@
 
 #define HELPER_VERSION		63	/* v63: TM_STATUS's mounted and
 					 * bytes for each point, no open
-					 * hour; TM_SET's CLOSE an hour;
+					 * hour, the last n's or c's end;
+					 * TM_SET's CLOSE an hour, TAKE,
+					 * CONSOLIDATE;
 					 * v62: TM_SET's OFF and DELETE
 					 * and GPU_APPROVE carry the
 					 * screen's password;
@@ -709,12 +711,15 @@ _Static_assert(sizeof(struct helper_screen_scene) ==
  * them, 0 none.  Then the last mount or unmount (TM_SET's OPEN, CLOSE):
  * under way, done or refused, with its words; and for each of hours,
  * whether its point is mounted in the session and the bytes its file
- * takes on disk.  Then a look for a path's versions (TM_SET's LOOK): its state,
- * the points looked at of how many, its words when refused, and when
- * done the versions, newest first: each point where the path changed,
- * its hour, its kind there (HELPER_TM_KIND_*, 0 not there), its size,
- * what came of it from the version before it (HELPER_TM_WHAT_*), and
- * for a directory the names added, gone and changed in it.
+ * takes on disk.  Then the last n or c (TM_SET's TAKE, CONSOLIDATE):
+ * which, under way, done or refused; a take's end (POINTS_* + 1) and its
+ * time (taken, or the newest point it matched); a consolidate's count of
+ * points deleted.  Then a look for a path's versions (TM_SET's LOOK):
+ * its state, the points looked at of how many, its words when refused,
+ * and when done the versions, newest first: each point where the path
+ * changed, its hour, its kind there (HELPER_TM_KIND_*, 0 not there), its
+ * size, what came of it from the version before it (HELPER_TM_WHAT_*),
+ * and for a directory the names added, gone and changed in it.
  */
 #define HELPER_TM_SRC_CONF	0	/* dom0.conf's points line */
 #define HELPER_TM_SRC_F11	1	/* set in F11 */
@@ -776,6 +781,11 @@ struct helper_tm_status {
 	char				open_why[96];
 	uint8_t				mounted[HELPER_TM_POINTS];
 	uint64_t			bytes[HELPER_TM_POINTS];
+	uint32_t			now;	/* HELPER_TM_MAKE_* */
+	uint32_t			now_mode; /* TAKE, CONSOLIDATE */
+	uint32_t			now_code; /* a take's POINTS_* + 1 */
+	uint32_t			now_count; /* deleted */
+	int64_t				now_time;
 	uint32_t			share_there; /* the world has a share */
 	uint32_t			vm;	/* a VM's disk: no open, no look */
 	uint32_t			newest_qz; /* its newest's POINTS_QZ_* */
@@ -790,7 +800,8 @@ _Static_assert(sizeof(struct helper_tm_version) == 40,
     "helper_tm_version is packed");
 _Static_assert(sizeof(struct helper_tm_status) ==
     48 + 8 * HELPER_TM_FREES + 40 + 8 + 8 * HELPER_TM_POINTS + 8 + 160 +
-    32 * HELPER_TM_DISKS + 8 + 8 + 96 + 9 * HELPER_TM_POINTS + 8 + 8 + 16 +
+    32 * HELPER_TM_DISKS + 8 + 8 + 96 + 9 * HELPER_TM_POINTS + 24 + 8 + 8 +
+    16 +
     96 + 40 * HELPER_TM_POINTS, "helper_tm_status is packed");
 
 /*
@@ -798,7 +809,8 @@ _Static_assert(sizeof(struct helper_tm_status) ==
  * deleted (count the points the question showed: the delete only while
  * that is still the count), a USB disk made its place (dev its device
  * number), its point of hour mounted in it at /points/<hour> (the
- * share's at /points/share/<hour>), that one unmounted, or a look for
+ * share's at /points/share/<hour>), that one unmounted, a point taken
+ * now (TAKE) or the points thinned now (CONSOLIDATE), or a look for
  * path's versions (relative, beneath the point as TM_LIST's;
  * NUL-terminated, every byte after it zero), its end in TM_STATUS.
  * Off, a delete and a place carry the screen's password
@@ -815,6 +827,8 @@ _Static_assert(sizeof(struct helper_tm_status) ==
 #define HELPER_TM_OPEN		5	/* m: hour's point mounted */
 #define HELPER_TM_CLOSE		6	/* u: hour's point unmounted */
 #define HELPER_TM_LOOK		7	/* path's versions, every point */
+#define HELPER_TM_TAKE		8	/* n: a point now */
+#define HELPER_TM_CONSOLIDATE	9	/* c: the thinning now */
 /* The modes that carry the screen's password. */
 #define HELPER_TM_ASKS(m)	((m) == HELPER_TM_OFF || \
 				 (m) == HELPER_TM_DELETE || \

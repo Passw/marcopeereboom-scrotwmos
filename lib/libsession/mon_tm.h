@@ -41,13 +41,20 @@
  * The hour's points job from the home's points f[0..n) (newest first,
  * points_find's) at now; thin 0 (tm_clock's): nothing thinned; newest
  * the index tm_points_newest gave (-1 none), "unchanged" compared with.
- * take: newest and the thinning as if this hour's is taken (it is kept,
- * alone in its band); TM_PT_EXISTS when an earlier boot took this hour's.
- * take 0 (points off in F11): no point, the kept ones thinned, TM_PT_NONE
- * when none goes.  room (points_room's) not OK: no point, the thinning
- * as take 0 (thinning is what keeps the store off 1%), TM_PT_LOW.  j's
- * newest, thin and nthin set; its fds, dm and name are the caller's.
+ * take TM_TAKE_HOUR: newest and the thinning as if this hour's is taken
+ * (it is kept, alone in its band); this hour's there already (an
+ * earlier boot's, or F11's n): the thinning alone, TM_PT_THIN, or
+ * TM_PT_EXISTS when none goes.  TM_TAKE_NOW (F11's n): a point and no
+ * thinning, this hour's there replaced (j's replace).  TM_TAKE_OFF
+ * (points off in F11, or F11's c): no point, the kept ones thinned,
+ * TM_PT_NONE when none goes.  room (points_room's) not OK: no point, the
+ * thinning as TM_TAKE_OFF (thinning is what keeps the store off 1%),
+ * TM_PT_LOW.  j's newest, thin and nthin set; its fds, dm and name are
+ * the caller's.
  */
+#define TM_TAKE_OFF	0
+#define TM_TAKE_HOUR	1
+#define TM_TAKE_NOW	2
 #define TM_PT_TAKE	0
 #define TM_PT_EXISTS	1
 #define TM_PT_THIN	2

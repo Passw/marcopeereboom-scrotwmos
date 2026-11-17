@@ -80,6 +80,11 @@ struct tt_switch {
 	char		make_why[160];
 	uint64_t	anchor_bytes;	/* the hour's look's: its own */
 	time_t		anchor_hour;	/* the anchor's last look */
+	uint32_t	now;		/* HELPER_TM_MAKE_*: F11's n or c */
+	uint32_t	now_mode;	/* HELPER_TM_TAKE, _CONSOLIDATE */
+	uint32_t	now_code;	/* a take's POINTS_* + 1 */
+	uint32_t	now_count;	/* a consolidate's, deleted */
+	time_t		now_time;	/* taken, or the newest it matched */
 };
 
 /*
@@ -270,6 +275,7 @@ struct tt_point {
 	int		have_held;
 	char		unresumed[DMCRYPT_NAME_MAX]; /* a home a resume left suspended */
 	int		dfd;		/* its home's directory, a dup; -1 */
+	int		asked;		/* F11's n or c: its end the home's */
 };
 
 /*
@@ -378,6 +384,15 @@ static int
 tt_quitting(const struct tt *t)
 {
 	return (t->host.quitting(t->host.arg));
+}
+
+/* The hour now, a point's: the top of it. */
+static time_t
+tt_hour(void)
+{
+	time_t	now = time(NULL);
+
+	return (now - now % 3600);
 }
 
 static time_t
@@ -872,13 +887,39 @@ monitor_points_gate(struct tt *t, struct tt_home *ms, long n, int take,
 }
 
 /*
- * A point of ms's home for the hour: none when one is there, or the store
- * is under 5% free (its thinning still runs); else the child, with the
- * thinning's list.  take 0 (points off in F11): no point, the kept ones
- * thinned as the keep set says, the child only when one goes.
+ * F11's n or c begun on ms, its job j planned: what TM_STATUS says
+ * until its end.  A take's time is its newest point's, made (its
+ * file's modify time), so an n with no change says when that was; a
+ * consolidate's count, the points it deletes.  Done at once when no
+ * child runs.
  */
 static void
-monitor_points_take(struct tt *t, struct tt_home *ms, time_t hour, int take)
+tt_now_begin(struct tt_home *ms, int sfd, int take, const struct points_job *j)
+{
+	struct stat	st;
+
+	ms->tm.now_mode = take == TM_TAKE_NOW ? HELPER_TM_TAKE :
+	    HELPER_TM_CONSOLIDATE;
+	ms->tm.now_code = 0;
+	ms->tm.now_count = (uint32_t)j->nthin;
+	ms->tm.now_time = j->newest[0] != '\0' && fstatat(sfd, j->newest, &st,
+	    AT_SYMLINK_NOFOLLOW) == 0 ? st.st_mtime : 0;
+	ms->tm.now = HELPER_TM_MAKE_DONE;
+}
+
+/*
+ * A point of ms's home for the hour (take TM_TAKE_HOUR): none when one is
+ * there, or the store is under 5% free (the thinning still runs); else
+ * the child, with the thinning's list.  TM_TAKE_NOW, F11's n: a point,
+ * this hour's replaced, none under 5% free, nothing thinned.
+ * TM_TAKE_OFF (points off in F11, or F11's c): no point, the kept ones
+ * thinned as the keep set says, the child only when one goes.  asked
+ * (F11's n or c): its end the home's now for TM_STATUS (tt_now_begin),
+ * a refusal its why, the clock's too.  NULL, or why not.
+ */
+static const char *
+monitor_points_take(struct tt *t, struct tt_home *ms, time_t hour, int take,
+    int asked)
 {
 	struct points_job	*j = &t->point_job;
 	struct points_found	*f = t->point_found;
@@ -889,18 +930,22 @@ monitor_points_take(struct tt *t, struct tt_home *ms, time_t hour, int take)
 	long			 n;
 
 	if (fstatvfs(ms->dfd, &sv) != 0)
-		return;
+		return ("the disk's free space is not read");
 	if ((sfd = tt_home_fd(ms)) < 0)
-		return;
+		return ("the points' directory does not open");
 	if ((n = points_list(sfd, points_top(time(NULL)), f,
 	    POINTS_MAX)) < 0 || points_hour(hour, h) != 0) {
 		warnx("monitor: points: the points not listed");
 		(void)close(sfd);
-		return;
+		return ("the points are not listed");
 	}
-	if (monitor_points_gate(t, ms, n, take, &ck) != 0) {
+	if (monitor_points_gate(t, ms, n, take != TM_TAKE_OFF, &ck) != 0) {
 		(void)close(sfd);
-		return;
+		return ("the clock is behind the newest point");
+	}
+	if (asked && !ck.thin && take == TM_TAKE_OFF) {
+		(void)close(sfd);
+		return ("the clock is not trusted: nothing deleted");
 	}
 	memset(j, 0, sizeof(*j));
 	j->img_fd = j->dev_fd = -1;
@@ -914,23 +959,36 @@ monitor_points_take(struct tt *t, struct tt_home *ms, time_t hour, int take)
 	if (plan == TM_PT_LOW)
 		warnx("monitor: points: the store is under %d%% free: "
 		    "no point", POINTS_LOW_PCT);
+	if (asked && plan == TM_PT_LOW && take == TM_TAKE_NOW) {
+		(void)close(sfd);
+		return ("the disk is nearly full: no point");
+	}
+	if (asked)
+		tt_now_begin(ms, sfd, take, j);
 	if (plan == TM_PT_EXISTS || plan == TM_PT_NONE || ((plan ==
 	    TM_PT_LOW || plan == TM_PT_THIN) && j->nthin == 0)) {
 		(void)close(sfd);
-		return;
+		return (NULL);
 	}
 	if (plan == TM_PT_THIN || plan == TM_PT_LOW) {
 		monitor_points_start(t, ms, -1, "", "");
-		return;
+	} else {
+		j->img_fd = ms->dc.img_fd;
+		/* Its file system synced before the compare (mon_points.h). */
+		j->dev_fd = open(ms->dc.node, O_RDONLY | O_CLOEXEC);
+		/* A VM whose PID 1 said hello: quiesced around the clone. */
+		j->qz_fd = ms->vm && ms->qz_hello ? ms->qz_fd : -1;
+		(void)strlcpy(j->dm, ms->dc.name, sizeof(j->dm));
+		(void)strlcpy(j->name, h, sizeof(j->name));
+		monitor_points_start(t, ms, (int)(ms - t->homes), j->dm,
+		    j->name);
 	}
-	j->img_fd = ms->dc.img_fd;
-	/* Its file system synced before the compare (mon_points.h). */
-	j->dev_fd = open(ms->dc.node, O_RDONLY | O_CLOEXEC);
-	/* A VM whose PID 1 said hello: quiesced around the clone. */
-	j->qz_fd = ms->vm && ms->qz_hello ? ms->qz_fd : -1;
-	(void)strlcpy(j->dm, ms->dc.name, sizeof(j->dm));
-	(void)strlcpy(j->name, h, sizeof(j->name));
-	monitor_points_start(t, ms, (int)(ms - t->homes), j->dm, j->name);
+	t->point.asked = asked && t->point.pid != -1;
+	if (!asked)
+		return (NULL);
+	ms->tm.now = t->point.pid != -1 ? HELPER_TM_MAKE_RUNNING :
+	    HELPER_TM_MAKE_REFUSED;
+	return (t->point.pid != -1 ? NULL : "the point did not start");
 }
 
 /*
@@ -1040,6 +1098,14 @@ monitor_points_finish(struct tt *t)
 	if (h != NULL)
 		h->tm.last = code >= POINTS_TAKEN && code <= POINTS_FAILED &&
 		    !t->point.killed ? (uint32_t)code + 1 : POINTS_FAILED + 1;
+	/* F11's n or c: its end, a take's time. */
+	if (h != NULL && t->point.asked) {
+		h->tm.now = HELPER_TM_MAKE_DONE;
+		h->tm.now_code = h->tm.last;
+		if (code == POINTS_TAKEN && !t->point.killed)
+			h->tm.now_time = time(NULL);
+	}
+	t->point.asked = 0;
 	t->point.pid = -1;
 	t->point.slot = -1;
 	t->point.dm[0] = t->point.name[0] = '\0';
@@ -1204,6 +1270,27 @@ tt_mapped(const char *node)
 	return (access(node, F_OK) == 0);
 }
 
+/*
+ * A point may be taken now (the tick's, and F11's n and c): the store
+ * at its one time, the box not going down, no mount child running.
+ */
+static int
+tt_points_may(const struct tt *t)
+{
+	return (tt_store_timed(t) && !tt_quitting(t) && t->opener.pid == -1);
+}
+
+/*
+ * ms's point due (tm_point_due): mapped, not tried at the hour tried, its
+ * file system mounted (a VM's disk mapped alone).
+ */
+static int
+tt_point_due(const struct tt_home *ms, time_t tried, time_t hour)
+{
+	return (tm_point_due(ms->active, tried, hour, ms->vm ? tt_mapped :
+	    dmcrypt_mounted, ms->dc.node));
+}
+
 static int
 monitor_points_home(struct tt *t, struct tt_home *ms, time_t hour)
 {
@@ -1224,11 +1311,11 @@ monitor_points_home(struct tt *t, struct tt_home *ms, time_t hour)
 		return (1);
 	}
 	/* A VM's disk is mapped, never mounted in dom0: due while mapped. */
-	if (t->points_noreflink || !tm_point_due(ms->active, ms->pt_hour, hour,
-	    ms->vm ? tt_mapped : dmcrypt_mounted, ms->dc.node))
+	if (t->points_noreflink || !tt_point_due(ms, ms->pt_hour, hour))
 		return (0);
 	ms->pt_hour = hour;
-	monitor_points_take(t, ms, hour, monitor_points_on(t, ms));
+	(void)monitor_points_take(t, ms, hour, monitor_points_on(t, ms) ?
+	    TM_TAKE_HOUR : TM_TAKE_OFF, 0);
 	return (t->point.pid != -1);
 }
 
@@ -1270,18 +1357,17 @@ static void
 monitor_points_tick(struct tt *t)
 {
 	uint64_t	now = tt_now_ms(t);
-	time_t		sec, hour;
+	time_t		hour;
 	size_t		i;
 
 	tt_qz_hello(t);
 	if (monitor_points_child(t, now))
 		return;
-	if (!tt_store_timed(t) || tt_quitting(t) || t->opener.pid != -1)
+	if (!tt_points_may(t))
 		return;
 	if (monitor_points_room(t, now))
 		return;
-	sec = time(NULL);
-	hour = sec - sec % 3600;
+	hour = tt_hour();
 	for (i = 0; i < TT_IMAGES; i++)
 		if (t->homes[i].active &&
 		    monitor_points_home(t, &t->homes[i], hour))
@@ -1842,10 +1928,8 @@ tt_root_turn(struct tt *t, const struct tt_home *rt)
 static int
 tt_point_awaited(const struct tt *t, const struct tt_home *h)
 {
-	time_t	now = time(NULL);
-
 	return (monitor_points_on(t, h) && !t->points_noreflink &&
-	    h->pt_hour != now - now % 3600 &&
+	    h->pt_hour != tt_hour() &&
 	    tt_now_ms(t) - h->added_ms < MONITOR_POINT_WAIT_MS);
 }
 
@@ -2592,6 +2676,11 @@ tt_status(struct tt *t, const char *session, int share,
 		o->npoints = ms->tm.npoints > 0 ?
 		    (uint32_t)ms->tm.npoints : 0;
 		o->make = ms->tm.make;
+		o->now = ms->tm.now;
+		o->now_mode = ms->tm.now_mode;
+		o->now_code = ms->tm.now_code;
+		o->now_count = ms->tm.now_count;
+		o->now_time = (int64_t)ms->tm.now_time;
 		o->anchor_bytes = ms->tm.anchor_bytes;
 		memcpy(o->make_why, ms->tm.make_why,
 		    sizeof(o->make_why));
@@ -3968,6 +4057,27 @@ tt_set(struct tt *t, const char *session, int share, uint32_t mode,
 		*why = monitor_tm_place(t, h, (dev_t)dev, pass);
 	else if (mode == HELPER_TM_OPEN || mode == HELPER_TM_CLOSE)
 		*why = monitor_open_start(t, h, img, mode, hour);
+	else if ((mode == HELPER_TM_TAKE || mode == HELPER_TM_CONSOLIDATE) &&
+	    tt_quitting(t))
+		*why = "the box is going down";
+	else if ((mode == HELPER_TM_TAKE || mode == HELPER_TM_CONSOLIDATE) &&
+	    !tt_points_may(t))
+		*why = "busy: a point or a copy is running; try again in a "
+		    "minute";
+	else if (mode == HELPER_TM_TAKE && !monitor_points_on(t, h))
+		*why = "points are off: o turns them on";
+	else if (mode == HELPER_TM_TAKE && t->points_noreflink)
+		*why = "points are not possible on this disk";
+	/* The tick's rule: the home's log replayed, its file system up. */
+	else if (mode == HELPER_TM_TAKE && !tt_point_due(h, 0, tt_hour()))
+		*why = h->vm ? "the VM's disk is not up yet" :
+		    "the home is not mounted yet";
+	/* Replaced, it would no longer be the point the session reads. */
+	else if (mode == HELPER_TM_TAKE && tt_open_at(h, 0, tt_hour()) >= 0)
+		*why = "this hour's point is mounted: u unmounts it first";
+	else if (mode == HELPER_TM_TAKE || mode == HELPER_TM_CONSOLIDATE)
+		*why = monitor_points_take(t, h, tt_hour(),
+		    mode == HELPER_TM_TAKE ? TM_TAKE_NOW : TM_TAKE_OFF, 1);
 	else if (mode == HELPER_TM_LOOK)
 		*why = monitor_look_start(t, h, img, path);
 	explicit_bzero(pass, strlen(pass));

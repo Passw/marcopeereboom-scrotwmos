@@ -62,34 +62,48 @@ tm_points_plan(const struct points_found *f, long n, time_t hour,
     struct points_job *j)
 {
 	time_t	t[POINTS_MAX + 1];
-	int	keep[POINTS_MAX + 1], low = take && room != POINTS_ROOM_OK;
+	int	keep[POINTS_MAX + 1], low, there = 0;
 	long	i;
 
 	j->newest[0] = '\0';
 	j->nthin = 0;
+	j->replace = 0;
 	if (n < 0 || n > POINTS_MAX)
 		return (TM_PT_NONE);
+	low = take != TM_TAKE_OFF && room != POINTS_ROOM_OK;
 	if (low)
-		take = 0;
-	for (i = 0; i < n && take; i++)
-		if (f[i].hour == hour)
-			return (TM_PT_EXISTS);	/* an earlier boot's */
+		take = TM_TAKE_OFF;
+	for (i = 0; i < n; i++)
+		there |= f[i].hour == hour;
+	/* This hour's there, an earlier boot's or F11's n: thinned alone. */
+	if (there && take == TM_TAKE_HOUR)
+		take = TM_TAKE_OFF;
+	j->replace = there && take == TM_TAKE_NOW;
+	/* F11's n takes a point and deletes none: c is the thinning. */
+	if (take == TM_TAKE_NOW) {
+		if (newest >= 0 && newest < n)
+			memcpy(j->newest, f[newest].name, sizeof(j->newest));
+		return (TM_PT_TAKE);
+	}
 	for (i = 0; i < n; i++)
 		t[i] = f[i].hour;
-	if (take)
+	if (take == TM_TAKE_HOUR)
 		t[n] = hour;
-	(void)points_keep(t, (size_t)n + (take ? 1 : 0), now, keep);
+	(void)points_keep(t, (size_t)n + (take == TM_TAKE_HOUR ? 1 : 0), now,
+	    keep);
 	for (i = 0; i < n && thin; i++)
 		if (!keep[i])
 			memcpy(j->thin[j->nthin++], f[i].name,
 			    POINTS_NAME_LEN + 1);
-	if (take) {
+	if (take == TM_TAKE_HOUR) {
 		if (newest >= 0 && newest < n)
 			memcpy(j->newest, f[newest].name, sizeof(j->newest));
 		return (TM_PT_TAKE);
 	}
 	if (low)
 		return (TM_PT_LOW);
+	if (there && j->nthin == 0)
+		return (TM_PT_EXISTS);
 	return (j->nthin > 0 ? TM_PT_THIN : TM_PT_NONE);
 }
 

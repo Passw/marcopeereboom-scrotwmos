@@ -52,15 +52,16 @@ panel_may_act(enum key_trust key, enum key_trust need, bool opened_real,
 
 /*
  * What F11's act needs (doc/design-timemachine.md, decision 14): "on",
- * and a point mounted in the session or unmounted, a real keyboard; off,
- * Delete and a place lose history or write to a disk, so a keyboard
- * plugged in after boot cannot do them.
+ * a point mounted in the session or unmounted, and a point taken now, a
+ * real keyboard; off, Delete, a consolidate and a place lose history or
+ * write to a disk, so a keyboard plugged in after boot cannot do them.
  */
 static inline enum key_trust
 f11_act_needs(uint32_t mode)
 {
 	return (mode == HELPER_TM_ON || mode == HELPER_TM_OPEN ||
-	    mode == HELPER_TM_CLOSE ? KEY_REAL : KEY_KEPT);
+	    mode == HELPER_TM_CLOSE || mode == HELPER_TM_TAKE ? KEY_REAL :
+	    KEY_KEPT);
 }
 
 #endif /* SWM_WL_GATE_H */

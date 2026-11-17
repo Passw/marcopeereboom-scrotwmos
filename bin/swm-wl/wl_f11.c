@@ -290,7 +290,7 @@ f11_reset(struct f11 *f)
 	f->share = false;
 	f->sel = f->top = 0;
 	f->ask = 0;
-	f->mount = f->mounting = 0;
+	f->mount = f->mounting = f->now = f->nowing = 0;
 	f->msg[0] = '\0';
 	ans_pass_clear(&f->pw);
 }
@@ -315,6 +315,37 @@ f11_point_at(const struct f11 *f)
 		if (f->st.hours[i] == (int64_t)f->hour)
 			return ((int)i);
 	return (-1);
+}
+
+/*
+ * The end of an n or a c into the answer line: the point taken and when,
+ * no change since the newest, or how many points went.
+ */
+static void
+f11_now_said(struct f11 *f)
+{
+	const struct helper_tm_status	*s = &f->st;
+	char				 c[32];
+
+	if (s->now_mode == HELPER_TM_CONSOLIDATE && s->now_code != 0 &&
+	    s->now_code != POINTS_THINNED + 1)
+		(void)snprintf(f->msg, sizeof(f->msg), "The thinning failed");
+	else if (s->now_mode == HELPER_TM_CONSOLIDATE && s->now_count == 0)
+		(void)snprintf(f->msg, sizeof(f->msg), "Nothing to delete");
+	else if (s->now_mode == HELPER_TM_CONSOLIDATE)
+		(void)snprintf(f->msg, sizeof(f->msg), "%u point%s deleted",
+		    s->now_count, s->now_count == 1 ? "" : "s");
+	else if (s->now_code == POINTS_TAKEN + 1)
+		(void)snprintf(f->msg, sizeof(f->msg), "Point taken %s",
+		    f11_clock(c, sizeof(c), (time_t)s->now_time, true));
+	else if (s->now_code == POINTS_UNCHANGED + 1)
+		(void)snprintf(f->msg, sizeof(f->msg), "No change since %s",
+		    f11_clock(c, sizeof(c), (time_t)s->now_time, true));
+	else if (s->now_code == POINTS_NOREFLINK + 1)
+		(void)snprintf(f->msg, sizeof(f->msg), "Points are not "
+		    "possible on this disk");
+	else
+		(void)snprintf(f->msg, sizeof(f->msg), "The point failed");
 }
 
 /*
@@ -345,6 +376,12 @@ f11_sampled(struct f11 *f)
 			(void)snprintf(f->msg, sizeof(f->msg), "%s",
 			    f->st.open_why);
 		f->mounting = 0;
+	}
+	/* An n or a c asked has ended: its words, once. */
+	if (f->nowing != 0 && f->ok && f->st.now != HELPER_TM_MAKE_RUNNING) {
+		if (f->st.now == HELPER_TM_MAKE_DONE)
+			f11_now_said(f);
+		f->nowing = 0;
 	}
 	/* The point the details are of, thinned or deleted: the list. */
 	if (f->level == F11_POINT && f->ok && f11_point_at(f) < 0) {
@@ -389,19 +426,45 @@ f11_any_mounted(const struct helper_tm_status *s)
 }
 
 /*
+ * A mount, an unmount, an n or a c is asked or runs: the monitor takes
+ * one at a time, and its end is the answer line's, so no other is asked
+ * and the view stays.
+ */
+static bool
+f11_busy(const struct f11 *f)
+{
+	return (f->mount != 0 || f->mounting != 0 || f->now != 0 ||
+	    f->nowing != 0 || f->st.open == HELPER_TM_OPEN_RUNNING ||
+	    f->st.now == HELPER_TM_MAKE_RUNNING);
+}
+
+/*
  * The mode m or u asks for the point now, HELPER_TM_OPEN or _CLOSE: 0
- * for a VM's disk, no point, or while a mount or an unmount is asked or
- * runs (the monitor takes one at a time).
+ * for a VM's disk, no point, or while busy (f11_busy).
  */
 static uint32_t
 f11_mount_mode(const struct f11 *f)
 {
 	int	k = f11_target(f);
 
-	if (k < 0 || f->st.vm || f->mount != 0 || f->mounting != 0 ||
-	    f->st.open == HELPER_TM_OPEN_RUNNING)
+	if (k < 0 || f->st.vm || f11_busy(f))
 		return (0);
 	return (f->st.mounted[k] ? HELPER_TM_CLOSE : HELPER_TM_OPEN);
+}
+
+/*
+ * n and c, when they work now: at the top level of the home's points,
+ * not busy (f11_busy); n with points on, c with points to thin.
+ */
+static bool
+f11_now_ok(const struct f11 *f, uint32_t mode)
+{
+	const struct helper_tm_status	*s = &f->st;
+
+	if (f->level != F11_TOP || f->share || f11_busy(f))
+		return (false);
+	return (mode == HELPER_TM_TAKE ? s->on &&
+	    s->last != POINTS_NOREFLINK + 1 : s->npoints > 0);
 }
 
 /* That mode's key on the keys line, "" none. */
@@ -442,9 +505,11 @@ f11_keys(const struct f11 *f, char *raw, size_t len)
 		    "Up/Down select    Enter make this disk the backup place    " :
 		    "");
 	else
-		(void)snprintf(raw, len, "%s%sEsc close", s->npoints > 0 ?
+		(void)snprintf(raw, len, "%s%s%s%sEsc close", s->npoints > 0 ?
 		    "Up/Down select    Enter details    " : "",
-		    f11_mount_key(f));
+		    f11_mount_key(f), f11_now_ok(f, HELPER_TM_TAKE) ?
+		    "n take point    " : "", f11_now_ok(f,
+		    HELPER_TM_CONSOLIDATE) ? "c consolidate    " : "");
 }
 
 /* The settings' keys, at the top level alone: the home's, or s back. */
@@ -456,13 +521,14 @@ f11_setkeys(const struct f11 *f, char *raw, size_t len)
 	if (f->ask != 0 || !f11_live(f) || f->level != F11_TOP)
 		return;
 	if (f->share)
-		(void)snprintf(raw, len, "  s my home");
+		(void)snprintf(raw, len, "%s", f11_busy(f) ? "" :
+		    "  s my home");
 	else
 		(void)snprintf(raw, len, "  o turn %s    %s%s%s",
 		    s->on ? "off" : "on", s->npoints > 0 &&
 		    !f11_any_mounted(s) ? "d delete every point    " : "",
 		    s->place.kind == 0 ? "p make a backup place    " : "",
-		    s->share_there ? "s the share" : "");
+		    s->share_there && !f11_busy(f) ? "s the share" : "");
 }
 
 /* Line 1: the session, and where in it F11 is. */
@@ -599,6 +665,9 @@ f11_idle(const struct f11 *f)
 	if (s->open == HELPER_TM_OPEN_RUNNING)
 		return (f->mounting == HELPER_TM_CLOSE ?
 		    "Unmounting the point." : "Mounting the point.");
+	if (s->now == HELPER_TM_MAKE_RUNNING)
+		return (s->now_mode == HELPER_TM_TAKE ? "Taking a point." :
+		    "Deleting points.");
 	if (s->last == POINTS_FAILED + 1)
 		return ("The last point failed. The next hour tries again.");
 	if (f->share && s->place.kind == 0)
@@ -992,6 +1061,15 @@ f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
 	}
 	if (f->level == F11_POINT)
 		return (F11_NONE);
+	/* n, c: a point now, or the thinning now, no question. */
+	mode = sym == XKB_KEY_n ? HELPER_TM_TAKE : sym == XKB_KEY_c ?
+	    HELPER_TM_CONSOLIDATE : 0;
+	if (mode != 0 && f11_now_ok(f, mode)) {
+		if (!may(f, mode, arg))
+			return (F11_DRAW);
+		f->now = mode;
+		return (F11_NOW);
+	}
 	/* Enter: the point's details, nothing asked of the monitor. */
 	if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) &&
 	    f->sel < (int)s->npoints) {
@@ -1000,7 +1078,7 @@ f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
 		return (F11_DRAW);
 	}
 	/* s: the world's share's points, or back to the home's. */
-	if (sym == XKB_KEY_s && (f->share || s->share_there)) {
+	if (sym == XKB_KEY_s && (f->share || s->share_there) && !f11_busy(f)) {
 		f->share = !f->share;
 		f->sel = f->top = 0;
 		f->msg[0] = '\0';
@@ -1050,7 +1128,7 @@ f11_back(struct f11 *f)
 	return (false);
 }
 
-/* The monitor's answer to F11_SET, F11_MAKE or F11_MOUNT. */
+/* The monitor's answer to F11_SET, F11_MAKE, F11_MOUNT or F11_NOW. */
 void
 f11_answer(struct f11 *f, uint32_t mode, int rc, const char *err)
 {
@@ -1072,5 +1150,9 @@ f11_answer(struct f11 *f, uint32_t mode, int rc, const char *err)
 	if (mode == HELPER_TM_OPEN || mode == HELPER_TM_CLOSE) {
 		f->mount = 0;
 		f->mounting = rc == 0 ? mode : 0;
+	}
+	if (mode == HELPER_TM_TAKE || mode == HELPER_TM_CONSOLIDATE) {
+		f->now = 0;
+		f->nowing = rc == 0 ? mode : 0;
 	}
 }

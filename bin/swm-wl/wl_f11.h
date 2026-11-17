@@ -62,6 +62,8 @@ struct f11 {
 	time_t			 hour;	/* F11_POINT's, m's and u's point */
 	uint32_t		 mount;	/* F11_MOUNT's: OPEN or CLOSE */
 	uint32_t		 mounting; /* that, its child not ended */
+	uint32_t		 now;	/* F11_NOW's: TAKE or CONSOLIDATE */
+	uint32_t		 nowing; /* that, its end not here yet */
 	char			 msg[HELPER_ERR_MAX + 32];
 	struct ans_pass		 pw;	/* HELPER_TM_ASKS's */
 };
@@ -73,7 +75,8 @@ enum f11_do {
 	F11_SAMPLE,	/* the other image's state asked for, then drawn */
 	F11_SET,	/* privsep_tm_set(session, ask, count, pw), answer */
 	F11_MAKE,	/* privsep_tm_place(session, dev, pw), f11_answer */
-	F11_MOUNT	/* privsep_tm_point(session, ask, hour), f11_answer */
+	F11_MOUNT,	/* privsep_tm_point(session, mount, hour), f11_answer */
+	F11_NOW		/* privsep_tm_point(session, now, 0), f11_answer */
 };
 
 /* Whether the keyboard may ask or do mode; on no, it may set f->msg. */

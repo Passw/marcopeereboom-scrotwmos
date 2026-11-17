@@ -772,6 +772,16 @@ look(struct tt *t, const char *session, int share, const char *path)
 	return (s.look == HELPER_TM_OPEN_DONE ? (int)s.nversions : -1);
 }
 
+/* F11's n or c of a session ended, its end in TM_STATUS. */
+static int
+now_ended(struct tt *t, const void *arg)
+{
+	static struct helper_tm_status	s;
+
+	tt_status(t, arg, 0, &s);
+	return (s.now != HELPER_TM_MAKE_RUNNING);
+}
+
 static int
 gone(struct tt *t, const void *arg)
 {
@@ -874,7 +884,7 @@ suite(int argc, char **argv)
 	char				p[3 * PATH_MAX], pass[8] = "";
 	char				opened[128];
 	struct dmcrypt			stray;
-	time_t				now, hour, prev;
+	time_t				now, hour, prev, day, n_at;
 	uint64_t			sum;
 	int64_t				un;
 	int				lfd = -1, fd, store_on = 0, i, ok;
@@ -1228,6 +1238,52 @@ suite(int argc, char **argv)
 	tt_status(t, "b", 0, &s);
 	tally_check(s.look == HELPER_TM_OPEN_DONE && s.nversions == 1,
 	    "b's look, its points kept: kept");
+
+	/*
+	 * F11's n on b: as its newest, no change since; written, this
+	 * hour's point taken again, the new file in it.  F11's c: two
+	 * points of one day three days back, the older thinned, but not
+	 * while it is mounted.
+	 */
+	point_path(b, hour, p, sizeof(p));
+	tally_check(stat(p, &st) == 0 && tt_set(t, "b", 0, HELPER_TM_TAKE, 0,
+	    0, 0, "", pass, &why) == 0 && drive(t, now_ended, "b") == 0 &&
+	    (tt_status(t, "b", 0, &s), s.now == HELPER_TM_MAKE_DONE &&
+	    s.now_mode == HELPER_TM_TAKE && s.now_code ==
+	    POINTS_UNCHANGED + 1 && s.now_time == (int64_t)st.st_mtime),
+	    "b's n, unchanged: no point, no change since this hour's was "
+	    "made");
+	tally_check(point_mount(t, b, hour) == 0 && tt_set(t, "b", 0,
+	    HELPER_TM_TAKE, 0, 0, 0, "", pass, &why) == -1 &&
+	    strcmp(why, "this hour's point is mounted: u unmounts it first") ==
+	    0 && point_unmount(t, b, hour) == 0, "b's n with this hour's "
+	    "point mounted: refused, u first");
+	n_at = time(NULL);
+	tally_check(put(b, "after-n", "n") == 0 && tt_set(t, "b", 0,
+	    HELPER_TM_TAKE, 0, 0, 0, "", pass, &why) == 0 &&
+	    drive(t, now_ended, "b") == 0 && (tt_status(t, "b", 0, &s),
+	    s.now_code == POINTS_TAKEN + 1 && s.now_time >= (int64_t)n_at &&
+	    s.now_time <= (int64_t)time(NULL)) && point_mount(t, b, hour) ==
+	    0 && reads_at(b, 0, hour, "after-n", "n") &&
+	    point_unmount(t, b, hour) == 0,
+	    "b's n, written: this hour's point taken again when asked, the "
+	    "new file in it");
+	day = hour - 3 * 86400 - (hour - 3 * 86400) % 86400;
+	tally_check(point_seed(b, day + 3600) == 0 &&
+	    point_seed(b, day + 2 * 3600) == 0 &&
+	    point_mount(t, b, day + 3600) == 0 &&
+	    tt_set(t, "b", 0, HELPER_TM_CONSOLIDATE, 0, 0, 0, "", pass,
+	    &why) == 0 && (tt_status(t, "b", 0, &s),
+	    s.now == HELPER_TM_MAKE_DONE && s.now_count == 0) &&
+	    point_there(b, day + 3600), "b's c, the one to go mounted: "
+	    "nothing deleted, it is kept");
+	tally_check(point_unmount(t, b, day + 3600) == 0 && tt_set(t, "b", 0,
+	    HELPER_TM_CONSOLIDATE, 0, 0, 0, "", pass, &why) == 0 &&
+	    drive(t, now_ended, "b") == 0 && (tt_status(t, "b", 0, &s),
+	    s.now_count == 1) && !point_there(b, day + 3600) &&
+	    point_there(b, day + 2 * 3600) && point_there(b, hour) &&
+	    point_there(b, prev), "b's c, unmounted: the older of that day "
+	    "deleted, the rest kept");
 
 	/*
 	 * Power-down: the box quitting, b

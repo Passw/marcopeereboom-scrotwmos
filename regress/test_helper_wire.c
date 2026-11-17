@@ -1771,7 +1771,7 @@ test_tm(void)
 	pid_t				pid;
 	int				sv[2], i, status, rv;
 
-	for (i = 0; i < 12; i++) {
+	for (i = 0; i < 14; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 			ASSERT(0, "socketpair");
 		if ((pid = fork()) == 0) {
@@ -1801,6 +1801,10 @@ test_tm(void)
 			sent.anchor_bytes = 5ULL << 30;
 			sent.mounted[2] = 1;
 			sent.bytes[2] = 7ULL << 30;
+			sent.now = HELPER_TM_MAKE_DONE;
+			sent.now_mode = HELPER_TM_CONSOLIDATE;
+			sent.now_count = 12;
+			sent.now_time = 1792900800;
 			sent.open = HELPER_TM_OPEN_DONE;
 			memset(sent.open_why, 'w', sizeof(sent.open_why));
 			sent.look = HELPER_TM_OPEN_DONE;
@@ -1844,6 +1848,12 @@ test_tm(void)
 			case 11:
 				sent.look_done = sent.look_of + 1;
 				break;
+			case 12:
+				sent.now = HELPER_TM_MAKE_REFUSED + 1;
+				break;
+			case 13:
+				sent.now_mode = HELPER_TM_LOOK;
+				break;
 			default:
 				break;
 			}
@@ -1869,6 +1879,9 @@ test_tm(void)
 			    s.npoints == 3 && s.hours[2] == 1792900800 &&
 			    s.anchor_bytes == 5ULL << 30 &&
 			    s.mounted[2] == 1 && s.bytes[2] == 7ULL << 30 &&
+			    s.now == HELPER_TM_MAKE_DONE &&
+			    s.now_mode == HELPER_TM_CONSOLIDATE &&
+			    s.now_count == 12 && s.now_time == 1792900800 &&
 			    s.open == HELPER_TM_OPEN_DONE &&
 			    s.nversions == 2 && s.look_of == 40 &&
 			    strlen(s.look_why) == sizeof(s.look_why) - 1 &&

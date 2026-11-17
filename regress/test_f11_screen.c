@@ -43,6 +43,9 @@
  *            unmounts it, each named only where it works; any number
  *            mounted, each row says so; the mount's end the answer once;
  *            a VM's disk and a refused keyboard mount nothing
+ *   now      n takes a point, c consolidates, no question, each named
+ *            only where it works; the end said once: the time taken, no
+ *            change since the newest, how many deleted or nothing
  *   details  Enter shows a point's Taken, Size and Mounted, nothing
  *            asked; m and u there too; it follows its point as newer
  *            ones come, and a point gone goes back to the list
@@ -231,7 +234,7 @@ main(void)
 	/* So the clock's words are the same on every box. */
 	(void)setenv("TZ", "UTC", 1);
 	tzset();
-	tally_plan(22);
+	tally_plan(23);
 
 	/* width, words, rows: every state drawn. */
 	why[0] = '\0';
@@ -616,6 +619,119 @@ main(void)
 	    "VM's disk and a refused keyboard mount nothing%s%s",
 	    ok ? "" : ": ", why);
 
+	/* now: n and c, their ends. */
+	world(true, 40, true, 0);
+	ok = keys_say("n take point") && keys_say("c consolidate") &&
+	    press(XKB_KEY_n) == F11_NOW && f.now == HELPER_TM_TAKE &&
+	    !keys_say("n take point") && !keys_say("c consolidate") &&
+	    !keys_say("m mount") && press(XKB_KEY_c) == F11_NONE;
+	f11_answer(&f, HELPER_TM_TAKE, 0, "");
+	f.st.now = HELPER_TM_MAKE_RUNNING;
+	f.st.now_mode = HELPER_TM_TAKE;
+	f11_sampled(&f);
+	line(F11_ANSWER, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Taking a point.") == 0 &&
+	    !keys_say("n take point");
+	f.st.now = HELPER_TM_MAKE_DONE;
+	f.st.now_code = POINTS_TAKEN + 1;
+	f.st.now_time = NOW + 37 * 60;
+	f11_sampled(&f);
+	line(F11_ANSWER, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Point taken 12:37") == 0 &&
+	    keys_say("n take point") && screen("a point taken", why,
+	    sizeof(why));
+	(void)press(XKB_KEY_Down);
+	f11_sampled(&f);
+	line(F11_ANSWER, raw, sizeof(raw));
+	ok = ok && raw[0] == '\0';
+	ok = ok && press(XKB_KEY_n) == F11_NOW;
+	f11_answer(&f, HELPER_TM_TAKE, 0, "");
+	f.st.now_code = POINTS_UNCHANGED + 1;
+	f.st.now_time = NOW - 3600;
+	f11_sampled(&f);
+	ok = ok && any_line("No change since 11:00");
+	/* c: the count, one, or none; refused, the monitor's why. */
+	ok = ok && press(XKB_KEY_c) == F11_NOW &&
+	    f.now == HELPER_TM_CONSOLIDATE;
+	f11_answer(&f, HELPER_TM_CONSOLIDATE, 0, "");
+	f.st.now_mode = HELPER_TM_CONSOLIDATE;
+	f.st.now_code = POINTS_THINNED + 1;
+	f.st.now_count = 12;
+	f11_sampled(&f);
+	ok = ok && any_line("12 points deleted");
+	ok = ok && press(XKB_KEY_c) == F11_NOW;
+	f11_answer(&f, HELPER_TM_CONSOLIDATE, 0, "");
+	f.st.now_count = 1;
+	f11_sampled(&f);
+	ok = ok && any_line("1 point deleted");
+	ok = ok && press(XKB_KEY_c) == F11_NOW;
+	f11_answer(&f, HELPER_TM_CONSOLIDATE, 0, "");
+	f.st.now_count = 0;
+	f11_sampled(&f);
+	ok = ok && any_line("Nothing to delete");
+	/* Its child killed or failed: said so, no count. */
+	ok = ok && press(XKB_KEY_c) == F11_NOW;
+	f11_answer(&f, HELPER_TM_CONSOLIDATE, 0, "");
+	f.st.now_count = 12;
+	f.st.now_code = POINTS_FAILED + 1;
+	f11_sampled(&f);
+	ok = ok && any_line("The thinning failed") &&
+	    !any_line("12 points deleted");
+	f.st.now_code = 0;
+	/* n's ends that took no point. */
+	f.st.now_mode = HELPER_TM_TAKE;
+	ok = ok && press(XKB_KEY_n) == F11_NOW;
+	f11_answer(&f, HELPER_TM_TAKE, 0, "");
+	f.st.now_code = POINTS_FAILED + 1;
+	f11_sampled(&f);
+	ok = ok && any_line("The point failed");
+	ok = ok && press(XKB_KEY_n) == F11_NOW;
+	f11_answer(&f, HELPER_TM_TAKE, 0, "");
+	f.st.now_code = POINTS_NOREFLINK + 1;
+	f11_sampled(&f);
+	ok = ok && any_line("Points are not possible on this disk");
+	/* Busy: no s to the share meanwhile, its end not lost. */
+	f.st.share_there = 1;
+	ok = ok && press(XKB_KEY_n) == F11_NOW && !keys_say("s the share") &&
+	    press(XKB_KEY_s) == F11_NONE && !f.share;
+	f11_answer(&f, HELPER_TM_TAKE, 0, "");
+	f11_sampled(&f);
+	f.st.now_mode = HELPER_TM_CONSOLIDATE;
+	ok = ok && press(XKB_KEY_c) == F11_NOW;
+	f11_answer(&f, HELPER_TM_CONSOLIDATE, 1, "the clock is not trusted: "
+	    "nothing deleted");
+	ok = ok && any_line("Refused: the clock is not trusted: nothing "
+	    "deleted") && f.nowing == 0 && keys_say("c consolidate");
+	/* Not named, nothing: points off, no points, the share, details. */
+	world(false, 40, true, 0);
+	ok = ok && !keys_say("n take") && press(XKB_KEY_n) == F11_NONE &&
+	    keys_say("c consolidate");
+	world(true, 0, true, 0);
+	ok = ok && keys_say("n take point") && !keys_say("c consolid") &&
+	    press(XKB_KEY_c) == F11_NONE;
+	world(true, 40, true, 0);
+	f.st.last = POINTS_NOREFLINK + 1;
+	ok = ok && !keys_say("n take") && press(XKB_KEY_n) == F11_NONE;
+	world(true, 40, true, 0);
+	(void)press(XKB_KEY_Return);
+	ok = ok && !keys_say("n take") && press(XKB_KEY_n) == F11_NONE &&
+	    press(XKB_KEY_c) == F11_NONE;
+	world(true, 40, true, 0);
+	f.st.share_there = 1;
+	(void)press(XKB_KEY_s);
+	f.ok = true;
+	f11_sampled(&f);
+	ok = ok && !keys_say("n take") && !keys_say("c consolid") &&
+	    press(XKB_KEY_n) == F11_NONE && press(XKB_KEY_c) == F11_NONE;
+	world(true, 40, true, 0);
+	allow = false;
+	ok = ok && press(XKB_KEY_n) == F11_DRAW && f.now == 0;
+	allow = true;
+	tally_check(ok, "now: n takes a point and c consolidates, no "
+	    "question, named only where they work; their ends said once: "
+	    "the time, no change since, the count or nothing; a refusal "
+	    "its why%s%s", ok ? "" : ": ", why);
+
 	/* details: Enter, Taken, Size, Mounted; m and u; it follows. */
 	world(true, 40, true, 0);
 	f.st.bytes[2] = (18ULL << 30) + (103ULL << 20);
@@ -712,7 +828,10 @@ main(void)
 	ok = ok && strncmp(raw, "  Share size    ", 16) == 0;
 	ok = ok && keys_say("Enter details") && keys_say("m mount") &&
 	    press(XKB_KEY_m) == F11_MOUNT && f.mount == HELPER_TM_OPEN &&
-	    f.hour == (time_t)f.st.hours[0];
+	    f.hour == (time_t)f.st.hours[0] && press(XKB_KEY_s) == F11_NONE;
+	f11_answer(&f, HELPER_TM_OPEN, 0, "");
+	f.st.open = HELPER_TM_OPEN_DONE;
+	f11_sampled(&f);
 	ok = ok && press(XKB_KEY_s) == F11_SAMPLE && !f.share;
 	f.share = true;
 	f11_reset(&f);

@@ -517,8 +517,9 @@ point(int k, long long t, long long now, int cut)
 	clock_at(now, 0, &ck);
 	if (points_on && !ck.point)
 		return (-4);		/* behind the newest point */
-	plan = tm_points_plan(f, n, (time_t)t, (time_t)now, points_on,
-	    points_room(sv.f_bavail, sv.f_blocks), ck.thin,
+	plan = tm_points_plan(f, n, (time_t)t, (time_t)now, points_on ?
+	    TM_TAKE_HOUR : TM_TAKE_OFF, points_room(sv.f_bavail,
+	    sv.f_blocks), ck.thin,
 	    tm_points_newest(f, n, (time_t)now, synced), &j);
 	if (!ck.thin && j.nthin > 0)
 		say("the clock not confirmed, yet a point thinned");

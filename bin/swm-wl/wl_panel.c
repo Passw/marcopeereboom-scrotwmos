@@ -4979,7 +4979,7 @@ f11_may(struct f11 *f, uint32_t mode, void *arg)
 /* An F11 act's answer: the mode it answers, and its line's kind. */
 static struct {
 	uint32_t	mode;
-	int		kind;		/* F11_SET, F11_MOUNT, F11_MAKE */
+	int		kind;		/* F11_SET, _MOUNT, _NOW, _MAKE */
 	struct ans_for	f;		/* asked for */
 } f11_act_ctx;
 
@@ -5001,6 +5001,10 @@ f11_act_done(int rc, const char *err, void *arg)
 	case F11_MOUNT:
 		ok = f11_act_ctx.mode == HELPER_TM_OPEN ? "a mount asked" :
 		    "an unmount asked";
+		break;
+	case F11_NOW:
+		ok = f11_act_ctx.mode == HELPER_TM_TAKE ? "a point asked" :
+		    "a consolidate asked";
 		break;
 	case F11_MAKE:
 		ok = f11.msg[0] != '\0' ? f11.msg : "a place asked";
@@ -5060,6 +5064,12 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		f11_act_sent(f11.mount, F11_MOUNT);
 		privsep_async_tm_point(f11.session, f11.share, f11.mount,
 		    f11.hour, f11_act_done, NULL);
+		break;
+	case F11_NOW:
+		panel_draw();
+		f11_act_sent(f11.now, F11_NOW);
+		privsep_async_tm_point(f11.session, f11.share, f11.now, 0,
+		    f11_act_done, NULL);
 		break;
 	case F11_MAKE:
 		panel_draw();

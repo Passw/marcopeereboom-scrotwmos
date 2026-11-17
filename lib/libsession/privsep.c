@@ -4700,7 +4700,7 @@ handle_tm_set(int ctl_fd)
 	for (; e != NULL && e < b.path + sizeof(b.path); e++)
 		zeros = zeros && *e == '\0';
 	if (!tm_session_ok(b.session) ||
-	    b.mode < HELPER_TM_ON || b.mode > HELPER_TM_LOOK ||
+	    b.mode < HELPER_TM_ON || b.mode > HELPER_TM_CONSOLIDATE ||
 	    b.share > 1 || !zeros ||
 	    ((b.mode == HELPER_TM_OPEN || b.mode == HELPER_TM_CLOSE) !=
 	    (b.hour > 0)) || b.hour < 0 ||

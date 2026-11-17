@@ -249,6 +249,7 @@ struct points_job {
 	char		dm[DMCRYPT_NAME_MAX];
 	char		name[POINTS_NAME_LEN + 1];	/* "": thin only */
 	char		newest[POINTS_NAME_LEN + 1];	/* "": none */
+	int		replace;	/* name there goes for it */
 	size_t		nthin;
 	char		thin[POINTS_MAX][POINTS_NAME_LEN + 1];
 };

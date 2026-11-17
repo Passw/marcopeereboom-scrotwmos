@@ -642,8 +642,9 @@ point_unchanged(const struct points_job *j)
 
 /*
  * The point: the image cloned into <name>.part under the device's
- * suspend, resumed always, fsynced, renamed to name with no replace,
- * the store fsynced.  POINTS_TAKEN, _EXISTS, _NOREFLINK or _FAILED.
+ * suspend, resumed always, fsynced, renamed to name (replacing one
+ * there only with replace: the power-down point, F11's n), the store
+ * fsynced.  POINTS_TAKEN, _EXISTS, _NOREFLINK or _FAILED.
  */
 static int
 point_into(int sfd, const char *name, int img_fd, const char *dm, int replace)
@@ -693,7 +694,8 @@ point_into(int sfd, const char *name, int img_fd, const char *dm, int replace)
 static int
 point_take(const struct points_job *j)
 {
-	return (point_into(j->store_fd, j->name, j->img_fd, j->dm, 0));
+	return (point_into(j->store_fd, j->name, j->img_fd, j->dm,
+	    j->replace));
 }
 
 int
