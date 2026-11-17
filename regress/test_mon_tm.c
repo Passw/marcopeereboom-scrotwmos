@@ -717,6 +717,17 @@ uevent_tests(void)
 	    "uevent: a loop's add, none");
 	n = ue(b, (const char *[]){ "remove@/devices/x/block/sdb",
 	    "SUBSYSTEM=block", "DEVTYPE=disk", "MAJOR=8", "MINOR=16", NULL });
+	{
+		struct tm_round	r;
+
+		memset(&r, 0, sizeof(r));
+		tm_round_pulled(&r, b, n);	/* none found: nothing */
+		tm_round_found(&r, pl);
+		tm_round_pulled(&r, b, n);
+		tally_check(r.pulled && r.found == pl && (tm_round_found(&r,
+		    pl), !r.pulled), "uevent: the place's disk pulled: not "
+		    "named, still tried first; found again, named");
+	}
 	tally_check(tm_uevent(b, n, pl) == TM_UE_PULLED &&
 	    tm_uevent(b, n, makedev(8, 32)) == TM_UE_NONE,
 	    "uevent: the place's disk pulled; another's, none");
@@ -991,7 +1002,7 @@ look_tests(void)
 int
 main(void)
 {
-	tally_plan(116);
+	tally_plan(117);
 	printf("time travel's decisions:\n");
 	round_tests();
 	begin_tests();

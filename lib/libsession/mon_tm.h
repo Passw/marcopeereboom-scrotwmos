@@ -215,6 +215,7 @@ struct tm_round {
 	int		scrub_due;
 	uint64_t	not_before;	/* ms: after a failure */
 	dev_t		found;		/* the place's disk last time, 0 none */
+	int		pulled;		/* found pulled since: no name said */
 	dev_t		tried[TM_PLACE_DISKS];
 	size_t		ntried;		/* this round's */
 	int		off;		/* points off: a poke waits */
@@ -302,6 +303,17 @@ void	tm_round_wait(struct tm_round *r, int mode, uint64_t now_ms,
  * merged as m.  Absent: the round's next disk at once; a network place,
  * the retry's wait.
  */
+/*
+ * The round's place found on disk (a job reached it, or F11 made it
+ * there): kept to try first, named again.
+ */
+void	tm_round_found(struct tm_round *r, dev_t disk);
+/*
+ * A block device's uevent buf[0..n): the place's disk (found) pulled
+ * marks it pulled: its number may be another disk's next, so no name is
+ * said for it until it is found again (tm_round_found).
+ */
+void	tm_round_pulled(struct tm_round *r, const char *buf, size_t n);
 void	tm_round_end(struct tm_round *r, int mode, const struct place_out *o,
 	    const struct tm_merged *m, dev_t disk, uint64_t now_ms,
 	    uint64_t retry_ms);

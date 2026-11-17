@@ -34,6 +34,7 @@
 #include "lib/libsession/qz.h"
 #include "lib/libsession/mon_tm.h"
 #include "lib/libsession/session.h"
+#include "lib/libsession/sysfs.h"	/* sys_block_name */
 #include "lib/libkeys/keys.h"
 #include "lib/libcompat/closefrom.h"
 #include "lib/libcompat/mount_api.h"
@@ -45,6 +46,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/sysmacros.h>
 #include <sys/wait.h>
 
 #include <dirent.h>
@@ -107,6 +109,7 @@ struct tt_home_place {
 	int		pending;	/* a header under an old password */
 	uint32_t	kind;		/* the record's KEYS_PLACE_*, 0 none */
 	char		newest[TT_HOUR_LEN]; /* its newest copy's hour */
+	char		addr[KEYS_PLACE_ADDR_MAX];	/* the record's */
 	int		nonet;		/* no network for the backup VM */
 	int		looked;		/* its record read this boot */
 };
@@ -351,6 +354,7 @@ struct tt_rec_place {
 	uint32_t	kind;		/* KEYS_PLACE_*, 0 none */
 	char		newest[TT_HOUR_LEN];
 	int		pending;
+	char		addr[KEYS_PLACE_ADDR_MAX];
 };
 
 /*
@@ -1672,7 +1676,10 @@ monitor_place_begin(struct monitor_place_go *bc, struct keys_place_rec *rec)
 	return (r == 0 ? 0 : -1);
 }
 
-/* A record's place as F6 and F11 say it: kind, newest copy, pending. */
+/*
+ * A record's place as F6 and F11 say it: kind, newest copy, pending,
+ * address.
+ */
 static void
 tt_rec_place(const struct keys_place_rec *r, struct tt_rec_place *rp)
 {
@@ -1681,6 +1688,7 @@ tt_rec_place(const struct keys_place_rec *r, struct tt_rec_place *rp)
 	memcpy(rp->newest, r->anchor.hour, sizeof(rp->newest));
 	rp->newest[sizeof(rp->newest) - 1] = '\0';
 	rp->pending = (r->flags & KEYS_PLACE_PENDING) != 0;
+	(void)strlcpy(rp->addr, r->addr, sizeof(rp->addr));
 }
 
 /*
@@ -1712,6 +1720,7 @@ monitor_place_record(struct tt *t, struct tt_home *h, int sfd,
 	h->place.kind = rp.kind;
 	memcpy(h->place.newest, rp.newest, sizeof(h->place.newest));
 	h->place.pending = rp.pending;
+	memcpy(h->place.addr, rp.addr, sizeof(h->place.addr));
 	return (0);
 }
 
@@ -2552,13 +2561,22 @@ monitor_place_poke(struct tt *t)
 
 /*
  * A block device's uevent: a USB whole disk's add starts a round (a job
- * runs only with something new, tm_copy_new); the place's disk's remove
- * said, and its job killed (the place unclean: its flag stays); its
+ * runs only with something new, tm_copy_new); a place's disk's remove
+ * marks it pulled (its name no more said), and the running job's is
+ * said and the job killed (the place unclean: its flag stays); its
  * medium changed, its job killed and the round anew.
  */
 static void
 monitor_place_uevent(struct tt *t, const char *buf, size_t n)
 {
+	size_t	i;
+
+	/*
+	 * A place's disk pulled: its device's number may be another disk's
+	 * next, so F11's Backup line names none until a job finds it again.
+	 */
+	for (i = 0; i < TT_IMAGES; i++)
+		tm_round_pulled(&t->homes[i].place.r, buf, n);
 	switch (tm_uevent(buf, n, t->place.disk)) {
 	case TM_UE_USB_ADD:
 		monitor_place_poke(t);
@@ -2586,7 +2604,8 @@ monitor_place_uevent(struct tt *t, const char *buf, size_t n)
 
 /*
  * h's place, for F6 and F11: running, or the last job's end; a header
- * pending; a record's place no job reached, its newest copy.
+ * pending; a record's place no job reached, its newest copy; its address
+ * and, a disk's, where it was last found while it is there.
  */
 static void
 monitor_place_status(const struct tt_home *h, struct helper_disk_place *p)
@@ -2600,6 +2619,10 @@ monitor_place_status(const struct tt_home *h, struct helper_disk_place *p)
 	if (pl->nonet)
 		p->flags |= HELPER_PLACE_F_NONET;
 	p->kind = pl->kind;
+	(void)strlcpy(p->addr, pl->addr, sizeof(p->addr));
+	if (pl->kind == KEYS_PLACE_USB && pl->r.found != 0 && !pl->r.pulled)
+		(void)sys_block_name(major(pl->r.found), minor(pl->r.found),
+		    p->dev, sizeof(p->dev));
 	if (pl->running) {
 		p->state = HELPER_PLACE_RUNNING;
 		memcpy(p->last, pl->have_last ? pl->last.last : pl->newest,
@@ -2729,6 +2752,7 @@ tt_place_stopped(struct tt *t, const char *session, const char *root,
 	    HELPER_PLACE_NONE;
 	p->flags = s->place.pending ? HELPER_PLACE_F_OLDHDR : 0;
 	memcpy(p->last, s->place.newest, sizeof(p->last));
+	(void)strlcpy(p->addr, s->place.addr, sizeof(p->addr));
 }
 
 /* The USB disks the box admitted, h's place's disk first. */
@@ -4041,9 +4065,11 @@ monitor_place_made(struct tt *t, struct place_out *o)
 	struct place_made	 m;
 	struct tt_home		*h = tt_owner_home(t, &t->place.owner);
 	char			 why[sizeof(h->tm.make_why)];
+	char			 addr[sizeof(r.addr)];
 	uint32_t		 tm;
 	int			 sfd = -1, ok = 0;
 
+	addr[0] = '\0';
 	monitor_place_keys_take(t, &m);
 	(void)snprintf(why, sizeof(why), "%s", o->why[0] != '\0' ? o->why :
 	    place_code_name(o->code));
@@ -4068,6 +4094,7 @@ monitor_place_made(struct tt *t, struct place_out *o)
 			    tt_screen_hash(t, r.screen,
 			    sizeof(r.screen)) == 0 &&
 			    tt_record_put(t, t->place.dir, sfd, &r) == 0;
+			(void)strlcpy(addr, r.addr, sizeof(addr));
 			tt_store_put(t);
 			if (!ok)
 				(void)snprintf(why, sizeof(why), "the "
@@ -4093,7 +4120,8 @@ monitor_place_made(struct tt *t, struct place_out *o)
 	if (ok) {
 		h->place.kind = KEYS_PLACE_USB;
 		h->place.newest[0] = '\0';
-		h->place.r.found = t->place.disk;
+		(void)strlcpy(h->place.addr, addr, sizeof(h->place.addr));
+		tm_round_found(&h->place.r, t->place.disk);
 		tm_round_poke(&h->place.r);
 		/* The share's copies may go to this place now (decision 33). */
 		tm_round_poke(&t->homes[TT_SHARE_SLOT].place.r);

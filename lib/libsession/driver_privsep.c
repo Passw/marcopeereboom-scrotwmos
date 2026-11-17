@@ -997,6 +997,15 @@ bad:
 	return (-1);
 }
 
+/* A place as the monitor sent it: each of its strings NUL-terminated. */
+static void
+place_cut(struct helper_disk_place *p)
+{
+	p->last[sizeof(p->last) - 1] = '\0';
+	p->addr[sizeof(p->addr) - 1] = '\0';
+	p->dev[sizeof(p->dev) - 1] = '\0';
+}
+
 static int
 disk_status_check(void *out, uint32_t arg, char *err, size_t errlen)
 {
@@ -1019,7 +1028,7 @@ disk_status_check(void *out, uint32_t arg, char *err, size_t errlen)
 				goto bad;
 		nimg += s->s[i].nimg;
 		s->s[i].name[SESSION_NAME_MAX - 1] = '\0';
-		s->s[i].place.last[sizeof(s->s[i].place.last) - 1] = '\0';
+		place_cut(&s->s[i].place);
 		for (k = 0; k < s->s[i].nimg; k++)
 			s->s[i].img[k].last[sizeof(s->s[i].img[k].last) - 1] =
 			    '\0';
@@ -1028,7 +1037,7 @@ disk_status_check(void *out, uint32_t arg, char *err, size_t errlen)
 	    s->share_place.state > HELPER_PLACE_ABSENT ||
 	    (!s->share && s->share_place.state != HELPER_PLACE_NONE))
 		goto bad;
-	s->share_place.last[sizeof(s->share_place.last) - 1] = '\0';
+	place_cut(&s->share_place);
 	return (0);
 bad:
 	(void)snprintf(err, errlen, "bad disk-status response");
@@ -1128,7 +1137,7 @@ tm_status_check(void *out, uint32_t arg, char *err, size_t errlen)
 	    s->now_mode != HELPER_TM_CONSOLIDATE) ||
 	    s->nversions > HELPER_TM_POINTS || s->look_done > s->look_of)
 		goto bad;
-	s->place.last[sizeof(s->place.last) - 1] = '\0';
+	place_cut(&s->place);
 	s->make_why[sizeof(s->make_why) - 1] = '\0';
 	s->open_why[sizeof(s->open_why) - 1] = '\0';
 	s->look_why[sizeof(s->look_why) - 1] = '\0';

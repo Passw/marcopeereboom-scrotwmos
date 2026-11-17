@@ -53,7 +53,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		65	/* v65: DISK_STATUS's phrase
+#define HELPER_VERSION		66	/* v66: a place's address and
+					 * the disk it was found on;
+					 * v65: DISK_STATUS's phrase
 					 * and share;
 					 * v64: DISK_STATUS's stopped
 					 * sessions;
@@ -522,8 +524,14 @@ struct helper_disk_image {
  * copy's hour the record keeps from any boot before; then running, or
  * the last job's code (mon_place.h PLACE_*), the newest copy's hour, the
  * place's free bytes, and whether it cannot reflink (daily whole
- * copies).  kind is the record's KEYS_PLACE_*, 0 none.
+ * copies).  kind is the record's KEYS_PLACE_*, 0 none.  addr is the
+ * record's address, as swmtool place init made it, the session's
+ * directory last ("usb:<UUID>/<path>/<session>",
+ * "nfs:<IP>:/<export>/<session>", "smb://<IP>/<share>/<session>"), cut
+ * to the field and NUL-terminated; dev a disk place's block device as
+ * the job last found it, while it is there ("" none, or pulled since).
  */
+#define HELPER_PLACE_ADDR	128
 #define HELPER_PLACE_NONE	0
 #define HELPER_PLACE_DONE	1
 #define HELPER_PLACE_RUNNING	2
@@ -539,6 +547,8 @@ struct helper_disk_place {
 	uint32_t	kind;		/* KEYS_PLACE_*, 0 none */
 	char		last[16];	/* "YYYYMMDDTHHZ", "" none */
 	uint64_t	free;		/* bytes */
+	char		addr[HELPER_PLACE_ADDR];
+	char		dev[16];	/* sd*, NUL-terminated */
 };
 struct helper_disk_session {
 	char			 name[SESSION_NAME_MAX];
@@ -558,10 +568,12 @@ struct helper_disk_status {
 	uint32_t			pad;
 	struct helper_disk_place	share_place;
 };
-_Static_assert(sizeof(struct helper_disk_place) == 40,
+_Static_assert(sizeof(struct helper_disk_place) ==
+    40 + HELPER_PLACE_ADDR + 16,
     "helper_disk_place is packed");
 _Static_assert(sizeof(struct helper_disk_session) ==
-    SESSION_NAME_MAX + 16 + 32 * HELPER_DISK_IMAGES + 40,
+    SESSION_NAME_MAX + 16 + 32 * HELPER_DISK_IMAGES +
+    sizeof(struct helper_disk_place),
     "helper_disk_session is packed");
 _Static_assert(sizeof(struct helper_disk_status) ==
     8 + HELPER_DISK_SESSIONS * sizeof(struct helper_disk_session) + 16 +
@@ -817,7 +829,8 @@ struct helper_tm_status {
 _Static_assert(sizeof(struct helper_tm_version) == 40,
     "helper_tm_version is packed");
 _Static_assert(sizeof(struct helper_tm_status) ==
-    48 + 8 * HELPER_TM_FREES + 40 + 8 + 8 * HELPER_TM_POINTS + 8 + 160 +
+    48 + 8 * HELPER_TM_FREES + sizeof(struct helper_disk_place) + 8 +
+    8 * HELPER_TM_POINTS + 8 + 160 +
     32 * HELPER_TM_DISKS + 8 + 8 + 96 + 9 * HELPER_TM_POINTS + 24 + 8 + 8 +
     16 +
     96 + 40 * HELPER_TM_POINTS, "helper_tm_status is packed");

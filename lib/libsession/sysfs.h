@@ -65,6 +65,14 @@ const char	*sys_uevent_field(const char *buf, size_t n, const char *key);
  */
 int	sys_disk_of(const char *sysroot, const char *name, char *out);
 
+/*
+ * The block device maj:min's name ("sdb", "sdb1", "dm-0") into out, the
+ * last part of its /sys/dev/block link, while it is there.  0, or -1
+ * (none, or it does not fit, out "").
+ */
+int	sys_block_name(unsigned int maj, unsigned int min, char *out,
+	    size_t len);
+
 /* DRM's character major, and its render nodes' minors (Linux). */
 #define SYS_DRM_MAJOR		226
 #define SYS_RENDER_MIN		128

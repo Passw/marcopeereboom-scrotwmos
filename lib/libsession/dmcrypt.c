@@ -31,6 +31,7 @@
  */
 
 #include "lib/libsession/dmcrypt.h"
+#include "lib/libsession/sysfs.h"	/* sys_block_name */
 
 #include <sys/file.h>		/* flock */
 #include <sys/ioctl.h>
@@ -650,10 +651,8 @@ int
 dmcrypt_mounted(const char *node)
 {
 	struct stat	st;
-	char		sys[DMCRYPT_DEVPATH_MAX], link[PATH_MAX];
-	char		fs[sizeof(DMCRYPT_XFS_SYS) + PATH_MAX];
-	const char	*disk;
-	ssize_t		n;
+	char		disk[NAME_MAX + 1];
+	char		fs[sizeof(DMCRYPT_XFS_SYS) + NAME_MAX + 1];
 
 	if (node[0] == '\0' || stat(node, &st) != 0 || !S_ISBLK(st.st_mode))
 		return (-1);
@@ -663,14 +662,10 @@ dmcrypt_mounted(const char *node)
 	 * superblock it has in sysfs, /sys/fs/xfs/<disk>, from the mount's
 	 * start to its last umount, in any mount namespace.
 	 */
-	(void)snprintf(sys, sizeof(sys), "/sys/dev/block/%u:%u",
-	    major(st.st_rdev), minor(st.st_rdev));
-	if ((n = readlink(sys, link, sizeof(link) - 1)) <= 0)
+	if (sys_block_name(major(st.st_rdev), minor(st.st_rdev), disk,
+	    sizeof(disk)) != 0)
 		return (-1);
-	link[n] = '\0';
-	if ((disk = strrchr(link, '/')) == NULL)
-		return (-1);
-	(void)snprintf(fs, sizeof(fs), DMCRYPT_XFS_SYS "%s", disk + 1);
+	(void)snprintf(fs, sizeof(fs), DMCRYPT_XFS_SYS "%s", disk);
 	if (access(fs, F_OK) == 0)
 		return (1);
 	return (errno == ENOENT ? 0 : -1);

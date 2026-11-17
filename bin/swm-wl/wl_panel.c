@@ -46,6 +46,7 @@
 #include "lib/libsession/privsep.h"
 #include "lib/libsession/net_relay.h"
 #include "lib/libsession/session.h"
+#include "lib/libsession/sysfs.h"	/* sys_block_name */
 #include "lib/libswm/safe_text.h"
 
 #include <sys/mman.h>
@@ -934,19 +935,13 @@ f6_ring(void)
 static int
 f6_dev(unsigned int maj, unsigned int min, char *part, size_t len)
 {
-	char		 path[PATH_MAX], link[PATH_MAX];
-	const char	*b;
+	char		 path[PATH_MAX];
 	struct dirent	*de;
 	DIR		*d;
-	ssize_t		 n;
 	int		 depth;
 
-	(void)snprintf(path, sizeof(path), "/sys/dev/block/%u:%u", maj, min);
-	if ((n = readlink(path, link, sizeof(link) - 1)) < 0)
+	if (sys_block_name(maj, min, part, len) != 0)
 		return (-1);
-	link[n] = '\0';
-	b = strrchr(link, '/');
-	(void)strlcpy(part, b == NULL ? link : b + 1, len);
 	for (depth = 0; depth < 4 && strncmp(part, "dm-", 3) == 0; depth++) {
 		(void)snprintf(path, sizeof(path), "/sys/class/block/%s/slaves",
 		    part);

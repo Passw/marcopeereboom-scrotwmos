@@ -224,6 +224,39 @@ panel_place_kind(const struct helper_disk_place *p)
 	}
 }
 
+/*
+ * The place's address as F11's Backup line says it (doc/design-timemachine
+ * .md, "F11: disaster recovery"): nfs://host/path, smb://host/share, or a
+ * disk's bus, its file system's UUID and, while it is plugged in, its
+ * device in parentheses, the one status line that has them.  Places are
+ * USB disks, so the bus is USB.  No place: "Backups NOT enabled"; an
+ * address of no shape known: the place's kind.
+ */
+static const char *
+panel_place_addr(char *buf, size_t len, const struct helper_disk_place *p)
+{
+	const char	*a = p->addr, *slash;
+	int		 n;
+
+	if (p->kind == KEYS_PLACE_NFS && strncmp(a, "nfs:", 4) == 0 &&
+	    (slash = strchr(a + 4, ':')) != NULL && slash[1] == '/') {
+		n = (int)(slash - (a + 4));
+		(void)snprintf(buf, len, "nfs://%.*s%s", n, a + 4, slash + 1);
+	} else if (p->kind == KEYS_PLACE_SMB && strncmp(a, "smb://", 6) == 0)
+		(void)snprintf(buf, len, "%s", a);
+	else if (p->kind == KEYS_PLACE_USB && strncmp(a, "usb:", 4) == 0 &&
+	    (slash = strchr(a + 4, '/')) != NULL && slash != a + 4) {
+		n = (int)(slash - (a + 4));
+		if (p->dev[0] != '\0')
+			(void)snprintf(buf, len, "USB disk %.*s (%s)", n, a + 4,
+			    p->dev);
+		else
+			(void)snprintf(buf, len, "USB disk %.*s", n, a + 4);
+	} else
+		return (panel_place_kind(p));
+	return (buf);
+}
+
 /* The last job's end, when it is a failure: its words, or NULL. */
 static const char *
 place_failed(const struct helper_disk_place *p)
@@ -732,6 +765,7 @@ f11_field(const struct f11 *f, int idx, char *raw, size_t len)
 	const struct helper_disk_place	*p = &s->place;
 	const char			*v;
 	char				 a[48], b[32];
+	char				 ad[HELPER_PLACE_ADDR + 32];
 
 	switch (idx) {
 	case F11_FIELD:
@@ -766,8 +800,13 @@ f11_field(const struct f11 *f, int idx, char *raw, size_t len)
 		    s->home_bytes));
 		return;
 	case F11_FIELD + 5:
-		(void)snprintf(raw, len, "  %-14s%s", "Backup",
-		    panel_place_kind(p));
+		/* Past the body's edge, cut and said so. */
+		v = panel_place_addr(ad, sizeof(ad), p);
+		if (strlen(v) > F11_WIDTH - 16)
+			(void)snprintf(raw, len, "  %-14s%.*s...", "Backup",
+			    F11_WIDTH - 19, v);
+		else
+			(void)snprintf(raw, len, "  %-14s%s", "Backup", v);
 		return;
 	default:
 		break;

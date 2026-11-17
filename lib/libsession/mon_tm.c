@@ -379,6 +379,20 @@ tm_round_over(struct tm_round *r, int mode)
 }
 
 void
+tm_round_found(struct tm_round *r, dev_t disk)
+{
+	r->found = disk;
+	r->pulled = 0;
+}
+
+void
+tm_round_pulled(struct tm_round *r, const char *buf, size_t n)
+{
+	if (r->found != 0 && tm_uevent(buf, n, r->found) == TM_UE_PULLED)
+		r->pulled = 1;
+}
+
+void
 tm_round_end(struct tm_round *r, int mode, const struct place_out *o,
     const struct tm_merged *m, dev_t disk, uint64_t now_ms,
     uint64_t retry_ms)
@@ -396,7 +410,7 @@ tm_round_end(struct tm_round *r, int mode, const struct place_out *o,
 		r->nlate = 0;
 	if (o->code == PLACE_COPIED || o->code == PLACE_SCRUBBED ||
 	    o->code == PLACE_DAMAGED)
-		r->found = disk;
+		tm_round_found(r, disk);
 	if (o->code == PLACE_COPIED)
 		r->ntried = 0;
 	if (mode == PLACE_JOB_SCRUB && (o->code == PLACE_SCRUBBED ||

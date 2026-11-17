@@ -780,6 +780,7 @@ main(void)
 		    POINTS_STORE_DIR, dir);
 		memset(&r, 0, sizeof(r));
 		r.kind = KEYS_PLACE_USB;
+		(void)snprintf(r.addr, sizeof(r.addr), "usb:6e1c/backups");
 		(void)snprintf(r.anchor.hour, sizeof(r.anchor.hour),
 		    "20261028T10Z");
 		tt_place_stopped(t, "f", NULL, &p);
@@ -788,8 +789,11 @@ main(void)
 		tally_check(mkdir(d, 0700) == 0 && rec_io("e", &r, 1) == 0 &&
 		    (tt_place_stopped(t, "e", NULL, &p), p.kind ==
 		    KEYS_PLACE_USB && p.state == HELPER_PLACE_ABSENT &&
-		    strcmp(p.last, "20261028T10Z") == 0),
-		    "a stopped session's record: its place, its newest copy");
+		    strcmp(p.last, "20261028T10Z") == 0 &&
+		    strcmp(p.addr, "usb:6e1c/backups") == 0 &&
+		    p.dev[0] == '\0'),
+		    "a stopped session's record: its place, its address, its "
+		    "newest copy; no device");
 		(void)snprintf(r.anchor.hour, sizeof(r.anchor.hour),
 		    "20261028T11Z");
 		tally_check(rec_io("e", &r, 1) == 0 && (tt_place_stopped(t,

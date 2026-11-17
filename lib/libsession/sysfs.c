@@ -125,6 +125,32 @@ sys_uevent_field(const char *buf, size_t n, const char *key)
 }
 
 int
+sys_block_name(unsigned int maj, unsigned int min, char *out, size_t len)
+{
+	char		 path[sizeof("/sys/dev/block/4294967295:4294967295")];
+	char		 link[PATH_MAX];
+	const char	*base;
+	ssize_t		 n;
+
+	if (len > 0)
+		out[0] = '\0';
+	(void)snprintf(path, sizeof(path), "/sys/dev/block/%u:%u", maj, min);
+	if ((n = readlink(path, link, sizeof(link) - 1)) <= 0)
+		return (-1);
+	link[n] = '\0';
+	if ((base = strrchr(link, '/')) == NULL)
+		base = link;
+	else
+		base++;
+	if (len == 0 || strlcpy(out, base, len) >= len) {
+		if (len > 0)
+			out[0] = '\0';
+		return (-1);
+	}
+	return (0);
+}
+
+int
 sys_disk_of(const char *sysroot, const char *name, char *out)
 {
 	char	p[PATH_MAX];

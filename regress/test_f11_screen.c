@@ -189,12 +189,16 @@ screen(const char *name, char *why, size_t len)
 			return (snprintf(why, len, "%s: line %d: %s", name,
 			    fields[i].idx, raw), false);
 	}
-	/* Every field drawn: a 14-wide label, one value, no ( or ,. */
+	/*
+	 * Every field drawn: a 14-wide label, one value, no ( or ,; a
+	 * disk's device on the Backup line the one ( the owner allows.
+	 */
 	for (i = F11_FIELD; i <= F11_FIELD_END; i++) {
 		line(i, raw, sizeof(raw));
 		if (raw[0] != '\0' && (strlen(raw) <= 16 || raw[2] == ' ' ||
-		    raw[15] != ' ' || raw[16] == ' ' || strchr(raw, '(') !=
-		    NULL || strchr(raw, ',') != NULL))
+		    raw[15] != ' ' || raw[16] == ' ' || (strchr(raw, '(') !=
+		    NULL && (i != F11_FIELD + 5 || strncmp(raw + 16,
+		    "USB disk ", 9) != 0)) || strchr(raw, ',') != NULL))
 			return (snprintf(why, len, "%s: field %d: %s", name, i,
 			    raw), false);
 	}
@@ -451,9 +455,48 @@ main(void)
 		line(i, raw, sizeof(raw));
 		ok = ok && raw[0] == '\0';
 	}
-	tally_check(ok, "place: Backup its kind or Backups NOT enabled; its "
-	    "state one value, the most pressing first; Last backup, Backup "
-	    "free with one");
+	/* The address: the place as it was set up. */
+	world(true, 40, true, 0);
+	(void)snprintf(f.st.place.addr, sizeof(f.st.place.addr),
+	    "usb:6e1c2a4b-8f0d-4a51-9c3e-2b7d1f0a9e44/backups/marco");
+	(void)snprintf(f.st.place.dev, sizeof(f.st.place.dev), "sdb");
+	line(F11_FIELD + 5, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Backup        USB disk "
+	    "6e1c2a4b-8f0d-4a51-9c3e-2b7d1f0a9e44 (sdb)") == 0 &&
+	    screen("a disk's address", why, sizeof(why));
+	f.st.place.dev[0] = '\0';
+	line(F11_FIELD + 5, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Backup        USB disk "
+	    "6e1c2a4b-8f0d-4a51-9c3e-2b7d1f0a9e44") == 0;
+	f.st.place.kind = KEYS_PLACE_NFS;
+	(void)snprintf(f.st.place.addr, sizeof(f.st.place.addr),
+	    "nfs:192.168.1.10:/srv/backup/user");
+	line(F11_FIELD + 5, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Backup        "
+	    "nfs://192.168.1.10/srv/backup/user") == 0 &&
+	    screen("an NFS address", why, sizeof(why));
+	f.st.place.kind = KEYS_PLACE_SMB;
+	(void)snprintf(f.st.place.addr, sizeof(f.st.place.addr),
+	    "smb://192.168.1.10/backup/user");
+	line(F11_FIELD + 5, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Backup        "
+	    "smb://192.168.1.10/backup/user") == 0;
+	/* Too long for the line: cut at the body's edge, said so. */
+	memset(f.st.place.addr + 6, 'x', sizeof(f.st.place.addr) - 7);
+	f.st.place.addr[sizeof(f.st.place.addr) - 1] = '\0';
+	line(F11_FIELD + 5, raw, sizeof(raw));
+	ok = ok && screen("a long address", why, sizeof(why)) &&
+	    strlen(raw) == F11_WIDTH && strncmp(raw + 16, "smb://xxx", 9) ==
+	    0 && strcmp(raw + F11_WIDTH - 3, "...") == 0;
+	/* An address of no shape known, or none: the kind. */
+	f.st.place.kind = KEYS_PLACE_USB;
+	(void)snprintf(f.st.place.addr, sizeof(f.st.place.addr), "usb:/x");
+	line(F11_FIELD + 5, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Backup        USB disk") == 0;
+	tally_check(ok, "place: Backup its address (a disk's UUID and device, "
+	    "nfs://, smb://) or Backups NOT enabled; its state one value, the "
+	    "most pressing first; Last backup, Backup free with one%s%s",
+	    ok ? "" : ": ", why);
 
 	/* answer: the line's words when nothing was answered, and a make's. */
 	world(true, 40, true, 0);

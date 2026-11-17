@@ -1666,6 +1666,10 @@ test_disk_status(void)
 			sent.s[0].place.state = HELPER_PLACE_ABSENT;
 			memset(sent.s[0].place.last, '9',
 			    sizeof(sent.s[0].place.last));
+			memset(sent.s[0].place.addr, 'a',
+			    sizeof(sent.s[0].place.addr));
+			memset(sent.s[0].place.dev, 'd',
+			    sizeof(sent.s[0].place.dev));
 			switch (i) {
 			case 1:
 				memset(sent.s[1].name, 'x', SESSION_NAME_MAX);
@@ -1749,6 +1753,10 @@ test_disk_status(void)
 			    s.s[0].place.state == HELPER_PLACE_ABSENT &&
 			    strlen(s.s[0].place.last) ==
 			    sizeof(s.s[0].place.last) - 1 &&
+			    strlen(s.s[0].place.addr) ==
+			    sizeof(s.s[0].place.addr) - 1 &&
+			    strlen(s.s[0].place.dev) ==
+			    sizeof(s.s[0].place.dev) - 1 &&
 			    s.s[1].place.state == HELPER_PLACE_NONE,
 			    "the reply arrives whole, each session's place, "
 			    "its hour cut");
@@ -1831,6 +1839,8 @@ test_tm(void)
 			sent.hours[2] = 1792900800;
 			sent.place.state = HELPER_PLACE_ABSENT;
 			memset(sent.place.last, '9', sizeof(sent.place.last));
+			memset(sent.place.addr, 'a', sizeof(sent.place.addr));
+			memset(sent.place.dev, 'd', sizeof(sent.place.dev));
 			sent.ndisks = 1;
 			memset(sent.disks[0].name, 'd', sizeof(sent.disks[0].name));
 			sent.anchor_bytes = 5ULL << 30;
@@ -1922,6 +1932,8 @@ test_tm(void)
 			    strlen(s.look_why) == sizeof(s.look_why) - 1 &&
 			    strlen(s.open_why) == sizeof(s.open_why) - 1 &&
 			    strlen(s.place.last) == sizeof(s.place.last) - 1 &&
+			    strlen(s.place.addr) == sizeof(s.place.addr) - 1 &&
+			    strlen(s.place.dev) == sizeof(s.place.dev) - 1 &&
 			    strlen(s.disks[0].name) ==
 			    sizeof(s.disks[0].name) - 1,
 			    "TM_STATUS: the reply whole, the hour and name cut");
