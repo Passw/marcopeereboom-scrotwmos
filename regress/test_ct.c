@@ -183,8 +183,16 @@ t_conf(void)
 	    c.net == CT_NET_HOST && c.nbind == 2 &&
 	    strcmp(c.bind[0].host, "/srv/d") == 0 &&
 	    strcmp(c.bind[0].path, "/data") == 0 && !c.bind[0].ro &&
-	    strcmp(c.bind[1].path, "/etc/ro") == 0 && c.bind[1].ro,
+	    strcmp(c.bind[1].path, "/etc/ro") == 0 && c.bind[1].ro &&
+	    !c.bind[0].dev && !c.bind[1].dev,
 	    "conf: each key; init split at blanks; bind :ro (%s)", why);
+	if (rc == 0)
+		ct_conf_free(&c);
+	rc = conf("bind: /dev/dri/renderD128:/dev/dri/renderD128\n", &c, why,
+	    sizeof(why));
+	tally_check(rc == 0 && c.nbind == 1 && c.bind[0].dev &&
+	    strcmp(c.bind[0].path, "/dev/dri/renderD128") == 0,
+	    "conf: a bind under /dev taken, a device's (%s)", why);
 	if (rc == 0)
 		ct_conf_free(&c);
 	rc = conf("init:\n  - /bin/sh\n  - -c\n  - sleep 1\nmemory: 512M\n",
@@ -275,12 +283,12 @@ t_conf(void)
 	refused("lan0: 10.83.87.50/24 via 10.83.87.1\n", "t.yaml:1: lan0: "
 	    "an address of the LAN's, not vmnat0's subnet",
 	    "vmnat0's subnet");
-	refused("bind: /srv:/proc/x\n", "t.yaml:1: bind: a path under "
-	    "/proc, /sys or /dev", "a bind under /proc");
-	refused("bind: /srv:/sys\n", "t.yaml:1: bind: a path under /proc, "
-	    "/sys or /dev", "a bind on /sys");
-	refused("bind: /srv:/dev/kvm\n", "t.yaml:1: bind: a path under "
-	    "/proc, /sys or /dev", "a bind under /dev");
+	refused("bind: /srv:/proc/x\n", "t.yaml:1: bind: /dev, or a path "
+	    "under /proc or /sys", "a bind under /proc");
+	refused("bind: /srv:/sys\n", "t.yaml:1: bind: /dev, or a path under "
+	    "/proc or /sys", "a bind on /sys");
+	refused("bind: /dev/dri:/dev\n", "t.yaml:1: bind: /dev, or a path "
+	    "under /proc or /sys", "a bind on /dev itself");
 	refused("net: vmnat0\nmac: 52:54:00:00:00:01\nvmnat0: 10.83.87.2\n"
 	    "lan0: 192.168.1.5/24 via 192.168.1.1\n", "t.yaml: lan0: an "
 	    "address, no NIC there", "a lan0 address, no NIC");
@@ -934,7 +942,7 @@ main(int argc, char **argv)
 
 	if (argc == 3 && strcmp(argv[1], "shift") == 0)
 		return (shift_inner(argv[2]));
-	tally_plan(117);
+	tally_plan(118);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());

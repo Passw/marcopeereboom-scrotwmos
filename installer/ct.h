@@ -136,6 +136,7 @@ struct ct_bind {
 	char	*host;
 	char	*path;
 	int	 ro;
+	int	 dev;	/* path under /dev: a character device's alone */
 };
 
 /*

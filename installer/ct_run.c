@@ -62,6 +62,7 @@
 #include "installer/install.h"
 #include "lib/libcompat/closefrom.h"
 #include "lib/libcompat/mount_api.h"
+#include "lib/libsession/beneath.h"
 #include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_tap.h"	/* net_veth_pair */
 #include "lib/libsession/seccomp.h"
@@ -591,7 +592,9 @@ static int
 bind_host(int rootfd, const struct ct_bind *b)
 {
 	struct open_how	how;
-	int		fd, rc;
+	struct stat	sb;
+	char		dir[PATH_MAX], *e;
+	int		fd, rc = -1;
 
 	memset(&how, 0, sizeof(how));
 	how.flags = O_PATH | O_CLOEXEC;
@@ -601,7 +604,23 @@ bind_host(int rootfd, const struct ct_bind *b)
 		warn("%s", b->host);
 		return (-1);
 	}
-	rc = bind_at(rootfd, b->path + 1, fd, "", 0, b->ro);
+	/*
+	 * Under /dev, the root's own tmpfs (dev_lay): a host character
+	 * device alone, its directories and file made there first.
+	 */
+	if (b->dev) {
+		(void)strlcpy(dir, b->path + 1, sizeof(dir));
+		if ((e = strrchr(dir, '/')) != NULL)
+			*e = '\0';
+		if (fstat(fd, &sb) != 0 || !S_ISCHR(sb.st_mode))
+			warnx("%s: not a character device, as a bind under "
+			    "/dev takes", b->host);
+		else if (mkdir_beneath(rootfd, dir, 0755) != 0)
+			warn("%s in the root", dir);
+		else
+			rc = bind_at(rootfd, b->path + 1, fd, "", 1, b->ro);
+	} else
+		rc = bind_at(rootfd, b->path + 1, fd, "", 0, b->ro);
 	(void)close(fd);
 	return (rc);
 }

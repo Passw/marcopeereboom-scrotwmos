@@ -319,7 +319,9 @@ if [ "${2:-}" = inner ]; then
 	memory: 256M
 	pids: 64
 	net: none
-	bind: $W/data:/data
+	bind:
+	  - $W/data:/data
+	  - /dev/null:/dev/swmtest
 	EOF
 	printf 'init: /sbin/init\n' > "$CD/bad.yaml"
 	mkdir -p "$CD/bad" "$CD/rootown/root" "$CD/grp"
@@ -349,6 +351,8 @@ if [ "${2:-}" = inner ]; then
 
 	res ID "$("$SWMTOOL" ct exec t1 id -u 2>&1)"
 	res HOST "$("$SWMTOOL" ct exec t1 hostname 2>&1)"
+	res DEVBIND "$("$SWMTOOL" ct exec t1 sh -c 'test -c /dev/swmtest &&
+	    cat /dev/swmtest && echo read' 2>&1)"
 	res NET "$("$SWMTOOL" ct exec t1 ls /sys/class/net 2>&1 |
 	    tr '\n' ' ')"
 	res MARK "$("$SWMTOOL" ct exec t1 cat /etc/marker 2>&1)"
@@ -479,6 +483,16 @@ if [ "${2:-}" = inner ]; then
 	    ! grep -q "scrotwmos-ct/t1" "/proc/$_kp1/cgroup" 2>/dev/null; } &&
 	    res KP1 "gone"
 	[ -e "$CG/t1" ] || res KCG "gone"
+	cp "$W/t1.yaml" "$CD/t1.yaml"
+
+	# A bind under /dev whose host side is a directory: start refused.
+	sed "s|/dev/null:/dev/swmtest|$W/data:/dev/swmtest|" "$W/t1.yaml" \
+	    > "$CD/t1.yaml"
+	"$SWMTOOL" ct start t1 > "$W/dstart.out" 2>&1
+	res DSTART "$?"
+	grep -q "not a character device" /var/log/ct-t1/current \
+	    "$W/dstart.out" 2>/dev/null && res DSAID "yes"
+	"$SWMTOOL" ct stop t1 > /dev/null 2>&1
 	cp "$W/t1.yaml" "$CD/t1.yaml"
 
 	# Enabled, its link made stale (seen dangling by a scan), then a
@@ -791,7 +805,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=51
+PLAN=53
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 # runbox's cgroup namespace, its cgroup2 the box's alone; the host's
@@ -1018,6 +1032,19 @@ else
 	cat "$W/kstart.out" "$W/kstop.out"
 	fail "kill: ${KSTOP:-?}, said ${KSAID:-no}, pid 1 ${KP1:-left}," \
 	    "cgroup ${KCG:-left}"
+fi
+# a device bound under /dev
+if [ "${DEVBIND:-}" = read ]; then
+	pass "bind: the host's /dev/null at /dev/swmtest, a device, read"
+else
+	fail "bind: /dev/swmtest ${DEVBIND:-?}"
+fi
+if [ "${DSTART:-}" != 0 ] && [ "${DSAID:-}" = yes ]; then
+	pass "bind: a directory under /dev refused at start, said"
+else
+	cat "$W/dstart.out"
+	fail "bind: a directory at /dev/swmtest: start ${DSTART:-?}, said" \
+	    "${DSAID:-no}"
 fi
 # create
 _s=${C1OWN%% *}

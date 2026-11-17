@@ -961,11 +961,14 @@ ct_bind_take(struct ct_conf *c, const char *v)
 		free(w);
 		return ("host:path or host:path:ro, each absolute, no . or ..");
 	}
-	/* The kernel's own trees in the root are pid 1's mounts alone. */
+	/*
+	 * The kernel's own trees in the root are pid 1's mounts alone; under
+	 * /dev, a device node, its host side a character device (bind_host).
+	 */
 	if (ct_path_under(path, "/proc") || ct_path_under(path, "/sys") ||
-	    ct_path_under(path, "/dev")) {
+	    strcmp(path, "/dev") == 0) {
 		free(w);
-		return ("a path under /proc, /sys or /dev: the kernel's");
+		return ("/dev, or a path under /proc or /sys: the kernel's");
 	}
 	b = &c->bind[c->nbind];
 	if ((b->host = strdup(host)) == NULL ||
@@ -976,6 +979,7 @@ ct_bind_take(struct ct_conf *c, const char *v)
 		return ("no memory");
 	}
 	b->ro = ro != NULL;
+	b->dev = ct_path_under(path, "/dev");
 	c->nbind++;
 	free(w);
 	return (NULL);
