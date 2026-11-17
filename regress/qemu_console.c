@@ -838,6 +838,7 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 	char		 k[TYPE_KEY_LEN], cmd[PATH_MAX + 128];
 	char		 secret[256];
 	size_t		 from;
+	int64_t		 end;
 	int		 i;
 
 	switch (s->kind) {
@@ -875,9 +876,13 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 		(void)qmp_command(qmpsock,
 		    "{\"execute\":\"system_powerdown\"}\n", "powerdown", NULL,
 		    0);
-		/* --powershot: the end's frames, until qemu is gone. */
-		for (i = 1; s->arg != NULL && i <= END_SECS * 1000 / END_LOOK_MS;
-		    i++) {
+		/*
+		 * --powershot: the end's frames, until qemu is gone or
+		 * END_SECS by the clock: a screendump on a loaded host takes
+		 * as long as the wait between frames.
+		 */
+		end = mono_ms() + END_SECS * 1000;
+		for (i = 1; s->arg != NULL && mono_ms() < end; i++) {
 			if (snprintf(cmd, sizeof(cmd), "%s.%d", s->arg, i) >=
 			    (int)sizeof(cmd) || qmp_screendump(qmpsock, cmd) != 0)
 				break;

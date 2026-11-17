@@ -735,7 +735,10 @@ boot_world() {
 	rm -f "$_ram"
 	if [ -n "$_pd" ]; then
 		_end="--memdump $_ram --keyshot $OUTDIR/$_u.ppm"
-		_end="$_end --powershot $OUTDIR/$_u-end.ppm"
+		# The dom0 powers itself off, qemu exit 0, or the boot fails:
+		# a cut power leaves the store's logs and times as no box
+		# would after a power-off.
+		_end="$_end --powershot $OUTDIR/$_u-end.ppm --off"
 	elif [ "$_iso" = vm ]; then
 		# The decoy's RAM too: scanned for the A/B world's secrets.
 		_end="--memdump $_ram --shot $OUTDIR/$_u.ppm"
@@ -830,6 +833,8 @@ boot_world() {
 	_rc=$?
 	_why=""
 	[ "$_rc" = 0 ] || _why="boot rc=$_rc"
+	! grep -aq "qemu_console: the guest did not power off" "$_log" ||
+	    _why="the dom0 did not power off by itself"
 	[ -n "$_why" ] || _why=$(handoff_why "$_log")
 	[ -n "$_why" ] || _why=$(iommu_why "$_log")
 	[ -n "$_why" ] || grep -aq 'mounted LABEL=swmdata .*crypt' "$_log" ||
