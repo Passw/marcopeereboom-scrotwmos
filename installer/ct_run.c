@@ -1437,8 +1437,8 @@ void
 ct_nic_names(const struct ct_nic *n, int i, char host[IFNAMSIZ],
     char peer[IFNAMSIZ])
 {
-	(void)snprintf(host, IFNAMSIZ, CT_VETH_PREFIX "%02x%02x%02x%d",
-	    n->mac[3], n->mac[4], n->mac[5], i);
+	(void)snprintf(host, IFNAMSIZ, CT_VETH_HOST, n->mac[3], n->mac[4],
+	    n->mac[5], i);
 	(void)snprintf(peer, IFNAMSIZ, CT_VETH_PREFIX "%02x%02x%02xp%d",
 	    n->mac[3], n->mac[4], n->mac[5], i);
 }
@@ -1493,8 +1493,10 @@ nics_lay(const struct ct_conf *c)
 			warnx("%s: no bridge", c->nic[i].br);
 			goto fail;
 		}
+		/* The host end a port alone: no IPv6 of its own. */
 		if (net_veth_pair(fd, host, peer, c->nic[i].mac) != 0 ||
-		    nl_link_get(host, 0, &h) != 0 ||
+		    net_if_sysctl("ipv6", host, "disable_ipv6", "1\n",
+		    1) != 0 || nl_link_get(host, 0, &h) != 0 ||
 		    nl_link_master(fd, h.index, br.index) != 0 ||
 		    nl_link_up(fd, h.index, 1) != 0) {
 			warn("%s on %s", host, c->nic[i].br);

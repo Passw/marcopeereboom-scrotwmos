@@ -36,9 +36,14 @@
  * VMNAT_RETRY_S on.  It watches /etc/resolv.conf too (inotify), and
  * on a change sends the guests' DNS to the new resolver, its old flows
  * flushed (resolv_read).  Its HUP -- runit's 'h', swmtool vm port's and
- * ct port's, a guest's removal's -- lays the guests' port forwards again
- * from their YAMLs (fwd_read), as its first lay laid them, and flushes
- * the flows of those it changed (fwd_ct).
+ * ct port's, a guest's create's, clone's and removal's -- lays the
+ * guests' port forwards and pins again from their YAMLs (fwd_read), as
+ * its first lay laid them, and flushes the flows of the forwards it
+ * changed (fwd_ct).  The pins (net_nat_bridge_pin): a frame in from a
+ * guest's port passes only as that guest's own -- its MAC, its address,
+ * a container's from its own port -- so no guest takes another's
+ * address, forward or the gateway's; a guest not pinned yet sends
+ * nothing through.
  * No DHCP: swmtool vm create picks each guest's address and seeds it,
  * the gateway its resolver.  qemu-bridge-helper puts a VM's tap in
  * it (/etc/qemu/bridge.conf allows it, swmtool fill byol-vmnat).
@@ -67,11 +72,14 @@
 #include "lib/libsession/net_nat.h"
 #include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_tap.h"
+#include "lib/libsession/sysfs.h"
+#include "ct.h"		/* CT_VETH_PREFIX */
 #include "vm.h"
 #include "sv.h"
 
 #define VMNAT_SYS	"/sys/class/net/" VMNAT_BR "/bridge"
 #define VMNAT_RETRY_S	60	/* a failed lay, the run ended this late */
+#define VMNAT_FWD_MASK	"0x4000"	/* 01:80:c2:00:00:0e, LLDP, forwarded */
 
 /*
  * The guests' resolver, their gateway's 53 sent on to the host's
@@ -97,6 +105,11 @@ static struct net_nat_fwd	fwd[VM_FWD_MAX];
 static size_t			nfwd;
 static struct net_nat_fwd	chg[2 * VM_FWD_MAX];
 static size_t			nchg;
+
+/* The guests pinned (vm_pins): at most one each of VMNAT_BR's addresses. */
+#define VMNAT_PINS	(~VMNAT_MASK + 1)
+static struct net_nat_pin	pin[VMNAT_PINS];
+static size_t			npin;
 
 /* Why a refused server is no guest's resolver, for the log. */
 static const char *
@@ -209,10 +222,12 @@ fwd_read(void)
 	struct vm_text		t;
 	size_t			i, k, nn = 0;
 
+	npin = 0;
 	if (vm_text_read(&t, 1) != 0)
-		warnx("%s: forwards not read; none laid", VMNAT_BR);
+		warnx("%s: forwards and pins not read; none laid", VMNAT_BR);
 	else {
 		k = vm_fwds(&t, n, VM_FWD_MAX);
+		npin = vm_pins(&t, pin, VMNAT_PINS);
 		vm_text_free(&t);
 		for (i = 0; i < k; i++)
 			if (vm_fwd_listened(n[i].proto, n[i].host) == 0)
@@ -232,7 +247,30 @@ fwd_read(void)
 	memcpy(fwd, n, nn * sizeof(*n));
 	nfwd = nn;
 	printf("%s: %zu forward%s\n", VMNAT_BR, nfwd, nfwd == 1 ? "" : "s");
+	printf("%s: %zu guest%s pinned\n", VMNAT_BR, npin, npin == 1 ? "" :
+	    "s");
 	(void)fflush(stdout);
+}
+
+/* The pins laid, as fwd_read read them.  0, or -1 said. */
+static int
+pin_lay(void)
+{
+	if (net_nat_bridge_pin(VMNAT_BR, CT_VETH_PREFIX, pin, npin) == 0)
+		return (0);
+	warn("%s: pins not laid", VMNAT_BR);
+	return (-1);
+}
+
+/* The pins in force, each set's elements too: 1, 0, or -1. */
+static int
+pin_laid(void)
+{
+	size_t	i, nct = 0;
+
+	for (i = 0; i < npin; i++)
+		nct += pin[i].port[0] != '\0';
+	return (net_nat_pin_laid(npin, nct));
 }
 
 /*
@@ -282,6 +320,17 @@ vmnat_lay(void)
 	else if (net_if_sysctl("ipv6", VMNAT_BR, "disable_ipv6", "1\n",
 	    1) != 0)
 		warn("%s: IPv6 not off", VMNAT_BR);
+	/*
+	 * No MAC learned from a link-local destination's frame (a guest's
+	 * forged source would take another's traffic), and LLDP's sent on
+	 * through prerouting, the pins', not up to the host.
+	 */
+	else if (sys_put(VMNAT_SYS "/no_linklocal_learn", "1") != 0 ||
+	    sys_put(VMNAT_SYS "/group_fwd_mask", VMNAT_FWD_MASK) != 0)
+		warn("%s: link-local learning not off", VMNAT_BR);
+	/* The pins before the bridge is up: no frame meets it bare. */
+	else if (pin_lay() != 0)
+		rc = -1;
 	else if (nl_addr_set(rq, l.index, VMNAT_GW, VMNAT_BITS) != 0)
 		warn("%s: no address", VMNAT_BR);
 	else if (nl_link_up(rq, l.index, 1) != 0)
@@ -361,19 +410,22 @@ static int
 vmnat_heal(void)
 {
 	static unsigned long	laid;
-	int			r;
+	int			r, p;
 
-	if ((r = net_nat_bridge_laid(resolv_dns, nfwd)) < 0) {
+	if ((r = net_nat_bridge_laid(resolv_dns, nfwd)) < 0 ||
+	    (p = pin_laid()) < 0) {
 		warn("%s: rules not read", VMNAT_BR);
 		return (-1);
 	}
-	if (r == 1)
+	if (r == 1 && p == 1)
 		return (0);
 	if (net_nat_bridge(VMNAT_BR, VMNAT_NET, VMNAT_MASK, VMNAT_GW,
 	    resolv_dns, fwd, nfwd) != 0) {
 		warn("%s: NAT rules not laid again", VMNAT_BR);
 		return (-1);
 	}
+	if (pin_lay() != 0)
+		return (-1);
 	if (vmnat_ct() != 0)
 		return (-1);
 	if (++laid == 1)
@@ -414,8 +466,8 @@ nft_events(int fd)
 }
 
 /*
- * The HUP, as a signalfd's read, its fd in hup: the forwards read and
- * laid again.  0, or -1 said (not laid: the run ends, runit's again).
+ * The HUP, as a signalfd's read, its fd in hup: the forwards and pins
+ * read and laid again.  0, or -1 said (not laid: the run ends, runit's again).
  */
 static int
 fwd_hup(int hup)
@@ -430,7 +482,7 @@ fwd_hup(int hup)
 		warn("%s: forwards not laid", VMNAT_BR);
 		return (-1);
 	}
-	return (fwd_ct());
+	return (pin_lay() != 0 ? -1 : fwd_ct());
 }
 
 int

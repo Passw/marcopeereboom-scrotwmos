@@ -1256,6 +1256,12 @@ $(B)/netprobe: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ netprob
 $(B)/netprobe: netprobe.c FORCE | $(B)
 	$(call if_changed,cc)
 
+# A raw Ethernet frame sent, or frames holding a mark counted
+# (test_byol_vmnat's pins) -- static, run in the test's namespaces.
+$(B)/frame_send: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ frame_send.c
+$(B)/frame_send: frame_send.c FORCE | $(B)
+	$(call if_changed,cc)
+
 # Seccomp truth probe — static, same reason.
 $(B)/secprobe: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ secprobe.c
 $(B)/secprobe: secprobe.c FORCE | $(B)
@@ -3984,6 +3990,7 @@ $(ROOT_OK)/test_byol_lan0: $(B)/runbox test_byol_lan0.sh tally.sh $(B)/dhcp_serv
 
 $(ROOT_OK)/test_byol_vmnat: $(B)/runbox test_byol_vmnat.sh tally.sh wait.sh \
     $(B)/nat_ensure $(B)/dns_serve $(B)/netprobe $(B)/bulk_serve \
+    $(B)/frame_send \
     $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
 	@echo "=== Running byol's NAT bridge vmnat0 (swmtool vmnat, its rules) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_byol_vmnat.sh $(B)

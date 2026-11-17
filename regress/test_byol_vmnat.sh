@@ -35,8 +35,16 @@
 #	      host's gateway address reached by it; the guest not
 #   spoof     the guest's packet from 10.9.9.9, routed back to it: no
 #	      reply
-#   ipv6      IPv6 on vmnat0 by hand, routed: the gateway reached, no
-#	      IPv6 host past it
+#   ipv6      IPv6 on vmnat0 by hand, routed: none from the guest's
+#	      port, the gateway's either (the pins)
+#   pin       the guests' YAMLs, G's and H's (52:54:00:0a:0b:0c at .5,
+#	      0d:0e:0f at .6), read at the start, both pinned, said; G's
+#	      source .9, not its own, dropped; H off the bridge, G answering
+#	      for H's .6: the host reaches no .6; G's unasked ARP claiming
+#	      the gateway's .1: not H's entry (H takes unasked ARP); G with
+#	      a MAC no guest has cut off, its own again through; later, G's
+#	      port a container's (swmc0a0b0c0), the container's MAC and
+#	      address from H's port cut off; after the heal, the pins back
 #   client    a session client takes in the guest's echo requests while
 #	      the session's rules are not there (its count, one way);
 #	      with them, none; nor the LAN host's,
@@ -186,6 +194,48 @@ if [ "${2:-}" = inner ]; then
 		_c=$(grep -c ' type 1$' "$W/dnsgw.out")
 		echo "$1_Q='$_a $_b $_c'" >> "$W/res"
 	}
+	# vm_yaml NAME MAC3 HOST: NAME's YAML, its NIC on vmnat0 MAC
+	# 52:54:00:MAC3 at 10.83.87.HOST.
+	vm_yaml() {
+		printf '%s\n' "netdev: bridge,id=n1,br=vmnat0" \
+		    "device: virtio-net-pci,netdev=n1,mac=52:54:00:$2" \
+		    "vmnat0: 10.83.87.$3" > "/var/lib/scrotwmos/vm/$1.yaml"
+	}
+	# hexs WORDS: WORDS' bytes as frame_send takes them, a MAC's colons
+	# gone.
+	hexs() {
+		printf '%s' "$*" | tr -d ': '
+	}
+	# txt STR: STR's bytes in hex.
+	txt() {
+		printf '%s' "$1" | od -An -tx1 | tr -d ' \n'
+	}
+	# ipsum HEX: the 16-bit ones' complement sum of HEX, an IPv4
+	# header with its checksum 0000, in hex.
+	ipsum() {
+		printf '%s' "$1" | awk 'function h(x, j, v) { v = 0
+		    for (j = 1; j <= length(x); j++)
+			v = v * 16 + index("0123456789abcdef",
+			    tolower(substr(x, j, 1))) - 1
+		    return v }
+		    { for (i = 1; i <= length($0); i += 4)
+		    s += h(substr($0, i, 4)) } END {
+		    while (s > 65535) s = int(s / 65536) + s % 65536
+		    printf "%04x", 65535 - s }'
+	}
+	# seen MARK SENDER HEX: the frames H takes holding MARK while
+	# SENDER's namespace sends HEX on its link, three times.
+	seen() {
+		_m=$(txt "$1")
+		at "$H" "$B/frame_send" -r hg0 "$1" 3 > "$W/seen.out" 2>&1 &
+		_r=$!
+		sleep 0.5
+		for _i in 1 2 3; do
+			at "$2" "$B/frame_send" "$3" "$4" 2> /dev/null
+		done
+		wait "$_r"
+		cat "$W/seen.out"
+	}
 	# nth ERE N: the Nth line of the watch's to match ERE, 10 s at most.
 	nth() {
 		waitfor "$W/vmnat.out" 10 "/$1/ && ++c == $2 { f = 1; exit }
@@ -216,6 +266,13 @@ if [ "${2:-}" = inner ]; then
 		exit 0
 	fi
 
+	# The guests pinned (net_nat_bridge_pin): G a VM's YAML, its NIC on
+	# vmnat0 52:54:00:0a:0b:0c at 10.83.87.5, H another's, 0d:0e:0f at
+	# .6, read at vmnat's start.
+	mkdir -p /var/lib/scrotwmos/vm || setup_no
+	vm_yaml g 0a:0b:0c 5
+	vm_yaml h 0d:0e:0f 6
+
 	# The service's swmtool vmnat: it lays, says so, then watches.  In
 	# a PID namespace of its own, its unshare's ($U) child: unshare
 	# gone, it is killed.  $V the watcher, for its stop and its go.
@@ -233,16 +290,25 @@ if [ "${2:-}" = inner ]; then
 		    2>/dev/null)"
 		echo "FWD=$(cat /proc/sys/net/ipv4/ip_forward)"
 	} >> "$W/res"
+	echo "GEN0=$("$B/nat_ensure" -l)" >> "$W/res"
 	unshare --pid --kill-child "$SWMTOOL" vmnat > "$W/again.out" 2>&1 &
 	_v=$!
 	waitline "$W/again.out" 10 NAT
 	echo "AGAIN=$?" >> "$W/res"
+	# Its first lay filled the generation the live rules did not name.
+	echo "GEN1=$("$B/nat_ensure" -l)" >> "$W/res"
 	vmnat_kill "$_v"
 	echo "ADDRS='$(ip -4 -o addr show dev vmnat0 | awk '{ print $4 }' |
 	    tr '\n' ' ')'" >> "$W/res"
 
 	peer gh0 gg0 || setup_no
 	G=$P PIDS="$PIDS $P"
+	at "$G" ip link set gg0 address 52:54:00:0a:0b:0c || setup_no
+	peer hh0 hg0 || setup_no
+	H=$P PIDS="$PIDS $P"
+	ip link set hh0 master vmnat0 &&
+	    at "$H" ip link set hg0 address 52:54:00:0d:0e:0f &&
+	    at "$H" ip addr add 10.83.87.6/24 dev hg0 || setup_no
 	peer oh0 oo0 || setup_no
 	O=$P PIDS="$PIDS $P"
 	peer swmt0 cc0 || setup_no
@@ -283,6 +349,92 @@ if [ "${2:-}" = inner ]; then
 	    echo "V6SET=yes" >> "$W/res"
 	said V6GW 'reach "$G" fd00:1::1 -6'
 	said V6 'reach "$G" fd00:2::2 -6'
+
+	# pin: G and H said pinned at the start; H reaches the gateway.
+	said PIN_SAID 'grep -qx "vmnat0: 2 guests pinned" "$W/vmnat.out"'
+	said PIN_H 'reach "$H" 10.83.87.1'
+	# A source not its own address: G's from 10.83.87.9, H's.
+	at "$G" ip addr add 10.83.87.9/32 dev gg0
+	said PIN_IP 'reach "$G" 10.83.87.1 -I 10.83.87.9'
+	at "$G" ip addr del 10.83.87.9/32 dev gg0
+	# ARP: H off the bridge, G answers for H's .6, and claims the
+	# gateway's .1 to H; the host reaches no .6, H's neighbor .1 stays
+	# the bridge's MAC.
+	ip link set hh0 down
+	at "$G" ip addr add 10.83.87.6/32 dev gg0
+	ip neigh flush dev vmnat0 2> /dev/null
+	said PIN_ARP 'ping -c 1 -W 2 10.83.87.6 > /dev/null 2>&1'
+	at "$G" ip addr del 10.83.87.6/32 dev gg0
+	ip link set hh0 up
+	# H takes an unasked ARP (arp_accept), its table empty: G's claim of
+	# the gateway's .1, sent (arping's own word), would be its entry.
+	if command -v arping > /dev/null 2>&1; then
+		at "$H" sysctl -qw net.ipv4.conf.hg0.arp_accept=1
+		at "$H" ip neigh flush dev hg0
+		at "$G" ip addr add 10.83.87.1/32 dev gg0
+		at "$G" arping -c 2 -U -I gg0 -s 10.83.87.1 10.83.87.1 > \
+		    "$W/arping.out" 2>&1
+		at "$G" ip addr del 10.83.87.1/32 dev gg0
+		grep -q 'Sent 2 probes' "$W/arping.out" &&
+		    echo "ARPSENT=yes" >> "$W/res"
+		echo "PIN_GW='$(at "$H" ip neigh show 10.83.87.1 |
+		    awk '{ print $5 }')'" >> "$W/res"
+	else
+		echo "ARPSENT=none" >> "$W/res"
+	fi
+	# A MAC no guest has: G's own address, a new MAC, cut off.
+	at "$G" ip link set gg0 address 52:54:00:00:00:99
+	said PIN_MAC 'reach "$G" 10.83.87.1'
+	at "$G" ip link set gg0 address 52:54:00:0a:0b:0c
+	said PIN_BACK 'reach "$G" 10.83.87.1'
+	# Frames as a guest may write them (frame_send), H the witness:
+	# its own IPv4 seen (the control); another ethertype, a 0.0.0.0
+	# source, a VLAN tag, a probe whose sender MAC is not its source:
+	# none.  A probe's own: seen.
+	_g=$(hexs 52:54:00:0a:0b:0c) _h=$(hexs 52:54:00:0d:0e:0f)
+	_bc=ffffffffffff
+	ip4() {	# ip4 SRC DST MARK: an IPv4 UDP frame's network part
+		_u=$(txt "$3")
+		_hd="45000024000040004011""0000""$1$2"
+		printf '%s%s%s' "$(printf '%s' "$_hd" | cut -c1-20)" \
+		    "$(ipsum "$_hd")" "$(printf '%s' "$_hd" | cut -c25-)"
+		printf '15b315b30010%04x%s' 0 "$_u"
+	}
+	echo "FR_OWN=$(seen SWMPINA "$G" gg0 \
+	    "$_bc$_g""0800$(ip4 0a535705 ffffffff SWMPINA)")" >> "$W/res"
+	echo "FR_TYPE=$(seen SWMPINB "$G" gg0 \
+	    "$_bc$_g""88b5$(txt SWMPINB)")" >> "$W/res"
+	echo "FR_ZERO=$(seen SWMPINC "$G" gg0 \
+	    "$_bc$_g""0800$(ip4 00000000 ffffffff SWMPINC)")" >> "$W/res"
+	echo "FR_VLAN=$(seen SWMPIND "$G" gg0 \
+	    "$_bc$_g""81000005""0800$(ip4 0a535705 ffffffff SWMPIND)")" \
+	    >> "$W/res"
+	_arp="0001080006040001"
+	echo "FR_PROBE=$(seen SWMPINE "$G" gg0 \
+	    "$_bc$_g""0806$_arp$_g""00000000000000000000""0a535705$(txt SWMPINE)")" \
+	    >> "$W/res"
+	echo "FR_FPROBE=$(seen SWMPINF "$G" gg0 \
+	    "$_bc$_g""0806$_arp$_h""00000000000000000000""0a535705$(txt SWMPINF)")" \
+	    >> "$W/res"
+	# Link-local destinations, H's MAC forged: not learned on G's port
+	# (H's entry stays H's port's), for STP's group, slow protocols'
+	# and LLDP's.
+	at "$H" ping -c 1 -W 2 10.83.87.1 > /dev/null 2>&1
+	for _d in 0180c2000000 0180c2000002 0180c200000e; do
+		at "$G" "$B/frame_send" gg0 "$_d$_h""88cc$(txt SWMPING)" \
+		    2> /dev/null
+	done
+	# Probes from MACs no guest has: none learned.
+	for _x in 01 02 03 04 05 06 07 08; do
+		_f=02aabbcc00$_x
+		at "$G" "$B/frame_send" gg0 "$_bc$_f""0806$_arp$_f""00000000000000000000""0a535705" \
+		    2> /dev/null
+	done
+	echo "FR_FLOOD=$(bridge fdb show br vmnat0 2> /dev/null |
+	    grep -c '^02:aa:bb:cc:00:0')" >> "$W/res"
+	echo "FR_FDB='$(bridge fdb show br vmnat0 2> /dev/null |
+	    awk '$1 == "52:54:00:0d:0e:0f" { print $3 }' | tr '\n' ' ')'" \
+	    >> "$W/res"
 	# client: the echo requests the client takes in, one way: its reply
 	# to 10.83.87.x the session's own LAN drop may stop, its count no.
 	# Before the session's rules, then with them.
@@ -321,6 +473,21 @@ if [ "${2:-}" = inner ]; then
 	for _f in dns2 dns3 dnsgw; do
 		waitline "$W/$_f.out" 10 "up on" || setup_no
 	done
+	# A link-local destination's frame up to the host as from G's port,
+	# past vmnat0's rules: a query from a forged 10.83.87.77 to the
+	# gateway's 53 -- the host's dns_serve there takes none.
+	_q="12340100000100000000000005$(txt probe)04$(txt test)0000010001"
+	_ud="15b3003500240000$_q"
+	_hd="4500003800004000401100000a53574d0a535701"
+	_hd="$(printf '%s' "$_hd" | cut -c1-20)$(ipsum "$_hd")$(printf '%s' \
+	    "$_hd" | cut -c25-)"
+	_b=$(grep -c ' type 1$' "$W/dnsgw.out")
+	for _d in 0180c2000003 0180c200000e; do
+		at "$G" "$B/frame_send" gg0 "$_d$(hexs 52:54:00:0a:0b:0c)0800$_hd$_ud" \
+		    2> /dev/null
+	done
+	sleep 1
+	echo "FR_HOST=$(($(grep -c ' type 1$' "$W/dnsgw.out") - _b))" >> "$W/res"
 	echo "nameserver 10.83.87.1" > "$W/gw.resolv"
 	said DNS_SAID 'grep -q "guests. resolver 192\.0\.2\.2, the host" \
 	    "$W/vmnat.out"'
@@ -366,9 +533,7 @@ if [ "${2:-}" = inner ]; then
 	# watch's HUP, as vmnat's service would take it: laid, said.  The
 	# LAN host reaches the host's 192.0.2.1:8080, the host its own, the
 	# guest's listener answering.
-	mkdir -p /var/lib/scrotwmos/vm &&
-	    printf 'vmnat0: 10.83.87.5\n' > /var/lib/scrotwmos/vm/g.yaml ||
-	    setup_no
+	[ -f /var/lib/scrotwmos/vm/g.yaml ] || setup_no
 	"$SWMTOOL" vm port g add tcp:8080:80 > "$W/port.out" 2>&1
 	echo "PORT=$?" >> "$W/res"
 	grep -qx '  - tcp:8080:80' /var/lib/scrotwmos/vm/g.yaml &&
@@ -466,6 +631,9 @@ if [ "${2:-}" = inner ]; then
 	said IN_HEALED 'reach "$O" 10.83.87.5'
 	said SPOOF_HEALED 'reach "$G" 192.0.2.2 -I 10.9.9.9'
 	said V6_HEALED 'reach "$G" fd00:2::2 -6'
+	at "$G" ip addr add 10.83.87.9/32 dev gg0
+	said PIN_HEALED 'reach "$G" 10.83.87.1 -I 10.83.87.9'
+	at "$G" ip addr del 10.83.87.9/32 dev gg0
 	ask DNS_HEALED "$G"
 	queries DNS_HEALED
 	echo "LAID1=$(grep -c 'laid again' "$W/vmnat.out")" >> "$W/res"
@@ -495,11 +663,35 @@ if [ "${2:-}" = inner ]; then
 	mkdir -p /var/lib/scrotwmos/ct &&
 	    printf 'net: vmnat0\nmac: %s\nvmnat0: 10.83.87.5\n' \
 	    52:54:00:0a:0b:0c > /var/lib/scrotwmos/ct/c.yaml
+	# G's port its container's own name (CT_VETH_HOST).
+	ip link set gh0 down && ip link set gh0 name swmc0a0b0c0 &&
+	    ip link set swmc0a0b0c0 up || setup_no
 	"$SWMTOOL" ct port c add tcp:8080:80 > "$W/ctport.out" 2>&1
 	echo "CTPORT=$?" >> "$W/res"
 	kill -HUP "$V"
 	said CT_SAID 'nth "vmnat0: 1 forward$" 3'
 	echo "CTFWD='$(fwd_probe "$O")'" >> "$W/res"
+	# The container's port sending another guest's (H's) MAC and
+	# address, H off: cut off.
+	ip link set hh0 down
+	at "$G" ip link set gg0 address 52:54:00:0d:0e:0f
+	at "$G" ip addr add 10.83.87.6/32 dev gg0
+	ip neigh flush dev vmnat0 2> /dev/null
+	said PIN_CTOTHER 'reach "$G" 10.83.87.1 -I 10.83.87.6'
+	at "$G" ip addr del 10.83.87.6/32 dev gg0
+	at "$G" ip link set gg0 address 52:54:00:0a:0b:0c
+	ip link set hh0 up
+	# The container's MAC and address from another port (H's): cut off.
+	ip link set swmc0a0b0c0 down
+	at "$H" ip addr del 10.83.87.6/24 dev hg0
+	at "$H" ip link set hg0 address 52:54:00:0a:0b:0c
+	at "$H" ip addr add 10.83.87.5/24 dev hg0
+	ip neigh flush dev vmnat0 2> /dev/null
+	said PIN_CTPORT 'reach "$H" 10.83.87.1'
+	at "$H" ip addr del 10.83.87.5/24 dev hg0
+	at "$H" ip link set hg0 address 52:54:00:0d:0e:0f
+	at "$H" ip addr add 10.83.87.6/24 dev hg0
+	ip link set swmc0a0b0c0 up
 	"$SWMTOOL" ct list -v | awk '$1 == "c" { print $NF }' > "$W/ctlist.out"
 	echo "CTLIST='$(cat "$W/ctlist.out")'" >> "$W/res"
 	# closed: a VM's YAML not YAML, its HUP: skipped and said, the
@@ -520,15 +712,15 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=41
+PLAN=55
 
 [ "$(id -u)" = 0 ] || skip "not root"
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 [ -x "$B/nat_ensure" ] || skip "no nat_ensure (make -C regress)"
-for _h in dns_serve netprobe; do
+for _h in dns_serve netprobe frame_send; do
 	[ -x "$B/$_h" ] || skip "no $_h (make -C regress)"
 done
-for _c in ip unshare nsenter ping pgrep; do
+for _c in ip unshare nsenter ping pgrep bridge od; do
 	command -v "$_c" > /dev/null 2>&1 || skip "no $_c"
 done
 W=$(mktemp -d "${TMPDIR:-/tmp}/byolvmnat.XXXXXX") || exit 1
@@ -570,9 +762,48 @@ grep -q '^SETUP=no' "$W/res" && skip "no veth across the namespaces"
 [ "${SPOOFSET:-}" = yes ] && [ "${SPOOF:-}" != yes ] &&
     pass "spoof: a source not the subnet's, no reply" ||
     fail "spoof: set ${SPOOFSET:-no}, reply ${SPOOF:-no}"
-[ "${V6SET:-}" = yes ] && [ "${V6GW:-}" = yes ] && [ "${V6:-}" != yes ] &&
-    pass "ipv6: the gateway on the bridge reached, nothing through it" ||
+[ "${V6SET:-}" = yes ] && [ "${V6GW:-}" != yes ] && [ "${V6:-}" != yes ] &&
+    pass "ipv6: none from a guest's port, the gateway's either (the pins)" ||
     fail "ipv6: set ${V6SET:-no}, gateway ${V6GW:-no}, through ${V6:-no}"
+[ "${PIN_SAID:-}" = yes ] && [ "${PIN_H:-}" = yes ] &&
+    pass "pin: two guests pinned at the start, said; H's own reaches the gateway" ||
+    fail "pin: said ${PIN_SAID:-no}, H ${PIN_H:-no}" "$(cat "$W/vmnat.out")"
+[ "${PIN_IP:-}" != yes ] &&
+    pass "pin: a guest's source not its own: dropped" ||
+    fail "pin: from .9 through"
+[ "${PIN_ARP:-}" != yes ] &&
+    pass "pin: H off, G answering for H's .6: the host reaches no .6" ||
+    fail "pin: G took H's .6"
+if [ "${ARPSENT:-}" = none ]; then
+	skip_note "no arping: G's ARP claim of the gateway's .1 not sent" 1
+else
+	[ "${ARPSENT:-}" = yes ] && [ "${PIN_GW:-}" != 52:54:00:0a:0b:0c ] &&
+	    pass "pin: G's ARP claiming the gateway's .1, sent: not H's entry" ||
+	    fail "pin: sent ${ARPSENT:-no}, H's neighbor .1 ${PIN_GW:-?}" \
+	    "$(cat "$W/arping.out")"
+fi
+[ "${FR_OWN:-0}" -ge 1 ] && [ "${FR_TYPE:-}" = 0 ] && [ "${FR_ZERO:-}" = 0 ] &&
+    [ "${FR_VLAN:-}" = 0 ] &&
+    pass "pin: a guest's own IPv4 frame seen; another type, a 0.0.0.0 source, a VLAN tag: none" ||
+    fail "pin: own ${FR_OWN:-?}, type ${FR_TYPE:-?}, 0.0.0.0 ${FR_ZERO:-?}, vlan ${FR_VLAN:-?}"
+[ "${FR_PROBE:-0}" -ge 1 ] && [ "${FR_FPROBE:-}" = 0 ] &&
+    pass "pin: a probe's own seen; one whose sender MAC is not its source: none" ||
+    fail "pin: probe ${FR_PROBE:-?}, forged ${FR_FPROBE:-?}"
+[ "${GEN0:-}" = 0 ] && [ "${GEN1:-}" = 1 ] &&
+    pass "pin: a second vmnat's first lay fills the generation the rules do not name" ||
+    fail "pin: generation ${GEN0:-?} before, ${GEN1:-?} after"
+[ "${FR_FLOOD:-}" = 0 ] &&
+    pass "pin: probes from MACs no guest has: none learned" ||
+    fail "pin: ${FR_FLOOD:-?} made-up MACs learned"
+[ -n "${FR_FDB:-}" ] && ! printf '%s' "$FR_FDB" | grep -q gh0 &&
+    pass "pin: link-local frames forging H's MAC: H's entry not G's port's" ||
+    fail "pin: H's MAC learned on '${FR_FDB:-none}'"
+[ "${FR_HOST:-}" = 0 ] &&
+    pass "pin: a link-local frame's forged query to the gateway: the host takes none" ||
+    fail "pin: the host took ${FR_HOST:-?} forged queries"
+[ "${PIN_MAC:-}" != yes ] && [ "${PIN_BACK:-}" = yes ] &&
+    pass "pin: a MAC no guest has cut off; its own again, through" ||
+    fail "pin: new MAC ${PIN_MAC:-no}, back ${PIN_BACK:-no}"
 [ "${CLIENT0:-0}" = 3 ] &&
     pass "client: three echo requests in, no session rules (the control)" ||
     fail "client: ${CLIENT0:-?} echo requests in with no session rules"
@@ -631,6 +862,9 @@ grep -q '^SETUP=no' "$W/res" && skip "no veth across the namespaces"
     pass "healed: the watch lays the rules again, said; the guest out" ||
     fail "healed: said ${HEALSAID:-no}, out ${HEALED:-no}" \
     "$(cat "$W/vmnat.out")"
+[ "${PIN_HEALED:-}" != yes ] &&
+    pass "healed: the pins laid again with the rest: a source not its own dropped" ||
+    fail "healed: a source not its own through"
 [ "${HEALED:-}" = yes ] && [ "${IN_HEALED:-}" != yes ] &&
     [ "${SPOOF_HEALED:-}" != yes ] && [ "${V6_HEALED:-}" != yes ] &&
     pass "healed: the LAN-in, spoof and IPv6 drops back" ||
@@ -699,6 +933,12 @@ grep -q '^SETUP=no' "$W/res" && skip "no veth across the namespaces"
     pass "fwd: a container's forward, ct port's: laid, reached, list -v" ||
     fail "fwd: ct port ${CTPORT:-?}, said ${CT_SAID:-no}, reach" \
     "${CTFWD:-?}, list ${CTLIST:-?}" "$(cat "$W/ctport.out")"
+[ "${PIN_CTOTHER:-}" != yes ] &&
+    pass "pin: a container's port sending another guest's MAC and address: cut off" ||
+    fail "pin: the container's port took H's MAC"
+[ "${PIN_CTPORT:-}" != yes ] &&
+    pass "pin: a container's MAC and address from another port: cut off" ||
+    fail "pin: the container's MAC took H's port"
 [ "${BROKEN_SAID:-}" = yes ] && [ "${BROKENFWD:-}" = "NETPROBE n TCP-OK" ] &&
     pass "fwd: a YAML not read skipped and said, the rest laid" ||
     fail "fwd: broken: said ${BROKEN_SAID:-no}, ${BROKENFWD:-?}"

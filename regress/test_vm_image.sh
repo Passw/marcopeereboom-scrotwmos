@@ -75,7 +75,7 @@ VMUID=64124
 AUID=64125
 
 . "$(dirname "$0")/tally.sh"
-PLAN=60
+PLAN=62
 
 # t <what> <shell test>: one assert.
 t() {
@@ -240,12 +240,26 @@ if [ "${2:-}" = inner ]; then
 	t "nat: no vmnat0 bridge, refused; nothing left" '[ $RC = 1 ] && grep -q "vmnat0: no bridge" "$W/n1.out" && [ -z "$(ls $VD | grep "^n1\.")" ]'
 	ip link add vmnat0 type bridge
 	ip link add lan0 type bridge
+	# vmnat's control a FIFO: create and clone on vmnat0 send its HUP.
+	mkdir -p /var/service/vmnat/supervise &&
+	    mkfifo /var/service/vmnat/supervise/control
+	timeout 20 head -c 1 /var/service/vmnat/supervise/control > "$W/hup1" &
+	_hp=$!
+	sleep 0.2
 	"$SWMTOOL" vm create n1 base-2 small -n vmnat0 > "$W/n1.out" 2>&1; RC=$?
+	wait "$_hp"
+	t "nat: create on vmnat0 sends vmnat its HUP" '[ "$(cat "$W/hup1")" = h ]'
 	t "nat: -n vmnat0, n0 on vmnat0, 10.83.87.2, said" '[ $RC = 0 ] && [ "$(opt n1 netdev)" = bridge,id=n0,br=vmnat0 ] && [ "$(opt n1 vmnat0)" = 10.83.87.2 ] && grep -q "^n1: created, base-2, small, 20G, 52:54:00:[0-9a-f:]*, 10.83.87.2$" "$W/n1.out"'
 	t "nat: the seed, the NIC's MAC, its address, the gateway" '[ "$(seed n1 nat_mac)" = "$(mac_of n1)" ] && [ "$(seed n1 nat_addr)" = 10.83.87.2/24 ] && [ "$(seed n1 nat_gw)" = 10.83.87.1 ]'
 	"$SWMTOOL" vm create n2 base-2 small -n both > "$W/n2.out" 2>&1; RC=$?
 	t "nat: -n both, lan0 n0, vmnat0 n1, 10.83.87.3, n1's MAC seeded" '[ $RC = 0 ] && [ "$(opt n2 netdev | tr "\n" " ")" = "bridge,id=n0,br=lan0 bridge,id=n1,br=vmnat0 " ] && [ "$(opt n2 vmnat0)" = 10.83.87.3 ] && [ "$(seed n2 nat_mac)" = "$(opt n2 device | sed -n "2s/.*mac=//p")" ]'
+	timeout 20 head -c 1 /var/service/vmnat/supervise/control > "$W/hup2" &
+	_hp=$!
+	sleep 0.2
 	"$SWMTOOL" vm clone n2 n3 > "$W/n3.out" 2>&1; RC=$?
+	wait "$_hp"
+	t "nat: clone on vmnat0 sends vmnat its HUP" '[ "$(cat "$W/hup2")" = h ]'
+	rm -rf /var/service/vmnat
 	t "nat: a clone, a new address, its seed's" '[ $RC = 0 ] && [ "$(opt n3 vmnat0)" = 10.83.87.4 ] && [ "$(seed n3 nat_addr)" = 10.83.87.4/24 ] && grep -q ", 10.83.87.4$" "$W/n3.out"'
 	t "nat: a VM on no vmnat0, no nat_ files" '[ -z "$("$SEED" ls $VD/s2.seed.img | grep "^nat_")" ]'
 	"$SWMTOOL" vm create n4 base-1 small -n vmnat0 > "$W/n4.out" 2>&1; RC=$?

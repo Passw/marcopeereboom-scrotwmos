@@ -1103,6 +1103,9 @@ create_locked(const char *name, const char *image, const char *size,
 		goto out;
 	printf("%s: created, %s, %s, %s%s%s%s\n", name, image, size, dsize,
 	    macs, addr[0] != '\0' ? ", " : "", addr);
+	/* Its frames on VMNAT_BR pass once vmnat pins it. */
+	if (addr[0] != '\0')
+		(void)vm_nat_hup();
 	rc = 0;
 	goto out;
 nomem:
@@ -1320,6 +1323,8 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
 		goto out;
 	printf("%s: cloned, %s, %s%s%s\n", dst, src, mac[0] != '\0' ? mac :
 	    "no MAC", addr[0] != '\0' ? ", " : "", addr);
+	if (addr[0] != '\0')
+		(void)vm_nat_hup();
 	rc = 0;
 out:
 	vm_map_free(&m);

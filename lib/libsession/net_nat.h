@@ -230,6 +230,53 @@ int	net_nat_bridge_dns(const char *br, uint32_t net, uint32_t mask,
 	    uint32_t gw, uint32_t dns);
 
 /*
+ * A guest of the bridge, pinned (net_nat_bridge_pin): its MAC, its
+ * address on the bridge (host order), and its port's name when it is a
+ * container's (the veth's host end; "" for a VM's tap, whose name the
+ * host does not choose).
+ */
+struct net_nat_pin {
+	uint8_t		mac[6];
+	uint32_t	addr;
+	char		port[16];
+};
+
+/*
+ * The bridge's guests pinned, in the bridge family's table: a frame in
+ * from a port of br (its whole name) passes only as its guest's own.
+ * IPv4 from a guest's MAC and that guest's address; ARP Ethernet's for
+ * IPv4, its source MAC and sender MAC a guest's with that guest's
+ * address, or a probe's (sender 0.0.0.0) from a guest's MAC whose
+ * sender MAC is its source MAC; nothing else (IPv6, a VLAN's tag, another type).  A container's
+ * port (the prefix ctp) sends its own MAC alone, and its MAC comes from
+ * its port alone; a VM's MAC, from whichever port.  A frame from a port
+ * to a link-local destination, which the host would take as from the
+ * port, dropped at the bridge's input.  Frames of other bridges are not
+ * touched.  p, n of them; none: no guest's frame passes.  The sets of
+ * the generation the rules do not name filled, then the rules naming
+ * them laid in one transaction: the old pins hold till the new are
+ * whole; a run's first lay asks the kernel which the rules name
+ * (net_nat_pin_live).  The containers' sets are filled before the
+ * guests'.  0, or -1 (the old pins still in force).
+ */
+int	net_nat_bridge_pin(const char *br, const char *ctp,
+	    const struct net_nat_pin *p, size_t n);
+
+/*
+ * The generation of sets the pins' rules name now, 0 or 1; -1 when none
+ * is laid; -2 not read.
+ */
+int	net_nat_pin_live(void);
+
+/*
+ * net_nat_bridge_pin's chains, each with all its rules, and the sets
+ * they name with n guests' and nct containers' elements: 1, 0 (none
+ * laid by this process, a flush, a chain, rule or element gone, or
+ * added), or -1.
+ */
+int	net_nat_pin_laid(size_t n, size_t nct);
+
+/*
  * net_nat_bridge's rules there, each of them, for the resolver dns in
  * force (0: none) and nf forwards: a GETRULE dump a chain counts
  * bridge-post's, bridge-fwd's, bridge-dns's, bridge-in's, the forwards'

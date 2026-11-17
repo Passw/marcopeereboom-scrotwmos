@@ -87,14 +87,19 @@ main(int argc, char **argv)
 {
 	if (argc == 2 && strcmp(argv[1], "-d") == 0) {
 		if (table_del(NFPROTO_IPV4) != 0 ||
-		    table_del(NFPROTO_IPV6) != 0) {
+		    table_del(NFPROTO_IPV6) != 0 ||
+		    table_del(NFPROTO_BRIDGE) != 0) {
 			perror("swm-nat");
 			return (1);
 		}
 		return (0);
 	}
+	if (argc == 2 && strcmp(argv[1], "-l") == 0) {
+		printf("%d\n", net_nat_pin_live());
+		return (0);
+	}
 	if (argc != 2) {
-		fprintf(stderr, "usage: nat_ensure <ports> | -d\n");
+		fprintf(stderr, "usage: nat_ensure <ports> | -d | -l\n");
 		return (2);
 	}
 	if (net_nat_ensure(argv[1], NULL) != 0) {

@@ -158,6 +158,53 @@ fwds(void)
 	vm_argv_free(&a);
 }
 
+/*
+ * The pins (vm_pins): a VM's vmnat0 NIC's MAC and address, no port; a
+ * container's MAC of its net list's vmnat0 place and its port's name;
+ * one with no address, and one on lan0 alone, none; a VM's MAC not read,
+ * skipped; a second guest's YAML at an address taken, refused.
+ */
+static void
+pins(void)
+{
+	static const char	*ys[] = {
+		"netdev: bridge,id=n1,br=vmnat0\n"
+		"device: virtio-net-pci,netdev=n1,mac=52:54:00:0a:0b:0c\n"
+		"vmnat0: 10.83.87.5\n",
+		"net: [lan0, vmnat0]\nmac: [52:54:00:01:02:03, "
+		"52:54:00:0d:0e:0f]\nvmnat0: 10.83.87.6\n",
+		"net: vmnat0\nmac: 52:54:00:11:12:13\n",
+		"net: lan0\nmac: 52:54:00:21:22:23\n",
+		"netdev: bridge,id=n1,br=vmnat0\n"
+		"device: virtio-net-pci,netdev=n1,mac=zz\nvmnat0: 10.83.87.7\n",
+		"net: vmnat0\nmac: 52:54:00:31:32:33\nvmnat0: 10.83.87.5\n",
+	};
+	struct net_nat_pin	p[8];
+	struct vm_text		t;
+	char			why[128];
+	size_t			i, n;
+
+	memset(&t, 0, sizeof(t));
+	t.m = calloc(6, sizeof(*t.m));
+	for (i = 0; t.m != NULL && i < 6; i++)
+		if (vm_map_merge(&t.m[i], "p.yaml", ys[i], strlen(ys[i]), why,
+		    sizeof(why)) == 0)
+			t.nm++;
+	n = t.nm == 6 ? vm_pins(&t, p, 8) : 0;
+	tally_check(n == 2 && p[0].addr == NAT(5) && p[0].mac[3] == 0x0a &&
+	    p[0].mac[5] == 0x0c && p[0].port[0] == '\0' &&
+	    p[1].addr == NAT(6) && p[1].mac[3] == 0x0d &&
+	    strcmp(p[1].port, "swmc0d0e0f1") == 0,
+	    "pins: a VM's MAC and address, no port; a container's, its "
+	    "port swmc0d0e0f1; none with no address or off vmnat0, nor a "
+	    "second at .5 (%zu)", n);
+	n = t.nm == 6 ? vm_pins(&t, p, 1) : 0;
+	tally_check(n == 1, "pins: max of them");
+	for (i = 0; i < t.nm; i++)
+		vm_map_free(&t.m[i]);
+	free(t.m);
+}
+
 int
 main(void)
 {
@@ -174,7 +221,7 @@ main(void)
 	size_t			i;
 	int			rc, snap = 0;
 
-	tally_plan(31);
+	tally_plan(33);
 
 	/* -n's words. */
 	tally_check(vm_nics_parse("lan0") == VM_NIC_LAN0 &&
@@ -288,5 +335,6 @@ main(void)
 	vm_argv_free(&a);
 
 	fwds();
+	pins();
 	return (tally_done());
 }

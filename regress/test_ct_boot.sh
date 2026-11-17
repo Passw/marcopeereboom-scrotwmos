@@ -607,8 +607,21 @@ if [ "${2:-}" = inner ]; then
 	mkdir -p /var/lib/scrotwmos/vm
 	printf 'vmnat0: 10.83.87.2\n' > /var/lib/scrotwmos/vm/v1.yaml
 	nic_image_make "$CD/images/img-2" || res NICIMG "no"
-	"$SWMTOOL" ct create n1 img-2 tiny -n both > "$W/n1create.out" 2>&1
+	# create and clone of a guest on vmnat0 send vmnat its HUP (its
+	# service's control, 'h'), so it pins the new guest: in a mount
+	# namespace of their own, a FIFO there the service's control.
+	hupped() {
+		unshare --mount sh -c 'mount -t tmpfs t /var/service &&
+		    mkdir -p /var/service/vmnat/supervise &&
+		    mkfifo /var/service/vmnat/supervise/control &&
+		    { timeout 20 head -c 1 \
+		    /var/service/vmnat/supervise/control > "$1" & } &&
+		    sleep 0.2 && shift && "$@"; _r=$?; wait; exit $_r' sh "$@"
+	}
+	hupped "$W/hup1" "$SWMTOOL" ct create n1 img-2 tiny -n both \
+	    > "$W/n1create.out" 2>&1
 	res N1CREATE "$?"
+	res N1HUP "$(cat "$W/hup1" 2> /dev/null)"
 	res N1NAT "$(sed -n 's/^vmnat0: //p' "$CD/n1.yaml" 2>&1)"
 	_n1macs=$(sed -n 's/^  - \(52:54:00:.*\)/\1/p' "$CD/n1.yaml" |
 	    tr '\n' ' ')
@@ -670,8 +683,9 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" ct stop n1 > /dev/null 2>&1
 	until_ok 5 no_swmc && res N1RESTOP "gone"
 	# A clone's NICs its own: new MACs, vmnat0's next address.
-	"$SWMTOOL" ct clone n1 n2 > "$W/n2clone.out" 2>&1
+	hupped "$W/hup2" "$SWMTOOL" ct clone n1 n2 > "$W/n2clone.out" 2>&1
 	res N2CLONE "$?"
+	res N2HUP "$(cat "$W/hup2" 2> /dev/null)"
 	res N2NAT "$(sed -n 's/^vmnat0: //p' "$CD/n2.yaml" 2>&1)"
 	res N2MACS "$(sed -n 's/^  - \(52:54:00:.*\)/\1/p' "$CD/n2.yaml" |
 	    tr '\n' ' ')"
@@ -744,7 +758,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=46
+PLAN=47
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 # runbox's cgroup namespace, its cgroup2 the box's alone; the host's
@@ -1046,6 +1060,10 @@ else
 	cat "$W/cut1.out" "$W/cut2.out"
 	fail "cut create: ${CUTTAKEN:-?}, rm ${CUTRM:-?} ${CUTGONE:-kept}"
 fi
+# nics: vmnat told
+[ "${N1HUP:-}" = h ] && [ "${N2HUP:-}" = h ] &&
+    pass "nics: create and clone on vmnat0 send vmnat its HUP" ||
+    fail "nics: HUP create '${N1HUP:-}', clone '${N2HUP:-}'"
 # nics: create
 set -- ${N1MACS:-}
 if [ "${N1CREATE:-}" = 0 ] && [ "${N1NAT:-}" = 10.83.87.3 ] && [ $# = 2 ] &&

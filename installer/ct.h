@@ -102,6 +102,8 @@ enum ct_net {
  */
 #define CT_NICS_MAX	2
 #define CT_VETH_PREFIX	"swmc"
+/* A NIC's host end's name: the prefix, its MAC's last three bytes, its index. */
+#define CT_VETH_HOST	CT_VETH_PREFIX "%02x%02x%02x%d"
 struct ct_nic {
 	char	br[8];				/* lan0 or VMNAT_BR */
 	uint8_t	mac[VM_MAC_LEN];

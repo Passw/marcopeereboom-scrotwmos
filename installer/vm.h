@@ -436,12 +436,26 @@ void	vm_fwd_join(char *const *v, size_t n, char *b, size_t len);
  */
 size_t	vm_fwds(const struct vm_text *t, struct net_nat_fwd *f, size_t max);
 /*
+ * Each guest's pin on VMNAT_BR (net_nat_bridge_pin) from the YAMLs t
+ * holds, into p (max of them): a VM's vmnat0 NIC's MAC and its address;
+ * a container's, and its port's name (CT_VETH_HOST of its NIC's
+ * number).  A guest with no address there, or no NIC on it, has none;
+ * one not well formed is skipped and said.  How many.
+ */
+struct net_nat_pin;
+size_t	vm_pins(const struct vm_text *t, struct net_nat_pin *p, size_t max);
+/*
  * The host's own socket on proto's port p (/proc/net's tables): a TCP
  * one listening, a UDP one bound, IPv4 or IPv6.  1, 0, or -1 said.
  */
 int	vm_fwd_listened(uint8_t proto, uint16_t p);
 /* vmnat told to lay the forwards again: its service's 'h', or said. */
 void	vm_fwd_tell(void);
+/*
+ * vmnat told to read the YAMLs again (its HUP): a new guest's pin and
+ * forwards.  0, or -1 when it is not running (its start reads them).
+ */
+int	vm_nat_hup(void);
 /* k's name with a forward in its YAML: 1, or 0. */
 int	vm_fwd_had(const struct sv_kind *k, const char *name);
 /*

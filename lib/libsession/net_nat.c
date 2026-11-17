@@ -29,6 +29,8 @@
 #include <linux/rtnetlink.h>		/* RTA_OK: an attribute walk */
 #include <linux/netfilter.h>		/* NF_INET_POST_ROUTING, NFPROTO_IPV4 */
 #include <linux/netfilter_ipv4.h>	/* NF_IP_PRI_NAT_DST */
+#include <linux/netfilter_bridge.h>	/* NF_BR_PRE_ROUTING */
+#include <linux/if_ether.h>		/* ETH_P_IP, ETH_P_ARP */
 #include <linux/netfilter/nfnetlink.h>
 #include <linux/netfilter/nf_tables.h>
 #include <linux/netfilter/nf_conntrack_common.h>	/* NF_CT_STATE_BIT */
@@ -67,6 +69,24 @@
 #define NAT_BRIN_RULES	2		/* its drops of 53, UDP, TCP */
 #define NAT_CHAIN_BRFIN	"bridge-fwdin"	/* net_nat_bridge_fwd: prerouting */
 #define NAT_CHAIN_BRFOUT "bridge-fwdout" /* output: the host's own */
+#define NAT_CHAIN_PIN	"pin"		/* net_nat_bridge_pin, bridge family */
+#define NAT_CHAIN_PINIP	"pin-ip"
+#define NAT_CHAIN_PINARP "pin-arp"
+#define NAT_CHAIN_PININ	"pin-in"	/* the bridge's input: link-local */
+#define NAT_PIN_RULES	6		/* other bridges', two port, ip, arp, drop */
+#define NAT_PINIP_RULES	2		/* its guest's accept, drop */
+#define NAT_PINARP_RULES 4		/* not Ethernet IPv4, own, probe, drop */
+#define NAT_PININ_RULES	1		/* a link-local destination's drop */
+#define NAT_SET_PGUEST	"pin-guest"	/* a guest's MAC . its address */
+#define NAT_SET_PCTMAC	"pin-ctmac"	/* a container's MAC, its port's alone */
+#define NAT_SET_PPORT	"pin-port"	/* a container's port . its MAC */
+#define NAT_SET_PMAC	"pin-mac"	/* every guest's MAC: a probe's */
+#define NAT_SET_PIN_ID	16		/* + 2 * set + generation, in a batch */
+#define PIN_MAC_REG	8		/* a MAC, padded in a register: 6 to 8 */
+#define PIN_GUEST_LEN	(PIN_MAC_REG + 4)
+#define PIN_PORT_LEN	(IFNAMSIZ + PIN_MAC_REG)
+#define PIN_ELEMS	64		/* a set's elements per transaction */
+#define PIN_NAME_MAX	16
 #define NAT_LOOP_NET	0x7F000000U	/* 127.0.0.0/8, host order */
 #define NAT_LOOP_MASK	0xFF000000U
 #define NAT_SET_CAP	"cap"		/* a client source's flows */
@@ -455,13 +475,21 @@ nat_chain(struct nlbuf *b, uint16_t req, uint32_t seq, const char *name,
 
 /* A regular chain: no hook, reached only by a jump. */
 static void
-nat_chain_jump(struct nlbuf *b, uint16_t req, uint32_t seq, const char *name)
+nat_chain_jump_af(struct nlbuf *b, uint16_t req, uint32_t seq,
+    uint8_t family, const char *name)
 {
 	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWCHAIN,
-	    req | NLM_F_CREATE, seq, NFPROTO_IPV4, 0);
+	    req | NLM_F_CREATE, seq, family, 0);
 	nl_attr_str(b, NFTA_CHAIN_TABLE, NAT_TABLE);
 	nl_attr_str(b, NFTA_CHAIN_NAME, name);
 	nl_msg_end(b);
+}
+
+/* A regular chain of the ip table. */
+static void
+nat_chain_jump(struct nlbuf *b, uint16_t req, uint32_t seq, const char *name)
+{
+	nat_chain_jump_af(b, req, seq, NFPROTO_IPV4, name);
 }
 
 /* Flush a chain of family: a handle-less DELRULE removes all its rules. */
@@ -827,17 +855,25 @@ source_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *ports,
  * (net_nat_reach), a source looked up.  Created if absent.
  */
 static void
-nat_set(struct nlbuf *b, uint16_t req, uint32_t seq, const char *name,
-    uint32_t id, uint32_t flags)
+nat_set_af(struct nlbuf *b, uint16_t req, uint32_t seq, uint8_t family,
+    const char *name, uint32_t id, uint32_t flags, uint32_t klen)
 {
 	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWSET,
-	    req | NLM_F_CREATE, seq, NFPROTO_IPV4, 0);
+	    req | NLM_F_CREATE, seq, family, 0);
 	nl_attr_str(b, NFTA_SET_TABLE, NAT_TABLE);
 	nl_attr_str(b, NFTA_SET_NAME, name);
 	nl_attr_be32(b, NFTA_SET_FLAGS, flags);
-	nl_attr_be32(b, NFTA_SET_KEY_LEN, 4);
+	nl_attr_be32(b, NFTA_SET_KEY_LEN, klen);
 	nl_attr_be32(b, NFTA_SET_ID, id);
 	nl_msg_end(b);
+}
+
+/* A set of the ip table, an address its key. */
+static void
+nat_set(struct nlbuf *b, uint16_t req, uint32_t seq, const char *name,
+    uint32_t id, uint32_t flags)
+{
+	nat_set_af(b, req, seq, NFPROTO_IPV4, name, id, flags, 4);
 }
 
 /*
@@ -1716,6 +1752,546 @@ net_nat_bridge_laid(uint32_t dns, size_t nf)
 	    in == NAT_BRIN_RULES && bdns == (dns != 0 ? NAT_BRDNS_RULES : 0) &&
 	    (size_t)fin == nf && (size_t)fout == nf &&
 	    (!ip6 || fwd6 == NAT_BRFWD6_RULES));
+}
+
+/*
+ * The pins' sets come in two generations, 0 and 1: a lay fills the one
+ * the rules do not name, then lays the rules naming it in one
+ * transaction, so the switch from the old pins to the new is atomic and
+ * no frame meets sets half filled.  pin_gen, the generation the rules
+ * name now; -1 none laid by this process (its first lay fills 0).
+ */
+static int	pin_gen = -1;
+
+/* A pin set's name of generation g into b. */
+static const char *
+pin_set(char b[PIN_NAME_MAX], const char *set, int g)
+{
+	(void)snprintf(b, PIN_NAME_MAX, "%s%d", set, g);
+	return (b);
+}
+
+/* A pin set's id of generation g in a batch (set: 0 guest, 1 ... 3). */
+static uint32_t
+pin_id(int set, int g)
+{
+	return (NAT_SET_PIN_ID + 2 * (uint32_t)set + (uint32_t)g);
+}
+
+/*
+ * A rule of a pin chain (bridge family), up to its expressions, whose
+ * nest is returned for rule_end.
+ */
+static size_t
+pin_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain)
+{
+	return (rule_begin_af(b, req, seq, NFPROTO_BRIDGE, chain));
+}
+
+/* payload of the link layer (an Ethernet header) into reg. */
+static void
+pin_ll(struct nlbuf *b, uint32_t reg, uint32_t offset, uint32_t len)
+{
+	expr_payload(b, reg, NFT_PAYLOAD_LL_HEADER, offset, len);
+}
+
+/* payload of the network header (IPv4's, or ARP's) into reg. */
+static void
+pin_nh(struct nlbuf *b, uint32_t reg, uint32_t offset, uint32_t len)
+{
+	expr_payload(b, reg, NFT_PAYLOAD_NETWORK_HEADER, offset, len);
+}
+
+/*
+ * The port and its source MAC, iifname . ether saddr, into the registers
+ * a pin-port lookup reads: the name's 16 bytes, then the MAC.
+ */
+static void
+pin_port_key(struct nlbuf *b)
+{
+	expr_meta(b, NFT_META_IIFNAME);
+	pin_ll(b, NFT_REG32_04, 6, ETH_ALEN);
+}
+
+/*
+ * The frame's type as its Ethernet header has it (ether type): with a
+ * VLAN tag the kernel took off into the skb, the payload still reads
+ * 0x8100 there (nft_payload_copy_vlan), where meta protocol would read
+ * the inner type -- a tagged frame is none of ours.
+ */
+static void
+pin_type(struct nlbuf *b, uint16_t type)
+{
+	uint16_t	t = htons(type);
+
+	pin_ll(b, NFT_REG_1, 12, 2);
+	expr_cmp(b, NFT_CMP_EQ, &t, sizeof(t));
+}
+
+/* A rule of chain with no match: drop. */
+static void
+pin_drop(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain)
+{
+	size_t	exprs = pin_rule(b, req, seq, chain);
+
+	expr_drop(b);
+	rule_end(b, exprs);
+}
+
+/*
+ * pin's rules, the sets of generation g: a frame of another bridge than
+ * br (its whole name) is not pin's.  From a port of prefix ctp (a
+ * container's), a source MAC not that port's own, and from any port a
+ * container's MAC but from its own port, dropped.  IPv4 to pin-ip, ARP
+ * to pin-arp, by the Ethernet header's type; anything else (IPv6, a
+ * VLAN's tag, another type) dropped.  Their count of acks.
+ */
+static int
+pin_rules(struct nlbuf *b, uint16_t req, uint32_t *seq, const char *br,
+    const char *ctp, int g)
+{
+	char	port[PIN_NAME_MAX], ctmac[PIN_NAME_MAX];
+	size_t	exprs;
+
+	(void)pin_set(port, NAT_SET_PPORT, g);
+	(void)pin_set(ctmac, NAT_SET_PCTMAC, g);
+	exprs = pin_rule(b, req, (*seq)++, NAT_CHAIN_PIN);
+	match_if(b, NFT_META_BRI_IIFNAME, br, (uint16_t)(strlen(br) + 1),
+	    NFT_CMP_NEQ);
+	expr_verdict(b, NF_ACCEPT, NULL);
+	rule_end(b, exprs);
+
+	exprs = pin_rule(b, req, (*seq)++, NAT_CHAIN_PIN);
+	match_if(b, NFT_META_IIFNAME, ctp, (uint16_t)strlen(ctp),
+	    NFT_CMP_EQ);
+	pin_port_key(b);
+	expr_lookup(b, port, pin_id(2, g), NFT_LOOKUP_F_INV);
+	expr_drop(b);
+	rule_end(b, exprs);
+
+	exprs = pin_rule(b, req, (*seq)++, NAT_CHAIN_PIN);
+	pin_ll(b, NFT_REG_1, 6, ETH_ALEN);		/* ether saddr */
+	expr_lookup(b, ctmac, pin_id(1, g), 0);
+	pin_port_key(b);
+	expr_lookup(b, port, pin_id(2, g), NFT_LOOKUP_F_INV);
+	expr_drop(b);
+	rule_end(b, exprs);
+
+	exprs = pin_rule(b, req, (*seq)++, NAT_CHAIN_PIN);
+	pin_type(b, ETH_P_IP);
+	expr_verdict(b, NFT_GOTO, NAT_CHAIN_PINIP);
+	rule_end(b, exprs);
+
+	exprs = pin_rule(b, req, (*seq)++, NAT_CHAIN_PIN);
+	pin_type(b, ETH_P_ARP);
+	expr_verdict(b, NFT_GOTO, NAT_CHAIN_PINARP);
+	rule_end(b, exprs);
+
+	pin_drop(b, req, (*seq)++, NAT_CHAIN_PIN);
+	return (NAT_PIN_RULES);
+}
+
+/* pin-ip's: its source MAC . its source address a guest's, or dropped. */
+static int
+pin_ip_rules(struct nlbuf *b, uint16_t req, uint32_t *seq, int g)
+{
+	char	guest[PIN_NAME_MAX];
+	size_t	exprs = pin_rule(b, req, (*seq)++, NAT_CHAIN_PINIP);
+
+	pin_ll(b, NFT_REG32_00, 6, ETH_ALEN);		/* ether saddr */
+	pin_nh(b, NFT_REG32_02, 12, 4);			/* ip saddr */
+	expr_lookup(b, pin_set(guest, NAT_SET_PGUEST, g), pin_id(0, g), 0);
+	expr_verdict(b, NF_ACCEPT, NULL);
+	rule_end(b, exprs);
+	pin_drop(b, req, (*seq)++, NAT_CHAIN_PINIP);
+	return (NAT_PINIP_RULES);
+}
+
+/*
+ * Match the len bytes at the link layer's lo and the network header's
+ * no the same: each into a register of its own, one xor'd with the
+ * other, none set.  len at most 4.
+ */
+static void
+pin_same(struct nlbuf *b, uint32_t lo, uint32_t no, uint32_t len)
+{
+	uint32_t	zero = 0;
+
+	pin_ll(b, NFT_REG_1, lo, len);
+	pin_nh(b, NFT_REG_2, no, len);
+	expr_xor2(b);
+	expr_cmp(b, NFT_CMP_EQ, &zero, sizeof(zero));
+}
+
+/*
+ * pin-arp's: an ARP not Ethernet's for IPv4 (htype 1, ptype IPv4, hlen
+ * 6, plen 4: the offsets below are its) dropped; its source MAC . its
+ * sender address, and its sender MAC . its sender address, a guest's,
+ * accepted; a probe's (sender address 0.0.0.0) from a guest's MAC with
+ * its sender MAC its source MAC accepted -- a MAC no guest has learned
+ * by none; the rest dropped.
+ */
+static int
+pin_arp_rules(struct nlbuf *b, uint16_t req, uint32_t *seq, int g)
+{
+	static const uint8_t	eth4[6] = { 0x00, 0x01, 0x08, 0x00, ETH_ALEN,
+	    4 };
+	uint32_t		zero = 0;
+	char			guest[PIN_NAME_MAX], mac[PIN_NAME_MAX];
+	size_t			exprs;
+
+	(void)pin_set(guest, NAT_SET_PGUEST, g);
+	exprs = pin_rule(b, req, (*seq)++, NAT_CHAIN_PINARP);
+	pin_nh(b, NFT_REG_1, 0, sizeof(eth4));
+	expr_cmp(b, NFT_CMP_NEQ, eth4, sizeof(eth4));
+	expr_drop(b);
+	rule_end(b, exprs);
+
+	exprs = pin_rule(b, req, (*seq)++, NAT_CHAIN_PINARP);
+	pin_ll(b, NFT_REG32_00, 6, ETH_ALEN);		/* ether saddr */
+	pin_nh(b, NFT_REG32_02, 14, 4);			/* arp spa */
+	expr_lookup(b, guest, pin_id(0, g), 0);
+	pin_nh(b, NFT_REG32_00, 8, ETH_ALEN);		/* arp sha */
+	pin_nh(b, NFT_REG32_02, 14, 4);
+	expr_lookup(b, guest, pin_id(0, g), 0);
+	expr_verdict(b, NF_ACCEPT, NULL);
+	rule_end(b, exprs);
+
+	exprs = pin_rule(b, req, (*seq)++, NAT_CHAIN_PINARP);
+	pin_nh(b, NFT_REG_1, 14, 4);			/* arp spa */
+	expr_cmp(b, NFT_CMP_EQ, &zero, sizeof(zero));
+	pin_ll(b, NFT_REG_1, 6, ETH_ALEN);		/* ether saddr */
+	expr_lookup(b, pin_set(mac, NAT_SET_PMAC, g), pin_id(3, g), 0);
+	pin_same(b, 6, 8, 4);				/* saddr, sha */
+	pin_same(b, 10, 12, 2);
+	expr_verdict(b, NF_ACCEPT, NULL);
+	rule_end(b, exprs);
+
+	pin_drop(b, req, (*seq)++, NAT_CHAIN_PINARP);
+	return (NAT_PINARP_RULES);
+}
+
+/*
+ * pin-in's, the bridge's input: a frame from a port of br to a
+ * link-local destination (01:80:c2:00:00:0x, STP's, LLDP's) goes to the
+ * host's stack as from the port, not the bridge, past every rule of
+ * br's own and pin's prerouting -- dropped, and so not learned either.
+ */
+static int
+pin_in_rules(struct nlbuf *b, uint16_t req, uint32_t *seq, const char *br)
+{
+	static const uint8_t	ll[4] = { 0x01, 0x80, 0xc2, 0x00 };
+	uint32_t		mask, zero = 0;
+	uint8_t			m[4] = { 0xff, 0xf0, 0x00, 0x00 };
+	size_t			exprs;
+
+	memcpy(&mask, m, sizeof(mask));
+	exprs = pin_rule(b, req, (*seq)++, NAT_CHAIN_PININ);
+	match_if(b, NFT_META_BRI_IIFNAME, br, (uint16_t)(strlen(br) + 1),
+	    NFT_CMP_EQ);
+	pin_ll(b, NFT_REG_1, 0, sizeof(ll));		/* ether daddr */
+	expr_cmp(b, NFT_CMP_EQ, ll, sizeof(ll));
+	pin_ll(b, NFT_REG_1, 4, 2);
+	expr_bitwise(b, mask);
+	expr_cmp(b, NFT_CMP_EQ, &zero, sizeof(zero));
+	expr_drop(b);
+	rule_end(b, exprs);
+	return (NAT_PININ_RULES);
+}
+
+/* One set's elements, from (key len klen each), n of them, one message. */
+static void
+pin_elems(struct nlbuf *b, uint16_t req, uint32_t seq, const char *name,
+    const uint8_t *keys, size_t klen, size_t n)
+{
+	size_t	i, l, e, k;
+
+	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWSETELEM,
+	    req | NLM_F_CREATE, seq, NFPROTO_BRIDGE, 0);
+	nl_attr_str(b, NFTA_SET_ELEM_LIST_TABLE, NAT_TABLE);
+	nl_attr_str(b, NFTA_SET_ELEM_LIST_SET, name);
+	l = nl_nest(b, NFTA_SET_ELEM_LIST_ELEMENTS);
+	for (i = 0; i < n; i++) {
+		e = nl_nest(b, NFTA_LIST_ELEM);
+		k = nl_nest(b, NFTA_SET_ELEM_KEY);
+		nl_attr(b, NFTA_DATA_VALUE, keys + i * klen, (uint16_t)klen);
+		nl_nest_end(b, k);
+		nl_nest_end(b, e);
+	}
+	nl_nest_end(b, l);
+	nl_msg_end(b);
+}
+
+/* A set's elements flushed: a DELSETELEM with none named. */
+static void
+pin_flush(struct nlbuf *b, uint16_t req, uint32_t seq, const char *name)
+{
+	nat_msg(b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_DELSETELEM, req, seq,
+	    NFPROTO_BRIDGE, 0);
+	nl_attr_str(b, NFTA_SET_ELEM_LIST_TABLE, NAT_TABLE);
+	nl_attr_str(b, NFTA_SET_ELEM_LIST_SET, name);
+	nl_msg_end(b);
+}
+
+/*
+ * A set's keys, n of them (klen each), added in transactions of
+ * PIN_ELEMS: the sets past one buffer's room.  No rule names the set
+ * yet.  0, or -1.
+ */
+static int
+pin_add(const char *name, const uint8_t *keys, size_t klen, size_t n)
+{
+	struct nlbuf	b;
+	uint32_t	seq;
+	size_t		at, k;
+
+	for (at = 0; at < n; at += k) {
+		k = n - at < PIN_ELEMS ? n - at : PIN_ELEMS;
+		seq = 1;
+		nat_begin(&b, seq++);
+		pin_elems(&b, NLM_F_REQUEST | NLM_F_ACK, seq++, name,
+		    keys + at * klen, klen, k);
+		if (nat_commit(&b, seq, 1) != 0)
+			return (-1);
+	}
+	return (0);
+}
+
+/* The pins' three sets' keys of p (n), nct of them a container's. */
+struct pin_keys {
+	uint8_t	*guest, *ctmac, *port, *mac;
+	size_t	 n, nct;
+};
+
+static void
+pin_keys_free(struct pin_keys *k)
+{
+	free(k->guest);
+	free(k->ctmac);
+	free(k->port);
+	free(k->mac);
+}
+
+static int
+pin_keys(struct pin_keys *k, const struct net_nat_pin *p, size_t n)
+{
+	uint32_t	a;
+	size_t		i, l;
+
+	memset(k, 0, sizeof(*k));
+	k->n = n;
+	if (n == 0)
+		return (0);
+	if ((k->guest = calloc(n, PIN_GUEST_LEN)) == NULL ||
+	    (k->ctmac = calloc(n, ETH_ALEN)) == NULL ||
+	    (k->port = calloc(n, PIN_PORT_LEN)) == NULL ||
+	    (k->mac = calloc(n, ETH_ALEN)) == NULL) {
+		pin_keys_free(k);
+		return (-1);
+	}
+	for (i = 0; i < n; i++) {
+		a = htonl(p[i].addr);
+		memcpy(k->guest + i * PIN_GUEST_LEN, p[i].mac, ETH_ALEN);
+		memcpy(k->guest + i * PIN_GUEST_LEN + PIN_MAC_REG, &a,
+		    sizeof(a));
+		memcpy(k->mac + i * ETH_ALEN, p[i].mac, ETH_ALEN);
+		if (p[i].port[0] == '\0')
+			continue;
+		l = strnlen(p[i].port, sizeof(p[i].port));
+		memcpy(k->ctmac + k->nct * ETH_ALEN, p[i].mac, ETH_ALEN);
+		memcpy(k->port + k->nct * PIN_PORT_LEN, p[i].port,
+		    l < IFNAMSIZ ? l : IFNAMSIZ - 1);
+		memcpy(k->port + k->nct * PIN_PORT_LEN + IFNAMSIZ, p[i].mac,
+		    ETH_ALEN);
+		k->nct++;
+	}
+	return (0);
+}
+
+/* nl_dump's fn for net_nat_pin_live: a pin-ip rule's set's generation. */
+static int
+live1(const struct nlmsghdr *h, void *arg)
+{
+	char	name[PIN_NAME_MAX];
+	int	g;
+
+	if (h->nlmsg_type != ((NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWRULE))
+		return (0);
+	for (g = 0; g < 2; g++)
+		if (memmem(h, h->nlmsg_len, pin_set(name, NAT_SET_PGUEST, g),
+		    strlen(name) + 1) != NULL)
+			*(int *)arg = g;
+	return (0);
+}
+
+int
+net_nat_pin_live(void)
+{
+	struct nlbuf	b;
+	int		g = -1;
+
+	memset(&b, 0, sizeof(b));
+	nat_msg(&b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_GETRULE,
+	    NLM_F_REQUEST | NLM_F_DUMP, 1, NFPROTO_BRIDGE, 0);
+	nl_attr_str(&b, NFTA_RULE_TABLE, NAT_TABLE);
+	nl_attr_str(&b, NFTA_RULE_CHAIN, NAT_CHAIN_PINIP);
+	nl_msg_end(&b);
+	if (nl_dump(NETLINK_NETFILTER, &b, live1, &g) != 0)
+		return (errno == ENOENT ? -1 : -2);
+	return (g);
+}
+
+int
+net_nat_bridge_pin(const char *br, const char *ctp,
+    const struct net_nat_pin *p, size_t n)
+{
+	static const char *const	sets[4] = { NAT_SET_PGUEST,
+	    NAT_SET_PCTMAC, NAT_SET_PPORT, NAT_SET_PMAC };
+	static const uint32_t		klen[4] = { PIN_GUEST_LEN, ETH_ALEN,
+	    PIN_PORT_LEN, ETH_ALEN };
+	static const int		fill[4] = { 1, 2, 3, 0 };
+	struct pin_keys	 k;
+	struct nlbuf	 b;
+	const uint8_t	*keys[4];
+	size_t		 kn[4];
+	char		 name[PIN_NAME_MAX];
+	uint32_t	 seq = 1;
+	uint16_t	 req = NLM_F_REQUEST | NLM_F_ACK;
+	int		 g, want = 1, i, rc = -1;
+
+	/* The generation no rule names: a run's first lay asks the kernel. */
+	if (pin_gen == -1 && (pin_gen = net_nat_pin_live()) == -2)
+		return (-1);
+	g = pin_gen == 0 ? 1 : 0;
+	if (pin_keys(&k, p, n) != 0)
+		return (-1);
+	keys[0] = k.guest, keys[1] = k.ctmac, keys[2] = k.port;
+	keys[3] = k.mac;
+	kn[0] = k.n, kn[1] = k.nct, kn[2] = k.nct, kn[3] = k.n;
+
+	/*
+	 * Generation g's sets made, emptied, filled: no rule names them.
+	 * The containers' first and the guests' last all the same: a rule
+	 * somehow naming g passes a guest only once every container's port
+	 * and MAC is in.
+	 */
+	nat_begin(&b, seq++);
+	nat_table_af(&b, req, seq++, NFPROTO_BRIDGE);
+	for (i = 0; i < 4; i++) {
+		nat_set_af(&b, req, seq++, NFPROTO_BRIDGE,
+		    pin_set(name, sets[i], g), pin_id(i, g), 0, klen[i]);
+		pin_flush(&b, req, seq++, name);
+		want += 2;
+	}
+	if (nat_commit(&b, seq, want) != 0)
+		goto out;
+	for (i = 0; i < 4; i++)
+		if (pin_add(pin_set(name, sets[fill[i]], g), keys[fill[i]],
+		    klen[fill[i]], kn[fill[i]]) != 0)
+			goto out;
+
+	/* The chains' rules naming them, in one transaction: the switch. */
+	seq = 1;
+	want = 0;
+	nat_begin(&b, seq++);
+	nat_chain_af(&b, req, seq++, NFPROTO_BRIDGE, NAT_CHAIN_PIN,
+	    NAT_TYPE_FILTER, NF_BR_PRE_ROUTING,
+	    (uint32_t)NF_BR_PRI_FILTER_BRIDGED);
+	nat_chain_af(&b, req, seq++, NFPROTO_BRIDGE, NAT_CHAIN_PININ,
+	    NAT_TYPE_FILTER, NF_BR_LOCAL_IN,
+	    (uint32_t)NF_BR_PRI_FILTER_BRIDGED);
+	nat_chain_jump_af(&b, req, seq++, NFPROTO_BRIDGE, NAT_CHAIN_PINIP);
+	nat_chain_jump_af(&b, req, seq++, NFPROTO_BRIDGE, NAT_CHAIN_PINARP);
+	nat_flush_af(&b, req, seq++, NFPROTO_BRIDGE, NAT_CHAIN_PIN);
+	nat_flush_af(&b, req, seq++, NFPROTO_BRIDGE, NAT_CHAIN_PININ);
+	nat_flush_af(&b, req, seq++, NFPROTO_BRIDGE, NAT_CHAIN_PINIP);
+	nat_flush_af(&b, req, seq++, NFPROTO_BRIDGE, NAT_CHAIN_PINARP);
+	want += 8;
+	want += pin_rules(&b, req, &seq, br, ctp, g);
+	want += pin_ip_rules(&b, req, &seq, g);
+	want += pin_arp_rules(&b, req, &seq, g);
+	want += pin_in_rules(&b, req, &seq, br);
+	if (nat_commit(&b, seq, want) != 0)
+		goto out;
+	pin_gen = g;
+	rc = 0;
+out:
+	pin_keys_free(&k);
+	return (rc);
+}
+
+/* nl_dump's fn for pin_count: a set's elements in a message, counted. */
+static int
+elem_count1(const struct nlmsghdr *h, void *arg)
+{
+	const struct nlattr	*a, *e;
+	size_t			 off, left, eoff;
+
+	if (h->nlmsg_type != ((NFNL_SUBSYS_NFTABLES << 8) |
+	    NFT_MSG_NEWSETELEM))
+		return (0);
+	off = NLMSG_LENGTH(sizeof(struct nfgenmsg));
+	while (off + NLA_HDRLEN <= h->nlmsg_len) {
+		a = (const struct nlattr *)((const uint8_t *)h + off);
+		if (a->nla_len < NLA_HDRLEN || off + a->nla_len > h->nlmsg_len)
+			break;
+		if ((a->nla_type & NLA_TYPE_MASK) ==
+		    NFTA_SET_ELEM_LIST_ELEMENTS) {
+			left = a->nla_len - NLA_HDRLEN;
+			for (eoff = 0; eoff + NLA_HDRLEN <= left;) {
+				e = (const struct nlattr *)((const uint8_t *)a +
+				    NLA_HDRLEN + eoff);
+				if (e->nla_len < NLA_HDRLEN)
+					break;
+				(*(size_t *)arg)++;
+				eoff += NLA_ALIGN(e->nla_len);
+			}
+		}
+		off += NLA_ALIGN(a->nla_len);
+	}
+	return (0);
+}
+
+/* How many elements set (bridge family) holds: the count, or -1. */
+static ssize_t
+pin_count(const char *set)
+{
+	struct nlbuf	b;
+	size_t		got = 0;
+
+	memset(&b, 0, sizeof(b));
+	nat_msg(&b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_GETSETELEM,
+	    NLM_F_REQUEST | NLM_F_DUMP, 1, NFPROTO_BRIDGE, 0);
+	nl_attr_str(&b, NFTA_SET_ELEM_LIST_TABLE, NAT_TABLE);
+	nl_attr_str(&b, NFTA_SET_ELEM_LIST_SET, set);
+	nl_msg_end(&b);
+	if (nl_dump(NETLINK_NETFILTER, &b, elem_count1, &got) != 0)
+		return (errno == ENOENT ? 0 : -1);
+	return ((ssize_t)got);
+}
+
+int
+net_nat_pin_laid(size_t n, size_t nct)
+{
+	char	name[PIN_NAME_MAX];
+	ssize_t	guest, ctmac, port, mac;
+	int	pin, ip, arp, in;
+
+	if (pin_gen == -1)
+		return (0);
+	if ((pin = nat_rules(NFPROTO_BRIDGE, NAT_CHAIN_PIN)) == -1 ||
+	    (ip = nat_rules(NFPROTO_BRIDGE, NAT_CHAIN_PINIP)) == -1 ||
+	    (arp = nat_rules(NFPROTO_BRIDGE, NAT_CHAIN_PINARP)) == -1 ||
+	    (in = nat_rules(NFPROTO_BRIDGE, NAT_CHAIN_PININ)) == -1 ||
+	    (guest = pin_count(pin_set(name, NAT_SET_PGUEST, pin_gen))) == -1 ||
+	    (ctmac = pin_count(pin_set(name, NAT_SET_PCTMAC, pin_gen))) == -1 ||
+	    (port = pin_count(pin_set(name, NAT_SET_PPORT, pin_gen))) == -1 ||
+	    (mac = pin_count(pin_set(name, NAT_SET_PMAC, pin_gen))) == -1)
+		return (-1);
+	return (pin == NAT_PIN_RULES && ip == NAT_PINIP_RULES &&
+	    arp == NAT_PINARP_RULES && in == NAT_PININ_RULES &&
+	    (size_t)guest == n && (size_t)ctmac == nct &&
+	    (size_t)port == nct && (size_t)mac == n);
 }
 
 int

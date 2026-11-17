@@ -108,14 +108,21 @@ fwd_free(const struct net_nat_fwd *x, const char *s)
 	return (0);
 }
 
+int
+vm_nat_hup(void)
+{
+	if (access(VMNAT_SERVICE "/supervise/control", F_OK) != 0)
+		return (-1);
+	(void)sv_ctl(VMNAT_SERVICE, 'h');
+	return (0);
+}
+
 void
 vm_fwd_tell(void)
 {
 	/* None held: one line, not sv_ctl's too. */
-	if (access(VMNAT_SERVICE "/supervise/control", F_OK) != 0)
+	if (vm_nat_hup() != 0)
 		warnx("vmnat not running: its start lays the forwards");
-	else
-		(void)sv_ctl(VMNAT_SERVICE, 'h');
 }
 
 int

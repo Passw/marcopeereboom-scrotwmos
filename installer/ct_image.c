@@ -795,6 +795,9 @@ create_locked(const char *name, const char *image, const char *size,
 	printf("%s: created, %s, %s, range %lu, net %s%s%s\n", name, image,
 	    size, start, net_word(net, br, nb), nat ? ", " : "",
 	    nat ? ns.addr : "");
+	/* Its frames on VMNAT_BR pass once vmnat pins it. */
+	if (nat)
+		(void)vm_nat_hup();
 	rc = 0;
 out:
 	vm_map_free(&m);
@@ -951,6 +954,8 @@ clone_locked(const char *src, const char *dst, const char *pass,
 		goto out;
 	printf("%s: cloned, %s, range %lu%s%s\n", dst, src, start,
 	    nat ? ", " : "", nat ? ns.addr : "");
+	if (nat)
+		(void)vm_nat_hup();
 	rc = 0;
 out:
 	vm_map_free(&m);

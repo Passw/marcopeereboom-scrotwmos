@@ -23,6 +23,7 @@
  * them on maps and text of its own (test_vm_nic).
  */
 
+#include "installer/ct.h"		/* CT_VETH_HOST */
 #include "installer/vm.h"
 #include "lib/libsession/net_nat.h"
 
@@ -312,6 +313,85 @@ vm_fwds(const struct vm_text *t, struct net_nat_fwd *f, size_t max)
 			else
 				f[n++] = x;
 		}
+	}
+	return (n);
+}
+
+/*
+ * A container's NIC on VMNAT_BR in m: its MAC into mac, its port's name
+ * into port.  1, 0 (none), or -1 (net and mac not in step).
+ */
+static int
+pin_ct(const struct vm_map *m, uint8_t mac[VM_MAC_LEN],
+    char port[IFNAMSIZ])
+{
+	const struct vm_opt	*net, *mo;
+	size_t			 i;
+
+	if ((net = vm_map_get(m, "net")) == NULL)
+		return (0);
+	for (i = 0; i < net->n; i++)
+		if (net->v[i] != NULL && strcmp(net->v[i], VMNAT_BR) == 0)
+			break;
+	if (i == net->n)
+		return (0);
+	if ((mo = vm_map_get(m, "mac")) == NULL || i >= mo->n ||
+	    mo->v[i] == NULL || vm_mac_parse(mo->v[i], mac) != 0)
+		return (-1);
+	(void)snprintf(port, IFNAMSIZ, CT_VETH_HOST, mac[3], mac[4], mac[5],
+	    (int)i);
+	return (1);
+}
+
+/* p's n pins: one at address a?  1 or 0. */
+static int
+pin_taken(const struct net_nat_pin *p, size_t n, uint32_t a)
+{
+	size_t	i;
+
+	for (i = 0; i < n; i++)
+		if (p[i].addr == a)
+			return (1);
+	return (0);
+}
+
+size_t
+vm_pins(const struct vm_text *t, struct net_nat_pin *p, size_t max)
+{
+	struct vm_nat_seed	s;
+	struct in_addr		in;
+	char			why[128], as[INET_ADDRSTRLEN];
+	uint32_t		a;
+	size_t			i, n = 0;
+	int			r;
+
+	for (i = 0; i < t->nm && n < max; i++) {
+		if ((r = vm_nat_addr_get(&t->m[i], &a)) == 0)
+			continue;
+		if (r < 0) {
+			warnx("%s: an address not its subnet's: not pinned",
+			    VMNAT_BR);
+			continue;
+		}
+		in.s_addr = htonl(a);
+		(void)inet_ntop(AF_INET, &in, as, sizeof(as));
+		if (pin_taken(p, n, a)) {
+			warnx("%s %s: a second guest's: not pinned", VMNAT_BR,
+			    as);
+			continue;
+		}
+		memset(&p[n], 0, sizeof(p[n]));
+		r = pin_ct(&t->m[i], p[n].mac, p[n].port);
+		if (r == 0) {
+			r = vm_nat_seed(&t->m[i], &s, why, sizeof(why));
+			if (r == 1 && vm_mac_parse(s.mac, p[n].mac) != 0)
+				r = -1;
+		}
+		if (r == 1)
+			p[n++].addr = a;
+		else if (r < 0)
+			warnx("%s %s: its MAC not read: not pinned", VMNAT_BR,
+			    as);
 	}
 	return (n);
 }
