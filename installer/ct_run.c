@@ -619,17 +619,33 @@ runsv_down(char *const init[], pid_t pid)
 	(void)closedir(dp);
 }
 
+/* Is init runit's runsvdir?  1 or 0. */
+static int
+init_runsvdir(char *const init[])
+{
+	const char	*b = strrchr(init[0], '/');
+
+	return (strcmp(b != NULL ? b + 1 : init[0], "runsvdir") == 0);
+}
+
 /* init's stop: runit's own for a runsvdir, else TERM. */
 static void
 init_stop(char *const init[], pid_t pid)
 {
-	const char	*b = strrchr(init[0], '/');
-
-	if (strcmp(b != NULL ? b + 1 : init[0], "runsvdir") == 0)
+	if (init_runsvdir(init))
 		runsv_down(init, pid);
 	else
 		(void)kill(pid, SIGTERM);
 }
+
+/*
+ * Void's stage 2 before a runsvdir: /etc/rc.local, its seed CT_SEED
+ * (ct_image.c's, the image's rc.local reads it), then runsvdir in its
+ * place, the same pid.
+ */
+static char	ct_stage2[] =
+    "[ -x /etc/rc.local ] && SWMSEED_DIR=/" CT_SEED " /etc/rc.local\n"
+    "exec \"$@\"\n";
 
 /*
  * pid 1: init started, then each child reaped till none is left.  The
@@ -846,8 +862,10 @@ init_exec(const struct ct_run *r, const struct pid1_fds *f)
 {
 	struct ct_env	e;
 	sigset_t	set;
+	static char	sh[] = "/bin/sh", c[] = "-c", zero[] = "sh";
+	char		*av[CT_ARGS_MAX + 5];
 	const int	rfd = STDERR_FILENO + 1, lfd = rfd + 1;
-	int		log, saved;
+	int		log, saved, i, k = 0;
 
 	(void)sigemptyset(&set);
 	(void)sigprocmask(SIG_SETMASK, &set, NULL);
@@ -865,8 +883,17 @@ init_exec(const struct ct_run *r, const struct pid1_fds *f)
 		_exit(126);
 	closefrom(lfd + 1);
 	(void)umask(022);
+	if (init_runsvdir(r->conf->init)) {
+		av[k++] = sh;
+		av[k++] = c;
+		av[k++] = ct_stage2;
+		av[k++] = zero;
+	}
+	for (i = 0; r->conf->init[i] != NULL; i++)
+		av[k++] = r->conf->init[i];
+	av[k] = NULL;
 	if (caps_drop() == 0)
-		execve(r->conf->init[0], r->conf->init, ct_env(&e, NULL));
+		execve(av[0], av, ct_env(&e, NULL));
 	saved = errno;
 	(void)dup2(lfd, STDERR_FILENO);
 	errno = saved;

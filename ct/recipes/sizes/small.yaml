@@ -1,0 +1,4 @@
+# swmtool ct create's size small: its cgroup's limits
+cpus: 1
+memory: 1G
+pids: 1024

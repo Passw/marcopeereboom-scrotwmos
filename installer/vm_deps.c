@@ -278,14 +278,14 @@ subid_check(const char *buf, size_t len, char *err, size_t errlen)
  */
 static int
 subid_own(const char *buf, const char *self, unsigned long long s,
-    unsigned long long n, char *err, size_t errlen)
+    unsigned long long n, unsigned long floor, unsigned long top, char *err,
+    size_t errlen)
 {
 	char	who[300];
 
-	if (s < VM_RANGE_FLOOR || n < VM_RANGE_IDS || n > VM_RANGE_TOP - s) {
+	if (s < floor || n < VM_RANGE_IDS || s > top || n > top - s) {
 		snprintf(err, errlen, "%s %llu:%llu: not %lu ids or more from "
-		    "%lu up, below %lu", self, s, n, VM_RANGE_IDS,
-		    VM_RANGE_FLOOR, VM_RANGE_TOP);
+		    "%lu up, below %lu", self, s, n, VM_RANGE_IDS, floor, top);
 		return (-1);
 	}
 	if (subid_meets(buf, s, n, self, who, sizeof(who))) {
@@ -296,24 +296,26 @@ subid_own(const char *buf, const char *self, unsigned long long s,
 }
 
 /*
- * The lowest VM_RANGE_IDS aligned start in the window whose VM_RANGE_IDS
- * ids meet no line of buf into *next.  0, or -1 with why in err.
+ * The lowest VM_RANGE_IDS aligned start in the window [floor, top) whose
+ * VM_RANGE_IDS ids meet no line of buf into *next.  0, or -1 with why in
+ * err.
  */
 static int
-subid_free(const char *buf, unsigned long *next, char *err, size_t errlen)
+subid_free(const char *buf, unsigned long floor, unsigned long top,
+    unsigned long *next, char *err, size_t errlen)
 {
 	unsigned long long	b;
 	char			who[300];
 
-	for (b = (VM_RANGE_FLOOR + VM_RANGE_IDS - 1) / VM_RANGE_IDS *
-	    VM_RANGE_IDS; b + VM_RANGE_IDS <= VM_RANGE_TOP; b += VM_RANGE_IDS)
+	for (b = (floor + VM_RANGE_IDS - 1) / VM_RANGE_IDS * VM_RANGE_IDS;
+	    b + VM_RANGE_IDS <= top; b += VM_RANGE_IDS)
 		if (!subid_meets(buf, b, VM_RANGE_IDS, NULL, who,
 		    sizeof(who))) {
 			*next = b;
 			return (0);
 		}
 	snprintf(err, errlen, "no %lu ids free from %lu up, below %lu",
-	    VM_RANGE_IDS, VM_RANGE_FLOOR, VM_RANGE_TOP);
+	    VM_RANGE_IDS, floor, top);
 	return (-1);
 }
 
@@ -340,8 +342,10 @@ vm_range_scan(const char *buf, size_t len, unsigned long *start,
 		rn = c;
 	}
 	if (rn == 0)
-		return (subid_free(buf, next, err, errlen));
-	if (subid_own(buf, VM_RANGE, rs, rn, err, errlen) != 0)
+		return (subid_free(buf, VM_RANGE_FLOOR, VM_RANGE_TOP, next, err,
+		    errlen));
+	if (subid_own(buf, VM_RANGE, rs, rn, VM_RANGE_FLOOR, VM_RANGE_TOP,
+	    err, errlen) != 0)
 		return (-1);
 	*start = rs;
 	return (0);
@@ -360,7 +364,8 @@ ct_range_scan(const char *buf, size_t len, unsigned long start,
 	if (subid_check(buf, len, err, errlen) != 0)
 		return (-1);
 	if (start == 0)
-		return (subid_free(buf, next, err, errlen));
+		return (subid_free(buf, CT_RANGE_FLOOR, CT_RANGE_TOP, next, err,
+		    errlen));
 	for (p = buf; (r = subid_line(&p, name, sizeof(name), &s, &c)) != 0;)
 		if (r == 1 && strcmp(name, CT_USER) == 0 && s == start) {
 			if (c != CT_RANGE_IDS) {
@@ -368,8 +373,61 @@ ct_range_scan(const char *buf, size_t len, unsigned long start,
 				    "%lu ids", start, c, CT_RANGE_IDS);
 				return (-1);
 			}
-			return (subid_own(buf, CT_USER, s, c, err, errlen));
+			return (subid_own(buf, CT_USER, s, c, CT_RANGE_FLOOR,
+			    CT_RANGE_TOP, err, errlen));
 		}
 	snprintf(err, errlen, "no " CT_USER ":%lu:%lu", start, CT_RANGE_IDS);
 	return (-1);
+}
+
+int
+ct_subid_edit(const char *buf, size_t len, unsigned long start, int add,
+    char **out, size_t *olen)
+{
+	char		 line[64];
+	const char	*p, *e;
+	FILE		*f;
+	size_t		 n, k;
+	int		 had = 0;
+
+	*out = NULL;
+	n = (size_t)snprintf(line, sizeof(line), CT_USER ":%lu:%lu", start,
+	    CT_RANGE_IDS);
+	if ((f = open_memstream(out, olen)) == NULL)
+		return (-1);
+	for (p = buf; p < buf + len; p = e + (e < buf + len)) {
+		e = memchr(p, '\n', (size_t)(buf + len - p));
+		if (e == NULL)
+			e = buf + len;
+		k = (size_t)(e - p);
+		if (k > 0 && p[k - 1] == '\r')
+			k--;
+		if (k == n && memcmp(p, line, n) == 0) {
+			had = 1;
+			if (!add)
+				continue;
+		}
+		(void)fwrite(p, 1, (size_t)(e - p), f);
+		(void)fputc('\n', f);
+	}
+	if (add && !had)
+		(void)fprintf(f, "%s\n", line);
+	if (fclose(f) != 0) {
+		free(*out);
+		*out = NULL;
+		return (-1);
+	}
+	return (had);
+}
+
+int
+vm_keep_arg(int *argc, char ***argv)
+{
+	if (*argc != 2 || (strcmp((*argv)[0], "-k") != 0 &&
+	    strcmp((*argv)[1], "-k") != 0))
+		return (0);
+	if (strcmp((*argv)[0], "-k") == 0)
+		(*argv)++;
+	(*argc)--;
+	return (1);
 }

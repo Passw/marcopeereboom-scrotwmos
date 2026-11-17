@@ -32,6 +32,14 @@
 #define CT_USER		"ct"			/* the run step's, the ranges' */
 #define CT_CGROUP	"/sys/fs/cgroup/scrotwmos-ct"	/* <name>/{run,ct} */
 #define CT_RANGE_IDS	VM_RANGE_IDS		/* a container's ids */
+/*
+ * Its window, far above every id the tree fixes (the build range, the
+ * GPU and session uids, the share gid, all below VM_RANGE_TOP) and a
+ * stock /etc/subuid's (100000 up, 65536 a user): 16384 containers,
+ * below 2^31, where no tool takes an id for a negative number.
+ */
+#define CT_RANGE_FLOOR	(1UL << 30)
+#define CT_RANGE_TOP	(1UL << 31)
 #define CT_STOP_WAIT_S	60	/* the stop's signal to cgroup.kill */
 #define CT_INIT		"/usr/bin/runsvdir"	/* the default init */
 #define CT_SVDIR	"/etc/runit/runsvdir/default"	/* its services */
@@ -39,6 +47,15 @@
 #define CT_BINDS_MAX	32
 #define CT_CPUS_MAX	1024
 #define CT_PIDS_MAX	4194304		/* the kernel's pid_max limit */
+#define CT_IMAGES	CT_DIR "/images"	/* <image>/, root's alone */
+#define CT_RECIPES	"/usr/lib/scrotwmos/ct/recipes"	/* sizes/<size>.yaml */
+#define CT_RECIPES_ETC	"/etc/scrotwmos/ct/recipes"	/* the user's, first */
+#define CT_SEED		"etc/swmseed"	/* in the root: rc.local's seed */
+/*
+ * CT_DIR/<name>.pkgnet, root's: -P's one run on the host's network, the
+ * YAML left as the user wrote it (ct.c).
+ */
+#define CT_PKGNET	".pkgnet"
 
 /* The bounds as said in an error, each its number's own words. */
 #define CT_STR(n)	CT_STR1(n)
@@ -102,12 +119,22 @@ void	ct_conf_free(struct ct_conf *c);
 
 /*
  * buf, len bytes, a subordinate id file's words (vm_deps.c): with start
- * not 0, a line ct:<start>:CT_RANGE_IDS in vm_range_scan's window that
- * meets no other line, else -1 and why in err; with start 0, the lowest
+ * not 0, a line ct:<start>:CT_RANGE_IDS in [CT_RANGE_FLOOR, CT_RANGE_TOP)
+ * that meets no other line, else -1 and why in err; with start 0, the lowest
  * CT_RANGE_IDS aligned start that meets no line into *next.  0, or -1.
  */
 int	ct_range_scan(const char *buf, size_t len, unsigned long start,
 	    unsigned long *next, char *err, size_t errlen);
+
+/*
+ * buf, len bytes, a subordinate id file's, with the line
+ * ct:<start>:CT_RANGE_IDS added (add, once: none added when it is there)
+ * or taken out (each one), the rest as it was, each line ended: into
+ * *out (malloc'd), *olen bytes (vm_deps.c).  1 when the line was there,
+ * 0 when not, -1 (errno) on no memory.
+ */
+int	ct_subid_edit(const char *buf, size_t len, unsigned long start,
+	    int add, char **out, size_t *olen);
 
 /*
  * The container's range, uid and gid its root's owner (vm_range.c):
@@ -154,6 +181,36 @@ int	ct_exec(const char *name, int pidfd, const struct ct_conf *c,
  * the run's, the ct user's (ct.c).
  */
 void	ct_killed_path(const char *name, char *b, size_t n);
+
+/* swmtool ct's runit services (ct.c). */
+extern const struct sv_kind	ct_kind;
+
+/*
+ * The images and the containers made of them (ct_image.c).  create:
+ * name from image, its size's limits, net (none or host), its password
+ * asked (ask) or new; clone: src stopped, a copy with a range, seed and
+ * password of its own; rm: stopped, its root and range gone but with
+ * keep, and a name whose root alone rm -k kept: that root and its
+ * range; pass: its password printed.  0, or 1 said.
+ */
+int	ct_create(const char *name, const char *image, const char *size,
+	    const char *net, int ask);
+int	ct_clone(const char *src, const char *dst);
+int	ct_rm(const char *name, int keep);
+int	ct_pass(const char *name);
+int	ct_image_list(void);
+int	ct_image_rm(const char *image);
+
+/*
+ * vmb_build_root's take: the build's w/root, its ids moved from the
+ * build range's (uid, gid; 0: not root's build, left) to 0 up, renamed
+ * to dir/<name>, dir root's alone.  0, or -1 said.
+ */
+int	ct_image_take(int wfd, const char *dir, const char *name, uid_t uid,
+	    gid_t gid);
+
+/* swmtool ct image build void [--repo URL] (vm_image_void.c).  0, 1, 2. */
+int	ct_image_build_void(int argc, char **argv);
 
 int	cmd_ct(int argc, char **argv);
 

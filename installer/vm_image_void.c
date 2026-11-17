@@ -59,6 +59,7 @@
  */
 
 #include "installer/appliance.h"	/* fill_file_at */
+#include "installer/ct.h"
 #include "installer/install.h"
 #include "installer/vm.h"
 #include "lib/libsession/beneath.h"
@@ -108,6 +109,16 @@ static const char *const	img_grub_mods[] = { "biosdisk", "part_msdos",
 /* runit's services the VM runs; the VT getties go (no screen). */
 static const char *const	img_services[] = { "dhcpcd", "sshd",
     "openntpd", "agetty-hvc0", "swmseed", "acpid", NULL };
+
+/*
+ * A container's (swmtool ct image build void): no kernel, no boot
+ * loader, no console getty; dhcpcd for its NIC on lan0 (ct's later net),
+ * not on at create.  sshd alone on.
+ */
+static const char *const	ct_pkgs[] = { "base-minimal", "openssh",
+    "dhcpcd", "opendoas", "xbps", NULL };
+static const char *const	ct_services[] = { "sshd", NULL };
+#define CT_STEPS	4		/* the last vmb_build_root's: Writing */
 
 static const char	img_ignore[] =
     "# scrotwmos: a VM has no such hardware (swmtool vm image build).\n"
@@ -584,6 +595,39 @@ img_scan(int rootfd, const char *rel, const char *pre, char *kver,
 }
 
 /*
+ * The root's userland, a VM's and a container's: the seed's script as
+ * rc.local, sshd and doas, services on, each runsvdir entry starting
+ * getty off; no host keys, no machine-id, root locked.  0, or -1 said.
+ */
+static int
+img_userland(const struct img *im, int fd, const char *const services[],
+    const char *getty)
+{
+	const char *const	av[] = { "usermod", "-R", im->root, "-p", "!",
+	    "root", NULL };
+	char			buf[128];
+	size_t			i;
+
+	if (img_file(fd, "etc/hostname", "void\n", 0644) != 0 ||
+	    img_file(fd, "etc/rc.local", img_seed, 0755) != 0 ||
+	    img_file(fd, "etc/ssh/sshd_config.d/10-swm-vm.conf", img_sshd,
+	    0644) != 0 ||
+	    img_file(fd, "etc/doas.conf", img_doas, 0400) != 0)
+		return (-1);
+	for (i = 0; services[i] != NULL; i++) {
+		(void)snprintf(buf, sizeof(buf), "/etc/sv/%s", services[i]);
+		if (img_link(fd, "etc/runit/runsvdir/default", services[i],
+		    buf) != 0)
+			return (-1);
+	}
+	if (img_scan(fd, "etc/runit/runsvdir/default", getty, NULL, 0) != 0 ||
+	    img_scan(fd, "etc/ssh", "ssh_host_", NULL, 0) != 0 ||
+	    img_scan(fd, "etc", "machine-id", NULL, 0) != 0)
+		return (-1);
+	return (run_tool("usermod", av, NULL) != 0 ? -1 : 0);
+}
+
+/*
  * The root made a VM: its fstab, GRUB's config and the kernel's links,
  * the seed, sshd, doas, its services; no host keys, no machine-id, root
  * locked.
@@ -592,7 +636,6 @@ static int
 img_configure(struct img *im)
 {
 	char	buf[1024], vmlinuz[96], initrd[96];
-	size_t	i;
 	int	fd, rc = -1;
 
 	if ((fd = open(im->root, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
@@ -622,32 +665,11 @@ img_configure(struct img *im)
 	(void)snprintf(buf, sizeof(buf), "UUID=%s / ext4 rw,relatime 0 1\n"
 	    "tmpfs /tmp tmpfs defaults,nosuid,nodev 0 0\n", im->uuid);
 	if (img_file(fd, "etc/fstab", buf, 0644) != 0 ||
-	    img_file(fd, "etc/hostname", "void\n", 0644) != 0 ||
-	    img_file(fd, "etc/rc.local", img_seed, 0755) != 0 ||
 	    img_file(fd, "etc/sv/swmseed/run", img_grow, 0755) != 0 ||
 	    img_file(fd, "etc/dhcpcd.exit-hook", img_dhcpcd_hook, 0644) != 0 ||
 	    img_file(fd, "etc/sv/dhcpcd/conf", img_dhcpcd_conf, 0644) != 0 ||
-	    img_file(fd, "etc/ssh/sshd_config.d/10-swm-vm.conf", img_sshd,
-	    0644) != 0 ||
-	    img_file(fd, "etc/doas.conf", img_doas, 0400) != 0)
+	    img_userland(im, fd, img_services, "agetty-tty") != 0)
 		goto out;
-	for (i = 0; img_services[i] != NULL; i++) {
-		(void)snprintf(buf, sizeof(buf), "/etc/sv/%s", img_services[i]);
-		if (img_link(fd, "etc/runit/runsvdir/default", img_services[i],
-		    buf) != 0)
-			goto out;
-	}
-	if (img_scan(fd, "etc/runit/runsvdir/default", "agetty-tty", NULL,
-	    0) != 0 || img_scan(fd, "etc/ssh", "ssh_host_", NULL, 0) != 0 ||
-	    img_scan(fd, "etc", "machine-id", NULL, 0) != 0)
-		goto out;
-	{
-		const char *const	av[] = { "usermod", "-R", im->root,
-		    "-p", "!", "root", NULL };
-
-		if (run_tool("usermod", av, NULL) != 0)
-			goto out;
-	}
 	rc = 0;
 out:
 	(void)close(fd);
@@ -879,46 +901,152 @@ fail:
 	return (rc);
 }
 
+/*
+ * A container's root: its userland alone (img_configure's half); its
+ * rc.local is read by ct's pid 1 before runsvdir, as Void's stage 2
+ * does (ct_run.c), its seed CT_SEED.  No getty.
+ */
+static int
+ct_configure(const struct img *im)
+{
+	int	fd, rc;
+
+	if ((fd = open(im->root, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+		warn("%s", im->root);
+		return (-1);
+	}
+	rc = img_userland(im, fd, ct_services, "agetty-");
+	(void)close(fd);
+	return (rc);
+}
+
+/*
+ * A container's image's work in w, vmb_build_root's: w/root, from the
+ * mirror, made a container's (ct_configure).  0, or 1 said.
+ */
+static int
+ct_work(const void *arg, const char *w, const char *self)
+{
+	const struct img_from	*from = arg;
+	struct img		 im;
+	char			 log[VMB_PATH];
+	int			 logfd, rc = 1;
+
+	memset(&im, 0, sizeof(im));
+	vmb_at(im.root, sizeof(im.root), w, "root");
+	vmb_at(im.cache, sizeof(im.cache), w, "cache");
+	if ((logfd = open(vmb_at(log, sizeof(log), w, "console.log"),
+	    O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+	    0644)) < 0) {
+		warn("%s", log);
+		return (1);
+	}
+	if (mkdir(im.root, 0755) != 0) {
+		warn("%s", im.root);
+		(void)close(logfd);
+		return (1);
+	}
+	exec_log(logfd);
+	log_only("%s: from %s\n", from->name, from->repo);
+	step_begin(CT_STEPS);
+	step_next("Installing Void");
+	if (img_install(&im, from->repo, im.root, ct_pkgs) != 0)
+		goto fail;
+	step_next("Configuring Void");
+	if (ct_configure(&im) != 0)
+		goto fail;
+	/* The cache is no part of the image. */
+	if (remove_beneath(AT_FDCWD, im.cache) != 0)
+		warn("%s", im.cache);
+	log_only("%s: done\n", from->name);
+	rc = 0;
+fail:
+	if (rc != 0)
+		step_fail(NULL);
+	step_end();
+	exec_log(-1);
+	(void)close(logfd);
+	return (rc);
+}
+
+/*
+ * The options of both builds, --repo URL and (vm's alone) --dir DIR,
+ * into *repo (malloc'd: the box's mirror without one) and *dir; the
+ * image's name, <os>-<YYYYMMDD>, into name.  0; 2 said.
+ */
+static int
+img_args(int argc, char **argv, int dir_ok, char **repo, const char **dir,
+    char *name, size_t nn)
+{
+	struct tm	tm;
+	time_t		now = time(NULL);
+	int		i;
+
+	*repo = NULL;
+	for (i = 0; i < argc; i += 2) {
+		if (i + 1 == argc)
+			goto usage;
+		if (strcmp(argv[i], "--repo") == 0) {
+			free(*repo);
+			if ((*repo = strdup(argv[i + 1])) == NULL)
+				err(1, "strdup");
+		} else if (dir_ok && strcmp(argv[i], "--dir") == 0)
+			*dir = argv[i + 1];
+		else
+			goto usage;
+	}
+	if (*repo == NULL && (*repo = img_repo()) == NULL)
+		err(1, "strdup");
+	if (!answer_valid("repo", *repo)) {
+		warnx("%s: not a repo", *repo);
+		goto fail;
+	}
+	if (localtime_r(&now, &tm) == NULL || strftime(name, nn,
+	    "void-%Y%m%d", &tm) == 0)
+		goto fail;
+	return (0);
+usage:
+	if (dir_ok)
+		img_usage();
+	else
+		fprintf(stderr, "usage: swmtool ct image build void "
+		    "[--repo URL]\n");
+fail:
+	free(*repo);
+	*repo = NULL;
+	return (2);
+}
+
+int
+ct_image_build_void(int argc, char **argv)
+{
+	struct img_from	 from;
+	const char	*dir = CT_IMAGES;
+	char		*repo;
+	int		 rc;
+
+	if (img_args(argc, argv, 0, &repo, &dir, from.name,
+	    sizeof(from.name)) != 0)
+		return (2);
+	from.repo = repo;
+	rc = vmb_build_root(from.name, dir, CT_STEPS, ct_work, &from,
+	    ct_image_take);
+	free(repo);
+	return (rc);
+}
+
 /* swmtool vm image build void [--repo URL] [--dir DIR]: argv its options. */
 int
 vm_image_build_void(int argc, char **argv)
 {
 	struct img_from	 from;
-	struct tm	 tm;
-	time_t		 now = time(NULL);
 	const char	*dir = VM_IMAGES;
-	char		*repo = NULL;
-	int		 i, rc;
+	char		*repo;
+	int		 rc;
 
-	for (i = 0; i < argc; i += 2) {
-		if (i + 1 == argc) {
-			img_usage();
-			return (2);
-		}
-		if (strcmp(argv[i], "--repo") == 0) {
-			free(repo);
-			if ((repo = strdup(argv[i + 1])) == NULL)
-				err(1, "strdup");
-		} else if (strcmp(argv[i], "--dir") == 0)
-			dir = argv[i + 1];
-		else {
-			img_usage();
-			free(repo);
-			return (2);
-		}
-	}
-	if (repo == NULL && (repo = img_repo()) == NULL)
-		err(1, "strdup");
-	if (!answer_valid("repo", repo)) {
-		warnx("%s: not a repo", repo);
-		free(repo);
+	if (img_args(argc, argv, 1, &repo, &dir, from.name,
+	    sizeof(from.name)) != 0)
 		return (2);
-	}
-	if (localtime_r(&now, &tm) == NULL || strftime(from.name,
-	    sizeof(from.name), "void-%Y%m%d", &tm) == 0) {
-		free(repo);
-		return (1);
-	}
 	from.repo = repo;
 	rc = vmb_build(from.name, dir, IMG_STEPS, 0, work, &from,
 	    img_yaml);

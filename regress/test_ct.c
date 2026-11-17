@@ -39,6 +39,7 @@
  */
 
 #include "installer/ct.h"
+#include "lib/libsession/beneath.h"
 #include "lib/libsession/seccomp.h"
 #include "tally.h"
 
@@ -46,6 +47,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -228,39 +230,47 @@ t_range(void)
 {
 	unsigned long	next;
 	char		why[256];
-	const char	*two = "marco:100000:31072\nct:131072:65536\n"
-	    "scrotwmos-build:196608:65536\n# a comment\nct:262144:65536\n";
+	const char	*two = "marco:100000:65536\nct:1073741824:65536\n"
+	    "scrotwmos-build:196608:65536\n# a comment\n"
+	    "ct:1073872896:65536\n";
 	int		rc;
 
-	rc = ct_range_scan(two, strlen(two), 131072, &next, why, sizeof(why));
-	tally_check(rc == 0, "range: ct:131072 found (%s)", why);
-	rc = ct_range_scan(two, strlen(two), 262144, &next, why, sizeof(why));
-	tally_check(rc == 0, "range: a second container's, ct:262144 (%s)",
-	    why);
+	rc = ct_range_scan(two, strlen(two), 1073741824, &next, why,
+	    sizeof(why));
+	tally_check(rc == 0, "range: ct:1073741824, 2^30, found (%s)", why);
+	rc = ct_range_scan(two, strlen(two), 1073872896, &next, why,
+	    sizeof(why));
+	tally_check(rc == 0, "range: a second container's (%s)", why);
 	rc = ct_range_scan(two, strlen(two), 0, &next, why, sizeof(why));
-	tally_check(rc == 0 && next == 327680, "range: free, past both ct "
-	    "and the build's: %lu (%s)", next, why);
-	rc = ct_range_scan(two, strlen(two), 393216, &next, why, sizeof(why));
-	tally_check(rc == -1 && strcmp(why, "no ct:393216:65536") == 0,
+	tally_check(rc == 0 && next == 1073807360, "range: free, the first "
+	    "gap from 2^30: %lu (%s)", next, why);
+	rc = ct_range_scan("marco:100000:65536\n", 19, 0, &next, why,
+	    sizeof(why));
+	tally_check(rc == 0 && next == 1073741824, "range: a stock subuid's "
+	    "first, 2^30: %lu (%s)", next, why);
+	rc = ct_range_scan(two, strlen(two), 1073938432, &next, why,
+	    sizeof(why));
+	tally_check(rc == -1 && strcmp(why, "no ct:1073938432:65536") == 0,
 	    "range: no line refused (%s)", why);
-	rc = ct_range_scan("ct:131072:4096\n", 15, 131072, &next, why,
+	rc = ct_range_scan("ct:1073741824:4096\n", 19, 1073741824, &next,
+	    why, sizeof(why));
+	tally_check(rc == -1 && strcmp(why, "ct:1073741824:4096: not 65536 "
+	    "ids") == 0, "range: short refused (%s)", why);
+	rc = ct_range_scan("ct:327680:65536\n", 16, 327680, &next, why,
 	    sizeof(why));
-	tally_check(rc == -1 && strcmp(why, "ct:131072:4096: not 65536 ids") ==
-	    0, "range: short refused (%s)", why);
-	rc = ct_range_scan("ct:65536:65536\n", 15, 65536, &next, why,
+	tally_check(rc == -1 && strncmp(why, "ct 327680:65536: not", 20) == 0,
+	    "range: below 2^30, among the tree's ids, refused (%s)", why);
+	rc = ct_range_scan("ct:2147483648:65536\n", 20, 2147483648UL, &next,
+	    why, sizeof(why));
+	tally_check(rc == -1 && strncmp(why, "ct 2147483648:65536: not", 24) ==
+	    0, "range: 2^31 up refused (%s)", why);
+	rc = ct_range_scan("ct:1073741824:65536\nbig:1073700000:100000\n",
+	    42, 1073741824, &next, why, sizeof(why));
+	tally_check(rc == -1 && strcmp(why, "ct 1073741824:65536 meets "
+	    "big's 1073700000:100000") == 0,
+	    "range: meeting another's line refused (%s)", why);
+	rc = ct_range_scan("ct:x:1\n", 7, 1073741824, &next, why,
 	    sizeof(why));
-	tally_check(rc == -1 && strncmp(why, "ct 65536:65536: not", 19) == 0,
-	    "range: below the window refused (%s)", why);
-	rc = ct_range_scan("ct:458752:65536\n", 16, 458752, &next, why,
-	    sizeof(why));
-	tally_check(rc == -1 && strncmp(why, "ct 458752:65536: not", 20) == 0,
-	    "range: into the sessions' uids refused (%s)", why);
-	rc = ct_range_scan("ct:196608:65536\nscrotwmos-build:200000:65536\n",
-	    45, 196608, &next, why, sizeof(why));
-	tally_check(rc == -1 && strcmp(why, "ct 196608:65536 meets "
-	    "scrotwmos-build's 200000:65536") == 0,
-	    "range: meeting the build range refused (%s)", why);
-	rc = ct_range_scan("ct:x:1\n", 7, 131072, &next, why, sizeof(why));
 	tally_check(rc == -1 && strcmp(why, "line 1: not name:start:count") ==
 	    0, "range: a bad line refused (%s)", why);
 }
@@ -424,12 +434,225 @@ t_args(void)
 	tally_check(rc == 2, "args: list -x: usage (%d)", rc);
 }
 
+/* ct_subid_edit of in, add or take out start's line: out, and rc. */
+static int
+edit(const char *in, unsigned long start, int add, char *out, size_t n)
+{
+	char	*b;
+	size_t	 len;
+	int	 rc;
+
+	out[0] = '\0';
+	if ((rc = ct_subid_edit(in, strlen(in), start, add, &b, &len)) < 0)
+		return (rc);
+	(void)snprintf(out, n, "%.*s", (int)len, b);
+	free(b);
+	return (rc);
+}
+
+static void
+t_subid(void)
+{
+	const char	*f = "marco:100000:65536\nscrotwmos-build:196608:65536";
+	char		 out[512], in[512];
+	int		 rc;
+
+	rc = edit(f, 262144, 1, out, sizeof(out));
+	tally_check(rc == 0 && strcmp(out, "marco:100000:65536\n"
+	    "scrotwmos-build:196608:65536\nct:262144:65536\n") == 0,
+	    "subid: added after the last line, its newline made (%s)", out);
+	(void)strlcpy(in, out, sizeof(in));
+	rc = edit(in, 262144, 1, out, sizeof(out));
+	tally_check(rc == 1 && strstr(out, "ct:262144:65536\nct:") == NULL,
+	    "subid: added again: there once (%d)", rc);
+	rc = edit("ct:262144:65536\r\nct:327680:65536\n", 262144, 0, out,
+	    sizeof(out));
+	tally_check(rc == 1 && strcmp(out, "ct:327680:65536\n") == 0,
+	    "subid: taken out (a CR too), the other kept (%s)", out);
+	rc = edit("ct:2621440:65536\nct:262144:6553\n", 262144, 0, out,
+	    sizeof(out));
+	tally_check(rc == 0 && strcmp(out, "ct:2621440:65536\n"
+	    "ct:262144:6553\n") == 0,
+	    "subid: only its line whole taken out (%s)", out);
+	rc = edit("", 131072, 1, out, sizeof(out));
+	tally_check(rc == 0 && strcmp(out, "ct:131072:65536\n") == 0,
+	    "subid: an empty file its first line (%s)", out);
+}
+
+/* An access ACL on path: its owner's, a named user u, a named group g. */
+struct acl_x {
+	uint32_t	v;
+	struct {
+		uint16_t	tag, perm;
+		uint32_t	id;
+	}		e[6];
+};
+
+static int
+acl_put(const char *path, uint32_t u, uint32_t g)
+{
+	struct acl_x	a = { 2, {
+		{ 0x01, 7, (uint32_t)-1 },	/* the owner */
+		{ 0x02, 5, u },			/* a named user */
+		{ 0x04, 5, (uint32_t)-1 },	/* the owning group */
+		{ 0x08, 5, g },			/* a named group */
+		{ 0x10, 5, (uint32_t)-1 },	/* the mask */
+		{ 0x20, 5, (uint32_t)-1 }	/* others */
+	} };
+
+	return (setxattr(path, "system.posix_acl_access", &a, sizeof(a), 0));
+}
+
+/* path's access ACL's named user and group into *u, *g.  0, or -1. */
+static int
+acl_ids(const char *path, uint32_t *u, uint32_t *g)
+{
+	struct acl_x	a;
+
+	if (getxattr(path, "system.posix_acl_access", &a, sizeof(a)) !=
+	    (ssize_t)sizeof(a))
+		return (-1);
+	*u = a.e[1].id;
+	*g = a.e[3].id;
+	return (0);
+}
+
+/*
+ * The shift's checks, run as root of a user namespace over the caller's
+ * subordinate ids (unshare --map-auto): each a PASS or FAIL line.
+ */
+static int
+shift_inner(const char *d)
+{
+	struct shift	 r = { 1000, 2000, 1000, 2000, 100 };
+	struct stat	 sb, eb, ea;
+	uint32_t	 au, ag;
+	char		 p[PATH_MAX], q[PATH_MAX];
+	int		 fd, dfd, ok;
+
+#define AT(rel)	(snprintf(p, sizeof(p), "%s/shift/%s", d, rel), p)
+#define SAY(c, what)	printf("%s %s\n", (c) ? "PASS" : "FAIL", what)
+	if (mkdir(AT(""), 0755) != 0 ||
+	    mkdir(AT("t"), 0755) != 0 || mkdir(AT("t/sub"), 0755) != 0 ||
+	    (fd = open(AT("t/f"), O_WRONLY | O_CREAT, 0755)) < 0 ||
+	    close(fd) != 0 || chmod(AT("t/f"), 04755) != 0 ||
+	    (fd = open(AT("t/sub/g"), O_WRONLY | O_CREAT, 0644)) < 0 ||
+	    close(fd) != 0 || (snprintf(q, sizeof(q), "%s/shift/t/f", d),
+	    link(q, AT("t/sub/h"))) != 0 ||
+	    symlink("/etc/passwd", AT("t/l")) != 0 ||
+	    lchown(AT("t"), 1000, 1000) != 0 ||
+	    lchown(AT("t/f"), 1001, 1001) != 0 ||
+	    chmod(AT("t/f"), 04755) != 0 ||
+	    lchown(AT("t/sub"), 1003, 1003) != 0 ||
+	    lchown(AT("t/sub/g"), 1004, 1004) != 0 ||
+	    lchown(AT("t/l"), 1002, 1002) != 0 ||
+	    acl_put(AT("t/sub"), 1005, 1006) != 0 ||
+	    stat("/etc/passwd", &eb) != 0) {
+		printf("FAIL tree: %s\n", strerror(errno));
+		return (1);
+	}
+	dfd = open(AT(""), O_RDONLY | O_DIRECTORY);
+	ok = shift_beneath(dfd, "t", &r) == 0;
+	SAY(ok, "shift: done");
+	SAY(lstat(AT("t"), &sb) == 0 && sb.st_uid == 2000 &&
+	    sb.st_gid == 2000, "shift: the top moved");
+	SAY(lstat(AT("t/f"), &sb) == 0 && sb.st_uid == 2001 &&
+	    (sb.st_mode & 07777) == 04755, "shift: setuid kept");
+	SAY(lstat(AT("t/sub/g"), &sb) == 0 && sb.st_uid == 2004 &&
+	    lstat(AT("t/sub/h"), &sb) == 0 && sb.st_uid == 2001,
+	    "shift: beneath, a hard link once");
+	SAY(acl_ids(AT("t/sub"), &au, &ag) == 0 && au == 2005 && ag == 2006,
+	    "shift: an ACL's named user and group moved");
+	SAY(lstat(AT("t/l"), &sb) == 0 && sb.st_uid == 2002 &&
+	    stat("/etc/passwd", &ea) == 0 && ea.st_uid == eb.st_uid,
+	    "shift: a link moved, never followed");
+	(void)lchown(AT("t/sub/g"), 1500, 1500);
+	r.uf = r.gf = 2000;
+	r.ut = r.gt = 3000;
+	SAY(shift_beneath(dfd, "t", &r) == -1 && errno == ERANGE,
+	    "shift: an id outside the range stops it");
+	/* Its ids no one's outside: gone from in here. */
+	(void)close(dfd);
+	(void)remove_beneath(AT_FDCWD, AT(""));
+#undef AT
+#undef SAY
+	return (0);
+}
+
+static void
+t_shift(const char *self)
+{
+	char		 cmd[2 * PATH_MAX + 64], out[2048], *l, *e;
+	int		 n = 0;
+
+	(void)snprintf(cmd, sizeof(cmd), "unshare --map-auto --map-root-user "
+	    "%s shift %s 2>&1", self, W);
+	(void)run(cmd, out, sizeof(out));
+	for (l = out; *l != '\0'; l = e) {
+		e = l + strcspn(l, "\n");
+		if (*e == '\n')
+			*e++ = '\0';
+		if (strncmp(l, "PASS ", 5) == 0)
+			tally_check(1, "%s", l + 5);
+		else if (strncmp(l, "FAIL ", 5) == 0)
+			tally_check(0, "%s", l + 5);
+		else
+			continue;
+		n++;
+	}
+	if (n == 0)
+		tally_skip("shift: no user namespace over subordinate ids "
+		    "(%s)", out);
+	for (; n < 7 && n > 0; n++)
+		tally_check(0, "shift: a check unrun");
+}
+
+/* create, clone, rm, pass, image: refused before root is asked. */
+static void
+t_create_args(void)
+{
+	static const struct {
+		const char	*args, *want;
+		int		 rc;
+	} t[] = {
+		{ "create web void-1", "usage:", 2 },
+		{ "create web void-1 small -n lan0", "-n lan0: a container's "
+		    "NIC on a bridge is not built yet", 2 },
+		{ "create web void-1 small -n wat", "-n wat: none or host", 2 },
+		{ "create web void-1 small -P a,,b", "-P a,,b: not a list", 2 },
+		{ "create ../w void-1 small", "../w void-1 small: a name", 2 },
+		{ "clone web ../x", "web ../x: not containers' names", 2 },
+		{ "image frob", "usage:", 2 },
+	};
+	char		cmd[PATH_MAX + 128], out[1024];
+	size_t		i;
+	int		rc;
+
+	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		(void)snprintf(cmd, sizeof(cmd), "%s ct %s 2>&1", SWMTOOL,
+		    t[i].args);
+		rc = run(cmd, out, sizeof(out));
+		tally_check(rc == t[i].rc && strstr(out, t[i].want) != NULL,
+		    "args: ct %s: %d, \"%s\" (%d: %s)", t[i].args, t[i].rc,
+		    t[i].want, rc, out);
+	}
+	if (geteuid() != 0) {
+		(void)snprintf(cmd, sizeof(cmd), "%s ct rm web 2>&1", SWMTOOL);
+		rc = run(cmd, out, sizeof(out));
+		tally_check(rc == 1 && strcmp(out, "ct: needs root\n") == 0,
+		    "args: rm not root: refused (%s)", out);
+	} else
+		tally_skip("args: rm not root: root");
+}
+
 int
-main(void)
+main(int argc, char **argv)
 {
 	char	b[PATH_MAX + 16];
 
-	tally_plan(55);
+	if (argc == 3 && strcmp(argv[1], "shift") == 0)
+		return (shift_inner(argv[2]));
+	tally_plan(76);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
@@ -440,6 +663,9 @@ main(void)
 	t_past();
 	t_killed();
 	t_args();
+	t_subid();
+	t_shift(argv[0]);
+	t_create_args();
 	(void)snprintf(b, sizeof(b), "rm -rf -- %s", W);
 	(void)system(b);
 	return (tally_done());

@@ -30,6 +30,7 @@
  *   swmtool ct exec <name> [command ...]  a command in it as its root; a
  *					shell without one
  *   swmtool ct run [--temp] <name>	runit's: the run step (ct_run.c)
+ *   swmtool ct create, clone, rm, pass, image ...	ct_image.c's
  *
  * A container is CT_DIR/<name>.yaml (ct_conf_parse) and its root,
  * CT_DIR/<name>/, whose owner is its range's first uid and gid.  Its
@@ -55,11 +56,26 @@
 #define CT_PID_LEN	16
 
 /* fill.c's byol_links put the installed swmtool there. */
-static const struct sv_kind	ct_kind = { "ct", CT_DIR, CT_RUN, "/etc/sv",
+const struct sv_kind	ct_kind = { "ct", CT_DIR, CT_RUN, "/etc/sv",
     "/var/service", "/var/log", "/usr/local/bin/swmtool", 0, ct_user };
 
 /* What ct start needs of the host: the maps' writers (Void's shadow). */
 static const char *const	ct_need[] = { "newuidmap", "newgidmap", NULL };
+
+/*
+ * -P's work, in the container as its root: the packages, then each
+ * runit service they ship on.
+ */
+static char	ct_pkg_sh[] =
+    "set -e\n"
+    "xbps-install -Sy \"$@\"\n"
+    "for p; do\n"
+    "\txbps-query -f \"$p\" | sed -n 's|^/etc/sv/\\([^/]*\\)/run.*$|\\1|p' |\n"
+    "\twhile read -r s; do\n"
+    "\t\tln -sfn \"/etc/sv/$s\" \"" CT_SVDIR "/$s\"\n"
+    "\t\techo \"service $s: on\"\n"
+    "\tdone\n"
+    "done\n";
 
 static void
 ct_usage(void)
@@ -68,7 +84,14 @@ ct_usage(void)
 	    "       swmtool ct stop | restart | console <name>\n"
 	    "       swmtool ct enable | disable <name>\n"
 	    "       swmtool ct list [-v]\n"
-	    "       swmtool ct exec <name> [command ...]\n");
+	    "       swmtool ct exec <name> [command ...]\n"
+	    "       swmtool ct create <name> <image> <size> [-n net] "
+	    "[-P pkg,...] [-p]\n"
+	    "       swmtool ct clone <src> <dst>\n"
+	    "       swmtool ct rm <name> [-k]\n"
+	    "       swmtool ct pass <name>\n"
+	    "       swmtool ct image list | rm <image> | build void "
+	    "[--repo URL]\n");
 }
 
 int
@@ -213,12 +236,19 @@ ct_start(const char *name, int temp)
 	uid_t		uid;
 	gid_t		gid;
 	pid_t		pid;
-	int		i, rc;
+	int		i, lk, rc;
 
-	if (ct_check(name, &c, &uid, &gid) != 0)
+	/* clone's and rm's lock: no start while either holds the root. */
+	if ((lk = vm_dir_lock(CT_DIR, "ct")) < 0)
 		return (1);
+	if (ct_check(name, &c, &uid, &gid) != 0) {
+		(void)close(lk);
+		return (1);
+	}
 	ct_conf_free(&c);
-	if ((rc = sv_start(&ct_kind, name, temp)) != 0)
+	rc = sv_start(&ct_kind, name, temp);
+	(void)close(lk);
+	if (rc != 0)
 		return (rc < 0 ? 1 : 0);
 	sv_link_path(&ct_kind, link, sizeof(link), name, temp);
 	for (i = 0; i < CT_UP_WAIT_S * 10; i++) {
@@ -354,7 +384,48 @@ ct_enable(const char *name, int on)
 	return (sv_enable(&ct_kind, name, on));
 }
 
-/* runit's run: what ct_run takes, then ct_run. */
+/* -P's mark, CT_DIR/<name>.pkgnet (CT_PKGNET), into b. */
+static void
+pkgnet_path(char *b, size_t n, const char *name)
+{
+	(void)snprintf(b, n, CT_DIR "/%s" CT_PKGNET, name);
+}
+
+/* Is -P's mark there, root's own file?  1 or 0. */
+static int
+pkgnet_is(const char *name)
+{
+	struct stat	sb;
+	char		p[PATH_MAX];
+
+	pkgnet_path(p, sizeof(p), name);
+	return (lstat(p, &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_uid == 0);
+}
+
+/* -P's mark laid (on) or taken away.  0, or -1 said. */
+static int
+pkgnet_set(const char *name, int on)
+{
+	char	p[PATH_MAX];
+	int	fd;
+
+	pkgnet_path(p, sizeof(p), name);
+	if (!on) {
+		if (unlink(p) == 0 || errno == ENOENT)
+			return (0);
+		warn("%s", p);
+		return (-1);
+	}
+	if ((fd = open(p, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
+	    0600)) < 0) {
+		warn("%s", p);
+		return (-1);
+	}
+	(void)close(fd);
+	return (0);
+}
+
+/* runit's run: what ct_run takes, then ct_run; -P's run on the host's. */
 static int
 ct_run_of(const char *name, int temp)
 {
@@ -365,6 +436,8 @@ ct_run_of(const char *name, int temp)
 	memset(&r, 0, sizeof(r));
 	if (ct_check(name, &c, &r.uid, &r.gid) != 0)
 		return (1);
+	if (pkgnet_is(name))
+		c.net = CT_NET_HOST;
 	r.name = name;
 	r.conf = &c;
 	r.temp = temp;
@@ -399,11 +472,157 @@ ct_exec_of(const char *name, char *const argv[])
 	return (rc);
 }
 
+/* A package's name, xbps's: letters, digits, and . _ + -.  1 or 0. */
+static int
+pkg_ok(const char *p, size_t n)
+{
+	size_t	i;
+
+	if (n == 0 || n > VM_NAME_MAX || p[0] == '-')
+		return (0);
+	for (i = 0; i < n; i++)
+		if (!((p[i] >= 'a' && p[i] <= 'z') || (p[i] >= 'A' &&
+		    p[i] <= 'Z') || (p[i] >= '0' && p[i] <= '9') ||
+		    strchr("._+-", p[i]) != NULL))
+			return (0);
+	return (1);
+}
+
+/*
+ * -P's: pkgs, comma's parts, each a package's name, into av after the
+ * shell and its script.  The count, or -1 said.
+ */
+static int
+pkg_args(char *pkgs, char *av[], size_t n)
+{
+	static char	sh[] = "/bin/sh", c[] = "-c", zero[] = "sh";
+	size_t		k = 0;
+	char		*s, *e;
+
+	av[k++] = sh;
+	av[k++] = c;
+	av[k++] = ct_pkg_sh;
+	av[k++] = zero;
+	for (s = pkgs; ; s = e + 1) {
+		e = s + strcspn(s, ",");
+		if (!pkg_ok(s, (size_t)(e - s)) || k + 1 >= n) {
+			warnx("-P %s: not a list of packages", pkgs);
+			return (-1);
+		}
+		av[k++] = s;
+		if (*e == '\0')
+			break;
+	}
+	/* Each name whole: the commas ends now, the list said whole above. */
+	for (s = pkgs; (s = strchr(s, ',')) != NULL; s++)
+		*s = '\0';
+	av[k] = NULL;
+	return ((int)k);
+}
+
+/*
+ * The packages into the new container, as its root, before it is
+ * anyone's: one run on the host's network (a net none has no other) by
+ * its pkgnet mark, the YAML not touched; ct_pkg_sh run in it, stopped,
+ * the mark gone.  0, or 1 said.
+ */
+static int
+ct_packages(const char *name, char *const av[])
+{
+	int	rc;
+
+	if (pkgnet_set(name, 1) != 0)
+		return (1);
+	printf("%s: packages, on the host's network\n", name);
+	(void)fflush(stdout);
+	rc = ct_start(name, 0) != 0 || ct_exec_of(name, av) != 0;
+	if (ct_stop(name) != 0)
+		rc = 1;
+	if (pkgnet_set(name, 0) != 0)
+		rc = 1;
+	return (rc);
+}
+
+/*
+ * create's arguments: <name> <image> <size>, then -n net, -P pkgs, -p,
+ * in any order.  -n none (the default) or host; lan0, vmnat0 and both
+ * are refused.
+ */
+static int
+ct_create_args(int argc, char **argv)
+{
+	char		*av[CT_ARGS_MAX + 8], *pkgs = NULL;
+	const char	*net = "none";
+	int		 i, ask = 0, rc;
+
+	if (argc < 3)
+		goto usage;
+	for (i = 3; i < argc; i++)
+		if (strcmp(argv[i], "-p") == 0)
+			ask = 1;
+		else if (strcmp(argv[i], "-n") == 0 && i + 1 < argc)
+			net = argv[++i];
+		else if (strcmp(argv[i], "-P") == 0 && i + 1 < argc)
+			pkgs = argv[++i];
+		else
+			goto usage;
+	if (!vm_name_ok(argv[0]) || !vm_image_name_ok(argv[1]) ||
+	    !vm_image_name_ok(argv[2])) {
+		warnx("%s %s %s: a name, an image, a size", argv[0], argv[1],
+		    argv[2]);
+		return (2);
+	}
+	if (strcmp(net, "lan0") == 0 || strcmp(net, VMNAT_BR) == 0 ||
+	    strcmp(net, "both") == 0) {
+		warnx("-n %s: a container's NIC on a bridge is not built yet: "
+		    "none or host", net);
+		return (2);
+	}
+	if (strcmp(net, "none") != 0 && strcmp(net, "host") != 0) {
+		warnx("-n %s: none or host", net);
+		return (2);
+	}
+	if (pkgs != NULL && pkg_args(pkgs, av, sizeof(av) / sizeof(av[0])) <
+	    0)
+		return (2);
+	if (vm_root("ct") != 0 || (pkgs != NULL && vm_need(ct_need) != 0))
+		return (1);
+	if ((rc = ct_create(argv[0], argv[1], argv[2], net, ask)) != 0 ||
+	    pkgs == NULL)
+		return (rc);
+	return (ct_packages(argv[0], av));
+usage:
+	ct_usage();
+	return (2);
+}
+
+/* ct image list | rm <image> | build void [--repo URL]. */
+static int
+ct_image(int argc, char **argv)
+{
+	/* The images are root's alone: their setuid files are root's. */
+	if (argc == 1 && strcmp(argv[0], "list") == 0)
+		return (vm_root("ct") != 0 ? 1 : ct_image_list());
+	if (argc == 2 && strcmp(argv[0], "rm") == 0) {
+		if (!vm_image_name_ok(argv[1])) {
+			warnx("%s: not an image's name", argv[1]);
+			return (2);
+		}
+		return (vm_root("ct") != 0 ? 1 : ct_image_rm(argv[1]));
+	}
+	if (argc >= 2 && strcmp(argv[0], "build") == 0 &&
+	    strcmp(argv[1], "void") == 0)
+		return (vm_root("ct") != 0 ? 1 :
+		    ct_image_build_void(argc - 2, argv + 2));
+	ct_usage();
+	return (2);
+}
+
 int
 cmd_ct(int argc, char **argv)
 {
 	const char	*cmd;
-	int		 temp = 0;
+	int		 temp = 0, keep = 0;
 
 	if (argc < 2) {
 		ct_usage();
@@ -415,6 +634,20 @@ cmd_ct(int argc, char **argv)
 	if (strcmp(cmd, "list") == 0 && (argc == 0 || (argc == 1 &&
 	    strcmp(argv[0], "-v") == 0)))
 		return (ct_list(argc == 1));
+	if (strcmp(cmd, "image") == 0)
+		return (ct_image(argc, argv));
+	if (strcmp(cmd, "create") == 0)
+		return (ct_create_args(argc, argv));
+	if (strcmp(cmd, "clone") == 0 && argc == 2) {
+		if (!vm_name_ok(argv[0]) || !vm_name_ok(argv[1])) {
+			warnx("%s %s: not containers' names", argv[0],
+			    argv[1]);
+			return (2);
+		}
+		return (vm_root("ct") != 0 ? 1 : ct_clone(argv[0], argv[1]));
+	}
+	if (strcmp(cmd, "rm") == 0)
+		keep = vm_keep_arg(&argc, &argv);
 	if (strcmp(cmd, "exec") == 0 && argc >= 1) {
 		if (!vm_name_ok(argv[0])) {
 			warnx("%s: not a container's name", argv[0]);
@@ -455,6 +688,10 @@ cmd_ct(int argc, char **argv)
 		return (ct_enable(argv[0], strcmp(cmd, "enable") == 0));
 	if (strcmp(cmd, "run") == 0)
 		return (ct_run_of(argv[0], temp));
+	if (strcmp(cmd, "rm") == 0)
+		return (vm_root("ct") != 0 ? 1 : ct_rm(argv[0], keep));
+	if (strcmp(cmd, "pass") == 0)
+		return (vm_root("ct") != 0 ? 1 : ct_pass(argv[0]));
 	ct_usage();
 	return (2);
 }

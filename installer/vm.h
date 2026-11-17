@@ -257,6 +257,77 @@ int	vm_building(const char *name);
  * one waits.  Its fd, closed to let go; or -1 said.
  */
 int	vm_lock(void);
+/* dir's lock, dir/.lock, kind's create and clone's (vm_lock's).  fd, -1. */
+int	vm_dir_lock(const char *dir, const char *kind);
+
+/*
+ * What a guest's first boot lets in, vm's and ct's (vm_image.c): the
+ * byol user, /etc/sv/swm-wl/run's SWM_USER, and that user's own key,
+ * ~/.ssh/id_ed25519.pub, alone.  Read by create and clone before
+ * anything is made: no key, nothing made.
+ */
+#define VM_USER_MAX	32
+#define VM_PASS_LEN	20		/* a new password's letters */
+#define VM_PASS_MAX	256		/* a password's bytes, read */
+#define VM_HASH_MAX	128
+struct vm_who {
+	char	 user[VM_USER_MAX + 1];
+	char	*keys;
+	size_t	 klen;
+};
+int	vm_who_read(struct vm_who *w);
+
+/* Is there a file at path (or one this user cannot see past)?  1 or 0. */
+int	vm_there(const char *path);
+
+/* rm's -k, before or after the name: taken out of argc, argv.  1 or 0. */
+int	vm_keep_arg(int *argc, char ***argv);
+
+/* name taken in dir: dir/<name><ext> there for an ext (NULL ended).  1 said. */
+int	vm_name_taken(const char *dir, const char *name,
+	    const char *const ext[]);
+
+/* A size's fragment, etc's before lib's, merged into m.  0, or -1 said. */
+struct vm_map;
+int	vm_size_merge(struct vm_map *m, const char *size, const char *etc,
+	    const char *lib);
+
+/* m's YAML, head first, at path: written beside it, synced, renamed. */
+int	vm_yaml_write(const char *path, const struct vm_map *m,
+	    const char *head);
+
+/*
+ * A guest's seed, vm's and ct's: hostname, user, authorized_keys,
+ * update, a new id, the bcrypt hash of pass (wiped on every path), and
+ * ns's nat_ files when not NULL, each written new in dfd, no link
+ * followed, mode, uid's and gid's when uid is not -1.  0, or -1 said.
+ */
+#define VM_SEED_ID	16		/* the id's random bytes */
+struct vm_nat_seed;
+int	vm_seed_put(int dfd, const char *name, const struct vm_who *w,
+	    int boot, const char *pass, const struct vm_nat_seed *ns,
+	    mode_t mode, uid_t uid, gid_t gid);
+
+/* dir's images, is's entries, ext bytes off each name.  0, or 1 said. */
+struct dirent;
+int	vm_image_print(const char *dir, int (*is)(const struct dirent *),
+	    size_t ext);
+
+/* A new password, VM_PASS_LEN letters and digits.  0, or -1 said. */
+int	vm_pass_new(char p[VM_PASS_LEN + 1]);
+/* pass's bcrypt hash ($2b$) into h, n bytes.  0, or -1 said. */
+int	vm_pass_hash(const char *pass, char *h, size_t n);
+/* pass, root's alone, a new file at path.  0, or -1 said. */
+int	vm_pass_write(const char *path, const char *pass);
+/* The password at path, name's, printed.  0, or 1 said. */
+int	vm_pass_print(const char *path, const char *name);
+/* path overwritten with zeros, synced, unlinked.  0, or -1 said. */
+int	vm_shred(const char *path);
+/*
+ * path's bytes, max at most, into *buf (malloc'd, NUL ended).  0; 1
+ * when there is none, unsaid; or -1 said.
+ */
+int	vm_file_read(const char *path, size_t max, char **buf, size_t *len);
 int	vm_image_list(void);
 int	vm_image_rm(const char *image);
 /*
@@ -592,6 +663,17 @@ char	*vmb_at(char *b, size_t n, const char *w, const char *file);
 int	vmb_build(const char *name, const char *dir_arg, int steps, int kvm,
 	    int (*work)(const void *, const char *, const char *),
 	    const void *arg, const char *yaml);
+
+/*
+ * vmb_build's work, no KVM, its root directory the image: w/root, back
+ * to root's with w, taken by take(wfd, dir, name, uid, gid) (uid and gid
+ * the build range's first) in place of the disk's seal: swmtool ct's
+ * images (ct_image.c), built by root alone.  0, or 1 said.
+ */
+int	vmb_build_root(const char *name, const char *dir_arg, int steps,
+	    int (*work)(const void *, const char *, const char *),
+	    const void *arg, int (*take)(int, const char *, const char *,
+	    uid_t, gid_t));
 
 /*
  * swmtool vm image build openbsd-8.0 [--dir DIR] (vm_image_openbsd.c):

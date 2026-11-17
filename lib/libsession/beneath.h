@@ -55,4 +55,21 @@ DIR	*opendir_at(int dirfd);
  */
 int	remove_beneath(int dirfd, const char *name);
 
+/* shift_beneath's ranges: n ids each, uids uf to ut, gids gf to gt. */
+struct shift {
+	unsigned long	uf, ut, gf, gt, n;
+};
+
+/*
+ * name in dirfd and all beneath it, each owner moved from [uf, uf + n)
+ * to [ut, ut + n) and each group from [gf, gf + n) to [gt, gt + n): a
+ * link anywhere in it chowned, never followed; each directory opened by
+ * its parent's fd, O_NOFOLLOW; a file's setuid and setgid bits as they
+ * were; each POSIX ACL's named ids moved too.  An id outside its from
+ * range stops it, ERANGE: what is there is not that range's.  The tree
+ * must hold still (no process of the range's running).  0, or -1 with
+ * errno; what was moved stays moved.
+ */
+int	shift_beneath(int dirfd, const char *name, const struct shift *r);
+
 #endif /* SWM_BENEATH_H */

@@ -719,13 +719,8 @@ cmd_vm(int argc, char **argv)
 		argc--;
 		argv++;
 	}
-	if (strcmp(cmd, "rm") == 0 && argc == 2 && (strcmp(argv[0], "-k") ==
-	    0 || strcmp(argv[1], "-k") == 0)) {
-		if (strcmp(argv[0], "-k") == 0)
-			argv++;
-		keep = 1;
-		argc--;
-	}
+	if (strcmp(cmd, "rm") == 0)
+		keep = vm_keep_arg(&argc, &argv);
 	if (argc != 1) {
 		vm_usage();
 		return (2);

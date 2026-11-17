@@ -1,0 +1,4 @@
+# swmtool ct create's size medium: its cgroup's limits
+cpus: 2
+memory: 4G
+pids: 4096

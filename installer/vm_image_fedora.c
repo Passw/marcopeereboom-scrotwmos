@@ -511,10 +511,15 @@ vmb_gate(const char *gate, uid_t uid)
 	return (0);
 }
 
-int
-vmb_build(const char *name, const char *dir_arg, int steps, int kvm,
+/*
+ * vmb_build's, and vmb_build_root's with take: the work's w/root taken by
+ * take(wfd, dir, name, uid, gid) in place of the disk's seal.
+ */
+static int
+vmb_go(const char *name, const char *dir_arg, int steps, int kvm,
     int (*fn)(const void *, const char *, const char *), const void *arg,
-    const char *yaml)
+    const char *yaml, int (*take)(int, const char *, const char *, uid_t,
+    gid_t))
 {
 	struct sigaction	 sa;
 	char			 real[PATH_MAX], dir[VMB_DIR], self[VMB_DIR];
@@ -555,7 +560,8 @@ vmb_build(const char *name, const char *dir_arg, int steps, int kvm,
 		warnx("%s, %s: a comma, blank or quote", dir, self);
 		return (1);
 	}
-	(void)snprintf(p, sizeof(p), "%s/%s.qcow2", dir, name);
+	(void)snprintf(p, sizeof(p), "%s/%s%s", dir, name, take != NULL ? "" :
+	    ".qcow2");
 	if (access(p, F_OK) == 0) {
 		warnx("%s: there; a new version is a new name", p);
 		return (1);
@@ -625,8 +631,13 @@ vmb_build(const char *name, const char *dir_arg, int steps, int kvm,
 		warnx("log: %s", q);
 		goto out;
 	}
-	(void)snprintf(why, sizeof(why), "Writing %s.qcow2", name);
+	(void)snprintf(why, sizeof(why), "Writing %s%s", name, take != NULL ?
+	    "" : ".qcow2");
 	vmb_step(steps, steps, why);
+	if (take != NULL) {
+		rc = take(wfd, dir, name, uid, gid) != 0;
+		goto out;
+	}
 	if (vmb_own(wfd, "disk.qcow2", root, 0600, &dfd) != 0) {
 		rc = 1;
 		goto out;
@@ -653,8 +664,24 @@ out:
 	if (remove_beneath(AT_FDCWD, g) != 0)
 		warn("%s", g);
 	if (rc == 0)
-		printf("%s/%s.qcow2\n", dir, name);
+		printf("%s/%s%s\n", dir, name, take != NULL ? "" : ".qcow2");
 	return (rc);
+}
+
+int
+vmb_build(const char *name, const char *dir_arg, int steps, int kvm,
+    int (*fn)(const void *, const char *, const char *), const void *arg,
+    const char *yaml)
+{
+	return (vmb_go(name, dir_arg, steps, kvm, fn, arg, yaml, NULL));
+}
+
+int
+vmb_build_root(const char *name, const char *dir_arg, int steps,
+    int (*fn)(const void *, const char *, const char *), const void *arg,
+    int (*take)(int, const char *, const char *, uid_t, gid_t))
+{
+	return (vmb_go(name, dir_arg, steps, 0, fn, arg, NULL, take));
 }
 
 /* swmtool vm image build <recipe> [--dir DIR]: argv the recipe, then. */

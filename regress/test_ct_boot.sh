@@ -45,6 +45,17 @@
 #   refused    an init of /sbin/init, a root owned by root: start refused,
 #	       nothing laid
 #   enable     enable: no down file, boot on; disable: the down file
+#   create     ct create c1 from an image of 0-up ids (CT_IMAGES): its
+#	       root its new range's, the range's subuid and subgid
+#	       lines, its YAML the size's, its password root's alone
+#   seed       ct start c1: its rc.local, before runsvdir, read the seed
+#	       (hostname, user, the user's own key)
+#   clone      ct clone c1 c2: a range of its own, its seed's hostname c2
+#   rm         ct rm: the root, the YAML, the password and the range's
+#	       lines gone; rm -k keeps the root and its range, a second
+#	       rm -k refused, a later rm of the name frees both
+#   cut        a cut create's .new.<name> and range: create of the name
+#	       refused, rm takes both
 #
 # usage: make check-root, which runs it in runbox (sh test_ct_boot.sh
 # <builddir>/regress): never bare, the host's cgroups are not its own
@@ -56,7 +67,7 @@ case "$B" in /*) ;; *) B="$PWD/$B" ;; esac
 # The builddir's swmtool: B is its regress/.
 SWMTOOL="$(dirname "$B")/installer/swmtool"
 CTUID=64124
-RANGE=327680
+RANGE=1073741824
 CD=/var/lib/scrotwmos/ct
 CG=/sys/fs/cgroup/scrotwmos-ct
 
@@ -91,7 +102,20 @@ root_make() {
 	chmod 755 "$_r/etc/sv/hello/run" "$_r/etc/sv/hello/finish"
 	ln -s /run/runit/supervise.hello "$_r/etc/sv/hello/supervise"
 	ln -s /etc/sv/hello "$_r/etc/runit/runsvdir/default/hello"
-	chown -hR "$RANGE:$RANGE" "$_r"
+	chown -hR "${2:-$RANGE}:${2:-$RANGE}" "$_r"
+}
+
+# ct create's image: t1's programs, ids 0 up, an rc.local that writes
+# what the seed told it where the test reads it.
+image_make() {
+	root_make "$1" 0 || return 1
+	mkdir -p "$1/var"
+	_s='"$SWMSEED_DIR"'
+	printf '#!/bin/sh\ncat %s/hostname %s/user %s/authorized_keys > %s\n' \
+	    "$_s" "$_s" "$_s" /var/seeded > "$1/etc/rc.local"
+	chmod 755 "$1/etc/rc.local"
+	# Its first boot's: no hello in a created container.
+	rm "$1/etc/runit/runsvdir/default/hello"
 }
 
 # One result, name='value', its value one line, no quote: res sources it.
@@ -210,12 +234,72 @@ if [ "${2:-}" = inner ]; then
 	res DISABLE "$?"
 	[ -e /etc/sv/ct-t1/down ] && res DOWN "yes"
 	"$SWMTOOL" ct stop t1 > /dev/null 2>&1
+
+	# create, its seed, clone, rm: an image, a size, a user with a key.
+	image_make "$CD/images/img-1" || res IMG "no"
+	chmod 700 "$CD/images"
+	mkdir -p /etc/scrotwmos/ct/recipes/sizes /etc/sv/swm-wl "$W/home/.ssh"
+	printf 'memory: 256M\npids: 64\n' > \
+	    /etc/scrotwmos/ct/recipes/sizes/tiny.yaml
+	printf "SWM_USER='ctuser'\n" > /etc/sv/swm-wl/run
+	echo "ctuser:x:64125:64125::$W/home:/bin/sh" >> /etc/passwd
+	echo "ssh-ed25519 AAAAtest ctuser@box" > "$W/home/.ssh/id_ed25519.pub"
+	chown -R 64125:64125 "$W/home"
+	"$SWMTOOL" ct create c1 img-1 tiny > "$W/create.out" 2>&1
+	res CREATE "$?"
+	res C1OWN "$(stat -c '%u %g' "$CD/c1" 2>&1)"
+	res C1SUB "$(grep -c "^ct:$(stat -c %u "$CD/c1" 2>/dev/null):65536$" \
+	    /etc/subuid /etc/subgid | tr '\n' ' ')"
+	res C1PASS "$(stat -c '%u %a %s' "$CD/c1.pass" 2>&1)"
+	res C1YAML "$(grep -c '^memory: 256M$\|^pids: 64$\|^net: none$' \
+	    "$CD/c1.yaml" 2>&1)"
+	"$SWMTOOL" ct start c1 > "$W/c1start.out" 2>&1
+	res C1START "$?"
+	sleep 1
+	res SEEDED "$(cat "$CD/c1/var/seeded" 2>&1)"
+	res SEEDOWN "$(stat -c '%u' "$CD/c1/var/seeded" 2>&1)"
+	"$SWMTOOL" ct stop c1 > /dev/null 2>&1
+	"$SWMTOOL" ct clone c1 c2 > "$W/clone.out" 2>&1
+	res CLONE "$?"
+	res C2OWN "$(stat -c '%u' "$CD/c2" 2>&1)"
+	res C2HOST "$(cat "$CD/c2/etc/swmseed/hostname" 2>&1)"
+	_r2=$(stat -c %u "$CD/c2" 2>/dev/null)
+	"$SWMTOOL" ct rm c2 > "$W/rm.out" 2>&1
+	res RM "$?"
+	[ -e "$CD/c2" ] || [ -e "$CD/c2.yaml" ] || [ -e "$CD/c2.pass" ] ||
+	    grep -q "^ct:$_r2:" /etc/subuid /etc/subgid || res RMGONE "yes"
+	_r1=$(stat -c %u "$CD/c1" 2>/dev/null)
+	"$SWMTOOL" ct rm c1 -k > "$W/rmk.out" 2>&1
+	res RMK "$?"
+	[ -d "$CD/c1" ] && ! [ -e "$CD/c1.yaml" ] &&
+	    [ "$(grep -c "^ct:$_r1:65536$" /etc/subuid /etc/subgid |
+	    tr '\n' ' ')" = "/etc/subuid:1 /etc/subgid:1 " ] && res RMKKEPT "yes"
+	"$SWMTOOL" ct rm -k c1 > "$W/rmk3.out" 2>&1
+	res RMKAGAIN "$?"
+	[ -d "$CD/c1" ] && grep -q "root already kept" "$W/rmk3.out" &&
+	    res RMKAGAINKEPT "yes"
+	"$SWMTOOL" ct rm c1 > "$W/rmk2.out" 2>&1
+	res RMK2 "$?"
+	# A cut create's: its own directory and range, rm takes both.
+	_cut=1074724864
+	mkdir -m 700 "$CD/.new.c3" && echo "$_cut" > "$CD/.new.c3/range"
+	echo "ct:$_cut:65536" >> /etc/subuid
+	echo "ct:$_cut:65536" >> /etc/subgid
+	"$SWMTOOL" ct create c3 img-1 tiny > "$W/cut1.out" 2>&1
+	res CUTTAKEN "$?"
+	"$SWMTOOL" ct rm c3 > "$W/cut2.out" 2>&1
+	res CUTRM "$?"
+	[ -e "$CD/.new.c3" ] || grep -q "^ct:$_cut:" /etc/subuid /etc/subgid ||
+	    res CUTGONE "yes"
+	[ -e "$CD/c1" ] || grep -q "^ct:$_r1:" /etc/subuid /etc/subgid ||
+	    res RMKGONE "yes"
+	rmdir "$CG/c1/ct" "$CG/c1/run" "$CG/c1" 2>/dev/null
 	rmdir "$CG/t1/ct" "$CG/t1/run" "$CG/t1" 2>/dev/null
 	exit 0
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=18
+PLAN=24
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 # runbox's cgroup namespace, its cgroup2 the box's alone; the host's
@@ -378,5 +462,60 @@ if [ "${DISABLE:-}" = 0 ] && [ "${DOWN:-}" = yes ]; then
 else
 	cat "$W/disable.out"
 	fail "disable: ${DISABLE:-?}"
+fi
+# create
+_s=${C1OWN%% *}
+if [ "${CREATE:-}" = 0 ] && [ -n "$_s" ] && [ "$_s" != 0 ] &&
+    [ "${C1OWN:-}" = "$_s $_s" ] && [ "$_s" != "$RANGE" ] &&
+    [ "${C1SUB:-}" = "/etc/subuid:1 /etc/subgid:1 " ] &&
+    [ "${C1PASS:-}" = "0 600 20" ] &&
+    [ "${C1YAML:-}" = 3 ]; then
+	pass "create: its range's root, lines, YAML, password"
+else
+	cat "$W/create.out"
+	fail "create: ${CREATE:-?}, owner ${C1OWN:-?}, lines ${C1SUB:-?}," \
+	    "pass ${C1PASS:-?}, YAML ${C1YAML:-?}"
+fi
+# seed
+if [ "${C1START:-}" = 0 ] &&
+    [ "${SEEDED:-}" = "c1ctuserssh-ed25519 AAAAtest ctuser@box" ] &&
+    [ "${SEEDOWN:-}" = "$_s" ]; then
+	pass "seed: rc.local read it before runsvdir, as the range's root"
+else
+	cat "$W/c1start.out"
+	fail "seed: ${C1START:-?}, \"${SEEDED:-}\", owner ${SEEDOWN:-?}"
+fi
+# clone
+if [ "${CLONE:-}" = 0 ] && [ -n "${C2OWN:-}" ] &&
+    [ "${C2OWN:-}" != "$_s" ] && [ "${C2HOST:-}" = c2 ]; then
+	pass "clone: a range of its own, its seed c2's"
+else
+	cat "$W/clone.out"
+	fail "clone: ${CLONE:-?}, owner ${C2OWN:-?}, hostname ${C2HOST:-?}"
+fi
+# rm
+if [ "${RM:-}" = 0 ] && [ "${RMGONE:-}" = yes ]; then
+	pass "rm: root, YAML, password, range's lines gone"
+else
+	cat "$W/rm.out"
+	fail "rm: ${RM:-?}, ${RMGONE:-kept}"
+fi
+# rm -k, then rm of its root alone
+if [ "${RMK:-}" = 0 ] && [ "${RMKKEPT:-}" = yes ] &&
+    [ "${RMKAGAIN:-}" = 1 ] && [ "${RMKAGAINKEPT:-}" = yes ] &&
+    [ "${RMK2:-}" = 0 ] && [ "${RMKGONE:-}" = yes ]; then
+	pass "rm -k: root and range kept, kept again refused; rm: both gone"
+else
+	cat "$W/rmk.out" "$W/rmk3.out" "$W/rmk2.out"
+	fail "rm -k: ${RMK:-?} ${RMKKEPT:-not kept}, rm: ${RMK2:-?}" \
+	    "${RMKGONE:-kept}"
+fi
+# a cut create
+if [ "${CUTTAKEN:-}" = 1 ] && grep -q "a cut create" "$W/cut1.out" &&
+    [ "${CUTRM:-}" = 0 ] && [ "${CUTGONE:-}" = yes ]; then
+	pass "cut create: its name refused; rm takes its files and range"
+else
+	cat "$W/cut1.out" "$W/cut2.out"
+	fail "cut create: ${CUTTAKEN:-?}, rm ${CUTRM:-?} ${CUTGONE:-kept}"
 fi
 tally_done

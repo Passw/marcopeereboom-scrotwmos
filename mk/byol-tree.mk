@@ -51,7 +51,9 @@ byol_nctx = $(call index_file,nctx-mesa,$(call byol_index,$(1)))
 byol_nman = $(call index_file,nctx-mesa-manifest,$(call byol_index,$(1)))
 byol_kernel_files = $(call byol_guest,$(1)) $(call byol_guest,$(1)).sig \
 	$(call byol_nctx,$(1)) $(call byol_nman,$(1))
-BYOL_SIZES = $(wildcard vm/recipes/sizes/*.yaml)
+BYOL_VM_SIZES = $(wildcard vm/recipes/sizes/*.yaml)
+BYOL_CT_SIZES = $(wildcard ct/recipes/sizes/*.yaml)
+BYOL_SIZES = $(BYOL_VM_SIZES) $(BYOL_CT_SIZES)
 
 # The one list: each file the tree takes, "<from> <to, under the tree>
 # <mode>".  $(call byol_take,<build>,<vmm-gfx or nothing>) is all but
@@ -89,8 +91,10 @@ define byol_tree
 @[ -n '$(call byol_nctx,$(2))' ] && [ -n '$(call byol_nman,$(2))' ] || \
     { echo "byol tree: no nctx-mesa in $(2)/kernel/index" \
     "(make nctx-mesa)" >&2; exit 1; }
-@[ -n '$(BYOL_SIZES)' ] || { echo "byol tree: no" \
-    "vm/recipes/sizes/*.yaml" >&2; exit 1; }
+@[ -n '$(BYOL_VM_SIZES)' ] || { echo "byol tree: no" \
+    "vm/recipes/sizes/*.yaml, swmtool vm create's sizes" >&2; exit 1; }
+@[ -n '$(BYOL_CT_SIZES)' ] || { echo "byol tree: no" \
+    "ct/recipes/sizes/*.yaml, swmtool ct create's sizes" >&2; exit 1; }
 @for f in $(call byol_from,$(call byol_take,$(2),$(3)) \
     $(call byol_take_kernel,$(2))); do [ -s $$f ] || { \
     echo "byol tree: no $$f (make && make vmm && make stub &&" \
