@@ -27,6 +27,10 @@
  *        netprobe <tag> tcp <ipv4> <port>
  *        netprobe <tag> self
  *        netprobe <tag> mounts
+ *        netprobe <tag> xt | xthi
+ *        netprobe <tag> sock raw|packet|alg|vsock
+ *        netprobe <tag> msend <group> <port>
+ *        netprobe <tag> mrecv <group> <port> <ifaddr> <secs>
  *
  * Prints "NETPROBE <tag> <CHECK>-OK" or "...-FAIL" markers for the
  * e2e harness to grep out of the session log.  Always exits 0; the
@@ -315,8 +319,98 @@ static void
 usage(void)
 {
 	fprintf(stderr, "usage: netprobe <tag> dns|dnstcp <name> | "
-	    "tcp <ipv4> <port> | self | mounts | xt | xthi\n");
+	    "tcp <ipv4> <port> | self | mounts | xt | xthi | "
+	    "sock raw|packet|alg|vsock | "
+	    "msend <group> <port> | mrecv <group> <port> <ifaddr> <secs>\n");
 	exit(1);
+}
+
+/*
+ * A socket of kind refused with the errno a container's should get: raw
+ * (an ICMP raw socket) and packet EPERM, no CAP_NET_RAW; alg and vsock
+ * EAFNOSUPPORT, its filter's.  1 when refused so.
+ */
+static int
+probe_sock(const char *kind)
+{
+	int	fd, want;
+
+	if (strcmp(kind, "raw") == 0) {
+		fd = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
+		want = EPERM;
+	} else if (strcmp(kind, "packet") == 0) {
+		fd = socket(AF_PACKET, SOCK_RAW, 0);
+		want = EPERM;
+	} else if (strcmp(kind, "alg") == 0) {
+		fd = socket(AF_ALG, SOCK_SEQPACKET, 0);
+		want = EAFNOSUPPORT;
+	} else if (strcmp(kind, "vsock") == 0) {
+		fd = socket(AF_VSOCK, SOCK_STREAM, 0);
+		want = EAFNOSUPPORT;
+	} else
+		return (0);
+	if (fd >= 0) {
+		close(fd);
+		return (0);
+	}
+	return (errno == want);
+}
+
+/* One UDP datagram to the multicast group:port, TTL 1, as mDNS's. */
+static int
+probe_msend(const char *group, const char *port)
+{
+	struct sockaddr_in	sin;
+	unsigned char		ttl = 1;
+	int			fd, ok;
+
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_port = htons((uint16_t)atoi(port));
+	if (inet_pton(AF_INET, group, &sin.sin_addr) != 1 ||
+	    (fd = socket(AF_INET, SOCK_DGRAM, 0)) < 0)
+		return (0);
+	ok = setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl,
+	    sizeof(ttl)) == 0 && sendto(fd, "netprobe", 8, 0,
+	    (struct sockaddr *)&sin, sizeof(sin)) == 8;
+	close(fd);
+	return (ok);
+}
+
+/*
+ * The group joined on the link of ifaddr, port bound, secs at most for
+ * one datagram: 1 when one came.
+ */
+static int
+probe_mrecv(const char *group, const char *port, const char *ifaddr,
+    const char *secs)
+{
+	struct sockaddr_in	sin;
+	struct ip_mreq		mr;
+	struct pollfd		pfd;
+	char			b[64];
+	int			fd, on = 1, ok = 0;
+
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_port = htons((uint16_t)atoi(port));
+	if (inet_pton(AF_INET, group, &mr.imr_multiaddr) != 1 ||
+	    inet_pton(AF_INET, ifaddr, &mr.imr_interface) != 1 ||
+	    (fd = socket(AF_INET, SOCK_DGRAM, 0)) < 0)
+		return (0);
+	if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == 0 &&
+	    bind(fd, (struct sockaddr *)&sin, sizeof(sin)) == 0 &&
+	    setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mr,
+	    sizeof(mr)) == 0) {
+		printf("NETPROBE %s MRECV: joined\n", tag);
+		fflush(stdout);
+		pfd.fd = fd;
+		pfd.events = POLLIN;
+		ok = poll(&pfd, 1, atoi(secs) * 1000) == 1 &&
+		    recv(fd, b, sizeof(b), 0) > 0;
+	}
+	close(fd);
+	return (ok);
 }
 
 /*
@@ -365,6 +459,13 @@ main(int argc, char **argv)
 		verdict("XT", probe_xt(0));
 	else if (strcmp(argv[2], "xthi") == 0 && argc == 3)
 		verdict("XTHI", probe_xt(1));
+	else if (strcmp(argv[2], "sock") == 0 && argc == 4)
+		verdict("SOCK", probe_sock(argv[3]));
+	else if (strcmp(argv[2], "msend") == 0 && argc == 5)
+		verdict("MSEND", probe_msend(argv[3], argv[4]));
+	else if (strcmp(argv[2], "mrecv") == 0 && argc == 7)
+		verdict("MRECV", probe_mrecv(argv[3], argv[4], argv[5],
+		    argv[6]));
 	else
 		usage();
 

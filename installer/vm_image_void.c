@@ -112,11 +112,11 @@ static const char *const	img_services[] = { "dhcpcd", "sshd",
 
 /*
  * A container's (swmtool ct image build void): no kernel, no boot
- * loader, no console getty; dhcpcd for its NICs, on at create when it
- * has one (ct_image.c).  sshd alone on.
+ * loader, no console getty, no DHCP client (the host sets its NICs,
+ * ct_run.c).  sshd alone on.
  */
 static const char *const	ct_pkgs[] = { "base-minimal", "openssh",
-    "dhcpcd", "opendoas", "xbps", NULL };
+    "opendoas", "xbps", NULL };
 static const char *const	ct_services[] = { "sshd", NULL };
 #define CT_STEPS	4		/* the last vmb_build_root's: Writing */
 

@@ -109,6 +109,28 @@ struct ct_nic {
 	uint8_t	mac[VM_MAC_LEN];
 };
 
+/*
+ * lan0's address, the YAML's lan0 key: "<addr>/<bits> via <gw>", then
+ * "dns <addr>" if it names its resolver, all host order.  The host sets
+ * it on eth0 before init (ct_run.c): no container sets its own.  addr 0:
+ * none.
+ */
+struct ct_lan {
+	uint32_t	addr;
+	int		bits;
+	uint32_t	gw;
+	uint32_t	dns;			/* 0: none */
+};
+
+/*
+ * v, lan0's words, into l.  NULL, or why (the words a lan0 takes, or
+ * that "dhcp" is not built yet).
+ */
+const char	*ct_lan_parse(const char *v, struct ct_lan *l);
+/* l in lan0's words, as ct_lan_parse reads them, into b (n bytes). */
+#define CT_LAN_STR	80
+void		 ct_lan_str(const struct ct_lan *l, char *b, size_t n);
+
 /* A bind: a host directory or file at a path in the root. */
 struct ct_bind {
 	char	*host;
@@ -127,6 +149,7 @@ struct ct_bind {
  *	net: none
  *	mac: 52:54:00:1a:2b:3c
  *	vmnat0: 10.83.87.5
+ *	lan0: 192.168.1.50/24 via 192.168.1.1 dns 192.168.1.1
  *	bind:
  *	  - /srv/data:/data
  *	  - /srv/ro:/ro:ro
@@ -136,7 +159,9 @@ struct ct_bind {
  * and pids.max; none of them: no limit.  net none, host, lan0, vmnat0,
  * or a list of lan0 and vmnat0, lan0 first: the NICs, a mac each, in
  * their order (create's, a VM's pool); with vmnat0, its address there
- * (vmnat0, the VMs' key).  bind a host path, absolute, and a path in the
+ * (vmnat0, the VMs' key); with lan0, its address, gateway and resolver
+ * (lan0, struct ct_lan).  The host sets both before init: no container
+ * keeps CAP_NET_ADMIN.  bind a host path, absolute, and a path in the
  * root, absolute, no "..", then :ro for read-only.
  */
 struct ct_conf {
@@ -149,6 +174,7 @@ struct ct_conf {
 	size_t		 nnic;
 	size_t		 nmac;			/* mac's values, parsed */
 	uint32_t	 nat;			/* VMNAT_BR's, host order; 0 */
+	struct ct_lan	 lan;		/* lan0's; addr 0 none */
 	struct ct_bind	 bind[CT_BINDS_MAX];
 	size_t		 nbind;
 	char		*fwd[CT_FWD_MAX];	/* VM_FWD_KEY's, vm_fwd.c */
@@ -286,14 +312,17 @@ extern const struct sv_kind	ct_kind;
 /*
  * The images and the containers made of them (ct_image.c).  create:
  * name from image, its size's limits, net (CT_NET_*), with a bridge's
- * its NICs (VM_NIC_* bits: 0, lan0 when the box has it, else VMNAT_BR),
- * its password asked (ask) or new; clone: src stopped, a copy with a
- * range, seed, password and NICs of its own; rm: stopped, its root and
+ * its NICs (VM_NIC_* bits: 0, lan0 when lan is given and the box has
+ * it, else VMNAT_BR), lan0's address lan (NULL: none, and no NIC on
+ * lan0; one another container holds refused), its password asked (ask)
+ * or new; clone: src stopped, a copy with a range, seed, password and
+ * NICs of its own, refused for a src on lan0 (its address is src's);
+ * rm: stopped, its root and
  * range gone but with keep, and a name whose root alone rm -k kept:
  * that root and its range; pass: its password printed.  0, or 1 said.
  */
 int	ct_create(const char *name, const char *image, const char *size,
-	    enum ct_net net, int nics, int ask);
+	    enum ct_net net, int nics, const struct ct_lan *lan, int ask);
 int	ct_clone(const char *src, const char *dst);
 int	ct_rm(const char *name, int keep);
 /*

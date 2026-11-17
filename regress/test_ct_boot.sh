@@ -66,16 +66,18 @@
 #   cut        a cut create's .new.<name> and range: create of the name
 #	       refused, rm takes both
 #   nics       lan0 and vmnat0 bridges of the test's own net: create -n
-#	       both, its vmnat0 address the one past a VM's (one pool), the
-#	       seed's nat_ words; start: eth0 and eth1 the YAML's MACs, the
-#	       host ends ports of lan0 and vmnat0, the vmnat0 address set by
-#	       its rc.local from the seed; a listener on :80 inside reached
-#	       from the host on both, ct top reading its links' rates;
-#	       stop: the host ends gone; dhcpcd on
-#	       in the root, its conf there; a run's pairs left whole
-#	       deleted by the finish and replaced by a start; clone: new
-#	       MACs and the next vmnat0 address, its seed's; a VM made
-#	       after, named as a container, skips their MACs and addresses
+#	       both -a, its vmnat0 address the one past a VM's (one pool),
+#	       lan0's words and resolver in its YAML and root, no DHCP
+#	       client; start: eth0 and eth1 the YAML's MACs, the host ends
+#	       ports of lan0 and vmnat0, both NICs' addresses, routes and
+#	       IPv6 set before init; init and exec without CAP_NET_ADMIN and
+#	       CAP_NET_RAW, ip addr add and tc refused; a listener on :80
+#	       inside reached from the host on both, its mDNS multicast
+#	       heard on lan0, ct top reading its links' rates; stop: the
+#	       host ends gone; a run's pairs left whole deleted by the
+#	       finish and replaced by a start; clone: refused on lan0, on
+#	       vmnat0 new MACs and the next address; a VM made after, named
+#	       as a container, skips their MACs and addresses
 #
 # usage: make check-root, which runs it in runbox (sh test_ct_boot.sh
 # <builddir>/regress): never bare, the host's cgroups are not its own
@@ -148,48 +150,18 @@ prog_put() {
 	done
 }
 
-# The NICs' image: img-1's, with ip, a listener and the host's dhcpcd,
-# its service and conf as img_userland lays them; its rc.local writes
-# the vmnat0 NIC's static conf from the seed, the image's dhcpcd.conf
-# first, as the image's swmseed does: dhcpcd gives the NIC its address,
-# none by hand.
+# The NICs' image: img-1's, with ip and tc (each refused: no container
+# keeps CAP_NET_ADMIN), a listener and netprobe; no DHCP client, no
+# rc.local of the NICs': the host sets them before init.
 nic_image_make() {
 	image_make "$1" || return 1
 	# Each a file's path: command -v of a builtin (true, mkdir in some
 	# shells) is its name alone, and prog_put copies a file.
-	for _p in ip cut dhcpcd mkdir "$B/bulk_serve" "$B/netprobe"; do
+	for _p in ip tc cut "$B/bulk_serve" "$B/netprobe"; do
 		case $_p in /*) ;; *) _p=$(command -v "$_p") ;; esac
 		case $_p in /*) ;; *) return 1 ;; esac
 		prog_put "$1" "$_p" || return 1
 	done
-	mkdir -p "$1/etc/sv/dhcpcd" "$1/var/db/dhcpcd"
-	echo "_dhcpcd:x:998:998::/var/db/dhcpcd:/bin/sh" >> "$1/etc/passwd"
-	echo "_dhcpcd:x:998:" >> "$1/etc/group"
-	# Its hooks a script that does nothing: the address is dhcpcd's own.
-	printf '#!/bin/sh\nexit 0\n' > "$1/usr/bin/dhcpcd-hook"
-	chmod 755 "$1/usr/bin/dhcpcd-hook"
-	printf 'script /usr/bin/dhcpcd-hook\nnoipv6rs\n' > "$1/etc/dhcpcd.conf"
-	printf '#!/bin/sh\nexec 2>&1\n[ -r conf ] && . ./conf\n%s\n' \
-	    'exec dhcpcd -B ${OPTS:--M -q} 1>&2' > "$1/etc/sv/dhcpcd/run"
-	printf '%s\n%s\n' '[ -r /run/swmseed/dhcpcd.conf ] &&' \
-	    "    OPTS='-M -q -f /run/swmseed/dhcpcd.conf'" \
-	    > "$1/etc/sv/dhcpcd/conf"
-	chmod 755 "$1/etc/sv/dhcpcd/run"
-	cat > "$1/etc/rc.local" <<-'EOF'
-	#!/bin/sh
-	s=$SWMSEED_DIR
-	mkdir -p /run/swmseed
-	for d in /sys/class/net/*; do
-		[ "$(cat "$d/address")" = "$(cat "$s/nat_mac")" ] || continue
-		{ cat /etc/dhcpcd.conf
-		  printf '\ninterface %s\nmetric 2000\n' "${d##*/}"
-		  printf 'static ip_address=%s\n' "$(cat "$s/nat_addr")"
-		  printf 'static routers=%s\n' "$(cat "$s/nat_gw")"
-		} > /run/swmseed/dhcpcd.conf
-		echo "${d##*/}" > /var/natif
-	done
-	EOF
-	chmod 755 "$1/etc/rc.local"
 }
 
 # -P's image: the NICs' with xbps-install and xbps-query, and a repo of
@@ -223,10 +195,20 @@ have_xbps() {
 	done
 }
 
-# n1's vmnat0 NIC has the seed's address, dhcpcd's: 0, or 1.
+# n1's NICs the host's words: eth0 lan0's, eth1 vmnat0's.  0, or 1.
 n1_addr() {
-	"$SWMTOOL" ct exec n1 ip -4 -o addr show dev eth1 2> /dev/null |
-	    grep -q " 10\.83\.87\.3/24 "
+	"$SWMTOOL" ct exec n1 ip -4 -o addr show 2> /dev/null > "$W/n1addr" &&
+	    grep -q "eth0 *inet 192\.0\.2\.10/24 " "$W/n1addr" &&
+	    grep -q "eth1 *inet 10\.83\.87\.3/24 " "$W/n1addr"
+}
+
+# A status file's five cap sets, each with CAP_NET_ADMIN or CAP_NET_RAW
+# (bits 12, 13): "clean" when none of them has either, else the sets.
+capsets() {
+	awk '/^Cap(Inh|Prm|Eff|Bnd|Amb):/ { n++; v = strtonum("0x" $2)
+	    if (and(v, 0x3000)) bad = bad " " $1 $2 }
+	    END { print (n == 5 && bad == "") ? "clean" : n bad }' "$1" \
+	    2>/dev/null
 }
 
 # $2 ... true, tried each 0.2 s, $1 s at most: its last status.
@@ -619,20 +601,56 @@ if [ "${2:-}" = inner ]; then
 		    sleep 0.2 && shift && "$@"; _r=$?; wait; exit $_r' sh "$@"
 	}
 	hupped "$W/hup1" "$SWMTOOL" ct create n1 img-2 tiny -n both \
+	    -a "192.0.2.10/24 via 192.0.2.1 dns 192.0.2.53" \
 	    > "$W/n1create.out" 2>&1
 	res N1CREATE "$?"
 	res N1HUP "$(cat "$W/hup1" 2> /dev/null)"
 	res N1NAT "$(sed -n 's/^vmnat0: //p' "$CD/n1.yaml" 2>&1)"
+	res N1LANKEY "$(sed -n 's/^lan0: "*\([^"]*\)"*$/\1/p' "$CD/n1.yaml" \
+	    2>&1)"
 	_n1macs=$(sed -n 's/^  - \(52:54:00:.*\)/\1/p' "$CD/n1.yaml" |
 	    tr '\n' ' ')
 	res N1MACS "$_n1macs"
-	res N1SEED "$(seedv "$CD/n1/root/etc/swmseed" nat_addr nat_gw)"
+	res N1RESOLV "$(cat "$CD/n1/root/etc/resolv.conf" 2>&1)"
+	# No DHCP client on, no NIC words in its seed: the host's.
+	[ -e "$CD/n1/root/etc/runit/runsvdir/default/dhcpcd" ] ||
+	    [ -e "$CD/n1/root/etc/swmseed/nat_addr" ] || res N1NODHCP "yes"
 	"$SWMTOOL" ct start n1 > "$W/n1start.out" 2>&1
 	res N1START "$?"
-	# dhcpcd's address on eth1, its seed's conf: up when it is.
-	until_ok 15 n1_addr && res N1DHCP "yes"
-	# The old tables' write, CAP_NET_ADMIN's in its net namespace: the
-	# filter's EPERM, a high word on its level and name too.
+	# The host's words on both NICs, set before init: no wait for them.
+	n1_addr && res N1ADDR "yes"
+	# lan0's default route first, vmnat0's after it (metric 2000).
+	"$SWMTOOL" ct exec n1 ip -4 route show default > "$W/n1route" 2>&1
+	grep -q '^default via 192\.0\.2\.1 dev eth0 *$' "$W/n1route" &&
+	    grep -q '^default via 10\.83\.87\.1 dev eth1 metric 2000 *$' \
+	    "$W/n1route" && res N1ROUTE "yes"
+	res N1V6 "$("$SWMTOOL" ct exec n1 cat \
+	    /proc/sys/net/ipv6/conf/eth0/accept_ra \
+	    /proc/sys/net/ipv6/conf/eth0/disable_ipv6 \
+	    /proc/sys/net/ipv6/conf/eth1/disable_ipv6 2>&1 | tr '\n' ' ')"
+	# No CAP_NET_ADMIN, no CAP_NET_RAW (bits 12, 13) in any of the five
+	# sets of pid 1's, init's or exec's.
+	_p1=$(cat /run/ct/n1/pid 2>/dev/null)
+	_in=$(pgrep -P "$_p1" 2>/dev/null | head -1)
+	res N1P1CAPS "$(capsets "/proc/$_p1/status")"
+	res N1INITCAPS "$(capsets "/proc/$_in/status")"
+	"$SWMTOOL" ct exec n1 cat /proc/self/status > "$W/n1exst" 2>&1
+	res N1EXECCAPS "$(capsets "$W/n1exst")"
+	"$SWMTOOL" ct exec n1 ip addr add 192.0.2.99/24 dev eth0 \
+	    > "$W/n1ipadd.out" 2>&1
+	res N1IPADD "$? $(grep -c 'Operation not permitted' "$W/n1ipadd.out")"
+	"$SWMTOOL" ct exec n1 tc qdisc add dev eth0 root pfifo \
+	    > "$W/n1tc.out" 2>&1
+	res N1TC "$? $(grep -c 'Operation not permitted' "$W/n1tc.out")"
+	# No raw or packet socket, no AF_ALG or AF_VSOCK, no net sysctl.
+	res N1SOCKS "$(for _k in raw packet alg vsock; do "$SWMTOOL" ct exec \
+	    n1 netprobe "$_k" sock "$_k" 2>&1; done | tr '\n' ' ')"
+	"$SWMTOOL" ct exec n1 sh -c 'echo 1 > /proc/sys/net/ipv4/ip_forward' \
+	    > "$W/n1sysctl.out" 2>&1
+	res N1SYSCTL "$? $(grep -c 'Permission denied\|not permitted' \
+	    "$W/n1sysctl.out")"
+	# The old tables' write: the filter's EPERM, a high word on its
+	# level and name too (and the kernel's, no CAP_NET_ADMIN).
 	res N1XT "$("$SWMTOOL" ct exec n1 netprobe n xt 2>&1) $("$SWMTOOL" \
 	    ct exec n1 netprobe n xthi 2>&1)"
 	res N1ETH "$("$SWMTOOL" ct exec n1 cat /sys/class/net/eth0/address \
@@ -640,14 +658,21 @@ if [ "${2:-}" = inner ]; then
 	_pl=$(ip -o link show master lan0 | grep -c ' swmc')
 	_pv=$(ip -o link show master vmnat0 | grep -c ' swmc')
 	res N1PORTS "$_pl $_pv"
-	res N1NATIF "$(cat "$CD/n1/root/var/natif" 2>&1)"
-	"$SWMTOOL" ct exec n1 sh -c 'ip link set eth0 up &&
-	    ip addr add 192.0.2.10/24 dev eth0' > "$W/n1lan.out" 2>&1
-	res N1LAN "$?"
 	"$SWMTOOL" ct exec n1 sh -c 'bulk_serve 0.0.0.0 80 5 30 \
 	    > /dev/null 2>&1 &' > "$W/n1serve.out" 2>&1
 	res N1REACH "$(probe 10.83.87.3)"
 	res N1REACHLAN "$(probe 192.0.2.10)"
+	# mDNS: the container's multicast to 224.0.0.251:5353 on lan0, a peer
+	# here joined on lan0's address.
+	"$B/netprobe" m mrecv 224.0.0.251 5353 192.0.2.1 8 \
+	    > "$W/mrecv.out" 2>&1 &
+	_mr=$!
+	until_ok 5 grep -q joined "$W/mrecv.out"
+	"$SWMTOOL" ct exec n1 netprobe m msend 224.0.0.251 5353 \
+	    > "$W/msend.out" 2>&1
+	wait "$_mr"
+	res N1MDNS "$(grep -h -o 'M[A-Z]*-[A-Z]*' "$W/msend.out" \
+	    "$W/mrecv.out" | tr '\n' ' ')"
 	# top: n1's links' rates, traffic on them as it reads
 	( _i=0; while [ $_i -lt 40 ]; do "$B/netprobe" n tcp 10.83.87.3 80 \
 	    > /dev/null 2>&1; _i=$((_i + 1)); sleep 0.2; done ) &
@@ -662,15 +687,6 @@ if [ "${2:-}" = inner ]; then
 	until_ok 5 no_swmc
 	[ -n "$_h" ] && ! ip link show "$_h" > /dev/null 2>&1 && no_swmc &&
 	    res N1GONE "yes"
-	# The dhcpcd its NICs need: on in the root, the image's conf there,
-	# nodev in its dhcpcd.conf (no udevd in a container), the root's.
-	[ -L "$CD/n1/root/etc/runit/runsvdir/default/dhcpcd" ] &&
-	    [ "$(readlink "$CD/n1/root/etc/runit/runsvdir/default/dhcpcd")" = \
-	    /etc/sv/dhcpcd ] && [ -s "$CD/n1/root/etc/sv/dhcpcd/conf" ] &&
-	    res N1DHCPCD "on"
-	grep -qx nodev "$CD/n1/root/etc/dhcpcd.conf" &&
-	    [ "$(stat -c %u "$CD/n1/root/etc/dhcpcd.conf")" = \
-	    "$(stat -c %u "$CD/n1/root")" ] && res N1NODEV "yes"
 	# A run gone before its move leaves both ends here: the finish
 	# deletes them, and the next start replaces a pair it finds.
 	stale_pairs "$_n1macs" > /dev/null
@@ -682,14 +698,31 @@ if [ "${2:-}" = inner ]; then
 	res N1RESTART "$?"
 	"$SWMTOOL" ct stop n1 > /dev/null 2>&1
 	until_ok 5 no_swmc && res N1RESTOP "gone"
-	# A clone's NICs its own: new MACs, vmnat0's next address.
-	hupped "$W/hup2" "$SWMTOOL" ct clone n1 n2 > "$W/n2clone.out" 2>&1
+	# n1 on lan0: no clone, its address n1's.  A clone of n4, on vmnat0
+	# alone: its NICs its own, new MACs, vmnat0's next address.
+	"$SWMTOOL" ct clone n1 n9 > "$W/n9clone.out" 2>&1
+	res N9CLONE "$?"
+	"$SWMTOOL" ct create n4 img-2 tiny -n vmnat0 > "$W/n4create.out" 2>&1
+	res N4CREATE "$?"
+	# A root made before: dhcpcd linked on in its runsvdir.  Its start
+	# takes the link away, said, and it comes up.
+	ln -s /etc/sv/dhcpcd "$CD/n4/root/etc/runit/runsvdir/default/dhcpcd"
+	"$SWMTOOL" ct start n4 > "$W/n4start.out" 2>&1
+	res N4START "$?"
+	grep -qx "n4: its dhcpcd off: the host sets its NICs" \
+	    "$W/n4start.out" &&
+	    [ ! -e "$CD/n4/root/etc/runit/runsvdir/default/dhcpcd" ] &&
+	    [ ! -L "$CD/n4/root/etc/runit/runsvdir/default/dhcpcd" ] &&
+	    res N4OLD "off"
+	"$SWMTOOL" ct stop n4 > /dev/null 2>&1
+	res N4MACS "$(sed -n 's/^\(mac: \|  - \)\(52:54:00:.*\)/\2/p' \
+	    "$CD/n4.yaml" | tr '\n' ' ')"
+	hupped "$W/hup2" "$SWMTOOL" ct clone n4 n2 > "$W/n2clone.out" 2>&1
 	res N2CLONE "$?"
 	res N2HUP "$(cat "$W/hup2" 2> /dev/null)"
 	res N2NAT "$(sed -n 's/^vmnat0: //p' "$CD/n2.yaml" 2>&1)"
-	res N2MACS "$(sed -n 's/^  - \(52:54:00:.*\)/\1/p' "$CD/n2.yaml" |
-	    tr '\n' ' ')"
-	res N2SEED "$(seedv "$CD/n2/root/etc/swmseed" nat_addr nat_mac)"
+	res N2MACS "$(sed -n 's/^\(mac: \|  - \)\(52:54:00:.*\)/\2/p' \
+	    "$CD/n2.yaml" | tr '\n' ' ')"
 	# A VM made after, named as a container: the containers' MACs and
 	# vmnat0 addresses skipped, one pool.
 	echo "vm:x:64126:64126::/var/lib/scrotwmos/vm:/sbin/nologin" \
@@ -758,7 +791,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=47
+PLAN=51
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 # runbox's cgroup namespace, its cgroup2 the box's alone; the host's
@@ -768,7 +801,7 @@ if [ "$(readlink /proc/self/ns/cgroup)" = "$(readlink /proc/1/ns/cgroup)" ]; the
 	exit 1
 fi
 for _p in unshare runsvdir runsv sv svlogd newuidmap newgidmap ldd script \
-    setpriv pgrep dhcpcd; do
+    setpriv pgrep ip tc; do
 	command -v "$_p" > /dev/null 2>&1 || skip "no $_p"
 done
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
@@ -1067,13 +1100,17 @@ fi
 # nics: create
 set -- ${N1MACS:-}
 if [ "${N1CREATE:-}" = 0 ] && [ "${N1NAT:-}" = 10.83.87.3 ] && [ $# = 2 ] &&
-    [ "$1" != "$2" ] && [ "${N1SEED:-}" = "10.83.87.3/24 10.83.87.1 " ]; then
-	pass "nics: create -n both, a MAC each, vmnat0's next address past" \
-	    "a VM's, its seed"
+    [ "$1" != "$2" ] &&
+    [ "${N1LANKEY:-}" = "192.0.2.10/24 via 192.0.2.1 dns 192.0.2.53" ] &&
+    [ "${N1RESOLV:-}" = "nameserver 192.0.2.53" ] &&
+    [ "${N1NODHCP:-}" = yes ]; then
+	pass "nics: create -n both -a, a MAC each, vmnat0's next address" \
+	    "past a VM's, lan0's words and resolver, no DHCP client"
 else
 	cat "$W/n1create.out"
 	fail "nics: create ${N1CREATE:-?}, address ${N1NAT:-?}, MACs" \
-	    "${N1MACS:-?}, seed ${N1SEED:-?}"
+	    "${N1MACS:-?}, lan0 ${N1LANKEY:-?}, resolv ${N1RESOLV:-?}," \
+	    "no dhcp ${N1NODHCP:-no}"
 fi
 # nics: start
 if [ "${N1XT:-}" = "NETPROBE n XT-OK NETPROBE n XTHI-OK" ]; then
@@ -1083,44 +1120,72 @@ else
 fi
 if [ "${NICIMG:-}" != no ] && [ "${N1START:-}" = 0 ] &&
     [ "${N1ETH:-}" = "${N1MACS:-x}" ] &&
-    [ "${N1PORTS:-}" = "1 1" ] && [ "${N1NATIF:-}" = eth1 ] &&
-    [ "${N1DHCP:-}" = yes ]; then
+    [ "${N1PORTS:-}" = "1 1" ] && [ "${N1ADDR:-}" = yes ] &&
+    [ "${N1ROUTE:-}" = yes ] &&
+    [ "${N1V6:-}" = "1 0 1 " ]; then
 	pass "nics: eth0 and eth1 the YAML's MACs, the host ends ports of" \
-	    "lan0 and vmnat0, eth1's address the seed's, dhcpcd's (nodev)"
+	    "lan0 and vmnat0; their addresses, routes and IPv6 the host's"
 else
-	cat "$W/n1start.out"
+	cat "$W/n1start.out" "$W/n1addr" "$W/n1route" 2> /dev/null
 	fail "nics: image ${NICIMG:-made}, start ${N1START:-?}, eth" \
-	    "${N1ETH:-?}, ports ${N1PORTS:-?}, nat on ${N1NATIF:-?}, dhcpcd" \
-	    "${N1DHCP:-no}"
+	    "${N1ETH:-?}, ports ${N1PORTS:-?}, addresses ${N1ADDR:-no}," \
+	    "routes ${N1ROUTE:-no}, v6 ${N1V6:-?}"
 fi
-# nics: reach
-if [ "${N1LAN:-}" = 0 ] && [ "${N1REACH:-}" = "NETPROBE n TCP-OK" ] &&
+# nics: no CAP_NET_ADMIN or CAP_NET_RAW (bits 12, 13), so no address,
+# qdisc, raw or packet socket, or net sysctl of its own; no AF_ALG or
+# AF_VSOCK socket
+if [ "${N1P1CAPS:-}" = clean ] && [ "${N1INITCAPS:-}" = clean ] &&
+    [ "${N1EXECCAPS:-}" = clean ]; then
+	pass "nics: pid 1, init and exec without CAP_NET_ADMIN and" \
+	    "CAP_NET_RAW in all five cap sets"
+else
+	fail "nics: caps pid 1 ${N1P1CAPS:-?}, init ${N1INITCAPS:-?}, exec" \
+	    "${N1EXECCAPS:-?}"
+fi
+case ${N1IPADD:-} in 0*) _ia=no ;; *" 1") _ia=yes ;; *) _ia=no ;; esac
+case ${N1TC:-} in 0*) _tc=no ;; *" 1") _tc=yes ;; *) _tc=no ;; esac
+if [ $_ia = yes ] && [ $_tc = yes ] &&
+    [ "${N1SOCKS:-}" = "NETPROBE raw SOCK-OK NETPROBE packet SOCK-OK NETPROBE alg SOCK-OK NETPROBE vsock SOCK-OK " ] &&
+    [ "${N1SYSCTL:-}" != "${N1SYSCTL#[1-9]}" ] &&
+    [ "${N1SYSCTL##* }" = 1 ]; then
+	pass "nics: ip addr add, tc, a raw and a packet socket and a net" \
+	    "sysctl not permitted; AF_ALG and AF_VSOCK refused"
+else
+	cat "$W/n1ipadd.out" "$W/n1tc.out" "$W/n1sysctl.out"
+	fail "nics: ip addr add ${N1IPADD:-?}, tc ${N1TC:-?}, sockets" \
+	    "${N1SOCKS:-?}, sysctl ${N1SYSCTL:-?}"
+fi
+# nics: reach, mDNS
+if [ "${N1REACH:-}" = "NETPROBE n TCP-OK" ] &&
     [ "${N1REACHLAN:-}" = "NETPROBE n TCP-OK" ]; then
 	pass "nics: its root's listener on :80 reached from the host on" \
 	    "vmnat0 and lan0"
 else
-	cat "$W/n1lan.out" "$W/n1serve.out"
-	fail "nics: lan0 address ${N1LAN:-?}, vmnat0 ${N1REACH:-?}, lan0" \
-	    "${N1REACHLAN:-?}"
+	cat "$W/n1serve.out"
+	fail "nics: vmnat0 ${N1REACH:-?}, lan0 ${N1REACHLAN:-?}"
 fi
-# nics: dhcpcd on, a run's leftovers
-if [ "${N1DHCPCD:-}" = on ] && [ "${N1NODEV:-}" = yes ] &&
-    [ "${N1FINISH:-}" = 0 ] &&
+if [ "${N1MDNS:-}" = "MSEND-OK MRECV-OK " ]; then
+	pass "nics: mDNS, its multicast to 224.0.0.251:5353 heard on lan0"
+else
+	cat "$W/msend.out" "$W/mrecv.out"
+	fail "nics: mDNS ${N1MDNS:-?}"
+fi
+# nics: a run's leftovers
+if [ "${N1FINISH:-}" = 0 ] &&
     [ "${N1STALE:-}" = gone ] && [ "${N1RESTART:-}" = 0 ] &&
     [ "${N1RESTOP:-}" = gone ]; then
-	pass "nics: dhcpcd on with its conf, nodev; pairs a run left whole" \
-	    "deleted by the finish, replaced by a start"
+	pass "nics: pairs a run left whole deleted by the finish, replaced" \
+	    "by a start"
 else
 	cat "$W/n1finish.out" "$W/n1start2.out"
-	fail "nics: dhcpcd ${N1DHCPCD:-off}, nodev ${N1NODEV:-no}, finish" \
-	    "${N1FINISH:-?}" \
-	    "${N1STALE:-left}, start ${N1RESTART:-?} ${N1RESTOP:-left}"
+	fail "nics: finish ${N1FINISH:-?} ${N1STALE:-left}, start" \
+	    "${N1RESTART:-?} ${N1RESTOP:-left}"
 fi
 # nics: a VM after
-set -- ${N1MACS:-} ${N2MACS:-}
+set -- ${N1MACS:-} ${N2MACS:-} ${N4MACS:-}
 _seen=no
 for _m; do [ "$_m" = "${V2MAC:-x}" ] && _seen=yes; done
-if [ "${V2CREATE:-}" = 0 ] && [ "${V2NAT:-}" = 10.83.87.5 ] &&
+if [ "${V2CREATE:-}" = 0 ] && [ "${V2NAT:-}" = 10.83.87.6 ] &&
     [ -n "${V2MAC:-}" ] && [ $_seen = no ]; then
 	pass "nics: a VM made after skips the containers' MACs and" \
 	    "addresses"
@@ -1138,18 +1203,25 @@ else
 	grep -a '^n1 ' "$W/topn1.txt" 2> /dev/null | tail -3
 	fail "nics: top, no rx/s and tx/s of n1's"
 fi
-# nics: clone
-set -- ${N1MACS:-}
-_m1=${1:-} _m2=${2:-}
-set -- ${N2MACS:-}
-if [ "${N2CLONE:-}" = 0 ] && [ "${N2NAT:-}" = 10.83.87.4 ] && [ $# = 2 ] &&
-    [ "$1" != "$_m1" ] && [ "$2" != "$_m2" ] &&
-    [ "${N2SEED:-}" = "10.83.87.4/24 $2 " ]; then
-	pass "nics: a clone's own MACs and vmnat0 address, its seed's"
+# nics: an old root's dhcpcd
+if [ "${N4START:-}" = 0 ] && [ "${N4OLD:-}" = off ]; then
+	pass "nics: an old root's dhcpcd link taken away at its start, said"
 else
-	cat "$W/n2clone.out"
-	fail "nics: clone ${N2CLONE:-?}, address ${N2NAT:-?}, MACs" \
-	    "${N2MACS:-?}, seed ${N2SEED:-?}"
+	cat "$W/n4start.out"
+	fail "nics: old dhcpcd: start ${N4START:-?}, ${N4OLD:-left}"
+fi
+# nics: clone
+if [ "${N9CLONE:-}" = 1 ] && grep -q "on lan0" "$W/n9clone.out" &&
+    [ "${N4CREATE:-}" = 0 ] && [ "${N2CLONE:-}" = 0 ] &&
+    [ "${N2NAT:-}" = 10.83.87.5 ] && [ -n "${N2MACS:-}" ] &&
+    [ "${N2MACS:-}" != "${N4MACS:-}" ]; then
+	pass "nics: a clone on lan0 refused; one on vmnat0 its own MAC and" \
+	    "address"
+else
+	cat "$W/n9clone.out" "$W/n4create.out" "$W/n2clone.out"
+	fail "nics: clone n1 ${N9CLONE:-?}, n4 ${N4CREATE:-?}, clone" \
+	    "${N2CLONE:-?}, address ${N2NAT:-?}, MACs ${N2MACS:-?} vs" \
+	    "${N4MACS:-?}"
 fi
 # -P
 if [ "${PSKIP:-}" = yes ]; then

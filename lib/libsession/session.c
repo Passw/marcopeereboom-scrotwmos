@@ -67,7 +67,6 @@
 #include <linux/sockios.h>	/* SIOCGSKNS */
 #include <net/if.h>
 #include <net/if_arp.h>
-#include <net/route.h>
 #include <sched.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
@@ -2850,8 +2849,6 @@ child_net_port(const struct session_config *cfg, int nl, int idx, int host)
 {
 	struct net_tap		 nt;
 	struct nl_link		 l;
-	struct rtentry		 rt;
-	struct sockaddr_in	*sin;
 	struct stat		 dev, here;
 	char			 buf[2048];
 	int			 ns, s, d, rv, v6, i, sw;
@@ -2894,17 +2891,9 @@ child_net_port(const struct session_config *cfg, int nl, int idx, int host)
 		;
 	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) == -1)
 		return (-1);
-	memset(&rt, 0, sizeof(rt));
-	sin = (struct sockaddr_in *)&rt.rt_dst;
-	sin->sin_family = AF_INET;
-	sin = (struct sockaddr_in *)&rt.rt_genmask;
-	sin->sin_family = AF_INET;
-	sin = (struct sockaddr_in *)&rt.rt_gateway;
-	sin->sin_family = AF_INET;
-	sin->sin_addr.s_addr = htonl(nt.host_addr);
-	rt.rt_flags = RTF_UP | RTF_GATEWAY;
 	rv = net_if_addr_up(s, "eth0", nt.guest_addr, nt.netmask) == 0 &&
-	    setup_loopback() == 0 && ioctl(s, SIOCADDRT, &rt) == 0 ? 0 : -1;
+	    setup_loopback() == 0 && net_route_default(s, NULL, nt.host_addr,
+	    0) == 0 ? 0 : -1;
 	(void)close(s);
 	return (rv);
 }

@@ -39,6 +39,7 @@
  */
 
 #include "installer/ct.h"
+#include "lib/libsession/beneath.h"
 #include "lib/libsession/sysfs.h"
 
 #include <sys/stat.h>
@@ -89,7 +90,7 @@ ct_usage(void)
 	    "       swmtool ct top\n"
 	    "       swmtool ct exec <name> [command ...]\n"
 	    "       swmtool ct create <name> <image> <size> [-n net] "
-	    "[-P pkg,...] [-p]\n"
+	    "[-a 'addr/bits via gw [dns addr]'] [-P pkg,...] [-p]\n"
 	    "       swmtool ct clone <src> <dst>\n"
 	    "       swmtool ct rm <name> [-k]\n"
 	    "       swmtool ct pass <name>\n"
@@ -201,6 +202,40 @@ ct_check(const char *name, struct ct_conf *c, uid_t *uid, gid_t *gid)
 	return (0);
 }
 
+/*
+ * A root a create before the host set its NICs made has dhcpcd on in
+ * CT_SVDIR, a link /etc/sv/dhcpcd: off at its next start, said, as no
+ * container has CAP_NET_ADMIN for it now.  Anything else there is the
+ * container's.  The root not running yet: its own paths, no link
+ * followed.
+ */
+static void
+old_dhcpcd(const char *name)
+{
+	char	p[PATH_MAX], t[64];
+	ssize_t	n;
+	int	r, d;
+
+	ct_root_path(p, sizeof(p), name);
+	if ((r = open(p, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return;
+	d = openat_beneath(r, CT_SVDIR + 1, O_RDONLY | O_DIRECTORY, 0, 0);
+	(void)close(r);
+	if (d < 0)
+		return;
+	if ((n = readlinkat(d, "dhcpcd", t, sizeof(t) - 1)) > 0) {
+		t[n] = '\0';
+		if (strcmp(t, "/etc/sv/dhcpcd") == 0) {
+			if (unlinkat(d, "dhcpcd", 0) == 0)
+				printf("%s: its dhcpcd off: the host sets its "
+				    "NICs\n", name);
+			else
+				warn("%s: " CT_SVDIR "/dhcpcd", name);
+		}
+	}
+	(void)close(d);
+}
+
 static int
 ct_start(const char *name, int temp)
 {
@@ -220,6 +255,7 @@ ct_start(const char *name, int temp)
 		return (1);
 	}
 	ct_conf_free(&c);
+	old_dhcpcd(name);
 	rc = sv_start(&ct_kind, name, temp);
 	(void)close(lk);
 	if (rc != 0)
@@ -752,15 +788,18 @@ ct_packages(const char *name, char *const av[])
 }
 
 /*
- * create's arguments: <name> <image> <size>, then -n net, -P pkgs, -p,
- * in any order.  -n lan0, vmnat0 or both (vm create -n's), none or host;
- * none given: lan0 when the box has it, else VMNAT_BR (ct_create).
+ * create's arguments: <name> <image> <size>, then -n net, -a lan0's
+ * address, -P pkgs, -p, in any order.  -n lan0, vmnat0 or both (vm
+ * create -n's), none or host; none given: lan0 when -a is and the box has
+ * it, else VMNAT_BR (ct_create).  -a's one word: "<addr>/<bits> via
+ * <gw> [dns <addr>]" (ct_lan_parse).
  */
 static int
 ct_create_args(int argc, char **argv)
 {
+	struct ct_lan	 l;
 	char		*av[CT_ARGS_MAX + 8], *pkgs = NULL;
-	const char	*net = NULL;
+	const char	*net = NULL, *lan = NULL, *why;
 	enum ct_net	 cn = CT_NET_BRIDGE;
 	int		 i, ask = 0, nics = 0, rc;
 
@@ -771,6 +810,8 @@ ct_create_args(int argc, char **argv)
 			ask = 1;
 		else if (strcmp(argv[i], "-n") == 0 && i + 1 < argc)
 			net = argv[++i];
+		else if (strcmp(argv[i], "-a") == 0 && i + 1 < argc)
+			lan = argv[++i];
 		else if (strcmp(argv[i], "-P") == 0 && i + 1 < argc)
 			pkgs = argv[++i];
 		else
@@ -789,12 +830,17 @@ ct_create_args(int argc, char **argv)
 		warnx("-n %s: lan0, " VMNAT_BR ", both, none or host", net);
 		return (2);
 	}
+	if (lan != NULL && (why = ct_lan_parse(lan, &l)) != NULL) {
+		warnx("-a %s: %s", lan, why);
+		return (2);
+	}
 	if (pkgs != NULL && pkg_args(pkgs, av, sizeof(av) / sizeof(av[0])) <
 	    0)
 		return (2);
 	if (vm_root("ct") != 0 || (pkgs != NULL && vm_need(ct_need) != 0))
 		return (1);
-	if ((rc = ct_create(argv[0], argv[1], argv[2], cn, nics, ask)) != 0 ||
+	if ((rc = ct_create(argv[0], argv[1], argv[2], cn, nics,
+	    lan != NULL ? &l : NULL, ask)) != 0 ||
 	    pkgs == NULL)
 		return (rc);
 	return (ct_packages(argv[0], av));

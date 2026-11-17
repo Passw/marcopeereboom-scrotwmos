@@ -22,6 +22,7 @@
 #include <sys/socket.h>
 
 #include <net/if.h>
+#include <net/route.h>
 #include <netinet/in.h>
 
 #include <linux/if_tun.h>
@@ -149,6 +150,31 @@ net_if_addr_up(int s, const char *name, uint32_t addr, uint32_t mask)
 	if (ioctl(s, SIOCSIFNETMASK, &ifr) == -1)
 		return (-1);
 	return (net_if_up(s, name));
+}
+
+int
+net_route_default(int s, const char *dev, uint32_t gw, int metric)
+{
+	struct rtentry		 rt;
+	struct sockaddr_in	*sin;
+	char			 d[IFNAMSIZ];
+
+	memset(&rt, 0, sizeof(rt));
+	sin = (struct sockaddr_in *)&rt.rt_dst;
+	sin->sin_family = AF_INET;
+	sin = (struct sockaddr_in *)&rt.rt_genmask;
+	sin->sin_family = AF_INET;
+	sin = (struct sockaddr_in *)&rt.rt_gateway;
+	sin->sin_family = AF_INET;
+	sin->sin_addr.s_addr = htonl(gw);
+	rt.rt_flags = RTF_UP | RTF_GATEWAY;
+	/* The kernel takes 1 off: 0 is its own. */
+	rt.rt_metric = (short)(metric + 1);
+	if (dev != NULL) {
+		(void)strlcpy(d, dev, sizeof(d));
+		rt.rt_dev = d;
+	}
+	return (ioctl(s, SIOCADDRT, &rt) != 0 && errno != EEXIST ? -1 : 0);
 }
 
 /*

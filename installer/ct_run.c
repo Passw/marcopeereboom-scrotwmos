@@ -32,8 +32,9 @@
  *		(and net, but for net: host); the root mounted, /proc, /sys,
  *		/dev with the console's pty, /run and the binds (their host
  *		paths opened here, in its own mount namespace), then
- *		pivot_root; with a net of its own, lo up and
- *		ping_group_range its groups.  It starts
+ *		pivot_root; with a net of its own, lo up,
+ *		ping_group_range its groups, and its NICs' addresses and
+ *		routes, the YAML's (eth_lay).  It starts
  *		init, reaps what is left to it, and at the stop stops init:
  *		a runsvdir's services each down by its runsv (runit's own
  *		stage 3), any other init TERM.  It ends when nothing is
@@ -47,11 +48,14 @@
  * Every process in the container, and every ct exec's, runs under
  * ct_filter's seccomp: no namespace, mount, module, key, BPF or clock
  * call, ENOSYS past the newest syscall it names.  Each exec drops
- * CAP_NET_ADMIN and CAP_NET_RAW from its bounding set: no raw or packet
- * socket, no link, route or filter change; ping goes by
- * ping_group_range, which a container on the host's network takes from
- * the host.  None runs with no_new_privs: a set-id program in the root
- * (su) raises ids within the range alone.
+ * CAP_NET_ADMIN and CAP_NET_RAW from its bounding set, every container's:
+ * no raw or packet socket, no link, address, route, qdisc or filter
+ * change, and so no tc, nftables, xfrm or link-type module the kernel
+ * would load for one; ping goes by ping_group_range, which a container
+ * on the host's network takes from the host.  pid 1 sets the NICs before
+ * init, the host's words, then drops both caps itself.  None runs with
+ * no_new_privs: a set-id program in the root (su) raises ids within the
+ * range alone.
  */
 
 #include "installer/ct.h"
@@ -163,10 +167,9 @@ static const struct seccomp_mask	ct_masked[] = {
 static const int	ct_clone3[] = { SYS_clone3 };
 
 /*
- * A container with NICs keeps CAP_NET_ADMIN in its net namespace
- * (caps_drop): its dhcpcd's links, addresses and routes, by
- * NETLINK_ROUTE.  Not nftables' netlink nor xfrm's, which it never needs,
- * each a large body of the kernel's: a socket of either refused.
+ * No container keeps CAP_NET_ADMIN (caps_drop), so the kernel refuses
+ * nftables' and xfrm's netlink writes already: a socket of either refused
+ * too, each a large body of the kernel's, should a cap ever stay.
  */
 static const struct seccomp_rule	ct_nl_denied[] = {
 	{ SYS_socket, 0, AF_NETLINK, 2, NETLINK_NETFILTER },
@@ -174,12 +177,24 @@ static const struct seccomp_rule	ct_nl_denied[] = {
 };
 
 /*
+ * Two families any user namespace opens, no cap asked, that no tool of
+ * a container's needs: AF_ALG, the kernel's crypto by socket, a large
+ * parser of its own; AF_VSOCK, whose CID space is the host's, shared
+ * with every VM.  Each socket refused.
+ */
+static const struct seccomp_rule	ct_af_denied[] = {
+	{ SYS_socket, 0, AF_ALG, 0, 0 },
+	{ SYS_socket, 0, AF_VSOCK, 0, 0 },
+};
+
+/*
  * The old tables' writes, by setsockopt on any socket with
  * CAP_NET_ADMIN, each its own parser of the kernel's: iptables' and
  * ip6tables' replace and counters (64, 65), arptables' (96, 97) and
  * ebtables' (128, 129), all at IPPROTO_IP but ip6tables' at
- * IPPROTO_IPV6.  dhcpcd writes none.  A deny compares the low word, as
- * the kernel reads the int (seccomp.c's arg_words).
+ * IPPROTO_IPV6, each CAP_NET_ADMIN's, which no container keeps.  A deny
+ * compares the low word, as the kernel reads the int (seccomp.c's
+ * arg_words).
  */
 #define CT_XT_REPLACE	64	/* IPT_SO_SET_REPLACE, IP6T_'s */
 #define CT_ARPT_REPLACE	96	/* ARPT_SO_SET_REPLACE */
@@ -197,18 +212,20 @@ static const struct seccomp_rule	ct_xt_denied[] = {
 
 #define NELEM(a)	((int)(sizeof(a) / sizeof((a)[0])))
 
-/* ct_filter on this process, c's container's.  0, or -1 said. */
+/* ct_filter on this process, a container's.  0, or -1 said. */
 static int
-ct_filter(const struct ct_conf *c)
+ct_filter(void)
 {
 	if (seccomp_install_deny(ct_clone3, NELEM(ct_clone3),
 	    SECCOMP_RET_ERRNO | ENOSYS) != 0 ||
 	    seccomp_install_past(CT_SYS_LAST, SECCOMP_RET_ERRNO | ENOSYS) !=
 	    0 ||
-	    (c->net == CT_NET_BRIDGE && (seccomp_install_deny_rules(
-	    ct_nl_denied, NELEM(ct_nl_denied), SECCOMP_RET_ERRNO |
-	    EPROTONOSUPPORT) != 0 || seccomp_install_deny_rules(ct_xt_denied,
-	    NELEM(ct_xt_denied), SECCOMP_RET_ERRNO | EPERM) != 0)) ||
+	    seccomp_install_deny_rules(ct_nl_denied, NELEM(ct_nl_denied),
+	    SECCOMP_RET_ERRNO | EPROTONOSUPPORT) != 0 ||
+	    seccomp_install_deny_rules(ct_af_denied, NELEM(ct_af_denied),
+	    SECCOMP_RET_ERRNO | EAFNOSUPPORT) != 0 ||
+	    seccomp_install_deny_rules(ct_xt_denied, NELEM(ct_xt_denied),
+	    SECCOMP_RET_ERRNO | EPERM) != 0 ||
 	    seccomp_install_deny_masked(ct_denied, NELEM(ct_denied),
 	    ct_masked, NELEM(ct_masked), NULL, SECCOMP_RET_ERRNO | EPERM) !=
 	    0) {
@@ -714,7 +731,8 @@ runsv_down(char *const init[], pid_t pid)
 			continue;
 		(void)snprintf(p, sizeof(p), "%s/%s/supervise/control", dir,
 		    d->d_name);
-		if ((fd = open(p, O_WRONLY | O_NONBLOCK | O_CLOEXEC)) < 0)
+		if ((fd = open(p, O_WRONLY | O_NONBLOCK | O_NOFOLLOW |
+		    O_CLOEXEC)) < 0)
 			continue;
 		(void)write(fd, "dx", 2);
 		(void)close(fd);
@@ -873,17 +891,15 @@ ct_env(struct ct_env *e, const char *term)
 }
 
 /*
- * Out of every program's bounding set, before its exec: CAP_NET_ADMIN
- * (the namespace's links, routes and filter) and CAP_NET_RAW (raw and
- * packet sockets).  ping goes by ping_group_range instead (net_lay).
- * Kept by a container with NICs on bridges: its dhcpcd and its root set
- * them, in its own namespace alone.  0, or -1 said.
+ * Out of every program's bounding set, before its exec, every
+ * container's: CAP_NET_ADMIN (the namespace's links, addresses, routes,
+ * qdiscs and filter) and CAP_NET_RAW (raw and packet sockets).  ping goes
+ * by ping_group_range instead (net_lay); pid 1 set the NICs before
+ * (eth_lay).  0, or -1 said.
  */
 static int
-caps_drop(const struct ct_conf *c)
+caps_drop(void)
 {
-	if (c->net == CT_NET_BRIDGE)
-		return (0);
 	if (prctl(PR_CAPBSET_DROP, CAP_NET_ADMIN, 0, 0, 0) != 0 ||
 	    prctl(PR_CAPBSET_DROP, CAP_NET_RAW, 0, 0, 0) != 0) {
 		warn("PR_CAPBSET_DROP");
@@ -893,12 +909,103 @@ caps_drop(const struct ct_conf *c)
 }
 
 /*
- * A container's own net namespace (all but net: host), pid 1's while it
- * holds CAP_NET_ADMIN: lo up, and ICMP echo sockets open to all its
- * groups, so ping needs no CAP_NET_RAW.  0, or -1 said.
+ * pid 1's own CAP_NET_ADMIN and CAP_NET_RAW gone, after it set the NICs
+ * (net_lay): out of its effective, permitted, inheritable and ambient
+ * sets and its bounding set, so no process of the container's that
+ * reaches pid 1 finds them.  0, or -1 said.
  */
 static int
-net_lay(void)
+caps_net_off(void)
+{
+	struct __user_cap_header_struct	h = {
+	    _LINUX_CAPABILITY_VERSION_3, 0 };
+	struct __user_cap_data_struct	d[2];
+	const uint32_t			net = (1U << CAP_NET_ADMIN) |
+	    (1U << CAP_NET_RAW);
+
+	if (syscall(SYS_capget, &h, d) != 0) {
+		warn("capget");
+		return (-1);
+	}
+	d[0].effective &= ~net;
+	d[0].permitted &= ~net;
+	d[0].inheritable &= ~net;
+	if (syscall(SYS_capset, &h, d) != 0 ||
+	    prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_LOWER, CAP_NET_ADMIN, 0, 0) !=
+	    0 || prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_LOWER, CAP_NET_RAW, 0,
+	    0) != 0) {
+		warn("capset");
+		return (-1);
+	}
+	return (caps_drop());
+}
+
+/*
+ * NIC i (eth<i>, the mover's name) its address, addr/bits, and a
+ * default route via gw at metric, over the AF_INET socket s; IPv6 as
+ * v6: on with the router's advertisements taken (lan0's: its link's,
+ * mDNS and HomeKit), or off (VMNAT_BR's: IPv4 alone, as its pins).  0,
+ * or -1 said.
+ */
+static int
+eth_lay(int s, int i, uint32_t addr, int bits, uint32_t gw, int metric,
+    int v6)
+{
+	char	eth[IFNAMSIZ];
+	int	no6;
+
+	(void)snprintf(eth, sizeof(eth), "eth%d", i);
+	/* A missing leaf is no failure on a kernel with no IPv6 alone. */
+	if ((no6 = net_ip6()) == -1)
+		return (-1);
+	no6 = !no6;
+	if (net_if_sysctl("ipv6", eth, "disable_ipv6", v6 ? "0\n" : "1\n",
+	    no6) != 0 || (v6 && (net_if_sysctl("ipv6", eth, "accept_ra",
+	    "1\n", no6) != 0 || net_if_sysctl("ipv6", eth, "autoconf", "1\n",
+	    no6) != 0)) || net_if_addr_up(s, eth, addr, ~0U << (32 - bits)) !=
+	    0 ||
+	    net_route_default(s, eth, gw, metric) != 0) {
+		warn("%s", eth);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * The NICs, the YAML's words (eth_lay): lan0's eth0 its address and the
+ * default route; VMNAT_BR's its address and a route via its gateway,
+ * after lan0's (CT_NAT_METRIC), as a VM's seed has it.  0, or -1.
+ */
+#define CT_NAT_METRIC	2000
+static int
+nics_addr(const struct ct_conf *c)
+{
+	size_t	i;
+	int	s, rc = 0;
+
+	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) < 0) {
+		warn("socket");
+		return (-1);
+	}
+	for (i = 0; rc == 0 && i < c->nnic; i++)
+		if (strcmp(c->nic[i].br, "lan0") == 0)
+			rc = eth_lay(s, (int)i, c->lan.addr, c->lan.bits,
+			    c->lan.gw, 0, 1);
+		else
+			rc = eth_lay(s, (int)i, c->nat, VMNAT_BITS, VMNAT_GW,
+			    CT_NAT_METRIC, 0);
+	(void)close(s);
+	return (rc);
+}
+
+/*
+ * A container's own net namespace (all but net: host), pid 1's while it
+ * holds CAP_NET_ADMIN, before init, which never does: lo up, ICMP echo
+ * sockets open to all its groups, so ping needs no CAP_NET_RAW, and its
+ * NICs (nics_addr).  0, or -1 said.
+ */
+static int
+net_lay(const struct ct_conf *c)
 {
 	struct ifreq	ifr;
 	int		s, rc = -1;
@@ -921,14 +1028,14 @@ net_lay(void)
 	(void)close(s);
 	if (rc == 0)
 		rc = put("/proc/sys/net/ipv4/ping_group_range", CT_PING_GROUPS);
-	return (rc);
+	return (rc == 0 && c->net == CT_NET_BRIDGE ? nics_addr(c) : rc);
 }
 
 /*
  * pid 1 made the container's root: its ids, its cgroup namespace rooted
  * at <name>/ct, where the clone put it, its hostname, its mounts and
- * console (f->master, f->slave), its net (none: lo, ping), the filter
- * on.  0, or -1 said.
+ * console (f->master, f->slave), its net (net_lay), its own network
+ * caps gone (caps_net_off), the filter on.  0, or -1 said.
  */
 /*
  * This process the container's root, in its user namespace, and not
@@ -967,10 +1074,11 @@ pid1_lay(const struct ct_run *r, struct pid1_fds *f)
 		return (-1);
 	}
 	if (root_lay(r, &f->master, &f->slave) != 0 ||
-	    (r->conf->net != CT_NET_HOST && net_lay() != 0))
+	    (r->conf->net != CT_NET_HOST && net_lay(r->conf) != 0) ||
+	    caps_net_off() != 0)
 		return (-1);
 	return ((r->conf->net == CT_NET_HOST && ct_scope() != 0) ||
-	    ct_filter(r->conf) != 0 ? -1 : 0);
+	    ct_filter() != 0 ? -1 : 0);
 }
 
 /*
@@ -1013,7 +1121,7 @@ init_exec(const struct ct_run *r, const struct pid1_fds *f)
 	for (i = 0; r->conf->init[i] != NULL; i++)
 		av[k++] = r->conf->init[i];
 	av[k] = NULL;
-	if (caps_drop(r->conf) == 0)
+	if (caps_drop() == 0)
 		execve(av[0], av, ct_env(&e, NULL));
 	saved = errno;
 	(void)dup2(lfd, STDERR_FILENO);
@@ -1573,10 +1681,11 @@ mover_become(uid_t uid, gid_t gid)
 /*
  * The mover: forked by the run's root part, the ct user's with two caps
  * (mover_become), its one task the peers into pid 1's net namespace
- * (owned by the container's user namespace, so its root sets them),
- * named eth<i>.  pid 1's pid from req, its byte on ack once they are
- * there; an end of req, the run gone before pid 1, or a pid not the
- * run's pid 1 (ct_pid1_is): none moved, no byte.  It dies with the run.
+ * (owned by the container's user namespace), named eth<i>; pid 1 sets
+ * their addresses and routes before init (net_lay).  pid 1's pid from
+ * req, its byte on ack once they are there; an end of req, the run gone
+ * before pid 1, or a pid not the run's pid 1 (ct_pid1_is): none moved,
+ * no byte.  It dies with the run.
  */
 static void __attribute__((noreturn))
 mover(const struct ct_run *r, int req, int ack, uid_t uid, gid_t gid)
@@ -1930,8 +2039,8 @@ exec_in(const struct ct_conf *c, char *const argv[], int slave,
 		warnx("%s: not found", argv[0]);
 		_exit(127);
 	}
-	if (caps_drop(c) != 0 || (c->net == CT_NET_HOST && ct_scope() != 0) ||
-	    ct_filter(c) != 0)
+	if (caps_drop() != 0 || (c->net == CT_NET_HOST && ct_scope() != 0) ||
+	    ct_filter() != 0)
 		_exit(126);
 	execve(p, argv, ct_env(&e, getenv("TERM")));
 	warn("%s", p);

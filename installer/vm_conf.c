@@ -45,6 +45,8 @@
 
 #include <yaml.h>
 
+#include <arpa/inet.h>
+
 #include <ctype.h>
 #include <errno.h>
 #include <stdarg.h>
@@ -827,8 +829,8 @@ vm_mac(const struct vm_argv *a, uint8_t mac[VM_MAC_LEN])
  * NICs, their macs); no qemu option.
  */
 static const char *const	ct_keys[] = {
-	"init", "memory", "cpus", "pids", "net", "mac", VMNAT_BR, "bind",
-	VM_FWD_KEY, NULL
+	"init", "memory", "cpus", "pids", "net", "mac", VMNAT_BR, "lan0",
+	"bind", VM_FWD_KEY, NULL
 };
 
 /* No key is ct's own past its keys: none reserved but by name. */
@@ -927,6 +929,15 @@ ct_path_ok(const char *p)
 	return (1);
 }
 
+/* p is dir or beneath it (p ct_path_ok's): 1, or 0. */
+static int
+ct_path_under(const char *p, const char *dir)
+{
+	size_t	n = strlen(dir);
+
+	return (strncmp(p, dir, n) == 0 && (p[n] == '\0' || p[n] == '/'));
+}
+
 /* host:path[:ro], each absolute, path a path in the root.  NULL, or why. */
 static const char *
 ct_bind_take(struct ct_conf *c, const char *v)
@@ -950,6 +961,12 @@ ct_bind_take(struct ct_conf *c, const char *v)
 		free(w);
 		return ("host:path or host:path:ro, each absolute, no . or ..");
 	}
+	/* The kernel's own trees in the root are pid 1's mounts alone. */
+	if (ct_path_under(path, "/proc") || ct_path_under(path, "/sys") ||
+	    ct_path_under(path, "/dev")) {
+		free(w);
+		return ("a path under /proc, /sys or /dev: the kernel's");
+	}
 	b = &c->bind[c->nbind];
 	if ((b->host = strdup(host)) == NULL ||
 	    (b->path = strdup(path)) == NULL) {
@@ -962,6 +979,92 @@ ct_bind_take(struct ct_conf *c, const char *v)
 	c->nbind++;
 	free(w);
 	return (NULL);
+}
+
+/*
+ * One dotted IPv4 unicast address, host order: none of 0/8 (this host),
+ * 127/8 (loopback), 224/4 (multicast) or 240/4 (reserved, broadcast).
+ * 0, or -1.
+ */
+static int
+ct_ip(const char *w, uint32_t *a)
+{
+	struct in_addr	in;
+	uint32_t	h;
+
+	if (inet_pton(AF_INET, w, &in) != 1)
+		return (-1);
+	h = ntohl(in.s_addr);
+	if ((h >> 24) == 0 || (h >> 24) == 127 || (h >> 28) >= 0xe)
+		return (-1);
+	*a = h;
+	return (0);
+}
+
+const char *
+ct_lan_parse(const char *v, struct ct_lan *l)
+{
+	static const char	why[] = "<addr>/<bits> via <gateway>, then "
+	    "dns <addr> if it names its resolver";
+	char			b[128], *w[6], *p, *last, *slash;
+	long long		bits;
+	size_t			n = 0;
+	uint32_t		mask;
+
+	memset(l, 0, sizeof(*l));
+	if (strcmp(v, "dhcp") == 0)
+		return ("dhcp: not built yet; <addr>/<bits> via <gateway>");
+	if (strlcpy(b, v, sizeof(b)) >= sizeof(b))
+		return (why);
+	for (p = strtok_r(b, " \t", &last); p != NULL && n < 6;
+	    p = strtok_r(NULL, " \t", &last))
+		w[n++] = p;
+	if ((n != 3 && n != 5) || strcmp(w[1], "via") != 0 ||
+	    (n == 5 && strcmp(w[3], "dns") != 0) ||
+	    (slash = strchr(w[0], '/')) == NULL)
+		return (why);
+	*slash++ = '\0';
+	if (ct_num(slash, 8, 30, &bits) != 0 || ct_ip(w[0], &l->addr) != 0 ||
+	    ct_ip(w[2], &l->gw) != 0 || (n == 5 && ct_ip(w[4], &l->dns) != 0)) {
+		memset(l, 0, sizeof(*l));
+		return (why);
+	}
+	l->bits = (int)bits;
+	mask = ~0U << (32 - l->bits);
+	/*
+	 * An address of its own and a gateway on its subnet, neither the
+	 * subnet's own address nor its broadcast, and not each other.
+	 */
+	if ((l->addr & ~mask) == 0 || (l->addr & ~mask) == ~mask ||
+	    (l->gw & ~mask) == 0 || (l->gw & ~mask) == ~mask ||
+	    (l->gw & mask) != (l->addr & mask) || l->gw == l->addr) {
+		memset(l, 0, sizeof(*l));
+		return ("an address of its subnet, the gateway on it");
+	}
+	/* The LAN's, never vmnat0's: that subnet is the NAT's. */
+	if ((l->addr & VMNAT_MASK) == VMNAT_NET ||
+	    (l->gw & VMNAT_MASK) == VMNAT_NET) {
+		memset(l, 0, sizeof(*l));
+		return ("an address of the LAN's, not " VMNAT_BR "'s subnet");
+	}
+	return (NULL);
+}
+
+void
+ct_lan_str(const struct ct_lan *l, char *b, size_t n)
+{
+	struct in_addr	a, g, d;
+	char		as[INET_ADDRSTRLEN], gs[INET_ADDRSTRLEN];
+	char		ds[INET_ADDRSTRLEN];
+
+	a.s_addr = htonl(l->addr);
+	g.s_addr = htonl(l->gw);
+	d.s_addr = htonl(l->dns);
+	(void)inet_ntop(AF_INET, &a, as, sizeof(as));
+	(void)inet_ntop(AF_INET, &g, gs, sizeof(gs));
+	(void)inet_ntop(AF_INET, &d, ds, sizeof(ds));
+	(void)snprintf(b, n, "%s/%d via %s%s%s", as, l->bits, gs,
+	    l->dns != 0 ? " dns " : "", l->dns != 0 ? ds : "");
 }
 
 /*
@@ -1064,6 +1167,9 @@ ct_take(void *arg, const char *key, const char *v, size_t n, int item)
 		return (c->nat != 0 ? "one value" : !vm_nat_addr_of(v,
 		    strlen(v), &c->nat) ? "an address of its subnet a guest "
 		    "may have" : NULL);
+	if (strcmp(key, "lan0") == 0)
+		return (c->lan.addr != 0 ? "one value" :
+		    ct_lan_parse(v, &c->lan));
 	return (ct_net_take(t, v, item));
 }
 
@@ -1076,17 +1182,23 @@ ct_nics_ok(struct ct_take *t)
 {
 	struct ct_conf	*c = t->c;
 	size_t		 i;
-	int		 nat = 0;
+	int		 nat = 0, lan = 0;
 
 	if (c->nmac != c->nnic)
 		return ("mac: one each NIC on a bridge, in net's order");
 	for (i = 0; i < c->nnic; i++) {
 		memcpy(c->nic[i].mac, t->mac[i], VM_MAC_LEN);
 		nat |= strcmp(c->nic[i].br, VMNAT_BR) == 0;
+		lan |= strcmp(c->nic[i].br, "lan0") == 0;
 	}
 	if (nat != (c->nat != 0))
 		return (nat ? VMNAT_BR ": its address, with a NIC there" :
 		    VMNAT_BR ": an address, no NIC there");
+	if (lan != (c->lan.addr != 0))
+		return (lan ? "lan0: its address, with a NIC there: the host "
+		    "sets it now; add lan0: <addr>/<bits> via <gateway> "
+		    "[dns <addr>] to the YAML" : "lan0: an address, no NIC "
+		    "there");
 	return (NULL);
 }
 

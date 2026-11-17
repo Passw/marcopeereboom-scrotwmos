@@ -47,7 +47,6 @@
 
 #include <arpa/inet.h>
 #include <net/if_arp.h>
-#include <net/route.h>
 #include <netinet/in.h>
 
 #include <linux/filter.h>
@@ -1565,10 +1564,7 @@ static int
 lease_apply(struct net_dhcp *nd, const struct net_dhcp_lease *l)
 {
 	struct ifreq		 ifr;
-	struct rtentry		 rt;
-	struct sockaddr_in	*sin;
-	char			 dev[IFNAMSIZ], a[INET_ADDRSTRLEN];
-	char			 r[INET_ADDRSTRLEN];
+	char			 a[INET_ADDRSTRLEN], r[INET_ADDRSTRLEN];
 	int			 s, rc = -1;
 
 	/* A new address, mask or router: start from a bare NIC. */
@@ -1587,23 +1583,9 @@ lease_apply(struct net_dhcp *nd, const struct net_dhcp_lease *l)
 	net_ifr_addr(&ifr, nd->ifname, ntohl(l->mask));
 	if (ioctl(s, SIOCSIFNETMASK, &ifr) != 0)
 		goto out;
-	if (l->router != 0) {
-		memset(&rt, 0, sizeof(rt));
-		sin = (struct sockaddr_in *)&rt.rt_dst;
-		sin->sin_family = AF_INET;
-		sin = (struct sockaddr_in *)&rt.rt_genmask;
-		sin->sin_family = AF_INET;
-		sin = (struct sockaddr_in *)&rt.rt_gateway;
-		sin->sin_family = AF_INET;
-		sin->sin_addr.s_addr = l->router;
-		rt.rt_flags = RTF_UP | RTF_GATEWAY;
-		/* The kernel takes 1 off: 0 is its own, as before. */
-		rt.rt_metric = (short)(nd->metric + 1);
-		(void)strlcpy(dev, nd->ifname, sizeof(dev));
-		rt.rt_dev = dev;
-		if (ioctl(s, SIOCADDRT, &rt) != 0 && errno != EEXIST)
-			goto out;
-	}
+	if (l->router != 0 && net_route_default(s, nd->ifname,
+	    ntohl(l->router), nd->metric) != 0)
+		goto out;
 	nd->lease = *l;
 	(void)resolv_write(nd->resolv, l);
 	rc = 0;

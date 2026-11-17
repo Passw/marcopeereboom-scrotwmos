@@ -196,21 +196,26 @@ t_conf(void)
 	    why);
 	if (rc == 0)
 		ct_conf_free(&c);
-	rc = conf("net: lan0\nmac: 52:54:00:1a:2b:3c\n", &c, why,
-	    sizeof(why));
+	rc = conf("net: lan0\nmac: 52:54:00:1a:2b:3c\n"
+	    "lan0: 192.168.1.50/24 via 192.168.1.1\n", &c, why, sizeof(why));
 	tally_check(rc == 0 && c.net == CT_NET_BRIDGE && c.nnic == 1 &&
 	    strcmp(c.nic[0].br, "lan0") == 0 && c.nic[0].mac[3] == 0x1a &&
-	    c.nic[0].mac[5] == 0x3c && c.nat == 0,
-	    "conf: net lan0, its mac (%s)", why);
+	    c.nic[0].mac[5] == 0x3c && c.nat == 0 &&
+	    c.lan.addr == 0xC0A80132 && c.lan.bits == 24 &&
+	    c.lan.gw == 0xC0A80101 && c.lan.dns == 0,
+	    "conf: net lan0, its mac, its address and gateway (%s)", why);
 	if (rc == 0)
 		ct_conf_free(&c);
 	rc = conf("vmnat0: 10.83.87.7\nmac:\n  - 52:54:00:00:00:01\n"
-	    "  - 52:54:00:00:00:02\nnet: [lan0, vmnat0]\n", &c, why,
+	    "  - 52:54:00:00:00:02\nnet: [lan0, vmnat0]\n"
+	    "lan0: 10.0.0.9/8 via 10.0.0.1 dns 10.0.0.53\n", &c, why,
 	    sizeof(why));
 	tally_check(rc == 0 && c.net == CT_NET_BRIDGE && c.nnic == 2 &&
 	    strcmp(c.nic[0].br, "lan0") == 0 &&
 	    strcmp(c.nic[1].br, VMNAT_BR) == 0 && c.nic[0].mac[5] == 1 &&
-	    c.nic[1].mac[5] == 2 && c.nat == (VMNAT_NET | 7),
+	    c.nic[1].mac[5] == 2 && c.nat == (VMNAT_NET | 7) &&
+	    c.lan.addr == 0x0A000009 && c.lan.bits == 8 &&
+	    c.lan.dns == 0x0A000035,
 	    "conf: both, each its mac in net's order, vmnat0's address, any "
 	    "key order (%s)", why);
 	if (rc == 0)
@@ -254,6 +259,48 @@ t_conf(void)
 	    "its address, with a NIC there", "vmnat0, no address");
 	refused("net: lan0\nmac: 52:54:00:00:00:01\nvmnat0: 10.83.87.5\n",
 	    "t.yaml: vmnat0: an address, no NIC there", "an address, no NIC");
+	refused("net: lan0\nmac: 52:54:00:00:00:01\n", "t.yaml: lan0: its "
+	    "address, with a NIC there: the host sets it now; add lan0:",
+	    "an old lan0 YAML, no address: how to fix it said");
+	refused("lan0: 224.0.0.5/24 via 224.0.0.1\n", "t.yaml:1: lan0: "
+	    "<addr>/<bits>", "a multicast address");
+	refused("lan0: 127.0.0.5/8 via 127.0.0.1\n", "t.yaml:1: lan0: "
+	    "<addr>/<bits>", "a loopback address");
+	refused("lan0: 192.168.1.5/24 via 192.168.1.255\n", "t.yaml:1: "
+	    "lan0: an address of its subnet, the gateway on it",
+	    "the broadcast as the gateway");
+	refused("lan0: 192.168.1.5/24 via 192.168.1.0\n", "t.yaml:1: "
+	    "lan0: an address of its subnet, the gateway on it",
+	    "the network as the gateway");
+	refused("lan0: 10.83.87.50/24 via 10.83.87.1\n", "t.yaml:1: lan0: "
+	    "an address of the LAN's, not vmnat0's subnet",
+	    "vmnat0's subnet");
+	refused("bind: /srv:/proc/x\n", "t.yaml:1: bind: a path under "
+	    "/proc, /sys or /dev", "a bind under /proc");
+	refused("bind: /srv:/sys\n", "t.yaml:1: bind: a path under /proc, "
+	    "/sys or /dev", "a bind on /sys");
+	refused("bind: /srv:/dev/kvm\n", "t.yaml:1: bind: a path under "
+	    "/proc, /sys or /dev", "a bind under /dev");
+	refused("net: vmnat0\nmac: 52:54:00:00:00:01\nvmnat0: 10.83.87.2\n"
+	    "lan0: 192.168.1.5/24 via 192.168.1.1\n", "t.yaml: lan0: an "
+	    "address, no NIC there", "a lan0 address, no NIC");
+	refused("lan0: dhcp\n", "t.yaml:1: lan0: dhcp: not built yet",
+	    "lan0 dhcp");
+	refused("lan0: 192.168.1.5/24\n", "t.yaml:1: lan0: <addr>/<bits> "
+	    "via <gateway>", "lan0 with no gateway");
+	refused("lan0: 192.168.1.5 via 192.168.1.1\n", "t.yaml:1: lan0: "
+	    "<addr>/<bits>", "lan0 with no bits");
+	refused("lan0: 192.168.1.5/33 via 192.168.1.1\n", "t.yaml:1: lan0: "
+	    "<addr>/<bits>", "33 bits");
+	refused("lan0: 192.168.1.5/24 via 192.168.2.1\n", "t.yaml:1: lan0: "
+	    "an address of its subnet, the gateway on it", "a gateway off its "
+	    "subnet");
+	refused("lan0: 192.168.1.0/24 via 192.168.1.1\n", "t.yaml:1: lan0: "
+	    "an address of its subnet", "the subnet's own address");
+	refused("lan0: 192.168.1.5/24 via 192.168.1.1 dns\n", "t.yaml:1: "
+	    "lan0: <addr>/<bits>", "dns with no address");
+	refused("lan0: 192.168.1.5/24 via 192.168.1.1 dns x y\n", "t.yaml:1: "
+	    "lan0: <addr>/<bits>", "words past dns's");
 	refused("net: vmnat0\nmac: 52:54:00:00:00:01\nvmnat0: 10.83.87.200"
 	    "\n", "t.yaml:3: vmnat0: an address of its subnet",
 	    "an address past the pool");
@@ -851,6 +898,10 @@ t_create_args(void)
 		{ "create web void-1 small -n wat", "-n wat: lan0, vmnat0, "
 		    "both, none or host", 2 },
 		{ "create web void-1 small -P a,,b", "-P a,,b: not a list", 2 },
+		{ "create web void-1 small -n lan0 -a dhcp", "-a dhcp: dhcp: "
+		    "not built yet", 2 },
+		{ "create web void-1 small -a '10.0.0.5/8 via 10.0.0.1 x'",
+		    "<addr>/<bits> via <gateway>", 2 },
 		{ "create ../w void-1 small", "../w void-1 small: a name", 2 },
 		{ "clone web ../x", "web ../x: not containers' names", 2 },
 		{ "image frob", "usage:", 2 },
@@ -883,7 +934,7 @@ main(int argc, char **argv)
 
 	if (argc == 3 && strcmp(argv[1], "shift") == 0)
 		return (shift_inner(argv[2]));
-	tally_plan(97);
+	tally_plan(117);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());

@@ -227,6 +227,12 @@ size_t	net_if_cands(struct net_if_cand **out, int max, int up_after);
 /* IPv6 off on a link, then up: an uplink, dom0's or the net VM's.  0, -1. */
 int	net_if_up_nov6(const char *name);
 int	net_if_addr_up(int s, const char *name, uint32_t addr, uint32_t mask);
+/*
+ * A default route via gw (host order), over the AF_INET socket s, out
+ * dev (NULL: the kernel's pick), at metric (0: the kernel's own).  One
+ * there already is no failure.  0, or -1.
+ */
+int	net_route_default(int s, const char *dev, uint32_t gw, int metric);
 
 /*
  * The net VM's side of a port: net_port_policy before any port -- forwarding
