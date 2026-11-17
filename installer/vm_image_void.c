@@ -112,8 +112,8 @@ static const char *const	img_services[] = { "dhcpcd", "sshd",
 
 /*
  * A container's (swmtool ct image build void): no kernel, no boot
- * loader, no console getty; dhcpcd for its NIC on lan0 (ct's later net),
- * not on at create.  sshd alone on.
+ * loader, no console getty; dhcpcd for its NICs, on at create when it
+ * has one (ct_image.c).  sshd alone on.
  */
 static const char *const	ct_pkgs[] = { "base-minimal", "openssh",
     "dhcpcd", "opendoas", "xbps", NULL };
@@ -596,8 +596,9 @@ img_scan(int rootfd, const char *rel, const char *pre, char *kver,
 
 /*
  * The root's userland, a VM's and a container's: the seed's script as
- * rc.local, sshd and doas, services on, each runsvdir entry starting
- * getty off; no host keys, no machine-id, root locked.  0, or -1 said.
+ * rc.local, dhcpcd's conf for the seed's vmnat0 NIC, sshd and doas,
+ * services on, each runsvdir entry starting getty off; no host keys, no
+ * machine-id, root locked.  0, or -1 said.
  */
 static int
 img_userland(const struct img *im, int fd, const char *const services[],
@@ -610,6 +611,7 @@ img_userland(const struct img *im, int fd, const char *const services[],
 
 	if (img_file(fd, "etc/hostname", "void\n", 0644) != 0 ||
 	    img_file(fd, "etc/rc.local", img_seed, 0755) != 0 ||
+	    img_file(fd, "etc/sv/dhcpcd/conf", img_dhcpcd_conf, 0644) != 0 ||
 	    img_file(fd, "etc/ssh/sshd_config.d/10-swm-vm.conf", img_sshd,
 	    0644) != 0 ||
 	    img_file(fd, "etc/doas.conf", img_doas, 0400) != 0)
@@ -667,7 +669,6 @@ img_configure(struct img *im)
 	if (img_file(fd, "etc/fstab", buf, 0644) != 0 ||
 	    img_file(fd, "etc/sv/swmseed/run", img_grow, 0755) != 0 ||
 	    img_file(fd, "etc/dhcpcd.exit-hook", img_dhcpcd_hook, 0644) != 0 ||
-	    img_file(fd, "etc/sv/dhcpcd/conf", img_dhcpcd_conf, 0644) != 0 ||
 	    img_userland(im, fd, img_services, "agetty-tty") != 0)
 		goto out;
 	rc = 0;

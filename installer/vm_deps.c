@@ -431,3 +431,43 @@ vm_keep_arg(int *argc, char ***argv)
 	(*argc)--;
 	return (1);
 }
+
+/* The value of text's line that starts with key, into b (n bytes): 0, -1. */
+static int
+words_of(const char *text, const char *key, char *b, size_t n)
+{
+	const char	*l;
+	size_t		 k = strlen(key), len;
+
+	for (l = text; *l != '\0'; l += len + (l[len] == '\n')) {
+		len = strcspn(l, "\n");
+		if (len >= k && strncmp(l, key, k) == 0) {
+			if (len - k >= n)
+				return (-1);
+			memcpy(b, l + k, len - k);
+			b[len - k] = '\0';
+			return (0);
+		}
+	}
+	return (-1);
+}
+
+int
+ct_pid1_words(const char *name, const char *cg, const char *st, uid_t uid,
+    pid_t ppid)
+{
+	unsigned long	r, e;
+	char		b[256], want[256];
+
+	(void)snprintf(want, sizeof(want), "/" CT_CGROUP_NAME "/%s/ct", name);
+	if (words_of(cg, "0::", b, sizeof(b)) != 0 || strcmp(b, want) != 0)
+		return (0);
+	if (words_of(st, "Uid:", b, sizeof(b)) != 0 ||
+	    sscanf(b, "%lu %lu", &r, &e) != 2 || r != (unsigned long)uid ||
+	    e != (unsigned long)uid)
+		return (0);
+	if (ppid == 0)
+		return (1);
+	return (words_of(st, "PPid:", b, sizeof(b)) == 0 &&
+	    strtol(b, NULL, 10) == (long)ppid);
+}

@@ -807,9 +807,12 @@ vm_mac(const struct vm_argv *a, uint8_t mac[VM_MAC_LEN])
 	return (0);
 }
 
-/* ct's keys: one value each, but init's and bind's; no qemu option. */
+/*
+ * ct's keys: one value each, but init's, bind's and a bridged net's (its
+ * NICs, their macs); no qemu option.
+ */
 static const char *const	ct_keys[] = {
-	"init", "memory", "cpus", "pids", "net", "bind", NULL
+	"init", "memory", "cpus", "pids", "net", "mac", VMNAT_BR, "bind", NULL
 };
 
 /* No key is ct's own past its keys: none reserved but by name. */
@@ -945,11 +948,43 @@ ct_bind_take(struct ct_conf *c, const char *v)
 	return (NULL);
 }
 
-/* ct_take's: the config, and net seen (its one value). */
+/*
+ * ct_take's: the config; net's values seen, a scalar's (one) or a
+ * list's; the macs, in their order, matched to the NICs at the end.
+ */
 struct ct_take {
 	struct ct_conf	*c;
 	int		 net;
+	int		 net_scalar;
+	uint8_t		 mac[CT_NICS_MAX][VM_MAC_LEN];
 };
+
+/* net's value v (item: a list's): none, host, or a bridge's NIC. */
+static const char *
+ct_net_take(struct ct_take *t, const char *v, int item)
+{
+	struct ct_conf	*c = t->c;
+
+	if (t->net_scalar || (t->net > 0 && !item))
+		return ("one value, or a list of lan0 and " VMNAT_BR);
+	t->net++;
+	t->net_scalar = !item;
+	if (strcmp(v, "none") == 0 || strcmp(v, "host") == 0) {
+		if (item)
+			return ("none and host: not in a list");
+		c->net = strcmp(v, "none") == 0 ? CT_NET_NONE : CT_NET_HOST;
+		return (NULL);
+	}
+	if (strcmp(v, "lan0") != 0 && strcmp(v, VMNAT_BR) != 0)
+		return ("none, host, lan0 or " VMNAT_BR);
+	/* lan0's first: eth0, as a VM's n0. */
+	if (c->nnic == CT_NICS_MAX || (c->nnic == 1 &&
+	    (strcmp(c->nic[0].br, "lan0") != 0 || strcmp(v, VMNAT_BR) != 0)))
+		return ("lan0, then " VMNAT_BR ", each once");
+	c->net = CT_NET_BRIDGE;
+	(void)strlcpy(c->nic[c->nnic++].br, v, sizeof(c->nic[0].br));
+	return (NULL);
+}
 
 static const char *
 ct_take(void *arg, const char *key, const char *v, size_t n, int item)
@@ -957,6 +992,7 @@ ct_take(void *arg, const char *key, const char *v, size_t n, int item)
 	struct ct_take	*t = arg;
 	struct ct_conf	*c = t->c;
 	long long	 x;
+	uint8_t		*m;
 	size_t		 i;
 
 	(void)n;
@@ -986,17 +1022,46 @@ ct_take(void *arg, const char *key, const char *v, size_t n, int item)
 		c->pids = x;
 		return (NULL);
 	}
-	/* net */
-	if (t->net++)
-		return ("one value");
-	if (strcmp(v, "none") == 0)
-		c->net = CT_NET_NONE;
-	else if (strcmp(v, "host") == 0)
-		c->net = CT_NET_HOST;
-	else if (strcmp(v, "lan0") == 0 || strcmp(v, "vmnat0") == 0)
-		return ("lan0 and vmnat0: not yet a container's");
-	else
-		return ("none or host");
+	/*
+	 * The pool's MACs alone, 52:54:00 and three bytes: those three name
+	 * the NIC's veths (ct_run.c), unique as the pool's MACs are.
+	 */
+	if (strcmp(key, "mac") == 0) {
+		if (c->nmac == CT_NICS_MAX)
+			return ("a mac each NIC");
+		m = t->mac[c->nmac++];
+		return (strlen(v) != VM_MAC_STR - 1 ||
+		    vm_mac_parse(v, m) != 0 || m[0] != 0x52 || m[1] != 0x54 ||
+		    m[2] != 0 ?
+		    "a MAC of the pool's, 52:54:00:xx:xx:xx" : NULL);
+	}
+	if (strcmp(key, VMNAT_BR) == 0)
+		return (c->nat != 0 ? "one value" : !vm_nat_addr_of(v,
+		    strlen(v), &c->nat) ? "an address of its subnet a guest "
+		    "may have" : NULL);
+	return (ct_net_take(t, v, item));
+}
+
+/*
+ * The NICs' macs and VMNAT_BR's address, matched: a mac each NIC, the
+ * address with a NIC there, none with none.  NULL, or why.
+ */
+static const char *
+ct_nics_ok(struct ct_take *t)
+{
+	struct ct_conf	*c = t->c;
+	size_t		 i;
+	int		 nat = 0;
+
+	if (c->nmac != c->nnic)
+		return ("mac: one each NIC on a bridge, in net's order");
+	for (i = 0; i < c->nnic; i++) {
+		memcpy(c->nic[i].mac, t->mac[i], VM_MAC_LEN);
+		nat |= strcmp(c->nic[i].br, VMNAT_BR) == 0;
+	}
+	if (nat != (c->nat != 0))
+		return (nat ? VMNAT_BR ": its address, with a NIC there" :
+		    VMNAT_BR ": an address, no NIC there");
 	return (NULL);
 }
 
@@ -1036,13 +1101,21 @@ ct_conf_parse(const char *file, const void *buf, size_t len,
 {
 	static const char *const	 def[] = { CT_INIT, "-P", CT_SVDIR,
 	    NULL };
-	struct ct_take			 t = { c, 0 };
+	struct ct_take			 t;
+	const char			*why;
 	size_t				 i;
 
 	memset(c, 0, sizeof(*c));
+	memset(&t, 0, sizeof(t));
+	t.c = c;
 	c->memory = c->pids = -1;
 	if (conf_walk(file, buf, len, ct_reserved, ct_take, &t, err,
 	    errlen) != 0) {
+		ct_conf_free(c);
+		return (-1);
+	}
+	if ((why = ct_nics_ok(&t)) != NULL) {
+		(void)snprintf(err, errlen, "%s: %s", file, why);
 		ct_conf_free(c);
 		return (-1);
 	}

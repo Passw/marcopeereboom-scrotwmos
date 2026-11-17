@@ -60,9 +60,8 @@ vm_nic_add(struct vm_map *m, int i, const char *br, const char *mac)
 	    vm_map_add(m, "device", dev) != 0 ? -1 : 0);
 }
 
-/* s, an address on VMNAT_BR a guest may have, into *a: 1, or 0. */
-static int
-nat_addr(const char *s, size_t n, uint32_t *a)
+int
+vm_nat_addr_of(const char *s, size_t n, uint32_t *a)
 {
 	struct in_addr	in;
 	char		b[16];
@@ -91,7 +90,7 @@ vm_nat_pick(const struct vm_map *m, size_t n)
 			continue;
 		for (j = 0; j < o->n; j++) {
 			if (o->v[j] == NULL ||
-			    !nat_addr(o->v[j], strlen(o->v[j]), &a))
+			    !vm_nat_addr_of(o->v[j], strlen(o->v[j]), &a))
 				continue;
 			h = a & ~VMNAT_MASK;
 			taken[h / 8] |= (uint8_t)(1U << (h % 8));
@@ -139,7 +138,6 @@ vm_nat_seed(const struct vm_map *m, struct vm_nat_seed *s, char *why,
     size_t len)
 {
 	struct vm_opt	*o;
-	struct in_addr	 in;
 	char		 id[NIC_ID_MAX], b[NIC_ID_MAX];
 	uint32_t	 a;
 	size_t		 j;
@@ -168,18 +166,28 @@ vm_nat_seed(const struct vm_map *m, struct vm_nat_seed *s, char *why,
 		return (-1);
 	}
 	if (o->n != 1 || o->v[0] == NULL ||
-	    !nat_addr(o->v[0], strlen(o->v[0]), &a)) {
+	    !vm_nat_addr_of(o->v[0], strlen(o->v[0]), &a)) {
 		(void)snprintf(why, len, VMNAT_BR ": not an address of its "
 		    "subnet");
 		return (-1);
 	}
+	vm_nat_seed_set(s, NULL, a);
+	return (1);
+}
+
+void
+vm_nat_seed_set(struct vm_nat_seed *s, const char *mac, uint32_t a)
+{
+	struct in_addr	in;
+
+	if (mac != NULL)
+		(void)strlcpy(s->mac, mac, sizeof(s->mac));
 	in.s_addr = htonl(a);
 	(void)inet_ntop(AF_INET, &in, s->gw, sizeof(s->gw));
 	(void)snprintf(s->addr, sizeof(s->addr), "%s/%d", s->gw, VMNAT_BITS);
 	in.s_addr = htonl(VMNAT_GW);
 	(void)inet_ntop(AF_INET, &in, s->gw, sizeof(s->gw));
 	(void)strlcpy(s->dns, s->gw, sizeof(s->dns));
-	return (1);
 }
 
 int

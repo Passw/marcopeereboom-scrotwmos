@@ -349,6 +349,11 @@ void	vm_image_of(const char *yaml, size_t len, char *s, size_t n);
 /* -n's word as VM_NIC_* bits, or -1. */
 int	vm_nics_parse(const char *s);
 /*
+ * The bridge br on this box (its /sys/class/net/<br>/bridge): 1; or 0,
+ * said with say.
+ */
+int	vm_bridge_there(const char *br, int say);
+/*
  * NIC i in m: its netdev, bridge,id=n<i>,br=<br> (br NULL: user,id=n<i>),
  * and its device, virtio-net-pci,netdev=n<i>,mac=<mac>.  0, or -1
  * (memory).
@@ -361,6 +366,32 @@ int	vm_nic_add(struct vm_map *m, int i, const char *br, const char *mac);
  * Host order; 0, none free.
  */
 uint32_t	vm_nat_pick(const struct vm_map *m, size_t n);
+/*
+ * Every VM's and every container's YAML (vm_image.c), one pool of MACs
+ * and VMNAT_BR addresses for both: the YAMLs' text, and the MACs given
+ * since, one text to search (b, n bytes); each YAML as read (m, nm of
+ * them).  vm_text_load: 0, or -1 said (a YAML not read refuses: its
+ * address would be given again).
+ */
+struct vm_text {
+	char		*b;
+	size_t		 n;
+	struct vm_map	*m;
+	size_t		 nm;
+};
+int	vm_text_load(struct vm_text *t);
+void	vm_text_free(struct vm_text *t);
+/*
+ * name's MAC into mac: its sha256's first bytes, or its tries' ("#1",
+ * ...) when t has the one before; added to t.  0, or -1 said.
+ */
+int	vm_mac_new(struct vm_text *t, const char *name, char mac[VM_MAC_STR]);
+/*
+ * m's VMNAT_BR address, a free one (vm_nat_pick of t's maps), in place
+ * of any it had; as text in addr (n bytes).  0, or -1 said.
+ */
+int	vm_nat_take(struct vm_map *m, struct vm_text *t, char *addr,
+	    size_t n);
 /*
  * The seed's words for m's NIC on VMNAT_BR (the device whose netdev is
  * the bridge's): its MAC, its address (m's VMNAT_BR key) with the
@@ -376,6 +407,13 @@ struct vm_nat_seed {
 };
 int	vm_nat_seed(const struct vm_map *m, struct vm_nat_seed *s,
 	    char *why, size_t len);
+/*
+ * s's words for a NIC of MAC mac (NULL: s's own kept) at address a (host
+ * order) on VMNAT_BR: a/VMNAT_BITS, VMNAT_GW its gateway and resolver.
+ */
+void	vm_nat_seed_set(struct vm_nat_seed *s, const char *mac, uint32_t a);
+/* s, n bytes, an address on VMNAT_BR a guest may have, into *a: 1, or 0. */
+int	vm_nat_addr_of(const char *s, size_t n, uint32_t *a);
 /*
  * m's address on VMNAT_BR, a.b.c.d, as vm_nat_seed reads it, into s (n
  * bytes); with mac, only when its NIC there has that MAC.  1; 0, none:

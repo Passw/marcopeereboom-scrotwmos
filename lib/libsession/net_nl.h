@@ -133,10 +133,12 @@ int	 nl_link_parse(const struct nlmsghdr *h, struct nl_link *l);
  */
 int	 nl_link_move(int fd, int index, int ns, const char *name);
 /*
- * A veth pair, name and its peer peer, both in this netns and down, over
- * the rtnetlink socket fd; a link of either name refused: 0, or -1.
+ * A veth pair, name and its peer peer, both in this netns and down, the
+ * peer's MAC peer_mac (NULL: the kernel's), over the rtnetlink socket
+ * fd; a link of either name refused: 0, or -1.
  */
-int	 nl_veth_add(int fd, const char *name, const char *peer);
+int	 nl_veth_add(int fd, const char *name, const char *peer,
+	    const uint8_t *peer_mac);
 /* Link name deleted over fd; a veth takes its peer with it: 0, or -1. */
 int	 nl_link_del(int fd, const char *name);
 /*
@@ -147,6 +149,11 @@ int	 nl_link_del(int fd, const char *name);
 int	 nl_nsid(int ns);
 /* Link index up, or down, over the rtnetlink socket fd: 0, or -1. */
 int	 nl_link_up(int fd, int index, int up);
+/*
+ * Link index a port of the bridge of index master (0: of none), over the
+ * rtnetlink socket fd: 0, or -1.
+ */
+int	 nl_link_master(int fd, int index, int master);
 /*
  * A new bridge name, its MAC mac -- set, so a port's own never replaces
  * it -- over the rtnetlink socket fd: 0, or -1 (EEXIST: one of that

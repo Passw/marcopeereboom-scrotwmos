@@ -60,6 +60,7 @@
  */
 
 #include "installer/appliance.h"	/* fill_file_at */
+#include "installer/ct.h"	/* ct_kind: the MACs and addresses shared */
 #include "installer/sv.h"
 #include "installer/install.h"
 #include "lib/libcompat/humanize_number.h"
@@ -86,7 +87,6 @@
 #include <unistd.h>
 
 #define VM_SWM_RUN	"/etc/sv/swm-wl/run"	/* SWM_USER='<user>' */
-#define VM_LAN0		"/sys/class/net/lan0"
 #define VM_SEED_LABEL	"SWMSEED"
 #define VM_KEYS_MAX	65536		/* authorized_keys' bytes */
 #define VM_DISK_MAX	15		/* a disk size: 20G */
@@ -102,17 +102,6 @@
 static const char	vm_base[] = "machine: q35,accel=kvm\n"
     "cpu: host\n"
     "display: none\n";
-
-/*
- * The other VMs' YAML, and the MACs given here, one text to search; and
- * each VM's YAML as read (vm_map_merge), m, nm of them.
- */
-struct vm_text {
-	char		*b;
-	size_t		 n;
-	struct vm_map	*m;
-	size_t		 nm;
-};
 
 int
 vm_image_name_ok(const char *image)
@@ -328,9 +317,8 @@ text_add(struct vm_text *t, const char *s, size_t n)
 	return (0);
 }
 
-/* t's text and maps gone. */
-static void
-text_free(struct vm_text *t)
+void
+vm_text_free(struct vm_text *t)
 {
 	size_t	i;
 
@@ -341,13 +329,9 @@ text_free(struct vm_text *t)
 	memset(t, 0, sizeof(*t));
 }
 
-/*
- * Every VM's YAML but self's (NULL: none's), in t: its text and its map.
- * A YAML not read as one refuses: its address would be given again.
- * 0, or -1 said.
- */
+/* kind's YAMLs, in t: each one's text and map.  0, or -1 said. */
 static int
-text_load(struct vm_text *t, const char *self)
+text_kind(struct vm_text *t, const struct sv_kind *kind)
 {
 	struct vm_name	*names;
 	struct vm_map	*m;
@@ -355,20 +339,21 @@ text_load(struct vm_text *t, const char *self)
 	size_t		 n;
 	int		 k, i, rc = 0;
 
-	memset(t, 0, sizeof(*t));
-	if ((k = vm_scan(&names)) < 0 || text_add(t, "", 0) != 0)
+	if ((k = sv_scan(kind, &names)) < 0)
 		return (-1);
-	if ((t->m = calloc((size_t)k + 1, sizeof(*t->m))) == NULL) {
-		warn("calloc");
+	if ((m = reallocarray(t->m, t->nm + (size_t)k + 1,
+	    sizeof(*t->m))) == NULL) {
+		warn("reallocarray");
 		free(names);
 		return (-1);
 	}
+	t->m = m;
 	for (i = 0; i < k && rc == 0; i++) {
-		if (self != NULL && strcmp(names[i].s, self) == 0)
-			continue;
-		p_vm(p, sizeof(p), names[i].s, ".yaml");
+		(void)snprintf(p, sizeof(p), "%s/%s.yaml", kind->dir,
+		    names[i].s);
 		if ((rc = vm_file_read(p, VM_CONF_MAX, &b, &n)) == 0) {
 			m = &t->m[t->nm++];
+			memset(m, 0, sizeof(*m));
 			if (vm_map_merge(m, p, b, n, why, sizeof(why)) != 0) {
 				warnx("%s", why);
 				rc = -1;
@@ -382,12 +367,20 @@ text_load(struct vm_text *t, const char *self)
 	return (rc);
 }
 
-/*
- * name's MAC into mac: its sha256's first bytes, or its tries' ("#1",
- * ...) when t has the one before.  Added to t.  0, or -1 said.
- */
-static int
-mac_new(struct vm_text *t, const char *name, char mac[VM_MAC_STR])
+int
+vm_text_load(struct vm_text *t)
+{
+	memset(t, 0, sizeof(*t));
+	if (text_add(t, "", 0) != 0 || text_kind(t, &vm_kind) != 0 ||
+	    text_kind(t, &ct_kind) != 0) {
+		vm_text_free(t);
+		return (-1);
+	}
+	return (0);
+}
+
+int
+vm_mac_new(struct vm_text *t, const char *name, char mac[VM_MAC_STR])
 {
 	uint8_t	d[SHA256_LEN];
 	char	s[VM_NAME_MAX + 16];
@@ -984,13 +977,8 @@ vm_lock(void)
 {
 	return (vm_dir_lock(VM_DIR, "vm"));
 }
-/*
- * m's address on VMNAT_BR, a free one (vm_nat_pick of t, every VM's
- * YAML), in place of any it had; as text in addr (n bytes).  0, or -1
- * said.
- */
-static int
-nat_take(struct vm_map *m, struct vm_text *t, char *addr, size_t n)
+int
+vm_nat_take(struct vm_map *m, struct vm_text *t, char *addr, size_t n)
 {
 	struct in_addr	in;
 	uint32_t	a;
@@ -1009,9 +997,8 @@ nat_take(struct vm_map *m, struct vm_text *t, char *addr, size_t n)
 	return (0);
 }
 
-/* The bridge br on this box: 1; or 0, said. */
-static int
-bridge_there(const char *br)
+int
+vm_bridge_there(const char *br, int say)
 {
 	struct stat	sb;
 	char		p[PATH_MAX];
@@ -1019,7 +1006,8 @@ bridge_there(const char *br)
 	(void)snprintf(p, sizeof(p), "/sys/class/net/%s/bridge", br);
 	if (stat(p, &sb) == 0)
 		return (1);
-	warnx("%s: no bridge", br);
+	if (say)
+		warnx("%s: no bridge", br);
 	return (0);
 }
 
@@ -1093,7 +1081,7 @@ create_locked(const char *name, const char *image, const char *size,
 	 * The NICs: -n's, each bridge there; none given, lan0 when the box
 	 * has it, else qemu's user net.
 	 */
-	if (nics == 0 && stat(VM_LAN0, &sb) == 0)
+	if (nics == 0 && vm_bridge_there("lan0", 0))
 		nics = VM_NIC_LAN0;
 	if (nics & VM_NIC_LAN0)
 		br[nb++] = "lan0";
@@ -1109,9 +1097,9 @@ create_locked(const char *name, const char *image, const char *size,
 	}
 	vm_map_del(&m, "seed");
 	for (i = 0; i < nb && given != 0; i++)
-		if (!bridge_there(br[i]))
+		if (!vm_bridge_there(br[i], 1))
 			goto out;
-	if (update_of(&m, &boot) != 0 || text_load(&t, NULL) != 0)
+	if (update_of(&m, &boot) != 0 || vm_text_load(&t) != 0)
 		goto out;
 	disk_drive(drv, sizeof(drv), name);
 	if (vm_map_add(&m, "drive", drv) != 0)
@@ -1121,14 +1109,15 @@ create_locked(const char *name, const char *image, const char *size,
 		goto nomem;
 	macs[0] = addr[0] = '\0';
 	for (i = 0; i < (nb > 0 ? nb : 1); i++) {
-		if (mac_new(&t, name, mac) != 0)
+		if (vm_mac_new(&t, name, mac) != 0)
 			goto out;
 		if (vm_nic_add(&m, i, nb > 0 ? br[i] : NULL, mac) != 0)
 			goto nomem;
 		(void)snprintf(macs + strlen(macs), sizeof(macs) - strlen(macs),
 		    ", %s", mac);
 	}
-	if ((nics & VM_NIC_VMNAT) && nat_take(&m, &t, addr, sizeof(addr)) != 0)
+	if ((nics & VM_NIC_VMNAT) &&
+	    vm_nat_take(&m, &t, addr, sizeof(addr)) != 0)
 		goto out;
 	if ((size_t)snprintf(head, sizeof(head),
 	    "# swmtool vm create %s %s %s%s%s%s%s\n", name, image, size,
@@ -1150,7 +1139,7 @@ nomem:
 	warn("%s", name);
 out:
 	vm_map_free(&m);
-	text_free(&t);
+	vm_text_free(&t);
 	return (rc);
 }
 
@@ -1229,7 +1218,7 @@ clone_value(const char *v, const char *src, const char *dst,
 			}
 		}
 		if (!hit && k >= 4 && strncmp(s, "mac=", 4) == 0) {
-			if (mac_new(t, dst, m) != 0) {
+			if (vm_mac_new(t, dst, m) != 0) {
 				(void)fclose(f);
 				free(b);
 				return (NULL);
@@ -1318,7 +1307,7 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
 	}
 	mac[0] = '\0';
 	if (merge_file(&m, yaml) != 0 || update_of(&m, &boot) != 0 ||
-	    text_load(&t, NULL) != 0)
+	    vm_text_load(&t) != 0)
 		goto out;
 	for (i = 0; i < m.n; i++)
 		for (j = 0; j < m.o[i].n; j++) {
@@ -1343,7 +1332,7 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
 	/* An address on VMNAT_BR a new one: src's is taken. */
 	addr[0] = '\0';
 	if (vm_map_get(&m, VMNAT_BR) != NULL &&
-	    nat_take(&m, &t, addr, sizeof(addr)) != 0)
+	    vm_nat_take(&m, &t, addr, sizeof(addr)) != 0)
 		goto out;
 	/* The image src was made over, carried for vm list -v. */
 	if (vm_file_read(yaml, VM_CONF_MAX, &b, &len) != 0)
@@ -1362,7 +1351,7 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
 	rc = 0;
 out:
 	vm_map_free(&m);
-	text_free(&t);
+	vm_text_free(&t);
 	return (rc);
 }
 
@@ -1615,7 +1604,7 @@ out:
 	for (k = 0; k < n; k++)
 		free(d[k]);
 	free(d);
-	text_free(&t);
+	vm_text_free(&t);
 	return (rc);
 }
 

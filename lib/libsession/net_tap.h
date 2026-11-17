@@ -131,6 +131,15 @@ void	net_tap_close(struct net_tap *nt);
  */
 #define NET_VETH_PREFIX		"swmv"
 int	net_veth_peer(const struct net_tap *nt, char *name, size_t len);
+/*
+ * A veth pair host and peer, both here and down, the peer's MAC peer_mac
+ * (NULL: the kernel's), over the rtnetlink socket fd: a stale pair of
+ * either name, both ends here, replaced; a live one, or a link of the name
+ * that is no veth, refused (EEXIST).  0, or -1.  net_veth_open's, and a
+ * byol container's NICs (swmtool ct).
+ */
+int	net_veth_pair(int fd, const char *host, const char *peer,
+	    const uint8_t *peer_mac);
 int	net_veth_open(const struct net_tap *nt);
 int	net_veth_close(const struct net_tap *nt);
 

@@ -30,7 +30,9 @@
 #define CT_RUN		"/run/ct"		/* <name>/console, pid, killed */
 #define CT_KILLED	"killed"	/* its last stop needed cgroup.kill */
 #define CT_USER		"ct"			/* the run step's, the ranges' */
-#define CT_CGROUP	"/sys/fs/cgroup/scrotwmos-ct"	/* <name>/{run,ct} */
+#define CT_CGROUP_NAME	"scrotwmos-ct"
+/* <name>/{run,ct} */
+#define CT_CGROUP	"/sys/fs/cgroup/" CT_CGROUP_NAME
 #define CT_RANGE_IDS	VM_RANGE_IDS		/* a container's ids */
 /*
  * Its window, far above every id the tree fixes (the build range, the
@@ -68,7 +70,24 @@
 /* A container's network (ct_conf's net). */
 enum ct_net {
 	CT_NET_NONE = 0,	/* its own namespace: a loopback alone */
-	CT_NET_HOST		/* the host's */
+	CT_NET_HOST,		/* the host's */
+	CT_NET_BRIDGE		/* its own, NICs on lan0, VMNAT_BR or both */
+};
+
+/*
+ * A container's NICs on bridges, as a VM's (vm create -n): lan0's first,
+ * eth0, then VMNAT_BR's.  Each a veth pair: the host end CT_VETH_PREFIX,
+ * the MAC's last three bytes, the NIC's number (swmc1a2b3c0), a port of
+ * the bridge; its peer, named so (swmc1a2b3cp0) until it is moved into
+ * the container's net namespace as eth<n>, its MAC the YAML's.  The
+ * byol dhcpcd's deny list has the prefix: no lease from a guest's DHCP
+ * server for the box.
+ */
+#define CT_NICS_MAX	2
+#define CT_VETH_PREFIX	"swmc"
+struct ct_nic {
+	char	br[8];				/* lan0 or VMNAT_BR */
+	uint8_t	mac[VM_MAC_LEN];
 };
 
 /* A bind: a host directory or file at a path in the root. */
@@ -87,15 +106,19 @@ struct ct_bind {
  *	cpus: 2
  *	pids: 4096
  *	net: none
+ *	mac: 52:54:00:1a:2b:3c
+ *	vmnat0: 10.83.87.5
  *	bind:
  *	  - /srv/data:/data
  *	  - /srv/ro:/ro:ro
  *
  * init's words split at blanks, or a list, a word an item; its first
  * absolute.  memory, cpus and pids are the cgroup's memory.max, cpu.max
- * and pids.max; none of them: no limit.  net none or host; lan0 and
- * vmnat0 are later.  bind a host path, absolute, and a path in the root,
- * absolute, no "..", then :ro for read-only.
+ * and pids.max; none of them: no limit.  net none, host, lan0, vmnat0,
+ * or a list of lan0 and vmnat0, lan0 first: the NICs, a mac each, in
+ * their order (create's, a VM's pool); with vmnat0, its address there
+ * (vmnat0, the VMs' key).  bind a host path, absolute, and a path in the
+ * root, absolute, no "..", then :ro for read-only.
  */
 struct ct_conf {
 	char		*init[CT_ARGS_MAX + 1];	/* NULL ended */
@@ -103,6 +126,10 @@ struct ct_conf {
 	int		 cpus;			/* 0 none */
 	int64_t		 pids;			/* -1 none */
 	enum ct_net	 net;
+	struct ct_nic	 nic[CT_NICS_MAX];
+	size_t		 nnic;
+	size_t		 nmac;			/* mac's values, parsed */
+	uint32_t	 nat;			/* VMNAT_BR's, host order; 0 */
 	struct ct_bind	 bind[CT_BINDS_MAX];
 	size_t		 nbind;
 };
@@ -160,6 +187,14 @@ struct ct_run {
 	uid_t			 uid;		/* the range's first */
 	gid_t			 gid;
 	int			 temp;
+	/*
+	 * Its NICs' mover (ct_run.c), host root's: pid 1's pid to it on
+	 * nic_req, its byte on nic_ack once the peers are pid 1's.  -1 and
+	 * 0: no NIC on a bridge.
+	 */
+	int			 nic_req;
+	int			 nic_ack;
+	pid_t			 mover;
 };
 
 /*
@@ -168,6 +203,24 @@ struct ct_run {
  * Its exit status.
  */
 int	ct_run(struct ct_run *r);
+/*
+ * Is pid name's pid 1: its cgroup exactly CT_CGROUP/<name>/ct (as its own
+ * cgroup namespace's root says it), its real and effective uid uid, and,
+ * ppid not 0, its parent ppid?  ct exec's (uid the range's root, after
+ * pid 1 is its root) and the mover's (uid the ct user's, the run's
+ * child, before).  The pid file is the ct user's to write; this is what
+ * root trusts.  ct_pid1_words on the texts of /proc/<pid>/cgroup and
+ * /proc/<pid>/status (vm_deps.c), ct_pid1_is on the files (ct_run.c).
+ * 1 or 0.
+ */
+int	ct_pid1_words(const char *name, const char *cg, const char *st,
+	    uid_t uid, pid_t ppid);
+int	ct_pid1_is(const char *name, pid_t pid, uid_t uid, pid_t ppid);
+/*
+ * c's NICs' host ends, whatever is left, deleted: runit's finish (ct.c),
+ * as root.  0, or -1 said.
+ */
+int	ct_nics_clean(const struct ct_conf *c);
 
 /*
  * A command in the running container whose pid 1 pidfd is, as its root,
@@ -194,14 +247,15 @@ extern const struct sv_kind	ct_kind;
 
 /*
  * The images and the containers made of them (ct_image.c).  create:
- * name from image, its size's limits, net (none or host), its password
- * asked (ask) or new; clone: src stopped, a copy with a range, seed and
- * password of its own; rm: stopped, its root and range gone but with
- * keep, and a name whose root alone rm -k kept: that root and its
- * range; pass: its password printed.  0, or 1 said.
+ * name from image, its size's limits, net (CT_NET_*), with a bridge's
+ * its NICs (VM_NIC_* bits: 0, lan0 when the box has it, else VMNAT_BR),
+ * its password asked (ask) or new; clone: src stopped, a copy with a
+ * range, seed, password and NICs of its own; rm: stopped, its root and
+ * range gone but with keep, and a name whose root alone rm -k kept:
+ * that root and its range; pass: its password printed.  0, or 1 said.
  */
 int	ct_create(const char *name, const char *image, const char *size,
-	    const char *net, int ask);
+	    enum ct_net net, int nics, int ask);
 int	ct_clone(const char *src, const char *dst);
 int	ct_rm(const char *name, int keep);
 int	ct_pass(const char *name);

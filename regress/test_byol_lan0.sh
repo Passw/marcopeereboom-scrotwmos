@@ -374,7 +374,7 @@ if [ "${BRIDGE:-}" = yes ] && [ "${MASTER:-}" = lan0 ] &&
 else
 	fail "boot: no bridge (${BRIDGE:-no}, master ${MASTER:-none})"
 fi
-_w='-M -q -A --nodelay -z lan0 -Z dc0,tap*,vmnat0,swmt*,swmv*'
+_w='-M -q -A --nodelay -z lan0 -Z dc0,tap*,swmc*,vmnat0,swmt*,swmv*'
 if [ "${OPTS1:-}" = "$_w" ]; then
 	pass "boot: dhcpcd on lan0 and the real NICs, not dc0 or taps ($OPTS1)"
 else
@@ -457,7 +457,7 @@ for _k in NOMAC NOADD; do
 	NOMAC) _w="lan0 a MAC no link has" ;;
 	*) _w="ip link add failing" ;;
 	esac
-	if [ "$_o" = "-M -q -A --nodelay -Z tap*,vmnat0,swmt*,swmv*" ] &&
+	if [ "$_o" = "-M -q -A --nodelay -Z tap*,swmc*,vmnat0,swmt*,swmv*" ] &&
 	    [ "$_a" = 10.9.0.50/24 ] &&
 	    [ -z "$_m" ] && [ "$_l" = no ]; then
 		pass "$_w: no lan0, dhcpcd on all but the denied, lease on dc0"

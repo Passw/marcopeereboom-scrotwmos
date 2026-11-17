@@ -181,37 +181,6 @@ ct_pid(const char *name, pid_t *pid)
 	return (0);
 }
 
-/*
- * Is pid name's pid 1: in its cgroup, CT_CGROUP/<name>/ct, and its
- * range's root (uid)?  The pid file is the ct user's to write; this is
- * what ct exec trusts.  1 or 0.
- */
-static int
-ct_pid_ok(const char *name, pid_t pid, uid_t uid)
-{
-	unsigned long	 r, e;
-	FILE		*f;
-	char		 p[64], line[256], want[256];
-	int		 cg = 0, id = 0;
-
-	(void)snprintf(want, sizeof(want), "0::/scrotwmos-ct/%s/ct\n", name);
-	(void)snprintf(p, sizeof(p), "/proc/%d/cgroup", (int)pid);
-	if ((f = fopen(p, "re")) == NULL)
-		return (0);
-	while (fgets(line, sizeof(line), f) != NULL)
-		if (strcmp(line, want) == 0)
-			cg = 1;
-	(void)fclose(f);
-	(void)snprintf(p, sizeof(p), "/proc/%d/status", (int)pid);
-	if ((f = fopen(p, "re")) == NULL)
-		return (0);
-	while (fgets(line, sizeof(line), f) != NULL)
-		if (sscanf(line, "Uid: %lu %lu", &r, &e) == 2)
-			id = r == (unsigned long)uid && e == (unsigned long)uid;
-	(void)fclose(f);
-	return (cg && id);
-}
-
 /* What start and enable check before a service is laid: said here. */
 static int
 ct_check(const char *name, struct ct_conf *c, uid_t *uid, gid_t *gid)
@@ -253,7 +222,7 @@ ct_start(const char *name, int temp)
 		return (rc < 0 ? 1 : 0);
 	sv_link_path(&ct_kind, link, sizeof(link), name, temp);
 	for (i = 0; i < CT_UP_WAIT_S * 10; i++) {
-		if (ct_pid(name, &pid) == 0 && ct_pid_ok(name, pid, uid))
+		if (ct_pid(name, &pid) == 0 && ct_pid1_is(name, pid, uid, 0))
 			break;
 		sv_nap_ms(100);
 	}
@@ -316,19 +285,25 @@ ct_clean(const char *name)
 }
 
 /*
- * runit's finish, as root, each time its run ends: what it left, but
- * while a start, clone or rm holds the lock (a start lays it again).
+ * runit's finish, as root, each time its run ends: what it left -- its
+ * cgroup, a NIC's pair its pid 1 never took -- but while a start, clone
+ * or rm holds the lock (a start lays it again).
  */
 static int
 ct_finish(const char *name)
 {
-	int	lk, rc;
+	struct ct_conf	c;
+	int		lk, rc;
 
 	if ((lk = vm_dir_lock_nb(CT_DIR, "ct", 1)) == -2)
 		return (0);
 	if (lk < 0)
 		return (1);
 	rc = ct_cg_clean(name) != 0;
+	if (ct_conf_of(name, &c, 0) == 0) {
+		rc |= ct_nics_clean(&c) != 0;
+		ct_conf_free(&c);
+	}
 	(void)close(lk);
 	return (rc);
 }
@@ -390,7 +365,9 @@ ct_more(const char *name, char *net, size_t nn, char *range, size_t rn)
 	(void)strlcpy(net, "?", nn);
 	(void)strlcpy(range, "?", rn);
 	if (ct_conf_of(name, &c, 0) == 0) {
-		(void)strlcpy(net, c.net == CT_NET_HOST ? "host" : "none", nn);
+		(void)strlcpy(net, c.net == CT_NET_HOST ? "host" :
+		    c.net == CT_NET_NONE ? "none" : c.nnic == 2 ? "both" :
+		    c.nic[0].br, nn);
 		ct_conf_free(&c);
 	}
 	(void)snprintf(p, sizeof(p), CT_DIR "/%s", name);
@@ -411,7 +388,8 @@ ct_list(int verbose)
 	if ((n = sv_scan(&ct_kind, &names)) < 0)
 		return (1);
 	printf("%-*s %-5s %-8s %-7s %-4s%s\n", VM_NAME_MAX / 2, "name",
-	    "state", "pid", "uptime", "boot", verbose ? " net  range  stop" : "");
+	    "state", "pid", "uptime", "boot",
+	    verbose ? " net    range  stop" : "");
 	for (i = 0; i < n; i++) {
 		if ((st = sv_state(&ct_kind, names[i].s, &p, &since)) ==
 		    VM_UP || st == VM_TEMP) {
@@ -429,7 +407,7 @@ ct_list(int verbose)
 			ct_more(names[i].s, net, sizeof(net), range,
 			    sizeof(range));
 			ct_killed_path(names[i].s, kp, sizeof(kp));
-			printf(" %-4s %-6s %s", net, range, sv_killed(kp));
+			printf(" %-6s %-6s %s", net, range, sv_killed(kp));
 		}
 		printf("\n");
 	}
@@ -527,7 +505,7 @@ ct_exec_of(const char *name, char *const argv[])
 	/* The pidfd first: the check is of the process it holds. */
 	if (ct_pid(name, &pid) != 0 ||
 	    (pidfd = (int)syscall(SYS_pidfd_open, pid, 0)) < 0 ||
-	    !ct_pid_ok(name, pid, uid)) {
+	    !ct_pid1_is(name, pid, uid, 0)) {
 		warnx("%s: not up", name);
 		if (pidfd >= 0)
 			(void)close(pidfd);
@@ -612,15 +590,16 @@ ct_packages(const char *name, char *const av[])
 
 /*
  * create's arguments: <name> <image> <size>, then -n net, -P pkgs, -p,
- * in any order.  -n none (the default) or host; lan0, vmnat0 and both
- * are refused.
+ * in any order.  -n lan0, vmnat0 or both (vm create -n's), none or host;
+ * none given: lan0 when the box has it, else VMNAT_BR (ct_create).
  */
 static int
 ct_create_args(int argc, char **argv)
 {
 	char		*av[CT_ARGS_MAX + 8], *pkgs = NULL;
-	const char	*net = "none";
-	int		 i, ask = 0, rc;
+	const char	*net = NULL;
+	enum ct_net	 cn = CT_NET_BRIDGE;
+	int		 i, ask = 0, nics = 0, rc;
 
 	if (argc < 3)
 		goto usage;
@@ -639,14 +618,12 @@ ct_create_args(int argc, char **argv)
 		    argv[2]);
 		return (2);
 	}
-	if (strcmp(net, "lan0") == 0 || strcmp(net, VMNAT_BR) == 0 ||
-	    strcmp(net, "both") == 0) {
-		warnx("-n %s: a container's NIC on a bridge is not built yet: "
-		    "none or host", net);
-		return (2);
-	}
-	if (strcmp(net, "none") != 0 && strcmp(net, "host") != 0) {
-		warnx("-n %s: none or host", net);
+	if (net != NULL && strcmp(net, "none") == 0)
+		cn = CT_NET_NONE;
+	else if (net != NULL && strcmp(net, "host") == 0)
+		cn = CT_NET_HOST;
+	else if (net != NULL && (nics = vm_nics_parse(net)) < 0) {
+		warnx("-n %s: lan0, " VMNAT_BR ", both, none or host", net);
 		return (2);
 	}
 	if (pkgs != NULL && pkg_args(pkgs, av, sizeof(av) / sizeof(av[0])) <
@@ -654,7 +631,7 @@ ct_create_args(int argc, char **argv)
 		return (2);
 	if (vm_root("ct") != 0 || (pkgs != NULL && vm_need(ct_need) != 0))
 		return (1);
-	if ((rc = ct_create(argv[0], argv[1], argv[2], net, ask)) != 0 ||
+	if ((rc = ct_create(argv[0], argv[1], argv[2], cn, nics, ask)) != 0 ||
 	    pkgs == NULL)
 		return (rc);
 	return (ct_packages(argv[0], av));

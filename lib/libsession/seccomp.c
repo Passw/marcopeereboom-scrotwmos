@@ -334,6 +334,13 @@ seccomp_install_deny(const int *denylist, int nrules, uint32_t deny)
 }
 
 int
+seccomp_install_deny_rules(const struct seccomp_rule *rules, int nrules,
+    uint32_t deny)
+{
+	return (install(rules, nrules, deny, SECCOMP_RET_ALLOW));
+}
+
+int
 seccomp_install_past(int last, uint32_t deny)
 {
 	struct sock_filter	filter[PREAMBLE_MAX + 3];

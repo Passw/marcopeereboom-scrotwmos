@@ -33,6 +33,9 @@
  *	       control/t; a temporary one's run, down and finish; a VM's
  *	       control/t
  *   past      seccomp_install_past: a syscall past the last ENOSYS
+ *   nl        seccomp_install_deny_rules: nftables' and xfrm's netlink
+ *	       refused, rtnetlink's made
+ *   pid1      ct_pid1_words: the cgroup exact, the uid, the parent
  *   killed    the kill's mark: made, read, cleared, no link followed;
  *	       vm list -v and ct list -v say it
  *   args      swmtool ct: usage, a bad name, not root, list with none
@@ -44,10 +47,13 @@
 #include "tally.h"
 
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
+
+#include <linux/netlink.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -189,6 +195,25 @@ t_conf(void)
 	    why);
 	if (rc == 0)
 		ct_conf_free(&c);
+	rc = conf("net: lan0\nmac: 52:54:00:1a:2b:3c\n", &c, why,
+	    sizeof(why));
+	tally_check(rc == 0 && c.net == CT_NET_BRIDGE && c.nnic == 1 &&
+	    strcmp(c.nic[0].br, "lan0") == 0 && c.nic[0].mac[3] == 0x1a &&
+	    c.nic[0].mac[5] == 0x3c && c.nat == 0,
+	    "conf: net lan0, its mac (%s)", why);
+	if (rc == 0)
+		ct_conf_free(&c);
+	rc = conf("vmnat0: 10.83.87.7\nmac:\n  - 52:54:00:00:00:01\n"
+	    "  - 52:54:00:00:00:02\nnet: [lan0, vmnat0]\n", &c, why,
+	    sizeof(why));
+	tally_check(rc == 0 && c.net == CT_NET_BRIDGE && c.nnic == 2 &&
+	    strcmp(c.nic[0].br, "lan0") == 0 &&
+	    strcmp(c.nic[1].br, VMNAT_BR) == 0 && c.nic[0].mac[5] == 1 &&
+	    c.nic[1].mac[5] == 2 && c.nat == (VMNAT_NET | 7),
+	    "conf: both, each its mac in net's order, vmnat0's address, any "
+	    "key order (%s)", why);
+	if (rc == 0)
+		ct_conf_free(&c);
 	rc = conf("init: [/bin/sh, -c, \"trap '' TERM; while :; do sleep 1; "
 	    "done\"]\n", &c, why, sizeof(why));
 	tally_check(rc == 0 && strcmp(c.init[2], "trap '' TERM; while :; do "
@@ -206,11 +231,31 @@ t_conf(void)
 	refused("cpus: 0\n", "t.yaml:1: cpus: one number", "0 CPUs");
 	refused("cpus: 1025\n", "t.yaml:1: cpus: one number", "1025 CPUs");
 	refused("pids: 2x\n", "t.yaml:1: pids: one number", "a bad pids");
-	refused("net: lan0\n", "t.yaml:1: net: lan0 and vmnat0: not yet",
-	    "net lan0");
-	refused("net: wifi\n", "t.yaml:1: net: none or host", "a bad net");
-	refused("net: [none, host]\n", "t.yaml:1: net: one value",
-	    "net twice");
+	refused("net: wifi\n", "t.yaml:1: net: none, host, lan0 or vmnat0",
+	    "a bad net");
+	refused("net: [none, host]\n", "t.yaml:1: net: none and host: not "
+	    "in a list", "none in a list");
+	refused("net: [lan0, lan0]\nmac: [52:54:00:00:00:01, "
+	    "52:54:00:00:00:02]\n", "t.yaml:1: net: lan0, then vmnat0, each "
+	    "once", "lan0 twice");
+	refused("net: [vmnat0, lan0]\n", "t.yaml:1: net: lan0, then vmnat0",
+	    "vmnat0 before lan0");
+	refused("net: lan0\n", "t.yaml: mac: one each NIC", "a NIC, no mac");
+	refused("net: none\nmac: 52:54:00:00:00:01\n", "t.yaml: mac: one "
+	    "each NIC", "a mac, no NIC");
+	refused("net: lan0\nmac: 53:54:00:00:00:01\n", "t.yaml:2: mac: a "
+	    "MAC of the pool's", "a group's MAC");
+	refused("net: lan0\nmac: 02:00:00:00:00:01\n", "t.yaml:2: mac: a "
+	    "MAC of the pool's", "a MAC not the pool's");
+	refused("net: lan0\nmac: 52:54:00:00:00:01,x\n", "t.yaml:2: mac: a "
+	    "MAC", "a MAC and more");
+	refused("net: vmnat0\nmac: 52:54:00:00:00:01\n", "t.yaml: vmnat0: "
+	    "its address, with a NIC there", "vmnat0, no address");
+	refused("net: lan0\nmac: 52:54:00:00:00:01\nvmnat0: 10.83.87.5\n",
+	    "t.yaml: vmnat0: an address, no NIC there", "an address, no NIC");
+	refused("net: vmnat0\nmac: 52:54:00:00:00:01\nvmnat0: 10.83.87.200"
+	    "\n", "t.yaml:3: vmnat0: an address of its subnet",
+	    "an address past the pool");
 	refused("bind: srv:/d\n", "t.yaml:1: bind: host:path", "a relative "
 	    "host");
 	refused("bind: /srv:/a/../etc\n", "t.yaml:1: bind: host:path",
@@ -373,6 +418,69 @@ t_past(void)
 }
 
 /*
+ * seccomp_install_deny_rules in a child, ct_filter's shape for a
+ * container with NICs: a netlink socket of nftables' or xfrm's refused,
+ * rtnetlink's made.
+ */
+static void
+t_nl(void)
+{
+	static const struct seccomp_rule	r[] = {
+		{ SYS_socket, 0, AF_NETLINK, 2, NETLINK_NETFILTER },
+		{ SYS_socket, 0, AF_NETLINK, 2, NETLINK_XFRM },
+	};
+	pid_t	pid;
+	int	st, fd;
+
+	if ((pid = fork()) == 0) {
+		if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
+		    seccomp_install_deny_rules(r, 2, SECCOMP_RET_ERRNO |
+		    EPROTONOSUPPORT) != 0)
+			_exit(2);
+		if (socket(AF_NETLINK, SOCK_RAW, NETLINK_NETFILTER) != -1 ||
+		    errno != EPROTONOSUPPORT ||
+		    socket(AF_NETLINK, SOCK_RAW, NETLINK_XFRM) != -1 ||
+		    errno != EPROTONOSUPPORT)
+			_exit(3);
+		_exit((fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE)) >= 0 ?
+		    0 : 4);
+	}
+	st = -1;
+	if (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st))
+		st = WEXITSTATUS(st);
+	tally_check(st == 0, "nl: nftables' and xfrm's netlink refused, "
+	    "rtnetlink's made (%d)", st);
+}
+
+/*
+ * ct_pid1_words, the one check of a container's pid 1 (ct exec's, the
+ * mover's): its cgroup exactly <name>/ct, a nested one or another's
+ * refused; its uid; its parent when asked.
+ */
+static void
+t_pid1(void)
+{
+	static const char	st[] = "Name:\tsh\nPPid:\t42\n"
+	    "Uid:\t1073741824\t1073741824\t1073741824\t1073741824\n";
+	static const char	ok[] = "0::/" CT_CGROUP_NAME "/web/ct\n";
+
+	tally_check(ct_pid1_words("web", ok, st, 1073741824, 0) &&
+	    ct_pid1_words("web", ok, st, 1073741824, 42),
+	    "pid1: its cgroup, uid and parent");
+	tally_check(!ct_pid1_words("web", "0::/x/" CT_CGROUP_NAME
+	    "/web/ct\n", st, 1073741824, 0) &&
+	    !ct_pid1_words("web", "0::/" CT_CGROUP_NAME "/web/ct/x\n", st,
+	    1073741824, 0) && !ct_pid1_words("we", "0::/" CT_CGROUP_NAME
+	    "/web/ct\n", st, 1073741824, 0) && !ct_pid1_words("web",
+	    "0::/" CT_CGROUP_NAME "/web/run\n", st, 1073741824, 0),
+	    "pid1: a nested cgroup, a deeper one, another's, run's refused");
+	tally_check(!ct_pid1_words("web", ok, st, 64124, 0) &&
+	    !ct_pid1_words("web", ok, st, 1073741824, 43) &&
+	    !ct_pid1_words("web", ok, "PPid:\t42\n", 1073741824, 0),
+	    "pid1: another uid, another parent, no Uid line refused");
+}
+
+/*
  * The kill's mark (sv.c): made, read "kill", gone, read "-"; a link
  * planted at its path not followed.  vm list -v and ct list -v, in a user
  * and mount namespace of the test's own (tmpfs on /var/lib, /run): a VM
@@ -405,7 +513,7 @@ t_killed(void)
 	rc = run(cmd, out, sizeof(out));
 	tally_check(rc == 0 && strstr(out, " stop image\n") != NULL &&
 	    has_row(out, "v1", 8, "kill") && has_row(out, "v2", 8, "-") &&
-	    strstr(out, " net  range  stop\n") != NULL &&
+	    strstr(out, " net    range  stop\n") != NULL &&
 	    has_row(out, "c1", 7, "kill") && has_row(out, "c2", 7, "-"),
 	    "killed: list -v says kill for the marked, - else (%d)\n%s", rc,
 	    out);
@@ -631,9 +739,8 @@ t_create_args(void)
 		int		 rc;
 	} t[] = {
 		{ "create web void-1", "usage:", 2 },
-		{ "create web void-1 small -n lan0", "-n lan0: a container's "
-		    "NIC on a bridge is not built yet", 2 },
-		{ "create web void-1 small -n wat", "-n wat: none or host", 2 },
+		{ "create web void-1 small -n wat", "-n wat: lan0, vmnat0, "
+		    "both, none or host", 2 },
 		{ "create web void-1 small -P a,,b", "-P a,,b: not a list", 2 },
 		{ "create ../w void-1 small", "../w void-1 small: a name", 2 },
 		{ "clone web ../x", "web ../x: not containers' names", 2 },
@@ -667,7 +774,7 @@ main(int argc, char **argv)
 
 	if (argc == 3 && strcmp(argv[1], "shift") == 0)
 		return (shift_inner(argv[2]));
-	tally_plan(79);
+	tally_plan(93);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
@@ -676,6 +783,8 @@ main(int argc, char **argv)
 	t_range();
 	t_service();
 	t_past();
+	t_nl();
+	t_pid1();
 	t_killed();
 	t_args();
 	t_subid();

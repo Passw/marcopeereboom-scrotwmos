@@ -395,6 +395,7 @@ $(B)/test_vm_range: private CFLAGS += -D_GNU_SOURCE $(UBSAN) \
 # range (ct_range_scan), its service's files (sv_lay) in a sandbox, and
 # swmtool ct's usage and refusals.
 $(B)/test_ct: ../installer/vm_conf.c ../installer/vm_deps.c \
+    ../installer/vm_nic.c \
     ../installer/sv.c ../lib/libsession/beneath.c ../lib/libcompat/rw.c \
     ../lib/libsession/seccomp.c ../lib/libsession/seccomp.h \
     ../installer/ct.h ../installer/sv.h ../installer/vm.h \
@@ -3974,7 +3975,8 @@ $(ROOT_OK)/test_vm_addr_ns: $(B)/runbox test_vm_addr_ns.sh tally.sh $(B)/dhcp_se
 	@touch $@
 
 $(ROOT_OK)/test_ct_boot: $(B)/runbox test_ct_boot.sh tally.sh \
-    $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
+    $(B)/bulk_serve $(B)/netprobe $(BUILDDIR)/installer/swmtool | \
+    $(ROOT_OK)
 	@echo "=== Running swmtool ct end to end (a Void root, its runsvdir, runit) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_ct_boot.sh $(B)
 	@echo ""

@@ -92,7 +92,7 @@ grep -qx "OPTS='-M -q -A --nodelay'" "$R/etc/sv/dhcpcd/conf" 2>/dev/null &&
     fail "no dhcpcd flags on an update"
 _o=$(cd "$R/etc/sv/dhcpcd" && OPTS= && . ./conf 2> /dev/null &&
     printf '%s' "$OPTS")
-[ "$_o" = '-M -q -A --nodelay -Z tap*,vmnat0,swmt*,swmv*' ] &&
+[ "$_o" = '-M -q -A --nodelay -Z tap*,swmc*,vmnat0,swmt*,swmv*' ] &&
     pass "dhcpcd with no lan0: never on taps, vmnat0, swmt or swmv" ||
     fail "dhcpcd with no lan0: '$_o'"
 L=/var/log/swm-wl.log

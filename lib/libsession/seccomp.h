@@ -91,6 +91,9 @@ struct seccomp_rule {
 int	seccomp_install(const int *allowlist, int nrules, uint32_t deny);
 /* A plain denylist: these get deny, everything else is allowed. */
 int	seccomp_install_deny(const int *denylist, int nrules, uint32_t deny);
+/* Rules, argument matches included, each a deny; everything else allowed. */
+int	seccomp_install_deny_rules(const struct seccomp_rule *rules,
+	    int nrules, uint32_t deny);
 /* Rules, argument matches included. */
 int	seccomp_install_rules(const struct seccomp_rule *rules, int nrules,
 	    uint32_t deny);

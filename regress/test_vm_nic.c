@@ -87,7 +87,7 @@ main(void)
 	size_t			i;
 	int			rc, snap = 0;
 
-	tally_plan(21);
+	tally_plan(22);
 
 	/* -n's words. */
 	tally_check(vm_nics_parse("lan0") == VM_NIC_LAN0 &&
@@ -118,6 +118,14 @@ main(void)
 	    "seed: vmnat0's MAC, its address/24, the gateway");
 	tally_check(strcmp(s.dns, "10.83.87.1") == 0,
 	    "seed: the resolver the gateway, never the host's");
+
+	/* A container's words, from its YAML's MAC and address alone. */
+	memset(&s, 0, sizeof(s));
+	vm_nat_seed_set(&s, "52:54:00:aa:bb:cc", VMNAT_NET | 9);
+	tally_check(strcmp(s.mac, "52:54:00:aa:bb:cc") == 0 &&
+	    strcmp(s.addr, "10.83.87.9/24") == 0 &&
+	    strcmp(s.gw, "10.83.87.1") == 0 && strcmp(s.dns, s.gw) == 0,
+	    "seed: a container's, its MAC and address, the gateway twice");
 
 	/* list's address on vmnat0: any NIC's, or its MAC's alone. */
 	ip[0] = '\0';

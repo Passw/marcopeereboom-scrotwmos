@@ -58,6 +58,8 @@
 #include "installer/install.h"
 #include "lib/libcompat/closefrom.h"
 #include "lib/libcompat/mount_api.h"
+#include "lib/libsession/net_nl.h"
+#include "lib/libsession/net_tap.h"	/* net_veth_pair */
 #include "lib/libsession/seccomp.h"
 #include "lib/libsession/sysfs.h"
 
@@ -72,6 +74,7 @@
 #include <sys/wait.h>
 
 #include <linux/capability.h>
+#include <linux/netlink.h>
 #include <linux/openat2.h>
 #include <linux/sched.h>
 
@@ -158,16 +161,30 @@ static const struct seccomp_mask	ct_masked[] = {
  */
 static const int	ct_clone3[] = { SYS_clone3 };
 
+/*
+ * A container with NICs keeps CAP_NET_ADMIN in its net namespace
+ * (caps_drop): its dhcpcd's links, addresses and routes, by
+ * NETLINK_ROUTE.  Not nftables' netlink nor xfrm's, which it never needs,
+ * each a large body of the kernel's: a socket of either refused.
+ */
+static const struct seccomp_rule	ct_nl_denied[] = {
+	{ SYS_socket, 0, AF_NETLINK, 2, NETLINK_NETFILTER },
+	{ SYS_socket, 0, AF_NETLINK, 2, NETLINK_XFRM },
+};
+
 #define NELEM(a)	((int)(sizeof(a) / sizeof((a)[0])))
 
-/* ct_filter on this process.  0, or -1 said. */
+/* ct_filter on this process, c's container's.  0, or -1 said. */
 static int
-ct_filter(void)
+ct_filter(const struct ct_conf *c)
 {
 	if (seccomp_install_deny(ct_clone3, NELEM(ct_clone3),
 	    SECCOMP_RET_ERRNO | ENOSYS) != 0 ||
 	    seccomp_install_past(CT_SYS_LAST, SECCOMP_RET_ERRNO | ENOSYS) !=
 	    0 ||
+	    (c->net == CT_NET_BRIDGE && seccomp_install_deny_rules(
+	    ct_nl_denied, NELEM(ct_nl_denied), SECCOMP_RET_ERRNO |
+	    EPROTONOSUPPORT) != 0) ||
 	    seccomp_install_deny_masked(ct_denied, NELEM(ct_denied),
 	    ct_masked, NELEM(ct_masked), NULL, SECCOMP_RET_ERRNO | EPERM) !=
 	    0) {
@@ -563,9 +580,10 @@ root_lay(const struct ct_run *r, int *master, int *slave)
 		return (-1);
 	}
 	if (mount_at(rootfd, "proc", "proc", "proc", MS_NOSUID | MS_NODEV |
-	    MS_NOEXEC, NULL) != 0 || (c->net == CT_NET_NONE &&
+	    MS_NOEXEC, NULL) != 0 || (c->net != CT_NET_HOST &&
 	    mount_at(rootfd, "sys", "sysfs", "sysfs", MS_RDONLY | MS_NOSUID |
-	    MS_NODEV | MS_NOEXEC, NULL) != 0) || dev_lay(rootfd, master, slave) != 0 ||
+	    MS_NODEV | MS_NOEXEC, NULL) != 0) ||
+	    dev_lay(rootfd, master, slave) != 0 ||
 	    run_lay(rootfd) != 0)
 		goto fail;
 	for (i = 0; i < c->nbind; i++)
@@ -773,11 +791,14 @@ ct_env(struct ct_env *e, const char *term)
  * Out of every program's bounding set, before its exec: CAP_NET_ADMIN
  * (the namespace's links, routes and filter) and CAP_NET_RAW (raw and
  * packet sockets).  ping goes by ping_group_range instead (net_lay).
- * 0, or -1 said.
+ * Kept by a container with NICs on bridges: its dhcpcd and its root set
+ * them, in its own namespace alone.  0, or -1 said.
  */
 static int
-caps_drop(void)
+caps_drop(const struct ct_conf *c)
 {
+	if (c->net == CT_NET_BRIDGE)
+		return (0);
 	if (prctl(PR_CAPBSET_DROP, CAP_NET_ADMIN, 0, 0, 0) != 0 ||
 	    prctl(PR_CAPBSET_DROP, CAP_NET_RAW, 0, 0, 0) != 0) {
 		warn("PR_CAPBSET_DROP");
@@ -787,9 +808,9 @@ caps_drop(void)
 }
 
 /*
- * A container's own net namespace (net: none), pid 1's while it holds
- * CAP_NET_ADMIN: lo up, and ICMP echo sockets open to all its groups,
- * so ping needs no CAP_NET_RAW.  0, or -1 said.
+ * A container's own net namespace (all but net: host), pid 1's while it
+ * holds CAP_NET_ADMIN: lo up, and ICMP echo sockets open to all its
+ * groups, so ping needs no CAP_NET_RAW.  0, or -1 said.
  */
 static int
 net_lay(void)
@@ -846,10 +867,10 @@ pid1_lay(const struct ct_run *r, struct pid1_fds *f)
 		return (-1);
 	}
 	if (root_lay(r, &f->master, &f->slave) != 0 ||
-	    (r->conf->net == CT_NET_NONE && net_lay() != 0))
+	    (r->conf->net != CT_NET_HOST && net_lay() != 0))
 		return (-1);
 	return ((r->conf->net == CT_NET_HOST && ct_scope() != 0) ||
-	    ct_filter() != 0 ? -1 : 0);
+	    ct_filter(r->conf) != 0 ? -1 : 0);
 }
 
 /*
@@ -892,7 +913,7 @@ init_exec(const struct ct_run *r, const struct pid1_fds *f)
 	for (i = 0; r->conf->init[i] != NULL; i++)
 		av[k++] = r->conf->init[i];
 	av[k] = NULL;
-	if (caps_drop() == 0)
+	if (caps_drop(r->conf) == 0)
 		execve(av[0], av, ct_env(&e, NULL));
 	saved = errno;
 	(void)dup2(lfd, STDERR_FILENO);
@@ -1317,6 +1338,267 @@ ready_wait(int fd)
 	return (n == 0 ? master : -1);
 }
 
+/* NIC i's names: the host end, swmc<mac>i, and its peer, swmc<mac>pi. */
+static void
+nic_names(const struct ct_nic *n, int i, char host[IFNAMSIZ],
+    char peer[IFNAMSIZ])
+{
+	(void)snprintf(host, IFNAMSIZ, CT_VETH_PREFIX "%02x%02x%02x%d",
+	    n->mac[3], n->mac[4], n->mac[5], i);
+	(void)snprintf(peer, IFNAMSIZ, CT_VETH_PREFIX "%02x%02x%02xp%d",
+	    n->mac[3], n->mac[4], n->mac[5], i);
+}
+
+int
+ct_nics_clean(const struct ct_conf *c)
+{
+	char	host[IFNAMSIZ], peer[IFNAMSIZ];
+	size_t	i;
+	int	fd, rc = 0;
+
+	if (c->nnic == 0)
+		return (0);
+	if ((fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_ROUTE)) < 0) {
+		warn("rtnetlink");
+		return (-1);
+	}
+	for (i = 0; i < c->nnic; i++) {
+		nic_names(&c->nic[i], (int)i, host, peer);
+		if (nl_link_del(fd, host) != 0 && errno != ENODEV) {
+			warn("%s", host);
+			rc = -1;
+		}
+	}
+	(void)close(fd);
+	return (rc);
+}
+
+/*
+ * Each NIC's pair, host root's, in the host's netns: the peer down with
+ * the YAML's MAC, the host end a port of its bridge and up.  A stale pair
+ * of the names replaced (net_veth_pair).  0, or -1 said, none left.
+ */
+static int
+nics_lay(const struct ct_conf *c)
+{
+	struct nl_link	br, h;
+	char		host[IFNAMSIZ], peer[IFNAMSIZ];
+	size_t		i;
+	int		fd;
+
+	if ((fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_ROUTE)) < 0) {
+		warn("rtnetlink");
+		return (-1);
+	}
+	for (i = 0; i < c->nnic; i++) {
+		nic_names(&c->nic[i], (int)i, host, peer);
+		if (nl_link_get(c->nic[i].br, 0, &br) != 0 ||
+		    strcmp(br.kind, "bridge") != 0) {
+			warnx("%s: no bridge", c->nic[i].br);
+			goto fail;
+		}
+		if (net_veth_pair(fd, host, peer, c->nic[i].mac) != 0 ||
+		    nl_link_get(host, 0, &h) != 0 ||
+		    nl_link_master(fd, h.index, br.index) != 0 ||
+		    nl_link_up(fd, h.index, 1) != 0) {
+			warn("%s on %s", host, c->nic[i].br);
+			goto fail;
+		}
+	}
+	(void)close(fd);
+	return (0);
+fail:
+	(void)close(fd);
+	(void)ct_nics_clean(c);
+	return (-1);
+}
+
+/* /proc/<pid>/<file>'s text into b (n bytes, ended): 0, or -1. */
+static int
+proc_text(pid_t pid, const char *file, char *b, size_t n)
+{
+	char	p[64];
+	ssize_t	r;
+	int	fd;
+
+	(void)snprintf(p, sizeof(p), "/proc/%d/%s", (int)pid, file);
+	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	r = read(fd, b, n - 1);
+	(void)close(fd);
+	if (r < 0)
+		return (-1);
+	b[r] = '\0';
+	return (0);
+}
+
+int
+ct_pid1_is(const char *name, pid_t pid, uid_t uid, pid_t ppid)
+{
+	char	cg[1024], st[4096];
+
+	return (pid > 1 && proc_text(pid, "cgroup", cg, sizeof(cg)) == 0 &&
+	    proc_text(pid, "status", st, sizeof(st)) == 0 &&
+	    ct_pid1_words(name, cg, st, uid, ppid));
+}
+
+/*
+ * The mover the ct user's, its one task's caps kept alone:
+ * CAP_SYS_PTRACE, pid 1's net namespace opened (/proc/<pid>/ns/net, a
+ * ptrace read of a process no longer dumpable), and CAP_NET_ADMIN, the
+ * peers moved into it.  Every other cap gone from every set, the
+ * bounding set too, before the ids change (it takes CAP_SETPCAP).  0, or
+ * -1.
+ */
+static int
+mover_become(uid_t uid, gid_t gid)
+{
+	struct __user_cap_header_struct	h = { _LINUX_CAPABILITY_VERSION_3, 0 };
+	struct __user_cap_data_struct	d[2];
+	const uint32_t			keep = (1U << CAP_NET_ADMIN) |
+	    (1U << CAP_SYS_PTRACE);
+	int				c;
+
+	for (c = 0; c <= CAP_LAST_CAP; c++)
+		if (c != CAP_NET_ADMIN && c != CAP_SYS_PTRACE &&
+		    prctl(PR_CAPBSET_DROP, c, 0, 0, 0) != 0 && errno != EINVAL)
+			return (-1);
+	if (prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) != 0 ||
+	    setgroups(0, NULL) != 0 || setresgid(gid, gid, gid) != 0 ||
+	    setresuid(uid, uid, uid) != 0)
+		return (-1);
+	memset(d, 0, sizeof(d));
+	d[0].effective = d[0].permitted = keep;
+	return (syscall(SYS_capset, &h, d) != 0 ? -1 : 0);
+}
+
+/*
+ * The mover: forked by the run's root part, the ct user's with two caps
+ * (mover_become), its one task the peers into pid 1's net namespace
+ * (owned by the container's user namespace, so its root sets them),
+ * named eth<i>.  pid 1's pid from req, its byte on ack once they are
+ * there; an end of req, the run gone before pid 1, or a pid not the
+ * run's pid 1 (ct_pid1_is): none moved, no byte.  It dies with the run.
+ */
+static void __attribute__((noreturn))
+mover(const struct ct_run *r, int req, int ack, uid_t uid, gid_t gid)
+{
+	struct nl_link	l;
+	struct stat	mine, its;
+	pid_t		pid;
+	char		host[IFNAMSIZ], peer[IFNAMSIZ], eth[IFNAMSIZ];
+	char		p[64];
+	size_t		i;
+	int		fd, pfd, ns;
+
+	/* New ids clear PR_SET_PDEATHSIG: it comes after them. */
+	if (mover_become(uid, gid) != 0 ||
+	    prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 ||
+	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+		warn("%s: the mover", r->name);
+		_exit(1);
+	}
+	if (getppid() == 1)
+		_exit(0);
+	if (read(req, &pid, sizeof(pid)) != (ssize_t)sizeof(pid))
+		_exit(0);
+	/*
+	 * The pidfd first, then the checks of the process it holds, then
+	 * the namespace; the pidfd's signal 0 after: the pid not reused.
+	 */
+	(void)snprintf(p, sizeof(p), "/proc/%d/ns/net", (int)pid);
+	if ((pfd = (int)syscall(SYS_pidfd_open, pid, 0)) < 0 ||
+	    !ct_pid1_is(r->name, pid, uid, getppid()) ||
+	    (ns = open(p, O_RDONLY | O_CLOEXEC)) < 0 ||
+	    syscall(SYS_pidfd_send_signal, pfd, 0, NULL, 0) != 0 ||
+	    stat("/proc/self/ns/net", &mine) != 0 || fstat(ns, &its) != 0 ||
+	    (mine.st_dev == its.st_dev && mine.st_ino == its.st_ino)) {
+		warnx("%s: pid %d: not its pid 1", r->name, (int)pid);
+		_exit(1);
+	}
+	if ((fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_ROUTE)) < 0)
+		_exit(1);
+	for (i = 0; i < r->conf->nnic; i++) {
+		nic_names(&r->conf->nic[i], (int)i, host, peer);
+		(void)snprintf(eth, sizeof(eth), "eth%zu", i);
+		if (nl_link_get(peer, 0, &l) != 0 ||
+		    nl_link_move(fd, l.index, ns, eth) != 0) {
+			warn("%s: %s to %s", r->name, peer, eth);
+			_exit(1);
+		}
+	}
+	_exit(write(ack, "", 1) == 1 ? 0 : 1);
+}
+
+/*
+ * The NICs laid and their mover forked, as host root, before the run
+ * is the ct user's (cuid, cgid, the mover's too): r's nic_req, nic_ack
+ * and mover.  None with no NIC on a bridge.  0, or -1 said, none left.
+ */
+static int
+nics_start(struct ct_run *r, uid_t cuid, gid_t cgid)
+{
+	int	req[2], ack[2];
+
+	r->nic_req = r->nic_ack = -1;
+	r->mover = 0;
+	if (r->conf->net != CT_NET_BRIDGE)
+		return (0);
+	if (nics_lay(r->conf) != 0)
+		return (-1);
+	if (pipe2(req, O_CLOEXEC) != 0 || pipe2(ack, O_CLOEXEC) != 0) {
+		warn("pipe");
+		(void)ct_nics_clean(r->conf);
+		return (-1);
+	}
+	if ((r->mover = fork()) < 0) {
+		warn("fork");
+		(void)ct_nics_clean(r->conf);
+		return (-1);
+	}
+	if (r->mover == 0) {
+		(void)close(req[1]);
+		(void)close(ack[0]);
+		mover(r, req[0], ack[1], cuid, cgid);
+	}
+	(void)close(req[0]);
+	(void)close(ack[1]);
+	r->nic_req = req[1];
+	r->nic_ack = ack[0];
+	return (0);
+}
+
+/*
+ * pid 1's NICs, its pid to the mover and its byte back, the mover
+ * reaped: before pid 1 lays its root (its sysfs shows them).  None with
+ * no mover.  0, or -1 said.
+ */
+static int
+nics_give(struct ct_run *r, pid_t p1)
+{
+	char	b;
+	int	st, ok;
+
+	if (r->mover <= 0)
+		return (0);
+	ok = write(r->nic_req, &p1, sizeof(p1)) == (ssize_t)sizeof(p1) &&
+	    read(r->nic_ack, &b, 1) == 1;
+	(void)close(r->nic_req);
+	(void)close(r->nic_ack);
+	r->nic_req = r->nic_ack = -1;
+	while (waitpid(r->mover, &st, 0) < 0 && errno == EINTR)
+		continue;
+	r->mover = 0;
+	if (!ok) {
+		warnx("%s: its NICs not moved", r->name);
+		return (-1);
+	}
+	return (0);
+}
+
 /*
  * The child of run's clone: pid 1, the ends it holds; run's own ends,
  * and shut (the console's socket, the cgroup), closed.
@@ -1332,6 +1614,10 @@ p1_child(const struct ct_run *r, int sync[2], int stop[2], int ready[2],
 	(void)close(ready[0]);
 	(void)close(shut[0]);
 	(void)close(shut[1]);
+	if (r->nic_req >= 0) {
+		(void)close(r->nic_req);
+		(void)close(r->nic_ack);
+	}
 	memset(&f, 0, sizeof(f));
 	f.sync = sync[0];
 	f.stop = stop[0];
@@ -1347,7 +1633,7 @@ p1_child(const struct ct_run *r, int sync[2], int stop[2], int ready[2],
  * said, pid 1 gone.
  */
 static pid_t
-p1_start(const struct ct_run *r, const int shut[2], int *stop, int *master)
+p1_start(struct ct_run *r, const int shut[2], int *stop, int *master)
 {
 	struct clone_args	ca;
 	pid_t			p1;
@@ -1359,7 +1645,7 @@ p1_start(const struct ct_run *r, const int shut[2], int *stop, int *master)
 		return (-1);
 	}
 	memset(&ca, 0, sizeof(ca));
-	ca.flags = CT_NS | (r->conf->net == CT_NET_NONE ? CLONE_NEWNET : 0) |
+	ca.flags = CT_NS | (r->conf->net != CT_NET_HOST ? CLONE_NEWNET : 0) |
 	    CLONE_INTO_CGROUP;
 	ca.exit_signal = SIGCHLD;
 	ca.cgroup = (uint64_t)shut[1];
@@ -1375,7 +1661,7 @@ p1_start(const struct ct_run *r, const int shut[2], int *stop, int *master)
 	*master = -1;
 	if (id_map("newuidmap", p1, (unsigned long)r->uid) != 0 ||
 	    id_map("newgidmap", p1, (unsigned long)r->gid) != 0 ||
-	    write(sync[1], "", 1) != 1 ||
+	    nics_give(r, p1) != 0 || write(sync[1], "", 1) != 1 ||
 	    (*master = ready_wait(ready[0])) < 0) {
 		warnx("%s: init not started", r->name);
 		(void)kill(p1, SIGKILL);
@@ -1439,11 +1725,22 @@ ct_run(struct ct_run *r)
 {
 	uid_t	cuid;
 	gid_t	cgid;
+	int	st;
 
 	if (ct_user(&cuid, &cgid) != 0 || cg_lay(r, cuid, cgid) != 0 ||
 	    rundir_lay(r->name, cuid, cgid) != 0 ||
-	    sv_become(CT_USER, cuid, cgid) != 0)
+	    nics_start(r, cuid, cgid) != 0)
 		return (1);
+	if (sv_become(CT_USER, cuid, cgid) != 0) {
+		/* No pid 1: req's end, the mover gone, nothing moved. */
+		if (r->mover > 0) {
+			(void)close(r->nic_req);
+			(void)close(r->nic_ack);
+			while (waitpid(r->mover, &st, 0) < 0 && errno == EINTR)
+				continue;
+		}
+		return (1);
+	}
 	return (run_ct(r));
 }
 
@@ -1527,8 +1824,8 @@ exec_in(const struct ct_conf *c, char *const argv[], int slave,
 		warnx("%s: not found", argv[0]);
 		_exit(127);
 	}
-	if (caps_drop() != 0 || (c->net == CT_NET_HOST && ct_scope() != 0) ||
-	    ct_filter() != 0)
+	if (caps_drop(c) != 0 || (c->net == CT_NET_HOST && ct_scope() != 0) ||
+	    ct_filter(c) != 0)
 		_exit(126);
 	execve(p, argv, ct_env(&e, getenv("TERM")));
 	warn("%s", p);

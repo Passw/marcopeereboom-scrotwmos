@@ -558,7 +558,8 @@ nl_link_move(int fd, int index, int ns, const char *name)
  * the name already there is refused, never taken.
  */
 int
-nl_veth_add(int fd, const char *name, const char *peer)
+nl_veth_add(int fd, const char *name, const char *peer,
+    const uint8_t *peer_mac)
 {
 	struct nlbuf		*b;
 	struct ifinfomsg	 ifi, *pi;
@@ -579,6 +580,8 @@ nl_veth_add(int fd, const char *name, const char *peer)
 	if ((pi = nl_put(b, sizeof(*pi))) != NULL)
 		pi->ifi_family = AF_UNSPEC;
 	nl_attr_str(b, IFLA_IFNAME, peer);
+	if (peer_mac != NULL)
+		nl_attr(b, IFLA_ADDRESS, peer_mac, NL_LINK_MAC);
 	nl_nest_end(b, p);
 	nl_nest_end(b, data);
 	nl_nest_end(b, info);
@@ -624,6 +627,28 @@ nl_link_up(int fd, int index, int up)
 	ifi.ifi_change = IFF_UP;
 	nl_msg(b, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK, 1, &ifi,
 	    sizeof(ifi));
+	nl_msg_end(b);
+	rv = nl_talk(fd, b, 1);
+	free(b);
+	return (rv);
+}
+
+int
+nl_link_master(int fd, int index, int master)
+{
+	struct nlbuf		*b;
+	struct ifinfomsg	 ifi;
+	uint32_t		 m = (uint32_t)master;
+	int			 rv;
+
+	if ((b = calloc(1, sizeof(*b))) == NULL)
+		return (-1);
+	memset(&ifi, 0, sizeof(ifi));
+	ifi.ifi_family = AF_UNSPEC;
+	ifi.ifi_index = index;
+	nl_msg(b, RTM_NEWLINK, NLM_F_REQUEST | NLM_F_ACK, 1, &ifi,
+	    sizeof(ifi));
+	nl_attr(b, IFLA_MASTER, &m, sizeof(m));
 	nl_msg_end(b);
 	rv = nl_talk(fd, b, 1);
 	free(b);

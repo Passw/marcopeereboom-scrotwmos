@@ -228,10 +228,18 @@ veth_stale(int fd, const char *name)
 		(void)nl_link_del(fd, name);
 }
 
+int
+net_veth_pair(int fd, const char *host, const char *peer,
+    const uint8_t *peer_mac)
+{
+	veth_stale(fd, host);
+	veth_stale(fd, peer);
+	return (nl_veth_add(fd, host, peer, peer_mac));
+}
+
 /*
- * The pair made in one message, the peer down and with no address, a
- * stale veth of either name gone first; then the host end as a tap's.  A
- * failure after the pair takes it down again.
+ * The pair made (net_veth_pair), the peer down and with no address; then
+ * the host end as a tap's.  A failure after the pair takes it down again.
  */
 int
 net_veth_open(const struct net_tap *nt)
@@ -243,9 +251,7 @@ net_veth_open(const struct net_tap *nt)
 	    (fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
 	    NETLINK_ROUTE)) == -1)
 		return (-1);
-	veth_stale(fd, nt->ifname);
-	veth_stale(fd, peer);
-	if (nl_veth_add(fd, nt->ifname, peer) == 0) {
+	if (net_veth_pair(fd, nt->ifname, peer, NULL) == 0) {
 		if (host_end(nt) == 0)
 			rv = 0;
 		else
