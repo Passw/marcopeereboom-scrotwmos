@@ -4005,7 +4005,8 @@ $(ROOT_OK)/test_vm_addr_ns: $(B)/runbox test_vm_addr_ns.sh tally.sh $(B)/dhcp_se
 	@touch $@
 
 $(ROOT_OK)/test_ct_boot: $(B)/runbox test_ct_boot.sh tally.sh \
-    $(B)/bulk_serve $(B)/netprobe $(BUILDDIR)/installer/swmtool | \
+    $(B)/bulk_serve $(B)/netprobe $(B)/dhcp_serve \
+    $(BUILDDIR)/installer/swmtool | \
     $(ROOT_OK)
 	@echo "=== Running swmtool ct end to end (a Void root, its runsvdir, runit) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_ct_boot.sh $(B)

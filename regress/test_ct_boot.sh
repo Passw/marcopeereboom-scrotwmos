@@ -168,7 +168,8 @@ nic_image_make() {
 # its own, /repo, offline: a package, hellop, its runit service
 # /etc/sv/hellop (xbps-create, xbps-rindex here), its INSTALL script
 # writing its own net namespace to /var/pnet: pid 1's, which ct exec
-# joins (pid 1's own link is not to be read: it is not dumpable).
+# joins (pid 1's own link is not to be read: it is not dumpable); and
+# the resolver it sees to /var/pres.
 pkg_image_make() {
 	nic_image_make "$1" || return 1
 	for _p in xbps-install xbps-query sed ln readlink; do
@@ -179,8 +180,9 @@ pkg_image_make() {
 	mkdir -p "$1/repo" "$1/etc/xbps.d" "$1/var/db/xbps" \
 	    "$1/var/cache/xbps" "$W/pkg/etc/sv/hellop" || return 1
 	printf '#!/bin/sh\nexec sleep 100000\n' > "$W/pkg/etc/sv/hellop/run"
-	printf '#!/bin/sh\n[ "$1" = post ] && %s\nexit 0\n' \
-	    'readlink /proc/self/ns/net > /var/pnet' > "$W/pkg/INSTALL"
+	printf '#!/bin/sh\n[ "$1" = post ] && { %s; %s; }\nexit 0\n' \
+	    'readlink /proc/self/ns/net > /var/pnet' \
+	    'sed -n p /etc/resolv.conf > /var/pres' > "$W/pkg/INSTALL"
 	chmod 755 "$W/pkg/etc/sv/hellop/run" "$W/pkg/INSTALL"
 	( cd "$1/repo" && xbps-create -q -A "$(uname -m)" -n hellop-1.0_1 \
 	    -s "the -P test's" "$W/pkg" && xbps-rindex -a "$1/repo"/*.xbps ) \
@@ -785,6 +787,165 @@ if [ "${2:-}" = inner ]; then
 	res V2MAC "$(sed -n 's/.*mac=\(52:54:00:[0-9a-f:]*\).*/\1/p' \
 	    /var/lib/scrotwmos/vm/n1.yaml)"
 
+	# lan0: dhcp: the host's DHCP client (its keeper, the ct user's with
+	# CAP_NET_ADMIN alone; its engine its own uid) on the container's
+	# eth0 in its net namespace, -n both: eth1 vmnat0's.  A server on
+	# lan0 (dhcp_serve, a 6 s lease, gone after 14 s): the lease's
+	# address, route and resolver (bound over the root's, read-only, the
+	# root not written), a renewal, then the lease lost: its address
+	# gone, the resolver emptied.  The container still no CAP_NET_ADMIN
+	# or CAP_NET_RAW.  Stopped: no keeper, no engine.  Again: a lease
+	# again.  A hostile server: no address, the keeper whole.  A clone.
+	ip addr add 10.9.0.1/24 dev lan0
+	"$SWMTOOL" ct create d1 img-2 tiny -n both -a dhcp \
+	    > "$W/d1create.out" 2>&1
+	res D1CREATE "$?"
+	res D1KEY "$(sed -n 's/^lan0: //p' "$CD/d1.yaml" 2>&1)"
+	_dres=$(cat "$CD/d1/root/etc/resolv.conf" 2>&1)
+	"$B/dhcp_serve" lan0 ok 6 14 > "$W/dserve.out" 2>&1 &
+	_ds=$!
+	"$SWMTOOL" ct start d1 > "$W/d1start.out" 2>&1
+	res D1START "$?"
+	# d1's lan0 column in ct list -v, read by its header.
+	d1_lan0() {
+		"$SWMTOOL" ct list -v | awk 'NR == 1 { for (i = 1; i <= NF;
+		    i++) h[$i] = i } $1 == "d1" { print $h["lan0"] }'
+	}
+	d1_leased() {
+		"$SWMTOOL" ct exec d1 ip -4 -o addr show eth0 2>/dev/null |
+		    grep -q ' 10\.9\.0\.50/24 '
+	}
+	until_ok 15 d1_leased && res D1ADDR "yes"
+	"$SWMTOOL" ct exec d1 ip -4 route show default > "$W/d1route" 2>&1
+	grep -q '^default via 10\.9\.0\.1 dev eth0' "$W/d1route" &&
+	    res D1ROUTE "yes"
+	"$SWMTOOL" ct exec d1 ip -4 -o addr show eth1 2>/dev/null |
+	    grep -q ' 10\.83\.87\.[0-9]*/24 ' && res D1NAT "yes"
+	res D1RESOLV "$("$SWMTOOL" ct exec d1 cat /etc/resolv.conf 2>&1 |
+	    grep -m1 nameserver)"
+	[ "$(cat "$CD/d1/root/etc/resolv.conf" 2>&1)" = "$_dres" ] &&
+	    res D1ROOTRES "kept"
+	# The container's root writes no resolver of its own over the bind.
+	"$SWMTOOL" ct exec d1 sh -c 'echo nameserver 192.0.2.66 > \
+	    /etc/resolv.conf' > /dev/null 2>&1 || res D1RESRO "refused"
+	grep -q 192.0.2.66 "$CD/d1/resolv.conf" && res D1RESRO "written"
+	res D1LIST "$(d1_lan0)"
+	# The keeper: the run's child but pid 1, the ct user's (the host's,
+	# a host's own line first), CapEff and CapBnd CAP_NET_ADMIN alone;
+	# its engine its child, neither root nor ct.
+	res D1CTUID "$(id -u ct 2> /dev/null)"
+	_p1=$(cat /run/ct/d1/pid 2> /dev/null)
+	_rn=$(awk '/^PPid:/ { print $2 }' "/proc/$_p1/status" 2> /dev/null)
+	_kp=
+	for _c in $(pgrep -P "$_rn" 2> /dev/null); do
+		[ "$_c" = "$_p1" ] || _kp=$_c
+	done
+	res D1KEEPER "$(awk '/^Uid:/ { u = $2 } /^CapEff:/ { e = $2 }
+	    /^CapBnd:/ { b = $2 } END { print u, e, b }' \
+	    "/proc/$_kp/status" 2> /dev/null)"
+	_ep=$(pgrep -P "$_kp" 2> /dev/null | head -1)
+	res D1ENGINE "$(awk '/^Uid:/ { print $2 }' "/proc/$_ep/status" \
+	    2> /dev/null)"
+	res D1KCG "$(cat "/proc/$_kp/cgroup" "/proc/$_ep/cgroup" 2> /dev/null |
+	    tr '\n' ' ')"
+	_ip=$(pgrep -P "$_p1" 2> /dev/null | head -1)
+	res D1INITCAPS "$(capsets "/proc/$_ip/status")"
+	# A renewal: a REQUEST with the lease's address as ciaddr.
+	d1_renewed() {
+		grep -q 'REQUEST.*ciaddr 10\.9\.0\.50' "$W/dserve.out"
+	}
+	until_ok 12 d1_renewed && res D1RENEW "yes"
+	# The server gone: the lease runs out, the keeper takes it off.
+	d1_lost() {
+		! d1_leased && ! "$SWMTOOL" ct exec d1 grep -q nameserver \
+		    /etc/resolv.conf 2>/dev/null
+	}
+	wait "$_ds"
+	until_ok 30 d1_lost && res D1LOST "yes"
+	res D1LISTLOST "$(d1_lan0)"
+	# The engine stopped (SIGSTOP): it reads no hang-up, so only the
+	# keeper cgroup's kill ends it.
+	kill -STOP "$_ep" 2> /dev/null
+	"$SWMTOOL" ct stop d1 > /dev/null 2>&1
+	# Stopped: no keeper, no engine, no keeper cgroup, no lease word.
+	! kill -0 "$_kp" 2> /dev/null && ! kill -0 "$_ep" 2> /dev/null &&
+	    [ -z "$(pgrep -U 499999 2> /dev/null)" ] &&
+	    [ ! -e "$CG/d1/keeper" ] && [ ! -e /run/ct/d1/lease ] &&
+	    res D1GONE "yes"
+	# Again: a second start, a lease again.
+	"$B/dhcp_serve" lan0 ok 30 20 > "$W/dserve2.out" 2>&1 &
+	_ds=$!
+	"$SWMTOOL" ct start d1 > "$W/d1start2.out" 2>&1
+	until_ok 15 d1_leased && res D1AGAIN "yes"
+	# Its engine killed: the keeper ends (it starts no other), the run
+	# reaps it, says so, and list -v says dead.
+	_p1=$(cat /run/ct/d1/pid 2> /dev/null)
+	_rn=$(awk '/^PPid:/ { print $2 }' "/proc/$_p1/status" 2> /dev/null)
+	for _c in $(pgrep -P "$_rn" 2> /dev/null); do
+		[ "$_c" = "$_p1" ] || kill -9 $(pgrep -P "$_c") 2> /dev/null
+	done
+	d1_dead() {
+		[ "$(d1_lan0)" = dead ] &&
+		    grep -q "keeper ended" /var/log/ct-d1/current
+	}
+	until_ok 10 d1_dead && res D1DEAD "yes"
+	"$SWMTOOL" ct stop d1 > /dev/null 2>&1
+	kill "$_ds" 2> /dev/null
+	wait "$_ds" 2> /dev/null
+	# A hostile server (its router off the subnet): the lease refused,
+	# no address, the keeper whole and the list not dead.
+	"$B/dhcp_serve" lan0 badrouter 6 20 > "$W/dserve3.out" 2>&1 &
+	_ds=$!
+	"$SWMTOOL" ct start d1 > "$W/d1start3.out" 2>&1
+	d1_refused() {
+		grep -q 'refused' /var/log/ct-d1/current 2> /dev/null
+	}
+	until_ok 15 d1_refused && res D1REFUSED "yes"
+	sleep 2
+	_p1=$(cat /run/ct/d1/pid 2> /dev/null)
+	_rn=$(awk '/^PPid:/ { print $2 }' "/proc/$_p1/status" 2> /dev/null)
+	_kp=
+	for _c in $(pgrep -P "$_rn" 2> /dev/null); do
+		[ "$_c" = "$_p1" ] || _kp=$_c
+	done
+	[ -n "$_kp" ] && kill -0 "$_kp" 2> /dev/null && ! d1_leased &&
+	    [ "$(d1_lan0)" = - ] &&
+	    res D1HOSTILE "whole"
+	# A lease file that does not parse as addr/bits: list says -.
+	echo '10.9.0.99/99 x' > /run/ct/d1/lease
+	[ "$(d1_lan0)" = - ] && res D1JUNK "-"
+	"$SWMTOOL" ct stop d1 > /dev/null 2>&1
+	kill "$_ds" 2> /dev/null
+	wait "$_ds" 2> /dev/null
+	# A lease in vmnat0's subnet: the keeper's rule refuses it, as
+	# lan0's static key's.
+	"$B/dhcp_serve" lan0 natnet 6 20 > "$W/dserve4.out" 2>&1 &
+	_ds=$!
+	"$SWMTOOL" ct start d1 > "$W/d1start4.out" 2>&1
+	d1_natnet() {
+		grep -q "not vmnat0's subnet" /var/log/ct-d1/current \
+		    2> /dev/null
+	}
+	until_ok 15 d1_natnet && sleep 2 &&
+	    "$SWMTOOL" ct exec d1 ip -o link show eth0 > "$W/d1nat" 2>&1 &&
+	    "$SWMTOOL" ct exec d1 ip -4 -o addr show eth0 >> "$W/d1nat" \
+	    2>&1 && ! grep -q ' 10\.83\.87\.50/' "$W/d1nat" &&
+	    res D1NATNET "refused"
+	"$SWMTOOL" ct stop d1 > /dev/null 2>&1
+	kill "$_ds" 2> /dev/null
+	wait "$_ds" 2> /dev/null
+	# A clone: lan0: dhcp too, a MAC of its own.
+	"$SWMTOOL" ct clone d1 d2 > "$W/d2clone.out" 2>&1
+	res D2CLONE "$?"
+	res D2KEY "$(sed -n 's/^lan0: //p' "$CD/d2.yaml" 2>&1)"
+	_m='s/^  - \(52:54:00:.*\)/\1/p'
+	[ "$(sed -n "$_m" "$CD/d1.yaml" | head -1)" != \
+	    "$(sed -n "$_m" "$CD/d2.yaml" | head -1)" ] &&
+	    res D2MAC "own"
+	"$SWMTOOL" ct rm d2 > /dev/null 2>&1
+	"$SWMTOOL" ct rm d1 > /dev/null 2>&1
+	ip addr del 10.9.0.1/24 dev lan0
+
 	# -P on vmnat0, offline: the package from the image's own repo, its
 	# service on; the run -P started stopped (its log's down, its pid
 	# gone); no mark left.  Then a start: pid 1 in a net namespace of
@@ -795,9 +956,18 @@ if [ "${2:-}" = inner ]; then
 		exit 0
 	fi
 	pkg_image_make "$CD/images/img-3" || res PKGIMG "no"
+	# The host's resolver a link to a real file, as systemd-resolved
+	# lays it: -P's run follows it (the proof's /etc an overlay).
+	mv /etc/resolv.conf "$W/resolv.host" 2> /dev/null
+	mkdir -p /run/systemd/resolve
+	echo "nameserver 192.0.2.53" > /run/systemd/resolve/stub-resolv.conf
+	ln -s ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
 	"$SWMTOOL" ct create p3 img-3 tiny -n vmnat0 -P hellop \
 	    > "$W/p3create.out" 2>&1
 	res P3CREATE "$?"
+	rm -f /etc/resolv.conf
+	[ -e "$W/resolv.host" ] && mv "$W/resolv.host" /etc/resolv.conf
+	res P3PRES "$(cat "$CD/p3/root/var/pres" 2>&1)"
 	# -P's run on the host's network: its pid 1's net namespace, the
 	# INSTALL script's, the proof's; no stale mark said.
 	[ "$(cat "$CD/p3/root/var/pnet" 2>&1)" = \
@@ -835,7 +1005,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=55
+PLAN=61
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 # runbox's cgroup namespace, its cgroup2 the box's alone; the host's
@@ -875,8 +1045,10 @@ timeout 600 unshare --mount --pid --net --fork --mount-proc \
 if [ "${START:-}" = 0 ] && grep -q "^t1: up, pid " "$W/start.out" &&
     [ "${P1UID:-}" = "$RANGE" ] && [ "${P1SECCOMP:-}" = 2 ] &&
     [ "${P1CG:-}" = "0::/scrotwmos-ct/t1/ct" ] &&
-    awk '$1 == "t1" && $2 == "up" && $7 == "none" && $8 == "'"$RANGE"'"
-    { ok = 1 } END { exit !ok }' "$W/list1.out"; then
+    awk 'NR == 1 { for (i = 1; i <= NF; i++) h[$i] = i }
+    $1 == "t1" && $2 == "up" && $h["net"] == "none" &&
+    $h["range"] == "'"$RANGE"'" { ok = 1 } END { exit !ok }' \
+    "$W/list1.out"; then
 	pass "start: up, pid 1 the range's root, seccomp, its cgroup"
 else
 	cat "$W/start.out" "$W/list1.out" "$W/ctlog1" 2>/dev/null
@@ -1267,6 +1439,72 @@ else
 	grep -a '^n1 ' "$W/topn1.txt" 2> /dev/null | tail -3
 	fail "nics: top, no rx/s and tx/s of n1's"
 fi
+# lan0: dhcp
+if [ "${D1CREATE:-}" = 0 ] && [ "${D1KEY:-}" = dhcp ] &&
+    [ "${D1START:-}" = 0 ] && [ "${D1ADDR:-}" = yes ] &&
+    [ "${D1ROUTE:-}" = yes ] && [ "${D1NAT:-}" = yes ] &&
+    [ "${D1RESOLV:-}" = "nameserver 10.9.0.53" ] &&
+    [ "${D1ROOTRES:-}" = kept ] && [ "${D1RESRO:-}" = refused ] &&
+    [ "${D1LIST:-}" = 10.9.0.50/24 ]; then
+	pass "lan0 dhcp: -n both, the host's client leases eth0 its address," \
+	    "route and resolver, read-only, the root not written; list -v"
+else
+	cat "$W/d1create.out" "$W/d1start.out" "$W/d1route" 2> /dev/null
+	tail -5 /var/log/ct-d1/current 2> /dev/null
+	fail "lan0 dhcp: create ${D1CREATE:-?} ${D1KEY:-?}, start" \
+	    "${D1START:-?}, address ${D1ADDR:-no}, route ${D1ROUTE:-no}," \
+	    "eth1 ${D1NAT:-no}, ${D1RESOLV:-?}, root ${D1ROOTRES:-written}," \
+	    "resolver ${D1RESRO:-?}, list ${D1LIST:-?}"
+fi
+if [ -n "${D1CTUID:-}" ] && [ "${D1KEEPER:-}" = "$D1CTUID $(printf \
+    '%016x' $((1 << 12))) $(printf '%016x' $((1 << 12)))" ] &&
+    [ -n "${D1ENGINE:-}" ] && [ "${D1ENGINE:-}" != 0 ] &&
+    [ "${D1ENGINE:-}" != "$D1CTUID" ] &&
+    [ "${D1KCG:-}" = \
+    "0::/scrotwmos-ct/d1/keeper 0::/scrotwmos-ct/d1/keeper " ] &&
+    [ "${D1INITCAPS:-}" = clean ]; then
+	pass "lan0 dhcp: its keeper the ct user's with CAP_NET_ADMIN alone," \
+	    "its engine its own uid, both in the keeper's cgroup"
+else
+	fail "lan0 dhcp: keeper ${D1KEEPER:-?}, engine ${D1ENGINE:-?}," \
+	    "cgroups ${D1KCG:-?}, init ${D1INITCAPS:-?}"
+fi
+if [ "${D1RENEW:-}" = yes ] && [ "${D1LOST:-}" = yes ] &&
+    [ "${D1LISTLOST:-}" = - ]; then
+	pass "lan0 dhcp: the lease renewed; lost, its address and resolver" \
+	    "taken off"
+else
+	cat "$W/dserve.out" 2> /dev/null
+	fail "lan0 dhcp: renew ${D1RENEW:-no}, lost ${D1LOST:-no}, list" \
+	    "${D1LISTLOST:-?}"
+fi
+if [ "${D1GONE:-}" = yes ] && [ "${D1AGAIN:-}" = yes ] &&
+    [ "${D1DEAD:-}" = yes ]; then
+	pass "lan0 dhcp: stopped, no keeper or engine left; started again," \
+	    "a lease; its engine killed, its keeper's end said, list dead"
+else
+	tail -5 /var/log/ct-d1/current 2> /dev/null
+	fail "lan0 dhcp: gone ${D1GONE:-no}, again ${D1AGAIN:-no}, dead" \
+	    "${D1DEAD:-no}"
+fi
+if [ "${D1REFUSED:-}" = yes ] && [ "${D1HOSTILE:-}" = whole ] &&
+    [ "${D1JUNK:-}" = - ] && [ "${D1NATNET:-}" = refused ]; then
+	pass "lan0 dhcp: a hostile server's lease refused, the keeper whole"
+else
+	cat "$W/dserve3.out" 2> /dev/null
+	tail -5 /var/log/ct-d1/current 2> /dev/null
+	cat "$W/dserve4.out" 2> /dev/null
+	fail "lan0 dhcp: hostile: refused ${D1REFUSED:-no}, keeper" \
+	    "${D1HOSTILE:-gone}, junk ${D1JUNK:-shown}, vmnat0's subnet" \
+	    "${D1NATNET:-taken}"
+fi
+if [ "${D2CLONE:-}" = 0 ] && [ "${D2KEY:-}" = dhcp ] &&
+    [ "${D2MAC:-}" = own ]; then
+	pass "lan0 dhcp: a clone on lan0: dhcp, a MAC of its own"
+else
+	cat "$W/d2clone.out"
+	fail "lan0 dhcp: clone ${D2CLONE:-?}, ${D2KEY:-?}, mac ${D2MAC:-same}"
+fi
 # nics: an old root's dhcpcd
 if [ "${N4START:-}" = 0 ] && [ "${N4OLD:-}" = off ]; then
 	pass "nics: an old root's dhcpcd link taken away at its start, said"
@@ -1300,14 +1538,17 @@ elif [ "${PKGIMG:-}" != no ] && [ "${P3CREATE:-}" = 0 ] &&
     [ "${P3SVC:-}" = on ] &&
     [ "${P3LINK:-}" = yes ] && [ "${P3RUNGONE:-}" = yes ] &&
     [ "${P3LOGDOWN:-}" = yes ] && [ "${P3MARK:-}" = gone ] &&
-    [ "${P3HOSTNS:-}" = yes ] && [ "${P3NOSTALE:-}" = yes ]; then
+    [ "${P3HOSTNS:-}" = yes ] && [ "${P3NOSTALE:-}" = yes ] &&
+    [ "${P3PRES:-}" = "nameserver 192.0.2.53" ]; then
 	pass "-P: the package from the repo, its service on, its run on the" \
-	    "host's network, stopped (down in its log, its pid gone), no mark"
+	    "host's network and its linked resolver, stopped (down in its" \
+	    "log, its pid gone), no mark"
 else
 	cat "$W/p3create.out" "$W/pkgmake.out" 2> /dev/null
 	echo "    link ${P3LINK:-no}, host ns ${P3HOSTNS:-no}, run gone" \
 	    "${P3RUNGONE:-no}, log down ${P3LOGDOWN:-no}, mark" \
-	    "${P3MARK:-left}, no stale said ${P3NOSTALE:-no}"
+	    "${P3MARK:-left}, no stale said ${P3NOSTALE:-no}, resolver" \
+	    "'${P3PRES:-}'"
 	fail "-P: image ${PKGIMG:-made}, create ${P3CREATE:-?}, service" \
 	    "${P3SVC:-no}, link" \
 	    "${P3LINK:-no}, host ns ${P3HOSTNS:-no}, run gone" \

@@ -46,6 +46,15 @@
 #include <stdint.h>
 #include <sys/types.h>
 
+#include "lib/libsession/session_uid.h"	/* SESSION_UID_FLOOR */
+
+/*
+ * The engine's identity: one below the session floor, so it is no
+ * session's uid and no user's (session_uid.h).  Nothing else runs as it.
+ */
+#define NET_DHCP_UID		(SESSION_UID_FLOOR - 1U)
+#define NET_DHCP_GID		(SESSION_UID_FLOOR - 1U)
+
 /* Where the dom0 monitor writes the resolver file. */
 #define NET_DHCP_RESOLV		"/etc/resolv.conf"
 
@@ -215,6 +224,15 @@ struct net_dhcp {
 	 * multihome's two leases, the lower one carries.  0: the kernel's.
 	 */
 	int			 metric;
+	/*
+	 * Set by the caller before the start, both 0 (none) for the dom0's:
+	 * the resolver file as an fd opened before its owner gave up the
+	 * right to open it by path (0: none, by the path, resolv), and v6,
+	 * IPv6 left on the NIC as it is (a container's lan0: its link's
+	 * advertisements) where the dom0 turns it off.
+	 */
+	int			 resolv_fd;
+	int			 v6;
 };
 
 /*
@@ -227,8 +245,9 @@ void	net_dhcp_engine_main(int argc, char *argv[]);
 /*
  * Get ready and write an empty resolver file at `resolv`, so a session
  * that binds it finds it before the first lease; NULL writes none (the
- * net VM).  The log names the engine's owner who ("monitor", "net").
- * -1 when the file cannot be written.
+ * net VM, or a caller that sets resolv_fd after).  The log names the
+ * engine's owner who ("monitor", "net", a container's name).  -1 when
+ * the file cannot be written.
  * Stub: -1.
  */
 int	net_dhcp_init(struct net_dhcp *nd, const char *resolv,
@@ -297,12 +316,18 @@ int	net_dhcp_ifindex_max(void);
 /*
  * Read one record from the engine, check it and apply it -- nd's apply
  * first, when set, before the address goes on.  -1 when the engine is
- * gone or broke the protocol, or apply refused the lease (nothing of it
- * applied): the caller stops the engine, which takes the address away.
- * A lease whose address then fails is removed, apply's rules kept -- they
- * only block too much.  Stub: -1.
+ * gone or broke the protocol; -2 when the lease was refused (invalid,
+ * apply's rules refused it, its address failed), the engine whole: the
+ * dom0 stops its engine for either, which takes the address away; a
+ * caller that cannot start another (a container's keeper) asks again
+ * (LINK_UP, link_owed).  A refused lease leaves the old one whole; one
+ * whose address fails is removed, apply's rules kept -- they only block
+ * too much.  Stub: -1.
  */
 int	net_dhcp_dispatch(struct net_dhcp *nd);
+
+/* The prefix length of a mask already known to be contiguous. */
+int	net_dhcp_mask_bits(uint32_t m);
 
 /*
  * The link's carrier_up_count over rtnetlink (RTM_GETLINK: the net VM

@@ -63,6 +63,7 @@
 #include "lib/libcompat/closefrom.h"
 #include "lib/libcompat/mount_api.h"
 #include "lib/libsession/beneath.h"
+#include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_tap.h"	/* net_veth_pair */
 #include "lib/libsession/seccomp.h"
@@ -83,6 +84,7 @@
 #include <linux/openat2.h>
 #include <linux/sched.h>
 
+#include <arpa/inet.h>
 #include <dirent.h>
 #include <err.h>
 #include <errno.h>
@@ -625,16 +627,27 @@ bind_host(int rootfd, const struct ct_bind *b)
 }
 
 /*
- * -P's run: the host's resolver config bound read-only over the root's,
- * the root's own file never written for it.  0, or -1 said.
+ * A resolver file of the host's bound read-only over the root's, the
+ * root's own file never written for it: -P's run, the host's own
+ * (/etc/resolv.conf); lan0: dhcp's, its keeper's (CT_LEASE_RESOLV in the
+ * wrapper).  0, or -1 said.
  */
 static int
-resolv_bind(int rootfd)
+resolv_bind(int rootfd, const char *src, int follow)
 {
-	int	fd, rc;
+	struct stat	sb;
+	int		fd, rc;
 
-	if ((fd = open("/etc/resolv.conf", O_PATH | O_CLOEXEC)) < 0) {
-		warn("/etc/resolv.conf");
+	/*
+	 * The host's own is followed (systemd-resolved's is a link); the
+	 * keeper's, root's in the wrapper, is a plain file or nothing.
+	 */
+	if ((fd = open(src, O_PATH | (follow ? 0 : O_NOFOLLOW) |
+	    O_CLOEXEC)) < 0 || (!follow && (fstat(fd, &sb) != 0 ||
+	    !S_ISREG(sb.st_mode)))) {
+		warn("%s", src);
+		if (fd >= 0)
+			(void)close(fd);
 		return (-1);
 	}
 	rc = bind_at(rootfd, "etc/resolv.conf", fd, "", 1, 1);
@@ -664,6 +677,7 @@ root_lay(const struct ct_run *r, int *master, int *slave)
 {
 	const struct ct_conf	*c = r->conf;
 	char			 root[PATH_MAX], o[3 * PATH_MAX], size[48];
+	char			 lp[PATH_MAX];
 	size_t			 i;
 	int			 rootfd;
 
@@ -707,8 +721,14 @@ root_lay(const struct ct_run *r, int *master, int *slave)
 	for (i = 0; i < c->nbind; i++)
 		if (bind_host(rootfd, &c->bind[i]) != 0)
 			goto fail;
-	if (r->pkgnet && resolv_bind(rootfd) != 0)
+	if (r->pkgnet && resolv_bind(rootfd, "/etc/resolv.conf", 1) != 0)
 		goto fail;
+	if (!r->pkgnet && c->lan.dhcp) {
+		(void)snprintf(lp, sizeof(lp), CT_DIR "/%s/" CT_LEASE_RESOLV,
+		    r->name);
+		if (resolv_bind(rootfd, lp, 0) != 0)
+			goto fail;
+	}
 	if (fchdir(rootfd) != 0 || syscall(SYS_pivot_root, ".", ".") != 0 ||
 	    umount2(".", MNT_DETACH) != 0 || chdir("/") != 0) {
 		warn("pivot_root");
@@ -960,7 +980,8 @@ caps_net_off(void)
 
 /*
  * NIC i (eth<i>, the mover's name) its address, addr/bits, and a
- * default route via gw at metric, over the AF_INET socket s; IPv6 as
+ * default route via gw at metric, over the AF_INET socket s (addr 0:
+ * up alone, lan0: dhcp's, its keeper leasing one); IPv6 as
  * v6: on with the router's advertisements taken (lan0's: its link's,
  * mDNS and HomeKit), or off (VMNAT_BR's: IPv4 alone, as its pins).  0,
  * or -1 said.
@@ -980,9 +1001,9 @@ eth_lay(int s, int i, uint32_t addr, int bits, uint32_t gw, int metric,
 	if (net_if_sysctl("ipv6", eth, "disable_ipv6", v6 ? "0\n" : "1\n",
 	    no6) != 0 || (v6 && (net_if_sysctl("ipv6", eth, "accept_ra",
 	    "1\n", no6) != 0 || net_if_sysctl("ipv6", eth, "autoconf", "1\n",
-	    no6) != 0)) || net_if_addr_up(s, eth, addr, ~0U << (32 - bits)) !=
-	    0 ||
-	    net_route_default(s, eth, gw, metric) != 0) {
+	    no6) != 0)) || (addr == 0 ? net_if_up(s, eth) : net_if_addr_up(s,
+	    eth, addr, ~0U << (32 - bits))) != 0 ||
+	    (addr != 0 && net_route_default(s, eth, gw, metric) != 0)) {
 		warn("%s", eth);
 		return (-1);
 	}
@@ -1422,11 +1443,39 @@ run_kill(struct run_st *u)
 }
 
 /*
+ * lan0's lease word, CT_RUN/<name>/CT_LEASE (the ct user's run
+ * directory; the keeper's and the run's, both the ct user's): w, or
+ * none with w NULL.  ct list -v's.
+ */
+static void
+lease_put(const char *name, const char *w)
+{
+	char	p[PATH_MAX];
+	size_t	n;
+	int	fd;
+
+	(void)snprintf(p, sizeof(p), CT_RUN "/%s/" CT_LEASE, name);
+	if (w == NULL) {
+		if (unlink(p) != 0 && errno != ENOENT)
+			warn("%s", p);
+		return;
+	}
+	n = strlen(w);
+	if ((fd = open(p, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW |
+	    O_NONBLOCK | O_CLOEXEC, 0644)) < 0 ||
+	    write(fd, w, n) != (ssize_t)n)
+		warn("%s", p);
+	if (fd >= 0)
+		(void)close(fd);
+}
+
+/*
  * run's loop, the ct user's: the console served, runsv's TERM (or INT,
- * HUP) the stop, pid 1's end the run's.  Its exit: pid 1's.
+ * HUP) the stop, lan0: dhcp's keeper (keeper, 0: none) reaped and said
+ * if it ends first, pid 1's end the run's.  Its exit: pid 1's.
  */
 static int
-run_loop(const char *name, pid_t p1, int stop, struct con *k)
+run_loop(const char *name, pid_t p1, pid_t keeper, int stop, struct con *k)
 {
 	struct signalfd_siginfo	si;
 	struct pollfd		pfd[4];
@@ -1463,9 +1512,20 @@ run_loop(const char *name, pid_t p1, int stop, struct con *k)
 		if (!(pfd[0].revents & POLLIN) ||
 		    read(sfd, &si, sizeof(si)) != (ssize_t)sizeof(si))
 			continue;
-		if (si.ssi_signo != SIGCHLD)
+		if (si.ssi_signo != SIGCHLD) {
 			run_stop(&u);
-		else if (waitpid(p1, &st, WNOHANG) == p1) {
+			continue;
+		}
+		/* lan0: dhcp's keeper ended before pid 1: said, listed. */
+		if (keeper > 0 && waitpid(keeper, &st, WNOHANG) == keeper) {
+			warnx("%s: lan0's keeper ended (%s %d): no lease till "
+			    "the next start", name,
+			    WIFEXITED(st) ? "exit" : "signal",
+			    WIFEXITED(st) ? WEXITSTATUS(st) : WTERMSIG(st));
+			lease_put(name, CT_LEASE_DEAD "\n");
+			keeper = 0;
+		}
+		if (waitpid(p1, &st, WNOHANG) == p1) {
 			/* A stop that took no kill is clean; no stop, no word. */
 			if (u.stop < 0 && !u.killed)
 				run_killed(name, 0);
@@ -1480,9 +1540,40 @@ run_loop(const char *name, pid_t p1, int stop, struct con *k)
 }
 
 int
+ct_cg_kill(const char *name, const char *sub)
+{
+	char	p[PATH_MAX], b[256];
+	ssize_t	n;
+	int	i, fd;
+
+	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/%s/cgroup.kill", name,
+	    sub);
+	if ((fd = open(p, O_WRONLY | O_CLOEXEC)) < 0)
+		return (errno == ENOENT ? 0 : -1);
+	n = write(fd, "1", 1);
+	(void)close(fd);
+	if (n != 1) {
+		warn("%s", p);
+		return (-1);
+	}
+	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/%s/cgroup.events", name,
+	    sub);
+	for (i = 0; i < SV_WAIT_S * 10; i++) {
+		if ((n = vt_slurp(p, b, sizeof(b))) < 0)
+			return (errno == ENOENT ? 0 : -1);
+		if (strstr(b, "populated 0\n") != NULL)
+			return (0);
+		sv_nap_ms(100);
+	}
+	warnx("%s: its cgroup %s still holds a process", name, sub);
+	return (-1);
+}
+
+int
 ct_cg_clean(const char *name)
 {
-	static const char *const	sub[] = { "/ct", "/run", "" };
+	static const char *const	sub[] = { "/ct", "/run",
+	    "/" CT_CG_KEEPER, "" };
 	char				p[PATH_MAX];
 	size_t				i;
 	int				rc = 0;
@@ -1497,7 +1588,11 @@ ct_cg_clean(const char *name)
 	return (rc);
 }
 
-/* What run leaves: pid, console, the container's cgroup. */
+/*
+ * What run leaves: pid, console, lan0's lease, the container's cgroup;
+ * lan0: dhcp's keeper and its engine killed by their cgroup's kill (the
+ * engine, another uid, takes no death signal from the keeper).
+ */
 static void
 run_clean(const char *name)
 {
@@ -1507,7 +1602,12 @@ run_clean(const char *name)
 	(void)unlink(p);
 	(void)snprintf(p, sizeof(p), CT_RUN "/%s/console", name);
 	(void)unlink(p);
+	(void)snprintf(p, sizeof(p), CT_RUN "/%s/" CT_LEASE, name);
+	(void)unlink(p);
 	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/ct", name);
+	(void)rmdir(p);
+	(void)ct_cg_kill(name, CT_CG_KEEPER);
+	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/" CT_CG_KEEPER, name);
 	(void)rmdir(p);
 }
 
@@ -1667,24 +1767,27 @@ ct_pid1_is(const char *name, pid_t pid, uid_t uid, pid_t ppid)
 }
 
 /*
- * The mover the ct user's, its one task's caps kept alone:
- * CAP_SYS_PTRACE, pid 1's net namespace opened (/proc/<pid>/ns/net, a
- * ptrace read of a process no longer dumpable), and CAP_NET_ADMIN, the
- * peers moved into it.  Every other cap gone from every set, the
- * bounding set too, before the ids change (it takes CAP_SETPCAP).  0, or
- * -1.
+ * A helper of the run's root part the ct user's, its task's caps kept
+ * alone (keep, caps below 32): the mover's CAP_SYS_PTRACE, pid 1's net
+ * namespace opened (/proc/<pid>/ns/net, a ptrace read of a process no
+ * longer dumpable), and CAP_NET_ADMIN, the peers moved into it; the
+ * keeper's CAP_NET_ADMIN, a lease applied.  Every other cap gone from
+ * every set, the bounding set too, before the ids change (it takes
+ * CAP_SETPCAP); not dumpable after them (their change sets dumpable to
+ * fs.suid_dumpable), so the run, the same uid, ptraces neither.  Then
+ * its death with the run's (the ids clear it), the run, parent, still
+ * its parent after it (a run gone before is no signal), and no new
+ * privileges.  0, or -1.
  */
 static int
-mover_become(uid_t uid, gid_t gid)
+helper_become(uid_t uid, gid_t gid, uint32_t keep, pid_t parent)
 {
 	struct __user_cap_header_struct	h = { _LINUX_CAPABILITY_VERSION_3, 0 };
 	struct __user_cap_data_struct	d[2];
-	const uint32_t			keep = (1U << CAP_NET_ADMIN) |
-	    (1U << CAP_SYS_PTRACE);
 	int				c;
 
 	for (c = 0; c <= CAP_LAST_CAP; c++)
-		if (c != CAP_NET_ADMIN && c != CAP_SYS_PTRACE &&
+		if ((c >= 32 || (keep & (1U << c)) == 0) &&
 		    prctl(PR_CAPBSET_DROP, c, 0, 0, 0) != 0 && errno != EINVAL)
 			return (-1);
 	if (prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) != 0 ||
@@ -1693,44 +1796,27 @@ mover_become(uid_t uid, gid_t gid)
 		return (-1);
 	memset(d, 0, sizeof(d));
 	d[0].effective = d[0].permitted = keep;
-	return (syscall(SYS_capset, &h, d) != 0 ? -1 : 0);
+	return (syscall(SYS_capset, &h, d) != 0 ||
+	    prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 ||
+	    prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 ||
+	    getppid() != parent ||
+	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ? -1 : 0);
 }
 
 /*
- * The mover: forked by the run's root part, the ct user's with two caps
- * (mover_become), its one task the peers into pid 1's net namespace
- * (owned by the container's user namespace), named eth<i>; pid 1 sets
- * their addresses and routes before init (net_lay).  pid 1's pid from
- * req, its byte on ack once they are there; an end of req, the run gone
- * before pid 1, or a pid not the run's pid 1 (ct_pid1_is): none moved,
- * no byte.  It dies with the run.
+ * pid 1's net namespace, opened by a helper of the run's (its parent)
+ * with pid from the run, uid the ct user's (pid 1's before it is the
+ * container's root): the pidfd first, then the checks of the process it
+ * holds (ct_pid1_is), then the namespace, never the host's; the pidfd's
+ * signal 0 after, the pid not reused.  The fd, or -1 said.
  */
-static void __attribute__((noreturn))
-mover(const struct ct_run *r, int req, int ack, uid_t uid, gid_t gid)
+static int
+pid1_net(const struct ct_run *r, pid_t pid, uid_t uid)
 {
-	struct nl_link	l;
 	struct stat	its;
-	pid_t		pid;
-	char		host[IFNAMSIZ], peer[IFNAMSIZ], eth[IFNAMSIZ];
 	char		p[64];
-	size_t		i;
-	int		fd, pfd, ns;
+	int		pfd, ns = -1;
 
-	/* New ids clear PR_SET_PDEATHSIG: it comes after them. */
-	if (mover_become(uid, gid) != 0 ||
-	    prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 ||
-	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
-		warn("%s: the mover", r->name);
-		_exit(1);
-	}
-	if (getppid() == 1)
-		_exit(0);
-	if (read(req, &pid, sizeof(pid)) != (ssize_t)sizeof(pid))
-		_exit(0);
-	/*
-	 * The pidfd first, then the checks of the process it holds, then
-	 * the namespace; the pidfd's signal 0 after: the pid not reused.
-	 */
 	(void)snprintf(p, sizeof(p), "/proc/%d/ns/net", (int)pid);
 	if ((pfd = (int)syscall(SYS_pidfd_open, pid, 0)) < 0 ||
 	    !ct_pid1_is(r->name, pid, uid, getppid()) ||
@@ -1738,8 +1824,43 @@ mover(const struct ct_run *r, int req, int ack, uid_t uid, gid_t gid)
 	    syscall(SYS_pidfd_send_signal, pfd, 0, NULL, 0) != 0 ||
 	    fstat(ns, &its) != 0 || ct_net_mine(&its) != 0) {
 		warnx("%s: pid %d: not its pid 1", r->name, (int)pid);
+		if (ns >= 0)
+			(void)close(ns);
+		ns = -1;
+	}
+	if (pfd >= 0)
+		(void)close(pfd);
+	return (ns);
+}
+
+/*
+ * The mover: forked by the run's root part, the ct user's with two caps
+ * (helper_become), its one task the peers into pid 1's net namespace
+ * (owned by the container's user namespace), named eth<i>; pid 1 sets
+ * their addresses and routes before init (net_lay).  pid 1's pid from
+ * req, its byte on ack once they are there; an end of req, the run gone
+ * before pid 1, or a pid not the run's pid 1 (ct_pid1_is): none moved,
+ * no byte.  It dies with the run.
+ */
+static void __attribute__((noreturn))
+mover(const struct ct_run *r, int req, int ack, uid_t uid, gid_t gid,
+    pid_t parent)
+{
+	struct nl_link	l;
+	pid_t		pid;
+	char		host[IFNAMSIZ], peer[IFNAMSIZ], eth[IFNAMSIZ];
+	size_t		i;
+	int		fd, ns;
+
+	if (helper_become(uid, gid, (1U << CAP_NET_ADMIN) |
+	    (1U << CAP_SYS_PTRACE), parent) != 0) {
+		warn("%s: the mover", r->name);
 		_exit(1);
 	}
+	if (read(req, &pid, sizeof(pid)) != (ssize_t)sizeof(pid))
+		_exit(0);
+	if ((ns = pid1_net(r, pid, uid)) < 0)
+		_exit(1);
 	if ((fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
 	    NETLINK_ROUTE)) < 0)
 		_exit(1);
@@ -1755,6 +1876,253 @@ mover(const struct ct_run *r, int req, int ack, uid_t uid, gid_t gid)
 	_exit(write(ack, "", 1) == 1 ? 0 : 1);
 }
 
+/* nd's lease, "addr/bits", while it holds one (lease_put). */
+static void
+lease_note(const char *name, const struct net_dhcp *nd)
+{
+	struct in_addr	in;
+	char		a[INET_ADDRSTRLEN], b[32];
+
+	if (!nd->bound) {
+		lease_put(name, NULL);
+		return;
+	}
+	in.s_addr = nd->lease.addr;
+	(void)inet_ntop(AF_INET, &in, a, sizeof(a));
+	(void)snprintf(b, sizeof(b), "%s/%d\n", a,
+	    net_dhcp_mask_bits(ntohl(nd->lease.mask)));
+	lease_put(name, b);
+}
+
+/*
+ * The keeper's rule for a lease before its address goes on (nd's apply):
+ * lan0's, as a static address's (ct_lan_ok): on its subnet, its router
+ * there, never vmnat0's subnet.  A lease with no router is no lan0's.
+ * 0, or -1 said: refused.
+ */
+static int
+keeper_apply(const struct net_dhcp *nd, const struct net_dhcp_lease *l,
+    const void *arg)
+{
+	struct ct_lan	lan;
+	const char	*why;
+
+	(void)arg;
+	memset(&lan, 0, sizeof(lan));
+	lan.addr = ntohl(l->addr);
+	lan.bits = net_dhcp_mask_bits(ntohl(l->mask));
+	lan.gw = ntohl(l->router);
+	if ((why = ct_lan_ok(&lan)) == NULL)
+		return (0);
+	warnx("%s: dhcp: %s: %s", nd->who, nd->ifname, why);
+	return (-1);
+}
+
+/*
+ * The keeper's end: its engine told (the socket closed: it ends on the
+ * hang-up, of another uid than the keeper's, no kill of it), reaped,
+ * then the lease taken off lan0's NIC (net_dhcp_stop, no engine left).
+ * The run reaps the keeper and says it.
+ */
+static void __attribute__((noreturn))
+keeper_end(const char *name, struct net_dhcp *nd)
+{
+	int	st;
+
+	if (nd->fd != -1)
+		(void)close(nd->fd);
+	nd->fd = -1;
+	if (nd->pid > 0)
+		while (waitpid(nd->pid, &st, 0) < 0 && errno == EINTR)
+			continue;
+	nd->pid = -1;
+	net_dhcp_stop(nd);
+	lease_note(name, nd);
+	_exit(1);
+}
+
+/*
+ * lan0: dhcp's keeper: forked by the run's root part (run its pid), host
+ * root's till its client runs.  In its own cgroup (CT_CG_KEEPER, the ct
+ * user's to kill), its engine with it.  pid 1's pid from req (after the
+ * mover's), its net namespace opened (pid1_net) and entered; the tree's
+ * own DHCP client there on lan0's NIC (net_dhcp.c, the one the dom0
+ * runs), IPv6 left on, the lease held to lan0's rule (keeper_apply), the
+ * resolver file rfd (CT_LEASE_RESOLV in the wrapper, bound over the
+ * root's) written in place: its engine exec'd as root, which drops to
+ * its own uid in an empty net namespace.  Then the keeper the ct user's
+ * with CAP_NET_ADMIN alone (helper_become), and a byte on ack: a start
+ * fails with a keeper that did not get there.  It applies the lease,
+ * renews it, takes it off when lost; a refused one off, the engine
+ * asked again (LINK_UP) KEEP_RETRY ms on, doubled to KEEP_RETRY_MAX.
+ * It dies with the run; its engine ending ends it (it is root no longer
+ * to start another).
+ */
+#define CT_KEEP_TICK		1000	/* ms: the link read, net_dhcp_link's */
+#define CT_KEEP_RETRY		(NET_DHCP_BACKOFF_MAX * 1000)
+#define CT_KEEP_RETRY_MAX	64000
+static void __attribute__((noreturn))
+keeper(const struct ct_run *r, int req, int ack, int rfd, uid_t uid,
+    gid_t gid, pid_t run)
+{
+	struct net_dhcp	nd;
+	struct pollfd	pf;
+	char		eth[IFNAMSIZ], p[PATH_MAX], me[16];
+	long long	again = 0, wait = CT_KEEP_RETRY;
+	uint32_t	had = 0;
+	pid_t		pid, w;
+	size_t		i;
+	int		ns, st, d;
+
+	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/" CT_CG_KEEPER
+	    "/cgroup.procs", r->name);
+	(void)snprintf(me, sizeof(me), "%d", (int)getpid());
+	if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 ||
+	    getppid() != run || put(p, me) != 0)
+		_exit(1);
+	if (read(req, &pid, sizeof(pid)) != (ssize_t)sizeof(pid))
+		_exit(0);
+	if ((ns = pid1_net(r, pid, uid)) < 0 ||
+	    syscall(SYS_setns, ns, CLONE_NEWNET) != 0) {
+		warn("%s: the keeper", r->name);
+		_exit(1);
+	}
+	(void)close(ns);
+	(void)close(req);
+	for (i = 0; i < r->conf->nnic; i++)
+		if (strcmp(r->conf->nic[i].br, "lan0") == 0)
+			break;
+	(void)snprintf(eth, sizeof(eth), "eth%d", (int)i);
+	(void)net_dhcp_init(&nd, NULL, r->name);
+	nd.resolv_fd = rfd;
+	nd.v6 = 1;
+	nd.apply = keeper_apply;
+	if (net_dhcp_start(&nd, eth, 0) != 0)
+		_exit(1);
+	if (helper_become(uid, gid, 1U << CAP_NET_ADMIN, run) != 0 ||
+	    write(ack, "", 1) != 1) {
+		warn("%s: the keeper", r->name);
+		keeper_end(r->name, &nd);
+	}
+	(void)close(ack);
+	pf.fd = nd.fd;
+	pf.events = POLLIN;
+	for (;;) {
+		if (poll(&pf, 1, CT_KEEP_TICK) < 0) {
+			if (errno == EINTR)
+				continue;
+			keeper_end(r->name, &nd);
+		}
+		if (pf.revents != 0 && (d = net_dhcp_dispatch(&nd)) != 0) {
+			if (d != -2)
+				keeper_end(r->name, &nd);
+			/* Refused, the held lease whole: asked again later. */
+			if (again == 0) {
+				again = sv_now_ms() + wait;
+				if ((wait *= 2) > CT_KEEP_RETRY_MAX)
+					wait = CT_KEEP_RETRY_MAX;
+			}
+		}
+		while ((w = waitpid(-1, &st, WNOHANG)) > 0)
+			if (net_dhcp_reaped(&nd, w, st))
+				keeper_end(r->name, &nd);
+		if (again != 0 && sv_now_ms() >= again) {
+			again = 0;
+			nd.link_owed = 1;
+		}
+		(void)net_dhcp_link(&nd, net_dhcp_ups(eth));
+		if ((nd.bound ? nd.lease.addr : 0) != had) {
+			had = nd.bound ? nd.lease.addr : 0;
+			if (had != 0)
+				wait = CT_KEEP_RETRY;
+			lease_note(r->name, &nd);
+		}
+	}
+}
+
+/*
+ * lan0: dhcp's resolver file, CT_LEASE_RESOLV in the wrapper: root's,
+ * 0644, a plain file, emptied, before pid 1 binds it.  Its fd (the
+ * keeper's, written in place), or -1 said.
+ */
+static int
+resolv_lay(const char *name)
+{
+	struct stat	sb;
+	char		p[PATH_MAX];
+	int		fd;
+
+	(void)snprintf(p, sizeof(p), CT_DIR "/%s/" CT_LEASE_RESOLV, name);
+	if ((fd = open(p, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK |
+	    O_CLOEXEC, 0644)) < 0 || fstat(fd, &sb) != 0 ||
+	    !S_ISREG(sb.st_mode) || sb.st_nlink != 1 ||
+	    fchown(fd, 0, 0) != 0 || fchmod(fd, 0644) != 0 ||
+	    ftruncate(fd, 0) != 0) {
+		warn("%s", p);
+		if (fd >= 0)
+			(void)close(fd);
+		return (-1);
+	}
+	return (fd);
+}
+
+/*
+ * The keeper's cgroup, CT_CGROUP/<name>/CT_CG_KEEPER: root's, the ct
+ * user's to kill (cgroup.kill) and to remove, so the run's end ends
+ * the engine too, whose uid takes no signal from the keeper's.  0, or
+ * -1 said.
+ */
+static int
+keeper_cg(const char *name, uid_t cuid, gid_t cgid)
+{
+	char	dir[PATH_MAX];
+
+	(void)snprintf(dir, sizeof(dir), CT_CGROUP "/%s/" CT_CG_KEEPER, name);
+	if (mkdir(dir, 0755) != 0 && errno != EEXIST) {
+		warn("%s", dir);
+		return (-1);
+	}
+	return (own(dir, "", cuid, cgid) != 0 ||
+	    own(dir, "cgroup.kill", cuid, cgid) != 0 ? -1 : 0);
+}
+
+/*
+ * lan0: dhcp's keeper forked, as host root, its resolver file laid
+ * first (resolv_lay), its cgroup (keeper_cg): r's lease_req, lease_ack
+ * and keeper.  Refused while the engine's uid is an account's or on a
+ * subordinate id line (vm_id_free).  It leases only once the mover's
+ * peers are pid 1's (nics_give).  0, or -1 said.
+ */
+static int
+keeper_start(struct ct_run *r, uid_t cuid, gid_t cgid)
+{
+	pid_t	run = getpid();
+	int	req[2], ack[2], rfd;
+
+	if (vm_id_free(NET_DHCP_UID, "the DHCP engine") != 0 ||
+	    keeper_cg(r->name, cuid, cgid) != 0 ||
+	    (rfd = resolv_lay(r->name)) < 0)
+		return (-1);
+	if (pipe2(req, O_CLOEXEC) != 0 || pipe2(ack, O_CLOEXEC) != 0 ||
+	    (r->keeper = fork()) < 0) {
+		warn("%s: the keeper", r->name);
+		(void)close(rfd);
+		r->keeper = 0;
+		return (-1);
+	}
+	if (r->keeper == 0) {
+		(void)close(req[1]);
+		(void)close(ack[0]);
+		keeper(r, req[0], ack[1], rfd, cuid, cgid, run);
+	}
+	(void)close(rfd);
+	(void)close(req[0]);
+	(void)close(ack[1]);
+	r->lease_req = req[1];
+	r->lease_ack = ack[0];
+	return (0);
+}
+
 /*
  * The NICs laid and their mover forked, as host root, before the run
  * is the ct user's (cuid, cgid, the mover's too): r's nic_req, nic_ack
@@ -1763,12 +2131,15 @@ mover(const struct ct_run *r, int req, int ack, uid_t uid, gid_t gid)
 static int
 nics_start(struct ct_run *r, uid_t cuid, gid_t cgid)
 {
+	pid_t	run = getpid();
 	int	req[2], ack[2];
 
-	r->nic_req = r->nic_ack = -1;
-	r->mover = 0;
+	r->nic_req = r->nic_ack = r->lease_req = r->lease_ack = -1;
+	r->mover = r->keeper = 0;
 	if (r->conf->net != CT_NET_BRIDGE)
 		return (0);
+	if (r->conf->lan.dhcp && keeper_start(r, cuid, cgid) != 0)
+		return (-1);
 	if (nics_lay(r->conf) != 0)
 		return (-1);
 	if (pipe2(req, O_CLOEXEC) != 0 || pipe2(ack, O_CLOEXEC) != 0) {
@@ -1784,7 +2155,7 @@ nics_start(struct ct_run *r, uid_t cuid, gid_t cgid)
 	if (r->mover == 0) {
 		(void)close(req[1]);
 		(void)close(ack[0]);
-		mover(r, req[0], ack[1], cuid, cgid);
+		mover(r, req[0], ack[1], cuid, cgid, run);
 	}
 	(void)close(req[0]);
 	(void)close(ack[1]);
@@ -1818,6 +2189,18 @@ nics_give(struct ct_run *r, pid_t p1)
 		warnx("%s: its NICs not moved", r->name);
 		return (-1);
 	}
+	/* lan0: dhcp's keeper, its byte once it holds pid 1's namespace. */
+	if (r->lease_req >= 0) {
+		ok = write(r->lease_req, &p1, sizeof(p1)) ==
+		    (ssize_t)sizeof(p1) && read(r->lease_ack, &b, 1) == 1;
+		(void)close(r->lease_req);
+		(void)close(r->lease_ack);
+		r->lease_req = r->lease_ack = -1;
+		if (!ok) {
+			warnx("%s: no keeper of its lease", r->name);
+			return (-1);
+		}
+	}
 	return (0);
 }
 
@@ -1839,6 +2222,10 @@ p1_child(const struct ct_run *r, int sync[2], int stop[2], int ready[2],
 	if (r->nic_req >= 0) {
 		(void)close(r->nic_req);
 		(void)close(r->nic_ack);
+	}
+	if (r->lease_req >= 0) {
+		(void)close(r->lease_req);
+		(void)close(r->lease_ack);
 	}
 	memset(&f, 0, sizeof(f));
 	f.sync = sync[0];
@@ -1936,7 +2323,7 @@ run_ct(struct ct_run *r)
 	printf("%s: up%s, pid 1 %d, %s\n", r->name, r->temp ? ", temp" : "",
 	    (int)p1, r->conf->init[0]);
 	(void)fflush(stdout);
-	rc = run_loop(r->name, p1, stop, &k);
+	rc = run_loop(r->name, p1, r->keeper, stop, &k);
 	run_clean(r->name);
 	printf("%s: down, %d\n", r->name, rc);
 	return (rc);
@@ -1959,6 +2346,12 @@ ct_run(struct ct_run *r)
 			(void)close(r->nic_req);
 			(void)close(r->nic_ack);
 			while (waitpid(r->mover, &st, 0) < 0 && errno == EINTR)
+				continue;
+		}
+		if (r->keeper > 0) {
+			(void)close(r->lease_req);
+			(void)close(r->lease_ack);
+			while (waitpid(r->keeper, &st, 0) < 0 && errno == EINTR)
 				continue;
 		}
 		return (1);

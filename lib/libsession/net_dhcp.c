@@ -71,14 +71,8 @@
 #include <time.h>
 #include <unistd.h>
 
-/*
- * The engine's identity: one below the session floor, so it is no
- * session's uid and no user's (session_uid.h).  Nothing else runs as it.
- */
-#define NET_DHCP_UID		(SESSION_UID_FLOOR - 1U)
 _Static_assert(NET_DHCP_UID != NET_TRUNK_UID,
     "the DHCP engine and the trunk run as two uids");
-#define NET_DHCP_GID		(SESSION_UID_FLOOR - 1U)
 
 /* Where the exec'd engine finds its two sockets. */
 #define ENGINE_FD_PKT		3
@@ -512,9 +506,8 @@ addr_unicast(uint32_t h)
 	return ((h >> 24) != 0 && (h >> 24) != 127 && (h >> 28) < 14);
 }
 
-/* The prefix length of a mask already known to be contiguous. */
-static int
-mask_bits(uint32_t m)
+int
+net_dhcp_mask_bits(uint32_t m)
 {
 	int	n;
 
@@ -567,7 +560,7 @@ net_dhcp_resolv_format(const struct net_dhcp_lease *l, char *buf,
 	uint32_t	i;
 	int		r;
 
-	r = snprintf(buf, len, "# written by the dom0 DHCP client\n");
+	r = snprintf(buf, len, "# written by the scrotwmos DHCP client\n");
 	if (r < 0 || (size_t)r >= len)
 		return (-1);
 	off = (size_t)r;
@@ -1506,30 +1499,34 @@ net_dhcp_moved(struct net_dhcp *nd, int max_ifindex, char *name,
  * (the net VM, which resolves for no one yet): nothing to write.
  */
 static int
-resolv_write(const char *path, const struct net_dhcp_lease *l)
+resolv_write(const struct net_dhcp *nd, const struct net_dhcp_lease *l)
 {
 	struct stat	st;
 	char		buf[256];
+	const char	*path = nd->resolv != NULL ? nd->resolv : "resolver";
 	size_t		len;
 	int		fd, rc = -1;
 
-	if (path == NULL)
+	if (nd->resolv == NULL && nd->resolv_fd <= 0)
 		return (0);
 	if (net_dhcp_resolv_format(l, buf, sizeof(buf)) != 0)
 		return (-1);
 	len = strlen(buf);
-	fd = open(path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK |
-	    O_CLOEXEC, 0644);
+	if (nd->resolv_fd > 0)
+		fd = dup(nd->resolv_fd);
+	else
+		fd = open(path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK |
+		    O_CLOEXEC, 0644);
 	if (fd < 0) {
-		warn("monitor: dhcp: %s", path);
+		warn("%s: dhcp: %s", nd->who, path);
 		return (-1);
 	}
 	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != 0 ||
 	    st.st_nlink != 1)
-		warnx("monitor: dhcp: %s is not a plain root file", path);
+		warnx("%s: dhcp: %s is not a plain root file", nd->who, path);
 	else if (pwrite(fd, buf, len, 0) != (ssize_t)len ||
 	    ftruncate(fd, (off_t)len) != 0)
-		warn("monitor: dhcp: write %s", path);
+		warn("%s: dhcp: write %s", nd->who, path);
 	else
 		rc = 0;
 	(void)close(fd);
@@ -1557,7 +1554,7 @@ lease_remove(struct net_dhcp *nd)
 			    nd->ifname);
 		(void)close(s);
 	}
-	(void)resolv_write(nd->resolv, NULL);
+	(void)resolv_write(nd, NULL);
 }
 
 static int
@@ -1587,7 +1584,7 @@ lease_apply(struct net_dhcp *nd, const struct net_dhcp_lease *l)
 	    ntohl(l->router), nd->metric) != 0)
 		goto out;
 	nd->lease = *l;
-	(void)resolv_write(nd->resolv, l);
+	(void)resolv_write(nd, l);
 	rc = 0;
 	(void)inet_ntop(AF_INET, &l->addr, a, sizeof(a));
 	if (l->router == 0)
@@ -1595,7 +1592,8 @@ lease_apply(struct net_dhcp *nd, const struct net_dhcp_lease *l)
 	else
 		(void)inet_ntop(AF_INET, &l->router, r, sizeof(r));
 	warnx("%s: dhcp: %s %s/%d, router %s, %u name server%s", nd->who,
-	    nd->ifname, a, mask_bits(ntohl(l->mask)), r, (unsigned)l->ndns,
+	    nd->ifname, a, net_dhcp_mask_bits(ntohl(l->mask)), r,
+	    (unsigned)l->ndns,
 	    l->ndns == 1 ? "" : "s");
 out:
 	if (rc != 0)
@@ -1638,7 +1636,7 @@ net_dhcp_init(struct net_dhcp *nd, const char *resolv, const char *who)
 	nd->ups = -1;
 	nd->resolv = resolv;
 	nd->who = who;
-	return (resolv_write(resolv, NULL));
+	return (resolv_write(nd, NULL));
 }
 
 int
@@ -1725,7 +1723,8 @@ net_dhcp_start(struct net_dhcp *nd, const char *ifname, int max_ifindex)
 		goto out;
 	}
 	memcpy(mac, ifr.ifr_hwaddr.sa_data, ETH_ALEN);
-	if (net_if_up_nov6(nd->ifname) != 0)
+	if ((nd->v6 ? net_if_up(s, nd->ifname) : net_if_up_nov6(nd->ifname)) !=
+	    0)
 		goto fail;
 	/* Its own NIC up: noted, so no pick brings it up again. */
 	if ((up = nic_slot(nd, (unsigned int)nd->ifindex, 1)) != NULL)
@@ -1831,8 +1830,10 @@ net_dhcp_dispatch(struct net_dhcp *nd)
 			nd->exch_ms = 0;
 		return (0);
 	}
-	if (l.op == NET_DHCP_OP_LOST && l.xid != 0)
-		return (-1);	/* LOST carries nothing: not a record */
+	/* LOST carries nothing, a lease no xid; any other op: not a record. */
+	if ((l.op != NET_DHCP_OP_LOST && l.op != NET_DHCP_OP_BOUND) ||
+	    l.xid != 0)
+		return (-1);
 	if (l.op == NET_DHCP_OP_LOST) {
 		quiet_from(nd);
 		if (nd->bound)
@@ -1845,7 +1846,7 @@ net_dhcp_dispatch(struct net_dhcp *nd)
 	if (!net_dhcp_lease_valid(&l)) {
 		warnx("%s: dhcp: %s: refused a lease from the engine", nd->who,
 		    nd->ifname);
-		return (-1);
+		return (-2);
 	}
 	nd->exch_ms = 0;	/* a lease ends the exchange */
 	if (nd->bound && memcmp(&l, &nd->lease, sizeof(l)) == 0) {
@@ -1861,11 +1862,11 @@ net_dhcp_dispatch(struct net_dhcp *nd)
 	if (nd->apply != NULL && nd->apply(nd, &l, nd->apply_arg) != 0) {
 		warnx("%s: dhcp: %s: the lease's rules failed; refused",
 		    nd->who, nd->ifname);
-		return (-1);
+		return (-2);
 	}
 	if (lease_apply(nd, &l) != 0) {
 		lease_remove(nd);
-		return (-1);
+		return (-2);
 	}
 	return (0);
 }

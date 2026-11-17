@@ -768,7 +768,7 @@ test_dispatch_apply(void)
 	old = nd.lease;
 	l = good();
 	(void)send(sv[1], &l, sizeof(l), 0);
-	tally_check(net_dhcp_dispatch(&nd) == -1 && applied == 1 && nd.bound &&
+	tally_check(net_dhcp_dispatch(&nd) == -2 && applied == 1 && nd.bound &&
 	    memcmp(&nd.lease, &old, sizeof(old)) == 0 &&
 	    memcmp(&apply_saw, &l, sizeof(l)) == 0 && apply_bound == 1,
 	    "dispatch: the rules refused: the lease refused, the old one "
@@ -777,7 +777,7 @@ test_dispatch_apply(void)
 	applied = 0;
 	apply_rv = 0;
 	(void)send(sv[1], &l, sizeof(l), 0);
-	tally_check(net_dhcp_dispatch(&nd) == -1 && applied == 1 && !nd.bound,
+	tally_check(net_dhcp_dispatch(&nd) == -2 && applied == 1 && !nd.bound,
 	    "dispatch: the rules first, then the address (which fails here)");
 	applied = 0;
 	nd.bound = 1;
@@ -835,8 +835,9 @@ test_dispatch(void)
 	l = good();
 	l.router = ip4("10.9.1.1");
 	(void)send(sv[1], &l, sizeof(l), 0);
-	tally_check(net_dhcp_dispatch(&nd) == -1 && !nd.bound,
-	    "dispatch: a lease the check refuses ends it, nothing applied");
+	tally_check(net_dhcp_dispatch(&nd) == -2 && !nd.bound,
+	    "dispatch: a lease the check refuses is refused (-2), nothing "
+	    "applied");
 	l = good();
 	l.op = 9;
 	(void)send(sv[1], &l, sizeof(l), 0);
@@ -891,12 +892,12 @@ test_resolv(void)
 	char			buf[256], tiny[40];
 
 	tally_check(net_dhcp_resolv_format(NULL, buf, sizeof(buf)) == 0 &&
-	    strcmp(buf, "# written by the dom0 DHCP client\n") == 0,
+	    strcmp(buf, "# written by the scrotwmos DHCP client\n") == 0,
 	    "resolv: no lease is a file with no name server");
 	l.ndns = 2;
 	l.dns[1] = ip4("9.9.9.9");
 	tally_check(net_dhcp_resolv_format(&l, buf, sizeof(buf)) == 0 &&
-	    strcmp(buf, "# written by the dom0 DHCP client\n"
+	    strcmp(buf, "# written by the scrotwmos DHCP client\n"
 	    "nameserver 10.9.0.53\nnameserver 9.9.9.9\n") == 0,
 	    "resolv: one nameserver line per server, in order");
 	tally_check(net_dhcp_resolv_format(&l, tiny, sizeof(tiny)) != 0,

@@ -117,7 +117,7 @@ mode_of(const char *rel)
 
 /*
  * out has a row whose first word is name and whose word col (from 0) is
- * want: the stop column, after vmnat0 (vm, 8) or after range (ct, 7).
+ * want: the stop column, after vmnat0 (vm, 8) or after range (ct, 8).
  */
 static int
 has_row(const char *out, const char *name, int col, const char *want)
@@ -162,7 +162,7 @@ static void
 t_conf(void)
 {
 	struct ct_conf	c;
-	char		why[512];
+	char		why[512], lw[CT_LAN_STR];
 	int		rc;
 
 	rc = conf("net: none\n", &c, why, sizeof(why));
@@ -214,6 +214,18 @@ t_conf(void)
 	    "conf: net lan0, its mac, its address and gateway (%s)", why);
 	if (rc == 0)
 		ct_conf_free(&c);
+	rc = conf("net: lan0\nmac: 52:54:00:1a:2b:3c\nlan0: dhcp\n", &c, why,
+	    sizeof(why));
+	tally_check(rc == 0 && c.net == CT_NET_BRIDGE && c.nnic == 1 &&
+	    c.lan.dhcp && c.lan.addr == 0 && c.lan.gw == 0,
+	    "conf: lan0: dhcp, no address of its own (%s)", why);
+	if (rc == 0) {
+		ct_lan_str(&c.lan, lw, sizeof(lw));
+		tally_check(strcmp(lw, "dhcp") == 0,
+		    "conf: lan0: dhcp said back as dhcp (%s)", lw);
+		ct_conf_free(&c);
+	} else
+		tally_check(0, "conf: lan0: dhcp said back: no conf");
 	rc = conf("vmnat0: 10.83.87.7\nmac:\n  - 52:54:00:00:00:01\n"
 	    "  - 52:54:00:00:00:02\nnet: [lan0, vmnat0]\n"
 	    "lan0: 10.0.0.9/8 via 10.0.0.1 dns 10.0.0.53\n", &c, why,
@@ -300,8 +312,10 @@ t_conf(void)
 	refused("net: vmnat0\nmac: 52:54:00:00:00:01\nvmnat0: 10.83.87.2\n"
 	    "lan0: 192.168.1.5/24 via 192.168.1.1\n", "t.yaml: lan0: an "
 	    "address, no NIC there", "a lan0 address, no NIC");
-	refused("lan0: dhcp\n", "t.yaml:1: lan0: dhcp: not built yet",
-	    "lan0 dhcp");
+	refused("lan0: dhcp\n", "t.yaml: lan0: an address, no NIC there",
+	    "lan0 dhcp, no NIC");
+	refused("net: lan0\nmac: 52:54:00:00:00:01\nlan0: dhcp\n"
+	    "lan0: dhcp\n", "t.yaml:4: lan0: twice", "lan0: dhcp twice");
 	refused("lan0: 192.168.1.5/24\n", "t.yaml:1: lan0: <addr>/<bits> "
 	    "via <gateway>", "lan0 with no gateway");
 	refused("lan0: 192.168.1.5 via 192.168.1.1\n", "t.yaml:1: lan0: "
@@ -636,8 +650,9 @@ t_killed(void)
 	tally_check(rc == 0 &&
 	    strstr(out, " stop forward         image\n") != NULL &&
 	    has_row(out, "v1", 8, "kill") && has_row(out, "v2", 8, "-") &&
-	    strstr(out, " net    range  stop forward\n") != NULL &&
-	    has_row(out, "c1", 7, "kill") && has_row(out, "c2", 7, "-"),
+	    strstr(out, " net    lan0               range  stop forward\n") !=
+	    NULL && has_row(out, "c1", 8, "kill") && has_row(out, "c2", 8,
+	    "-"),
 	    "killed: list -v says kill for the marked, - else (%d)\n%s", rc,
 	    out);
 }
@@ -902,6 +917,45 @@ t_shift(const char *self)
 		tally_check(0, "shift: a check unrun");
 }
 
+/*
+ * create -a dhcp, as root of a user, mount and net namespace of its own
+ * (a lan0 bridge, a box user of its own): a subuid line over the DHCP
+ * engine's uid refused, then a passwd entry on it; neither, past it.
+ */
+static void
+t_dhcp_id(void)
+{
+	char	cmd[3072], out[2048], *r1, *r2;
+	int	rc;
+
+	(void)snprintf(cmd, sizeof(cmd), "mkdir -p %s/id && cd %s/id && "
+	    "echo x:499990:20 > u1 && : > u2 && cat /etc/passwd > p && "
+	    "echo d:x:499999:1::/:/bin/false >> p && "
+	    "unshare --map-root-user --mount --net sh -c 'mount -t tmpfs t "
+	    "/var/lib && mount -t tmpfs t /run && mount -t tmpfs t /etc/sv && "
+	    "mount -t tmpfs t /root && mkdir -p /etc/sv/swm-wl /root/.ssh && "
+	    "printf \"SWM_USER=\\047root\\047\\n\" > /etc/sv/swm-wl/run && "
+	    "echo ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample k > "
+	    "/root/.ssh/id_ed25519.pub && mkdir -p -m 0700 "
+	    "/var/lib/scrotwmos/ct/images/void-1 && ip link add lan0 type "
+	    "bridge && mount -t sysfs s /sys && "
+	    "t=\"%s ct create c1 void-1 small -n lan0 -a dhcp\" && "
+	    "mount --bind u1 /etc/subuid && { $t; echo R1=$?; } && "
+	    "mount --bind u2 /etc/subuid && { $t; echo R2=$?; } && "
+	    "mount --bind p /etc/passwd && { $t; echo R3=$?; }' 2>&1", W, W,
+	    SWMTOOL);
+	rc = run(cmd, out, sizeof(out));
+	tally_check(rc == 0 && strstr(out, "/etc/subuid: a line over the "
+	    "DHCP engine's id 499999\nR1=1\n") != NULL &&
+	    (r1 = strstr(out, "R1=1\n")) != NULL &&
+	    (r2 = strstr(r1, "R2=")) != NULL &&
+	    memmem(r1, (size_t)(r2 - r1), "DHCP engine", 11) == NULL &&
+	    strstr(r2, "/etc/passwd: d's id "
+	    "499999 in the DHCP engine 499999:1\nR3=1\n") != NULL,
+	    "create -a dhcp: a subuid line, then a passwd entry, over the "
+	    "engine's uid refused; neither, past it (%d)\n%s", rc, out);
+}
+
 /* create, clone, rm, pass, image: refused before root is asked. */
 static void
 t_create_args(void)
@@ -914,8 +968,9 @@ t_create_args(void)
 		{ "create web void-1 small -n wat", "-n wat: lan0, vmnat0, "
 		    "both, none or host", 2 },
 		{ "create web void-1 small -P a,,b", "-P a,,b: not a list", 2 },
-		{ "create web void-1 small -n lan0 -a dhcp", "-a dhcp: dhcp: "
-		    "not built yet", 2 },
+		{ "create web void-1 small -n lan0 -a dhcpx", "-a dhcpx: "
+		    "<addr>/<bits> via <gateway>, then dns <addr> if it names "
+		    "its resolver; or dhcp", 2 },
 		{ "create web void-1 small -a '10.0.0.5/8 via 10.0.0.1 x'",
 		    "<addr>/<bits> via <gateway>", 2 },
 		{ "create ../w void-1 small", "../w void-1 small: a name", 2 },
@@ -950,7 +1005,7 @@ main(int argc, char **argv)
 
 	if (argc == 3 && strcmp(argv[1], "shift") == 0)
 		return (shift_inner(argv[2]));
-	tally_plan(122);
+	tally_plan(126);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
@@ -968,6 +1023,7 @@ main(int argc, char **argv)
 	t_subid();
 	t_shift(argv[0]);
 	t_create_args();
+	t_dhcp_id();
 	(void)snprintf(b, sizeof(b), "rm -rf -- %s", W);
 	(void)system(b);
 	return (tally_done());

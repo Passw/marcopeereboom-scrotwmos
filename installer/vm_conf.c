@@ -1053,15 +1053,17 @@ const char *
 ct_lan_parse(const char *v, struct ct_lan *l)
 {
 	static const char	why[] = "<addr>/<bits> via <gateway>, then "
-	    "dns <addr> if it names its resolver";
+	    "dns <addr> if it names its resolver; or dhcp";
+	const char		*bad;
 	char			b[128], *w[6], *p, *last, *slash;
 	long long		bits;
 	size_t			n = 0;
-	uint32_t		mask;
 
 	memset(l, 0, sizeof(*l));
-	if (strcmp(v, "dhcp") == 0)
-		return ("dhcp: not built yet; <addr>/<bits> via <gateway>");
+	if (strcmp(v, "dhcp") == 0) {
+		l->dhcp = 1;
+		return (NULL);
+	}
 	if (strlcpy(b, v, sizeof(b)) >= sizeof(b))
 		return (why);
 	for (p = strtok_r(b, " \t", &last); p != NULL && n < 6;
@@ -1078,23 +1080,28 @@ ct_lan_parse(const char *v, struct ct_lan *l)
 		return (why);
 	}
 	l->bits = (int)bits;
-	mask = ~0U << (32 - l->bits);
+	if ((bad = ct_lan_ok(l)) != NULL)
+		memset(l, 0, sizeof(*l));
+	return (bad);
+}
+
+const char *
+ct_lan_ok(const struct ct_lan *l)
+{
+	uint32_t	mask = ~0U << (32 - l->bits);
+
 	/*
 	 * An address of its own and a gateway on its subnet, neither the
 	 * subnet's own address nor its broadcast, and not each other.
 	 */
 	if ((l->addr & ~mask) == 0 || (l->addr & ~mask) == ~mask ||
 	    (l->gw & ~mask) == 0 || (l->gw & ~mask) == ~mask ||
-	    (l->gw & mask) != (l->addr & mask) || l->gw == l->addr) {
-		memset(l, 0, sizeof(*l));
+	    (l->gw & mask) != (l->addr & mask) || l->gw == l->addr)
 		return ("an address of its subnet, the gateway on it");
-	}
 	/* The LAN's, never vmnat0's: that subnet is the NAT's. */
 	if ((l->addr & VMNAT_MASK) == VMNAT_NET ||
-	    (l->gw & VMNAT_MASK) == VMNAT_NET) {
-		memset(l, 0, sizeof(*l));
+	    (l->gw & VMNAT_MASK) == VMNAT_NET)
 		return ("an address of the LAN's, not " VMNAT_BR "'s subnet");
-	}
 	return (NULL);
 }
 
@@ -1105,6 +1112,10 @@ ct_lan_str(const struct ct_lan *l, char *b, size_t n)
 	char		as[INET_ADDRSTRLEN], gs[INET_ADDRSTRLEN];
 	char		ds[INET_ADDRSTRLEN];
 
+	if (l->dhcp) {
+		(void)strlcpy(b, "dhcp", n);
+		return;
+	}
 	a.s_addr = htonl(l->addr);
 	g.s_addr = htonl(l->gw);
 	d.s_addr = htonl(l->dns);
@@ -1216,7 +1227,7 @@ ct_take(void *arg, const char *key, const char *v, size_t n, int item)
 		    strlen(v), &c->nat) ? "an address of its subnet a guest "
 		    "may have" : NULL);
 	if (strcmp(key, "lan0") == 0)
-		return (c->lan.addr != 0 ? "one value" :
+		return (CT_LAN_SET(&c->lan) ? "one value" :
 		    ct_lan_parse(v, &c->lan));
 	return (ct_net_take(t, v, item));
 }
@@ -1242,11 +1253,11 @@ ct_nics_ok(struct ct_take *t)
 	if (nat != (c->nat != 0))
 		return (nat ? VMNAT_BR ": its address, with a NIC there" :
 		    VMNAT_BR ": an address, no NIC there");
-	if (lan != (c->lan.addr != 0))
+	if (lan != CT_LAN_SET(&c->lan))
 		return (lan ? "lan0: its address, with a NIC there: the host "
-		    "sets it now; add lan0: <addr>/<bits> via <gateway> "
-		    "[dns <addr>] to the YAML" : "lan0: an address, no NIC "
-		    "there");
+		    "sets it now; add lan0: dhcp, or <addr>/<bits> via "
+		    "<gateway> [dns <addr>], to the YAML" : "lan0: an address, "
+		    "no NIC there");
 	return (NULL);
 }
 

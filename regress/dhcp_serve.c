@@ -23,6 +23,9 @@
  *	ok		every DISCOVER an OFFER, every REQUEST an ACK
  *	nak		a REQUEST gets a NAK
  *	badrouter	the ACK names a router off the subnet
+ *	natnet		the address 10.83.87.50/24, router 10.83.87.1:
+ *			byol's vmnat0 subnet, refused by a container's
+ *			keeper (test_ct_boot)
  *	change		the second ACK and on hand out 10.9.0.60
  *	silent2		two ACKs, then no answer at all
  *	baddns		the name servers are 127.0.0.53 and 9.9.9.9
@@ -267,6 +270,8 @@ main(int argc, char *argv[])
 		    "10.9.0.60" : "10.9.0.50";
 		if (reboot && strcmp(mode, "rebootforeign") == 0)
 			yi = "10.9.0.70";
+		if (strcmp(mode, "natnet") == 0)
+			yi = "10.83.87.50";
 		memset(out, 0, sizeof(out));
 		out[0] = 2;
 		out[1] = 1;
@@ -306,7 +311,8 @@ main(int argc, char *argv[])
 			*o++ = (lease >> 8) & 0xff;
 			*o++ = lease & 0xff;
 			opt4(&o, 1, "255.255.255.0");
-			opt4(&o, 3, strcmp(mode, "badrouter") == 0 &&
+			opt4(&o, 3, strcmp(mode, "natnet") == 0 ?
+			    "10.83.87.1" : strcmp(mode, "badrouter") == 0 &&
 			    type == 3 ? "10.8.0.1" : "10.9.0.1");
 			if (strcmp(mode, "nodns") != 0) {
 				*o++ = 6;

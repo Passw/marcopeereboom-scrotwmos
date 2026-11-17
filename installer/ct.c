@@ -45,6 +45,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 
+#include <arpa/inet.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -290,39 +291,6 @@ ct_start(const char *name, int temp)
 	return (1);
 }
 
-/*
- * The container's cgroup emptied: cgroup.kill, then its cgroup.events
- * read till "populated 0", SV_WAIT_S at most.  0 (none there too), or
- * -1 said.
- */
-static int
-ct_cg_kill(const char *name)
-{
-	char	p[PATH_MAX], b[256];
-	ssize_t	n;
-	int	i, fd;
-
-	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/ct/cgroup.kill", name);
-	if ((fd = open(p, O_WRONLY | O_CLOEXEC)) < 0)
-		return (errno == ENOENT ? 0 : -1);
-	n = write(fd, "1", 1);
-	(void)close(fd);
-	if (n != 1) {
-		warn("%s", p);
-		return (-1);
-	}
-	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/ct/cgroup.events", name);
-	for (i = 0; i < SV_WAIT_S * 10; i++) {
-		if ((n = vt_slurp(p, b, sizeof(b))) < 0)
-			return (errno == ENOENT ? 0 : -1);
-		if (strstr(b, "populated 0\n") != NULL)
-			return (0);
-		sv_nap_ms(100);
-	}
-	warnx("%s: its cgroup still holds a process", name);
-	return (-1);
-}
-
 /* What its runs left, under the lock start, clone and rm hold. */
 static int
 ct_clean(const char *name)
@@ -351,7 +319,7 @@ ct_finish(const char *name)
 		return (0);
 	if (lk < 0)
 		return (1);
-	rc = ct_cg_clean(name) != 0;
+	rc = ct_cg_kill(name, CT_CG_KEEPER) != 0 || ct_cg_clean(name) != 0;
 	if (ct_conf_of(name, &c, 0) == 0) {
 		rc |= ct_nics_clean(&c) != 0;
 		ct_conf_free(&c);
@@ -383,7 +351,7 @@ ct_stop(const char *name)
 			killed = 1;
 			if (sv_ctl(link, 'k') != 0 ||
 			    sv_wait_down(link, SV_WAIT_S) != 0 ||
-			    ct_cg_kill(name) != 0) {
+			    ct_cg_kill(name, "ct") != 0) {
 				warnx("%s: still up", name);
 				return (1);
 			}
@@ -406,22 +374,76 @@ ct_restart(const char *name)
 	return (ct_start(name, temp));
 }
 
-/* -v's words: the YAML's net and forwards, the root's range ("?" unread). */
+/*
+ * lan0: dhcp's lease word of a container up (CT_RUN/<name>/CT_LEASE, its
+ * keeper's) into lan, ln bytes: "addr/bits" as it parses, CT_LEASE_DEAD
+ * for a keeper that ended, else "-".
+ */
 static void
-ct_more(const char *name, char *net, size_t nn, char *range, size_t rn,
-    char *fwd, size_t fn)
+ct_lease_word(const char *name, char *lan, size_t ln)
+{
+	struct in_addr	in;
+	char		p[PATH_MAX], w[CT_LAN_STR], *e, *slash;
+	long		bits;
+	ssize_t		r;
+	int		fd;
+
+	(void)strlcpy(lan, "-", ln);
+	(void)snprintf(p, sizeof(p), CT_RUN "/%s/" CT_LEASE, name);
+	if ((fd = open(p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+	    O_CLOEXEC)) < 0)
+		return;
+	r = read(fd, w, sizeof(w) - 1);
+	(void)close(fd);
+	if (r <= 0)
+		return;
+	w[r] = '\0';
+	if ((e = strchr(w, '\n')) != NULL)
+		*e = '\0';
+	if (strcmp(w, CT_LEASE_DEAD) == 0) {
+		(void)strlcpy(lan, w, ln);
+		return;
+	}
+	if ((slash = strchr(w, '/')) == NULL)
+		return;
+	*slash = '\0';
+	errno = 0;
+	bits = strtol(slash + 1, &e, 10);
+	if (inet_pton(AF_INET, w, &in) != 1 || slash[1] == '\0' ||
+	    *e != '\0' || errno != 0 || bits < 8 || bits > 30)
+		return;
+	*slash = '/';
+	(void)strlcpy(lan, w, ln);
+}
+
+/*
+ * -v's words: the YAML's net, lan0's address (its words', or, up, dhcp's
+ * lease; "-" none) and forwards, the root's range ("?" unread).
+ */
+static void
+ct_more(const char *name, int up, char *net, size_t nn, char *lan,
+    size_t ln, char *range, size_t rn, char *fwd, size_t fn)
 {
 	struct ct_conf	c;
 	struct stat	sb;
-	char		p[PATH_MAX];
+	char		p[PATH_MAX], w[CT_LAN_STR];
 
 	(void)strlcpy(net, "?", nn);
+	(void)strlcpy(lan, "?", ln);
 	(void)strlcpy(range, "?", rn);
 	(void)strlcpy(fwd, "?", fn);
 	if (ct_conf_of(name, &c, 0) == 0) {
 		(void)strlcpy(net, c.net == CT_NET_HOST ? "host" :
 		    c.net == CT_NET_NONE ? "none" : c.nnic == 2 ? "both" :
 		    c.nic[0].br, nn);
+		/* lan0's address: the YAML's, or dhcp's lease. */
+		(void)strlcpy(lan, "-", ln);
+		if (c.lan.addr != 0) {
+			ct_lan_str(&c.lan, w, sizeof(w));
+			w[strcspn(w, " ")] = '\0';
+			(void)strlcpy(lan, w, ln);
+		} else if (c.lan.dhcp && up)
+			ct_lease_word(name, lan, ln);
 		vm_fwd_join(c.fwd, c.nfwd, fwd, fn);
 		ct_conf_free(&c);
 	}
@@ -436,7 +458,7 @@ ct_list(int verbose)
 	struct vm_name	*names;
 	enum vm_state	 st;
 	char		 up[32], pid[16], net[8], range[16], kp[SV_PATH];
-	char		 fwd[128];
+	char		 fwd[128], lan[CT_LAN_STR];
 	pid_t		 p;
 	time_t		 since;
 	int		 n, i;
@@ -445,7 +467,7 @@ ct_list(int verbose)
 		return (1);
 	printf("%-*s %-5s %-8s %-7s %-4s%s\n", VM_NAME_MAX / 2, "name",
 	    "state", "pid", "uptime", "boot",
-	    verbose ? " net    range  stop forward" : "");
+	    verbose ? " net    lan0               range  stop forward" : "");
 	for (i = 0; i < n; i++) {
 		if ((st = sv_state(&ct_kind, names[i].s, &p, &since)) ==
 		    VM_UP || st == VM_TEMP) {
@@ -460,11 +482,12 @@ ct_list(int verbose)
 		    "temp" : st == VM_UNKNOWN ? "?" : "up", pid, up,
 		    sv_boot(&ct_kind, names[i].s));
 		if (verbose) {
-			ct_more(names[i].s, net, sizeof(net), range,
-			    sizeof(range), fwd, sizeof(fwd));
+			ct_more(names[i].s, st == VM_UP || st == VM_TEMP, net,
+			    sizeof(net), lan, sizeof(lan), range, sizeof(range),
+			    fwd, sizeof(fwd));
 			ct_killed_path(names[i].s, kp, sizeof(kp));
-			printf(" %-6s %-6s %-4s %s", net, range, sv_killed(kp),
-			    fwd);
+			printf(" %-6s %-18s %-6s %-4s %s", net, lan, range,
+			    sv_killed(kp), fwd);
 		}
 		printf("\n");
 	}

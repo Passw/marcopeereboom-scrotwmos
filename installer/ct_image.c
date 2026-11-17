@@ -54,6 +54,7 @@
 #include "installer/ct.h"
 #include "installer/install.h"
 #include "lib/libsession/beneath.h"
+#include "lib/libsession/net_dhcp.h"
 
 #include <sys/random.h>
 #include <sys/stat.h>
@@ -741,7 +742,7 @@ bridges_of(enum ct_net *net, int nics, const struct ct_lan *lan,
 
 /*
  * addr, lan0's, already another container's (t, every YAML's): said.
- * 1, or 0.
+ * 1, or 0; 0 for none (dhcp's: the LAN's server gives each its own).
  */
 static int
 lan_taken(const struct vm_text *t, uint32_t addr)
@@ -751,7 +752,7 @@ lan_taken(const struct vm_text *t, uint32_t addr)
 	char			 a[CT_LAN_STR];
 	size_t			 i;
 
-	for (i = 0; i < t->nm; i++)
+	for (i = 0; addr != 0 && i < t->nm; i++)
 		if ((o = vm_map_get(&t->m[i], "lan0")) != NULL && o->n > 0 &&
 		    o->v[0] != NULL && ct_lan_parse(o->v[0], &l) == NULL &&
 		    l.addr == addr) {
@@ -799,6 +800,10 @@ create_locked(const char *name, const char *image, const char *size,
 	    (nb > 0 && vm_text_load(&t) != 0))
 		return (1);
 	if (lan != NULL && lan_taken(&t, lan->addr))
+		goto out;
+	/* dhcp's engine runs as NET_DHCP_UID: no account's, no range's. */
+	if (lan != NULL && lan->dhcp && vm_id_free(NET_DHCP_UID,
+	    "the DHCP engine") != 0)
 		goto out;
 	if (lan != NULL)
 		ct_lan_str(lan, lw, sizeof(lw));
@@ -920,31 +925,43 @@ static int
 nics_renew(struct vm_map *m, const char *dst, struct vm_text *t,
     struct vm_nat_seed *ns, int *nat, int *nb)
 {
-	const struct vm_opt	*o;
+	const struct vm_opt	*o, *lo;
 	const char		*br[CT_NICS_MAX];
+	struct ct_lan		 lan;
 	size_t			 i;
 
 	*nat = *nb = 0;
+	memset(&lan, 0, sizeof(lan));
 	if ((o = vm_map_get(m, "net")) == NULL)
 		return (0);
 	for (i = 0; i < o->n && o->v[i] != NULL; i++) {
-		/* lan0's address is src's: no two boxes of the LAN on one. */
-		if (strcmp(o->v[i], "lan0") == 0) {
+		if (*nb == CT_NICS_MAX)
+			return (-1);
+		if (strcmp(o->v[i], VMNAT_BR) == 0) {
+			br[(*nb)++] = VMNAT_BR;
+			continue;
+		}
+		if (strcmp(o->v[i], "lan0") != 0)
+			continue;
+		/*
+		 * lan0's static address is src's: no two boxes of the LAN on
+		 * one.  dhcp's: a new MAC, its own lease.
+		 */
+		if ((lo = vm_map_get(m, "lan0")) == NULL || lo->n == 0 ||
+		    lo->v[0] == NULL || ct_lan_parse(lo->v[0], &lan) != NULL ||
+		    !lan.dhcp) {
 			warnx("%s: on lan0, its address src's: a clone takes "
 			    "none", dst);
 			return (-1);
 		}
-		if (strcmp(o->v[i], VMNAT_BR) == 0) {
-			if (*nb == CT_NICS_MAX)
-				return (-1);
-			br[(*nb)++] = VMNAT_BR;
-		}
+		br[(*nb)++] = "lan0";
 	}
 	if (*nb == 0)
 		return (0);
 	if (vm_text_load(t) != 0)
 		return (-1);
-	return (nics_new(m, dst, br, *nb, NULL, t, ns, nat));
+	return (nics_new(m, dst, br, *nb, lan.dhcp ? &lan : NULL, t, ns,
+	    nat));
 }
 
 static int

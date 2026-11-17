@@ -47,8 +47,26 @@
  * dhcpcd link the container lays after it is the container's.
  */
 #define CT_HOSTNICS	"hostnics"
+/*
+ * In the wrapper, root's, 0644: lan0: dhcp's resolver file, the lease's
+ * name servers, written in place by the host's DHCP client (its inode
+ * held) and bound read-only over the root's /etc/resolv.conf.  The root
+ * is never written for it.
+ */
+#define CT_LEASE_RESOLV	"resolv.conf"
 #define CT_RUN		"/run/ct"		/* <name>/console, pid, killed */
 #define CT_KILLED	"killed"	/* its last stop needed cgroup.kill */
+/*
+ * CT_RUN/<name>/lease: lan0's leased address/bits while it holds one;
+ * CT_LEASE_DEAD when its keeper ended before the run.
+ */
+#define CT_LEASE	"lease"
+#define CT_LEASE_DEAD	"dead"
+/*
+ * CT_CGROUP/<name>/keeper: lan0: dhcp's keeper and its engine, the ct
+ * user's to kill (cgroup.kill), so the engine ends with the run.
+ */
+#define CT_CG_KEEPER	"keeper"
 #define CT_USER		"ct"			/* the run step's, the ranges' */
 #define CT_CGROUP_NAME	"scrotwmos-ct"
 /* <name>/{run,ct} */
@@ -126,11 +144,14 @@ struct ct_lan {
 	int		bits;
 	uint32_t	gw;
 	uint32_t	dns;			/* 0: none */
+	int		dhcp;		/* "dhcp": none of the above */
 };
+/* lan0 given its words: an address, or dhcp. */
+#define CT_LAN_SET(l)	((l)->addr != 0 || (l)->dhcp)
 
 /*
- * v, lan0's words, into l.  NULL, or why (the words a lan0 takes, or
- * that "dhcp" is not built yet).
+ * v, lan0's words, into l: "<addr>/<bits> via <gateway> [dns <addr>]",
+ * or "dhcp", the host its DHCP client (ct_run.c).  NULL, or why.
  */
 const char	*ct_lan_parse(const char *v, struct ct_lan *l);
 
@@ -143,6 +164,14 @@ extern const char *const	ct_dev_nodes[];
 extern const char *const	ct_dev_links[][2];
 extern const char *const	ct_dev_made[];
 enum { CT_DEV_CONSOLE, CT_DEV_PTS, CT_DEV_SHM, CT_DEV_MQUEUE };	/* its index */
+
+/*
+ * l's address and gateway as lan0 takes them: on one subnet, neither
+ * its network nor its broadcast, not each other, never vmnat0's subnet.
+ * A static address's (ct_lan_parse) and a lease's (lan0: dhcp's keeper).
+ * NULL, or why.
+ */
+const char	*ct_lan_ok(const struct ct_lan *l);
 /* l in lan0's words, as ct_lan_parse reads them, into b (n bytes). */
 #define CT_LAN_STR	80
 void		 ct_lan_str(const struct ct_lan *l, char *b, size_t n);
@@ -264,6 +293,14 @@ struct ct_run {
 	int			 nic_req;
 	int			 nic_ack;
 	pid_t			 mover;
+	/*
+	 * lan0: dhcp's keeper (ct_run.c), host root's at its fork: pid 1's
+	 * pid to it on lease_req, after the mover's, its byte on lease_ack
+	 * once it holds pid 1's net namespace.  -1: none.
+	 */
+	int			 lease_req;
+	int			 lease_ack;
+	pid_t			 keeper;	/* 0: none */
 };
 
 /*
@@ -316,6 +353,12 @@ int	ct_exec(const char *name, int pidfd, const struct ct_conf *c,
  * -1.
  */
 int	ct_cg_clean(const char *name);
+/*
+ * name's cgroup CT_CGROUP/<name>/<sub> emptied: cgroup.kill, then its
+ * cgroup.events read till "populated 0", SV_WAIT_S at most.  0 (none
+ * there too), or -1 said.
+ */
+int	ct_cg_kill(const char *name, const char *sub);
 
 /*
  * The mark of name's stop that needed cgroup.kill, CT_RUN/<name>/killed:

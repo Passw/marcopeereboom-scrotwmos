@@ -45,12 +45,12 @@
 
 /*
  * An entry of the account file path (group: /etc/group's, else
- * /etc/passwd's) whose id is in [start, start + VM_RANGE_IDS): said.
- * Local files alone, no other NSS source.  0 when none, or -1.
+ * /etc/passwd's) whose id is in [start, start + count): said.  Local
+ * files alone, no other NSS source.  0 when none, or -1.
  */
 static int
 range_taken(const char *path, int group, unsigned long start,
-    const char *what)
+    unsigned long count, const char *what)
 {
 	struct passwd	*pw;
 	struct group	*gr;
@@ -75,9 +75,9 @@ range_taken(const char *path, int group, unsigned long start,
 			id = pw->pw_uid;
 			name = pw->pw_name;
 		}
-		if (id >= start && id - start < VM_RANGE_IDS) {
+		if (id >= start && id - start < count) {
 			warnx("%s: %s's id %lu in %s %lu:%lu", path,
-			    name, id, what, start, VM_RANGE_IDS);
+			    name, id, what, start, count);
 			rc = -1;
 			break;
 		}
@@ -113,8 +113,9 @@ vm_range(uid_t *uid, gid_t *gid)
 			return (-1);
 		}
 	}
-	if (range_taken("/etc/passwd", 0, start[0], VM_RANGE) != 0 ||
-	    range_taken("/etc/group", 1, start[1], VM_RANGE) != 0)
+	if (range_taken("/etc/passwd", 0, start[0], VM_RANGE_IDS,
+	    VM_RANGE) != 0 || range_taken("/etc/group", 1, start[1],
+	    VM_RANGE_IDS, VM_RANGE) != 0)
 		return (-1);
 	*uid = (uid_t)start[0];
 	*gid = (gid_t)start[1];
@@ -142,8 +143,43 @@ ct_range(uid_t uid, gid_t gid)
 			return (-1);
 		}
 	}
-	return (range_taken("/etc/passwd", 0, id[0], CT_USER) != 0 ||
-	    range_taken("/etc/group", 1, id[1], CT_USER) != 0 ? -1 : 0);
+	return (range_taken("/etc/passwd", 0, id[0], VM_RANGE_IDS,
+	    CT_USER) != 0 || range_taken("/etc/group", 1, id[1],
+	    VM_RANGE_IDS, CT_USER) != 0 ? -1 : 0);
+}
+
+int
+vm_id_free(unsigned long id, const char *what)
+{
+	static const char *const	 file[2] = { "/etc/subuid",
+	    "/etc/subgid" };
+	unsigned long			 start, count;
+	char				 b[VM_SUBID_MAX + 2], *l, *e;
+	ssize_t				 n;
+	int				 i;
+
+	if (range_taken("/etc/passwd", 0, id, 1, what) != 0 ||
+	    range_taken("/etc/group", 1, id, 1, what) != 0)
+		return (-1);
+	for (i = 0; i < 2; i++) {
+		if ((n = vt_slurp(file[i], b, sizeof(b))) < 0) {
+			if (errno == ENOENT)
+				continue;
+			warn("%s", file[i]);
+			return (-1);
+		}
+		b[n] = '\0';
+		for (l = b; *l != '\0'; l = *e != '\0' ? e + 1 : e) {
+			e = l + strcspn(l, "\n");
+			if (sscanf(l, "%*[^:\n]:%lu:%lu", &start,
+			    &count) == 2 && id >= start && id - start < count) {
+				warnx("%s: a line over %s's id %lu", file[i],
+				    what, id);
+				return (-1);
+			}
+		}
+	}
+	return (0);
 }
 
 int

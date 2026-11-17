@@ -1003,6 +1003,13 @@ int	vm_range_scan(const char *buf, size_t len, unsigned long *start,
 	    unsigned long *next, char *err, size_t errlen);
 
 /*
+ * id no account's (/etc/passwd, /etc/group) and on no line of
+ * /etc/subuid's or /etc/subgid's (vm_range.c): a uid the tree runs a
+ * process as, what its name.  0, or -1 said.
+ */
+int	vm_id_free(unsigned long id, const char *what);
+
+/*
  * The range's first uid and gid (vm_range.c): no uid of /etc/passwd's
  * in it, no gid of /etc/group's.  0, or -1 said, with its fix.
  */

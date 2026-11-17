@@ -48,6 +48,7 @@
 #include "installer/ct.h"
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/helper.h"
+#include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/sysfs.h"
 #include "installer/install.h"
 
@@ -868,6 +869,9 @@ main(int argc, char **argv)
 {
 	const char	*nic = NULL;
 	int		 i, nul;
+
+	/* A container's lan0 DHCP engine (ct_run.c): it never returns. */
+	net_dhcp_engine_main(argc, argv);
 
 	/*
 	 * 0, 1 and 2 open before anything else is (on /dev/null, when the
