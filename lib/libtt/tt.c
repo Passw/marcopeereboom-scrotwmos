@@ -2655,6 +2655,18 @@ tt_image_dir(const struct tt *t, const char *session, const char *root,
 	return (t->host.dir(t->host.arg, rn, dir));
 }
 
+int
+tt_share_status(struct tt *t, struct helper_disk_place *p)
+{
+	struct tt_home	*sh;
+
+	memset(p, 0, sizeof(*p));
+	if (t == NULL || (sh = tt_share(t)) == NULL)
+		return (0);
+	monitor_place_status(sh, p);
+	return (1);
+}
+
 /* dir's record as tt_place_stopped read it forgotten: it may move. */
 static void
 tt_seen_drop(struct tt *t, const char *dir)

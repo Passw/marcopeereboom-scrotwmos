@@ -46,6 +46,11 @@
  *   now      n takes a point, c consolidates, no question, each named
  *            only where it works; the end said once: the time taken, no
  *            change since the newest, how many deleted or nothing
+ *   dr       the Disaster recovery row: "-" until the sessions are read,
+ *            N/A while any image or the share has no copy or the
+ *            phrase was never shown, else the oldest latest copy's
+ *            time; Enter on it the page, a row an image (stopped ones
+ *            too), the share, the phrase; Esc back to the row
  *   details  Enter shows a point's Taken, Size and Mounted, nothing
  *            asked; m and u there too; it follows its point as newer
  *            ones come, and a point gone goes back to the list
@@ -174,6 +179,9 @@ screen(const char *name, char *why, size_t len)
 				return (false);
 			}
 	}
+	/* The disaster recovery page: a table, no fields, its own header. */
+	if (f.level == F11_DRPAGE)
+		return (true);
 	for (i = 0; i < (int)(sizeof(fields) / sizeof(fields[0])) &&
 	    f.level != F11_POINT; i++) {
 		line(fields[i].idx, raw, sizeof(raw));
@@ -234,7 +242,7 @@ main(void)
 	/* So the clock's words are the same on every box. */
 	(void)setenv("TZ", "UTC", 1);
 	tzset();
-	tally_plan(23);
+	tally_plan(24);
 
 	/* width, words, rows: every state drawn. */
 	why[0] = '\0';
@@ -318,17 +326,18 @@ main(void)
 	ok = ok && press(XKB_KEY_Delete) == F11_NONE &&
 	    press(XKB_KEY_p) == F11_NONE && f.ask == 0 && f.level == F11_TOP;
 	world(true, 0, false, 1);
+	/* No point: the Disaster recovery row alone, under the cursor. */
 	ok = ok && keys_say("o turn off") && !keys_say("d delete") &&
-	    !keys_say("Up/Down") && !keys_say("Enter details") &&
-	    !keys_say("m mount") &&
-	    keys_say("p make a backup place") &&
-	    press(XKB_KEY_d) == F11_NONE && press(XKB_KEY_Down) == F11_NONE &&
-	    press(XKB_KEY_Return) == F11_NONE;
+	    keys_say("Enter details") && !keys_say("m mount") &&
+	    keys_say("p make a backup place") && f.sel == F11_SEL_DR &&
+	    press(XKB_KEY_d) == F11_NONE && press(XKB_KEY_Down) == F11_DRAW &&
+	    f.sel == F11_SEL_DR && press(XKB_KEY_Return) == F11_DRAW &&
+	    f.level == F11_DRPAGE && f11_back(&f) && f.level == F11_TOP;
 	world(false, 0, false, 0);
 	ok = ok && keys_say("o turn on");
 	tally_check(ok, "keys: the keys line names only what works; Delete "
-	    "and p on the points do nothing, d and Enter with no point "
-	    "nothing");
+	    "and p on the points do nothing, d with no point nothing, Enter "
+	    "the Disaster recovery row's page");
 
 	/*
 	 * cursor: o asks and names it; off and d (with the count) ask the
@@ -477,14 +486,16 @@ main(void)
 	/* list: position, scroll, Home and End. */
 	world(true, 40, true, 0);
 	line(F11_HEADER, raw, sizeof(raw));
-	ok = strstr(raw, "1-14 of 40") != NULL;
+	ok = strstr(raw, "1-13 of 40") != NULL;
 	ok = ok && press(XKB_KEY_End) == F11_DRAW && f.sel == 39 &&
 	    f.top == 40 - F11_ROWS;
 	line(F11_HEADER, raw, sizeof(raw));
-	ok = ok && strstr(raw, "27-40 of 40") != NULL;
+	ok = ok && strstr(raw, "28-40 of 40") != NULL;
 	line(F11_LIST + F11_ROWS - 1, raw, sizeof(raw));
 	ok = ok && raw[0] == '>';
-	ok = ok && press(XKB_KEY_Home) == F11_DRAW && f.sel == 0 && f.top == 0;
+	/* Home: the Disaster recovery row, over the first point. */
+	ok = ok && press(XKB_KEY_Home) == F11_DRAW && f.sel == F11_SEL_DR &&
+	    f.top == 0 && press(XKB_KEY_Down) == F11_DRAW && f.sel == 0;
 	line(F11_LIST, raw, sizeof(raw));
 	ok = ok && raw[0] == '>' && strstr(raw, "Wed 28 Oct 11:00") != NULL &&
 	    strstr(raw, "1 h ago") != NULL && strchr(raw, 'Z') == NULL;
@@ -731,6 +742,165 @@ main(void)
 	    "question, named only where they work; their ends said once: "
 	    "the time, no change since, the count or nothing; a refusal "
 	    "its why%s%s", ok ? "" : ": ", why);
+
+	/* dr: the row, its time or N/A; its page. */
+	world(true, 40, true, 0);
+	line(F11_DR, raw, sizeof(raw));
+	ok = strcmp(raw, "  Disaster recovery -") == 0;
+	f11_disks(&f, &f.ds, false);
+	line(F11_DR, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Disaster recovery not read") == 0;
+	f.ds_bad = false;
+	f.ds_ok = true;
+	f.ds.n = 3;
+	f.ds.nimg = 4;
+	(void)snprintf(f.ds.s[0].name, sizeof(f.ds.s[0].name), "marco");
+	f.ds.s[0].kind = HELPER_DISK_CONTAINER;
+	f.ds.s[0].nimg = 2;
+	f.ds.s[0].place.kind = KEYS_PLACE_USB;
+	f.ds.s[0].place.state = HELPER_PLACE_DONE;
+	(void)snprintf(f.ds.s[0].img[0].last, 16, "20261028T10Z");
+	(void)snprintf(f.ds.s[0].img[1].last, 16, "20261028T11Z");
+	(void)snprintf(f.ds.s[1].name, sizeof(f.ds.s[1].name), "build");
+	f.ds.s[1].kind = HELPER_DISK_VM;
+	f.ds.s[1].nimg = 1;
+	f.ds.s[1].stopped = 1;
+	f.ds.s[1].place.kind = KEYS_PLACE_NFS;
+	f.ds.s[1].place.state = HELPER_PLACE_ABSENT;
+	(void)snprintf(f.ds.s[1].img[0].last, 16, "20261027T22Z");
+	(void)snprintf(f.ds.s[2].name, sizeof(f.ds.s[2].name), "web");
+	f.ds.s[2].kind = HELPER_DISK_DAEMON;
+	/* The phrase never shown: N/A. */
+	line(F11_DR, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Disaster recovery N/A") == 0;
+	f.ds.phrase = NOW - 30 * 86400;
+	line(F11_DR, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Disaster recovery Tue 27 Oct 22:00") == 0;
+	/* The share, never copied: N/A; copied, counted. */
+	f.ds.share = 1;
+	f.ds.share_place.kind = KEYS_PLACE_USB;
+	f.ds.share_place.state = HELPER_PLACE_ABSENT;
+	line(F11_DR, raw, sizeof(raw));
+	ok = ok && strstr(raw, "N/A") != NULL;
+	(void)snprintf(f.ds.share_place.last, 16, "20261027T20Z");
+	line(F11_DR, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Disaster recovery Tue 27 Oct 20:00") == 0;
+	/* Home: the row under the cursor; Enter its page. */
+	ok = ok && press(XKB_KEY_Home) == F11_DRAW && (line(F11_DR, raw,
+	    sizeof(raw)), raw[0] == '>') && keys_say("Enter details") &&
+	    press(XKB_KEY_Return) == F11_DRAW && f.level == F11_DRPAGE &&
+	    screen("disaster recovery", why, sizeof(why)) &&
+	    keys_say("Esc back") && !keys_say("n take") &&
+	    press(XKB_KEY_n) == F11_NONE && press(XKB_KEY_o) == F11_NONE;
+	line(1, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "Session marco > disaster recovery") == 0;
+	line(F11_DR, raw, sizeof(raw));
+	ok = ok && strncmp(raw, "  Session     Image   Backup place   "
+	    "Last backup        State", 61) == 0;
+	line(F11_DR + 1, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "> marco       root    USB disk       "
+	    "Wed 28 Oct 10:00   ok") == 0;
+	line(F11_DR + 2, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  marco       home    USB disk       "
+	    "Wed 28 Oct 11:00   ok") == 0;
+	line(F11_DR + 3, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  build       disk    NFS share      "
+	    "Tue 27 Oct 22:00   stopped") == 0;
+	line(F11_DR + 4, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  share       share   USB disk       "
+	    "Tue 27 Oct 20:00   not tried yet") == 0;
+	line(F11_DR + 5, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  phrase      -       -              "
+	    "Mon 28 Sep 12:00   shown") == 0;
+	line(F11_DR + 6, raw, sizeof(raw));
+	ok = ok && raw[0] == '\0';
+	/* An image with no place: said so, the row N/A. */
+	f.ds.s[1].place.kind = 0;
+	f.ds.s[1].img[0].last[0] = '\0';
+	line(F11_DR + 3, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  build       disk    -              -    "
+	    "              Backups NOT enabled") == 0;
+	/* The page is DISK_STATUS's: the points' state lost, it stays. */
+	f.ok = false;
+	line(F11_DR + 1, raw, sizeof(raw));
+	ok = ok && strstr(raw, "marco") != NULL && keys_say("Esc back") &&
+	    press(XKB_KEY_Down) == F11_DRAW && f.sel == 1;
+	f11_sampled(&f);
+	ok = ok && f.sel == 1;
+	f.ok = true;
+	/* DISK_STATUS not answered: said, no rows. */
+	f11_disks(&f, &f.ds, false);
+	line(F11_DR + 1, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Cannot read the sessions: the monitor did "
+	    "not answer.") == 0;
+	f.ds_ok = true;
+	f.ds_bad = false;
+	ok = ok && f11_back(&f) && f.level == F11_TOP && f.sel == F11_SEL_DR;
+	line(F11_DR, raw, sizeof(raw));
+	ok = ok && strstr(raw, "N/A") != NULL;
+	/* Many sessions: the page scrolls, every row reached. */
+	f.ds.n = HELPER_DISK_SESSIONS;
+	f.ds.nimg = 0;
+	for (i = 0; i < HELPER_DISK_SESSIONS; i++) {
+		(void)snprintf(f.ds.s[i].name, sizeof(f.ds.s[i].name),
+		    "s%02d", i);
+		f.ds.s[i].kind = HELPER_DISK_CONTAINER;
+		f.ds.s[i].nimg = 2;
+		f.ds.nimg += 2;
+	}
+	(void)press(XKB_KEY_Return);
+	ok = ok && press(XKB_KEY_Next) == F11_DRAW && f.sel == F11_DR_ROWS &&
+	    press(XKB_KEY_Prior) == F11_DRAW && f.sel == 0 &&
+	    press(XKB_KEY_End) == F11_DRAW &&
+	    f.sel == 2 * HELPER_DISK_SESSIONS + (int)f.ds.share &&
+	    (line(F11_LINES - 1, raw, sizeof(raw)), strstr(raw, "phrase") !=
+	    NULL && raw[0] == '>') && screen("dr scrolled", why,
+	    sizeof(why));
+	/* Fewer rows come: the cursor kept on the last. */
+	{
+		struct helper_disk_status	*few;
+
+		if ((few = calloc(1, sizeof(*few))) != NULL) {
+			few->n = 1;
+			few->nimg = 1;
+			few->s[0].kind = HELPER_DISK_VM;
+			few->s[0].nimg = 1;
+			f11_disks(&f, few, true);
+			free(few);
+		}
+		ok = ok && few != NULL && f.sel == 1 && f.top == 0;
+	}
+	/* A container with a root alone: its row the root's. */
+	f11_back(&f);
+	f.ds.n = 1;
+	f.ds.nimg = 1;
+	(void)snprintf(f.ds.s[0].name, sizeof(f.ds.s[0].name), "s00");
+	f.ds.s[0].kind = HELPER_DISK_CONTAINER;
+	f.ds.s[0].nimg = 1;
+	(void)press(XKB_KEY_Return);
+	line(F11_DR + 1, raw, sizeof(raw));
+	ok = ok && strncmp(raw, "> s00         root", 18) == 0;
+	/* The points not read: the cursor stays where it was. */
+	world(true, 40, true, 0);
+	(void)press(XKB_KEY_Down);
+	f.ok = false;
+	f11_sampled(&f);
+	ok = ok && f.sel == 1;
+	f.ok = true;
+	/* The share's view has no row; its state awaited, said so. */
+	f11_reset(&f);
+	f.share = true;
+	line(F11_DR, raw, sizeof(raw));
+	ok = ok && raw[0] == '\0';
+	f.ok = false;
+	f.reading = true;
+	f11_disks(&f, &f.ds, true);
+	ok = ok && any_line("Reading the points.");
+	tally_check(ok, "dr: the row says - until read, N/A with no phrase or "
+	    "an image or the share with no copy, else the oldest copy's "
+	    "time; its page an image a row, stopped ones too, the share, the "
+	    "phrase; it scrolls; Esc back to the row%s%s", ok ? "" : ": ",
+	    ok ? why : raw);
 
 	/* details: Enter, Taken, Size, Mounted; m and u; it follows. */
 	world(true, 40, true, 0);

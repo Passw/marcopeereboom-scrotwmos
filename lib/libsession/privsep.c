@@ -1056,6 +1056,18 @@ tth_screen_check(void *arg, const char *pass, int *throttled)
 	return (monitor_pass_check(pass, throttled));
 }
 
+/* 1: a session of the world is in its share (a pin's session_share). */
+static int
+monitor_world_shares(void)
+{
+	size_t	i;
+
+	for (i = 0; i < privsep_pins.n; i++)
+		if (privsep_pins.pin[i].share)
+			return (1);
+	return (0);
+}
+
 /* 1: the session named name is rescue's (privsep_rescue). */
 static int
 monitor_is_rescue(const char *name)
@@ -2909,8 +2921,8 @@ monitor_disk_unmapped(int sfd, const char *session, const char *label,
  * the store and its record; its place its home's (a VM's disk's).  A
  * running session is a pin's (session_pin_ok, pins armed; with none
  * armed, none stopped), so the rows never pass the sessions' bound.
- * Pins gone bad launch nothing (session_pin_ok): none said.  Rescue's
- * root has no points (monitor_tt_root): none said.
+ * Pins gone bad launch nothing (session_pin_ok): none said.  Rescue has
+ * no points (monitor_tt_root): no row.
  */
 static void
 monitor_disk_stopped(struct helper_disk_status *out)
@@ -2929,7 +2941,7 @@ monitor_disk_stopped(struct helper_disk_status *out)
 		for (i = 0, up = 0; i < MONITOR_MAX_SESSIONS && !up; i++)
 			up = msessions[i].active && strcasecmp(
 			    msessions[i].name, privsep_pins.pin[p].name) == 0;
-		if (up)
+		if (up || monitor_is_rescue(privsep_pins.pin[p].name))
 			continue;
 		s = &out->s[out->n++];
 		(void)strlcpy(s->name, privsep_pins.pin[p].name,
@@ -2942,8 +2954,7 @@ monitor_disk_stopped(struct helper_disk_status *out)
 		if (s->kind == HELPER_DISK_VM && root != NULL)
 			monitor_disk_unmapped(sfd, s->name, root, 0,
 			    &s->img[s->nimg++], &s->place);
-		if (s->kind == HELPER_DISK_CONTAINER && root != NULL &&
-		    !monitor_is_rescue(s->name))
+		if (s->kind == HELPER_DISK_CONTAINER && root != NULL)
 			monitor_disk_unmapped(sfd, s->name, root, 1,
 			    &s->img[s->nimg++], &pl);
 		if (s->kind == HELPER_DISK_CONTAINER && home != NULL)
@@ -4954,6 +4965,42 @@ handle_wifi(int ctl_fd)
 }
 
 /*
+ * When the recovery phrase was last shown, from the world's record: read
+ * once the keys are held, and kept (only swmtool, in rescue or the
+ * installer, writes it).  A record that names no place (its place moved
+ * to a session's) keeps the time too.  0 never, or no record.
+ */
+static int64_t
+monitor_disk_phrase(void)
+{
+	static int64_t		 shown;
+	static int		 tried;
+	struct keys_place_rec	*r;
+	int			 sfd;
+
+	if (tried || !monitor_keys_have())
+		return (shown);
+	tried = 1;
+	/* The record holds the place's keys: the secrets' page for it. */
+	if ((sfd = tth_store_open(NULL)) < 0 ||
+	    (r = monitor_keys_place_scratch()) == NULL) {
+		warnx("monitor: the world's record is not read: no phrase "
+		    "time");
+		if (sfd >= 0)
+			(void)close(sfd);
+		return (shown);
+	}
+	if (monitor_keys_place(sfd, r) >= 0)
+		shown = r->phrase;
+	else
+		warnx("monitor: the world's record does not open: no phrase "
+		    "time");
+	explicit_bzero(r, sizeof(*r));
+	(void)close(sfd);
+	return (shown);
+}
+
+/*
  * DISK_STATUS: each session the monitor runs, its kind and its images,
  * the root (a VM's disk) then the home, each its dm device and its du,
  * for the F6 panel; then the world's stopped sessions, for F11's
@@ -4994,6 +5041,10 @@ handle_disk_status(int ctl_fd)
 		}
 	}
 	monitor_disk_stopped(&out);
+	out.phrase = monitor_disk_phrase();
+	/* A world whose pins share has a share, mapped or not: counted. */
+	out.share = (uint32_t)(tt_share_status(monitor_tt,
+	    &out.share_place) || monitor_world_shares());
 	return (send_record(ctl_fd, &out, sizeof(out)));
 }
 

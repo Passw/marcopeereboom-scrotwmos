@@ -278,7 +278,7 @@ main(void)
 	int				 n;
 	char				 pass[8] = "";
 
-	tally_plan(66);
+	tally_plan(68);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	fh_store = store;
 	if (mkdtemp(store) == NULL || (t = tt_new(&fh, 1)) == NULL) {
@@ -466,6 +466,8 @@ main(void)
 	 * sessions', seen through a session in its group, which opens and
 	 * looks in its points and nothing more.
 	 */
+	tally_check(tt_share_status(t, &p) == 0 && p.kind == 0,
+	    "no share: the world has none to back up");
 	tt_status(t, "a", 1, &s);
 	tally_check(s.home == 0 && !s.share_there && tt_set(t, "a", 1,
 	    HELPER_TM_OPEN, 0, 0, 1, "", pass, &why) == -1 &&
@@ -474,6 +476,9 @@ main(void)
 	tally_check(home_add(t, TT_SHARE_SLOT, TT_SHARE) == 0 &&
 	    home_add_in(t, 0, "a", 7) == 0 && points_make(TT_SHARE, 2) == 0,
 	    "the share added, a in its group, two points of it");
+	tally_check(tt_share_status(t, &p) == 1 &&
+	    p.state == HELPER_PLACE_NONE, "the share: the world has one, "
+	    "its place a session's");
 	tt_tick(t);
 	tt_status(t, "a", 1, &s);
 	tally_check(s.home == 1 && s.share_there && s.npoints == 2 &&

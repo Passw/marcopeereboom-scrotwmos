@@ -1024,8 +1024,11 @@ disk_status_check(void *out, uint32_t arg, char *err, size_t errlen)
 			s->s[i].img[k].last[sizeof(s->s[i].img[k].last) - 1] =
 			    '\0';
 	}
-	if (nimg != s->nimg)
+	if (nimg != s->nimg || s->phrase < 0 || s->share > 1 || s->pad != 0 ||
+	    s->share_place.state > HELPER_PLACE_ABSENT ||
+	    (!s->share && s->share_place.state != HELPER_PLACE_NONE))
 		goto bad;
+	s->share_place.last[sizeof(s->share_place.last) - 1] = '\0';
 	return (0);
 bad:
 	(void)snprintf(err, errlen, "bad disk-status response");

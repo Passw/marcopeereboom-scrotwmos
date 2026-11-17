@@ -4915,6 +4915,7 @@ static struct f11	f11;
 static bool		f11_pinned;
 
 static struct helper_tm_status	f11_st_in;	/* the reply, as it comes */
+static struct helper_disk_status f11_ds_in;	/* DISK_STATUS's, for it */
 /* What the state out was asked for. */
 static struct ans_for	f11_st_for;
 static void	f11_sample(void);
@@ -4940,13 +4941,26 @@ f11_sample_done(int rc, const char *err, void *arg)
 		panel_draw();
 }
 
+/* DISK_STATUS's reply: the world's sessions, the Disaster recovery's. */
+static void
+f11_disks_done(int rc, const char *err, void *arg)
+{
+	(void)err;
+	(void)arg;
+	f11_disks(&f11, &f11_ds_in, rc == 0);
+	if (panel_open == 11)
+		panel_draw();
+}
+
 /*
  * F11's session's state asked, never waited on, none for a workspace
- * with no session.
+ * with no session; and the world's sessions, for Disaster recovery.
  */
 static void
 f11_sample(void)
 {
+	if (!privsep_async_pending(f11_disks_done))
+		privsep_async_disk_status(&f11_ds_in, f11_disks_done, NULL);
 	if (privsep_async_pending(f11_sample_done))
 		return;
 	if (f11.session[0] == '\0') {

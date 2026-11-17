@@ -291,9 +291,14 @@ f11_reset(struct f11 *f)
 	f->sel = f->top = 0;
 	f->ask = 0;
 	f->mount = f->mounting = f->now = f->nowing = 0;
+	f->ds_ok = f->ds_bad = false;	/* asked anew: "-" until said */
 	f->msg[0] = '\0';
 	ans_pass_clear(&f->pw);
 }
+
+static int	f11_dr_nrows(const struct f11 *);
+static bool	f11_dr_shown(const struct f11 *);
+static int	f11_window(const struct f11 *);
 
 /* The rows of the list the level shows; a point's details has none. */
 static int
@@ -301,6 +306,8 @@ f11_nrows(const struct f11 *f)
 {
 	if (f->level == F11_POINT)
 		return (0);
+	if (f->level == F11_DRPAGE)
+		return (f11_dr_nrows(f));
 	return (f->level == F11_PLACE ? (int)f->st.ndisks :
 	    (int)f->st.npoints);
 }
@@ -349,14 +356,33 @@ f11_now_said(struct f11 *f)
 }
 
 /*
+ * The cursor kept on a list of n rows: on its last when past it, on the
+ * Disaster recovery row when the home's top level has no point; the
+ * list scrolled no further than fills the window.
+ */
+static void
+f11_cursor_kept(struct f11 *f, int n)
+{
+	int	last = n - f11_window(f);	/* the top filling the window */
+
+	if (f->sel >= n)
+		f->sel = n > 0 ? n - 1 : f11_dr_shown(f) ? F11_SEL_DR : 0;
+	if (f->top > last)
+		f->top = last > 0 ? last : 0;
+	if (f->top > f->sel)
+		f->top = f->sel > 0 ? f->sel : 0;
+}
+
+/*
  * A new answer from the monitor: the cursor kept on the list, the one
- * under a point's details too.
+ * under a point's details too.  The disaster recovery page's rows are
+ * DISK_STATUS's (f11_disks).
  */
 void
 f11_sampled(struct f11 *f)
 {
-	int	n = !f->ok ? 0 : f->level == F11_POINT ? (int)f->st.npoints :
-		    f11_nrows(f);
+	int	n = f->level == F11_DRPAGE ? f11_dr_nrows(f) : !f->ok ? 0 :
+		    f->level == F11_POINT ? (int)f->st.npoints : f11_nrows(f);
 
 	f->reading = false;
 	/* Made: the disks are done, and what came of it is the answer. */
@@ -388,10 +414,23 @@ f11_sampled(struct f11 *f)
 		f->level = F11_TOP;
 		(void)snprintf(f->msg, sizeof(f->msg), "That point is gone.");
 	}
-	if (f->sel >= n)
-		f->sel = n > 0 ? n - 1 : 0;
-	if (f->top > f->sel)
-		f->top = f->sel;
+	/* No answer: no list to keep the cursor in, so it stays. */
+	if (f->ok || f->level == F11_DRPAGE)
+		f11_cursor_kept(f, n);
+}
+
+/* DISK_STATUS's answer: the disaster recovery page's cursor kept. */
+void
+f11_disks(struct f11 *f, const struct helper_disk_status *ds, bool ok)
+{
+	f->ds_ok = ok;
+	f->ds_bad = !ok;
+	if (ok)
+		f->ds = *ds;
+	else
+		memset(&f->ds, 0, sizeof(f->ds));
+	if (f->level == F11_DRPAGE)
+		f11_cursor_kept(f, f11_dr_nrows(f));
 }
 
 static bool
@@ -496,6 +535,8 @@ f11_keys(const struct f11 *f, char *raw, size_t len)
 		    f->ask == HELPER_TM_OFF ? "turn off" : "delete");
 	else if (f->ask != 0)
 		(void)snprintf(raw, len, "y yes    any other key no");
+	else if (f->level == F11_DRPAGE)
+		(void)snprintf(raw, len, "Up/Down scroll    Esc back");
 	else if (!f11_live(f))
 		(void)snprintf(raw, len, "Esc close");
 	else if (f->level == F11_POINT)
@@ -505,7 +546,8 @@ f11_keys(const struct f11 *f, char *raw, size_t len)
 		    "Up/Down select    Enter make this disk the backup place    " :
 		    "");
 	else
-		(void)snprintf(raw, len, "%s%s%s%sEsc close", s->npoints > 0 ?
+		(void)snprintf(raw, len, "%s%s%s%sEsc close",
+		    s->npoints > 0 || f11_dr_shown(f) ?
 		    "Up/Down select    Enter details    " : "",
 		    f11_mount_key(f), f11_now_ok(f, HELPER_TM_TAKE) ?
 		    "n take point    " : "", f11_now_ok(f,
@@ -541,6 +583,9 @@ f11_title(const struct f11 *f, char *raw, size_t len)
 		(void)snprintf(raw, len, "Session %s%s > %s", f->session,
 		    f->share ? " > share" : "", f11_clock(c, sizeof(c), f->hour,
 		    false));
+	else if (f->level == F11_DRPAGE)
+		(void)snprintf(raw, len, "Session %s > disaster recovery",
+		    f->session);
 	else
 		(void)snprintf(raw, len, "Session %s%s", f->session[0] != '\0' ?
 		    f->session : "-", f->level == F11_PLACE ?
@@ -556,6 +601,127 @@ f11_day(char *buf, size_t len, const char *hour)
 	if (points_hour_parse(hour, &t) != 0)
 		return ("never");
 	return (f11_clock(buf, len, t, false));
+}
+
+/*
+ * Disaster recovery (doc/design-timemachine.md, "F11: disaster
+ * recovery"): the world comes back on a new box when every image of
+ * every session, running or stopped, and the share has a copy on its
+ * backup place, and the phrase was shown.  The time is the oldest of
+ * those latest copies: the point the whole world would come back to.
+ * false (N/A), or true with it in *when.
+ */
+bool
+f11_dr_when(const struct helper_disk_status *ds, time_t *when)
+{
+	const struct helper_disk_session	*s;
+	uint32_t				 i, k;
+	time_t					 t;
+
+	*when = 0;
+	if (ds->phrase == 0)
+		return (false);
+	for (i = 0; i < ds->n && i < HELPER_DISK_SESSIONS; i++) {
+		s = &ds->s[i];
+		for (k = 0; k < s->nimg && k < HELPER_DISK_IMAGES; k++) {
+			if (points_hour_parse(s->img[k].last, &t) != 0)
+				return (false);
+			if (*when == 0 || t < *when)
+				*when = t;
+		}
+	}
+	if (ds->share) {
+		if (points_hour_parse(ds->share_place.last, &t) != 0)
+			return (false);
+		if (*when == 0 || t < *when)
+			*when = t;
+	}
+	return (*when != 0);
+}
+
+/* The disaster recovery page's rows: each image, the share, the phrase. */
+static int
+f11_dr_nrows(const struct f11 *f)
+{
+	uint32_t	i;
+	int		n = 1;
+
+	for (i = 0; i < f->ds.n && i < HELPER_DISK_SESSIONS; i++)
+		n += (int)f->ds.s[i].nimg;
+	return (n + (f->ds.share ? 1 : 0));
+}
+
+/* The Disaster recovery row is on the home's top level. */
+static bool
+f11_dr_shown(const struct f11 *f)
+{
+	return (f->level == F11_TOP && !f->share);
+}
+
+/*
+ * An image's name, as DISK_STATUS orders them (F6's rule too): the
+ * second the home; the first a VM's disk or a container's root.
+ */
+static const char *
+f11_dr_image(const struct helper_disk_session *s, uint32_t k)
+{
+	return (k == 1 ? "home" : s->kind == HELPER_DISK_VM ? "disk" : "root");
+}
+
+/*
+ * The page's row k: an image of a session, the share, or the phrase,
+ * each its session, image, backup place, last backup and state.
+ */
+static void
+f11_dr_row(const struct f11 *f, int k, char *raw, size_t len)
+{
+	const struct helper_disk_status		*ds = &f->ds;
+	const struct helper_disk_session	*s = NULL;
+	const struct helper_disk_place		*pl;
+	const char				*name, *img, *last, *st;
+	char					 a[32], b[32];
+	uint32_t				 i;
+	time_t					 t;
+
+	for (i = 0; i < ds->n && i < HELPER_DISK_SESSIONS && s == NULL; i++)
+		if (k < (int)ds->s[i].nimg)
+			s = &ds->s[i];
+		else
+			k -= (int)ds->s[i].nimg;
+	if (s != NULL) {
+		name = s->name;
+		img = f11_dr_image(s, (uint32_t)k);
+		pl = &s->place;
+		last = s->img[k].last;
+	} else if (ds->share && k == 0) {
+		name = img = "share";
+		pl = &ds->share_place;
+		last = pl->last;
+	} else {
+		t = (time_t)ds->phrase;
+		(void)snprintf(raw, len, "  %-11s %-7s %-14s %-18s %s",
+		    "phrase", "-", "-", t != 0 ? f11_clock(a, sizeof(a), t,
+		    false) : "-", t != 0 ? "shown" : "never shown");
+		return;
+	}
+	st = pl->kind == 0 ? "Backups NOT enabled" : s != NULL &&
+	    s->stopped ? "stopped" : panel_place_state(pl);
+	(void)snprintf(raw, len, "  %-11.11s %-7s %-14s %-18s %s", name, img,
+	    pl->kind == 0 ? "-" : panel_place_kind(pl), last[0] != '\0' ?
+	    f11_day(b, sizeof(b), last) : "-", st);
+}
+
+/* Line F11_DR: the Disaster recovery row, its time or N/A. */
+static void
+f11_dr_line(const struct f11 *f, char *raw, size_t len)
+{
+	char	c[32];
+	time_t	t;
+
+	(void)snprintf(raw, len, "%c %-18s%s", f->sel == F11_SEL_DR ? '>' :
+	    ' ', "Disaster recovery", f->ds_bad ? "not read" : !f->ds_ok ? "-" :
+	    f11_dr_when(&f->ds, &t) ? f11_clock(c, sizeof(c), t, false) :
+	    "N/A");
 }
 
 /* Lines F11_FIELD to F11_FIELD_END, the fields: a label, one value. */
@@ -855,6 +1021,39 @@ f11_row(const struct f11 *f, time_t now, int k, char *raw, size_t len)
 	    c, a, s->mounted[k] ? "mounted" : "");
 }
 
+/* The disaster recovery page: its header, then its rows from top. */
+static void
+f11_dr_page(const struct f11 *f, int idx, char *raw, size_t len)
+{
+	char	pos[48];
+	int	n = f11_dr_nrows(f), k;
+
+	if (idx == F11_DR) {
+		pos[0] = '\0';
+		if (n > F11_DR_ROWS)
+			(void)snprintf(pos, sizeof(pos), "%d-%d of %d",
+			    f->top + 1, f->top + F11_DR_ROWS < n ? f->top +
+			    F11_DR_ROWS : n, n);
+		(void)snprintf(raw, len, "  %-11s %-7s %-14s %-18s %-20s%*s",
+		    "Session", "Image", "Backup place", "Last backup", "State",
+		    F11_WIDTH - 77, pos);
+		return;
+	}
+	k = f->top + idx - F11_DR - 1;
+	if (idx <= F11_DR || k >= n)
+		return;
+	if (!f->ds_ok) {
+		if (k == 0)
+			(void)snprintf(raw, len, "  %s", f->ds_bad ?
+			    "Cannot read the sessions: the monitor did not "
+			    "answer." : "Reading the sessions.");
+		return;
+	}
+	f11_dr_row(f, k, raw, len);
+	if (k == f->sel)
+		raw[0] = '>';
+}
+
 void
 f11_line(const struct f11 *f, time_t now, int idx, char *raw, size_t len)
 {
@@ -876,6 +1075,11 @@ f11_line(const struct f11 *f, time_t now, int idx, char *raw, size_t len)
 			    "workspace: no points.");
 		return;
 	}
+	/* The page is the world's, DISK_STATUS's: the points' state aside. */
+	if (f->level == F11_DRPAGE) {
+		f11_dr_page(f, idx, raw, len);
+		return;
+	}
 	if (!f->ok) {
 		if (idx == 3 && f->reading)
 			(void)snprintf(raw, len, "  Reading the points.");
@@ -888,6 +1092,11 @@ f11_line(const struct f11 *f, time_t now, int idx, char *raw, size_t len)
 		if (idx == 3)
 			(void)snprintf(raw, len, "  No points here: this session "
 			    "has no home image.");
+		return;
+	}
+	if (idx == F11_DR) {
+		if (f11_dr_shown(f))
+			f11_dr_line(f, raw, len);
 		return;
 	}
 	if (idx >= F11_FIELD && idx <= F11_FIELD_END) {
@@ -929,23 +1138,35 @@ f11_line(const struct f11 *f, time_t now, int idx, char *raw, size_t len)
 	f11_row(f, now, f->top + idx - F11_LIST, raw, len);
 }
 
-/* The cursor moved by d rows, or to an end; the list scrolled to it. */
+/* The rows the level shows at once. */
+static int
+f11_window(const struct f11 *f)
+{
+	return (f->level == F11_DRPAGE ? F11_DR_ROWS : F11_ROWS);
+}
+
+/*
+ * The cursor moved by d rows, or to an end; the list scrolled to it.  On
+ * the home's top level the Disaster recovery row is above the first.
+ */
 static enum f11_do
 f11_move(struct f11 *f, int d)
 {
 	int	n = f11_nrows(f), sel = f->sel + d;
+	int	first = f11_dr_shown(f) ? F11_SEL_DR : 0;
+	int	rows = f11_window(f);
 
-	if (n == 0)
+	if (n == 0 && first == 0)
 		return (F11_NONE);
-	if (sel < 0)
-		sel = 0;
 	if (sel > n - 1)
 		sel = n - 1;
+	if (sel < first)
+		sel = first;
 	f->sel = sel;
 	if (f->sel < f->top)
-		f->top = f->sel;
-	else if (f->sel >= f->top + F11_ROWS)
-		f->top = f->sel - F11_ROWS + 1;
+		f->top = f->sel > 0 ? f->sel : 0;
+	else if (f->sel >= f->top + rows)
+		f->top = f->sel - rows + 1;
 	return (F11_DRAW);
 }
 
@@ -1022,7 +1243,8 @@ f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
 		(void)snprintf(f->msg, sizeof(f->msg), "working...");
 		return (F11_SET);
 	}
-	if (!f11_live(f))
+	/* The disaster recovery page is DISK_STATUS's, not the points'. */
+	if (!f11_live(f) && f->level != F11_DRPAGE)
 		return (F11_NONE);
 	switch (sym) {
 	case XKB_KEY_Up:
@@ -1030,9 +1252,9 @@ f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
 	case XKB_KEY_Down:
 		return (f11_move(f, 1));
 	case XKB_KEY_Prior:
-		return (f11_move(f, -F11_ROWS));
+		return (f11_move(f, -f11_window(f)));
 	case XKB_KEY_Next:
-		return (f11_move(f, F11_ROWS));
+		return (f11_move(f, f11_window(f)));
 	case XKB_KEY_Home:
 		return (f11_move(f, -f11_nrows(f)));
 	case XKB_KEY_End:
@@ -1059,7 +1281,7 @@ f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
 		f->mount = mode;
 		return (F11_MOUNT);
 	}
-	if (f->level == F11_POINT)
+	if (f->level != F11_TOP)
 		return (F11_NONE);
 	/* n, c: a point now, or the thinning now, no question. */
 	mode = sym == XKB_KEY_n ? HELPER_TM_TAKE : sym == XKB_KEY_c ?
@@ -1070,9 +1292,16 @@ f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
 		f->now = mode;
 		return (F11_NOW);
 	}
+	/* Enter on the Disaster recovery row: its page, each image. */
+	if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) &&
+	    f->sel == F11_SEL_DR && f11_dr_shown(f)) {
+		f->level = F11_DRPAGE;
+		f->sel = f->top = 0;
+		return (F11_DRAW);
+	}
 	/* Enter: the point's details, nothing asked of the monitor. */
 	if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) &&
-	    f->sel < (int)s->npoints) {
+	    f->sel >= 0 && f->sel < (int)s->npoints) {
 		f->hour = (time_t)s->hours[f->sel];
 		f->level = F11_POINT;
 		return (F11_DRAW);
@@ -1123,6 +1352,14 @@ f11_back(struct f11 *f)
 	if (f->level == F11_PLACE) {
 		f->level = F11_TOP;
 		f->sel = f->top = 0;
+		f11_cursor_kept(f, (int)f->st.npoints);
+		return (true);
+	}
+	/* From the disaster recovery page, the list on its row. */
+	if (f->level == F11_DRPAGE) {
+		f->level = F11_TOP;
+		f->sel = F11_SEL_DR;
+		f->top = 0;
 		return (true);
 	}
 	return (false);

@@ -1631,7 +1631,7 @@ test_disk_status(void)
 	pid_t					pid;
 	int					sv[2], i, status, rv;
 
-	for (i = 0; i < 11; i++) {
+	for (i = 0; i < 16; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 			ASSERT(0, "socketpair");
 		if ((pid = fork()) == 0) {
@@ -1658,6 +1658,11 @@ test_disk_status(void)
 			sent.s[1].kind = HELPER_DISK_VM;
 			sent.s[1].nimg = 1;
 			sent.s[1].stopped = 1;	/* its disk mapped nowhere */
+			sent.phrase = 1792900800;
+			sent.share = 1;
+			sent.share_place.state = HELPER_PLACE_ABSENT;
+			memset(sent.share_place.last, '8',
+			    sizeof(sent.share_place.last));
 			sent.s[0].place.state = HELPER_PLACE_ABSENT;
 			memset(sent.s[0].place.last, '9',
 			    sizeof(sent.s[0].place.last));
@@ -1693,6 +1698,22 @@ test_disk_status(void)
 			case 10:
 				sent.s[0].pad = 1;
 				break;
+			case 11:
+				sent.phrase = -1;
+				break;
+			case 12:
+				sent.share = 2;
+				break;
+			case 13:
+				sent.share = 0;	/* a place of no share */
+				break;
+			case 14:
+				sent.pad = 1;
+				break;
+			case 15:
+				sent.share_place.state = HELPER_PLACE_ABSENT +
+				    1;
+				break;
 			default:
 				break;
 			}
@@ -1721,6 +1742,10 @@ test_disk_status(void)
 			    s.s[0].img[1].bytes == HELPER_DISK_UNREAD &&
 			    s.s[1].kind == HELPER_DISK_VM &&
 			    s.s[0].stopped == 0 && s.s[1].stopped == 1 &&
+			    s.phrase == 1792900800 && s.share == 1 &&
+			    s.share_place.state == HELPER_PLACE_ABSENT &&
+			    strlen(s.share_place.last) ==
+			    sizeof(s.share_place.last) - 1 &&
 			    s.s[0].place.state == HELPER_PLACE_ABSENT &&
 			    strlen(s.s[0].place.last) ==
 			    sizeof(s.s[0].place.last) - 1 &&

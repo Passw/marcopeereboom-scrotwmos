@@ -215,6 +215,11 @@ void		 tt_place_status(struct tt *, const char *session, int root,
 void		 tt_place_stopped(struct tt *, const char *session,
 		    const char *root, struct helper_disk_place *);
 /*
+ * The world's share's place, as a session's (tt_place_status's): 1 the
+ * world has a share, 0 none, and nothing filled.
+ */
+int		 tt_share_status(struct tt *, struct helper_disk_place *);
+/*
  * The clients' requests, each for one session's home, or, share 1, for
  * the world's share through that session: its points and copies the
  * share's, the reads and the mounted points the session's.

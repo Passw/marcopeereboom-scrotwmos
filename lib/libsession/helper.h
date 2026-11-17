@@ -53,7 +53,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		64	/* v64: DISK_STATUS's stopped
+#define HELPER_VERSION		65	/* v65: DISK_STATUS's phrase
+					 * and share;
+					 * v64: DISK_STATUS's stopped
 					 * sessions;
 					 * v63: TM_STATUS's mounted and
 					 * bytes for each point, no open
@@ -492,8 +494,11 @@ _Static_assert(sizeof(struct helper_net_status) ==
  * world's sessions that is stopped (stopped 1), its kind and images as its
  * sealed pin names them, each image's dev 0, its backing file's bytes, its
  * newest copy, and its place, all from its record (tt_place_stopped).
- * Every kind is non-zero; the compositor refuses any other value, an n or
- * an nimg past its bound or the two counts apart, and makes each name
+ * Then when the recovery phrase was last shown (the world's record,
+ * swmtool place phrase; 0 never), and whether the world has a share (a
+ * session in it, mapped or not) and the share's place, as a session's.
+ * Every kind is non-zero; the compositor refuses any other value, an n
+ * or an nimg past its bound or the two counts apart, and makes each name
  * NUL-terminated.
  */
 #define HELPER_DISK_SESSIONS	32	/* MONITOR_MAX_SESSIONS */
@@ -548,6 +553,10 @@ struct helper_disk_status {
 	uint32_t			n;	/* <= HELPER_DISK_SESSIONS */
 	uint32_t			nimg;	/* the sessions' together */
 	struct helper_disk_session	s[HELPER_DISK_SESSIONS];
+	int64_t				phrase;	/* s, UTC; 0 never */
+	uint32_t			share;	/* 1: the world has one */
+	uint32_t			pad;
+	struct helper_disk_place	share_place;
 };
 _Static_assert(sizeof(struct helper_disk_place) == 40,
     "helper_disk_place is packed");
@@ -555,7 +564,8 @@ _Static_assert(sizeof(struct helper_disk_session) ==
     SESSION_NAME_MAX + 16 + 32 * HELPER_DISK_IMAGES + 40,
     "helper_disk_session is packed");
 _Static_assert(sizeof(struct helper_disk_status) ==
-    8 + HELPER_DISK_SESSIONS * sizeof(struct helper_disk_session),
+    8 + HELPER_DISK_SESSIONS * sizeof(struct helper_disk_session) + 16 +
+    sizeof(struct helper_disk_place),
     "helper_disk_status is packed");
 
 /*

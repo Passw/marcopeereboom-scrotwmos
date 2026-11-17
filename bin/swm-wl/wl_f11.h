@@ -35,26 +35,35 @@
 #include <xkbcommon/xkbcommon.h>	/* xkb_keysym_t, XKB_KEY_* */
 
 #define F11_LINES	29	/* the body's, line 0 the keys */
-#define F11_FIELD	3	/* the first field, a label and one value */
-#define F11_FIELD_END	11	/* the last */
-#define F11_ANSWER	12	/* the answer line, under the fields */
-#define F11_SETKEYS	13	/* the settings' keys, over the list */
-#define F11_HEADER	14	/* the list's header */
-#define F11_ROWS	14	/* the list's rows, from F11_LIST */
-#define F11_LIST	15
+#define F11_DR		3	/* the Disaster recovery row, selectable */
+#define F11_FIELD	4	/* the first field, a label and one value */
+#define F11_FIELD_END	12	/* the last */
+#define F11_ANSWER	13	/* the answer line, under the fields */
+#define F11_SETKEYS	14	/* the settings' keys, over the list */
+#define F11_HEADER	15	/* the list's header */
+#define F11_ROWS	13	/* the list's rows, from F11_LIST */
+#define F11_LIST	16
+/* The disaster recovery page: its header, its rows to the body's end. */
+#define F11_DR_ROWS	(F11_LINES - F11_DR - 1)
 #define F11_WIDTH	106	/* PANEL_COLS less the frame */
 
 #define F11_TOP		0
 #define F11_PLACE	1	/* the USB disks, to make one the place */
 #define F11_POINT	2	/* a point's details, Enter's */
+#define F11_DRPAGE	3	/* disaster recovery: each image, the phrase */
+#define F11_SEL_DR	(-1)	/* sel on the Disaster recovery row */
 
 struct f11 {
 	char			 session[SESSION_NAME_MAX];	/* "" none */
 	bool			 share;	/* the share's points, by s */
 	struct helper_tm_status	 st;	/* the home's, or the share's */
+	/* The world's sessions and images, for disaster recovery. */
+	struct helper_disk_status ds;
+	bool			 ds_ok;	/* ds is the monitor's answer */
+	bool			 ds_bad; /* the monitor did not answer it */
 	bool			 ok;	/* st is the monitor's answer */
 	bool			 reading; /* st asked anew, not here yet */
-	int			 level;	/* F11_TOP, F11_PLACE, F11_POINT */
+	int			 level;	/* F11_TOP, _PLACE, _POINT, _DRPAGE */
 	int			 sel, top;
 	uint32_t		 ask;	/* HELPER_TM_*, 0 none */
 	uint32_t		 count;	/* DELETE's, as asked */
@@ -89,6 +98,16 @@ void		f11_line(const struct f11 *, time_t now, int idx, char *raw,
 enum f11_do	f11_press(struct f11 *, xkb_keysym_t sym, const char *utf8,
 		    size_t utf8_len, f11_gate *may, void *arg);
 bool		f11_back(struct f11 *);
+/* DISK_STATUS's answer, ok or not: the world's sessions, for DR. */
+void		f11_disks(struct f11 *, const struct helper_disk_status *,
+		    bool ok);
+/*
+ * The world can come back on a new box (doc/design-timemachine.md, "F11:
+ * disaster recovery"): every image of every session, running or
+ * stopped, and the share has a copy on its backup place, and the phrase
+ * was shown; *when the oldest of those copies.  false: N/A.
+ */
+bool		f11_dr_when(const struct helper_disk_status *, time_t *when);
 void		f11_answer(struct f11 *, uint32_t mode, int rc,
 		    const char *err);
 
