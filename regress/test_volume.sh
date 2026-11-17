@@ -18,14 +18,15 @@
 # make volume on a fake rootfs: the volume carries the rootfs (read back
 # by the host once, before any guest ran, the one time that is allowed)
 # and is the user's, 0600; its locale, machine-id and resolver are its
-# own, and a rootfs that plants a link or a fifo where they go does not
-# send root anywhere; a volume that exists is made, untouched, and one
-# removed is made again whole; a mount and a file a killed make left are
-# cleared by the next; a link at the name is replaced, not followed; a
-# bad locale, a rootfs that is not one, the host's root, a missing
-# directory, a directory at the name and a size below XFS's minimum are
-# refused with nothing left beside the name.  Root for the mounts: under
-# passwordless sudo, and an announced skip without.
+# own, its XFS label the one asked for, and a rootfs that plants a link
+# or a fifo where they go does not send root anywhere; a volume that
+# exists is made, untouched, and one removed is made again whole; a
+# mount and a file a killed make left are cleared by the next; a link at
+# the name is replaced, not followed; a bad locale or label, a rootfs
+# that is not one, the host's root, a missing directory, a directory at
+# the name and a size below XFS's minimum are refused with nothing left
+# beside the name.  Root for the mounts: under passwordless sudo, and an
+# announced skip without.
 #
 # usage: sh test_volume.sh
 
@@ -35,13 +36,13 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MK="$ROOT/mk/volume.mk"
 
 . "$ROOT/regress/tally.sh"
-PLAN=22
+PLAN=24
 
 for _t in mkfs.xfs fallocate mountpoint; do
 	command -v "$_t" > /dev/null 2>&1 || skip "$_t not installed"
 done
 if ! sudo -n true 2> /dev/null; then
-	skip_note "no passwordless sudo; make volume mounts" 22
+	skip_note "no passwordless sudo; make volume mounts" 24
 	tally_done
 fi
 unset MAKEFLAGS MFLAGS MAKELEVEL
@@ -147,6 +148,25 @@ elif refused 'not a locale name' "$VOL4"; then
 else
 	sed 's/^/    /' "$WORK/log"
 	fail "a bad locale was refused for the wrong reason"
+fi
+
+VOL9="$WORK/vol-label.img"
+if mkvol "$WORK/rootfs" "$VOL9" VOLUME_LABEL=swm-work &&
+    [ "$(sudo -n xfs_admin -l "$VOL9" 2> /dev/null)" = 'label = "swm-work"' ]
+then
+	pass "the volume carries the XFS label it was told to"
+else
+	sed 's/^/    /' "$WORK/log"
+	fail "the volume does not carry its label"
+fi
+VOL10="$WORK/vol-badlabel.img"
+if mkvol "$WORK/rootfs" "$VOL10" VOLUME_LABEL='a;b'; then
+	fail "make volume took a label that is not one"
+elif refused 'not an XFS label' "$VOL10"; then
+	pass "a label that is not an XFS label is refused, before anything is made"
+else
+	sed 's/^/    /' "$WORK/log"
+	fail "a bad label was refused for the wrong reason"
 fi
 
 VOL8="$WORK/vol-longlang.img"

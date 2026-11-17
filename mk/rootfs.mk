@@ -18,6 +18,7 @@
 # mk/rootfs.mk -- a session's root, made by make rootfs.
 #
 #     make rootfs ROOTFS=/srv/base
+#     make rootfs ROOTFS=/srv/work ROOTFS_AGENT=build/agent/scrotwmd
 #     make rootfs ROOTFS=/srv/browser ROOTFS_EXTRA='firefox mesa-dri'
 #     make rootfs ROOTFS=/srv/ubuntu ROOTFS_FLAVOR=ubuntu ROOTFS_EXTRA=foot
 #     make rootfs ROOTFS=/srv/base ROOTFS_UPGRADE=1
@@ -51,6 +52,9 @@ ROOTFS_SUDO ?= sudo -n
 # Debian's locale.gen want on the line.
 ROOTFS_LOCALE ?= en_US.UTF-8
 ROOTFS_LOCALE_CHARSET ?= UTF-8
+# A session daemon to install as /opt/scrotwmd/scrotwmd, the swm-wl-only
+# dom0 having none to bind in: build/agent/scrotwmd, static.
+ROOTFS_AGENT ?=
 
 ifeq ($(strip $(ROOTFS)),)
 $(error rootfs: no ROOTFS (make rootfs ROOTFS=/srv/<label>))
@@ -205,13 +209,13 @@ endif
 .PHONY: rootfs FORCE
 FORCE:
 
-rootfs: $(RS)/verified
+rootfs: $(RS)/verified $(if $(ROOTFS_AGENT),$(RS)/agent)
 
 # Each step's stamp is in $(RS); each step after the upgrade is this
 # file's recipe, and runs again when it changes.  The base and the
 # upgrade do not: an edit here does not upgrade a root.
 ROOTFS_STEPS = base upgraded extra session apps nvidia mounts locale \
-	desktop etc clean verified
+	desktop etc clean verified agent
 $(addprefix $(RS)/,$(ROOTFS_STEPS)): | $(RS)
 $(addprefix $(RS)/,$(filter-out base upgraded,$(ROOTFS_STEPS))): $(ROOTFS_MK)
 
@@ -392,10 +396,12 @@ endif
 # mounts over, the share's and the points' mount points
 # (doc/design-timemachine.md), the daemon's and a home's (/opt/scrotwmd,
 # /home/work), and /lib/firmware, which PID 1 of a VM with a whole GPU
-# binds the signed firmware over.
+# binds the signed firmware over.  The root itself 0755: a session runs
+# as its own uid and must pass through / to reach anything.
 ROOTFS_MOUNTS = .old_root proc sys run dev etc share opt/scrotwmd home/work \
 	points lib/firmware
 $(RS)/mounts: $(RS)/nvidia
+	$(R) chmod 0755 $(RFS)
 	for d in $(ROOTFS_MOUNTS); do [ -d $(RFS)/$$d ] || \
 	    $(R) install -d -m 0755 $(RFS)/$$d || exit 1; done
 	[ -d $(RFS)/tmp ] || $(R) install -d -m 1777 $(RFS)/tmp
@@ -528,3 +534,26 @@ $(RS)/verified: $(RS)/clean
 	@echo "rootfs: $(ROOTFS_FLAVOR) root $(RFS)" \
 	    "($$($(R) du -sh $(RFS) | cut -f1))"
 	touch $@
+
+# The session daemon, ROOTFS_AGENT, where a container session runs it
+# (/opt/scrotwmd): an executable static ELF, installed again when it or
+# its name changes.  The name is a plain path: it reaches root's shell.
+ifneq ($(strip $(ROOTFS_AGENT)),)
+export ROOTFS_AGENT
+$(RS)/agent.path: FORCE | $(RS)
+	@case "$$ROOTFS_AGENT" in *[!A-Za-z0-9/._+-]*) echo "rootfs:" \
+	    "refusing ROOTFS_AGENT '$$ROOTFS_AGENT' (not a plain path)" >&2; \
+	    exit 1 ;; esac
+	$(call rootfs_list,$(ROOTFS_AGENT))
+$(ROOTFS_AGENT):
+	@echo "rootfs: no agent at $$ROOTFS_AGENT (make agent)" >&2; exit 1
+$(RS)/agent: $(RS)/verified $(RS)/agent.path $(ROOTFS_AGENT)
+	@[ -x "$$ROOTFS_AGENT" ] && readelf -h "$$ROOTFS_AGENT" \
+	    > /dev/null 2>&1 && ! readelf -l "$$ROOTFS_AGENT" | \
+	    grep -q INTERP || { echo "rootfs: $$ROOTFS_AGENT is not an" \
+	    "executable static ELF" >&2; exit 1; }
+	$(R) install -m 0755 "$$ROOTFS_AGENT" \
+	    $(RFS)/opt/scrotwmd/scrotwmd.new
+	$(R) mv -f $(RFS)/opt/scrotwmd/scrotwmd.new $(RFS)/opt/scrotwmd/scrotwmd
+	touch $@
+endif

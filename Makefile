@@ -3121,8 +3121,9 @@ regress: swm-x11
 	cd bin/swm-x11/regress && unset LD_PRELOAD && $(DISPLAY_ANY) sh regress.sh
 
 # A session's root, ROOTFS=/srv/<label> (mk/rootfs.mk: its own graph, a
-# stamp for each step, outside the root).
-rootfs:
+# stamp for each step, outside the root), our agent made first when
+# ROOTFS_AGENT names it.
+rootfs: $(filter $(BUILDDIR)/agent/scrotwmd,$(abspath $(ROOTFS_AGENT)))
 	$(MAKE) -f mk/rootfs.mk rootfs
 # A VM session's disk from a root, VOLUME=<file> (mk/volume.mk), and a
 # host kernel's initramfs for the agent, GUESTRD=<file> (mk/guestrd.mk),

@@ -40,6 +40,8 @@
 
 VOLUME ?=
 VOLUME_SIZE ?= 4G
+# The XFS label a dom0 fstab mounts it by (swm-work), or none.
+VOLUME_LABEL ?=
 ROOTFS ?=
 VOLUME_SUDO ?= sudo -n
 #
@@ -80,7 +82,7 @@ ifneq ($(wildcard $(VOL_OUT)/.),)
 $(error volume: $(VOLUME) is a directory, not a volume)
 endif
 
-export VOLUME_LANG GUEST_DNS
+export VOLUME_LANG GUEST_DNS VOLUME_LABEL
 
 .PHONY: volume
 volume: $(VOL_OUT)
@@ -127,15 +129,19 @@ $(VOL_OUT): | $(VOL_ROOT)/etc/os-release
 	    echo "volume: not a locale name: $$VOLUME_LANG" >&2; exit 1 ;; \
 	    esac; [ $${#VOLUME_LANG} -le $(VOLUME_LOCALE_MAX) ] || \
 	    { echo "volume: not a locale name: $$VOLUME_LANG" >&2; exit 1; }
+	@case "$$VOLUME_LABEL" in *[!A-Za-z0-9_-]*) echo "volume: not an" \
+	    "XFS label: $$VOLUME_LABEL" >&2; exit 1 ;; esac; \
+	    [ $${#VOLUME_LABEL} -le 12 ] || { echo "volume: an XFS label" \
+	    "is 12 bytes at most: $$VOLUME_LABEL" >&2; exit 1; }
 	@[ -d $(@D) ] || { echo "volume: $(@D): not a directory" >&2; exit 1; }
 	! mountpoint -q $@.mnt || $(VOLUME_SUDO) umount $@.mnt
 	$(VOLUME_SUDO) rm -f $@.tmp
 	[ -d $@.mnt ] || mkdir $@.mnt
 	$(VOLUME_SUDO) sh -c 'umask 077; fallocate -l "$$1" "$$2" || \
 	    { echo "volume: fallocate refused a file of $$1" >&2; exit 1; }; \
-	    mkfs.xfs -q "$$2" || \
+	    mkfs.xfs -q $${3:+-L "$$3"} "$$2" || \
 	    { echo "volume: mkfs.xfs refused a volume of $$1" >&2; exit 1; }' \
-	    sh '$(VOLUME_SIZE)' $@.tmp || \
+	    sh '$(VOLUME_SIZE)' $@.tmp "$$VOLUME_LABEL" || \
 	    { $(VOLUME_SUDO) rm -f $@.tmp; rmdir $@.mnt; exit 1; }
 	$(VOLUME_SUDO) sh -c '$(volume_fill)' sh $(VOL_ROOT) $@.tmp $@.mnt \
 	    "$$VOLUME_LANG" "$$GUEST_DNS" || \

@@ -42,7 +42,7 @@ unset ROOTFS
 MAKEFLAGS=${MAKEFLAGS:+${MAKEFLAGS%%-- *}}
 
 . "$ROOT/regress/tally.sh"
-PLAN=18
+PLAN=21
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/rootfs.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
@@ -310,6 +310,57 @@ if ! rfs "$FED" "$S" ROOTFS_FLAVOR=arch "$S/flavor" > /dev/null 2>&1; then
 	pass "an unknown flavor is an error"
 else
 	fail "ROOTFS_FLAVOR=arch was taken"
+fi
+
+# --- the session daemon, ROOTFS_AGENT ----------------------------------------
+
+# Only the agent step: the root taken as verified (-o).  A static ELF
+# lands at 0755 and a second run makes nothing; a dynamic ELF, a script
+# and a name that is not a plain path are refused, nothing installed.
+AG="$WORK/ag"
+S="$WORK/s-ag"
+mkdir -p "$AG/opt/scrotwmd" "$S"
+printf 'void _start(void) { for (;;) ; }\n' > "$WORK/s.c"
+printf 'int main(void) { return 0; }\n' > "$WORK/d.c"
+printf '#!/bin/sh\n' > "$WORK/agent.sh"
+chmod 0755 "$WORK/agent.sh"
+agent() {
+	rfs "$AG" "$S" -o "$S/verified" ROOTFS_AGENT="$1" "$S/agent" \
+	    > "$WORK/ag.out" 2>&1
+}
+if ! cc -static -nostdlib -o "$WORK/static" "$WORK/s.c" 2> /dev/null ||
+    ! cc -o "$WORK/dynamic" "$WORK/d.c" 2> /dev/null; then
+	skip_note "no static and dynamic ELF fixtures (cc)" 3
+else
+	if agent "$WORK/static" &&
+	    cmp -s "$WORK/static" "$AG/opt/scrotwmd/scrotwmd" &&
+	    [ "$(stat -c %a "$AG/opt/scrotwmd/scrotwmd")" = 755 ] &&
+	    _t=$(stat -c %Y "$S/agent") && sleep 1 &&
+	    agent "$WORK/static" && [ "$(stat -c %Y "$S/agent")" = "$_t" ]
+	then
+		pass "a static agent lands at /opt/scrotwmd 0755, once"
+	else
+		sed 's/^/    /' "$WORK/ag.out"
+		fail "the static agent did not land, or was installed again"
+	fi
+	rm -f "$S/agent" "$AG/opt/scrotwmd/scrotwmd"
+	if ! agent "$WORK/dynamic" &&
+	    grep -q 'not an executable static ELF' "$WORK/ag.out" &&
+	    ! agent "$WORK/agent.sh" &&
+	    grep -q 'not an executable static ELF' "$WORK/ag.out" &&
+	    [ ! -e "$AG/opt/scrotwmd/scrotwmd" ] && [ ! -e "$S/agent" ]; then
+		pass "a dynamic ELF and a script are refused as the agent"
+	else
+		sed 's/^/    /' "$WORK/ag.out"
+		fail "a dynamic ELF or a script was taken as the agent"
+	fi
+	if ! agent "$WORK/x y" && grep -q 'not a plain path' "$WORK/ag.out" &&
+	    ! agent "$WORK/none" && grep -q 'no agent at' "$WORK/ag.out"; then
+		pass "an agent name not a plain path, or no file, is refused"
+	else
+		sed 's/^/    /' "$WORK/ag.out"
+		fail "a bad agent name was taken"
+	fi
 fi
 
 tally_done
