@@ -1010,7 +1010,7 @@ keep_pass(struct appliance *a, size_t n, char *s)
 }
 
 char *
-appliance_passfile(const char *file)
+appliance_passfile(const char *flag, const char *file)
 {
 	struct stat	 sb;
 	char		*buf = NULL;
@@ -1027,11 +1027,11 @@ appliance_passfile(const char *file)
 	else
 		fd = open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
 	if (fd < 0) {
-		warn("%s", file);
+		warn("%s %s", flag, file);
 		return (NULL);
 	}
 	if (fstat(fd, &sb) != 0) {
-		warn("%s", file);
+		warn("%s %s", flag, file);
 		goto fail;
 	}
 	/*
@@ -1042,9 +1042,9 @@ appliance_passfile(const char *file)
 	if (!(in && S_ISFIFO(sb.st_mode)) &&
 	    (!S_ISREG(sb.st_mode) || sb.st_uid != geteuid() ||
 	    (sb.st_mode & 077) != 0 || sb.st_size > APPLIANCE_PASSFILE_MAX)) {
-		warnx("%s: a pipe on -, or a regular file of the installer's "
-		    "own, mode 0600 or less, at most %d bytes", file,
-		    APPLIANCE_PASSFILE_MAX);
+		warnx("%s %s: a pipe on -, or a regular file of the "
+		    "installer's own, mode 0600 or less, at most %d bytes",
+		    flag, file, APPLIANCE_PASSFILE_MAX);
 		goto fail;
 	}
 	if ((buf = malloc(APPLIANCE_PASSFILE_MAX + 1)) == NULL) {
@@ -1057,12 +1057,12 @@ appliance_passfile(const char *file)
 		if (r < 0) {
 			if (errno == EINTR)
 				continue;
-			warn("%s", file);
+			warn("%s %s", flag, file);
 			goto fail;
 		}
 		len += (size_t)r;
 		if (len > APPLIANCE_PASSFILE_MAX) {
-			warnx("%s: over %d bytes", file,
+			warnx("%s %s: over %d bytes", flag, file,
 			    APPLIANCE_PASSFILE_MAX);
 			goto fail;
 		}
@@ -1120,7 +1120,7 @@ passwords_file(struct appliance *a, const char *file)
 	size_t	 n;
 	int	 i, got, rc = -1;
 
-	if ((buf = appliance_passfile(file)) == NULL)
+	if ((buf = appliance_passfile("--passwords", file)) == NULL)
 		return (-1);
 	for (n = 1, cur = buf; (got = appliance_passline(&cur, &user,
 	    &pass)) != 0; n++) {

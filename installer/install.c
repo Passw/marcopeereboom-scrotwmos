@@ -254,7 +254,7 @@ read_passphrase(const char *file)
 	char	*buf, *p = NULL;
 	size_t	 n;
 
-	if ((buf = appliance_passfile(file)) == NULL)
+	if ((buf = appliance_passfile("--passphrase-file", file)) == NULL)
 		return (NULL);
 	n = strcspn(buf, "\n");
 	while (n > 0 && buf[n - 1] == '\r')

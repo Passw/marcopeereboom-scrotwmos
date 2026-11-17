@@ -259,13 +259,14 @@ int	appliance_passwords(struct appliance *a, const char *file, int batch);
  * into one locked buffer, a NUL after it, so no stdio buffer keeps a copy;
  * a pipe on "-", the standard input, or a regular file of the caller's
  * own that no other user can read or write; at most
- * APPLIANCE_PASSFILE_MAX bytes.  NULL, said.  appliance_passfile_free
- * wipes and frees it.  appliance_passline takes its next line, at *cur,
- * "username password": 1 with *user and *pass pointing into it and *cur
- * past it, 0 at its end, -1 for a line that is not one.
+ * APPLIANCE_PASSFILE_MAX bytes.  NULL, said, flag (the option that named
+ * file) first.  appliance_passfile_free wipes and frees it.
+ * appliance_passline takes its next line, at *cur, "username password":
+ * 1 with *user and *pass pointing into it and *cur past it, 0 at its end,
+ * -1 for a line that is not one.
  */
 #define APPLIANCE_PASSFILE_MAX	8192
-char	*appliance_passfile(const char *file);
+char	*appliance_passfile(const char *flag, const char *file);
 void	 appliance_passfile_free(char *buf);
 int	 appliance_passline(char **cur, char **user, char **pass);
 

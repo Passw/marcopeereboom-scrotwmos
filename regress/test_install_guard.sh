@@ -495,8 +495,9 @@ rc=$?
 out=$(dd if=/dev/zero bs=8193 count=1 2>/dev/null | tr '\0' a |
     "$SWMTOOL" install -S "$WORK/sys" --passphrase-file - "$WORK/answer" 2>&1)
 rc=$?
-[ $rc -eq 3 ] && echo "$out" | grep -q "over 8192 bytes" \
-	&& pass "a passphrase over 8 KiB on a pipe is refused (exit 3)" \
+[ $rc -eq 3 ] && echo "$out" |
+    grep -qF -e "--passphrase-file -: over 8192 bytes" \
+	&& pass "8 KiB+ passphrase on a pipe: refused (exit 3), option said" \
 	|| fail "a passphrase over 8 KiB on a pipe was taken" "$out"
 out=$(printf '%s\n' "$GPASS" | "$SWMTOOL" install -S "$WORK/sys" \
     --passphrase-file /dev/stdin "$WORK/answer" 2>&1)
@@ -508,8 +509,9 @@ mkfifo -m 600 "$WORK/fifo"
 out=$("$SWMTOOL" install -S "$WORK/sys" --passphrase-file "$WORK/fifo" \
     "$WORK/answer" 2>&1)
 rc=$?
-[ $rc -eq 3 ] && echo "$out" | grep -q "a pipe on -, or a regular file" \
-	&& pass "a FIFO by path is refused, not waited on (exit 3)" \
+[ $rc -eq 3 ] && echo "$out" | grep -qF \
+    -e "--passphrase-file $WORK/fifo: a pipe on -, or a regular file" \
+	&& pass "a FIFO by path: refused, not waited on (exit 3), option said" \
 	|| fail "a FIFO by path was taken" "$out"
 
 # 8: the dry run of an install leaks NO secret (password or hash).

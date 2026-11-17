@@ -853,21 +853,22 @@ static char	*ask_keep(const char *, size_t *);
  * said.
  */
 static char *
-pass_read(const char *passfile, const char *user, size_t *lenp)
+pass_read(const char *flag, const char *passfile, const char *user,
+    size_t *lenp)
 {
 	char	*buf, *cur, *u, *p, *pass = NULL;
 
 	*lenp = 0;
 	if (passfile == NULL && !isatty(STDIN_FILENO))
-		warnx("no --passwords file, and no terminal to ask on");
+		warnx("no %s file, and no terminal to ask on", flag);
 	else if (passfile == NULL) {
 		(void)setvbuf(stdin, NULL, _IONBF, 0);
 		pass = ask_keep("Password", lenp);
-	} else if ((buf = cur = appliance_passfile(passfile)) != NULL) {
+	} else if ((buf = cur = appliance_passfile(flag, passfile)) != NULL) {
 		if (appliance_passline(&cur, &u, &p) <= 0 ||
 		    strcmp(u, user) != 0 || (pass = cred_keep(p,
 		    lenp)) == NULL || appliance_passline(&cur, &u, &p) != 0) {
-			warnx("--passwords: not one line of the user's");
+			warnx("%s: not one line of the user's", flag);
 			cred_free(pass, *lenp);
 			pass = NULL;
 		}
@@ -904,15 +905,15 @@ ask_keep(const char *prompt, size_t *lenp)
  */
 #define CREDS_UNASKED	(-2)
 static int
-creds(const char *file, int lo, int hi, char *user[UPGRADE_SLOTS],
-    size_t ulen[UPGRADE_SLOTS], char *pass[UPGRADE_SLOTS],
-    size_t plen[UPGRADE_SLOTS])
+creds(const char *flag, const char *file, int lo, int hi,
+    char *user[UPGRADE_SLOTS], size_t ulen[UPGRADE_SLOTS],
+    char *pass[UPGRADE_SLOTS], size_t plen[UPGRADE_SLOTS])
 {
 	char	 prompt[64], *buf, *cur, *u, *p;
 	int	 s, got = 1, line = 0, kept = user[0] != NULL;
 
 	if (file != NULL) {
-		if ((buf = appliance_passfile(file)) == NULL)
+		if ((buf = appliance_passfile(flag, file)) == NULL)
 			return (-1);
 		cur = buf;
 		for (s = 0; s < hi; s++) {
@@ -928,10 +929,10 @@ creds(const char *file, int lo, int hi, char *user[UPGRADE_SLOTS],
 			}
 		}
 		if (got < 0 || s < lo)
-			warnx("--passwords: line %d: not \"username password\" "
-			    "(%s)", line, kept ? "B's alone" : "A's, then B's");
+			warnx("%s: line %d: not \"username password\" (%s)",
+			    flag, line, kept ? "B's alone" : "A's, then B's");
 		else if (s == hi && appliance_passline(&cur, &u, &p) != 0) {
-			warnx("--passwords: more than %s (%s)", line == 1 ?
+			warnx("%s: more than %s (%s)", flag, line == 1 ?
 			    "one line" : "two lines", kept ? "B's alone" :
 			    "A's, then B's");
 			got = -1;
@@ -940,7 +941,7 @@ creds(const char *file, int lo, int hi, char *user[UPGRADE_SLOTS],
 		return (got < 0 || s < lo ? -1 : s);
 	}
 	if (!isatty(STDIN_FILENO)) {
-		warnx("no --passwords file, and no terminal to ask on");
+		warnx("no %s file, and no terminal to ask on", flag);
 		return (-1);
 	}
 	/* No stdio buffer keeps what is typed: only ask_secret's, wiped. */
@@ -1487,8 +1488,8 @@ upgrade_creds(int espfd, const char *file, struct upgrade_in *in,
 	int	s, r;
 
 	for (;;) {
-		if ((r = creds(file, 1, UPGRADE_SLOTS, user, ulen, pass,
-		    plen)) < 1)
+		if ((r = creds("--passwords", file, 1, UPGRADE_SLOTS, user,
+		    ulen, pass, plen)) < 1)
 			return (r == CREDS_UNASKED ? INSTALL_EXIT_UNWRITTEN :
 			    -1);
 		in->nslot = r;
@@ -1660,7 +1661,8 @@ byol_pass(const char *passfile, const char *root, int tpm, char **passp,
 		if (r != 0)
 			return (r < 0 ? 1 : r);
 	} else {
-		if ((buf = cur = appliance_passfile(passfile)) == NULL)
+		if ((buf = cur = appliance_passfile("--passwords",
+		    passfile)) == NULL)
 			return (1);
 		if (appliance_passline(&cur, &u, &p) <= 0 ||
 		    (*passp = cred_keep(p, lenp)) == NULL)
@@ -2060,8 +2062,8 @@ cmd_upgrade(int argc, char **argv)
 				rc = ca.rc;
 			goto out;
 		}
-	} else if ((in.nslot = creds(passfile, 1, UPGRADE_SLOTS, user, ulen,
-	    pass, plen)) < 1) {
+	} else if ((in.nslot = creds("--passwords", passfile, 1,
+	    UPGRADE_SLOTS, user, ulen, pass, plen)) < 1) {
 		if (in.nslot == CREDS_UNASKED)
 			rc = INSTALL_EXIT_UNWRITTEN;
 		goto out;
@@ -2327,7 +2329,7 @@ passwd_creds(const char *file, char **user, char **old, char **new,
 	int	 same, got;
 
 	if (file != NULL) {
-		if ((buf = appliance_passfile(file)) == NULL)
+		if ((buf = appliance_passfile("--passwords", file)) == NULL)
 			return (-1);
 		cur = buf;
 		got = -1;
@@ -2750,8 +2752,8 @@ cmd_firmware(int argc, char **argv)
 	if ((esp = esp_of("firmware", esp, dev, &efi)) == NULL)
 		goto out;
 	/* One credential for a one-slot world (the decoy, rescue). */
-	if ((in.nslot = creds(a.passfile, 1, UPGRADE_SLOTS, user, ulen, pass,
-	    plen)) < 1)
+	if ((in.nslot = creds("--passwords", a.passfile, 1, UPGRADE_SLOTS,
+	    user, ulen, pass, plen)) < 1)
 		goto out;
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		in.user[s] = user[s];
@@ -3831,8 +3833,8 @@ cmd_session(int argc, char **argv)
 	plan_gpu(hook(esp, "SWM_SYS", "/sys", "the GPUs are read from"),
 	    &in.gpu);
 	/* One credential for a one-slot world (the decoy, rescue). */
-	if ((in.nslot = creds(passfile, 1, UPGRADE_SLOTS, user, ulen, pass,
-	    plen)) < 1)
+	if ((in.nslot = creds("--passwords", passfile, 1, UPGRADE_SLOTS,
+	    user, ulen, pass, plen)) < 1)
 		goto out;
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		in.user[s] = user[s];
@@ -4418,7 +4420,7 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	int			 rc = 1;
 
 	memset(&cfg, 0, sizeof(cfg));
-	if ((n = creds(in->newfile, 1, UPGRADE_SLOTS, user, ulen, pass,
+	if ((n = creds("--new", in->newfile, 1, UPGRADE_SLOTS, user, ulen, pass,
 	    plen)) < 0)
 		goto out;
 	for (s = 0; s < n; s++) {
@@ -4662,7 +4664,7 @@ cmd_world(int argc, char **argv)
 	if (esp_is_loop(esp) && getenv("SWM_SYS") == NULL)
 		in.nics = NULL;
 	in.crash = crash_hook(esp);
-	if (creds(passfile, 1, 1, user, ulen, pass, plen) < 0)
+	if (creds("--passwords", passfile, 1, 1, user, ulen, pass, plen) < 0)
 		goto out;
 	in.user = user[0];
 	in.pass = pass[0];
@@ -6416,7 +6418,8 @@ share_run(char *const *av, const char *passfile, const char *esp,
 	in.verb = av[0][0];
 	in.sess = av[2];
 	if ((passfile == NULL && !isatty(STDIN_FILENO)) || (passfile != NULL &&
-	    (buf = cur = appliance_passfile(passfile)) == NULL)) {
+	    (buf = cur = appliance_passfile("--passwords", passfile)) ==
+	    NULL)) {
 		if (passfile == NULL)
 			warnx("no --passwords file, and no terminal to ask on");
 		return (1);
@@ -8512,8 +8515,8 @@ restore_install(struct world_rekey *r, const char *newfile, int espfd,
 	if (world_images(conf, &r->nw) != 0)
 		goto out;
 	if (r->n == UPGRADE_SLOTS) {
-		if (creds(newfile, UPGRADE_SLOTS, UPGRADE_SLOTS, r->user, ul,
-		    r->pass, pl) != UPGRADE_SLOTS)
+		if (creds("--new", newfile, UPGRADE_SLOTS, UPGRADE_SLOTS,
+		    r->user, ul, r->pass, pl) != UPGRADE_SLOTS)
 			goto out;
 		if ((r->idx[1] = keys_unwrap(&k->kw, r->user[1], r->pass[1],
 		    k->master[2])) < 0 || r->idx[1] == r->idx[0] ||
@@ -10086,9 +10089,9 @@ cmd_place(int argc, char **argv)
 			goto out;
 		}
 		if (at.kind == KEYS_PLACE_SMB && ((at.pass = acct != NULL ?
-		    pass_read(acct, at.user, &at.plen) : ask_keep("The share's "
-		    "password", &at.plen)) == NULL || at.plen >=
-		    KEYS_PLACE_PASS_MAX)) {
+		    pass_read("--account", acct, at.user, &at.plen) :
+		    ask_keep("The share's password", &at.plen)) == NULL ||
+		    at.plen >= KEYS_PLACE_PASS_MAX)) {
 			if (at.pass != NULL)
 				warnx("place: the share's password is too long");
 			goto out;
@@ -10097,7 +10100,7 @@ cmd_place(int argc, char **argv)
 	/* list and open by the phrase ask no password: the place is all. */
 	if ((user = cred_keep(user, &ulen)) == NULL || (!(phrase &&
 	    (strcmp(verb, "list") == 0 || strcmp(verb, "open") == 0)) &&
-	    (pass = pass_read(passfile, user, &plen)) == NULL)) {
+	    (pass = pass_read("--passwords", passfile, user, &plen)) == NULL)) {
 		cred_free(user, ulen);
 		goto out;
 	}
@@ -10316,7 +10319,7 @@ cmd_add(int argc, char **argv)
 		in.repo = asked;
 	/* The password: passfile's one line, the user's, or asked. */
 	if ((in.user = cred_keep(argv[i], &ulen)) != NULL)
-		in.pass = pass_read(passfile, in.user, &plen);
+		in.pass = pass_read("--passwords", passfile, in.user, &plen);
 	if (in.points && in.pass != NULL)
 		rc = upgrade_mounted(esp, efi, add_on, &in) != 0;
 	else if ((in.open || in.unlock) && in.pass != NULL &&
