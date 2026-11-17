@@ -164,7 +164,7 @@ drive() {
 		" "[" "1][0-9]" "[a-z]*)
 			_words="$_words$(printf '%s\n' "$_l" | awk \
 			    '{ for (i = 2; i <= NF; i += 2) printf " %s", $i }')" ;;
-		*"opens the disk then.")
+		*"stick takes phrase")
 			sleep 1; set -- $_words; printf '%s\n' "$*" >&3 ;;
 		"loader uri: "*)
 			_s1=${_l#*secret=}; _s1=${_s1%%&*} ;;

@@ -31,8 +31,9 @@
  * kept on the encrypted root, TPM_KEK, root's, 0600; then seal.  The
  * password slots stay: the password is the fallback.
  * ready: on's slot and KEK, the KEK under the install's root, nothing
- * sealed (the installer's kernel has no TPM driver): the first boot
- * asks the password, and its seal service seals.
+ * sealed (the install boots the stick: its PCRs are not the disk's
+ * boot's): the first boot asks the password, and its seal service
+ * seals.
  * off: the slot out of keys.wrap first (the TPM opens nothing after),
  * then each kernel's sealed file and the KEK.
  * seal: each listed kernel's KEK sealed to the PCRs its boot gives
@@ -54,7 +55,7 @@
  * phrase (keys.h; the master's, as swmtool place phrase shows it) shown
  * and typed back, then a new KEK (never B's), the stub, the seal:
  * a TPM that does not seal changes nothing more.  Then the root's LUKS:
- * the phrase's words as keyslot TPM_RECOVERY_KEYSLOT, the password's
+ * the phrase's words as keyslot INSTALL_PHRASE_KEYSLOT, the password's
  * keyslot out; then keys.wrap: the TPM-and-password slots (the user's,
  * rescue's) and the phrase's in, the password slots and B's TPM slot
  * out.  Each LUKS change made with the disk key and skipped
@@ -72,6 +73,9 @@
  * password's keyslot back; then D's slots and the phrase's keyslot out.
  * phrase: D's recovery phrase shown again, the TPM and the password
  * opening the master as password off opens it.
+ * swmtool recover (preboot_tpm_recover): D's login and password made
+ * again by the phrase, off the install stick, when the TPM gives
+ * nothing back: the boot asks the password once, then seals.
  * on and off refuse while D is on: from D, password off first.
  * totp: D's TOTP codes, tpm_totp's comment.
  */
@@ -82,6 +86,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -108,12 +113,6 @@
 #define SEALS_MAX	16
 #define TPM_EVLOG	"/sys/kernel/security/tpm0/binary_bios_measurements"
 #define EVLOG_MAX	(4U << 20)
-
-/*
- * D's recovery phrase on the root's LUKS in its own keyslot, so password
- * off takes it out by number.
- */
-#define TPM_RECOVERY_KEYSLOT	"31"
 
 #define EV_NO_ACTION			0x00000003
 #define EV_EFI_BOOT_SERVICES_APPLICATION 0x80000003
@@ -243,7 +242,11 @@ evlog_read(size_t *len)
 
 	*len = 0;
 	if ((fd = open(TPM_EVLOG, O_RDONLY | O_CLOEXEC)) == -1) {
-		warn("preboot tpm: %s", TPM_EVLOG);
+		if (errno == ENOENT)
+			warnx("seal: no TPM event log (no securityfs, no TPM); "
+			    "nothing sealed");
+		else
+			warn("preboot tpm: %s", TPM_EVLOG);
 		return (NULL);
 	}
 	if ((b = malloc(EVLOG_MAX)) == NULL) {
@@ -326,8 +329,17 @@ pcr8(int dirfd, const char *ver, const uint8_t *cmd, size_t cmd_len,
 #define TPM_STUB_NAME	"BOOTX64.EFI"
 #define TPM_STUB	TPM_STUB_DIR "/" TPM_STUB_NAME
 #define TPM_STUB_MAX	(16U << 20)
-/* What a refused seal says to run: the kernel hook lays the root's. */
-#define TPM_HOOK_RUN	"run " INSTALL_BYOL_HOOK " linux"
+/*
+ * What a refused seal says to run, root's ("" the running box's): the
+ * kernel hook lays the root's.  Under the stick (a root given) the hook
+ * is the box's, which swmtool update runs.
+ */
+static const char *
+hook_run(const char *root)
+{
+	return (root[0] == '\0' ? "run " INSTALL_BYOL_HOOK " linux" :
+	    "swmtool update from stick");
+}
 
 /* b[off, off + n) hashed into c when it is inside len: 0, or -1. */
 static int
@@ -422,10 +434,10 @@ stub_get(const char *esp, size_t *n)
 
 	if ((size_t)snprintf(path, sizeof(path), "%s/" TPM_STUB, esp) >=
 	    sizeof(path)) {
-		warnx("preboot tpm: %s: name too long", esp);
+		warnx("%s: name too long", esp);
 		return (NULL);
 	}
-	return (provision_read(AT_FDCWD, path, "the stub", 1, TPM_STUB_MAX,
+	return (provision_read(AT_FDCWD, path, "stub", 1, TPM_STUB_MAX,
 	    n));
 }
 
@@ -439,7 +451,7 @@ stub_put(const char *esp, const uint8_t *b, size_t n)
 	if ((size_t)snprintf(path, sizeof(path), "%s/" TPM_STUB_DIR, esp) >=
 	    sizeof(path) || (fd = open(path, O_RDONLY | O_DIRECTORY |
 	    O_NOFOLLOW | O_CLOEXEC)) == -1) {
-		warn("preboot tpm: %s", path);
+		warn("%s", path);
 		return (-1);
 	}
 	rc = provision_replace_at(fd, TPM_STUB_NAME, b, n, NULL);
@@ -483,8 +495,8 @@ pcr4(const char *esp, const char *root, const uint8_t pre4[TPM2_DIGEST_LEN],
 	if ((t = stub_tree(root, &tn)) == NULL)
 		goto out;
 	if (tn != n || memcmp(b, t, n) != 0)
-		warnx("preboot tpm: ESP stub not root's; nothing sealed: "
-		    TPM_HOOK_RUN);
+		warnx("preboot tpm: ESP stub not root's; nothing sealed: %s",
+		    hook_run(root));
 	else if (pe_hash(b, n, d) != 0)
 		warnx("preboot tpm: %s/" TPM_STUB ": not a PE image", esp);
 	else
@@ -526,21 +538,24 @@ stub_lay(const char *esp, const char *root)
 }
 
 /*
- * What the TPM seals, off the root: the KEK, then the two TOTP secrets
- * when they are on (keys.h, "The TOTP codes").  Its length in *len; 0,
- * or -1 said.
+ * What the TPM seals, off root (the running box's: ""): the KEK, then
+ * the two TOTP secrets when they are on (keys.h, "The TOTP codes").  Its
+ * length in *len; 0, or -1 said.
  */
 static int
-sealed_read(uint8_t sec[TPM_SEALED_LEN], size_t *len)
+sealed_read(const char *root, uint8_t sec[TPM_SEALED_LEN], size_t *len)
 {
+	char	 path[PATH_MAX];
 	uint8_t	*b;
 	size_t	 n;
 
-	if ((b = provision_read(AT_FDCWD, TPM_KEK_DIR "/" TPM_KEK_NAME,
-	    "the TPM's key", KEYS_KEK_LEN, TPM_SEALED_LEN, &n)) == NULL)
+	if ((size_t)snprintf(path, sizeof(path), "%s" TPM_KEK_DIR "/"
+	    TPM_KEK_NAME, root) >= sizeof(path) ||
+	    (b = provision_read(AT_FDCWD, path, "TPM key",
+	    KEYS_KEK_LEN, TPM_SEALED_LEN, &n)) == NULL)
 		return (-1);
 	if (n != KEYS_KEK_LEN && n != TPM_SEALED_LEN) {
-		warnx("preboot tpm: " TPM_KEK_DIR "/" TPM_KEK_NAME ": %zu "
+		warnx(TPM_KEK_DIR "/" TPM_KEK_NAME ": %zu "
 		    "bytes", n);
 		explicit_bzero(b, n);
 		free(b);
@@ -560,7 +575,7 @@ kek_read(uint8_t kek[KEYS_KEK_LEN])
 	uint8_t	sec[TPM_SEALED_LEN];
 	size_t	n;
 
-	if (sealed_read(sec, &n) != 0)
+	if (sealed_read("", sec, &n) != 0)
 		return (-1);
 	memcpy(kek, sec, KEYS_KEK_LEN);
 	explicit_bzero(sec, sizeof(sec));
@@ -584,7 +599,7 @@ sealed_write(const char *root, const uint8_t *sec, size_t len)
 	    (kfd = open(kdir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) == -1 ||
 	    provision_replace_at(kfd, TPM_KEK_NAME, sec, len, NULL) != 0)
-		warn("preboot tpm: %s/" TPM_KEK_NAME, kdir);
+		warn("%s/" TPM_KEK_NAME, kdir);
 	else
 		rc = 0;
 	if (kfd != -1)
@@ -608,7 +623,7 @@ byol_open(const char *esp)
 	if ((size_t)snprintf(path, sizeof(path), "%s/" KEYS_BYOL_DIR, esp) >=
 	    sizeof(path) || (fd = open(path, O_RDONLY | O_DIRECTORY |
 	    O_CLOEXEC)) == -1) {
-		warn("preboot tpm: %s/" KEYS_BYOL_DIR, esp);
+		warn("%s/" KEYS_BYOL_DIR, esp);
 		return (-1);
 	}
 	return (fd);
@@ -708,7 +723,7 @@ esp_made(const char *root, const char *ver,
 	free(b);
 	if (!ok)
 		warnx("preboot tpm: %s: ESP kernel or initrd not root's; "
-		    "not sealed: " TPM_HOOK_RUN, ver);
+		    "not sealed: %s", ver, hook_run(root));
 	return (ok);
 }
 
@@ -731,8 +746,8 @@ cmdline_made(const char *root, const uint8_t *cmd, size_t cmd_len)
 	ok = n == cmd_len && memcmp(b, cmd, n) == 0;
 	free(b);
 	if (!ok)
-		warnx("preboot tpm: ESP cmdline not root's; nothing sealed: "
-		    TPM_HOOK_RUN);
+		warnx("preboot tpm: ESP cmdline not root's; nothing sealed: %s",
+		    hook_run(root));
 	return (ok ? 0 : -1);
 }
 
@@ -840,17 +855,20 @@ out:
 	return (rc);
 }
 
-/* What the root's key file holds, sealed for each kernel: seal_kernels. */
+/*
+ * What root's key file holds (the running box's: ""; under the stick, the
+ * root update opened), sealed for each kernel: seal_kernels.
+ */
 static int
-tpm_seal(const char *esp)
+tpm_seal(const char *esp, const char *root)
 {
 	uint8_t	sec[TPM_SEALED_LEN];
 	size_t	len;
 	int	rc;
 
-	if (sealed_read(sec, &len) != 0)
+	if (sealed_read(root, sec, &len) != 0)
 		return (-1);
-	rc = seal_kernels(esp, "", sec, len, NULL);
+	rc = seal_kernels(esp, root, sec, len, NULL);
 	explicit_bzero(sec, sizeof(sec));
 	return (rc);
 }
@@ -869,7 +887,7 @@ wrap_read(int dirfd, struct keys_wrap *kw)
 	bad = keys_deserialize(kw, in, n);
 	free(in);
 	if (bad)
-		warnx("preboot tpm: keys.wrap is not a keys.wrap");
+		warnx("keys.wrap: not a keys.wrap");
 	return (bad ? -1 : 0);
 }
 
@@ -882,7 +900,7 @@ wrap_write(int dirfd, const struct keys_wrap *kw)
 	if ((n = keys_serialize(kw, wrap, sizeof(wrap))) == 0 ||
 	    provision_replace_at(dirfd, PROVISION_WRAP_NAME, wrap, n,
 	    NULL) != 0) {
-		warnx("preboot tpm: keys.wrap not written");
+		warnx("keys.wrap: not written");
 		return (-1);
 	}
 	return (0);
@@ -949,7 +967,7 @@ tpm_on(const char *esp, const char *root, int seal)
 	if (slot_of(&kw, KEYS_SLOT_TPM) >= 0) {
 		printf("preboot tpm: the TPM slot is there already%s\n",
 		    seal ? "; sealing again" : "");
-		rc = seal ? tpm_seal(esp) : 0;
+		rc = seal ? tpm_seal(esp, "") : 0;
 		goto out;
 	}
 	if (seal && access(TPM_DEV, R_OK | W_OK) != 0) {
@@ -975,7 +993,7 @@ tpm_on(const char *esp, const char *root, int seal)
 		goto out;
 	printf("preboot tpm: the TPM slot is in keys.wrap; the password "
 	    "slots stay\n");
-	rc = seal ? tpm_seal(esp) : 0;
+	rc = seal ? tpm_seal(esp, "") : 0;
 out:
 	secret_free(pass);
 	explicit_bzero(master, sizeof(master));
@@ -986,15 +1004,57 @@ out:
 	return (rc);
 }
 
+/*
+ * Every kernel's sealed file out of dirfd (KEYS_BYOL_DIR).  0, or -1
+ * said: the directory not read, or a file that stays.
+ */
+static int
+seals_rm(int dirfd)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 path[PATH_MAX];
+	int		 fd, rc = 0;
+
+	if ((fd = dup(dirfd)) == -1 || (d = fdopendir(fd)) == NULL) {
+		warn(KEYS_BYOL_DIR);
+		if (fd != -1)
+			close(fd);
+		return (-1);
+	}
+	while ((de = readdir(d)) != NULL) {
+		if (de->d_name[0] == '.' || (size_t)snprintf(path,
+		    sizeof(path), "%s/" KEYS_BYOL_TPM_FILE, de->d_name) >=
+		    sizeof(path))
+			continue;
+		if (unlinkat(dirfd, path, 0) != 0 && errno != ENOENT &&
+		    errno != ENOTDIR) {
+			warn("%s", path);
+			rc = -1;
+		}
+	}
+	closedir(d);
+	return (rc);
+}
+
+/* The running root's key file out: 0, or -1 said. */
+static int
+kek_rm(void)
+{
+	if (unlink(TPM_KEK_DIR "/" TPM_KEK_NAME) != 0 && errno != ENOENT) {
+		warn("preboot tpm: " TPM_KEK_DIR "/" TPM_KEK_NAME);
+		return (-1);
+	}
+	return (0);
+}
+
 static int
 tpm_off(const char *esp)
 {
 	struct keys_wrap kw;
-	struct dirent	*de;
-	DIR		*d = NULL;
 	uint8_t		 master[KEYS_MASTER_LEN];
-	char		 path[PATH_MAX], *pass = NULL;
-	int		 dirfd = -1, fd, i, rc = -1;
+	char		*pass = NULL;
+	int		 dirfd = -1, i, rc = -1;
 
 	if ((dirfd = byol_open(esp)) == -1 || wrap_read(dirfd, &kw) != 0 ||
 	    d_refused(&kw, "off"))
@@ -1011,31 +1071,14 @@ tpm_off(const char *esp)
 	    (keys_slot_del(&kw, (unsigned)i) !=
 	    0 || wrap_write(dirfd, &kw) != 0))
 		goto out;
-	if ((fd = dup(dirfd)) == -1 || (d = fdopendir(fd)) == NULL) {
-		warn("preboot tpm: %s", esp);
+	if (seals_rm(dirfd) != 0 || kek_rm() != 0)
 		goto out;
-	}
-	while ((de = readdir(d)) != NULL) {
-		if (de->d_name[0] == '.' || (size_t)snprintf(path,
-		    sizeof(path), "%s/" KEYS_BYOL_TPM_FILE, de->d_name) >=
-		    sizeof(path))
-			continue;
-		if (unlinkat(dirfd, path, 0) != 0 && errno != ENOENT &&
-		    errno != ENOTDIR)
-			warn("preboot tpm: %s", path);
-	}
-	if (unlink(TPM_KEK_DIR "/" TPM_KEK_NAME) != 0 && errno != ENOENT) {
-		warn("preboot tpm: " TPM_KEK_DIR "/" TPM_KEK_NAME);
-		goto out;
-	}
 	printf("preboot tpm: off; the boot asks the password\n");
 	rc = 0;
 out:
 	secret_free(pass);
 	explicit_bzero(master, sizeof(master));
 	explicit_bzero(&kw, sizeof(kw));
-	if (d != NULL)
-		closedir(d);
 	if (dirfd != -1)
 		close(dirfd);
 	return (rc);
@@ -1061,20 +1104,74 @@ phrase_of(const uint8_t master[KEYS_MASTER_LEN], int show,
 	if (upgrade_phrase_say(master, KEYS_PHRASE_WORDS, "\nRECOVERY "
 	    "PHRASE (swmtool preboot tpm phrase shows it again):\n") != 0)
 		return (-1);
-	printf("\nWrite it down.  When the TPM does not open the disk (a new "
-	    "board,\nthe TPM cleared, a boot it refuses), the boot takes "
-	    "USERNAME %s\nand these words as its PASSWORD.  Nothing else "
-	    "opens the disk then.\n\n", KEYS_RECOVERY_USER);
+	printf("\nnote: write it down; swmtool preboot tpm phrase shows it "
+	    "again\nnote: TPM refuses: boot halts; swmtool recover on install "
+	    "stick takes phrase\n\n");
 	if ((got = ask_line("Recovery phrase, again", NULL)) == NULL)
 		;
 	else if (keys_phrase_canon(got, back, &bad) != 0 ||
 	    strcmp(back, words) != 0)
-		warnx("recovery phrase: not the phrase; nothing changed");
+		warnx("recovery phrase: wrong phrase; nothing changed");
 	else
 		rc = 0;
 	secret_free(got);
 	explicit_bzero(back, sizeof(back));
 	return (rc);
+}
+
+/*
+ * dev's keyslots against their roles (install.h, INSTALL_*_KEYSLOT), for
+ * a pending D's clean-up (who: "pending", "recover"): 1 when keyslot 0 is
+ * a password's (argon2) and keyslot 1 holds a key, the disk key: 0 may
+ * go; 0 when keyslot 0 is empty; -1 said, nothing to kill: keyslots not
+ * read, a password keyslot at another number (the TPM does not guard
+ * it), or keyslot 0 or 1 not what its role says.
+ */
+static int
+pending_slot(const char *dev, const char *who)
+{
+	int	kind[PREBOOT_KEYSLOTS], i, bad = 0;
+
+	if (preboot_keyslots(dev, kind) != 0) {
+		warnx("%s: keyslots not read", who);
+		return (-1);
+	}
+	for (i = 1; i < PREBOOT_KEYSLOTS; i++)
+		if (kind[i] == 2) {
+			warnx("%s: keyslot %d a password, not guarded by TPM: "
+			    "cryptsetup luksKillSlot %s %d", who, i, dev, i);
+			bad = 1;
+		}
+	if (bad)
+		return (-1);
+	if (kind[0] == 0)
+		return (0);
+	if (kind[0] != 2) {
+		warnx("%s: keyslot 0 a key, not a password; left", who);
+		return (-1);
+	}
+	if (kind[1] == 0) {
+		warnx("%s: keyslot 1 empty, disk key elsewhere; keyslot 0 left",
+		    who);
+		return (-1);
+	}
+	return (1);
+}
+
+/*
+ * pending_slot's keyslot 0 killed when it may go: 0 when none is left,
+ * or -1 said.
+ */
+static int
+password_keyslot_out(const char *dev, const char *who)
+{
+	const char *const kill[] = { "cryptsetup", "luksKillSlot",
+	    "--batch-mode", dev, INSTALL_ROOT_KEYSLOT, NULL };
+	int		 k;
+
+	if ((k = pending_slot(dev, who)) <= 0)
+		return (k);
+	return (run_tool("password keyslot out", kill, NULL) == 0 ? 0 : -1);
 }
 
 /*
@@ -1113,15 +1210,9 @@ tpm_password(const char *esp, const char *root, const char *luks)
 	struct secret	 ck = { -1, NULL, 0, "" };
 	uint8_t		 master[KEYS_MASTER_LEN], kek[KEYS_KEK_LEN];
 	uint8_t		 old[KEYS_KEK_LEN];
+	uint8_t		 mark[KEYS_PHRASE_MARK_LEN];
 	char		 words[KEYS_PHRASE_MAX], dev[PATH_MAX];
 	char		*user = NULL, *pass = NULL;
-	const char *const kill[] = { "cryptsetup", "luksKillSlot",
-	    "--batch-mode", "--key-file", dk.path, dev, TPM_RECOVERY_KEYSLOT,
-	    NULL };
-	const char *const add[] = { "cryptsetup", "luksAddKey",
-	    "--batch-mode", "--key-slot", TPM_RECOVERY_KEYSLOT, "--pbkdf",
-	    "pbkdf2", "--pbkdf-force-iterations", PROVISION_SLOT_ITERS,
-	    "--key-file", dk.path, dev, ck.path, NULL };
 	const char *const rm[] = { "cryptsetup", "luksRemoveKey",
 	    "--batch-mode", "--key-file", pk.path, dev, NULL };
 	int		 dirfd = -1, made = 0, from_b = 0, rc = -1;
@@ -1163,7 +1254,7 @@ tpm_password(const char *esp, const char *root, const char *luks)
 		goto out;
 	made = root == NULL;
 	if (stub_lay(esp, root != NULL ? root : "") != 0 ||
-	    (root == NULL && tpm_seal(esp) != 0)) {
+	    (root == NULL && tpm_seal(esp, "") != 0)) {
 		warnx("preboot tpm: not sealed; the boot unchanged");
 		goto out;
 	}
@@ -1179,10 +1270,9 @@ tpm_password(const char *esp, const char *root, const char *luks)
 	if (secret_open(&pk, (const uint8_t *)pass, strlen(pass)) != 0 ||
 	    secret_open(&ck, (const uint8_t *)words, strlen(words)) != 0)
 		goto out;
-	(void)run_tool_exit(kill, NULL);	/* a run before stopped */
-	if (run_tool("the recovery phrase's keyslot", add, NULL) != 0)
+	if (preboot_slot_put(dev, INSTALL_PHRASE_KEYSLOT, &dk, &ck, 0) != 0)
 		goto out;
-	if (root == NULL && preboot_disk_takes(dev, &pk) &&
+	if (root == NULL && preboot_disk_takes(dev, NULL, &pk) &&
 	    run_tool("the password's keyslot out", rm, NULL) != 0)
 		goto out;
 
@@ -1200,6 +1290,16 @@ tpm_password(const char *esp, const char *root, const char *luks)
 	if (root == NULL)
 		slots_del(&kw, KEYS_SLOT_PASSWORD);
 	slots_del(&kw, KEYS_SLOT_TPM);
+	/*
+	 * The install's: its first boot shows the phrase, once, the marker
+	 * the master's and D's slots' (keys_phrase_mark).
+	 */
+	keys_phrase_mark(master, &kw, mark);
+	if (root != NULL && provision_replace_at(dirfd, KEYS_BYOL_PHRASE_FILE,
+	    mark, sizeof(mark), NULL) != 0) {
+		warnx("preboot tpm: phrase marker not written");
+		goto out;
+	}
 	if (wrap_write(dirfd, &kw) != 0) {
 		warnx("preboot tpm: the disk takes the recovery phrase, not "
 		    "the password; the boot the password: run swmtool "
@@ -1210,22 +1310,21 @@ tpm_password(const char *esp, const char *root, const char *luks)
 	if (root == NULL)
 		printf("preboot tpm: the boot takes the TPM and the password; "
 		    "the recovery phrase in keys.wrap and keyslot "
-		    TPM_RECOVERY_KEYSLOT "\n");
+		    INSTALL_PHRASE_KEYSLOT "\n");
 	else
 		printf("preboot tpm: the TPM and the password from the first "
 		    "boot's seal; the recovery phrase in keys.wrap and keyslot "
-		    TPM_RECOVERY_KEYSLOT "\n");
+		    INSTALL_PHRASE_KEYSLOT "\n");
 	rc = 0;
 out:
 	if (made && from_b && sealed_write("", old, KEYS_KEK_LEN) != 0)
 		warnx("tpm password: B's key not put back; the boot asks the "
 		    "password: run swmtool preboot tpm password again");
-	else if (made && from_b && tpm_seal(esp) != 0)
+	else if (made && from_b && tpm_seal(esp, "") != 0)
 		warnx("tpm password: B's key not sealed; the boot asks the "
 		    "password: run swmtool preboot tpm seal");
-	else if (made && !from_b &&
-	    unlink(TPM_KEK_DIR "/" TPM_KEK_NAME) != 0)
-		warn("preboot tpm: " TPM_KEK_DIR "/" TPM_KEK_NAME);
+	else if (made && !from_b)
+		(void)kek_rm();
 	explicit_bzero(old, sizeof(old));
 	secret_close(&dk);
 	secret_close(&pk);
@@ -1249,11 +1348,8 @@ tpm_password_off(const char *esp)
 	uint8_t		 master[KEYS_MASTER_LEN], kek[KEYS_KEK_LEN];
 	char		 dev[PATH_MAX];
 	char		*user = NULL, *pass = NULL;
-	const char *const add[] = { "cryptsetup", "luksAddKey",
-	    "--batch-mode", "--pbkdf", "argon2id", "--iter-time",
-	    INSTALL_ROOT_ITER_MS, "--key-file", dk.path, dev, pk.path, NULL };
 	const char *const kill[] = { "cryptsetup", "luksKillSlot",
-	    "--batch-mode", "--key-file", dk.path, dev, TPM_RECOVERY_KEYSLOT,
+	    "--batch-mode", "--key-file", dk.path, dev, INSTALL_PHRASE_KEYSLOT,
 	    NULL };
 	int		 dirfd = -1, rc = -1;
 
@@ -1275,8 +1371,8 @@ tpm_password_off(const char *esp)
 	}
 	if (secret_open(&pk, (const uint8_t *)pass, strlen(pass)) != 0)
 		goto out;
-	if (!preboot_disk_takes(dev, &pk) &&
-	    run_tool("the password's keyslot", add, NULL) != 0)
+	if (!preboot_disk_takes(dev, NULL, &pk) &&
+	    preboot_slot_put(dev, INSTALL_ROOT_KEYSLOT, &dk, &pk, 1) != 0)
 		goto out;
 
 	/*
@@ -1520,7 +1616,8 @@ d_slots_keep(struct keys_wrap *kw, int a, int b)
  *	1. keys.wrap both: the old seals open it, and the new.
  *	2. on: the tree's stub, the ESP's kept (one from before the codes
  *	   refuses the longer sealed file).  A stop here, with a stub that
- *	   changed, meets seals for the old one: the recovery phrase.
+ *	   changed, meets seals for the old one: the boot halts, and
+ *	   swmtool recover on the install stick opens it.
  *	3. the key file: a reseal (hook, seal service) seals the new.
  *	4. every kernel sealed, each one's old sealed file kept.
  *	5. keys.wrap now.
@@ -1540,7 +1637,7 @@ kek_move(const char *esp, int dirfd, const struct keys_wrap *was,
 	int			 keyed = 0, rc = -1;
 
 	seals.n = 0;
-	if (sealed_read(old, &olen) != 0 || wrap_write(dirfd, both) != 0)
+	if (sealed_read("", old, &olen) != 0 || wrap_write(dirfd, both) != 0)
 		goto out;
 	if (slen == TPM_SEALED_LEN &&
 	    ((stub = stub_get(esp, &stub_len)) == NULL ||
@@ -1593,7 +1690,7 @@ tpm_totp(const char *esp, int on)
 		warnx("totp: needs tpm password first");
 		goto out;
 	}
-	if (sealed_read(old, &olen) != 0)
+	if (sealed_read("", old, &olen) != 0)
 		goto out;
 	if (on && olen == TPM_SEALED_LEN) {
 		warnx("totp: on already");
@@ -1642,42 +1739,360 @@ out:
 }
 
 /*
- * The install's D after a seal (tpm_password's comment at the top): its
- * password slots out of keys.wrap, then luksFormat's keyslot killed, the
- * password's.  0 when none was left or both went; -1 said.
+ * A pending D (an install's, a recover's) after a seal, or a boot its
+ * seal opened: its password slots out of keys.wrap, then a password's
+ * keyslot 0 killed by the keyslot rule (install.h, pending_slot), and
+ * the phrase marker out.  Run at each D boot (the seal service): a
+ * keyslot an install's seal left goes then, and one the rule forbids is
+ * said each boot.  0 when D has none left; -1 said.
  */
 static int
 tpm_pending(const char *esp)
 {
 	struct keys_wrap kw;
 	char		 dev[PATH_MAX];
-	const char *const kill[] = { "cryptsetup", "luksKillSlot",
-	    "--batch-mode", dev, INSTALL_ROOT_KEYSLOT, NULL };
-	int		 dirfd = -1, rc = -1;
+	int		 dirfd = -1, had, rc = -1;
 
 	if ((dirfd = byol_open(esp)) == -1 || wrap_read(dirfd, &kw) != 0)
 		goto out;
-	if (slot_of(&kw, KEYS_SLOT_TPM_PASSWORD) < 0 ||
-	    slot_of(&kw, KEYS_SLOT_PASSWORD) < 0) {
+	if (slot_of(&kw, KEYS_SLOT_TPM_PASSWORD) < 0) {
 		rc = 0;
 		goto out;
 	}
 	if (preboot_luks_dev(dev, sizeof(dev)) != 0)
 		goto out;
-	slots_del(&kw, KEYS_SLOT_PASSWORD);
-	if (wrap_write(dirfd, &kw) != 0)
+	if ((had = slot_of(&kw, KEYS_SLOT_PASSWORD) >= 0)) {
+		slots_del(&kw, KEYS_SLOT_PASSWORD);
+		if (wrap_write(dirfd, &kw) != 0)
+			goto out;
+	}
+	if (password_keyslot_out(dev, "pending") < 0)
 		goto out;
-	if (run_tool("the password's keyslot out", kill, NULL) != 0) {
-		warnx("preboot tpm: the password still opens %s: cryptsetup "
-		    "luksKillSlot %s " INSTALL_ROOT_KEYSLOT, dev, dev);
+	if (unlinkat(dirfd, KEYS_BYOL_PHRASE_FILE, 0) != 0 &&
+	    errno != ENOENT) {
+		warn(KEYS_BYOL_PHRASE_FILE);
 		goto out;
 	}
-	printf("preboot tpm: the boot takes the TPM and the password\n");
+	if (had)
+		printf("pending: done; boot asks TPM and password\n");
 	rc = 0;
 out:
 	explicit_bzero(&kw, sizeof(kw));
 	if (dirfd != -1)
 		close(dirfd);
+	return (rc);
+}
+
+/*
+ * 1 when root's tree's stub (the one its kernel hook lays) is one that
+ * never asks the phrase: it holds KEYS_BYOL_RECOVER_NOTE, its halt line,
+ * in UTF-16.  A tree from before would lay a loader that asks it, which
+ * the next kernel update would put back; else 0, said.
+ */
+static int
+stub_recovers(const char *root)
+{
+	static const char	note[] = KEYS_BYOL_RECOVER_NOTE;
+	uint8_t			*b, u[2 * sizeof(note)];
+	size_t			n, i;
+	int			ok;
+
+	if ((b = stub_tree(root, &n)) == NULL)
+		return (0);
+	for (i = 0; i < sizeof(note) - 1; i++) {
+		u[2 * i] = (uint8_t)note[i];
+		u[2 * i + 1] = 0;
+	}
+	ok = memmem(b, n, u, 2 * (sizeof(note) - 1)) != NULL;
+	free(b);
+	if (!ok)
+		warnx("recover: disk's loader asks phrase (system older than "
+		    "recover): swmtool update first");
+	return (ok);
+}
+
+/* A login's lowest UID: useradd's UID_MIN (login.defs), the install's. */
+#define TPM_LOGIN_UID_MIN	1000
+
+/* 1 when user is a login in root's /etc/passwd, UID_MIN or more. */
+static int
+login_of(const char *root, const char *user)
+{
+	struct passwd	*pw;
+	char		 path[PATH_MAX];
+	FILE		*f;
+	int		 ok = 0;
+
+	if ((size_t)snprintf(path, sizeof(path), "%s/etc/passwd", root) >=
+	    sizeof(path) || (f = fopen(path, "re")) == NULL)
+		return (0);
+	while ((pw = fgetpwent(f)) != NULL)
+		if (strcmp(pw->pw_name, user) == 0) {
+			ok = pw->pw_uid >= TPM_LOGIN_UID_MIN;
+			break;
+		}
+	(void)fclose(f);
+	return (ok);
+}
+
+/* A pending D in the making (pend_d): what was asked and opened. */
+struct pend {
+	struct keys_wrap kw;
+	struct secret	 dk;		/* the disk key */
+	struct secret	 ck;		/* the phrase's words */
+	uint8_t		 master[KEYS_MASTER_LEN];
+	const char	*esp;		/* the ESP's mount point */
+	const char	*dev;		/* the root's LUKS */
+	char		*user;
+	char		*pass;
+	int		 dirfd;		/* esp's KEYS_BYOL_DIR */
+	int		 drop;		/* TOTP codes dropped */
+};
+
+/*
+ * swmtool recover's D made pending with p's login and new password, the
+ * root mounted at root, its key file's sec (slen bytes; a new KEK goes
+ * in) read.  The state an install's D is in before its first seal: D's
+ * slots and password slots side by side, no seal, so the next boot asks
+ * the password once (the loader's disk key opens the root), and its seal
+ * service seals and tpm_pending takes the password slots out.  The
+ * order, each stop said as what the boot does then, a run again
+ * finishing it:
+ *	1. the root: the login's password (a name the root has not, or
+ *	   below TPM_LOGIN_UID_MIN, stops before it, nothing changed).
+ *	   From here a stop says the login's password changed.
+ *	   Before it, nothing changed: the keyslots checked against their
+ *	   roles (pending_slot), and the root's tree's stub one that never
+ *	   asks the phrase (stub_recovers).
+ *	2. LUKS: a password's keyslot 0 (an install's D before its seal)
+ *	   killed by the keyslot rule (install.h); keyslot 31 the phrase
+ *	   again when the header has it not (preboot_slot_put).  No
+ *	   password keyslot added: the disk would open by it alone.
+ *	3. the root: the key file, a new KEK, the codes after it unless
+ *	   dropped.  From here run again before the next boot: a boot with
+ *	   password slots (a box pending already) seals this KEK, drops
+ *	   them, and D's slots, still the old KEK's, then open nothing.
+ *	4. the ESP made from the root by its kernel hook, run once naming
+ *	   each kernel (plan_byol_hook, update_hook_script): kernels,
+ *	   initrds and their sums, the command line, the stub; every other
+ *	   version gone.  Its exit 2 (a kernel said, the others made) goes
+ *	   on, 1 (none made) stops.  What the ESP had, the boot's that
+ *	   halted, is not trusted to take the password.  The boot halts:
+ *	   its seals were for what was there; a box pending already asks
+ *	   its old password (its password slots).
+ *	5. keys.wrap: D's slots (the login's, rescue's) under the password
+ *	   and the new KEK, the password slots beside them; the recovery
+ *	   slot kept.  The boot asks the new password.
+ *	6. the ESP: every <ver>/tpm and the phrase marker out; a seal that
+ *	   stays stops it.
+ * 0, or -1 said.
+ */
+static int
+pend_d(struct pend *p, const char *root, uint8_t sec[TPM_SEALED_LEN],
+    size_t slen)
+{
+	struct plan	 hook;
+	char		 efi[PATH_MAX];
+	const char	*boot;
+	int		 rc;
+	/* Pending already: its password slots open the boot, no halt. */
+	int		 was_pending = slot_of(&p->kw, KEYS_SLOT_PASSWORD) >= 0;
+
+	if (!login_of(root, p->user)) {
+		warnx("recover: %s: no login on disk; nothing changed",
+		    p->user);
+		return (-1);
+	}
+	if (pending_slot(p->dev, "recover") < 0 || !stub_recovers(root)) {
+		warnx("recover: nothing changed");
+		return (-1);
+	}
+	if (keys_random(sec, KEYS_KEK_LEN) != 0) {
+		warnx("recover: no random bytes; nothing changed");
+		return (-1);
+	}
+	if (p->drop)
+		slen = KEYS_KEK_LEN;
+	if (preboot_login_passwd(root, p->user, p->pass) != 0) {
+		warnx("recover: login password not set; nothing changed");
+		return (-1);
+	}
+	boot = "login password changed; boot unchanged; run swmtool recover "
+	    "again";
+	if (password_keyslot_out(p->dev, "recover") < 0 ||
+	    preboot_slot_put(p->dev, INSTALL_PHRASE_KEYSLOT, &p->dk, &p->ck,
+	    0) != 0 || sealed_write(root, sec, slen) != 0)
+		goto stopped;
+	boot = "login password changed; run swmtool recover again before "
+	    "next boot";
+	if ((size_t)snprintf(efi, sizeof(efi), "%s/boot/efi", root) >=
+	    sizeof(efi) || (mkdir(efi, 0755) != 0 && errno != EEXIST)) {
+		warn("%s", efi);
+		goto stopped;
+	}
+	boot = was_pending ? "login password changed; boot asks old "
+	    "password; run swmtool recover again" : "login password changed; "
+	    "boot halts; run swmtool recover again";
+	memset(&hook, 0, sizeof(hook));
+	plan_byol_hook(p->esp, root, NULL, &hook);
+	rc = plan_execute(&hook);
+	plan_free(&hook);
+	if (rc != 0)
+		goto stopped;
+	slots_del(&p->kw, KEYS_SLOT_TPM_PASSWORD);
+	slots_del(&p->kw, KEYS_SLOT_PASSWORD);
+	if (keys_slot_add_tpm_password(&p->kw, p->master, sec, p->user,
+	    p->pass, 0) < 0 || keys_slot_add_tpm_password(&p->kw, p->master,
+	    sec, KEYS_RESCUE_USER, p->pass, 0) < 0 ||
+	    keys_slot_add(&p->kw, KEYS_SLOT_PASSWORD, p->master, p->user,
+	    p->pass, 0) < 0 || keys_slot_add(&p->kw, KEYS_SLOT_PASSWORD,
+	    p->master, KEYS_RESCUE_USER, p->pass, 0) < 0) {
+		warnx("recover: slots not made");
+		goto stopped;
+	}
+	if (wrap_write(p->dirfd, &p->kw) != 0)
+		goto stopped;
+	boot = "boot asks new password; run swmtool recover again";
+	if (seals_rm(p->dirfd) != 0 ||
+	    (unlinkat(p->dirfd, KEYS_BYOL_PHRASE_FILE, 0) != 0 &&
+	    errno != ENOENT))
+		goto stopped;
+	return (0);
+stopped:
+	warnx("recover: stopped; %s", boot);
+	return (-1);
+}
+
+/*
+ * recover's with_root fn: the key file read (none: a new KEK all the
+ * same, no TOTP codes; not one: so only when the user says), "drop TOTP
+ * codes" asked when they are on, then pend_d.
+ */
+static int
+recover_in(const char *root, void *arg)
+{
+	struct pend	*p = arg;
+	struct stat	 sb;
+	uint8_t		 sec[TPM_SEALED_LEN];
+	char		 path[PATH_MAX], *drop = NULL;
+	size_t		 slen;
+	int		 rc = -1;
+
+	if ((size_t)snprintf(path, sizeof(path), "%s" TPM_KEK_DIR "/"
+	    TPM_KEK_NAME, root) >= sizeof(path))
+		goto out;
+	if (lstat(path, &sb) != 0 && errno == ENOENT) {
+		warnx("recover: no TPM key file on disk; new one made; TOTP "
+		    "codes off");
+		slen = KEYS_KEK_LEN;
+	} else if (sealed_read(root, sec, &slen) != 0) {
+		if ((drop = ask_line("TPM key file bad; make new one, TOTP "
+		    "codes off", "no")) == NULL || (drop[0] != 'y' &&
+		    drop[0] != 'Y')) {
+			warnx("recover: TPM key file bad; nothing changed");
+			goto out;
+		}
+		slen = KEYS_KEK_LEN;
+	} else if (slen == TPM_SEALED_LEN) {
+		if ((drop = ask_line("Drop TOTP codes (lost phone)", "no")) ==
+		    NULL)
+			goto out;
+		p->drop = drop[0] == 'y' || drop[0] == 'Y';
+	}
+	rc = pend_d(p, root, sec, slen);
+out:
+	secret_free(drop);
+	explicit_bzero(sec, sizeof(sec));
+	return (rc);
+}
+
+/*
+ * swmtool recover: D's way in when the TPM gives nothing back, off the
+ * install stick or any Linux the disk is on (upgrade.c finds it); the
+ * stub never asks the phrase.  esp the ESP's mount point, dev the
+ * root's LUKS.  The phrase (echoed, as from paper) opens keys.wrap's
+ * recovery slot, or nothing changes; the screen and its scrollback are
+ * cleared the moment it is read.  Then the login (keys.wrap keeps no
+ * names) and a new password, twice.  with_root opens the root by the
+ * disk key the master opens (a header with no phrase keyslot opens too)
+ * and runs recover_in on it, pend_d's order; it returns 1 when that
+ * finished and the root did not close: done, said after.  0, or -1
+ * said.
+ */
+int
+preboot_tpm_recover(const char *esp, const char *dev,
+    int (*with_root)(const char *, int (*)(const char *, void *), void *,
+    void *), void *arg)
+{
+	struct pend	 p = { .dk = { -1, NULL, 0, "" },
+			    .ck = { -1, NULL, 0, "" }, .esp = esp,
+			    .dev = dev, .dirfd = -1 };
+	char		 words[KEYS_PHRASE_MAX];
+	char		*phrase = NULL, *again = NULL;
+	int		 i, bad, rc = -1;
+
+	explicit_bzero(words, sizeof(words));
+	if ((p.dirfd = byol_open(esp)) == -1 || wrap_read(p.dirfd, &p.kw) != 0)
+		goto out;
+	if (slot_of(&p.kw, KEYS_SLOT_RECOVERY_CODE) < 0) {
+		warnx("recover: no recovery phrase on disk; nothing changed");
+		goto out;
+	}
+	phrase = ask_line("Recovery phrase", NULL);
+	printf("\033[H\033[2J\033[3J");
+	fflush(stdout);
+	if (phrase == NULL)
+		goto out;
+	if (keys_phrase_canon(phrase, words, &bad) != 0 ||
+	    (i = keys_unwrap(&p.kw, KEYS_RECOVERY_USER, words, p.master)) <
+	    0 || p.kw.slot[i].type != KEYS_SLOT_RECOVERY_CODE) {
+		warnx("recover: wrong phrase; nothing changed");
+		goto out;
+	}
+	if ((p.user = ask_line("Username", NULL)) == NULL)
+		goto out;
+	if (!stub_typeable(p.user, 1, KEYS_WORLD_USER_MAX) ||
+	    strcmp(p.user, KEYS_RESCUE_USER) == 0 ||
+	    strcmp(p.user, KEYS_RECOVERY_USER) == 0) {
+		warnx("recover: bad username; nothing changed");
+		goto out;
+	}
+	if ((p.pass = ask_secret("New password")) == NULL ||
+	    (again = ask_secret("Again")) == NULL)
+		goto out;
+	if (strcmp(p.pass, again) != 0) {
+		warnx("recover: passwords differ; nothing changed");
+		goto out;
+	}
+	if (!provision_pass_ok(p.pass)) {
+		warnx("recover: password: %d to %d bytes of printable ASCII; "
+		    "nothing changed", INSTALL_PASSPHRASE_MIN,
+		    KEYS_WORLD_PASS_MAX);
+		goto out;
+	}
+	if (preboot_disk_key(p.dirfd, p.master, &p.dk) != 0) {
+		warnx("recover: disk key not opened; nothing changed");
+		goto out;
+	}
+	if (secret_open(&p.ck, (const uint8_t *)words, strlen(words)) != 0 ||
+	    (i = with_root(p.dk.path, recover_in, &p, arg)) < 0)
+		goto out;
+	printf("recover: done; next boot asks password once, then seals if "
+	    "TPM answers\n");
+	if (i == 1)
+		warnx("recover: disk still open; reboot");
+	rc = 0;
+out:
+	secret_close(&p.dk);
+	secret_close(&p.ck);
+	secret_free(p.user);
+	secret_free(p.pass);
+	if (p.dirfd != -1)
+		close(p.dirfd);
+	explicit_bzero(&p, sizeof(p));
+	secret_free(phrase);
+	secret_free(again);
+	explicit_bzero(words, sizeof(words));
 	return (rc);
 }
 
@@ -1695,6 +2110,9 @@ preboot_tpm(const char *what, const char *esp, const char *root,
 		    -2);
 	if (strcmp(what, "password") == 0 && (root == NULL) == (luks == NULL))
 		return (tpm_password(esp, root, luks));
+	/* Under the stick: root's key file, no pending clean-up. */
+	if (strcmp(what, "seal") == 0 && root != NULL && luks == NULL)
+		return (tpm_seal(esp, root));
 	if (root != NULL || luks != NULL)
 		return (-2);
 	if (strcmp(what, "on") == 0)
@@ -1710,6 +2128,8 @@ preboot_tpm(const char *what, const char *esp, const char *root,
 	if (strcmp(what, "totp off") == 0)
 		return (tpm_totp(esp, 0));
 	if (strcmp(what, "seal") == 0)
-		return (tpm_seal(esp) == 0 ? tpm_pending(esp) : -1);
+		return (tpm_seal(esp, "") == 0 ? tpm_pending(esp) : -1);
+	if (strcmp(what, "pending") == 0)
+		return (tpm_pending(esp));
 	return (-2);
 }

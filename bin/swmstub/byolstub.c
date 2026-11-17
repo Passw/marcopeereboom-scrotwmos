@@ -195,46 +195,73 @@ must_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const char *a,
 
 /*
  * The notes the TPM boot shows over the prompt; the prompt repeats them.
- * D's, the TPM and the password, have no password to fall back on: the
- * recovery phrase, typed as the password of KEYS_RECOVERY_USER.
+ * D's, the TPM and the password, has no password to fall back on, and
+ * the loader never asks the recovery phrase (a fake loader could ask it
+ * the same way): it halts, and swmtool recover on the install stick
+ * takes the phrase.
  */
-#define TPM_CHANGED \
-    u"?TPM ERROR: disk not opened\r\n" \
-    u"WARNING: no install or update since last boot: power off; " \
-    u"tampering suspected"
-#define TPM_RECOVERY \
-    u"\r\nNOTE: recovery phrase required (user " KEYS_RECOVERY_USER u")"
 static const CHAR16	first_boot[] =
     u"NOTE: TPM seal missing. Login required to reseal TPM.";
 static const CHAR16	tpm_uncapped[] =
     u"?TPM ERROR: PCR 8 cap failed";
 static const CHAR16	tpm_refused[] =
     u"?TPM ERROR: disk not opened";
-static const CHAR16	tpm_changed[] = TPM_CHANGED;
-static const CHAR16	d_first_boot[] =
-    u"NOTE: TPM seal missing." TPM_RECOVERY;
+static const CHAR16	tpm_changed[] =
+    u"?TPM ERROR: disk not opened\r\n"
+    u"WARNING: no install or update since last boot: power off; "
+    u"tampering suspected";
+static const CHAR16	d_changed[] =
+    u"?TPM ERROR: boot changed since last seal: tampering suspected; "
+    u"power off\r\n";
 static const CHAR16	d_refused[] =
-    u"?TPM ERROR: disk not opened" TPM_RECOVERY;
-static const CHAR16	d_changed[] = TPM_CHANGED TPM_RECOVERY;
+    u"?TPM ERROR: TPM gave no key: " KEYS_BYOL_RECOVER_NOTE u"\r\n";
 
-/* The note for tpm_try's rc, B's or (d) D's; none when it unsealed. */
+/* The note for tpm_try's rc; none when it unsealed. */
 static const CHAR16 *
-tpm_note(int d, int rc)
+tpm_note(int rc)
 {
 	if (rc == 0)
 		return ((const CHAR16 *)0);
 	if (rc == 1)
-		return (d ? d_first_boot : first_boot);
+		return (first_boot);
 	if (rc == -2)
-		return (d ? d_changed : tpm_changed);
-	return (d ? d_refused : tpm_refused);
+		return (tpm_changed);
+	return (tpm_refused);
 }
 
 /*
- * An install's D its first seal has not finished: the recovery phrase,
- * from the master, shown until a key is pressed.  After the seal the
- * password alone opens nothing, and the phrase is the way in without the
- * TPM.
+ * An install's D before its first seal: KEYS_BYOL_PHRASE_FILE holds
+ * keys_phrase_mark of the master and kw, which only the master's holder
+ * makes, and which D's slots made again (recover) change.  A file
+ * planted, or kept from before, shows nothing.
+ */
+static int
+phrase_marked(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
+    const uint8_t master[KEYS_MASTER_LEN], const struct keys_wrap *kw)
+{
+	CHAR16	path[PATH_MAX16];
+	uint8_t	mark[KEYS_PHRASE_MARK_LEN];
+	void	*buf;
+	UINTN	 len;
+	int	 ok;
+
+	if (path16(path, PATH_MAX16, KEYS_BYOL_PHRASE_FILE, NULL) != 0 ||
+	    esp_read(image, st, path, KEYS_PHRASE_MARK_LEN, &buf, &len) !=
+	    EFI_SUCCESS)
+		return (0);
+	keys_phrase_mark(master, kw, mark);
+	ok = len == KEYS_PHRASE_MARK_LEN &&
+	    memcmp(buf, mark, KEYS_PHRASE_MARK_LEN) == 0;
+	st->BootServices->FreePool(buf);
+	explicit_bzero(mark, sizeof(mark));
+	return (ok);
+}
+
+/*
+ * phrase_marked's boot: the recovery phrase, from the master, shown
+ * until a key is pressed.  After the seal the password alone opens
+ * nothing, and the phrase, typed to swmtool recover on the install
+ * stick, is the way in without the TPM.
  */
 static void
 phrase_show(EFI_SYSTEM_TABLE *st, const uint8_t master[KEYS_MASTER_LEN])
@@ -264,8 +291,8 @@ phrase_show(EFI_SYSTEM_TABLE *st, const uint8_t master[KEYS_MASTER_LEN])
 			for (; n < 10; n++)
 				putc16(st, u' ');
 	}
-	puts16(st, u"\r\nNOTE: write it down. Without the TPM, it opens "
-	    u"the disk (user " KEYS_RECOVERY_USER u").\r\n"
+	puts16(st, u"\r\nNOTE: write it down. TPM refuses: swmtool "
+	    u"recover on install stick.\r\n"
 	    u"PRESS RETURN ");
 	(void)con_read_line(st, line, sizeof(line), 0);
 	explicit_bzero(w, sizeof(w));
@@ -427,8 +454,10 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	size_t				 disk_len;
 	EFI_HANDLE			 child;
 	EFI_STATUS			 s;
-	int				 rc, rescue = 0, held, by_tpm = 0;
-	int				 d, kek_ok = 0, tpm_pw = 0;
+	int				 rc = 0, rescue = 0, held;
+	int				 by_tpm = 0;
+	int				 d, pending, kek_ok = 0;
+	int				 tpm_pw = 0;
 	int				 has_totp = 0;
 	struct unlock_codes		 codes = { .show = totp_show,
 					    .ok = login_ok };
@@ -478,12 +507,15 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	 * opened runs with the KEK still unsealable (a password boot's root
 	 * holds the KEK already).  D: the KEK goes to the prompt, and the
 	 * password with it opens the master; every D boot is a password
-	 * boot, so a failed cap costs nothing.  An install's D its first
+	 * boot, so a failed cap costs nothing; a D the TPM gives no KEK
+	 * opens no slot: it halts, no prompt, the PCRs not the sealed
+	 * values (rc -2) said as B's are.  An install's D its first
 	 * seal has not finished keeps the password slots: B's notes, as the
 	 * password opens it, and the recovery phrase shown after it.
 	 */
 	k = 0;
 	d = has_slot(&kw, KEYS_SLOT_TPM_PASSWORD);
+	pending = d && has_slot(&kw, KEYS_SLOT_PASSWORD);
 	if (d || has_slot(&kw, KEYS_SLOT_TPM)) {
 		must_read(image, st, vers[k], "/vmlinuz", KERNEL_MAX, &kern,
 		    &kern_len);
@@ -501,13 +533,17 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 				if (!by_tpm)
 					rc = -1;
 			}
-			note = tpm_note(d && !has_slot(&kw,
-			    KEYS_SLOT_PASSWORD), rc);
+			note = tpm_note(rc);
 		}
 		if (tpm_cap(bs) != 0 && by_tpm) {
 			explicit_bzero(master, sizeof(master));
 			by_tpm = 0;
 			note = tpm_uncapped;
+		}
+		if (d && !pending && !kek_ok) {
+			explicit_bzero(&kw, sizeof(kw));
+			puts16(st, rc == -2 ? d_changed : d_refused);
+			unlock_halt();
 		}
 	}
 
@@ -524,7 +560,8 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		    memcmp(user, KEYS_RESCUE_USER,
 		    sizeof(KEYS_RESCUE_USER)) == 0;
 		explicit_bzero(user, sizeof(user));
-		if (d && kw.slot[rc].type == KEYS_SLOT_PASSWORD)
+		if (d && kw.slot[rc].type == KEYS_SLOT_PASSWORD &&
+		    phrase_marked(image, st, master, &kw))
 			phrase_show(st, master);
 	}
 	explicit_bzero(kek, sizeof(kek));

@@ -1774,8 +1774,9 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	const char		*target;
 	size_t			 plen = 0;
 	struct byol_look	 b;
+	char			 espat[PATH_MAX];
 	int			 rc = 1, closed = 1;
-	int			 refused = 0;
+	int			 refused = 0, sealed = 0;
 
 	memset(&b, 0, sizeof(b));
 	memset(&open, 0, sizeof(open));
@@ -1818,7 +1819,7 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	bs.esp = esp;
 	bs.target = target;
 	bs.own = own;
-	(void)plan_byol_open(root, map, target, pass, &open);
+	(void)plan_byol_open(root, map, target, pass, NULL, &open);
 	cred_free(pass, plen);
 	pass = NULL;
 	(void)plan_byol_update(esp, target, self, rel, byol_sessions_call,
@@ -1837,6 +1838,17 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	}
 	step_end();
 	/*
+	 * The TPM on: each kernel the hook made again lost its old seal
+	 * (its lay()), and the hook seals nothing here (plan_byol_hook);
+	 * each sealed from the stick as the hook seals (preboot tpm seal,
+	 * the root's KEK, sums, command line and stub), by this boot's
+	 * event log (media-init mounts securityfs).  The ESP still at the
+	 * root's /boot/efi.
+	 */
+	if (rc == 0 && b.tpm != PREBOOT_TPM_A && (size_t)snprintf(espat,
+	    sizeof(espat), "%s/boot/efi", target) < sizeof(espat))
+		sealed = preboot_tpm("seal", espat, target, NULL) == 0;
+	/*
 	 * Taken down, after a failure too; the root not opened (a wrong
 	 * password) mounted nothing.
 	 */
@@ -1854,12 +1866,23 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	}
 	(void)sync();
 	/*
-	 * Under the stick the kernel hook seals nothing (no event log) and
-	 * lays each kernel's directory again, its seal not with it.
+	 * What the next boot shows.  Sealed from the stick: as the disk's
+	 * boot, or, a firmware that measured the stick otherwise, other
+	 * PCRs, and the stub says tampering.  Not sealed: no seal (the
+	 * hook took the old one out), so B's seal missing, D's no key.
 	 */
-	if (bs.host && b.tpm != PREBOOT_TPM_A)
-		printf("NOTE: %s required at next boot to reseal TPM\n",
-		    b.tpm == PREBOOT_TPM_D ? "recovery phrase" : "password");
+	if (bs.host && b.tpm == PREBOOT_TPM_B)
+		printf(sealed ? "NOTE: TPM sealed from stick; if next boot "
+		    "says tampering suspected, firmware measured stick "
+		    "otherwise: password once, then reseals\n" :
+		    "NOTE: TPM not sealed; next boot says TPM seal missing: "
+		    "password once, then reseals\n");
+	else if (bs.host && b.tpm == PREBOOT_TPM_D)
+		printf(sealed ? "NOTE: TPM sealed from stick; if next boot "
+		    "halts, tampering suspected, firmware measured stick "
+		    "otherwise: swmtool recover\n" :
+		    "NOTE: TPM not sealed; next boot halts, TPM gave no key: "
+		    "swmtool recover\n");
 	if (rc != 0 && !bs.host && !refused && closed)
 		warnx("STOPPED: box still boots; swmtool update again");
 out:
@@ -1873,6 +1896,112 @@ out:
 	free(rel);
 	free(self);
 	return (rc);
+}
+
+/*
+ * swmtool recover (preboot_tpm_recover): byol's disk under the stick, or
+ * on any Linux: its ESP as update finds it (esp_of, byol_look_on), its
+ * root (byol_root_of), opened and mounted at target (recover_root).
+ */
+struct recover_disk {
+	const char	*esp;		/* the partition */
+	const char	*efi;		/* where it mounts */
+	const char	*target;
+	char		 root[UPGRADE_DEV_MAX];
+};
+
+/*
+ * preboot_tpm_recover's with_root: the root opened by the key in the
+ * file key (the disk key's memfd), mounted at target, fn run on it,
+ * closed.  fn's return; 1 when fn succeeded and the root did not close;
+ * or -1 said.
+ */
+static int
+recover_root(const char *key, int (*fn)(const char *, void *),
+    void *fnarg, void *arg)
+{
+	struct recover_disk	*r = arg;
+	struct plan	 plan;
+	char		*map = NULL, *dm = NULL;
+	int		 rc = -1;
+
+	memset(&plan, 0, sizeof(plan));
+	if (asprintf(&map, "swmrecover-%s", dev_base(r->root)) < 0 ||
+	    asprintf(&dm, "/dev/mapper/%s", map) < 0) {
+		warn("asprintf");
+		dm = NULL;
+		goto out;
+	}
+	if (byol_stale(map, dm) != 0)
+		goto out;
+	(void)plan_byol_open(r->root, map, r->target, NULL, key, &plan);
+	if (plan_execute(&plan) == 0)
+		rc = fn(r->target, fnarg);
+	if (access(dm, F_OK) == 0 && byol_shut(r->target, map) != 0) {
+		if (rc == 0)
+			rc = 1;		/* said after done */
+		else
+			warnx("recover: disk still open; reboot");
+	}
+out:
+	plan_free(&plan);
+	free(map);
+	free(dm);
+	return (rc);
+}
+
+/* upgrade_mounted's fn: the ESP's byol found, then recovered. */
+static int
+recover_on(int espfd, void *arg)
+{
+	struct recover_disk	*r = arg;
+	struct byol_look	 b;
+
+	memset(&b, 0, sizeof(b));
+	if (byol_look_on(espfd, &b) != 0)
+		return (-1);
+	if (!b.byol) {
+		warnx("recover: %s: no scrotwmos disk; nothing changed",
+		    r->esp);
+		return (-1);
+	}
+	if (byol_root_of(r->esp, b.luks, r->root, sizeof(r->root)) != 0)
+		return (-1);
+	(void)fflush(stdout);
+	return (preboot_tpm_recover(r->efi, r->root, recover_root, r));
+}
+
+int
+cmd_recover(int argc, char **argv)
+{
+	struct recover_disk	 r;
+	char			 dev[UPGRADE_DEV_MAX];
+	const char		*esp = NULL;
+
+	memset(&r, 0, sizeof(r));
+	if (argc == 3 && strcmp(argv[1], "--esp") == 0)
+		esp = argv[2];
+	else if (argc != 1) {
+		fprintf(stderr, "usage: swmtool recover [--esp <dev>]\n");
+		return (2);
+	}
+	if (as_root("recover", "it opens the disk") != 0)
+		return (1);
+	/*
+	 * On a running byol its root is open as its own mapping, and its
+	 * seals are this boot's: there is nothing to recover from.
+	 */
+	if (byol_here("/")) {
+		warnx("recover: runs from install stick; nothing changed");
+		return (1);
+	}
+	/* No stdio buffer keeps what is typed (appliance.c). */
+	(void)setvbuf(stdin, NULL, _IONBF, 0);
+	if ((r.esp = esp_of("recover", esp, dev, &r.efi)) == NULL)
+		return (1);
+	r.target = hook(r.esp, "SWM_TARGET", INSTALL_TARGET,
+	    "the root mounts at");
+	return (upgrade_mounted(r.esp, r.efi, recover_on, &r) == 0 ? 0 : 1);
 }
 
 int
@@ -7529,7 +7658,7 @@ byol_session(const char *esp, const char *efi, const char *passfile,
 	}
 	if (byol_stale(map, dm) != 0)
 		goto out;
-	(void)plan_byol_open(root, map, b.root, pass, &plan);
+	(void)plan_byol_open(root, map, b.root, pass, NULL, &plan);
 	cred_free(pass, plen);
 	pass = NULL;
 	(void)strlcpy(byol_open_map, map, sizeof(byol_open_map));

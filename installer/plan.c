@@ -220,7 +220,8 @@ static const char	plan_preboot_hook[] =
 	"# moved over its old one, then its sums.  Cut short, v is its old\n"
 	"# files, its new, or its new kernel with its old initrd: never none,\n"
 	"# and not its sums, so the seal refuses it and the next run makes it\n"
-	"# again.\n"
+	"# again.  Its old seal goes first: sealed to the old files, the\n"
+	"# next boot would say tampering; none says the seal is missing.\n"
 	"lay() {\n"
 	"\tw=.make-$1\n"
 	"\trm -rf \"${d:?}/$w\" &&\n"
@@ -235,6 +236,7 @@ static const char	plan_preboot_hook[] =
 	"\t\trm -f \"$d/$1\" || return 1\n"
 	"\tfi\n"
 	"\tmkdir -p \"$d/$1\" &&\n"
+	"\t    rm -f \"$d/$1/" KEYS_BYOL_TPM_FILE "\" &&\n"
 	"\t    mv -f \"$d/$w/vmlinuz\" \"$d/$1/vmlinuz\" &&\n"
 	"\t    mv -f \"$d/$w/initrd\" \"$d/$1/initrd\" &&\n"
 	"\t    mv -f \"$sums/$w\" \"$sums/$1\" &&\n"
@@ -319,16 +321,16 @@ static const char	plan_preboot_hook[] =
 	"\tesac\n"
 	"done\n"
 	"# The TPM on: each kernel sealed to what its boot will measure.\n"
-	"# A failure costs the next boot the password (D: the recovery\n"
-	"# code), not the kernel.  No\n"
-	"# event log (under the stick: no TPM driver): nothing to seal from,\n"
-	"# and swmtool update says what the next boot asks.\n"
+	"# A failure costs the next boot the password (D: it halts,\n"
+	"# swmtool recover), not the kernel.  No event log (no\n"
+	"# securityfs: swmtool update's and recover's chroot): nothing to\n"
+	"# seal from; swmtool update seals after the hook.\n"
 	"[ -e /etc/swm/tpm.kek ] || exit $rc\n"
 	"[ -e /sys/kernel/security/tpm0/binary_bios_measurements ] ||\n"
 	"    exit $rc\n"
 	"/usr/local/bin/swmtool preboot tpm seal ||\n"
-	"    echo \"$0: TPM seal failed; next boot asks password or recovery "
-	"code\" >&2\n"
+	"    echo \"$0: TPM seal failed; next boot asks password or halts "
+	"(swmtool recover)\" >&2\n"
 	"exit $rc\n";
 
 /*
@@ -867,7 +869,8 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		step_mark_secret(p);
 		/*
 		 * The TPM's slot and its KEK on the target's root; nothing
-		 * sealed: the installer's kernel has no TPM driver.  The
+		 * sealed: the install boots the stick, whose PCRs are not
+		 * the disk's boot's.  The
 		 * first boot asks the password, says why, and the target's
 		 * seal service seals (doc/design-byol-tpm.md).  password:
 		 * the TPM and the password's slots and the recovery
@@ -1011,7 +1014,7 @@ static const char	update_hook_script[] =
 
 int
 plan_byol_open(const char *root, const char *mapname, const char *target,
-    const char *passphrase, struct plan *p)
+    const char *passphrase, const char *keyfile, struct plan *p)
 {
 	char		*rootdev = xasprintf("/dev/mapper/%s", mapname);
 	const char	*base = strrchr(root, '/');
@@ -1021,10 +1024,16 @@ plan_byol_open(const char *root, const char *mapname, const char *target,
 	 * The password opens the root first: a wrong one stops the plan
 	 * here, nothing written.
 	 */
-	step_cmd(p, "open root", passphrase,
-	    "cryptsetup", "open", "--type", "luks2", root, mapname,
-	    (char *)NULL);
-	step_mark_secret(p);
+	if (keyfile != NULL)
+		step_cmd(p, "open root", NULL, "cryptsetup", "open", "--type",
+		    "luks2", "--key-file", keyfile, root, mapname,
+		    (char *)NULL);
+	else {
+		step_cmd(p, "open root", passphrase,
+		    "cryptsetup", "open", "--type", "luks2", root, mapname,
+		    (char *)NULL);
+		step_mark_secret(p);
+	}
 	step_head(p, xasprintf("Unlocking root %s",
 	    base != NULL ? base + 1 : root));
 	step_cmd(p, "make mountpoint", NULL, "mkdir", "-p", target,
@@ -1041,9 +1050,6 @@ plan_byol_update(const char *esp, const char *target, const char *tool,
 {
 	char		*tree = xasprintf("%s/" APPLIANCE_BYOL_NAME, rel);
 	char		*efidir = xasprintf("%s/boot/efi", target);
-	char		*devdir = xasprintf("%s/dev", target);
-	char		*procdir = xasprintf("%s/proc", target);
-	char		*sysdir = xasprintf("%s/sys", target);
 	struct step	*s;
 
 	memset(p, 0, sizeof(*p));
@@ -1055,18 +1061,7 @@ plan_byol_update(const char *esp, const char *target, const char *tool,
 	    tool, "fill", "byol-update", tree, target, (char *)NULL);
 	/* As install's: lan0 and vm on a box from before them; vmnat0. */
 	plan_byol_vm(target, tool, p);
-	step_write(p, "write kernel hook",
-	    xasprintf("%s" INSTALL_BYOL_HOOK, target),
-	    xstrdup(plan_preboot_hook), 0755);
-	step_head(p, xstrdup(""));		/* plan_byol_name's */
-	step_cmd(p, "bind /dev", NULL,
-	    "mount", "--rbind", "/dev", devdir, (char *)NULL);
-	step_cmd(p, "bind /proc", NULL,
-	    "mount", "--rbind", "/proc", procdir, (char *)NULL);
-	step_cmd(p, "bind /sys", NULL,
-	    "mount", "--rbind", "/sys", sysdir, (char *)NULL);
-	step_cmd(p, "kernel hook, each kernel (initrd, stub, list)", NULL,
-	    "chroot", target, "sh", "-c", update_hook_script, (char *)NULL);
+	plan_byol_hook(NULL, target, xstrdup(""), p);	/* plan_byol_name's */
 	s = plan_push(p);
 	s->kind = STEP_CALL;
 	s->desc = xstrdup("session roots");
@@ -1076,10 +1071,48 @@ plan_byol_update(const char *esp, const char *target, const char *tool,
 	plan_byol_name(p, "", "", "");
 	free(tree);
 	free(efidir);
+	return (0);
+}
+
+void
+plan_byol_hook(const char *esp, const char *target, char *heading,
+    struct plan *p)
+{
+	char	*efidir = xasprintf("%s/boot/efi", target);
+	char	*devdir = xasprintf("%s/dev", target);
+	char	*procdir = xasprintf("%s/proc", target);
+	char	*sysdir = xasprintf("%s/sys", target);
+
+	/*
+	 * This swmtool's hook, never the root's own: one left by an older
+	 * release would make and list what the seal no longer trusts.
+	 */
+	step_write(p, "write kernel hook",
+	    xasprintf("%s" INSTALL_BYOL_HOOK, target),
+	    xstrdup(plan_preboot_hook), 0755);
+	if (heading != NULL)
+		step_head(p, heading);
+	if (esp != NULL)
+		step_cmd(p, "bind ESP", NULL,
+		    "mount", "--bind", esp, efidir, (char *)NULL);
+
+	step_cmd(p, "bind /dev", NULL,
+	    "mount", "--rbind", "/dev", devdir, (char *)NULL);
+	step_cmd(p, "bind /proc", NULL,
+	    "mount", "--rbind", "/proc", procdir, (char *)NULL);
+	/*
+	 * /sys alone, not its mounts: no securityfs, so the hook seals
+	 * nothing under the stick (swmtool update seals after it, by the
+	 * root's KEK; recover removes every seal).
+	 */
+	step_cmd(p, "bind /sys", NULL,
+	    "mount", "--bind", "/sys", sysdir, (char *)NULL);
+	step_cmd(p, "kernel hook, each kernel (initrd, stub, list)", NULL,
+	    "chroot", target, "sh", "-c", update_hook_script, (char *)NULL);
+	free(efidir);
 	free(devdir);
 	free(procdir);
 	free(sysdir);
-	return (0);
 }
 
 void

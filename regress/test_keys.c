@@ -2408,7 +2408,7 @@ main(void)
 	uint8_t			buf[KEYS_WRAP_WIRE_LEN];
 	uint8_t			id1[KEYS_ID_LEN], id2[KEYS_ID_LEN];
 
-	tally_plan(371);
+	tally_plan(373);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -2699,6 +2699,9 @@ main(void)
 		struct keys_wrap	d, d2;
 		uint8_t			kek[KEYS_KEK_LEN], kek2[KEYS_KEK_LEN];
 		uint8_t			db[KEYS_WRAP_WIRE_LEN];
+		uint8_t			mk1[KEYS_PHRASE_MARK_LEN];
+		uint8_t			mk2[KEYS_PHRASE_MARK_LEN];
+		uint8_t			mk3[KEYS_PHRASE_MARK_LEN];
 		int			du, dr, dc;
 
 		memset(kek, 0x42, sizeof(kek));
@@ -2742,12 +2745,21 @@ main(void)
 		    keys_unwrap(&d, "u", phr, out) == -1,
 		    "d: typed by four letters, any case or space, the same; "
 		    "another login's, nothing");
+		keys_phrase_mark(master, &d, mk1);
+		keys_phrase_mark(master, &d, mk2);
+		keys_phrase_mark(kek, &d, mk3);
+		tally_check(eq(mk1, mk2, sizeof(mk1)) &&
+		    !eq(mk1, mk3, sizeof(mk1)),
+		    "d: the phrase mark the master's, the same twice");
 		tally_check(keys_rewrap(&d, 0, master, "u", "n", R) == -1 &&
 		    keys_rewrap_tpm_password(&d, 0, master, kek, "u", "n",
 		    R) == 0 &&
 		    keys_unwrap_tpm_password(&d, kek, "u", "n", out) == 0 &&
 		    keys_unwrap_tpm_password(&d, kek, "u", "p", out) == -1,
 		    "d: a new password rewraps with the TPM's key");
+		keys_phrase_mark(master, &d, mk2);
+		tally_check(!eq(mk1, mk2, sizeof(mk1)),
+		    "d: D's slots made again: a mark from before shows nothing");
 		tally_check(keys_serialize(&d, db, sizeof(db)) ==
 		    KEYS_WRAP_WIRE_LEN && keys_deserialize(&d2, db,
 		    sizeof(db)) == 0 && keys_unwrap_tpm_password(&d2, kek,

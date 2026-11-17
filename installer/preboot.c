@@ -69,8 +69,10 @@ preboot_usage(void)
 	    "       swmtool preboot passwd [--esp <dir>] [--luks <dev>] "
 	    "<user>\n"
 	    "       swmtool preboot tpm on|off|password|password off|seal|"
-	    "phrase [--esp <dir>]\n"
+	    "pending|\n"
+	    "                           phrase [--esp <dir>]\n"
 	    "       swmtool preboot tpm ready --esp <dir> --root <dir>\n"
+	    "       swmtool preboot tpm seal --esp <dir> --root <dir>\n"
 	    "       swmtool preboot tpm password --esp <dir> --root <dir> "
 	    "--luks <dev>\n"
 	    "       (the password on stdin)\n");
@@ -125,7 +127,7 @@ preboot_make(const char *esp, const char *user, const char *dev)
 {
 	struct prov_sig	 sig;
 	struct keys_wrap kw;
-	struct secret	 dk = { -1, NULL, 0, "" };
+	struct secret	 dk = { -1, NULL, 0, "" }, pk = { -1, NULL, 0, "" };
 	char		 pass[KEYS_WORLD_PASS_MAX + 2];
 	char		 path[PATH_MAX], name[KEYS_BLOB_NAME_LEN + 1];
 	uint8_t		 master[KEYS_MASTER_LEN], disk[KEYS_DISK_KEY_LEN];
@@ -172,22 +174,17 @@ preboot_make(const char *esp, const char *user, const char *dev)
 	}
 
 	/*
-	 * The disk key as a keyslot, the passphrase opening it.  A random
-	 * 64-byte key needs no slow KDF: pbkdf2 at its floor, so the boot
-	 * opens the root at once.  First: a failed one leaves the ESP as it
-	 * was.
+	 * The disk key as its keyslot, INSTALL_DISK_KEYSLOT, the
+	 * passphrase opening it.  A random 64-byte key needs no slow KDF:
+	 * pbkdf2 at its floor, so the boot opens the root at once.  First: a
+	 * failed one leaves the ESP as it was.
 	 */
-	if (secret_open(&dk, disk, sizeof(disk)) != 0)
+	if (secret_open(&dk, disk, sizeof(disk)) != 0 ||
+	    secret_open(&pk, (const uint8_t *)pass, strlen(pass)) != 0)
 		goto out;
-	{
-		const char *const av[] = { "cryptsetup", "luksAddKey",
-		    "--batch-mode", "--pbkdf", "pbkdf2",
-		    "--pbkdf-force-iterations", PROVISION_SLOT_ITERS,
-		    "--key-file", "-", dev, dk.path, NULL };
-
-		added = run_tool("luksAddKey", av, pass);
-	}
+	added = preboot_slot_put(dev, INSTALL_DISK_KEYSLOT, &pk, &dk, 0);
 	secret_close(&dk);
+	secret_close(&pk);
 	if (added != 0)
 		goto out;
 
@@ -201,6 +198,8 @@ preboot_make(const char *esp, const char *user, const char *dev)
 	    dev);
 	rc = 0;
 out:
+	secret_close(&dk);
+	secret_close(&pk);
 	if (dirfd != -1)
 		close(dirfd);
 	explicit_bzero(pass, sizeof(pass));
@@ -247,19 +246,24 @@ secret_free(char *p)
 /*
  * The login's password: chpasswd, "user:new" on its stdin (never argv),
  * hashed as the installer's (SHA512crypt at INSTALL_HASH_ROUNDS: it is
- * the disk's password too).  0, or -1 said.
+ * the disk's password too); under root, the root's own chpasswd in it
+ * (chroot, as the install runs it): the stick has none.
  */
-static int
-login_passwd(const char *user, const char *nw)
+int
+preboot_login_passwd(const char *root, const char *user, const char *nw)
 {
-	const char *const av[] = { "chpasswd", "-c", "SHA512", "-s",
+	const char *const box[] = { "chpasswd", "-c", "SHA512", "-s",
 	    INSTALL_HASH_ROUNDS_S, NULL };
+	const char *const in[] = { "chroot", root, "chpasswd", "-c",
+	    "SHA512", "-s", INSTALL_HASH_ROUNDS_S, NULL };
+	const char *const *av = root[0] != '\0' ? in : box;
 	char		*line;
 	size_t		 n;
 	int		 rc;
 
+	/* Zeroed: mlock reads its memory, and it holds no secret yet. */
 	n = strlen(user) + strlen(nw) + 3;
-	if ((line = malloc(n)) == NULL) {
+	if ((line = calloc(1, n)) == NULL) {
 		warn("preboot passwd");
 		return (-1);
 	}
@@ -273,12 +277,104 @@ login_passwd(const char *user, const char *nw)
 }
 
 int
-preboot_disk_takes(const char *dev, const struct secret *k)
+preboot_disk_takes(const char *dev, const char *slot, const struct secret *k)
 {
 	const char *const test[] = { "cryptsetup", "open",
-	    "--test-passphrase", "--key-file", k->path, dev, NULL };
+	    "--test-passphrase", "--key-file", k->path, dev,
+	    slot != NULL ? "--key-slot" : NULL, slot, NULL };
 
 	return (run_tool_exit(test, NULL) == 0);
+}
+
+int
+preboot_keyslots(const char *dev, int kind[PREBOOT_KEYSLOTS])
+{
+	const char *const dump[] = { "cryptsetup", "luksDump", dev, NULL };
+	char	 out[64], line[256], *end;
+	FILE	*f = NULL;
+	long	 n;
+	int	 fd, in = 0, at = -1, rc = -1;
+
+	memset(kind, 0, PREBOOT_KEYSLOTS * sizeof(kind[0]));
+	/* Its stdout into a memfd, read back from the start. */
+	if ((fd = memfd_create("swmdump", MFD_CLOEXEC)) == -1) {
+		warn("memfd_create");
+		return (-1);
+	}
+	(void)snprintf(out, sizeof(out), "/proc/%ld/fd/%d", (long)getpid(),
+	    fd);
+	/* Not LUKS, or not read: luksDump fails, said. */
+	if (run_tool_out("luksDump", dump, NULL, out) != 0)
+		goto out;
+	if ((f = fdopen(fd, "r")) == NULL) {
+		warn("luksDump");
+		goto out;
+	}
+	fd = -1;
+	rewind(f);
+	/* "Keyslots:", then "  <n>: luks2" and its tab-led lines. */
+	while (fgets(line, sizeof(line), f) != NULL) {
+		line[strcspn(line, "\n")] = '\0';
+		if (strcmp(line, "Keyslots:") == 0) {
+			in = 1;
+			continue;
+		}
+		if (!in)
+			continue;
+		if (line[0] == '\t') {
+			if (at >= 0 && strncmp(line, "\tPBKDF:", 7) == 0 &&
+			    strstr(line, "argon2") != NULL)
+				kind[at] = 2;
+			continue;
+		}
+		if (strncmp(line, "  ", 2) != 0)
+			break;
+		n = strtol(line + 2, &end, 10);
+		if (end == line + 2 || strcmp(end, ": luks2") != 0 || n < 0 ||
+		    n >= PREBOOT_KEYSLOTS)
+			break;
+		at = (int)n;
+		kind[at] = 1;
+	}
+	rc = 0;
+out:
+	if (f != NULL)
+		(void)fclose(f);
+	if (fd != -1)
+		(void)close(fd);
+	return (rc);
+}
+
+int
+preboot_slot_put(const char *dev, const char *slot, const struct secret *by,
+    const struct secret *key, int password)
+{
+	const char *const kill[] = { "cryptsetup", "luksKillSlot",
+	    "--batch-mode", "--key-file", by->path, dev, slot, NULL };
+	const char *const pw[] = { "cryptsetup", "luksAddKey",
+	    "--batch-mode", "--key-slot", slot, "--pbkdf", "argon2id",
+	    "--iter-time", INSTALL_ROOT_ITER_MS, "--key-file", by->path, dev,
+	    key->path, NULL };
+	const char *const rnd[] = { "cryptsetup", "luksAddKey",
+	    "--batch-mode", "--key-slot", slot, "--pbkdf", "pbkdf2",
+	    "--pbkdf-force-iterations", PROVISION_SLOT_ITERS, "--key-file",
+	    by->path, dev, key->path, NULL };
+	int	kind[PREBOOT_KEYSLOTS];
+
+	if (preboot_disk_takes(dev, slot, key))
+		return (0);
+	if (preboot_disk_takes(dev, slot, by)) {
+		warnx("%s: keyslot %s holds the adding key; nothing changed",
+		    dev, slot);
+		return (-1);
+	}
+	if (preboot_keyslots(dev, kind) != 0)
+		return (-1);
+	if (kind[atoi(slot)] != 0 && run_tool("other key out of keyslot",
+	    kill, NULL) != 0)
+		return (-1);
+	return (run_tool(password ? "password keyslot" : "key keyslot",
+	    password ? pw : rnd, NULL));
 }
 
 int
@@ -290,7 +386,7 @@ preboot_disk_key(int dirfd, const uint8_t *master, struct secret *k)
 	int	 rc = -1;
 
 	if (keys_blob_name(master, KEYS_BLOB_DISK, NULL, name) != 0 ||
-	    (b = provision_read(dirfd, name, "the disk key", 1,
+	    (b = provision_read(dirfd, name, "disk key", 1,
 	    KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD, &len)) == NULL)
 		return (-1);
 	if (keys_blob_open(master, name, b, len, &pt, &ptlen) == 0 &&
@@ -427,15 +523,15 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 	if (secret_open(&ok, (const uint8_t *)old, strlen(old)) != 0 ||
 	    secret_open(&nk, (const uint8_t *)n1, strlen(n1)) != 0)
 		goto out;
-	if (tpm == NULL && !(on = preboot_disk_takes(dev, &ok)) &&
-	    !preboot_disk_takes(dev, &nk) &&
+	if (tpm == NULL && !(on = preboot_disk_takes(dev, NULL, &ok)) &&
+	    !preboot_disk_takes(dev, NULL, &nk) &&
 	    !(bydk = preboot_disk_key(dirfd, mu, &dk) == 0 &&
-	    preboot_disk_takes(dev, &dk))) {
+	    preboot_disk_takes(dev, NULL, &dk))) {
 		warnx("preboot passwd: %s opens with neither the password now "
 		    "nor the new one; nothing changed", dev);
 		goto out;
 	}
-	if (login_passwd(user, n1) != 0) {
+	if (preboot_login_passwd("", user, n1) != 0) {
 		warnx("preboot passwd: %s's login password did not change; "
 		    "nothing changed", user);
 		goto out;
@@ -444,12 +540,8 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 		;	/* D: the root has no password keyslot */
 	else if (bydk) {
 		/* A header back from its stripped copy: the password's slot. */
-		const char *const add[] = { "cryptsetup", "luksAddKey",
-		    "--batch-mode", "--pbkdf", "argon2id", "--iter-time",
-		    INSTALL_ROOT_ITER_MS, "--key-file", dk.path, dev, nk.path,
-		    NULL };
-
-		if (run_tool("luksAddKey", add, NULL) != 0) {
+		if (preboot_slot_put(dev, INSTALL_ROOT_KEYSLOT, &dk, &nk,
+		    1) != 0) {
 			warnx("preboot passwd: the login takes the new password, "
 			    "the disk its key alone: run swmtool preboot passwd "
 			    "again, with the same new password");

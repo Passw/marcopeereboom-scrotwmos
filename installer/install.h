@@ -184,8 +184,10 @@ void	fill_version_short(const char *v, char *out, size_t cap);
 int	fill_byol_versions(const char *tree, const char *root, int force,
 	    char *now, char *was, size_t cap);
 
-/* The ACPI table a TPM 2.0 is announced in: the installer's kernel has no
- * TPM driver, so no /dev/tpm0 says it. */
+/*
+ * The ACPI table a TPM 2.0 is announced in: read whether the kernel's TPM
+ * driver bound it or not (plan -G's sysfs, a test's box with or without).
+ */
 #define INSTALL_TPM_ACPI	"/sys/firmware/acpi/tables/TPM2"
 
 struct install_answer {
@@ -452,13 +454,25 @@ struct plan {
 #define INSTALL_PART_ESP	"EFI System"
 #define INSTALL_LABEL_TWIN	"ESPTWIN"
 /*
- * byol's root passphrase keyslot, argon2id at this many ms: luksFormat's,
- * preboot passwd's when it changes or gives the slot back, and preboot tpm
- * password off's.
+ * byol's root keyslots, each role at its own number and no other, each
+ * placed there by preboot_slot_put (a wrong key there killed first):
+ *	0 INSTALL_ROOT_KEYSLOT	the password, argon2id at INSTALL_ROOT_ITER_MS
+ *				(luksFormat's, preboot passwd's, tpm password
+ *				off's); D has none: an install's D kills it at
+ *				its first seal.
+ *	1 INSTALL_DISK_KEYSLOT	the disk key, pbkdf2 at its floor (preboot
+ *				make): the loader's.
+ *	31 INSTALL_PHRASE_KEYSLOT the recovery phrase, pbkdf2 (D's).
+ * The rule a pending D's clean-up and recover keep (tpm.c, pending_slot):
+ * keyslot 0 is killed only when it is argon2 and keyslot 1 holds a key
+ * (the disk key there to open the root); an argon2 keyslot at any other
+ * number is a password the TPM does not guard, said as an error and
+ * never killed.
  */
 #define INSTALL_ROOT_ITER_MS	"5000"
-/* ... and its keyslot, luksFormat's: an install's D kills it (tpm.c). */
 #define INSTALL_ROOT_KEYSLOT	"0"
+#define INSTALL_DISK_KEYSLOT	"1"
+#define INSTALL_PHRASE_KEYSLOT	"31"
 /* The install media's one partition (make install-media). */
 #define INSTALL_LABEL_MEDIA	"SWMINSTALL"
 
@@ -509,12 +523,25 @@ int	plan_byol_update(const char *esp, const char *target,
 void	plan_byol_name(struct plan *plan, const char *now, const char *was,
 	    const char *kernels);
 /*
- * byol's root partition root opened by passphrase as mapname and mounted
- * at target: before plan_byol_update, and swmtool session's on the
- * stick.  plan is zeroed first.  0, or err(3).
+ * byol's root partition root opened by passphrase, or by the key in
+ * keyfile when not NULL (swmtool recover's disk key), as mapname and
+ * mounted at target: before plan_byol_update, and swmtool session's on
+ * the stick.  plan is zeroed first.  0, or err(3).
  */
+/*
+ * The kernel hook, this swmtool's (written into the root first, heading
+ * that step when not NULL), run at target once naming each kernel in its
+ * /boot, as a kernel's install runs it: the ESP made from the root
+ * (swmtool update's, recover's).  The ESP at target's /boot/efi: esp,
+ * its mount point, bound there first, or NULL, mounted there already.
+ * /dev and /proc bound, /sys without its mounts: the hook seals nothing.
+ * Appended to plan.
+ */
+void	plan_byol_hook(const char *esp, const char *target, char *heading,
+	    struct plan *plan);
 int	plan_byol_open(const char *root, const char *mapname,
-	    const char *target, const char *passphrase, struct plan *plan);
+	    const char *target, const char *passphrase, const char *keyfile,
+	    struct plan *plan);
 /*
  * byol's sessions of ans laid under target (the install's, swmtool
  * session's one added): each root filled by tool (swmtool fill root)
@@ -642,6 +669,9 @@ void	log_only(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
  * 0 on a clean exit(0), or -1 said ("<desc> failed").
  */
 int	run_tool(const char *desc, const char *const argv[], char *input);
+/* run_tool, its stdout into the file outpath (made, or emptied). */
+int	run_tool_out(const char *desc, const char *const argv[], char *input,
+	    const char *outpath);
 /*
  * run_tool, quiet: nothing said of its exit, its words to the log or
  * nowhere.  Its exit status, or -1 (not run, or killed).
@@ -844,8 +874,34 @@ struct keys_wrap;
  */
 int	preboot_login(const struct keys_wrap *kw, const uint8_t *tpm,
 	    const char *user, const char *pass, uint8_t *master, int idx[2]);
-/* 1 when the disk dev opens with the key in k (its memfd), else 0. */
-int	preboot_disk_takes(const char *dev, const struct secret *k);
+/*
+ * 1 when the disk dev opens with the key in k (its memfd), in keyslot
+ * slot (NULL: any), else 0.
+ */
+int	preboot_disk_takes(const char *dev, const char *slot,
+	    const struct secret *k);
+/*
+ * dev's keyslots by its luksDump, into kind: 2 a password's (argon2), 1
+ * a key's (pbkdf2: the disk key's, the phrase's), 0 none.  0, or -1 said
+ * (not LUKS, not read).
+ */
+#define PREBOOT_KEYSLOTS	32
+int	preboot_keyslots(const char *dev, int kind[PREBOOT_KEYSLOTS]);
+/*
+ * key (its memfd) as dev's keyslot slot, its role's (INSTALL_*_KEYSLOT),
+ * made by the key in by: there already, nothing; by's own keyslot,
+ * refused; another key there killed first, by by; then added, argon2id
+ * when password (INSTALL_ROOT_ITER_MS), else pbkdf2 at its floor.  0, or
+ * -1 said.
+ */
+int	preboot_slot_put(const char *dev, const char *slot,
+	    const struct secret *by, const struct secret *key, int password);
+/*
+ * user's login password nw, under root (the running box's: ""), as the
+ * installer hashes it: 0, or -1 said.
+ */
+int	preboot_login_passwd(const char *root, const char *user,
+	    const char *nw);
 /*
  * The disk key sealed on the ESP (dirfd, its blob under master) into k,
  * its memfd: what alone opens a root whose header came back from its
@@ -854,9 +910,11 @@ int	preboot_disk_takes(const char *dev, const struct secret *k);
 int	preboot_disk_key(int dirfd, const uint8_t *master, struct secret *k);
 /*
  * swmtool preboot tpm (tpm.c): what "on", "off", "password", "password
- * off" or "seal", byol's ESP at esp; or the install's, root its root:
- * "ready", or "password" with luks, its LUKS.  0, -1 said, or -2 for
- * another what, or root or luks where it takes none.
+ * off", "seal", "pending", "phrase", "totp" or "totp off", byol's ESP at
+ * esp; or the install's, root its root: "ready", or "password" with
+ * luks, its LUKS; or "seal" with root, a root under the stick (swmtool
+ * update's), its key file sealed.  0, -1 said, or -2 for another what,
+ * or root or luks where it takes none.
  */
 int	preboot_tpm(const char *what, const char *esp, const char *root,
 	    const char *luks);
@@ -871,6 +929,16 @@ int	preboot_tpm(const char *what, const char *esp, const char *root,
 int	preboot_tpm_mode(int dirfd);
 /* The KEK on the running root (TPM-and-password slots): 0, or -1 said. */
 int	preboot_tpm_kek(uint8_t *kek);	/* KEYS_KEK_LEN */
+/*
+ * swmtool recover (tpm.c): D made pending with a new password by the
+ * recovery phrase, esp the ESP's mount point, dev the root's LUKS;
+ * with_root(keyfile, fn, fnarg, arg) opens the root by the key in
+ * keyfile, runs fn(its mount point, fnarg) and closes it: fn's return,
+ * or 1 when fn succeeded and the root did not close.  0, or -1 said.
+ */
+int	preboot_tpm_recover(const char *esp, const char *dev,
+	    int (*with_root)(const char *, int (*)(const char *, void *),
+	    void *, void *), void *arg);
 
 /* A copy of s, or the installer ends. */
 static inline char *

@@ -172,7 +172,7 @@ unlock(EFI_SYSTEM_TABLE *st, const struct con_look *look, const CHAR16 *warn,
 {
 	char	pass[UNLOCK_PASS_MAX], code[CODE_MAX];
 	UINTN	deny_us = DENY_US_FIRST, tries = 0;
-	int	rc, recovery, ask_code;
+	int	rc;
 
 	if (codes != NULL)
 		codes->show(st, codes->loader);
@@ -191,16 +191,10 @@ unlock(EFI_SYSTEM_TABLE *st, const struct con_look *look, const CHAR16 *warn,
 			codes->show(st, codes->loader);
 			continue;
 		}
-		recovery = strcmp(user, KEYS_RECOVERY_USER) == 0;
 		puts16(st, u"PASSWORD: ");
-		(void)con_read_line(st, pass, sizeof(pass), recovery);
-		/*
-		 * The login code last, the phone's freshest; not for the
-		 * recovery phrase, a strong secret of its own and the way in
-		 * when the codes are not (a clock set wrong).
-		 */
-		ask_code = codes != NULL && !recovery;
-		if (ask_code) {
+		(void)con_read_line(st, pass, sizeof(pass), 0);
+		/* The login code last, the phone's freshest. */
+		if (codes != NULL) {
 			puts16(st, u"LOGIN CODE: ");
 			(void)con_read_line(st, code, sizeof(code), 1);
 		}
@@ -221,7 +215,14 @@ unlock(EFI_SYSTEM_TABLE *st, const struct con_look *look, const CHAR16 *warn,
 			    master);
 		if (rc < 0)
 			rc = keys_unwrap(kw, user, pass, master);
-		if (ask_code && !codes->ok(st, codes->login, code)) {
+		/*
+		 * The recovery slot is swmtool recover's, never the loader's:
+		 * a loader that took the phrase teaches the user to type it
+		 * to a fake one.
+		 */
+		if ((codes != NULL && !codes->ok(st, codes->login, code)) ||
+		    (rc >= 0 &&
+		    kw->slot[rc].type == KEYS_SLOT_RECOVERY_CODE)) {
 			explicit_bzero(master, KEYS_MASTER_LEN);
 			rc = -1;
 		}

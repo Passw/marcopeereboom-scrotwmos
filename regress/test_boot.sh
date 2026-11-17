@@ -49,10 +49,11 @@
 # password, run on the box, shows the recovery phrase and takes it back;
 # the next boot asks the password, the TPM opened, the session unlocked
 # and no seal; the password alone no longer opens the root, the phrase
-# does; a changed command line asks the phrase, typed by four letters in
-# capitals, and is not sealed; put back, the TPM and the password open
-# again; and tpm password off makes it B again: no
-# prompt, the password on the root.
+# does; a changed command line halts the boot, no prompt, tampering said
+# (the phrase is swmtool recover's, test_byol_recover); the line put
+# back, "recovery" and the phrase at the prompt are refused, and the TPM
+# and the password open again; and tpm password off makes it B again:
+# no prompt, the password on the root.
 #
 # usage: sh test_boot.sh
 #   env: MIRROR  the repo the install fetches from (default the
@@ -72,7 +73,7 @@ CRYPT_PASS="correct horse battery staple"
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/swtpm.sh"
 . "$ROOT/regress/repo_check.sh"
-PLAN=21
+PLAN=22
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 # byol's tree, the one list (mk/byol-tree.mk): its binaries built.
@@ -495,7 +496,7 @@ while IFS= read -r l; do
 	" "[" "1][0-9]" "[a-z]*)
 		phrase="\$phrase\$(printf '%s\n' "\$l" | awk '{
 		    for (i = 2; i <= NF; i += 2) printf " %s", \$i }')" ;;
-	*"opens the disk then.")
+	*"stick takes phrase")
 		sleep 1
 		set -- \$phrase
 		printf '%s\n' "\$*" >&3 ;;
@@ -522,7 +523,7 @@ root_takes() {
 }
 
 if [ ! -f "$TVARS" ]; then
-	skip_note "no TPM box: D's boots" 7
+	skip_note "no TPM box: D's boots" 8
 else
 	dpw dpw password
 	check_lay "$TIMG" dpw "$WORK/dpw" ||
@@ -556,29 +557,32 @@ else
 	    "$WORK/tesp/EFI/scrotwmos/cmdline" &&
 	    sudo -n umount "$WORK/tesp"
 	[ -z "${TLOOP:-}" ] || sudo -n losetup -d "$TLOOP" 2>/dev/null || true
-	SWM_TEST_PHRASE=$(printf '%s\n' "$PHRASE" | awk '{ for (i = 1;
-	    i <= NF; i++) printf "%s%s", (i > 1 ? " " : ""),
-	    toupper(substr($i, 1, 4)) }')
-	export SWM_TEST_PHRASE
-	tpm_boot drec \
-	    --expect "USERNAME: " --send recovery \
-	    --expect "PASSWORD: " --send-env SWM_TEST_PHRASE \
-	    --nogo "sealed in /boot/efi" --done "TPMCHECK end"
-	[ $TRC -eq 0 ] && grep -aq \
-	    'NOTE: recovery phrase required (user recovery)' \
-	    "$WORK/tpm-drec.log" && grep -aq "ESP cmdline not root's" \
-	    "$WORK/tpm-drec.log" && grep -aq \
-	    'TPMCHECK tpm=0 locked=0 unseal=refused swm-wl=1' \
-	    "$WORK/tpm-drec.log" &&
-	    pass "d: a changed boot asks the recovery phrase, not sealed" ||
-	    { tpm_said drec; fail "d: the recovery boot (rc=$TRC)"; }
+	tpm_boot drec --nogo "USERNAME: " \
+	    --done "boot changed since last seal: tampering suspected"
+	[ $TRC -eq 0 ] &&
+	    pass "d: a changed boot halts, no prompt, tampering said" ||
+	    { tpm_said drec; fail "d: the changed boot (rc=$TRC)"; }
 
+	# The command line put back: the seal holds again.
 	TLOOP=$(sudo -n losetup -fP --show "$TIMG") &&
 	    sudo -n mount "${TLOOP}p1" "$WORK/tesp" &&
 	    sudo -n sed -i 's/ panic=31$//' \
 	    "$WORK/tesp/EFI/scrotwmos/cmdline" &&
 	    sudo -n umount "$WORK/tesp"
 	[ -z "${TLOOP:-}" ] || sudo -n losetup -d "$TLOOP" 2>/dev/null || true
+
+	# "recovery" and the phrase at D's prompt: refused, the loader's
+	# prompt never takes the phrase.
+	SWM_TEST_PHRASE=$PHRASE
+	export SWM_TEST_PHRASE
+	tpm_boot drecno --nogo "TPM ERROR" \
+	    --expect "USERNAME: " --send recovery \
+	    --expect "PASSWORD: " --send-env SWM_TEST_PHRASE \
+	    --done "ACCESS DENIED"
+	[ $TRC -eq 0 ] &&
+	    pass "d: recovery and the phrase at the prompt: refused" ||
+	    { tpm_said drecno; fail "d: the prompt took the phrase (rc=$TRC)"; }
+
 	tpm_boot d2 --nogo "TPM ERROR" \
 	    --expect "USERNAME: " --send marco \
 	    --expect "PASSWORD: " --send-env SWM_TEST_PASS \

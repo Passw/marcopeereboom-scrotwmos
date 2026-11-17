@@ -425,6 +425,8 @@ int	cmd_firmware(int argc, char **argv);
  */
 int	cmd_add(int argc, char **argv);
 int	cmd_place(int argc, char **argv);
+/* `swmtool recover': byol's D, its TPM refusing, made pending by its phrase. */
+int	cmd_recover(int argc, char **argv);
 /* `swmtool session ...': a world's sessions changed, in rescue. */
 int	cmd_session(int argc, char **argv);
 /*

@@ -78,6 +78,7 @@ static const char copy_name_label[] = "swm-copy-name";
 static const char anchor_name_label[] = "swm-anchor-name";
 static const char fw_master_label[] = "swm-firmware-master";
 static const char phrase_label[] = "swm-phrase-key";
+static const char phrase_mark_label[] = "swm-phrase-mark";
 static const char world_home_label[] = "swm-world-home";
 static const char world_phrase_label[] = "swm-world-phrase";
 /* keys_blob_name sizes its buffer by the longest name label. */
@@ -525,6 +526,32 @@ keys_phrase_key(const uint8_t master[KEYS_MASTER_LEN],
 	/* SHA-512(master || label): one key a master, no id. */
 	(void)name_hash(master, phrase_label, NULL, dg);
 	memcpy(key, dg, KEYS_PHRASE_KEY_LEN);
+	explicit_bzero(dg, sizeof(dg));
+}
+
+void
+keys_phrase_mark(const uint8_t master[KEYS_MASTER_LEN],
+    const struct keys_wrap *kw, uint8_t mark[KEYS_PHRASE_MARK_LEN])
+{
+	uint8_t		buf[KEYS_MASTER_LEN + sizeof(phrase_mark_label) - 1 +
+			    KEYS_MAX_SLOTS * KEYS_SALT_LEN];
+	uint8_t		dg[KEYS_HASH_LEN];
+	size_t		n = 0;
+	unsigned int	i;
+
+	/* SHA-512(master || label || each D slot's salt). */
+	memcpy(buf, master, KEYS_MASTER_LEN);
+	n += KEYS_MASTER_LEN;
+	memcpy(buf + n, phrase_mark_label, sizeof(phrase_mark_label) - 1);
+	n += sizeof(phrase_mark_label) - 1;
+	for (i = 0; i < kw->nslots && i < KEYS_MAX_SLOTS; i++)
+		if (kw->slot[i].type == KEYS_SLOT_TPM_PASSWORD) {
+			memcpy(buf + n, kw->slot[i].salt, KEYS_SALT_LEN);
+			n += KEYS_SALT_LEN;
+		}
+	keys_secret_hash(dg, buf, n);
+	memcpy(mark, dg, KEYS_PHRASE_MARK_LEN);
+	explicit_bzero(buf, sizeof(buf));	/* held the master */
 	explicit_bzero(dg, sizeof(dg));
 }
 

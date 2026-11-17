@@ -105,8 +105,9 @@
  * 4 and 5 are byol's TPM-and-password mode's (D): TPM_PASSWORD wraps the
  * master under (user, password) mixed with the key the TPM gives back, so
  * neither opens it alone; RECOVERY_CODE under (KEYS_RECOVERY_USER, the
- * recovery phrase's words), for a TPM that no longer gives the key.  A
- * stub from before D reads and keeps both, and never opens them.
+ * recovery phrase's words), for a TPM that no longer gives the key,
+ * opened by swmtool recover alone: the stub's prompt refuses it.  A stub
+ * from before D reads and keeps both, and never opens them.
  */
 enum keys_slot_type {
 	KEYS_SLOT_UNUSED	= 0,
@@ -589,7 +590,7 @@ int	keys_handoff_cpio(const uint8_t master[KEYS_MASTER_LEN],
  */
 /* byol's slot for the kernels. */
 #define KEYS_RESCUE_USER	"rescue"
-#define KEYS_RECOVERY_USER	"recovery"	/* D: the phrase's login */
+#define KEYS_RECOVERY_USER	"recovery"	/* D: swmtool recover's slot */
 #define KEYS_BYOL_DIR		"EFI/scrotwmos"	/* byol's stub's, on the ESP */
 #define KEYS_ROOTKEY_FILE	"swm-root.key"
 #define KEYS_ROOTKEY_PATH	"/" KEYS_ROOTKEY_FILE
@@ -622,6 +623,17 @@ int	keys_rootkey_cpio(const uint8_t disk_key[KEYS_DISK_KEY_LEN],
  * holds, so the seal service seals nothing.
  */
 #define KEYS_BYOL_TPM_FILE	"tpm"
+/*
+ * An install's D before its first seal: the stub shows the phrase once,
+ * when the file holds keys_phrase_mark of the master and keys.wrap.
+ */
+#define KEYS_BYOL_PHRASE_FILE	"phrase"
+/*
+ * byol D's halt when the TPM gives no key, in the stub's words; recover
+ * looks for it in a root's tree's stub: a stub without it asks the
+ * phrase (from before swmtool recover).
+ */
+#define KEYS_BYOL_RECOVER_NOTE	"recover from install stick"
 #define KEYS_BYOL_TPM_PCRS	((1U << 4) | (1U << 7) | \
 				    (1U << KEYS_TPM_PCR))
 #define KEYS_BYOL_TPM_ARG	"swm.tpm=1"
@@ -1144,6 +1156,16 @@ int	keys_phrase_parse(const char *s, uint8_t key[KEYS_PHRASE_KEY_LEN],
 /* The words typed, as keys_phrase_words writes them: parse's return. */
 int	keys_phrase_canon(const char *s, char out[KEYS_PHRASE_MAX],
 	    int *bad);
+/*
+ * byol's phrase marker (KEYS_BYOL_PHRASE_FILE): the first
+ * KEYS_PHRASE_MARK_LEN bytes of SHA-512(master || label || each D slot's
+ * salt, in order).  Only the master's holder makes it, and D's slots made
+ * again (recover, totp) change it: a marker kept from before shows
+ * nothing.
+ */
+#define KEYS_PHRASE_MARK_LEN	32
+void	keys_phrase_mark(const uint8_t master[KEYS_MASTER_LEN],
+	    const struct keys_wrap *kw, uint8_t mark[KEYS_PHRASE_MARK_LEN]);
 
 /*
  * The TOTP codes (keys_totp.c), byol's D, when on: two KEYS_TOTP_LEN
@@ -1152,7 +1174,7 @@ int	keys_phrase_canon(const char *s, char out[KEYS_PHRASE_MAX],
  * The loader's: the stub shows its code before the prompt, and a fake
  * stub cannot, so no code or a wrong one says do not type the password.
  * The login's: typed after the password, so no one gets in without the
- * phone; the screen never shows it; the recovery phrase takes none.
+ * phone; the screen never shows it; swmtool recover takes none.
  * RFC 6238: HMAC-SHA-1, KEYS_TOTP_STEP seconds, 6 digits.
  * keys_totp_time: seconds since 1970 of a UTC date and time.
  * keys_totp_b32: a secret as a phone takes it, KEYS_TOTP_B32_LEN

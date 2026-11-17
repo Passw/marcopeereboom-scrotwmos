@@ -631,6 +631,10 @@ fi
 
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
+# The TPM's event log (tpm0/binary_bios_measurements): swmtool update
+# seals a byol's kernels by it.  A kernel without securityfs has none.
+[ -d /sys/kernel/security ] &&
+    mount -t securityfs securityfs /sys/kernel/security 2>/dev/null || :
 mount -t devtmpfs devtmpfs /dev 2>/dev/null
 mkdir -p /dev/pts /dev/shm
 mount -t devpts devpts /dev/pts

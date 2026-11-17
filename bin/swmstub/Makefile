@@ -213,8 +213,9 @@ $(B)/tpm2.o: $(TOP)/lib/libtpm/tpm2.c FORCE | $(B)
 $(B)/uECC.o: cmd_cc = $(CC) $(VEND_CFLAGS) $(UECC_CFLAGS) -c $< -o $@
 $(B)/uECC.o: $(UECC_SRC) FORCE | $(B)
 	$(call if_changed,cc)
-# The recovery phrase (keys.o reads the recovery login's words with it)
-# and its checksum's SHA-256; the words, the vendored list, each a C string.
+# The recovery phrase (phrase_show writes it; keys.o reads a recovery
+# slot's words with it) and its checksum's SHA-256; the words, the
+# vendored list, each a C string.
 $(B)/sha256.o: $(TOP)/lib/libdigest/sha256.c FORCE | $(B)
 	$(call if_changed,cc)
 $(B)/keys_phrase.o: cmd_cc = $(CC) $(OWN_CFLAGS) -I$(B) -c $< -o $@

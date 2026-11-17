@@ -50,11 +50,12 @@ void	unlock_halt(void) __attribute__((noreturn));
  * D).  codes, when not NULL, byolstub's TOTP codes (keys.h, "The TOTP
  * codes"), the caller's, with both secrets: show draws the loader's code
  * before READY., after a failed try, and again on an empty USERNAME,
- * which costs no try; ok checks the login code, asked after the password
- * but of KEYS_RECOVERY_USER, and a code it refuses fails the try, after
- * the unwrap.  The lockout wipes codes.  On success the slot, user and
- * master; live, when not NULL, runs first with the master and the
- * password, the one moment both are there (swmstub's screen hash).
+ * which costs no try; ok checks the login code, asked after the
+ * password, and a code it refuses fails the try, after the unwrap.  The
+ * lockout wipes codes; a recovery slot (swmtool recover's) opens
+ * nothing.  On success the slot, user and master; live, when not NULL,
+ * runs first with the master and the password, the one moment both are
+ * there (swmstub's screen hash).
  */
 struct unlock_codes {
 	uint8_t	loader[KEYS_TOTP_LEN];	/* the secret of the code shown */

@@ -11818,10 +11818,12 @@ byol_fill(struct built *b)
 		at("fb/etc/sv/swm-tpm-seal/run", p, sizeof(p));
 		got = ok ? slurp(p, &glen) : NULL;
 		ok = got != NULL && strstr((char *)got,
-		    "if [ -e /etc/swm/tpm.kek ] && ! grep -qw -e swm.tpm=1 "
-		    "-e swm.tpm=2 /proc/cmdline; then\n\t/usr/local/bin/"
-		    "swmtool preboot "
-		    "tpm seal\nfi\nexec sv down swm-tpm-seal\n") != NULL &&
+		    "if [ ! -e /etc/swm/tpm.kek ]; then\n\t:\n"
+		    "elif grep -qw swm.tpm=2 /proc/cmdline; then\n"
+		    "\t/usr/local/bin/swmtool preboot tpm pending\n"
+		    "elif ! grep -qw swm.tpm=1 /proc/cmdline; then\n"
+		    "\t/usr/local/bin/swmtool preboot tpm seal\n"
+		    "fi\nexec sv down swm-tpm-seal\n") != NULL &&
 		    stat(p, &sb) == 0 && (sb.st_mode & 0777) == 0755;
 		free(got);
 		at("fb/etc/runit/runsvdir/default/swm-tpm-seal", p, sizeof(p));
@@ -13562,10 +13564,12 @@ swmtool_cli(struct built *b)
 			    logged("uhelp", "\n  install PLAN ") &&
 			    logged("uhelp", "\n  release sign ") &&
 			    logged("uhelp", "\n  kernel-verify FLAVOR ") &&
+			    logged("uhelp", "\n  recover ") &&
 			    (dv[1] = (char *)"bogus") != NULL &&
 			    run_log("uhelp2", NULL, NULL, dv) == 2 &&
 			    logged("uhelp2", " session, place, share, world, "
-			    "esp, release, vm,\n             kernel-verify\n") &&
+			    "esp, release, vm,\n             kernel-verify, "
+			    "recover\n") &&
 			    logged("uhelp2", "swmtool help: what each command "
 			    "does\n"))
 				PASS();

@@ -984,13 +984,15 @@ main(void)
 		    "update: then lan0, the vm and ct users, vmnat0, as install's");
 		tally_check(i_hook == 6 && up.n == 12 &&
 		    cmd_has(&up.step[i_bind], "--rbind") &&
-		    cmd_has(&up.step[i_bind + 2], "--rbind") &&
+		    cmd_has(&up.step[i_bind + 1], "--rbind") &&
+		    cmd_has(&up.step[i_bind + 2], "--bind") &&
 		    i_run == (int)up.n - 2 && up.step[up.n - 1].kind ==
 		    STEP_CALL && up.step[up.n - 1].call == sessions_none &&
 		    up.step[up.n - 1].heading != NULL &&
 		    strcmp(up.step[up.n - 1].heading,
 		    "Updating session packages") == 0,
-		    "update: the hook written, the binds, its run, sessions");
+		    "update: the hook written, the binds (/sys alone), its run, "
+		    "sessions");
 		tally_check(strcmp(up.step[0].heading, "Installing scrotwmos")
 		    == 0 && strcmp(up.step[i_hook].heading,
 		    "Installing boot stub") == 0, "update: unnamed yet");
@@ -1047,7 +1049,7 @@ main(void)
 		int			 same;
 
 		tally_check(plan_byol_open("/dev/vda3", "swmsession-vda3",
-		    "/mnt", "s3kr1t", &sp) == 0 && sp.n == 3 &&
+		    "/mnt", "s3kr1t", NULL, &sp) == 0 && sp.n == 3 &&
 		    sp.step[0].secret && strcmp(sp.step[0].input, "s3kr1t") ==
 		    0 && strcmp(sp.step[0].argv[4], "/dev/vda3") == 0 &&
 		    sp.step[0].heading != NULL &&

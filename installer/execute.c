@@ -438,7 +438,8 @@ plan_execute(struct plan *p)
 }
 
 int
-run_tool(const char *desc, const char *const argv[], char *input)
+run_tool_out(const char *desc, const char *const argv[], char *input,
+    const char *outpath)
 {
 	struct step	s;
 
@@ -447,11 +448,18 @@ run_tool(const char *desc, const char *const argv[], char *input)
 	s.desc = (char *)desc;
 	s.argv = (char **)argv;
 	s.input = input;
+	s.outpath = (char *)outpath;
 	if (run_cmd(&s, tool_envp) != 0) {
 		warnx("%s failed", desc);
 		return (-1);
 	}
 	return (0);
+}
+
+int
+run_tool(const char *desc, const char *const argv[], char *input)
+{
+	return (run_tool_out(desc, argv, input, NULL));
 }
 
 int

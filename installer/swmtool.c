@@ -754,7 +754,7 @@ usage(void)
 	    "preboot,\n"
 	    "             firmware, session, place, share, world, esp, "
 	    "release, vm,\n"
-	    "             kernel-verify\n"
+	    "             kernel-verify, recover\n"
 	    "a command's usage: on its misuse, and in man swmtool\n"
 	    "swmtool help: what each command does\n");
 }
@@ -809,6 +809,8 @@ help(void)
 	    "  preboot tpm phrase        byol: the recovery phrase again\n"
 	    "  preboot tpm totp [off]    byol: a TOTP code before the "
 	    "password, or not\n"
+	    "  recover                   byol: TPM refused; recovery "
+	    "phrase, new password\n"
 	    "  session [list|dump]       sessions (a world's, byol's): list, "
 	    "add, change, remove\n"
 	    "  world                     add or remove a world\n"
@@ -947,6 +949,8 @@ main(int argc, char **argv)
 		return (cmd_add(argc - 1, argv + 1));
 	if (strcmp(argv[1], "place") == 0)
 		return (cmd_place(argc - 1, argv + 1));
+	if (strcmp(argv[1], "recover") == 0)
+		return (cmd_recover(argc - 1, argv + 1));
 	if (strcmp(argv[1], "session") == 0)
 		return (cmd_session(argc - 1, argv + 1));
 	if (strcmp(argv[1], "world") == 0)
