@@ -41,6 +41,12 @@
  */
 #define CT_ROOT		"root"
 #define CT_WRAP_MODE	0710
+/*
+ * In the wrapper, root's: the host sets the root's NICs, its own dhcpcd
+ * taken off once (a root made before) or never on (made after).  A
+ * dhcpcd link the container lays after it is the container's.
+ */
+#define CT_HOSTNICS	"hostnics"
 #define CT_RUN		"/run/ct"		/* <name>/console, pid, killed */
 #define CT_KILLED	"killed"	/* its last stop needed cgroup.kill */
 #define CT_USER		"ct"			/* the run step's, the ranges' */
@@ -333,6 +339,14 @@ int	ct_rm(const char *name, int keep);
  * takes it: start, run, restart, enable, exec, clone, rm.  0, or -1 said.
  */
 int	ct_wrap(const char *name);
+
+/*
+ * The wrapper's CT_HOSTNICS mark laid (wfd the wrapper, wrap its path,
+ * said on a failure), and asked for: root's own file there.  0 or -1;
+ * 1 or 0.
+ */
+int	ct_hostnics_mark(int wfd, const char *wrap);
+int	ct_hostnics_is(const char *name);
 
 /* name's root, CT_DIR/<name>/CT_ROOT, into b. */
 static inline void

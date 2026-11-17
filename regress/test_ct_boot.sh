@@ -205,10 +205,17 @@ n1_addr() {
 # A status file's five cap sets, each with CAP_NET_ADMIN or CAP_NET_RAW
 # (bits 12, 13): "clean" when none of them has either, else the sets.
 capsets() {
-	awk '/^Cap(Inh|Prm|Eff|Bnd|Amb):/ { n++; v = strtonum("0x" $2)
-	    if (and(v, 0x3000)) bad = bad " " $1 $2 }
-	    END { print (n == 5 && bad == "") ? "clean" : n bad }' "$1" \
-	    2>/dev/null
+	_n=0 _bad=
+	[ -r "$1" ] || { echo 0; return; }
+	while read -r _k _v; do
+		case $_k in
+		CapInh:|CapPrm:|CapEff:|CapBnd:|CapAmb:)
+			_n=$((_n + 1))
+			[ $((0x$_v & 0x3000)) = 0 ] || _bad="$_bad $_k$_v"
+			;;
+		esac
+	done < "$1"
+	[ "$_n" = 5 ] && [ -z "$_bad" ] && echo clean || echo "$_n$_bad"
 }
 
 # $2 ... true, tried each 0.2 s, $1 s at most: its last status.
@@ -718,8 +725,12 @@ if [ "${2:-}" = inner ]; then
 	res N9CLONE "$?"
 	"$SWMTOOL" ct create n4 img-2 tiny -n vmnat0 > "$W/n4create.out" 2>&1
 	res N4CREATE "$?"
-	# A root made before: dhcpcd linked on in its runsvdir.  Its start
-	# takes the link away, said, and it comes up.
+	# A new one is born with its mark.  A root made before: no mark,
+	# dhcpcd linked on in its runsvdir.  Its first start takes the link
+	# away, said, lays the mark, and it comes up; a link laid after that
+	# is the container's, kept at the next start.
+	[ -f "$CD/n4/hostnics" ] && res N4BORN "marked"
+	rm -f "$CD/n4/hostnics"
 	ln -s /etc/sv/dhcpcd "$CD/n4/root/etc/runit/runsvdir/default/dhcpcd"
 	"$SWMTOOL" ct start n4 > "$W/n4start.out" 2>&1
 	res N4START "$?"
@@ -727,8 +738,14 @@ if [ "${2:-}" = inner ]; then
 	    "$W/n4start.out" &&
 	    [ ! -e "$CD/n4/root/etc/runit/runsvdir/default/dhcpcd" ] &&
 	    [ ! -L "$CD/n4/root/etc/runit/runsvdir/default/dhcpcd" ] &&
-	    res N4OLD "off"
+	    [ -f "$CD/n4/hostnics" ] && res N4OLD "off"
 	"$SWMTOOL" ct stop n4 > /dev/null 2>&1
+	ln -s /etc/sv/dhcpcd "$CD/n4/root/etc/runit/runsvdir/default/dhcpcd"
+	"$SWMTOOL" ct start n4 > "$W/n4start2.out" 2>&1
+	[ -L "$CD/n4/root/etc/runit/runsvdir/default/dhcpcd" ] &&
+	    ! grep -q "dhcpcd off" "$W/n4start2.out" && res N4KEEP "kept"
+	"$SWMTOOL" ct stop n4 > /dev/null 2>&1
+	rm -f "$CD/n4/root/etc/runit/runsvdir/default/dhcpcd"
 	res N4MACS "$(sed -n 's/^\(mac: \|  - \)\(52:54:00:.*\)/\2/p' \
 	    "$CD/n4.yaml" | tr '\n' ' ')"
 	hupped "$W/hup2" "$SWMTOOL" ct clone n4 n2 > "$W/n2clone.out" 2>&1
@@ -805,7 +822,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=53
+PLAN=54
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 # runbox's cgroup namespace, its cgroup2 the box's alone; the host's
@@ -1236,6 +1253,12 @@ if [ "${N4START:-}" = 0 ] && [ "${N4OLD:-}" = off ]; then
 else
 	cat "$W/n4start.out"
 	fail "nics: old dhcpcd: start ${N4START:-?}, ${N4OLD:-left}"
+fi
+if [ "${N4BORN:-}" = marked ] && [ "${N4KEEP:-}" = kept ]; then
+	pass "nics: a new root born marked; a dhcpcd link laid after kept"
+else
+	cat "$W/n4start2.out"
+	fail "nics: dhcpcd once: ${N4BORN:-unmarked}, ${N4KEEP:-taken}"
 fi
 # nics: clone
 if [ "${N9CLONE:-}" = 1 ] && grep -q "on lan0" "$W/n9clone.out" &&

@@ -496,6 +496,30 @@ wrap_make(const char *path, gid_t gid)
 	return (fd);
 }
 
+int
+ct_hostnics_mark(int wfd, const char *wrap)
+{
+	int	fd;
+
+	if ((fd = openat(wfd, CT_HOSTNICS, O_WRONLY | O_CREAT | O_NOFOLLOW |
+	    O_CLOEXEC, 0600)) < 0) {
+		warn("%s/" CT_HOSTNICS, wrap);
+		return (-1);
+	}
+	(void)close(fd);
+	return (0);
+}
+
+int
+ct_hostnics_is(const char *name)
+{
+	struct stat	sb;
+	char		p[PATH_MAX];
+
+	(void)snprintf(p, sizeof(p), CT_DIR "/%s/" CT_HOSTNICS, name);
+	return (lstat(p, &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_uid == 0);
+}
+
 /*
  * create's and clone's tail: the copy's ids moved from [uf, gf) up to
  * the range at start, its root renamed to CT_DIR/<name>, its password
@@ -505,7 +529,7 @@ wrap_make(const char *path, gid_t gid)
 static int
 ct_place(const char *name, unsigned long uf, unsigned long gf,
     unsigned long start, const char *pass, const struct vm_map *m,
-    const char *head)
+    const char *head, int hostnics)
 {
 	struct shift	r = { uf, start, gf, start, CT_RANGE_IDS };
 	char		priv[PATH_MAX], wrap[PATH_MAX], pp[PATH_MAX];
@@ -525,6 +549,8 @@ ct_place(const char *name, unsigned long uf, unsigned long gf,
 		;
 	else if (renameat(pfd, "root", wfd, CT_ROOT) != 0)
 		warn("%s/" CT_ROOT, wrap);
+	else if (hostnics && ct_hostnics_mark(wfd, wrap) != 0)
+		;
 	else if (vm_pass_write(pp, pass) == 0 &&
 	    vm_yaml_write(yp, m, head) == 0) {
 		(void)close(wfd);
@@ -798,7 +824,7 @@ create_locked(const char *name, const char *image, const char *size,
 		goto out;
 	}
 	(void)close(rootfd);
-	if (ct_place(name, 0, 0, start, pass, &m, head) != 0)
+	if (ct_place(name, 0, 0, start, pass, &m, head, 1) != 0)
 		goto out;
 	printf("%s: created, %s, %s, range %lu, net %s%s%s\n", name, image,
 	    size, start, net_word(net, br, nb), nat ? ", " : "",
@@ -964,7 +990,8 @@ clone_locked(const char *src, const char *dst, const char *pass,
 		goto out;
 	}
 	(void)close(rootfd);
-	if (ct_place(dst, from, from, start, pass, &m, head) != 0)
+	if (ct_place(dst, from, from, start, pass, &m, head,
+	    ct_hostnics_is(src)) != 0)
 		goto out;
 	printf("%s: cloned, %s, range %lu%s%s\n", dst, src, start,
 	    nat ? ", " : "", nat ? ns.addr : "");

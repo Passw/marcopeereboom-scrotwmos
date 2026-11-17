@@ -204,36 +204,46 @@ ct_check(const char *name, struct ct_conf *c, uid_t *uid, gid_t *gid)
 
 /*
  * A root a create before the host set its NICs made has dhcpcd on in
- * CT_SVDIR, a link /etc/sv/dhcpcd: off at its next start, said, as no
- * container has CAP_NET_ADMIN for it now.  Anything else there is the
- * container's.  The root not running yet: its own paths, no link
- * followed.
+ * CT_SVDIR, a link /etc/sv/dhcpcd: taken off at its first start since,
+ * said, as no container has CAP_NET_ADMIN for it now, and the wrapper's
+ * CT_HOSTNICS mark laid so it is done once.  A root with the mark is
+ * left: a dhcpcd link there now is the container's own.  The root not
+ * running yet: its own paths, no link followed.
  */
 static void
 old_dhcpcd(const char *name)
 {
 	char	p[PATH_MAX], t[64];
 	ssize_t	n;
-	int	r, d;
+	int	w, r, d, gone = 1;
 
-	ct_root_path(p, sizeof(p), name);
-	if ((r = open(p, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+	if (ct_hostnics_is(name))
 		return;
-	d = openat_beneath(r, CT_SVDIR + 1, O_RDONLY | O_DIRECTORY, 0, 0);
-	(void)close(r);
-	if (d < 0)
+	(void)snprintf(p, sizeof(p), CT_DIR "/%s", name);
+	if ((w = open(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return;
-	if ((n = readlinkat(d, "dhcpcd", t, sizeof(t) - 1)) > 0) {
+	r = openat(w, CT_ROOT, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	d = r < 0 ? -1 : openat_beneath(r, CT_SVDIR + 1, O_RDONLY |
+	    O_DIRECTORY, 0, 0);
+	if (r >= 0)
+		(void)close(r);
+	if (d >= 0 && (n = readlinkat(d, "dhcpcd", t, sizeof(t) - 1)) > 0) {
 		t[n] = '\0';
 		if (strcmp(t, "/etc/sv/dhcpcd") == 0) {
 			if (unlinkat(d, "dhcpcd", 0) == 0)
 				printf("%s: its dhcpcd off: the host sets its "
 				    "NICs\n", name);
-			else
+			else {
 				warn("%s: " CT_SVDIR "/dhcpcd", name);
+				gone = 0;
+			}
 		}
 	}
-	(void)close(d);
+	if (d >= 0)
+		(void)close(d);
+	if (gone)
+		(void)ct_hostnics_mark(w, p);
+	(void)close(w);
 }
 
 static int
