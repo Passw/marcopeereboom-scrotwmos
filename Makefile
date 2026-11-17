@@ -137,7 +137,10 @@ scrotwmctl: $(SCROTWMCTL_BIN)
 # the plan off fw_cfg only on TEST media.  Set here, before the stub and
 # swmtool are given it.  make media and make install-media take no
 # default: with no RELEASE_KEY they stop, as make release does.
-ifneq ($(filter check-appliance install-proof,$(MAKECMDGOALS)),)
+CHECK_APPLIANCE_PARTS = check-appliance-media check-appliance-install \
+    check-appliance-negative
+PROOF_GOALS = check-appliance $(CHECK_APPLIANCE_PARTS) install-proof
+ifneq ($(filter $(PROOF_GOALS),$(MAKECMDGOALS)),)
 RELEASE_KEY ?= test
 endif
 # A check goal's kernel key is TEST too (one of them builds the kernels
@@ -2658,8 +2661,8 @@ install-media media-files: $(MEDIA_OUT).sha256
 # A key directory's media: its installer key, the secret half to sign
 # with, and a directory not named test.  Refused before anything builds;
 # no RELEASE_KEY at all, by the release's refusal (below).
-ifneq ($(filter media install-media media-files check-appliance \
-    install-proof,$(MAKECMDGOALS)),)
+ifneq ($(filter media install-media media-files $(PROOF_GOALS), \
+    $(MAKECMDGOALS)),)
 ifneq ($(filter-out test,$(RELEASE_KEY)),)
 ifeq ($(wildcard $(RELEASE_KEY)/installer.pub),)
 $(error install-media: RELEASE_KEY=$(RELEASE_KEY): no installer.pub)
@@ -2876,7 +2879,7 @@ media-stamps:
 SWM_KEYMAP_LAYOUT ?= us
 # Refused before anything builds, the media's release too.
 RELEASE_GOALS = $(filter release media install-media media-files \
-    check-appliance install-proof,$(MAKECMDGOALS))
+    $(PROOF_GOALS),$(MAKECMDGOALS))
 ifneq ($(RELEASE_GOALS),)
 ifeq ($(RELEASE_KEY),)
 $(error $(firstword $(RELEASE_GOALS)): no RELEASE_KEY: RELEASE_KEY=test \
@@ -3024,18 +3027,76 @@ $(REL)/repo/$(WORLD_ARCH)-repodata: mk/world-repo.mk \
 	$(call world_repo,$(@D),$(word 2,$^),$(word 3,$^),$(word 4,$^))
 release-stamps:
 
-# The media proven in qemu: its screens, an install onto a disk and every
-# world booted off it (verify-appliance-usb), and the installs that must
-# fail and write no loader, at once, and the install's own legs at once
-# on copies of its disk (scripts/appliance/check-appliance.sh), each
-# booting in one of the box's machine slots (slot.sh, PROOF_SLOTS).
-# swmtool and swm-vmm on the host: the time travel leg makes its backup
-# place there, as rescue does, and reads each hour back off it.
+# A machine slot: $(1) run holding one of the box's PROOF_SLOTS, a lock
+# file each, by default as many as its memory holds machines of 6 GiB
+# (6.5 with qemu's own) beside 2 GiB of its own.  A command waits,
+# said once, until one is free; the lock goes with the command.
+# slot.sh takes the same slots.
+ifeq ($(origin PROOF_SLOTS),undefined)
+PROOF_SLOTS := $(shell awk '/^MemTotal:/ { k = int(($$2 / 1048576 - 2) / \
+	6.5); print (k < 1 ? 1 : k) }' /proc/meminfo)
+endif
+export PROOF_SLOTS
+PROOF_SLOT_DIR = /var/tmp/swm-proof-slots
+define proof_slot
+case '$(PROOF_SLOTS)' in '' | *[!0-9]* | 0) \
+	echo "proof: PROOF_SLOTS '$(PROOF_SLOTS)': a whole number, 1 or more" >&2; \
+	exit 2 ;; \
+esac; \
+mkdir -p $(PROOF_SLOT_DIR) || exit 1; \
+chmod 1777 $(PROOF_SLOT_DIR) 2> /dev/null; \
+take() { \
+	i=1; \
+	while [ $$i -le $(PROOF_SLOTS) ]; do \
+		exec 9>> $(PROOF_SLOT_DIR)/$$i && flock -n 9 && return 0; \
+		exec 9>&-; \
+		i=$$((i + 1)); \
+	done; \
+	return 1; \
+}; \
+said=; \
+until take; do \
+	[ -n "$$said" ] || echo "proof: all $(PROOF_SLOTS) slots taken:" \
+	    "waiting ($@)" >&2; \
+	said=1; \
+	sleep 2; \
+done; \
+$(1)
+endef
+
+# The media proven in qemu, three parts: its screens, an install onto a
+# disk and every world booted off it (verify-appliance-usb), its own legs
+# at once on copies of the disk, and the installs that must fail and
+# write no loader.  Each runs to its end whatever another does (-k), at
+# once under -j, each machine in a slot.  A part is its own goal too
+# (make check-appliance-negative); its output is
+# build/check-appliance/<part>.log, said when it ends.  swmtool and
+# swm-vmm on the host: the time travel leg makes its backup place there,
+# as rescue does, and reads each hour back off it.
+CHECK_APPLIANCE_LOG = $(BUILDDIR)/check-appliance
+check-appliance-media = $(call proof_slot,timeout 1200 \
+    sh scripts/appliance/shot-install-media.sh)
+check-appliance-install = env -u DISPLAY MIRROR="$(MIRROR)" \
+    sh scripts/appliance/run-install-proof.sh
+check-appliance-negative = $(call proof_slot,MIRROR="$(MIRROR)" \
+    sh scripts/appliance/run-install-negative.sh)
 check-appliance.goal = appliance-tools netplace-vm
+check-appliance-tools.goal = $(check-appliance.goal)
 check-appliance.needs = media all vmm
-check-appliance:
+check-appliance-tools: regress-tools $(check-appliance.needs)
 	$(REGRESS)
-	MIRROR="$(MIRROR)" sh scripts/appliance/check-appliance.sh
+$(CHECK_APPLIANCE_PARTS): check-appliance-tools
+	@mkdir -p $(CHECK_APPLIANCE_LOG)
+	@l=$(CHECK_APPLIANCE_LOG)/$(@:check-appliance-%=%).log; \
+	    s=$$(date +%s); ( $($@) ) > $$l 2>&1; rc=$$?; cat $$l; \
+	    t=$$(( $$(date +%s) - s )); if [ $$rc -eq 0 ]; then echo \
+	    "check-appliance: $(@:check-appliance-%=%) PASS in $$t s"; else \
+	    echo "check-appliance: $(@:check-appliance-%=%) FAILED in $$t s" \
+	    "(see $$l)"; fi; exit $$rc
+check-appliance: check-appliance-tools
+	@echo "check-appliance: $(CHECK_APPLIANCE_PARTS:check-appliance-%=%)," \
+	    "logs in $(CHECK_APPLIANCE_LOG)"
+	@$(MAKE) -k $(CHECK_APPLIANCE_PARTS) && echo "check-appliance: ALL PASS"
 
 # The install proof alone (run-install-proof.sh), on what it runs made
 # first, as check-appliance makes it: the media, the tree, swm-vmm and
@@ -3043,7 +3104,7 @@ check-appliance:
 # qemu_console older than its source among them.  Its settings pass
 # through when set: make install-proof KEEP_DISK=1 PHASE2=0.
 PROOF_VARS = BASE DISK DISK_GB KEEP_DISK MIRROR NEWBOX PHASE2 UPDATE
-install-proof.goal = appliance-tools netplace-vm
+install-proof.goal = $(check-appliance.goal)
 install-proof.needs = media all vmm
 install-proof:
 	$(REGRESS)
@@ -3136,4 +3197,4 @@ guestrd: $(if $(GUESTRD_AGENT),,$(BUILDDIR)/agent/scrotwmd)
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files media-stamps release-files release-stamps pkg-font-stamp swm-backup
+.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files media-stamps release-files release-stamps pkg-font-stamp swm-backup
