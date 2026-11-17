@@ -45,6 +45,7 @@
 #   refused    an init of /sbin/init, a root owned by root: start refused,
 #	       nothing laid
 #   enable     enable: no down file, boot on; disable: the down file
+#   relink     enabled, its link stale, a start: no down file left
 #   kill       an init that takes no TERM: ct stop's wait runs out, the
 #	       run killed, the cgroup's kill ends pid 1; "down, killed",
 #	       pid 1 and the cgroup gone
@@ -258,9 +259,27 @@ if [ "${2:-}" = inner ]; then
 	grep -qx "t1: down" "$W/kstop.out" &&
 	    [ "$("$SWMTOOL" ct list -v | awk '$1 == "t1" { print $NF }')" = \
 	    kill ] && res KSAID "yes"
-	[ -n "$_kp1" ] && ! kill -0 "$_kp1" 2>/dev/null && res KP1 "gone"
+	# Gone, or its pid another's, out of t1's cgroup.
+	[ -n "$_kp1" ] && { ! kill -0 "$_kp1" 2>/dev/null ||
+	    ! grep -q "scrotwmos-ct/t1" "/proc/$_kp1/cgroup" 2>/dev/null; } &&
+	    res KP1 "gone"
 	[ -e "$CG/t1" ] || res KCG "gone"
 	cp "$W/t1.yaml" "$CD/t1.yaml"
+
+	# Enabled, its link made stale (seen dangling by a scan), then a
+	# start: the relink leaves no down file, it still starts at boot.
+	"$SWMTOOL" ct enable t1 > /dev/null 2>&1
+	rm /var/service/ct-t1
+	mv /etc/sv/ct-t1 "$W/sv-t1"
+	sleep 6
+	ln -s /etc/sv/ct-t1 /var/service/ct-t1
+	sleep 6
+	mv "$W/sv-t1" /etc/sv/ct-t1
+	"$SWMTOOL" ct start t1 > "$W/enstart.out" 2>&1
+	res ENSTART "$?"
+	[ -e /etc/sv/ct-t1/down ] || res ENNODOWN "yes"
+	"$SWMTOOL" ct stop t1 > /dev/null 2>&1
+	"$SWMTOOL" ct disable t1 > /dev/null 2>&1
 
 	# create, its seed, clone, rm: an image, a size, a user with a key.
 	image_make "$CD/images/img-1" || res IMG "no"
@@ -336,7 +355,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=25
+PLAN=26
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 # runbox's cgroup namespace, its cgroup2 the box's alone; the host's
@@ -503,6 +522,13 @@ if [ "${DISABLE:-}" = 0 ] && [ "${DOWN:-}" = yes ]; then
 else
 	cat "$W/disable.out"
 	fail "disable: ${DISABLE:-?}"
+fi
+# an enabled container's stale link
+if [ "${ENSTART:-}" = 0 ] && [ "${ENNODOWN:-}" = yes ]; then
+	pass "relink: an enabled container's stale link, started: no down file"
+else
+	cat "$W/enstart.out"
+	fail "relink: start ${ENSTART:-?}, down file ${ENNODOWN:-left}"
 fi
 # kill
 if [ "${KSTOP:-}" = 0 ] && [ "${KSAID:-}" = yes ] && [ "${KP1:-}" = gone ] &&

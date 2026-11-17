@@ -343,7 +343,8 @@ sv_link(const struct sv_kind *k, const char *name, int temp)
 {
 	struct stat	sb;
 	char		dir[SV_PATH], link[SV_PATH], tmp[SV_PATH + 8];
-	char		*slash;
+	char		down[PATH_MAX], *slash;
+	int		up = 0;
 
 	sv_dir(k, dir, sizeof(dir), name, temp);
 	sv_link_path(k, link, sizeof(link), name, temp);
@@ -364,7 +365,13 @@ sv_link(const struct sv_kind *k, const char *name, int temp)
 		(void)snprintf(tmp, sizeof(tmp), "%.*s/.%s.new",
 		    (int)(slash - link), link, slash + 1);
 		(void)unlink(tmp);
-		/* Down, as a new link's: the caller starts it, or enables. */
+		/*
+		 * Down while its runsv comes, as a new link's; an enabled
+		 * one's down file goes again once it is held: it still
+		 * starts at boot.
+		 */
+		sv_down_path(k, down, sizeof(down), name, temp);
+		up = access(down, F_OK) != 0;
 		if (sv_down(dir) != 0)
 			return (-1);
 		if (symlink(dir, tmp) != 0 || rename(tmp, link) != 0) {
@@ -375,6 +382,10 @@ sv_link(const struct sv_kind *k, const char *name, int temp)
 	}
 	if (sv_wait_held(link, 1, SV_WAIT_S) != 0) {
 		warnx("%s: no runsv", link);
+		return (-1);
+	}
+	if (up && unlink(down) != 0 && errno != ENOENT) {
+		warn("%s", down);
 		return (-1);
 	}
 	return (0);

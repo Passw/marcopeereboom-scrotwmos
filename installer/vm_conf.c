@@ -219,9 +219,9 @@ id_reserved(const char *v, size_t n)
 
 /*
  * A value's taker: key's value v, n bytes and NUL ended, NULL for a bare
- * flag.  NULL, or why it is not taken.
+ * flag; item 1 for a list's item, 0 for a scalar.  NULL, or why it is
+ * not taken.
  */
-/* One value of key's: v, n bytes; item, a list's item, not a scalar. */
 typedef const char	*(*conf_fn)(void *arg, const char *key, const char *v,
 			    size_t n, int item);
 
