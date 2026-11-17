@@ -52,9 +52,10 @@
  *             reads back
  *   decoy     boot 9, the decoy world, the place in: no backup VM, and
  *             the place's bytes the same after as before
- *   f11 off   after the read back, boot 10: F11 (MOD+F11), o, y:
- *             points off, set in F11; boot 11: still off, read from the
- *             record, no point taken; F11's d, y: every point goes
+ *   f11 off   after the read back, boot 10: F11 (MOD+F11), o, the
+ *             screen's password: points off, set in F11; boot 11: still
+ *             off, read from the record, no point taken; F11's d, the
+ *             password: every point goes
  *   f11 on    boot 11 again: F11's o, y: on; boot 12: on from the
  *             record, a point taken, and its copy whole, the anchor gone
  *             with the points
@@ -2590,7 +2591,8 @@ main(int argc, char *argv[])
 	boot(10, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--until", "session vm3: launched", "--until",
 	    "monitor: place: copied", "--key", "meta_l f11",
-	    "--key", "o", "--key", "y",
+	    "--key", "o", "--wait", "2",
+	    "--type-env", "SWM_TEST_PASS",
 	    "--until", "monitor: points: off, set in F11", "--key", "esc",
 	    "--powerdown", NULL }, (const char *[]){
 	    "panel 11: open", "panel 11: asking",
@@ -2599,7 +2601,8 @@ main(int argc, char *argv[])
 	boot(11, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--until", "session vm3: launched", "--wait", "10", "--key",
 	    "meta_l f11", "--key", "d",
-	    "--key", "y", "--until", "deleted in F11: every point goes",
+	    "--wait", "2", "--type-env", "SWM_TEST_PASS",
+	    "--until", "deleted in F11: every point goes",
 	    "--until", "monitor: points: points thinned", "--key", "o",
 	    "--key", "y",
 	    "--until", "monitor: points: on, set in F11", "--key", "esc",
