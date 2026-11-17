@@ -35,14 +35,20 @@
  * find the rules there.  A heal that fails ends the run as a lay's does,
  * VMNAT_RETRY_S on.  It watches /etc/resolv.conf too (inotify), and
  * on a change sends the guests' DNS to the new resolver, its old flows
- * flushed (resolv_read).
+ * flushed (resolv_read).  Its HUP -- runit's 'h', swmtool vm port's and
+ * ct port's, a guest's removal's -- lays the guests' port forwards again
+ * from their YAMLs (fwd_read), as its first lay laid them, and flushes
+ * the flows of those it changed (fwd_ct).
  * No DHCP: swmtool vm create picks each guest's address and seeds it,
  * the gateway its resolver.  qemu-bridge-helper puts a VM's tap in
  * it (/etc/qemu/bridge.conf allows it, swmtool fill byol-vmnat).
  */
 
+#include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+
+#include <netinet/in.h>
 
 #include <linux/netlink.h>
 #include <linux/netfilter/nfnetlink.h>
@@ -51,6 +57,7 @@
 #include <err.h>
 #include <errno.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -80,6 +87,15 @@ static uint32_t			resolv_dns;	/* in force; 0: none */
 static uint32_t			resolv_refused;	/* none: first refused */
 static char			resolv_why[96];	/* none: else why */
 static long long		resolv_due;	/* a read due, ms; 0: none */
+
+/*
+ * The guests' forwards in force (vm_fwds), the lay's and the heal's; the
+ * ones a read changed, added or removed, their flows to flush.
+ */
+static struct net_nat_fwd	fwd[VM_FWD_MAX];
+static size_t			nfwd;
+static struct net_nat_fwd	chg[2 * VM_FWD_MAX];
+static size_t			nchg;
 
 static long long
 now_ms(void)
@@ -173,6 +189,82 @@ resolv_read(void)
 	return (0);
 }
 
+/* f in g (n of them), every word the same. */
+static int
+fwd_in(const struct net_nat_fwd *f, const struct net_nat_fwd *g, size_t n)
+{
+	size_t	i;
+
+	for (i = 0; i < n; i++)
+		if (g[i].proto == f->proto && g[i].host == f->host &&
+		    g[i].guest == f->guest && g[i].addr == f->addr)
+			return (1);
+	return (0);
+}
+
+/*
+ * The guests' forwards read from every VM's and container's YAML into
+ * fwd, said; the ones not in force before, and those no more, into chg.
+ * A YAML not read or not parsed is skipped and said, its guest's
+ * forwards none; none read at all, none laid: a removed forward is
+ * never kept.  One on a port the host listens on now (vm_fwd_listened)
+ * is skipped and said: its packets are the host's.
+ */
+static void
+fwd_read(void)
+{
+	struct net_nat_fwd	n[VM_FWD_MAX];
+	struct vm_text		t;
+	size_t			i, k, nn = 0;
+
+	if (vm_text_read(&t, 1) != 0)
+		warnx("%s: forwards not read; none laid", VMNAT_BR);
+	else {
+		k = vm_fwds(&t, n, VM_FWD_MAX);
+		vm_text_free(&t);
+		for (i = 0; i < k; i++)
+			if (vm_fwd_listened(n[i].proto, n[i].host) == 0)
+				n[nn++] = n[i];
+			else
+				warnx("%s %u: the host's own socket; its "
+				    "forward skipped", n[i].proto ==
+				    IPPROTO_TCP ? "tcp" : "udp", n[i].host);
+	}
+	nchg = 0;
+	for (i = 0; i < nfwd; i++)
+		if (!fwd_in(&fwd[i], n, nn))
+			chg[nchg++] = fwd[i];
+	for (i = 0; i < nn; i++)
+		if (!fwd_in(&n[i], fwd, nfwd))
+			chg[nchg++] = n[i];
+	memcpy(fwd, n, nn * sizeof(*n));
+	nfwd = nn;
+	printf("%s: %zu forward%s\n", VMNAT_BR, nfwd, nfwd == 1 ? "" : "s");
+	(void)fflush(stdout);
+}
+
+/*
+ * The flows the changed forwards took (chg), flushed once they are laid,
+ * their count said: one a removed forward sent to its guest goes, and
+ * one to the host's own port a new forward now takes.  0, or -1 said.
+ */
+static int
+fwd_ct(void)
+{
+	int	n;
+
+	if ((n = net_nat_ct_flush_fwd(chg, nchg)) < 0) {
+		warn("%s: the forwards' flows not flushed", VMNAT_BR);
+		return (-1);
+	}
+	if (n > 0) {
+		printf("%s: %d flow%s of the forwards flushed\n", VMNAT_BR, n,
+		    n == 1 ? "" : "s");
+		(void)fflush(stdout);
+	}
+	return (0);
+}
+
 /* The bridge, its address, forwarding and the rules (above).  0, -1 said. */
 static int
 vmnat_lay(void)
@@ -205,7 +297,7 @@ vmnat_lay(void)
 	else if (net_ip_forward(1) != 0)
 		warn("IPv4 forwarding not on");
 	else if (net_nat_bridge(VMNAT_BR, VMNAT_NET, VMNAT_MASK, VMNAT_GW,
-	    resolv_dns) != 0)
+	    resolv_dns, fwd, nfwd) != 0)
 		warn("%s: NAT rules not laid", VMNAT_BR);
 	else
 		rc = 0;
@@ -279,14 +371,14 @@ vmnat_heal(void)
 	static unsigned long	laid;
 	int			r;
 
-	if ((r = net_nat_bridge_laid(resolv_dns)) < 0) {
+	if ((r = net_nat_bridge_laid(resolv_dns, nfwd)) < 0) {
 		warn("%s: rules not read", VMNAT_BR);
 		return (-1);
 	}
 	if (r == 1)
 		return (0);
 	if (net_nat_bridge(VMNAT_BR, VMNAT_NET, VMNAT_MASK, VMNAT_GW,
-	    resolv_dns) != 0) {
+	    resolv_dns, fwd, nfwd) != 0) {
 		warn("%s: NAT rules not laid again", VMNAT_BR);
 		return (-1);
 	}
@@ -329,12 +421,33 @@ nft_events(int fd)
 	return (del);
 }
 
+/*
+ * The HUP, as a signalfd's read, its fd in hup: the forwards read and
+ * laid again.  0, or -1 said (not laid: the run ends, runit's again).
+ */
+static int
+fwd_hup(int hup)
+{
+	struct signalfd_siginfo	si;
+
+	while (read(hup, &si, sizeof(si)) == (ssize_t)sizeof(si))
+		;
+	fwd_read();
+	if (net_nat_bridge_fwd(VMNAT_BR, VMNAT_NET, VMNAT_MASK, fwd,
+	    nfwd) != 0) {
+		warn("%s: forwards not laid", VMNAT_BR);
+		return (-1);
+	}
+	return (fwd_ct());
+}
+
 int
 cmd_vmnat(int argc, char **argv)
 {
-	struct pollfd	pfd[2];
+	struct pollfd	pfd[3];
+	sigset_t	set;
 	long long	now;
-	int		fd;
+	int		fd, hup;
 
 	(void)argv;
 	if (argc != 1) {
@@ -346,7 +459,15 @@ cmd_vmnat(int argc, char **argv)
 		warn("/etc/resolv.conf not watched; the guests' resolver read "
 		    "once");
 	resolv_dns = resolv_pick();
-	if ((fd = nft_watch()) < 0 || vmnat_lay() != 0 || vmnat_ct() != 0) {
+	/* HUP held from here: one sent during the lay is read after it. */
+	(void)sigemptyset(&set);
+	(void)sigaddset(&set, SIGHUP);
+	if (sigprocmask(SIG_BLOCK, &set, NULL) != 0 ||
+	    (hup = signalfd(-1, &set, SFD_NONBLOCK | SFD_CLOEXEC)) == -1)
+		err(1, "SIGHUP");
+	fwd_read();
+	if ((fd = nft_watch()) < 0 || vmnat_lay() != 0 || vmnat_ct() != 0 ||
+	    fwd_ct() != 0) {
 		(void)sleep(VMNAT_RETRY_S);
 		return (1);
 	}
@@ -358,11 +479,13 @@ cmd_vmnat(int argc, char **argv)
 	pfd[0].events = POLLIN;
 	pfd[1].fd = resolv.fd;		/* -1: poll ignores it */
 	pfd[1].events = POLLIN;
+	pfd[2].fd = hup;
+	pfd[2].events = POLLIN;
 	for (;;) {
-		pfd[0].revents = pfd[1].revents = 0;
+		pfd[0].revents = pfd[1].revents = pfd[2].revents = 0;
 		/* No timer but a read due: a wait on events alone. */
 		now = now_ms();
-		if (poll(pfd, 2, resolv_due == 0 ? -1 : resolv_due <= now ?
+		if (poll(pfd, 3, resolv_due == 0 ? -1 : resolv_due <= now ?
 		    0 : (int)(resolv_due - now)) == -1) {
 			if (errno == EINTR)
 				continue;
@@ -371,7 +494,8 @@ cmd_vmnat(int argc, char **argv)
 		if (pfd[1].revents != 0 && net_dns_hostw_event(&resolv))
 			resolv_due = now_ms() + NET_DNS_HOSTW_SETTLE_MS;
 		/* Not written or not healed: the run ends, runit's again. */
-		if ((resolv_due != 0 && now_ms() >= resolv_due &&
+		if ((pfd[2].revents != 0 && fwd_hup(hup) != 0) ||
+		    (resolv_due != 0 && now_ms() >= resolv_due &&
 		    resolv_read() != 0) ||
 		    (pfd[0].revents != 0 && nft_events(fd) &&
 		    vmnat_heal() != 0)) {

@@ -59,12 +59,16 @@
 #define NAT_CHAIN_BRPOST "bridge-post"	/* net_nat_bridge */
 #define NAT_CHAIN_BRFWD	"bridge-fwd"
 #define NAT_BRPOST_RULES 1		/* its masquerade */
-#define NAT_BRFWD_RULES	3		/* its three drops */
+#define NAT_BRFWD_RULES	4		/* three drops, a forward's accept */
 #define NAT_BRFWD6_RULES 2		/* the ip6 table's: in, out */
 #define NAT_CHAIN_BRDNS	"bridge-dns"	/* net_nat_bridge_dns */
 #define NAT_BRDNS_RULES	2		/* DNATs, UDP, TCP; or none */
 #define NAT_CHAIN_BRIN	"bridge-in"
 #define NAT_BRIN_RULES	2		/* its drops of 53, UDP, TCP */
+#define NAT_CHAIN_BRFIN	"bridge-fwdin"	/* net_nat_bridge_fwd: prerouting */
+#define NAT_CHAIN_BRFOUT "bridge-fwdout" /* output: the host's own */
+#define NAT_LOOP_NET	0x7F000000U	/* 127.0.0.0/8, host order */
+#define NAT_LOOP_MASK	0xFF000000U
 #define NAT_SET_CAP	"cap"		/* a client source's flows */
 #define NAT_SET_CAP_ID	1		/* its id in a batch */
 #define NAT_SET_RATE	"rate"		/* a client source's new flows */
@@ -332,26 +336,46 @@ expr_drop(struct nlbuf *b)
 	expr_verdict(b, NF_DROP, NULL);
 }
 
+/* immediate: reg = len bytes of data, as the packet holds them. */
+static void
+expr_imm(struct nlbuf *b, uint32_t reg, const void *data, uint16_t len)
+{
+	size_t	e = expr_begin(b, "immediate");
+	size_t	d = nl_nest(b, NFTA_EXPR_DATA);
+	size_t	v;
+
+	nl_attr_be32(b, NFTA_IMMEDIATE_DREG, reg);
+	v = nl_nest(b, NFTA_IMMEDIATE_DATA);
+	nl_attr(b, NFTA_DATA_VALUE, data, len);
+	nl_nest_end(b, v);
+	nl_nest_end(b, d);
+	nl_nest_end(b, e);
+}
+
 /* immediate: reg1 = the address a (host order), as the packet holds it. */
 static void
 expr_addr(struct nlbuf *b, uint32_t a)
 {
 	uint32_t	a_be = htonl(a);
-	size_t		e = expr_begin(b, "immediate");
-	size_t		data = nl_nest(b, NFTA_EXPR_DATA);
-	size_t		v;
 
-	nl_attr_be32(b, NFTA_IMMEDIATE_DREG, NFT_REG_1);
-	v = nl_nest(b, NFTA_IMMEDIATE_DATA);
-	nl_attr(b, NFTA_DATA_VALUE, &a_be, sizeof(a_be));
-	nl_nest_end(b, v);
-	nl_nest_end(b, data);
-	nl_nest_end(b, e);
+	expr_imm(b, NFT_REG_1, &a_be, sizeof(a_be));
 }
 
-/* nat: destination NAT to the address in reg1, the port kept. */
+/* immediate: reg2 = the port p (host order), as the packet holds it. */
 static void
-expr_dnat(struct nlbuf *b)
+expr_port(struct nlbuf *b, uint16_t p)
+{
+	uint16_t	p_be = htons(p);
+
+	expr_imm(b, NFT_REG_2, &p_be, sizeof(p_be));
+}
+
+/*
+ * nat: destination NAT to the address in reg1; with port, to the port in
+ * reg2 (expr_port), else the port kept.
+ */
+static void
+expr_dnat(struct nlbuf *b, int port)
 {
 	size_t	e = expr_begin(b, "nat");
 	size_t	data = nl_nest(b, NFTA_EXPR_DATA);
@@ -359,6 +383,8 @@ expr_dnat(struct nlbuf *b)
 	nl_attr_be32(b, NFTA_NAT_TYPE, NFT_NAT_DNAT);
 	nl_attr_be32(b, NFTA_NAT_FAMILY, NFPROTO_IPV4);
 	nl_attr_be32(b, NFTA_NAT_REG_ADDR_MIN, NFT_REG_1);
+	if (port)
+		nl_attr_be32(b, NFTA_NAT_REG_PROTO_MIN, NFT_REG_2);
 	nl_nest_end(b, data);
 	nl_nest_end(b, e);
 }
@@ -684,7 +710,7 @@ dns_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
 	match_dport(b, proto, DNS_PORT);
 	if (dns != 0) {
 		expr_addr(b, dns);
-		expr_dnat(b);
+		expr_dnat(b, 0);
 	} else
 		expr_drop(b);
 	rule_end(b, exprs);
@@ -750,20 +776,22 @@ ntp_drop_rule(struct nlbuf *b, uint16_t req, uint32_t seq)
 }
 
 /*
- * fib: the device a route back to the packet's source leaves by, looked
- * up as if from the device it came in on, into reg1 -- 0 when none does.
- * With the source compared, a packet whose source is not on the device
- * it came in on has none.
+ * fib: the routing table's result for the packet (NFT_FIB_RESULT_*), as
+ * flags (NFTA_FIB_F_*) look it up, into reg1.  NFT_FIB_RESULT_OIF with
+ * SADDR and IIF: the device a route back to the packet's source leaves
+ * by, looked up as if from the device it came in on -- 0 when none does,
+ * as for a source not on the device it came in on.  _ADDRTYPE with
+ * DADDR: the destination's kind, RTN_LOCAL for this host's own.
  */
 static void
-expr_fib_oif(struct nlbuf *b)
+expr_fib(struct nlbuf *b, uint32_t result, uint32_t flags)
 {
 	size_t	e = expr_begin(b, "fib");
 	size_t	data = nl_nest(b, NFTA_EXPR_DATA);
 
 	nl_attr_be32(b, NFTA_FIB_DREG, NFT_REG_1);
-	nl_attr_be32(b, NFTA_FIB_RESULT, NFT_FIB_RESULT_OIF);
-	nl_attr_be32(b, NFTA_FIB_FLAGS, NFTA_FIB_F_SADDR | NFTA_FIB_F_IIF);
+	nl_attr_be32(b, NFTA_FIB_RESULT, result);
+	nl_attr_be32(b, NFTA_FIB_FLAGS, flags);
 	nl_nest_end(b, data);
 	nl_nest_end(b, e);
 }
@@ -784,7 +812,7 @@ source_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *ports,
 	if (op == NFT_CMP_NEQ)
 		match_addr(b, 12, NET_TAP_BASE, NET_TAP_BLOCK_MASK,
 		    NFT_CMP_EQ);				/* ip saddr */
-	expr_fib_oif(b);
+	expr_fib(b, NFT_FIB_RESULT_OIF, NFTA_FIB_F_SADDR | NFTA_FIB_F_IIF);
 	expr_cmp(b, NFT_CMP_EQ, &none, sizeof(none));
 	expr_drop(b);
 	rule_end(b, exprs);
@@ -1452,16 +1480,98 @@ bridge_dns(struct nlbuf *b, uint16_t req, uint32_t *seq, const char *br,
 	return (2 + NAT_BRDNS_RULES);
 }
 
+/*
+ * A forward's DNAT, into chain: a packet to this host's own address
+ * (fib daddr type local) on f's protocol and host port, to f's guest
+ * address and port.  At prerouting, from any device but br (its whole
+ * name) -- a guest reaches the guest itself -- and but a session's port
+ * (NET_TAP_PREFIX, NET_VETH_PREFIX): a session reaches none of the
+ * host's own, and a forward is one; and from a source off br's subnet
+ * net/mask (host order): one of it from outside is spoofed, and the
+ * guest's reply would go to the guest it names.  br NULL, at output:
+ * the host's own connection, but to a loopback address, which a DNAT out
+ * of the box would not route back.
+ */
+static void
+fwd_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
+    const char *br, uint32_t net, uint32_t mask, const struct net_nat_fwd *f)
+{
+	uint32_t	local = RTN_LOCAL;
+	size_t		exprs = rule_begin(b, req, seq, chain);
+
+	if (br != NULL) {
+		match_if(b, NFT_META_IIFNAME, NET_TAP_PREFIX,
+		    (uint16_t)strlen(NET_TAP_PREFIX), NFT_CMP_NEQ);
+		match_if(b, NFT_META_IIFNAME, NET_VETH_PREFIX,
+		    (uint16_t)strlen(NET_VETH_PREFIX), NFT_CMP_NEQ);
+		match_if(b, NFT_META_IIFNAME, br, (uint16_t)(strlen(br) + 1),
+		    NFT_CMP_NEQ);
+		match_addr(b, 12, net, mask, NFT_CMP_NEQ);	/* ip saddr */
+	} else
+		match_addr(b, 16, NAT_LOOP_NET, NAT_LOOP_MASK,
+		    NFT_CMP_NEQ);				/* ip daddr */
+	expr_fib(b, NFT_FIB_RESULT_ADDRTYPE, NFTA_FIB_F_DADDR);
+	expr_cmp(b, NFT_CMP_EQ, &local, sizeof(local));
+	match_dport(b, f->proto, f->host);
+	expr_addr(b, f->addr);
+	expr_port(b, f->guest);
+	expr_dnat(b, 1);
+	rule_end(b, exprs);
+}
+
+/*
+ * The forwards' rules into b, their two chains made and flushed:
+ * bridge-fwdin (nat at prerouting) and bridge-fwdout (nat at output),
+ * one DNAT each per forward of f (n of them), br's subnet net/mask.
+ * Their acks.
+ */
+static int
+bridge_fwds(struct nlbuf *b, uint16_t req, uint32_t *seq, const char *br,
+    uint32_t net, uint32_t mask, const struct net_nat_fwd *f, size_t n)
+{
+	size_t	i;
+
+	nat_chain(b, req, (*seq)++, NAT_CHAIN_BRFIN, NAT_TYPE_NAT,
+	    NF_INET_PRE_ROUTING, DSTNAT_PRIO);
+	nat_flush(b, req, (*seq)++, NAT_CHAIN_BRFIN);
+	for (i = 0; i < n; i++)
+		fwd_rule(b, req, (*seq)++, NAT_CHAIN_BRFIN, br, net, mask,
+		    &f[i]);
+	nat_chain(b, req, (*seq)++, NAT_CHAIN_BRFOUT, NAT_TYPE_NAT,
+	    NF_INET_LOCAL_OUT, DSTNAT_PRIO);
+	nat_flush(b, req, (*seq)++, NAT_CHAIN_BRFOUT);
+	for (i = 0; i < n; i++)
+		fwd_rule(b, req, (*seq)++, NAT_CHAIN_BRFOUT, NULL, 0, 0,
+		    &f[i]);
+	return (4 + 2 * (int)n);
+}
+
+/*
+ * bridge-fwd's accept, before its drop of what is no reply into br (its
+ * whole name): a flow a DNAT sent there -- a forward's (bridge-fwdin).
+ */
+static void
+bridge_dnat_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *br)
+{
+	size_t	exprs = rule_begin(b, req, seq, NAT_CHAIN_BRFWD);
+
+	match_if(b, NFT_META_OIFNAME, br, (uint16_t)(strlen(br) + 1),
+	    NFT_CMP_EQ);
+	match_ct(b, NFT_CT_STATUS, IPS_DST_NAT);
+	expr_verdict(b, NF_ACCEPT, NULL);
+	rule_end(b, exprs);
+}
+
 int
 net_nat_bridge(const char *br, uint32_t net, uint32_t mask, uint32_t gw,
-    uint32_t dns)
+    uint32_t dns, const struct net_nat_fwd *f, size_t nf)
 {
 	struct nlbuf	b;
 	struct dns_from	gwf = { br, (uint16_t)(strlen(br) + 1), 0, 0, gw,
 	    0xFFFFFFFFU };
 	uint32_t	seq = 1;
 	uint16_t	req = NLM_F_REQUEST | NLM_F_ACK;
-	int		ip6, want;
+	int		ip6, want = 0;
 
 	if ((ip6 = net_ip6()) == -1)
 		return (-1);
@@ -1479,10 +1589,11 @@ net_nat_bridge(const char *br, uint32_t net, uint32_t mask, uint32_t gw,
 	 * Forward: from the bridge, an invalid or untracked packet, which
 	 * the masquerade would pass on as it is, and a source outside the
 	 * subnet dropped; into it from any other device, what is no reply
-	 * dropped.  Guest to guest is the bridge's own (bridge-fwd sees it,
-	 * in and out the bridge, only with br_netfilter); guest out to
-	 * anywhere passes, but into a client of net_nat_ensure's ports,
-	 * whose forward chain drops a flow a non-port opens.
+	 * dropped, but a forward's (bridge-fwdin's DNAT).  Guest to guest is
+	 * the bridge's own (bridge-fwd sees it, in and out the bridge, only
+	 * with br_netfilter); guest out to anywhere passes, but into a
+	 * client of net_nat_ensure's ports, whose forward chain drops a flow
+	 * a non-port opens.
 	 */
 	nat_chain(&b, req, seq++, NAT_CHAIN_BRFWD, NAT_TYPE_FILTER,
 	    NF_INET_FORWARD, FILTER_PRIO);
@@ -1490,14 +1601,16 @@ net_nat_bridge(const char *br, uint32_t net, uint32_t mask, uint32_t gw,
 	ct_rule(&b, req, seq++, NAT_CHAIN_BRFWD, br, (uint16_t)(strlen(br) + 1),
 	    NFT_CMP_EQ, NF_CT_STATE_INVALID_BIT | NF_CT_STATE_UNTRACKED_BIT);
 	bridge_src_rule(&b, req, seq++, br, net, mask);
+	bridge_dnat_rule(&b, req, seq++, br);
 	in_rule(&b, req, seq++, NAT_CHAIN_BRFWD, br,
 	    (uint16_t)(strlen(br) + 1));
+	want += bridge_fwds(&b, req, &seq, br, net, mask, f, nf);
 
 	/*
 	 * DNS to the gateway: sent on to the resolver (bridge-dns); what is
 	 * not -- no resolver -- dropped at input, never the host's own.
 	 */
-	want = bridge_dns(&b, req, &seq, br, net, mask, gw, dns);
+	want += bridge_dns(&b, req, &seq, br, net, mask, gw, dns);
 	nat_chain(&b, req, seq++, NAT_CHAIN_BRIN, NAT_TYPE_FILTER,
 	    NF_INET_LOCAL_IN, FILTER_PRIO);
 	nat_flush(&b, req, seq++, NAT_CHAIN_BRIN);
@@ -1517,9 +1630,9 @@ net_nat_bridge(const char *br, uint32_t net, uint32_t mask, uint32_t gw,
 	}
 
 	/*
-	 * The table, three chains, three flushes and their rules; bridge-dns
-	 * and its; with IPv6, the ip6 table, its chain, its flush and its
-	 * rules.
+	 * The table, three chains, three flushes and their rules; the
+	 * forwards' chains and bridge-dns and theirs; with IPv6, the ip6
+	 * table, its chain, its flush and its rules.
 	 */
 	return (nat_commit(&b, seq, 7 + NAT_BRPOST_RULES + NAT_BRFWD_RULES +
 	    NAT_BRIN_RULES + want + (ip6 ? 3 + NAT_BRFWD6_RULES : 0)));
@@ -1537,6 +1650,21 @@ net_nat_bridge_dns(const char *br, uint32_t net, uint32_t mask, uint32_t gw,
 	nat_begin(&b, seq++);
 	nat_table(&b, req, seq++);
 	want = bridge_dns(&b, req, &seq, br, net, mask, gw, dns);
+	return (nat_commit(&b, seq, 1 + want));
+}
+
+int
+net_nat_bridge_fwd(const char *br, uint32_t net, uint32_t mask,
+    const struct net_nat_fwd *f, size_t n)
+{
+	struct nlbuf	b;
+	uint32_t	seq = 1;
+	uint16_t	req = NLM_F_REQUEST | NLM_F_ACK;
+	int		want;
+
+	nat_begin(&b, seq++);
+	nat_table(&b, req, seq++);
+	want = bridge_fwds(&b, req, &seq, br, net, mask, f, n);
 	return (nat_commit(&b, seq, 1 + want));
 }
 
@@ -1571,11 +1699,13 @@ nat_rules(uint8_t family, const char *chain)
 }
 
 int
-net_nat_bridge_laid(uint32_t dns)
+net_nat_bridge_laid(uint32_t dns, size_t nf)
 {
-	int	ip6, post, fwd, in, bdns, fwd6 = 0;
+	int	ip6, post, fwd, in, bdns, fin, fout, fwd6 = 0;
 
 	if ((ip6 = net_ip6()) == -1 ||
+	    (fin = nat_rules(NFPROTO_IPV4, NAT_CHAIN_BRFIN)) == -1 ||
+	    (fout = nat_rules(NFPROTO_IPV4, NAT_CHAIN_BRFOUT)) == -1 ||
 	    (post = nat_rules(NFPROTO_IPV4, NAT_CHAIN_BRPOST)) == -1 ||
 	    (fwd = nat_rules(NFPROTO_IPV4, NAT_CHAIN_BRFWD)) == -1 ||
 	    (in = nat_rules(NFPROTO_IPV4, NAT_CHAIN_BRIN)) == -1 ||
@@ -1584,6 +1714,7 @@ net_nat_bridge_laid(uint32_t dns)
 		return (-1);
 	return (post == NAT_BRPOST_RULES && fwd == NAT_BRFWD_RULES &&
 	    in == NAT_BRIN_RULES && bdns == (dns != 0 ? NAT_BRDNS_RULES : 0) &&
+	    (size_t)fin == nf && (size_t)fout == nf &&
 	    (!ip6 || fwd6 == NAT_BRFWD6_RULES));
 }
 
@@ -1731,13 +1862,21 @@ ct_attr(const void *p, size_t n, uint16_t t, size_t *len)
 }
 
 /*
- * Which entries a flush deletes, the delete socket, the count: with gw 0,
- * those a source off net/mask opened into it (net_nat_ct_flush_in); else
- * those from net/mask to gw's 53 (net_nat_ct_flush_dns).  Host order.
+ * Which entries a flush deletes, the delete socket, the count: with f,
+ * those to one of this host's own addresses (local, nlocal of them) on
+ * one of f's host ports, nf of them (net_nat_ct_flush_fwd); else, with
+ * gw 0, those a source off net/mask opened into it (net_nat_ct_flush_in);
+ * else those from net/mask to gw's 53 (net_nat_ct_flush_dns).  Host
+ * order.
  */
+#define CT_LOCAL_MAX	64		/* the host's own addresses read */
 struct ct_in {
-	uint32_t	net, mask, gw;
-	int		fd, gone;
+	uint32_t			 net, mask, gw;
+	const struct net_nat_fwd	*f;
+	size_t				 nf;
+	uint32_t			 local[CT_LOCAL_MAX];
+	size_t				 nlocal;
+	int				 fd, gone;
 };
 
 /* Whether the entry of original tuple orig (on bytes), src to dst, is c's. */
@@ -1745,10 +1884,27 @@ static int
 ct_in_match(const struct ct_in *c, const uint8_t *orig, size_t on,
     uint32_t src, uint32_t dst)
 {
-	const uint8_t	*pr, *p;
-	size_t		 pn, n;
+	const uint8_t	*pr, *p, *pn8;
+	size_t		 pn, n, i;
 	uint16_t	 port;
 
+	if (c->f != NULL) {
+		for (i = 0; i < c->nlocal && c->local[i] != dst; i++)
+			;
+		if (i == c->nlocal ||
+		    (pr = ct_attr(orig, on, CTA_TUPLE_PROTO, &pn)) == NULL ||
+		    (pn8 = ct_attr(pr, pn, CTA_PROTO_NUM, &n)) == NULL ||
+		    n != 1 ||
+		    (p = ct_attr(pr, pn, CTA_PROTO_DST_PORT, &n)) == NULL ||
+		    n != 2)
+			return (0);
+		memcpy(&port, p, sizeof(port));
+		for (i = 0; i < c->nf; i++)
+			if (c->f[i].proto == *pn8 &&
+			    c->f[i].host == ntohs(port))
+				return (1);
+		return (0);
+	}
 	if (c->gw == 0)
 		return ((dst & c->mask) == c->net && (src & c->mask) != c->net);
 	if ((src & c->mask) != c->net || dst != c->gw ||
@@ -1809,9 +1965,9 @@ ct_in_del(const struct nlmsghdr *h, void *arg)
 	return (0);
 }
 
-/* The entries struct ct_in selects for net/mask and gw, deleted. */
+/* The entries struct ct_in c selects (its net, mask, gw, f), deleted. */
 static int
-ct_flush_sel(uint32_t net, uint32_t mask, uint32_t gw)
+ct_flush_sel(struct ct_in *sel)
 {
 	static uint8_t		 r[4096];
 	struct ct_in		 c;
@@ -1822,10 +1978,9 @@ ct_flush_sel(uint32_t net, uint32_t mask, uint32_t gw)
 	ssize_t			 n;
 	int			 len, rv;
 
-	memset(&c, 0, sizeof(c));
-	c.net = net & mask;
-	c.mask = mask;
-	c.gw = gw;
+	c = *sel;
+	c.net &= c.mask;
+	c.gone = 0;
 	if ((c.fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
 	    NETLINK_NETFILTER)) == -1)
 		return (-1);
@@ -1861,13 +2016,46 @@ ct_flush_sel(uint32_t net, uint32_t mask, uint32_t gw)
 int
 net_nat_ct_flush_in(uint32_t net, uint32_t mask)
 {
-	return (ct_flush_sel(net, mask, 0));
+	struct ct_in	c;
+
+	memset(&c, 0, sizeof(c));
+	c.net = net;
+	c.mask = mask;
+	return (ct_flush_sel(&c));
 }
 
 int
 net_nat_ct_flush_dns(uint32_t net, uint32_t mask, uint32_t gw)
 {
-	return (ct_flush_sel(net, mask, gw));
+	struct ct_in	c;
+
+	memset(&c, 0, sizeof(c));
+	c.net = net;
+	c.mask = mask;
+	c.gw = gw;
+	return (ct_flush_sel(&c));
+}
+
+int
+net_nat_ct_flush_fwd(const struct net_nat_fwd *f, size_t n)
+{
+	struct ifaddrs	*ifa, *i;
+	struct ct_in	 c;
+
+	if (n == 0)
+		return (0);
+	memset(&c, 0, sizeof(c));
+	c.f = f;
+	c.nf = n;
+	if (getifaddrs(&ifa) != 0)
+		return (-1);
+	for (i = ifa; i != NULL && c.nlocal < CT_LOCAL_MAX; i = i->ifa_next)
+		if (i->ifa_addr != NULL && i->ifa_addr->sa_family == AF_INET)
+			c.local[c.nlocal++] = ntohl(((const struct
+			    sockaddr_in *)(const void *)i->ifa_addr)->
+			    sin_addr.s_addr);
+	freeifaddrs(ifa);
+	return (ct_flush_sel(&c));
 }
 
 uint32_t

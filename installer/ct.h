@@ -47,6 +47,7 @@
 #define CT_SVDIR	"/etc/runit/runsvdir/default"	/* its services */
 #define CT_ARGS_MAX	32	/* init's words */
 #define CT_BINDS_MAX	32
+#define CT_FWD_MAX	16			/* a container's forwards */
 #define CT_CPUS_MAX	1024
 #define CT_PIDS_MAX	4194304		/* the kernel's pid_max limit */
 #define CT_IMAGES	CT_DIR "/images"	/* <image>/, root's alone */
@@ -64,6 +65,7 @@
 #define CT_STR1(n)	#n
 #define CT_ARGS_MAX_S	CT_STR(CT_ARGS_MAX)
 #define CT_BINDS_MAX_S	CT_STR(CT_BINDS_MAX)
+#define CT_FWD_MAX_S	CT_STR(CT_FWD_MAX)
 #define CT_CPUS_MAX_S	CT_STR(CT_CPUS_MAX)
 #define CT_PIDS_MAX_S	CT_STR(CT_PIDS_MAX)
 
@@ -132,6 +134,8 @@ struct ct_conf {
 	uint32_t	 nat;			/* VMNAT_BR's, host order; 0 */
 	struct ct_bind	 bind[CT_BINDS_MAX];
 	size_t		 nbind;
+	char		*fwd[CT_FWD_MAX];	/* VM_FWD_KEY's, vm_fwd.c */
+	size_t		 nfwd;
 };
 
 /*

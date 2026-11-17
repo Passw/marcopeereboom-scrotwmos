@@ -511,12 +511,62 @@ t_killed(void)
 	    "&& : > /run/ct/c1/killed && %s vm list -v && %s ct list -v' "
 	    "2>&1", SWMTOOL, SWMTOOL);
 	rc = run(cmd, out, sizeof(out));
-	tally_check(rc == 0 && strstr(out, " stop image\n") != NULL &&
+	tally_check(rc == 0 &&
+	    strstr(out, " stop forward         image\n") != NULL &&
 	    has_row(out, "v1", 8, "kill") && has_row(out, "v2", 8, "-") &&
-	    strstr(out, " net    range  stop\n") != NULL &&
+	    strstr(out, " net    range  stop forward\n") != NULL &&
 	    has_row(out, "c1", 7, "kill") && has_row(out, "c2", 7, "-"),
 	    "killed: list -v says kill for the marked, - else (%d)\n%s", rc,
 	    out);
+}
+
+/*
+ * port, in a user, mount and net namespace of its own (a tmpfs on
+ * /var/lib, no listener): ct port adds a forward to a container with a
+ * vmnat0 address, its YAML's list, list -v saying it; the same again, a
+ * guest with no address, a host port a VM forwards, not a forward,
+ * refused; rm takes it, again refused.  vmnat not running, said.
+ */
+static void
+t_port(void)
+{
+	char	cmd[2048], out[4096];
+	int	rc;
+
+	(void)snprintf(cmd, sizeof(cmd), "unshare --map-root-user --mount "
+	    "--net sh -c 'mount -t tmpfs t /var/lib && mount -t tmpfs t /run "
+	    "&& mkdir -p /var/lib/scrotwmos/vm /var/lib/scrotwmos/ct && "
+	    "cd /var/lib/scrotwmos && printf \"net: vmnat0\\nmac: "
+	    "52:54:00:0a:0b:0c\\nvmnat0: 10.83.87.9\\n\" > ct/c1.yaml && "
+	    "echo \"net: none\" > ct/c2.yaml && printf \"vmnat0: "
+	    "10.83.87.10\\nforward:\\n  - tcp:18081:81\\n\" > vm/v1.yaml; "
+	    "t=%s; $t ct port c1 add tcp:18080:80; echo R1=$?; "
+	    "grep -c \"^  - tcp:18080:80$\" ct/c1.yaml; "
+	    "$t ct port c1 add tcp:18080:80; echo R2=$?; "
+	    "$t ct port c2 add tcp:18082:80; echo R3=$?; "
+	    "$t ct port c1 add tcp:18081:80; echo R4=$?; "
+	    "$t ct port c1 add tcp:1:2:3; echo R5=$?; "
+	    "$t ct list -v | grep \"^c1 \" | grep -o \"[^ ]*$\" | "
+	    "sed s/^/L=/; "
+	    "$t ct port c1 rm tcp:18080:80; echo R6=$?; "
+	    "$t ct port c1 rm tcp:18080:80; echo R7=$?; "
+	    "grep -c forward ct/c1.yaml' 2>&1", SWMTOOL);
+	rc = run(cmd, out, sizeof(out));
+	tally_check(rc == 1 && strstr(out, "R1=0\n1\n") != NULL &&
+	    strstr(out, "vmnat not running") != NULL &&
+	    strstr(out, "L=tcp:18080:80\n") != NULL,
+	    "port: a forward added, its YAML's list, list -v; vmnat said "
+	    "(%d)\n%s", rc, out);
+	tally_check(strstr(out, "has tcp:18080:80 already\nR2=1") != NULL &&
+	    strstr(out, "no vmnat0 address: a forward needs one\nR3=1") !=
+	    NULL && strstr(out, "forwarded already\nR4=1") != NULL &&
+	    strstr(out, "R5=2") != NULL,
+	    "port: the same again, no address, a VM's host port, not a "
+	    "forward: refused\n%s", out);
+	tally_check(strstr(out, "forward tcp:18080:80 removed") != NULL &&
+	    strstr(out, "R6=0") != NULL &&
+	    strstr(out, "no forward tcp:18080:80\nR7=1\n0") != NULL,
+	    "port: rm takes it, the key gone; again refused\n%s", out);
 }
 
 static void
@@ -774,7 +824,7 @@ main(int argc, char **argv)
 
 	if (argc == 3 && strcmp(argv[1], "shift") == 0)
 		return (shift_inner(argv[2]));
-	tally_plan(93);
+	tally_plan(96);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
@@ -787,6 +837,7 @@ main(int argc, char **argv)
 	t_pid1();
 	t_killed();
 	t_args();
+	t_port();
 	t_subid();
 	t_shift(argv[0]);
 	t_create_args();

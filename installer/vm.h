@@ -117,13 +117,15 @@ int	vm_argv_make(const char *qemu, const char *name, int temp,
 
 /*
  * A YAML's options as a map (vm_conf.c), in order, each key once: its
- * values, NULL a bare flag.  vm_image.c's create merges fragments into
- * one and writes it out.
+ * values, NULL a bare flag; list, its values a list's items, written as
+ * one even when one is left (a list's item is one word, a scalar words).
+ * vm_image.c's create merges fragments into one and writes it out.
  */
 struct vm_opt {
 	char	 *key;
 	char	**v;
 	size_t	  n;
+	int	  list;
 };
 struct vm_map {
 	struct vm_opt	*o;
@@ -380,6 +382,11 @@ struct vm_text {
 	size_t		 nm;
 };
 int	vm_text_load(struct vm_text *t);
+/*
+ * vm_text_load's, with skip: a YAML not read or not parsed left out and
+ * said (vmnat's forwards: one guest's broken YAML keeps no other's).
+ */
+int	vm_text_read(struct vm_text *t, int skip);
 void	vm_text_free(struct vm_text *t);
 /*
  * name's MAC into mac: its sha256's first bytes, or its tries' ("#1",
@@ -412,8 +419,54 @@ int	vm_nat_seed(const struct vm_map *m, struct vm_nat_seed *s,
  * order) on VMNAT_BR: a/VMNAT_BITS, VMNAT_GW its gateway and resolver.
  */
 void	vm_nat_seed_set(struct vm_nat_seed *s, const char *mac, uint32_t a);
+/*
+ * A guest's port forwards (vm_nic.c, vm_fwd.c), a VM's and a
+ * container's: its YAML's VM_FWD_KEY, a list of proto:host:guest (tcp or
+ * udp, ports 1 to 65535), to its VMNAT_BR address; vmnat lays them.
+ * VM_FWD_MAX, the box's, every guest's.
+ */
+#define VM_FWD_KEY	"forward"
+#define VM_FWD_MAX	64
+#define VMNAT_SERVICE	"/var/service/vmnat"	/* told by its 'h' */
+struct net_nat_fwd;
+struct sv_kind;
+/* s as a forward into f (its address 0).  0, or -1. */
+int	vm_fwd_parse(const char *s, struct net_nat_fwd *f);
+/* a and b on one port of the host's: one protocol, one port.  1, or 0. */
+int	vm_fwd_same(const struct net_nat_fwd *a, const struct net_nat_fwd *b);
+/* v's n forwards as list -v says them, into b: a,b,... or "-". */
+void	vm_fwd_join(char *const *v, size_t n, char *b, size_t len);
+/*
+ * Every guest's forwards in t, at most max, into f: one of a guest with
+ * no VMNAT_BR address, not a forward, or on a host port one before took,
+ * skipped and said.  How many.
+ */
+size_t	vm_fwds(const struct vm_text *t, struct net_nat_fwd *f, size_t max);
+/*
+ * The host's own socket on proto's port p (/proc/net's tables): a TCP
+ * one listening, a UDP one bound, IPv4 or IPv6.  1, 0, or -1 said.
+ */
+int	vm_fwd_listened(uint8_t proto, uint16_t p);
+/* vmnat told to lay the forwards again: its service's 'h', or said. */
+void	vm_fwd_tell(void);
+/* k's name with a forward in its YAML: 1, or 0. */
+int	vm_fwd_had(const struct sv_kind *k, const char *name);
+/*
+ * swmtool vm port and ct port: k's name's forward s added (add) or
+ * removed, its YAML written again, vmnat told.  Refused: no VMNAT_BR
+ * address, a host port another forward has or the host listens on.  0,
+ * 1 said, or 2 (not a forward).
+ */
+int	vm_port(const struct sv_kind *k, const char *name, int add,
+	    const char *s);
+
 /* s, n bytes, an address on VMNAT_BR a guest may have, into *a: 1, or 0. */
 int	vm_nat_addr_of(const char *s, size_t n, uint32_t *a);
+/*
+ * m's VMNAT_BR key, one address of the subnet a guest may have, into *a:
+ * 1; 0, no key; -1, a key not one such address.
+ */
+int	vm_nat_addr_get(const struct vm_map *m, uint32_t *a);
 /*
  * m's address on VMNAT_BR, a.b.c.d, as vm_nat_seed reads it, into s (n
  * bytes); with mac, only when its NIC there has that MAC.  1; 0, none:

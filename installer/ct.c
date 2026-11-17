@@ -91,6 +91,7 @@ ct_usage(void)
 	    "       swmtool ct clone <src> <dst>\n"
 	    "       swmtool ct rm <name> [-k]\n"
 	    "       swmtool ct pass <name>\n"
+	    "       swmtool ct port <name> add | rm <proto:host:guest>\n"
 	    "       swmtool ct image list | rm <image> | build void "
 	    "[--repo URL]\n");
 }
@@ -354,9 +355,10 @@ ct_restart(const char *name)
 	return (ct_start(name, temp));
 }
 
-/* -v's words: the YAML's net, the root's range ("-" each unread). */
+/* -v's words: the YAML's net and forwards, the root's range ("?" unread). */
 static void
-ct_more(const char *name, char *net, size_t nn, char *range, size_t rn)
+ct_more(const char *name, char *net, size_t nn, char *range, size_t rn,
+    char *fwd, size_t fn)
 {
 	struct ct_conf	c;
 	struct stat	sb;
@@ -364,10 +366,12 @@ ct_more(const char *name, char *net, size_t nn, char *range, size_t rn)
 
 	(void)strlcpy(net, "?", nn);
 	(void)strlcpy(range, "?", rn);
+	(void)strlcpy(fwd, "?", fn);
 	if (ct_conf_of(name, &c, 0) == 0) {
 		(void)strlcpy(net, c.net == CT_NET_HOST ? "host" :
 		    c.net == CT_NET_NONE ? "none" : c.nnic == 2 ? "both" :
 		    c.nic[0].br, nn);
+		vm_fwd_join(c.fwd, c.nfwd, fwd, fn);
 		ct_conf_free(&c);
 	}
 	(void)snprintf(p, sizeof(p), CT_DIR "/%s", name);
@@ -381,6 +385,7 @@ ct_list(int verbose)
 	struct vm_name	*names;
 	enum vm_state	 st;
 	char		 up[32], pid[16], net[8], range[16], kp[SV_PATH];
+	char		 fwd[128];
 	pid_t		 p;
 	time_t		 since;
 	int		 n, i;
@@ -389,7 +394,7 @@ ct_list(int verbose)
 		return (1);
 	printf("%-*s %-5s %-8s %-7s %-4s%s\n", VM_NAME_MAX / 2, "name",
 	    "state", "pid", "uptime", "boot",
-	    verbose ? " net    range  stop" : "");
+	    verbose ? " net    range  stop forward" : "");
 	for (i = 0; i < n; i++) {
 		if ((st = sv_state(&ct_kind, names[i].s, &p, &since)) ==
 		    VM_UP || st == VM_TEMP) {
@@ -405,9 +410,10 @@ ct_list(int verbose)
 		    sv_boot(&ct_kind, names[i].s));
 		if (verbose) {
 			ct_more(names[i].s, net, sizeof(net), range,
-			    sizeof(range));
+			    sizeof(range), fwd, sizeof(fwd));
 			ct_killed_path(names[i].s, kp, sizeof(kp));
-			printf(" %-6s %-6s %s", net, range, sv_killed(kp));
+			printf(" %-6s %-6s %-4s %s", net, range, sv_killed(kp),
+			    fwd);
 		}
 		printf("\n");
 	}
@@ -689,6 +695,15 @@ cmd_ct(int argc, char **argv)
 			return (2);
 		}
 		return (vm_root("ct") != 0 ? 1 : ct_clone(argv[0], argv[1]));
+	}
+	if (strcmp(cmd, "port") == 0 && argc == 3 && (strcmp(argv[1],
+	    "add") == 0 || strcmp(argv[1], "rm") == 0)) {
+		if (!vm_name_ok(argv[0])) {
+			warnx("%s: not a container's name", argv[0]);
+			return (2);
+		}
+		return (vm_root("ct") != 0 ? 1 : vm_port(&ct_kind, argv[0],
+		    strcmp(argv[1], "add") == 0, argv[2]));
 	}
 	if (strcmp(cmd, "rm") == 0)
 		keep = vm_keep_arg(&argc, &argv);

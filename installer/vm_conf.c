@@ -41,6 +41,7 @@
  */
 
 #include "installer/ct.h"
+#include "lib/libsession/net_nat.h"
 
 #include <yaml.h>
 
@@ -60,10 +61,21 @@ static const char *const	vm_reserved[] = {
 /*
  * The tool's own keys, none of qemu's: update, the seed's (vm_image.c);
  * console, its console's kind (vm_argv_make); VMNAT_BR, the VM's address
- * on that bridge (vm_nic.c), the seed's.
+ * on that bridge (vm_nic.c), the seed's; VM_FWD_KEY, its port forwards
+ * (vm_fwd.c), vmnat's.
  */
 static const char *const	vm_tool_keys[] = { "update", "console",
-    VMNAT_BR, NULL };
+    VMNAT_BR, VM_FWD_KEY, NULL };
+
+/* A forward's value, a VM's or a container's: NULL, or why not one. */
+static const char *
+fwd_take(const char *v)
+{
+	struct net_nat_fwd	f;
+
+	return (v == NULL || vm_fwd_parse(v, &f) != 0 ?
+	    "proto:host:guest, tcp or udp, ports 1 to 65535" : NULL);
+}
 
 /*
  * create's keys, a size's disk and a fragment's vars and seed: it takes
@@ -276,6 +288,8 @@ argv_take(void *arg, const char *key, const char *v, size_t n, int item)
 		t->serial = strcmp(v, "serial") == 0;
 		return (NULL);
 	}
+	if (strcmp(key, VM_FWD_KEY) == 0)
+		return (fwd_take(v));
 	for (i = 0; vm_tool_keys[i] != NULL; i++)
 		if (strcmp(key, vm_tool_keys[i]) == 0)
 			return (NULL);
@@ -516,6 +530,7 @@ map_clear(struct vm_map *m, const char *key)
 		for (j = 0; j < o->n; j++)
 			free(o->v[j]);
 		o->n = 0;
+		o->list = 0;
 		return (o);
 	}
 	if ((o = reallocarray(m->o, m->n + 1, sizeof(*o))) == NULL)
@@ -584,7 +599,6 @@ map_take(void *arg, const char *key, const char *v, size_t n, int item)
 	struct map_take	*t = arg;
 	struct vm_opt	*o;
 
-	(void)item;
 	if (strcmp(key, t->key) != 0) {
 		if (map_clear(t->m, key) == NULL)
 			return ("no memory");
@@ -592,6 +606,7 @@ map_take(void *arg, const char *key, const char *v, size_t n, int item)
 	}
 	if ((o = vm_map_get(t->m, key)) == NULL || opt_add(o, v, n) != 0)
 		return ("no memory");
+	o->list = item;
 	return (NULL);
 }
 
@@ -662,7 +677,7 @@ vm_map_yaml(const struct vm_map *m, const char *head)
 	for (i = 0; i < m->n; i++) {
 		(void)fprintf(f, "%s:", m->o[i].key);
 		for (j = 0; j < m->o[i].n; j++) {
-			if (m->o[i].n > 1)
+			if (m->o[i].n > 1 || m->o[i].list)
 				(void)fputs("\n  -", f);
 			if (m->o[i].v[j] != NULL) {
 				(void)fputc(' ', f);
@@ -812,7 +827,8 @@ vm_mac(const struct vm_argv *a, uint8_t mac[VM_MAC_LEN])
  * NICs, their macs); no qemu option.
  */
 static const char *const	ct_keys[] = {
-	"init", "memory", "cpus", "pids", "net", "mac", VMNAT_BR, "bind", NULL
+	"init", "memory", "cpus", "pids", "net", "mac", VMNAT_BR, "bind",
+	VM_FWD_KEY, NULL
 };
 
 /* No key is ct's own past its keys: none reserved but by name. */
@@ -991,6 +1007,7 @@ ct_take(void *arg, const char *key, const char *v, size_t n, int item)
 {
 	struct ct_take	*t = arg;
 	struct ct_conf	*c = t->c;
+	const char	*why;
 	long long	 x;
 	uint8_t		*m;
 	size_t		 i;
@@ -1007,6 +1024,14 @@ ct_take(void *arg, const char *key, const char *v, size_t n, int item)
 		return (ct_words(c, v, item));
 	if (strcmp(key, "bind") == 0)
 		return (ct_bind_take(c, v));
+	if (strcmp(key, VM_FWD_KEY) == 0) {
+		if ((why = fwd_take(v)) != NULL)
+			return (why);
+		if (c->nfwd == CT_FWD_MAX)
+			return ("over " CT_FWD_MAX_S " forwards");
+		return ((c->fwd[c->nfwd++] = strdup(v)) == NULL ?
+		    "no memory" : NULL);
+	}
 	if (strcmp(key, "memory") == 0)
 		return (c->memory != -1 ? "one value" : ct_size(v, &c->memory) !=
 		    0 ? "a size: digits, then K, M, G or T" : NULL);
@@ -1072,6 +1097,8 @@ ct_conf_free(struct ct_conf *c)
 
 	for (i = 0; c->init[i] != NULL; i++)
 		free(c->init[i]);
+	for (i = 0; i < c->nfwd; i++)
+		free(c->fwd[i]);
 	for (i = 0; i < c->nbind; i++) {
 		free(c->bind[i].host);
 		free(c->bind[i].path);

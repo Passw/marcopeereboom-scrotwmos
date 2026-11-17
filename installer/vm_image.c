@@ -329,9 +329,12 @@ vm_text_free(struct vm_text *t)
 	memset(t, 0, sizeof(*t));
 }
 
-/* kind's YAMLs, in t: each one's text and map.  0, or -1 said. */
+/*
+ * kind's YAMLs, in t: each one's text and map.  With skip, one not read
+ * or not parsed is left out and said.  0, or -1 said.
+ */
 static int
-text_kind(struct vm_text *t, const struct sv_kind *kind)
+text_kind(struct vm_text *t, const struct sv_kind *kind, int skip)
 {
 	struct vm_name	*names;
 	struct vm_map	*m;
@@ -356,27 +359,40 @@ text_kind(struct vm_text *t, const struct sv_kind *kind)
 			memset(m, 0, sizeof(*m));
 			if (vm_map_merge(m, p, b, n, why, sizeof(why)) != 0) {
 				warnx("%s", why);
+				vm_map_free(m);
+				t->nm--;
 				rc = -1;
 			} else
 				rc = text_add(t, b, n);
 			free(b);
-		} else if (rc == 1)
+		}
+		if (rc == 1)
 			rc = 0;
+		else if (rc == -1 && skip) {
+			warnx("%s: skipped", p);
+			rc = 0;
+		}
 	}
 	free(names);
 	return (rc);
 }
 
 int
-vm_text_load(struct vm_text *t)
+vm_text_read(struct vm_text *t, int skip)
 {
 	memset(t, 0, sizeof(*t));
-	if (text_add(t, "", 0) != 0 || text_kind(t, &vm_kind) != 0 ||
-	    text_kind(t, &ct_kind) != 0) {
+	if (text_add(t, "", 0) != 0 || text_kind(t, &vm_kind, skip) != 0 ||
+	    text_kind(t, &ct_kind, skip) != 0) {
 		vm_text_free(t);
 		return (-1);
 	}
 	return (0);
+}
+
+int
+vm_text_load(struct vm_text *t)
+{
+	return (vm_text_read(t, 0));
 }
 
 int
@@ -1051,6 +1067,8 @@ create_locked(const char *name, const char *image, const char *size,
 	if (merge_file(&m, frag) < 0 ||
 	    vm_size_merge(&m, size, VM_RECIPES_ETC, VM_RECIPES) != 0)
 		goto out;
+	/* A fragment's forwards are no new VM's: vm port gives its own. */
+	vm_map_del(&m, VM_FWD_KEY);
 	o = vm_map_get(&m, "disk");
 	if (disk == NULL && (o == NULL || o->n != 1 || o->v[0] == NULL ||
 	    !disk_ok(o->v[0]))) {
@@ -1309,6 +1327,8 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
 	if (merge_file(&m, yaml) != 0 || update_of(&m, &boot) != 0 ||
 	    vm_text_load(&t) != 0)
 		goto out;
+	/* src's forwards are src's: a host port forwards to one guest. */
+	vm_map_del(&m, VM_FWD_KEY);
 	for (i = 0; i < m.n; i++)
 		for (j = 0; j < m.o[i].n; j++) {
 			if (m.o[i].v[j] == NULL)
@@ -1429,12 +1449,16 @@ rm_locked(const char *name, int keep)
 int
 vm_rm(const char *name, int keep)
 {
-	int	lk, rc;
+	int	lk, rc, had;
 
 	if ((lk = vm_lock()) < 0)
 		return (1);
+	had = vm_fwd_had(&vm_kind, name);
 	rc = rm_locked(name, keep);
 	(void)close(lk);
+	/* Its forwards' rules go with it. */
+	if (rc == 0 && had)
+		vm_fwd_tell();
 	return (rc);
 }
 

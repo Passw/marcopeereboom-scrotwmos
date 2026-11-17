@@ -21,11 +21,17 @@
  * read (a quoted value too), past the highest, then the lowest free,
  * none when .2 to .191 are taken (the rest podman's); the seed's words
  * for the NIC on vmnat0, its resolver the gateway, and the refusals; the
- * VMNAT_BR key the tool's, no word of qemu's.
+ * VMNAT_BR key the tool's, no word of qemu's.  The port forwards (fwds):
+ * their words and refusals, list -v's join, every guest's in a pool of
+ * YAMLs (one with no address and a host port again skipped), a YAML's
+ * list kept a list, the key the tool's and refused when not a forward.
  */
 
 #include "installer/vm.h"
+#include "lib/libsession/net_nat.h"
 #include "tally.h"
+
+#include <netinet/in.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,6 +77,87 @@ yaml_of(const struct vm_map *m)
 	return (vm_map_yaml(m, NULL));
 }
 
+/* The forwards' words, join, every guest's, a list kept, the key. */
+static void
+fwds(void)
+{
+	static const char *const	bad[] = { "tcp:0:80", "tcp:65536:80",
+	    "sctp:1:1", "tcp:8080", "tcp:8080:80:1", "tcp:08080:80",
+	    "tcp:8080:80 ", "TCP:1:2", "tcp::80", "", NULL };
+	static const char *const	ys[] = {
+	    "vmnat0: 10.83.87.5\nforward:\n  - tcp:8080:80\n  - udp:53:53\n",
+	    "vmnat0: 10.83.87.6\nforward:\n  - tcp:8080:81\n  - tcp:22:22\n",
+	    "m: 1G\nforward:\n  - tcp:9:9\n" };
+	static char			t1[] = "tcp:1:2", t2[] = "udp:3:4";
+	static char *const		two[] = { t1, t2 };
+	struct net_nat_fwd		f, g[8];
+	struct vm_text			t;
+	struct vm_argv			a = { NULL, 0, 0 };
+	struct vm_map			m = { NULL, 0 };
+	const char			*y;
+	char				b[64], why[128], *out;
+	size_t				i, n;
+	int				ok = 1, snap = 0, rc;
+
+	tally_check(vm_fwd_parse("tcp:8080:80", &f) == 0 &&
+	    f.proto == IPPROTO_TCP && f.host == 8080 && f.guest == 80 &&
+	    vm_fwd_parse("udp:65535:1", &f) == 0 && f.proto == IPPROTO_UDP &&
+	    f.host == 65535 && f.guest == 1,
+	    "fwd: tcp:8080:80 and udp:65535:1 taken");
+	for (i = 0; bad[i] != NULL; i++)
+		ok &= vm_fwd_parse(bad[i], &f) == -1;
+	tally_check(ok, "fwd: a port 0, past 65535, a leading 0, another "
+	    "protocol, a word short or over, a blank: refused");
+	vm_fwd_join(NULL, 0, b, sizeof(b));
+	tally_check(strcmp(b, "-") == 0, "fwd: none joined, -");
+	vm_fwd_join(two, 2, b, sizeof(b));
+	tally_check(strcmp(b, "tcp:1:2,udp:3:4") == 0, "fwd: two joined, %s",
+	    b);
+
+	/* A pool: .5's two; .6's 8080 again skipped, its 22 kept; none's. */
+	memset(&t, 0, sizeof(t));
+	t.m = calloc(3, sizeof(*t.m));
+	for (i = 0; t.m != NULL && i < 3; i++)
+		if (vm_map_merge(&t.m[i], "f.yaml", ys[i], strlen(ys[i]), why,
+		    sizeof(why)) == 0)
+			t.nm++;
+	n = t.nm == 3 ? vm_fwds(&t, g, 8) : 0;
+	tally_check(n == 3 && g[0].host == 8080 && g[0].guest == 80 &&
+	    g[0].addr == NAT(5) && g[1].proto == IPPROTO_UDP &&
+	    g[2].host == 22 && g[2].addr == NAT(6) && vm_fwd_same(&g[0],
+	    &g[0]) && !vm_fwd_same(&g[0], &g[1]),
+	    "fwds: every guest's, a host port again and one of no address "
+	    "skipped (%zu)", n);
+	n = t.nm == 3 ? vm_fwds(&t, g, 1) : 0;
+	tally_check(n == 1, "fwds: max of them, the rest said");
+	for (i = 0; i < t.nm; i++)
+		vm_map_free(&t.m[i]);
+	free(t.m);
+
+	/* A one-item list written as a list; a scalar as a scalar. */
+	y = "forward:\n  - tcp:1:2\ninit: a b\n";
+	rc = vm_map_merge(&m, "f.yaml", y, strlen(y), why, sizeof(why));
+	out = rc == 0 ? vm_map_yaml(&m, NULL) : NULL;
+	tally_check(out != NULL && strcmp(out, "forward:\n  - tcp:1:2\n"
+	    "init: \"a b\"\n") == 0, "map: a list of one kept a list: %s",
+	    out != NULL ? out : why);
+	free(out);
+	vm_map_free(&m);
+
+	/* The key the tool's, no qemu word; not a forward refused. */
+	y = "forward:\n  - tcp:8080:80\nm: 1G\n";
+	rc = vm_conf_parse("f.yaml", y, strlen(y), &a, &snap, why,
+	    sizeof(why));
+	tally_check(rc == 0 && a.n == 2 && strcmp(a.v[0], "-m") == 0,
+	    "fwd: the tool's key, no qemu word");
+	vm_argv_free(&a);
+	y = "forward: tcp:0:80\nm: 1G\n";
+	tally_check(vm_conf_parse("f.yaml", y, strlen(y), &a, &snap, why,
+	    sizeof(why)) != 0 && strstr(why, "proto:host:guest") != NULL,
+	    "fwd: not a forward refused: %s", why);
+	vm_argv_free(&a);
+}
+
 int
 main(void)
 {
@@ -87,7 +174,7 @@ main(void)
 	size_t			i;
 	int			rc, snap = 0;
 
-	tally_plan(22);
+	tally_plan(31);
 
 	/* -n's words. */
 	tally_check(vm_nics_parse("lan0") == VM_NIC_LAN0 &&
@@ -200,5 +287,6 @@ main(void)
 	    "vmnat0: the tool's key, no qemu word");
 	vm_argv_free(&a);
 
+	fwds();
 	return (tally_done());
 }

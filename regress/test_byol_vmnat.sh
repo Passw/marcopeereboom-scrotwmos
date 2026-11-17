@@ -59,6 +59,21 @@
 #	      said, one line (none before), that ping's flow flushed and
 #	      its next request dropped, the guest out, the LAN-in, spoof
 #	      and IPv6 drops back, the guest's query answered again
+#   fwd       a VM's YAML (a tmpfs on /var/lib): vm port adds tcp:8080:80,
+#	      the watch's HUP lays it, said; the LAN host and the host
+#	      itself reach 192.0.2.1:8080, the guest's listener on 80; a
+#	      spoofed source of the subnet's sends the guest no segment;
+#	      the guest's own
+#	      connect to it (hairpin) not its forward; a port the host
+#	      listens on (udp 53) refused, then, its socket gone, the LAN
+#	      host's unanswered query's flow flushed at the add of udp 53
+#	      to the guest's dns_serve, which answers the next; after the heal
+#	      the forward is back, and a session's client on its port, its
+#	      session's rules gone, reaches none (the guest's log); vm port
+#	      rm and the HUP: gone, its flows flushed, said; then a
+#	      container's YAML on that address, ct port's forward, the
+#	      same, list -v saying it; a broken YAML beside it skipped and
+#	      said, the forward laid still; its YAML gone, none kept
 #
 # The watch runs in a PID namespace of its own (unshare --kill-child):
 # the test gone, it is.  Each wait blocks on the write it waits for
@@ -114,6 +129,26 @@ if [ "${2:-}" = inner ]; then
 	# said KEY COND: KEY=yes in the results when COND holds.
 	said() {
 		eval "$2" && echo "$1=yes" >> "$W/res"
+	}
+	# segs PID: the TCP segments PID's namespace took so far.
+	segs() {
+		at "$1" awk '/^Tcp:/ { if (!c) { for (i = 1; i <= NF; i++)
+		    if ($i == "InSegs") c = i } else print $c }' /proc/net/snmp
+	}
+	# fwd_probe PID: netprobe's TCP verdict on the host's 192.0.2.1:8080
+	# from PID's namespace (empty: the host's own), the listener a
+	# moment from up: tried each 0.2 s, 5 s at most.
+	fwd_probe() {
+		_i=0
+		while :; do
+			_v=$(${1:+at "$1"} "$B/netprobe" n tcp 192.0.2.1 \
+			    8080 2>&1)
+			[ "$_v" = "NETPROBE n TCP-OK" ] || [ $_i -ge 25 ] &&
+			    break
+			_i=$((_i + 1))
+			sleep 0.2
+		done
+		printf '%s' "$_v"
 	}
 	# vmnat_kill PID: the watcher under unshare PID killed.  unshare
 	# --fork ignores TERM while it waits, and the watcher, its PID
@@ -269,6 +304,7 @@ if [ "${2:-}" = inner ]; then
 	    2>&1 &
 	PIDS="$PIDS $!"
 	"$B/dns_serve" 10.83.87.1 198.51.100.1 170 > "$W/dnsgw.out" 2>&1 &
+	DGW=$!
 	PIDS="$PIDS $!"
 	for _f in dns2 dns3 dnsgw; do
 		waitline "$W/$_f.out" 10 "up on" || setup_no
@@ -313,6 +349,76 @@ if [ "${2:-}" = inner ]; then
 	ask FOLLOW "$G"
 	queries FOLLOW
 
+	# fwd: the guest a VM's YAML (a tmpfs on /var/lib, none of the
+	# host's).  vm port's forward, tcp 8080 to the guest's 80, then the
+	# watch's HUP, as vmnat's service would take it: laid, said.  The
+	# LAN host reaches the host's 192.0.2.1:8080, the host its own, the
+	# guest's listener answering.
+	mount -t tmpfs tmpfs /var/lib && mkdir -p /var/lib/scrotwmos/vm &&
+	    printf 'vmnat0: 10.83.87.5\n' > /var/lib/scrotwmos/vm/g.yaml ||
+	    setup_no
+	"$SWMTOOL" vm port g add tcp:8080:80 > "$W/port.out" 2>&1
+	echo "PORT=$?" >> "$W/res"
+	grep -qx '  - tcp:8080:80' /var/lib/scrotwmos/vm/g.yaml &&
+	    echo "PORTYAML=yes" >> "$W/res"
+	kill -HUP "$V"
+	said FWD_SAID 'nth "vmnat0: 1 forward$" 1'
+	at "$G" "$B/bulk_serve" 0.0.0.0 80 5 120 > "$W/bulk.out" 2>&1 &
+	PIDS="$PIDS $!"
+	echo "FWDLAN='$(fwd_probe "$O")'" >> "$W/res"
+	echo "FWDSELF='$(fwd_probe "")'" >> "$W/res"
+	# spoof: the LAN host's connect from 10.83.87.9, the subnet's, its
+	# route to the host by that source: no segment reaches the guest.
+	at "$O" ip addr add 10.83.87.9/32 dev oo0 &&
+	    at "$O" ip route add 192.0.2.1/32 dev oo0 src 10.83.87.9 &&
+	    echo "SPOOFFWDSET=yes" >> "$W/res"
+	_s=$(segs "$G")
+	at "$O" "$B/netprobe" n tcp 192.0.2.1 8080 > /dev/null 2>&1
+	echo "SPOOFSEGS=$(($(segs "$G") - _s))" >> "$W/res"
+	at "$O" ip route del 192.0.2.1/32
+	at "$O" ip addr del 10.83.87.9/32 dev oo0
+	# hairpin: the guest's connect to the host's 8080: no forward from
+	# vmnat0, so the host's own 8080, none: refused, none in its log.
+	_b=$(wc -l < "$W/bulk.out")
+	echo "HAIRPIN='$(at "$G" "$B/netprobe" n tcp 192.0.2.1 8080 2>&1)'" \
+	    >> "$W/res"
+	echo "HAIRPINLOG=$(($(wc -l < "$W/bulk.out") - _b))" >> "$W/res"
+	# udp: a port the host listens on (the gateway's dns_serve, udp 53)
+	# refused; that dns_serve gone, the LAN host's query to the host's
+	# 53 unanswered, its flow the host's; udp 53 to the guest's
+	# dns_serve, the HUP: that flow flushed, said, and the next query
+	# answered by the guest; then removed.
+	"$SWMTOOL" vm port g add udp:53:53 > "$W/port53.out" 2>&1
+	echo "PORT53=$?" >> "$W/res"
+	grep -q "the host listens" "$W/port53.out" &&
+	    echo "PORT53_SAID=yes" >> "$W/res"
+	kill "$DGW"
+	wait "$DGW" 2> /dev/null
+	at "$G" "$B/dns_serve" 10.83.87.5 198.51.100.5 120 > "$W/dnsg.out" \
+	    2>&1 &
+	PIDS="$PIDS $!"
+	waitline "$W/dnsg.out" 10 "up on" || setup_no
+	echo "nameserver 192.0.2.1" > "$W/host.resolv"
+	hostq() {
+		at "$O" unshare --mount sh -c 'mount --bind "$1" \
+		    /etc/resolv.conf && exec "$2" q dns probe.test' sh \
+		    "$W/host.resolv" "$B/netprobe" > "$W/udp.out" 2>&1
+	}
+	hostq
+	"$SWMTOOL" vm port g add udp:53:53 > "$W/portudp.out" 2>&1
+	echo "PORTUDP=$?" >> "$W/res"
+	_l=$(wc -l < "$W/vmnat.out")
+	kill -HUP "$V"
+	said UDP_SAID 'nth "vmnat0: 2 forwards$" 1'
+	said FWD_ADD_CT "waitfor '$W/vmnat.out' 10 'NR > $_l &&
+	    /flows? of the forwards flushed/ { f = 1; exit } END { exit !f }'"
+	hostq
+	grep -q 'DNS-OK' "$W/udp.out" && echo "UDPFWD=yes" >> "$W/res"
+	echo "UDPQ=$(grep -c ' type 1$' "$W/dnsg.out")" >> "$W/res"
+	"$SWMTOOL" vm port g rm udp:53:53 > /dev/null 2>&1
+	kill -HUP "$V"
+	said UDP_RM_SAID 'nth "vmnat0: 1 forward$" 2'
+
 	# healed: the watch stopped, the table swm-nat gone (nat_ensure -d,
 	# a flush with no nft); then the watch on again: it lays the rules
 	# again, says so once, flushes the flow the LAN host opened in
@@ -351,12 +457,58 @@ if [ "${2:-}" = inner ]; then
 	ask DNS_HEALED "$G"
 	queries DNS_HEALED
 	echo "LAID1=$(grep -c 'laid again' "$W/vmnat.out")" >> "$W/res"
+	# fwd healed: the forward back with the rest.  A session's client
+	# on its port, the session's rules gone with the table (nat_ensure
+	# -d) and not laid again, so the forward's own match alone holds it:
+	# its connect to its gateway's 8080 refused, none in the guest's log.
+	echo "FWD_HEALED='$(fwd_probe "$O")'" >> "$W/res"
+	_b=$(wc -l < "$W/bulk.out")
+	echo "FWDCLIENT='$(at "$C" "$B/netprobe" n tcp 100.64.0.5 8080 \
+	    2>&1)'" >> "$W/res"
+	echo "FWDCLIENTLOG=$(($(wc -l < "$W/bulk.out") - _b))" >> "$W/res"
+	# rm'd and the HUP: gone, the LAN host's flows through it flushed
+	# and said, its connect to 8080 refused.
+	"$SWMTOOL" vm port g rm tcp:8080:80 > "$W/portrm.out" 2>&1
+	echo "PORTRM=$?" >> "$W/res"
+	_l=$(wc -l < "$W/vmnat.out")
+	kill -HUP "$V"
+	said FWD_RM_SAID 'nth "vmnat0: 0 forwards$" 2'
+	said FWD_RM_CT "waitfor '$W/vmnat.out' 10 'NR > $_l &&
+	    /flows? of the forwards flushed/ { f = 1; exit } END { exit !f }'"
+	echo "FWD_RM='$(at "$O" "$B/netprobe" n tcp 192.0.2.1 8080 2>&1)'" \
+	    >> "$W/res"
+	# ct: the same through a container's YAML, its forward ct port's,
+	# list -v saying it; the VM's YAML gone, so the address is one's.
+	rm -f /var/lib/scrotwmos/vm/g.yaml
+	mkdir -p /var/lib/scrotwmos/ct &&
+	    printf 'net: vmnat0\nmac: %s\nvmnat0: 10.83.87.5\n' \
+	    52:54:00:0a:0b:0c > /var/lib/scrotwmos/ct/c.yaml
+	"$SWMTOOL" ct port c add tcp:8080:80 > "$W/ctport.out" 2>&1
+	echo "CTPORT=$?" >> "$W/res"
+	kill -HUP "$V"
+	said CT_SAID 'nth "vmnat0: 1 forward$" 3'
+	echo "CTFWD='$(fwd_probe "$O")'" >> "$W/res"
+	"$SWMTOOL" ct list -v | awk '$1 == "c" { print $NF }' > "$W/ctlist.out"
+	echo "CTLIST='$(cat "$W/ctlist.out")'" >> "$W/res"
+	# closed: a VM's YAML not YAML, its HUP: skipped and said, the
+	# container's forward laid still; then the container's YAML gone and
+	# the HUP: its forward gone, none kept.
+	printf 'x: [\n' > /var/lib/scrotwmos/vm/b.yaml
+	kill -HUP "$V"
+	said BROKEN_SAID 'nth "vmnat0: 1 forward$" 4 &&
+	    grep -q "b.yaml: skipped" "$W/vmnat.out"'
+	echo "BROKENFWD='$(fwd_probe "$O")'" >> "$W/res"
+	rm -f /var/lib/scrotwmos/ct/c.yaml
+	kill -HUP "$V"
+	said GONE_SAID 'nth "vmnat0: 0 forwards$" 3'
+	echo "GONEFWD='$(at "$O" "$B/netprobe" n tcp 192.0.2.1 8080 2>&1)'" \
+	    >> "$W/res"
 	gone
 	exit 0
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=27
+PLAN=41
 
 [ "$(id -u)" = 0 ] || skip "not root"
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
@@ -481,4 +633,63 @@ grep -q '^SETUP=no' "$W/res" && skip "no veth across the namespaces"
     pass "healed: the flow the LAN host opened in while gone, cut" ||
     fail "healed: flow in ${INFLOW:-no}, cut ${INFLOW_CUT:-no}" \
     "$(tail -5 "$W/inflow.out" 2>/dev/null)"
+[ "${PORT:-}" = 0 ] && [ "${PORTYAML:-}" = yes ] &&
+    [ "${FWD_SAID:-}" = yes ] &&
+    pass "fwd: vm port adds tcp:8080:80 to the YAML; the HUP lays it, said" ||
+    fail "fwd: port ${PORT:-?}, YAML ${PORTYAML:-no}, said ${FWD_SAID:-no}" \
+    "$(cat "$W/port.out")"
+[ "${FWD_ADD_CT:-}" = yes ] &&
+    pass "fwd: the LAN host's unanswered flow to 53 flushed at the add, said" ||
+    fail "fwd: add: no flow flushed said" "$(cat "$W/vmnat.out")"
+[ "${FWDLAN:-}" = "NETPROBE n TCP-OK" ] &&
+    pass "fwd: the LAN host reaches the host's 8080, the guest's 80 answers" ||
+    fail "fwd: LAN host ${FWDLAN:-?}"
+[ "${FWDSELF:-}" = "NETPROBE n TCP-OK" ] &&
+    pass "fwd: the host's own connect to its 8080, the guest's 80 answers" ||
+    fail "fwd: the host's own ${FWDSELF:-?}"
+[ "${SPOOFFWDSET:-}" = yes ] && [ "${SPOOFSEGS:-}" = 0 ] &&
+    pass "fwd: a LAN source of the subnet's, spoofed: no segment in" ||
+    fail "fwd: spoof: set ${SPOOFFWDSET:-no}, ${SPOOFSEGS:-?} segments in"
+[ -n "${HAIRPIN:-}" ] && [ "${HAIRPIN:-}" != "NETPROBE n TCP-OK" ] &&
+    [ "${HAIRPINLOG:-}" = 0 ] &&
+    pass "fwd: hairpin: the guest's connect to the host's 8080 not its own" ||
+    fail "fwd: hairpin ${HAIRPIN:-?}, ${HAIRPINLOG:-?} in its log"
+[ "${PORTUDP:-}" = 0 ] && [ "${UDP_SAID:-}" = yes ] &&
+    [ "${UDPFWD:-}" = yes ] && [ "${UDPQ:-}" = 1 ] &&
+    [ "${UDP_RM_SAID:-}" = yes ] &&
+    pass "fwd: udp 53 to the guest's resolver, the LAN host's query answered" ||
+    fail "fwd: udp: port ${PORTUDP:-?}, said ${UDP_SAID:-no}," \
+    "answered ${UDPFWD:-no}, queries ${UDPQ:-?}, rm ${UDP_RM_SAID:-no}" \
+    "$(cat "$W/udp.out" 2>/dev/null)"
+[ "${PORT53:-}" = 1 ] && [ "${PORT53_SAID:-}" = yes ] &&
+    pass "fwd: a port the host listens on refused, said" ||
+    fail "fwd: udp 53: ${PORT53:-?}, said ${PORT53_SAID:-no}" \
+    "$(cat "$W/port53.out")"
+[ "${FWD_HEALED:-}" = "NETPROBE n TCP-OK" ] &&
+    pass "fwd: the rules flushed and laid again, the forward with them" ||
+    fail "fwd: healed ${FWD_HEALED:-?}"
+[ -n "${FWDCLIENT:-}" ] && [ "${FWDCLIENT:-}" != "NETPROBE n TCP-OK" ] &&
+    [ "${FWDCLIENTLOG:-}" = 0 ] &&
+    pass "fwd: a session's client on its port, no session rules: no forward" ||
+    fail "fwd: the session's client ${FWDCLIENT:-?}, ${FWDCLIENTLOG:-?} in" \
+    "the guest's log"
+[ "${PORTRM:-}" = 0 ] && [ "${FWD_RM_SAID:-}" = yes ] &&
+    [ "${FWD_RM_CT:-}" = yes ] &&
+    [ "${FWD_RM:-}" != "NETPROBE n TCP-OK" ] && [ -n "${FWD_RM:-}" ] &&
+    pass "fwd: rm and the HUP: none laid, the LAN host's 8080 not reached" ||
+    fail "fwd: rm ${PORTRM:-?}, said ${FWD_RM_SAID:-no}, flows" \
+    "${FWD_RM_CT:-no}, ${FWD_RM:-?}"
+[ "${CTPORT:-}" = 0 ] && [ "${CT_SAID:-}" = yes ] &&
+    [ "${CTFWD:-}" = "NETPROBE n TCP-OK" ] &&
+    [ "${CTLIST:-}" = tcp:8080:80 ] &&
+    pass "fwd: a container's forward, ct port's: laid, reached, list -v" ||
+    fail "fwd: ct port ${CTPORT:-?}, said ${CT_SAID:-no}, reach" \
+    "${CTFWD:-?}, list ${CTLIST:-?}" "$(cat "$W/ctport.out")"
+[ "${BROKEN_SAID:-}" = yes ] && [ "${BROKENFWD:-}" = "NETPROBE n TCP-OK" ] &&
+    pass "fwd: a YAML not read skipped and said, the rest laid" ||
+    fail "fwd: broken: said ${BROKEN_SAID:-no}, ${BROKENFWD:-?}"
+[ "${GONE_SAID:-}" = yes ] && [ -n "${GONEFWD:-}" ] &&
+    [ "${GONEFWD:-}" != "NETPROBE n TCP-OK" ] &&
+    pass "fwd: a YAML gone, its forward gone: none kept" ||
+    fail "fwd: gone: said ${GONE_SAID:-no}, ${GONEFWD:-?}"
 tally_done

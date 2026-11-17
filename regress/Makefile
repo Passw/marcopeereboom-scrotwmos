@@ -303,15 +303,19 @@ $(B)/test_execute: ../installer/execute.c ../installer/plan.c \
 $(B)/test_execute: private CFLAGS += -D_GNU_SOURCE
 
 # swmtool vm's readers, a VM's YAML (libyaml's events) and QMP's lines, on
-# vm_conf.c and vm_qmp.c alone, under UBSan.
+# vm_conf.c and vm_qmp.c alone (vm_nic.c the forward's words), under UBSan.
 $(B)/test_vm_conf: ../installer/vm_conf.c ../installer/vm_qmp.c ../installer/vm.h \
-    ../installer/ct.h ../installer/sv.h
+    ../installer/vm_nic.c ../installer/ct.h ../installer/sv.h \
+    ../lib/libsession/net_nat.h
 $(B)/test_vm_conf: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 $(B)/test_vm_conf: private LDLIBS += -lyaml
 
 # A VM's NICs (vm_nic.c): -n's words, the YAML's lines, the address on
-# vmnat0 picked, the seed's words; on vm_nic.c and vm_conf.c alone.
-$(B)/test_vm_nic: ../installer/vm_nic.c ../installer/vm_conf.c ../installer/vm.h
+# vmnat0 picked, the seed's words, the forwards; on vm_nic.c and vm_conf.c
+# alone.
+$(B)/test_vm_nic: ../installer/vm_nic.c ../installer/vm_conf.c \
+    ../installer/vm.h ../installer/ct.h ../installer/sv.h \
+    ../lib/libsession/net_nat.h
 $(B)/test_vm_nic: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 $(B)/test_vm_nic: private LDLIBS += -lyaml
 
@@ -358,8 +362,8 @@ $(B)/test_vm_image_openbsd: private CFLAGS += -D_GNU_SOURCE $(UBSAN) -DTEST_DIR=
 # swmtool vm list's MAC and address: a YAML's MAC (vm_conf.c), the
 # kernel's neighbour messages (net_nl.c) made here, a MAC's newest.
 $(B)/test_vm_addr: ../installer/vm_conf.c ../lib/libsession/net_nl.c \
-    ../installer/vm.h ../installer/ct.h ../installer/sv.h \
-    ../lib/libsession/net_nl.h
+    ../installer/vm_nic.c ../installer/vm.h ../installer/ct.h \
+    ../installer/sv.h ../lib/libsession/net_nl.h ../lib/libsession/net_nat.h
 $(B)/test_vm_addr: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 $(B)/test_vm_addr: private LDLIBS += -lyaml
 
@@ -395,7 +399,7 @@ $(B)/test_vm_range: private CFLAGS += -D_GNU_SOURCE $(UBSAN) \
 # range (ct_range_scan), its service's files (sv_lay) in a sandbox, and
 # swmtool ct's usage and refusals.
 $(B)/test_ct: ../installer/vm_conf.c ../installer/vm_deps.c \
-    ../installer/vm_nic.c \
+    ../installer/vm_nic.c ../lib/libsession/net_nat.h \
     ../installer/sv.c ../lib/libsession/beneath.c ../lib/libcompat/rw.c \
     ../lib/libsession/seccomp.c ../lib/libsession/seccomp.h \
     ../installer/ct.h ../installer/sv.h ../installer/vm.h \
@@ -1442,8 +1446,9 @@ $(B)/fuzz_mon_hang: private FUZZ_CFLAGS += -Wall -Wextra -Werror
 # as a user writes them and qemu's own lines.
 $(B)/fuzz_vm_conf: private cmd_cc = clang $(FUZZ_FLAGS) $(FUZZ_CFLAGS) -o $@ \
 		$(filter %.c %.o,$^) -lyaml
-$(B)/fuzz_vm_conf: ../installer/vm_conf.c ../installer/vm.h ../installer/ct.h \
-    ../installer/sv.h
+$(B)/fuzz_vm_conf: ../installer/vm_conf.c ../installer/vm_nic.c \
+    ../installer/vm.h ../installer/ct.h ../installer/sv.h \
+    ../lib/libsession/net_nat.h
 $(B)/fuzz_vm_conf: private FUZZ_CFLAGS += -Wall -Wextra -Werror -D_GNU_SOURCE
 $(B)/fuzz_vm_qmp: ../installer/vm_qmp.c ../installer/vm.h
 $(B)/fuzz_vm_qmp: private FUZZ_CFLAGS += -Wall -Wextra -Werror
@@ -3960,7 +3965,7 @@ $(ROOT_OK)/test_byol_lan0: $(B)/runbox test_byol_lan0.sh tally.sh $(B)/dhcp_serv
 	@touch $@
 
 $(ROOT_OK)/test_byol_vmnat: $(B)/runbox test_byol_vmnat.sh tally.sh wait.sh \
-    $(B)/nat_ensure $(B)/dns_serve $(B)/netprobe \
+    $(B)/nat_ensure $(B)/dns_serve $(B)/netprobe $(B)/bulk_serve \
     $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
 	@echo "=== Running byol's NAT bridge vmnat0 (swmtool vmnat, its rules) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_byol_vmnat.sh $(B)

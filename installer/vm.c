@@ -90,6 +90,7 @@ vm_usage(void)
 	    "       swmtool vm clone <src> <dst>\n"
 	    "       swmtool vm rm <name> [-k]\n"
 	    "       swmtool vm pass <name>\n"
+	    "       swmtool vm port <name> add | rm <proto:host:guest>\n"
 	    "       swmtool vm image list | rm <image>\n"
 	    "       swmtool vm image build void [--repo URL] [--dir DIR]\n"
 	    "       swmtool vm image build fedora-45 [--dir DIR]\n"
@@ -433,36 +434,52 @@ vm_state(const char *name, pid_t *pid, time_t *since)
 	return (sv_state(&vm_kind, name, pid, since));
 }
 
+/* What list -v says of a VM past its MAC, its YAML's (vm_mac_of). */
+struct vm_row {
+	char	img[VM_IMAGE_MAX + 1];
+	char	nat[INET_ADDRSTRLEN];
+	char	fwd[128];
+	int	first;		/* the VMNAT_BR NIC the one of its MAC */
+};
+
 /*
  * name's MAC (vm_mac, its YAML's) into mac, and as list says it into s:
- * "-" when it has none, "?" when its YAML is not read or no VM's; the
- * image it was made over into img (vm_image_of), "?" when its YAML is
- * not read; and its address on VMNAT_BR (vm_nat_addr) into nat, "-"
- * when it has none, *first 1 when that NIC is the one of mac.  1 when
- * it has a MAC, else 0.
+ * "-" when it has none, "?" when its YAML is not read or no VM's; into
+ * r, the image it was made over (vm_image_of), "?" when its YAML is not
+ * read, its address on VMNAT_BR (vm_nat_addr), "-" when it has none,
+ * first 1 when that NIC is the one of mac, and its forwards
+ * (vm_fwd_join), "-" none.  1 when it has a MAC, else 0.
  */
 static int
 vm_mac_of(const char *name, uint8_t mac[VM_MAC_LEN], char *s, size_t n,
-    char *img, size_t in, char *nat, size_t nn, int *first)
+    struct vm_row *r)
 {
-	struct vm_argv	a;
-	struct vm_map	m = { NULL, 0 };
-	char		file[PATH_MAX], why[512], *buf;
-	size_t		len;
-	int		snapshot, rc = -1;
+	struct vm_argv	 a;
+	struct vm_map	 m = { NULL, 0 };
+	struct vm_opt	*o;
+	char		 file[PATH_MAX], why[512], *buf;
+	size_t		 len;
+	int		 snapshot, rc = -1;
 
 	memset(&a, 0, sizeof(a));
-	(void)strlcpy(img, "?", in);
-	(void)strlcpy(nat, "-", nn);
-	*first = 0;
+	(void)strlcpy(r->img, "?", sizeof(r->img));
+	(void)strlcpy(r->nat, "-", sizeof(r->nat));
+	(void)strlcpy(r->fwd, "?", sizeof(r->fwd));
+	r->first = 0;
 	if (sv_yaml_read(&vm_kind, name, &buf, &len, file, sizeof(file)) == 0) {
-		vm_image_of(buf, len, img, in);
+		vm_image_of(buf, len, r->img, sizeof(r->img));
 		if (vm_conf_parse(file, buf, len, &a, &snapshot, why,
 		    sizeof(why)) == 0)
 			rc = vm_mac(&a, mac);
-		if (vm_map_merge(&m, file, buf, len, why, sizeof(why)) == 0 &&
-		    vm_nat_addr(&m, NULL, nat, nn) && rc == 1)
-			*first = vm_nat_addr(&m, mac, nat, nn);
+		if (vm_map_merge(&m, file, buf, len, why, sizeof(why)) == 0) {
+			o = vm_map_get(&m, VM_FWD_KEY);
+			vm_fwd_join(o != NULL ? o->v : NULL, o != NULL ? o->n :
+			    0, r->fwd, sizeof(r->fwd));
+			if (vm_nat_addr(&m, NULL, r->nat, sizeof(r->nat)) &&
+			    rc == 1)
+				r->first = vm_nat_addr(&m, mac, r->nat,
+				    sizeof(r->nat));
+		}
 		free(buf);
 		vm_argv_free(&a);
 		vm_map_free(&m);
@@ -481,7 +498,8 @@ vm_mac_of(const char *name, uint8_t mac[VM_MAC_LEN], char *s, size_t n,
  * guest's own ARP put it there (lan0_link.c's arp_accept), or the box's
  * talk with it; no lan0: none read.  On VMNAT_BR, its YAML's, the
  * address create picked and seeded.  -v adds each VM's address on
- * VMNAT_BR, down or up, and the image it was made over.
+ * VMNAT_BR, down or up, its last stop's kill, its port forwards and the
+ * image it was made over.
  */
 static int
 vm_list(int verbose)
@@ -491,11 +509,12 @@ vm_list(int verbose)
 	struct nl_neigh	*nb = NULL;
 	enum vm_state	 st;
 	uint8_t		 mac[VM_MAC_LEN];
+	struct vm_row	 r;
 	char		 up[32], pid[16], ms[18], ip[INET_ADDRSTRLEN];
-	char		 nat[INET_ADDRSTRLEN], img[VM_IMAGE_MAX + 1], kp[SV_PATH];
+	char		 kp[SV_PATH];
 	pid_t		 p;
 	time_t		 since;
-	int		 n, i, at, nn = 0, bridge, first;
+	int		 n, i, at, nn = 0, bridge;
 
 	if ((n = vm_scan(&names)) < 0)
 		return (1);
@@ -507,7 +526,7 @@ vm_list(int verbose)
 	    "name", "state", "pid", "uptime", "boot", "mac",
 	    verbose ? INET_ADDRSTRLEN : 0, "ip",
 	    verbose ? INET_ADDRSTRLEN : 0, verbose ? VMNAT_BR : "",
-	    verbose ? " stop image" : "");
+	    verbose ? " stop forward         image" : "");
 	for (i = 0; i < n; i++) {
 		if ((st = vm_state(names[i].s, &p, &since)) == VM_UP ||
 		    st == VM_TEMP) {
@@ -518,10 +537,10 @@ vm_list(int verbose)
 			(void)strlcpy(up, "-", sizeof(up));
 		}
 		(void)strlcpy(ip, "-", sizeof(ip));
-		if (vm_mac_of(names[i].s, mac, ms, sizeof(ms), img,
-		    sizeof(img), nat, sizeof(nat), &first) && st != VM_DOWN) {
-			if (first)
-				(void)strlcpy(ip, nat, sizeof(ip));
+		if (vm_mac_of(names[i].s, mac, ms, sizeof(ms), &r) &&
+		    st != VM_DOWN) {
+			if (r.first)
+				(void)strlcpy(ip, r.nat, sizeof(ip));
 			else if ((at = nl_neigh_by_mac(nb, nn, mac)) >= 0)
 				(void)inet_ntop(AF_INET, &nb[at].addr, ip,
 				    sizeof(ip));
@@ -531,10 +550,10 @@ vm_list(int verbose)
 		    st == VM_TEMP ? "temp" : st == VM_UNKNOWN ? "?" : "up",
 		    pid, up, sv_boot(&vm_kind, names[i].s), ms,
 		    verbose ? INET_ADDRSTRLEN : 0, ip,
-		    verbose ? INET_ADDRSTRLEN : 0, verbose ? nat : "");
+		    verbose ? INET_ADDRSTRLEN : 0, verbose ? r.nat : "");
 		if (verbose) {
 			vm_killed_path(names[i].s, kp, sizeof(kp));
-			printf(" %-4s %s", sv_killed(kp), img);
+			printf(" %-4s %-15s %s", sv_killed(kp), r.fwd, r.img);
 		}
 		printf("\n");
 	}
@@ -705,6 +724,15 @@ cmd_vm(int argc, char **argv)
 		    argc - 2));
 	if (strcmp(cmd, "create") == 0 && argc >= 3)
 		return (vm_create_args(argc, argv));
+	if (strcmp(cmd, "port") == 0 && argc == 3 && (strcmp(argv[1],
+	    "add") == 0 || strcmp(argv[1], "rm") == 0)) {
+		if (!vm_name_ok(argv[0])) {
+			warnx("%s: not a VM name", argv[0]);
+			return (2);
+		}
+		return (vm_root("vm") != 0 ? 1 : vm_port(&vm_kind, argv[0],
+		    strcmp(argv[1], "add") == 0, argv[2]));
+	}
 	if (strcmp(cmd, "clone") == 0 && argc == 2) {
 		if (!vm_name_ok(argv[0]) || !vm_name_ok(argv[1])) {
 			warnx("%s: not a VM name", vm_name_ok(argv[0]) ?

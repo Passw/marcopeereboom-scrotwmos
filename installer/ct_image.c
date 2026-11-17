@@ -362,6 +362,8 @@ yaml_new(struct vm_map *m, const char *name, const char *size,
 	*nat = 0;
 	if (vm_size_merge(m, size, CT_RECIPES_ETC, CT_RECIPES) != 0)
 		return (-1);
+	/* A size's forwards are no new container's: ct port gives its own. */
+	vm_map_del(m, VM_FWD_KEY);
 	if (net == CT_NET_BRIDGE) {
 		if (nics_new(m, name, br, nb, t, ns, nat) != 0)
 			return (-1);
@@ -777,6 +779,8 @@ clone_locked(const char *src, const char *dst, const char *pass,
 		goto out;
 	}
 	rc = 1;
+	/* src's forwards are src's: a host port forwards to one guest. */
+	vm_map_del(&m, VM_FWD_KEY);
 	(void)snprintf(head, sizeof(head), "# swmtool ct clone %s %s\n", src,
 	    dst);
 	if (nics_renew(&m, dst, &t, &ns, &nat, &nb) != 0 ||
@@ -894,12 +898,16 @@ rm_locked(const char *name, int keep)
 int
 ct_rm(const char *name, int keep)
 {
-	int	lk, rc;
+	int	lk, rc, had;
 
 	if ((lk = vm_dir_lock(CT_DIR, "ct")) < 0)
 		return (1);
+	had = vm_fwd_had(&ct_kind, name);
 	rc = rm_locked(name, keep);
 	(void)close(lk);
+	/* Its forwards' rules go with it. */
+	if (rc == 0 && had)
+		vm_fwd_tell();
 	return (rc);
 }
 

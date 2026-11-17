@@ -355,8 +355,9 @@ if [ "${2:-}" = inner ]; then
 	res KSTOP "$?"
 	# The run's own deadline kills the cgroup first; list -v says so.
 	grep -qx "t1: down" "$W/kstop.out" &&
-	    [ "$("$SWMTOOL" ct list -v | awk '$1 == "t1" { print $NF }')" = \
-	    kill ] && res KSAID "yes"
+	    [ "$("$SWMTOOL" ct list -v | awk 'NR == 1 { for (i = 1; i <= NF;
+	    i++) if ($i == "stop") c = i } $1 == "t1" { print $c }')" = kill ] &&
+	    res KSAID "yes"
 	# Gone, or its pid another's, out of t1's cgroup.
 	[ -n "$_kp1" ] && { ! kill -0 "$_kp1" 2>/dev/null ||
 	    ! grep -q "scrotwmos-ct/t1" "/proc/$_kp1/cgroup" 2>/dev/null; } &&

@@ -17,16 +17,21 @@
 /*
  * A VM's NICs, create's and clone's (vm_image.c): -n's word, each NIC's
  * netdev and device in the YAML, its address on VMNAT_BR picked, that
- * NIC's words for the seed, and its address as list says it (vm.c).
- * No file read, no qemu: regress runs them on maps and text of its own
- * (test_vm_nic).
+ * NIC's words for the seed, and its address as list says it (vm.c);
+ * the forwards to that address, their words and every guest's
+ * (vm_fwd.c's port, vmnat's rules).  No file read, no qemu: regress runs
+ * them on maps and text of its own (test_vm_nic).
  */
 
 #include "installer/vm.h"
+#include "lib/libsession/net_nat.h"
 
 #include <arpa/inet.h>
 #include <net/if.h>			/* IFNAMSIZ */
 
+#include <netinet/in.h>
+
+#include <err.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -74,6 +79,17 @@ vm_nat_addr_of(const char *s, size_t n, uint32_t *a)
 		return (0);
 	*a = ntohl(in.s_addr);
 	return (*a >= VMNAT_FIRST && *a <= VMNAT_LAST);
+}
+
+int
+vm_nat_addr_get(const struct vm_map *m, uint32_t *a)
+{
+	const struct vm_opt	*o;
+
+	if ((o = vm_map_get(m, VMNAT_BR)) == NULL)
+		return (0);
+	return (o->n == 1 && o->v[0] != NULL &&
+	    vm_nat_addr_of(o->v[0], strlen(o->v[0]), a) ? 1 : -1);
 }
 
 uint32_t
@@ -165,8 +181,7 @@ vm_nat_seed(const struct vm_map *m, struct vm_nat_seed *s, char *why,
 		    "a NIC, no address" : "an address, no NIC with a MAC");
 		return (-1);
 	}
-	if (o->n != 1 || o->v[0] == NULL ||
-	    !vm_nat_addr_of(o->v[0], strlen(o->v[0]), &a)) {
+	if (vm_nat_addr_get(m, &a) != 1) {
 		(void)snprintf(why, len, VMNAT_BR ": not an address of its "
 		    "subnet");
 		return (-1);
@@ -208,4 +223,95 @@ vm_nat_addr(const struct vm_map *m, const uint8_t *mac, char *s, size_t n)
 	memcpy(s, ns.addr, l);
 	s[l] = '\0';
 	return (1);
+}
+
+/* A port, 1 to 65535, of s's digits up to its end or a ':'. */
+static int
+fwd_port(const char *s, const char **end, uint16_t *p)
+{
+	unsigned long	v = 0;
+	const char	*e;
+
+	for (e = s; *e >= '0' && *e <= '9' && e - s < 6; e++)
+		v = v * 10 + (unsigned long)(*e - '0');
+	if (e == s || *s == '0' || v > 65535 || (*e != '\0' && *e != ':'))
+		return (-1);
+	*p = (uint16_t)v;
+	*end = e;
+	return (0);
+}
+
+int
+vm_fwd_parse(const char *s, struct net_nat_fwd *f)
+{
+	const char	*e;
+
+	memset(f, 0, sizeof(*f));
+	if (strncmp(s, "tcp:", 4) == 0)
+		f->proto = IPPROTO_TCP;
+	else if (strncmp(s, "udp:", 4) == 0)
+		f->proto = IPPROTO_UDP;
+	else
+		return (-1);
+	if (fwd_port(s + 4, &e, &f->host) != 0 || *e != ':' ||
+	    fwd_port(e + 1, &e, &f->guest) != 0 || *e != '\0')
+		return (-1);
+	return (0);
+}
+
+void
+vm_fwd_join(char *const *v, size_t n, char *b, size_t len)
+{
+	size_t	i;
+
+	(void)strlcpy(b, n == 0 ? "-" : "", len);
+	for (i = 0; i < n; i++) {
+		if (i > 0)
+			(void)strlcat(b, ",", len);
+		(void)strlcat(b, v[i] != NULL ? v[i] : "?", len);
+	}
+}
+
+int
+vm_fwd_same(const struct net_nat_fwd *a, const struct net_nat_fwd *b)
+{
+	return (a->proto == b->proto && a->host == b->host);
+}
+
+size_t
+vm_fwds(const struct vm_text *t, struct net_nat_fwd *f, size_t max)
+{
+	const struct vm_opt	*o;
+	struct net_nat_fwd	 x;
+	uint32_t		 a;
+	size_t			 i, j, k, n = 0;
+
+	for (i = 0; i < t->nm; i++) {
+		if ((o = vm_map_get(&t->m[i], VM_FWD_KEY)) == NULL)
+			continue;
+		if (vm_nat_addr_get(&t->m[i], &a) != 1) {
+			warnx("a forward of a guest with no %s address: "
+			    "skipped", VMNAT_BR);
+			continue;
+		}
+		for (j = 0; j < o->n; j++) {
+			if (o->v[j] == NULL || vm_fwd_parse(o->v[j], &x) != 0) {
+				warnx("%s: not a forward: skipped", o->v[j] !=
+				    NULL ? o->v[j] : "");
+				continue;
+			}
+			x.addr = a;
+			for (k = 0; k < n && !vm_fwd_same(&f[k], &x); k++)
+				;
+			if (k < n)
+				warnx("%s: its host port forwarded already: "
+				    "skipped", o->v[j]);
+			else if (n == max)
+				warnx("%s: past %zu forwards: skipped",
+				    o->v[j], max);
+			else
+				f[n++] = x;
+		}
+	}
+	return (n);
 }

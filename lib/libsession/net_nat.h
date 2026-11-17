@@ -59,6 +59,7 @@
 #ifndef _NET_NAT_H_
 #define _NET_NAT_H_
 
+#include <stddef.h>
 #include <stdint.h>
 
 /*
@@ -184,13 +185,42 @@ int	net_nat_uplink_close(const char *ports);
  * and TCP from br, from a source in net/mask, to gw's 53 on to dns, the
  * port kept (net_nat_bridge_dns; dns 0: none); bridge-in, filter at
  * input, drops what is left of it, UDP and TCP from br to gw's 53, so
- * with no resolver none reaches the host's own.  With IPv6 in the
- * kernel, the ip6 table's bridge-fwd drops every IPv6 packet in from br
- * and out to br.
+ * with no resolver none reaches the host's own.  The forwards, f (nf
+ * of them; net_nat_bridge_fwd).  With IPv6 in the kernel, the ip6
+ * table's bridge-fwd drops every IPv6 packet in from br and out to br.
  * Idempotent.  0, or -1.
  */
+struct net_nat_fwd;
 int	net_nat_bridge(const char *br, uint32_t net, uint32_t mask,
-	    uint32_t gw, uint32_t dns);
+	    uint32_t gw, uint32_t dns, const struct net_nat_fwd *f,
+	    size_t nf);
+
+/*
+ * A port forward to a guest on the bridge: a packet to one of this
+ * host's own addresses on proto (IPPROTO_TCP or _UDP) and port host
+ * DNAT'd to addr (host order) and port guest.
+ */
+struct net_nat_fwd {
+	uint8_t		proto;
+	uint16_t	host;
+	uint16_t	guest;
+	uint32_t	addr;
+};
+
+/*
+ * The forwards alone rebuilt, as net_nat_bridge lays them, in one
+ * transaction: bridge-fwdin, nat at prerouting, from any device but br
+ * (its whole name) and a session's port, from a source off br's subnet
+ * net/mask (host order; one of it from outside is spoofed), a packet to
+ * this host's own address (fib daddr type local) on a forward's
+ * protocol and port DNAT'd to its guest's address and port;
+ * bridge-fwdout, nat at output, the same for the host's own
+ * connections, but to a loopback address.  bridge-fwd accepts a flow so
+ * DNAT'd into br ahead of its drop of what is no reply.  f, n of them;
+ * none empties both chains.  0, or -1.
+ */
+int	net_nat_bridge_fwd(const char *br, uint32_t net, uint32_t mask,
+	    const struct net_nat_fwd *f, size_t n);
 
 /*
  * bridge-dns alone rebuilt, as net_nat_bridge lays it, for a resolver
@@ -201,13 +231,13 @@ int	net_nat_bridge_dns(const char *br, uint32_t net, uint32_t mask,
 
 /*
  * net_nat_bridge's rules there, each of them, for the resolver dns in
- * force (0: none): a GETRULE dump a chain counts bridge-post's,
- * bridge-fwd's, bridge-dns's, bridge-in's and, with IPv6, the ip6
- * table's bridge-fwd's.  A ruleset flushed since (nft flush ruleset,
- * nftables' finish), a table, chain or rule gone, or a rule added: not
- * laid.  1, 0 (not laid), or -1.
+ * force (0: none) and nf forwards: a GETRULE dump a chain counts
+ * bridge-post's, bridge-fwd's, bridge-dns's, bridge-in's, the forwards'
+ * two chains' and, with IPv6, the ip6 table's bridge-fwd's.  A ruleset
+ * flushed since (nft flush ruleset, nftables' finish), a table, chain or
+ * rule gone, or a rule added: not laid.  1, 0 (not laid), or -1.
  */
-int	net_nat_bridge_laid(uint32_t dns);
+int	net_nat_bridge_laid(uint32_t dns, size_t nf);
 
 /*
  * The clients' resolver: in the same table, two chains of their own,
@@ -265,6 +295,15 @@ int	net_nat_ct_flush_masq(uint32_t addr);
  * NF_CT_NETLINK.  The count deleted, or -1.
  */
 int	net_nat_ct_flush_in(uint32_t net, uint32_t mask);
+
+/*
+ * Flush the conntrack entries to one of this host's own IPv4 addresses
+ * (getifaddrs) on the protocol and host port of one of f (n of them):
+ * the flows a forward added or removed took, DNAT'd to its guest or
+ * not.  swmtool vmnat at each change of the forwards.  The count
+ * deleted, or -1.
+ */
+int	net_nat_ct_flush_fwd(const struct net_nat_fwd *f, size_t n);
 
 /*
  * Flush the conntrack entries from net/mask to gw's 53 (host order), UDP
