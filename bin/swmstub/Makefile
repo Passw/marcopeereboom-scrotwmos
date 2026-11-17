@@ -160,8 +160,10 @@ $(INSTALL): $(INSTALL_OBJS) FORCE | $(B)
 # commands and their P-256, and the random bytes the salt takes (rng.c);
 # the SHA-256 they compute a policy with is KEYS_OBJS'.
 TPM_OBJS = $(B)/tpm.o $(B)/tpm2.o $(B)/uECC.o $(B)/rng.o
+# D's TOTP codes (keys.h): their HMAC over OpenBSD's SHA-1.
+TOTP_OBJS = $(B)/keys_totp.o $(B)/sha1.o
 BYOL_OBJS = $(B)/byolstub.o $(SHARED_OBJS) $(UNLOCK_OBJS) $(B)/measure.o \
-    $(TPM_OBJS) $(KEYS_OBJS) $(VEND_OBJS)
+    $(TPM_OBJS) $(TOTP_OBJS) $(KEYS_OBJS) $(VEND_OBJS)
 $(BYOL): $(BYOL_OBJS) FORCE | $(B)
 	$(call if_changed,ld)
 
@@ -222,6 +224,13 @@ $(B)/keys_phrase.o: $(TOP)/lib/libkeys/keys_phrase.c $(B)/bip39_english.h \
 cmd_words = sed 's/.*/"&",/' $< > $@.tmp && mv $@.tmp $@
 $(B)/bip39_english.h: $(TOP)/lib/libkeys/VENDOR/bip39-english.txt FORCE | $(B)
 	$(call if_changed,words)
+$(B)/keys_totp.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c $< -o $@
+$(B)/keys_totp.o: $(TOP)/lib/libkeys/keys_totp.c FORCE | $(B)
+	$(call if_changed,cc)
+$(B)/sha1.o: cmd_cc = $(CC) $(VEND_CFLAGS) -DSHA1_SMALL \
+	-include $(TOP)/lib/libkeys/VENDOR/openbsd_shim.h -c $< -o $@
+$(B)/sha1.o: $(TOP)/lib/libkeys/VENDOR/sha1.c FORCE | $(B)
+	$(call if_changed,cc)
 $(B)/sha512.o: cmd_cc = $(CC) $(VEND_CFLAGS) -DSHA512_SMALL -c $< -o $@
 $(B)/sha512.o: $(TOP)/lib/libsignify/sha512.c FORCE | $(B)
 	$(call if_changed,cc)
@@ -240,7 +249,7 @@ $(B):
 
 clean:
 	rm -f $(OBJS) $(PROG) $(B)/swminstall.o $(B)/key-installer.o $(INSTALL) \
-	    $(B)/byolstub.o $(TPM_OBJS) $(BYOL) \
+	    $(B)/byolstub.o $(TPM_OBJS) $(TOTP_OBJS) $(BYOL) \
 	    $(B)/chainload_test.o $(PAYLOAD) \
 	    $(B)/rogue_initrd.o $(ROGUE) $(B)/watchdog.o $(WATCHDOG) \
 	    $(B)/release.key $(B)/bip39_english.h $(B)/*.cmd

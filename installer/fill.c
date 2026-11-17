@@ -142,13 +142,15 @@ static const char *const	rescue_base[] = { "base-container",
  * qemu (qemu-common its bridge helper) the VMs of swmtool vm, qemu-img
  * their disks and seeds (vm_image.c), qemu-firmware the OpenBSD image's
  * OVMF, cdrtools' mkisofs its install ISO (vm_image_openbsd.c), curl and
- * gnupg's gpgv the builds' fetches and checks: vm_deps.c's need lists.
+ * gnupg's gpgv the builds' fetches and checks: vm_deps.c's need lists;
+ * qrencode the TOTP secret's QR code for a phone (tpm.c tpm_totp).
  */
 static const char *const	byol_base[] = {
 	"base-system", "linux7.3", "linux-base", "device-mapper", "dosfstools",
 	"wlroots0.20", "fontconfig", "xkeyboard-config", "openntpd", "acpid",
 	"sudo", "swaylock", "swayidle", "xdg-utils", "qemu-system-amd64",
-	"qemu-img", "qemu-firmware", "cdrtools", "curl", "gnupg", NULL
+	"qemu-img", "qemu-firmware", "cdrtools", "curl", "gnupg", "qrencode",
+	NULL
 };
 
 static int	copy_tree(const char *, const char *, uid_t);

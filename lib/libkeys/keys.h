@@ -1146,6 +1146,42 @@ int	keys_phrase_canon(const char *s, char out[KEYS_PHRASE_MAX],
 	    int *bad);
 
 /*
+ * The TOTP codes (keys_totp.c), byol's D, when on: two KEYS_TOTP_LEN
+ * secrets, each enrolled on a phone, sealed after the KEK in each
+ * kernel's sealed file (KEYS_TOTP_SEALED_LEN), so one unseal gives all.
+ * The loader's: the stub shows its code before the prompt, and a fake
+ * stub cannot, so no code or a wrong one says do not type the password.
+ * The login's: typed after the password, so no one gets in without the
+ * phone; the screen never shows it; the recovery phrase takes none.
+ * RFC 6238: HMAC-SHA-1, KEYS_TOTP_STEP seconds, 6 digits.
+ * keys_totp_time: seconds since 1970 of a UTC date and time.
+ * keys_totp_b32: a secret as a phone takes it, KEYS_TOTP_B32_LEN
+ * letters.  keys_totp_b32_decode: those letters back to the secret; -1
+ * when not exactly KEYS_TOTP_B32_LEN base32 letters.
+ */
+#define KEYS_TOTP_LEN		20
+#define KEYS_TOTP_STEP		30
+#define KEYS_TOTP_B32_LEN	32	/* 160 bits, 5 a letter */
+/* Sealed: the KEK, then the loader's secret, then the login's. */
+#define KEYS_TOTP_SEALED_LEN	(KEYS_KEK_LEN + 2 * KEYS_TOTP_LEN)
+uint32_t	keys_totp(const uint8_t secret[KEYS_TOTP_LEN],
+		    uint64_t unixtime);
+uint64_t	keys_totp_time(unsigned int year, unsigned int mon,
+		    unsigned int day, unsigned int hour, unsigned int min,
+		    unsigned int sec);
+size_t		keys_totp_b32(const uint8_t secret[KEYS_TOTP_LEN],
+		    char out[KEYS_TOTP_B32_LEN + 1]);
+int		keys_totp_b32_decode(const char *in,
+		    uint8_t secret[KEYS_TOTP_LEN]);
+/*
+ * A code typed: six digits, spaces between them as a phone shows them,
+ * the step of unixtime or one either side of it.  1 when it is this
+ * secret's, else 0.
+ */
+int		keys_totp_check(const uint8_t secret[KEYS_TOTP_LEN],
+		    const char *typed, uint64_t unixtime);
+
+/*
  * A world's file (keys_place.c; doc/design-points-later.md, F): one in
  * each place directory beside h0 and h1, KEYS_WORLD_LEN bytes whatever
  * it holds.  It brings the world's master to a new box:

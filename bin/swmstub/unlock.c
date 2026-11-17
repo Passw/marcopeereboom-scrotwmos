@@ -49,6 +49,8 @@
 /* A failed unlock: the tries in a boot, and the wait after one, doubled. */
 #define DENY_TRIES	3
 #define DENY_US_FIRST	1000000		/* 1 s */
+/* What LOGIN CODE reads: six digits, a space or two between. */
+#define CODE_MAX	16
 
 static struct {
 	EFI_LOAD_FILE2_PROTOCOL	 lf2;	/* the kernel calls it as This */
@@ -165,12 +167,15 @@ int
 unlock(EFI_SYSTEM_TABLE *st, const struct con_look *look, const CHAR16 *warn,
     const struct keys_wrap *kw, char user[UNLOCK_USER_MAX],
     uint8_t master[KEYS_MASTER_LEN], const uint8_t *tpm,
+    struct unlock_codes *codes,
     void (*live)(const uint8_t *, const char *, void *), void *arg)
 {
-	char	pass[UNLOCK_PASS_MAX];
+	char	pass[UNLOCK_PASS_MAX], code[CODE_MAX];
 	UINTN	deny_us = DENY_US_FIRST, tries = 0;
-	int	rc;
+	int	rc, recovery, ask_code;
 
+	if (codes != NULL)
+		codes->show(st, codes->loader);
 	teletype(st, u"READY.\r\n", TTY_TEXT_US);
 	for (;;) {
 		/*
@@ -181,16 +186,34 @@ unlock(EFI_SYSTEM_TABLE *st, const struct con_look *look, const CHAR16 *warn,
 		con_drain(st);
 		puts16(st, u"USERNAME: ");
 		(void)con_read_line(st, user, UNLOCK_USER_MAX, 1);
+		/* Return alone: a fresh loader code, no try spent. */
+		if (codes != NULL && user[0] == '\0') {
+			codes->show(st, codes->loader);
+			continue;
+		}
+		recovery = strcmp(user, KEYS_RECOVERY_USER) == 0;
 		puts16(st, u"PASSWORD: ");
-		(void)con_read_line(st, pass, sizeof(pass),
-		    strcmp(user, KEYS_RECOVERY_USER) == 0);
+		(void)con_read_line(st, pass, sizeof(pass), recovery);
+		/*
+		 * The login code last, the phone's freshest; not for the
+		 * recovery phrase, a strong secret of its own and the way in
+		 * when the codes are not (a clock set wrong).
+		 */
+		ask_code = codes != NULL && !recovery;
+		if (ask_code) {
+			puts16(st, u"LOGIN CODE: ");
+			(void)con_read_line(st, code, sizeof(code), 1);
+		}
 
 		/*
 		 * The password goes straight into keys_unwrap -- no copy
 		 * (keys_unwrap wipes the KEK it derives) -- and is wiped the
 		 * instant it is done with, whether it opened or not.  The
 		 * username selects the slot, so a wrong username and a wrong
-		 * password are the same "unlock failed", by design.
+		 * password are the same "unlock failed", by design; so is a
+		 * wrong login code, checked after the unwrap, which runs
+		 * whatever the code: the time taken says nothing of which
+		 * was wrong.
 		 */
 		rc = -1;
 		if (tpm != NULL)
@@ -198,6 +221,11 @@ unlock(EFI_SYSTEM_TABLE *st, const struct con_look *look, const CHAR16 *warn,
 			    master);
 		if (rc < 0)
 			rc = keys_unwrap(kw, user, pass, master);
+		if (ask_code && !codes->ok(st, codes->login, code)) {
+			explicit_bzero(master, KEYS_MASTER_LEN);
+			rc = -1;
+		}
+		explicit_bzero(code, sizeof(code));
 		if (rc >= 0 && live != NULL)
 			live(master, pass, arg);
 		explicit_bzero(pass, sizeof(pass));
@@ -217,9 +245,12 @@ unlock(EFI_SYSTEM_TABLE *st, const struct con_look *look, const CHAR16 *warn,
 		 * DENY_TRIES in a boot, then the lockout: guessing at the
 		 * keyboard costs a power cycle per few tries.  keys.wrap can
 		 * be attacked offline at any rate; the password is the
-		 * barrier.  The screen is wiped first: it keeps no username.
+		 * barrier.  The screen and codes are wiped first: the screen
+		 * keeps no username, and the lockout never returns.
 		 */
 		if (++tries == DENY_TRIES) {
+			if (codes != NULL)
+				explicit_bzero(codes, sizeof(*codes));
 			(void)st->ConOut->ClearScreen(st->ConOut);
 			puts16(st,
 			    u"?TOO MANY TRIES -- power off to retry\r\n");
@@ -229,6 +260,8 @@ unlock(EFI_SYSTEM_TABLE *st, const struct con_look *look, const CHAR16 *warn,
 		(void)st->BootServices->Stall(deny_us);
 		deny_us *= 2;
 		welcome(st, look, warn);
+		if (codes != NULL)
+			codes->show(st, codes->loader);
 		teletype(st, u"TRY AGAIN.\r\n", TTY_TEXT_US);
 	}
 }

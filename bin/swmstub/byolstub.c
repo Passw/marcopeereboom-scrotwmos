@@ -296,30 +296,109 @@ has_slot(const struct keys_wrap *kw, uint8_t type)
 }
 
 /*
- * The TPM's try: ver's sealed KEK unsealed.  0 with kek; 1 when ver has
- * no sealed file (the first boot); -2 when the PCRs are not the sealed
- * values (the boot changed); -1 when it did not unseal otherwise.
+ * The TPM's try: ver's sealed secret unsealed, the KEK and, after it, the
+ * loader's and the login's TOTP secrets when they are on (keys.h, "The
+ * TOTP codes").  0 with kek, and *has_totp 1 with both in codes; 1 when
+ * ver has no sealed file (the first boot); -2 when the PCRs are not the
+ * sealed values (the boot changed); -1 when it did not unseal otherwise.
  */
 static int
 tpm_try(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const char *ver,
-    uint8_t kek[KEYS_KEK_LEN])
+    uint8_t kek[KEYS_KEK_LEN], struct unlock_codes *codes, int *has_totp)
 {
 	CHAR16	path[PATH_MAX16];
+	uint8_t	sec[KEYS_TOTP_SEALED_LEN];
 	void	*buf;
-	UINTN	len;
+	UINTN	len, got;
 	int	u;
 
+	*has_totp = 0;
 	if (path16(path, PATH_MAX16, ver, "/" KEYS_BYOL_TPM_FILE) != 0)
 		return (-1);
 	if (esp_read(image, st, path, TPM2_SEALED_MAX, &buf, &len) !=
 	    EFI_SUCCESS)
 		return (1);
-	u = tpm_unseal(st->BootServices, buf, len, kek, KEYS_KEK_LEN);
+	u = tpm_unseal(st->BootServices, buf, len, sec, sizeof(sec), &got);
 	st->BootServices->FreePool(buf);
+	if (u == 0 && got != KEYS_KEK_LEN && got != sizeof(sec))
+		u = -1;
+	if (u == 0) {
+		memcpy(kek, sec, KEYS_KEK_LEN);
+		if (got == sizeof(sec)) {
+			memcpy(codes->loader, sec + KEYS_KEK_LEN,
+			    KEYS_TOTP_LEN);
+			memcpy(codes->login, sec + KEYS_KEK_LEN + KEYS_TOTP_LEN,
+			    KEYS_TOTP_LEN);
+			*has_totp = 1;
+		}
+	}
+	explicit_bzero(sec, sizeof(sec));
 	stack_wipe();
-	if (u != 0)
-		explicit_bzero(kek, KEYS_KEK_LEN);
 	return (u == 0 ? 0 : u == -2 ? -2 : -1);
+}
+
+/* The RTC's time, read as UTC (efi.h, EFI_TIME): 0 with *now, or -1. */
+static int
+rtc_now(EFI_SYSTEM_TABLE *st, uint64_t *now)
+{
+	EFI_TIME	tm;
+
+	if (st->RuntimeServices->GetTime(&tm, (VOID *)0) != EFI_SUCCESS)
+		return (-1);
+	*now = keys_totp_time(tm.Year, tm.Month, tm.Day, tm.Hour, tm.Minute,
+	    tm.Second);
+	return (0);
+}
+
+/*
+ * unlock's codes->ok: the login code typed, the login secret's
+ * (keys_totp_check).
+ */
+static int
+login_ok(EFI_SYSTEM_TABLE *st, const uint8_t *login, const char *typed)
+{
+	uint64_t	now;
+
+	return (rtc_now(st, &now) == 0 &&
+	    keys_totp_check(login, typed, now));
+}
+
+/* Each mark in line, right to left, a decimal digit of v, the lowest first. */
+static void
+digits(CHAR16 *line, CHAR16 mark, uint32_t v)
+{
+	CHAR16	*p;
+
+	for (p = line; *p != 0; p++)
+		;
+	while (p-- > line)
+		if (*p == mark) {
+			*p = (CHAR16)(u'0' + v % 10);
+			v /= 10;
+		}
+}
+
+/*
+ * unlock's codes->show: the loader secret's code, the phone's, or the
+ * stub is not this one.  The clock is the RTC's, read as UTC (efi.h,
+ * EFI_TIME).  In line, c is a digit of the code, s of the seconds left.
+ */
+static void
+totp_show(EFI_SYSTEM_TABLE *st, const uint8_t *loader)
+{
+	uint64_t	now;
+	CHAR16		line[] = u"LOADER CODE ccc ccc  ssS\r\n";
+
+	if (rtc_now(st, &now) != 0) {
+		puts16(st, u"?TOTP ERROR -- no clock\r\n");
+		return;
+	}
+	digits(line, u'c', keys_totp(loader, now));
+	digits(line, u's', (uint32_t)(KEYS_TOTP_STEP - now % KEYS_TOTP_STEP));
+	puts16(st, line);
+	puts16(st, u"NOTE: if authenticator does not match boot has been "
+	    u"tampered with.\r\n"
+	    u"NOTE: hit enter to refresh loader code.\r\n\r\n");
 }
 
 EFI_STATUS EFIAPI
@@ -350,6 +429,9 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	EFI_STATUS			 s;
 	int				 rc, rescue = 0, held, by_tpm = 0;
 	int				 d, kek_ok = 0, tpm_pw = 0;
+	int				 has_totp = 0;
+	struct unlock_codes		 codes = { .show = totp_show,
+					    .ok = login_ok };
 
 	rt_init(bs);
 	handoff_init(bs, rootkey, sizeof(rootkey));
@@ -411,7 +493,8 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		(void)tpm_measure(bs, rd, rd_len, "scrotwmos initrd");
 		(void)tpm_measure(bs, cmd, cmd_len, "scrotwmos cmdline");
 		if (d || !held) {
-			rc = tpm_try(image, st, vers[k], kek);
+			rc = tpm_try(image, st, vers[k], kek, &codes,
+			    &has_totp);
 			kek_ok = rc == 0;
 			if (kek_ok && !d) {
 				by_tpm = keys_unwrap_tpm(&kw, kek, master) >= 0;
@@ -434,7 +517,8 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 			puts16(st, u"\r\n\r\n");
 		}
 		rc = unlock(st, &look, note, &kw, user, master,
-		    d && kek_ok ? kek : NULL, NULL, NULL);
+		    d && kek_ok ? kek : NULL, d && has_totp ? &codes : NULL,
+		    NULL, NULL);
 		tpm_pw = kw.slot[rc].type == KEYS_SLOT_TPM_PASSWORD;
 		rescue = strlen(user) == sizeof(KEYS_RESCUE_USER) - 1 &&
 		    memcmp(user, KEYS_RESCUE_USER,
@@ -444,6 +528,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 			phrase_show(st, master);
 	}
 	explicit_bzero(kek, sizeof(kek));
+	explicit_bzero(&codes, sizeof(codes));
 	explicit_bzero(&kw, sizeof(kw));
 	(void)st->ConOut->ClearScreen(st->ConOut);
 

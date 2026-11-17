@@ -508,9 +508,13 @@ cmd_preboot(int argc, char **argv)
 		const char	*root = NULL, *what = argv[2];
 		int		 a = 3;
 
-		if (strcmp(what, "password") == 0 && argc > 3 &&
-		    strcmp(argv[3], "off") == 0) {
+		if (argc > 3 && strcmp(argv[3], "off") == 0 &&
+		    strcmp(what, "password") == 0) {
 			what = "password off";
+			a = 4;
+		} else if (argc > 3 && strcmp(argv[3], "off") == 0 &&
+		    strcmp(what, "totp") == 0) {
+			what = "totp off";
 			a = 4;
 		}
 		for (i = a; i + 1 < argc; i += 2) {

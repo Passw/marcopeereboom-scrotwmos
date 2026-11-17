@@ -31,6 +31,7 @@
 
 typedef unsigned char		UINT8;
 typedef unsigned short		UINT16;
+typedef short			INT16;
 typedef unsigned int		UINT32;
 typedef unsigned long long	UINT64;
 typedef unsigned long		UINTN;	/* natural width: 64-bit on x86_64 */
@@ -370,9 +371,30 @@ typedef struct _EFI_RUNTIME_SERVICES EFI_RUNTIME_SERVICES;
 typedef EFI_STATUS (EFIAPI *EFI_GET_VARIABLE)(CHAR16 *VariableName,
     EFI_GUID *VendorGuid, UINT32 *Attributes, UINTN *DataSize, VOID *Data);
 
+/*
+ * The real-time clock (UEFI 2.x, 8.3): byol's TOTP code reads it as
+ * UTC.  TimeZone is not read: firmwares and OSes set it with either
+ * sign, or set it and keep the clock in UTC (macOS).  swmtool preboot
+ * tpm totp says when the RTC is not the system clock.
+ */
+typedef struct {
+	UINT16	Year;
+	UINT8	Month;
+	UINT8	Day;
+	UINT8	Hour;
+	UINT8	Minute;
+	UINT8	Second;
+	UINT8	Pad1;
+	UINT32	Nanosecond;
+	INT16	TimeZone;
+	UINT8	Daylight;
+	UINT8	Pad2;
+} EFI_TIME;
+typedef EFI_STATUS (EFIAPI *EFI_GET_TIME)(EFI_TIME *Time, VOID *Capabilities);
+
 struct _EFI_RUNTIME_SERVICES {
 	EFI_TABLE_HEADER	Hdr;
-	VOID		       *GetTime;
+	EFI_GET_TIME		GetTime;
 	VOID		       *SetTime;
 	VOID		       *GetWakeupTime;
 	VOID		       *SetWakeupTime;
@@ -492,6 +514,7 @@ _Static_assert(offsetof(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL, EnableCursor) == 64,
     "EnableCursor offset");
 _Static_assert(offsetof(EFI_SYSTEM_TABLE, RuntimeServices) == 88,
     "RuntimeServices offset");
+_Static_assert(sizeof(EFI_TIME) == 16, "EFI_TIME");
 _Static_assert(offsetof(EFI_RUNTIME_SERVICES, GetVariable) == 72,
     "GetVariable offset");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, InstallMultipleProtocolInterfaces)
@@ -609,12 +632,13 @@ int	tpm_measure(EFI_BOOT_SERVICES *, const void *, UINTN, const char *what);
 int	tpm_cap(EFI_BOOT_SERVICES *);
 /*
  * byol's TPM boot (tpm.c, doc/design-byol-tpm.md).  tpm_unseal: the
- * sealed file's KEK, 0; -2 with kek zero when the PCRs are not the sealed
- * values; -1 with kek zero otherwise.  tpm_pcr_read: PCR pcr's SHA-256
- * value into out (32 bytes), 0, or -1.
+ * sealed file's secret into out (cap bytes at most), its length in *got,
+ * 0; -2 with out zero when the PCRs are not the sealed values; -1 with
+ * out zero otherwise.  tpm_pcr_read: PCR pcr's SHA-256 value into out
+ * (32 bytes), 0, or -1.
  */
 int	tpm_unseal(EFI_BOOT_SERVICES *, const void *file, UINTN len,
-	    UINT8 *kek, UINTN kek_len);
+	    UINT8 *out, UINTN cap, UINTN *got);
 int	tpm_pcr_read(EFI_BOOT_SERVICES *, UINTN pcr, UINT8 *out);
 /*
  * The salt's random bytes (rng.c): rng_init names the boot services

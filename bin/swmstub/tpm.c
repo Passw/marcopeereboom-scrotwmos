@@ -46,24 +46,26 @@ xfer(void *arg, const uint8_t *cmd, size_t clen, uint8_t *rsp,
 }
 
 int
-tpm_unseal(EFI_BOOT_SERVICES *bs, const void *file, UINTN len, UINT8 *kek,
-    UINTN kek_len)
+tpm_unseal(EFI_BOOT_SERVICES *bs, const void *file, UINTN len, UINT8 *out,
+    UINTN cap, UINTN *got)
 {
 	EFI_TCG2_PROTOCOL	*p;
 	struct tpm2_sealed	 s;
-	size_t			 got = 0;
+	size_t			 n = 0;
 	int			 rc = -1;
 
-	explicit_bzero(kek, kek_len);
+	explicit_bzero(out, cap);
+	*got = 0;
 	if ((p = tpm_tcg2(bs)) == (EFI_TCG2_PROTOCOL *)0 ||
 	    tpm2_sealed_decode(&s, file, len) != 0)
 		return (-1);
 	rng_init(bs);
 	tpm2_init(&t, xfer, p, rng_buf);
-	if (tpm2_unseal(&t, &s, kek, kek_len, &got) == 0 && got == kek_len)
+	if (tpm2_unseal(&t, &s, out, cap, &n) == 0) {
+		*got = n;
 		rc = 0;
-	else {
-		explicit_bzero(kek, kek_len);
+	} else {
+		explicit_bzero(out, cap);
 		if (TPM2_RC_POLICY_FAIL(t.rc))
 			rc = -2;
 	}

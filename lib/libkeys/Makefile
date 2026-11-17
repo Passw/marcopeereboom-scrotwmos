@@ -46,7 +46,7 @@ LIB = $(B)/libkeys.a
 # blowfish -- NaCl has no bcrypt), its crypto_hash_sha512 routed to
 # TweetNaCl's crypto_hash_sha512_tweet.
 OWN_OBJS = $(B)/keys.o $(B)/keys_admin.o $(B)/keys_place.o $(B)/keys_phrase.o \
-	$(B)/aead.o $(B)/secretbox.o $(B)/sigfile.o $(B)/sha256.o
+	$(B)/keys_totp.o $(B)/aead.o $(B)/secretbox.o $(B)/sigfile.o $(B)/sha256.o
 VEND_OBJS = $(B)/bcrypt_pbkdf.o $(B)/blowfish.o $(B)/tweetnacl.o \
 	$(B)/sha512.o $(B)/sha1.o $(B)/pkcs5_pbkdf2.o
 OBJS = $(OWN_OBJS) $(VEND_OBJS)
@@ -80,6 +80,9 @@ $(B)/keys_phrase.o: keys_phrase.c keys.h keys_internal.h \
 cmd_words = sed 's/.*/"&",/' $< > $@.tmp && mv $@.tmp $@
 $(B)/bip39_english.h: VENDOR/bip39-english.txt FORCE | $(B)
 	$(call if_changed,words)
+# byol's TOTP code: HMAC over OpenBSD's SHA-1, sha1.o's.
+$(B)/keys_totp.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ keys_totp.c
+$(B)/keys_totp.o: keys_totp.c keys.h VENDOR/sha1.h | $(B)
 $(B)/aead.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ aead.c
 $(B)/aead.o: aead.c aead.h VENDOR/tweetnacl.h | $(B)
 $(B)/secretbox.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ secretbox.c

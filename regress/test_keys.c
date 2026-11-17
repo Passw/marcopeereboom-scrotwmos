@@ -2337,6 +2337,67 @@ test_hash_residue(void)
 	    "the stack");
 }
 
+/*
+ * byol's TOTP code (keys_totp.c): RFC 6238's SHA-1 answers (Appendix B,
+ * the secret "12345678901234567890"), their last 6 digits; a UTC date
+ * in seconds; the secret in base32 as a phone takes it.
+ */
+static void
+kat_totp(void)
+{
+	static const uint8_t	sec[KEYS_TOTP_LEN] = "12345678901234567890";
+	static const struct {
+		uint64_t	t;
+		uint32_t	code;
+	} v[] = {
+		{ 59, 287082 }, { 1111111109, 81804 }, { 1111111111, 50471 },
+		{ 1234567890, 5924 }, { 2000000000, 279037 },
+		{ 20000000000ULL, 353130 },
+	};
+	char		b32[KEYS_TOTP_B32_LEN + 1];
+	uint8_t		back[KEYS_TOTP_LEN];
+	size_t		i;
+	int		ok = 1;
+
+	for (i = 0; i < sizeof(v) / sizeof(v[0]); i++)
+		if (keys_totp(sec, v[i].t) != v[i].code)
+			ok = 0;
+	tally_check(ok, "totp: RFC 6238's SHA-1 codes, 6 digits");
+	tally_check(keys_totp_time(1970, 1, 1, 0, 0, 59) == 59 &&
+	    keys_totp_time(2009, 2, 13, 23, 31, 30) == 1234567890 &&
+	    keys_totp_time(2033, 5, 18, 3, 33, 20) == 2000000000 &&
+	    keys_totp_time(2000, 2, 29, 12, 0, 0) == 951825600 &&
+	    keys_totp_time(1999, 12, 31, 23, 59, 59) == 946684799,
+	    "totp: a UTC date in seconds, a leap day and a year's end");
+	/* RFC 6238's 59 s: 287082; its steps either side, not two away. */
+	tally_check(keys_totp_check(sec, "287 082", 59) &&
+	    keys_totp_check(sec, "287082", 59 + KEYS_TOTP_STEP) &&
+	    keys_totp_check(sec, " 287 082 ", 59 - KEYS_TOTP_STEP) &&
+	    !keys_totp_check(sec, "287082", 59 + 2 * KEYS_TOTP_STEP) &&
+	    !keys_totp_check(sec, "287083", 59) &&
+	    !keys_totp_check(sec, "28708", 59) &&
+	    !keys_totp_check(sec, "2870820", 59) &&
+	    !keys_totp_check(sec, "287a082", 59) &&
+	    !keys_totp_check(sec, "", 59),
+	    "totp: a typed code: six digits, its step or one either side");
+	tally_check(keys_totp_b32(sec, b32) == KEYS_TOTP_B32_LEN &&
+	    strcmp(b32, "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ") == 0,
+	    "totp: the secret in base32, 32 letters");
+	memset(back, 0, sizeof(back));
+	tally_check(keys_totp_b32_decode(b32, back) == 0 &&
+	    memcmp(back, sec, sizeof(sec)) == 0,
+	    "totp: base32 back to the secret");
+	b32[5] = '1';
+	tally_check(keys_totp_b32_decode(b32, back) == -1 &&
+	    keys_totp_b32_decode("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJ", back) ==
+	    -1 &&
+	    keys_totp_b32_decode("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQA", back) ==
+	    -1 &&
+	    keys_totp_b32_decode("gezdgnbvgy3tqojqgezdgnbvgy3tqojq", back) ==
+	    -1,
+	    "totp: base32 refused: a bad letter, short, long, lower case");
+}
+
 int
 main(void)
 {
@@ -2347,7 +2408,7 @@ main(void)
 	uint8_t			buf[KEYS_WRAP_WIRE_LEN];
 	uint8_t			id1[KEYS_ID_LEN], id2[KEYS_ID_LEN];
 
-	tally_plan(365);
+	tally_plan(371);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -2355,6 +2416,7 @@ main(void)
 	(void)alarm(WATCHDOG_S);
 
 	kat_sha512();
+	kat_totp();
 	test_hash_residue();
 	kat_poly1305();
 	kat_ed25519();

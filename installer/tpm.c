@@ -23,6 +23,7 @@
  *	swmtool preboot tpm password [--esp <dir>]	D: TPM and password
  *	swmtool preboot tpm password off [--esp <dir>]	D back to B
  *	swmtool preboot tpm phrase [--esp <dir>]	D's phrase again
+ *	swmtool preboot tpm totp [off] [--esp <dir>]	D's TOTP codes
  *	swmtool preboot tpm seal [--esp <dir>]
  *	swmtool preboot tpm ready --esp <dir> --root <dir>	install's
  *
@@ -51,7 +52,7 @@
  *
  * password: D, from A or B.  The username and password, the recovery
  * phrase (keys.h; the master's, as swmtool place phrase shows it) shown
- * and typed back, then the KEK (B's, or a new one), the stub, the seal:
+ * and typed back, then a new KEK (never B's), the stub, the seal:
  * a TPM that does not seal changes nothing more.  Then the root's LUKS:
  * the phrase's words as keyslot TPM_RECOVERY_KEYSLOT, the password's
  * keyslot out; then keys.wrap: the TPM-and-password slots (the user's,
@@ -72,6 +73,7 @@
  * phrase: D's recovery phrase shown again, the TPM and the password
  * opening the master as password off opens it.
  * on and off refuse while D is on: from D, password off first.
+ * totp: D's TOTP codes, tpm_totp's comment.
  */
 #include <sys/stat.h>
 
@@ -80,9 +82,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "appliance.h"
@@ -95,6 +99,13 @@
 #define TPM_DEV		"/dev/tpmrm0"
 #define TPM_KEK_DIR	"/etc/swm"
 #define TPM_KEK_NAME	"tpm.kek"
+/* tpm.kek: the KEK, then the two TOTP secrets when they are on. */
+#define TPM_SEALED_LEN	KEYS_TOTP_SEALED_LEN
+#define TOTP_TRIES	3		/* each phone code's */
+#define TOTP_RTC_SKEW	60		/* s: an RTC this far off refuses */
+#define TOTP_QRENCODE	"/usr/bin/qrencode"
+/* The kernels whose sealed files a totp change keeps, to roll back. */
+#define SEALS_MAX	16
 #define TPM_EVLOG	"/sys/kernel/security/tpm0/binary_bios_measurements"
 #define EVLOG_MAX	(4U << 20)
 
@@ -311,7 +322,9 @@ pcr8(int dirfd, const char *ver, const uint8_t *cmd, size_t cmd_len,
 /* The most sections pe_hash takes: the stub has 16. */
 #define PE_SECTIONS_MAX	96
 /* The ESP's stub, the coming boot's first boot application. */
-#define TPM_STUB	"EFI/BOOT/BOOTX64.EFI"
+#define TPM_STUB_DIR	"EFI/BOOT"
+#define TPM_STUB_NAME	"BOOTX64.EFI"
+#define TPM_STUB	TPM_STUB_DIR "/" TPM_STUB_NAME
 #define TPM_STUB_MAX	(16U << 20)
 
 /* b[off, off + n) hashed into c when it is inside len: 0, or -1. */
@@ -399,6 +412,39 @@ pe_hash(const uint8_t *b, size_t len, uint8_t out[SHA256_LEN])
 	return (0);
 }
 
+/* The ESP's stub, malloc'd, its length in *n; NULL said. */
+static uint8_t *
+stub_get(const char *esp, size_t *n)
+{
+	char	path[PATH_MAX];
+
+	if ((size_t)snprintf(path, sizeof(path), "%s/" TPM_STUB, esp) >=
+	    sizeof(path)) {
+		warnx("preboot tpm: %s: name too long", esp);
+		return (NULL);
+	}
+	return (provision_read(AT_FDCWD, path, "the stub", 1, TPM_STUB_MAX,
+	    n));
+}
+
+/* b, n bytes, as the ESP's stub: 0, or -1 said. */
+static int
+stub_put(const char *esp, const uint8_t *b, size_t n)
+{
+	char	path[PATH_MAX];
+	int	fd, rc;
+
+	if ((size_t)snprintf(path, sizeof(path), "%s/" TPM_STUB_DIR, esp) >=
+	    sizeof(path) || (fd = open(path, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) == -1) {
+		warn("preboot tpm: %s", path);
+		return (-1);
+	}
+	rc = provision_replace_at(fd, TPM_STUB_NAME, b, n, NULL);
+	close(fd);
+	return (rc);
+}
+
 /*
  * PCR 4 as the coming boot leaves it after the stub: pre4, this boot's
  * before its stub, extended with the ESP's stub's digest.  That is this
@@ -411,18 +457,15 @@ pcr4(const char *esp, const uint8_t pre4[TPM2_DIGEST_LEN],
     const uint8_t app[TPM2_DIGEST_LEN], uint8_t out[TPM2_DIGEST_LEN])
 {
 	uint8_t	*b, d[SHA256_LEN];
-	char	 path[PATH_MAX];
 	size_t	 n;
 	int	 rc;
 
-	if ((size_t)snprintf(path, sizeof(path), "%s/" TPM_STUB, esp) >=
-	    sizeof(path) || (b = provision_read(AT_FDCWD, path, "the stub",
-	    1, TPM_STUB_MAX, &n)) == NULL)
+	if ((b = stub_get(esp, &n)) == NULL)
 		return (-1);
 	rc = pe_hash(b, n, d);
 	free(b);
 	if (rc != 0) {
-		warnx("preboot tpm: %s: not a PE image", path);
+		warnx("preboot tpm: %s/" TPM_STUB ": not a PE image", esp);
 		return (-1);
 	}
 	if (memcmp(d, app, SHA256_LEN) != 0)
@@ -445,7 +488,7 @@ stub_lay(const char *esp, const char *root)
 	uint8_t	*b, d[SHA256_LEN];
 	char	 path[PATH_MAX];
 	size_t	 n;
-	int	 fd = -1, rc = -1;
+	int	 rc = -1;
 
 	if ((size_t)snprintf(path, sizeof(path), "%s/" INSTALL_BYOL_TREE
 	    "/build/swmstub/byolstub.efi", root) >= sizeof(path) ||
@@ -454,37 +497,60 @@ stub_lay(const char *esp, const char *root)
 		return (-1);
 	if (pe_hash(b, n, d) != 0)
 		warnx("preboot tpm: %s: not a PE image", path);
-	else if ((size_t)snprintf(path, sizeof(path), "%s/EFI/BOOT", esp) >=
-	    sizeof(path) || (fd = open(path, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC)) == -1)
-		warn("preboot tpm: %s", path);
-	else if (provision_replace_at(fd, "BOOTX64.EFI", b, n, NULL) == 0)
-		rc = 0;
-	if (fd != -1)
-		close(fd);
+	else
+		rc = stub_put(esp, b, n);
 	free(b);
 	return (rc);
+}
+
+/*
+ * What the TPM seals, off the root: the KEK, then the two TOTP secrets
+ * when they are on (keys.h, "The TOTP codes").  Its length in *len; 0,
+ * or -1 said.
+ */
+static int
+sealed_read(uint8_t sec[TPM_SEALED_LEN], size_t *len)
+{
+	uint8_t	*b;
+	size_t	 n;
+
+	if ((b = provision_read(AT_FDCWD, TPM_KEK_DIR "/" TPM_KEK_NAME,
+	    "the TPM's key", KEYS_KEK_LEN, TPM_SEALED_LEN, &n)) == NULL)
+		return (-1);
+	if (n != KEYS_KEK_LEN && n != TPM_SEALED_LEN) {
+		warnx("preboot tpm: " TPM_KEK_DIR "/" TPM_KEK_NAME ": %zu "
+		    "bytes", n);
+		explicit_bzero(b, n);
+		free(b);
+		return (-1);
+	}
+	memcpy(sec, b, n);
+	*len = n;
+	explicit_bzero(b, n);
+	free(b);
+	return (0);
 }
 
 /* The KEK off the root: 0, or -1 said. */
 static int
 kek_read(uint8_t kek[KEYS_KEK_LEN])
 {
-	uint8_t	*b;
-	size_t	 n;
+	uint8_t	sec[TPM_SEALED_LEN];
+	size_t	n;
 
-	if ((b = provision_read(AT_FDCWD, TPM_KEK_DIR "/" TPM_KEK_NAME,
-	    "the TPM's key", KEYS_KEK_LEN, KEYS_KEK_LEN, &n)) == NULL)
+	if (sealed_read(sec, &n) != 0)
 		return (-1);
-	memcpy(kek, b, KEYS_KEK_LEN);
-	explicit_bzero(b, n);
-	free(b);
+	memcpy(kek, sec, KEYS_KEK_LEN);
+	explicit_bzero(sec, sizeof(sec));
 	return (0);
 }
 
-/* kek as root/TPM_KEK_DIR/TPM_KEK_NAME, root's, 0600: 0, or -1 said. */
+/*
+ * sec (len bytes: the KEK, or it and the two TOTP secrets) as
+ * root/TPM_KEK_DIR/TPM_KEK_NAME, root's, 0600: 0, or -1 said.
+ */
 static int
-kek_write(const char *root, const uint8_t kek[KEYS_KEK_LEN])
+sealed_write(const char *root, const uint8_t *sec, size_t len)
 {
 	char	kdir[PATH_MAX];
 	int	kfd = -1, rc = -1;
@@ -495,8 +561,7 @@ kek_write(const char *root, const uint8_t kek[KEYS_KEK_LEN])
 	if ((mkdir(kdir, 0700) != 0 && errno != EEXIST) ||
 	    (kfd = open(kdir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) == -1 ||
-	    provision_replace_at(kfd, TPM_KEK_NAME, kek, KEYS_KEK_LEN,
-	    NULL) != 0)
+	    provision_replace_at(kfd, TPM_KEK_NAME, sec, len, NULL) != 0)
 		warn("preboot tpm: %s/" TPM_KEK_NAME, kdir);
 	else
 		rc = 0;
@@ -527,12 +592,83 @@ byol_open(const char *esp)
 	return (fd);
 }
 
+/* Each kernel's sealed file as seal_kernels found it, for seals_back. */
+struct seals {
+	int	n;
+	char	ver[SEALS_MAX][NAME_MAX + 1];
+	uint8_t	file[SEALS_MAX][TPM2_SEALED_MAX];
+	size_t	len[SEALS_MAX];		/* 0: none was there */
+};
+
 /*
- * Each listed kernel's KEK sealed, into <ver>/KEYS_BYOL_TPM_FILE.  0
- * when every one sealed, -1 said.
+ * vfd's sealed file, ver's, into was before it is replaced: 0, or -1
+ * said.
  */
 static int
-tpm_seal(const char *esp)
+seals_keep(struct seals *was, int vfd, const char *ver)
+{
+	struct stat	 sb;
+	uint8_t		*b;
+	size_t		 n = 0;
+	int		 i = was->n;
+
+	if (i == SEALS_MAX || strlcpy(was->ver[i], ver,
+	    sizeof(was->ver[i])) >= sizeof(was->ver[i])) {
+		warnx("preboot tpm: %s: not kept", ver);
+		return (-1);
+	}
+	if (fstatat(vfd, KEYS_BYOL_TPM_FILE, &sb, AT_SYMLINK_NOFOLLOW) ==
+	    0) {
+		if ((b = provision_read(vfd, KEYS_BYOL_TPM_FILE,
+		    KEYS_BYOL_TPM_FILE, 1, TPM2_SEALED_MAX, &n)) == NULL)
+			return (-1);
+		memcpy(was->file[i], b, n);
+		free(b);
+	} else if (errno != ENOENT) {
+		warn("preboot tpm: %s/%s", ver, KEYS_BYOL_TPM_FILE);
+		return (-1);
+	}
+	was->len[i] = n;
+	was->n++;
+	return (0);
+}
+
+/* The sealed files in was put back, or taken out: 0, or -1 said. */
+static int
+seals_back(const char *esp, const struct seals *was)
+{
+	int	dirfd, vfd, i, rc = 0;
+
+	if (was->n == 0)
+		return (0);
+	if ((dirfd = byol_open(esp)) == -1)
+		return (-1);
+	for (i = 0; i < was->n; i++) {
+		if ((vfd = openat(dirfd, was->ver[i], O_RDONLY | O_DIRECTORY |
+		    O_NOFOLLOW | O_CLOEXEC)) == -1 || (was->len[i] > 0 ?
+		    provision_replace_at(vfd, KEYS_BYOL_TPM_FILE, was->file[i],
+		    was->len[i], NULL) : unlinkat(vfd, KEYS_BYOL_TPM_FILE,
+		    0)) != 0) {
+			warn("preboot tpm: %s/%s", was->ver[i],
+			    KEYS_BYOL_TPM_FILE);
+			rc = -1;
+		}
+		if (vfd != -1)
+			close(vfd);
+	}
+	close(dirfd);
+	return (rc);
+}
+
+/*
+ * sec (slen bytes: the KEK, and the two TOTP secrets after it when they
+ * are on) sealed for each listed kernel into <ver>/KEYS_BYOL_TPM_FILE,
+ * each file it replaces kept in was when not NULL.  0 when every one
+ * sealed, -1 said.
+ */
+static int
+seal_kernels(const char *esp, const uint8_t *sec, size_t slen,
+    struct seals *was)
 {
 	static uint8_t		 full[TPM2_PCRS][TPM2_DIGEST_LEN];
 	static uint8_t		 cut[TPM2_PCRS][TPM2_DIGEST_LEN];
@@ -541,13 +677,13 @@ tpm_seal(const char *esp)
 	static struct tpm2	 t;
 	uint8_t			 pre4[TPM2_DIGEST_LEN], app[TPM2_DIGEST_LEN];
 	struct tpm2_sealed	 s;
-	uint8_t			 kek[KEYS_KEK_LEN], file[TPM2_SEALED_MAX];
+	uint8_t			 file[TPM2_SEALED_MAX];
 	uint8_t			*log = NULL, *list = NULL, *cmd = NULL;
 	char			 path[PATH_MAX], *ver, *nl;
 	size_t			 len, list_len, cmd_len, flen;
 	int			 dirfd = -1, tfd = -1, vfd, rc = -1, sealed = 0;
 
-	if (kek_read(kek) != 0 || (dirfd = byol_open(esp)) == -1)
+	if ((dirfd = byol_open(esp)) == -1)
 		goto out;
 	if ((log = evlog_read(&len)) == NULL ||
 	    evlog_replay(log, len, full, cut, pre4, app) != 0)
@@ -583,8 +719,8 @@ tpm_seal(const char *esp)
 		if (*ver == '\0' || *ver == '.' || strchr(ver, '/') != NULL)
 			continue;
 		if (pcr8(dirfd, ver, cmd, cmd_len, vals[KEYS_TPM_PCR]) !=
-		    0 || tpm2_seal(&t, KEYS_BYOL_TPM_PCRS, vals, kek,
-		    sizeof(kek), &s) != 0 || tpm2_sealed_encode(&s, file,
+		    0 || tpm2_seal(&t, KEYS_BYOL_TPM_PCRS, vals, sec,
+		    slen, &s) != 0 || tpm2_sealed_encode(&s, file,
 		    sizeof(file), &flen) != 0) {
 			warnx("preboot tpm: %s: not sealed (rc 0x%x)", ver,
 			    t.rc);
@@ -593,6 +729,7 @@ tpm_seal(const char *esp)
 		}
 		if ((vfd = openat(dirfd, ver, O_RDONLY | O_DIRECTORY |
 		    O_NOFOLLOW | O_CLOEXEC)) == -1 ||
+		    (was != NULL && seals_keep(was, vfd, ver) != 0) ||
 		    provision_replace_at(vfd, KEYS_BYOL_TPM_FILE, file, flen,
 		    NULL) != 0) {
 			warn("preboot tpm: %s/%s", ver, KEYS_BYOL_TPM_FILE);
@@ -608,7 +745,6 @@ tpm_seal(const char *esp)
 	if (sealed == 0)
 		rc = -1;
 out:
-	explicit_bzero(kek, sizeof(kek));
 	explicit_bzero(&t, sizeof(t));
 	free(log);
 	free(list);
@@ -617,6 +753,21 @@ out:
 		close(tfd);
 	if (dirfd != -1)
 		close(dirfd);
+	return (rc);
+}
+
+/* What the root's key file holds, sealed for each kernel: seal_kernels. */
+static int
+tpm_seal(const char *esp)
+{
+	uint8_t	sec[TPM_SEALED_LEN];
+	size_t	len;
+	int	rc;
+
+	if (sealed_read(sec, &len) != 0)
+		return (-1);
+	rc = seal_kernels(esp, sec, len, NULL);
+	explicit_bzero(sec, sizeof(sec));
 	return (rc);
 }
 
@@ -734,7 +885,8 @@ tpm_on(const char *esp, const char *root, int seal)
 		goto out;
 	}
 	/* The KEK first: a keys.wrap with a slot no KEK opens seals nothing. */
-	if (kek_write(root, kek) != 0 || stub_lay(esp, root) != 0 ||
+	if (sealed_write(root, kek, KEYS_KEK_LEN) != 0 ||
+	    stub_lay(esp, root) != 0 ||
 	    wrap_write(dirfd, &kw) != 0)
 		goto out;
 	printf("preboot tpm: the TPM slot is in keys.wrap; the password "
@@ -756,12 +908,20 @@ tpm_off(const char *esp)
 	struct keys_wrap kw;
 	struct dirent	*de;
 	DIR		*d = NULL;
-	char		 path[PATH_MAX];
+	uint8_t		 master[KEYS_MASTER_LEN];
+	char		 path[PATH_MAX], *pass = NULL;
 	int		 dirfd = -1, fd, i, rc = -1;
 
 	if ((dirfd = byol_open(esp)) == -1 || wrap_read(dirfd, &kw) != 0 ||
 	    d_refused(&kw, "off"))
 		goto out;
+	/* The password, as on asks it: nothing turns off without it. */
+	if ((pass = ask_secret("Password")) == NULL)
+		goto out;
+	if (keys_unwrap(&kw, KEYS_RESCUE_USER, pass, master) < 0) {
+		warnx("tpm off: wrong password; nothing changed");
+		goto out;
+	}
 	/* The slot first: after it the TPM opens nothing. */
 	if ((i = slot_of(&kw, KEYS_SLOT_TPM)) >= 0 &&
 	    (keys_slot_del(&kw, (unsigned)i) !=
@@ -787,6 +947,8 @@ tpm_off(const char *esp)
 	printf("preboot tpm: off; the boot asks the password\n");
 	rc = 0;
 out:
+	secret_free(pass);
+	explicit_bzero(master, sizeof(master));
 	explicit_bzero(&kw, sizeof(kw));
 	if (d != NULL)
 		closedir(d);
@@ -833,14 +995,17 @@ phrase_of(const uint8_t master[KEYS_MASTER_LEN], int show,
 
 /*
  * The username and the password, asked, and the master into master as
- * preboot_login opens it (tpm, the KEK: D's slots).  0, or -1 said.
+ * preboot_login opens it (tpm, the KEK: D's slots), the slots it opened
+ * in idx when not NULL.  0, or -1 said.
  */
 static int
 ask_login(const struct keys_wrap *kw, const uint8_t *tpm, char **user,
-    char **pass, uint8_t master[KEYS_MASTER_LEN])
+    char **pass, uint8_t master[KEYS_MASTER_LEN], int *idx)
 {
-	int	idx[2];
+	int	own[2];
 
+	if (idx == NULL)
+		idx = own;
 	if ((*user = ask_line("Username", NULL)) == NULL ||
 	    (*pass = ask_secret("Password")) == NULL)
 		return (-1);
@@ -863,6 +1028,7 @@ tpm_password(const char *esp, const char *root, const char *luks)
 	struct secret	 dk = { -1, NULL, 0, "" }, pk = { -1, NULL, 0, "" };
 	struct secret	 ck = { -1, NULL, 0, "" };
 	uint8_t		 master[KEYS_MASTER_LEN], kek[KEYS_KEK_LEN];
+	uint8_t		 old[KEYS_KEK_LEN];
 	char		 words[KEYS_PHRASE_MAX], dev[PATH_MAX];
 	char		*user = NULL, *pass = NULL;
 	const char *const kill[] = { "cryptsetup", "luksKillSlot",
@@ -874,7 +1040,7 @@ tpm_password(const char *esp, const char *root, const char *luks)
 	    "--key-file", dk.path, dev, ck.path, NULL };
 	const char *const rm[] = { "cryptsetup", "luksRemoveKey",
 	    "--batch-mode", "--key-file", pk.path, dev, NULL };
-	int		 dirfd = -1, made = 0, rc = -1;
+	int		 dirfd = -1, made = 0, from_b = 0, rc = -1;
 
 	explicit_bzero(words, sizeof(words));
 	if ((dirfd = byol_open(esp)) == -1 || wrap_read(dirfd, &kw) != 0)
@@ -892,22 +1058,26 @@ tpm_password(const char *esp, const char *root, const char *luks)
 	if (root != NULL ? (size_t)snprintf(dev, sizeof(dev), "%s", luks) >=
 	    sizeof(dev) : preboot_luks_dev(dev, sizeof(dev)) != 0)
 		goto out;
-	if (ask_login(&kw, NULL, &user, &pass, master) != 0 ||
+	if (ask_login(&kw, NULL, &user, &pass, master, NULL) != 0 ||
 	    phrase_of(master, root == NULL, words) != 0)
 		goto out;
 
 	/*
-	 * The KEK, the stub, the seal: a TPM that does not seal, no more.
+	 * A new KEK, always, then the stub and the seal: a TPM that does not
+	 * seal, no more.  B's is never kept: a keys.wrap from B, put back,
+	 * would open D's box by the TPM alone, with no password.  From B,
+	 * B's KEK is kept aside and put back, sealed, if D is not reached.
 	 * The install's: a new KEK under root, nothing sealed (ready's).
 	 */
 	if (root == NULL && slot_of(&kw, KEYS_SLOT_TPM) >= 0) {
-		if (kek_read(kek) != 0)
+		if (kek_read(old) != 0)
 			goto out;
-	} else if (keys_random(kek, sizeof(kek)) != 0 ||
-	    kek_write(root != NULL ? root : "", kek) != 0)
+		from_b = 1;
+	}
+	if (keys_random(kek, sizeof(kek)) != 0 ||
+	    sealed_write(root != NULL ? root : "", kek, KEYS_KEK_LEN) != 0)
 		goto out;
-	else
-		made = root == NULL;
+	made = root == NULL;
 	if (stub_lay(esp, root != NULL ? root : "") != 0 ||
 	    (root == NULL && tpm_seal(esp) != 0)) {
 		warnx("preboot tpm: not sealed; the boot unchanged");
@@ -963,8 +1133,16 @@ tpm_password(const char *esp, const char *root, const char *luks)
 		    TPM_RECOVERY_KEYSLOT "\n");
 	rc = 0;
 out:
-	if (made && unlink(TPM_KEK_DIR "/" TPM_KEK_NAME) != 0)
+	if (made && from_b && sealed_write("", old, KEYS_KEK_LEN) != 0)
+		warnx("tpm password: B's key not put back; the boot asks the "
+		    "password: run swmtool preboot tpm password again");
+	else if (made && from_b && tpm_seal(esp) != 0)
+		warnx("tpm password: B's key not sealed; the boot asks the "
+		    "password: run swmtool preboot tpm seal");
+	else if (made && !from_b &&
+	    unlink(TPM_KEK_DIR "/" TPM_KEK_NAME) != 0)
 		warn("preboot tpm: " TPM_KEK_DIR "/" TPM_KEK_NAME);
+	explicit_bzero(old, sizeof(old));
 	secret_close(&dk);
 	secret_close(&pk);
 	secret_close(&ck);
@@ -1003,7 +1181,7 @@ tpm_password_off(const char *esp)
 		goto out;
 	}
 	if (preboot_luks_dev(dev, sizeof(dev)) != 0 || kek_read(kek) != 0 ||
-	    ask_login(&kw, kek, &user, &pass, master) != 0)
+	    ask_login(&kw, kek, &user, &pass, master, NULL) != 0)
 		goto out;
 
 	/* The root's LUKS: the password back. */
@@ -1040,6 +1218,14 @@ tpm_password_off(const char *esp)
 	}
 	if (run_tool("the recovery phrase's keyslot out", kill, NULL) != 0)
 		warnx("preboot tpm: the recovery phrase still opens the disk");
+	/*
+	 * B shows no code: the key file the KEK alone, last, so the next
+	 * reseal seals no secret.  B's stub ignores them in a sealed file
+	 * meanwhile, and one not written changes nothing but that.
+	 */
+	if (sealed_write("", kek, KEYS_KEK_LEN) != 0)
+		warnx("totp: key file not written; codes stay sealed, unused "
+		    "in B");
 	printf("preboot tpm: the boot takes the TPM alone; the password "
 	    "the fallback\n");
 	rc = 0;
@@ -1072,7 +1258,7 @@ tpm_phrase(const char *esp)
 		goto out;
 	}
 	if (kek_read(kek) != 0 || ask_login(&kw, kek, &user, &pass,
-	    master) != 0)
+	    master, NULL) != 0)
 		goto out;
 	rc = upgrade_phrase_say(master, KEYS_PHRASE_WORDS,
 	    "\nRECOVERY PHRASE:\n");
@@ -1082,6 +1268,290 @@ out:
 	explicit_bzero(master, sizeof(master));
 	explicit_bzero(kek, sizeof(kek));
 	explicit_bzero(&kw, sizeof(kw));
+	if (dirfd != -1)
+		close(dirfd);
+	return (rc);
+}
+
+/*
+ * The RTC against the system clock: the stub reads the RTC as UTC, so a
+ * clock kept in local time gives it wrong codes.  1 said when they are
+ * TOTP_RTC_SKEW s or more apart, else 0; 0 with no RTC to read.
+ */
+static int
+rtc_off(void)
+{
+	FILE		*f;
+	long long	 rtc, d;
+	int		 got;
+
+	if ((f = fopen("/sys/class/rtc/rtc0/since_epoch", "re")) == NULL)
+		return (0);
+	got = fscanf(f, "%lld", &rtc);
+	(void)fclose(f);
+	if (got != 1)
+		return (0);
+	d = rtc - (long long)time(NULL);
+	if (d > -TOTP_RTC_SKEW && d < TOTP_RTC_SKEW)
+		return (0);
+	warnx("totp: RTC off by %lld s; hwclock --systohc --utc; nothing "
+	    "changed", d);
+	return (1);
+}
+
+/*
+ * The otpauth URI a phone takes (the Key Uri Format every app reads): the
+ * label scrotwmos:<what>-<host>, the host percent-encoded but for
+ * letters, digits and "-._~".
+ */
+#define TOTP_URI	"otpauth://totp/scrotwmos:-?secret=&issuer=scrotwmos"
+static void
+uri_of(char *out, size_t cap, const char *what, const char *host,
+    const char *b32)
+{
+	static const char	hex[] = "0123456789ABCDEF";
+	char			enc[3 * HOST_NAME_MAX + 1];
+	size_t			n = 0;
+
+	for (; *host != '\0' && n + 3 < sizeof(enc); host++) {
+		if ((*host >= 'a' && *host <= 'z') ||
+		    (*host >= 'A' && *host <= 'Z') ||
+		    (*host >= '0' && *host <= '9') || strchr("-._~", *host)) {
+			enc[n++] = *host;
+			continue;
+		}
+		enc[n++] = '%';
+		enc[n++] = hex[(unsigned char)*host >> 4];
+		enc[n++] = hex[*host & 0xf];
+	}
+	enc[n] = '\0';
+	(void)snprintf(out, cap, "otpauth://totp/scrotwmos:%s-%s?secret=%s&"
+	    "issuer=scrotwmos", what, enc, b32);
+}
+
+/*
+ * One secret for a phone, what names it ("loader", "login"): its letters
+ * in fours, its otpauth URI, and its QR code by TOTP_QRENCODE (byol's
+ * base, fill.c).  A qrencode that stops before it read the URI is a
+ * SIGPIPE, ignored and said.
+ */
+static void
+totp_enroll(const char *what, const char *host,
+    const uint8_t sec[KEYS_TOTP_LEN])
+{
+	struct sigaction ign = { .sa_handler = SIG_IGN }, pipe_was;
+	char		 b32[KEYS_TOTP_B32_LEN + 1];
+	char		 uri[sizeof(TOTP_URI) + 3 * HOST_NAME_MAX +
+			    KEYS_TOTP_B32_LEN + 8];
+	FILE		*qr = NULL;
+	int		 i, bad;
+
+	(void)keys_totp_b32(sec, b32);
+	uri_of(uri, sizeof(uri), what, host, b32);
+	printf("%s secret:", what);
+	for (i = 0; i < KEYS_TOTP_B32_LEN; i += 4)
+		printf(" %.4s", b32 + i);
+	printf("\n%s uri: %s\n", what, uri);
+	fflush(stdout);
+	(void)sigaction(SIGPIPE, &ign, &pipe_was);
+	if (access(TOTP_QRENCODE, X_OK) == 0)
+		qr = popen(TOTP_QRENCODE " -t ANSIUTF8", "w");
+	bad = qr == NULL || fputs(uri, qr) == EOF;
+	if (qr != NULL && pclose(qr) != 0)
+		bad = 1;
+	if (bad)
+		warnx("totp: no QR: xbps-install qrencode");
+	(void)sigaction(SIGPIPE, &pipe_was, NULL);
+	explicit_bzero(b32, sizeof(b32));
+	explicit_bzero(uri, sizeof(uri));
+}
+
+/*
+ * The phone's code for sec, asked as prompt and checked the moment it
+ * is typed, up to TOTP_TRIES tries: a code that went stale while another
+ * was typed is asked again, not refused.  1 when one was the phone's.
+ */
+static int
+totp_asked(const char *prompt, const uint8_t sec[KEYS_TOTP_LEN])
+{
+	char	*code;
+	int	 i, ok = 0;
+
+	for (i = 0; i < TOTP_TRIES && !ok; i++) {
+		if ((code = ask_line(prompt, NULL)) == NULL)
+			break;
+		ok = keys_totp_check(sec, code, (uint64_t)time(NULL));
+		free(code);
+		if (!ok && i + 1 < TOTP_TRIES)
+			warnx("totp: wrong code; again");
+	}
+	return (ok);
+}
+
+/*
+ * The two secrets at sec, the loader's then the login's, each shown for
+ * a phone (totp_enroll) and its code typed back (totp_asked); then the
+ * screen and its scrollback cleared, typed right or not.  0, or -1 said.
+ */
+static int
+totp_phone(const uint8_t sec[2 * KEYS_TOTP_LEN])
+{
+	char	host[HOST_NAME_MAX + 1];
+	int	ok;
+
+	if (gethostname(host, sizeof(host)) != 0)
+		host[0] = '\0';
+	host[sizeof(host) - 1] = '\0';
+	totp_enroll("loader", host, sec);
+	totp_enroll("login", host, sec + KEYS_TOTP_LEN);
+	ok = totp_asked("Loader code", sec) &&
+	    totp_asked("Login code", sec + KEYS_TOTP_LEN);
+	printf("\033[H\033[2J\033[3J");
+	fflush(stdout);
+	if (!ok) {
+		warnx("totp: wrong code; nothing changed");
+		return (-1);
+	}
+	return (0);
+}
+
+/* Every D slot out of kw but slots a and b. */
+static void
+d_slots_keep(struct keys_wrap *kw, int a, int b)
+{
+	int	i;
+
+	for (i = (int)kw->nslots - 1; i >= 0; i--)
+		if (kw->slot[i].type == KEYS_SLOT_TPM_PASSWORD && i != a &&
+		    i != b)
+			(void)keys_slot_del(kw, (unsigned int)i);
+}
+
+/*
+ * D's slots and every kernel's seal moved to sec, slen bytes: a new KEK,
+ * and the two TOTP secrets after it when they are on.  An old sealed
+ * file put back (an ESP's copy) then opens nothing.  was: keys.wrap with
+ * D's slots of the old KEK; both: was and the new KEK's; now: both with
+ * the old's out.  The order, so a stop anywhere leaves a box that boots:
+ *	1. keys.wrap both: the old seals open it, and the new.
+ *	2. on: the tree's stub, the ESP's kept (one from before the codes
+ *	   refuses the longer sealed file).  A stop here, with a stub that
+ *	   changed, meets seals for the old one: the recovery phrase.
+ *	3. the key file: a reseal (hook, seal service) seals the new.
+ *	4. every kernel sealed, each one's old sealed file kept.
+ *	5. keys.wrap now.
+ * A step that fails puts back what came before it: the seals, the key
+ * file, the stub, then keys.wrap was.  A put back that fails stops
+ * there, both KEKs open; totp off, run again, moves them.  0, or -1
+ * said.
+ */
+static int
+kek_move(const char *esp, int dirfd, const struct keys_wrap *was,
+    const struct keys_wrap *both, const struct keys_wrap *now,
+    const uint8_t *sec, size_t slen)
+{
+	static struct seals	 seals;
+	uint8_t			 old[TPM_SEALED_LEN], *stub = NULL;
+	size_t			 olen, stub_len = 0;
+	int			 keyed = 0, rc = -1;
+
+	seals.n = 0;
+	if (sealed_read(old, &olen) != 0 || wrap_write(dirfd, both) != 0)
+		goto out;
+	if (slen == TPM_SEALED_LEN &&
+	    ((stub = stub_get(esp, &stub_len)) == NULL ||
+	    stub_lay(esp, "") != 0))
+		goto back;
+	if (sealed_write("", sec, slen) != 0)
+		goto back;
+	keyed = 1;
+	if (seal_kernels(esp, sec, slen, &seals) == 0 &&
+	    wrap_write(dirfd, now) == 0) {
+		rc = 0;
+		goto out;
+	}
+back:
+	if (seals_back(esp, &seals) != 0 ||
+	    (keyed && sealed_write("", old, olen) != 0) ||
+	    (stub != NULL && stub_put(esp, stub, stub_len) != 0) ||
+	    wrap_write(dirfd, was) != 0)
+		warnx("totp: put back failed; run totp off");
+	else
+		warnx("totp: put back; nothing changed");
+out:
+	free(stub);
+	explicit_bzero(old, sizeof(old));
+	explicit_bzero(&seals, sizeof(seals));
+	return (rc);
+}
+
+/*
+ * totp: D's TOTP codes (keys.h, "The TOTP codes").  on: refused off a
+ * tty (the secrets are shown) or with the RTC off; D's login asked, then
+ * a new KEK and the two secrets, both shown and typed back (totp_phone),
+ * moved in (kek_move).  off: D's login asked, then a new KEK alone moved
+ * in, whatever the key file held.  Each a new KEK, so an old sealed file
+ * opens nothing.  D only.
+ */
+static int
+tpm_totp(const char *esp, int on)
+{
+	struct keys_wrap kw, both, now;
+	uint8_t		 old[TPM_SEALED_LEN], sec[TPM_SEALED_LEN];
+	uint8_t		 master[KEYS_MASTER_LEN];
+	char		*user = NULL, *pass = NULL;
+	size_t		 olen, slen = on ? TPM_SEALED_LEN : KEYS_KEK_LEN;
+	int		 dirfd = -1, idx[2], rc = -1;
+
+	if ((dirfd = byol_open(esp)) == -1 || wrap_read(dirfd, &kw) != 0)
+		goto out;
+	if (slot_of(&kw, KEYS_SLOT_TPM_PASSWORD) < 0) {
+		warnx("totp: needs tpm password first");
+		goto out;
+	}
+	if (sealed_read(old, &olen) != 0)
+		goto out;
+	if (on && olen == TPM_SEALED_LEN) {
+		warnx("totp: on already");
+		goto out;
+	}
+	if (on && (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))) {
+		warnx("totp: not a tty; nothing changed");
+		goto out;
+	}
+	if ((on && rtc_off()) ||
+	    ask_login(&kw, old, &user, &pass, master, idx) != 0)
+		goto out;
+	if (keys_random(sec, slen) != 0) {
+		warnx("totp: no random bytes");
+		goto out;
+	}
+	if (on && totp_phone(sec + KEYS_KEK_LEN) != 0)
+		goto out;
+	/* Slots a stopped run left out; the new KEK's beside the old's. */
+	d_slots_keep(&kw, idx[0], idx[1]);
+	both = kw;
+	if (keys_slot_add_tpm_password(&both, master, sec, user, pass,
+	    0) < 0 || keys_slot_add_tpm_password(&both, master, sec,
+	    KEYS_RESCUE_USER, pass, 0) < 0) {
+		warnx("totp: D's slots not made; nothing changed");
+		goto out;
+	}
+	now = both;
+	d_slots_keep(&now, (int)both.nslots - 2, (int)both.nslots - 1);
+	if (kek_move(esp, dirfd, &kw, &both, &now, sec, slen) != 0)
+		goto out;
+	printf("totp: %s\n", on ? "on" : "off");
+	rc = 0;
+out:
+	secret_free(user);
+	secret_free(pass);
+	explicit_bzero(master, sizeof(master));
+	explicit_bzero(old, sizeof(old));
+	explicit_bzero(sec, sizeof(sec));
+	explicit_bzero(&kw, sizeof(kw));
+	explicit_bzero(&both, sizeof(both));
+	explicit_bzero(&now, sizeof(now));
 	if (dirfd != -1)
 		close(dirfd);
 	return (rc);
@@ -1151,6 +1621,10 @@ preboot_tpm(const char *what, const char *esp, const char *root,
 		return (tpm_password_off(esp));
 	if (strcmp(what, "phrase") == 0)
 		return (tpm_phrase(esp));
+	if (strcmp(what, "totp") == 0)
+		return (tpm_totp(esp, 1));
+	if (strcmp(what, "totp off") == 0)
+		return (tpm_totp(esp, 0));
 	if (strcmp(what, "seal") == 0)
 		return (tpm_seal(esp) == 0 ? tpm_pending(esp) : -1);
 	return (-2);
