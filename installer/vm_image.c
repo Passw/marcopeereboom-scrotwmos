@@ -135,54 +135,6 @@ p_image(char *b, size_t n, const char *image, const char *ext)
 	(void)snprintf(b, n, VM_IMAGES "/%s%s", image, ext);
 }
 
-/*
- * path's bytes, max at most, into *buf (malloc'd, NUL ended).  0; 1 when
- * there is none (ENOENT), unsaid; or -1 said.
- */
-int
-vm_file_read(const char *path, size_t max, char **buf, size_t *len)
-{
-	ssize_t	r;
-	size_t	n = 0;
-	char	*b;
-	int	fd;
-
-	if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
-	    O_CLOEXEC)) < 0) {
-		if (errno == ENOENT)
-			return (1);
-		warn("%s", path);
-		return (-1);
-	}
-	if ((b = malloc(max + 1)) == NULL) {
-		warn("malloc");
-		(void)close(fd);
-		return (-1);
-	}
-	while (n <= max && (r = read(fd, b + n, max + 1 - n)) != 0) {
-		if (r < 0) {
-			if (errno == EINTR)
-				continue;
-			warn("%s", path);
-			goto fail;
-		}
-		n += (size_t)r;
-	}
-	if (n > max) {
-		warnx("%s: over %zu bytes", path, max);
-		goto fail;
-	}
-	(void)close(fd);
-	b[n] = '\0';
-	*buf = b;
-	*len = n;
-	return (0);
-fail:
-	free(b);
-	(void)close(fd);
-	return (-1);
-}
-
 /* path's fragment merged into m.  0; 1 when there is none; or -1 said. */
 static int
 merge_file(struct vm_map *m, const char *path)

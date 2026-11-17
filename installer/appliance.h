@@ -545,6 +545,13 @@ int	fill_root_files(int rootfd, const char *mnt, const char *own,
 int	fill_file_at(int dirfd, const char *name, const void *buf, size_t len,
 	    mode_t mode);
 /*
+ * name in the directory dirfd, opened with flags (O_APPEND, O_CREAT and
+ * mode too) never via a link and never blocking (a FIFO a package laid
+ * there fails, it does not hang), and it must be a regular file.  The
+ * fd, or -1 said.
+ */
+int	regular_at(int dirfd, const char *name, int flags, mode_t mode);
+/*
  * The directory from, the worlds' repo or the VM kernels, copied into
  * the root rootfd (mounted at mnt) at APPLIANCE_REPO_DIR/name
  * (APPLIANCE_REPO_NAME, APPLIANCE_KERNELS_NAME), beside the place of its

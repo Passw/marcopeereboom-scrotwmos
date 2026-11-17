@@ -47,6 +47,7 @@
 #include "tally.h"
 
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -442,14 +443,72 @@ t_nl(void)
 		    socket(AF_NETLINK, SOCK_RAW, NETLINK_XFRM) != -1 ||
 		    errno != EPROTONOSUPPORT)
 			_exit(3);
+		/*
+		 * The kernel reads the family and protocol as ints: a high
+		 * word on either is no way past the rule.
+		 */
+		if (syscall(SYS_socket, (unsigned long)AF_NETLINK |
+		    0xFFFFFFFF00000000UL, (unsigned long)SOCK_RAW,
+		    (unsigned long)NETLINK_NETFILTER | 0x100000000UL) != -1 ||
+		    errno != EPROTONOSUPPORT)
+			_exit(5);
 		_exit((fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE)) >= 0 ?
 		    0 : 4);
 	}
 	st = -1;
 	if (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st))
 		st = WEXITSTATUS(st);
-	tally_check(st == 0, "nl: nftables' and xfrm's netlink refused, "
-	    "rtnetlink's made (%d)", st);
+	tally_check(st == 0, "nl: nftables' and xfrm's netlink refused, a "
+	    "high word on its family and protocol too; rtnetlink's made (%d)",
+	    st);
+}
+
+/*
+ * A tree past the fd limit's depth, 1100 directories deep, a file at the
+ * bottom: remove_beneath and shift_beneath (ids to themselves) walk it
+ * with 64 fds, one held at a time.
+ */
+static void
+t_deep(void)
+{
+	struct shift	r = { getuid(), getuid(), getgid(), getgid(), 1 };
+	struct rlimit	rl = { 64, 64 }, was;
+	char		p[PATH_MAX];
+	pid_t		pid;
+	int		st, fd, sub, i;
+
+	(void)snprintf(p, sizeof(p), "%s/deep", W);
+	if ((pid = fork()) == 0) {
+		if (mkdir(p, 0755) != 0 || (fd = open(p, O_RDONLY |
+		    O_DIRECTORY)) < 0)
+			_exit(2);
+		for (i = 0; i < 1100; i++) {
+			if (mkdirat(fd, "d", 0755) != 0 || (sub = openat(fd,
+			    "d", O_RDONLY | O_DIRECTORY)) < 0)
+				_exit(3);
+			(void)close(fd);
+			fd = sub;
+		}
+		if ((sub = openat(fd, "f", O_WRONLY | O_CREAT, 0644)) < 0)
+			_exit(4);
+		(void)close(sub);
+		(void)close(fd);
+		if (getrlimit(RLIMIT_NOFILE, &was) != 0 ||
+		    setrlimit(RLIMIT_NOFILE, &rl) != 0)
+			_exit(5);
+		/* By W's fd, as create's: shift_acl reads through it. */
+		if ((fd = open(W, O_RDONLY | O_DIRECTORY)) < 0 ||
+		    shift_beneath(fd, "deep", &r) != 0)
+			_exit(6);
+		if (remove_beneath(fd, "deep") != 0)
+			_exit(7);
+		_exit(access(p, F_OK) == 0 ? 8 : 0);
+	}
+	st = -1;
+	if (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st))
+		st = WEXITSTATUS(st);
+	tally_check(st == 0, "deep: a tree 1100 deep shifted and removed with "
+	    "64 fds (%d)", st);
 }
 
 /*
@@ -824,7 +883,7 @@ main(int argc, char **argv)
 
 	if (argc == 3 && strcmp(argv[1], "shift") == 0)
 		return (shift_inner(argv[2]));
-	tally_plan(96);
+	tally_plan(97);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
@@ -834,6 +893,7 @@ main(int argc, char **argv)
 	t_service();
 	t_past();
 	t_nl();
+	t_deep();
 	t_pid1();
 	t_killed();
 	t_args();

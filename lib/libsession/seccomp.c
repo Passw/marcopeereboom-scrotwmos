@@ -83,15 +83,20 @@
 
 /*
  * The words of an argument a rule compares: both, but ioctl's request
- * the low word alone.  The kernel's ioctl takes the request as an unsigned
- * int, and musl's ioctl(int, int) sign-extends it, so every _IOR and
- * _IOWR request (its top bit set) reaches the filter with a high word of
- * ones from musl and of zeros from glibc.
+ * the low word alone, and a deny rule's every argument the low word
+ * alone.  The kernel's ioctl takes the request as an unsigned int, and
+ * musl's ioctl(int, int) sign-extends it, so every _IOR and _IOWR
+ * request (its top bit set) reaches the filter with a high word of ones
+ * from musl and of zeros from glibc.  A deny rule's argument is an int
+ * the kernel reads (socket's family and protocol, setsockopt's level
+ * and name): a caller's high word would pass a two-word compare and
+ * reach what the rule denies.  An allow rule keeps both: a high word
+ * only narrows what it lets through.
  */
 static int
-arg_words(int nr, int arg)
+arg_words(int nr, int arg, int deny)
 {
-	return (nr == SYS_ioctl && arg == 1 ? 1 : 2);
+	return (deny || (nr == SYS_ioctl && arg == 1) ? 1 : 2);
 }
 
 /*
@@ -101,9 +106,9 @@ arg_words(int nr, int arg)
  */
 static int
 arg_clause(struct sock_filter *filter, int off, int *left, int nr, int arg,
-    uint64_t value)
+    uint64_t value, int deny)
 {
-	if (arg_words(nr, arg) == 2) {
+	if (arg_words(nr, arg, deny) == 2) {
 		filter[off++] = LD_W(ARG_HI(arg));
 		*left -= 2;
 		filter[off++] = JEQ((uint32_t)(value >> 32), 0,
@@ -162,6 +167,7 @@ install(const struct seccomp_rule *rules, int nrules, uint32_t match,
 {
 	struct sock_filter	filter[PROG_MAX];
 	int			i, off, left, acc_nr;
+	int			deny = match != SECCOMP_RET_ALLOW;
 
 	if (nrules <= 0 || nrules > SECCOMP_MAX_RULES)
 		return (-1);
@@ -199,13 +205,14 @@ install(const struct seccomp_rule *rules, int nrules, uint32_t match,
 		 * first; a mismatch at any step skips the rest of the clause.
 		 * An argument read leaves the accumulator without the number.
 		 */
-		left = 2 * arg_words(r->nr, r->arg) + (r->arg2 != 0 ?
-		    2 * arg_words(r->nr, r->arg2) : 0) + 1;
+		left = 2 * arg_words(r->nr, r->arg, deny) + (r->arg2 != 0 ?
+		    2 * arg_words(r->nr, r->arg2, deny) : 0) + 1;
 		filter[off++] = JEQ((uint32_t)r->nr, 0, (uint8_t)left);
-		off = arg_clause(filter, off, &left, r->nr, r->arg, r->value);
+		off = arg_clause(filter, off, &left, r->nr, r->arg, r->value,
+		    deny);
 		if (r->arg2 != 0)
 			off = arg_clause(filter, off, &left, r->nr, r->arg2,
-			    r->value2);
+			    r->value2, deny);
 		filter[off++] = RET(match);
 		acc_nr = 0;
 	}

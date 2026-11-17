@@ -92,41 +92,73 @@ sv_down_path(const struct sv_kind *k, char *b, size_t n, const char *name,
 	(void)snprintf(b, n, "%s/" SV_DOWN, dir);
 }
 
+/*
+ * path's bytes, max at most, into *buf (malloc'd, NUL ended).  0; 1 when
+ * there is none (ENOENT), unsaid; or -1 said.
+ */
 int
-sv_yaml_read(const struct sv_kind *k, const char *name, char **buf,
-    size_t *len, char *file, size_t fn)
+vm_file_read(const char *path, size_t max, char **buf, size_t *len)
 {
 	ssize_t	r;
 	size_t	n = 0;
 	char	*b;
-	int	fd, e;
+	int	fd;
 
-	(void)snprintf(file, fn, "%s/%s.yaml", k->dir, name);
-	if ((fd = open(file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0)
-		return (-1);
-	if ((b = malloc(VM_CONF_MAX + 1)) == NULL) {
-		e = errno;
-		(void)close(fd);
-		errno = e;
+	if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+	    O_CLOEXEC)) < 0) {
+		if (errno == ENOENT)
+			return (1);
+		warn("%s", path);
 		return (-1);
 	}
-	while (n <= VM_CONF_MAX &&
-	    (r = read(fd, b + n, VM_CONF_MAX + 1 - n)) != 0) {
+	if ((b = malloc(max + 1)) == NULL) {
+		warn("malloc");
+		(void)close(fd);
+		return (-1);
+	}
+	while (n <= max && (r = read(fd, b + n, max + 1 - n)) != 0) {
 		if (r < 0) {
 			if (errno == EINTR)
 				continue;
-			e = errno;
-			free(b);
-			(void)close(fd);
-			errno = e;
-			return (-1);
+			warn("%s", path);
+			goto fail;
 		}
 		n += (size_t)r;
 	}
+	if (n > max) {
+		warnx("%s: over %zu bytes", path, max);
+		goto fail;
+	}
 	(void)close(fd);
+	b[n] = '\0';
 	*buf = b;
 	*len = n;
 	return (0);
+fail:
+	free(b);
+	(void)close(fd);
+	return (-1);
+}
+
+int
+sv_yaml_read(const struct sv_kind *k, const char *name, char **buf,
+    size_t *len, char *file, size_t fn)
+{
+	int	rc;
+
+	(void)snprintf(file, fn, "%s/%s.yaml", k->dir, name);
+	if ((rc = vm_file_read(file, VM_CONF_MAX, buf, len)) == 1)
+		errno = ENOENT;
+	return (rc == 0 ? 0 : -1);
+}
+
+long long
+sv_now_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 
 void

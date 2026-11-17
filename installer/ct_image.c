@@ -32,8 +32,10 @@
  * image's setuid files are root's until a create moves them.  Beside
  * it <image>.log.
  *
- * A container is CT_DIR/<name>/, a copy of its image (reflinked where
- * the file system can), each id moved into the container's range, a
+ * A container is CT_DIR/<name>/root/, in its wrapper CT_DIR/<name>/
+ * (root's, the range's group, CT_WRAP_MODE: no other host user reaches
+ * it), a copy of its image (reflinked where the file system can), each
+ * id moved into the container's range, a
  * line ct:<start>:CT_RANGE_IDS of /etc/subuid's and /etc/subgid's
  * (CT_RANGE_FLOOR up, both written or neither, under shadow's locks);
  * its YAML, CT_DIR/<name>.yaml, its size's memory, cpus and pids and its
@@ -91,7 +93,10 @@ p_new(char *b, size_t n, const char *name)
 	(void)snprintf(b, n, CT_DIR "/" CT_NEW "%s", name);
 }
 
-/* name taken: its YAML, root, password, or a cut create's.  1 said; 0. */
+/*
+ * name taken: its YAML, root, password, or a cut create's or move's.  1
+ * said; 0.
+ */
 static int
 ct_taken(const char *name)
 {
@@ -103,6 +108,11 @@ ct_taken(const char *name)
 	if (vm_there(p)) {
 		warnx("%s: a cut create's or clone's, %s: swmtool ct rm %s",
 		    name, p, name);
+		return (1);
+	}
+	(void)snprintf(p, sizeof(p), CT_DIR "/.wrap.%s", name);
+	if (vm_there(p)) {
+		warnx("%s: a cut move's, %s: swmtool ct rm %s", name, p, name);
 		return (1);
 	}
 	return (0);
@@ -378,10 +388,40 @@ yaml_new(struct vm_map *m, const char *name, const char *size,
 	return (yaml_check(m, name));
 }
 
+/* nodev, dhcpcd's, at the end of the root's etc/dhcpcd.conf.  0, -1 said. */
+static int
+dhcpcd_nodev(int rootfd)
+{
+	static const char	l[] = "\n# scrotwmos: a container has no "
+	    "udev; its NICs are there (swmtool ct create).\nnodev\n";
+	struct stat		sb;
+	int			d, fd, rc = -1;
+
+	if (fstat(rootfd, &sb) != 0 || (d = openat_beneath(rootfd, "etc",
+	    O_RDONLY | O_DIRECTORY, 0, 0)) < 0) {
+		warn("etc");
+		return (-1);
+	}
+	if ((fd = regular_at(d, "dhcpcd.conf", O_WRONLY | O_APPEND | O_CREAT,
+	    0644)) >= 0) {
+		if (write(fd, l, sizeof(l) - 1) == (ssize_t)(sizeof(l) - 1) &&
+		    fchown(fd, sb.st_uid, sb.st_gid) == 0)
+			rc = 0;
+		if (close(fd) != 0)
+			rc = -1;
+	}
+	if (rc != 0)
+		warn("etc/dhcpcd.conf");
+	(void)close(d);
+	return (rc);
+}
+
 /*
  * dhcpcd on in the root at rootfd, for its NICs: its service linked in
  * CT_SVDIR (lan0's lease; VMNAT_BR's static, the seed's conf), when
- * the root has it.  0, or -1 said.
+ * the root has it, and nodev in its /etc/dhcpcd.conf, which the seed's
+ * conf begins with (dhcpcd_nodev): no udevd in a container to say a NIC
+ * is ready, so dhcpcd waits on eth0 forever without.  0, or -1 said.
  */
 static int
 dhcpcd_on(int rootfd)
@@ -402,7 +442,7 @@ dhcpcd_on(int rootfd)
 		rc = -1;
 	}
 	(void)close(d);
-	return (rc);
+	return (rc != 0 ? rc : dhcpcd_nodev(rootfd));
 }
 
 /*
@@ -479,6 +519,31 @@ new_reclaim(const char *name)
 }
 
 /*
+ * A root's wrapper, path, made: root's, its group gid (the range's
+ * first), CT_WRAP_MODE.  Its fd, or -1 said.
+ */
+static int
+wrap_make(const char *path, gid_t gid)
+{
+	int	fd;
+
+	if (mkdir(path, 0700) != 0) {
+		warn("%s", path);
+		return (-1);
+	}
+	if ((fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0 || fchown(fd, 0, gid) != 0 ||
+	    fchmod(fd, CT_WRAP_MODE) != 0) {
+		warn("%s", path);
+		if (fd >= 0)
+			(void)close(fd);
+		(void)rmdir(path);
+		return (-1);
+	}
+	return (fd);
+}
+
+/*
  * create's and clone's tail: the copy's ids moved from [uf, gf) up to
  * the range at start, its root renamed to CT_DIR/<name>, its password
  * and YAML (m, head first) laid.  On a failure all of it gone, the
@@ -490,12 +555,12 @@ ct_place(const char *name, unsigned long uf, unsigned long gf,
     const char *head)
 {
 	struct shift	r = { uf, start, gf, start, CT_RANGE_IDS };
-	char		priv[PATH_MAX], root[PATH_MAX], pp[PATH_MAX];
+	char		priv[PATH_MAX], wrap[PATH_MAX], pp[PATH_MAX];
 	char		yp[PATH_MAX];
-	int		pfd;
+	int		pfd, wfd = -1;
 
 	p_new(priv, sizeof(priv), name);
-	p_ct(root, sizeof(root), name, "");
+	p_ct(wrap, sizeof(wrap), name, "");
 	p_ct(pp, sizeof(pp), name, ".pass");
 	p_ct(yp, sizeof(yp), name, ".yaml");
 	if ((pfd = open(priv, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
@@ -503,44 +568,131 @@ ct_place(const char *name, unsigned long uf, unsigned long gf,
 		warn("%s", priv);
 	else if (shift_beneath(pfd, "root", &r) != 0)
 		warn("%s: its ids to %lu", name, start);
-	else if (renameat(pfd, "root", AT_FDCWD, root) != 0)
-		warn("%s", root);
+	else if ((wfd = wrap_make(wrap, (gid_t)start)) < 0)
+		;
+	else if (renameat(pfd, "root", wfd, CT_ROOT) != 0)
+		warn("%s/" CT_ROOT, wrap);
 	else if (vm_pass_write(pp, pass) == 0 &&
 	    vm_yaml_write(yp, m, head) == 0) {
+		(void)close(wfd);
 		(void)close(pfd);
 		(void)remove_beneath(AT_FDCWD, priv);
 		return (0);
 	}
+	if (wfd >= 0)
+		(void)close(wfd);
 	if (pfd >= 0)
 		(void)close(pfd);
 	(void)vm_shred(pp);
 	(void)unlink(yp);
-	(void)remove_beneath(AT_FDCWD, root);
+	(void)remove_beneath(AT_FDCWD, wrap);
 	(void)remove_beneath(AT_FDCWD, priv);
 	(void)subid_put(start, 0);
 	return (-1);
 }
 
-/* The host's resolver config, a copy in the root: net host's, -P's. */
-static int
-resolv_copy(int rootfd)
+int
+ct_wrap(const char *name)
 {
-	char	*b;
-	size_t	 n;
-	int	 d, rc;
+	struct stat	sb;
+	char		p[PATH_MAX], t[PATH_MAX], tr[PATH_MAX];
+	int		lk, wfd = -1, rc = -1;
 
-	if ((rc = vm_file_read(CT_RESOLV, 65536, &b, &n)) == 1)
-		return (0);
-	if (rc != 0)
+	if ((lk = vm_dir_lock(CT_DIR, "ct")) < 0)
 		return (-1);
-	if ((d = openat_beneath(rootfd, "etc", O_RDONLY | O_DIRECTORY, 0,
-	    0)) < 0) {
+	p_ct(p, sizeof(p), name, "");
+	(void)snprintf(t, sizeof(t), CT_DIR "/.wrap.%s", name);
+	(void)snprintf(tr, sizeof(tr), CT_DIR "/.wrap.%s/" CT_ROOT, name);
+	/*
+	 * A move a crash cut: the root in the wrapper, the wrapper not at
+	 * its name yet, goes on; a wrapper the root never reached goes.
+	 */
+	if (vm_there(t)) {
+		if (vm_there(tr) && !vm_there(p)) {
+			if (rename(t, p) != 0) {
+				warn("%s", p);
+				goto out;
+			}
+			printf("%s: a cut move's wrapper at its name\n", name);
+		} else if (vm_there(tr) || rmdir(t) != 0) {
+			warnx("%s: %s and %s both: one by hand", name, t, p);
+			goto out;
+		}
+	}
+	/* None, or a wrapper already (root's): nothing to move. */
+	if (lstat(p, &sb) != 0 || !S_ISDIR(sb.st_mode) || sb.st_uid == 0) {
+		rc = 0;
+		goto out;
+	}
+	/* Its group the range's, or the wrapper would bar it. */
+	if (sb.st_uid != sb.st_gid || ct_range(sb.st_uid, sb.st_gid) != 0) {
+		warnx("%s: not a container's root: a directory its range owns",
+		    p);
+		goto out;
+	}
+	if ((wfd = wrap_make(t, sb.st_gid)) < 0)
+		goto out;
+	if (renameat(AT_FDCWD, p, wfd, CT_ROOT) != 0) {
+		warn("%s", p);
+		(void)rmdir(t);
+		goto out;
+	}
+	if (rename(t, p) != 0) {
+		warn("%s", p);
+		goto out;
+	}
+	printf("%s: its root moved into its wrapper, %o\n", name,
+	    CT_WRAP_MODE);
+	rc = 0;
+out:
+	if (wfd >= 0)
+		(void)close(wfd);
+	(void)close(lk);
+	return (rc);
+}
+
+/*
+ * The root at rootfd's resolver config, the root's owner's: with dns, a
+ * VMNAT_BR guest's (its gateway: vmnat sends its 53 on to the host's
+ * resolver), that address alone; else a copy of the host's, net host's
+ * (a lan0 guest's dhcpcd writes its own).  Never the image's, the build
+ * host's.  -P's run binds the host's over it (ct_run.c).  0, or -1 said.
+ */
+static int
+resolv_put(int rootfd, const char *dns)
+{
+	struct stat	 sb;
+	char		*b = NULL, s[64];
+	const char	*w = s;
+	size_t		 n = 0;
+	int		 d, fd, rc;
+
+	if (dns != NULL)
+		n = (size_t)snprintf(s, sizeof(s), "nameserver %s\n", dns);
+	else if ((rc = vm_file_read(CT_RESOLV, 65536, &b, &n)) == 0)
+		w = b;
+	else if (rc == 1)
+		w = "";
+	else
+		return (-1);
+	if (fstat(rootfd, &sb) != 0 || (d = openat_beneath(rootfd, "etc",
+	    O_RDONLY | O_DIRECTORY, 0, 0)) < 0) {
 		warn("etc");
 		free(b);
 		return (-1);
 	}
-	rc = (unlinkat(d, "resolv.conf", 0) != 0 && errno != ENOENT) ||
-	    fill_file_at(d, "resolv.conf", b, n, 0644) != 0 ? -1 : 0;
+	rc = -1;
+	if ((unlinkat(d, "resolv.conf", 0) == 0 || errno == ENOENT) &&
+	    (fd = regular_at(d, "resolv.conf", O_WRONLY | O_CREAT | O_EXCL,
+	    0644)) >= 0) {
+		if (write(fd, w, n) == (ssize_t)n &&
+		    fchown(fd, sb.st_uid, sb.st_gid) == 0)
+			rc = 0;
+		if (close(fd) != 0)
+			rc = -1;
+	}
+	if (rc != 0)
+		warn("resolv.conf");
 	(void)close(d);
 	free(b);
 	return (rc);
@@ -632,7 +784,7 @@ create_locked(const char *name, const char *image, const char *size,
 		goto out;
 	if (copy_root(img, name, start, &rootfd) != 0 ||
 	    seed_root(rootfd, name, w, pass, nat ? &ns : NULL, (uid_t)-1,
-	    (gid_t)-1) != 0 || resolv_copy(rootfd) != 0 ||
+	    (gid_t)-1) != 0 || resolv_put(rootfd, nat ? ns.dns : NULL) != 0 ||
 	    (nb > 0 && dhcpcd_on(rootfd) != 0)) {
 		ct_unmake(name, rootfd, start);
 		goto out;
@@ -712,7 +864,7 @@ ct_down_root(const char *name, unsigned long *start)
 		warnx("%s: %s", name, up < 0 ? "state unknown" : "up");
 		return (-1);
 	}
-	p_ct(p, sizeof(p), name, "");
+	ct_root_path(p, sizeof(p), name);
 	if (lstat(p, &sb) != 0 || !S_ISDIR(sb.st_mode) || sb.st_uid == 0 ||
 	    sb.st_uid != sb.st_gid || ct_range(sb.st_uid, sb.st_gid) != 0) {
 		warnx("%s: no container's root", name);
@@ -786,7 +938,7 @@ clone_locked(const char *src, const char *dst, const char *pass,
 	if (nics_renew(&m, dst, &t, &ns, &nat, &nb) != 0 ||
 	    (nb > 0 && yaml_check(&m, dst) != 0) || (start = range_new()) == 0)
 		goto out;
-	p_ct(sp, sizeof(sp), src, "");
+	ct_root_path(sp, sizeof(sp), src);
 	/* src's ids still: its seed's files theirs, the shift moves them. */
 	if (copy_root(sp, dst, start, &rootfd) != 0 ||
 	    seed_root(rootfd, dst, w, pass, nat ? &ns : NULL, (uid_t)from,
@@ -857,9 +1009,16 @@ rm_locked(const char *name, int keep)
 	}
 	if (sv_remove(&ct_kind, name) != 0)
 		return (1);
-	/* What its runs left: its cgroups, its pid and console's dir. */
-	if (ct_cg_clean(name) != 0)
-		rc = 1;
+	/*
+	 * What its runs left: its cgroups, its pid and console's dir.  A
+	 * cgroup that holds a process still (a run not ended): its root and
+	 * range stay, or a new container's range would be that process's.
+	 */
+	if (ct_cg_clean(name) != 0) {
+		warnx("%s: its cgroup holds a process; root and range kept",
+		    name);
+		return (1);
+	}
 	(void)snprintf(p, sizeof(p), CT_RUN "/%s", name);
 	if (remove_beneath(AT_FDCWD, p) != 0) {
 		warn("%s", p);

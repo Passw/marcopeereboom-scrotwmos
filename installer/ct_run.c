@@ -85,6 +85,7 @@
 #include <grp.h>
 #include <limits.h>
 #include <net/if.h>
+#include <netinet/in.h>			/* IPPROTO_IP, IPPROTO_IPV6 */
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -172,6 +173,28 @@ static const struct seccomp_rule	ct_nl_denied[] = {
 	{ SYS_socket, 0, AF_NETLINK, 2, NETLINK_XFRM },
 };
 
+/*
+ * The old tables' writes, by setsockopt on any socket with
+ * CAP_NET_ADMIN, each its own parser of the kernel's: iptables' and
+ * ip6tables' replace and counters (64, 65), arptables' (96, 97) and
+ * ebtables' (128, 129), all at IPPROTO_IP but ip6tables' at
+ * IPPROTO_IPV6.  dhcpcd writes none.  A deny compares the low word, as
+ * the kernel reads the int (seccomp.c's arg_words).
+ */
+#define CT_XT_REPLACE	64	/* IPT_SO_SET_REPLACE, IP6T_'s */
+#define CT_ARPT_REPLACE	96	/* ARPT_SO_SET_REPLACE */
+#define CT_EBT_ENTRIES	128	/* EBT_SO_SET_ENTRIES */
+static const struct seccomp_rule	ct_xt_denied[] = {
+	{ SYS_setsockopt, 1, IPPROTO_IP, 2, CT_XT_REPLACE },
+	{ SYS_setsockopt, 1, IPPROTO_IP, 2, CT_XT_REPLACE + 1 },
+	{ SYS_setsockopt, 1, IPPROTO_IPV6, 2, CT_XT_REPLACE },
+	{ SYS_setsockopt, 1, IPPROTO_IPV6, 2, CT_XT_REPLACE + 1 },
+	{ SYS_setsockopt, 1, IPPROTO_IP, 2, CT_ARPT_REPLACE },
+	{ SYS_setsockopt, 1, IPPROTO_IP, 2, CT_ARPT_REPLACE + 1 },
+	{ SYS_setsockopt, 1, IPPROTO_IP, 2, CT_EBT_ENTRIES },
+	{ SYS_setsockopt, 1, IPPROTO_IP, 2, CT_EBT_ENTRIES + 1 },
+};
+
 #define NELEM(a)	((int)(sizeof(a) / sizeof((a)[0])))
 
 /* ct_filter on this process, c's container's.  0, or -1 said. */
@@ -182,9 +205,10 @@ ct_filter(const struct ct_conf *c)
 	    SECCOMP_RET_ERRNO | ENOSYS) != 0 ||
 	    seccomp_install_past(CT_SYS_LAST, SECCOMP_RET_ERRNO | ENOSYS) !=
 	    0 ||
-	    (c->net == CT_NET_BRIDGE && seccomp_install_deny_rules(
+	    (c->net == CT_NET_BRIDGE && (seccomp_install_deny_rules(
 	    ct_nl_denied, NELEM(ct_nl_denied), SECCOMP_RET_ERRNO |
-	    EPROTONOSUPPORT) != 0) ||
+	    EPROTONOSUPPORT) != 0 || seccomp_install_deny_rules(ct_xt_denied,
+	    NELEM(ct_xt_denied), SECCOMP_RET_ERRNO | EPERM) != 0)) ||
 	    seccomp_install_deny_masked(ct_denied, NELEM(ct_denied),
 	    ct_masked, NELEM(ct_masked), NULL, SECCOMP_RET_ERRNO | EPERM) !=
 	    0) {
@@ -535,6 +559,34 @@ bind_host(int rootfd, const struct ct_bind *b)
 }
 
 /*
+ * -P's run: the host's resolver config bound read-only over the root's,
+ * the root's own file never written for it.  0, or -1 said.
+ */
+static int
+resolv_bind(int rootfd)
+{
+	int	fd, rc;
+
+	if ((fd = open("/etc/resolv.conf", O_PATH | O_CLOEXEC)) < 0) {
+		warn("/etc/resolv.conf");
+		return (-1);
+	}
+	rc = bind_at(rootfd, "etc/resolv.conf", fd, "", 1, 1);
+	(void)close(fd);
+	return (rc);
+}
+
+int
+ct_net_mine(const struct stat *its)
+{
+	struct stat	mine;
+
+	if (stat("/proc/self/ns/net", &mine) != 0)
+		return (-1);
+	return (mine.st_dev == its->st_dev && mine.st_ino == its->st_ino);
+}
+
+/*
  * The root's mounts, in pid 1's mount namespace: the root itself (temp:
  * an overlay on it, its writes in a tmpfs on CT_RUN, which only this
  * namespace sees), /proc of its pid namespace, /sys with its own net
@@ -549,7 +601,7 @@ root_lay(const struct ct_run *r, int *master, int *slave)
 	size_t			 i;
 	int			 rootfd;
 
-	(void)snprintf(root, sizeof(root), CT_DIR "/%s", r->name);
+	ct_root_path(root, sizeof(root), r->name);
 	if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) {
 		warn("/: private");
 		return (-1);
@@ -589,6 +641,8 @@ root_lay(const struct ct_run *r, int *master, int *slave)
 	for (i = 0; i < c->nbind; i++)
 		if (bind_host(rootfd, &c->bind[i]) != 0)
 			goto fail;
+	if (r->pkgnet && resolv_bind(rootfd) != 0)
+		goto fail;
 	if (fchdir(rootfd) != 0 || syscall(SYS_pivot_root, ".", ".") != 0 ||
 	    umount2(".", MNT_DETACH) != 0 || chdir("/") != 0) {
 		warn("pivot_root");
@@ -845,6 +899,24 @@ net_lay(void)
  * console (f->master, f->slave), its net (none: lo, ping), the filter
  * on.  0, or -1 said.
  */
+/*
+ * This process the container's root, in its user namespace, and not
+ * dumpable till its exec: no process of the container's ptraces it, nor
+ * reads its fds or memory.  The prctl after the ids: their change sets
+ * dumpable to fs.suid_dumpable, which may be 1.  0, or -1 said.
+ */
+static int
+root_be(void)
+{
+	if (setgroups(0, NULL) != 0 || setresgid(0, 0, 0) != 0 ||
+	    setresuid(0, 0, 0) != 0 || prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) !=
+	    0) {
+		warn("the container's root");
+		return (-1);
+	}
+	return (0);
+}
+
 static int
 pid1_lay(const struct ct_run *r, struct pid1_fds *f)
 {
@@ -853,11 +925,8 @@ pid1_lay(const struct ct_run *r, struct pid1_fds *f)
 	if (read(f->sync, &b, 1) != 1)
 		return (-1);
 	(void)close(f->sync);
-	if (setgroups(0, NULL) != 0 || setresgid(0, 0, 0) != 0 ||
-	    setresuid(0, 0, 0) != 0) {
-		warn("the container's root");
+	if (root_be() != 0)
 		return (-1);
-	}
 	if (syscall(SYS_unshare, CLONE_NEWCGROUP) != 0) {
 		warn("unshare");
 		return (-1);
@@ -1144,21 +1213,12 @@ con_serve(struct con *k, const struct pollfd pfd[3])
 		con_client(k, pfd[2].revents);
 }
 
-static long
-now_ms(void)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (ts.tv_sec * 1000L + ts.tv_nsec / 1000000L);
-}
-
 /* run's loop's state: its container, its stop, its deadline. */
 struct run_st {
 	const char	*name;
 	pid_t		 p1;
 	int		 stop;		/* the stop's end; -1 once sent */
-	long		 due;		/* the next deadline, ms; -1 none */
+	long long	 due;		/* the next deadline, ms; -1 none */
 	int		 killed;	/* cgroup.kills written */
 };
 
@@ -1186,7 +1246,7 @@ run_stop(struct run_st *u)
 	(void)write(u->stop, "", 1);
 	(void)close(u->stop);
 	u->stop = -1;
-	u->due = now_ms() + CT_STOP_WAIT_S * 1000L;
+	u->due = sv_now_ms() + CT_STOP_WAIT_S * 1000L;
 }
 
 /* The deadline passed: cgroup.kill, once more CT_KILL_WAIT_S on. */
@@ -1201,7 +1261,7 @@ run_kill(struct run_st *u)
 	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/ct/cgroup.kill", u->name);
 	(void)put(p, "1");
 	run_killed(u->name, 1);
-	u->due = u->killed++ ? -1 : now_ms() + CT_KILL_WAIT_S * 1000L;
+	u->due = u->killed++ ? -1 : sv_now_ms() + CT_KILL_WAIT_S * 1000L;
 }
 
 /*
@@ -1222,7 +1282,7 @@ run_loop(const char *name, pid_t p1, int stop, struct con *k)
 	(void)sigaddset(&set, SIGTERM);
 	(void)sigaddset(&set, SIGINT);
 	(void)sigaddset(&set, SIGHUP);
-	if ((sfd = signalfd(-1, &set, SFD_CLOEXEC)) < 0) {
+	if ((sfd = signalfd(-1, &set, SFD_NONBLOCK | SFD_CLOEXEC)) < 0) {
 		warn("signalfd");
 		(void)kill(p1, SIGKILL);
 		return (1);
@@ -1233,11 +1293,15 @@ run_loop(const char *name, pid_t p1, int stop, struct con *k)
 		pfd[0].events = POLLIN;
 		t = -1;
 		if (u.due >= 0)
-			t = u.due > now_ms() ? (int)(u.due - now_ms()) : 0;
-		if (poll(pfd, 4, t) < 0 && errno != EINTR)
+			t = u.due > sv_now_ms() ? (int)(u.due - sv_now_ms()) : 0;
+		/* A poll a signal broke: its revents not this round's. */
+		if (poll(pfd, 4, t) < 0) {
+			if (errno == EINTR)
+				continue;
 			break;
+		}
 		con_serve(k, pfd + 1);
-		if (u.due >= 0 && now_ms() >= u.due)
+		if (u.due >= 0 && sv_now_ms() >= u.due)
 			run_kill(&u);
 		if (!(pfd[0].revents & POLLIN) ||
 		    read(sfd, &si, sizeof(si)) != (ssize_t)sizeof(si))
@@ -1486,7 +1550,7 @@ static void __attribute__((noreturn))
 mover(const struct ct_run *r, int req, int ack, uid_t uid, gid_t gid)
 {
 	struct nl_link	l;
-	struct stat	mine, its;
+	struct stat	its;
 	pid_t		pid;
 	char		host[IFNAMSIZ], peer[IFNAMSIZ], eth[IFNAMSIZ];
 	char		p[64];
@@ -1513,8 +1577,7 @@ mover(const struct ct_run *r, int req, int ack, uid_t uid, gid_t gid)
 	    !ct_pid1_is(r->name, pid, uid, getppid()) ||
 	    (ns = open(p, O_RDONLY | O_CLOEXEC)) < 0 ||
 	    syscall(SYS_pidfd_send_signal, pfd, 0, NULL, 0) != 0 ||
-	    stat("/proc/self/ns/net", &mine) != 0 || fstat(ns, &its) != 0 ||
-	    (mine.st_dev == its.st_dev && mine.st_ino == its.st_ino)) {
+	    fstat(ns, &its) != 0 || ct_net_mine(&its) != 0) {
 		warnx("%s: pid %d: not its pid 1", r->name, (int)pid);
 		_exit(1);
 	}
@@ -1755,6 +1818,15 @@ ns_join(const char *name, int pidfd)
 {
 	char	p[PATH_MAX], v[16];
 
+	/*
+	 * Not dumpable from its setns on: in the container's user namespace
+	 * with the host's ids, its root's CAP_SYS_PTRACE reaches this
+	 * process; root_be sets it again after the ids.
+	 */
+	if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) {
+		warn("PR_SET_DUMPABLE");
+		return (-1);
+	}
 	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/ct/cgroup.procs", name);
 	(void)snprintf(v, sizeof(v), "%d", (int)getpid());
 	if (put(p, v) != 0)
@@ -1764,12 +1836,7 @@ ns_join(const char *name, int pidfd)
 		warn("setns");
 		return (-1);
 	}
-	if (setgroups(0, NULL) != 0 || setresgid(0, 0, 0) != 0 ||
-	    setresuid(0, 0, 0) != 0) {
-		warn("the container's root");
-		return (-1);
-	}
-	return (0);
+	return (root_be());
 }
 
 /*
@@ -1810,14 +1877,21 @@ exec_in(const struct ct_conf *c, char *const argv[], int slave,
 	char			 p[PATH_MAX];
 	int			 i;
 
+	/*
+	 * A session of its own always: with no pty, no controlling terminal,
+	 * so its /dev/tty (the host's node) is no caller's terminal.
+	 */
+	if (setsid() < 0)
+		_exit(126);
 	if (slave >= 0) {
-		if (setsid() < 0 || ioctl(slave, TIOCSCTTY, 0) != 0)
+		if (ioctl(slave, TIOCSCTTY, 0) != 0)
 			_exit(126);
 		for (i = 0; i < 3; i++)
 			if (tty[i] && dup2(slave, i) < 0)
 				_exit(126);
 	}
 	closefrom(STDERR_FILENO + 1);
+	(void)umask(022);
 	if (argv[0] == NULL)
 		argv = sh;
 	if (chdir("/") != 0 || ct_which(argv[0], p, sizeof(p)) != 0) {
@@ -1864,12 +1938,31 @@ pty_for(const int tty[3], int *master, int *slave)
 	return (0);
 }
 
-int
-ct_exec(const char *name, int pidfd, const struct ct_conf *c,
+/* A child's end as an exit status: its own, or 128 and its signal's. */
+static int
+exec_wait(pid_t child)
+{
+	int	st;
+
+	while (waitpid(child, &st, 0) < 0)
+		if (errno != EINTR) {
+			warn("waitpid");
+			return (1);
+		}
+	return (WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
+}
+
+/*
+ * ct_exec's child: the container's namespaces joined by pidfd, the
+ * command run in them on a pty of its own when the caller's is a
+ * terminal, relayed.  Its status.
+ */
+static int
+exec_joined(const char *name, int pidfd, const struct ct_conf *c,
     char *const argv[])
 {
 	pid_t	child;
-	int	tty[3], master, slave, out, st, i;
+	int	tty[3], master, slave, out, i;
 
 	if (ns_join(name, pidfd) != 0)
 		return (1);
@@ -1892,10 +1985,26 @@ ct_exec(const char *name, int pidfd, const struct ct_conf *c,
 		    0);
 		(void)close(master);
 	}
-	while (waitpid(child, &st, 0) < 0)
-		if (errno != EINTR) {
-			warn("waitpid");
-			return (1);
-		}
-	return (WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st));
+	return (exec_wait(child));
+}
+
+/*
+ * The namespaces joined in a child, never the caller: it goes on in the
+ * host's -- ct_packages stops the run and takes its mark by the host's
+ * paths, which the container's mount namespace has not.
+ */
+int
+ct_exec(const char *name, int pidfd, const struct ct_conf *c,
+    char *const argv[])
+{
+	pid_t	child;
+
+	if ((child = fork()) < 0) {
+		warn("fork");
+		return (1);
+	}
+	if (child == 0)
+		_exit(exec_joined(name, pidfd, c, argv));
+	(void)close(pidfd);
+	return (exec_wait(child));
 }

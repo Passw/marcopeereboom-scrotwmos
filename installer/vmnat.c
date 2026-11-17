@@ -68,6 +68,7 @@
 #include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_tap.h"
 #include "vm.h"
+#include "sv.h"
 
 #define VMNAT_SYS	"/sys/class/net/" VMNAT_BR "/bridge"
 #define VMNAT_RETRY_S	60	/* a failed lay, the run ended this late */
@@ -96,15 +97,6 @@ static struct net_nat_fwd	fwd[VM_FWD_MAX];
 static size_t			nfwd;
 static struct net_nat_fwd	chg[2 * VM_FWD_MAX];
 static size_t			nchg;
-
-static long long
-now_ms(void)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
-}
 
 /* Why a refused server is no guest's resolver, for the log. */
 static const char *
@@ -484,7 +476,7 @@ cmd_vmnat(int argc, char **argv)
 	for (;;) {
 		pfd[0].revents = pfd[1].revents = pfd[2].revents = 0;
 		/* No timer but a read due: a wait on events alone. */
-		now = now_ms();
+		now = sv_now_ms();
 		if (poll(pfd, 3, resolv_due == 0 ? -1 : resolv_due <= now ?
 		    0 : (int)(resolv_due - now)) == -1) {
 			if (errno == EINTR)
@@ -492,10 +484,10 @@ cmd_vmnat(int argc, char **argv)
 			err(1, "poll");
 		}
 		if (pfd[1].revents != 0 && net_dns_hostw_event(&resolv))
-			resolv_due = now_ms() + NET_DNS_HOSTW_SETTLE_MS;
+			resolv_due = sv_now_ms() + NET_DNS_HOSTW_SETTLE_MS;
 		/* Not written or not healed: the run ends, runit's again. */
 		if ((pfd[2].revents != 0 && fwd_hup(hup) != 0) ||
-		    (resolv_due != 0 && now_ms() >= resolv_due &&
+		    (resolv_due != 0 && sv_now_ms() >= resolv_due &&
 		    resolv_read() != 0) ||
 		    (pfd[0].revents != 0 && nft_events(fd) &&
 		    vmnat_heal() != 0)) {

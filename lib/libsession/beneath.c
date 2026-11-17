@@ -28,6 +28,7 @@
 #include <limits.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -99,37 +100,176 @@ opendir_at(int dirfd)
 	return (d);
 }
 
+/*
+ * A walk's way down: each directory it is in below the first, by its
+ * name in its parent, its stat as first seen (the identity the way up
+ * checks), and where its parent's read resumes.  On the heap: a walk
+ * holds one directory open, however deep the tree.
+ */
+struct level {
+	char		name[NAME_MAX + 1];
+	struct stat	sb;
+	long		off;
+};
+
+/*
+ * fd's parent, by "..", checked to be the directory the walk came down
+ * from (want, its stat): fd closed either way.  The parent's fd, or -1
+ * with errno.
+ */
+static int
+walk_up(int fd, const struct stat *want)
+{
+	struct stat	st;
+	int		up, saved;
+
+	up = openat(fd, "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	saved = errno;
+	(void)close(fd);
+	if (up < 0) {
+		errno = saved;
+		return (-1);
+	}
+	if (fstat(up, &st) != 0 || st.st_dev != want->st_dev ||
+	    st.st_ino != want->st_ino) {
+		(void)close(up);
+		errno = ESTALE;
+		return (-1);
+	}
+	return (up);
+}
+
+/*
+ * name in dirfd walked, no link followed, after its contents each
+ * directory: file(dirfd, name, sb, arg) for each entry not a directory,
+ * dir(...) for each directory once what is in it is done, name's own
+ * last.  One directory open at a time, its parents left by "..", each
+ * checked (walk_up): a tree as deep as it likes takes no more fds.  The
+ * first failure stops it.  0, or -1 with errno.
+ */
+static int
+walk(int dirfd, const char *name,
+    int (*file)(int, const char *, const struct stat *, const void *),
+    int (*dir)(int, const char *, const struct stat *, const void *),
+    const void *arg)
+{
+	struct level	*l = NULL, *t;
+	struct dirent	*de;
+	struct stat	 sb, st;
+	DIR		*d;
+	size_t		 n = 0, max = 0;
+	long		 off = 0;
+	int		 fd, sub, down, saved, rc = -1;
+
+	if (fstatat(dirfd, name, &sb, AT_SYMLINK_NOFOLLOW) != 0)
+		return (-1);
+	if (!S_ISDIR(sb.st_mode))
+		return (file(dirfd, name, &sb, arg));
+	if ((fd = openat(dirfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0)
+		return (-1);
+	for (;;) {
+		if ((sub = dup(fd)) < 0 || (d = fdopendir(sub)) == NULL) {
+			if (sub >= 0)
+				(void)close(sub);
+			break;
+		}
+		seekdir(d, off);
+		down = 0;
+		while (!down && (de = readdir(d)) != NULL) {
+			if (strcmp(de->d_name, ".") == 0 ||
+			    strcmp(de->d_name, "..") == 0)
+				continue;
+			if (fstatat(fd, de->d_name, &st,
+			    AT_SYMLINK_NOFOLLOW) != 0)
+				break;
+			if (!S_ISDIR(st.st_mode)) {
+				if (file(fd, de->d_name, &st, arg) != 0)
+					break;
+				continue;
+			}
+			if (n == max) {
+				if ((t = reallocarray(l, max * 2 + 16,
+				    sizeof(*l))) == NULL)
+					break;
+				l = t;
+				max = max * 2 + 16;
+			}
+			(void)strlcpy(l[n].name, de->d_name,
+			    sizeof(l[n].name));
+			l[n].sb = st;
+			l[n++].off = telldir(d);
+			down = 1;
+		}
+		saved = errno;
+		(void)closedir(d);
+		errno = saved;
+		if (down) {
+			t = &l[n - 1];
+			if ((sub = openat(fd, t->name, O_RDONLY | O_DIRECTORY |
+			    O_NOFOLLOW | O_CLOEXEC)) < 0)
+				break;
+			if (fstat(sub, &st) != 0 || st.st_dev != t->sb.st_dev ||
+			    st.st_ino != t->sb.st_ino) {
+				(void)close(sub);
+				errno = ESTALE;
+				break;
+			}
+			(void)close(fd);
+			fd = sub;
+			off = 0;
+			continue;
+		}
+		if (de != NULL)
+			break;
+		/* This directory done: its parent's walk goes on. */
+		if (n == 0) {
+			(void)close(fd);
+			fd = -1;
+			rc = dir(dirfd, name, &sb, arg);
+			break;
+		}
+		t = &l[--n];
+		if ((fd = walk_up(fd, n > 0 ? &l[n - 1].sb : &sb)) < 0 ||
+		    dir(fd, t->name, &t->sb, arg) != 0)
+			break;
+		off = t->off;
+	}
+	saved = errno;
+	if (fd >= 0)
+		(void)close(fd);
+	free(l);
+	errno = saved;
+	return (rc);
+}
+
+/* walk's for remove_beneath: a file unlinked, a directory removed. */
+static int
+rm_file(int dirfd, const char *name, const struct stat *sb,
+    const void *arg)
+{
+	(void)sb;
+	(void)arg;
+	return (unlinkat(dirfd, name, 0));
+}
+
+static int
+rm_dir(int dirfd, const char *name, const struct stat *sb,
+    const void *arg)
+{
+	(void)sb;
+	(void)arg;
+	return (unlinkat(dirfd, name, AT_REMOVEDIR));
+}
+
 int
 remove_beneath(int dirfd, const char *name)
 {
-	struct dirent	*de;
-	DIR		*d;
-	int		 fd, saved, rc = 0;
-
 	if (unlinkat(dirfd, name, 0) == 0 || errno == ENOENT)
 		return (0);
 	if (errno != EISDIR && errno != EPERM)
 		return (-1);
-	if ((fd = openat(dirfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-	    O_CLOEXEC)) < 0)
-		return (-1);
-	if ((d = fdopendir(fd)) == NULL) {
-		saved = errno;
-		(void)close(fd);
-		errno = saved;
-		return (-1);
-	}
-	while ((de = readdir(d)) != NULL)
-		if (strcmp(de->d_name, ".") != 0 &&
-		    strcmp(de->d_name, "..") != 0 &&
-		    remove_beneath(fd, de->d_name) != 0)
-			rc = -1;
-	saved = errno;
-	(void)closedir(d);
-	if (rc == 0 && unlinkat(dirfd, name, AT_REMOVEDIR) != 0)
-		return (-1);
-	errno = saved;
-	return (rc);
+	return (walk(dirfd, name, rm_file, rm_dir, NULL));
 }
 
 /* A POSIX ACL's xattr (linux/posix_acl_xattr.h): a version, entries. */
@@ -238,34 +378,16 @@ shift_one(int dirfd, const char *name, const struct stat *sb,
 	return (rc);
 }
 
+/* walk's for shift_beneath: each entry, a directory after its own. */
+static int
+shift_at(int dirfd, const char *name, const struct stat *sb,
+    const void *arg)
+{
+	return (shift_one(dirfd, name, sb, arg));
+}
+
 int
 shift_beneath(int dirfd, const char *name, const struct shift *r)
 {
-	struct dirent	*de;
-	struct stat	 sb;
-	DIR		*d;
-	int		 fd, saved, rc = 0;
-
-	if (fstatat(dirfd, name, &sb, AT_SYMLINK_NOFOLLOW) != 0)
-		return (-1);
-	if (!S_ISDIR(sb.st_mode))
-		return (shift_one(dirfd, name, &sb, r));
-	if ((fd = openat(dirfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-	    O_CLOEXEC)) < 0)
-		return (-1);
-	if ((d = fdopendir(fd)) == NULL) {
-		saved = errno;
-		(void)close(fd);
-		errno = saved;
-		return (-1);
-	}
-	while (rc == 0 && (de = readdir(d)) != NULL)
-		if (strcmp(de->d_name, ".") != 0 &&
-		    strcmp(de->d_name, "..") != 0)
-			rc = shift_beneath(fd, de->d_name, r);
-	saved = errno;
-	(void)closedir(d);
-	errno = saved;
-	/* The directory after what is in it: its ids its range's to the end. */
-	return (rc == 0 ? shift_one(dirfd, name, &sb, r) : -1);
+	return (walk(dirfd, name, shift_at, shift_at, r));
 }

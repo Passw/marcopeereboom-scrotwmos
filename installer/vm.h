@@ -329,7 +329,7 @@ int	vm_pass_print(const char *path, const char *name);
 int	vm_shred(const char *path);
 /*
  * path's bytes, max at most, into *buf (malloc'd, NUL ended).  0; 1
- * when there is none, unsaid; or -1 said.
+ * when there is none, unsaid; or -1 said (sv.c, sv_yaml_read's too).
  */
 int	vm_file_read(const char *path, size_t max, char **buf, size_t *len);
 int	vm_image_list(void);

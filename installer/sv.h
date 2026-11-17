@@ -62,6 +62,8 @@ void	sv_down_path(const struct sv_kind *k, char *b, size_t n,
 	    const char *name, int temp);
 
 void	sv_nap_ms(long ms);
+/* CLOCK_MONOTONIC's now, ms: a deadline's clock. */
+long long	sv_now_ms(void);
 
 /*
  * The service at link's state.  0, -1 when no runsv holds it, or -2
@@ -121,8 +123,8 @@ enum vm_state	sv_state(const struct sv_kind *k, const char *name,
 int	sv_scan(const struct sv_kind *k, struct vm_name **names);
 
 /*
- * name's YAML, read whole into *buf (malloc'd), its path in file.  0, or
- * -1 (errno).
+ * name's YAML, read whole into *buf (malloc'd, NUL ended; vm_file_read),
+ * its path in file.  0, or -1: ENOENT unsaid, the rest said.
  */
 int	sv_yaml_read(const struct sv_kind *k, const char *name, char **buf,
 	    size_t *len, char *file, size_t fn);

@@ -203,6 +203,18 @@ if [ "${2:-}" = inner ]; then
 	fi
 	rm -f /etc/resolv.conf
 	echo "nameserver 192.0.2.2" > /etc/resolv.conf
+	# The guests' YAMLs and services the test's, a tmpfs each: the
+	# watch reads no forward of the host's VMs and containers, and vm
+	# port's HUP reaches no vmnat of the host's.
+	# /var/service a link (Void's, to /run/runit/runsvdir/current),
+	# its target the one masked; under runbox, /run its own, none there
+	# and no host vmnat to reach.
+	if ! { mount -t tmpfs tmpfs /var/lib &&
+	    { [ ! -d /var/service ] ||
+	    mount -t tmpfs tmpfs "$(readlink -f /var/service)"; }; }; then
+		echo "VARLIB=no" > "$W/res"
+		exit 0
+	fi
 
 	# The service's swmtool vmnat: it lays, says so, then watches.  In
 	# a PID namespace of its own, its unshare's ($U) child: unshare
@@ -349,12 +361,12 @@ if [ "${2:-}" = inner ]; then
 	ask FOLLOW "$G"
 	queries FOLLOW
 
-	# fwd: the guest a VM's YAML (a tmpfs on /var/lib, none of the
+	# fwd: the guest a VM's YAML (the tmpfs on /var/lib, none of the
 	# host's).  vm port's forward, tcp 8080 to the guest's 80, then the
 	# watch's HUP, as vmnat's service would take it: laid, said.  The
 	# LAN host reaches the host's 192.0.2.1:8080, the host its own, the
 	# guest's listener answering.
-	mount -t tmpfs tmpfs /var/lib && mkdir -p /var/lib/scrotwmos/vm &&
+	mkdir -p /var/lib/scrotwmos/vm &&
 	    printf 'vmnat0: 10.83.87.5\n' > /var/lib/scrotwmos/vm/g.yaml ||
 	    setup_no
 	"$SWMTOOL" vm port g add tcp:8080:80 > "$W/port.out" 2>&1
@@ -526,6 +538,7 @@ timeout 180 unshare --net --mount --fork sh "$0" "$B" inner "$W"
 [ -r "$W/res" ] || skip "the namespaces did not run"
 . "$W/res"
 [ "${ETC:-}" = no ] && skip "no overlay on /etc"
+[ "${VARLIB:-}" = no ] && skip "no tmpfs on /var/lib or /var/service"
 
 _f=${FLAGS:-0x0}
 if [ "${RUN:-}" = 0 ] && [ "${BRIDGE:-}" = yes ] &&
@@ -677,8 +690,9 @@ grep -q '^SETUP=no' "$W/res" && skip "no veth across the namespaces"
     [ "${FWD_RM_CT:-}" = yes ] &&
     [ "${FWD_RM:-}" != "NETPROBE n TCP-OK" ] && [ -n "${FWD_RM:-}" ] &&
     pass "fwd: rm and the HUP: none laid, the LAN host's 8080 not reached" ||
+    { grep -E 'forward|skipped|socket' "$W/vmnat.out"
     fail "fwd: rm ${PORTRM:-?}, said ${FWD_RM_SAID:-no}, flows" \
-    "${FWD_RM_CT:-no}, ${FWD_RM:-?}"
+    "${FWD_RM_CT:-no}, ${FWD_RM:-?}"; }
 [ "${CTPORT:-}" = 0 ] && [ "${CT_SAID:-}" = yes ] &&
     [ "${CTFWD:-}" = "NETPROBE n TCP-OK" ] &&
     [ "${CTLIST:-}" = tcp:8080:80 ] &&
@@ -691,5 +705,6 @@ grep -q '^SETUP=no' "$W/res" && skip "no veth across the namespaces"
 [ "${GONE_SAID:-}" = yes ] && [ -n "${GONEFWD:-}" ] &&
     [ "${GONEFWD:-}" != "NETPROBE n TCP-OK" ] &&
     pass "fwd: a YAML gone, its forward gone: none kept" ||
-    fail "fwd: gone: said ${GONE_SAID:-no}, ${GONEFWD:-?}"
+    { grep -E 'forward|skipped|socket' "$W/vmnat.out"
+    fail "fwd: gone: said ${GONE_SAID:-no}, ${GONEFWD:-?}"; }
 tally_done

@@ -218,12 +218,7 @@ dirs_in(int rootfd, const char *rel)
 	return (0);
 }
 
-/*
- * name in the directory dirfd, opened never via a link and never blocking
- * (a FIFO a package laid there fails, it does not hang), and it must be a
- * regular file.  The fd, or -1 said.
- */
-static int
+int
 regular_at(int dirfd, const char *name, int flags, mode_t mode)
 {
 	struct stat	sb;

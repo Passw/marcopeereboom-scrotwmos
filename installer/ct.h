@@ -19,6 +19,10 @@
 
 #include "installer/sv.h"
 
+#include <sys/stat.h>
+
+#include <stdio.h>
+
 /*
  * byol's containers (swmtool ct, doc/design-byol-containers.md): a Void
  * root, CT_DIR/<name>/, run headless as a runit service, its root uid 0
@@ -27,6 +31,15 @@
  * /etc/subgid.  The root's owner is its range's first uid and gid.
  */
 #define CT_DIR		"/var/lib/scrotwmos/ct"	/* <name>.yaml, <name>/ */
+/*
+ * A container's root, CT_DIR/<name>/root, its range's, in a wrapper,
+ * CT_DIR/<name>: root's, its group the range's first gid, CT_WRAP_MODE.
+ * The range's own processes (pid 1 maps that gid) reach the root; no
+ * other user of the host does, so a setuid file the container laid is
+ * no host user's to run.
+ */
+#define CT_ROOT		"root"
+#define CT_WRAP_MODE	0710
 #define CT_RUN		"/run/ct"		/* <name>/console, pid, killed */
 #define CT_KILLED	"killed"	/* its last stop needed cgroup.kill */
 #define CT_USER		"ct"			/* the run step's, the ranges' */
@@ -192,6 +205,11 @@ struct ct_run {
 	gid_t			 gid;
 	int			 temp;
 	/*
+	 * -P's one run (ct.c's pkgnet mark): the host's network, and its
+	 * /etc/resolv.conf bound read-only over the root's, nothing written.
+	 */
+	int			 pkgnet;
+	/*
 	 * Its NICs' mover (ct_run.c), host root's: pid 1's pid to it on
 	 * nic_req, its byte on nic_ack once the peers are pid 1's.  -1 and
 	 * 0: no NIC on a bridge.
@@ -220,6 +238,11 @@ int	ct_run(struct ct_run *r);
 int	ct_pid1_words(const char *name, const char *cg, const char *st,
 	    uid_t uid, pid_t ppid);
 int	ct_pid1_is(const char *name, pid_t pid, uid_t uid, pid_t ppid);
+/*
+ * its, a net namespace's nsfs stat, this process's own: 1, or 0; -1
+ * when its own is not read.
+ */
+int	ct_net_mine(const struct stat *its);
 /*
  * c's NICs' host ends, whatever is left, deleted: runit's finish (ct.c),
  * as root.  0, or -1 said.
@@ -262,6 +285,20 @@ int	ct_create(const char *name, const char *image, const char *size,
 	    enum ct_net net, int nics, int ask);
 int	ct_clone(const char *src, const char *dst);
 int	ct_rm(const char *name, int keep);
+/*
+ * name's root in the old layout, CT_DIR/<name> its range's, moved into
+ * its wrapper (CT_ROOT, CT_WRAP_MODE), said; one in its wrapper left; a
+ * move a crash cut finished.  Under the CT_DIR lock, so before a command
+ * takes it: start, run, restart, enable, exec, clone, rm.  0, or -1 said.
+ */
+int	ct_wrap(const char *name);
+
+/* name's root, CT_DIR/<name>/CT_ROOT, into b. */
+static inline void
+ct_root_path(char *b, size_t n, const char *name)
+{
+	(void)snprintf(b, n, CT_DIR "/%s/" CT_ROOT, name);
+}
 int	ct_pass(const char *name);
 int	ct_image_list(void);
 int	ct_image_rm(const char *image);

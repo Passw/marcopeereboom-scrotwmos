@@ -36,6 +36,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/time.h>
 
 #include <errno.h>
@@ -314,8 +315,33 @@ static void
 usage(void)
 {
 	fprintf(stderr, "usage: netprobe <tag> dns|dnstcp <name> | "
-	    "tcp <ipv4> <port> | self | mounts\n");
+	    "tcp <ipv4> <port> | self | mounts | xt | xthi\n");
 	exit(1);
+}
+
+/*
+ * The old tables' write, iptables' replace (IPT_SO_SET_REPLACE, 64) at
+ * IPPROTO_IP, on a UDP socket, no table given, as a raw syscall, its
+ * level and name each with a high word of ones too (hi): the kernel
+ * reads ints.  OK when a filter refuses it (EPERM); with the
+ * capability and no filter the kernel's own refusal is another errno.
+ */
+static int
+probe_xt(int hi)
+{
+	unsigned long	level = IPPROTO_IP, name = 64;
+	int		fd;
+	long		r;
+
+	if ((fd = socket(AF_INET, SOCK_DGRAM, 0)) < 0)
+		return (0);
+	if (hi) {
+		level |= 0xFFFFFFFF00000000UL;
+		name |= 0xFFFFFFFF00000000UL;
+	}
+	r = syscall(SYS_setsockopt, fd, level, name, NULL, 0UL);
+	(void)close(fd);
+	return (r == -1 && errno == EPERM);
 }
 
 int
@@ -335,6 +361,10 @@ main(int argc, char **argv)
 		verdict("SELF", probe_self());
 	else if (strcmp(argv[2], "mounts") == 0 && argc == 3)
 		probe_mounts();
+	else if (strcmp(argv[2], "xt") == 0 && argc == 3)
+		verdict("XT", probe_xt(0));
+	else if (strcmp(argv[2], "xthi") == 0 && argc == 3)
+		verdict("XTHI", probe_xt(1));
 	else
 		usage();
 

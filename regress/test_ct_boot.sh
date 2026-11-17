@@ -144,29 +144,85 @@ prog_put() {
 	done
 }
 
-# The NICs' image: img-1's, with ip and a listener, its rc.local the
-# vmnat0 NIC's address from the seed (as the image's dhcpcd conf would).
+# The NICs' image: img-1's, with ip, a listener and the host's dhcpcd,
+# its service and conf as img_userland lays them; its rc.local writes
+# the vmnat0 NIC's static conf from the seed, the image's dhcpcd.conf
+# first, as the image's swmseed does: dhcpcd gives the NIC its address,
+# none by hand.
 nic_image_make() {
 	image_make "$1" || return 1
-	prog_put "$1" "$(command -v ip)" && prog_put "$1" "$B/bulk_serve" &&
-	    prog_put "$1" "$(command -v cut)" || return 1
-	# dhcpcd's service, a sleep: the create turns it on (its link); its
-	# conf the image's, as img_userland lays it.
-	mkdir -p "$1/etc/sv/dhcpcd"
-	printf '#!/bin/sh\nexec sleep 100000\n' > "$1/etc/sv/dhcpcd/run"
-	printf 'OPTS=\n' > "$1/etc/sv/dhcpcd/conf"
+	# Each a file's path: command -v of a builtin (true, mkdir in some
+	# shells) is its name alone, and prog_put copies a file.
+	for _p in ip cut dhcpcd mkdir "$B/bulk_serve" "$B/netprobe"; do
+		case $_p in /*) ;; *) _p=$(command -v "$_p") ;; esac
+		case $_p in /*) ;; *) return 1 ;; esac
+		prog_put "$1" "$_p" || return 1
+	done
+	mkdir -p "$1/etc/sv/dhcpcd" "$1/var/db/dhcpcd"
+	echo "_dhcpcd:x:998:998::/var/db/dhcpcd:/bin/sh" >> "$1/etc/passwd"
+	echo "_dhcpcd:x:998:" >> "$1/etc/group"
+	# Its hooks a script that does nothing: the address is dhcpcd's own.
+	printf '#!/bin/sh\nexit 0\n' > "$1/usr/bin/dhcpcd-hook"
+	chmod 755 "$1/usr/bin/dhcpcd-hook"
+	printf 'script /usr/bin/dhcpcd-hook\nnoipv6rs\n' > "$1/etc/dhcpcd.conf"
+	printf '#!/bin/sh\nexec 2>&1\n[ -r conf ] && . ./conf\n%s\n' \
+	    'exec dhcpcd -B ${OPTS:--M -q} 1>&2' > "$1/etc/sv/dhcpcd/run"
+	printf '%s\n%s\n' '[ -r /run/swmseed/dhcpcd.conf ] &&' \
+	    "    OPTS='-M -q -f /run/swmseed/dhcpcd.conf'" \
+	    > "$1/etc/sv/dhcpcd/conf"
 	chmod 755 "$1/etc/sv/dhcpcd/run"
 	cat > "$1/etc/rc.local" <<-'EOF'
 	#!/bin/sh
 	s=$SWMSEED_DIR
+	mkdir -p /run/swmseed
 	for d in /sys/class/net/*; do
 		[ "$(cat "$d/address")" = "$(cat "$s/nat_mac")" ] || continue
-		ip link set "${d##*/}" up
-		ip addr add "$(cat "$s/nat_addr")" dev "${d##*/}"
+		{ cat /etc/dhcpcd.conf
+		  printf '\ninterface %s\nmetric 2000\n' "${d##*/}"
+		  printf 'static ip_address=%s\n' "$(cat "$s/nat_addr")"
+		  printf 'static routers=%s\n' "$(cat "$s/nat_gw")"
+		} > /run/swmseed/dhcpcd.conf
 		echo "${d##*/}" > /var/natif
 	done
 	EOF
 	chmod 755 "$1/etc/rc.local"
+}
+
+# -P's image: the NICs' with xbps-install and xbps-query, and a repo of
+# its own, /repo, offline: a package, hellop, its runit service
+# /etc/sv/hellop (xbps-create, xbps-rindex here), its INSTALL script
+# writing its own net namespace to /var/pnet: pid 1's, which ct exec
+# joins (pid 1's own link is not to be read: it is not dumpable).
+pkg_image_make() {
+	nic_image_make "$1" || return 1
+	for _p in xbps-install xbps-query sed ln readlink; do
+		_f=$(command -v "$_p")
+		case $_f in /*) ;; *) return 1 ;; esac
+		prog_put "$1" "$_f" || return 1
+	done
+	mkdir -p "$1/repo" "$1/etc/xbps.d" "$1/var/db/xbps" \
+	    "$1/var/cache/xbps" "$W/pkg/etc/sv/hellop" || return 1
+	printf '#!/bin/sh\nexec sleep 100000\n' > "$W/pkg/etc/sv/hellop/run"
+	printf '#!/bin/sh\n[ "$1" = post ] && %s\nexit 0\n' \
+	    'readlink /proc/self/ns/net > /var/pnet' > "$W/pkg/INSTALL"
+	chmod 755 "$W/pkg/etc/sv/hellop/run" "$W/pkg/INSTALL"
+	( cd "$1/repo" && xbps-create -q -A "$(uname -m)" -n hellop-1.0_1 \
+	    -s "the -P test's" "$W/pkg" && xbps-rindex -a "$1/repo"/*.xbps ) \
+	    > "$W/pkgmake.out" 2>&1 || return 1
+	echo "repository=/repo" > "$1/etc/xbps.d/00-repo.conf"
+}
+
+# The tools -P's rows need, here and in its image: 0, or 1.
+have_xbps() {
+	for _p in xbps-create xbps-rindex xbps-install xbps-query readlink; do
+		command -v "$_p" > /dev/null 2>&1 || return 1
+	done
+}
+
+# n1's vmnat0 NIC has the seed's address, dhcpcd's: 0, or 1.
+n1_addr() {
+	"$SWMTOOL" ct exec n1 ip -4 -o addr show dev eth1 2> /dev/null |
+	    grep -q " 10\.83\.87\.3/24 "
 }
 
 # $2 ... true, tried each 0.2 s, $1 s at most: its last status.
@@ -260,14 +316,20 @@ if [ "${2:-}" = inner ]; then
 	bind: $W/data:/data
 	EOF
 	printf 'init: /sbin/init\n' > "$CD/bad.yaml"
-	mkdir -p "$CD/bad" "$CD/rootown"
+	mkdir -p "$CD/bad" "$CD/rootown/root" "$CD/grp"
 	chown "$RANGE:$RANGE" "$CD/bad"
+	chown "$RANGE:100" "$CD/grp"
+	printf 'net: none\n' > "$CD/grp.yaml"
 	printf 'net: none\n' > "$CD/rootown.yaml"
 	PATH=/usr/bin:/usr/sbin:/bin:/sbin runsvdir -P /var/service \
 	    > "$W/runsvdir.log" 2>&1 &
 
 	"$SWMTOOL" ct start t1 > "$W/start.out" 2>&1
 	res START "$?"
+	# t1 laid as the old layout's, its range's at CT_DIR/t1: the start
+	# moved it into its wrapper, root's, the range's group, 0710.
+	res T1WRAP "$(stat -c '%u %g %a' "$CD/t1" 2>&1) $(stat -c %u \
+	    "$CD/t1/root" 2>&1)"
 	cp /var/log/ct-t1/current "$W/ctlog1" 2>/dev/null
 	P1=$(cat /run/ct/t1/pid 2>/dev/null)
 	res P1 "$P1"
@@ -291,6 +353,16 @@ if [ "${2:-}" = inner ]; then
 	    'while read k v; do [ "$k" = CapBnd: ] && echo $v; done < /proc/self/status' 2>&1)"
 	script -qec "$SWMTOOL ct exec t1 tty" /dev/null > "$W/tty.out" 2>&1
 	res EXECTTY "$(tr -d '\r' < "$W/tty.out")"
+	# /dev/tty from a terminal's session (script's): with the caller's
+	# fds a terminal, its own pty's (opens); with none of them one, a
+	# session of its own and no terminal (does not).
+	_q="sh -c 'if (exec 3< /dev/tty) 2> /dev/null; then echo TTYOPEN;"
+	_q="$_q else echo NOTTY; fi'"
+	script -qec "$SWMTOOL ct exec t1 $_q" /dev/null > "$W/ttyc.out" 2>&1
+	res TTYCTL "$(tr -d '\r' < "$W/ttyc.out")"
+	script -qec "$SWMTOOL ct exec t1 $_q < /dev/null > $W/notty.out 2>&1" \
+	    /dev/null > /dev/null 2>&1
+	res NOTTY "$(cat "$W/notty.out" 2>&1)"
 	res MEM "$(cat $CG/t1/memory.max)"
 	res PIDS "$(cat $CG/t1/pids.max)"
 	"$SWMTOOL" ct exec t1 sh -c 'i=0; while [ $i -lt 80 ]; do
@@ -304,6 +376,22 @@ if [ "${2:-}" = inner ]; then
 	res MOUNT "$?"
 	"$SWMTOOL" ct exec t1 unshare -U true > "$W/unshare.out" 2>&1
 	res UNSHARE "$?"
+	# exec's joiner, in the container's user namespace as its root and
+	# waiting on its command: not dumpable, so its ids' own host user
+	# (the range's root) cannot read its environ; a dumpable one's it can.
+	"$SWMTOOL" ct exec t1 sleep 3 > /dev/null 2>&1 &
+	_ep=$!
+	sleep 1
+	for _p in $(cat "$CG/t1/ct/cgroup.procs"); do
+		case $(tr '\0' ' ' < "/proc/$_p/cmdline" 2>/dev/null) in
+		"$SWMTOOL ct exec t1 sleep 3 ")
+			setpriv --reuid="$RANGE" --regid="$RANGE" \
+			    --clear-groups cat "/proc/$_p/environ" \
+			    > /dev/null 2>&1 && res JOINER "read" ||
+			    res JOINER "refused" ;;
+		esac
+	done
+	wait "$_ep"
 
 	{ sleep 3; printf '\035'; } | timeout 20 "$SWMTOOL" ct console t1 \
 	    > "$W/con.out" 2> "$W/con.err"
@@ -315,12 +403,18 @@ if [ "${2:-}" = inner ]; then
 	[ -e "$CG/t1" ] || res CTGONE "yes"
 	"$SWMTOOL" ct list > "$W/list2.out" 2>&1
 
+	# A move a crash cut between its renames: the wrapper, its root
+	# in it, not at its name.  The next start finishes it.
+	mv "$CD/t1" "$CD/.wrap.t1"
 	"$SWMTOOL" ct start --temp t1 > "$W/temp.out" 2>&1
 	res TEMP "$?"
+	[ -d "$CD/t1/root" ] && [ ! -e "$CD/.wrap.t1" ] &&
+	    grep -q "a cut move's wrapper at its name" "$W/temp.out" &&
+	    res CUTMOVE "yes"
 	"$SWMTOOL" ct exec t1 touch /etc/scratch > "$W/temp2.out" 2>&1
 	res TEMPW "$?"
 	"$SWMTOOL" ct stop t1 > "$W/temp3.out" 2>&1
-	[ -e "$CD/t1/etc/scratch" ] || res TEMPGONE "yes"
+	[ -e "$CD/t1/root/etc/scratch" ] || res TEMPGONE "yes"
 	sleep 6
 	[ -e /var/service/ct-t1.temp ] || res TEMPSV "gone"
 
@@ -329,6 +423,10 @@ if [ "${2:-}" = inner ]; then
 	[ -e /etc/sv/ct-bad ] || res BADNONE "yes"
 	"$SWMTOOL" ct start rootown > "$W/rootown.out" 2>&1
 	res ROOTOWN "$?"
+	# An old root its range's uid, another group: not wrapped, refused.
+	"$SWMTOOL" ct start grp > "$W/grp.out" 2>&1
+	res GRP "$? $(stat -c '%u %g' "$CD/grp" 2>&1)"
+	[ -e "$CD/.wrap.grp" ] || res GRPNOWRAP "yes"
 
 	"$SWMTOOL" ct enable t1 > "$W/enable.out" 2>&1
 	res ENABLE "$?"
@@ -392,8 +490,11 @@ if [ "${2:-}" = inner ]; then
 	chown -R 64125:64125 "$W/home"
 	"$SWMTOOL" ct create c1 img-1 tiny > "$W/create.out" 2>&1
 	res CREATE "$?"
-	res C1OWN "$(stat -c '%u %g' "$CD/c1" 2>&1)"
-	res C1SUB "$(grep -c "^ct:$(stat -c %u "$CD/c1" 2>/dev/null):65536$" \
+	res C1OWN "$(stat -c '%u %g' "$CD/c1/root" 2>&1)"
+	res C1WRAP "$(stat -c '%u %g %a' "$CD/c1" 2>&1)"
+	setpriv --reuid=65534 --regid=65534 --clear-groups ls "$CD/c1/root" \
+	    > /dev/null 2>&1 || res C1NOTRAV "yes"
+	res C1SUB "$(grep -c "^ct:$(stat -c %u "$CD/c1/root" 2>/dev/null):65536$" \
 	    /etc/subuid /etc/subgid | tr '\n' ' ')"
 	res C1PASS "$(stat -c '%u %a %s' "$CD/c1.pass" 2>&1)"
 	res C1YAML "$(grep -c '^memory: 256M$\|^pids: 64$\|^net: none$' \
@@ -408,20 +509,20 @@ if [ "${2:-}" = inner ]; then
 	[ -n "$_sv1" ] && [ "$(pgrep -fx "runsv ct-c1")" = "$_sv1" ] &&
 	    res STALE "taken"
 	sleep 1
-	res SEEDED "$(cat "$CD/c1/var/seeded" 2>&1)"
-	res SEEDOWN "$(stat -c '%u' "$CD/c1/var/seeded" 2>&1)"
+	res SEEDED "$(cat "$CD/c1/root/var/seeded" 2>&1)"
+	res SEEDOWN "$(stat -c '%u' "$CD/c1/root/var/seeded" 2>&1)"
 	"$SWMTOOL" ct stop c1 > /dev/null 2>&1
 	[ -e "$CG/c1" ] || res STOPCG "gone"
 	"$SWMTOOL" ct clone c1 c2 > "$W/clone.out" 2>&1
 	res CLONE "$?"
-	res C2OWN "$(stat -c '%u' "$CD/c2" 2>&1)"
-	res C2HOST "$(cat "$CD/c2/etc/swmseed/hostname" 2>&1)"
-	_r2=$(stat -c %u "$CD/c2" 2>/dev/null)
+	res C2OWN "$(stat -c '%u' "$CD/c2/root" 2>&1)"
+	res C2HOST "$(cat "$CD/c2/root/etc/swmseed/hostname" 2>&1)"
+	_r2=$(stat -c %u "$CD/c2/root" 2>/dev/null)
 	"$SWMTOOL" ct rm c2 > "$W/rm.out" 2>&1
 	res RM "$?"
 	[ -e "$CD/c2" ] || [ -e "$CD/c2.yaml" ] || [ -e "$CD/c2.pass" ] ||
 	    grep -q "^ct:$_r2:" /etc/subuid /etc/subgid || res RMGONE "yes"
-	_r1=$(stat -c %u "$CD/c1" 2>/dev/null)
+	_r1=$(stat -c %u "$CD/c1/root" 2>/dev/null)
 	"$SWMTOOL" ct rm c1 -k > "$W/rmk.out" 2>&1
 	res RMK "$?"
 	[ -d "$CD/c1" ] && ! [ -e "$CD/c1.yaml" ] &&
@@ -434,6 +535,16 @@ if [ "${2:-}" = inner ]; then
 	# A cgroup a crashed finish left; the dir its start made.
 	mkdir -p "$CG/c1/ct" "$CG/c1/run" /run/ct/c1
 	[ -d "$CG/c1" ] && [ -d /run/ct/c1 ] && res RMRUNWAS "there"
+	# A process in its cgroup still: rm keeps its root and range.
+	sleep 60 &
+	_sp=$!
+	echo "$_sp" > "$CG/c1/ct/cgroup.procs"
+	"$SWMTOOL" ct rm c1 > "$W/rmbusy.out" 2>&1
+	res RMBUSY "$?"
+	[ -d "$CD/c1/root" ] && grep -q "^ct:$_r1:" /etc/subuid &&
+	    res RMBUSYKEPT "yes"
+	kill "$_sp"
+	wait "$_sp" 2> /dev/null
 	"$SWMTOOL" ct rm c1 > "$W/rmk2.out" 2>&1
 	res RMK2 "$?"
 	[ -e "$CG/c1" ] || [ -e /run/ct/c1 ] || res RMRUN "gone"
@@ -466,17 +577,21 @@ if [ "${2:-}" = inner ]; then
 	_n1macs=$(sed -n 's/^  - \(52:54:00:.*\)/\1/p' "$CD/n1.yaml" |
 	    tr '\n' ' ')
 	res N1MACS "$_n1macs"
-	res N1SEED "$(seedv "$CD/n1/etc/swmseed" nat_addr nat_gw)"
+	res N1SEED "$(seedv "$CD/n1/root/etc/swmseed" nat_addr nat_gw)"
 	"$SWMTOOL" ct start n1 > "$W/n1start.out" 2>&1
 	res N1START "$?"
-	# Its rc.local's address on eth1, said in natif: up when it is.
-	until_ok 5 test -s "$CD/n1/var/natif"
+	# dhcpcd's address on eth1, its seed's conf: up when it is.
+	until_ok 15 n1_addr && res N1DHCP "yes"
+	# The old tables' write, CAP_NET_ADMIN's in its net namespace: the
+	# filter's EPERM, a high word on its level and name too.
+	res N1XT "$("$SWMTOOL" ct exec n1 netprobe n xt 2>&1) $("$SWMTOOL" \
+	    ct exec n1 netprobe n xthi 2>&1)"
 	res N1ETH "$("$SWMTOOL" ct exec n1 cat /sys/class/net/eth0/address \
 	    /sys/class/net/eth1/address 2>&1 | tr '\n' ' ')"
 	_pl=$(ip -o link show master lan0 | grep -c ' swmc')
 	_pv=$(ip -o link show master vmnat0 | grep -c ' swmc')
 	res N1PORTS "$_pl $_pv"
-	res N1NATIF "$(cat "$CD/n1/var/natif" 2>&1)"
+	res N1NATIF "$(cat "$CD/n1/root/var/natif" 2>&1)"
 	"$SWMTOOL" ct exec n1 sh -c 'ip link set eth0 up &&
 	    ip addr add 192.0.2.10/24 dev eth0' > "$W/n1lan.out" 2>&1
 	res N1LAN "$?"
@@ -491,11 +606,15 @@ if [ "${2:-}" = inner ]; then
 	until_ok 5 no_swmc
 	[ -n "$_h" ] && ! ip link show "$_h" > /dev/null 2>&1 && no_swmc &&
 	    res N1GONE "yes"
-	# The dhcpcd its NICs need: on in the root, the image's conf there.
-	[ -L "$CD/n1/etc/runit/runsvdir/default/dhcpcd" ] &&
-	    [ "$(readlink "$CD/n1/etc/runit/runsvdir/default/dhcpcd")" = \
-	    /etc/sv/dhcpcd ] && [ -s "$CD/n1/etc/sv/dhcpcd/conf" ] &&
+	# The dhcpcd its NICs need: on in the root, the image's conf there,
+	# nodev in its dhcpcd.conf (no udevd in a container), the root's.
+	[ -L "$CD/n1/root/etc/runit/runsvdir/default/dhcpcd" ] &&
+	    [ "$(readlink "$CD/n1/root/etc/runit/runsvdir/default/dhcpcd")" = \
+	    /etc/sv/dhcpcd ] && [ -s "$CD/n1/root/etc/sv/dhcpcd/conf" ] &&
 	    res N1DHCPCD "on"
+	grep -qx nodev "$CD/n1/root/etc/dhcpcd.conf" &&
+	    [ "$(stat -c %u "$CD/n1/root/etc/dhcpcd.conf")" = \
+	    "$(stat -c %u "$CD/n1/root")" ] && res N1NODEV "yes"
 	# A run gone before its move leaves both ends here: the finish
 	# deletes them, and the next start replaces a pair it finds.
 	stale_pairs "$_n1macs" > /dev/null
@@ -513,7 +632,7 @@ if [ "${2:-}" = inner ]; then
 	res N2NAT "$(sed -n 's/^vmnat0: //p' "$CD/n2.yaml" 2>&1)"
 	res N2MACS "$(sed -n 's/^  - \(52:54:00:.*\)/\1/p' "$CD/n2.yaml" |
 	    tr '\n' ' ')"
-	res N2SEED "$(seedv "$CD/n2/etc/swmseed" nat_addr nat_mac)"
+	res N2SEED "$(seedv "$CD/n2/root/etc/swmseed" nat_addr nat_mac)"
 	# A VM made after, named as a container: the containers' MACs and
 	# vmnat0 addresses skipped, one pool.
 	echo "vm:x:64126:64126::/var/lib/scrotwmos/vm:/sbin/nologin" \
@@ -531,11 +650,58 @@ if [ "${2:-}" = inner ]; then
 	res V2NAT "$(sed -n 's/^vmnat0: //p' /var/lib/scrotwmos/vm/n1.yaml)"
 	res V2MAC "$(sed -n 's/.*mac=\(52:54:00:[0-9a-f:]*\).*/\1/p' \
 	    /var/lib/scrotwmos/vm/n1.yaml)"
+
+	# -P on vmnat0, offline: the package from the image's own repo, its
+	# service on; the run -P started stopped (its log's down, its pid
+	# gone); no mark left.  Then a start: pid 1 in a net namespace of
+	# its own, eth0 there, the gateway its resolver.  A stale mark, a
+	# crash's: the next start ignores it, said, and takes it away.
+	if ! have_xbps; then
+		res PSKIP "yes"
+		exit 0
+	fi
+	pkg_image_make "$CD/images/img-3" || res PKGIMG "no"
+	"$SWMTOOL" ct create p3 img-3 tiny -n vmnat0 -P hellop \
+	    > "$W/p3create.out" 2>&1
+	res P3CREATE "$?"
+	# -P's run on the host's network: its pid 1's net namespace, the
+	# INSTALL script's, the proof's; no stale mark said.
+	[ "$(cat "$CD/p3/root/var/pnet" 2>&1)" = \
+	    "$(readlink /proc/self/ns/net)" ] && res P3HOSTNS "yes"
+	grep -q "stale -P mark" /var/log/ct-p3/current 2> /dev/null ||
+	    res P3NOSTALE "yes"
+	grep -qx "service hellop: on" "$W/p3create.out" && res P3SVC "on"
+	_pp=$(sed -n 's/^p3: up, pid \([0-9]*\)$/\1/p' "$W/p3create.out")
+	[ -n "$_pp" ] && ! kill -0 "$_pp" 2> /dev/null && res P3RUNGONE "yes"
+	grep -q "p3: down" /var/log/ct-p3/current 2> /dev/null &&
+	    res P3LOGDOWN "yes"
+	[ -e "$CD/p3.pkgnet" ] || res P3MARK "gone"
+	[ -L "$CD/p3/root/etc/runit/runsvdir/default/hellop" ] && res P3LINK "yes"
+	res P3RESOLV "$(cat "$CD/p3/root/etc/resolv.conf" 2>&1)"
+	"$SWMTOOL" ct start p3 > "$W/p3start.out" 2>&1
+	res P3START "$?"
+	_p1=$(cat /run/ct/p3/pid 2> /dev/null)
+	[ -n "$_p1" ] && [ "$(readlink "/proc/$_p1/ns/net")" != \
+	    "$(readlink /proc/self/ns/net)" ] && res P3NETNS "own"
+	res P3ETH0 "$("$SWMTOOL" ct exec p3 cat /sys/class/net/eth0/address \
+	    2>&1)"
+	"$SWMTOOL" ct stop p3 > /dev/null 2>&1
+	# The stale mark: a pid and start no process has.
+	printf '1 1\n' > "$CD/p3.pkgnet" && chmod 600 "$CD/p3.pkgnet"
+	_l=$(wc -l < /var/log/ct-p3/current 2> /dev/null || echo 0)
+	"$SWMTOOL" ct start p3 > /dev/null 2>&1
+	_p1=$(cat /run/ct/p3/pid 2> /dev/null)
+	[ -n "$_p1" ] && [ "$(readlink "/proc/$_p1/ns/net")" != \
+	    "$(readlink /proc/self/ns/net)" ] && res P3STALENS "own"
+	[ -e "$CD/p3.pkgnet" ] || res P3STALEGONE "yes"
+	tail -n +$((_l + 1)) /var/log/ct-p3/current 2> /dev/null |
+	    grep -q "stale -P mark" && res P3STALESAID "yes"
+	"$SWMTOOL" ct stop p3 > /dev/null 2>&1
 	exit 0
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=33
+PLAN=43
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 # runbox's cgroup namespace, its cgroup2 the box's alone; the host's
@@ -545,7 +711,7 @@ if [ "$(readlink /proc/self/ns/cgroup)" = "$(readlink /proc/1/ns/cgroup)" ]; the
 	exit 1
 fi
 for _p in unshare runsvdir runsv sv svlogd newuidmap newgidmap ldd script \
-    pgrep; do
+    pgrep dhcpcd; do
 	command -v "$_p" > /dev/null 2>&1 || skip "no $_p"
 done
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
@@ -608,6 +774,16 @@ if [ "$_ok" = 1 ]; then
 	pass "exec: its own pty, of the container's devpts past the console's"
 else
 	fail "exec: tty ${EXECTTY:-none}"
+fi
+if [ "${JOINER:-}" = refused ]; then
+	pass "exec: its joiner not dumpable, its environ not its uid's to read"
+else
+	fail "exec: joiner's environ ${JOINER:-not found}"
+fi
+if [ "${TTYCTL:-}" = TTYOPEN ] && [ "${NOTTY:-}" = NOTTY ]; then
+	pass "exec: no terminal of the caller's when none of its fds is one"
+else
+	fail "exec: /dev/tty with a pty ${TTYCTL:-?}, without ${NOTTY:-?}"
 fi
 # limits
 if [ "${MEM:-}" = 268435456 ] && [ "${PIDS:-}" = 64 ]; then
@@ -681,6 +857,19 @@ else
 	cat "$W/bad.out"
 	fail "refused: ${BAD:-?}"
 fi
+if [ "${GRP:-}" = "1 $RANGE 100" ] && [ "${GRPNOWRAP:-}" = yes ] &&
+    grep -q "not a container's root" "$W/grp.out"; then
+	pass "refused: an old root of another group, not wrapped"
+else
+	cat "$W/grp.out"
+	fail "refused: grp ${GRP:-?}, wrapper ${GRPNOWRAP:-made}"
+fi
+if [ "${CUTMOVE:-}" = yes ]; then
+	pass "wrapper: a move a crash cut, finished at the next start"
+else
+	cat "$W/temp.out"
+	fail "wrapper: a cut move ${CUTMOVE:-not finished}"
+fi
 if [ "${ROOTOWN:-}" = 1 ] && grep -q "not a container's root" \
     "$W/rootown.out"; then
 	pass "refused: a root owned by root"
@@ -732,6 +921,14 @@ else
 	fail "create: ${CREATE:-?}, owner ${C1OWN:-?}, lines ${C1SUB:-?}," \
 	    "pass ${C1PASS:-?}, YAML ${C1YAML:-?}"
 fi
+if [ "${T1WRAP:-}" = "0 $RANGE 710 $RANGE" ] &&
+    [ "${C1WRAP:-}" = "0 $_s 710" ] && [ "${C1NOTRAV:-}" = yes ]; then
+	pass "wrapper: a root in root's 0710 wrapper, the range's group; the" \
+	    "old layout moved at start; no other host user reaches it"
+else
+	fail "wrapper: t1 ${T1WRAP:-?}, c1 ${C1WRAP:-?}, traversed" \
+	    "${C1NOTRAV:-by a host user}"
+fi
 # seed
 if [ "${C1START:-}" = 0 ] && [ "${STOPCG:-}" = gone ] &&
     [ "${STALE:-}" = taken ] &&
@@ -771,6 +968,12 @@ else
 	fail "rm -k: ${RMK:-?} ${RMKKEPT:-not kept}, rm: ${RMK2:-?}" \
 	    "${RMKGONE:-kept}, run ${RMRUNWAS:-not there} ${RMRUN:-left}"
 fi
+if [ "${RMBUSY:-}" = 1 ] && [ "${RMBUSYKEPT:-}" = yes ]; then
+	pass "rm: a process in its cgroup still: root and range kept"
+else
+	cat "$W/rmbusy.out"
+	fail "rm: busy ${RMBUSY:-?}, kept ${RMBUSYKEPT:-no}"
+fi
 # a cut create
 if [ "${CUTTAKEN:-}" = 1 ] && grep -q "a cut create" "$W/cut1.out" &&
     [ "${CUTRM:-}" = 0 ] && [ "${CUTGONE:-}" = yes ]; then
@@ -791,14 +994,22 @@ else
 	    "${N1MACS:-?}, seed ${N1SEED:-?}"
 fi
 # nics: start
-if [ "${N1START:-}" = 0 ] && [ "${N1ETH:-}" = "${N1MACS:-x}" ] &&
-    [ "${N1PORTS:-}" = "1 1" ] && [ "${N1NATIF:-}" = eth1 ]; then
+if [ "${N1XT:-}" = "NETPROBE n XT-OK NETPROBE n XTHI-OK" ]; then
+	pass "nics: the old tables' writes refused, a high word too"
+else
+	fail "nics: setsockopt ${N1XT:-?}"
+fi
+if [ "${NICIMG:-}" != no ] && [ "${N1START:-}" = 0 ] &&
+    [ "${N1ETH:-}" = "${N1MACS:-x}" ] &&
+    [ "${N1PORTS:-}" = "1 1" ] && [ "${N1NATIF:-}" = eth1 ] &&
+    [ "${N1DHCP:-}" = yes ]; then
 	pass "nics: eth0 and eth1 the YAML's MACs, the host ends ports of" \
-	    "lan0 and vmnat0, eth1's address the seed's"
+	    "lan0 and vmnat0, eth1's address the seed's, dhcpcd's (nodev)"
 else
 	cat "$W/n1start.out"
-	fail "nics: start ${N1START:-?}, eth ${N1ETH:-?}, ports" \
-	    "${N1PORTS:-?}, nat on ${N1NATIF:-?}"
+	fail "nics: image ${NICIMG:-made}, start ${N1START:-?}, eth" \
+	    "${N1ETH:-?}, ports ${N1PORTS:-?}, nat on ${N1NATIF:-?}, dhcpcd" \
+	    "${N1DHCP:-no}"
 fi
 # nics: reach
 if [ "${N1LAN:-}" = 0 ] && [ "${N1REACH:-}" = "NETPROBE n TCP-OK" ] &&
@@ -811,14 +1022,16 @@ else
 	    "${N1REACHLAN:-?}"
 fi
 # nics: dhcpcd on, a run's leftovers
-if [ "${N1DHCPCD:-}" = on ] && [ "${N1FINISH:-}" = 0 ] &&
+if [ "${N1DHCPCD:-}" = on ] && [ "${N1NODEV:-}" = yes ] &&
+    [ "${N1FINISH:-}" = 0 ] &&
     [ "${N1STALE:-}" = gone ] && [ "${N1RESTART:-}" = 0 ] &&
     [ "${N1RESTOP:-}" = gone ]; then
-	pass "nics: dhcpcd on with its conf; pairs a run left whole" \
+	pass "nics: dhcpcd on with its conf, nodev; pairs a run left whole" \
 	    "deleted by the finish, replaced by a start"
 else
 	cat "$W/n1finish.out" "$W/n1start2.out"
-	fail "nics: dhcpcd ${N1DHCPCD:-off}, finish ${N1FINISH:-?}" \
+	fail "nics: dhcpcd ${N1DHCPCD:-off}, nodev ${N1NODEV:-no}, finish" \
+	    "${N1FINISH:-?}" \
 	    "${N1STALE:-left}, start ${N1RESTART:-?} ${N1RESTOP:-left}"
 fi
 # nics: a VM after
@@ -846,6 +1059,48 @@ else
 	cat "$W/n2clone.out"
 	fail "nics: clone ${N2CLONE:-?}, address ${N2NAT:-?}, MACs" \
 	    "${N2MACS:-?}, seed ${N2SEED:-?}"
+fi
+# -P
+if [ "${PSKIP:-}" = yes ]; then
+	skip_note "-P: no xbps-create, xbps-rindex, xbps-install, xbps-query" 3
+elif [ "${PKGIMG:-}" != no ] && [ "${P3CREATE:-}" = 0 ] &&
+    [ "${P3SVC:-}" = on ] &&
+    [ "${P3LINK:-}" = yes ] && [ "${P3RUNGONE:-}" = yes ] &&
+    [ "${P3LOGDOWN:-}" = yes ] && [ "${P3MARK:-}" = gone ] &&
+    [ "${P3HOSTNS:-}" = yes ] && [ "${P3NOSTALE:-}" = yes ]; then
+	pass "-P: the package from the repo, its service on, its run on the" \
+	    "host's network, stopped (down in its log, its pid gone), no mark"
+else
+	cat "$W/p3create.out" "$W/pkgmake.out" 2> /dev/null
+	echo "    link ${P3LINK:-no}, host ns ${P3HOSTNS:-no}, run gone" \
+	    "${P3RUNGONE:-no}, log down ${P3LOGDOWN:-no}, mark" \
+	    "${P3MARK:-left}, no stale said ${P3NOSTALE:-no}"
+	fail "-P: image ${PKGIMG:-made}, create ${P3CREATE:-?}, service" \
+	    "${P3SVC:-no}, link" \
+	    "${P3LINK:-no}, host ns ${P3HOSTNS:-no}, run gone" \
+	    "${P3RUNGONE:-no}, log down ${P3LOGDOWN:-no}, mark" \
+	    "${P3MARK:-left}, no stale said ${P3NOSTALE:-no}"
+fi
+if [ "${PSKIP:-}" = yes ]; then
+	:
+elif [ "${P3START:-}" = 0 ] && [ "${P3NETNS:-}" = own ] &&
+    [ -n "${P3ETH0:-}" ] && [ "${P3ETH0#52:54:00:}" != "${P3ETH0:-}" ] &&
+    [ "${P3RESOLV:-}" = "nameserver 10.83.87.1" ]; then
+	pass "-P: the next start in a net namespace of its own, eth0 there," \
+	    "the gateway its resolver"
+else
+	cat "$W/p3start.out"
+	fail "-P: start ${P3START:-?}, netns ${P3NETNS:-the proof's}, eth0" \
+	    "${P3ETH0:-?}, resolver '${P3RESOLV:-}'"
+fi
+if [ "${PSKIP:-}" = yes ]; then
+	:
+elif [ "${P3STALENS:-}" = own ] && [ "${P3STALEGONE:-}" = yes ] &&
+    [ "${P3STALESAID:-}" = yes ]; then
+	pass "-P: a stale mark ignored, said, taken away"
+else
+	fail "-P: stale: netns ${P3STALENS:-the proof's}, gone" \
+	    "${P3STALEGONE:-no}, said ${P3STALESAID:-no}"
 fi
 # nics: stop
 if [ "${N1STOP:-}" = 0 ] && [ "${N1GONE:-}" = yes ]; then

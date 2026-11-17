@@ -124,7 +124,8 @@ ct_conf_of(const char *name, struct ct_conf *c, int say)
 }
 
 /*
- * name's root, CT_DIR/<name>: a directory, no link, its owner its
+ * name's root, CT_DIR/<name>/CT_ROOT (one of the old layout moved into
+ * its wrapper by ct_wrap, before the command): a directory, no link, its owner its
  * range's first uid and gid (not root's), each a ct line of /etc/subuid
  * and /etc/subgid (ct_range).  0, or -1 said.
  */
@@ -134,7 +135,7 @@ ct_root(const char *name, uid_t *uid, gid_t *gid)
 	struct stat	sb;
 	char		p[PATH_MAX];
 
-	(void)snprintf(p, sizeof(p), CT_DIR "/%s", name);
+	ct_root_path(p, sizeof(p), name);
 	if (lstat(p, &sb) != 0) {
 		warn("%s", p);
 		return (-1);
@@ -222,8 +223,10 @@ ct_start(const char *name, int temp)
 	if (rc != 0)
 		return (rc < 0 ? 1 : 0);
 	sv_link_path(&ct_kind, link, sizeof(link), name, temp);
+	/* pid 1 the run's own child: runsv's run, the service's pid. */
 	for (i = 0; i < CT_UP_WAIT_S * 10; i++) {
-		if (ct_pid(name, &pid) == 0 && ct_pid1_is(name, pid, uid, 0))
+		if (sv_status(link, &s) == 0 && s.up && ct_pid(name, &pid) ==
+		    0 && ct_pid1_is(name, pid, uid, s.pid))
 			break;
 		sv_nap_ms(100);
 	}
@@ -374,7 +377,7 @@ ct_more(const char *name, char *net, size_t nn, char *range, size_t rn,
 		vm_fwd_join(c.fwd, c.nfwd, fwd, fn);
 		ct_conf_free(&c);
 	}
-	(void)snprintf(p, sizeof(p), CT_DIR "/%s", name);
+	ct_root_path(p, sizeof(p), name);
 	if (lstat(p, &sb) == 0 && S_ISDIR(sb.st_mode))
 		(void)snprintf(range, rn, "%lu", (unsigned long)sb.st_uid);
 }
@@ -442,38 +445,117 @@ pkgnet_path(char *b, size_t n, const char *name)
 	(void)snprintf(b, n, CT_DIR "/%s" CT_PKGNET, name);
 }
 
-/* Is -P's mark there, root's own file?  1 or 0. */
-static int
-pkgnet_is(const char *name)
+/*
+ * pid's start, /proc/<pid>/stat's 22nd field, clock ticks since boot: a
+ * pid and its start name one process, never one that took the pid
+ * after.  0 when gone or not read.
+ */
+static unsigned long long
+proc_start(pid_t pid)
 {
-	struct stat	sb;
-	char		p[PATH_MAX];
+	unsigned long long	 t = 0;
+	char			 p[64], b[1024], *e;
+	ssize_t			 n;
+	int			 fd, i;
 
-	pkgnet_path(p, sizeof(p), name);
-	return (lstat(p, &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_uid == 0);
+	(void)snprintf(p, sizeof(p), "/proc/%ld/stat", (long)pid);
+	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
+		return (0);
+	n = read(fd, b, sizeof(b) - 1);
+	(void)close(fd);
+	if (n <= 0)
+		return (0);
+	b[n] = '\0';
+	/* Past the command's ')', its name any bytes: state is field 3. */
+	if ((e = strrchr(b, ')')) == NULL)
+		return (0);
+	for (i = 2; i < 22 && e != NULL; i++)
+		e = strchr(e + 1, ' ');
+	if (e != NULL)
+		t = strtoull(e + 1, NULL, 10);
+	return (t);
 }
 
-/* -P's mark laid (on) or taken away.  0, or -1 said. */
-static int
-pkgnet_set(const char *name, int on)
+/* This boot's id, /proc/sys/kernel/random/boot_id, into b; "" unread. */
+static void
+boot_id(char *b, size_t n)
 {
-	char	p[PATH_MAX];
+	ssize_t	r = 0;
 	int	fd;
 
+	if ((fd = open("/proc/sys/kernel/random/boot_id", O_RDONLY |
+	    O_CLOEXEC)) >= 0) {
+		r = read(fd, b, n - 1);
+		(void)close(fd);
+	}
+	b[r > 0 ? (size_t)r : 0] = '\0';
+	b[strcspn(b, "\n")] = '\0';
+}
+
+/*
+ * -P's mark, root's own file of the swmtool that lays it, its pid, start
+ * and boot: the one run it starts takes it (pkgnet_take).  0, or -1
+ * said.
+ */
+static int
+pkgnet_lay(const char *name)
+{
+	char	p[PATH_MAX], b[128], id[64];
+	int	fd, n, rc;
+
 	pkgnet_path(p, sizeof(p), name);
-	if (!on) {
-		if (unlink(p) == 0 || errno == ENOENT)
-			return (0);
+	boot_id(id, sizeof(id));
+	n = snprintf(b, sizeof(b), "%ld %llu %s\n", (long)getpid(),
+	    proc_start(getpid()), id);
+	(void)unlink(p);
+	if ((fd = open(p, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+	    O_CLOEXEC, 0600)) < 0) {
 		warn("%s", p);
 		return (-1);
 	}
-	if ((fd = open(p, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
-	    0600)) < 0) {
+	rc = write(fd, b, (size_t)n) == n ? 0 : -1;
+	if (close(fd) != 0 || rc != 0) {
 		warn("%s", p);
+		(void)unlink(p);
 		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * -P's mark taken by the run it is for, gone whatever it says: 1 when
+ * the swmtool that laid it, its pid, start and boot the mark's, is
+ * still waiting on this start; 0 when none, and when stale -- that swmtool
+ * gone, a crash's leftover -- said: a later start never takes the
+ * host's network.
+ */
+static int
+pkgnet_take(const char *name)
+{
+	struct stat		sb;
+	char			p[PATH_MAX], b[128], id[64], mid[64];
+	unsigned long long	t;
+	long			pid;
+	ssize_t			n;
+	int			fd, ok = 0;
+
+	pkgnet_path(p, sizeof(p), name);
+	if ((fd = open(p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (0);
+	if (fstat(fd, &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_uid == 0 &&
+	    (n = read(fd, b, sizeof(b) - 1)) > 0) {
+		b[n] = '\0';
+		boot_id(id, sizeof(id));
+		ok = sscanf(b, "%ld %llu %63s", &pid, &t, mid) == 3 &&
+		    pid > 0 && t != 0 && id[0] != '\0' &&
+		    strcmp(mid, id) == 0 && proc_start((pid_t)pid) == t;
 	}
 	(void)close(fd);
-	return (0);
+	if (unlink(p) != 0 && errno != ENOENT)
+		warn("%s", p);
+	if (!ok)
+		warnx("%s: a stale -P mark, its swmtool gone: ignored", name);
+	return (ok);
 }
 
 /* runit's run: what ct_run takes, then ct_run; -P's run on the host's. */
@@ -487,7 +569,7 @@ ct_run_of(const char *name, int temp)
 	memset(&r, 0, sizeof(r));
 	if (ct_check(name, &c, &r.uid, &r.gid) != 0)
 		return (1);
-	if (pkgnet_is(name))
+	if ((r.pkgnet = pkgnet_take(name)))
 		c.net = CT_NET_HOST;
 	r.name = name;
 	r.conf = &c;
@@ -497,27 +579,51 @@ ct_run_of(const char *name, int temp)
 	return (rc);
 }
 
+/*
+ * pid's net namespace this process's own, the host's: 1, or 0 (or not
+ * read).  Their nsfs inodes compared.
+ */
+static int
+net_host(pid_t pid)
+{
+	struct stat	its;
+	char		p[64];
+
+	(void)snprintf(p, sizeof(p), "/proc/%ld/ns/net", (long)pid);
+	return (stat(p, &its) == 0 && ct_net_mine(&its) == 1);
+}
+
 static int
 ct_exec_of(const char *name, char *const argv[])
 {
 	struct ct_conf	c;
+	struct sv	s;
 	uid_t		uid;
 	gid_t		gid;
 	pid_t		pid;
-	int		pidfd = -1, rc;
+	int		pidfd = -1, temp, rc;
 
 	if (ct_check(name, &c, &uid, &gid) != 0)
 		return (1);
-	/* The pidfd first: the check is of the process it holds. */
-	if (ct_pid(name, &pid) != 0 ||
-	    (pidfd = (int)syscall(SYS_pidfd_open, pid, 0)) < 0 ||
-	    !ct_pid1_is(name, pid, uid, 0)) {
+	/*
+	 * The pidfd first: the check is of the process it holds, pid 1 the
+	 * child of the run runsv holds.
+	 */
+	if (sv_up(&ct_kind, name, &temp, &s) != 1 || ct_pid(name, &pid) !=
+	    0 || (pidfd = (int)syscall(SYS_pidfd_open, pid, 0)) < 0 ||
+	    !ct_pid1_is(name, pid, uid, s.pid)) {
 		warnx("%s: not up", name);
 		if (pidfd >= 0)
 			(void)close(pidfd);
 		ct_conf_free(&c);
 		return (1);
 	}
+	/*
+	 * The run's network, not the YAML's: -P's run is on the host's
+	 * (pkgnet), and a command there takes net host's scope.
+	 */
+	if (net_host(pid))
+		c.net = CT_NET_HOST;
 	rc = ct_exec(name, pidfd, &c, argv);
 	ct_conf_free(&c);
 	return (rc);
@@ -574,23 +680,29 @@ pkg_args(char *pkgs, char *av[], size_t n)
 /*
  * The packages into the new container, as its root, before it is
  * anyone's: one run on the host's network (a net none has no other) by
- * its pkgnet mark, the YAML not touched; ct_pkg_sh run in it, stopped,
- * the mark gone.  0, or 1 said.
+ * its pkgnet mark, which that run takes, the host's resolver bound over
+ * the root's for it, the YAML and the root's resolver not touched;
+ * ct_pkg_sh run in it, stopped.  0, or 1 said.
  */
 static int
 ct_packages(const char *name, char *const av[])
 {
+	char	p[PATH_MAX];
 	int	rc;
 
-	if (pkgnet_set(name, 1) != 0)
+	if (pkgnet_lay(name) != 0)
 		return (1);
 	printf("%s: packages, on the host's network\n", name);
 	(void)fflush(stdout);
 	rc = ct_start(name, 0) != 0 || ct_exec_of(name, av) != 0;
 	if (ct_stop(name) != 0)
 		rc = 1;
-	if (pkgnet_set(name, 0) != 0)
+	/* A start that never ran its run: no later one takes the mark. */
+	pkgnet_path(p, sizeof(p), name);
+	if (unlink(p) != 0 && errno != ENOENT) {
+		warn("%s", p);
 		rc = 1;
+	}
 	return (rc);
 }
 
@@ -694,7 +806,8 @@ cmd_ct(int argc, char **argv)
 			    argv[1]);
 			return (2);
 		}
-		return (vm_root("ct") != 0 ? 1 : ct_clone(argv[0], argv[1]));
+		return (vm_root("ct") != 0 || ct_wrap(argv[0]) != 0 ? 1 :
+		    ct_clone(argv[0], argv[1]));
 	}
 	if (strcmp(cmd, "port") == 0 && argc == 3 && (strcmp(argv[1],
 	    "add") == 0 || strcmp(argv[1], "rm") == 0)) {
@@ -712,7 +825,7 @@ cmd_ct(int argc, char **argv)
 			warnx("%s: not a container's name", argv[0]);
 			return (2);
 		}
-		if (vm_root("ct") != 0)
+		if (vm_root("ct") != 0 || ct_wrap(argv[0]) != 0)
 			return (1);
 		return (ct_exec_of(argv[0], argv + 1));
 	}
@@ -732,8 +845,8 @@ cmd_ct(int argc, char **argv)
 	}
 	if ((strcmp(cmd, "start") == 0 || strcmp(cmd, "run") == 0 ||
 	    strcmp(cmd, "restart") == 0 || strcmp(cmd, "enable") == 0) &&
-	    (vm_root("ct") != 0 ||
-	    vm_need(ct_need) != 0))
+	    (vm_root("ct") != 0 || vm_need(ct_need) != 0 ||
+	    ct_wrap(argv[0]) != 0))
 		return (1);
 	if (strcmp(cmd, "start") == 0)
 		return (ct_start(argv[0], temp));
@@ -750,7 +863,8 @@ cmd_ct(int argc, char **argv)
 	if (strcmp(cmd, "finish") == 0)
 		return (vm_root("ct") != 0 ? 1 : ct_finish(argv[0]));
 	if (strcmp(cmd, "rm") == 0)
-		return (vm_root("ct") != 0 ? 1 : ct_rm(argv[0], keep));
+		return (vm_root("ct") != 0 || ct_wrap(argv[0]) != 0 ? 1 :
+		    ct_rm(argv[0], keep));
 	if (strcmp(cmd, "pass") == 0)
 		return (vm_root("ct") != 0 ? 1 : ct_pass(argv[0]));
 	ct_usage();
