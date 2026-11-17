@@ -3729,7 +3729,6 @@ early:
 static int	update_roots(const char *, const char *, const char *,
 		    const char *, const char *, char *, char *,
 		    struct dmcrypt *);
-static int	byol_here(void);
 static int	byol_session(const char *, const char *, const char *,
 		    const char *, const char *, int);
 
@@ -3777,7 +3776,7 @@ cmd_session(int argc, char **argv)
 	if (as_root("session", "it mounts the ESP") != 0)
 		return (1);
 	/* byol: the box itself, or its disk under the stick. */
-	if (byol_here())
+	if (byol_here("/"))
 		return (byol_session(NULL, NULL, passfile, in.repo, rel,
 		    in.mode));
 	if ((esp = esp_of("session", esp, dev, &efi)) == NULL)
@@ -7442,19 +7441,20 @@ byol_atexit(void)
 	byol_open_map[0] = '\0';
 }
 
-/* Is this box a byol, its config at / saying so? */
-static int
-byol_here(void)
+/*
+ * Is root a byol's: its config, and the compositor's service a byol root
+ * has (fill byol-update's test)?  A dom0's root has neither.
+ */
+int
+byol_here(const char *root)
 {
-	char	*conf, b[8];
-	int	 r;
+	int	fd, r;
 
-	if (access("/" BYOL_CONF, F_OK) != 0 ||
-	    (conf = byol_conf_read("/")) == NULL)
+	if ((fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
 		return (0);
-	r = strcmp(conf_get(conf, "byol", NULL, "", "0", b, sizeof(b)),
-	    "1") == 0;
-	free(conf);
+	r = faccessat(fd, BYOL_CONF, F_OK, 0) == 0 &&
+	    faccessat(fd, "etc/sv/swm-wl/run", F_OK, 0) == 0;
+	(void)close(fd);
 	return (r);
 }
 

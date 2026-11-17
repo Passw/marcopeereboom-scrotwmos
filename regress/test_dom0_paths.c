@@ -609,7 +609,7 @@ late_boot(const char *lab, const char *g, int *rc, long *ms, int *said_wait,
  * LUKS2 header with this run's label), on loops with their partitions.
  *   - boot names one disk's ESP: its swmdata, either way round; the
  *     other disk's is named on one line, not this machine's, not taken;
- *   - no boot (an old stub, a dev run): two swmdata, none, -2, as before;
+ *   - no boot (an old stub, byol): two swmdata, none, -2, as before;
  *   - a /srv line: the boot disk is not asked, the label is anywhere;
  *   - the boot disk not there yet, another's swmdata there: waited for,
  *     then the boot disk's taken (the stick on metal, a second late);

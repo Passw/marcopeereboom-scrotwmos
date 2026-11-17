@@ -30,7 +30,7 @@
 # filter: its own /proc status says so (Seccomp 2, NoNewPrivs 1), not only
 # its log.  A config PID 1 cannot run on -- the removed key dhcp, or one
 # the compositor refuses -- powers the box off, said.  The power key
-# powers it off as PID 1 alone: in a dev run it ends the run, said, and
+# powers it off as PID 1 alone: off PID 1 (byol) it ends the run, said, and
 # the host stays up.  test_host_boot.sh
 # is the same on the signed image, in qemu.
 #
@@ -206,7 +206,7 @@ powers_off "modkey = Mod1" r3.log \
 
 # The power key -- the dom0 config's bind, the button's keysym -- sent
 # once the compositor is up.  As PID 1 the box powers off (its
-# namespace, 130).  A dev run -- sh PID 1 of the namespace, swm-wl its
+# namespace, 130).  Byol -- sh PID 1 of the namespace, swm-wl its
 # child, as a sudo run -- ends and the host stays up: swm-wl 0, and sh
 # lives on to say so.  Were the gate missing, reboot(2) from a child
 # namespace ends that namespace's init (sh, 130), never the host.
@@ -263,11 +263,11 @@ power_key dev k2.log
 if [ "$RC" = 0 ] && grep -qx "sh: rc=0" "$WORK/k2.log" &&
     grep -qF "monitor: the compositor asked to power off" "$WORK/k2.log" &&
     grep -qF "monitor: power off refused: not PID 1" "$WORK/k2.log"; then
-	pass "the power key in a dev run: refused, the run ends, its sh lives"
+	pass "the power key on byol: refused, the run ends, its sh lives"
 else
 	echo "    status $RC (0: ended, its sh alive; 130: powered off)"
 	sed 's/^/    /' "$WORK/k2.log" "$WORK/ns-k2.log" 2> /dev/null | tail -8
-	fail "the power key in a dev run: refused, the run ends, its sh lives"
+	fail "the power key on byol: refused, the run ends, its sh lives"
 fi
 
 tally_done

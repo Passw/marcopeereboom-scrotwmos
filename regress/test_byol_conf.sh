@@ -24,7 +24,9 @@
 # deleted, a record of an update cut between its writes (two hashes for
 # a file) takes either, and sudoers' wheel is 0440 whatever wrote it.
 # dhcpcd's conf, sourced with no lan0: never on the taps, vmnat0 or the
-# session links.  Nothing else is said.
+# session links.  A line of a key the release took away (byol) removed,
+# an edited file's too, said, a continued line whole.  Nothing else is
+# said.
 
 set -u
 
@@ -32,7 +34,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="$ROOT/build/installer/swmtool"
 
 . "$ROOT/regress/tally.sh"
-PLAN=22
+PLAN=27
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 
@@ -186,5 +188,62 @@ update && cmp -s "$R/etc/swaylock/config" "$W/swaylock" &&
     ! ls -a "$R/etc/sudoers.d" "$R/etc/swaylock" "$R/etc/scrotwmos" |
     grep -q '\.new$' &&
     pass "wheel 0440, no temp file left" || fail "a mode, or a temp file"
+
+# ---- a key the release took away: byol ----
+root_new
+printf 'modkey = Mod4\nbyol\t\t\t= 1\n' > "$R/etc/scrotwmos/swm-wl.conf"
+update && ! grep -q '^byol' "$R/etc/scrotwmos/swm-wl.conf" &&
+    grep -qx 'modkey = Mod4' "$R/etc/scrotwmos/swm-wl.conf" &&
+    [ ! -s "$W/out" ] &&
+    pass "no record: the byol line removed, the rest kept, unsaid" ||
+    { cat "$W/out"; fail "no record: the byol line"; }
+root_new
+printf 'modkey = Mod4\nbyol = 1\n' > "$R/etc/scrotwmos/swm-wl.conf"
+"$SWMTOOL" fill byol-generated "$R" > /dev/null 2>&1
+update && ! grep -q '^byol' "$R/etc/scrotwmos/swm-wl.conf" &&
+    grep -q "^$(sha "$R/etc/scrotwmos/swm-wl.conf")  /etc/scrotwmos/swm-wl.conf$" \
+    "$R/etc/scrotwmos/generated" && [ ! -s "$W/out" ] &&
+    pass "as written: the byol line removed, the record follows" ||
+    { cat "$W/out"; fail "as written: the byol line"; }
+root_new
+printf 'modkey = Mod4\nbyol = 1\n' > "$R/etc/scrotwmos/swm-wl.conf"
+"$SWMTOOL" fill byol-generated "$R" > /dev/null 2>&1
+printf 'modkey = Mod1\n  BYOL=1\nbyol_x = 1\n' > "$R/etc/scrotwmos/swm-wl.conf"
+cp "$R/etc/scrotwmos/generated" "$W/rec"
+update && [ "$(grep -ci '^ *byol *=' "$R/etc/scrotwmos/swm-wl.conf")" -eq 0 ] &&
+    grep -qx 'modkey = Mod1' "$R/etc/scrotwmos/swm-wl.conf" &&
+    grep -qx 'byol_x = 1' "$R/etc/scrotwmos/swm-wl.conf" &&
+    said "swm-wl.conf: edited; removed, no such key now" &&
+    grep -qxF "$(grep ' /etc/scrotwmos/swm-wl.conf$' "$W/rec")" \
+    "$R/etc/scrotwmos/generated" &&
+    pass "edited: the byol line removed, said; the record stays" ||
+    { cat "$W/out"; fail "edited: the byol line"; }
+
+# A line continued ('\' at its end, fparseln's): the byol line removed
+# with its continuation; a byol word continuing another key's value
+# kept; a comment ending in '\' continues nothing.
+root_new
+printf '%s\n' 'modkey = Mod4' 'byol = \' '  1' 'program[x] = echo \' \
+    'byol = 1' '# a note \' 'bar_enabled = 1' > "$R/etc/scrotwmos/swm-wl.conf"
+update && ! grep -q '^byol = \\$' "$R/etc/scrotwmos/swm-wl.conf" &&
+    ! grep -qx '  1' "$R/etc/scrotwmos/swm-wl.conf" &&
+    grep -qx 'program\[x\] = echo \\' "$R/etc/scrotwmos/swm-wl.conf" &&
+    grep -qx 'byol = 1' "$R/etc/scrotwmos/swm-wl.conf" &&
+    grep -qx 'bar_enabled = 1' "$R/etc/scrotwmos/swm-wl.conf" &&
+    [ ! -s "$W/out" ] &&
+    pass "continued: the byol line and its continuation removed, else kept" ||
+    { cat "$W/out" "$R/etc/scrotwmos/swm-wl.conf"; fail "continued lines"; }
+
+# A '\' after a '#' continues nothing (the comment cuts it), nor does an
+# escaped one ('\\', an even count): the byol line after each removed.
+root_new
+printf '%s\n' 'modkey = Mod4 # c \' 'byol = 1' 'bar_action = a\\' \
+    'byol = 1' > "$R/etc/scrotwmos/swm-wl.conf"
+update && ! grep -q '^byol' "$R/etc/scrotwmos/swm-wl.conf" &&
+    grep -qxF 'modkey = Mod4 # c \' "$R/etc/scrotwmos/swm-wl.conf" &&
+    grep -qxF 'bar_action = a\\' "$R/etc/scrotwmos/swm-wl.conf" &&
+    [ ! -s "$W/out" ] &&
+    pass "a '\\' cut by '#', or escaped: the byol line after it removed" ||
+    { cat "$W/out" "$R/etc/scrotwmos/swm-wl.conf"; fail "'#' or '\\\\'"; }
 
 tally_done

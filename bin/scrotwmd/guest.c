@@ -912,7 +912,7 @@ share_mount(const char *cmdline)
  * volume's /etc/resolv.conf names it -- a file bound over (the empty one
  * a fill makes among them), or one a link names made on /run
  * (resolv_bind) -- or the volume's own kept, said.  A client with no dns0
- * (a dev run's nat VM) keeps its volume's.
+ * (a test's init's nat VM, no lease) keeps its volume's.
  * Never fatal: a guest with the volume's resolver still runs.
  */
 static void

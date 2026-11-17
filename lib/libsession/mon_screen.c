@@ -77,7 +77,7 @@ mon_screen_off(const struct dev_box *box, int render, int gate_ok,
 		return (MON_SCREEN_OFF_DEV);
 	}
 	if (box->box == GPU_BOX_NOT_PID1) {
-		(void)snprintf(why, len, "a dev run holds no GPU");
+		(void)snprintf(why, len, "a test's init holds no GPU");
 		return (MON_SCREEN_OFF_DEV);
 	}
 	/*

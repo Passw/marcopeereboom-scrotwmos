@@ -3376,7 +3376,7 @@ f5_internet(char *raw, size_t len)
 		    f5_ip(a, sizeof(a), r->uplink.addr));
 		return;
 	}
-	/* A dom0 with a network of its own: a dev run's, a byol's. */
+	/* A dom0 with a network of its own: byol's, a test's init's. */
 	switch (f5.dom0) {
 	case HELPER_NET_DOM0_HOST:
 		(void)snprintf(raw, len, "  Internet   host's: %s",

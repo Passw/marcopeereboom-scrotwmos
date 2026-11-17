@@ -374,7 +374,7 @@ test_reap_backoff(void)
  */
 /*
  * The cells where a container would get the host's network, or the NAT
- * off BYOL (the appliance, a dev run), with no lease or on the switch, or
+ * off BYOL (the appliance, a test's init), with no lease or on the switch, or
  * uid 0 a path.
  */
 static int

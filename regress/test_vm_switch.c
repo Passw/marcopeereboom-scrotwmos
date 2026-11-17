@@ -60,7 +60,7 @@
  * each it kept, then 4a's, stage 4's and stage 5's containers'.  Row,
  * line, function, what is read:
  *
- *   1  :451  run1   the monitor's caps: no CAP_SYS_TIME, the dev run line
+ *   1  :451  run1   the monitor's caps: no CAP_SYS_TIME, the test's init line
  *   2  :616  run1   the tags' lines; none for vmnone
  *   3  :626  run1   one "trunk: started", after the first port's line
  *   4  :646  run1   the trunk's ppid, comm, uids, argv
@@ -1890,7 +1890,7 @@ run1(void)
 	}
 
 	/*
-	 * A dev run's monitor is not the box's clock: it says so once,
+	 * 3d: a test's init is not the box's clock: it says so once,
 	 * and holds CAP_SYS_TIME (bit 25) in none of its five sets -- the
 	 * control: this process, its parent, holds it, so the monitor
 	 * dropped it.
@@ -1906,7 +1906,7 @@ run1(void)
 	    (own[1] >> CAP_SYS_TIME & 1) != 0 &&
 	    (own[3] >> CAP_SYS_TIME & 1) != 0;
 	if (!tally_check(count(RE_DEVRUN, 0) == 1 && ok && ok2,
-	    "a dev run's monitor applies no time, and holds no CAP_SYS_TIME")) {
+	    "a test's init applies no time, holds no CAP_SYS_TIME")) {
 		tally_detail("five cap sets read: %s; control (this process "
 		    "holds it): %s", mon_caps_ok ? "yes" : "no",
 		    ok2 ? "yes" : "no");
@@ -3395,7 +3395,7 @@ run4(void)
 	 * The time with no net_ntp, as an install lays it down: the
 	 * net VM's ntpd asks the lease's server (option 42), and its 97 s
 	 * step reaches dom0 as one STEP, taken.  The trunk restarted above
-	 * is a new boot of the net VM, which steps again; a dev run applied
+	 * is a new boot of the net VM, which steps again; a test's init applied
 	 * none, so dom0 is still 97 s off, and the closed window refuses it.
 	 */
 	row();

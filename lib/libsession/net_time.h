@@ -136,8 +136,9 @@ void	net_time_step_tx(struct timex *tx, int64_t d);
 /*
  * A record judged (net_time_judge) and, taken, applied: as PID 1 (pid1),
  * adj -- clock_adjtime -- on CLOCK_REALTIME with what net_time_offset_tx
- * or _step_tx fill, *rc its return; else no call and *rc 0 (a dev run
- * applies none).  NULL when taken, else why not; *rc -1 when not taken.
+ * or _step_tx fill, *rc its return; else no call and *rc 0 (byol or a
+ * test's init applies none).  NULL when taken, else why not; *rc -1
+ * when not taken.
  */
 const char	*net_time_take(struct net_time *t, uint64_t op, int64_t d,
 		    int64_t boot_ns, int pid1, int (*adj)(clockid_t,

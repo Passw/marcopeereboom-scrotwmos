@@ -6413,7 +6413,7 @@ static bool		keyboards_us;
 
 /*
  * The US keymap, loaded once: the image's (keymap-us.xkb, as
- * password_utf8's), else xkb's us layout (byol, a dev run).  NULL said.
+ * password_utf8's), else xkb's us layout (byol, a test's init).  NULL said.
  */
 static struct xkb_keymap *
 keymap_us(void)
@@ -6724,7 +6724,7 @@ settings_cursor(void)
 /*
  * The world's, before the cursor and the devices; none: the defaults.
  * Only a dom0 has a world and F12 (its panels), so the other builds,
- * byol's and a dev run's, ask for none and run the defaults.
+ * byol's and a test's init, ask for none and run the defaults.
  */
 static void
 settings_load(void)
@@ -9980,7 +9980,7 @@ capture_diagnostics(void)
  * whose env it could clobber -- it IS init -- so the no-setenv-in-the-
  * compositor rule (which is about a user's session) does not reach here.  It
  * runs only when swm-wl is genuinely PID 1 (getpid() == 1), never on a nested
- * or dev run of the dom0 build.
+ * run of the dom0 build (byol, a test's init).
  */
 /*
  * Set the hostname from /etc/hostname (PID 1 owns it): the world's, from its
@@ -10232,7 +10232,7 @@ dom0_pid1_bringup(void)
 	(void)setenv("SEATD_SOCK", SEAT_SOCK_PATH, 1);
 	(void)setenv("LIBSEAT_BACKEND", "seatd", 1);
 	/*
-	 * PID 1 of an unshare's PID namespace is a dev run, and a dev run
+	 * PID 1 of an unshare's PID namespace is a test's init, which
 	 * holds no GPU (mon_screen_off): the card is the host's.  It draws
 	 * headless; the box's init names its display GPU.
 	 */
@@ -10377,7 +10377,7 @@ main(int argc, char **argv)
 	 * dom0 appliance: swm-wl is PID 1 (initramfs-as-OS).  Do the init
 	 * bringup (mounts, runtime dirs, env) before privsep forks, so the
 	 * monitor and the compositor child both see it.  Only when actually
-	 * PID 1 -- a dev run of the dom0 build under a shell is not init.
+	 * PID 1 -- off it, the dom0 build under a shell is byol, not init.
 	 */
 	if (getpid() == 1) {
 		struct dom0_net_early	 dn;
@@ -10449,9 +10449,8 @@ main(int argc, char **argv)
 	 */
 	net_dns_early();
 	net_ntp_early();
-	/* byol = 1: a container no net VM routes, the host's (privsep.h). */
-	if (getpid() != 1)
-		privsep_byol = conf_early_bool(conf_file, "byol");
+	/* Off PID 1 is byol: the host's network (privsep.h). */
+	privsep_byol = getpid() != 1;
 #ifdef SWM_TEST_CRASH
 	warnx("swm-wl: the TEST release's crash key, Ctrl+Alt+Shift+Pause: "
 	    "never ship it");

@@ -443,6 +443,8 @@ int	cmd_session(int argc, char **argv);
  */
 const char	*byol_session_bad(const char *conf, const char *name,
 		    unsigned int ws);
+/* Is root a byol's root: its swm-wl.conf and /etc/sv/swm-wl/run? */
+int	byol_here(const char *root);
 char	*byol_session_add(char *conf, const struct install_session *s,
 	    const char *lang, int *u);
 char	*byol_session_set(char *conf, const char *name, const char *what,

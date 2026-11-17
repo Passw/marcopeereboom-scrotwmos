@@ -240,7 +240,7 @@ int				privsep_byol;
 const char *
 privsep_run(void)
 {
-	return (privsep_byol ? "byol" : "a dev run");
+	return (privsep_byol ? "byol" : "a test's init");
 }
 
 
@@ -343,8 +343,8 @@ static struct mon_log		monitor_trunk_out;	/* the VMM's stderr */
 static int			monitor_out_main = -1, monitor_out_gfx = -1;
 /*
  * The box device_gpu_hold read, kept for the monitor: PID 1 is the
- * monitor after the fork on dom0, so it needs no second scan.  A dev run
- * never holds: GPU_BOX_NOT_PID1.
+ * monitor after the fork on dom0, so it needs no second scan.  Byol or a
+ * test's init never holds: GPU_BOX_NOT_PID1.
  */
 static struct dev_box	devs = { .disp = -1 };
 
@@ -1821,8 +1821,8 @@ kmsg_user_text(char *rec)
  * written.  A guest's boot says 300 lines in a burst, and the loop
  * serves the worlds; O_SYNC made it wait for each.  At
  * the end the rest, then both closed, before swmdata is unmounted.  A
- * dev run's monitor never writes the host.  Best effort: a failure only
- * loses the log.
+ * byol's or a test's init's monitor never writes the host.  Best
+ * effort: a failure only loses the log.
  */
 static int	monitor_log_fd = -1;	/* boot-0.log, appended */
 static int	monitor_kmsg_fd = -1;	/* the kernel log, read for it */
@@ -2194,7 +2194,7 @@ handle_net_status(int ctl_fd)
 		out.trunk = net_trunk_due_ms(&monitor_trunk, live, now) ==
 		    NET_TRUNK_NOT_DUE ? HELPER_NET_TRUNK_IDLE :
 		    HELPER_NET_TRUNK_WAIT;
-	if (getpid() != 1)
+	if (privsep_byol)
 		out.dom0 = HELPER_NET_DOM0_HOST;
 	else if (!monitor_dhcp_on)
 		out.dom0 = HELPER_NET_DOM0_NONE;
@@ -2772,12 +2772,13 @@ monitor_sleep_gap(void)
  * chooses what mem is (/sys/power/mem_sleep).  The compositor has the lock
  * drawn first.  Only the box's init, the appliance's monitor
  * (monitor_time_init: PID 1 of the first PID namespace, not of an unshare's):
- * a dev run's never sleeps the host it runs on.  No body; the reply is a
- * status, or the error.  The relay is bound before the write, so what the
- * kernel says of a resume's devices while userspace is frozen waits in its
- * socket, and runs MONITOR_WAKE_MS after the wake.  A GPU in a guest refuses
- * a sleep that cuts its power; the trunk's NICs end with the trunk first
- * (monitor_trunk_sleep_end).  After the write, the kernel's reason, a line
+ * byol's or a test's init's never sleeps the host it runs on.  No body;
+ * the reply is a status, or the error.  The relay is bound before the
+ * write, so what the kernel says of a resume's devices while userspace
+ * is frozen waits in its socket, and runs MONITOR_WAKE_MS after the
+ * wake.  A GPU in a guest refuses a sleep that cuts its power; the
+ * trunk's NICs end with the trunk first (monitor_trunk_sleep_end).
+ * After the write, the kernel's reason, a line
  * each (mon_sleep_why).  Wake off across the write for each PCI function and
  * USB device with no keyboard below it, back after it (mon_sleep_wake_off),
  * what is off, kept and left on said; the ACPI wake list, what is still on,
@@ -3179,7 +3180,7 @@ gpu_report_gate(const struct dev_box *box, size_t g)
 /*
  * The gate on each held GPU of the box device_gpu_hold kept (doc/gpu.md),
  * each said in a line: plain attributes, no config space, so nothing
- * held is woken.  A dev run's box holds none.
+ * held is woken.  Byol's or a test's init's box holds none.
  */
 void
 device_gpu_gate(const char *sysroot)
@@ -8730,10 +8731,10 @@ privsep_box_init(void)
  * box's init -- PID 1 of the first PID namespace: the floor read from
  * swmdata; a clock behind that
  * floor, or behind NET_TIME_FLOOR_MIN, stepped up to it -- so a dead
- * RTC starts within a STEP's year -- and then sampled.  A dev run is not
- * the box's clock: it judges and logs each record, applies none, and
- * holds no CAP_SYS_TIME from here, in its bounding, permitted, effective
- * or inheritable set.
+ * RTC starts within a STEP's year -- and then sampled.  Byol or a test's
+ * init is not the box's clock: it judges and logs each record, applies
+ * none, and holds no CAP_SYS_TIME from here, in its bounding, permitted,
+ * effective or inheritable set.
  */
 static void
 monitor_time_boot(void)
@@ -8823,7 +8824,8 @@ monitor_time_floor(int now)
 /*
  * A TIME record the net VM sent (net_trunk_chan_rec took its shape):
  * judged by net_time's rules; taken, it goes to the kernel as PID 1, and
- * is said in a dev run.  A refusal is said at most once a second.
+ * is said by byol or a test's init.  A refusal is said at most once a
+ * second.
  */
 static void
 monitor_time_rec(const struct mon_sync_rec *r)
@@ -9454,10 +9456,10 @@ monitor_screen_tick(void)
 		render = gpu.minor >= 0;
 	}
 	/*
-	 * Off PID 1 (byol, a dev run) there is no screen VM to start, and
-	 * the compositor draws as it can: nothing to say (mon_screen_off:
-	 * byol's box, nohold, on every verdict; a dev run's,
-	 * GPU_BOX_NOT_PID1).
+	 * Not the box's init (byol, a test's init), there is no screen VM to
+	 * start, and the compositor draws as it can: nothing to say
+	 * (mon_screen_off: byol's box, nohold, on every verdict; a test's
+	 * init's, GPU_BOX_NOT_PID1).
 	 */
 	off = mon_screen_off(device_box(), render, monitor_hang_gate_ok,
 	    monitor_hang_book.why, monitor_hang_trip.tripped, why, sizeof(why));
@@ -10064,11 +10066,11 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 
 	/*
 	 * The wired address: only when dom0.conf asks (dom0_net = dhcp), and
-	 * only as PID 1, the appliance -- a dev run's monitor must never take
+	 * only as PID 1, the appliance -- byol's monitor must never take
 	 * the host's NIC or its resolver file.  The resolver file is written
 	 * empty before any session can bind it.  An appliance with no address
 	 * gives a nat VM no NIC (monitor_nat_nic): no tap, no forwarding in
-	 * the dom0 (XXX move nat onto the switch); a dev run keeps
+	 * the dom0, until stage 5 moves nat onto the switch; byol keeps
 	 * the tap, as its host owns the NIC.
 	 */
 	monitor_dhcp_on = privsep_dhcp && getpid() == 1 &&
@@ -10097,7 +10099,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		monitor_dhcp.apply = monitor_lease_apply;
 		monitor_dhcp.apply_arg = NET_TAP_PREFIX;
 	}
-	monitor_nat_nic = getpid() != 1 || monitor_dhcp_on;
+	monitor_nat_nic = privsep_byol || monitor_dhcp_on;
 	/* byol: the host's DHCP client's resolver, for the nat clients. */
 	if (privsep_byol) {
 		monitor_resolv_init();
@@ -10880,8 +10882,8 @@ privsep_init(void)
 
 	/*
 	 * dom0's floor, before the compositor is forked, so it starts in
-	 * dom0's cgroup: as the box's init alone, as a dev run's host keeps
-	 * its own memory policy.
+	 * dom0's cgroup: as the box's init alone, as byol's or a test's host
+	 * keeps its own memory policy.
 	 */
 	if (privsep_box_init() && (sysinfo(&si) != 0 ||
 	    session_dom0_floor(SESSION_CGROUP_V2_ROOT,
@@ -10959,7 +10961,7 @@ privsep_init(void)
 		 * stuck.
 		 *
 		 * Only as PID 1, the dom0 appliance (as swm-wl gates its init
-		 * bringup): a dev run under a shell is not the boot, and a
+		 * bringup): byol under a shell is not the boot, and a
 		 * /swm-handoff on that host is none of its business.
 		 */
 		if (getpid() == 1)

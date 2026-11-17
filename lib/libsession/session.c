@@ -2986,7 +2986,7 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 	 * sends on, and so is a nat client's of a dom0 that takes the
 	 * lease, whose apply sends it on, and of a byol monitor, which
 	 * sends it to the host's resolver (net_gw_dns, privsep.c).  A
-	 * dev run's nat client keeps its volume's resolver.
+	 * nat client of a PID 1 with no lease keeps its volume's resolver.
 	 */
 	if (net_ip_format(&nt, cfg->net == SESSION_NET_SWITCH ||
 	    (cfg->net == SESSION_NET_NAT && cfg->net_gw_dns), ip,
@@ -3021,8 +3021,8 @@ session_net_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		}
 		/*
 		 * The table sized for every client's cap -- as PID 1 alone: a
-		 * dev run leaves its host's alone -- and the rules in force
-		 * before forwarding is on.  Not PID 1 (byol, a dev run), it
+		 * byol leaves its host's alone -- and the rules in force
+		 * before forwarding is on.  Not PID 1 (byol), it
 		 * holds no lease: its masquerade goes out any device, its
 		 * host's routes its operator's, and each subnet the host is on
 		 * dropped as a lease's, whatever its range (net_nat_lease).

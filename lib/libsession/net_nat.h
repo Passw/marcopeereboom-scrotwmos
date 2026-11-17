@@ -97,8 +97,8 @@ int	net_nat_ensure(const char *ports, const char *oif);
 /*
  * The lease's rules, masq and lease rebuilt in one
  * transaction, net_nat_ensure having made them: the masquerade out oif
- * (its whole name), or out any device (NULL: a monitor not PID 1, byol's
- * or a dev run's, which holds no lease; each subnet the host has an
+ * (its whole name), or out any device (NULL: a monitor not PID 1, byol's,
+ * which holds no lease; each subnet the host has an
  * address on, outside the ranges, then dropped and accepted as a
  * lease's, read at the call), or out none (""); a port's packet out any
  * device but oif dropped (all of them for ""); and with mask, a port's
@@ -327,7 +327,7 @@ uint32_t	net_nat_tw_want(uint32_t cur);
  * nf_conntrack_max brought to net_nat_ct_want of what it is,
  * nf_conntrack_tcp_timeout_time_wait to net_nat_tw_want of its, and with
  * buckets non-zero, nf_conntrack_buckets to that.  PID 1 alone, in the
- * first network namespace: a dev run leaves its host's table alone.  0,
+ * first network namespace: byol leaves its host's table alone.  0,
  * or -1.
  */
 int	net_nat_ct_size(unsigned int buckets);

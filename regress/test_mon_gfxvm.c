@@ -254,6 +254,17 @@ test_tree(void)
 	gpu_tree(&b, &vm, NULL, &p);
 	tally_check(p.path == GPU_NCTX && !gpu_gfxvm_allowed(&b),
 	    "tree: byol's shared box: native context, no gfx VM");
+	/* No native context (a kernel of its own): none, and no fall said. */
+	vm.nctx = 0;
+	gpu_tree(&b, &vm, NULL, &p);
+	tally_check(p.path == GPU_NONE && p.fell == 0,
+	    "tree: byol's shared box, no native context: none, no gfx VM "
+	    "fall said");
+	/* A slot asked for there all the same: still no gfx VM path. */
+	vm.gfxvm = 1;
+	gpu_tree(&b, &vm, NULL, &p);
+	tally_check(p.path == GPU_NONE && p.fell == 0 && p.row == NULL,
+	    "tree: byol's shared box, a gfx VM slot asked: none, no fall");
 }
 
 static void
@@ -659,7 +670,7 @@ test_port(void)
 int
 main(void)
 {
-	tally_plan(67);
+	tally_plan(69);
 	fprintf(stderr, "=== mon_gfxvm ===\n");
 	(void)signal(SIGPIPE, SIG_IGN);
 	test_tree();

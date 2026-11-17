@@ -118,6 +118,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 /*
@@ -1597,6 +1598,74 @@ static const struct {
 };
 
 /*
+ * A key a release took away: in file, each line setting it removed, an
+ * edited file's too, as swm-wl refuses to start on a key it does not
+ * know.  On an edited file, said.  byol: off PID 1 is byol now.
+ */
+static const struct {
+	const char	*file;
+	const char	*key;
+}			byol_conf_gone[] = {
+	{ "etc/scrotwmos/swm-wl.conf", "byol" }
+};
+
+/* Is p, in line l, after an odd count of '\' (fparseln's isescaped)? */
+static int
+byol_escaped(const char *l, const char *p)
+{
+	size_t	n = 0;
+
+	while (p > l && *--p == '\\')
+		n++;
+	return (n % 2 == 1);
+}
+
+/*
+ * The line at l as conf_lex reads it (fparseln): its physical lines, each
+ * cut at an unescaped '#', joined while one ends in an unescaped '\'.
+ * Its start, blanks dropped, into name (cap bytes, cut there).  The
+ * next line's start.
+ */
+static const char *
+byol_logical(const char *l, char *name, size_t cap)
+{
+	const char	*e, *c;
+	size_t		 n = 0, s, k;
+	int		 cont;
+
+	do {
+		e = l + strcspn(l, "\n");
+		s = (size_t)(e - l);
+		for (c = l; c < e; c++)
+			if (*c == '#' && !byol_escaped(l, c)) {
+				s = (size_t)(c - l);
+				break;
+			}
+		cont = s > 0 && l[s - 1] == '\\' && !byol_escaped(l, l + s - 1);
+		s -= cont;
+		for (k = 0; k < s; k++)
+			if ((n > 0 || (l[k] != ' ' && l[k] != '\t')) &&
+			    n + 1 < cap)
+				name[n++] = l[k];
+		l = *e != '\0' ? e + 1 : e;
+	} while (cont && *l != '\0');
+	name[n] = '\0';
+	return (l);
+}
+
+/* Does a line beginning name set key, as conf_lex reads one? */
+static int
+byol_line_sets(const char *name, const char *key)
+{
+	size_t	n = strlen(key);
+
+	if (strncasecmp(name, key, n) != 0)
+		return (0);
+	/* The name ends where conf_lex ends it; NUL too (strchr). */
+	return (strchr(" \t\n=+-[", name[n]) != NULL);
+}
+
+/*
  * The file rel in the root, its directory's fd in *dp, made when the
  * root has none (a box installed before the file was), and its name in
  * *namep (rel's copy, caller frees *dirp).  0, or -1 said.
@@ -1787,22 +1856,64 @@ fill_byol_generated(int argc, char **argv)
 	return (rc);
 }
 
+/* Does a line beginning name set a key byol_conf_gone takes from file i? */
+static int
+byol_line_gone(const char *name, size_t i)
+{
+	size_t	k;
+
+	for (k = 0; k < sizeof(byol_conf_gone) / sizeof(byol_conf_gone[0]);
+	    k++)
+		if (strcmp(byol_conf_gone[k].file, byol_generated[i].file) ==
+		    0 && byol_line_sets(name, byol_conf_gone[k].key))
+			return (1);
+	return (0);
+}
+
 /*
  * byol_conf_steps on file i of byol_generated, old its words (oldlen):
- * the file with each line it lacks added, in *outp (malloc'd), or NULL
- * when it lacks none.  On an edited file each is said instead, and
- * *outp NULL.  0, or -1 said.
+ * the file with each line it lacks added and each line byol_conf_gone
+ * takes removed, in *outp (malloc'd), or NULL when nothing changes.  On
+ * an edited file a line to add is said instead, a line removed said too.
+ * 0, or -1 said.
  */
 static int
 byol_conf_steps_on(const char *old, size_t oldlen, size_t i, int edited,
     char **outp, size_t *outlenp)
 {
-	const char	*line;
-	char		*out = NULL;
+	const char	*line, *l, *e;
+	char		*out = NULL, name[64];
 	size_t		 k, len = 0;
 	FILE		*f = NULL;
+	int		 gone = 0;
 
 	*outp = NULL;
+	/* Read as text to its first NUL: one inside is refused, not cut. */
+	if (memchr(old, '\0', oldlen) != NULL) {
+		warnx("CONFIG /%s: a NUL byte in it; not changed",
+		    byol_generated[i].file);
+		return (-1);
+	}
+	for (l = old; *l != '\0'; l = e) {
+		e = byol_logical(l, name, sizeof(name));
+		gone |= byol_line_gone(name, i);
+	}
+	if (gone && (f = open_memstream(&out, &len)) == NULL) {
+		warn("open_memstream");
+		return (-1);
+	}
+	/* Each line kept as it is, continued lines whole; its last '\n'. */
+	for (l = old; f != NULL && *l != '\0'; l = e) {
+		e = byol_logical(l, name, sizeof(name));
+		if (!byol_line_gone(name, i))
+			(void)fwrite(l, 1, (size_t)(e - l), f);
+		else if (edited)
+			printf("CONFIG /%s: edited; removed, no such key now:\n"
+			    "    %.*s\n", byol_generated[i].file,
+			    (int)(e - l - (e[-1] == '\n')), l);
+		if (*e == '\0' && e[-1] != '\n' && !byol_line_gone(name, i))
+			(void)fputc('\n', f);
+	}
 	for (k = 0; k < sizeof(byol_conf_steps) / sizeof(byol_conf_steps[0]);
 	    k++) {
 		if (strcmp(byol_conf_steps[k].file, byol_generated[i].file) !=
@@ -2106,9 +2217,12 @@ fill_byol_versions(const char *tree, const char *root, int force,
 
 /*
  * A byol root's update (swmtool update, by the stick, its versions
- * checked: fill_byol_versions): what install laid from the release laid
- * again from tree, the scripts written again for the user
- * and keyboard their service names, the config's steps.
+ * checked: fill_byol_versions): the scripts written again for the user
+ * and keyboard their service names; then the config's steps, after the
+ * scripts so no line names a script not yet laid (lock-start), before
+ * the tree so no key the release took away is left for its swm-wl to
+ * refuse should a later step fail; then what install laid from the
+ * release laid again from tree.
  */
 static int
 fill_byol_update(int argc, char **argv)
@@ -2137,9 +2251,9 @@ fill_byol_update(int argc, char **argv)
 	    0 && run_word(run, "SWM_KEYBOARD", keyboard, sizeof(keyboard)) ==
 	    0 && answer_valid("user", user) &&
 	    answer_valid("keyboard", keyboard) &&
-	    byol_tree(rootfd, argv[2], argv[1]) == 0 &&
 	    byol_scripts(rootfd, user, keyboard) == 0 &&
-	    byol_conf_update(rootfd) == 0)
+	    byol_conf_update(rootfd) == 0 &&
+	    byol_tree(rootfd, argv[2], argv[1]) == 0)
 		rc = 0;
 	free(run);
 	(void)close(rootfd);

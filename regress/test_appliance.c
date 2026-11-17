@@ -11951,7 +11951,7 @@ byol_fill(struct built *b)
 	    "the keyboard's language");
 	{
 		static const char *const	want[] = {
-		    "session_default\t\t= host\nbyol\t\t\t= 1\n"
+		    "session_default\t\t= host\n"
 		    "autorun\t\t\t= ws[-1]:swayidle -w timeout 300 swaylock\n"
 		    "autorun\t\t\t= ws[-1]:/etc/scrotwmos/lock-start\n",
 		    "session_isolation[dev-a]\t= container\n",
@@ -12189,7 +12189,7 @@ byol_fill(struct built *b)
 		/* A box with none: the install's first uid. */
 		free(bconf);
 		if (ok) {
-			ok = (bconf = strdup("byol\t\t\t= 1\n")) != NULL &&
+			ok = (bconf = strdup("modkey\t\t\t= Mod4\n")) != NULL &&
 			    (bconf = byol_session_add(bconf, &s, "C.UTF-8",
 			    &u)) != NULL && u == 0 && count_of(bconf,
 			    "session_uid[dev-d]\t= 500001\n") == 1;
@@ -12207,10 +12207,11 @@ byol_fill(struct built *b)
 	TEST("byol's session editor: the config written in its root, the "
 	    "record following, the box's keyboard read");
 	{
-		static const char	c0[] = "byol\t\t\t= 1\n";
-		static const char	c1[] = "byol\t\t\t= 1\nmodkey\t\t\t= Mod4\n";
-		static const char	c2[] = "byol\t\t\t= 1\n# mine\n";
-		static const char	c3[] = "byol\t\t\t= 1\n# mine\nbar_enabled"
+		static const char	c0[] = "modkey\t\t\t= Mod4\n";
+		static const char	c1[] = "modkey\t\t\t= Mod4\nbar_enabled"
+					    "\t\t= 0\n";
+		static const char	c2[] = "modkey\t\t\t= Mod4\n# mine\n";
+		static const char	c3[] = "modkey\t\t\t= Mod4\n# mine\nbar_enabled"
 					    "\t\t= 1\n";
 		char			 hex[SHA256_HEX], kb[64], rec[200];
 		char			 q2[700];
@@ -12275,6 +12276,61 @@ byol_fill(struct built *b)
 		}
 		if (fd >= 0)
 			(void)close(fd);
+	}
+	if (ok)
+		PASS();
+	else
+		FAILM(buf);
+
+	TEST("byol_here: a byol's root is byol; a dom0's, half a byol's, or "
+	    "none is not");
+	{
+		char	r[600];
+
+		/* A dom0's: dom0.conf, no compositor service. */
+		at("bhd/etc/scrotwmos", p, sizeof(p));
+		ok = mkdirs(p, 0755) == 0;
+		at("bhd/etc/scrotwmos/dom0.conf", p, sizeof(p));
+		puts_to(p, "modkey\t\t\t= Mod4\n", 0644);
+		at("bhd", r, sizeof(r));
+		ok = ok && !byol_here(r);
+		(void)snprintf(buf, sizeof(buf), "a dom0's root taken for "
+		    "byol");
+		/* swm-wl.conf alone, no run script: not byol. */
+		at("bhc/etc/scrotwmos", p, sizeof(p));
+		ok = ok && mkdirs(p, 0755) == 0;
+		at("bhc/etc/scrotwmos/swm-wl.conf", p, sizeof(p));
+		puts_to(p, "modkey\t\t\t= Mod4\n", 0644);
+		at("bhc", r, sizeof(r));
+		if (ok && byol_here(r)) {
+			ok = 0;
+			(void)snprintf(buf, sizeof(buf), "no run script, yet "
+			    "byol");
+		}
+		/* A byol's: swm-wl.conf and its run script. */
+		at("bhb/etc/sv/swm-wl", p, sizeof(p));
+		ok = ok && mkdirs(p, 0755) == 0;
+		at("bhb/etc/sv/swm-wl/run", p, sizeof(p));
+		puts_to(p, "#!/bin/sh\nSWM_USER='u'\n", 0755);
+		at("bhb", r, sizeof(r));
+		if (ok && byol_here(r)) {
+			ok = 0;
+			(void)snprintf(buf, sizeof(buf), "no config, yet byol");
+		}
+		at("bhb/etc/scrotwmos", p, sizeof(p));
+		ok = ok && mkdirs(p, 0755) == 0;
+		at("bhb/etc/scrotwmos/swm-wl.conf", p, sizeof(p));
+		puts_to(p, "modkey\t\t\t= Mod4\n", 0644);
+		if (ok && !byol_here(r)) {
+			ok = 0;
+			(void)snprintf(buf, sizeof(buf), "a byol's root not "
+			    "byol");
+		}
+		at("bhn", r, sizeof(r));
+		if (ok && byol_here(r)) {
+			ok = 0;
+			(void)snprintf(buf, sizeof(buf), "no root, yet byol");
+		}
 	}
 	if (ok)
 		PASS();

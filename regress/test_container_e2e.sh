@@ -225,9 +225,6 @@ wayland_output_height	= 1600
 # at /share for each session_share session (see the provisioning above).
 share_dir		= $WORKDIR/share
 share_gid		= 500500
-# A byol box: a container no net VM routes gets the host's NAT on a veth;
-# a dev run without this line gives it none.
-byol			= 1
 session_isolation[test]	= container
 session_uid[test]	= 500001
 session_rootfs[test]	= $E2E_ROOT
@@ -1059,8 +1056,8 @@ echo "--- test 7b: session shape truth ---"
 # inherit whatever workspace the previous block ended on.
 key 5 alt
 
-# net=full with no net VM, byol = 1: the host's NAT on a veth, said; name
-# resolution and TCP work from inside the session.
+# net=full with no net VM, off PID 1 (byol): the host's NAT on a veth,
+# said; name resolution and TCP work from inside the session.
 if grep -q 'session test: net veth swmt500001 up, guest 100.94.132.134 routed' \
     "$LOG" && [ -e /sys/class/net/swmt500001 ]; then
 	pass "full, no net VM: on a veth, said, swmt500001 up"

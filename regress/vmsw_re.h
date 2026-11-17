@@ -49,8 +49,10 @@
 #define RE_GSAY		RE_GUEST "(guest-std ([^ ]+ )?)?"
 #define RE_GWARN	RE_GUEST "[^ ]+: "
 
+/* The monitor of a run as PID 1 of a PID namespace (privsep_run). */
+#define NS_INIT		"a test's init"
 #define RE_WAYLAND	RE_DOM0 "Running on Wayland display [^ ]+$"
-#define RE_DEVRUN	RE_DOM0 "time: a dev run: records judged and " \
+#define RE_DEVRUN	RE_DOM0 "time: " NS_INIT ": records judged and " \
 			"logged, none applied$"
 #define RE_LAUNCHED_F	RE_DOM0 "session %s: launched \\(pid [0-9]+, bus fd"
 #define RE_LAUNCHFAIL_F	RE_DOM0 "session %s: launch failed"
@@ -93,13 +95,13 @@
 			"\\(net_ntp\\)"
 #define RE_NTP_LEASE	RE_GSAY "net: ntp: swm-ntp on 10\\.9\\.0\\.123 " \
 			"\\(the lease\\)"
-#define RE_STEP_DEV	RE_DOM0 "time: step of [0-9]+ ns taken; a dev run " \
-			"applies none"
+#define RE_STEP_DEV	RE_DOM0 "time: step of [0-9]+ ns taken; " \
+			NS_INIT " applies none"
 #define RE_STEP_TAKEN	RE_DOM0 "time: step of .* taken"
 #define RE_STEP_REFUSED	RE_DOM0 "time: step of .* refused"
 #define RE_OFF_CLAMP	RE_DOM0 "time: offset of 18[0-9]{10} ns taken as " \
 			"[0-9]+, its budget"
-#define RE_OFF_WHOLE	RE_DOM0 "time: offset of .* ns taken; a dev run"
+#define RE_OFF_WHOLE	RE_DOM0 "time: offset of .* ns taken; " NS_INIT
 #define RE_REFUSED	RE_GWARN "net: dhcp: .*refused a lease from the engine"
 #define RE_NTP_NONE	RE_GSAY "net: ntp: no servers"
 #define RE_ENGINE_EXIT	RE_GWARN "net: dhcp: .*engine exited"
@@ -209,8 +211,9 @@ struct vmsw_re {
 static const struct vmsw_re	vmsw_res[] = {
 	{ RE_WAYLAND, NULL, "swm-wl: Running on Wayland display wayland-1",
 	    "swm-wl: Running on Wayland display " },
-	{ RE_DEVRUN, NULL, "swm-wl: time: a dev run: records judged and "
-	    "logged, none applied", "swm-wl: time: a dev run: records judged" },
+	{ RE_DEVRUN, NULL, "swm-wl: time: " NS_INIT ": records judged and "
+	    "logged, none applied", "swm-wl: time: " NS_INIT ": records "
+	    "judged" },
 	{ RE_LAUNCHED_F, "vmsw1", "swm-wl: session vmsw1: launched (pid 4242, "
 	    "bus fd 9)",
 	    "swm-wl: session vmsw2: launched (pid 4242, bus fd 9)" },
@@ -292,22 +295,22 @@ static const struct vmsw_re	vmsw_res[] = {
 	{ RE_NTP_NET, NULL, "vmm 7| guest-std net: ntp: swm-ntp on 10.9.0.124 "
 	    "(net_ntp)",
 	    "vmm 7| guest-std net: ntp: swm-ntp on 10.9.0.123 (the lease)" },
-	{ RE_STEP_DEV, NULL, "swm-wl: time: step of 181000000000 ns taken; a "
-	    "dev run applies none", "swm-wl: time: step of 181000000000 ns "
+	{ RE_STEP_DEV, NULL, "swm-wl: time: step of 181000000000 ns taken; "
+	    NS_INIT " applies none", "swm-wl: time: step of 181000000000 ns "
 	    "refused, too big (1 refused)" },
 	{ RE_STEP_TAKEN, NULL, "swm-wl: time: step of 181000000000 ns taken; "
-	    "a dev run applies none", "swm-wl: time: offset of 1 ns taken; a "
-	    "dev run applies none" },
+	    NS_INIT " applies none", "swm-wl: time: offset of 1 ns taken; "
+	    NS_INIT " applies none" },
 	{ RE_STEP_REFUSED, NULL, "swm-wl: time: step of 5 ns refused, x (1 "
-	    "refused)", "swm-wl: time: step of 5 ns taken; a dev run applies "
-	    "none" },
+	    "refused)", "swm-wl: time: step of 5 ns taken; " NS_INIT
+	    " applies none" },
 	{ RE_OFF_CLAMP, NULL, "swm-wl: time: offset of 181000000000 ns taken "
-	    "as 500000000, its budget; a dev run applies none",
+	    "as 500000000, its budget; " NS_INIT " applies none",
 	    "swm-wl: time: offset of 18100000000 ns taken as 500000000, its "
-	    "budget; a dev run applies none" },
-	{ RE_OFF_WHOLE, NULL, "swm-wl: time: offset of 5 ns taken; a dev run "
-	    "applies none", "swm-wl: time: offset of 5 ns taken as 4, its "
-	    "budget; a dev run applies none" },
+	    "budget; " NS_INIT " applies none" },
+	{ RE_OFF_WHOLE, NULL, "swm-wl: time: offset of 5 ns taken; " NS_INIT
+	    " applies none", "swm-wl: time: offset of 5 ns taken as 4, its "
+	    "budget; " NS_INIT " applies none" },
 	{ RE_REFUSED, NULL, "vmm 7| scrotwmd: net: dhcp: eth0: refused a lease "
 	    "from the engine",
 	    "vmm 7| scrotwmd: net: dhcp: eth0: apply the lease" },

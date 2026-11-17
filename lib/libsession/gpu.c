@@ -1150,8 +1150,13 @@ gpu_tree(const struct dev_box *box, const struct gpu_vm *vm,
 		pick->path = GPU_NCTX;
 		return;
 	}
-	/* Venus only in the gfx VM, never in dom0 (doc/design-gfx-all-vm.md). */
-	if ((pick->row = gpu_allowed(disp, GPU_GFXVM)) != NULL) {
+	/*
+	 * Venus only in the gfx VM, never in dom0 (doc/design-gfx-all-vm.md),
+	 * and only where a gfx VM starts (gpu_gfxvm_allowed): never on
+	 * byol's shared box, so no slot to fall from there.
+	 */
+	if (gpu_gfxvm_allowed(box)) {
+		pick->row = gpu_allowed(disp, GPU_GFXVM);
 		if (vm->gfxvm) {
 			pick->path = GPU_GFXVM;
 			return;
@@ -2030,10 +2035,11 @@ gpu_status_paths(const struct dev_box *box, size_t g)
 		paths |= pk.path;
 		/*
 		 * A guest with no native context, a slot of the gfx VM free:
-		 * none on byol's shared box, where no gfx VM starts.
+		 * gpu_tree gives none where no gfx VM starts (byol's shared
+		 * box).
 		 */
 		vm.nctx = 0;
-		vm.gfxvm = box->box != GPU_BOX_SHARED;
+		vm.gfxvm = 1;
 		gpu_tree(box, &vm, NULL, &pk);
 		paths |= pk.path;
 	} else {

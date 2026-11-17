@@ -17,7 +17,7 @@
 /*
  * test_template_end -- a template's own end clears its mark.  A template is a
  * VM whose session_disk is a file, so it runs only where swm-wl runs on a
- * host (a byol world, a dev run); no appliance has one.  The root monitor,
+ * host (byol); no appliance has one.  The root monitor,
  * headless, launches one template VM with no network; the test reads the
  * image's dirty mark while it runs, then tells the compositor to end (TERM),
  * which destroys the session: its SHUTDOWN, the grace, its own end.  Rows:

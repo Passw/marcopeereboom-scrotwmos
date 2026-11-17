@@ -30,7 +30,7 @@
  *     of SCREEN_STABLE_MS, not after a take; its vmm-gfx's end ends it
  *   the named: a session's sources in the last SCENE at three ends in a
  *     row, named once; an end without them starts it over
- *   why it cannot start: a dev run, quiet; no display GPU on i915 with a
+ *   why it cannot start: a test's init, quiet; no display GPU on i915 with a
  *     render node, the gate, the trip, each its band, the GPU first
  *   the ends: its bus, frame channel and import channel to the
  *     compositor, three SCREEN records of the start's gen in order, each
@@ -345,7 +345,7 @@ test_named(void)
 }
 
 /*
- * Why it cannot start: a dev run, quiet; no display GPU on
+ * Why it cannot start (decision 19): a test's init, quiet; no display GPU on
  * i915, or none with a render node; the gate, its reason said; the
  * trip, the trip's own band; else it can.  The GPU is asked first.
  */
@@ -375,8 +375,8 @@ test_off(void)
 	    "off: i915 with its render node, the gate, no trip: it starts");
 	box.box = GPU_BOX_NOT_PID1;
 	tally_check(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
-	    MON_SCREEN_OFF_DEV && strstr(why, "dev run") != NULL,
-	    "off: a dev run: no start, no band");
+	    MON_SCREEN_OFF_DEV && strstr(why, "test's init") != NULL,
+	    "off: a test's init: no start, no band");
 	box.box = GPU_BOX_SHARED;
 	tally_check(mon_screen_off(&box, 1, 1, "", 0, why, sizeof(why)) ==
 	    MON_SCREEN_OFF_DEV && strstr(why, "byol") != NULL,

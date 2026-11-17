@@ -136,19 +136,20 @@ if grep -q "session vm: launch failed" "$LOG" 2>/dev/null; then
 	tally_done
 fi
 
-# 0. A run off PID 1 keeps a nat VM's NIC: its host owns the network, and
-#    only the appliance under dom0_net = none gives nat none.  A nat
-#    VM's ip= has no dns0 -- dom0 sends no DNS on -- so its PID 1 binds
-#    no resolver: the volume's own stays.
+# 0. A run off PID 1 is byol: a nat VM keeps its NIC, its host owns the
+#    network, and only the appliance under dom0_net = none gives nat
+#    none.  A nat VM's ip= has its gateway as dns0 -- the monitor
+#    sends DNS on to the host's resolver -- so its PID 1 binds it.
 if grep -q "session vm: net tap .* up, guest" "$LOG" 2>/dev/null &&
     ! grep -q "takes no lease; no NIC" "$LOG" 2>/dev/null &&
-    grep -a "cmdline: " "$LOG" | grep -q "ip=[0-9.]*::[0-9.]*:[0-9.]*:::off\( \|\$\)" &&
-    ! grep -aq "resolv: " "$LOG" 2>/dev/null; then
-	pass "a dev run's nat VM keeps its tap, and its volume's resolver"
+    grep -a "cmdline: " "$LOG" |
+    grep -q "ip=[0-9.]*::\([0-9.]*\):[0-9.]*:::off:\1\( \|\$\)" &&
+    grep -aq "resolv: " "$LOG" 2>/dev/null; then
+	pass "byol's nat VM keeps its tap, and its resolver is its gateway"
 else
 	grep -a "session vm: net\|no NIC\|resolv: \|cmdline: " "$LOG" |
 	    tail -4 | sed 's/^/    /'
-	fail "a dev run's nat VM lost its tap, or got a gateway resolver"
+	fail "byol's nat VM lost its tap, or its resolver is not its gateway"
 fi
 sleep 6
 env -u DISPLAY XDG_RUNTIME_DIR="$WORK" WAYLAND_DISPLAY="$SOCK" \

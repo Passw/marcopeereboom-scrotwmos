@@ -882,7 +882,7 @@ test_lease(void)
 	    rule_walk("masq", &s) == 1 && s.masq &&
 	    s.masq_flags == NF_NAT_RANGE_PROTO_RANDOM_FULLY &&
 	    s.oif[0] == '\0' && rule_count("lease") == 0,
-	    "lease: none held (a dev run): the masquerade out any device, "
+	    "lease: none held (byol): the masquerade out any device, "
 	    "nothing in lease");
 	memset(&s, 0, sizeof(s));
 	tally_check(net_nat_lease(NET_TAP_PREFIX, "", 0, 0, 0, 0, NULL) == 0 &&

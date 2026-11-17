@@ -352,7 +352,7 @@ _Static_assert(sizeof(struct helper_log_tail) ==
  * (wifi): UNREAD with no box scan, no card named.
  */
 #define HELPER_NET_UPLINK_UNREAD 3	/* the box's PCI scan failed */
-#define HELPER_NET_UPLINK_HOST	4	/* no hold ran: dev run, byol */
+#define HELPER_NET_UPLINK_HOST	4	/* no hold ran: byol, a test's init */
 #define HELPER_NET_UPLINK_NO_STUB 5	/* no pci-stub: nothing held */
 #define HELPER_NET_UPLINK_GROUP	6	/* its IOMMU group shared */
 #define HELPER_NET_UPLINK_NO_GROUP 7	/* in no IOMMU group: not held */

@@ -177,7 +177,7 @@ extern const size_t		gpu_nidlists;
  * GPU_BOX_SHARED gives the display GPU's shared paths (native context)
  * alone: no screen VM, no gfx VM, nothing held.
  */
-#define GPU_BOX_NOT_PID1	0	/* the hold never ran: a dev run */
+#define GPU_BOX_NOT_PID1	0	/* no hold: a test's init */
 #define GPU_BOX_NO_STUB		1	/* no pci-stub: GPUs not held */
 #define GPU_BOX_SCAN_FAILED	2	/* the PCI devices unreadable */
 #define GPU_BOX_NO_DISPLAY	3	/* no display GPU found */
@@ -675,7 +675,8 @@ struct gpu_pick {
  * doc/gpu.md's tree for one VM: the whole GPU, native context, the gfx
  * VM (Venus), none.  The gfx VM when the display GPU's row for it is
  * allowed and vm->gfxvm; with that row allowed and no slot, none and
- * pick->fell GPU_FELL_GFXVM (doc/design-gfx-vm.md, decision 7).
+ * pick->fell GPU_FELL_GFXVM (doc/design-gfx-vm.md, decision 7).  Never
+ * the gfx VM on byol's shared box (GPU_BOX_SHARED), where none starts.
  * No I/O.
  */
 void	gpu_tree(const struct dev_box *box, const struct gpu_vm *vm,

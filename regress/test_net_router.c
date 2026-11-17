@@ -453,7 +453,7 @@ lease_also(int vlan, uint32_t net, uint32_t jnet)
  * through a gateway, the net VM's and dom0's alike (monitor_lease_apply),
  * the resolver's hole ahead of the drop; out
  * the lease's NIC alone -- a host past J, out up1, is not; with the
- * masquerade out any device (byol's, a dev run's) it is, and each subnet
+ * masquerade out any device (byol's) it is, and each subnet
  * R has an address on is dropped as a lease's, I's and J's, public both;
  * out nowhere before a lease; a new subnet dropped with the old one kept;
  * and a launch's ensure leaves it all be.
@@ -485,7 +485,7 @@ lease_rows(int vlan)
 		(void)e2e_ns_enter(e2e_ns_base());
 	}
 	(void)snprintf(name, sizeof(name), "%s: out the lease's NIC alone; "
-	    "with none held (byol, a dev run), out any device, each subnet "
+	    "with none held (byol), out any device, each subnet "
 	    "R is on dropped, public too", m);
 	ok = nw_arrives(nw_a, 7305, BEYOND_J, 4705, nw_j, BEYOND_J) == 0 &&
 	    lease(vlan, NULL, 0, 0) == 0 &&

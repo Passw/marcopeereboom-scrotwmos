@@ -72,7 +72,7 @@ extern int	privsep_async_fd;
  * off (dom0 power button).  The compositor is unprivileged and never
  * calls reboot(2) itself; it exits with this status, the monitor reaps
  * it, tears the sessions and seat down, and calls reboot(RB_POWER_OFF)
- * as PID 1 alone: off it (a dev run, any build) the run ends and the host
+ * as PID 1 alone: off it (byol, any build) the run ends and the host
  * stays up.
  * A value outside the 0/1/errx range so it can't be a normal exit.
  */
@@ -112,13 +112,16 @@ extern int	privsep_async_fd;
 extern int	privsep_allow_hotplug;
 
 /*
- * byol = 1 in swm.conf, which the byol install writes: a container no
- * net VM routes gets the host's NAT, as a VM (net_trunk_nat_path).  Read off
- * PID 1 only, before privsep_init(); the monitor inherits it across the fork.
- * Fail closed: 0, none, as a dev run.
+ * byol: swm-wl off PID 1.  A container no net VM routes gets the host's
+ * NAT, as a VM (net_trunk_nat_path).  Set before privsep_init(); the
+ * monitor inherits it across the fork.  0 as PID 1: the box's init, or a
+ * PID namespace's (a test's).
  */
 extern int	privsep_byol;
-/* What a run off PID 1 is called in the logs: "byol", or "a dev run". */
+/*
+ * What a run not the box's init is called in the logs: "byol", or "a
+ * test's init" (PID 1 of a PID namespace; mon_screen says the same).
+ */
 const char	*privsep_run(void);
 int		 privsep_box_init(void);
 

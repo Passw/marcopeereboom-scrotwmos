@@ -309,7 +309,7 @@ else
 fi
 
 # F12 is the dom0 build's (doc/design-settings.md): this build, byol's
-# and a dev run's, asks the monitor for no world's settings, so its log
+# and a test's init's, asks the monitor for no world's settings, so its log
 # has no "settings:" refusal.
 if ! grep -q "settings:" "$WORKDIR/wm.log"; then
 	pass "no world's settings asked for: no F12 in this build"

@@ -573,9 +573,8 @@ appliance_byol_session(FILE *f, const struct install_session *s, int u,
 }
 
 /*
- * byol's swm-wl.conf: the host the default session, byol set (a container
- * no net VM routes is routed by the host as a VM), and each session as a
- * world's is (appliance_session_lines), at its path
+ * byol's swm-wl.conf: the host the default session, and each session as
+ * a world's is (appliance_session_lines), at its path
  * (doc/design-byol-sessions.md): its uid by its place, a container's
  * language the keyboard's, its process limit its menu's default.  NULL
  * on failure.
@@ -597,7 +596,6 @@ appliance_byol_conf(const struct install_answer *ans)
 	fputs("# scrotwmos byol -- written by swmtool install.\n"
 	    "modkey\t\t\t= Mod4\n"
 	    "session_default\t\t= host\n"
-	    "byol\t\t\t= 1\n"
 	    "autorun\t\t\t= ws[-1]:swayidle -w timeout 300 swaylock\n"
 	    "autorun\t\t\t= ws[-1]:/etc/scrotwmos/lock-start\n"
 	    "bar_enabled\t\t= 1\n", f);

@@ -57,7 +57,7 @@ int	dom0_fstab_next(FILE *f, struct dom0_fstab_ent *e);
  * initrd it serves (lib/libkeys/keys.h KEYS_CONFIG_PART_FILE): the GPT
  * unique GUID of the ESP, as the kernel's uevent spells PARTUUID=.  Into
  * out (DOM0_BOOT_PART_LEN): 0; -1 none -- an old stub, an ESP on an MBR
- * disk, a boot not through the stub (byol, a dev run) -- or a file that
+ * disk, a boot not through the stub (byol, a test's init) -- or a file that
  * is not that text (said).
  */
 #define DOM0_BOOT_PART_PATH	"/etc/scrotwmos/boot-partuuid"
