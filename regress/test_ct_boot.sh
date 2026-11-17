@@ -241,8 +241,8 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" ct stop t1 > /dev/null 2>&1
 	[ -e "$CG/t1" ] || res T1CGEND "gone"
 
-	# An init that takes no TERM: the stop's wait runs out, runsv's
-	# kill takes the run alone, and the cgroup's kill ends pid 1.
+	# An init that takes no TERM: the run's wait runs out and its
+	# cgroup.kill ends pid 1; the stop is marked kill.
 	cp "$CD/t1.yaml" "$W/t1.yaml"
 	cat >> "$CD/t1.yaml" <<-EOF
 	init:
@@ -254,7 +254,10 @@ if [ "${2:-}" = inner ]; then
 	_kp1=$(cat /run/ct/t1/pid 2>/dev/null)
 	"$SWMTOOL" ct stop t1 > "$W/kstop.out" 2>&1
 	res KSTOP "$?"
-	grep -qx "t1: down, killed" "$W/kstop.out" && res KSAID "yes"
+	# The run's own deadline kills the cgroup first; list -v says so.
+	grep -qx "t1: down" "$W/kstop.out" &&
+	    [ "$("$SWMTOOL" ct list -v | awk '$1 == "t1" { print $NF }')" = \
+	    kill ] && res KSAID "yes"
 	[ -n "$_kp1" ] && ! kill -0 "$_kp1" 2>/dev/null && res KP1 "gone"
 	[ -e "$CG/t1" ] || res KCG "gone"
 	cp "$W/t1.yaml" "$CD/t1.yaml"
@@ -504,7 +507,7 @@ fi
 # kill
 if [ "${KSTOP:-}" = 0 ] && [ "${KSAID:-}" = yes ] && [ "${KP1:-}" = gone ] &&
     [ "${KCG:-}" = gone ]; then
-	pass "kill: down, killed; pid 1 and the cgroup gone"
+	pass "kill: a TERM-proof init ended by cgroup.kill, marked kill"
 else
 	cat "$W/kstart.out" "$W/kstop.out"
 	fail "kill: ${KSTOP:-?}, said ${KSAID:-no}, pid 1 ${KP1:-left}," \
