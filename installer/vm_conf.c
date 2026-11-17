@@ -221,8 +221,9 @@ id_reserved(const char *v, size_t n)
  * A value's taker: key's value v, n bytes and NUL ended, NULL for a bare
  * flag.  NULL, or why it is not taken.
  */
+/* One value of key's: v, n bytes; item, a list's item, not a scalar. */
 typedef const char	*(*conf_fn)(void *arg, const char *key, const char *v,
-			    size_t n);
+			    size_t n, int item);
 
 /*
  * One value: a scalar's, NULL for a plain empty one (a bare flag), to fn.
@@ -230,7 +231,7 @@ typedef const char	*(*conf_fn)(void *arg, const char *key, const char *v,
  */
 static int
 option(conf_fn fn, void *arg, const char *key, const yaml_event_t *ev,
-    const char *file, char *err, size_t errlen)
+    int item, const char *file, char *err, size_t errlen)
 {
 	const char	*v = (const char *)ev->data.scalar.value, *why;
 	size_t		 n = ev->data.scalar.length;
@@ -243,7 +244,7 @@ option(conf_fn fn, void *arg, const char *key, const yaml_event_t *ev,
 		    "%s: ids swm* are the tool's", key));
 	if (n == 0 && ev->data.scalar.style == YAML_PLAIN_SCALAR_STYLE)
 		v = NULL;
-	if ((why = fn(arg, key, v, n)) != NULL)
+	if ((why = fn(arg, key, v, n, item)) != NULL)
 		return (bad(err, errlen, file, ev->start_mark.line, "%s: %s",
 		    key, why));
 	return (0);
@@ -258,12 +259,13 @@ struct argv_take {
 
 /* -key and its value, the tool's own keys (vm_tool_keys) none of qemu's. */
 static const char *
-argv_take(void *arg, const char *key, const char *v, size_t n)
+argv_take(void *arg, const char *key, const char *v, size_t n, int item)
 {
 	struct argv_take	*t = arg;
 	char			 flag[VM_KEY_MAX + 2];
 	size_t			 i;
 
+	(void)item;
 	for (i = 0; vm_create_keys[i] != NULL; i++)
 		if (strcmp(key, vm_create_keys[i]) == 0)
 			return ("vm create's, not a VM's");
@@ -397,7 +399,7 @@ conf_walk(const char *file, const void *buf, size_t len,
 			break;
 		case AT_VALUE:
 			if (ev.type == YAML_SCALAR_EVENT) {
-				if (option(fn, arg, key, &ev, file, err,
+				if (option(fn, arg, key, &ev, 0, file, err,
 				    errlen) != 0)
 					goto next_out;
 				at = AT_KEY;
@@ -421,7 +423,7 @@ conf_walk(const char *file, const void *buf, size_t len,
 				}
 				at = AT_KEY;
 			} else if (ev.type == YAML_SCALAR_EVENT) {
-				if (option(fn, arg, key, &ev, file, err,
+				if (option(fn, arg, key, &ev, 1, file, err,
 				    errlen) != 0)
 					goto next_out;
 				items++;
@@ -577,11 +579,12 @@ struct map_take {
 };
 
 static const char *
-map_take(void *arg, const char *key, const char *v, size_t n)
+map_take(void *arg, const char *key, const char *v, size_t n, int item)
 {
 	struct map_take	*t = arg;
 	struct vm_opt	*o;
 
+	(void)item;
 	if (strcmp(key, t->key) != 0) {
 		if (map_clear(t->m, key) == NULL)
 			return ("no memory");
@@ -812,15 +815,23 @@ static const char *const	ct_keys[] = {
 /* No key is ct's own past its keys: none reserved but by name. */
 static const char *const	ct_reserved[] = { NULL };
 
-/* init's words: v split at blanks, after the ones before.  NULL, or why. */
+/*
+ * init's words, after the ones before: a list's item one word whole, a
+ * scalar split at blanks.  NULL, or why.
+ */
 static const char *
-ct_words(struct ct_conf *c, const char *v)
+ct_words(struct ct_conf *c, const char *v, int item)
 {
 	const char	*s, *e;
 	size_t		 i;
 
 	for (i = 0; c->init[i] != NULL; i++)
 		;
+	if (item) {
+		if (i == CT_ARGS_MAX)
+			return ("over " CT_ARGS_MAX_S " words");
+		return ((c->init[i] = strdup(v)) == NULL ? "no memory" : NULL);
+	}
 	for (s = v; *s != '\0'; s = e) {
 		s += strspn(s, " \t");
 		if (*s == '\0')
@@ -941,7 +952,7 @@ struct ct_take {
 };
 
 static const char *
-ct_take(void *arg, const char *key, const char *v, size_t n)
+ct_take(void *arg, const char *key, const char *v, size_t n, int item)
 {
 	struct ct_take	*t = arg;
 	struct ct_conf	*c = t->c;
@@ -957,7 +968,7 @@ ct_take(void *arg, const char *key, const char *v, size_t n)
 	if (v == NULL)
 		return ("a value");
 	if (strcmp(key, "init") == 0)
-		return (ct_words(c, v));
+		return (ct_words(c, v, item));
 	if (strcmp(key, "bind") == 0)
 		return (ct_bind_take(c, v));
 	if (strcmp(key, "memory") == 0)

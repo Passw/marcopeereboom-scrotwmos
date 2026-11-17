@@ -183,9 +183,17 @@ t_conf(void)
 	rc = conf("init:\n  - /bin/sh\n  - -c\n  - sleep 1\nmemory: 512M\n",
 	    &c, why, sizeof(why));
 	tally_check(rc == 0 && strcmp(c.init[0], "/bin/sh") == 0 &&
-	    strcmp(c.init[1], "-c") == 0 && strcmp(c.init[2], "sleep") == 0 &&
-	    strcmp(c.init[3], "1") == 0 && c.memory == 512 * 1048576,
-	    "conf: init a list, each item split too; 512M (%s)", why);
+	    strcmp(c.init[1], "-c") == 0 && strcmp(c.init[2], "sleep 1") ==
+	    0 && c.init[3] == NULL && c.memory == 512 * 1048576,
+	    "conf: init a list, an item one word, its blanks kept; 512M (%s)",
+	    why);
+	if (rc == 0)
+		ct_conf_free(&c);
+	rc = conf("init: [/bin/sh, -c, \"trap '' TERM; while :; do sleep 1; "
+	    "done\"]\n", &c, why, sizeof(why));
+	tally_check(rc == 0 && strcmp(c.init[2], "trap '' TERM; while :; do "
+	    "sleep 1; done") == 0 && c.init[3] == NULL,
+	    "conf: a flow list's quoted item one word (%s)", why);
 	if (rc == 0)
 		ct_conf_free(&c);
 
@@ -659,7 +667,7 @@ main(int argc, char **argv)
 
 	if (argc == 3 && strcmp(argv[1], "shift") == 0)
 		return (shift_inner(argv[2]));
-	tally_plan(78);
+	tally_plan(79);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
