@@ -1056,6 +1056,13 @@ tth_screen_check(void *arg, const char *pass, int *throttled)
 	return (monitor_pass_check(pass, throttled));
 }
 
+/* 1: the session named name is rescue's (privsep_rescue). */
+static int
+monitor_is_rescue(const char *name)
+{
+	return (privsep_rescue[0] != '\0' && strcmp(name, privsep_rescue) == 0);
+}
+
 /* A store path of the session named name's pin as its label; NULL none. */
 static const char *
 monitor_pin_label(const char *name, int image)
@@ -1226,8 +1233,7 @@ monitor_tt_root(const struct monitor_session *ms)
 	struct tt_dev	 d;
 
 	if (!ms->have_dc || ms->kind != SESSION_KIND_CONTAINER ||
-	    (privsep_rescue[0] != '\0' && strcmp(ms->name,
-	    privsep_rescue) == 0))
+	    monitor_is_rescue(ms->name))
 		return;
 	memset(&d, 0, sizeof(d));
 	d.root = 1;
@@ -1370,7 +1376,7 @@ monitor_session_release(struct monitor_session *ms)
 		ms->qz_fd = 0;
 	}
 	/* What rescue's swmtool open left mapped goes with rescue. */
-	if (privsep_rescue[0] != '\0' && strcmp(ms->name, privsep_rescue) == 0)
+	if (monitor_is_rescue(ms->name))
 		mapped |= dmcrypt_reap(DMCRYPT_OPEN_PREFIX, NULL, NULL) == 0;
 	/* Closed, so written: its use moved the times the store keeps one. */
 	if (mapped)
@@ -2862,15 +2868,99 @@ handle_sleep(int ctl_fd)
 _Static_assert(HELPER_DISK_SESSIONS == MONITOR_MAX_SESSIONS,
     "a session a row");
 
+/* What an image's backing file takes, path in dfd ("": dfd itself). */
+static uint64_t
+monitor_disk_bytes(int dfd, const char *path)
+{
+	struct stat	st;
+
+	return (dfd >= 0 && fstatat(dfd, path, &st, path[0] == '\0' ?
+	    AT_EMPTY_PATH : AT_SYMLINK_NOFOLLOW) == 0 ?
+	    (uint64_t)st.st_blocks * 512 : HELPER_DISK_UNREAD);
+}
+
+/* A session's kind as DISK_STATUS says it. */
+static uint32_t
+monitor_disk_kind(int kind)
+{
+	return (kind == SESSION_KIND_VM ? HELPER_DISK_VM :
+	    kind == SESSION_KIND_CONTAINER ? HELPER_DISK_CONTAINER :
+	    HELPER_DISK_DAEMON);
+}
+
+/*
+ * A stopped session's image, label in the store sfd: no device, what its
+ * backing file takes, and its newest copy (root: a container's root's,
+ * its own record's) into img; its place into pl.
+ */
+static void
+monitor_disk_unmapped(int sfd, const char *session, const char *label,
+    int root, struct helper_disk_image *img, struct helper_disk_place *pl)
+{
+	img->dev = 0;
+	img->bytes = monitor_disk_bytes(sfd, label);
+	tt_place_stopped(monitor_tt, session, root ? label : NULL, pl);
+	memcpy(img->last, pl->last, sizeof(pl->last));
+}
+
+/*
+ * DISK_STATUS's stopped sessions: each of the world's pins with no
+ * session running, its kind and images as its pin names them, each from
+ * the store and its record; its place its home's (a VM's disk's).  A
+ * running session is a pin's (session_pin_ok, pins armed; with none
+ * armed, none stopped), so the rows never pass the sessions' bound.
+ * Pins gone bad launch nothing (session_pin_ok): none said.  Rescue's
+ * root has no points (monitor_tt_root): none said.
+ */
+static void
+monitor_disk_stopped(struct helper_disk_status *out)
+{
+	struct helper_disk_session	*s;
+	struct helper_disk_place	 pl;
+	const char			*root, *home;
+	size_t				 p;
+	int				 i, up, sfd;
+
+	if (privsep_pins.bad)
+		return;
+	sfd = tth_store_open(NULL);
+	for (p = 0; p < privsep_pins.n && out->n < HELPER_DISK_SESSIONS; p++) {
+		/* As session_pin_ok names them: case aside. */
+		for (i = 0, up = 0; i < MONITOR_MAX_SESSIONS && !up; i++)
+			up = msessions[i].active && strcasecmp(
+			    msessions[i].name, privsep_pins.pin[p].name) == 0;
+		if (up)
+			continue;
+		s = &out->s[out->n++];
+		(void)strlcpy(s->name, privsep_pins.pin[p].name,
+		    sizeof(s->name));
+		s->stopped = 1;
+		s->kind = monitor_disk_kind(privsep_pins.pin[p].kind);
+		root = monitor_pin_label(s->name, 1);
+		home = monitor_home_label(s->name);
+		/* A VM's disk holds its home: its points are the session's. */
+		if (s->kind == HELPER_DISK_VM && root != NULL)
+			monitor_disk_unmapped(sfd, s->name, root, 0,
+			    &s->img[s->nimg++], &s->place);
+		if (s->kind == HELPER_DISK_CONTAINER && root != NULL &&
+		    !monitor_is_rescue(s->name))
+			monitor_disk_unmapped(sfd, s->name, root, 1,
+			    &s->img[s->nimg++], &pl);
+		if (s->kind == HELPER_DISK_CONTAINER && home != NULL)
+			monitor_disk_unmapped(sfd, s->name, home, 0,
+			    &s->img[s->nimg++], &s->place);
+		out->nimg += s->nimg;
+	}
+	if (sfd >= 0)
+		(void)close(sfd);
+}
+
 /* One mapped image: its dm device and what its backing file takes. */
 static void
 monitor_disk_image(const struct dmcrypt *dc, struct helper_disk_image *img)
 {
-	struct stat	st;
-
 	img->dev = (uint64_t)dc->dev;
-	img->bytes = dc->img_fd >= 0 && fstat(dc->img_fd, &st) == 0 ?
-	    (uint64_t)st.st_blocks * 512 : HELPER_DISK_UNREAD;
+	img->bytes = monitor_disk_bytes(dc->img_fd, "");
 }
 
 /*
@@ -4866,7 +4956,9 @@ handle_wifi(int ctl_fd)
 /*
  * DISK_STATUS: each session the monitor runs, its kind and its images,
  * the root (a VM's disk) then the home, each its dm device and its du,
- * for the F6 panel.  No body; the reply is a status and the record.
+ * for the F6 panel; then the world's stopped sessions, for F11's
+ * disaster recovery (monitor_disk_stopped).  No body; the reply is a
+ * status and the record.
  */
 static int
 handle_disk_status(int ctl_fd)
@@ -4883,10 +4975,7 @@ handle_disk_status(int ctl_fd)
 			continue;
 		s = &out.s[out.n++];
 		(void)strlcpy(s->name, msessions[i].name, sizeof(s->name));
-		s->kind = msessions[i].kind == SESSION_KIND_VM ?
-		    HELPER_DISK_VM : msessions[i].kind ==
-		    SESSION_KIND_CONTAINER ? HELPER_DISK_CONTAINER :
-		    HELPER_DISK_DAEMON;
+		s->kind = monitor_disk_kind(msessions[i].kind);
 		/* A home is a container image's (session_config_validate). */
 		if (msessions[i].have_dc) {
 			monitor_disk_image(&msessions[i].dc,
@@ -4904,6 +4993,7 @@ handle_disk_status(int ctl_fd)
 			memcpy(s->img[k].last, pl.last, sizeof(pl.last));
 		}
 	}
+	monitor_disk_stopped(&out);
 	return (send_record(ctl_fd, &out, sizeof(out)));
 }
 
@@ -7377,8 +7467,7 @@ handle_create(int ctl_fd)
 	 * rescue ends takes its mappings and no other monitor's: the tag in
 	 * its environment (dmcrypt_tag), after the check, as the monitor's.
 	 */
-	if (privsep_rescue[0] != '\0' && cfg.name != NULL &&
-	    strcmp(cfg.name, privsep_rescue) == 0) {
+	if (cfg.name != NULL && monitor_is_rescue(cfg.name)) {
 		static char	tagenv[sizeof("SWM_DM_TAG=") + DMCRYPT_TAG_LEN];
 		const char	*tag;
 

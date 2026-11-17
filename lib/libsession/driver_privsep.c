@@ -1010,8 +1010,13 @@ disk_status_check(void *out, uint32_t arg, char *err, size_t errlen)
 		if (s->s[i].kind < HELPER_DISK_DAEMON ||
 		    s->s[i].kind > HELPER_DISK_CONTAINER ||
 		    s->s[i].nimg > HELPER_DISK_IMAGES ||
+		    s->s[i].stopped > 1 || s->s[i].pad != 0 ||
 		    s->s[i].place.state > HELPER_PLACE_ABSENT)
 			goto bad;
+		/* A stopped session's image is mapped nowhere. */
+		for (k = 0; k < s->s[i].nimg && s->s[i].stopped; k++)
+			if (s->s[i].img[k].dev != 0)
+				goto bad;
 		nimg += s->s[i].nimg;
 		s->s[i].name[SESSION_NAME_MAX - 1] = '\0';
 		s->s[i].place.last[sizeof(s->s[i].place.last) - 1] = '\0';

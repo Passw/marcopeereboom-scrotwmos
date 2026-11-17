@@ -87,6 +87,14 @@ struct tt_switch {
 	time_t		now_time;	/* taken, or the newest it matched */
 };
 
+/* An hour as a record and F6 keep it: "YYYYMMDDTHHZ", NUL, room. */
+#define TT_HOUR_LEN	16
+_Static_assert(TT_HOUR_LEN == sizeof(((struct helper_disk_place *)0)->last),
+    "an hour is F6's");
+_Static_assert(TT_HOUR_LEN ==
+    sizeof(((struct keys_place_rec *)0)->anchor.hour),
+    "an hour is the record's");
+
 /*
  * A home's place, F6's and F11's: its round, and what its record and its
  * jobs said.
@@ -98,7 +106,7 @@ struct tt_home_place {
 	int		running;	/* a job of its under way */
 	int		pending;	/* a header under an old password */
 	uint32_t	kind;		/* the record's KEYS_PLACE_*, 0 none */
-	char		newest[16];	/* the record's newest copy's hour */
+	char		newest[TT_HOUR_LEN]; /* its newest copy's hour */
 	int		nonet;		/* no network for the backup VM */
 	int		looked;		/* its record read this boot */
 };
@@ -336,13 +344,38 @@ struct tt_frees {
 };
 
 /*
+ * A record's place as F6 and F11 say it (tt_rec_place): the place it
+ * names, its newest copy, and a header under an old password.
+ */
+struct tt_rec_place {
+	uint32_t	kind;		/* KEYS_PLACE_*, 0 none */
+	char		newest[TT_HOUR_LEN];
+	int		pending;
+};
+
+/*
+ * A stopped session's image's record as tt_place_stopped read it: its
+ * directory's name and its place.  Forgotten when a home of that
+ * directory is added or goes, or its record is written (tt_seen_drop).
+ */
+#define TT_SEEN		(2 * TT_HOMES)	/* each session's home and root */
+struct tt_seen {
+	char			dir[TT_DIR_MAX + 1];	/* "": a free slot */
+	struct tt_rec_place	place;
+	int			bad;	/* it did not open: said once */
+};
+
+/*
  * libtt's state, the caller's: its homes, the box's one point child and
- * one place job, and a re-wrap child for each home an unlock found due.
+ * one place job, a re-wrap child for each home an unlock found due, and
+ * the stopped sessions' records read (seen).
  */
 struct tt {
 	struct tt_host		host;
 	int			points_conf;	/* dom0.conf's points line */
 	struct tt_home		homes[TT_IMAGES]; /* the share last */
+	struct tt_seen		seen[TT_SEEN];
+	size_t			seen_next;	/* the slot taken when full */
 	struct tt_place		place;
 	size_t			place_next;	/* the next home a round tries */
 	struct tt_rewrap	rewrap[TT_IMAGES];
@@ -432,10 +465,14 @@ tt_record(const struct tt *t, const char *dir, int sfd,
 	return (t->host.record(t->host.arg, sfd, dir, r));
 }
 
+static void	tt_seen_drop(struct tt *, const char *dir);
+
+/* dir's record written: a stopped session's read of it forgotten. */
 static int
-tt_record_put(const struct tt *t, const char *dir, int sfd,
+tt_record_put(struct tt *t, const char *dir, int sfd,
     const struct keys_place_rec *r)
 {
+	tt_seen_drop(t, dir);
 	return (t->host.record_put(t->host.arg, sfd, dir, r));
 }
 
@@ -1635,6 +1672,17 @@ monitor_place_begin(struct monitor_place_go *bc, struct keys_place_rec *rec)
 	return (r == 0 ? 0 : -1);
 }
 
+/* A record's place as F6 and F11 say it: kind, newest copy, pending. */
+static void
+tt_rec_place(const struct keys_place_rec *r, struct tt_rec_place *rp)
+{
+	memset(rp, 0, sizeof(*rp));
+	rp->kind = r->kind;
+	memcpy(rp->newest, r->anchor.hour, sizeof(rp->newest));
+	rp->newest[sizeof(rp->newest) - 1] = '\0';
+	rp->pending = (r->flags & KEYS_PLACE_PENDING) != 0;
+}
+
 /*
  * A job on the place: the record read (none: nothing), something new
  * for a copy (tm_copy_new), a candidate disk not tried this round, a
@@ -1652,17 +1700,18 @@ static int
 monitor_place_record(struct tt *t, struct tt_home *h, int sfd,
     struct keys_place_rec *rec)
 {
-	int	r;
+	struct tt_rec_place	rp;
+	int			r;
 
 	if ((r = tt_record(t, h->dir, sfd, rec)) != 0) {
 		if (r < 0)
 			warnx("monitor: place: the record does not open");
 		return (-1);
 	}
-	h->place.kind = rec->kind;
-	memcpy(h->place.newest, rec->anchor.hour, sizeof(h->place.newest));
-	h->place.newest[sizeof(h->place.newest) - 1] = '\0';
-	h->place.pending = (rec->flags & KEYS_PLACE_PENDING) != 0;
+	tt_rec_place(rec, &rp);
+	h->place.kind = rp.kind;
+	memcpy(h->place.newest, rp.newest, sizeof(h->place.newest));
+	h->place.pending = rp.pending;
 	return (0);
 }
 
@@ -2586,6 +2635,88 @@ tt_place_status(struct tt *t, const char *session, int root,
 		h = &t->homes[TT_ROOT_SLOT(h - t->homes)];
 	if (h->active)
 		monitor_place_status(h, p);
+}
+
+/*
+ * The store's directory of session's image: its home's (a VM's disk's)
+ * by its name, or a container's root, labelled root, as "root:<label>".
+ * 0, or -1.
+ */
+static int
+tt_image_dir(const struct tt *t, const char *session, const char *root,
+    char *dir)
+{
+	char	rn[sizeof("root:") + SESSION_PATH_MAX];
+
+	if (root == NULL)
+		return (t->host.dir(t->host.arg, session, dir));
+	if (snprintf(rn, sizeof(rn), "root:%s", root) >= (int)sizeof(rn))
+		return (-1);
+	return (t->host.dir(t->host.arg, rn, dir));
+}
+
+/* dir's record as tt_place_stopped read it forgotten: it may move. */
+static void
+tt_seen_drop(struct tt *t, const char *dir)
+{
+	size_t	i;
+
+	for (i = 0; i < TT_SEEN; i++)
+		if (strcmp(t->seen[i].dir, dir) == 0)
+			t->seen[i].dir[0] = '\0';
+}
+
+void
+tt_place_stopped(struct tt *t, const char *session, const char *root,
+    struct helper_disk_place *p)
+{
+	struct keys_place_rec	 r;
+	struct tt_seen		*s;
+	char			 dir[TT_DIR_MAX + 1];
+	size_t			 i;
+	int			 dfd, rc = 1;
+
+	memset(p, 0, sizeof(*p));
+	if (t == NULL || !tt_keys_ready(t) || tt_image_dir(t, session, root,
+	    dir) != 0)
+		return;
+	for (i = 0; i < TT_SEEN; i++)
+		if (strcmp(t->seen[i].dir, dir) == 0)
+			break;
+	if (i == TT_SEEN) {
+		/* Read once, kept: a free slot, else one in turn. */
+		for (i = 0; i < TT_SEEN && t->seen[i].dir[0] != '\0'; i++)
+			;
+		if (i == TT_SEEN) {
+			i = t->seen_next;
+			t->seen_next = (t->seen_next + 1) % TT_SEEN;
+		}
+		s = &t->seen[i];
+		memset(s, 0, sizeof(*s));
+		(void)strlcpy(s->dir, dir, sizeof(s->dir));
+		if ((dfd = tt_dir_open(t, dir, 0)) >= 0) {
+			if ((rc = tt_record(t, dir, dfd, &r)) == 0)
+				tt_rec_place(&r, &s->place);
+			explicit_bzero(&r, sizeof(r));
+			(void)close(dfd);
+		} else if (errno != ENOENT) {
+			rc = -1;
+		}
+		if ((s->bad = rc < 0))
+			warnx("monitor: place: a stopped session's record "
+			    "does not open");
+	}
+	s = &t->seen[i];
+	if (s->bad) {
+		p->state = HELPER_PLACE_DONE;
+		p->code = PLACE_FAILED;
+		return;
+	}
+	p->kind = s->place.kind;
+	p->state = s->place.kind != 0 ? HELPER_PLACE_ABSENT :
+	    HELPER_PLACE_NONE;
+	p->flags = s->place.pending ? HELPER_PLACE_F_OLDHDR : 0;
+	memcpy(p->last, s->place.newest, sizeof(p->last));
 }
 
 /* The USB disks the box admitted, h's place's disk first. */
@@ -4159,8 +4290,6 @@ tt_home_add(struct tt *t, const struct tt_dev *d)
 {
 	struct tt_home	*h;
 
-	char		 rn[sizeof("root:") + SESSION_PATH_MAX];
-
 	if (t == NULL || d->slot < 0 || d->slot >= TT_IMAGES)
 		return (-1);
 	h = &t->homes[d->slot];
@@ -4169,13 +4298,13 @@ tt_home_add(struct tt *t, const struct tt_dev *d)
 	tt_open_drop(h);	/* a slot not given back by tt_home_gone */
 	memset(h, 0, sizeof(*h));
 	h->dfd = -1;
-	(void)snprintf(rn, sizeof(rn), "root:%s", d->label);
 	if (strlcpy(h->session, d->session, sizeof(h->session)) >=
 	    sizeof(h->session) || strlcpy(h->label, d->label,
-	    sizeof(h->label)) >= sizeof(h->label) ||
-	    t->host.dir(t->host.arg, d->root ? rn : h->session, h->dir) != 0 ||
+	    sizeof(h->label)) >= sizeof(h->label) || tt_image_dir(t,
+	    h->session, d->root ? d->label : NULL, h->dir) != 0 ||
 	    (h->dfd = tt_dir_open(t, h->dir, 1)) < 0)
 		return (-1);
+	tt_seen_drop(t, h->dir);	/* running: its record moves */
 	if (t->host.adopt(t->host.arg, h->dfd, h->dir, h->label) != 0)
 		warnx("monitor: points: a home's old points not all moved");
 	/* Its directory made, its old points moved: the one time back. */
@@ -4211,6 +4340,7 @@ tt_home_gone(struct tt *t, int slot)
 		return (0);
 	h = &t->homes[slot];
 	h->active = 0;
+	tt_seen_drop(t, h->dir);	/* its record as it ran: read again */
 	/* The box going down: a last point once it is closed (E). */
 	h->last = tt_quitting(t) && monitor_points_on(t, h) &&
 	    !t->points_noreflink;

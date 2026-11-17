@@ -830,7 +830,9 @@ int	session_rescue_ok(struct session_config *cfg, const char *rescue,
 
 /*
  * The sealed config's pin on each session it names: its session_image,
- * session_home, session_uid and session_share ("", 0: none), read by PID 1
+ * session_home, session_uid, session_share ("", 0: none) and
+ * session_isolation (its SESSION_KIND_*, the daemon's when none; what
+ * DISK_STATUS says of it stopped), read by PID 1
  * before the fork (privsep_pins, conf_early_each: session_pin_line; a line
  * not taken marks them bad).  Armed, session_pin_ok takes a launch only as
  * its pin names it -- in the share only if its pin is, and never if not --
@@ -847,6 +849,7 @@ struct session_pins {
 		char	 home[SESSION_PATH_MAX];
 		uid_t	 uid;
 		int	 share;
+		int	 kind;		/* SESSION_KIND_* */
 	}		 pin[SESSION_PINS_MAX];
 };
 int	session_pin_line(const char *key, const char *sel, const char *val,

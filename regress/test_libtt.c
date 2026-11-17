@@ -278,7 +278,7 @@ main(void)
 	int				 n;
 	char				 pass[8] = "";
 
-	tally_plan(60);
+	tally_plan(66);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	fh_store = store;
 	if (mkdtemp(store) == NULL || (t = tt_new(&fh, 1)) == NULL) {
@@ -758,6 +758,73 @@ main(void)
 		fh_screen_on = 0;
 		fh_image_on = 0;
 		explicit_bzero(&rw, sizeof(rw));
+	}
+
+	/*
+	 * A stopped session (one the world names, not running): its place
+	 * from its record, read once and kept; read again once it ran.
+	 */
+	{
+		struct keys_place_rec	r;
+		char			dir[KEYS_TT_DIR_LEN + 1], d[PATH_MAX];
+		char			rp[PATH_MAX];
+		int			fd;
+
+		(void)fh_dir(NULL, "e", dir);
+		(void)snprintf(d, sizeof(d), "%s/%s/%s", store,
+		    POINTS_STORE_DIR, dir);
+		memset(&r, 0, sizeof(r));
+		r.kind = KEYS_PLACE_USB;
+		(void)snprintf(r.anchor.hour, sizeof(r.anchor.hour),
+		    "20261028T10Z");
+		tt_place_stopped(t, "f", NULL, &p);
+		tally_check(p.kind == 0 && p.state == HELPER_PLACE_NONE,
+		    "a stopped session with no directory: no place");
+		tally_check(mkdir(d, 0700) == 0 && rec_io("e", &r, 1) == 0 &&
+		    (tt_place_stopped(t, "e", NULL, &p), p.kind ==
+		    KEYS_PLACE_USB && p.state == HELPER_PLACE_ABSENT &&
+		    strcmp(p.last, "20261028T10Z") == 0),
+		    "a stopped session's record: its place, its newest copy");
+		(void)snprintf(r.anchor.hour, sizeof(r.anchor.hour),
+		    "20261028T11Z");
+		tally_check(rec_io("e", &r, 1) == 0 && (tt_place_stopped(t,
+		    "e", NULL, &p), strcmp(p.last, "20261028T10Z") == 0) &&
+		    home_add(t, 20, "e") == 0 && tt_home_gone(t, 20) == 0 &&
+		    (tt_place_stopped(t, "e", NULL, &p),
+		    strcmp(p.last, "20261028T11Z") == 0),
+		    "its record read once, kept; read again after it ran");
+		tt_place_stopped(t, "zz", "zz-root", &p);
+		tally_check(p.kind == 0, "a stopped container's root with no "
+		    "record: no place");
+		/* A root's record: its own directory, as tt_home_add makes. */
+		r.flags = KEYS_PLACE_PENDING;
+		(void)fh_dir(NULL, "root:e-root", dir);
+		(void)snprintf(d, sizeof(d), "%s/%s/%s", store,
+		    POINTS_STORE_DIR, dir);
+		tally_check(mkdir(d, 0700) == 0 && rec_io("root:e-root", &r,
+		    1) == 0 && (tt_place_stopped(t, "e", "e-root", &p),
+		    p.kind == KEYS_PLACE_USB && strcmp(p.last,
+		    "20261028T11Z") == 0 && (p.flags & HELPER_PLACE_F_OLDHDR)),
+		    "a stopped container's root: its own record, under an old "
+		    "password said");
+		/* A record that does not open: failed, read again later. */
+		(void)fh_dir(NULL, "g", dir);
+		(void)snprintf(d, sizeof(d), "%s/%s/%s/%s", store,
+		    POINTS_STORE_DIR, dir, PLACE_REC);
+		(void)snprintf(rp, sizeof(rp), "%s/%s/%s", store,
+		    POINTS_STORE_DIR, dir);
+		tally_check(mkdir(rp, 0700) == 0 && (fd = open(d, O_WRONLY |
+		    O_CREAT | O_CLOEXEC, 0600)) >= 0 &&
+		    write(fd, "x", 1) == 1 && close(fd) == 0 &&
+		    (tt_place_stopped(t, "g", NULL, &p),
+		    p.state == HELPER_PLACE_DONE && p.code == PLACE_FAILED) &&
+		    rec_io("g", &r, 1) == 0 && (tt_place_stopped(t, "g", NULL,
+		    &p), p.state == HELPER_PLACE_DONE) && home_add(t, 21,
+		    "g") == 0 && tt_home_gone(t, 21) == 0 &&
+		    (tt_place_stopped(t, "g", NULL, &p),
+		    p.state == HELPER_PLACE_ABSENT),
+		    "a stopped session's record that does not open: failed, "
+		    "said once and kept; once it ran, read again");
 	}
 
 	tt_stop(t);

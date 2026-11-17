@@ -204,6 +204,17 @@ void		 tt_stop(struct tt *);
 void		 tt_place_status(struct tt *, const char *session, int root,
 		    struct helper_disk_place *);
 /*
+ * A stopped session's image's place, for DISK_STATUS and F11's disaster
+ * recovery: its home's (a VM's disk's), or with root its root's, labelled
+ * root: the place its record names, the newest copy and an old header,
+ * state HELPER_PLACE_ABSENT (no job reaches it this boot); none when it
+ * has no record, or the keys are not held yet; a record that does not
+ * open, failed (PLACE_FAILED), said once.  Read once, kept until the
+ * session runs again or the record is written.
+ */
+void		 tt_place_stopped(struct tt *, const char *session,
+		    const char *root, struct helper_disk_place *);
+/*
  * The clients' requests, each for one session's home, or, share 1, for
  * the world's share through that session: its points and copies the
  * share's, the reads and the mounted points the session's.

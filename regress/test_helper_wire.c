@@ -1631,7 +1631,7 @@ test_disk_status(void)
 	pid_t					pid;
 	int					sv[2], i, status, rv;
 
-	for (i = 0; i < 8; i++) {
+	for (i = 0; i < 11; i++) {
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
 			ASSERT(0, "socketpair");
 		if ((pid = fork()) == 0) {
@@ -1657,7 +1657,7 @@ test_disk_status(void)
 			(void)snprintf(sent.s[1].name, SESSION_NAME_MAX, "vm1");
 			sent.s[1].kind = HELPER_DISK_VM;
 			sent.s[1].nimg = 1;
-			sent.s[1].img[0].dev = 0xfd02;
+			sent.s[1].stopped = 1;	/* its disk mapped nowhere */
 			sent.s[0].place.state = HELPER_PLACE_ABSENT;
 			memset(sent.s[0].place.last, '9',
 			    sizeof(sent.s[0].place.last));
@@ -1683,6 +1683,15 @@ test_disk_status(void)
 				break;
 			case 7:
 				sent.s[1].place.state = HELPER_PLACE_ABSENT + 1;
+				break;
+			case 8:
+				sent.s[1].stopped = 2;
+				break;
+			case 9:
+				sent.s[1].img[0].dev = 0xfd02;
+				break;
+			case 10:
+				sent.s[0].pad = 1;
 				break;
 			default:
 				break;
@@ -1711,6 +1720,7 @@ test_disk_status(void)
 			    s.s[0].img[0].bytes == 5ULL << 30 &&
 			    s.s[0].img[1].bytes == HELPER_DISK_UNREAD &&
 			    s.s[1].kind == HELPER_DISK_VM &&
+			    s.s[0].stopped == 0 && s.s[1].stopped == 1 &&
 			    s.s[0].place.state == HELPER_PLACE_ABSENT &&
 			    strlen(s.s[0].place.last) ==
 			    sizeof(s.s[0].place.last) - 1 &&

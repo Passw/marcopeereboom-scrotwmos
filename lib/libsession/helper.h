@@ -53,7 +53,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		63	/* v63: TM_STATUS's mounted and
+#define HELPER_VERSION		64	/* v64: DISK_STATUS's stopped
+					 * sessions;
+					 * v63: TM_STATUS's mounted and
 					 * bytes for each point, no open
 					 * hour, the last n's or c's end;
 					 * TM_SET's CLOSE an hour, TAKE,
@@ -486,9 +488,13 @@ _Static_assert(sizeof(struct helper_net_status) ==
  * session the monitor runs, its kind and its images -- the root, or a VM's
  * disk, first, then the home -- each its dm device and what its backing file
  * takes on swmdata, its du ("Do du for containers and vms"), and its backup
- * place.  Only this world's: the monitor runs no other's.  Every kind is
- * non-zero; the compositor refuses any other value, an n or an nimg past its
- * bound or the two counts apart, and makes each name NUL-terminated.
+ * place.  Only this world's: the monitor runs no other's.  Then each of the
+ * world's sessions that is stopped (stopped 1), its kind and images as its
+ * sealed pin names them, each image's dev 0, its backing file's bytes, its
+ * newest copy, and its place, all from its record (tt_place_stopped).
+ * Every kind is non-zero; the compositor refuses any other value, an n or
+ * an nimg past its bound or the two counts apart, and makes each name
+ * NUL-terminated.
  */
 #define HELPER_DISK_SESSIONS	32	/* MONITOR_MAX_SESSIONS */
 #define HELPER_DISK_IMAGES	2	/* the root or a VM's disk, the home */
@@ -533,6 +539,8 @@ struct helper_disk_session {
 	char			 name[SESSION_NAME_MAX];
 	uint32_t		 kind;		/* HELPER_DISK_* */
 	uint32_t		 nimg;		/* <= HELPER_DISK_IMAGES */
+	uint32_t		 stopped;	/* 1: not running */
+	uint32_t		 pad;
 	struct helper_disk_image img[HELPER_DISK_IMAGES];
 	struct helper_disk_place place;
 };
@@ -544,7 +552,7 @@ struct helper_disk_status {
 _Static_assert(sizeof(struct helper_disk_place) == 40,
     "helper_disk_place is packed");
 _Static_assert(sizeof(struct helper_disk_session) ==
-    SESSION_NAME_MAX + 8 + 32 * HELPER_DISK_IMAGES + 40,
+    SESSION_NAME_MAX + 16 + 32 * HELPER_DISK_IMAGES + 40,
     "helper_disk_session is packed");
 _Static_assert(sizeof(struct helper_disk_status) ==
     8 + HELPER_DISK_SESSIONS * sizeof(struct helper_disk_session),

@@ -1598,7 +1598,10 @@ test_pin_share(void)
 	    { "session_share", "vm1", "1" },
 	    { "session_uid", "vm2", "500003" },
 	    { "session_uid", "vm3", "500004" },
-	    { "session_share", "vm3", "0" } };
+	    { "session_share", "vm3", "0" },
+	    { "session_isolation", "vm1", "vm" },
+	    { "session_isolation", "ab", "Container" },
+	    { "session_isolation", "vm2", "none" } };
 	static struct session_pins	pins;
 	struct session_config		cfg;
 	char				errbuf[256], sel[32];
@@ -1610,6 +1613,12 @@ test_pin_share(void)
 		(void)session_pin_line(line[i][0], line[i][1], line[i][2],
 		    &pins);
 	pins.armed = 1;
+	ASSERT(pins.pin[0].kind == SESSION_KIND_CONTAINER &&
+	    pins.pin[1].kind == SESSION_KIND_VM &&
+	    pins.pin[2].kind == SESSION_KIND_DAEMON &&
+	    pins.pin[3].kind == SESSION_KIND_DAEMON,
+	    "pin_share: each pin's kind from its isolation, the daemon's "
+	    "with none");
 	rescue_config(&cfg);
 	cfg.image = NULL;
 	cfg.name = "ab";

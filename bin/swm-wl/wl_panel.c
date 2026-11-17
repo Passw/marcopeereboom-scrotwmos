@@ -1033,9 +1033,9 @@ f6_mounts(void)
 }
 
 /*
- * The sessions' images from the monitor (DISK_STATUS's reply), and each
- * one's reads and writes since the last: an image listed then keeps its
- * counts.
+ * The running sessions' images from the monitor (DISK_STATUS's reply),
+ * and each one's reads and writes since the last: an image listed then
+ * keeps its counts.
  */
 static void
 f6_images_done(int rc, const char *err, void *arg)
@@ -1061,6 +1061,8 @@ f6_images_done(int rc, const char *err, void *arg)
 		memset(&f6ds, 0, sizeof(f6ds));
 	for (i = 0; i < f6ds.n; i++) {
 		s = &f6ds.s[i];
+		if (s->stopped)		/* F11's disaster recovery's alone */
+			continue;
 		n = s->nimg == 0 ? 1 : (int)s->nimg;
 		for (k = 0; k < n; k++) {
 			if (f6i_n == F6_IMAGES) {
@@ -1186,7 +1188,7 @@ f6_place(char *raw, size_t len)
 
 	panel_session(name, sizeof(name));
 	for (i = 0; i < f6ds.n; i++)
-		if (strcmp(f6ds.s[i].name, name) == 0) {
+		if (!f6ds.s[i].stopped && strcmp(f6ds.s[i].name, name) == 0) {
 			p = &f6ds.s[i].place;
 			(void)snprintf(raw, len, "  Backup of %s    %s", name,
 			    p->kind != 0 ? panel_place_state(p) :

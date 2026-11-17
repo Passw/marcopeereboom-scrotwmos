@@ -1288,6 +1288,10 @@ session_pin_line(const char *key, const char *sel, const char *val,
 		p->pin[i].uid = (uid_t)u;
 	} else if (strcasecmp(key, "session_share") == 0)
 		p->pin[i].share = atoi(val) != 0;	/* as the compositor */
+	else if (strcasecmp(key, "session_isolation") == 0)
+		p->pin[i].kind = strcasecmp(val, "vm") == 0 ? SESSION_KIND_VM :
+		    strcasecmp(val, "container") == 0 ? SESSION_KIND_CONTAINER :
+		    SESSION_KIND_DAEMON;	/* as the compositor reads it */
 	if (dst != NULL && strlcpy(dst, val, SESSION_PATH_MAX) >=
 	    SESSION_PATH_MAX)
 		p->bad = 1;
