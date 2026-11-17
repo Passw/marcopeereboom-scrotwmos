@@ -279,11 +279,68 @@ proof_travel = FAIL_ON_SKIP=1 OVMF=$(OVMF) \
     --preserve-env=SWM_WPASS1,SWM_WPASS2,SWM_WPASS3,SWM_WPASS4,OVMF,OVMF_VARS,FAIL_ON_SKIP,TRAVEL_ONLY,TRAVEL_NEWBOX \
     $(BUILDDIR)/regress/test_travel $(PROOF_LEG_IMG) $(PROOF_OUT)/$(L)
 PROOF_LEG_IN = $(PROOF_DISK) $(PROOF_IN) $(PROOF_SCRIPTS)
-$(PROOF_OUT)/disk.ok: $(PROOF_LEG_IN)
-	$(call proof_leg,$(call proof_verify,nvme,,$(PROOF_OUT),$(PROOF_LEG_IMG)))
-$(PROOF_OUT)/stick.ok: $(PROOF_LEG_IN) $(PW)/other.img
-	@mkdir -p $(PROOF_OUT)/stick
-	$(call proof_leg,$(call proof_verify,usb,OTHER_DISK=$(PW)/other.img,$(PROOF_OUT)/stick,$(PROOF_LEG_IMG)))
+
+# The verifier's legs, disk and stick, a stage each in order
+# (verify-appliance-usb.sh's stages): the disk's own checks, each slot's
+# world booted, a name with another's password.  A stage boots its own
+# copy, <leg>.<stage>.img, of the disk the stage before it left, so a
+# rerun boots the world that failed on the disk it first saw; the copy
+# before it goes when it passes.  Its stamp, <leg>.<stage>.ok, holds its
+# seconds; its output is <leg>.<stage>.log.  The worlds are the script's
+# SLOTS, by their names.
+VERIFY_SCRIPT = scripts/appliance/verify-appliance-usb.sh
+VERIFY_WORLDS := $(foreach s,$(shell sed -n \
+    's/^SLOTS=$${SLOTS:-\(.*\)}$$/\1/p' $(VERIFY_SCRIPT)), \
+    $(firstword $(subst :, ,$(s))))
+$(if $(VERIFY_WORLDS),,$(error proof: no SLOTS in $(VERIFY_SCRIPT)))
+VERIFY_STAGES = disk $(VERIFY_WORLDS) crossed
+VERIFY_LEGS = disk stick
+VERIFY_STAMPS = $(foreach l,$(VERIFY_LEGS),$(foreach s,$(VERIFY_STAGES), \
+    $(PW)/$(l).$(s).ok))
+$(PW)/disk.%.ok: L = disk
+$(PW)/disk.%.ok: VERIFY_BUS = nvme
+$(PW)/disk.%.ok: VERIFY_OUT = $(PROOF_OUT)
+$(PW)/stick.%.ok: L = stick
+$(PW)/stick.%.ok: VERIFY_BUS = usb
+$(PW)/stick.%.ok: VERIFY_EXTRA = OTHER_DISK=$(PW)/other.img
+$(PW)/stick.%.ok: VERIFY_OUT = $(PROOF_OUT)/stick
+verify_cmd = $(call proof_verify,$(VERIFY_BUS),$(VERIFY_EXTRA), \
+    $(VERIFY_OUT),$(PW)/$(L).$*.img) $*
+define verify_stage
+	@mkdir -p $(VERIFY_OUT)
+	cp --reflink=auto --sparse=always $(VERIFY_FROM) $(PW)/$(L).$*.img
+	@s=$$(date +%s); ( $(call proof_slot,$(verify_cmd)) ) \
+	    > $(PROOF_OUT)/$(L).$*.log 2>&1; rc=$$?; \
+	    cat $(PROOF_OUT)/$(L).$*.log; t=$$(( $$(date +%s) - s )); \
+	    if [ $$rc -ne 0 ]; then \
+	    $(call proof_say,phase 2 $(L) $* FAILED in $$t s (see \
+	    $(PROOF_OUT)/$(L).$*.log)); exit 1; fi; \
+	    $(if $(filter-out $(PROOF_DISK),$(VERIFY_FROM)),rm -f $(VERIFY_FROM);) \
+	    echo $$t > $@
+endef
+$(PW)/disk.%.ok:
+	$(verify_stage)
+$(PW)/stick.%.ok:
+	$(verify_stage)
+# Leg $(1)'s stage $(2) after stage $(3): from the disk $(3) left, or,
+# the first, from the installed disk.
+define verify_link
+$(PW)/$(1).$(2).ok: VERIFY_FROM = $(if $(3),$(PW)/$(1).$(3).img,$(PROOF_DISK))
+$(PW)/$(1).$(2).ok: $(if $(3),$(PW)/$(1).$(3).ok,$(PROOF_LEG_IN))
+endef
+$(foreach l,$(VERIFY_LEGS),$(eval verify_last :=)$(foreach s, \
+    $(VERIFY_STAGES),$(eval $(call verify_link,$(l),$(s),$(verify_last))) \
+    $(eval verify_last := $(s))))
+$(PW)/stick.$(firstword $(VERIFY_STAGES)).ok: $(PW)/other.img
+$(addprefix $(PROOF_OUT)/,$(addsuffix .ok,$(VERIFY_LEGS))): \
+    $(PROOF_OUT)/%.ok: $(PW)/%.$(lastword $(VERIFY_STAGES)).ok
+	@cat $(addprefix $(PROOF_OUT)/$*.,$(addsuffix .log,$(VERIFY_STAGES))) \
+	    > $(PROOF_OUT)/$*.log
+	@rm -f $(PW)/$*.$(lastword $(VERIFY_STAGES)).img
+	@t=$$(cat $(addprefix $(PW)/$*.,$(addsuffix .ok,$(VERIFY_STAGES))) | \
+	    awk '{ s += $$1 } END { print s }'); \
+	    $(call proof_say,phase 2 $* PASS in $$t s)
+	touch $@
 $(PROOF_OUT)/travel.ok: $(PROOF_LEG_IN) $(BUILDDIR)/regress/test_travel
 	@mkdir -p $(PROOF_OUT)/travel
 	$(call proof_leg,$(call proof_travel,local,))
@@ -461,7 +518,8 @@ proof-stages: $(PROOF_STAGES)
 # and its leg's name, L.
 PROOF_TARGETS = $(PW)/pw $(PW)/passphrase $(PW)/plan $(PW)/stick.img \
     $(PROOF_DISK) $(PW)/newbox.img $(PW)/update.img \
-    $(addprefix $(PROOF_OUT)/,$(addsuffix .ok,$(PROOF_LEGS) byol update))
+    $(addprefix $(PROOF_OUT)/,$(addsuffix .ok,$(PROOF_LEGS) byol update)) \
+    $(VERIFY_STAMPS)
 $(PROOF_TARGETS): export SWM_WPASS1 = banana12
 $(PROOF_TARGETS): export SWM_WPASS2 = cherry12
 $(PROOF_TARGETS): export SWM_WPASS3 = decoy123
@@ -469,4 +527,5 @@ $(PROOF_TARGETS): export SWM_WPASS4 = rescue12
 # No preload (spectrwm's libswmhack) and no X display rides into qemu.
 $(PROOF_TARGETS): export LD_PRELOAD =
 $(PROOF_TARGETS): export DISPLAY =
-$(foreach l,$(PROOF_LEGS),$(eval $(PROOF_OUT)/$(l).ok: L = $(l)))
+$(foreach l,$(filter-out $(VERIFY_LEGS),$(PROOF_LEGS)),$(eval \
+    $(PROOF_OUT)/$(l).ok: L = $(l)))

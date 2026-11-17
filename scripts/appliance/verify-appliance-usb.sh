@@ -95,7 +95,13 @@
 # of the ESP's keys.wrap and disk-key blobs (ciphertext, for the RAM scan)
 # need sudo -n.
 #
-# usage: sh verify-appliance-usb.sh [image] [outdir]
+# usage: sh verify-appliance-usb.sh [image] [outdir] [stage]
+#   stage: one part alone, as make install-proof runs them, each a target
+#          (mk/proof.mk), in order, each on the disk the one before
+#          left: disk (the home keys, the roots, the kernel stores, read
+#          off the disk), then each slot's world by its name (marco,
+#          marcob, decoy, rescue), then crossed (a name with another's
+#          password).  None: all of them.
 #   env: SWM_WPASS1..4  the slot passwords (marco marcob decoy rescue),
 #                       [a-z0-9] only (the lock leg types them), 1+ chars
 #        DISK_BUS       usb (default: the stick) or nvme (a disk the
@@ -111,6 +117,7 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 BUILD=${BUILDDIR:-$REPO/build}
 IMG=${1:-$BUILD/appliance-usb-m7.img}
 OUTDIR=${2:-/var/tmp/swmiso/shots/usb-m7}
+STAGE=${3:-all}
 OVMF=${OVMF:-/usr/share/qemu/edk2-x86_64-code.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
 DRIVER="$BUILD/regress/qemu_console"
@@ -127,6 +134,10 @@ PEERS=$(echo "$SHARED" | awk '{ for (i = 1; i <= NF; i++) {
 # username:session:isolation -- as the install proof
 # plans them and the installer lays them down.
 SLOTS=${SLOTS:-marco:ab:container marcob:ab:container decoy:decoy:vm rescue:rescue:container}
+case " all disk crossed $(for _s in $SLOTS; do printf "%s " "${_s%%:*}"; done)" in
+*" $STAGE "*) ;;
+*)	echo "verify-appliance-usb: no stage $STAGE" >&2; exit 2 ;;
+esac
 # qemu's NIC (qemu_console --net --nic e1000e): no ROM image, behind a
 # root port of its own at the slot the install saw it in
 # (the install proof), so the install's record of it holds; the TEST
@@ -1050,53 +1061,65 @@ boot_world() {
 	echo "verify-appliance-usb[$_u]: PASS -- handoff initrd consumed, its own config, FDE swmdata + root '$_root' as a $_iso, $_net, no firmware missing, swap on, lock denied then granted, IOMMU strict, swmdata from the boot disk${OTHER_DISK:+, another install's left}${_pd:+, RAM holds no handoff copy, the root read-only, firefox wrote the world's home, the session on the network, ab's container and two VMs share /share by name, chmod and chgrp as Unix over both, vm3 not in it has no route, a point of the home taken as it mounts and read back, the end drawn, F9 shows a held second GPU by doc/gpu.md's row, F12's change saved, no value logged}${_f12c:+, F12's setting back after the first slot's power off}"
 }
 
+# stage <name>: the part runs now, alone or with all of them.
+stage() { [ "$STAGE" = all ] || [ "$STAGE" = "$1" ]; }
+
 esp_small || { echo "verify-appliance-usb: cannot copy the ESP keys" >&2; exit 1; }
-_why=$(home_keys_why)
-if [ -n "$_why" ]; then
-	echo "verify-appliance-usb[home keys]: FAIL ($_why)"
-	fails=$(( fails + 1 ))
-else
-	echo "verify-appliance-usb[home keys]: PASS -- marco and marcob one home key, rescue its own, the decoy none"
+if stage disk; then
+	_why=$(home_keys_why)
+	if [ -n "$_why" ]; then
+		echo "verify-appliance-usb[home keys]: FAIL ($_why)"
+		fails=$(( fails + 1 ))
+	else
+		echo "verify-appliance-usb[home keys]: PASS -- marco and marcob one home key, rescue its own, the decoy none"
+	fi
+	_why=$(kernels_why)
+	if [ -n "$_why" ]; then
+		echo "verify-appliance-usb[kernels]: FAIL ($_why)"
+		fails=$(( fails + 1 ))
+	else
+		echo "verify-appliance-usb[kernels]: PASS -- $(cat "$W/kern.n") worlds' kernel stores, each at its master's name, open by its key, the release's index"
+	fi
 fi
+# The roots: the disk's check, and each world's boot reads its own.
 _why=$(roots_why)
 if [ -n "$_why" ]; then
 	echo "verify-appliance-usb[roots]: FAIL ($_why)"
 	fails=$(( fails + 1 ))
-else
+elif stage disk; then
 	echo "verify-appliance-usb[roots]: PASS -- each slot's config names its world's root, a random name: marco and marcob one, rescue and the decoy their own"
-fi
-_why=$(kernels_why)
-if [ -n "$_why" ]; then
-	echo "verify-appliance-usb[kernels]: FAIL ($_why)"
-	fails=$(( fails + 1 ))
-else
-	echo "verify-appliance-usb[kernels]: PASS -- $(cat "$W/kern.n") worlds' kernel stores, each at its master's name, open by its key, the release's index"
 fi
 _n=1
 for _sl in $SLOTS; do
 	_u=${_sl%%:*}; _r=${_sl#*:}; _ss=${_r%%:*}; _iso=${_r#*:}
 	_root=$(sed -n "s/^$_u $_ss //p" "$W/roots")
 	# The first slot ends with the power button: the boot_log proof.
-	boot_world "$_u" "$_ss" "$_iso" "$_root" "SWM_WPASS$_n" \
-	    "$([ "$_n" = 1 ] && echo powerdown)"
+	! stage "$_u" || boot_world "$_u" "$_ss" "$_iso" "$_root" \
+	    "SWM_WPASS$_n" "$([ "$_n" = 1 ] && echo powerdown)"
 	_n=$(( _n + 1 ))
 done
 
 # A world's name with another world's password: the stub refuses, generically.
-cp "$OVMF_VARS" "$W/vars.fd"
-echo "verify-appliance-usb[marco+decoy-pass]: booting (must be refused)"
-SWM_TEST_PASS="$SWM_WPASS3" timeout 200 "$DRIVER" --img "$IMG" \
-    --$DISK_BUS-disk --ovmf "$OVMF" --vars "$W/vars.fd" $KVM \
-    --expect "username: " --send marco \
-    --expect "password: " --send-env SWM_TEST_PASS \
-    --done "unlock failed" --nogo "ACCESS GRANTED" --timeout 150 \
-    > "$OUTDIR/crossed-boot.log" 2>&1
-if [ $? = 0 ]; then
-	echo "verify-appliance-usb[crossed]: PASS -- marco + decoy's password refused at the stub"
-else
-	echo "verify-appliance-usb[crossed]: FAIL -- see $OUTDIR/crossed-boot.log"
-	fails=$(( fails + 1 ))
+if stage crossed; then
+	cp "$OVMF_VARS" "$W/vars.fd"
+	echo "verify-appliance-usb[marco+decoy-pass]: booting (must be refused)"
+	SWM_TEST_PASS="$SWM_WPASS3" timeout 200 "$DRIVER" --img "$IMG" \
+	    --$DISK_BUS-disk --ovmf "$OVMF" --vars "$W/vars.fd" $KVM \
+	    --expect "username: " --send marco \
+	    --expect "password: " --send-env SWM_TEST_PASS \
+	    --done "unlock failed" --nogo "ACCESS GRANTED" --timeout 150 \
+	    > "$OUTDIR/crossed-boot.log" 2>&1
+	if [ $? = 0 ]; then
+		echo "verify-appliance-usb[crossed]: PASS -- marco + decoy's password refused at the stub"
+	else
+		echo "verify-appliance-usb[crossed]: FAIL -- see $OUTDIR/crossed-boot.log"
+		fails=$(( fails + 1 ))
+	fi
 fi
 
 [ "$fails" -eq 0 ] || { echo "verify-appliance-usb: $fails FAILED"; exit 1; }
-echo "verify-appliance-usb: ALL PASS; shots in $OUTDIR"
+if [ "$STAGE" = all ]; then
+	echo "verify-appliance-usb: ALL PASS; shots in $OUTDIR"
+else
+	echo "verify-appliance-usb[$STAGE]: stage PASS; shots in $OUTDIR"
+fi
