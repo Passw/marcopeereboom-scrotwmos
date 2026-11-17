@@ -133,6 +133,16 @@ struct ct_lan {
  * that "dhcp" is not built yet).
  */
 const char	*ct_lan_parse(const char *v, struct ct_lan *l);
+
+/*
+ * What pid 1 lays in a container's /dev (dev_lay): the host's harmless
+ * nodes it binds, its links, and the names it mounts or binds itself.
+ * A YAML bind may cover none of them.
+ */
+extern const char *const	ct_dev_nodes[];
+extern const char *const	ct_dev_links[][2];
+extern const char *const	ct_dev_made[];
+enum { CT_DEV_CONSOLE, CT_DEV_PTS, CT_DEV_SHM, CT_DEV_MQUEUE };	/* its index */
 /* l in lan0's words, as ct_lan_parse reads them, into b (n bytes). */
 #define CT_LAN_STR	80
 void		 ct_lan_str(const struct ct_lan *l, char *b, size_t n);

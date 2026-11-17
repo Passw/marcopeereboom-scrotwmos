@@ -502,6 +502,19 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" ct stop t1 > /dev/null 2>&1
 	cp "$W/t1.yaml" "$CD/t1.yaml"
 
+	# A bind under /dev whose host side is a block device (loop0's
+	# numbers, a node of the proof's own): start refused.
+	mknod "$W/blk" b 7 0 && chmod 666 "$W/blk"
+	sed "s|/dev/null:/dev/swmtest|$W/blk:/dev/swmtest|" "$W/t1.yaml" \
+	    > "$CD/t1.yaml"
+	: > /var/log/ct-t1/current 2>/dev/null
+	"$SWMTOOL" ct start t1 > "$W/bstart.out" 2>&1
+	res BSTART "$?"
+	grep -q "not a character device" /var/log/ct-t1/current \
+	    "$W/bstart.out" 2>/dev/null && res BSAID "yes"
+	"$SWMTOOL" ct stop t1 > /dev/null 2>&1
+	cp "$W/t1.yaml" "$CD/t1.yaml"
+
 	# Enabled, its link made stale (seen dangling by a scan), then a
 	# start: the relink leaves no down file, it still starts at boot.
 	"$SWMTOOL" ct enable t1 > /dev/null 2>&1
@@ -822,7 +835,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=54
+PLAN=55
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 # runbox's cgroup namespace, its cgroup2 the box's alone; the host's
@@ -1062,6 +1075,13 @@ else
 	cat "$W/dstart.out"
 	fail "bind: a directory at /dev/swmtest: start ${DSTART:-?}, said" \
 	    "${DSAID:-no}"
+fi
+if [ "${BSTART:-}" != 0 ] && [ "${BSAID:-}" = yes ]; then
+	pass "bind: a block device under /dev refused at start, said"
+else
+	cat "$W/bstart.out"
+	fail "bind: a block device at /dev/swmtest: start ${BSTART:-?}," \
+	    "said ${BSAID:-no}"
 fi
 # create
 _s=${C1OWN%% *}

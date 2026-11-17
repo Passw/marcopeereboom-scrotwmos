@@ -289,6 +289,14 @@ t_conf(void)
 	    "/proc or /sys", "a bind on /sys");
 	refused("bind: /dev/dri:/dev\n", "t.yaml:1: bind: /dev, or a path "
 	    "under /proc or /sys", "a bind on /dev itself");
+	refused("bind: /dev/tty0:/dev/console\n", "t.yaml:1: bind: a node "
+	    "pid 1 lays in /dev itself", "a bind over pid 1's console");
+	refused("bind: /dev/tty0:/dev/pts/0\n", "t.yaml:1: bind: a node "
+	    "pid 1 lays in /dev itself", "a bind beneath pid 1's devpts");
+	refused("bind: /dev/zero:/dev/null\n", "t.yaml:1: bind: a node "
+	    "pid 1 lays in /dev itself", "a bind over a node pid 1 binds");
+	refused("bind: /dev/zero:/dev/stdin\n", "t.yaml:1: bind: a node "
+	    "pid 1 lays in /dev itself", "a bind over a link pid 1 makes");
 	refused("net: vmnat0\nmac: 52:54:00:00:00:01\nvmnat0: 10.83.87.2\n"
 	    "lan0: 192.168.1.5/24 via 192.168.1.1\n", "t.yaml: lan0: an "
 	    "address, no NIC there", "a lan0 address, no NIC");
@@ -942,7 +950,7 @@ main(int argc, char **argv)
 
 	if (argc == 3 && strcmp(argv[1], "shift") == 0)
 		return (shift_inner(argv[2]));
-	tally_plan(118);
+	tally_plan(122);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());

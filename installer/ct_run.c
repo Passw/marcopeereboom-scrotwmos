@@ -456,8 +456,8 @@ dir_at(int dirfd, const char *name)
  * A bind of srcfd's src (src "": srcfd itself) on rel beneath dirfd: the
  * source's tree cloned (open_tree), with ro read-only to its last
  * submount (mount_setattr, recursive), then moved on rel's own dentry,
- * no path walked again.  With file, rel one part, a file made there
- * first.  0, or -1 said.
+ * no path walked again.  With file, a file made at rel first, its
+ * directories already there.  0, or -1 said.
  */
 static int
 bind_at(int dirfd, const char *rel, int srcfd, const char *src, int file,
@@ -500,9 +500,12 @@ bind_at(int dirfd, const char *rel, int srcfd, const char *src, int file,
 static int
 console_lay(int dev, int *master, int *slave)
 {
-	if ((*master = openat(dev, "pts/ptmx", O_RDWR | O_NOCTTY |
-	    O_NONBLOCK | O_CLOEXEC)) < 0) {
-		warn("dev/pts/ptmx in the root");
+	char	ptmx[32];
+
+	(void)snprintf(ptmx, sizeof(ptmx), "%s/ptmx", ct_dev_made[CT_DEV_PTS]);
+	if ((*master = openat(dev, ptmx, O_RDWR | O_NOCTTY | O_NONBLOCK |
+	    O_CLOEXEC)) < 0) {
+		warn("dev/%s in the root", ptmx);
 		return (-1);
 	}
 	if (unlockpt(*master) != 0 || (*slave = ioctl(*master, TIOCGPTPEER,
@@ -511,7 +514,8 @@ console_lay(int dev, int *master, int *slave)
 		(void)close(*master);
 		return (-1);
 	}
-	if (bind_at(dev, "console", *slave, "", 1, 0) != 0) {
+	if (bind_at(dev, ct_dev_made[CT_DEV_CONSOLE], *slave, "", 1, 0) !=
+	    0) {
 		(void)close(*slave);
 		(void)close(*master);
 		return (-1);
@@ -530,34 +534,29 @@ console_lay(int dev, int *master, int *slave)
 static int
 dev_lay(int rootfd, int *master, int *slave)
 {
-	static const char *const	 node[] = { "null", "zero", "full",
-	    "random", "urandom", "tty", NULL };
-	static const char *const	 link[][2] = { { "pts/ptmx", "ptmx" },
-	    { "/proc/self/fd", "fd" }, { "/proc/self/fd/0", "stdin" },
-	    { "/proc/self/fd/1", "stdout" }, { "/proc/self/fd/2", "stderr" },
-	    { NULL, NULL } };
-	char				 src[32];
-	int				 i, dev, rc = -1;
+	char	src[32];
+	int	i, dev, rc = -1;
 
 	if (mount_at(rootfd, "dev", "tmpfs", "tmpfs", MS_NOSUID | MS_NOEXEC,
 	    "mode=0755,size=64k") != 0 || (dev = dir_at(rootfd, "dev")) < 0)
 		return (-1);
-	for (i = 0; node[i] != NULL; i++) {
-		(void)snprintf(src, sizeof(src), "/dev/%s", node[i]);
-		if (bind_at(dev, node[i], AT_FDCWD, src, 1, 0) != 0)
+	for (i = 0; ct_dev_nodes[i] != NULL; i++) {
+		(void)snprintf(src, sizeof(src), "/dev/%s", ct_dev_nodes[i]);
+		if (bind_at(dev, ct_dev_nodes[i], AT_FDCWD, src, 1, 0) != 0)
 			goto out;
 	}
-	if (mount_at(dev, "pts", "devpts", "devpts", MS_NOSUID | MS_NOEXEC,
-	    "newinstance,ptmxmode=0666,mode=0620,gid=5") != 0 ||
-	    console_lay(dev, master, slave) != 0 ||
-	    mount_at(dev, "shm", "tmpfs", "tmpfs", MS_NOSUID | MS_NODEV,
-	    "mode=1777,size=" CT_SHM_SIZE) != 0 ||
-	    mount_at(dev, "mqueue", "mqueue", "mqueue", MS_NOSUID | MS_NODEV |
-	    MS_NOEXEC, NULL) != 0)
+	if (mount_at(dev, ct_dev_made[CT_DEV_PTS], "devpts", "devpts",
+	    MS_NOSUID | MS_NOEXEC, "newinstance,ptmxmode=0666,mode=0620,gid=5")
+	    != 0 || console_lay(dev, master, slave) != 0 ||
+	    mount_at(dev, ct_dev_made[CT_DEV_SHM], "tmpfs", "tmpfs", MS_NOSUID |
+	    MS_NODEV, "mode=1777,size=" CT_SHM_SIZE) != 0 ||
+	    mount_at(dev, ct_dev_made[CT_DEV_MQUEUE], "mqueue", "mqueue",
+	    MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) != 0)
 		goto out;
-	for (i = 0; link[i][0] != NULL; i++)
-		if (symlinkat(link[i][0], dev, link[i][1]) != 0) {
-			warn("dev/%s in the root", link[i][1]);
+	for (i = 0; ct_dev_links[i][0] != NULL; i++)
+		if (symlinkat(ct_dev_links[i][0], dev, ct_dev_links[i][1]) !=
+		    0) {
+			warn("dev/%s in the root", ct_dev_links[i][1]);
 			goto out;
 		}
 	rc = 0;

@@ -49,6 +49,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -938,6 +939,45 @@ ct_path_under(const char *p, const char *dir)
 	return (strncmp(p, dir, n) == 0 && (p[n] == '\0' || p[n] == '/'));
 }
 
+const char *const	ct_dev_nodes[] = { "null", "zero", "full", "random",
+    "urandom", "tty", NULL };
+const char *const	ct_dev_links[][2] = { { "pts/ptmx", "ptmx" },
+    { "/proc/self/fd", "fd" }, { "/proc/self/fd/0", "stdin" },
+    { "/proc/self/fd/1", "stdout" }, { "/proc/self/fd/2", "stderr" },
+    { NULL, NULL } };
+const char *const	ct_dev_made[] = {
+	[CT_DEV_CONSOLE] = "console",
+	[CT_DEV_PTS] = "pts",
+	[CT_DEV_SHM] = "shm",
+	[CT_DEV_MQUEUE] = "mqueue",
+	[CT_DEV_MQUEUE + 1] = NULL
+};
+
+/* Is path, under /dev, one of pid 1's own or beneath one?  1 or 0. */
+static int
+ct_dev_own(const char *path)
+{
+	char	d[PATH_MAX];
+	size_t	i;
+
+	for (i = 0; ct_dev_nodes[i] != NULL; i++) {
+		(void)snprintf(d, sizeof(d), "/dev/%s", ct_dev_nodes[i]);
+		if (ct_path_under(path, d))
+			return (1);
+	}
+	for (i = 0; ct_dev_links[i][0] != NULL; i++) {
+		(void)snprintf(d, sizeof(d), "/dev/%s", ct_dev_links[i][1]);
+		if (ct_path_under(path, d))
+			return (1);
+	}
+	for (i = 0; ct_dev_made[i] != NULL; i++) {
+		(void)snprintf(d, sizeof(d), "/dev/%s", ct_dev_made[i]);
+		if (ct_path_under(path, d))
+			return (1);
+	}
+	return (0);
+}
+
 /* host:path[:ro], each absolute, path a path in the root.  NULL, or why. */
 static const char *
 ct_bind_take(struct ct_conf *c, const char *v)
@@ -969,6 +1009,10 @@ ct_bind_take(struct ct_conf *c, const char *v)
 	    strcmp(path, "/dev") == 0) {
 		free(w);
 		return ("/dev, or a path under /proc or /sys: the kernel's");
+	}
+	if (ct_dev_own(path)) {
+		free(w);
+		return ("a node pid 1 lays in /dev itself");
 	}
 	b = &c->bind[c->nbind];
 	if ((b->host = strdup(host)) == NULL ||
