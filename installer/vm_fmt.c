@@ -139,6 +139,63 @@ vt_proc_rss(const char *buf, size_t len, uint64_t *rss)
 	return (-1);
 }
 
+int
+vt_cg_cpu(const char *buf, size_t len, uint64_t *usec)
+{
+	const char	*p = buf, *e = buf + len, *nl;
+
+	while (p < e) {
+		if ((size_t)(e - p) > 11 && memcmp(p, "usage_usec ", 11) == 0) {
+			p += 11;
+			return (digits(&p, e, usec) == 0 && (p == e ||
+			    *p == '\n') ? 0 : -1);
+		}
+		if ((nl = memchr(p, '\n', (size_t)(e - p))) == NULL)
+			break;
+		p = nl + 1;
+	}
+	return (-1);
+}
+
+/* One "key=N" field of io.stat's at p (line end e) into *sum: 0 or -1. */
+static int
+io_field(const char **p, const char *e, const char *key, uint64_t *sum)
+{
+	size_t		k = strlen(key);
+	uint64_t	v;
+
+	if ((size_t)(e - *p) <= k || memcmp(*p, key, k) != 0)
+		return (1);
+	*p += k;
+	if (digits(p, e, &v) != 0 || *sum > UINT64_MAX - v)
+		return (-1);
+	*sum += v;
+	return (0);
+}
+
+int
+vt_cg_io(const char *buf, size_t len, uint64_t *rd, uint64_t *wr)
+{
+	const char	*p, *e = buf + len, *nl;
+	uint64_t	 r = 0, w = 0;
+
+	/* A line a device: "maj:min rbytes=N wbytes=N rios=N ...". */
+	for (p = buf; p < e; p = nl + 1) {
+		if ((nl = memchr(p, '\n', (size_t)(e - p))) == NULL)
+			return (-1);	/* a last line cut short */
+		while (p < nl) {
+			if (*p++ != ' ')
+				continue;
+			if (io_field(&p, nl, "rbytes=", &r) < 0 ||
+			    io_field(&p, nl, "wbytes=", &w) < 0)
+				return (-1);
+		}
+	}
+	*rd = r;
+	*wr = w;
+	return (0);
+}
+
 int64_t
 vt_cpu10(uint64_t c0, int64_t ms0, uint64_t c1, int64_t ms1, long hz)
 {
@@ -215,10 +272,10 @@ size_str(char *b, size_t n, int64_t v)
 }
 
 void
-vt_header(char *b, size_t n, int namew)
+vt_header(char *b, size_t n, int namew, const char *mem)
 {
 	(void)snprintf(b, n, "%-*s %-*s %*s %*s %*s %*s %*s %*s %s", namew,
-	    "name", VT_STATE_W, "state", VT_CPU_W, "cpu%", VT_SIZE_W, "rss",
+	    "name", VT_STATE_W, "state", VT_CPU_W, "cpu%", VT_SIZE_W, mem,
 	    VT_RATE_W, "read/s", VT_RATE_W, "write/s", VT_NET_W, "rx/s",
 	    VT_NET_W, "tx/s", "uptime");
 }
@@ -226,7 +283,7 @@ vt_header(char *b, size_t n, int namew)
 void
 vt_row(char *b, size_t n, const struct vt_view *v, int namew)
 {
-	char	cpu[24], rss[8], rd[8], wr[8], rx[8], tx[8], up[32];
+	char	cpu[24], mem[8], rd[8], wr[8], rx[8], tx[8], up[32];
 	char	nm[VM_NAME_MAX + 1];
 
 	if (v->cpu10 < 0)
@@ -237,7 +294,7 @@ vt_row(char *b, size_t n, const struct vt_view *v, int namew)
 	else
 		(void)snprintf(cpu, sizeof(cpu), "%lld",
 		    (long long)v->cpu10 / 10);
-	size_str(rss, sizeof(rss), v->rss);
+	size_str(mem, sizeof(mem), v->mem);
 	size_str(rd, sizeof(rd), v->rd);
 	size_str(wr, sizeof(wr), v->wr);
 	size_str(rx, sizeof(rx), v->rx);
@@ -254,7 +311,7 @@ vt_row(char *b, size_t n, const struct vt_view *v, int namew)
 	(void)snprintf(b, n, "%-*s %-*s %*s %*s %*s %*s %*s %*s %s", namew,
 	    nm, VT_STATE_W, v->state == VM_UP ? "up" :
 	    v->state == VM_TEMP ? "temp" : v->state == VM_UNKNOWN ? "?" :
-	    "down", VT_CPU_W, cpu, VT_SIZE_W, rss, VT_RATE_W, rd, VT_RATE_W, wr,
+	    "down", VT_CPU_W, cpu, VT_SIZE_W, mem, VT_RATE_W, rd, VT_RATE_W, wr,
 	    VT_NET_W, rx, VT_NET_W, tx, up);
 }
 
@@ -304,7 +361,7 @@ put_line(char *out, size_t cap, size_t *at, const char *s, int cols,
 
 ssize_t
 vt_screen(char *out, size_t cap, const struct vt_view *v, int n, int sel,
-    int top, int cols, int lines, const char *status)
+    int top, int cols, int lines, const char *mem, const char *status)
 {
 	char	line[512];
 	size_t	at = 0, w;
@@ -328,7 +385,7 @@ vt_screen(char *out, size_t cap, const struct vt_view *v, int n, int sel,
 	at = 3;
 	/* The header, the rows, the status: as many as there are lines. */
 	if (lines > 1) {
-		vt_header(line, sizeof(line), namew);
+		vt_header(line, sizeof(line), namew, mem);
 		if (put_line(out, cap, &at, line, cols, 0, 0) != 0)
 			return (-1);
 	}

@@ -422,18 +422,6 @@ vm_term(const char *name)
 	return (rc);
 }
 
-int
-vm_scan(struct vm_name **names)
-{
-	return (sv_scan(&vm_kind, names));
-}
-
-enum vm_state
-vm_state(const char *name, pid_t *pid, time_t *since)
-{
-	return (sv_state(&vm_kind, name, pid, since));
-}
-
 /* What list -v says of a VM past its MAC, its YAML's (vm_mac_of). */
 struct vm_row {
 	char	img[VM_IMAGE_MAX + 1];
@@ -516,7 +504,7 @@ vm_list(int verbose)
 	time_t		 since;
 	int		 n, i, at, nn = 0, bridge;
 
-	if ((n = vm_scan(&names)) < 0)
+	if ((n = sv_scan(&vm_kind, &names)) < 0)
 		return (1);
 	if ((bridge = nl_link_get("lan0", 0, &lan0) == 0) &&
 	    ((nb = calloc(NL_NEIGH_MAX, sizeof(*nb))) == NULL ||
@@ -528,7 +516,7 @@ vm_list(int verbose)
 	    verbose ? INET_ADDRSTRLEN : 0, verbose ? VMNAT_BR : "",
 	    verbose ? " stop forward         image" : "");
 	for (i = 0; i < n; i++) {
-		if ((st = vm_state(names[i].s, &p, &since)) == VM_UP ||
+		if ((st = sv_state(&vm_kind, names[i].s, &p, &since)) == VM_UP ||
 		    st == VM_TEMP) {
 			(void)snprintf(pid, sizeof(pid), "%ld", (long)p);
 			vm_uptime_str(up, sizeof(up), time(NULL) - since);
@@ -564,12 +552,6 @@ vm_list(int verbose)
 		printf("lan0: none\n");
 	return (0);
 }
-int
-vm_console(const char *name)
-{
-	return (sv_console(&vm_kind, name));
-}
-
 static int
 vm_enable(const char *name, int on)
 {
@@ -764,7 +746,7 @@ cmd_vm(int argc, char **argv)
 	if (strcmp(cmd, "restart") == 0)
 		return (vm_restart(argv[0]));
 	if (strcmp(cmd, "console") == 0)
-		return (vm_console(argv[0]));
+		return (sv_console(&vm_kind, argv[0]));
 	if (strcmp(cmd, "enable") == 0 || strcmp(cmd, "disable") == 0)
 		return (vm_enable(argv[0], strcmp(cmd, "enable") == 0));
 	if (strcmp(cmd, "run") == 0)

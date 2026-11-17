@@ -38,6 +38,9 @@
 #   seccomp    exec: a mount refused, an unshare of a user namespace
 #	       refused
 #   console    the console relays the service's lines; Ctrl-] leaves
+#   top        ct top: the header, t1's row up with its cgroup's cpu%,
+#	       memory and disk rates, "-" for no link; not root, "?" and
+#	       the status line's why
 #   stop       ct stop: down in runit's own way, the service's finish
 #	       run (its file on the bind), ct/ removed, list down
 #   temp       --temp: a write inside, gone from the root after it stops;
@@ -67,7 +70,8 @@
 #	       seed's nat_ words; start: eth0 and eth1 the YAML's MACs, the
 #	       host ends ports of lan0 and vmnat0, the vmnat0 address set by
 #	       its rc.local from the seed; a listener on :80 inside reached
-#	       from the host on both; stop: the host ends gone; dhcpcd on
+#	       from the host on both, ct top reading its links' rates;
+#	       stop: the host ends gone; dhcpcd on
 #	       in the root, its conf there; a run's pairs left whole
 #	       deleted by the finish and replaced by a start; clone: new
 #	       MACs and the next vmnat0 address, its seed's; a VM made
@@ -268,6 +272,26 @@ probe() {
 	printf '%s' "$_v"
 }
 
+# ct top on a terminal, its frames as text into $2, each escape gone;
+# again, five times at most, till $1's row has its cpu% read (the second
+# tick's).  Its exit, its last run's.
+E=$(printf '\033')
+top_txt() {
+	_t=0
+	while :; do
+		{ sleep 2.5; printf q; sleep 0.5; } |
+		    timeout 30 script -qec "$SWMTOOL ct top" /dev/null \
+		    > "$2.raw" 2>&1
+		_rc=$?
+		sed "s/$E\[[0-9;?]*[A-Za-z]/\n/g" "$2.raw" | tr -d '\r' > "$2"
+		awk -v n="$1" '$1 == n && $3 ~ /^[0-9]+(\.[0-9])?$/ { ok = 1 }
+		    END { exit !ok }' "$2" && break
+		_t=$((_t + 1))
+		[ $_t -lt 5 ] || break
+	done
+	return $_rc
+}
+
 # The seed's values, one word each and a blank after: a seed file holds
 # its value with no newline.
 seedv() {
@@ -396,6 +420,18 @@ if [ "${2:-}" = inner ]; then
 	{ sleep 3; printf '\035'; } | timeout 20 "$SWMTOOL" ct console t1 \
 	    > "$W/con.out" 2> "$W/con.err"
 	res CON "$?"
+
+	# top: t1's row, its cgroup's numbers; q leaves.  Not root: "?".
+	"$SWMTOOL" ct exec t1 sh -c 'cat /etc/* > /dev/null 2>&1;
+	    dd if=/dev/zero of=/tmp/w bs=64k count=64 2> /dev/null' \
+	    > /dev/null 2>&1
+	top_txt t1 "$W/top.txt"
+	res TOPRC "$?"
+	{ sleep 2.5; printf q; sleep 0.5; } |
+	    timeout 30 setpriv --reuid=65534 --regid=65534 --clear-groups \
+	    script -qec "$SWMTOOL ct top" /dev/null > "$W/topnr.raw" 2>&1
+	sed "s/$E\[[0-9;?]*[A-Za-z]/\n/g" "$W/topnr.raw" | tr -d '\r' \
+	    > "$W/topnr.txt"
 
 	"$SWMTOOL" ct stop t1 > "$W/stop.out" 2>&1
 	res STOP "$?"
@@ -599,6 +635,13 @@ if [ "${2:-}" = inner ]; then
 	    > /dev/null 2>&1 &' > "$W/n1serve.out" 2>&1
 	res N1REACH "$(probe 10.83.87.3)"
 	res N1REACHLAN "$(probe 192.0.2.10)"
+	# top: n1's links' rates, traffic on them as it reads
+	( _i=0; while [ $_i -lt 40 ]; do "$B/netprobe" n tcp 10.83.87.3 80 \
+	    > /dev/null 2>&1; _i=$((_i + 1)); sleep 0.2; done ) &
+	_tp=$!
+	top_txt n1 "$W/topn1.txt"
+	kill "$_tp" 2> /dev/null
+	wait "$_tp" 2> /dev/null
 	_h=$(ip -o link show master vmnat0 |
 	    sed -n 's/^[0-9]*: \(swmc[^@:]*\).*/\1/p')
 	"$SWMTOOL" ct stop n1 > "$W/n1stop.out" 2>&1
@@ -701,7 +744,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=43
+PLAN=46
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 # runbox's cgroup namespace, its cgroup2 the box's alone; the host's
@@ -711,7 +754,7 @@ if [ "$(readlink /proc/self/ns/cgroup)" = "$(readlink /proc/1/ns/cgroup)" ]; the
 	exit 1
 fi
 for _p in unshare runsvdir runsv sv svlogd newuidmap newgidmap ldd script \
-    pgrep dhcpcd; do
+    setpriv pgrep dhcpcd; do
 	command -v "$_p" > /dev/null 2>&1 || skip "no $_p"
 done
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
@@ -817,6 +860,27 @@ if [ "${CON:-}" = 0 ] && grep -q hello "$W/con.out"; then
 else
 	cat "$W/con.out" "$W/con.err"
 	fail "console: ${CON:-?}"
+fi
+# top
+if [ "${TOPRC:-}" = 0 ] && grep -qx \
+    'name  *state  *cpu%  *mem  *read/s  *write/s  *rx/s  *tx/s  *uptime' \
+    "$W/top.txt" &&
+    awk '$1 == "t1" && $2 == "up" && $3 ~ /^[0-9]+(\.[0-9])?$/ &&
+    $4 ~ /^[0-9.]+[BKMG]$/ && $5 ~ /^[0-9.]+[BKMG]$/ &&
+    $6 ~ /^[0-9.]+[BKMG]$/ && $7 == "-" && $8 == "-" &&
+    $9 ~ /^[0-9]+[smhd]/ { ok = 1 } END { exit !ok }' "$W/top.txt"; then
+	pass "top: t1 up, its cgroup's cpu%, memory, disk rates; no link -"
+else
+	grep -v '^$' "$W/top.txt" | tail -6
+	fail "top: ${TOPRC:-?}, no row of t1's numbers"
+fi
+if awk '$1 == "t1" && $2 == "?" { a = 1 } $1 == "t1" && $2 == "down" {
+    a = 0; exit } /^not root: states unread/ { b = 1 }
+    END { exit !(a && b) }' "$W/topnr.txt"; then
+	pass "top, not root: t1 '?', the status line says why"
+else
+	grep -v '^$' "$W/topnr.txt" | tail -4
+	fail "top, not root: t1 not '?', or no status"
 fi
 # stop
 if [ "${STOP:-}" = 0 ] && grep -qx "t1: down" "$W/stop.out" &&
@@ -1046,6 +1110,15 @@ else
 	cat "$W/v2.out"
 	fail "nics: vm create ${V2CREATE:-?}, address ${V2NAT:-?}, MAC" \
 	    "${V2MAC:-?} (the containers' ${N1MACS:-} ${N2MACS:-})"
+fi
+# nics: top
+if awk '$1 == "n1" && $2 == "up" && $7 ~ /^[0-9.]+[BKMG]$/ &&
+    $8 ~ /^[0-9.]+[BKMG]$/ { ok = 1 } END { exit !ok }' \
+    "$W/topn1.txt" 2> /dev/null; then
+	pass "nics: top, n1's links' rx/s and tx/s read"
+else
+	grep -a '^n1 ' "$W/topn1.txt" 2> /dev/null | tail -3
+	fail "nics: top, no rx/s and tx/s of n1's"
 fi
 # nics: clone
 set -- ${N1MACS:-}

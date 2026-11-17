@@ -36,15 +36,17 @@
 #include <unistd.h>
 
 #define VT_FDINFO_MAX	4096		/* an fdinfo's bytes */
+#define VT_STAT_MAX	1024		/* a /proc/<pid>/stat's bytes */
 
 ssize_t
 vt_slurp(const char *path, char *b, size_t n)
 {
 	ssize_t	r;
 	size_t	at = 0;
+	char	c;
 	int	fd;
 
-	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+	if (n == 0 || (fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
 		return (-1);
 	while (at + 1 < n && (r = read(fd, b + at, n - 1 - at)) != 0) {
 		if (r < 0) {
@@ -55,22 +57,77 @@ vt_slurp(const char *path, char *b, size_t n)
 		}
 		at += (size_t)r;
 	}
+	/* Full: more past it is a file cut short, refused. */
+	if (at + 1 == n) {
+		while ((r = read(fd, &c, 1)) < 0 && errno == EINTR)
+			;
+		if (r != 0) {
+			(void)close(fd);
+			if (r > 0)
+				errno = EFBIG;
+			return (-1);
+		}
+	}
 	(void)close(fd);
 	b[at] = '\0';
 	return ((ssize_t)at);
 }
 
 int
+vt_pid_stat(pid_t pid, uint64_t *cpu, uint64_t *start)
+{
+	char	p[64], b[VT_STAT_MAX];
+	ssize_t	r;
+
+	(void)snprintf(p, sizeof(p), "/proc/%d/stat", (int)pid);
+	if ((r = vt_slurp(p, b, sizeof(b))) <= 0)
+		return (-1);
+	return (vt_proc_stat(b, (size_t)r, cpu, start));
+}
+
+int
+vt_net_if(const char *sys, const char *ifn, struct vt_taps *t, uint64_t *rx,
+    uint64_t *tx)
+{
+	char			 p[PATH_MAX];
+	unsigned long long	 hr, ht, ix;
+	int			 i;
+
+	if (t->n >= VT_TAP_MAX)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/class/net/%s", sys, ifn);
+	if ((ix = sys_num(p, "ifindex", ULLONG_MAX)) == 0 || ix > INT32_MAX)
+		return (-1);	/* gone */
+	/* A multiqueue tap: an fd a queue, the one tap. */
+	for (i = 0; i < t->n && t->ifx[i] < (int32_t)ix; i++)
+		;
+	if (i < t->n && t->ifx[i] == (int32_t)ix)
+		return (0);
+	(void)snprintf(p, sizeof(p), "%s/class/net/%s/statistics", sys, ifn);
+	hr = sys_num(p, "rx_bytes", ULLONG_MAX);
+	ht = sys_num(p, "tx_bytes", ULLONG_MAX);
+	if (hr == ULLONG_MAX || ht == ULLONG_MAX)
+		return (-1);	/* gone, or no counters */
+	/* The host's tx is the guest's rx. */
+	*rx += ht;
+	*tx += hr;
+	/* Its ifindex in order: a set compared whole. */
+	memmove(&t->ifx[i + 1], &t->ifx[i],
+	    (size_t)(t->n - i) * sizeof(t->ifx[0]));
+	t->ifx[i] = (int32_t)ix;
+	t->n++;
+	return (0);
+}
+
+int
 vt_net(const char *proc, const char *sys, pid_t pid, struct vt_taps *t,
     uint64_t *rx, uint64_t *tx)
 {
-	char			 p[PATH_MAX], l[32], b[VT_FDINFO_MAX];
-	char			 ifn[VT_IFNAME_MAX];
-	unsigned long long	 hr, ht, ix;
-	struct dirent		*de;
-	DIR			*d;
-	ssize_t			 r;
-	int			 i;
+	char		 p[PATH_MAX], l[32], b[VT_FDINFO_MAX];
+	char		 ifn[VT_IFNAME_MAX];
+	struct dirent	*de;
+	DIR		*d;
+	ssize_t		 r;
 
 	t->n = 0;
 	*rx = *tx = 0;
@@ -92,29 +149,7 @@ vt_net(const char *proc, const char *sys, pid_t pid, struct vt_taps *t,
 		if ((r = vt_slurp(p, b, sizeof(b))) <= 0 ||
 		    vt_fdinfo_iff(b, (size_t)r, ifn, sizeof(ifn)) != 0)
 			continue;
-		(void)snprintf(p, sizeof(p), "%s/class/net/%s", sys, ifn);
-		if ((ix = sys_num(p, "ifindex", ULLONG_MAX)) == 0 ||
-		    ix > INT32_MAX)
-			continue;	/* gone */
-		/* A multiqueue tap: an fd a queue, the one tap. */
-		for (i = 0; i < t->n && t->ifx[i] < (int32_t)ix; i++)
-			;
-		if (i < t->n && t->ifx[i] == (int32_t)ix)
-			continue;
-		(void)snprintf(p, sizeof(p), "%s/class/net/%s/statistics",
-		    sys, ifn);
-		hr = sys_num(p, "rx_bytes", ULLONG_MAX);
-		ht = sys_num(p, "tx_bytes", ULLONG_MAX);
-		if (hr == ULLONG_MAX || ht == ULLONG_MAX)
-			continue;	/* gone, or no counters */
-		/* The host's tx is the guest's rx. */
-		*rx += ht;
-		*tx += hr;
-		/* Its ifindex in order: a set compared whole. */
-		memmove(&t->ifx[i + 1], &t->ifx[i],
-		    (size_t)(t->n - i) * sizeof(t->ifx[0]));
-		t->ifx[i] = (int32_t)ix;
-		t->n++;
+		(void)vt_net_if(sys, ifn, t, rx, tx);
 	}
 	(void)closedir(d);
 	return (t->n);

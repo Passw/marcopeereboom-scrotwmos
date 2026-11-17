@@ -18,6 +18,7 @@
 #define SWMTOOL_CT_H
 
 #include "installer/sv.h"
+#include <net/if.h>
 
 #include <sys/stat.h>
 
@@ -46,6 +47,7 @@
 #define CT_CGROUP_NAME	"scrotwmos-ct"
 /* <name>/{run,ct} */
 #define CT_CGROUP	"/sys/fs/cgroup/" CT_CGROUP_NAME
+#define CT_CG_STAT_MAX	8192	/* a cgroup file top reads, its bytes */
 #define CT_RANGE_IDS	VM_RANGE_IDS		/* a container's ids */
 /*
  * Its window, far above every id the tree fixes (the build range, the
@@ -248,6 +250,13 @@ int	ct_net_mine(const struct stat *its);
  * as root.  0, or -1 said.
  */
 int	ct_nics_clean(const struct ct_conf *c);
+
+/*
+ * NIC i's links' names: the host end, swmc<mac>i, and its peer in the
+ * container, swmc<mac>pi, IFNAMSIZ each (ct_run.c).
+ */
+void	ct_nic_names(const struct ct_nic *n, int i, char host[IFNAMSIZ],
+	    char peer[IFNAMSIZ]);
 
 /*
  * A command in the running container whose pid 1 pidfd is, as its root,

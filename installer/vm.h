@@ -218,17 +218,10 @@ struct vm_name {
 	char	s[VM_NAME_MAX + 1];
 };
 
-/* VM_DIR's VMs by name, sorted: n in *names (malloc'd), or -1 said. */
-int	vm_scan(struct vm_name **names);
-
-/* name's state; its qemu's pid and its service's start, when up. */
-enum vm_state	vm_state(const char *name, pid_t *pid, time_t *since);
-
 /* swmtool vm's commands, each its exit status (vm.c). */
 int	vm_start(const char *name, int temp);
 int	vm_stop(const char *name);
 int	vm_restart(const char *name);
-int	vm_console(const char *name);
 
 /* The vm user's ids (vm.c).  0, or -1 said. */
 int	vm_user(uid_t *uid, gid_t *gid);
@@ -510,7 +503,7 @@ struct vt_view {
 	const char	*name;
 	enum vm_state	 state;
 	int64_t		 cpu10;		/* CPU%, tenths */
-	int64_t		 rss;		/* bytes */
+	int64_t		 mem;		/* bytes: a VM's RSS, a container's */
 	int64_t		 rd;		/* disk reads, bytes a second */
 	int64_t		 wr;		/* disk writes, bytes a second */
 	int64_t		 rx;		/* net, the guest's in, bytes a second */
@@ -527,6 +520,14 @@ int	vt_proc_stat(const char *buf, size_t len, uint64_t *cpu,
 
 /* /proc/<pid>/status, len bytes: VmRSS into *rss, bytes.  0, or -1. */
 int	vt_proc_rss(const char *buf, size_t len, uint64_t *rss);
+
+/*
+ * A cgroup's cpu.stat, len bytes: usage_usec into *usec.  Its io.stat:
+ * every device's rbytes and wbytes summed into *rd and *wr, its last
+ * line whole.  0, or -1.
+ */
+int	vt_cg_cpu(const char *buf, size_t len, uint64_t *usec);
+int	vt_cg_io(const char *buf, size_t len, uint64_t *rd, uint64_t *wr);
 
 /* CPU% in tenths: cpu ticks from c0 at ms0 to c1 at ms1.  -1: none. */
 int64_t	vt_cpu10(uint64_t c0, int64_t ms0, uint64_t c1, int64_t ms1,
@@ -545,11 +546,17 @@ int64_t	vt_uptime(uint64_t start, int64_t boot_ms, long hz);
 #define VT_IFNAME_MAX	16	/* IFNAMSIZ */
 int	vt_fdinfo_iff(const char *buf, size_t len, char *ifn, size_t n);
 
-/* path's bytes into b (n), NUL ended.  Its length, or -1 (vm_net.c). */
+/*
+ * path's bytes into b (n), NUL ended.  Its length, or -1: unread, or past
+ * n - 1 bytes (errno EFBIG) (vm_net.c).
+ */
 ssize_t	vt_slurp(const char *path, char *b, size_t n);
 
-/* A VM's taps: how many, their ifindexes ascending. */
-#define VT_TAP_MAX	32		/* a VM's taps counted */
+/*
+ * A guest's links (a VM's taps, a container's veths): how many, their
+ * ifindexes ascending.
+ */
+#define VT_TAP_MAX	32		/* a guest's links counted */
 struct vt_taps {
 	int32_t	n;
 	int32_t	ifx[VT_TAP_MAX];
@@ -564,11 +571,19 @@ struct vt_taps {
 int	vt_net(const char *proc, const char *sys, pid_t pid,
 	    struct vt_taps *t, uint64_t *rx, uint64_t *tx);
 
+/*
+ * The host's link ifn under sys added to *t, its counters to *rx and *tx
+ * as the guest sees them; a link already there, nothing.  0, or -1: gone
+ * or no room.  vt_net's for each tap, a container's for each veth.
+ */
+int	vt_net_if(const char *sys, const char *ifn, struct vt_taps *t,
+	    uint64_t *rx, uint64_t *tx);
+
 /* 1: a and b the same taps, one at least, by ifindex; else 0. */
 int	vt_taps_same(const struct vt_taps *a, const struct vt_taps *b);
 
 /* The header's labels, or a row, in b (n bytes); the name namew wide. */
-void	vt_header(char *b, size_t n, int namew);
+void	vt_header(char *b, size_t n, int namew, const char *mem);
 void	vt_row(char *b, size_t n, const struct vt_view *v, int namew);
 
 /* The first row shown, sel in view: n rows, avail lines for them. */
@@ -581,7 +596,8 @@ int	vt_scroll(int sel, int top, int n, int avail);
  * length, or -1 when cap is short.
  */
 ssize_t	vt_screen(char *out, size_t cap, const struct vt_view *v, int n,
-	    int sel, int top, int cols, int lines, const char *status);
+	    int sel, int top, int cols, int lines, const char *mem,
+	    const char *status);
 
 /* vt_screen's room for a cols by lines screen. */
 size_t	vt_screen_cap(int cols, int lines);
@@ -607,6 +623,57 @@ struct vt_esc {
 	int64_t		 at;	/* its last byte, ms */
 };
 int	vt_key(struct vt_esc *e, unsigned char c, int64_t now);
+
+/*
+ * A guest's numbers, one scan: what a kind's sample reads (vm_top.c's
+ * reader).  cpu in its kind's cpu_hz a second; start, its starttime in
+ * clock ticks after boot; mem, bytes; the disk's totals when disk (a
+ * VM's come by QMP instead).  Each read or not: proc for cpu and start,
+ * memr for mem.
+ */
+struct vt_stats {
+	int32_t		proc;		/* cpu and start read */
+	int32_t		memr;		/* mem read */
+	int32_t		disk;		/* rd and wr read */
+	uint64_t	cpu;
+	uint64_t	start;
+	uint64_t	mem;
+	uint64_t	rd, wr;		/* the disk's bytes */
+	struct vt_taps	taps;		/* its links */
+	uint64_t	nrx, ntx;	/* their bytes, the guest's in and out */
+};
+
+/* A kind's cpu_hz: the clock's ticks (a process's), or microseconds. */
+#define VT_HZ_TICKS	0
+#define VT_USEC_S	1000000
+
+/*
+ * One top over a kind of guest: its service kind (sv.h: its names,
+ * states and console), its numbers (sample, cpu in cpu_hz a second),
+ * its actions; the memory column's label; qmp, the disk by QMP (a
+ * VM's).
+ */
+struct sv_kind;
+struct vt_kind {
+	const struct sv_kind	*sv;
+	const char		*mem;
+	int			 qmp;
+	long			 cpu_hz;
+	void			(*sample)(const char *, pid_t,
+				    struct vt_stats *);
+	int			(*start)(const char *, int);
+	int			(*stop)(const char *);
+	int			(*restart)(const char *);
+};
+
+/*
+ * pid's /proc/<pid>/stat: its CPU time (utime + stime) into *cpu and its
+ * starttime into *start, clock ticks.  0, or -1 (vm_net.c).
+ */
+int	vt_pid_stat(pid_t pid, uint64_t *cpu, uint64_t *start);
+
+/* A kind's top on this terminal (vm_top.c); vm top's is vm_top. */
+int	vt_top(const struct vt_kind *k);
 
 /* swmtool vm top: the VMs' rows, a second apart (vm_top.c). */
 int	vm_top(void);

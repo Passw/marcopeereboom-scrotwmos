@@ -38,6 +38,7 @@
 
 #include <sys/stat.h>
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -186,7 +187,7 @@ main(void)
 	int		taps;
 	struct vt_taps	t0, t1, t2;
 
-	tally_plan(38);
+	tally_plan(49);
 
 	/* /proc/<pid>/stat: utime + stime, starttime. */
 	tally_check(vt_proc_stat(stat0, strlen(stat0), &cpu0, &start) == 0 &&
@@ -200,6 +201,55 @@ main(void)
 	    "stat: no ')', cut short, empty: refused");
 	tally_check(vt_proc_rss(status0, strlen(status0), &rss) == 0 &&
 	    rss == 1572864ULL * 1024, "status: VmRSS 1572864 kB in bytes");
+	/* A container's cgroup: cpu.stat's usage_usec, io.stat summed. */
+	{
+		static const char cs[] = "usage_usec 1234567\nuser_usec 1\n"
+		    "system_usec 2\n";
+		static const char io[] = "8:0 rbytes=1000 wbytes=200 rios=3 "
+		    "wios=4 dbytes=0 dios=0\n259:0 rbytes=24 wbytes=56 "
+		    "rios=1 wios=1\n";
+		uint64_t	u, r, w;
+
+		tally_check(vt_cg_cpu(cs, strlen(cs), &u) == 0 &&
+		    u == 1234567, "cg cpu: usage_usec %llu",
+		    (unsigned long long)u);
+		tally_check(vt_cg_cpu("user_usec 5\n", 12, &u) == -1 &&
+		    vt_cg_cpu("usage_usec x\n", 13, &u) == -1,
+		    "cg cpu: none, or not digits, refused");
+		tally_check(vt_cg_io(io, strlen(io), &r, &w) == 0 &&
+		    r == 1024 && w == 256, "cg io: rbytes %llu wbytes %llu",
+		    (unsigned long long)r, (unsigned long long)w);
+		tally_check(vt_cg_io("", 0, &r, &w) == 0 && r == 0 && w == 0,
+		    "cg io: no device, none read or written");
+		tally_check(vt_cg_io("8:0 rbytes=x wbytes=1\n", 22, &r,
+		    &w) == -1, "cg io: a bad count refused");
+		tally_check(vt_cg_cpu("user_usec 1\nusage_usec 99\n", 26,
+		    &u) == 0 && u == 99, "cg cpu: usage_usec not first, %llu",
+		    (unsigned long long)u);
+		tally_check(vt_cg_io("8:0 rbytes=1 wbytes=2", 21, &r, &w) ==
+		    -1, "cg io: a last line cut short refused");
+		tally_check(vt_cg_io("8:0 rbytes=18446744073709551615\n"
+		    "8:1 rbytes=1\n", 45, &r, &w) == -1 &&
+		    vt_cg_io("8:0 rbytes=99999999999999999999\n", 32, &r,
+		    &w) == -1, "cg io: a sum or a count past 64 bits refused");
+	}
+	/* vt_slurp: a file its buffer holds read; one past, EFBIG. */
+	{
+		char	tmp[] = "/tmp/test_vm_top.XXXXXX", sb[16];
+		int	fd;
+
+		fd = mkstemp(tmp);
+		tally_check(fd >= 0 && write(fd, "fifteen bytes!\n", 15) == 15 &&
+		    vt_slurp(tmp, sb, 16) == 15 && memcmp(sb, "fifteen", 7) ==
+		    0, "slurp: 15 bytes in 16 read whole");
+		errno = 0;
+		tally_check(vt_slurp(tmp, sb, 15) == -1 && errno == EFBIG,
+		    "slurp: 15 bytes in 15 refused, EFBIG (errno %d)", errno);
+		if (fd >= 0) {
+			(void)close(fd);
+			(void)unlink(tmp);
+		}
+	}
 	tally_check(vt_proc_rss("Name:\tx\nVmHWM:\t 1 kB\n", 22, &rss) == -1 &&
 	    vt_proc_rss("VmRSS:\t 12 MB\n", 14, &rss) == -1,
 	    "status: no VmRSS, or not kB: refused");
@@ -341,9 +391,12 @@ main(void)
 	v[3] = (struct vt_view){ "web", VM_UP, 15000, 2048, -1, -1, 900, 0,
 	    200000 };
 	v[4] = (struct vt_view){ "zz", VM_DOWN, -1, -1, -1, -1, -1, -1, -1 };
-	vt_header(row, sizeof(row), 7);
+	vt_header(row, sizeof(row), 7, "rss");
 	tally_check(strcmp(row, "name    state  cpu%  rss  read/s write/s "
 	    "rx/s tx/s uptime") == 0, "header: [%s]", row);
+	vt_header(row, sizeof(row), 7, "mem");
+	tally_check(strcmp(row, "name    state  cpu%  mem  read/s write/s "
+	    "rx/s tx/s uptime") == 0, "header, ct top's: [%s]", row);
 	vt_row(row, sizeof(row), &v[0], 7);
 	tally_check(strcmp(row, "t1      up    100.0 1.5G    1.5M    340K "
 	    "1.5M 340K 1h2m") == 0, "row up: [%s]", row);
@@ -366,11 +419,11 @@ main(void)
 	tally_check(strcmp(row, "build-runner-0123456789abcd~ up    100.0 1.5G "
 	    "   1.5M    340K 1.5M 340K 9999d23h") == 0 && strlen(row) == 80,
 	    "row: a 32 long name cut to 28, uptime whole in 80: [%s]", row);
-	n3 = vt_screen(scr, sizeof(scr), lv, 2, 0, 0, 80, 4, "");
+	n3 = vt_screen(scr, sizeof(scr), lv, 2, 0, 0, 80, 4, "rss", "");
 	tally_check(n3 > 0 && strstr(scr, row) != NULL,
 	    "screen: 80 columns, the 32 long name cut, uptime whole");
 	vt_row(row, sizeof(row), &lv[0], 32);
-	n3 = vt_screen(scr, sizeof(scr), lv, 2, 0, 0, 100, 4, "");
+	n3 = vt_screen(scr, sizeof(scr), lv, 2, 0, 0, 100, 4, "rss", "");
 	tally_check(n3 > 0 && strstr(scr, row) != NULL && strstr(row,
 	    "build-runner-0123456789abcdefghi up ") == row,
 	    "screen: 100 columns, the 32 long name whole");
@@ -403,12 +456,13 @@ main(void)
 	 * to it, each line cut at 40; a 32 long name on 80 by 4, cut, its
 	 * uptime whole.
 	 */
-	n1 = vt_screen(scr, sizeof(scr), v, 4, 1, 0, 60, 7, "t1: powerdown");
+	n1 = vt_screen(scr, sizeof(scr), v, 4, 1, 0, 60, 7, "rss",
+	    "t1: powerdown");
 	n2 = n1 < 0 ? -1 : vt_screen(scr + n1, sizeof(scr) - (size_t)n1, v,
-	    5, 4, vt_scroll(4, 0, 5, 2), 40, 4, "u start  d stop  r restart"
+	    5, 4, vt_scroll(4, 0, 5, 2), 40, 4, "rss", "u start  d stop  r restart"
 	    "  c console  q quit");
 	n3 = n2 < 0 ? -1 : vt_screen(scr + n1 + n2, sizeof(scr) -
-	    (size_t)(n1 + n2), lv, 2, 0, 0, 80, 4, "t1: start");
+	    (size_t)(n1 + n2), lv, 2, 0, 0, 80, 4, "rss", "t1: start");
 	len = slurp(TEST_DIR "/test_vm_top.screen", fix, sizeof(fix));
 	/* VM_TOP_SCREEN=file: the frames written there, a new fixture. */
 	if ((out = getenv("VM_TOP_SCREEN")) != NULL && n3 >= 0 &&
@@ -420,7 +474,7 @@ main(void)
 	    memcmp(scr, fix, (size_t)len) == 0,
 	    "screen: three frames, byte for byte as test_vm_top.screen "
 	    "(%zd + %zd + %zd, the fixture %ld)", n1, n2, n3, len);
-	tally_check(vt_screen(scr, 16, v, 4, 0, 0, 60, 7, "") == -1 &&
+	tally_check(vt_screen(scr, 16, v, 4, 0, 0, 60, 7, "rss", "") == -1 &&
 	    vt_screen_cap(60, 7) >= (size_t)n1, "screen: short room "
 	    "refused, its room enough");
 

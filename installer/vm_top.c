@@ -15,28 +15,30 @@
  */
 
 /*
- * swmtool vm top -- byol's VMs, a row each, a second apart: name, state,
- * CPU%, RSS, the disk's read and write rates, the net's, uptime.  The
- * rows are the VMs swmtool vm list finds (vm_scan, vm_state); more than
- * the screen holds, it scrolls to the selected one.
+ * swmtool vm top and ct top -- byol's guests, a row each, a second
+ * apart: name, state, CPU%, memory, the disk's read and write rates, the
+ * net's, uptime.  One top over a kind (struct vt_kind): the rows are
+ * the guests its list finds (scan, state); more than the screen holds,
+ * it scrolls to the selected one.
  *
- * No read waits in the loop.  A reader child scans the VMs and reads
- * each one's /proc/<qemu pid>/stat and status when the loop asks, once a
- * tick, and sends a record each (struct vt_sample) and an empty one
- * last; the loop takes them when they come, and asks again only after.
- * The net is the reader's too: qemu's taps, each its /dev/net/tun fd
- * and that fd's fdinfo, and their sysfs counters (vt_net); none, "-".
- * The disk is QMP's query-blockstats, each VM's socket non-blocking in
- * the loop's one poll: connect, greeting, qmp_capabilities, the query,
- * closed, within VT_QMP_MS, or that VM's disk is "-" this tick.  QMP
- * takes one client at a time: the socket is held no longer, and not at
- * all while an action runs on the VM.
+ * No read waits in the loop.  A reader child scans the guests and has
+ * the kind sample each when the loop asks, once a tick, and sends a
+ * record each (struct vt_sample) and an empty one last; the loop takes
+ * them when they come, and asks again only after.  A VM's sample is
+ * /proc/<qemu pid>/stat and status, and its taps, each its
+ * /dev/net/tun fd and that fd's fdinfo, and their sysfs counters
+ * (vt_net); a container's is its cgroup's and its veths' (ct.c).  No
+ * link, "-".  A VM's disk is QMP's query-blockstats, each VM's socket
+ * non-blocking in the loop's one poll: connect, greeting,
+ * qmp_capabilities, the query, closed, within VT_QMP_MS, or that VM's
+ * disk is "-" this tick.  QMP takes one client at a time: the socket is
+ * held no longer, and not at all while an action runs on the VM.
  *
  * Keys: u start, d stop, r restart, c console, Up and Down the row, q
- * quit.  start, stop and restart are swmtool vm's own, each in a child
- * of its own process group, its lines the status line; the loop never
- * waits on one.  The console leaves the alternate screen, runs swmtool
- * vm's console in a child, and comes back when it ends (Ctrl-]).
+ * quit.  start, stop and restart are the kind's own, each in a child of
+ * its own process group, its lines the status line; the loop never
+ * waits on one.  The console leaves the alternate screen, runs the
+ * kind's console in a child, and comes back when it ends (Ctrl-]).
  *
  * The terminal: raw, the alternate screen, the cursor hidden; as it was
  * again on every way out: q, a signal, an error.  No curses: each frame
@@ -68,20 +70,14 @@
 #define VT_STATUS	128
 #define VT_PROC_MAX	8192	/* /proc/<pid>/status's bytes */
 
-/* The reader's record: a VM, one scan; an empty name ends the scan. */
+/* The reader's record: a guest, one scan; an empty name ends the scan. */
 struct vt_sample {
-	char		name[VM_NAME_MAX + 1];
-	int32_t		state;		/* enum vm_state */
-	int32_t		pid;
-	int32_t		proc;		/* stat and status read */
-	uint64_t	cpu;		/* utime + stime, ticks */
-	uint64_t	start;		/* starttime, ticks after boot */
-	uint64_t	rss;		/* bytes */
-	int64_t		at_ms;		/* CLOCK_MONOTONIC, read at */
-	int64_t		boot_ms;	/* CLOCK_BOOTTIME, read at */
-	struct vt_taps	taps;		/* its taps, vt_net's */
-	uint64_t	nrx, ntx;	/* their bytes, the guest's in and out */
-	int64_t		net_ms;		/* CLOCK_MONOTONIC, read at */
+	char		 name[VM_NAME_MAX + 1];
+	int32_t		 state;		/* enum vm_state */
+	int32_t		 pid;
+	int64_t		 at_ms;		/* CLOCK_MONOTONIC, read at */
+	int64_t		 boot_ms;	/* CLOCK_BOOTTIME, read at */
+	struct vt_stats	 st;		/* the kind's sample */
 };
 
 /* A VM's QMP this tick. */
@@ -100,12 +96,13 @@ struct vt_row {
 	int32_t		 pid0;
 	int		 have0;
 	int64_t		 cpu10;
-	/* The disk: the last totals and when; the rates from them. */
+	/* The disk: the last totals, when, whose; the rates from them. */
 	uint64_t	 rd0, wr0;
 	int64_t		 dms0;
+	int32_t		 dpid0;
 	int		 have_d;
 	int64_t		 rd, wr;
-	/* The net: the last totals, when, of which taps; the rates. */
+	/* The net: the last totals, when, of which links; the rates. */
 	uint64_t	 rx0, tx0;
 	int64_t		 nms0;
 	struct vt_taps	 taps0;
@@ -206,11 +203,10 @@ sig_default(const sigset_t *mask)
  * reads may wait: the loop does not.
  */
 static void __attribute__((noreturn))
-reader(int fd, const sigset_t *mask)
+reader(const struct vt_kind *k, int fd, const sigset_t *mask)
 {
 	struct vt_sample	 s;
 	struct vm_name		*names;
-	char			 p[64], b[VT_PROC_MAX];
 	time_t			 since;
 	pid_t			 pid;
 	ssize_t			 r;
@@ -235,33 +231,22 @@ reader(int fd, const sigset_t *mask)
 				continue;
 			_exit(0);
 		}
-		if ((n = vm_scan(&names)) < 0)
+		if ((n = sv_scan(k->sv, &names)) < 0)
 			n = 0;
 		for (i = 0; i <= n; i++) {
 			memset(&s, 0, sizeof(s));
 			if (i < n) {
 				(void)strlcpy(s.name, names[i].s,
 				    sizeof(s.name));
-				s.state = (int32_t)vm_state(s.name, &pid,
-				    &since);
+				s.state = (int32_t)sv_state(k->sv, s.name,
+				    &pid, &since);
 				s.pid = (int32_t)pid;
 			}
 			if (i < n && s.state != VM_DOWN && s.pid > 0) {
-				(void)snprintf(p, sizeof(p), "/proc/%d/stat",
-				    (int)s.pid);
-				r = vt_slurp(p, b, sizeof(b));
-				s.proc = r > 0 && vt_proc_stat(b, (size_t)r,
-				    &s.cpu, &s.start) == 0;
+				/* The times its numbers are read at, first. */
 				s.at_ms = clock_ms(CLOCK_MONOTONIC);
 				s.boot_ms = clock_ms(CLOCK_BOOTTIME);
-				(void)snprintf(p, sizeof(p),
-				    "/proc/%d/status", (int)s.pid);
-				r = vt_slurp(p, b, sizeof(b));
-				s.proc = s.proc && r > 0 &&
-				    vt_proc_rss(b, (size_t)r, &s.rss) == 0;
-				(void)vt_net("/proc", "/sys", (pid_t)s.pid,
-				    &s.taps, &s.nrx, &s.ntx);
-				s.net_ms = clock_ms(CLOCK_MONOTONIC);
+				k->sample(s.name, (pid_t)s.pid, &s.st);
 			}
 			if (send(fd, &s, sizeof(s), 0) != (ssize_t)sizeof(s))
 				_exit(0);
@@ -272,6 +257,7 @@ reader(int fd, const sigset_t *mask)
 
 /* The whole of top's state. */
 struct vt {
+	const struct vt_kind *k;
 	struct vt_row	*rows;
 	int		 n;
 	struct vt_sample *next;		/* a scan coming in */
@@ -280,10 +266,29 @@ struct vt {
 	int		 rfd;		/* the reader's socket */
 	pid_t		 rpid;
 	int		 asked;		/* a scan asked, not all in */
-	long		 hz;
+	long		 hz;		/* the clock's ticks a second */
+	long		 cpu_hz;	/* the kind's cpu units a second */
 	char		 status[VT_STATUS];
 	sigset_t	 mask;		/* the signals as they were */
 };
+
+/*
+ * The disk's totals rd and wr at ms: the rates since the last ones when
+ * ok (the same guest's, read before), else "-"; the totals kept.  A VM's
+ * by QMP, a container's by its sample.
+ */
+static void
+disk_rates(struct vt_row *w, uint64_t rd, uint64_t wr, int64_t ms, int ok)
+{
+	if (ok) {
+		w->rd = vt_rate(w->rd0, w->dms0, rd, ms);
+		w->wr = vt_rate(w->wr0, w->dms0, wr, ms);
+	} else
+		w->rd = w->wr = -1;
+	w->rd0 = rd;
+	w->wr0 = wr;
+	w->dms0 = ms;
+}
 
 static void
 qmp_end(struct vt_row *w, int failed)
@@ -364,14 +369,7 @@ qmp_input(struct vt_row *w, int64_t now)
 			if (k != QMP_RETURN || qmp_blockstats(w->q->b,
 			    (size_t)len, &rd, &wr) != 0)
 				goto fail;
-			if (w->have_d) {
-				w->rd = vt_rate(w->rd0, w->dms0, rd, now);
-				w->wr = vt_rate(w->wr0, w->dms0, wr, now);
-			} else
-				w->rd = w->wr = -1;
-			w->rd0 = rd;
-			w->wr0 = wr;
-			w->dms0 = now;
+			disk_rates(w, rd, wr, now, w->have_d);
 			w->have_d = 1;
 			qmp_end(w, 0);
 			return;
@@ -421,26 +419,35 @@ scan_done(struct vt *t)
 			w->cpu10 = w->rd = w->wr = -1;
 		}
 		w->s = t->next[i];
-		if (w->s.proc && w->have0 && w->pid0 == w->s.pid)
-			w->cpu10 = vt_cpu10(w->c0, w->ms0, w->s.cpu,
-			    w->s.at_ms, t->hz);
+		if (w->s.st.proc && w->have0 && w->pid0 == w->s.pid)
+			w->cpu10 = vt_cpu10(w->c0, w->ms0, w->s.st.cpu,
+			    w->s.at_ms, t->cpu_hz);
 		else
 			w->cpu10 = -1;
-		w->c0 = w->s.cpu;
+		w->c0 = w->s.st.cpu;
 		w->ms0 = w->s.at_ms;
 		w->pid0 = w->s.pid;
-		w->have0 = w->s.proc;
-		/* The same taps, by ifindex, of the same qemu a tick on. */
-		if (vt_taps_same(&w->taps0, &w->s.taps) &&
+		w->have0 = w->s.st.proc;
+		/* The disk read with the sample, not by QMP: its rates here. */
+		if (!t->k->qmp) {
+			disk_rates(w, w->s.st.rd, w->s.st.wr, w->s.at_ms,
+			    w->s.st.disk && w->have_d && w->dpid0 == w->s.pid);
+			w->dpid0 = w->s.pid;
+			w->have_d = w->s.st.disk;
+		}
+		/* The same links, by ifindex, of the same guest a tick on. */
+		if (vt_taps_same(&w->taps0, &w->s.st.taps) &&
 		    w->npid0 == w->s.pid) {
-			w->rx = vt_rate(w->rx0, w->nms0, w->s.nrx, w->s.net_ms);
-			w->tx = vt_rate(w->tx0, w->nms0, w->s.ntx, w->s.net_ms);
+			w->rx = vt_rate(w->rx0, w->nms0, w->s.st.nrx,
+			    w->s.at_ms);
+			w->tx = vt_rate(w->tx0, w->nms0, w->s.st.ntx,
+			    w->s.at_ms);
 		} else
 			w->rx = w->tx = -1;
-		w->rx0 = w->s.nrx;
-		w->tx0 = w->s.ntx;
-		w->nms0 = w->s.net_ms;
-		w->taps0 = w->s.taps;
+		w->rx0 = w->s.st.nrx;
+		w->tx0 = w->s.st.ntx;
+		w->nms0 = w->s.at_ms;
+		w->taps0 = w->s.st.taps;
 		w->npid0 = w->s.pid;
 		if (w->s.state == VM_DOWN) {
 			qmp_end(w, 1);
@@ -526,7 +533,7 @@ act_input(struct vt *t, struct vt_row *w)
 		w->an = 0;		/* a line past the status's room */
 }
 
-/* u, d or r on the selected VM: swmtool vm's own, in a child. */
+/* u, d or r on the selected guest: the kind's own, in a child. */
 static void
 act(struct vt *t, struct vt_row *w, int key)
 {
@@ -559,8 +566,8 @@ act(struct vt *t, struct vt_row *w, int key)
 		(void)dup2(p[1], STDERR_FILENO);
 		closefrom(STDERR_FILENO + 1);
 		setvbuf(stdout, NULL, _IOLBF, 0);
-		rc = key == 'u' ? vm_start(w->s.name, 0) : key == 'd' ?
-		    vm_stop(w->s.name) : vm_restart(w->s.name);
+		rc = key == 'u' ? t->k->start(w->s.name, 0) : key == 'd' ?
+		    t->k->stop(w->s.name) : t->k->restart(w->s.name);
 		(void)fflush(stdout);
 		_exit(rc);
 	}
@@ -573,9 +580,9 @@ act(struct vt *t, struct vt_row *w, int key)
 }
 
 /*
- * c on the selected VM: the terminal as it was, swmtool vm's console in
- * a child, the loop's screen again when it ends.  A signal to top ends
- * the console first.
+ * c on the selected guest: the terminal as it was, the kind's console
+ * in a child, the loop's screen again when it ends.  A signal to top
+ * ends the console first.
  */
 static void
 console(struct vt *t, struct vt_row *w)
@@ -596,7 +603,7 @@ console(struct vt *t, struct vt_row *w)
 	if (pid == 0) {
 		sig_default(&t->mask);
 		closefrom(STDERR_FILENO + 1);
-		_exit(vm_console(w->s.name));
+		_exit(sv_console(t->k->sv, w->s.name));
 	}
 	for (;;) {
 		if (vt_quit && !killed) {
@@ -632,17 +639,19 @@ draw(struct vt *t)
 		return (-1);
 	for (i = 0; i < t->n; i++) {
 		struct vt_row	*w = &t->rows[i];
-		int		 up = w->s.state != VM_DOWN && w->s.proc;
+		int		 up = w->s.state != VM_DOWN && w->s.st.proc;
+		int		 mem = w->s.state != VM_DOWN && w->s.st.memr;
 
 		v[i].name = w->s.name;
 		v[i].state = (enum vm_state)w->s.state;
 		v[i].cpu10 = up ? w->cpu10 : -1;
-		v[i].rss = up ? (int64_t)w->s.rss : -1;
+		v[i].mem = mem ? (int64_t)w->s.st.mem : -1;
 		v[i].rd = w->s.state != VM_DOWN ? w->rd : -1;
 		v[i].wr = w->s.state != VM_DOWN ? w->wr : -1;
 		v[i].rx = w->s.state != VM_DOWN ? w->rx : -1;
 		v[i].tx = w->s.state != VM_DOWN ? w->tx : -1;
-		v[i].up = up ? vt_uptime(w->s.start, w->s.boot_ms, t->hz) : -1;
+		v[i].up = up ? vt_uptime(w->s.st.start, w->s.boot_ms, t->hz) :
+		    -1;
 	}
 	avail = lines > 2 ? lines - 2 : 0;
 	t->top = vt_scroll(t->sel, t->top, t->n, avail);
@@ -657,7 +666,7 @@ draw(struct vt *t)
 		cap = need;
 	}
 	len = vt_screen(out, cap, v, t->n, t->sel, t->top, cols, lines,
-	    t->status[0] != '\0' ? t->status :
+	    t->k->mem, t->status[0] != '\0' ? t->status :
 	    "u start  d stop  r restart  c console  q quit");
 	free(v);
 	if (len < 0)
@@ -701,7 +710,7 @@ keys(struct vt *t, const char *b, size_t n, struct vt_esc *esc, int64_t now)
 }
 
 int
-vm_top(void)
+vt_top(const struct vt_kind *kind)
 {
 	struct sigaction	 sa;
 	struct pollfd		*pfd = NULL;
@@ -723,7 +732,13 @@ vm_top(void)
 		return (1);
 	}
 	memset(&t, 0, sizeof(t));
+	t.k = kind;
 	t.hz = sysconf(_SC_CLK_TCK);
+	t.cpu_hz = kind->cpu_hz == VT_HZ_TICKS ? t.hz : kind->cpu_hz;
+	/* Not root: runit's supervise unread, each state "?". */
+	if (geteuid() != 0)
+		(void)strlcpy(t.status, "not root: states unread  q quit",
+		    sizeof(t.status));
 	/* The signals blocked but in ppoll and sigsuspend: none lost. */
 	(void)sigemptyset(&block);
 	for (i = 0; i < (int)(sizeof(sigs) / sizeof(sigs[0])); i++)
@@ -743,7 +758,7 @@ vm_top(void)
 	}
 	if (t.rpid == 0) {
 		(void)close(sv[0]);
-		reader(sv[1], &t.mask);
+		reader(kind, sv[1], &t.mask);
 	}
 	(void)close(sv[1]);
 	t.rfd = sv[0];
@@ -767,7 +782,7 @@ vm_top(void)
 				}
 				t.asked = 1;
 			}
-			for (i = 0; i < t.n; i++)
+			for (i = 0; i < t.n && kind->qmp; i++)
 				if (t.rows[i].s.state != VM_DOWN &&
 				    t.rows[i].apid == 0 &&
 				    t.rows[i].qs == Q_IDLE)
@@ -874,4 +889,30 @@ vm_top(void)
 		;
 	(void)sigprocmask(SIG_SETMASK, &t.mask, NULL);
 	return (rc);
+}
+
+/* A VM's numbers: qemu's /proc and its taps (vt_net). */
+static void
+vm_sample(const char *name, pid_t pid, struct vt_stats *st)
+{
+	char	p[64], b[VT_PROC_MAX];
+	ssize_t	r;
+
+	(void)name;
+	st->proc = vt_pid_stat(pid, &st->cpu, &st->start) == 0;
+	(void)snprintf(p, sizeof(p), "/proc/%d/status", (int)pid);
+	r = vt_slurp(p, b, sizeof(b));
+	st->memr = r > 0 && vt_proc_rss(b, (size_t)r, &st->mem) == 0;
+	(void)vt_net("/proc", "/sys", pid, &st->taps, &st->nrx, &st->ntx);
+}
+
+static const struct vt_kind	vm_vt = {
+	&vm_kind, "rss", 1, VT_HZ_TICKS, vm_sample, vm_start, vm_stop,
+	vm_restart
+};
+
+int
+vm_top(void)
+{
+	return (vt_top(&vm_vt));
 }

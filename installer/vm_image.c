@@ -1267,7 +1267,7 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
 	/* A src being built: its disk is not whole yet. */
 	if (vm_building(src))
 		return (1);
-	if ((st = vm_state(src, &pid, &since)) != VM_DOWN) {
+	if ((st = sv_state(&vm_kind, src, &pid, &since)) != VM_DOWN) {
 		warnx("%s: %s", src, st == VM_UNKNOWN ? "state unknown" : "up");
 		return (1);
 	}
@@ -1371,7 +1371,7 @@ rm_locked(const char *name, int keep)
 		warnx("%s: no VM", name);
 		return (1);
 	}
-	if ((st = vm_state(name, &pid, &since)) != VM_DOWN) {
+	if ((st = sv_state(&vm_kind, name, &pid, &since)) != VM_DOWN) {
 		warnx("%s: %s", name, st == VM_UNKNOWN ? "state unknown" :
 		    "up");
 		return (1);

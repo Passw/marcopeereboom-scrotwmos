@@ -248,23 +248,54 @@ own(const char *dir, const char *name, uid_t uid, gid_t gid)
 }
 
 /*
- * One limit of dir's, a controller's file: with v, the controller handed
- * down from the root to CT_CGROUP first, then v; without, "max" when the
+ * The controllers a container's cgroup has, each handed down from the
+ * root to CT_CGROUP: a limit's, which c's YAML needs (cpu.max,
+ * memory.max, pids.max); io and memory for the numbers ct top reads
+ * (io.stat, memory.current) whatever its limits, said and gone on
+ * without when the box will not.  0, or -1 said.
+ */
+static int
+cg_ctls(const struct ct_conf *c)
+{
+	const struct {
+		const char	*on;
+		int		 need;	/* a limit's: without it, no start */
+		int		 top;	/* top's numbers: without, "-" */
+	}	ctl[] = {
+		{ "+cpu", c->cpus > 0, 0 },
+		{ "+io", 0, 1 },
+		{ "+memory", c->memory > 0, 1 },
+		{ "+pids", c->pids > 0, 0 },
+	};
+	size_t	i;
+
+	for (i = 0; i < sizeof(ctl) / sizeof(ctl[0]); i++) {
+		if (!ctl[i].need && !ctl[i].top)
+			continue;
+		if (put("/sys/fs/cgroup/cgroup.subtree_control",
+		    ctl[i].on) == 0 && put(CT_CGROUP "/cgroup.subtree_control",
+		    ctl[i].on) == 0)
+			continue;
+		if (ctl[i].need)
+			return (-1);
+		warnx("%s: not handed down: top says \"-\"", ctl[i].on + 1);
+	}
+	return (0);
+}
+
+/*
+ * One limit of dir's, a controller's file: v; without, "max" when the
  * file is there (a limit an earlier YAML set, gone from this one).  0,
  * or -1 said.
  */
 static int
-cg_limit(const char *dir, const char *ctl, const char *file, const char *v)
+cg_limit(const char *dir, const char *file, const char *v)
 {
-	char	p[PATH_MAX], on[16];
+	char	p[PATH_MAX];
 
 	(void)snprintf(p, sizeof(p), "%s/%s", dir, file);
 	if (v == NULL)
 		return (access(p, F_OK) == 0 ? put(p, "max") : 0);
-	(void)snprintf(on, sizeof(on), "+%s", ctl);
-	if (put("/sys/fs/cgroup/cgroup.subtree_control", on) != 0 ||
-	    put(CT_CGROUP "/cgroup.subtree_control", on) != 0)
-		return (-1);
 	return (put(p, v));
 }
 
@@ -297,11 +328,11 @@ cg_lay(const struct ct_run *r, uid_t cuid, gid_t cgid)
 		return (-1);
 	}
 	/* No swap past memory.max: a tmpfs's pages would go there. */
-	if (cg_limit(dir, "memory", "memory.max", c->memory > 0 ? mem :
-	    NULL) != 0 || cg_limit(dir, "memory", "memory.swap.max",
-	    c->memory > 0 ? "0" : NULL) != 0 ||
-	    cg_limit(dir, "cpu", "cpu.max", c->cpus > 0 ? cpu : NULL) != 0 ||
-	    cg_limit(dir, "pids", "pids.max", c->pids > 0 ? pids : NULL) != 0)
+	if (cg_ctls(c) != 0 ||
+	    cg_limit(dir, "memory.max", c->memory > 0 ? mem : NULL) != 0 ||
+	    cg_limit(dir, "memory.swap.max", c->memory > 0 ? "0" : NULL) != 0 ||
+	    cg_limit(dir, "cpu.max", c->cpus > 0 ? cpu : NULL) != 0 ||
+	    cg_limit(dir, "pids.max", c->pids > 0 ? pids : NULL) != 0)
 		return (-1);
 	for (i = 0; deleg[i] != NULL; i++)
 		if (own(dir, deleg[i], cuid, cgid) != 0)
@@ -1402,9 +1433,8 @@ ready_wait(int fd)
 	return (n == 0 ? master : -1);
 }
 
-/* NIC i's names: the host end, swmc<mac>i, and its peer, swmc<mac>pi. */
-static void
-nic_names(const struct ct_nic *n, int i, char host[IFNAMSIZ],
+void
+ct_nic_names(const struct ct_nic *n, int i, char host[IFNAMSIZ],
     char peer[IFNAMSIZ])
 {
 	(void)snprintf(host, IFNAMSIZ, CT_VETH_PREFIX "%02x%02x%02x%d",
@@ -1428,7 +1458,7 @@ ct_nics_clean(const struct ct_conf *c)
 		return (-1);
 	}
 	for (i = 0; i < c->nnic; i++) {
-		nic_names(&c->nic[i], (int)i, host, peer);
+		ct_nic_names(&c->nic[i], (int)i, host, peer);
 		if (nl_link_del(fd, host) != 0 && errno != ENODEV) {
 			warn("%s", host);
 			rc = -1;
@@ -1457,7 +1487,7 @@ nics_lay(const struct ct_conf *c)
 		return (-1);
 	}
 	for (i = 0; i < c->nnic; i++) {
-		nic_names(&c->nic[i], (int)i, host, peer);
+		ct_nic_names(&c->nic[i], (int)i, host, peer);
 		if (nl_link_get(c->nic[i].br, 0, &br) != 0 ||
 		    strcmp(br.kind, "bridge") != 0) {
 			warnx("%s: no bridge", c->nic[i].br);
@@ -1585,8 +1615,8 @@ mover(const struct ct_run *r, int req, int ack, uid_t uid, gid_t gid)
 	    NETLINK_ROUTE)) < 0)
 		_exit(1);
 	for (i = 0; i < r->conf->nnic; i++) {
-		nic_names(&r->conf->nic[i], (int)i, host, peer);
-		(void)snprintf(eth, sizeof(eth), "eth%zu", i);
+		ct_nic_names(&r->conf->nic[i], (int)i, host, peer);
+		(void)snprintf(eth, sizeof(eth), "eth%d", (int)i);
 		if (nl_link_get(peer, 0, &l) != 0 ||
 		    nl_link_move(fd, l.index, ns, eth) != 0) {
 			warn("%s: %s to %s", r->name, peer, eth);

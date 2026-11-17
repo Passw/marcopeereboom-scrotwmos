@@ -39,6 +39,7 @@
  */
 
 #include "installer/ct.h"
+#include "lib/libsession/sysfs.h"
 
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -85,6 +86,7 @@ ct_usage(void)
 	    "       swmtool ct stop | restart | console <name>\n"
 	    "       swmtool ct enable | disable <name>\n"
 	    "       swmtool ct list [-v]\n"
+	    "       swmtool ct top\n"
 	    "       swmtool ct exec <name> [command ...]\n"
 	    "       swmtool ct create <name> <image> <size> [-n net] "
 	    "[-P pkg,...] [-p]\n"
@@ -423,6 +425,49 @@ ct_list(int verbose)
 	free(names);
 	return (0);
 }
+
+/*
+ * top's numbers of a container: its cgroup's, all its processes'
+ * (cpu.stat's usage_usec, memory.current, io.stat); the run's start, its
+ * pid's; its NICs' host ends (vt_net_if).  ct top's sample (vm_top.c).
+ */
+static void
+ct_sample(const char *name, pid_t pid, struct vt_stats *st)
+{
+	struct ct_conf		 c;
+	char			 dir[SV_PATH], p[PATH_MAX], b[CT_CG_STAT_MAX];
+	char			 host[IFNAMSIZ], peer[IFNAMSIZ];
+	unsigned long long	 mem;
+	uint64_t		 ign;
+	ssize_t			 r;
+	size_t			 i;
+
+	(void)snprintf(dir, sizeof(dir), CT_CGROUP "/%s", name);
+	(void)snprintf(p, sizeof(p), "%s/cpu.stat", dir);
+	r = vt_slurp(p, b, sizeof(b));
+	st->proc = r > 0 && vt_cg_cpu(b, (size_t)r, &st->cpu) == 0 &&
+	    vt_pid_stat(pid, &ign, &st->start) == 0;
+	mem = sys_num(dir, "memory.current", ULLONG_MAX);
+	st->memr = mem != ULLONG_MAX;
+	st->mem = mem;
+	(void)snprintf(p, sizeof(p), "%s/io.stat", dir);
+	r = vt_slurp(p, b, sizeof(b));
+	st->disk = r >= 0 && vt_cg_io(b, (size_t)r, &st->rd, &st->wr) == 0;
+	if (ct_conf_of(name, &c, 0) != 0)
+		return;
+	if (c.net == CT_NET_BRIDGE)
+		for (i = 0; i < c.nnic; i++) {
+			ct_nic_names(&c.nic[i], (int)i, host, peer);
+			(void)vt_net_if("/sys", host, &st->taps, &st->nrx,
+			    &st->ntx);
+		}
+	ct_conf_free(&c);
+}
+
+static const struct vt_kind	ct_vt = {
+	&ct_kind, "mem", 0, VT_USEC_S, ct_sample, ct_start, ct_stop,
+	ct_restart
+};
 
 static int
 ct_enable(const char *name, int on)
@@ -796,6 +841,8 @@ cmd_ct(int argc, char **argv)
 	if (strcmp(cmd, "list") == 0 && (argc == 0 || (argc == 1 &&
 	    strcmp(argv[0], "-v") == 0)))
 		return (ct_list(argc == 1));
+	if (strcmp(cmd, "top") == 0 && argc == 0)
+		return (vt_top(&ct_vt));
 	if (strcmp(cmd, "image") == 0)
 		return (ct_image(argc, argv));
 	if (strcmp(cmd, "create") == 0)
