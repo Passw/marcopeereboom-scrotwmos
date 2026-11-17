@@ -35,11 +35,11 @@
  *      sleep of SLEEP_S, past the stall timeout, with a clock that must
  *      not jump (kvm-clock: the host KVM marks each vCPU stopped).
  *
- * The disk is one the install proof kept (run-install-proof.sh with
- * KEEP_DISK=1), reused run after run, and qemu opens it read-write: this
- * run must write it no more than a boot does.  It installs nothing,
- * updates nothing and changes no slot; it boots, logs in, sleeps,
- * wakes, and qemu_console powers the guest off.
+ * The disk is a copy of the one the install proof keeps
+ * (build/install-proof/w/target.img), reused run after run, and qemu
+ * opens it read-write: this run must write it no more than a boot
+ * does.  It installs nothing, updates nothing and changes no slot; it
+ * boots, logs in, sleeps, wakes, and qemu_console powers the guest off.
  *
  * usage: test_sleep_resume qemu_console [img]
  *   env: IMG          the installed disk (argv wins)
@@ -319,8 +319,8 @@ main(int argc, char *argv[])
 		tally_skip("no nested KVM (kvm_intel or kvm_amd nested=N): "
 		    "the net VM runs inside the guest");
 	if (img == NULL)
-		tally_skip("no IMG: make one with KEEP_DISK=1 DISK=<path> "
-		    "sh scripts/appliance/run-install-proof.sh");
+		tally_skip("no IMG: a copy of build/install-proof/w/"
+		    "target.img (make install-proof PHASE2=0)");
 	if (access(img, R_OK | W_OK) != 0)
 		tally_skip("IMG %s: %s", img, strerror(errno));
 	if (access(ovmf, R_OK) != 0 || access(vars, R_OK) != 0)

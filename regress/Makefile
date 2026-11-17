@@ -3681,7 +3681,7 @@ appliance-tools: $(B)/qemu_console $(B)/handoff_scan $(B)/keys_open_disk \
 
 # Time travel on the installed box, through its points and a USB backup
 # place (doc/design-timemachine-place.md, "Tests"): ten boots of a copy
-# of the disk the install proof laid down, run by run-install-proof.sh
+# of the disk the install proof laid down, run by mk/proof.mk
 # (make check-appliance) as root.
 $(B)/test_travel: netplace.c $(RO)/e2e.o $(LIBCOMPAT) netplace.h
 $(B)/test_travel: private CFLAGS += -DREGRESS_DIR=\"$(CURDIR)\"
@@ -3689,10 +3689,10 @@ $(B)/test_travel: | $(B)/qemu_console $(B)/keys_open_disk $(B)/dhcp_serve $(B)/s
 
 # F10's sleep and the switch's resume under QEMU (S3, then a QMP wake),
 # on a disk the install proof kept.  KVM box only: /dev/kvm with nested
-# KVM.  Make the disk with `make check-appliance` or
-# `sh scripts/appliance/run-install-proof.sh`, with KEEP_DISK=1
-# DISK=<path>, then `make check-sleep-resume IMG=<path>`.  Not in
-# check-all: it needs that disk.
+# KVM.  Make the disk with `make install-proof PHASE2=0`, copy
+# build/install-proof/w/target.img (the test writes it; the proof's
+# stages keep theirs), then `make check-sleep-resume IMG=<the copy>`.
+# Not in check-all: it needs that disk.
 $(B)/test_sleep_resume: $(RO)/e2e.o $(LIBSESSION) $(LIBCOMPAT)
 
 check-sleep-resume: $(B)/qemu_console $(B)/test_sleep_resume

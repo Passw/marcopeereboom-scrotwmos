@@ -644,7 +644,7 @@ VERSION=$(sed -n 's/^version=//p' /etc/scrotwmos-media 2>/dev/null)
 BUILT=$(sed -n 's/^built=//p' /etc/scrotwmos-media 2>/dev/null)
 # The proof: under qemu, on TEST media only, the plan comes by fw_cfg; or
 # the update's list (an installed disk's worlds to update: the update
-# proof, run-install-proof.sh UPDATE=1).
+# proof, make install-proof UPDATE=1).
 PROOF=
 if [ "$KEY" = test ] && { [ -r "$FW/swmplan/raw" ] ||
     [ -r "$FW/swmupdate/raw" ]; }; then

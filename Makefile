@@ -957,8 +957,9 @@ check-vm.needs = swm-wl scrotwmd libcompat vmm $(if $(KX86),agent-swap)
 check-vm-dmabuf.needs = libcompat vmm
 
 # F10's sleep and the switch's resume under QEMU, on a kept disk: make
-# it with `make install-proof KEEP_DISK=1 DISK=<path>`, then
-# `make check-sleep-resume IMG=<path>`.
+# it with `make install-proof PHASE2=0`, copy
+# build/install-proof/w/target.img, then `make check-sleep-resume
+# IMG=<the copy>`.
 # Not in check-all: it needs that disk.
 check-sleep-resume.needs = libcompat libsession
 
@@ -3031,7 +3032,7 @@ release-stamps:
 # file each, by default as many as its memory holds machines of 6 GiB
 # (6.5 with qemu's own) beside 2 GiB of its own.  A command waits,
 # said once, until one is free; the lock goes with the command.
-# slot.sh takes the same slots.
+# A slot is the box's, not a run's: runs from other checkouts share them.
 ifeq ($(origin PROOF_SLOTS),undefined)
 PROOF_SLOTS := $(shell awk '/^MemTotal:/ { k = int(($$2 / 1048576 - 2) / \
 	6.5); print (k < 1 ? 1 : k) }' /proc/meminfo)
@@ -3076,8 +3077,7 @@ endef
 CHECK_APPLIANCE_LOG = $(BUILDDIR)/check-appliance
 check-appliance-media = $(call proof_slot,timeout 1200 \
     sh scripts/appliance/shot-install-media.sh)
-check-appliance-install = env -u DISPLAY MIRROR="$(MIRROR)" \
-    sh scripts/appliance/run-install-proof.sh
+check-appliance-install = $(MAKE) -k proof-stages
 check-appliance-negative = $(call proof_slot,MIRROR="$(MIRROR)" \
     sh scripts/appliance/run-install-negative.sh)
 check-appliance.goal = appliance-tools netplace-vm
@@ -3098,18 +3098,18 @@ check-appliance: check-appliance-tools
 	    "logs in $(CHECK_APPLIANCE_LOG)"
 	@$(MAKE) -k $(CHECK_APPLIANCE_PARTS) && echo "check-appliance: ALL PASS"
 
-# The install proof alone (run-install-proof.sh), on what it runs made
-# first, as check-appliance makes it: the media, the tree, swm-vmm and
-# its tools in regress.  The script alone takes whatever build/ holds, a
-# qemu_console older than its source among them.  Its settings pass
-# through when set: make install-proof KEEP_DISK=1 PHASE2=0.
-PROOF_VARS = BASE DISK DISK_GB KEEP_DISK MIRROR NEWBOX PHASE2 UPDATE
+# The install proof alone (mk/proof.mk), on what it runs made first, as
+# check-appliance makes it: the media, the tree, swm-vmm and its tools
+# in regress; then its stages, a make of their own after the tools.  Its
+# settings are make's: make install-proof BASE=byol, PHASE2=0, UPDATE=1,
+# STICK=1, DISK_GB=N.  The installed disk stays,
+# build/install-proof/w/target.img, for the suites that boot one.
+include mk/proof.mk
 install-proof.goal = $(check-appliance.goal)
 install-proof.needs = media all vmm
 install-proof:
 	$(REGRESS)
-	env $(foreach v,$(PROOF_VARS),$(if $($(v)),$(v)='$($(v))')) \
-	    sh scripts/appliance/run-install-proof.sh $(PROOF_OUT)
+	$(MAKE) -k proof-stages
 
 # The whole ladder in one word: build everything, and every suite this
 # box can run, at once; each suite's output whole as it ends (-O).

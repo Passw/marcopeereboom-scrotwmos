@@ -1,0 +1,472 @@
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+
+#
+# mk/proof.mk -- the install proof, make install-proof: the media, proved
+# in qemu, installs onto a blank disk, and every world of that disk opens.
+# Included by the Makefile; each stage a target in PROOF_OUT, so a run
+# that fails starts again at the stage that failed, and a new media, a
+# new qemu_console or an edit here makes the stages again.
+#
+# Phase 1, install: the media boots under OVMF as a read-only USB stick
+#   on xHCI; a blank NVMe disk is the target.  The plan and the passwords
+#   come by fw_cfg (test media only), or STICK=1: on a copy of the stick,
+#   unattended, as on metal.  dom0 (BASE=dom0): the worlds A/B (marco,
+#   marcob; shell and firefox; a container session and three VM
+#   sessions, vm1, vm2 and vm3, on workspaces 2 to 5; its share, its own,
+#   vm1 and vm2 in it and vm3 not), the decoy, rescue.  The installer
+#   fetches the worlds' packages from MIRROR, the one proof that needs the
+#   network.  It must say INSTALL OK and power off: the kernel's "reboot:
+#   Power down", qemu's exit 0, within the hour.  The wizard's first
+#   question means the plan was not taken: refused at once.  A dom0's
+#   second box (newbox) is the same plan installed again, under keys of
+#   its own: time travel's dead-box restore takes it.
+# Phase 2, dom0: four legs, each on its own copy of the installed disk
+#   (a reflink where the file system has them), at once under -j, each
+#   machine in a slot:
+#   disk        the full verifier on the installed disk
+#   stick       the same disk as a stick, booted beside another install's
+#               disk (a LUKS2 swmdata of its own key) there from power-on:
+#               every world opens the stick's swmdata and names the other
+#               as not taken
+#   travel      time travel (regress/test_travel.c): the home's points and
+#               a USB backup place over boots an hour apart
+#   travel-net  its network legs, NFS and SMB through the net VM, and the
+#               dead box's home back on the second install
+#   PHASE2=0: none.
+# Phase 2, byol (BASE=byol): the disk booted through its amber stub on a
+#   NIC, the login typed at the stub's prompts, then its root opened with
+#   the password and read.
+# Phase 3, UPDATE=1 (dom0): a release and media of the worlds' repo at
+#   revision 2, booted on a copy of the installed disk with the worlds to
+#   update by fw_cfg: update-root in each world, every essential back,
+#   scrotwmd at revision 2, update-boot by one slot each; then phase 4,
+#   the full verifier again on it.
+#
+# The passwords go by the environment, never argv.  Files only: the disks
+# are files in PROOF_OUT/w; no real disk is touched.  install-proof's
+# output says each stage; each leg's is <leg>.log in PROOF_OUT.
+#
+
+PROOF_MK := $(lastword $(MAKEFILE_LIST))
+comma := ,
+PROOF_OUT ?= $(BUILDDIR)/install-proof
+PW = $(PROOF_OUT)/w
+BASE ?= dom0
+STICK ?= 0
+PHASE2 ?= 1
+UPDATE ?= 0
+DISK_GB ?= 24
+OVMF ?= /usr/share/qemu/edk2-x86_64-code.fd
+OVMF_VARS ?= /usr/share/qemu/edk2-i386-vars.fd
+QC = $(BUILDDIR)/regress/qemu_console
+# The verifier, what it sources and runs: a new one runs its legs again.
+PROOF_SCRIPTS = scripts/appliance/verify-appliance-usb.sh \
+    scripts/appliance/read-boot-log.sh regress/handoff_check.sh \
+    regress/iommu_check.sh $(addprefix $(BUILDDIR)/regress/,handoff_scan \
+    keys_open_disk ppm_region)
+# What every stage takes: the media, its driver, this file, the proof's
+# settings.  The media by a stamp of its size and time: make media made
+# it first, and its own graph is not this make's to walk again.
+PROOF_MEDIA = $(PW)/media.stat
+PROOF_IN = $(PROOF_MEDIA) $(QC) $(PROOF_MK) $(PW)/proof.set
+
+# The proof's own settings, refused when a proof is asked for.
+ifneq ($(filter $(PROOF_GOALS) proof-stages,$(MAKECMDGOALS)),)
+ifeq ($(filter dom0 byol,$(BASE)),)
+$(error install-proof: BASE=$(BASE): dom0 or byol)
+endif
+ifeq ($(BASE)$(UPDATE),byol1)
+$(error install-proof: UPDATE=1 is the dom0's update; a byol has none)
+endif
+endif
+
+# A stage's line, and its failure said with the file to read.
+proof_say = echo "install-proof: $(1)"
+proof_die = { echo "install-proof: $(1)" >&2; exit 1; }
+
+# What the proof needs before its hour, said at once: run as the user,
+# KVM, sudo -n (the stick, the byol's root, the travel legs), the tools
+# phase 2 makes the other install's disk with, the firmware, the drivers.
+proof-preflight:
+	@[ "$$(id -u)" -ne 0 ] || $(call proof_die,run as the user)
+	@[ -e /dev/kvm ] || $(call proof_die,no /dev/kvm (the installs are too slow without))
+	@sudo -n true 2> /dev/null || $(call proof_die,sudo -n refused (phase 2 reads the disks with it))
+	@for t in cryptsetup sfdisk; do command -v $$t > /dev/null 2>&1 || \
+	    $(call proof_die,no $$t (phase 2 makes another install's disk with it)); done
+	@for f in $(OVMF) $(OVMF_VARS) $(QC) $(BUILDDIR)/regress/handoff_scan \
+	    $(BUILDDIR)/regress/keys_open_disk; do [ -e $$f ] || \
+	    $(call proof_die,missing $$f); done
+
+# One machine: OVMF, the media $(2) a read-only USB stick on xHCI, the
+# blank or installed NVMe disk $(3), qemu's user network on the NIC every
+# boot of the disk has, four CPUs and 6 GiB, in a slot; $(4) the run's
+# own words (fw_cfg, markers); the serial to $(5), qemu_console's to $(6).
+# An hour, then the guest must power off by itself, qemu exit 0.
+proof_machine = $(call proof_slot,$(QC) --ovmf $(OVMF) --vars $(1) \
+    --img $(2) --usb-disk --ro --target $(3) --net --nic e1000e --smp 4 \
+    --mem 6144 $(4) --off --timeout 3600 > $(5) 2> $(6))
+
+# --- phase 1 -------------------------------------------------------------
+
+# The proof's settings, written when one changes: a new base, mirror,
+# stick, disk size or firmware makes the installs again.
+PROOF_REPO = $(or $(MIRROR),https://repo-fastly.voidlinux.org/current)
+PROOF_SET = $(BASE) $(PROOF_REPO) $(STICK) $(DISK_GB) $(OVMF) $(OVMF_VARS)
+$(PW)/proof.set: FORCE | $(PW)
+	@printf '%s\n' '$(PROOF_SET)' | cmp -s - $@ 2> /dev/null || \
+	    printf '%s\n' '$(PROOF_SET)' > $@
+
+# The plan.
+proof_plan_dom0 = 'base = dom0' 'keyboard = us' 'disk = $(proof_disk)' \
+    'timezone = UTC' 'hostname = orchard' 'repo = $(PROOF_REPO)' \
+    'allow_hotplug = yes' 'world[ab] = ab' 'world_users[ab] = marco,marcob' \
+    'world_packages[ab] = shell,firefox' 'world_share[ab] = yes' \
+    'world_session[vm1] = ab' 'world_session_kind[vm1] = vm' \
+    'world_session_ws[vm1] = 2' 'world_session_packages[vm1] = shell' \
+    'world_session_share[vm1] = yes' \
+    'world_session[vm2] = ab' 'world_session_kind[vm2] = vm' \
+    'world_session_ws[vm2] = 3' 'world_session_packages[vm2] = shell' \
+    'world_session_share[vm2] = yes' \
+    'world_session[vm3] = ab' 'world_session_kind[vm3] = vm' \
+    'world_session_ws[vm3] = 4' 'world_session_packages[vm3] = shell' \
+    'world_session[box] = ab' 'world_session_kind[box] = container' \
+    'world_session_ws[box] = 5' 'world_session_packages[box] = shell' \
+    'world[decoy] = decoy' 'world_users[decoy] = decoy' \
+    'world[rescue] = rescue' 'world_users[rescue] = rescue'
+proof_plan_byol = 'base = byol' 'keyboard = us' 'disk = $(proof_disk)' \
+    'timezone = UTC' 'hostname = orchard' 'user = marco' \
+    "password_hash = $$h" 'packages = shell' \
+    'serial_console = ttyS0,115200' 'repo = $(PROOF_REPO)'
+proof_disk = $(if $(filter 1,$(STICK)),only,/dev/nvme0n1)
+# byol's one password, marco's: the plan holds its hash, at the
+# install's cost; the password itself goes by fw_cfg or the stick.
+$(PW)/plan: $(PW)/proof.set $(PROOF_MK)
+	@rm -f $@.tmp
+ifeq ($(BASE),byol)
+	@h=$$(printf '%s\n' "$$SWM_WPASS1" | openssl passwd -6 \
+	    -salt "rounds=1000000\$$$$(openssl rand -hex 8)" -stdin) && \
+	    printf '%s\n' $(proof_plan_byol) > $@.tmp
+else
+	@printf '%s\n' $(proof_plan_dom0) > $@.tmp
+endif
+	@[ $(STICK) != 1 ] || echo 'unattended = yes' >> $@.tmp
+	@mv $@.tmp $@
+
+# The credentials the plan's base takes, by fw_cfg or on the stick: the
+# dom0's passwords, a user and password a line; byol's one passphrase.
+$(PW)/pw: $(PROOF_MK) | $(PW)
+	@(umask 077; printf 'marco %s\nmarcob %s\ndecoy %s\nrescue %s\n' \
+	    "$$SWM_WPASS1" "$$SWM_WPASS2" "$$SWM_WPASS3" "$$SWM_WPASS4" \
+	    > $@.tmp) && mv $@.tmp $@
+$(PW)/passphrase: $(PROOF_MK) | $(PW)
+	@(umask 077; printf '%s\n' "$$SWM_WPASS1" > $@.tmp) && mv $@.tmp $@
+PROOF_CRED = $(if $(filter byol,$(BASE)),$(PW)/passphrase,$(PW)/pw)
+PROOF_CRED_CFG = $(if $(filter byol,$(BASE)),opt/swmpassphrase,opt/swmpass)
+
+# STICK=1: the plan and the credentials on a copy of the stick, as a user
+# puts them there; nothing by fw_cfg.
+$(PW)/stick.img: $(PROOF_MEDIA) $(PW)/plan $(PROOF_CRED) $(PROOF_MK)
+	cp $(MEDIA_OUT) $@.tmp
+	sudo -n sh -uc 'loop=$$(losetup -fP --show "$$1") || exit 1; \
+	    mnt=$$(mktemp -d) rc=0 n=0; \
+	    while [ ! -b "$${loop}p1" ] && [ $$n -lt 50 ]; do \
+	    sleep 0.1; n=$$((n + 1)); done; \
+	    { mount "$${loop}p1" "$$mnt" && mkdir -p "$$mnt/swm" && \
+	    cp "$$2" "$$mnt/swm/plan" && cp "$$3" "$$mnt/swm/$$4" && \
+	    sync; } || rc=1; \
+	    umount "$$mnt" 2> /dev/null; rmdir "$$mnt"; losetup -d "$$loop"; \
+	    exit $$rc' sh $@.tmp $(PW)/plan $(PROOF_CRED) \
+	    $(if $(filter byol,$(BASE)),passphrase,passwords) || \
+	    { rm -f $@.tmp; $(call proof_die,the plan not put on the stick); }
+	mv $@.tmp $@
+
+# By fw_cfg, or on the stick; the line that says the plan was taken.
+PROOF_BOOT = $(if $(filter 1,$(STICK)),$(PW)/stick.img,$(MEDIA_OUT))
+PROOF_CFG = $(if $(filter 1,$(STICK)),--want 'PLAN: stick$(comma) unattended',\
+    --fw-cfg name=opt/swmplan$(comma)file=$(PW)/plan \
+    --fw-cfg name=$(PROOF_CRED_CFG)$(comma)file=$(PROOF_CRED) \
+    --want 'fw_cfg (test)')
+
+# The plan installed onto the blank disk $@, its serial $@.serial: INSTALL
+# OK, then the power-off.  A failure is said at once; the wizard's first
+# question, or a refused plan, is a plan not taken.  Nothing is $@ until
+# the install said so.
+PROOF_DISK = $(PW)/target.img
+$(PROOF_DISK) $(PW)/newbox.img: $(PROOF_IN) $(PW)/plan $(PROOF_CRED) \
+    $(if $(filter 1,$(STICK)),$(PW)/stick.img) | $(PW) proof-preflight
+	@rm -f $@.tmp $@.serial
+	truncate -s $(DISK_GB)G $@.tmp
+	cp $(OVMF_VARS) $@.vars
+	@$(call proof_say,install a $(BASE) onto a blank $(DISK_GB) GiB NVMe disk ($(@F)))
+	@$(call proof_machine,$@.vars,$(PROOF_BOOT),$@.tmp,$(PROOF_CFG) \
+	    --done 'swm-install: INSTALL OK' \
+	    --nogo 'swm-install: INSTALL FAILED' \
+	    --nogo 'swm-install: install: dom0/byol/update' \
+	    --nogo 'PLAN: refused' --want 'reboot: Power down',$@.serial,$@.driver) || \
+	    { tail -30 $@.serial; cat $@.driver; rm -f $@.tmp; \
+	    $(call proof_die,phase 1: $(@F) not installed (see $@.serial)); }
+	@grep -a 'swm-install:' $@.serial | tail -5
+	mv $@.tmp $@
+
+# The live system's packages, beside the proof.
+$(PROOF_OUT)/live-packages.txt: $(PROOF_MEDIA) | $(PW)
+	if [ -d $(LIVE)/var/db/xbps ]; then xbps-query -r $(LIVE) -l; else \
+	    echo "no live system at $(LIVE)"; fi > $@.tmp && mv $@.tmp $@
+
+$(PROOF_MEDIA): FORCE | $(PW)
+	@[ -f $(MEDIA_OUT) ] || $(call proof_die,no media at $(MEDIA_OUT) (make media))
+	@stat -c '%s %Y' $(MEDIA_OUT) | cmp -s - $@ 2> /dev/null || \
+	    stat -c '%s %Y' $(MEDIA_OUT) > $@
+
+$(PW):
+	mkdir -p $@
+
+# --- phase 2, dom0 -------------------------------------------------------
+
+# Another install's disk: GPT, its partition 2 a LUKS2 labelled swmdata
+# of a key of its own, made and forgotten.
+$(PW)/other.img: $(PROOF_MK) | $(PW)
+	rm -f $@.tmp $@.luks
+	truncate -s 64M $@.tmp $@.luks
+	printf 'label: gpt\nstart=2048, size=32768, type=%s\nstart=34816, size=65536, type=%s, name=swmdata\n' \
+	    C12A7328-F81F-11D2-BA4B-00A0C93EC93B \
+	    0FC63DAF-8483-4772-8E79-3D69D8477DE4 | sfdisk -q $@.tmp > /dev/null
+	head -c 64 /dev/urandom | cryptsetup luksFormat --type luks2 \
+	    --label swmdata -q --key-file - --pbkdf pbkdf2 \
+	    --pbkdf-force-iterations 1000 $@.luks
+	dd if=$@.luks of=$@.tmp bs=512 seek=34816 count=65536 conv=notrunc \
+	    status=none
+	rm -f $@.luks
+	mv $@.tmp $@
+
+# A leg, L: its own copy of the installed disk, $(PW)/<leg>.leg.img, the
+# leg's command $(1) in a slot, its output <leg>.log; the stamp only when
+# it passed; the copy gone either way.
+PROOF_LEGS = disk stick travel travel-net
+PROOF_LEG_IMG = $(PW)/$(L).leg.img
+define proof_leg
+	@cp --reflink=auto --sparse=always $(PROOF_DISK) $(PROOF_LEG_IMG)
+	@s=$$(date +%s); ( $(call proof_slot,$(1)) ) > $(PROOF_OUT)/$(L).log \
+	    2>&1; rc=$$?; rm -f $(PROOF_LEG_IMG) $(PW)/$(L).newbox.img; \
+	    cat $(PROOF_OUT)/$(L).log; t=$$(( $$(date +%s) - s )); \
+	    if [ $$rc -eq 0 ]; then \
+	    $(call proof_say,phase 2 $(L) PASS in $$t s); touch $@; else \
+	    $(call proof_say,phase 2 $(L) FAILED in $$t s (see \
+	    $(PROOF_OUT)/$(L).log)); exit 1; fi
+endef
+# The full verifier on the disk $(4) as bus $(1), $(2) beside it, its
+# output in $(3).
+proof_verify = DISK_BUS=$(1) $(2) \
+    sh scripts/appliance/verify-appliance-usb.sh $(4) $(3)
+# test_travel's half, local or nfs, on the leg's copy, as root.
+# FAIL_ON_SKIP: a leg that cannot run fails the proof, never passes it.
+proof_travel = FAIL_ON_SKIP=1 OVMF=$(OVMF) \
+    OVMF_VARS=$(OVMF_VARS) TRAVEL_ONLY=$(1) TRAVEL_NEWBOX=$(2) sudo -n \
+    --preserve-env=SWM_WPASS1,SWM_WPASS2,SWM_WPASS3,SWM_WPASS4,OVMF,OVMF_VARS,FAIL_ON_SKIP,TRAVEL_ONLY,TRAVEL_NEWBOX \
+    $(BUILDDIR)/regress/test_travel $(PROOF_LEG_IMG) $(PROOF_OUT)/$(L)
+PROOF_LEG_IN = $(PROOF_DISK) $(PROOF_IN) $(PROOF_SCRIPTS)
+$(PROOF_OUT)/disk.ok: $(PROOF_LEG_IN)
+	$(call proof_leg,$(call proof_verify,nvme,,$(PROOF_OUT),$(PROOF_LEG_IMG)))
+$(PROOF_OUT)/stick.ok: $(PROOF_LEG_IN) $(PW)/other.img
+	@mkdir -p $(PROOF_OUT)/stick
+	$(call proof_leg,$(call proof_verify,usb,OTHER_DISK=$(PW)/other.img,$(PROOF_OUT)/stick,$(PROOF_LEG_IMG)))
+$(PROOF_OUT)/travel.ok: $(PROOF_LEG_IN) $(BUILDDIR)/regress/test_travel
+	@mkdir -p $(PROOF_OUT)/travel
+	$(call proof_leg,$(call proof_travel,local,))
+# The dead box's restore writes the second install: a copy of it too.
+$(PROOF_OUT)/travel-net.ok: $(PROOF_LEG_IN) $(PW)/newbox.img \
+    $(BUILDDIR)/regress/test_travel
+	@mkdir -p $(PROOF_OUT)/travel-net
+	@cp --reflink=auto --sparse=always $(PW)/newbox.img \
+	    $(PW)/travel-net.newbox.img
+	$(call proof_leg,$(call proof_travel,nfs,$(PW)/travel-net.newbox.img))
+
+# --- phase 2, byol -------------------------------------------------------
+
+# The stub's login typed at its prompts, marco's password from the
+# environment; dracut must ask nothing.  Then the serial getty's login,
+# and two and a half minutes for the lease, swm-wl and the page cache:
+# the boot is cut off, the root's log replayed at the mount, and read.
+# Its own copy of the disk, as a leg's.
+PROOF_BYOL_CHECKS = \
+    'swm-wl came up on its display|sudo -n grep -q "Running on Wayland display" $$R/var/log/swm-wl.log' \
+    'dhcpcd took a lease (byol is on the host'\''s DHCP)|sudo -n sh -c "ls $$R/var/db/dhcpcd/*.lease" > /dev/null' \
+    'the login is marco, with bash|grep -q "^marco:.*:/bin/bash$$" $$R/etc/passwd' \
+    'the session essentials|has bash ksh foot wmenu grim zstd xz bzip2 curl vim tmux rsync less' \
+    'the shell set: tmux, vim, git, rg|has tmux vim git rg' \
+    'the rescue set: cryptsetup, ddrescue, nvme, parted|has cryptsetup ddrescue nvme parted' \
+    'swm-wl'\''s runtime: wlroots 0.20|ls $$R/usr/lib/libwlroots-0.20.so* > /dev/null' \
+    'swmtool on the PATH: the tree'\''s static one, and it runs|[ "$$(readlink $$R/usr/local/bin/swmtool)" = /usr/lib/scrotwmos/build/static/swmtool ] && $$R/usr/lib/scrotwmos/build/static/swmtool help > /dev/null' \
+    'wheel is root'\''s by sudo|sudo -n grep -qx "%wheel ALL=(ALL:ALL) ALL" $$R/etc/sudoers.d/wheel' \
+    'the power button: acpid on|test -L $$R/etc/runit/runsvdir/default/acpid' \
+    'a login on tty1|test -L $$R/etc/runit/runsvdir/default/agetty-tty1' \
+    'no login on tty2, swm-wl'\''s|test ! -L $$R/etc/runit/runsvdir/default/agetty-tty2' \
+    'a login on the serial console, ttyS0 at 115200|test -L $$R/etc/runit/runsvdir/default/swm-getty-ttyS0 && grep -qx BAUD_RATE=115200 $$R/etc/sv/swm-getty-ttyS0/conf' \
+    'the serial console'\''s getty asked for a login|grep -aq "orchard login:" $(PROOF_OUT)/byol-boot.log'
+$(PROOF_OUT)/byol.ok: $(PROOF_DISK) $(PROOF_IN)
+	@cp --reflink=auto --sparse=always $(PROOF_DISK) $(PW)/byol.img
+	@cp $(OVMF_VARS) $(PW)/byol.vars
+	@$(call proof_say,phase 2 -- boot the byol then read its disk)
+	@$(call proof_slot,$(QC) --img $(PW)/byol.img \
+	    --nvme-disk --ovmf $(OVMF) --vars $(PW)/byol.vars --net \
+	    --nic e1000e --vga-std --mem 4096 \
+	    --expect "USERNAME: " --send marco \
+	    --expect "PASSWORD: " --send-env SWM_WPASS1 \
+	    --nogo "Enter passphrase for" --done "orchard login:" \
+	    --timeout 480 --wait 150 > $(PROOF_OUT)/byol-boot.log \
+	    2> $(PW)/byol.driver) || { tail -10 $(PW)/byol.driver; \
+	    rm -f $(PW)/byol.img; $(call proof_die,phase 2: the byol did \
+	    not boot through its stub (see $(PROOF_OUT)/byol-boot.log)); }
+	@sudo -n --preserve-env=SWM_WPASS1 sh -uc ' \
+	    img=$$1 R=$$2; shift 2; \
+	    loop=$$(losetup -fP --show "$$img") || exit 1; \
+	    trap "umount $$R 2> /dev/null; cryptsetup close swmproofroot \
+	    2> /dev/null; losetup -d $$loop" EXIT; udevadm settle; \
+	    dev=$$(blkid -o device -t TYPE=crypto_LUKS $$loop"p"*) || \
+	    { echo "install-proof: no LUKS root on $$img"; exit 1; }; \
+	    printf %s "$$SWM_WPASS1" | cryptsetup open --key-file - \
+	    "$$dev" swmproofroot || exit 1; mkdir -p $$R; \
+	    mount -o ro /dev/mapper/swmproofroot $$R || exit 1; \
+	    has() { for b; do [ -x $$R/usr/bin/$$b ] || return 1; done; }; \
+	    f=0; for c; do w=$${c%%|*}; if eval "$${c#*|}"; then \
+	    echo "install-proof: ok: $$w"; else \
+	    echo "install-proof: FAIL: $$w"; f=1; fi; done; \
+	    [ $$f = 0 ] || tail -30 $$R/var/log/swm-wl.log; exit $$f' \
+	    sh $(PW)/byol.img $(PW)/byol.root $(PROOF_BYOL_CHECKS) || \
+	    { rm -f $(PW)/byol.img; $(call proof_die,phase 2: the byol is \
+	    wrong (see $(PROOF_OUT)/byol-boot.log)); }
+	@rm -f $(PW)/byol.img
+	touch $@
+
+# --- phase 3 and 4, the update (UPDATE=1, dom0) --------------------------
+
+# The worlds' repo at revision 2: its release, then its media, each made
+# by this tree's own make into the proof's directory, the media's tree
+# its own (MEDIA_DIR): the build's media is never the update's.  The
+# stamps are the proof's; the image is the make's (MEDIA_OUT), named by
+# no rule here.
+PROOF_REL2 = $(PW)/release-r2
+PROOF_MEDIA2 = $(PW)/install-media-r2.img
+PROOF_R2 = SWM_PKG_REV=2 $(MAKE) RELEASE_KEY=test RELEASE_OUT=$(PROOF_REL2)
+$(PW)/release-r2.ok: $(PROOF_MEDIA) $(PROOF_MK)
+	$(PROOF_R2) release > $(PROOF_OUT)/release-r2.log 2>&1 || \
+	    $(call proof_die,phase 3: make release at revision 2 (see \
+	    $(PROOF_OUT)/release-r2.log))
+	touch $@
+$(PW)/media-r2.ok: $(PW)/release-r2.ok
+	$(PROOF_R2) MEDIA_OUT=$(PROOF_MEDIA2) MEDIA_DIR=$(PW)/media-r2 \
+	    $(if $(MIRROR),MIRROR=$(MIRROR)) install-media \
+	    > $(PROOF_OUT)/media-r2.log 2>&1 || \
+	    $(call proof_die,phase 3: the media at revision 2 (see \
+	    $(PROOF_OUT)/media-r2.log))
+	touch $@
+
+# The worlds to update, by fw_cfg: the repo; the session essentials, as
+# answer.c lists them, and the one each root has removed before (DROP),
+# for it to bring back; a user and password each, and marco's sessions.
+PROOF_ESS := $(shell sed -n '/^const char \*const[	 ]*answer_essentials\[\] = {/,/NULL/p' \
+    installer/answer.c | sed -n 's/^[^"]*//; /"/p' | tr -d '",' | tr -s ' \n' ' ')
+PROOF_DROP = less
+PROOF_SESS = vm1 vm2 vm3 box
+PROOF_ESS_WHY = $(if $(filter zstd,$(PROOF_ESS)),$(if $(filter \
+    $(PROOF_DROP),$(PROOF_ESS)),,$(PROOF_DROP) is not an essential), \
+    answer.c's essentials not read)
+ifneq ($(strip $(PROOF_ESS_WHY)),)
+$(PW)/update.img: proof-no-essentials
+proof-no-essentials:
+	@$(call proof_die,phase 3: $(PROOF_ESS_WHY) ($(PROOF_ESS)))
+endif
+proof_upd = { $(if $(MIRROR),echo 'repo $(MIRROR)';) \
+    echo 'essentials $(strip $(PROOF_ESS))'; echo 'drop $(PROOF_DROP)'; \
+    printf 'marco %s %s\nrescue %s\ndecoy %s\n' "$$SWM_WPASS1" \
+    '$(PROOF_SESS)' "$$SWM_WPASS4" "$$SWM_WPASS3"; }
+# What the update's serial must say: every root's essentials at
+# install, the one dropped, every one after update-root; each world's
+# scrotwmd at revision 2 and its boot updated one slot alone ($$u).
+PROOF_ROOTS = marco $(addprefix marco/,$(PROOF_SESS)) rescue decoy
+proof_rev_re = swm-install: update: $$u: scrotwmd-0\.[0-9]+_2$$
+proof_boot_re = swm-install: update-boot: $$u: slot A [0-9.]+ [0-9-]+ [0-9:]+ UTC \(was [0-9.]+ [0-9-]+ [0-9:]+ UTC\)$$
+
+# Phase 3: the update on a copy of the installed disk, the copy kept as
+# the updated disk once every line is there; nothing is $@ before.
+$(PW)/update.img: $(PROOF_DISK) $(PW)/media-r2.ok $(PROOF_IN)
+	@cp --reflink=auto --sparse=always $(PROOF_DISK) $@.tmp
+	@cp $(OVMF_VARS) $(PW)/update.vars
+	@(umask 077; $(proof_upd) > $(PW)/upd)
+	@$(call proof_say,phase 3 -- the update: the worlds' repo at revision 2)
+	@$(call proof_machine,$(PW)/update.vars,$(PROOF_MEDIA2),$@.tmp,\
+	    --fw-cfg name=opt/swmupdate$(comma)file=$(PW)/upd \
+	    --done 'swm-install: UPDATE OK' \
+	    --nogo 'swm-install: INSTALL FAILED',$(PROOF_OUT)/update.serial,$(PW)/update.driver) || \
+	    { rm -f $(PW)/upd $@.tmp; tail -30 $(PROOF_OUT)/update.serial; \
+	    $(call proof_die,phase 3: the update failed (see \
+	    $(PROOF_OUT)/update.serial)); }
+	@rm -f $(PW)/upd
+	@tr -d '\r' < $(PROOF_OUT)/update.serial > $(PW)/update.lines
+	@grep -a 'swm-install: \(update\|essentials\)' $(PW)/update.lines
+	@bad=; for t in $(PROOF_ROOTS); do for l in \
+	    "essentials at install: $$t: ok" \
+	    "essentials dropped: $$t: $(PROOF_DROP)" \
+	    "essentials after update-root: $$t: ok"; do \
+	    grep -aqxF "swm-install: $$l" $(PW)/update.lines || \
+	    bad="$$bad $$l;"; done; done; [ -z "$$bad" ] || { rm -f $@.tmp; \
+	    $(call proof_die,phase 3: the essentials not in every \
+	    root:$$bad); }
+	@for u in marco rescue decoy; do \
+	    grep -aqE "$(proof_rev_re)" $(PW)/update.lines && \
+	    grep -aqE "$(proof_boot_re)" $(PW)/update.lines || { \
+	    rm -f $@.tmp; $(call proof_die,phase 3: $$u's root not at \
+	    revision 2 or its boot not one slot alone); }; done
+	@$(call proof_say,phase 3 PASS -- every root has every essential at install and after update-root; each world at revision 2; each boot one slot alone)
+	mv $@.tmp $@
+
+# Phase 4: the full verifier on a copy of the updated disk.
+$(PROOF_OUT)/update.ok: $(PW)/update.img $(PROOF_IN) $(PROOF_SCRIPTS)
+	@cp --reflink=auto --sparse=always $(PW)/update.img $(PW)/after.img
+	@mkdir -p $(PROOF_OUT)/after-update
+	@$(call proof_say,phase 4 -- the full verifier on the updated disk)
+	@$(call proof_slot,$(call proof_verify,nvme,,$(PROOF_OUT)/after-update,$(PW)/after.img)) || \
+	    { rm -f $(PW)/after.img; $(call proof_die,phase 4: the verifier \
+	    failed after the update (see $(PROOF_OUT)/after-update)); }
+	@rm -f $(PW)/after.img
+	touch $@
+
+# --- the proof -----------------------------------------------------------
+
+PROOF_STAGES = $(PROOF_OUT)/live-packages.txt \
+    $(if $(filter byol,$(BASE)),$(PROOF_OUT)/byol.ok, \
+    $(if $(filter 0,$(PHASE2)),$(PROOF_DISK) $(PW)/newbox.img, \
+    $(addprefix $(PROOF_OUT)/,$(addsuffix .ok,$(PROOF_LEGS))))) \
+    $(if $(filter 1,$(UPDATE)),$(PROOF_OUT)/update.ok)
+proof_pass = $(if $(filter byol,$(BASE)),the media installs a byol$(comma) and it boots,the media installs$(if $(filter 0,$(PHASE2)),,$(comma) and every world opens)$(if $(filter 1,$(UPDATE)),; the update takes every world to revision 2$(comma) and every world still opens))
+proof-stages: $(PROOF_STAGES)
+	@$(call proof_say,PASS -- $(proof_pass))
+.PHONY: proof-stages proof-preflight proof-no-essentials
+
+# The stages' targets: each takes the test passwords in its environment,
+# and its leg's name, L.
+PROOF_TARGETS = $(PW)/pw $(PW)/passphrase $(PW)/plan $(PW)/stick.img \
+    $(PROOF_DISK) $(PW)/newbox.img $(PW)/update.img \
+    $(addprefix $(PROOF_OUT)/,$(addsuffix .ok,$(PROOF_LEGS) byol update))
+$(PROOF_TARGETS): export SWM_WPASS1 = banana12
+$(PROOF_TARGETS): export SWM_WPASS2 = cherry12
+$(PROOF_TARGETS): export SWM_WPASS3 = decoy123
+$(PROOF_TARGETS): export SWM_WPASS4 = rescue12
+# No preload (spectrwm's libswmhack) and no X display rides into qemu.
+$(PROOF_TARGETS): export LD_PRELOAD =
+$(PROOF_TARGETS): export DISPLAY =
+$(foreach l,$(PROOF_LEGS),$(eval $(PROOF_OUT)/$(l).ok: L = $(l)))

@@ -15,7 +15,7 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 # verify-appliance-usb.sh -- boot the M7 appliance USB image (or, DISK_BUS=nvme,
-# the disk run-install-proof.sh laid down) in qemu as ONE disk, exactly what
+# the disk the install proof laid down) in qemu as ONE disk, exactly what
 # gets dd'd to the stick, once per slot.  The disk is a USB stick on xHCI
 # (qemu_console --usb-disk), not virtio: on metal the kernel finds the stick
 # only after USB enumeration and usb-storage's settle, and a virtio disk,
@@ -116,7 +116,7 @@ OVMF_VARS=${OVMF_VARS:-/usr/share/qemu/edk2-i386-vars.fd}
 DRIVER="$BUILD/regress/qemu_console"
 SCAN="$BUILD/regress/handoff_scan"
 PPM="$BUILD/regress/ppm_region"
-# ab's sessions in its share, uid:name, as run-install-proof.sh plans
+# ab's sessions in its share, uid:name, as the install proof plans
 # them: its own and vm1 and vm2 (vm3 is not in it); the probes name their
 # files by uid.  The list a VM in it is told (swm_share_peers=).
 SHARED="500001:ab 500002:vm1 500003:vm2"
@@ -124,12 +124,12 @@ SHARE_GID=510000	# APPLIANCE_SHARE_GID
 PEERS=$(echo "$SHARED" | awk '{ for (i = 1; i <= NF; i++) {
 	split($i, p, ":")
 	printf "%s%s:%s", (i > 1 ? "," : ""), p[2], p[1] } }')
-# username:session:isolation -- as run-install-proof.sh
+# username:session:isolation -- as the install proof
 # plans them and the installer lays them down.
 SLOTS=${SLOTS:-marco:ab:container marcob:ab:container decoy:decoy:vm rescue:rescue:container}
 # qemu's NIC (qemu_console --net --nic e1000e): no ROM image, behind a
 # root port of its own at the slot the install saw it in
-# (run-install-proof.sh), so the install's record of it holds; the TEST
+# (the install proof), so the install's record of it holds; the TEST
 # release gives it whole (gpu.c's test row).
 NICADDR=0000:01:00.0
 OPEN="$BUILD/regress/keys_open_disk"

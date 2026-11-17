@@ -41,7 +41,7 @@
 # An offline box is a SKIP, said so, never a pass (FAIL_ON_SKIP=1 makes it
 # a failure).
 #
-# Run as the USER, on an image the installer laid down (run-install-proof.sh);
+# Run as the USER, on an image the installer laid down (the install proof);
 # the read-back needs sudo -n.
 #
 # usage: sh verify-appliance-web.sh [image] [outdir]

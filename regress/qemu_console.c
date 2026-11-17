@@ -51,7 +51,9 @@
  *                     --done MARKER [--nogo MARKER]... [--want PAT]...
  *                     [--timeout N] [--settle N] [--mem N] [--no-kvm]
  *                     [--max-answers N] [--viommu] [--rtc BASE]
- *                     [--usb-disk | --nvme-disk] [--place IMG [--place-out]]
+ *                     [--usb-disk | --nvme-disk] [--ro] [--target IMG]
+ *                     [--fw-cfg SPEC]... [--smp N] [--off]
+ *                     [--place IMG [--place-out]]
  *                     [--net]
  *                     [--lan] [--tap IFNAME] [--no-nic]
  *                     [--nic MODEL] [--s3] [--vga-std] [--gpu2]
@@ -73,6 +75,14 @@
  * controller), not virtio, as the appliance's stick is on metal: the
  * kernel finds it only after USB enumeration and usb-storage's settle
  * delay, where a virtio disk is there at once.
+ *
+ * --ro: the --img disk read-only (and with --usb-disk a removable stick):
+ * the install media, which boots the install and is never written.
+ * --target IMG: a blank NVMe disk beside it, serial swmtarget, not booted:
+ * the disk an install lays down.  --fw-cfg SPEC: qemu's -fw_cfg SPEC
+ * (name=opt/...,file=F), at most two: the test install's plan and
+ * passwords.  --smp N: N CPUs.  --off: past the marker the guest powers
+ * itself off; qemu must end on its own, exit 0, within OFF_SECS, or exit 4.
  *
  * --place IMG: a USB disk beside the boot disk, removable, on an xHCI
  * controller of its own: a backup place (doc/design-timemachine-place.md),
@@ -207,13 +217,16 @@
 #define END_LOOK_MS	250	/* --powershot: a frame of the end this often */
 #define END_SECS	10	/* --powershot: frames for at most this long */
 #define WANT_SECS	30	/* the --want lines not yet shown, past the steps */
+#define OFF_SECS	120	/* --off: the guest's own power-off, past them */
 /* 27 fixed (kvm+qmp) + 6 usb + 4 usb disk (or 2 nvme disk) + 12 viommu +
- * 6 net + 2 s3 + 4 gpu2 + 4 hostdev + 6 tpm + 2*8 --disk + 6 place + NULL */
-#define QARGV_MAX	94
+ * 6 net + 2 s3 + 4 gpu2 + 4 hostdev + 6 tpm + 2*8 --disk + 6 place +
+ * 2 smp + 4 target + 2*2 fw_cfg + NULL */
+#define QARGV_MAX	104
 #define MAX_RULES	8
 #define MAX_WANTS	8
 #define MAX_NOGOS	4
 #define MAX_STEPS	128
+#define MAX_FWCFG	2
 
 /* A post-marker step: --key CHORD, --keyshot PATH, --type-env VAR,
  * --type-file PATH, --move, --memdump PATH, --wait SECONDS, --sleep-wake
@@ -987,8 +1000,11 @@ main(int argc, char **argv)
 	static char	 code[512], varsarg[512], disk[512], memarg[32];
 	static char	 nicarg[192], rtcarg[64];
 	const char	*nic = "virtio-net-pci", *rtc = NULL;
-	static char	 diskbuf[8][600], placebuf[600];
-	const char	*place = NULL;
+	static char	 diskbuf[8][600], placebuf[600], targetbuf[600];
+	static char	 smparg[16];
+	const char	*place = NULL, *target = NULL;
+	const char	*fwcfgs[MAX_FWCFG];
+	int		 nfwcfgs = 0, ro = 0, smp = 0, off = 0;
 	int		 nrules = 0, nwants = 0, nnogos = 0, timeout = 180;
 	int		 settle = 1, mem = 0;
 	int		 no_kvm = 0, max_answers = 8, nextra = 0, nsteps = 0;
@@ -1116,6 +1132,20 @@ main(int argc, char **argv)
 			usb_disk = 1;
 		else if (strcmp(argv[i], "--nvme-disk") == 0)
 			nvme_disk = 1;
+		else if (strcmp(argv[i], "--ro") == 0)
+			ro = 1;
+		else if (strcmp(argv[i], "--target") == 0)
+			target = arg_after(argc, argv, &i, "--target");
+		else if (strcmp(argv[i], "--fw-cfg") == 0) {
+			if (nfwcfgs >= MAX_FWCFG)
+				errx(2, "too many --fw-cfg");
+			fwcfgs[nfwcfgs++] = arg_after(argc, argv, &i,
+			    "--fw-cfg");
+		} else if (strcmp(argv[i], "--smp") == 0)
+			smp = parse_pos(arg_after(argc, argv, &i, "--smp"),
+			    "--smp");
+		else if (strcmp(argv[i], "--off") == 0)
+			off = 1;
 		else if (strcmp(argv[i], "--place") == 0)
 			place = arg_after(argc, argv, &i, "--place");
 		else if (strcmp(argv[i], "--place-out") == 0)
@@ -1227,7 +1257,9 @@ main(int argc, char **argv)
 		    "[--timeout N] [--settle N] "
 		    "[--mem N] [--no-kvm] [--max-answers N] [--viommu] "
 		    "[--rtc BASE] "
-		    "[--usb-disk | --nvme-disk] [--place IMG [--place-out]] "
+		    "[--usb-disk | --nvme-disk] [--ro] [--target IMG] "
+		    "[--fw-cfg SPEC]... [--smp N] [--off] "
+		    "[--place IMG [--place-out]] "
 		    "[--net] [--lan] [--tap IFNAME] [--no-nic] "
 		    "[--nic MODEL] "
 		    "[--s3] [--vga-std] [--gpu2] [--hostdev ADDR] [--aw-bits N] "
@@ -1243,6 +1275,10 @@ main(int argc, char **argv)
 		errx(2, "exactly one of --img or --esp is required");
 	if (usb_disk && nvme_disk)
 		errx(2, "--usb-disk and --nvme-disk are exclusive");
+	if (target != NULL && nvme_disk)
+		errx(2, "--target and --nvme-disk are exclusive: one swmtarget");
+	if (ro && img == NULL)
+		errx(2, "--ro needs --img");
 	for (i = 0; i < nsteps; i++)
 		if (steps[i].kind == STEP_SLEEP && !s3)
 			errx(2, "--sleep-wake needs --s3");
@@ -1326,7 +1362,7 @@ main(int argc, char **argv)
 		/*
 		 * As a NIC metal has: no option ROM, behind a root port of its
 		 * own, at slot 0x10 (bus 1, 0000:01:00.0), as the install
-		 * proof's (run-install-proof.sh), so the install's record of
+		 * proof's, so the install's record of
 		 * its "no ROM image" holds at every boot, and a bus reset its
 		 * own (qemu's e1000e has no FLR), on a port whose link reports
 		 * active (x-speed=5), which the hold's reset waits on.  On a
@@ -1349,6 +1385,15 @@ main(int argc, char **argv)
 		errx(2, "mem too long");
 	qadd(qargv, &qn, (char *)"-m");
 	qadd(qargv, &qn, memarg);
+	if (smp > 0) {
+		(void)snprintf(smparg, sizeof(smparg), "%d", smp);
+		qadd(qargv, &qn, (char *)"-smp");
+		qadd(qargv, &qn, smparg);
+	}
+	for (d = 0; d < nfwcfgs; d++) {
+		qadd(qargv, &qn, (char *)"-fw_cfg");
+		qadd(qargv, &qn, (char *)fwcfgs[d]);
+	}
 	qadd(qargv, &qn, (char *)"-drive");
 	if (snprintf(code, sizeof(code),
 	    "if=pflash,unit=0,format=raw,readonly=on,file=%s", ovmf) >=
@@ -1365,8 +1410,9 @@ main(int argc, char **argv)
 	if (img != NULL) {
 		if (snprintf(disk, sizeof(disk),
 		    usb_disk || nvme_disk ?
-		    "file=%s,format=raw,if=none,id=stick" :
-		    "file=%s,format=raw,if=virtio", img) >= (int)sizeof(disk))
+		    "file=%s,format=raw,if=none,id=stick%s" :
+		    "file=%s,format=raw,if=virtio%s", img,
+		    ro ? ",readonly=on" : "") >= (int)sizeof(disk))
 			errx(2, "img path too long");
 	} else {
 		if (snprintf(disk, sizeof(disk),
@@ -1379,8 +1425,19 @@ main(int argc, char **argv)
 		qadd(qargv, &qn, (char *)"-device");
 		qadd(qargv, &qn, (char *)"qemu-xhci,id=xhcistick");
 		qadd(qargv, &qn, (char *)"-device");
-		qadd(qargv, &qn,
+		qadd(qargv, &qn, ro ? (char *)"usb-storage,bus=xhcistick.0,"
+		    "drive=stick,removable=on,bootindex=0" :
 		    (char *)"usb-storage,bus=xhcistick.0,drive=stick,bootindex=0");
+	}
+	if (target != NULL) {
+		if (snprintf(targetbuf, sizeof(targetbuf),
+		    "file=%s,format=raw,if=none,id=target", target) >=
+		    (int)sizeof(targetbuf))
+			errx(2, "target path too long");
+		qadd(qargv, &qn, (char *)"-drive");
+		qadd(qargv, &qn, targetbuf);
+		qadd(qargv, &qn, (char *)"-device");
+		qadd(qargv, &qn, (char *)"nvme,drive=target,serial=swmtarget");
 	}
 	if (nvme_disk && img != NULL) {
 		qadd(qargv, &qn, (char *)"-device");
@@ -1685,6 +1742,10 @@ main(int argc, char **argv)
 			closed |= drain_serial(outpipe[0],
 			    (int)(wend - time(NULL)), wants[i], 0);
 
+	/* --off: past the marker the guest powers itself off: qemu ends. */
+	if (off && rc == 0 && pid > 0 && !closed)
+		closed = drain_serial(outpipe[0], OFF_SECS, NULL, 0);
+
 	/* qemu closed the serial after the marker: it exited.  Reap it. */
 	if (closed && pid > 0) {
 		(void)waitpid(pid, &status, 0);
@@ -1707,6 +1768,14 @@ main(int argc, char **argv)
 			(void)kill(pid, SIGKILL);
 			(void)waitpid(pid, &status, 0);
 		}
+	}
+
+	/* --off: a qemu that did not end by itself, or not cleanly: exit 4. */
+	if (off && rc == 0 && (!child_exited || !WIFEXITED(status) ||
+	    WEXITSTATUS(status) != 0)) {
+		fprintf(stderr, "qemu_console: the guest did not power off "
+		    "cleanly in %d s\n", OFF_SECS);
+		rc = 4;
 	}
 
 	/* A reached marker, but a wanted line never shown: exit 4. */

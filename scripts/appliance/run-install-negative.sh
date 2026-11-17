@@ -16,7 +16,7 @@
 #
 # run-install-negative.sh -- the install media refuses, in qemu, and writes
 # nothing; or fails after it wrote, and leaves nothing that boots.  The
-# media boots as run-install-proof.sh boots it (a USB stick on xHCI, a
+# media boots as the install proof boots it (a USB stick on xHCI, a
 # blank NVMe target, the plan by fw_cfg), and each leg must end in
 # "swm-install: INSTALL FAILED" for its own reason, the machine still up 20
 # seconds later (-no-reboot: a reboot or a poweroff would end qemu), and

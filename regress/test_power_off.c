@@ -30,8 +30,9 @@
  * D, the log on swmdata as it comes, E, F3 on the boot before, and F, a
  * compositor crash, boot the disk again (their comments below).
  *
- * The disk is one the install proof kept (run-install-proof.sh with
- * KEEP_DISK=1), as test_sleep_resume's; it boots, logs in and powers off.
+ * The disk is a copy of the one the install proof keeps
+ * (build/install-proof/w/target.img), as test_sleep_resume's; it boots,
+ * logs in and powers off.
  *
  * usage: test_power_off qemu_console [img]
  *   env: IMG          the installed disk (argv wins)
@@ -337,8 +338,8 @@ main(int argc, char *argv[])
 		tally_skip("no nested KVM (kvm_intel or kvm_amd nested=N): "
 		    "the session's VM runs inside the guest");
 	if (img == NULL)
-		tally_skip("no IMG: make one with KEEP_DISK=1 DISK=<path> "
-		    "sh scripts/appliance/run-install-proof.sh");
+		tally_skip("no IMG: a copy of build/install-proof/w/"
+		    "target.img (make install-proof PHASE2=0)");
 	if (access(img, R_OK | W_OK) != 0)
 		tally_skip("IMG %s: %s", img, strerror(errno));
 	if (access(ovmf, R_OK) != 0 || access(vars, R_OK) != 0)

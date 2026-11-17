@@ -55,7 +55,7 @@
 #     media, build/install-media.img by default, copied: never written.
 #
 # Needs qemu_console, KVM, OVMF, the installed disk of the install proof
-# (run-install-proof.sh KEEP_DISK=1), sudo -n for the card's lending, and
+# (make install-proof PHASE2=0), sudo -n for the card's lending, and
 # a box whose card is alone in its group.  Not in check-all.
 #
 # usage: sh verify-appliance-wifi.sh firmware|approve|scan|join|beside|stick [image]
