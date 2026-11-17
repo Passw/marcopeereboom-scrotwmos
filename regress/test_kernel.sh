@@ -107,7 +107,7 @@ VMM_OK=0
 # verifier) and eighty over swm-vmm; the qemu boot leg (hello plus
 # the W^X verdict, two) and the PCI reference boots (two) need qemu;
 # the qemu wire leg (three) only stands in where swm-vmm cannot run.
-PLAN=$((90 + (1 - VMM_OK) * 3))
+PLAN=$((89 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 2
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -280,7 +280,7 @@ fi
 if [ "$VMM_OK" -eq 1 ]; then
 	echo "  note: wire asserts run over swm-vmm on this box; qemu leg not applicable"
 elif [ ! -x "$WIRETEST" ]; then
-	skip_note "vm_wire_test not built (make check-kernel builds it)" 4
+	skip_note "vm_wire_test not built (make check-kernel builds it)" 3
 elif [ -z "$QEMU" ]; then
 	skip_note "wire over qemu: no qemu" 3
 else
@@ -335,7 +335,7 @@ fi
 # ── our own loader (KVM) ────────────────────────────────────────────
 
 if [ "$VMM_OK" -ne 1 ]; then
-	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 75
+	skip_note "swm-vmm (needs /dev/kvm and make vmm)" 80
 else
 	# No wire: the agent says hello and powers off, and the power-off
 	# is the guest writing SLP_EN to the sleep port our FADT names,
@@ -1169,7 +1169,7 @@ else
 		# hands the VMM descriptors and the digests it must find.
 		# The launcher's record must be sha256sum's.
 		if [ ! -x "$WIRETEST" ]; then
-			skip_note "vm_wire_test not built (make check-kernel builds it)" 3
+			skip_note "vm_wire_test not built (make check-kernel builds it)" 4
 		else
 			timeout 120 "$WIRETEST" -s -K "$HOSTK" -I "$WORK/guest.cpio" \
 			    > "$WORK/wire-host.out" 2> "$WORK/wire-host.err"
