@@ -37,6 +37,7 @@
 #include "bin/swm-wl/wl_f2.h"
 #include "bin/swm-wl/wl_f3.h"
 #include "bin/swm-wl/wl_f4.h"
+#include "bin/swm-wl/wl_f5.h"
 #include "bin/swm-wl/wl_f6.h"
 #include "bin/swm-wl/wl_f7.h"
 #include "bin/swm-wl/wl_f9.h"
@@ -58,9 +59,6 @@
 #include <sys/statvfs.h>
 #include <sys/sysmacros.h>
 #include <sys/utsname.h>
-
-#include <arpa/inet.h>
-#include <netinet/in.h>
 
 #include <dirent.h>
 #include <err.h>
@@ -2642,41 +2640,27 @@ f3_clear(void)
  * the sessions sit, as the monitor holds them (NET_STATUS).  The net VM's
  * lease is the net VM's and not here.  Then the net VM's Wi-Fi: its link, and
  * a row a network, each the last scan saw and each of the world's list (WIFI,
- * LIST: names, never a passphrase).  Up and Down pick one; Enter on one not
- * in the list takes its passphrase, typed masked, Enter keeps it (WIFI, ADD),
- * Esc drops it; a hidden one (a row a security) takes its name first,
- * typed in clear, and is saved KEYS_WIFI_HIDDEN, so the net VM asks for
- * it by name; Delete forgets one of the list (FORGET).  A real
- * keyboard's alone, as F12's.  The passphrase lives here only while it
- * is typed, and is wiped at the save and at Esc.  Sampled on open and
- * once a second while open.
+ * LIST: names, never a passphrase).  Up and Down select one; Enter on one
+ * opens a box that takes its passphrase, typed masked, Enter keeps it
+ * (WIFI, ADD), Esc drops it; a hidden one (a row a security) takes its
+ * name first, typed in clear, and is saved KEYS_WIFI_HIDDEN, so the net
+ * VM asks for it by name; d asks, then deletes one of the list (FORGET).
+ * A real keyboard's alone, as F12's.  The passphrase lives here only
+ * while it is typed, and is wiped at the save and at Esc.  The words are
+ * wl_f5.c's, the keys line and the boxes wl_fscreen.c's.  Sampled on open
+ * and once a second while open.
  */
 static struct helper_net_status	 f5;
 static bool			 f5_ok;
 #define F5_WIFI_ROWS	(BUS_WIFI_SCAN_MAX + KEYS_WIFI_SLOTS + 1) /* Other */
 /*
- * The lines: the Internet, its address, route and name servers, the
- * Wi-Fi (F5_WIFI), the uplink's mode (F5_UPLINK), multihome's standby
- * (F5_STANDBY), the sessions; a line apart, the networks, each a row,
- * and what is typed alone a line under them (f5_typed_line).
+ * The lines: the head's (f5_heads), a line apart the networks' header
+ * and each network a row, a line apart the last act's result, a line
+ * apart the network top (f5_top_line) in the rows the body has left
+ * (panel_net_at): no network row is ever pushed off by it.
  */
-#define F5_WIFI		5	/* the Wi-Fi's link */
-#define F5_UPLINK	6	/* the uplink's mode, U's */
-#define F5_STANDBY	7	/* multihome's other lease */
-#define F5_WIFI_FIRST	11	/* the first network's line */
-/*
- * The network top (f5_top_line) sits a line under what is typed, the
- * Wi-Fi's last line, in the rows the body has left (panel_net_at): no
- * Wi-Fi row and no passphrase is ever pushed off by it.
- */
-#define F5_LINES	(F5_WIFI_FIRST + F5_WIFI_ROWS + 4 + HELPER_NET_NICS + \
-			    HELPER_NET_PORTS + 1)
-struct f5_net {
-	struct bus_wifi_net	net;
-	bool			known;
-	bool			seen;
-	bool			other;	/* the last row: one named by hand */
-};
+#define F5_LINES	(F5_HEADS + 2 + 1 + F5_WIFI_ROWS + 2 + 1 + \
+			    HELPER_NET_NICS + HELPER_NET_PORTS + 1)
 /*
  * The network top's rows: each NIC the trunk has, its role
  * (panel_nic_role), then each port a session has, by tag, f5_nrow of
@@ -2703,13 +2687,20 @@ static int			 f5_nrow, f5_top;
 static struct f5_net		 f5_net[F5_WIFI_ROWS];
 static size_t			 f5_nnet;
 static size_t			 f5_sel;
-static int			 f5_typing;	/* 0, F5_NAME or F5_PASS */
-#define F5_NAME		1		/* a hidden network's name */
-#define F5_PASS		2
+/* The popup up, panel_pop's while it is F5's: what it asks. */
+static int			 f5_typing;	/* 0 or an F5_ASK_* */
+#define F5_ASK_NAME	1		/* a hidden network's name */
+#define F5_ASK_PASS	2		/* its passphrase */
+#define F5_ASK_DELETE	3		/* d: y deletes f5_for */
+#define F5_ASK_RADIO	4		/* w: y turns the radio off */
+#define F5_ASK_MODE	5		/* u: y saves f5_uplink_asked */
+static struct f5_pop		 f5_pop;
 static char			 f5_pass[KEYS_WIFI_PASS_MAX + 1];
 static struct bus_wifi_net	 f5_for;	/* the network typed for */
 static bool			 f5_hidden;	/* f5_for a hidden row's */
-static char			 f5_msg[96];
+/* The last act's result, and the network it was for. */
+static char			 f5_msg[160];
+static char			 f5_name[BUS_WIFI_SSID_MAX + 1];
 
 static int
 f5_net_cmp(const void *a, const void *b)
@@ -2911,13 +2902,63 @@ panel_net_sampled(void)
 	}
 }
 
-static int	f5_typed_line(void);
+/* What F5 shows now, for wl_f5.c's words. */
+static void
+f5_view(struct f5_view *v)
+{
+	struct keys_settings	s;
 
-/* The top's header line: one under the line of what is typed. */
+	settings_now(&s);
+	v->r = trunk_relay();
+	v->s = &f5;
+	v->ok = f5_ok;
+	v->wifi_off = trunk_wifi_asked_off();
+	v->mode = (int)s.uplink - 1;
+	v->run = privsep_run();
+}
+
+/* The head's lines, their kinds into kind: how many. */
+static int
+f5_nhead(enum f5_head *kind)
+{
+	struct f5_view	v;
+
+	f5_view(&v);
+	return (f5_heads(&v, kind));
+}
+
+/*
+ * F5's lines now (f5_layout): the networks' list with an answer and a
+ * Wi-Fi card or a network saved; the result with one.
+ */
+static void
+f5_lay(struct f5_layout *l)
+{
+	enum f5_head	kind[F5_HEADS];
+	uint64_t	st = trunk_relay()->wifi_link.state;
+
+	f5_layout(l, f5_nhead(kind), f5_ok && (st != 0 || f5_nnet > 0),
+	    f5_nnet, f5_msg[0] != '\0');
+}
+
+/* The networks' header's line; 0 with none. */
+static int
+f5_list_line(void)
+{
+	struct f5_layout	l;
+
+	f5_lay(&l);
+	return (l.list);
+}
+
+/* The top's header line. */
 static int
 f5_top_first(void)
 {
-	return (f5_typed_line() + 2);
+	struct f5_layout	l;
+
+	f5_lay(&l);
+	return (l.top);
 }
 
 /* Whether the top's rows are more than the body holds: it scrolls. */
@@ -2989,20 +3030,6 @@ f5_sample(void)
 	f5_wifi_sample();
 }
 
-/* An SSID as F5 shows it: its printable ASCII, "?" for any other byte. */
-static void
-f5_ssid(char *s, size_t len, const struct bus_wifi_net *n)
-{
-	size_t	i;
-
-	for (i = 0; i < n->ssid_len && i + 1 < len; i++)
-		s[i] = n->ssid[i] >= 0x20 && n->ssid[i] <= 0x7e ?
-		    (char)n->ssid[i] : '?';
-	s[i] = '\0';
-	if (n->ssid_len == 0)
-		(void)strlcpy(s, "(hidden)", len);
-}
-
 /*
  * Whether f5_for is WPA3 alone: saved SAE, its password the net VM's and
  * longer than WPA2's 63; else WPA2, its PMK alone leaving the monitor.
@@ -3014,157 +3041,15 @@ f5_sae(void)
 	    BUS_WIFI_SEC_SAE);
 }
 
-/* The typed passphrase dropped, its bytes wiped. */
+/* The popup's question dropped, a typed passphrase's bytes wiped. */
 static void
 f5_type_end(void)
 {
 	explicit_bzero(f5_pass, sizeof(f5_pass));
+	explicit_bzero(f5_pop.field, sizeof(f5_pop.field));
 	f5_typing = 0;
-}
-
-/* Why a saved network is not seen: the row's and Enter's one word. */
-static const char *
-f5_unseen(void)
-{
-	uint64_t	st = trunk_relay()->wifi_link.state;
-
-	return (st == BUS_WIFI_LINK_DOWN ? "Wi-Fi off" : st == 0 ?
-	    "not scanned yet" : "not in range");
-}
-
-/* A scan's signal in words: what a person reads off a bar. */
-static const char *
-f5_signal(int dbm)
-{
-	return (dbm >= -60 ? "strong" : dbm >= -70 ? "good" : dbm >= -80 ?
-	    "weak" : "poor");
-}
-
-/* The line under the list: what is typed, or the last save's answer. */
-static int
-f5_typed_line(void)
-{
-	return (F5_WIFI_FIRST + (f5_nnet > 0 ? (int)f5_nnet : 0) + 1);
-}
-
-/*
- * The Wi-Fi's line: its link, and why when it is off; then the list's
- * head, each network a row, and what is typed alone under them.
- */
-static void
-f5_wifi_line(char *raw, size_t len, int idx)
-{
-	static const char *const	 sec[] = { "other", "open", "WPA2",
-					    "WPA3", "WPA2/3" };
-	const struct net_relay		*r = trunk_relay();
-	const struct f5_net		*n;
-	char				 s[BUS_WIFI_SSID_MAX + 1];
-	char				 mask[KEYS_WIFI_PASS_MAX + 1];
-	size_t				 i = (size_t)(idx - F5_WIFI_FIRST);
-	int				 k;
-
-	if (idx == F5_WIFI) {
-		f5_ssid(s, sizeof(s), &r->wifi_link.net);
-		/* What F5 asked, till the net VM says it did. */
-		if (r->wifi_link.state != 0 && trunk_wifi_asked_off() !=
-		    (r->wifi_link.state == BUS_WIFI_LINK_DOWN)) {
-			(void)snprintf(raw, len, "  Wi-Fi      turning %s",
-			    trunk_wifi_asked_off() ? "off" : "on");
-			return;
-		}
-		switch (r->wifi_link.state) {
-		case 0:
-			gpu_net_f5_wifi(&f5, raw, len);
-			break;
-		case BUS_WIFI_LINK_OFF:
-			(void)snprintf(raw, len, "  Wi-Fi      on, not joined");
-			break;
-		case BUS_WIFI_LINK_JOINING:
-			(void)snprintf(raw, len, "  Wi-Fi      joining %s", s);
-			break;
-		case BUS_WIFI_LINK_DOWN:
-			(void)snprintf(raw, len, "  Wi-Fi      off: W turns "
-			    "it on");
-			break;
-		case BUS_WIFI_LINK_UP:
-			(void)snprintf(raw, len, "  Wi-Fi      up: %s%s", s,
-			    r->uplink.state == BUS_NET_UPLINK_LEASE &&
-			    r->uplink.kind == BUS_NET_UPLINK_WIRED ? ", standing "
-			    "by while wired is up" : "");
-			break;
-		default:
-			(void)snprintf(raw, len, "  Wi-Fi      could not join "
-			    "%s: check its passphrase", s);
-			break;
-		}
-		return;
-	}
-	if (idx == F5_WIFI_FIRST - 1) {
-		/* The scan's own count: the Other row and the saved are not. */
-		if (r->wifi_link.state != 0 &&
-		    r->wifi_link.state != BUS_WIFI_LINK_DOWN &&
-		    r->wifi_scan.n == 0)
-			(void)snprintf(raw, len, "  Networks   none in range");
-		else if (f5_nnet > 0)
-			(void)snprintf(raw, len, "  Networks");
-		else if (r->wifi_link.state == BUS_WIFI_LINK_DOWN)
-			(void)snprintf(raw, len, "  Networks   none: Wi-Fi is "
-			    "off");
-		return;
-	}
-	/* What is typed, or the last save's answer: alone, a line apart. */
-	if (idx == f5_typed_line()) {
-		if (f5_typing == F5_NAME) {
-			f5_ssid(s, sizeof(s), &f5_for);
-			(void)snprintf(raw, len, "  Name of the hidden network: "
-			    "%s_", f5_for.ssid_len > 0 ? s : "");
-		} else if (f5_typing) {
-			memset(mask, '*', strlen(f5_pass));
-			mask[strlen(f5_pass)] = '\0';
-			f5_ssid(s, sizeof(s), &f5_for);
-			(void)snprintf(raw, len, "  Passphrase for %s: %s_", s,
-			    mask);
-			explicit_bzero(mask, sizeof(mask));
-		} else if (f5_msg[0] != '\0')
-			(void)snprintf(raw, len, "  %s", f5_msg);
-		return;
-	}
-	if (idx < F5_WIFI_FIRST || i >= f5_nnet)
-		return;
-	n = &f5_net[i];
-	if (n->other) {
-		(void)snprintf(raw, len, "%s Other network: type its name "
-		    "(WPA2)", i == f5_sel ? ">" : " ");
-		return;
-	}
-	f5_ssid(s, sizeof(s), &n->net);
-	k = n->net.sec & BUS_WIFI_SEC_SAE ?
-	    (n->net.sec & BUS_WIFI_SEC_PSK ? 4 : 3) :
-	    n->net.sec & BUS_WIFI_SEC_PSK ? 2 :
-	    n->net.sec & BUS_WIFI_SEC_OPEN ? 1 : 0;
-	if (n->seen)
-		(void)snprintf(raw, len, "%s %-32s  %-6s %-7s %s",
-		    i == f5_sel ? ">" : " ", s,
-		    n->known ? "saved" : "",
-		    sec[k], f5_signal(n->net.signal));
-	else
-		(void)snprintf(raw, len, "%s %-32s  %-6s %-7s %s",
-		    i == f5_sel ? ">" : " ", s, "saved", "",
-		    f5_unseen());
-}
-
-/*
- * Printable keys (ASCII keysyms) and Backspace edit buf, n bytes of at
- * most max, the rest zeros: its new n.
- */
-static size_t
-f5_edit(uint8_t *buf, size_t n, size_t max, xkb_keysym_t sym)
-{
-	if (sym == XKB_KEY_BackSpace && n > 0)
-		buf[--n] = 0;
-	else if (sym >= 0x20 && sym <= 0x7e && n < max)
-		buf[n++] = (uint8_t)sym;
-	return (n);
+	if (panel_pop == &f5_pop.p)
+		panel_pop = NULL;
 }
 
 /* F5's uplink asked: its save answered. */
@@ -3174,7 +3059,8 @@ static void
 f5_uplink_told(int rc, const char *err)
 {
 	if (rc != 0)
-		(void)snprintf(f5_msg, sizeof(f5_msg), "Not saved: %.80s", err);
+		(void)snprintf(f5_msg, sizeof(f5_msg), "uplink not saved: "
+		    "%.80s", err);
 	else
 		warnx("panel 5: uplink %s",
 		    bus_net_mode_name(f5_uplink_asked - 1));
@@ -3182,7 +3068,24 @@ f5_uplink_told(int rc, const char *err)
 		panel_draw();
 }
 
-/* WIFI ADD's or FORGET's answer (arg 1 an ADD): said, the list asked again. */
+/* Uplink mode, a KEYS_SET_UPLINK_*, saved in the world's settings, sent. */
+static void
+f5_uplink_set(uint8_t mode)
+{
+	struct keys_settings	s;
+
+	settings_now(&s);
+	s.uplink = mode;
+	f5_uplink_asked = mode;
+	if (settings_set(&s, f5_uplink_told) != 0)
+		(void)snprintf(f5_msg, sizeof(f5_msg), "uplink not saved: "
+		    "busy");
+}
+
+/*
+ * WIFI ADD's or FORGET's answer (arg 1 an ADD): said with its network's
+ * name, f5_name, the list asked again.
+ */
 static void
 f5_wifi_told(int rc, const char *err, void *arg)
 {
@@ -3191,70 +3094,228 @@ f5_wifi_told(int rc, const char *err, void *arg)
 	if (add)
 		explicit_bzero(arg, sizeof(struct helper_wifi));
 	if (rc == 0) {
-		(void)snprintf(f5_msg, sizeof(f5_msg), add ? "Saved" :
-		    "Forgotten");
+		(void)snprintf(f5_msg, sizeof(f5_msg), "%s: %s", add ?
+		    "saved" : "deleted", f5_name);
 		trunk_wifi_again();
 	} else if (add)
-		(void)snprintf(f5_msg, sizeof(f5_msg), "Not saved: %.80s",
-		    err);
+		(void)snprintf(f5_msg, sizeof(f5_msg), "not saved: %s, %.80s",
+		    f5_name, err);
 	else
-		(void)snprintf(f5_msg, sizeof(f5_msg), "Not forgotten");
+		(void)snprintf(f5_msg, sizeof(f5_msg), "not deleted: %s",
+		    f5_name);
 	warnx("panel 5: a network %s", add ? (rc == 0 ? "saved" :
-	    "not saved") : (rc == 0 ? "forgotten" : "not forgotten"));
+	    "not saved") : (rc == 0 ? "deleted" : "not deleted"));
 	f5_sample();
 	if (panel_open == 5)
 		panel_draw();
 }
 
+/* The saved networks: d's popup counts them. */
+static size_t
+f5_saved(void)
+{
+	size_t	i, n = 0;
+
+	for (i = 0; i < f5_nnet; i++)
+		n += f5_net[i].known;
+	return (n);
+}
+
+static void	f5_answer(enum panel_answer, const char *, size_t,
+		    enum key_trust, void *);
+
+/* Whether f5_for is saved: its passphrase typed replaces the saved one. */
+static bool
+f5_known(void)
+{
+	size_t	i;
+
+	for (i = 0; i < f5_nnet; i++)
+		if (f5_net[i].known && f5_for.ssid_len > 0 &&
+		    bus_wifi_ssid_cmp(f5_net[i].net.ssid, f5_net[i].net.ssid_len,
+		    f5_for.ssid, f5_for.ssid_len) == 0)
+			return (true);
+	return (false);
+}
+
+/* The popup for what f5_typing asks, its words now; panel_pop's. */
+static void
+f5_ask(void)
+{
+	struct f5_view	v;
+	char		s[BUS_WIFI_SSID_MAX + 1];
+
+	f5_view(&v);
+	f5_ssid(s, sizeof(s), &f5_for);
+	switch (f5_typing) {
+	case F5_ASK_NAME:
+		f5_name_box(&f5_pop, f5_for.ssid_len > 0 ? s : "");
+		break;
+	case F5_ASK_PASS:
+		f5_pass_box(&f5_pop, s, f5_sae(), f5_known(), strlen(f5_pass),
+		    f5_sae() ? KEYS_WIFI_PASS_MAX : KEYS_WIFI_PSK_MAX);
+		break;
+	case F5_ASK_DELETE:
+		f5_delete_box(&f5_pop, s, f5_saved());
+		break;
+	case F5_ASK_RADIO:
+		f5_stop_box(&f5_pop, &v, F5_RADIO_OFF);
+		break;
+	default:
+		f5_stop_box(&f5_pop, &v, f5_uplink_asked - 1);
+		break;
+	}
+	f5_pop.p.answer = f5_answer;
+	panel_pop = &f5_pop.p;
+}
+
 /*
- * A key on F5's networks: a real keyboard's alone.  Typing, printable
- * keys and Backspace edit the hidden network's name, Enter ending it, or
- * the passphrase, Enter saving it with the
- * network it was typed for (WIFI, ADD), never the row a later scan put
- * there, and wiping it; else Up and Down pick, Enter on a network starts
- * the passphrase -- on a hidden one its name first; on a saved one, typed
- * again, the monitor sends it past its cap (mon_wifi_given) -- Delete
- * forgets a saved one, W turns the radio off or on.  Esc while typing
- * is panel_key's.
+ * The passphrase typed, with the network it was typed for (WIFI, ADD),
+ * never the row a later scan put there; wiped once sent.
+ */
+static void
+f5_join(void)
+{
+	static struct helper_wifi	 b;
+
+	memset(&b, 0, sizeof(b));
+	b.mode = HELPER_WIFI_ADD;
+	memcpy(b.net.ssid, f5_for.ssid, KEYS_WIFI_SSID_MAX);
+	b.net.ssid_len = f5_for.ssid_len;
+	b.net.flags = (f5_sae() ? KEYS_WIFI_SAE : 0) |
+	    (f5_hidden ? KEYS_WIFI_HIDDEN : 0);
+	(void)strlcpy(b.net.pass, f5_pass, sizeof(b.net.pass));
+	f5_ssid(f5_name, sizeof(f5_name), &f5_for);
+	f5_type_end();
+	privsep_async_wifi(&b, f5_wifi_told, &b);
+	explicit_bzero(&b, sizeof(b));	/* sent: the passphrase */
+}
+
+/* d's y: f5_for deleted from the world's list (WIFI, FORGET). */
+static void
+f5_delete(void)
+{
+	static struct helper_wifi	 b;
+
+	memset(&b, 0, sizeof(b));
+	b.mode = HELPER_WIFI_FORGET;
+	memcpy(b.net.ssid, f5_for.ssid, KEYS_WIFI_SSID_MAX);
+	b.net.ssid_len = f5_for.ssid_len;
+	f5_ssid(f5_name, sizeof(f5_name), &f5_for);
+	privsep_async_wifi(&b, f5_wifi_told, NULL);
+	explicit_bzero(&b, sizeof(b));
+}
+
+/*
+ * F5's popup answered, a real keyboard's alone on a drawn F5 a real
+ * keyboard opened.  Typing, a printable ASCII key and Backspace edit the
+ * hidden network's name, Enter ending it, or the passphrase, Enter
+ * sending it; y does what d, w or u asked; Esc, or any other key on a y
+ * popup, drops it.
+ */
+static void
+f5_answer(enum panel_answer a, const char *utf8, size_t len,
+    enum key_trust trust, void *arg)
+{
+	size_t	n;
+	int	what = f5_typing;
+	uint8_t	c;
+
+	(void)arg;
+	if (!panel_may_act(trust, KEY_REAL, panel_real, panel_drawn)) {
+		warnx("panel 5: a client's keyboard cannot answer F5");
+		return;
+	}
+	switch (a) {
+	case PANEL_TYPED:
+	case PANEL_ERASE:
+		c = len == 1 && (uint8_t)utf8[0] >= 0x20 &&
+		    (uint8_t)utf8[0] <= 0x7e ? (uint8_t)utf8[0] : 0;
+		if (what == F5_ASK_NAME) {
+			if (a == PANEL_ERASE && f5_for.ssid_len > 0)
+				f5_for.ssid[--f5_for.ssid_len] = 0;
+			else if (c != 0 && f5_for.ssid_len < KEYS_WIFI_SSID_MAX)
+				f5_for.ssid[f5_for.ssid_len++] = c;
+		} else if (what == F5_ASK_PASS) {
+			n = strlen(f5_pass);
+			if (a == PANEL_ERASE && n > 0)
+				f5_pass[n - 1] = '\0';
+			else if (c != 0 && n < (f5_sae() ? KEYS_WIFI_PASS_MAX :
+			    KEYS_WIFI_PSK_MAX))
+				f5_pass[n] = (char)c;
+		}
+		f5_ask();
+		break;
+	case PANEL_YES:
+		if (what == F5_ASK_NAME) {
+			if (f5_for.ssid_len > 0)
+				f5_typing = F5_ASK_PASS;
+			f5_ask();
+			break;
+		}
+		/* Short of WPA2's and WPA3's least: Enter waits. */
+		if (what == F5_ASK_PASS && strlen(f5_pass) < F5_PASS_MIN) {
+			f5_ask();
+			break;
+		}
+		if (what == F5_ASK_PASS)
+			f5_join();	/* then the passphrase wiped */
+		else
+			f5_type_end();
+		if (what == F5_ASK_DELETE)
+			f5_delete();
+		else if (what == F5_ASK_RADIO)
+			warnx("panel 5: Wi-Fi turning %s", trunk_wifi_toggle() ?
+			    "off" : "on");
+		else if (what == F5_ASK_MODE)
+			f5_uplink_set(f5_uplink_asked);
+		f5_sample();
+		break;
+	default:
+		warnx("panel 5: %s", what == F5_ASK_NAME || what ==
+		    F5_ASK_PASS ? "the network typed dropped" : "kept");
+		f5_type_end();
+		break;
+	}
+	panel_draw();
+}
+
+/*
+ * Whether a WIFI ADD or FORGET waits for its answer: a new one waits
+ * too, so each answer names its own network (f5_name).
+ */
+static bool
+f5_busy(void)
+{
+	if (!privsep_async_pending(f5_wifi_told))
+		return (false);
+	(void)snprintf(f5_msg, sizeof(f5_msg), "busy: last change not "
+	    "answered");
+	return (true);
+}
+
+/*
+ * A key on F5's networks: a real keyboard's alone.  Up and Down select,
+ * PgUp and PgDn scroll the top; Enter on a network asks its passphrase,
+ * on a hidden one its name first -- on a saved one, typed again, the
+ * monitor sends it past its cap (mon_wifi_given); d asks, then deletes a
+ * saved one; w turns the radio off or on, u saves the next uplink mode,
+ * each asking first when it stops the link the Internet is on.
  */
 static void
 f5_key(xkb_keysym_t sym, enum key_trust key)
 {
-	static struct helper_wifi	 b;
-	struct keys_settings		 s;
-	const struct f5_net		*n = &f5_net[f5_sel];
+	const struct f5_net	*n = &f5_net[f5_sel];
+	struct f5_view		 v;
+	struct keys_settings	 s;
+	char			 name[BUS_WIFI_SSID_MAX + 1];
+	uint8_t			 mode;
 
 	if (!panel_may_act(key, KEY_REAL, panel_real, panel_drawn)) {
 		warnx("panel 5: a client's keyboard cannot use F5");
 		return;
 	}
-	if (f5_typing) {
-		if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) &&
-		    f5_typing == F5_NAME) {
-			if (f5_for.ssid_len > 0)
-				f5_typing = F5_PASS;
-		} else if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
-			memset(&b, 0, sizeof(b));
-			b.mode = HELPER_WIFI_ADD;
-			memcpy(b.net.ssid, f5_for.ssid, KEYS_WIFI_SSID_MAX);
-			b.net.ssid_len = f5_for.ssid_len;
-			b.net.flags = (f5_sae() ? KEYS_WIFI_SAE : 0) |
-			    (f5_hidden ? KEYS_WIFI_HIDDEN : 0);
-			(void)strlcpy(b.net.pass, f5_pass, sizeof(b.net.pass));
-			f5_type_end();
-			privsep_async_wifi(&b, f5_wifi_told, &b);
-			explicit_bzero(&b, sizeof(b));	/* sent: the passphrase */
-		} else if (f5_typing == F5_NAME)
-			f5_for.ssid_len = (uint8_t)f5_edit(f5_for.ssid,
-			    f5_for.ssid_len, KEYS_WIFI_SSID_MAX, sym);
-		else
-			(void)f5_edit((uint8_t *)f5_pass, strlen(f5_pass),
-			    f5_sae() ? KEYS_WIFI_PASS_MAX : KEYS_WIFI_PSK_MAX, sym);
-		f5_sample();
-		panel_draw();
-		return;
-	}
-	f5_msg[0] = '\0';
+	f5_view(&v);
 	switch (sym) {
 	case XKB_KEY_Up:
 		if (f5_sel > 0)
@@ -3272,28 +3333,47 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 	case XKB_KEY_KP_Enter:
 		if (f5_sel >= f5_nnet)
 			break;
+		f5_msg[0] = '\0';
+		if (f5_busy())
+			break;
+		f5_ssid(name, sizeof(name), &n->net);
 		if (n->other) {
 			memset(&f5_for, 0, sizeof(f5_for));
 			f5_for.sec = BUS_WIFI_SEC_PSK;
 			f5_hidden = true;
-			f5_typing = F5_NAME;
+			f5_typing = F5_ASK_NAME;
 		} else if (!n->seen)
-			(void)snprintf(f5_msg, sizeof(f5_msg), "Saved, %s: "
-			    "Delete forgets it", f5_unseen());
+			(void)snprintf(f5_msg, sizeof(f5_msg), "%s: %s", name,
+			    f5_unseen(&v));
 		else if (!(n->net.sec & (BUS_WIFI_SEC_PSK | BUS_WIFI_SEC_SAE)))
-			(void)snprintf(f5_msg, sizeof(f5_msg), "Only a WPA2 or "
-			    "WPA3 network can be saved");
+			(void)snprintf(f5_msg, sizeof(f5_msg), "%s: not WPA2 "
+			    "or WPA3", name);
 		else {
 			f5_for = n->net;
 			f5_hidden = n->net.ssid_len == 0;
-			f5_typing = f5_hidden ? F5_NAME : F5_PASS;
+			f5_typing = f5_hidden ? F5_ASK_NAME : F5_ASK_PASS;
 		}
+		if (f5_typing)
+			f5_ask();
+		break;
+	case XKB_KEY_d:
+		if (f5_sel >= f5_nnet || !n->known)
+			return;
+		f5_msg[0] = '\0';
+		if (f5_busy())
+			break;
+		f5_for = n->net;
+		f5_typing = F5_ASK_DELETE;
+		f5_ask();
 		break;
 	case XKB_KEY_w:
 	case XKB_KEY_W:
-		if (trunk_relay()->wifi_link.state == 0) {
-			(void)snprintf(f5_msg, sizeof(f5_msg), "No Wi-Fi card "
-			    "in net VM");
+		if (v.r->wifi_link.state == 0)
+			return;
+		f5_msg[0] = '\0';
+		if (f5_stops(&v, F5_RADIO_OFF)) {
+			f5_typing = F5_ASK_RADIO;
+			f5_ask();
 			break;
 		}
 		warnx("panel 5: Wi-Fi turning %s", trunk_wifi_toggle() ?
@@ -3301,30 +3381,19 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 		break;
 	case XKB_KEY_u:
 	case XKB_KEY_U:
-		if (trunk_relay()->wifi_link.state == 0) {
-			(void)snprintf(f5_msg, sizeof(f5_msg), "No Wi-Fi card "
-			    "in net VM: wired only");
-			break;
-		}
+		if (v.r->wifi_link.state == 0)
+			return;
+		f5_msg[0] = '\0';
 		/* The next mode, saved in the world's settings and sent. */
 		settings_now(&s);
-		s.uplink = (uint8_t)(s.uplink % KEYS_SET_UPLINK_MAX + 1);
-		f5_uplink_asked = s.uplink;
-		if (settings_set(&s, f5_uplink_told) != 0)
-			(void)snprintf(f5_msg, sizeof(f5_msg), "Not saved: "
-			    "busy");
-		break;
-	case XKB_KEY_Delete:
-	case XKB_KEY_KP_Delete:
-	case XKB_KEY_BackSpace:		/* a Mac keyboard's delete */
-		if (f5_sel >= f5_nnet || !n->known)
+		mode = (uint8_t)(s.uplink % KEYS_SET_UPLINK_MAX + 1);
+		if (f5_stops(&v, mode - 1)) {
+			f5_uplink_asked = mode;
+			f5_typing = F5_ASK_MODE;
+			f5_ask();
 			break;
-		memset(&b, 0, sizeof(b));
-		b.mode = HELPER_WIFI_FORGET;
-		memcpy(b.net.ssid, n->net.ssid, KEYS_WIFI_SSID_MAX);
-		b.net.ssid_len = n->net.ssid_len;
-		privsep_async_wifi(&b, f5_wifi_told, NULL);
-		explicit_bzero(&b, sizeof(b));
+		}
+		f5_uplink_set(mode);
 		break;
 	default:
 		return;
@@ -3333,264 +3402,61 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 	panel_draw();
 }
 
-/* An IPv4 address, network byte order, into a (INET_ADDRSTRLEN). */
-static const char *
-f5_ip(char *a, size_t len, uint32_t ip)
+/* F5's state now, its keys' (wl_f5.h). */
+static int
+f5_state(void)
 {
-	struct in_addr	in;
+	const struct f5_net	*n = &f5_net[f5_sel];
+	bool			 join;
 
-	in.s_addr = ip;
-	if (inet_ntop(AF_INET, &in, a, (socklen_t)len) == NULL)
-		(void)snprintf(a, len, "?");
-	return (a);
+	/* Enter joins Other, or one seen that is WPA2 or WPA3. */
+	join = f5_sel < f5_nnet && (n->other || (n->seen &&
+	    (n->net.sec & (BUS_WIFI_SEC_PSK | BUS_WIFI_SEC_SAE))));
+	return (f5_keys_state(f5_list_line() > 0 && f5_nnet > 0, join,
+	    f5_sel < f5_nnet && f5_net[f5_sel].known,
+	    trunk_relay()->wifi_link.state != 0, trunk_wifi_asked_off(),
+	    f5_ok && f5_cut()));
 }
 
-/* F5's Internet line: up and how, or why not. */
-static void
-f5_internet(char *raw, size_t len)
+/* The selected network's line, drawn inverse; -1 none. */
+static int
+f5_sel_line(void)
 {
-	const struct net_relay	*r = trunk_relay();
-	char			 a[INET_ADDRSTRLEN];
-	char			 s[BUS_WIFI_SSID_MAX + 1];
+	int	l = f5_list_line();
 
-	if (r->uplink.state == BUS_NET_UPLINK_LEASE) {
-		f5_ssid(s, sizeof(s), &r->wifi_link.net);
-		(void)snprintf(raw, len, "  Internet   up: %s%s, %s",
-		    r->uplink.kind == BUS_NET_UPLINK_WIFI ? "Wi-Fi " : "wired",
-		    r->uplink.kind == BUS_NET_UPLINK_WIFI ? s : "",
-		    f5_ip(a, sizeof(a), r->uplink.addr));
-		return;
-	}
-	/* A dom0 with a network of its own: byol's, a test's init's. */
-	switch (f5.dom0) {
-	case HELPER_NET_DOM0_HOST:
-		(void)snprintf(raw, len, "  Internet   host's: %s",
-		    privsep_run());
-		return;
-	case HELPER_NET_DOM0_BOUND:
-		(void)snprintf(raw, len, "  Internet   up: dom0's own, %s",
-		    f5.dom0_if);
-		return;
-	case HELPER_NET_DOM0_WAIT:
-		(void)snprintf(raw, len, "  Internet   %s", f5.dom0_if[0] ==
-		    '\0' ? "off: no network card" : "asking for an address");
-		return;
-	default:
-		break;
-	}
-	if (f5.uplink == HELPER_NET_UPLINK_NONE) {
-		(void)snprintf(raw, len, "  Internet   off: no network in "
-		    "world");
-		return;
-	}
-	if (f5.uplink != HELPER_NET_UPLINK_HELD) {
-		gpu_net_f5_off(&f5, raw, len);
-		return;
-	}
-	switch (f5.trunk) {
-	case HELPER_NET_TRUNK_READY:
-		(void)snprintf(raw, len, "  Internet   no address yet: %s",
-		    r->wifi_link.state == BUS_WIFI_LINK_OFF ?
-		    "join a network below" : r->wifi_link.state ==
-		    BUS_WIFI_LINK_DOWN ? "none on wired, Wi-Fi off" :
-		    "asking for one");
-		break;
-	case HELPER_NET_TRUNK_START:
-		(void)snprintf(raw, len, "  Internet   starting");
-		break;
-	case HELPER_NET_TRUNK_WAIT:
-		(void)snprintf(raw, len, "  Internet   down: the net VM "
-		    "stopped %u times; it starts again soon", f5.fails);
-		break;
-	case HELPER_NET_TRUNK_IDLE:
-		(void)snprintf(raw, len, "  Internet   off: no session uses "
-		    "it");
-		break;
-	case HELPER_NET_TRUNK_NO_VMM:
-		(void)snprintf(raw, len, "  Internet   off for this boot: no "
-		    "swm-vmm the net VM may run: update by stick");
-		break;
-	case HELPER_NET_TRUNK_DNS:
-	case HELPER_NET_TRUNK_NTP:
-		(void)snprintf(raw, len, "  Internet   off for this boot: %s is "
-		    "not one address the net VM may use: fix the config",
-		    f5.trunk == HELPER_NET_TRUNK_DNS ? "net_dns" : "net_ntp");
-		break;
-	case HELPER_NET_TRUNK_OFF:
-		(void)snprintf(raw, len, "  Internet   off: the window manager "
-		    "is ending");
-		break;
-	default:
-		(void)snprintf(raw, len, "  Internet   stopping");
-		break;
-	}
+	return (l > 0 && f5_sel < f5_nnet ? l + 1 + (int)f5_sel : -1);
 }
 
 /*
- * F5's Uplink line: the mode, the world's settings', U's; with no Wi-Fi
- * link, the net VM's NIC and its kind by its class (gpu_kind), or none.
- */
-static void
-f5_uplink(char *raw, size_t len)
-{
-	static const char *const	why[] = {
-		"Wi-Fi when the cable is out",
-		"wired when Wi-Fi is not joined",
-		"Wi-Fi not used",
-		"wired not used",
-		"wired carries, Wi-Fi leased and ready to take over",
-	};
-	struct keys_settings		s;
-
-	if (trunk_relay()->wifi_link.state == 0) {
-		if (f5.uplink != HELPER_NET_UPLINK_HELD)
-			(void)snprintf(raw, len, "  Uplink     none");
-		else
-			(void)snprintf(raw, len, "  Uplink     %s %s",
-			    f5.up.name, gpu_kind(f5.up.cls));
-		return;
-	}
-	settings_now(&s);
-	(void)snprintf(raw, len, "  Uplink     %s: %s",
-	    bus_net_mode_name(s.uplink - 1), why[s.uplink - 1]);
-}
-
-/*
- * F5's Standby line: multihome's other lease, the link that carries the
- * moment this one's cable is out; none outside the mode both.
- */
-static void
-f5_standby(char *raw, size_t len)
-{
-	const struct bus_net_uplink	*u = &trunk_relay()->uplink;
-	struct keys_settings		 s;
-	char				 a[INET_ADDRSTRLEN];
-	char				 b[INET_ADDRSTRLEN];
-
-	settings_now(&s);
-	if (s.uplink - 1 != BUS_NET_MODE_BOTH)
-		(void)snprintf(raw, len, "  Standby    none");
-	else if (u->state != BUS_NET_UPLINK_LEASE || u->sb_kind == 0)
-		(void)snprintf(raw, len, "  Standby    none yet: the other "
-		    "link holds no lease");
-	else
-		(void)snprintf(raw, len, "  Standby    %s %s/%d, %s%s",
-		    u->sb_kind == BUS_NET_UPLINK_WIFI ? "Wi-Fi" : "wired",
-		    f5_ip(a, sizeof(a), u->sb_addr),
-		    __builtin_popcount(ntohl(u->sb_mask)), u->sb_router != 0 ?
-		    "default via " : "no router", u->sb_router != 0 ?
-		    f5_ip(b, sizeof(b), u->sb_router) : "");
-}
-
-/*
- * Line idx of F5 into raw: the Internet, its address, route and name
- * servers -- the net VM's lease, else the dom0's own -- the Wi-Fi, the
- * sessions; a line apart, the networks, and what is typed under them;
- * a line apart again, the network top, in the rows left.
+ * Line idx of F5 into raw: the head (f5_heads); a line apart, the
+ * networks' header and rows; a line apart, the last act's result; a
+ * line apart again, the network top, in the rows left.
  */
 static void
 f5_line(char *raw, size_t len, int idx)
 {
-	const struct bus_net_uplink	*u = &trunk_relay()->uplink;
-	const uint32_t			*dns;
-	char				 a[INET_ADDRSTRLEN], b[INET_ADDRSTRLEN];
-	char				 c[INET_ADDRSTRLEN];
-	uint32_t			 addr, mask, router, ndns;
-	uint64_t			 state;
-	bool				 lease;
+	struct f5_view		v;
+	struct f5_layout	l;
+	enum f5_head		kind[F5_HEADS];
+	int			nh;
 
-	if (idx == 0) {
-		state = trunk_relay()->wifi_link.state;
-		(void)snprintf(raw, len, "%s%s%s%s%s", f5_typing ?
-		    "Enter saves    Esc drops" : "Up Down pick    Enter join"
-		    "    Delete forgets    ", f5_typing || state == 0 ? "" :
-		    trunk_wifi_asked_off() ? "W Wi-Fi on    " :
-		    "W Wi-Fi off    ", f5_typing || state == 0 ? "" :
-		    "U uplink    ", f5_typing || !f5_cut() ? "" :
-		    "PgUp PgDn scroll    ", f5_typing ? "" : "Esc closes");
+	f5_view(&v);
+	nh = f5_heads(&v, kind);
+	if (idx >= 1 && idx <= nh) {
+		f5_head_line(raw, len, &v, kind[idx - 1]);
 		return;
 	}
-	if (!f5_ok) {
-		if (idx == 1)
-			(void)snprintf(raw, len, "  Internet   unknown: no "
-			    "monitor to ask");
+	if (!f5_ok)
 		return;
-	}
-	if (u->state == BUS_NET_UPLINK_LEASE) {
-		lease = true;
-		addr = u->addr;
-		mask = u->mask;
-		router = u->router;
-		ndns = u->ndns;
-		dns = u->dns;
-	} else {
-		lease = f5.dom0 == HELPER_NET_DOM0_BOUND;
-		addr = f5.addr;
-		mask = f5.mask;
-		router = f5.router;
-		ndns = f5.ndns;
-		dns = f5.dns;
-	}
-	/* The top, under the Wi-Fi's lines. */
-	if (idx >= f5_top_first()) {
+	f5_lay(&l);
+	if (idx >= l.top)
 		f5_top_line(raw, len, idx);
-		return;
-	}
-	switch (idx) {
-	case 1:
-		f5_internet(raw, len);
-		break;
-	case 2:
-		if (!lease)
-			(void)snprintf(raw, len, "  Address    none");
-		else
-			(void)snprintf(raw, len, "  Address    %s/%d",
-			    f5_ip(a, sizeof(a), addr),
-			    __builtin_popcount(ntohl(mask)));
-		break;
-	case 3:
-		if (!lease)
-			(void)snprintf(raw, len, "  Route      none");
-		else
-			(void)snprintf(raw, len, "  Route      %s%s",
-			    router != 0 ? "default via " : "none: the lease "
-			    "names no router", router != 0 ?
-			    f5_ip(a, sizeof(a), router) : "");
-		break;
-	case 4:
-		if (!lease)
-			(void)snprintf(raw, len, "  DNS        none");
-		/* The net VM's: the one its clients go to, not the list. */
-		else if (u->state == BUS_NET_UPLINK_LEASE)
-			(void)snprintf(raw, len, "  DNS        %s", u->serve != 0 ?
-			    f5_ip(a, sizeof(a), u->serve) : "none: lease DNS "
-			    "refused");
-		else if (ndns == 0)
-			(void)snprintf(raw, len, "  DNS        none: lease names "
-			    "none");
-		else
-			(void)snprintf(raw, len, "  DNS        %s%s%s%s%s",
-			    f5_ip(a, sizeof(a), dns[0]),
-			    ndns > 1 ? " " : "",
-			    ndns > 1 ? f5_ip(b, sizeof(b), dns[1]) : "",
-			    ndns > 2 ? " " : "",
-			    ndns > 2 ? f5_ip(c, sizeof(c), dns[2]) : "");
-		break;
-	case F5_UPLINK:
-		f5_uplink(raw, len);
-		break;
-	case F5_STANDBY:
-		f5_standby(raw, len);
-		break;
-	case F5_STANDBY + 1:
-		(void)snprintf(raw, len, "  Sessions   %u online, %u without "
-		    "a network", f5.on_switch + f5.on_tap, f5.without);
-		break;
-	default:
-		if (idx >= F5_WIFI)
-			f5_wifi_line(raw, len, idx);
-		break;
-	}
+	else if (l.list > 0 && idx == l.list)
+		f5_net_head(raw, len, &v, f5_nnet);
+	else if (l.list > 0 && idx > l.list && idx <= l.list + (int)f5_nnet)
+		f5_net_row(raw, len, &v, &f5_net[idx - l.list - 1]);
+	else if (l.result > 0 && idx == l.result)
+		f5_result(raw, len, f5_msg);
 }
 
 /*
@@ -5315,6 +5181,10 @@ panel_keys_now(int *state)
 		    (f4_count() > f4_shown() ? PANEL_S_SCROLLS : 0);
 		return (&f4_keys_list);
 	}
+	if (panel_open == 5) {
+		*state = f5_state();
+		return (&f5_keys);
+	}
 	if (panel_open != 2)
 		return (NULL);
 	if (f2_open[0] != '\0') {
@@ -5346,6 +5216,8 @@ panel_sel_line(void)
 		return (f1_sel_line(f1_now()));
 	if (panel_open == 4)
 		return (f4_open || !f4_picked ? -1 : 2 + f4_sel - f4_top);
+	if (panel_open == 5)
+		return (f5_sel_line());
 	if (panel_open != 2)
 		return (-1);
 	if (f2_open[0] != '\0')
@@ -7025,12 +6897,6 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 			f9d.addr[0] = '\0';
 			f9d.ask = false;
 			ans_pass_clear(&f9d.pw);
-			panel_draw();
-			return;
-		}
-		if (panel_open == 5 && f5_typing) {
-			warnx("panel 5: the network typed dropped");
-			f5_type_end();
 			panel_draw();
 			return;
 		}

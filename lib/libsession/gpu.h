@@ -610,10 +610,10 @@ uint32_t	dev_net_trunk(const struct dev_box *box, const char *fns,
 void	gpu_net_line(char *buf, size_t len, uint32_t why,
 	    const struct helper_net_card *c);
 /*
- * F5's Internet line when the uplink is off for its card's reason, and
- * F5's Wi-Fi line with no link: the card and why (gpu_net_line), then
- * F9; a card in the net VM's trunk that brings no link, "no driver";
- * none, "no Wi-Fi card"; the devices unread, "unknown".
+ * F5's Internet value when the uplink is off for its card's reason, and
+ * F5's Wi-Fi value with no link, its label F5's: the card's address and
+ * why, no ids; a card in the net VM's trunk that brings no link, "no
+ * driver"; none, "no card"; the devices unread, "unknown".
  */
 void	gpu_net_f5_off(const struct helper_net_status *s, char *buf,
 	    size_t len);

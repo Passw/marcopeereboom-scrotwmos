@@ -913,61 +913,66 @@ dev_net_card(const struct dev_box *box, size_t g, int with,
 	}
 }
 
-void
-gpu_net_line(char *buf, size_t len, uint32_t why,
+/* Why a card is where it is: GROUP's with what it shares the group with. */
+static void
+gpu_net_why(char *buf, size_t len, uint32_t why,
     const struct helper_net_card *c)
 {
 	const char	*w = gpu_net_words(why);
 
 	if (why == HELPER_NET_UPLINK_GROUP && c->with[0] != '\0')
-		(void)snprintf(buf, len, "%s %04x:%04x: %s with %s %s",
-		    c->name, c->vendor, c->device, w, c->with,
+		(void)snprintf(buf, len, "%s with %s %s", w, c->with,
 		    gpu_kind(c->with_cls));
 	else
-		(void)snprintf(buf, len, "%s %04x:%04x: %s", c->name,
-		    c->vendor, c->device, w != NULL ? w : "?");
+		(void)snprintf(buf, len, "%s", w != NULL ? w : "?");
 }
 
-/* An F5 line of a card: head, gpu_net_line, more, F9 to look. */
+void
+gpu_net_line(char *buf, size_t len, uint32_t why,
+    const struct helper_net_card *c)
+{
+	char	w[128];
+
+	gpu_net_why(w, sizeof(w), why, c);
+	(void)snprintf(buf, len, "%s %04x:%04x: %s", c->name, c->vendor,
+	    c->device, w);
+}
+
+/* An F5 value of a card: head, its address and why, then more; no ids. */
 static void
 gpu_net_f5(char *buf, size_t len, const char *head, uint32_t why,
     const struct helper_net_card *c, const char *more)
 {
-	char	line[128];
+	char	w[128];
 
-	gpu_net_line(line, sizeof(line), why, c);
-	(void)snprintf(buf, len, "%s%s%s    F9", head, line, more);
+	gpu_net_why(w, sizeof(w), why, c);
+	(void)snprintf(buf, len, "%s%s %s%s", head, c->name, w, more);
 }
 
 void
 gpu_net_f5_off(const struct helper_net_status *s, char *buf, size_t len)
 {
 	if (s->uplink == HELPER_NET_UPLINK_UNREAD)
-		(void)snprintf(buf, len, "  Internet   off: %s",
-		    gpu_net_words(s->uplink));
+		(void)snprintf(buf, len, "off: %s", gpu_net_words(s->uplink));
 	else if (s->up.name[0] == '\0' || gpu_net_words(s->uplink) == NULL)
-		(void)snprintf(buf, len, "  Internet   off: no network card");
+		(void)snprintf(buf, len, "off: no network card");
 	else
-		gpu_net_f5(buf, len, "  Internet   off: ", s->uplink, &s->up,
-		    "");
+		gpu_net_f5(buf, len, "off: ", s->uplink, &s->up, "");
 }
 
 void
 gpu_net_f5_wifi(const struct helper_net_status *s, char *buf, size_t len)
 {
 	if (s->wifi == 0)
-		(void)snprintf(buf, len, "  Wi-Fi      none: no Wi-Fi card");
+		(void)snprintf(buf, len, "no card");
 	else if (s->wifi == HELPER_NET_UPLINK_UNREAD)
-		(void)snprintf(buf, len, "  Wi-Fi      unknown: %s",
-		    gpu_net_words(s->wifi));
+		(void)snprintf(buf, len, "unknown: %s", gpu_net_words(s->wifi));
 	else if (s->wifi != HELPER_NET_UPLINK_HELD)
-		gpu_net_f5(buf, len, "  Wi-Fi      ", s->wifi, &s->wifi_card,
-		    "");
+		gpu_net_f5(buf, len, "", s->wifi, &s->wifi_card, "");
 	else if (s->trunk == HELPER_NET_TRUNK_READY)
-		gpu_net_f5(buf, len, "  Wi-Fi      ", s->wifi, &s->wifi_card,
-		    ", no driver");
+		gpu_net_f5(buf, len, "", s->wifi, &s->wifi_card, ", no driver");
 	else
-		(void)snprintf(buf, len, "  Wi-Fi      not up yet");
+		(void)snprintf(buf, len, "starting");
 }
 
 int

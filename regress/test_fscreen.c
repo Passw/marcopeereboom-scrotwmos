@@ -23,22 +23,27 @@
  * them; the help page from the same table, every state's keys; the
  * popup's box centred, held to its rows and its width as drawn, its keys
  * routed; a line cut with its mark; the title bar's alerts and world; and
- * no parenthesis in any F1 to F4 screen text.
+ * no parenthesis in any F1 to F5 screen text.
  *
- * test_fscreen -r prints F1 to F4 as text, a screen per state, for a
+ * test_fscreen -r prints F1 to F5 as text, a screen per state, for a
  * reviewer to read: each screen's rows from its wl_fN.c in the frame
  * wl_panel.c draws, 112 x 30.  A '#' left of the frame marks the selected
  * row, drawn inverse; the popup's dimmed background is not shown.
  */
 
 #include "bin/swm-wl/wl_f1.h"
+#include "bin/swm-wl/wl_f11.h"	/* panel_net_head, panel_net_row */
 #include "bin/swm-wl/wl_f2.h"
 #include "bin/swm-wl/wl_f3.h"
 #include "bin/swm-wl/wl_f4.h"
+#include "bin/swm-wl/wl_f5.h"
 #include "bin/swm-wl/wl_fscreen.h"
+#include "lib/libcompat/strl.h"
 #include "lib/libsession/alert.h"
 #include "lib/libsession/gpu_top.h"
 #include "regress/tally.h"
+
+#include <arpa/inet.h>
 
 #include <limits.h>
 #include <stdbool.h>
@@ -1292,6 +1297,305 @@ f4_render(void)
 	waiting = 0;
 }
 
+/*
+ * F5's world: wired carries the Internet, Wi-Fi joined and standing by,
+ * three sessions on the switch; a scan of three, one of them saved, and
+ * one saved out of range, then the Other row; two rows of the top.
+ */
+static struct net_relay		f5r;
+static struct helper_net_status	f5s;
+static struct f5_net		f5n[5];
+
+static void
+f5_world(struct f5_view *v)
+{
+	static const char *const	name[] = { "Neighbour5G",
+					    "Zero Bark Thirty", "cafe",
+					    "Office" };
+	static const int		sec[] = {
+		BUS_WIFI_SEC_PSK | BUS_WIFI_SEC_SAE, BUS_WIFI_SEC_PSK,
+		BUS_WIFI_SEC_OPEN, BUS_WIFI_SEC_PSK
+	};
+	static const int		dbm[] = { -55, -65, -78, 0 };
+	size_t				i;
+
+	memset(&f5r, 0, sizeof(f5r));
+	memset(&f5s, 0, sizeof(f5s));
+	memset(f5n, 0, sizeof(f5n));
+	f5r.uplink.state = BUS_NET_UPLINK_LEASE;
+	f5r.uplink.kind = BUS_NET_UPLINK_WIRED;
+	f5r.uplink.addr = htonl(0xc0a8014d);	/* 192.168.1.77 */
+	f5r.uplink.mask = htonl(0xffffff00);
+	f5r.uplink.router = htonl(0xc0a80101);
+	f5r.uplink.serve = htonl(0x0a000201);
+	f5r.wifi_link.state = BUS_WIFI_LINK_UP;
+	f5r.wifi_scan.n = 3;
+	for (i = 0; i < 4; i++) {
+		f5n[i].net.ssid_len = (uint8_t)strlen(name[i]);
+		memcpy(f5n[i].net.ssid, name[i], f5n[i].net.ssid_len);
+		f5n[i].net.sec = (uint8_t)sec[i];
+		f5n[i].net.signal = (int8_t)dbm[i];
+		f5n[i].seen = i < 3;
+		f5n[i].known = i == 1 || i == 3;
+	}
+	f5n[4].other = true;
+	f5r.wifi_link.net = f5n[1].net;
+	f5s.uplink = HELPER_NET_UPLINK_HELD;
+	f5s.trunk = HELPER_NET_TRUNK_READY;
+	f5s.wifi = HELPER_NET_UPLINK_HELD;
+	f5s.on_switch = 3;
+	v->r = &f5r;
+	v->s = &f5s;
+	v->ok = true;
+	v->wifi_off = false;
+	v->mode = BUS_NET_MODE_WIRED;
+	v->run = "host";
+}
+
+/* F5's state, as wl_panel.c's f5_state asks it: row pick selected. */
+static int
+f5_state_of(const struct f5_view *v, size_t pick)
+{
+	return (f5_keys_state(true, f5n[pick].other || (f5n[pick].seen &&
+	    (f5n[pick].net.sec & (BUS_WIFI_SEC_PSK | BUS_WIFI_SEC_SAE))),
+	    f5n[pick].known,
+	    v->r->wifi_link.state != 0, v->wifi_off, false));
+}
+
+/* wl_panel.c's frame, F5 open. */
+static void
+f5_frame(void)
+{
+	frame("");
+	put(0, 0, " scrotwmos   MOD+F5 network");
+	put(2, 2, " F1   F2   F3   F4   F5 network   F6   F7   F8   F9   "
+	    "F10   F11   F12      ");
+}
+
+/*
+ * F5's body as wl_panel.c lays it out: the head, a line apart the
+ * networks, a line apart the result when there is one, a line apart the
+ * top; row pick selected.
+ */
+static void
+f5_body(const struct f5_view *v, size_t nnet, size_t pick,
+    const char *result)
+{
+	static const struct net_rate	up = { 12, 3, 40, 22, 0, 1 };
+	static const struct net_rate	ws = { 2, 1, 6, 4, 0, 2 };
+	enum f5_head			kind[F5_HEADS];
+	struct f5_layout		l;
+	char				raw[RAW];
+	int				i, n;
+
+	f5_frame();
+	n = f5_heads(v, kind);
+	for (i = 0; i < n; i++) {
+		f5_head_line(raw, sizeof(raw), v, kind[i]);
+		body(i, raw);
+	}
+	/* body(k - 1, ...): wl_panel.c's line k. */
+	f5_layout(&l, n, v->r->wifi_link.state != 0 || nnet > 0, nnet,
+	    result != NULL);
+	if (l.list > 0) {
+		f5_net_head(raw, sizeof(raw), v, nnet);
+		body(l.list - 1, raw);
+		for (i = 0; i < (int)nnet; i++) {
+			f5_net_row(raw, sizeof(raw), v, &f5n[i]);
+			body(l.list + i, raw);
+		}
+		if (nnet > 0)
+			sel = 5 + l.list + (int)pick;
+	}
+	if (l.result > 0) {
+		f5_result(raw, sizeof(raw), result);
+		body(l.result - 1, raw);
+	}
+	panel_net_head(raw, sizeof(raw));
+	body(l.top - 1, raw);
+	panel_net_row(raw, sizeof(raw), "0000:03:00.0", "uplink", &up);
+	body(l.top, raw);
+	panel_net_row(raw, sizeof(raw), "work", "session", &ws);
+	body(l.top + 1, raw);
+}
+
+/* The popup p over the screen, its keys on the keys line. */
+static void
+f5_popup(const struct panel_popup *p)
+{
+	struct panel_box	b;
+	char			raw[RAW];
+	int			i, r, c;
+
+	panel_popup_box(&b, p, COLS - 4, BODY);
+	panel_box_at(&b, ROWS - 6, COLS, &r, &c);
+	for (i = 0; i < b.n; i++)
+		put(4 + r + i, c, b.line[i]);
+	panel_popup_keys(raw, sizeof(raw), p);
+	memset(&scr[ROWS - 1][0], ' ', COLS);
+	put(ROWS - 1, 2, raw);
+}
+
+static void
+f5_render(void)
+{
+	struct f5_view	v;
+	struct f5_pop	e;
+	int		first = 0;
+
+	screen = "F5";
+	f5_world(&v);
+	f5_body(&v, 5, 0, NULL);
+	put(ROWS - 1, 2, keys(&f5_keys, f5_state_of(&v, 0), WIDTH, &first));
+	show("normal, wired carries, Neighbour5G selected");
+
+	f5_frame();
+	help_page(&f5_keys, f5_state_of(&v, 1), WIDTH);
+	show("help page, h on a saved network");
+
+	f5_body(&v, 5, 1, NULL);
+	f5_pass_box(&e, "Zero Bark Thirty", false, true, 9, 63);
+	f5_popup(&e.p);
+	show("Enter on Zero Bark Thirty, nine characters typed");
+
+	f5_body(&v, 5, 4, NULL);
+	f5_name_box(&e, "Attic");
+	f5_popup(&e.p);
+	show("Enter on Other network, Attic typed");
+
+	f5_body(&v, 5, 3, NULL);
+	f5_delete_box(&e, "Office", 2);
+	f5_popup(&e.p);
+	show("d on Office");
+
+	f5n[3] = f5n[4];	/* Office gone, Other under the scan */
+	f5_body(&v, 4, 1, "deleted: Office");
+	first = 0;
+	put(ROWS - 1, 2, keys(&f5_keys, f5_state_of(&v, 1), WIDTH, &first));
+	show("after y on Office");
+
+	f5_world(&v);
+
+	f5r.uplink.kind = BUS_NET_UPLINK_WIFI;
+	f5_body(&v, 5, 1, NULL);
+	f5_stop_box(&e, &v, F5_RADIO_OFF);
+	f5_popup(&e.p);
+	show("Wi-Fi carries, w");
+
+	v.mode = BUS_NET_MODE_WIFI;
+	f5_body(&v, 5, 1, NULL);
+	f5_stop_box(&e, &v, BUS_NET_MODE_WIRED_ONLY);
+	f5_popup(&e.p);
+	show("Wi-Fi carries, mode Wi-Fi first, u");
+
+	v.mode = BUS_NET_MODE_BOTH;
+	f5r.uplink.kind = BUS_NET_UPLINK_WIRED;
+	f5r.uplink.sb_kind = BUS_NET_UPLINK_WIFI;
+	f5r.uplink.sb_addr = htonl(0xc0a8010a);
+	f5r.uplink.sb_mask = htonl(0xffffff00);
+	f5r.uplink.sb_router = htonl(0xc0a80101);
+	f5_body(&v, 5, 0, NULL);
+	first = 0;
+	put(ROWS - 1, 2, keys(&f5_keys, f5_state_of(&v, 0), 70, &first));
+	show("mode both, keys line cut to 70 columns");
+
+	/* No Wi-Fi card, the NIC not measured: the Internet says so. */
+	memset(&f5r, 0, sizeof(f5r));
+	f5s.uplink = HELPER_NET_UPLINK_UNMEASURED;
+	(void)strlcpy(f5s.up.name, "0000:03:00.0", sizeof(f5s.up.name));
+	f5s.wifi = 0;
+	f5s.on_switch = 0;
+	f5s.without = 3;
+	v.mode = BUS_NET_MODE_WIRED;
+	f5_body(&v, 0, 0, NULL);
+	first = 0;
+	put(ROWS - 1, 2, keys(&f5_keys, 0, WIDTH, &first));
+	show("no Wi-Fi card, network card not measured");
+}
+
+static void
+test_f5(void)
+{
+	struct f5_view	v;
+	struct f5_layout l, l2;
+	struct f5_pop	e;
+	struct panel_box b;
+	char		raw[RAW];
+	int		first = 0, i, caution = 0;
+
+	f5_world(&v);
+	tally_check(strcmp(keys(&f5_keys, f5_state_of(&v, 1) | PANEL_S_SCROLLS,
+	    200, &first), "Esc close    Up/Down select    PgUp/PgDn scroll    "
+	    "Enter join    d delete    w Wi-Fi off    u next uplink    "
+	    "h help") == 0,
+	    "f5: common keys, then Enter, d, w, u, h help last");
+	tally_check(strstr(keys(&f5_keys, f5_state_of(&v, 0), 200, &first),
+	    "d delete") == NULL && strstr(keys(&f5_keys, 0, 200, &first),
+	    "Enter") == NULL, "f5: d on a saved network alone, Enter on rows");
+	tally_check(strstr(keys(&f5_keys, f5_state_of(&v, 2), 200, &first),
+	    "Enter") == NULL && strstr(keys(&f5_keys, f5_state_of(&v, 3), 200,
+	    &first), "Enter") == NULL && strstr(keys(&f5_keys,
+	    f5_state_of(&v, 4), 200, &first), "Enter join") != NULL,
+	    "f5: Enter join on a row it joins, not open, not out of range");
+	v.wifi_off = true;
+	tally_check(strstr(keys(&f5_keys, f5_state_of(&v, 0), 200, &first),
+	    "w Wi-Fi on") != NULL, "f5: radio off, w turns it on");
+	v.wifi_off = false;
+
+	tally_check(!f5_stops(&v, F5_RADIO_OFF) &&
+	    !f5_stops(&v, BUS_NET_MODE_WIRED_ONLY) &&
+	    f5_stops(&v, BUS_NET_MODE_WIFI_ONLY) &&
+	    !f5_stops(&v, BUS_NET_MODE_BOTH),
+	    "f5: wired carries: only Wi-Fi only stops it");
+	f5r.uplink.kind = BUS_NET_UPLINK_WIFI;
+	tally_check(f5_stops(&v, F5_RADIO_OFF) &&
+	    f5_stops(&v, BUS_NET_MODE_WIRED_ONLY) &&
+	    !f5_stops(&v, BUS_NET_MODE_WIFI),
+	    "f5: Wi-Fi carries: w and wired only stop it");
+	f5r.uplink.state = 0;
+	tally_check(!f5_stops(&v, F5_RADIO_OFF) &&
+	    !f5_stops(&v, BUS_NET_MODE_WIRED_ONLY),
+	    "f5: no lease: nothing to stop, no box");
+	f5r.uplink.state = BUS_NET_UPLINK_LEASE;
+
+	f5_stop_box(&e, &v, F5_RADIO_OFF);
+	panel_popup_keys(raw, sizeof(raw), &e.p);
+	tally_check(strcmp(raw, "y Wi-Fi off    any other key cancels") == 0 &&
+	    strcmp(e.p.ask, "Turn Wi-Fi off?") == 0,
+	    "f5: w's box: its question, y in the keys line's words");
+	f5_delete_box(&e, "Office", 2);
+	panel_popup_box(&b, &e.p, COLS - 4, BODY);
+	for (i = 0; i < b.n; i++)
+		if (strstr(b.line[i], "CAUTION: Make sure") != NULL)
+			caution = i;
+	panel_popup_keys(raw, sizeof(raw), &e.p);
+	tally_check(caution > 0 && strcmp(raw, "y delete    any other key "
+	    "cancels") == 0 && strstr(b.line[caution - 2], "2 now, 1 after") !=
+	    NULL, "f5: d's box: the count, CAUTION, y delete");
+	f5_pass_box(&e, "x", false, false, 3, 63);
+	tally_check(strcmp(e.p.field, "Passphrase  ***_") == 0 &&
+	    e.p.body[3] != NULL &&
+	    strcmp(e.p.key, "Enter") == 0, "f5: passphrase box: stars alone");
+
+	f5_layout(&l, 7, true, 5, true);
+	f5_layout(&l2, 4, false, 0, false);
+	tally_check(l.list == 9 && l.result == 16 && l.top == 18 &&
+	    l2.list == 0 && l2.result == 0 && l2.top == 6,
+	    "f5: a line apart: list, result, top; none: top under the head");
+	f5_world(&v);
+	f5r.wifi_scan.n = 0;
+	f5_net_head(raw, sizeof(raw), &v, 2);
+	tally_check(strcmp(raw, "  Networks   none in range") == 0,
+	    "f5: radio on, nothing scanned: none in range");
+
+	f5_world(&v);
+	f5r.uplink.state = 0;
+	f5_head_line(raw, sizeof(raw), &v, F5_INTERNET);
+	tally_check(f5_heads(&v, (enum f5_head[F5_HEADS]){ 0 }) == 4 &&
+	    strcmp(raw, "  Internet   no address: asking for one") == 0,
+	    "f5: no lease: no Address, Route, DNS; Internet says why");
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1300,7 +1604,7 @@ main(int argc, char *argv[])
 	while ((ch = getopt(argc, argv, "r")) != -1)
 		if (ch == 'r')
 			print = true;
-	tally_plan(70);
+	tally_plan(83);
 	test_keys();
 	test_help();
 	test_popup();
@@ -1316,6 +1620,8 @@ main(int argc, char *argv[])
 	render_f1();
 	render_f3();
 	f4_render();
-	tally_check(parens == 0, "no parenthesis in F1 to F4 screen text");
+	test_f5();
+	f5_render();
+	tally_check(parens == 0, "no parenthesis in F1 to F5 screen text");
 	return (tally_done());
 }

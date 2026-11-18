@@ -7166,30 +7166,30 @@ net_why_cases(void)
 	    "why: group 7 shared, the xHCI named");
 	dev_net_card(kb, (size_t)w, with, &s.wifi_card);
 	gpu_net_f5_wifi(&s, line, sizeof(line));
-	ASSERT_STR(line, "  Wi-Fi      0000:00:14.3 8086:a0f0: IOMMU group "
-	    "shared with 0000:00:14.0 usb    F9", "f5: Wi-Fi: card, why, F9");
+	ASSERT_STR(line, "0000:00:14.3 IOMMU group shared "
+	    "with 0000:00:14.0 usb", "f5: Wi-Fi: card, why, no ids");
 	s.uplink = mon_scrub_net_uplink(kb, -1, -1, &g, &with);
 	ASSERT(g >= 0 && with == -1, "the uplink's NIC, alone");
 	dev_net_card(kb, (size_t)g, with, &s.up);
 	gpu_net_f5_off(&s, line, sizeof(line));
-	ASSERT_STR(line, "  Internet   off: 0000:59:00.0 8086:15f3: not "
-	    "measured    F9", "f5: Internet off: same function, same words");
+	ASSERT_STR(line, "off: 0000:59:00.0 not "
+	    "measured", "f5: Internet off: same function, same words");
 	trunk[0] = w;
 	s.wifi = mon_scrub_net_wifi(kb, trunk, nitems(trunk), &w, &with);
 	ASSERT(s.wifi == HELPER_NET_UPLINK_HELD && with == -1,
 	    "why: the Wi-Fi in the trunk: HELD");
 	gpu_net_f5_wifi(&s, line, sizeof(line));
-	ASSERT_STR(line, "  Wi-Fi      0000:00:14.3 8086:a0f0: in net VM, "
-	    "no driver    F9", "f5: Wi-Fi in net VM, no link: no driver");
+	ASSERT_STR(line, "0000:00:14.3 in net VM, "
+	    "no driver", "f5: Wi-Fi in net VM, no link: no driver");
 	s.trunk = HELPER_NET_TRUNK_START;
 	gpu_net_f5_wifi(&s, line, sizeof(line));
-	ASSERT_STR(line, "  Wi-Fi      not up yet", "f5: net VM starting");
+	ASSERT_STR(line, "starting", "f5: net VM starting");
 	s.wifi = 0;
 	gpu_net_f5_wifi(&s, line, sizeof(line));
-	ASSERT_STR(line, "  Wi-Fi      none: no Wi-Fi card", "f5: no card");
+	ASSERT_STR(line, "no card", "f5: no card");
 	memset(&s.up, 0, sizeof(s.up));
 	gpu_net_f5_off(&s, line, sizeof(line));
-	ASSERT_STR(line, "  Internet   off: no network card",
+	ASSERT_STR(line, "off: no network card",
 	    "f5: no NIC named");
 
 	/* The stick: the same reason on the box as the dom0 holds it. */
@@ -7239,8 +7239,8 @@ net_why_cases(void)
 	s.wifi = dev_net_why(&b, (size_t)w, &with);
 	dev_net_card(&b, (size_t)w, with, &s.wifi_card);
 	gpu_net_f5_wifi(&s, line, sizeof(line));
-	ASSERT(s.wifi == HELPER_NET_UPLINK_REFUSED && strcmp(line, "  Wi-Fi   "
-	    "   0000:00:14.3 8086:a0f0: excluded    F9") == 0,
+	ASSERT(s.wifi == HELPER_NET_UPLINK_REFUSED && strcmp(line,
+	    "0000:00:14.3 excluded") == 0,
 	    "why: an excluded row, F5's words");
 	b.fn[b.g[w].fi].held = 0;
 	ASSERT(dev_net_why(&b, (size_t)w, &with) == HELPER_NET_UPLINK_NOT_HELD,
@@ -7260,10 +7260,10 @@ net_why_cases(void)
 	s.uplink = mon_scrub_net_uplink(&b, -1, -1, &g, &with);
 	gpu_net_f5_wifi(&s, line, sizeof(line));
 	ASSERT(s.wifi == HELPER_NET_UPLINK_UNREAD && g == -1 && strcmp(line,
-	    "  Wi-Fi      unknown: PCI devices unread") == 0, "f5: no scan: "
+	    "unknown: PCI devices unread") == 0, "f5: no scan: "
 	    "Wi-Fi unknown, no card named");
 	gpu_net_f5_off(&s, line, sizeof(line));
-	ASSERT_STR(line, "  Internet   off: PCI devices unread",
+	ASSERT_STR(line, "off: PCI devices unread",
 	    "f5: no scan: the uplink unread, not \"no network card\"");
 	dev_box_free(&b);
 	ASSERT(survey_of(r, "--nic 0000:00:14.3", out, sizeof(out)) == 0,
