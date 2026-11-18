@@ -43,8 +43,19 @@
 #	       user with no record
 #   apart      ctv cannot read ctu's ct/, join ctu's cgroup, map ctu's
 #	       range, start or exec ctu's or root's containers; ctu's list
-#	       shows ctu's alone; ctu's bridge, device bind (an edited
-#	       YAML), --temp and rm refused
+#	       shows ctu's alone; ctu's bridge asked (no MAC, no address),
+#	       one that names its MAC (an edited YAML), device bind,
+#	       --temp and rm refused
+#   net        vmnat's socket (R3) in this net namespace, lan0 a bridge of
+#	       its own: allow -f, -l (dhcp, a static address); a user's n1
+#	       on both bridges: root's record (CT_NAT_DIR, its MACs and
+#	       addresses), its NICs and addresses, its ports swmu on each
+#	       bridge, its pins and its granted forward laid, an ungranted
+#	       one refused; the wire: the host's namespace, none, a
+#	       stranger, ctv's namespace for ctu's container, a forged
+#	       lease refused; lan0: dhcp's keeper (dhcp_serve): the lease
+#	       on eth0, its record, the resolver bound; stopped: the keeper
+#	       gone
 #   deny       refused while up; -f: pid 1, strays of the range, a
 #	       respawner, ctu's namespace fd holder killed, a zombie no
 #	       matter, ctu's supervise link to a root file not followed;
@@ -333,9 +344,16 @@ if [ "${2:-}" = inner ]; then
 	res UR1 "$?"
 	as "$U" "$SWMTOOL" ct list > "$W/ulist.out" 2>&1
 	grep -q '^r1 ' "$W/ulist.out" && res ULISTR1 "seen"
+	# A bridge asks: the YAML names no MAC or address; one edited to
+	# name its MAC refused at the start.
 	as "$U" "$SWMTOOL" ct create z1 img-1 tiny -n vmnat0 \
 	    > "$W/ubr.out" 2>&1
 	res UBRIDGE "$?"
+	res ZYAML "$(grep -cE '^(mac|vmnat0):' "$CU/ctu/ct/z1.yaml" 2>&1)"
+	as "$U" sh -c "printf 'mac: 52:54:00:00:00:09\n' >> \
+	    $CU/ctu/ct/z1.yaml"
+	as "$U" "$SWMTOOL" ct start z1 > "$W/zmac.out" 2>&1
+	res ZMAC "$?"
 	# The YAML is the user's to edit: a device bind there refused at
 	# the start, not only at create.
 	as "$U" sh -c "printf 'bind:\n  - /dev/null:/dev/swmtest\n' >> \
@@ -346,6 +364,69 @@ if [ "${2:-}" = inner ]; then
 	res UTEMP "$?"
 	as "$U" "$SWMTOOL" ct rm u2 > "$W/urm.out" 2>&1
 	res URM "$?"
+
+	# net: vmnat's socket, this namespace's lan0 and vmnat0.
+	ip link add lan0 type bridge && ip addr add 192.0.2.1/24 dev lan0 &&
+	    ip addr add 10.9.0.1/24 dev lan0 && ip link set lan0 up ||
+	    res LAN0 "no"
+	"$SWMTOOL" ct allow ctu -m 512M -p 300 -f 18080 -l dhcp \
+	    -l '192.0.2.50/24 via 192.0.2.1' > "$W/allown.out" 2>&1
+	res ALLOWN "$?"
+	res RECN "$(grep -v '^#' "$CU/ctu.yaml" 2>&1)"
+	"$SWMTOOL" vmnat > "$W/vmnat.out" 2>&1 &
+	_vn=$!
+	until_ok 20 test -S /run/ct-nat.sock || res NATSOCK "none"
+	as "$U" "$SWMTOOL" ct create n1 img-1 tiny -n both > "$W/n1.out" 2>&1
+	res N1CREATE "$?"
+	as "$U" "$SWMTOOL" ct port add n1 tcp:18080:80 > "$W/n1p.out" 2>&1
+	res N1PORT "$?"
+	as "$U" "$SWMTOOL" ct port add n1 tcp:19090:80 > "$W/n1p2.out" 2>&1
+	res N1PORT2 "$?"
+	as "$U" "$SWMTOOL" ct start n1 > "$W/n1start.out" 2>&1
+	res N1START "$?"
+	_nr=/var/lib/scrotwmos/ct-users-net
+	res N1REC "$(stat -c '%u %a' "$_nr" "$_nr/ctu.n1.yaml" 2>&1)"
+	res N1KEYS "$(sed -n 's/^\(vmnat0\|lan0\): //p; s/^  - tcp/tcp/p' \
+	    "$_nr/ctu.n1.yaml" 2>&1 | tr -d '"')"
+	res N1NICS "$(as "$U" "$SWMTOOL" ct exec n1 ls /sys/class/net 2>&1)"
+	res N1ADDR "$(as "$U" "$SWMTOOL" ct exec n1 cat /proc/net/fib_trie \
+	    2>&1 | grep -cE '192\.0\.2\.50|10\.83\.87\.')"
+	res N1PORTS "$(ip -o link show master lan0 | grep -c ' swmu') \
+	    $(ip -o link show master vmnat0 | grep -c ' swmu')"
+	sleep 2
+	res N1LAID "$(grep -E 'forward|pinned' "$W/vmnat.out" | tail -2)"
+	res NHOST "$(as "$U" "$W/place_poke" nat n1 /proc/self/ns/net 2>&1)"
+	res NNONE "$(as "$U" "$W/place_poke" nat n1 - 2>&1)"
+	res NSTRANGE "$(as "$N" "$W/place_poke" nat n1 - 2>&1)"
+	res NOTHERS "$(as "$V" unshare -Un "$W/place_poke" nat n1 \
+	    /proc/self/ns/net 2>&1)"
+	res NLEASE "$(as "$U" "$W/place_poke" lease ctu n1 2>&1)"
+	as "$U" "$SWMTOOL" ct stop n1 > "$W/n1stop.out" 2>&1
+	# lan0: dhcp: vmnat's keeper, a lease from dhcp_serve.
+	as "$U" "$SWMTOOL" ct create n3 img-1 tiny -n lan0 -a dhcp \
+	    > "$W/n3.out" 2>&1
+	res N3CREATE "$?"
+	"$B/dhcp_serve" lan0 ok 30 40 > "$W/n3serve.out" 2>&1 &
+	_ds=$!
+	as "$U" "$SWMTOOL" ct start n3 > "$W/n3start.out" 2>&1
+	res N3START "$?"
+	until_ok 15 test -s "$_nr/ctu.n3.lease" &&
+	    res N3LEASE "$(cat "$_nr/ctu.n3.lease")"
+	res N3ADDR "$(as "$U" "$SWMTOOL" ct exec n3 cat /proc/net/fib_trie \
+	    2>&1 | grep -c '10\.9\.0\.50')"
+	res N3RESOLV "$(as "$U" "$SWMTOOL" ct exec n3 cat /etc/resolv.conf \
+	    2>&1 | grep -m1 nameserver)"
+	res N3KEEPUID "$(for _k in $(cat \
+	    /sys/fs/cgroup/scrotwmos-ct-keepers/ctu.n3/cgroup.procs \
+	    2>/dev/null); do awk '/^Uid:/ { print $2 }' "/proc/$_k/status"
+	    done | sort -u)"
+	as "$U" "$SWMTOOL" ct stop n3 > "$W/n3stop.out" 2>&1
+	keep_gone() {
+		[ ! -s /sys/fs/cgroup/scrotwmos-ct-keepers/ctu.n3/cgroup.procs ]
+	}
+	until_ok 10 keep_gone && res N3KEEPGONE "gone"
+	kill "$_ds" "$_vn" 2>/dev/null
+	wait "$_ds" "$_vn" 2>/dev/null
 
 	# deny: refused while up; -f; a stray of u1's range outside its
 	# cgroup, which the /proc scan kills
@@ -698,16 +779,77 @@ else
 	cat "$W/ur1.out" "$W/ulist.out"
 	fail "apart: start r1 ${UR1:-?}, list ${ULISTR1:-}"
 fi
-if [ "${UBRIDGE:-}" = 1 ] && grep -q -- "-n none or host" "$W/ubr.out" &&
+if [ "${UBRIDGE:-}" = 0 ] && [ "${ZYAML:-}" = 0 ] &&
+    [ "${ZMAC:-}" = 1 ] && grep -q "asks for its NICs" "$W/zmac.out" &&
     [ "${UDEV:-}" = 1 ] && grep -q "a device bind: a user's mounts are nodev" \
     "$W/udev.out" &&
     [ "${UTEMP:-}" = 2 ] && [ "${URM:-}" = 1 ] &&
     grep -q "ct: needs root" "$W/urm.out"; then
-	pass "apart: a user's bridge, device bind, --temp and rm refused"
+	pass "apart: a user's bridge asked, one naming its MAC, device" \
+	    "bind, --temp and rm refused"
 else
-	cat "$W/ubr.out" "$W/udev.out" "$W/utemp.out" "$W/urm.out"
-	fail "apart: bridge ${UBRIDGE:-?}, dev ${UDEV:-?}, temp ${UTEMP:-?}," \
-	    "rm ${URM:-?}"
+	cat "$W/ubr.out" "$W/zmac.out" "$W/udev.out" "$W/utemp.out" \
+	    "$W/urm.out"
+	fail "apart: bridge ${UBRIDGE:-?} (mac/vmnat0 ${ZYAML:-?}), named" \
+	    "MAC ${ZMAC:-?}, dev ${UDEV:-?}, temp ${UTEMP:-?}, rm ${URM:-?}"
+fi
+# net
+if [ -z "${LAN0:-}" ] && [ "${ALLOWN:-}" = 0 ] &&
+    [ "${RECN:-}" = "uid: $U memory: 536870912 pids: 300 ports:   - 18080 lan0:   - \"dhcp\"   - \"192.0.2.50/24 via 192.0.2.1\" " ] &&
+    [ -z "${NATSOCK:-}" ]; then
+	pass "net: allow -f -l, the grants in the record; vmnat's socket"
+else
+	cat "$W/allown.out" "$W/vmnat.out"
+	fail "net: allow ${ALLOWN:-?}, record '${RECN:-}', lan0" \
+	    "${LAN0:-made}, socket ${NATSOCK:-there}"
+fi
+if [ "${N1CREATE:-}" = 0 ] && [ "${N1PORT:-}" = 0 ] &&
+    [ "${N1PORT2:-}" = 1 ] && grep -q "did not grant" "$W/n1p2.out" &&
+    [ "${N1START:-}" = 0 ] &&
+    [ "${N1REC:-}" = "0 700 0 644 " ] &&
+    echo "${N1KEYS:-}" | grep -qE '^10\.83\.87\.[0-9]+ 192\.0\.2\.50/24 via 192\.0\.2\.1 tcp:18080:80 $' &&
+    [ "${N1NICS:-}" = "eth0 eth1 lo " ] && [ "${N1ADDR:-0}" -ge 2 ] &&
+    [ "${N1PORTS:-}" = "1 1" ]; then
+	pass "net: n1 on both bridges by vmnat: root's record, its NICs," \
+	    "addresses, swmu ports; the granted forward, the other refused"
+else
+	cat "$W/n1.out" "$W/n1p.out" "$W/n1p2.out" "$W/n1start.out" \
+	    "$W/vmnat.out"
+	fail "net: n1 create ${N1CREATE:-?}, ports ${N1PORT:-?}" \
+	    "${N1PORT2:-?}, start ${N1START:-?}, record '${N1REC:-}'" \
+	    "'${N1KEYS:-}', NICs '${N1NICS:-}' (${N1ADDR:-?}), swmu" \
+	    "'${N1PORTS:-}'"
+fi
+if echo "${N1LAID:-}" | grep -q '1 forward' &&
+    echo "${N1LAID:-}" | grep -q '2 guests pinned'; then
+	pass "net: vmnat laid n1's forward and pinned both its ports"
+else
+	cat "$W/vmnat.out"
+	fail "net: laid '${N1LAID:-}'"
+fi
+if [ "${NHOST:-}" = "-1 not the peer's " ] &&
+    [ "${NNONE:-}" = "-1 no net namespace sent " ] &&
+    [ "${NSTRANGE:-}" = "-1 not allowed " ] &&
+    [ "${NOTHERS:-}" = "-1 not allowed " ] &&
+    [ "${NLEASE:-}" = "-1 a keeper's alone " ]; then
+	pass "net: the wire refuses the host's namespace, none, a" \
+	    "stranger, ctv's for ctu's n1, a forged lease"
+else
+	cat "$W/vmnat.out"
+	fail "net: host '${NHOST:-}', none '${NNONE:-}', stranger" \
+	    "'${NSTRANGE:-}', ctv '${NOTHERS:-}', lease '${NLEASE:-}'"
+fi
+if [ "${N3CREATE:-}" = 0 ] && [ "${N3START:-}" = 0 ] &&
+    [ "${N3LEASE:-}" = "10.9.0.50/24 " ] && [ "${N3ADDR:-0}" -ge 1 ] &&
+    [ -n "${N3RESOLV:-}" ] &&
+    [ "${N3KEEPUID:-}" = "$CTUID " ] && [ "${N3KEEPGONE:-}" = gone ]; then
+	pass "net: lan0: dhcp by vmnat's keeper, the ct user's: the" \
+	    "lease, its record, the resolver; stopped, the keeper gone"
+else
+	cat "$W/n3.out" "$W/n3start.out" "$W/n3serve.out" "$W/vmnat.out"
+	fail "net: n3 ${N3CREATE:-?} ${N3START:-?}, lease" \
+	    "'${N3LEASE:-}' (${N3ADDR:-?}), resolver '${N3RESOLV:-}'," \
+	    "keeper '${N3KEEPUID:-}' ${N3KEEPGONE:-left}"
 fi
 # deny
 if [ "${DENY1:-}" = 1 ] && grep -q "u1 up: stop it" "$W/deny1.out"; then

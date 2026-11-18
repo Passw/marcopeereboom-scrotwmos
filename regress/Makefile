@@ -4091,8 +4091,9 @@ $(ROOT_OK)/test_ct_boot: $(B)/runbox test_ct_boot.sh ct_root.sh tally.sh \
 	@touch $@
 
 $(ROOT_OK)/test_ct_rootless: $(B)/runbox test_ct_rootless.sh ct_root.sh tally.sh \
-    $(B)/place_poke $(B)/test_ct $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
-	@echo "=== Running rootless swmtool ct (allow, the place helper, a user's runs, deny) ==="
+    $(B)/place_poke $(B)/dhcp_serve $(B)/test_ct \
+    $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
+	@echo "=== Running rootless swmtool ct (allow, the place helper, a user's runs, vmnat's NICs, deny) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_ct_rootless.sh $(B)
 	@echo ""
 	@touch $@

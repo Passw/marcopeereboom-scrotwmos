@@ -175,17 +175,158 @@ ct_user_refuse(const struct ct_conf *c)
 {
 	size_t	i;
 
-	if (c->net == CT_NET_BRIDGE || c->nnic > 0 || c->nmac > 0 ||
-	    c->nat != 0)
-		return ("a user's NICs come with vmnat's socket: net none "
-		    "or host");
-	if (CT_LAN_SET(&c->lan))
-		return ("lan0 is root's grant, not yet a user's");
-	if (c->nfwd > 0)
-		return ("a forward is root's grant, not yet a user's");
+	if (c->net == CT_NET_BRIDGE && !c->asked)
+		return ("a user's YAML asks for its NICs: no mac, " VMNAT_BR
+		    " or lan0 address of its own, vmnat's");
 	for (i = 0; i < c->nbind; i++)
 		if (c->bind[i].dev)
 			return ("a device bind: a user's mounts are nodev");
+	return (NULL);
+}
+
+/* A host port of -f's, 1 to 65535: 0, or -1. */
+static int
+rec_port(const char *v, uint16_t *port)
+{
+	unsigned long	 n;
+	char		*e;
+
+	errno = 0;
+	n = strtoul(v, &e, 10);
+	if (errno != 0 || e == v || *e != '\0' || n == 0 || n > 65535)
+		return (-1);
+	*port = (uint16_t)n;
+	return (0);
+}
+
+int
+ct_granted(const struct ct_record *r, uint16_t port)
+{
+	size_t	i;
+
+	for (i = 0; i < r->nport; i++)
+		if (r->port[i] == port)
+			return (1);
+	return (0);
+}
+
+const char *
+ct_grant_add(struct ct_record *r, const char *port, const char *lan)
+{
+	struct ct_lan	 l;
+	const char	*why;
+	uint16_t	 x;
+	size_t		 i;
+
+	if (port != NULL) {
+		if (rec_port(port, &x) != 0)
+			return ("a port, 1 to 65535");
+		if (ct_granted(r, x))
+			return ("a port twice");
+		if (r->nport == VM_FWD_MAX)
+			return ("past " CT_STR(VM_FWD_MAX) " ports");
+		r->port[r->nport++] = x;
+		return (NULL);
+	}
+	if ((why = ct_lan_parse(lan, &l)) != NULL)
+		return (why);
+	for (i = 0; i < r->nlan; i++)
+		if ((l.dhcp && r->lan[i].dhcp) ||
+		    (!l.dhcp && r->lan[i].addr == l.addr))
+			return ("a lan0 twice");
+	if (r->nlan == CT_REC_LANS)
+		return ("past " CT_REC_LANS_S " lan0s");
+	r->lan[r->nlan++] = l;
+	return (NULL);
+}
+
+int
+ct_grants_read(const struct vm_map *m, struct ct_record *r, char *why,
+    size_t wn)
+{
+	const struct vm_opt	*o;
+	const char		*w;
+	size_t			 i;
+
+	r->nport = r->nlan = 0;
+	for (i = 0; (o = vm_map_get(m, "ports")) != NULL && i < o->n; i++)
+		if (o->v[i] == NULL ||
+		    (w = ct_grant_add(r, o->v[i], NULL)) != NULL) {
+			(void)snprintf(why, wn, "ports: %s", o->v[i] != NULL ?
+			    w : "empty");
+			return (-1);
+		}
+	for (i = 0; (o = vm_map_get(m, "lan0")) != NULL && i < o->n; i++)
+		if (o->v[i] == NULL ||
+		    (w = ct_grant_add(r, NULL, o->v[i])) != NULL) {
+			(void)snprintf(why, wn, "lan0: %s", o->v[i] != NULL ?
+			    w : "empty");
+			return (-1);
+		}
+	return (0);
+}
+
+int
+ct_user_name_ok(const char *u)
+{
+	size_t	i, n = strlen(u);
+
+	if (n == 0 || n > VM_USER_MAX || !((u[0] >= 'a' && u[0] <= 'z') ||
+	    u[0] == '_'))
+		return (0);
+	for (i = 1; i < n; i++)
+		if (!((u[i] >= 'a' && u[i] <= 'z') || (u[i] >= '0' &&
+		    u[i] <= '9') || u[i] == '_' || u[i] == '-'))
+			return (0);
+	return (1);
+}
+
+const char *
+ct_nat_req_ok(const struct ct_nat_req *q)
+{
+	size_t	i;
+	int	lan = 0, nat = 0;
+
+	if (q->magic != CT_NAT_MAGIC)
+		return ("not a request");
+	if (q->op != CT_NAT_NICS && q->op != CT_NAT_PORTS &&
+	    q->op != CT_NAT_LEASE)
+		return ("no such request");
+	if (memchr(q->name, '\0', sizeof(q->name)) == NULL ||
+	    !vm_name_ok(q->name))
+		return ("not a container's name");
+	/* A LEASE's whose; else the peer's, set by vmnat. */
+	if (memchr(q->user, '\0', sizeof(q->user)) == NULL ||
+	    (q->op == CT_NAT_LEASE && !ct_user_name_ok(q->user)))
+		return ("not a user's name");
+	/* lan0, then VMNAT_BR, each once, none after a none. */
+	for (i = 0; i < CT_NICS_MAX; i++) {
+		if (q->nic[i] == CT_NAT_NONE)
+			continue;
+		if ((i > 0 && q->nic[i - 1] == CT_NAT_NONE) ||
+		    (q->nic[i] == CT_NAT_LAN && (lan || nat)) ||
+		    (q->nic[i] == CT_NAT_VMNAT && nat) ||
+		    (q->nic[i] != CT_NAT_LAN && q->nic[i] != CT_NAT_VMNAT))
+			return ("its NICs: lan0, then " VMNAT_BR ", each once");
+		lan |= q->nic[i] == CT_NAT_LAN;
+		nat |= q->nic[i] == CT_NAT_VMNAT;
+	}
+	if (q->op == CT_NAT_NICS && !lan && !nat)
+		return ("no NIC");
+	if (q->dhcp > 1 || (q->dhcp && !lan && q->op == CT_NAT_NICS))
+		return ("dhcp: lan0's alone");
+	if (q->nfwd > CT_FWD_MAX)
+		return ("past " CT_FWD_MAX_S " forwards");
+	for (i = 0; i < q->nfwd; i++)
+		if ((q->fwd[i].proto != IPPROTO_TCP &&
+		    q->fwd[i].proto != IPPROTO_UDP) || q->fwd[i].host == 0 ||
+		    q->fwd[i].guest == 0)
+			return ("not a forward");
+	if (q->nfwd > 0 && q->op == CT_NAT_NICS && !nat)
+		return ("a forward: " VMNAT_BR "'s alone");
+	if (q->op == CT_NAT_LEASE && (q->nfwd > 0 || (q->addr != 0 &&
+	    (q->bits < 1 || q->bits > 30))))
+		return ("not a lease");
 	return (NULL);
 }
 
@@ -1296,6 +1437,11 @@ ct_nics_ok(struct ct_take *t)
 	size_t		 i;
 	int		 nat = 0, lan = 0;
 
+	/* A user's YAML asks: no mac, no address; vmnat names them. */
+	if (c->nnic > 0 && c->nmac == 0 && c->nat == 0 && c->lan.addr == 0) {
+		c->asked = 1;
+		return (NULL);
+	}
 	if (c->nmac != c->nnic)
 		return ("mac: one each NIC on a bridge, in net's order");
 	for (i = 0; i < c->nnic; i++) {

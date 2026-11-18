@@ -44,10 +44,14 @@
  *   rootless  ct_subid_retire, ct_subid_starts, ct_range_scan as a
  *	       user's place (vm_deps.c), the helper's wire (ct_place_req_ok)
  *	       and what a user's YAML may not have (ct_user_refuse)
+ *   net       vmnat's wire (ct_nat_req_ok), a user's YAML that asks for
+ *	       its NICs, root's record of them (vmnat's), the record's
+ *	       grants (ct allow -f, -l), a user's port's pin (vm_pins)
  */
 
 #include "installer/ct.h"
 #include "lib/libsession/beneath.h"
+#include "lib/libsession/net_nat.h"	/* struct net_nat_pin */
 #include "lib/libsession/seccomp.h"
 #include "tally.h"
 
@@ -60,6 +64,7 @@
 #include <sys/xattr.h>
 
 #include <linux/netlink.h>
+#include <netinet/in.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -271,7 +276,8 @@ t_conf(void)
 	    "once", "lan0 twice");
 	refused("net: [vmnat0, lan0]\n", "t.yaml:1: net: lan0, then vmnat0",
 	    "vmnat0 before lan0");
-	refused("net: lan0\n", "t.yaml: mac: one each NIC", "a NIC, no mac");
+	refused("net: [lan0, vmnat0]\nmac: 52:54:00:00:00:01\n", "t.yaml: mac: "
+	    "one each NIC", "two NICs, one mac");
 	refused("net: none\nmac: 52:54:00:00:00:01\n", "t.yaml: mac: one "
 	    "each NIC", "a mac, no NIC");
 	refused("net: lan0\nmac: 53:54:00:00:00:01\n", "t.yaml:2: mac: a "
@@ -749,8 +755,8 @@ t_args(void)
 		(void)snprintf(cmd, sizeof(cmd), "%s ct create web void-1 "
 		    "small -n none -P xbps 2>&1", SWMTOOL);
 		rc = run(cmd, out, sizeof(out));
-		tally_check(rc == 2 && strstr(out, "-a, -P and -p are root's "
-		    "create's") != NULL, "args: a user's create -P: refused "
+		tally_check(rc == 2 && strstr(out, "-a's address, -P and -p "
+		    "are root's create's") != NULL, "args: a user's create -P: refused "
 		    "(%s)", out);
 		(void)snprintf(cmd, sizeof(cmd), "%s ct allow nobody 2>&1; "
 		    "%s ct deny nobody 2>&1; %s ct placed 2>&1; "
@@ -1345,19 +1351,236 @@ t_rootless(void)
 	c.net = CT_NET_HOST;
 	tally_check(ct_user_refuse(&c) == NULL, "user: net host taken");
 	c.net = CT_NET_BRIDGE;
-	tally_check(ct_user_refuse(&c) != NULL, "user: a bridge refused");
+	tally_check(ct_user_refuse(&c) != NULL, "user: a bridge that names "
+	    "its MAC refused");
+	c.asked = 1;
+	tally_check(ct_user_refuse(&c) == NULL, "user: a bridge asked for "
+	    "taken");
+	c.asked = 0;
 	c.net = CT_NET_NONE;
-	c.lan.dhcp = 1;
-	tally_check(ct_user_refuse(&c) != NULL, "user: lan0 refused");
-	c.lan.dhcp = 0;
-	c.nfwd = 1;
-	tally_check(ct_user_refuse(&c) != NULL, "user: a forward refused");
-	c.nfwd = 0;
 	c.nbind = 1;
 	c.bind[0].dev = 1;
 	w = ct_user_refuse(&c);
 	tally_check(w != NULL && strstr(w, "nodev") != NULL,
 	    "user: a device bind refused");
+}
+
+/*
+ * vmnat's socket for a user's containers: its wire (ct_nat_req_ok), a
+ * user's YAML that asks (asked), root's record (its NICs, not asked),
+ * the record's grants, and a user's port's pin, CT_VETH_UHOST's.
+ */
+static void
+t_net(void)
+{
+	static const char *const	bad[][2] = {
+		{ "net: vmnat0\nmac: 52:54:00:00:00:01\nvmnat0: 10.83.87.5\n",
+		    "user: a MAC and a vmnat0 address named" },
+		{ "net: lan0\nmac: 52:54:00:00:00:02\n"
+		    "lan0: 192.168.1.50/24 via 192.168.1.1\n",
+		    "user: a MAC and a lan0 address named" },
+	};
+	struct ct_nat_req		 g, q;
+	struct ct_record		 r;
+	struct ct_conf			 c;
+	struct vm_map			 m = { NULL, 0 };
+	struct vm_text			 t;
+	struct net_nat_pin		 p[4];
+	const char			*w;
+	char				 why[256];
+	const char			*rec = "net:\n  - lan0\n  - vmnat0\n"
+	    "mac:\n  - 52:54:00:aa:bb:cc\n  - 52:54:00:aa:bb:cd\n"
+	    "vmnat0: 10.83.87.9\nlan0: dhcp\nforward:\n"
+	    "  - tcp:8080:80\n";
+	size_t				 i, n;
+	int				 rc;
+
+	memset(&g, 0, sizeof(g));
+	g.magic = CT_NAT_MAGIC;
+	g.op = CT_NAT_NICS;
+	(void)strlcpy(g.name, "web", sizeof(g.name));
+	g.nic[0] = CT_NAT_LAN;
+	g.nic[1] = CT_NAT_VMNAT;
+	g.dhcp = 1;
+	g.nfwd = 1;
+	g.fwd[0].proto = IPPROTO_TCP;
+	g.fwd[0].host = 8080;
+	g.fwd[0].guest = 80;
+	tally_check(ct_nat_req_ok(&g) == NULL, "nat wire: a good NICs' "
+	    "request");
+	q = g;
+	q.magic = CT_PLACE_MAGIC;
+	tally_check((w = ct_nat_req_ok(&q)) != NULL &&
+	    strcmp(w, "not a request") == 0, "nat wire: the place helper's "
+	    "magic refused");
+	q = g;
+	q.op = 9;
+	tally_check((w = ct_nat_req_ok(&q)) != NULL &&
+	    strcmp(w, "no such request") == 0, "nat wire: an unknown op "
+	    "refused");
+	q = g;
+	(void)strlcpy(q.name, "../x", sizeof(q.name));
+	tally_check((w = ct_nat_req_ok(&q)) != NULL &&
+	    strcmp(w, "not a container's name") == 0, "nat wire: a path for "
+	    "a name refused");
+	q = g;
+	memset(q.user, 'a', sizeof(q.user));
+	tally_check((w = ct_nat_req_ok(&q)) != NULL &&
+	    strcmp(w, "not a user's name") == 0, "nat wire: a user with no "
+	    "NUL refused");
+	q = g;
+	q.op = CT_NAT_LEASE;
+	memset(q.nic, 0, sizeof(q.nic));
+	q.nfwd = 0;
+	q.dhcp = 0;
+	(void)strlcpy(q.user, "../../etc", sizeof(q.user));
+	tally_check((w = ct_nat_req_ok(&q)) != NULL &&
+	    strcmp(w, "not a user's name") == 0, "nat wire: a lease for a "
+	    "path refused");
+	(void)strlcpy(q.user, "alice", sizeof(q.user));
+	q.addr = 0xc0a80132U;
+	q.bits = 24;
+	tally_check(ct_nat_req_ok(&q) == NULL, "nat wire: a lease taken");
+	q.bits = 31;
+	tally_check((w = ct_nat_req_ok(&q)) != NULL &&
+	    strcmp(w, "not a lease") == 0, "nat wire: a lease of /31 refused");
+	q = g;
+	q.nic[0] = CT_NAT_VMNAT;
+	q.nic[1] = CT_NAT_LAN;
+	tally_check((w = ct_nat_req_ok(&q)) != NULL &&
+	    strstr(w, "lan0, then") != NULL, "nat wire: vmnat0 before lan0 "
+	    "refused");
+	q = g;
+	q.nic[0] = CT_NAT_NONE;
+	tally_check((w = ct_nat_req_ok(&q)) != NULL &&
+	    strstr(w, "lan0, then") != NULL, "nat wire: a NIC after none "
+	    "refused");
+	q = g;
+	q.nic[1] = CT_NAT_LAN;
+	tally_check((w = ct_nat_req_ok(&q)) != NULL &&
+	    strstr(w, "lan0, then") != NULL, "nat wire: lan0 twice refused");
+	q = g;
+	q.nic[1] = 7;
+	tally_check((w = ct_nat_req_ok(&q)) != NULL &&
+	    strstr(w, "lan0, then") != NULL, "nat wire: no such bridge "
+	    "refused");
+	q = g;
+	memset(q.nic, 0, sizeof(q.nic));
+	q.nfwd = 0;
+	q.dhcp = 0;
+	tally_check((w = ct_nat_req_ok(&q)) != NULL &&
+	    strcmp(w, "no NIC") == 0, "nat wire: NICs asked for none refused");
+	q = g;
+	q.nic[0] = CT_NAT_VMNAT;
+	q.nic[1] = CT_NAT_NONE;
+	tally_check((w = ct_nat_req_ok(&q)) != NULL &&
+	    strstr(w, "dhcp") != NULL, "nat wire: dhcp with no lan0 refused");
+	q = g;
+	q.nic[1] = CT_NAT_NONE;
+	tally_check((w = ct_nat_req_ok(&q)) != NULL &&
+	    strstr(w, "a forward") != NULL, "nat wire: a forward with no "
+	    "vmnat0 refused");
+	q = g;
+	q.nfwd = CT_FWD_MAX + 1;
+	tally_check((w = ct_nat_req_ok(&q)) != NULL &&
+	    strstr(w, "forwards") != NULL, "nat wire: past " CT_FWD_MAX_S
+	    " forwards refused");
+	q = g;
+	q.fwd[0].proto = 1;
+	tally_check((w = ct_nat_req_ok(&q)) != NULL &&
+	    strcmp(w, "not a forward") == 0, "nat wire: ICMP's forward "
+	    "refused");
+	q = g;
+	q.fwd[0].host = 0;
+	tally_check((w = ct_nat_req_ok(&q)) != NULL &&
+	    strcmp(w, "not a forward") == 0, "nat wire: port 0 refused");
+	q = g;
+	q.op = CT_NAT_PORTS;
+	memset(q.nic, 0, sizeof(q.nic));
+	q.dhcp = 0;
+	tally_check(ct_nat_req_ok(&q) == NULL, "nat wire: the forwards "
+	    "alone taken");
+	tally_check(sizeof(struct ct_nat_req) == 184, "nat wire: the "
+	    "request's size fixed, 184 (%zu)", sizeof(struct ct_nat_req));
+
+	/* A user's YAML asks; root's start refuses it (ct.c's check). */
+	memset(&c, 0, sizeof(c));
+	rc = conf("net:\n  - lan0\n  - vmnat0\nlan0: dhcp\nforward:\n"
+	    "  - tcp:8080:80\n", &c, why, sizeof(why));
+	tally_check(rc == 0 && c.asked && c.nnic == 2 && c.lan.dhcp &&
+	    c.nfwd == 1 && ct_user_refuse(&c) == NULL, "user: lan0 and "
+	    "vmnat0 asked, dhcp, a forward: taken (%s)", why);
+	ct_conf_free(&c);
+	rc = conf("net: lan0\n", &c, why, sizeof(why));
+	tally_check(rc == 0 && c.asked && !CT_LAN_SET(&c.lan),
+	    "user: lan0 asked, its address root's grant (%s)", why);
+	ct_conf_free(&c);
+	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		rc = conf(bad[i][0], &c, why, sizeof(why));
+		tally_check(rc == 0 && !c.asked && ct_user_refuse(&c) != NULL,
+		    "%s: refused", bad[i][1]);
+		ct_conf_free(&c);
+	}
+	/* Root's record: ct's keys, its NICs named. */
+	rc = conf(rec, &c, why, sizeof(why));
+	tally_check(rc == 0 && !c.asked && c.nnic == 2 && c.nmac == 2 &&
+	    c.nat == 0x0A535709U && c.lan.dhcp && c.nfwd == 1 &&
+	    strcmp(c.nic[0].br, "lan0") == 0, "record: lan0 and vmnat0, "
+	    "their MACs, the address, dhcp, a forward (%s)", why);
+	ct_conf_free(&c);
+
+	/* The grants: -f's ports, -l's lan0s. */
+	memset(&r, 0, sizeof(r));
+	tally_check(ct_grant_add(&r, "8080", NULL) == NULL &&
+	    ct_grant_add(&r, "443", NULL) == NULL && r.nport == 2 &&
+	    ct_granted(&r, 443) && !ct_granted(&r, 80), "grant: two ports");
+	tally_check((w = ct_grant_add(&r, "8080", NULL)) != NULL &&
+	    strstr(w, "twice") != NULL, "grant: a port twice refused");
+	tally_check(ct_grant_add(&r, "0", NULL) != NULL &&
+	    ct_grant_add(&r, "65536", NULL) != NULL &&
+	    ct_grant_add(&r, "80x", NULL) != NULL, "grant: 0, past 65535, "
+	    "not a number refused");
+	tally_check(ct_grant_add(&r, NULL, "dhcp") == NULL &&
+	    ct_grant_add(&r, NULL, "192.168.1.50/24 via 192.168.1.1") ==
+	    NULL && r.nlan == 2, "grant: dhcp and a static lan0");
+	tally_check(ct_grant_add(&r, NULL, "dhcp") != NULL &&
+	    ct_grant_add(&r, NULL, "192.168.1.50/24 via 192.168.1.1") !=
+	    NULL, "grant: dhcp twice, an address twice refused");
+	tally_check(ct_grant_add(&r, NULL, "10.83.87.5/24 via 10.83.87.1") !=
+	    NULL, "grant: a lan0 on vmnat0's subnet refused");
+	rc = vm_map_merge(&m, "u.yaml", "uid: 1000\nports:\n  - 8080\n"
+	    "lan0:\n  - dhcp\n  - \"192.168.1.51/24 via 192.168.1.1\"\n",
+	    strlen("uid: 1000\nports:\n  - 8080\nlan0:\n  - dhcp\n  - "
+	    "\"192.168.1.51/24 via 192.168.1.1\"\n"), why, sizeof(why));
+	memset(&r, 0, sizeof(r));
+	tally_check(rc == 0 && ct_grants_read(&m, &r, why, sizeof(why)) ==
+	    0 && r.nport == 1 && r.port[0] == 8080 && r.nlan == 2 &&
+	    r.lan[0].dhcp && r.lan[1].addr == 0xc0a80133U, "record: its "
+	    "grants read (%s)", why);
+	vm_map_free(&m);
+	rc = vm_map_merge(&m, "u.yaml", "ports:\n  - 8080\n  - 8080\n",
+	    strlen("ports:\n  - 8080\n  - 8080\n"), why, sizeof(why));
+	tally_check(rc == 0 && ct_grants_read(&m, &r, why, sizeof(why)) ==
+	    -1 && strstr(why, "twice") != NULL, "record: a port twice "
+	    "refused (%s)", why);
+	vm_map_free(&m);
+
+	/* A record's vmnat0 NIC pinned on a user's port, swmu. */
+	memset(&t, 0, sizeof(t));
+	t.m = &m;
+	t.nm = 1;
+	t.nuser = 1;
+	rc = vm_map_merge(&m, "r.yaml", rec, strlen(rec), why, sizeof(why));
+	n = rc == 0 ? vm_pins(&t, p, 4) : 0;
+	tally_check(n == 1 && strcmp(p[0].port, "swmuaabbcd1") == 0 &&
+	    p[0].addr == 0x0A535709U, "record: its vmnat0 port a user's, "
+	    "swmuaabbcd1 (%s)", n == 1 ? p[0].port : why);
+	t.nuser = 0;
+	n = rc == 0 ? vm_pins(&t, p, 4) : 0;
+	tally_check(n == 1 && strcmp(p[0].port, "swmcaabbcd1") == 0,
+	    "root's YAML: its port root's, swmcaabbcd1 (%s)", n == 1 ?
+	    p[0].port : "none");
+	vm_map_free(&m);
 }
 
 int
@@ -1370,7 +1593,7 @@ main(int argc, char **argv)
 	/* test_ct_boot's: an image sealed as its build seals it. */
 	if (argc == 4 && strcmp(argv[1], "seal") == 0)
 		return (seal_inner(argv[2], argv[3]));
-	tally_plan(173);
+	tally_plan(207);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
@@ -1391,6 +1614,7 @@ main(int argc, char **argv)
 	t_sum();
 	t_dhcp_id();
 	t_rootless();
+	t_net();
 	(void)snprintf(b, sizeof(b), "rm -rf -- %s", W);
 	(void)system(b);
 	return (tally_done());

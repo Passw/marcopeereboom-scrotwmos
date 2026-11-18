@@ -27,15 +27,21 @@
  *			  the helper to answer and close
  *   flood <n>            n connections held open, silent, then one
  *			  more's answer
+ *   nat <name> <ns|->    to vmnat's socket: name's NICs asked, vmnat0,
+ *			  the fd of the net namespace file ns sent (-:
+ *			  none)
+ *   lease <user> <name>  to vmnat's socket: a keeper's lease, forged
  */
 
 #include "installer/ct.h"
 
 #include <sys/random.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 
 #include <err.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,18 +50,59 @@
 #include <unistd.h>
 
 static int
-dial(void)
+dial_at(const char *sock)
 {
 	struct sockaddr_un	sun;
 	int			fd;
 
 	memset(&sun, 0, sizeof(sun));
 	sun.sun_family = AF_UNIX;
-	(void)strlcpy(sun.sun_path, CT_PLACE_SOCK, sizeof(sun.sun_path));
+	(void)strlcpy(sun.sun_path, sock, sizeof(sun.sun_path));
 	if ((fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)) < 0 ||
 	    connect(fd, (struct sockaddr *)&sun, sizeof(sun)) != 0)
-		err(1, "%s", CT_PLACE_SOCK);
+		err(1, "%s", sock);
 	return (fd);
+}
+
+static int
+dial(void)
+{
+	return (dial_at(CT_PLACE_SOCK));
+}
+
+static int	answer(int, int);
+
+/* q to vmnat's socket, ns (-1: none) with it, its answer printed. */
+static int
+nat(const struct ct_nat_req *q, int ns)
+{
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(sizeof(int))];
+	}		 cm;
+	struct msghdr	 mh;
+	struct cmsghdr	*c;
+	struct iovec	 iov;
+	int		 fd;
+
+	memset(&mh, 0, sizeof(mh));
+	iov.iov_base = (void *)(uintptr_t)q;
+	iov.iov_len = sizeof(*q);
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	if (ns >= 0) {
+		memset(&cm, 0, sizeof(cm));
+		mh.msg_control = cm.b;
+		mh.msg_controllen = sizeof(cm.b);
+		c = CMSG_FIRSTHDR(&mh);
+		c->cmsg_level = SOL_SOCKET;
+		c->cmsg_type = SCM_RIGHTS;
+		c->cmsg_len = CMSG_LEN(sizeof(int));
+		memcpy(CMSG_DATA(c), &ns, sizeof(int));
+	}
+	fd = dial_at(CT_NAT_SOCK);
+	(void)sendmsg(fd, &mh, MSG_NOSIGNAL);
+	return (answer(fd, 90));
 }
 
 /* The answer on fd, waited for secs at most, printed.  0, or 1. */
@@ -93,6 +140,7 @@ req(struct ct_place_req *q, const char *name, const char *image)
 int
 main(int argc, char **argv)
 {
+	struct ct_nat_req	 nq;
 	struct ct_place_req	 q;
 	struct timespec		 t0, t1;
 	unsigned char		 b[sizeof(q) + 64];
@@ -148,7 +196,29 @@ main(int argc, char **argv)
 		fd = dial();
 		return (answer(fd, 30));
 	}
+	if ((argc == 4 && strcmp(argv[1], "nat") == 0) ||
+	    (argc == 4 && strcmp(argv[1], "lease") == 0)) {
+		memset(&nq, 0, sizeof(nq));
+		nq.magic = CT_NAT_MAGIC;
+		if (strcmp(argv[1], "nat") == 0) {
+			nq.op = CT_NAT_NICS;
+			nq.nic[0] = CT_NAT_VMNAT;
+			(void)strlcpy(nq.name, argv[2], sizeof(nq.name));
+			fd = strcmp(argv[3], "-") == 0 ? -1 : open(argv[3],
+			    O_RDONLY | O_CLOEXEC);
+			if (strcmp(argv[3], "-") != 0 && fd < 0)
+				err(1, "%s", argv[3]);
+			return (nat(&nq, fd));
+		}
+		nq.op = CT_NAT_LEASE;
+		(void)strlcpy(nq.user, argv[2], sizeof(nq.user));
+		(void)strlcpy(nq.name, argv[3], sizeof(nq.name));
+		nq.addr = 0xc0000232U;		/* 192.0.2.50 */
+		nq.bits = 24;
+		return (nat(&nq, -1));
+	}
 	fprintf(stderr, "usage: place_poke good <name> <image> | big | "
-	    "garbage | short | slow <secs> | flood <n>\n");
+	    "garbage | short | slow <secs> | flood <n> | nat <name> <ns|-> "
+	    "| lease <user> <name>\n");
 	return (2);
 }

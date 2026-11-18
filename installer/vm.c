@@ -713,7 +713,7 @@ cmd_vm(int argc, char **argv)
 			return (2);
 		}
 		return (vm_root("vm") != 0 ? 1 : vm_port(&vm_kind, argv[0],
-		    strcmp(argv[1], "add") == 0, argv[2]));
+		    strcmp(argv[1], "add") == 0, argv[2], NULL));
 	}
 	if (strcmp(cmd, "clone") == 0 && argc == 2) {
 		if (!vm_name_ok(argv[0]) || !vm_name_ok(argv[1])) {

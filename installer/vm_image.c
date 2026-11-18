@@ -311,16 +311,25 @@ text_kind(struct vm_text *t, const struct sv_kind *kind, int skip)
 	return (rc);
 }
 
+const struct sv_kind	ct_nat_kind = { "ct", CT_NAT_DIR, NULL, NULL,
+    NULL, NULL, NULL, 0, 0, NULL };
+
 int
 vm_text_read(struct vm_text *t, int skip)
 {
+	size_t	n;
+
 	memset(t, 0, sizeof(*t));
-	if (text_add(t, "", 0) != 0 || text_kind(t, &vm_kind, skip) != 0 ||
-	    text_kind(t, &ct_kind, skip) != 0) {
-		vm_text_free(t);
-		return (-1);
+	if (text_add(t, "", 0) == 0 && text_kind(t, &vm_kind, skip) == 0 &&
+	    text_kind(t, &ct_kind, skip) == 0) {
+		n = t->nm;
+		if (text_kind(t, &ct_nat_kind, skip) == 0) {
+			t->nuser = t->nm - n;
+			return (0);
+		}
 	}
-	return (0);
+	vm_text_free(t);
+	return (-1);
 }
 
 int
@@ -978,7 +987,7 @@ create_locked(const char *name, const char *image, const char *size,
     int *lk)
 {
 	struct vm_map	 m = { NULL, 0 };
-	struct vm_text	 t = { NULL, 0, NULL, 0 };
+	struct vm_text	 t = { NULL, 0, NULL, 0, 0 };
 	struct vm_opt	*o;
 	struct stat	 sb;
 	char		 img[PATH_MAX], frag[PATH_MAX], qcow[PATH_MAX];
@@ -1237,7 +1246,7 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
     int *lk)
 {
 	struct vm_map	 m = { NULL, 0 };
-	struct vm_text	 t = { NULL, 0, NULL, 0 };
+	struct vm_text	 t = { NULL, 0, NULL, 0, 0 };
 	struct stat	 sb;
 	enum vm_state	 st;
 	char		 from[PATH_MAX], qcow[PATH_MAX], yaml[PATH_MAX];
@@ -1538,7 +1547,7 @@ vm_image_rm(const char *image)
 	static const char *const	  ext[] = { ".qcow2", ".sha256", ".log",
 	    ".yaml" };
 	struct dirent			**d = NULL;
-	struct vm_text			  t = { NULL, 0, NULL, 0 };
+	struct vm_text			  t = { NULL, 0, NULL, 0, 0 };
 	char				  img[PATH_MAX], p[PATH_MAX];
 	char				  b[PATH_MAX];
 	size_t				  i;

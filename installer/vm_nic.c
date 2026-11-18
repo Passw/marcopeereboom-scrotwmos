@@ -319,11 +319,12 @@ vm_fwds(const struct vm_text *t, struct net_nat_fwd *f, size_t max)
 
 /*
  * A container's NIC on VMNAT_BR in m: its MAC into mac, its port's name
- * into port.  1, 0 (none), or -1 (net and mac not in step).
+ * into port (user: a user's record, CT_VETH_UHOST).  1, 0 (none), or -1
+ * (net and mac not in step).
  */
 static int
 pin_ct(const struct vm_map *m, uint8_t mac[VM_MAC_LEN],
-    char port[IFNAMSIZ])
+    char port[IFNAMSIZ], int user)
 {
 	const struct vm_opt	*net, *mo;
 	size_t			 i;
@@ -338,8 +339,8 @@ pin_ct(const struct vm_map *m, uint8_t mac[VM_MAC_LEN],
 	if ((mo = vm_map_get(m, "mac")) == NULL || i >= mo->n ||
 	    mo->v[i] == NULL || vm_mac_parse(mo->v[i], mac) != 0)
 		return (-1);
-	(void)snprintf(port, IFNAMSIZ, CT_VETH_HOST, mac[3], mac[4], mac[5],
-	    (int)i);
+	(void)snprintf(port, IFNAMSIZ, user ? CT_VETH_UHOST : CT_VETH_HOST,
+	    mac[3], mac[4], mac[5], (int)i);
 	return (1);
 }
 
@@ -381,7 +382,8 @@ vm_pins(const struct vm_text *t, struct net_nat_pin *p, size_t max)
 			continue;
 		}
 		memset(&p[n], 0, sizeof(p[n]));
-		r = pin_ct(&t->m[i], p[n].mac, p[n].port);
+		r = pin_ct(&t->m[i], p[n].mac, p[n].port,
+		    i >= t->nm - t->nuser);
 		if (r == 0) {
 			r = vm_nat_seed(&t->m[i], &s, why, sizeof(why));
 			if (r == 1 && vm_mac_parse(s.mac, p[n].mac) != 0)

@@ -77,6 +77,10 @@
 #define NAT_PINIP_RULES	2		/* its guest's accept, drop */
 #define NAT_PINARP_RULES 4		/* not Ethernet IPv4, own, probe, drop */
 #define NAT_PININ_RULES	1		/* a link-local destination's drop */
+/* With a lan bridge (net_nat_bridge_pin's lan): each chain's more. */
+#define NAT_PIN_LAN	3		/* its others', the user port's, IPv6 */
+#define NAT_PINIP_LAN	1		/* IPv4 from 0.0.0.0: DHCP's */
+#define NAT_PININ_LAN	1		/* its user ports' link-local drop */
 #define NAT_SET_PGUEST	"pin-guest"	/* a guest's MAC . its address */
 #define NAT_SET_PCTMAC	"pin-ctmac"	/* a container's MAC, its port's alone */
 #define NAT_SET_PPORT	"pin-port"	/* a container's port . its MAC */
@@ -1762,6 +1766,7 @@ net_nat_bridge_laid(uint32_t dns, size_t nf)
  * name now; -1 none laid by this process (its first lay fills 0).
  */
 static int	pin_gen = -1;
+static int	pin_lan;	/* the last lay's: a lan bridge, 1 or 0 */
 
 /* A pin set's name of generation g into b. */
 static const char *
@@ -1838,36 +1843,66 @@ pin_drop(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain)
 	rule_end(b, exprs);
 }
 
+/* From a port of prefix pfx, a source MAC not that port's own: dropped. */
+static void
+pin_own(struct nlbuf *b, uint16_t req, uint32_t *seq, const char *pfx,
+    int g)
+{
+	char	port[PIN_NAME_MAX];
+	size_t	exprs;
+
+	exprs = pin_rule(b, req, (*seq)++, NAT_CHAIN_PIN);
+	match_if(b, NFT_META_IIFNAME, pfx, (uint16_t)strlen(pfx),
+	    NFT_CMP_EQ);
+	pin_port_key(b);
+	expr_lookup(b, pin_set(port, NAT_SET_PPORT, g), pin_id(2, g),
+	    NFT_LOOKUP_F_INV);
+	expr_drop(b);
+	rule_end(b, exprs);
+}
+
 /*
  * pin's rules, the sets of generation g: a frame of another bridge than
  * br (its whole name) is not pin's.  From a port of prefix ctp (a
  * container's), a source MAC not that port's own, and from any port a
  * container's MAC but from its own port, dropped.  IPv4 to pin-ip, ARP
  * to pin-arp, by the Ethernet header's type; anything else (IPv6, a
- * VLAN's tag, another type) dropped.  Their count of acks.
+ * VLAN's tag, another type) dropped.  With lan, a second bridge: its
+ * ports of prefix utp (a user's containers') pinned the same, their IPv6
+ * passed; on either bridge a utp port's MAC its own; lan's other ports'
+ * frames not pin's.  Their count of acks.
  */
 static int
 pin_rules(struct nlbuf *b, uint16_t req, uint32_t *seq, const char *br,
-    const char *ctp, int g)
+    const char *lan, const char *ctp, const char *utp, int g)
 {
 	char	port[PIN_NAME_MAX], ctmac[PIN_NAME_MAX];
 	size_t	exprs;
 
 	(void)pin_set(port, NAT_SET_PPORT, g);
 	(void)pin_set(ctmac, NAT_SET_PCTMAC, g);
+	/* lan's: a port of utp's pin's, any other's not. */
+	if (lan != NULL) {
+		exprs = pin_rule(b, req, (*seq)++, NAT_CHAIN_PIN);
+		match_if(b, NFT_META_BRI_IIFNAME, lan,
+		    (uint16_t)(strlen(lan) + 1), NFT_CMP_EQ);
+		match_if(b, NFT_META_IIFNAME, utp, (uint16_t)strlen(utp),
+		    NFT_CMP_NEQ);
+		expr_verdict(b, NF_ACCEPT, NULL);
+		rule_end(b, exprs);
+	}
 	exprs = pin_rule(b, req, (*seq)++, NAT_CHAIN_PIN);
 	match_if(b, NFT_META_BRI_IIFNAME, br, (uint16_t)(strlen(br) + 1),
 	    NFT_CMP_NEQ);
+	if (lan != NULL)
+		match_if(b, NFT_META_BRI_IIFNAME, lan,
+		    (uint16_t)(strlen(lan) + 1), NFT_CMP_NEQ);
 	expr_verdict(b, NF_ACCEPT, NULL);
 	rule_end(b, exprs);
 
-	exprs = pin_rule(b, req, (*seq)++, NAT_CHAIN_PIN);
-	match_if(b, NFT_META_IIFNAME, ctp, (uint16_t)strlen(ctp),
-	    NFT_CMP_EQ);
-	pin_port_key(b);
-	expr_lookup(b, port, pin_id(2, g), NFT_LOOKUP_F_INV);
-	expr_drop(b);
-	rule_end(b, exprs);
+	pin_own(b, req, seq, ctp, g);
+	if (lan != NULL)
+		pin_own(b, req, seq, utp, g);
 
 	exprs = pin_rule(b, req, (*seq)++, NAT_CHAIN_PIN);
 	pin_ll(b, NFT_REG_1, 6, ETH_ALEN);		/* ether saddr */
@@ -1887,24 +1922,48 @@ pin_rules(struct nlbuf *b, uint16_t req, uint32_t *seq, const char *br,
 	expr_verdict(b, NFT_GOTO, NAT_CHAIN_PINARP);
 	rule_end(b, exprs);
 
+	/* lan's IPv6, its MAC its port's own (above): SLAAC's, mDNS's. */
+	if (lan != NULL) {
+		exprs = pin_rule(b, req, (*seq)++, NAT_CHAIN_PIN);
+		match_if(b, NFT_META_BRI_IIFNAME, lan,
+		    (uint16_t)(strlen(lan) + 1), NFT_CMP_EQ);
+		pin_type(b, ETH_P_IPV6);
+		expr_verdict(b, NF_ACCEPT, NULL);
+		rule_end(b, exprs);
+	}
 	pin_drop(b, req, (*seq)++, NAT_CHAIN_PIN);
-	return (NAT_PIN_RULES);
+	return (NAT_PIN_RULES + (lan != NULL ? NAT_PIN_LAN : 0));
 }
 
 /* pin-ip's: its source MAC . its source address a guest's, or dropped. */
 static int
-pin_ip_rules(struct nlbuf *b, uint16_t req, uint32_t *seq, int g)
+pin_ip_rules(struct nlbuf *b, uint16_t req, uint32_t *seq, const char *lan,
+    int g)
 {
-	char	guest[PIN_NAME_MAX];
-	size_t	exprs = pin_rule(b, req, (*seq)++, NAT_CHAIN_PINIP);
+	char		guest[PIN_NAME_MAX];
+	uint32_t	zero = 0;
+	size_t		exprs = pin_rule(b, req, (*seq)++, NAT_CHAIN_PINIP);
 
 	pin_ll(b, NFT_REG32_00, 6, ETH_ALEN);		/* ether saddr */
 	pin_nh(b, NFT_REG32_02, 12, 4);			/* ip saddr */
 	expr_lookup(b, pin_set(guest, NAT_SET_PGUEST, g), pin_id(0, g), 0);
 	expr_verdict(b, NF_ACCEPT, NULL);
 	rule_end(b, exprs);
+	/*
+	 * lan's DHCP: a lease asked from 0.0.0.0, its MAC its port's own
+	 * (pin's): no address of its own yet, or one lost.
+	 */
+	if (lan != NULL) {
+		exprs = pin_rule(b, req, (*seq)++, NAT_CHAIN_PINIP);
+		match_if(b, NFT_META_BRI_IIFNAME, lan,
+		    (uint16_t)(strlen(lan) + 1), NFT_CMP_EQ);
+		pin_nh(b, NFT_REG_1, 12, 4);		/* ip saddr */
+		expr_cmp(b, NFT_CMP_EQ, &zero, sizeof(zero));
+		expr_verdict(b, NF_ACCEPT, NULL);
+		rule_end(b, exprs);
+	}
 	pin_drop(b, req, (*seq)++, NAT_CHAIN_PINIP);
-	return (NAT_PINIP_RULES);
+	return (NAT_PINIP_RULES + (lan != NULL ? NAT_PINIP_LAN : 0));
 }
 
 /*
@@ -1977,8 +2036,9 @@ pin_arp_rules(struct nlbuf *b, uint16_t req, uint32_t *seq, int g)
  * host's stack as from the port, not the bridge, past every rule of
  * br's own and pin's prerouting -- dropped, and so not learned either.
  */
-static int
-pin_in_rules(struct nlbuf *b, uint16_t req, uint32_t *seq, const char *br)
+static void
+pin_in_rule(struct nlbuf *b, uint16_t req, uint32_t *seq, const char *br,
+    const char *pfx)
 {
 	static const uint8_t	ll[4] = { 0x01, 0x80, 0xc2, 0x00 };
 	uint32_t		mask, zero = 0;
@@ -1989,6 +2049,9 @@ pin_in_rules(struct nlbuf *b, uint16_t req, uint32_t *seq, const char *br)
 	exprs = pin_rule(b, req, (*seq)++, NAT_CHAIN_PININ);
 	match_if(b, NFT_META_BRI_IIFNAME, br, (uint16_t)(strlen(br) + 1),
 	    NFT_CMP_EQ);
+	if (pfx != NULL)
+		match_if(b, NFT_META_IIFNAME, pfx, (uint16_t)strlen(pfx),
+		    NFT_CMP_EQ);
 	pin_ll(b, NFT_REG_1, 0, sizeof(ll));		/* ether daddr */
 	expr_cmp(b, NFT_CMP_EQ, ll, sizeof(ll));
 	pin_ll(b, NFT_REG_1, 4, 2);
@@ -1996,7 +2059,17 @@ pin_in_rules(struct nlbuf *b, uint16_t req, uint32_t *seq, const char *br)
 	expr_cmp(b, NFT_CMP_EQ, &zero, sizeof(zero));
 	expr_drop(b);
 	rule_end(b, exprs);
-	return (NAT_PININ_RULES);
+}
+
+/* pin-in's: br's every port's; lan's, its ports of utp's alone. */
+static int
+pin_in_rules(struct nlbuf *b, uint16_t req, uint32_t *seq, const char *br,
+    const char *lan, const char *utp)
+{
+	pin_in_rule(b, req, seq, br, NULL);
+	if (lan != NULL)
+		pin_in_rule(b, req, seq, lan, utp);
+	return (NAT_PININ_RULES + (lan != NULL ? NAT_PININ_LAN : 0));
 }
 
 /* One set's elements, from (key len klen each), n of them, one message. */
@@ -2142,8 +2215,8 @@ net_nat_pin_live(void)
 }
 
 int
-net_nat_bridge_pin(const char *br, const char *ctp,
-    const struct net_nat_pin *p, size_t n)
+net_nat_bridge_pin(const char *br, const char *lan, const char *ctp,
+    const char *utp, const struct net_nat_pin *p, size_t n)
 {
 	static const char *const	sets[4] = { NAT_SET_PGUEST,
 	    NAT_SET_PCTMAC, NAT_SET_PPORT, NAT_SET_PMAC };
@@ -2207,13 +2280,16 @@ net_nat_bridge_pin(const char *br, const char *ctp,
 	nat_flush_af(&b, req, seq++, NFPROTO_BRIDGE, NAT_CHAIN_PINIP);
 	nat_flush_af(&b, req, seq++, NFPROTO_BRIDGE, NAT_CHAIN_PINARP);
 	want += 8;
-	want += pin_rules(&b, req, &seq, br, ctp, g);
-	want += pin_ip_rules(&b, req, &seq, g);
+	if (lan == NULL || utp == NULL)
+		lan = utp = NULL;
+	want += pin_rules(&b, req, &seq, br, lan, ctp, utp, g);
+	want += pin_ip_rules(&b, req, &seq, lan, g);
 	want += pin_arp_rules(&b, req, &seq, g);
-	want += pin_in_rules(&b, req, &seq, br);
+	want += pin_in_rules(&b, req, &seq, br, lan, utp);
 	if (nat_commit(&b, seq, want) != 0)
 		goto out;
 	pin_gen = g;
+	pin_lan = lan != NULL;
 	rc = 0;
 out:
 	pin_keys_free(&k);
@@ -2288,8 +2364,10 @@ net_nat_pin_laid(size_t n, size_t nct)
 	    (port = pin_count(pin_set(name, NAT_SET_PPORT, pin_gen))) == -1 ||
 	    (mac = pin_count(pin_set(name, NAT_SET_PMAC, pin_gen))) == -1)
 		return (-1);
-	return (pin == NAT_PIN_RULES && ip == NAT_PINIP_RULES &&
-	    arp == NAT_PINARP_RULES && in == NAT_PININ_RULES &&
+	return (pin == NAT_PIN_RULES + (pin_lan ? NAT_PIN_LAN : 0) &&
+	    ip == NAT_PINIP_RULES + (pin_lan ? NAT_PINIP_LAN : 0) &&
+	    arp == NAT_PINARP_RULES &&
+	    in == NAT_PININ_RULES + (pin_lan ? NAT_PININ_LAN : 0) &&
 	    (size_t)guest == n && (size_t)ctmac == nct &&
 	    (size_t)port == nct && (size_t)mac == n);
 }

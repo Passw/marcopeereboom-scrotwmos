@@ -24,6 +24,7 @@
 #include <sys/stat.h>
 
 #include <stdio.h>
+#include <time.h>
 
 /*
  * byol's containers (swmtool ct, doc/design-byol-containers.md): a Void
@@ -172,10 +173,71 @@ enum ct_net {
 #define CT_VETH_PREFIX	"swmc"
 /* A NIC's host end's name: the prefix, its MAC's last three bytes, its index. */
 #define CT_VETH_HOST	CT_VETH_PREFIX "%02x%02x%02x%d"
+/*
+ * A user's container's, vmnat's: CT_VETH_USER, so the pins hold every
+ * such port to its record on lan0 too (net_nat_bridge_pin's utp).
+ */
+#define CT_VETH_USER	"swmu"
+#define CT_VETH_UHOST	CT_VETH_USER "%02x%02x%02x%d"
 struct ct_nic {
 	char	br[8];				/* lan0 or VMNAT_BR */
 	uint8_t	mac[VM_MAC_LEN];
+	int	user;				/* a user's: CT_VETH_USER */
 };
+
+/*
+ * vmnat's socket for a user's containers (vmnat.c; the design's "The
+ * network"): CT_NAT_SOCK, root's, 0666, the place helper's rules -- the
+ * peer's uid against the records, one fixed-size request, the answer
+ * (struct ct_place_ans, start 0), the close, a child per connection, the
+ * same limits.  CT_NAT_NICS: the NICs a user's YAML asks for, its net
+ * namespace's fd by SCM_RIGHTS, and its forwards; CT_NAT_PORTS: the
+ * forwards alone; CT_NAT_LEASE: lan0: dhcp's keeper's lease, the ct
+ * user's alone to send.  A request names no MAC, address or path.
+ */
+#define CT_NAT_SOCK	"/run/ct-nat.sock"
+#define CT_NAT_MAGIC	0x73776d6eU		/* "swmn" */
+enum ct_nat_op {
+	CT_NAT_NICS = 1,
+	CT_NAT_PORTS,
+	CT_NAT_LEASE
+};
+enum ct_nat_br { CT_NAT_NONE, CT_NAT_LAN, CT_NAT_VMNAT };
+struct ct_nat_fwd {
+	uint8_t		proto;			/* IPPROTO_TCP, _UDP */
+	uint8_t		pad;
+	uint16_t	host;
+	uint16_t	guest;
+};
+struct ct_nat_req {
+	uint32_t		magic;
+	uint32_t		op;
+	char			user[VM_USER_MAX + 1];	/* LEASE's: whose */
+	char			name[VM_NAME_MAX + 1];
+	uint8_t			nic[CT_NICS_MAX];	/* ct_nat_br's, net's */
+	uint8_t			dhcp;		/* lan0: dhcp, not a grant's */
+	uint8_t			nfwd;
+	struct ct_nat_fwd	fwd[CT_FWD_MAX];
+	uint32_t		addr;		/* LEASE's, host order; 0 */
+	int32_t			bits;
+};
+/* A user's name, useradd's: [a-z_][a-z0-9_-]*, VM_USER_MAX.  1 or 0. */
+int		 ct_user_name_ok(const char *u);
+/* A request as vmnat takes it, before the peer's checks: NULL, or why. */
+const char	*ct_nat_req_ok(const struct ct_nat_req *q);
+/*
+ * Root's for a user's containers, vmnat's alone: CT_NAT_DIR, root's,
+ * 0700, a YAML each container with NICs, <user>.<name>.yaml (a user's
+ * name and a container's have no dot), ct's network keys (net, mac,
+ * VMNAT_BR, lan0, forward) as root's YAMLs have them: vm_text_read's
+ * third directory, so root's pools and a user's are one.  A lease of
+ * lan0: dhcp's, <user>.<name>.lease, "addr/bits".  The keepers' cgroups
+ * CT_NAT_KEEP_CG/<user>.<name>/, root's.
+ */
+#define CT_NAT_DIR	"/var/lib/scrotwmos/ct-users-net"
+#define CT_NAT_LEASE_EXT ".lease"
+#define CT_NAT_KEEP_CG	"/sys/fs/cgroup/scrotwmos-ct-keepers"
+extern const struct sv_kind	ct_nat_kind;	/* CT_NAT_DIR's (vm_image.c) */
 
 /*
  * lan0's address, the YAML's lan0 key: "<addr>/<bits> via <gw>", then
@@ -269,6 +331,11 @@ struct ct_conf {
 	size_t		 nbind;
 	char		*fwd[CT_FWD_MAX];	/* VM_FWD_KEY's, vm_fwd.c */
 	size_t		 nfwd;
+	/*
+	 * NICs with no mac and no address: a user's YAML's, which asks;
+	 * vmnat names them (CT_NAT_NICS), root's start refuses it.
+	 */
+	int		 asked;
 };
 
 /*
@@ -394,6 +461,45 @@ int	ct_net_mine(const struct stat *its);
  * as root.  0, or -1 said.
  */
 int	ct_nics_clean(const struct ct_conf *c);
+/*
+ * c's NICs (ct_run.c), as host root: the pairs laid, the peers into the
+ * net namespace ns as eth<i>, their addresses there (a child's setns),
+ * as a root container's run and pid 1 lay them.  vmnat's, for a user's
+ * container.  0, or -1 said.
+ */
+int	ct_nics_give(const char *name, const struct ct_conf *c, int ns);
+/* eth<i> of c's lan0 NIC into eth: its index, or -1 with none. */
+int	ct_lan_eth(const struct ct_conf *c, char eth[IFNAMSIZ]);
+/*
+ * lan0: dhcp's keeper (ct_run.c), root's till its client runs: the net
+ * namespace ns entered; the tree's own DHCP client there on eth
+ * (net_dhcp.c, the one the dom0 runs), IPv6 left on, the lease held to
+ * lan0's rule (ct_lan_ok), the resolver file rfd written in place: its
+ * engine exec'd as root, which drops to its own uid in an empty net
+ * namespace.  Then uid's, gid's, with CAP_NET_ADMIN alone, parent its
+ * parent and its death its (0: none), and a byte on ack (-1: none).  It
+ * applies the lease, renews it, takes it off when lost, each change told
+ * to note; a refused one off, the engine asked again later.  It ends
+ * with its engine, or when live (NULL: none) says the run is gone.
+ * Root's run forks one in its cgroup's CT_CG_KEEPER; vmnat one for a
+ * user's container in CT_NAT_KEEP_CG/<user>.<name>.
+ */
+struct net_dhcp;
+struct ct_keep {
+	const char	*name;			/* said */
+	const char	*user;			/* vmnat's: whose */
+	char		 eth[IFNAMSIZ];
+	int		 ns;
+	int		 rfd;
+	int		 ack;
+	uid_t		 uid;
+	gid_t		 gid;
+	pid_t		 parent;
+	void		(*note)(const struct ct_keep *,
+			    const struct net_dhcp *);
+	int		(*live)(const struct ct_keep *);
+};
+void	ct_keep(const struct ct_keep *k) __attribute__((noreturn));
 
 /*
  * NIC i's links' names: the host end, swmc<mac>i, and its peer in the
@@ -515,7 +621,7 @@ int	ct_subid_retire_files(const char *owner);
 int	ct_place_create(const char *name, const char *image,
 	    unsigned long *start, char *why, size_t wn);
 int	ct_user_create(const char *name, const char *image, const char *size,
-	    enum ct_net net);
+	    enum ct_net net, int nics, const struct ct_lan *lan);
 /*
  * One request to the place helper, its answer into a (ct_user.c): 0
  * done, or -1 said (its refusal's words).
@@ -524,10 +630,76 @@ int	ct_place_ask(enum ct_place_op op, const char *name, const char *image,
 	    struct ct_place_ans *a);
 /*
  * What a user's container cannot have, which root's can (the design's
- * list): a NIC on a bridge, lan0, a forward, a device bind.  Why, or
+ * list): a NIC that names its MAC or address, a device bind.  Why, or
  * NULL (vm_conf.c).
  */
 const char	*ct_user_refuse(const struct ct_conf *c);
+/*
+ * A user's record, CT_USERS/<user>.yaml (ct_user.c): who, their cgroup's
+ * limits, and root's grants: ports, the host ports their forwards may
+ * take (-f); lan, lan0's (-l), each a static address one container of
+ * theirs holds at a time, or dhcp.  Read: root's file alone, its user's
+ * uid, said.  0, or -1.
+ */
+#define CT_REC_LANS	8
+#define CT_REC_LANS_S	CT_STR(CT_REC_LANS)
+struct ct_record {
+	uid_t		uid;
+	int64_t		memory;			/* -1 none */
+	int64_t		pids;			/* -1 none */
+	uint16_t	port[VM_FWD_MAX];
+	size_t		nport;
+	struct ct_lan	lan[CT_REC_LANS];
+	size_t		nlan;
+};
+int	ct_record_read(const char *user, struct ct_record *r);
+/*
+ * A port of -f's, or a lan0 of -l's, added to r's grants (vm_conf.c): a
+ * port once, VM_FWD_MAX of them; lan0's words (ct_lan_parse), dhcp once,
+ * a static address once, CT_REC_LANS of them.  NULL, or why.  read: m's,
+ * a record's ports and lan0, into r: 0, or -1 with why.
+ */
+const char	*ct_grant_add(struct ct_record *r, const char *port,
+		    const char *lan);
+int		 ct_grants_read(const struct vm_map *m, struct ct_record *r,
+		    char *why, size_t wn);
+/* r's ports hold port?  1 or 0. */
+int		 ct_granted(const struct ct_record *r, uint16_t port);
+/* uid a user's with a record, its uid theirs: 1 or 0, quiet. */
+int	ct_user_known(uid_t uid);
+/*
+ * The helpers' socket, the place helper's and vmnat's (ct_user.c): listen
+ * on sock, root's, 0666, SIGPIPE ignored: its fd, or -1 said.  take: one
+ * connection accepted, its peer's uid (SO_PEERCRED) known, a slot of k
+ * free and the uid under CT_PLACE_CONNS and CT_PLACE_RATE: its fd, uid
+ * and slot; else refused, closed, -1.  reap: k's children gone, freed.
+ * ct_ans_send: one answer; a peer gone is no matter.
+ */
+#define CT_PLACE_UIDS	64	/* the helper's per-uid table */
+#define CT_PLACE_KIDS	256	/* its children at once, all uids' */
+struct ct_book {
+	struct { pid_t pid; uid_t uid; }	kid[CT_PLACE_KIDS];
+	struct { uid_t uid; time_t t; int n; }	rate[CT_PLACE_UIDS];
+};
+int	ct_helper_listen(const char *sock);
+int	ct_helper_take(int lfd, struct ct_book *k, int (*known)(uid_t),
+	    uid_t *uid, int *slot);
+void	ct_helper_reap(struct ct_book *k);
+void	ct_ans_send(int fd, int status, unsigned long start, const char *why);
+/*
+ * One request to vmnat's socket (ct_user.c), q's magic set here, ns (-1:
+ * none) sent with it: 0 done, or -1 said (its refusal's words).
+ */
+int	ct_nat_ask(struct ct_nat_req *q, int ns);
+/* s, a forward's words (vm_fwd_parse), onto q's.  0, or -1 said. */
+int	ct_nat_fwd_put(struct ct_nat_req *q, const char *s);
+/*
+ * vm_port's ask for a user's ct port: name's forwards as m holds them
+ * sent to vmnat (CT_NAT_PORTS), which checks them against the grants
+ * and the guests' and lays them.  0, or -1 said.
+ */
+struct vm_map;
+int	ct_nat_ports(const char *name, const struct vm_map *m);
 /* ct allow, deny, userboot (runsvdir-<user>'s run), placed (ct_user.c). */
 int	ct_allow(int argc, char **argv);
 int	ct_deny(int argc, char **argv);

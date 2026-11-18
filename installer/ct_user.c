@@ -18,19 +18,22 @@
  * Rootless containers, root's side (doc/design-byol-containers.md,
  * "Rootless"): a user's record and place (ct allow, ct deny), their
  * runsvdir's boot (ct userboot), and the place helper (ct placed), the
- * one root service that copies and shifts a user's root; and the user's
- * side of its wire (ct_place_ask).
+ * one root service that copies and shifts a user's root; the helpers'
+ * socket, its and vmnat's; and the user's side of their wires
+ * (ct_place_ask, ct_nat_ask).
  */
 
 #include "installer/appliance.h"	/* fill_file_at */
 #include "installer/ct.h"
 #include "installer/install.h"
 #include "lib/libsession/beneath.h"
+#include "lib/libsession/net_nat.h"	/* struct net_nat_fwd */
 #include "lib/libsession/sysfs.h"
 
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 
@@ -55,31 +58,6 @@
 #define CT_CG_DEPTH	"2"	/* <uid>/<name>/{run,ct}, <uid>/sv */
 #define CT_PLACE_COPY_S	1800	/* a create's copy and shift, at most */
 #define CT_KILL_ROUNDS	50	/* deny's scans of /proc, 100 ms apart */
-#define CT_PLACE_UIDS	64	/* the helper's per-uid table */
-#define CT_PLACE_KIDS	256	/* its children at once, all uids' */
-
-/* A user's record, CT_USERS/<user>.yaml: who, and their cgroup's limits. */
-struct ct_record {
-	uid_t		uid;
-	int64_t		memory;		/* -1 none */
-	int64_t		pids;		/* -1 none */
-};
-
-/* A user's name, useradd's: [a-z_][a-z0-9_-]*, VM_USER_MAX.  1 or 0. */
-static int
-user_name_ok(const char *u)
-{
-	size_t	i, n = strlen(u);
-
-	if (n == 0 || n > VM_USER_MAX || !((u[0] >= 'a' && u[0] <= 'z') ||
-	    u[0] == '_'))
-		return (0);
-	for (i = 1; i < n; i++)
-		if (!((u[i] >= 'a' && u[i] <= 'z') || (u[i] >= '0' &&
-		    u[i] <= '9') || u[i] == '_' || u[i] == '-'))
-			return (0);
-	return (1);
-}
 
 static void
 rec_path(char *b, size_t n, const char *user)
@@ -175,6 +153,10 @@ rec_read_of(const char *user, struct ct_record *r, int deny)
 		warnx("%s: pids", p);
 		goto out;
 	}
+	if (ct_grants_read(&m, r, why, sizeof(why)) != 0) {
+		warnx("%s: %s", p, why);
+		goto out;
+	}
 	rc = 0;
 out:
 	vm_map_free(&m);
@@ -182,8 +164,8 @@ out:
 	return (rc);
 }
 
-static int
-rec_read(const char *user, struct ct_record *r)
+int
+ct_record_read(const char *user, struct ct_record *r)
 {
 	return (rec_read_of(user, r, 0));
 }
@@ -192,7 +174,8 @@ rec_read(const char *user, struct ct_record *r)
 static int
 rec_write(const char *user, const struct ct_record *r)
 {
-	char	p[SV_PATH], t[PATH_MAX], b[256];
+	char	p[SV_PATH], t[PATH_MAX], b[CT_REC_MAX], l[CT_LAN_STR];
+	size_t	i;
 	int	n, fd;
 
 	rec_path(p, sizeof(p), user);
@@ -205,6 +188,17 @@ rec_write(const char *user, const struct ct_record *r)
 	if (r->pids > 0)
 		n += snprintf(b + n, sizeof(b) - (size_t)n, "pids: %lld\n",
 		    (long long)r->pids);
+	if (r->nport > 0)
+		n += snprintf(b + n, sizeof(b) - (size_t)n, "ports:\n");
+	for (i = 0; i < r->nport; i++)
+		n += snprintf(b + n, sizeof(b) - (size_t)n, "  - %u\n",
+		    r->port[i]);
+	if (r->nlan > 0)
+		n += snprintf(b + n, sizeof(b) - (size_t)n, "lan0:\n");
+	for (i = 0; i < r->nlan; i++) {
+		ct_lan_str(&r->lan[i], l, sizeof(l));
+		n += snprintf(b + n, sizeof(b) - (size_t)n, "  - \"%s\"\n", l);
+	}
 	(void)unlink(t);
 	if ((fd = open(t, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
 	    O_CLOEXEC, 0644)) < 0 || fchmod(fd, 0644) != 0 ||
@@ -225,7 +219,7 @@ ct_place_user(const char *user)
 	struct ct_record	 r;
 	struct passwd		*pw;
 
-	if (!user_name_ok(user)) {
+	if (!ct_user_name_ok(user)) {
 		warnx("%s: not a user's name", user);
 		return (-1);
 	}
@@ -237,7 +231,7 @@ ct_place_user(const char *user)
 		warnx("%s: root's containers are root's own", user);
 		return (-1);
 	}
-	if (rec_read(user, &r) != 0)
+	if (ct_record_read(user, &r) != 0)
 		return (-1);
 	/* A name given again to another uid is not the record's user. */
 	if (r.uid != pw->pw_uid) {
@@ -356,12 +350,14 @@ svc_lay(const char *svc, const char *words)
 }
 
 /*
- * ct allow <user> [-m size] [-p pids], by root: their record (the limits
- * all their containers share, applied at each boot), their place, their
- * runsvdir's service, and the place helper's.  Allowed already: the
- * record's limits replaced.  No count of containers or NICs: a byol box
- * is one user's; the ranges and the pools are the
- * box's, given as they are asked for.
+ * ct allow <user> [-m size] [-p pids] [-f ports] [-l lan0 ...], by root:
+ * their record (the limits all their containers share, applied at each
+ * boot; the grants, -f's host ports for their forwards, -l's lan0s, each
+ * a static address one container of theirs takes at a time, or dhcp),
+ * their place, their runsvdir's service, and the place helper's.
+ * Allowed already: the record's limits and grants replaced.  No count
+ * of containers or NICs: a byol box is one user's;
+ * the ranges and the pools are the box's, given as they are asked for.
  */
 int
 ct_allow(int argc, char **argv)
@@ -369,12 +365,14 @@ ct_allow(int argc, char **argv)
 	struct ct_record	 r;
 	struct passwd		*pw;
 	char			 base[SV_PATH], p[PATH_MAX], w[PATH_MAX];
-	const char		*user;
+	char			*f, *e;
+	const char		*user, *why;
 	int			 i;
 
 	if (argc < 1)
 		goto usage;
 	user = argv[0];
+	memset(&r, 0, sizeof(r));
 	r.memory = r.pids = -1;
 	for (i = 1; i < argc; i++)
 		if (strcmp(argv[i], "-m") == 0 && i + 1 < argc) {
@@ -389,9 +387,24 @@ ct_allow(int argc, char **argv)
 				warnx("-p %s: 1 to " CT_PIDS_MAX_S, argv[i]);
 				return (2);
 			}
+		} else if (strcmp(argv[i], "-f") == 0 && i + 1 < argc) {
+			/* One word, the ports a comma apart. */
+			for (f = argv[++i]; f != NULL; f = e) {
+				if ((e = strchr(f, ',')) != NULL)
+					*e++ = '\0';
+				if ((why = ct_grant_add(&r, f, NULL)) != NULL) {
+					warnx("-f %s: %s", f, why);
+					return (2);
+				}
+			}
+		} else if (strcmp(argv[i], "-l") == 0 && i + 1 < argc) {
+			if ((why = ct_grant_add(&r, NULL, argv[++i])) != NULL) {
+				warnx("-l %s: %s", argv[i], why);
+				return (2);
+			}
 		} else
 			goto usage;
-	if (!user_name_ok(user)) {
+	if (!ct_user_name_ok(user)) {
 		warnx("%s: not a user's name", user);
 		return (2);
 	}
@@ -436,13 +449,16 @@ ct_allow(int argc, char **argv)
 	if (svc_lay(CT_PLACE_SVC, "/usr/local/bin/swmtool ct placed") != 0 ||
 	    svc_lay(p, w) != 0)
 		return (1);
-	printf("%s: allowed, uid %lu%s%s\n", user, (unsigned long)r.uid,
-	    r.memory > 0 ? ", memory limited" : "",
-	    r.pids > 0 ? ", pids limited" : "");
+	printf("%s: allowed, uid %lu%s%s, %zu port%s, %zu lan0%s\n", user,
+	    (unsigned long)r.uid, r.memory > 0 ? ", memory limited" : "",
+	    r.pids > 0 ? ", pids limited" : "", r.nport, r.nport == 1 ? "" :
+	    "s", r.nlan, r.nlan == 1 ? "" : "s");
+	/* vmnat's pins and forwards: a grant gone is no user's now. */
+	(void)vm_nat_hup();
 	return (0);
 usage:
 	fprintf(stderr, "usage: swmtool ct allow <user> [-m size] "
-	    "[-p pids]\n");
+	    "[-p pids] [-f ports] [-l lan0]\n");
 	return (2);
 }
 
@@ -495,7 +511,7 @@ ct_userboot(const char *user)
 	int				 i;
 
 	if (vm_root("ct") != 0 || ct_place_user(user) != 0 ||
-	    rec_read(user, &r) != 0)
+	    ct_record_read(user, &r) != 0)
 		return (1);
 	(void)strlcpy(cg, ct_at.cgroup, sizeof(cg));
 	if (vm_mkdir(CT_USERS_CG) != 0)
@@ -862,7 +878,7 @@ ct_deny(int argc, char **argv)
 			keep = 1;
 		else
 			goto usage;
-	if (!user_name_ok(argv[0])) {
+	if (!ct_user_name_ok(argv[0])) {
 		warnx("%s: not a user's name", argv[0]);
 		return (2);
 	}
@@ -945,8 +961,8 @@ usage:
 }
 
 /* One answer, said and sent; a peer gone is no matter. */
-static void
-ans_send(int fd, int status, unsigned long start, const char *why)
+void
+ct_ans_send(int fd, int status, unsigned long start, const char *why)
 {
 	struct ct_place_ans	a;
 
@@ -978,30 +994,30 @@ place_serve(int fd, uid_t uid)
 		return (1);
 	n = recv(fd, &q, sizeof(q), MSG_WAITALL);
 	if (n != (ssize_t)sizeof(q)) {
-		ans_send(fd, -1, 0, "a short or slow request");
+		ct_ans_send(fd, -1, 0, "a short or slow request");
 		return (1);
 	}
 	if (recv(fd, &extra, 1, MSG_DONTWAIT) > 0) {
-		ans_send(fd, -1, 0, "one request per connection");
+		ct_ans_send(fd, -1, 0, "one request per connection");
 		return (1);
 	}
 	if ((why = ct_place_req_ok(&q)) != NULL) {
-		ans_send(fd, -1, 0, why);
+		ct_ans_send(fd, -1, 0, why);
 		return (1);
 	}
 	if ((pw = getpwuid(uid)) == NULL || ct_place_user(pw->pw_name) !=
 	    0) {
-		ans_send(fd, -1, 0, "not allowed");
+		ct_ans_send(fd, -1, 0, "not allowed");
 		return (1);
 	}
 	if (ct_place_create(q.name, q.image, &start, w, sizeof(w)) != 0) {
-		ans_send(fd, -1, 0, w);
+		ct_ans_send(fd, -1, 0, w);
 		return (1);
 	}
 	printf("%s: %s's %s made, range %lu\n", CT_PLACE_SVC, pw->pw_name,
 	    q.name, start);
 	(void)fflush(stdout);
-	ans_send(fd, 0, start, NULL);
+	ct_ans_send(fd, 0, start, NULL);
 	return (0);
 }
 
@@ -1017,8 +1033,8 @@ place_late(int sig)
  * uid a user's with a record, its uid theirs: the helper's first check,
  * before a slot or the rate is taken.  Quiet: a flood says nothing.
  */
-static int
-place_known(uid_t uid)
+int
+ct_user_known(uid_t uid)
 {
 	struct ct_record	 r;
 	struct passwd		*pw;
@@ -1026,22 +1042,17 @@ place_known(uid_t uid)
 	char			 p[SV_PATH];
 
 	if (uid == 0 || (pw = getpwuid(uid)) == NULL ||
-	    !user_name_ok(pw->pw_name))
+	    !ct_user_name_ok(pw->pw_name))
 		return (0);
 	rec_path(p, sizeof(p), pw->pw_name);
 	return (lstat(p, &sb) == 0 && S_ISREG(sb.st_mode) &&
-	    sb.st_uid == 0 && rec_read(pw->pw_name, &r) == 0 && r.uid == uid);
+	    sb.st_uid == 0 && ct_record_read(pw->pw_name, &r) == 0 &&
+	    r.uid == uid);
 }
-
-/* The helper's book: its children by uid, each uid's requests a minute. */
-struct place_book {
-	struct { pid_t pid; uid_t uid; }	kid[CT_PLACE_KIDS];
-	struct { uid_t uid; time_t t; int n; }	rate[CT_PLACE_UIDS];
-};
 
 /* uid let in: under CT_PLACE_CONNS at once and CT_PLACE_RATE a minute. */
 static const char *
-place_let(struct place_book *k, uid_t uid)
+place_let(struct ct_book *k, uid_t uid)
 {
 	time_t	now = time(NULL);
 	int	i, conns = 0, free = -1, slot = -1;
@@ -1075,6 +1086,75 @@ place_let(struct place_book *k, uid_t uid)
 	return (NULL);
 }
 
+int
+ct_helper_listen(const char *sock)
+{
+	struct sockaddr_un	sun;
+	int			lfd;
+
+	(void)signal(SIGPIPE, SIG_IGN);
+	memset(&sun, 0, sizeof(sun));
+	sun.sun_family = AF_UNIX;
+	(void)strlcpy(sun.sun_path, sock, sizeof(sun.sun_path));
+	(void)unlink(sock);
+	if ((lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)) < 0 ||
+	    bind(lfd, (struct sockaddr *)&sun, sizeof(sun)) != 0 ||
+	    chmod(sock, 0666) != 0 || listen(lfd, 16) != 0) {
+		warn("%s", sock);
+		if (lfd >= 0)
+			(void)close(lfd);
+		return (-1);
+	}
+	return (lfd);
+}
+
+void
+ct_helper_reap(struct ct_book *k)
+{
+	pid_t	pid;
+	int	i;
+
+	while ((pid = waitpid(-1, NULL, WNOHANG)) > 0)
+		for (i = 0; i < CT_PLACE_KIDS; i++)
+			if (k->kid[i].pid == pid)
+				k->kid[i].pid = 0;
+}
+
+int
+ct_helper_take(int lfd, struct ct_book *k, int (*known)(uid_t), uid_t *uid,
+    int *slot)
+{
+	struct ucred	 cr;
+	socklen_t	 cl;
+	const char	*why;
+	int		 fd, i;
+
+	if ((fd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC)) < 0)
+		return (-1);
+	cl = sizeof(cr);
+	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &cl) != 0) {
+		(void)close(fd);
+		return (-1);
+	}
+	/* No record, no slot: a range's uid or a stranger's flood. */
+	if (!known(cr.uid)) {
+		ct_ans_send(fd, -1, 0, "not allowed");
+		(void)close(fd);
+		return (-1);
+	}
+	for (i = 0; i < CT_PLACE_KIDS && k->kid[i].pid != 0; i++)
+		continue;
+	if ((why = i == CT_PLACE_KIDS ? "busy" : place_let(k, cr.uid)) !=
+	    NULL) {
+		ct_ans_send(fd, -1, 0, why);
+		(void)close(fd);
+		return (-1);
+	}
+	*uid = cr.uid;
+	*slot = i;
+	return (fd);
+}
+
 /*
  * ct placed, the place helper, root's runit service: CT_PLACE_SOCK,
  * 0666, one forked child per connection, the loop never waiting on one.
@@ -1082,62 +1162,27 @@ place_let(struct place_book *k, uid_t uid)
 int
 ct_placed(void)
 {
-	static struct place_book	 k;
-	struct sockaddr_un		 sun;
-	struct pollfd			 pfd;
-	struct ucred			 cr;
-	socklen_t			 cl;
-	const char			*why;
-	pid_t				 pid;
-	int				 lfd, fd, i;
+	static struct ct_book	 k;
+	struct pollfd		 pfd;
+	uid_t			 uid;
+	pid_t			 pid;
+	int			 lfd, fd, i;
 
-	if (vm_root("ct") != 0)
+	if (vm_root("ct") != 0 || (lfd = ct_helper_listen(CT_PLACE_SOCK)) < 0)
 		return (1);
-	(void)signal(SIGPIPE, SIG_IGN);
-	memset(&sun, 0, sizeof(sun));
-	sun.sun_family = AF_UNIX;
-	(void)strlcpy(sun.sun_path, CT_PLACE_SOCK, sizeof(sun.sun_path));
-	(void)unlink(CT_PLACE_SOCK);
-	if ((lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)) < 0 ||
-	    bind(lfd, (struct sockaddr *)&sun, sizeof(sun)) != 0 ||
-	    chmod(CT_PLACE_SOCK, 0666) != 0 || listen(lfd, 16) != 0) {
-		warn("%s", CT_PLACE_SOCK);
-		return (1);
-	}
 	printf("%s: on %s\n", CT_PLACE_SVC, CT_PLACE_SOCK);
 	(void)fflush(stdout);
 	for (;;) {
-		while ((pid = waitpid(-1, NULL, WNOHANG)) > 0)
-			for (i = 0; i < CT_PLACE_KIDS; i++)
-				if (k.kid[i].pid == pid)
-					k.kid[i].pid = 0;
+		ct_helper_reap(&k);
 		pfd.fd = lfd;
 		pfd.events = POLLIN;
 		if (poll(&pfd, 1, 1000) <= 0)
 			continue;
-		if ((fd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC)) < 0)
+		if ((fd = ct_helper_take(lfd, &k, ct_user_known, &uid,
+		    &i)) < 0)
 			continue;
-		cl = sizeof(cr);
-		if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &cl) != 0) {
-			(void)close(fd);
-			continue;
-		}
-		/* No record, no slot: a range's uid or a stranger's flood. */
-		if (!place_known(cr.uid)) {
-			ans_send(fd, -1, 0, "not allowed");
-			(void)close(fd);
-			continue;
-		}
-		for (i = 0; i < CT_PLACE_KIDS && k.kid[i].pid != 0; i++)
-			continue;
-		if ((why = i == CT_PLACE_KIDS ? "busy" : place_let(&k,
-		    cr.uid)) != NULL) {
-			ans_send(fd, -1, 0, why);
-			(void)close(fd);
-			continue;
-		}
 		if ((pid = fork()) < 0) {
-			ans_send(fd, -1, 0, "busy");
+			ct_ans_send(fd, -1, 0, "busy");
 			(void)close(fd);
 			continue;
 		}
@@ -1152,41 +1197,60 @@ ct_placed(void)
 			(void)setpgid(0, 0);
 			(void)signal(SIGALRM, place_late);
 			(void)alarm(CT_PLACE_COPY_S);
-			_exit(place_serve(fd, cr.uid));
+			_exit(place_serve(fd, uid));
 		}
 		k.kid[i].pid = pid;
-		k.kid[i].uid = cr.uid;
+		k.kid[i].uid = uid;
 		(void)close(fd);
 	}
 }
 
-int
-ct_place_ask(enum ct_place_op op, const char *name, const char *image,
-    struct ct_place_ans *a)
+/*
+ * One request q (n bytes) to a helper's sock (who, said), ns (-1: none)
+ * with it by SCM_RIGHTS, its answer into a: 0 done, or -1 said.
+ */
+static int
+helper_ask(const char *sock, const char *who, const char *name,
+    const void *q, size_t n, int ns, struct ct_place_ans *a)
 {
-	struct ct_place_req	q;
-	struct sockaddr_un	sun;
-	ssize_t			n;
-	int			fd;
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(sizeof(int))];
+	}			 cm;
+	struct sockaddr_un	 sun;
+	struct msghdr		 mh;
+	struct cmsghdr		*c;
+	struct iovec		 iov;
+	int			 fd;
 
-	memset(&q, 0, sizeof(q));
-	q.magic = CT_PLACE_MAGIC;
-	q.op = op;
-	(void)strlcpy(q.name, name, sizeof(q.name));
-	(void)strlcpy(q.image, image, sizeof(q.image));
 	memset(&sun, 0, sizeof(sun));
 	sun.sun_family = AF_UNIX;
-	(void)strlcpy(sun.sun_path, CT_PLACE_SOCK, sizeof(sun.sun_path));
+	(void)strlcpy(sun.sun_path, sock, sizeof(sun.sun_path));
 	if ((fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)) < 0 ||
 	    connect(fd, (struct sockaddr *)&sun, sizeof(sun)) != 0) {
-		warn("%s: the place helper", CT_PLACE_SOCK);
+		warn("%s: %s", sock, who);
 		if (fd >= 0)
 			(void)close(fd);
 		return (-1);
 	}
-	if (send(fd, &q, sizeof(q), MSG_NOSIGNAL) != (ssize_t)sizeof(q) ||
-	    (n = recv(fd, a, sizeof(*a), MSG_WAITALL)) != (ssize_t)sizeof(*a)) {
-		warnx("%s: the place helper did not answer", name);
+	memset(&mh, 0, sizeof(mh));
+	iov.iov_base = (void *)(uintptr_t)q;
+	iov.iov_len = n;
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	if (ns >= 0) {
+		memset(&cm, 0, sizeof(cm));
+		mh.msg_control = cm.b;
+		mh.msg_controllen = sizeof(cm.b);
+		c = CMSG_FIRSTHDR(&mh);
+		c->cmsg_level = SOL_SOCKET;
+		c->cmsg_type = SCM_RIGHTS;
+		c->cmsg_len = CMSG_LEN(sizeof(int));
+		memcpy(CMSG_DATA(c), &ns, sizeof(int));
+	}
+	if (sendmsg(fd, &mh, MSG_NOSIGNAL) != (ssize_t)n ||
+	    recv(fd, a, sizeof(*a), MSG_WAITALL) != (ssize_t)sizeof(*a)) {
+		warnx("%s: %s did not answer", name, who);
 		(void)close(fd);
 		return (-1);
 	}
@@ -1197,4 +1261,66 @@ ct_place_ask(enum ct_place_op op, const char *name, const char *image,
 		return (-1);
 	}
 	return (0);
+}
+
+int
+ct_place_ask(enum ct_place_op op, const char *name, const char *image,
+    struct ct_place_ans *a)
+{
+	struct ct_place_req	q;
+
+	memset(&q, 0, sizeof(q));
+	q.magic = CT_PLACE_MAGIC;
+	q.op = op;
+	(void)strlcpy(q.name, name, sizeof(q.name));
+	(void)strlcpy(q.image, image, sizeof(q.image));
+	return (helper_ask(CT_PLACE_SOCK, "the place helper", name, &q,
+	    sizeof(q), -1, a));
+}
+
+int
+ct_nat_ask(struct ct_nat_req *q, int ns)
+{
+	struct ct_place_ans	a;
+
+	q->magic = CT_NAT_MAGIC;
+	return (helper_ask(CT_NAT_SOCK, "vmnat", q->name, q, sizeof(*q), ns,
+	    &a));
+}
+
+int
+ct_nat_fwd_put(struct ct_nat_req *q, const char *s)
+{
+	struct net_nat_fwd	x;
+
+	if (vm_fwd_parse(s, &x) != 0) {
+		warnx("%s: not a forward", s);
+		return (-1);
+	}
+	if (q->nfwd == CT_FWD_MAX) {
+		warnx("%s: past " CT_FWD_MAX_S " forwards", s);
+		return (-1);
+	}
+	q->fwd[q->nfwd].proto = x.proto;
+	q->fwd[q->nfwd].host = x.host;
+	q->fwd[q->nfwd].guest = x.guest;
+	q->nfwd++;
+	return (0);
+}
+
+int
+ct_nat_ports(const char *name, const struct vm_map *m)
+{
+	struct ct_nat_req	 q;
+	const struct vm_opt	*o;
+	size_t			 i;
+
+	memset(&q, 0, sizeof(q));
+	q.op = CT_NAT_PORTS;
+	(void)strlcpy(q.name, name, sizeof(q.name));
+	if ((o = vm_map_get(m, VM_FWD_KEY)) != NULL)
+		for (i = 0; i < o->n; i++)
+			if (o->v[i] == NULL || ct_nat_fwd_put(&q, o->v[i]) != 0)
+				return (-1);
+	return (ct_nat_ask(&q, -1));
 }

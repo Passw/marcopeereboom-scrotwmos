@@ -1248,12 +1248,13 @@ byol_tpm(int rootfd)
  * start, so no user's bridge, tun or wg link gets dhcpcd.  -Z
  * (denyinterfaces), lan0 or none, keeps the VMs' taps
  * (qemu-bridge-helper's tapN), the containers' veths (swmc, ct.h's
- * CT_VETH_PREFIX), the NAT bridge vmnat0 and the sessions' links (swmt,
- * swmv) out, and the NIC in lan0: a guest's DHCP server
- * would give the box a lease, a route and a resolver.  Void's run
- * expands OPTS unquoted in the service's directory, so the conf turns
- * globbing off (set -f) for tap*.  A NIC that comes after the start (a
- * USB Wi-Fi) is on the list at dhcpcd's next start.  A bridge has
+ * CT_VETH_PREFIX; a user's, swmu, CT_VETH_USER), the NAT bridge vmnat0
+ * and the sessions' links (swmt, swmv) out, and the NIC in lan0: a
+ * guest's DHCP server would give the box a lease, a route and a
+ * resolver.  Void's run expands OPTS unquoted in the service's
+ * directory, so the conf turns globbing off (set -f) for tap*.  A NIC
+ * that comes after the start (a USB Wi-Fi) is on the list at dhcpcd's
+ * next start.  A bridge has
  * carrier while any port has: a VM's tap would keep lan0's lease and
  * route with the cable out, so lan0 follows its NIC's carrier
  * (byol_lan0_link) and dhcpcd drops lan0's lease when the NIC has none;
@@ -1266,10 +1267,10 @@ byol_tpm(int rootfd)
 static const char	byol_dhcpcd_conf[] = "# scrotwmos: no ARP probe, "
     "no start delay.\n"
     "OPTS='-M -q -A --nodelay'\n"
-    "# Never on the VMs' taps, the containers' veths (swmc), the NAT\n"
+    "# Never on the VMs' taps, the containers' veths (swmc, swmu), the NAT\n"
     "# bridge vmnat0 or the sessions' links (swmt, swmv): a guest's DHCP\n"
     "# server would give the box a lease, a route and a resolver.\n"
-    "deny='tap*," CT_VETH_PREFIX "*,vmnat0,swmt*,swmv*'\n"
+    "deny='tap*," CT_VETH_PREFIX "*," CT_VETH_USER "*,vmnat0,swmt*,swmv*'\n"
     "# The wired uplink the install found (its MAC in lan0), in the bridge\n"
     "# lan0 for the VMs (/etc/qemu/bridge.conf).  dhcpcd on every other\n"
     "# link; with the NIC in lan0, on lan0 and the real NICs, not that NIC.\n"

@@ -479,8 +479,9 @@ nics_new(struct vm_map *m, const char *name, const char *const br[],
 /*
  * The YAML of a new container into m: its size's keys (the user's size
  * file before the shipped one), its net: none, host, or its NICs on the
- * bridges br (nb, nics_new's, lan0's words lan); checked as start reads
- * it.  0, or -1 said.
+ * bridges br (nb, nics_new's, lan0's words lan); with no pool t, a
+ * user's, the bridges alone, lan0: dhcp with lan (vmnat names the MACs,
+ * the addresses).  Checked as start reads it.  0, or -1 said.
  */
 static int
 yaml_new(struct vm_map *m, const char *name, const char *size,
@@ -488,12 +489,31 @@ yaml_new(struct vm_map *m, const char *name, const char *size,
     const struct ct_lan *lan, struct vm_text *t, struct vm_nat_seed *ns,
     int *nat)
 {
+	int	i;
+
 	*nat = 0;
 	if (vm_size_merge(m, size, CT_RECIPES_ETC, CT_RECIPES) != 0)
 		return (-1);
 	/* A size's forwards are no new container's: ct port gives its own. */
 	vm_map_del(m, VM_FWD_KEY);
-	if (net == CT_NET_BRIDGE) {
+	if (net == CT_NET_BRIDGE && t == NULL) {
+		/* A user's: its bridges asked, vmnat names the rest. */
+		vm_map_del(m, "net");
+		vm_map_del(m, "mac");
+		vm_map_del(m, "lan0");
+		vm_map_del(m, VMNAT_BR);
+		for (i = 0; i < nb; i++) {
+			if (vm_map_add(m, "net", br[i]) != 0) {
+				warn("%s", name);
+				return (-1);
+			}
+			vm_map_get(m, "net")->list = 1;
+		}
+		if (lan != NULL && vm_map_add(m, "lan0", "dhcp") != 0) {
+			warn("%s", name);
+			return (-1);
+		}
+	} else if (net == CT_NET_BRIDGE) {
 		if (nics_new(m, name, br, nb, lan, t, ns, nat) != 0)
 			return (-1);
 	} else {
@@ -954,7 +974,7 @@ create_locked(const char *name, const char *image, const char *size,
     const struct vm_who *w)
 {
 	struct vm_map		 m = { NULL, 0 };
-	struct vm_text		 t = { NULL, 0, NULL, 0 };
+	struct vm_text		 t = { NULL, 0, NULL, 0, 0 };
 	struct vm_nat_seed	 ns;
 	struct in_addr		 in;
 	struct stat		 sb;
@@ -1149,7 +1169,7 @@ clone_locked(const char *src, const char *dst, const char *pass,
     const struct vm_who *w)
 {
 	struct vm_map		 m = { NULL, 0 };
-	struct vm_text		 t = { NULL, 0, NULL, 0 };
+	struct vm_text		 t = { NULL, 0, NULL, 0, 0 };
 	struct vm_nat_seed	 ns;
 	unsigned long		 from, start;
 	char			 sp[PATH_MAX], head[CT_HEAD_MAX], why[512], *b;
@@ -1620,25 +1640,37 @@ out:
 
 /*
  * A user's create, as the user (rootless): its YAML (its size's limits,
- * net none or host), its password, and its seed, CT_SEED's files, in
- * ct/<name>.seed (0555, the files 0444: the container's root, no user of
- * the host's, reads them through ct/, the user's 0700), pid 1 binding it
- * read-only on CT_SEED (ct_run.c); then the place helper's root, asked
- * (ct_place_ask).  On its refusal all of it gone.  0, or 1 said.
+ * net none or host, or the bridges nics asks for, lan0 root's grant or,
+ * with lan, dhcp: vmnat lays them at each start), its password, and its
+ * seed, CT_SEED's files, in ct/<name>.seed (0555, the files 0444: the
+ * container's root, no user of the host's, reads them through ct/, the
+ * user's 0700), pid 1 binding it read-only on CT_SEED (ct_run.c); then
+ * the place helper's root, asked (ct_place_ask).  On its refusal all of
+ * it gone.  0, or 1 said.
  */
 int
 ct_user_create(const char *name, const char *image, const char *size,
-    enum ct_net net)
+    enum ct_net net, int nics, const struct ct_lan *lan)
 {
 	struct ct_place_ans	 a;
 	struct vm_map		 m = { NULL, 0 };
 	struct vm_who		 w;
 	char			 pass[VM_PASS_LEN + 1], head[CT_HEAD_MAX];
 	char			 yp[PATH_MAX], pp[PATH_MAX], sp[PATH_MAX];
-	int			 lk, sfd = -1, nat, rc = 1;
+	const char		*br[CT_NICS_MAX];
+	int			 lk, sfd = -1, nat, nb = 0, rc = 1;
 
 	if (net == CT_NET_BRIDGE) {
-		warnx("%s: no bridge to a user's NICs: -n none or host", name);
+		if (nics == 0)
+			nics = VM_NIC_VMNAT;
+		if (nics & VM_NIC_LAN0)
+			br[nb++] = "lan0";
+		if (nics & VM_NIC_VMNAT)
+			br[nb++] = VMNAT_BR;
+	}
+	if (lan != NULL && (!lan->dhcp || !(nics & VM_NIC_LAN0))) {
+		warnx("%s: -a dhcp, with -n lan0 or both: lan0's static "
+		    "address is root's grant", name);
 		return (1);
 	}
 	if (vm_who_of(ct_at.user, &w) != 0 || vm_pass_new(pass) != 0)
@@ -1656,8 +1688,9 @@ ct_user_create(const char *name, const char *image, const char *size,
 		goto out;
 	}
 	(void)snprintf(head, sizeof(head), "# swmtool ct create %s %s %s -n "
-	    "%s\n", name, image, size, net == CT_NET_HOST ? "host" : "none");
-	if (yaml_new(&m, name, size, net, NULL, 0, NULL, NULL, NULL,
+	    "%s%s\n", name, image, size, net_word(net, br, nb),
+	    lan != NULL ? " -a dhcp" : "");
+	if (yaml_new(&m, name, size, net, br, nb, lan, NULL, NULL,
 	    &nat) != 0)
 		goto out;
 	if (mkdir(sp, 0700) != 0 || (sfd = open(sp, O_RDONLY | O_DIRECTORY |
@@ -1671,8 +1704,9 @@ ct_user_create(const char *name, const char *image, const char *size,
 		goto undo;
 	if (ct_place_ask(CT_PLACE_CREATE, name, image, &a) != 0)
 		goto undo;
-	printf("%s: created, %s, %s, range %lu, net %s\n", name, image, size,
-	    (unsigned long)a.start, net == CT_NET_HOST ? "host" : "none");
+	printf("%s: created, %s, %s, range %lu, net %s%s\n", name, image,
+	    size, (unsigned long)a.start, net_word(net, br, nb),
+	    lan != NULL ? ", lan0 dhcp" : "");
 	rc = 0;
 	goto out;
 undo:

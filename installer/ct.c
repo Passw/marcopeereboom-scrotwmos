@@ -100,7 +100,8 @@ ct_usage(void)
 	    "       swmtool ct port <name> add | rm <proto:host:guest>\n"
 	    "       swmtool ct image list | check <image> | rm <image>\n"
 	    "       swmtool ct image build void [--repo URL]\n"
-	    "       swmtool ct allow <user> [-m size] [-p pids]\n"
+	    "       swmtool ct allow <user> [-m size] [-p pids] [-f ports] "
+	    "[-l lan0]\n"
 	    "       swmtool ct deny <user> [-f] [-k]\n");
 }
 
@@ -209,6 +210,12 @@ ct_check(const char *name, struct ct_conf *c, uid_t *uid, gid_t *gid)
 		return (-1);
 	if (ct_at.user != NULL && (why = ct_user_refuse(c)) != NULL) {
 		warnx("%s: %s", name, why);
+		ct_conf_free(c);
+		return (-1);
+	}
+	if (ct_at.user == NULL && c->asked) {
+		warnx("%s: a NIC with no mac: root's YAML names them (ct "
+		    "create's)", name);
 		ct_conf_free(c);
 		return (-1);
 	}
@@ -959,12 +966,12 @@ ct_create_args(int argc, char **argv)
 	    0)
 		return (2);
 	if (getuid() != 0) {
-		if (lan != NULL || pkgs != NULL || ask) {
-			warnx("-a, -P and -p are root's create's");
+		if ((lan != NULL && !l.dhcp) || pkgs != NULL || ask) {
+			warnx("-a's address, -P and -p are root's create's");
 			return (2);
 		}
 		return (ct_who() != 0 ? 1 : ct_user_create(argv[0], argv[1],
-		    argv[2], cn));
+		    argv[2], cn, nics, lan != NULL ? &l : NULL));
 	}
 	if (vm_root("ct") != 0 || (pkgs != NULL && vm_need(ct_need) != 0))
 		return (1);
@@ -1051,8 +1058,13 @@ cmd_ct(int argc, char **argv)
 			warnx("%s: not a container's name", argv[0]);
 			return (2);
 		}
+		/* A user's: vmnat checks grant and port (ct_nat_ports). */
+		if (getuid() != 0)
+			return (ct_who() != 0 ? 1 : vm_port(&ct_kind, argv[0],
+			    strcmp(argv[1], "add") == 0, argv[2],
+			    ct_nat_ports));
 		return (vm_root("ct") != 0 ? 1 : vm_port(&ct_kind, argv[0],
-		    strcmp(argv[1], "add") == 0, argv[2]));
+		    strcmp(argv[1], "add") == 0, argv[2], NULL));
 	}
 	if (strcmp(cmd, "rm") == 0)
 		keep = vm_keep_arg(&argc, &argv);

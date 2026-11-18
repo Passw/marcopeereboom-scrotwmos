@@ -1127,7 +1127,8 @@ test_bridge_fwd(uint32_t net, uint32_t gw, uint32_t r)
  * chain's rules and each set's elements counted (half of them
  * containers'); a chain emptied, or a count not the sets', not laid;
  * laid again, the other generation's sets.  200 guests, past one
- * transaction's elements, committed.  None: the rules alone.
+ * transaction's elements, committed.  None: the rules alone.  With a
+ * lan bridge, its rules in the counts.
  */
 static void
 test_bridge_pin(void)
@@ -1145,7 +1146,8 @@ test_bridge_pin(void)
 			(void)snprintf(p[i].port, sizeof(p[i].port),
 			    "swmc00%02x%02x0", p[i].mac[4], p[i].mac[5]);
 	}
-	tally_check(net_nat_bridge_pin("vmnat0", "swmc", p, 2) == 0 &&
+	tally_check(net_nat_bridge_pin("vmnat0", NULL, "swmc", NULL, p,
+	    2) == 0 &&
 	    net_nat_pin_laid(2, 1) == 1 && net_nat_pin_laid(3, 1) == 0 &&
 	    net_nat_pin_laid(2, 0) == 0,
 	    "pin: two guests pinned, each chain's rules and each set's "
@@ -1153,12 +1155,21 @@ test_bridge_pin(void)
 	tally_check(chain_flush(NFPROTO_BRIDGE, "pin-in") == 0 &&
 	    net_nat_pin_laid(2, 1) == 0,
 	    "pin: pin-in emptied: not laid");
-	tally_check(net_nat_bridge_pin("vmnat0", "swmc", p, 200) == 0 &&
+	tally_check(net_nat_bridge_pin("vmnat0", NULL, "swmc", NULL, p,
+	    200) == 0 &&
 	    net_nat_pin_laid(200, 100) == 1,
 	    "pin: 200 guests, past one transaction's elements: laid");
-	tally_check(net_nat_bridge_pin("vmnat0", "swmc", NULL, 0) == 0 &&
+	tally_check(net_nat_bridge_pin("vmnat0", NULL, "swmc", NULL, NULL,
+	    0) == 0 &&
 	    net_nat_pin_laid(0, 0) == 1,
 	    "pin: none: the rules alone, laid");
+	tally_check(net_nat_bridge_pin("vmnat0", "lan0", "swmc", "swmu", p,
+	    2) == 0 &&
+	    net_nat_pin_laid(2, 1) == 1 &&
+	    chain_flush(NFPROTO_BRIDGE, "pin-ip") == 0 &&
+	    net_nat_pin_laid(2, 1) == 0,
+	    "pin: with lan0, its rules counted too: laid; pin-ip emptied: "
+	    "not laid");
 }
 
 /*

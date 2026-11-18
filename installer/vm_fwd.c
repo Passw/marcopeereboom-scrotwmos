@@ -142,9 +142,14 @@ vm_fwd_had(const struct sv_kind *k, const char *name)
 	return (had);
 }
 
-/* The forward s added to or taken from m (add), m name's.  0, -1 said. */
+/*
+ * The forward s added to or taken from m (add), m name's; with check, an
+ * add's address and host port checked here (a user's: vmnat's).  0, -1
+ * said.
+ */
 static int
-fwd_edit(struct vm_map *m, const char *name, const char *s, int add)
+fwd_edit(struct vm_map *m, const char *name, const char *s, int add,
+    int check)
 {
 	struct net_nat_fwd	 x;
 	struct vm_opt		*o;
@@ -171,12 +176,12 @@ fwd_edit(struct vm_map *m, const char *name, const char *s, int add)
 		warnx("%s: has %s already", name, s);
 		return (-1);
 	}
-	if (vm_nat_addr_get(m, &a) != 1) {
+	if (check && vm_nat_addr_get(m, &a) != 1) {
 		warnx("%s: no %s address: a forward needs one", name,
 		    VMNAT_BR);
 		return (-1);
 	}
-	if (vm_fwd_parse(s, &x) != 0 || fwd_free(&x, s) != 0)
+	if (vm_fwd_parse(s, &x) != 0 || (check && fwd_free(&x, s) != 0))
 		return (-1);
 	if (vm_map_add(m, VM_FWD_KEY, s) != 0) {
 		warn("%s", name);
@@ -187,7 +192,8 @@ fwd_edit(struct vm_map *m, const char *name, const char *s, int add)
 }
 
 int
-vm_port(const struct sv_kind *k, const char *name, int add, const char *s)
+vm_port(const struct sv_kind *k, const char *name, int add, const char *s,
+    int (*ask)(const char *, const struct vm_map *))
 {
 	struct net_nat_fwd	 x;
 	struct vm_map		 m = { NULL, 0 };
@@ -201,7 +207,9 @@ vm_port(const struct sv_kind *k, const char *name, int add, const char *s)
 		return (2);
 	}
 	/* The VMs' lock first, then the kind's, as create takes them. */
-	if ((lk = vm_lock()) < 0)
+	if (ask != NULL)
+		lk = -1;
+	else if ((lk = vm_lock()) < 0)
 		return (1);
 	if (k != &vm_kind && (klk = vm_dir_lock(k->dir, k->kind)) < 0) {
 		(void)close(lk);
@@ -218,12 +226,14 @@ vm_port(const struct sv_kind *k, const char *name, int add, const char *s)
 	}
 	if (vm_map_merge(&m, file, buf, len, why, sizeof(why)) != 0)
 		warnx("%s", why);
-	else if (fwd_edit(&m, name, s, add) == 0 &&
+	else if (fwd_edit(&m, name, s, add, ask == NULL) == 0 &&
+	    (ask == NULL || ask(name, &m) == 0) &&
 	    vm_yaml_write(file, &m, head[0] != '\0' ? head : NULL) == 0) {
 		printf("%s: forward %s %s\n", name, s, add ? "added" :
 		    "removed");
 		(void)fflush(stdout);
-		vm_fwd_tell();
+		if (ask == NULL)
+			vm_fwd_tell();
 		rc = 0;
 	}
 	free(buf);
@@ -231,6 +241,7 @@ vm_port(const struct sv_kind *k, const char *name, int add, const char *s)
 out:
 	if (klk >= 0)
 		(void)close(klk);
-	(void)close(lk);
+	if (lk >= 0)
+		(void)close(lk);
 	return (rc);
 }

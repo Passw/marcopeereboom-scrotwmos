@@ -378,11 +378,14 @@ struct vm_text {
 	size_t		 n;
 	struct vm_map	*m;
 	size_t		 nm;
+	size_t		 nuser;		/* m's last, a user's records (vmnat's) */
 };
 int	vm_text_load(struct vm_text *t);
 /*
  * vm_text_load's, with skip: a YAML not read or not parsed left out and
  * said (vmnat's forwards: one guest's broken YAML keeps no other's).
+ * The VMs', root's containers', then a user's containers' records
+ * (CT_NAT_DIR, vmnat's): one pool of MACs, addresses and ports.
  */
 int	vm_text_read(struct vm_text *t, int skip);
 void	vm_text_free(struct vm_text *t);
@@ -466,11 +469,14 @@ int	vm_fwd_had(const struct sv_kind *k, const char *name);
 /*
  * swmtool vm port and ct port: k's name's forward s added (add) or
  * removed, its YAML written again, vmnat told.  Refused: no VMNAT_BR
- * address, a host port another forward has or the host listens on.  0,
- * 1 said, or 2 (not a forward).
+ * address, a host port another forward has or the host listens on.  A
+ * user's (ask not NULL): no guests' lock, none of those checks; ask,
+ * vmnat's, with the forwards as they will be, before the write.  0, 1
+ * said, or 2 (not a forward).
  */
+struct vm_map;
 int	vm_port(const struct sv_kind *k, const char *name, int add,
-	    const char *s);
+	    const char *s, int (*ask)(const char *, const struct vm_map *));
 
 /* s, n bytes, an address on VMNAT_BR a guest may have, into *a: 1, or 0. */
 int	vm_nat_addr_of(const char *s, size_t n, uint32_t *a);
