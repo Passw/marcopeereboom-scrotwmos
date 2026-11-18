@@ -456,6 +456,8 @@ void	panel_refresh(void);
  * The net VM's trunk as the relay holds it (net_relay.h): its last Wi-Fi
  * scan and link, F5's.  trunk_wifi_again: the list changed, the monitor's
  * choice on the last scan sent now, even if it is the last sent.
+ * trunk_wifi_pick: F5's Enter on a saved network, the monitor's pick this
+ * boot, the choice sent now.
  * trunk_wifi_toggle: the radio off, or on again; true when now off.
  * trunk_wifi_asked_off: what F5 asked, whatever the net VM says.
  * trunk_mode_again: the settings saved, their uplink mode sent now.
@@ -463,6 +465,8 @@ void	panel_refresh(void);
 struct net_relay;
 const struct net_relay	*trunk_relay(void);
 void			 trunk_wifi_again(void);
+struct bus_wifi_net;
+void			 trunk_wifi_pick(const struct bus_wifi_net *);
 bool			 trunk_wifi_toggle(void);
 bool			 trunk_wifi_asked_off(void);
 void			 trunk_mode_again(void);

@@ -38,8 +38,9 @@ int	mon_wifi_slot(const struct keys_wifi list[KEYS_WIFI_SLOTS],
  * the world's places and each one's key.  A scan has MON_WIFI_GIVEN new
  * networks sent until the record is zeroed -- the caller's, at the
  * operator's unlock after a wake -- a rate, not a bound; past it, a
- * network not sent already is not sent until the operator saves it in
- * F5 (mon_wifi_given_add), typing its passphrase.
+ * network not sent already is not sent until the operator names it in
+ * F5, Enter on it or its passphrase typed (mon_wifi_choose's pick,
+ * mon_wifi_given_add).
  */
 #define MON_WIFI_GIVEN	3
 struct mon_wifi_given {
@@ -57,7 +58,10 @@ void	mon_wifi_given_add(struct mon_wifi_given *g, const uint8_t *ssid,
 	    size_t len);
 
 /*
- * The JOIN for the list against the scan, into j: the strongest network
+ * The JOIN for the list against the scan, into j: F5's pick, the SSID
+ * want of want_len bytes (0 none), when the list names it and the scan
+ * offers it as it was saved, or it was saved hidden, given (g) past the
+ * cap: the operator named it; else the strongest network
  * of the scan the list names (SSID for SSID) that offers the security
  * the slot was saved with, WPA3 (SAE) or WPA2 (PSK); with none seen, the
  * first hidden one of the list, by name, as it was saved -- each one
@@ -66,7 +70,8 @@ void	mon_wifi_given_add(struct mon_wifi_given *g, const uint8_t *ssid,
  * 0, or -1 for a slot that does not derive (j zeros).  The caller wipes j.
  */
 int	mon_wifi_choose(const struct keys_wifi list[KEYS_WIFI_SLOTS],
-	    const struct bus_net_wifi_scan *scan, struct mon_wifi_given *g,
+	    const struct bus_net_wifi_scan *scan, const uint8_t *want,
+	    size_t want_len, struct mon_wifi_given *g,
 	    struct bus_net_wifi_join *j);
 
 #endif

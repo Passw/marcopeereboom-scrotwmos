@@ -4910,9 +4910,10 @@ handle_settings(int ctl_fd)
 
 /*
  * WIFI (helper.h): the world's networks, read from its record, and for
- * CHOOSE the one the net VM is to join (mon_wifi_choose); ADD and FORGET
- * written before the answer.  No SSID, scan or key is said; every copy
- * of the record and of the request is wiped.
+ * CHOOSE the one the net VM is to join (mon_wifi_choose), F5's pick,
+ * net's SSID, first; ADD and FORGET written before the answer.  No
+ * SSID, scan or key is said; every copy of the record and of the request
+ * is wiped.
  */
 static int
 handle_wifi(int ctl_fd)
@@ -4920,6 +4921,7 @@ handle_wifi(int ctl_fd)
 	static struct keys_place_rec	 r;
 	static struct helper_wifi	 b;
 	static char			 bad[HELPER_ERR_MAX + 1];
+	static const char		 nopass[sizeof(b.net.pass)];
 	const char			*why = NULL;
 	int				 sfd = -1, i, w = 0;
 
@@ -4932,15 +4934,17 @@ handle_wifi(int ctl_fd)
 	memset(b.names, 0, sizeof(b.names));
 	if (b.mode < HELPER_WIFI_CHOOSE || b.mode > HELPER_WIFI_LIST ||
 	    b.zero != 0 || (b.mode == HELPER_WIFI_CHOOSE &&
-	    bus_msg_validate_net_wifi_scan(&b.scan) != 0))
+	    (bus_msg_validate_net_wifi_scan(&b.scan) != 0 ||
+	    b.net.ssid_len > KEYS_WIFI_SSID_MAX || b.net.flags != 0 ||
+	    memcmp(b.net.pass, nopass, sizeof(nopass)) != 0)))
 		why = "a request F5 does not make";
 	else if ((sfd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
 	    O_NOFOLLOW | O_CLOEXEC)) < 0 ||
 	    monitor_keys_place(sfd, &r) < 0)
 		why = "the record does not open";
 	else if (b.mode == HELPER_WIFI_CHOOSE) {
-		if (mon_wifi_choose(r.wifi, &b.scan, &monitor_wifi_given,
-		    &b.join) != 0)
+		if (mon_wifi_choose(r.wifi, &b.scan, b.net.ssid,
+		    b.net.ssid_len, &monitor_wifi_given, &b.join) != 0)
 			why = "a network that does not derive";
 		else if (monitor_wifi_given.refused == 1) {
 			monitor_wifi_given.refused = 2;	/* said once */
@@ -4974,10 +4978,6 @@ handle_wifi(int ctl_fd)
 		why = bad;
 	} else if (why == NULL && w) {
 		monitor_store_time_put();
-		/* Saved, its passphrase typed: sent from now. */
-		if (b.mode == HELPER_WIFI_ADD)
-			mon_wifi_given_add(&monitor_wifi_given, b.net.ssid,
-			    b.net.ssid_len);
 		warnx("monitor: wifi: the networks saved");
 	}
 	/* The names for F5's list; never with a scan's answer. */

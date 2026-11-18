@@ -115,26 +115,38 @@ send_of(struct mon_wifi_given *g, const struct keys_wifi *w,
 
 int
 mon_wifi_choose(const struct keys_wifi list[KEYS_WIFI_SLOTS],
-    const struct bus_net_wifi_scan *scan, struct mon_wifi_given *g,
-    struct bus_net_wifi_join *j)
+    const struct bus_net_wifi_scan *scan, const uint8_t *want,
+    size_t want_len, struct mon_wifi_given *g, struct bus_net_wifi_join *j)
 {
 	uint64_t	i;
-	int		k, rc;
+	int		k, rc, pick;
 
 	memset(j, 0, sizeof(*j));
-	/*
-	 * The scan is the strongest first: the first the list names that
-	 * offers the security it was saved with.
-	 */
-	for (i = 0; i < scan->n && i < BUS_WIFI_SCAN_MAX; i++) {
-		if ((k = mon_wifi_slot(list, scan->net[i].ssid,
-		    scan->net[i].ssid_len)) < 0 ||
-		    (scan->net[i].sec & ((list[k].flags & KEYS_WIFI_SAE) != 0 ?
-		    BUS_WIFI_SEC_SAE : BUS_WIFI_SEC_PSK)) == 0 ||
-		    (rc = send_of(g, &list[k], j)) == 0)
-			continue;
-		return (rc < 0 ? -1 : 0);
+	/* F5's pick is the operator's: sent past the cap.  Hidden, by name. */
+	if ((k = mon_wifi_slot(list, want, want_len)) >= 0 &&
+	    (list[k].flags & KEYS_WIFI_HIDDEN) != 0) {
+		mon_wifi_given_add(g, want, want_len);
+		return (send_of(g, &list[k], j) < 0 ? -1 : 0);
 	}
+	/*
+	 * The scan is the strongest first: F5's pick, then the first the
+	 * list names, each that offers the security it was saved with.
+	 */
+	for (pick = want_len != 0; pick >= 0; pick--)
+		for (i = 0; i < scan->n && i < BUS_WIFI_SCAN_MAX; i++) {
+			if ((k = mon_wifi_slot(list, scan->net[i].ssid,
+			    scan->net[i].ssid_len)) < 0 ||
+			    (pick && bus_wifi_ssid_cmp(list[k].ssid,
+			    list[k].ssid_len, want, want_len) != 0) ||
+			    (scan->net[i].sec & ((list[k].flags &
+			    KEYS_WIFI_SAE) != 0 ? BUS_WIFI_SEC_SAE :
+			    BUS_WIFI_SEC_PSK)) == 0)
+				continue;
+			if (pick)
+				mon_wifi_given_add(g, want, want_len);
+			if ((rc = send_of(g, &list[k], j)) != 0)
+				return (rc < 0 ? -1 : 0);
+		}
 	for (k = 0; k < KEYS_WIFI_SLOTS; k++)
 		if (list[k].ssid_len != 0 &&
 		    (list[k].flags & KEYS_WIFI_HIDDEN) != 0 &&

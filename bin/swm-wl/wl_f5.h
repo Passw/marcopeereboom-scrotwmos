@@ -124,6 +124,17 @@ void	f5_net_row(char *raw, size_t len, const struct f5_view *v,
 	    const struct f5_net *n);
 /* Why a saved network is not seen: its row's signal column. */
 const char	*f5_unseen(const struct f5_view *v);
+/*
+ * What Enter on network n does, its result into msg ("" none): OTHER,
+ * the hidden network's name asked; PICK, a saved one in range joined
+ * (trunk_wifi_pick), "joining: <name>"; TYPE, another's passphrase
+ * asked, a hidden row's name first; NONE, why not: not in range, not
+ * WPA2 or WPA3, or "joined: <name>", the link's own.
+ */
+enum f5_enter { F5_ENTER_NONE, F5_ENTER_OTHER, F5_ENTER_PICK,
+	F5_ENTER_TYPE };
+enum f5_enter	f5_enter(char *msg, size_t len, const struct f5_view *v,
+		    const struct f5_net *n);
 
 /*
  * F5's popups (wl_fscreen.h), their words in their own buffers; each

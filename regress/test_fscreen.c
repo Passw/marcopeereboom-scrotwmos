@@ -2516,6 +2516,7 @@ f5_render(void)
 {
 	struct f5_view	v;
 	struct f5_pop	e;
+	char		msg[160];
 	int		first = 0;
 
 	screen = "F5";
@@ -2528,10 +2529,20 @@ f5_render(void)
 	help_page(&f5_keys, f5_state_of(&v, 1), WIDTH);
 	show("help page, h on a saved network");
 
-	f5_body(&v, 5, 1, NULL);
-	f5_pass_box(&e, "Zero Bark Thirty", false, true, 9, 63);
+	f5_body(&v, 5, 0, NULL);
+	f5_pass_box(&e, "Neighbour5G", false, false, 9, 63);
 	f5_popup(&e.p);
-	show("Enter on Zero Bark Thirty, nine characters typed");
+	show("Enter on Neighbour5G, nine characters typed");
+
+	/* Enter on a saved one, the radio on, none joined: no box. */
+	f5r.wifi_link.state = BUS_WIFI_LINK_OFF;
+	memset(&f5r.wifi_link.net, 0, sizeof(f5r.wifi_link.net));
+	(void)f5_enter(msg, sizeof(msg), &v, &f5n[1]);
+	f5_body(&v, 5, 1, msg);
+	first = 0;
+	put(ROWS - 1, 2, keys(&f5_keys, f5_state_of(&v, 1), WIDTH, &first));
+	show("Enter on Zero Bark Thirty, saved, none joined");
+	f5_world(&v);
 
 	f5_body(&v, 5, 4, NULL);
 	f5_name_box(&e, "Attic");
@@ -2612,6 +2623,23 @@ test_f5(void)
 	    &first), "Enter") == NULL && strstr(keys(&f5_keys,
 	    f5_state_of(&v, 4), 200, &first), "Enter join") != NULL,
 	    "f5: Enter join on a row it joins, not open, not out of range");
+	tally_check(f5_enter(raw, sizeof(raw), &v, &f5n[0]) == F5_ENTER_TYPE &&
+	    raw[0] == '\0' && f5_enter(raw, sizeof(raw), &v, &f5n[4]) ==
+	    F5_ENTER_OTHER && f5_enter(raw, sizeof(raw), &v, &f5n[2]) ==
+	    F5_ENTER_NONE && strcmp(raw, "cafe: not WPA2 or WPA3") == 0 &&
+	    f5_enter(raw, sizeof(raw), &v, &f5n[3]) == F5_ENTER_NONE &&
+	    strcmp(raw, "Office: not in range") == 0,
+	    "f5: Enter on another asks its passphrase, Other its name; open "
+	    "or out of range, why not");
+	tally_check(f5_enter(raw, sizeof(raw), &v, &f5n[1]) == F5_ENTER_NONE &&
+	    strcmp(raw, "joined: Zero Bark Thirty") == 0,
+	    "f5: Enter on the saved network joined now: said, not joined "
+	    "again");
+	f5r.wifi_link.net = f5n[0].net;
+	tally_check(f5_enter(raw, sizeof(raw), &v, &f5n[1]) == F5_ENTER_PICK &&
+	    strcmp(raw, "joining: Zero Bark Thirty") == 0,
+	    "f5: Enter on a saved network in range: joined, no box");
+	f5r.wifi_link.net = f5n[1].net;
 	v.wifi_off = true;
 	tally_check(strstr(keys(&f5_keys, f5_state_of(&v, 0), 200, &first),
 	    "w Wi-Fi on") != NULL, "f5: radio off, w turns it on");
@@ -3257,7 +3285,7 @@ main(int argc, char *argv[])
 	while ((ch = getopt(argc, argv, "r")) != -1)
 		if (ch == 'r')
 			print = true;
-	tally_plan(142);
+	tally_plan(145);
 	test_keys();
 	test_help();
 	test_popup();

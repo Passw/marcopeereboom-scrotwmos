@@ -2527,9 +2527,10 @@ f3_clear(void)
  * the sessions sit, as the monitor holds them (NET_STATUS).  The net VM's
  * lease is the net VM's and not here.  Then the net VM's Wi-Fi: its link, and
  * a row a network, each the last scan saw and each of the world's list (WIFI,
- * LIST: names, never a passphrase).  Up and Down select one; Enter on one
- * opens a box that takes its passphrase, typed masked, Enter keeps it
- * (WIFI, ADD), Esc drops it; a hidden one (a row a security) takes its
+ * LIST: names, never a passphrase).  Up and Down select one; Enter on a
+ * saved one in range joins it (trunk_wifi_pick); on another, opens a box
+ * that takes its passphrase, typed masked, Enter keeps it (WIFI, ADD) and
+ * joins it, Esc drops it; a hidden one (a row a security) takes its
  * name first, typed in clear, and is saved KEYS_WIFI_HIDDEN, so the net
  * VM asks for it by name; d asks, then deletes one of the list (FORGET).
  * A real keyboard's alone, as F12's.  The passphrase lives here only
@@ -2983,7 +2984,10 @@ f5_wifi_told(int rc, const char *err, void *arg)
 	if (rc == 0) {
 		(void)snprintf(f5_msg, sizeof(f5_msg), "%s: %s", add ?
 		    "saved" : "deleted", f5_name);
-		trunk_wifi_again();
+		if (add)
+			trunk_wifi_pick(&f5_for);	/* f5_busy held it */
+		else
+			trunk_wifi_again();
 	} else if (add)
 		(void)snprintf(f5_msg, sizeof(f5_msg), "not saved: %s, %.80s",
 		    f5_name, err);
@@ -3183,11 +3187,12 @@ f5_busy(void)
 
 /*
  * A key on F5's networks: a real keyboard's alone.  Up and Down select,
- * PgUp and PgDn scroll the top; Enter on a network asks its passphrase,
- * on a hidden one its name first -- on a saved one, typed again, the
- * monitor sends it past its cap (mon_wifi_given); d asks, then deletes a
- * saved one; w turns the radio off or on, u saves the next uplink mode,
- * each asking first when it stops the link the Internet is on.
+ * PgUp and PgDn scroll the top; Enter on a saved network in range joins
+ * it with its saved passphrase, the monitor's pick this boot, sent past
+ * its cap (mon_wifi_given); on another it asks its passphrase, on a
+ * hidden one its name first; d asks, then deletes a saved one; w turns
+ * the radio off or on, u saves the next uplink mode, each asking first
+ * when it stops the link the Internet is on.
  */
 static void
 f5_key(xkb_keysym_t sym, enum key_trust key)
@@ -3195,7 +3200,6 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 	const struct f5_net	*n = &f5_net[f5_sel];
 	struct f5_view		 v;
 	struct keys_settings	 s;
-	char			 name[BUS_WIFI_SSID_MAX + 1];
 	uint8_t			 mode;
 
 	if (!panel_may_act(key, KEY_REAL, panel_real, panel_drawn)) {
@@ -3223,22 +3227,24 @@ f5_key(xkb_keysym_t sym, enum key_trust key)
 		f5_msg[0] = '\0';
 		if (f5_busy())
 			break;
-		f5_ssid(name, sizeof(name), &n->net);
-		if (n->other) {
+		switch (f5_enter(f5_msg, sizeof(f5_msg), &v, n)) {
+		case F5_ENTER_OTHER:
 			memset(&f5_for, 0, sizeof(f5_for));
 			f5_for.sec = BUS_WIFI_SEC_PSK;
 			f5_hidden = true;
 			f5_typing = F5_ASK_NAME;
-		} else if (!n->seen)
-			(void)snprintf(f5_msg, sizeof(f5_msg), "%s: %s", name,
-			    f5_unseen(&v));
-		else if (!(n->net.sec & (BUS_WIFI_SEC_PSK | BUS_WIFI_SEC_SAE)))
-			(void)snprintf(f5_msg, sizeof(f5_msg), "%s: not WPA2 "
-			    "or WPA3", name);
-		else {
+			break;
+		case F5_ENTER_PICK:
+			trunk_wifi_pick(&n->net);
+			warnx("panel 5: a saved network picked");
+			break;
+		case F5_ENTER_TYPE:
 			f5_for = n->net;
 			f5_hidden = n->net.ssid_len == 0;
 			f5_typing = f5_hidden ? F5_ASK_NAME : F5_ASK_PASS;
+			break;
+		default:
+			break;
 		}
 		if (f5_typing)
 			f5_ask();

@@ -2481,13 +2481,16 @@ trunk_close(const char *why)
  * net VM when it is another than the last sent (trunk_wifi_sent), NONE
  * too, or a network while the link is off.  With F5's radio off, NONE
  * with RADIO_OFF instead, till the link says DOWN.  A join that failed
- * is the supplicant's to try again, at its own pace.  The key never
- * stays here: the request and the message are wiped.  0, or -1 when
- * the send fails.
+ * is the supplicant's to try again, at its own pace.  F5's pick, a saved
+ * network Enter named, this boot's, goes with each CHOOSE
+ * (trunk_wifi_pick).  The key never stays here: the request and the
+ * message are wiped.  0, or -1 when the send fails.
  */
 static bool			trunk_wifi_sent;
 static struct bus_wifi_net	trunk_wifi_last;	/* its SSID alone */
 static bool			trunk_wifi_off;		/* F5's W */
+/* F5's pick, its SSID alone. */
+static struct bus_wifi_net	trunk_wifi_want;
 
 static struct helper_wifi	trunk_wifi_b;	/* CHOOSE, and its reply */
 static struct ans_wifi		trunk_wifi_ans;	/* CHOOSE out, on which scan */
@@ -2541,6 +2544,9 @@ trunk_wifi(void)
 		memset(&trunk_wifi_b, 0, sizeof(trunk_wifi_b));
 		trunk_wifi_b.mode = HELPER_WIFI_CHOOSE;
 		trunk_wifi_b.scan = trunk.relay.wifi_scan;
+		memcpy(trunk_wifi_b.net.ssid, trunk_wifi_want.ssid,
+		    trunk_wifi_want.ssid_len);
+		trunk_wifi_b.net.ssid_len = trunk_wifi_want.ssid_len;
 		privsep_async_wifi(&trunk_wifi_b, trunk_wifi_done, NULL);
 		return (0);
 	}
@@ -2591,6 +2597,19 @@ trunk_wifi_again(void)
 	trunk_wifi_sent = false;
 	if (trunk.relay.ready && trunk_wifi() != 0)
 		trunk_close("the Wi-Fi choice not sent");
+}
+
+/*
+ * F5's Enter on a saved network: n's SSID the monitor's pick from now, this
+ * boot, and the choice sent now (trunk_wifi_again).
+ */
+void
+trunk_wifi_pick(const struct bus_wifi_net *n)
+{
+	memset(&trunk_wifi_want, 0, sizeof(trunk_wifi_want));
+	memcpy(trunk_wifi_want.ssid, n->ssid, n->ssid_len);
+	trunk_wifi_want.ssid_len = n->ssid_len;
+	trunk_wifi_again();
 }
 
 /*

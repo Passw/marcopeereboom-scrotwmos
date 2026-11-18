@@ -42,7 +42,8 @@ static const struct panel_key	f5_key[] = {
 };
 
 static const char *const	f5_note[] = {
-	"Enter asks for the passphrase in a box.",
+	"Enter joins a saved network. On another, Enter asks for the "
+	    "passphrase.",
 	"d deletes the passphrase too. d asks first.",
 	"Wi-Fi stays off until you turn it on again, or the next boot.",
 	"If w or u can stop the Internet, F5 asks first.",
@@ -396,6 +397,34 @@ f5_net_row(char *raw, size_t len, const struct f5_view *v,
 	else
 		(void)snprintf(raw, len, F5_ROW, s, "saved", "",
 		    f5_unseen(v));
+}
+
+enum f5_enter
+f5_enter(char *msg, size_t len, const struct f5_view *v,
+    const struct f5_net *n)
+{
+	const struct bus_net_wifi_link	*l = &v->r->wifi_link;
+	char				 s[BUS_WIFI_SSID_MAX + 1];
+
+	msg[0] = '\0';
+	if (n->other)
+		return (F5_ENTER_OTHER);
+	f5_ssid(s, sizeof(s), &n->net);
+	if (!n->seen)
+		(void)snprintf(msg, len, "%s: %s", s, f5_unseen(v));
+	else if (!(n->net.sec & (BUS_WIFI_SEC_PSK | BUS_WIFI_SEC_SAE)))
+		(void)snprintf(msg, len, "%s: not WPA2 or WPA3", s);
+	else if (!n->known)
+		return (F5_ENTER_TYPE);
+	else if (l->state == BUS_WIFI_LINK_UP &&
+	    bus_wifi_ssid_cmp(l->net.ssid, l->net.ssid_len, n->net.ssid,
+	    n->net.ssid_len) == 0)
+		(void)snprintf(msg, len, "joined: %s", s);
+	else {
+		(void)snprintf(msg, len, "joining: %s", s);
+		return (F5_ENTER_PICK);
+	}
+	return (F5_ENTER_NONE);
 }
 
 /* e emptied: no body, no field, no caution; an Enter box. */
