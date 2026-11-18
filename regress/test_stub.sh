@@ -67,7 +67,7 @@ WD_WAIT=25		# watching a halt, past watchdog.efi's 10 s
 
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/swtpm.sh"
-PLAN=71
+PLAN=72
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make check-stub)"
 [ -f "$INSTALL" ] || skip "no swminstall.efi (make check-stub)"
@@ -601,8 +601,9 @@ cfg_fail nocfg rm "a missing world config halts after unlock"
 cfg_fail parsecfg MKKEYS_BADCONFIG "a sealed but unparseable world config halts"
 cfg_fail badcfg flip "a tampered world config halts after unlock"
 
-# A world with no disk blob: no handoff to build, so the stub serves the
-# config alone, and boots on.
+# A world with no disk blob: keys.wrap's TOTP mark is checked with the
+# disk key, and every world has one, so the stub halts after the unlock:
+# the mark unchecked is a seal taken off unseen.
 mkdir -p "$WORK/esp-nodisk/EFI/BOOT"
 cp "$STUB" "$WORK/esp-nodisk/EFI/BOOT/BOOTX64.EFI"
 "$MKKEYS" "$WORK/esp-nodisk/keys.wrap" "$TEST_USER" "$TEST_PASS" \
@@ -614,26 +615,43 @@ SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 30)) "$DRIVER" \
     --esp "$WORK/esp-nodisk" --ovmf "$OVMF" --vars "$WORK/vars-nodisk.fd" $KVM \
     --expect "username: " --send "$TEST_USER" \
     --expect "password: " --send-env SWM_TEST_PASS \
-    --done "chainload_test: payload OK" --timeout "$BOOT_SECS" \
+    --done "codes not checked; power off" --timeout "$BOOT_SECS" \
     > "$WORK/nodisk.log" 2>/dev/null
 tr -d '\r' < "$WORK/nodisk.log" > "$WORK/nodisk.txt"
-grep -aqF "chainload_test: config initrd OK, no handoff, served once" \
-    "$WORK/nodisk.txt" &&
-    grep -aqx "chainload_test: config hostname $TEST_HOST" "$WORK/nodisk.txt" &&
-    grep -aqF "NO DATA UNLOCK" "$WORK/nodisk.txt" \
-	&& pass "swmstub: no disk blob serves the world config alone, no handoff" \
-	|| { grep -aE 'chainload_test|UNLOCK' "$WORK/nodisk.txt" | sed 's/^/    /'; \
-	     fail "swmstub: no disk blob did not serve the config alone"; }
-# The screen is wiped of the username at the unlock, before the warning:
+grep -aqF "totp: disk key failed; codes not checked; power off" \
+    "$WORK/nodisk.txt" && ! grep -aqF "chainload_test:" "$WORK/nodisk.txt" \
+	&& pass "swmstub: no disk blob: the mark unchecked, a halt, no boot" \
+	|| { grep -aE 'chainload_test|totp|UNLOCK' "$WORK/nodisk.txt" | \
+	     sed 's/^/    /'; fail "swmstub: no disk blob did not halt"; }
+# The screen is wiped of the username at the unlock, before the halt:
 # the firmware's terminal sends a clear as ESC [ 2 J, and the last one
-# must come before the warning, or the operator never sees it.
+# must come before the halt's text, or the operator never sees it.
 _c=$(grep -abo "$(printf '\033')\[2J" "$WORK/nodisk.txt" | tail -1 | cut -d: -f1)
-_w=$(grep -abo "NO DATA UNLOCK" "$WORK/nodisk.txt" | tail -1 | cut -d: -f1)
+_w=$(grep -abo "codes not checked" "$WORK/nodisk.txt" | tail -1 | cut -d: -f1)
 if [ -n "$_c" ] && [ -n "$_w" ] && [ "$_c" -lt "$_w" ]; then
-	pass "swmstub: the screen is wiped at the unlock and the warning stays"
+	pass "swmstub: the screen is wiped at the unlock and the halt stays"
 else
-	fail "swmstub: no clear before the warning (clear at ${_c:-none}, warning at ${_w:-none})"
+	_m="clear at ${_c:-none}, halt at ${_w:-none}"
+	fail "swmstub: no clear before the halt ($_m)"
 fi
+
+# A TOTP seal no TPM opens (no TPM here): the stub halts before the
+# prompt, as a seal for another loader does; the prompt with no codes
+# would take the password alone.
+cp -R "$WORK/esp" "$WORK/esp-totp"
+printf 'not a seal\n' > "$WORK/esp-totp/totp"
+cp "$OVMF_VARS" "$WORK/vars-totp.fd"
+timeout $((BOOT_SECS + 30)) "$DRIVER" \
+    --esp "$WORK/esp-totp" --ovmf "$OVMF" --vars "$WORK/vars-totp.fd" $KVM \
+    --done "swmtool totp off, then on" --timeout "$BOOT_SECS" \
+    > "$WORK/totp.log" 2>/dev/null
+tr -d '\r' < "$WORK/totp.log" > "$WORK/totp.txt"
+_h="totp: TPM gave no code; power off; from the stick:"
+grep -aqF "$_h swmtool totp off, then on" "$WORK/totp.txt" &&
+    ! grep -aqF "username:" "$WORK/totp.txt" \
+	&& pass "swmstub: a TOTP seal no TPM opens halts before the prompt" \
+	|| { grep -aE 'totp|username' "$WORK/totp.txt" | sed 's/^/    /'; \
+	     fail "swmstub: a TOTP seal no TPM opens did not halt first"; }
 
 # A config and a boot image that are not one pair: the config resealed
 # naming another image's header (a digest byte flipped) -- it opens and
@@ -897,10 +915,12 @@ wd_leg inst "$INSTALL" "cannot read installer.signed" \
 wd_leg stub "$STUB" "cannot read keys.wrap" \
 	"swmstub: the watchdog is off; its halt stays a halt"
 
-# ---- the measure: under a TPM, PCR 8 is the image's header ----
-# The firmware's TCG2 protocol over swtpm: the stub measures the digest
-# of the image's signed header into PCR 8, before StartImage, and
-# nothing else goes into it.  PCR 8 is then SHA-256(32 zero bytes ||
+# ---- the measure: under a TPM, PCR 8 is the cap, then the header ----
+# The firmware's TCG2 protocol over swtpm: before the prompt the stub
+# caps PCR 8 (measure.c's cap, on every boot, a TOTP seal or none), so
+# the booted image unseals no seal; then it measures the digest of the
+# image's signed header, before StartImage, and nothing else goes into
+# it.  PCR 8 is then SHA-256(SHA-256(32 zero bytes || SHA-256(cap)) ||
 # SHA-256(digest)), and the payload reads it.  With no TPM (the boots
 # above) the payload reads none, and the boot is the same.
 tr -d '\r' < "$POK" | grep -aqx "chainload_test: pcr none" \
@@ -921,16 +941,20 @@ else
 	    > "$WORK/tpm.log" 2> "$WORK/tpm-drv.log"
 	TRC=$?
 	tpm_stop
+	_cap=$(sed -n 's/^static const char	cap\[\] = "\(.*\)";$/\1/p' \
+	    "$ROOT/bin/swmstub/measure.c" | tr -d '\n' | sha256sum |
+	    cut -c1-64)
+	_p=$(printf '%064d%s' 0 "$_cap" | xxd -r -p | sha256sum | cut -c1-64)
 	_d=$(printf '%s' "$HDG" | xxd -r -p | sha256sum | cut -c1-64)
-	WANT=$(printf '%064d%s' 0 "$_d" | xxd -r -p | sha256sum | cut -c1-64)
+	WANT=$(printf '%s%s' "$_p" "$_d" | xxd -r -p | sha256sum | cut -c1-64)
 	[ $TRC -eq 0 ] && [ ${#HDG} -eq 128 ] &&
 	    tr -d '\r' < "$WORK/tpm.log" | \
 	    grep -aqx "chainload_test: pcr $WANT" \
-		&& pass "swmstub: PCR 8 holds the image's header and nothing else" \
+		&& pass "swmstub: PCR 8: the cap, then the image's header" \
 		|| { grep -a 'chainload_test: pcr' "$WORK/tpm.log" | \
 		     sed 's/^/    /'; echo "    want $WANT"; \
 		     sed 's/^/    /' "$WORK/tpm-drv.log" | tail -3; \
-		     fail "swmstub: PCR 8 is not the image's header (rc=$TRC)"; }
+		     fail "swmstub: PCR 8 not cap, header (rc=$TRC)"; }
 fi
 
 tally_done

@@ -77,6 +77,7 @@ static const char place_name_label[] = "swm-place-blob-name";
 static const char copy_name_label[] = "swm-copy-name";
 static const char anchor_name_label[] = "swm-anchor-name";
 static const char fw_master_label[] = "swm-firmware-master";
+static const char totp_mark_label[] = "swm-totp-mark";
 static const char phrase_label[] = "swm-phrase-key";
 static const char phrase_mark_label[] = "swm-phrase-mark";
 static const char world_home_label[] = "swm-world-home";
@@ -1004,6 +1005,70 @@ keys_firmware_master(const uint8_t disk[KEYS_DISK_KEY_LEN],
 	explicit_bzero(dg, sizeof(dg));
 }
 
+/*
+ * The TOTP mark's MAC: SHA-512(disk key || label || id || on || seal)'s
+ * first KEYS_TOTP_MARK_MAC_LEN bytes.  The message is one length always,
+ * so the prefix key is a MAC (no extension); the disk key is a uniform
+ * secret.
+ */
+static void
+totp_mark_mac(const struct keys_wrap *kw,
+    const uint8_t disk[KEYS_DISK_KEY_LEN], uint8_t mac[KEYS_TOTP_MARK_MAC_LEN])
+{
+	uint8_t	buf[KEYS_DISK_KEY_LEN + sizeof(totp_mark_label) +
+		    KEYS_ID_LEN + 1 + KEYS_HASH_LEN];
+	uint8_t	dg[KEYS_HASH_LEN];
+	size_t	n = 0;
+
+	memcpy(buf, disk, KEYS_DISK_KEY_LEN);
+	n += KEYS_DISK_KEY_LEN;
+	memcpy(buf + n, totp_mark_label, sizeof(totp_mark_label) - 1);
+	n += sizeof(totp_mark_label) - 1;
+	memcpy(buf + n, kw->id, KEYS_ID_LEN);
+	n += KEYS_ID_LEN;
+	buf[n++] = kw->totp.on;
+	memcpy(buf + n, kw->totp.seal, KEYS_HASH_LEN);
+	n += KEYS_HASH_LEN;
+	keys_secret_hash(dg, buf, n);
+	memcpy(mac, dg, KEYS_TOTP_MARK_MAC_LEN);
+	explicit_bzero(buf, sizeof(buf));	/* held the disk key */
+	explicit_bzero(dg, sizeof(dg));
+}
+
+void
+keys_totp_mark(struct keys_wrap *kw, const uint8_t disk[KEYS_DISK_KEY_LEN],
+    int on, const uint8_t *seal)
+{
+	kw->totp.present = 1;
+	kw->totp.on = on != 0 && seal != NULL;
+	if (kw->totp.on)
+		memcpy(kw->totp.seal, seal, KEYS_HASH_LEN);
+	else
+		memset(kw->totp.seal, 0, KEYS_HASH_LEN);
+	totp_mark_mac(kw, disk, kw->totp.mac);
+}
+
+int
+keys_totp_mark_check(const struct keys_wrap *kw,
+    const uint8_t disk[KEYS_DISK_KEY_LEN], const uint8_t *seal)
+{
+	uint8_t	mac[KEYS_TOTP_MARK_MAC_LEN];
+	int	bad;
+
+	totp_mark_mac(kw, disk, mac);
+	/* crypto_verify_32: constant-time, 0 == equal. */
+	bad = crypto_verify_32(mac, kw->totp.mac) != 0;
+	explicit_bzero(mac, sizeof(mac));
+	if (bad)
+		return (-1);
+	if (!kw->totp.on)
+		return (seal == NULL ? 0 : -1);
+	/* The seal's digest is public: a file on the ESP. */
+	if (seal == NULL || memcmp(seal, kw->totp.seal, KEYS_HASH_LEN) != 0)
+		return (-1);
+	return (1);
+}
+
 /* A firmware name: one of the microcode files, or under lib/firmware/. */
 static int
 fw_name_ok(const uint8_t *n, size_t len)
@@ -1581,11 +1646,30 @@ keys_unwrap_tpm(const struct keys_wrap *kw, const uint8_t kek[KEYS_KEK_LEN],
 int
 keys_deserialize(struct keys_wrap *kw, const uint8_t *buf, size_t buflen)
 {
+	const uint8_t	*p = buf + KEYS_WRAP_BASE_LEN;
+
+	if (buflen != KEYS_WRAP_WIRE_LEN || keys_wrap_get(kw, buf) != 0)
+		return (-1);
+	/* The TOTP mark: a container without one is refused. */
+	if (memcmp(p, KEYS_TOTP_MARK_MAGIC, 8) != 0 || p[8] > 1) {
+		explicit_bzero(kw, sizeof(*kw));
+		return (-1);
+	}
+	p += 8;
+	kw->totp.present = 1;
+	kw->totp.on = *p++;
+	memcpy(kw->totp.seal, p, KEYS_HASH_LEN);
+	p += KEYS_HASH_LEN;
+	memcpy(kw->totp.mac, p, KEYS_TOTP_MARK_MAC_LEN);
+	return (0);
+}
+
+int
+keys_wrap_get(struct keys_wrap *kw, const uint8_t buf[KEYS_WRAP_BASE_LEN])
+{
 	const uint8_t	*p = buf;
 	unsigned int	 i;
 
-	if (buflen < KEYS_WRAP_WIRE_LEN)
-		return (-1);
 	if (memcmp(p, KEYS_MAGIC, 8) != 0)
 		return (-1);
 	p += 8;

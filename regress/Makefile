@@ -781,9 +781,9 @@ APPLIANCE_SIG = ../lib/libsignify/verify.c \
 	sc25519.o mod_ge25519.o mod_ed25519.o sha512.o) \
 	-Wl,-Bstatic -lzstd -Wl,-Bdynamic
 APPLIANCE_TEST_KEY = $(APPLIANCE_KEY) -DAPPLIANCE_RELEASE_PK_IS_TEST
-APPLIANCE_SRCS = ../installer/appliance.c ../installer/fill.c ../installer/vm_deps.c ../installer/kernels.c ../installer/upgrade.c ../installer/provision.c ../installer/execute.c ../installer/answer.c ../installer/plan.c ../installer/plan_gen.c ../installer/disk.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c
-$(B)/test_appliance: private cmd_cc = $(CC) $(CFLAGS) $(TA_LEG_NAMES) $(APPLIANCE_TEST_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) $(TA_MAP) -o $@ test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
-$(B)/test_appliance: test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/ct.h ../installer/sv.h ../installer/vm.h ../installer/provision.h kernels_fixture.h mem_holds.h place_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B) $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin $(B)/keys_open_disk swmtool-test swmtool-nokey
+APPLIANCE_SRCS = ../installer/appliance.c ../installer/fill.c ../installer/vm_deps.c ../installer/kernels.c ../installer/upgrade.c ../installer/provision.c ../installer/execute.c ../installer/answer.c ../installer/plan.c ../installer/plan_gen.c ../installer/disk.c ../installer/tpm.c ../lib/libtpm/tpm2.c ../lib/libdigest/sha256.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c
+$(B)/test_appliance: private cmd_cc = $(CC) $(CFLAGS) $(TA_LEG_NAMES) $(APPLIANCE_TEST_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) $(TA_MAP) -o $@ test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(RO)/uECC.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
+$(B)/test_appliance: test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(RO)/uECC.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/ct.h ../installer/sv.h ../installer/vm.h ../installer/provision.h kernels_fixture.h mem_holds.h place_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B) $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin $(B)/keys_open_disk swmtool-test swmtool-nokey
 	$(call if_changed,cc)
 
 $(B)/test_firmware: ../installer/firmware.c ../lib/libsession/beneath.c \
@@ -811,8 +811,8 @@ $(B)/vm_con_drain: vm_con_drain.c FORCE | $(B)
 # The same file built with the TEST key's value and without its flag, as a
 # release swmtool is: the slot configs a release lays down (no verifier
 # probes, and they still parse), and no leg past them.
-$(B)/test_appliance_release: private cmd_cc = $(CC) $(CFLAGS) $(TA_LEG_NAMES) $(APPLIANCE_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
-$(B)/test_appliance_release: test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h mem_holds.h place_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B) $(B)/mkkeys $(B)/conf_check swmtool-test
+$(B)/test_appliance_release: private cmd_cc = $(CC) $(CFLAGS) $(TA_LEG_NAMES) $(APPLIANCE_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(RO)/uECC.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
+$(B)/test_appliance_release: test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(RO)/uECC.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h mem_holds.h place_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B) $(B)/mkkeys $(B)/conf_check swmtool-test
 	$(call if_changed,cc)
 
 # Helpers for the dom0 DHCP wire test (test_net_dhcp_wire, root): the
@@ -3879,7 +3879,7 @@ swmtool-proof: $(LIBKEYS) swmtool-nokey
 # runs only the suites whose inputs changed since they passed: each
 # stamp's prerequisites are what its suite runs and reads.
 ROOT_OK = $(OK)/root
-ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_byol_ctr_net test_net_dhcp_wire test_dhcp_link test_media_dhcp test_byol_dhcp test_byol_lan0 test_byol_totp test_byol_hook test_byol_recover test_byol_vmnat test_vm_boot test_ct_boot test_ct_rootless test_vm_image test_vm_addr_ns test_swm_ntp_live test_dmcrypt test_luks_interop test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
+ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_byol_ctr_net test_net_dhcp_wire test_dhcp_link test_media_dhcp test_byol_dhcp test_byol_lan0 test_byol_totp test_dom0_totp test_byol_hook test_byol_recover test_byol_vmnat test_vm_boot test_ct_boot test_ct_rootless test_vm_image test_vm_addr_ns test_swm_ntp_live test_dmcrypt test_luks_interop test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
 ROOT_OKS = $(addprefix $(ROOT_OK)/,$(ROOT_SUITES))
 $(ROOT_OK):
 	mkdir -p $@
@@ -4039,11 +4039,23 @@ $(ROOT_OK)/test_byol_dhcp: $(B)/runbox test_byol_dhcp.sh tally.sh $(B)/dhcp_serv
 # skip (no TPM) fails, as every root suite's does: no stamp for a run
 # that proved nothing.
 $(ROOT_OK)/test_byol_totp: $(B)/runbox test_byol_totp.sh tally.sh \
-    $(B)/totp_code $(BUILDDIR)/installer/swmtool $(TEST_STUB)/byolstub.efi \
+    $(B)/totp_code $(B)/mkkeys $(BUILDDIR)/installer/swmtool \
+    $(TEST_STUB)/byolstub.efi \
     | $(ROOT_OK)
 	@echo "=== Running byol's TOTP codes (tpm totp, this box's TPM) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_byol_totp.sh $(BUILDDIR) \
 	    $(TEST_STUB)/byolstub.efi
+	@echo ""
+	@touch $@
+
+# dom0's TOTP codes (swmtool totp, update-boot's seal) on a loop ESP
+# mkkeys lays, with this box's TPM; a skip fails, as test_byol_totp's.
+$(ROOT_OK)/test_dom0_totp: $(B)/runbox test_dom0_totp.sh tally.sh \
+    $(B)/totp_code $(B)/mkkeys $(B)/swmtool-test $(TEST_STUB)/swmstub.efi \
+    | $(ROOT_OK)
+	@echo "=== Running dom0's TOTP codes (swmtool totp, this box's TPM) ==="
+	@$(BOX) env FAIL_ON_SKIP=1 sh test_dom0_totp.sh $(B) \
+	    $(TEST_STUB)/swmstub.efi
 	@echo ""
 	@touch $@
 

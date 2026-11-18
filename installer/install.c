@@ -831,12 +831,15 @@ cmd_install(int argc, char **argv)
 		    disk_is_block(disk) ? backup : disk);
 	} else if (worlds && (appliance_passwords(&app, wpassfile, batch) != 0 ||
 	    (fwlater && machine_firmware(&ans, &t, &app, &calls, &plan) != 0) ||
-	    provision_check(&app.in) != 0)) {
+	    provision_check(&app.in) != 0 ||
+	    appliance_totp(&app, batch) != 0)) {
 		/*
 		 * The world passwords, from --passwords or asked, never the
 		 * answer file; then the machine's firmware; and everything
 		 * provision will check, checked now, before the disk is
-		 * claimed or touched.
+		 * claimed or touched.  Last, dom0's TOTP codes offered: the
+		 * phone takes them and the TPM seals them now, so provision
+		 * lays them with keys.wrap.
 		 */
 	} else if (!worlds && byol_release_why(rel, ans.nsession > 0) != 0) {
 		/*

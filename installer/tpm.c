@@ -152,10 +152,10 @@ le16(const uint8_t *p)
  * then TCG_PCR_EVENT2s.  The SHA-256 bank replayed into full, every PCR;
  * cut: full as it was after the first EV_EFI_BOOT_SERVICES_APPLICATION
  * in PCR 4, the stub; pre4, PCR 4 just before it, and app, its digest.
- * 0, or -1 said.
+ * 0, or -1 said after who.
  */
 static int
-evlog_replay(const uint8_t *p, size_t len,
+evlog_replay(const char *who, const uint8_t *p, size_t len,
     uint8_t full[TPM2_PCRS][TPM2_DIGEST_LEN],
     uint8_t cut[TPM2_PCRS][TPM2_DIGEST_LEN], uint8_t pre4[TPM2_DIGEST_LEN],
     uint8_t app[TPM2_DIGEST_LEN])
@@ -220,22 +220,23 @@ evlog_replay(const uint8_t *p, size_t len,
 		}
 	}
 	if (!have_cut) {
-		warnx("preboot tpm: the event log has no boot application");
+		warnx("%s: the event log has no boot application", who);
 		return (-1);
 	}
 	return (0);
 bad:
-	warnx("preboot tpm: %s: not a TPM 2.0 event log", TPM_EVLOG);
+	warnx("%s: %s: not a TPM 2.0 event log", who,
+	    TPM_EVLOG);
 	return (-1);
 }
 
 /*
  * The event log, read to its end: a sysfs file says 0 for its size, so
  * nothing that trusts st_size reads it.  A malloc'd buffer, its length
- * in *len; NULL said.
+ * in *len; NULL said after who.
  */
 static uint8_t *
-evlog_read(size_t *len)
+evlog_read(const char *who, size_t *len)
 {
 	uint8_t	*b;
 	ssize_t	 n;
@@ -244,14 +245,14 @@ evlog_read(size_t *len)
 	*len = 0;
 	if ((fd = open(TPM_EVLOG, O_RDONLY | O_CLOEXEC)) == -1) {
 		if (errno == ENOENT)
-			warnx("seal: no TPM event log (no securityfs, no TPM); "
-			    "nothing sealed");
+			warnx("%s: no TPM event log (no securityfs, no TPM); "
+			    "nothing sealed", who);
 		else
-			warn("preboot tpm: %s", TPM_EVLOG);
+			warn("%s: %s", who, TPM_EVLOG);
 		return (NULL);
 	}
 	if ((b = malloc(EVLOG_MAX)) == NULL) {
-		warn("preboot tpm: the event log");
+		warn("%s: the event log", who);
 		close(fd);
 		return (NULL);
 	}
@@ -260,8 +261,8 @@ evlog_read(size_t *len)
 		*len += (size_t)n;
 	close(fd);
 	if (*len == 0 || *len == EVLOG_MAX) {
-		warnx("preboot tpm: %s: empty, or more than %u bytes",
-		    TPM_EVLOG, EVLOG_MAX);
+		warnx("%s: %s: empty, or more than %u bytes",
+		    who, TPM_EVLOG, EVLOG_MAX);
 		free(b);
 		return (NULL);
 	}
@@ -476,12 +477,28 @@ stub_tree(const char *root, size_t *n)
 }
 
 /*
- * PCR 4 as the coming boot leaves it after the stub: pre4, this boot's
- * before its stub, extended with the ESP's stub's digest.  That is this
- * boot's when the stub is the one that booted; after an update, the
- * new one's.  app is this boot's stub's digest, to say which.  The ESP's
- * stub must be root's tree's, as the kernel hook lays it: one put there
- * past the root is not sealed to.  0, or -1 said.
+ * PCR 4 as a loader stub of n bytes leaves it: pre4, a boot's before its
+ * stub, extended with the stub's PE hash, in d.  0, or -1 when it is not
+ * a PE image.
+ */
+static int
+pcr4_of(const uint8_t pre4[TPM2_DIGEST_LEN], const uint8_t *stub, size_t n,
+    uint8_t d[SHA256_LEN], uint8_t out[TPM2_DIGEST_LEN])
+{
+	if (pe_hash(stub, n, d) != 0)
+		return (-1);
+	memcpy(out, pre4, TPM2_DIGEST_LEN);
+	tpm2_extend(out, d);
+	return (0);
+}
+
+/*
+ * PCR 4 as the coming boot leaves it after the stub (pcr4_of): pre4,
+ * this boot's before its stub, extended with the ESP's stub's digest.
+ * That is this boot's when the stub is the one that booted; after an
+ * update, the new one's.  app is this boot's stub's digest, to say
+ * which.  The ESP's stub must be root's tree's, as the kernel hook lays
+ * it: one put there past the root is not sealed to.  0, or -1 said.
  */
 static int
 pcr4(const char *esp, const char *root, const uint8_t pre4[TPM2_DIGEST_LEN],
@@ -498,7 +515,7 @@ pcr4(const char *esp, const char *root, const uint8_t pre4[TPM2_DIGEST_LEN],
 	if (tn != n || memcmp(b, t, n) != 0)
 		warnx("preboot tpm: ESP stub not root's; nothing sealed: %s",
 		    hook_run(root));
-	else if (pe_hash(b, n, d) != 0)
+	else if (pcr4_of(pre4, b, n, d, out) != 0)
 		warnx("preboot tpm: %s/" TPM_STUB ": not a PE image", esp);
 	else
 		rc = 0;
@@ -510,8 +527,6 @@ out:
 	if (memcmp(d, app, SHA256_LEN) != 0)
 		printf("preboot tpm: the ESP's stub is not the one that "
 		    "booted: sealed to it\n");
-	memcpy(out, pre4, TPM2_DIGEST_LEN);
-	tpm2_extend(out, d);
 	return (0);
 }
 
@@ -753,6 +768,50 @@ cmdline_made(const char *root, const uint8_t *cmd, size_t cmd_len)
 }
 
 /*
+ * The TPM opened at *tfd into t, and off the event log, which must
+ * replay to the TPM's PCR 4 and 7: this boot's PCR 4 before its stub
+ * (pre4), its stub's digest (app), and PCR 7 as a loader sees it (pcr7).
+ * 0, or -1 said after who, *tfd the caller's to close when not -1.
+ */
+static int
+seal_start(const char *who, struct tpm2 *t, int *tfd,
+    uint8_t pre4[TPM2_DIGEST_LEN], uint8_t app[TPM2_DIGEST_LEN],
+    uint8_t pcr7[TPM2_DIGEST_LEN])
+{
+	static uint8_t	 full[TPM2_PCRS][TPM2_DIGEST_LEN];
+	static uint8_t	 cut[TPM2_PCRS][TPM2_DIGEST_LEN];
+	static uint8_t	 now[TPM2_PCRS][TPM2_DIGEST_LEN];
+	uint8_t		*log;
+	size_t		 len;
+	int		 rc = -1;
+
+	if ((log = evlog_read(who, &len)) == NULL)
+		return (-1);
+	if (evlog_replay(who, log, len, full, cut, pre4, app) != 0)
+		goto out;
+	if ((*tfd = open(TPM_DEV, O_RDWR | O_CLOEXEC)) == -1) {
+		warn("%s: %s", who, TPM_DEV);
+		goto out;
+	}
+	tpm2_init(t, xfer, tfd, keys_random);
+	if (tpm2_pcr_read(t, (1U << 4) | (1U << 7), now) != 0) {
+		warnx("%s: the PCRs not read (rc 0x%x)", who, t->rc);
+		goto out;
+	}
+	if (memcmp(now[4], full[4], TPM2_DIGEST_LEN) != 0 ||
+	    memcmp(now[7], full[7], TPM2_DIGEST_LEN) != 0) {
+		warnx("%s: the event log does not replay to the TPM's PCR "
+		    "4 and 7: nothing sealed", who);
+		goto out;
+	}
+	memcpy(pcr7, cut[7], TPM2_DIGEST_LEN);
+	rc = 0;
+out:
+	free(log);
+	return (rc);
+}
+
+/*
  * sec (slen bytes: the KEK, and the two TOTP secrets after it when they
  * are on) sealed for each listed kernel into <ver>/KEYS_BYOL_TPM_FILE,
  * each file it replaces kept in was when not NULL.  Only what root ("" the
@@ -765,44 +824,22 @@ static int
 seal_kernels(const char *esp, const char *root, const uint8_t *sec,
     size_t slen, struct seals *was)
 {
-	static uint8_t		 full[TPM2_PCRS][TPM2_DIGEST_LEN];
-	static uint8_t		 cut[TPM2_PCRS][TPM2_DIGEST_LEN];
-	static uint8_t		 now[TPM2_PCRS][TPM2_DIGEST_LEN];
 	static uint8_t		 vals[TPM2_PCRS][TPM2_DIGEST_LEN];
 	static struct tpm2	 t;
 	uint8_t			 pre4[TPM2_DIGEST_LEN], app[TPM2_DIGEST_LEN];
 	struct tpm2_sealed	 s;
 	uint8_t			 file[TPM2_SEALED_MAX];
 	uint8_t			 made[2][SHA256_LEN];
-	uint8_t			*log = NULL, *list = NULL, *cmd = NULL;
+	uint8_t			*list = NULL, *cmd = NULL;
 	char			 path[PATH_MAX], *ver, *nl;
-	size_t			 len, list_len, cmd_len, flen;
+	size_t			 list_len, cmd_len, flen;
 	int			 dirfd = -1, tfd = -1, vfd, rc = -1, sealed = 0;
 	int			 bad;
 
-	if ((dirfd = byol_open(esp)) == -1)
+	if ((dirfd = byol_open(esp)) == -1 ||
+	    seal_start("preboot tpm", &t, &tfd, pre4, app, vals[7]) != 0 ||
+	    pcr4(esp, root, pre4, app, vals[4]) != 0)
 		goto out;
-	if ((log = evlog_read(&len)) == NULL ||
-	    evlog_replay(log, len, full, cut, pre4, app) != 0)
-		goto out;
-	if ((tfd = open(TPM_DEV, O_RDWR | O_CLOEXEC)) == -1) {
-		warn("preboot tpm: %s", TPM_DEV);
-		goto out;
-	}
-	tpm2_init(&t, xfer, &tfd, keys_random);
-	if (tpm2_pcr_read(&t, (1U << 4) | (1U << 7), now) != 0) {
-		warnx("preboot tpm: the PCRs not read (rc 0x%x)", t.rc);
-		goto out;
-	}
-	if (memcmp(now[4], full[4], TPM2_DIGEST_LEN) != 0 ||
-	    memcmp(now[7], full[7], TPM2_DIGEST_LEN) != 0) {
-		warnx("preboot tpm: the event log does not replay to the "
-		    "TPM's PCR 4 and 7: nothing sealed");
-		goto out;
-	}
-	if (pcr4(esp, root, pre4, app, vals[4]) != 0)
-		goto out;
-	memcpy(vals[7], cut[7], TPM2_DIGEST_LEN);
 
 	if ((list = provision_read(dirfd, "kernels", "the kernels", 1, 4096,
 	    &list_len)) == NULL || (cmd = provision_read(dirfd, "cmdline",
@@ -846,7 +883,6 @@ seal_kernels(const char *esp, const char *root, const uint8_t *sec,
 		rc = -1;
 out:
 	explicit_bzero(&t, sizeof(t));
-	free(log);
 	free(list);
 	free(cmd);
 	if (tfd != -1)
@@ -871,6 +907,38 @@ tpm_seal(const char *esp, const char *root)
 		return (-1);
 	rc = seal_kernels(esp, root, sec, len, NULL);
 	explicit_bzero(sec, sizeof(sec));
+	return (rc);
+}
+
+int
+tpm_totp_sealed(const uint8_t *stub, size_t stublen, const uint8_t *sec,
+    uint8_t *file, size_t *flen)
+{
+	static uint8_t		vals[TPM2_PCRS][TPM2_DIGEST_LEN];
+	static struct tpm2	t;
+	struct tpm2_sealed	s;
+	uint8_t			pre4[TPM2_DIGEST_LEN], app[TPM2_DIGEST_LEN];
+	uint8_t			d[SHA256_LEN];
+	int			tfd = -1, rc = -1;
+
+	memset(vals, 0, sizeof(vals));
+	if (seal_start("totp", &t, &tfd, pre4, app, vals[7]) != 0)
+		goto out;
+	if (pcr4_of(pre4, stub, stublen, d, vals[4]) != 0) {
+		warnx("totp: loader not a PE image; nothing sealed");
+		goto out;
+	}
+	if (tpm2_seal(&t, KEYS_TOTP_BOX_PCRS, vals, sec, KEYS_TOTP_BOX_LEN,
+	    &s) != 0 || tpm2_sealed_encode(&s, file, TPM2_SEALED_MAX,
+	    flen) != 0) {
+		warnx("totp: not sealed (rc 0x%x)", t.rc);
+		goto out;
+	}
+	rc = 0;
+out:
+	explicit_bzero(&t, sizeof(t));
+	if (tfd != -1)
+		close(tfd);
 	return (rc);
 }
 
@@ -1454,12 +1522,7 @@ out:
 	return (rc);
 }
 
-/*
- * The RTC against the system clock: the stub reads the RTC as UTC, so a
- * clock kept in local time gives it wrong codes.  1 said when they are
- * TOTP_RTC_SKEW s or more apart, else 0; 0 with no RTC to read.
- */
-static int
+int
 rtc_off(void)
 {
 	FILE		*f;
@@ -1521,9 +1584,10 @@ uri_of(char *out, size_t cap, const char *what, const char *host,
 /*
  * One secret for a phone, what names it ("loader", "login"): its letters
  * in fours, its otpauth URI, and its QR code by TOTP_QRENCODE (byol's
- * base, fill.c).  A qrencode that stops before it read the URI is a
- * SIGPIPE, ignored and said.  The secret goes out whole (write_exact),
- * and to qrencode unbuffered: no stdio buffer keeps it.  0, or -1 said.
+ * base, fill.c; the stick's, MEDIA_PKGS).  A qrencode that stops before
+ * it read the URI is a SIGPIPE, ignored and said.  The secret goes out
+ * whole (write_exact), and to qrencode unbuffered: no stdio buffer keeps
+ * it.  0, or -1 said.
  */
 static int
 totp_enroll(const char *what, const char *host,
@@ -1598,15 +1662,16 @@ totp_asked(const char *prompt, const uint8_t sec[KEYS_TOTP_LEN])
 }
 
 /*
- * The two secrets at sec, the loader's then the login's, one at a time:
- * shown for a phone (totp_enroll), its code typed back (totp_asked), and
- * the screen and its scrollback cleared, typed right or not, so no QR
- * code scrolls off before it is scanned.  0, or -1 said.
+ * The two secrets at sec, the loader's then the login's, named loader and
+ * login, one at a time: shown for a phone (totp_enroll), its code typed
+ * back (totp_asked), and the screen and its scrollback cleared, typed
+ * right or not, so no QR code scrolls off before it is scanned.  0, or
+ * -1 said.
  */
-static int
-totp_phone(const uint8_t sec[2 * KEYS_TOTP_LEN])
+int
+totp_phone(const char *loader, const char *login, const uint8_t *sec)
 {
-	static const char *const what[] = { "loader", "login" };
+	const char	*what[] = { loader, login };
 	static const char *const ask[] = { "Loader code", "Login code" };
 	char	host[HOST_NAME_MAX + 1];
 	int	ok, shown, i;
@@ -1742,7 +1807,7 @@ tpm_totp(const char *esp, int on)
 		warnx("totp: no random bytes");
 		goto out;
 	}
-	if (on && totp_phone(sec + KEYS_KEK_LEN) != 0)
+	if (on && totp_phone("loader", "login", sec + KEYS_KEK_LEN) != 0)
 		goto out;
 	/* Slots a stopped run left out; the new KEK's beside the old's. */
 	d_slots_keep(&kw, idx[0], idx[1]);

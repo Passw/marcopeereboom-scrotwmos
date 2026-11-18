@@ -631,7 +631,8 @@ EFI_TCG2_PROTOCOL *tpm_tcg2(EFI_BOOT_SERVICES *);
 int	tpm_measure(EFI_BOOT_SERVICES *, const void *, UINTN, const char *what);
 int	tpm_cap(EFI_BOOT_SERVICES *);
 /*
- * byol's TPM boot (tpm.c, doc/design-byol-tpm.md).  tpm_unseal: the
+ * The TPM's seals (tpm.c): byol's boot (doc/design-byol-tpm.md) and
+ * dom0's TOTP codes (doc/design-dom0-tpm.md).  tpm_unseal: the
  * sealed file's secret into out (cap bytes at most), its length in *got,
  * 0; -2 with out zero when the PCRs are not the sealed values; -1 with
  * out zero otherwise.  tpm_pcr_read: PCR pcr's SHA-256 value into out

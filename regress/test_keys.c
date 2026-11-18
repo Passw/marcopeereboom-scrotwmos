@@ -2403,12 +2403,13 @@ main(void)
 {
 	struct sigaction	sa;
 	struct keys_wrap	kw, kw2;
+	uint8_t			disk[KEYS_DISK_KEY_LEN];
 	uint8_t			master[KEYS_MASTER_LEN], decoy[KEYS_MASTER_LEN];
 	uint8_t			out[KEYS_MASTER_LEN];
 	uint8_t			buf[KEYS_WRAP_WIRE_LEN];
 	uint8_t			id1[KEYS_ID_LEN], id2[KEYS_ID_LEN];
 
-	tally_plan(373);
+	tally_plan(385);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -2600,6 +2601,10 @@ main(void)
 	}
 
 	/* --- serialize / deserialize round-trip (carries the id) --- */
+	tally_check(keys_serialize(&kw, buf, sizeof(buf)) == 0,
+	    "serialize writes no container without the TOTP mark");
+	memset(disk, 0x5d, sizeof(disk));
+	keys_totp_mark(&kw, disk, 0, NULL);
 	tally_check(keys_serialize(&kw, buf, sizeof(buf)) == KEYS_WRAP_WIRE_LEN,
 	    "serialize writes the fixed wire length");
 	tally_check(keys_deserialize(&kw2, buf, sizeof(buf)) == 0,
@@ -2609,6 +2614,60 @@ main(void)
 	tally_check(keys_unwrap(&kw2, "marco", "new passphrase", out) == 0 &&
 	    eq(out, master, KEYS_MASTER_LEN),
 	    "the deserialized container still unwraps");
+
+	/* --- the TOTP mark: off, on, a seal taken off, a MAC broken --- */
+	{
+		struct keys_wrap	m;
+		uint8_t			sb[KEYS_WRAP_WIRE_LEN];
+		uint8_t			seal[KEYS_HASH_LEN];
+		uint8_t			other[KEYS_DISK_KEY_LEN];
+
+		memset(seal, 0x7e, sizeof(seal));
+		memset(other, 0x5e, sizeof(other));
+		tally_check(keys_deserialize(&m, buf, sizeof(buf)) == 0 &&
+		    keys_totp_mark_check(&m, disk, NULL) == 0 &&
+		    keys_totp_mark_check(&m, disk, seal) == -1,
+		    "totp mark: off: no seal checks off, a seal refused");
+		keys_totp_mark(&m, disk, 1, seal);
+		tally_check(keys_serialize(&m, sb, sizeof(sb)) ==
+		    KEYS_WRAP_WIRE_LEN && keys_deserialize(&m, sb,
+		    sizeof(sb)) == 0 && keys_totp_mark_check(&m, disk,
+		    seal) == 1, "totp mark: on, the seal it names: on");
+		tally_check(keys_totp_mark_check(&m, disk, NULL) == -1,
+		    "totp mark: on, the seal taken off: refused");
+		seal[0] ^= 1;
+		tally_check(keys_totp_mark_check(&m, disk, seal) == -1,
+		    "totp mark: on, another seal: refused");
+		seal[0] ^= 1;
+		tally_check(keys_totp_mark_check(&m, other, seal) == -1,
+		    "totp mark: another disk key's MAC: refused");
+		/* Off written over on without the disk key: the MAC fails. */
+		sb[KEYS_WRAP_BASE_LEN + 8] = 0;
+		tally_check(keys_deserialize(&m, sb, sizeof(sb)) == 0 &&
+		    keys_totp_mark_check(&m, disk, NULL) == -1,
+		    "totp mark: on turned off by hand: the MAC refuses it");
+		sb[KEYS_WRAP_BASE_LEN + 8] = 1;
+		sb[sizeof(sb) - 1] ^= 1;
+		tally_check(keys_deserialize(&m, sb, sizeof(sb)) == 0 &&
+		    keys_totp_mark_check(&m, disk, seal) == -1,
+		    "totp mark: a MAC byte changed: refused");
+		sb[sizeof(sb) - 1] ^= 1;
+		/* The id is in the MAC: the mark moved to another container. */
+		sb[16] ^= 1;
+		tally_check(keys_deserialize(&m, sb, sizeof(sb)) == 0 &&
+		    keys_totp_mark_check(&m, disk, seal) == -1,
+		    "totp mark: under another container id: refused");
+		sb[16] ^= 1;
+		tally_check(keys_deserialize(&m, sb, KEYS_WRAP_BASE_LEN) ==
+		    -1, "totp mark: a keys.wrap without it: refused");
+		sb[KEYS_WRAP_BASE_LEN] ^= 1;
+		tally_check(keys_deserialize(&m, sb, sizeof(sb)) == -1,
+		    "totp mark: its magic changed: refused");
+		sb[KEYS_WRAP_BASE_LEN] ^= 1;
+		sb[KEYS_WRAP_BASE_LEN + 8] = 2;
+		tally_check(keys_deserialize(&m, sb, sizeof(sb)) == -1,
+		    "totp mark: on neither 0 nor 1: refused");
+	}
 
 	/* --- deserialize rejects malformed containers --- */
 	{
@@ -2670,6 +2729,7 @@ main(void)
 		    R) == -1 &&
 		    keys_slot_add(&t, KEYS_SLOT_TPM, master, "u", "p", R) ==
 		    -1, "tpm: no password wraps a TPM slot");
+		keys_totp_mark(&t, disk, 0, NULL);
 		tally_check(keys_serialize(&t, tb, sizeof(tb)) ==
 		    KEYS_WRAP_WIRE_LEN && keys_deserialize(&t2, tb,
 		    sizeof(tb)) == 0 && keys_unwrap_tpm(&t2, kek,
@@ -2760,6 +2820,7 @@ main(void)
 		keys_phrase_mark(master, &d, mk2);
 		tally_check(!eq(mk1, mk2, sizeof(mk1)),
 		    "d: D's slots made again: a mark from before shows nothing");
+		keys_totp_mark(&d, disk, 0, NULL);
 		tally_check(keys_serialize(&d, db, sizeof(db)) ==
 		    KEYS_WRAP_WIRE_LEN && keys_deserialize(&d2, db,
 		    sizeof(db)) == 0 && keys_unwrap_tpm_password(&d2, kek,

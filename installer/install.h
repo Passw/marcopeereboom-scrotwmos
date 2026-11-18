@@ -288,6 +288,8 @@ char	*ask_valid(const char *prompt, const char *def, const char *key,
 	    int empty_ok, const char *hint);
 /* A line asked, def on an empty one, NULL at EOF; the caller frees. */
 char	*ask_line(const char *prompt, const char *def);
+/* q answered y at the terminal (ask, no by default): 1, else 0. */
+int	asked_yes(const char *q);
 /* Ask until one of a NULL-terminated choice list; the caller frees. */
 char	*ask_choice(const char *prompt, const char *const *choices,
 	    const char *def);
@@ -936,6 +938,25 @@ int	preboot_tpm(const char *what, const char *esp, const char *root,
 int	preboot_tpm_mode(int dirfd);
 /* The KEK on the running root (TPM-and-password slots): 0, or -1 said. */
 int	preboot_tpm_kek(uint8_t *kek);	/* KEYS_KEK_LEN */
+/*
+ * The TOTP codes (tpm.c; keys.h, "The TOTP codes").  rtc_off: the RTC
+ * against the system clock: the stub reads the RTC as UTC, so a clock
+ * kept in local time gives it wrong codes; 1 said when they are
+ * TOTP_RTC_SKEW s or more apart, else 0, and 0 with no RTC to read.
+ * totp_phone: the two secrets at sec, the loader's then the login's,
+ * one at a time, each shown for a phone under its name, loader and login,
+ * its code typed back, and the screen and its scrollback cleared; 0, or
+ * -1 said.  tpm_totp_sealed: dom0's secrets sealed to the loader stub
+ * (its PE, stublen bytes) as it leaves PCR 4 and 7, with KEYS_TPM_PCR
+ * empty, from this boot's event log (a stick's boot, the loader not the
+ * one that booted): KEYS_TOTP_ESP_FILE's bytes in file (TPM2_SEALED_MAX),
+ * their length in *flen; 0, or -1 said.
+ */
+int	rtc_off(void);
+int	totp_phone(const char *loader, const char *login,
+	    const uint8_t *sec);	/* 2 * KEYS_TOTP_LEN */
+int	tpm_totp_sealed(const uint8_t *stub, size_t stublen,
+	    const uint8_t *sec, uint8_t *file, size_t *flen);
 /*
  * swmtool recover (tpm.c): D made pending with a new password by the
  * recovery phrase, esp the ESP's mount point, dev the root's LUKS;

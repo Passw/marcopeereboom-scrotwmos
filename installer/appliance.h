@@ -139,6 +139,7 @@ struct appliance {
 	char			*fstab[KEYS_MAX_SLOTS];
 	char			*host[KEYS_MAX_SLOTS];
 	char			*pass[KEYS_MAX_SLOTS];	/* locked, wiped */
+	uint8_t			*totp;	/* in.totp's: the TOTP seal, or NULL */
 	char			*label[PROVISION_IMAGES_MAX];
 	char			**fill[PROVISION_IMAGES_MAX];
 	char			*disk;		/* the disk the gates passed */
@@ -253,6 +254,16 @@ int	appliance_room(const char *disk, unsigned long long disk_bytes,
  * never a username.  0, or -1.
  */
 int	appliance_passwords(struct appliance *a, const char *file, int batch);
+/*
+ * dom0's TOTP codes, offered with the install's other questions, before
+ * the disk is written: asked, the phone takes both secrets one at a time
+ * (totp_phone), and the TPM seals them to the release's stub, the seal in
+ * a->in.totp, for provision to lay with keys.wrap's mark on.  No tty, or
+ * batch: not offered, said.  A no, or codes not typed back or not
+ * sealed: off, said.  The install goes on either way: 0, or -1 with no
+ * memory.
+ */
+int	appliance_totp(struct appliance *a, int batch);
 
 /*
  * A secret file (--passwords, --passphrase-file): read whole with read(2)
@@ -360,6 +371,7 @@ struct upgrade_in {
 	char		*pass[UPGRADE_SLOTS];	/* wiped at their last use */
 	int		 nslot;		/* 2: A's and B's; 1: A's, B left */
 	int		 downgrade;
+	const char	*store;		/* swmdata's, open, or NULL */
 	struct timespec	 stamp;		/* provision_now's: whole, even */
 };
 int	upgrade_boot(int espfd, const struct upgrade_in *in);
@@ -419,6 +431,8 @@ int	upgrade_passwd(int espfd, const struct upgrade_passwd_in *in);
 int	cmd_passwd(int argc, char **argv);
 /* swmtool firmware: the machine's firmware scanned, or a world refreshed. */
 int	cmd_firmware(int argc, char **argv);
+/* swmtool totp: dom0's TOTP codes on or off, from the install stick. */
+int	cmd_totp(int argc, char **argv);
 /*
  * `swmtool add|open|close|share|unlock ...': a slot's root, its world, the
  * share, swmdata on the install stick.

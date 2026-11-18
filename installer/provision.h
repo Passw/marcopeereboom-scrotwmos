@@ -179,6 +179,13 @@ struct prov_install {
 	const uint8_t		*disk;		/* KEYS_DISK_KEY_LEN */
 	int			 storefd;
 	/*
+	 * dom0's TOTP seal, the install's (KEYS_TOTP_ESP_FILE's bytes,
+	 * tpm_totp_sealed): laid on the ESP, and keys.wrap's mark on, in
+	 * provision's own keys.wrap.  NULL: the codes off.
+	 */
+	const uint8_t		*totp;
+	size_t			 totp_len;
+	/*
 	 * The machine's firmware, keys_firmware_rec's plaintext (firmware.h),
 	 * sealed as KEYS_BLOB_FIRMWARE on a new install; fw_len 0: none.  A
 	 * world added takes fw_dg, the digest the opener's own config names

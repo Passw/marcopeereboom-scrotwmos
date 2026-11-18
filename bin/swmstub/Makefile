@@ -123,9 +123,16 @@ HDRS = efi.h unlock.h
 SHARED_OBJS = $(B)/rt.o $(B)/esp.o $(B)/con.o $(B)/initrd.o
 # The unlock, the stubs' that open keys.wrap; swminstall opens none.
 UNLOCK_OBJS = $(B)/unlock.o
+# The TPM boot: the firmware's TCG2 protocol (tpm.c), lib/libtpm's
+# commands and their P-256, and the random bytes the salt takes (rng.c);
+# the SHA-256 they compute a policy with is KEYS_OBJS'.
+TPM_OBJS = $(B)/tpm.o $(B)/tpm2.o $(B)/uECC.o $(B)/rng.o
+# The TOTP codes (keys.h), byol D's and dom0's: their HMAC over
+# OpenBSD's SHA-1.
+TOTP_OBJS = $(B)/totp.o $(B)/keys_totp.o $(B)/sha1.o
 # measure.o: what a loader starts, measured (swminstall measures none).
 STUB_OBJS = $(B)/swmstub.o $(B)/key-release.o $(SHARED_OBJS) $(UNLOCK_OBJS) \
-    $(B)/measure.o
+    $(B)/measure.o $(TPM_OBJS) $(TOTP_OBJS)
 KEYS_OBJS = $(B)/keys.o $(B)/aead.o $(B)/secretbox.o $(B)/sha512.o \
     $(B)/keys_phrase.o $(B)/sha256.o
 # The boot blob's secretbox and the image's SHA-512 are KEYS_OBJS' own
@@ -156,12 +163,6 @@ INSTALL_OBJS = $(B)/swminstall.o $(B)/key-installer.o $(SHARED_OBJS) \
 $(INSTALL): $(INSTALL_OBJS) FORCE | $(B)
 	$(call if_changed,ld)
 
-# The TPM boot: the firmware's TCG2 protocol (tpm.c), lib/libtpm's
-# commands and their P-256, and the random bytes the salt takes (rng.c);
-# the SHA-256 they compute a policy with is KEYS_OBJS'.
-TPM_OBJS = $(B)/tpm.o $(B)/tpm2.o $(B)/uECC.o $(B)/rng.o
-# D's TOTP codes (keys.h): their HMAC over OpenBSD's SHA-1.
-TOTP_OBJS = $(B)/keys_totp.o $(B)/sha1.o
 BYOL_OBJS = $(B)/byolstub.o $(SHARED_OBJS) $(UNLOCK_OBJS) $(B)/measure.o \
     $(TPM_OBJS) $(TOTP_OBJS) $(KEYS_OBJS) $(VEND_OBJS)
 $(BYOL): $(BYOL_OBJS) FORCE | $(B)

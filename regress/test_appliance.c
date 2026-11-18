@@ -13569,7 +13569,7 @@ swmtool_cli(struct built *b)
 			    run_log("uhelp2", NULL, NULL, dv) == 2 &&
 			    logged("uhelp2", " session, place, share, world, "
 			    "esp, release, vm,\n             kernel-verify, "
-			    "recover\n") &&
+			    "recover, totp\n") &&
 			    logged("uhelp2", "swmtool help: what each command "
 			    "does\n"))
 				PASS();
@@ -14761,10 +14761,12 @@ install_loop(struct built *b)
 			    0, "t5") == 0;
 			(void)umask(om);
 			(void)unsetenv("SWM_SYS");
+			/* --batch: dom0's TOTP codes not offered, said. */
 			ok = ok && no_mappers() &&
 			    logged("l5", "SWM_RELEASE: a test hook") &&
 			    logged("l5", "SWM_FILL: a test hook") &&
-			    logged("l5", "SWM_SYS: a test hook: the NICs");
+			    logged("l5", "SWM_SYS: a test hook: the NICs") &&
+			    logged("l5", "totp: no tty; codes not offered");
 		}
 		if (ok)
 			PASS();

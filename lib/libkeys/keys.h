@@ -75,7 +75,8 @@
  * forged master, but an attacker who can write the file can still strip a
  * slot or roll back to an older copy.  Nothing catches that: the box
  * keeps no counter off the disk, and byol's TPM boot writes no TPM NV
- * (doc/design-byol-tpm.md), so it keeps none either.
+ * (doc/design-byol-tpm.md), so it keeps none either.  The TOTP mark after
+ * the slots is the one part under a MAC (keys_totp_mark), the disk key's.
  */
 
 #define KEYS_MASTER_LEN		32
@@ -84,6 +85,7 @@
 #define KEYS_TAG_LEN		16	/* Poly1305 tag */
 #define KEYS_KEK_LEN		32
 #define KEYS_ID_LEN		32	/* public container id (AEAD aad)	*/
+#define KEYS_HASH_LEN		64	/* keys_hash, SHA-512		*/
 #define KEYS_MAX_SLOTS		8
 #define KEYS_DEFAULT_ROUNDS	16	/* bcrypt_pbkdf rounds			*/
 #define KEYS_MIN_ROUNDS		8	/* floor; refuse weaker			*/
@@ -126,17 +128,40 @@ struct keys_slot {
 	uint8_t		tag[KEYS_TAG_LEN];
 };
 
+/*
+ * The TOTP mark (keys.h, "The TOTP codes"): whether dom0's codes are on,
+ * and the digest of KEYS_TOTP_ESP_FILE when they are, under a MAC from
+ * the disk key (keys_totp_mark).  Every keys.wrap has one, off when the
+ * codes are; present: keys_totp_mark or keys_deserialize set it, and
+ * keys_serialize writes no container without.
+ */
+#define KEYS_TOTP_MARK_MAC_LEN	32
+struct keys_totp_mark {
+	uint8_t		present;
+	uint8_t		on;
+	uint8_t		seal[KEYS_HASH_LEN];	/* zero when off */
+	uint8_t		mac[KEYS_TOTP_MARK_MAC_LEN];
+};
+
 struct keys_wrap {
 	uint32_t		version;
 	uint32_t		nslots;
 	uint8_t			id[KEYS_ID_LEN];	/* blob-binding id */
 	struct keys_slot	slot[KEYS_MAX_SLOTS];
+	struct keys_totp_mark	totp;
 };
 
-/* On-disk serialized size of a container. */
-#define KEYS_WRAP_WIRE_LEN \
+/*
+ * On-disk serialized size of a container: the slots (KEYS_WRAP_BASE_LEN,
+ * all a place's header holds), then the TOTP mark: its magic, on, the
+ * seal's digest, the MAC.
+ */
+#define KEYS_WRAP_BASE_LEN \
 	(8 + 4 + 4 + KEYS_ID_LEN + KEYS_MAX_SLOTS * (1 + 4 + KEYS_SALT_LEN + \
 	 KEYS_NONCE_LEN + KEYS_MASTER_LEN + KEYS_TAG_LEN))
+#define KEYS_TOTP_MARK_MAGIC	"SWMTOTP"	/* 8 bytes incl. NUL */
+#define KEYS_WRAP_MARK_LEN	(8 + 1 + KEYS_HASH_LEN + KEYS_TOTP_MARK_MAC_LEN)
+#define KEYS_WRAP_WIRE_LEN	(KEYS_WRAP_BASE_LEN + KEYS_WRAP_MARK_LEN)
 
 /* Fill buf with len cryptographically random bytes.  0 ok, -1 fail. */
 int	keys_random(void *buf, size_t len);
@@ -154,7 +179,6 @@ void	keys_stack_wipe(void);
  * two and a half times TweetNaCl's bytes; the stub hashes the whole
  * dom0 image with it at every boot.
  */
-#define KEYS_HASH_LEN	64
 void	keys_hash(uint8_t out[KEYS_HASH_LEN], const void *m, size_t n);
 
 /* Zero a container to an empty, versioned state (id all-zero: unbound). */
@@ -258,12 +282,17 @@ int	keys_rewrap_tpm_password(struct keys_wrap *kw, unsigned int slot,
 
 /*
  * Serialize kw to buf (little-endian, fixed layout).  Returns the number
- * of bytes written (KEYS_WRAP_WIRE_LEN), or 0 if buflen is too small.
+ * of bytes written (KEYS_WRAP_WIRE_LEN), or 0 if buflen is too small or
+ * kw has no TOTP mark (keys_totp_mark).
  */
 size_t	keys_serialize(const struct keys_wrap *kw, uint8_t *buf,
 	    size_t buflen);
 
-/* Parse a serialized container.  0 ok, -1 on a bad magic/version/size. */
+/*
+ * Parse a serialized container, KEYS_WRAP_WIRE_LEN bytes, its TOTP mark
+ * with it (the MAC not checked: keys_totp_mark_check).  0 ok, -1 on a
+ * bad magic/version/size or no mark.
+ */
 int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
 	    size_t buflen);
 
@@ -1066,7 +1095,7 @@ int	keys_image_accept(const uint8_t pubkey[KEYS_SIGN_PK_LEN],
  *
  * The header, a file on the place, KEYS_PLACE_HDR_LEN bytes:
  *   0 magic "SWMPLACE"  8 version u32  12 zero u32
- *  16 a container (KEYS_WRAP_WIRE_LEN): one slot, the username empty (A
+ *  16 a container (KEYS_WRAP_BASE_LEN): one slot, the username empty (A
  *     and B share a place), KEYS_PLACE_ROUNDS, over the place master
  *  then a blob sealed under the place master: the manifest key, the
  *     names key, the generation, the home key, the home's label
@@ -1176,6 +1205,13 @@ void	keys_phrase_mark(const uint8_t master[KEYS_MASTER_LEN],
  * The login's: typed first, before the username and the password, and
  * checked again after the password, so no password is tried without the
  * phone; the screen never shows it; swmtool recover takes none.
+ * dom0's, when on: the same two, the box's (KEYS_TOTP_BOX_LEN), sealed
+ * alone in KEYS_TOTP_ESP_FILE to the loader's PCRs with KEYS_TPM_PCR
+ * empty, before the prompt (KEYS_TOTP_BOX_PCRS); every world asks the
+ * same codes, the decoy too.  The TPM's seal is the one copy: a loader
+ * that changes takes new secrets.  keys.wrap's mark says whether they are
+ * on, and the seal's digest, under a MAC from the disk key, so a seal
+ * taken off the ESP is seen after the unlock (keys_totp_mark_check).
  * RFC 6238: HMAC-SHA-1, KEYS_TOTP_STEP seconds, 6 digits.
  * keys_totp_time: seconds since 1970 of a UTC date and time.
  * keys_totp_b32: a secret as a phone takes it, KEYS_TOTP_B32_LEN
@@ -1187,6 +1223,10 @@ void	keys_phrase_mark(const uint8_t master[KEYS_MASTER_LEN],
 #define KEYS_TOTP_B32_LEN	32	/* 160 bits, 5 a letter */
 /* Sealed: the KEK, then the loader's secret, then the login's. */
 #define KEYS_TOTP_SEALED_LEN	(KEYS_KEK_LEN + 2 * KEYS_TOTP_LEN)
+/* dom0's: the loader's secret, then the login's. */
+#define KEYS_TOTP_BOX_LEN	(2 * KEYS_TOTP_LEN)
+#define KEYS_TOTP_ESP_FILE	"totp"
+#define KEYS_TOTP_BOX_PCRS	KEYS_BYOL_TPM_PCRS
 uint32_t	keys_totp(const uint8_t secret[KEYS_TOTP_LEN],
 		    uint64_t unixtime);
 uint64_t	keys_totp_time(unsigned int year, unsigned int mon,
@@ -1203,6 +1243,24 @@ int		keys_totp_b32_decode(const char *in,
  */
 int		keys_totp_check(const uint8_t secret[KEYS_TOTP_LEN],
 		    const char *typed, uint64_t unixtime);
+/*
+ * dom0's mark in kw: keys_totp_mark sets it, on with seal the digest
+ * (keys_hash) of KEYS_TOTP_ESP_FILE, off with seal NULL; its MAC under a
+ * key from the disk key (a label of its own, as keys_firmware_master)
+ * over kw's id, on and the digest.  One world's credential writes it: the
+ * disk key is the box's.  keys_totp_mark_check, the stub's after the
+ * unlock, seal the digest of KEYS_TOTP_ESP_FILE or NULL when there is
+ * none: 1 on and the seal the one marked, 0 off with no seal, -1 a MAC
+ * that fails, on with the seal gone or another, or off with a seal.
+ * byol's keys.wrap has one too, off, under its own disk key; nothing
+ * checks it there.
+ */
+void		keys_totp_mark(struct keys_wrap *kw,
+		    const uint8_t disk[KEYS_DISK_KEY_LEN], int on,
+		    const uint8_t *seal);
+int		keys_totp_mark_check(const struct keys_wrap *kw,
+		    const uint8_t disk[KEYS_DISK_KEY_LEN],
+		    const uint8_t *seal);
 
 /*
  * A world's file (keys_place.c; doc/design-points-later.md, F): one in

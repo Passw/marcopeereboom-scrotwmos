@@ -37,6 +37,10 @@
  *        mkkeys -b <dir> <payload>   <dir>/swmstub.signed, the release key,
  *                                    no handoff: the stub, not an image it runs
  *        mkkeys -i <dir> <payload>   <dir>/installer.signed, the installer key
+ *        mkkeys -t <dir> <username>  keys.wrap's TOTP mark against <dir>/totp
+ *                                    as the stub checks it after the unlock
+ *                                    (keys_totp_mark_check), SWM_WPASS1 the
+ *                                    password: "totp: on", "off", "refused"
  *
  * SWM_IMAGE_VERSION and SWM_IMAGE_DATE are the signed header's version
  * and date: required for -r and -i; the keys.wrap forms take them too,
@@ -49,6 +53,9 @@
  * is SWM_WPASS<n>.  Each username's world config is read from SWM_CONFDIR:
  * <user>.conf, <user>.fstab, <user>.hostname (its one line, less the
  * newline).
+ *
+ * SWM_TOTP_SEAL names a file laid as the install's TOTP seal (prov_install
+ * totp), keys.wrap's mark on.
  *
  * TEST-ONLY dumps, each 0600 and announced: SWM_DISK_OUT the disk key,
  * SWM_MASTER_OUT<n> username <n>'s world master (a harness formats images
@@ -744,6 +751,43 @@ world_pass(int n)
 	return (copy);
 }
 
+/* -t: the stub's check of the TOTP mark, its answer printed. */
+static void
+totp_mark_said(const char *dir, const char *user)
+{
+	static const char *const said[] = { "refused", "off", "on" };
+	struct keys_wrap	 kw;
+	char			 path[4096], *pass;
+	uint8_t			 master[KEYS_MASTER_LEN], dg[KEYS_HASH_LEN];
+	uint8_t			*disk, *buf, *seal = NULL;
+	size_t			 len;
+
+	pass = world_pass(1);
+	unwrap_master(dir, user, pass, master);
+	open_blob(dir, master, KEYS_BLOB_DISK, NULL, path, sizeof(path),
+	    &disk, &len);
+	if (len != KEYS_DISK_KEY_LEN)
+		errx(1, "%s: not a disk key", path);
+	blob_path(dir, KEYS_TOTP_ESP_FILE, path, sizeof(path));
+	if (access(path, F_OK) == 0) {
+		buf = slurp(path, &len);
+		keys_hash(dg, buf, len);
+		free(buf);
+		seal = dg;
+	}
+	blob_path(dir, PROVISION_WRAP_NAME, path, sizeof(path));
+	buf = slurp(path, &len);
+	if (keys_deserialize(&kw, buf, len) != 0)
+		errx(1, "%s: does not parse", path);
+	printf("totp: %s\n", said[keys_totp_mark_check(&kw, disk, seal) + 1]);
+	explicit_bzero(master, sizeof(master));
+	explicit_bzero(disk, KEYS_DISK_KEY_LEN);
+	explicit_bzero(pass, strlen(pass));
+	free(disk);
+	free(buf);
+	free(pass);
+}
+
 /* The directory of path, which must be <dir>/keys.wrap. */
 static void
 esp_of(const char *path, char *dir, size_t cap)
@@ -859,6 +903,10 @@ main(int argc, char *argv[])
 		    KEYS_IMAGE_NO_HANDOFF);
 		return (0);
 	}
+	if (argc == 4 && strcmp(argv[1], "-t") == 0) {
+		totp_mark_said(argv[2], argv[3]);
+		return (0);
+	}
 	if (argc == 4 && strcmp(argv[1], "-i") == 0) {
 		release(argv[2], argv[3], "installer.signed", installer_sk,
 		    KEYS_IMAGE_NO_HANDOFF);
@@ -933,6 +981,9 @@ main(int argc, char *argv[])
 		in.fw = fw_pt;
 		in.fw_len = fw_len = fw_plain();
 	}
+	/* The install's TOTP seal, as appliance_totp hands it on. */
+	if ((out = getenv("SWM_TOTP_SEAL")) != NULL)
+		in.totp = slurp(out, &in.totp_len);
 	if (provision(&in) != 0)
 		errx(1, "provision failed");
 

@@ -87,6 +87,7 @@
 #include "lib/libsession/session.h"	/* session_store_stamp */
 #include "lib/libsession/session_caps.h"
 #include "lib/libsession/sysfs.h"	/* sys_uevent: the ESP's PARTUUID */
+#include "lib/libtpm/tpm2.h"	/* TPM2_SEALED_MAX: the TOTP seal */
 #include "lib/libswm/conflex.h"
 
 #include <sys/file.h>		/* flock */
@@ -547,7 +548,7 @@ stub_dir(int espfd)
  * missing or unreadable, said), -1 said.
  */
 static int
-stub_current(int espfd, const struct upgrade_in *in)
+stub_current(int espfd, const uint8_t *stub, size_t stublen)
 {
 	uint8_t	*have;
 	size_t	 len = 0;
@@ -557,8 +558,7 @@ stub_current(int espfd, const struct upgrade_in *in)
 		return (-1);
 	have = provision_read(bfd, APPLIANCE_ESP_LOADER, "loader", 1,
 	    KEYS_BOOT_BLOB_MAX, &len);
-	rc = have != NULL && len == in->stublen &&
-	    memcmp(have, in->stub, len) == 0;
+	rc = have != NULL && len == stublen && memcmp(have, stub, len) == 0;
 	free(have);
 	(void)close(bfd);
 	return (rc);
@@ -584,11 +584,241 @@ stub_write(int espfd, const struct upgrade_in *in)
 	return (rc);
 }
 
+/*
+ * A change of worlds cut off before (world_on's reclaim), done or undone
+ * first, so keys.wrap is the one its journal knows: before who writes
+ * keys.wrap.  store NULL: swmdata not open, nothing to take back; one
+ * named that does not open is not looked past.  1 when it wrote, 0
+ * nothing, -1 said.
+ */
+static int
+wrap_reclaim(int espfd, const char *store, const char *who)
+{
+	int	sfd, r;
+
+	if (store == NULL)
+		return (0);
+	if ((sfd = open(store, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("%s: %s", who, store);
+		return (-1);
+	}
+	if ((r = provision_reclaim(espfd, sfd, -1)) == 1 &&
+	    session_store_stamp(sfd) != 0)
+		r = -1;
+	(void)close(sfd);
+	if (r < 0)
+		warnx("%s: a change of worlds cut off and not taken back: "
+		    "refused", who);
+	return (r);
+}
+
+/*
+ * The world's disk key, the box's: 0, or -1, said after who (NULL: the
+ * caller says it).
+ */
+static int
+disk_open(int espfd, const uint8_t master[KEYS_MASTER_LEN], const char *who,
+    struct upgrade_blob *disk)
+{
+	if (blob_open(espfd, master, KEYS_BLOB_DISK, NULL, UPGRADE_SLOTS,
+	    KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD, disk) == 0 &&
+	    disk->ptlen == KEYS_DISK_KEY_LEN)
+		return (0);
+	blob_free(disk);
+	if (who != NULL)
+		warnx("%s: the world's disk key does not open", who);
+	return (-1);
+}
+
+/*
+ * dom0's TOTP codes (keys.h, "The TOTP codes"): the TPM's seal,
+ * KEYS_TOTP_ESP_FILE, the one copy of the secrets, and keys.wrap's mark,
+ * which says whether they are on and which seal, under a MAC from the
+ * disk key: a seal taken off the ESP leaves the mark on, and the stub
+ * halts.  totp_seal: the seal's digest in dg (NULL: none asked), 1 when
+ * there is one, 0 none, -1 said.
+ */
+static int
+totp_seal(int espfd, uint8_t dg[KEYS_HASH_LEN])
+{
+	uint8_t	*b;
+	size_t	 n;
+
+	if (faccessat(espfd, KEYS_TOTP_ESP_FILE, F_OK,
+	    AT_SYMLINK_NOFOLLOW) != 0) {
+		if (errno == ENOENT)
+			return (0);
+		warn("totp: the seal");
+		return (-1);
+	}
+	if (dg == NULL)
+		return (1);
+	if ((b = provision_read(espfd, KEYS_TOTP_ESP_FILE, "the seal", 1,
+	    TPM2_SEALED_MAX, &n)) == NULL)
+		return (-1);
+	keys_hash(dg, b, n);
+	free(b);
+	return (1);
+}
+
+/*
+ * keys.wrap's mark as the ESP is now (keys_totp_mark_check): 1 on with
+ * the seal it names, 0 off, -1 a mark that does not agree with the ESP
+ * (a MAC that fails, on with no seal or another, off with one), said;
+ * -2 said.  The disk key in disk, the caller's to free.
+ */
+static int
+totp_state(int espfd, const uint8_t master[KEYS_MASTER_LEN],
+    struct upgrade_blob *disk)
+{
+	struct keys_wrap	kw;
+	uint8_t			dg[KEYS_HASH_LEN];
+	int			sealed, rc;
+
+	if (disk_open(espfd, master, "totp", disk) != 0)
+		return (-2);
+	if ((sealed = totp_seal(espfd, dg)) < 0 ||
+	    wrap_open(espfd, "totp", &kw) != 0)
+		return (-2);
+	if ((rc = keys_totp_mark_check(&kw, disk->pt, sealed ? dg : NULL)) <
+	    0)
+		warnx("totp: codes gone; tampering suspected");
+	explicit_bzero(&kw, sizeof(kw));
+	return (rc);
+}
+
+/* keys.wrap's mark written: on, the seal now there; 0, or -1 said. */
+static int
+totp_mark(int espfd, const struct upgrade_blob *disk, int on)
+{
+	struct keys_wrap	kw;
+	uint8_t			dg[KEYS_HASH_LEN], out[KEYS_WRAP_WIRE_LEN];
+	size_t			n;
+	int			rc = -1;
+
+	if (wrap_open(espfd, "totp", &kw) != 0)
+		return (-1);
+	if (on && totp_seal(espfd, dg) != 1)
+		warnx("totp: the seal: gone; not marked");
+	else {
+		keys_totp_mark(&kw, disk->pt, on, on ? dg : NULL);
+		if ((n = keys_serialize(&kw, out, sizeof(out))) == 0 ||
+		    provision_replace_at(espfd, PROVISION_WRAP_NAME, out, n,
+		    NULL) != 0)
+			warnx("totp: %s: not written", PROVISION_WRAP_NAME);
+		else
+			rc = 0;
+	}
+	explicit_bzero(&kw, sizeof(kw));
+	return (rc);
+}
+
+/* Off: the mark first, then the seal; 0, or -1 said. */
+static int
+totp_drop(int espfd, const struct upgrade_blob *disk)
+{
+	if (totp_mark(espfd, disk, 0) != 0)
+		return (-1);
+	if (unlinkat(espfd, KEYS_TOTP_ESP_FILE, 0) != 0 && errno != ENOENT) {
+		warn("totp: the seal: not removed; the boot shows no codes");
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * The seal as it was, was (wlen bytes), laid again; none (NULL), the new
+ * one out.  0, or -1 said: the next boot halts.
+ */
+static int
+seal_put_back(int espfd, const uint8_t *was, size_t wlen)
+{
+	if (was != NULL ? provision_replace_at(espfd, KEYS_TOTP_ESP_FILE, was,
+	    wlen, NULL) == 0 : unlinkat(espfd, KEYS_TOTP_ESP_FILE, 0) == 0 ||
+	    errno == ENOENT)
+		return (0);
+	warn("totp: the seal: not put back; next boot halts; swmtool totp "
+	    "off");
+	return (-1);
+}
+
+/*
+ * On: two new secrets, each shown for a phone and its code typed back
+ * (totp_phone), sealed to the loader stub (stub, stublen), the seal laid,
+ * then the mark.  A mark not written puts the seal that was back, or
+ * takes the new one out when there was none: the seal and the mark as
+ * they were.  A tty, and an RTC the stub reads right, first.  0, or -1
+ * said with nothing changed.
+ */
+static int
+totp_make(int espfd, const struct upgrade_blob *disk, const uint8_t *stub,
+    size_t stublen)
+{
+	uint8_t	sec[KEYS_TOTP_BOX_LEN], file[TPM2_SEALED_MAX], *was = NULL;
+	size_t	flen, wlen = 0;
+	int	rc = -1, renamed;
+
+	if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
+		warnx("totp: not a tty; nothing changed");
+		return (-1);
+	}
+	if (rtc_off())
+		return (-1);
+	if (totp_seal(espfd, NULL) == 1 && (was = provision_read(espfd,
+	    KEYS_TOTP_ESP_FILE, "the seal", 1, TPM2_SEALED_MAX, &wlen)) ==
+	    NULL)
+		return (-1);
+	if (keys_random(sec, sizeof(sec)) != 0)
+		warnx("totp: no random bytes");
+	else if (totp_phone("dom0-loader", "dom0-login", sec) == 0 &&
+	    tpm_totp_sealed(stub, stublen, sec, file, &flen) == 0) {
+		if (provision_replace_at(espfd, KEYS_TOTP_ESP_FILE, file, flen,
+		    &renamed) != 0) {
+			warn("totp: " KEYS_TOTP_ESP_FILE);
+			if (renamed)
+				(void)seal_put_back(espfd, was, wlen);
+		} else if (totp_mark(espfd, disk, 1) == 0)
+			rc = 0;
+		else
+			(void)seal_put_back(espfd, was, wlen);
+	}
+	explicit_bzero(sec, sizeof(sec));
+	free(was);
+	return (rc);
+}
+
+/*
+ * update-boot's, after a loader that changed: the codes, when on, are
+ * sealed to the old one, so they go first (totp_drop: the mark off, then
+ * the seal); then asked, new ones (totp_make).  No tty, a no, or new
+ * ones that fail: off, and said.  A stop anywhere leaves a mark and a
+ * seal that agree.  0, or -1 said.
+ */
+static int
+totp_again(int espfd, const struct upgrade_blob *disk, const uint8_t *stub,
+    size_t stublen)
+{
+	int	tty = isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
+
+	if (totp_drop(espfd, disk) != 0)
+		return (-1);
+	if (!tty)
+		warnx("totp: no tty; codes not offered");
+	else if (asked_yes("totp: loader changed; codes for the phone "
+	    "again") && totp_make(espfd, disk, stub, stublen) == 0) {
+		printf("totp: on\n");
+		return (0);
+	}
+	printf("totp: off; next boot: username and password\n");
+	return (0);
+}
+
 int
 upgrade_boot(int espfd, const struct upgrade_in *in)
 {
 	struct upgrade_keys	*k = NULL;
-	struct upgrade_blob	 aboot, bboot, cfg[UPGRADE_SLOTS];
+	struct upgrade_blob	 aboot, bboot, cfg[UPGRADE_SLOTS], disk;
 	struct keys_image_hdr	 hnew, hold, hb;
 	struct keys_config	 c[UPGRADE_SLOTS];
 	struct prov_sig		 sig;
@@ -597,11 +827,13 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	uint8_t			 dg[KEYS_IMAGE_SHA_LEN];
 	char			 a_new[64], a_was[64], b_was[64];
 	size_t			 n[UPGRADE_SLOTS] = { 0 };
-	int			 s, bruns, wrote = 0, cur = 1, rc = -1;
+	int			 s, bruns, wrote = 0, cur = 1, totp = 0;
+	int			 rc = -1;
 
 	memset(&aboot, 0, sizeof(aboot));
 	memset(&bboot, 0, sizeof(bboot));
 	memset(cfg, 0, sizeof(cfg));
+	memset(&disk, 0, sizeof(disk));
 	/* The release, as the stub would run it: before anything else. */
 	if ((why = provision_image_bad(in->release_pk, in->image,
 	    in->imagelen, &hnew, KEYS_HANDOFF_VERSION)) != NULL) {
@@ -684,6 +916,29 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	}
 
 	/*
+	 * The loader, when it is not the stub, written under the first
+	 * slot's step: B's when there is one, else A's.  B gets A's image
+	 * (a_was), A the release's (a_new).  dom0's TOTP codes, when on,
+	 * are sealed to the loader that was: on a loader that changes,
+	 * keys.wrap is written after the slots (totp_again), so swmdata's
+	 * journal must be readable first (wrap_reclaim): with it shut,
+	 * nothing is written.  A mark that does not agree with the ESP is
+	 * said (totp_state) before it is turned off.
+	 */
+	if (in->stub != NULL &&
+	    (cur = stub_current(espfd, in->stub, in->stublen)) < 0)
+		goto out;
+	if (!cur && (totp = totp_state(espfd, k->master[UPGRADE_A],
+	    &disk)) != 0) {
+		if (totp == -2)
+			goto out;
+		if (in->store == NULL) {
+			warnx("update-boot: TOTP codes on: swmdata not open: "
+			    "swmtool unlock first; nothing written");
+			goto out;
+		}
+	}
+	/*
 	 * B's pair, then A's boot image, then A's config: the commit.  From
 	 * the first, a stale temp file's removal on, the ESP has changed:
 	 * whatever follows, its times are made one again.  With no B, A's
@@ -692,13 +947,6 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	 */
 	ts[0] = ts[1] = in->stamp;
 	wrote = 1;
-	/*
-	 * The loader, when it is not the stub, written under the first
-	 * slot's step: B's when there is one, else A's.  B gets A's image
-	 * (a_was), A the release's (a_new).
-	 */
-	if (in->stub != NULL && (cur = stub_current(espfd, in)) < 0)
-		goto out;
 	(void)hdr_words(&hold, a_was, sizeof(a_was));
 	(void)hdr_words(&hnew, a_new, sizeof(a_new));
 	if (bruns)
@@ -738,6 +986,17 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 			    "again");
 		goto out;
 	}
+	/*
+	 * dom0's TOTP codes, when on, are sealed to the loader that was: on
+	 * a loader that changed, new ones or off (totp_again), keys.wrap's
+	 * journal taken back first (wrap_reclaim).
+	 */
+	if (totp != 0 && (wrap_reclaim(espfd, in->store, "update-boot") < 0 ||
+	    totp_again(espfd, &disk, in->stub, in->stublen) != 0)) {
+		warnx("update-boot: TOTP codes: not changed; next boot halts; "
+		    "swmtool totp off");
+		goto out;
+	}
 	rc = 0;
 out:
 	/*
@@ -750,6 +1009,7 @@ out:
 	}
 	blob_free(&aboot);
 	blob_free(&bboot);
+	blob_free(&disk);
 	for (s = 0; s < UPGRADE_SLOTS; s++)
 		blob_free(&cfg[s]);
 	explicit_bzero(c, sizeof(c));
@@ -1275,6 +1535,16 @@ store_on(const char *esp)
 		return (NULL);
 	}
 	return (store);
+}
+
+/* store_on's, when swmdata is open at all; NULL, unsaid, when not. */
+static const char *
+store_if_open(const char *esp)
+{
+	if (access(hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT,
+	    "the store is"), F_OK) != 0)
+		return (NULL);
+	return (store_on(esp));
 }
 
 /*
@@ -1950,6 +2220,48 @@ out:
 	return (rc);
 }
 
+/*
+ * The release at rel, whole and checked under pk, and its stub: what
+ * sgiven names, else the release's sibling, the stick's and a mirror's
+ * alike, held to the release (upgrade_stub_bad).  A sibling that is not
+ * there -- a mirror from before the release carried one -- is *stub
+ * NULL; one named must read.  0 with *img, *len, h, and *stub with its PE
+ * at *pe, *pelen; -1 said, by who.  *img and *stub are the caller's to
+ * free, either way.
+ */
+static int
+release_with_stub(const char *who, const uint8_t *pk, const char *rel,
+    const char *sgiven, struct keys_image_hdr *h, uint8_t **img,
+    size_t *len, uint8_t **stub, const uint8_t **pe, size_t *pelen)
+{
+	struct keys_image_hdr	 hs;
+	char			 sib[PATH_MAX];
+	const char		*why;
+	size_t			 stublen;
+
+	*stub = NULL;
+	if ((*img = release_read(rel, "release", len)) == NULL)
+		return (-1);
+	if ((why = provision_image_bad(pk, *img, *len, h,
+	    KEYS_HANDOFF_VERSION)) != NULL) {
+		warnx("%s: release: %s", who, why);
+		return (-1);
+	}
+	if (sgiven == NULL && release_sibling(rel, APPLIANCE_STUB_SIGNED, sib,
+	    sizeof(sib)) == 0)
+		sgiven = sib;
+	if (sgiven == NULL ||
+	    (*stub = release_read(sgiven, "stub", &stublen)) == NULL)
+		return (sgiven != NULL && sgiven != sib ? -1 : 0);
+	if ((why = upgrade_stub_bad(pk, h, *stub, stublen, &hs)) != NULL) {
+		warnx("%s: %s", who, why);
+		return (-1);
+	}
+	*pe = *stub + KEYS_IMAGE_PREFIX_LEN;
+	*pelen = (size_t)hs.image_len;
+	return (0);
+}
+
 /* upgrade_mounted's fn: the ESP's byol found, then recovered. */
 static int
 recover_on(int espfd, void *arg)
@@ -2013,14 +2325,12 @@ cmd_upgrade(int argc, char **argv)
 	char			 dev[UPGRADE_DEV_MAX];
 	char			*user[UPGRADE_SLOTS] = { NULL, NULL };
 	char			*pass[UPGRADE_SLOTS] = { NULL, NULL };
-	const char		*passfile = NULL, *esp = NULL, *efi, *why;
+	const char		*passfile = NULL, *esp = NULL, *efi;
 	const char		*repo = NULL, *ownr = NULL, *mnt = NULL, *rel;
 	const char		*kgiven = NULL, *kern = NULL, *sgiven = NULL;
 	char			*own = NULL, *ownp = NULL, *asked = NULL, *t;
-	char			*kernp = NULL, sib[PATH_MAX];
-	struct keys_image_hdr	 hs;
+	char			*kernp = NULL;
 	uint8_t			*stub = NULL;
-	size_t			 stublen = 0;
 	char			 ktmp[PATH_MAX] = "";
 	char			*rk[4] = { NULL, NULL, NULL, NULL };
 	size_t			 rklen[4] = { 0, 0, 0, 0 };
@@ -2086,39 +2396,14 @@ cmd_upgrade(int argc, char **argv)
 		return (1);
 	}
 	rel = own != NULL ? own : argv[i];
-	if ((img = release_read(rel, "release", &len)) == NULL)
+	if (release_with_stub("update-boot", in.release_pk, rel, sgiven, &h,
+	    &img, &len, &stub, &in.stub, &in.stublen) != 0)
 		goto out;
-	if ((why = provision_image_bad(in.release_pk, img, len, &h,
-	    KEYS_HANDOFF_VERSION)) != NULL) {
-		warnx("update-boot: release: %s", why);
-		goto out;
-	}
 	in.image = img;
 	in.imagelen = len;
-	/*
-	 * Its stub: what --stub names, else the release's sibling, the
-	 * stick's and a mirror's alike.  A sibling that is not there -- a
-	 * mirror from before the release carried one -- leaves the stub,
-	 * said; one named must read.
-	 */
-	if (sgiven == NULL && release_sibling(rel, APPLIANCE_STUB_SIGNED, sib,
-	    sizeof(sib)) == 0)
-		sgiven = sib;
-	if (sgiven == NULL ||
-	    (stub = release_read(sgiven, "stub", &stublen)) == NULL) {
-		if (sgiven != NULL && sgiven != sib)
-			goto out;
+	if (stub == NULL)
 		warnx("stub: none beside release, loader kept "
 		    "(--stub names one)");
-	} else {
-		if ((why = upgrade_stub_bad(in.release_pk, &h, stub, stublen,
-		    &hs)) != NULL) {
-			warnx("update-boot: %s", why);
-			goto out;
-		}
-		in.stub = stub + KEYS_IMAGE_PREFIX_LEN;
-		in.stublen = (size_t)hs.image_len;
-	}
 	if (as_root("update-boot", "it mounts the ESP") != 0 ||
 	    (esp = esp_of("update-boot", esp, dev, &efi)) == NULL)
 		goto out;
@@ -2194,6 +2479,8 @@ cmd_upgrade(int argc, char **argv)
 	if (roots && update_roots(esp, efi, ownr, kern, repo, rk[0], rk[1],
 	    &dc) != 0)
 		goto out;
+	/* swmdata open: a change of worlds cut off taken back first. */
+	in.store = store_if_open(esp);
 	if (provision_now(&in.stamp) != 0 ||
 	    upgrade_mounted(esp, efi, boot_on, &in) != 0)
 		goto out;
@@ -2326,29 +2613,15 @@ upgrade_passwd(int espfd, const struct upgrade_passwd_in *in)
 	uint8_t			*master = NULL;
 	uint8_t			 out[KEYS_WRAP_WIRE_LEN];
 	size_t			 olen;
-	int			 slot, renamed = 0, wrote = 0, rc = -1, sfd, r;
+	int			 slot, renamed = 0, wrote = 0, rc = -1, r;
 
 	memset(&kw, 0, sizeof(kw));
 	if (newpass_bad(in->newpass) || stamp_bad(&in->stamp) ||
 	    update_lock(espfd) != 0 || provision_hold(&sig) != 0)
 		goto early;
-	/*
-	 * A change of worlds cut off before (world_on's reclaim): done or
-	 * undone first, so keys.wrap is the one its journal knows.
-	 */
-	if (in->store != NULL && (sfd = open(in->store, O_RDONLY |
-	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) >= 0) {
-		if ((r = provision_reclaim(espfd, sfd, -1)) == 1 &&
-		    session_store_stamp(sfd) != 0)
-			r = -1;
-		(void)close(sfd);
-		if (r < 0) {
-			warnx("passwd: a change of worlds cut off and not "
-			    "taken back: refused");
-			goto out;
-		}
-		wrote = r == 1;
-	}
+	if ((r = wrap_reclaim(espfd, in->store, "passwd")) < 0)
+		goto out;
+	wrote = r == 1;
 	if ((master = provision_pages(KEYS_MASTER_LEN, "the world's master"))
 	    == NULL || wrap_open(espfd, "passwd", &kw) != 0)
 		goto out;
@@ -2512,13 +2785,9 @@ cmd_passwd(int argc, char **argv)
 	in.oldpass = old;
 	in.newpass = new;
 	/* swmdata open (swmtool unlock): its places take the new password. */
-	in.store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "the store is");
-	if (access(in.store, F_OK) != 0 || (in.store = store_on(esp)) ==
-	    NULL) {
-		in.store = NULL;
+	if ((in.store = store_if_open(esp)) == NULL)
 		printf("passwd: swmdata is not open: the world's places take "
 		    "the new password at its next unlock\n");
-	}
 	if (provision_now(&in.stamp) != 0 ||
 	    upgrade_mounted(esp, efi, passwd_on, &in) != 0)
 		goto out;
@@ -2669,12 +2938,8 @@ firmware_refresh(int espfd, struct fw_in *in, struct upgrade_keys *k)
 	    configs_open(espfd, k->master[UPGRADE_A], in->user, in->nslot,
 	    cfg, c) != 0)
 		goto early;
-	if (blob_open(espfd, k->master[UPGRADE_A], KEYS_BLOB_DISK, NULL,
-	    UPGRADE_SLOTS, KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD, &disk) != 0 ||
-	    disk.ptlen != KEYS_DISK_KEY_LEN) {
-		warnx("firmware: the world's disk key does not open");
+	if (disk_open(espfd, k->master[UPGRADE_A], "firmware", &disk) != 0)
 		goto early;
-	}
 	phase("swmtool: fetching the firmware for this machine");
 	if (firmware_pick(in->esp, in->repo, &in->fw, &in->fwlen) != 0 ||
 	    (s = firmware_said(in->fw, in->fwlen, 1)) < 0)
@@ -2873,6 +3138,205 @@ out:
 	free(in.fw);
 	free(fw);
 	return (rc);
+}
+
+/*
+ * swmtool totp: dom0's TOTP codes (keys.h, "The TOTP codes"), from the
+ * install stick, one world's credentials, any world's: the disk key that
+ * writes the mark is the box's.  on: two new secrets, each shown for a
+ * phone and its code typed back, sealed to the loader, which must be the
+ * release's stub, then marked on; off: marked off, then the seal out.
+ */
+#define TOTP_ON		0
+#define TOTP_OFF	1
+struct totp_in {
+	const char	*store;			/* swmdata's, or NULL */
+	const char	*user[UPGRADE_SLOTS];
+	char		*pass[UPGRADE_SLOTS];	/* wiped at their last use */
+	int		 nslot;
+	int		 what;
+	const uint8_t	*stub;			/* the release's, its PE */
+	size_t		 stublen;
+	struct timespec	 stamp;
+};
+
+static int
+totp_run(int espfd, struct totp_in *in, struct upgrade_keys *k)
+{
+	struct upgrade_blob	 disk;
+	struct timespec		 ts[2];
+	int			 on, wrote = 0, rc = -1;
+
+	memset(&disk, 0, sizeof(disk));
+	if ((wrote = wrap_reclaim(espfd, in->store, "totp")) < 0) {
+		wrote = 0;
+		goto out;
+	}
+	if (world_open(espfd, in->user, in->pass, in->nslot, k) != 0 ||
+	    (on = totp_state(espfd, k->master[UPGRADE_A], &disk)) == -2)
+		goto out;
+	if (in->what == TOTP_ON && on == 1)
+		warnx("totp: on already; nothing changed");
+	else if (in->what == TOTP_ON && stub_current(espfd, in->stub,
+	    in->stublen) != 1)
+		warnx("totp: loader not this release's stub: update-boot "
+		    "first; nothing changed");
+	else if (in->what == TOTP_OFF && on == 0 && totp_seal(espfd,
+	    NULL) == 0)
+		warnx("totp: off already");
+	else {
+		wrote = 1;
+		if (in->what == TOTP_ON ? totp_make(espfd, &disk, in->stub,
+		    in->stublen) == 0 : totp_drop(espfd, &disk) == 0)
+			rc = 0;
+	}
+	if (rc == 0)
+		printf("totp: %s\n", in->what == TOTP_ON ? "on" : "off");
+out:
+	ts[0] = ts[1] = in->stamp;
+	if (wrote && appliance_esp_close(espfd, ts, 0) != 0) {
+		warnx("totp: the ESP's times or its twin: not done");
+		rc = -1;
+	}
+	blob_free(&disk);
+	return (rc);
+}
+
+/* totp_run, on the ESP upgrade_mounted opened, locked. */
+static int
+totp_on(int espfd, void *arg)
+{
+	struct totp_in		*in = arg;
+	struct upgrade_keys	*k;
+	int			 rc = -1;
+
+	if (stamp_bad(&in->stamp) || update_lock(espfd) != 0)
+		return (-1);
+	if ((k = provision_pages(sizeof(*k), "the world's keys")) != NULL) {
+		rc = totp_run(espfd, in, k);
+		provision_pages_free(k, sizeof(*k));
+	}
+	update_unlock(espfd);
+	return (rc);
+}
+
+static void
+totp_usage(void)
+{
+	fprintf(stderr, "usage: swmtool totp on | off "
+	    "[--passwords file] [--esp dev]\n"
+	    "                    [--stub path|url] [release]\n");
+}
+
+/*
+ * swmtool totp's work, its arguments read (cmd_totp) or install's
+ * (totp_offer): what, on the ESP esp (NULL: found), sealed to the
+ * release rel's stub (NULL: this swmtool's release; sgiven, or the stub
+ * beside it).  The credential from passfile, or asked.  0, or 1 said.
+ */
+static int
+totp_with(int what, const char *esp, const char *rel, const char *sgiven,
+    const char *passfile)
+{
+	struct totp_in		 in;
+	struct keys_image_hdr	 h;
+	char			 dev[UPGRADE_DEV_MAX];
+	char			*user[UPGRADE_SLOTS] = { NULL, NULL };
+	char			*pass[UPGRADE_SLOTS] = { NULL, NULL };
+	const char		*efi;
+	const uint8_t		*pk;
+	char			*own = NULL;
+	uint8_t			*img = NULL, *stub = NULL;
+	size_t			 len, ulen[UPGRADE_SLOTS] = { 0, 0 };
+	size_t			 plen[UPGRADE_SLOTS] = { 0, 0 };
+	int			 s, rc = 1, test;
+
+	memset(&in, 0, sizeof(in));
+	in.what = what;
+	(void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+	/* The loader the seal is made to: the release's stub. */
+	if (what != TOTP_OFF) {
+		if ((pk = appliance_release_key(&test)) == NULL)
+			return (1);
+		if (rel == NULL && (own = exe_near(UPGRADE_OWN_RELEASE)) ==
+		    NULL) {
+			warn("exe_near");
+			return (1);
+		}
+		if (own != NULL)
+			rel = own;
+		if (release_with_stub("totp", pk, rel, sgiven, &h, &img, &len,
+		    &stub, &in.stub, &in.stublen) != 0)
+			goto out;
+		if (stub == NULL) {
+			warnx("totp: no stub beside release (--stub names "
+			    "one); nothing changed");
+			goto out;
+		}
+	}
+	if (as_root("totp", "it mounts the ESP") != 0 ||
+	    (esp = esp_of("totp", esp, dev, &efi)) == NULL)
+		goto out;
+	/* One credential: any world's, the decoy's and rescue's too. */
+	if ((in.nslot = creds("--passwords", passfile, 1, 1, user, ulen, pass,
+	    plen)) < 1)
+		goto out;
+	for (s = 0; s < UPGRADE_SLOTS; s++) {
+		in.user[s] = user[s];
+		in.pass[s] = pass[s];
+	}
+	/*
+	 * keys.wrap is written: swmdata open, so a change of worlds cut off
+	 * is taken back first (wrap_reclaim), as every rescue command that
+	 * writes the store asks.
+	 */
+	if ((in.store = store_on(esp)) == NULL) {
+		warnx("totp: nothing changed");
+		goto out;
+	}
+	if (provision_now(&in.stamp) != 0 ||
+	    upgrade_mounted(esp, efi, totp_on, &in) != 0)
+		goto out;
+	rc = 0;
+out:
+	for (s = 0; s < UPGRADE_SLOTS; s++) {
+		cred_free(user[s], ulen[s]);
+		cred_free(pass[s], plen[s]);
+	}
+	free(img);
+	free(stub);
+	free(own);
+	return (rc);
+}
+
+int
+cmd_totp(int argc, char **argv)
+{
+	const char	*passfile = NULL, *esp = NULL, *sgiven = NULL;
+	int		 i, what;
+
+	if (argc < 2 || (strcmp(argv[1], "on") != 0 &&
+	    strcmp(argv[1], "off") != 0)) {
+		totp_usage();
+		return (2);
+	}
+	what = strcmp(argv[1], "on") == 0 ? TOTP_ON : TOTP_OFF;
+	for (i = 2; i < argc; i++) {
+		if (strcmp(argv[i], "--passwords") == 0 && i + 1 < argc)
+			passfile = argv[++i], esp_ask = 0;
+		else if (strcmp(argv[i], "--esp") == 0 && i + 1 < argc)
+			esp = argv[++i];
+		else if (strcmp(argv[i], "--stub") == 0 && i + 1 < argc)
+			sgiven = argv[++i];
+		else
+			break;
+	}
+	if (argc - i > 1 || (i < argc && argv[i][0] == '-')) {
+		totp_usage();
+		return (2);
+	}
+	return (totp_with(what, esp, i < argc ? argv[i] : NULL, sgiven,
+	    passfile));
 }
 
 /*
@@ -4672,9 +5136,7 @@ world_on(int espfd, void *arg)
 	else if (blob_open(espfd, k->master[0], KEYS_BLOB_CONFIG, in->user,
 	    UPGRADE_SLOTS, KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD, &cfg) != 0 ||
 	    keys_config_parse(cfg.pt, cfg.ptlen, &c) != 0 ||
-	    blob_open(espfd, k->master[0], KEYS_BLOB_DISK, NULL, UPGRADE_SLOTS,
-	    KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD, &disk) != 0 ||
-	    disk.ptlen != KEYS_DISK_KEY_LEN ||
+	    disk_open(espfd, k->master[0], NULL, &disk) != 0 ||
 	    blob_open(espfd, k->master[0], KEYS_BLOB_BOOT, in->user,
 	    UPGRADE_SLOTS, KEYS_BOOT_BLOB_MAX, &boot) != 0)
 		warnx("world: its config, disk key or boot image does not open");
@@ -5619,12 +6081,8 @@ add_on(int espfd, void *arg)
 		    c.len[KEYS_CONFIG_FSTAB]);
 		in->fstab[c.len[KEYS_CONFIG_FSTAB]] = '\0';
 		blob_free(&cfg);	/* the config's last use */
-		if (blob_open(espfd, master, KEYS_BLOB_DISK, NULL,
-		    UPGRADE_SLOTS, KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD,
-		    &cfg) != 0 || cfg.ptlen != KEYS_DISK_KEY_LEN) {
-			warnx("unlock: disk key: does not open");
+		if (disk_open(espfd, master, "unlock", &cfg) != 0)
 			goto out;
-		}
 		memcpy(in->keys, cfg.pt, KEYS_DISK_KEY_LEN);
 		rc = 0;
 		goto out;
@@ -8396,9 +8854,7 @@ rekey_blobs(struct world_rekey *r, int espfd, int sfd)
 		}
 		blob_free(&b);
 	}
-	if (blob_open(espfd, mnew, KEYS_BLOB_DISK, NULL, UPGRADE_SLOTS,
-	    KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD, &b) != 0 ||
-	    b.ptlen != KEYS_DISK_KEY_LEN || blob_write(espfd, mold,
+	if (disk_open(espfd, mnew, NULL, &b) != 0 || blob_write(espfd, mold,
 	    KEYS_BLOB_DISK, NULL, b.pt, b.ptlen) != 0 || blob_write(espfd,
 	    mold, KEYS_BLOB_HOME, NULL, k->home, sizeof(k->home)) != 0 ||
 	    share_read(sfd, mnew, k->share, slab) < 0 || blob_write(sfd, mold,

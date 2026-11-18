@@ -31,6 +31,8 @@
 
 #include "installer/appliance.h"
 #include "lib/libdigest/sha256.h"
+#include "lib/libkeys/keys.h"
+#include "lib/libtpm/tpm2.h"	/* TPM2_SEALED_MAX: the TOTP seal */
 #include "lib/libsession/gpu.h"	/* gpu_scan, gpu_is_net */
 #include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT, _AGENT_PATH */
 #include "lib/libsession/sysfs.h"	/* sys_line */
@@ -1235,6 +1237,49 @@ appliance_passwords(struct appliance *a, const char *file, int batch)
 	return (0);
 }
 
+int
+appliance_totp(struct appliance *a, int batch)
+{
+	uint8_t	*sec, *stub;
+	size_t	 n, flen;
+	int	 ok;
+
+	if (batch || !isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
+		warnx("totp: no tty; codes not offered");
+		return (0);
+	}
+	if (!asked_yes("totp: codes at the loader, for a phone"))
+		return (0);
+	if (rtc_off()) {
+		printf("totp: codes off; swmtool totp on from install stick\n");
+		return (0);
+	}
+	if ((a->totp = malloc(TPM2_SEALED_MAX)) == NULL) {
+		warn("malloc");
+		return (-1);
+	}
+	if ((sec = provision_pages(KEYS_TOTP_BOX_LEN, "the TOTP secrets")) ==
+	    NULL)
+		return (-1);
+	stub = provision_read(AT_FDCWD, a->media.stub, "the stub", 1,
+	    a->media.stubsize, &n);
+	ok = stub != NULL && keys_random(sec, KEYS_TOTP_BOX_LEN) == 0 &&
+	    totp_phone("dom0-loader", "dom0-login", sec) == 0 &&
+	    tpm_totp_sealed(stub, n, sec, a->totp, &flen) == 0;
+	provision_pages_free(sec, KEYS_TOTP_BOX_LEN);
+	free(stub);
+	if (!ok) {
+		printf("totp: codes off; swmtool totp on from install stick\n");
+		free(a->totp);
+		a->totp = NULL;
+		return (0);
+	}
+	a->in.totp = a->totp;
+	a->in.totp_len = flen;
+	printf("totp: codes sealed; the install lays them\n");
+	return (0);
+}
+
 /*
  * The ESP for a stub of stub bytes and nslot slots, each with a signed
  * image of image bytes and its config sealed, and nworld worlds, each with
@@ -1710,6 +1755,7 @@ appliance_free(struct appliance *a)
 	free(a->layout.backup);
 	free(a->layout.backup_uuid);
 	free(a->media.stub);
+	free(a->totp);
 	free(a->media.repo);
 	free(a->media.kernels);
 	free(a->media.image);

@@ -754,7 +754,7 @@ usage(void)
 	    "preboot,\n"
 	    "             firmware, session, place, share, world, esp, "
 	    "release, vm,\n"
-	    "             kernel-verify, recover\n"
+	    "             kernel-verify, recover, totp\n"
 	    "a command's usage: on its misuse, and in man swmtool\n"
 	    "swmtool help: what each command does\n");
 }
@@ -834,6 +834,8 @@ help(void)
 	    "the launcher will\n"
 	    "  release sign              sign a kernel or the stub as a "
 	    "release\n"
+	    "  totp on|off               dom0: the loader and login codes, "
+	    "from the stick\n"
 	    "  update-boot [RELEASE]     the boot image alone\n"
 	    "  update-root USER          USER's packages alone\n"
 	    "  vm list|top               byol: its VMs, qemu under runit; "
@@ -932,6 +934,8 @@ main(int argc, char **argv)
 		return (cmd_upgrade(argc - 1, argv + 1));
 	if (strcmp(argv[1], "firmware") == 0)
 		return (cmd_firmware(argc - 1, argv + 1));
+	if (strcmp(argv[1], "totp") == 0)
+		return (cmd_totp(argc - 1, argv + 1));
 	if (strcmp(argv[1], "passwd") == 0)
 		return (cmd_passwd(argc - 1, argv + 1));
 	if (strcmp(argv[1], "esp") == 0)

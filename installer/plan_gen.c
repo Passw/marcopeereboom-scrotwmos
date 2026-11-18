@@ -114,6 +114,19 @@ ask_line(const char *prompt, const char *def)
 	return (ask(prompt, def));
 }
 
+int
+asked_yes(const char *q)
+{
+	char	*a;
+	int	 y;
+
+	if ((a = ask(q, "no")) == NULL)
+		return (0);
+	y = a[0] == 'y' || a[0] == 'Y';
+	free(a);
+	return (y);
+}
+
 /* Ask until the answer is one of a NULL-terminated choice list. */
 char *
 ask_choice(const char *prompt, const char *const *choices, const char *def)

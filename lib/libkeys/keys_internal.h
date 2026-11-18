@@ -37,6 +37,16 @@ int	bcrypt_pbkdf(const char *, size_t, const uint8_t *, size_t,
 int	keys_slot_kek(const char *user, const char *pass, const uint8_t *salt,
 	    uint32_t rounds, const uint8_t *tpm, uint8_t kek[KEYS_KEK_LEN]);
 
+/*
+ * A container's slots alone, KEYS_WRAP_BASE_LEN bytes, no TOTP mark: a
+ * place's header holds one (keys_place.c).  keys_wrap_get: 0, or -1 on a
+ * bad magic, version or slot.
+ */
+void	keys_wrap_put(const struct keys_wrap *kw,
+	    uint8_t buf[KEYS_WRAP_BASE_LEN]);
+int	keys_wrap_get(struct keys_wrap *kw,
+	    const uint8_t buf[KEYS_WRAP_BASE_LEN]);
+
 /* SHA-512 of a message with a secret in it: keys_hash, then its stack wiped. */
 void	keys_secret_hash(uint8_t dg[KEYS_HASH_LEN], const uint8_t *m, size_t n);
 

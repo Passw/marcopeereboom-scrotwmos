@@ -364,70 +364,6 @@ tpm_try(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const char *ver,
 	return (u == 0 ? 0 : u == -2 ? -2 : -1);
 }
 
-/* The RTC's time, read as UTC (efi.h, EFI_TIME): 0 with *now, or -1. */
-static int
-rtc_now(EFI_SYSTEM_TABLE *st, uint64_t *now)
-{
-	EFI_TIME	tm;
-
-	if (st->RuntimeServices->GetTime(&tm, (VOID *)0) != EFI_SUCCESS)
-		return (-1);
-	*now = keys_totp_time(tm.Year, tm.Month, tm.Day, tm.Hour, tm.Minute,
-	    tm.Second);
-	return (0);
-}
-
-/*
- * unlock's codes->ok: the login code typed, the login secret's
- * (keys_totp_check).
- */
-static int
-login_ok(EFI_SYSTEM_TABLE *st, const uint8_t *login, const char *typed)
-{
-	uint64_t	now;
-
-	return (rtc_now(st, &now) == 0 &&
-	    keys_totp_check(login, typed, now));
-}
-
-/* Each mark in line, right to left, a decimal digit of v, the lowest first. */
-static void
-digits(CHAR16 *line, CHAR16 mark, uint32_t v)
-{
-	CHAR16	*p;
-
-	for (p = line; *p != 0; p++)
-		;
-	while (p-- > line)
-		if (*p == mark) {
-			*p = (CHAR16)(u'0' + v % 10);
-			v /= 10;
-		}
-}
-
-/*
- * unlock's codes->show: the loader secret's code, the phone's, or the
- * stub is not this one.  The clock is the RTC's, read as UTC (efi.h,
- * EFI_TIME).  In line, c is a digit of the code, s of the seconds left.
- */
-static void
-totp_show(EFI_SYSTEM_TABLE *st, const uint8_t *loader)
-{
-	uint64_t	now;
-	CHAR16		line[] = u"LOADER CODE ccc ccc  ssS\r\n";
-
-	if (rtc_now(st, &now) != 0) {
-		puts16(st, u"?TOTP ERROR -- no clock\r\n");
-		return;
-	}
-	digits(line, u'c', keys_totp(loader, now));
-	digits(line, u's', (uint32_t)(KEYS_TOTP_STEP - now % KEYS_TOTP_STEP));
-	puts16(st, line);
-	puts16(st, u"NOTE: if authenticator does not match boot has been "
-	    u"tampered with.\r\n"
-	    u"NOTE: hit enter to refresh loader code.\r\n\r\n");
-}
-
 EFI_STATUS EFIAPI
 efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
@@ -460,7 +396,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	int				 tpm_pw = 0;
 	int				 has_totp = 0;
 	struct unlock_codes		 codes = { .show = totp_show,
-					    .ok = login_ok };
+					    .ok = totp_ok };
 
 	rt_init(bs);
 	handoff_init(bs, rootkey, sizeof(rootkey));

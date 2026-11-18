@@ -157,8 +157,13 @@ preboot_make(const char *esp, const char *user, const char *dev)
 		warnx("preboot: no randomness");
 		goto out;
 	}
-	if (keys_set_id(&kw, id, sizeof(id)) != 0 ||
-	    keys_slot_add(&kw, KEYS_SLOT_PASSWORD, master, user, pass,
+	if (keys_set_id(&kw, id, sizeof(id)) != 0) {
+		warnx("preboot: keys.wrap");
+		goto out;
+	}
+	/* The TOTP mark every keys.wrap has, off: dom0's alone (keys.h). */
+	keys_totp_mark(&kw, disk, 0, NULL);
+	if (keys_slot_add(&kw, KEYS_SLOT_PASSWORD, master, user, pass,
 	    0) < 0 ||
 	    keys_slot_add(&kw, KEYS_SLOT_PASSWORD, master, KEYS_RESCUE_USER,
 	    pass, 0) < 0 ||

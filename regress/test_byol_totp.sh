@@ -17,8 +17,9 @@
 #
 # test_byol_totp -- byol's TOTP code (swmtool preboot tpm totp), on a
 # loop disk in a mount namespace of its own, /etc and /usr/lib overlaid
-# on a tmpfs, with this box's TPM and its event log: A, then the TPM
-# (B), then the TPM and the password (D), then:
+# on a tmpfs, with this box's TPM and its event log: A (keys.wrap's dom0
+# TOTP mark off, mkkeys -t), then the TPM (B), then the TPM and the
+# password (D), then:
 #
 #   on       over a stub from before the codes: D's login asked, the
 #	     tree's laid; the loader's and the login's secrets shown, each
@@ -49,17 +50,19 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=20
+PLAN=21
 
 BD=${1:?usage: test_byol_totp.sh <builddir> <byolstub.efi>}
 STUB=${2:?usage: test_byol_totp.sh <builddir> <byolstub.efi>}
 SW=$BD/installer/swmtool
 CODE=$BD/regress/totp_code
+MK=$BD/regress/mkkeys
 P="correct horse battery staple"
 
 [ "$(id -u)" = 0 ] || skip "not root"
 own_mounts "$@"
-[ -x "$SW" ] && [ -x "$CODE" ] && [ -f "$STUB" ] || skip "not built"
+[ -x "$SW" ] && [ -x "$CODE" ] && [ -x "$MK" ] && [ -f "$STUB" ] ||
+    skip "not built"
 [ -c /dev/tpmrm0 ] || skip "no TPM (/dev/tpmrm0)"
 EVLOG=/sys/kernel/security/tpm0/binary_bios_measurements
 # A box's /sys may be a namespace's, with no securityfs on it.
@@ -187,9 +190,16 @@ drive() {
 	wait $_pid
 }
 
-printf '%s\n' "$P" | "$SW" preboot make "$E" ttest "${L}p2" > "$W/a.log" 2>&1 &&
-    printf '%s\n' "$P" | "$SW" preboot tpm on --esp "$E" > "$W/b.log" 2>&1 ||
-    { sed 's/^/    /' "$W"/a.log "$W"/b.log; fail "A to B"; tally_done; }
+printf '%s\n' "$P" | "$SW" preboot make "$E" ttest "${L}p2" > "$W/a.log" 2>&1 ||
+    { sed 's/^/    /' "$W"/a.log; fail "A"; tally_done; }
+# byol's keys.wrap carries the dom0 TOTP mark too, off, under its own
+# disk key: as the dom0 stub would check it.
+M=$(SWM_WPASS1="$P" "$MK" -t "$E/EFI/scrotwmos" ttest 2>&1)
+[ "$M" = "totp: off" ] &&
+    pass "preboot make: keys.wrap's TOTP mark off, its MAC good" ||
+    fail "preboot make: the TOTP mark $M"
+printf '%s\n' "$P" | "$SW" preboot tpm on --esp "$E" > "$W/b.log" 2>&1 ||
+    { sed 's/^/    /' "$W"/b.log; fail "A to B"; tally_done; }
 
 # B: no code without the password.
 "$SW" preboot tpm totp --esp "$E" < /dev/null > "$W/b2.log" 2>&1

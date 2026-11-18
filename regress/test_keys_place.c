@@ -29,6 +29,7 @@
  */
 
 #include "lib/libkeys/keys.h"
+#include "lib/libkeys/keys_internal.h"	/* keys_wrap_get: a header's slots */
 #include "tally.h"
 
 #include <signal.h>
@@ -114,6 +115,7 @@ test_header(void)
 	static uint8_t		bad[KEYS_PLACE_HDR_LEN];
 	struct keys_place	p, q;
 	struct keys_wrap	kw;
+	int			ok;
 	uint8_t			master[KEYS_PLACE_KEY_LEN];
 	uint8_t			mkey[KEYS_PLACE_KEY_LEN];
 
@@ -137,16 +139,16 @@ test_header(void)
 
 	/* A header the place shaped: a second slot, other rounds. */
 	memcpy(bad, hdr, sizeof(bad));
-	tally_check(keys_deserialize(&kw, bad + 16, KEYS_WRAP_WIRE_LEN) == 0 &&
-	    keys_slot_add(&kw, KEYS_SLOT_PASSWORD, p.master, "", "x", 8) == 1 &&
-	    keys_serialize(&kw, bad + 16, KEYS_WRAP_WIRE_LEN) ==
-	    KEYS_WRAP_WIRE_LEN && keys_place_open(bad, sizeof(bad), "pw", NULL,
+	ok = keys_wrap_get(&kw, bad + 16) == 0 &&
+	    keys_slot_add(&kw, KEYS_SLOT_PASSWORD, p.master, "", "x", 8) == 1;
+	keys_wrap_put(&kw, bad + 16);
+	tally_check(ok && keys_place_open(bad, sizeof(bad), "pw", NULL,
 	    &q) == -1, "header: two slots, refused");
 	memcpy(bad, hdr, sizeof(bad));
-	tally_check(keys_deserialize(&kw, bad + 16, KEYS_WRAP_WIRE_LEN) == 0 &&
-	    keys_rewrap(&kw, 0, p.master, "", "pw", 8) == 0 &&
-	    keys_serialize(&kw, bad + 16, KEYS_WRAP_WIRE_LEN) ==
-	    KEYS_WRAP_WIRE_LEN && keys_place_open(bad, sizeof(bad), "pw", NULL,
+	ok = keys_wrap_get(&kw, bad + 16) == 0 &&
+	    keys_rewrap(&kw, 0, p.master, "", "pw", 8) == 0;
+	keys_wrap_put(&kw, bad + 16);
+	tally_check(ok && keys_place_open(bad, sizeof(bad), "pw", NULL,
 	    &q) == -1, "header: 8 rounds, not the place's, refused");
 	tally_check(keys_place_verify(bad, sizeof(bad), &p) == -1,
 	    "verify: its sealed part whole, its container of 8 rounds: "

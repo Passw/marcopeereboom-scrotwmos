@@ -41,7 +41,7 @@
 			    KEYS_DATA_ID_MAX + 1)
 #define HDR_SEALED	(HDR_PT_LEN + KEYS_BLOB_OVERHEAD)
 #define HDR_OFF_WRAP	16
-#define HDR_OFF_SEALED	(HDR_OFF_WRAP + KEYS_WRAP_WIRE_LEN)
+#define HDR_OFF_SEALED	(HDR_OFF_WRAP + KEYS_WRAP_BASE_LEN)
 _Static_assert(HDR_OFF_SEALED + HDR_SEALED == KEYS_PLACE_HDR_LEN,
     "the header is not its documented length");
 
@@ -270,9 +270,11 @@ keys_place_header(const struct keys_place *p, const char *pass,
 	if (keys_random(id, sizeof(id)) != 0 ||
 	    keys_set_id(&kw, id, sizeof(id)) != 0 ||
 	    keys_slot_add(&kw, KEYS_SLOT_PASSWORD, p->master, "", pass,
-	    KEYS_PLACE_ROUNDS) != 0 ||
-	    keys_serialize(&kw, out + HDR_OFF_WRAP, KEYS_WRAP_WIRE_LEN) !=
-	    KEYS_WRAP_WIRE_LEN || hdr_seal(p, out) != 0)
+	    KEYS_PLACE_ROUNDS) != 0)
+		goto out;
+	/* A place's container is not a keys.wrap: the slots alone. */
+	keys_wrap_put(&kw, out + HDR_OFF_WRAP);
+	if (hdr_seal(p, out) != 0)
 		goto out;
 	rv = KEYS_PLACE_HDR_LEN;
 out:
@@ -337,8 +339,8 @@ keys_place_header_beside(const uint8_t *hdr, const struct keys_place *p,
 static int
 hdr_wrap(const uint8_t *hdr, struct keys_wrap *kw)
 {
-	if (keys_deserialize(kw, hdr + HDR_OFF_WRAP, KEYS_WRAP_WIRE_LEN) !=
-	    0 || kw->nslots != 1 || kw->slot[0].type != KEYS_SLOT_PASSWORD ||
+	if (keys_wrap_get(kw, hdr + HDR_OFF_WRAP) != 0 || kw->nslots != 1 ||
+	    kw->slot[0].type != KEYS_SLOT_PASSWORD ||
 	    kw->slot[0].rounds != KEYS_PLACE_ROUNDS)
 		return (-1);
 	return (0);

@@ -329,11 +329,27 @@ keys_rewrap_tpm_password(struct keys_wrap *kw, unsigned int slot,
 size_t
 keys_serialize(const struct keys_wrap *kw, uint8_t *buf, size_t buflen)
 {
+	uint8_t	*p = buf + KEYS_WRAP_BASE_LEN;
+
+	/* No mark: a writer that made none, refused, not written without. */
+	if (buflen < KEYS_WRAP_WIRE_LEN || !kw->totp.present)
+		return (0);
+	keys_wrap_put(kw, buf);
+	memcpy(p, KEYS_TOTP_MARK_MAGIC, 8);
+	p += 8;
+	*p++ = kw->totp.on;
+	memcpy(p, kw->totp.seal, KEYS_HASH_LEN);
+	p += KEYS_HASH_LEN;
+	memcpy(p, kw->totp.mac, KEYS_TOTP_MARK_MAC_LEN);
+	return (KEYS_WRAP_WIRE_LEN);
+}
+
+void
+keys_wrap_put(const struct keys_wrap *kw, uint8_t buf[KEYS_WRAP_BASE_LEN])
+{
 	uint8_t		*p = buf;
 	unsigned int	 i;
 
-	if (buflen < KEYS_WRAP_WIRE_LEN)
-		return (0);
 	memcpy(p, KEYS_MAGIC, 8);
 	p += 8;
 	le_put32(p, kw->version);
@@ -357,7 +373,6 @@ keys_serialize(const struct keys_wrap *kw, uint8_t *buf, size_t buflen)
 		memcpy(p, s->tag, KEYS_TAG_LEN);
 		p += KEYS_TAG_LEN;
 	}
-	return ((size_t)(p - buf));
 }
 
 size_t

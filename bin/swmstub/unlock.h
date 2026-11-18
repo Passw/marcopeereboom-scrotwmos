@@ -64,6 +64,17 @@ struct unlock_codes {
 	int	(*ok)(EFI_SYSTEM_TABLE *, const uint8_t *login,
 		    const char *typed);
 };
+/*
+ * The codes' show and ok (totp.c), byol's and dom0's: totp_show draws
+ * the loader's code, the phone's, or the stub is not this one; totp_ok,
+ * 1 when typed is the login secret's code now (keys_totp_check).
+ * Hidden: the stubs take their addresses, which -fPIC reaches by the GOT
+ * else (rng_buf, efi.h).
+ */
+void	totp_show(EFI_SYSTEM_TABLE *, const uint8_t *loader)
+	    __attribute__((visibility("hidden")));
+int	totp_ok(EFI_SYSTEM_TABLE *, const uint8_t *login, const char *typed)
+	    __attribute__((visibility("hidden")));
 int	unlock(EFI_SYSTEM_TABLE *, const struct con_look *, const CHAR16 *warn,
 	    const struct keys_wrap *, char user[UNLOCK_USER_MAX],
 	    uint8_t master[KEYS_MASTER_LEN], const uint8_t *tpm,

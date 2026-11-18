@@ -18,7 +18,7 @@
  * The loaders' measurements (KEYS_TPM_PCR): the firmware's
  * EFI_TCG2_PROTOCOL hashes what a loader starts into the PCR and logs it,
  * before the loader starts it.  No TPM, or a firmware without the
- * protocol: nothing is measured.  The unseal is tpm.c's, byol's alone.
+ * protocol: nothing is measured.  The unseal is tpm.c's.
  */
 #include "efi.h"
 #include "lib/libkeys/keys.h"

@@ -2247,9 +2247,11 @@ provision(const struct prov_install *in)
 	struct keys_config	 cf;
 	uint8_t			 id[KEYS_ID_LEN], *pt;
 	uint8_t			 fwdg[KEYS_CONFIG_FW_LEN];
+	uint8_t			 dg[KEYS_HASH_LEN];	/* the TOTP seal's */
 	size_t			 w, i, n, wlen;
 	int			 rc = -1, espfd = -1, swmfd = -1, there;
 	int			 renamed = 0, have_fw = 0, journaled = 0;
+	int			 renamed_totp = 0;
 
 	if (in == NULL) {
 		warnx("provision: no install");
@@ -2310,6 +2312,29 @@ provision(const struct prov_install *in)
 		    keys_set_id(&k->kw, id, sizeof(id)) != 0) {
 			warnx("keys.wrap id");
 			goto out;
+		}
+		/*
+		 * dom0's TOTP codes: the install's seal laid on the ESP and
+		 * the mark on, in this keys.wrap; none, or one not laid, off
+		 * (swmtool totp on, after, turns them on).  A write that failed
+		 * after its rename left the seal: it goes, or the install
+		 * fails, never a seal with the mark off.
+		 */
+		if (in->totp != NULL && provision_replace_at(k->espfd,
+		    KEYS_TOTP_ESP_FILE, in->totp, in->totp_len,
+		    &renamed_totp) == 0) {
+			keys_hash(dg, in->totp, in->totp_len);
+			keys_totp_mark(&k->kw, k->disk, 1, dg);
+		} else {
+			if (in->totp != NULL && renamed_totp &&
+			    unlinkat(k->espfd, KEYS_TOTP_ESP_FILE, 0) != 0 &&
+			    errno != ENOENT) {
+				warn("totp: the seal: not removed");
+				goto out;
+			}
+			if (in->totp != NULL)
+				warnx("totp: seal not laid; codes off");
+			keys_totp_mark(&k->kw, k->disk, 0, NULL);
 		}
 	}
 	for (w = 0; w < in->nworld; w++) {
