@@ -1877,35 +1877,6 @@ fail:
 	return (-1);
 }
 
-/* /proc/<pid>/<file>'s text into b (n bytes, ended): 0, or -1. */
-static int
-proc_text(pid_t pid, const char *file, char *b, size_t n)
-{
-	char	p[64];
-	ssize_t	r;
-	int	fd;
-
-	(void)snprintf(p, sizeof(p), "/proc/%d/%s", (int)pid, file);
-	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
-		return (-1);
-	r = read(fd, b, n - 1);
-	(void)close(fd);
-	if (r < 0)
-		return (-1);
-	b[r] = '\0';
-	return (0);
-}
-
-int
-ct_pid1_is(const char *name, pid_t pid, uid_t uid, pid_t ppid)
-{
-	char	cg[1024], st[4096];
-
-	return (pid > 1 && proc_text(pid, "cgroup", cg, sizeof(cg)) == 0 &&
-	    proc_text(pid, "status", st, sizeof(st)) == 0 &&
-	    ct_pid1_words(name, cg, st, uid, ppid));
-}
-
 /*
  * A helper of the run's root part the run's ids', its task's caps kept
  * alone (keep, caps below 32): the mover's CAP_SYS_PTRACE, pid 1's net
@@ -1944,43 +1915,15 @@ helper_become(uid_t uid, gid_t gid, uint32_t keep, pid_t parent)
 	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ? -1 : 0);
 }
 
-/*
- * pid 1's /proc/<pid>/<file>, opened (flags) by a helper of the run's
- * (its parent) with pid from the run, uid the run's (pid 1's before it
- * is the container's root): the pidfd first, then the checks of the
- * process it holds (ct_pid1_is), then the file; the pidfd's signal 0
- * after, the pid not reused.  The fd, or -1 said.
- */
+/* pid 1's net namespace (ct_pid1_open), never the host's.  fd, or -1. */
 static int
-pid1_open(const struct ct_run *r, pid_t pid, uid_t uid, const char *file,
-    int flags)
-{
-	char	p[64];
-	int	pfd, fd = -1;
-
-	(void)snprintf(p, sizeof(p), "/proc/%d/%s", (int)pid, file);
-	if ((pfd = (int)syscall(SYS_pidfd_open, pid, 0)) < 0 ||
-	    !ct_pid1_is(r->name, pid, uid, getppid()) ||
-	    (fd = open(p, flags | O_CLOEXEC)) < 0 ||
-	    syscall(SYS_pidfd_send_signal, pfd, 0, NULL, 0) != 0) {
-		warnx("%s: pid %d: not its pid 1", r->name, (int)pid);
-		if (fd >= 0)
-			(void)close(fd);
-		fd = -1;
-	}
-	if (pfd >= 0)
-		(void)close(pfd);
-	return (fd);
-}
-
-/* pid 1's net namespace (pid1_open), never the host's.  fd, or -1 said. */
-static int
-pid1_net(const struct ct_run *r, pid_t pid, uid_t uid)
+pid1_net(const struct ct_run *r, pid_t pid, uid_t uid, pid_t run)
 {
 	struct stat	its;
 	int		ns;
 
-	if ((ns = pid1_open(r, pid, uid, "ns/net", O_RDONLY)) >= 0 &&
+	if ((ns = ct_pid1_open(r->name, pid, uid, run, "ns/net",
+	    O_RDONLY)) >= 0 &&
 	    (fstat(ns, &its) != 0 || ct_net_mine(&its) != 0)) {
 		warnx("%s: pid %d: the host's net namespace", r->name,
 		    (int)pid);
@@ -1991,13 +1934,13 @@ pid1_net(const struct ct_run *r, pid_t pid, uid_t uid)
 }
 
 /*
- * pid 1's maps (pid1_open), root's writes: its range at 0, r's uid and
+ * pid 1's maps (ct_pid1_open), root's writes: its range at 0, r's uid and
  * gid, the range the root's owner is (ct_root's check).  The run's own
  * ids are no account's, so newuidmap, which maps the caller's lines by
  * its name, has none to map.  0, or -1 said.
  */
 static int
-pid1_maps(const struct ct_run *r, pid_t pid, uid_t uid)
+pid1_maps(const struct ct_run *r, pid_t pid, uid_t uid, pid_t run)
 {
 	static const char *const	 file[] = { "uid_map", "gid_map" };
 	unsigned long			 base[] = { r->uid, r->gid };
@@ -2005,7 +1948,8 @@ pid1_maps(const struct ct_run *r, pid_t pid, uid_t uid)
 	int				 fd, rc;
 
 	for (i = 0; i < sizeof(file) / sizeof(file[0]); i++) {
-		if ((fd = pid1_open(r, pid, uid, file[i], O_WRONLY)) < 0)
+		if ((fd = ct_pid1_open(r->name, pid, uid, run, file[i],
+		    O_WRONLY)) < 0)
 			return (-1);
 		rc = vm_id_map(fd, base[i], NULL);
 		if (close(fd) != 0)
@@ -2063,9 +2007,13 @@ mover(const struct ct_run *r, int req, int ack, uid_t uid, gid_t gid,
 	pid_t	pid;
 	int	ns;
 
+	/* Root's till the maps: its death the run's from the first. */
+	if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 ||
+	    getppid() != parent)
+		_exit(1);
 	if (read(req, &pid, sizeof(pid)) != (ssize_t)sizeof(pid))
 		_exit(0);
-	if (pid1_maps(r, pid, uid) != 0)
+	if (pid1_maps(r, pid, uid, parent) != 0)
 		_exit(1);
 	if (r->conf->net != CT_NET_BRIDGE)
 		_exit(write(ack, "", 1) == 1 ? 0 : 1);
@@ -2074,7 +2022,7 @@ mover(const struct ct_run *r, int req, int ack, uid_t uid, gid_t gid,
 		warn("%s: the mover", r->name);
 		_exit(1);
 	}
-	if ((ns = pid1_net(r, pid, uid)) < 0 ||
+	if ((ns = pid1_net(r, pid, uid, parent)) < 0 ||
 	    nics_move(r->name, r->conf, ns) != 0)
 		_exit(1);
 	_exit(write(ack, "", 1) == 1 ? 0 : 1);
@@ -2287,7 +2235,7 @@ keeper(const struct ct_run *r, int req, int ack, int rfd, uid_t uid,
 	if (read(req, &pid, sizeof(pid)) != (ssize_t)sizeof(pid))
 		_exit(0);
 	memset(&k, 0, sizeof(k));
-	if ((k.ns = pid1_net(r, pid, uid)) < 0) {
+	if ((k.ns = pid1_net(r, pid, uid, run)) < 0) {
 		warn("%s: the keeper", r->name);
 		_exit(1);
 	}

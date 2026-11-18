@@ -26,6 +26,7 @@
 #include "lib/libsession/beneath.h"
 
 #include <sys/stat.h>
+#include <sys/syscall.h>
 
 #include <err.h>
 #include <errno.h>
@@ -354,7 +355,7 @@ vm_range_scan(const char *buf, size_t len, unsigned long *start,
 }
 
 /* Root's containers, unless ct_place_user makes them a user's (ct.h). */
-struct ct_place	ct_at = { NULL, CT_USER, 0, 0, CT_DIR, CT_DIR, CT_RUN,
+struct ct_place	ct_at = { NULL, CT_OWNER, 0, 0, CT_DIR, CT_DIR, CT_RUN,
     CT_CGROUP, "/etc/sv", "/var/service", "/var/log" };
 
 int
@@ -728,4 +729,55 @@ ct_pid1_words(const char *name, const char *cg, const char *st, uid_t uid,
 		return (1);
 	return (words_of(st, "PPid:", b, sizeof(b)) == 0 &&
 	    strtol(b, NULL, 10) == (long)ppid);
+}
+
+/* /proc/<pid>/<file>'s text into b (n bytes, ended): 0, or -1. */
+static int
+proc_text(pid_t pid, const char *file, char *b, size_t n)
+{
+	char	p[64];
+	ssize_t	r;
+	int	fd;
+
+	(void)snprintf(p, sizeof(p), "/proc/%d/%s", (int)pid, file);
+	if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	r = read(fd, b, n - 1);
+	(void)close(fd);
+	if (r < 0)
+		return (-1);
+	b[r] = '\0';
+	return (0);
+}
+
+int
+ct_pid1_is(const char *name, pid_t pid, uid_t uid, pid_t ppid)
+{
+	char	cg[1024], st[4096];
+
+	return (pid > 1 && proc_text(pid, "cgroup", cg, sizeof(cg)) == 0 &&
+	    proc_text(pid, "status", st, sizeof(st)) == 0 &&
+	    ct_pid1_words(name, cg, st, uid, ppid));
+}
+
+int
+ct_pid1_open(const char *name, pid_t pid, uid_t uid, pid_t run,
+    const char *file, int flags)
+{
+	char	p[64];
+	int	pfd, fd = -1;
+
+	(void)snprintf(p, sizeof(p), "/proc/%d/%s", (int)pid, file);
+	if ((pfd = (int)syscall(SYS_pidfd_open, pid, 0)) < 0 ||
+	    !ct_pid1_is(name, pid, uid, run) ||
+	    (fd = open(p, flags | O_CLOEXEC)) < 0 ||
+	    syscall(SYS_pidfd_send_signal, pfd, 0, NULL, 0) != 0) {
+		warnx("%s: pid %d: not its pid 1", name, (int)pid);
+		if (fd >= 0)
+			(void)close(fd);
+		fd = -1;
+	}
+	if (pfd >= 0)
+		(void)close(pfd);
+	return (fd);
 }

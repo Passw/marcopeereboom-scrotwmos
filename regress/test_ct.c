@@ -81,6 +81,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -386,14 +387,14 @@ t_range(void)
 {
 	unsigned long	next;
 	char		why[256];
-	const char	*two = "marco:100000:65536\nct:1073741824:65536\n"
+	const char	*two = "marco:100000:65536\n-ct:1073741824:65536\n"
 	    "scrotwmos-build:196608:65536\n# a comment\n"
-	    "ct:1073872896:65536\n";
+	    "-ct:1073872896:65536\n";
 	int		rc;
 
 	rc = ct_range_scan(two, strlen(two), ct_at.owner, 1073741824, &next,
 	    why, sizeof(why));
-	tally_check(rc == 0, "range: ct:1073741824, 2^30, found (%s)", why);
+	tally_check(rc == 0, "range: -ct:1073741824, 2^30, found (%s)", why);
 	rc = ct_range_scan(two, strlen(two), ct_at.owner, 1073872896, &next,
 	    why, sizeof(why));
 	tally_check(rc == 0, "range: a second container's (%s)", why);
@@ -408,26 +409,31 @@ t_range(void)
 	    "first, 2^30: %lu (%s)", next, why);
 	rc = ct_range_scan(two, strlen(two), ct_at.owner, 1073938432, &next,
 	    why, sizeof(why));
-	tally_check(rc == -1 && strcmp(why, "no ct:1073938432:65536") == 0,
+	tally_check(rc == -1 && strcmp(why, "no -ct:1073938432:65536") == 0,
 	    "range: no line refused (%s)", why);
-	rc = ct_range_scan("ct:1073741824:4096\n", 19, ct_at.owner, 1073741824,
-	    &next, why, sizeof(why));
-	tally_check(rc == -1 && strcmp(why, "ct:1073741824:4096: not 65536 "
+	/* The ct user's line from before: an account's, newuidmap's to map. */
+	rc = ct_range_scan("ct:1073741824:65536\n", 20, ct_at.owner,
+	    1073741824, &next, why, sizeof(why));
+	tally_check(rc == -1 && strcmp(why, "no -ct:1073741824:65536") == 0,
+	    "range: the ct user's line no root container's (%s)", why);
+	rc = ct_range_scan("-ct:1073741824:4096\n", 20, ct_at.owner,
+	    1073741824, &next, why, sizeof(why));
+	tally_check(rc == -1 && strcmp(why, "-ct:1073741824:4096: not 65536 "
 	    "ids") == 0, "range: short refused (%s)", why);
-	rc = ct_range_scan("ct:327680:65536\n", 16, ct_at.owner, 327680, &next,
-	    why, sizeof(why));
-	tally_check(rc == -1 && strncmp(why, "ct 327680:65536: not", 20) == 0,
+	rc = ct_range_scan("-ct:327680:65536\n", 17, ct_at.owner, 327680,
+	    &next, why, sizeof(why));
+	tally_check(rc == -1 && strncmp(why, "-ct 327680:65536: not", 21) == 0,
 	    "range: below 2^30, among the tree's ids, refused (%s)", why);
-	rc = ct_range_scan("ct:2147483648:65536\n", 20, ct_at.owner,
+	rc = ct_range_scan("-ct:2147483648:65536\n", 21, ct_at.owner,
 	    2147483648UL, &next, why, sizeof(why));
-	tally_check(rc == -1 && strncmp(why, "ct 2147483648:65536: not", 24) ==
-	    0, "range: 2^31 up refused (%s)", why);
-	rc = ct_range_scan("ct:1073741824:65536\nbig:1073700000:100000\n", 42,
+	tally_check(rc == -1 && strncmp(why, "-ct 2147483648:65536: not",
+	    25) == 0, "range: 2^31 up refused (%s)", why);
+	rc = ct_range_scan("-ct:1073741824:65536\nbig:1073700000:100000\n", 43,
 	    ct_at.owner, 1073741824, &next, why, sizeof(why));
-	tally_check(rc == -1 && strcmp(why, "ct 1073741824:65536 meets "
+	tally_check(rc == -1 && strcmp(why, "-ct 1073741824:65536 meets "
 	    "big's 1073700000:100000") == 0,
 	    "range: meeting another's line refused (%s)", why);
-	rc = ct_range_scan("ct:x:1\n", 7, ct_at.owner, 1073741824, &next, why,
+	rc = ct_range_scan("-ct:x:1\n", 8, ct_at.owner, 1073741824, &next, why,
 	    sizeof(why));
 	tally_check(rc == -1 && strcmp(why, "line 1: not name:start:count") ==
 	    0, "range: a bad line refused (%s)", why);
@@ -438,8 +444,8 @@ t_range(void)
 	rc = ct_range_scan("-vm-web:1073741824:65536\n", 25, "-vm-we",
 	    1073741824, &next, why, sizeof(why));
 	tally_check(rc == -1, "range: a VM's ids, a shorter name's not");
-	rc = ct_range_scan("-vm-web:1073741824:65536\n", 25, "ct", 0, &next,
-	    why, sizeof(why));
+	rc = ct_range_scan("-vm-web:1073741824:65536\n", 25, CT_OWNER, 0,
+	    &next, why, sizeof(why));
 	tally_check(rc == 0 && next == 1073807360, "range: a VM's ids, no "
 	    "container's range (%lu)", next);
 }
@@ -625,6 +631,151 @@ t_deep(void)
 		st = WEXITSTATUS(st);
 	tally_check(st == 0, "deep: a tree 1100 deep shifted and removed with "
 	    "64 fds (%d)", st);
+}
+
+/*
+ * A child in a user namespace of its own, its maps unwritten, held till
+ * *hold is closed: its pid, or -1 (no user namespace here).
+ */
+static pid_t
+userns_child(int *hold)
+{
+	pid_t	pid;
+	char	c = 'n';
+	int	p[2], q[2];
+
+	if (pipe2(p, O_CLOEXEC) != 0)
+		return (-1);
+	if (pipe2(q, O_CLOEXEC) != 0 || (pid = fork()) < 0) {
+		(void)close(p[0]);
+		(void)close(p[1]);
+		return (-1);
+	}
+	if (pid == 0) {
+		(void)close(p[1]);
+		(void)close(q[0]);
+		if (unshare(CLONE_NEWUSER) == 0)
+			c = 'y';
+		if (write(q[1], &c, 1) == 1)
+			(void)read(p[0], &c, 1);
+		_exit(0);
+	}
+	(void)close(p[0]);
+	(void)close(q[1]);
+	if (read(q[0], &c, 1) != 1 || c != 'y') {
+		(void)close(p[1]);
+		(void)close(q[0]);
+		(void)waitpid(pid, NULL, 0);
+		return (-1);
+	}
+	(void)close(q[0]);
+	*hold = p[1];
+	return (pid);
+}
+
+static void
+userns_end(pid_t pid, int hold)
+{
+	(void)close(hold);
+	(void)waitpid(pid, NULL, 0);
+}
+
+/* pid's uid_map and gid_map, their words one blank apart, into b. */
+static void
+maps_words(pid_t pid, char *b, size_t n)
+{
+	static const char *const	 file[] = { "uid_map", "gid_map" };
+	char				 p[64], t[256], *w, *s;
+	size_t				 i, k = 0;
+	ssize_t				 r;
+	int				 fd;
+
+	b[0] = '\0';
+	for (i = 0; i < sizeof(file) / sizeof(file[0]); i++) {
+		(void)snprintf(p, sizeof(p), "/proc/%d/%s", (int)pid, file[i]);
+		if ((fd = open(p, O_RDONLY | O_CLOEXEC)) < 0)
+			continue;
+		r = read(fd, t, sizeof(t) - 1);
+		(void)close(fd);
+		t[r > 0 ? r : 0] = '\0';
+		for (s = t; (w = strsep(&s, " \t\n")) != NULL;)
+			if (*w != '\0' && k < n)
+				k += (size_t)snprintf(b + k, n - k, "%s%s",
+				    k > 0 ? " " : "", w);
+	}
+}
+
+/*
+ * ct_pid1_open's refusal: a process not in <name>/ct (this test's child,
+ * in a user namespace of its own) gets no fd, and no map is written.
+ */
+static void
+t_pid1_open(void)
+{
+	char	m[256];
+	pid_t	pid;
+	int	hold, fd;
+
+	if ((pid = userns_child(&hold)) < 0) {
+		tally_skip("pid1: open: no user namespace here");
+		return;
+	}
+	fd = ct_pid1_open("web", pid, getuid(), getpid(), "uid_map",
+	    O_WRONLY);
+	maps_words(pid, m, sizeof(m));
+	tally_check(fd < 0 && m[0] == '\0', "pid1: open: a process not in "
+	    "web/ct refused, no map written (%s)", m);
+	if (fd >= 0)
+		(void)close(fd);
+	userns_end(pid, hold);
+}
+
+/*
+ * test_ct_boot's, as root in its box: a child in a user namespace of its
+ * own tried by ct_pid1_open (name's cgroup, uid 0, this its parent) in
+ * another cgroup, then in CT_CGROUP/<name>/ct with another uid, another
+ * parent, then all its own; its maps after.  Said on one line: each
+ * try's "refused" or "opened", then the maps' words or "none".  0, or 1.
+ */
+static int
+pid1_inner(const char *name)
+{
+	static const char *const	 how[] = { "cgroup", "uid", "parent",
+	    "right" };
+	char				 dir[PATH_MAX], p[PATH_MAX + 16];
+	char				 v[16], m[256];
+	pid_t				 pid;
+	size_t				 i;
+	int				 hold, fd, ok, n;
+
+	(void)snprintf(dir, sizeof(dir), "%s/%s/ct", ct_at.cgroup, name);
+	if ((pid = userns_child(&hold)) < 0)
+		return (1);
+	for (i = 0; i < sizeof(how) / sizeof(how[0]); i++) {
+		if (i == 1) {
+			(void)snprintf(p, sizeof(p), "%s/cgroup.procs", dir);
+			n = snprintf(v, sizeof(v), "%d", (int)pid);
+			ok = (fd = open(p, O_WRONLY | O_CLOEXEC)) >= 0 &&
+			    write(fd, v, (size_t)n) == n;
+			if (fd >= 0)
+				(void)close(fd);
+			if (!ok) {
+				fprintf(stderr, "%s: not written\n", p);
+				userns_end(pid, hold);
+				return (1);
+			}
+		}
+		fd = ct_pid1_open(name, pid, i == 1 ? 1 : 0, i == 2 ? 1 :
+		    getpid(), "uid_map", O_WRONLY);
+		ok = fd >= 0;
+		if (fd >= 0)
+			(void)close(fd);
+		printf("%s %s ", how[i], ok ? "opened" : "refused");
+	}
+	maps_words(pid, m, sizeof(m));
+	printf("maps %s\n", m[0] != '\0' ? m : "none");
+	userns_end(pid, hold);
+	return (0);
 }
 
 /*
@@ -2011,12 +2162,15 @@ main(int argc, char **argv)
 	if (argc == 4 && strcmp(argv[1], "seal") == 0)
 		return (seal_inner(argv[2], argv[3]));
 	/* The root legs' project ids and limits (test_ct_boot, _rootless). */
+	/* test_ct_boot's: ct_pid1_open's refusals, no map written. */
+	if (argc == 3 && strcmp(argv[1], "pid1") == 0)
+		return (pid1_inner(argv[2]));
 	if ((argc == 3 || argc == 4) && strcmp(argv[1], "prj") == 0)
 		return (prj_inner(argv[2], argc == 4 ? argv[3] : NULL));
 	if ((argc == 4 || argc == 5) && strcmp(argv[1], "quota") == 0)
 		return (quota_inner(argv[2], argv[3], argc == 5 ? argv[4] :
 		    NULL));
-	tally_plan(242);
+	tally_plan(244);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
@@ -2028,6 +2182,7 @@ main(int argc, char **argv)
 	t_nl();
 	t_deep();
 	t_pid1();
+	t_pid1_open();
 	t_killed();
 	t_list_all();
 	t_args();

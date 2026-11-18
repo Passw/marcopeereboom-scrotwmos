@@ -121,7 +121,14 @@ const char	*ct_place_req_ok(const struct ct_place_req *q);
  * user's to kill (cgroup.kill), so the engine ends with the run.
  */
 #define CT_CG_KEEPER	"keeper"
-#define CT_USER		"ct"			/* the run step's, the ranges' */
+#define CT_USER		"ct"	/* a run's and the ranges' from before ids */
+/*
+ * Root's containers' ranges' name in /etc/subuid and /etc/subgid: no
+ * account's (a '-' first), so newuidmap maps them for no one; the
+ * mover writes their maps as root (ct_run.c).  A CT_USER line of a
+ * container's from before is made CT_OWNER's by ct_wrap.
+ */
+#define CT_OWNER	"-ct"
 #define CT_CGROUP_NAME	"scrotwmos-ct"
 /* <name>/{run,ct} */
 #define CT_CGROUP	"/sys/fs/cgroup/" CT_CGROUP_NAME
@@ -571,12 +578,21 @@ int	ct_run(struct ct_run *r);
  * pid 1 is its root) and the mover's (uid the run's, the run's
  * child, before).  The pid file is the run's to write; this is what
  * root trusts.  ct_pid1_words on the texts of /proc/<pid>/cgroup and
- * /proc/<pid>/status (vm_deps.c), ct_pid1_is on the files (ct_run.c).
- * 1 or 0.
+ * /proc/<pid>/status, ct_pid1_is on the files (vm_deps.c).  1 or 0.
  */
 int	ct_pid1_words(const char *name, const char *cg, const char *st,
 	    uid_t uid, pid_t ppid);
 int	ct_pid1_is(const char *name, pid_t pid, uid_t uid, pid_t ppid);
+/*
+ * pid 1's /proc/<pid>/<file>, opened (flags) by a helper of the run's
+ * (vm_deps.c), pid from the run, uid the run's (pid 1's before it is
+ * the container's root), run the run's pid, pid 1's parent: a pidfd
+ * of pid first, then ct_pid1_is, then the file, then the pidfd's signal
+ * 0, the pid not reused between.  The mover's one way to pid 1's maps
+ * and its net namespace.  The fd, or -1 said.
+ */
+int	ct_pid1_open(const char *name, pid_t pid, uid_t uid, pid_t run,
+	    const char *file, int flags);
 /*
  * its, a net namespace's nsfs stat, this process's own: 1, or 0; -1
  * when its own is not read.
@@ -684,8 +700,10 @@ int	ct_rm(const char *name, int keep);
 /*
  * name's root in the old layout, CT_DIR/<name> its range's, moved into
  * its wrapper (CT_ROOT, CT_WRAP_MODE), said; one in its wrapper left; a
- * move a crash cut finished.  Under the CT_DIR lock, so before a command
- * takes it: start, run, restart, enable, exec, clone, rm.  0, or -1 said.
+ * move a crash cut finished.  Its range, a CT_USER line from before,
+ * made CT_OWNER's in both files, said.  Under the CT_DIR lock, so
+ * before a command takes it: start, run, restart, enable, exec, clone,
+ * rm.  0, or -1 said.
  */
 int	ct_wrap(const char *name);
 
@@ -706,7 +724,7 @@ int	ct_hostnics_is(const char *name);
 #define CT_PLACE_PATH	80	/* a place's directories */
 struct ct_place {
 	const char	*user;		/* NULL: root's own */
-	const char	*owner;		/* the ranges' name: CT_USER, user */
+	const char	*owner;		/* the ranges' name: CT_OWNER, user */
 	uid_t		 uid;		/* user's */
 	gid_t		 gid;
 	char		 dir[CT_PLACE_PATH];	/* <name>.yaml, .pass, wrappers */

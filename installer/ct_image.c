@@ -418,30 +418,32 @@ ct_range_new(const char *owner)
 	return (next);
 }
 
+/* from's line at start made to's in both files at once.  0, or -1 said. */
+static int
+subid_move(const char *from, const char *to, unsigned long start)
+{
+	struct subid_io	io;
+
+	if (subid_begin(&io) != 0 || subid_edit(&io, from, to, start,
+	    1) != 0) {
+		(void)subid_end(&io, 0);
+		return (-1);
+	}
+	return (subid_end(&io, 1));
+}
+
 /*
- * A user's new range, CT_RETIRED's, made ct_at.owner's in both files at
- * once, then checked (ct_range); refused, it goes back to CT_RETIRED.
- * 0, or -1 said.
+ * A user's new range, CT_RETIRED's, made ct_at.owner's, then checked
+ * (ct_range); refused, it goes back to CT_RETIRED.  0, or -1 said.
  */
 static int
 subid_claim(unsigned long start)
 {
-	struct subid_io	io;
-	int		i;
-
-	for (i = 0; i < 2; i++) {
-		if (subid_begin(&io) != 0 || subid_edit(&io, i == 0 ?
-		    CT_RETIRED : ct_at.owner, i == 0 ? ct_at.owner :
-		    CT_RETIRED, start, 1) != 0) {
-			(void)subid_end(&io, 0);
-			return (-1);
-		}
-		if (subid_end(&io, 1) != 0)
-			return (-1);
-		if (i == 0 && ct_range(ct_at.owner, (uid_t)start,
-		    (gid_t)start) == 0)
-			return (0);
-	}
+	if (subid_move(CT_RETIRED, ct_at.owner, start) != 0)
+		return (-1);
+	if (ct_range(ct_at.owner, (uid_t)start, (gid_t)start) == 0)
+		return (0);
+	(void)subid_move(ct_at.owner, CT_RETIRED, start);
 	return (-1);
 }
 
@@ -816,11 +818,57 @@ ct_place(const char *name, unsigned long uf, unsigned long gf,
 	return (-1);
 }
 
+/*
+ * s the start of one of owner's lines in either subordinate id file (a
+ * crash between their renames leaves them apart): 1, 0, or -1.
+ */
+static int
+range_owns(const char *owner, unsigned long s)
+{
+	unsigned long	 start[4096];
+	char		*b;
+	size_t		 n;
+	int		 f, i, k;
+
+	for (f = 0; f < 2; f++) {
+		if (vm_file_read(ct_subid[f], VM_SUBID_MAX, &b, &n) != 0)
+			return (-1);
+		k = ct_subid_starts(b, n, owner, start,
+		    (int)(sizeof(start) / sizeof(start[0])));
+		free(b);
+		if (k < 0)
+			return (-1);
+		for (i = 0; i < k; i++)
+			if (s == start[i])
+				return (1);
+	}
+	return (0);
+}
+
+/*
+ * name's range at s, a CT_USER line from before CT_OWNER (a run from
+ * before, as the ct user, could newuidmap it), made CT_OWNER's.  0 (none
+ * to move too), or -1 said.
+ */
+static int
+range_own(const char *name, unsigned long s)
+{
+	int	k;
+
+	if ((k = range_owns(CT_USER, s)) <= 0)
+		return (k);
+	if (subid_move(CT_USER, CT_OWNER, s) != 0)
+		return (-1);
+	printf("%s: its range %lu no account's\n", name, s);
+	return (0);
+}
+
 int
 ct_wrap(const char *name)
 {
 	struct stat	sb;
 	char		p[PATH_MAX], t[PATH_MAX], tr[PATH_MAX];
+	uid_t		s;
 	int		lk, wfd = -1, rc = -1;
 
 	/* A user's wrapper is the place helper's, laid at create. */
@@ -847,13 +895,13 @@ ct_wrap(const char *name)
 			goto out;
 		}
 	}
-	/* None, or a wrapper already (root's): nothing to move. */
+	/* None, or a wrapper already (root's): its range's line alone. */
 	if (lstat(p, &sb) != 0 || !S_ISDIR(sb.st_mode) || sb.st_uid == 0) {
-		rc = 0;
+		rc = ct_range_of(name, &s) == 0 ? range_own(name, s) : 0;
 		goto out;
 	}
 	/* Its group the range's, or the wrapper would bar it. */
-	if (sb.st_uid != sb.st_gid ||
+	if (sb.st_uid != sb.st_gid || range_own(name, sb.st_uid) != 0 ||
 	    ct_range(ct_at.owner, sb.st_uid, sb.st_gid) != 0) {
 		warnx("%s: not a container's root: a directory its range owns",
 		    p);
@@ -1412,7 +1460,7 @@ rm_locked(const char *name, int keep)
 	if (!(yaml = vm_there(p))) {
 		/* rm -k's root alone: it and its range go now. */
 		if (start == 0 && cut)
-			return (0);
+			return (vm_ids_spend(CT_IDS, name) != 0);
 		if (start == 0) {
 			warnx("%s: no container", name);
 			return (1);
@@ -1658,28 +1706,6 @@ ct_subid_retire_files(const char *owner)
 	return (subid_end(&io, 1) != 0 ? -1 : n);
 }
 
-/* start one of the user's own ranges (ct_at.owner's lines): 1, 0, -1. */
-static int
-range_users(unsigned long s)
-{
-	unsigned long	 start[4096];
-	char		*b;
-	size_t		 n;
-	int		 i, k;
-
-	if (vm_file_read(ct_subid[0], VM_SUBID_MAX, &b, &n) != 0)
-		return (-1);
-	k = ct_subid_starts(b, n, ct_at.owner, start,
-	    (int)(sizeof(start) / sizeof(start[0])));
-	free(b);
-	if (k < 0)
-		return (-1);
-	for (i = 0; i < k; i++)
-		if (s == start[i])
-			return (1);
-	return (0);
-}
-
 /*
  * A user's roots/<name> whose range is not theirs: a create cut between
  * its rename and its claim (subid_claim), its range still CT_RETIRED's.
@@ -1697,7 +1723,7 @@ cut_reclaim(const char *name)
 	if (lstat(p, &sb) != 0 || !S_ISDIR(sb.st_mode))
 		return (0);
 	/* Its wrapper's group, the range it was laid for. */
-	if ((r = range_users(sb.st_gid)) != 0)
+	if ((r = range_owns(ct_at.owner, sb.st_gid)) != 0)
 		return (r < 0 ? -1 : 0);
 	if (remove_beneath(AT_FDCWD, p) != 0) {
 		warn("%s", p);
@@ -1737,7 +1763,7 @@ range_left(unsigned long *start)
 
 /*
  * The place helper's user's roots/<name>: a directory of one of their
- * own ranges (range_users), its cgroup holding no process.  Its range in
+ * own ranges (range_owns), its cgroup holding no process.  Its range in
  * *start; 0, or -1 with why.
  */
 static int
@@ -1750,7 +1776,7 @@ user_root_down(const char *name, unsigned long *start, char *why, size_t wn)
 	(void)snprintf(p, sizeof(p), "%s/%s", ct_at.roots, name);
 	if (lstat(p, &sb) != 0 || !S_ISDIR(sb.st_mode) || sb.st_uid != 0 ||
 	    (sb.st_mode & 07777) != CT_WRAP_MODE || sb.st_gid == 0 ||
-	    range_users(sb.st_gid) != 1) {
+	    range_owns(ct_at.owner, sb.st_gid) != 1) {
 		(void)snprintf(why, wn, "%s: no container", name);
 		return (-1);
 	}

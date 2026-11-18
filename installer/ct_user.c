@@ -251,7 +251,7 @@ void
 ct_place_root(void)
 {
 	ct_at.user = NULL;
-	ct_at.owner = CT_USER;
+	ct_at.owner = CT_OWNER;
 	ct_at.uid = 0;
 	ct_at.gid = 0;
 	(void)strlcpy(ct_at.dir, CT_DIR, sizeof(ct_at.dir));

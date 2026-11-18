@@ -65,10 +65,18 @@
 #	       (-ct-<name> in subuid and subgid), not the ct user's, its
 #	       /run/ct dir's owner, 0700; t1, a root from before them, takes
 #	       them at its first start; c1's ids read neither t1's pid nor its
-#	       dir, their own pid they do
+#	       dir, their own pid they do; t1 started with newuidmap and
+#	       newgidmap a stub: unused, pid 1's maps exactly its range at 0
+#   old run    t1's range lines the ct user's, its /run/ct dir the ct
+#	       user's with a stale pid: its first start makes the lines -ct's,
+#	       said, and empties the dir, its own ids' after
+#   mover      ct_pid1_open (test_ct pid1) on a child in a user namespace
+#	       in another cgroup, then zz/ct with another uid, another
+#	       parent: refused, no map written; all its own: opened
 #   clone      ct clone c1 c2: a range of its own, its seed's hostname c2
 #   rm         ct rm: the root, the YAML, the password and the range's
-#	       lines gone, its run's ids spent; rm -k keeps the root and
+#	       lines gone, its run's ids spent (a -spent line over them in
+#	       each file); rm -k keeps the root and
 #	       its range, a second rm -k refused, a later rm of the name
 #	       frees both
 #   cut        a cut create's .new.<name> and range: create of the name
@@ -322,8 +330,21 @@ if [ "${2:-}" = inner ]; then
 	PATH=/usr/bin:/usr/sbin:/bin:/sbin runsvdir -P /var/service \
 	    > "$W/runsvdir.log" 2>&1 &
 
+	# A run dir of the ct user's from before the run's own ids, a stale
+	# pid and file in it: t1's first start empties it, its ids' after.
+	mkdir -p /run/ct/t1 && echo 99999 > /run/ct/t1/pid &&
+	    : > /run/ct/t1/stale && chown -R "$CTUID:$CTUID" /run/ct/t1 &&
+	    chmod 700 /run/ct/t1
 	"$SWMTOOL" ct start t1 > "$W/start.out" 2>&1
 	res START "$?"
+	res T1RUNNEW "$(stat -c %u /run/ct/t1 2>&1) $(cat /run/ct/t1/pid \
+	    2>&1) $([ -e /run/ct/t1/stale ] && echo stale || echo gone)"
+	# Its range's lines the ct user's from before: now no account's.
+	res T1LINES "$(grep -c "^-ct:$RANGE:65536$" /etc/subuid /etc/subgid |
+	    tr '\n' ' ')$(grep -c "^ct:$RANGE:" /etc/subuid /etc/subgid |
+	    tr '\n' ' ')"
+	grep -q "^t1: its range $RANGE no account's$" "$W/start.out" &&
+	    res T1MOVED "said"
 	# t1 laid as the old layout's, its range's at CT_DIR/t1: the start
 	# moved it into its wrapper, root's, the range's group, 0710.
 	res T1WRAP "$(stat -c '%u %g %a' "$CD/t1" 2>&1) $(stat -c %u \
@@ -531,8 +552,9 @@ if [ "${2:-}" = inner ]; then
 	res C1WRAP "$(stat -c '%u %g %a' "$CD/c1" 2>&1)"
 	setpriv --reuid=65534 --regid=65534 --clear-groups ls "$CD/c1/root" \
 	    > /dev/null 2>&1 || res C1NOTRAV "yes"
-	res C1SUB "$(grep -c "^ct:$(stat -c %u "$CD/c1/root" 2>/dev/null):65536$" \
-	    /etc/subuid /etc/subgid | tr '\n' ' ')"
+	_r1=$(stat -c %u "$CD/c1/root" 2>/dev/null)
+	res C1SUB "$(grep -c "^-ct:$_r1:65536$" /etc/subuid /etc/subgid |
+	    tr '\n' ' ')"
 	res C1PASS "$(stat -c '%u %a %s' "$CD/c1.pass" 2>&1)"
 	res C1YAML "$(grep -c '^memory: 256M$\|^pids: 64$\|^net: none$' \
 	    "$CD/c1.yaml" 2>&1)"
@@ -563,7 +585,20 @@ if [ "${2:-}" = inner ]; then
 	# taken at its first start (a root from before them); neither the ct
 	# user's, each its CT_RUN dir's owner.  c1's ids reach none of t1's
 	# CT_RUN (its pid, its console's dir); their own they do.
+	# t1 with newuidmap and newgidmap a stub that marks its use: root's
+	# run maps pid 1 itself, exactly its range at 0.
+	printf '#!/bin/sh\n: > %s/nmap.used\nexit 1\n' "$W" > "$W/nmap"
+	chmod 755 "$W/nmap"
+	_nu=$(command -v newuidmap)
+	_ng=$(command -v newgidmap)
+	mount --bind "$W/nmap" "$_nu" && mount --bind "$W/nmap" "$_ng"
 	"$SWMTOOL" ct start t1 > "$W/ids.out" 2>&1
+	res NMSTART "$?"
+	umount "$_nu" "$_ng"
+	[ -e "$W/nmap.used" ] && res NMUSED "yes"
+	_p=$(cat /run/ct/t1/pid 2> /dev/null)
+	res T1MAPS "$(cat "/proc/$_p/uid_map" "/proc/$_p/gid_map" 2>&1 |
+	    tr -s ' \t\n' '   ' | sed 's/^ //; s/ $//')"
 	run_ids() {
 		_p=$(cat "/run/ct/$1/pid" 2> /dev/null)
 		_r=$(awk '/^PPid:/ { print $2 }' "/proc/$_p/status" \
@@ -593,24 +628,35 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" ct stop t1 > /dev/null 2>&1
 	"$SWMTOOL" ct stop c1 > /dev/null 2>&1
 	[ -e "$CG/c1" ] || res STOPCG "gone"
+	# The mover's gate (ct_pid1_open) on a process that is no pid 1: in
+	# another cgroup, then in zz/ct with another uid, another parent;
+	# each refused, no map written.  All its own: opened, the control.
+	mkdir -p "$CG/zz/ct"
+	res MOVERNEG "$("$B/test_ct" pid1 zz 2> "$W/mover.err")"
+	rmdir "$CG/zz/ct" "$CG/zz" 2> /dev/null
 	"$SWMTOOL" ct clone c1 c2 > "$W/clone.out" 2>&1
 	res CLONE "$?"
 	res C2OWN "$(stat -c '%u' "$CD/c2/root" 2>&1)"
 	res C2HOST "$(cat "$CD/c2/root/etc/swmseed/hostname" 2>&1)"
 	_r2=$(stat -c %u "$CD/c2/root" 2>/dev/null)
 	_c2ids=$(grep -c "^-ct-c2:" /etc/subuid /etc/subgid | tr '\n' ' ')
+	_c2s=$(awk -F: '$1 == "-ct-c2" { print $2 }' /etc/subuid)
 	"$SWMTOOL" ct rm c2 > "$W/rm.out" 2>&1
 	res RM "$?"
 	[ -e "$CD/c2" ] || [ -e "$CD/c2.yaml" ] || [ -e "$CD/c2.pass" ] ||
-	    grep -q "^ct:$_r2:" /etc/subuid /etc/subgid || res RMGONE "yes"
+	    grep -q "^-ct:$_r2:" /etc/subuid /etc/subgid || res RMGONE "yes"
 	# clone made c2's run ids; rm spent them, never given again.
 	res C2IDS "$_c2ids$(grep -c "^-ct-c2:" /etc/subuid /etc/subgid |
 	    tr '\n' ' ')"
+	# A -spent line over its old start, in each file.
+	res C2SPENT "$(for _f in /etc/subuid /etc/subgid; do
+	    awk -F: -v s="${_c2s:-0}" '$1 == "-spent" && s + 0 >= $2 + 0 &&
+	    s + 0 < $2 + $3 { n++ } END { printf "%d ", n }' "$_f"; done)"
 	_r1=$(stat -c %u "$CD/c1/root" 2>/dev/null)
 	"$SWMTOOL" ct rm c1 -k > "$W/rmk.out" 2>&1
 	res RMK "$?"
 	[ -d "$CD/c1" ] && ! [ -e "$CD/c1.yaml" ] &&
-	    [ "$(grep -c "^ct:$_r1:65536$" /etc/subuid /etc/subgid |
+	    [ "$(grep -c "^-ct:$_r1:65536$" /etc/subuid /etc/subgid |
 	    tr '\n' ' ')" = "/etc/subuid:1 /etc/subgid:1 " ] && res RMKKEPT "yes"
 	"$SWMTOOL" ct rm -k c1 > "$W/rmk3.out" 2>&1
 	res RMKAGAIN "$?"
@@ -625,7 +671,7 @@ if [ "${2:-}" = inner ]; then
 	echo "$_sp" > "$CG/c1/ct/cgroup.procs"
 	"$SWMTOOL" ct rm c1 > "$W/rmbusy.out" 2>&1
 	res RMBUSY "$?"
-	[ -d "$CD/c1/root" ] && grep -q "^ct:$_r1:" /etc/subuid &&
+	[ -d "$CD/c1/root" ] && grep -q "^-ct:$_r1:" /etc/subuid &&
 	    res RMBUSYKEPT "yes"
 	kill "$_sp"
 	wait "$_sp" 2> /dev/null
@@ -635,15 +681,15 @@ if [ "${2:-}" = inner ]; then
 	# A cut create's: its own directory and range, rm takes both.
 	_cut=1074724864
 	mkdir -m 700 "$CD/.new.c3" && echo "$_cut" > "$CD/.new.c3/range"
-	echo "ct:$_cut:65536" >> /etc/subuid
-	echo "ct:$_cut:65536" >> /etc/subgid
+	echo "-ct:$_cut:65536" >> /etc/subuid
+	echo "-ct:$_cut:65536" >> /etc/subgid
 	"$SWMTOOL" ct create c3 img-1 tiny > "$W/cut1.out" 2>&1
 	res CUTTAKEN "$?"
 	"$SWMTOOL" ct rm c3 > "$W/cut2.out" 2>&1
 	res CUTRM "$?"
-	[ -e "$CD/.new.c3" ] || grep -q "^ct:$_cut:" /etc/subuid /etc/subgid ||
+	[ -e "$CD/.new.c3" ] || grep -q "^-ct:$_cut:" /etc/subuid /etc/subgid ||
 	    res CUTGONE "yes"
-	[ -e "$CD/c1" ] || grep -q "^ct:$_r1:" /etc/subuid /etc/subgid ||
+	[ -e "$CD/c1" ] || grep -q "^-ct:$_r1:" /etc/subuid /etc/subgid ||
 	    res RMKGONE "yes"
 	# shadow's lock on /etc/subuid, a live pid's: create waits it out;
 	# held past the wait, refused; its pid dead, the lock removed.
@@ -1148,8 +1194,8 @@ if [ "${2:-}" = inner ]; then
 		# A cut create: its directory, its range, its id and limit.
 		_cq=1076887552
 		mkdir -m 700 "$CD/.new.q9" && echo "$_cq" > "$CD/.new.q9/range"
-		echo "ct:$_cq:65536" >> /etc/subuid
-		echo "ct:$_cq:65536" >> /etc/subgid
+		echo "-ct:$_cq:65536" >> /etc/subuid
+		echo "-ct:$_cq:65536" >> /etc/subgid
 		"$B/test_ct" quota "$CD/.new.q9" $((_cq / 65536)) 1048576 \
 		    > /dev/null
 		res QCUT0 "$("$B/test_ct" quota "$CD" $((_cq / 65536)) |
@@ -1166,7 +1212,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=77
+PLAN=79
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 # runbox's cgroup namespace, its cgroup2 the box's alone; the host's
@@ -1470,11 +1516,13 @@ fi
 # rm
 _l="/etc/subuid:1 /etc/subgid:1"
 if [ "${RM:-}" = 0 ] && [ "${RMGONE:-}" = yes ] &&
-    [ "${C2IDS:-}" = "$_l /etc/subuid:0 /etc/subgid:0 " ]; then
+    [ "${C2IDS:-}" = "$_l /etc/subuid:0 /etc/subgid:0 " ] &&
+    [ "${C2SPENT:-}" = "1 1 " ]; then
 	pass "rm: root, YAML, password, range's lines gone, its run's ids spent"
 else
 	cat "$W/rm.out"
-	fail "rm: ${RM:-?}, ${RMGONE:-kept}, run ids ${C2IDS:-?}"
+	fail "rm: ${RM:-?}, ${RMGONE:-kept}, run ids ${C2IDS:-?}, spent" \
+	    "lines over them ${C2SPENT:-?}"
 fi
 # each run step its own ids
 _t=${IDST1%% *}
@@ -1485,15 +1533,38 @@ if [ -n "$_t" ] && [ -n "$_c" ] && [ "$_t" != "$_c" ] &&
     [ "${RUNT1:-}" = "$_t $_t $_t" ] && [ "${RUNC1:-}" = "$_c $_c $_c" ] &&
     [ "${RUNDIRS:-}" = "$_t 700 $_c 700" ] && [ "${T1TAKE:-}" = said ] &&
     [ "${XPID:-}" = refused ] && [ "${XDIR:-}" = refused ] &&
-    [ "${OWNPID:-}" = read ]; then
+    [ "${OWNPID:-}" = read ] && [ "${NMSTART:-}" = 0 ] &&
+    [ -z "${NMUSED:-}" ] &&
+    [ "${T1MAPS:-}" = "0 $RANGE 65536 0 $RANGE 65536" ]; then
 	pass "run ids: two runs up, each its own uid and gid, not the ct" \
 	    "user's; an old root takes them at start; one's ids read none of" \
-	    "the other's /run/ct"
+	    "the other's /run/ct; pid 1 mapped exactly its range with no" \
+	    "newuidmap"
 else
 	cat "$W/ids.out"
 	fail "run ids: t1 ${IDST1:-?} run ${RUNT1:-?}, c1 ${IDSC1:-?} run" \
 	    "${RUNC1:-?}, dirs ${RUNDIRS:-?}, taken ${T1TAKE:-unsaid}, t1's" \
-	    "pid ${XPID:-?}, dir ${XDIR:-?}, own ${OWNPID:-unread}"
+	    "pid ${XPID:-?}, dir ${XDIR:-?}, own ${OWNPID:-unread}, start" \
+	    "${NMSTART:-?}, newuidmap ${NMUSED:-unused}, maps ${T1MAPS:-?}"
+fi
+# an old run's range and run dir moved at its first start
+_ml="/etc/subuid:1 /etc/subgid:1 /etc/subuid:0 /etc/subgid:0 "
+if [ "${T1LINES:-}" = "$_ml" ] && [ "${T1MOVED:-}" = said ] &&
+    [ -n "$_t" ] && [ "${T1RUNNEW:-}" = "$_t ${P1:-?} gone" ]; then
+	pass "old run: its range's ct lines no account's, said; its ct" \
+	    "user's run dir emptied, its own ids'"
+else
+	cat "$W/start.out"
+	fail "old run: lines ${T1LINES:-?}, said ${T1MOVED:-no}, run dir" \
+	    "${T1RUNNEW:-?}"
+fi
+# the mover's gate: no map for a process that is no pid 1
+_mn="cgroup refused uid refused parent refused right opened maps none"
+if [ "${MOVERNEG:-}" = "$_mn" ]; then
+	pass "mover: another cgroup, uid or parent refused, no map written;" \
+	    "pid 1's own opened"
+else
+	fail "mover: ${MOVERNEG:-?}"
 fi
 # rm -k, then rm of its root alone
 if [ "${RMK:-}" = 0 ] && [ "${RMKKEPT:-}" = yes ] &&
