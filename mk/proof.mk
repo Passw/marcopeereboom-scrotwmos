@@ -85,7 +85,7 @@ PROOF_MEDIA = $(PW)/media.stat
 PROOF_IN = $(PROOF_MEDIA) $(QC) $(PROOF_MK) $(PW)/proof.set
 
 # The proof's own settings, refused when a proof is asked for.
-ifneq ($(filter $(PROOF_GOALS) proof-stages negative-legs web-legs,$(MAKECMDGOALS)),)
+ifneq ($(filter $(PROOF_GOALS) proof-stages negative-legs web-legs wifi-legs,$(MAKECMDGOALS)),)
 ifeq ($(filter dom0 byol,$(BASE)),)
 $(error install-proof: BASE=$(BASE): dom0 or byol)
 endif
@@ -291,16 +291,24 @@ PROOF_LEG_IN = $(PROOF_DISK) $(PROOF_IN) $(PROOF_SCRIPTS)
 # rerun boots the world that failed on the disk it first saw; the copy
 # before it goes when it passes.  Its stamp, <leg>.<stage>.ok, holds its
 # seconds; its output is <leg>.<stage>.log.  The worlds are the script's
-# SLOTS, by their names.
+# SLOTS, by their names.  The Wi-Fi's legs on the host's card are a leg
+# of stages too, wifi (make check-appliance-wifi, below).
 VERIFY_SCRIPT = scripts/appliance/verify-appliance-usb.sh
 VERIFY_WORLDS := $(foreach s,$(shell sed -n \
     's/^SLOTS=$${SLOTS:-\(.*\)}$$/\1/p' $(VERIFY_SCRIPT)), \
     $(firstword $(subst :, ,$(s))))
 $(if $(VERIFY_WORLDS),,$(error proof: no SLOTS in $(VERIFY_SCRIPT)))
 VERIFY_STAGES = disk $(VERIFY_WORLDS) crossed
-VERIFY_LEGS = disk stick
-VERIFY_STAMPS = $(foreach l,$(VERIFY_LEGS),$(foreach s,$(VERIFY_STAGES), \
-    $(PW)/$(l).$(s).ok))
+VERIFY_STAGES.disk = $(VERIFY_STAGES)
+VERIFY_STAGES.stick = $(VERIFY_STAGES)
+VERIFY_STAGES.wifi = $(WIFI_STAGES)
+# Each leg's name in what it says: wifi is no part of the install proof.
+VERIFY_SAY.disk = phase 2 disk
+VERIFY_SAY.stick = phase 2 stick
+VERIFY_SAY.wifi = wifi
+VERIFY_LEGS = disk stick wifi
+VERIFY_STAMPS = $(foreach l,$(VERIFY_LEGS),$(foreach s, \
+    $(VERIFY_STAGES.$(l)),$(PW)/$(l).$(s).ok))
 $(PW)/disk.%.ok: L = disk
 $(PW)/disk.%.ok: VERIFY_BUS = nvme
 $(PW)/disk.%.ok: VERIFY_OUT = $(PROOF_OUT)
@@ -310,6 +318,23 @@ $(PW)/stick.%.ok: VERIFY_EXTRA = OTHER_DISK=$(PW)/other.img
 $(PW)/stick.%.ok: VERIFY_OUT = $(PROOF_OUT)/stick
 verify_cmd = $(call proof_verify,$(VERIFY_BUS),$(VERIFY_EXTRA), \
     $(VERIFY_OUT),$(PW)/$(L).$*.img) $*
+# The wifi leg, verify-appliance-wifi.sh's legs in the order each needs
+# the one before it on the disk: the firmware, F9's approval of the card,
+# the scan, the join, the approval again with qemu's e1000e beside (the
+# card a device of its own to F9 then), beside.  A stage's settings are
+# its <stage>.set, in WIFI.  The firmware's swmtool is the media's
+# (build/static/swmtool, the tree's has no device table): made by make
+# media first, new when the media is (PROOF_MEDIA).
+WIFI = $(PROOF_OUT)/wifi
+WIFI_SCRIPT = scripts/appliance/verify-appliance-wifi.sh
+WIFI_IN = $(WIFI_SCRIPT) regress/hostdev.sh
+WIFI_STAGES = firmware approve scan join approve-wired beside
+$(PW)/wifi.%.ok: L = wifi
+$(PW)/wifi.%.ok: VERIFY_OUT = $(WIFI)/$*
+$(PW)/wifi.%.ok: verify_cmd = $(wifi_env.$*) sh $(WIFI_SCRIPT) \
+    $(or $(wifi_leg.$*),$*) $(PW)/wifi.$*.img $(VERIFY_OUT)
+wifi_leg.approve-wired = approve
+wifi_env.approve-wired = WIFI_WIRED=1
 define verify_stage
 	@mkdir -p $(VERIFY_OUT)
 	cp --reflink=auto --sparse=always $(VERIFY_FROM) $(PW)/$(L).$*.img
@@ -317,7 +342,7 @@ define verify_stage
 	    > $(PROOF_OUT)/$(L).$*.log 2>&1; rc=$$?; \
 	    cat $(PROOF_OUT)/$(L).$*.log; t=$$(( $$(date +%s) - s )); \
 	    if [ $$rc -ne 0 ]; then \
-	    $(call proof_say,phase 2 $(L) $* FAILED in $$t s (see \
+	    $(call proof_say,$(VERIFY_SAY.$(L)) $* FAILED in $$t s (see \
 	    $(PROOF_OUT)/$(L).$*.log)); exit 1; fi; \
 	    $(if $(filter-out $(PROOF_DISK),$(VERIFY_FROM)),rm -f $(VERIFY_FROM);) \
 	    echo $$t > $@
@@ -326,24 +351,29 @@ $(PW)/disk.%.ok:
 	$(verify_stage)
 $(PW)/stick.%.ok:
 	$(verify_stage)
+$(PW)/wifi.%.ok: $(WIFI_IN) $(WIFI)/%.set
+	$(verify_stage)
 # Leg $(1)'s stage $(2) after stage $(3): from the disk $(3) left, or,
-# the first, from the installed disk.
+# the first, from the installed disk; the leg's stamp after each, as it
+# reads each one's log and time.
 define verify_link
 $(PW)/$(1).$(2).ok: VERIFY_FROM = $(if $(3),$(PW)/$(1).$(3).img,$(PROOF_DISK))
 $(PW)/$(1).$(2).ok: $(if $(3),$(PW)/$(1).$(3).ok,$(PROOF_LEG_IN))
+$(PROOF_OUT)/$(1).ok: $(PW)/$(1).$(2).ok
 endef
 $(foreach l,$(VERIFY_LEGS),$(eval verify_last :=)$(foreach s, \
-    $(VERIFY_STAGES),$(eval $(call verify_link,$(l),$(s),$(verify_last))) \
+    $(VERIFY_STAGES.$(l)), \
+    $(eval $(call verify_link,$(l),$(s),$(verify_last))) \
     $(eval verify_last := $(s))))
 $(PW)/stick.$(firstword $(VERIFY_STAGES)).ok: $(PW)/other.img
 $(addprefix $(PROOF_OUT)/,$(addsuffix .ok,$(VERIFY_LEGS))): \
-    $(PROOF_OUT)/%.ok: $(PW)/%.$(lastword $(VERIFY_STAGES)).ok
-	@cat $(addprefix $(PROOF_OUT)/$*.,$(addsuffix .log,$(VERIFY_STAGES))) \
-	    > $(PROOF_OUT)/$*.log
-	@rm -f $(PW)/$*.$(lastword $(VERIFY_STAGES)).img
-	@t=$$(cat $(addprefix $(PW)/$*.,$(addsuffix .ok,$(VERIFY_STAGES))) | \
-	    awk '{ s += $$1 } END { print s }'); \
-	    $(call proof_say,phase 2 $* PASS in $$t s)
+    $(PROOF_OUT)/%.ok:
+	@cat $(addprefix $(PROOF_OUT)/$*.,$(addsuffix .log, \
+	    $(VERIFY_STAGES.$*))) > $(PROOF_OUT)/$*.log
+	@rm -f $(PW)/$*.$(lastword $(VERIFY_STAGES.$*)).img
+	@t=$$(cat $(addprefix $(PW)/$*.,$(addsuffix .ok, \
+	    $(VERIFY_STAGES.$*))) | awk '{ s += $$1 } END { print s }'); \
+	    $(call proof_say,$(VERIFY_SAY.$*) PASS in $$t s)
 	touch $@
 $(PROOF_OUT)/travel.ok: $(PROOF_LEG_IN) $(BUILDDIR)/regress/test_travel
 	@mkdir -p $(PROOF_OUT)/travel
@@ -667,6 +697,35 @@ web-legs: $(WEB_STAMPS)
 	@echo "appliance-web: ALL PASS; screens in $(WEB)"
 .PHONY: web-legs
 
+# --- the net VM's Wi-Fi on the host's own card ---------------------------
+
+# make check-appliance-wifi: not a part of check-appliance, as it takes a
+# box whose Wi-Fi card, WIFI_HOST, is alone in its IOMMU group and lent
+# by VFIO (regress/hostdev.sh, one lender at a time).  The wifi leg's
+# stages (above) on copies of the installed disk, then the stick: the
+# media with the card, apart from the disk.  join takes WIFI_ROW, read
+# off scan's F5 shot (WIFI/scan/f5-scan.ppm), and WIFI_PASS; stick takes
+# WIFI_NUM and WIFI_PASS: with none, the stage fails and says so, and
+# the next make with them goes on from it.  A stage's settings in its
+# .set, so a new row runs the join again and what follows it: each
+# named, never an intermediate make removes after the run.
+wifi_set.join = $(WIFI_ROW) $(WIFI_NAME) $(WIFI_PASS)
+wifi_set.stick = $(WIFI_NUM) $(WIFI_PASS)
+WIFI_SETS = $(addprefix $(WIFI)/,$(addsuffix .set,$(WIFI_STAGES) stick))
+$(WIFI_SETS): $(WIFI)/%.set: FORCE
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(WIFI_HOST) $(wifi_set.$*)' | cmp -s - $@ \
+	    2> /dev/null || printf '%s\n' '$(WIFI_HOST) $(wifi_set.$*)' > $@
+$(PW)/wifi.join.ok $(WIFI)/stick.ok: $(WIFI_PASS)
+$(PW)/wifi.join.ok: $(WIFI_NAME)
+$(WIFI)/stick.ok: $(PROOF_MEDIA) $(QC) $(WIFI_IN) $(WIFI)/stick.set \
+    | proof-preflight
+	$(call proof_run,sh $(WIFI_SCRIPT) stick $(MEDIA_OUT) \
+	    $(WIFI)/stick,$(WIFI)/stick.log,wifi stick)
+wifi-legs: $(PROOF_OUT)/wifi.ok $(WIFI)/stick.ok
+	@echo "appliance-wifi: ALL PASS; screens in $(WIFI)"
+.PHONY: wifi-legs
+
 # --- the proof -----------------------------------------------------------
 
 PROOF_STAGES = $(PROOF_OUT)/live-packages.txt \
@@ -684,7 +743,7 @@ proof-stages: $(PROOF_STAGES)
 PROOF_TARGETS = $(PW)/pw $(PW)/passphrase $(PW)/plan $(PW)/stick.img \
     $(PROOF_DISK) $(PW)/newbox.img $(PW)/update.img \
     $(addprefix $(PROOF_OUT)/,$(addsuffix .ok,$(PROOF_LEGS) byol update)) \
-    $(VERIFY_STAMPS) $(NEG_STAMPS) $(WEB_STAMPS)
+    $(VERIFY_STAMPS) $(NEG_STAMPS) $(WEB_STAMPS) $(WIFI)/stick.ok
 $(PROOF_TARGETS): export SWM_WPASS1 = banana12
 $(PROOF_TARGETS): export SWM_WPASS2 = cherry12
 $(PROOF_TARGETS): export SWM_WPASS3 = decoy123

@@ -20,8 +20,12 @@
 #
 #   hostdev_take ADDR: on vfio-pci, its /dev/vfio/<group> the caller's,
 #     the calling shell allowed to pin its RAM (a qemu it starts pins
-#     the guest's).  0, or 1 with the reason on stderr.
-#   hostdev_back: on its own driver again (none, if it had none); said.
+#     the guest's).  One lender at a time: a lock on the card's own
+#     sysfs vendor file (fd 6), no user's to make first; waited for,
+#     said, and held until hostdev_back.  0, or 1 with the
+#     reason on stderr.
+#   hostdev_back: on its own driver again (none, if it had none); said;
+#     its lock let go.
 #     Idempotent: a caller traps it on EXIT and calls it too.
 #
 
@@ -32,6 +36,10 @@ hostdev_take() {
 	    { echo "$HD: no IOMMU group" >&2; return 1; }
 	[ "$(ls "/sys/kernel/iommu_groups/$HD_GRP/devices" | wc -l)" -eq 1 ] ||
 	    { echo "$HD: not alone in group $HD_GRP" >&2; return 1; }
+	exec 6< "$HD_SYS/vendor" ||
+	    { echo "$HD: no lock" >&2; return 1; }
+	flock -n 6 || { echo "$HD: lent already, waiting" >&2; flock 6; } ||
+	    { echo "$HD: no lock" >&2; return 1; }
 	HD_LENT=1
 	sudo -n sh -c "modprobe vfio-pci 2>/dev/null;
 	    echo vfio-pci > $HD_SYS/driver_override &&
@@ -54,5 +62,6 @@ hostdev_back() {
 	else
 		echo "hostdev: $HD back on no driver" >&2
 	fi
+	exec 6<&-
 	HD_LENT=
 }

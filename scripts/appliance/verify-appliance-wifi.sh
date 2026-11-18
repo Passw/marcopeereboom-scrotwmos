@@ -26,8 +26,9 @@
 #     runs it on metal (installing.md), on the disk's ESP for marco's
 #     world (marco and marcob); the net VM is given that set.
 #   approve: F9 approves the card's "no ROM image" (the install never saw
-#     it), F9 kept first ($OUTDIR/f9-approve.ppm); the record is the
-#     world's, and the running net VM ends and the next one is given it.
+#     it) on its row, with the world's password, the row opened kept
+#     ($OUTDIR/f9-approve.ppm); the record is the world's, and the
+#     running net VM ends and the next one is given it.
 #   scan: the card given whole to the net VM, its supplicant started and
 #     never ended; F5's screen is kept
 #     ($OUTDIR/f5-scan.ppm): the caller reads the network's row off it,
@@ -56,7 +57,9 @@
 #
 # Needs qemu_console, KVM, OVMF, the installed disk of the install proof
 # (make install-proof PHASE2=0), sudo -n for the card's lending, and
-# a box whose card is alone in its group.  Not in check-all.
+# a box whose card is alone in its group.  Not in check-all: make
+# check-appliance-wifi runs each leg, a target (mk/proof.mk), each on the
+# disk the leg before it left.
 #
 # usage: sh verify-appliance-wifi.sh firmware|approve|scan|join|beside|stick [image]
 #            [outdir]
@@ -160,10 +163,12 @@ mkdir -p "$OUTDIR"
 W=$(mktemp -d /var/tmp/swm-wifi-verify.XXXXXX)
 
 # The refresh as root on the disk's ESP (its first partition), this
-# host's /sys the machine; the world's passwords in a file of W's, gone
-# with it.
+# host's /sys the machine, by the swmtool the media and rescue ship (the
+# tree's has no device table: it picks no device's firmware); the
+# world's passwords in a file of W's, gone with it.
 if [ "$LEG" = firmware ]; then
-	trap 'sudo -n rm -f "$W/pw"; rm -rf "$W"' EXIT INT TERM HUP
+	trap 'sudo -n rm -f "$W/pw"; rm -rf "$W"' EXIT
+	trap 'exit 1' INT TERM HUP
 	_log="$OUTDIR/firmware.log"
 	# swmtool takes a file of its own user's, root's here: written by
 	# root from stdin, never an argument.
@@ -177,19 +182,26 @@ if [ "$LEG" = firmware ]; then
 	    SWM_EFI=$4 "$2" firmware refresh --passwords "$3" --esp "${l}p1"
 	    rc=$?
 	    losetup -d "$l"
-	    exit $rc' sh "$IMG" "$BUILD/installer/swmtool" "$W/pw" "$W/efi" \
+	    exit $rc' sh "$IMG" "$BUILD/static/swmtool" "$W/pw" "$W/efi" \
 	    > "$_log" 2>&1
 	_rc=$?
-	if [ "$_rc" != 0 ] ||
-	    ! grep -q "takes the new firmware\|takes it already" "$_log"; then
-		echo "verify-appliance-wifi[firmware]: FAIL (rc=$_rc); log $_log"
+	_why=""
+	[ "$_rc" = 0 ] || _why="rc=$_rc"
+	[ -n "$_why" ] || ! grep -q "has no device table" "$_log" ||
+	    _why="no device table: no device's firmware"
+	[ -n "$_why" ] ||
+	    grep -q "takes the new firmware\|takes it already" "$_log" ||
+	    _why="the world takes no firmware"
+	if [ -n "$_why" ]; then
+		echo "verify-appliance-wifi[firmware]: FAIL ($_why); log $_log"
 		exit 1
 	fi
 	echo "verify-appliance-wifi[firmware]: PASS; log $_log"
 	exit 0
 fi
 . "$REPO/regress/hostdev.sh"
-trap 'hostdev_back; rm -rf "$W"' EXIT INT TERM HUP
+trap 'hostdev_back; rm -rf "$W"' EXIT
+trap 'exit 1' INT TERM HUP
 hostdev_take "$WIFI_HOST" || die "$WIFI_HOST: not lent"
 cp "$OVMF_VARS" "$W/vars.fd"
 _log="$OUTDIR/$LEG-boot.log"
@@ -210,8 +222,8 @@ if [ "$LEG" = stick ]; then
 		_n=${_n#?}
 	done
 	echo "verify-appliance-wifi[stick]: booting the media with $WIFI_HOST"
-	timeout 900 "$DRIVER" --img "$W/media.img" --usb-disk --no-nic \
-	    --hostdev "$WIFI_HOST" --ovmf "$OVMF" --vars "$W/vars.fd" \
+	timeout --foreground 900 "$DRIVER" --img "$W/media.img" --usb-disk \
+	    --no-nic --hostdev "$WIFI_HOST" --ovmf "$OVMF" --vars "$W/vars.fd" \
 	    --mem 4096 --done "swm-install: install: dom0/byol/update" \
 	    --timeout 300 --wait 2 --key ret \
 	    --until-next "swm-install: network: wired/wifi/none" \
@@ -246,8 +258,12 @@ fi
 set --
 case $LEG in
 approve)
+	# F9 opens on its first row that waits, the card's: Enter opens it
+	# (kept: $OUTDIR/f9-approve.ppm), Enter asks, the world's password
+	# and Enter approve its ROM.
 	set -- --key "meta_l f9" --wait 3 \
-	    --keyshot "$OUTDIR/f9-approve.ppm" --key ret --wait 2 --key y \
+	    --key ret --wait 2 --keyshot "$OUTDIR/f9-approve.ppm" \
+	    --key ret --wait 1 --type-env SWM_TEST_PASS \
 	    --until "trunk: $CARD given whole" --wait 5
 	;;
 scan)
@@ -322,9 +338,9 @@ _nic="--no-nic"
 [ "${WIFI_WIRED:-0}" != 1 ] || _nic="--net --nic e1000e"
 echo "verify-appliance-wifi[$LEG]: booting with $WIFI_HOST"
 # shellcheck disable=SC2086
-SWM_TEST_PASS="$SWM_WPASS1" timeout 1800 "$DRIVER" --img "$IMG" \
-    --nvme-disk $_nic --hostdev "$WIFI_HOST" --viommu --aw-bits 39 \
-    --ovmf "$OVMF" --vars "$W/vars.fd" --mem 6144 --usb-kbd \
+SWM_TEST_PASS="$SWM_WPASS1" timeout --foreground 1800 "$DRIVER" \
+    --img "$IMG" --nvme-disk $_nic --hostdev "$WIFI_HOST" --viommu \
+    --aw-bits 39 --ovmf "$OVMF" --vars "$W/vars.fd" --mem 6144 --usb-kbd \
     --expect "username: " --send marco \
     --expect "password: " --send-env SWM_TEST_PASS \
     --done "session ab: launched" --nogo "launch failed" --timeout 300 \

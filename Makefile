@@ -139,11 +139,12 @@ scrotwmctl: $(SCROTWMCTL_BIN)
 # default: with no RELEASE_KEY they stop, as make release does.
 CHECK_APPLIANCE_PARTS = check-appliance-media check-appliance-install \
     check-appliance-negative
-# The installed disk on the real internet: a goal of its own, never a
-# part, as the proof must not need the internet.
-CHECK_APPLIANCE_ONLINE = check-appliance-web
+# Goals of their own, never parts: the installed disk on the real
+# internet, as the proof must not need it; the net VM's Wi-Fi on the
+# host's own card, as few boxes have one to lend.
+CHECK_APPLIANCE_APART = check-appliance-web check-appliance-wifi
 PROOF_GOALS = check-appliance $(CHECK_APPLIANCE_PARTS) \
-    $(CHECK_APPLIANCE_ONLINE) install-proof
+    $(CHECK_APPLIANCE_APART) install-proof
 ifneq ($(filter $(PROOF_GOALS),$(MAKECMDGOALS)),)
 RELEASE_KEY ?= test
 endif
@@ -3089,12 +3090,13 @@ check-appliance-media = $(MAKE) -k media-shots
 check-appliance-install = $(MAKE) -k proof-stages
 check-appliance-negative = $(MAKE) -k negative-legs
 check-appliance-web = $(MAKE) -k web-legs
+check-appliance-wifi = $(MAKE) -k wifi-legs
 check-appliance.goal = appliance-tools netplace-vm
 check-appliance-tools.goal = $(check-appliance.goal)
 check-appliance.needs = media all vmm
 check-appliance-tools: regress-tools $(check-appliance.needs)
 	$(REGRESS)
-$(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_ONLINE): check-appliance-tools
+$(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART): check-appliance-tools
 	@mkdir -p $(CHECK_APPLIANCE_LOG)
 	@l=$(CHECK_APPLIANCE_LOG)/$(@:check-appliance-%=%).log; \
 	    s=$$(date +%s); ( $($@) ) > $$l 2>&1; rc=$$?; cat $$l; \
@@ -3206,4 +3208,4 @@ guestrd: $(if $(GUESTRD_AGENT),,$(BUILDDIR)/agent/scrotwmd)
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_ONLINE) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files media-stamps release-files release-stamps pkg-font-stamp swm-backup
+.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files media-stamps release-files release-stamps pkg-font-stamp swm-backup
