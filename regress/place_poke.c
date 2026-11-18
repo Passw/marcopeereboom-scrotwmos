@@ -34,8 +34,8 @@
  *			  none)
  *   nat2 <name> <ns>     the same, ns's fd sent twice
  *   natfd <name> <fd>    the same, the fd already open as fd
- *   lease <user> <name>  to vmnat's socket: a keeper's lease, forged,
- *			  192.0.2.50/24
+ *   lease <user> <name>  to vmnat's socket: a lease told, as a keeper
+ *			  once did (vmnat learns leases on its own side)
  */
 
 #include "installer/ct.h"
@@ -237,11 +237,8 @@ main(int argc, char **argv)
 			return (nat(&nq, fd, strcmp(argv[1], "nat2") == 0 ?
 			    2 : 1));
 		}
-		nq.op = CT_NAT_LEASE;
-		(void)strlcpy(nq.user, argv[2], sizeof(nq.user));
+		nq.op = 3;		/* a lease told: no request now */
 		(void)strlcpy(nq.name, argv[3], sizeof(nq.name));
-		nq.addr = 0xc0000232U;		/* 192.0.2.50 */
-		nq.bits = 24;
 		return (nat(&nq, -1, 0));
 	}
 	fprintf(stderr, "usage: place_poke good <name> <image> | rm <name> | "

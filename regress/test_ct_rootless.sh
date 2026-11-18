@@ -259,8 +259,8 @@ if [ "${2:-}" = inner ]; then
 	res U1CREATE "$?"
 	as "$U" "$SWMTOOL" ct create u2 img-1 tiny -n host > "$W/u2.out" 2>&1
 	res U2CREATE "$?"
-	S1=$(stat -c %u "$CU/ctu/roots/u1" 2>/dev/null)
-	S2=$(stat -c %u "$CU/ctu/roots/u2" 2>/dev/null)
+	S1=$(stat -c %u "$CU/ctu/roots/u1/root" 2>/dev/null)
+	S2=$(stat -c %u "$CU/ctu/roots/u2/root" 2>/dev/null)
 	res S1 "${S1:-}"
 	res S2 "${S2:-}"
 	res U1SUB "$(grep -c "^ctu:${S1:-x}:65536$" /etc/subuid /etc/subgid |
@@ -268,7 +268,14 @@ if [ "${2:-}" = inner ]; then
 	res U1FILES "$(stat -c '%n %u %a' "$CU/ctu/ct/u1.yaml" \
 	    "$CU/ctu/ct/u1.pass" "$CU/ctu/ct/u1.seed" \
 	    "$CU/ctu/ct/u1.seed/user" 2>&1 | sed "s|$CU/ctu/ct/||g")"
-	res U1RES "$(cat "$CU/ctu/roots/u1/etc/resolv.conf" 2>&1)"
+	res U1RES "$(cat "$CU/ctu/roots/u1/root/etc/resolv.conf" 2>&1)"
+	# Its wrapper root's, its group the range's, 0710: no host user, not
+	# ctu, not ctv, reaches the root; its root's own mode the image's.
+	res U1WRAP "$(stat -c '%u %g %a' "$CU/ctu/roots/u1" 2>&1)"
+	as "$V" cat "$CU/ctu/roots/u1/root/etc/resolv.conf" > /dev/null \
+	    2>&1 || res U1VREAD "refused"
+	as "$U" ls "$CU/ctu/roots/u1/root" > /dev/null 2>&1 ||
+	    res U1UREAD "refused"
 	# A create that fails after its range is made: the range stays
 	# retired, and the next create gets the one past it.
 	as "$U" "$SWMTOOL" ct create f1 img-bad tiny -n none \
@@ -277,7 +284,7 @@ if [ "${2:-}" = inner ]; then
 	res F1SUB "$(grep -c "^-:1073938432:65536$" /etc/subuid /etc/subgid |
 	    tr '\n' ' ')"
 	as "$U" "$SWMTOOL" ct create u4 img-1 tiny -n none > "$W/u4.out" 2>&1
-	res S4 "$(stat -c %u "$CU/ctu/roots/u4" 2>/dev/null)"
+	res S4 "$(stat -c %u "$CU/ctu/roots/u4/root" 2>/dev/null)"
 	ls -a "$CU/ctu/roots" > "$W/roots.ls" 2>&1
 	grep -q '^\.new\.' "$W/roots.ls" || res NONEW "none"
 
@@ -326,12 +333,12 @@ if [ "${2:-}" = inner ]; then
 	# clone, as ctu: u2 (down) to c2, both started, then c2 removed
 	as "$U" "$SWMTOOL" ct clone u2 c2 > "$W/c2.out" 2>&1
 	res C2CLONE "$?"
-	SC=$(stat -c %u "$CU/ctu/roots/c2" 2>/dev/null)
+	SC=$(stat -c %u "$CU/ctu/roots/c2/root" 2>/dev/null)
 	res SC "${SC:-}"
 	res C2SUB "$(grep -c "^ctu:${SC:-x}:65536$" /etc/subuid /etc/subgid |
 	    tr '\n' ' ')"
 	# Each file of the copy the new range's: none of u2's, the host's.
-	res C2OWN "$(find "$CU/ctu/roots/c2" -printf '%U %G\n' 2>&1 |
+	res C2OWN "$(find "$CU/ctu/roots/c2/root" -printf '%U %G\n' 2>&1 |
 	    awk -v lo="${SC:-0}" '$1 < lo || $1 >= lo + 65536 ||
 	    $2 < lo || $2 >= lo + 65536' | wc -l)"
 	res C2FWD "$(grep -c '^forward' "$CU/ctu/ct/c2.yaml" 2>&1)"
@@ -360,8 +367,8 @@ if [ "${2:-}" = inner ]; then
 	echo swmsecret > "$W/secret/word"
 	_hp=
 	if [ -n "${S2:-}" ]; then
-		mkdir -p "$CU/ctu/roots/u2/var/sw"
-		chown "$S2:$S2" "$CU/ctu/roots/u2/var/sw"
+		mkdir -p "$CU/ctu/roots/u2/root/var/sw"
+		chown "$S2:$S2" "$CU/ctu/roots/u2/root/var/sw"
 		setpriv --reuid="$S2" --regid="$S2" --clear-groups sh -c "
 		    cd $CU/ctu/roots || exit
 		    while :; do
@@ -377,15 +384,16 @@ if [ "${2:-}" = inner ]; then
 	_c3=$?
 	[ -n "$_hp" ] && kill "$_hp" 2>/dev/null
 	[ -n "$_hp" ] && wait "$_hp" 2>/dev/null
-	_s3=$(stat -c %u "$CU/ctu/roots/c3" 2>/dev/null)
+	_s3=$(stat -c %u "$CU/ctu/roots/c3/root" 2>/dev/null)
 	if [ "$_c3" = 0 ]; then
-		res C3 "made $(find "$CU/ctu/roots/c3" -printf '%U %G %y\n' |
+		res C3 "made $(find "$CU/ctu/roots/c3/root" \
+		    -printf '%U %G %y\n' |
 		    awk -v lo="${_s3:-0}" '$1 < lo || $1 >= lo + 65536 ||
 		    $2 < lo || $2 >= lo + 65536' | wc -l)"
 	else
 		res C3 "refused $(grep -c "^-:1074135040:65536$" /etc/subuid)"
 	fi
-	res C3LEAK "$(grep -rl swmsecret "$CU/ctu/roots/c3" 2>/dev/null |
+	res C3LEAK "$(grep -rl swmsecret "$CU/ctu/roots/c3/root" 2>/dev/null |
 	    wc -l) $(stat -c '%u %a' "$W/secret" "$W/secret/word" |
 	    tr '\n' ' ')$(cat "$W/secret/word")"
 	ls -a "$CU/ctu/roots" | grep -q '^\.new\.' && res C3NEW "left"
@@ -396,7 +404,7 @@ if [ "${2:-}" = inner ]; then
 	res VRMU1 "$(as "$V" "$W/place_poke" rm u1 2>&1)"
 	res VCLU1 "$(as "$V" "$W/place_poke" clone u1 v9 2>&1)"
 	as "$V" "$SWMTOOL" ct rm u1 > "$W/vrm.out" 2>&1
-	res VRMCLI "$? $(stat -c %u "$CU/ctu/roots/u1" 2>&1)"
+	res VRMCLI "$? $(stat -c %u "$CU/ctu/roots/u1/root" 2>&1)"
 
 	# wire, as ctu: each refusal the helper's own words
 	res BIG "$(as "$U" "$W/place_poke" big 2>&1)"
@@ -544,12 +552,12 @@ if [ "${2:-}" = inner ]; then
 	as "$U" "$SWMTOOL" ct start n3 > "$W/n3start.out" 2>&1
 	res N3START "$?"
 	until_ok 15 test -s /run/ct-users-net/ctu/n3.lease &&
-	    res N3LEASE "$(cat /run/ct-users-net/ctu/n3.lease)"
+	    res N3LEASE "$(cut -d' ' -f1 /run/ct-users-net/ctu/n3.lease)"
 	res N3ADDR "$(as "$U" "$SWMTOOL" ct exec n3 cat /proc/net/fib_trie \
 	    2>&1 | grep -c '10\.9\.0\.50')"
 	res N3RESOLV "$(as "$U" "$SWMTOOL" ct exec n3 cat /etc/resolv.conf \
 	    2>&1 | grep -m1 nameserver)"
-	# The keepers' uid, a lease of 192.0.2.50, a static root granted.
+	# A lease told, as a keeper once did: vmnat learns them itself.
 	res NHLEASE "$(as "$CTUID" "$W/place_poke" lease ctu n3 2>&1)"
 	# The keeper the ct user's, its engine its own uid: neither root.
 	res N3KEEPUID "$(for _k in $(cat \
@@ -628,7 +636,7 @@ if [ "${2:-}" = inner ]; then
 	until_ok 20 boot_up ctu "$U" || res BOOT2 "no"
 	as "$U" "$SWMTOOL" ct create u3 img-1 tiny -n none > "$W/u3.out" 2>&1
 	res U3CREATE "$?"
-	res S3 "$(stat -c %u "$CU/ctu/roots/u3" 2>/dev/null)"
+	res S3 "$(stat -c %u "$CU/ctu/roots/u3/root" 2>/dev/null)"
 
 	# A create that waited on roots/'s lock behind a deny: the record
 	# set aside meanwhile (deny's first step), it goes no further.
@@ -651,13 +659,13 @@ if [ "${2:-}" = inner ]; then
 	# its range still -'s, its client's files gone.  The name is free
 	# again: the next create clears it.
 	as "$U" "$SWMTOOL" ct create w3 img-1 tiny -n none > "$W/w3.out" 2>&1
-	_s=$(stat -c %u "$CU/ctu/roots/w3" 2>/dev/null)
+	_s=$(stat -c %u "$CU/ctu/roots/w3/root" 2>/dev/null)
 	for _f in /etc/subuid /etc/subgid; do
 		sed -i "s/^ctu:$_s:65536$/-:$_s:65536/" "$_f"
 	done
 	rm -rf "$CU/ctu/ct/w3.yaml" "$CU/ctu/ct/w3.pass" "$CU/ctu/ct/w3.seed"
 	as "$U" "$SWMTOOL" ct create w3 img-1 tiny -n none > "$W/w3b.out" 2>&1
-	res W3 "$? $( [ "$(stat -c %u "$CU/ctu/roots/w3" 2>/dev/null)" != \
+	res W3 "$? $( [ "$(stat -c %u "$CU/ctu/roots/w3/root" 2>/dev/null)" != \
 	    "$_s" ] && echo new) $(grep -c "^-:$_s:65536$" /etc/subuid)"
 
 	# The image's sum, as root's create checks it: a tampered image
@@ -700,7 +708,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=50
+PLAN=51
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 if [ "$(readlink /proc/self/ns/cgroup)" = "$(readlink /proc/1/ns/cgroup)" ]; then
@@ -795,6 +803,14 @@ if [ "${U1FILES:-}" = "u1.yaml $U 644 u1.pass $U 600 u1.seed $U 555 u1.seed/user
 	pass "create: the YAML, password and seed ctu's; the host's resolver"
 else
 	fail "create: files '${U1FILES:-}', resolver '${U1RES:-}'"
+fi
+if [ "${U1WRAP:-}" = "0 ${S1:-x} 710" ] && [ "${U1VREAD:-}" = refused ] &&
+    [ "${U1UREAD:-}" = refused ]; then
+	pass "create: its root in a wrapper, root's, the range's group," \
+	    "0710: neither ctv nor ctu reaches it"
+else
+	fail "create: wrapper '${U1WRAP:-}', ctv ${U1VREAD:-read}, ctu" \
+	    "${U1UREAD:-read}"
 fi
 if [ "${F1CREATE:-}" = 1 ] && grep -q "f1: no resolv.conf" "$W/f1.out" &&
     [ "${F1SUB:-}" = "/etc/subuid:1 /etc/subgid:1 " ] &&
@@ -1028,7 +1044,7 @@ if [ "${NHOST:-}" = "-1 not the peers" ] &&
     [ "${NNONE:-}" = "-1 no net namespace sent" ] &&
     [ "${NSTRANGE:-}" = "-1 not allowed" ] &&
     [ "${NOTHERS:-}" = "-1 not allowed" ] &&
-    [ "${NLEASE:-}" = "-1 a keepers alone" ] &&
+    [ "${NLEASE:-}" = "-1 no such request" ] &&
     [ "${NFILE:-}" = "-1 not a net namespace" ] &&
     [ "${NTWO:-}" = "-1 one fd at most" ] &&
     [ "${NVNS:-}" = "-1 not the peers" ]; then
@@ -1044,7 +1060,7 @@ fi
 if [ "${N3CREATE:-}" = 0 ] && [ "${N3START:-}" = 0 ] &&
     [ "${N3LEASE:-}" = "10.9.0.50/24" ] && [ "${N3ADDR:-0}" -ge 1 ] &&
     [ -n "${N3RESOLV:-}" ] &&
-    [ "${NHLEASE:-}" = "-1 a lease of a static address root granted" ] &&
+    [ "${NHLEASE:-}" = "-1 not allowed" ] &&
     echo " ${N3KEEPUID:-} " | grep -q " $CTUID " &&
     ! echo " ${N3KEEPUID:-} " | grep -q " 0 " &&
     [ "${N3KEEPGONE:-}" = gone ]; then

@@ -2103,7 +2103,8 @@ keeper_end(const struct ct_keep *k, struct net_dhcp *nd)
 			continue;
 	nd->pid = -1;
 	net_dhcp_stop(nd);
-	(void)k->note(k, nd);
+	if (k->note != NULL)
+		(void)k->note(k, nd);
 	_exit(1);
 }
 
@@ -2173,7 +2174,7 @@ ct_keep(const struct ct_keep *k)
 			owed = 1;
 		}
 		/* Not taken (vmnat busy, restarting): told again next tick. */
-		if (owed && k->note(k, &nd) == 0)
+		if (owed && (k->note == NULL || k->note(k, &nd) == 0))
 			owed = 0;
 	}
 }
@@ -2376,7 +2377,6 @@ nics_ask(const struct ct_run *r, pid_t p1)
 
 	memset(&q, 0, sizeof(q));
 	q.op = CT_NAT_NICS;
-	(void)strlcpy(q.user, ct_at.user, sizeof(q.user));
 	(void)strlcpy(q.name, r->name, sizeof(q.name));
 	for (i = 0; i < r->conf->nnic; i++)
 		q.nic[i] = strcmp(r->conf->nic[i].br, "lan0") == 0 ?

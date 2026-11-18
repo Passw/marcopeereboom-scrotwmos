@@ -1322,8 +1322,8 @@ ct_helper_reap(struct ct_book *k)
 }
 
 int
-ct_helper_take(int lfd, struct ct_book *k, int (*known)(uid_t), uid_t exempt,
-    uid_t *uid, int *slot)
+ct_helper_take(int lfd, struct ct_book *k, int (*known)(uid_t), uid_t *uid,
+    int *slot)
 {
 	struct ucred	 cr;
 	socklen_t	 cl;
@@ -1345,12 +1345,7 @@ ct_helper_take(int lfd, struct ct_book *k, int (*known)(uid_t), uid_t exempt,
 	}
 	for (i = 0; i < CT_PLACE_KIDS && k->kid[i].pid != 0; i++)
 		continue;
-	if (i == CT_PLACE_KIDS)
-		why = "busy";
-	else if (exempt != (uid_t)-1 && cr.uid == exempt)
-		why = NULL;
-	else
-		why = place_let(k, cr.uid);
+	why = i == CT_PLACE_KIDS ? "busy" : place_let(k, cr.uid);
 	if (why != NULL) {
 		ct_ans_send(fd, -1, 0, why);
 		(void)close(fd);
@@ -1384,8 +1379,8 @@ ct_placed(void)
 		pfd.events = POLLIN;
 		if (poll(&pfd, 1, 1000) <= 0)
 			continue;
-		if ((fd = ct_helper_take(lfd, &k, ct_user_known, (uid_t)-1,
-		    &uid, &i)) < 0)
+		if ((fd = ct_helper_take(lfd, &k, ct_user_known, &uid,
+		    &i)) < 0)
 			continue;
 		if ((pid = fork()) < 0) {
 			ct_ans_send(fd, -1, 0, "busy");

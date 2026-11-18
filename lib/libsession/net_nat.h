@@ -231,7 +231,8 @@ int	net_nat_bridge_dns(const char *br, uint32_t net, uint32_t mask,
 
 /*
  * A guest of the bridge, pinned (net_nat_bridge_pin): its MAC, its
- * address on the bridge (host order), and its port's name when it is a
+ * address on the bridge (host order; 0: none, no IPv4 of its own passes
+ * but a lan's lease asking), and its port's name when it is a
  * container's (the veth's host end; "" for a VM's tap, whose name the
  * host does not choose).
  */
@@ -278,7 +279,8 @@ int	net_nat_pin_live(void);
 
 /*
  * net_nat_bridge_pin's chains, each with all its rules, and the sets
- * they name with n guests' and nct containers' elements: 1, 0 (none
+ * they name with n guests' (those with no address none of pin-guest's)
+ * and nct containers' elements: 1, 0 (none
  * laid by this process, a flush, a chain, rule or element gone, or
  * added), or -1.
  */

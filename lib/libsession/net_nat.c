@@ -1770,6 +1770,7 @@ net_nat_bridge_laid(uint32_t dns, size_t nf)
  */
 static int	pin_gen = -1;
 static int	pin_lan;	/* the last lay's: a lan bridge, 1 or 0 */
+static size_t	pin_noaddr;	/* the last lay's pins with no address */
 
 /* A pin set's name of generation g into b. */
 static const char *
@@ -2209,7 +2210,7 @@ pin_add(const char *name, const uint8_t *keys, size_t klen, size_t n)
 /* The pins' three sets' keys of p (n), nct of them a container's. */
 struct pin_keys {
 	uint8_t	*guest, *ctmac, *port, *mac, *iid;
-	size_t	 n, nct;
+	size_t	 n, ng, nct;		/* ng: the guests with an address */
 };
 
 static void
@@ -2242,10 +2243,15 @@ pin_keys(struct pin_keys *k, const struct net_nat_pin *p, size_t n)
 		return (-1);
 	}
 	for (i = 0; i < n; i++) {
-		a = htonl(p[i].addr);
-		memcpy(k->guest + i * PIN_GUEST_LEN, p[i].mac, ETH_ALEN);
-		memcpy(k->guest + i * PIN_GUEST_LEN + PIN_MAC_REG, &a,
-		    sizeof(a));
+		/* No address (a lease not held): no IPv4 of its own passes. */
+		if (p[i].addr != 0) {
+			a = htonl(p[i].addr);
+			memcpy(k->guest + k->ng * PIN_GUEST_LEN, p[i].mac,
+			    ETH_ALEN);
+			memcpy(k->guest + k->ng * PIN_GUEST_LEN + PIN_MAC_REG,
+			    &a, sizeof(a));
+			k->ng++;
+		}
 		memcpy(k->mac + i * ETH_ALEN, p[i].mac, ETH_ALEN);
 		/* Its EUI-64: the MAC, its U/L bit flipped, ff:fe between. */
 		e = k->iid + i * PIN_IID_LEN;
@@ -2329,7 +2335,7 @@ net_nat_bridge_pin(const char *br, const char *lan, const char *ctp,
 		return (-1);
 	keys[0] = k.guest, keys[1] = k.ctmac, keys[2] = k.port;
 	keys[3] = k.mac, keys[4] = k.iid;
-	kn[0] = k.n, kn[1] = k.nct, kn[2] = k.nct, kn[3] = k.n, kn[4] = k.n;
+	kn[0] = k.ng, kn[1] = k.nct, kn[2] = k.nct, kn[3] = k.n, kn[4] = k.n;
 
 	/*
 	 * Generation g's sets made, emptied, filled: no rule names them.
@@ -2379,6 +2385,7 @@ net_nat_bridge_pin(const char *br, const char *lan, const char *ctp,
 		goto out;
 	pin_gen = g;
 	pin_lan = lan != NULL;
+	pin_noaddr = k.n - k.ng;
 	rc = 0;
 out:
 	pin_keys_free(&k);
@@ -2458,7 +2465,7 @@ net_nat_pin_laid(size_t n, size_t nct)
 	    ip == NAT_PINIP_RULES + (pin_lan ? NAT_PINIP_LAN : 0) &&
 	    arp == NAT_PINARP_RULES &&
 	    in == NAT_PININ_RULES + (pin_lan ? NAT_PININ_LAN : 0) &&
-	    (size_t)guest == n && (size_t)ctmac == nct &&
+	    (size_t)guest + pin_noaddr == n && (size_t)ctmac == nct &&
 	    (size_t)port == nct && (size_t)mac == n && (size_t)iid == n);
 }
 

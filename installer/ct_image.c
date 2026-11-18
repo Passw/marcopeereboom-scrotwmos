@@ -737,7 +737,7 @@ ct_wrap(const char *name)
 	char		p[PATH_MAX], t[PATH_MAX], tr[PATH_MAX];
 	int		lk, wfd = -1, rc = -1;
 
-	/* A user's roots are in roots/, root's 0711: no wrapper. */
+	/* A user's wrapper is the place helper's, laid at create. */
 	if (ct_at.user != NULL)
 		return (0);
 	if ((lk = vm_dir_lock(ct_at.dir, "ct")) < 0)
@@ -1117,26 +1117,24 @@ ct_create(const char *name, const char *image, const char *size,
 	return (rc);
 }
 
-/* name's root's owner, its range's start; down, and its root a root. */
+/* name's range's start (ct_range_of); down, and its root a root. */
 static int
 ct_down_root(const char *name, unsigned long *start)
 {
-	struct stat	sb;
 	struct sv	s;
-	char		p[PATH_MAX];
+	uid_t		u;
 	int		temp, up;
 
 	if ((up = sv_up(&ct_kind, name, &temp, &s)) != 0) {
 		warnx("%s: %s", name, up < 0 ? "state unknown" : "up");
 		return (-1);
 	}
-	ct_root_path(p, sizeof(p), name);
-	if (lstat(p, &sb) != 0 || !S_ISDIR(sb.st_mode) || sb.st_uid == 0 ||
-	    sb.st_uid != sb.st_gid || ct_range(sb.st_uid, sb.st_gid) != 0) {
+	/* A user's: its wrapper's group, the root past it the range's. */
+	if (ct_range_of(name, &u) != 0 || ct_range(u, (gid_t)u) != 0) {
 		warnx("%s: no container's root", name);
 		return (-1);
 	}
-	*start = sb.st_uid;
+	*start = u;
 	return (0);
 }
 
@@ -1562,14 +1560,15 @@ cut_reclaim(const char *name)
 	(void)snprintf(p, sizeof(p), "%s/%s", ct_at.roots, name);
 	if (lstat(p, &sb) != 0 || !S_ISDIR(sb.st_mode))
 		return (0);
-	if ((r = range_users(sb.st_uid)) != 0)
+	/* Its wrapper's group, the range it was laid for. */
+	if ((r = range_users(sb.st_gid)) != 0)
 		return (r < 0 ? -1 : 0);
 	if (remove_beneath(AT_FDCWD, p) != 0) {
 		warn("%s", p);
 		return (-1);
 	}
 	printf("%s: a cut create's root removed, its range %lu retired\n",
-	    name, (unsigned long)sb.st_uid);
+	    name, (unsigned long)sb.st_gid);
 	return (1);
 }
 
@@ -1595,12 +1594,20 @@ subid_retire(unsigned long start)
 static int
 user_root_down(const char *name, unsigned long *start, char *why, size_t wn)
 {
-	struct stat	sb;
+	struct stat	sb, rb;
 	char		p[PATH_MAX];
 
+	/* Its wrapper root's, CT_WRAP_MODE, the range's group; its root it. */
 	(void)snprintf(p, sizeof(p), "%s/%s", ct_at.roots, name);
-	if (lstat(p, &sb) != 0 || !S_ISDIR(sb.st_mode) || sb.st_uid == 0 ||
-	    sb.st_uid != sb.st_gid || range_users(sb.st_uid) != 1) {
+	if (lstat(p, &sb) != 0 || !S_ISDIR(sb.st_mode) || sb.st_uid != 0 ||
+	    (sb.st_mode & 07777) != CT_WRAP_MODE || sb.st_gid == 0 ||
+	    range_users(sb.st_gid) != 1) {
+		(void)snprintf(why, wn, "%s: no container", name);
+		return (-1);
+	}
+	ct_root_path(p, sizeof(p), name);
+	if (lstat(p, &rb) != 0 || !S_ISDIR(rb.st_mode) ||
+	    rb.st_uid != sb.st_gid || rb.st_gid != sb.st_gid) {
 		(void)snprintf(why, wn, "%s: no container", name);
 		return (-1);
 	}
@@ -1609,8 +1616,31 @@ user_root_down(const char *name, unsigned long *start, char *why, size_t wn)
 		(void)snprintf(why, wn, "%s: up", name);
 		return (-1);
 	}
-	*start = sb.st_uid;
+	*start = sb.st_gid;
 	return (0);
+}
+
+/*
+ * pfd's root, a new user's container's (its range start's), into a
+ * wrapper beside it, root's, its group start's, CT_WRAP_MODE, renamed
+ * by directory fd to roots/<name> (rfd), never over one there.  0, or
+ * -1 with errno.
+ */
+static int
+user_wrap(int pfd, int rfd, const char *name, unsigned long start)
+{
+	int	wfd, rc;
+
+	if (mkdirat(pfd, "wrap", 0700) != 0 || (wfd = openat(pfd, "wrap",
+	    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (-1);
+	rc = renameat(pfd, "root", wfd, CT_ROOT) != 0 ||
+	    fchown(wfd, 0, (gid_t)start) != 0 ||
+	    fchmod(wfd, CT_WRAP_MODE) != 0 ||
+	    syscall(SYS_renameat2, pfd, "wrap", rfd, name,
+	    RENAME_NOREPLACE) != 0 ? -1 : 0;
+	(void)close(wfd);
+	return (rc);
 }
 
 /*
@@ -1700,12 +1730,11 @@ ct_place_create(const char *name, const char *image, unsigned long *start,
 		(void)snprintf(why, wn, "%s: not opened", name);
 	else if (shift_beneath(pfd, "root", &r) != 0)
 		(void)snprintf(why, wn, "%s: its ids not moved", name);
-	else if (syscall(SYS_renameat2, pfd, "root", rfd, name,
-	    RENAME_NOREPLACE) != 0)
+	else if (user_wrap(pfd, rfd, name, *start) != 0)
 		(void)snprintf(why, wn, "%s: %s", name, strerror(errno));
 	else if (subid_claim(*start) != 0) {
 		(void)snprintf(why, wn, "%s: its range not given", name);
-		(void)syscall(SYS_renameat2, rfd, name, pfd, "root",
+		(void)syscall(SYS_renameat2, rfd, name, pfd, "wrap",
 		    RENAME_NOREPLACE);
 	} else
 		rc = 0;
@@ -1745,7 +1774,8 @@ clone_copy(const char *src, const char *priv, int pfd, unsigned long from,
 	closefrom(4);
 	if (vm_become_ranges(from, to) != 0)
 		return (1);
-	(void)snprintf(s, sizeof(s), "%s/%s/.", ct_at.roots, src);
+	(void)snprintf(s, sizeof(s), "%s/%s/" CT_ROOT "/.", ct_at.roots,
+	    src);
 	(void)snprintf(d, sizeof(d), "%s/root", priv);
 	return (run_tool("cp", av, NULL) != 0 ||
 	    shift_beneath(3, "root", &r) != 0);
@@ -1817,12 +1847,11 @@ ct_place_clone(const char *src, const char *dst, unsigned long *start,
 	else if ((rfd = open(ct_at.roots, O_RDONLY | O_DIRECTORY |
 	    O_NOFOLLOW | O_CLOEXEC)) < 0)
 		(void)snprintf(why, wn, "%s: not opened", ct_at.roots);
-	else if (syscall(SYS_renameat2, pfd, "root", rfd, dst,
-	    RENAME_NOREPLACE) != 0)
+	else if (user_wrap(pfd, rfd, dst, *start) != 0)
 		(void)snprintf(why, wn, "%s: %s", dst, strerror(errno));
 	else if (subid_claim(*start) != 0) {
 		(void)snprintf(why, wn, "%s: its range not given", dst);
-		(void)syscall(SYS_renameat2, rfd, dst, pfd, "root",
+		(void)syscall(SYS_renameat2, rfd, dst, pfd, "wrap",
 		    RENAME_NOREPLACE);
 	} else
 		rc = 0;

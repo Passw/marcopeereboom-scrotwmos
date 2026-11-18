@@ -728,7 +728,6 @@ if [ "${2:-}" = inner ]; then
 	    "192.168.77.50/24 via 192.168.77.1" > "$_cn/tu/k1.yaml"
 	printf 'net:\n  - lan0\nmac:\n  - 52:54:00:44:55:77\nlan0: dhcp\n' \
 	    > "$_cn/tu/k2.yaml"
-	echo "192.168.77.60/24" > /run/ct-users-net/tu/k2.lease
 	ip link add lan0 type bridge && ip link set lan0 up || setup_no
 	peer lh0 ll0 || setup_no
 	L=$P PIDS="$PIDS $P"
@@ -744,11 +743,12 @@ if [ "${2:-}" = inner ]; then
 	at "$U1" ip link set u1 address 52:54:00:44:55:66 &&
 	    at "$U2" ip link set u2 address 52:54:00:44:55:77 &&
 	    at "$U3" ip link set u3 address 52:54:00:44:55:88 || setup_no
-	# hup: vmnat's lay again, its "pinned" line the next one.
+	# hup: vmnat's lay again, its "laid" line, the pins in force, the
+	# next one.
 	hup() {
-		_c=$(grep -c 'guests\{0,1\} pinned' "$W/vmnat.out")
+		_c=$(grep -c '^vmnat0: laid$' "$W/vmnat.out")
 		kill -HUP "$V"
-		nth 'guests? pinned' $((_c + 1))
+		nth '^vmnat0: laid$' $((_c + 1))
 	}
 	_pb=$(grep 'guests\{0,1\} pinned' "$W/vmnat.out" | tail -1 |
 	    awk '{ print $2 }')
@@ -776,15 +776,39 @@ if [ "${2:-}" = inner ]; then
 		wait "$_r"
 		cat "$W/seenl.out"
 	}
-	# ip4p SRC DST SPORT DPORT MARK: IPv4 UDP's network part, its
-	# lengths its own (a short one is no packet the rules parse).
-	ip4p() {
-		_u=$(txt "$5")
+	# ip4h SRC DST SPORT DPORT HEX: IPv4 UDP's network part, its
+	# payload HEX, its lengths its own (a short one is no packet the
+	# rules parse); ip4p's payload the text MARK.
+	ip4h() {
+		_n=$(($(printf '%s' "$5" | wc -c) / 2))
 		_hd=$(printf '4500%04x000040004011''0000''%s%s' \
-		    $((28 + ${#5})) "$1" "$2")
+		    $((28 + _n)) "$1" "$2")
 		printf '%s%s%s' "$(printf '%s' "$_hd" | cut -c1-20)" \
 		    "$(ipsum "$_hd")" "$(printf '%s' "$_hd" | cut -c25-)"
-		printf '%s%s%04x%04x%s' "$3" "$4" $((8 + ${#5})) 0 "$_u"
+		printf '%s%s%04x%04x%s' "$3" "$4" $((8 + _n)) 0 "$5"
+	}
+	ip4p() {
+		ip4h "$1" "$2" "$3" "$4" "$(txt "$5")"
+	}
+	# ack SRC DST YIADDR: a DHCPACK frame, SRC's MAC to DST's, giving
+	# YIADDR/24 via .1 for an hour.
+	ack() {
+		_bo="02010600123456780000000000000000""$3"
+		_bo="$_bo""c0a84d0100000000$2""00000000000000000000"
+		_bo="$_bo$(printf '%0384d' 0)""63825363""350105"
+		_bo="$_bo""0104ffffff00""0304c0a84d01""330400000e10""ff"
+		printf '%s%s0800%s' "$2" "$1" \
+		    "$(ip4h c0a84d01 ffffffff 0043 0044 "$_bo")"
+	}
+	# acked SENDER LINK FRAME: FRAME sent; the lay after it waited for
+	# when vmnat says KEY (empty: a HUP's lay, nothing to say).
+	acked() {
+		_c=$(grep -c '^vmnat0: laid$' "$W/vmnat.out")
+		at "$1" "$B/frame_send" "$2" "$3" 2> /dev/null
+		[ -n "$4" ] && waitfor "$W/vmnat.out" 10 "/$4/ { f = 1;
+		    exit } END { exit !f }"
+		[ -n "$4" ] || kill -HUP "$V"
+		nth '^vmnat0: laid$' $((_c + 1))
 	}
 	ip6() {		# ip6 SRC NH L4: IPv6 to ff02::fb, its payload L4
 		printf '60000000%04x%s40%sff0200000000000000000000000000fb%s' \
@@ -793,6 +817,23 @@ if [ "${2:-}" = inner ]; then
 	_m1=$(hexs 52:54:00:44:55:66) _m2=$(hexs 52:54:00:44:55:77)
 	_m3=$(hexs 52:54:00:44:55:88) _mx=$(hexs 52:54:00:44:55:99)
 	_a50=c0a84d32 _a51=c0a84d33 _a60=c0a84d3c _bc=ffffffffffff
+	# The LAN server's MAC, L's frames' own (this sysfs shows no ll0).
+	_a61=c0a84d3d _a62=c0a84d3e _ml=020000000077
+	# lan0: dhcp's leases, the host's to learn: one forged by another
+	# user port (U3's) and one in k2's own namespace (U2 its own
+	# server): neither pinned, nothing said.  Then the LAN's server's
+	# (L, no user's port): k2's .60.
+	acked "$U3" u3 "$(ack "$_m3" "$_m2" "$_a61")" ""
+	acked "$U2" u2 "$(ack "$_m2" "$_m2" "$_a62")" ""
+	echo "SW_F61=$(seenl SWMUR "$U2" u2 \
+	    "$_bc$_m2""0800$(ip4p $_a61 ffffffff 15b3 15b3 SWMUR)")" \
+	    >> "$W/res"
+	echo "SW_F62=$(seenl SWMUS "$U2" u2 \
+	    "$_bc$_m2""0800$(ip4p $_a62 ffffffff 15b3 15b3 SWMUS)")" \
+	    >> "$W/res"
+	echo "SW_FSAID=$(grep -c "tu's k2: leased" "$W/vmnat.out")" \
+	    >> "$W/res"
+	acked "$L" ll0 "$(ack "$_ml" "$_m2" "$_a60")" "tu's k2: leased"
 	_ll1=fe80000000000000505400fffe445566 _mc=3333000000fb
 	{
 	echo "SW_OWN=$(seenl SWMUA "$U1" u1 \
@@ -809,6 +850,10 @@ if [ "${2:-}" = inner ]; then
 	    "$_bc$_m2""0800$(ip4p 00000000 ffffffff 0044 0043 SWMUF)")"
 	echo "SW_ZERO=$(seenl SWMUG "$U2" u2 \
 	    "$_bc$_m2""0800$(ip4p 00000000 ffffffff 15b3 0043 SWMUG)")"
+	echo "SW_NOPIND=$(seenl SWMUT "$U3" u3 \
+	    "$_bc$_m3""0800$(ip4p 00000000 ffffffff 0044 0043 SWMUT)")"
+	echo "SW_MACD=$(seenl SWMUU "$U2" u2 \
+	    "$_bc$_mx""0800$(ip4p 00000000 ffffffff 0044 0043 SWMUU)")"
 	echo "SW_SRV=$(seenl SWMUH "$U1" u1 \
 	    "$_bc$_m1""0800$(ip4p $_a50 ffffffff 0043 0044 SWMUH)")"
 	echo "SW_LEASE=$(seenl SWMUI "$U2" u2 \
@@ -832,13 +877,18 @@ if [ "${2:-}" = inner ]; then
 		ip -s -o link show lh0
 		at "$L" ip -s -o link show ll0
 		bridge link show
+		tail -30 "$W/vmnat.out"
+		ls -la /var/lib/scrotwmos/ct-users-net/tu \
+		    /var/lib/scrotwmos/ct-users
+		cat /var/lib/scrotwmos/ct-users/tu.yaml
 		command -v nft > /dev/null && nft list table bridge \
 		    swm-nat 2>&1 | head -120
 	} > "$W/swdiag" 2>&1
-	# A hostile lease, k1's static address: k1's, pinned first; k2's
-	# frames from it none.
-	echo "192.168.77.50/24" > /run/ct-users-net/tu/k2.lease
-	hup || setup_no
+	# A hostile lease, the LAN server's of k1's static address: refused,
+	# said; k2's frames from it none.
+	acked "$L" ll0 "$(ack "$_ml" "$_m2" "$_a50")" ""
+	_r="tu's k2: a lease refused: a lease of a static address"
+	echo "SW_HREF=$(grep -c "$_r" "$W/vmnat.out")" >> "$W/res"
 	echo "SW_HLEASE=$(seenl SWMUP "$U2" u2 \
 	    "$_bc$_m2""0800$(ip4p $_a50 ffffffff 15b3 15b3 SWMUP)")" \
 	    >> "$W/res"
@@ -855,7 +905,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=60
+PLAN=61
 
 [ "$(id -u)" = 0 ] || skip "not root"
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
@@ -943,9 +993,11 @@ fi
     { cat "$W/swdiag"; false; } ||
     fail "swmu: pinned '${SW_PINNED:-}', own ${SW_OWN:-?}, address ${SW_ADDR:-?}, MAC ${SW_MAC:-?}, no pin ${SW_NOPIN:-?}, vlan ${SW_VLAN:-?}"
 [ "${SW_DHCP:-0}" -ge 1 ] && [ "${SW_ZERO:-}" = 0 ] &&
+    [ "${SW_NOPIND:-}" = 0 ] && [ "${SW_MACD:-}" = 0 ] &&
     [ "${SW_SRV:-}" = 0 ] && [ "${SW_LEASE:-0}" -ge 1 ] &&
-    pass "swmu: DHCP 68 to 67 from 0.0.0.0 seen, a lease's address seen; other 0.0.0.0, a server's 67: none" ||
-    fail "swmu: dhcp ${SW_DHCP:-?}, other 0.0.0.0 ${SW_ZERO:-?}, server ${SW_SRV:-?}, lease ${SW_LEASE:-?}"
+    pass "swmu: DHCP 68 to 67 from 0.0.0.0 seen, a lease's address seen; one from a port with no pin or a spoofed MAC, other 0.0.0.0, a server's 67: none" ||
+    { grep 'lan0: ' "$W/vmnat.out"; false; } ||
+    fail "swmu: dhcp ${SW_DHCP:-?}, no pin's ${SW_NOPIND:-?}, a spoofed MAC's ${SW_MACD:-?}, other 0.0.0.0 ${SW_ZERO:-?}, server ${SW_SRV:-?}, lease ${SW_LEASE:-?}"
 [ "${SW_ARP:-0}" -ge 1 ] && [ "${SW_FARP:-}" = 0 ] &&
     pass "swmu: its own ARP seen; one claiming k2's address: none" ||
     fail "swmu: arp ${SW_ARP:-?}, forged ${SW_FARP:-?}"
@@ -953,10 +1005,14 @@ fi
     [ "${SW_RA:-}" = 0 ] && [ "${SW_D6:-}" = 0 ] &&
     pass "swmu: IPv6 from its MAC's link-local seen; another source, a router advertisement, a DHCPv6 server's: none" ||
     fail "swmu: v6 ${SW_V6:-?}, source ${SW_V6SRC:-?}, ra ${SW_RA:-?}, dhcpv6 ${SW_D6:-?}"
-[ "${SW_HLEASE:-}" = 0 ] && [ "${SW_REVOKED:-}" = 0 ] &&
+[ "${SW_F61:-}" = 0 ] && [ "${SW_F62:-}" = 0 ] && [ "${SW_FSAID:-}" = 0 ] &&
+    pass "swmu: a lease forged by another user's port and in the container's own namespace: no pin, nothing said" ||
+    fail "swmu: forged: port's ${SW_F61:-?}, own namespace's ${SW_F62:-?}, said ${SW_FSAID:-?}"
+[ "${SW_HLEASE:-}" = 0 ] && [ "${SW_HREF:-}" = 1 ] &&
+    [ "${SW_REVOKED:-}" = 0 ] &&
     [ "${SW_PINNED2:-}" = "vmnat0: $((${SW_BASE:-0} + 1)) guests pinned" ] &&
     pass "swmu: a lease of a static's address not k2's; a revoked grant's port sends nothing" ||
-    fail "swmu: hostile lease ${SW_HLEASE:-?}, revoked ${SW_REVOKED:-?}, pinned '${SW_PINNED2:-}'"
+    fail "swmu: hostile lease ${SW_HLEASE:-?} (said ${SW_HREF:-?}), revoked ${SW_REVOKED:-?}, pinned '${SW_PINNED2:-}'"
 [ "${FR_FLOOD:-}" = 0 ] &&
     pass "pin: probes from MACs no guest has: none learned" ||
     fail "pin: ${FR_FLOOD:-?} made-up MACs learned"

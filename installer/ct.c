@@ -149,22 +149,40 @@ ct_conf_of(const char *name, struct ct_conf *c, int say)
 static int
 ct_root(const char *name, uid_t *uid, gid_t *gid)
 {
+	char	p[PATH_MAX];
+	uid_t	s;
+
+	if (ct_range_of(name, &s) != 0) {
+		ct_root_path(p, sizeof(p), name);
+		warnx("%s: not a container's root: a directory its range "
+		    "owns, in its wrapper", p);
+		return (-1);
+	}
+	*uid = s;
+	*gid = (gid_t)s;
+	return (ct_range(*uid, *gid));
+}
+
+int
+ct_range_of(const char *name, uid_t *start)
+{
 	struct stat	sb;
 	char		p[PATH_MAX];
 
-	ct_root_path(p, sizeof(p), name);
-	if (lstat(p, &sb) != 0) {
-		warn("%s", p);
-		return (-1);
+	if (ct_at.user == NULL) {
+		ct_root_path(p, sizeof(p), name);
+		if (lstat(p, &sb) != 0 || !S_ISDIR(sb.st_mode) ||
+		    sb.st_uid == 0 || sb.st_uid != sb.st_gid)
+			return (-1);
+		*start = sb.st_uid;
+		return (0);
 	}
-	if (!S_ISDIR(sb.st_mode) || sb.st_uid == 0 || sb.st_gid == 0) {
-		warnx("%s: not a container's root: a directory its range "
-		    "owns", p);
+	(void)snprintf(p, sizeof(p), "%s/%s", ct_at.roots, name);
+	if (lstat(p, &sb) != 0 || !S_ISDIR(sb.st_mode) || sb.st_uid != 0 ||
+	    sb.st_gid == 0 || (sb.st_mode & 07777) != CT_WRAP_MODE)
 		return (-1);
-	}
-	*uid = sb.st_uid;
-	*gid = sb.st_gid;
-	return (ct_range(sb.st_uid, sb.st_gid));
+	*start = (uid_t)sb.st_gid;
+	return (0);
 }
 
 /*
@@ -450,8 +468,8 @@ ct_more(const char *name, int up, char *net, size_t nn, char *lan,
     size_t ln, char *range, size_t rn, char *fwd, size_t fn)
 {
 	struct ct_conf	c;
-	struct stat	sb;
-	char		p[PATH_MAX], w[CT_LAN_STR];
+	char		w[CT_LAN_STR];
+	uid_t		s;
 
 	(void)strlcpy(net, "?", nn);
 	(void)strlcpy(lan, "?", ln);
@@ -472,9 +490,8 @@ ct_more(const char *name, int up, char *net, size_t nn, char *lan,
 		vm_fwd_join(c.fwd, c.nfwd, fwd, fn);
 		ct_conf_free(&c);
 	}
-	ct_root_path(p, sizeof(p), name);
-	if (lstat(p, &sb) == 0 && S_ISDIR(sb.st_mode))
-		(void)snprintf(range, rn, "%lu", (unsigned long)sb.st_uid);
+	if (ct_range_of(name, &s) == 0)
+		(void)snprintf(range, rn, "%lu", (unsigned long)s);
 }
 
 /* A row's state word, pid and uptime: "-" each when down. */
@@ -511,13 +528,13 @@ ct_list_user(const char *user, uid_t uid, const char *name, void *arg)
 	printf("%-*s %-*s %-5s %-8s %-7s %-4s", VM_NAME_MAX / 2, name,
 	    VM_USER_MAX / 2, user, w, pid, up, "?");
 	if (*verbose) {
-		/* The range, its root's owner; the rest the user's YAML's. */
+		/* The range, its wrapper's group; the rest the YAML's. */
 		(void)strlcpy(range, "?", sizeof(range));
 		(void)snprintf(p, sizeof(p), CT_USERS "/%s/roots/%s", user,
 		    name);
 		if (lstat(p, &sb) == 0 && S_ISDIR(sb.st_mode))
 			(void)snprintf(range, sizeof(range), "%lu",
-			    (unsigned long)sb.st_uid);
+			    (unsigned long)sb.st_gid);
 		printf(" %-6s %-18s %-6s %-4s %s", "?", "?", range, "?", "?");
 	}
 	printf("\n");

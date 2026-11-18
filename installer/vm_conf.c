@@ -289,16 +289,11 @@ ct_nat_req_ok(const struct ct_nat_req *q)
 
 	if (q->magic != CT_NAT_MAGIC)
 		return ("not a request");
-	if (q->op != CT_NAT_NICS && q->op != CT_NAT_PORTS &&
-	    q->op != CT_NAT_LEASE)
+	if (q->op != CT_NAT_NICS && q->op != CT_NAT_PORTS)
 		return ("no such request");
 	if (memchr(q->name, '\0', sizeof(q->name)) == NULL ||
 	    !vm_name_ok(q->name))
 		return ("not a container's name");
-	/* A LEASE's whose; else the peer's, set by vmnat. */
-	if (memchr(q->user, '\0', sizeof(q->user)) == NULL ||
-	    (q->op == CT_NAT_LEASE && !ct_user_name_ok(q->user)))
-		return ("not a user's name");
 	/* lan0, then VMNAT_BR, each once, none after a none. */
 	for (i = 0; i < CT_NICS_MAX; i++) {
 		if (q->nic[i] == CT_NAT_NONE)
@@ -324,9 +319,6 @@ ct_nat_req_ok(const struct ct_nat_req *q)
 			return ("not a forward");
 	if (q->nfwd > 0 && q->op == CT_NAT_NICS && !nat)
 		return ("a forward: " VMNAT_BR "'s alone");
-	if (q->op == CT_NAT_LEASE && (q->nfwd > 0 || (q->addr != 0 &&
-	    (q->bits < 1 || q->bits > 30))))
-		return ("not a lease");
 	return (NULL);
 }
 

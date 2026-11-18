@@ -46,7 +46,8 @@
  * Rootless (doc/design-byol-containers.md, "Rootless"): a user root
  * allowed (ct allow) has a record, CT_USERS/<user>.yaml, root's, 0644,
  * and a place, CT_USERS/<user>/, root's, 0711: its roots/ root's, 0711,
- * each <name> its range's; its ct/ the user's, 0700 (YAMLs, seeds,
+ * each <name> a wrapper, root's, its group the range's, CT_WRAP_MODE,
+ * CT_ROOT in it the range's; its ct/ the user's, 0700 (YAMLs, seeds,
  * passwords, the services).  Their runs, sockets and cgroups apart from
  * root's containers' and keyed by uid.
  */
@@ -197,15 +198,14 @@ struct ct_nic {
  * (struct ct_place_ans, start 0), the close, a child per connection, the
  * same limits.  CT_NAT_NICS: the NICs a user's YAML asks for, its net
  * namespace's fd by SCM_RIGHTS, and its forwards; CT_NAT_PORTS: the
- * forwards alone; CT_NAT_LEASE: lan0: dhcp's keeper's lease, the ct
- * user's alone to send.  A request names no MAC, address or path.
+ * forwards alone.  A request names no MAC, address or path; a lease of
+ * lan0: dhcp's vmnat learns on the host's side, no request's.
  */
 #define CT_NAT_SOCK	"/run/ct-nat.sock"
 #define CT_NAT_MAGIC	0x73776d6eU		/* "swmn" */
 enum ct_nat_op {
 	CT_NAT_NICS = 1,
-	CT_NAT_PORTS,
-	CT_NAT_LEASE
+	CT_NAT_PORTS
 };
 enum ct_nat_br { CT_NAT_NONE, CT_NAT_LAN, CT_NAT_VMNAT };
 struct ct_nat_fwd {
@@ -217,14 +217,11 @@ struct ct_nat_fwd {
 struct ct_nat_req {
 	uint32_t		magic;
 	uint32_t		op;
-	char			user[VM_USER_MAX + 1];	/* LEASE's: whose */
 	char			name[VM_NAME_MAX + 1];
 	uint8_t			nic[CT_NICS_MAX];	/* ct_nat_br's, net's */
 	uint8_t			dhcp;		/* lan0: dhcp, not a grant's */
 	uint8_t			nfwd;
 	struct ct_nat_fwd	fwd[CT_FWD_MAX];
-	uint32_t		addr;		/* LEASE's, host order; 0 */
-	int32_t			bits;
 };
 /* A user's name, useradd's: [a-z_][a-z0-9_-]*, VM_USER_MAX.  1 or 0. */
 int		 ct_user_name_ok(const char *u);
@@ -522,7 +519,7 @@ struct ct_keep {
 	gid_t		 gid;
 	pid_t		 parent;
 	int		(*note)(const struct ct_keep *,
-			    const struct net_dhcp *);	/* -1: told again */
+			    const struct net_dhcp *);	/* -1: again; NULL */
 	int		(*live)(const struct ct_keep *);
 };
 void	ct_keep(const struct ct_keep *k) __attribute__((noreturn));
@@ -625,17 +622,23 @@ int	ct_place_user(const char *user);
 void	ct_place_root(void);
 
 /*
- * name's root into b: root's, CT_DIR/<name>/CT_ROOT, in its wrapper; a
- * user's, <place>/roots/<name>, the roots directory root's.
+ * name's root into b, CT_ROOT in its wrapper: root's, CT_DIR/<name>; a
+ * user's, <place>/roots/<name>, root's, its group the range's first
+ * gid, CT_WRAP_MODE (the place helper's), so no user of the host, the
+ * container's own user either, reaches the root but its range.
  */
 static inline void
 ct_root_path(char *b, size_t n, const char *name)
 {
-	if (ct_at.user == NULL)
-		(void)snprintf(b, n, "%s/%s/" CT_ROOT, ct_at.dir, name);
-	else
-		(void)snprintf(b, n, "%s/%s", ct_at.roots, name);
+	(void)snprintf(b, n, "%s/%s/" CT_ROOT, ct_at.user == NULL ?
+	    ct_at.dir : ct_at.roots, name);
 }
+/*
+ * name's range's first id, read where the caller may (ct.c): root's,
+ * its root's owner; a user's, its wrapper's group (the user reaches no
+ * further).  0, or -1 (none such).
+ */
+int	ct_range_of(const char *name, uid_t *start);
 int	ct_pass(const char *name);
 
 /*
@@ -708,10 +711,8 @@ int	ct_user_known(uid_t uid);
  * The helpers' socket, the place helper's and vmnat's (ct_user.c): listen
  * on sock, root's, 0666, SIGPIPE ignored: its fd, or -1 said.  take: one
  * connection accepted, its peer's uid (SO_PEERCRED) known, a slot of k
- * free and the uid under CT_PLACE_CONNS and CT_PLACE_RATE (but exempt,
- * (uid_t)-1 none: vmnat's ct user, its keepers' leases, root's own code
- * and each a container's, told again till taken): its fd, uid and slot;
- * else refused, closed, -1.  reap: k's children gone, freed.
+ * free and the uid under CT_PLACE_CONNS and CT_PLACE_RATE: its fd, uid
+ * and slot; else refused, closed, -1.  reap: k's children gone, freed.
  * ct_ans_send: one answer; a peer gone is no matter.
  */
 #define CT_PLACE_UIDS	64	/* the helper's per-uid table */
@@ -722,7 +723,7 @@ struct ct_book {
 };
 int	ct_helper_listen(const char *sock);
 int	ct_helper_take(int lfd, struct ct_book *k, int (*known)(uid_t),
-	    uid_t exempt, uid_t *uid, int *slot);
+	    uid_t *uid, int *slot);
 void	ct_helper_reap(struct ct_book *k);
 void	ct_ans_send(int fd, int status, unsigned long start, const char *why);
 /*

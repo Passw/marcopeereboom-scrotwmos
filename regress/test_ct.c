@@ -1511,26 +1511,10 @@ t_net(void)
 	    strcmp(w, "not a container's name") == 0, "nat wire: a path for "
 	    "a name refused");
 	q = g;
-	memset(q.user, 'a', sizeof(q.user));
+	q.op = 3;		/* a keeper's lease once: no request's now */
 	tally_check((w = ct_nat_req_ok(&q)) != NULL &&
-	    strcmp(w, "not a user's name") == 0, "nat wire: a user with no "
-	    "NUL refused");
-	q = g;
-	q.op = CT_NAT_LEASE;
-	memset(q.nic, 0, sizeof(q.nic));
-	q.nfwd = 0;
-	q.dhcp = 0;
-	(void)strlcpy(q.user, "../../etc", sizeof(q.user));
-	tally_check((w = ct_nat_req_ok(&q)) != NULL &&
-	    strcmp(w, "not a user's name") == 0, "nat wire: a lease for a "
-	    "path refused");
-	(void)strlcpy(q.user, "alice", sizeof(q.user));
-	q.addr = 0xc0a80132U;
-	q.bits = 24;
-	tally_check(ct_nat_req_ok(&q) == NULL, "nat wire: a lease taken");
-	q.bits = 31;
-	tally_check((w = ct_nat_req_ok(&q)) != NULL &&
-	    strcmp(w, "not a lease") == 0, "nat wire: a lease of /31 refused");
+	    strcmp(w, "no such request") == 0, "nat wire: a lease told "
+	    "refused, vmnat's to learn");
 	q = g;
 	q.nic[0] = CT_NAT_VMNAT;
 	q.nic[1] = CT_NAT_LAN;
@@ -1587,8 +1571,8 @@ t_net(void)
 	q.dhcp = 0;
 	tally_check(ct_nat_req_ok(&q) == NULL, "nat wire: the forwards "
 	    "alone taken");
-	tally_check(sizeof(struct ct_nat_req) == 184, "nat wire: the "
-	    "request's size fixed, 184 (%zu)", sizeof(struct ct_nat_req));
+	tally_check(sizeof(struct ct_nat_req) == 144, "nat wire: the "
+	    "request's size fixed, 144 (%zu)", sizeof(struct ct_nat_req));
 
 	/* A user's YAML asks; root's start refuses it (ct.c's check). */
 	memset(&c, 0, sizeof(c));
@@ -1680,7 +1664,7 @@ main(int argc, char **argv)
 	/* test_ct_boot's: an image sealed as its build seals it. */
 	if (argc == 4 && strcmp(argv[1], "seal") == 0)
 		return (seal_inner(argv[2], argv[3]));
-	tally_plan(216);
+	tally_plan(213);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
