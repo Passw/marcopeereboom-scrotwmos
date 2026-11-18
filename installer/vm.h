@@ -46,6 +46,7 @@
 #define VM_CONF_MAX	65536			/* a YAML's bytes */
 #define VM_ARGV_MAX	1024			/* qemu's words */
 #define VM_QMP_LINE	65536			/* a QMP line's bytes */
+#define VM_QMP_REPLY_MS	5000			/* QMP's greeting, or a reply */
 
 /*
  * A stop: QMP's system_powerdown, then this long for the guest to power
@@ -188,7 +189,7 @@ enum qmp_kind	qmp_msg(const char *buf, size_t len, char *desc, size_t cap);
 int	qmp_blockstats(const char *buf, size_t len, uint64_t *rd,
 	    uint64_t *wr);
 
-/* QMP's lines, read into b (vm.c). */
+/* QMP's lines, read into b (vm_qmp.c). */
 struct qmp {
 	int	fd;
 	char	b[VM_QMP_LINE];
@@ -204,6 +205,26 @@ void	qmp_drop(struct qmp *q, size_t len);
 /* One read into b: its bytes, 0 at its end or with b full, or -1. */
 ssize_t	qmp_read(struct qmp *q);
 
+/*
+ * A deadline ms from now, and the ms left till it (0 past it), on
+ * CLOCK_MONOTONIC: a wait's whole, however many reads it takes.
+ */
+long long	qmp_deadline(int ms);
+int		qmp_left(long long end);
+
+/*
+ * The next message's kind, an error's desc in desc; QMP_BAD at end, at
+ * the socket's end or with b full.
+ */
+enum qmp_kind	qmp_next(struct qmp *q, long long end, char *desc,
+		    size_t cap);
+
+/*
+ * cmd executed: its return, events skipped, VM_QMP_REPLY_MS at most in
+ * all (a qemu sending events without end holds no one).  0, or -1 (its
+ * error said).
+ */
+int	qmp_exec(struct qmp *q, const char *cmd);
 
 /* A VM's state, as swmtool vm list says it. */
 enum vm_state {

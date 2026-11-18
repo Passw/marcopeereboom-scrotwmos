@@ -21,12 +21,22 @@
  * grammar (RFC 8259), nested at most QMP_DEPTH deep; what is not is
  * QMP_BAD.  An error's desc is kept printable ASCII: it goes to a
  * terminal.
+ *
+ * Then the lines off the socket, and a command's reply waited for: one
+ * deadline for the whole wait, not one a read.  A qemu that sends event
+ * after event, or a byte at a time, holds the caller no longer than one
+ * that sends nothing.
  */
 
 #include "installer/vm.h"
 
+#include <err.h>
+#include <poll.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 #define QMP_DEPTH	32
 
@@ -483,4 +493,86 @@ qmp_blockstats(const char *buf, size_t len, uint64_t *rd, uint64_t *wr)
 		r.p++;				/* its ',' */
 	}
 	return (got ? 0 : -1);
+}
+
+ssize_t
+qmp_line(const struct qmp *q)
+{
+	const char	*nl;
+
+	if ((nl = memchr(q->b, '\n', q->n)) == NULL)
+		return (-1);
+	return (nl - q->b);
+}
+
+void
+qmp_drop(struct qmp *q, size_t len)
+{
+	memmove(q->b, q->b + len + 1, q->n - len - 1);
+	q->n -= len + 1;
+}
+
+ssize_t
+qmp_read(struct qmp *q)
+{
+	ssize_t	r;
+
+	if (q->n == sizeof(q->b))
+		return (0);
+	if ((r = read(q->fd, q->b + q->n, sizeof(q->b) - q->n)) > 0)
+		q->n += (size_t)r;
+	return (r);
+}
+
+long long
+qmp_deadline(int ms)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000 + ms);
+}
+
+int
+qmp_left(long long end)
+{
+	long long	left = end - qmp_deadline(0);
+
+	return (left > 0 ? (int)left : 0);
+}
+
+enum qmp_kind
+qmp_next(struct qmp *q, long long end, char *desc, size_t cap)
+{
+	struct pollfd	pfd = { q->fd, POLLIN, 0 };
+	enum qmp_kind	k;
+	ssize_t		len;
+
+	for (;;) {
+		if ((len = qmp_line(q)) >= 0) {
+			k = qmp_msg(q->b, (size_t)len, desc, cap);
+			qmp_drop(q, (size_t)len);
+			return (k);
+		}
+		if (poll(&pfd, 1, qmp_left(end)) <= 0 || qmp_read(q) <= 0)
+			return (QMP_BAD);
+	}
+}
+
+int
+qmp_exec(struct qmp *q, const char *cmd)
+{
+	enum qmp_kind	k;
+	long long	end = qmp_deadline(VM_QMP_REPLY_MS);
+	char		line[128], desc[256];
+	int		n;
+
+	n = snprintf(line, sizeof(line), "{\"execute\":\"%s\"}\n", cmd);
+	if (write(q->fd, line, (size_t)n) != n)
+		return (-1);
+	while ((k = qmp_next(q, end, desc, sizeof(desc))) == QMP_EVENT)
+		;
+	if (k == QMP_ERROR)
+		warnx("qmp %s: %s", cmd, desc);
+	return (k == QMP_RETURN ? 0 : -1);
 }

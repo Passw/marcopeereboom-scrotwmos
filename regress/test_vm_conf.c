@@ -18,16 +18,24 @@
  * test_vm_conf -- swmtool vm's readers, on vm_conf.c and vm_qmp.c alone.
  * A table of YAML in, qemu's words out (or the refusal, file:line and
  * why); the whole command line with the tool's words, a temporary VM's
- * -snapshot; the names taken; and a table of QMP lines, each one's kind
- * and an error's desc.
+ * -snapshot; the names taken; a table of QMP lines, each one's kind and
+ * an error's desc; and qmp_exec against a peer on a socket pair: its
+ * reply, and its one deadline against a peer that floods.
  */
 
 #include "installer/vm.h"
 #include "tally.h"
 
+#include <sys/socket.h>
+#include <sys/wait.h>
+
+#include <err.h>
+#include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* A YAML, and its words joined by '|', or NULL and the refusal. */
 static const struct {
@@ -164,16 +172,63 @@ joined(const struct vm_argv *a, size_t from, char *b, size_t n)
 		    i > from ? "|" : "", a->v[i]);
 }
 
+/*
+ * A qemu at the other end of a socket pair: say written, then, flood
+ * set, flood again and again, 10 ms apart, until the socket is gone.
+ */
+static pid_t
+peer(int fd[2], const char *say, const char *flood)
+{
+	pid_t	pid;
+
+	if ((pid = fork()) != 0)
+		return (pid);
+	(void)close(fd[0]);
+	(void)signal(SIGPIPE, SIG_IGN);
+	if (write(fd[1], say, strlen(say)) < 0)
+		_exit(1);
+	while (flood != NULL && write(fd[1], flood, strlen(flood)) >= 0)
+		(void)usleep(10000);
+	_exit(0);
+}
+
+/* cmd run by qmp_exec against a peer: its result, its ms in *ms. */
+static int
+exec_against(const char *say, const char *flood, int64_t *ms)
+{
+	struct qmp	*q;
+	pid_t		 pid;
+	int64_t		 t0;
+	int		 fd[2], rc;
+
+	if ((q = calloc(1, sizeof(*q))) == NULL ||
+	    socketpair(AF_UNIX, SOCK_STREAM, 0, fd) != 0)
+		err(1, "peer");
+	if ((pid = peer(fd, say, flood)) < 0)
+		err(1, "fork");
+	(void)close(fd[1]);
+	q->fd = fd[0];
+	t0 = now_ms();
+	rc = qmp_exec(q, "system_powerdown");
+	*ms = now_ms() - t0;
+	(void)close(fd[0]);
+	(void)kill(pid, SIGKILL);
+	(void)waitpid(pid, NULL, 0);
+	free(q);
+	return (rc);
+}
+
 int
 main(void)
 {
 	struct vm_argv	a;
 	char		why[256], got[1024], desc[64], small[4];
 	size_t		i;
+	int64_t		ms;
 	int		snap, rc;
 
 	tally_plan((int)(sizeof(conf) / sizeof(conf[0]) +
-	    sizeof(qmp) / sizeof(qmp[0])) + 13);
+	    sizeof(qmp) / sizeof(qmp[0])) + 17);
 
 	for (i = 0; i < sizeof(conf) / sizeof(conf[0]); i++) {
 		memset(&a, 0, sizeof(a));
@@ -332,6 +387,29 @@ main(void)
 	tally_check(qmp_msg(qmp[4].line, strlen(qmp[4].line), small,
 	    sizeof(small)) == QMP_ERROR && strcmp(small, "The") == 0,
 	    "qmp: a long desc cut to its room");
+
+	/*
+	 * qmp_exec's wait, one deadline in all: events skipped to the
+	 * reply; a qemu sending events, or a line a byte at a time, without
+	 * end let go at VM_QMP_REPLY_MS as one that says nothing is; one
+	 * that waits forever is ended by the alarm, a failure.
+	 */
+	(void)alarm(60);
+	tally_check(exec_against("{\"event\": \"X\"}\n{\"event\": \"Y\"}\n"
+	    "{\"return\": {}}\n", NULL, &ms) == 0,
+	    "qmp_exec: events, then its return");
+	tally_check(exec_against("{\"error\": {\"desc\": \"no\"}}\n", NULL,
+	    &ms) == -1, "qmp_exec: its error");
+	rc = exec_against("", "{\"event\": \"X\"}\n", &ms);
+	tally_check(rc == -1 &&
+	    ms >= VM_QMP_REPLY_MS - 100 && ms < VM_QMP_REPLY_MS + 2000,
+	    "qmp_exec: events without end, let go at its deadline (%lld ms)",
+	    (long long)ms);
+	rc = exec_against("{\"ret", "x", &ms);
+	tally_check(rc == -1 &&
+	    ms >= VM_QMP_REPLY_MS - 100 && ms < VM_QMP_REPLY_MS + 2000,
+	    "qmp_exec: a line without end, let go at its deadline (%lld ms)",
+	    (long long)ms);
 
 	return (tally_done());
 }

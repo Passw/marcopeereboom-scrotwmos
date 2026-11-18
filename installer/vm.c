@@ -149,72 +149,6 @@ vm_sock_ids(const char *name, uid_t *uid, gid_t *gid)
 	return (sv_user(VM_USER, uid, gid));
 }
 
-ssize_t
-qmp_line(const struct qmp *q)
-{
-	const char	*nl;
-
-	if ((nl = memchr(q->b, '\n', q->n)) == NULL)
-		return (-1);
-	return (nl - q->b);
-}
-
-void
-qmp_drop(struct qmp *q, size_t len)
-{
-	memmove(q->b, q->b + len + 1, q->n - len - 1);
-	q->n -= len + 1;
-}
-
-ssize_t
-qmp_read(struct qmp *q)
-{
-	ssize_t	r;
-
-	if (q->n == sizeof(q->b))
-		return (0);
-	if ((r = read(q->fd, q->b + q->n, sizeof(q->b) - q->n)) > 0)
-		q->n += (size_t)r;
-	return (r);
-}
-
-/* The next message's kind, an error's desc in desc; QMP_BAD at ms. */
-static enum qmp_kind
-qmp_next(struct qmp *q, int ms, char *desc, size_t cap)
-{
-	struct pollfd	pfd = { q->fd, POLLIN, 0 };
-	enum qmp_kind	k;
-	ssize_t		len;
-
-	for (;;) {
-		if ((len = qmp_line(q)) >= 0) {
-			k = qmp_msg(q->b, (size_t)len, desc, cap);
-			qmp_drop(q, (size_t)len);
-			return (k);
-		}
-		if (poll(&pfd, 1, ms) <= 0 || qmp_read(q) <= 0)
-			return (QMP_BAD);
-	}
-}
-
-/* cmd executed: its return, events skipped.  0, or -1 (its error said). */
-static int
-qmp_exec(struct qmp *q, const char *cmd)
-{
-	enum qmp_kind	k;
-	char		line[128], desc[256];
-	int		n;
-
-	n = snprintf(line, sizeof(line), "{\"execute\":\"%s\"}\n", cmd);
-	if (write(q->fd, line, (size_t)n) != n)
-		return (-1);
-	while ((k = qmp_next(q, 5000, desc, sizeof(desc))) == QMP_EVENT)
-		;
-	if (k == QMP_ERROR)
-		warnx("qmp %s: %s", cmd, desc);
-	return (k == QMP_RETURN ? 0 : -1);
-}
-
 /* name's QMP, greeted and in command mode.  0, or -1. */
 static int
 qmp_open(const char *name, struct qmp *q)
@@ -225,8 +159,8 @@ qmp_open(const char *name, struct qmp *q)
 	q->n = 0;
 	if ((q->fd = sock_open(p, 0, vm_sock_ids, name)) < 0)
 		return (-1);
-	if (qmp_next(q, 5000, desc, sizeof(desc)) != QMP_GREETING ||
-	    qmp_exec(q, "qmp_capabilities") != 0) {
+	if (qmp_next(q, qmp_deadline(VM_QMP_REPLY_MS), desc, sizeof(desc)) !=
+	    QMP_GREETING || qmp_exec(q, "qmp_capabilities") != 0) {
 		(void)close(q->fd);
 		return (-1);
 	}
@@ -375,10 +309,9 @@ vm_term(const char *name)
 {
 	struct qmp	*q;
 	struct pollfd	 pfd;
-	struct timespec	 t0, t;
-	long		 left;
+	long long	 end;
 	ssize_t		 r;
-	int		 rc = 1;
+	int		 left, rc = 1;
 
 	if ((q = malloc(sizeof(*q))) == NULL) {
 		warn("malloc");
@@ -395,15 +328,9 @@ vm_term(const char *name)
 		(void)fflush(stdout);
 		pfd.fd = q->fd;
 		pfd.events = POLLIN;
-		(void)clock_gettime(CLOCK_MONOTONIC, &t0);
-		for (;;) {
-			(void)clock_gettime(CLOCK_MONOTONIC, &t);
-			left = VM_STOP_WAIT_S * 1000L - ((t.tv_sec -
-			    t0.tv_sec) * 1000L + (t.tv_nsec - t0.tv_nsec) /
-			    1000000L);
-			if (left <= 0)
-				break;
-			if (poll(&pfd, 1, (int)left) <= 0)
+		end = qmp_deadline(VM_STOP_WAIT_S * 1000);
+		while ((left = qmp_left(end)) > 0) {
+			if (poll(&pfd, 1, left) <= 0)
 				continue;
 			/* Events read and dropped; the end is qemu's exit. */
 			if ((r = read(q->fd, q->b, sizeof(q->b))) == 0 ||
