@@ -85,7 +85,7 @@ PROOF_MEDIA = $(PW)/media.stat
 PROOF_IN = $(PROOF_MEDIA) $(QC) $(PROOF_MK) $(PW)/proof.set
 
 # The proof's own settings, refused when a proof is asked for.
-ifneq ($(filter $(PROOF_GOALS) proof-stages negative-legs,$(MAKECMDGOALS)),)
+ifneq ($(filter $(PROOF_GOALS) proof-stages negative-legs web-legs,$(MAKECMDGOALS)),)
 ifeq ($(filter dom0 byol,$(BASE)),)
 $(error install-proof: BASE=$(BASE): dom0 or byol)
 endif
@@ -253,20 +253,24 @@ $(PW)/other.img: $(PROOF_MK) | $(PW)
 	rm -f $@.luks
 	mv $@.tmp $@
 
+# A machine's run: the command $(1) in a slot, its output the log $(2),
+# then $(4) either way; said as $(3), PASS in its seconds and the stamp,
+# or FAILED and the log to read.
+define proof_run
+	@s=$$(date +%s); ( $(call proof_slot,$(1)) ) > $(2) 2>&1; rc=$$?; \
+	    $(4) cat $(2); t=$$(( $$(date +%s) - s )); \
+	    if [ $$rc -eq 0 ]; then \
+	    $(call proof_say,$(3) PASS in $$t s); touch $@; else \
+	    $(call proof_say,$(3) FAILED in $$t s (see $(2))); exit 1; fi
+endef
 # A leg, L: its own copy of the installed disk, $(PW)/<leg>.leg.img, the
-# leg's command $(1) in a slot, its output <leg>.log; the stamp only when
-# it passed; the copy gone either way.
+# leg's command $(1) run, its output <leg>.log; the copy gone either way.
 PROOF_LEGS = disk stick travel travel-net
 PROOF_LEG_IMG = $(PW)/$(L).leg.img
 define proof_leg
 	@cp --reflink=auto --sparse=always $(PROOF_DISK) $(PROOF_LEG_IMG)
-	@s=$$(date +%s); ( $(call proof_slot,$(1)) ) > $(PROOF_OUT)/$(L).log \
-	    2>&1; rc=$$?; rm -f $(PROOF_LEG_IMG) $(PW)/$(L).newbox.img; \
-	    cat $(PROOF_OUT)/$(L).log; t=$$(( $$(date +%s) - s )); \
-	    if [ $$rc -eq 0 ]; then \
-	    $(call proof_say,phase 2 $(L) PASS in $$t s); touch $@; else \
-	    $(call proof_say,phase 2 $(L) FAILED in $$t s (see \
-	    $(PROOF_OUT)/$(L).log)); exit 1; fi
+	$(call proof_run,$(1),$(PROOF_OUT)/$(L).log,phase 2 $(L), \
+	    rm -f $(PROOF_LEG_IMG) $(PW)/$(L).newbox.img;)
 endef
 # The full verifier on the disk $(4) as bus $(1), $(2) beside it, its
 # output in $(3).
@@ -635,16 +639,33 @@ SHOT_STAMPS = $(addprefix $(SHOTS)/,$(addsuffix .ok,$(SHOT_BOOTS)))
 $(SHOT_STAMPS): $(SHOTS)/%.ok: $(PROOF_MEDIA) $(PROOF_MK) $(SHOT_SCRIPT) \
     $(BUILDDIR)/regress/qmp | proof-preflight
 	@mkdir -p $(SHOTS)
-	@echo "media-shots[$*]: booting"
-	@s=$$(date +%s); ( $(call proof_slot,timeout 600 sh $(SHOT_SCRIPT) \
-	    $(SHOTS) $*) ) > $(SHOTS)/$*.log 2>&1; rc=$$?; cat $(SHOTS)/$*.log; \
-	    t=$$(( $$(date +%s) - s )); if [ $$rc -ne 0 ]; then echo \
-	    "media-shots[$*]: FAILED in $$t s (see $(SHOTS)/$*.log)" >&2; \
-	    exit 1; fi
-	touch $@
+	$(call proof_run,timeout --foreground 600 sh $(SHOT_SCRIPT) \
+	    $(SHOTS) $*,$(SHOTS)/$*.log,media-shots $*)
 media-shots: $(SHOT_STAMPS)
 	@echo "media-shots: ALL PASS; shots in $(SHOTS)"
 .PHONY: media-shots
+
+# --- the installed disk on the real internet -----------------------------
+
+# make check-appliance-web: not a part of check-appliance, which must not
+# need the internet.  Each world of verify-appliance-web.sh (its WORLDS,
+# which says each boot) a target, a leg web-<world> on its own copy of
+# the installed disk as a stick, at once under -j, each machine in a
+# slot; its output web-<world>.log, its serials and screens in WEB.  A
+# box offline (the script's SKIP, 77) fails it: this goal is asked for,
+# never a pass.
+WEB = $(PROOF_OUT)/web
+WEB_SCRIPT = scripts/appliance/verify-appliance-web.sh
+WEB_WORLDS := $(shell sed -n 's/^WORLDS="\(.*\)"$$/\1/p' $(WEB_SCRIPT))
+$(if $(WEB_WORLDS),,$(error proof: no WORLDS in $(WEB_SCRIPT)))
+WEB_STAMPS = $(addprefix $(WEB)/,$(addsuffix .ok,$(WEB_WORLDS)))
+$(WEB_STAMPS): L = web-$*
+$(WEB_STAMPS): $(WEB)/%.ok: $(PROOF_LEG_IN) $(WEB_SCRIPT) | proof-preflight
+	@mkdir -p $(WEB)
+	$(call proof_leg,sh $(WEB_SCRIPT) $(PROOF_LEG_IMG) $(WEB) $*)
+web-legs: $(WEB_STAMPS)
+	@echo "appliance-web: ALL PASS; screens in $(WEB)"
+.PHONY: web-legs
 
 # --- the proof -----------------------------------------------------------
 
@@ -663,7 +684,7 @@ proof-stages: $(PROOF_STAGES)
 PROOF_TARGETS = $(PW)/pw $(PW)/passphrase $(PW)/plan $(PW)/stick.img \
     $(PROOF_DISK) $(PW)/newbox.img $(PW)/update.img \
     $(addprefix $(PROOF_OUT)/,$(addsuffix .ok,$(PROOF_LEGS) byol update)) \
-    $(VERIFY_STAMPS) $(NEG_STAMPS)
+    $(VERIFY_STAMPS) $(NEG_STAMPS) $(WEB_STAMPS)
 $(PROOF_TARGETS): export SWM_WPASS1 = banana12
 $(PROOF_TARGETS): export SWM_WPASS2 = cherry12
 $(PROOF_TARGETS): export SWM_WPASS3 = decoy123
