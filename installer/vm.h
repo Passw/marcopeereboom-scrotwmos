@@ -360,12 +360,45 @@ int	vm_bridge_there(const char *br, int say);
  */
 int	vm_nic_add(struct vm_map *m, int i, const char *br, const char *mac);
 /*
- * A free address on VMNAT_BR, m every VM's YAML as read (n of them,
- * each its VMNAT_BR key's address): the one past the highest taken,
- * else the lowest free, so a removed VM's address comes back last.
- * Host order; 0, none free.
+ * A VM's NIC on a bridge, its netdev bridge,id=<id>,br=<br> in the YAML,
+ * the user's words: the run step makes its tap itself, as root, a port
+ * of br (lan0 or VMNAT_BR alone), and hands qemu its fd in place of the
+ * word (tap,id=<id>,fd=<n>); qemu-bridge-helper is not used.  The tap's
+ * name, VM_TAP_HOST: VM_TAP_PREFIX, the MAC's last three bytes, the NIC's
+ * number among the VM's bridge NICs (swmq0a0b0c0): vmnat pins it by its
+ * name (net_nat_bridge_pin), and byol's dhcpcd denies it (fill.c).
  */
-uint32_t	vm_nat_pick(const struct vm_map *m, size_t n);
+#define VM_TAP_PREFIX	"swmq"
+#define VM_TAP_HOST	VM_TAP_PREFIX "%02x%02x%02x%d"
+#define VM_TAPS_MAX	8
+struct vm_tap {
+	char		 name[16];		/* IFNAMSIZ */
+	char		 br[16];
+	char		 id[16];
+	char		 mac[VM_MAC_STR];	/* its device's, as written */
+	uint8_t		 addr[VM_MAC_LEN];
+	const char	*netdev;		/* m's word */
+};
+/*
+ * m's NICs on a bridge, in the YAML's order, into t (max of them): each
+ * netdev of the bridge kind, its id, br and its device's MAC.  How many;
+ * -1 with why: one with no id or br, one on a bridge but lan0 and
+ * VMNAT_BR, one whose device has no MAC, or past max.
+ */
+int	vm_taps(const struct vm_map *m, struct vm_tap *t, size_t max,
+	    char *why, size_t len);
+/*
+ * A free address on VMNAT_BR, m every VM's YAML as read (n of them,
+ * each its VMNAT_BR key's address), top the last one given (0: none):
+ * the first free past the highest taken and top, else the lowest free,
+ * so a removed VM's address comes back last.  Host order; 0, none free.
+ */
+uint32_t	vm_nat_pick(const struct vm_map *m, size_t n, uint32_t top);
+/*
+ * The last address vm_nat_take gave (VM_NAT_TOP, root's), host order; 0
+ * when none is kept.
+ */
+#define VM_NAT_TOP	VM_DIR "/.nat_top"
 /*
  * Every VM's and every container's YAML (vm_image.c), one pool of MACs
  * and VMNAT_BR addresses for both: the YAMLs' text, and the MACs given
@@ -395,8 +428,9 @@ void	vm_text_free(struct vm_text *t);
  */
 int	vm_mac_new(struct vm_text *t, const char *name, char mac[VM_MAC_STR]);
 /*
- * m's VMNAT_BR address, a free one (vm_nat_pick of t's maps), in place
- * of any it had; as text in addr (n bytes).  0, or -1 said.
+ * m's VMNAT_BR address, a free one (vm_nat_pick of t's maps and
+ * VM_NAT_TOP's), in place of any it had, kept in VM_NAT_TOP; as text in
+ * addr (n bytes).  The caller holds vm_lock.  0, or -1 said.
  */
 int	vm_nat_take(struct vm_map *m, struct vm_text *t, char *addr,
 	    size_t n);
@@ -431,8 +465,17 @@ void	vm_nat_seed_set(struct vm_nat_seed *s, const char *mac, uint32_t a);
 #define VMNAT_SERVICE	"/var/service/vmnat"	/* told by its 'h' */
 struct net_nat_fwd;
 struct sv_kind;
-/* s as a forward into f (its address 0).  0, or -1. */
+/*
+ * s as a forward into f (its address 0).  0, or -1; a host port the box's
+ * own (vm_fwd_reserved) refused.
+ */
 int	vm_fwd_parse(const char *s, struct net_nat_fwd *f);
+/*
+ * proto's host port p one of the box's own services', its DNAT never a
+ * forward's whatever listens at the time: sshd's 22, DNS's 53, DHCP's 67
+ * and 68, NTP's 123, DHCPv6's 546 and 547.  1, or 0.
+ */
+int	vm_fwd_reserved(uint8_t proto, uint16_t p);
 /* a and b on one port of the host's: one protocol, one port.  1, or 0. */
 int	vm_fwd_same(const struct net_nat_fwd *a, const struct net_nat_fwd *b);
 /* v's n forwards as list -v says them, into b: a,b,... or "-". */
@@ -444,16 +487,21 @@ void	vm_fwd_join(char *const *v, size_t n, char *b, size_t len);
  */
 size_t	vm_fwds(const struct vm_text *t, struct net_nat_fwd *f, size_t max);
 /*
- * Each guest's pin on VMNAT_BR (net_nat_bridge_pin) from the YAMLs t
- * holds, into p (max of them): a VM's vmnat0 NIC's MAC and its address;
- * a container's, and its port's name (CT_VETH_HOST of its NIC's
- * number).  A guest with no address there, or no NIC on it, has none;
- * one not well formed is skipped and said.  How many.
+ * Each guest's pins (net_nat_bridge_pin) from the YAMLs t holds, into p
+ * (max of them): a VM's, one a NIC on a bridge (vm_taps), its MAC and
+ * its tap's name, on VMNAT_BR its address too, on lan0 none; a
+ * container's NIC on VMNAT_BR, its MAC, its address and its port's name
+ * (CT_VETH_HOST of its NIC's number).  A NIC on VMNAT_BR with no address
+ * there has none; a guest not well formed, at an address or with a MAC a
+ * pin before has, is skipped and said.  How many.
  */
 struct net_nat_pin;
 size_t	vm_pins(const struct vm_text *t, struct net_nat_pin *p, size_t max);
 /* p's n pins: one at address a?  1 or 0. */
 int	vm_pin_taken(const struct net_nat_pin *p, size_t n, uint32_t a);
+/* p's n pins: one with MAC mac?  1 or 0. */
+int	vm_pin_mac_taken(const struct net_nat_pin *p, size_t n,
+	    const uint8_t *mac);
 /*
  * The host's own socket on proto's port p (/proc/net's tables): a TCP
  * one listening, a UDP one bound, IPv4 or IPv6.  1, 0, or -1 said.
@@ -466,8 +514,11 @@ void	vm_fwd_tell(void);
  * forwards.  0, or -1 when it is not running (its start reads them).
  */
 int	vm_nat_hup(void);
-/* k's name with a forward in its YAML: 1, or 0. */
-int	vm_fwd_had(const struct sv_kind *k, const char *name);
+/*
+ * k's name with what vmnat lays in its YAML, a forward or a VMNAT_BR
+ * address (its pin): 1, or 0.
+ */
+int	vm_nat_had(const struct sv_kind *k, const char *name);
 /*
  * swmtool vm port and ct port: k's name's forward s added (add) or
  * removed, its YAML written again, vmnat told.  Refused: no VMNAT_BR

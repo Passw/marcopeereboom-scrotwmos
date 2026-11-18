@@ -18,7 +18,7 @@
  * swmtool vm top's reads: a file's bytes, and a qemu's taps and their
  * counters.  A tap is the kernel's: each of qemu's fds that is
  * /dev/net/tun names its interface in its fdinfo ("iff:"), whoever
- * opened it (qemu-bridge-helper's tapN, a tap netdev's ifname); its
+ * opened it (the run step's swmq taps, a tap netdev's ifname); its
  * ifindex, rx_bytes and tx_bytes are in sysfs.  The roots are the
  * caller's, so regress reads a fake tree the same (test_vm_top).  These
  * reads may wait: vm_top.c's reader child calls them, never its loop.

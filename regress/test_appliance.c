@@ -14307,11 +14307,11 @@ vmupd_users(const char *name)
 
 /*
  * byol's update on a box from before swmtool vm: the vm user, and
- * on a wired uplink lan0 (its MAC, bridge.conf), once; a Wi-Fi uplink no
- * lan0; a box with them left as it is; a box with our vm user, no lan0
- * (an update with no wired uplink), lan0 on a wired one, once; an
- * owner's bridge.conf kept, lan0 added once; an owner's own vm user kept,
- * lan0 laid.
+ * on a wired uplink lan0 (its MAC; no bridge.conf: qemu-bridge-helper
+ * allows no user a tap), once; a Wi-Fi uplink no lan0; a box with them
+ * left as it is; a box with our vm user, no lan0 (an update with no wired
+ * uplink), lan0 on a wired one, once; an owner's bridge.conf kept as it
+ * is; an owner's own vm user kept, lan0 laid.
  */
 static void
 byol_vm_update(struct built *b)
@@ -14323,7 +14323,7 @@ byol_vm_update(struct built *b)
 	    "byol vm update: a box with vm and lan0: unchanged",
 	    "byol vm update: a box with vm, no lan0, wired: lan0 laid",
 	    "byol vm update: then a second update changes nothing",
-	    "byol vm update: an owner's bridge.conf: kept, lan0 allowed once",
+	    "byol vm update: an owner's bridge.conf: kept, lan0 not allowed",
 	    "byol vm update: an owner's vm user: lan0, the user kept"
 	};
 	char				*s1, *s2;
@@ -14343,7 +14343,7 @@ byol_vm_update(struct built *b)
 	    vmupd_run("vu-old", 0) == 0 &&
 	    vmupd_users("vu-old") &&
 	    vmupd_is("vu-old", "etc/sv/dhcpcd/lan0", VMUPD_MAC "\n") &&
-	    vmupd_is("vu-old", "etc/qemu/bridge.conf", "allow lan0\n");
+	    vmupd_is("vu-old", "etc/qemu/bridge.conf", NULL);
 	if (ok)
 		PASS();
 	else {
@@ -14400,7 +14400,7 @@ byol_vm_update(struct built *b)
 	ok = ok && vmupd_run("vu-nl", 0) == 0 &&
 	    vmupd_users("vu-nl") &&
 	    vmupd_is("vu-nl", "etc/sv/dhcpcd/lan0", VMUPD_MAC "\n") &&
-	    vmupd_is("vu-nl", "etc/qemu/bridge.conf", "allow lan0\n");
+	    vmupd_is("vu-nl", "etc/qemu/bridge.conf", NULL);
 	s2 = vmupd_snap("vu-nl");
 	/* The users' files, before lan0's in the snap, as they were. */
 	i = (size_t)(strstr(s1, "== etc/sv/dhcpcd/lan0") - s1);
@@ -14426,14 +14426,14 @@ byol_vm_update(struct built *b)
 		FAILM("changed");
 	}
 
-	/* An owner's bridge.conf: its lines kept, lan0 allowed once. */
+	/* An owner's bridge.conf: its lines kept, lan0 not allowed. */
 	TEST(names[6]);
 	ok = vmupd_root("vu-bc", VMUPD_NONE, 0, "allow br9\n# mine\n"
 	    "allow br1") == 0 && vmupd_run("vu-bc", 0) == 0 &&
 	    vmupd_users("vu-bc") &&
 	    vmupd_is("vu-bc", "etc/sv/dhcpcd/lan0", VMUPD_MAC "\n") &&
 	    vmupd_is("vu-bc", "etc/qemu/bridge.conf",
-	    "allow br9\n# mine\nallow br1\nallow lan0\n");
+	    "allow br9\n# mine\nallow br1");
 	s1 = vmupd_snap("vu-bc");
 	ok = ok && vmupd_run("vu-bc", 0) == 0;
 	s2 = vmupd_snap("vu-bc");
@@ -14444,7 +14444,7 @@ byol_vm_update(struct built *b)
 		PASS();
 	else {
 		show_log("vu-bc.out");
-		FAILM("bridge.conf's lines lost, or lan0 not once");
+		FAILM("bridge.conf's lines lost, or lan0 allowed");
 	}
 
 	/* An owner's own vm: lan0 laid, the user kept, unsaid. */
@@ -14453,7 +14453,7 @@ byol_vm_update(struct built *b)
 	s1 = vmupd_snap("vu-own");
 	ok = ok && vmupd_run("vu-own", 0) == 0 &&
 	    vmupd_is("vu-own", "etc/sv/dhcpcd/lan0", VMUPD_MAC "\n") &&
-	    vmupd_is("vu-own", "etc/qemu/bridge.conf", "allow lan0\n") &&
+	    vmupd_is("vu-own", "etc/qemu/bridge.conf", NULL) &&
 	    !vmupd_said("vu-own", "vm user:");
 	s2 = vmupd_snap("vu-own");
 	/* The users' files, before lan0's in the snap, as they were. */

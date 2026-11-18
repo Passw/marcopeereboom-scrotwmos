@@ -20,8 +20,8 @@
 # openbsd-8.0 VM made by swmtool vm create -n vmnat0 over images this
 # tree's builders made, booted under KVM by swmtool vm run, as the
 # service's run lays vmnat0 and watches it.  Opt-in: SWM_VM_IMAGE_LIVE=1,
-# root, KVM, a setuid qemu-bridge-helper, and, to build the images, the
-# network: about 3 GB of downloads and up to two hours (fedora's).
+# root, KVM, and, to build the images, the network: about 3 GB of
+# downloads and up to two hours (fedora's).
 # SWM_VMNAT_IMAGES names a directory the three builds already wrote
 # into: no build run, and it is left.
 #
@@ -30,7 +30,7 @@
 # /etc/subgid (the build range, scrotwmos-build, the test's), nothing of
 # the host's written.  The rest runs in mount, net and PID namespaces of
 # its own: an overlay on /etc (a vm user, a user alice with her own key,
-# swm-wl's run, bridge.conf, a resolver 192.0.2.53, nftables' conf), its
+# swm-wl's run, a resolver 192.0.2.53, nftables' conf), its
 # own /run, /var/service and /usr/local/bin (this tree's swmtool), and
 # VM_DIR bound from the test's directory under /var/tmp; its own
 # vmnat0, an uplink oh0 (192.0.2.1/24) to a peer O (192.0.2.2: the
@@ -79,7 +79,6 @@ SWMTOOL="$ROOT/build/installer/swmtool"
 VD=/var/lib/scrotwmos/vm
 VMUID=64126
 AUID=64127
-HELPER=/usr/libexec/qemu-bridge-helper
 BOOT_S=420		# the four guests, their login prompts
 GUESTS="v f o"
 
@@ -260,7 +259,6 @@ if [ "${2:-}" = inner ]; then
 
 	# The service, as fill lays it and runit runs it.
 	"$SWMTOOL" fill byol-vmnat / > "$W/fill.out" 2>&1
-	echo "allow lan0" >> /etc/qemu/bridge.conf
 	sh /etc/sv/vmnat/run > "$W/vmnat.log" 2>&1 &
 	waitline "$W/vmnat.log" 30 ', NAT$' &&
 	    [ -d /sys/class/net/vmnat0/bridge ] && echo "SERVICE=yes" >> "$R"
@@ -396,7 +394,6 @@ for _c in qemu-system-x86_64 qemu-img ssh ssh-keygen unshare nsenter ip \
     ping curl gpgv mkisofs sha256sum; do
 	command -v "$_c" > /dev/null 2>&1 || skip "no $_c"
 done
-[ -u "$HELPER" ] || skip "no setuid $HELPER"
 [ -x "$SWMTOOL" ] || skip "no swmtool (make swmtool)"
 for _h in nat_ensure dhcp_serve dns_serve vga_text; do
 	[ -x "$B/$_h" ] || skip "no $_h (make -C regress)"

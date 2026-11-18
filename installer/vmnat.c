@@ -45,8 +45,13 @@
  * address, forward or the gateway's; a guest not pinned yet sends
  * nothing through.
  * No DHCP: swmtool vm create picks each guest's address and seeds it,
- * the gateway its resolver.  qemu-bridge-helper puts a VM's tap in
- * it (/etc/qemu/bridge.conf allows it, swmtool fill byol-vmnat).
+ * the gateway its resolver.  A VM's run step makes its taps, as root,
+ * by their names (VM_TAP_HOST), ports of VMNAT_BR or lan0, and hands
+ * qemu their fds: each pinned by its name.  The fd's holder may set its
+ * tap's MAC (SIOCSIFHWADDR on the fd): the bridge would then send it
+ * the frames for that MAC, another guest's or the router's.  vmnat
+ * watches rtnetlink's links (tap_sweep) and deletes such a tap; the
+ * pins' way out (pin-fwd, pin-out) drops those frames meanwhile.
  *
  * A user's containers (doc/design-byol-containers.md, "Rootless", "The
  * network"): vmnat lays their NICs, on CT_NAT_SOCK, the place helper's
@@ -62,7 +67,11 @@
  * Its lease is learned here, on the host's side (nat_snoop): a DHCPACK
  * the bridge sends out the container's port, never what the user's own
  * namespace hears; pinned while it holds.
+ * The snoop's socket is open only while such a port is pinned, and
+ * reads VMNAT_SNOOP_MAX frames a wake.
  * A change re-lays the forwards and pins at most once a second.
+ * A lay that fails takes VMNAT_BR down before the run ends: no guest's
+ * frame crosses it without its rules.
  */
 
 #include <sys/ioctl.h>
@@ -81,6 +90,7 @@
 #include <linux/netfilter/nfnetlink.h>
 #include <linux/netfilter/nf_tables.h>
 #include <linux/nsfs.h>
+#include <linux/rtnetlink.h>
 
 #include <dirent.h>
 #include <err.h>
@@ -111,6 +121,8 @@
 #define VMNAT_SYS	"/sys/class/net/" VMNAT_BR "/bridge"
 #define VMNAT_RETRY_S	60	/* a failed lay, the run ended this late */
 #define VMNAT_FWD_MASK	"0x4000"	/* 01:80:c2:00:00:0e, LLDP, forwarded */
+#define VMNAT_SNOOP_MAX	64	/* the snoop's frames a wake */
+#define VMNAT_ADDR_SET	3	/* addr_assign_type's NET_ADDR_SET */
 
 /*
  * The guests' resolver, their gateway's 53 sent on to the host's
@@ -138,11 +150,13 @@ static struct net_nat_fwd	chg[2 * VM_FWD_MAX];
 static size_t			nchg;
 
 /*
- * The guests pinned (vm_pins): at most one each of VMNAT_BR's addresses;
- * a user's containers' lan0 NICs (nat_lan_pins) after them, as many.
+ * The guests pinned (vm_pins): a VM's NICs, on VMNAT_BR at most one each
+ * of its addresses, on lan0 as many, and root's containers', twice
+ * VMNAT_PINS; a user's containers' lan0 NICs (nat_lan_pins) after them,
+ * VMNAT_PINS more.
  */
 #define VMNAT_PINS	(~VMNAT_MASK + 1)
-static struct net_nat_pin	pin[2 * VMNAT_PINS];
+static struct net_nat_pin	pin[3 * VMNAT_PINS];
 static size_t			npin;
 
 /* A HUP's lay, at most once a second: due (ms; 0 none), the last one. */
@@ -297,7 +311,7 @@ fwd_read(void)
 		warnx("%s: forwards and pins not read; none laid", VMNAT_BR);
 	else {
 		k = vm_fwds(&t, n, VM_FWD_MAX);
-		npin = vm_pins(&t, pin, VMNAT_PINS);
+		npin = vm_pins(&t, pin, 2 * VMNAT_PINS);
 		npin += nat_lan_pins(pin, npin, sizeof(pin) / sizeof(pin[0]));
 		vm_text_free(&t);
 		for (i = 0; i < k; i++)
@@ -328,7 +342,7 @@ static int
 pin_lay(void)
 {
 	if (net_nat_bridge_pin(VMNAT_BR, "lan0", CT_VETH_PREFIX, CT_VETH_USER,
-	    pin, npin) == 0)
+	    VM_TAP_PREFIX, pin, npin) == 0)
 		return (0);
 	warn("%s: pins not laid", VMNAT_BR);
 	return (-1);
@@ -367,6 +381,48 @@ fwd_ct(void)
 	return (0);
 }
 
+/* net_nat_bridge's rules, then the forwards'.  0, or -1 said. */
+static int
+rules_lay(void)
+{
+	if (net_nat_bridge(VMNAT_BR, VMNAT_NET, VMNAT_MASK, VMNAT_GW,
+	    resolv_dns) != 0) {
+		warn("%s: NAT rules not laid", VMNAT_BR);
+		return (-1);
+	}
+	if (net_nat_bridge_fwd(VMNAT_BR, VMNAT_NET, VMNAT_MASK, fwd,
+	    nfwd) != 0) {
+		warn("%s: forwards not laid", VMNAT_BR);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * A lay failed: VMNAT_BR down, so nothing crosses it without its rules,
+ * then the run's end VMNAT_RETRY_S on (runit's again, which lays them
+ * and brings it up).  1.
+ */
+static int
+vmnat_fail(void)
+{
+	struct nl_link	l;
+	int		rq = -1;
+
+	if (nl_link_get(VMNAT_BR, 0, &l) != 0)
+		;	/* none made: nothing crosses it */
+	else if ((rq = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_ROUTE)) == -1 || nl_link_up(rq, l.index, 0) != 0)
+		warn("%s: not down", VMNAT_BR);
+	else
+		printf("%s: down till the rules are laid\n", VMNAT_BR);
+	if (rq != -1)
+		(void)close(rq);
+	(void)fflush(stdout);
+	(void)sleep(VMNAT_RETRY_S);
+	return (1);
+}
+
 /* The bridge, its address, forwarding and the rules (above).  0, -1 said. */
 static int
 vmnat_lay(void)
@@ -400,18 +456,20 @@ vmnat_lay(void)
 	else if (sys_put(VMNAT_SYS "/no_linklocal_learn", "1") != 0 ||
 	    sys_put(VMNAT_SYS "/group_fwd_mask", VMNAT_FWD_MASK) != 0)
 		warn("%s: link-local learning not off", VMNAT_BR);
-	/* The pins before the bridge is up: no frame meets it bare. */
+	/*
+	 * The pins and the rules before the bridge is up, and forwarding
+	 * after them: no frame meets it bare.
+	 */
 	else if (pin_lay() != 0)
 		rc = -1;
 	else if (nl_addr_set(rq, l.index, VMNAT_GW, VMNAT_BITS) != 0)
 		warn("%s: no address", VMNAT_BR);
-	else if (nl_link_up(rq, l.index, 1) != 0)
-		warn("%s: not up", VMNAT_BR);
+	else if (rules_lay() != 0)
+		rc = -1;
 	else if (net_ip_forward(1) != 0)
 		warn("IPv4 forwarding not on");
-	else if (net_nat_bridge(VMNAT_BR, VMNAT_NET, VMNAT_MASK, VMNAT_GW,
-	    resolv_dns, fwd, nfwd) != 0)
-		warn("%s: NAT rules not laid", VMNAT_BR);
+	else if (nl_link_up(rq, l.index, 1) != 0)
+		warn("%s: not up", VMNAT_BR);
 	else
 		rc = 0;
 	(void)close(rq);
@@ -491,12 +549,7 @@ vmnat_heal(void)
 	}
 	if (r == 1 && p == 1)
 		return (0);
-	if (net_nat_bridge(VMNAT_BR, VMNAT_NET, VMNAT_MASK, VMNAT_GW,
-	    resolv_dns, fwd, nfwd) != 0) {
-		warn("%s: NAT rules not laid again", VMNAT_BR);
-		return (-1);
-	}
-	if (pin_lay() != 0)
+	if (rules_lay() != 0 || pin_lay() != 0)
 		return (-1);
 	if (vmnat_ct() != 0)
 		return (-1);
@@ -1435,8 +1488,9 @@ nat_lan_lease(const char *user, const char *name, const struct ct_nic *nic)
  * (ct_nic_names', CT_VETH_USER's), its MAC; its address its record's
  * static one, its lease's (CT_NAT_RUN) while it holds one, else none:
  * a lease's asking alone and IPv6 (net_nat_bridge_pin).  An address
- * any pin has already: none.  lan0 root no more grants (nat_lan_ok): no
- * pin, so its port sends nothing.  How many.
+ * any pin has already: none; a MAC any pin has: no pin.  lan0 root no
+ * more grants (nat_lan_ok): no pin, so its port sends nothing.  How
+ * many.
  */
 static size_t
 nat_lan_pins(struct net_nat_pin *p, size_t n, size_t max)
@@ -1475,6 +1529,13 @@ nat_lan_pins(struct net_nat_pin *p, size_t n, size_t max)
 			a = c.lan.addr;
 			if (c.lan.dhcp)
 				a = nat_lan_lease(u, nm, &c.nic[x]);
+			if (vm_pin_mac_taken(p, n + got, c.nic[x].mac)) {
+				warnx("lan0: %s's %s: a second guest's MAC: "
+				    "not pinned", u, nm);
+				vm_map_free(&m);
+				ct_conf_free(&c);
+				continue;
+			}
 			if (a != 0 && vm_pin_taken(p, n + got, a)) {
 				warnx("lan0: %s's %s: a second guest's "
 				    "address: not pinned to it", u, nm);
@@ -1566,7 +1627,23 @@ nat_dhcp_opts(const uint8_t *o, size_t n, int *type, uint32_t *mask,
 }
 
 /*
- * The snoop's frames, read till none is left: a DHCPACK (or NAK) the
+ * The snoop's socket open while a lan0: dhcp port is pinned (nat_lans),
+ * closed while none is: *fd, -1 when closed.
+ */
+static void
+nat_snoop_follow(int *fd)
+{
+	if (nnat_lans > 0 && *fd < 0)
+		*fd = nat_snoop_open();
+	else if (nnat_lans == 0 && *fd >= 0) {
+		(void)close(*fd);
+		*fd = -1;
+	}
+}
+
+/*
+ * The snoop's frames, VMNAT_SNOOP_MAX at most, the rest the next wake's
+ * (poll's level): a DHCPACK (or NAK) the
  * host sends out a user's lan0: dhcp port (PACKET_OUTGOING: the
  * bridge's, from the LAN's server or the host -- a user's port sends no
  * UDP from 67, net_nat's pins), to its MAC, is that container's lease
@@ -1586,9 +1663,9 @@ nat_snoop(int fd)
 	char			 ifn[IF_NAMESIZE];
 	ssize_t			 n;
 	size_t			 i, ihl;
-	int			 type;
+	int			 type, k;
 
-	for (;;) {
+	for (k = 0; k < VMNAT_SNOOP_MAX; k++) {
 		sl = sizeof(sll);
 		if ((n = recvfrom(fd, f, sizeof(f), 0, (struct sockaddr *)&sll,
 		    &sl)) <= 0)
@@ -1631,6 +1708,94 @@ nat_snoop(int fd)
 		if (why == NULL && lay_due == 0)
 			lay_due = sv_now_ms();
 	}
+}
+
+/*
+ * rtnetlink's link group joined: its fd, nonblocking, or -1 said.
+ * Joined before the first sweep, so no MAC set after it goes unheard.
+ */
+static int
+link_watch(void)
+{
+	struct sockaddr_nl	sa;
+	int			fd;
+
+	memset(&sa, 0, sizeof(sa));
+	sa.nl_family = AF_NETLINK;
+	sa.nl_groups = RTMGRP_LINK;
+	if ((fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK,
+	    NETLINK_ROUTE)) == -1 || bind(fd, (struct sockaddr *)&sa,
+	    sizeof(sa)) != 0) {
+		warn("rtnetlink's links");
+		if (fd != -1)
+			(void)close(fd);
+		return (-1);
+	}
+	return (fd);
+}
+
+/*
+ * br's ports that are VMs' taps (VM_TAP_PREFIX) with a MAC set since
+ * they were made (addr_assign_type NET_ADDR_SET: the run step sets
+ * none; the fd's holder's SIOCSIFHWADDR does), deleted over rq, said:
+ * the bridge would send that tap the frames of the MAC it took.
+ */
+static void
+tap_sweep_br(int rq, const char *br)
+{
+	struct dirent	*e;
+	DIR		*d;
+	char		 dir[PATH_MAX];
+
+	(void)snprintf(dir, sizeof(dir), "/sys/class/net/%s/brif", br);
+	if ((d = opendir(dir)) == NULL)
+		return;
+	while ((e = readdir(d)) != NULL) {
+		if (strncmp(e->d_name, VM_TAP_PREFIX,
+		    sizeof(VM_TAP_PREFIX) - 1) != 0)
+			continue;
+		(void)snprintf(dir, sizeof(dir), "/sys/class/net/%s",
+		    e->d_name);
+		if (sys_num(dir, "addr_assign_type", 0) != VMNAT_ADDR_SET)
+			continue;
+		if (nl_link_del(rq, e->d_name) != 0)
+			warn("%s: its MAC set since it was made, not deleted",
+			    e->d_name);
+		else
+			printf("%s: %s: its MAC set since it was made: "
+			    "deleted\n", br, e->d_name);
+	}
+	(void)closedir(d);
+	(void)fflush(stdout);
+}
+
+/*
+ * The link group's messages on ev read and dropped (a lost one, ENOBUFS,
+ * the same), then both bridges swept (tap_sweep_br).  Exits on a socket
+ * closed or broken.
+ */
+static void
+tap_sweep(int ev)
+{
+	static uint8_t	buf[32768];
+	ssize_t		n;
+	int		rq;
+
+	if (ev >= 0) {
+		while ((n = recv(ev, buf, sizeof(buf), MSG_DONTWAIT)) > 0)
+			continue;
+		if (n == 0 || (n == -1 && errno != EAGAIN && errno != EINTR &&
+		    errno != ENOBUFS))
+			err(1, "rtnetlink's links");
+	}
+	if ((rq = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_ROUTE)) == -1) {
+		warn("rtnetlink");
+		return;
+	}
+	tap_sweep_br(rq, VMNAT_BR);
+	tap_sweep_br(rq, "lan0");
+	(void)close(rq);
 }
 
 /*
@@ -1718,10 +1883,10 @@ int
 cmd_vmnat(int argc, char **argv)
 {
 	struct passwd	*pw;
-	struct pollfd	 pfd[5];
+	struct pollfd	 pfd[6];
 	sigset_t	 set;
 	long long	 now, due;
-	int		 fd, hup, lfd, sfd, shut[5];
+	int		 fd, hup, lfd, sfd = -1, ev, shut[6];
 
 	(void)argv;
 	if (argc != 1) {
@@ -1748,10 +1913,11 @@ cmd_vmnat(int argc, char **argv)
 	}
 	fwd_read();
 	if ((fd = nft_watch()) < 0 || vmnat_lay() != 0 || vmnat_ct() != 0 ||
-	    fwd_ct() != 0) {
-		(void)sleep(VMNAT_RETRY_S);
-		return (1);
-	}
+	    fwd_ct() != 0)
+		return (vmnat_fail());
+	/* None: a tap's MAC set goes unheard; the pins' way out holds. */
+	ev = link_watch();
+	tap_sweep(-1);
 	printf("%s: %u.%u.%u.%u/%d, NAT\n", VMNAT_BR, VMNAT_GW >> 24,
 	    (VMNAT_GW >> 16) & 0xff, (VMNAT_GW >> 8) & 0xff, VMNAT_GW & 0xff,
 	    VMNAT_BITS);
@@ -1760,12 +1926,13 @@ cmd_vmnat(int argc, char **argv)
 	if ((lfd = ct_helper_listen(CT_NAT_SOCK)) >= 0)
 		printf("%s: a user's NICs on %s\n", VMNAT_BR, CT_NAT_SOCK);
 	(void)fflush(stdout);
-	sfd = nat_snoop_open();
+	nat_snoop_follow(&sfd);
 	shut[0] = fd;
 	shut[1] = resolv.fd;
 	shut[2] = hup;
 	shut[3] = lfd;
 	shut[4] = sfd;
+	shut[5] = ev;
 	pfd[0].fd = fd;
 	pfd[0].events = POLLIN;
 	pfd[1].fd = resolv.fd;		/* -1: poll ignores it */
@@ -1774,11 +1941,15 @@ cmd_vmnat(int argc, char **argv)
 	pfd[2].events = POLLIN;
 	pfd[3].fd = lfd;
 	pfd[3].events = POLLIN;
-	pfd[4].fd = sfd;
 	pfd[4].events = POLLIN;
+	pfd[5].fd = ev;
+	pfd[5].events = POLLIN;
 	for (;;) {
 		pfd[0].revents = pfd[1].revents = pfd[2].revents = 0;
-		pfd[3].revents = pfd[4].revents = 0;
+		pfd[3].revents = pfd[4].revents = pfd[5].revents = 0;
+		/* The snoop's, as the last lay found the lan0: dhcp ports. */
+		nat_snoop_follow(&sfd);
+		pfd[4].fd = shut[4] = sfd;
 		/* No timer but a read or a lay due: a wait on events alone. */
 		now = sv_now_ms();
 		due = resolv_due;
@@ -1787,7 +1958,7 @@ cmd_vmnat(int argc, char **argv)
 		/* A lease's end: its pin gone then. */
 		if (lease_due != 0 && (due == 0 || lease_due < due))
 			due = lease_due;
-		if (poll(pfd, 5, due == 0 ? -1 : due <= now ? 0 :
+		if (poll(pfd, 6, due == 0 ? -1 : due <= now ? 0 :
 		    (int)(due - now)) == -1) {
 			if (errno == EINTR)
 				continue;
@@ -1798,9 +1969,11 @@ cmd_vmnat(int argc, char **argv)
 		if (pfd[2].revents != 0)
 			sig_read(hup);
 		if (pfd[3].revents != 0)
-			nat_take(lfd, shut, 5);
+			nat_take(lfd, shut, 6);
 		if (pfd[4].revents != 0)
 			nat_snoop(sfd);
+		if (pfd[5].revents != 0)
+			tap_sweep(ev);
 		if (lease_due != 0 && sv_now_ms() >= lease_due &&
 		    lay_due == 0)
 			lay_due = sv_now_ms();
@@ -1810,9 +1983,7 @@ cmd_vmnat(int argc, char **argv)
 		    (resolv_due != 0 && sv_now_ms() >= resolv_due &&
 		    resolv_read() != 0) ||
 		    (pfd[0].revents != 0 && nft_events(fd) &&
-		    vmnat_heal() != 0)) {
-			(void)sleep(VMNAT_RETRY_S);
-			return (1);
-		}
+		    vmnat_heal() != 0))
+			return (vmnat_fail());
 	}
 }

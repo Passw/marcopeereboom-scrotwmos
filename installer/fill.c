@@ -60,17 +60,17 @@
  *
  *   swmtool fill byol-lan0 <mnt>
  *	The uplink the install went out on, when wired, the bridge lan0 on
- *	the box: its MAC in /etc/sv/dhcpcd/lan0, and /etc/qemu/bridge.conf
- *	allows lan0, the file's own lines kept.  A Wi-Fi uplink cannot be
+ *	the box: its MAC in /etc/sv/dhcpcd/lan0.  A Wi-Fi uplink cannot be
  *	bridged: none.  A root with lan0, or swmtool vm's user, is left
  *	as it is (an update's).
  *
  *   swmtool fill byol-vmnat <mnt>
  *	byol's NAT bridge for its VMs, vmnat0, on any uplink: its service,
- *	/etc/sv/vmnat (swmtool vmnat once a boot, its log svlogd's), on, and
- *	/etc/qemu/bridge.conf allows vmnat0, the file's own lines kept.
- *	Install's and every update's, the same words: a second run changes
- *	nothing.
+ *	/etc/sv/vmnat (swmtool vmnat once a boot, its log svlogd's), on; and
+ *	/etc/qemu/bridge.conf's allow lan0 and allow vmnat0 taken out, the
+ *	file's other lines kept: a VM's run step makes its taps itself, and
+ *	no user gets one by qemu-bridge-helper.  Install's and every
+ *	update's, the same words: a second run changes nothing.
  *
  *   swmtool fill byol-vm-user <mnt>
  *	swmtool vm's user, a system one in kvm with no shell, by useradd
@@ -1240,15 +1240,15 @@ byol_tpm(int rootfd)
  * A box the install found on a wired uplink (swmtool fill byol-lan0) has
  * its MAC in the service's lan0: that NIC goes in the bridge lan0, which
  * takes its MAC, so its lease stays its own; the VMs' taps join lan0
- * (/etc/qemu/bridge.conf).  Void's run sources the conf in the service's
+ * (swmtool vm run).  Void's run sources the conf in the service's
  * directory, at each start: lan0 is made once, the NIC found by its MAC
  * whatever this kernel names it.  dhcpcd runs on lan0 and on each real
  * NIC (a link with a device, /sys/class/net/<if>/device), Wi-Fi too, but
  * the NIC in lan0: its -z (allowinterfaces) list, made here at each
  * start, so no user's bridge, tun or wg link gets dhcpcd.  -Z
- * (denyinterfaces), lan0 or none, keeps the VMs' taps
- * (qemu-bridge-helper's tapN), the containers' veths (swmc, ct.h's
- * CT_VETH_PREFIX; a user's, swmu, CT_VETH_USER), the NAT bridge vmnat0
+ * (denyinterfaces), lan0 or none, keeps the VMs' taps (swmq, vm.h's
+ * VM_TAP_PREFIX; any tapN, a user's own), the containers' veths (swmc,
+ * ct.h's CT_VETH_PREFIX; a user's, swmu, CT_VETH_USER), the NAT bridge vmnat0
  * and the sessions' links (swmt, swmv) out, and the NIC in lan0: a
  * guest's DHCP server would give the box a lease, a route and a
  * resolver.  Void's run expands OPTS unquoted in the service's
@@ -1267,12 +1267,14 @@ byol_tpm(int rootfd)
 static const char	byol_dhcpcd_conf[] = "# scrotwmos: no ARP probe, "
     "no start delay.\n"
     "OPTS='-M -q -A --nodelay'\n"
-    "# Never on the VMs' taps, the containers' veths (swmc, swmu), the NAT\n"
-    "# bridge vmnat0 or the sessions' links (swmt, swmv): a guest's DHCP\n"
-    "# server would give the box a lease, a route and a resolver.\n"
-    "deny='tap*," CT_VETH_PREFIX "*," CT_VETH_USER "*,vmnat0,swmt*,swmv*'\n"
+    "# Never on the VMs' taps (swmq, tap), the containers' veths (swmc,\n"
+    "# swmu), the NAT bridge vmnat0 or the sessions' links (swmt, swmv): a\n"
+    "# guest's DHCP server would give the box a lease, a route and a\n"
+    "# resolver.\n"
+    "deny='" VM_TAP_PREFIX "*,tap*," CT_VETH_PREFIX "*," CT_VETH_USER
+    "*,vmnat0,swmt*,swmv*'\n"
     "# The wired uplink the install found (its MAC in lan0), in the bridge\n"
-    "# lan0 for the VMs (/etc/qemu/bridge.conf).  dhcpcd on every other\n"
+    "# lan0 for the VMs (swmtool vm run).  dhcpcd on every other\n"
     "# link; with the NIC in lan0, on lan0 and the real NICs, not that NIC.\n"
     "if read -r mac < lan0 2>/dev/null; then\n"
     "\tnic=\n"
@@ -2459,24 +2461,43 @@ line_add(int d, const char *name, const char *buf, size_t len,
 }
 
 /*
- * /etc/qemu/bridge.conf in the root rootfd allows the bridge br: the line
- * added when it has none.  0, or -1 said.
+ * /etc/qemu/bridge.conf in the root rootfd with no line allow lan0 or
+ * allow VMNAT_BR, which an install before wrote: they let every user of
+ * the box put a tap in either bridge by the setuid qemu-bridge-helper.
+ * The file's other lines kept; none, or none of them, nothing written.
+ * 0, or -1 said.
  */
 static int
-bridge_allow(int rootfd, const char *br)
+bridge_unallow(int rootfd)
 {
-	char	*bc, key[IFNAMSIZ + 8], line[IFNAMSIZ + 9];
-	size_t	 len;
-	int	 d, rc = -1;
+	static const char *const	ours[] = { "allow lan0",
+	    "allow " VMNAT_BR };
+	const char			*s, *e;
+	char				*bc, *out;
+	size_t				 len, n = 0, l, i;
+	int				 d, rc = -1, drop;
 
-	if (dirs_in(rootfd, "etc/qemu") != 0 ||
-	    (d = dir_in(rootfd, "etc/qemu")) < 0)
-		return (-1);
-	(void)snprintf(key, sizeof(key), "allow %s", br);
-	(void)snprintf(line, sizeof(line), "%s\n", key);
-	if ((bc = read_at(d, "bridge.conf", &len)) != NULL)
-		rc = line_at(bc, key, 1) != NULL ? 0 :
-		    line_add(d, "bridge.conf", bc, len, line);
+	if ((d = dir_in(rootfd, "etc/qemu")) < 0)
+		return (errno == ENOENT ? 0 : -1);
+	if ((bc = read_at(d, "bridge.conf", &len)) == NULL ||
+	    (out = malloc(len + 1)) == NULL)
+		goto out;
+	for (s = bc; *s != '\0'; s = e) {
+		e = s + strcspn(s, "\n");
+		l = (size_t)(e - s);
+		if (*e == '\n')
+			e++;
+		for (i = 0, drop = 0; i < sizeof(ours) / sizeof(ours[0]); i++)
+			drop |= l == strlen(ours[i]) &&
+			    strncmp(s, ours[i], l) == 0;
+		if (!drop) {
+			memcpy(out + n, s, (size_t)(e - s));
+			n += (size_t)(e - s);
+		}
+	}
+	rc = n == len ? 0 : fill_file_at(d, "bridge.conf", out, n, 0644);
+	free(out);
+out:
 	free(bc);
 	(void)close(d);
 	return (rc);
@@ -2529,7 +2550,7 @@ out:
 /*
  * swmtool fill byol-lan0 <mnt>: the uplink this install went out on,
  * wired, bridged on the box as lan0 for its VMs: its MAC in dhcpcd's
- * service (byol_dhcpcd_conf), and lan0 allowed to qemu-bridge-helper.  A
+ * service (byol_dhcpcd_conf).  A
  * Wi-Fi uplink cannot be bridged: no lan0.  A root with our lan0 file
  * is left as it is: its network stays the one it boots with.  One
  * without it (an install or update with no wired uplink) gets lan0 on
@@ -2567,8 +2588,7 @@ fill_byol_lan0(int argc, char **argv)
 	}
 	/* lan0 last: a run cut before it is run again whole. */
 	(void)snprintf(words, sizeof(words), "%s\n", mac);
-	if (bridge_allow(rootfd, "lan0") != 0 ||
-	    dirs_in(rootfd, "etc/sv/dhcpcd") != 0 ||
+	if (dirs_in(rootfd, "etc/sv/dhcpcd") != 0 ||
 	    (d = dir_in(rootfd, "etc/sv/dhcpcd")) < 0)
 		goto out;
 	w = fill_file_at(d, "lan0", words, strlen(words), 0644);
@@ -2605,8 +2625,9 @@ static const char	byol_vmnat_log[] = "#!/bin/sh\n"
 
 /*
  * swmtool fill byol-vmnat <mnt>: byol's NAT bridge, VMNAT_BR, on any
- * uplink: its service and its log, on, and VMNAT_BR allowed to
- * qemu-bridge-helper.  The same words each run: install's, and an
+ * uplink: its service and its log, on; and qemu-bridge-helper allowed
+ * neither bridge (bridge_unallow).  The same words each run: install's,
+ * and an
  * update's on a box from before it.  lan0, its dhcpcd and the VMs' YAML
  * are not touched.
  */
@@ -2640,7 +2661,7 @@ fill_byol_vmnat(int argc, char **argv)
 		    0755) != 0;
 		(void)close(d);
 	}
-	if (rc == 0 && (bridge_allow(rootfd, VMNAT_BR) != 0 ||
+	if (rc == 0 && (bridge_unallow(rootfd) != 0 ||
 	    link_in(rootfd, "etc/runit/runsvdir/default", "vmnat",
 	    "/etc/sv/vmnat") != 0))
 		rc = 1;

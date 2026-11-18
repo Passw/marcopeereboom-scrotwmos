@@ -17,7 +17,9 @@
 /*
  * A VM's NICs, create's and clone's (vm_image.c): -n's word, each NIC's
  * netdev and device in the YAML, its address on VMNAT_BR picked, that
- * NIC's words for the seed, and its address as list says it (vm.c);
+ * NIC's words for the seed, and its address as list says it (vm.c); its
+ * NICs on a bridge, the taps the run step makes (vm_taps), and every
+ * guest's pins (vm_pins, vmnat's);
  * the forwards to that address, their words and every guest's
  * (vm_fwd.c's port, vmnat's rules).  No file read, no qemu: regress runs
  * them on maps and text of its own (test_vm_nic).
@@ -94,11 +96,11 @@ vm_nat_addr_get(const struct vm_map *m, uint32_t *a)
 }
 
 uint32_t
-vm_nat_pick(const struct vm_map *m, size_t n)
+vm_nat_pick(const struct vm_map *m, size_t n, uint32_t top)
 {
 	struct vm_opt	*o;
 	uint8_t		 taken[(~VMNAT_MASK + 1) / 8];
-	uint32_t	 a, top = 0, h;
+	uint32_t	 a, h;
 	size_t		 i, j;
 
 	memset(taken, 0, sizeof(taken));
@@ -115,7 +117,8 @@ vm_nat_pick(const struct vm_map *m, size_t n)
 				top = a;
 		}
 	}
-	for (a = top != 0 ? top + 1 : VMNAT_FIRST; a <= VMNAT_LAST; a++)
+	for (a = top >= VMNAT_FIRST ? top + 1 : VMNAT_FIRST; a <= VMNAT_LAST;
+	    a++)
 		if (!(taken[(a & ~VMNAT_MASK) / 8] &
 		    (1U << ((a & ~VMNAT_MASK) % 8))))
 			return (a);
@@ -151,33 +154,73 @@ part(const char *v, const char *key, char *b, size_t n)
 }
 
 int
+vm_taps(const struct vm_map *m, struct vm_tap *t, size_t max, char *why,
+    size_t len)
+{
+	const struct vm_opt	*nd, *dev;
+	char			 id[NIC_ID_MAX];
+	size_t			 i, j, n = 0;
+
+	if ((nd = vm_map_get(m, "netdev")) == NULL)
+		return (0);
+	dev = vm_map_get(m, "device");
+	for (i = 0; i < nd->n; i++) {
+		if (nd->v[i] == NULL || strncmp(nd->v[i], "bridge,", 7) != 0)
+			continue;
+		if (n == max) {
+			(void)snprintf(why, len, "past %zu NICs on a bridge",
+			    max);
+			return (-1);
+		}
+		memset(&t[n], 0, sizeof(t[n]));
+		t[n].netdev = nd->v[i];
+		if (!part(nd->v[i], "id=", t[n].id, sizeof(t[n].id)) ||
+		    !part(nd->v[i], "br=", t[n].br, sizeof(t[n].br))) {
+			(void)snprintf(why, len, "%s: no id or br", nd->v[i]);
+			return (-1);
+		}
+		if (strcmp(t[n].br, "lan0") != 0 &&
+		    strcmp(t[n].br, VMNAT_BR) != 0) {
+			(void)snprintf(why, len, "%s: a bridge not lan0 or "
+			    VMNAT_BR, nd->v[i]);
+			return (-1);
+		}
+		for (j = 0; dev != NULL && j < dev->n; j++)
+			if (dev->v[j] != NULL &&
+			    part(dev->v[j], "netdev=", id, sizeof(id)) &&
+			    strcmp(id, t[n].id) == 0 &&
+			    part(dev->v[j], "mac=", t[n].mac, sizeof(t[n].mac)))
+				break;
+		if (dev == NULL || j == dev->n ||
+		    vm_mac_parse(t[n].mac, t[n].addr) != 0) {
+			(void)snprintf(why, len, "%s: no device with a MAC",
+			    nd->v[i]);
+			return (-1);
+		}
+		(void)snprintf(t[n].name, sizeof(t[n].name), VM_TAP_HOST,
+		    t[n].addr[3], t[n].addr[4], t[n].addr[5], (int)n);
+		n++;
+	}
+	return ((int)n);
+}
+
+int
 vm_nat_seed(const struct vm_map *m, struct vm_nat_seed *s, char *why,
     size_t len)
 {
 	struct vm_opt	*o;
-	char		 id[NIC_ID_MAX], b[NIC_ID_MAX];
+	struct vm_tap	 t[VM_TAPS_MAX];
 	uint32_t	 a;
-	size_t		 j;
-	int		 nic = 0;
+	int		 i, n;
 
 	memset(s, 0, sizeof(*s));
-	id[0] = '\0';
-	if ((o = vm_map_get(m, "netdev")) != NULL)
-		for (j = 0; j < o->n && id[0] == '\0'; j++)
-			if (o->v[j] != NULL &&
-			    strncmp(o->v[j], "bridge,", 7) == 0 &&
-			    part(o->v[j], "br=", b, sizeof(b)) &&
-			    strcmp(b, VMNAT_BR) == 0)
-				(void)part(o->v[j], "id=", id, sizeof(id));
-	if (id[0] != '\0' && (o = vm_map_get(m, "device")) != NULL)
-		for (j = 0; j < o->n && !nic; j++)
-			nic = o->v[j] != NULL &&
-			    part(o->v[j], "netdev=", b, sizeof(b)) &&
-			    strcmp(b, id) == 0 &&
-			    part(o->v[j], "mac=", s->mac, sizeof(s->mac));
-	if ((o = vm_map_get(m, VMNAT_BR)) == NULL && id[0] == '\0')
+	if ((n = vm_taps(m, t, VM_TAPS_MAX, why, len)) < 0)
+		return (-1);
+	for (i = 0; i < n && strcmp(t[i].br, VMNAT_BR) != 0; i++)
+		continue;
+	if ((o = vm_map_get(m, VMNAT_BR)) == NULL && i == n)
 		return (0);
-	if (o == NULL || !nic) {
+	if (o == NULL || i == n) {
 		(void)snprintf(why, len, VMNAT_BR ": %s", o == NULL ?
 		    "a NIC, no address" : "an address, no NIC with a MAC");
 		return (-1);
@@ -187,7 +230,7 @@ vm_nat_seed(const struct vm_map *m, struct vm_nat_seed *s, char *why,
 		    "subnet");
 		return (-1);
 	}
-	vm_nat_seed_set(s, NULL, a);
+	vm_nat_seed_set(s, t[i].mac, a);
 	return (1);
 }
 
@@ -243,6 +286,25 @@ fwd_port(const char *s, const char **end, uint16_t *p)
 }
 
 int
+vm_fwd_reserved(uint8_t proto, uint16_t p)
+{
+	static const struct {
+		uint8_t		proto;
+		uint16_t	port;
+	} own[] = {
+		{ IPPROTO_TCP, 22 }, { IPPROTO_TCP, 53 }, { IPPROTO_UDP, 53 },
+		{ IPPROTO_UDP, 67 }, { IPPROTO_UDP, 68 }, { IPPROTO_UDP, 123 },
+		{ IPPROTO_UDP, 546 }, { IPPROTO_UDP, 547 },
+	};
+	size_t	i;
+
+	for (i = 0; i < sizeof(own) / sizeof(own[0]); i++)
+		if (own[i].proto == proto && own[i].port == p)
+			return (1);
+	return (0);
+}
+
+int
 vm_fwd_parse(const char *s, struct net_nat_fwd *f)
 {
 	const char	*e;
@@ -255,7 +317,8 @@ vm_fwd_parse(const char *s, struct net_nat_fwd *f)
 	else
 		return (-1);
 	if (fwd_port(s + 4, &e, &f->host) != 0 || *e != ':' ||
-	    fwd_port(e + 1, &e, &f->guest) != 0 || *e != '\0')
+	    fwd_port(e + 1, &e, &f->guest) != 0 || *e != '\0' ||
+	    vm_fwd_reserved(f->proto, f->host))
 		return (-1);
 	return (0);
 }
@@ -355,44 +418,97 @@ vm_pin_taken(const struct net_nat_pin *p, size_t n, uint32_t a)
 	return (0);
 }
 
+int
+vm_pin_mac_taken(const struct net_nat_pin *p, size_t n, const uint8_t *mac)
+{
+	size_t	i;
+
+	for (i = 0; i < n; i++)
+		if (memcmp(p[i].mac, mac, VM_MAC_LEN) == 0)
+			return (1);
+	return (0);
+}
+
+/*
+ * A guest's pin into p[*n] (max), said and left out when its address
+ * (not 0) or its MAC a pin before has.
+ */
+static void
+pin_add(struct net_nat_pin *p, size_t *n, size_t max, const uint8_t *mac,
+    uint32_t a, const char *port)
+{
+	struct in_addr	in;
+	char		as[INET_ADDRSTRLEN];
+
+	in.s_addr = htonl(a);
+	(void)inet_ntop(AF_INET, &in, as, sizeof(as));
+	if (*n == max)
+		warnx("%s: past %zu pins: not pinned", port, max);
+	else if (a != 0 && vm_pin_taken(p, *n, a))
+		warnx("%s %s: a second guest's: not pinned", VMNAT_BR, as);
+	else if (vm_pin_mac_taken(p, *n, mac))
+		warnx("%s: %02x:%02x:%02x:%02x:%02x:%02x a second guest's "
+		    "MAC: not pinned", port, mac[0], mac[1], mac[2], mac[3],
+		    mac[4], mac[5]);
+	else {
+		memset(&p[*n], 0, sizeof(p[*n]));
+		memcpy(p[*n].mac, mac, VM_MAC_LEN);
+		p[*n].addr = a;
+		(void)strlcpy(p[*n].port, port, sizeof(p[*n].port));
+		(*n)++;
+	}
+}
+
+/* A VM's pins, its NICs on a bridge (vm_taps), from m into p[*n]. */
+static void
+pin_vm(const struct vm_map *m, struct net_nat_pin *p, size_t *n, size_t max)
+{
+	struct vm_tap	t[VM_TAPS_MAX];
+	char		why[128];
+	uint32_t	a = 0;
+	int		i, k, r;
+
+	if ((k = vm_taps(m, t, VM_TAPS_MAX, why, sizeof(why))) < 0) {
+		warnx("%s: not pinned", why);
+		return;
+	}
+	for (i = 0; i < k; i++) {
+		if (strcmp(t[i].br, VMNAT_BR) == 0 &&
+		    (r = vm_nat_addr_get(m, &a)) != 1) {
+			warnx("%s: %s: not pinned", t[i].name, r == 0 ?
+			    "no " VMNAT_BR " address" : "an address not its "
+			    "subnet's");
+			continue;
+		}
+		pin_add(p, n, max, t[i].addr, strcmp(t[i].br, VMNAT_BR) == 0 ?
+		    a : 0, t[i].name);
+	}
+}
+
 size_t
 vm_pins(const struct vm_text *t, struct net_nat_pin *p, size_t max)
 {
-	struct vm_nat_seed	s;
-	struct in_addr		in;
-	char			why[128], as[INET_ADDRSTRLEN];
-	uint32_t		a;
-	size_t			i, n = 0;
-	int			r;
+	uint8_t		mac[VM_MAC_LEN];
+	char		port[IFNAMSIZ];
+	uint32_t	a;
+	size_t		i, n = 0;
+	int		r;
 
-	for (i = 0; i < t->nm && n < max; i++) {
-		if ((r = vm_nat_addr_get(&t->m[i], &a)) == 0)
-			continue;
-		if (r < 0) {
-			warnx("%s: an address not its subnet's: not pinned",
-			    VMNAT_BR);
+	for (i = 0; i < t->nm; i++) {
+		if ((r = pin_ct(&t->m[i], mac, port, i >= t->nm -
+		    t->nuser)) == 0) {
+			pin_vm(&t->m[i], p, &n, max);
 			continue;
 		}
-		in.s_addr = htonl(a);
-		(void)inet_ntop(AF_INET, &in, as, sizeof(as));
-		if (vm_pin_taken(p, n, a)) {
-			warnx("%s %s: a second guest's: not pinned", VMNAT_BR,
-			    as);
-			continue;
-		}
-		memset(&p[n], 0, sizeof(p[n]));
-		r = pin_ct(&t->m[i], p[n].mac, p[n].port,
-		    i >= t->nm - t->nuser);
-		if (r == 0) {
-			r = vm_nat_seed(&t->m[i], &s, why, sizeof(why));
-			if (r == 1 && vm_mac_parse(s.mac, p[n].mac) != 0)
-				r = -1;
-		}
-		if (r == 1)
-			p[n++].addr = a;
-		else if (r < 0)
-			warnx("%s %s: its MAC not read: not pinned", VMNAT_BR,
-			    as);
+		if (r < 0)
+			warnx("a container's net and mac not in step: not "
+			    "pinned");
+		else if ((r = vm_nat_addr_get(&t->m[i], &a)) != 1)
+			warnx("%s: %s: not pinned", port, r == 0 ? "no "
+			    VMNAT_BR " address" : "an address not its "
+			    "subnet's");
+		else
+			pin_add(p, &n, max, mac, a, port);
 	}
 	return (n);
 }

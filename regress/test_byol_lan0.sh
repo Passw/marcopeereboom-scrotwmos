@@ -29,14 +29,15 @@
 #
 #   install    dc0 the default route's link, as the stick leaves it after
 #	       its DHCP: byol-lan0 writes dc0's MAC into the service's
-#	       lan0, and bridge.conf allows lan0.
+#	       lan0; no bridge.conf (no user's tap by the helper).
 #   none       no default route: byol-lan0 writes neither, says none.
 #   boot       the conf with that lan0: dc0 in the bridge lan0, lan0 with
 #	       dc0's MAC, dhcpcd on lan0 and the real NICs (a device
 #	       link), not dc0 or taps: its lease, 10.9.0.50, on lan0,
 #	       none on dc0.
-#   tap        tap0 in lan0, as qemu-bridge-helper's: dhcpcd leaves it
-#	       (its hook never runs for tap0).
+#   tap        a VM's tap in lan0, swmq0a0b0c0 as swmtool vm run names
+#	       it, and a user's own tap0: dhcpcd leaves both (its hook
+#	       never runs for either).
 #   user       a user's bridge br9 and tun tun9: no dhcpcd on them.
 #   again      the conf again (runsv's restart of dhcpcd): lan0 there,
 #	       dc0 still in it, the same words.
@@ -149,8 +150,10 @@ if [ "${2:-}" = inner ]; then
 	OPTS=
 	. ./conf
 	echo "OPTS1='$OPTS'" >> "$W/res"
-	# A VM's tap in lan0, as qemu-bridge-helper adds it.
-	ip tuntap add tap0 mode tap && ip link set tap0 master lan0 up &&
+	# A VM's tap in lan0, as swmtool vm run names it; a user's own.
+	ip tuntap add swmq0a0b0c0 mode tap &&
+	    ip link set swmq0a0b0c0 master lan0 up &&
+	    ip tuntap add tap0 mode tap && ip link set tap0 master lan0 up &&
 	    echo "TAP=yes" >> "$W/res"
 	# A user's bridge and tun, up.
 	ip link add br9 type bridge && ip link set br9 up &&
@@ -172,7 +175,8 @@ if [ "${2:-}" = inner ]; then
 	[ -d /sys/class/net/lan0/bridge ] && echo "BRIDGE=yes" >> "$W/res"
 	kill "$D" 2> /dev/null
 	wait "$D" 2> /dev/null
-	echo "TAPHOOK=$(grep -c '^tap0 ' "$W/hook.log" 2>/dev/null)" \
+	echo "TAPHOOK=$(grep -c '^tap0 \|^swmq0a0b0c0 ' "$W/hook.log" \
+	    2>/dev/null)" \
 	    >> "$W/res"
 	echo "USERHOOK=$(grep -c '^br9 \|^tun9 ' "$W/hook.log" 2>/dev/null)" \
 	    >> "$W/res"
@@ -272,6 +276,7 @@ if [ "${2:-}" = inner ]; then
 	ip link set dc0 nomaster
 	ip link del lan0
 	ip link del tap0 2> /dev/null
+	ip link del swmq0a0b0c0 2> /dev/null
 	ip addr flush dev dc0
 	ip link set dc0 down
 	# lease DIR KEY: dhcpcd on the conf in DIR, its words and dc0's lease
@@ -353,9 +358,9 @@ grep -q '^SETUP=no' "$W/res" && skip "no veth across the namespaces"
 
 if [ "${FILL:-}" = 0 ] &&
     [ "$(cat "$R/etc/sv/dhcpcd/lan0" 2>/dev/null)" = "$MAC" ] &&
-    [ "$(cat "$R/etc/qemu/bridge.conf" 2>/dev/null)" = "allow lan0" ] &&
+    [ ! -e "$R/etc/qemu/bridge.conf" ] &&
     [ ! -s "$W/fill.out" ]; then
-	pass "install: dc0's MAC in the service's lan0, bridge.conf allows lan0"
+	pass "install: dc0's MAC in the service's lan0, no bridge.conf"
 else
 	cat "$W/fill.out"
 	fail "install: no lan0 for the wired uplink"
@@ -374,7 +379,8 @@ if [ "${BRIDGE:-}" = yes ] && [ "${MASTER:-}" = lan0 ] &&
 else
 	fail "boot: no bridge (${BRIDGE:-no}, master ${MASTER:-none})"
 fi
-_w='-M -q -A --nodelay -z lan0 -Z dc0,tap*,swmc*,swmu*,vmnat0,swmt*,swmv*'
+_w='-M -q -A --nodelay -z lan0 -Z dc0,swmq*,tap*,swmc*,swmu*,vmnat0,'
+_w="${_w}swmt*,swmv*"
 if [ "${OPTS1:-}" = "$_w" ]; then
 	pass "boot: dhcpcd on lan0 and the real NICs, not dc0 or taps ($OPTS1)"
 else
@@ -387,10 +393,11 @@ else
 	fail "boot: lan0 ${ADDR:-none}, dc0 ${NICADDR:-none}"
 fi
 if [ "${TAP:-}" = yes ] && [ "${TAPHOOK:-}" = 0 ]; then
-	pass "tap: tap0 in lan0, no dhcpcd on it"
+	pass "tap: swmq0a0b0c0 and tap0 in lan0, no dhcpcd on them"
 else
 	sed 's/^/    /' "$W/hook.log" 2>/dev/null | tail -20
-	fail "tap: tap0 ${TAP:-not made}, dhcpcd ran on it ${TAPHOOK:-?} times"
+	fail "tap: taps ${TAP:-not made}, dhcpcd ran on them ${TAPHOOK:-?} \
+times"
 fi
 if [ "${UBR:-}" = yes ] && [ "${USERHOOK:-}" = 0 ]; then
 	pass "user: a user's bridge br9 and tun9, no dhcpcd on them"
@@ -450,6 +457,7 @@ else
 	sed 's/^/    /' "$W/carrier.log" "$W/ll.log" 2>/dev/null | tail -20
 	fail "carrier: cable back: lan0 ${LL_BACK_LAN0:-none} (flags $_f)"
 fi
+_d='-M -q -A --nodelay -Z swmq*,tap*,swmc*,swmu*,vmnat0,swmt*,swmv*'
 for _k in NOMAC NOADD; do
 	eval "_o=\${${_k}_OPTS:-} _a=\${${_k}_ADDR:-} _m=\${${_k}_MASTER:-}"
 	eval "_l=\${${_k}_LAN0:-no}"
@@ -457,7 +465,7 @@ for _k in NOMAC NOADD; do
 	NOMAC) _w="lan0 a MAC no link has" ;;
 	*) _w="ip link add failing" ;;
 	esac
-	if [ "$_o" = "-M -q -A --nodelay -Z tap*,swmc*,swmu*,vmnat0,swmt*,swmv*" ] &&
+	if [ "$_o" = "$_d" ] &&
 	    [ "$_a" = 10.9.0.50/24 ] &&
 	    [ -z "$_m" ] && [ "$_l" = no ]; then
 		pass "$_w: no lan0, dhcpcd on all but the denied, lease on dc0"

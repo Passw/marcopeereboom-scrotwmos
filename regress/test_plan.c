@@ -110,7 +110,7 @@ cmd_has(const struct step *s, const char *arg)
  * "<tool> fill <what> <target>": byol-vm-user and byol-ct-user, swmtool
  * vm's and ct's users, useradd's only when the root has none (fill.c's
  * guest_user_at); byol-vmnat, the NAT bridge's service and bridge.conf's
- * line.
+ * allow lines out.
  */
 static int
 fill_step(const struct step *s, const char *tool, const char *what,

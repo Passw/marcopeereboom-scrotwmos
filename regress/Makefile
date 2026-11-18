@@ -2621,9 +2621,8 @@ check-vm-image-openbsd-live: $(BUILDDIR)/installer/swmtool
 
 # vmnat0 with real guests, a void, a fedora-45 and an openbsd-8.0 VM
 # on it and a void one on lan0 too, in namespaces of its own: opt-in,
-# SWM_VM_IMAGE_LIVE=1, root (the network for its builds, KVM, a setuid
-# qemu-bridge-helper; SWM_VMNAT_IMAGES: built images, no build); in no
-# suite.
+# SWM_VM_IMAGE_LIVE=1, root (the network for its builds, KVM;
+# SWM_VMNAT_IMAGES: built images, no build); in no suite.
 check-vmnat-live: test_vmnat_live.sh tally.sh wait.sh \
     $(BUILDDIR)/installer/swmtool \
     $(B)/nat_ensure $(B)/dhcp_serve $(B)/dns_serve $(B)/vga_text
@@ -2765,8 +2764,8 @@ $(OK)/test_byol_conf: test_byol_conf.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo ""
 	@touch $@
 
-# byol's NAT bridge's files (fill byol-vmnat): its service, bridge.conf's
-# line, twice the same (a plain directory, as the user).
+# byol's NAT bridge's files (fill byol-vmnat): its service, bridge.conf's old
+# lines out, twice the same (a plain directory, as the user).
 $(OK)/test_byol_vmnat_fill: test_byol_vmnat_fill.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 	@echo "=== Running byol's NAT bridge's files (fill byol-vmnat) ==="
 	@sh test_byol_vmnat_fill.sh
@@ -4099,7 +4098,7 @@ $(ROOT_OK)/test_ct_rootless: $(B)/runbox test_ct_rootless.sh ct_root.sh tally.sh
 	@touch $@
 
 $(ROOT_OK)/test_vm_boot: $(B)/runbox test_vm_boot.sh tally.sh $(B)/vm_guest_init $(B)/dhcp_serve \
-    $(B)/vm_con_drain $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
+    $(B)/vm_con_drain $(B)/tap_hold $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
 	@echo "=== Running swmtool vm end to end (a guest from its YAML, qemu, runit) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_vm_boot.sh $(B)
 	@echo ""

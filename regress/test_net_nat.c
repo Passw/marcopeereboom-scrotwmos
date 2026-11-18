@@ -529,15 +529,56 @@ static struct {
 	int		on;
 	int		want;		/* the acks asked for */
 	struct nlbuf	b;
+	int		batches;	/* since cleared, each kept in b */
+	int		acked;		/* every batch's acks agreed */
+	int		fin, fout;	/* the forwards' rules, every batch */
 } cap;
 
+static int	msg_str(struct nlmsghdr *, uint16_t, const char *);
+
+/* The batch's acks asked and NEWRULEs of the forwards' chains, counted. */
+static void
+cap_count(const struct nlbuf *b, int want)
+{
+	struct nlmsghdr	*h;
+	int		 len = (int)b->len, acks = 0;
+
+	for (h = (struct nlmsghdr *)(void *)b->buf; NLMSG_OK(h, len);
+	    h = NLMSG_NEXT(h, len)) {
+		if (h->nlmsg_flags & NLM_F_ACK)
+			acks++;
+		if (h->nlmsg_type != ((NFNL_SUBSYS_NFTABLES << 8) |
+		    NFT_MSG_NEWRULE))
+			continue;
+		cap.fin += msg_str(h, NFTA_RULE_CHAIN, "bridge-fwdin");
+		cap.fout += msg_str(h, NFTA_RULE_CHAIN, "bridge-fwdout");
+	}
+	if (acks != want)
+		cap.acked = 0;
+}
+
+/* A new count of the batches caught. */
+static void
+cap_clear(void)
+{
+	cap.batches = cap.fin = cap.fout = 0;
+	cap.acked = 1;
+}
+
+/* A batch past the buffer refused, as nl_talk refuses it. */
 int
 __wrap_nl_talk(int fd, const struct nlbuf *b, int want)
 {
 	if (!cap.on)
 		return (__real_nl_talk(fd, b, want));
+	if (b->over) {
+		errno = EMSGSIZE;
+		return (-1);
+	}
 	cap.b = *b;
 	cap.want = want;
+	cap.batches++;
+	cap_count(b, want);
 	return (0);
 }
 
@@ -658,7 +699,7 @@ test_dns_bytes(void)
 	    hook == NF_INET_PRE_ROUTING,
 	    "bytes: no resolver, bridge-dns made and emptied");
 	memset(&s, 0, sizeof(s));
-	rc = net_nat_bridge("vmnat0", net, 0xFFFFFF00U, gw, r, NULL, 0);
+	rc = net_nat_bridge("vmnat0", net, 0xFFFFFF00U, gw, r);
 	n = cap_walk("bridge-in", &s, &acks, &others, &hook, &prio);
 	tally_check(rc == 0 && n == 2 && acks == cap.want &&
 	    hook == NF_INET_LOCAL_IN && prio == 0 &&
@@ -683,6 +724,40 @@ test_dns_bytes(void)
 	    IPPROTO_TCP, r),
 	    "bytes: the session's dns as it was: from a port by its prefix, "
 	    "any source, to any tag's gateway's 53, DNAT'd");
+	cap.on = 0;
+}
+
+/*
+ * The forwards in transactions of their own (net_nat_bridge_fwd), n of
+ * them: each batch within the buffer, every message acked, every
+ * forward's two DNATs laid; 8, 11 and VM_FWD_MAX's 64, past one buffer.
+ */
+static void
+test_fwd_bytes(void)
+{
+	static const size_t	ns[] = { 0, 1, 8, 11, 64 };
+	struct net_nat_fwd	f[64];
+	size_t			i, k;
+	int			rc;
+
+	for (i = 0; i < 64; i++) {
+		f[i].proto = i % 2 ? IPPROTO_UDP : IPPROTO_TCP;
+		f[i].host = (uint16_t)(10000 + i);
+		f[i].guest = 80;
+		f[i].addr = 0x0A535702U + (uint32_t)i;
+	}
+	cap.on = 1;
+	for (k = 0; k < sizeof(ns) / sizeof(ns[0]); k++) {
+		cap_clear();
+		rc = net_nat_bridge_fwd("vmnat0", 0x0A535700U, 0xFFFFFF00U, f,
+		    ns[k]);
+		tally_check(rc == 0 && cap.acked && cap.fin == (int)ns[k] &&
+		    cap.fout == (int)ns[k] && cap.batches == (ns[k] == 0 ? 1 :
+		    (int)((ns[k] + 7) / 8)),
+		    "bytes: %zu forwards, %d batch%s, each in its buffer and "
+		    "acked, %d DNATs in and %d out", ns[k], cap.batches,
+		    cap.batches == 1 ? "" : "es", cap.fin, cap.fout);
+	}
 	cap.on = 0;
 }
 
@@ -1091,8 +1166,9 @@ test_bridge_fwd(uint32_t net, uint32_t gw, uint32_t r)
 	struct net_nat_fwd	f = { IPPROTO_TCP, 8080, 80, 0x0A535705U };
 	struct seen		s;
 
-	tally_check(net_nat_bridge("vmnat0", net, 0xFFFFFF00U, gw, r, &f,
-	    1) == 0 && net_nat_bridge_laid(r, 1) == 1 &&
+	tally_check(net_nat_bridge("vmnat0", net, 0xFFFFFF00U, gw, r) == 0 &&
+	    net_nat_bridge_fwd("vmnat0", net, 0xFFFFFF00U, &f, 1) == 0 &&
+	    net_nat_bridge_laid(r, 1) == 1 &&
 	    net_nat_bridge_laid(r, 0) == 0,
 	    "bridge: a forward laid with the rest, laid counts it");
 	memset(&s, 0, sizeof(s));
@@ -1146,7 +1222,7 @@ test_bridge_pin(void)
 			(void)snprintf(p[i].port, sizeof(p[i].port),
 			    "swmc00%02x%02x0", p[i].mac[4], p[i].mac[5]);
 	}
-	tally_check(net_nat_bridge_pin("vmnat0", NULL, "swmc", NULL, p,
+	tally_check(net_nat_bridge_pin("vmnat0", NULL, "swmc", NULL, "swmq", p,
 	    2) == 0 &&
 	    net_nat_pin_laid(2, 1) == 1 && net_nat_pin_laid(3, 1) == 0 &&
 	    net_nat_pin_laid(2, 0) == 0,
@@ -1155,16 +1231,24 @@ test_bridge_pin(void)
 	tally_check(chain_flush(NFPROTO_BRIDGE, "pin-in") == 0 &&
 	    net_nat_pin_laid(2, 1) == 0,
 	    "pin: pin-in emptied: not laid");
-	tally_check(net_nat_bridge_pin("vmnat0", NULL, "swmc", NULL, p,
+	tally_check(net_nat_bridge_pin("vmnat0", NULL, "swmc", NULL, "swmq", p,
+	    2) == 0 && net_nat_pin_laid(2, 1) == 1 &&
+	    chain_flush(NFPROTO_BRIDGE, "pin-fwd") == 0 &&
+	    net_nat_pin_laid(2, 1) == 0 &&
+	    net_nat_bridge_pin("vmnat0", NULL, "swmc", NULL, "swmq", p,
+	    2) == 0 && chain_flush(NFPROTO_BRIDGE, "pin-out") == 0 &&
+	    net_nat_pin_laid(2, 1) == 0,
+	    "pin: the way out, pin-fwd or pin-out, emptied: not laid");
+	tally_check(net_nat_bridge_pin("vmnat0", NULL, "swmc", NULL, "swmq", p,
 	    200) == 0 &&
 	    net_nat_pin_laid(200, 100) == 1,
 	    "pin: 200 guests, past one transaction's elements: laid");
-	tally_check(net_nat_bridge_pin("vmnat0", NULL, "swmc", NULL, NULL,
-	    0) == 0 &&
+	tally_check(net_nat_bridge_pin("vmnat0", NULL, "swmc", NULL, "swmq",
+	    NULL, 0) == 0 &&
 	    net_nat_pin_laid(0, 0) == 1,
 	    "pin: none: the rules alone, laid");
-	tally_check(net_nat_bridge_pin("vmnat0", "lan0", "swmc", "swmu", p,
-	    2) == 0 &&
+	tally_check(net_nat_bridge_pin("vmnat0", "lan0", "swmc", "swmu",
+	    "swmq", p, 2) == 0 &&
 	    net_nat_pin_laid(2, 1) == 1 &&
 	    chain_flush(NFPROTO_BRIDGE, "pin-ip") == 0 &&
 	    net_nat_pin_laid(2, 1) == 0,
@@ -1191,7 +1275,7 @@ test_bridge(void)
 
 	for (i = 0; i < 2; i++) {
 		tally_check(net_nat_bridge("vmnat0", net, 0xFFFFFF00U, gw,
-		    r, NULL, 0) == 0, "bridge: committed, call %d", i + 1);
+		    r) == 0, "bridge: committed, call %d", i + 1);
 		memset(&s, 0, sizeof(s));
 		tally_check(rule_walk("bridge-post", &s) == 1 && s.masq &&
 		    strcmp(s.oif, "vmnat0") == 0 &&
@@ -1244,18 +1328,15 @@ test_bridge(void)
 	tally_check(chain_flush(NFPROTO_IPV4, "bridge-in") == 0 &&
 	    net_nat_bridge_laid(0, 0) == 0,
 	    "bridge: bridge-in emptied: not laid");
-	tally_check(net_nat_bridge("vmnat0", net, 0xFFFFFF00U, gw, r, NULL,
-	    0) == 0 &&
+	tally_check(net_nat_bridge("vmnat0", net, 0xFFFFFF00U, gw, r) == 0 &&
 	    chain_flush(NFPROTO_IPV4, "bridge-dns") == 0 &&
 	    net_nat_bridge_laid(r, 0) == 0,
 	    "bridge: bridge-dns emptied: not laid");
-	tally_check(net_nat_bridge("vmnat0", net, 0xFFFFFF00U, gw, r, NULL,
-	    0) == 0 &&
+	tally_check(net_nat_bridge("vmnat0", net, 0xFFFFFF00U, gw, r) == 0 &&
 	    chain_flush(NFPROTO_IPV4, "bridge-post") == 0 &&
 	    net_nat_bridge_laid(r, 0) == 0,
 	    "bridge: bridge-post emptied, the rest there: not laid");
-	tally_check(net_nat_bridge("vmnat0", net, 0xFFFFFF00U, gw, r, NULL,
-	    0) == 0 &&
+	tally_check(net_nat_bridge("vmnat0", net, 0xFFFFFF00U, gw, r) == 0 &&
 	    net_nat_bridge_laid(r, 0) == 1, "bridge: laid again, laid");
 	if (net_ip6() == 1)
 		tally_check(chain_flush(NFPROTO_IPV6, "bridge-fwd") == 0 &&
@@ -1364,6 +1445,7 @@ main(void)
 	test_ct_want();
 	test_lease_nets();
 	test_dns_bytes();
+	test_fwd_bytes();
 	test_userns();
 	if (geteuid() != 0) {
 		tally_check(net_nat_ensure(NET_TAP_PREFIX, NULL) == -1,

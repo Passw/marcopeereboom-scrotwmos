@@ -106,6 +106,15 @@ int	net_tap_plan(uint32_t index, struct net_tap *nt);
 int	net_tap_open(struct net_tap *nt);
 
 /*
+ * A tap of name made in the current network namespace, down, no
+ * address, not persistent, with no owner: no fd but the one returned
+ * (close-on-exec) reaches it.  flags, more IFF_* (IFF_VNET_HDR); one of
+ * the name there refused (IFF_TUN_EXCL).  The fd, or -1.  Needs
+ * CAP_NET_ADMIN.  net_tap_open's, and a byol VM's NIC (swmtool vm run).
+ */
+int	net_tap_fd(const char *name, short flags);
+
+/*
  * A port's device name, <lower>.<tag>: the kernel takes VID 0 and names
  * the device lower.tag in a fresh namespace
  * (VLAN_NAME_TYPE_RAW_PLUS_VID_NO_PAD), so the range is checked here.

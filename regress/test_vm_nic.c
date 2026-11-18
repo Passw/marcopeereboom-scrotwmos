@@ -19,12 +19,17 @@
  * alone: create's -n words; each NIC's netdev and device in the YAML,
  * lan0's first; the address on vmnat0 picked from every VM's YAML as
  * read (a quoted value too), past the highest, then the lowest free,
- * none when .2 to .191 are taken (the rest podman's); the seed's words
+ * none when .2 to .191 are taken (the rest podman's), past the last one
+ * given (a removed highest one last too); the seed's words
  * for the NIC on vmnat0, its resolver the gateway, and the refusals; the
  * VMNAT_BR key the tool's, no word of qemu's.  The port forwards (fwds):
  * their words and refusals, list -v's join, every guest's in a pool of
  * YAMLs (one with no address and a host port again skipped), a YAML's
- * list kept a list, the key the tool's and refused when not a forward.
+ * list kept a list, the key the tool's and refused when not a forward,
+ * the box's own ports refused.  A VM's NICs on a bridge (taps): their
+ * tap names, ids, bridges and MACs; one off lan0 and vmnat0, or with no
+ * MAC, refused.  The pins: every VM NIC's by its tap, a second MAC
+ * refused.
  */
 
 #include "installer/vm.h"
@@ -46,7 +51,7 @@
  * YAML is not read.
  */
 static uint32_t
-pick_of(const unsigned *hs, size_t n, int quoted)
+pick_of(const unsigned *hs, size_t n, int quoted, uint32_t top)
 {
 	struct vm_map	*ms;
 	char		 y[64], why[128];
@@ -64,7 +69,7 @@ pick_of(const unsigned *hs, size_t n, int quoted)
 			a = UINT32_MAX;
 	}
 	if (a == 0)
-		a = vm_nat_pick(ms, n);
+		a = vm_nat_pick(ms, n, top);
 	for (i = 0; i < n; i++)
 		vm_map_free(&ms[i]);
 	free(ms);
@@ -84,9 +89,13 @@ fwds(void)
 	static const char *const	bad[] = { "tcp:0:80", "tcp:65536:80",
 	    "sctp:1:1", "tcp:8080", "tcp:8080:80:1", "tcp:08080:80",
 	    "tcp:8080:80 ", "TCP:1:2", "tcp::80", "", NULL };
+	static const char *const	own[] = { "tcp:22:22", "tcp:53:53",
+	    "udp:53:53", "udp:67:67", "udp:68:68", "udp:123:123",
+	    "udp:546:1", "udp:547:1", NULL };
 	static const char *const	ys[] = {
 	    "vmnat0: 10.83.87.5\nforward:\n  - tcp:8080:80\n  - udp:53:53\n",
-	    "vmnat0: 10.83.87.6\nforward:\n  - tcp:8080:81\n  - tcp:22:22\n",
+	    "vmnat0: 10.83.87.6\nforward:\n  - tcp:8080:81\n  - tcp:2222:22\n"
+	    "  - tcp:22:22\n",
 	    "m: 1G\nforward:\n  - tcp:9:9\n" };
 	static char			t1[] = "tcp:1:2", t2[] = "udp:3:4";
 	static char *const		two[] = { t1, t2 };
@@ -108,6 +117,14 @@ fwds(void)
 		ok &= vm_fwd_parse(bad[i], &f) == -1;
 	tally_check(ok, "fwd: a port 0, past 65535, a leading 0, another "
 	    "protocol, a word short or over, a blank: refused");
+	for (i = 0, ok = 1; own[i] != NULL; i++)
+		ok &= vm_fwd_parse(own[i], &f) == -1 &&
+		    vm_fwd_reserved(f.proto, f.host);
+	tally_check(ok && vm_fwd_parse("udp:22:22", &f) == 0 &&
+	    vm_fwd_parse("tcp:67:67", &f) == 0 && !vm_fwd_reserved(IPPROTO_TCP,
+	    2222), "fwd: the box's own ports refused (tcp 22, 53; udp 53, "
+	    "67, 68, 123, 546, 547), whatever listens; the other protocol's "
+	    "taken");
 	vm_fwd_join(NULL, 0, b, sizeof(b));
 	tally_check(strcmp(b, "-") == 0, "fwd: none joined, -");
 	vm_fwd_join(two, 2, b, sizeof(b));
@@ -122,12 +139,11 @@ fwds(void)
 		    sizeof(why)) == 0)
 			t.nm++;
 	n = t.nm == 3 ? vm_fwds(&t, g, 8) : 0;
-	tally_check(n == 3 && g[0].host == 8080 && g[0].guest == 80 &&
-	    g[0].addr == NAT(5) && g[1].proto == IPPROTO_UDP &&
-	    g[2].host == 22 && g[2].addr == NAT(6) && vm_fwd_same(&g[0],
-	    &g[0]) && !vm_fwd_same(&g[0], &g[1]),
-	    "fwds: every guest's, a host port again and one of no address "
-	    "skipped (%zu)", n);
+	tally_check(n == 2 && g[0].host == 8080 && g[0].guest == 80 &&
+	    g[0].addr == NAT(5) && g[1].host == 2222 && g[1].addr == NAT(6) &&
+	    vm_fwd_same(&g[0], &g[0]) && !vm_fwd_same(&g[0], &g[1]),
+	    "fwds: every guest's, a host port again, the box's own (udp 53, "
+	    "tcp 22) and one of no address skipped (%zu)", n);
 	n = t.nm == 3 ? vm_fwds(&t, g, 1) : 0;
 	tally_check(n == 1, "fwds: max of them, the rest said");
 	for (i = 0; i < t.nm; i++)
@@ -159,10 +175,61 @@ fwds(void)
 }
 
 /*
- * The pins (vm_pins): a VM's vmnat0 NIC's MAC and address, no port; a
- * container's MAC of its net list's vmnat0 place and its port's name;
- * one with no address, and one on lan0 alone, none; a VM's MAC not read,
- * skipped; a second guest's YAML at an address taken, refused.
+ * A VM's NICs on a bridge (vm_taps): both, lan0's n0 then vmnat0's n1,
+ * each its tap's name of its MAC and number, its id, bridge and MAC as
+ * written; user net none; a bridge but lan0 and vmnat0, a NIC whose
+ * device has no MAC, and one with no br refused.
+ */
+static void
+taps(void)
+{
+	static const char	*bad[] = {
+		"netdev: bridge,id=n0,br=docker0\n"
+		"device: virtio-net-pci,netdev=n0,mac=52:54:00:01:02:03\n",
+		"netdev: bridge,id=n0,br=lan0\n"
+		"device: virtio-net-pci,netdev=n1,mac=52:54:00:01:02:03\n",
+		"netdev: bridge,id=n0\n"
+		"device: virtio-net-pci,netdev=n0,mac=52:54:00:01:02:03\n",
+		NULL };
+	struct vm_tap		t[VM_TAPS_MAX];
+	struct vm_map		m = { NULL, 0 };
+	char			why[128];
+	size_t			i;
+	int			n, ok = 1;
+
+	(void)vm_nic_add(&m, 0, "lan0", "52:54:00:41:42:43");
+	(void)vm_nic_add(&m, 1, VMNAT_BR, "52:54:00:44:45:46");
+	(void)vm_nic_add(&m, 2, NULL, "52:54:00:47:48:49");
+	n = vm_taps(&m, t, VM_TAPS_MAX, why, sizeof(why));
+	tally_check(n == 2 && strcmp(t[0].name, "swmq4142430") == 0 &&
+	    strcmp(t[0].br, "lan0") == 0 && strcmp(t[0].id, "n0") == 0 &&
+	    strcmp(t[0].mac, "52:54:00:41:42:43") == 0 &&
+	    strcmp(t[0].netdev, "bridge,id=n0,br=lan0") == 0 &&
+	    strcmp(t[1].name, "swmq4445461") == 0 &&
+	    strcmp(t[1].br, VMNAT_BR) == 0 && t[1].addr[5] == 0x46,
+	    "taps: lan0's swmq4142430 (n0), vmnat0's swmq4445461 (n1), user "
+	    "net none (%d)", n);
+	tally_check(vm_taps(&m, t, 1, why, sizeof(why)) == -1 &&
+	    strstr(why, "past 1") != NULL, "taps: past max refused: %s", why);
+	vm_map_free(&m);
+	for (i = 0; bad[i] != NULL; i++) {
+		memset(&m, 0, sizeof(m));
+		why[0] = '\0';
+		ok &= vm_map_merge(&m, "t.yaml", bad[i], strlen(bad[i]), why,
+		    sizeof(why)) == 0 && vm_taps(&m, t, VM_TAPS_MAX, why,
+		    sizeof(why)) == -1;
+		vm_map_free(&m);
+	}
+	tally_check(ok, "taps: a bridge but lan0 and vmnat0, no MAC, no br: "
+	    "refused");
+}
+
+/*
+ * The pins (vm_pins): a VM's NICs, each by its tap's name, vmnat0's with
+ * its address, lan0's with none; a container's MAC of its net list's
+ * vmnat0 place and its port's name; one with no address, and one on
+ * lan0 alone, none; a VM's MAC not read, or on another bridge, skipped;
+ * a second guest at an address taken, or with a MAC taken, refused.
  */
 static void
 pins(void)
@@ -178,27 +245,42 @@ pins(void)
 		"netdev: bridge,id=n1,br=vmnat0\n"
 		"device: virtio-net-pci,netdev=n1,mac=zz\nvmnat0: 10.83.87.7\n",
 		"net: vmnat0\nmac: 52:54:00:31:32:33\nvmnat0: 10.83.87.5\n",
+		"netdev: [\"bridge,id=n0,br=lan0\", "
+		"\"bridge,id=n1,br=vmnat0\"]\n"
+		"device: [\"virtio-net-pci,netdev=n0,mac=52:54:00:41:42:43\", "
+		"\"virtio-net-pci,netdev=n1,mac=52:54:00:44:45:46\"]\n"
+		"vmnat0: 10.83.87.8\n",
+		"netdev: bridge,id=n0,br=lan0\n"
+		"device: virtio-net-pci,netdev=n0,mac=52:54:00:0a:0b:0c\n",
+		"netdev: bridge,id=n0,br=docker0\n"
+		"device: virtio-net-pci,netdev=n0,mac=52:54:00:51:52:53\n",
 	};
-	struct net_nat_pin	p[8];
+	struct net_nat_pin	p[16];
 	struct vm_text		t;
 	char			why[128];
-	size_t			i, n;
+	size_t			i, n, ny = sizeof(ys) / sizeof(ys[0]);
 
 	memset(&t, 0, sizeof(t));
-	t.m = calloc(6, sizeof(*t.m));
-	for (i = 0; t.m != NULL && i < 6; i++)
+	t.m = calloc(ny, sizeof(*t.m));
+	for (i = 0; t.m != NULL && i < ny; i++)
 		if (vm_map_merge(&t.m[i], "p.yaml", ys[i], strlen(ys[i]), why,
 		    sizeof(why)) == 0)
 			t.nm++;
-	n = t.nm == 6 ? vm_pins(&t, p, 8) : 0;
-	tally_check(n == 2 && p[0].addr == NAT(5) && p[0].mac[3] == 0x0a &&
-	    p[0].mac[5] == 0x0c && p[0].port[0] == '\0' &&
+	n = t.nm == ny ? vm_pins(&t, p, 16) : 0;
+	tally_check(n == 4 && p[0].addr == NAT(5) && p[0].mac[3] == 0x0a &&
+	    p[0].mac[5] == 0x0c && strcmp(p[0].port, "swmq0a0b0c0") == 0 &&
 	    p[1].addr == NAT(6) && p[1].mac[3] == 0x0d &&
-	    strcmp(p[1].port, "swmc0d0e0f1") == 0,
-	    "pins: a VM's MAC and address, no port; a container's, its "
-	    "port swmc0d0e0f1; none with no address or off vmnat0, nor a "
-	    "second at .5 (%zu)", n);
-	n = t.nm == 6 ? vm_pins(&t, p, 1) : 0;
+	    strcmp(p[1].port, "swmc0d0e0f1") == 0 &&
+	    p[2].addr == 0 && strcmp(p[2].port, "swmq4142430") == 0 &&
+	    p[3].addr == NAT(8) && strcmp(p[3].port, "swmq4445461") == 0,
+	    "pins: a VM's by its tap swmq0a0b0c0, its address; a "
+	    "container's, its port swmc0d0e0f1; both NICs of a VM, lan0's "
+	    "with no address; none with no address or off vmnat0, nor a "
+	    "second at .5, a second MAC, docker0's (%zu)", n);
+	tally_check(vm_pin_mac_taken(p, n, p[2].mac) &&
+	    vm_pin_taken(p, n, NAT(8)) && !vm_pin_taken(p, n, NAT(9)),
+	    "pins: a MAC and an address taken said");
+	n = t.nm == ny ? vm_pins(&t, p, 1) : 0;
 	tally_check(n == 1, "pins: max of them");
 	for (i = 0; i < t.nm; i++)
 		vm_map_free(&t.m[i]);
@@ -221,7 +303,7 @@ main(void)
 	size_t			i;
 	int			rc, snap = 0;
 
-	tally_plan(33);
+	tally_plan(40);
 
 	/* -n's words. */
 	tally_check(vm_nics_parse("lan0") == VM_NIC_LAN0 &&
@@ -315,17 +397,22 @@ main(void)
 	vm_map_free(&m);
 
 	/* The pick: none taken, .2; past the highest; then the lowest. */
-	tally_check(pick_of(two, 0, 0) == NAT(2), "pick: none taken, .2");
-	tally_check(pick_of(two, 2, 0) == NAT(4), "pick: .2 .3 taken, .4");
-	tally_check(pick_of(two, 2, 1) == NAT(4),
+	tally_check(pick_of(two, 0, 0, 0) == NAT(2), "pick: none taken, .2");
+	tally_check(pick_of(two, 2, 0, 0) == NAT(4), "pick: .2 .3 taken, .4");
+	tally_check(pick_of(two, 2, 1, 0) == NAT(4),
 	    "pick: .2 .3 taken, quoted (the YAML as read), .4");
-	tally_check(pick_of(hole, 3, 0) == NAT(10),
+	tally_check(pick_of(hole, 3, 0, 0) == NAT(10),
 	    "pick: .2 .4 .9 taken, .10 (a removed VM's .3 last)");
-	tally_check(pick_of(top, 3, 0) == NAT(2),
+	tally_check(pick_of(hole, 2, 0, NAT(9)) == NAT(10),
+	    "pick: .9 given last, now removed: .10, not .9 again");
+	tally_check(pick_of(two, 2, 0, NAT(191)) == NAT(4),
+	    "pick: .191 given last, none past it: the lowest free, .4");
+	tally_check(pick_of(top, 3, 0, 0) == NAT(2),
 	    "pick: .191 taken, the lowest free, .2; .200 a container's");
 	for (i = 0; i < 190; i++)
 		all[i] = (unsigned)i + 2;
-	tally_check(pick_of(all, 190, 0) == 0, "pick: .2 to .191 taken, none");
+	tally_check(pick_of(all, 190, 0, 0) == 0,
+	    "pick: .2 to .191 taken, none");
 
 	/* The key the tool's: no word of qemu's. */
 	rc = vm_conf_parse("f.yaml", "vmnat0: 10.83.87.5\nm: 1G\n", 25, &a,
@@ -335,6 +422,7 @@ main(void)
 	vm_argv_free(&a);
 
 	fwds();
+	taps();
 	pins();
 	return (tally_done());
 }

@@ -47,12 +47,16 @@
 #   temp       --temp: up as temp, the guest writes, the disk after it as
 #	       before, its service gone after it stops
 #   refused    a YAML with a map under a key: file:line, nothing started
-#   lan0       a bridge in the test's net namespace, bridge.conf allowing
-#	       it on an overlay of /etc (the helper reads
-#	       /etc/qemu/bridge.conf alone), t3 with a bridge netdev and its
-#	       own MAC: its tap in lan0 by qemu-bridge-helper, the guest's
-#	       DHCP lease from dhcp_serve on lan0; top's t3 row its tap's rx
-#	       and tx rates, not "-"; no setuid helper, a skip
+#   lan0       a bridge in the test's net namespace, t3 with a bridge
+#	       netdev and its own MAC: its tap swmq1234030 made by the run
+#	       step, as root, a port of lan0, qemu given its fd (tap,id=n0,
+#	       fd=N, no bridge word), the tap no user's (owner -1, not
+#	       persistent), the guest's DHCP lease from dhcp_serve on
+#	       lan0; top's t3 row its tap's rx and tx rates, not "-"
+#   notap      a user not root, nobody and the vm user, gets no tap:
+#	       t3's held by qemu refused, a new one refused, and a setuid
+#	       qemu-bridge-helper (when there) refuses lan0 with no
+#	       bridge.conf
 #   runit      fill's 06-vm.sh, as the box's stage 3 runs it: control/t's
 #	       QMP system_powerdown, the guest's power button, qemu ended
 #	       by it, no TERM; down
@@ -285,12 +289,10 @@ if [ "${2:-}" = inner ]; then
 	[ -e /etc/sv/vm-bad ] || [ -e /var/service/vm-bad ] ||
 	    echo "BADNONE=yes" >> "$R"
 
-	# lan0: a bridge in this net namespace, bridge.conf allowing it
-	# (the overlay's /etc), t3's tap from qemu-bridge-helper, the
-	# guest's lease from dhcp_serve on lan0
-	if [ -u "$HELPER" ]; then
-		mkdir -p /etc/qemu
-		echo "allow lan0" > /etc/qemu/bridge.conf
+	# lan0: a bridge in this net namespace, t3's tap the run step's,
+	# the guest's lease from dhcp_serve on lan0; no bridge.conf
+	rm -f /etc/qemu/bridge.conf
+	{
 		ip link set lo up
 		ip link add lan0 type bridge && ip link set lan0 up &&
 		    echo "BRIDGE=yes" >> "$R"
@@ -308,6 +310,30 @@ if [ "${2:-}" = inner ]; then
 		cp /run/vm/t3/serial.log "$W/serial3.log" 2>/dev/null
 		echo "BRIF=$(ip -o link show master lan0 2>/dev/null |
 		    awk -F': ' '{ printf "%s", $2 }')" >> "$R"
+		_q=$(pgrep -f 'qemu-system.*process=vm-t3' | head -1)
+		tr '\0' ' ' < "/proc/$_q/cmdline" > "$W/cmd3" 2>/dev/null
+		echo "TAPOWNER=$(cat /sys/class/net/swmq1234030/owner \
+		    2>/dev/null)" >> "$R"
+		echo "TAPFLAGS=$(cat /sys/class/net/swmq1234030/tun_flags \
+		    2>/dev/null)" >> "$R"
+		# notap: nobody and the vm user, t3's tap and a new one
+		# tap_hold holding a tap waits for its timeout (124).
+		for _u in 65534 "$VMUID"; do
+			setpriv --reuid="$_u" --regid="$_u" --clear-groups \
+			    timeout 2 "$B/tap_hold" swmq1234030 \
+			    >> "$W/notap.out" 2>&1
+			[ $? = 124 ] && echo "NOTAP_HELD=$_u" >> "$R"
+			setpriv --reuid="$_u" --regid="$_u" --clear-groups \
+			    timeout 2 "$B/tap_hold" swmq9999990 \
+			    >> "$W/notap.out" 2>&1
+			[ $? = 124 ] && echo "NOTAP_NEW=$_u" >> "$R"
+		done
+		if [ -u "$HELPER" ]; then
+			setpriv --reuid=65534 --regid=65534 --clear-groups \
+			    "$HELPER" --br=lan0 --fd=3 3<> /dev/null \
+			    > "$W/helper.out" 2>&1
+			echo "HELPERRC=$?" >> "$R"
+		fi
 		# top: t3's row, its tap's rates
 		{ sleep 3; printf q; sleep 0.5; } |
 		    timeout 30 script -qec "$SWMTOOL vm top" /dev/null \
@@ -315,7 +341,7 @@ if [ "${2:-}" = inner ]; then
 		"$SWMTOOL" vm stop t3 > "$W/stop3.out" 2>&1
 		kill "$DS" 2> /dev/null
 		wait "$DS" 2> /dev/null
-	fi
+	}
 
 	# runit's TERM from fill's 06-vm.sh, run as the box's stage 3 runs
 	# it: control/t's power button, qemu ended by the guest, no TERM
@@ -370,7 +396,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=29
+PLAN=31
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 for _p in unshare qemu-system-x86_64 runsvdir modprobe zstd cpio sha256sum \
@@ -624,13 +650,11 @@ else
 	fail "refused: ${BAD:-?}"
 fi
 # lan0
-if [ ! -u "$HELPER" ]; then
-	skip_note "lan0: no setuid $HELPER (qemu-common)" 1
-elif [ "${BRIDGE:-}" = yes ] && [ "${BRSTART:-}" = 0 ] &&
-    [ -n "${BRIF:-}" ] &&
+if [ "${BRIDGE:-}" = yes ] && [ "${BRSTART:-}" = 0 ] &&
+    [ "${BRIF:-}" = swmq1234030 ] &&
     grep -aq "vm_guest_init: lease 10.9.0.50 on " "$W/serial3.log" &&
     grep -q "REQUEST -> ACK 10.9.0.50" "$W/serve.log"; then
-	pass "lan0: t3's tap ($BRIF) in it by qemu-bridge-helper, its lease 10.9.0.50"
+	pass "lan0: t3's tap ($BRIF) in it by the run step, its lease 10.9.0.50"
 else
 	cat "$W/start3.out" "$W/serve.log" 2>/dev/null
 	tail -10 "$W/serial3.log" 2>/dev/null
@@ -638,14 +662,30 @@ else
 fi
 sed "s/$E\[[0-9;?]*[A-Za-z]//g" "$W/top3.out" 2>/dev/null | tr -d '\r' \
     > "$W/top3.txt"
-if [ ! -u "$HELPER" ]; then
-	skip_note "lan0: top: no setuid $HELPER (qemu-common)" 1
-elif awk '$1 == "t3" && $2 == "up" && $7 ~ /^[0-9.]+[BKMG]$/ &&
+if awk '$1 == "t3" && $2 == "up" && $7 ~ /^[0-9.]+[BKMG]$/ &&
     $8 ~ /^[0-9.]+[BKMG]$/ { ok = 1 } END { exit !ok }' "$W/top3.txt"; then
 	pass "lan0: top: t3's rx/s and tx/s, its tap's, not -"
 else
 	grep -a "^t3 " "$W/top3.txt" | tail -3
 	fail "lan0: top: no t3 row with net rates"
+fi
+# lan0: qemu's words, the tap's owner and flags (IFF_PERSIST 0x0800)
+_tf=$((${TAPFLAGS:-0x800} & 0x800))
+if grep -q -- '-netdev tap,id=n0,fd=[0-9]' "$W/cmd3" 2>/dev/null &&
+    ! grep -q 'bridge,' "$W/cmd3" && [ "${TAPOWNER:-}" = -1 ] &&
+    [ "$_tf" = 0 ]; then
+	pass "lan0: qemu given the tap's fd, no bridge word; the tap no user's, not persistent"
+else
+	cat "$W/cmd3" 2>/dev/null
+	fail "lan0: owner ${TAPOWNER:-?}, flags ${TAPFLAGS:-?}"
+fi
+# notap
+if [ -z "${NOTAP_HELD:-}" ] && [ -z "${NOTAP_NEW:-}" ] &&
+    [ "${HELPERRC:-1}" != 0 ]; then
+	pass "notap: nobody and the vm user get no tap, the helper no lan0"
+else
+	cat "$W/notap.out" "$W/helper.out" 2>/dev/null
+	fail "notap: held by ${NOTAP_HELD:-none}, new by ${NOTAP_NEW:-none}, helper ${HELPERRC:-?}"
 fi
 # runit's TERM
 if [ "${READY5:-}" = yes ] && [ "${SVSTOP:-}" = 0 ] &&

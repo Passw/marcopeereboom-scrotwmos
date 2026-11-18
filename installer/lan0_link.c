@@ -32,11 +32,13 @@
  *
  * A VM's address, for swmtool vm list, is its MAC's in lan0's neighbour
  * table, which holds a host only once the box has talked to it.  Each
- * lan0 the sync finds (a new one, a new index) gets arp_accept 1: a
- * guest's gratuitous ARP of its address -- dhcpcd's announce of its
- * lease, NetworkManager's announce, OpenBSD's kernel's as dhcpleased
- * adds the address -- is then an entry, its MAC and address.  The box
- * sends nothing.  Set once a lan0: the change is lan0's news again.
+ * lan0 the sync finds (a new one, a new index) gets arp_accept 2: a
+ * guest's gratuitous ARP of an address of lan0's subnet -- dhcpcd's
+ * announce of its lease, NetworkManager's announce, OpenBSD's kernel's
+ * as dhcpleased adds the address -- is then an entry, its MAC and
+ * address; one of an address off the subnet is not.  The box sends
+ * nothing.  The guest says the address: list's ip is its word, never a
+ * thing to trust.  Set once a lan0: the change is lan0's news again.
  */
 
 #include <sys/socket.h>
@@ -103,7 +105,7 @@ lan0_sync(int rq)
 	if (br.index != conf_index) {
 		conf_index = br.index;
 		if (nl_link_inet_conf(rq, br.index, IPV4_DEVCONF_ARP_ACCEPT,
-		    1) != 0)
+		    2) != 0)
 			warn(LAN0 " arp_accept");
 	}
 	if (lan0_nic(&br, &nic) != 0)

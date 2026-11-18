@@ -1347,10 +1347,10 @@ ct_rm(const char *name, int keep)
 
 	if ((lk = vm_dir_lock(ct_at.dir, "ct")) < 0)
 		return (1);
-	had = vm_fwd_had(&ct_kind, name);
+	had = vm_nat_had(&ct_kind, name);
 	rc = rm_locked(name, keep);
 	(void)close(lk);
-	/* Its forwards' rules go with it. */
+	/* Its forwards' rules and its pin go with it. */
 	if (rc == 0 && had)
 		vm_fwd_tell();
 	return (rc);

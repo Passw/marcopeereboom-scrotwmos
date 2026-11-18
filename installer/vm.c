@@ -51,11 +51,16 @@
 
 #include "installer/sv.h"
 #include "lib/libsession/net_nl.h"
+#include "lib/libsession/net_tap.h"
 
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
 
 #include <arpa/inet.h>
+
+#include <linux/if_tun.h>		/* IFF_VNET_HDR */
+#include <linux/netlink.h>		/* NETLINK_ROUTE */
 
 #include <err.h>
 #include <errno.h>
@@ -575,8 +580,104 @@ vm_become(uid_t uid, gid_t gid)
 }
 
 /*
- * runit's run: the YAML read, VM_RUN/<name> the vm user's, then qemu
- * exec'd as that user, in VM_DIR (a disk's path may be its own).
+ * Tap t made, as root, a port of its bridge, up, over the rtnetlink
+ * socket rq: one of its name left (a qemu gone, a tap made persistent by
+ * its fd's holder) deleted first.  No owner, not persistent: no user
+ * but the fd's holder reaches it.  Its fd, kept open across exec, or -1
+ * said.
+ */
+static int
+vm_tap_make(int rq, const struct vm_tap *t)
+{
+	struct nl_link	br, l;
+	int		fd;
+
+	if (nl_link_get(t->name, 0, &l) == 0 && nl_link_del(rq, t->name) != 0) {
+		warn("%s: a stale one not deleted", t->name);
+		return (-1);
+	}
+	if (nl_link_get(t->br, 0, &br) != 0) {
+		warnx("%s: no bridge %s", t->name, t->br);
+		return (-1);
+	}
+	if ((fd = net_tap_fd(t->name, IFF_VNET_HDR)) == -1) {
+		warn("%s", t->name);
+		return (-1);
+	}
+	if (nl_link_get(t->name, 0, &l) != 0 ||
+	    net_if_sysctl("ipv6", t->name, "disable_ipv6", "1\n", 1) != 0 ||
+	    nl_link_master(rq, l.index, br.index) != 0 ||
+	    nl_link_up(rq, l.index, 1) != 0 || fcntl(fd, F_SETFD, 0) != 0) {
+		warn("%s: not a port of %s", t->name, t->br);
+		(void)close(fd);
+		return (-1);
+	}
+	return (fd);
+}
+
+/*
+ * name's NICs on a bridge (vm_taps of its YAML): each one's tap made
+ * (vm_tap_make) and its netdev word in a, the YAML's, replaced by
+ * tap,id=<id>,fd=<n>; then vmnat told, which pins each tap by its name.
+ * 0, or -1 said.
+ */
+static int
+vm_taps_make(const char *name, struct vm_argv *a)
+{
+	struct vm_tap	 t[VM_TAPS_MAX];
+	struct vm_map	 m = { NULL, 0 };
+	char		 file[PATH_MAX], why[512], *buf, *w;
+	size_t		 len, j;
+	int		 rq, fd, i, n, rc = -1;
+
+	if (sv_yaml_read(&vm_kind, name, &buf, &len, file, sizeof(file)) != 0) {
+		warn("%s", file);
+		return (-1);
+	}
+	if (vm_map_merge(&m, file, buf, len, why, sizeof(why)) != 0 ||
+	    (n = vm_taps(&m, t, VM_TAPS_MAX, why, sizeof(why))) < 0) {
+		warnx("%s: %s", file, why);
+		goto out;
+	}
+	if ((rq = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_ROUTE)) == -1) {
+		warn("rtnetlink");
+		goto out;
+	}
+	for (i = 0; i < n; i++) {
+		for (j = 0; j + 1 < a->n; j++)
+			if (strcmp(a->v[j], "-netdev") == 0 &&
+			    strcmp(a->v[j + 1], t[i].netdev) == 0)
+				break;
+		if (j + 1 >= a->n) {
+			warnx("%s: %s not in its words", name, t[i].netdev);
+			break;
+		}
+		if ((fd = vm_tap_make(rq, &t[i])) == -1)
+			break;
+		if (asprintf(&w, "tap,id=%s,fd=%d", t[i].id, fd) == -1) {
+			warn("%s", t[i].name);
+			break;
+		}
+		free(a->v[j + 1]);
+		a->v[j + 1] = w;
+	}
+	(void)close(rq);
+	if (i == n) {
+		if (n > 0)
+			(void)vm_nat_hup();
+		rc = 0;
+	}
+out:
+	vm_map_free(&m);
+	free(buf);
+	return (rc);
+}
+
+/*
+ * runit's run: the YAML read, VM_RUN/<name> the vm user's, its taps
+ * made (vm_taps_make), then qemu exec'd as that user, in VM_DIR (a
+ * disk's path may be its own).
  */
 static int
 vm_run(const char *name, int temp)
@@ -603,6 +704,8 @@ vm_run(const char *name, int temp)
 		return (1);
 	}
 	(void)close(fd);
+	if (vm_taps_make(name, &a) != 0)
+		return (1);
 	if (chdir(VM_DIR) != 0) {
 		warn(VM_DIR);
 		return (1);

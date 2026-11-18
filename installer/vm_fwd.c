@@ -122,11 +122,12 @@ vm_fwd_tell(void)
 {
 	/* None held: one line, not sv_ctl's too. */
 	if (vm_nat_hup() != 0)
-		warnx("vmnat not running: its start lays the forwards");
+		warnx("vmnat not running: its start lays the forwards and "
+		    "pins");
 }
 
 int
-vm_fwd_had(const struct sv_kind *k, const char *name)
+vm_nat_had(const struct sv_kind *k, const char *name)
 {
 	struct vm_map	m = { NULL, 0 };
 	char		file[PATH_MAX], why[512], *buf;
@@ -136,7 +137,8 @@ vm_fwd_had(const struct sv_kind *k, const char *name)
 	if (sv_yaml_read(k, name, &buf, &len, file, sizeof(file)) != 0)
 		return (0);
 	if (vm_map_merge(&m, file, buf, len, why, sizeof(why)) == 0)
-		had = vm_map_get(&m, VM_FWD_KEY) != NULL;
+		had = vm_map_get(&m, VM_FWD_KEY) != NULL ||
+		    vm_map_get(&m, VMNAT_BR) != NULL;
 	vm_map_free(&m);
 	free(buf);
 	return (had);
@@ -202,8 +204,12 @@ vm_port(const struct sv_kind *k, const char *name, int add, const char *s,
 	int			 lk, klk = -1, rc = 1;
 
 	if (vm_fwd_parse(s, &x) != 0) {
-		warnx("%s: not proto:host:guest (tcp or udp, ports 1 to "
-		    "65535)", s);
+		if (x.host != 0 && vm_fwd_reserved(x.proto, x.host))
+			warnx("%s: the box's own port: no forward takes it",
+			    s);
+		else
+			warnx("%s: not proto:host:guest (tcp or udp, ports 1 "
+			    "to 65535)", s);
 		return (2);
 	}
 	/* The VMs' lock first, then the kind's, as create takes them. */

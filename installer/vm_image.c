@@ -993,13 +993,30 @@ vm_lock(void)
 {
 	return (vm_dir_lock(VM_DIR, "vm"));
 }
+/* VM_NAT_TOP's address, host order; 0 when none is kept or read. */
+static uint32_t
+nat_top_read(void)
+{
+	char		*b;
+	size_t		 n;
+	uint32_t	 a = 0;
+
+	if (vm_file_read(VM_NAT_TOP, 32, &b, &n) != 0)
+		return (0);
+	if (!vm_nat_addr_of(b, strcspn(b, "\n"), &a))
+		a = 0;
+	free(b);
+	return (a);
+}
+
 int
 vm_nat_take(struct vm_map *m, struct vm_text *t, char *addr, size_t n)
 {
 	struct in_addr	in;
 	uint32_t	a;
+	int		fd;
 
-	if ((a = vm_nat_pick(t->m, t->nm)) == 0) {
+	if ((a = vm_nat_pick(t->m, t->nm, nat_top_read())) == 0) {
 		warnx("%s: no address free", VMNAT_BR);
 		return (-1);
 	}
@@ -1010,6 +1027,12 @@ vm_nat_take(struct vm_map *m, struct vm_text *t, char *addr, size_t n)
 		warn(VMNAT_BR);
 		return (-1);
 	}
+	/* Not kept: the next pick is the YAMLs' alone, said. */
+	if ((fd = open(VM_NAT_TOP, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW |
+	    O_CLOEXEC, 0600)) == -1 || dprintf(fd, "%s\n", addr) < 0)
+		warn(VM_NAT_TOP);
+	if (fd != -1)
+		(void)close(fd);
 	return (0);
 }
 
@@ -1458,10 +1481,10 @@ vm_rm(const char *name, int keep)
 
 	if ((lk = vm_lock()) < 0)
 		return (1);
-	had = vm_fwd_had(&vm_kind, name);
+	had = vm_nat_had(&vm_kind, name);
 	rc = rm_locked(name, keep);
 	(void)close(lk);
-	/* Its forwards' rules go with it. */
+	/* Its forwards' rules and its pin go with it. */
 	if (rc == 0 && had)
 		vm_fwd_tell();
 	return (rc);

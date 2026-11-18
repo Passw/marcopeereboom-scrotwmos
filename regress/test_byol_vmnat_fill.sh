@@ -21,9 +21,10 @@
 # swmtool vmnat (it watches nftables' events), its log svlogd's; on.
 # Its run on a sandbox, no wait in it: no nftables service, nftables on
 # with no conf (said), nftables with its conf, each at once.
-# bridge.conf allows vmnat0 after its own lines; lan0's files
-# and a VM's YAML left.  A second run: the same files.  A box with no
-# bridge.conf: one made, the line alone.
+# bridge.conf an install before wrote: its allow lan0 and allow
+# vmnat0 taken out, a user's own lines kept (allow br1, a comment,
+# "allow lan0x"); lan0's files and a VM's YAML left.  A second run: the
+# same files.  A box with no bridge.conf: none made.
 
 set -u
 
@@ -42,7 +43,8 @@ VM=var/lib/scrotwmos/vm
 
 # A byol root from before vmnat0: lan0's files, a VM.
 mkdir -p "$R/etc/qemu" "$R/etc/sv/dhcpcd" "$R/$VM"
-printf '# mine\nallow lan0' > "$R/etc/qemu/bridge.conf"
+printf '# mine\nallow lan0\nallow br1\nallow vmnat0\nallow lan0x' > \
+    "$R/etc/qemu/bridge.conf"
 printf '52:54:00:12:34:56\n' > "$R/etc/sv/dhcpcd/lan0"
 printf 'netdev: bridge,id=n0,br=lan0\n' > "$R/$VM/web.yaml"
 cp -p "$R/etc/sv/dhcpcd/lan0" "$R/$VM/web.yaml" "$W/"
@@ -98,8 +100,9 @@ cmp -s "$W/log.want" "$R/etc/sv/vmnat/log/run" &&
 [ "$(readlink "$R/etc/runit/runsvdir/default/vmnat")" = /etc/sv/vmnat ] &&
     pass "service: on" || fail "service: not linked"
 [ "$(cat "$R/etc/qemu/bridge.conf")" = "# mine
-allow lan0
-allow vmnat0" ] && pass "bridge.conf: vmnat0 allowed, its own lines kept" ||
+allow br1
+allow lan0x" ] &&
+    pass "bridge.conf: lan0 and vmnat0 no more allowed, its own lines kept" ||
     fail "bridge.conf" "$(cat "$R/etc/qemu/bridge.conf")"
 cmp -s "$W/lan0" "$R/etc/sv/dhcpcd/lan0" && cmp -s "$W/web.yaml" \
     "$R/$VM/web.yaml" && pass "lan0's files and a VM's YAML left" ||
@@ -113,8 +116,8 @@ cmp -s "$W/sums1" "$W/sums2" && pass "again: the same files" ||
 
 mkdir -p "$W/bare"
 fill "$W/bare"
-[ "$(cat "$W/bare/etc/qemu/bridge.conf" 2>/dev/null)" = "allow vmnat0" ] &&
-    pass "no bridge.conf: made, vmnat0 alone" ||
+[ ! -e "$W/bare/etc/qemu/bridge.conf" ] &&
+    pass "no bridge.conf: none made" ||
     fail "no bridge.conf" "$(cat "$W/out")"
 
 tally_done

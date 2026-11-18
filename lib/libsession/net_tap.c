@@ -203,7 +203,7 @@ host_end(const struct net_tap *nt)
 }
 
 int
-net_tap_open(struct net_tap *nt)
+net_tap_fd(const char *name, short flags)
 {
 	struct ifreq	ifr;
 	int		fd;
@@ -211,14 +211,28 @@ net_tap_open(struct net_tap *nt)
 	fd = open("/dev/net/tun", O_RDWR | O_CLOEXEC);
 	if (fd == -1)
 		return (-1);
-	net_ifr(&ifr, nt->ifname);
+	net_ifr(&ifr, name);
 	/*
 	 * IFF_TUN_EXCL: a device of that name already there -- a stale
 	 * persistent one, with its owner and its filter -- is EBUSY, never
 	 * attached to.
 	 */
-	ifr.ifr_flags = IFF_TAP | IFF_NO_PI | IFF_TUN_EXCL;
-	if (ioctl(fd, TUNSETIFF, &ifr) == -1 || host_end(nt) != 0) {
+	ifr.ifr_flags = IFF_TAP | IFF_NO_PI | IFF_TUN_EXCL | flags;
+	if (ioctl(fd, TUNSETIFF, &ifr) == -1) {
+		(void)close(fd);
+		return (-1);
+	}
+	return (fd);
+}
+
+int
+net_tap_open(struct net_tap *nt)
+{
+	int	fd;
+
+	if ((fd = net_tap_fd(nt->ifname, 0)) == -1)
+		return (-1);
+	if (host_end(nt) != 0) {
 		(void)close(fd);
 		return (-1);
 	}

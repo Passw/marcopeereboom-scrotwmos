@@ -185,15 +185,13 @@ int	net_nat_uplink_close(const char *ports);
  * and TCP from br, from a source in net/mask, to gw's 53 on to dns, the
  * port kept (net_nat_bridge_dns; dns 0: none); bridge-in, filter at
  * input, drops what is left of it, UDP and TCP from br to gw's 53, so
- * with no resolver none reaches the host's own.  The forwards, f (nf
- * of them; net_nat_bridge_fwd).  With IPv6 in the kernel, the ip6
- * table's bridge-fwd drops every IPv6 packet in from br and out to br.
- * Idempotent.  0, or -1.
+ * with no resolver none reaches the host's own.  The forwards are
+ * net_nat_bridge_fwd's, transactions of their own.  With IPv6 in the
+ * kernel, the ip6 table's bridge-fwd drops every IPv6 packet in from br
+ * and out to br.  Idempotent.  0, or -1.
  */
-struct net_nat_fwd;
 int	net_nat_bridge(const char *br, uint32_t net, uint32_t mask,
-	    uint32_t gw, uint32_t dns, const struct net_nat_fwd *f,
-	    size_t nf);
+	    uint32_t gw, uint32_t dns);
 
 /*
  * A port forward to a guest on the bridge: a packet to one of this
@@ -217,8 +215,12 @@ struct net_nat_fwd {
  * bridge-fwdout, nat at output, the same for the host's own
  * connections, but to a loopback address.  bridge-fwd accepts a flow so
  * DNAT'd into br ahead of its drop of what is no reply.  f, n of them;
- * none empties both chains.  0, or -1.
+ * none empties both chains.  The chains made and emptied with the first
+ * of them, then the rest in transactions of their own, a few forwards
+ * each: a buffer holds no more.  0, or -1 (the forwards laid before
+ * still in force).
  */
+struct net_nat_fwd;
 int	net_nat_bridge_fwd(const char *br, uint32_t net, uint32_t mask,
 	    const struct net_nat_fwd *f, size_t n);
 
@@ -232,9 +234,8 @@ int	net_nat_bridge_dns(const char *br, uint32_t net, uint32_t mask,
 /*
  * A guest of the bridge, pinned (net_nat_bridge_pin): its MAC, its
  * address on the bridge (host order; 0: none, no IPv4 of its own passes
- * but a lan's lease asking), and its port's name when it is a
- * container's (the veth's host end; "" for a VM's tap, whose name the
- * host does not choose).
+ * but a lan's lease asking), and its port's name (a container's veth's
+ * host end, a VM's tap; "" none: its MAC from any port).
  */
 struct net_nat_pin {
 	uint8_t		mac[6];
@@ -248,9 +249,14 @@ struct net_nat_pin {
  * IPv4 from a guest's MAC and that guest's address; ARP Ethernet's for
  * IPv4, its source MAC and sender MAC a guest's with that guest's
  * address, or a probe's (sender 0.0.0.0) from a guest's MAC whose
- * sender MAC is its source MAC; nothing else (IPv6, a VLAN's tag, another type).  A container's
- * port (the prefix ctp) sends its own MAC alone, and its MAC comes from
- * its port alone; a VM's MAC, from whichever port.  A frame from a port
+ * sender MAC is its source MAC; nothing else (IPv6, a VLAN's tag,
+ * another type).  A container's port (the prefix ctp) and a VM's tap
+ * (vtp) send their own MAC alone, and a guest's MAC with a port comes
+ * from its port alone.  Out a port, the bridge's forward and the host's
+ * own (pin-fwd, pin-out): a guest's MAC goes out its own port alone, and
+ * a vtp port takes no unicast frame but its guest's -- the tap's fd's
+ * holder may set its MAC to another's, and the bridge then sends it
+ * that one's frames.  A frame from a port
  * to a link-local destination, which the host would take as from the
  * port, dropped at the bridge's input.  lan and utp (NULL: none): a
  * second bridge (lan0) and the prefix of a user's containers' ports, on
@@ -259,8 +265,10 @@ struct net_nat_pin {
  * also a lease's asking (UDP 68 to 67 from 0.0.0.0) and IPv6 from its
  * own MAC whose source is that MAC's EUI-64 (its link-local, SLAAC's
  * from it) or :: (DAD's), no router's advertisement or DHCPv6 server's
- * among it; a utp port with no pin sends nothing.  lan's other ports
- * (a VM's, a root container's, the LAN's NIC) are not touched.  Frames
+ * among it; a utp port with no pin sends nothing.  lan's vtp ports
+ * (VMs') send their own MAC alone, no DHCP server's (UDP from 67),
+ * router's advertisement or DHCPv6 server's, the rest passed.  lan's
+ * other ports (a root container's, the LAN's NIC) are not touched.  Frames
  * of other bridges are not touched.  p, n of them; none: no guest's
  * frame passes.  The sets of the generation the rules do not name
  * filled, then the rules naming them laid in one transaction: the old
@@ -269,7 +277,8 @@ struct net_nat_pin {
  * filled before the guests'.  0, or -1 (the old pins still in force).
  */
 int	net_nat_bridge_pin(const char *br, const char *lan, const char *ctp,
-	    const char *utp, const struct net_nat_pin *p, size_t n);
+	    const char *utp, const char *vtp, const struct net_nat_pin *p,
+	    size_t n);
 
 /*
  * The generation of sets the pins' rules name now, 0 or 1; -1 when none

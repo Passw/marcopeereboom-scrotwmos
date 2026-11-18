@@ -24,7 +24,7 @@
 # network, /run, /etc/sv and /var/lib are not touched.
 #
 #   none      no lan0: t1's MAC, no address; lan0: none
-#   accept    lan0-link: lan0's arp_accept 1, from 0
+#   accept    lan0-link: lan0's arp_accept 2 (its subnet), from 0
 #   dhcpcd    t1, 52:54:00:12:34:01: dhcpcd's lease 10.9.0.50 and its
 #             ARP announce, as a Void guest: its MAC and 10.9.0.50
 #   garp      t2, 52:54:00:12:34:02: 10.9.0.60 added and one
@@ -122,7 +122,7 @@ if [ "${2:-}" = inner ]; then
 	echo "ACCEPT0=$(cat /proc/sys/net/ipv4/conf/lan0/arp_accept)" >> "$R"
 	"$SWMTOOL" lan0-link > "$W/ll.log" 2>&1 &
 	L=$!
-	waitfor '[ "$(cat /proc/sys/net/ipv4/conf/lan0/arp_accept)" = 1 ]'
+	waitfor '[ "$(cat /proc/sys/net/ipv4/conf/lan0/arp_accept)" = 2 ]'
 	echo "ACCEPT=$(cat /proc/sys/net/ipv4/conf/lan0/arp_accept)" >> "$R"
 
 	# t1: dhcpcd's lease from the router, its announce.
@@ -201,8 +201,8 @@ else
 	cat "$W/none.out"
 	fail "none: $(row "$W/none.out" t1)"
 fi
-if [ "${ACCEPT0:-}" = 0 ] && [ "${ACCEPT:-}" = 1 ]; then
-	pass "accept: lan0-link set lan0's arp_accept 1"
+if [ "${ACCEPT0:-}" = 0 ] && [ "${ACCEPT:-}" = 2 ]; then
+	pass "accept: lan0-link set lan0's arp_accept 2"
 else
 	cat "$W/ll.log"
 	fail "accept: arp_accept ${ACCEPT0:-?} to ${ACCEPT:-?}"
