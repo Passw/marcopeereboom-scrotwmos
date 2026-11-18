@@ -30,8 +30,10 @@
  *   qcow2     a header's backing file and its external data file's bit,
  *	       v2 and v3, as the seal and image rm read them; a name past
  *	       the buffer, a file not a qcow2: refused
- *   swmtool   not root: "vm: needs root", exit 1, for build, create,
- *	       clone and start; root in a user namespace, PATH the
+ *   swmtool   not root: "vm <cmd>: needs root", exit 1, for each command
+ *	       that writes root's files (image build and rm, create,
+ *	       clone, start, stop, restart, enable, disable, rm, port, run,
+ *	       term); root in a user namespace, PATH the
  *	       sandbox's: fedora-45's missing line, exit 1
  */
 
@@ -141,8 +143,17 @@ run(const char *cmd, char *out, size_t n)
 int
 main(void)
 {
-	static const char	*cmds[] = { "image build fedora-45",
-	    "create a b c", "clone a b", "start a" };
+	/* Each command that writes root's files, and its word. */
+	static const char	*cmds[][2] = {
+		{ "image build fedora-45", "image build" },
+		{ "image rm i", "image rm" }, { "create a b c", "create" },
+		{ "clone a b", "clone" }, { "start a", "start" },
+		{ "stop a", "stop" }, { "restart a", "restart" },
+		{ "enable a", "enable" }, { "disable a", "disable" },
+		{ "rm a", "rm" }, { "port a add tcp:8080:80", "port" },
+		{ "run a", "run" }, { "term a", "term" }
+	};
+	char			 want[64];
 	char			 path[2 * PATH_MAX], root[PATH_MAX];
 	char			 p[PATH_MAX], q[PATH_MAX], b[1024];
 	char			 cmd[3 * PATH_MAX], out[1024];
@@ -278,13 +289,16 @@ main(void)
 		ok = 1;
 		for (i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
 			(void)snprintf(cmd, sizeof(cmd), "%s vm %s 2>&1",
-			    SWMTOOL, cmds[i]);
+			    SWMTOOL, cmds[i][0]);
+			(void)snprintf(want, sizeof(want), "vm %s: needs "
+			    "root\n", cmds[i][1]);
 			if (run(cmd, out, sizeof(out)) != 1 ||
-			    strcmp(out, "vm: needs root\n") != 0)
+			    strcmp(out, want) != 0)
 				ok = 0;
 		}
-		tally_check(ok, "swmtool: not root, \"vm: needs root\", exit "
-		    "1 (\"%s\")", out);
+		tally_check(ok, "swmtool: not root, each command that writes "
+		    "root's files refused first, \"vm <cmd>: needs root\", "
+		    "exit 1 (\"%s\")", out);
 		(void)snprintf(cmd, sizeof(cmd), "unshare --map-root-user "
 		    "env PATH=%s/bin %s vm image build fedora-45 2>&1", W,
 		    SWMTOOL);

@@ -698,11 +698,31 @@ vm_create_args(int argc, char **argv)
 	return (vm_create(argv[0], argv[1], argv[2], disk, ask, nics));
 }
 
+/*
+ * cmd writes root's files (its VMs, services, images, run directories):
+ * 1, or 0 (list, top, console, pass, image list, image serve: they read,
+ * or run as the build's work).
+ */
+static int
+vm_root_cmd(const char *cmd, int argc, char **argv)
+{
+	static const char *const	root[] = { "create", "clone", "start",
+	    "stop", "restart", "enable", "disable", "rm", "port", "run",
+	    "term", NULL };
+	size_t				i;
+
+	for (i = 0; root[i] != NULL; i++)
+		if (strcmp(cmd, root[i]) == 0)
+			return (1);
+	return (strcmp(cmd, "image") == 0 && argc >= 1 &&
+	    (strcmp(argv[0], "build") == 0 || strcmp(argv[0], "rm") == 0));
+}
+
 int
 cmd_vm(int argc, char **argv)
 {
 	const char	*cmd;
-	char		 qemu[96];
+	char		 qemu[96], who[32];
 	const char	*need[] = { qemu, NULL };
 	int		 temp = 0, keep = 0;
 
@@ -714,19 +734,20 @@ cmd_vm(int argc, char **argv)
 	argc -= 2;
 	argv += 2;
 	/* Root first, then what each runs: said before anything is done. */
-	if (strcmp(cmd, "create") == 0 || strcmp(cmd, "clone") == 0 ||
-	    strcmp(cmd, "start") == 0 || (strcmp(cmd, "image") == 0 &&
-	    argc >= 1 && strcmp(argv[0], "build") == 0)) {
-		if (vm_root("vm") != 0)
-			return (1);
-		if (strcmp(cmd, "start") == 0) {
-			qemu_bin(qemu, sizeof(qemu));
-			if (vm_need(need) != 0)
-				return (1);
-		} else if (strcmp(cmd, "image") != 0 &&
-		    vm_need(vm_need_disk) != 0)
+	if (vm_root_cmd(cmd, argc, argv)) {
+		(void)snprintf(who, sizeof(who), "vm %s%s%s", cmd,
+		    strcmp(cmd, "image") == 0 ? " " : "",
+		    strcmp(cmd, "image") == 0 ? argv[0] : "");
+		if (vm_root(who) != 0)
 			return (1);
 	}
+	if (strcmp(cmd, "start") == 0) {
+		qemu_bin(qemu, sizeof(qemu));
+		if (vm_need(need) != 0)
+			return (1);
+	} else if ((strcmp(cmd, "create") == 0 || strcmp(cmd, "clone") ==
+	    0) && vm_need(vm_need_disk) != 0)
+		return (1);
 	if (strcmp(cmd, "list") == 0 && (argc == 0 || (argc == 1 &&
 	    strcmp(argv[0], "-v") == 0)))
 		return (vm_list(argc == 1));
@@ -758,8 +779,8 @@ cmd_vm(int argc, char **argv)
 			warnx("%s: not a VM name", argv[0]);
 			return (2);
 		}
-		return (vm_root("vm") != 0 ? 1 : vm_port(&vm_kind, argv[0],
-		    strcmp(argv[1], "add") == 0, argv[2], NULL));
+		return (vm_port(&vm_kind, argv[0], strcmp(argv[1], "add") == 0,
+		    argv[2], NULL));
 	}
 	if (strcmp(cmd, "clone") == 0 && argc == 2) {
 		if (!vm_name_ok(argv[0]) || !vm_name_ok(argv[1])) {

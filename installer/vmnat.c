@@ -96,6 +96,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <ifaddrs.h>
 #include <limits.h>
 #include <poll.h>
@@ -598,6 +599,41 @@ nat_path(char *b, size_t n, const char *user, const char *name,
 	(void)snprintf(b, n, CT_NAT_DIR "/%s/%s%s", user, name, ext);
 }
 
+/*
+ * top/<user>/, made when missing, and top, root's: top 0711, listed by
+ * no user; <user>/ 0750, its group the user's own (useradd's group of
+ * the user's name, no members, not gid 0), so their own ct list -v
+ * reads their record and lease and no other user's, and they write
+ * none.  A user with no group of their own: 0700, root's alone.  0, or
+ * -1 (errno).
+ */
+static int
+nat_user_dir(const char *top, const char *user)
+{
+	struct passwd	*pw;
+	struct group	*gr;
+	gid_t		 gid = 0;
+	int		 t, u = -1, rc = -1;
+
+	if ((pw = getpwnam(user)) != NULL && pw->pw_gid != 0 &&
+	    (gr = getgrgid(pw->pw_gid)) != NULL &&
+	    strcmp(gr->gr_name, user) == 0 && gr->gr_mem[0] == NULL)
+		gid = pw->pw_gid;
+	if ((mkdir(top, 0711) != 0 && errno != EEXIST) || (t = open(top,
+	    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (-1);
+	if (fchown(t, 0, 0) == 0 && fchmod(t, 0711) == 0 &&
+	    (mkdirat(t, user, 0700) == 0 || errno == EEXIST) &&
+	    (u = openat(t, user, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) >= 0 && fchown(u, 0, gid) == 0 &&
+	    fchmod(u, gid != 0 ? 0750 : 0700) == 0)
+		rc = 0;
+	if (u >= 0)
+		(void)close(u);
+	(void)close(t);
+	return (rc);
+}
+
 /* A peer let in: a user's with a record. */
 static int
 nat_known(uid_t uid)
@@ -887,12 +923,10 @@ nat_lay(const struct ct_nat_req *q, const struct ct_record *rec,
 	else if ((*why = nat_fwds(q, rec, &t, self, &m)) != NULL)
 		;
 	else {
-		(void)mkdir(CT_NAT_DIR, 0700);
-		(void)snprintf(head, sizeof(head), CT_NAT_DIR "/%s", user);
-		(void)mkdir(head, 0700);
 		(void)snprintf(head, sizeof(head), "# swmtool vmnat: %s's %s\n",
 		    user, q->name);
-		if (vm_yaml_write(p, &m, head) != 0)
+		if (nat_user_dir(CT_NAT_DIR, user) != 0 ||
+		    vm_yaml_write(p, &m, head) != 0)
 			*why = "its record not written";
 		else if (nics && nat_conf(p, &m, c) != 0)
 			*why = "its record not read back";
@@ -1179,7 +1213,8 @@ nat_lan_granted(uint32_t a)
  * (time(3)'s; 0 l a NAK's, taken away).  Its record lan0: dhcp's and
  * root's grant dhcp still; one on VMNAT_BR's subnet, not lan0's rule
  * (ct_lan_ok), a static address root granted, the host's lan0 address
- * or its gateway refused.  Written root's in CT_NAT_RUN.  NULL, or why.
+ * or its gateway refused.  Written root's in CT_NAT_RUN, 0644, its
+ * directory the user's to read alone (nat_user_dir).  NULL, or why.
  */
 static const char *
 nat_leased(const char *user, const char *name, const struct ct_lan *l,
@@ -1219,9 +1254,8 @@ nat_leased(const char *user, const char *name, const struct ct_lan *l,
 		return ("a lease of the host's lan0 address");
 	if (nat_lan_gw(l->addr))
 		return ("a lease of lan0's gateway");
-	(void)mkdir(CT_NAT_RUN, 0700);
-	(void)snprintf(t, sizeof(t), CT_NAT_RUN "/%s", user);
-	(void)mkdir(t, 0700);
+	if (nat_user_dir(CT_NAT_RUN, user) != 0)
+		return ("not written");
 	in.s_addr = htonl(l->addr);
 	(void)inet_ntop(AF_INET, &in, a, sizeof(a));
 	n = snprintf(b, sizeof(b), "%s/%d %lld\n", a, l->bits,
@@ -1229,7 +1263,7 @@ nat_leased(const char *user, const char *name, const struct ct_lan *l,
 	(void)snprintf(t, sizeof(t), "%s.new", p);
 	(void)unlink(t);
 	if ((fd = open(t, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
-	    O_CLOEXEC, 0600)) < 0 || write(fd, b, (size_t)n) != n ||
+	    O_CLOEXEC, 0644)) < 0 || write(fd, b, (size_t)n) != n ||
 	    close(fd) != 0 || rename(t, p) != 0) {
 		(void)unlink(t);
 		return ("not written");

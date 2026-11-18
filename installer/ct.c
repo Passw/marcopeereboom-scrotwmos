@@ -472,8 +472,8 @@ ct_lease_word(const char *p, char *lan, size_t ln)
 /*
  * -v's ip word of a container up, c's: its NICs' addresses in their
  * order, comma joined.  VMNAT_BR's, c's; lan0's, c's or its lease's
- * (lease, its path, ct_lease_word's).  "?" one not known: a user's own
- * YAML names none, vmnat's record and lease are root's.  "-" no NIC.
+ * (lease, its path, ct_lease_word's).  "?" one not known (a lease not
+ * held).  "-" no NIC.
  */
 static void
 ct_ip_word(const struct ct_conf *c, const char *lease, char *ip, size_t n)
@@ -502,9 +502,33 @@ ct_ip_word(const struct ct_conf *c, const char *lease, char *ip, size_t n)
 }
 
 /*
+ * -v's ip word of user's container name, up: vmnat's record and lease
+ * (CT_NAT_DIR, CT_NAT_RUN), root's, the user's own group's to read
+ * (vmnat.c, nat_user_dir).  "-" no record: no NIC; "?" unread.
+ */
+static void
+ct_user_ip(const char *user, const char *name, char *ip, size_t n)
+{
+	struct sv_kind	k;
+	struct ct_conf	c;
+	char		dir[PATH_MAX], p[PATH_MAX];
+
+	(void)strlcpy(ip, "-", n);
+	ct_nat_kind(&k, dir, sizeof(dir), user);
+	ct_nat_lease_path(p, sizeof(p), user, name);
+	errno = 0;
+	if (ct_conf_of(&k, name, &c, 0) == 0) {
+		ct_ip_word(&c, p, ip, n);
+		ct_conf_free(&c);
+	} else if (errno != ENOENT)
+		(void)strlcpy(ip, "?", n);
+}
+
+/*
  * -v's words: the YAML's net, lan0's address (its words', or, up, dhcp's
- * lease; "-" none), up, every NIC's address (ct_ip_word; "-" down) and
- * forwards, the root's range ("?" unread).
+ * lease; "-" none), up, every NIC's address (ct_ip_word; a user's place,
+ * ct_user_ip; "-" down) and forwards, the root's range ("?" unread).  A
+ * user's lease is vmnat's (ct_nat_lease_path).
  */
 static void
 ct_more(const char *name, int up, char *net, size_t nn, char *lan,
@@ -520,7 +544,11 @@ ct_more(const char *name, int up, char *net, size_t nn, char *lan,
 	(void)strlcpy(ip, up ? "?" : "-", ipn);
 	(void)strlcpy(range, "?", rn);
 	(void)strlcpy(fwd, "?", fn);
-	(void)snprintf(p, sizeof(p), "%s/%s/" CT_LEASE, ct_at.run, name);
+	if (ct_at.user != NULL)
+		ct_nat_lease_path(p, sizeof(p), ct_at.user, name);
+	else
+		(void)snprintf(p, sizeof(p), "%s/%s/" CT_LEASE, ct_at.run,
+		    name);
 	if (ct_conf_of(&ct_kind, name, &c, 0) == 0) {
 		(void)strlcpy(net, c.net == CT_NET_HOST ? "host" :
 		    c.net == CT_NET_NONE ? "none" : c.nnic == 2 ? "both" :
@@ -533,7 +561,9 @@ ct_more(const char *name, int up, char *net, size_t nn, char *lan,
 			(void)strlcpy(lan, w, ln);
 		} else if (c.lan.dhcp && up)
 			ct_lease_word(p, lan, ln);
-		if (up)
+		if (up && ct_at.user != NULL)
+			ct_user_ip(ct_at.user, name, ip, ipn);
+		else if (up)
 			ct_ip_word(&c, p, ip, ipn);
 		vm_join(c.fwd, c.nfwd, fwd, fn);
 		ct_conf_free(&c);
@@ -569,10 +599,8 @@ ct_list_user(const char *user, uid_t uid, const char *name, void *arg)
 	const int	*verbose = arg;
 	enum vm_state	 st;
 	struct stat	 sb;
-	struct sv_kind	 k;
-	struct ct_conf	 c;
 	char		 up[32], pid[16], range[16], p[PATH_MAX];
-	char		 dir[PATH_MAX], ip[CT_IP_STR];
+	char		 ip[CT_IP_STR];
 	const char	*w;
 	pid_t		 pp;
 	time_t		 since;
@@ -590,16 +618,8 @@ ct_list_user(const char *user, uid_t uid, const char *name, void *arg)
 			(void)snprintf(range, sizeof(range), "%lu",
 			    (unsigned long)sb.st_gid);
 		(void)strlcpy(ip, "-", sizeof(ip));
-		if (st == VM_UP || st == VM_TEMP) {
-			ct_nat_kind(&k, dir, sizeof(dir), user);
-			ct_nat_lease_path(p, sizeof(p), user, name);
-			errno = 0;
-			if (ct_conf_of(&k, name, &c, 0) == 0) {
-				ct_ip_word(&c, p, ip, sizeof(ip));
-				ct_conf_free(&c);
-			} else if (errno != ENOENT)
-				(void)strlcpy(ip, "?", sizeof(ip));
-		}
+		if (st == VM_UP || st == VM_TEMP)
+			ct_user_ip(user, name, ip, sizeof(ip));
 		printf(" %-6s %-18s %-6s %-4s %-*s %s", "?", "?", range, "?",
 		    CT_IP_STR - 1, ip, "?");
 	}

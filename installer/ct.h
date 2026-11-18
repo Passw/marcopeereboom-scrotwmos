@@ -230,13 +230,15 @@ int		 ct_user_name_ok(const char *u);
 /* A request as vmnat takes it, before the peer's checks: NULL, or why. */
 const char	*ct_nat_req_ok(const struct ct_nat_req *q);
 /*
- * Root's for a user's containers, vmnat's alone: CT_NAT_DIR, root's,
- * 0700, a directory each user, <user>/ (root's, 0700), a YAML each
+ * Root's for a user's containers, vmnat's to write: CT_NAT_DIR, root's,
+ * 0711, a directory each user, <user>/ (root's, 0750, the user's own
+ * group's to read: their ct list -v; vmnat.c nat_user_dir), a YAML each
  * container with NICs, <name>.yaml, ct's network keys (net, mac,
  * VMNAT_BR, lan0, forward) as root's YAMLs have them: vm_text_read's
  * third place, so root's pools and a user's are one.  A lease of lan0:
- * dhcp's, CT_NAT_RUN/<user>/<name>.lease, "addr/bits": gone at a
- * boot.  The keepers' cgroups CT_NAT_KEEP_CG/<user>.<name>/, root's.
+ * dhcp's, CT_NAT_RUN/<user>/<name>.lease, "addr/bits", its directory
+ * as CT_NAT_DIR's: gone at a boot.  The keepers' cgroups
+ * CT_NAT_KEEP_CG/<user>.<name>/, root's.
  */
 #define CT_NAT_DIR	"/var/lib/scrotwmos/ct-users-net"
 #define CT_NAT_LEASE_EXT ".lease"

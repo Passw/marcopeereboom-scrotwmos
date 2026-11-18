@@ -55,7 +55,9 @@
 #	       stranger, ctv's namespace for ctu's container, a forged
 #	       lease refused; lan0: dhcp's keeper (dhcp_serve): the lease
 #	       on eth0, its record, the resolver bound; stopped: the keeper
-#	       gone
+#	       gone; ctu's own list -v shows n1's and n3's addresses
+#	       (vmnat's record and lease, ctu's group's to read), ctv
+#	       reads neither
 #   deny       refused while up; -f: pid 1, strays of the range, a
 #	       respawner, ctu's namespace fd holder killed, a zombie no
 #	       matter, ctu's supervise link to a root file not followed;
@@ -505,6 +507,9 @@ if [ "${2:-}" = inner ]; then
 	_nr=/var/lib/scrotwmos/ct-users-net
 	res N1REC "$(stat -c "%u %a" "$_nr" "$_nr/ctu" "$_nr/ctu/n1.yaml" \
 	    2>&1)"
+	# ctu's own list -v reads vmnat's record (its own group's); ctv not.
+	as "$U" "$SWMTOOL" ct list -v > "$W/n1list.out" 2>&1
+	as "$V" cat "$_nr/ctu/n1.yaml" > /dev/null 2>&1 || res N1VREC "no"
 	res N1KEYS "$(sed -n 's/^\(vmnat0\|lan0\): //p; s/^  - tcp/tcp/p' \
 	    "$_nr/ctu/n1.yaml" 2>&1 | tr -d '"')"
 	res N1NICS "$(as "$U" "$SWMTOOL" ct exec n1 ls /sys/class/net 2>&1)"
@@ -553,6 +558,9 @@ if [ "${2:-}" = inner ]; then
 	res N3START "$?"
 	until_ok 15 test -s /run/ct-users-net/ctu/n3.lease &&
 	    res N3LEASE "$(cut -d' ' -f1 /run/ct-users-net/ctu/n3.lease)"
+	as "$U" "$SWMTOOL" ct list -v > "$W/n3list.out" 2>&1
+	as "$V" cat /run/ct-users-net/ctu/n3.lease > /dev/null 2>&1 ||
+	    res N3VLEASE "no"
 	res N3ADDR "$(as "$U" "$SWMTOOL" ct exec n3 cat /proc/net/fib_trie \
 	    2>&1 | grep -c '10\.9\.0\.50')"
 	res N3RESOLV "$(as "$U" "$SWMTOOL" ct exec n3 cat /etc/resolv.conf \
@@ -708,7 +716,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=51
+PLAN=52
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 if [ "$(readlink /proc/self/ns/cgroup)" = "$(readlink /proc/1/ns/cgroup)" ]; then
@@ -1019,7 +1027,7 @@ fi
 if [ "${N1CREATE:-}" = 0 ] && [ "${N1PORT:-}" = 0 ] &&
     [ "${N1PORT2:-}" = 1 ] && grep -q "did not grant" "$W/n1p2.out" &&
     [ "${N1START:-}" = 0 ] &&
-    [ "${N1REC:-}" = "0 700 0 700 0 644" ] &&
+    [ "${N1REC:-}" = "0 711 0 750 0 644" ] &&
     echo "${N1KEYS:-}" | grep -qE '^10\.83\.87\.[0-9]+ 192\.0\.2\.50/24 via 192\.0\.2\.1 tcp:18080:80$' &&
     [ "${N1NICS:-}" = "eth0 eth1 lo" ] && [ "${N1ADDR:-0}" -ge 2 ] &&
     [ "${N1PORTS:-}" = "1 1" ]; then
@@ -1056,6 +1064,18 @@ else
 	fail "net: host '${NHOST:-}', none '${NNONE:-}', stranger" \
 	    "'${NSTRANGE:-}', ctv '${NOTHERS:-}', lease '${NLEASE:-}'," \
 	    "file '${NFILE:-}', two '${NTWO:-}', ctv's ns '${NVNS:-}'"
+fi
+N1UIP=$(list_col "$W/n1list.out" n1 ip)
+N3UIP=$(list_col "$W/n3list.out" n3 ip)
+if echo "${N1UIP:-}" | grep -qE '^192\.0\.2\.50,10\.83\.87\.[0-9]+$' &&
+    [ "${N1VREC:-}" = no ] && [ "${N3UIP:-}" = 10.9.0.50 ] &&
+    [ "${N3VLEASE:-}" = no ]; then
+	pass "net: ctu's own list -v: n1's and n3's addresses from vmnat's" \
+	    "record and lease, its group's; ctv reads neither"
+else
+	cat "$W/n1list.out" "$W/n3list.out"
+	fail "net: ctu's list -v ip n1 '${N1UIP:-}', n3 '${N3UIP:-}';" \
+	    "ctv read the record ${N1VREC:-yes}, the lease ${N3VLEASE:-yes}"
 fi
 if [ "${N3CREATE:-}" = 0 ] && [ "${N3START:-}" = 0 ] &&
     [ "${N3LEASE:-}" = "10.9.0.50/24" ] && [ "${N3ADDR:-0}" -ge 1 ] &&
