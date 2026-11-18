@@ -52,7 +52,8 @@
  *	(/etc/scrotwmos/generated), a file as written is written again
  *	(or takes the release's steps), an edited one is left and what it
  *	lacks said; with no record, the steps alone, each only adding a
- *	line.
+ *	line.  The kernel's command line its project quota on
+ *	(rootflags=prjquota: swmtool ct's disk limits), said.
  *
  *   swmtool fill byol-generated <mnt>
  *	The install's record of the config a user may edit, each file's
@@ -2235,13 +2236,99 @@ fill_byol_versions(const char *tree, const char *root, int force,
 }
 
 /*
+ * A kernel command line, old (its first line), with INSTALL_ROOT_QUOTA:
+ * added to its last rootflags= word's options (the kernel takes the
+ * last), or a rootflags= word of its own at the end.  A project quota
+ * named there already (prjquota, pquota, pqnoenforce: the box's own
+ * choice): nothing.  The new line in *out (malloc'd), NULL for nothing.
+ * 0, or -1 said.
+ */
+static int
+cmdline_quota(const char *old, char **out)
+{
+	static const char *const	 on[] = { INSTALL_ROOT_QUOTA, "pquota",
+	    "pqnoenforce", NULL };
+	const char			*end, *w, *e, *rf = NULL, *rfe = NULL;
+	const char			*o, *oe;
+	size_t				 k;
+	int				 r;
+
+	*out = NULL;
+	end = old + strcspn(old, "\n");
+	for (w = old; (w += strspn(w, " \t")) < end; w = e) {
+		e = w + strcspn(w, " \t\n");
+		if (strncmp(w, "rootflags=", strlen("rootflags=")) == 0) {
+			rf = w + strlen("rootflags=");
+			rfe = e;
+		}
+	}
+	for (o = rf; o != NULL && o < rfe; o = oe + 1) {
+		if ((oe = memchr(o, ',', (size_t)(rfe - o))) == NULL)
+			oe = rfe;
+		for (k = 0; on[k] != NULL; k++)
+			if ((size_t)(oe - o) == strlen(on[k]) &&
+			    strncmp(o, on[k], strlen(on[k])) == 0)
+				return (0);
+	}
+	if (rf != NULL)
+		r = asprintf(out, "%.*s%s" INSTALL_ROOT_QUOTA "%.*s\n",
+		    (int)(rfe - old), old, rfe > rf ? "," : "",
+		    (int)(end - rfe), rfe);
+	else
+		r = asprintf(out, "%.*s%srootflags=" INSTALL_ROOT_QUOTA "\n",
+		    (int)(end - old), old, end > old ? " " : "");
+	if (r < 0) {
+		warn("asprintf");
+		*out = NULL;
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * The root's /etc/kernel/cmdline with its project quota on
+ * (cmdline_quota; doc/design-byol-containers.md, "Disk"), written whole
+ * when it changes, said: the kernel hook copies it to the ESP after,
+ * and the update's seal takes it.  None (a root not byol's): nothing.
+ * 0, or -1 said.
+ */
+static int
+byol_cmdline(int rootfd)
+{
+	char	*old, *line = NULL;
+	size_t	 len;
+	int	 d, rc = -1;
+
+	if ((d = dir_in(rootfd, "etc/kernel")) < 0) {
+		if (errno == ENOENT)
+			return (0);
+		warn("/etc/kernel in the image");
+		return (-1);
+	}
+	if ((old = read_at(d, "cmdline", &len)) != NULL &&
+	    (len == 0 || cmdline_quota(old, &line) == 0)) {
+		rc = 0;
+		if (line != NULL && (rc = fill_file_swap(d, "cmdline", line,
+		    strlen(line), 0644)) == 0)
+			printf("CONFIG /etc/kernel/cmdline: rootflags="
+			    INSTALL_ROOT_QUOTA " added: disk quotas on from "
+			    "the next boot\n");
+	}
+	free(line);
+	free(old);
+	(void)close(d);
+	return (rc);
+}
+
+/*
  * A byol root's update (swmtool update, by the stick, its versions
  * checked: fill_byol_versions): the scripts written again for the user
  * and keyboard their service names; then the config's steps, after the
  * scripts so no line names a script not yet laid (lock-start), before
  * the tree so no key the release took away is left for its swm-wl to
- * refuse should a later step fail; then what install laid from the
- * release laid again from tree.
+ * refuse should a later step fail; the kernel's command line its
+ * project quota (byol_cmdline), before the update's kernel hook copies
+ * it; then what install laid from the release laid again from tree.
  */
 static int
 fill_byol_update(int argc, char **argv)
@@ -2272,6 +2359,7 @@ fill_byol_update(int argc, char **argv)
 	    answer_valid("keyboard", keyboard) &&
 	    byol_scripts(rootfd, user, keyboard) == 0 &&
 	    byol_conf_update(rootfd) == 0 &&
+	    byol_cmdline(rootfd) == 0 &&
 	    byol_tree(rootfd, argv[2], argv[1]) == 0)
 		rc = 0;
 	free(run);

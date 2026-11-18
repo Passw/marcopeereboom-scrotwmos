@@ -25,8 +25,9 @@
 # a file) takes either, and sudoers' wheel is 0440 whatever wrote it.
 # dhcpcd's conf, sourced with no lan0: never on the taps, vmnat0 or the
 # session links.  A line of a key the release took away (byol) removed,
-# an edited file's too, said, a continued line whole.  Nothing else is
-# said.
+# an edited file's too, said, a continued line whole.  The kernel's
+# command line: rootflags=prjquota added once, said, to a rootflags
+# word's options; one with a project quota left.  Nothing else is said.
 
 set -u
 
@@ -34,7 +35,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="$ROOT/build/installer/swmtool"
 
 . "$ROOT/regress/tally.sh"
-PLAN=27
+PLAN=32
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 
@@ -250,5 +251,33 @@ update && ! grep -q '^byol' "$R/etc/scrotwmos/swm-wl.conf" &&
     [ ! -s "$W/out" ] &&
     pass "a '\\' cut by '#', or escaped: the byol line after it removed" ||
     { cat "$W/out" "$R/etc/scrotwmos/swm-wl.conf"; fail "'#' or '\\\\'"; }
+
+# The kernel's command line (doc/design-byol-containers.md, "Disk"):
+# rootflags=prjquota added, said, once; to a rootflags word's options;
+# a project quota there already, the line left, unsaid.
+CL="$R/etc/kernel/cmdline"
+root_new
+mkdir -p "$R/etc/kernel"
+echo 'root=UUID=1 ro quiet rd.luks.uuid=2' > "$CL"
+update && grep -qx 'root=UUID=1 ro quiet rd.luks.uuid=2 rootflags=prjquota' "$CL" &&
+    said "cmdline: rootflags=prjquota added" &&
+    pass "cmdline: rootflags=prjquota added, said" ||
+    { cat "$W/out" "$CL"; fail "cmdline: not added"; }
+update && [ ! -s "$W/out" ] &&
+    [ "$(grep -c prjquota "$CL")" = 1 ] &&
+    pass "cmdline: a second update leaves it, unsaid" ||
+    { cat "$W/out" "$CL"; fail "cmdline: changed again"; }
+echo 'root=UUID=1 rootflags=noatime ro rootflags=logbsize=64k quiet' > "$CL"
+update && grep -qx \
+    'root=UUID=1 rootflags=noatime ro rootflags=logbsize=64k,prjquota quiet' \
+    "$CL" && pass "cmdline: added to the last rootflags word's options" ||
+    { cat "$W/out" "$CL"; fail "cmdline: rootflags options"; }
+for _o in pquota pqnoenforce; do
+	echo "root=UUID=1 ro rootflags=noatime,$_o quiet" > "$CL"
+	update && [ ! -s "$W/out" ] &&
+	    grep -qx "root=UUID=1 ro rootflags=noatime,$_o quiet" "$CL" &&
+	    pass "cmdline: $_o there already: left, unsaid" ||
+	    { cat "$W/out" "$CL"; fail "cmdline: $_o changed"; }
+done
 
 tally_done

@@ -172,7 +172,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_rc;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(81);
+	tally_plan(82);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -326,6 +326,10 @@ main(void)
 		tally_check(ik >= 0 && strstr(p.step[ik].content,
 		    " quiet loglevel=3 video=efifb:nobgrt") != NULL,
 		    "the kernel quiet, the firmware's logo not drawn again");
+		tally_check(ik >= 0 && strstr(p.step[ik].content,
+		    " ro rootflags=prjquota ") != NULL,
+		    "the root mounted with its project quota (ct's disk "
+		    "limits)");
 	}
 	tally_check(find_write(&p, "/etc/hostname") >= 0 &&
 	    strstr(p.step[find_write(&p, "/etc/hostname")].content, "box1"),

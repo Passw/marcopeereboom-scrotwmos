@@ -150,6 +150,13 @@ struct install_dev {
 /* byol's kernel hook, on the root (installer/plan.c plan_preboot_hook). */
 #define INSTALL_BYOL_HOOK	"/etc/kernel.d/post-install/60-scrotwmos-efi"
 /*
+ * The root's mount option for swmtool ct's disk limits, on byol's kernel
+ * command line (doc/design-byol-containers.md, "Disk"): XFS turns no
+ * quota on at a remount.  Install writes it; an update adds it
+ * (installer/fill.c).
+ */
+#define INSTALL_ROOT_QUOTA	"prjquota"
+/*
  * byol dark (the answer's dark = yes): this file there, the compositor's
  * run script makes Firefox, GTK and Chromium dark at each start.
  */

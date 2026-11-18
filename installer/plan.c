@@ -795,7 +795,8 @@ plan_compute(const struct install_answer *ans, const char *disk,
 
 	{
 		/*
-		 * The stub's command line: the root by its UUID; the
+		 * The stub's command line: the root by its UUID, its
+		 * project quota on (swmtool ct's disk limits); the
 		 * container by its pinned UUID, opened by dracut with the
 		 * root's key from the stub's initrd; the answer's serial
 		 * console beside tty0, so real glass still works.
@@ -809,9 +810,10 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		    "mkdir", "-p", kdir, (char *)NULL);
 		step_write(p, "write the kernel's command line",
 		    xasprintf("%s/cmdline", kdir),
-		    xasprintf("root=UUID=%s ro quiet loglevel=3 "
-		    "video=efifb:nobgrt%s rd.luks.uuid=%s rd.luks.key="
-		    KEYS_ROOTKEY_PATH ":/\n", root_uuid, cons, luks_uuid),
+		    xasprintf("root=UUID=%s ro rootflags=" INSTALL_ROOT_QUOTA
+		    " quiet loglevel=3 video=efifb:nobgrt%s rd.luks.uuid=%s "
+		    "rd.luks.key=" KEYS_ROOTKEY_PATH ":/\n", root_uuid, cons,
+		    luks_uuid),
 		    0644);
 		free(cons);
 		free(kdir);
