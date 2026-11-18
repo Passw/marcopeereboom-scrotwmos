@@ -4437,6 +4437,11 @@ f1_key(xkb_keysym_t sym, bool real)
  * rest (f11_act_needs).
  */
 static struct f11	f11;
+/* F11's question, panel_pop while it is up. */
+static struct panel_popup	f11_pop;
+static void	f11_pop_sync(void);
+static void	f11_pop_answer(enum panel_answer, const char *, size_t,
+	    enum key_trust, void *);
 static bool		f11_pinned;
 
 static struct helper_tm_status	f11_st_in;	/* the reply, as it comes */
@@ -4505,6 +4510,7 @@ f11_sample_done(int rc, const char *err, void *arg)
 	f11_sampled(&f11);
 	if (f11_wants_list(&f11))
 		f11_page();
+	f11_pop_sync();
 	if (panel_open == 11)
 		panel_draw();
 }
@@ -4601,6 +4607,7 @@ f11_act_done(int rc, const char *err, void *arg)
 	}
 	warnx("panel 11: %s", rc != 0 ? f11.msg : ok);
 	f11_sample();
+	f11_pop_sync();
 	if (panel_open == 11)
 		panel_draw();
 }
@@ -4614,17 +4621,15 @@ f11_act_sent(uint32_t mode, int kind)
 	ans_for_set(&f11_act_ctx.f, f11.session, f11.share, 0, NULL, 0);
 }
 
+/*
+ * What a key or a popup's answer left to do (f11_press, f11_pop_answered),
+ * asked F11's question before it: the act sent, its password wiped as
+ * soon as the request holds it; the popup up or down; drawn.
+ */
 static void
-f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
-    enum key_trust key)
+f11_did(enum f11_do d, uint32_t asked)
 {
-	uint32_t	asked = f11.ask;
-
-	if (panel_real && key == KEY_PROGRAM) {
-		warnx("panel 11: a client's keyboard cannot use F11");
-		return;
-	}
-	switch (f11_press(&f11, sym, utf8, utf8_len, f11_may, &key)) {
+	switch (d) {
 	case F11_NONE:
 		return;
 	case F11_SAMPLE:
@@ -4646,6 +4651,7 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		privsep_async_tm_set(f11.session, f11.share, asked,
 		    asked == HELPER_TM_DELETE ? f11.count : 0, f11.pw.pass,
 		    f11_act_done, NULL);
+		f11_sent(&f11);	/* the request has it */
 		break;
 	case F11_MOUNT:
 		panel_draw();
@@ -4664,9 +4670,53 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		f11_act_sent(HELPER_TM_PLACE, F11_MAKE);
 		privsep_async_tm_place(f11.session, f11.share, f11.dev,
 		    f11.pw.pass, f11_act_done, NULL);
+		f11_sent(&f11);	/* the request has it */
 		break;
 	}
+	f11_pop_sync();
 	panel_draw();
+}
+
+static void
+f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
+    enum key_trust key)
+{
+	uint32_t	asked = f11.ask;
+
+	if (panel_real && key == KEY_PROGRAM) {
+		warnx("panel 11: a client's keyboard cannot use F11");
+		return;
+	}
+	f11_did(f11_press(&f11, sym, utf8, utf8_len, f11_may, &key), asked);
+}
+
+/*
+ * F11's question up or gone: the F screens' popup (wl_fscreen.h) its
+ * words now, its password's stars too, or none.
+ */
+static void
+f11_pop_sync(void)
+{
+	if (f11_popup(&f11, &f11_pop)) {
+		f11_pop.answer = f11_pop_answer;
+		panel_pop = &f11_pop;
+	} else if (panel_pop == &f11_pop)
+		panel_pop = NULL;
+}
+
+/*
+ * F11's popup answered (panel_popup_key, a real keyboard's already when
+ * F11 is): F11's own key for it (f11_pop_answered), its gates on trust.
+ */
+static void
+f11_pop_answer(enum panel_answer a, const char *utf8, size_t len,
+    enum key_trust trust, void *arg)
+{
+	uint32_t	asked = f11.ask;
+
+	(void)arg;
+	f11_did(f11_pop_answered(&f11, a, utf8, len, f11_may, &trust),
+	    asked);
 }
 
 /*
@@ -4932,6 +4982,8 @@ panel_keys_now(int *state)
 		*state = PANEL_S_ROWS;
 		return (&f12_keys);
 	}
+	if (panel_open == 11)
+		return (f11_keys_now(&f11, state));
 	if (panel_open != 2)
 		return (NULL);
 	if (f2_open[0] != '\0') {
@@ -4975,6 +5027,8 @@ panel_sel_line(void)
 		return (f9_sel_line());
 	if (panel_open == 12)
 		return (f12_sel_line(f12_sel, f12_msg[0] != '\0'));
+	if (panel_open == 11)
+		return (f11_sel_line(&f11));
 	if (panel_open != 2)
 		return (-1);
 	if (f2_open[0] != '\0')
@@ -6537,6 +6591,7 @@ panel_toggle(int n, bool real)
 		if (n == 11 && real && !panel_real) {
 			f11.ask = 0;
 			ans_pass_clear(&f11.pw);
+			f11_pop_sync();	/* its popup gone with it */
 		}
 		/* And F12's: a client's row never meets a real + or -. */
 		if (n == 12 && real && !panel_real)

@@ -24,6 +24,7 @@
 #define SWM_WL_F11_H
 
 #include "bin/swm-wl/wl_answer.h"	/* ans_pass */
+#include "bin/swm-wl/wl_fscreen.h"	/* panel_keys, panel_popup */
 #include "lib/libsession/helper.h"	/* helper_tm_status, HELPER_TM_* */
 #include "lib/libsession/net_relay.h"	/* struct net_rate */
 
@@ -35,7 +36,6 @@
 #include <xkbcommon/xkbcommon.h>	/* xkb_keysym_t, XKB_KEY_* */
 
 #define F11_LINES	29	/* the body's, line 0 the keys */
-#define F11_BODY	2	/* the first line under line 1, where */
 #define F11_DR		3	/* the Disaster recovery row, selectable */
 #define F11_FIELD	4	/* the first field, a label and one value */
 #define F11_FIELD_END	12	/* the last */
@@ -52,10 +52,25 @@
 #define F11_POINT	2	/* a point's details, Enter's */
 #define F11_DRPAGE	3	/* disaster recovery: each image, the phrase */
 #define F11_BROWSE	4	/* a mounted point's directories, b's */
-#define F11_HELP	5	/* every key and what it does, h's */
 #define F11_SEL_DR	(-1)	/* sel on the Disaster recovery row */
 /* d's question, F11's own, never sent: o the old points, a all. */
 #define F11_ASK_DELETE	100
+
+/* F11's own states (PANEL_S_OWN): the keys that act now. */
+#define F11_S_DETAILS	PANEL_S_OWN(0)	/* Enter: a point, DR page */
+#define F11_S_MOUNT	PANEL_S_OWN(1)
+#define F11_S_UNMOUNT	PANEL_S_OWN(2)
+#define F11_S_BROWSE	PANEL_S_OWN(3)
+#define F11_S_PLACE	PANEL_S_OWN(4)	/* p: no backup place */
+#define F11_S_STOP	PANEL_S_OWN(5)
+#define F11_S_START	PANEL_S_OWN(6)
+#define F11_S_SHARE	PANEL_S_OWN(7)	/* s to the shared folder */
+#define F11_S_HOME	PANEL_S_OWN(8)	/* s back to the home */
+#define F11_S_DELETE	PANEL_S_OWN(9)
+#define F11_S_TAKE	PANEL_S_OWN(10)
+#define F11_S_DIR	PANEL_S_OWN(11)	/* Enter: a folder, browsing */
+#define F11_S_UP	PANEL_S_OWN(12)	/* Backspace: up a folder */
+#define F11_S_DISK	PANEL_S_OWN(13)	/* Enter: a disk the place */
 
 #define F11_ROWS_NEED	0	/* the browse page is to be asked for */
 #define F11_ROWS_OK	1
@@ -76,6 +91,7 @@ struct f11 {
 	uint32_t		 ask;	/* HELPER_TM_*, 0 none */
 	uint32_t		 count;	/* DELETE's, as asked */
 	uint64_t		 dev;	/* PLACE's, as asked */
+	char			 disk[16];	/* its name, as asked */
 	time_t			 hour;	/* F11_POINT's, m's and u's point */
 	uint32_t		 mount;	/* F11_MOUNT's: OPEN or CLOSE */
 	uint32_t		 mounting; /* that, its child not ended */
@@ -94,9 +110,17 @@ struct f11 {
 	int			 rows_off;	/* the page's first row */
 	char			 rows_why[HELPER_ERR_MAX + 1];
 	int			 browse_from;	/* F11_TOP or F11_POINT */
-	int			 help_from;	/* the level h was pressed on */
 	time_t			 browse_hour;
 	char			 msg[HELPER_ERR_MAX + 32];
+	/*
+	 * The popup's words, f11_popup's, while a question is up: the
+	 * question with a number in it, the body's lines, the caution with
+	 * one, the password's field.
+	 */
+#define F11_POP_ASK	0
+#define F11_POP_CAUTION	(PANEL_POPUP_BODY + 1)
+#define F11_POP_FIELD	(PANEL_POPUP_BODY + 2)
+	char			 pop[F11_POP_FIELD + 1][F11_WIDTH];
 	struct ans_pass		 pw;	/* HELPER_TM_ASKS's */
 };
 
@@ -121,8 +145,19 @@ void		f11_line(const struct f11 *, time_t now, int idx, char *raw,
 enum f11_do	f11_press(struct f11 *, xkb_keysym_t sym, const char *utf8,
 		    size_t utf8_len, f11_gate *may, void *arg);
 bool		f11_back(struct f11 *);
-/* Every key that works now, the keys line's and those past its width. */
-void		f11_keys_all(const struct f11 *, char *raw, size_t len);
+/*
+ * F11 on the F screens' helper (wl_fscreen.h): its keys and *state now;
+ * the line its selected row is on, -1 none; its question as a popup,
+ * false when none is up (p's answer left to the caller).
+ */
+const struct panel_keys *f11_keys_now(const struct f11 *, int *state);
+int		f11_sel_line(const struct f11 *);
+bool		f11_popup(struct f11 *, struct panel_popup *);
+/* The act's request sent: the password wiped, its last use. */
+void		f11_sent(struct f11 *);
+/* The popup's answer, F11's key: what the caller does then. */
+enum f11_do	f11_pop_answered(struct f11 *, enum panel_answer, const char *,
+		    size_t, f11_gate *, void *);
 /* The browse page wanted now, and TM_LIST's answer to it. */
 bool		f11_wants_list(const struct f11 *);
 void		f11_listed(struct f11 *, int rc, const char *err);

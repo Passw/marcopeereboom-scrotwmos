@@ -1163,8 +1163,9 @@ $(B)/test_panel_gate: ../bin/swm-wl/wl_gate.h
 
 # F11's screen in every state (doc/design-timemachine.md, "The screen").
 $(B)/test_f11_screen: ../bin/swm-wl/wl_f11.c ../bin/swm-wl/wl_answer.c \
-    $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) ../bin/swm-wl/wl_f11.h \
-    ../bin/swm-wl/wl_answer.h
+    ../bin/swm-wl/wl_fscreen.c ../lib/libswm/safe_text.c $(LIBSESSION) \
+    $(LIBKEYS) $(LIBCOMPAT) ../bin/swm-wl/wl_f11.h ../bin/swm-wl/wl_answer.h \
+    ../bin/swm-wl/wl_fscreen.h ../lib/libswm/safe_text.h
 
 # F2's engine opened on GPU_TOP samples.
 $(B)/test_f2_engine: ../bin/swm-wl/wl_f2.c ../bin/swm-wl/wl_fscreen.c \
