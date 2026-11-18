@@ -29,7 +29,7 @@
 # fetches, a mount namespace of their own over /etc/subuid and
 # /etc/subgid (the build range, scrotwmos-build, the test's), nothing of
 # the host's written.  The rest runs in mount, net and PID namespaces of
-# its own: an overlay on /etc (a vm user, a user alice with her own key,
+# its own: an overlay on /etc (a user alice with her own key,
 # swm-wl's run, a resolver 192.0.2.53, nftables' conf), its
 # own /run, /var/service and /usr/local/bin (this tree's swmtool), and
 # VM_DIR bound from the test's directory under /var/tmp; its own
@@ -77,7 +77,6 @@ case "$B" in /*) ;; *) B="$PWD/$B" ;; esac
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="$ROOT/build/installer/swmtool"
 VD=/var/lib/scrotwmos/vm
-VMUID=64126
 AUID=64127
 BOOT_S=420		# the four guests, their login prompts
 GUESTS="v f o"
@@ -212,15 +211,12 @@ if [ "${2:-}" = inner ]; then
 	SWMTOOL=/usr/local/bin/swmtool
 	ip link set lo up
 
-	# The users: vm (in kvm), alice the byol user with her own key.
+	# The user alice, the byol user with her own key; no vm user, as an
+	# install lays none: each VM's qemu runs as its own ids.
 	cp /etc/passwd "$W/passwd"
 	cp /etc/group "$W/group"
-	echo "vm:x:$VMUID:$VMUID::$VD:/sbin/nologin" >> "$W/passwd"
-	echo "vm:x:$VMUID:" >> "$W/group"
 	echo "alice:x:$AUID:$AUID::$W/alice:/bin/sh" >> "$W/passwd"
 	echo "alice:x:$AUID:" >> "$W/group"
-	sed -i 's/^\(kvm:[^:]*:[0-9]*:\)\(..*\)$/\1\2,vm/; s/^\(kvm:[^:]*:[0-9]*:\)$/\1vm/' \
-	    "$W/group"
 	mount --bind "$W/passwd" /etc/passwd
 	mount --bind "$W/group" /etc/group
 	mkdir -p "$W/alice/.ssh"
@@ -400,7 +396,7 @@ for _h in nat_ensure dhcp_serve dns_serve vga_text; do
 done
 
 W=$(mktemp -d "${TMPDIR:-/var/tmp}/vmnatlive.XXXXXX") || skip "mktemp"
-# 0755: the build range's root and the vm user reach beneath.
+# 0755: the build range's root and each VM's ids reach beneath.
 chmod 0755 "$W"
 cleanup() {
 	trap : INT TERM HUP

@@ -387,7 +387,7 @@ $(B)/test_vm_deps: private CFLAGS += -D_GNU_SOURCE $(UBSAN) \
     -DSWMTOOL=\"$(abspath $(BUILDDIR))/installer/swmtool\"
 
 # The build range (VM_RANGE): vm_range_scan (vm_deps.c) on fixture words,
-# its laying by swmtool fill byol-vm-user on a sandbox root, and swmtool's
+# its laying by swmtool fill byol-vm-range on a sandbox root, and swmtool's
 # refusal of none, or a bad one, bound over /etc/subuid and /etc/subgid.
 $(B)/test_vm_range: ../installer/vm_deps.c ../lib/libsession/beneath.c \
     ../installer/vm.h ../installer/ct.h ../installer/sv.h \

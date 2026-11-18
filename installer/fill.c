@@ -61,8 +61,8 @@
  *   swmtool fill byol-lan0 <mnt>
  *	The uplink the install went out on, when wired, the bridge lan0 on
  *	the box: its MAC in /etc/sv/dhcpcd/lan0.  A Wi-Fi uplink cannot be
- *	bridged: none.  A root with lan0, or swmtool vm's user, is left
- *	as it is (an update's).
+ *	bridged: none.  A root with lan0 is left as it is (an
+ *	update's).
  *
  *   swmtool fill byol-vmnat <mnt>
  *	byol's NAT bridge for its VMs, vmnat0, on any uplink: its service,
@@ -72,13 +72,11 @@
  *	no user gets one by qemu-bridge-helper.  Install's and every
  *	update's, the same words: a second run changes nothing.
  *
- *   swmtool fill byol-vm-user <mnt>
- *	swmtool vm's user, a system one in kvm with no shell, by useradd
- *	in the root when it has no vm user; an owner's own vm kept.  The
- *	owner of a VM's files from before its own ids, never qemu's.
+ *   swmtool fill byol-vm-range <mnt>
  *	The build range, scrotwmos-build: 65536 ids at the lowest free
  *	aligned start below the sessions' uids, in /etc/subuid and
- *	/etc/subgid when they have none.
+ *	/etc/subgid when they have none.  No vm user: each VM runs as
+ *	its own ids.
  *
  *   swmtool fill byol-ct-user <mnt>
  *	swmtool ct's user, a system one with no shell, by useradd in the
@@ -174,7 +172,7 @@ fill_usage(void)
 	    "       swmtool fill byol-generated <mnt>\n"
 	    "       swmtool fill byol-lan0 <mnt>\n"
 	    "       swmtool fill byol-vmnat <mnt>\n"
-	    "       swmtool fill byol-vm-user <mnt>\n"
+	    "       swmtool fill byol-vm-range <mnt>\n"
 	    "       swmtool fill byol-ct-user <mnt>\n"
 	    "       swmtool fill host <dark|light>\n"
 	    "       swmtool fill home <uid> <mnt>\n"
@@ -2389,19 +2387,17 @@ fields_at(int dirfd, const char *name, const char *key, char *l, size_t cap,
 }
 
 /*
- * A guest tool's user in the root rootfd, as fill byol-vm-user's and
- * byol-ct-user's useradd make it: user a system one (uid 1 to 999), home
- * its home, /sbin/nologin, in group when not NULL.  0 none, 1 ours, 2
- * another's (an owner's own), -1 said.
+ * A guest tool's user in the root rootfd, as fill byol-ct-user's useradd
+ * makes it: user a system one (uid 1 to 999), home its home,
+ * /sbin/nologin.  0 none, 1 ours, 2 another's (an owner's own), -1 said.
  */
 static int
-guest_user_at(int rootfd, const char *user, const char *home,
-    const char *group)
+guest_user_at(int rootfd, const char *user, const char *home)
 {
-	char		 pl[1024], gl[4096], *pf[7], *gf[4], *m, *p, *end;
+	char		 pl[1024], *pf[7], *end;
 	char		 key[64];
 	unsigned long	 uid;
-	int		 d, np, ng = 0, in = group == NULL;
+	int		 d, np;
 
 	if ((d = dir_in(rootfd, "etc")) < 0) {
 		if (errno == ENOENT)
@@ -2411,20 +2407,10 @@ guest_user_at(int rootfd, const char *user, const char *home,
 	}
 	(void)snprintf(key, sizeof(key), "%s:", user);
 	np = fields_at(d, "passwd", key, pl, sizeof(pl), pf, 7);
-	if (np == 7 && group != NULL) {
-		(void)snprintf(key, sizeof(key), "%s:", group);
-		ng = fields_at(d, "group", key, gl, sizeof(gl), gf, 4);
-	}
 	(void)close(d);
-	if (np < 0 || ng < 0)
-		return (-1);
-	if (np == 0)
-		return (0);
-	if (ng == 4)
-		for (p = gf[3]; (m = strsep(&p, ",")) != NULL;)
-			if (strcmp(m, user) == 0)
-				in = 1;
-	if (np != 7 || !in || strcmp(pf[5], home) != 0 ||
+	if (np <= 0)
+		return (np);
+	if (np != 7 || strcmp(pf[5], home) != 0 ||
 	    strcmp(pf[6], "/sbin/nologin") != 0)
 		return (2);
 	errno = 0;
@@ -2671,28 +2657,53 @@ fill_byol_vmnat(int argc, char **argv)
 }
 
 /*
- * A guest tool's user in the root at mnt: useradd's av (its root av[1],
- * mnt) when the root has none (guest_user_at); one there, ours or an
- * owner's, kept.  rootfd, mnt's, in *fd for the caller to close.  0, 1
- * failed, 2 usage.
+ * swmtool fill byol-vm-range <mnt>: the build range, a build's ids, in
+ * the root's /etc/subuid and /etc/subgid (range_lay).  No user: each VM
+ * runs as its own ids (vm_ids).
  */
 static int
-fill_guest_user(int argc, char **argv, const char **av, const char *user,
-    const char *home, const char *group, int *fd)
+fill_byol_vm_range(int argc, char **argv)
 {
-	int	rc = 1;
+	int	rootfd;
 
 	if (argc != 2 || argv[1][0] != '/') {
 		fill_usage();
 		return (2);
 	}
-	if ((*fd = open(argv[1], O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	if ((rootfd = open(argv[1], O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("%s", argv[1]);
+		return (1);
+	}
+	range_lay(rootfd);
+	(void)close(rootfd);
+	return (0);
+}
+
+/*
+ * swmtool fill byol-ct-user <mnt>: swmtool ct's user, a container's run
+ * step's, never root, in no group but its own, by useradd in the root
+ * when it has none (guest_user_at); one there, ours or an owner's, kept.
+ * A container's range is its create's, not this.
+ */
+static int
+fill_byol_ct_user(int argc, char **argv)
+{
+	const char	*av[] = { "chroot", NULL, "useradd", "-r", "-M",
+	    "-d", CT_DIR, "-s", "/sbin/nologin", CT_USER, NULL };
+	int		 rootfd, rc = 1;
+
+	if (argc != 2 || argv[1][0] != '/') {
+		fill_usage();
+		return (2);
+	}
+	if ((rootfd = open(argv[1], O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0) {
 		warn("%s", argv[1]);
 		return (1);
 	}
 	av[1] = argv[1];
-	switch (guest_user_at(*fd, user, home, group)) {
+	switch (guest_user_at(rootfd, CT_USER, CT_DIR)) {
 	case 0:
 		rc = run_tool("useradd", av, NULL) == 0 ? 0 : 1;
 		break;
@@ -2701,50 +2712,8 @@ fill_guest_user(int argc, char **argv, const char **av, const char *user,
 		rc = 0;
 		break;
 	}
-	if (rc != 0)
-		(void)close(*fd);
+	(void)close(rootfd);
 	return (rc);
-}
-
-/*
- * swmtool fill byol-vm-user <mnt>: swmtool vm's user, never root, in
- * kvm.  No qemu runs as it: each VM runs as its own ids (vm_ids); a VM
- * from before them has its files the vm user's till its next start or
- * clone moves them (vm_ids_take).  Then the build range, a build's ids,
- * in its /etc/subuid and /etc/subgid (range_lay).
- */
-static int
-fill_byol_vm_user(int argc, char **argv)
-{
-	const char	*av[] = { "chroot", NULL, "useradd", "-r", "-M",
-	    "-d", VM_DIR, "-s", "/sbin/nologin", "-G", "kvm", VM_USER, NULL };
-	int		 rootfd, rc;
-
-	if ((rc = fill_guest_user(argc, argv, av, VM_USER, VM_DIR, "kvm",
-	    &rootfd)) != 0)
-		return (rc);
-	range_lay(rootfd);
-	(void)close(rootfd);
-	return (0);
-}
-
-/*
- * swmtool fill byol-ct-user <mnt>: swmtool ct's user, a container's run
- * step's, never root, in no group but its own.  A container's range is
- * its create's, not this.
- */
-static int
-fill_byol_ct_user(int argc, char **argv)
-{
-	const char	*av[] = { "chroot", NULL, "useradd", "-r", "-M",
-	    "-d", CT_DIR, "-s", "/sbin/nologin", CT_USER, NULL };
-	int		 rootfd, rc;
-
-	if ((rc = fill_guest_user(argc, argv, av, CT_USER, CT_DIR, NULL,
-	    &rootfd)) != 0)
-		return (rc);
-	(void)close(rootfd);
-	return (0);
 }
 
 /* A byol root. */
@@ -3010,8 +2979,8 @@ cmd_fill(int argc, char **argv)
 		return (fill_byol_lan0(argc - 1, argv + 1));
 	if (argc >= 2 && strcmp(argv[1], "byol-vmnat") == 0)
 		return (fill_byol_vmnat(argc - 1, argv + 1));
-	if (argc >= 2 && strcmp(argv[1], "byol-vm-user") == 0)
-		return (fill_byol_vm_user(argc - 1, argv + 1));
+	if (argc >= 2 && strcmp(argv[1], "byol-vm-range") == 0)
+		return (fill_byol_vm_range(argc - 1, argv + 1));
 	if (argc >= 2 && strcmp(argv[1], "byol-ct-user") == 0)
 		return (fill_byol_ct_user(argc - 1, argv + 1));
 	if (argc == 3 && strcmp(argv[1], "host") == 0)

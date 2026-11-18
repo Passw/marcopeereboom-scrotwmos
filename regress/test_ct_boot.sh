@@ -746,10 +746,8 @@ if [ "${2:-}" = inner ]; then
 	res N2MACS "$(sed -n 's/^\(mac: \|  - \)\(52:54:00:.*\)/\2/p' \
 	    "$CD/n2.yaml" | tr '\n' ' ')"
 	# A VM made after, named as a container: the containers' MACs and
-	# vmnat0 addresses skipped, one pool.
-	echo "vm:x:64126:64126::/var/lib/scrotwmos/vm:/sbin/nologin" \
-	    >> /etc/passwd
-	echo "vm:x:64126:" >> /etc/group
+	# vmnat0 addresses skipped, one pool.  No vm user: the VM's ids its
+	# own.
 	mkdir -p /var/lib/scrotwmos/vm/images \
 	    /etc/scrotwmos/vm/recipes/sizes
 	qemu-img create -q -f qcow2 /var/lib/scrotwmos/vm/images/vimg.qcow2 \

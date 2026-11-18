@@ -982,7 +982,9 @@ drive_file(const char *v, char *b, size_t n)
 /*
  * vm_ids_take's, VM_DIR's lock held: a regular file of one link, the vm
  * user's (never root's: a vm user of uid 0 takes nothing), made the
- * VM's by its fd, its own alone: no other VM's uid reads it.
+ * VM's by its fd, its own alone: no other VM's uid reads it.  The vm
+ * user by its name at each take: a box from before ids has it, an
+ * install after none, and then nothing is taken.
  */
 static int
 ids_take(const char *name, uid_t *uid, gid_t *gid)

@@ -107,10 +107,10 @@ cmd_has(const struct step *s, const char *arg)
 }
 
 /*
- * "<tool> fill <what> <target>": byol-vm-user and byol-ct-user, swmtool
- * vm's and ct's users, useradd's only when the root has none (fill.c's
- * guest_user_at); byol-vmnat, the NAT bridge's service and bridge.conf's
- * allow lines out.
+ * "<tool> fill <what> <target>": byol-vm-range, the build range;
+ * byol-ct-user, swmtool ct's user, useradd's only when the root has none
+ * (fill.c's guest_user_at); byol-vmnat, the NAT bridge's service and
+ * bridge.conf's allow lines out.
  */
 static int
 fill_step(const struct step *s, const char *tool, const char *what,
@@ -361,18 +361,19 @@ main(void)
 		    "the password hash is set via chpasswd stdin (secret, off argv)");
 		tally_check(!cmd_has(&p.step[ip], HASH),
 		    "the password hash is never in argv");
-		/* Then the VMs': lan0; qemu's user, never root; ct's; vmnat0. */
+		/* Then the VMs': lan0; the build range; ct's user; vmnat0. */
 		tally_check(ip + 4 < (int)p.n &&
 		    strcmp(p.step[ip + 1].argv[0], "/opt/swmtool") == 0 &&
 		    cmd_has(&p.step[ip + 1], "byol-lan0") &&
 		    cmd_has(&p.step[ip + 1], "/mnt") &&
-		    fill_step(&p.step[ip + 2], "/opt/swmtool", "byol-vm-user",
+		    fill_step(&p.step[ip + 2], "/opt/swmtool", "byol-vm-range",
 		    "/mnt") &&
 		    fill_step(&p.step[ip + 3], "/opt/swmtool", "byol-ct-user",
 		    "/mnt") &&
 		    fill_step(&p.step[ip + 4], "/opt/swmtool", "byol-vmnat",
 		    "/mnt"),
-		    "then lan0 (byol-lan0), the vm and ct users, the bridge vmnat0");
+		    "then lan0 (byol-lan0), the build range, the ct user, the "
+		    "bridge vmnat0");
 	}
 
 	/* --- order: a real install could run it front to back --- */
@@ -978,10 +979,11 @@ main(void)
 		    strcmp(up.step[2].argv[0], "t") == 0 &&
 		    cmd_has(&up.step[2], "byol-lan0") &&
 		    cmd_has(&up.step[2], "/mnt") &&
-		    fill_step(&up.step[3], "t", "byol-vm-user", "/mnt") &&
+		    fill_step(&up.step[3], "t", "byol-vm-range", "/mnt") &&
 		    fill_step(&up.step[4], "t", "byol-ct-user", "/mnt") &&
 		    fill_step(&up.step[5], "t", "byol-vmnat", "/mnt"),
-		    "update: then lan0, the vm and ct users, vmnat0, as install's");
+		    "update: then lan0, the build range, the ct user, vmnat0, "
+		    "as install's");
 		tally_check(i_hook == 6 && up.n == 12 &&
 		    cmd_has(&up.step[i_bind], "--rbind") &&
 		    cmd_has(&up.step[i_bind + 1], "--rbind") &&

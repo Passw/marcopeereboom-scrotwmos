@@ -24,9 +24,10 @@
  *	       each refusal: short, below the floor, into those uids,
  *	       meeting another line, twice, a line not name:start:count,
  *	       a start and count that wrap, no start free.
- *   fill      swmtool fill byol-vm-user on a sandbox root whose vm user
- *	       is there (no useradd): the range laid in each file when
- *	       absent, at the lowest free start, the file's lines kept;
+ *   fill      swmtool fill byol-vm-range on a sandbox root: no user made,
+ *	       its passwd and group as they were; the range laid in each
+ *	       file when absent, at the lowest free start, the file's lines
+ *	       kept;
  *	       again, nothing; a file it cannot read, or with no start
  *	       free, said and kept, the fill not failed.
  *   build     swmtool vm image build void as root of a user and mount
@@ -121,13 +122,13 @@ run(const char *cmd, char *out, size_t n)
 	return (WIFEXITED(st) ? WEXITSTATUS(st) : -1);
 }
 
-/* swmtool fill byol-vm-user on W/root. */
+/* swmtool fill byol-vm-range on W/root. */
 static int
 fill(char *out, size_t n)
 {
 	char	cmd[PATH_MAX + 128];
 
-	(void)snprintf(cmd, sizeof(cmd), "%s fill byol-vm-user %s/root 2>&1",
+	(void)snprintf(cmd, sizeof(cmd), "%s fill byol-vm-range %s/root 2>&1",
 	    SWMTOOL, W);
 	return (run(cmd, out, n));
 }
@@ -158,7 +159,7 @@ main(void)
 	char		why[256], out[1024], b[1024], cmd[PATH_MAX + 32];
 	int		rc;
 
-	tally_plan(30);
+	tally_plan(31);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
@@ -257,13 +258,12 @@ main(void)
 	tally_check(rc, "comments, blank lines and CRLF skipped, lines "
 	    "counted whole (%s)", why);
 
-	/* fill: a root whose vm user is ours, so no useradd. */
+	/* fill: a root with no vm user; none made. */
 	(void)snprintf(b, sizeof(b), "%s/root", W);
 	(void)snprintf(cmd, sizeof(cmd), "%s/root/etc", W);
 	if (mkdir(b, 0755) != 0 || mkdir(cmd, 0755) != 0 ||
-	    put("root/etc/passwd", "vm:x:990:990::" VM_DIR
-	    ":/sbin/nologin\n") != 0 ||
-	    put("root/etc/group", "kvm:x:24:vm\n") != 0 ||
+	    put("root/etc/passwd", "root:x:0:0::/root:/bin/sh\n") != 0 ||
+	    put("root/etc/group", "kvm:x:24:\n") != 0 ||
 	    put("root/etc/subuid", "marco:100000:65536\n"
 	    "root:1000000:65536") != 0) {
 		tally_fail("the sandbox root");
@@ -279,6 +279,10 @@ main(void)
 	    "scrotwmos-build:131072:65536\n") == 0 &&
 	    mode_of("root/etc/subgid") == 0644,
 	    "subgid: none, made 0644, laid at the floor, aligned (\"%s\")", b);
+	tally_check(strcmp(get("root/etc/passwd", b, sizeof(b)),
+	    "root:x:0:0::/root:/bin/sh\n") == 0 &&
+	    strcmp(get("root/etc/group", cmd, sizeof(cmd)), "kvm:x:24:\n") ==
+	    0, "no vm user made: passwd and group as they were (\"%s\")", b);
 	rc = fill(out, sizeof(out));
 	tally_check(rc == 0 && strcmp(get("root/etc/subuid", b, sizeof(b)),
 	    "marco:100000:65536\nroot:1000000:65536\n"

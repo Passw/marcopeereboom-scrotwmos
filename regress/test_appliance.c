@@ -14103,12 +14103,13 @@ vmupd_root(const char *name, int vm, int lan0, const char *bc)
 }
 
 /*
- * The update's swmtool vm steps (plan_byol_update's, lan0 and the vm
- * user) run on dir/<name> as swmtool update runs them, by swmtool-test,
- * in a child's mount and net namespace: a veth dc0 (VMUPD_MAC) the
- * default route's link, wired, or with wifi a radio's (its sysfs one
- * with wireless); the host's /usr bound read-only in the root, its /bin,
- * /sbin, /lib, /lib64 as the host has them, for the chroot's useradd.
+ * The update's swmtool vm steps (plan_byol_update's: lan0, the build
+ * range and the ct user) run on dir/<name> as swmtool update runs them,
+ * by swmtool-test, in a child's mount and net namespace: a veth dc0
+ * (VMUPD_MAC) the default route's link, wired, or with wifi a radio's
+ * (its sysfs one with wireless); the host's /usr bound read-only in the
+ * root, its /bin, /sbin, /lib, /lib64 as the host has them, for the
+ * chroot's useradd.
  * The steps' output in dir/<name>.out.  0, or -1.
  */
 static int
@@ -14183,7 +14184,7 @@ vmupd_run(const char *name, int wifi)
 		    "Bridging uplink as lan0") != 0; k++)
 			;
 		if (k + 2 >= up.n || strcmp(up.step[k + 1].desc,
-		    "Creating vm user") != 0 || strcmp(up.step[k + 2].desc,
+		    "Laying VM build range") != 0 || strcmp(up.step[k + 2].desc,
 		    "Creating ct user") != 0)
 			_exit(2);
 		memset(&sub, 0, sizeof(sub));
@@ -14245,81 +14246,77 @@ vmupd_is(const char *name, const char *rel, const char *want)
 	return (ok);
 }
 
-/* vmupd_run's output on dir/<name> has the line line. */
-static int
-vmupd_said(const char *name, const char *line)
-{
-	char	 p[1300];
-	uint8_t	*got;
-	size_t	 len;
-	int	 ok;
-
-	(void)snprintf(p, sizeof(p), "%s.out", dir_of(name));
-	if ((got = slurp(p, &len)) == NULL)
-		return (0);
-	ok = strstr((char *)got, line) != NULL;
-	free(got);
-	return (ok);
-}
-
 /*
  * dir/<name> has user as useradd makes it: a system one (uid under 1000),
- * home its home, no shell; with kvm, in kvm (swmtool vm's).
+ * home its home, no shell.
  */
 static int
-vmupd_user(const char *name, const char *user, const char *home, int kvm)
+vmupd_user(const char *name, const char *user, const char *home)
 {
-	char		 p[1300], want[300], tail[300], *line, *g, *end;
-	uint8_t		*pw, *gr;
+	char		 p[1300], want[300], tail[300], *line, *end;
+	uint8_t		*pw;
 	size_t		 len, tn;
 	unsigned long	 uid;
 	int		 ok = 0;
 
 	(void)snprintf(p, sizeof(p), "%s/etc/passwd", dir_of(name));
 	pw = slurp(p, &len);
-	(void)snprintf(p, sizeof(p), "%s/etc/group", dir_of(name));
-	gr = slurp(p, &len);
 	(void)snprintf(want, sizeof(want), "\n%s:x:", user);
 	(void)snprintf(tail, sizeof(tail), "::%s:/sbin/nologin", home);
 	tn = strlen(tail);
-	if (pw != NULL && gr != NULL &&
+	if (pw != NULL &&
 	    (line = strstr((char *)pw, want)) != NULL &&
 	    (uid = strtoul(line + strlen(want), &end, 10)) < 1000 &&
 	    end != line + strlen(want) && *end == ':' &&
 	    (line = strchr(line + 1, '\n')) != NULL &&
 	    (size_t)(line - (char *)pw) >= tn &&
-	    strncmp(line - tn, tail, tn) == 0 &&
-	    (!kvm || ((g = strstr((char *)gr, "\nkvm:x:24:")) != NULL &&
-	    strncmp(g, "\nkvm:x:24:alice,vm\n", 19) == 0)))
+	    strncmp(line - tn, tail, tn) == 0)
 		ok = 1;
+	free(pw);
+	return (ok);
+}
+
+/*
+ * dir/<name> has swmtool ct's user, and no vm user: none made, kvm
+ * alice's alone.
+ */
+static int
+vmupd_users(const char *name)
+{
+	char	 p[1300];
+	uint8_t	*pw, *gr;
+	size_t	 len;
+	int	 ok;
+
+	(void)snprintf(p, sizeof(p), "%s/etc/passwd", dir_of(name));
+	pw = slurp(p, &len);
+	(void)snprintf(p, sizeof(p), "%s/etc/group", dir_of(name));
+	gr = slurp(p, &len);
+	ok = pw != NULL && gr != NULL &&
+	    strstr((char *)pw, "\n" VM_USER ":") == NULL &&
+	    strstr((char *)gr, "\nkvm:x:24:alice\n") != NULL &&
+	    vmupd_user(name, CT_USER, CT_DIR);
 	free(pw);
 	free(gr);
 	return (ok);
 }
 
-/* dir/<name> has swmtool vm's user and swmtool ct's. */
-static int
-vmupd_users(const char *name)
-{
-	return (vmupd_user(name, VM_USER, VM_DIR, 1) &&
-	    vmupd_user(name, CT_USER, CT_DIR, 0));
-}
-
 /*
- * byol's update on a box from before swmtool vm: the vm user, and
- * on a wired uplink lan0 (its MAC; no bridge.conf: qemu-bridge-helper
- * allows no user a tap), once; a Wi-Fi uplink no lan0; a box with them
- * left as it is; a box with our vm user, no lan0 (an update with no wired
- * uplink), lan0 on a wired one, once; an owner's bridge.conf kept as it
- * is; an owner's own vm user kept, lan0 laid.
+ * byol's update on a box from before swmtool vm: the ct user, no
+ * vm user, and on a wired uplink lan0 (its MAC; no bridge.conf:
+ * qemu-bridge-helper allows no user a tap), once; a Wi-Fi uplink no
+ * lan0; a box with them left as it is; a box with our vm user, no lan0
+ * (an update with no wired uplink), lan0 on a wired one, once, the vm
+ * user kept; an owner's bridge.conf kept as it is; an owner's own vm
+ * user kept, lan0 laid.
  */
 static void
 byol_vm_update(struct built *b)
 {
 	static const char *const	 names[] = {
-	    "byol vm update: a box from before swmtool vm: vm and ct users, lan0",
+	    "byol vm update: a box from before swmtool vm: ct user, no vm, lan0",
 	    "byol vm update: a second update changes nothing",
-	    "byol vm update: a Wi-Fi uplink: vm and ct users, no lan0",
+	    "byol vm update: a Wi-Fi uplink: ct user, no vm, no lan0",
 	    "byol vm update: a box with vm and lan0: unchanged",
 	    "byol vm update: a box with vm, no lan0, wired: lan0 laid",
 	    "byol vm update: then a second update changes nothing",
@@ -14348,7 +14345,7 @@ byol_vm_update(struct built *b)
 		PASS();
 	else {
 		show_log("vu-old.out");
-		FAILM("no vm user, or no lan0");
+		FAILM("no ct user, a vm user, or no lan0");
 	}
 
 	TEST(names[1]);
@@ -14375,7 +14372,7 @@ byol_vm_update(struct built *b)
 		PASS();
 	else {
 		show_log("vu-wl.out");
-		FAILM("no vm user, or a lan0");
+		FAILM("no ct user, a vm user, or a lan0");
 	}
 
 	TEST(names[3]);
@@ -14398,7 +14395,6 @@ byol_vm_update(struct built *b)
 	ok = vmupd_root("vu-nl", VMUPD_OURS, 0, NULL) == 0;
 	s1 = vmupd_snap("vu-nl");
 	ok = ok && vmupd_run("vu-nl", 0) == 0 &&
-	    vmupd_users("vu-nl") &&
 	    vmupd_is("vu-nl", "etc/sv/dhcpcd/lan0", VMUPD_MAC "\n") &&
 	    vmupd_is("vu-nl", "etc/qemu/bridge.conf", NULL);
 	s2 = vmupd_snap("vu-nl");
@@ -14447,22 +14443,20 @@ byol_vm_update(struct built *b)
 		FAILM("bridge.conf's lines lost, or lan0 allowed");
 	}
 
-	/* An owner's own vm: lan0 laid, the user kept, unsaid. */
+	/* An owner's own vm: lan0 laid, the user kept. */
 	TEST(names[7]);
 	ok = vmupd_root("vu-own", VMUPD_OWNER, 0, NULL) == 0;
 	s1 = vmupd_snap("vu-own");
 	ok = ok && vmupd_run("vu-own", 0) == 0 &&
 	    vmupd_is("vu-own", "etc/sv/dhcpcd/lan0", VMUPD_MAC "\n") &&
-	    vmupd_is("vu-own", "etc/qemu/bridge.conf", NULL) &&
-	    !vmupd_said("vu-own", "vm user:");
+	    vmupd_is("vu-own", "etc/qemu/bridge.conf", NULL);
 	s2 = vmupd_snap("vu-own");
 	/* The users' files, before lan0's in the snap, as they were. */
 	i = (size_t)(strstr(s1, "== etc/sv/dhcpcd/lan0") - s1);
 	ok = ok && strncmp(s1, s2, i + strlen("== etc/sv/dhcpcd/lan0")) == 0;
 	free(s1);
-	/* Then a second update: nothing changed, nothing said. */
-	ok = ok && vmupd_run("vu-own", 0) == 0 &&
-	    !vmupd_said("vu-own", "vm user:");
+	/* Then a second update: nothing changed. */
+	ok = ok && vmupd_run("vu-own", 0) == 0;
 	s1 = vmupd_snap("vu-own");
 	ok = ok && strcmp(s1, s2) == 0;
 	free(s1);
@@ -14471,7 +14465,7 @@ byol_vm_update(struct built *b)
 		PASS();
 	else {
 		show_log("vu-own.out");
-		FAILM("no lan0, the user changed, or not said");
+		FAILM("no lan0, or the user changed");
 	}
 }
 

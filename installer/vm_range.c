@@ -420,7 +420,7 @@ vm_become_ranges(unsigned long from, unsigned long to)
 /*
  * The build's namespaces (ns_mapped).  kvm, when not NULL, the host's
  * kvm gid (vm_kvm), mapped past the range and the work's one group, as
- * the vm user's qemu has it.  pid 1 the work; when it exits the kernel
+ * a VM's qemu has it.  pid 1 the work; when it exits the kernel
  * kills what it left, and a signal to this one kills it.  No mount
  * namespace: the work mounts nothing.
  */

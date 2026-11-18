@@ -41,7 +41,7 @@
 #define VM_RECIPES	"/usr/lib/scrotwmos/vm/recipes"	/* sizes/<size>.yaml */
 #define VM_RECIPES_ETC	"/etc/scrotwmos/vm/recipes"	/* the user's, first */
 #define VM_IMAGE_MAX	64			/* an image's name */
-#define VM_USER		"vm"	/* owns a VM's files from before its ids */
+#define VM_USER		"vm"	/* none made: an old box's VM files' owner */
 #define VM_NAME_MAX	32
 #define VM_CONF_MAX	65536			/* a YAML's bytes */
 #define VM_ARGV_MAX	1024			/* qemu's words */
@@ -1117,7 +1117,7 @@ int	vm_become(uid_t uid, gid_t gid);
 /*
  * The build range: subordinate ids every build's work runs as
  * (vmb_build), its own line in /etc/subuid and /etc/subgid, no
- * account's.  byol's fill lays it (fill byol-vm-user).  It lies wholly
+ * account's.  byol's fill lays it (fill byol-vm-range).  It lies wholly
  * in [VM_RANGE_FLOOR, VM_RANGE_TOP): past system and login ids, below
  * every uid scrotwmos fixes, the sessions' and their services'.
  */
