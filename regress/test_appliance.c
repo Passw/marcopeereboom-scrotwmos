@@ -206,6 +206,7 @@
 #include "installer/install.h"
 #include "installer/ct.h"		/* VM_DIR, CT_DIR, CT_USER */
 #include "lib/libsession/dmcrypt.h"
+#include "e2e.h"
 #include "tally.h"
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_dev */
 #include "lib/libsession/gpu.h"
@@ -242,14 +243,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <poll.h>
-#include <pty.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -970,11 +968,6 @@ check_in(void *arg)
 
 /* The pty leg waits this long, all told, before it gives up. */
 #define TTY_WAIT_MS	10000
-/* Between looks at the slave's echo flag, and at the child's output. */
-#define TTY_POLL_NS	1000000L
-#define TTY_READ_MS	50
-/* A typed line that is no line: a Ctrl-C (SIGINT) at that prompt. */
-#define TTY_INTR	"^C"
 
 /* The passwords asked on a terminal: what is typed, what came out. */
 struct tty_leg {
@@ -985,6 +978,7 @@ struct tty_leg {
 	char			 err[4096];	/* its stderr */
 	char			 echo[4096];	/* what the terminal echoed */
 	int			 echo_on;	/* the echo, after the child */
+	char *const		*argv;		/* exec'd, else run */
 	int			(*run)(void *);	/* the child's, else passwords */
 	void			*arg;
 	const char		*first;		/* typed at once, the echo on */
@@ -993,7 +987,6 @@ struct tty_leg {
 	size_t			 intr_n;	/* this many times */
 };
 
-/* Monotonic milliseconds. */
 /* How many times what is in s. */
 static size_t
 count_of(const char *s, const char *what)
@@ -1079,148 +1072,76 @@ ns_sh(const char *cmd, const char *src, const char *on, const char *type,
 }
 
 /*
- * What fd has, after buf's len bytes (a NUL kept after), waiting up to ms
- * for some: 0, or -1 at its end, on an error, or with buf full.
+ * Line i of tty_leg arg asked for in out: its prompt seen, a ": " each, a
+ * "(empty: " hint none; a Ctrl-C's once intr_at is out intr_n times.
  */
 static int
-drain(int fd, char *buf, size_t cap, size_t *len, int ms)
+tty_asked(const char *out, size_t i, void *arg)
 {
-	struct pollfd	pfd;
-	ssize_t		n;
+	const struct tty_leg	*t = arg;
 
-	pfd.fd = fd;
-	pfd.events = POLLIN;
-	pfd.revents = 0;
-	if (poll(&pfd, 1, ms) <= 0)
+	if (count_of(out, ": ") - count_of(out, "(empty: ") < i + 1)
 		return (0);
-	if (*len + 1 >= cap ||
-	    (n = read(fd, buf + *len, cap - 1 - *len)) <= 0)
-		return (-1);
-	*len += (size_t)n;
-	buf[*len] = '\0';
+	return (strcmp(t->typed[i], E2E_TTY_INTR) != 0 || t->intr_at == NULL ||
+	    count_of(out, t->intr_at) >= t->intr_n);
+}
+
+/*
+ * A tty_leg's child when it has no run: 0 each slot its password, 1
+ * not, 2 none.
+ */
+static int
+tty_check(void *arg)
+{
+	struct tty_leg		*t = arg;
+	struct appliance	*a = &t->b->app;
+	size_t			 w, i, n = 0;
+
+	if (appliance_passwords(a, NULL, 0) != 0)
+		return (2);
+	for (w = 0; w < a->in.nworld; w++)
+		for (i = 0; i < a->world[w].nslot; i++)
+			if (n >= sizeof(passes) / sizeof(passes[0]) ||
+			    strcmp(a->world[w].slot[i].pass,
+			    passes[n++]) != 0)
+				return (1);
 	return (0);
 }
 
 /*
- * The child: asked on the slave; 0 each slot its password, 1 not, 2 none;
- * t->run's exit when it has one.
- */
-static void
-tty_child(struct tty_leg *t, int slave, int out, int errfd)
-{
-	struct appliance	*a = &t->b->app;
-	size_t			 w, i, n = 0;
-	int			 rc = 0;
-
-	if (dup2(slave, STDIN_FILENO) < 0 || dup2(out, STDOUT_FILENO) < 0 ||
-	    dup2(errfd, STDERR_FILENO) < 0)
-		_exit(3);
-	closefrom(STDERR_FILENO + 1);
-	if (t->run != NULL) {
-		rc = t->run(t->arg);
-		(void)fflush(NULL);
-		_exit(rc);
-	}
-	if (appliance_passwords(a, NULL, 0) != 0)
-		rc = 2;
-	for (w = 0; rc == 0 && w < a->in.nworld; w++)
-		for (i = 0; rc == 0 && i < a->world[w].nslot; i++)
-			if (n >= sizeof(passes) / sizeof(passes[0]) ||
-			    strcmp(a->world[w].slot[i].pass,
-			    passes[n++]) != 0)
-				rc = 1;
-	(void)fflush(NULL);
-	_exit(rc);
-}
-
-/*
- * Type t's lines at the prompts of a child whose stdin is a pty's slave:
- * each once the child has asked for it (its prompt seen) and, unless
- * t's prompts are shown as typed (a line, a phrase), turned the echo off
- * -- ask_secret's TCSAFLUSH drops what came before.  The child's exit
- * status, or -1 (it was killed at the deadline, or never ran).
+ * t's child (t->argv, t->run, else tty_check), its stdin a pty's
+ * slave, each of t's lines typed at its prompt (e2e_tty_run).  Its exit
+ * status, or E2E_TTY_LATE (killed at the deadline), -1 (never ran).
  */
 static int
 tty_passwords(struct tty_leg *t)
 {
-	struct timespec	 pause = { 0, TTY_POLL_NS };
-	struct termios	 tio;
-	char		 errf[] = "/tmp/appliance-tty.XXXXXX";
-	char		 line[KEYS_PHRASE_MAX + 1];	/* a phrase, its newline */
-	long long	 end = now_ms() + TTY_WAIT_MS;
-	size_t		 olen = 0, elen = 0, i;
-	ssize_t		 n;
-	pid_t		 pid;
-	int		 m, sl, po[2], ef, st, ok = 1, r;
+	struct e2e_tty	e;
+	int		rc;
 
-	t->out[0] = t->err[0] = t->echo[0] = '\0';
-	if (openpty(&m, &sl, NULL, NULL, NULL) != 0)
-		err(1, "openpty");
-	if (pipe(po) != 0 || (ef = mkstemp(errf)) < 0)
-		err(1, "pipe, or mkstemp");
-	(void)unlink(errf);
-	(void)fflush(NULL);
-	if ((pid = fork()) < 0)
-		err(1, "fork");
-	if (pid == 0)
-		tty_child(t, sl, po[1], ef);
-	(void)close(po[1]);
-	if (t->first != NULL && write(m, t->first, strlen(t->first)) !=
-	    (ssize_t)strlen(t->first))
-		ok = 0;
-	for (i = 0; ok && i < t->ntyped; i++) {
-		/* Its prompt for line i, then the echo off. */
-		while (ok && count_of(t->out, ": ") -
-		    count_of(t->out, "(empty: ") < i + 1)
-			ok = now_ms() < end && drain(po[0], t->out,
-			    sizeof(t->out), &olen, TTY_READ_MS) == 0;
-		while (ok && !t->shown &&
-		    (tcgetattr(sl, &tio) != 0 || (tio.c_lflag & ECHO) != 0)) {
-			ok = now_ms() < end;
-			(void)nanosleep(&pause, NULL);
-		}
-		if (strcmp(t->typed[i], TTY_INTR) == 0) {
-			while (ok && t->intr_at != NULL &&
-			    count_of(t->out, t->intr_at) < t->intr_n)
-				ok = now_ms() < end && drain(po[0], t->out,
-				    sizeof(t->out), &olen, TTY_READ_MS) == 0;
-			if (ok && kill(pid, SIGINT) != 0)
-				ok = 0;
-			continue;
-		}
-		r = snprintf(line, sizeof(line), "%s\n", t->typed[i]);
-		if (ok && (r < 0 || (size_t)r >= sizeof(line) ||
-		    write(m, line, (size_t)r) != r))
-			ok = 0;
-	}
-	explicit_bzero(line, sizeof(line));	/* a password, or a phrase */
-	/* Its end; killed, if it is still asking, at the deadline. */
-	while ((r = waitpid(pid, &st, WNOHANG)) == 0) {
-		if (now_ms() >= end) {
-			(void)kill(pid, SIGKILL);
-			r = waitpid(pid, &st, 0);
-			ok = 0;
-			break;
-		}
-		(void)drain(po[0], t->out, sizeof(t->out), &olen, TTY_READ_MS);
-	}
-	/* The rest of what it said, to the pipe's end. */
-	while (now_ms() < end + TTY_WAIT_MS &&
-	    drain(po[0], t->out, sizeof(t->out), &olen, TTY_READ_MS) == 0)
-		;
-	t->echo_on = tcgetattr(sl, &tio) == 0 && (tio.c_lflag & ECHO) != 0;
-	/* What the terminal echoed back, if anything. */
-	if (fcntl(m, F_SETFL, O_NONBLOCK) == 0)
-		(void)drain(m, t->echo, sizeof(t->echo), &elen, 0);
-	n = pread(ef, t->err, sizeof(t->err) - 1, 0);
-	t->err[n < 0 ? 0 : n] = '\0';
-	(void)close(ef);
-	(void)close(po[0]);
-	(void)close(m);
-	(void)close(sl);
-	if (!ok || r != pid || !WIFEXITED(st))
-		return (-1);
-	return (WEXITSTATUS(st));
+	memset(&e, 0, sizeof(e));
+	e.argv = t->argv;
+	e.envp = environ;
+	e.fn = t->run != NULL ? t->run : tty_check;
+	e.arg = t->run != NULL ? t->arg : t;
+	e.tty = E2E_TTY_IN;
+	e.first = t->first;
+	e.typed = t->typed;
+	e.ntyped = t->ntyped;
+	e.asked = tty_asked;
+	e.asked_arg = t;
+	e.shown = t->shown;
+	e.ms = TTY_WAIT_MS;
+	e.outfd = -1;
+	e.out = t->out;
+	e.outcap = sizeof(t->out);
+	e.err = t->err;
+	e.errcap = sizeof(t->err);
+	e.echo = t->echo;
+	e.echocap = sizeof(t->echo);
+	rc = e2e_tty_run(&e);
+	t->echo_on = e.echo_on;
+	return (rc);
 }
 
 /*
@@ -4367,59 +4288,6 @@ root_point_legs(const char *espdev, const char *store, const char *pf,
 }
 
 /*
- * av run with its stdout a pty's slave, as a person at a terminal has it,
- * its stderr to /dev/null: what it wrote into out, NUL-ended.  Its exit
- * status, or -1 (killed at the deadline, or never ran).
- */
-static int
-run_tty_out(char *const av[], char *out, size_t cap)
-{
-	struct timespec	pause = { 0, TTY_POLL_NS };
-	long long	end = now_ms() + TTY_WAIT_MS;
-	size_t		len = 0;
-	ssize_t		n;
-	pid_t		pid, r;
-	int		m, sl, st, nul;
-
-	out[0] = '\0';
-	if (openpty(&m, &sl, NULL, NULL, NULL) != 0)
-		return (-1);
-	(void)fflush(NULL);
-	if ((pid = fork()) == 0) {
-		if ((nul = open("/dev/null", O_WRONLY)) < 0 ||
-		    dup2(sl, STDOUT_FILENO) < 0 ||
-		    dup2(nul, STDERR_FILENO) < 0)
-			_exit(127);
-		execv(av[0], av);
-		_exit(127);
-	}
-	(void)close(sl);
-	/* The slave shut at its end: EIO. */
-	n = 1;
-	while (pid > 0 && now_ms() < end && len + 1 < cap &&
-	    (n = read(m, out + len, cap - 1 - len)) > 0)
-		len += (size_t)n;
-	out[len] = '\0';
-	(void)close(m);
-	if (pid < 0)
-		return (-1);
-	/*
-	 * The slave's EIO: the child's last fd on it shut, in its exit,
-	 * which may not have made it a zombie yet -- its end waited for, to
-	 * the deadline.  Else (the deadline, out full), or past it: killed.
-	 */
-	while ((r = waitpid(pid, &st, WNOHANG)) == 0 && n <= 0 &&
-	    now_ms() < end)
-		(void)nanosleep(&pause, NULL);
-	if (r == 0) {
-		(void)kill(pid, SIGKILL);
-		(void)waitpid(pid, &st, 0);
-		return (-1);
-	}
-	return (r == pid && WIFEXITED(st) ? WEXITSTATUS(st) : -1);
-}
-
-/*
  * swmtool place phrase (doc/design-points-later.md, F): marco's world's
  * recovery phrase on a terminal, each word numbered as keys_phrase_words
  * writes the master's, and the time it was shown in the world's record
@@ -4436,6 +4304,7 @@ phrase_legs(const char *espdev, const char *pf, const char *store,
     const uint8_t master[KEYS_MASTER_LEN])
 {
 	static char		got[4096];
+	struct e2e_tty		e;
 	struct keys_place_rec	r;
 	uint8_t			key[KEYS_PHRASE_KEY_LEN];
 	char			w[KEYS_PHRASE_MAX], want[32], first[16];
@@ -4460,7 +4329,16 @@ phrase_legs(const char *espdev, const char *pf, const char *store,
 	av[8] = NULL;
 	(void)snprintf(line, sizeof(line), "%s %s\n", users[0], passes[0]);
 	puts_to(pf, line, 0600);
-	ok = run_tty_out(av, got, sizeof(got)) == 0;
+	/* On a terminal: its stdout a pty's slave. */
+	memset(&e, 0, sizeof(e));
+	e.argv = av;
+	e.envp = environ;
+	e.tty = E2E_TTY_OUT;
+	e.ms = TTY_WAIT_MS;
+	e.outfd = -1;
+	e.out = got;
+	e.outcap = sizeof(got);
+	ok = e2e_tty_run(&e) == 0;
 	for (p = strtok_r(w, " ", &sp); ok && p != NULL;
 	    p = strtok_r(NULL, " ", &sp)) {
 		(void)snprintf(want, sizeof(want), "%3d %-9s", ++i, p);
@@ -5921,16 +5799,6 @@ share_legs(void)
 		FAILM("see lsb0 to lsb2");
 }
 
-/* A tty_leg's child: arg's argv, exec'd. */
-static int
-av_run(void *arg)
-{
-	char *const	*av = arg;
-
-	execv(av[0], av);
-	return (127);
-}
-
 #define IMAGE_KEY	"session_image["
 #define HOME_KEY	"session_home["
 
@@ -6253,8 +6121,7 @@ rekey_legs(struct built *b)
 	av[14] = (char *)users[0];
 	av[15] = NULL;
 	tl.b = b;
-	tl.run = av_run;
-	tl.arg = av;
+	tl.argv = av;
 	tl.typed = typed;
 	tl.ntyped = 1;
 	tl.shown = 1;		/* the phrase */
@@ -7516,15 +7383,14 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 	    "nothing written, its images gone");
 	{
 		static const char *const	typed[] = { "add", "box9",
-		    "container", "6", "", "", "", "", TTY_INTR };
+		    "container", "6", "", "", "", "", E2E_TTY_INTR };
 		static struct tty_leg		tl;
 		char				f[600];
 		int				rc;
 
 		at("fill", f, sizeof(f));
 		(void)setenv("SWM_FILL", f, 1);
-		tl.run = av_run;
-		tl.arg = (void *)sv;
+		tl.argv = sv;
 		tl.typed = typed;
 		tl.ntyped = sizeof(typed) / sizeof(typed[0]);
 		tl.shown = 1;
@@ -7739,8 +7605,7 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		uv[4] = (char *)users[0];
 		uv[5] = NULL;
 		typed[0] = passes[0];
-		tl.run = av_run;
-		tl.arg = uv;
+		tl.argv = uv;
 		tl.first = "\n";
 		tl.typed = typed;
 		tl.ntyped = 1;
@@ -10743,7 +10608,7 @@ lay_down(struct built *b)
 	(void)caught(build, b, buf, sizeof(buf));
 	{
 		static const char *const	typed[] = { "banana12",
-		    TTY_INTR };
+		    E2E_TTY_INTR };
 		static struct tty_leg		tl;
 		int				rc;
 
@@ -12851,7 +12716,7 @@ update_boot(struct built *b)
 		TEST("update: Ctrl-C at a password, exit 3, nothing written");
 		{
 			static const char *const	typed[] = { "marco",
-			    TTY_INTR };
+			    E2E_TTY_INTR };
 			static struct tty_leg		tl;
 			char				*s0, *s1;
 			size_t				 n0, n1;
@@ -12881,7 +12746,8 @@ update_boot(struct built *b)
 		TEST("byol update: a wrong password asked again; Ctrl-C, exit 3");
 		{
 			static const char *const	typed[] = { "wrong-one",
-			    "wrong-two", "banana12" }, *intr[] = { TTY_INTR };
+			    "wrong-two", "banana12" },
+			    *intr[] = { E2E_TTY_INTR };
 			static struct tty_leg		tl;
 			int				rc, rc2;
 

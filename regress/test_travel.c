@@ -167,7 +167,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <pty.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -329,25 +328,21 @@ on_path(const char *name, char *out, size_t len)
 }
 
 /*
- * argv run, its stdout and stderr into out (truncated; NULL /dev/null),
- * PATH and the extra env lines its environment, within secs.  With tty
- * its stdin and stdout are a pty's slave, a person at a terminal; typed
+ * argv run, its stdout and stderr into out (truncated; NULL none), PATH
+ * and the extra env lines its environment, within secs.  With tty its
+ * stdin and stdout are a pty's slave, a person at a terminal; typed
  * (NULL none) is its input, typed before it asks (so never at an
  * echo-off prompt, which flushes it), on the pty or else a pipe.  Its
- * exit status, 1000 past the deadline or killed, -1 not started.
+ * exit status, E2E_TTY_LATE past the deadline or killed, -1 not started.
  */
 static int
 cmd_typed(const char *const *argv, const char *const *env, const char *out,
     int secs, const char *typed, int tty)
 {
-	struct e2e_child	 c;
-	char			 path[512], *envp[16], exe[PATH_MAX];
-	char			 buf[4096];
-	const char		*av[96];
-	pid_t			 pid;
-	ssize_t			 r;
-	int			 fd = -1, pfd, st, n = 0, m = -1, sl = -1;
-	int			 pp[2] = { -1, -1 };
+	struct e2e_tty	 t;
+	char		 path[512], *envp[16], exe[PATH_MAX];
+	const char	*av[96];
+	int		 fd = -1, st, n = 0;
 
 	for (st = 0; argv[st] != NULL && st < 95; st++)
 		av[st] = argv[st];
@@ -365,69 +360,14 @@ cmd_typed(const char *const *argv, const char *const *env, const char *out,
 	if (out != NULL && (fd = open(out, O_WRONLY | O_CREAT | O_TRUNC |
 	    O_CLOEXEC, 0600)) < 0)
 		return (-1);
-	st = -1;
-	/* What is typed waits in the pty's or the pipe's buffer. */
-	if (tty) {
-		if (openpty(&m, &sl, NULL, NULL, NULL) != 0)
-			goto out;
-		if (fcntl(m, F_SETFD, FD_CLOEXEC) != 0 ||
-		    fcntl(sl, F_SETFD, FD_CLOEXEC) != 0)
-			goto out;
-		if (typed != NULL && write(m, typed, strlen(typed)) !=
-		    (ssize_t)strlen(typed))
-			goto out;
-	} else if (typed != NULL) {
-		if (pipe2(pp, O_CLOEXEC) != 0)
-			goto out;
-		if (write(pp[1], typed, strlen(typed)) !=
-		    (ssize_t)strlen(typed))
-			goto out;
-		(void)close(pp[1]);
-		pp[1] = -1;
-	}
-	memset(&c, 0, sizeof(c));
-	c.argv = (char *const *)(uintptr_t)av;
-	c.envp = envp;
-	c.netns = -1;
-	c.out = sl >= 0 ? sl : fd;
-	c.in = sl >= 0 ? sl : pp[0];
-	if ((pid = e2e_spawn(&c, &pfd)) == -1)
-		goto out;
-	if (pfd == -1) {
-		(void)kill(pid, SIGKILL);
-		while (waitpid(pid, &st, 0) == -1 && errno == EINTR)
-			;
-		st = 1000;
-		goto out;
-	}
-	if (e2e_pidfd_wait(pfd, secs * 1000) != 0) {
-		(void)e2e_stop(pid, pfd, 5000);
-		(void)close(pfd);
-		st = 1000;
-		goto out;
-	}
-	(void)close(pfd);
-	while (waitpid(pid, &st, 0) == -1 && errno == EINTR)
-		;
-	st = WIFEXITED(st) ? WEXITSTATUS(st) : 1000;
-out:
-	/*
-	 * The pty's: what it wrote, read once the child is done, never
-	 * waiting: a process left holding the slave keeps it open.
-	 */
-	if (sl >= 0)
-		(void)close(sl);
-	if (m >= 0)
-		(void)fcntl(m, F_SETFL, O_NONBLOCK);
-	while (m >= 0 && (r = read(m, buf, sizeof(buf))) > 0)
-		if (fd >= 0 && write(fd, buf, (size_t)r) != r)
-			break;
-	if (m >= 0)
-		(void)close(m);
-	if (pp[0] >= 0)
-		(void)close(pp[0]);
-	if (pp[1] >= 0)
-		(void)close(pp[1]);
+	memset(&t, 0, sizeof(t));
+	t.argv = (char *const *)(uintptr_t)av;
+	t.envp = envp;
+	t.tty = tty ? E2E_TTY_IN | E2E_TTY_OUT : 0;
+	t.first = typed;
+	t.ms = secs * 1000;
+	t.outfd = fd;
+	st = e2e_tty_run(&t);
 	if (fd >= 0) {
 		(void)close(fd);
 		give(out);

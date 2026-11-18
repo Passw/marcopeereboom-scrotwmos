@@ -55,12 +55,14 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
 #include <grp.h>
 #include <limits.h>
 #include <poll.h>
+#include <pty.h>
 #include <pwd.h>
 #include <regex.h>
 #include <sched.h>
@@ -70,6 +72,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -1334,7 +1337,8 @@ e2e_spawn(const struct e2e_child *c, int *pfd)
 		if ((nul = open("/dev/null", O_RDWR | O_CLOEXEC)) == -1 ||
 		    dup2(c->in >= 0 ? c->in : nul, 0) == -1 ||
 		    dup2(c->out >= 0 ? c->out : nul, 1) == -1 ||
-		    dup2(c->out >= 0 ? c->out : nul, 2) == -1)
+		    dup2(c->err > 0 ? c->err : c->out >= 0 ? c->out : nul,
+		    2) == -1)
 			goto fail;
 		/* The error pipe at 3, so close_range spares only it. */
 		if (ep[1] != 3) {
@@ -1405,6 +1409,185 @@ reap:
 	while (waitpid(pid, &st, 0) == -1 && errno == EINTR)
 		;
 	return (st);
+}
+
+/*
+ * What fd has, after *len of buf (cap 0: none kept), a NUL kept after,
+ * and on *copy (-1 none; a failed write said, and none after): 0, or -1
+ * with nothing to read, at its end, or on an error.
+ */
+static int
+tty_take(int fd, char *buf, size_t cap, size_t *len, int *copy)
+{
+	char	b[4096];
+	ssize_t	n, w;
+	size_t	k;
+
+	if ((n = read(fd, b, sizeof(b))) <= 0)
+		return (-1);
+	for (k = 0; *copy >= 0 && k < (size_t)n; k += (size_t)w)
+		if ((w = write(*copy, b + k, (size_t)n - k)) <= 0) {
+			warn("e2e_tty_run: its output, %zu bytes lost",
+			    (size_t)n - k);
+			*copy = -1;
+			break;
+		}
+	if (cap > 0) {
+		k = (size_t)n < cap - 1 - *len ? (size_t)n : cap - 1 - *len;
+		memcpy(buf + *len, b, k);
+		*len += k;
+		buf[*len] = '\0';
+	}
+	return (0);
+}
+
+/* What fd has, as tty_take, until its end or the time until. */
+static void
+tty_rest(int fd, char *buf, size_t cap, size_t *len, int *copy,
+    long long until)
+{
+	struct pollfd	pf;
+	long long	left;
+
+	pf.fd = fd;
+	pf.events = POLLIN;
+	while ((left = until - e2e_ms()) > 0) {
+		pf.revents = 0;
+		if (poll(&pf, 1, (int)left) != 1 ||
+		    tty_take(fd, buf, cap, len, copy) != 0)
+			break;
+	}
+}
+
+int
+e2e_tty_run(struct e2e_tty *t)
+{
+	struct e2e_child	 c;
+	struct termios		 tio;
+	struct pollfd		 pf;
+	char			 errf[] = "/tmp/e2e-tty.XXXXXX", line[1024];
+	long long		 end = e2e_ms() + t->ms;
+	size_t			 olen = 0, elen = 0, i = 0, n;
+	ssize_t			 r;
+	pid_t			 pid = -1;
+	int			 m = -1, sl = -1, ip[2] = { -1, -1 };
+	int			 op[2] = { -1, -1 }, ef = -1, in, out, src;
+	int			 st = 0, rc = -1, done = 0, cp = t->outfd;
+
+	if (t->outcap > 0)
+		t->out[0] = '\0';
+	if (t->errcap > 0)
+		t->err[0] = '\0';
+	if (t->echocap > 0)
+		t->echo[0] = '\0';
+	t->echo_on = 0;
+	if (openpty(&m, &sl, NULL, NULL, NULL) != 0)
+		return (-1);
+	if (fcntl(m, F_SETFD, FD_CLOEXEC) != 0 ||
+	    fcntl(sl, F_SETFD, FD_CLOEXEC) != 0 ||
+	    pipe2(ip, O_CLOEXEC) != 0 || pipe2(op, O_CLOEXEC) != 0)
+		goto out;
+	if (t->errcap > 0) {
+		if ((ef = mkostemp(errf, O_CLOEXEC)) < 0)
+			goto out;
+		(void)unlink(errf);
+	}
+	in = (t->tty & E2E_TTY_IN) != 0 ? sl : ip[0];
+	out = (t->tty & E2E_TTY_OUT) != 0 ? sl : op[1];
+	src = (t->tty & E2E_TTY_OUT) != 0 ? m : op[0];
+	/* What is typed at once waits in the pty's or the pipe's buffer. */
+	n = t->first != NULL ? strlen(t->first) : 0;
+	if (n > 0 && write(in == sl ? m : ip[1], t->first, n) != (ssize_t)n)
+		goto out;
+	(void)close(ip[1]);
+	ip[1] = -1;
+	(void)fflush(NULL);
+	if (t->argv != NULL) {
+		memset(&c, 0, sizeof(c));
+		c.argv = t->argv;
+		c.envp = t->envp;
+		c.netns = -1;
+		c.in = in;
+		c.out = out;
+		c.err = ef >= 0 ? ef : 0;
+		if ((pid = e2e_spawn(&c, NULL)) == -1)
+			goto out;
+	} else {
+		if ((pid = fork()) == -1)
+			goto out;
+		if (pid == 0) {
+			if (dup2(in, STDIN_FILENO) < 0 ||
+			    dup2(out, STDOUT_FILENO) < 0 ||
+			    dup2(ef >= 0 ? ef : out, STDERR_FILENO) < 0)
+				_exit(127);
+			closefrom(STDERR_FILENO + 1);
+			st = t->fn(t->arg);
+			(void)fflush(NULL);
+			_exit(st);
+		}
+	}
+	(void)close(op[1]);
+	op[1] = -1;
+	(void)fcntl(m, F_SETFL, O_NONBLOCK);
+	(void)fcntl(op[0], F_SETFL, O_NONBLOCK);
+	while (!done && e2e_ms() < end) {
+		/* Line i once it is asked for and, unless shown, the echo off. */
+		if (i < t->ntyped && (t->asked == NULL ||
+		    t->asked(t->outcap > 0 ? t->out : "", i, t->asked_arg)) &&
+		    (t->shown || (tcgetattr(sl, &tio) == 0 &&
+		    (tio.c_lflag & ECHO) == 0))) {
+			if (strcmp(t->typed[i], E2E_TTY_INTR) == 0)
+				(void)kill(pid, SIGINT);
+			else {
+				r = snprintf(line, sizeof(line), "%s\n",
+				    t->typed[i]);
+				if (r < 0 || (size_t)r >= sizeof(line) ||
+				    write(m, line, (size_t)r) != r) {
+					explicit_bzero(line, sizeof(line));
+					break;
+				}
+			}
+			explicit_bzero(line, sizeof(line));
+			i++;
+			continue;
+		}
+		pf.fd = src;
+		pf.events = POLLIN;
+		if (poll(&pf, 1, 10) == 1 && (pf.revents & POLLIN) != 0)
+			(void)tty_take(src, t->out, t->outcap, &olen, &cp);
+		if (waitpid(pid, &st, WNOHANG) == pid)
+			done = 1;
+	}
+	if (!done)
+		st = e2e_stop(pid, -1, 5000);
+	t->echo_on = tcgetattr(sl, &tio) == 0 && (tio.c_lflag & ECHO) != 0;
+	/* The rest, to the end its slave's or pipe's last holder gives. */
+	(void)close(sl);
+	sl = -1;
+	tty_rest(src, t->out, t->outcap, &olen, &cp, e2e_ms() +
+	    E2E_TTY_REST_MS);
+	cp = -1;
+	if (src != m)
+		tty_rest(m, t->echo, t->echocap, &elen, &cp, e2e_ms() +
+		    E2E_TTY_REST_MS);
+	if (ef >= 0 && (r = pread(ef, t->err, t->errcap - 1, 0)) > 0)
+		t->err[r] = '\0';
+	rc = done && WIFEXITED(st) ? WEXITSTATUS(st) : E2E_TTY_LATE;
+out:
+	if (rc == -1 && pid > 0)
+		(void)e2e_stop(pid, -1, 5000);
+	if (ef >= 0)
+		(void)close(ef);
+	for (n = 0; n < 2; n++) {
+		if (ip[n] >= 0)
+			(void)close(ip[n]);
+		if (op[n] >= 0)
+			(void)close(op[n]);
+	}
+	(void)close(m);
+	if (sl >= 0)
+		(void)close(sl);
+	return (rc);
 }
 
 /* A child that drops to uid and gid and opens pid's environ. */

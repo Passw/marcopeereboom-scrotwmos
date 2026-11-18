@@ -173,8 +173,9 @@ int	e2e_drop(uid_t, gid_t, uint64_t);
 
 /*
  * A child: its netns entered (-1: this one), dropped (drop 0: stays
- * root), PR_SET_PDEATHSIG last, its parent checked, its stdout and
- * stderr to out (-1: /dev/null), every other fd closed, and exec'd with
+ * root), PR_SET_PDEATHSIG last, its parent checked, its stdout to out
+ * (-1: /dev/null), its stderr to err (0: with stdout), every other fd
+ * closed, and exec'd with
  * envp (NULL: an empty one).  With init, it is PID 1 of a PID and a mount
  * namespace of its own, its mounts private, as the appliance's dom0 is
  * the box's PID 1: its parent is none it can see.  The pid, the pidfd in
@@ -189,12 +190,53 @@ struct e2e_child {
 	gid_t		 gid;
 	uint64_t	 keep;
 	int		 out;
+	int		 err;		/* 0: with out */
 	int		 in;		/* -1: /dev/null */
 	int		 init;		/* PID 1 of its own namespaces */
 };
 pid_t	e2e_spawn(const struct e2e_child *, int *);
 /* TERM through the pidfd, ms, KILL, and the reap: its status. */
 int	e2e_stop(pid_t, int, int);
+
+/*
+ * A child as a person at a terminal has it: its stdin, its stdout, or
+ * both a pty's slave (E2E_TTY_IN, E2E_TTY_OUT), the other a pipe; argv
+ * run by e2e_spawn with envp, else fn(arg) in a fork, its return its
+ * exit.  first is typed at once, on the pty or into the pipe (all its
+ * stdin then); each of typed once out holds its prompt (asked, with
+ * asked_arg: line i's seen; NULL: at once) and, unless shown (prompts
+ * shown as typed), the pty's echo is off, as ask_secret's TCSAFLUSH
+ * drops what came before; E2E_TTY_INTR among them is a SIGINT.  What stdout wrote in out, NUL-ended, and on outfd (-1 none,
+ * a failed write said); stderr in err, else with stdout; what the pty
+ * echoed in echo, the echo on at the end echo_on.  Read while it runs,
+ * the rest once it ends to its end, at most E2E_TTY_REST_MS more: what
+ * it left holding the slave or the pipe keeps them open.  Its exit
+ * status, E2E_TTY_LATE at ms (TERM, then KILL) or killed, -1 not run.
+ */
+#define E2E_TTY_IN	0x1
+#define E2E_TTY_OUT	0x2
+#define E2E_TTY_INTR	"^C"
+#define E2E_TTY_LATE	1000
+#define E2E_TTY_REST_MS	2000
+struct e2e_tty {
+	char *const		*argv;
+	char *const		*envp;
+	int			(*fn)(void *);
+	void			*arg;
+	int			 tty;
+	const char		*first;
+	const char *const	*typed;
+	size_t			 ntyped;
+	int			(*asked)(const char *, size_t, void *);
+	void			*asked_arg;
+	int			 shown;
+	int			 ms;
+	int			 outfd;
+	char			*out, *err, *echo;
+	size_t			 outcap, errcap, echocap;
+	int			 echo_on;
+};
+int	e2e_tty_run(struct e2e_tty *);
 
 /*
  * Whether uid and gid can read pid's environ: 1 read, 0 EACCES, -1

@@ -56,6 +56,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <termios.h>
 #include <unistd.h>
 
 #include "e2e.h"
@@ -129,17 +130,16 @@ probe_suite(int n)
 	return (tally_done());
 }
 
-/* This program run as a probe, its stdout into out: its exit status. */
+/*
+ * This program run as a probe, its stdout into out: its exit status,
+ * E2E_TTY_LATE killed.
+ */
 static int
 probe(int n, const char *fos, char *out, size_t len)
 {
 	char		 arg[16], *argv[4], *envp[2];
 	char		 env[32];
-	struct e2e_child c;
-	pid_t		 pid;
-	int		 p[2], st;
-	ssize_t		 r;
-	size_t		 got = 0;
+	struct e2e_tty	 t;
 
 	(void)snprintf(arg, sizeof(arg), "%d", n);
 	argv[0] = self;
@@ -152,24 +152,121 @@ probe(int n, const char *fos, char *out, size_t len)
 		envp[0] = env;
 		envp[1] = NULL;
 	}
-	if (pipe2(p, O_CLOEXEC) != 0)
-		return (-1);
-	memset(&c, 0, sizeof(c));
-	c.argv = argv;
-	c.envp = envp;
-	c.netns = -1;
-	c.out = p[1];
-	c.in = -1;
-	pid = e2e_spawn(&c, NULL);
-	(void)close(p[1]);
-	while (pid != -1 && got + 1 < len &&
-	    (r = read(p[0], out + got, len - 1 - got)) > 0)
-		got += (size_t)r;
-	out[got] = '\0';
-	(void)close(p[0]);
-	if (pid == -1 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
-		return (-1);
-	return (WEXITSTATUS(st));
+	memset(&t, 0, sizeof(t));
+	t.argv = argv;
+	t.envp = envp;
+	t.ms = 10000;
+	t.outfd = -1;
+	t.out = out;
+	t.outcap = len;
+	return (e2e_tty_run(&t));
+}
+
+/* A password asked as ask_secret asks it: its echo off, what came read. */
+static int
+tty_ask(void *arg)
+{
+	struct termios	tio, was;
+	char		line[64];
+
+	(void)arg;
+	printf("word: ");
+	(void)fflush(stdout);
+	if (tcgetattr(STDIN_FILENO, &was) != 0)
+		return (2);
+	tio = was;
+	tio.c_lflag &= ~(tcflag_t)ECHO;
+	if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &tio) != 0)
+		return (2);
+	if (fgets(line, sizeof(line), stdin) == NULL)
+		return (1);
+	(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &was);
+	printf("got %s", line);
+	return (0);
+}
+
+/* "word: " in out: line 0's prompt. */
+static int
+tty_word(const char *out, size_t i, void *arg)
+{
+	(void)arg;
+	return (i == 0 && strstr(out, "word: ") != NULL);
+}
+
+/* e2e_tty_run: a pipe, the pty each way, a line at its prompt, a Ctrl-C. */
+static void
+test_tty(void)
+{
+	static char *const	pipe_av[] = { (char *)"/bin/sh", (char *)"-c",
+	    (char *)"echo out; echo err >&2", NULL };
+	static char *const	tty_av[] = { (char *)"/bin/sh", (char *)"-c",
+	    (char *)"[ -t 1 ] && echo tty", NULL };
+	static char *const	late_av[] = { (char *)"/bin/sleep",
+	    (char *)"30", NULL };
+	static const char *const	word[] = { "banana12" };
+	static const char *const	intr[] = { E2E_TTY_INTR };
+	struct e2e_tty		t;
+	char			out[256], err[256], echo[256];
+	long long		t0;
+	int			rc;
+
+	memset(&t, 0, sizeof(t));
+	t.argv = pipe_av;
+	t.ms = 5000;
+	t.outfd = -1;
+	t.out = out;
+	t.outcap = sizeof(out);
+	t.err = err;
+	t.errcap = sizeof(err);
+	rc = e2e_tty_run(&t);
+	tally_check(rc == 0 && strcmp(out, "out\n") == 0 &&
+	    strcmp(err, "err\n") == 0,
+	    "tty: off the pty, stdout and stderr each its own");
+
+	memset(&t, 0, sizeof(t));
+	t.argv = tty_av;
+	t.tty = E2E_TTY_OUT;
+	t.ms = 5000;
+	t.outfd = -1;
+	t.out = out;
+	t.outcap = sizeof(out);
+	rc = e2e_tty_run(&t);
+	tally_check(rc == 0 && strstr(out, "tty") != NULL,
+	    "tty: E2E_TTY_OUT, its stdout a terminal");
+
+	memset(&t, 0, sizeof(t));
+	t.fn = tty_ask;
+	t.tty = E2E_TTY_IN;
+	t.typed = word;
+	t.ntyped = 1;
+	t.asked = tty_word;
+	t.ms = 5000;
+	t.outfd = -1;
+	t.out = out;
+	t.outcap = sizeof(out);
+	t.echo = echo;
+	t.echocap = sizeof(echo);
+	rc = e2e_tty_run(&t);
+	tally_check(rc == 0 && strstr(out, "got banana12\n") != NULL &&
+	    strstr(echo, "banana12") == NULL && t.echo_on,
+	    "tty: a line typed at its prompt, the echo off, not echoed, "
+	    "the echo back on");
+
+	t.typed = intr;
+	t0 = e2e_ms();
+	rc = e2e_tty_run(&t);
+	tally_check(rc == E2E_TTY_LATE && e2e_ms() - t0 < 4000 &&
+	    strstr(out, "got") == NULL,
+	    "tty: E2E_TTY_INTR at a prompt, the child killed by SIGINT");
+
+	memset(&t, 0, sizeof(t));
+	t.argv = late_av;
+	t.ms = 300;
+	t.outfd = -1;
+	t0 = e2e_ms();
+	rc = e2e_tty_run(&t);
+	tally_check(rc == E2E_TTY_LATE && e2e_ms() - t0 < 6000,
+	    "tty: past its deadline, TERM: E2E_TTY_LATE");
 }
 
 static void
@@ -1395,9 +1492,10 @@ main(int argc, char *argv[])
 	(void)snprintf(tmp, sizeof(tmp), "/tmp/e2elib.XXXXXX");
 	if (mkdtemp(tmp) == NULL)
 		return (1);
-	tally_plan(10 + 8 + 3 + 12 + 3 + 7 + ROOT_ROWS);
+	tally_plan(10 + 5 + 8 + 3 + 12 + 3 + 7 + ROOT_ROWS);
 	printf("=== e2e library tests ===\n");
 	test_tally();
+	test_tty();
 	test_log();
 	test_patterns();
 	test_proc();
