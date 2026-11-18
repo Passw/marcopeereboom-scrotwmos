@@ -51,9 +51,9 @@
  *            phrase was never shown, else the oldest latest copy's
  *            time; Enter on it the page, a row an image (stopped ones
  *            too), the share, the phrase; Esc back to the row
- *   details  Enter shows a point's Taken, Size and Mounted, nothing
- *            asked; m and u there too; it follows its point as newer
- *            ones come, and a point gone goes back to the list
+ *   details  Enter shows a point's Taken, Holds, Size and Mounted,
+ *            nothing asked; m and u there too; it follows its point as
+ *            newer ones come, and a point gone goes back to the list
  *   browse   b on a point mounts it when it is not, then its top
  *            directory: line 1 the point and the path, a row a name, its
  *            kind, size and modify time; Enter in, Backspace up, a page
@@ -797,7 +797,8 @@ main(void)
 	f.st.vm = 1;
 	ok = ok && !keys_say("m mount") && press(XKB_KEY_m) == F11_NONE &&
 	    keys_say("Enter open") && press(XKB_KEY_Return) == F11_DRAW &&
-	    any_line("  Mounted         not possible for a VM");
+	    any_line("  Holds           VM disk") &&
+	    any_line("  Mounted         not possible for VM disk");
 	world(true, 40, true, 0);
 	allow = false;
 	ok = ok && press(XKB_KEY_m) == F11_DRAW && f.mount == 0;
@@ -1087,7 +1088,7 @@ main(void)
 	    "phrase; it scrolls; Esc back to the row%s%s", ok ? "" : ": ",
 	    ok ? why : raw);
 
-	/* details: Enter, Taken, Size, Mounted; m and u; it follows. */
+	/* details: Enter, Taken, Holds, Size, Mounted; m and u; it follows. */
 	world(true, 40, true, 0);
 	f.st.bytes[2] = (18ULL << 30) + (103ULL << 20);
 	(void)press(XKB_KEY_Down);
@@ -1100,8 +1101,10 @@ main(void)
 	line(F11_FIELD, raw, sizeof(raw));
 	ok = ok && strcmp(raw, "  Taken           Wed 28 Oct 09:00") == 0;
 	line(F11_FIELD + 1, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Size            18.1 GiB") == 0;
+	ok = ok && strcmp(raw, "  Holds           home") == 0;
 	line(F11_FIELD + 2, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Size            18.1 GiB") == 0;
+	line(F11_FIELD + 3, raw, sizeof(raw));
 	ok = ok && strcmp(raw, "  Mounted         no") == 0;
 	line(F11_LIST, raw, sizeof(raw));
 	ok = ok && raw[0] == '\0' && keys_say("m mount") &&
@@ -1114,7 +1117,7 @@ main(void)
 	f.st.open = HELPER_TM_OPEN_DONE;
 	f.st.mounted[2] = 1;
 	f11_sampled(&f);
-	line(F11_FIELD + 2, raw, sizeof(raw));
+	line(F11_FIELD + 3, raw, sizeof(raw));
 	ok = ok && strcmp(raw, "  Mounted         /points/20261028T09Z") == 0 &&
 	    keys_say("u unmount");
 	/* A newer point comes: the details stay on theirs. */
@@ -1152,12 +1155,13 @@ main(void)
 	f11_sampled(&f);
 	f.st.mounted[0] = 1;
 	ok = ok && press(XKB_KEY_Return) == F11_DRAW &&
+	    any_line("  Holds           share") &&
 	    any_line("  Mounted         /points/share/20261028T11Z");
 	line(1, raw, sizeof(raw));
 	ok = ok && strcmp(raw, "Session marco > share > Wed 28 Oct 11:00") == 0;
-	tally_check(ok, "details: Enter shows a point's Taken, Size and "
-	    "Mounted, nothing asked; m and u there; it follows its point as "
-	    "newer ones come; a point gone is said, back to the list; Esc "
+	tally_check(ok, "details: Enter shows a point's Taken, Holds, Size "
+	    "and Mounted, nothing asked; m and u there; it follows its point "
+	    "as newer ones come; a point gone is said, back to the list; Esc "
 	    "back%s%s", ok ? "" : ": ", why);
 
 	/*

@@ -929,8 +929,8 @@ f11_field(const struct f11 *f, int idx, char *raw, size_t len)
 
 /*
  * A point's details (doc/design-timemachine.md, "A point's details"):
- * when it was taken, the bytes its file takes, and where it is mounted,
- * or no.
+ * when it was taken, what it holds, the bytes its file takes, and where
+ * it is mounted, or no.
  */
 static void
 f11_point_field(const struct f11 *f, int idx, char *raw, size_t len)
@@ -945,17 +945,20 @@ f11_point_field(const struct f11 *f, int idx, char *raw, size_t len)
 		(void)panel_status(raw, len, "Taken", f11_clock(a,
 		    sizeof(a), f->hour, false));
 	else if (idx == F11_FIELD + 1)
-		(void)panel_status(raw, len, "Size", panel_bytes(a,
-		    sizeof(a), s->bytes[k]));
-	else if (idx == F11_FIELD + 2 && s->vm)
+		(void)panel_status(raw, len, "Holds", f->share ? "share" :
+		    s->vm ? "VM disk" : "home");
+	else if (idx == F11_FIELD + 2)
+		(void)panel_status(raw, len, "Size", f11_gib(a, sizeof(a),
+		    s->bytes[k]));
+	else if (idx == F11_FIELD + 3 && s->vm)
 		(void)panel_status(raw, len, "Mounted",
-		    "not possible for a VM");
-	else if (idx == F11_FIELD + 2 && s->mounted[k] &&
+		    "not possible for VM disk");
+	else if (idx == F11_FIELD + 3 && s->mounted[k] &&
 	    points_hour(f->hour, h) == 0) {
 		(void)snprintf(a, sizeof(a), "%s%s/%s", SESSION_POINTS_ROOT,
 		    f->share ? "/share" : "", h);
 		(void)panel_status(raw, len, "Mounted", a);
-	} else if (idx == F11_FIELD + 2)
+	} else if (idx == F11_FIELD + 3)
 		(void)panel_status(raw, len, "Mounted", "no");
 }
 

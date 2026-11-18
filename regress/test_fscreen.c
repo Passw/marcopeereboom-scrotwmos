@@ -26,7 +26,7 @@
  * line cut with its mark; the title bar's alerts and world; F7's keys
  * per state; and no parenthesis in any F screen's text.
  *
- * test_fscreen -r prints F1 to F10 and F12 as text, a screen per state,
+ * test_fscreen -r prints F1 to F12 as text, a screen per state,
  * for a reviewer to read: each screen's rows from its wl_fN.c in the
  * frame wl_panel.c draws, 112 x 30; F7's device detail and popups from a
  * fake sysfs made here.  A '#' left of the frame marks the selected row,
@@ -50,6 +50,7 @@
 #include "lib/libcompat/strl.h"
 #include "lib/libsession/alert.h"
 #include "lib/libsession/gpu_top.h"
+#include "lib/libsession/mon_points.h"	/* POINTS_* */
 #include "lib/libsession/session.h"	/* NET_TRUNK_NAME */
 #include "regress/tally.h"
 
@@ -1257,6 +1258,125 @@ render_f9(void)
 	f9_pop_delete(&p, &f9roms.r[1]);
 	f9_popup(&p.p);
 	show("popup, d on the NIC record");
+	screen = s;
+	title = ti;
+	tabs = ta;
+}
+
+
+/* F11's gate: every key a real keyboard's. */
+static bool
+f11_allow(struct f11 *g, uint32_t mode, void *arg)
+{
+	(void)g;
+	(void)mode;
+	(void)arg;
+	return (true);
+}
+
+#define F11_NOW_T	((time_t)1793188800)	/* 2026-10-28 12:00 UTC */
+
+/*
+ * F11 drawn as wl_panel.c draws it: its lines from 1 in the body, the
+ * selected one inverse, its keys line; that line into keys, for a check.
+ */
+static void
+f11_frame(const struct f11 *f, const char *what, char *kl, size_t len)
+{
+	const struct panel_keys	*k;
+	char			 raw[RAW];
+	int			 i, st, first = 0;
+
+	frame("");
+	for (i = 1; i < F11_LINES && i <= BODY; i++) {
+		f11_line(f, F11_NOW_T, i, raw, sizeof(raw));
+		body(i - 1, raw);
+	}
+	if ((i = f11_sel_line(f)) > 0)
+		sel = 5 + i - 1;
+	k = f11_keys_now(f, &st);
+	(void)snprintf(kl, len, "%s", keys(k, st, WIDTH, &first));
+	keysline(kl);
+	show(what);
+}
+
+/* Session marco: points on, 3 an hour apart, the newest mounted. */
+static void
+f11_world(struct f11 *f)
+{
+	uint32_t	i;
+
+	memset(f, 0, sizeof(*f));
+	(void)snprintf(f->session, sizeof(f->session), "marco");
+	f11_reset(f);
+	f->ok = true;
+	f->st.home = 1;
+	f->st.on = 1;
+	f->st.room = POINTS_ROOM_OK;
+	f->st.store_size = 200ULL << 30;
+	f->st.store_free = 41ULL << 30;
+	f->st.home_bytes = 18ULL << 30;
+	f->st.last = POINTS_TAKEN + 1;
+	f->st.npoints = 3;
+	for (i = 0; i < 3; i++) {
+		f->st.hours[i] = F11_NOW_T - 3600 - (int64_t)i * 3600;
+		f->st.bytes[i] = (18ULL << 30) + ((uint64_t)i << 27);
+	}
+	f->st.mounted[0] = 1;
+	f->ds_ok = true;
+	f11_sampled(f);
+}
+
+/*
+ * F11's points and a point's details: Enter on a point's row opens its
+ * page, Esc back to the list on that row.
+ */
+static void
+render_f11(void)
+{
+	static struct f11	 f;
+	const struct panel_keys	*k;
+	const char		*s = screen, *ti = title, *ta = tabs;
+	char			 top[RAW], det[RAW], mnt[RAW], raw[RAW];
+	int			 st, i, ok;
+
+	(void)setenv("TZ", "UTC", 1);
+	tzset();
+	screen = "F11";
+	title = " scrotwmos   MOD+F11 time travel";
+	tabs = " F1   F2   F3   F4   F5   F6   F7   F8   F9   F10   "
+	    "F11 time travel   F12 ";
+	f11_world(&f);
+	(void)f11_press(&f, XKB_KEY_Down, NULL, 0, f11_allow, NULL);
+	f11_frame(&f, "points, second point selected", top, sizeof(top));
+	ok = f11_press(&f, XKB_KEY_Return, NULL, 0, f11_allow, NULL) ==
+	    F11_DRAW && f.level == F11_POINT;
+	f11_frame(&f, "details, Enter on second point", det, sizeof(det));
+	f11_line(&f, F11_NOW_T, 1, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "Session marco > Wed 28 Oct 10:00") == 0;
+	for (i = F11_FIELD; i <= F11_FIELD_END; i++) {
+		f11_line(&f, F11_NOW_T, i, raw, sizeof(raw));
+		ok = ok && strcmp(raw, i == F11_FIELD ? "  Taken           "
+		    "Wed 28 Oct 10:00" : i == F11_FIELD + 1 ? "  Holds        "
+		    "   home" : i == F11_FIELD + 2 ? "  Size            18.1 GiB" :
+		    i == F11_FIELD + 3 ? "  Mounted         no" : "") == 0;
+	}
+	k = f11_keys_now(&f, &st);
+	frame("");
+	help_page(k, st, WIDTH);
+	show("help page, h on details");
+	ok = ok && f11_back(&f) && f.level == F11_TOP && f.sel == 1 &&
+	    f11_press(&f, XKB_KEY_Up, NULL, 0, f11_allow, NULL) == F11_DRAW &&
+	    f11_press(&f, XKB_KEY_Return, NULL, 0, f11_allow, NULL) ==
+	    F11_DRAW && f.level == F11_POINT;
+	f11_frame(&f, "details, Enter on mounted point", mnt, sizeof(mnt));
+	f11_line(&f, F11_NOW_T, F11_FIELD + 3, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "  Mounted         /points/20261028T11Z") == 0;
+	tally_check(ok && strstr(top, "Enter open") != NULL &&
+	    strcmp(det, "Esc back    b browse    m mount    h help") == 0 &&
+	    strcmp(mnt, "Esc back    b browse    u unmount    h help") == 0,
+	    "F11: Enter on a point its details, Taken, Holds, Size, Mounted; "
+	    "Esc back, its own keys, h help; Esc to the list on its row");
 	screen = s;
 	title = ti;
 	tabs = ta;
@@ -3137,7 +3257,7 @@ main(int argc, char *argv[])
 	while ((ch = getopt(argc, argv, "r")) != -1)
 		if (ch == 'r')
 			print = true;
-	tally_plan(141);
+	tally_plan(142);
 	test_keys();
 	test_help();
 	test_popup();
@@ -3166,6 +3286,7 @@ main(int argc, char *argv[])
 	f8_render();
 	render_f9();
 	f10_render();
+	render_f11();
 	render_f12();
 	tally_check(parens == 0, "no parenthesis in any F screen's text");
 	return (tally_done());
