@@ -54,7 +54,7 @@
  *                     [--usb-disk | --nvme-disk] [--ro] [--target IMG]
  *                     [--fw-cfg SPEC]... [--smp N] [--off]
  *                     [--place IMG [--place-out]]
- *                     [--net]
+ *                     [--net] [--dead-net] [--http-dir DIR]
  *                     [--lan] [--tap IFNAME] [--no-nic]
  *                     [--nic MODEL] [--s3] [--vga-std] [--gpu2]
  *                     [--hostdev ADDR] [--aw-bits N] [--tpm SOCK]
@@ -115,6 +115,13 @@
  * --lan: --net addressed as a home LAN is: 192.168.1.0/24, router
  * 192.168.1.1, name server 192.168.1.3, the lease from 192.168.1.145, the
  * domain localdomain; the HTTP answer at 192.168.1.100:80.
+ *
+ * --dead-net: the NIC on a hub port with nothing else on it: a link,
+ * and no DHCP server, router or anything else behind it.
+ *
+ * --http-dir DIR: --net, and 10.0.2.100:80 answers a GET with the file
+ * in DIR named as the path's last part, or 404 (qemu_console --serve
+ * DIR, run for each connection): a mirror of the test's own.
  *
  * --no-nic: no NIC at all (qemu's -nic none), whatever --net, --nic or
  * --tap say, not even qemu's default one on its user network, which a box
@@ -195,6 +202,7 @@
 
 #define _GNU_SOURCE
 #include <sys/select.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -991,6 +999,54 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 	return (settle_step(qmpsock, serial_fd));
 }
 
+/*
+ * --serve DIR: one HTTP request on stdin, its answer on stdout (qemu's
+ * guestfwd runs this for each connection, on its socket): the file in
+ * DIR named as the path's last part, or 404.
+ */
+static int
+serve(const char *dir)
+{
+	char		 line[1024], path[PATH_MAX], data[65536];
+	struct stat	 st;
+	const char	*name;
+	char		*sp, *end;
+	ssize_t		 n;
+	int		 fd = -1;
+
+	if (fgets(line, sizeof(line), stdin) == NULL)
+		return (1);
+	if ((sp = strchr(line, ' ')) != NULL &&
+	    (end = strchr(sp + 1, ' ')) != NULL) {
+		*end = '\0';
+		name = strrchr(sp + 1, '/');
+		name = name != NULL ? name + 1 : sp + 1;
+		if (*name != '\0' && *name != '.' &&
+		    snprintf(path, sizeof(path), "%s/%s", dir, name) <
+		    (int)sizeof(path))
+			fd = open(path, O_RDONLY);
+	}
+	/* The headers, read to the blank line. */
+	while (fgets(data, sizeof(data), stdin) != NULL &&
+	    strcmp(data, "\r\n") != 0 && strcmp(data, "\n") != 0)
+		;
+	/* A regular file answers; anything else in DIR is not there. */
+	if (fd == -1 || fstat(fd, &st) == -1 || !S_ISREG(st.st_mode)) {
+		if (fd != -1)
+			(void)close(fd);
+		printf("HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+		return (0);
+	}
+	printf("HTTP/1.0 200 OK\r\nContent-Length: %lld\r\n\r\n",
+	    (long long)st.st_size);
+	(void)fflush(stdout);
+	while ((n = read(fd, data, sizeof(data))) > 0)
+		if (write_exact(STDOUT_FILENO, data, (size_t)n, NULL) != 0)
+			break;
+	(void)close(fd);
+	return (n == 0 ? 0 : 1);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1016,9 +1072,11 @@ main(int argc, char **argv)
 	int		 usb_kbd = 0, usb_hcd = 0, hotplug = 0, viommu = 0;
 	int		 place_out = 0, within = 0;
 	int		 usb_disk = 0, nvme_disk = 0, net = 0, lan = 0;
-	const char	*tapif = NULL;
-	int		 nonic = 0;
+	const char	*tapif = NULL, *httpdir = NULL, *netdev;
+	int		 nonic = 0, dead_net = 0;
 	char		 taparg[96];
+	static char	 self[PATH_MAX], httparg[2 * PATH_MAX + 64];
+	ssize_t		 selflen;
 	int		 vga_std = 0, gpu2 = 0;
 	const char	*hostdev = NULL, *awbits = NULL, *tpm = NULL;
 	static char	 hostarg[64], iommuarg[64], tpmarg[PATH_MAX + 64];
@@ -1030,6 +1088,8 @@ main(int argc, char **argv)
 	time_t		 deadline;
 	int		 status;
 
+	if (argc == 3 && strcmp(argv[1], "--serve") == 0)
+		return (serve(argv[2]));
 	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--ovmf") == 0)
 			ovmf = arg_after(argc, argv, &i, "--ovmf");
@@ -1181,6 +1241,12 @@ main(int argc, char **argv)
 			net = lan = 1;
 		else if (strcmp(argv[i], "--no-nic") == 0)
 			nonic = 1;
+		else if (strcmp(argv[i], "--dead-net") == 0)
+			net = dead_net = 1;
+		else if (strcmp(argv[i], "--http-dir") == 0) {
+			httpdir = arg_after(argc, argv, &i, "--http-dir");
+			net = 1;
+		}
 		else if (strcmp(argv[i], "--tap") == 0) {
 			tapif = arg_after(argc, argv, &i, "--tap");
 			net = 1;
@@ -1352,18 +1418,39 @@ main(int argc, char **argv)
 	}
 	if (net && !nonic) {
 		/* guestfwd's cmd runs per connection, on the socket. */
-		if (tapif != NULL && snprintf(taparg, sizeof(taparg),
-		    "tap,id=n0,ifname=%s,script=no,downscript=no", tapif) >=
-		    (int)sizeof(taparg))
-			errx(2, "tap too long");
+		if (tapif != NULL) {
+			if (snprintf(taparg, sizeof(taparg), "tap,id=n0,"
+			    "ifname=%s,script=no,downscript=no", tapif) >=
+			    (int)sizeof(taparg))
+				errx(2, "tap too long");
+			netdev = taparg;
+		} else if (dead_net)
+			netdev = "hubport,id=n0,hubid=0";
+		else if (httpdir != NULL) {
+			/* qemu splits the netdev at commas: none in the paths. */
+			if ((selflen = readlink("/proc/self/exe", self,
+			    sizeof(self) - 1)) == -1)
+				err(2, "readlink /proc/self/exe");
+			self[selflen] = '\0';
+			if (strchr(self, ',') != NULL ||
+			    strchr(httpdir, ',') != NULL)
+				errx(2, "--http-dir: a comma in %s or %s", self,
+				    httpdir);
+			if (snprintf(httparg, sizeof(httparg), "user,id=n0,"
+			    "guestfwd=tcp:10.0.2.100:80-cmd:%s --serve %s",
+			    self, httpdir) >= (int)sizeof(httparg))
+				errx(2, "--http-dir too long");
+			netdev = httparg;
+		} else if (lan)
+			netdev = "user,id=n0,net=192.168.1.0/24,"
+			    "host=192.168.1.1,dns=192.168.1.3,dhcpstart=192.168.1.145,"
+			    "domainname=localdomain,guestfwd=tcp:192.168.1.100:80-"
+			    "cmd:printf 'HTTP/1.0 200 OK\\r\\n\\r\\nswm-net-ok\\n'";
+		else
+			netdev = "user,id=n0,guestfwd=tcp:10.0.2.100:80-"
+			    "cmd:printf 'HTTP/1.0 200 OK\\r\\n\\r\\nswm-net-ok\\n'";
 		qadd(qargv, &qn, (char *)"-netdev");
-		qadd(qargv, &qn, tapif != NULL ? taparg : lan ?
-		    (char *)"user,id=n0,net=192.168.1.0/24,"
-		    "host=192.168.1.1,dns=192.168.1.3,dhcpstart=192.168.1.145,"
-		    "domainname=localdomain,guestfwd=tcp:192.168.1.100:80-"
-		    "cmd:printf 'HTTP/1.0 200 OK\\r\\n\\r\\nswm-net-ok\\n'" :
-		    (char *)"user,id=n0,guestfwd=tcp:10.0.2.100:80-"
-		    "cmd:printf 'HTTP/1.0 200 OK\\r\\n\\r\\nswm-net-ok\\n'");
+		qadd(qargv, &qn, (char *)netdev);
 		/*
 		 * As a NIC metal has: no option ROM, behind a root port of its
 		 * own, at slot 0x10 (bus 1, 0000:01:00.0), as the install

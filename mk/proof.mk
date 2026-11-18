@@ -85,7 +85,7 @@ PROOF_MEDIA = $(PW)/media.stat
 PROOF_IN = $(PROOF_MEDIA) $(QC) $(PROOF_MK) $(PW)/proof.set
 
 # The proof's own settings, refused when a proof is asked for.
-ifneq ($(filter $(PROOF_GOALS) proof-stages,$(MAKECMDGOALS)),)
+ifneq ($(filter $(PROOF_GOALS) proof-stages negative-legs,$(MAKECMDGOALS)),)
 ifeq ($(filter dom0 byol,$(BASE)),)
 $(error install-proof: BASE=$(BASE): dom0 or byol)
 endif
@@ -502,6 +502,121 @@ $(PROOF_OUT)/update.ok: $(PW)/update.img $(PROOF_IN) $(PROOF_SCRIPTS)
 	@rm -f $(PW)/after.img
 	touch $@
 
+# --- the installs that must fail -----------------------------------------
+
+# make check-appliance-negative: the media refuses, and writes nothing; or fails
+# after it wrote, and leaves nothing that boots.  Each leg boots the
+# media as phase 1 does, against a blank target of its own, until
+# "swm-install: INSTALL FAILED" for its own reason; the machine must
+# still be up 20 s later (qemu runs -no-reboot: a reboot or a power-off
+# ends it), and the target every byte zero:
+#   no-network  a NIC with nothing behind it: no lease, "no network";
+#   no-pass     the plan and no passwords file: swmtool refuses;
+#   no-disk     a plan naming a disk the machine does not have;
+# but for one, whose target must be written and not boot:
+#   no-repo     a mirror of the leg's own that holds the index and no
+#               package: the network and the mirror pass, the fill fails
+#               after the disk was partitioned, and the ESP has no
+#               \EFI\BOOT\BOOTX64.EFI (the stub is written last).
+# Each leg its own target, at once under -j, each machine in a slot; its
+# serial <leg>.serial and qemu_console's <leg>.log in NEG.
+NEG = $(BUILDDIR)/install-negative
+NEG_LEGS = no-network no-pass no-disk no-repo
+NEG_STAMPS = $(addprefix $(NEG)/,$(addsuffix .ok,$(NEG_LEGS)))
+$(NEG):
+	mkdir -p $@
+# The dom0's plan, on the one NVMe disk the leg's machine has; no-disk's
+# names another, no-repo's the mirror at 10.0.2.100 (qemu_console
+# --http-dir), which holds MIRROR's index alone.
+$(NEG)/plan: $(PW)/proof.set $(PROOF_MK) | $(NEG)
+	@printf '%s\n' $(subst disk = $(proof_disk),disk = /dev/nvme0n1, \
+	    $(proof_plan_dom0)) > $@.tmp && mv $@.tmp $@
+$(NEG)/plan.no-disk: $(NEG)/plan
+	sed 's|^disk = .*|disk = /dev/nvme1n1|' $< > $@.tmp && mv $@.tmp $@
+$(NEG)/plan.no-repo: $(NEG)/plan
+	sed 's|^repo = .*|repo = http://10.0.2.100/current|' $< > $@.tmp && \
+	    mv $@.tmp $@
+$(NEG)/repo/x86_64-repodata: $(PW)/proof.set
+	@mkdir -p $(@D)
+	curl -sf -o $@.tmp $(PROOF_REPO)/x86_64-repodata || \
+	    { rm -f $@.tmp; $(call proof_die,no index from $(PROOF_REPO)); }
+	mv $@.tmp $@
+# Each leg: its NIC, its plan, its passwords or none, the lines its
+# serial must say, and whether its target must be written.
+neg_failed = swm-install: INSTALL FAILED
+neg_exited = $(neg_failed): swmtool install exited
+neg_net.no-network = --dead-net
+neg_net.no-pass = --net
+neg_net.no-disk = --net
+neg_net.no-repo = --http-dir $(NEG)/repo
+neg_plan.no-network = $(NEG)/plan
+neg_plan.no-pass = $(NEG)/plan
+neg_plan.no-disk = $(NEG)/plan.no-disk
+neg_plan.no-repo = $(NEG)/plan.no-repo
+neg_pass.no-network = $(PW)/pw
+neg_pass.no-disk = $(PW)/pw
+neg_pass.no-repo = $(PW)/pw
+neg_want.no-network = --want '$(neg_failed): no network'
+neg_want.no-pass = --want 'swmtool: no --passwords file (--batch never asks)' \
+    --want '$(neg_exited) 3'
+neg_want.no-disk = --want '/dev/nvme1n1 is not a whole disk this machine has' \
+    --want '$(neg_exited) 3'
+neg_want.no-repo = --want '$(neg_exited) 1'
+neg_written.no-repo = yes
+$(foreach l,$(NEG_LEGS),$(eval $(NEG)/$(l).ok: $(neg_plan.$(l)) \
+    $(neg_pass.$(l))))
+$(NEG)/no-repo.ok: $(NEG)/repo/x86_64-repodata
+neg_die = { echo "install-negative[$*]: FAIL ($(1); see $(NEG)/$*.serial)" \
+    >&2; exit 1; }
+# What partition 1 of the image $(1), the ESP, holds, read-only: loader
+# (\EFI\BOOT\BOOTX64.EFI), no-loader, or no-fat (no FAT to hold one).
+neg_esp = sudo -n sh -euc 'l=$$(losetup -f --show -r -P "$$1"); \
+    m=$$(mktemp -d /var/tmp/swm-neg-esp.XXXXXX); trap "umount $$m \
+    2> /dev/null || :; rmdir $$m; losetup -d $$l" EXIT; n=0; \
+    while [ ! -e $${l}p1 ] && [ $$n -lt 50 ]; do sleep 0.1; \
+    n=$$((n + 1)); done; if ! mount -o ro -t vfat $${l}p1 $$m \
+    2> /dev/null; then echo no-fat; elif [ -e $$m/EFI/BOOT/BOOTX64.EFI ]; \
+    then echo loader; else echo no-loader; fi' sh $(1)
+# The target $(1) every byte zero; a written leg's written, its ESP made
+# and no loader on it.
+neg_zero = cmp -s -n $$(stat -c %s $(1)) $(1) /dev/zero
+neg_target = $(if $(neg_written.$*),$(neg_written),$(neg_zero) || \
+    $(call neg_die,the target disk was written))
+neg_written = ! $(neg_zero) || \
+    $(call neg_die,the install wrote nothing to the target); \
+    e=$$($(neg_esp)) || e=; case $$e in no-loader) ;; \
+    no-fat) $(call neg_die,no ESP: the install stopped before the fill) ;; \
+    loader) $(call neg_die,the ESP has the loader: the failed install boots) ;; \
+    *) $(call neg_die,cannot read the target's ESP) ;; esac
+# The machine: OVMF, the media a read-only USB stick on xHCI, the blank
+# NVMe target, two CPUs and 2 GiB, in a slot; up past the marker, and
+# never off by itself, which the leg reads in qemu_console's log (not
+# proof_machine, whose NIC, size and power-off all differ).  A leg that
+# fails keeps its <leg>.img and <leg>.vars to read; its rerun makes them
+# new.
+$(NEG_STAMPS): $(NEG)/%.ok: $(PROOF_IN) | $(NEG) proof-preflight
+	@echo "install-negative[$*]: booting"
+	@cp $(OVMF_VARS) $(NEG)/$*.vars
+	@rm -f $(NEG)/$*.img && truncate -s 8G $(NEG)/$*.img
+	@$(call proof_slot,$(QC) --ovmf $(OVMF) --vars $(NEG)/$*.vars \
+	    --img $(MEDIA_OUT) --usb-disk --ro --target $(NEG)/$*.img \
+	    $(neg_net.$*) --fw-cfg name=opt/swmplan$(comma)file=$(neg_plan.$*) \
+	    $(if $(neg_pass.$*),--fw-cfg \
+	    name=opt/swmpass$(comma)file=$(neg_pass.$*)) \
+	    --smp 2 --mem 2048 --done '$(neg_failed)' $(neg_want.$*) \
+	    --wait 20 --timeout 900 > $(NEG)/$*.serial 2> $(NEG)/$*.log) || \
+	    $(call neg_die,no '$(neg_failed)' with its reason)
+	@! grep -q '^qemu_console: qemu exited' $(NEG)/$*.log || \
+	    $(call neg_die,the machine did not stay up after INSTALL FAILED)
+	@$(call neg_target,$(NEG)/$*.img)
+	@rm -f $(NEG)/$*.img $(NEG)/$*.vars
+	@echo "install-negative[$*]: PASS -- $$(grep -a '$(neg_failed)' \
+	    $(NEG)/$*.serial | head -1 | tr -d '\r'); up 20 s later"
+	touch $@
+negative-legs: $(NEG_STAMPS)
+	@echo "install-negative: ALL PASS"
+.PHONY: negative-legs
+
 # --- the proof -----------------------------------------------------------
 
 PROOF_STAGES = $(PROOF_OUT)/live-packages.txt \
@@ -519,7 +634,7 @@ proof-stages: $(PROOF_STAGES)
 PROOF_TARGETS = $(PW)/pw $(PW)/passphrase $(PW)/plan $(PW)/stick.img \
     $(PROOF_DISK) $(PW)/newbox.img $(PW)/update.img \
     $(addprefix $(PROOF_OUT)/,$(addsuffix .ok,$(PROOF_LEGS) byol update)) \
-    $(VERIFY_STAMPS)
+    $(VERIFY_STAMPS) $(NEG_STAMPS)
 $(PROOF_TARGETS): export SWM_WPASS1 = banana12
 $(PROOF_TARGETS): export SWM_WPASS2 = cherry12
 $(PROOF_TARGETS): export SWM_WPASS3 = decoy123

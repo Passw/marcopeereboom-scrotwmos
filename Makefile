@@ -3084,8 +3084,7 @@ CHECK_APPLIANCE_LOG = $(BUILDDIR)/check-appliance
 check-appliance-media = $(call proof_slot,timeout 1200 \
     sh scripts/appliance/shot-install-media.sh)
 check-appliance-install = $(MAKE) -k proof-stages
-check-appliance-negative = $(call proof_slot,MIRROR="$(MIRROR)" \
-    sh scripts/appliance/run-install-negative.sh)
+check-appliance-negative = $(MAKE) -k negative-legs
 check-appliance.goal = appliance-tools netplace-vm
 check-appliance-tools.goal = $(check-appliance.goal)
 check-appliance.needs = media all vmm
