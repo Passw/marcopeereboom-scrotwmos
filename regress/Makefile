@@ -3701,8 +3701,8 @@ $(B)/mkkeys: mkkeys.c ../installer/provision.c ../installer/execute.c $(LIBSESSI
 # The host tools the appliance proof drives (make check-appliance): the
 # serial console driver, the RAM scan, the stub-way key reader, and the
 # time travel suite.
-appliance-tools: $(B)/qemu_console $(B)/handoff_scan $(B)/keys_open_disk \
-    $(B)/ppm_region $(B)/test_travel swmtool-test
+appliance-tools: $(B)/qemu_console $(B)/qmp $(B)/handoff_scan \
+    $(B)/keys_open_disk $(B)/ppm_region $(B)/test_travel swmtool-test
 
 # Time travel on the installed box, through its points and a USB backup
 # place (doc/design-timemachine-place.md, "Tests"): ten boots of a copy

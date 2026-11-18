@@ -617,6 +617,35 @@ negative-legs: $(NEG_STAMPS)
 	@echo "install-negative: ALL PASS"
 .PHONY: negative-legs
 
+# --- the media's screens -------------------------------------------------
+
+# make check-appliance-media: the media booted as metal boots it, with a
+# display and nothing handed in, its screens shot and its questions
+# answered (scripts/appliance/shot-install-media.sh, which says each
+# boot): shots (the splash, the page, the wizard, man, the power button),
+# retry (no link, then a link), static (an address typed in), update
+# (no network).  Each boot its own target, at once under -j, each machine
+# in a slot; its output <boot>.log in SHOTS, its serial and shots beside.
+# The boots are the script's BOOTS.
+SHOTS = $(BUILDDIR)/install-media-shots
+SHOT_SCRIPT = scripts/appliance/shot-install-media.sh
+SHOT_BOOTS := $(shell sed -n 's/^BOOTS="\(.*\)"$$/\1/p' $(SHOT_SCRIPT))
+$(if $(SHOT_BOOTS),,$(error proof: no BOOTS in $(SHOT_SCRIPT)))
+SHOT_STAMPS = $(addprefix $(SHOTS)/,$(addsuffix .ok,$(SHOT_BOOTS)))
+$(SHOT_STAMPS): $(SHOTS)/%.ok: $(PROOF_MEDIA) $(PROOF_MK) $(SHOT_SCRIPT) \
+    $(BUILDDIR)/regress/qmp | proof-preflight
+	@mkdir -p $(SHOTS)
+	@echo "media-shots[$*]: booting"
+	@s=$$(date +%s); ( $(call proof_slot,timeout 600 sh $(SHOT_SCRIPT) \
+	    $(SHOTS) $*) ) > $(SHOTS)/$*.log 2>&1; rc=$$?; cat $(SHOTS)/$*.log; \
+	    t=$$(( $$(date +%s) - s )); if [ $$rc -ne 0 ]; then echo \
+	    "media-shots[$*]: FAILED in $$t s (see $(SHOTS)/$*.log)" >&2; \
+	    exit 1; fi
+	touch $@
+media-shots: $(SHOT_STAMPS)
+	@echo "media-shots: ALL PASS; shots in $(SHOTS)"
+.PHONY: media-shots
+
 # --- the proof -----------------------------------------------------------
 
 PROOF_STAGES = $(PROOF_OUT)/live-packages.txt \

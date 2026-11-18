@@ -3081,8 +3081,7 @@ endef
 # swm-vmm on the host: the time travel leg makes its backup place there,
 # as rescue does, and reads each hour back off it.
 CHECK_APPLIANCE_LOG = $(BUILDDIR)/check-appliance
-check-appliance-media = $(call proof_slot,timeout 1200 \
-    sh scripts/appliance/shot-install-media.sh)
+check-appliance-media = $(MAKE) -k media-shots
 check-appliance-install = $(MAKE) -k proof-stages
 check-appliance-negative = $(MAKE) -k negative-legs
 check-appliance.goal = appliance-tools netplace-vm
