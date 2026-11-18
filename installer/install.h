@@ -142,6 +142,14 @@ struct install_dev {
 #define INSTALL_BYOL_DISK	"32G"
 #define INSTALL_BYOL_TREE	"usr/lib/scrotwmos"
 /*
+ * The kernel hook's sums of each kernel it laid on the ESP, on the root:
+ * <ver> holds sha256sum's lines for its vmlinuz and initrd.  The seal
+ * holds the ESP to them (installer/tpm.c seal_kernels).
+ */
+#define INSTALL_BYOL_ESP_SUMS	"/etc/swm/esp"
+/* byol's kernel hook, on the root (installer/plan.c plan_preboot_hook). */
+#define INSTALL_BYOL_HOOK	"/etc/kernel.d/post-install/60-scrotwmos-efi"
+/*
  * byol dark (the answer's dark = yes): this file there, the compositor's
  * run script makes Firefox, GTK and Chromium dark at each start.
  */

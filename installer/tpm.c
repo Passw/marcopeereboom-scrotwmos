@@ -293,24 +293,24 @@ hash_file(int dirfd, const char *path, uint8_t out[SHA256_LEN])
 /*
  * PCR 8 as the stub leaves it for ver, before its cap: the kernel, the
  * initrd and the command line (without its line ends) measured from
- * zero.
+ * zero.  The kernel's and the initrd's digests in file.
  */
 static int
 pcr8(int dirfd, const char *ver, const uint8_t *cmd, size_t cmd_len,
-    uint8_t out[TPM2_DIGEST_LEN])
+    uint8_t file[2][SHA256_LEN], uint8_t out[TPM2_DIGEST_LEN])
 {
 	char	path[PATH_MAX];
 	uint8_t	d[SHA256_LEN];
 
 	memset(out, 0, TPM2_DIGEST_LEN);
 	if ((size_t)snprintf(path, sizeof(path), "%s/vmlinuz", ver) >=
-	    sizeof(path) || hash_file(dirfd, path, d) != 0)
+	    sizeof(path) || hash_file(dirfd, path, file[0]) != 0)
 		return (-1);
-	tpm2_extend(out, d);
+	tpm2_extend(out, file[0]);
 	if ((size_t)snprintf(path, sizeof(path), "%s/initrd", ver) >=
-	    sizeof(path) || hash_file(dirfd, path, d) != 0)
+	    sizeof(path) || hash_file(dirfd, path, file[1]) != 0)
 		return (-1);
-	tpm2_extend(out, d);
+	tpm2_extend(out, file[1]);
 	while (cmd_len > 0 && (cmd[cmd_len - 1] == '\n' ||
 	    cmd[cmd_len - 1] == '\r'))
 		cmd_len--;
@@ -326,6 +326,8 @@ pcr8(int dirfd, const char *ver, const uint8_t *cmd, size_t cmd_len,
 #define TPM_STUB_NAME	"BOOTX64.EFI"
 #define TPM_STUB	TPM_STUB_DIR "/" TPM_STUB_NAME
 #define TPM_STUB_MAX	(16U << 20)
+/* What a refused seal says to run: the kernel hook lays the root's. */
+#define TPM_HOOK_RUN	"run " INSTALL_BYOL_HOOK " linux"
 
 /* b[off, off + n) hashed into c when it is inside len: 0, or -1. */
 static int
@@ -445,29 +447,53 @@ stub_put(const char *esp, const uint8_t *b, size_t n)
 	return (rc);
 }
 
+/* The tree's stub under root, malloc'd, its length in *n; NULL said. */
+static uint8_t *
+stub_tree(const char *root, size_t *n)
+{
+	char	path[PATH_MAX];
+
+	if ((size_t)snprintf(path, sizeof(path), "%s/" INSTALL_BYOL_TREE
+	    "/build/swmstub/byolstub.efi", root) >= sizeof(path)) {
+		warnx("preboot tpm: %s: name too long", root);
+		return (NULL);
+	}
+	return (provision_read(AT_FDCWD, path, "the tree's stub", 1,
+	    TPM_STUB_MAX, n));
+}
+
 /*
  * PCR 4 as the coming boot leaves it after the stub: pre4, this boot's
  * before its stub, extended with the ESP's stub's digest.  That is this
  * boot's when the stub is the one that booted; after an update, the
- * new one's.  app is this boot's stub's digest, to say which.  0, or -1
- * said.
+ * new one's.  app is this boot's stub's digest, to say which.  The ESP's
+ * stub must be root's tree's, as the kernel hook lays it: one put there
+ * past the root is not sealed to.  0, or -1 said.
  */
 static int
-pcr4(const char *esp, const uint8_t pre4[TPM2_DIGEST_LEN],
+pcr4(const char *esp, const char *root, const uint8_t pre4[TPM2_DIGEST_LEN],
     const uint8_t app[TPM2_DIGEST_LEN], uint8_t out[TPM2_DIGEST_LEN])
 {
-	uint8_t	*b, d[SHA256_LEN];
-	size_t	 n;
-	int	 rc;
+	uint8_t	*b, *t, d[SHA256_LEN];
+	size_t	 n, tn;
+	int	 rc = -1;
 
 	if ((b = stub_get(esp, &n)) == NULL)
 		return (-1);
-	rc = pe_hash(b, n, d);
-	free(b);
-	if (rc != 0) {
+	if ((t = stub_tree(root, &tn)) == NULL)
+		goto out;
+	if (tn != n || memcmp(b, t, n) != 0)
+		warnx("preboot tpm: ESP stub not root's; nothing sealed: "
+		    TPM_HOOK_RUN);
+	else if (pe_hash(b, n, d) != 0)
 		warnx("preboot tpm: %s/" TPM_STUB ": not a PE image", esp);
+	else
+		rc = 0;
+	free(t);
+out:
+	free(b);
+	if (rc != 0)
 		return (-1);
-	}
 	if (memcmp(d, app, SHA256_LEN) != 0)
 		printf("preboot tpm: the ESP's stub is not the one that "
 		    "booted: sealed to it\n");
@@ -486,17 +512,13 @@ static int
 stub_lay(const char *esp, const char *root)
 {
 	uint8_t	*b, d[SHA256_LEN];
-	char	 path[PATH_MAX];
 	size_t	 n;
 	int	 rc = -1;
 
-	if ((size_t)snprintf(path, sizeof(path), "%s/" INSTALL_BYOL_TREE
-	    "/build/swmstub/byolstub.efi", root) >= sizeof(path) ||
-	    (b = provision_read(AT_FDCWD, path, "the tree's stub", 1,
-	    TPM_STUB_MAX, &n)) == NULL)
+	if ((b = stub_tree(root, &n)) == NULL)
 		return (-1);
 	if (pe_hash(b, n, d) != 0)
-		warnx("preboot tpm: %s: not a PE image", path);
+		warnx("preboot tpm: the tree's stub: not a PE image");
 	else
 		rc = stub_put(esp, b, n);
 	free(b);
@@ -661,14 +683,71 @@ seals_back(const char *esp, const struct seals *was)
 }
 
 /*
- * sec (slen bytes: the KEK, and the two TOTP secrets after it when they
- * are on) sealed for each listed kernel into <ver>/KEYS_BYOL_TPM_FILE,
- * each file it replaces kept in was when not NULL.  0 when every one
- * sealed, -1 said.
+ * Whether ver's ESP kernel and initrd, digests file (pcr8's), are the
+ * ones the kernel hook made from root: its sums file there, as
+ * sha256sum wrote it.  1, or 0 said.
  */
 static int
-seal_kernels(const char *esp, const uint8_t *sec, size_t slen,
-    struct seals *was)
+esp_made(const char *root, const char *ver,
+    const uint8_t file[2][SHA256_LEN])
+{
+	char	 path[PATH_MAX], hex[2][SHA256_HEX];
+	char	 want[2 * SHA256_HEX + sizeof("  vmlinuz\n  initrd\n")];
+	uint8_t	*b = NULL;
+	size_t	 n;
+	int	 len, ok;
+
+	sha256_tohex(file[0], hex[0]);
+	sha256_tohex(file[1], hex[1]);
+	len = snprintf(want, sizeof(want), "%s  vmlinuz\n%s  initrd\n",
+	    hex[0], hex[1]);
+	if ((size_t)snprintf(path, sizeof(path), "%s" INSTALL_BYOL_ESP_SUMS
+	    "/%s", root, ver) < sizeof(path))
+		b = provision_read(AT_FDCWD, path, path, 1, sizeof(want), &n);
+	ok = b != NULL && n == (size_t)len && memcmp(b, want, n) == 0;
+	free(b);
+	if (!ok)
+		warnx("preboot tpm: %s: ESP kernel or initrd not root's; "
+		    "not sealed: " TPM_HOOK_RUN, ver);
+	return (ok);
+}
+
+/*
+ * The ESP's command line root's, as the kernel hook copies it: 0, or -1
+ * said.
+ */
+static int
+cmdline_made(const char *root, const uint8_t *cmd, size_t cmd_len)
+{
+	char	 path[PATH_MAX];
+	uint8_t	*b;
+	size_t	 n;
+	int	 ok;
+
+	if ((size_t)snprintf(path, sizeof(path), "%s/etc/kernel/cmdline",
+	    root) >= sizeof(path) || (b = provision_read(AT_FDCWD, path,
+	    path, 0, 4096, &n)) == NULL)
+		return (-1);
+	ok = n == cmd_len && memcmp(b, cmd, n) == 0;
+	free(b);
+	if (!ok)
+		warnx("preboot tpm: ESP cmdline not root's; nothing sealed: "
+		    TPM_HOOK_RUN);
+	return (ok ? 0 : -1);
+}
+
+/*
+ * sec (slen bytes: the KEK, and the two TOTP secrets after it when they
+ * are on) sealed for each listed kernel into <ver>/KEYS_BYOL_TPM_FILE,
+ * each file it replaces kept in was when not NULL.  Only what root ("" the
+ * running box's) made is sealed to: the ESP's stub its tree's (pcr4),
+ * its command line root's, each kernel's and initrd's digests its sums
+ * (INSTALL_BYOL_ESP_SUMS); a kernel that is not is said and left.  0
+ * when one sealed and each one not refused did, -1 said.
+ */
+static int
+seal_kernels(const char *esp, const char *root, const uint8_t *sec,
+    size_t slen, struct seals *was)
 {
 	static uint8_t		 full[TPM2_PCRS][TPM2_DIGEST_LEN];
 	static uint8_t		 cut[TPM2_PCRS][TPM2_DIGEST_LEN];
@@ -678,10 +757,12 @@ seal_kernels(const char *esp, const uint8_t *sec, size_t slen,
 	uint8_t			 pre4[TPM2_DIGEST_LEN], app[TPM2_DIGEST_LEN];
 	struct tpm2_sealed	 s;
 	uint8_t			 file[TPM2_SEALED_MAX];
+	uint8_t			 made[2][SHA256_LEN];
 	uint8_t			*log = NULL, *list = NULL, *cmd = NULL;
 	char			 path[PATH_MAX], *ver, *nl;
 	size_t			 len, list_len, cmd_len, flen;
 	int			 dirfd = -1, tfd = -1, vfd, rc = -1, sealed = 0;
+	int			 bad;
 
 	if ((dirfd = byol_open(esp)) == -1)
 		goto out;
@@ -703,13 +784,14 @@ seal_kernels(const char *esp, const uint8_t *sec, size_t slen,
 		    "TPM's PCR 4 and 7: nothing sealed");
 		goto out;
 	}
-	if (pcr4(esp, pre4, app, vals[4]) != 0)
+	if (pcr4(esp, root, pre4, app, vals[4]) != 0)
 		goto out;
 	memcpy(vals[7], cut[7], TPM2_DIGEST_LEN);
 
 	if ((list = provision_read(dirfd, "kernels", "the kernels", 1, 4096,
 	    &list_len)) == NULL || (cmd = provision_read(dirfd, "cmdline",
-	    "the command line", 0, 4096, &cmd_len)) == NULL)
+	    "the command line", 0, 4096, &cmd_len)) == NULL ||
+	    cmdline_made(root, cmd, cmd_len) != 0)
 		goto out;
 	rc = 0;
 	for (ver = (char *)list; ver != NULL; ver = nl) {
@@ -718,8 +800,10 @@ seal_kernels(const char *esp, const uint8_t *sec, size_t slen,
 		ver[strcspn(ver, "\r")] = '\0';
 		if (*ver == '\0' || *ver == '.' || strchr(ver, '/') != NULL)
 			continue;
-		if (pcr8(dirfd, ver, cmd, cmd_len, vals[KEYS_TPM_PCR]) !=
-		    0 || tpm2_seal(&t, KEYS_BYOL_TPM_PCRS, vals, sec,
+		if ((bad = pcr8(dirfd, ver, cmd, cmd_len, made,
+		    vals[KEYS_TPM_PCR])) == 0 && !esp_made(root, ver, made))
+			continue;
+		if (bad || tpm2_seal(&t, KEYS_BYOL_TPM_PCRS, vals, sec,
 		    slen, &s) != 0 || tpm2_sealed_encode(&s, file,
 		    sizeof(file), &flen) != 0) {
 			warnx("preboot tpm: %s: not sealed (rc 0x%x)", ver,
@@ -766,7 +850,7 @@ tpm_seal(const char *esp)
 
 	if (sealed_read(sec, &len) != 0)
 		return (-1);
-	rc = seal_kernels(esp, sec, len, NULL);
+	rc = seal_kernels(esp, "", sec, len, NULL);
 	explicit_bzero(sec, sizeof(sec));
 	return (rc);
 }
@@ -1465,7 +1549,7 @@ kek_move(const char *esp, int dirfd, const struct keys_wrap *was,
 	if (sealed_write("", sec, slen) != 0)
 		goto back;
 	keyed = 1;
-	if (seal_kernels(esp, sec, slen, &seals) == 0 &&
+	if (seal_kernels(esp, "", sec, slen, &seals) == 0 &&
 	    wrap_write(dirfd, now) == 0) {
 		rc = 0;
 		goto out;

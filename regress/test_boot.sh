@@ -39,8 +39,9 @@
 # why, and the box seals; the next boots asks nothing, its session
 # locked, and the booted system cannot unseal (the stub's cap); a
 # changed command line on the ESP is refused by the TPM, the password
-# asked, the session not locked and the unseal still refused, the box
-# seals again; and the boot after asks nothing again.  A check service
+# asked, the session not locked and the unseal still refused, and the
+# box does not seal it (not the root's); the command line put back, the
+# boot after asks nothing again.  A check service
 # put in the root (check_lay) says the session's lock and the unseal
 # (tpm_unseal) on the serial console.
 #
@@ -49,7 +50,8 @@
 # the next boot asks the password, the TPM opened, the session unlocked
 # and no seal; the password alone no longer opens the root, the phrase
 # does; a changed command line asks the phrase, typed by four letters in
-# capitals, and seals again; and tpm password off makes it B again: no
+# capitals, and is not sealed; put back, the TPM and the password open
+# again; and tpm password off makes it B again: no
 # prompt, the password on the root.
 #
 # usage: sh test_boot.sh
@@ -421,7 +423,7 @@ else
 	    fail "tpm: a TPM boot not locked, or its unseal opened"; }
 
 	# A command line changed on the ESP: the TPM refuses, the stub
-	# says so and asks; the box seals what it booted.
+	# says so and asks; the box does not seal it, not the root's.
 	TLOOP=$(sudo -n losetup -fP --show "$TIMG") &&
 	    mkdir -p "$WORK/tesp" &&
 	    sudo -n mount "${TLOOP}p1" "$WORK/tesp" &&
@@ -432,20 +434,28 @@ else
 	tpm_boot changed \
 	    --expect "USERNAME: " --send marco \
 	    --expect "PASSWORD: " --send-env SWM_TEST_PASS \
-	    --nogo "not sealed" --nogo "seal failed" --done "TPMCHECK end"
+	    --nogo "sealed in /boot/efi" --done "TPMCHECK end"
 	grep -aq 'WARNING: no install or update since last boot: power off; tampering suspected' "$WORK/tpm-changed.log" &&
-	    grep -aq 'sealed in /boot/efi' "$WORK/tpm-changed.log" &&
-	    [ $TRC -eq 0 ] &&
-	    pass "tpm: a changed command line is refused, asked, sealed again" ||
+	    grep -aq "ESP cmdline not root's; nothing sealed" \
+	    "$WORK/tpm-changed.log" && [ $TRC -eq 0 ] &&
+	    pass "tpm: a changed command line is refused, asked, not sealed" ||
 	    { tpm_said changed; fail "tpm: a changed boot (rc=$TRC)"; }
 	grep -aq 'TPMCHECK tpm=0 locked=0 unseal=refused swm-wl=1' \
 	    "$WORK/tpm-changed.log" &&
 	    pass "tpm: a password boot is not locked; it cannot unseal" ||
 	    { grep -a TPMCHECK "$WORK/tpm-changed.log";
 	    fail "tpm: a password boot locked, or its unseal opened"; }
+	# The root's command line back: the seal from before opens.
+	TLOOP=$(sudo -n losetup -fP --show "$TIMG") &&
+	    sudo -n mount "${TLOOP}p1" "$WORK/tesp" &&
+	    sudo -n sed -i 's/ panic=30$//' \
+	    "$WORK/tesp/EFI/scrotwmos/cmdline" &&
+	    sudo -n umount "$WORK/tesp"
+	[ -z "${TLOOP:-}" ] || sudo -n losetup -d "$TLOOP" 2>/dev/null || true
 	tpm_boot after --nogo "USERNAME: " --nogo "TPM ERROR" \
 	    --done "hostname to 'qtpmbox'"
-	[ $TRC -eq 0 ] && pass "tpm: after the new seal, it asks nothing" ||
+	[ $TRC -eq 0 ] &&
+	    pass "tpm: the command line put back, it asks nothing" ||
 	    { tpm_said after; fail "tpm: the boot after asked (rc=$TRC)"; }
 fi
 
@@ -542,7 +552,7 @@ else
 
 	TLOOP=$(sudo -n losetup -fP --show "$TIMG") &&
 	    sudo -n mount "${TLOOP}p1" "$WORK/tesp" &&
-	    sudo -n sed -i 's/ panic=30$/ panic=31/' \
+	    sudo -n sed -i 's/$/ panic=31/' \
 	    "$WORK/tesp/EFI/scrotwmos/cmdline" &&
 	    sudo -n umount "$WORK/tesp"
 	[ -z "${TLOOP:-}" ] || sudo -n losetup -d "$TLOOP" 2>/dev/null || true
@@ -553,22 +563,28 @@ else
 	tpm_boot drec \
 	    --expect "USERNAME: " --send recovery \
 	    --expect "PASSWORD: " --send-env SWM_TEST_PHRASE \
-	    --nogo "not sealed" --nogo "seal failed" --done "TPMCHECK end"
+	    --nogo "sealed in /boot/efi" --done "TPMCHECK end"
 	[ $TRC -eq 0 ] && grep -aq \
 	    'NOTE: recovery phrase required (user recovery)' \
-	    "$WORK/tpm-drec.log" && grep -aq 'sealed in /boot/efi' \
+	    "$WORK/tpm-drec.log" && grep -aq "ESP cmdline not root's" \
 	    "$WORK/tpm-drec.log" && grep -aq \
 	    'TPMCHECK tpm=0 locked=0 unseal=refused swm-wl=1' \
 	    "$WORK/tpm-drec.log" &&
-	    pass "d: a changed boot asks the recovery phrase, seals again" ||
+	    pass "d: a changed boot asks the recovery phrase, not sealed" ||
 	    { tpm_said drec; fail "d: the recovery boot (rc=$TRC)"; }
 
+	TLOOP=$(sudo -n losetup -fP --show "$TIMG") &&
+	    sudo -n mount "${TLOOP}p1" "$WORK/tesp" &&
+	    sudo -n sed -i 's/ panic=31$//' \
+	    "$WORK/tesp/EFI/scrotwmos/cmdline" &&
+	    sudo -n umount "$WORK/tesp"
+	[ -z "${TLOOP:-}" ] || sudo -n losetup -d "$TLOOP" 2>/dev/null || true
 	tpm_boot d2 --nogo "TPM ERROR" \
 	    --expect "USERNAME: " --send marco \
 	    --expect "PASSWORD: " --send-env SWM_TEST_PASS \
 	    --done "TPMCHECK end"
 	[ $TRC -eq 0 ] && grep -aq 'TPMCHECK tpm=2 ' "$WORK/tpm-d2.log" &&
-	    pass "d: after the new seal, the TPM and the password again" ||
+	    pass "d: the command line put back, the TPM and password again" ||
 	    { tpm_said d2; fail "d: the boot after the seal (rc=$TRC)"; }
 
 	dpw dpwoff "password off"

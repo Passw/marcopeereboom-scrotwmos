@@ -115,7 +115,11 @@ cp "$STUB" "$E/EFI/BOOT/BOOTX64.EFI"
 echo kernel > "$E/EFI/scrotwmos/6.1-test/vmlinuz"
 echo initrd > "$E/EFI/scrotwmos/6.1-test/initrd"
 echo 6.1-test > "$E/EFI/scrotwmos/kernels"
-echo "rd.luks.uuid=$U quiet" > "$E/EFI/scrotwmos/cmdline"
+# As the kernel hook lays them: the root's command line, the sums.
+cp /etc/kernel/cmdline "$E/EFI/scrotwmos/cmdline"
+mkdir -p /etc/swm/esp
+(cd "$E/EFI/scrotwmos/6.1-test" && sha256sum vmlinuz initrd) \
+    > /etc/swm/esp/6.1-test
 # The LUKS header is new to udev: a change event names it by its UUID.
 udevadm trigger --action=change "${L}p2" 2>/dev/null
 udevadm settle -t 10 2>/dev/null

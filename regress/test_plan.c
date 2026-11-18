@@ -843,9 +843,12 @@ main(void)
 			    strstr(h, "--no-hostonly --omit drm --kver") &&
 			    strstr(h, "--uefi") == NULL &&
 			    strstr(h, "sort -rV") && strstr(h, "keep=3") &&
+			    strstr(h, "for k in /boot/vmlinuz-*;") != NULL &&
+			    strstr(h, "sums=/etc/swm/esp") != NULL &&
 			    strstr(h, "*/post-remove/*)"),
-			    "preboot: the hook lays the stub and the kernels, "
-			    "the newest three, only on a mounted ESP");
+			    "preboot: the hook lays the stub and the root's "
+			    "newest three kernels, only on a mounted ESP "
+			    "(test_byol_hook: what it does)");
 		}
 		{
 			int	ipb = -1, iln = -1, irc, iumnt;
@@ -909,10 +912,12 @@ main(void)
 				    cmd_has(&ep.step[k], "tpm"))
 					tpm = 1;
 			tally_check(strstr(h, "[ -e /etc/swm/tpm.kek ] || "
-			    "exit 0\n") != NULL && strstr(h, "[ -e /sys/kernel/"
-			    "security/tpm0/binary_bios_measurements ] || exit 0\n"
+			    "exit $rc\n") != NULL && strstr(h,
+			    "[ -e /sys/kernel/security/tpm0/"
+			    "binary_bios_measurements ] ||\n"
+			    "    exit $rc\n"
 			    "/usr/local/bin/swmtool preboot tpm seal ||") !=
-			    NULL && strstr(h, "exit 0\n") != NULL &&
+			    NULL && strstr(h, "exit $rc\n") != NULL &&
 			    !tpm, "tpm: the hook seals with the TPM on; no "
 			    "TPM step when it is off");
 		}

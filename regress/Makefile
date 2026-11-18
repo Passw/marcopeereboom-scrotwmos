@@ -844,6 +844,18 @@ $(B)/qmp: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ ../scripts/appliance
 $(B)/qmp: ../scripts/appliance/qmp.c FORCE | $(B)
 	$(call if_changed,cc)
 
+# test_byol_hook's hook: byol's kernel hook as swmtool update writes it.
+$(B)/byol_hook: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) \
+	-o $@ $(filter %.c,$^)
+$(B)/byol_hook: byol_hook.c ../installer/plan.c ../installer/answer.c \
+    ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c \
+    ../installer/install.h ../installer/appliance.h ../installer/provision.h \
+    ../lib/libkeys/keys.h ../lib/libsession/session.h \
+    ../lib/libsession/session_uid.h ../lib/libsession/gpu_rom.h \
+    ../lib/libcompat/rw.h ../lib/libswm/conflex.h \
+    ../lib/libcompat/fparseln.h FORCE | $(B)
+	$(call if_changed,cc)
+
 # test_byol_totp's phone: the TOTP code of a base32 secret, now.
 $(B)/totp_code: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ \
 	totp_code.c $(LIBKEYS)
@@ -3813,7 +3825,7 @@ swmtool-proof: $(LIBKEYS) swmtool-nokey
 # runs only the suites whose inputs changed since they passed: each
 # stamp's prerequisites are what its suite runs and reads.
 ROOT_OK = $(OK)/root
-ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_byol_ctr_net test_net_dhcp_wire test_dhcp_link test_media_dhcp test_byol_dhcp test_byol_lan0 test_byol_totp test_byol_vmnat test_vm_boot test_ct_boot test_vm_image test_vm_addr_ns test_swm_ntp_live test_dmcrypt test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
+ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_byol_ctr_net test_net_dhcp_wire test_dhcp_link test_media_dhcp test_byol_dhcp test_byol_lan0 test_byol_totp test_byol_hook test_byol_vmnat test_vm_boot test_ct_boot test_vm_image test_vm_addr_ns test_swm_ntp_live test_dmcrypt test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
 ROOT_OKS = $(addprefix $(ROOT_OK)/,$(ROOT_SUITES))
 $(ROOT_OK):
 	mkdir -p $@
@@ -3977,6 +3989,17 @@ $(ROOT_OK)/test_byol_totp: $(B)/runbox test_byol_totp.sh tally.sh \
     | $(ROOT_OK)
 	@echo "=== Running byol's TOTP codes (tpm totp, this box's TPM) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_byol_totp.sh $(BUILDDIR) \
+	    $(TEST_STUB)/byolstub.efi
+	@echo ""
+	@touch $@
+
+# byol's kernel hook, as swmtool update writes it (byol_hook), on a
+# /boot and an ESP of its own; its seal legs with this box's TPM.
+$(ROOT_OK)/test_byol_hook: $(B)/runbox test_byol_hook.sh tally.sh \
+    $(B)/byol_hook $(BUILDDIR)/installer/swmtool $(TEST_STUB)/byolstub.efi \
+    | $(ROOT_OK)
+	@echo "=== Running byol's kernel hook (ESP from the root, the seal) ==="
+	@$(BOX) env FAIL_ON_SKIP=1 sh test_byol_hook.sh $(BUILDDIR) \
 	    $(TEST_STUB)/byolstub.efi
 	@echo ""
 	@touch $@

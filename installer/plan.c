@@ -152,13 +152,21 @@ plan_byol_paths(const struct install_session *s, char *root, char *home,
  * its initramfs, the command line, and the list the stub reads, the
  * newest first.  The user's login boots the newest; rescue picks one.
  * The hook runs on a kernel's install and, by a link of the same name in
- * post-remove, its removal.  An ESP that is not mounted is refused: the
- * files would land in the root's empty /boot/efi.  A kernel is made
- * beside its old copy and moved in; the stub and the command line are
- * refreshed each run; past PLAN_PREBOOT_KEEP kernels, the oldest go.
- * With the TPM on, each kernel listed is sealed again last (swmtool
- * preboot tpm seal): a kernel, an initrd or a command line changed is
- * a boot the TPM must learn.
+ * post-remove, its removal (a removal names its kernel, or is refused).
+ * An ESP that is not mounted is refused: the files would land in the
+ * root's empty /boot/efi.  The ESP is made from the root, never trusted
+ * (doc/design-byol-tpm.md, "What the seal trusts"): the root's newest
+ * PLAN_PREBOOT_KEEP kernels (/boot/vmlinuz-<v>) are listed, each made
+ * again (its kernel copied, its initrd by dracut) when its ESP files are
+ * not the sums the hook took when it made them (INSTALL_BYOL_ESP_SUMS),
+ * each one named always; then the command line and the stub; every
+ * other version directory goes, one the root has no kernel for said.  A
+ * kernel not made keeps its ESP copy and the hook exits 2; none made,
+ * 1.  A run cut short never leaves a kernel without files, and the next
+ * run makes again what is not its sums.  With the TPM on, each kernel
+ * listed is sealed again last
+ * (swmtool preboot tpm seal): a kernel, an initrd or a command line
+ * changed is a boot the TPM must learn.
  */
 #define PLAN_PREBOOT_KEEP	"3"
 /* The swap's mapper, opened by runit at each boot under a new key. */
@@ -171,22 +179,113 @@ static const char	plan_preboot_hook[] =
 	"d=$esp/" KEYS_BYOL_DIR "\n"
 	"stub=/" INSTALL_BYOL_TREE "/build/swmstub/byolstub.efi\n"
 	"keep=" PLAN_PREBOOT_KEEP "\n"
+	"sums=" INSTALL_BYOL_ESP_SUMS "\n"
 	"mountpoint -q \"$esp\" || {\n"
 	"\techo \"$0: $esp not mounted; boot unchanged\" >&2\n"
 	"\texit 1\n"
 	"}\n"
-	"mkdir -p \"$d\" \"$esp/EFI/BOOT\" || exit 1\n"
+	"# The versions to make again, each between slashes (no version has\n"
+	"# one): an install's, or update's every kernel.  A removal's goes.\n"
+	"make=/\n"
+	"gone=\n"
 	"case $0 in\n"
 	"*/post-remove/*)\n"
-	"\trm -rf \"${d:?}/$2\" ;;\n"
+	"\t[ -n \"${2:-}\" ] || {\n"
+	"\t\techo \"$0: no kernel version; boot unchanged\" >&2\n"
+	"\t\texit 1\n"
+	"\t}\n"
+	"\tgone=$2 ;;\n"
 	"*)\n"
-	"\trm -rf \"${d:?}/$2.new\"\n"
-	"\tmkdir \"$d/$2.new\" &&\n"
-	"\t    cp \"/boot/vmlinuz-$2\" \"$d/$2.new/vmlinuz\" &&\n"
-	"\t    dracut -q --force --no-hostonly --omit drm --kver \"$2\" \\\n"
-	"\t    \"$d/$2.new/initrd\" || { rm -rf \"$d/$2.new\"; exit 1; }\n"
-	"\trm -rf \"${d:?}/$2\" && mv \"$d/$2.new\" \"$d/$2\" || exit 1 ;;\n"
+	"\t[ $# -eq 0 ] || shift\n"
+	"\tfor v; do make=$make$v/; done ;;\n"
 	"esac\n"
+	"mkdir -p \"$d\" \"$esp/EFI/BOOT\" &&\n"
+	"    mkdir -p -m 0700 \"${sums%/*}\" \"$sums\" || exit 1\n"
+	"# A version is made in .make-<v>, a name no version has; what a run\n"
+	"# cut short left, and every other dot directory in $d, goes.\n"
+	"trap 'rm -rf \"$d\"/.make-* \"$sums\"/.make-*' EXIT\n"
+	"trap 'exit 1' HUP INT TERM\n"
+	"for e in \"$d\"/.[!.]*/ \"$d\"/..?*/; do\n"
+	"\t[ -d \"$e\" ] && rm -rf \"${e%/}\"\n"
+	"done\n"
+	"rm -f \"$sums\"/.make-*\n"
+	"# v on the ESP: its kernel's and initrd's sums, as the hook made it;\n"
+	"# the same when its kernel is the root's and those are its sums.\n"
+	"made() { (cd \"$d/$1\" && sha256sum vmlinuz initrd) 2>/dev/null; }\n"
+	"same() {\n"
+	"\tcmp -s \"/boot/vmlinuz-$1\" \"$d/$1/vmlinuz\" &&\n"
+	"\t    made \"$1\" | cmp -s - \"$sums/$1\"\n"
+	"}\n"
+	"# v made again from the root in .make-v, its files synced, each\n"
+	"# moved over its old one, then its sums.  Cut short, v is its old\n"
+	"# files, its new, or its new kernel with its old initrd: never none,\n"
+	"# and not its sums, so the seal refuses it and the next run makes it\n"
+	"# again.\n"
+	"lay() {\n"
+	"\tw=.make-$1\n"
+	"\trm -rf \"${d:?}/$w\" &&\n"
+	"\t    mkdir \"$d/$w\" &&\n"
+	"\t    cp \"/boot/vmlinuz-$1\" \"$d/$w/vmlinuz\" &&\n"
+	"\t    dracut -q --force --no-hostonly --omit drm --kver \"$1\" \\\n"
+	"\t    \"$d/$w/initrd\" < /dev/null &&\n"
+	"\t    made \"$w\" > \"$sums/$w\" || return 1\n"
+	"\tsync -f \"$d/$w\" \"$sums\" 2>/dev/null || sync\n"
+	"\tif [ -e \"$d/$1\" ] && [ ! -d \"$d/$1\" ]; then\n"
+	"\t\techo \"$0: $1: not a directory on ESP; removed\" >&2\n"
+	"\t\trm -f \"$d/$1\" || return 1\n"
+	"\tfi\n"
+	"\tmkdir -p \"$d/$1\" &&\n"
+	"\t    mv -f \"$d/$w/vmlinuz\" \"$d/$1/vmlinuz\" &&\n"
+	"\t    mv -f \"$d/$w/initrd\" \"$d/$1/initrd\" &&\n"
+	"\t    mv -f \"$sums/$w\" \"$sums/$1\" &&\n"
+	"\t    rm -rf \"${d:?}/$w\"\n"
+	"}\n"
+	"# The root's kernels, the newest first, keep of them listed: each\n"
+	"# made again when its ESP files are not its sums (planted, changed,\n"
+	"# cut short, or none), and each one named.  One not made keeps its\n"
+	"# ESP copy, listed when that is its sums, and the hook exits 2.\n"
+	"vers=$(for k in /boot/vmlinuz-*; do\n"
+	"\t[ -f \"$k\" ] && [ \"${k#/boot/vmlinuz-}\" != \"$gone\" ] &&\n"
+	"\t    printf '%s\\n' \"${k#/boot/vmlinuz-}\"\n"
+	"done | sort -rV)\n"
+	"rc=0\n"
+	"n=0\n"
+	"list=/\n"
+	"kept=/\n"
+	"while [ $n -lt $keep ] && IFS= read -r v <&3; do\n"
+	"\t[ -n \"$v\" ] || continue\n"
+	"\tcase $make in\n"
+	"\t*/\"$v\"/*) fresh=1 ;;\n"
+	"\t*) fresh=0 ;;\n"
+	"\tesac\n"
+	"\tif [ $fresh = 1 ] || ! same \"$v\"; then\n"
+	"\t\t[ $fresh = 1 ] || [ ! -e \"$d/$v\" ] ||\n"
+	"\t\t    echo \"$0: $v: ESP copy not as made; remaking\" >&2\n"
+	"\t\tif ! lay \"$v\"; then\n"
+	"\t\t\trc=2\n"
+	"\t\t\tkept=$kept$v/\n"
+	"\t\t\tif same \"$v\"; then\n"
+	"\t\t\t\techo \"$0: $v: not made again; old copy\" \\\n"
+	"\t\t\t\t    \"listed\" >&2\n"
+	"\t\t\telif [ -e \"$d/$v\" ]; then\n"
+	"\t\t\t\techo \"$0: $v: not made; ESP copy kept,\" \\\n"
+	"\t\t\t\t    \"not listed\" >&2\n"
+	"\t\t\t\tcontinue\n"
+	"\t\t\telse\n"
+	"\t\t\t\techo \"$0: $v: not made; not listed\" >&2\n"
+	"\t\t\t\tcontinue\n"
+	"\t\t\tfi\n"
+	"\t\tfi\n"
+	"\tfi\n"
+	"\tlist=$list$v/\n"
+	"\tn=$((n + 1))\n"
+	"done 3<<VERS\n"
+	"$vers\n"
+	"VERS\n"
+	"[ $n -gt 0 ] || {\n"
+	"\techo \"$0: no kernel made from /boot; list unchanged\" >&2\n"
+	"\texit 1\n"
+	"}\n"
 	"cp /etc/kernel/cmdline \"$d/cmdline.new\" &&\n"
 	"    mv -f \"$d/cmdline.new\" \"$d/cmdline\" || exit 1\n"
 	"# The stub laid only when it changed: each lay is a FAT rename.\n"
@@ -196,28 +295,41 @@ static const char	plan_preboot_hook[] =
 	"\t    \"$esp/EFI/BOOT/BOOTX64.EFI\" ||\n"
 	"\t    exit 1\n"
 	"}\n"
-	"n=0\n"
-	"for v in $(ls \"$d\" | sort -rV); do\n"
-	"\t[ -f \"$d/$v/vmlinuz\" ] && [ -f \"$d/$v/initrd\" ] || continue\n"
-	"\tn=$((n + 1))\n"
-	"\tif [ $n -gt $keep ]; then\n"
-	"\t\trm -rf \"${d:?}/$v\"\n"
-	"\t\tcontinue\n"
-	"\tfi\n"
-	"\techo \"$v\"\n"
-	"done > \"$d/kernels.new\" &&\n"
+	"printf '%s' \"${list#/}\" | tr / '\\n' > \"$d/kernels.new\" &&\n"
 	"    mv -f \"$d/kernels.new\" \"$d/kernels\" || exit 1\n"
+	"# Every other version directory goes, and its sums: one the root has\n"
+	"# no kernel for (planted, or left) said.  Files stay; a kernel not\n"
+	"# made keeps its copy.\n"
+	"for e in \"$d\"/*/; do\n"
+	"\t[ -d \"$e\" ] || continue\n"
+	"\te=${e%/}\n"
+	"\tv=${e##*/}\n"
+	"\tcase $list$kept in\n"
+	"\t*/\"$v\"/*) continue ;;\n"
+	"\tesac\n"
+	"\t[ -f \"/boot/vmlinuz-$v\" ] || [ \"$v\" = \"$gone\" ] ||\n"
+	"\t    echo \"$0: $v: not a root kernel; removed, not booted\" >&2\n"
+	"\trm -rf \"${d:?}/$v\"\n"
+	"done\n"
+	"for f in \"$sums\"/*; do\n"
+	"\t[ -e \"$f\" ] || continue\n"
+	"\tcase $list$kept in\n"
+	"\t*/\"${f##*/}\"/*) ;;\n"
+	"\t*) rm -f \"$f\" ;;\n"
+	"\tesac\n"
+	"done\n"
 	"# The TPM on: each kernel sealed to what its boot will measure.\n"
 	"# A failure costs the next boot the password (D: the recovery\n"
 	"# code), not the kernel.  No\n"
 	"# event log (under the stick: no TPM driver): nothing to seal from,\n"
 	"# and swmtool update says what the next boot asks.\n"
-	"[ -e /etc/swm/tpm.kek ] || exit 0\n"
-	"[ -e /sys/kernel/security/tpm0/binary_bios_measurements ] || exit 0\n"
+	"[ -e /etc/swm/tpm.kek ] || exit $rc\n"
+	"[ -e /sys/kernel/security/tpm0/binary_bios_measurements ] ||\n"
+	"    exit $rc\n"
 	"/usr/local/bin/swmtool preboot tpm seal ||\n"
 	"    echo \"$0: TPM seal failed; next boot asks password or recovery "
 	"code\" >&2\n"
-	"exit 0\n";
+	"exit $rc\n";
 
 /*
  * swmtool vm's on a byol root at target, install's and update's: the
@@ -733,8 +845,8 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		 * reconfigure runs it the first time.
 		 */
 		step_write(p, "write the kernel hook that lays the boot stub",
-		    xasprintf("%s/etc/kernel.d/post-install/60-scrotwmos-efi",
-		    target), xstrdup(plan_preboot_hook), 0755);
+		    xasprintf("%s" INSTALL_BYOL_HOOK, target),
+		    xstrdup(plan_preboot_hook), 0755);
 		step_head(p, xstrdup("Boot stub and keys"));
 		step_cmd(p, "make the kernel's remove hooks' dir", NULL,
 		    "mkdir", "-p", rmdir, (char *)NULL);
@@ -882,28 +994,20 @@ plan_compute(const struct install_answer *ans, const char *disk,
 }
 
 /*
- * The kernel hook run in the root for each kernel there, as a kernel's
- * install runs it: each initrd made again, the stub laid, the list.  A
- * kernel that fails (a stale vmlinuz whose modules are gone) is said and
- * the next one taken; the step fails only when one failed and none took,
- * so one broken kernel does not fail every update after.
+ * The kernel hook run in the root as a kernel's install runs it, each
+ * kernel there named: each initrd made again, the stub laid, the list.
+ * A kernel that fails (a stale vmlinuz whose modules are gone) is said
+ * by the hook and the others listed (its 2); the step fails only when
+ * none took, so one broken kernel does not fail every update after.
  */
 static const char	update_hook_script[] =
-	"cd /boot || exit 1\n"
-	"ok=0 bad=0\n"
-	"for k in vmlinuz-*; do\n"
-	"\t[ -f \"$k\" ] || continue\n"
-	"\tif /etc/kernel.d/post-install/60-scrotwmos-efi linux "
-	"\"${k#vmlinuz-}\"; then\n"
-	"\t\tok=1\n"
-	"\telse\n"
-	"\t\techo \"KERNEL ${k#vmlinuz-}: failed, skipped\" >&2\n"
-	"\t\tbad=1\n"
-	"\tfi\n"
+	"set --\n"
+	"for k in /boot/vmlinuz-*; do\n"
+	"\t[ -f \"$k\" ] && set -- \"$@\" \"${k#/boot/vmlinuz-}\"\n"
 	"done\n"
-	"[ $ok -eq 1 ] || [ $bad -eq 1 ] ||\n"
-	"    echo \"KERNEL: none in /boot\" >&2\n"
-	"[ $ok -eq 1 ] || [ $bad -eq 0 ]\n";
+	"rc=0\n"
+	INSTALL_BYOL_HOOK " linux \"$@\" || rc=$?\n"
+	"[ $rc -eq 2 ] || exit $rc\n";
 
 int
 plan_byol_open(const char *root, const char *mapname, const char *target,
@@ -952,8 +1056,8 @@ plan_byol_update(const char *esp, const char *target, const char *tool,
 	/* As install's: lan0 and vm on a box from before them; vmnat0. */
 	plan_byol_vm(target, tool, p);
 	step_write(p, "write kernel hook",
-	    xasprintf("%s/etc/kernel.d/post-install/60-scrotwmos-efi",
-	    target), xstrdup(plan_preboot_hook), 0755);
+	    xasprintf("%s" INSTALL_BYOL_HOOK, target),
+	    xstrdup(plan_preboot_hook), 0755);
 	step_head(p, xstrdup(""));		/* plan_byol_name's */
 	step_cmd(p, "bind /dev", NULL,
 	    "mount", "--rbind", "/dev", devdir, (char *)NULL);
