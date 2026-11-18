@@ -1318,11 +1318,30 @@ t_rootless(void)
 
 	rc = retire(f, "alice", out, sizeof(out));
 	tally_check(rc == 2 && strcmp(out, "alice:100000:65536\n"
-	    "-:1073741824:65536\n"
+	    "-spent:1073741824:65536\n"
 	    "ct:1073807360:65536\nalicex:1073872896:65536\n"
-	    "-:1073938432:65536\n") == 0,
+	    "-spent:1073938432:65536\n") == 0,
 	    "rootless: retire renames the user's two ranges alone, useradd's "
 	    "line and a longer name kept (%d: %s)", rc, out);
+	{
+		char	*cb;
+		size_t	 cl;
+		const char *in = "-spent:1074003968:65536\nct:1:65536\n"
+		    "-spent:1073741824:65536\n-:1073807360:65536\n"
+		    "-spent:1073872896:131072\n";
+
+		rc = ct_subid_coalesce(in, strlen(in), &cb, &cl);
+		tally_check(rc == 0 && cl == strlen("ct:1:65536\n"
+		    "-:1073807360:65536\n-spent:1073741824:65536\n"
+		    "-spent:1073872896:196608\n") && strncmp(cb, "ct:1:65536\n"
+		    "-:1073807360:65536\n-spent:1073741824:65536\n"
+		    "-spent:1073872896:196608\n", cl) == 0,
+		    "rootless: spent ranges merged where one ends at the next, "
+		    "a create's - line kept (%.*s)", rc == 0 ? (int)cl : 0,
+		    rc == 0 ? cb : "");
+		if (rc == 0)
+			free(cb);
+	}
 	rc = retire("ct:1073807360:65536\n", "alice", out, sizeof(out));
 	tally_check(rc == 0 && strcmp(out, "ct:1073807360:65536\n") == 0,
 	    "rootless: retire with none of theirs: as it was (%d)", rc);
@@ -1661,7 +1680,7 @@ main(int argc, char **argv)
 	/* test_ct_boot's: an image sealed as its build seals it. */
 	if (argc == 4 && strcmp(argv[1], "seal") == 0)
 		return (seal_inner(argv[2], argv[3]));
-	tally_plan(215);
+	tally_plan(216);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());

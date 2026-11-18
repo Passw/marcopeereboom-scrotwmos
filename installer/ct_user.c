@@ -350,24 +350,63 @@ svc_lay(const char *svc, const char *words)
 }
 
 /*
+ * A user allowed again: old's grants of a kind not given (gotf: -f's
+ * ports, gotl: -l's lan0s) kept in r; those of a kind given but not
+ * given again said, dropped.
+ */
+static void
+grants_keep(const char *user, struct ct_record *r,
+    const struct ct_record *old, int gotf, int gotl)
+{
+	char	l[CT_LAN_STR];
+	size_t	i, j;
+
+	if (!gotf) {
+		memcpy(r->port, old->port, sizeof(r->port));
+		r->nport = old->nport;
+	} else
+		for (i = 0; i < old->nport; i++)
+			if (!ct_granted(r, old->port[i]))
+				printf("%s: port %u no more granted\n", user,
+				    old->port[i]);
+	if (!gotl) {
+		memcpy(r->lan, old->lan, sizeof(r->lan));
+		r->nlan = old->nlan;
+		return;
+	}
+	for (i = 0; i < old->nlan; i++) {
+		for (j = 0; j < r->nlan; j++)
+			if (old->lan[i].dhcp == r->lan[j].dhcp &&
+			    old->lan[i].addr == r->lan[j].addr)
+				break;
+		if (j < r->nlan)
+			continue;
+		ct_lan_str(&old->lan[i], l, sizeof(l));
+		printf("%s: lan0 %s no more granted\n", user, l);
+	}
+}
+
+/*
  * ct allow <user> [-m size] [-p pids] [-f ports] [-l lan0 ...], by root:
  * their record (the limits all their containers share, applied at each
  * boot; the grants, -f's host ports for their forwards, -l's lan0s, each
  * a static address one container of theirs takes at a time, or dhcp),
  * their place, their runsvdir's service, and the place helper's.
- * Allowed already: the record's limits and grants replaced.  No count
+ * Allowed already: the record's limits replaced; a kind of grant given
+ * replaced, its dropped ones said, one not given kept.  No count
  * of containers or NICs: a byol box is one user's;
  * the ranges and the pools are the box's, given as they are asked for.
  */
 int
 ct_allow(int argc, char **argv)
 {
-	struct ct_record	 r;
+	struct ct_record	 r, old;
 	struct passwd		*pw;
+	struct stat		 sb;
 	char			 base[SV_PATH], p[PATH_MAX], w[PATH_MAX];
 	char			*f, *e;
 	const char		*user, *why;
-	int			 i;
+	int			 i, gotf = 0, gotl = 0;
 
 	if (argc < 1)
 		goto usage;
@@ -389,6 +428,7 @@ ct_allow(int argc, char **argv)
 			}
 		} else if (strcmp(argv[i], "-f") == 0 && i + 1 < argc) {
 			/* One word, the ports a comma apart. */
+			gotf = 1;
 			for (f = argv[++i]; f != NULL; f = e) {
 				if ((e = strchr(f, ',')) != NULL)
 					*e++ = '\0';
@@ -398,6 +438,7 @@ ct_allow(int argc, char **argv)
 				}
 			}
 		} else if (strcmp(argv[i], "-l") == 0 && i + 1 < argc) {
+			gotl = 1;
 			if ((why = ct_grant_add(&r, NULL, argv[++i])) != NULL) {
 				warnx("-l %s: %s", argv[i], why);
 				return (2);
@@ -420,7 +461,11 @@ ct_allow(int argc, char **argv)
 		return (1);
 	}
 	r.uid = pw->pw_uid;
+	/* Allowed already: a grant not given again kept, one dropped said. */
 	rec_path(p, sizeof(p), user);
+	if (lstat(p, &sb) == 0 && ct_record_read(user, &old) == 0 &&
+	    old.uid == r.uid)
+		grants_keep(user, &r, &old, gotf, gotl);
 	(void)strlcat(p, CT_REC_DENY, sizeof(p));
 	if (vm_there(p)) {
 		warnx("%s: a deny of theirs was cut: ct deny %s first", user,
@@ -772,7 +817,7 @@ deny_starts_path(char *b, size_t n, const char *user)
 /*
  * user's ranges, the ones retire takes, into start (max): those in
  * /etc/subuid now, and a cut deny's (CT_USERS/<user>.ranges, root's),
- * which its retire left under CT_RETIRED's name; all of them written
+ * which its retire left under CT_SPENT's name; all of them written
  * there before the retire, so a deny cut after it still kills them.
  * Their count, or -1 said.
  */
@@ -786,7 +831,7 @@ deny_starts(const char *user, unsigned long *start, int max)
 	unsigned long	 v;
 	int		 i, k, n;
 
-	if (vm_file_read("/etc/subuid", VM_SUBID_MAX, &b, &len) != 0)
+	if (vm_file_read("/etc/subuid", CT_SUBID_READ, &b, &len) != 0)
 		return (-1);
 	n = ct_subid_starts(b, len, user, start, max);
 	free(b);
@@ -1103,6 +1148,8 @@ ct_deny(int argc, char **argv)
 	}
 	printf("%s: denied, %d range%s retired%s\n", user, k, k == 1 ? "" :
 	    "s", keep ? ", the roots kept, root's alone" : "");
+	/* vmnat's records of theirs, their pins and forwards, gone. */
+	(void)vm_nat_hup();
 	return (0);
 usage:
 	fprintf(stderr, "usage: swmtool ct deny <user> [-f] [-k]\n");
@@ -1275,8 +1322,8 @@ ct_helper_reap(struct ct_book *k)
 }
 
 int
-ct_helper_take(int lfd, struct ct_book *k, int (*known)(uid_t), uid_t *uid,
-    int *slot)
+ct_helper_take(int lfd, struct ct_book *k, int (*known)(uid_t), uid_t exempt,
+    uid_t *uid, int *slot)
 {
 	struct ucred	 cr;
 	socklen_t	 cl;
@@ -1298,8 +1345,13 @@ ct_helper_take(int lfd, struct ct_book *k, int (*known)(uid_t), uid_t *uid,
 	}
 	for (i = 0; i < CT_PLACE_KIDS && k->kid[i].pid != 0; i++)
 		continue;
-	if ((why = i == CT_PLACE_KIDS ? "busy" : place_let(k, cr.uid)) !=
-	    NULL) {
+	if (i == CT_PLACE_KIDS)
+		why = "busy";
+	else if (exempt != (uid_t)-1 && cr.uid == exempt)
+		why = NULL;
+	else
+		why = place_let(k, cr.uid);
+	if (why != NULL) {
 		ct_ans_send(fd, -1, 0, why);
 		(void)close(fd);
 		return (-1);
@@ -1332,8 +1384,8 @@ ct_placed(void)
 		pfd.events = POLLIN;
 		if (poll(&pfd, 1, 1000) <= 0)
 			continue;
-		if ((fd = ct_helper_take(lfd, &k, ct_user_known, &uid,
-		    &i)) < 0)
+		if ((fd = ct_helper_take(lfd, &k, ct_user_known, (uid_t)-1,
+		    &uid, &i)) < 0)
 			continue;
 		if ((pid = fork()) < 0) {
 			ct_ans_send(fd, -1, 0, "busy");

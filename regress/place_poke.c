@@ -32,7 +32,10 @@
  *   nat <name> <ns|->    to vmnat's socket: name's NICs asked, vmnat0,
  *			  the fd of the net namespace file ns sent (-:
  *			  none)
- *   lease <user> <name>  to vmnat's socket: a keeper's lease, forged
+ *   nat2 <name> <ns>     the same, ns's fd sent twice
+ *   natfd <name> <fd>    the same, the fd already open as fd
+ *   lease <user> <name>  to vmnat's socket: a keeper's lease, forged,
+ *			  192.0.2.50/24
  */
 
 #include "installer/ct.h"
@@ -74,14 +77,15 @@ dial(void)
 
 static int	answer(int, int);
 
-/* q to vmnat's socket, ns (-1: none) with it, its answer printed. */
+/* q to vmnat's socket, ns (-1: none) with it n times, its answer printed. */
 static int
-nat(const struct ct_nat_req *q, int ns)
+nat(const struct ct_nat_req *q, int ns, int n)
 {
 	union {
 		struct cmsghdr	h;
-		char		b[CMSG_SPACE(sizeof(int))];
+		char		b[CMSG_SPACE(2 * sizeof(int))];
 	}		 cm;
+	int		 two[2];
 	struct msghdr	 mh;
 	struct cmsghdr	*c;
 	struct iovec	 iov;
@@ -99,8 +103,10 @@ nat(const struct ct_nat_req *q, int ns)
 		c = CMSG_FIRSTHDR(&mh);
 		c->cmsg_level = SOL_SOCKET;
 		c->cmsg_type = SCM_RIGHTS;
-		c->cmsg_len = CMSG_LEN(sizeof(int));
-		memcpy(CMSG_DATA(c), &ns, sizeof(int));
+		two[0] = two[1] = ns;
+		mh.msg_controllen = CMSG_SPACE((size_t)n * sizeof(int));
+		c->cmsg_len = CMSG_LEN((size_t)n * sizeof(int));
+		memcpy(CMSG_DATA(c), two, (size_t)n * sizeof(int));
 	}
 	fd = dial_at(CT_NAT_SOCK);
 	(void)sendmsg(fd, &mh, MSG_NOSIGNAL);
@@ -212,30 +218,35 @@ main(int argc, char **argv)
 		fd = dial();
 		return (answer(fd, 30));
 	}
-	if ((argc == 4 && strcmp(argv[1], "nat") == 0) ||
-	    (argc == 4 && strcmp(argv[1], "lease") == 0)) {
+	if (argc == 4 && (strcmp(argv[1], "nat") == 0 ||
+	    strcmp(argv[1], "nat2") == 0 || strcmp(argv[1], "natfd") == 0 ||
+	    strcmp(argv[1], "lease") == 0)) {
 		memset(&nq, 0, sizeof(nq));
 		nq.magic = CT_NAT_MAGIC;
-		if (strcmp(argv[1], "nat") == 0) {
+		if (strcmp(argv[1], "lease") != 0) {
 			nq.op = CT_NAT_NICS;
 			nq.nic[0] = CT_NAT_VMNAT;
 			(void)strlcpy(nq.name, argv[2], sizeof(nq.name));
-			fd = strcmp(argv[3], "-") == 0 ? -1 : open(argv[3],
-			    O_RDONLY | O_CLOEXEC);
-			if (strcmp(argv[3], "-") != 0 && fd < 0)
+			if (strcmp(argv[1], "natfd") == 0)
+				fd = atoi(argv[3]);
+			else if (strcmp(argv[3], "-") == 0)
+				fd = -1;
+			else if ((fd = open(argv[3], O_RDONLY |
+			    O_CLOEXEC)) < 0)
 				err(1, "%s", argv[3]);
-			return (nat(&nq, fd));
+			return (nat(&nq, fd, strcmp(argv[1], "nat2") == 0 ?
+			    2 : 1));
 		}
 		nq.op = CT_NAT_LEASE;
 		(void)strlcpy(nq.user, argv[2], sizeof(nq.user));
 		(void)strlcpy(nq.name, argv[3], sizeof(nq.name));
 		nq.addr = 0xc0000232U;		/* 192.0.2.50 */
 		nq.bits = 24;
-		return (nat(&nq, -1));
+		return (nat(&nq, -1, 0));
 	}
 	fprintf(stderr, "usage: place_poke good <name> <image> | rm <name> | "
 	    "clone <src> <dst> | big | "
 	    "garbage | short | slow <secs> | flood <n> | nat <name> <ns|-> "
-	    "| lease <user> <name>\n");
+	    "| nat2 <name> <ns> | natfd <name> <fd> | lease <user> <name>\n");
 	return (2);
 }

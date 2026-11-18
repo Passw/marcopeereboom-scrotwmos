@@ -232,17 +232,25 @@ int		 ct_user_name_ok(const char *u);
 const char	*ct_nat_req_ok(const struct ct_nat_req *q);
 /*
  * Root's for a user's containers, vmnat's alone: CT_NAT_DIR, root's,
- * 0700, a YAML each container with NICs, <user>.<name>.yaml (a user's
- * name and a container's have no dot), ct's network keys (net, mac,
+ * 0700, a directory each user, <user>/ (root's, 0700), a YAML each
+ * container with NICs, <name>.yaml, ct's network keys (net, mac,
  * VMNAT_BR, lan0, forward) as root's YAMLs have them: vm_text_read's
- * third directory, so root's pools and a user's are one.  A lease of
- * lan0: dhcp's, <user>.<name>.lease, "addr/bits".  The keepers' cgroups
- * CT_NAT_KEEP_CG/<user>.<name>/, root's.
+ * third place, so root's pools and a user's are one.  A lease of lan0:
+ * dhcp's, CT_NAT_RUN/<user>/<name>.lease, "addr/bits": gone at a
+ * boot.  The keepers' cgroups CT_NAT_KEEP_CG/<user>.<name>/, root's.
  */
 #define CT_NAT_DIR	"/var/lib/scrotwmos/ct-users-net"
 #define CT_NAT_LEASE_EXT ".lease"
+#define CT_NAT_RUN	"/run/ct-users-net"	/* <user>/<name>.lease */
 #define CT_NAT_KEEP_CG	"/sys/fs/cgroup/scrotwmos-ct-keepers"
-extern const struct sv_kind	ct_nat_kind;	/* CT_NAT_DIR's (vm_image.c) */
+/*
+ * The users with records (vm_image.c): CT_NAT_DIR's directories of a
+ * user's name, sorted, into *users (free(3)): how many, or -1 said.
+ * ct_nat_kind: k, a kind whose dir, dir (n bytes), is user's, for
+ * sv_scan of their records.
+ */
+int	ct_nat_users(struct vm_name **users);
+void	ct_nat_kind(struct sv_kind *k, char *dir, size_t n, const char *user);
 
 /*
  * lan0's address, the YAML's lan0 key: "<addr>/<bits> via <gw>", then
@@ -375,7 +383,7 @@ int	ct_subid_edit(const char *buf, size_t len, const char *owner,
 
 /*
  * deny's: buf's lines of owner's containers' ranges (CT_RANGE_IDS ids
- * in the window; useradd's own line kept) renamed CT_RETIRED, the rest
+ * in the window; useradd's own line kept) renamed CT_SPENT, the rest
  * as it was, into *out (malloc'd), *olen bytes: no scan gives them
  * again, no newuidmap maps them (vm_deps.c).  The lines renamed, or -1
  * (errno).  A new range is CT_RETIRED's too till its root is in place.
@@ -383,6 +391,18 @@ int	ct_subid_edit(const char *buf, size_t len, const char *owner,
 #define CT_RETIRED	"-"
 int	ct_subid_retire(const char *buf, size_t len, const char *owner,
 	    char **out, size_t *olen);
+/*
+ * A range spent for good, a deny's or a user's rm's: CT_SPENT's, no
+ * user's name, never claimed back as a create's CT_RETIRED is.  coalesce:
+ * buf with its CT_SPENT lines merged where one range ends at the next's
+ * start, after the rest as it was: into *out (malloc'd), *olen bytes, so
+ * every deny and rm leaves the files no longer.  0, or -1 (errno).
+ */
+#define CT_SPENT	"-spent"
+/* A file read for its retire, deny's or rm's: past a reader's limit. */
+#define CT_SUBID_READ	(16 * VM_SUBID_MAX)
+int	ct_subid_coalesce(const char *buf, size_t len, char **out,
+	    size_t *olen);
 /*
  * owner's containers' ranges in buf, the lines ct_subid_retire takes:
  * their starts, max at most, into start.  Their count, or -1 past max.
@@ -484,8 +504,9 @@ int	ct_lan_eth(const struct ct_conf *c, char eth[IFNAMSIZ]);
  * namespace.  Then uid's, gid's, with CAP_NET_ADMIN alone, parent its
  * parent and its death its (0: none), and a byte on ack (-1: none).  It
  * applies the lease, renews it, takes it off when lost, each change told
- * to note; a refused one off, the engine asked again later.  It ends
- * with its engine, or when live (NULL: none) says the run is gone.
+ * to note, again each tick till note takes it; a refused one off, the
+ * engine asked again later.  It ends with its engine, or when live
+ * (NULL: none) says the run is gone.
  * Root's run forks one in its cgroup's CT_CG_KEEPER; vmnat one for a
  * user's container in CT_NAT_KEEP_CG/<user>.<name>.
  */
@@ -500,8 +521,8 @@ struct ct_keep {
 	uid_t		 uid;
 	gid_t		 gid;
 	pid_t		 parent;
-	void		(*note)(const struct ct_keep *,
-			    const struct net_dhcp *);
+	int		(*note)(const struct ct_keep *,
+			    const struct net_dhcp *);	/* -1: told again */
 	int		(*live)(const struct ct_keep *);
 };
 void	ct_keep(const struct ct_keep *k) __attribute__((noreturn));
@@ -687,8 +708,10 @@ int	ct_user_known(uid_t uid);
  * The helpers' socket, the place helper's and vmnat's (ct_user.c): listen
  * on sock, root's, 0666, SIGPIPE ignored: its fd, or -1 said.  take: one
  * connection accepted, its peer's uid (SO_PEERCRED) known, a slot of k
- * free and the uid under CT_PLACE_CONNS and CT_PLACE_RATE: its fd, uid
- * and slot; else refused, closed, -1.  reap: k's children gone, freed.
+ * free and the uid under CT_PLACE_CONNS and CT_PLACE_RATE (but exempt,
+ * (uid_t)-1 none: vmnat's ct user, its keepers' leases, root's own code
+ * and each a container's, told again till taken): its fd, uid and slot;
+ * else refused, closed, -1.  reap: k's children gone, freed.
  * ct_ans_send: one answer; a peer gone is no matter.
  */
 #define CT_PLACE_UIDS	64	/* the helper's per-uid table */
@@ -699,7 +722,7 @@ struct ct_book {
 };
 int	ct_helper_listen(const char *sock);
 int	ct_helper_take(int lfd, struct ct_book *k, int (*known)(uid_t),
-	    uid_t *uid, int *slot);
+	    uid_t exempt, uid_t *uid, int *slot);
 void	ct_helper_reap(struct ct_book *k);
 void	ct_ans_send(int fd, int status, unsigned long start, const char *why);
 /*

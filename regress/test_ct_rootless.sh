@@ -136,6 +136,19 @@ boot_up() {
 	pgrep -u "$2" -x runsvdir > /dev/null && [ -d "/run/ct-users/$1" ]
 }
 
+# Of the starts $@, how many a -spent line holds, each file's: the
+# files' "name:count " words, as grep -c says them.  A deny's and an
+# rm's ranges are spent for good, adjacent ones merged.
+spent() {
+	for _f in /etc/subuid /etc/subgid; do
+		printf '%s:%s ' "$_f" "$(awk -F: -v l="$*" 'BEGIN {
+		    n = split(l, s, " ") } $1 == "-spent" { for (i = 1;
+		    i <= n; i++) if (s[i] + 0 >= $2 + 0 &&
+		    s[i] + 0 < $2 + $3) h[i] = 1 } END { for (i in h) c++;
+		    print c + 0 }' "$_f")"
+	done
+}
+
 # Pids with a real, effective or saved uid in [$1, $1 + 65536), but 1.
 in_range() {
 	for _s in /proc/[0-9]*/status; do
@@ -337,8 +350,7 @@ if [ "${2:-}" = inner ]; then
 	as "$U" "$SWMTOOL" ct stop c2 > /dev/null 2>&1
 	as "$U" "$SWMTOOL" ct rm c2 > "$W/c2rm.out" 2>&1
 	res C2RM "$? $( [ -e "$CU/ctu/roots/c2" ] && echo left)"
-	res C2RET "$(grep -c "^-:${SC:-x}:65536$" /etc/subuid /etc/subgid |
-	    tr '\n' ' ')"
+	res C2RET "$(spent "${SC:-x}")"
 	ls "$CU/ctu/ct" | grep '^c2\.' > "$W/c2left" && res C2LEFT "left"
 
 	# A hostile source and copy, mid-clone: u2's range flips a
@@ -447,8 +459,8 @@ if [ "${2:-}" = inner ]; then
 	    > "$W/ubr.out" 2>&1
 	res UBRIDGE "$?"
 	res ZYAML "$(grep -cE '^(mac|vmnat0):' "$CU/ctu/ct/z1.yaml" 2>&1)"
-	as "$U" sh -c "printf 'mac: 52:54:00:00:00:09\n' >> \
-	    $CU/ctu/ct/z1.yaml"
+	as "$U" sh -c "printf 'mac: 52:54:00:00:00:09\nvmnat0: 10.83.87.9\n' \
+	    >> $CU/ctu/ct/z1.yaml"
 	as "$U" "$SWMTOOL" ct start z1 > "$W/zmac.out" 2>&1
 	res ZMAC "$?"
 	# The YAML is the user's to edit: a device bind there refused at
@@ -461,8 +473,7 @@ if [ "${2:-}" = inner ]; then
 	res UTEMP "$?"
 	as "$U" "$SWMTOOL" ct rm u2 > "$W/urm.out" 2>&1
 	res URM "$? $( [ -e "$CU/ctu/roots/u2" ] && echo left)"
-	res URMRET "$(grep -c "^-:${S2:-x}:65536$" /etc/subuid /etc/subgid |
-	    tr '\n' ' ')"
+	res URMRET "$(spent "${S2:-x}")"
 
 	# net: vmnat's socket, this namespace's lan0 and vmnat0.
 	ip link add lan0 type bridge && ip addr add 192.0.2.1/24 dev lan0 &&
@@ -477,21 +488,23 @@ if [ "${2:-}" = inner ]; then
 	until_ok 20 test -S /run/ct-nat.sock || res NATSOCK "none"
 	as "$U" "$SWMTOOL" ct create n1 img-1 tiny -n both > "$W/n1.out" 2>&1
 	res N1CREATE "$?"
-	as "$U" "$SWMTOOL" ct port add n1 tcp:18080:80 > "$W/n1p.out" 2>&1
+	as "$U" "$SWMTOOL" ct port n1 add tcp:18080:80 > "$W/n1p.out" 2>&1
 	res N1PORT "$?"
-	as "$U" "$SWMTOOL" ct port add n1 tcp:19090:80 > "$W/n1p2.out" 2>&1
+	as "$U" "$SWMTOOL" ct port n1 add tcp:19090:80 > "$W/n1p2.out" 2>&1
 	res N1PORT2 "$?"
 	as "$U" "$SWMTOOL" ct start n1 > "$W/n1start.out" 2>&1
 	res N1START "$?"
 	_nr=/var/lib/scrotwmos/ct-users-net
-	res N1REC "$(stat -c '%u %a' "$_nr" "$_nr/ctu.n1.yaml" 2>&1)"
+	res N1REC "$(stat -c "%u %a" "$_nr" "$_nr/ctu" "$_nr/ctu/n1.yaml" \
+	    2>&1)"
 	res N1KEYS "$(sed -n 's/^\(vmnat0\|lan0\): //p; s/^  - tcp/tcp/p' \
-	    "$_nr/ctu.n1.yaml" 2>&1 | tr -d '"')"
+	    "$_nr/ctu/n1.yaml" 2>&1 | tr -d '"')"
 	res N1NICS "$(as "$U" "$SWMTOOL" ct exec n1 ls /sys/class/net 2>&1)"
 	res N1ADDR "$(as "$U" "$SWMTOOL" ct exec n1 cat /proc/net/fib_trie \
 	    2>&1 | grep -cE '192\.0\.2\.50|10\.83\.87\.')"
-	res N1PORTS "$(ip -o link show master lan0 | grep -c ' swmu') \
-	    $(ip -o link show master vmnat0 | grep -c ' swmu')"
+	_lp=$(ip -o link show master lan0 | grep -c ' swmu')
+	_np=$(ip -o link show master vmnat0 | grep -c ' swmu')
+	res N1PORTS "$_lp $_np"
 	sleep 2
 	res N1LAID "$(grep -E 'forward|pinned' "$W/vmnat.out" | tail -2)"
 	res NHOST "$(as "$U" "$W/place_poke" nat n1 /proc/self/ns/net 2>&1)"
@@ -500,6 +513,27 @@ if [ "${2:-}" = inner ]; then
 	res NOTHERS "$(as "$V" unshare -Un "$W/place_poke" nat n1 \
 	    /proc/self/ns/net 2>&1)"
 	res NLEASE "$(as "$U" "$W/place_poke" lease ctu n1 2>&1)"
+	res NFILE "$(as "$U" "$W/place_poke" nat n1 /etc/hostname 2>&1)"
+	setpriv --reuid="$U" --regid="$U" --clear-groups unshare -Un \
+	    sleep 30 &
+	_un=$!
+	until_ok 5 test "$(readlink "/proc/$_un/ns/net" 2>/dev/null)" != \
+	    "$(readlink /proc/self/ns/net)"
+	res NTWO "$(as "$U" "$W/place_poke" nat2 n1 "/proc/$_un/ns/net" \
+	    2>&1)"
+	kill "$_un" 2>/dev/null
+	wait "$_un" 2>/dev/null
+	# A namespace of ctv's, its fd ctu's to send (opened here, held).
+	setpriv --reuid="$V" --regid="$V" --clear-groups unshare -Un \
+	    sleep 30 &
+	_vn2=$!
+	until_ok 5 test "$(readlink "/proc/$_vn2/ns/net" 2>/dev/null)" != \
+	    "$(readlink /proc/self/ns/net)"
+	res NVNS "$(as "$U" "$W/place_poke" natfd n1 5 \
+	    5< "/proc/$_vn2/ns/net" 2>&1)"
+	kill "$_vn2" 2>/dev/null
+	wait "$_vn2" 2>/dev/null
+
 	as "$U" "$SWMTOOL" ct stop n1 > "$W/n1stop.out" 2>&1
 	# lan0: dhcp: vmnat's keeper, a lease from dhcp_serve.
 	as "$U" "$SWMTOOL" ct create n3 img-1 tiny -n lan0 -a dhcp \
@@ -509,16 +543,20 @@ if [ "${2:-}" = inner ]; then
 	_ds=$!
 	as "$U" "$SWMTOOL" ct start n3 > "$W/n3start.out" 2>&1
 	res N3START "$?"
-	until_ok 15 test -s "$_nr/ctu.n3.lease" &&
-	    res N3LEASE "$(cat "$_nr/ctu.n3.lease")"
+	until_ok 15 test -s /run/ct-users-net/ctu/n3.lease &&
+	    res N3LEASE "$(cat /run/ct-users-net/ctu/n3.lease)"
 	res N3ADDR "$(as "$U" "$SWMTOOL" ct exec n3 cat /proc/net/fib_trie \
 	    2>&1 | grep -c '10\.9\.0\.50')"
 	res N3RESOLV "$(as "$U" "$SWMTOOL" ct exec n3 cat /etc/resolv.conf \
 	    2>&1 | grep -m1 nameserver)"
+	# The keepers' uid, a lease of 192.0.2.50, a static root granted.
+	res NHLEASE "$(as "$CTUID" "$W/place_poke" lease ctu n3 2>&1)"
+	# The keeper the ct user's, its engine its own uid: neither root.
 	res N3KEEPUID "$(for _k in $(cat \
 	    /sys/fs/cgroup/scrotwmos-ct-keepers/ctu.n3/cgroup.procs \
 	    2>/dev/null); do awk '/^Uid:/ { print $2 }' "/proc/$_k/status"
 	    done | sort -u)"
+	cp "$CU/ctu/ct/log/ct-n3/current" "$W/n3log" 2>/dev/null
 	as "$U" "$SWMTOOL" ct stop n3 > "$W/n3stop.out" 2>&1
 	keep_gone() {
 		[ ! -s /sys/fs/cgroup/scrotwmos-ct-keepers/ctu.n3/cgroup.procs ]
@@ -576,8 +614,7 @@ if [ "${2:-}" = inner ]; then
 		[ -n "$_x" ] && wait "$_x" 2>/dev/null
 	done
 	res P1LEFT "$(in_range "${S1:-1}") $(in_range "${S2:-1}")"
-	res RETIRED "$(grep -c "^-:${S1:-x}:65536$\|^-:${S2:-x}:65536$" \
-	    /etc/subuid /etc/subgid | tr '\n' ' ')"
+	res RETIRED "$(spent "${S1:-x}" "${S2:-x}")"
 	res UGONE "$(grep -c '^ctu:' /etc/subuid /etc/subgid | tr '\n' ' ')"
 	res UKEEP "$(grep -c '^ctu:100000:65536$' /etc/subuid /etc/subgid |
 	    tr '\n' ' ')"
@@ -891,6 +928,14 @@ if [ "${UBRIDGE:-}" = 0 ] && [ "${ZYAML:-}" = 0 ] &&
     [ "${ZMAC:-}" = 1 ] && grep -q "asks for its NICs" "$W/zmac.out" &&
     [ "${UDEV:-}" = 1 ] && grep -q "a device bind: a user's mounts are nodev" \
     "$W/udev.out" &&
+    [ "${UTEMP:-}" = 2 ]; then
+	pass "apart: a user's bridge asked, one naming its MAC, device" \
+	    "bind and --temp refused"
+else
+	cat "$W/ubr.out" "$W/zmac.out" "$W/udev.out" "$W/utemp.out"
+	fail "apart: bridge ${UBRIDGE:-?} (mac/vmnat0 ${ZYAML:-?}), named" \
+	    "MAC ${ZMAC:-?}, dev ${UDEV:-?}, temp ${UTEMP:-?}"
+fi
 if [ "${URM:-}" = "0 " ] &&
     [ "${URMRET:-}" = "/etc/subuid:1 /etc/subgid:1 " ]; then
 	pass "rm: a user's rm of their own, its root gone, its range retired"
@@ -945,17 +990,9 @@ else
 	cat "$W/vrm.out"
 	fail "apart: rm '${VRMU1:-}', clone '${VCLU1:-}', cli '${VRMCLI:-}'"
 fi
-    [ "${UTEMP:-}" = 2 ]; then
-	pass "apart: a user's bridge asked, one naming its MAC, device" \
-	    "bind and --temp refused"
-else
-	cat "$W/ubr.out" "$W/zmac.out" "$W/udev.out" "$W/utemp.out"
-	fail "apart: bridge ${UBRIDGE:-?} (mac/vmnat0 ${ZYAML:-?}), named" \
-	    "MAC ${ZMAC:-?}, dev ${UDEV:-?}, temp ${UTEMP:-?}"
-fi
 # net
 if [ -z "${LAN0:-}" ] && [ "${ALLOWN:-}" = 0 ] &&
-    [ "${RECN:-}" = "uid: $U memory: 536870912 pids: 300 ports:   - 18080 lan0:   - \"dhcp\"   - \"192.0.2.50/24 via 192.0.2.1\" " ] &&
+    [ "${RECN:-}" = "uid: $U memory: 536870912 pids: 300 ports:   - 18080 lan0:   - \"dhcp\"   - \"192.0.2.50/24 via 192.0.2.1\"" ] &&
     [ -z "${NATSOCK:-}" ]; then
 	pass "net: allow -f -l, the grants in the record; vmnat's socket"
 else
@@ -966,9 +1003,9 @@ fi
 if [ "${N1CREATE:-}" = 0 ] && [ "${N1PORT:-}" = 0 ] &&
     [ "${N1PORT2:-}" = 1 ] && grep -q "did not grant" "$W/n1p2.out" &&
     [ "${N1START:-}" = 0 ] &&
-    [ "${N1REC:-}" = "0 700 0 644 " ] &&
-    echo "${N1KEYS:-}" | grep -qE '^10\.83\.87\.[0-9]+ 192\.0\.2\.50/24 via 192\.0\.2\.1 tcp:18080:80 $' &&
-    [ "${N1NICS:-}" = "eth0 eth1 lo " ] && [ "${N1ADDR:-0}" -ge 2 ] &&
+    [ "${N1REC:-}" = "0 700 0 700 0 644" ] &&
+    echo "${N1KEYS:-}" | grep -qE '^10\.83\.87\.[0-9]+ 192\.0\.2\.50/24 via 192\.0\.2\.1 tcp:18080:80$' &&
+    [ "${N1NICS:-}" = "eth0 eth1 lo" ] && [ "${N1ADDR:-0}" -ge 2 ] &&
     [ "${N1PORTS:-}" = "1 1" ]; then
 	pass "net: n1 on both bridges by vmnat: root's record, its NICs," \
 	    "addresses, swmu ports; the granted forward, the other refused"
@@ -987,29 +1024,39 @@ else
 	cat "$W/vmnat.out"
 	fail "net: laid '${N1LAID:-}'"
 fi
-if [ "${NHOST:-}" = "-1 not the peer's " ] &&
-    [ "${NNONE:-}" = "-1 no net namespace sent " ] &&
-    [ "${NSTRANGE:-}" = "-1 not allowed " ] &&
-    [ "${NOTHERS:-}" = "-1 not allowed " ] &&
-    [ "${NLEASE:-}" = "-1 a keeper's alone " ]; then
-	pass "net: the wire refuses the host's namespace, none, a" \
-	    "stranger, ctv's for ctu's n1, a forged lease"
+if [ "${NHOST:-}" = "-1 not the peers" ] &&
+    [ "${NNONE:-}" = "-1 no net namespace sent" ] &&
+    [ "${NSTRANGE:-}" = "-1 not allowed" ] &&
+    [ "${NOTHERS:-}" = "-1 not allowed" ] &&
+    [ "${NLEASE:-}" = "-1 a keepers alone" ] &&
+    [ "${NFILE:-}" = "-1 not a net namespace" ] &&
+    [ "${NTWO:-}" = "-1 one fd at most" ] &&
+    [ "${NVNS:-}" = "-1 not the peers" ]; then
+	pass "net: the wire refuses the host's namespace, none, a file," \
+	    "two fds, ctv's namespace sent by ctu, a stranger, ctv's for" \
+	    "ctu's n1, a forged lease"
 else
 	cat "$W/vmnat.out"
 	fail "net: host '${NHOST:-}', none '${NNONE:-}', stranger" \
-	    "'${NSTRANGE:-}', ctv '${NOTHERS:-}', lease '${NLEASE:-}'"
+	    "'${NSTRANGE:-}', ctv '${NOTHERS:-}', lease '${NLEASE:-}'," \
+	    "file '${NFILE:-}', two '${NTWO:-}', ctv's ns '${NVNS:-}'"
 fi
 if [ "${N3CREATE:-}" = 0 ] && [ "${N3START:-}" = 0 ] &&
-    [ "${N3LEASE:-}" = "10.9.0.50/24 " ] && [ "${N3ADDR:-0}" -ge 1 ] &&
+    [ "${N3LEASE:-}" = "10.9.0.50/24" ] && [ "${N3ADDR:-0}" -ge 1 ] &&
     [ -n "${N3RESOLV:-}" ] &&
-    [ "${N3KEEPUID:-}" = "$CTUID " ] && [ "${N3KEEPGONE:-}" = gone ]; then
+    [ "${NHLEASE:-}" = "-1 a lease of a static address root granted" ] &&
+    echo " ${N3KEEPUID:-} " | grep -q " $CTUID " &&
+    ! echo " ${N3KEEPUID:-} " | grep -q " 0 " &&
+    [ "${N3KEEPGONE:-}" = gone ]; then
 	pass "net: lan0: dhcp by vmnat's keeper, the ct user's: the" \
 	    "lease, its record, the resolver; stopped, the keeper gone"
 else
-	cat "$W/n3.out" "$W/n3start.out" "$W/n3serve.out" "$W/vmnat.out"
+	cat "$W/n3.out" "$W/n3start.out" "$W/n3serve.out" "$W/vmnat.out" \
+	    "$W/n3log"
 	fail "net: n3 ${N3CREATE:-?} ${N3START:-?}, lease" \
 	    "'${N3LEASE:-}' (${N3ADDR:-?}), resolver '${N3RESOLV:-}'," \
-	    "keeper '${N3KEEPUID:-}' ${N3KEEPGONE:-left}"
+	    "keeper '${N3KEEPUID:-}' ${N3KEEPGONE:-left}, forged lease" \
+	    "'${NHLEASE:-}'"
 fi
 # deny
 if [ "${DENY1:-}" = 1 ] && grep -q "u1 up: stop it" "$W/deny1.out"; then

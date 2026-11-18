@@ -707,12 +707,155 @@ if [ "${2:-}" = inner ]; then
 	said GONE_SAID 'nth "vmnat0: 0 forwards$" 3'
 	echo "GONEFWD='$(at "$O" "$B/netprobe" n tcp 192.0.2.1 8080 2>&1)'" \
 	    >> "$W/res"
+
+	# swmu: a user's containers' ports (vmnat's records, CT_VETH_USER's
+	# swmu*) on lan0, a bridge here, L its witness on a port of its own
+	# (lh0, no pin of its).  k1 at its static 192.168.77.50, k2 dhcp,
+	# its lease .60, k3's port with no record; tu's grants root's.
+	_cu=/var/lib/scrotwmos/ct-users _cn=/var/lib/scrotwmos/ct-users-net
+	mkdir -p "$_cu/tu/roots/k1" "$_cu/tu/roots/k2" "$_cn/tu" \
+	    /run/ct-users-net/tu || setup_no
+	chmod 700 "$_cn" "$_cn/tu"
+	grant() {	# grant WORDS: tu's record, root's, its lan0 grants
+		printf 'uid: 64300\nlan0:\n' > "$_cu/tu.yaml"
+		for _l in "$@"; do
+			printf '  - "%s"\n' "$_l" >> "$_cu/tu.yaml"
+		done
+		chmod 644 "$_cu/tu.yaml"
+	}
+	grant "192.168.77.50/24 via 192.168.77.1" dhcp
+	printf 'net:\n  - lan0\nmac:\n  - 52:54:00:44:55:66\nlan0: %s\n' \
+	    "192.168.77.50/24 via 192.168.77.1" > "$_cn/tu/k1.yaml"
+	printf 'net:\n  - lan0\nmac:\n  - 52:54:00:44:55:77\nlan0: dhcp\n' \
+	    > "$_cn/tu/k2.yaml"
+	echo "192.168.77.60/24" > /run/ct-users-net/tu/k2.lease
+	ip link add lan0 type bridge && ip link set lan0 up || setup_no
+	peer lh0 ll0 || setup_no
+	L=$P PIDS="$PIDS $P"
+	peer swmu4455660 u1 || setup_no
+	U1=$P PIDS="$PIDS $P"
+	peer swmu4455770 u2 || setup_no
+	U2=$P PIDS="$PIDS $P"
+	peer swmu4455880 u3 || setup_no
+	U3=$P PIDS="$PIDS $P"
+	for _p in lh0 swmu4455660 swmu4455770 swmu4455880; do
+		ip link set "$_p" master lan0 || setup_no
+	done
+	at "$U1" ip link set u1 address 52:54:00:44:55:66 &&
+	    at "$U2" ip link set u2 address 52:54:00:44:55:77 &&
+	    at "$U3" ip link set u3 address 52:54:00:44:55:88 || setup_no
+	# hup: vmnat's lay again, its "pinned" line the next one.
+	hup() {
+		_c=$(grep -c 'guests\{0,1\} pinned' "$W/vmnat.out")
+		kill -HUP "$V"
+		nth 'guests? pinned' $((_c + 1))
+	}
+	_pb=$(grep 'guests\{0,1\} pinned' "$W/vmnat.out" | tail -1 |
+	    awk '{ print $2 }')
+	echo "SW_BASE=$_pb" >> "$W/res"
+	hup || setup_no
+	echo "SW_PINNED='$(grep 'guests\{0,1\} pinned' "$W/vmnat.out" |
+	    tail -1)'" >> "$W/res"
+	# seenl MARK SENDER LINK HEX: the frames L takes holding MARK while
+	# SENDER's namespace sends HEX on LINK, three times; L's socket
+	# polled for before the first.
+	seenl() {
+		# nsenter itself, not at's subshell: $! the receiver's pid.
+		nsenter -t "$L" -n "$B/frame_send" -r ll0 "$1" 3 \
+		    > "$W/seenl.out" 2>&1 &
+		_r=$!
+		_i=0
+		while ! ls -l "/proc/$_r/fd" 2> /dev/null | grep -q socket &&
+		    [ $_i -lt 50 ]; do
+			_i=$((_i + 1))
+			sleep 0.1
+		done
+		for _i in 1 2 3; do
+			at "$2" "$B/frame_send" "$3" "$4" 2> /dev/null
+		done
+		wait "$_r"
+		cat "$W/seenl.out"
+	}
+	# ip4p SRC DST SPORT DPORT MARK: IPv4 UDP's network part, its
+	# lengths its own (a short one is no packet the rules parse).
+	ip4p() {
+		_u=$(txt "$5")
+		_hd=$(printf '4500%04x000040004011''0000''%s%s' \
+		    $((28 + ${#5})) "$1" "$2")
+		printf '%s%s%s' "$(printf '%s' "$_hd" | cut -c1-20)" \
+		    "$(ipsum "$_hd")" "$(printf '%s' "$_hd" | cut -c25-)"
+		printf '%s%s%04x%04x%s' "$3" "$4" $((8 + ${#5})) 0 "$_u"
+	}
+	ip6() {		# ip6 SRC NH L4: IPv6 to ff02::fb, its payload L4
+		printf '60000000%04x%s40%sff0200000000000000000000000000fb%s' \
+		    $(($(printf '%s' "$3" | wc -c) / 2)) "$2" "$1" "$3"
+	}
+	_m1=$(hexs 52:54:00:44:55:66) _m2=$(hexs 52:54:00:44:55:77)
+	_m3=$(hexs 52:54:00:44:55:88) _mx=$(hexs 52:54:00:44:55:99)
+	_a50=c0a84d32 _a51=c0a84d33 _a60=c0a84d3c _bc=ffffffffffff
+	_ll1=fe80000000000000505400fffe445566 _mc=3333000000fb
+	{
+	echo "SW_OWN=$(seenl SWMUA "$U1" u1 \
+	    "$_bc$_m1""0800$(ip4p $_a50 ffffffff 15b3 15b3 SWMUA)")"
+	echo "SW_ADDR=$(seenl SWMUB "$U1" u1 \
+	    "$_bc$_m1""0800$(ip4p $_a51 ffffffff 15b3 15b3 SWMUB)")"
+	echo "SW_MAC=$(seenl SWMUC "$U1" u1 \
+	    "$_bc$_mx""0800$(ip4p $_a50 ffffffff 15b3 15b3 SWMUC)")"
+	echo "SW_NOPIN=$(seenl SWMUD "$U3" u3 \
+	    "$_bc$_m3""0800$(ip4p $_a50 ffffffff 15b3 15b3 SWMUD)")"
+	echo "SW_VLAN=$(seenl SWMUE "$U1" u1 \
+	    "$_bc$_m1""81000005""0800$(ip4p $_a50 ffffffff 15b3 15b3 SWMUE)")"
+	echo "SW_DHCP=$(seenl SWMUF "$U2" u2 \
+	    "$_bc$_m2""0800$(ip4p 00000000 ffffffff 0044 0043 SWMUF)")"
+	echo "SW_ZERO=$(seenl SWMUG "$U2" u2 \
+	    "$_bc$_m2""0800$(ip4p 00000000 ffffffff 15b3 0043 SWMUG)")"
+	echo "SW_SRV=$(seenl SWMUH "$U1" u1 \
+	    "$_bc$_m1""0800$(ip4p $_a50 ffffffff 0043 0044 SWMUH)")"
+	echo "SW_LEASE=$(seenl SWMUI "$U2" u2 \
+	    "$_bc$_m2""0800$(ip4p $_a60 ffffffff 15b3 15b3 SWMUI)")"
+	echo "SW_ARP=$(seenl SWMUJ "$U1" u1 \
+	    "$_bc$_m1""0806$_arp$_m1$_a50""000000000000c0a84d01$(txt SWMUJ)")"
+	echo "SW_FARP=$(seenl SWMUK "$U1" u1 \
+	    "$_bc$_m1""0806$_arp$_m1$_a60""000000000000c0a84d01$(txt SWMUK)")"
+	echo "SW_V6=$(seenl SWMUL "$U1" u1 "$_mc$_m1""86dd$(ip6 $_ll1 11 \
+	    "15b315b30010""0000$(txt SWMUL)")")"
+	echo "SW_V6SRC=$(seenl SWMUM "$U1" u1 "$_mc$_m1""86dd$(ip6 \
+	    fe800000000000000000000000000001 11 \
+	    "15b315b30010""0000$(txt SWMUM)")")"
+	echo "SW_RA=$(seenl SWMUN "$U1" u1 "$_mc$_m1""86dd$(ip6 $_ll1 3a \
+	    "86000000""40000000""00000000""00000000$(txt SWMUN)")")"
+	echo "SW_D6=$(seenl SWMUO "$U1" u1 "$_mc$_m1""86dd$(ip6 $_ll1 11 \
+	    "022302220010""0000$(txt SWMUO)")")"
+	} >> "$W/res"
+	{
+		ip -s -o link show swmu4455660
+		ip -s -o link show lh0
+		at "$L" ip -s -o link show ll0
+		bridge link show
+		command -v nft > /dev/null && nft list table bridge \
+		    swm-nat 2>&1 | head -120
+	} > "$W/swdiag" 2>&1
+	# A hostile lease, k1's static address: k1's, pinned first; k2's
+	# frames from it none.
+	echo "192.168.77.50/24" > /run/ct-users-net/tu/k2.lease
+	hup || setup_no
+	echo "SW_HLEASE=$(seenl SWMUP "$U2" u2 \
+	    "$_bc$_m2""0800$(ip4p $_a50 ffffffff 15b3 15b3 SWMUP)")" \
+	    >> "$W/res"
+	# Its static no more granted: k1's port sends nothing.
+	grant dhcp
+	hup || setup_no
+	echo "SW_REVOKED=$(seenl SWMUQ "$U1" u1 \
+	    "$_bc$_m1""0800$(ip4p $_a50 ffffffff 15b3 15b3 SWMUQ)")" \
+	    >> "$W/res"
+	echo "SW_PINNED2='$(grep 'guests\{0,1\} pinned' "$W/vmnat.out" |
+	    tail -1)'" >> "$W/res"
 	gone
 	exit 0
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=55
+PLAN=60
 
 [ "$(id -u)" = 0 ] || skip "not root"
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
@@ -792,6 +935,28 @@ fi
 [ "${GEN0:-}" = 0 ] && [ "${GEN1:-}" = 1 ] &&
     pass "pin: a second vmnat's first lay fills the generation the rules do not name" ||
     fail "pin: generation ${GEN0:-?} before, ${GEN1:-?} after"
+[ "${SW_PINNED:-}" = "vmnat0: $((${SW_BASE:-0} + 2)) guests pinned" ] &&
+    [ "${SW_OWN:-0}" -ge 1 ] && [ "${SW_ADDR:-}" = 0 ] &&
+    [ "${SW_MAC:-}" = 0 ] && [ "${SW_NOPIN:-}" = 0 ] &&
+    [ "${SW_VLAN:-}" = 0 ] &&
+    pass "swmu: a user's port's own IPv4 seen; a spoofed address, a spoofed MAC, a port with no pin, a VLAN tag: none" ||
+    { cat "$W/swdiag"; false; } ||
+    fail "swmu: pinned '${SW_PINNED:-}', own ${SW_OWN:-?}, address ${SW_ADDR:-?}, MAC ${SW_MAC:-?}, no pin ${SW_NOPIN:-?}, vlan ${SW_VLAN:-?}"
+[ "${SW_DHCP:-0}" -ge 1 ] && [ "${SW_ZERO:-}" = 0 ] &&
+    [ "${SW_SRV:-}" = 0 ] && [ "${SW_LEASE:-0}" -ge 1 ] &&
+    pass "swmu: DHCP 68 to 67 from 0.0.0.0 seen, a lease's address seen; other 0.0.0.0, a server's 67: none" ||
+    fail "swmu: dhcp ${SW_DHCP:-?}, other 0.0.0.0 ${SW_ZERO:-?}, server ${SW_SRV:-?}, lease ${SW_LEASE:-?}"
+[ "${SW_ARP:-0}" -ge 1 ] && [ "${SW_FARP:-}" = 0 ] &&
+    pass "swmu: its own ARP seen; one claiming k2's address: none" ||
+    fail "swmu: arp ${SW_ARP:-?}, forged ${SW_FARP:-?}"
+[ "${SW_V6:-0}" -ge 1 ] && [ "${SW_V6SRC:-}" = 0 ] &&
+    [ "${SW_RA:-}" = 0 ] && [ "${SW_D6:-}" = 0 ] &&
+    pass "swmu: IPv6 from its MAC's link-local seen; another source, a router advertisement, a DHCPv6 server's: none" ||
+    fail "swmu: v6 ${SW_V6:-?}, source ${SW_V6SRC:-?}, ra ${SW_RA:-?}, dhcpv6 ${SW_D6:-?}"
+[ "${SW_HLEASE:-}" = 0 ] && [ "${SW_REVOKED:-}" = 0 ] &&
+    [ "${SW_PINNED2:-}" = "vmnat0: $((${SW_BASE:-0} + 1)) guests pinned" ] &&
+    pass "swmu: a lease of a static's address not k2's; a revoked grant's port sends nothing" ||
+    fail "swmu: hostile lease ${SW_HLEASE:-?}, revoked ${SW_REVOKED:-?}, pinned '${SW_PINNED2:-}'"
 [ "${FR_FLOOD:-}" = 0 ] &&
     pass "pin: probes from MACs no guest has: none learned" ||
     fail "pin: ${FR_FLOOD:-?} made-up MACs learned"

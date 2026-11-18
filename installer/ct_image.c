@@ -216,8 +216,9 @@ subid_begin(struct subid_io *io)
 	for (; io->locked < 2; io->locked++)
 		if (subid_lock(ct_subid[io->locked]) != 0)
 			return (-1);
+	/* Past VM_SUBID_MAX read still: the coalesce may bring it back. */
 	for (i = 0; i < 2; i++) {
-		if ((r = vm_file_read(ct_subid[i], VM_SUBID_MAX, &io->old[i],
+		if ((r = vm_file_read(ct_subid[i], CT_SUBID_READ, &io->old[i],
 		    &io->olen[i])) < 0)
 			return (-1);
 		if (r == 1 && (io->old[i] = strdup("")) == NULL) {
@@ -228,12 +229,33 @@ subid_begin(struct subid_io *io)
 	return (0);
 }
 
-/* io's out written (commit), its locks let go, its words freed.  0, -1. */
+/*
+ * io's out written (commit), its CT_SPENT lines coalesced first and none
+ * past VM_SUBID_MAX, which every reader reads; its locks let go, its
+ * words freed.  0, -1 said.
+ */
 static int
 subid_end(struct subid_io *io, int commit)
 {
-	int	i, efd, rc = -1;
+	char	*m;
+	size_t	 ml;
+	int	 i, efd, rc = -1;
 
+	for (i = 0; commit && i < 2; i++) {
+		if (ct_subid_coalesce(io->out[i], io->len[i], &m, &ml) != 0) {
+			warn("%s", ct_subid[i]);
+			commit = 0;
+			break;
+		}
+		free(io->out[i]);
+		io->out[i] = m;
+		io->len[i] = ml;
+		if (ml > VM_SUBID_MAX) {
+			warnx("%s: past %d bytes: not written", ct_subid[i],
+			    VM_SUBID_MAX);
+			commit = 0;
+		}
+	}
 	if (!commit)
 		;
 	else if (subid_write(ct_subid[0], io->out[0], io->len[0]) != 0)
@@ -1551,13 +1573,13 @@ cut_reclaim(const char *name)
 	return (1);
 }
 
-/* The user's range start retired: CT_RETIRED's, never given again. */
+/* The user's range start spent: CT_SPENT's, never given again. */
 static int
 subid_retire(unsigned long start)
 {
 	struct subid_io	io;
 
-	if (subid_begin(&io) != 0 || subid_edit(&io, ct_at.owner, CT_RETIRED,
+	if (subid_begin(&io) != 0 || subid_edit(&io, ct_at.owner, CT_SPENT,
 	    start, 1) != 0) {
 		(void)subid_end(&io, 0);
 		return (-1);
@@ -1851,6 +1873,9 @@ ct_place_rm(const char *name, char *why, size_t wn)
 	else
 		rc = 0;
 	(void)close(lk);
+	/* vmnat's record of its NICs, its pins and forwards, gone. */
+	if (rc == 0)
+		(void)vm_nat_hup();
 	return (rc);
 }
 

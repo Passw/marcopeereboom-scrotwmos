@@ -254,16 +254,18 @@ struct net_nat_pin {
  * port, dropped at the bridge's input.  lan and utp (NULL: none): a
  * second bridge (lan0) and the prefix of a user's containers' ports, on
  * either bridge: such a port's frames pass only as its pin's, as a
- * container's of ctp's do, on lan also IPv6 and IPv4 from 0.0.0.0 (the
- * LAN's SLAAC and mDNS, a lease's asking) from its own MAC; a utp port
- * with no pin sends nothing.  lan's other ports (a VM's, a root
- * container's, the LAN's NIC) are not touched.  Frames of other bridges
- * are not touched.  p, n of them; none: no guest's frame passes.  The sets of
- * the generation the rules do not name filled, then the rules naming
- * them laid in one transaction: the old pins hold till the new are
- * whole; a run's first lay asks the kernel which the rules name
- * (net_nat_pin_live).  The containers' sets are filled before the
- * guests'.  0, or -1 (the old pins still in force).
+ * container's of ctp's do, and no DHCP server's (UDP from 67); on lan
+ * also a lease's asking (UDP 68 to 67 from 0.0.0.0) and IPv6 from its
+ * own MAC whose source is that MAC's EUI-64 (its link-local, SLAAC's
+ * from it) or :: (DAD's), no router's advertisement or DHCPv6 server's
+ * among it; a utp port with no pin sends nothing.  lan's other ports
+ * (a VM's, a root container's, the LAN's NIC) are not touched.  Frames
+ * of other bridges are not touched.  p, n of them; none: no guest's
+ * frame passes.  The sets of the generation the rules do not name
+ * filled, then the rules naming them laid in one transaction: the old
+ * pins hold till the new are whole; a run's first lay asks the kernel
+ * which the rules name (net_nat_pin_live).  The containers' sets are
+ * filled before the guests'.  0, or -1 (the old pins still in force).
  */
 int	net_nat_bridge_pin(const char *br, const char *lan, const char *ctp,
 	    const char *utp, const struct net_nat_pin *p, size_t n);

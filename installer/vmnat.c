@@ -77,9 +77,11 @@
 #include <linux/netfilter/nf_tables.h>
 #include <linux/nsfs.h>
 
+#include <dirent.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <limits.h>
 #include <poll.h>
 #include <pwd.h>
@@ -151,10 +153,12 @@ static long long		lay_due, lay_last;
 static struct ct_book	nat_book;
 static uid_t		nat_ct_uid = (uid_t)-1;
 static gid_t		nat_ct_gid;
-static char		keep_events[PATH_MAX];	/* a keeper's: its run's */
+static char		keep_cg[PATH_MAX];	/* a keeper's: its run's */
+static pid_t		nat_main;		/* vmnat's, the HUP's */
 
 static size_t	nat_lan_pins(struct net_nat_pin *, size_t, size_t);
 static void	nat_prune(void);
+static int	nat_lan_ok(const struct vm_map *, const struct ct_record *);
 
 /* Why a refused server is no guest's resolver, for the log. */
 static const char *
@@ -518,7 +522,15 @@ static void
 nat_path(char *b, size_t n, const char *user, const char *name,
     const char *ext)
 {
-	(void)snprintf(b, n, CT_NAT_DIR "/%s.%s%s", user, name, ext);
+	(void)snprintf(b, n, CT_NAT_DIR "/%s/%s%s", user, name, ext);
+}
+
+/* A lease's path, user's name's, in CT_NAT_RUN, into b. */
+static void
+nat_lease_path(char *b, size_t n, const char *user, const char *name)
+{
+	(void)snprintf(b, n, CT_NAT_RUN "/%s/%s" CT_NAT_LEASE_EXT, user,
+	    name);
 }
 
 /* A peer let in: a user's with a record, or the ct user (a keeper's). */
@@ -543,19 +555,48 @@ nat_ct_there(const char *user, const char *name)
 	return (lstat(p, &sb) == 0 && S_ISDIR(sb.st_mode));
 }
 
-/* A record's name, <user>.<name>, split into user and name: 0, or -1. */
-static int
-nat_split(const char *rec, char user[VM_USER_MAX + 1],
-    char name[VM_NAME_MAX + 1])
-{
-	const char	*d;
+/* A record: whose, which container. */
+struct nat_rec {
+	char	user[VM_USER_MAX + 1];
+	char	name[VM_NAME_MAX + 1];
+};
 
-	if ((d = strchr(rec, '.')) == NULL || d == rec ||
-	    (size_t)(d - rec) > VM_USER_MAX || !vm_name_ok(d + 1))
+/*
+ * Every record (CT_NAT_DIR/<user>/<name>.yaml), sorted, into *r
+ * (free(3)): how many, or -1 said.
+ */
+static int
+nat_recs(struct nat_rec **r)
+{
+	struct sv_kind	 k;
+	struct vm_name	*u, *nm;
+	struct nat_rec	*x;
+	char		 dir[PATH_MAX];
+	int		 nu, n, i, j, got = 0;
+
+	*r = NULL;
+	if ((nu = ct_nat_users(&u)) < 0)
 		return (-1);
-	(void)snprintf(user, VM_USER_MAX + 1, "%.*s", (int)(d - rec), rec);
-	(void)strlcpy(name, d + 1, VM_NAME_MAX + 1);
-	return (0);
+	for (i = 0; i < nu; i++) {
+		ct_nat_kind(&k, dir, sizeof(dir), u[i].s);
+		if ((n = sv_scan(&k, &nm)) <= 0)
+			continue;
+		if ((x = reallocarray(*r, (size_t)(got + n), sizeof(**r))) ==
+		    NULL) {
+			warn("reallocarray");
+			free(nm);
+			break;
+		}
+		*r = x;
+		for (j = 0; j < n; j++, got++) {
+			(void)strlcpy(x[got].user, u[i].s, sizeof(x[got].user));
+			(void)strlcpy(x[got].name, nm[j].s,
+			    sizeof(x[got].name));
+		}
+		free(nm);
+	}
+	free(u);
+	return (got);
 }
 
 /* The record at path into m (merged, 1), none there (0), or -1 said. */
@@ -602,21 +643,21 @@ nat_conf(const char *path, const struct vm_map *m, struct ct_conf *c)
 static int
 nat_lan_held(const char *user, const char *name, uint32_t a)
 {
-	struct vm_name	*names;
+	struct nat_rec	*r;
 	struct vm_map	 m;
 	struct ct_lan	 l;
 	struct vm_opt	*o;
-	char		 u[VM_USER_MAX + 1], n[VM_NAME_MAX + 1], p[PATH_MAX];
+	char		 p[PATH_MAX];
 	int		 k, i, held = 0;
 
-	if ((k = sv_scan(&ct_nat_kind, &names)) <= 0)
+	if ((k = nat_recs(&r)) <= 0)
 		return (k < 0);
 	for (i = 0; i < k && !held; i++) {
-		if (nat_split(names[i].s, u, n) != 0 || strcmp(u, user) != 0 ||
-		    strcmp(n, name) == 0)
+		if (strcmp(r[i].user, user) != 0 ||
+		    strcmp(r[i].name, name) == 0)
 			continue;
 		memset(&m, 0, sizeof(m));
-		nat_path(p, sizeof(p), u, n, ".yaml");
+		nat_path(p, sizeof(p), r[i].user, r[i].name, ".yaml");
 		if (nat_map_read(p, &m) == 1 &&
 		    (o = vm_map_get(&m, "lan0")) != NULL && o->n == 1 &&
 		    o->v[0] != NULL && ct_lan_parse(o->v[0], &l) == NULL &&
@@ -624,7 +665,7 @@ nat_lan_held(const char *user, const char *name, uint32_t a)
 			held = 1;
 		vm_map_free(&m);
 	}
-	free(names);
+	free(r);
 	return (held);
 }
 
@@ -783,6 +824,8 @@ nat_lay(const struct ct_nat_req *q, const struct ct_record *rec,
 		;
 	else {
 		(void)mkdir(CT_NAT_DIR, 0700);
+		(void)snprintf(head, sizeof(head), CT_NAT_DIR "/%s", user);
+		(void)mkdir(head, 0700);
 		(void)snprintf(head, sizeof(head), "# swmtool vmnat: %s's %s\n",
 		    user, q->name);
 		if (vm_yaml_write(p, &m, head) != 0)
@@ -847,8 +890,11 @@ out:
 	return (fd);
 }
 
-/* A keeper's lease, or none, told to vmnat as the ct user (LEASE). */
-static void
+/*
+ * A keeper's lease, or none, told to vmnat as the ct user (LEASE): 0
+ * acked, else -1 (the keeper tells it again at its next tick).
+ */
+static int
 nat_note(const struct ct_keep *k, const struct net_dhcp *nd)
 {
 	struct ct_nat_req	q;
@@ -861,26 +907,15 @@ nat_note(const struct ct_keep *k, const struct net_dhcp *nd)
 		q.addr = ntohl(nd->lease.addr);
 		q.bits = net_dhcp_mask_bits(ntohl(nd->lease.mask));
 	}
-	(void)ct_nat_ask(&q, -1);
+	return (ct_nat_ask(&q, -1));
 }
 
-/* A keeper's run there: its cgroup's cgroup.events, populated.  1 or 0. */
+/* A keeper's run there: its cgroup holds a process.  1 or 0. */
 static int
 nat_live(const struct ct_keep *k)
 {
-	char	b[256];
-	ssize_t	n;
-	int	fd;
-
 	(void)k;
-	if ((fd = open(keep_events, O_RDONLY | O_CLOEXEC)) < 0)
-		return (0);
-	n = read(fd, b, sizeof(b) - 1);
-	(void)close(fd);
-	if (n <= 0)
-		return (0);
-	b[n] = '\0';
-	return (strstr(b, "populated 1") != NULL);
+	return (ct_cg_populated(keep_cg) == 1);
 }
 
 /*
@@ -923,9 +958,8 @@ nat_keep_start(const char *user, uid_t uid, const char *name,
 		(void)setsid();
 		(void)snprintf(p, sizeof(p), "%s/cgroup.procs", cg);
 		(void)snprintf(me, sizeof(me), "%d", (int)getpid());
-		(void)snprintf(keep_events, sizeof(keep_events),
-		    CT_USERS_CG "/%lu/%s/ct/cgroup.events", (unsigned long)uid,
-		    name);
+		(void)snprintf(keep_cg, sizeof(keep_cg), CT_USERS_CG
+		    "/%lu/%s/ct", (unsigned long)uid, name);
 		if (sys_put(p, me) != 0)
 			_exit(1);
 		memset(&k, 0, sizeof(k));
@@ -971,20 +1005,24 @@ nat_ns_ok(int ns, uid_t uid)
 
 /*
  * One request whole within CT_PLACE_DEADLINE_S, nothing past it, an fd
- * sent with it into *ns (none: -1; past one, refused).  NULL, or why.
+ * sent with it into *ns (none: -1; past one, all closed, refused).
+ * NULL, or why.
  */
+#define NAT_FDS		4	/* fds a request's buffer takes in, to close */
 static const char *
 nat_recv(int fd, struct ct_nat_req *q, int *ns)
 {
 	union {
 		struct cmsghdr	h;
-		char		b[CMSG_SPACE(sizeof(int))];
+		char		b[CMSG_SPACE(NAT_FDS * sizeof(int))];
 	}			 cm;
 	struct timeval		 tv = { CT_PLACE_DEADLINE_S, 0 };
 	struct msghdr		 mh;
 	struct cmsghdr		*c;
 	struct iovec		 iov;
 	ssize_t			 n;
+	size_t			 i, k;
+	int			 fds[NAT_FDS], nfd = 0;
 	char			 extra;
 
 	*ns = -1;
@@ -999,14 +1037,28 @@ nat_recv(int fd, struct ct_nat_req *q, int *ns)
 	mh.msg_control = cm.b;
 	mh.msg_controllen = sizeof(cm.b);
 	n = recvmsg(fd, &mh, MSG_WAITALL | MSG_CMSG_CLOEXEC);
+	/* Every fd sent taken, the first kept, any more closed, refused. */
 	for (c = n > 0 ? CMSG_FIRSTHDR(&mh) : NULL; c != NULL;
-	    c = CMSG_NXTHDR(&mh, c))
-		if (c->cmsg_level == SOL_SOCKET &&
-		    c->cmsg_type == SCM_RIGHTS &&
-		    c->cmsg_len == CMSG_LEN(sizeof(int)))
-			memcpy(ns, CMSG_DATA(c), sizeof(int));
-	if (mh.msg_flags & MSG_CTRUNC)
+	    c = CMSG_NXTHDR(&mh, c)) {
+		if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS)
+			continue;
+		k = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+		for (i = 0; i < k; i++) {
+			if (nfd < NAT_FDS)
+				memcpy(&fds[nfd], CMSG_DATA(c) + i *
+				    sizeof(int), sizeof(int));
+			nfd++;
+		}
+	}
+	for (i = 1; i < (size_t)nfd && i < NAT_FDS; i++)
+		(void)close(fds[i]);
+	if (nfd > 1 || (mh.msg_flags & MSG_CTRUNC)) {
+		if (nfd > 0)
+			(void)close(fds[0]);
 		return ("one fd at most");
+	}
+	if (nfd == 1)
+		*ns = fds[0];
 	if (n != (ssize_t)sizeof(*q))
 		return ("a short or slow request");
 	if (recv(fd, &extra, 1, MSG_DONTWAIT) > 0)
@@ -1014,18 +1066,86 @@ nat_recv(int fd, struct ct_nat_req *q, int *ns)
 	return (NULL);
 }
 
+/* a, lan0's gateway (/proc/net/route's default via lan0)?  1 or 0. */
+static int
+nat_lan_gw(uint32_t a)
+{
+	char		 l[256], ifn[32];
+	unsigned int	 dst, gw;
+	FILE		*f;
+	int		 hit = 0;
+
+	if ((f = fopen("/proc/net/route", "re")) == NULL)
+		return (0);
+	while (!hit && fgets(l, sizeof(l), f) != NULL)
+		hit = sscanf(l, "%31s %x %x", ifn, &dst, &gw) == 3 &&
+		    strcmp(ifn, "lan0") == 0 && dst == 0 && ntohl(gw) == a;
+	(void)fclose(f);
+	return (hit);
+}
+
+/* a, an address of the host's on lan0?  1 or 0. */
+static int
+nat_lan_mine(uint32_t a)
+{
+	struct ifaddrs	*ifa, *i;
+	int		 hit = 0;
+
+	if (getifaddrs(&ifa) != 0)
+		return (0);
+	for (i = ifa; i != NULL && !hit; i = i->ifa_next)
+		hit = i->ifa_addr != NULL && i->ifa_addr->sa_family ==
+		    AF_INET && strcmp(i->ifa_name, "lan0") == 0 &&
+		    ntohl(((struct sockaddr_in *)(void *)i->ifa_addr)->
+		    sin_addr.s_addr) == a;
+	freeifaddrs(ifa);
+	return (hit);
+}
+
+/* a, a static lan0 address root granted any user (ct allow -l)?  1, 0. */
+static int
+nat_lan_granted(uint32_t a)
+{
+	struct ct_record	 rec;
+	struct dirent		*d;
+	DIR			*dp;
+	char			 u[VM_USER_MAX + 1];
+	size_t			 i, n;
+	int			 hit = 0;
+
+	if ((dp = opendir(CT_USERS)) == NULL)
+		return (0);
+	while (!hit && (d = readdir(dp)) != NULL) {
+		n = strlen(d->d_name);
+		if (n <= 5 || n - 5 > VM_USER_MAX ||
+		    strcmp(d->d_name + n - 5, ".yaml") != 0)
+			continue;
+		(void)snprintf(u, sizeof(u), "%.*s", (int)(n - 5), d->d_name);
+		if (!ct_user_name_ok(u) || ct_record_read(u, &rec) != 0)
+			continue;
+		for (i = 0; i < rec.nlan; i++)
+			hit |= !rec.lan[i].dhcp && rec.lan[i].addr == a;
+	}
+	(void)closedir(dp);
+	return (hit);
+}
+
 /*
  * CT_NAT_LEASE, the ct user's (a keeper's): user's name's lease, its
- * record lan0: dhcp's, written root's in CT_NAT_DIR or, none, taken
- * away.  NULL, or why.
+ * record lan0: dhcp's and root's grant still dhcp (rec), written root's
+ * in CT_NAT_RUN or, none, taken away.  The keeper hears the lease in the
+ * user's own namespace, theirs to forge: one on VMNAT_BR's subnet, a
+ * static address root granted, the host's lan0 address or its gateway
+ * refused.  NULL, or why.
  */
 static const char *
-nat_lease(const struct ct_nat_req *q)
+nat_lease(const struct ct_nat_req *q, const struct ct_record *rec)
 {
 	struct ct_conf	c;
 	struct vm_map	m = { NULL, 0 };
 	struct in_addr	in;
 	char		p[PATH_MAX], t[PATH_MAX + 8], b[64], a[INET_ADDRSTRLEN];
+	size_t		i;
 	int		fd, n, dhcp;
 
 	nat_path(p, sizeof(p), q->user, q->name, ".yaml");
@@ -1034,14 +1154,25 @@ nat_lease(const struct ct_nat_req *q)
 	    c.lan.dhcp;
 	ct_conf_free(&c);
 	vm_map_free(&m);
-	if (!dhcp)
-		return ("no record of lan0: dhcp");
-	nat_path(p, sizeof(p), q->user, q->name, CT_NAT_LEASE_EXT);
+	for (i = 0; dhcp && i < rec->nlan && !rec->lan[i].dhcp; i++)
+		continue;
+	if (!dhcp || i == rec->nlan)
+		return ("no lan0: dhcp of root's grant");
+	nat_lease_path(p, sizeof(p), q->user, q->name);
 	if (q->addr == 0)
 		return (unlink(p) != 0 && errno != ENOENT ? "not taken away" :
 		    NULL);
 	if ((q->addr & VMNAT_MASK) == VMNAT_NET)
 		return ("a lease on " VMNAT_BR "'s subnet");
+	if (nat_lan_granted(q->addr))
+		return ("a lease of a static address root granted");
+	if (nat_lan_mine(q->addr))
+		return ("a lease of the host's lan0 address");
+	if (nat_lan_gw(q->addr))
+		return ("a lease of lan0's gateway");
+	(void)mkdir(CT_NAT_RUN, 0700);
+	(void)snprintf(t, sizeof(t), CT_NAT_RUN "/%s", q->user);
+	(void)mkdir(t, 0700);
 	in.s_addr = htonl(q->addr);
 	(void)inet_ntop(AF_INET, &in, a, sizeof(a));
 	n = snprintf(b, sizeof(b), "%s/%d\n", a, (int)q->bits);
@@ -1084,8 +1215,11 @@ nat_serve(int fd, uid_t uid)
 		why = "not allowed";
 	else
 		(void)strlcpy(user, pw->pw_name, sizeof(user));
-	if (why != NULL || (q.op == CT_NAT_NICS ? (why = nat_ns_ok(ns,
-	    uid)) != NULL : ns >= 0 ? (why = "no fd but a NICs'") != NULL : 0))
+	if (why == NULL && q.op == CT_NAT_NICS)
+		why = nat_ns_ok(ns, uid);
+	else if (why == NULL && ns >= 0)
+		why = "no fd but a NICs'";
+	if (why != NULL)
 		goto refuse;
 	(void)strlcpy(q.user, user, sizeof(q.user));
 	if (ct_record_read(user, &rec) != 0 || (q.op != CT_NAT_LEASE &&
@@ -1094,11 +1228,11 @@ nat_serve(int fd, uid_t uid)
 		goto refuse;
 	}
 	if (q.op == CT_NAT_LEASE)
-		why = nat_lease(&q);
+		why = nat_lease(&q, &rec);
 	else if (nat_lay(&q, &rec, user, q.op == CT_NAT_NICS, &c,
 	    &why) == 0 && q.op == CT_NAT_NICS) {
 		nat_keep_kill(user, q.name);
-		nat_path(p, sizeof(p), user, q.name, CT_NAT_LEASE_EXT);
+		nat_lease_path(p, sizeof(p), user, q.name);
 		(void)unlink(p);
 		if (ct_nics_give(q.name, &c, ns) != 0)
 			why = "its NICs not laid";
@@ -1109,10 +1243,14 @@ nat_serve(int fd, uid_t uid)
 	ct_conf_free(&c);
 	if (why != NULL)
 		goto refuse;
-	(void)kill(getppid(), SIGHUP);
-	printf("%s: %s's %s: %s\n", VMNAT_BR, user, q.name, q.op ==
-	    CT_NAT_NICS ? "NICs laid" : q.op == CT_NAT_PORTS ? "forwards" :
-	    q.addr != 0 ? "leased" : "lease gone");
+	(void)kill(nat_main, SIGHUP);
+	if (q.op == CT_NAT_NICS)
+		why = "NICs laid";
+	else if (q.op == CT_NAT_PORTS)
+		why = "forwards";
+	else
+		why = q.addr != 0 ? "leased" : "lease gone";
+	printf("%s: %s's %s: %s\n", VMNAT_BR, user, q.name, why);
 	(void)fflush(stdout);
 	ct_ans_send(fd, 0, 0, NULL);
 	return (0);
@@ -1125,112 +1263,205 @@ refuse:
 	return (1);
 }
 
+/* user's name's keeper's cgroup, emptied (cgroup.kill) and removed. */
+static void
+nat_keep_gone(const char *user, const char *name)
+{
+	char	p[PATH_MAX];
+	int	i;
+
+	nat_keep_kill(user, name);
+	(void)snprintf(p, sizeof(p), CT_NAT_KEEP_CG "/%s.%s", user, name);
+	for (i = 0; i < 50 && rmdir(p) != 0 && errno == EBUSY; i++)
+		(void)usleep(20000);
+}
+
+/*
+ * user's name's record held to rec, root's grants now (fwd_read's, at
+ * every lay): a forward on a port no more granted taken out, the record
+ * written again; its lan0 no more granted, its keeper's gone (the pins
+ * leave its port none: nat_lan_pins).  Said.
+ */
+static void
+nat_regrant(const char *user, const char *name, const struct ct_record *rec)
+{
+	struct net_nat_fwd	 x;
+	struct vm_map		 m = { NULL, 0 };
+	struct vm_opt		*o;
+	char			 p[PATH_MAX], head[128];
+	size_t			 j;
+	int			 cut = 0;
+
+	nat_path(p, sizeof(p), user, name, ".yaml");
+	if (nat_map_read(p, &m) != 1)
+		return;
+	o = vm_map_get(&m, VM_FWD_KEY);
+	for (j = 0; o != NULL && j < o->n;) {
+		if (o->v[j] != NULL && vm_fwd_parse(o->v[j], &x) == 0 &&
+		    ct_granted(rec, x.host)) {
+			j++;
+			continue;
+		}
+		free(o->v[j]);
+		memmove(&o->v[j], &o->v[j + 1], (o->n - j - 1) *
+		    sizeof(*o->v));
+		o->n--;
+		cut++;
+	}
+	if (o != NULL && o->n == 0)
+		vm_map_del(&m, VM_FWD_KEY);
+	(void)snprintf(head, sizeof(head), "# swmtool vmnat: %s's %s\n",
+	    user, name);
+	if (cut > 0 && vm_yaml_write(p, &m, head) == 0)
+		printf("%s: %s's %s: %d forward%s no more granted, taken "
+		    "out\n", VMNAT_BR, user, name, cut, cut == 1 ? "" : "s");
+	if (!nat_lan_ok(&m, rec))
+		nat_keep_gone(user, name);
+	vm_map_free(&m);
+}
+
 /*
  * The records whose container is gone (its root, its user's record),
- * and their leases, removed: before a read, so their pool's addresses,
- * ports and pins are free.  Quiet but for what it removes.
+ * their leases and their keepers' cgroups, removed; the rest held to
+ * their user's grants (nat_regrant): before a read, so their pool's
+ * addresses, ports and pins are free, and no record outlasts a grant.
+ * A keeper's cgroup emptied (its run's end) removed.
  */
 static void
 nat_prune(void)
 {
-	struct vm_name	*names;
-	char		 u[VM_USER_MAX + 1], n[VM_NAME_MAX + 1], p[PATH_MAX];
-	int		 k, i;
+	struct ct_record	 rec;
+	struct nat_rec		*r;
+	struct vm_name		*u;
+	struct dirent		*d;
+	DIR			*dp;
+	char			 p[PATH_MAX];
+	int			 k, i;
 
-	if ((k = sv_scan(&ct_nat_kind, &names)) <= 0)
+	if ((k = nat_recs(&r)) < 0)
 		return;
 	for (i = 0; i < k; i++) {
-		if (nat_split(names[i].s, u, n) == 0 && nat_ct_there(u, n))
+		if (nat_ct_there(r[i].user, r[i].name)) {
+			if (ct_record_read(r[i].user, &rec) == 0)
+				nat_regrant(r[i].user, r[i].name, &rec);
 			continue;
-		(void)snprintf(p, sizeof(p), CT_NAT_DIR "/%s.yaml",
-		    names[i].s);
+		}
+		nat_path(p, sizeof(p), r[i].user, r[i].name, ".yaml");
 		(void)unlink(p);
-		(void)snprintf(p, sizeof(p), CT_NAT_DIR "/%s" CT_NAT_LEASE_EXT,
-		    names[i].s);
+		nat_lease_path(p, sizeof(p), r[i].user, r[i].name);
 		(void)unlink(p);
-		printf("%s: %s: its container gone, its record removed\n",
-		    VMNAT_BR, names[i].s);
+		nat_keep_gone(r[i].user, r[i].name);
+		printf("%s: %s's %s: its container gone, its record removed\n",
+		    VMNAT_BR, r[i].user, r[i].name);
 	}
-	free(names);
+	free(r);
+	/* A user's directory with no record left: gone (ENOTEMPTY kept). */
+	if ((k = ct_nat_users(&u)) > 0) {
+		for (i = 0; i < k; i++) {
+			(void)snprintf(p, sizeof(p), CT_NAT_DIR "/%s", u[i].s);
+			(void)rmdir(p);
+		}
+		free(u);
+	}
+	if ((dp = opendir(CT_NAT_KEEP_CG)) == NULL)
+		return;
+	while ((d = readdir(dp)) != NULL)
+		if (d->d_name[0] != '.' && d->d_type == DT_DIR) {
+			(void)snprintf(p, sizeof(p), CT_NAT_KEEP_CG "/%s",
+			    d->d_name);
+			(void)rmdir(p);
+		}
+	(void)closedir(dp);
 }
 
-/* p's first n pins: one at address a?  1 or 0. */
+/*
+ * A record's lan0 (m's) of rec's grants: dhcp granted, or its static
+ * address one root granted.  None: 1 too (no lan0 to hold).  1 or 0.
+ */
 static int
-nat_pin_taken(const struct net_nat_pin *p, size_t n, uint32_t a)
+nat_lan_ok(const struct vm_map *m, const struct ct_record *rec)
 {
-	size_t	i;
+	const struct vm_opt	*o;
+	struct ct_lan		 l;
+	size_t			 i;
 
-	for (i = 0; i < n; i++)
-		if (p[i].addr == a)
+	if ((o = vm_map_get(m, "lan0")) == NULL || o->n != 1 ||
+	    o->v[0] == NULL || ct_lan_parse(o->v[0], &l) != NULL)
+		return (o == NULL);
+	for (i = 0; i < rec->nlan; i++)
+		if (l.dhcp ? rec->lan[i].dhcp : !rec->lan[i].dhcp &&
+		    rec->lan[i].addr == l.addr)
 			return (1);
 	return (0);
 }
 
 /*
  * A user's containers' lan0 NICs pinned after p's first n (max of them
- * all): its port CT_VETH_UHOST, its MAC; its address its record's static
- * one while root still grants it, its lease's (CT_NAT_LEASE_EXT) while
- * it holds one, else none: from 0.0.0.0 alone (a lease's asking) and
- * IPv6.  An address another pin has: none.  How many.
+ * all), the static addresses first, then the leases: its port
+ * (ct_nic_names', CT_VETH_USER's), its MAC; its address its record's
+ * static one, its lease's (CT_NAT_RUN) while it holds one, else none:
+ * a lease's asking alone and IPv6 (net_nat_bridge_pin).  An address
+ * any pin has already: none.  lan0 root no more grants (nat_lan_ok): no
+ * pin, so its port sends nothing.  How many.
  */
 static size_t
 nat_lan_pins(struct net_nat_pin *p, size_t n, size_t max)
 {
-	struct vm_name		*names;
+	struct nat_rec		*r;
 	struct ct_record	 rec;
 	struct ct_conf		 c;
 	struct vm_map		 m;
 	struct in_addr		 in;
-	char			 u[VM_USER_MAX + 1], nm[VM_NAME_MAX + 1];
-	char			 path[PATH_MAX], eth[IFNAMSIZ], *b;
+	const char		*u, *nm;
+	char			 path[PATH_MAX], eth[IFNAMSIZ], peer[IFNAMSIZ];
+	char			*b;
 	uint32_t		 a;
-	size_t			 len, j, got = 0;
-	int			 k, i, x;
+	size_t			 len, got = 0;
+	int			 k, i, x, pass;
 
-	if ((k = sv_scan(&ct_nat_kind, &names)) <= 0)
+	if ((k = nat_recs(&r)) <= 0)
 		return (0);
-	for (i = 0; i < k && n + got < max; i++) {
-		if (nat_split(names[i].s, u, nm) != 0)
-			continue;
-		memset(&m, 0, sizeof(m));
-		memset(&c, 0, sizeof(c));
-		nat_path(path, sizeof(path), u, nm, ".yaml");
-		if (nat_map_read(path, &m) != 1 ||
-		    nat_conf(path, &m, &c) != 0 ||
-		    (x = ct_lan_eth(&c, eth)) < 0) {
+	for (pass = 0; pass < 2; pass++)
+		for (i = 0; i < k && n + got < max; i++) {
+			u = r[i].user;
+			nm = r[i].name;
+			memset(&m, 0, sizeof(m));
+			memset(&c, 0, sizeof(c));
+			nat_path(path, sizeof(path), u, nm, ".yaml");
+			if (nat_map_read(path, &m) != 1 ||
+			    nat_conf(path, &m, &c) != 0 ||
+			    (x = ct_lan_eth(&c, eth)) < 0 ||
+			    c.lan.dhcp != pass ||
+			    ct_record_read(u, &rec) != 0 ||
+			    !nat_lan_ok(&m, &rec)) {
+				vm_map_free(&m);
+				ct_conf_free(&c);
+				continue;
+			}
+			a = c.lan.addr;
+			nat_lease_path(path, sizeof(path), u, nm);
+			if (c.lan.dhcp &&
+			    vm_file_read(path, 64, &b, &len) == 0) {
+				b[strcspn(b, "/\n")] = '\0';
+				if (inet_pton(AF_INET, b, &in) == 1)
+					a = ntohl(in.s_addr);
+				free(b);
+			}
+			if (a != 0 && vm_pin_taken(p, n + got, a)) {
+				warnx("lan0: %s's %s: a second guest's "
+				    "address: not pinned to it", u, nm);
+				a = 0;
+			}
+			memset(&p[n + got], 0, sizeof(p[0]));
+			memcpy(p[n + got].mac, c.nic[x].mac,
+			    sizeof(p[0].mac));
+			ct_nic_names(&c.nic[x], x, p[n + got].port, peer);
+			p[n + got].addr = a;
+			got++;
 			vm_map_free(&m);
 			ct_conf_free(&c);
-			continue;
 		}
-		a = 0;
-		if (!c.lan.dhcp && ct_record_read(u, &rec) == 0)
-			for (j = 0; j < rec.nlan; j++)
-				if (!rec.lan[j].dhcp &&
-				    rec.lan[j].addr == c.lan.addr)
-					a = c.lan.addr;
-		nat_path(path, sizeof(path), u, nm, CT_NAT_LEASE_EXT);
-		if (c.lan.dhcp && vm_file_read(path, 64, &b, &len) == 0) {
-			b[strcspn(b, "/\n")] = '\0';
-			if (inet_pton(AF_INET, b, &in) == 1)
-				a = ntohl(in.s_addr);
-			free(b);
-		}
-		if (a != 0 && nat_pin_taken(p, n + got, a)) {
-			warnx("lan0: %s's %s: a second guest's address: not "
-			    "pinned", u, nm);
-			a = 0;
-		}
-		memset(&p[n + got], 0, sizeof(p[0]));
-		memcpy(p[n + got].mac, c.nic[x].mac, sizeof(p[0].mac));
-		(void)snprintf(p[n + got].port, sizeof(p[0].port),
-		    CT_VETH_UHOST, c.nic[x].mac[3], c.nic[x].mac[4],
-		    c.nic[x].mac[5], x & 1);
-		p[n + got].addr = a;
-		got++;
-		vm_map_free(&m);
-		ct_conf_free(&c);
-	}
-	free(names);
+	free(r);
 	return (got);
 }
 
@@ -1269,7 +1500,7 @@ nat_take(int lfd, const int *shut, size_t n)
 	size_t		j;
 	int		fd, slot;
 
-	if ((fd = ct_helper_take(lfd, &nat_book, nat_known, &uid,
+	if ((fd = ct_helper_take(lfd, &nat_book, nat_known, nat_ct_uid, &uid,
 	    &slot)) < 0)
 		return;
 	(void)fflush(stdout);
@@ -1336,6 +1567,7 @@ cmd_vmnat(int argc, char **argv)
 	if (sigprocmask(SIG_BLOCK, &set, NULL) != 0 ||
 	    (hup = signalfd(-1, &set, SFD_NONBLOCK | SFD_CLOEXEC)) == -1)
 		err(1, "SIGHUP");
+	nat_main = getpid();
 	/* The keepers' ids; none: a user's lan0: dhcp is refused. */
 	if ((pw = getpwnam(CT_USER)) != NULL) {
 		nat_ct_uid = pw->pw_uid;
@@ -1372,8 +1604,9 @@ cmd_vmnat(int argc, char **argv)
 		pfd[3].revents = 0;
 		/* No timer but a read or a lay due: a wait on events alone. */
 		now = sv_now_ms();
-		due = resolv_due == 0 ? lay_due : lay_due == 0 ? resolv_due :
-		    resolv_due < lay_due ? resolv_due : lay_due;
+		due = resolv_due;
+		if (due == 0 || (lay_due != 0 && lay_due < due))
+			due = lay_due;
 		if (poll(pfd, 4, due == 0 ? -1 : due <= now ? 0 :
 		    (int)(due - now)) == -1) {
 			if (errno == EINTR)

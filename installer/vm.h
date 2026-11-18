@@ -452,6 +452,8 @@ size_t	vm_fwds(const struct vm_text *t, struct net_nat_fwd *f, size_t max);
  */
 struct net_nat_pin;
 size_t	vm_pins(const struct vm_text *t, struct net_nat_pin *p, size_t max);
+/* p's n pins: one at address a?  1 or 0. */
+int	vm_pin_taken(const struct net_nat_pin *p, size_t n, uint32_t a);
 /*
  * The host's own socket on proto's port p (/proc/net's tables): a TCP
  * one listening, a UDP one bound, IPv4 or IPv6.  1, 0, or -1 said.

@@ -607,7 +607,8 @@ ct_sample(const char *name, pid_t pid, struct vt_stats *st)
 	ct_sample_cg(dir, pid, st);
 	if (ct_conf_of(name, &c, 0) != 0)
 		return;
-	if (c.net == CT_NET_BRIDGE)
+	/* A user's YAML asks: its MACs are vmnat's, its ports none known. */
+	if (c.net == CT_NET_BRIDGE && !c.asked)
 		for (i = 0; i < c.nnic; i++) {
 			ct_nic_names(&c.nic[i], (int)i, host, peer);
 			(void)vt_net_if("/sys", host, &st->taps, &st->nrx,

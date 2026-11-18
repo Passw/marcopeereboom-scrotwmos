@@ -344,9 +344,8 @@ pin_ct(const struct vm_map *m, uint8_t mac[VM_MAC_LEN],
 	return (1);
 }
 
-/* p's n pins: one at address a?  1 or 0. */
-static int
-pin_taken(const struct net_nat_pin *p, size_t n, uint32_t a)
+int
+vm_pin_taken(const struct net_nat_pin *p, size_t n, uint32_t a)
 {
 	size_t	i;
 
@@ -376,7 +375,7 @@ vm_pins(const struct vm_text *t, struct net_nat_pin *p, size_t max)
 		}
 		in.s_addr = htonl(a);
 		(void)inet_ntop(AF_INET, &in, as, sizeof(as));
-		if (pin_taken(p, n, a)) {
+		if (vm_pin_taken(p, n, a)) {
 			warnx("%s %s: a second guest's: not pinned", VMNAT_BR,
 			    as);
 			continue;

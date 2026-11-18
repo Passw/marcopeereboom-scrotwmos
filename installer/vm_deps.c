@@ -461,7 +461,7 @@ ct_subid_retire(const char *buf, size_t len, const char *owner, char **out,
 		if (k > 0 && p[k - 1] == '\n')
 			k--;
 		if (r == 1 && ct_range_line(name, s, c, owner)) {
-			(void)fputs(CT_RETIRED, f);
+			(void)fputs(CT_SPENT, f);
 			(void)fwrite(p + strlen(name), 1, k - strlen(name), f);
 			n++;
 		} else
@@ -474,6 +474,70 @@ ct_subid_retire(const char *buf, size_t len, const char *owner, char **out,
 		return (-1);
 	}
 	return (n);
+}
+
+/* qsort's: two ranges, [0] their start, by it. */
+static int
+span_cmp(const void *a, const void *b)
+{
+	const unsigned long long	*x = a, *y = b;
+
+	return (x[0] < y[0] ? -1 : x[0] > y[0]);
+}
+
+int
+ct_subid_coalesce(const char *buf, size_t len, char **out, size_t *olen)
+{
+	unsigned long long	 s, c, (*sp)[2] = NULL, (*g)[2];
+	const char		*p, *q;
+	char			 name[256];
+	FILE			*f;
+	size_t			 k, n = 0, i;
+	int			 r;
+
+	*out = NULL;
+	if ((f = open_memstream(out, olen)) == NULL)
+		return (-1);
+	for (p = buf; p < buf + len; p = q) {
+		q = p;
+		if ((r = subid_line(&q, name, sizeof(name), &s, &c)) == 0)
+			break;
+		if (r == 1 && strcmp(name, CT_SPENT) == 0) {
+			if ((g = reallocarray(sp, n + 1, sizeof(*sp))) == NULL)
+				goto fail;
+			sp = g;
+			sp[n][0] = s;
+			sp[n++][1] = c;
+			continue;
+		}
+		k = (size_t)(q - p);
+		if (k > 0 && p[k - 1] == '\n')
+			k--;
+		(void)fwrite(p, 1, k, f);
+		(void)fputc('\n', f);
+	}
+	if (n > 0)
+		qsort(sp, n, sizeof(*sp), span_cmp);
+	for (i = 0; i < n; i = k) {
+		s = sp[i][0];
+		c = sp[i][1];
+		for (k = i + 1; k < n && sp[k][0] == s + c; k++)
+			c += sp[k][1];
+		(void)fprintf(f, CT_SPENT ":%llu:%llu\n", s, c);
+	}
+	free(sp);
+	if (fclose(f) != 0) {
+		free(*out);
+		*out = NULL;
+		return (-1);
+	}
+	return (0);
+fail:
+	free(sp);
+	(void)fclose(f);
+	free(*out);
+	*out = NULL;
+	return (-1);
 }
 
 int

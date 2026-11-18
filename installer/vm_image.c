@@ -311,25 +311,71 @@ text_kind(struct vm_text *t, const struct sv_kind *kind, int skip)
 	return (rc);
 }
 
-const struct sv_kind	ct_nat_kind = { "ct", CT_NAT_DIR, NULL, NULL,
-    NULL, NULL, NULL, 0, 0, NULL };
+/* scandir's filter: a directory of a user's name. */
+static int
+is_user(const struct dirent *d)
+{
+	return ((d->d_type == DT_DIR || d->d_type == DT_UNKNOWN) &&
+	    ct_user_name_ok(d->d_name));
+}
+
+int
+ct_nat_users(struct vm_name **users)
+{
+	struct dirent	**d = NULL;
+	int		  n, i;
+
+	*users = NULL;
+	if ((n = scandir(CT_NAT_DIR, &d, is_user, alphasort)) < 0) {
+		if (errno == ENOENT)
+			return (0);
+		warn("%s", CT_NAT_DIR);
+		return (-1);
+	}
+	if (n > 0 && (*users = calloc((size_t)n, sizeof(**users))) == NULL)
+		warn("calloc");
+	for (i = 0; i < n; i++) {
+		if (*users != NULL)
+			(void)strlcpy((*users)[i].s, d[i]->d_name,
+			    sizeof((*users)[i].s));
+		free(d[i]);
+	}
+	free(d);
+	return (n > 0 && *users == NULL ? -1 : n);
+}
+
+void
+ct_nat_kind(struct sv_kind *k, char *dir, size_t n, const char *user)
+{
+	(void)snprintf(dir, n, CT_NAT_DIR "/%s", user);
+	memset(k, 0, sizeof(*k));
+	k->kind = "ct";
+	k->dir = dir;
+}
 
 int
 vm_text_read(struct vm_text *t, int skip)
 {
-	size_t	n;
+	struct sv_kind	 k;
+	struct vm_name	*u = NULL;
+	char		 dir[PATH_MAX];
+	size_t		 n;
+	int		 nu = -1, i, rc = -1;
 
 	memset(t, 0, sizeof(*t));
 	if (text_add(t, "", 0) == 0 && text_kind(t, &vm_kind, skip) == 0 &&
-	    text_kind(t, &ct_kind, skip) == 0) {
+	    text_kind(t, &ct_kind, skip) == 0 && (nu = ct_nat_users(&u)) >= 0) {
 		n = t->nm;
-		if (text_kind(t, &ct_nat_kind, skip) == 0) {
-			t->nuser = t->nm - n;
-			return (0);
+		for (i = 0, rc = 0; i < nu && rc == 0; i++) {
+			ct_nat_kind(&k, dir, sizeof(dir), u[i].s);
+			rc = text_kind(t, &k, skip);
 		}
+		t->nuser = t->nm - n;
 	}
-	vm_text_free(t);
-	return (-1);
+	free(u);
+	if (rc != 0)
+		vm_text_free(t);
+	return (rc);
 }
 
 int
@@ -342,7 +388,7 @@ int
 vm_mac_new(struct vm_text *t, const char *name, char mac[VM_MAC_STR])
 {
 	uint8_t	d[SHA256_LEN];
-	char	s[VM_NAME_MAX + 16];
+	char	s[VM_USER_MAX + VM_NAME_MAX + 16];	/* <user>.<name> too */
 	int	i;
 
 	for (i = 0; i < VM_MAC_TRIES; i++) {

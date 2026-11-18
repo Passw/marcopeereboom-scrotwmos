@@ -637,16 +637,17 @@ bind_host(int rootfd, const struct ct_bind *b)
  * (/etc/resolv.conf); lan0: dhcp's, its keeper's (CT_LEASE_RESOLV in the
  * wrapper).  0, or -1 said.
  */
+/*
+ * The resolver file src opened (O_PATH) for resolv_bind: the host's own
+ * followed (systemd-resolved's is a link); the keeper's, root's, a plain
+ * file or nothing.  Its fd, or -1 said.
+ */
 static int
-resolv_bind(int rootfd, const char *src, int follow)
+resolv_open(const char *src, int follow)
 {
 	struct stat	sb;
-	int		fd, rc;
+	int		fd;
 
-	/*
-	 * The host's own is followed (systemd-resolved's is a link); the
-	 * keeper's, root's in the wrapper, is a plain file or nothing.
-	 */
 	if ((fd = open(src, O_PATH | (follow ? 0 : O_NOFOLLOW) |
 	    O_CLOEXEC)) < 0 || (!follow && (fstat(fd, &sb) != 0 ||
 	    !S_ISREG(sb.st_mode)))) {
@@ -655,9 +656,14 @@ resolv_bind(int rootfd, const char *src, int follow)
 			(void)close(fd);
 		return (-1);
 	}
-	rc = bind_at(rootfd, "etc/resolv.conf", fd, "", 1, 1);
-	(void)close(fd);
-	return (rc);
+	return (fd);
+}
+
+/* fd, resolv_open's, bound over the root's resolver: 0, or -1 said. */
+static int
+resolv_bind(int rootfd, int fd)
+{
+	return (bind_at(rootfd, "etc/resolv.conf", fd, "", 1, 1));
 }
 
 int
@@ -732,17 +738,19 @@ out:
  * an overlay on it, its writes in a tmpfs on CT_RUN, which only this
  * namespace sees), /proc of its pid namespace, /sys with its own net
  * namespace (read-only; none on the host's), /dev, /run, the binds,
- * a user's seed (seed, not -1) copied into CT_SEED; then pivot_root.
+ * a user's seed (seed, not -1) copied into CT_SEED, lan0: dhcp's
+ * resolver (resolv, -1: root's, opened here) bound; then pivot_root.
  * 0, or -1 said.
  */
 static int
-root_lay(const struct ct_run *r, int seed, int *master, int *slave)
+root_lay(const struct ct_run *r, int seed, int resolv, int *master,
+    int *slave)
 {
 	const struct ct_conf	*c = r->conf;
 	char			 root[PATH_MAX], o[3 * PATH_MAX], size[48];
 	char			 lp[PATH_MAX];
 	size_t			 i;
-	int			 rootfd;
+	int			 rootfd, fd, rc;
 
 	ct_root_path(root, sizeof(root), r->name);
 	if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) {
@@ -786,15 +794,20 @@ root_lay(const struct ct_run *r, int seed, int *master, int *slave)
 	for (i = 0; i < c->nbind; i++)
 		if (bind_host(rootfd, &c->bind[i]) != 0)
 			goto fail;
-	if (r->pkgnet && resolv_bind(rootfd, "/etc/resolv.conf", 1) != 0)
-		goto fail;
-	/* A user's: vmnat's, root's, in the run's directory (vmnat.c). */
-	if (!r->pkgnet && c->lan.dhcp) {
+	fd = resolv;
+	if (r->pkgnet)
+		fd = resolv_open("/etc/resolv.conf", 1);
+	else if (c->lan.dhcp && fd < 0) {
 		(void)snprintf(lp, sizeof(lp), "%s/%s/" CT_LEASE_RESOLV,
-		    ct_at.user != NULL ? ct_at.run : ct_at.dir, r->name);
-		if (resolv_bind(rootfd, lp, 0) != 0)
-			goto fail;
+		    ct_at.dir, r->name);
+		fd = resolv_open(lp, 0);
 	}
+	rc = (r->pkgnet || c->lan.dhcp) && (fd < 0 ||
+	    resolv_bind(rootfd, fd) != 0);
+	if (fd >= 0 && fd != resolv)
+		(void)close(fd);
+	if (rc)
+		goto fail;
 	if (fchdir(rootfd) != 0 || syscall(SYS_pivot_root, ".", ".") != 0 ||
 	    umount2(".", MNT_DETACH) != 0 || chdir("/") != 0) {
 		warn("pivot_root");
@@ -1164,11 +1177,21 @@ static int
 pid1_lay(const struct ct_run *r, struct pid1_fds *f)
 {
 	char	b, p[PATH_MAX];
-	int	rc, seed = -1;
+	int	rc, seed = -1, resolv = -1;
 
 	if (read(f->sync, &b, 1) != 1)
 		return (-1);
 	(void)close(f->sync);
+	/*
+	 * A user's lan0: dhcp resolver, vmnat's in their run's directory
+	 * (0700): opened while pid 1 is the user still, as the seed is.
+	 */
+	if (ct_at.user != NULL && !r->pkgnet && r->conf->lan.dhcp) {
+		(void)snprintf(p, sizeof(p), "%s/%s/" CT_LEASE_RESOLV,
+		    ct_at.run, r->name);
+		if ((resolv = resolv_open(p, 0)) < 0)
+			return (-1);
+	}
 	/*
 	 * A user's seed, in their ct/ (0700): opened while pid 1 is the user
 	 * still; copied by root_lay, its root, through this fd.
@@ -1184,6 +1207,8 @@ pid1_lay(const struct ct_run *r, struct pid1_fds *f)
 	if (root_be() != 0) {
 		if (seed >= 0)
 			(void)close(seed);
+		if (resolv >= 0)
+			(void)close(resolv);
 		return (-1);
 	}
 	if (syscall(SYS_unshare, CLONE_NEWCGROUP) != 0) {
@@ -1194,9 +1219,11 @@ pid1_lay(const struct ct_run *r, struct pid1_fds *f)
 		warn("sethostname");
 		return (-1);
 	}
-	rc = root_lay(r, seed, &f->master, &f->slave);
+	rc = root_lay(r, seed, resolv, &f->master, &f->slave);
 	if (seed >= 0)
 		(void)close(seed);
+	if (resolv >= 0)
+		(void)close(resolv);
 	if (rc != 0 ||
 	    (r->conf->net != CT_NET_HOST && net_lay(r->conf) != 0) ||
 	    caps_net_off() != 0)
@@ -2014,8 +2041,8 @@ ct_nics_give(const char *name, const struct ct_conf *c, int ns)
 	return (0);
 }
 
-/* nd's lease, "addr/bits", while it holds one (lease_put): root's. */
-static void
+/* nd's lease, "addr/bits", while it holds one (lease_put): root's. 0. */
+static int
 lease_note(const struct ct_keep *k, const struct net_dhcp *nd)
 {
 	struct in_addr	in;
@@ -2023,13 +2050,14 @@ lease_note(const struct ct_keep *k, const struct net_dhcp *nd)
 
 	if (!nd->bound) {
 		lease_put(k->name, NULL);
-		return;
+		return (0);
 	}
 	in.s_addr = nd->lease.addr;
 	(void)inet_ntop(AF_INET, &in, a, sizeof(a));
 	(void)snprintf(b, sizeof(b), "%s/%d\n", a,
 	    net_dhcp_mask_bits(ntohl(nd->lease.mask)));
 	lease_put(k->name, b);
+	return (0);
 }
 
 /*
@@ -2075,7 +2103,7 @@ keeper_end(const struct ct_keep *k, struct net_dhcp *nd)
 			continue;
 	nd->pid = -1;
 	net_dhcp_stop(nd);
-	k->note(k, nd);
+	(void)k->note(k, nd);
 	_exit(1);
 }
 
@@ -2090,7 +2118,7 @@ ct_keep(const struct ct_keep *k)
 	long long	again = 0, wait = CT_KEEP_RETRY;
 	uint32_t	had = 0;
 	pid_t		w;
-	int		st, d;
+	int		st, d, owed = 0;
 
 	if (syscall(SYS_setns, k->ns, CLONE_NEWNET) != 0) {
 		warn("%s: the keeper", k->name);
@@ -2142,8 +2170,11 @@ ct_keep(const struct ct_keep *k)
 			had = nd.bound ? nd.lease.addr : 0;
 			if (had != 0)
 				wait = CT_KEEP_RETRY;
-			k->note(k, &nd);
+			owed = 1;
 		}
+		/* Not taken (vmnat busy, restarting): told again next tick. */
+		if (owed && k->note(k, &nd) == 0)
+			owed = 0;
 	}
 }
 
