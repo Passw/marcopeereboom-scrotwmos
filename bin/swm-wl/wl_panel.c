@@ -3752,6 +3752,7 @@ f9_sample_rest(unsigned seq)
 	f9_table_fill(&f9t, fn, fn != NULL ? fnn : 0, f9_gs_ok ? &f9_gs :
 	    NULL, f9_roms_ok ? &f9_roms : NULL, f9_ns_ok ? &f9_ns : NULL);
 	free(fn);
+	f9_view_filled(&f9v, &f9t);
 	f9_appr_build();
 	f9_detail_sample();
 	f9_pop_sync();	/* a question its sample unasked: gone */
@@ -6662,6 +6663,7 @@ panel_toggle(int n, bool real)
 			f9_pinned = true;
 		}
 		memset(&f9v, 0, sizeof(f9v));
+		f9v.opened = true;
 		memset(&f9d, 0, sizeof(f9d));
 		ans_f9_cancel(&f9_ans);
 		f9_answer[0] = f9_answer_at[0] = '\0';

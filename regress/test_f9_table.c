@@ -18,7 +18,8 @@
  * test_f9_table -- F9's device table (bin/swm-wl/wl_f9.c) on a NUC's
  * functions and its GPU_STATUS, made up here:
  *
- *   rows     one a function by address, bridges last, kind bridge;
+ *   rows     one a function by address, those that wait first, bridges
+ *            last, kind bridge; F9 opened on the first that waits;
  *            kind by class (wifi the card F5 names), ids, driver, group
  *            ("shared" with another row), given to (cut with ~)
  *   state    a network function's dev_net_state words (in net VM, IOMMU
@@ -401,7 +402,7 @@ main(void)
 	bool		 ok, above, below;
 	int		 i, k, rows;
 
-	tally_plan(35);
+	tally_plan(36);
 	nuc_fill();
 	nuc_status();
 	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
@@ -1193,6 +1194,7 @@ static void
 measure_tests(void)
 {
 	static struct helper_net_status	ns;
+	struct f9_view			v;
 	char				ans[96];
 	bool				ok;
 
@@ -1234,6 +1236,20 @@ measure_tests(void)
 	ok = ok && f9_detail_confirm(&d) && d.ask_act == F9_ACT_MEASURE;
 	tally_check(ok, "measure: Wi-Fi waits beside a running net "
 	    "VM, Enter asks, y confirms");
+
+	/* The row that waits first: F9 opened selects it; a key before, not. */
+	memset(&v, 0, sizeof(v));
+	v.opened = true;
+	f9_view_filled(&v, &t);
+	ok = strcmp(t.d[0].addr, "0000:00:14.3") == 0 && t.d[0].waits &&
+	    !t.d[1].waits && f9_view_dev(&v, &t) == 0 && !v.opened;
+	memset(&v, 0, sizeof(v));
+	v.opened = true;
+	(void)f9_view_key(&v, &t, 20, 0, F9_DOWN);
+	f9_view_filled(&v, &t);
+	ok = ok && f9_view_dev(&v, &t) == 1;
+	tally_check(ok, "measure: the row that waits first, selected as F9 "
+	    "opens");
 
 	/* Measuring: its step on its row, no key; then OK. */
 	(void)snprintf(ns.measure_addr, sizeof(ns.measure_addr),

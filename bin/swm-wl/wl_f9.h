@@ -59,6 +59,7 @@ struct f9_dev {
 	char		state[32];
 	int		rom;		/* its record in roms, -1 */
 	bool		bridge;		/* a bridge's row: last */
+	bool		waits;		/* Enter asks: a row first */
 	int		meas;		/* F9_MEAS_* */
 	char		meas_w[64];	/* its measure's step, "" none */
 	uint32_t	ends;		/* F9_MEAS_OK: sessions it ends */
@@ -79,6 +80,7 @@ struct f9_table {
  */
 struct f9_view {
 	int		top, sel;
+	bool		opened;		/* F9 opened: f9_view_filled */
 };
 
 /*
@@ -137,7 +139,8 @@ struct f9_detail {
  * (NULL: not read), a GPU's gpu_hand_label, the others' by driver.  Its
  * group's share and who has it from every function.  Each row its record
  * in GPU_ROMS roms (NULL: not read), the records' table's rows counted;
- * the bridges last, kind "bridge".  Past F9_DEVS counted.
+ * the rows that wait first, the bridges last, kind "bridge".  Past
+ * F9_DEVS counted.
  */
 void	f9_table_fill(struct f9_table *, const struct gpu_fn *, size_t,
 	    const struct helper_gpu_status *, const struct helper_gpu_roms *,
@@ -165,6 +168,11 @@ void	f9_view_fix(struct f9_view *, const struct f9_table *, int, int);
  */
 int	f9_view_key(struct f9_view *, const struct f9_table *, int, int,
 	    int);
+/*
+ * t filled: v just opened selects t's first row that waits, as F9 opens
+ * on it; any key before it keeps the selection.
+ */
+void	f9_view_filled(struct f9_view *, const struct f9_table *);
 /*
  * Screen line i: the part's line, its index returned, or -1 and
  * the table's line in raw ("" none).

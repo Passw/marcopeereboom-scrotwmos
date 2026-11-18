@@ -39,11 +39,11 @@
 			"%-12s  %s"
 #define F9_ROM_ROW	"%c %-12.12s  %-4s  %-9s  %-9s  %-18s  %s"
 
-/* A row's place: a function, a bridge; then its address. */
+/* A row's place: one that waits, a function, a bridge; then its address. */
 static int
 f9_rank(const struct f9_dev *d)
 {
-	return (d->bridge ? 1 : 0);
+	return (d->waits ? 0 : d->bridge ? 2 : 1);
 }
 
 static int
@@ -73,6 +73,22 @@ static bool
 f9_holds(const char *drv)
 {
 	return (strcmp(drv, "pci-stub") == 0 || strcmp(drv, "vfio-pci") == 0);
+}
+
+/*
+ * What Enter asks on v's row, h its GPU_STATUS (NULL none): its ROM's
+ * approval (gpu_approvable), a NIC's measure's, its measure.
+ */
+static int
+f9_act_of(const struct helper_gpu *h, const struct f9_dev *v)
+{
+	if (h != NULL && gpu_approvable(h))
+		return (F9_ACT_ROM);
+	if (v->meas == F9_MEAS_OK)
+		return (F9_ACT_NIC);
+	if (v->meas == F9_MEAS_CAN)
+		return (F9_ACT_MEASURE);
+	return (F9_ACT_NONE);
 }
 
 /* Each of n rows in at's group, at too: given to who. */
@@ -272,14 +288,16 @@ f9_table_fill(struct f9_table *t, const struct gpu_fn *fn, size_t nfn,
 			    "measure VM" : h->user);
 	}
 	for (i = 0; i < n; i++) {
-		f9_state(&all[i], f9_status(gs, all[i].addr), ns);
+		h = f9_status(gs, all[i].addr);
+		f9_state(&all[i], h, ns);
+		all[i].waits = f9_act_of(h, &all[i]) != F9_ACT_NONE;
 		t->measuring = t->measuring || all[i].meas == F9_MEAS_RUN;
 		all[i].rom = f9_rom_of(roms, all[i].addr, all[i].vendor,
 		    all[i].device);
 	}
 	/*
-	 * The functions by address, the bridges last; cut after it all:
-	 * the first F9_DEVS, the rest counted.
+	 * The rows that wait, the functions, the bridges, each by address;
+	 * cut after it all: the first F9_DEVS, the rest counted.
 	 */
 	qsort(all, (size_t)n, sizeof(all[0]), f9_rowcmp);
 	t->n = n < F9_DEVS ? n : F9_DEVS;
@@ -417,13 +435,23 @@ f9_view_fix(struct f9_view *v, const struct f9_table *t, int rows, int part)
 		v->top = 0;
 }
 
+void
+f9_view_filled(struct f9_view *v, const struct f9_table *t)
+{
+	if (v->opened && t->n > 0 && t->d[0].waits)
+		v->sel = t->nrec;
+	v->opened = false;
+}
+
 int
 f9_view_key(struct f9_view *v, const struct f9_table *t, int rows,
     int part, int key)
 {
-	struct f9_view	was = *v;
+	struct f9_view	was;
 	int		page = rows > 2 ? rows - 2 : 1, p, first, last, s;
 
+	v->opened = false;
+	was = *v;
 	if (key == F9_UP)
 		v->sel--;
 	else if (key == F9_DOWN)
@@ -1025,16 +1053,7 @@ f9_detail_fill(struct f9_detail *d, const struct f9_table *t,
 	d->vendor = v->vendor;
 	d->device = v->device;
 	h = f9_status(gs, v->addr);
-	/*
-	 * What Enter asks here: its ROM's approval (gpu_approvable), a
-	 * NIC's measure's, its measure.
-	 */
-	if (h != NULL && gpu_approvable(h))
-		d->act = F9_ACT_ROM;
-	else if (v->meas == F9_MEAS_OK)
-		d->act = F9_ACT_NIC;
-	else if (v->meas == F9_MEAS_CAN)
-		d->act = F9_ACT_MEASURE;
+	d->act = f9_act_of(h, v);
 	/* A question of a card no longer asked so, or not this one, goes. */
 	if (d->act == F9_ACT_NONE || d->act != d->ask_act ||
 	    d->vendor != d->ask_vendor || d->device != d->ask_device)
