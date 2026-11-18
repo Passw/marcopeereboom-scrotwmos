@@ -1058,23 +1058,23 @@ cells(const char *name, int x0, int y0, int x1, int y1)
 }
 
 /*
- * F8's graphs at 1280x800 (k = 1): the cpu's, line 2, row 7, from
- * column 50: bars three quarters of a row high on a base at y 157, from
- * x 500; the box x 520..1090, y 142..158 holds bars and no words.  The
- * memory's bar, line 5, row 13, from column 13: y 265..275 from x 130;
- * its first cells hold the used part of any machine.
+ * F8's graphs at 1280x800 (k = 1), all from column 50, x 500, a body
+ * line i on row 4 + i: the cpu's, line 2, row 6, bars three quarters of
+ * a row high on a base at y 137; the box x 520..1090, y 122..138 holds
+ * bars and no words.  The memory's bar, line 6, row 10: y 205..215; its
+ * first cells hold the used part of any machine.
  */
-#define F8_CPU_CELLS	520, 142, 1090, 158
-#define F8_MEM_CELLS	131, 266, 140, 274
+#define F8_CPU_CELLS	520, 122, 1090, 138
+#define F8_MEM_CELLS	501, 206, 510, 214
 /*
- * Its cores' bars, line 8, row 19, from column 13: a base at y 397, a bar
- * or a tick a core above it, the box x 131..729, y 382..398, no words; the
- * sensors' first row, line 10, row 23: y 462..478, drawn a hwmon or none.
+ * Its cores' bars, line 3, row 7: a base at y 157, a bar or a tick a core
+ * above it, the box x 501..1099, y 142..158, no words.  The sensors' first
+ * row, under the head (f8_sens_row): drawn a hwmon or none.
  */
-#define F8_CORE_CELLS	131, 382, 729, 398
-#define F8_SENS		462, 478
-#define F8_SENS_Y0	462
-#define F8_SENS_Y1	478
+#define F8_CORE_CELLS	501, 142, 1099, 158
+#define F8_SENS_Y0	(f8_sens_row() * 20 + 2)
+#define F8_SENS_Y1	(f8_sens_row() * 20 + 18)
+#define F8_SENS		F8_SENS_Y0, F8_SENS_Y1
 #define F8_TEXT_COL	3	/* a line's first cell: its text's column 0 */
 
 /* A sysfs file's first line, its newline cut, into buf ("" for none). */
@@ -1093,42 +1093,75 @@ sys_line(const char *path, char *buf, size_t len)
 }
 
 /*
+ * The row of F8's first sensor line on this host: under its head, 10
+ * lines, 13 with a system battery as monitor_power finds one; body line
+ * i on row 4 + i, the head's last blank.
+ */
+static int
+f8_sens_row(void)
+{
+	char		 path[PATH_MAX], v[32];
+	struct dirent	*de;
+	DIR		*d;
+	int		 n = 10, pct;
+
+	if ((d = opendir("/sys/class/power_supply")) == NULL)
+		return (4 + n + 1);
+	while ((de = readdir(d)) != NULL) {
+		if (de->d_name[0] == '.')
+			continue;
+		(void)snprintf(path, sizeof(path),
+		    "/sys/class/power_supply/%s/type", de->d_name);
+		sys_line(path, v, sizeof(v));
+		if (strcmp(v, "Battery") != 0)
+			continue;
+		(void)snprintf(path, sizeof(path),
+		    "/sys/class/power_supply/%s/scope", de->d_name);
+		sys_line(path, v, sizeof(v));
+		if (strcmp(v, "Device") == 0)
+			continue;
+		(void)snprintf(path, sizeof(path),
+		    "/sys/class/power_supply/%s/capacity", de->d_name);
+		sys_line(path, v, sizeof(v));
+		if (sscanf(v, "%d", &pct) != 1 || pct < 0 || pct > 100)
+			continue;
+		n = 13;
+		break;
+	}
+	(void)closedir(d);
+	return (4 + n + 1);
+}
+
+/*
  * The length, in cells, of F8's first sensor row on this host, from the
  * monitor's pass as monitor_sensors takes it: the first hwmon in number
- * order with a reading, "  sensors   ", its name padded to 16, then each
- * kind it has (fan, temp, in, curr, power, its own files else its
- * device's), " word" for the first and "  word" after, each reading as
- * f8_reading writes it ("-" for none), and " unit"; a suspended device's
- * hwmon " asleep" alone.  The row for no reading at all, "none the kernel
- * reads", is 33.
+ * order with a reading, "> sensors      ", its name in 13, then each kind
+ * it has (fan, temp, in, curr, power, its own files else its device's),
+ * "word" for the first and "  word" after, each reading as wl_f8.c writes
+ * it ("-" for none), and " unit"; a suspended device's hwmon "asleep"
+ * alone.  The row for no reading at all, "  sensors      none", is 19.
  */
 static int
 sensor_row_len(void)
 {
 	static const char	*kind[] = { "fan", "temp", "in", "curr",
 				    "power" };
-	static const char	*word[] = { "fan", "temp", "volt", "curr",
-				    "power" };
+	static const char	*word[] = { "fan", "temperature", "voltage",
+				    "current", "power" };
 	static const char	*unit[] = { "rpm", "C", "V", "A", "W" };
 	static const int	 div[] = { 1, 1000, 1000, 1000, 1000000 };
 	static const int	 dec[] = { 1, 1, 100, 100, 10 };
-	char			 path[160], name[64], pm[16], v[32];
+	char			 path[160], pm[16], v[32];
 	const char		*sub;
 	long long		 x, a;
 	int			 h, k, c, n, m, head, len, own, asleep;
 
 	for (h = 0; h < 64; h++) {
 		(void)snprintf(path, sizeof(path),
-		    "/sys/class/hwmon/hwmon%d/name", h);
-		if (access(path, F_OK) != 0)
-			(void)snprintf(path, sizeof(path),
-			    "/sys/class/hwmon/hwmon%d/device/name", h);
-		sys_line(path, name, sizeof(name));
-		(void)snprintf(path, sizeof(path),
 		    "/sys/class/hwmon/hwmon%d/device/power/runtime_status", h);
 		sys_line(path, pm, sizeof(pm));
 		asleep = strcmp(pm, "suspended") == 0;
-		head = 12 + ((int)strlen(name) > 16 ? (int)strlen(name) : 16);
+		head = 28;	/* "> sensors      " and the name's 13 */
 		len = head;
 		for (k = 0, n = 0; k < 5; k++) {
 			own = 0;
@@ -1146,7 +1179,7 @@ sensor_row_len(void)
 				if (access(path, F_OK) != 0)
 					continue;
 				if (m++ == 0)
-					len += (n == 0 ? 1 : 2) +
+					len += (n == 0 ? 0 : 2) +
 					    (int)strlen(word[k]);
 				n++;
 				sys_line(path, v, sizeof(v));
@@ -1167,9 +1200,9 @@ sensor_row_len(void)
 				len += 1 + (int)strlen(unit[k]);
 		}
 		if (n > 0)
-			return (asleep ? head + 7 : len);	/* " asleep" */
+			return (asleep ? head + 6 : len);	/* "asleep" */
 	}
-	return (33);
+	return (19);
 }
 
 /*
@@ -2306,19 +2339,17 @@ root_panel_legs(void)
 	/*
 	 * F8's sensors from the monitor's pass (SENSOR_STATUS): this host's
 	 * first hwmon, read here as the monitor reads it, makes the row F8
-	 * draws: its last cells lit and none past them, which the row with no
-	 * monitor (39 cells) is not, nor a row of another hwmon.  Its
-	 * readings are read again by then: a digit more or less moves the end
-	 * a cell.
+	 * draws, selected on open, drawn inverse: its words end in its last
+	 * cells and none are past them, which the row with no monitor (34
+	 * cells) does not, nor a row of another hwmon.  Its readings are
+	 * read again by then: a digit more or less moves the end a cell.
 	 */
 	i = sensor_row_len();
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 6: closed", 0) && alt("F8") == 0 &&
 	    seen(log, "panel 8: open", 0) &&
-	    cells("PF8end", (F8_TEXT_COL + i - 3) * 10, F8_SENS_Y0,
-	    (F8_TEXT_COL + i) * 10, F8_SENS_Y1) == 1 &&
-	    cells("PF8past", (F8_TEXT_COL + i + 2) * 10, F8_SENS_Y0, 1270,
-	    F8_SENS_Y1) == 0 &&
+	    inverse_end("PF8end", F8_TEXT_COL + i, F8_TEXT_COL + i + 2,
+	    F8_SENS_Y0, F8_SENS_Y1) == 1 &&
 	    lines(log, "bad sensor-status response") == 0,
 	    "F8 draws this host's first hwmon's readings from the monitor");
 	/*

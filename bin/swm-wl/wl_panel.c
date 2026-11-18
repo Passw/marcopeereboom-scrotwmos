@@ -40,6 +40,7 @@
 #include "bin/swm-wl/wl_f5.h"
 #include "bin/swm-wl/wl_f6.h"
 #include "bin/swm-wl/wl_f7.h"
+#include "bin/swm-wl/wl_f8.h"
 #include "bin/swm-wl/wl_f9.h"
 #include "bin/swm-wl/wl_fscreen.h"
 #include "bin/swm-wl/wl_gate.h"
@@ -1727,39 +1728,36 @@ f7_keys_now(int *state)
 
 /*
  * F8 machine: the cpus, each core's use, the memory and the swap, the
- * battery, its draw and its time left, and how long it has been up, from
- * /proc and /sys; never the kernel's command line.  Below, one row apart,
- * each hwmon's readings, as the monitor read them (SENSOR_STATUS): its fans,
- * temperatures, voltages, currents and power; then each firmware that says
- * its version (FW_STATUS): the BIOS, the microcode, a GPU's blobs, each
- * disk's.  Sampled on open and once a second while open; the rings from the
- * start.  Each session's memory is on F2, opened or listed.
+ * battery, its power use and its time left, and how long it has been up,
+ * from /proc and /sys; never the kernel's command line.  Under that head,
+ * scrolled, each hwmon's readings, as the monitor read them
+ * (SENSOR_STATUS), Enter opens one; then each firmware that says its
+ * version (FW_STATUS): the BIOS, the microcode, a GPU's blobs, each
+ * disk's.  Its words in wl_f8.c.  Sampled on open and once a second while
+ * open; the rings from the start.  Each session's memory is F2's ("F2
+ * opened, plus F2 list").
  */
-#define F8_SENS_LINE	10	/* the sensors' first, then one row apart */
-#define F8_SENS_ROWS	16	/* the hwmons listed at most */
-#define F8_FW_ROWS	16	/* the firmware listed at most */
-#define F8_LINES	(F8_SENS_LINE + F8_SENS_ROWS + 2 + 1 + F8_FW_ROWS)
 #define F8_CORES	64	/* the cores drawn a bar each */
-#define F8_BAR_COL	13	/* where the memory's and the cores' bars start */
+_Static_assert(F8_NONE == F2_NONE, "a value not read is F2's");
 static long		 f8_cpus;
-static long long	 f8_mem, f8_avail, f8_cache;	/* MiB */
+static long long	 f8_mem, f8_avail;		/* MiB */
 static long long	 f8_swap, f8_swap_free;		/* MiB */
 static long long	 f8_up;			/* seconds */
 static char		 f8_model[128];
-static char		 f8_load[32];		/* /proc/loadavg's three */
+/* Where F8 is: its selection, scrolls, a sensor opened (wl_f8.h). */
+static struct f8_view	 f8v;
 /*
  * The sensors and the batteries, from the monitor (SENSOR_STATUS): its
  * readers' last passes, the hwmons' each 5 s, the batteries' each 5 s
- * while F8 is open; f8ss_in the reply as it comes; a row each hwmon,
- * f8_srow[r] its first reading, f8_nsrow the rows.  None read here: the
+ * while F8 is open; f8ss_in the reply as it comes; f8s its rows, a row
+ * each hwmon (wl_f8.c).  None read here: the
  * firmware runs through the EC for a battery's read and an ACPI zone's,
  * seconds on some boxes ("all acpi reads and sensor reads must be
  * async"); nor waited on: a monitor slow to answer holds no frame.
  */
 static struct helper_sensor_status	 f8ss, f8ss_in;
 static bool				 f8ss_ok;
-static uint32_t				 f8_srow[F8_SENS_ROWS];
-static uint32_t				 f8_nsrow;
+static struct f8_sensors		 f8s;
 
 static void	f1_about(void);	/* F1's About, the firmware read again */
 
@@ -1797,7 +1795,6 @@ panel_fw_ask(void)
  * of a percent (/proc/stat), and the cpu's temperature in tenths of a
  * degree from the monitor's last pass (f8_temp).
  */
-#define F8_GRAPH_COL	50
 #define F8_TEMP_MAX	1000	/* 100.0 C: a graph's full height */
 static int		 f8_cpu_hist[PANEL_HIST], f8_ncpu;
 static int		 f8_temp_hist[PANEL_HIST], f8_ntemp;
@@ -1806,14 +1803,11 @@ static int		 f8_cpu_now = F2_NONE, f8_temp_now = F2_NONE;
 /* Each core's use since the last second; the cores the last had. */
 static long long	 f8_core_ptotal[F8_CORES], f8_core_pidle[F8_CORES];
 static int		 f8_core_now[F8_CORES], f8_ncore, f8_core_had;
-static char		 f8_temp_name[32];
 
 /* SENSOR_STATUS's reply into f8ss, and its rows; none refused. */
 static void
 f8_sensors_done(int rc, const char *err, void *arg)
 {
-	uint32_t	i;
-
 	(void)err;
 	(void)arg;
 
@@ -1822,12 +1816,7 @@ f8_sensors_done(int rc, const char *err, void *arg)
 		f8ss = f8ss_in;
 	else
 		memset(&f8ss, 0, sizeof(f8ss));
-	for (i = 0, f8_nsrow = 0; i < f8ss.n; i++)
-		if (i == 0 || f8ss.s[i].hwmon != f8ss.s[i - 1].hwmon) {
-			if (f8_nsrow < F8_SENS_ROWS)
-				f8_srow[f8_nsrow] = i;
-			f8_nsrow++;
-		}
+	f8_sensors_rows(&f8s, f8ss_ok ? &f8ss : NULL);
 	if (panel_open == 8)
 		panel_draw();
 }
@@ -1843,7 +1832,7 @@ f8_sensors(void)
 {
 	if (privsep_monitor_fd < 0) {
 		f8ss_ok = false;
-		f8_nsrow = 0;
+		f8_sensors_rows(&f8s, NULL);
 		return;
 	}
 	if (!privsep_async_pending(f8_sensors_done))
@@ -1853,30 +1842,23 @@ f8_sensors(void)
 
 /*
  * The cpu's temperature in tenths of a degree, or F2_NONE: the temp1 of
- * the first hwmon of these kinds in f8ss, in this order, its name into
- * f8_temp_name.  No ACPI zone (acpitz).
+ * the first cpu's hwmon in f8ss (f8_cpu_hwmon).  No ACPI zone (acpitz).
  */
 static int
 f8_temp(void)
 {
-	static const char		*cpu[] = { "coretemp", "k10temp",
-					    "zenpower", "cpu_thermal" };
 	const struct helper_sensor	*s;
-	size_t				 j;
 	uint32_t			 i;
 
-	for (j = 0; j < sizeof(cpu) / sizeof(cpu[0]); j++)
-		for (i = 0; i < f8ss.n; i++) {
-			s = &f8ss.s[i];
-			if (s->hwmon == HELPER_SENSOR_POWERCAP ||
-			    s->kind != HELPER_SENSOR_TEMP || s->chan != 1 ||
-			    strcmp(s->name, cpu[j]) != 0)
-				continue;
-			(void)strlcpy(f8_temp_name, s->name,
-			    sizeof(f8_temp_name));
-			return (s->value > 0 && s->value / 100 <= INT_MAX ?
-			    (int)(s->value / 100) : F2_NONE);
-		}
+	for (i = 0; i < f8ss.n; i++) {
+		s = &f8ss.s[i];
+		if (s->hwmon == HELPER_SENSOR_POWERCAP ||
+		    s->kind != HELPER_SENSOR_TEMP || s->chan != 1 ||
+		    !f8_cpu_hwmon(s->name))
+			continue;
+		return (s->value > 0 && s->value / 100 <= INT_MAX ?
+		    (int)(s->value / 100) : F2_NONE);
+	}
 	return (F2_NONE);
 }
 
@@ -1963,21 +1945,9 @@ f8_sample(void)
 	f8_cpus = sysconf(_SC_NPROCESSORS_ONLN);
 	f8_mem = f8_meminfo("MemTotal");
 	f8_avail = f8_meminfo("MemAvailable");
-	f8_cache = f8_meminfo("Cached");
 	f8_swap = f8_meminfo("SwapTotal");
 	f8_swap_free = f8_meminfo("SwapFree");
 	panel_fw_ask();
-	f8_load[0] = '\0';
-	if ((f = fopen("/proc/loadavg", "re")) != NULL) {
-		if (fgets(line, sizeof(line), f) != NULL &&
-		    (p = strchr(line, ' ')) != NULL &&
-		    (p = strchr(p + 1, ' ')) != NULL &&
-		    (p = strchr(p + 1, ' ')) != NULL) {
-			*p = '\0';
-			(void)strlcpy(f8_load, line, sizeof(f8_load));
-		}
-		(void)fclose(f);
-	}
 	f8_up = F2_NONE;
 	if ((f = fopen("/proc/uptime", "re")) != NULL) {
 		if (fscanf(f, "%lf", &up) == 1 && up >= 0)
@@ -1999,236 +1969,104 @@ f8_sample(void)
 	}
 }
 
-/*
- * A reading in its kind's words: rpm, whole degrees, volts and amps to a
- * hundredth, watts to a tenth; "-" for one not read or past them, and
- * for a temperature under 20 K, a firmware's junk (an ACPI zone's _TMP
- * of 10 K on a NUC11).
- */
+/* F8's head as sampled, for wl_f8.c's words. */
 static void
-f8_reading(char *buf, size_t len, uint32_t kind, int64_t v)
+f8_head_now(struct f8_head *h)
 {
-	static const int	 div[HELPER_SENSOR_KINDS] = { 1, 1000, 1000,
-				    1000, 1000000 };
-	static const int	 dec[HELPER_SENSOR_KINDS] = { 1, 1, 100, 100,
-				    10 };
-	long long		 a, q, r;
-
-	a = v < 0 ? -(long long)(v + 1) + 1 : (long long)v;
-	if (v <= HELPER_SENSOR_ASLEEP || a > LLONG_MAX / 100 ||
-	    (kind == HELPER_SENSOR_TEMP && v < -253150)) {
-		(void)snprintf(buf, len, "-");
-		return;
-	}
-	/* Rounded to the last digit shown, half away from zero. */
-	a = (a * dec[kind] + div[kind] / 2) / div[kind];
-	q = a / dec[kind];
-	r = a % dec[kind];
-	if (dec[kind] == 1)
-		(void)snprintf(buf, len, "%s%lld", v < 0 ? "-" : "", q);
-	else
-		(void)snprintf(buf, len, "%s%lld.%0*lld", v < 0 ? "-" : "", q,
-		    dec[kind] == 100 ? 2 : 1, r);
+	h->model = f8_model;
+	h->cpus = f8_cpus;
+	h->use = f8_cpu_now;
+	h->temp = f8_temp_now;
+	h->mem = f8_mem;
+	h->avail = f8_avail;
+	h->swap = f8_swap;
+	h->swap_free = f8_swap_free;
+	h->up = f8_up;
+	h->bat = f8ss_ok ? &f8ss.p : NULL;
 }
 
-/*
- * A RAPL zone's name as F8 words it: its client CPU's uncore is its GPU,
- * psys the whole platform; a name not here as the kernel has it.
- */
-static const char *
-f8_rapl_word(const char *zone)
+static int
+f8_head_n(void)
 {
-	static const char	*word[][2] = { { "package-0", "package" },
-				    { "uncore", "gpu" }, { "psys", "system" },
-				    { "dram", "memory" } };
-	size_t			 i;
+	struct f8_head	h;
 
-	for (i = 0; i < sizeof(word) / sizeof(word[0]); i++)
-		if (strcmp(zone, word[i][0]) == 0)
-			return (word[i][1]);
-	return (zone);
+	f8_head_now(&h);
+	return (f8_head_lines(&h));
 }
 
-/*
- * F8's sensor row row (0 the first): a hwmon's name, then each kind it
- * has, its word, its readings and its unit: "nuc_ec  fan 1317 rpm  temp
- * 73 57 C".  RAPL's zones are the row "rapl", each reading its zone's
- * word: "rapl  package 4.1 core 0.5 gpu 0.0 system 14.0 W".  A hwmon
- * asleep is that word once; past F8_SENS_ROWS, how many more.
- */
-static void
-f8_sensor_row(char *raw, size_t len, uint32_t row)
+static const struct helper_fw_status *
+f8_fw(void)
 {
-	static const char		*word[HELPER_SENSOR_KINDS] = { "fan",
-					    "temp", "volt", "curr", "power" };
-	static const char		*unit[HELPER_SENSOR_KINDS] = { "rpm",
-					    "C", "V", "A", "W" };
-	const struct helper_sensor	*r;
-	char				 v[32];
-	size_t				 o;
-	uint32_t			 i, end;
-	int				 rapl;
-
-	if (!f8ss_ok) {
-		(void)snprintf(raw, len, "  sensors   not read: no monitor to "
-		    "ask");
-		return;
-	}
-	if (f8ss.n == 0) {
-		(void)snprintf(raw, len, "  sensors   none the kernel reads");
-		return;
-	}
-	if (row == F8_SENS_ROWS) {
-		(void)snprintf(raw, len, "            and %u more",
-		    f8_nsrow - F8_SENS_ROWS);
-		return;
-	}
-	i = f8_srow[row];
-	end = row + 1 < f8_nsrow && row + 1 < F8_SENS_ROWS ?
-	    f8_srow[row + 1] : f8ss.n;
-	rapl = f8ss.s[i].hwmon == HELPER_SENSOR_POWERCAP;
-	o = (size_t)snprintf(raw, len, "  %-9s %-16s", row == 0 ?
-	    "sensors" : "", rapl ? "rapl" : f8ss.s[i].name);
-	if (f8ss.s[i].value == HELPER_SENSOR_ASLEEP) {
-		if (o < len)
-			(void)snprintf(raw + o, len - o, " asleep");
-		return;
-	}
-	for (; i < end && o < len; i++) {
-		r = &f8ss.s[i];
-		if (rapl)
-			o += (size_t)snprintf(raw + o, len - o, " %s",
-			    f8_rapl_word(r->name));
-		else if (i == f8_srow[row] || r->kind != r[-1].kind)
-			o += (size_t)snprintf(raw + o, len - o, "%s%s",
-			    i == f8_srow[row] ? " " : "  ", word[r->kind]);
-		f8_reading(v, sizeof(v), r->kind, r->value);
-		if (o < len)
-			o += (size_t)snprintf(raw + o, len - o, " %s", v);
-		if (o < len && (i + 1 == end || r[1].kind != r->kind))
-			o += (size_t)snprintf(raw + o, len - o, " %s",
-			    unit[r->kind]);
-	}
+	return (panel_fw_ok ? &panel_fw : NULL);
 }
 
-/*
- * Line idx of F8 into raw.  Lines 2 and 3 keep to 46 columns: their
- * graphs start at F8_GRAPH_COL; line 5 is the memory's bar, no words;
- * line 8's bars, a core each, start at F8_BAR_COL.
- */
+/* What F8's view is over now: its rows, the firmware, the head, the body. */
+static const struct f8_over *
+f8_over(void)
+{
+	static struct f8_over	o;
+
+	o.s = &f8s;
+	o.fw = f8_fw();
+	o.head = f8_head_n();
+	o.body = panel_body;
+	return (&o);
+}
+
+/* Line idx (1..) of F8 into raw. */
 static void
 f8_line(char *raw, size_t len, int idx)
 {
-	char		a[64], b[64], c[32], d[32];
-	uint32_t	i, n;
+	struct f8_head	h;
+	int		n;
 
-	switch (idx) {
-	case 0:
-		(void)snprintf(raw, len, "once a second    Esc closes");
+	raw[0] = '\0';
+	if (f8v.opened) {
+		f8_sensor_line(raw, len, &f8s, f8_view_row(&f8v, f8_over()),
+		    idx - 1);
+		return;
+	}
+	f8_head_now(&h);
+	n = f8_head_lines(&h);
+	if (idx <= n)
+		f8_head_line(raw, len, &h, idx);
+	else
+		f8_list_line(raw, len, &f8s, f8_fw(), idx - n - 1);
+}
+
+/* F8 back from a sensor opened to the list: whether one was. */
+static bool
+f8_back(void)
+{
+	if (!f8v.opened)
+		return (false);
+	warnx("panel 8: back to the sensors");
+	f8v.opened = false;
+	return (true);
+}
+
+/*
+ * A key on F8 (f8_view_key).  On an F8 a real keyboard opened, a
+ * client's key moves nothing.
+ */
+static void
+f8_key(xkb_keysym_t sym, enum key_trust key)
+{
+	if (panel_real && key == KEY_PROGRAM) {
+		warnx("panel 8: a client's keyboard cannot move the "
+		    "selection");
+		return;
+	}
+	switch (f8_view_key(&f8v, f8_over(), sym)) {
+	case F8_DID_NOTHING:
+		return;
+	case F8_DID_OPEN:
+		warnx("panel 8: opening sensor %s", f8v.open_name);
 		break;
-	case 1:
-		if (f8_model[0] != '\0')
-			(void)snprintf(raw, len, "  cpu       %.60s, %ld "
-			    "threads", f8_model, f8_cpus);
-		else
-			(void)snprintf(raw, len, "  cpu       %ld threads",
-			    f8_cpus);
-		break;
-	case 2:
-		if (f8_cpu_now == F2_NONE)
-			(void)snprintf(raw, len, "  cpu use     -   load %s",
-			    f8_load);
-		else
-			(void)snprintf(raw, len, "  cpu use   %3d %%   load %s",
-			    (f8_cpu_now + 5) / 10, f8_load);
-		break;
-	case 3:
-		if (f8_temp_now == F2_NONE)
-			(void)snprintf(raw, len, "  temp      no cpu sensor");
-		else
-			(void)snprintf(raw, len, "  temp      %3d C   %.16s",
-			    (f8_temp_now + 5) / 10, f8_temp_name);
-		break;
-	case 4:
-		(void)snprintf(raw, len, "  memory    %s: used %s, cache %s, "
-		    "available %s", panel_gib(a, sizeof(a), f8_mem),
-		    panel_gib(b, sizeof(b), f8_mem == F2_NONE ||
-		    f8_avail == F2_NONE ? F2_NONE : f8_mem - f8_avail),
-		    panel_gib(c, sizeof(c), f8_cache),
-		    panel_gib(d, sizeof(d), f8_avail));
-		break;
-	case 6:
-		if (!f8ss_ok || f8ss.p.pct < 0) {
-			(void)snprintf(raw, len, "  battery   none");
-			break;
-		}
-		a[0] = b[0] = '\0';
-		if (f8ss.p.mw >= 0)
-			(void)snprintf(a, sizeof(a), ", %lld.%lld W",
-			    (long long)f8ss.p.mw / 1000,
-			    (long long)f8ss.p.mw % 1000 / 100);
-		if (f8ss.p.min >= 0)
-			(void)snprintf(b, sizeof(b), ", %lld:%02lld %s",
-			    (long long)f8ss.p.min / 60,
-			    (long long)f8ss.p.min % 60,
-			    strcmp(f8ss.p.status, "Charging") == 0 ?
-			    "to full" : "left");
-		(void)snprintf(raw, len, "  battery   %d %%, %.15s%s%s",
-		    (int)f8ss.p.pct, f8ss.p.status[0] != '\0' ?
-		    f8ss.p.status : "-", a, b);
-		break;
-	case 8:
-		(void)snprintf(raw, len, "  cores");
-		break;
-	case 9:
-		if (f8_swap == F2_NONE || f8_swap == 0)
-			(void)snprintf(raw, len, "  swap      none");
-		else
-			(void)snprintf(raw, len, "  swap      %s of %s used",
-			    panel_gib(a, sizeof(a), f8_swap_free == F2_NONE ?
-			    F2_NONE : f8_swap - f8_swap_free),
-			    panel_gib(b, sizeof(b), f8_swap));
-		break;
-	case 7:
-		if (f8_up == F2_NONE)
-			(void)snprintf(raw, len, "  up        -");
-		else
-			(void)snprintf(raw, len,
-			    "  up        %lldd %02lld:%02lld", f8_up / 86400,
-			    f8_up % 86400 / 3600, f8_up % 3600 / 60);
-		break;
-	default:
-		/* The sensors, a hwmon a line; a blank; then the firmware. */
-		if (idx < F8_SENS_LINE)
-			break;
-		i = (uint32_t)(idx - F8_SENS_LINE);
-		n = !f8ss_ok || f8ss.n == 0 ? 1 : f8_nsrow > F8_SENS_ROWS ?
-		    F8_SENS_ROWS + 1 : f8_nsrow;
-		if (i < n) {
-			f8_sensor_row(raw, len, i);
-			break;
-		}
-		if (i == n)
-			break;
-		/* The firmware, a line each: what, its version, the rest. */
-		i -= n + 1;
-		if (!panel_fw_ok) {
-			if (i == 0)
-				(void)snprintf(raw, len, "  firmware  not read: "
-				    "no monitor to ask");
-		} else if (panel_fw.n == 0) {
-			if (i == 0)
-				(void)snprintf(raw, len, "  firmware  none says "
-				    "its version");
-		} else if (i < F8_FW_ROWS && i < panel_fw.n)
-			(void)snprintf(raw, len, "  %-9s %-12.12s %-28.39s %.40s",
-			    i == 0 ? "firmware" : "", panel_fw.f[i].what,
-			    panel_fw.f[i].ver, panel_fw.f[i].about);
-		else if (i == F8_FW_ROWS && panel_fw.n > F8_FW_ROWS)
-			(void)snprintf(raw, len, "            and %u more",
-			    panel_fw.n - F8_FW_ROWS);
+	case F8_DID_MOVE:
 		break;
 	}
+	panel_draw();
 }
 
 /*
@@ -5285,6 +5123,8 @@ panel_keys_now(int *state)
 		return (f6_keys_now(state));
 	if (panel_open == 7)
 		return (f7_keys_now(state));
+	if (panel_open == 8)
+		return (f8_view_keys(&f8v, f8_over(), state));
 	if (panel_open != 2)
 		return (NULL);
 	if (f2_open[0] != '\0') {
@@ -5322,6 +5162,8 @@ panel_sel_line(void)
 		return (f6_open[0] == '\0' ? f6_sel_line() : -1);
 	if (panel_open == 7)
 		return (f7d.port[0] != '\0' ? -1 : f7_sel_line());
+	if (panel_open == 8)
+		return (f8_view_sel_line(&f8v, f8_over()));
 	if (panel_open != 2)
 		return (-1);
 	if (f2_open[0] != '\0')
@@ -5645,13 +5487,13 @@ panel_graph(const struct panel_grid *g, int row, int col, const int *hist,
  * The open panel's graphs, beside its words: F2's cpu for each session
  * that is up, its scale one cpu or the most the window saw; F5's
  * traffic; F6's reads and writes; F8's cpu, its temperature, and its
- * memory as a bar, used then cache, dim.
+ * memory as a bar, the used part.
  */
 static void
 panel_graphs(const struct panel_grid *g, const float fg[4],
     const float dim[4])
 {
-	int	j, i, k, max, r, cells, x0, w, used, cache, hh, y;
+	int	j, i, k, max, r, cells, x0, w, used, hh, y;
 	int	sum[PANEL_HIST], bx, bw, bh, busy;
 
 	if (panel_open == 2)
@@ -5752,24 +5594,27 @@ panel_graphs(const struct panel_grid *g, const float fg[4],
 				panel_graph(g, r, PANEL_NET_GRAPH_COL, sum,
 				    f->n, max, fg, dim);
 		}
-	if (panel_open != 8)
+	if (panel_open != 8 || f8v.opened)
 		return;
-	panel_graph(g, 7, F8_GRAPH_COL, f8_cpu_hist, f8_ncpu, 1000, fg, dim);
-	if (f8_temp_name[0] != '\0')
-		panel_graph(g, 9, F8_GRAPH_COL, f8_temp_hist, f8_ntemp,
-		    F8_TEMP_MAX, fg, dim);
-	cells = g->cols - 4 - F8_BAR_COL;
+	/* The head's: body line i on row 4 + i, each from F8_GRAPH_COL. */
+	panel_graph(g, 4 + F8_L_USE, F8_GRAPH_COL, f8_cpu_hist, f8_ncpu, 1000,
+	    fg, dim);
+	if (f8_temp_now != F2_NONE)
+		panel_graph(g, 4 + F8_L_TEMP, F8_GRAPH_COL, f8_temp_hist,
+		    f8_ntemp, F8_TEMP_MAX, fg, dim);
+	cells = g->cols - 4 - F8_GRAPH_COL;
 	if (cells > PANEL_HIST)
 		cells = PANEL_HIST;
 	w = cells * g->cw * g->k;
-	x0 = g->px + F8_BAR_COL * g->cw * g->k;
+	x0 = g->px + F8_GRAPH_COL * g->cw * g->k;
 	/*
-	 * Line 8, row 19: a bar a core, three quarters of a row high at all
-	 * its time busy, a tick when idle, over a dim axis, as a graph's.
+	 * The threads' line: a bar a thread, three quarters of a row high at
+	 * all its time busy, a tick when idle, over a dim axis, as a graph's.
 	 */
-	if (cells >= 4 && f8_ncore > 0 && 19 <= g->rows - 3) {
+	r = 4 + F8_L_THREADS;
+	if (cells >= 4 && f8_ncore > 0 && r <= g->rows - 3) {
 		hh = g->lh * g->k * 3 / 4;
-		y = g->py + 19 * g->lh * g->k + (g->lh * g->k + hh) / 2;
+		y = g->py + r * g->lh * g->k + (g->lh * g->k + hh) / 2;
 		panel_rect(x0, y, w, 1, dim);
 		for (j = 0; j < f8_ncore; j++) {
 			if (f8_core_now[j] == F2_NONE)
@@ -5784,21 +5629,16 @@ panel_graphs(const struct panel_grid *g, const float fg[4],
 			panel_rect(bx, y - bh, bw < 1 ? 1 : bw, bh, fg);
 		}
 	}
-	/* Line 5, row 13: the memory. */
-	if (cells < 4 || f8_mem < 1 || f8_avail == F2_NONE || 13 > g->rows - 3)
+	/* The memory's line: the used part of a bar. */
+	r = 4 + F8_L_MEM;
+	if (cells < 4 || f8_mem < 1 || f8_avail == F2_NONE || r > g->rows - 3)
 		return;
 	hh = g->lh * g->k / 2;
-	y = g->py + 13 * g->lh * g->k + (g->lh * g->k - hh) / 2;
+	y = g->py + r * g->lh * g->k + (g->lh * g->k - hh) / 2;
 	used = (int)((long long)w * (f8_mem - f8_avail) / f8_mem);
-	cache = f8_cache == F2_NONE ? 0 :
-	    (int)((long long)w * f8_cache / f8_mem);
-	if (used + cache > w)
-		cache = w - used;
 	panel_rect(x0, y + hh, w, 1, dim);
 	if (used > 0)
 		panel_rect(x0, y, used, hh, fg);
-	if (cache > 0)
-		panel_rect(x0 + used, y, cache, hh, dim);
 }
 
 /*
@@ -5924,12 +5764,12 @@ panel_draw(void)
 
 	/*
 	 * The body: the panel's lines from row 5 to g.rows - 3, one row
-	 * apart (F8, F10 and F12 two; F8's firmware one); its line 0, its
-	 * keys, on the hint line at the foot.  Typed input's prompt
-	 * (panel_prompt_now) is on the last row, a blank row over it, the
-	 * lines stop above.  F1 and F9 page by the body's height, F3 asks
-	 * for more than it holds and draws the newest that fit; what each
-	 * scrolls to, or F3's count, is on the body's bottom border.
+	 * apart (F10 and F12 two); its line 0, its keys, on the hint line at
+	 * the foot.  Typed input's prompt (panel_prompt_now) is on the last
+	 * row, a blank row over it, the lines stop above.  F1 and F9 page by
+	 * the body's height, F3 asks for more than it holds and draws the
+	 * newest that fit; what each scrolls to, or F3's count, is on the
+	 * body's bottom border.
 	 */
 	panel_body = g.rows - PANEL_EDGE;	/* g.rows >= 8 here */
 	panel_width = g.cols - 6;
@@ -5947,12 +5787,11 @@ panel_draw(void)
 	    f2e_open[0] != '\0' ? F2E_LINES : f2_lines()) :
 	    panel_open == 6 ? (f6_open[0] != '\0' ? F6_DLINES : f6_lines()) :
 	    panel_open == 7 ? (f7d.port[0] != '\0' ? 1 + f7d.n : f7_lines()) :
-	    panel_open == 8 ? F8_LINES :
+	    panel_open == 8 ? f8_view_lines(&f8v, f8_over()) :
 	    panel_open == 11 ? F11_LINES :
 	    panel_open == 12 ? F12_LINES : panel_open == 5 ? F5_LINES :
 	    PANEL_LINES;
-	step = panel_open == 8 || panel_open == 10 || panel_open == 12 ? 2 :
-	    1;
+	step = panel_open == 10 || panel_open == 12 ? 2 : 1;
 	/* F2's list scrolls under its header, line 1, held; F6's all of it. */
 	hold = 0;
 	skip = panel_open == 3 && f3_ok && panel_help == NULL ?
@@ -5980,6 +5819,12 @@ panel_draw(void)
 		f7d_top = panel_step(f7d_top, 0, f7d.n - f7_shown());
 		skip = f7d.port[0] != '\0' ? f7d_top : f7_top;
 	}
+	/* F8's list under its head; a sensor's readings under its name. */
+	if (panel_open == 8 && panel_help == NULL) {
+		f8_view_clamp(&f8v, f8_over());
+		hold = f8_view_hold(&f8v, f8_over());
+		skip = f8_view_skip(&f8v);
+	}
 	sel = panel_sel_line();
 	sel_row = -1;
 	for (i = 0; i < nl - skip; i++) {
@@ -5988,8 +5833,6 @@ panel_draw(void)
 		if (raw[0] == '\0')
 			continue;
 		r = i == 0 ? g.rows - 1 : 5 + (i - 1) * step;
-		if (panel_open == 8 && i > F8_SENS_LINE)	/* one row apart */
-			r = 5 + (F8_SENS_LINE - 1) * step + i - F8_SENS_LINE;
 		if (r > g.rows - 3 - ask && i != 0)
 			break;
 		if (i != 0 && idx == sel)
@@ -6043,7 +5886,12 @@ panel_draw(void)
 		    f5_nrow);
 	} else if (panel_open == 7)
 		panel_more(&g, skip > 0, skip + f7_shown() < nl - 1);
-	else if (panel_open == 1 && f1v.page) {
+	else if (panel_open == 8) {
+		int	top = f8_view_skip(&f8v);
+
+		panel_more(&g, top > 0, top + f8_view_shown(&f8v, f8_over()) <
+		    f8_view_scrolled(&f8v, f8_over()));
+	} else if (panel_open == 1 && f1v.page) {
 		if (f1_foot(raw, sizeof(raw), f1_now()) == 0)
 			panel_foot(&g, raw);
 	} else if (panel_open == 1) {
@@ -6652,6 +6500,7 @@ panel_drop(void)
 	keys_first = 0;
 	f2_open[0] = '\0';	/* and a session opened, the list next */
 	f2e_open[0] = '\0';	/* an engine opened too */
+	f8v.opened = false;	/* a sensor too */
 	f6_open[0] = '\0';	/* a disk too */
 	f11_reset(&f11);	/* and F11's question, its password */
 	f5_type_end();		/* and a Wi-Fi passphrase half typed */
@@ -6856,6 +6705,9 @@ panel_toggle(int n, bool real)
 			f2_open[0] = '\0';
 			f2e_open[0] = '\0';
 		}
+		if (n == 8 && real && !panel_real) {
+			f8_view_reset(&f8v);
+		}
 		if (n == 3 && real && !panel_real) {
 			f3_boot = 0;
 			f3_clear();
@@ -6925,6 +6777,7 @@ panel_toggle(int n, bool real)
 		f7_sample();
 		break;
 	case 8:
+		f8_view_reset(&f8v);
 		f8_sensors();
 		f8_sample();
 		break;
@@ -7136,6 +6989,10 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 			panel_draw();
 			return;
 		}
+		if (panel_open == 8 && f8_back()) {
+			panel_draw();
+			return;
+		}
 		if (panel_open == 7 && f7d.port[0] != '\0') {
 			warnx("panel 7: back to usb");
 			f7d.port[0] = '\0';
@@ -7164,6 +7021,10 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 	}
 	if (panel_open == 2) {
 		f2_key(sym, key);
+		return;
+	}
+	if (panel_open == 8) {
+		f8_key(sym, key);
 		return;
 	}
 	if (panel_open == 6) {

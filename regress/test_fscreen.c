@@ -23,9 +23,9 @@
  * them; the help page from the same table, every state's keys; the
  * popup's box centred, held to its rows and its width as drawn, its keys
  * routed; a line cut with its mark; the title bar's alerts and world; F7's
- * keys per state; and no parenthesis in any F1 to F7 screen text.
+ * keys per state; and no parenthesis in any F1 to F8 screen text.
  *
- * test_fscreen -r prints F1 to F7 as text, a screen per state, for a
+ * test_fscreen -r prints F1 to F8 as text, a screen per state, for a
  * reviewer to read: each screen's rows from its wl_fN.c in the frame
  * wl_panel.c draws, 112 x 30; F7's device detail and popups from a fake
  * sysfs made here.  A '#' left of the frame marks the selected row, drawn
@@ -40,6 +40,7 @@
 #include "bin/swm-wl/wl_f5.h"
 #include "bin/swm-wl/wl_f6.h"
 #include "bin/swm-wl/wl_f7.h"
+#include "bin/swm-wl/wl_f8.h"
 #include "bin/swm-wl/wl_fscreen.h"
 #include "lib/libcompat/strl.h"
 #include "lib/libsession/alert.h"
@@ -1975,6 +1976,311 @@ test_f6(void)
 	    "from it");
 }
 
+/*
+ * F8: a laptop's pass, as the monitor answers SENSOR_STATUS and
+ * FW_STATUS; and a desktop's, more hwmons than the body holds.
+ */
+static struct helper_sensor_status	f8_ss;
+static struct helper_fw_status		f8_fw;
+static struct helper_power		f8_bat = { 87, 1, 87, 0, 6200, 221,
+					    "Discharging" };
+
+static void
+f8_add(const char *name, uint32_t hwmon, uint32_t kind, uint32_t chan,
+    int64_t value)
+{
+	struct helper_sensor	*s = &f8_ss.s[f8_ss.n++];
+
+	memset(s, 0, sizeof(*s));
+	(void)snprintf(s->name, sizeof(s->name), "%s", name);
+	s->hwmon = hwmon;
+	s->kind = kind;
+	s->chan = chan;
+	s->value = value;
+}
+
+static void
+f8_laptop(void)
+{
+	memset(&f8_ss, 0, sizeof(f8_ss));
+	f8_add("nuc_ec", 1, HELPER_SENSOR_FAN, 1, 1317);
+	f8_add("nuc_ec", 1, HELPER_SENSOR_TEMP, 1, 73000);
+	f8_add("nuc_ec", 1, HELPER_SENSOR_TEMP, 2, 57000);
+	f8_add("coretemp", 2, HELPER_SENSOR_TEMP, 1, 57000);
+	f8_add("coretemp", 2, HELPER_SENSOR_TEMP, 2, 55000);
+	f8_add("coretemp", 2, HELPER_SENSOR_TEMP, 3, 54000);
+	f8_add("nvme", 3, HELPER_SENSOR_TEMP, 1, 41850);
+	f8_add("nvme", 3, HELPER_SENSOR_TEMP, 2, 38000);
+	f8_add("iwlwifi_1", 4, HELPER_SENSOR_TEMP, 1, HELPER_SENSOR_ASLEEP);
+	f8_add("package-0", HELPER_SENSOR_POWERCAP, HELPER_SENSOR_POWER, 0,
+	    4100000);
+	f8_add("core", HELPER_SENSOR_POWERCAP, HELPER_SENSOR_POWER, 0,
+	    500000);
+	f8_add("uncore", HELPER_SENSOR_POWERCAP, HELPER_SENSOR_POWER, 0, 0);
+	f8_add("psys", HELPER_SENSOR_POWERCAP, HELPER_SENSOR_POWER, 0,
+	    14000000);
+	memset(&f8_fw, 0, sizeof(f8_fw));
+	f8_fw.n = 3;
+	(void)snprintf(f8_fw.f[0].what, sizeof(f8_fw.f[0].what), "bios");
+	(void)snprintf(f8_fw.f[0].ver, sizeof(f8_fw.f[0].ver),
+	    "PATGL357.0045");
+	(void)snprintf(f8_fw.f[0].about, sizeof(f8_fw.f[0].about),
+	    "Intel Corporation, 2024-03-12");
+	(void)snprintf(f8_fw.f[1].what, sizeof(f8_fw.f[1].what), "microcode");
+	(void)snprintf(f8_fw.f[1].ver, sizeof(f8_fw.f[1].ver), "0xb6");
+	(void)snprintf(f8_fw.f[2].what, sizeof(f8_fw.f[2].what), "nvme0");
+	(void)snprintf(f8_fw.f[2].ver, sizeof(f8_fw.f[2].ver), "GXA7801Q");
+	(void)snprintf(f8_fw.f[2].about, sizeof(f8_fw.f[2].about),
+	    "Samsung SSD 980 1TB");
+}
+
+static void
+f8_desktop(void)
+{
+	char		name[16];
+	uint32_t	h;
+
+	memset(&f8_ss, 0, sizeof(f8_ss));
+	f8_add("k10temp", 1, HELPER_SENSOR_TEMP, 1, 48500);
+	for (h = 2; h < 20; h++) {
+		(void)snprintf(name, sizeof(name), "nct6775_%u", h);
+		f8_add(name, h, HELPER_SENSOR_FAN, 1, 800 + h);
+		f8_add(name, h, HELPER_SENSOR_IN, 1, 1032);
+		f8_add(name, h, HELPER_SENSOR_IN, 2, 3312);
+	}
+}
+
+static const struct f8_head	f8_now = { "11th Gen Intel(R) Core(TM) "
+				    "i7-1165G7 @ 2.80GHz", 8, 123, 572, 15770,
+				    12500, 8192, 8192, 187980, &f8_bat };
+
+/* F8's head, its graphs and bars marked, then the list from top. */
+static int
+f8_body(const struct f8_head *h, const struct f8_sensors *s,
+    const struct helper_fw_status *fw, int top)
+{
+	char	raw[RAW];
+	int	i, n, nl, room;
+
+	n = f8_head_lines(h);
+	for (i = 1; i <= n; i++) {
+		f8_head_line(raw, sizeof(raw), h, i);
+		body(i - 1, raw);
+	}
+	put(4 + F8_L_USE, 3 + F8_GRAPH_COL - 3, "[cpu graph, last 60 s]");
+	put(4 + F8_L_THREADS, 3 + F8_GRAPH_COL - 3, "[a bar for each thread]");
+	put(4 + F8_L_TEMP, 3 + F8_GRAPH_COL - 3, "[temperature graph]");
+	put(4 + F8_L_MEM, 3 + F8_GRAPH_COL - 3, "[used bar]");
+	nl = f8_list_lines(s, fw);
+	room = ROWS - 7 - n;
+	for (i = 0; i < room && top + i < nl; i++) {
+		f8_list_line(raw, sizeof(raw), s, fw, top + i);
+		panel_cut(raw, sizeof(raw), WIDTH);
+		body(n + i, raw);
+	}
+	if (top + room < nl)
+		put(ROWS - 2, COLS - 3 - 12, " more below ");
+	return (n);
+}
+
+/* F8's state as wl_panel.c gives it: rows when a hwmon was read. */
+static int
+f8_state(const struct f8_sensors *s, int scrolls)
+{
+	return ((f8_drills(s) > 0 ? PANEL_S_ROWS : 0) | scrolls);
+}
+
+/* F8 as text: its frame's words F8's while it prints, then back. */
+static void
+f8_render(void)
+{
+	const char		*sc = screen, *ti = title, *ta = tabs;
+	struct f8_sensors	 s;
+	struct f8_head		 h = f8_now;
+	char			 raw[RAW];
+	int			 i, n, first = 0;
+
+	screen = "F8";
+	title = " scrotwmos   MOD+F8 machine";
+	tabs = " F1   F2   F3   F4   F5   F6   F7   F8 machine   F9   F10   "
+	    "F11   F12 ";
+
+	f8_laptop();
+	f8_sensors_rows(&s, &f8_ss);
+	frame("");
+	n = f8_body(&h, &s, &f8_fw, 0);
+	sel = 5 + n + 1;
+	put(ROWS - 1, 2, keys(&f8_keys_list, f8_state(&s, 0), WIDTH, &first));
+	show("laptop, cpu row selected");
+
+	frame("");
+	for (i = 0; i < f8_sensor_lines(&s, 1); i++) {
+		f8_sensor_line(raw, sizeof(raw), &s, 1, i);
+		body(i, raw);
+	}
+	put(ROWS - 1, 2, keys(&f8_keys_open, PANEL_S_BACK, WIDTH, &first));
+	show("Enter on cpu");
+
+	frame("");
+	for (i = 0; i < f8_sensor_lines(&s, 4); i++) {
+		f8_sensor_line(raw, sizeof(raw), &s, 4, i);
+		body(i, raw);
+	}
+	put(ROWS - 1, 2, keys(&f8_keys_open, PANEL_S_BACK, WIDTH, &first));
+	show("Enter on power");
+
+	frame("");
+	n = panel_help_line(raw, sizeof(raw), &f8_keys_list,
+	    f8_state(&s, PANEL_S_SCROLLS), WIDTH, 0);
+	for (i = 0; i < n; i++) {
+		(void)panel_help_line(raw, sizeof(raw), &f8_keys_list,
+		    f8_state(&s, PANEL_S_SCROLLS), WIDTH, i);
+		body(i, raw);
+	}
+	panel_help_keys(raw, sizeof(raw), 0);
+	put(ROWS - 1, 2, raw);
+	show("help page, h on list");
+
+	f8_desktop();
+	f8_sensors_rows(&s, &f8_ss);
+	h.bat = NULL;
+	h.temp = 485;
+	h.swap = 0;
+	h.model = "AMD Ryzen 7 5800X 8-Core Processor";
+	h.cpus = 16;
+	h.up = 3000;
+	frame("");
+	n = f8_body(&h, &s, &f8_fw, 0);
+	sel = 5 + n;
+	put(ROWS - 1, 2, keys(&f8_keys_list, f8_state(&s, PANEL_S_SCROLLS),
+	    WIDTH, &first));
+	show("desktop, no battery, more sensors than fit");
+
+	f8_sensors_rows(&s, NULL);
+	frame("");
+	(void)f8_body(&h, &s, NULL, 0);
+	put(ROWS - 1, 2, keys(&f8_keys_list, f8_state(&s, 0), WIDTH, &first));
+	show("monitor did not answer");
+	screen = sc;
+	title = ti;
+	tabs = ta;
+}
+
+static void
+test_f8(void)
+{
+	struct f8_sensors	 s;
+	struct f8_head		 h = f8_now;
+	struct helper_power	 full = { 100, 0, 100, 0, -1, -1, "Full" };
+	char			 raw[RAW];
+	int			 first = 0;
+
+	f8_laptop();
+	f8_sensors_rows(&s, &f8_ss);
+	tally_check(strcmp(keys(&f8_keys_list, f8_state(&s, 0), WIDTH,
+	    &first), "Esc close    Up/Down select    Enter open    h help") ==
+	    0 && strcmp(keys(&f8_keys_list, f8_state(&s, PANEL_S_SCROLLS),
+	    WIDTH, &first), "Esc close    Up/Down select    PgUp/PgDn scroll"
+	    "    Enter open    h help") == 0,
+	    "F8 list: Enter open after the common keys");
+	tally_check(strcmp(keys(&f8_keys_open, PANEL_S_BACK, WIDTH, &first),
+	    "Esc back    h help") == 0, "F8 sensor opened: Esc back");
+	f8_sensors_rows(&s, NULL);
+	tally_check(f8_drills(&s) == 0 && strcmp(keys(&f8_keys_list,
+	    f8_state(&s, 0), WIDTH, &first), "Esc close    h help") == 0,
+	    "F8 not read: no row to select, no Enter");
+
+	f8_sensors_rows(&s, &f8_ss);
+	tally_check(s.n == 5 && f8_head_lines(&h) == 13,
+	    "F8: a row each hwmon; the head with power use 13 lines");
+	f8_head_line(raw, sizeof(raw), &h, 1);
+	tally_check(strstr(raw, "Intel Core i7-1165G7 @ 2.80GHz, 8 threads") !=
+	    NULL, "F8 cpu: its model without its marks");
+	f8_head_line(raw, sizeof(raw), &h, 9);
+	tally_check(strcmp(raw, "  battery      87 %, 3 h 41 min left") == 0,
+	    "F8 battery: its charge and its time left");
+	f8_head_line(raw, sizeof(raw), &h, 12);
+	tally_check(strcmp(raw, "  uptime       2 days 4 h") == 0,
+	    "F8 uptime in words");
+	h.bat = &full;
+	tally_check(f8_head_lines(&h) == 13,
+	    "F8 battery full: its use \"-\", the list unmoved");
+	h.bat = NULL;
+	tally_check(f8_head_lines(&h) == 10, "F8 no battery: no battery lines");
+	f8_head_line(raw, sizeof(raw), &h, F8_L_MEM);
+	tally_check(strcmp(raw, "  memory       3.1 GiB of 15.4 GiB used") ==
+	    0 && (int)strlen(raw) <= F8_GRAPH_COL - 4,
+	    "F8 memory: used of total, clear of its bar");
+
+	f8_list_line(raw, sizeof(raw), &s, &f8_fw, 1);
+	tally_check(raw[0] == PANEL_DRILL && strstr(raw, "cpu          "
+	    "temperature 57 55 54 C") != NULL,
+	    "F8 sensor row: drills, coretemp worded cpu");
+	f8_sensor_line(raw, sizeof(raw), &s, 2, F8_SENSOR_HEAD);
+	tally_check(f8_sensor_lines(&s, 2) == F8_SENSOR_HEAD + 2 &&
+	    strcmp(raw, "  temperature 1   42 C") == 0,
+	    "F8 sensor opened: a reading a line");
+	f8_sensor_line(raw, sizeof(raw), &s, 3, F8_SENSOR_HEAD);
+	tally_check(strcmp(raw, "  readings        asleep") == 0,
+	    "F8 sensor asleep: that word");
+}
+
+/*
+ * F8's view, wl_f8.c's, as wl_panel.c drives it: the laptop's five
+ * sensor rows, a blank and three firmware rows under a 13-line head, in
+ * a body of 16: three list lines shown.
+ */
+static void
+test_f8_view(void)
+{
+	struct f8_sensors	 s;
+	struct f8_view		 v;
+	struct f8_over		 o;
+	enum f8_did		 did;
+	int			 state, ok;
+
+	f8_laptop();
+	f8_sensors_rows(&s, &f8_ss);
+	o.s = &s;
+	o.fw = &f8_fw;
+	o.head = 13;
+	o.body = 16;
+	f8_view_reset(&v);
+	f8_view_clamp(&v, &o);
+	(void)f8_view_keys(&v, &o, &state);
+	tally_check(f8_view_shown(&v, &o) == 3 && state == (PANEL_S_ROWS |
+	    PANEL_S_SCROLLS) && f8_view_sel_line(&v, &o) == 14,
+	    "F8 view: first row selected, three shown, the list scrolls");
+	(void)f8_view_key(&v, &o, XKB_KEY_Down);
+	(void)f8_view_key(&v, &o, XKB_KEY_Down);
+	ok = v.sel == 2 && v.top == 0;
+	(void)f8_view_key(&v, &o, XKB_KEY_Down);
+	tally_check(ok && v.sel == 3 && v.top == 1,
+	    "F8 view: Down selects, past the last shown it scrolls one");
+	(void)f8_view_key(&v, &o, XKB_KEY_Next);
+	ok = v.top == 4 && v.sel == 4 && f8_view_sel_shown(&v, &o);
+	(void)f8_view_key(&v, &o, XKB_KEY_Next);
+	(void)f8_view_keys(&v, &o, &state);
+	did = f8_view_key(&v, &o, XKB_KEY_Return);
+	tally_check(ok && v.top == 6 && !(state & PANEL_S_ROWS) &&
+	    did == F8_DID_NOTHING && !v.opened,
+	    "F8 view: PgDn to the firmware, no row shown, Enter opens nothing");
+	(void)f8_view_key(&v, &o, XKB_KEY_Prior);
+	(void)f8_view_key(&v, &o, XKB_KEY_Up);
+	did = f8_view_key(&v, &o, XKB_KEY_Return);
+	(void)f8_view_keys(&v, &o, &state);
+	tally_check(did == F8_DID_OPEN && v.opened && v.sel == 3 &&
+	    strcmp(v.open_name, "iwlwifi_1") == 0 && state == PANEL_S_BACK &&
+	    f8_view_lines(&v, &o) == 1 + F8_SENSOR_HEAD + 1,
+	    "F8 view: PgUp, Up, Enter opens the row selected, by its name");
+	f8_sensors_rows(&s, NULL);
+	f8_view_clamp(&v, &o);
+	tally_check(f8_view_row(&v, &o) == 0 && f8_view_lines(&v, &o) == 2 &&
+	    f8_view_skip(&v) == 0 && f8_view_key(&v, &o, XKB_KEY_Return) ==
+	    F8_DID_NOTHING, "F8 view: its sensor gone, \"gone\", no scroll");
+}
+
+
 int
 main(int argc, char *argv[])
 {
@@ -1983,7 +2289,7 @@ main(int argc, char *argv[])
 	while ((ch = getopt(argc, argv, "r")) != -1)
 		if (ch == 'r')
 			print = true;
-	tally_plan(89);
+	tally_plan(107);
 	test_keys();
 	test_help();
 	test_popup();
@@ -1996,6 +2302,8 @@ main(int argc, char *argv[])
 	test_f4();
 	test_f4_place();
 	test_f6();
+	test_f8();
+	test_f8_view();
 	render();
 	render_f1();
 	render_f3();
@@ -2004,6 +2312,7 @@ main(int argc, char *argv[])
 	f5_render();
 	render6();
 	render_f7();
-	tally_check(parens == 0, "no parenthesis in F1 to F7 screen text");
+	f8_render();
+	tally_check(parens == 0, "no parenthesis in F1 to F8 screen text");
 	return (tally_done());
 }

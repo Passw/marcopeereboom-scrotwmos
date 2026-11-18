@@ -1174,21 +1174,21 @@ $(B)/test_f2_engine: ../bin/swm-wl/wl_f2.c ../bin/swm-wl/wl_fscreen.c \
     ../lib/libsession/helper.h
 $(B)/test_f2_engine: private CFLAGS += $(UBSAN)
 
-# Every F screen's keys line, help page and popup, on F2's to F7's; -r
-# prints F1 to F7.
+# Every F screen's keys line, help page and popup, on F2's to F8's; -r
+# prints F1 to F8.
 $(B)/test_fscreen: ../bin/swm-wl/wl_fscreen.c ../bin/swm-wl/wl_f1.c \
     ../bin/swm-wl/wl_f2.c ../bin/swm-wl/wl_f3.c ../bin/swm-wl/wl_f4.c \
     ../bin/swm-wl/wl_f5.c ../bin/swm-wl/wl_f6.c ../bin/swm-wl/wl_f7.c \
-    ../bin/swm-wl/wl_f11.c ../bin/swm-wl/wl_answer.c \
+    ../bin/swm-wl/wl_f8.c ../bin/swm-wl/wl_f11.c ../bin/swm-wl/wl_answer.c \
     ../bin/swm-wl/guru_set.c ../lib/libsession/alert.c \
     ../lib/libswm/safe_text.c ../lib/libsession/gpu_top.c $(LIBSESSION) \
     $(LIBBUS) $(LIBKEYS) $(LIBCOMPAT) ../bin/swm-wl/wl_fscreen.h \
     ../bin/swm-wl/wl_f1.h ../bin/swm-wl/wl_f2.h ../bin/swm-wl/wl_f3.h \
     ../bin/swm-wl/wl_f4.h ../bin/swm-wl/wl_f5.h ../bin/swm-wl/wl_f6.h \
-    ../bin/swm-wl/wl_f7.h ../bin/swm-wl/wl_f11.h ../bin/swm-wl/wl_answer.h \
-    ../bin/swm-wl/guru_set.h ../lib/libsession/alert.h \
-    ../lib/libswm/safe_text.h ../lib/libsession/gpu_top.h \
-    ../lib/libsession/helper.h
+    ../bin/swm-wl/wl_f7.h ../bin/swm-wl/wl_f8.h ../bin/swm-wl/wl_f11.h \
+    ../bin/swm-wl/wl_answer.h ../bin/swm-wl/guru_set.h \
+    ../lib/libsession/alert.h ../lib/libswm/safe_text.h \
+    ../lib/libsession/gpu_top.h ../lib/libsession/helper.h
 $(B)/test_fscreen: private CFLAGS += $(UBSAN)
 
 # F6: its images on fake block device stat files, its rows and its list.
