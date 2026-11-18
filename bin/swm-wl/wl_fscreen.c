@@ -360,6 +360,12 @@ popup_enter(const struct panel_popup *p)
 }
 
 void
+panel_prompt(char *raw, size_t len, const char *label, const char *typed)
+{
+	(void)snprintf(raw, len, "  %s: %s_", label, typed);
+}
+
+void
 panel_popup_keys(char *raw, size_t len, const struct panel_popup *p)
 {
 	bool	enter = popup_enter(p);

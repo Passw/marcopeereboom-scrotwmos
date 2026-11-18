@@ -1174,12 +1174,13 @@ $(B)/test_f2_engine: ../bin/swm-wl/wl_f2.c ../bin/swm-wl/wl_fscreen.c \
     ../lib/libsession/helper.h
 $(B)/test_f2_engine: private CFLAGS += $(UBSAN)
 
-# Every F screen's keys line, help page and popup, on F2's; -r prints
-# F1 and F2.
+# Every F screen's keys line, help page and popup, on F2's and F3's; -r
+# prints F1, F2 and F3.
 $(B)/test_fscreen: ../bin/swm-wl/wl_fscreen.c ../bin/swm-wl/wl_f1.c \
-    ../bin/swm-wl/wl_f2.c ../lib/libswm/safe_text.c ../lib/libswm/safe_text.h \
-    ../lib/libsession/gpu_top.c $(LIBCOMPAT) ../bin/swm-wl/wl_fscreen.h \
-    ../bin/swm-wl/wl_f1.h ../bin/swm-wl/wl_f2.h ../lib/libsession/gpu_top.h \
+    ../bin/swm-wl/wl_f2.c ../bin/swm-wl/wl_f3.c ../lib/libswm/safe_text.c \
+    ../lib/libswm/safe_text.h ../lib/libsession/gpu_top.c $(LIBCOMPAT) \
+    ../bin/swm-wl/wl_fscreen.h ../bin/swm-wl/wl_f1.h ../bin/swm-wl/wl_f2.h \
+    ../bin/swm-wl/wl_f3.h ../lib/libsession/gpu_top.h \
     ../lib/libsession/helper.h
 $(B)/test_fscreen: private CFLAGS += $(UBSAN)
 

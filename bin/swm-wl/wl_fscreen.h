@@ -129,6 +129,12 @@ void	panel_help_keys(char *raw, size_t len, int state);
  */
 void	panel_title_right(char *raw, size_t len, int alerts,
 	    const char *world, const char *clock);
+/*
+ * The prompt row of a screen taking typed input (PANEL_S_PROMPT): label,
+ * then what is typed and a cursor, on the body's last row, alone.
+ */
+void	panel_prompt(char *raw, size_t len, const char *label,
+	    const char *typed);
 
 /*
  * A popup: every confirm and every typed-input box.  A box centred across

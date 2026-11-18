@@ -35,6 +35,7 @@
 #include "bin/swm-wl/wl_f11.h"
 #include "bin/swm-wl/wl_f1.h"
 #include "bin/swm-wl/wl_f2.h"
+#include "bin/swm-wl/wl_f3.h"
 #include "bin/swm-wl/wl_f6.h"
 #include "bin/swm-wl/wl_f7.h"
 #include "bin/swm-wl/wl_f9.h"
@@ -2430,9 +2431,11 @@ f10_key(xkb_keysym_t sym, bool real)
  * the log's end then (end, its seq, as LOG_TAIL gave it), so lines that
  * come, or that the kernel drops from the log's start, never move it.
  * A word, typed after "/", keeps only the lines that hold it (case
- * ignored).  Left steps to the boot before, as the monitor saved its log
- * on swmdata (up to four), Right back toward this one.  Sampled on open,
- * on a key, and once a second while open and following this boot.
+ * ignored); the word on the body's last row while typed.  b steps to the
+ * boot before, as the monitor saved its log on swmdata (up to four), l
+ * back to this one.  Its keys on the keys line, its lines counted on the
+ * bottom border (wl_f3.c).  Sampled on open, on a key, and once a second
+ * while open and following this boot.
  */
 #define F3_LINES	(1 + HELPER_LOG_LINES)
 
@@ -2500,48 +2503,40 @@ f3_shown(void)
 	return (f3.n < f3_rows() ? f3.n : f3_rows());
 }
 
-/* Line idx of F3 into raw. */
+/* Line idx of F3 into raw: its keys line is wl_fscreen.h's. */
 static void
 f3_line(char *raw, size_t len, int idx)
+{
+	if (!f3_ok && idx == 1)
+		(void)strlcpy(raw, F3_NO_REPLY, len);
+	else if (f3_ok && idx > 0 && (uint32_t)(idx - 1) < f3.n)
+		(void)snprintf(raw, len, "  %s", f3.line[idx - 1]);
+}
+
+/* F3's state now, its PANEL_* (wl_f3.c). */
+static int
+f3_state(void)
+{
+	return (f3_state_of(f3_typing, f3_ok, f3_ok ? f3.total : 0, f3_rows(),
+	    f3_boot));
+}
+
+/* The bottom border's: the lines shown, of which boot, with which word. */
+static void
+f3_status(char *raw, size_t len)
 {
 	uint32_t	n, b;
 
 	n = f3_shown();
-	if (idx == 0 && f3_typing)
-		(void)snprintf(raw, len, "filter: %s_    Enter keeps    "
-		    "Esc clears", f3_match);
-	else if (idx == 0 && f3_ok) {
-		b = f3.total > f3_back ? f3.total - f3_back : 0;
-		if (f3_boot > 0)
-			(void)snprintf(raw, len, "%u boot%s before: ", f3_boot,
-			    f3_boot > 1 ? "s" : "");
-		else
-			raw[0] = '\0';
-		if (n > 0)
-			(void)snprintf(raw + strlen(raw), len - strlen(raw),
-			    "lines %u-%u of %u", b - n + 1, b, f3.total);
-		else
-			(void)snprintf(raw + strlen(raw), len - strlen(raw),
-			    "no lines of %u", f3.total);
-		if (f3_match[0] != '\0')
-			(void)snprintf(raw + strlen(raw), len - strlen(raw),
-			    " holding \"%s\"", f3_match);
-		(void)snprintf(raw + strlen(raw), len - strlen(raw),
-		    "    Up Down PgUp PgDn scroll    Left Right boots    "
-		    "/ filters    Esc closes");
-	} else if (idx == 0)
-		(void)snprintf(raw, len, "this boot, newest last, once a "
-		    "second    Esc closes");
-	else if (!f3_ok && idx == 1)
-		(void)snprintf(raw, len, "  no log here: no monitor to read "
-		    "it");
-	else if (f3_ok && (uint32_t)(idx - 1) < f3.n)
-		(void)snprintf(raw, len, "  %s", f3.line[idx - 1]);
+	b = f3.total > f3_back ? f3.total - f3_back : 0;
+	/* Typed, the word is on the prompt row: not twice. */
+	f3_foot(raw, len, f3_boot, b - n + 1, n, f3.total, f3_typing ? "" :
+	    f3_match);
 }
 
 /*
  * A key on F3: Up and Down scroll a line, Page Up and Page Down a page,
- * Left and Right step a boot back and forth;
+ * b steps a boot back, l to this boot;
  * "/" starts a word, printable keys and Backspace edit it, each asked
  * again as typed, Enter keeps it (Esc clears it, panel_key).  Only a
  * real keyboard's on an F3 a real keyboard opened, as F9's.
@@ -2551,6 +2546,7 @@ f3_key(xkb_keysym_t sym, bool real)
 {
 	size_t		len;
 	uint32_t	max, page, back;
+	int		state;
 
 	if (panel_real && !real) {
 		warnx("panel 3: a client's keyboard cannot scroll or filter");
@@ -2578,7 +2574,9 @@ f3_key(xkb_keysym_t sym, bool real)
 		panel_draw();
 		return;
 	}
-	if (sym == XKB_KEY_slash) {
+	/* /, b and l act only where the keys line shows them. */
+	state = f3_state();
+	if (sym == XKB_KEY_slash && (state & F3_S_LOG)) {
 		warnx("panel 3: a filter typed");
 		f3_typing = true;
 		f3_match[0] = '\0';
@@ -2588,9 +2586,9 @@ f3_key(xkb_keysym_t sym, bool real)
 		panel_draw();
 		return;
 	}
-	if ((sym == XKB_KEY_Left && f3_boot + 1 < HELPER_LOG_BOOTS) ||
-	    (sym == XKB_KEY_Right && f3_boot > 0)) {
-		f3_boot += sym == XKB_KEY_Left ? 1 : -1;
+	if ((sym == XKB_KEY_b && (state & F3_S_LOG) && (state & F3_S_OLDER)) ||
+	    (sym == XKB_KEY_l && (state & F3_S_PAST))) {
+		f3_boot = sym == XKB_KEY_b ? f3_boot + 1 : 0;
 		f3_end = 0;
 		f3_back = 0;
 		f3_sample();
@@ -5296,6 +5294,10 @@ panel_keys_now(int *state)
 {
 	if (panel_open == 1)
 		return (f1_keys(f1_now(), state));
+	if (panel_open == 3) {
+		*state = f3_state();
+		return (&f3_keys);
+	}
 	if (panel_open != 2)
 		return (NULL);
 	if (f2_open[0] != '\0') {
@@ -5332,6 +5334,19 @@ panel_sel_line(void)
 	if (f2e_open[0] != '\0' || f2_rows() == 0)
 		return (-1);
 	return (f2_sel_line());
+}
+
+/*
+ * The open screen's prompt row while it takes typed input (PANEL_S_PROMPT)
+ * into raw; false: none, or a screen not on wl_fscreen.h yet.
+ */
+static bool
+panel_prompt_now(char *raw, size_t len)
+{
+	if (panel_help != NULL || panel_open != 3 || !f3_typing)
+		return (false);
+	panel_prompt(raw, len, F3_PROMPT, f3_match);
+	return (true);
 }
 
 /*
@@ -5810,10 +5825,11 @@ panel_draw(void)
 	char			 raw[PANEL_RAW], left[PANEL_RAW], right[PANEL_RAW];
 	char			 tab[32], world[SWM_SESSION_NAME_MAX];
 	char			 clock[32];
+	char			 prompt[PANEL_RAW];
 	float			 green[4], black[4], dim[4];
 	const float		 shade[4] = { 0, 0, 0, 0.6f };
 	int			 i, c, r, w, t, fit, x0, x1, y0, y1, nl, step, skip;
-	int			 hold, idx, sel;
+	int			 hold, idx, sel, ask;
 
 	if (sheet != NULL)
 		wlr_scene_node_destroy(&sheet->node);
@@ -5912,12 +5928,19 @@ panel_draw(void)
 	/*
 	 * The body: the panel's lines from row 5 to g.rows - 3, one row
 	 * apart (F8, F10 and F12 two; F8's firmware one); its line 0, its
-	 * keys, on the hint line at the foot.  F1 and F9 page by the body's height, F3 asks for
-	 * more than it holds and draws the newest that fit; what each
-	 * scrolls to is marked at the body's foot.
+	 * keys, on the hint line at the foot.  Typed input's prompt
+	 * (panel_prompt_now) is on the last row, a blank row over it, the
+	 * lines stop above.  F1 and F9 page by the body's height, F3 asks
+	 * for more than it holds and draws the newest that fit; what each
+	 * scrolls to, or F3's count, is on the body's bottom border.
 	 */
 	panel_body = g.rows - PANEL_EDGE;	/* g.rows >= 8 here */
 	panel_width = g.cols - 6;
+	/* The rows typed input's prompt takes: it, a blank row over it. */
+	ask = 0;
+	if (panel_body > 2 && panel_prompt_now(prompt, sizeof(prompt)))
+		ask = 2;
+	panel_body -= ask;
 	nl = panel_help != NULL ? 1 + help_lines() :
 	    panel_open == 1 || panel_open == 9 ||
 	    panel_open == PANEL_UNICONIFY ? 1 + panel_body :
@@ -5958,7 +5981,7 @@ panel_draw(void)
 		r = i == 0 ? g.rows - 1 : 5 + (i - 1) * step;
 		if (panel_open == 8 && i > F8_SENS_LINE)	/* one row apart */
 			r = 5 + (F8_SENS_LINE - 1) * step + i - F8_SENS_LINE;
-		if (r > g.rows - 3 && i != 0)
+		if (r > g.rows - 3 - ask && i != 0)
 			break;
 		if (i != 0 && idx == sel)
 			sel_row = r;
@@ -5972,9 +5995,13 @@ panel_draw(void)
 		    help_lines());
 		return;
 	}
-	if (panel_open == 3 && f3_ok)
-		panel_more(&g, f3_back + f3_shown() < f3.total, f3_back > 0);
-	else if (panel_open == 2 && f2e_open[0] != '\0')
+	if (ask)
+		(void)panel_put(&g, g.rows - 3, 3, g.cols - 6, prompt,
+		    PANEL_GREEN, PANEL_BLACK);
+	if (panel_open == 3 && f3_ok) {
+		f3_status(raw, sizeof(raw));
+		panel_foot(&g, raw);
+	} else if (panel_open == 2 && f2e_open[0] != '\0')
 		panel_more(&g, f2e_top > 0, f2e_top + f2e_shown() <
 		    f2e_count());
 	else if (panel_open == 2 && f2_open[0] != '\0')

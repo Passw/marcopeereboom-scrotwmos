@@ -16,28 +16,31 @@
 
 /*
  * test_fscreen -- every F screen's keys line, help page and popup
- * (bin/swm-wl/wl_fscreen.c), on F2's own keys and popup (wl_f2.c): the
- * common keys in their order and only where they act, a screen's own
- * by its state, typed input's apart; Esc and h pinned while Left/Right
- * scroll the keys between them; the help page from the same table, every
- * state's keys; the popup's box centred, held to its rows and its width
- * as drawn, its keys routed; a line cut with its mark; the title bar's
- * alerts and world; and no parenthesis in any F2 screen text.
+ * (bin/swm-wl/wl_fscreen.c), on F2's own keys and popup (wl_f2.c) and on
+ * F3's keys, prompt row and line count (wl_f3.c): the common keys in
+ * their order and only where they act, a screen's own by its state, typed
+ * input's apart; Esc and h pinned while Left/Right scroll the keys between
+ * them; the help page from the same table, every state's keys; the
+ * popup's box centred, held to its rows and its width as drawn, its keys
+ * routed; a line cut with its mark; the title bar's alerts and world; and
+ * no parenthesis in any F1, F2 or F3 screen text.
  *
- * test_fscreen -r prints F1 and F2 as text, a screen per state, for a
- * reviewer to read: wl_f1.c's and wl_f2.c's rows in the frame wl_panel.c
- * draws, 112 x 30.  A '#' left of the frame marks the selected row,
- * drawn inverse; the popup's dimmed background is not shown.
+ * test_fscreen -r prints F1, F2 and F3 as text, a screen per state, for a
+ * reviewer to read: wl_f1.c's, wl_f2.c's and wl_f3.c's rows in the frame
+ * wl_panel.c draws, 112 x 30.  A '#' left of the frame marks the selected
+ * row, drawn inverse; the popup's dimmed background is not shown.
  */
 
 #include "bin/swm-wl/wl_f1.h"
 #include "bin/swm-wl/wl_f2.h"
+#include "bin/swm-wl/wl_f3.h"
 #include "bin/swm-wl/wl_fscreen.h"
 #include "lib/libsession/gpu_top.h"
 #include "regress/tally.h"
 
 #include <limits.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -53,7 +56,7 @@ static char	scr[ROWS][COLS + 1];
 static int	sel = -1;	/* the selected row, -1 none */
 static int	parens;		/* screen text with ( or ) */
 static bool	print;		/* -r: the screens printed */
-static int	screen;		/* the F screen framed */
+static const char	*screen = "F2";	/* the one framed */
 
 /* The columns s takes on the glass: UTF-8's continuations none. */
 static int
@@ -93,24 +96,31 @@ put(int row, int col, const char *s)
 	memcpy(&scr[row][col], s, n);
 }
 
-/* wl_panel.c's frame: the title bar, the tabs, the border round the body. */
+/*
+ * wl_panel.c's frame: the title bar, the tabs, the border round the body;
+ * screen's, F2 or F3.
+ */
 static void
 frame(const char *world)
 {
-	static const char	*tabs = " F1   F2 top   F3   F4   F5   F6   "
+	static const char	*tabs2 = " F1   F2 top   F3   F4   F5   F6   "
 				    "F7   F8   F9   F10   F11   F12 ";
+	static const char	*tabs3 = " F1   F2   F3 log   F4   F5   F6   "
+				    "F7   F8   F9   F10   F11   F12 ";
+	bool			 f3;
 	char			 right[RAW];
 	int			 r;
 
-	screen = 2;
+	f3 = strcmp(screen, "F3") == 0;
+
 	for (r = 0; r < ROWS; r++) {
 		memset(scr[r], ' ', COLS);
 		scr[r][COLS] = '\0';
 	}
-	put(0, 0, " scrotwmos   MOD+F2 top");
+	put(0, 0, f3 ? " scrotwmos   MOD+F3 log" : " scrotwmos   MOD+F2 top");
 	panel_title_right(right, sizeof(right), 0, world, "12:00:00 UTC");
 	put(0, COLS - (int)strlen(right), right);
-	put(2, 2, tabs);
+	put(2, 2, f3 ? tabs3 : tabs2);
 	for (r = 3; r <= ROWS - 2; r++)
 		scr[r][0] = scr[r][COLS - 1] = '|';
 	memset(&scr[3][0], '-', COLS);
@@ -125,7 +135,7 @@ static void
 frame1(void)
 {
 	frame("");
-	screen = 1;
+	screen = "F1";
 	memset(scr[0], ' ', 30);
 	put(0, 0, " scrotwmos   MOD+F1 help");
 	memset(scr[2], ' ', COLS);
@@ -153,7 +163,7 @@ show(const char *what)
 
 	if (!print)
 		return;
-	printf("\n=== F%d: %s ===\n", screen, what);
+	printf("\n=== %s: %s ===\n", screen, what);
 	for (r = 0; r < ROWS; r++)
 		printf("%c %s\n", r == sel ? '#' : ' ', scr[r]);
 }
@@ -527,6 +537,118 @@ test_f1(void)
 	tally_check(v.sel == F1_ABOUT && f1_sel_line(&v) == 6 && above &&
 	    !below && (state & PANEL_S_SCROLLS) != 0,
 	    "F1 index, a short body: it scrolls, About selected and shown");
+}
+
+/* The bottom border's status, right, as wl_panel.c's panel_foot puts it. */
+static void
+foot(const char *s)
+{
+	char	raw[RAW + 2];
+
+	(void)snprintf(raw, sizeof(raw), " %s ", s);
+	put(ROWS - 2, COLS - 3 - (int)strlen(raw), raw);
+}
+
+/*
+ * F3's body: rows log lines, numbered to last, of total, then its count
+ * on the border; with match, each line holds it, and the border names it
+ * but while it is typed.
+ */
+static void
+f3_body(int rows, uint32_t boot, uint32_t last, uint32_t total,
+    const char *match, bool typing)
+{
+	char		raw[RAW], count[RAW];
+	int		i;
+
+	for (i = 0; i < rows; i++) {
+		(void)snprintf(raw, sizeof(raw), "  Nov 18 10:%02u:%02u dom0 "
+		    "swm-monitor: %s line %u", (last - rows + 1 + i) / 60 % 60,
+		    (last - rows + 1 + i) % 60, match[0] != '\0' ? match :
+		    "a", last - rows + 1 + i);
+		body(i, raw);
+	}
+	f3_foot(count, sizeof(count), boot, last - rows + 1, rows, total,
+	    typing ? "" : match);
+	foot(count);
+}
+
+/* F3, as wl_panel.c draws it, in each state. */
+static void
+render_f3(void)
+{
+	char	raw[RAW];
+	int	first = 0, body_rows = ROWS - 7;
+	int	view = F3_S_VIEW | F3_S_LOG | PANEL_S_SCROLLS | F3_S_OLDER;
+
+	screen = "F3";
+	frame("");
+	f3_body(body_rows, 0, 812, 812, "", false);
+	put(ROWS - 1, 2, keys(&f3_keys, view, WIDTH, &first));
+	show("this boot, at the newest line");
+
+	frame("");
+	f3_body(body_rows, 2, 23, 40, "usb", false);
+	put(ROWS - 1, 2, keys(&f3_keys, view | F3_S_PAST, WIDTH, &first));
+	show("b twice, filter usb kept, scrolled to the oldest");
+
+	frame("");
+	f3_body(body_rows - 2, 0, 30, 30, "us", true);
+	panel_prompt(raw, sizeof(raw), F3_PROMPT, "us");
+	body(body_rows - 1, raw);
+	put(ROWS - 1, 2, keys(&f3_keys, PANEL_S_PROMPT, WIDTH, &first));
+	show("/ and us typed");
+
+	frame("");
+	body(0, F3_NO_REPLY);
+	put(ROWS - 1, 2, keys(&f3_keys, F3_S_VIEW | F3_S_OLDER, WIDTH,
+	    &first));
+	show("no reply from monitor");
+
+	frame("");
+	help_page(&f3_keys, view | F3_S_PAST, WIDTH);
+	show("help page, h");
+}
+
+/* F3's keys by its state, its prompt and its count. */
+static void
+test_f3(void)
+{
+	char	raw[RAW];
+	int	first = 0;
+
+	tally_check(f3_state_of(true, true, 812, 23, 1) == PANEL_S_PROMPT,
+	    "f3_state: typing, typed input alone");
+	tally_check(f3_state_of(false, false, 0, 23, 0) ==
+	    (F3_S_VIEW | F3_S_OLDER) &&
+	    strcmp(keys(&f3_keys, f3_state_of(false, false, 0, 23, 0), WIDTH,
+	    &first), "Esc close    h help") == 0,
+	    "f3_state: no reply, no / and no b on the line");
+	tally_check(f3_state_of(false, true, 812, 23, HELPER_LOG_BOOTS - 1) ==
+	    (F3_S_VIEW | F3_S_LOG | PANEL_S_SCROLLS | F3_S_PAST) &&
+	    f3_state_of(false, true, 23, 23, 0) == (F3_S_VIEW | F3_S_LOG |
+	    F3_S_OLDER), "f3_state: the oldest boot no b; a page no scroll");
+	tally_check(strcmp(keys(&f3_keys, F3_S_VIEW | F3_S_LOG |
+	    PANEL_S_SCROLLS | F3_S_OLDER, WIDTH, &first), "Esc close    "
+	    "Up/Down scroll    PgUp/PgDn scroll    / filter    b older boot    "
+	    "h help") == 0,
+	    "F3, this boot: scroll keys, / and b, no l");
+	tally_check(strcmp(keys(&f3_keys, F3_S_VIEW | F3_S_LOG | F3_S_PAST,
+	    WIDTH, &first), "Esc close    / filter    l this boot    h help") ==
+	    0, "F3, the oldest boot, a page: no b, no scroll keys");
+	tally_check(strcmp(keys(&f3_keys, F3_S_VIEW | F3_S_OLDER | F3_S_PAST,
+	    WIDTH, &first), "Esc close    l this boot    h help") == 0,
+	    "F3, no reply: no / and no b, l still back to this boot");
+	tally_check(strcmp(keys(&f3_keys, PANEL_S_PROMPT, WIDTH, &first),
+	    "Esc clear    Enter keep") == 0, "F3 typing: Esc and Enter alone");
+	panel_prompt(raw, sizeof(raw), F3_PROMPT, "usb");
+	tally_check(strcmp(raw, "  filter: usb_") == 0, "F3's prompt row");
+	f3_foot(raw, sizeof(raw), 0, 790, 23, 812, "");
+	tally_check(strcmp(raw, "lines 790-812 of 812") == 0,
+	    "F3's count, this boot");
+	f3_foot(raw, sizeof(raw), 1, 1, 0, 0, "xyz");
+	tally_check(strcmp(raw, "1 boot older   filter \"xyz\"   no lines") ==
+	    0, "F3's count, a boot before, no line with the word");
 }
 
 /* An answer, as a screen's callback has it. */
@@ -919,7 +1041,7 @@ main(int argc, char *argv[])
 	while ((ch = getopt(argc, argv, "r")) != -1)
 		if (ch == 'r')
 			print = true;
-	tally_plan(47);
+	tally_plan(57);
 	test_keys();
 	test_help();
 	test_popup();
@@ -928,8 +1050,10 @@ main(int argc, char *argv[])
 	test_narrow();
 	test_small();
 	test_f1();
+	test_f3();
 	render();
 	render_f1();
-	tally_check(parens == 0, "no parenthesis in F1's or F2's screen text");
+	render_f3();
+	tally_check(parens == 0, "no parenthesis in F1, F2 or F3 screen text");
 	return (tally_done());
 }
