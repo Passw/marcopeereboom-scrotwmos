@@ -403,7 +403,7 @@ struct tt {
 	/* A drop's list's dir/first: the same again, its unlinks failed. */
 	char			points_first[TT_DIR_MAX + POINTS_NAME_LEN + 2];
 	struct tt_frees		frees;
-	int			ending;	/* tt_ending: the homes' last points */
+	int			ending;	/* tt_ending: the box is going down */
 };
 
 _Static_assert(POINTS_MAX == HELPER_TM_POINTS, "F11's points are POINTS_MAX");
@@ -423,7 +423,7 @@ tt_clock_synced(const struct tt *t)
 static int
 tt_quitting(const struct tt *t)
 {
-	return (t->host.quitting(t->host.arg));
+	return (t->ending || t->host.quitting(t->host.arg));
 }
 
 /* The hour now, a point's: the top of it. */
@@ -4258,6 +4258,9 @@ tt_set(struct tt *t, const char *session, int share, uint32_t mode,
 	    t->rewrap[h - t->homes].pid != -1 || !h->tm.read)
 		*why = "busy: a point or a copy is running; try again in a "
 		    "minute";
+	else if ((mode == HELPER_TM_TAKE || mode == HELPER_TM_CONSOLIDATE ||
+	    mode == HELPER_TM_PLACE) && tt_quitting(t))
+		*why = "the box is going down";	/* no new point or copy */
 	else if (mode == HELPER_TM_DELETE) {
 		monitor_tm_list(t, h);
 		if (h->tm.npoints <= 0)
@@ -4274,9 +4277,6 @@ tt_set(struct tt *t, const char *session, int share, uint32_t mode,
 		*why = monitor_tm_place(t, h, (dev_t)dev, pass);
 	else if (mode == HELPER_TM_OPEN || mode == HELPER_TM_CLOSE)
 		*why = monitor_open_start(t, h, img, mode, hour);
-	else if ((mode == HELPER_TM_TAKE || mode == HELPER_TM_CONSOLIDATE) &&
-	    tt_quitting(t))
-		*why = "the box is going down";
 	else if ((mode == HELPER_TM_TAKE || mode == HELPER_TM_CONSOLIDATE) &&
 	    !tt_points_may(t))
 		*why = "busy: a point or a copy is running; try again in a "
@@ -4437,7 +4437,7 @@ tt_home_gone(struct tt *t, int slot)
 	h->active = 0;
 	tt_seen_drop(t, h->dir);	/* its record as it ran: read again */
 	/* The box going down: a last point once it is closed (E). */
-	h->last = (t->ending || tt_quitting(t)) && monitor_points_on(t, h) &&
+	h->last = tt_quitting(t) && monitor_points_on(t, h) &&
 	    !t->points_noreflink;
 	/* Its quiesce socket the host's, closed after this: forgotten. */
 	h->qz_fd = -1;
@@ -4470,8 +4470,12 @@ tt_home_gone(struct tt *t, int slot)
 void
 tt_ending(struct tt *t)
 {
-	if (t != NULL)
-		t->ending = 1;
+	if (t == NULL)
+		return;
+	t->ending = 1;
+	/* The anchor's move needs no wait: the copy is published. */
+	if (!t->place.moving)
+		monitor_place_kill(t, "the box is going down");
 }
 
 /*

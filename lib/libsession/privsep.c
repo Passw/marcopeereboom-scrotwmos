@@ -2807,10 +2807,10 @@ _Static_assert(MON_SLEEP_LINE <= HELPER_SLEEP_WHY &&
 
 /*
  * END: the box is going down (privsep_async_end): libtt told, then
- * answered, so the sessions the compositor stops after the answer get
- * their last points (tt_ending: that alone, no new point refused).  A
- * crash's end never says so: a VM killed would put a disk not shut down
- * over its hour's quiesced point.  No body.
+ * answered, so no new point or copy starts, a running copy ends, and the
+ * sessions the compositor stops after the answer get their last points
+ * (tt_ending).  A crash's end never says so: a VM killed would put a
+ * disk not shut down over its hour's quiesced point.  No body.
  */
 static int
 handle_end(int ctl_fd)

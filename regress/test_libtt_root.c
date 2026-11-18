@@ -1321,6 +1321,12 @@ suite(int argc, char **argv)
 		sh->added = sh->mounted = sh->mapped = 0;
 		quitting = 0;
 		tt_ending(t);	/* END: b closed */
+		tally_check(tt_set(t, "a", 0, HELPER_TM_TAKE, 0, 0, 0, "", pass,
+		    &why) == -1 && strcmp(why, "the box is going down") == 0,
+		    "END: no new point, as on SIGTERM");
+		tally_check(tt_set(t, "a", 0, HELPER_TM_PLACE, 0, 1, 0, "", pass,
+		    &why) == -1 && strcmp(why, "the box is going down") == 0,
+		    "END: no new place, so no new copy");
 		home_down(t, b, slots[1]);
 		b->added = b->mounted = b->mapped = 0;
 		tt_last_points(t);
