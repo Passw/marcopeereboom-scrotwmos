@@ -18,8 +18,8 @@
 #
 # test_vm_seed_openbsd -- the OpenBSD image's seed script
 # (swmseed-openbsd.sh) on a sandbox root, SWMSEED_ROOT: OpenBSD's
-# commands (sysctl, disklabel, mount_msdos, umount, useradd, usermod,
-# chown, hostname, rcctl, fdisk, growfs, ifconfig) are fakes on PATH that
+# commands (sysctl, disklabel, mount_msdos, umount, useradd, su, pwd_mkdb,
+# hostname, rcctl, fdisk, growfs, ifconfig) are fakes on PATH that
 # log and work in the sandbox; ssh-keygen is the real one, under the
 # sandbox's prefix.  No host mount, no host /etc.  The seed is a
 # directory the fake mount_msdos copies, read-only; the seed disk sd1,
@@ -45,7 +45,7 @@ set -u
 
 SEED_SH="${1:?usage: test_vm_seed_openbsd.sh <swmseed-openbsd.sh>}"
 . "$(dirname "$0")/tally.sh"
-PLAN=19
+PLAN=21
 
 command -v ssh-keygen >/dev/null || skip "no ssh-keygen"
 W=$(mktemp -d "${TMPDIR:-/tmp}/test_vm_seed_openbsd.XXXXXX") || skip "mktemp"
@@ -59,6 +59,8 @@ HASH='$2b$12$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234'
 mkdir -p "$R/etc/ssh" "$R/dev" "$R/home" "$R/var/run" "$R/var/db" "$F" "$S"
 printf 'root:*:0:0:Charlie &:/root:/bin/ksh\n' > "$R/etc/passwd"
 printf 'daemon:*:1:1::/root:/sbin/nologin\n' >> "$R/etc/passwd"
+printf 'root:*:0:0::0:0:root &:/root:/bin/ksh\n' > "$R/etc/master.passwd"
+printf 'daemon:*:1:1::0:0::/root:/sbin/nologin\n' >> "$R/etc/master.passwd"
 printf 'planted\n' > "$R/etc/ssh/ssh_host_old_key"
 
 # fake <name>: a fake on PATH that logs its words, one line, to LOG,
@@ -91,9 +93,11 @@ for a; do u=$a; done
 n=$(wc -l < "$SWMSEED_ROOT/etc/passwd")
 printf '%s:*:%d:%d::/home/%s:/bin/ksh\n' "$u" $((998 + n)) \
     $((998 + n)) "$u" >> "$SWMSEED_ROOT/etc/passwd"
+printf '%s:*:%d:%d::0:0::/home/%s:/bin/ksh\n' "$u" $((998 + n)) \
+    $((998 + n)) "$u" >> "$SWMSEED_ROOT/etc/master.passwd"
 mkdir -p "$SWMSEED_ROOT/home/$u"
 EOF
-for _c in usermod chown rcctl fdisk growfs; do
+for _c in rcctl fdisk growfs; do
 	fake "$_c" < /dev/null
 done
 fake ifconfig <<'EOF'
@@ -103,6 +107,16 @@ printf 'vio1: flags=808843<UP,BROADCAST>\n\tlladdr 52:54:00:aa:bb:02\n'
 EOF
 fake hostname <<'EOF'
 exit 1
+EOF
+# su -s <shell> <user>: the rest run by sh as this user.
+fake su <<'EOF'
+shift 3
+exec /bin/sh "$@"
+EOF
+# pwd_mkdb: its file made master.passwd, as the real one renames it.
+fake pwd_mkdb <<'EOF'
+for a; do f=$a; done
+mv -f "$f" "$SWMSEED_ROOT/etc/master.passwd"
 EOF
 
 # seed <file> <value>...: the seed's files, each its one line.
@@ -141,11 +155,16 @@ grep -q '^alice:\*:1000:' "$R/etc/passwd" &&
 [ "$(cat "$R/home/alice/.ssh/authorized_keys")" = 'ssh-ed25519 AAAAC3 a@b' ] &&
     [ "$(stat -c %a "$R/home/alice/.ssh/authorized_keys")" = 600 ] &&
     [ "$(stat -c %a "$R/home/alice/.ssh")" = 700 ] &&
-    logged '^chown -R alice:alice ' &&
-    pass "fresh: authorized_keys laid, 0600, .ssh 0700, alice's" ||
+    logged '^su -s /bin/sh alice -c ' && ! logged '^chown' &&
+    pass "fresh: authorized_keys laid, 0600, .ssh 0700, by alice" ||
     fail "fresh: keys"
-logged "^usermod -p $HASH alice\$" && pass "fresh: the password hash set" ||
-    fail "fresh: usermod" "$(cat "$LOG")"
+[ "$(grep '^alice:' "$R/etc/master.passwd" | cut -d: -f2)" = "$HASH" ] &&
+    logged "^pwd_mkdb -p -u alice $R/etc/ptmp\$" && [ ! -e "$R/etc/ptmp" ] &&
+    ! grep -qF "$HASH" "$LOG" &&
+    pass "fresh: the password hash set by pwd_mkdb, in no argument" ||
+    fail "fresh: password" "$(cat "$LOG" "$R/etc/master.passwd")"
+logged '^mount_msdos -m 700 ' && pass "fresh: the seed mounted 0700" ||
+    fail "fresh: mount_msdos" "$(cat "$LOG")"
 [ "$(cat "$R/etc/doas.conf")" = 'permit persist :wheel' ] &&
     [ "$(stat -c %a "$R/etc/doas.conf")" = 600 ] &&
     pass "fresh: doas.conf permit persist :wheel, 0600" || fail "fresh: doas"
@@ -200,15 +219,25 @@ RC=$?
     pass "bad: each said, nothing changed" || fail "bad" "$(cat "$W/err")"
 seed user alice passhash nothash
 run
-grep -q 'passhash: not a bcrypt hash' "$W/err" && ! logged '^usermod' &&
+grep -q 'passhash: not a bcrypt hash' "$W/err" && ! logged '^pwd_mkdb' &&
     pass "bad: a passhash not bcrypt, not set" || fail "bad passhash"
+printf 'held\n' > "$R/etc/ptmp"
+cp "$R/etc/master.passwd" "$W/master.before"
+seed user alice passhash "$HASH"
+run
+grep -q 'passhash: not set, /etc/ptmp held' "$W/err" && ! logged '^pwd_mkdb' &&
+    [ "$(cat "$R/etc/ptmp")" = held ] &&
+    cmp -s "$R/etc/master.passwd" "$W/master.before" &&
+    pass "bad: /etc/ptmp held, its holder's: not set, nothing changed" ||
+    fail "bad: ptmp held" "$(cat "$W/err")"
+rm -f "$R/etc/ptmp"
 seed user root
 run
 grep -q 'user: not a name' "$W/err" && ! logged '^useradd' &&
     pass "bad: root refused" || fail "bad root"
 seed user daemon
 run
-grep -q 'user daemon: a system user' "$W/err" && ! logged '^usermod' &&
+grep -q 'user daemon: a system user' "$W/err" && ! logged '^pwd_mkdb' &&
     pass "bad: a system user, no keys, no password" ||
     fail "bad system" "$(cat "$W/err")"
 

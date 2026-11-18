@@ -18,7 +18,7 @@
 #
 # test_vm_seed_fedora -- the base image's first-boot script (swmseed.sh) on a
 # sandbox root, SWMSEED_ROOT: its commands that would change a host
-# (findfs, mount, umount, useradd, usermod, chown, udevadm, hostname,
+# (findfs, mount, umount, useradd, chpasswd, setpriv, udevadm, hostname,
 # systemd-machine-id-setup, restorecon) are fakes on PATH that log and
 # work in the sandbox; ssh-keygen is the real one, under the sandbox's
 # prefix.  No host mount, no host /etc.  The seed is a directory the
@@ -87,8 +87,16 @@ fake findfs <<'EOF'
 [ "$1" = LABEL=SWMSEED ] && [ -e "$SWMSEED_ROOT/dev/seed" ] || exit 1
 printf '%s\n' "$SWMSEED_ROOT/dev/seed"
 EOF
-fake chown < /dev/null
-fake usermod < /dev/null
+fake chpasswd <<EOF
+cat >> "$W/chpasswd.in"
+EOF
+# setpriv: its options dropped, the rest run as this user.
+fake setpriv <<'EOF'
+while case $1 in --*) ;; *) false ;; esac; do
+	shift
+done
+exec "$@"
+EOF
 fake restorecon < /dev/null
 fake hostname <<'EOF'
 exit 1
@@ -154,10 +162,14 @@ K=$R/home/alice/.ssh
 [ "$(cat "$K/authorized_keys")" = "ssh-ed25519 AAAAkey1 a@b" ] &&
     [ "$(stat -c %a "$K")" = 700 ] &&
     [ "$(stat -c %a "$K/authorized_keys")" = 600 ] &&
-    logged "chown -R alice:alice $K" &&
-    pass "fresh: authorized_keys laid, 0600 in 0700, the user's" ||
+    grep -q "^setpriv --reuid=10[0-9][0-9] --regid=10[0-9][0-9] --clear-groups" \
+    "$LOG" &&
+    ! grep -q "^chown" "$LOG" &&
+    pass "fresh: authorized_keys laid, 0600 in 0700, by the user" ||
     fail "fresh: authorized_keys" "$(cat "$LOG")"
-logged "usermod -p $HASH alice" && pass "fresh: password hash set" ||
+logged "chpasswd -e" && [ "$(cat "$W/chpasswd.in")" = "alice:$HASH" ] &&
+    ! grep -qF "$HASH" "$LOG" &&
+    pass "fresh: password hash set, on stdin, in no argument" ||
     fail "fresh: password hash" "$(cat "$LOG")"
 [ -e "$R/run/swmseed/update" ] && pass "fresh: update=boot flagged" ||
     fail "fresh: update flag"
@@ -183,7 +195,7 @@ printf 'ssh-ed25519 AAAAkey2 a@b\n' > "$S/authorized_keys"
 run
 [ "$HK" = "$(hostkeys)" ] && [ "$MID" = "$(cat "$R/etc/machine-id")" ] &&
     pass "again: host keys and machine-id kept" || fail "again: kept"
-! grep -q '^useradd' "$LOG" && ! grep -q '^usermod' "$LOG" &&
+! grep -q '^useradd' "$LOG" && ! grep -q '^chpasswd' "$LOG" &&
     [ "$(grep -c '^alice:' "$R/etc/passwd")" = 1 ] &&
     pass "again: no user made again, no password without passhash" ||
     fail "again: user" "$(cat "$LOG")"
@@ -208,18 +220,18 @@ seed hostname -bad user root update maybe id a/b passhash "$HASH"
 run
 [ "$RC" = 0 ] && [ "$(cat "$R/etc/hostname")" = h2 ] &&
     [ "$(cat "$R/var/lib/swmseed/id")" = B ] && [ "$HK" = "$(hostkeys)" ] &&
-    ! grep -q '^useradd' "$LOG" && ! grep -q '^usermod' "$LOG" &&
+    ! grep -q '^useradd' "$LOG" && ! grep -q '^chpasswd' "$LOG" &&
     pass "bad: nothing changed" || fail "bad: changed" "$(cat "$LOG")"
 said "hostname: not a name" && said "user: not a name" &&
     said "update: boot or no" && said "id: not an id" &&
     pass "bad: each said" || fail "bad: said" "$(cat "$W/err")"
 seed user alice passhash '$2b$12$short'
 run
-said "passhash: not a bcrypt hash" && ! grep -q '^usermod' "$LOG" &&
+said "passhash: not a bcrypt hash" && ! grep -q '^chpasswd' "$LOG" &&
     pass "bad: a short bcrypt hash, not set" || fail "bad: short hash"
 seed user alice passhash '$1$abcdefgh$abcdefghijklmnopqrstuv'
 run
-said "passhash: not a bcrypt hash" && ! grep -q '^usermod' "$LOG" &&
+said "passhash: not a bcrypt hash" && ! grep -q '^chpasswd' "$LOG" &&
     pass "bad: an md5 crypt hash, not set" || fail "bad: md5 hash"
 seed user 'Alice' hostname "$(printf '%0254d' 0)"
 run
@@ -232,7 +244,7 @@ seed user bin passhash "$HASH"
 printf 'ssh-ed25519 AAAAkey3 a@b\n' > "$S/authorized_keys"
 run
 said "user bin: a system user" && [ ! -e "$R/bin/.ssh" ] &&
-    ! grep -q '^usermod' "$LOG" &&
+    ! grep -q '^chpasswd' "$LOG" &&
     pass "system: no keys, no password" || fail "system"
 
 # nat: the NIC on vmnat0, its own profile by its MAC; none, gone

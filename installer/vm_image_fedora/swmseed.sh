@@ -68,18 +68,20 @@ relabel() {
 	! command -v restorecon >/dev/null || restorecon -R "$@"
 }
 
-# user_home <user>: its home, when in passwd with a uid 1000 or more.
-user_home() {
-	while IFS=: read -r _n _x _uid _gid _g _home _sh; do
+# user_ent <user>: its uid, gid and home into uid, gid and home, when in
+# passwd with a uid 1000 or more.
+user_ent() {
+	while IFS=: read -r _n _x uid gid _g home _sh; do
 		[ "$_n" = "$1" ] || continue
-		[ "$_uid" -ge 1000 ] 2>/dev/null || return 1
-		printf '%s\n' "$_home"
-		return 0
+		[ "$uid" -ge 1000 ] 2>/dev/null
+		return
 	done < "$R/etc/passwd"
 	return 1
 }
 
-# keys <user> <home>: the seed's authorized_keys laid in home's .ssh.
+# keys: the seed's authorized_keys laid in home's .ssh by the user
+# (setpriv to uid and gid), not by root: a link the user puts there leads
+# where the user may write anyway, never to root's files.
 keys() {
 	_k=$MNT/authorized_keys
 	[ -f "$_k" ] || return 0
@@ -87,23 +89,23 @@ keys() {
 		say "authorized_keys: too big"
 		return 0
 	fi
-	_d=$R$2/.ssh
-	mkdir -p "$_d" && chmod 0700 "$_d" &&
-	    cp "$_k" "$_d/authorized_keys.new" &&
-	    chmod 0600 "$_d/authorized_keys.new" &&
-	    mv -f "$_d/authorized_keys.new" "$_d/authorized_keys" &&
-	    chown -R "$1:$1" "$_d" || say "authorized_keys: not laid"
-	relabel "$_d"
+	setpriv --reuid="$uid" --regid="$gid" --clear-groups sh -c \
+	    'umask 077 && mkdir -p "$0" && chmod 0700 "$0" &&
+	    cat > "$0/authorized_keys.new" &&
+	    mv -f "$0/authorized_keys.new" "$0/authorized_keys"' \
+	    "$R$home/.ssh" < "$_k" || say "authorized_keys: not laid"
+	relabel "$R$home/.ssh"
 }
 
-# pass <user>: the seed's passhash, a bcrypt hash, as user's password.
+# pass <user>: the seed's passhash, a bcrypt hash, as user's password;
+# chpasswd's stdin, never an argument a ps would show.
 pass() {
 	_p=$(field passhash)
 	[ -n "$_p" ] || return 0
 	if ! printf '%s\n' "$_p" |
 	    grep -Eqx '\$2b\$[0-9]{2}\$[./A-Za-z0-9]{53}'; then
 		say "passhash: not a bcrypt hash"
-	elif ! usermod -p "$_p" "$1"; then
+	elif ! printf '%s:%s\n' "$1" "$_p" | chpasswd -e; then
 		say "passhash: not set"
 	fi
 }
@@ -204,10 +206,10 @@ root|[!a-z_]*|*[!a-z0-9_-]*)
 	elif ! grep -q "^$u:" "$R/etc/passwd" &&
 	    ! useradd -m -U -G wheel "$u"; then
 		say "user $u: not made"
-	elif ! home=$(user_home "$u"); then
+	elif ! user_ent "$u"; then
 		say "user $u: a system user"
 	else
-		keys "$u" "$home"
+		keys
 		pass "$u"
 	fi ;;
 esac

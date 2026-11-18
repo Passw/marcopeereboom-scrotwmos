@@ -136,8 +136,9 @@ if [ -z "$DEV" ]; then
 	exit 0
 fi
 mkdir -p "$MNT" || exit 1
-if ! mount_msdos -o ro,nodev,nosuid,noexec "$R/dev/${DEV}i" "$MNT" \
-    2>/dev/null && ! mount_msdos -o ro,nodev,nosuid,noexec \
+# -m 700: the seed root's alone; its passhash no user's to read.
+if ! mount_msdos -m 700 -o ro,nodev,nosuid,noexec "$R/dev/${DEV}i" \
+    "$MNT" 2>/dev/null && ! mount_msdos -m 700 -o ro,nodev,nosuid,noexec \
     "$R/dev/${DEV}c" "$MNT"; then
 	say "seed: not mounted"
 	exit 1
@@ -215,7 +216,9 @@ user_home() {
 	return 1
 }
 
-# keys <user> <home>: the seed's authorized_keys laid in home's .ssh.
+# keys <user> <home>: the seed's authorized_keys laid in home's .ssh by
+# the user (su), not by root: a link the user puts there leads where the
+# user may write anyway, never to root's files.
 keys() {
 	_k=$MNT/authorized_keys
 	[ -f "$_k" ] || return 0
@@ -223,24 +226,33 @@ keys() {
 		say "authorized_keys: too big"
 		return 0
 	fi
-	_d=$R$2/.ssh
-	mkdir -p "$_d" && chmod 0700 "$_d" &&
-	    cp "$_k" "$_d/authorized_keys.new" &&
-	    chmod 0600 "$_d/authorized_keys.new" &&
-	    mv -f "$_d/authorized_keys.new" "$_d/authorized_keys" &&
-	    chown -R "$1:$1" "$_d" || say "authorized_keys: not laid"
+	su -s /bin/sh "$1" -c 'umask 077 && mkdir -p "$0" && chmod 0700 "$0" &&
+	    cat > "$0/authorized_keys.new" &&
+	    mv -f "$0/authorized_keys.new" "$0/authorized_keys"' \
+	    "$R$2/.ssh" < "$_k" || say "authorized_keys: not laid"
 }
 
-# pass <user>: the seed's passhash, a bcrypt hash, as user's password.
+# pass <user>: the seed's passhash, a bcrypt hash, as user's password:
+# user's line of master.passwd, the hash on awk's stdin, into /etc/ptmp
+# (vipw's lock), then pwd_mkdb.  usermod -p would show it to every ps.
 pass() {
 	_p=$(field passhash)
 	[ -n "$_p" ] || return 0
 	if ! printf '%s\n' "$_p" |
 	    grep -Eqx '\$2b\$[0-9]{2}\$[./A-Za-z0-9]{53}'; then
 		say "passhash: not a bcrypt hash"
-	elif ! usermod -p "$_p" "$1"; then
-		say "passhash: not set"
+		return 0
 	fi
+	if ! (set -C; umask 077; : > "$R/etc/ptmp") 2>/dev/null; then
+		say "passhash: not set, /etc/ptmp held"
+		return 0
+	fi
+	printf '%s\n' "$_p" | awk -F: -v OFS=: -v u="$1" \
+	    'BEGIN { getline h < "/dev/stdin" } $1 == u { $2 = h } 1' \
+	    "$R/etc/master.passwd" > "$R/etc/ptmp" &&
+	    pwd_mkdb -p -u "$1" "$R/etc/ptmp" && return 0
+	rm -f "$R/etc/ptmp"
+	say "passhash: not set"
 }
 
 u=$(field user)
