@@ -1040,6 +1040,18 @@ int	vm_kvm(gid_t *gid);
  */
 int	vm_become_range(uid_t uid, gid_t gid, const gid_t *kvm,
 	    const char *w);
+/* An extent of a namespace's map: n ids from in, the host's from out. */
+struct vm_id_ext {
+	unsigned long	in, out, n;
+};
+/*
+ * This process the root of a user namespace of its own over two ranges,
+ * from mapped at 0 and to at VM_RANGE_IDS (uids and gids alike), its
+ * groups none, no new privileges: a copy from one range into the other,
+ * as neither host root nor anyone the ranges' files do not let in.  0,
+ * or -1 said.
+ */
+int	vm_become_ranges(unsigned long from, unsigned long to);
 
 int	cmd_vm(int argc, char **argv);
 /* swmtool lan0-link: byol's lan0 follows its NIC's carrier (lan0_link.c). */

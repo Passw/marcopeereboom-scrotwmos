@@ -20,6 +20,8 @@
  * printed as "<status> <why>" (or "closed", "none" by the deadline).
  *
  *   good <name> <image>  one request, as the client sends it
+ *   rm <name>            a rm's request, no client's checks before it
+ *   clone <src> <dst>    a clone's request, likewise
  *   big                  a request and more bytes after it
  *   garbage              a request's size of random bytes
  *   short                ten bytes, then the write side shut
@@ -152,6 +154,20 @@ main(int argc, char **argv)
 		(void)send(fd, &q, sizeof(q), MSG_NOSIGNAL);
 		return (answer(fd, 600));
 	}
+	if (argc == 3 && strcmp(argv[1], "rm") == 0) {
+		req(&q, argv[2], "");
+		q.op = CT_PLACE_RM;
+		fd = dial();
+		(void)send(fd, &q, sizeof(q), MSG_NOSIGNAL);
+		return (answer(fd, 600));
+	}
+	if (argc == 4 && strcmp(argv[1], "clone") == 0) {
+		req(&q, argv[3], argv[2]);
+		q.op = CT_PLACE_CLONE;
+		fd = dial();
+		(void)send(fd, &q, sizeof(q), MSG_NOSIGNAL);
+		return (answer(fd, 600));
+	}
 	if (argc == 2 && strcmp(argv[1], "big") == 0) {
 		req(&q, "big", "img-1");
 		memset(b, 'x', sizeof(b));
@@ -217,7 +233,8 @@ main(int argc, char **argv)
 		nq.bits = 24;
 		return (nat(&nq, -1));
 	}
-	fprintf(stderr, "usage: place_poke good <name> <image> | big | "
+	fprintf(stderr, "usage: place_poke good <name> <image> | rm <name> | "
+	    "clone <src> <dst> | big | "
 	    "garbage | short | slow <secs> | flood <n> | nat <name> <ns|-> "
 	    "| lease <user> <name>\n");
 	return (2);

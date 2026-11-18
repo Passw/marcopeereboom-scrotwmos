@@ -69,9 +69,14 @@
 #define CT_PLACE_RATE	30
 #define CT_PLACE_MAGIC	0x73776d70U		/* "swmp" */
 enum ct_place_op {
-	CT_PLACE_CREATE = 1		/* image name: roots/<name> made */
+	CT_PLACE_CREATE = 1,		/* image name: roots/<name> made */
+	CT_PLACE_CLONE,			/* src's root copied to roots/<name> */
+	CT_PLACE_RM			/* roots/<name> gone, its range retired */
 };
-/* One request, fixed size, then one answer, then the close. */
+/*
+ * One request, fixed size, then one answer, then the close.  image: a
+ * create's image, a clone's source container; a rm's none.
+ */
 struct ct_place_req {
 	uint32_t	magic;
 	uint32_t	op;
@@ -615,13 +620,24 @@ int	ct_pass(const char *name);
 /*
  * Rootless (ct_image.c): owner's lines of both subordinate id files
  * retired (ct_subid_retire), both written or neither: their count, or
- * -1 said.  The place helper's create; a user's create, as the user.
+ * -1 said.  The place helper's create, clone and rm (0, or -1 with why
+ * in why); a user's create, clone and rm, as the user (0, or 1 said).
  */
 int	ct_subid_retire_files(const char *owner);
 int	ct_place_create(const char *name, const char *image,
 	    unsigned long *start, char *why, size_t wn);
+int	ct_place_clone(const char *src, const char *dst, unsigned long *start,
+	    char *why, size_t wn);
+int	ct_place_rm(const char *name, char *why, size_t wn);
 int	ct_user_create(const char *name, const char *image, const char *size,
 	    enum ct_net net, int nics, const struct ct_lan *lan);
+int	ct_user_clone(const char *src, const char *dst);
+int	ct_user_rm(const char *name, int keep);
+/*
+ * dir's cgroup.events says it holds a process: 1; 0 not, or no such
+ * cgroup; -1 unread (ct_user.c).
+ */
+int	ct_cg_populated(const char *dir);
 /*
  * One request to the place helper, its answer into a (ct_user.c): 0
  * done, or -1 said (its refusal's words).

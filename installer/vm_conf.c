@@ -335,14 +335,21 @@ ct_place_req_ok(const struct ct_place_req *q)
 {
 	if (q->magic != CT_PLACE_MAGIC)
 		return ("not a request");
-	if (q->op != CT_PLACE_CREATE)
+	if (q->op != CT_PLACE_CREATE && q->op != CT_PLACE_CLONE &&
+	    q->op != CT_PLACE_RM)
 		return ("no such request");
 	if (memchr(q->name, '\0', sizeof(q->name)) == NULL ||
 	    !vm_name_ok(q->name))
 		return ("not a container's name");
-	if (memchr(q->image, '\0', sizeof(q->image)) == NULL ||
-	    !vm_image_name_ok(q->image))
+	if (memchr(q->image, '\0', sizeof(q->image)) == NULL)
 		return ("not an image's name");
+	if (q->op == CT_PLACE_CREATE && !vm_image_name_ok(q->image))
+		return ("not an image's name");
+	if (q->op == CT_PLACE_CLONE && (!vm_name_ok(q->image) ||
+	    strcmp(q->image, q->name) == 0))
+		return ("not a container to clone");
+	if (q->op == CT_PLACE_RM && q->image[0] != '\0')
+		return ("a rm names no image");
 	return (NULL);
 }
 

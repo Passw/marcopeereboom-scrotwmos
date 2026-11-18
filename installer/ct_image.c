@@ -57,12 +57,14 @@
 #include "installer/appliance.h"	/* fill_file_at */
 #include "installer/ct.h"
 #include "installer/install.h"
+#include "lib/libcompat/closefrom.h"
 #include "lib/libsession/beneath.h"
 #include "lib/libsession/net_dhcp.h"
 
 #include <sys/random.h>
 #include <sys/syscall.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 #include <arpa/inet.h>
 
@@ -1500,6 +1502,28 @@ ct_subid_retire_files(const char *owner)
 	return (subid_end(&io, 1) != 0 ? -1 : n);
 }
 
+/* start one of the user's own ranges (ct_at.owner's lines): 1, 0, -1. */
+static int
+range_users(unsigned long s)
+{
+	unsigned long	 start[4096];
+	char		*b;
+	size_t		 n;
+	int		 i, k;
+
+	if (vm_file_read(ct_subid[0], VM_SUBID_MAX, &b, &n) != 0)
+		return (-1);
+	k = ct_subid_starts(b, n, ct_at.owner, start,
+	    (int)(sizeof(start) / sizeof(start[0])));
+	free(b);
+	if (k < 0)
+		return (-1);
+	for (i = 0; i < k; i++)
+		if (s == start[i])
+			return (1);
+	return (0);
+}
+
 /*
  * A user's roots/<name> whose range is not theirs: a create cut between
  * its rename and its claim (subid_claim), its range still CT_RETIRED's.
@@ -1510,24 +1534,14 @@ static int
 cut_reclaim(const char *name)
 {
 	struct stat	 sb;
-	unsigned long	 start[4096];
-	char		 p[PATH_MAX], *b;
-	size_t		 n;
-	int		 i, k;
+	char		 p[PATH_MAX];
+	int		 r;
 
 	(void)snprintf(p, sizeof(p), "%s/%s", ct_at.roots, name);
 	if (lstat(p, &sb) != 0 || !S_ISDIR(sb.st_mode))
 		return (0);
-	if (vm_file_read(ct_subid[0], VM_SUBID_MAX, &b, &n) != 0)
-		return (-1);
-	k = ct_subid_starts(b, n, ct_at.owner, start,
-	    (int)(sizeof(start) / sizeof(start[0])));
-	free(b);
-	if (k < 0)
-		return (-1);
-	for (i = 0; i < k; i++)
-		if ((unsigned long)sb.st_uid == start[i])
-			return (0);
+	if ((r = range_users(sb.st_uid)) != 0)
+		return (r < 0 ? -1 : 0);
 	if (remove_beneath(AT_FDCWD, p) != 0) {
 		warn("%s", p);
 		return (-1);
@@ -1535,6 +1549,69 @@ cut_reclaim(const char *name)
 	printf("%s: a cut create's root removed, its range %lu retired\n",
 	    name, (unsigned long)sb.st_uid);
 	return (1);
+}
+
+/* The user's range start retired: CT_RETIRED's, never given again. */
+static int
+subid_retire(unsigned long start)
+{
+	struct subid_io	io;
+
+	if (subid_begin(&io) != 0 || subid_edit(&io, ct_at.owner, CT_RETIRED,
+	    start, 1) != 0) {
+		(void)subid_end(&io, 0);
+		return (-1);
+	}
+	return (subid_end(&io, 1));
+}
+
+/*
+ * The place helper's user's roots/<name>: a directory of one of their
+ * own ranges (range_users), its cgroup holding no process.  Its range in
+ * *start; 0, or -1 with why.
+ */
+static int
+user_root_down(const char *name, unsigned long *start, char *why, size_t wn)
+{
+	struct stat	sb;
+	char		p[PATH_MAX];
+
+	(void)snprintf(p, sizeof(p), "%s/%s", ct_at.roots, name);
+	if (lstat(p, &sb) != 0 || !S_ISDIR(sb.st_mode) || sb.st_uid == 0 ||
+	    sb.st_uid != sb.st_gid || range_users(sb.st_uid) != 1) {
+		(void)snprintf(why, wn, "%s: no container", name);
+		return (-1);
+	}
+	(void)snprintf(p, sizeof(p), "%s/%s/ct", ct_at.cgroup, name);
+	if (ct_cg_populated(p) != 0) {
+		(void)snprintf(why, wn, "%s: up", name);
+		return (-1);
+	}
+	*start = sb.st_uid;
+	return (0);
+}
+
+/*
+ * Under roots' lock (*lk), the record read again: a deny sets it aside,
+ * then waits on this lock for its retire; a request that waited here
+ * behind it goes no further.  0, or -1 with why.
+ */
+static int
+place_lock(int *lk, char *why, size_t wn)
+{
+	char	u[VM_USER_MAX + 1];
+
+	if ((*lk = vm_dir_lock(ct_at.roots, "ct")) < 0) {
+		(void)snprintf(why, wn, "%s: not locked", ct_at.roots);
+		return (-1);
+	}
+	(void)strlcpy(u, ct_at.user, sizeof(u));
+	if (ct_place_user(u) != 0) {
+		(void)snprintf(why, wn, "not allowed");
+		(void)close(*lk);
+		return (-1);
+	}
+	return (0);
 }
 
 /*
@@ -1556,7 +1633,6 @@ ct_place_create(const char *name, const char *image, unsigned long *start,
 	struct shift	r;
 	struct stat	sb;
 	char		img[PATH_MAX], priv[PATH_MAX], p[PATH_MAX];
-	char		u[VM_USER_MAX + 1];
 	int		lk, rfd = -1, pfd = -1, root = -1, rc = -1;
 
 	*start = 0;
@@ -1570,20 +1646,8 @@ ct_place_create(const char *name, const char *image, unsigned long *start,
 		(void)snprintf(why, wn, "%s: no sum: not used", image);
 		return (-1);
 	}
-	if ((lk = vm_dir_lock(ct_at.roots, "ct")) < 0) {
-		(void)snprintf(why, wn, "%s: not locked", ct_at.roots);
+	if (place_lock(&lk, why, wn) != 0)
 		return (-1);
-	}
-	/*
-	 * The record read again under the lock: a deny sets it aside, then
-	 * waits on this lock for its retire; a create that waited here
-	 * behind it goes no further.
-	 */
-	(void)strlcpy(u, ct_at.user, sizeof(u));
-	if (ct_place_user(u) != 0) {
-		(void)snprintf(why, wn, "not allowed");
-		goto out;
-	}
 	(void)snprintf(p, sizeof(p), "%s/%s", ct_at.roots, name);
 	p_new(priv, sizeof(priv), name);
 	if (new_reclaim(name) < 0 || cut_reclaim(name) < 0 || vm_there(p) ||
@@ -1639,26 +1703,243 @@ out:
 }
 
 /*
+ * The place helper's clone's child: the root of a user namespace over
+ * src's range, at 0, and the new one, at CT_RANGE_IDS (vm_become_ranges:
+ * neither host root nor any id past the two ranges'); src's root copied
+ * into priv/root (cp -a, its owners src's), then shifted into the new
+ * range.  Its exit.
+ */
+static int
+clone_copy(const char *src, const char *priv, int pfd, unsigned long from,
+    unsigned long to)
+{
+	struct shift	 r = { 0, CT_RANGE_IDS, 0, CT_RANGE_IDS, CT_RANGE_IDS };
+	char		 s[PATH_MAX], d[PATH_MAX + 8];
+	const char	*av[] = { "cp", "-a", "--reflink=auto", s, d, NULL };
+
+	/* None of the helper's fds (its lock, the client's socket) in it. */
+	if (pfd != 3 && dup2(pfd, 3) != 3)
+		return (1);
+	closefrom(4);
+	if (vm_become_ranges(from, to) != 0)
+		return (1);
+	(void)snprintf(s, sizeof(s), "%s/%s/.", ct_at.roots, src);
+	(void)snprintf(d, sizeof(d), "%s/root", priv);
+	return (run_tool("cp", av, NULL) != 0 ||
+	    shift_beneath(3, "root", &r) != 0);
+}
+
+/*
+ * The place helper's clone (ct_user.c), as root, a user's place ct_at:
+ * src's root (theirs, down: user_root_down) copied to roots/<dst> by
+ * clone_copy, never by host root; the new range CT_RETIRED's till the
+ * root is in place (range_new), then the user's.  roots/.new.<dst> src's
+ * range's while the child copies; root's again, 0700, before the root
+ * in it is judged (a directory, the new range's) and renamed by
+ * directory fd, never over one there.  On a failure the copy gone, the
+ * range left retired.  The new range's start in *start; 0, or -1 with
+ * why.
+ */
+int
+ct_place_clone(const char *src, const char *dst, unsigned long *start,
+    char *why, size_t wn)
+{
+	struct stat	sb;
+	unsigned long	from;
+	char		priv[PATH_MAX], p[PATH_MAX];
+	pid_t		pid;
+	int		lk, pfd = -1, rfd = -1, st, rc = -1;
+
+	*start = 0;
+	if (place_lock(&lk, why, wn) != 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/%s", ct_at.roots, dst);
+	p_new(priv, sizeof(priv), dst);
+	if (user_root_down(src, &from, why, wn) != 0)
+		goto out;
+	if (new_reclaim(dst) < 0 || cut_reclaim(dst) < 0 || vm_there(p) ||
+	    vm_there(priv)) {
+		(void)snprintf(why, wn, "%s: taken", dst);
+		goto out;
+	}
+	if ((*start = range_new(CT_RETIRED)) == 0) {
+		(void)snprintf(why, wn, "no range free");
+		goto out;
+	}
+	if (mkdir(priv, 0700) != 0 || (pfd = open(priv, O_RDONLY |
+	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+	    fchown(pfd, (uid_t)from, (gid_t)from) != 0) {
+		(void)snprintf(why, wn, "%s: %s", priv, strerror(errno));
+		goto undo;
+	}
+	if ((pid = fork()) < 0) {
+		(void)snprintf(why, wn, "fork: %s", strerror(errno));
+		goto undo;
+	}
+	if (pid == 0)
+		_exit(clone_copy(src, priv, pfd, from, *start));
+	while (waitpid(pid, &st, 0) < 0)
+		if (errno != EINTR) {
+			st = -1;
+			break;
+		}
+	/* Root's again: nothing more laid in it from here on. */
+	if (fchown(pfd, 0, 0) != 0 || fchmod(pfd, 0700) != 0)
+		(void)snprintf(why, wn, "%s: %s", priv, strerror(errno));
+	else if (st == -1 || !WIFEXITED(st) || WEXITSTATUS(st) != 0)
+		(void)snprintf(why, wn, "%s: not copied", src);
+	else if (fstatat(pfd, "root", &sb, AT_SYMLINK_NOFOLLOW) != 0 ||
+	    !S_ISDIR(sb.st_mode) || sb.st_uid != *start ||
+	    sb.st_gid != *start)
+		(void)snprintf(why, wn, "%s: its copy not its range's", dst);
+	else if ((rfd = open(ct_at.roots, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		(void)snprintf(why, wn, "%s: not opened", ct_at.roots);
+	else if (syscall(SYS_renameat2, pfd, "root", rfd, dst,
+	    RENAME_NOREPLACE) != 0)
+		(void)snprintf(why, wn, "%s: %s", dst, strerror(errno));
+	else if (subid_claim(*start) != 0) {
+		(void)snprintf(why, wn, "%s: its range not given", dst);
+		(void)syscall(SYS_renameat2, rfd, dst, pfd, "root",
+		    RENAME_NOREPLACE);
+	} else
+		rc = 0;
+undo:
+	if (pfd >= 0)
+		(void)close(pfd);
+	if (rfd >= 0)
+		(void)close(rfd);
+	(void)remove_beneath(AT_FDCWD, priv);
+	/* A failure's range stays CT_RETIRED: never freed, never given. */
+	if (rc != 0)
+		*start = 0;
+out:
+	(void)close(lk);
+	return (rc);
+}
+
+/*
+ * The place helper's rm (ct_user.c), as root, a user's place ct_at:
+ * a cut create's or clone's leavings taken (new_reclaim, cut_reclaim),
+ * then roots/<name> (theirs, down: user_root_down) removed by directory
+ * fd, no link followed, and its range retired: never given again, a map
+ * of it held by a namespace fd its holder's alone.  0, or -1 with why.
+ */
+int
+ct_place_rm(const char *name, char *why, size_t wn)
+{
+	unsigned long	start;
+	char		p[PATH_MAX];
+	int		lk, nr, cr, rc = -1;
+
+	if (place_lock(&lk, why, wn) != 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "%s/%s", ct_at.roots, name);
+	if ((nr = new_reclaim(name)) < 0 || (cr = cut_reclaim(name)) < 0)
+		(void)snprintf(why, wn, "%s: not removed", name);
+	else if (!vm_there(p)) {
+		if (nr == 0 && cr == 0)
+			(void)snprintf(why, wn, "%s: no container", name);
+		else
+			rc = 0;
+	} else if (user_root_down(name, &start, why, wn) != 0)
+		;
+	else if (remove_beneath(AT_FDCWD, p) != 0)
+		(void)snprintf(why, wn, "%s: %s", name, strerror(errno));
+	else if (subid_retire(start) != 0)
+		(void)snprintf(why, wn, "%s: its range not retired", name);
+	else
+		rc = 0;
+	(void)close(lk);
+	return (rc);
+}
+
+/*
+ * A user's new container's files, as the user (rootless), in ct/: its
+ * YAML (m, head), its password, and its seed, CT_SEED's files, in
+ * ct/<name>.seed (0555, the files 0444: the container's root, no user of
+ * the host's, reads them through ct/, the user's 0700), pid 1 binding it
+ * read-only on CT_SEED (ct_run.c); then the place helper's root, asked
+ * op with image (an image, or the container cloned: ct_place_ask).  On
+ * its refusal all of it gone.  Its range in *start; 0, or 1 said.  Under
+ * ct/'s lock, the name not taken.
+ */
+static int
+user_make(const char *name, struct vm_map *m, const char *head,
+    enum ct_place_op op, const char *image, unsigned long *start)
+{
+	struct ct_place_ans	 a;
+	struct vm_who		 w;
+	char			 pass[VM_PASS_LEN + 1];
+	char			 yp[PATH_MAX], pp[PATH_MAX], sp[PATH_MAX];
+	int			 sfd = -1, rc = 1;
+
+	if (vm_who_of(ct_at.user, &w) != 0)
+		return (1);
+	if (vm_pass_new(pass) != 0) {
+		free(w.keys);
+		return (1);
+	}
+	p_ct(yp, sizeof(yp), name, ".yaml");
+	p_ct(pp, sizeof(pp), name, ".pass");
+	p_ct(sp, sizeof(sp), name, ".seed");
+	if (mkdir(sp, 0700) != 0 || (sfd = open(sp, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		warn("%s", sp);
+		goto undo;
+	}
+	if (vm_seed_put(sfd, name, &w, 0, pass, NULL, 0444, (uid_t)-1,
+	    (gid_t)-1) != 0 || fchmod(sfd, 0555) != 0 ||
+	    vm_pass_write(pp, pass) != 0 || vm_yaml_write(yp, m, head) != 0)
+		goto undo;
+	if (ct_place_ask(op, name, image, &a) != 0)
+		goto undo;
+	*start = a.start;
+	rc = 0;
+	goto out;
+undo:
+	(void)unlink(yp);
+	(void)vm_shred(pp);
+	(void)chmod(sp, 0700);
+	(void)remove_beneath(AT_FDCWD, sp);
+out:
+	if (sfd >= 0)
+		(void)close(sfd);
+	explicit_bzero(pass, sizeof(pass));
+	free(w.keys);
+	return (rc);
+}
+
+/* name taken in a user's ct/: its YAML, password, or seed.  1 said; 0. */
+static int
+user_taken(const char *name)
+{
+	char	sp[PATH_MAX];
+
+	p_ct(sp, sizeof(sp), name, ".seed");
+	/* roots/<name> is the helper's to judge: a cut create's it clears. */
+	if (vm_name_taken(ct_at.dir, name, ct_ext) || vm_there(sp)) {
+		warnx("%s: taken", name);
+		return (1);
+	}
+	return (0);
+}
+
+/*
  * A user's create, as the user (rootless): its YAML (its size's limits,
  * net none or host, or the bridges nics asks for, lan0 root's grant or,
- * with lan, dhcp: vmnat lays them at each start), its password, and its
- * seed, CT_SEED's files, in ct/<name>.seed (0555, the files 0444: the
- * container's root, no user of the host's, reads them through ct/, the
- * user's 0700), pid 1 binding it read-only on CT_SEED (ct_run.c); then
- * the place helper's root, asked (ct_place_ask).  On its refusal all of
- * it gone.  0, or 1 said.
+ * with lan, dhcp: vmnat lays them at each start), then user_make.  0, or
+ * 1 said.
  */
 int
 ct_user_create(const char *name, const char *image, const char *size,
     enum ct_net net, int nics, const struct ct_lan *lan)
 {
-	struct ct_place_ans	 a;
-	struct vm_map		 m = { NULL, 0 };
-	struct vm_who		 w;
-	char			 pass[VM_PASS_LEN + 1], head[CT_HEAD_MAX];
-	char			 yp[PATH_MAX], pp[PATH_MAX], sp[PATH_MAX];
-	const char		*br[CT_NICS_MAX];
-	int			 lk, sfd = -1, nat, nb = 0, rc = 1;
+	struct vm_map	 m = { NULL, 0 };
+	unsigned long	 start;
+	char		 head[CT_HEAD_MAX];
+	const char	*br[CT_NICS_MAX];
+	int		 lk, nat, nb = 0, rc = 1;
 
 	if (net == CT_NET_BRIDGE) {
 		if (nics == 0)
@@ -1673,52 +1954,136 @@ ct_user_create(const char *name, const char *image, const char *size,
 		    "address is root's grant", name);
 		return (1);
 	}
-	if (vm_who_of(ct_at.user, &w) != 0 || vm_pass_new(pass) != 0)
+	if ((lk = vm_dir_lock(ct_at.dir, "ct")) < 0)
 		return (1);
-	if ((lk = vm_dir_lock(ct_at.dir, "ct")) < 0) {
-		free(w.keys);
-		return (1);
-	}
-	p_ct(yp, sizeof(yp), name, ".yaml");
-	p_ct(pp, sizeof(pp), name, ".pass");
-	p_ct(sp, sizeof(sp), name, ".seed");
-	/* roots/<name> is the helper's to judge: a cut create's it clears. */
-	if (vm_name_taken(ct_at.dir, name, ct_ext) || vm_there(sp)) {
-		warnx("%s: taken", name);
+	if (user_taken(name))
 		goto out;
-	}
 	(void)snprintf(head, sizeof(head), "# swmtool ct create %s %s %s -n "
 	    "%s%s\n", name, image, size, net_word(net, br, nb),
 	    lan != NULL ? " -a dhcp" : "");
 	if (yaml_new(&m, name, size, net, br, nb, lan, NULL, NULL,
-	    &nat) != 0)
+	    &nat) != 0 || user_make(name, &m, head, CT_PLACE_CREATE, image,
+	    &start) != 0)
 		goto out;
-	if (mkdir(sp, 0700) != 0 || (sfd = open(sp, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC)) < 0) {
-		warn("%s", sp);
-		goto undo;
-	}
-	if (vm_seed_put(sfd, name, &w, 0, pass, NULL, 0444, (uid_t)-1,
-	    (gid_t)-1) != 0 || fchmod(sfd, 0555) != 0 ||
-	    vm_pass_write(pp, pass) != 0 || vm_yaml_write(yp, &m, head) != 0)
-		goto undo;
-	if (ct_place_ask(CT_PLACE_CREATE, name, image, &a) != 0)
-		goto undo;
 	printf("%s: created, %s, %s, range %lu, net %s%s\n", name, image,
-	    size, (unsigned long)a.start, net_word(net, br, nb),
+	    size, start, net_word(net, br, nb),
 	    lan != NULL ? ", lan0 dhcp" : "");
 	rc = 0;
-	goto out;
-undo:
-	(void)unlink(yp);
-	(void)vm_shred(pp);
-	(void)remove_beneath(AT_FDCWD, sp);
 out:
-	if (sfd >= 0)
-		(void)close(sfd);
-	explicit_bzero(pass, sizeof(pass));
-	free(w.keys);
 	vm_map_free(&m);
+	(void)close(lk);
+	return (rc);
+}
+
+/*
+ * A user's clone, as the user (rootless): src's YAML (down: its root and
+ * its range theirs, ct_down_root), its forwards src's alone, as dst's;
+ * then user_make, the place helper copying src's root (ct_place_clone).
+ * 0, or 1 said.
+ */
+int
+ct_user_clone(const char *src, const char *dst)
+{
+	struct vm_map	m = { NULL, 0 };
+	unsigned long	from, start;
+	char		sp[PATH_MAX], head[CT_HEAD_MAX], why[512], *b;
+	size_t		n;
+	int		lk, bad, rc = 1;
+
+	if ((lk = vm_dir_lock(ct_at.dir, "ct")) < 0)
+		return (1);
+	p_ct(sp, sizeof(sp), src, ".yaml");
+	if (!vm_there(sp)) {
+		warnx("%s: no container", src);
+		goto out;
+	}
+	if (user_taken(dst) || ct_down_root(src, &from) != 0 ||
+	    vm_file_read(sp, VM_CONF_MAX, &b, &n) != 0)
+		goto out;
+	bad = vm_map_merge(&m, sp, b, n, why, sizeof(why));
+	free(b);
+	if (bad != 0) {
+		warnx("%s", why);
+		goto out;
+	}
+	/*
+	 * src's forwards are src's: a host port forwards to one guest.  Its
+	 * NICs' names vmnat's, at each start: none of src's kept.
+	 */
+	vm_map_del(&m, VM_FWD_KEY);
+	vm_map_del(&m, "mac");
+	(void)snprintf(head, sizeof(head), "# swmtool ct clone %s %s\n", src,
+	    dst);
+	if (user_make(dst, &m, head, CT_PLACE_CLONE, src, &start) != 0)
+		goto out;
+	printf("%s: cloned, %s, range %lu\n", dst, src, start);
+	rc = 0;
+out:
+	vm_map_free(&m);
+	(void)close(lk);
+	return (rc);
+}
+
+/*
+ * A user's rm, as the user (rootless): its service and cgroups (a cgroup
+ * holding a process: all of it kept), then the place helper's rm of its
+ * root and range (ct_place_rm; with keep, not asked: the root and range
+ * kept, as root's rm -k; a kept root alone, asked; a YAML with no root,
+ * not asked); then its YAML, password, seed and run dir.  0, or 1 said.
+ */
+int
+ct_user_rm(const char *name, int keep)
+{
+	struct ct_place_ans	a;
+	unsigned long		start;
+	char			p[PATH_MAX];
+	int			lk, yaml, root, rc = 1;
+
+	if ((lk = vm_dir_lock(ct_at.dir, "ct")) < 0)
+		return (1);
+	p_ct(p, sizeof(p), name, ".yaml");
+	yaml = vm_there(p);
+	ct_root_path(p, sizeof(p), name);
+	root = vm_there(p);
+	if (!yaml && keep) {
+		warnx("%s: %s", name, root ? "root already kept" :
+		    "no container");
+		goto out;
+	}
+	if (yaml && root && ct_down_root(name, &start) != 0)
+		goto out;
+	if (yaml && (sv_remove(&ct_kind, name) != 0 || ct_cg_clean(name) !=
+	    0)) {
+		warnx("%s: its cgroup holds a process; root and range kept",
+		    name);
+		goto out;
+	}
+	/* A YAML with no root (a cut create's): nothing of root's to take. */
+	if (!keep && (root || !yaml) && ct_place_ask(CT_PLACE_RM, name, "",
+	    &a) != 0)
+		goto out;
+	rc = 0;
+	if (yaml) {
+		(void)snprintf(p, sizeof(p), "%s/%s", ct_at.run, name);
+		if (remove_beneath(AT_FDCWD, p) != 0)
+			rc = 1;
+		p_ct(p, sizeof(p), name, ".pass");
+		if (vm_shred(p) != 0)
+			rc = 1;
+		p_ct(p, sizeof(p), name, ".seed");
+		(void)chmod(p, 0700);
+		if (remove_beneath(AT_FDCWD, p) != 0)
+			rc = 1;
+		p_ct(p, sizeof(p), name, ".yaml");
+		if (unlink(p) != 0 && errno != ENOENT) {
+			warn("%s", p);
+			rc = 1;
+		}
+	}
+	if (rc == 0)
+		printf("%s: removed%s\n", name, keep ? ", root and range kept" :
+		    root ? ", its range retired" : "");
+out:
 	(void)close(lk);
 	return (rc);
 }

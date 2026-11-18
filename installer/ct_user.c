@@ -570,15 +570,14 @@ ct_userboot(const char *user)
 	return (1);
 }
 
-/* dir's cgroup.events says populated: 1, 0, or -1 (none). */
-static int
-cg_populated(const char *dir)
+int
+ct_cg_populated(const char *dir)
 {
 	char	p[PATH_MAX + 32], b[256];
 
 	(void)snprintf(p, sizeof(p), "%s/cgroup.events", dir);
 	if (vt_slurp(p, b, sizeof(b)) < 0)
-		return (-1);
+		return (errno == ENOENT ? 0 : -1);
 	return (strstr(b, "populated 1\n") != NULL);
 }
 
@@ -603,7 +602,7 @@ cg_gone(const char *dir, int depth)
 		warn("%s", p);
 		return (-1);
 	}
-	for (i = 0; i < SV_WAIT_S * 10 && cg_populated(dir) == 1; i++)
+	for (i = 0; i < SV_WAIT_S * 10 && ct_cg_populated(dir) == 1; i++)
 		sv_nap_ms(100);
 	if ((dp = opendir(dir)) == NULL)
 		return (-1);
@@ -837,7 +836,7 @@ place_up(char *name, size_t n)
 		    strcmp(d->d_name, "sv") == 0)
 			continue;
 		(void)snprintf(p, sizeof(p), "%s/%s", ct_at.cgroup, d->d_name);
-		if (cg_populated(p) == 1) {
+		if (ct_cg_populated(p) == 1) {
 			(void)strlcpy(name, d->d_name, n);
 			up = 1;
 		}
@@ -1010,12 +1009,17 @@ place_serve(int fd, uid_t uid)
 		ct_ans_send(fd, -1, 0, "not allowed");
 		return (1);
 	}
-	if (ct_place_create(q.name, q.image, &start, w, sizeof(w)) != 0) {
+	start = 0;
+	if ((q.op == CT_PLACE_CREATE ? ct_place_create(q.name, q.image,
+	    &start, w, sizeof(w)) : q.op == CT_PLACE_CLONE ?
+	    ct_place_clone(q.image, q.name, &start, w, sizeof(w)) :
+	    ct_place_rm(q.name, w, sizeof(w))) != 0) {
 		ct_ans_send(fd, -1, 0, w);
 		return (1);
 	}
-	printf("%s: %s's %s made, range %lu\n", CT_PLACE_SVC, pw->pw_name,
-	    q.name, start);
+	printf("%s: %s's %s %s, range %lu\n", CT_PLACE_SVC, pw->pw_name,
+	    q.name, q.op == CT_PLACE_RM ? "removed, its range retired" :
+	    "made", start);
 	(void)fflush(stdout);
 	ct_ans_send(fd, 0, start, NULL);
 	return (0);

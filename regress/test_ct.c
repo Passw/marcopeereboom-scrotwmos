@@ -1208,10 +1208,11 @@ t_create_args(void)
 		    t[i].want, rc, out);
 	}
 	if (geteuid() != 0) {
+		/* A user's rm is theirs once allowed: refused till then. */
 		(void)snprintf(cmd, sizeof(cmd), "%s ct rm web 2>&1", SWMTOOL);
 		rc = run(cmd, out, sizeof(out));
-		tally_check(rc == 1 && strcmp(out, "ct: needs root\n") == 0,
-		    "args: rm not root: refused (%s)", out);
+		tally_check(rc == 1 && strstr(out, "not allowed") != NULL,
+		    "args: rm by a user not allowed: refused (%s)", out);
 	} else
 		tally_skip("args: rm not root: root");
 }
@@ -1340,6 +1341,28 @@ t_rootless(void)
 	w = ct_place_req_ok(&q);
 	tally_check(w != NULL && strcmp(w, "not an image's name") == 0,
 	    "wire: an image with no NUL refused");
+	q = g;
+	q.op = CT_PLACE_CLONE;
+	(void)strlcpy(q.image, "web2", sizeof(q.image));
+	tally_check(ct_place_req_ok(&q) == NULL, "wire: a clone's request, "
+	    "its source a container");
+	(void)strlcpy(q.image, "../web2", sizeof(q.image));
+	w = ct_place_req_ok(&q);
+	tally_check(w != NULL && strcmp(w, "not a container to clone") == 0,
+	    "wire: a path for a clone's source refused");
+	(void)strlcpy(q.image, "web", sizeof(q.image));
+	w = ct_place_req_ok(&q);
+	tally_check(w != NULL && strcmp(w, "not a container to clone") == 0,
+	    "wire: a clone onto its own source refused");
+	q = g;
+	q.op = CT_PLACE_RM;
+	q.image[0] = '\0';
+	tally_check(ct_place_req_ok(&q) == NULL, "wire: a rm's request, no "
+	    "image");
+	(void)strlcpy(q.image, "void-1", sizeof(q.image));
+	w = ct_place_req_ok(&q);
+	tally_check(w != NULL && strcmp(w, "a rm names no image") == 0,
+	    "wire: a rm naming an image refused");
 	/* Its words and its padding to 4: the wire's size never moves. */
 	tally_check(sizeof(struct ct_place_req) == 108,
 	    "wire: the request's size fixed, 108 (%zu)",
@@ -1593,7 +1616,7 @@ main(int argc, char **argv)
 	/* test_ct_boot's: an image sealed as its build seals it. */
 	if (argc == 4 && strcmp(argv[1], "seal") == 0)
 		return (seal_inner(argv[2], argv[3]));
-	tally_plan(207);
+	tally_plan(212);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());

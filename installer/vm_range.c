@@ -201,21 +201,21 @@ vm_kvm(gid_t *gid)
 }
 
 /*
- * /proc/<pid>/<file>: "0 base VM_RANGE_IDS", then "VM_RANGE_KVM *kvm 1"
- * when kvm is not NULL; one write, as the kernel takes a map.  0, or -1
- * said.
+ * /proc/<pid>/<file>: "0 base VM_RANGE_IDS", then x's extent when x is
+ * not NULL: one write, as the kernel takes a map.  0, or -1 said.
  */
 static int
-id_map(pid_t pid, const char *file, unsigned long base, const gid_t *kvm)
+id_map(pid_t pid, const char *file, unsigned long base,
+    const struct vm_id_ext *x)
 {
 	char	p[64], b[128];
 	int	fd, n, rc;
 
 	(void)snprintf(p, sizeof(p), "/proc/%d/%s", (int)pid, file);
 	n = snprintf(b, sizeof(b), "0 %lu %lu\n", base, VM_RANGE_IDS);
-	if (kvm != NULL)
-		n += snprintf(b + n, sizeof(b) - (size_t)n, "%lu %lu 1\n",
-		    VM_RANGE_KVM, (unsigned long)*kvm);
+	if (x != NULL)
+		n += snprintf(b + n, sizeof(b) - (size_t)n, "%lu %lu %lu\n",
+		    x->in, x->out, x->n);
 	if ((fd = open(p, O_WRONLY | O_CLOEXEC)) < 0) {
 		warn("%s", p);
 		return (-1);
@@ -356,18 +356,16 @@ ct_scope(void)
 }
 
 /*
- * The maps by a child left outside the namespaces: root may map any of
- * its ids, the namespace's own root only its one.  kvm, when not NULL,
- * the host's kvm gid (vm_kvm), mapped past the range and the work's one
- * group, as the vm user's qemu has it.  pid 1 the work; when it exits
- * the kernel kills what it left, and a signal to this one kills it.  No
- * mount namespace: the work mounts nothing.
+ * This process unshared (flags, CLONE_NEWUSER among them) and its maps
+ * written by a child left outside: root may map any of its ids, the
+ * namespace's own root only its one.  uid and gid from 0, then ux and
+ * gx past them (NULL none).  0, or -1 said.
  */
-int
-vm_become_range(uid_t uid, gid_t gid, const gid_t *kvm, const char *w)
+static int
+ns_mapped(int flags, uid_t uid, gid_t gid, const struct vm_id_ext *ux,
+    const struct vm_id_ext *gx)
 {
 	pid_t	me = getpid(), pid;
-	gid_t	g = VM_RANGE_KVM;
 	char	c;
 	int	fd[2], st, rc;
 
@@ -385,11 +383,11 @@ vm_become_range(uid_t uid, gid_t gid, const gid_t *kvm, const char *w)
 		(void)close(fd[1]);
 		if (read(fd[0], &c, 1) != 1)
 			_exit(1);
-		_exit(id_map(me, "uid_map", uid, NULL) != 0 ||
-		    id_map(me, "gid_map", gid, kvm) != 0);
+		_exit(id_map(me, "uid_map", uid, ux) != 0 ||
+		    id_map(me, "gid_map", gid, gx) != 0);
 	}
 	(void)close(fd[0]);
-	if ((rc = unshare(CLONE_NEWUSER | CLONE_NEWPID)) != 0)
+	if ((rc = unshare(flags)) != 0)
 		warn("unshare");
 	else if ((rc = write(fd[1], "", 1) == 1 ? 0 : -1) != 0)
 		warn("pipe");
@@ -399,7 +397,48 @@ vm_become_range(uid_t uid, gid_t gid, const gid_t *kvm, const char *w)
 			warn("waitpid");
 			return (-1);
 		}
-	if (rc != 0 || !WIFEXITED(st) || WEXITSTATUS(st) != 0)
+	return (rc != 0 || !WIFEXITED(st) || WEXITSTATUS(st) != 0 ? -1 : 0);
+}
+
+int
+vm_become_ranges(unsigned long from, unsigned long to)
+{
+	const struct vm_id_ext	x = { VM_RANGE_IDS, to, VM_RANGE_IDS };
+
+	if (ns_mapped(CLONE_NEWUSER, (uid_t)from, (gid_t)from, &x,
+	    &x) != 0)
+		return (-1);
+	if (setgroups(0, NULL) != 0 || setresgid(0, 0, 0) != 0 ||
+	    setresuid(0, 0, 0) != 0 ||
+	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+		warn("the two ranges' namespace");
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * The build's namespaces (ns_mapped).  kvm, when not NULL, the host's
+ * kvm gid (vm_kvm), mapped past the range and the work's one group, as
+ * the vm user's qemu has it.  pid 1 the work; when it exits the kernel
+ * kills what it left, and a signal to this one kills it.  No mount
+ * namespace: the work mounts nothing.
+ */
+int
+vm_become_range(uid_t uid, gid_t gid, const gid_t *kvm, const char *w)
+{
+	struct vm_id_ext	gx;
+	pid_t			pid;
+	gid_t			g = VM_RANGE_KVM;
+	int			st;
+
+	if (kvm != NULL) {
+		gx.in = VM_RANGE_KVM;
+		gx.out = *kvm;
+		gx.n = 1;
+	}
+	if (ns_mapped(CLONE_NEWUSER | CLONE_NEWPID, uid, gid, NULL,
+	    kvm != NULL ? &gx : NULL) != 0)
 		return (-1);
 	if (setgroups(kvm != NULL ? 1 : 0, &g) != 0 ||
 	    setresgid(0, 0, 0) != 0 || setresuid(0, 0, 0) != 0 ||

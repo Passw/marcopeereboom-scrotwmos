@@ -289,6 +289,82 @@ if [ "${2:-}" = inner ]; then
 	res U2STOP "$?"
 	[ -d "$CG/$U/u2/ct" ] || res U2CGGONE "gone"
 
+	# clone, as ctu: u2 (down) to c2, both started, then c2 removed
+	as "$U" "$SWMTOOL" ct clone u2 c2 > "$W/c2.out" 2>&1
+	res C2CLONE "$?"
+	SC=$(stat -c %u "$CU/ctu/roots/c2" 2>/dev/null)
+	res SC "${SC:-}"
+	res C2SUB "$(grep -c "^ctu:${SC:-x}:65536$" /etc/subuid /etc/subgid |
+	    tr '\n' ' ')"
+	# Each file of the copy the new range's: none of u2's, the host's.
+	res C2OWN "$(find "$CU/ctu/roots/c2" -printf '%U %G\n' 2>&1 |
+	    awk -v lo="${SC:-0}" '$1 < lo || $1 >= lo + 65536 ||
+	    $2 < lo || $2 >= lo + 65536' | wc -l)"
+	res C2FWD "$(grep -c '^forward' "$CU/ctu/ct/c2.yaml" 2>&1)"
+	as "$U" "$SWMTOOL" ct start u2 > "$W/c2u2.out" 2>&1
+	_a=$?
+	as "$U" "$SWMTOOL" ct start c2 > "$W/c2start.out" 2>&1
+	res C2START "$_a $?"
+	_pu=$(cat /run/ct-users/ctu/u2/pid 2>/dev/null)
+	_pc=$(cat /run/ct-users/ctu/c2/pid 2>/dev/null)
+	[ -n "$_pu" ] && [ -n "$_pc" ] && res C2UIDS "$(awk '/^Uid:/ {
+	    print $2 }' "/proc/$_pu/status" "/proc/$_pc/status" | tr '\n' ' ')"
+	# A clone of a source that is up: refused, nothing made.
+	as "$U" "$SWMTOOL" ct clone u2 c9 > "$W/c9.out" 2>&1
+	res C9 "$? $( [ -e "$CU/ctu/roots/c9" ] && echo made)"
+	as "$U" "$SWMTOOL" ct stop u2 > /dev/null 2>&1
+	as "$U" "$SWMTOOL" ct stop c2 > /dev/null 2>&1
+	as "$U" "$SWMTOOL" ct rm c2 > "$W/c2rm.out" 2>&1
+	res C2RM "$? $( [ -e "$CU/ctu/roots/c2" ] && echo left)"
+	res C2RET "$(grep -c "^-:${SC:-x}:65536$" /etc/subuid /etc/subgid |
+	    tr '\n' ' ')"
+	ls "$CU/ctu/ct" | grep '^c2\.' > "$W/c2left" && res C2LEFT "left"
+
+	# A hostile source and copy, mid-clone: u2's range flips a
+	# directory of its root and the copy's own root to links at a
+	# root's directory, the host's secret in it.
+	mkdir -m 700 "$W/secret"
+	echo swmsecret > "$W/secret/word"
+	_hp=
+	if [ -n "${S2:-}" ]; then
+		mkdir -p "$CU/ctu/roots/u2/var/sw"
+		chown "$S2:$S2" "$CU/ctu/roots/u2/var/sw"
+		setpriv --reuid="$S2" --regid="$S2" --clear-groups sh -c "
+		    cd $CU/ctu/roots || exit
+		    while :; do
+			mv u2/var/sw u2/var/sw.x 2>/dev/null
+			ln -s $W/secret u2/var/sw 2>/dev/null
+			ln -sfn $W/secret .new.c3/root 2>/dev/null
+			rm -f u2/var/sw
+			mv u2/var/sw.x u2/var/sw 2>/dev/null
+		    done" > /dev/null 2>&1 &
+		_hp=$!
+	fi
+	as "$U" "$SWMTOOL" ct clone u2 c3 > "$W/c3.out" 2>&1
+	_c3=$?
+	[ -n "$_hp" ] && kill "$_hp" 2>/dev/null
+	[ -n "$_hp" ] && wait "$_hp" 2>/dev/null
+	_s3=$(stat -c %u "$CU/ctu/roots/c3" 2>/dev/null)
+	if [ "$_c3" = 0 ]; then
+		res C3 "made $(find "$CU/ctu/roots/c3" -printf '%U %G %y\n' |
+		    awk -v lo="${_s3:-0}" '$1 < lo || $1 >= lo + 65536 ||
+		    $2 < lo || $2 >= lo + 65536' | wc -l)"
+	else
+		res C3 "refused $(grep -c "^-:1074135040:65536$" /etc/subuid)"
+	fi
+	res C3LEAK "$(grep -rl swmsecret "$CU/ctu/roots/c3" 2>/dev/null |
+	    wc -l) $(stat -c '%u %a' "$W/secret" "$W/secret/word" |
+	    tr '\n' ' ')$(cat "$W/secret/word")"
+	ls -a "$CU/ctu/roots" | grep -q '^\.new\.' && res C3NEW "left"
+	[ "$_c3" = 0 ] && as "$U" "$SWMTOOL" ct rm c3 > /dev/null 2>&1
+
+	# Another user's names: ctv's rm and clone of ctu's u1 refused by
+	# the helper, the client's checks passed by, u1 untouched.
+	res VRMU1 "$(as "$V" "$W/place_poke" rm u1 2>&1)"
+	res VCLU1 "$(as "$V" "$W/place_poke" clone u1 v9 2>&1)"
+	as "$V" "$SWMTOOL" ct rm u1 > "$W/vrm.out" 2>&1
+	res VRMCLI "$? $(stat -c %u "$CU/ctu/roots/u1" 2>&1)"
+
 	# wire, as ctu: each refusal the helper's own words
 	res BIG "$(as "$U" "$W/place_poke" big 2>&1)"
 	res GARB "$(as "$U" "$W/place_poke" garbage 2>&1)"
@@ -363,7 +439,9 @@ if [ "${2:-}" = inner ]; then
 	as "$U" "$SWMTOOL" ct start --temp u2 > "$W/utemp.out" 2>&1
 	res UTEMP "$?"
 	as "$U" "$SWMTOOL" ct rm u2 > "$W/urm.out" 2>&1
-	res URM "$?"
+	res URM "$? $( [ -e "$CU/ctu/roots/u2" ] && echo left)"
+	res URMRET "$(grep -c "^-:${S2:-x}:65536$" /etc/subuid /etc/subgid |
+	    tr '\n' ' ')"
 
 	# net: vmnat's socket, this namespace's lan0 and vmnat0.
 	ip link add lan0 type bridge && ip addr add 192.0.2.1/24 dev lan0 &&
@@ -564,7 +642,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=38
+PLAN=49
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 if [ "$(readlink /proc/self/ns/cgroup)" = "$(readlink /proc/1/ns/cgroup)" ]; then
@@ -783,15 +861,67 @@ if [ "${UBRIDGE:-}" = 0 ] && [ "${ZYAML:-}" = 0 ] &&
     [ "${ZMAC:-}" = 1 ] && grep -q "asks for its NICs" "$W/zmac.out" &&
     [ "${UDEV:-}" = 1 ] && grep -q "a device bind: a user's mounts are nodev" \
     "$W/udev.out" &&
-    [ "${UTEMP:-}" = 2 ] && [ "${URM:-}" = 1 ] &&
-    grep -q "ct: needs root" "$W/urm.out"; then
-	pass "apart: a user's bridge asked, one naming its MAC, device" \
-	    "bind, --temp and rm refused"
+if [ "${URM:-}" = "0 " ] &&
+    [ "${URMRET:-}" = "/etc/subuid:1 /etc/subgid:1 " ]; then
+	pass "rm: a user's rm of their own, its root gone, its range retired"
 else
-	cat "$W/ubr.out" "$W/zmac.out" "$W/udev.out" "$W/utemp.out" \
-	    "$W/urm.out"
+	cat "$W/urm.out"
+	fail "rm: rm '${URM:-?}', retired '${URMRET:-}'"
+fi
+# clone
+if [ "${C2CLONE:-}" = 0 ] && [ "${SC:-}" = 1074069504 ] &&
+    [ "${C2SUB:-}" = "/etc/subuid:1 /etc/subgid:1 " ] &&
+    [ "${C2OWN:-}" = 0 ] && [ "${C2FWD:-}" = 0 ]; then
+	pass "clone: a user's clone, every file its new range's, no forward"
+else
+	cat "$W/c2.out"
+	fail "clone: ${C2CLONE:-?}, range ${SC:-?}, record '${C2SUB:-}'," \
+	    "not its range's ${C2OWN:-?}, forwards ${C2FWD:-?}"
+fi
+if [ "${C2START:-}" = "0 0" ] &&
+    [ "${C2UIDS:-}" = "${S2:-x} ${SC:-x} " ] && [ "${C9:-}" = "1 " ] &&
+    grep -q "u2: up" "$W/c9.out"; then
+	pass "clone: source and clone up at once, each its own range;" \
+	    "a clone of one up refused"
+else
+	cat "$W/c2u2.out" "$W/c2start.out" "$W/c9.out"
+	fail "clone: start '${C2START:-}', uids '${C2UIDS:-}', c9 '${C9:-}'"
+fi
+if [ "${C2RM:-}" = "0 " ] &&
+    [ "${C2RET:-}" = "/etc/subuid:1 /etc/subgid:1 " ] &&
+    [ -z "${C2LEFT:-}" ]; then
+	pass "clone: the clone's rm, its root and files gone, range retired"
+else
+	cat "$W/c2rm.out"
+	fail "clone: rm '${C2RM:-}', retired '${C2RET:-}', ${C2LEFT:-}"
+fi
+case "${C3:-}" in
+"made 0"|"refused 1") _c3ok=1 ;;
+*) _c3ok= ;;
+esac
+if [ -n "$_c3ok" ] && [ "${C3LEAK:-}" = "0 0 700 0 644 swmsecret" ] &&
+    [ -z "${C3NEW:-}" ]; then
+	pass "clone: a source and copy flipped to links mid-clone:" \
+	    "${C3:-}, no host file read or written"
+else
+	cat "$W/c3.out"
+	fail "clone: hostile '${C3:-}', leak '${C3LEAK:-}', ${C3NEW:-}"
+fi
+if [ "${VRMU1:-}" = "-1 u1: no container" ] &&
+    [ "${VCLU1:-}" = "-1 u1: no container" ] &&
+    [ "${VRMCLI:-}" = "1 ${S1:-x}" ]; then
+	pass "apart: ctv's rm and clone of ctu's u1 refused, u1 kept"
+else
+	cat "$W/vrm.out"
+	fail "apart: rm '${VRMU1:-}', clone '${VCLU1:-}', cli '${VRMCLI:-}'"
+fi
+    [ "${UTEMP:-}" = 2 ]; then
+	pass "apart: a user's bridge asked, one naming its MAC, device" \
+	    "bind and --temp refused"
+else
+	cat "$W/ubr.out" "$W/zmac.out" "$W/udev.out" "$W/utemp.out"
 	fail "apart: bridge ${UBRIDGE:-?} (mac/vmnat0 ${ZYAML:-?}), named" \
-	    "MAC ${ZMAC:-?}, dev ${UDEV:-?}, temp ${UTEMP:-?}, rm ${URM:-?}"
+	    "MAC ${ZMAC:-?}, dev ${UDEV:-?}, temp ${UTEMP:-?}"
 fi
 # net
 if [ -z "${LAN0:-}" ] && [ "${ALLOWN:-}" = 0 ] &&
@@ -887,7 +1017,7 @@ else
 	    "'${UKEEP:-}'), left ${LEFT:-}"
 fi
 if [ "${ALLOW2:-}" = 0 ] && [ "${U3CREATE:-}" = 0 ] &&
-    [ "${S3:-}" = 1074069504 ]; then
+    [ "${S3:-}" = 1074397184 ]; then
 	pass "deny: allowed again, a new create's range past the retired"
 else
 	cat "$W/allow2.out" "$W/u3.out"

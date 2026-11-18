@@ -1049,6 +1049,9 @@ cmd_ct(int argc, char **argv)
 			    argv[1]);
 			return (2);
 		}
+		if (getuid() != 0)
+			return (ct_who() != 0 ? 1 : ct_user_clone(argv[0],
+			    argv[1]));
 		return (vm_root("ct") != 0 || ct_wrap(argv[0]) != 0 ? 1 :
 		    ct_clone(argv[0], argv[1]));
 	}
@@ -1118,6 +1121,8 @@ cmd_ct(int argc, char **argv)
 		return (ct_run_of(argv[0], temp));
 	if (strcmp(cmd, "finish") == 0)
 		return (ct_who() != 0 ? 1 : ct_finish(argv[0]));
+	if (strcmp(cmd, "rm") == 0 && getuid() != 0)
+		return (ct_who() != 0 ? 1 : ct_user_rm(argv[0], keep));
 	if (strcmp(cmd, "rm") == 0)
 		return (vm_root("ct") != 0 || ct_wrap(argv[0]) != 0 ? 1 :
 		    ct_rm(argv[0], keep));
