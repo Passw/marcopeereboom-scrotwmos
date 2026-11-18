@@ -610,6 +610,7 @@ void	session_bus_check_spawnable(void);
 void	session_bus_cleanup(void);
 void	session_bus_stop_all(void);
 int	session_bus_left(void);
+int	session_bus_count(void);
 void	session_bus_hurry(void);
 int	session_bus_launch(struct swm_session *ss);
 bool	wl_win_is_bus(struct wl_win *);

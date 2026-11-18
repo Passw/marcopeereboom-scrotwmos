@@ -4421,6 +4421,13 @@ session_bus_left(void)
 	return ((int)ans_start_left(session_count, session_creating));
 }
 
+/* The sessions up or starting: F10's reboot and power off stop them all. */
+int
+session_bus_count(void)
+{
+	return ((int)(session_count + session_creating));
+}
+
 /*
  * The end waited as long as one session's destroy would: a session not
  * gone by then is not going by itself, and the teardown's destroy ends

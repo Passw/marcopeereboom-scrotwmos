@@ -203,7 +203,7 @@ SWM_TEST_PASS="$TEST_PASS" timeout $((BOOT_SECS + 45)) "$DRIVER" \
     --key "alt shift ret" --wait 2 --key "alt shift slash" --wait 2 \
     --key "alt f9" --wait 2 --keyshot "$WORK/f9.ppm" \
     --memdump "$RAM/ram.elf" \
-    --key esc --wait 1 --key "alt f10" --wait 2 --key ret --wait 2 \
+    --key esc --wait 1 --key "alt f10" --wait 2 --key l --wait 2 \
     --type-env SWM_TEST_PASS --key ret --wait 2 \
     --key "alt shift delete" --wait 2 --keyshot "$WORK/lock.ppm" \
     --key "alt shift delete" --wait 1 \

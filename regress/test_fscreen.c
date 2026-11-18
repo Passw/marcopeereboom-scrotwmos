@@ -16,16 +16,17 @@
 
 /*
  * test_fscreen -- every F screen's keys line, help page and popup
- * (bin/swm-wl/wl_fscreen.c), on F2's own keys and popup (wl_f2.c) and on
- * F3's keys, prompt row and line count (wl_f3.c): the common keys in
- * their order and only where they act, a screen's own by its state, typed
- * input's apart; Esc and h pinned while Left/Right scroll the keys between
- * them; the help page from the same table, every state's keys; the
- * popup's box centred, held to its rows and its width as drawn, its keys
- * routed; a line cut with its mark; the title bar's alerts and world; F7's
- * keys per state; and no parenthesis in any F1 to F9 screen text.
+ * (bin/swm-wl/wl_fscreen.c), on F2's own keys and popup (wl_f2.c), on
+ * F3's keys, prompt row and line count (wl_f3.c) and on F10's (wl_f10.c):
+ * the common keys in their order and only where they act, a screen's own
+ * by its state, typed input's apart; Esc and h pinned while Left/Right
+ * scroll the keys between them; the help page from the same table, every
+ * state's keys; the popup's box centred, held to its rows and its width
+ * as drawn, its keys routed; a line cut with its mark; the title bar's
+ * alerts and world; F7's keys per state; and no parenthesis in any F1 to
+ * F10 screen text.
  *
- * test_fscreen -r prints F1 to F9 as text, a screen per state, for a
+ * test_fscreen -r prints F1 to F10 as text, a screen per state, for a
  * reviewer to read: each screen's rows from its wl_fN.c in the frame
  * wl_panel.c draws, 112 x 30; F7's device detail and popups from a fake
  * sysfs made here.  A '#' left of the frame marks the selected row, drawn
@@ -33,6 +34,7 @@
  */
 
 #include "bin/swm-wl/wl_f1.h"
+#include "bin/swm-wl/wl_f10.h"
 #include "bin/swm-wl/wl_f11.h"	/* panel_net_head, panel_net_row */
 #include "bin/swm-wl/wl_f2.h"
 #include "bin/swm-wl/wl_f3.h"
@@ -2610,6 +2612,129 @@ test_f8_view(void)
 }
 
 
+/*
+ * F10 power (wl_f10.c): l lock only with no lock up, s r p only in the
+ * dom0's build, the last sleep's line with no parentheses, and r's and
+ * p's box with the sessions that stop.
+ */
+static const int	f10_state = F10_S_UNLOCKED | F10_S_POWER;
+static const char	f10_wake[] = "woken by irq 123 (xhci_hcd) after 0 s";
+
+static void
+test_f10(void)
+{
+	struct f10_end		 e;
+	struct panel_box	 b;
+	char			 raw[RAW];
+	int			 i, n, first = 0, caution;
+
+	tally_check(strcmp(keys(&f10_keys, f10_state, WIDTH, &first),
+	    "Esc close    l lock    s sleep    r reboot    p power off    "
+	    "h help") == 0, "F10: Esc, its four keys, h; no Up/Down");
+	tally_check(strcmp(keys(&f10_keys, F10_S_POWER, WIDTH, &first),
+	    "Esc close    s sleep    r reboot    p power off    h help") == 0,
+	    "F10 under the lock: no l");
+	tally_check(strcmp(keys(&f10_keys, F10_S_UNLOCKED, WIDTH, &first),
+	    "Esc close    l lock    h help") == 0,
+	    "F10 not the dom0's: no s, r, p");
+	n = panel_help_line(raw, sizeof(raw), &f10_keys, f10_state, WIDTH, 0);
+	(void)panel_help_line(raw, sizeof(raw), &f10_keys, f10_state, WIDTH,
+	    n - 1);
+	tally_check(n == 9 && strcmp(raw, "  Keys a program sends do "
+	    "nothing here.") == 0, "F10 help: its keys, then its note");
+
+	f10_status(raw, sizeof(raw), f10_wake);
+	tally_check(strcmp(raw, "  last sleep  woke by USB") == 0,
+	    "F10: the last sleep, its wake source a word");
+	f10_status(raw, sizeof(raw), "woken by irq 9 (acpi) after 2 s");
+	tally_check(strcmp(raw, "  last sleep  woke by power button") == 0,
+	    "F10: ACPI's own irq, no GPE, is the power button");
+	f10_status(raw, sizeof(raw), "woken by irq 9 (acpi, gpe 6D) after 0 s");
+	tally_check(strcmp(raw, "  last sleep  woken by irq 9, acpi, gpe 6D, "
+	    "after 0 s") == 0, "F10: a source not known, the monitor's line, "
+	    "its parentheses made commas");
+	f10_status(raw, sizeof(raw), "(acpi) after 3 s");
+	tally_check(strcmp(raw, "  last sleep  acpi, after 3 s") == 0,
+	    "F10: a parenthesis first keeps the label's column");
+	f10_status(raw, sizeof(raw), "");
+	tally_check(strcmp(raw, "  last sleep  none since boot") == 0,
+	    "F10: no sleep yet");
+
+	f10_end_confirm(&e, true, 3);
+	panel_popup_box(&b, &e.p, COLS - 4, BODY);
+	for (caution = 0, i = 0; i < b.n; i++)
+		if (strstr(b.line[i], "CAUTION: save work first") != NULL)
+			caution = i;
+	tally_check(strstr(b.line[2], "Reboot machine?") != NULL &&
+	    strstr(b.line[6], "Stops: 3 sessions") != NULL && caution > 6 &&
+	    strstr(b.line[b.n - 3], "y reboot    any other key cancels") !=
+	    NULL, "F10 r: the box, the sessions that stop, CAUTION, y");
+	f10_end_confirm(&e, false, 1);
+	tally_check(strcmp(e.cost, "Stops: 1 session") == 0 &&
+	    strcmp(e.p.label, "power off") == 0 && e.p.caution != NULL &&
+	    !e.reboot, "F10 p: one session, power off");
+	f10_end_confirm(&e, true, 0);
+	tally_check(e.p.body[2] == NULL &&
+	    e.p.caution == NULL, "F10 r, no sessions: no cost, no CAUTION");
+}
+
+/* F10's frame: F2's, its title and tab. */
+static void
+f10_frame(const char *last)
+{
+	char	raw[RAW];
+
+	frame("");
+	put(0, 0, " scrotwmos   MOD+F10 power");
+	put(2, 2, " F1   F2   F3   F4   F5   F6   F7   F8   F9   F10 power   "
+	    "F11   F12 ");
+	if (last == NULL)		/* the help page: no status line */
+		return;
+	f10_status(raw, sizeof(raw), last);
+	body(0, raw);
+}
+
+static void
+f10_box(bool reboot, int n, const char *what)
+{
+	struct f10_end		 e;
+	struct panel_box	 b;
+	char			 raw[RAW];
+	int			 i, r, c;
+
+	f10_frame(f10_wake);
+	f10_end_confirm(&e, reboot, n);
+	panel_popup_box(&b, &e.p, COLS - 4, BODY);
+	panel_box_at(&b, BODY, COLS, &r, &c);
+	for (i = 0; i < b.n; i++)
+		put(4 + r + i, c, b.line[i]);
+	panel_popup_keys(raw, sizeof(raw), &e.p);
+	keysline(raw);
+	show(what);
+}
+
+static void
+f10_render(void)
+{
+	int	first = 0;
+
+	screen = "F10";
+	f10_frame(f10_wake);
+	keysline(keys(&f10_keys, f10_state, WIDTH, &first));
+	show("unlocked");
+	f10_frame("");
+	keysline(keys(&f10_keys, F10_S_POWER, WIDTH, &first));
+	show("under the lock, no sleep yet");
+
+	f10_frame(NULL);
+	help_page(&f10_keys, f10_state, WIDTH);
+	show("help page, h");
+
+	f10_box(true, 3, "r, 3 sessions");
+	f10_box(false, 1, "p, 1 session");
+	f10_box(true, 0, "r, no sessions");
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -2618,7 +2743,7 @@ main(int argc, char *argv[])
 	while ((ch = getopt(argc, argv, "r")) != -1)
 		if (ch == 'r')
 			print = true;
-	tally_plan(110);
+	tally_plan(122);
 	test_keys();
 	test_help();
 	test_popup();
@@ -2633,6 +2758,7 @@ main(int argc, char *argv[])
 	test_f6();
 	test_f8();
 	test_f8_view();
+	test_f10();
 	render();
 	render_f1();
 	render_f3();
@@ -2643,6 +2769,7 @@ main(int argc, char *argv[])
 	render_f7();
 	f8_render();
 	render_f9();
-	tally_check(parens == 0, "no parenthesis in F1 to F9 screen text");
+	f10_render();
+	tally_check(parens == 0, "no parenthesis in F1 to F10 screen text");
 	return (tally_done());
 }

@@ -1543,7 +1543,7 @@ dom0_lock_cleanup(void)
  * it.  An output that presents nothing in SLEEP_WAIT_MS (off, stalled)
  * is not waited for longer.  Then every real key up (main.c's
  * keyboard_handle_key says the last one, dom0_sleep_keys_up): a key let
- * go while the box sleeps (F10's Enter) is a USB keyboard's remote wake,
+ * go while the box sleeps (F10's s) is a USB keyboard's remote wake,
  * and wakes it at once; a key held past SLEEP_KEYS_MS is asked over.  The monitor sleeps it (SLEEP)
  * and answers on the wake; a refusal is an alert, the screen still
  * locked.  The power key does nothing from the ask to SLEEP_QUIET_MS

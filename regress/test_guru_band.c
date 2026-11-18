@@ -1037,11 +1037,12 @@ green(const char *name)
 }
 
 /*
- * Whether either output's shot shows any of the panels' green in the box
- * x0,y0..x1,y1: 1, 0, or -1 when a shot failed.  A graph's bars.
+ * Whether either output's shot shows color in the box x0,y0..x1,y1: 1,
+ * 0, or -1 when a shot failed.
  */
 static int
-cells(const char *name, int x0, int y0, int x1, int y1)
+cells_in(const char *name, const char *color, int x0, int y0, int x1,
+    int y1)
 {
 	static const char	*outs[2] = { "HEADLESS-1", "HEADLESS-2" };
 	char			 p[PATH_MAX + 32], n[64];
@@ -1051,10 +1052,17 @@ cells(const char *name, int x0, int y0, int x1, int y1)
 		(void)snprintf(n, sizeof(n), "%s-%d", name, i + 1);
 		if (shot(outs[i], n, p, sizeof(p)) != 0)
 			return (-1);
-		if (any(p, GREEN, x0, y0, x1, y1))
+		if (any(p, color, x0, y0, x1, y1))
 			g = 1;
 	}
 	return (g);
+}
+
+/* The panels' green in the box: a graph's bars. */
+static int
+cells(const char *name, int x0, int y0, int x1, int y1)
+{
+	return (cells_in(name, GREEN, x0, y0, x1, y1));
 }
 
 /*
@@ -1430,12 +1438,13 @@ inverse_end(const char *name, int end, int past, int y0, int y1)
  */
 #define F4_CODE		302, 318
 /*
- * F10's fourth item, row 11 (items two rows apart from row 5): y
- * 222..238.  Unlocked it is power off; under the lock there are three
- * items (sleep, reboot, power off), no lock.
+ * F10's keys line, dim at the foot from column 2 (y 782..798): its end,
+ * columns 61..68, x 610..680, holds "h help" with no lock up and is
+ * empty under the lock, where the line has no "l lock" and ends at
+ * column 59.  F10's status line, its line 1, row 5: y 102..118.
  */
-#define F10_FOURTH	222, 238
-#define F10_THIRD	182, 198	/* row 9: under the lock, power off */
+#define F10_FOOT_END	610, 782, 680, 798
+#define F10_STATUS	102, 118
 /*
  * F9, a line each 20 pixels: line l at y F9_Y(l) to 16 below.  The
  * approval on line 1, alone; the cpu on 3, its iommu line on 4, at 162.
@@ -1715,8 +1724,8 @@ alt(const char *key)
 /*
  * The dom0's lock, in a run of its own (-p): with no monitor it never
  * unlocks.  MOD+Shift+Delete's "lock" goes to the dom0's own lock, and
- * both say so; under it F10 has no lock item, and a client's Enter on
- * it does nothing.
+ * both say so; under it F10 has no l lock key, and a client's s, r and
+ * p on it do nothing.
  */
 static void
 lock_legs(void)
@@ -1752,21 +1761,23 @@ lock_legs(void)
 	    lines(log, "driver-privsep: no screen verifier") == 1 &&
 	    alive(), "the lock key under the lock reaches dom0, not the field");
 	check(alt("F10") == 0 && seen(log, "panel 10: open", 0) &&
-	    green("klock10") == 1 && rows("klock10r", F10_FOURTH) == 0 &&
-	    rows("klock10s", F10_THIRD) == 1,
+	    green("klock10") == 1 && rows("klock10s", F10_STATUS) == 1 &&
+	    cells_in("klock10f", DIM, F10_FOOT_END) == 0,
 	    "under the lock F10 opens: sleep, reboot, power off, no lock");
-	check(run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
+	check(run((const char *[]){ "wtype", "-k", "s", "-k", "r", "-k", "p",
+	    NULL }) == 0 &&
 	    seen(log, "panel 10: a client's keyboard does nothing here", 0) &&
 	    alive() && lines(log, "powering off") == 0 &&
-	    lines(log, "rebooting") == 0 && lines(log, "sleeping") == 0,
-	    "a client's Enter on it does nothing");
+	    lines(log, "rebooting") == 0 && lines(log, "sleeping") == 0 &&
+	    lines(log, "panel 10: asking") == 0,
+	    "a client's s, r and p on it do nothing");
 	stop();
 }
 
 /*
  * The dom0 build's panels (-p): MOD+F1..F12, drawn green over the
  * focused output; its keys are the panel's; MOD+Fn only opens and Esc
- * closes; F10's Enter is refused from a client's keyboard (the real one
+ * closes; F10's keys are refused from a client's keyboard (the real one
  * that powers off is not reached headless); under the lock only F10
  * opens, drawn over it, and what does not open is read from the log,
  * not from missing pixels.  With workspace_limit = 22 the number row
@@ -1987,14 +1998,15 @@ f9keys:
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 9: closed", 0), "Esc closes F9");
 	check(alt("F10") == 0 && seen(log, "panel 10: open", 0) &&
-	    rows("p10", F10_FOURTH) == 1 &&
-	    run((const char *[]){ "wtype", "-k", "Down", "-k", "Down", "-k",
-	    "Return", NULL }) == 0 &&
+	    rows("p10", F10_STATUS) == 1 &&
+	    cells_in("p10f", DIM, F10_FOOT_END) == 1 &&
+	    run((const char *[]){ "wtype", "-k", "l", "-k", "s", "-k", "r",
+	    "-k", "p", NULL }) == 0 &&
 	    seen(log, "panel 10: a client's keyboard does nothing here", 0) &&
 	    alive() && lines(log, "powering off") == 0 &&
 	    lines(log, "rebooting") == 0 && lines(log, "locking the") == 0 &&
-	    lines(log, "sleeping") == 0,
-	    "on F10 a client's Down and Enter lock, sleep, reboot and power "
+	    lines(log, "sleeping") == 0 && lines(log, "panel 10: asking") == 0,
+	    "on F10 a client's l, s, r and p lock, sleep, reboot and power "
 	    "off nothing");
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 10: closed", 0), "Esc closes F10");

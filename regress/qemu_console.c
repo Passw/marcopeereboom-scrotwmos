@@ -182,8 +182,8 @@
  * -no-reboot) is said on stderr, as one that exits before the marker is: a
  * caller can prove the guest stayed up.
  *
- * --sleep-wake N: the panel's power menu puts the session to sleep (Mod+F10,
- * Down, Enter: one Down is Sleep), qemu's status must turn "suspended" in
+ * --sleep-wake N: the panel's power keys put the session to sleep (Mod+F10,
+ * then s, Sleep), qemu's status must turn "suspended" in
  * SLEEP_POLL_SECS, N s later QMP system_wakeup wakes the guest, and the
  * status must turn "running" in SLEEP_POLL_SECS.  It needs --s3.  A status
  * that does not turn ends the steps: exit 5.
@@ -788,7 +788,7 @@ await_status(const char *sock, const char *want, int serial_fd)
 }
 
 /*
- * --sleep-wake: Mod+F10, Down, Enter (the panel's power menu, Sleep), each
+ * --sleep-wake: Mod+F10, then s (the panel's power key, Sleep), each
  * settled as a step is; the status must turn "suspended"; N s of
  * drain; system_wakeup; the status must turn "running".  No key goes to a
  * sleeping guest.  0 on a sleep and a wake, else -1 (said on stderr).
@@ -796,7 +796,7 @@ await_status(const char *sock, const char *want, int serial_fd)
 static int
 sleep_wake(const char *sock, int secs, int serial_fd)
 {
-	static const char *const keys[] = { "meta_l f10", "down", "ret" };
+	static const char *const keys[] = { "meta_l f10", "s" };
 	size_t	i;
 
 	for (i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {

@@ -42,6 +42,7 @@
 #include "bin/swm-wl/wl_f7.h"
 #include "bin/swm-wl/wl_f8.h"
 #include "bin/swm-wl/wl_f9.h"
+#include "bin/swm-wl/wl_f10.h"
 #include "bin/swm-wl/wl_fscreen.h"
 #include "bin/swm-wl/wl_gate.h"
 #include "lib/libsession/alert.h"
@@ -2223,104 +2224,60 @@ f4_key(xkb_keysym_t sym, bool real)
 	panel_draw();
 }
 
+#ifdef SWM_DOM0
+static struct f10_end	f10_pop;	/* r's or p's box, panel_pop */
+
+/* r's or p's box answered: y reboots or powers off, any other key not. */
+static void
+f10_answer(enum panel_answer a, const char *utf8, size_t len,
+    enum key_trust trust, void *arg)
+{
+	bool	ok;
+
+	(void)utf8;
+	(void)len;
+	(void)arg;
+	ok = a == PANEL_YES && panel_may_act(trust, KEY_REAL, panel_real,
+	    panel_drawn);
+	panel_pop = NULL;
+	panel_draw();
+	if (!ok)
+		warnx("panel 10: %s cancelled", f10_pop.p.label);
+	else if (f10_pop.reboot) {
+		warnx("panel 10: rebooting");
+		action_reboot();
+	} else {
+		warnx("panel 10: powering off");
+		action_poweroff();
+	}
+}
+
 /*
- * F10 power, a menu: lock the screen, sleep (the lock first), reboot, power
- * off, each on Enter; under the lock, no lock; under the items, the last
- * sleep's line, the monitor's why it ended.  Enter acts only when a real
- * keyboard opened F10, pressed it, and F10 is drawn, as the power off alone
- * did.  None of these is 0.  The selection is the item, never its place: a
- * client that locks or unlocks changes the list, and a real Enter must never
- * land on an item it did not choose.
+ * r's or p's box, the sessions counted now: again each tick while it is
+ * up, as sessions start and stop under it.
  */
-#define F10_LOCK	1
-#define F10_REBOOT	2
-#define F10_OFF		3
-#define F10_SLEEP	4
-#define F10_ITEMS	4
-
-static int	f10_sel = F10_LOCK;
-
-/* The items the menu has now, into it[F10_ITEMS]: how many. */
-static int
-f10_items(int it[F10_ITEMS])
-{
-	int	n = 0;
-
-	if (!session_locked())
-		it[n++] = F10_LOCK;
-	it[n++] = F10_SLEEP;
-	it[n++] = F10_REBOOT;
-	it[n++] = F10_OFF;
-	return (n);
-}
-
-/* The selected item's place in it[n]; -1 when it is not in the list. */
-static int
-f10_at(const int it[F10_ITEMS], int n)
-{
-	int	i;
-
-	for (i = 0; i < n; i++)
-		if (it[i] == f10_sel)
-			return (i);
-	return (-1);
-}
-
 static void
-f10_line(char *raw, size_t len, int idx)
+f10_ask(bool reboot)
 {
-	int	it[F10_ITEMS], n;
-
-	n = f10_items(it);
-	if (idx == 0) {
-		(void)snprintf(raw, len, "Up/Down selects    Enter does it    "
-		    "Esc closes");
-		return;
-	}
-	if (idx - 1 < n) {
-		(void)snprintf(raw, len, "%c %-18s %s", it[idx - 1] == f10_sel ?
-		    '>' : ' ', it[idx - 1] == F10_LOCK ? "lock the screen" :
-		    it[idx - 1] == F10_SLEEP ? "sleep" :
-		    it[idx - 1] == F10_REBOOT ? "reboot" : "power off",
-		    it[idx - 1] == F10_LOCK ? "world password unlocks" :
-		    it[idx - 1] == F10_SLEEP ? "locks first, wakes to lock" :
-		    "stops sessions first");
-		return;
-	}
-	if (idx == n + 2)
-		(void)snprintf(raw, len, "  real keyboard only");
-	else if (idx == n + 3 && dom0_sleep_last()[0] != '\0')
-		(void)snprintf(raw, len, "  last sleep: %s", dom0_sleep_last());
+	f10_end_confirm(&f10_pop, reboot, session_bus_count());
+	f10_pop.p.answer = f10_answer;
+	panel_pop = &f10_pop.p;
 }
+#endif
 
+/*
+ * F10 power: l locks and s sleeps (the lock first) at once; r reboots
+ * and p powers off after their box's y.  Each key and the box's y act
+ * only when a real keyboard opened F10, pressed them, and F10 is drawn.
+ * The body is the last sleep's line, the monitor's why it ended.
+ */
 static void
-f10_key(xkb_keysym_t sym, bool real)
+f10_key(xkb_keysym_t sym, enum key_trust key)
 {
-	int	it[F10_ITEMS], n, at;
-
-	/* On an F10 a real keyboard opened, no client moves or acts. */
-	if (panel_real && !real) {
-		warnx("panel 10: a client's keyboard does nothing here");
+	if (sym != XKB_KEY_l && sym != XKB_KEY_s && sym != XKB_KEY_r &&
+	    sym != XKB_KEY_p)
 		return;
-	}
-	n = f10_items(it);
-	at = f10_at(it, n);
-	switch (sym) {
-	case XKB_KEY_Up:
-		f10_sel = it[at > 0 ? at - 1 : 0];
-		panel_draw();
-		return;
-	case XKB_KEY_Down:
-		f10_sel = it[at == -1 ? 0 : at < n - 1 ? at + 1 : n - 1];
-		panel_draw();
-		return;
-	case XKB_KEY_Return:
-	case XKB_KEY_KP_Enter:
-		break;
-	default:
-		return;
-	}
-	if (!real || !panel_real) {
+	if (!panel_may_act(key, KEY_REAL, panel_real, true)) {
 		warnx("panel 10: a client's keyboard does nothing here");
 		return;
 	}
@@ -2328,32 +2285,25 @@ f10_key(xkb_keysym_t sym, bool real)
 		warnx("panel 10: not drawn; nothing done");
 		return;
 	}
-	/* The list changed under the selection (a lock came or went). */
-	if (at == -1) {
-		warnx("panel 10: the menu changed; nothing done");
-		f10_sel = it[0];
-		panel_draw();
-		return;
-	}
-	switch (f10_sel) {
-	case F10_LOCK:
+	switch (sym) {
+	case XKB_KEY_l:
+		if (session_locked())
+			return;
 		warnx("panel 10: locking the screen");
 		panel_close();
 		dom0_lock_activate();
 		break;
 #ifdef SWM_DOM0
-	case F10_SLEEP:
+	case XKB_KEY_s:
 		warnx("panel 10: sleeping");
 		panel_close();
 		dom0_sleep();
 		break;
-	case F10_REBOOT:
-		warnx("panel 10: rebooting");
-		action_reboot();
-		break;
-	case F10_OFF:
-		warnx("panel 10: powering off");
-		action_poweroff();
+	case XKB_KEY_r:
+	case XKB_KEY_p:
+		f10_ask(sym == XKB_KEY_r);
+		warnx("panel 10: asking to %s", f10_pop.p.label);
+		panel_draw();
 		break;
 #endif
 	default:
@@ -4110,7 +4060,7 @@ f9_pop_sync(void)
  * A key on a row's detail (f9_detail_press).  On a row with an act
  * (F9_ACT_*: a GPU whose ROM waits, a NIC that waits for its measure, one
  * measured), Enter asks in a popup (f9_ask_answer).  A real keyboard's
- * alone, on an F9 a real keyboard opened and drew, as F10's Enter.
+ * alone, on an F9 a real keyboard opened and drew, as F10's keys.
  * Before it acts, F9 samples again: the card asked about must still have
  * that act at its address.  Up, Down, Page Up and Page Down scroll it.
  */
@@ -5108,6 +5058,13 @@ panel_keys_now(int *state)
 		return (f8_view_keys(&f8v, f8_over(), state));
 	if (panel_open == 9)
 		return (f9_keys_now(state));
+	if (panel_open == 10) {
+		*state = session_locked() ? 0 : F10_S_UNLOCKED;
+#ifdef SWM_DOM0
+		*state |= F10_S_POWER;
+#endif
+		return (&f10_keys);
+	}
 	if (panel_open != 2)
 		return (NULL);
 	if (f2_open[0] != '\0') {
@@ -5280,7 +5237,8 @@ panel_words(char *raw, size_t len, int n, int idx)
 		f8_line(raw, len, idx);
 		break;
 	case 10:
-		f10_line(raw, len, idx);
+		if (idx == 1)
+			f10_status(raw, len, dom0_sleep_last());
 		break;
 	case 11:
 		f11_line(&f11, time(NULL), idx, raw, len);
@@ -5749,12 +5707,12 @@ panel_draw(void)
 
 	/*
 	 * The body: the panel's lines from row 5 to g.rows - 3, one row
-	 * apart (F10 and F12 two); its line 0, its keys, on the hint line at
-	 * the foot.  Typed input's prompt (panel_prompt_now) is on the last
-	 * row, a blank row over it, the lines stop above.  F1 and F9 page by
-	 * the body's height, F3 asks for more than it holds and draws the
-	 * newest that fit; what each scrolls to, or F3's count, is on the
-	 * body's bottom border.
+	 * apart (F12 two); its line 0, its keys, on the hint line at the
+	 * foot.  Typed input's prompt (panel_prompt_now) is on the last row,
+	 * a blank row over it, the lines stop above.  F1 and F9 page by the
+	 * body's height, F3 asks for more than it holds and draws the newest
+	 * that fit; what each scrolls to, or F3's count, is on the body's
+	 * bottom border.
 	 */
 	panel_body = g.rows - PANEL_EDGE;	/* g.rows >= 8 here */
 	panel_width = g.cols - 6;
@@ -5776,7 +5734,7 @@ panel_draw(void)
 	    panel_open == 11 ? F11_LINES :
 	    panel_open == 12 ? F12_LINES : panel_open == 5 ? F5_LINES :
 	    PANEL_LINES;
-	step = panel_open == 10 || panel_open == 12 ? 2 : 1;
+	step = panel_open == 12 ? 2 : 1;
 	/* F2's list scrolls under its header, line 1, held; F6's all of it. */
 	hold = 0;
 	skip = panel_open == 3 && f3_ok && panel_help == NULL ?
@@ -5969,6 +5927,10 @@ f2_tick(void *data)
 		f9_sample();	/* a NIC's measure, step by step */
 	else if (panel_open == 11 && f11.ask == 0)
 		f11_sample();	/* a question's count held */
+#ifdef SWM_DOM0
+	if (panel_pop == &f10_pop.p)
+		f10_ask(f10_pop.reboot);
+#endif
 	if (panel_open != PANEL_NONE)
 		panel_draw();
 	if (f2_timer != NULL && (panel_open != PANEL_NONE || PANEL_RINGS))
@@ -6709,9 +6671,6 @@ panel_toggle(int n, bool real)
 		/* And F12's: a client's row never meets a real Left or Right. */
 		if (n == 12 && real && !panel_real)
 			f12_sel = 0;
-		/* And F10's: a client's selection never meets a real Enter. */
-		if (n == 10 && real && !panel_real)
-			f10_sel = session_locked() ? F10_SLEEP : F10_LOCK;
 		/* And the list's: a client's selection, the same. */
 		if (n == PANEL_UNICONIFY && real && !panel_real)
 			un_first();
@@ -6787,9 +6746,6 @@ panel_toggle(int n, bool real)
 		memset(&f1v, 0, sizeof(f1v));
 		f1_build();
 		panel_fw_ask();
-		break;
-	case 10:
-		f10_sel = session_locked() ? F10_SLEEP : F10_LOCK;
 		break;
 	case PANEL_UNICONIFY:
 		un_first();
@@ -6888,11 +6844,11 @@ panel_keys_key(xkb_keysym_t sym, bool real)
 
 /*
  * A key press while a panel is open.  Esc closes it, but a panel a real
- * keyboard opened only a real Esc.  On F10 Enter does the item selected
- * (lock, reboot, power off) only when a real keyboard both opened the
- * panel and pressed Enter, and its words were drawn: a program cannot
- * open F10 and wait for the user's next Enter, nor act through a panel
- * nobody could read.
+ * keyboard opened only a real Esc.  On F10 a key acts (lock, sleep, and
+ * reboot or power off after the box's y) only when a real keyboard both
+ * opened the panel and pressed it, and its words were drawn: a program
+ * cannot open F10 and wait for the user's next key, nor act through a
+ * panel nobody could read.
  */
 void
 panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
@@ -7035,7 +6991,7 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		return;
 	}
 	if (panel_open == 10)
-		f10_key(sym, real);
+		f10_key(sym, key);
 	if (panel_open == PANEL_UNICONIFY)
 		un_key(sym, real);
 }
