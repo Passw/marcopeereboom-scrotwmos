@@ -22,14 +22,14 @@
  * input's apart; Esc and h pinned while Left/Right scroll the keys between
  * them; the help page from the same table, every state's keys; the
  * popup's box centred, held to its rows and its width as drawn, its keys
- * routed; a line cut with its mark; the title bar's alerts and world; and
- * no parenthesis in any F1 to F6 screen text.
+ * routed; a line cut with its mark; the title bar's alerts and world; F7's
+ * keys per state; and no parenthesis in any F1 to F7 screen text.
  *
- * test_fscreen -r prints F1 to F6 as text, a screen per state, for a
+ * test_fscreen -r prints F1 to F7 as text, a screen per state, for a
  * reviewer to read: each screen's rows from its wl_fN.c in the frame
- * wl_panel.c draws, 112 x 30.  A '#' left of the frame marks the selected
- * row, drawn inverse; the popup's dimmed background and F6's graphs are
- * not shown.
+ * wl_panel.c draws, 112 x 30; F7's device detail and popups from a fake
+ * sysfs made here.  A '#' left of the frame marks the selected row, drawn
+ * inverse; the popup's dimmed background and F6's graphs are not shown.
  */
 
 #include "bin/swm-wl/wl_f1.h"
@@ -39,18 +39,23 @@
 #include "bin/swm-wl/wl_f4.h"
 #include "bin/swm-wl/wl_f5.h"
 #include "bin/swm-wl/wl_f6.h"
+#include "bin/swm-wl/wl_f7.h"
 #include "bin/swm-wl/wl_fscreen.h"
 #include "lib/libcompat/strl.h"
 #include "lib/libsession/alert.h"
 #include "lib/libsession/gpu_top.h"
 #include "regress/tally.h"
 
+#include <sys/stat.h>
+
 #include <arpa/inet.h>
 
+#include <errno.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -109,7 +114,10 @@ put(int row, int col, const char *s)
 	memcpy(&scr[row][col], s, n);
 }
 
-/* wl_panel.c's frame: the title bar, the tabs, the border round the body. */
+/*
+ * wl_panel.c's frame for screen: the title bar, the tabs, the border round
+ * the body.
+ */
 static void
 frame(const char *world)
 {
@@ -660,6 +668,231 @@ test_f3(void)
 	f3_foot(raw, sizeof(raw), 1, 1, 0, 0, "xyz");
 	tally_check(strcmp(raw, "1 boot older   filter \"xyz\"   no lines") ==
 	    0, "F3's count, a boot before, no line with the word");
+}
+
+/* F7's fake sysfs: a stick in use and a keyboard blocked. */
+static char	f7_root[200];
+
+/* f7_root/rel holding val; NULL a directory, its parents made.  0, -1. */
+static int
+f7_fake(const char *rel, const char *val)
+{
+	char	path[PATH_MAX], *p;
+	FILE	*f;
+
+	if (snprintf(path, sizeof(path), "%s/%s", f7_root, rel) >=
+	    (int)sizeof(path))
+		return (-1);
+	for (p = path + strlen(f7_root) + 1; (p = strchr(p, '/')) != NULL;
+	    p++) {
+		*p = '\0';
+		if (mkdir(path, 0755) != 0 && errno != EEXIST)
+			return (-1);
+		*p = '/';
+	}
+	if (val == NULL)
+		return (mkdir(path, 0755) != 0 && errno != EEXIST ? -1 : 0);
+	if ((f = fopen(path, "w")) == NULL)
+		return (-1);
+	(void)fputs(val, f);
+	return (fclose(f));
+}
+
+static int
+f7_sysfs(void)
+{
+	static const char *const	kv[] = {
+		"2-1/authorized", "1\n", "2-1/idVendor", "0781\n",
+		"2-1/idProduct", "5583\n", "2-1/bcdDevice", "0100\n",
+		"2-1/manufacturer", "SanDisk\n", "2-1/product", "Ultra Fit\n",
+		"2-1/speed", "5000\n", "2-1/version", " 3.20\n",
+		"2-1/bDeviceClass", "00\n",
+		"2-1/power/connected_duration", "3723000\n",
+		"2-1/2-1:1.0/bInterfaceClass", "08\n",
+		"1-3/authorized", "0\n", "1-3/idVendor", "03eb\n",
+		"1-3/idProduct", "2401\n", "1-3/product", "HID Keyboard\n",
+		"1-3/bDeviceClass", "03\n",
+	};
+	/* A device, a configuration of 224 mA, one mass storage interface. */
+	static const unsigned char	desc[] = {
+		18, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		9, 0x02, 0, 0, 0, 0, 0, 0x80, 112,
+		9, 0x04, 0, 0, 0, 0x08, 0, 0, 0,
+	};
+	const char	*tmp = getenv("TMPDIR");
+	char		 rel[PATH_MAX];
+	FILE		*f;
+	size_t		 i;
+	int		 rv = 0;
+
+	(void)snprintf(f7_root, sizeof(f7_root), "%s/test_fscreen.XXXXXX",
+	    tmp != NULL && tmp[0] != '\0' ? tmp : "/var/tmp");
+	if (mkdtemp(f7_root) == NULL)
+		return (-1);
+	for (i = 0; i + 1 < sizeof(kv) / sizeof(kv[0]); i += 2) {
+		(void)snprintf(rel, sizeof(rel), "bus/usb/devices/%s", kv[i]);
+		rv |= f7_fake(rel, kv[i + 1]);
+	}
+	rv |= f7_fake("bus/usb/devices/2-1/2-1:1.0/host0/block/sda", NULL);
+	(void)snprintf(rel, sizeof(rel), "%s/bus/usb/devices/2-1/descriptors",
+	    f7_root);
+	if ((f = fopen(rel, "w")) == NULL ||
+	    fwrite(desc, 1, sizeof(desc), f) != sizeof(desc))
+		rv = -1;
+	if (f != NULL && fclose(f) != 0)
+		rv = -1;
+	(void)snprintf(rel, sizeof(rel), "%s/bus/usb/devices/2-1/driver",
+	    f7_root);
+	rv |= symlink("../../../bus/usb/drivers/usb", rel);
+	(void)snprintf(rel, sizeof(rel),
+	    "%s/bus/usb/devices/2-1/2-1:1.0/driver", f7_root);
+	rv |= symlink("../../../../bus/usb/drivers/usb-storage", rel);
+	return (rv);
+}
+
+/* F7's list, wl_f7.c's rows, laid out as wl_panel.c's f7_layout. */
+static void
+f7_list(bool scan, int at)
+{
+	char	raw[RAW];
+	int	l = 0, usb;
+
+	f7_stat_row(raw, sizeof(raw), "blocked", "1-3");
+	body(l++, raw);
+	f7_stat_row(raw, sizeof(raw), "new devices", "blocked until scan");
+	body(l++, raw);
+	if (scan) {
+		f7_stat_row(raw, sizeof(raw), "scan", "27 s left");
+		body(l++, raw);
+	}
+	l++;
+	f7_in_head(raw, sizeof(raw));
+	body(l++, raw);
+	f7_in_row(raw, sizeof(raw), "in use", "keyboard", "1-1",
+	    "Dell KB216 Wired Keyboard");
+	body(l++, raw);
+	f7_in_row(raw, sizeof(raw), "in use", "pointer", "1-2",
+	    "Logitech USB Optical Mouse");
+	body(l++, raw);
+	f7_in_row(raw, sizeof(raw), "gone", "keyboard", "-", "ATMEL HID");
+	body(l++, raw);
+	l++;
+	f7_usb_head(raw, sizeof(raw));
+	body(l++, raw);
+	usb = l;
+	f7_usb_row(raw, sizeof(raw), "1-3", 0x03eb, 0x2401, "blocked",
+	    "human interface");
+	body(l++, raw);
+	f7_usb_row(raw, sizeof(raw), "1-1", 0x413c, 0x2113, "accepted",
+	    "human interface");
+	body(l++, raw);
+	f7_usb_row(raw, sizeof(raw), "2-1", 0x0781, 0x5583, "accepted",
+	    "mass storage");
+	body(l++, raw);
+	l++;
+	f7_out_head(raw, sizeof(raw));
+	body(l++, raw);
+	f7_out_row(raw, sizeof(raw), "eDP-1", "BOE 0x0BCA", 2256, 1504, 60,
+	    1.5, true);
+	body(l++, raw);
+	sel = 5 + usb + at;
+}
+
+static const int	f7_idle = PANEL_S_ROWS | F7_S_CAN_SCAN | F7_S_ACCEPTED;
+static const int	f7_scan = PANEL_S_ROWS | F7_S_SCAN | F7_S_BLOCKED;
+
+/* p as wl_panel.c draws it, over F7's list. */
+static void
+f7_popup(const struct panel_popup *p)
+{
+	struct panel_box	b;
+	char			raw[RAW];
+	int			i, r, c;
+
+	panel_popup_box(&b, p, COLS - 4, BODY);
+	panel_box_at(&b, BODY, COLS, &r, &c);
+	for (i = 0; i < b.n; i++)
+		put(4 + r + i, c, b.line[i]);
+	panel_popup_keys(raw, sizeof(raw), p);
+	keysline(raw);
+}
+
+/* F7 as text: its frame's words F7's while it prints, then back. */
+static void
+render_f7(void)
+{
+	const char		*s = screen, *ti = title, *ta = tabs;
+	struct f7_detail	 d;
+	struct f7_ask		 a;
+	char			 raw[RAW], rm[sizeof(f7_root) + 16];
+	int			 i, n, first = 0;
+
+	screen = "F7";
+	title = " scrotwmos   MOD+F7 usb";
+	tabs = " F1   F2   F3   F4   F5   F6   F7 usb   F8   F9   F10   F11   "
+	    "F12 ";
+	frame("");
+	f7_list(false, 2);
+	keysline(keys(&f7_keys_list, f7_idle, WIDTH, &first));
+	show("list, 2-1 selected");
+	tally_check(strcmp(keys(&f7_keys_list, f7_idle, WIDTH, &first),
+	    "Esc close    Up/Down select    Enter open    r scan    "
+	    "d remove    h help") == 0 &&
+	    strcmp(keys(&f7_keys_list, f7_scan, WIDTH, &first),
+	    "Esc close    Up/Down select    a accept    s stop scan    "
+	    "Enter open    h help") == 0 &&
+	    strcmp(keys(&f7_keys_list, PANEL_S_ROWS | F7_S_SCAN |
+	    F7_S_ACCEPTED, WIDTH, &first), "Esc close    Up/Down select    "
+	    "s stop scan    Enter open    d remove    h help") == 0 &&
+	    strcmp(keys(&f7_keys_list, PANEL_S_ROWS | F7_S_BLOCKED, WIDTH,
+	    &first), "Esc close    Up/Down select    Enter open    h help") ==
+	    0 && strcmp(keys(&f7_keys_open, PANEL_S_BACK | PANEL_S_SCROLLS,
+	    WIDTH, &first), "Esc back    Up/Down scroll    PgUp/PgDn scroll"
+	    "    h help") == 0, "F7: its keys where they act");
+
+	frame("");
+	f7_list(true, 0);
+	keysline(keys(&f7_keys_list, f7_scan, WIDTH, &first));
+	show("list in a scan, blocked 1-3 selected");
+
+	frame("");
+	help_page(&f7_keys_list, f7_idle, WIDTH);
+	show("help page, h on list");
+
+	if (f7_sysfs() != 0) {
+		tally_detail("fake sysfs: %s", strerror(errno));
+		tally_check(false, "F7: detail and popups on a fake sysfs");
+		return;
+	}
+	frame("");
+	(void)f7_detail_open(&d, "2-1");
+	f7_detail_fill(&d, f7_root, NULL, 0, false, F7_KEPT);
+	for (i = 1; i <= d.n; i++) {
+		f7_detail_line(&d, i, raw, sizeof(raw));
+		body(i - 1, raw);
+	}
+	keysline(keys(&f7_keys_open, PANEL_S_BACK, WIDTH, &first));
+	show("2-1 opened");
+
+	frame("");
+	f7_list(false, 2);
+	n = f7_ask_fill(&a, f7_root, "2-1", 0x07815583, NULL, 0, false);
+	f7_popup(&a.p);
+	show("popup, d on 2-1");
+
+	frame("");
+	f7_list(true, 0);
+	n |= f7_ask_fill(&a, f7_root, "1-3", 0x03eb2401, NULL, 0, true);
+	f7_popup(&a.p);
+	show("popup, a on 1-3 in a scan");
+	tally_check(n == 0, "F7: detail and popups on a fake sysfs");
+
+	(void)snprintf(rm, sizeof(rm), "rm -rf -- '%s'", f7_root);
+	if (system(rm) != 0)
+		tally_detail("%s left", f7_root);
+	screen = s;
+	title = ti;
+	tabs = ta;
 }
 
 /* An answer, as a screen's callback has it. */
@@ -1750,7 +1983,7 @@ main(int argc, char *argv[])
 	while ((ch = getopt(argc, argv, "r")) != -1)
 		if (ch == 'r')
 			print = true;
-	tally_plan(87);
+	tally_plan(89);
 	test_keys();
 	test_help();
 	test_popup();
@@ -1770,6 +2003,7 @@ main(int argc, char *argv[])
 	test_f5();
 	f5_render();
 	render6();
-	tally_check(parens == 0, "no parenthesis in F1 to F6 screen text");
+	render_f7();
+	tally_check(parens == 0, "no parenthesis in F1 to F7 screen text");
 	return (tally_done());
 }

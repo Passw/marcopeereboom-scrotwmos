@@ -1176,8 +1176,9 @@ sensor_row_len(void)
  * The length, in cells, of F7's USB row row (0 the first) on this host,
  * 0 for none: its device in the directory's order, not an interface,
  * not a hub (the test boxes' are authorized: none waiting; six at
- * most).  53 cells to the class's two digits and a space, its
- * firmware's version among them; then the class in f7_class's words
+ * most).  36 cells to the class: the drill mark and a space, the port
+ * in 12, a space, the id in 9 and the state in 8, two spaces after
+ * each (wl_f7.c's f7_usb_row); then the class in f7_class's words
  * ("unknown" for a class it has none for), or for class 00 or ef its
  * interfaces' classes, every configuration's, each once, four at most,
  * joined by ", ", then ", more" past four; "unknown" when none is
@@ -1203,7 +1204,7 @@ usb_line_len(int row)
 	FILE			*f;
 	size_t			 dn, o, w;
 	unsigned int		 cls[4];
-	int			 i, k, n = 0, len = 53, more = 0;
+	int			 i, k, n = 0, len = 36, more = 0;
 
 	if ((d = opendir("/sys/bus/usb/devices")) == NULL)
 		return (0);
@@ -1261,23 +1262,37 @@ usb_line_len(int row)
 	}
 	return (len + (more ? 6 : 0));
 }
+
+/* F7's USB rows on this host: usb_line_len's, "no USB devices" one. */
+static int
+usb_rows(void)
+{
+	int	n = 0;
+
+	while (n < 8 && usb_line_len(n) > 0)
+		n++;
+	return (n > 0 ? n : 1);
+}
+
 /*
- * F7, one row apart: its first USB device, line 15, row 19: y 382..398
- * (the test boxes have one); its first output, line 24, row 28: y
- * 562..578, a headless one here.  The old F7's last line was row 17.
+ * F7, one row apart: its status, two lines; a blank; the inputs' head
+ * and, headless, "no input devices"; a blank; the USB head, and its
+ * first device, line 8, row 12: y 242..258, selected on open, drawn
+ * inverse (the test boxes have one); a blank, the outputs' head, and
+ * the first output, a headless one here, under it.
  */
-#define F7_USB		382, 398
-#define F7_USB_Y0	382	/* its first row's top; a row is 20 pixels */
-#define F7_OUTPUT	562, 578
+#define F7_USB		242, 258
+#define F7_USB_Y0	242	/* its first row's top; a row is 20 pixels */
+#define F7_OUT_Y0	(F7_USB_Y0 + 20 * (usb_rows() + 2))
+#define F7_OUTPUT	F7_OUT_Y0, F7_OUT_Y0 + 16
 /*
- * F7's foot, the hint line, row 39: y 782..798, from column 2; the
- * panel draws 122 cells of it.  Its words with hotplug refused, the
- * keys first: the old foot's last key, s scans, past 122, was cut.
+ * F7's foot, the keys line, row 39: y 782..798, from column 2: the
+ * shared keys line (wl_fscreen.c), an accepted device selected.
  */
 #define F7_FOOT_Y0	782
 #define F7_FOOT_COL	2
-#define F7_FOOT		"Up Down mark    Enter opens    d delete    " \
-			"r rescan    Esc closes    hotplug: refused"
+#define F7_FOOT		"Esc close    Up/Down select    Enter open    " \
+			"r scan    d remove    h help"
 
 /*
  * Whether either output's shot has lo..hi % of the panels' green in rows
@@ -1324,6 +1339,29 @@ static int
 inverse(const char *name, int y0, int y1)
 {
 	return (green_in(name, 200, y0, y1, "60", "100"));
+}
+
+/*
+ * Whether a selected row in y0..y1, drawn inverse to x 1250, has its
+ * words end at cell end on either output: black in the three cells
+ * before it, and none from cell past on, its green alone: 1, 0, or -1.
+ */
+static int
+inverse_end(const char *name, int end, int past, int y0, int y1)
+{
+	static const char	*outs[2] = { "HEADLESS-1", "HEADLESS-2" };
+	char			 p[PATH_MAX + 32], n[64];
+	int			 i;
+
+	for (i = 0; i < 2; i++) {
+		(void)snprintf(n, sizeof(n), "%s-%d", name, i + 1);
+		if (shot(outs[i], n, p, sizeof(p)) != 0)
+			return (-1);
+		if (any(p, "000000", (end - 3) * 10, y0, end * 10, y1) &&
+		    none(p, "000000", past * 10, y0, 1240, y1))
+			return (1);
+	}
+	return (0);
 }
 
 /*
@@ -1999,24 +2037,26 @@ f9keys:
 	    seen(log, "panel 6: closed", 0),
 	    "Esc goes back to the disks, and Esc again closes");
 	check(alt("F7") == 0 && seen(log, "panel 7: open", 0) &&
-	    green("p7") == 1 && rows("p7usb", F7_USB) == 1 &&
+	    green("p7") == 1 && inverse("p7usb", F7_USB) == 1 &&
 	    rows("p7out", F7_OUTPUT) == 1,
 	    "MOD+F7 draws usb: a device's row and an output's");
 	/*
 	 * F7's first two USB rows, 20 pixels apart, end where this host's
 	 * devices' classes end, a class 00 or ef device's its interfaces'
 	 * classes: each row's last cells lit and none past them, to the
-	 * cell.  A row with no device is not looked at.
+	 * cell.  The first is selected, drawn inverse.  A row with no
+	 * device is not looked at.
 	 */
 	for (ok = 1, r = 0; r < 2; r++) {
-		i = usb_line_len(r);
+		if ((i = usb_line_len(r)) == 0)
+			continue;
 		y = F7_USB_Y0 + 20 * r;
-		if (i > 0)
-			ok = ok && cells(r ? "p7usb1end" : "p7usb0end",
-			    (F8_TEXT_COL + i - 3) * 10, y,
-			    (F8_TEXT_COL + i) * 10, y + 16) == 1 &&
-			    cells(r ? "p7usb1past" : "p7usb0past",
-			    (F8_TEXT_COL + i) * 10, y, 1270, y + 16) == 0;
+		ok = ok && (r == 0 ? inverse_end("p7usb0",
+		    F8_TEXT_COL + i, F8_TEXT_COL + i, y, y + 16) == 1 :
+		    cells("p7usb1end", (F8_TEXT_COL + i - 3) * 10, y,
+		    (F8_TEXT_COL + i) * 10, y + 16) == 1 &&
+		    cells("p7usb1past", (F8_TEXT_COL + i) * 10, y, 1270,
+		    y + 16) == 0);
 	}
 	check(ok, "F7 names a USB device's class, a class 00 or ef one's by "
 	    "its interfaces");

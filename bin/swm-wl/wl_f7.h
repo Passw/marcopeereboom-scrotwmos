@@ -15,22 +15,27 @@
  */
 
 /*
- * wl_f7.h -- F7's USB device detail (wl_panel.c): Enter on a USB row opens
- * it, Esc goes back.  Its lines, a label each, read from a sysfs root once on
- * open, with no compositor in them (regress/test_f7_detail.c).  wl_panel.c
- * asks the monitor for its stamp and draws.
+ * wl_f7.h -- F7's words (wl_panel.c samples and draws): the list's rows,
+ * its keys (wl_fscreen.h), the remove and accept popups, and the USB
+ * device detail: Enter on a USB row opens it, Esc goes back.  The detail's
+ * lines, a label each, are read from a sysfs root once on open.  No
+ * compositor in any of it (regress/test_f7_detail.c, test_fscreen.c).
+ * wl_panel.c asks the monitor for a device's stamp and draws.
  */
 
 #ifndef SWM_WL_F7_H
 #define SWM_WL_F7_H
 
+#include "bin/swm-wl/wl_fscreen.h"
+
 #include <limits.h>			/* NAME_MAX */
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #define F7_DLINES	32
 #define F7_DCOLS	160
-#define F7_DLABEL	10
+#define F7_DLABEL	14
 #define F7_DIFS		8	/* interfaces a line each; more counted */
 #define F7_DSTR		48	/* a string descriptor's bytes shown */
 
@@ -62,15 +67,81 @@ int	f7_detail_open(struct f7_detail *, const char *);
  */
 bool	f7_detail_safe(const char *, const char *);
 /*
- * d's lines from sysroot: port, ids, firmware, maker, product, serial
+ * d's lines from sysroot: port, id, firmware, maker, product, serial
  * (each "-" if none; not read unless f7_detail_safe), speed and USB
- * version, class, each interface (class, driver, nodes), power,
- * autosuspend, who has it (take, ntake: the compositor's inputs), state
- * (removed: F7 put it out), its stamp (kept: F7_KEPT*), time connected.
+ * version, class, each interface (class, driver, nodes), power, who uses
+ * it (take, ntake: the compositor's inputs), state (removed: F7 put it
+ * out), its stamp (kept: F7_KEPT*), time plugged in.
  */
 void	f7_detail_fill(struct f7_detail *, const char *,
 	    const struct f7_take *, int, bool, int);
-/* Line idx of d into raw: 0 its keys, then a line each. */
+/* Line idx of d into raw: from 1 a line each; 0, the keys line's, "". */
 void	f7_detail_line(const struct f7_detail *, int, char *, size_t);
+
+/*
+ * The list's rows, a status line's label and value, each table's header
+ * and row; no '>' but on a USB row, which Enter opens.
+ */
+void	f7_stat_row(char *, size_t, const char *, const char *);
+void	f7_in_head(char *, size_t);
+/* An input: its state, kind, USB port or "-", and name. */
+void	f7_in_row(char *, size_t, const char *, const char *, const char *,
+	    const char *);
+void	f7_usb_head(char *, size_t);
+/* A USB device: its port, vendor, product, state and class words. */
+void	f7_usb_row(char *, size_t, const char *, unsigned int, unsigned int,
+	    const char *, const char *);
+void	f7_out_head(char *, size_t);
+/* An output: name, make and model, w x h at Hz, scale, the focus's. */
+void	f7_out_row(char *, size_t, const char *, const char *, int, int,
+	    int, double, bool);
+/*
+ * Input node sysname's USB port from sysroot ("1-2", its device's path
+ * through sysfs), into buf; "-" when not on USB.
+ */
+void	f7_input_port(const char *, const char *, char *, size_t);
+
+/*
+ * port's classes as words onto buf, from sysroot: its own, else, class 00
+ * or ef, each interface descriptor's, every configuration's, each once,
+ * as the kernel cached them at enumeration (no lock); "unknown" none.
+ * Whether one is mass storage, *disk, or human interface, *hid.
+ */
+void	f7_classes(const char *, const char *, char *, size_t, bool *, bool *);
+
+/*
+ * F7's own keys (wl_fscreen.h), on the list and on a device opened.  The
+ * list's state: a scan runs; one could start; the row selected is
+ * blocked, or accepted.
+ */
+extern const struct panel_keys	f7_keys_list, f7_keys_open;
+#define F7_S_SCAN	PANEL_S_OWN(0)
+#define F7_S_CAN_SCAN	PANEL_S_OWN(1)
+#define F7_S_BLOCKED	PANEL_S_OWN(2)
+#define F7_S_ACCEPTED	PANEL_S_OWN(3)
+
+/*
+ * d's or a's popup on a USB device: the port and id it was asked of, the
+ * monitor refusing another id there; its words in its own buffers.
+ */
+struct f7_ask {
+	char			port[NAME_MAX + 1];
+	uint32_t		id;		/* vendor << 16 | product */
+	bool			accept;
+	char			ask[64];
+	char			what[128];	/* id and classes: the facts */
+	char			says[2 * F7_DSTR + 16];	/* its own words */
+	char			cost[F7_DCOLS];
+	struct panel_popup	p;
+};
+
+/*
+ * a's words for removing (accept false) or accepting port, as sysroot has
+ * it, the id id drawn: what it is, what happens, what is kept, what it
+ * stops and a CAUTION, a disk's or a keyboard's.  Its answer the caller's.
+ * 0, or -1 for no such port.
+ */
+int	f7_ask_fill(struct f7_ask *, const char *, const char *, uint32_t,
+	    const struct f7_take *, int, bool);
 
 #endif /* SWM_WL_F7_H */

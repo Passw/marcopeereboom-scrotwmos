@@ -1338,43 +1338,41 @@ f6_keys_now(int *state)
 	return (&f6_keys_list);
 }
 /*
- * F7 usb: "Name the dom0's devices".  The input devices the compositor was
- * handed, from its record (main.c): each its name -- the device's own words,
- * escaped when drawn: a BadUSB names itself what it likes -- its kind, where
- * it is plugged (its phys), when it came, and whether it was taken, refused
- * by the hotplug lock, or is gone, newest first.  Then the USB devices, not
- * the hubs but a waiting one, each its port, vendor and product, its
- * firmware's release (bcdDevice) and class, not its name (its lock, f7_line)
- * and no time (a sysfs node's times move).  A device of class 00 or ef
- * (miscellaneous) says nothing by its class: its interfaces' classes are
- * shown, every configuration's, from its descriptors as the kernel cached
- * them at enumeration -- read without the device's lock, a waiting one's too:
- * what an accept binds.  A class not known, or none read: "unknown".
- * Then the outputs, each
- * its name, make and model, mode, scale and place, and the one with the
- * focus.  Nothing from inside a world.  One row apart, sampled on open.  Its
- * scan: r (rescan) asks the monitor for a 30 s window, and the USB devices
- * plugged in since the boot, unauthorized -- no driver -- are listed first as
- * waiting, sampled each tick while it lasts; Up and Down mark one, Enter
- * accepts it ("an explict accept this device"), Esc ends the scan.  d
- * (delete) removes the marked one: its authorization off, shown removed until
- * a scan brings it back.  A real keyboard's alone.  F7 is not open under the
- * lock, so neither is its scan ("No, refused").  The keys first on the foot,
- * so its cut never takes one ("d for delete and r for rescan, mentioned at
- * the bottom").  Enter on a USB row, not one a scan accepts, opens its detail
- * ("Enter should print more information about the usb device", wl_f7.c); Esc
- * goes back.
+ * F7 usb: "Name the dom0's devices".  At the top, status lines: whether new
+ * USB devices are blocked until a scan or accepted at once (allow_hotplug),
+ * the blocked ones' ports, a scan's time left, and the last act's error
+ * until the next key.  Then the input devices the compositor was handed,
+ * from its record (main.c), newest first: whether it uses one, refused it
+ * by the hotplug lock, or it is gone, its kind, its USB port, and its
+ * name -- the device's own words, escaped when drawn: a BadUSB names itself
+ * what it likes.  Then the USB devices, not the hubs but a blocked one,
+ * each its port, vendor and product, state and class, not its name (its
+ * lock, f7_line) and no time (a sysfs node's times move).  A device of
+ * class 00 or ef (miscellaneous) says nothing by its class: its
+ * interfaces' classes are shown, every configuration's, from its
+ * descriptors as the kernel cached them at enumeration -- read without the
+ * device's lock, a blocked one's too: what an accept binds.  A class not
+ * known, or none read: "unknown".
+ * Then the outputs, each its name, make and model, mode
+ * and scale, and the one with the focus.  Nothing from inside a world.
+ * Sampled on open.  The rows' words are wl_f7.c's, its keys too
+ * (wl_fscreen.h): Up and Down select a USB device, PgUp and PgDn scroll.
+ * r asks the monitor for a 30 s scan window: the USB devices plugged in
+ * since the boot, unauthorized -- no driver -- are listed first as blocked,
+ * sampled each tick while it lasts; a accepts the one selected, after its
+ * popup ("an explict accept this device"); s stops the scan, and so does
+ * Esc, closing F7.  d removes the one selected, after its popup: its
+ * authorization off, shown removed until a scan brings it back.  A real
+ * keyboard's alone.  F7 is not open under the lock, so neither is its scan
+ * ("No, refused").  Enter on a USB row opens its detail ("Enter should
+ * print more information about the usb device", wl_f7.c); Esc goes back.
  */
-#define F7_INPUTS	10
-#define F7_USBS		6
-#define F7_OUTS		4
-#define F7_LINES	29
-#define F7_IFCLS	4	/* a class 00 or ef device's interfaces' */
-#define F7_DESC		4096	/* its descriptors read, at most */
+#define F7_USBS		32
+#define F7_OUTS		8
 
 struct f7_in {
 	char		name[64];
-	char		phys[48];
+	char		port[NAME_MAX + 1];	/* its USB device's; "-" */
 	int		kind;		/* INPUT_REC_* */
 	uint64_t	at_ms;
 	bool		refused, gone;
@@ -1383,10 +1381,7 @@ struct f7_in {
 struct f7_usb {
 	char		port[NAME_MAX + 1];
 	unsigned int	vid, pid, cls;
-	unsigned int	bcd;		/* bcdDevice: its firmware's release */
-	unsigned char	ifcls[F7_IFCLS]; /* class 00, ef: its interfaces' */
-	int		nif;		/* ifcls held */
-	bool		ifmore;		/* more than ifcls, or unread */
+	char		what[96];	/* its classes' words */
 	bool		waiting;	/* unauthorized: no driver yet */
 	bool		removed;	/* waiting, F7 put it out */
 };
@@ -1394,7 +1389,7 @@ struct f7_usb {
 struct f7_out {
 	char		name[32];
 	char		what[64];	/* make and model */
-	int		w, h, mhz, x, y;
+	int		w, h, mhz;
 	float		scale;
 	bool		focus;
 };
@@ -1412,6 +1407,9 @@ static uint64_t		f7_scan_until;		/* session_now_ms; 0 for none */
 static struct f7_out	f7o[F7_OUTS];
 static int		f7o_n, f7o_more;
 static struct f7_detail	f7d;		/* the USB device Enter opened */
+static int		f7_top, f7d_top;	/* lines scrolled past */
+static char		f7_err[96];	/* the last act's error, "" */
+static struct f7_ask	f7_pop;		/* d's or a's popup */
 
 /* The first line of path into buf, its newline cut; "" if none. */
 static void
@@ -1438,11 +1436,9 @@ f7_sample(void)
 	struct f7_usb			 u;
 	struct dirent			*de;
 	DIR				*d;
-	FILE				*f;
-	unsigned char			 db[F7_DESC];
 	char				 path[PATH_MAX], v[16], w[4];
-	size_t				 dn, o;
-	int				 i, j, k, n;
+	int				 i, j, n;
+	bool				 disk, hid;
 
 	/* The record, newest first: a device refused now is never "more". */
 	rec = input_recs(&n);
@@ -1453,12 +1449,10 @@ f7_sample(void)
 		f7i[f7i_n].at_ms = rec[f7i_n].at_ms;
 		f7i[f7i_n].refused = rec[f7i_n].refused;
 		f7i[f7i_n].gone = rec[f7i_n].gone;
-		f7i[f7i_n].phys[0] = '\0';
-		if (!rec[f7i_n].gone && rec[f7i_n].sysname[0] != '\0' &&
-		    snprintf(path, sizeof(path),
-		    "/sys/class/input/%s/device/phys", rec[f7i_n].sysname) <
-		    (int)sizeof(path))
-			f7_read(path, f7i[f7i_n].phys, sizeof(f7i[f7i_n].phys));
+		(void)strlcpy(f7i[f7i_n].port, "-", sizeof(f7i[f7i_n].port));
+		if (!rec[f7i_n].gone)
+			f7_input_port("/sys", rec[f7i_n].sysname,
+			    f7i[f7i_n].port, sizeof(f7i[f7i_n].port));
 	}
 	for (i = 1; i < f7i_n; i++)
 		for (j = i; j > 0 && f7i[j - 1].at_ms < f7i[j].at_ms; j--) {
@@ -1514,42 +1508,8 @@ f7_sample(void)
 			    "/sys/bus/usb/devices/%s/idProduct", de->d_name);
 			f7_read(path, v, sizeof(v));
 			f7u[i].pid = (unsigned int)strtoul(v, NULL, 16);
-			(void)snprintf(path, sizeof(path),
-			    "/sys/bus/usb/devices/%s/bcdDevice", de->d_name);
-			f7_read(path, v, sizeof(v));
-			f7u[i].bcd = (unsigned int)strtoul(v, NULL, 16);
-			/*
-			 * Class 00 or ef: each interface descriptor's class,
-			 * every configuration's, each once.  The device
-			 * descriptor first (18 bytes), then each
-			 * configuration's, each descriptor its length and
-			 * its type first.
-			 */
-			f7u[i].nif = 0;
-			f7u[i].ifmore = false;
-			(void)snprintf(path, sizeof(path),
-			    "/sys/bus/usb/devices/%s/descriptors", de->d_name);
-			if ((f7u[i].cls != 0x00 && f7u[i].cls != 0xef) ||
-			    (f = fopen(path, "re")) == NULL)
-				continue;
-			dn = fread(db, 1, sizeof(db), f);
-			(void)fclose(f);
-			f7u[i].ifmore = dn == sizeof(db);
-			for (o = 18; o + 2 <= dn && db[o] >= 2; o += db[o]) {
-				if (db[o + 1] != 0x04 || db[o] < 9 ||
-				    o + 9 > dn)
-					continue;
-				for (k = 0; k < f7u[i].nif &&
-				    f7u[i].ifcls[k] != db[o + 5]; k++)
-					;
-				if (k < f7u[i].nif)
-					continue;
-				if (f7u[i].nif == F7_IFCLS) {
-					f7u[i].ifmore = true;
-					break;
-				}
-				f7u[i].ifcls[f7u[i].nif++] = db[o + 5];
-			}
+			f7_classes("/sys", de->d_name, f7u[i].what,
+			    sizeof(f7u[i].what), &disk, &hid);
 		}
 		(void)closedir(d);
 	}
@@ -1587,17 +1547,110 @@ f7_sample(void)
 		f7o[f7o_n].h = lo->output->height;
 		f7o[f7o_n].mhz = lo->output->refresh;
 		f7o[f7o_n].scale = lo->output->scale;
-		f7o[f7o_n].x = lo->x;
-		f7o[f7o_n].y = lo->y;
 		f7o[f7o_n].focus = lo->output == focus;
 		f7o_n++;
 	}
 }
 
 /*
- * Line idx of F7 into raw: the inputs from line 2, the USB devices from
- * line 15, the outputs from line 24.
+ * F7's list's lines, as f7_line numbers them: the status lines from 1;
+ * a line apart, the inputs' header, the USB devices' and the outputs';
+ * end, the lines in all, line 0 too.
  */
+struct f7_at {
+	int	nstat, in, usb, out, end;
+};
+
+static void
+f7_layout(struct f7_at *a)
+{
+	a->nstat = 2 + (session_now_ms() < f7_scan_until) +
+	    (f7_err[0] != '\0');
+	a->in = 1 + a->nstat + 1;
+	a->usb = a->in + 1 + (f7i_n > 0 ? f7i_n : 1) + 1;
+	a->out = a->usb + 1 + (f7u_n > 0 ? f7u_n : 1) + (f7u_more > 0) + 1;
+	a->end = a->out + 1 + f7o_n + (f7o_more > 0);
+}
+
+static int
+f7_lines(void)
+{
+	struct f7_at	a;
+
+	f7_layout(&a);
+	return (a.end);
+}
+
+/* The selected USB row's line; -1 none. */
+static int
+f7_sel_line(void)
+{
+	struct f7_at	a;
+
+	f7_layout(&a);
+	return (f7u_n > 0 ? a.usb + 1 + f7_sel : -1);
+}
+
+/* The list's lines a page holds: the body's. */
+static int
+f7_shown(void)
+{
+	return (panel_body > 1 ? panel_body : 1);
+}
+
+/*
+ * The list scrolled so the selection is shown, and the status lines with
+ * the first row, the outputs with the last; never past the last line.
+ */
+static void
+f7_scroll(void)
+{
+	int	lo, hi, most = f7_lines() - 1 - f7_shown();
+
+	if ((lo = hi = f7_sel_line()) > 0) {
+		if (f7_sel == 0)
+			lo = 1;
+		if (f7_sel == f7u_n - 1)
+			hi = f7_lines() - 1;
+		if (hi > f7_top + f7_shown())
+			f7_top = hi - f7_shown();
+		if (lo < f7_top + 1)
+			f7_top = lo - 1;
+	}
+	if (f7_top > most)
+		f7_top = most;
+	if (f7_top < 0)
+		f7_top = 0;
+}
+
+/* Status line k: blocked, new devices, a scan's time, the last error. */
+static void
+f7_stat(char *raw, size_t len, int k)
+{
+	char		v[96];
+	uint64_t	now = session_now_ms();
+	int		i;
+
+	if (k == 0) {
+		v[0] = '\0';
+		for (i = 0; i < f7u_wait; i++) {
+			if (i > 0)
+				(void)strlcat(v, ", ", sizeof(v));
+			(void)strlcat(v, f7u[i].port, sizeof(v));
+		}
+		f7_stat_row(raw, len, "blocked", v[0] != '\0' ? v : "none");
+	} else if (k == 1)
+		f7_stat_row(raw, len, "new devices", allow_hotplug ?
+		    "accepted at once" : "blocked until scan");
+	else if (k == 2 && now < f7_scan_until) {
+		(void)snprintf(v, sizeof(v), "%" PRIu64 " s left",
+		    (f7_scan_until - now + 999) / 1000);
+		f7_stat_row(raw, len, "scan", v);
+	} else if (k >= 2 && f7_err[0] != '\0')
+		f7_stat_row(raw, len, "error", f7_err);
+}
+
+/* Line idx of F7 into raw, f7_layout's; a device opened, its detail's. */
 static void
 f7_line(char *raw, size_t len, int idx)
 {
@@ -1606,82 +1659,70 @@ f7_line(char *raw, size_t len, int idx)
 	const struct f7_in	*in;
 	const struct f7_usb	*u;
 	const struct f7_out	*o;
-	char			 came[32], cls[F7_IFCLS * 24];
-	uint64_t		 s, now;
-	int			 i;
+	struct f7_at		 a;
+	int			 k;
 
+	raw[0] = '\0';
 	if (f7d.port[0] != '\0') {
-		/* A device opened: its lines, its key at the foot. */
 		f7_detail_line(&f7d, idx, raw, len);
 		return;
 	}
-	now = session_now_ms();
-	if (idx == 0 && now < f7_scan_until)
-		(void)snprintf(raw, len, "scanning, %" PRIu64 " s left    "
-		    "Up Down mark    Enter accepts the device marked    Esc "
-		    "ends", (f7_scan_until - now + 999) / 1000);
-	else if (idx == 0)
-		(void)snprintf(raw, len, "Up Down mark    Enter opens    "
-		    "d delete    %sEsc "
-		    "closes    hotplug: %s", allow_hotplug ? "" :
-		    "r rescan    ", allow_hotplug ? "taken" : "refused");
-	else if (idx == 1)
-		(void)snprintf(raw, len, "  %-13s %-8s %9s  %-22s %s", "input",
-		    "kind", "came", "where", "name");
-	else if (idx == 2 && f7i_n == 0)
-		(void)snprintf(raw, len, "  none handed to the compositor");
-	else if (idx >= 2 && idx - 2 < f7i_n && idx - 2 < F7_INPUTS) {
+	f7_layout(&a);
+	if (idx >= 1 && idx <= a.nstat)
+		f7_stat(raw, len, idx - 1);
+	else if (idx == a.in)
+		f7_in_head(raw, len);
+	else if (idx > a.in && idx < a.usb - 1 && f7i_n == 0)
+		(void)snprintf(raw, len, "  no input devices");
+	else if (idx > a.in && idx < a.usb - 1) {
 		/* The name last: escaped, it can be four cells a byte. */
-		in = &f7i[idx - 2];
-		s = in->at_ms / 1000;
-		(void)snprintf(came, sizeof(came), "%" PRIu64 ":%02" PRIu64
-		    ":%02" PRIu64, s / 3600, s % 3600 / 60, s % 60);
-		(void)snprintf(raw, len, "  %-13s %-8s %9s  %-22.22s %.28s",
-		    in->refused ? (in->gone ? "refused, gone" : "refused") :
-		    (in->gone ? "gone" : "taken"),
-		    in->kind >= INPUT_REC_KEYBOARD &&
-		    in->kind <= INPUT_REC_SWITCH ? kind[in->kind] : "-", came,
-		    in->phys[0] != '\0' ? in->phys : "-", in->name);
-	} else if (idx == 2 + F7_INPUTS && f7i_n > F7_INPUTS)
-		(void)snprintf(raw, len, "  and %d more", f7i_n - F7_INPUTS);
-	else if (idx == 14)
-		(void)snprintf(raw, len, "  %-12s %-9s %-5s %-18s %s", "usb",
-		    "id", "fw", "state", "class");
-	else if (idx == 15 && f7u_n == 0)
+		in = &f7i[idx - a.in - 1];
+		f7_in_row(raw, len, in->gone ? "gone" : in->refused ?
+		    "refused" : "in use", in->kind >= INPUT_REC_KEYBOARD &&
+		    in->kind <= INPUT_REC_SWITCH ? kind[in->kind] : "-",
+		    in->port, in->name);
+	} else if (idx == a.usb)
+		f7_usb_head(raw, len);
+	else if (idx == a.usb + 1 && f7u_n == 0)
 		(void)snprintf(raw, len, "  no USB devices");
-	else if (idx >= 15 && idx - 15 < f7u_n) {
+	else if (idx > a.usb && idx - a.usb - 1 < f7u_n) {
 		/*
 		 * Not its product string: reading it takes the device's
 		 * lock, held through its probe, which a BadUSB stretches for
 		 * seconds a transfer -- on the compositor's loop.
 		 */
-		u = &f7u[idx - 15];
-		cls[0] = '\0';
-		for (i = 0; i < u->nif; i++)
-			(void)snprintf(cls + strlen(cls), sizeof(cls) -
-			    strlen(cls), "%s%s", i > 0 ? ", " : "",
-			    f7_class(u->ifcls[i]));
-		(void)snprintf(raw, len,
-		    "%c %-12.12s %04x:%04x %2x.%02x %-18s %02x %s%s",
-		    idx - 15 == f7_sel ? '>' : ' ', u->port, u->vid & 0xffff,
-		    u->pid & 0xffff, u->bcd >> 8 & 0xff, u->bcd & 0xff,
-		    u->removed ? "removed" : u->waiting ?
-		    "waiting: no driver" : "", u->cls & 0xff, u->cls != 0x00 &&
-		    u->cls != 0xef ? f7_class(u->cls) : u->nif > 0 ? cls :
-		    "unknown", u->ifmore ? ", more" : "");
-	} else if (idx == 15 + F7_USBS && f7u_more > 0)
+		u = &f7u[idx - a.usb - 1];
+		f7_usb_row(raw, len, u->port, u->vid, u->pid, u->removed ?
+		    "removed" : u->waiting ? "blocked" : "accepted", u->what);
+	} else if (idx == a.usb + 1 + f7u_n && f7u_more > 0)
 		(void)snprintf(raw, len, "  and %d more", f7u_more);
-	else if (idx == 23)
-		(void)snprintf(raw, len, "  %-12s %-32s %-16s %5s  %s",
-		    "output", "make, model", "mode", "scale", "at");
-	else if (idx >= 24 && idx - 24 < f7o_n) {
-		o = &f7o[idx - 24];
-		(void)snprintf(raw, len, "  %-12.12s %-32.32s %5dx%-5d%3d Hz "
-		    "%5.2f  %d,%d%s", o->name, o->what, o->w, o->h,
-		    (o->mhz + 500) / 1000, (double)o->scale, o->x, o->y,
-		    o->focus ? "  the focus" : "");
-	} else if (idx == 24 + F7_OUTS && f7o_more > 0)
+	else if (idx == a.out)
+		f7_out_head(raw, len);
+	else if (idx > a.out && (k = idx - a.out - 1) < f7o_n) {
+		o = &f7o[k];
+		f7_out_row(raw, len, o->name, o->what, o->w, o->h,
+		    (o->mhz + 500) / 1000, (double)o->scale, o->focus);
+	} else if (idx == a.out + 1 + f7o_n && f7o_more > 0)
 		(void)snprintf(raw, len, "  and %d more", f7o_more);
+}
+
+/* F7's own keys and *state now (wl_fscreen.h). */
+static const struct panel_keys *
+f7_keys_now(int *state)
+{
+	bool	scan = session_now_ms() < f7_scan_until;
+
+	if (f7d.port[0] != '\0') {
+		*state = PANEL_S_BACK | (f7d.n > f7_shown() ?
+		    PANEL_S_SCROLLS : 0);
+		return (&f7_keys_open);
+	}
+	*state = (f7u_n > 0 ? PANEL_S_ROWS : 0) |
+	    (f7_lines() - 1 > f7_shown() ? PANEL_S_SCROLLS : 0) |
+	    (scan ? F7_S_SCAN : allow_hotplug ? 0 : F7_S_CAN_SCAN) |
+	    (f7_sel < f7u_wait ? F7_S_BLOCKED : f7_sel < f7u_n ?
+	    F7_S_ACCEPTED : 0);
+	return (&f7_keys_list);
 }
 
 /*
@@ -5242,6 +5283,8 @@ panel_keys_now(int *state)
 	}
 	if (panel_open == 6)
 		return (f6_keys_now(state));
+	if (panel_open == 7)
+		return (f7_keys_now(state));
 	if (panel_open != 2)
 		return (NULL);
 	if (f2_open[0] != '\0') {
@@ -5277,6 +5320,8 @@ panel_sel_line(void)
 		return (f5_sel_line());
 	if (panel_open == 6)
 		return (f6_open[0] == '\0' ? f6_sel_line() : -1);
+	if (panel_open == 7)
+		return (f7d.port[0] != '\0' ? -1 : f7_sel_line());
 	if (panel_open != 2)
 		return (-1);
 	if (f2_open[0] != '\0')
@@ -5901,8 +5946,8 @@ panel_draw(void)
 	    panel_open == 2 ? (f2_open[0] != '\0' ? F2_DLINES :
 	    f2e_open[0] != '\0' ? F2E_LINES : f2_lines()) :
 	    panel_open == 6 ? (f6_open[0] != '\0' ? F6_DLINES : f6_lines()) :
-	    panel_open == 7 ? (f7d.port[0] != '\0' ? 1 + F7_DLINES :
-	    F7_LINES) : panel_open == 8 ? F8_LINES :
+	    panel_open == 7 ? (f7d.port[0] != '\0' ? 1 + f7d.n : f7_lines()) :
+	    panel_open == 8 ? F8_LINES :
 	    panel_open == 11 ? F11_LINES :
 	    panel_open == 12 ? F12_LINES : panel_open == 5 ? F5_LINES :
 	    PANEL_LINES;
@@ -5929,6 +5974,11 @@ panel_draw(void)
 		f6_at_now(&a);
 		f6_nav_view(&f6v, f6_n, &a, panel_body);
 		skip = f6v.top;
+	}
+	if (panel_open == 7 && panel_help == NULL) {
+		f7_scroll();
+		f7d_top = panel_step(f7d_top, 0, f7d.n - f7_shown());
+		skip = f7d.port[0] != '\0' ? f7d_top : f7_top;
 	}
 	sel = panel_sel_line();
 	sel_row = -1;
@@ -5991,7 +6041,9 @@ panel_draw(void)
 
 		panel_more(&g, top > 0, top + panel_body - f5_top_first() <
 		    f5_nrow);
-	} else if (panel_open == 1 && f1v.page) {
+	} else if (panel_open == 7)
+		panel_more(&g, skip > 0, skip + f7_shown() < nl - 1);
+	else if (panel_open == 1 && f1v.page) {
 		if (f1_foot(raw, sizeof(raw), f1_now()) == 0)
 			panel_foot(&g, raw);
 	} else if (panel_open == 1) {
@@ -6250,6 +6302,22 @@ f6_key(xkb_keysym_t sym, bool real)
 	panel_draw();
 }
 
+/* The inputs the compositor was handed, as wl_f7.c takes them: their count. */
+static int
+f7_takes(struct f7_take take[INPUT_RECS])
+{
+	const struct input_rec	*rec;
+	int			 i, n;
+
+	rec = input_recs(&n);
+	for (i = 0; i < n && i < INPUT_RECS; i++) {
+		take[i].sysname = rec[i].sysname;
+		take[i].refused = rec[i].refused;
+		take[i].gone = rec[i].gone;
+	}
+	return (i);
+}
+
 /*
  * The device f7d opened, read once: the inputs the compositor was handed,
  * whether F7 removed it, and the monitor's stamp -- asked only while its
@@ -6259,17 +6327,11 @@ f6_key(xkb_keysym_t sym, bool real)
 static void
 f7_detail_fill_now(int kept)
 {
-	const struct input_rec	*rec;
 	struct f7_take		 take[INPUT_RECS];
 	int			 i, n;
 	bool			 removed = false;
 
-	rec = input_recs(&n);
-	for (i = 0; i < n && i < INPUT_RECS; i++) {
-		take[i].sysname = rec[i].sysname;
-		take[i].refused = rec[i].refused;
-		take[i].gone = rec[i].gone;
-	}
+	i = f7_takes(take);
 	for (n = 0; n < f7_ngone; n++)
 		if (strcmp(f7_gone[n], f7d.port) == 0)
 			removed = true;
@@ -6314,7 +6376,7 @@ f7_detail_sample(void)
 
 /*
  * F7's DEVICE acts' answers, never waited on: the act and its port and
- * id, as asked (f7_act_ctx).
+ * id, as asked (f7_act_ctx).  A refusal said on F7's error line too.
  */
 static struct {
 	uint32_t	mode;
@@ -6333,7 +6395,9 @@ f7_act_done(int rc, const char *err, void *arg)
 	case HELPER_DEVICE_SCAN:
 		if (rc != 0) {
 			warnx("panel 7: the monitor refused the scan");
-			return;
+			(void)strlcpy(f7_err, "scan refused by monitor",
+			    sizeof(f7_err));
+			break;
 		}
 		warnx("panel 7: scanning for %d s", F7_SCAN_MS / 1000);
 		f7_scan_until = session_now_ms() + F7_SCAN_MS;
@@ -6345,12 +6409,18 @@ f7_act_done(int rc, const char *err, void *arg)
 		warnx("panel 7: usb %s %04x:%04x: %s", f7_act_ctx.port,
 		    id >> 16, id & 0xffff, rc == 0 ? "accepted" :
 		    "the monitor refused it");
+		if (rc != 0)
+			(void)snprintf(f7_err, sizeof(f7_err), "accept of %.16s"
+			    " refused: device changed or scan over",
+			    f7_act_ctx.port);
 		break;
 	case HELPER_DEVICE_REMOVE:
 		if (rc != 0) {
 			warnx("panel 7: usb %s %04x:%04x: the monitor refused "
 			    "it", f7_act_ctx.port, id >> 16, id & 0xffff);
-			return;
+			(void)snprintf(f7_err, sizeof(f7_err), "remove of %.16s"
+			    " refused by monitor", f7_act_ctx.port);
+			break;
 		}
 		warnx("panel 7: usb %s %04x:%04x: removed", f7_act_ctx.port,
 		    id >> 16, id & 0xffff);
@@ -6383,6 +6453,8 @@ f7_act(uint32_t mode, const char *port, uint32_t id)
 {
 	if (privsep_async_pending(f7_act_done)) {
 		warnx("panel 7: busy: the last act not answered yet");
+		(void)strlcpy(f7_err, "busy: last act not answered",
+		    sizeof(f7_err));
 		return;
 	}
 	f7_act_ctx.mode = mode;
@@ -6391,73 +6463,7 @@ f7_act(uint32_t mode, const char *port, uint32_t id)
 	privsep_async_device(port, mode, id, f7_act_done, NULL);
 }
 
-/*
- * A key on F7, a real keyboard's only on an F7 a real keyboard opened: Up and
- * Down mark a USB device; d removes the one marked if it has its driver,
- * shown removed until a scan.  r scans -- the monitor opens its window,
- * refused with allow_hotplug=1 or off the appliance -- and while it
- * lasts Enter accepts a waiting device marked.
- */
-static void
-f7_key(xkb_keysym_t sym, bool real)
-{
-	uint64_t	now = session_now_ms();
-	uint32_t	id = 0;
-
-	if (!real || !panel_real) {
-		warnx("panel 7: a client's keyboard cannot scan, accept or "
-		    "remove");
-		return;
-	}
-	if (f7d.port[0] != '\0')
-		return;			/* a device open: Esc alone */
-	if (f7_sel < f7u_n)
-		id = (f7u[f7_sel].vid & 0xffff) << 16 |
-		    (f7u[f7_sel].pid & 0xffff);
-	switch (sym) {
-	case XKB_KEY_r:
-		f7_act(HELPER_DEVICE_SCAN, "", 0);
-		return;
-	case XKB_KEY_Return:
-	case XKB_KEY_KP_Enter:
-		if ((now >= f7_scan_until || f7_sel >= f7u_wait) &&
-		    f7_sel < f7u_n &&
-		    f7_detail_open(&f7d, f7u[f7_sel].port) == 0) {
-			warnx("panel 7: opening usb %s", f7d.port);
-			f7_detail_sample();
-			panel_draw();
-			return;
-		}
-		if (now >= f7_scan_until || f7_sel >= f7u_wait)
-			return;
-		/* The id drawn: the monitor refuses another at the port. */
-		f7_act(HELPER_DEVICE_ACCEPT, f7u[f7_sel].port, id);
-		return;
-	case XKB_KEY_d:
-		if (f7_sel < f7u_wait || f7_sel >= f7u_n)
-			return;
-		f7_act(HELPER_DEVICE_REMOVE, f7u[f7_sel].port, id);
-		return;
-	case XKB_KEY_Up:
-		if (f7_sel == 0)
-			return;
-		f7_sel--;
-		(void)strlcpy(f7_mark, f7u[f7_sel].port, sizeof(f7_mark));
-		break;
-	case XKB_KEY_Down:
-		if (f7_sel >= f7u_n - 1)
-			return;
-		f7_sel++;
-		(void)strlcpy(f7_mark, f7u[f7_sel].port, sizeof(f7_mark));
-		break;
-	default:
-		return;
-	}
-	f7_sample();
-	panel_draw();
-}
-
-/* A scan ended by Esc or F7 closing: the monitor's window with it. */
+/* A scan ended by s or F7 closing: the monitor's window with it. */
 static void
 f7_scan_end(void)
 {
@@ -6465,6 +6471,147 @@ f7_scan_end(void)
 		privsep_async_device("", HELPER_DEVICE_END, 0, f7_end_done,
 		    NULL);
 	f7_scan_until = 0;
+}
+
+/*
+ * F7's popup answered: y removes or accepts the device asked of, at the
+ * id drawn when asked -- the monitor refuses another there -- only a real
+ * keyboard's on a drawn F7 a real keyboard opened; any other key keeps it.
+ */
+static void
+f7_answer(enum panel_answer a, const char *utf8, size_t len,
+    enum key_trust trust, void *arg)
+{
+	(void)utf8;
+	(void)len;
+	(void)arg;
+	panel_pop = NULL;
+	if (a == PANEL_YES && panel_may_act(trust, KEY_REAL, panel_real,
+	    panel_drawn)) {
+		warnx("panel 7: usb %s: %s", f7_pop.port, f7_pop.accept ?
+		    "accepting" : "removing");
+		f7_act(f7_pop.accept ? HELPER_DEVICE_ACCEPT :
+		    HELPER_DEVICE_REMOVE, f7_pop.port, f7_pop.id);
+	} else
+		warnx("panel 7: usb %s kept as it was", f7_pop.port);
+	panel_draw();
+}
+
+/* The selected USB device's popup, a's or d's, up. */
+static void
+f7_ask(bool accept, uint32_t id)
+{
+	struct f7_take	take[INPUT_RECS];
+	int		n = f7_takes(take);
+
+	if (f7_ask_fill(&f7_pop, "/sys", f7u[f7_sel].port, id, take, n,
+	    accept) != 0) {
+		(void)snprintf(f7_err, sizeof(f7_err), "%s gone",
+		    f7u[f7_sel].port);
+		return;
+	}
+	warnx("panel 7: asking to %s usb %s", accept ? "accept" : "remove",
+	    f7_pop.port);
+	f7_pop.p.answer = f7_answer;
+	panel_pop = &f7_pop.p;
+}
+
+/* Whether F7's words are on the glass: an act on what nobody read, none. */
+static bool
+f7_drawn(void)
+{
+	if (!panel_drawn)
+		warnx("panel 7: not drawn: the key does nothing");
+	return (panel_drawn);
+}
+
+/*
+ * A key on F7, a real keyboard's only on an F7 a real keyboard opened:
+ * Up and Down select a USB device, PgUp and PgDn a page of them -- on a
+ * device opened, they scroll its lines.  Enter opens the one selected.  r
+ * scans -- the monitor opens its window, refused with allow_hotplug=1 or
+ * off the appliance -- and while it lasts a asks to accept a blocked
+ * device selected, s stops it.  d asks to remove the one selected if it
+ * has its driver, shown removed until a scan.  Each key clears the last
+ * error.
+ */
+static void
+f7_key(xkb_keysym_t sym, bool real)
+{
+	uint32_t	id = 0;
+	int		d;
+	bool		scan = session_now_ms() < f7_scan_until;
+
+	if (!real || !panel_real) {
+		warnx("panel 7: a client's keyboard cannot scan, accept or "
+		    "remove");
+		if (real) {
+			(void)strlcpy(f7_err, "keys refused: F7 opened by a "
+			    "program", sizeof(f7_err));
+			panel_draw();
+		}
+		return;
+	}
+	d = sym == XKB_KEY_Up ? -1 : sym == XKB_KEY_Down ? 1 :
+	    sym == XKB_KEY_Prior ? -f7_shown() : sym == XKB_KEY_Next ?
+	    f7_shown() : 0;
+	if (f7d.port[0] != '\0') {
+		if (d == 0)
+			return;
+		f7d_top = panel_step(f7d_top, d, f7d.n - f7_shown());
+		panel_draw();
+		return;
+	}
+	f7_err[0] = '\0';
+	if (f7_sel < f7u_n)
+		id = (f7u[f7_sel].vid & 0xffff) << 16 |
+		    (f7u[f7_sel].pid & 0xffff);
+	switch (sym) {
+	case XKB_KEY_r:
+		if (allow_hotplug || scan || !f7_drawn())
+			return;
+		f7_act(HELPER_DEVICE_SCAN, "", 0);
+		break;
+	case XKB_KEY_s:
+		if (!scan || !f7_drawn())
+			return;
+		warnx("panel 7: the scan stopped");
+		f7_scan_end();
+		break;
+	case XKB_KEY_Return:
+	case XKB_KEY_KP_Enter:
+		if (f7_sel >= f7u_n ||
+		    f7_detail_open(&f7d, f7u[f7_sel].port) != 0)
+			return;
+		warnx("panel 7: opening usb %s", f7d.port);
+		f7d_top = 0;
+		f7_detail_sample();
+		panel_draw();
+		return;
+	case XKB_KEY_a:
+		if (!scan || f7_sel >= f7u_wait)
+			return;
+		f7_ask(true, id);
+		break;
+	case XKB_KEY_d:
+		if (f7_sel < f7u_wait || f7_sel >= f7u_n)
+			return;
+		f7_ask(false, id);
+		break;
+	default:
+		if (d == 0)
+			return;
+		if (f7u_n == 0) {	/* no rows: the lines themselves */
+			f7_top = panel_step(f7_top, d, f7_lines() - 1 -
+			    f7_shown());
+			break;
+		}
+		f7_sel = panel_step(f7_sel, d, f7u_n - 1);
+		(void)strlcpy(f7_mark, f7u[f7_sel].port, sizeof(f7_mark));
+		f7_sample();
+		break;
+	}
+	panel_draw();
 }
 
 /* SENSOR_STATUS with F8 closed: its reply, kept by no one. */
@@ -6771,9 +6918,10 @@ panel_toggle(int n, bool real)
 		f6_images();
 		break;
 	case 7:
-		f7_sel = 0;
+		f7_sel = f7_top = f7d_top = 0;
 		f7_scan_until = 0;
 		f7d.port[0] = '\0';
+		f7_err[0] = '\0';
 		f7_sample();
 		break;
 	case 8:
@@ -6991,12 +7139,6 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		if (panel_open == 7 && f7d.port[0] != '\0') {
 			warnx("panel 7: back to usb");
 			f7d.port[0] = '\0';
-			panel_draw();
-			return;
-		}
-		if (panel_open == 7 && session_now_ms() < f7_scan_until) {
-			warnx("panel 7: the scan ended");
-			f7_scan_end();
 			panel_draw();
 			return;
 		}

@@ -18,19 +18,22 @@
  * test_f7_detail -- F7's USB device detail (bin/swm-wl/wl_f7.c) on a
  * fake sysfs made here:
  *
- *   hid      a receiver: port, bus, device, ids, firmware, strings, speed,
- *            class by interface, each interface its class, driver and
- *            event node (compositor's, or refused), power from the
- *            descriptors, autosuspend, held by dom0, stamp, connected
+ *   hid      a receiver: port, id, firmware, strings, speed, class by
+ *            interface, each interface its class, driver and event node
+ *            (compositor's, or refused), power from the descriptors,
+ *            used by dom0, remembered, plugged in
  *   storage  a SuperSpeed stick: 8 mA units, sda not its partition,
- *            autosuspend off, no serial
- *   waiting  unauthorized: interfaces from the descriptors (alternate 0
- *            alone), not bound, held by none; removed when F7 put it out
+ *            no serial
+ *   blocked  unauthorized: interfaces from the descriptors (alternate 0
+ *            alone), no driver, used by none; removed when F7 put it out
  *   probing  authorized, no driver yet: strings not read, nor its stamp
  *   many     interfaces past F7_DIFS counted; a long product cut
  *   ports    a port only: an interface, a root hub, "..", "" refused;
  *            one gone says so
- *   words    labels only, every line within F7's width, the foot
+ *   words    labels only, every line within F7's width, no line 0
+ *   popups   d's on the stick: its disk stopped, a CAUTION; a's on the
+ *            blocked one: its classes, a keyboard's CAUTION; one gone
+ *   inputs   an event node's USB port through sysfs; not on USB, "-"
  */
 
 #include "bin/swm-wl/wl_f7.h"
@@ -289,6 +292,13 @@ fake_box(void)
 	rv |= fake_dev("3-1", dock, sizeof(dock) / sizeof(dock[0]));
 	rv |= fake_link("bus/usb/devices/3-1/driver",
 	    "../../../bus/usb/drivers/usb");
+	rv |= fake("devices/platform/i8042/serio0/input/input1", NULL);
+	rv |= fake("class/input/event5", NULL);
+	rv |= fake_link("class/input/event5/device", "../../../bus/usb/"
+	    "devices/1-2/1-2:1.0/0003:046D:C52B.0001/input/input5");
+	rv |= fake("class/input/event1", NULL);
+	rv |= fake_link("class/input/event1/device",
+	    "../../../devices/platform/i8042/serio0/input/input1");
 	for (i = 0; i < F7_DIFS + 2; i++) {
 		(void)snprintf(rel, sizeof(rel),
 		    "bus/usb/devices/3-1/3-1:1.%d/bInterfaceClass", i);
@@ -304,12 +314,13 @@ int
 main(void)
 {
 	struct f7_detail	d;
+	struct f7_ask		a;
 	const char		*tmp = getenv("TMPDIR");
 	char			raw[RAW], rm[sizeof(root) + 16];
 	bool			ok;
 	int			i;
 
-	tally_plan(9);
+	tally_plan(11);
 	(void)snprintf(root, sizeof(root), "%s/test_f7_detail.XXXXXX",
 	    tmp != NULL && tmp[0] != '\0' ? tmp : "/var/tmp");
 	if (mkdtemp(root) == NULL) {
@@ -320,68 +331,70 @@ main(void)
 
 	ok = f7_detail_open(&d, "1-2") == 0 && f7_detail_safe(root, "1-2");
 	f7_detail_fill(&d, root, takes, 3, false, F7_KEPT);
-	ok = ok && has(&d, "port", "1-2  bus 1  device 5") &&
-	    has(&d, "ids", "046d:c52b") && has(&d, "firmware", "12.10") &&
+	ok = ok && has(&d, "port", "1-2") &&
+	    has(&d, "id", "046d:c52b") && has(&d, "firmware", "12.10") &&
 	    has(&d, "maker", "Logitech") &&
 	    has(&d, "product", "USB Receiver") && has(&d, "serial", "-") &&
 	    has(&d, "speed", "12 Mb/s  USB 2.00") &&
-	    has(&d, "class", "00 by interface") &&
-	    has(&d, "if 1.0", "03 human interface  usbhid  compositor "
-	    "event5") &&
-	    has(&d, "if 1.1", "03 human interface  usbhid  event6 refused") &&
+	    has(&d, "class", "by interface") &&
+	    has(&d, "interface 1.0", "human interface  usbhid  "
+	    "compositor event5") &&
+	    has(&d, "interface 1.1", "human interface  usbhid  event6 "
+	    "refused") &&
 	    has(&d, "power", "98 mA max") &&
-	    has(&d, "suspend", "auto  2000 ms  active") &&
-	    has(&d, "held by", "dom0: compositor event5, event6 refused") &&
-	    has(&d, "state", "authorized") &&
-	    has(&d, "record", "stamp kept") &&
-	    has(&d, "connected", "0:12:34");
+	    lacks(&d, "suspend") &&
+	    has(&d, "used by", "dom0: compositor event5, event6 refused") &&
+	    has(&d, "state", "accepted") &&
+	    has(&d, "remembered", "yes") &&
+	    has(&d, "plugged in", "12 min");
 	tally_check(ok, "hid: every line, interfaces their driver and node");
 
 	(void)f7_detail_open(&d, "2-1");
 	f7_detail_fill(&d, root, NULL, 0, false, F7_KEPT_NONE);
 	ok = has(&d, "speed", "5000 Mb/s  USB 3.20") &&
-	    has(&d, "if 1.0", "08 mass storage  usb-storage  sda") &&
+	    has(&d, "interface 1.0", "mass storage  usb-storage  sda") &&
 	    has(&d, "power", "896 mA max") &&
-	    has(&d, "suspend", "off  active") &&
-	    has(&d, "held by", "dom0: sda") &&
-	    has(&d, "record", "no stamp") && has(&d, "connected", "1:02:03");
-	tally_check(ok, "storage: 8 mA units, sda not sda1, autosuspend off");
+	    has(&d, "used by", "dom0: sda") &&
+	    has(&d, "remembered", "no") &&
+	    has(&d, "plugged in", "1 h 2 min");
+	tally_check(ok, "storage: 8 mA units, sda not sda1");
 
 	ok = f7_detail_open(&d, "1-4") == 0 && f7_detail_safe(root, "1-4");
 	f7_detail_fill(&d, root, takes, 3, false, F7_KEPT_NONE);
 	ok = ok && has(&d, "product", "Disk") &&
-	    has(&d, "if 0", "08 mass storage  not bound") &&
-	    has(&d, "if 1", "03 human interface  not bound") &&
+	    has(&d, "interface 0", "mass storage  no driver") &&
+	    has(&d, "interface 1", "human interface  no driver") &&
 	    has(&d, "power", "100 mA max  self-powered") &&
-	    has(&d, "suspend", "-  -") && has(&d, "held by", "none") &&
-	    has(&d, "state", "waiting: no driver") &&
-	    has(&d, "connected", "-");
+	    has(&d, "used by", "none") &&
+	    has(&d, "state", "blocked") &&
+	    has(&d, "plugged in", "-");
 	for (i = 0; i < d.n; i++)
 		ok = strstr(d.l[i], "vendor's own") == NULL && ok;
 	f7_detail_fill(&d, root, takes, 3, true, F7_KEPT_NONE);
 	ok = has(&d, "state", "removed") && ok;
-	tally_check(ok, "waiting: interfaces from descriptors, alternate 0; "
+	tally_check(ok, "blocked: interfaces from descriptors, alternate 0; "
 	    "removed");
 
 	ok = f7_detail_open(&d, "1-3") == 0 && !f7_detail_safe(root, "1-3");
 	f7_detail_fill(&d, root, NULL, 0, false, F7_KEPT_UNREAD);
-	ok = ok && has(&d, "maker", "not read: probing") &&
-	    has(&d, "product", "not read: probing") &&
-	    has(&d, "serial", "not read: probing") &&
-	    has(&d, "class", "03 human interface") &&
-	    has(&d, "if 1.0", "03 human interface  no driver") &&
-	    has(&d, "held by", "none") &&
-	    has(&d, "record", "not read: probing") && has(&d, "power", "-");
+	ok = ok && has(&d, "maker", "not read: driver starts") &&
+	    has(&d, "product", "not read: driver starts") &&
+	    has(&d, "serial", "not read: driver starts") &&
+	    has(&d, "class", "human interface") &&
+	    has(&d, "interface 1.0", "human interface  no driver") &&
+	    has(&d, "used by", "none") &&
+	    has(&d, "remembered", "not read: driver starts") &&
+	    has(&d, "power", "-");
 	tally_check(ok, "probing: no string read, no stamp asked");
 
 	(void)f7_detail_open(&d, "3-1");
 	f7_detail_fill(&d, root, NULL, 0, false, F7_KEPT_NONE);
-	ok = has(&d, "class", "ef miscellaneous") &&
-	    has(&d, "if 1.0", "02 communications  no driver") &&
-	    has(&d, "if 1.7", "0a cdc data  no driver") &&
-	    lacks(&d, "if 1.8") && has(&d, "", "and 2 more") &&
-	    has(&d, "product", "Dock with a very long product name that goes"
-	    " on~");
+	ok = has(&d, "class", "miscellaneous") &&
+	    has(&d, "interface 1.0", "communications  no driver") &&
+	    has(&d, "interface 1.7", "cdc data  no driver") &&
+	    lacks(&d, "interface 1.8") && has(&d, "", "and 2 more") &&
+	    has(&d, "product", "Dock with a very long product name that goes "
+	    PANEL_CUT);
 	tally_check(ok, "many: past F7_DIFS counted, product cut");
 
 	ok = f7_detail_open(&d, "1-2:1.0") == -1 &&
@@ -402,7 +415,7 @@ main(void)
 	(void)f7_detail_open(&d, "1-2");
 	f7_detail_fill(&d, root, takes, 3, false, F7_KEPT);
 	f7_detail_line(&d, 0, raw, sizeof(raw));
-	ok = strcmp(raw, "Esc: usb") == 0;
+	ok = raw[0] == '\0';
 	for (i = 1; i <= d.n + 1; i++) {
 		f7_detail_line(&d, i, raw, sizeof(raw));
 		ok = (i <= d.n ? raw[0] != '\0' : raw[0] == '\0') &&
@@ -412,12 +425,42 @@ main(void)
 	f7_detail_fill(&d, root, NULL, 0, false, F7_KEPT_UNREAD);
 	for (i = 0; i < d.n; i++)
 		ok = label_ok(d.l[i]) && ok;
-	tally_check(ok, "words: labels, within width, foot Esc: usb");
+	tally_check(ok, "words: labels, within width, line 0 the keys line's");
 
 	ok = strcmp(f7_class(0x03), "human interface") == 0 &&
 	    strcmp(f7_class(0x08), "mass storage") == 0 &&
 	    strcmp(f7_class(0x42), "unknown") == 0;
 	tally_check(ok, "class: names, unknown past them");
+
+	ok = f7_ask_fill(&a, root, "2-1", 0x07815583, NULL, 0, false) == 0 &&
+	    !a.accept && a.id == 0x07815583 &&
+	    strcmp(a.p.ask, "Remove USB device 2-1?") == 0 &&
+	    strcmp(a.p.body[0], "0781:5583  mass storage") == 0 &&
+	    strcmp(a.p.body[1], "says: SanDisk Ultra Fit") == 0 &&
+	    strcmp(a.p.body[5], "Stops: sda") == 0 && a.p.caution != NULL &&
+	    strncmp(a.p.caution, "Unmount", 7) == 0 &&
+	    strcmp(a.p.key, "y") == 0 && strcmp(a.p.label, "remove") == 0;
+	ok = f7_ask_fill(&a, root, "1-4", 0x12345678, takes, 3, true) == 0 &&
+	    a.accept && strcmp(a.p.ask, "Accept USB device 1-4?") == 0 &&
+	    strcmp(a.p.body[0], "1234:5678  mass storage, human interface, "
+	    "vendor's own") == 0 && strcmp(a.p.body[1], "says: Disk") == 0 &&
+	    a.p.caution != NULL &&
+	    strncmp(a.p.caution, "Accept only", 11) == 0 &&
+	    strstr(a.p.caution, "keyboard") != NULL &&
+	    strcmp(a.p.label, "accept") == 0 && ok;
+	ok = f7_ask_fill(&a, root, "1-9", 1, NULL, 0, false) == -1 && ok;
+	for (i = 0; ok && i < PANEL_POPUP_BODY && a.p.body[i] != NULL; i++)
+		ok = strchr(a.p.body[i], '(') == NULL &&
+		    strstr(a.p.body[i], " r scan") == NULL;
+	tally_check(ok, "popups: remove a disk, accept a keyboard, one gone");
+
+	f7_input_port(root, "event5", raw, sizeof(raw));
+	ok = strcmp(raw, "1-2") == 0;
+	f7_input_port(root, "event1", raw, sizeof(raw));
+	ok = strcmp(raw, "-") == 0 && ok;
+	f7_input_port(root, "../event5", raw, sizeof(raw));
+	ok = strcmp(raw, "-") == 0 && ok;
+	tally_check(ok, "inputs: USB port through sysfs, else -");
 
 	(void)snprintf(rm, sizeof(rm), "rm -rf -- '%s'", root);
 	if (system(rm) != 0)
