@@ -628,6 +628,51 @@ t_pid1(void)
 }
 
 /*
+ * ct list -a, root's, in a user and mount namespace of the test's own
+ * (tmpfs on /var/lib, /run, /sys/fs/cgroup): a user's record and roots/,
+ * one container up by its cgroup, its run this shell, one down, a
+ * staged create's .new. not a row; root's own beside them, its owner
+ * root.  The rows read by the header's place, as a shell reader would.
+ */
+static void
+t_list_all(void)
+{
+	char	cmd[3 * PATH_MAX], out[4096];
+	int	rc;
+
+	(void)snprintf(cmd, sizeof(cmd), "unshare --map-root-user --mount sh "
+	    "-c 'mount -t tmpfs t /var/lib && mount -t tmpfs t /run && "
+	    "mount -t tmpfs t /sys/fs/cgroup && "
+	    "u=/var/lib/scrotwmos/ct-users && "
+	    "g=/sys/fs/cgroup/scrotwmos-ct-users/1000 && "
+	    "mkdir -p /var/lib/scrotwmos/ct $u/u1/roots/box1 $u/u1/roots/box2 "
+	    "$u/u1/roots/.new.box3 $g/box1/ct $g/box1/run && "
+	    "chmod 711 $u/u1 $u/u1/roots && printf \"uid: 1000\\n\" > "
+	    "$u/u1.yaml && echo \"net: none\" > /var/lib/scrotwmos/ct/c1.yaml "
+	    "&& printf \"populated 1\\nfrozen 0\\n\" > "
+	    "$g/box1/ct/cgroup.events && echo $$ > $g/box1/run/cgroup.procs "
+	    "&& %s ct list -a && %s ct list -v -a' 2>&1", SWMTOOL, SWMTOOL);
+	rc = run(cmd, out, sizeof(out));
+	tally_check(rc == 0 && strstr(out, "name             owner            "
+	    "state pid      uptime  boot\n") != NULL &&
+	    has_row(out, "c1", 1, "root") && has_row(out, "box1", 1, "u1") &&
+	    has_row(out, "box1", 2, "up") && has_row(out, "box2", 2,
+	    "down") && strstr(out, ".new.") == NULL,
+	    "list -a: root's and a user's, owner and state by cgroup (%d)\n%s",
+	    rc, out);
+	tally_check(rc == 0 && strstr(out, " net    lan0               range  "
+	    "stop forward\n") != NULL && has_row(out, "box1", 8, "0") &&
+	    has_row(out, "box1", 6, "?"),
+	    "list -v -a: a user's range by its root, its YAML's words \"?\" "
+	    "(%d)\n%s", rc, out);
+	(void)snprintf(cmd, sizeof(cmd), "%s ct top -v 2>&1; %s ct list -x "
+	    "-a 2>&1", SWMTOOL, SWMTOOL);
+	rc = run(cmd, out, sizeof(out));
+	tally_check(rc != 0 && strstr(out, "usage") != NULL,
+	    "list/top: a flag not theirs refused (%d)", rc);
+}
+
+/*
  * The kill's mark (sv.c): made, read "kill", gone, read "-"; a link
  * planted at its path not followed.  vm list -v and ct list -v, in a user
  * and mount namespace of the test's own (tmpfs on /var/lib, /run): a VM
@@ -1616,7 +1661,7 @@ main(int argc, char **argv)
 	/* test_ct_boot's: an image sealed as its build seals it. */
 	if (argc == 4 && strcmp(argv[1], "seal") == 0)
 		return (seal_inner(argv[2], argv[3]));
-	tally_plan(212);
+	tally_plan(215);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
@@ -1629,6 +1674,7 @@ main(int argc, char **argv)
 	t_deep();
 	t_pid1();
 	t_killed();
+	t_list_all();
 	t_args();
 	t_port();
 	t_subid();

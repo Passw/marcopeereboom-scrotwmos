@@ -719,6 +719,21 @@ int	ct_nat_ports(const char *name, const struct vm_map *m);
 /* ct allow, deny, userboot (runsvdir-<user>'s run), placed (ct_user.c). */
 int	ct_allow(int argc, char **argv);
 int	ct_deny(int argc, char **argv);
+/*
+ * Root's view of the allowed users' containers (ct list -a, ct top -a),
+ * by what is root's alone: each user's record, their place's roots/, and
+ * their cgroup, never their ct/ or supervise files.  ct_users_each: fn on
+ * each container, its user, uid and name, sorted; fn's nonzero stops it.
+ * 0, or -1.  ct_user_uid: user's record's uid, or -1.  ct_user_state:
+ * name's state by its cgroup, CT_USERS_CG/<uid>/<name>, its run's pid
+ * and start (0 unknown).  ct_user_cgroup: that cgroup's path into b.
+ */
+int		ct_users_each(int (*fn)(const char *, uid_t, const char *,
+		    void *), void *arg);
+int		ct_user_uid(const char *user, uid_t *uid);
+enum vm_state	ct_user_state(uid_t uid, const char *name, pid_t *pid,
+		    time_t *since);
+void		ct_user_cgroup(char *b, size_t n, uid_t uid, const char *name);
 int	ct_userboot(const char *user);
 int	ct_placed(void);
 int	ct_image_list(void);

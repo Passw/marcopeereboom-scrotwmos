@@ -102,6 +102,18 @@ as() {
 	setpriv --reuid="$_u" --regid="$_u" --clear-groups "$@"
 }
 
+# $3, a top, run as $1 (0: root) one frame, on a pty: row $2's state.
+top_row() {
+	_e=$(printf '\033')
+	{ sleep 2.5; printf q; sleep 0.5; } | if [ "$1" = 0 ]; then
+		timeout 30 script -qec "$3" /dev/null
+	else
+		as "$U" timeout 30 script -qec "$3" /dev/null
+	fi > "$W/top.raw" 2>&1
+	sed "s/$_e\[[0-9;?]*[A-Za-z]/\n/g" "$W/top.raw" | tr -d '\r' |
+	    awk -v n="$2" '$1 == n { s = $2 } END { print s }'
+}
+
 # $2 ... true, tried each 0.2 s, $1 s at most: its last status.
 until_ok() {
 	_n=$(($1 * 5))
@@ -278,6 +290,15 @@ if [ "${2:-}" = inner ]; then
 	res SEEDMODE "$(as "$U" "$SWMTOOL" ct exec u1 ls -lnd /etc/swmseed \
 	    /etc/swmseed/passhash 2>&1 | awk '{ print $1, $3 }')"
 	as "$U" "$SWMTOOL" ct list -v > "$W/list1.out" 2>&1
+	# ct list -a and ct top -a, root's: ctu's u1 beside root's, its
+	# owner and state by its cgroup; -a not ctu's; ctu's own top.
+	"$SWMTOOL" ct list -a > "$W/lista.out" 2>&1
+	res LISTA "$(awk 'NR == 1 { for (i = 1; i <= NF; i++) h[$i] = i }
+	    $1 == "u1" { print $h["owner"], $h["state"] }' "$W/lista.out")"
+	as "$U" "$SWMTOOL" ct list -a > "$W/ulista.out" 2>&1
+	res ULISTA "$?"
+	res UTOP "$(top_row ctu u1 "$SWMTOOL ct top")"
+	res ATOP "$(top_row 0 ctu/u1 "$SWMTOOL ct top -a")"
 	res LIM "$(cat "$CG/$U/u1/memory.max" "$CG/$U/u1/pids.max" 2>&1)"
 	as "$U" "$SWMTOOL" ct start u2 > "$W/u2start.out" 2>&1
 	res U2START "$?"
@@ -642,7 +663,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=49
+PLAN=50
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 if [ "$(readlink /proc/self/ns/cgroup)" = "$(readlink /proc/1/ns/cgroup)" ]; then
@@ -650,7 +671,7 @@ if [ "$(readlink /proc/self/ns/cgroup)" = "$(readlink /proc/1/ns/cgroup)" ]; the
 	exit 1
 fi
 for _p in unshare runsvdir runsv sv svlogd newuidmap newgidmap ldd \
-    setpriv pgrep pkill flock chpst; do
+    setpriv pgrep pkill flock chpst script; do
 	command -v "$_p" > /dev/null 2>&1 || skip "no $_p"
 done
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
@@ -769,6 +790,15 @@ if [ "${SEEDED:-}" = "u1ctussh-ed25519 AAAActu ctu@box" ] &&
 	pass "run: the seed ctu's, copied in its root's alone, read by rc.local"
 else
 	fail "run: seeded '${SEEDED:-}', modes '${SEEDMODE:-}'"
+fi
+if [ "${LISTA:-}" = "ctu up" ] && [ "${ULISTA:-}" != 0 ] &&
+    [ "${UTOP:-}" = up ] && [ "${ATOP:-}" = up ]; then
+	pass "list -a, top -a: ctu's u1 beside root's, by its cgroup;" \
+	    "-a root's alone; ctu's own top"
+else
+	cat "$W/lista.out" "$W/ulista.out"
+	fail "list -a '${LISTA:-}', ctu's -a ${ULISTA:-?}, top" \
+	    "'${UTOP:-}', top -a '${ATOP:-}'"
 fi
 if awk 'NR == 1 { for (i = 1; i <= NF; i++) h[$i] = i }
     $1 == "u1" && $2 == "up" && $h["net"] == "none" { ok = 1 }

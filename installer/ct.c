@@ -23,8 +23,10 @@
  *   swmtool ct stop <name>		its init stopped, cgroup.kill
  *					CT_STOP_WAIT_S on
  *   swmtool ct restart <name>		stop, start
- *   swmtool ct list [-v]		name, state, pid, uptime, boot; -v:
- *					net and range
+ *   swmtool ct list [-v] [-a]		name, state, pid, uptime, boot; -v:
+ *					net and range; -a: users' too
+ *   swmtool ct top [-a]		vm top's screen (vm_top.c); -a:
+ *					users' too
  *   swmtool ct console <name>		its console on this terminal
  *   swmtool ct enable|disable <name>	autostart at boot, or not
  *   swmtool ct exec <name> [command ...]  a command in it as its root; a
@@ -89,8 +91,8 @@ ct_usage(void)
 	fprintf(stderr, "usage: swmtool ct start [--temp] <name>\n"
 	    "       swmtool ct stop | restart | console <name>\n"
 	    "       swmtool ct enable | disable <name>\n"
-	    "       swmtool ct list [-v]\n"
-	    "       swmtool ct top\n"
+	    "       swmtool ct list [-v] [-a]\n"
+	    "       swmtool ct top [-a]\n"
 	    "       swmtool ct exec <name> [command ...]\n"
 	    "       swmtool ct create <name> <image> <size> [-n net] "
 	    "[-a 'addr/bits via gw [dns addr]'] [-P pkg,...] [-p]\n"
@@ -475,34 +477,83 @@ ct_more(const char *name, int up, char *net, size_t nn, char *lan,
 		(void)snprintf(range, rn, "%lu", (unsigned long)sb.st_uid);
 }
 
+/* A row's state word, pid and uptime: "-" each when down. */
+static const char *
+ct_state_words(enum vm_state st, pid_t p, time_t since, char *pid,
+    size_t pn, char *up, size_t un)
+{
+	(void)strlcpy(pid, "-", pn);
+	(void)strlcpy(up, "-", un);
+	if (st == VM_UP || st == VM_TEMP) {
+		if (p > 0)
+			(void)snprintf(pid, pn, "%ld", (long)p);
+		if (since > 0)
+			vm_uptime_str(up, un, time(NULL) - since);
+	}
+	return (st == VM_DOWN ? "down" : st == VM_TEMP ? "temp" :
+	    st == VM_UNKNOWN ? "?" : "up");
+}
+
+/* -a's row of a user's container, root's (ct_users_each's fn). */
 static int
-ct_list(int verbose)
+ct_list_user(const char *user, uid_t uid, const char *name, void *arg)
+{
+	const int	*verbose = arg;
+	enum vm_state	 st;
+	struct stat	 sb;
+	char		 up[32], pid[16], range[16], p[PATH_MAX];
+	const char	*w;
+	pid_t		 pp;
+	time_t		 since;
+
+	st = ct_user_state(uid, name, &pp, &since);
+	w = ct_state_words(st, pp, since, pid, sizeof(pid), up, sizeof(up));
+	printf("%-*s %-*s %-5s %-8s %-7s %-4s", VM_NAME_MAX / 2, name,
+	    VM_USER_MAX / 2, user, w, pid, up, "?");
+	if (*verbose) {
+		/* The range, its root's owner; the rest the user's YAML's. */
+		(void)strlcpy(range, "?", sizeof(range));
+		(void)snprintf(p, sizeof(p), CT_USERS "/%s/roots/%s", user,
+		    name);
+		if (lstat(p, &sb) == 0 && S_ISDIR(sb.st_mode))
+			(void)snprintf(range, sizeof(range), "%lu",
+			    (unsigned long)sb.st_uid);
+		printf(" %-6s %-18s %-6s %-4s %s", "?", "?", range, "?", "?");
+	}
+	printf("\n");
+	return (0);
+}
+
+/*
+ * ct list [-v] [-a]: the place's containers; -a, root's, every allowed
+ * user's too, an owner column after the name, a user's row by what is
+ * root's alone (ct_users_each): its boot and -v's YAML words "?".
+ */
+static int
+ct_list(int verbose, int all)
 {
 	struct vm_name	*names;
 	enum vm_state	 st;
 	char		 up[32], pid[16], net[8], range[16], kp[SV_PATH];
 	char		 fwd[128], lan[CT_LAN_STR];
+	const char	*w;
 	pid_t		 p;
 	time_t		 since;
 	int		 n, i;
 
 	if ((n = sv_scan(&ct_kind, &names)) < 0)
 		return (1);
-	printf("%-*s %-5s %-8s %-7s %-4s%s\n", VM_NAME_MAX / 2, "name",
-	    "state", "pid", "uptime", "boot",
+	printf("%-*s %s%-5s %-8s %-7s %-4s%s\n", VM_NAME_MAX / 2, "name",
+	    all ? "owner            " : "", "state", "pid", "uptime", "boot",
 	    verbose ? " net    lan0               range  stop forward" : "");
 	for (i = 0; i < n; i++) {
-		if ((st = sv_state(&ct_kind, names[i].s, &p, &since)) ==
-		    VM_UP || st == VM_TEMP) {
-			(void)snprintf(pid, sizeof(pid), "%ld", (long)p);
-			vm_uptime_str(up, sizeof(up), time(NULL) - since);
-		} else {
-			(void)strlcpy(pid, "-", sizeof(pid));
-			(void)strlcpy(up, "-", sizeof(up));
-		}
-		printf("%-*s %-5s %-8s %-7s %-4s", VM_NAME_MAX / 2,
-		    names[i].s, st == VM_DOWN ? "down" : st == VM_TEMP ?
-		    "temp" : st == VM_UNKNOWN ? "?" : "up", pid, up,
+		st = sv_state(&ct_kind, names[i].s, &p, &since);
+		w = ct_state_words(st, p, since, pid, sizeof(pid), up,
+		    sizeof(up));
+		printf("%-*s ", VM_NAME_MAX / 2, names[i].s);
+		if (all)
+			printf("%-*s ", VM_USER_MAX / 2, "root");
+		printf("%-5s %-8s %-7s %-4s", w, pid, up,
 		    sv_boot(&ct_kind, names[i].s));
 		if (verbose) {
 			ct_more(names[i].s, st == VM_UP || st == VM_TEMP, net,
@@ -515,6 +566,8 @@ ct_list(int verbose)
 		printf("\n");
 	}
 	free(names);
+	if (all && ct_users_each(ct_list_user, &verbose) != 0)
+		return (1);
 	return (0);
 }
 
@@ -524,17 +577,13 @@ ct_list(int verbose)
  * pid's; its NICs' host ends (vt_net_if).  ct top's sample (vm_top.c).
  */
 static void
-ct_sample(const char *name, pid_t pid, struct vt_stats *st)
+ct_sample_cg(const char *dir, pid_t pid, struct vt_stats *st)
 {
-	struct ct_conf		 c;
-	char			 dir[SV_PATH], p[PATH_MAX], b[CT_CG_STAT_MAX];
-	char			 host[IFNAMSIZ], peer[IFNAMSIZ];
+	char			 p[PATH_MAX], b[CT_CG_STAT_MAX];
 	unsigned long long	 mem;
 	uint64_t		 ign;
 	ssize_t			 r;
-	size_t			 i;
 
-	(void)snprintf(dir, sizeof(dir), "%s/%s", ct_at.cgroup, name);
 	(void)snprintf(p, sizeof(p), "%s/cpu.stat", dir);
 	r = vt_slurp(p, b, sizeof(b));
 	st->proc = r > 0 && vt_cg_cpu(b, (size_t)r, &st->cpu) == 0 &&
@@ -545,6 +594,17 @@ ct_sample(const char *name, pid_t pid, struct vt_stats *st)
 	(void)snprintf(p, sizeof(p), "%s/io.stat", dir);
 	r = vt_slurp(p, b, sizeof(b));
 	st->disk = r >= 0 && vt_cg_io(b, (size_t)r, &st->rd, &st->wr) == 0;
+}
+
+static void
+ct_sample(const char *name, pid_t pid, struct vt_stats *st)
+{
+	struct ct_conf	c;
+	char		dir[SV_PATH], host[IFNAMSIZ], peer[IFNAMSIZ];
+	size_t		i;
+
+	(void)snprintf(dir, sizeof(dir), "%s/%s", ct_at.cgroup, name);
+	ct_sample_cg(dir, pid, st);
 	if (ct_conf_of(name, &c, 0) != 0)
 		return;
 	if (c.net == CT_NET_BRIDGE)
@@ -558,7 +618,149 @@ ct_sample(const char *name, pid_t pid, struct vt_stats *st)
 
 static const struct vt_kind	ct_vt = {
 	&ct_kind, "mem", 0, VT_USEC_S, ct_sample, ct_start, ct_stop,
-	ct_restart
+	ct_restart, NULL, NULL, NULL
+};
+
+/*
+ * ct top -a, root's: its own containers' rows, then each allowed user's,
+ * "user/name", read by what is root's alone (ct_users_each, their
+ * cgroup): no NIC counters, and their keys and console refused, the
+ * user's to use.
+ */
+struct ct_rows {
+	struct vt_name	*v;
+	int		 n, max;
+};
+
+static int
+ct_rows_add(struct ct_rows *r, const char *user, const char *name)
+{
+	struct vt_name	*t;
+
+	if (r->n == r->max) {
+		r->max = r->max == 0 ? 16 : r->max * 2;
+		if ((t = reallocarray(r->v, (size_t)r->max,
+		    sizeof(*t))) == NULL)
+			return (-1);
+		r->v = t;
+	}
+	(void)snprintf(r->v[r->n++].s, sizeof(r->v[0].s), "%s%s%s",
+	    user != NULL ? user : "", user != NULL ? "/" : "", name);
+	return (0);
+}
+
+static int
+ct_rows_user(const char *user, uid_t uid, const char *name, void *arg)
+{
+	(void)uid;
+	return (ct_rows_add(arg, user, name));
+}
+
+static int
+ct_all_scan(struct vt_name **names)
+{
+	struct ct_rows	 r = { NULL, 0, 0 };
+	struct vm_name	*v;
+	int		 n, i;
+
+	if ((n = sv_scan(&ct_kind, &v)) < 0)
+		return (-1);
+	for (i = 0; i < n; i++)
+		if (ct_rows_add(&r, NULL, v[i].s) != 0)
+			break;
+	free(v);
+	if (i < n || ct_users_each(ct_rows_user, &r) != 0) {
+		free(r.v);
+		return (-1);
+	}
+	*names = r.v;
+	return (r.n);
+}
+
+/* row's user and name, "user/name"; name alone, root's: NULL user. */
+static const char *
+ct_row_split(const char *row, char *user, size_t n)
+{
+	const char	*s;
+
+	if ((s = strchr(row, '/')) == NULL)
+		return (NULL);
+	(void)snprintf(user, n, "%.*s", (int)(s - row), row);
+	return (s + 1);
+}
+
+static enum vm_state
+ct_all_state(const char *row, pid_t *pid, time_t *since)
+{
+	char		 user[VM_USER_MAX + 1];
+	const char	*name;
+	uid_t		 uid;
+
+	if ((name = ct_row_split(row, user, sizeof(user))) == NULL)
+		return (sv_state(&ct_kind, row, pid, since));
+	*pid = 0;
+	if (ct_user_uid(user, &uid) != 0)
+		return (VM_UNKNOWN);
+	return (ct_user_state(uid, name, pid, since));
+}
+
+static void
+ct_all_sample(const char *row, pid_t pid, struct vt_stats *st)
+{
+	char		 user[VM_USER_MAX + 1], dir[PATH_MAX];
+	const char	*name;
+	uid_t		 uid;
+
+	if ((name = ct_row_split(row, user, sizeof(user))) == NULL) {
+		ct_sample(row, pid, st);
+		return;
+	}
+	if (ct_user_uid(user, &uid) != 0)
+		return;
+	ct_user_cgroup(dir, sizeof(dir), uid, name);
+	ct_sample_cg(dir, pid, st);
+}
+
+/* A user's row: theirs to start, stop or see.  1, said. */
+static int
+ct_all_theirs(const char *row)
+{
+	char	user[VM_USER_MAX + 1];
+
+	if (ct_row_split(row, user, sizeof(user)) == NULL)
+		return (0);
+	warnx("%s: %s's, theirs to use", row, user);
+	return (1);
+}
+
+static int
+ct_all_start(const char *row, int temp)
+{
+	return (ct_all_theirs(row) ? 1 : ct_start(row, temp));
+}
+
+static int
+ct_all_stop(const char *row)
+{
+	return (ct_all_theirs(row) ? 1 : ct_stop(row));
+}
+
+static int
+ct_all_restart(const char *row)
+{
+	return (ct_all_theirs(row) ? 1 : ct_restart(row));
+}
+
+static int
+ct_all_console(const char *row)
+{
+	return (ct_all_theirs(row) ? 1 : sv_console(&ct_kind, row));
+}
+
+static const struct vt_kind	ct_vt_all = {
+	&ct_kind, "mem", 0, VT_USEC_S, ct_all_sample, ct_all_start,
+	ct_all_stop, ct_all_restart, ct_all_scan, ct_all_state,
+	ct_all_console
 };
 
 static int
@@ -1012,6 +1214,48 @@ ct_image(int argc, char **argv)
 	return (2);
 }
 
+/* This user has a record, CT_USERS/<user>.yaml: 1, or 0. */
+static int
+ct_self_allowed(void)
+{
+	struct passwd	*pw;
+	struct stat	 sb;
+	char		 p[PATH_MAX];
+
+	if ((pw = getpwuid(getuid())) == NULL)
+		return (0);
+	(void)snprintf(p, sizeof(p), CT_USERS "/%s.yaml", pw->pw_name);
+	return (lstat(p, &sb) == 0);
+}
+
+/*
+ * ct list [-v] [-a], ct top [-a]: a user's own, by their place; -a,
+ * root's alone, every allowed user's beside root's.
+ */
+static int
+ct_list_args(int top, int argc, char **argv)
+{
+	int	i, verbose = 0, all = 0;
+
+	for (i = 0; i < argc; i++)
+		if (!top && strcmp(argv[i], "-v") == 0)
+			verbose = 1;
+		else if (strcmp(argv[i], "-a") == 0)
+			all = 1;
+		else {
+			ct_usage();
+			return (2);
+		}
+	if (all && vm_root("ct") != 0)
+		return (1);
+	/* A user's list, theirs; a user's top, theirs once allowed. */
+	if (getuid() != 0 && (!top || ct_self_allowed()) && ct_who() != 0)
+		return (1);
+	if (top)
+		return (vt_top(all ? &ct_vt_all : &ct_vt));
+	return (ct_list(verbose, all));
+}
+
 int
 cmd_ct(int argc, char **argv)
 {
@@ -1033,12 +1277,8 @@ cmd_ct(int argc, char **argv)
 		return (ct_userboot(argv[0]));
 	if (strcmp(cmd, "placed") == 0 && argc == 0)
 		return (ct_placed());
-	if (strcmp(cmd, "list") == 0 && (argc == 0 || (argc == 1 &&
-	    strcmp(argv[0], "-v") == 0)))
-		return (getuid() != 0 && ct_who() != 0 ? 1 :
-		    ct_list(argc == 1));
-	if (strcmp(cmd, "top") == 0 && argc == 0)
-		return (vt_top(&ct_vt));
+	if (strcmp(cmd, "list") == 0 || strcmp(cmd, "top") == 0)
+		return (ct_list_args(strcmp(cmd, "top") == 0, argc, argv));
 	if (strcmp(cmd, "image") == 0)
 		return (ct_image(argc, argv));
 	if (strcmp(cmd, "create") == 0)

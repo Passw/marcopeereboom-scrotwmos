@@ -820,6 +820,156 @@ deny_starts(const char *user, unsigned long *start, int max)
 	return (n);
 }
 
+/* uid's container name's cgroup, CT_USERS_CG/<uid>/<name>, into b. */
+void
+ct_user_cgroup(char *b, size_t n, uid_t uid, const char *name)
+{
+	(void)snprintf(b, n, CT_USERS_CG "/%lu/%s", (unsigned long)uid, name);
+}
+
+/* A name of roots/, sorted. */
+static int
+name_cmp(const void *a, const void *b)
+{
+	return (strcmp(((const struct vm_name *)a)->s,
+	    ((const struct vm_name *)b)->s));
+}
+
+/*
+ * user's containers, the names in their place's roots/ (root's, 0711,
+ * each <name> its range's: the place helper's alone), sorted: never
+ * their ct/, which is theirs to lay out.  n, or -1 said.
+ */
+static int
+user_names(const char *user, struct vm_name **names)
+{
+	struct vm_name	*v = NULL, *t;
+	struct dirent	*d;
+	struct stat	 sb;
+	DIR		*dp;
+	char		 p[PATH_MAX];
+	int		 fd, n = 0, max = 0;
+
+	*names = NULL;
+	(void)snprintf(p, sizeof(p), CT_USERS "/%s/roots", user);
+	if ((fd = open(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0)
+		return (errno == ENOENT ? 0 : -1);
+	if (fstat(fd, &sb) != 0 || sb.st_uid != 0 || (sb.st_mode & 022) ||
+	    (dp = fdopendir(fd)) == NULL) {
+		warnx("%s: not root's", p);
+		(void)close(fd);
+		return (-1);
+	}
+	while ((d = readdir(dp)) != NULL) {
+		if (!vm_name_ok(d->d_name) || fstatat(fd, d->d_name, &sb,
+		    AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(sb.st_mode))
+			continue;
+		if (n == max) {
+			max = max == 0 ? 8 : max * 2;
+			if ((t = reallocarray(v, (size_t)max,
+			    sizeof(*v))) == NULL) {
+				warn("reallocarray");
+				free(v);
+				(void)closedir(dp);
+				return (-1);
+			}
+			v = t;
+		}
+		(void)strlcpy(v[n++].s, d->d_name, sizeof(v[0].s));
+	}
+	(void)closedir(dp);
+	if (n > 0)
+		qsort(v, (size_t)n, sizeof(*v), name_cmp);
+	*names = v;
+	return (n);
+}
+
+/* A record's user from its file's name, <user>.yaml.  1 or 0. */
+static int
+rec_named(const struct dirent *d)
+{
+	size_t	n = strlen(d->d_name);
+	char	u[VM_USER_MAX + 1];
+
+	if (n <= 5 || n - 5 > VM_USER_MAX ||
+	    strcmp(d->d_name + n - 5, ".yaml") != 0)
+		return (0);
+	memcpy(u, d->d_name, n - 5);
+	u[n - 5] = '\0';
+	return (ct_user_name_ok(u));
+}
+
+int
+ct_users_each(int (*fn)(const char *, uid_t, const char *, void *),
+    void *arg)
+{
+	struct dirent	**d = NULL;
+	struct vm_name	 *names;
+	struct ct_record  r;
+	char		  user[VM_USER_MAX + 1];
+	int		  n, m, i, j, rc = 0;
+
+	if ((n = scandir(CT_USERS, &d, rec_named, alphasort)) < 0)
+		return (errno == ENOENT ? 0 : -1);
+	for (i = 0; i < n; i++) {
+		(void)snprintf(user, sizeof(user), "%.*s",
+		    (int)strlen(d[i]->d_name) - 5, d[i]->d_name);
+		free(d[i]);
+		if (rc != 0 || ct_record_read(user, &r) != 0 ||
+		    (m = user_names(user, &names)) < 0)
+			continue;
+		for (j = 0; j < m && rc == 0; j++)
+			rc = fn(user, r.uid, names[j].s, arg);
+		free(names);
+	}
+	free(d);
+	return (rc);
+}
+
+int
+ct_user_uid(const char *user, uid_t *uid)
+{
+	struct ct_record	r;
+
+	if (!ct_user_name_ok(user) || ct_record_read(user, &r) != 0)
+		return (-1);
+	*uid = r.uid;
+	return (0);
+}
+
+enum vm_state
+ct_user_state(uid_t uid, const char *name, pid_t *pid, time_t *since)
+{
+	struct timespec	ts;
+	uint64_t	cpu, start;
+	char		dir[PATH_MAX / 2], p[PATH_MAX], b[CT_CG_STAT_MAX], *e;
+	long		hz = sysconf(_SC_CLK_TCK), v;
+	ssize_t		r;
+
+	*pid = 0;
+	*since = 0;
+	ct_user_cgroup(dir, sizeof(dir), uid, name);
+	(void)snprintf(p, sizeof(p), "%s/ct", dir);
+	if (ct_cg_populated(p) != 1)
+		return (VM_DOWN);
+	/* The run, the first of <name>/run: its start the container's. */
+	(void)snprintf(p, sizeof(p), "%s/run/cgroup.procs", dir);
+	if ((r = vt_slurp(p, b, sizeof(b))) <= 0)
+		return (VM_UP);
+	errno = 0;
+	v = strtol(b, &e, 10);
+	if (errno != 0 || e == b || v <= 0 || (*e != '\n' && *e != '\0'))
+		return (VM_UP);
+	*pid = (pid_t)v;
+	if (hz > 0 && vt_pid_stat(*pid, &cpu, &start) == 0 &&
+	    clock_gettime(CLOCK_BOOTTIME, &ts) == 0 &&
+	    (uint64_t)ts.tv_sec >= start / (uint64_t)hz)
+		*since = time(NULL) - (time_t)((uint64_t)ts.tv_sec -
+		    start / (uint64_t)hz);
+	return (VM_UP);
+}
+
 /* A container of the place's up: its <uid>/<name> populated, not sv. */
 static int
 place_up(char *name, size_t n)

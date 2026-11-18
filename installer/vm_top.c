@@ -72,7 +72,7 @@
 
 /* The reader's record: a guest, one scan; an empty name ends the scan. */
 struct vt_sample {
-	char		 name[VM_NAME_MAX + 1];
+	char		 name[VT_NAME_MAX + 1];
 	int32_t		 state;		/* enum vm_state */
 	int32_t		 pid;
 	int64_t		 at_ms;		/* CLOCK_MONOTONIC, read at */
@@ -197,6 +197,28 @@ sig_default(const sigset_t *mask)
 	(void)sigprocmask(SIG_SETMASK, mask, NULL);
 }
 
+/* k's rows: its own scan, else its sv kind's guests.  n, or -1. */
+static int
+kind_scan(const struct vt_kind *k, struct vt_name **names)
+{
+	struct vm_name	*v;
+	int		 n, i;
+
+	if (k->scan != NULL)
+		return (k->scan(names));
+	*names = NULL;
+	if ((n = sv_scan(k->sv, &v)) <= 0)
+		return (n);
+	if ((*names = calloc((size_t)n, sizeof(**names))) == NULL) {
+		free(v);
+		return (-1);
+	}
+	for (i = 0; i < n; i++)
+		(void)strlcpy((*names)[i].s, v[i].s, sizeof((*names)[i].s));
+	free(v);
+	return (n);
+}
+
 /*
  * The reader: a scan for each byte the loop sends, a record for each
  * VM and an empty one last; gone when the loop's end closes.  Its
@@ -206,7 +228,7 @@ static void __attribute__((noreturn))
 reader(const struct vt_kind *k, int fd, const sigset_t *mask)
 {
 	struct vt_sample	 s;
-	struct vm_name		*names;
+	struct vt_name		*names;
 	time_t			 since;
 	pid_t			 pid;
 	ssize_t			 r;
@@ -231,15 +253,16 @@ reader(const struct vt_kind *k, int fd, const sigset_t *mask)
 				continue;
 			_exit(0);
 		}
-		if ((n = sv_scan(k->sv, &names)) < 0)
+		if ((n = kind_scan(k, &names)) < 0)
 			n = 0;
 		for (i = 0; i <= n; i++) {
 			memset(&s, 0, sizeof(s));
 			if (i < n) {
 				(void)strlcpy(s.name, names[i].s,
 				    sizeof(s.name));
-				s.state = (int32_t)sv_state(k->sv, s.name,
-				    &pid, &since);
+				s.state = (int32_t)(k->state != NULL ?
+				    k->state(s.name, &pid, &since) :
+				    sv_state(k->sv, s.name, &pid, &since));
 				s.pid = (int32_t)pid;
 			}
 			if (i < n && s.state != VM_DOWN && s.pid > 0) {
@@ -305,7 +328,7 @@ qmp_end(struct vt_row *w, int failed)
 static void
 qmp_begin(struct vt_row *w, int64_t now)
 {
-	char	p[VM_NAME_MAX + 32];
+	char	p[VT_NAME_MAX + 32];
 	int	fd;
 
 	(void)snprintf(p, sizeof(p), VM_RUN "/%s/qmp", w->s.name);
@@ -603,7 +626,8 @@ console(struct vt *t, struct vt_row *w)
 	if (pid == 0) {
 		sig_default(&t->mask);
 		closefrom(STDERR_FILENO + 1);
-		_exit(sv_console(t->k->sv, w->s.name));
+		_exit(t->k->console != NULL ? t->k->console(w->s.name) :
+		    sv_console(t->k->sv, w->s.name));
 	}
 	for (;;) {
 		if (vt_quit && !killed) {
@@ -722,6 +746,8 @@ vt_top(const struct vt_kind *kind)
 	ssize_t			 r;
 	size_t			 np;
 	struct vt_esc		 esc = { VT_ESC_NONE, 0 };
+	uid_t			 su;
+	gid_t			 sg;
 	int			 sv[2], i, k, dirty = 1, rc = 0, st;
 	static const int	 sigs[] = { SIGINT, SIGTERM, SIGHUP, SIGQUIT,
 	    SIGWINCH, SIGCHLD };
@@ -735,8 +761,12 @@ vt_top(const struct vt_kind *kind)
 	t.k = kind;
 	t.hz = sysconf(_SC_CLK_TCK);
 	t.cpu_hz = kind->cpu_hz == VT_HZ_TICKS ? t.hz : kind->cpu_hz;
-	/* Not root: runit's supervise unread, each state "?". */
-	if (geteuid() != 0)
+	/*
+	 * Not root, nor the services' own user (an allowed user's own
+	 * containers): runit's supervise unread, each state "?".
+	 */
+	if (geteuid() != 0 && (kind->sv->user == NULL ||
+	    kind->sv->user(&su, &sg) != 0 || su != geteuid()))
 		(void)strlcpy(t.status, "not root: states unread  q quit",
 		    sizeof(t.status));
 	/* The signals blocked but in ppoll and sigsuspend: none lost. */
@@ -908,7 +938,7 @@ vm_sample(const char *name, pid_t pid, struct vt_stats *st)
 
 static const struct vt_kind	vm_vt = {
 	&vm_kind, "rss", 1, VT_HZ_TICKS, vm_sample, vm_start, vm_stop,
-	vm_restart
+	vm_restart, NULL, NULL, NULL
 };
 
 int

@@ -679,6 +679,10 @@ struct vt_stats {
  * VM's).
  */
 struct sv_kind;
+#define VT_NAME_MAX	(VM_USER_MAX + 1 + VM_NAME_MAX)	/* [user/]name */
+struct vt_name {
+	char	s[VT_NAME_MAX + 1];
+};
 struct vt_kind {
 	const struct sv_kind	*sv;
 	const char		*mem;
@@ -689,6 +693,14 @@ struct vt_kind {
 	int			(*start)(const char *, int);
 	int			(*stop)(const char *);
 	int			(*restart)(const char *);
+	/*
+	 * The rows and their states, the console: NULL, sv's own (sv_scan,
+	 * sv_state, sv_console); else the kind's, its rows' names up to
+	 * VT_NAME_MAX (ct top -a's, a user's container "user/name").
+	 */
+	int			(*scan)(struct vt_name **);
+	enum vm_state		(*state)(const char *, pid_t *, time_t *);
+	int			(*console)(const char *);
 };
 
 /*
