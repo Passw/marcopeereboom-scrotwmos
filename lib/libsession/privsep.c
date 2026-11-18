@@ -1616,6 +1616,9 @@ monitor_power_draw(const char *dir, struct helper_power *p)
 		p->min = now * 60 / rate;
 }
 
+/* No battery read: F8 shows none, the judge judges nothing. */
+#define MONITOR_POWER_NONE	{ .full = -1, .pct = -1, .mw = -1, .min = -1 }
+
 /*
  * The power supplies under sysroot (/sys) into *p (privsep.h, its unit
  * test's): the fullest system battery's percent and whether one drains,
@@ -1631,9 +1634,7 @@ monitor_power(const char *sysroot, struct helper_power *p, int draw)
 	FILE		*f;
 	int		 mains = 0, online = 0, i;
 
-	memset(p, 0, sizeof(*p));
-	p->full = p->pct = -1;
-	p->mw = p->min = -1;
+	*p = (struct helper_power)MONITOR_POWER_NONE;
 	(void)snprintf(path, sizeof(path), "%s/class/power_supply", sysroot);
 	if ((d = opendir(path)) == NULL)
 		return;
@@ -3022,7 +3023,9 @@ monitor_disk_image(const struct dmcrypt *dc, struct helper_disk_image *img)
 #define MONITOR_SENSOR_MS	5000
 #define MONITOR_SENSOR_HWMONS	64	/* the hwmons looked at, in order */
 #define MONITOR_SENSOR_CHANS	32	/* a kind's files looked at, per hwmon */
-static struct helper_sensor_status	monitor_sensor_status;
+static struct helper_sensor_status	monitor_sensor_status = {
+	.p = MONITOR_POWER_NONE		/* till the battery's first record */
+};
 static long long			monitor_sensor_next;
 
 static int
@@ -4329,7 +4332,9 @@ monitor_sense_stop(void)
 	monitor_bat_judged = 0;
 	monitor_bat_there = -1;
 	monitor_sense_judge = 0;
-	memset(&monitor_sensor_status, 0, sizeof(monitor_sensor_status));
+	monitor_sensor_status = (struct helper_sensor_status){
+		.p = MONITOR_POWER_NONE
+	};
 }
 
 /*

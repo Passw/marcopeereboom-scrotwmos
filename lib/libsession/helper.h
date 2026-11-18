@@ -1006,8 +1006,9 @@ _Static_assert(sizeof(struct helper_device) ==
  * not read.  Then the batteries, p, from the battery reader's last pass:
  * the fullest system battery's percent and whether one drains (the
  * monitor's battery poll), the first's percent, status, and, while F8
- * is open, its draw and time left.  The monitor's reader children read
- * them (privsep.c, monitor_sense): one the hwmons and RAPL, one the
+ * is open, its draw and time left; full, pct, mw and min -1, none
+ * read, till its first pass.  The monitor's reader children read them
+ * (privsep.c, monitor_sense): one the hwmons and RAPL, one the
  * batteries; the monitor hands on the last record of each.
  * helper_sensor_status_ok refuses an n past HELPER_SENSORS, a kind past
  * the last or a percent past 100, and makes each name and the status

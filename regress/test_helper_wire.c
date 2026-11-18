@@ -3061,7 +3061,7 @@ test_device(void)
 int
 main(void)
 {
-	tally_plan(95);
+	tally_plan(96);
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
@@ -3849,8 +3849,9 @@ sense_caged(const struct monitor_sense_view *v)
 }
 
 /*
- * The monitor's side (monitor_sense_step, its loop's steps): both readers
- * started, their records kept; the battery judged on each record, a
+ * The monitor's side (monitor_sense_step, its loop's steps): fresh or
+ * stopped, no battery (-1) till its first record; both readers started,
+ * their records kept; the battery judged on each record, a
  * uevent's fresh read among them; a reader killed: reaped, said once,
  * started again after its wait, which doubled, kept on one record, back
  * to 5 s on its second; a hwmon stuck in its read never holds the
@@ -3864,8 +3865,23 @@ sense_monitor_cases(const char *r)
 	struct monitor_sense_view	v;
 	char				path[PATH_MAX];
 	pid_t				pid;
+	int				k;
 
-	monitor_sense_stop();
+	ASSERT(fake_sys(r, "class/power_supply/BAT0/type", "Battery") == 0 &&
+	    sense_fifo(r, "class/power_supply/BAT0/capacity", path,
+	    sizeof(path)) == 0, "a battery stuck in its first read");
+	for (k = 0; k < 2; k++) {
+		monitor_sense_step(r, 200, 0, sense_policy, &v);
+		ASSERT(v.pid[MONITOR_SENSE_BAT] > 0 && v.p.full == -1 &&
+		    v.p.pct == -1 && v.p.mw == -1 && v.p.min == -1 &&
+		    v.p.status[0] == '\0', k == 0 ?
+		    "a fresh monitor: no battery read, not 0 %" :
+		    "and after monitor_sense_stop");
+		monitor_sense_stop();
+	}
+	ASSERT(unlink(path) == 0, "the stuck battery gone");
+	PASS("the monitor: no battery read till its first record");
+
 	ASSERT(fake_sys(r, "class/hwmon/hwmon0/name", "it8628") == 0 &&
 	    fake_sys(r, "class/hwmon/hwmon0/fan1_input", "1250") == 0 &&
 	    fake_sys(r, "class/power_supply/BAT0/type", "Battery") == 0 &&
