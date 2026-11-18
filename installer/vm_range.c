@@ -144,8 +144,8 @@ ct_range(uid_t uid, gid_t gid)
 		}
 	}
 	return (range_taken("/etc/passwd", 0, id[0], VM_RANGE_IDS,
-	    CT_USER) != 0 || range_taken("/etc/group", 1, id[1],
-	    VM_RANGE_IDS, CT_USER) != 0 ? -1 : 0);
+	    ct_at.owner) != 0 || range_taken("/etc/group", 1, id[1],
+	    VM_RANGE_IDS, ct_at.owner) != 0 ? -1 : 0);
 }
 
 int

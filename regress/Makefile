@@ -1269,6 +1269,12 @@ $(B)/netprobe: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ netprob
 $(B)/netprobe: netprobe.c FORCE | $(B)
 	$(call if_changed,cc)
 
+# A hostile client of swmtool ct's place helper (test_ct_rootless's).
+$(B)/place_poke: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ place_poke.c
+$(B)/place_poke: place_poke.c ../installer/ct.h ../installer/sv.h \
+    ../installer/vm.h FORCE | $(B)
+	$(call if_changed,cc)
+
 # A raw Ethernet frame sent, or frames holding a mark counted
 # (test_byol_vmnat's pins) -- static, run in the test's namespaces.
 $(B)/frame_send: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ frame_send.c
@@ -3826,7 +3832,7 @@ swmtool-proof: $(LIBKEYS) swmtool-nokey
 # runs only the suites whose inputs changed since they passed: each
 # stamp's prerequisites are what its suite runs and reads.
 ROOT_OK = $(OK)/root
-ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_byol_ctr_net test_net_dhcp_wire test_dhcp_link test_media_dhcp test_byol_dhcp test_byol_lan0 test_byol_totp test_byol_hook test_byol_recover test_byol_vmnat test_vm_boot test_ct_boot test_vm_image test_vm_addr_ns test_swm_ntp_live test_dmcrypt test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
+ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_byol_ctr_net test_net_dhcp_wire test_dhcp_link test_media_dhcp test_byol_dhcp test_byol_lan0 test_byol_totp test_byol_hook test_byol_recover test_byol_vmnat test_vm_boot test_ct_boot test_ct_rootless test_vm_image test_vm_addr_ns test_swm_ntp_live test_dmcrypt test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
 ROOT_OKS = $(addprefix $(ROOT_OK)/,$(ROOT_SUITES))
 $(ROOT_OK):
 	mkdir -p $@
@@ -4040,12 +4046,19 @@ $(ROOT_OK)/test_vm_addr_ns: $(B)/runbox test_vm_addr_ns.sh tally.sh $(B)/dhcp_se
 	@echo ""
 	@touch $@
 
-$(ROOT_OK)/test_ct_boot: $(B)/runbox test_ct_boot.sh tally.sh \
+$(ROOT_OK)/test_ct_boot: $(B)/runbox test_ct_boot.sh ct_root.sh tally.sh \
     $(B)/bulk_serve $(B)/netprobe $(B)/dhcp_serve $(B)/test_ct \
     $(BUILDDIR)/installer/swmtool | \
     $(ROOT_OK)
 	@echo "=== Running swmtool ct end to end (a Void root, its runsvdir, runit) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_ct_boot.sh $(B)
+	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_ct_rootless: $(B)/runbox test_ct_rootless.sh ct_root.sh tally.sh \
+    $(B)/place_poke $(B)/test_ct $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
+	@echo "=== Running rootless swmtool ct (allow, the place helper, a user's runs, deny) ==="
+	@$(BOX) env FAIL_ON_SKIP=1 sh test_ct_rootless.sh $(B)
 	@echo ""
 	@touch $@
 

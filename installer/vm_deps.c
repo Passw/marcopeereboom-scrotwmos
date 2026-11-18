@@ -351,6 +351,10 @@ vm_range_scan(const char *buf, size_t len, unsigned long *start,
 	return (0);
 }
 
+/* Root's containers, unless ct_place_user makes them a user's (ct.h). */
+struct ct_place	ct_at = { NULL, CT_USER, 0, 0, CT_DIR, CT_DIR, CT_RUN,
+    CT_CGROUP, "/etc/sv", "/var/service", "/var/log" };
+
 int
 ct_range_scan(const char *buf, size_t len, unsigned long start,
     unsigned long *next, char *err, size_t errlen)
@@ -367,31 +371,33 @@ ct_range_scan(const char *buf, size_t len, unsigned long start,
 		return (subid_free(buf, CT_RANGE_FLOOR, CT_RANGE_TOP, next, err,
 		    errlen));
 	for (p = buf; (r = subid_line(&p, name, sizeof(name), &s, &c)) != 0;)
-		if (r == 1 && strcmp(name, CT_USER) == 0 && s == start) {
+		if (r == 1 && strcmp(name, ct_at.owner) == 0 && s == start) {
 			if (c != CT_RANGE_IDS) {
-				snprintf(err, errlen, CT_USER ":%lu:%llu: not "
-				    "%lu ids", start, c, CT_RANGE_IDS);
+				snprintf(err, errlen, "%s:%lu:%llu: not "
+				    "%lu ids", ct_at.owner, start, c,
+				    CT_RANGE_IDS);
 				return (-1);
 			}
-			return (subid_own(buf, CT_USER, s, c, CT_RANGE_FLOOR,
-			    CT_RANGE_TOP, err, errlen));
+			return (subid_own(buf, ct_at.owner, s, c,
+			    CT_RANGE_FLOOR, CT_RANGE_TOP, err, errlen));
 		}
-	snprintf(err, errlen, "no " CT_USER ":%lu:%lu", start, CT_RANGE_IDS);
+	snprintf(err, errlen, "no %s:%lu:%lu", ct_at.owner, start,
+	    CT_RANGE_IDS);
 	return (-1);
 }
 
 int
-ct_subid_edit(const char *buf, size_t len, unsigned long start, int add,
-    char **out, size_t *olen)
+ct_subid_edit(const char *buf, size_t len, const char *owner,
+    unsigned long start, int add, char **out, size_t *olen)
 {
-	char		 line[64];
+	char		 line[300];
 	const char	*p, *e;
 	FILE		*f;
 	size_t		 n, k;
 	int		 had = 0;
 
 	*out = NULL;
-	n = (size_t)snprintf(line, sizeof(line), CT_USER ":%lu:%lu", start,
+	n = (size_t)snprintf(line, sizeof(line), "%s:%lu:%lu", owner, start,
 	    CT_RANGE_IDS);
 	if ((f = open_memstream(out, olen)) == NULL)
 		return (-1);
@@ -418,6 +424,75 @@ ct_subid_edit(const char *buf, size_t len, unsigned long start, int add,
 		return (-1);
 	}
 	return (had);
+}
+
+/*
+ * A line of owner's a container's range: CT_RANGE_IDS ids in the
+ * window.  Retire and deny's kill take the same lines; useradd's own
+ * (below the window) are the user's, never touched.
+ */
+static int
+ct_range_line(const char *name, unsigned long long s, unsigned long long c,
+    const char *owner)
+{
+	return (strcmp(name, owner) == 0 && c == CT_RANGE_IDS &&
+	    s >= CT_RANGE_FLOOR && s < CT_RANGE_TOP);
+}
+
+int
+ct_subid_retire(const char *buf, size_t len, const char *owner, char **out,
+    size_t *olen)
+{
+	unsigned long long	 s, c;
+	const char		*p, *q;
+	char			 name[256];
+	FILE			*f;
+	size_t			 k;
+	int			 r, n = 0;
+
+	*out = NULL;
+	if ((f = open_memstream(out, olen)) == NULL)
+		return (-1);
+	for (p = buf; p < buf + len; p = q) {
+		q = p;
+		if ((r = subid_line(&q, name, sizeof(name), &s, &c)) == 0)
+			break;
+		k = (size_t)(q - p);
+		if (k > 0 && p[k - 1] == '\n')
+			k--;
+		if (r == 1 && ct_range_line(name, s, c, owner)) {
+			(void)fputs(CT_RETIRED, f);
+			(void)fwrite(p + strlen(name), 1, k - strlen(name), f);
+			n++;
+		} else
+			(void)fwrite(p, 1, k, f);
+		(void)fputc('\n', f);
+	}
+	if (fclose(f) != 0) {
+		free(*out);
+		*out = NULL;
+		return (-1);
+	}
+	return (n);
+}
+
+int
+ct_subid_starts(const char *buf, size_t len, const char *owner,
+    unsigned long *start, int max)
+{
+	unsigned long long	 s, c;
+	const char		*p;
+	char			 name[256];
+	int			 r, n = 0;
+
+	for (p = buf; p < buf + len &&
+	    (r = subid_line(&p, name, sizeof(name), &s, &c)) != 0;)
+		if (r == 1 && ct_range_line(name, s, c, owner)) {
+			if (n == max)
+				return (-1);
+			start[n++] = (unsigned long)s;
+		}
+	return (n);
 }
 
 int
@@ -459,7 +534,9 @@ ct_pid1_words(const char *name, const char *cg, const char *st, uid_t uid,
 	unsigned long	r, e;
 	char		b[256], want[256];
 
-	(void)snprintf(want, sizeof(want), "/" CT_CGROUP_NAME "/%s/ct", name);
+	/* The place's cgroup as the root's cgroup namespace names it. */
+	(void)snprintf(want, sizeof(want), "%.*s/%.*s/ct", CT_PLACE_PATH,
+	    ct_at.cgroup + sizeof("/sys/fs/cgroup") - 1, VM_NAME_MAX, name);
 	if (words_of(cg, "0::", b, sizeof(b)) != 0 || strcmp(b, want) != 0)
 		return (0);
 	if (words_of(st, "Uid:", b, sizeof(b)) != 0 ||

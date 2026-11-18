@@ -41,6 +41,49 @@
  * no host user's to run.
  */
 #define CT_ROOT		"root"
+/*
+ * Rootless (doc/design-byol-containers.md, "Rootless"): a user root
+ * allowed (ct allow) has a record, CT_USERS/<user>.yaml, root's, 0644,
+ * and a place, CT_USERS/<user>/, root's, 0711: its roots/ root's, 0711,
+ * each <name> its range's; its ct/ the user's, 0700 (YAMLs, seeds,
+ * passwords, the services).  Their runs, sockets and cgroups apart from
+ * root's containers' and keyed by uid.
+ */
+#define CT_USERS	"/var/lib/scrotwmos/ct-users"
+#define CT_USERS_RUN	"/run/ct-users"		/* <user>/, the user's */
+#define CT_USERS_CG	"/sys/fs/cgroup/scrotwmos-ct-users"	/* <uid>/ */
+#define CT_USERS_SV	"runsvdir-"		/* /etc/sv/runsvdir-<user> */
+#define CT_PLACE_MODE	0711
+/*
+ * The place helper (ct_user.c), root's runit service CT_PLACE_SVC:
+ * copy and shift a user's root, on CT_PLACE_SOCK, 0666, the peer's uid
+ * its one check.  Its limits are its own safety's, no quota: a request
+ * whole in CT_PLACE_DEADLINE_S, CT_PLACE_CONNS connections and
+ * CT_PLACE_RATE requests a minute per uid.
+ */
+#define CT_PLACE_SVC	"ctplace"	/* not ct-*: root's containers' */
+#define CT_PLACE_SOCK	"/run/ct-place.sock"
+#define CT_PLACE_DEADLINE_S	10
+#define CT_PLACE_CONNS	4
+#define CT_PLACE_RATE	30
+#define CT_PLACE_MAGIC	0x73776d70U		/* "swmp" */
+enum ct_place_op {
+	CT_PLACE_CREATE = 1		/* image name: roots/<name> made */
+};
+/* One request, fixed size, then one answer, then the close. */
+struct ct_place_req {
+	uint32_t	magic;
+	uint32_t	op;
+	char		name[VM_NAME_MAX + 1];
+	char		image[VM_IMAGE_MAX + 1];
+};
+struct ct_place_ans {
+	int32_t		status;		/* 0 done, else refused */
+	uint32_t	start;		/* the root's range */
+	char		why[128];
+};
+/* A request as the helper takes it: NULL, or why it is refused. */
+const char	*ct_place_req_ok(const struct ct_place_req *q);
 #define CT_WRAP_MODE	0710
 /*
  * In the wrapper, root's: the host sets the root's NICs, its own dhcpcd
@@ -240,22 +283,40 @@ void	ct_conf_free(struct ct_conf *c);
 
 /*
  * buf, len bytes, a subordinate id file's words (vm_deps.c): with start
- * not 0, a line ct:<start>:CT_RANGE_IDS in [CT_RANGE_FLOOR, CT_RANGE_TOP)
- * that meets no other line, else -1 and why in err; with start 0, the lowest
- * CT_RANGE_IDS aligned start that meets no line into *next.  0, or -1.
+ * not 0, a line <owner>:<start>:CT_RANGE_IDS (ct_at.owner's) in
+ * [CT_RANGE_FLOOR, CT_RANGE_TOP) that meets no other line, else -1 and
+ * why in err; with start 0, the lowest CT_RANGE_IDS aligned start that
+ * meets no line into *next.  0, or -1.
  */
 int	ct_range_scan(const char *buf, size_t len, unsigned long start,
 	    unsigned long *next, char *err, size_t errlen);
 
 /*
  * buf, len bytes, a subordinate id file's, with the line
- * ct:<start>:CT_RANGE_IDS added (add, once: none added when it is there)
- * or taken out (each one), the rest as it was, each line ended: into
+ * <owner>:<start>:CT_RANGE_IDS added (add, once: none added when it
+ * is there) or taken out (each one), the rest as it was, each line ended: into
  * *out (malloc'd), *olen bytes (vm_deps.c).  1 when the line was there,
  * 0 when not, -1 (errno) on no memory.
  */
-int	ct_subid_edit(const char *buf, size_t len, unsigned long start,
-	    int add, char **out, size_t *olen);
+int	ct_subid_edit(const char *buf, size_t len, const char *owner,
+	    unsigned long start, int add, char **out, size_t *olen);
+
+/*
+ * deny's: buf's lines of owner's containers' ranges (CT_RANGE_IDS ids
+ * in the window; useradd's own line kept) renamed CT_RETIRED, the rest
+ * as it was, into *out (malloc'd), *olen bytes: no scan gives them
+ * again, no newuidmap maps them (vm_deps.c).  The lines renamed, or -1
+ * (errno).  A new range is CT_RETIRED's too till its root is in place.
+ */
+#define CT_RETIRED	"-"
+int	ct_subid_retire(const char *buf, size_t len, const char *owner,
+	    char **out, size_t *olen);
+/*
+ * owner's containers' ranges in buf, the lines ct_subid_retire takes:
+ * their starts, max at most, into start.  Their count, or -1 past max.
+ */
+int	ct_subid_starts(const char *buf, size_t len, const char *owner,
+	    unsigned long *start, int max);
 
 /*
  * The container's range, uid and gid its root's owner (vm_range.c):
@@ -367,8 +428,8 @@ int	ct_cg_kill(const char *name, const char *sub);
  */
 void	ct_killed_path(const char *name, char *b, size_t n);
 
-/* swmtool ct's runit services (ct.c). */
-extern const struct sv_kind	ct_kind;
+/* swmtool ct's runit services (ct.c): ct_at's directories. */
+extern struct sv_kind	ct_kind;
 
 /*
  * The images and the containers made of them (ct_image.c).  create:
@@ -402,13 +463,76 @@ int	ct_wrap(const char *name);
 int	ct_hostnics_mark(int wfd, const char *wrap);
 int	ct_hostnics_is(const char *name);
 
-/* name's root, CT_DIR/<name>/CT_ROOT, into b. */
+/*
+ * Where a command's containers are (ct.c, set once at its start): root's,
+ * CT_DIR and its run, cgroup and services; or a user's, rootless, their
+ * place (CT_USERS/<user>/, doc/design-byol-containers.md, "Rootless").
+ * ct_kind's directories are these.
+ */
+#define CT_PLACE_PATH	80	/* a place's directories */
+struct ct_place {
+	const char	*user;		/* NULL: root's own */
+	const char	*owner;		/* the ranges' name: CT_USER, user */
+	uid_t		 uid;		/* user's */
+	gid_t		 gid;
+	char		 dir[CT_PLACE_PATH];	/* <name>.yaml, .pass, wrappers */
+	char		 roots[CT_PLACE_PATH];	/* a user's: <name>, range's */
+	char		 run[CT_PLACE_PATH];	/* <name>/: pid, console */
+	char		 cgroup[CT_PLACE_PATH];	/* <name>/{run,ct} */
+	char		 sv[CT_PLACE_PATH];	/* ct-<name>/, the services */
+	char		 service[CT_PLACE_PATH];	/* runsvdir's links */
+	char		 log[CT_PLACE_PATH];	/* ct-<name>/, svlogd's */
+};
+extern struct ct_place	ct_at;
+
+/*
+ * The user's place made ct_at: their record there, else -1 said.  0.
+ * ct_place_root: root's again.
+ */
+int	ct_place_user(const char *user);
+void	ct_place_root(void);
+
+/*
+ * name's root into b: root's, CT_DIR/<name>/CT_ROOT, in its wrapper; a
+ * user's, <place>/roots/<name>, the roots directory root's.
+ */
 static inline void
 ct_root_path(char *b, size_t n, const char *name)
 {
-	(void)snprintf(b, n, CT_DIR "/%s/" CT_ROOT, name);
+	if (ct_at.user == NULL)
+		(void)snprintf(b, n, "%s/%s/" CT_ROOT, ct_at.dir, name);
+	else
+		(void)snprintf(b, n, "%s/%s", ct_at.roots, name);
 }
 int	ct_pass(const char *name);
+
+/*
+ * Rootless (ct_image.c): owner's lines of both subordinate id files
+ * retired (ct_subid_retire), both written or neither: their count, or
+ * -1 said.  The place helper's create; a user's create, as the user.
+ */
+int	ct_subid_retire_files(const char *owner);
+int	ct_place_create(const char *name, const char *image,
+	    unsigned long *start, char *why, size_t wn);
+int	ct_user_create(const char *name, const char *image, const char *size,
+	    enum ct_net net);
+/*
+ * One request to the place helper, its answer into a (ct_user.c): 0
+ * done, or -1 said (its refusal's words).
+ */
+int	ct_place_ask(enum ct_place_op op, const char *name, const char *image,
+	    struct ct_place_ans *a);
+/*
+ * What a user's container cannot have, which root's can (the design's
+ * list): a NIC on a bridge, lan0, a forward, a device bind.  Why, or
+ * NULL (vm_conf.c).
+ */
+const char	*ct_user_refuse(const struct ct_conf *c);
+/* ct allow, deny, userboot (runsvdir-<user>'s run), placed (ct_user.c). */
+int	ct_allow(int argc, char **argv);
+int	ct_deny(int argc, char **argv);
+int	ct_userboot(const char *user);
+int	ct_placed(void);
 int	ct_image_list(void);
 int	ct_image_rm(const char *image);
 

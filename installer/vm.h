@@ -273,6 +273,8 @@ struct vm_who {
 	size_t	 klen;
 };
 int	vm_who_read(struct vm_who *w);
+/* w as user's, their own key (a rootless container's, ct_user.c). */
+int	vm_who_of(const char *user, struct vm_who *w);
 
 /* Is there a file at path (or one this user cannot see past)?  1 or 0. */
 int	vm_there(const char *path);

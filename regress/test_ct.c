@@ -38,7 +38,12 @@
  *   pid1      ct_pid1_words: the cgroup exact, the uid, the parent
  *   killed    the kill's mark: made, read, cleared, no link followed;
  *	       vm list -v and ct list -v say it
- *   args      swmtool ct: usage, a bad name, not root, list with none
+ *   args      swmtool ct: usage, a bad name, not root (a user with no
+ *	       record; --temp, create -P, allow, deny, placed, userboot
+ *	       refused), allow's refusals, list with none
+ *   rootless  ct_subid_retire, ct_subid_starts, ct_range_scan as a
+ *	       user's place (vm_deps.c), the helper's wire (ct_place_req_ok)
+ *	       and what a user's YAML may not have (ct_user_refuse)
  */
 
 #include "installer/ct.h"
@@ -727,15 +732,51 @@ t_args(void)
 		(void)snprintf(cmd, sizeof(cmd), "%s ct start web 2>&1",
 		    SWMTOOL);
 		rc = run(cmd, out, sizeof(out));
-		tally_check(rc == 1 && strcmp(out, "ct: needs root\n") == 0,
-		    "args: start not root: refused (%s)", out);
+		tally_check(rc == 1 && strstr(out, ": not allowed: swmtool "
+		    "ct allow ") != NULL,
+		    "args: start, a user with no record: refused (%s)", out);
 		(void)snprintf(cmd, sizeof(cmd), "%s ct exec web id 2>&1",
 		    SWMTOOL);
 		rc = run(cmd, out, sizeof(out));
-		tally_check(rc == 1 && strcmp(out, "ct: needs root\n") == 0,
-		    "args: exec not root: refused (%s)", out);
-	} else
+		tally_check(rc == 1 && strstr(out, ": not allowed: swmtool "
+		    "ct allow ") != NULL,
+		    "args: exec, a user with no record: refused (%s)", out);
+		(void)snprintf(cmd, sizeof(cmd), "%s ct start --temp web 2>&1",
+		    SWMTOOL);
+		rc = run(cmd, out, sizeof(out));
+		tally_check(rc == 2 && strstr(out, "web: --temp is root's") !=
+		    NULL, "args: a user's --temp: refused (%s)", out);
+		(void)snprintf(cmd, sizeof(cmd), "%s ct create web void-1 "
+		    "small -n none -P xbps 2>&1", SWMTOOL);
+		rc = run(cmd, out, sizeof(out));
+		tally_check(rc == 2 && strstr(out, "-a, -P and -p are root's "
+		    "create's") != NULL, "args: a user's create -P: refused "
+		    "(%s)", out);
+		(void)snprintf(cmd, sizeof(cmd), "%s ct allow nobody 2>&1; "
+		    "%s ct deny nobody 2>&1; %s ct placed 2>&1; "
+		    "%s ct userboot nobody 2>&1", SWMTOOL, SWMTOOL, SWMTOOL,
+		    SWMTOOL);
+		rc = run(cmd, out, sizeof(out));
+		tally_check(strcmp(out, "ct: needs root\nct: needs root\n"
+		    "ct: needs root\nct: needs root\n") == 0,
+		    "args: allow, deny, placed, userboot: root's (%s)", out);
+	} else {
 		tally_skip("args: not root's refusals: root");
+		tally_skip("args: not root's refusals: root");
+		tally_skip("args: not root's refusals: root");
+		tally_skip("args: not root's refusals: root");
+		tally_skip("args: not root's refusals: root");
+	}
+	(void)snprintf(cmd, sizeof(cmd), "%s ct allow ../x 2>&1; echo R=$?; "
+	    "%s ct allow Bob 2>&1; %s ct allow a -q 1 2>&1; "
+	    "%s ct allow a -p 0 2>&1", SWMTOOL, SWMTOOL, SWMTOOL, SWMTOOL);
+	rc = run(cmd, out, sizeof(out));
+	tally_check(strstr(out, "../x: not a user's name\nR=2\n") != NULL &&
+	    strstr(out, "Bob: not a user's name") != NULL &&
+	    strstr(out, "usage: swmtool ct allow <user> [-m size] "
+	    "[-p pids]") != NULL && strstr(out, "-p 0: 1 to ") != NULL,
+	    "args: allow's refusals before root: a bad name, no -q, -p 0 "
+	    "(%s)", out);
 	(void)snprintf(cmd, sizeof(cmd), "%s ct start --temp 2>&1", SWMTOOL);
 	rc = run(cmd, out, sizeof(out));
 	tally_check(rc == 2, "args: --temp with no name: usage (%d)", rc);
@@ -753,7 +794,8 @@ edit(const char *in, unsigned long start, int add, char *out, size_t n)
 	int	 rc;
 
 	out[0] = '\0';
-	if ((rc = ct_subid_edit(in, strlen(in), start, add, &b, &len)) < 0)
+	if ((rc = ct_subid_edit(in, strlen(in), CT_USER, start, add, &b,
+	    &len)) < 0)
 		return (rc);
 	(void)snprintf(out, n, "%.*s", (int)len, b);
 	free(b);
@@ -1187,6 +1229,137 @@ seal_inner(const char *dir, const char *name)
 	return (rc != 0);
 }
 
+/* ct_subid_retire of in for owner: out, and rc. */
+static int
+retire(const char *in, const char *owner, char *out, size_t n)
+{
+	char	*b;
+	size_t	 len;
+	int	 rc;
+
+	out[0] = '\0';
+	if ((rc = ct_subid_retire(in, strlen(in), owner, &b, &len)) < 0)
+		return (rc);
+	(void)snprintf(out, n, "%.*s", (int)len, b);
+	free(b);
+	return (rc);
+}
+
+/*
+ * Rootless (doc/design-byol-containers.md): deny's retire, a user's
+ * ranges by owner, the scan as the user's place, the helper's wire
+ * check, and what a user's YAML may not have.
+ */
+static void
+t_rootless(void)
+{
+	const char		*f = "alice:100000:65536\n"
+	    "alice:1073741824:65536\n"
+	    "ct:1073807360:65536\nalicex:1073872896:65536\n"
+	    "alice:1073938432:65536";
+	struct ct_place_req	 q, g;
+	struct ct_conf		 c;
+	unsigned long		 st[4], next;
+	char			 out[512], why[256];
+	const char		*w;
+	int			 rc;
+
+	rc = retire(f, "alice", out, sizeof(out));
+	tally_check(rc == 2 && strcmp(out, "alice:100000:65536\n"
+	    "-:1073741824:65536\n"
+	    "ct:1073807360:65536\nalicex:1073872896:65536\n"
+	    "-:1073938432:65536\n") == 0,
+	    "rootless: retire renames the user's two ranges alone, useradd's "
+	    "line and a longer name kept (%d: %s)", rc, out);
+	rc = retire("ct:1073807360:65536\n", "alice", out, sizeof(out));
+	tally_check(rc == 0 && strcmp(out, "ct:1073807360:65536\n") == 0,
+	    "rootless: retire with none of theirs: as it was (%d)", rc);
+	rc = ct_subid_starts(f, strlen(f), "alice", st, 4);
+	tally_check(rc == 2 && st[0] == 1073741824UL &&
+	    st[1] == 1073938432UL, "rootless: alice's ranges, two (%d)", rc);
+	rc = ct_subid_starts(f, strlen(f), "alice", st, 1);
+	tally_check(rc == -1, "rootless: past max: -1 (%d)", rc);
+	rc = ct_subid_starts("-:1073741824:65536\n", 19, "-", st, 4);
+	tally_check(rc == 1, "rootless: a retired line is the name - (%d)",
+	    rc);
+	ct_at.owner = "alice";
+	rc = ct_range_scan(f, strlen(f), 1073741824, &next, why, sizeof(why));
+	tally_check(rc == 0, "rootless: the scan as alice's place: her line "
+	    "(%s)", rc == 0 ? "" : why);
+	rc = ct_range_scan(f, strlen(f), 1073807360, &next, why, sizeof(why));
+	tally_check(rc == -1 && strstr(why, "no alice:1073807360") != NULL,
+	    "rootless: alice's place: root's ct line not hers (%s)", why);
+	rc = ct_range_scan(f, strlen(f), 1073872896, &next, why, sizeof(why));
+	tally_check(rc == -1, "rootless: alice's place: alicex's line not "
+	    "hers (%s)", why);
+	ct_at.owner = CT_USER;
+	rc = ct_range_scan("-:1073741824:65536\n", 19, 0, &next, why,
+	    sizeof(why));
+	tally_check(rc == 0 && next == 1073807360UL, "rootless: a retired "
+	    "range never given again (%lu)", next);
+
+	memset(&g, 0, sizeof(g));
+	g.magic = CT_PLACE_MAGIC;
+	g.op = CT_PLACE_CREATE;
+	(void)strlcpy(g.name, "web", sizeof(g.name));
+	(void)strlcpy(g.image, "void-1", sizeof(g.image));
+	tally_check(ct_place_req_ok(&g) == NULL, "wire: a good request");
+	q = g;
+	q.magic = 0;
+	w = ct_place_req_ok(&q);
+	tally_check(w != NULL && strcmp(w, "not a request") == 0,
+	    "wire: a bad magic refused");
+	q = g;
+	q.op = 7;
+	w = ct_place_req_ok(&q);
+	tally_check(w != NULL && strcmp(w, "no such request") == 0,
+	    "wire: an unknown op refused");
+	q = g;
+	memset(q.name, 'a', sizeof(q.name));
+	w = ct_place_req_ok(&q);
+	tally_check(w != NULL && strcmp(w, "not a container's name") == 0,
+	    "wire: a name with no NUL refused");
+	q = g;
+	(void)strlcpy(q.name, "../x", sizeof(q.name));
+	w = ct_place_req_ok(&q);
+	tally_check(w != NULL && strcmp(w, "not a container's name") == 0,
+	    "wire: a path for a name refused");
+	q = g;
+	(void)strlcpy(q.image, "../../etc", sizeof(q.image));
+	w = ct_place_req_ok(&q);
+	tally_check(w != NULL && strcmp(w, "not an image's name") == 0,
+	    "wire: a path for an image refused");
+	q = g;
+	memset(q.image, 'a', sizeof(q.image));
+	w = ct_place_req_ok(&q);
+	tally_check(w != NULL && strcmp(w, "not an image's name") == 0,
+	    "wire: an image with no NUL refused");
+	/* Its words and its padding to 4: the wire's size never moves. */
+	tally_check(sizeof(struct ct_place_req) == 108,
+	    "wire: the request's size fixed, 108 (%zu)",
+	    sizeof(struct ct_place_req));
+
+	memset(&c, 0, sizeof(c));
+	c.net = CT_NET_NONE;
+	tally_check(ct_user_refuse(&c) == NULL, "user: net none taken");
+	c.net = CT_NET_HOST;
+	tally_check(ct_user_refuse(&c) == NULL, "user: net host taken");
+	c.net = CT_NET_BRIDGE;
+	tally_check(ct_user_refuse(&c) != NULL, "user: a bridge refused");
+	c.net = CT_NET_NONE;
+	c.lan.dhcp = 1;
+	tally_check(ct_user_refuse(&c) != NULL, "user: lan0 refused");
+	c.lan.dhcp = 0;
+	c.nfwd = 1;
+	tally_check(ct_user_refuse(&c) != NULL, "user: a forward refused");
+	c.nfwd = 0;
+	c.nbind = 1;
+	c.bind[0].dev = 1;
+	w = ct_user_refuse(&c);
+	tally_check(w != NULL && strstr(w, "nodev") != NULL,
+	    "user: a device bind refused");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1197,7 +1370,7 @@ main(int argc, char **argv)
 	/* test_ct_boot's: an image sealed as its build seals it. */
 	if (argc == 4 && strcmp(argv[1], "seal") == 0)
 		return (seal_inner(argv[2], argv[3]));
-	tally_plan(146);
+	tally_plan(173);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
@@ -1217,6 +1390,7 @@ main(int argc, char **argv)
 	t_create_args();
 	t_sum();
 	t_dhcp_id();
+	t_rootless();
 	(void)snprintf(b, sizeof(b), "rm -rf -- %s", W);
 	(void)system(b);
 	return (tally_done());

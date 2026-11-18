@@ -58,6 +58,7 @@
  * range alone.
  */
 
+#include "installer/appliance.h"	/* fill_file_at */
 #include "installer/ct.h"
 #include "installer/install.h"
 #include "lib/libcompat/closefrom.h"
@@ -287,14 +288,18 @@ cg_ctls(const struct ct_conf *c)
 		{ "+memory", c->memory > 0, 1 },
 		{ "+pids", c->pids > 0, 0 },
 	};
+	char	p[PATH_MAX];
 	size_t	i;
 
+	/* A user's: their uid's alone, userboot handed it the rest. */
+	(void)snprintf(p, sizeof(p), "%s/cgroup.subtree_control",
+	    ct_at.cgroup);
 	for (i = 0; i < sizeof(ctl) / sizeof(ctl[0]); i++) {
 		if (!ctl[i].need && !ctl[i].top)
 			continue;
-		if (put("/sys/fs/cgroup/cgroup.subtree_control",
-		    ctl[i].on) == 0 && put(CT_CGROUP "/cgroup.subtree_control",
-		    ctl[i].on) == 0)
+		if ((ct_at.user != NULL ||
+		    put("/sys/fs/cgroup/cgroup.subtree_control",
+		    ctl[i].on) == 0) && put(p, ctl[i].on) == 0)
 			continue;
 		if (ctl[i].need)
 			return (-1);
@@ -341,8 +346,8 @@ cg_lay(const struct ct_run *r, uid_t cuid, gid_t cgid)
 	(void)snprintf(cpu, sizeof(cpu), "%d %d", c->cpus * CT_CPU_PERIOD,
 	    CT_CPU_PERIOD);
 	(void)snprintf(pids, sizeof(pids), "%lld", (long long)c->pids);
-	(void)snprintf(dir, sizeof(dir), CT_CGROUP "/%s", r->name);
-	if ((mkdir(CT_CGROUP, 0755) != 0 && errno != EEXIST) ||
+	(void)snprintf(dir, sizeof(dir), "%s/%s", ct_at.cgroup, r->name);
+	if ((mkdir(ct_at.cgroup, 0755) != 0 && errno != EEXIST) ||
 	    (mkdir(dir, 0755) != 0 && errno != EEXIST)) {
 		warn("%s", dir);
 		return (-1);
@@ -374,8 +379,8 @@ rundir_lay(const char *name, uid_t cuid, gid_t cgid)
 	char	dir[PATH_MAX];
 	int	fd, rc;
 
-	(void)snprintf(dir, sizeof(dir), CT_RUN "/%s", name);
-	if ((mkdir(CT_RUN, 0755) != 0 && errno != EEXIST) ||
+	(void)snprintf(dir, sizeof(dir), "%s/%s", ct_at.run, name);
+	if ((mkdir(ct_at.run, 0755) != 0 && errno != EEXIST) ||
 	    (mkdir(dir, 0700) != 0 && errno != EEXIST)) {
 		warn("%s", dir);
 		return (-1);
@@ -666,14 +671,72 @@ ct_net_mine(const struct stat *its)
 }
 
 /*
+ * A user's seed, its directory seed (their ct/<name>.seed, 0555, its
+ * files 0444), copied into the root's CT_SEED as root's create lays
+ * its own: the directory 0700, each file new and 0400, the container's
+ * root's, read by rc.local; no link followed, CT_SEED_MAX bytes a file.
+ * 0, or -1 said.
+ */
+#define CT_SEED_MAX	65536
+static int
+seed_copy(int rootfd, int seed)
+{
+	struct dirent	*d;
+	DIR		*dp;
+	char		*b;
+	ssize_t		 n;
+	int		 dfd, s, fd, rc = -1;
+
+	if ((mkdir_beneath(rootfd, CT_SEED, 0700) != 0 && errno != EEXIST) ||
+	    (dfd = openat_beneath(rootfd, CT_SEED, O_RDONLY | O_DIRECTORY,
+	    0, 0)) < 0) {
+		warn(CT_SEED);
+		return (-1);
+	}
+	if ((b = malloc(CT_SEED_MAX + 1)) == NULL || (s = openat(seed, ".",
+	    O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0 ||
+	    (dp = fdopendir(s)) == NULL) {
+		warn("the seed");
+		free(b);
+		(void)close(dfd);
+		return (-1);
+	}
+	while ((d = readdir(dp)) != NULL) {
+		if (d->d_name[0] == '.')
+			continue;
+		if ((fd = openat(seed, d->d_name, O_RDONLY | O_NOFOLLOW |
+		    O_NONBLOCK | O_CLOEXEC)) < 0)
+			goto out;
+		n = read(fd, b, CT_SEED_MAX + 1);
+		(void)close(fd);
+		if (n < 0 || n > CT_SEED_MAX)
+			goto out;
+		(void)unlinkat(dfd, d->d_name, 0);
+		if (fill_file_at(dfd, d->d_name, b, (size_t)n, 0400) != 0)
+			goto out;
+	}
+	if (fchmod(dfd, 0700) == 0)
+		rc = 0;
+out:
+	if (rc != 0)
+		warn("the seed: %s", d != NULL ? d->d_name : CT_SEED);
+	explicit_bzero(b, CT_SEED_MAX + 1);
+	free(b);
+	(void)closedir(dp);
+	(void)close(dfd);
+	return (rc);
+}
+
+/*
  * The root's mounts, in pid 1's mount namespace: the root itself (temp:
  * an overlay on it, its writes in a tmpfs on CT_RUN, which only this
  * namespace sees), /proc of its pid namespace, /sys with its own net
- * namespace (read-only; none on the host's), /dev, /run, the binds;
- * then pivot_root.  0, or -1 said.
+ * namespace (read-only; none on the host's), /dev, /run, the binds,
+ * a user's seed (seed, not -1) copied into CT_SEED; then pivot_root.
+ * 0, or -1 said.
  */
 static int
-root_lay(const struct ct_run *r, int *master, int *slave)
+root_lay(const struct ct_run *r, int seed, int *master, int *slave)
 {
 	const struct ct_conf	*c = r->conf;
 	char			 root[PATH_MAX], o[3 * PATH_MAX], size[48];
@@ -718,14 +781,16 @@ root_lay(const struct ct_run *r, int *master, int *slave)
 	    dev_lay(rootfd, master, slave) != 0 ||
 	    run_lay(rootfd) != 0)
 		goto fail;
+	if (seed >= 0 && seed_copy(rootfd, seed) != 0)
+		goto fail;
 	for (i = 0; i < c->nbind; i++)
 		if (bind_host(rootfd, &c->bind[i]) != 0)
 			goto fail;
 	if (r->pkgnet && resolv_bind(rootfd, "/etc/resolv.conf", 1) != 0)
 		goto fail;
 	if (!r->pkgnet && c->lan.dhcp) {
-		(void)snprintf(lp, sizeof(lp), CT_DIR "/%s/" CT_LEASE_RESOLV,
-		    r->name);
+		(void)snprintf(lp, sizeof(lp), "%s/%s/" CT_LEASE_RESOLV,
+		    ct_at.dir, r->name);
 		if (resolv_bind(rootfd, lp, 0) != 0)
 			goto fail;
 	}
@@ -1097,13 +1162,29 @@ root_be(void)
 static int
 pid1_lay(const struct ct_run *r, struct pid1_fds *f)
 {
-	char	b;
+	char	b, p[PATH_MAX];
+	int	rc, seed = -1;
 
 	if (read(f->sync, &b, 1) != 1)
 		return (-1);
 	(void)close(f->sync);
-	if (root_be() != 0)
+	/*
+	 * A user's seed, in their ct/ (0700): opened while pid 1 is the user
+	 * still; copied by root_lay, its root, through this fd.
+	 */
+	if (ct_at.user != NULL) {
+		(void)snprintf(p, sizeof(p), "%s/%s.seed", ct_at.dir, r->name);
+		if ((seed = open(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+		    O_CLOEXEC)) < 0) {
+			warn("%s", p);
+			return (-1);
+		}
+	}
+	if (root_be() != 0) {
+		if (seed >= 0)
+			(void)close(seed);
 		return (-1);
+	}
 	if (syscall(SYS_unshare, CLONE_NEWCGROUP) != 0) {
 		warn("unshare");
 		return (-1);
@@ -1112,7 +1193,10 @@ pid1_lay(const struct ct_run *r, struct pid1_fds *f)
 		warn("sethostname");
 		return (-1);
 	}
-	if (root_lay(r, &f->master, &f->slave) != 0 ||
+	rc = root_lay(r, seed, &f->master, &f->slave);
+	if (seed >= 0)
+		(void)close(seed);
+	if (rc != 0 ||
 	    (r->conf->net != CT_NET_HOST && net_lay(r->conf) != 0) ||
 	    caps_net_off() != 0)
 		return (-1);
@@ -1226,8 +1310,12 @@ con_listen(const char *name)
 
 	memset(&sun, 0, sizeof(sun));
 	sun.sun_family = AF_UNIX;
-	(void)snprintf(sun.sun_path, sizeof(sun.sun_path), CT_RUN
-	    "/%s/console", name);
+	if ((size_t)snprintf(sun.sun_path, sizeof(sun.sun_path),
+	    "%s/%.*s/console", ct_at.run, VM_NAME_MAX, name) >=
+	    sizeof(sun.sun_path)) {
+		warnx("%s/%s/console: too long", ct_at.run, name);
+		return (-1);
+	}
 	(void)unlink(sun.sun_path);
 	if ((fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
 	    0)) < 0 || bind(fd, (struct sockaddr *)&sun, sizeof(sun)) != 0 ||
@@ -1247,7 +1335,7 @@ pid_put(const char *name, pid_t pid)
 	char	p[PATH_MAX], b[16];
 	int	fd, n, rc;
 
-	(void)snprintf(p, sizeof(p), CT_RUN "/%s/pid", name);
+	(void)snprintf(p, sizeof(p), "%s/%s/pid", ct_at.run, name);
 	(void)unlink(p);
 	n = snprintf(b, sizeof(b), "%d\n", (int)pid);
 	if ((fd = open(p, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
@@ -1273,7 +1361,7 @@ cg_ct(const char *name)
 	char	dir[SV_PATH], p[PATH_MAX];
 	int	fd;
 
-	(void)snprintf(dir, sizeof(dir), CT_CGROUP "/%s/ct", name);
+	(void)snprintf(dir, sizeof(dir), "%s/%s/ct", ct_at.cgroup, name);
 	if (mkdir(dir, 0755) != 0) {
 		if (errno != EEXIST) {
 			warn("%s", dir);
@@ -1436,7 +1524,8 @@ run_kill(struct run_st *u)
 	printf("%s: still up %d s on, cgroup.kill\n", u->name,
 	    CT_STOP_WAIT_S);
 	(void)fflush(stdout);
-	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/ct/cgroup.kill", u->name);
+	(void)snprintf(p, sizeof(p), "%s/%s/ct/cgroup.kill", ct_at.cgroup,
+	    u->name);
 	(void)put(p, "1");
 	run_killed(u->name, 1);
 	u->due = u->killed++ ? -1 : sv_now_ms() + CT_KILL_WAIT_S * 1000L;
@@ -1454,7 +1543,7 @@ lease_put(const char *name, const char *w)
 	size_t	n;
 	int	fd;
 
-	(void)snprintf(p, sizeof(p), CT_RUN "/%s/" CT_LEASE, name);
+	(void)snprintf(p, sizeof(p), "%s/%s/" CT_LEASE, ct_at.run, name);
 	if (w == NULL) {
 		if (unlink(p) != 0 && errno != ENOENT)
 			warn("%s", p);
@@ -1546,7 +1635,7 @@ ct_cg_kill(const char *name, const char *sub)
 	ssize_t	n;
 	int	i, fd;
 
-	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/%s/cgroup.kill", name,
+	(void)snprintf(p, sizeof(p), "%s/%s/%s/cgroup.kill", ct_at.cgroup, name,
 	    sub);
 	if ((fd = open(p, O_WRONLY | O_CLOEXEC)) < 0)
 		return (errno == ENOENT ? 0 : -1);
@@ -1556,8 +1645,8 @@ ct_cg_kill(const char *name, const char *sub)
 		warn("%s", p);
 		return (-1);
 	}
-	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/%s/cgroup.events", name,
-	    sub);
+	(void)snprintf(p, sizeof(p), "%s/%s/%s/cgroup.events", ct_at.cgroup,
+	    name, sub);
 	for (i = 0; i < SV_WAIT_S * 10; i++) {
 		if ((n = vt_slurp(p, b, sizeof(b))) < 0)
 			return (errno == ENOENT ? 0 : -1);
@@ -1579,7 +1668,8 @@ ct_cg_clean(const char *name)
 	int				rc = 0;
 
 	for (i = 0; i < sizeof(sub) / sizeof(sub[0]); i++) {
-		(void)snprintf(p, sizeof(p), CT_CGROUP "/%s%s", name, sub[i]);
+		(void)snprintf(p, sizeof(p), "%s/%s%s", ct_at.cgroup, name,
+		    sub[i]);
 		if (rmdir(p) != 0 && errno != ENOENT) {
 			warn("%s", p);
 			rc = -1;
@@ -1598,16 +1688,17 @@ run_clean(const char *name)
 {
 	char	p[PATH_MAX];
 
-	(void)snprintf(p, sizeof(p), CT_RUN "/%s/pid", name);
+	(void)snprintf(p, sizeof(p), "%s/%s/pid", ct_at.run, name);
 	(void)unlink(p);
-	(void)snprintf(p, sizeof(p), CT_RUN "/%s/console", name);
+	(void)snprintf(p, sizeof(p), "%s/%s/console", ct_at.run, name);
 	(void)unlink(p);
-	(void)snprintf(p, sizeof(p), CT_RUN "/%s/" CT_LEASE, name);
+	(void)snprintf(p, sizeof(p), "%s/%s/" CT_LEASE, ct_at.run, name);
 	(void)unlink(p);
-	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/ct", name);
+	(void)snprintf(p, sizeof(p), "%s/%s/ct", ct_at.cgroup, name);
 	(void)rmdir(p);
 	(void)ct_cg_kill(name, CT_CG_KEEPER);
-	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/" CT_CG_KEEPER, name);
+	(void)snprintf(p, sizeof(p), "%s/%s/" CT_CG_KEEPER, ct_at.cgroup,
+	    name);
 	(void)rmdir(p);
 }
 
@@ -1974,8 +2065,8 @@ keeper(const struct ct_run *r, int req, int ack, int rfd, uid_t uid,
 	size_t		i;
 	int		ns, st, d;
 
-	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/" CT_CG_KEEPER
-	    "/cgroup.procs", r->name);
+	(void)snprintf(p, sizeof(p), "%s/%s/" CT_CG_KEEPER
+	    "/cgroup.procs", ct_at.cgroup, r->name);
 	(void)snprintf(me, sizeof(me), "%d", (int)getpid());
 	if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 ||
 	    getppid() != run || put(p, me) != 0)
@@ -2052,7 +2143,7 @@ resolv_lay(const char *name)
 	char		p[PATH_MAX];
 	int		fd;
 
-	(void)snprintf(p, sizeof(p), CT_DIR "/%s/" CT_LEASE_RESOLV, name);
+	(void)snprintf(p, sizeof(p), "%s/%s/" CT_LEASE_RESOLV, ct_at.dir, name);
 	if ((fd = open(p, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK |
 	    O_CLOEXEC, 0644)) < 0 || fstat(fd, &sb) != 0 ||
 	    !S_ISREG(sb.st_mode) || sb.st_nlink != 1 ||
@@ -2077,7 +2168,8 @@ keeper_cg(const char *name, uid_t cuid, gid_t cgid)
 {
 	char	dir[PATH_MAX];
 
-	(void)snprintf(dir, sizeof(dir), CT_CGROUP "/%s/" CT_CG_KEEPER, name);
+	(void)snprintf(dir, sizeof(dir), "%s/%s/" CT_CG_KEEPER, ct_at.cgroup,
+	    name);
 	if (mkdir(dir, 0755) != 0 && errno != EEXIST) {
 		warn("%s", dir);
 		return (-1);
@@ -2340,7 +2432,8 @@ ct_run(struct ct_run *r)
 	    rundir_lay(r->name, cuid, cgid) != 0 ||
 	    nics_start(r, cuid, cgid) != 0)
 		return (1);
-	if (sv_become(CT_USER, cuid, cgid) != 0) {
+	/* A user's run is the user's already: runsvdir-<user>'s. */
+	if (ct_at.user == NULL && sv_become(CT_USER, cuid, cgid) != 0) {
 		/* No pid 1: req's end, the mover gone, nothing moved. */
 		if (r->mover > 0) {
 			(void)close(r->nic_req);
@@ -2360,13 +2453,13 @@ ct_run(struct ct_run *r)
 }
 
 /*
- * This process in the container pidfd's init is pid 1 of: its cgroup
- * (the host's path, so first), then each namespace at once by the pidfd
- * (no pid reused between a check and a join), then its root.  0, or -1
- * said.
+ * This process in the container pidfd's process is in (pid 1, or for
+ * a user its init: ct.c's ct_exec_of): its cgroup (the host's path, so
+ * first), then each namespace at once by the pidfd (no pid reused
+ * between a check and a join), then its root.  0, or -1 said.
  */
 static int
-ns_join(const char *name, int pidfd)
+ns_join(const char *name, int pidfd, int host)
 {
 	char	p[PATH_MAX], v[16];
 
@@ -2379,11 +2472,17 @@ ns_join(const char *name, int pidfd)
 		warn("PR_SET_DUMPABLE");
 		return (-1);
 	}
-	(void)snprintf(p, sizeof(p), CT_CGROUP "/%s/ct/cgroup.procs", name);
+	/*
+	 * A user's joiner stays in its own cgroup: no ancestor of both is
+	 * theirs to write (cgroup v2's move rule).
+	 */
+	(void)snprintf(p, sizeof(p), "%s/%s/ct/cgroup.procs", ct_at.cgroup,
+	    name);
 	(void)snprintf(v, sizeof(v), "%d", (int)getpid());
-	if (put(p, v) != 0)
+	if (ct_at.user == NULL && put(p, v) != 0)
 		return (-1);
-	if (syscall(SYS_setns, pidfd, CT_NS | CLONE_NEWNET |
+	/* net: host's is the host's: none to join (a user may not). */
+	if (syscall(SYS_setns, pidfd, CT_NS | (host ? 0 : CLONE_NEWNET) |
 	    CLONE_NEWCGROUP) != 0) {
 		warn("setns");
 		return (-1);
@@ -2516,7 +2615,7 @@ exec_joined(const char *name, int pidfd, const struct ct_conf *c,
 	pid_t	child;
 	int	tty[3], master, slave, out, i;
 
-	if (ns_join(name, pidfd) != 0)
+	if (ns_join(name, pidfd, c->net == CT_NET_HOST) != 0)
 		return (1);
 	(void)close(pidfd);
 	for (i = 0; i < 3; i++)

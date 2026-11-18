@@ -85,6 +85,10 @@ grep -q '^sv -w 40 force-stop /var/service/swm-wl$' \
     fail "no power off hook on an update"
 grep -qxF 'for _swm_g in /var/service/vm-* /var/service/ct-*; do' \
     "$R/etc/runit/shutdown.d/06-vm.sh" 2>/dev/null &&
+    grep -qxF '    chpst -u "$_swm_u" sv -w 70 force-stop \' \
+    "$R/etc/runit/shutdown.d/06-vm.sh" 2>/dev/null &&
+    grep -qxF 'for _swm_k in /sys/fs/cgroup/scrotwmos-ct-users/*/cgroup.kill; do' \
+    "$R/etc/runit/shutdown.d/06-vm.sh" 2>/dev/null &&
     grep -qxF '[ -n "$_swm_guests" ] && sv -w 70 force-stop $_swm_guests' \
     "$R/etc/runit/shutdown.d/06-vm.sh" 2>/dev/null &&
     pass "the power off's guest hook laid: the VMs and containers, 70 s" ||

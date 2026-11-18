@@ -14,6 +14,10 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE	/* O_PATH */
+#endif
+
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -59,10 +63,11 @@ mkdir_beneath(int dirfd, const char *path, mode_t mode)
 		return (-1);
 	}
 	memcpy(buf, path, strlen(path) + 1);
+	/* O_PATH: a directory searched, never read (a 0711 one too). */
 	if (path[0] == '/')
-		fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		fd = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
 	else
-		fd = openat(dirfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		fd = openat(dirfd, ".", O_PATH | O_DIRECTORY | O_CLOEXEC);
 	if (fd < 0)
 		return (-1);
 	for (c = buf; c != NULL; c = next) {
@@ -75,8 +80,8 @@ mkdir_beneath(int dirfd, const char *path, mode_t mode)
 			break;
 		}
 		if ((mkdirat(fd, c, mode) != 0 && errno != EEXIST) ||
-		    (sub = openat(fd, c, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-		    O_CLOEXEC)) < 0)
+		    (sub = openat_beneath(fd, c, O_PATH | O_DIRECTORY, 0,
+		    0)) < 0)
 			break;
 		(void)close(fd);
 		fd = sub;

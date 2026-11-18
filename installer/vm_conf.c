@@ -152,6 +152,59 @@ vm_name_ok(const char *name)
 	return (1);
 }
 
+int
+vm_image_name_ok(const char *image)
+{
+	size_t	i;
+
+	if (!((image[0] >= 'a' && image[0] <= 'z') ||
+	    (image[0] >= 'A' && image[0] <= 'Z') ||
+	    (image[0] >= '0' && image[0] <= '9')))
+		return (0);
+	for (i = 0; image[i] != '\0'; i++)
+		if (i >= VM_IMAGE_MAX || !((image[i] >= 'a' &&
+		    image[i] <= 'z') || (image[i] >= 'A' && image[i] <= 'Z') ||
+		    (image[i] >= '0' && image[i] <= '9') || image[i] == '.' ||
+		    image[i] == '_' || image[i] == '-'))
+			return (0);
+	return (1);
+}
+
+const char *
+ct_user_refuse(const struct ct_conf *c)
+{
+	size_t	i;
+
+	if (c->net == CT_NET_BRIDGE || c->nnic > 0 || c->nmac > 0 ||
+	    c->nat != 0)
+		return ("a user's NICs come with vmnat's socket: net none "
+		    "or host");
+	if (CT_LAN_SET(&c->lan))
+		return ("lan0 is root's grant, not yet a user's");
+	if (c->nfwd > 0)
+		return ("a forward is root's grant, not yet a user's");
+	for (i = 0; i < c->nbind; i++)
+		if (c->bind[i].dev)
+			return ("a device bind: a user's mounts are nodev");
+	return (NULL);
+}
+
+const char *
+ct_place_req_ok(const struct ct_place_req *q)
+{
+	if (q->magic != CT_PLACE_MAGIC)
+		return ("not a request");
+	if (q->op != CT_PLACE_CREATE)
+		return ("no such request");
+	if (memchr(q->name, '\0', sizeof(q->name)) == NULL ||
+	    !vm_name_ok(q->name))
+		return ("not a container's name");
+	if (memchr(q->image, '\0', sizeof(q->image)) == NULL ||
+	    !vm_image_name_ok(q->image))
+		return ("not an image's name");
+	return (NULL);
+}
+
 /* Why, at line (0 based), in err.  -1. */
 static int __attribute__((format(printf, 5, 6)))
 bad(char *err, size_t errlen, const char *file, size_t line,

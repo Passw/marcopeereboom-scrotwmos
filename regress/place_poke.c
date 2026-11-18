@@ -1,0 +1,154 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * place_poke -- a hostile client of swmtool ct's place helper, for
+ * test_ct_rootless.sh: each mode one way to break the wire, the answer
+ * printed as "<status> <why>" (or "closed", "none" by the deadline).
+ *
+ *   good <name> <image>  one request, as the client sends it
+ *   big                  a request and more bytes after it
+ *   garbage              a request's size of random bytes
+ *   short                ten bytes, then the write side shut
+ *   slow <secs>          ten bytes, then silence: the seconds it took
+ *			  the helper to answer and close
+ *   flood <n>            n connections held open, silent, then one
+ *			  more's answer
+ */
+
+#include "installer/ct.h"
+
+#include <sys/random.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+
+#include <err.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+static int
+dial(void)
+{
+	struct sockaddr_un	sun;
+	int			fd;
+
+	memset(&sun, 0, sizeof(sun));
+	sun.sun_family = AF_UNIX;
+	(void)strlcpy(sun.sun_path, CT_PLACE_SOCK, sizeof(sun.sun_path));
+	if ((fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)) < 0 ||
+	    connect(fd, (struct sockaddr *)&sun, sizeof(sun)) != 0)
+		err(1, "%s", CT_PLACE_SOCK);
+	return (fd);
+}
+
+/* The answer on fd, waited for secs at most, printed.  0, or 1. */
+static int
+answer(int fd, int secs)
+{
+	struct ct_place_ans	a;
+	struct pollfd		p = { fd, POLLIN, 0 };
+	ssize_t			n;
+
+	if (poll(&p, 1, secs * 1000) <= 0) {
+		printf("none\n");
+		return (1);
+	}
+	n = recv(fd, &a, sizeof(a), MSG_WAITALL);
+	if (n != (ssize_t)sizeof(a)) {
+		printf("closed\n");
+		return (1);
+	}
+	a.why[sizeof(a.why) - 1] = '\0';
+	printf("%d %s\n", (int)a.status, a.status == 0 ? "done" : a.why);
+	return (0);
+}
+
+static void
+req(struct ct_place_req *q, const char *name, const char *image)
+{
+	memset(q, 0, sizeof(*q));
+	q->magic = CT_PLACE_MAGIC;
+	q->op = CT_PLACE_CREATE;
+	(void)strlcpy(q->name, name, sizeof(q->name));
+	(void)strlcpy(q->image, image, sizeof(q->image));
+}
+
+int
+main(int argc, char **argv)
+{
+	struct ct_place_req	 q;
+	struct timespec		 t0, t1;
+	unsigned char		 b[sizeof(q) + 64];
+	int			 fd, i, n, *fds;
+
+	if (argc == 4 && strcmp(argv[1], "good") == 0) {
+		req(&q, argv[2], argv[3]);
+		fd = dial();
+		(void)send(fd, &q, sizeof(q), MSG_NOSIGNAL);
+		return (answer(fd, 600));
+	}
+	if (argc == 2 && strcmp(argv[1], "big") == 0) {
+		req(&q, "big", "img-1");
+		memset(b, 'x', sizeof(b));
+		memcpy(b, &q, sizeof(q));
+		fd = dial();
+		(void)send(fd, b, sizeof(b), MSG_NOSIGNAL);
+		return (answer(fd, 30));
+	}
+	if (argc == 2 && strcmp(argv[1], "garbage") == 0) {
+		if (getrandom(b, sizeof(q), 0) != (ssize_t)sizeof(q))
+			err(1, "getrandom");
+		fd = dial();
+		(void)send(fd, b, sizeof(q), MSG_NOSIGNAL);
+		return (answer(fd, 30));
+	}
+	if (argc == 2 && strcmp(argv[1], "short") == 0) {
+		fd = dial();
+		memset(b, 0, 10);
+		(void)send(fd, b, 10, MSG_NOSIGNAL);
+		(void)shutdown(fd, SHUT_WR);
+		return (answer(fd, 30));
+	}
+	if (argc == 3 && strcmp(argv[1], "slow") == 0) {
+		fd = dial();
+		memset(b, 0, 10);
+		(void)clock_gettime(CLOCK_MONOTONIC, &t0);
+		(void)send(fd, b, 10, MSG_NOSIGNAL);
+		n = answer(fd, atoi(argv[2]));
+		(void)clock_gettime(CLOCK_MONOTONIC, &t1);
+		printf("after %lld s\n", (long long)(t1.tv_sec - t0.tv_sec));
+		return (n);
+	}
+	if (argc == 3 && strcmp(argv[1], "flood") == 0) {
+		n = atoi(argv[2]);
+		if (n < 1 || n > 1000 || (fds = calloc((size_t)n,
+		    sizeof(*fds))) == NULL)
+			errx(1, "flood %s", argv[2]);
+		for (i = 0; i < n; i++)
+			fds[i] = dial();
+		/* The helper's loop: each held one forked first. */
+		(void)usleep(500000);
+		fd = dial();
+		return (answer(fd, 30));
+	}
+	fprintf(stderr, "usage: place_poke good <name> <image> | big | "
+	    "garbage | short | slow <secs> | flood <n>\n");
+	return (2);
+}

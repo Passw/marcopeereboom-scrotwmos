@@ -103,24 +103,6 @@ static const char	vm_base[] = "machine: q35,accel=kvm\n"
     "cpu: host\n"
     "display: none\n";
 
-int
-vm_image_name_ok(const char *image)
-{
-	size_t	i;
-
-	if (!((image[0] >= 'a' && image[0] <= 'z') ||
-	    (image[0] >= 'A' && image[0] <= 'Z') ||
-	    (image[0] >= '0' && image[0] <= '9')))
-		return (0);
-	for (i = 0; image[i] != '\0'; i++)
-		if (i >= VM_IMAGE_MAX || !((image[i] >= 'a' &&
-		    image[i] <= 'z') || (image[i] >= 'A' && image[i] <= 'Z') ||
-		    (image[i] >= '0' && image[i] <= '9') || image[i] == '.' ||
-		    image[i] == '_' || image[i] == '-'))
-			return (0);
-	return (1);
-}
-
 /* A VM's file: VM_DIR/<name><ext>. */
 static void
 p_vm(char *b, size_t n, const char *name, const char *ext)
@@ -441,9 +423,20 @@ seed_keys(const char *user, char **buf, size_t *len)
 int
 vm_who_read(struct vm_who *w)
 {
+	char	user[VM_USER_MAX + 1];
+
+	return (seed_user(user, sizeof(user)) != 0 ? -1 : vm_who_of(user, w));
+}
+
+int
+vm_who_of(const char *user, struct vm_who *w)
+{
 	memset(w, 0, sizeof(*w));
-	return (seed_user(w->user, sizeof(w->user)) != 0 ||
-	    seed_keys(w->user, &w->keys, &w->klen) != 0 ? -1 : 0);
+	if (strlcpy(w->user, user, sizeof(w->user)) >= sizeof(w->user)) {
+		warnx("%s: too long", user);
+		return (-1);
+	}
+	return (seed_keys(w->user, &w->keys, &w->klen) != 0 ? -1 : 0);
 }
 
 /*

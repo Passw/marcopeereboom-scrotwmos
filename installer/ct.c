@@ -46,10 +46,12 @@
 #include <sys/syscall.h>
 
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,8 +62,8 @@
 #define CT_PID_LEN	16
 
 /* fill.c's byol_links put the installed swmtool there. */
-const struct sv_kind	ct_kind = { "ct", CT_DIR, CT_RUN, "/etc/sv",
-    "/var/service", "/var/log", "/usr/local/bin/swmtool", 0, 1, ct_user };
+struct sv_kind	ct_kind = { "ct", ct_at.dir, ct_at.run, ct_at.sv,
+    ct_at.service, ct_at.log, "/usr/local/bin/swmtool", 0, 1, ct_user };
 
 /* What ct start needs of the host: the maps' writers (Void's shadow). */
 static const char *const	ct_need[] = { "newuidmap", "newgidmap", NULL };
@@ -97,12 +99,20 @@ ct_usage(void)
 	    "       swmtool ct pass <name>\n"
 	    "       swmtool ct port <name> add | rm <proto:host:guest>\n"
 	    "       swmtool ct image list | check <image> | rm <image>\n"
-	    "       swmtool ct image build void [--repo URL]\n");
+	    "       swmtool ct image build void [--repo URL]\n"
+	    "       swmtool ct allow <user> [-m size] [-p pids]\n"
+	    "       swmtool ct deny <user> [-f] [-k]\n");
 }
 
+/* The runs' ids: the ct user's, or a user's own for their place. */
 int
 ct_user(uid_t *uid, gid_t *gid)
 {
+	if (ct_at.user != NULL) {
+		*uid = ct_at.uid;
+		*gid = ct_at.gid;
+		return (0);
+	}
 	return (sv_user(CT_USER, uid, gid));
 }
 
@@ -167,7 +177,7 @@ ct_pid(const char *name, pid_t *pid)
 	long		 v;
 	int		 fd;
 
-	(void)snprintf(p, sizeof(p), CT_RUN "/%s/pid", name);
+	(void)snprintf(p, sizeof(p), "%s/%s/pid", ct_at.run, name);
 	if ((fd = open(p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
 	    O_CLOEXEC)) < 0)
 		return (-1);
@@ -191,11 +201,17 @@ ct_pid(const char *name, pid_t *pid)
 static int
 ct_check(const char *name, struct ct_conf *c, uid_t *uid, gid_t *gid)
 {
-	uid_t	cuid;
-	gid_t	cgid;
+	const char	*why;
+	uid_t		 cuid;
+	gid_t		 cgid;
 
 	if (ct_conf_of(name, c, 1) != 0)
 		return (-1);
+	if (ct_at.user != NULL && (why = ct_user_refuse(c)) != NULL) {
+		warnx("%s: %s", name, why);
+		ct_conf_free(c);
+		return (-1);
+	}
 	if (ct_user(&cuid, &cgid) != 0 || ct_root(name, uid, gid) != 0) {
 		ct_conf_free(c);
 		return (-1);
@@ -218,9 +234,9 @@ old_dhcpcd(const char *name)
 	ssize_t	n;
 	int	w, r, d, gone = 1;
 
-	if (ct_hostnics_is(name))
+	if (ct_at.user != NULL || ct_hostnics_is(name))
 		return;
-	(void)snprintf(p, sizeof(p), CT_DIR "/%s", name);
+	(void)snprintf(p, sizeof(p), "%s/%s", ct_at.dir, name);
 	if ((w = open(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return;
 	r = openat(w, CT_ROOT, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -259,7 +275,7 @@ ct_start(const char *name, int temp)
 	int		i, lk, rc;
 
 	/* clone's and rm's lock: no start while either holds the root. */
-	if ((lk = vm_dir_lock(CT_DIR, "ct")) < 0)
+	if ((lk = vm_dir_lock(ct_at.dir, "ct")) < 0)
 		return (1);
 	if (ct_check(name, &c, &uid, &gid) != 0) {
 		(void)close(lk);
@@ -297,7 +313,7 @@ ct_clean(const char *name)
 {
 	int	lk, rc;
 
-	if ((lk = vm_dir_lock(CT_DIR, "ct")) < 0)
+	if ((lk = vm_dir_lock(ct_at.dir, "ct")) < 0)
 		return (-1);
 	rc = ct_cg_clean(name);
 	(void)close(lk);
@@ -315,7 +331,7 @@ ct_finish(const char *name)
 	struct ct_conf	c;
 	int		lk, rc;
 
-	if ((lk = vm_dir_lock_nb(CT_DIR, "ct", 1)) == -2)
+	if ((lk = vm_dir_lock_nb(ct_at.dir, "ct", 1)) == -2)
 		return (0);
 	if (lk < 0)
 		return (1);
@@ -389,7 +405,7 @@ ct_lease_word(const char *name, char *lan, size_t ln)
 	int		fd;
 
 	(void)strlcpy(lan, "-", ln);
-	(void)snprintf(p, sizeof(p), CT_RUN "/%s/" CT_LEASE, name);
+	(void)snprintf(p, sizeof(p), "%s/%s/" CT_LEASE, ct_at.run, name);
 	if ((fd = open(p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
 	    O_CLOEXEC)) < 0)
 		return;
@@ -511,7 +527,7 @@ ct_sample(const char *name, pid_t pid, struct vt_stats *st)
 	ssize_t			 r;
 	size_t			 i;
 
-	(void)snprintf(dir, sizeof(dir), CT_CGROUP "/%s", name);
+	(void)snprintf(dir, sizeof(dir), "%s/%s", ct_at.cgroup, name);
 	(void)snprintf(p, sizeof(p), "%s/cpu.stat", dir);
 	r = vt_slurp(p, b, sizeof(b));
 	st->proc = r > 0 && vt_cg_cpu(b, (size_t)r, &st->cpu) == 0 &&
@@ -556,7 +572,7 @@ ct_enable(const char *name, int on)
 static void
 pkgnet_path(char *b, size_t n, const char *name)
 {
-	(void)snprintf(b, n, CT_DIR "/%s" CT_PKGNET, name);
+	(void)snprintf(b, n, "%s/%s" CT_PKGNET, ct_at.dir, name);
 }
 
 /*
@@ -683,7 +699,8 @@ ct_run_of(const char *name, int temp)
 	memset(&r, 0, sizeof(r));
 	if (ct_check(name, &c, &r.uid, &r.gid) != 0)
 		return (1);
-	if ((r.pkgnet = pkgnet_take(name)))
+	/* -P's mark is root's: a user's create has no -P. */
+	if (ct_at.user == NULL && (r.pkgnet = pkgnet_take(name)))
 		c.net = CT_NET_HOST;
 	r.name = name;
 	r.conf = &c;
@@ -705,6 +722,45 @@ net_host(pid_t pid)
 
 	(void)snprintf(p, sizeof(p), "/proc/%ld/ns/net", (long)pid);
 	return (stat(p, &its) == 0 && ct_net_mine(&its) == 1);
+}
+
+/*
+ * p1's child's pidfd, init's, p1's pidfd closed: its parent read again
+ * once the pidfd holds it, so no pid reused between.  fd, or -1.
+ */
+static int
+init_pidfd(pid_t p1, int p1fd)
+{
+	struct dirent	*d;
+	DIR		*dp;
+	char		 p[64], b[8192], *l, *e;
+	long		 pid;
+	int		 fd = -1, k;
+
+	(void)close(p1fd);
+	if ((dp = opendir("/proc")) == NULL)
+		return (-1);
+	while (fd < 0 && (d = readdir(dp)) != NULL) {
+		pid = strtol(d->d_name, &e, 10);
+		if (*e != '\0' || pid <= 1)
+			continue;
+		for (k = 0; k < 2; k++) {
+			(void)snprintf(p, sizeof(p), "/proc/%ld/status", pid);
+			if (vt_slurp(p, b, sizeof(b)) <= 0 ||
+			    (l = strstr(b, "\nPPid:")) == NULL ||
+			    strtol(l + 6, NULL, 10) != (long)p1)
+				break;
+			if (k == 0 && (fd = (int)syscall(SYS_pidfd_open,
+			    (pid_t)pid, 0)) < 0)
+				break;
+		}
+		if (k < 2 && fd >= 0) {
+			(void)close(fd);
+			fd = -1;
+		}
+	}
+	(void)closedir(dp);
+	return (fd);
 }
 
 static int
@@ -738,6 +794,17 @@ ct_exec_of(const char *name, char *const argv[])
 	 */
 	if (net_host(pid))
 		c.net = CT_NET_HOST;
+	/*
+	 * A user joins by pid 1's child, init: pid 1, not dumpable, its
+	 * memory the host user namespace's (it never exec'd), is ptrace's
+	 * to reach, which a pidfd's setns asks, and a user has no
+	 * CAP_SYS_PTRACE there; init exec'd in the container's.
+	 */
+	if (ct_at.user != NULL && (pidfd = init_pidfd(pid, pidfd)) < 0) {
+		warnx("%s: no init to join", name);
+		ct_conf_free(&c);
+		return (1);
+	}
 	rc = ct_exec(name, pidfd, &c, argv);
 	ct_conf_free(&c);
 	return (rc);
@@ -821,6 +888,27 @@ ct_packages(const char *name, char *const av[])
 }
 
 /*
+ * Root, or a user in their own place (ct_place_user, their record's):
+ * doc/design-byol-containers.md, "Rootless".  A command root's alone
+ * asks vm_root, which a user is refused by.  0, or -1 said.
+ */
+static int
+ct_who(void)
+{
+	struct passwd	*pw;
+
+	if (getuid() == 0)
+		return (vm_root("ct"));
+	if (ct_at.user != NULL)
+		return (0);
+	if ((pw = getpwuid(getuid())) == NULL) {
+		warnx("uid %lu: no user", (unsigned long)getuid());
+		return (-1);
+	}
+	return (ct_place_user(pw->pw_name));
+}
+
+/*
  * create's arguments: <name> <image> <size>, then -n net, -a lan0's
  * address, -P pkgs, -p, in any order.  -n lan0, vmnat0 or both (vm
  * create -n's), none or host; none given: lan0 when -a is and the box has
@@ -870,6 +958,14 @@ ct_create_args(int argc, char **argv)
 	if (pkgs != NULL && pkg_args(pkgs, av, sizeof(av) / sizeof(av[0])) <
 	    0)
 		return (2);
+	if (getuid() != 0) {
+		if (lan != NULL || pkgs != NULL || ask) {
+			warnx("-a, -P and -p are root's create's");
+			return (2);
+		}
+		return (ct_who() != 0 ? 1 : ct_user_create(argv[0], argv[1],
+		    argv[2], cn));
+	}
 	if (vm_root("ct") != 0 || (pkgs != NULL && vm_need(ct_need) != 0))
 		return (1);
 	if ((rc = ct_create(argv[0], argv[1], argv[2], cn, nics,
@@ -922,9 +1018,18 @@ cmd_ct(int argc, char **argv)
 	cmd = argv[1];
 	argc -= 2;
 	argv += 2;
+	if (strcmp(cmd, "allow") == 0)
+		return (ct_allow(argc, argv));
+	if (strcmp(cmd, "deny") == 0)
+		return (ct_deny(argc, argv));
+	if (strcmp(cmd, "userboot") == 0 && argc == 1)
+		return (ct_userboot(argv[0]));
+	if (strcmp(cmd, "placed") == 0 && argc == 0)
+		return (ct_placed());
 	if (strcmp(cmd, "list") == 0 && (argc == 0 || (argc == 1 &&
 	    strcmp(argv[0], "-v") == 0)))
-		return (ct_list(argc == 1));
+		return (getuid() != 0 && ct_who() != 0 ? 1 :
+		    ct_list(argc == 1));
 	if (strcmp(cmd, "top") == 0 && argc == 0)
 		return (vt_top(&ct_vt));
 	if (strcmp(cmd, "image") == 0)
@@ -956,7 +1061,7 @@ cmd_ct(int argc, char **argv)
 			warnx("%s: not a container's name", argv[0]);
 			return (2);
 		}
-		if (vm_root("ct") != 0 || ct_wrap(argv[0]) != 0)
+		if (ct_who() != 0 || ct_wrap(argv[0]) != 0)
 			return (1);
 		return (ct_exec_of(argv[0], argv + 1));
 	}
@@ -974,9 +1079,17 @@ cmd_ct(int argc, char **argv)
 		warnx("%s: not a container's name", argv[0]);
 		return (2);
 	}
+	/* A user's run dir is theirs, 0700: a temp's overlay root's. */
+	if (temp && getuid() != 0) {
+		warnx("%s: --temp is root's", argv[0]);
+		return (2);
+	}
+	if ((strcmp(cmd, "stop") == 0 || strcmp(cmd, "console") == 0 ||
+	    strcmp(cmd, "disable") == 0) && getuid() != 0 && ct_who() != 0)
+		return (1);
 	if ((strcmp(cmd, "start") == 0 || strcmp(cmd, "run") == 0 ||
 	    strcmp(cmd, "restart") == 0 || strcmp(cmd, "enable") == 0) &&
-	    (vm_root("ct") != 0 || vm_need(ct_need) != 0 ||
+	    (ct_who() != 0 || vm_need(ct_need) != 0 ||
 	    ct_wrap(argv[0]) != 0))
 		return (1);
 	if (strcmp(cmd, "start") == 0)
@@ -992,12 +1105,12 @@ cmd_ct(int argc, char **argv)
 	if (strcmp(cmd, "run") == 0)
 		return (ct_run_of(argv[0], temp));
 	if (strcmp(cmd, "finish") == 0)
-		return (vm_root("ct") != 0 ? 1 : ct_finish(argv[0]));
+		return (ct_who() != 0 ? 1 : ct_finish(argv[0]));
 	if (strcmp(cmd, "rm") == 0)
 		return (vm_root("ct") != 0 || ct_wrap(argv[0]) != 0 ? 1 :
 		    ct_rm(argv[0], keep));
 	if (strcmp(cmd, "pass") == 0)
-		return (vm_root("ct") != 0 ? 1 : ct_pass(argv[0]));
+		return (ct_who() != 0 ? 1 : ct_pass(argv[0]));
 	ct_usage();
 	return (2);
 }
@@ -1005,5 +1118,5 @@ cmd_ct(int argc, char **argv)
 void
 ct_killed_path(const char *name, char *b, size_t n)
 {
-	(void)snprintf(b, n, CT_RUN "/%s/" CT_KILLED, name);
+	(void)snprintf(b, n, "%s/%s/" CT_KILLED, ct_at.run, name);
 }
