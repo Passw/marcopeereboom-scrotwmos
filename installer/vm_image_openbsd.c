@@ -41,12 +41,12 @@
 #include "installer/vm.h"
 #include "lib/libcompat/rw.h"
 
-#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
 #include <netinet/in.h>
 
+#include <dirent.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -314,6 +314,19 @@ pflash(char code[VMB_PATH + 64], char vars[VMB_PATH + 64],
 }
 
 /*
+ * qemu at pid ended, a build's failure: its TERM now, its KILL
+ * VMB_KILL_S on.  vmb_wait's timeout 0 sends neither.
+ */
+static void
+qemu_end(pid_t pid)
+{
+	int	st;
+
+	(void)kill(pid, SIGTERM);
+	(void)vmb_reap(pid, VMO_QEMU, VMB_KILL_S, SIGKILL, 0, &st);
+}
+
+/*
  * The install: qemu, its console a pipe, logged to w/console.log; the
  * prompt answered "a" once.  0 when qemu exited 0 and the installer
  * said CONGRATULATIONS; -1 said.
@@ -414,9 +427,12 @@ install(const struct vmo_fw *fw, const char *w, const char *self)
 	(void)close(in[1]);
 	(void)close(out[0]);
 	(void)close(log);
-	if ((rc = vmb_wait(pid, VMO_QEMU, done ? 60 : 0)) != 0 || !done) {
-		if (done)
-			warnx(VMO_QEMU ": %s", rc < 0 ? "stopped" : "failed");
+	if (!done) {
+		qemu_end(pid);
+		return (-1);
+	}
+	if ((rc = vmb_wait(pid, VMO_QEMU, 60)) != 0) {
+		warnx(VMO_QEMU ": %s", rc < 0 ? "stopped" : "failed");
 		return (-1);
 	}
 	/* The installer's last word, the console's. */
@@ -435,28 +451,62 @@ install(const struct vmo_fw *fw, const char *w, const char *self)
 	return (rc);
 }
 
-/* A free TCP port on 127.0.0.1, the kernel's pick.  It, or -1 said. */
+/* Is socket inode ino one of pid's descriptors?  1 or 0. */
 static int
-port_free(void)
+has_socket(pid_t pid, unsigned long ino)
 {
-	struct sockaddr_in	sin;
-	socklen_t		len = sizeof(sin);
-	int			s, port = -1;
+	struct dirent	*e;
+	DIR		*d;
+	char		 p[64], want[48], got[48];
+	ssize_t		 n;
+	int		 has = 0;
 
-	if ((s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)) < 0) {
-		warn("socket");
-		return (-1);
+	(void)snprintf(want, sizeof(want), "socket:[%lu]", ino);
+	(void)snprintf(p, sizeof(p), "/proc/%ld/fd", (long)pid);
+	if ((d = opendir(p)) == NULL)
+		return (0);
+	while (!has && (e = readdir(d)) != NULL) {
+		if ((n = readlinkat(dirfd(d), e->d_name, got,
+		    sizeof(got) - 1)) < 0)
+			continue;
+		got[n] = '\0';
+		has = strcmp(got, want) == 0;
 	}
-	memset(&sin, 0, sizeof(sin));
-	sin.sin_family = AF_INET;
-	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-	if (bind(s, (struct sockaddr *)&sin, sizeof(sin)) == 0 &&
-	    getsockname(s, (struct sockaddr *)&sin, &len) == 0)
-		port = ntohs(sin.sin_port);
-	else
-		warn("bind");
-	(void)close(s);
-	return (port);
+	(void)closedir(d);
+	return (has);
+}
+
+/*
+ * The port qemu's hostfwd listens on, 127.0.0.1's: hostfwd's port 0, the
+ * kernel's pick at qemu's bind, read back from the LISTEN row of
+ * /proc/<pid>/net/tcp whose socket is pid's.  A port picked here and
+ * bound by qemu after would leave a local user the time between to take
+ * it.  It, or -1: not bound yet.
+ */
+static int
+port_of(pid_t pid)
+{
+	FILE		*f;
+	char		 p[64], line[256];
+	unsigned int	 addr, port, st;
+	unsigned long	 ino;
+	int		 found = -1;
+
+	(void)snprintf(p, sizeof(p), "/proc/%ld/net/tcp", (long)pid);
+	if ((f = fopen(p, "re")) == NULL)
+		return (-1);
+	while (found < 0 && fgets(line, sizeof(line), f) != NULL) {
+		/* sl local rem st tx:rx tr:when retrnsmt uid timeout inode */
+		if (sscanf(line, " %*u: %x:%x %*x:%*x %x %*x:%*x %*x:%*x %*x "
+		    "%*u %*u %lu", &addr, &port, &st, &ino) != 4)
+			continue;
+		/* 0A: LISTEN; the address as the kernel holds it, raw. */
+		if (st == 0x0A && addr == htonl(INADDR_LOOPBACK) &&
+		    has_socket(pid, ino))
+			found = (int)port;
+	}
+	(void)fclose(f);
+	return (found);
 }
 
 /* The prep's script, w/prep.sh: the wait, the seed's script, the rest. */
@@ -486,20 +536,22 @@ prep_script(const char *path)
 }
 
 /*
- * The prep boot: the disk booted, sshd on 127.0.0.1's port, the script
- * run as root by ssh, qemu's exit after its halt.  0, or -1 said.
+ * The prep boot: the disk booted, sshd on a port of 127.0.0.1 qemu picks
+ * (port_of), the script run as root by ssh, qemu's exit after its halt.
+ * 0, or -1 said.
  */
 static int
 prep(const struct vmo_fw *fw, const char *w)
 {
 	char		 code[VMB_PATH + 64], vars[VMB_PATH + 64];
-	char		 disk[VMB_PATH + 64], net[128], con[VMB_PATH + 64];
-	char		 key[VMB_PATH], sp[VMB_PATH], ps[8], p[VMB_PATH];
+	char		 disk[VMB_PATH + 64], con[VMB_PATH + 64];
+	char		 key[VMB_PATH], sp[VMB_PATH], ps[12], p[VMB_PATH];
 	const char	*argv[] = { VMO_QEMU, "-name", "swm-image-" VMO_NAME,
 	    "-machine", "q35,accel=kvm", "-cpu", "host", "-m", "1G", "-smp",
 	    "2", "-nodefaults", "-display", "none", "-vga", "none",
 	    "-no-reboot", "-drive", code, "-drive", vars, "-drive", disk,
-	    "-netdev", net, "-device", "virtio-net-pci,netdev=n0", "-device",
+	    "-netdev", "user,id=n0,hostfwd=tcp:127.0.0.1:0-:22",
+	    "-device", "virtio-net-pci,netdev=n0", "-device",
 	    "virtio-rng-pci", "-chardev", con, "-serial", "chardev:con",
 	    NULL };
 	/* ssh's own words (the halt's "closed by remote host") not said. */
@@ -511,23 +563,19 @@ prep(const struct vmo_fw *fw, const char *w)
 	    "LogLevel=QUIET", "root@127.0.0.1", "sh", "-s", NULL };
 	time_t		 t0;
 	pid_t		 pid, sp_pid;
-	int		 port, fd, st, rc = -1;
+	int		 port = -1, fd, st, rc = -1;
 
-	if ((port = port_free()) < 0 ||
-	    prep_script(vmb_at(sp, sizeof(sp), w, "prep.sh")) != 0)
+	if (prep_script(vmb_at(sp, sizeof(sp), w, "prep.sh")) != 0)
 		return (-1);
-	(void)snprintf(ps, sizeof(ps), "%d", port);
 	vmb_at(key, sizeof(key), w, "key");
 	pflash(code, vars, fw, w);
 	(void)snprintf(disk, sizeof(disk), "file=%s,if=virtio,format=qcow2",
 	    vmb_at(p, sizeof(p), w, "disk.qcow2"));
-	(void)snprintf(net, sizeof(net), "user,id=n0,hostfwd=tcp:127.0.0.1:"
-	    "%d-:22", port);
 	(void)snprintf(con, sizeof(con), "file,id=con,path=%s,append=on",
 	    vmb_at(p, sizeof(p), w, "console.log"));
 	if ((pid = vmb_spawn(argv, -1, -1)) < 0)
 		return (-1);
-	/* sshd up: ssh's true, till VMO_SSH_S. */
+	/* sshd up: its port read back, then ssh's true, till VMO_SSH_S. */
 	for (t0 = time(NULL); ; ) {
 		const char	*t[sizeof(ssh) / sizeof(ssh[0])];
 
@@ -542,7 +590,9 @@ prep(const struct vmo_fw *fw, const char *w)
 				return (-1);
 			goto out;
 		}
-		if (vmb_run(t, 30) == 0)
+		if (port < 0 && (port = port_of(pid)) >= 0)
+			(void)snprintf(ps, sizeof(ps), "%d", port);
+		if (port >= 0 && vmb_run(t, 30) == 0)
 			break;
 		if (time(NULL) - t0 > VMO_SSH_S) {
 			warnx("prep: no sshd in %d s", VMO_SSH_S);
@@ -564,7 +614,7 @@ prep(const struct vmo_fw *fw, const char *w)
 		warnx("prep: no halt");
 	return (rc == 0 ? 0 : -1);
 out:
-	(void)vmb_wait(pid, VMO_QEMU, 0);
+	qemu_end(pid);
 	return (-1);
 }
 
