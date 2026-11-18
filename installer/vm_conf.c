@@ -55,10 +55,18 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The options the tool sets, or that would take qemu from runit. */
+/*
+ * The options the tool sets, and those that would hand qemu to another:
+ * a monitor (a chardev's mon: too, argv_take), a debugger's stub (gdb,
+ * s), qtest's, a migration's input, a stop before the first
+ * instruction, its process away from runit (daemonize, run-with), and
+ * the tool's seccomp filter (sandbox).  A guard of the tool's own
+ * options: a VM's YAML is root's.
+ */
 static const char *const	vm_reserved[] = {
 	"name", "qmp", "qmp-pretty", "monitor", "mon", "daemonize",
-	"readconfig", "sandbox", NULL
+	"readconfig", "gdb", "s", "qtest", "incoming", "S", "run-with",
+	"sandbox", NULL
 };
 
 /*
@@ -498,6 +506,9 @@ argv_take(void *arg, const char *key, const char *v, size_t n, int item)
 	for (i = 0; vm_tool_keys[i] != NULL; i++)
 		if (strcmp(key, vm_tool_keys[i]) == 0)
 			return (NULL);
+	/* A chardev's mon: muxes the monitor, HMP, onto it. */
+	if (v != NULL && strncmp(v, "mon:", 4) == 0)
+		return ("mon:, a monitor, the tool's");
 	if (strcmp(key, "snapshot") == 0)
 		*t->snapshot = 1;
 	(void)snprintf(flag, sizeof(flag), "-%s", key);

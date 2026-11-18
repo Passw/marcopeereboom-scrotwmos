@@ -52,7 +52,7 @@ static const struct {
 	{ "device: [virtio-net-pci,netdev=n0, virtio-rng-pci]\n",
 	  "-device|virtio-net-pci|-device|netdev=n0|-device|virtio-rng-pci",
 	  NULL },
-	{ "{m: 1G, S: }\n", "-m|1G|-S", NULL },
+	{ "{m: 1G, no-reboot: }\n", "-m|1G|-no-reboot", NULL },
 	{ "---\nm: 1G\n...\n", "-m|1G", NULL },
 	{ "# a VM\nm: 1G   # its memory\n", "-m|1G", NULL },
 	/* No YAML typing: each value as written. */
@@ -98,6 +98,16 @@ static const struct {
 	{ "daemonize:\n", NULL, "f.yaml:1: daemonize: the tool's" },
 	{ "readconfig: a.cfg\n", NULL, "f.yaml:1: readconfig: the tool's" },
 	{ "sandbox: off\n", NULL, "f.yaml:1: sandbox: the tool's" },
+	{ "gdb: tcp::1234\n", NULL, "f.yaml:1: gdb: the tool's" },
+	{ "s:\n", NULL, "f.yaml:1: s: the tool's" },
+	{ "qtest: unix:/x\n", NULL, "f.yaml:1: qtest: the tool's" },
+	{ "incoming: defer\n", NULL, "f.yaml:1: incoming: the tool's" },
+	{ "S:\n", NULL, "f.yaml:1: S: the tool's" },
+	{ "run-with: user=root\n", NULL, "f.yaml:1: run-with: the tool's" },
+	{ "serial: mon:stdio\n", NULL,
+	  "f.yaml:1: serial: mon:, a monitor, the tool's" },
+	{ "chardev:\n  - null,id=c\n  - 'mon:unix:/x'\n", NULL,
+	  "f.yaml:3: chardev: mon:, a monitor, the tool's" },
 	{ "chardev: socket,id=swmcon,path=/x\n", NULL,
 	  "f.yaml:1: chardev: ids swm* are the tool's" },
 	{ "device:\n  - e1000\n  - virtconsole,id=swmcon0\n", NULL,
@@ -329,7 +339,7 @@ main(void)
 	 * last; written out and read back, each value as it was.
 	 */
 	{
-		static const char	f1[] = "m: 1G\ndevice: [a, b]\nS:\n"
+		static const char	f1[] = "m: 1G\ndevice: [a, b]\nno-reboot:\n"
 		    "k: ''\n";
 		static const char	f2[] = "m: 4G\ndevice: c\n"
 		    "append: 'console=ttyS0 root=\"/dev/vda\"'\nx: 'y:'\n";
@@ -348,10 +358,10 @@ main(void)
 			    sizeof(why));
 		joined(&a, 0, got, sizeof(got));
 		tally_check(rc == 0 && y != NULL && strcmp(got, "-m|4G|-device|"
-		    "c|-device|d,mac=1|-S|-append|console=ttyS0 root=\"/dev/vda\""
+		    "c|-device|d,mac=1|-no-reboot|-append|console=ttyS0 root=\"/dev/vda\""
 		    "|-x|y:|-drive|file=/v/a.qcow2,if=virtio") == 0 &&
-		    strncmp(y, "# head\nm: 4G\ndevice:\n  - c\n  - d,mac=1\nS:\n",
-		    41) == 0, "map: merged, written, read back (%s)", got);
+		    strncmp(y, "# head\nm: 4G\ndevice:\n  - c\n  - d,mac=1\nno-reboot:\n",
+		    49) == 0, "map: merged, written, read back (%s)", got);
 		vm_argv_free(&a);
 		free(y);
 		vm_map_free(&m);
