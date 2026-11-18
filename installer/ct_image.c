@@ -23,6 +23,7 @@
  *   swmtool ct rm <name> [-k]
  *   swmtool ct pass <name>
  *   swmtool ct image list
+ *   swmtool ct image check <image>
  *   swmtool ct image rm <image>
  *   swmtool ct image build void [--repo URL]
  *
@@ -30,7 +31,10 @@
  * ct_work makes in the build range, its ids moved to 0 up
  * (ct_image_take), never changed; CT_IMAGES is root's alone, 0700: the
  * image's setuid files are root's until a create moves them.  Beside
- * it <image>.log.
+ * it <image>.log and <image>.sha256 (CT_SUM), its tree's sum
+ * (ct_tree_sum) when it was built, written before the image is there:
+ * create checks its copy against it before an id moves, and refuses a
+ * copy not that sum's, or an image with none.
  *
  * A container is CT_DIR/<name>/root/, in its wrapper CT_DIR/<name>/
  * (root's, the range's group, CT_WRAP_MODE: no other host user reaches
@@ -763,6 +767,64 @@ lan_taken(const struct vm_text *t, uint32_t addr)
 	return (0);
 }
 
+/*
+ * image's sum there, as create needs it: refused, and said how, for an
+ * image with none (built before sums), unread or malformed.  0, or 1.
+ */
+static int
+image_has_sum(const char *image)
+{
+	char	hex[SHA256_HEX];
+	int	dfd, r;
+
+	if ((dfd = open(CT_IMAGES, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn(CT_IMAGES);
+		return (1);
+	}
+	r = ct_sum_read(dfd, image, hex);
+	(void)close(dfd);
+	if (r == 1)
+		warnx("%s: no sum, built before sums: not used; build it "
+		    "again (swmtool ct image build void), then ct image rm "
+		    "%s", image, image);
+	else if (r != 0)
+		warn("%s/%s" CT_SUM, CT_IMAGES, image);
+	return (r != 0);
+}
+
+/*
+ * name's copy of image, CT_DIR/.new.<name>/root, before any id moves or
+ * seed lands: its tree the image's sum's, or refused, said.  One read:
+ * what create uses is what was built.  0, or -1.
+ */
+static int
+copy_sum_ok(const char *image, const char *name)
+{
+	char	dst[PATH_MAX];
+	int	dfd, r;
+
+	p_new(dst, sizeof(dst), name);
+	(void)strlcat(dst, "/root", sizeof(dst));
+	if ((dfd = open(CT_IMAGES, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn(CT_IMAGES);
+		return (-1);
+	}
+	r = ct_sum_check(dfd, image, AT_FDCWD, dst);
+	(void)close(dfd);
+	if (r == CT_SUM_OK)
+		return (0);
+	if (r == CT_SUM_BAD)
+		warnx("%s: its tree is not its sum's: changed since it was "
+		    "built; not used (ct image check %s)", image, image);
+	else if (r == CT_SUM_NONE)
+		warnx("%s: its sum is gone", image);
+	else
+		warn("%s: its sum", image);
+	return (-1);
+}
+
 /* The YAML's net, as create says it: none, host, lan0, vmnat0, both. */
 static const char *
 net_word(enum ct_net net, const char *const br[], int nb)
@@ -805,6 +867,9 @@ create_locked(const char *name, const char *image, const char *size,
 	if (lan != NULL && lan->dhcp && vm_id_free(NET_DHCP_UID,
 	    "the DHCP engine") != 0)
 		goto out;
+	/* Only an image with its sum: create checks its copy against it. */
+	if (image_has_sum(image) != 0)
+		goto out;
 	if (lan != NULL)
 		ct_lan_str(lan, lw, sizeof(lw));
 	(void)snprintf(head, sizeof(head),
@@ -823,6 +888,7 @@ create_locked(const char *name, const char *image, const char *size,
 	} else if (nat)
 		dns = ns.dns;
 	if (copy_root(img, name, start, &rootfd) != 0 ||
+	    copy_sum_ok(image, name) != 0 ||
 	    seed_root(rootfd, name, w, pass, (uid_t)-1, (gid_t)-1) != 0 ||
 	    resolv_put(rootfd, dns) != 0) {
 		ct_unmake(name, rootfd, start);
@@ -1148,6 +1214,7 @@ ct_image_take(int wfd, const char *dir, const char *name, uid_t uid,
 {
 	struct shift	r = { uid, 0, gid, 0, CT_RANGE_IDS };
 	struct stat	sb;
+	char		sum[PATH_MAX];
 	int		dfd;
 
 	if (fstatat(wfd, "root", &sb, AT_SYMLINK_NOFOLLOW) != 0 ||
@@ -1160,17 +1227,63 @@ ct_image_take(int wfd, const char *dir, const char *name, uid_t uid,
 		warn("root: its ids to 0");
 		return (-1);
 	}
-	/* Its setuid files root's now: dir root's alone. */
+	/*
+	 * Its setuid files root's now: dir root's alone.  Its sum of the
+	 * tree as root has it, written beside it before it is there.
+	 */
 	if ((dfd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-	    O_CLOEXEC)) < 0 || fchmod(dfd, 0700) != 0 ||
-	    renameat(wfd, "root", dfd, name) != 0) {
-		warn("%s/%s", dir, name);
+	    O_CLOEXEC)) < 0 || fchmod(dfd, 0700) != 0) {
+		warn("%s", dir);
 		if (dfd >= 0)
 			(void)close(dfd);
 		return (-1);
 	}
+	if (ct_sum_seal(dfd, name, wfd, "root", 1) != 0) {
+		warn("%s/%s" CT_SUM CT_SUM_NEW, dir, name);
+		(void)close(dfd);
+		return (-1);
+	}
+	(void)snprintf(sum, sizeof(sum), "%s" CT_SUM CT_SUM_NEW, name);
+	if (renameat(wfd, "root", dfd, name) != 0) {
+		warn("%s/%s", dir, name);
+		(void)unlinkat(dfd, sum, 0);
+		(void)close(dfd);
+		return (-1);
+	}
+	if (ct_sum_place(dfd, name) != 0) {
+		warn("%s/%s", dir, sum);
+		(void)close(dfd);
+		return (-1);
+	}
 	(void)close(dfd);
 	return (0);
+}
+
+int
+ct_image_check(const char *image)
+{
+	char	p[PATH_MAX];
+	int	dfd, r;
+
+	(void)snprintf(p, sizeof(p), CT_IMAGES "/%s", image);
+	if (!vm_there(p)) {
+		warnx("%s: no image", image);
+		return (1);
+	}
+	if ((dfd = open(CT_IMAGES, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn(CT_IMAGES);
+		return (1);
+	}
+	r = ct_sum_check(dfd, image, dfd, image);
+	(void)close(dfd);
+	if (r < 0) {
+		warn("%s", p);
+		return (1);
+	}
+	printf("%s: %s\n", image, r == CT_SUM_OK ? "ok" : r == CT_SUM_BAD ?
+	    "bad: its tree is not its sum's" : "no sum: built before sums");
+	return (r == CT_SUM_OK ? 0 : 1);
 }
 
 /* An image's name, a directory's in CT_IMAGES. */
@@ -1180,10 +1293,28 @@ is_image(const struct dirent *d)
 	return (d->d_type == DT_DIR && vm_image_name_ok(d->d_name));
 }
 
+/*
+ * ct image list's sum column: yes (there), - (none), ? (unread).  There
+ * only: ct image check reads the tree.
+ */
+static const char *
+image_sum_word(const char *image)
+{
+	char	hex[SHA256_HEX];
+	int	dfd, r;
+
+	if ((dfd = open(CT_IMAGES, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0)
+		return ("?");
+	r = ct_sum_read(dfd, image, hex);
+	(void)close(dfd);
+	return (r == 0 ? "yes" : r == 1 ? "-" : "?");
+}
+
 int
 ct_image_list(void)
 {
-	return (vm_image_print(CT_IMAGES, is_image, 0));
+	return (vm_image_print(CT_IMAGES, is_image, 0, image_sum_word));
 }
 
 int
@@ -1203,6 +1334,8 @@ ct_image_rm(const char *image)
 		rc = 1;
 	} else {
 		(void)snprintf(p, sizeof(p), CT_IMAGES "/%s.log", image);
+		(void)unlink(p);
+		(void)snprintf(p, sizeof(p), CT_IMAGES "/%s" CT_SUM, image);
 		(void)unlink(p);
 		printf("%s: removed\n", image);
 	}

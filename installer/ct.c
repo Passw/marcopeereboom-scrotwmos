@@ -96,8 +96,8 @@ ct_usage(void)
 	    "       swmtool ct rm <name> [-k]\n"
 	    "       swmtool ct pass <name>\n"
 	    "       swmtool ct port <name> add | rm <proto:host:guest>\n"
-	    "       swmtool ct image list | rm <image> | build void "
-	    "[--repo URL]\n");
+	    "       swmtool ct image list | check <image> | rm <image>\n"
+	    "       swmtool ct image build void [--repo URL]\n");
 }
 
 int
@@ -882,19 +882,24 @@ usage:
 	return (2);
 }
 
-/* ct image list | rm <image> | build void [--repo URL]. */
+/* ct image list | check <image> | rm <image> | build void [--repo URL]. */
 static int
 ct_image(int argc, char **argv)
 {
 	/* The images are root's alone: their setuid files are root's. */
 	if (argc == 1 && strcmp(argv[0], "list") == 0)
 		return (vm_root("ct") != 0 ? 1 : ct_image_list());
-	if (argc == 2 && strcmp(argv[0], "rm") == 0) {
+	if (argc == 2 && (strcmp(argv[0], "rm") == 0 ||
+	    strcmp(argv[0], "check") == 0)) {
 		if (!vm_image_name_ok(argv[1])) {
 			warnx("%s: not an image's name", argv[1]);
 			return (2);
 		}
-		return (vm_root("ct") != 0 ? 1 : ct_image_rm(argv[1]));
+		if (vm_root("ct") != 0)
+			return (1);
+		if (strcmp(argv[0], "rm") == 0)
+			return (ct_image_rm(argv[1]));
+		return (ct_image_check(argv[1]));
 	}
 	if (argc >= 2 && strcmp(argv[0], "build") == 0 &&
 	    strcmp(argv[1], "void") == 0)

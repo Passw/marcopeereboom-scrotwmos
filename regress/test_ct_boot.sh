@@ -534,6 +534,7 @@ if [ "${2:-}" = inner ]; then
 
 	# create, its seed, clone, rm: an image, a size, a user with a key.
 	image_make "$CD/images/img-1" || res IMG "no"
+	"$B/test_ct" seal "$CD/images" img-1 || res SEAL1 "no"
 	chmod 700 "$CD/images"
 	mkdir -p /etc/scrotwmos/ct/recipes/sizes /etc/sv/swm-wl "$W/home/.ssh"
 	printf 'memory: 256M\npids: 64\n' > \
@@ -625,6 +626,7 @@ if [ "${2:-}" = inner ]; then
 	mkdir -p /var/lib/scrotwmos/vm
 	printf 'vmnat0: 10.83.87.2\n' > /var/lib/scrotwmos/vm/v1.yaml
 	nic_image_make "$CD/images/img-2" || res NICIMG "no"
+	"$B/test_ct" seal "$CD/images" img-2 || res SEAL2 "no"
 	# create and clone of a guest on vmnat0 send vmnat its HUP (its
 	# service's control, 'h'), so it pins the new guest: in a mount
 	# namespace of their own, a FIFO there the service's control.
@@ -956,6 +958,7 @@ if [ "${2:-}" = inner ]; then
 		exit 0
 	fi
 	pkg_image_make "$CD/images/img-3" || res PKGIMG "no"
+	"$B/test_ct" seal "$CD/images" img-3 || res SEAL3 "no"
 	# The host's resolver a link to a real file, as systemd-resolved
 	# lays it: -P's run follows it (the proof's /etc an overlay).
 	mv /etc/resolv.conf "$W/resolv.host" 2> /dev/null
@@ -1001,11 +1004,47 @@ if [ "${2:-}" = inner ]; then
 	tail -n +$((_l + 1)) /var/log/ct-p3/current 2> /dev/null |
 	    grep -q "stale -P mark" && res P3STALESAID "yes"
 	"$SWMTOOL" ct stop p3 > /dev/null 2>&1
+
+	# The image's sum, sealed as a build seals it (each image above).
+	# img-u, img-1's copy with none: create refused, said how.  img-s,
+	# img-1's copy sealed: create takes it, check ok, list yes; a file
+	# changed, or an owner: refused, bad; back, ok.
+	cp -a "$CD/images/img-1" "$CD/images/img-u"
+	"$SWMTOOL" ct create cu img-u tiny > "$W/sum0.out" 2>&1
+	res SUMNONE "$? $(grep -c "img-u: no sum" "$W/sum0.out")"
+	[ -e "$CD/cu.yaml" ] || [ -e "$CD/cu" ] || res SUMNONEMADE "no"
+	cp -a "$CD/images/img-1" "$CD/images/img-s"
+	"$B/test_ct" seal "$CD/images" img-s || res SEALS "no"
+	"$SWMTOOL" ct image check img-s > "$W/sum1.out" 2>&1
+	res SUMOK "$? $(cat "$W/sum1.out")"
+	res SUMLIST "$("$SWMTOOL" ct image list | awk 'NR == 1 {
+	    for (i = 1; i <= NF; i++) h[$i] = i }
+	    $1 == "img-u" || $1 == "img-s" { printf "%s=%s ", $1, $h["sum"] }')"
+	"$SWMTOOL" ct create cs1 img-s tiny > "$W/sum2.out" 2>&1
+	res SUMCREATE "$?"
+	"$SWMTOOL" ct rm cs1 > /dev/null 2>&1
+	echo x >> "$CD/images/img-s/etc/rc.local"
+	"$SWMTOOL" ct create cs2 img-s tiny > "$W/sum3.out" 2>&1
+	res SUMREFUSE "$?"
+	grep -q "img-s: its tree is not its sum's" "$W/sum3.out" &&
+	    res SUMREFUSESAID "said"
+	[ -e "$CD/cs2.yaml" ] || [ -e "$CD/cs2" ] || [ -e "$CD/.new.cs2" ] ||
+	    res SUMNOTMADE "yes"
+	"$SWMTOOL" ct image check img-s > "$W/sum4.out" 2>&1
+	res SUMBAD "$? $(cat "$W/sum4.out")"
+	sed -i '$d' "$CD/images/img-s/etc/rc.local"
+	"$SWMTOOL" ct image check img-s > /dev/null 2>&1
+	res SUMBACK "$?"
+	chown 1:1 "$CD/images/img-s/etc/rc.local"
+	"$SWMTOOL" ct image check img-s > "$W/sum5.out" 2>&1
+	res SUMOWNER "$? $(cat "$W/sum5.out")"
+	"$SWMTOOL" ct image rm img-s > /dev/null 2>&1
+	[ -e "$CD/images/img-s.sha256" ] || res SUMRM "gone"
 	exit 0
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=61
+PLAN=66
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 # runbox's cgroup namespace, its cgroup2 the box's alone; the host's
@@ -1583,4 +1622,35 @@ else
 	cat "$W/n1stop.out"
 	fail "nics: stop ${N1STOP:-?}, host ends ${N1GONE:-left}"
 fi
+# sum
+[ "${SEAL1:-}${SEAL2:-}${SEAL3:-}${SEALS:-}" = "" ] &&
+    [ "${SUMNONE:-}" = "1 1" ] && [ "${SUMNONEMADE:-}" = no ] &&
+    pass "sum: an image with no sum: create refused, said how, nothing made" ||
+    fail "sum: no sum: ${SUMNONE:-?}, made ${SUMNONEMADE:-something}," \
+    "seals ${SEAL1:-}${SEAL2:-}${SEAL3:-}${SEALS:-ok}"
+[ "${SUMOK:-}" = "0 img-s: ok" ] && [ "${SUMCREATE:-}" = 0 ] &&
+    [ "${SUMLIST:-}" = "img-s=yes img-u=- " ] &&
+    pass "sum: sealed: check ok, create takes it, list yes and -" ||
+    fail "sum: check ${SUMOK:-?}, create ${SUMCREATE:-?}, list ${SUMLIST:-?}"
+[ "${SUMREFUSE:-}" = 1 ] && [ "${SUMREFUSESAID:-}" = said ] &&
+    [ "${SUMNOTMADE:-}" = yes ] &&
+    pass "sum: a file of the image changed: create refused, nothing made" ||
+    fail "sum: changed: create ${SUMREFUSE:-?} ${SUMREFUSESAID:-unsaid}," \
+    "made ${SUMNOTMADE:-something}"
+case "${SUMBAD:-}" in
+"1 img-s: bad"*)
+	[ "${SUMBACK:-}" = 0 ] &&
+	    pass "sum: check says bad; the file back, ok again" ||
+	    fail "sum: back ${SUMBACK:-?}" ;;
+*)
+	fail "sum: check of a changed image: ${SUMBAD:-?}" ;;
+esac
+case "${SUMOWNER:-}" in
+"1 img-s: bad"*)
+	[ "${SUMRM:-}" = gone ] &&
+	    pass "sum: an owner changed: bad; image rm takes its sum" ||
+	    fail "sum: rm ${SUMRM:-kept}" ;;
+*)
+	fail "sum: an owner changed: ${SUMOWNER:-?}" ;;
+esac
 tally_done

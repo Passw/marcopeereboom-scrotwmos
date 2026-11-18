@@ -1436,7 +1436,7 @@ is_image(const struct dirent *d)
 
 int
 vm_image_print(const char *dir, int (*is)(const struct dirent *),
-    size_t ext)
+    size_t ext, const char *(*sum)(const char *))
 {
 	struct dirent	**d = NULL;
 	struct stat	  sb;
@@ -1455,7 +1455,8 @@ vm_image_print(const char *dir, int (*is)(const struct dirent *),
 		(void)close(dfd);
 		return (1);
 	}
-	printf("%-*s %-5s %s\n", VM_IMAGE_MAX / 2, "name", "size", "date");
+	printf("%-*s %-5s %-*s%s\n", VM_IMAGE_MAX / 2, "name", "size",
+	    sum != NULL ? 10 : 0, "date", sum != NULL ? " sum" : "");
 	for (i = 0; i < n; i++) {
 		if (fstatat(dfd, d[i]->d_name, &sb, AT_SYMLINK_NOFOLLOW) != 0)
 			memset(&sb, 0, sizeof(sb));
@@ -1466,8 +1467,10 @@ vm_image_print(const char *dir, int (*is)(const struct dirent *),
 		if (localtime_r(&sb.st_mtime, &tm) == NULL ||
 		    strftime(date, sizeof(date), "%Y-%m-%d", &tm) == 0)
 			(void)strlcpy(date, "-", sizeof(date));
-		printf("%-*.*s %-5s %s\n", VM_IMAGE_MAX / 2,
-		    (int)(strlen(d[i]->d_name) - ext), d[i]->d_name, size, date);
+		printf("%-*.*s %-5s %-*s%s%s\n", VM_IMAGE_MAX / 2,
+		    (int)(strlen(d[i]->d_name) - ext), d[i]->d_name, size,
+		    sum != NULL ? 10 : 0, date, sum != NULL ? " " : "",
+		    sum != NULL ? sum(d[i]->d_name) : "");
 		free(d[i]);
 	}
 	free(d);
@@ -1479,7 +1482,8 @@ vm_image_print(const char *dir, int (*is)(const struct dirent *),
 int
 vm_image_list(void)
 {
-	return (vm_image_print(VM_IMAGES, is_image, sizeof(".qcow2") - 1));
+	return (vm_image_print(VM_IMAGES, is_image, sizeof(".qcow2") - 1,
+	    NULL));
 }
 
 /*

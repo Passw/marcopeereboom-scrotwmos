@@ -398,7 +398,8 @@ $(B)/test_vm_range: private CFLAGS += -D_GNU_SOURCE $(UBSAN) \
 # swmtool ct with no privilege: a container's YAML (ct_conf_parse), its
 # range (ct_range_scan), its service's files (sv_lay) in a sandbox, and
 # swmtool ct's usage and refusals.
-$(B)/test_ct: ../installer/vm_conf.c ../installer/vm_deps.c \
+$(B)/test_ct: ../installer/vm_conf.c ../installer/vm_deps.c ../installer/ct_sum.c \
+    ../lib/libdigest/sha256.c ../lib/libdigest/sha256.h \
     ../installer/vm_nic.c ../lib/libsession/net_nat.h \
     ../installer/sv.c ../lib/libsession/beneath.c ../lib/libcompat/rw.c \
     ../lib/libsession/seccomp.c ../lib/libsession/seccomp.h \
@@ -4040,7 +4041,7 @@ $(ROOT_OK)/test_vm_addr_ns: $(B)/runbox test_vm_addr_ns.sh tally.sh $(B)/dhcp_se
 	@touch $@
 
 $(ROOT_OK)/test_ct_boot: $(B)/runbox test_ct_boot.sh tally.sh \
-    $(B)/bulk_serve $(B)/netprobe $(B)/dhcp_serve \
+    $(B)/bulk_serve $(B)/netprobe $(B)/dhcp_serve $(B)/test_ct \
     $(BUILDDIR)/installer/swmtool | \
     $(ROOT_OK)
 	@echo "=== Running swmtool ct end to end (a Void root, its runsvdir, runit) ==="

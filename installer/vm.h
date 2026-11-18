@@ -305,10 +305,13 @@ int	vm_seed_put(int dfd, const char *name, const struct vm_who *w,
 	    int boot, const char *pass, const struct vm_nat_seed *ns,
 	    mode_t mode, uid_t uid, gid_t gid);
 
-/* dir's images, is's entries, ext bytes off each name.  0, or 1 said. */
+/*
+ * dir's images, is's entries, ext bytes off each name; with sum, a sum
+ * column, sum's word for each.  0, or 1 said.
+ */
 struct dirent;
 int	vm_image_print(const char *dir, int (*is)(const struct dirent *),
-	    size_t ext);
+	    size_t ext, const char *(*sum)(const char *));
 
 /* A new password, VM_PASS_LEN letters and digits.  0, or -1 said. */
 int	vm_pass_new(char p[VM_PASS_LEN + 1]);

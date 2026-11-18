@@ -18,6 +18,7 @@
 #define SWMTOOL_CT_H
 
 #include "installer/sv.h"
+#include "lib/libdigest/sha256.h"
 #include <net/if.h>
 
 #include <sys/stat.h>
@@ -410,6 +411,31 @@ ct_root_path(char *b, size_t n, const char *name)
 int	ct_pass(const char *name);
 int	ct_image_list(void);
 int	ct_image_rm(const char *image);
+
+/*
+ * The tree sum (ct_sum.c).  tree: name in dirfd's, each entry's path,
+ * type, mode, owner, group, xattrs, a file's size and content's sha256,
+ * a link's target, a device's number, a hard link's first path, sorted
+ * by path, no link followed; its hex into hex.  seal: tfd's tree's sum
+ * written to dfd/<name>CT_SUM, root's, 0444, or with pending to
+ * <name>CT_SUM CT_SUM_NEW, which place renames to CT_SUM once the tree
+ * is there (a build of the same name beside it never loses its sum).
+ * read: dfd/<name>CT_SUM's
+ * hex, 1 when there is none.  check: tfd's tree against it, CT_SUM_OK,
+ * CT_SUM_BAD, CT_SUM_NONE.  0, or -1 with errno.
+ */
+#define CT_SUM		".sha256"
+#define CT_SUM_NEW	".new"	/* a seal pending: placed once the tree is */
+enum { CT_SUM_OK, CT_SUM_BAD, CT_SUM_NONE };
+int	ct_tree_sum(int dirfd, const char *name, char hex[SHA256_HEX]);
+int	ct_sum_seal(int dfd, const char *name, int tfd, const char *tree,
+	    int pending);
+int	ct_sum_place(int dfd, const char *name);
+int	ct_sum_read(int dfd, const char *name, char hex[SHA256_HEX]);
+int	ct_sum_check(int dfd, const char *name, int tfd, const char *tree);
+
+/* ct image check: image's tree against its sum, said.  0, or 1. */
+int	ct_image_check(const char *image);
 
 /*
  * vmb_build_root's take: the build's w/root, its ids moved from the

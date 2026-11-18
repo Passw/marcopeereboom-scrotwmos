@@ -103,14 +103,44 @@ opendir_at(int dirfd)
 /*
  * A walk's way down: each directory it is in below the first, by its
  * name in its parent, its stat as first seen (the identity the way up
- * checks), and where its parent's read resumes.  On the heap: a walk
- * holds one directory open, however deep the tree.
+ * checks), where its parent's read resumes, and how long the path was
+ * before it.  On the heap: a walk holds one directory open, however
+ * deep the tree.
  */
 struct level {
 	char		name[NAME_MAX + 1];
 	struct stat	sb;
 	long		off;
+	size_t		plen;
 };
+
+/* A walk's path below its top, grown as it goes down. */
+struct wpath {
+	char	*b;
+	size_t	 len, max;
+};
+
+/*
+ * p's path at its length at, then name, a slash between when the path
+ * is not empty.  The new length, or 0 with errno (ENOMEM).
+ */
+static size_t
+wpath_put(struct wpath *p, size_t at, const char *name)
+{
+	size_t	n = strlen(name), want = at + (at != 0) + n + 1;
+	char	*t;
+
+	if (want > p->max) {
+		if ((t = realloc(p->b, want * 2)) == NULL)
+			return (0);
+		p->b = t;
+		p->max = want * 2;
+	}
+	if (at != 0)
+		p->b[at++] = '/';
+	memcpy(p->b + at, name, n + 1);
+	return (p->len = at + n);
+}
 
 /*
  * fd's parent, by "..", checked to be the directory the walk came down
@@ -139,35 +169,30 @@ walk_up(int fd, const struct stat *want)
 	return (up);
 }
 
-/*
- * name in dirfd walked, no link followed, after its contents each
- * directory: file(dirfd, name, sb, arg) for each entry not a directory,
- * dir(...) for each directory once what is in it is done, name's own
- * last.  One directory open at a time, its parents left by "..", each
- * checked (walk_up): a tree as deep as it likes takes no more fds.  The
- * first failure stops it.  0, or -1 with errno.
- */
-static int
-walk(int dirfd, const char *name,
-    int (*file)(int, const char *, const struct stat *, const void *),
-    int (*dir)(int, const char *, const struct stat *, const void *),
-    const void *arg)
+int
+walk_beneath(int dirfd, const char *name, walk_fn file, walk_fn dir,
+    void *arg)
 {
 	struct level	*l = NULL, *t;
+	struct wpath	 p = { NULL, 0, 0 };
 	struct dirent	*de;
 	struct stat	 sb, st;
 	DIR		*d;
-	size_t		 n = 0, max = 0;
+	size_t		 n = 0, max = 0, here;
 	long		 off = 0;
-	int		 fd, sub, down, saved, rc = -1;
+	int		 fd, sub, down, saved, rerr, rc = -1;
 
 	if (fstatat(dirfd, name, &sb, AT_SYMLINK_NOFOLLOW) != 0)
 		return (-1);
 	if (!S_ISDIR(sb.st_mode))
-		return (file(dirfd, name, &sb, arg));
+		return (file(dirfd, name, "", &sb, arg));
 	if ((fd = openat(dirfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0)
 		return (-1);
+	if (wpath_put(&p, 0, "") != 0 || p.b == NULL) {
+		(void)close(fd);
+		return (-1);
+	}
 	for (;;) {
 		if ((sub = dup(fd)) < 0 || (d = fdopendir(sub)) == NULL) {
 			if (sub >= 0)
@@ -176,7 +201,11 @@ walk(int dirfd, const char *name,
 		}
 		seekdir(d, off);
 		down = 0;
-		while (!down && (de = readdir(d)) != NULL) {
+		here = p.len;
+		for (;;) {
+			errno = 0;
+			if ((de = readdir(d)) == NULL)
+				break;
 			if (strcmp(de->d_name, ".") == 0 ||
 			    strcmp(de->d_name, "..") == 0)
 				continue;
@@ -184,8 +213,10 @@ walk(int dirfd, const char *name,
 			    AT_SYMLINK_NOFOLLOW) != 0)
 				break;
 			if (!S_ISDIR(st.st_mode)) {
-				if (file(fd, de->d_name, &st, arg) != 0)
+				if (wpath_put(&p, here, de->d_name) == 0 ||
+				    file(fd, de->d_name, p.b, &st, arg) != 0)
 					break;
+				p.b[p.len = here] = '\0';
 				continue;
 			}
 			if (n == max) {
@@ -198,14 +229,20 @@ walk(int dirfd, const char *name,
 			(void)strlcpy(l[n].name, de->d_name,
 			    sizeof(l[n].name));
 			l[n].sb = st;
+			l[n].plen = here;
 			l[n++].off = telldir(d);
 			down = 1;
+			break;
 		}
+		/* NULL with errno set: the read failed, not the end. */
+		rerr = de == NULL ? errno : -1;
 		saved = errno;
 		(void)closedir(d);
 		errno = saved;
 		if (down) {
 			t = &l[n - 1];
+			if (wpath_put(&p, here, t->name) == 0)
+				break;
 			if ((sub = openat(fd, t->name, O_RDONLY | O_DIRECTORY |
 			    O_NOFOLLOW | O_CLOEXEC)) < 0)
 				break;
@@ -220,43 +257,47 @@ walk(int dirfd, const char *name,
 			off = 0;
 			continue;
 		}
-		if (de != NULL)
+		if (rerr != 0)
 			break;
 		/* This directory done: its parent's walk goes on. */
 		if (n == 0) {
 			(void)close(fd);
 			fd = -1;
-			rc = dir(dirfd, name, &sb, arg);
+			rc = dir(dirfd, name, "", &sb, arg);
 			break;
 		}
 		t = &l[--n];
 		if ((fd = walk_up(fd, n > 0 ? &l[n - 1].sb : &sb)) < 0 ||
-		    dir(fd, t->name, &t->sb, arg) != 0)
+		    dir(fd, t->name, p.b, &t->sb, arg) != 0)
 			break;
+		p.b[p.len = t->plen] = '\0';
 		off = t->off;
 	}
 	saved = errno;
 	if (fd >= 0)
 		(void)close(fd);
 	free(l);
+	free(p.b);
 	errno = saved;
 	return (rc);
 }
 
 /* walk's for remove_beneath: a file unlinked, a directory removed. */
 static int
-rm_file(int dirfd, const char *name, const struct stat *sb,
-    const void *arg)
+rm_file(int dirfd, const char *name, const char *path,
+    const struct stat *sb, void *arg)
 {
+	(void)path;
 	(void)sb;
 	(void)arg;
 	return (unlinkat(dirfd, name, 0));
 }
 
 static int
-rm_dir(int dirfd, const char *name, const struct stat *sb,
-    const void *arg)
+rm_dir(int dirfd, const char *name, const char *path,
+    const struct stat *sb, void *arg)
 {
+	(void)path;
 	(void)sb;
 	(void)arg;
 	return (unlinkat(dirfd, name, AT_REMOVEDIR));
@@ -269,7 +310,7 @@ remove_beneath(int dirfd, const char *name)
 		return (0);
 	if (errno != EISDIR && errno != EPERM)
 		return (-1);
-	return (walk(dirfd, name, rm_file, rm_dir, NULL));
+	return (walk_beneath(dirfd, name, rm_file, rm_dir, NULL));
 }
 
 /* A POSIX ACL's xattr (linux/posix_acl_xattr.h): a version, entries. */
@@ -380,14 +421,16 @@ shift_one(int dirfd, const char *name, const struct stat *sb,
 
 /* walk's for shift_beneath: each entry, a directory after its own. */
 static int
-shift_at(int dirfd, const char *name, const struct stat *sb,
-    const void *arg)
+shift_at(int dirfd, const char *name, const char *path,
+    const struct stat *sb, void *arg)
 {
+	(void)path;
 	return (shift_one(dirfd, name, sb, arg));
 }
 
 int
 shift_beneath(int dirfd, const char *name, const struct shift *r)
 {
-	return (walk(dirfd, name, shift_at, shift_at, r));
+	return (walk_beneath(dirfd, name, shift_at, shift_at,
+	    (void *)(uintptr_t)r));
 }

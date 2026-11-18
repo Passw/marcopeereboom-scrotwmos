@@ -18,6 +18,7 @@
 #define SWM_BENEATH_H
 
 #include <sys/types.h>
+#include <sys/stat.h>
 
 #include <dirent.h>
 
@@ -46,6 +47,21 @@ int	mkdir_beneath(int dirfd, const char *path, mode_t mode);
  * offset.  NULL with errno.
  */
 DIR	*opendir_at(int dirfd);
+
+/*
+ * name in dirfd walked, no link followed, after its contents each
+ * directory: file(dirfd, name, path, sb, arg) for each entry not a
+ * directory, dir(...) for each directory once what is in it is done,
+ * name's own last; dirfd the entry's directory's, path its path below
+ * name ("" for name itself).  One directory open at a time, its parents
+ * left by "..", each checked: a tree as deep as it likes takes no more
+ * fds.  The first failure, a callback's or a read's, stops it.  0, or
+ * -1 with errno.
+ */
+typedef int	(*walk_fn)(int, const char *, const char *, const struct stat *,
+		    void *);
+int	walk_beneath(int dirfd, const char *name, walk_fn file, walk_fn dir,
+	    void *arg);
 
 /*
  * name in dirfd gone, and when it is a directory all beneath it: each

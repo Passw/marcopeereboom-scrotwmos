@@ -956,6 +956,175 @@ t_dhcp_id(void)
 	    "engine's uid refused; neither, past it (%d)\n%s", rc, out);
 }
 
+/* p's whole contents, a file made or replaced.  0, or -1. */
+static int
+put_file(const char *p, const char *s, mode_t mode)
+{
+	int	fd, rc;
+
+	if ((fd = open(p, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode)) <
+	    0)
+		return (-1);
+	rc = write(fd, s, strlen(s)) == (ssize_t)strlen(s) &&
+	    fchmod(fd, mode) == 0 ? 0 : -1;
+	(void)close(fd);
+	return (rc);
+}
+
+/*
+ * One tree, W/<t>, its entries made in order (fwd) or the other way:
+ * the same tree either way, whatever order the directory lists.
+ */
+static int
+sum_tree(const char *t, int fwd)
+{
+	static const char *const	dirs[] = { "", "/d", "/d/e" };
+	char				p[PATH_MAX], q[PATH_MAX];
+	int				i, rc = 0;
+
+	for (i = 0; i < 3; i++) {
+		(void)snprintf(p, sizeof(p), "%s/%s%s", W, t, dirs[i]);
+		rc |= mkdir(p, 0755);
+	}
+	for (i = 0; i < 3; i++) {
+		switch (fwd ? i : 2 - i) {
+		case 0:
+			(void)snprintf(p, sizeof(p), "%s/%s/a", W, t);
+			rc |= put_file(p, "one", 0644);
+			break;
+		case 1:
+			(void)snprintf(p, sizeof(p), "%s/%s/d/e/b", W, t);
+			rc |= put_file(p, "two", 0755);
+			break;
+		default:
+			(void)snprintf(q, sizeof(q), "%s/%s/d/l", W, t);
+			rc |= symlink("e/b", q);
+			break;
+		}
+	}
+	return (rc);
+}
+
+/* W/sb's sum, against s1: same (1) or not (0); -1 unread. */
+static int
+sum_same(const char *s1)
+{
+	char	p[PATH_MAX], s2[SHA256_HEX];
+
+	(void)snprintf(p, sizeof(p), "%s/sb", W);
+	if (ct_tree_sum(AT_FDCWD, p, s2) != 0)
+		return (-1);
+	return (strcmp(s1, s2) == 0);
+}
+
+/* rel in W: one of four buffers, so a call may take two of them. */
+static const char *
+wp(const char *rel)
+{
+	static char	p[4][PATH_MAX];
+	static int	k;
+
+	k = (k + 1) % 4;
+	(void)snprintf(p[k], sizeof(p[k]), "%s/%s", W, rel);
+	return (p[k]);
+}
+
+/*
+ * The tree sum: one tree's the same, any order; each change a new one,
+ * the change undone the sum back.  The writer and the reader as an
+ * image's are: sealed, checked ok; changed, bad; no sum, none.
+ */
+static void
+t_sum(void)
+{
+	char	s1[SHA256_HEX], s3[SHA256_HEX];
+	int	rc, dfd;
+
+	rc = sum_tree("sa", 1);
+	rc |= sum_tree("sb", 0);
+	rc |= ct_tree_sum(AT_FDCWD, wp("sa"), s1);
+	rc |= ct_tree_sum(AT_FDCWD, wp("sa"), s3);
+	tally_check(rc == 0 && strcmp(s1, s3) == 0 && sum_same(s1) == 1,
+	    "sum: one tree, made in either order, read twice: one sum");
+	rc = put_file(wp("sb/a"), "One", 0644);
+	tally_check(rc == 0 && sum_same(s1) == 0,
+	    "sum: a file's content changed: another sum");
+	rc = put_file(wp("sb/a"), "one", 0644);
+	tally_check(rc == 0 && sum_same(s1) == 1,
+	    "sum: the content back: the sum back");
+	rc = chmod(wp("sb/d/e/b"), 04755);
+	tally_check(rc == 0 && sum_same(s1) == 0,
+	    "sum: a file's mode changed (setuid): another sum");
+	rc = chmod(wp("sb/d/e/b"), 0755);
+	rc |= chmod(wp("sb/d"), 0700);
+	tally_check(rc == 0 && sum_same(s1) == 0,
+	    "sum: a directory's mode changed: another sum");
+	rc = chmod(wp("sb/d"), 0755);
+	rc |= chmod(wp("sb"), 0700);
+	tally_check(rc == 0 && sum_same(s1) == 0,
+	    "sum: the top's mode changed: another sum");
+	rc = chmod(wp("sb"), 0755);
+	rc |= unlink(wp("sb/d/l"));
+	rc |= symlink("../a", wp("sb/d/l"));
+	tally_check(rc == 0 && sum_same(s1) == 0,
+	    "sum: a link's target changed: another sum");
+	rc = unlink(wp("sb/d/l"));
+	rc |= put_file(wp("sb/d/l"), "e/b", 0777);
+	tally_check(rc == 0 && sum_same(s1) == 0,
+	    "sum: a link made a file, its text the target: another sum");
+	rc = unlink(wp("sb/d/l"));
+	rc |= symlink("e/b", wp("sb/d/l"));
+	rc |= rename(wp("sb/a"), wp("sb/d/a"));
+	tally_check(rc == 0 && sum_same(s1) == 0,
+	    "sum: a file moved, its content the same: another sum");
+	rc = rename(wp("sb/d/a"), wp("sb/a"));
+	rc |= put_file(wp("sb/d/e/c\nd"), "", 0644);
+	tally_check(rc == 0 && sum_same(s1) == 0,
+	    "sum: a file named with a newline added: another sum");
+	rc = unlink(wp("sb/d/e/c\nd"));
+	rc |= unlink(wp("sb/a"));
+	tally_check(rc == 0 && sum_same(s1) == 0,
+	    "sum: a file removed: another sum");
+	rc = put_file(wp("sb/a"), "one", 0644);
+	rc |= link(wp("sb/a"), wp("sb/d/h"));
+	rc |= ct_tree_sum(AT_FDCWD, wp("sb"), s3);
+	tally_check(rc == 0 && sum_same(s1) == 0,
+	    "sum: a hard link added: another sum");
+	rc = unlink(wp("sb/d/h"));
+	rc |= put_file(wp("sb/d/h"), "one", 0644);
+	tally_check(rc == 0 && sum_same(s3) == 0,
+	    "sum: a hard link and a copy of its file: not one sum");
+	rc = unlink(wp("sb/d/h"));
+	if (setxattr(wp("sb/a"), "user.swm", "x", 1, 0) == 0) {
+		tally_check(sum_same(s1) == 0,
+		    "sum: an xattr added: another sum");
+		(void)removexattr(wp("sb/a"), "user.swm");
+	} else
+		tally_skip("sum: an xattr added: no user xattrs here");
+	tally_check(rc == 0 && sum_same(s1) == 1,
+	    "sum: the tree as it was: its first sum");
+	/* The writer and the reader, an image's. */
+	if ((dfd = open(W, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+		tally_fail("sum: %s", W);
+		return;
+	}
+	rc = ct_sum_check(dfd, "sb", dfd, "sb");
+	tally_check(rc == CT_SUM_NONE, "sum: no sum: none (%d)", rc);
+	rc = ct_sum_seal(dfd, "sb", dfd, "sb", 0) != 0 ? -1 :
+	    ct_sum_check(dfd, "sb", dfd, "sb");
+	tally_check(rc == CT_SUM_OK && ct_sum_read(dfd, "sb", s3) == 0 &&
+	    strcmp(s3, s1) == 0, "sum: sealed: ok, its file the sum (%d)", rc);
+	(void)put_file(wp("sb/a"), "One", 0644);
+	rc = ct_sum_check(dfd, "sb", dfd, "sb");
+	tally_check(rc == CT_SUM_BAD, "sum: changed after the seal: bad (%d)",
+	    rc);
+	(void)unlink(wp("sb.sha256"));
+	(void)put_file(wp("sb.sha256"), "short\n", 0444);
+	rc = ct_sum_check(dfd, "sb", dfd, "sb");
+	tally_check(rc == -1, "sum: a malformed sum file: refused (%d)", rc);
+	(void)close(dfd);
+}
+
 /* create, clone, rm, pass, image: refused before root is asked. */
 static void
 t_create_args(void)
@@ -976,6 +1145,7 @@ t_create_args(void)
 		{ "create ../w void-1 small", "../w void-1 small: a name", 2 },
 		{ "clone web ../x", "web ../x: not containers' names", 2 },
 		{ "image frob", "usage:", 2 },
+		{ "image check ../x", "../x: not an image's name", 2 },
 	};
 	char		cmd[PATH_MAX + 128], out[1024];
 	size_t		i;
@@ -998,6 +1168,25 @@ t_create_args(void)
 		tally_skip("args: rm not root: root");
 }
 
+/* dir/name's sum written beside it, as ct_image_take writes it.  0 or 1. */
+static int
+seal_inner(const char *dir, const char *name)
+{
+	int	dfd, rc;
+
+	if ((dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+		perror(dir);
+		return (1);
+	}
+	/* As ct_image_take: pending, then placed once the tree is there. */
+	rc = ct_sum_seal(dfd, name, dfd, name, 1) != 0 ||
+	    ct_sum_place(dfd, name) != 0;
+	if (rc != 0)
+		perror(name);
+	(void)close(dfd);
+	return (rc != 0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1005,7 +1194,10 @@ main(int argc, char **argv)
 
 	if (argc == 3 && strcmp(argv[1], "shift") == 0)
 		return (shift_inner(argv[2]));
-	tally_plan(126);
+	/* test_ct_boot's: an image sealed as its build seals it. */
+	if (argc == 4 && strcmp(argv[1], "seal") == 0)
+		return (seal_inner(argv[2], argv[3]));
+	tally_plan(146);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
@@ -1023,6 +1215,7 @@ main(int argc, char **argv)
 	t_subid();
 	t_shift(argv[0]);
 	t_create_args();
+	t_sum();
 	t_dhcp_id();
 	(void)snprintf(b, sizeof(b), "rm -rf -- %s", W);
 	(void)system(b);
