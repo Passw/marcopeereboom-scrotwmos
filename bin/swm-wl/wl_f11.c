@@ -18,13 +18,14 @@
  * wl_f11.c -- F11, the time travel panel (doc/design-timemachine.md,
  * "The screen").  The body's lines keep their rows in every state: line
  * 1 where the user is, F11_FIELD to F11_FIELD_END the fields, a label and
- * one value each, F11_ANSWER the answer, F11_SETKEYS the settings' keys,
- * F11_HEADER the list's header, the list from F11_LIST; a question is a
- * box over the list's top.  Line 0 is the keys line, at the foot, naming
- * only the points' keys that work now: Enter a point's details, m mounts
- * it, u unmounts it.  o turns points on or off, d deletes every point, p
- * lists the USB disks to make one the backup place; each asks first, y
- * does it.
+ * one value each, F11_ANSWER the answer, F11_HEADER the list's header,
+ * the list from F11_LIST; a question is a box over the list's top.  At
+ * the foot, two lines of keys, each naming only the keys that work now:
+ * F11_SETKEYS the settings' (o turns points on or off, d deletes all
+ * points, p lists the USB disks to set one up as the backup place, s
+ * shows the share's points or the home's; o, d and p each ask first),
+ * and line 0 the points' (Enter a point's details, m mounts it, u
+ * unmounts it).
  */
 
 #include "bin/swm-wl/wl_f11.h"
@@ -555,7 +556,7 @@ f11_mount_key(const struct f11 *f)
 
 /*
  * The keys line: the keys that work now, and only those; the points'
- * on it, the settings' on their own line over the list (f11_setkeys).
+ * on it, the settings' on the line over it (f11_setkeys).
  */
 static void
 f11_keys(const struct f11 *f, char *raw, size_t len)
@@ -597,13 +598,14 @@ f11_setkeys(const struct f11 *f, char *raw, size_t len)
 		return;
 	if (f->share)
 		(void)snprintf(raw, len, "%s", f11_busy(f) ? "" :
-		    "  s my home");
+		    "s show my home's points");
 	else
-		(void)snprintf(raw, len, "  o turn %s    %s%s%s",
+		(void)snprintf(raw, len, "o turn points %s    %s%s%s",
 		    s->on ? "off" : "on", s->npoints > 0 &&
-		    !f11_any_mounted(s) ? "d delete every point    " : "",
-		    s->place.kind == 0 ? "p make a backup place    " : "",
-		    s->share_there && !f11_busy(f) ? "s the share" : "");
+		    !f11_any_mounted(s) ? "d delete all points    " : "",
+		    s->place.kind == 0 ? "p set up a backup place    " : "",
+		    s->share_there && !f11_busy(f) ?
+		    "s show the share's points" : "");
 }
 
 /* Line 1: the session, and where in it F11 is. */
@@ -622,7 +624,7 @@ f11_title(const struct f11 *f, char *raw, size_t len)
 	else
 		(void)snprintf(raw, len, "Session %s%s", f->session[0] != '\0' ?
 		    f->session : "-", f->level == F11_PLACE ?
-		    " > make a backup place" : f->share ? " > share" : "");
+		    " > set up a backup place" : f->share ? " > share" : "");
 }
 
 /* An hour ("YYYYMMDDTHHZ") as the clock says it, its day too; "never". */
@@ -950,8 +952,9 @@ f11_box(const struct f11 *f, int k, char *raw, size_t len)
 	case HELPER_TM_DELETE:
 		n = 5;
 		if (k == 1)
-			(void)snprintf(w, sizeof(w), "Delete every point: %u "
-			    "points?", f->count);
+			(void)snprintf(w, sizeof(w), f->count == 1 ?
+			    "Delete the one point?" : "Delete all %u points?",
+			    f->count);
 		else if (k == 2)
 			(void)snprintf(w, sizeof(w), "The backups on the "
 			    "backup place stay.");

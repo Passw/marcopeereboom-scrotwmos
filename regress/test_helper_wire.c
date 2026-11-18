@@ -4293,6 +4293,12 @@ async_session_cases(void)
 		resp.pid = -1;
 		if (write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp))
 			_exit(1);
+		/* END, no body: answered 0. */
+		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
+		    cmd.op != HELPER_OP_END ||
+		    cmd.version != HELPER_VERSION ||
+		    write(sv[1], &resp, sizeof(resp)) != (ssize_t)sizeof(resp))
+			_exit(1);
 		/* DESTROY, of the session CREATE recorded. */
 		if (fake_readn(sv[1], &cmd, sizeof(cmd)) != 0 ||
 		    cmd.op != HELPER_OP_DESTROY ||
@@ -4322,22 +4328,26 @@ async_session_cases(void)
 	    (void *)(uintptr_t)HELPER_OP_CREATE);
 	privsep_async_device("1-1", HELPER_DEVICE_CHECK, 0, async_done,
 	    (void *)(uintptr_t)HELPER_OP_DEVICE);
+	privsep_async_end(async_done, (void *)(uintptr_t)HELPER_OP_END);
 	took = sense_now() - t0;
 	printf("  a monitor 1 s slow: a session's start and a device's check "
 	    "returned in %lld ms\n", took);
 	ASSERT(took <= SENSE_STEP_MS && async_n == 0,
-	    "CREATE and DEVICE CHECK: the loop never waits, no done inside");
+	    "CREATE, DEVICE CHECK and END: the loop never waits, no done "
+	    "inside");
 	pfd.fd = sv[0];
 	pfd.events = POLLIN;
-	while (async_n < 2 && sense_now() - t0 < 5000) {
+	while (async_n < 3 && sense_now() - t0 < 5000) {
 		pfd.revents = 0;
 		if (poll(&pfd, 1, 100) == 1)
 			(void)privsep_async_take();
 	}
-	ASSERT(async_n == 2 && async_op[0] == HELPER_OP_CREATE &&
+	ASSERT(async_n == 3 && async_op[0] == HELPER_OP_CREATE &&
 	    async_rc[0] == 0 && c.pid == 4321 && c.bus_fd >= 0 &&
 	    c.frame_fd == -1 && async_op[1] == HELPER_OP_DEVICE &&
-	    async_rc[1] == 0, "CREATE's pid and bus end; the device kept");
+	    async_rc[1] == 0 && async_op[2] == HELPER_OP_END &&
+	    async_rc[2] == 0, "CREATE's pid and bus end; the device kept; END "
+	    "answered");
 	(void)close(c.bus_fd);
 	t0 = sense_now();
 	privsep_async_destroy("work", 100);

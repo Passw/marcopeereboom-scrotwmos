@@ -1286,28 +1286,39 @@ suite(int argc, char **argv)
 	    "deleted, the rest kept");
 
 	/*
-	 * Power-down: the box quitting, b
-	 * written after its hour's point, then closed as a session's end
-	 * closes it; the last points: b's hour's point replaced by b as it
-	 * was closed, the late file in it.  (The unchanged case is
+	 * Power-down (doc/design-points-later.md, E): the box going down
+	 * (the share by the host's quitting, SIGTERM; b by tt_ending, the
+	 * compositor's END), b and the share written after their hour's
+	 * point, then closed as a session's end and the share's close close
+	 * them; the last points: each hour's point replaced by the image as
+	 * it was closed, the late file in it.  (The unchanged case is
 	 * test_mon_points's, on plain files.)
 	 */
 	{
 		uint64_t	bs;
-		int		late;
+		int		late, sh_late;
+		char		q[PATH_MAX];
 
 		point_path(b, hour, p, sizeof(p));
 		bs = file_sum(p);
 		late = put(b, "late", "late") == 0;
-		quitting = 1;
+		sh_late = put(sh, "late", "late") == 0;
+		quitting = 1;	/* SIGTERM: the share closed */
+		home_down(t, sh, TT_SHARE_SLOT);
+		sh->added = sh->mounted = sh->mapped = 0;
+		quitting = 0;
+		tt_ending(t);	/* END: b closed */
 		home_down(t, b, slots[1]);
 		b->added = b->mounted = b->mapped = 0;
 		tt_last_points(t);
-		quitting = 0;
 		tally_check(late && bs != 0 && file_sum(p) != bs &&
 		    file_sum(p) == file_sum(b->img),
 		    "power-down: b, changed, its last point the image as "
 		    "closed");
+		point_path(sh, hour, q, sizeof(q));
+		tally_check(sh_late && file_sum(q) != 0 &&
+		    file_sum(q) == file_sum(sh->img),
+		    "power-down: the share, changed, its last point too");
 	}
 
 clean:

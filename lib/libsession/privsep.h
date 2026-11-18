@@ -357,6 +357,12 @@ void	privsep_async_wifi(struct helper_wifi *, privsep_done_fn, void *);
 void	privsep_async_settings(struct helper_settings *, privsep_done_fn,
 	    void *);
 void	privsep_async_sleep(char *why, privsep_done_fn, void *);
+/*
+ * END: the box is going down (F10's reboot or power off, the power key).
+ * The monitor marks it before it answers, so each session that stops
+ * after the answer gets its last point (doc/design-points-later.md, E).
+ */
+void	privsep_async_end(privsep_done_fn, void *);
 void	privsep_sleep_line(char *msg, size_t len, const char *err);
 void	privsep_async_device(const char *name, uint32_t mode, uint32_t id,
 	    privsep_done_fn, void *);

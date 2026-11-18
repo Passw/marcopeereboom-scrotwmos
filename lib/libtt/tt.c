@@ -403,6 +403,7 @@ struct tt {
 	/* A drop's list's dir/first: the same again, its unlinks failed. */
 	char			points_first[TT_DIR_MAX + POINTS_NAME_LEN + 2];
 	struct tt_frees		frees;
+	int			ending;	/* tt_ending: the homes' last points */
 };
 
 _Static_assert(POINTS_MAX == HELPER_TM_POINTS, "F11's points are POINTS_MAX");
@@ -4435,7 +4436,7 @@ tt_home_gone(struct tt *t, int slot)
 	h->active = 0;
 	tt_seen_drop(t, h->dir);	/* its record as it ran: read again */
 	/* The box going down: a last point once it is closed (E). */
-	h->last = tt_quitting(t) && monitor_points_on(t, h) &&
+	h->last = (t->ending || tt_quitting(t)) && monitor_points_on(t, h) &&
 	    !t->points_noreflink;
 	/* Its quiesce socket the host's, closed after this: forgotten. */
 	h->qz_fd = -1;
@@ -4463,6 +4464,13 @@ tt_home_gone(struct tt *t, int slot)
 		t->point.killed = 1;
 	}
 	return (1);
+}
+
+void
+tt_ending(struct tt *t)
+{
+	if (t != NULL)
+		t->ending = 1;
 }
 
 /*

@@ -2014,6 +2014,13 @@ privsep_async_sleep(char *why, privsep_done_fn done,
 }
 
 void
+privsep_async_end(privsep_done_fn done, void *arg)
+{
+	privsep_async_call(HELPER_OP_END, NULL, 0, NULL, 0, 0, NULL, 0, done,
+	    arg);
+}
+
+void
 privsep_sleep_line(char *msg, size_t len, const char *err)
 {
 	(void)snprintf(msg, len, "%s", err);

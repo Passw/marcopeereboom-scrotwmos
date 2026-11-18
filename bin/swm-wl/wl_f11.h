@@ -39,16 +39,17 @@
 #define F11_FIELD	4	/* the first field, a label and one value */
 #define F11_FIELD_END	12	/* the last */
 #define F11_ANSWER	13	/* the answer line, under the fields */
-#define F11_SETKEYS	14	/* the settings' keys, over the list */
-#define F11_HEADER	15	/* the list's header */
-#define F11_ROWS	13	/* the list's rows, from F11_LIST */
+#define F11_HEADER	15	/* the list's header, a blank line over it */
+#define F11_ROWS	11	/* the list's rows, from F11_LIST, a blank under */
 #define F11_LIST	16
+/* The settings' keys: the body's last line, over the keys line. */
+#define F11_SETKEYS	(F11_LINES - 1)
 /* The disaster recovery page: its header, its rows to the body's end. */
 #define F11_DR_ROWS	(F11_LINES - F11_DR - 1)
 #define F11_WIDTH	106	/* PANEL_COLS less the frame */
 
 #define F11_TOP		0
-#define F11_PLACE	1	/* the USB disks, to make one the place */
+#define F11_PLACE	1	/* the USB disks, to set one up as the place */
 #define F11_POINT	2	/* a point's details, Enter's */
 #define F11_DRPAGE	3	/* disaster recovery: each image, the phrase */
 #define F11_SEL_DR	(-1)	/* sel on the Disaster recovery row */

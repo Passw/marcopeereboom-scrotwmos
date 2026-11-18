@@ -53,7 +53,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		66	/* v66: a place's address and
+#define HELPER_VERSION		67	/* v67: END, the box going down;
+					 * v66: a place's address and
 					 * the disk it was found on;
 					 * v65: DISK_STATUS's phrase
 					 * and share;
@@ -188,6 +189,7 @@
 #define HELPER_OP_GPU_REVOKE	20	/* F9: a ROM record evicted */
 #define HELPER_OP_NIC_MEASURE	21	/* F5: a NIC measured, approved */
 #define HELPER_OP_GPU_TOP	22	/* F2: the display GPU's busy */
+#define HELPER_OP_END		23	/* the box going down: F10, power */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)

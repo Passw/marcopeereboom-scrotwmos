@@ -6621,6 +6621,22 @@ eye_tick(void *data)
 	return (0);
 }
 
+/*
+ * END answered (or failed: no monitor, the stream dead): only now is
+ * each session told to stop, so the monitor knows the box is going down
+ * before the first one closes, and gives each its last point.
+ */
+static void
+the_end_stop(int rc, const char *err, void *arg)
+{
+	(void)arg;
+	if (rc != 0)
+		warnx("end: the monitor not told: %s", err);
+	session_bus_stop_all();
+	eye_t0 = session_now_ms();	/* the sessions' wait from their stop */
+	warnx("end: %d sessions told to stop", session_bus_left());
+}
+
 void
 panel_the_end(void)
 {
@@ -6632,8 +6648,7 @@ panel_the_end(void)
 	int				 side;
 
 	panel_close();
-	session_bus_stop_all();
-	warnx("end: %d sessions told to stop", session_bus_left());
+	privsep_async_end(the_end_stop, NULL);
 	argb_to_float(PANEL_BLACK, black);
 	if (panel_tree != NULL)
 		tree = wlr_scene_tree_create(panel_tree);

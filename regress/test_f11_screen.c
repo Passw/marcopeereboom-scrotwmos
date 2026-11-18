@@ -210,7 +210,7 @@ screen(const char *name, char *why, size_t len)
 	return (true);
 }
 
-/* The keys named: on the keys line, or the settings' over the list. */
+/* The keys named: on the keys line, or the settings' over it. */
 static bool
 keys_say(const char *s)
 {
@@ -323,22 +323,22 @@ main(void)
 
 	/* keys: what the keys line names works, what it does not, does not. */
 	world(true, 40, true, 0);
-	ok = keys_say("Up/Down select") && keys_say("o turn off") &&
-	    keys_say("d delete every point") && !keys_say("p make") &&
+	ok = keys_say("Up/Down select") && keys_say("o turn points off") &&
+	    keys_say("d delete all points") && !keys_say("p set up") &&
 	    keys_say("Esc close");
 	ok = ok && press(XKB_KEY_Down) == F11_DRAW && f.sel == 1;
 	ok = ok && press(XKB_KEY_Delete) == F11_NONE &&
 	    press(XKB_KEY_p) == F11_NONE && f.ask == 0 && f.level == F11_TOP;
 	world(true, 0, false, 1);
 	/* No point: the Disaster recovery row alone, under the cursor. */
-	ok = ok && keys_say("o turn off") && !keys_say("d delete") &&
+	ok = ok && keys_say("o turn points off") && !keys_say("d delete") &&
 	    keys_say("Enter details") && !keys_say("m mount") &&
-	    keys_say("p make a backup place") && f.sel == F11_SEL_DR &&
+	    keys_say("p set up a backup place") && f.sel == F11_SEL_DR &&
 	    press(XKB_KEY_d) == F11_NONE && press(XKB_KEY_Down) == F11_DRAW &&
 	    f.sel == F11_SEL_DR && press(XKB_KEY_Return) == F11_DRAW &&
 	    f.level == F11_DRPAGE && f11_back(&f) && f.level == F11_TOP;
 	world(false, 0, false, 0);
-	ok = ok && keys_say("o turn on");
+	ok = ok && keys_say("o turn points on");
 	tally_check(ok, "keys: the keys line names only what works; Delete "
 	    "and p on the points do nothing, d with no point nothing, Enter "
 	    "the Disaster recovery row's page");
@@ -360,7 +360,7 @@ main(void)
 	f11_answer(&f, HELPER_TM_OFF, 0, "");
 	ok = ok && f.pw.len == 0 && f.pw.pass[0] == '\0';
 	ok = ok && press(XKB_KEY_d) == F11_DRAW && f.ask == HELPER_TM_DELETE &&
-	    f.count == 40 && any_line("Delete every point: 40 points?") &&
+	    f.count == 40 && any_line("Delete all 40 points?") &&
 	    keys_say("Enter delete");
 	ok = ok && press(XKB_KEY_y) == F11_NONE && f.ask == HELPER_TM_DELETE;
 	(void)type("p");
@@ -385,7 +385,7 @@ main(void)
 	(void)press(XKB_KEY_p);
 	ok = ok && f.level == F11_PLACE && keys_say("Esc back");
 	line(1, raw, sizeof(raw));
-	ok = ok && strstr(raw, "> make a backup place") != NULL;
+	ok = ok && strstr(raw, "> set up a backup place") != NULL;
 	(void)press(XKB_KEY_Return);
 	ok = ok && f.ask == HELPER_TM_PLACE && f11_back(&f) && f.ask == 0 &&
 	    f.level == F11_PLACE;
@@ -529,11 +529,11 @@ main(void)
 	/* list: position, scroll, Home and End. */
 	world(true, 40, true, 0);
 	line(F11_HEADER, raw, sizeof(raw));
-	ok = strstr(raw, "1-13 of 40") != NULL;
+	ok = strstr(raw, "1-11 of 40") != NULL;
 	ok = ok && press(XKB_KEY_End) == F11_DRAW && f.sel == 39 &&
 	    f.top == 40 - F11_ROWS;
 	line(F11_HEADER, raw, sizeof(raw));
-	ok = ok && strstr(raw, "28-40 of 40") != NULL;
+	ok = ok && strstr(raw, "30-40 of 40") != NULL;
 	line(F11_LIST + F11_ROWS - 1, raw, sizeof(raw));
 	ok = ok && raw[0] == '>';
 	/* Home: the Disaster recovery row, over the first point. */
@@ -585,7 +585,7 @@ main(void)
 	f.st.place.kind = KEYS_PLACE_USB;
 	f.st.place.state = HELPER_PLACE_DONE;
 	f11_sampled(&f);
-	tally_check(f.level == F11_TOP && !keys_say("p make"), "made: once "
+	tally_check(f.level == F11_TOP && !keys_say("p set up"), "made: once "
 	    "the place is there, F11 is back on the points and p is gone");
 
 	/* point: m mounts, u unmounts, as many as asked; the rows say so. */
@@ -746,7 +746,8 @@ main(void)
 	ok = ok && any_line("Points are not possible on this disk");
 	/* Busy: no s to the share meanwhile, its end not lost. */
 	f.st.share_there = 1;
-	ok = ok && press(XKB_KEY_n) == F11_NOW && !keys_say("s the share") &&
+	ok = ok && press(XKB_KEY_n) == F11_NOW &&
+	    !keys_say("s show the share's points") &&
 	    press(XKB_KEY_s) == F11_NONE && !f.share;
 	f11_answer(&f, HELPER_TM_TAKE, 0, "");
 	f11_sampled(&f);
@@ -1020,9 +1021,11 @@ main(void)
 
 	/* share: s shows the world's share's points, a view of its own. */
 	world(true, 3, false, 0);
-	ok = !keys_say("s the share") && press(XKB_KEY_s) == F11_NONE;
+	ok = !keys_say("s show the share's points") &&
+	    press(XKB_KEY_s) == F11_NONE;
 	f.st.share_there = 1;
-	ok = ok && keys_say("s the share") && press(XKB_KEY_s) == F11_SAMPLE &&
+	ok = ok && keys_say("s show the share's points") &&
+	    press(XKB_KEY_s) == F11_SAMPLE &&
 	    f.share && !f.ok && any_line("Reading the points.") &&
 	    press(XKB_KEY_m) == F11_NONE;
 	/* The share's state here: its view. */
@@ -1030,8 +1033,8 @@ main(void)
 	f11_sampled(&f);
 	line(1, raw, sizeof(raw));
 	ok = ok && strcmp(raw, "Session marco > share") == 0 &&
-	    keys_say("s my home") && !keys_say("o turn") &&
-	    !keys_say("p make") && !keys_say("d delete") &&
+	    keys_say("s show my home's points") && !keys_say("o turn") &&
+	    !keys_say("p set up") && !keys_say("d delete") &&
 	    press(XKB_KEY_o) == F11_NONE && press(XKB_KEY_d) == F11_NONE &&
 	    press(XKB_KEY_p) == F11_NONE;
 	ok = ok && screen("share", why, sizeof(why)) &&

@@ -410,8 +410,10 @@ stale_why() {
 
 # <log> <first>: a home's points (doc/design-timemachine.md).  The monitor
 # takes one as a home maps; a later boot this same hour finds it there and
-# says so.  Every points line is a point taken, an unchanged home or this
-# hour's there, the home's session named after it in brackets; the first
+# says so; at power-down each image gets its last point
+# (design-points-later.md, E).  Every points line is a point taken, an
+# unchanged home, this hour's there or a last point taken or not needed,
+# the home's session named after it in brackets; the first
 # slot has one of this hour, taken or found (the
 # second pass runs on the first's store); a world with no home of
 # the monitor's (the decoy: its home is in its VM's image) has none.  Why
@@ -421,7 +423,8 @@ points_why() {
 	_ph=$(grep -acE 'monitor: session [^ ]+: root image [0-9a-f]+, home ' \
 	    "$W/pt.log")
 	_here="this hour's is there"
-	_ok="(a point taken|unchanged: no point|$_here)( \([a-z0-9]+(, root)?\))?"
+	_last="a last point taken|unchanged: no last point"
+	_ok="(a point taken|unchanged: no point|$_here|$_last)( \([a-z0-9]+(, root)?\))?"
 	# A VM's point quiesced or not (design-points-later.md, A1), and
 	# its guest's hello.
 	_ok="$_ok(, clean: the guest quiesced|, crash-consistent: [a-z' ]+)?"

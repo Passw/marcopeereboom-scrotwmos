@@ -196,8 +196,14 @@ void		 tt_free(struct tt *);
 int		 tt_home_add(struct tt *, const struct tt_dev *);
 int		 tt_home_gone(struct tt *, int slot);
 /*
- * At power-down, every image closed: each that went while quitting given
- * its last point.
+ * The box is going down, the end asked (the compositor's END: F10, the
+ * power key): each image that closes from now is given its last point.
+ * It gates that alone, never a new point or a copy.
+ */
+void		 tt_ending(struct tt *);
+/*
+ * At power-down, every image closed: each that went while ending or
+ * quitting given its last point (doc/design-points-later.md, E).
  */
 void		 tt_last_points(struct tt *);
 

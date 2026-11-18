@@ -2805,6 +2805,21 @@ monitor_sleep_gap(void)
 _Static_assert(MON_SLEEP_LINE <= HELPER_SLEEP_WHY &&
     HELPER_SLEEP_WHY <= HELPER_ERR_MAX, "a sleep's line fits the reply");
 
+/*
+ * END: the box is going down (privsep_async_end): libtt told, then
+ * answered, so the sessions the compositor stops after the answer get
+ * their last points (tt_ending: that alone, no new point refused).  A
+ * crash's end never says so: a VM killed would put a disk not shut down
+ * over its hour's quiesced point.  No body.
+ */
+static int
+handle_end(int ctl_fd)
+{
+	warnx("monitor: the box is going down");
+	tt_ending(monitor_tt);
+	return (send_status(ctl_fd, 0) != 0 ? -1 : 0);
+}
+
 static int
 handle_sleep(int ctl_fd)
 {
@@ -10028,6 +10043,7 @@ static const struct {
 	{ HELPER_OP_TM_SET, handle_tm_set },
 	{ HELPER_OP_TM_LIST, handle_tm_list },
 	{ HELPER_OP_SLEEP, handle_sleep },
+	{ HELPER_OP_END, handle_end },
 	{ HELPER_OP_SCREEN_VERIFY, handle_screen_verify },
 };
 

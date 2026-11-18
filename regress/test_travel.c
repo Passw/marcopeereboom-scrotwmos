@@ -27,11 +27,12 @@
  * a USB disk with an XFS, is made the world's on the host first as rescue
  * makes one (swmtool place init, its backup VM booted from this tree).
  *
- *   travel    boots 0-3, the place in from power-on: each point after
- *             the first holds travel.log as the boot before left it (the
- *             hours pressed before its own, in order); each copied to the
- *             place ("monitor: place: copied") and read back off it, the
- *             password alone (swmtool place open), its point's travel.log;
+ *   travel    boots 0-3, the place in from power-on: each point holds
+ *             travel.log as its boot left it, its power-down point (the
+ *             hours pressed, its own last, in order); each copied to the
+ *             place ("monitor: place: copied") before the press, as the
+ *             boot found it, and read back off it, the password alone
+ *             (swmtool place open);
  *             boot 0's whole copy scrubbed, boots 1-3 (and 12) in its day
  *             not, each a delta on a clean base, not read back first
  *   hotplug   boot 4 with the place out; then plugged (QMP device_add)
@@ -47,9 +48,9 @@
  *             before its MOD+Shift+F6, so hour 7 has no copy; boot 8: the
  *             home mounted, its log replayed (the point waits
  *             for the mount), so a point of it, the same files as hour
- *             7's, copied then, a delta, its base read back first (the
- *             cut left the record unclean), every copy before it still
- *             reads back
+ *             7's, copied then (its power-down point after the press),
+ *             a delta, its base read back first (the cut left the
+ *             record unclean), every copy before it still reads back
  *   decoy     boot 9, the decoy world, the place in: no backup VM, and
  *             the place's bytes the same after as before
  *   f11 off   after the read back, boot 10: F11 (MOD+F11), o, the
@@ -1409,8 +1410,9 @@ boot(int k, const char *user, const char *pass, const char *done,
 }
 
 /*
- * The travel.log a boot k's point must hold: the hours pressed before
- * its own, in order, a line each.
+ * The travel.log of the home as boot k found it: the hours pressed
+ * before its own, in order, a line each.  Its copy at the place, taken
+ * after the boot's point and before its press, holds that.
  */
 static void
 want_text(int k, const int *pressed, char *out, size_t len)
@@ -1425,7 +1427,11 @@ want_text(int k, const int *pressed, char *out, size_t len)
 			    hours[i]);
 }
 
-/* boot k's point holds the hours pressed before it.  Why not, or "". */
+/*
+ * boot k's point holds the home as the boot left it: its power-down point
+ * (doc/design-points-later.md, E), its own press in it.  A boot cut
+ * (boot 7) has none and pressed nothing.  Why not, or "".
+ */
 static void
 point_why(int k, const int *pressed, char *why, size_t len)
 {
@@ -1436,15 +1442,45 @@ point_why(int k, const int *pressed, char *why, size_t len)
 		(void)snprintf(why, len, "no point of %s", hours[k]);
 		return;
 	}
-	want_text(k, pressed, wt, sizeof(wt));
+	want_text(k + 1, pressed, wt, sizeof(wt));
 	if (strcmp(t, wt) != 0)
 		(void)snprintf(why, len, "the point of %s is not the home as "
-		    "the boot before left it", hours[k]);
+		    "its boot left it: no power-down point", hours[k]);
 }
 
-/* hour k's copy off the place is its point.  Why not, or "". */
+/*
+ * Point text t is the place's copy c, the home as boot k found it, then
+ * boot k's press when pressed: the power-down point replaced the one the
+ * copy was taken of.  A text "none\n" is no travel.log, an empty one.
+ * 1 so, 0 not.
+ */
+static int
+point_after_copy(const char *t, const char *c, int k, int pressed)
+{
+	size_t	n;
+
+	if (strcmp(c, "none\n") == 0)
+		c = "";
+	if (strcmp(t, "none\n") == 0)
+		t = "";
+	n = strlen(c);
+	if (strncmp(t, c, n) != 0)
+		return (0);
+	t += n;
+	if (!pressed)
+		return (t[0] == '\0');
+	n = strlen(hours[k]);
+	if (strncmp(t, hours[k], n) != 0)
+		return (0);
+	return (strcmp(t + n, "\n") == 0);
+}
+
+/*
+ * hour k's copy off the place is its point as taken, before the press
+ * (point_after_copy).  Why not, or "".
+ */
 static void
-copy_why(int k, char *why, size_t len)
+copy_why(int k, const int *pressed, char *why, size_t len)
 {
 	const char	*t;
 	char		*c;
@@ -1460,9 +1496,9 @@ copy_why(int k, char *why, size_t len)
 		    hours[k], rc > 0 ? "none" : "the open failed");
 		return;
 	}
-	if (strcmp(c, t) != 0)
+	if (!point_after_copy(t, c, k, pressed[k]))
 		(void)snprintf(why, len, "the place's copy of %s is not its "
-		    "point", hours[k]);
+		    "point before the press", hours[k]);
 	free(c);
 }
 
@@ -1642,9 +1678,9 @@ smb_why(char *why, size_t len)
 		else if (r != 0)
 			(void)snprintf(why, len, "the SMB copy of %s: %s",
 			    hours[k], r > 0 ? "none" : "the open failed");
-		else if (strcmp(c, t) != 0)
+		else if (!point_after_copy(t, c, k, 1))
 			(void)snprintf(why, len, "the SMB copy of %s is not "
-			    "its point", hours[k]);
+			    "its point before the press", hours[k]);
 		free(c);
 	}
 }
@@ -1659,8 +1695,9 @@ static const char *const up_all[] = { "--until", "session vm3: launched",
  * each refused one's band dismissed, or the press is the band's); want
  * its wanted lines, the press made, a copy taken, and with root ab's
  * root's copy after (the dr leg restores it).
- * Then the disk read back (npts its points): its point of k's hour is the
- * copy, and the NFS copy of that hour is that point.  *why empty when so.
+ * Then the disk read back (npts its points): the NFS copy of k's hour is
+ * the copy restored, and its point that with the press after (the
+ * power-down point).  *why empty when so.
  */
 static void
 copy_boot_why(int k, const char *const *pre, int root,
@@ -1699,14 +1736,15 @@ copy_boot_why(int k, const char *const *pre, int root,
 		return;
 	if ((t = point_text(hours[k])) == NULL)
 		(void)snprintf(why, len, "no point of %s", hours[k]);
-	else if (strcmp(t, was) != 0)
-		(void)snprintf(why, len, "the first point is not the copy");
+	else if (!point_after_copy(t, was, k, 1))
+		(void)snprintf(why, len, "the point is not the copy restored, "
+		    "then the press");
 	else if ((r = place_read_net(&nfs_leg_of, hours[k], &c)) != 0)
 		(void)snprintf(why, len, "the NFS copy of %s: %s", hours[k],
 		    r > 0 ? "none" : "the open failed");
-	else if (strcmp(c, t) != 0)
-		(void)snprintf(why, len, "the NFS copy of %s is not its point",
-		    hours[k]);
+	else if (strcmp(c, was) != 0)
+		(void)snprintf(why, len, "the NFS copy of %s is not its point "
+		    "before the press", hours[k]);
 	free(c);
 }
 
@@ -2509,14 +2547,10 @@ main(int argc, char *argv[])
 	why[0] = '\0';
 	for (k = 0; k < 4 && why[0] == '\0'; k++)
 		(void)snprintf(why, sizeof(why), "%s", boot_why(k));
-	if (why[0] == '\0' && point_text(hours[0]) != NULL &&
-	    strstr(point_text(hours[0]), hours[0]) != NULL)
-		(void)snprintf(why, sizeof(why), "the point of %s holds its "
-		    "own hour", hours[0]);
-	for (k = 1; k < 4 && why[0] == '\0'; k++)
+	for (k = 0; k < 4 && why[0] == '\0'; k++)
 		point_why(k, pressed, why, sizeof(why));
 	for (k = 0; k < 4 && why[0] == '\0'; k++)
-		copy_why(k, why, sizeof(why));
+		copy_why(k, pressed, why, sizeof(why));
 	for (k = 0; k < 4 && why[0] == '\0'; k++) {
 		for (i = 0; i < nvmpts && strcmp(vmpts[i], hours[k]) != 0; i++)
 			;
@@ -2534,18 +2568,18 @@ main(int argc, char *argv[])
 		}
 	}
 	tally_check(why[0] == '\0', "travel: four boots an hour apart, each "
-	    "point the home as the boot before left it, each copied to the "
-	    "USB place and read back off it, the password alone the same, "
-	    "scrubbed once in its day, each delta on a clean base; a VM "
-	    "session's disk a point each hour too, its guest's quiesce "
-	    "there%s%s",
+	    "point the home as its boot left it (its power-down point), "
+	    "each copied to the USB place before the press and read back "
+	    "off it, the password alone the same, scrubbed once in its day, "
+	    "each delta on a clean base; a VM session's disk a point each "
+	    "hour too, its guest's quiesce there%s%s",
 	    why[0] != '\0' ? ": " : "", why);
 	/* hotplug */
 	(void)snprintf(why, sizeof(why), "%s", boot_why(4));
 	if (why[0] == '\0')
 		point_why(4, pressed, why, sizeof(why));
 	if (why[0] == '\0')
-		copy_why(4, why, sizeof(why));
+		copy_why(4, pressed, why, sizeof(why));
 	tally_check(why[0] == '\0', "hotplug: the place out at the boot, "
 	    "plugged past its window, copied, read back the same%s%s",
 	    why[0] != '\0' ? ": " : "", why);
@@ -2559,7 +2593,7 @@ main(int argc, char *argv[])
 		nocopy_why(5, why, sizeof(why));
 	for (k = 0; k <= 6 && why[0] == '\0'; k++)
 		if (k != 5)
-			copy_why(k, why, sizeof(why));
+			copy_why(k, pressed, why, sizeof(why));
 	tally_check(why[0] == '\0', "pulled: the disk pulled while the job "
 	    "ran, no copy of that hour; the next boot's a delta off the "
 	    "unclean record's base, and every copy before reads back%s%s",
@@ -2571,16 +2605,22 @@ main(int argc, char *argv[])
 	if (why[0] == '\0')
 		point_why(7, pressed, why, sizeof(why));
 	/* The replay changed the home's log, not its files. */
-	if (why[0] == '\0' && (point_text(hours[8]) == NULL ||
-	    point_text(hours[7]) == NULL || strcmp(point_text(hours[8]),
-	    point_text(hours[7])) != 0))
-		(void)snprintf(why, sizeof(why), "no point of %s holding %s's "
-		    "files (its log replayed)", hours[8], hours[7]);
+	if (why[0] == '\0') {
+		char	*c = NULL;
+
+		/* Hour 8's copy: its point as taken, before the press. */
+		if (point_text(hours[7]) == NULL || place_read(hours[8],
+		    &c) != 0 || strcmp(c, point_text(hours[7])) != 0)
+			(void)snprintf(why, sizeof(why), "no copy of %s "
+			    "holding %s's files (its log replayed)", hours[8],
+			    hours[7]);
+		free(c);
+	}
 	for (k = 0; k <= 8 && why[0] == '\0'; k++)
 		if (k == 7)
 			nocopy_why(k, why, sizeof(why));
 		else if (k != 5)
-			copy_why(k, why, sizeof(why));
+			copy_why(k, pressed, why, sizeof(why));
 	if (why[0] == '\0') {
 		want_text(10, pressed, s0, sizeof(s0));	/* read after 9 */
 		if (home_text == NULL || strcmp(home_text, s0) != 0)
@@ -2871,9 +2911,10 @@ nfs_leg:
 				(void)snprintf(why, sizeof(why), "the NFS copy "
 				    "of %s: %s", hours[k], r > 0 ? "none" :
 				    "the open failed");
-			else if (strcmp(c, t) != 0)
+			else if (!point_after_copy(t, c, k, 1))
 				(void)snprintf(why, sizeof(why), "the NFS copy "
-				    "of %s is not its point", hours[k]);
+				    "of %s is not its point before the press",
+				    hours[k]);
 			free(c);
 		}
 	}
