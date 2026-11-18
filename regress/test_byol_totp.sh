@@ -58,6 +58,7 @@ CODE=$BD/regress/totp_code
 P="correct horse battery staple"
 
 [ "$(id -u)" = 0 ] || skip "not root"
+own_mounts "$@"
 [ -x "$SW" ] && [ -x "$CODE" ] && [ -f "$STUB" ] || skip "not built"
 [ -c /dev/tpmrm0 ] || skip "no TPM (/dev/tpmrm0)"
 EVLOG=/sys/kernel/security/tpm0/binary_bios_measurements
@@ -84,7 +85,6 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
 # The overlays: what swmtool writes in /etc and /usr/lib stays here.
-mount --make-rprivate /
 mkdir -p "$W/t"
 mount -t tmpfs none "$W/t"
 for d in etc usr/lib; do

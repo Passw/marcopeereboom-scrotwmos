@@ -62,6 +62,7 @@ STUB=${2:?usage: test_byol_hook.sh <builddir> <byolstub.efi>}
 SW=$BD/installer/swmtool
 
 [ "$(id -u)" = 0 ] || skip "not root"
+own_mounts "$@"
 [ -x "$SW" ] && [ -x "$BD/regress/byol_hook" ] && [ -f "$STUB" ] ||
     skip "not built"
 for t in mountpoint sha256sum sort; do
@@ -83,7 +84,6 @@ trap 'exit 1' INT TERM HUP
 # The hook before the overlays: byol_hook is under /usr/local at times.
 "$BD/regress/byol_hook" > "$W/hook" || skip "no hook from the plan"
 
-mount --make-rprivate /
 mkdir -p "$W/t"
 mount -t tmpfs none "$W/t"
 for d in etc usr/lib usr/local; do

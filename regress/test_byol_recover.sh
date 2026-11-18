@@ -85,6 +85,7 @@ WRONG="abandon abandon abandon abandon abandon abandon abandon abandon"
 WRONG="$WRONG abandon abandon abandon about"
 
 [ "$(id -u)" = 0 ] || skip "not root"
+own_mounts "$@"
 [ -x "$SW" ] && [ -x "$CODE" ] && [ -x "$BD/regress/byol_hook" ] &&
     [ -f "$STUB" ] || skip "not built"
 [ -c /dev/tpmrm0 ] || skip "no TPM (/dev/tpmrm0)"
@@ -114,7 +115,6 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
 # The overlays: what swmtool writes in /etc and /usr/lib stays here.
-mount --make-rprivate /
 mkdir -p "$W/t"
 mount -t tmpfs none "$W/t"
 for d in etc usr/lib; do

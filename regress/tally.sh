@@ -100,6 +100,15 @@ cgroup_guard() {
 	return 0
 }
 
+# own_mounts "$@": a suite that mounts over the box's paths (/etc,
+# /usr/lib) runs in a mount namespace of its own, every mount private;
+# outside one (runbox's) it runs itself again in a new one.  It calls
+# this right after its root check, before it mounts anything.
+own_mounts() {
+	[ "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ] ||
+	    exec unshare -m --propagation private sh "$0" "$@"
+}
+
 # cgroup_sweep: the session cgroups the suite's compositor made under
 # /sys/fs/cgroup/scrotwm, then the root when it is empty -- the
 # children first, since rmdir is not recursive and a leftover child
