@@ -33,6 +33,7 @@
 #include "bin/swm-wl/wl_answer.h"
 #include "bin/swm-wl/guru_set.h"
 #include "bin/swm-wl/wl_f11.h"
+#include "bin/swm-wl/wl_f1.h"
 #include "bin/swm-wl/wl_f2.h"
 #include "bin/swm-wl/wl_f6.h"
 #include "bin/swm-wl/wl_f7.h"
@@ -1663,6 +1664,9 @@ static struct helper_sensor_status	 f8ss, f8ss_in;
 static bool				 f8ss_ok;
 static uint32_t				 f8_srow[F8_SENS_ROWS];
 static uint32_t				 f8_nsrow;
+
+static void	f1_about(void);	/* F1's About, the firmware read again */
+
 /* The firmware's versions, from the monitor (FW_STATUS): F8's, F9's, F1's. */
 static struct helper_fw_status	 panel_fw, panel_fw_in;
 static bool			 panel_fw_ok;
@@ -1678,6 +1682,8 @@ panel_fw_done(int rc, const char *err, void *arg)
 		panel_fw = panel_fw_in;
 	else
 		memset(&panel_fw, 0, sizeof(panel_fw));
+	if (panel_open == 1)
+		f1_about();	/* About, with the firmware now */
 	if (panel_open == 1 || panel_open == 8 || panel_open == 9)
 		panel_draw();
 }
@@ -4424,207 +4430,60 @@ f9_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len, bool real)
 }
 
 /*
- * About, line i (0..4): the version (mk/version.mk), the commit's
- * date, the kernel, the world's name (outside words, escaped when drawn),
- * the BIOS and the microcode (FW_STATUS, read as F1 opens).  F1's
- * About ("about goes in help").
+ * F1 help: the window manager explained, live (wl_f1.c has its words).
+ * The index, a row a section; Enter opens one as its page, Esc goes back
+ * to the index.  "keys" is every binding the compositor holds when F1
+ * opens, its chord and its action's line (the action table's,
+ * scrotwmos.conf(5)'s words); the tutorial names the key each step is
+ * bound to now; About is the system's, read as it is drawn.  On a page
+ * Up and Down scroll a line, Page Up and Page Down a page.
  */
-static void
-about_line(char *raw, size_t len, int i)
-{
-	const struct helper_fw	*bios = NULL, *ucode = NULL;
-	struct utsname		 u;
-	char			 host[256];
-	uint32_t		 j;
+#define F1_KEYS		256	/* the bindings listed at most */
+#define F1_CHORD	24	/* the chord's column */
+#define F1_ABOUT_N	5	/* About's lines at most */
 
-	switch (i) {
-	case 0:
-		/* A release's version, or a nightly's or dev build's commit. */
-		(void)snprintf(raw, len, "%s %s", SWM_NAME, buildstr);
-		break;
-	case 1:
-#ifdef SWM_BUILDDATE
-		(void)snprintf(raw, len, "built %s", SWM_BUILDDATE);
-#endif
-		break;
-	case 2:
-		if (uname(&u) == 0)
-			(void)snprintf(raw, len, "kernel %s", u.release);
-		break;
-	case 3:
-		if (gethostname(host, sizeof(host)) == 0) {
-			host[sizeof(host) - 1] = '\0';
-			(void)snprintf(raw, len, "world %.64s", host);
-		}
-		break;
-	case 4:
-		/* The BIOS and the microcode, as F8 lists them. */
-		for (j = 0; j < panel_fw.n; j++)
-			if (strcmp(panel_fw.f[j].what, "bios") == 0)
-				bios = &panel_fw.f[j];
-			else if (strcmp(panel_fw.f[j].what, "microcode") == 0)
-				ucode = &panel_fw.f[j];
-		if (bios != NULL || ucode != NULL)
-			(void)snprintf(raw, len, "firmware%s%s%s%s%s%s%s",
-			    bios != NULL ? " bios " : "",
-			    bios != NULL ? bios->ver : "",
-			    bios != NULL && bios->about[0] != '\0' ? ", " : "",
-			    bios != NULL ? bios->about : "",
-			    bios != NULL && ucode != NULL ? ";" : "",
-			    ucode != NULL ? " microcode " : "",
-			    ucode != NULL ? ucode->ver : "");
-		break;
-	default:
-		break;
-	}
+static struct f1_view	f1v;	/* the index or a page, wl_f1.h */
+static char	f1_bound[F1_KEYS][PANEL_RAW];
+static int	f1_nbound;
+static char	f1_tutor[16][PANEL_RAW];
+static int	f1_ntutor;
+static char	f1_about_l[F1_ABOUT_N][PANEL_RAW];
+static int	f1_nabout;
+
+/* An About line, label and value; none for an empty value or past the last. */
+static void
+f1_about_add(const char *label, const char *value)
+{
+	if (value[0] != '\0' && f1_nabout < F1_ABOUT_N)
+		f1_about_row(f1_about_l[f1_nabout++], PANEL_RAW, label, value);
 }
 
 /*
- * F1 help: the window manager explained, live.  "keys" is every binding the
- * compositor holds when F1 opens, its chord and its action's line (the action
- * table's, scrotwmos.conf(5)'s words); the tutorial names the key each step
- * is bound to now; the rest is the man page's text and the dom0's own.  Up
- * and Down move between the sections, Page Up and Page Down scroll the one
- * selected.
+ * About, from the system: the version (mk/version.mk), the commit's date,
+ * the kernel, the BIOS's version and the microcode's (FW_STATUS, asked as
+ * F1 opens, read again as it comes, panel_fw_done).
  */
-#define F1_SECTIONS	10
-#define F1_KEYS		256	/* the bindings listed at most */
-#define F1_CHORD	24	/* the chord's column */
-#define F1_ABOUT	(F1_SECTIONS - 1)
-#define F1_KEYS_SEC	0
-#define F1_TUTOR_SEC	4
-
-static int	f1_sel, f1_top;
-
-/* A section's lines on screen: the body's from line 3 down. */
-static int
-f1_rows(void)
+static void
+f1_about(void)
 {
-	return (panel_body >= 3 ? panel_body - 2 : 0);
+	struct utsname	u;
+	uint32_t	j;
+
+	f1_nabout = 0;
+	f1_about_add("version", buildstr);
+#ifdef SWM_BUILDDATE
+	f1_about_add("built", SWM_BUILDDATE);
+#endif
+	if (uname(&u) == 0)
+		f1_about_add("kernel", u.release);
+	/* As F8 lists them; F8 has the BIOS's vendor and date. */
+	for (j = 0; j < panel_fw.n; j++)
+		if (strcmp(panel_fw.f[j].what, "bios") == 0)
+			f1_about_add("bios", panel_fw.f[j].ver);
+	for (j = 0; j < panel_fw.n; j++)
+		if (strcmp(panel_fw.f[j].what, "microcode") == 0)
+			f1_about_add("microcode", panel_fw.f[j].ver);
 }
-static char	f1_keys[F1_KEYS][PANEL_RAW];
-static int	f1_nkeys;
-static char	f1_tutor[16][PANEL_RAW];
-static int	f1_ntutor;
-
-static const char *const	f1_name[F1_SECTIONS] = {
-	"keys", "tiling", "layouts", "window states", "tutorial", "panels",
-	"worlds", "alerts", "power", "about"
-};
-
-/* The text sections, NULL-ended; "keys" and the tutorial are built. */
-static const char *const	f1_tiling[] = {
-	"HOW TILING WORKS",
-	"The window manager places every window for you. A new",
-	"window takes its share of the screen, and the others make",
-	"room. Nothing overlaps unless you ask for it, and there are",
-	"no title bars to drag.",
-	"",
-	"Each monitor is a region, and each region shows one",
-	"workspace. A workspace splits its region in two: the",
-	"master area holds the main window, and the stack area",
-	"holds the rest. The layout decides how the two are placed.",
-	"You move focus, swap windows, and grow or shrink the",
-	"master area from the keyboard.",
-	"",
-	"A program starts on the workspace in front of you, in that",
-	"workspace's session. A window cannot move to a workspace",
-	"that belongs to another session.",
-	NULL
-};
-static const char *const	f1_layouts[] = {
-	"LAYOUTS (STACK MODES)",
-	"vertical: The master area is on the left and the stack",
-	"area on the right. The stack windows tile top to bottom.",
-	"vertical flipped: The same, with the two areas swapped.",
-	"horizontal: The master area is on top and the stack area",
-	"below. The stack windows tile left to right.",
-	"horizontal flipped: The same, with the two areas swapped.",
-	"max: The focused window fills the region, except for the",
-	"bar.",
-	"floating: Nothing is tiled. Every window can be moved and",
-	"resized.",
-	NULL
-};
-static const char *const	f1_states[] = {
-	"WINDOW STATES",
-	"Each state has a toggle action.",
-	"floating: The window sits above the tiles and can be moved",
-	"and resized anywhere.",
-	"below: The window floats, but below the others.",
-	"maximized: The window fills the work area, the region",
-	"without the bar. It stops being maximized when another",
-	"window takes the focus.",
-	"fullscreen: The window fills the whole region. It stays",
-	"fullscreen when another window takes the focus.",
-	"free: The window floats and belongs to no workspace or",
-	"region. It stays on screen everywhere until you hide it.",
-	NULL
-};
-static const char *const	f1_panels[] = {
-	"PANELS",
-	"F1   help: this, and about",
-	"F2   top: the sessions, the GPU engines; Enter opens one",
-	"F3   log: this boot's lines, Left the boots before; / filters",
-	"F4   alerts: each taken apart",
-	"F5   network: the uplink, the net VM, the sessions",
-	"F6   disks: reads, writes, mounts; Enter opens one",
-	"F7   usb: a scan, accept and remove; the inputs, the outputs",
-	"F8   machine: cpu, heat, fans, memory, battery",
-	"F9   iommu: each device's group, the shared and a VM's marked",
-	"F10  power: lock, sleep, reboot, power off",
-	"F11  backups: the points of your home, the backup place",
-	"F12  settings: the pointer and the keyboard",
-	"",
-	"The keys section names the chord that opens each.  Esc",
-	"closes a panel.  Under the lock only F10 opens.",
-	NULL
-};
-static const char *const	f1_worlds[] = {
-	"WORLDS AND SESSIONS",
-	"A world is what you open at boot, with its name and",
-	"password: its own encrypted disks and key, and its own",
-	"sessions.",
-	"",
-	"A session is where programs run inside a world: a sealed",
-	"container or a virtual machine.  F2 lists them; Enter",
-	"opens one and shows what runs in it.",
-	"",
-	"The dom0 draws the screen and these panels, and runs",
-	"nothing of its own.",
-	NULL
-};
-static const char *const	f1_alerts[] = {
-	"ALERTS",
-	"Amber, a Recoverable Alert: something stopped; the rest",
-	"goes on.",
-	"Red, a Software Failure: something the dom0 needs is gone.",
-	"",
-	"Either has the keyboard until it is continued: Esc, or a",
-	"click on it (and Enter for red).  F4 lists them and takes",
-	"each apart; F3 has the log.",
-	"",
-	"An alert never asks for a password.  One that does is not",
-	"the dom0's.",
-	NULL
-};
-static const char *const	f1_power[] = {
-	"POWER",
-	"Power is the dom0's: F10, or the power button.",
-	"Sleep, from F10 or the lid closed, locks the screen first;",
-	"the machine wakes to the lock.",
-	"",
-	"A world cannot halt the machine: halt in a world is",
-	"refused, by design.",
-	"",
-	"To end a world's session: F2, select it, d, y.  Its",
-	"next program starts it again.",
-	NULL
-};
-static const char *const *const	f1_text[F1_SECTIONS] = {
-	NULL, f1_tiling, f1_layouts, f1_states, NULL, f1_panels,
-	f1_worlds, f1_alerts, f1_power, NULL
-};
 
 /*
  * An action's line for binding bp: "n" the binding's number where the
@@ -4684,7 +4543,7 @@ f1_chord_of(enum swm_actionid a, int num, const char *spawn, char *out,
 		if (binding_chord(bp, out, len) == 0)
 			return (0);
 	}
-	(void)snprintf(out, len, "(not bound)");
+	(void)snprintf(out, len, "not bound");
 	return (-1);
 }
 
@@ -4693,8 +4552,8 @@ f1_chord_of(enum swm_actionid a, int num, const char *spawn, char *out,
  * with the keys its steps are bound to now.  Its move goes to the first
  * other workspace of the focused one's session, the only kind a move
  * may reach, and its last step back to where it began; a session with
- * no other workspace has no move to show.  A num of F1_WS_OTHER or
- * F1_WS_START is one of those, resolved here.
+ * no other workspace has neither step, the rest numbered on.  A num of
+ * F1_WS_OTHER or F1_WS_START is one of those, resolved here.
  */
 #define F1_WS_OTHER	(-1)
 #define F1_WS_START	(-2)
@@ -4709,14 +4568,15 @@ f1_build(void)
 		const char		*what;
 	} steps[] = {
 		{ FN_SPAWN_CUSTOM, 0, "term", "Open a terminal." },
-		{ FN_SPAWN_CUSTOM, 0, "term", "Open a second one beside it." },
-		{ FN_FOCUS_NEXT, 0, NULL, "Move the focus to the other one." },
+		{ FN_SPAWN_CUSTOM, 0, "term", "Open a second terminal." },
+		{ FN_FOCUS_NEXT, 0, NULL,
+		    "Move the focus to the first terminal." },
 		{ FN_SWAP_MAIN, 0, NULL, "Make it the main window." },
-		{ FN_CYCLE_LAYOUT, 0, NULL, "Switch layouts. Press it again." },
-		{ FN_MASTER_GROW, 0, NULL, "Grow the master area." },
+		{ FN_CYCLE_LAYOUT, 0, NULL, "Change to the next layout." },
+		{ FN_MASTER_GROW, 0, NULL, "Make the master area larger." },
 		{ FN_MVWS_N, F1_WS_OTHER, NULL,
 		    "Send the window to workspace" },
-		{ FN_WS_N, F1_WS_OTHER, NULL, "Follow it to workspace" },
+		{ FN_WS_N, F1_WS_OTHER, NULL, "Follow the window to workspace" },
 		{ FN_WIND_DEL, 0, NULL, "Close the window." },
 		{ FN_WS_N, F1_WS_START, NULL, "Go back to workspace" },
 	};
@@ -4730,15 +4590,15 @@ f1_build(void)
 		if (n < F1_KEYS)
 			bs[n++] = bp;
 	qsort(bs, (size_t)n, sizeof(bs[0]), f1_key_cmp);
-	f1_nkeys = 0;
+	f1_nbound = 0;
 	for (i = 0; i < (size_t)n; i++) {
 		if (binding_chord(bs[i], chord, sizeof(chord)) != 0)
 			continue;
 		f1_line_of(bs[i], line, sizeof(line));
-		(void)snprintf(f1_keys[f1_nkeys++], PANEL_RAW, "%-*s %s",
+		(void)snprintf(f1_bound[f1_nbound++], PANEL_RAW, "%-*s %s",
 		    F1_CHORD - 1, chord, line);
 	}
-	warnx("panel 1: keys, %d bindings", f1_nkeys);
+	warnx("panel 1: keys, %d bindings", f1_nbound);
 	cur = wscr.base.r_focus != NULL ? wscr.base.r_focus->ws : NULL;
 	start = cur != NULL ? cur->idx : 0;
 	for (k = 0; cur != NULL && other == -1 && k < workspace_limit; k++)
@@ -4752,125 +4612,84 @@ f1_build(void)
 	f1_ntutor = 0;
 	for (i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
 		num = steps[i].num;
-		(void)strlcpy(what, steps[i].what, sizeof(what));
 		if (num == F1_WS_OTHER || num == F1_WS_START) {
+			if (other < 0)
+				continue;
 			num = (num == F1_WS_OTHER ? other : start) + 1;
-			if (num > 0)
-				(void)snprintf(what, sizeof(what), "%s %d.",
-				    steps[i].what, num);
-			else
-				(void)snprintf(what, sizeof(what), "%s: none "
-				    "of this session", steps[i].what);
-		}
-		chord[0] = '\0';
-		if (num > 0 || steps[i].num == 0)
-			(void)f1_chord_of(steps[i].a, num, steps[i].spawn,
-			    chord, sizeof(chord));
-		(void)snprintf(f1_tutor[f1_ntutor++], PANEL_RAW,
-		    "%2zu  %-34s %s", i + 1, what, chord);
+			(void)snprintf(what, sizeof(what), "%s %d.",
+			    steps[i].what, num);
+		} else
+			(void)strlcpy(what, steps[i].what, sizeof(what));
+		(void)f1_chord_of(steps[i].a, num, steps[i].spawn, chord,
+		    sizeof(chord));
+		(void)snprintf(f1_tutor[f1_ntutor], PANEL_RAW, "%2d  %-38s %s",
+		    f1_ntutor + 1, what, chord);
+		f1_ntutor++;
 	}
-}
-
-/* Line i of the section selected, "" past its end. */
-static const char *
-f1_text_line(int i)
-{
-	const char *const	*t;
-	int			 k;
-
-	if (f1_sel == F1_KEYS_SEC)
-		return (i < f1_nkeys ? f1_keys[i] : "");
-	if (f1_sel == F1_TUTOR_SEC)
-		return (i < f1_ntutor ? f1_tutor[i] : "");
-	if ((t = f1_text[f1_sel]) == NULL)
-		return ("");
-	for (k = 0; k < i && t[k] != NULL; k++)
-		;
-	return (t[k] != NULL ? t[k] : "");
-}
-
-/* A section's length, its heading left out where it has one. */
-static int
-f1_text_len(void)
-{
-	const char *const	*t;
-	int			 k;
-
-	if (f1_sel == F1_KEYS_SEC)
-		return (f1_nkeys);
-	if (f1_sel == F1_TUTOR_SEC)
-		return (f1_ntutor);
-	if ((t = f1_text[f1_sel]) == NULL)
-		return (0);
-	for (k = 0; t[k] != NULL; k++)
-		;
-	return (k - 1);
-}
-
-static void
-f1_line(char *raw, size_t len, int idx)
-{
-	char		right[PANEL_RAW];
-	const char	*head;
-	int		i;
-
-	if (idx == 0) {
-		(void)snprintf(raw, len, "Up/Down a section    PgUp/PgDn "
-		    "scroll    Esc closes");
-		return;
-	}
-	if (idx == 1) {
-		head = f1_sel == F1_ABOUT ? "ABOUT" : f1_sel == F1_KEYS_SEC ?
-		    "KEYS" : f1_sel == F1_TUTOR_SEC ? "TUTORIAL" :
-		    f1_text_line(0);
-		(void)snprintf(raw, len, "  %-16s  %s", "SECTIONS", head);
-		if (f1_text_len() > f1_rows())
-			(void)snprintf(raw + strlen(raw), len - strlen(raw),
-			    "  (%d of %d)", f1_top + 1, f1_text_len());
-		return;
-	}
-	i = idx - 3;		/* the section list and its text */
-	if (i < 0 || i >= f1_rows())
-		return;
-	right[0] = '\0';
-	if (f1_sel == F1_ABOUT)
-		about_line(right, sizeof(right), i);
-	else
-		(void)strlcpy(right, f1_text_line(f1_top + i +
-		    (f1_sel == F1_KEYS_SEC || f1_sel == F1_TUTOR_SEC ? 0 : 1)),
-		    sizeof(right));
-	(void)snprintf(raw, len, "%c %-16s  %s", i < F1_SECTIONS &&
-	    i == f1_sel ? '>' : ' ', i < F1_SECTIONS ? f1_name[i] : "", right);
 }
 
 /*
- * A key on F1: Up and Down move between the sections, Page Up and Page
- * Down scroll the one selected; only a real keyboard's on an F1 a real
- * keyboard opened, as F2's.
+ * The open page's lines, and its line k: the built ones, About's, or the
+ * text's.
+ */
+static int
+f1_page_n(void)
+{
+	return (f1v.sel == F1_KEYS_SEC ? f1_nbound : f1v.sel == F1_TUTOR_SEC ?
+	    f1_ntutor : f1v.sel == F1_ABOUT ? f1_nabout : f1_text_n(f1v.sel));
+}
+
+static const char *
+f1_page_text(int k)
+{
+	const char	*t;
+
+	t = f1v.sel == F1_KEYS_SEC ? f1_bound[k] : f1v.sel == F1_TUTOR_SEC ?
+	    f1_tutor[k] : f1v.sel == F1_ABOUT ? f1_about_l[k] :
+	    f1_text(f1v.sel, k);
+	return (t != NULL ? t : "");
+}
+
+/* F1's view now: the body's lines and the open page's, as last drawn. */
+static struct f1_view *
+f1_now(void)
+{
+	f1v.rows = panel_body;
+	f1v.n = f1_page_n();
+	f1v.text = f1_page_text;
+	return (&f1v);
+}
+
+/*
+ * A key on F1: on the index Up and Down select a section, Page Up and
+ * Page Down a page of them, and Enter opens it; on a page Up and Down
+ * scroll a line, Page Up and Page Down a page.  Only a real keyboard's
+ * on an F1 a real keyboard opened, as F2's.
  */
 static void
 f1_key(xkb_keysym_t sym, bool real)
 {
-	int	page, max;
+	struct f1_view	*v = f1_now();
+	int		 page = f1_page_step(v), d;
 
 	if (panel_real && !real) {
-		warnx("panel 1: a client's keyboard cannot move the section");
+		warnx("panel 1: a client's keyboard cannot use help");
 		return;
 	}
-	page = f1_rows() > 1 ? f1_rows() - 1 : 1;
-	max = f1_text_len() - f1_rows();
-	if (sym == XKB_KEY_Up && f1_sel > 0) {
-		f1_sel--;
-		f1_top = 0;
-	} else if (sym == XKB_KEY_Down && f1_sel < F1_SECTIONS - 1) {
-		f1_sel++;
-		f1_top = 0;
-	} else if (sym == XKB_KEY_Next && max > 0 && f1_top < max)
-		f1_top = f1_top + page < max ? f1_top + page : max;
-	else if (sym == XKB_KEY_Prior && f1_top > 0)
-		f1_top = f1_top > page ? f1_top - page : 0;
-	else
+	if (!v->page && (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter)) {
+		warnx("panel 1: opening %s", f1_name(v->sel));
+		v->page = true;
+		v->top = 0;
+		if (v->sel == F1_ABOUT)
+			f1_about();
+		panel_draw();
 		return;
+	}
+	d = sym == XKB_KEY_Up ? -1 : sym == XKB_KEY_Down ? 1 :
+	    sym == XKB_KEY_Prior ? -page : sym == XKB_KEY_Next ? page : 0;
+	if (d == 0)
+		return;
+	f1_move(v, d);
 	panel_draw();
 }
 
@@ -5475,6 +5294,8 @@ f12_key(xkb_keysym_t sym, enum key_trust key)
 static const struct panel_keys *
 panel_keys_now(int *state)
 {
+	if (panel_open == 1)
+		return (f1_keys(f1_now(), state));
 	if (panel_open != 2)
 		return (NULL);
 	if (f2_open[0] != '\0') {
@@ -5500,7 +5321,11 @@ panel_keys_now(int *state)
 static int
 panel_sel_line(void)
 {
-	if (panel_open != 2 || panel_help != NULL)
+	if (panel_help != NULL)
+		return (-1);
+	if (panel_open == 1)
+		return (f1_sel_line(f1_now()));
+	if (panel_open != 2)
 		return (-1);
 	if (f2_open[0] != '\0')
 		return (f2p_n > 0 ? 5 + f2p_sel - f2p_top() : -1);
@@ -5585,7 +5410,7 @@ panel_words(char *raw, size_t len, int n, int idx)
 	}
 	switch (n) {
 	case 1:
-		f1_line(raw, len, idx);
+		f1_line(raw, len, idx, f1_now());
 		break;
 	case 2:
 		if (f2_open[0] != '\0')
@@ -6173,9 +5998,15 @@ panel_draw(void)
 
 		panel_more(&g, top > 0, top + panel_body - f5_top_first() <
 		    f5_nrow);
-	} else if (panel_open == 1 && f1_sel != F1_ABOUT)
-		panel_more(&g, f1_top > 0, f1_top + f1_rows() < f1_text_len());
-	else if (panel_open == PANEL_UNICONIFY) {
+	} else if (panel_open == 1 && f1v.page) {
+		if (f1_foot(raw, sizeof(raw), f1_now()) == 0)
+			panel_foot(&g, raw);
+	} else if (panel_open == 1) {
+		bool	above, below;
+
+		f1_index_more(f1_now(), &above, &below);
+		panel_more(&g, above, below);
+	} else if (panel_open == PANEL_UNICONIFY) {
 		struct un_rows	u;
 		int		top;
 
@@ -6962,8 +6793,7 @@ panel_toggle(int n, bool real)
 		panel_fw_ask();
 		break;
 	case 1:
-		f1_sel = 0;
-		f1_top = 0;
+		memset(&f1v, 0, sizeof(f1v));
 		f1_build();
 		panel_fw_ask();
 		break;
@@ -7096,6 +6926,13 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		}
 		if (panel_help != NULL) {
 			panel_help = NULL;
+			panel_draw();
+			return;
+		}
+		if (panel_open == 1 && f1v.page) {
+			warnx("panel 1: back to the sections");
+			f1v.page = false;
+			f1v.top = 0;
 			panel_draw();
 			return;
 		}

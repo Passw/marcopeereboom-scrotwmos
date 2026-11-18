@@ -1548,13 +1548,13 @@ iommu_rows(int len[], int max, int *bridges)
  */
 #define F2_OPENED	162, 178
 /*
- * F1, one row apart: its section's line 23, row 30: y 602..618.  The
- * keys, every binding the compositor holds, reach it; About's four lines
- * and the ten sections' names end above it.
+ * F1, one row apart: a page's line 23, row 30: y 602..618.  The keys
+ * page, every binding the compositor holds, reaches it; the index's ten
+ * rows and About's five lines at most end above it.
  */
 #define F1_DEEP		602, 618
 /*
- * Its section's line 31, row 37, the body's last at 40 rows: y 742..758.
+ * A page's line 31, row 37, the body's last at 40 rows: y 742..758.
  * The keys reach it since the body sets the page (27 lines before); the
  * test's config holds more than 31 bindings, the defaults.
  */
@@ -1715,17 +1715,27 @@ panel_legs(void)
 	    lines(log, "reloading config") == 0,
 	    "its keys are the panel's (MOD+q reloads nothing), and MOD+F1 "
 	    "again only redraws it: MOD+Fn never closes");
-	/* Help's sections: the keys fill the body, About does not. */
-	check(rows("p1keys", F1_DEEP) == 1 && rows("p1foot", F1_FOOT) == 1 &&
+	/*
+	 * Help's index, a row a section; Enter opens one as its page, Esc
+	 * goes back: the keys page fills the body, About does not.
+	 */
+	check(rows("p1index", F1_DEEP) == 0 &&
+	    run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
+	    seen(log, "panel 1: opening keys", 0) &&
+	    rows("p1keys", F1_DEEP) == 1 && rows("p1foot", F1_FOOT) == 1 &&
+	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 1: back to the sections", 0) &&
+	    rows("p1back", F1_DEEP) == 0 &&
 	    run((const char *[]){ "wtype", "-k", "Down", "-k", "Down", "-k",
 	    "Down", "-k", "Down", "-k", "Down", "-k", "Down", "-k", "Down",
-	    "-k", "Down", "-k", "Down", NULL }) == 0 &&
+	    "-k", "Down", "-k", "Down", "-k", "Return", NULL }) == 0 &&
+	    seen(log, "panel 1: opening about", 0) &&
 	    rows("p1about", F1_DEEP) == 0 &&
-	    run((const char *[]){ "wtype", "-k", "Up", "-k", "Up", "-k", "Up",
-	    "-k", "Up", "-k", "Up", "-k", "Up", "-k", "Up", "-k", "Up", "-k",
-	    "Up", NULL }) == 0 &&
-	    rows("p1back", F1_DEEP) == 1,
-	    "help moves between its sections: keys, down to About, and back");
+	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 1: back to the sections", 1) &&
+	    lines(log, "panel 1: closed") == 0,
+	    "help's index opens a section as its page, keys deep, About "
+	    "short, and Esc goes back to the index");
 	/*
 	 * The tutorial's move goes where a move may: workspace 2 is work's,
 	 * workspace 1 the host's (session_default), so the first other

@@ -17,14 +17,16 @@
 
 #
 # test_panel_menu.sh -- every panel on every menu: panel_name's names
-# (bin/swm-wl/wl_panel.c), each on F1's list and with its own section in
-# doc/tabs.md; the tab row and the top line run to the last of them, no
-# bound of their own; doc/tabs.md says the keys and the row run as far.
+# (bin/swm-wl/wl_panel.c), each on F1's list (wl_f1.c) and with its own
+# section in doc/tabs.md; the tab row and the top line run to the last
+# of them, no bound of their own; doc/tabs.md says the keys and the row
+# run as far.
 #
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W="$ROOT/bin/swm-wl/wl_panel.c"
 D="$ROOT/doc/tabs.md"
+F1="$ROOT/bin/swm-wl/wl_f1.c"
 PLAN=8
 . "$ROOT/regress/tally.sh"
 
@@ -42,7 +44,7 @@ miss=
 i=0
 for n in $names; do
 	i=$((i + 1))
-	grep -q "^	\"F$i  *$n: " "$W" || miss="$miss F$i"
+	grep -q "^	\"F$i  *$n  " "$F1" || miss="$miss F$i"
 done
 [ -z "$miss" ] && pass "F1's list has each panel" ||
     fail "F1's list wants:$miss"

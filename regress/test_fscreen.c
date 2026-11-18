@@ -24,12 +24,13 @@
  * as drawn, its keys routed; a line cut with its mark; the title bar's
  * alerts and world; and no parenthesis in any F2 screen text.
  *
- * test_fscreen -r prints F2 as text, a screen per state, for a reviewer
- * to read: wl_f2.c's rows in the frame wl_panel.c draws, 112 x 30.  A
- * '#' left of the frame marks the selected row, drawn inverse; the
- * popup's dimmed background is not shown.
+ * test_fscreen -r prints F1 and F2 as text, a screen per state, for a
+ * reviewer to read: wl_f1.c's and wl_f2.c's rows in the frame wl_panel.c
+ * draws, 112 x 30.  A '#' left of the frame marks the selected row,
+ * drawn inverse; the popup's dimmed background is not shown.
  */
 
+#include "bin/swm-wl/wl_f1.h"
 #include "bin/swm-wl/wl_f2.h"
 #include "bin/swm-wl/wl_fscreen.h"
 #include "lib/libsession/gpu_top.h"
@@ -46,11 +47,13 @@
 #define ROWS	30
 #define WIDTH	(COLS - 6)	/* the keys line's and the body's */
 #define BODY	(ROWS - 6)	/* the body's rows, inside its border */
+#define NITEMS(a)	(sizeof(a) / sizeof((a)[0]))
 
 static char	scr[ROWS][COLS + 1];
 static int	sel = -1;	/* the selected row, -1 none */
 static int	parens;		/* screen text with ( or ) */
 static bool	print;		/* -r: the screens printed */
+static int	screen;		/* the F screen framed */
 
 /* The columns s takes on the glass: UTF-8's continuations none. */
 static int
@@ -99,6 +102,7 @@ frame(const char *world)
 	char			 right[RAW];
 	int			 r;
 
+	screen = 2;
 	for (r = 0; r < ROWS; r++) {
 		memset(scr[r], ' ', COLS);
 		scr[r][COLS] = '\0';
@@ -114,6 +118,19 @@ frame(const char *world)
 	scr[3][0] = scr[3][COLS - 1] = '+';
 	scr[ROWS - 2][0] = scr[ROWS - 2][COLS - 1] = '+';
 	sel = -1;
+}
+
+/* F1's frame: F2's, its title and its tab F1's. */
+static void
+frame1(void)
+{
+	frame("");
+	screen = 1;
+	memset(scr[0], ' ', 30);
+	put(0, 0, " scrotwmos   MOD+F1 help");
+	memset(scr[2], ' ', COLS);
+	put(2, 2, " F1 help   F2   F3   F4   F5   F6   F7   F8   F9   F10   "
+	    "F11   F12 ");
 }
 
 /* Body line i, from row 5. */
@@ -136,7 +153,7 @@ show(const char *what)
 
 	if (!print)
 		return;
-	printf("\n=== F2: %s ===\n", what);
+	printf("\n=== F%d: %s ===\n", screen, what);
 	for (r = 0; r < ROWS; r++)
 		printf("%c %s\n", r == sel ? '#' : ' ', scr[r]);
 }
@@ -317,6 +334,199 @@ render(void)
 		    "Right %d time%s", i, i == 1 ? "" : "s");
 		show(what);
 	}
+}
+
+/*
+ * F1 drawn by wl_f1.c as wl_panel.c draws it: the body's F1_BODY lines
+ * from f1_line, the selected row, the keys line, and on the border a
+ * page's count or the index's more.  A page's lines are from f1_lines.
+ */
+#define F1_BODY		(ROWS - 7)	/* wl_panel.c's panel_body */
+#define F1_BOUND	85	/* the keys page's lines, more than a body */
+
+static const char *const	*f1_lines;
+
+static const char *
+f1_line_k(int k)
+{
+	return (f1_lines[k]);
+}
+
+static void
+f1_draw(const struct f1_view *v, const char *what)
+{
+	const struct panel_keys	*k;
+	char			 raw[RAW], foot[RAW + 2];
+	bool			 above, below;
+	int			 idx, state, first = 0;
+
+	frame1();
+	for (idx = 1; idx <= v->rows; idx++) {
+		f1_line(raw, sizeof(raw), idx, v);
+		body(idx - 1, raw);
+	}
+	if ((idx = f1_sel_line(v)) > 0)
+		sel = 4 + idx;
+	k = f1_keys(v, &state);
+	keysline(keys(k, state, WIDTH, &first));
+	foot[0] = '\0';
+	if (f1_foot(raw, sizeof(raw), v) == 0)
+		(void)snprintf(foot, sizeof(foot), " %s ", raw);
+	else if (!v->page) {
+		f1_index_more(v, &above, &below);
+		if (above || below)
+			(void)snprintf(foot, sizeof(foot), " more %s%s%s ",
+			    above ? "above" : "", above && below ? " and " : "",
+			    below ? "below" : "");
+	}
+	if (foot[0] != '\0')
+		put(ROWS - 2, COLS - 3 - (int)strlen(foot), foot);
+	show(what);
+}
+
+/* v opened on section sec, its n lines lines. */
+static void
+f1_open(struct f1_view *v, int sec, const char *const *lines, int n)
+{
+	memset(v, 0, sizeof(*v));
+	v->rows = F1_BODY;
+	v->page = true;
+	v->sel = sec;
+	v->n = n;
+	v->text = f1_line_k;
+	f1_lines = lines;
+}
+
+static void
+render_f1(void)
+{
+	/* wl_panel.c builds these from the live bindings and the system. */
+	static const char *const	 bound[] = {
+		"MOD+Shift+Return        term",
+		"MOD+j                   Focus the next window.",
+		"MOD+k                   Focus the previous window.",
+		"MOD+Return              Make the window the main window.",
+	};
+	static const char *const	 tutor[] = {
+		" 1  Open a terminal.                       MOD+Shift+Return",
+		" 2  Open a second terminal.                MOD+Shift+Return",
+		" 3  Move the focus to the first terminal.  MOD+j",
+		" 4  Make it the main window.               MOD+Return",
+		" 5  Change to the next layout.             MOD+space",
+		" 6  Make the master area larger.           MOD+l",
+		" 7  Send the window to workspace 3.        MOD+Shift+3",
+		" 8  Follow the window to workspace 3.      MOD+3",
+		" 9  Close the window.                      MOD+x",
+		"10  Go back to workspace 1.                MOD+1",
+	};
+	static const char *const	 about[][2] = {
+		{ "version", "0.0.1+g1ba5d10a3fa9" }, { "built", "2026-11-18" },
+		{ "kernel", "6.12.9" }, { "bios", "1.21.0" },
+		{ "microcode", "0x2c" },
+	};
+	static const char		*line[F1_BOUND];
+	static char			 rows[NITEMS(about)][RAW];
+	struct f1_view			 v;
+	const struct panel_keys		*k;
+	char				 raw[RAW];
+	int				 i, n, state;
+
+	memset(&v, 0, sizeof(v));
+	v.rows = F1_BODY;
+	f1_draw(&v, "index");
+
+	frame1();
+	k = f1_keys(&v, &state);
+	help_page(k, state, WIDTH);
+	show("help page, h on index");
+
+	for (n = 0; n < F1_BOUND; n++)
+		line[n] = bound[n % NITEMS(bound)];
+	f1_open(&v, F1_KEYS_SEC, line, F1_BOUND);
+	f1_draw(&v, "keys page, Enter on keys");
+	f1_move(&v, f1_page_step(&v));
+	f1_draw(&v, "keys page, PgDn");
+
+	f1_open(&v, F1_TUTOR_SEC, tutor, (int)NITEMS(tutor));
+	f1_draw(&v, "tutorial page");
+
+	for (i = 0; i < F1_SECTIONS; i++) {
+		if ((n = f1_text_n(i)) == 0)
+			continue;
+		for (state = 0; state < n && state < F1_BOUND; state++)
+			line[state] = f1_text(i, state);
+		f1_open(&v, i, line, n);
+		(void)snprintf(raw, sizeof(raw), "%s page", f1_name(i));
+		f1_draw(&v, raw);
+	}
+
+	for (i = 0; i < (int)NITEMS(about); i++) {
+		f1_about_row(rows[i], RAW, about[i][0], about[i][1]);
+		line[i] = rows[i];
+	}
+	f1_open(&v, F1_ABOUT, line, (int)NITEMS(about));
+	f1_draw(&v, "about page");
+
+	/* A body of 6 lines: the index scrolls to About. */
+	memset(&v, 0, sizeof(v));
+	v.rows = 6;
+	f1_move(&v, F1_SECTIONS - 1);
+	f1_draw(&v, "index, a body of 6 lines, About selected");
+}
+
+static void
+test_f1(void)
+{
+	const struct panel_keys	*k;
+	struct f1_view		 v;
+	const char		*one[] = { "x" };
+	char			 raw[RAW], line[RAW];
+	bool			 above, below;
+	int			 i, state, first = 0, drill = 1;
+
+	memset(&v, 0, sizeof(v));
+	v.rows = F1_BODY;
+	k = f1_keys(&v, &state);
+	tally_check(strcmp(keys(k, state, WIDTH, &first),
+	    "Esc close    Up/Down select    Enter open    h help") == 0,
+	    "F1 index: Esc close, Up/Down select, Enter open, h help");
+	f1_open(&v, F1_KEYS_SEC, one, 1);
+	k = f1_keys(&v, &state);
+	(void)strlcpy(line, keys(k, state, WIDTH, &first), sizeof(line));
+	v.n = F1_BOUND;
+	k = f1_keys(&v, &state);
+	tally_check(strcmp(line, "Esc back    h help") == 0 &&
+	    strcmp(keys(k, state, WIDTH, &first), "Esc back    Up/Down "
+	    "scroll    PgUp/PgDn scroll    h help") == 0,
+	    "F1 page: Esc back; Up/Down and PgUp/PgDn only while it scrolls");
+	for (i = 0; i < F1_SECTIONS; i++) {
+		f1_index_row(raw, sizeof(raw), i);
+		if (raw[0] != PANEL_DRILL || strstr(raw, f1_name(i)) == NULL)
+			drill = 0;
+	}
+	f1_index_row(raw, sizeof(raw), F1_SECTIONS);
+	tally_check(drill && raw[0] == '\0',
+	    "F1 index: a row a section, each a drill-down, none past them");
+	f1_head(raw, sizeof(raw), 3);
+	tally_check(strcmp(raw, "WINDOW STATES") == 0 &&
+	    f1_text(F1_KEYS_SEC, 0) == NULL && f1_text_n(F1_ABOUT) == 0 &&
+	    f1_text(5, f1_text_n(5)) == NULL,
+	    "F1 page: its name as header; built sections have no text");
+	f1_lines = one;
+	v.text = f1_line_k;
+	f1_move(&v, f1_page_step(&v));
+	tally_check(f1_foot(raw, sizeof(raw), &v) == 0 &&
+	    strcmp(raw, "lines 21-41 of 85") == 0,
+	    "F1 foot: PgDn, the lines shown and the total");
+
+	memset(&v, 0, sizeof(v));
+	v.rows = 6;
+	(void)f1_keys(&v, &state);
+	f1_move(&v, F1_SECTIONS - 1);
+	f1_index_more(&v, &above, &below);
+	tally_check(v.sel == F1_ABOUT && f1_sel_line(&v) == 6 && above &&
+	    !below && (state & PANEL_S_SCROLLS) != 0,
+	    "F1 index, a short body: it scrolls, About selected and shown");
 }
 
 /* An answer, as a screen's callback has it. */
@@ -709,7 +919,7 @@ main(int argc, char *argv[])
 	while ((ch = getopt(argc, argv, "r")) != -1)
 		if (ch == 'r')
 			print = true;
-	tally_plan(41);
+	tally_plan(47);
 	test_keys();
 	test_help();
 	test_popup();
@@ -717,7 +927,9 @@ main(int argc, char *argv[])
 	test_title();
 	test_narrow();
 	test_small();
+	test_f1();
 	render();
-	tally_check(parens == 0, "no parenthesis in F2's screen text");
+	render_f1();
+	tally_check(parens == 0, "no parenthesis in F1's or F2's screen text");
 	return (tally_done());
 }
