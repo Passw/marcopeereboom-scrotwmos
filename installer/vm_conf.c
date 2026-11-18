@@ -58,8 +58,17 @@
 /* The options the tool sets, or that would take qemu from runit. */
 static const char *const	vm_reserved[] = {
 	"name", "qmp", "qmp-pretty", "monitor", "mon", "daemonize",
-	"readconfig", NULL
+	"readconfig", "sandbox", NULL
 };
+
+/*
+ * qemu's seccomp filter, set before any device: no obsolete calls, no
+ * setuid or new privileges, no fork or exec, no scheduler or affinity
+ * change.  A bridge NIC's tap is vm_taps_make's, its fd qemu's: qemu
+ * spawns no helper.
+ */
+#define VM_SANDBOX	"on,obsolete=deny,elevateprivileges=deny,spawn=deny," \
+			    "resourcecontrol=deny"
 
 /*
  * The tool's own keys, none of qemu's: update, the seed's (vm_image.c);
@@ -921,7 +930,8 @@ vm_argv_make(const char *qemu, const char *name, int temp, const char *file,
 	(void)snprintf(w[2], sizeof(w[2]), "socket,id=swmcon,path=" VM_RUN
 	    "/%s/console,server=on,wait=off", name);
 	if (argv_word(a, qemu) != 0 || argv_word(a, "-name") != 0 ||
-	    argv_word(a, w[0]) != 0 || argv_word(a, "-qmp") != 0 ||
+	    argv_word(a, w[0]) != 0 || argv_word(a, "-sandbox") != 0 ||
+	    argv_word(a, VM_SANDBOX) != 0 || argv_word(a, "-qmp") != 0 ||
 	    argv_word(a, w[1]) != 0 || argv_word(a, "-chardev") != 0 ||
 	    argv_word(a, w[2]) != 0) {
 		(void)snprintf(err, errlen, "no memory");

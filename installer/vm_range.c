@@ -123,7 +123,7 @@ vm_range(uid_t *uid, gid_t *gid)
 }
 
 int
-ct_range(uid_t uid, gid_t gid)
+ct_range(const char *owner, uid_t uid, gid_t gid)
 {
 	static const char *const	 file[2] = { "/etc/subuid",
 	    "/etc/subgid" };
@@ -137,15 +137,15 @@ ct_range(uid_t uid, gid_t gid)
 			warn("%s", file[i]);
 			return (-1);
 		}
-		if (ct_range_scan(b, (size_t)n, id[i], &next, why,
+		if (ct_range_scan(b, (size_t)n, owner, id[i], &next, why,
 		    sizeof(why)) != 0) {
 			warnx("%s: %s", file[i], why);
 			return (-1);
 		}
 	}
 	return (range_taken("/etc/passwd", 0, id[0], VM_RANGE_IDS,
-	    ct_at.owner) != 0 || range_taken("/etc/group", 1, id[1],
-	    VM_RANGE_IDS, ct_at.owner) != 0 ? -1 : 0);
+	    owner) != 0 || range_taken("/etc/group", 1, id[1],
+	    VM_RANGE_IDS, owner) != 0 ? -1 : 0);
 }
 
 int

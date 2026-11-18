@@ -360,13 +360,14 @@ void	ct_conf_free(struct ct_conf *c);
 
 /*
  * buf, len bytes, a subordinate id file's words (vm_deps.c): with start
- * not 0, a line <owner>:<start>:CT_RANGE_IDS (ct_at.owner's) in
- * [CT_RANGE_FLOOR, CT_RANGE_TOP) that meets no other line, else -1 and
- * why in err; with start 0, the lowest CT_RANGE_IDS aligned start that
- * meets no line into *next.  0, or -1.
+ * not 0, a line <owner>:<start>:CT_RANGE_IDS in [CT_RANGE_FLOOR,
+ * CT_RANGE_TOP) that meets no other line, else -1 and why in err; with
+ * start 0, the lowest CT_RANGE_IDS aligned start that meets no line into
+ * *next.  0, or -1.
  */
-int	ct_range_scan(const char *buf, size_t len, unsigned long start,
-	    unsigned long *next, char *err, size_t errlen);
+int	ct_range_scan(const char *buf, size_t len, const char *owner,
+	    unsigned long start, unsigned long *next, char *err,
+	    size_t errlen);
 
 /*
  * buf, len bytes, a subordinate id file's, with the line
@@ -408,11 +409,20 @@ int	ct_subid_starts(const char *buf, size_t len, const char *owner,
 	    unsigned long *start, int max);
 
 /*
- * The container's range, uid and gid its root's owner (vm_range.c):
- * /etc/subuid's and /etc/subgid's ct line for each (ct_range_scan), no
- * uid of /etc/passwd's in it, no gid of /etc/group's.  0, or -1 said.
+ * owner's range, uid and gid its first ids (vm_range.c): /etc/subuid's
+ * and /etc/subgid's owner line for each (ct_range_scan), no uid of
+ * /etc/passwd's in it, no gid of /etc/group's.  A container's root's
+ * owner, ct_at.owner's; a VM's ids, VM_IDS<name>'s.  0, or -1 said.
  */
-int	ct_range(uid_t uid, gid_t gid);
+int	ct_range(const char *owner, uid_t uid, gid_t gid);
+
+/*
+ * A new range, owner's (ct_image.c): the lowest start no line of either
+ * subordinate id file meets, the same in each, added to both under
+ * shadow's locks, then checked (ct_range) unless CT_RETIRED's.  Its
+ * start, or 0 said.
+ */
+unsigned long	ct_range_new(const char *owner);
 
 /*
  * Landlock's scope on abstract unix sockets (vm_range.c): none outside
@@ -421,8 +431,8 @@ int	ct_range(uid_t uid, gid_t gid);
  */
 int	ct_scope(void);
 
-/* The ct user's ids (ct.c).  0, or -1 said. */
-int	ct_user(uid_t *uid, gid_t *gid);
+/* The ct user's ids, every container's run step's (ct.c).  0, or -1 said. */
+int	ct_user(const char *name, uid_t *uid, gid_t *gid);
 
 /* What the run step takes (ct_run.c). */
 struct ct_run {

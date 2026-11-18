@@ -18,16 +18,20 @@
 # test_vm_image -- swmtool vm's images and the VMs made from them, with
 # no qemu run: a tiny qcow2 made here is the image.  All of it in mount
 # and net namespaces of the test's own: an overlay on /etc (vm and alice
-# users, swm-wl's run, a user size), one on /usr/lib (the tree's sizes in
-# /usr/lib/scrotwmos), tmpfs on /var/lib, /var/service and /run, sysfs
-# this net namespace's (lan0 a bridge made here).  The host's /etc,
-# services and network are not touched.  The seed is read back by
-# vm_seed, no mount.
+# users, the VMs' ids, swm-wl's run, a user size), one on /usr/lib (the
+# tree's sizes in /usr/lib/scrotwmos), tmpfs on /var/lib, /var/service
+# and /run, sysfs this net namespace's (lan0 a bridge made here).  The
+# host's /etc, services and network are not touched.  The seed is read
+# back by vm_seed, no mount.
 #
 #   create     small, medium, large: cpus, RAM, disk size; the fragment
 #	       merged, the size's keys over it, disk taken out, update
-#	       kept; the disk an overlay on the image, the vm user's; -s; a
+#	       kept; the disk an overlay on the image, its own ids'; -s; a
 #	       user size over the shipped one
+#   ids        each VM its own uid and gid, -vm-<name> in /etc/subuid and
+#	       /etc/subgid from 2^30; one VM's uid reads neither another's
+#	       disk nor its seed; a VM from before them (no line, its files
+#	       the vm user's): a clone takes them for it first
 #   net        no lan0: user net; lan0: bridge,br=lan0
 #   nat        -n vmnat0 with no bridge refused; -n vmnat0, -n both: the
 #	       NICs, lan0's first, the address picked past the highest,
@@ -49,14 +53,15 @@
 #	       no id_ed25519.pub, or an empty one: nothing left
 #   clone      a new MAC, id, password; its disk whole, no backing file;
 #	       list -v: the image each was made over, a clone its src's;
-#	       a VM up refused; qemu-img the vm user's: a disk whose header
-#	       names a root-only file its backing file refused, its bytes
-#	       in no VM
+#	       its own new ids; a VM up refused; qemu-img the new VM's
+#	       uid's: a disk whose header names a root-only file its
+#	       backing file refused, its bytes in no VM
 #   rm         a VM up refused; its YAML, service, seed, password, disk
-#	       gone; -k keeps the disk
+#	       gone; -k keeps the disk; its ids spent, the kept disk's
+#	       too; the name made again, new ids
 #   uefi       an image's vars: create copies the template, the VM's
-#	       own, the vm user's 0600, its pflash after the code; clone
-#	       copies src's; rm takes it
+#	       own, its ids' 0600, its pflash after the code; clone
+#	       copies src's, refused past the template's size; rm takes it
 #   image      list: name, size, date; rm refused while a disk is over
 #	       it, then gone with its sha256, log, fragment
 #
@@ -75,7 +80,7 @@ VMUID=64124
 AUID=64125
 
 . "$(dirname "$0")/tally.sh"
-PLAN=62
+PLAN=69
 
 # t <what> <shell test>: one assert.
 t() {
@@ -105,6 +110,17 @@ seed() {
 
 vsize() {
 	qemu-img info "$1" | sed -n 's/^virtual size: .*(\([0-9]*\) bytes)/\1/p'
+}
+
+# A VM's ids, the start of its line in /etc/subuid: one number.
+ids() {
+	sed -n "s/^-vm-$1:\([0-9]*\):65536$/\1/p" /etc/subuid
+}
+
+# A -spent line of /etc/subuid covers id $1.
+spent() {
+	awk -F: -v s="$1" '$1 == "-spent" && s >= $2 && s < $2 + $3 { ok = 1 }
+	    END { exit !ok }' /etc/subuid
 }
 
 if [ "${2:-}" = inner ]; then
@@ -149,7 +165,7 @@ if [ "${2:-}" = inner ]; then
 	t "small: smp 1, m 1G, 20G, the image its backing file" '[ "$(opt s1 smp)" = 1 ] && [ "$(opt s1 m)" = 1G ] && [ "$(vsize $VD/s1.qcow2)" = $((20 << 30)) ] && qemu-img info $VD/s1.qcow2 | grep -qx "backing file: $IM/base-1.qcow2"'
 	t "small: q35 kvm, cpu host, no display, no disk key, update kept" '[ "$(opt s1 machine)" = q35,accel=kvm ] && [ "$(opt s1 cpu)" = host ] && [ "$(opt s1 display)" = none ] && [ -z "$(opt s1 disk)" ] && [ "$(opt s1 update)" = boot ]'
 	t "small: the fragment's device, then the NIC; disk, then seed read-only" '[ "$(opt s1 device | head -1)" = virtio-rng-pci ] && opt s1 device | sed -n 2p | grep -q "^virtio-net-pci,netdev=n0,mac=52:54:00:" && [ "$(opt s1 drive | head -1)" = "file=$VD/s1.qcow2,format=qcow2,if=virtio" ] && [ "$(opt s1 drive | sed -n 2p)" = "file=$VD/s1.seed.img,format=raw,if=virtio,readonly=on" ]'
-	t "small: disk the vm user's 0600, sparse" '[ "$(stat -c %u:%a $VD/s1.qcow2)" = "$VMUID:600" ] && [ "$(du -k $VD/s1.qcow2 | cut -f1)" -lt 4096 ]'
+	t "small: disk its own ids' 0600, sparse" '[ "$(stat -c %u:%g:%a $VD/s1.qcow2)" = "$(ids s1):$(ids s1):600" ] && [ "$(du -k $VD/s1.qcow2 | cut -f1)" -lt 4096 ]'
 	"$SWMTOOL" vm create m1 base-2 medium > "$W/m1.out" 2>&1; RC=$?
 	t "medium: smp 2, m 4G, 40G" '[ $RC = 0 ] && [ "$(opt m1 smp)" = 2 ] && [ "$(opt m1 m)" = 4G ] && [ "$(vsize $VD/m1.qcow2)" = $((40 << 30)) ]'
 	t "no lan0: user net" '[ "$(opt m1 netdev)" = user,id=n0 ] && [ "$(opt s1 netdev)" = user,id=n0 ]'
@@ -174,10 +190,16 @@ if [ "${2:-}" = inner ]; then
 	rm -f "$VD/other.yaml"
 
 	# seed
-	t "seed: label SWMSEED, the vm user's and 0400, the six files" '[ "$("$SEED" label $VD/s1.seed.img)" = "SWMSEED    " ] && [ "$(stat -c %a:%u $VD/s1.seed.img)" = 400:$VMUID ] && [ "$("$SEED" ls $VD/s1.seed.img | sort | tr "\n" " ")" = "authorized_keys hostname id passhash update user " ]'
+	t "seed: label SWMSEED, its own ids' and 0400, the six files" '[ "$("$SEED" label $VD/s1.seed.img)" = "SWMSEED    " ] && [ "$(stat -c %a:%u $VD/s1.seed.img)" = 400:$(ids s1) ] && [ "$("$SEED" ls $VD/s1.seed.img | sort | tr "\n" " ")" = "authorized_keys hostname id passhash update user " ]'
 	t "seed: hostname, user, update, no newline" '[ "$(seed s1 hostname | od -An -c | tr -d " \n")" = s1 ] && [ "$(seed s1 user | od -An -c | tr -d " \n")" = alice ] && [ "$(seed s1 update | od -An -c | tr -d " \n")" = boot ] && [ "$(seed m1 update | od -An -c | tr -d " \n")" = no ]'
 	t "seed: authorized_keys alice's id_ed25519.pub alone, not authorized_keys" 'seed s1 authorized_keys | cmp -s - "$W/alice/.ssh/id_ed25519.pub" && ! seed s1 authorized_keys | grep -q "alice@box"'
 	t "seed: id 32 hex, each VM its own" 'seed s1 id | grep -qx "[0-9a-f]\{32\}" && [ "$(seed s1 id | wc -c)" = 32 ] && [ "$(seed s1 id)" != "$(seed m1 id)" ]'
+
+	# ids: each VM its own; another's disk and seed out of its reach
+	S1=$(ids s1)
+	M1=$(ids m1)
+	t "ids: s1 and m1 each their own, one line in each file, the same start, from 2^30" '[ -n "$S1" ] && [ -n "$M1" ] && [ "$S1" != "$M1" ] && [ "$S1" -ge 1073741824 ] && [ "$(grep -c "^-vm-s1:" /etc/subuid)" = 1 ] && grep -qx -- "-vm-s1:$S1:65536" /etc/subgid'
+	t "ids: m1's uid reads neither s1's disk nor its seed; s1's reads its disk" '! setpriv --reuid="$M1" --regid="$M1" --clear-groups cat $VD/s1.qcow2 > /dev/null 2>&1 && ! setpriv --reuid="$M1" --regid="$M1" --clear-groups cat $VD/s1.seed.img > /dev/null 2>&1 && setpriv --reuid="$S1" --regid="$S1" --clear-groups cat $VD/s1.qcow2 > /dev/null 2>&1'
 
 	# pass
 	P=$("$SWMTOOL" vm pass s1 2> /dev/null)
@@ -228,7 +250,7 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" vm clone s1 s2 > "$W/s2.out" 2>&1; RC=$?
 	t "clone: one status line" '[ $RC = 0 ] && [ "$(wc -l < "$W/s2.out")" = 1 ] && grep -q "^s2: cloned, s1, 52:54:00:" "$W/s2.out"'
 	t "clone: a new MAC, id, password; hostname its own" '[ "$(mac_of s2)" != "$(mac_of s1)" ] && [ "$(seed s2 id)" != "$(seed s1 id)" ] && [ "$(seed s2 hostname)" = s2 ] && [ "$("$SWMTOOL" vm pass s2)" != "$P" ] && "$SEED" crypt "$("$SWMTOOL" vm pass s2)" "$(seed s2 passhash)"'
-	t "clone: its own disk and seed, no backing file, the vm user's" '[ "$(opt s2 drive | head -1)" = "file=$VD/s2.qcow2,format=qcow2,if=virtio" ] && [ "$(opt s2 drive | sed -n 2p)" = "file=$VD/s2.seed.img,format=raw,if=virtio,readonly=on" ] && ! qemu-img info $VD/s2.qcow2 | grep -q "backing file" && [ "$(vsize $VD/s2.qcow2)" = $((20 << 30)) ] && [ "$(stat -c %u:%a $VD/s2.qcow2)" = "$VMUID:600" ]'
+	t "clone: its own disk and seed, no backing file, its own new ids'" '[ "$(opt s2 drive | head -1)" = "file=$VD/s2.qcow2,format=qcow2,if=virtio" ] && [ "$(opt s2 drive | sed -n 2p)" = "file=$VD/s2.seed.img,format=raw,if=virtio,readonly=on" ] && ! qemu-img info $VD/s2.qcow2 | grep -q "backing file" && [ "$(vsize $VD/s2.qcow2)" = $((20 << 30)) ] && [ "$(stat -c %u:%a $VD/s2.qcow2)" = "$(ids s2):600" ] && [ -n "$(ids s2)" ] && [ "$(ids s2)" != "$(ids s1)" ]'
 	t "clone: the rest as src's" '[ "$(opt s2 m)" = 1G ] && [ "$(opt s2 update)" = boot ] && [ "$(opt s2 device | head -1)" = virtio-rng-pci ]'
 	"$SWMTOOL" vm list -v > "$W/lv.out" 2>&1; RC=$?
 	"$SWMTOOL" vm list > "$W/l.out" 2>&1
@@ -321,20 +343,35 @@ if [ "${2:-}" = inner ]; then
 	( umask 077; printf '%s\n' "$SEC" > "$W/secret" )
 	rm -f $VD/ev.qcow2
 	qemu-img create -q -f qcow2 -F raw -b "$W/secret" $VD/ev.qcow2 1M
-	chown "$VMUID:$VMUID" $VD/ev.qcow2
+	chown "$(ids ev):$(ids ev)" $VD/ev.qcow2
 	chmod 600 $VD/ev.qcow2
 	"$SWMTOOL" vm clone ev ev2 > "$W/ev2.out" 2>&1; RC=$?
 	t "clone: a backing file root's alone, refused; nothing left" '[ $RC = 1 ] && grep -q "Permission denied" "$W/ev2.out" && [ -z "$(ls $VD | grep "^ev2\.")" ]'
 	t "clone: the root-only file's bytes nowhere in the VMs; root's qemu-img would copy them" 'qemu-img convert -O raw $VD/ev.qcow2 "$W/ctl.raw" && grep -qa "$SEC" "$W/ctl.raw" && ! grep -rqa "$SEC" $VD'
 	"$SWMTOOL" vm rm ev > /dev/null 2>&1
 
+	# a VM from before its own ids: no line, its files the vm user's;
+	# a clone of it takes them for it first
+	"$SWMTOOL" vm create mv base-1 small > /dev/null 2>&1
+	sed -i '/^-vm-mv:/d' /etc/subuid /etc/subgid
+	chown "$VMUID:$VMUID" $VD/mv.qcow2 $VD/mv.seed.img
+	"$SWMTOOL" vm clone mv mv2 > "$W/mv2.out" 2>&1; RC=$?
+	t "a VM from before its ids: a clone takes them for it, its disk and seed theirs; the clone its own" '[ $RC = 0 ] && [ -n "$(ids mv)" ] && grep -qx "mv: its own ids, $(ids mv)" "$W/mv2.out" && [ "$(stat -c %u $VD/mv.qcow2)" = "$(ids mv)" ] && [ "$(stat -c %u $VD/mv.seed.img)" = "$(ids mv)" ] && [ "$(ids mv2)" != "$(ids mv)" ] && [ "$(stat -c %u $VD/mv2.qcow2)" = "$(ids mv2)" ]'
+	"$SWMTOOL" vm rm mv > /dev/null 2>&1
+	"$SWMTOOL" vm rm mv2 > /dev/null 2>&1
+
 	# rm
 	"$SWMTOOL" vm rm s1 > "$W/rm1.out" 2>&1; RC=$?
 	t "rm: YAML, service, seed, password, disk gone" '[ $RC = 0 ] && grep -qx "s1: removed" "$W/rm1.out" && [ -z "$(ls $VD | grep "^s1\.")" ] && [ ! -e /etc/sv/vm-s1 ] && [ ! -L /var/service/vm-s1 ]'
 	"$SWMTOOL" vm rm m1 -k > "$W/rm2.out" 2>&1; RC=$?
 	t "rm -k: the disk kept" '[ $RC = 0 ] && grep -qx "m1: removed, disk kept" "$W/rm2.out" && [ "$(ls $VD | grep "^m1\.")" = m1.qcow2 ]'
+	t "rm -k: the kept disk its spent ids', no line of m1's" '[ "$(stat -c %u $VD/m1.qcow2)" = "$M1" ] && [ -z "$(ids m1)" ] && spent "$M1"'
 	"$SWMTOOL" vm rm s1 > "$W/rm3.out" 2>&1; RC=$?
 	t "rm: no VM refused" '[ $RC = 1 ] && grep -q "s1: no VM" "$W/rm3.out"'
+	t "rm: s1's ids spent: no line of s1's in either file, a -spent one over its uid" '[ -z "$(ids s1)" ] && ! grep -q "^-vm-s1:" /etc/subgid && spent "$S1"'
+	"$SWMTOOL" vm create s1 base-1 small > "$W/s1b.out" 2>&1; RC=$?
+	t "rm: s1 made again: new ids, never its old ones" '[ $RC = 0 ] && [ -n "$(ids s1)" ] && [ "$(ids s1)" != "$S1" ] && [ "$(stat -c %u $VD/s1.qcow2)" = "$(ids s1)" ]'
+	"$SWMTOOL" vm rm s1 > /dev/null 2>&1
 
 	# uefi: base-3's fragment as openbsd-8.0's
 	qemu-img create -q -f qcow2 "$IM/base-3.qcow2" 64M
@@ -342,10 +379,13 @@ if [ "${2:-}" = inner ]; then
 	printf 'console: serial\nvars: %s\ndrive: if=pflash,unit=0,format=raw,readonly=on,file=/x/code.fd\n' \
 	    "$W/vars.tmpl" > "$IM/base-3.yaml"
 	"$SWMTOOL" vm create e1 base-3 small > "$W/e1.out" 2>&1; RC=$?
-	t "uefi: vars the template's copy, the vm user's 0600; pflash code, then vars; no vars key" '[ $RC = 0 ] && cmp -s "$W/vars.tmpl" $VD/e1.vars.fd && [ "$(stat -c %u:%a $VD/e1.vars.fd)" = "$VMUID:600" ] && [ "$(opt e1 drive | head -1)" = "if=pflash,unit=0,format=raw,readonly=on,file=/x/code.fd" ] && [ "$(opt e1 drive | sed -n 2p)" = "if=pflash,unit=1,format=raw,file=$VD/e1.vars.fd" ] && [ -z "$(opt e1 vars)" ] && [ "$(opt e1 console)" = serial ]'
+	t "uefi: vars the template's copy, its ids' 0600; pflash code, then vars; no vars key" '[ $RC = 0 ] && cmp -s "$W/vars.tmpl" $VD/e1.vars.fd && [ "$(stat -c %u:%a $VD/e1.vars.fd)" = "$(ids e1):600" ] && [ "$(opt e1 drive | head -1)" = "if=pflash,unit=0,format=raw,readonly=on,file=/x/code.fd" ] && [ "$(opt e1 drive | sed -n 2p)" = "if=pflash,unit=1,format=raw,file=$VD/e1.vars.fd" ] && [ -z "$(opt e1 vars)" ] && [ "$(opt e1 console)" = serial ]'
 	printf 'changed' | dd of=$VD/e1.vars.fd conv=notrunc 2> /dev/null
 	"$SWMTOOL" vm clone e1 e2 > "$W/e2.out" 2>&1; RC=$?
-	t "uefi: clone copies src's vars, its own path" '[ $RC = 0 ] && cmp -s $VD/e1.vars.fd $VD/e2.vars.fd && [ "$(opt e2 drive | sed -n 2p)" = "if=pflash,unit=1,format=raw,file=$VD/e2.vars.fd" ] && [ "$(stat -c %u:%a $VD/e2.vars.fd)" = "$VMUID:600" ]'
+	t "uefi: clone copies src's vars, its own path" '[ $RC = 0 ] && cmp -s $VD/e1.vars.fd $VD/e2.vars.fd && [ "$(opt e2 drive | sed -n 2p)" = "if=pflash,unit=1,format=raw,file=$VD/e2.vars.fd" ] && [ "$(stat -c %u:%a $VD/e2.vars.fd)" = "$(ids e2):600" ]'
+	printf x >> $VD/e1.vars.fd
+	"$SWMTOOL" vm clone e1 e3 > "$W/e3.out" 2>&1; RC=$?
+	t "uefi: src's vars grown past the template's size, the clone refused; nothing left" '[ $RC = 1 ] && grep -q "e1.vars.fd: over 65536 bytes" "$W/e3.out" && [ -z "$(ls $VD | grep "^e3\.")" ] && [ -z "$(ids e3)" ]'
 	"$SWMTOOL" vm rm e1 > /dev/null 2>&1
 	"$SWMTOOL" vm rm e2 > /dev/null 2>&1; RC=$?
 	t "uefi: rm takes the vars" '[ $RC = 0 ] && [ ! -e $VD/e1.vars.fd ] && [ ! -e $VD/e2.vars.fd ]'
@@ -371,11 +411,12 @@ if [ "${2:-}" = inner ]; then
 fi
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
-for _p in unshare qemu-img ip mkfifo od cmp flock; do
+for _p in unshare qemu-img ip mkfifo od cmp flock setpriv; do
 	command -v "$_p" > /dev/null 2>&1 || skip "no $_p"
 done
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 [ -x "$SEED" ] || skip "vm_seed not built"
+grep -q '^kvm:' /etc/group || skip "no kvm group: a VM's qemu-img runs in it"
 
 W=$(mktemp -d "${TMPDIR:-/tmp}/vmimage.XXXXXX")
 chmod 755 "$W"

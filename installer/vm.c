@@ -25,7 +25,7 @@
  *   swmtool vm top			each VM's row, a second apart (vm_top.c)
  *   swmtool vm console <name>		its console on this terminal
  *   swmtool vm enable|disable <name>	autostart at boot, or not
- *   swmtool vm run [--temp] <name>	runit's: qemu, as the vm user
+ *   swmtool vm run [--temp] <name>	runit's: qemu, as the VM's own ids
  *   swmtool vm term <name>		runit's control/t: the power button
  *   swmtool vm create <name> <image> <size> [-s disk] [-n nics] [-p]
  *					a VM over a base image (vm_image.c)
@@ -38,18 +38,20 @@
  *
  * A VM is VM_DIR/<name>.yaml (vm_conf.c).  Its service, /etc/sv/vm-<name>,
  * runs `swmtool vm run <name>`, which reads the YAML, makes VM_RUN/<name>
- * the vm user's (QMP's and the console's sockets), and execs qemu in the
- * foreground as that user: runsv is its parent and starts it again after
- * a crash.  Its control/t, `swmtool vm term <name>`, makes runit's TERM
- * (sv down, the box's stage 3) QMP's system_powerdown: runsv waits for
- * it, VM_STOP_WAIT_S at most, before its own TERM.  Its service, its
- * link, its down file and its console are sv.c's, swmtool ct's too.
+ * the VM's own ids' (QMP's and the console's sockets; vm_ids), and execs
+ * qemu in the foreground as them, under -sandbox (vm_conf.c): runsv is
+ * its parent and starts it again after a crash.  Its control/t,
+ * `swmtool vm term <name>`, makes runit's TERM (sv down, the box's
+ * stage 3) QMP's system_powerdown: runsv waits for it, VM_STOP_WAIT_S
+ * at most, before its own TERM.  Its service, its link, its down file
+ * and its console are sv.c's, swmtool ct's too.
  *
  * A temporary VM (--temp, or a YAML with snapshot) runs with -snapshot:
  * its writes are discarded; its service is sv.c's temporary one.
  */
 
 #include "installer/sv.h"
+#include "lib/libsession/beneath.h"
 #include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_tap.h"
 
@@ -81,7 +83,7 @@
 
 /* fill.c's byol_links put the installed swmtool there. */
 const struct sv_kind	vm_kind = { "vm", VM_DIR, VM_RUN, "/etc/sv",
-    "/var/service", "/var/log", "/usr/local/bin/swmtool", 1, 0, vm_user };
+    "/var/service", "/var/log", "/usr/local/bin/swmtool", 1, 0, vm_sock_ids };
 
 static void
 vm_usage(void)
@@ -137,22 +139,14 @@ vm_argv_of(const char *name, int temp, struct vm_argv *a, int *snapshot)
 	return (rc);
 }
 
-/*
- * The vm user's ids, looked up once a process (vm top's ticks connect
- * to each VM's QMP again and again).  0, or -1 said once.
- */
 int
-vm_user(uid_t *uid, gid_t *gid)
+vm_sock_ids(const char *name, uid_t *uid, gid_t *gid)
 {
-	static uid_t	vuid;
-	static gid_t	vgid;
-	static int	rc = 1;	/* 1: not looked up yet */
+	int	rc;
 
-	if (rc == 1)
-		rc = sv_user(VM_USER, &vuid, &vgid);
-	*uid = vuid;
-	*gid = vgid;
-	return (rc);
+	if (name != NULL && (rc = vm_ids(name, uid, gid)) != 1)
+		return (rc);
+	return (sv_user(VM_USER, uid, gid));
 }
 
 ssize_t
@@ -229,7 +223,7 @@ qmp_open(const char *name, struct qmp *q)
 
 	(void)snprintf(p, sizeof(p), VM_RUN "/%s/qmp", name);
 	q->n = 0;
-	if ((q->fd = sock_open(p, 0, vm_user)) < 0)
+	if ((q->fd = sock_open(p, 0, vm_sock_ids, name)) < 0)
 		return (-1);
 	if (qmp_next(q, 5000, desc, sizeof(desc)) != QMP_GREETING ||
 	    qmp_exec(q, "qmp_capabilities") != 0) {
@@ -246,14 +240,13 @@ vm_start(const char *name, int temp)
 	struct qmp	*q;
 	struct sv	 s;
 	char		 link[SV_PATH];
-	uid_t		 uid;
-	gid_t		 gid;
+	gid_t		 kvm;
 	int		 snapshot, i, lk, rc;
 
 	/*
 	 * Not while it is built, under VM_DIR's lock: no create or clone
-	 * writes its YAML between.  The YAML first: a bad one is said here,
-	 * not in a service log.
+	 * writes its YAML between.  The YAML first, and the kvm group the
+	 * run gives qemu: either wrong is said here, not in a service log.
 	 */
 	if ((lk = vm_lock()) < 0)
 		return (1);
@@ -263,7 +256,7 @@ vm_start(const char *name, int temp)
 		return (1);
 	vm_argv_free(&a);
 	temp |= snapshot;
-	if (vm_user(&uid, &gid) != 0)
+	if (vm_kvm(&kvm) != 0)
 		return (1);
 	if ((rc = sv_start(&vm_kind, name, temp)) != 0)
 		return (rc < 0 ? 1 : 0);
@@ -576,7 +569,20 @@ vm_enable(const char *name, int on)
 int
 vm_become(uid_t uid, gid_t gid)
 {
-	return (sv_become(VM_USER, uid, gid));
+	gid_t	kvm;
+
+	if (vm_kvm(&kvm) != 0)
+		return (-1);
+	if (setgroups(1, &kvm) != 0 || setresgid(gid, gid, gid) != 0 ||
+	    setresuid(uid, uid, uid) != 0) {
+		warn("uid %lu", (unsigned long)uid);
+		return (-1);
+	}
+	if (setuid(0) == 0) {
+		warnx("uid %lu: root again", (unsigned long)uid);
+		return (-1);
+	}
+	return (0);
 }
 
 /*
@@ -675,23 +681,35 @@ out:
 }
 
 /*
- * runit's run: the YAML read, VM_RUN/<name> the vm user's, its taps
- * made (vm_taps_make), then qemu exec'd as that user, in VM_DIR (a
- * disk's path may be its own).
+ * runit's run: the YAML read, the VM's ids (a VM from before them takes
+ * them here), VM_RUN/<name> theirs, its taps made by root
+ * (vm_taps_make), then qemu exec'd as them, in VM_DIR (a disk's path
+ * may be its own).  A run directory of other ids (a VM from before
+ * them, a name made again) is emptied first: nothing in it is these
+ * ids' to write.
  */
 static int
 vm_run(const char *name, int temp)
 {
 	struct vm_argv	a;
+	struct stat	sb;
 	char		dir[SV_PATH];
 	uid_t		uid;
 	gid_t		gid;
-	int		snapshot, fd;
+	int		snapshot, fd, rc;
 
-	if (vm_argv_of(name, temp, &a, &snapshot) != 0 ||
-	    vm_user(&uid, &gid) != 0)
+	if (vm_argv_of(name, temp, &a, &snapshot) != 0)
+		return (1);
+	if ((rc = vm_ids(name, &uid, &gid)) == 1)
+		rc = vm_ids_take(name, &uid, &gid);
+	if (rc != 0)
 		return (1);
 	(void)snprintf(dir, sizeof(dir), VM_RUN "/%s", name);
+	if (lstat(dir, &sb) == 0 && sb.st_uid != uid &&
+	    remove_beneath(AT_FDCWD, dir) != 0) {
+		warn("%s", dir);
+		return (1);
+	}
 	if ((mkdir(VM_RUN, 0755) != 0 && errno != EEXIST) ||
 	    (mkdir(dir, 0700) != 0 && errno != EEXIST)) {
 		warn("%s", dir);

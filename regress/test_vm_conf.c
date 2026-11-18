@@ -89,6 +89,7 @@ static const struct {
 	{ "mon: chardev=c\n", NULL, "f.yaml:1: mon: the tool's" },
 	{ "daemonize:\n", NULL, "f.yaml:1: daemonize: the tool's" },
 	{ "readconfig: a.cfg\n", NULL, "f.yaml:1: readconfig: the tool's" },
+	{ "sandbox: off\n", NULL, "f.yaml:1: sandbox: the tool's" },
 	{ "chardev: socket,id=swmcon,path=/x\n", NULL,
 	  "f.yaml:1: chardev: ids swm* are the tool's" },
 	{ "device:\n  - e1000\n  - virtconsole,id=swmcon0\n", NULL,
@@ -211,11 +212,13 @@ main(void)
 	tally_check(rc == 0 && snap == 0 && a.v[a.n] == NULL &&
 	    strcmp(got, "qemu-system-x86_64|-name|"
 	    "web,process=vm-web,debug-threads=on|"
+	    "-sandbox|on,obsolete=deny,elevateprivileges=deny,spawn=deny,"
+	    "resourcecontrol=deny|"
 	    "-qmp|unix:/run/vm/web/qmp,server=on,wait=off|"
 	    "-chardev|socket,id=swmcon,path=/run/vm/web/console,server=on,"
 	    "wait=off|-device|virtio-serial,id=swmconbus|"
 	    "-device|virtconsole,chardev=swmcon,id=swmcon0,bus=swmconbus.0|"
-	    "-m|1G") == 0, "argv: name, QMP, console, then the YAML's");
+	    "-m|1G") == 0, "argv: name, sandbox, QMP, console, then the YAML's");
 	vm_argv_free(&a);
 
 	/* console: serial, a serial port on the socket; virtio, the default. */
@@ -225,6 +228,8 @@ main(void)
 	joined(&a, 0, got, sizeof(got));
 	tally_check(rc == 0 && strcmp(got, "q|-name|"
 	    "web,process=vm-web,debug-threads=on|"
+	    "-sandbox|on,obsolete=deny,elevateprivileges=deny,spawn=deny,"
+	    "resourcecontrol=deny|"
 	    "-qmp|unix:/run/vm/web/qmp,server=on,wait=off|"
 	    "-chardev|socket,id=swmcon,path=/run/vm/web/console,server=on,"
 	    "wait=off|-serial|chardev:swmcon|-m|1G") == 0,
@@ -250,7 +255,7 @@ main(void)
 	memset(&a, 0, sizeof(a));
 	rc = vm_argv_make("q", "web", 1, "f.yaml", "snapshot:\nm: 1G\n", 16,
 	    &a, &snap, why, sizeof(why));
-	joined(&a, 11, got, sizeof(got));
+	joined(&a, 13, got, sizeof(got));
 	tally_check(rc == 0 && snap == 1 && strcmp(got, "-snapshot|-m|1G") ==
 	    0, "--temp with the YAML's snapshot: one -snapshot (%s)", got);
 	vm_argv_free(&a);

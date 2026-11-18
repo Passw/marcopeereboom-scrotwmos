@@ -17,7 +17,7 @@
 
 #
 # test_vm_boot -- swmtool vm end to end: a small guest from its YAML under
-# qemu (KVM when the vm user may, else TCG) and runit.  The guest is this
+# qemu (KVM when kvm's group may, else TCG) and runit.  The guest is this
 # host's kernel and vm_guest_init, the modules it needs unpacked beside
 # it; its disk counts its boots.  All of it in mount, PID and net
 # namespaces of the test's own: tmpfs over /etc/sv, /var/lib, /var/log
@@ -28,7 +28,11 @@
 # services and network are not touched; the guests' networks are qemu's
 # user mode and a bridge of the test's own.
 #
-#   start      swmtool vm start: up, its pid qemu's (vm-t1), the vm user's
+#   start      swmtool vm start: up, its pid qemu's (vm-t1), its own uid,
+#	       not the vm user's
+#   ids        t1's disk, the vm user's (a VM from before its ids), its
+#	       own ids' from its start; t2 up beside it, its own: t1's uid
+#	       reads neither t2's disk nor its run directory
 #   list       name, state up, that pid, an uptime; not root: "?", no pid
 #   top        t1's row: up, its CPU%, RSS, disk rates (QMP), net "-" (user
 #	       net, no tap), uptime; the VMs down a row of "-"; q leaves,
@@ -37,7 +41,7 @@
 #	       on a terminal (script): raw, the terminal as it was after;
 #	       closed by the VM's stop: said, the terminal as it was
 #	       a terminal that takes nothing: a TERM still ends it
-#	       a symlink swapped in for a root-only socket: refused
+#	       a symlink t1's uid swaps in for a root-only socket: refused
 #	       hung up, its buffer full (vm_con_drain, no qemu): read to EOF,
 #	       every byte on the terminal
 #   restart    powered down, up again: a new pid, a second boot
@@ -90,6 +94,11 @@ ready() {
 		_i=$((_i + 1))
 	done
 	return 1
+}
+
+# A VM's ids, the start of its line in /etc/subuid: one number.
+ids() {
+	sed -n "s/^-vm-$1:\([0-9]*\):65536$/\1/p" /etc/subuid
 }
 
 # The pid list gives t1.
@@ -162,11 +171,29 @@ if [ "${2:-}" = inner ]; then
 	echo "PID=$P" >> "$R"
 	echo "COMM=$(cat "/proc/$P/comm" 2>/dev/null)" >> "$R"
 	echo "QUID=$(awk '/^Uid:/ { print $2 }' "/proc/$P/status")" >> "$R"
+	echo "T1ID=$(ids t1)" >> "$R"
+	echo "T1IMG=$(stat -c %u:%g "$VD/t1.img")" >> "$R"
 	"$SWMTOOL" vm list > "$W/list1.out" 2>&1
 	# not root: runsv's supervise is 0700 root, so "?", not down
 	setpriv --reuid=65534 --regid=65534 --clear-groups "$SWMTOOL" vm list \
 	    > "$W/listnr.out" 2>&1
 	ready 1 && echo "READY1=yes" >> "$R"
+
+	# two VMs, each its own ids: t2 up beside t1; t1's uid reaches
+	# neither t2's disk nor its run directory, t2's its own
+	"$SWMTOOL" vm start t2 > "$W/start2.out" 2>&1
+	echo "T2START=$?" >> "$R"
+	T1ID=$(ids t1)
+	T2ID=$(ids t2)
+	echo "T2ID=$T2ID" >> "$R"
+	setpriv --reuid="$T1ID" --regid="$T1ID" --clear-groups \
+	    cat "$VD/t2.img" > /dev/null 2>&1 || echo "T1T2DISK=no" >> "$R"
+	setpriv --reuid="$T1ID" --regid="$T1ID" --clear-groups \
+	    ls /run/vm/t2 > /dev/null 2>&1 || echo "T1T2RUN=no" >> "$R"
+	setpriv --reuid="$T2ID" --regid="$T2ID" --clear-groups \
+	    ls /run/vm/t2/qmp > /dev/null 2>&1 && echo "T2T2RUN=yes" >> "$R"
+	"$SWMTOOL" vm stop t2 > "$W/stop2a.out" 2>&1
+	rm -rf /run/vm/t2
 
 	# top: t1's row with its numbers, the others down; q leaves, the
 	# terminal as it was
@@ -199,12 +226,12 @@ if [ "${2:-}" = inner ]; then
 	kill "$H" 2> /dev/null
 	wait "$H" 2> /dev/null
 
-	# a symlink the vm user swaps into /run/vm/t1 for a root-only
-	# socket: root's connect, under the vm user's fs ids, refused; the
-	# link to a socket the vm user may reach connects
+	# a symlink t1's uid swaps into /run/vm/t1 for a root-only socket:
+	# root's connect, under t1's fs ids, refused; the link to a socket
+	# t1's uid may reach connects
 	mkdir -m 700 /run/vmroot
 	mv /run/vm/t1/console /run/vmroot/console
-	setpriv --reuid="$VMUID" --regid="$VMUID" --clear-groups \
+	setpriv --reuid="$(ids t1)" --regid="$(ids t1)" --clear-groups \
 	    ln -s /run/vmroot/console /run/vm/t1/console
 	{ sleep 0.5; printf '\035'; } | timeout 10 "$SWMTOOL" vm console t1 \
 	    > /dev/null 2> "$W/swap.err"
@@ -468,8 +495,9 @@ timeout 600 unshare --mount --pid --net --fork --mount-proc \
 
 # start
 if [ "${START:-}" = 0 ] && grep -qx "t1: up, pid ${PID:-x}" "$W/start.out" &&
-    [ "${COMM:-}" = vm-t1 ] && [ "${QUID:-}" = "$VMUID" ]; then
-	pass "start: up, pid $PID qemu's (vm-t1), the vm user's"
+    [ "${COMM:-}" = vm-t1 ] && [ -n "${T1ID:-}" ] &&
+    [ "${QUID:-}" = "$T1ID" ] && [ "$T1ID" != "$VMUID" ]; then
+	pass "start: up, pid $PID qemu's (vm-t1), its own uid, not the vm user's"
 else
 	cat "$W/start.out" "$W/runsvdir.log"
 	fail "start: ${START:-?}, comm ${COMM:-none}, uid ${QUID:-none}"
@@ -524,6 +552,23 @@ if awk '$1 == "t1" && $2 == "?" { ok = 1 }
 else
 	tail -12 "$W/topnr.txt"
 	fail "top, not root: t1 not '?'"
+fi
+# ids: t1, from before them (its disk the vm user's), takes them at its
+# start; t2 its own
+if [ "${T1IMG:-}" = "${T1ID:-x}:${T1ID:-x}" ] && [ "${T2START:-}" = 0 ] &&
+    [ -n "${T2ID:-}" ] && [ "$T2ID" != "$T1ID" ]; then
+	pass "ids: t1's disk, the vm user's, its own ids' from its start; t2 its own"
+else
+	cat "$W/start2.out" 2>/dev/null
+	fail "ids: t1's disk ${T1IMG:-?}, t1 ${T1ID:-?}, t2 ${T2ID:-?}" \
+	    "(${T2START:-?})"
+fi
+if [ "${T1T2DISK:-}" = no ] && [ "${T1T2RUN:-}" = no ] &&
+    [ "${T2T2RUN:-}" = yes ]; then
+	pass "ids: t1's uid reads neither t2's disk nor its run dir; t2's its own"
+else
+	fail "ids: t1 reached t2's (disk ${T1T2DISK:-yes}, run" \
+	    "${T1T2RUN:-yes}), or t2 not its own (${T2T2RUN:-no})"
 fi
 if [ "${READY1:-}" = yes ]; then
 	pass "start: the guest booted (its ready line)"

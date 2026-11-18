@@ -41,7 +41,7 @@
 #define VM_RECIPES	"/usr/lib/scrotwmos/vm/recipes"	/* sizes/<size>.yaml */
 #define VM_RECIPES_ETC	"/etc/scrotwmos/vm/recipes"	/* the user's, first */
 #define VM_IMAGE_MAX	64			/* an image's name */
-#define VM_USER		"vm"			/* qemu runs as it */
+#define VM_USER		"vm"	/* owns a VM's files from before its ids */
 #define VM_NAME_MAX	32
 #define VM_CONF_MAX	65536			/* a YAML's bytes */
 #define VM_ARGV_MAX	1024			/* qemu's words */
@@ -223,8 +223,28 @@ int	vm_start(const char *name, int temp);
 int	vm_stop(const char *name);
 int	vm_restart(const char *name);
 
-/* The vm user's ids (vm.c).  0, or -1 said. */
-int	vm_user(uid_t *uid, gid_t *gid);
+/*
+ * A VM's own ids (vm_image.c): one uid, its gid the same number, the
+ * first of a range in /etc/subuid and /etc/subgid, the line VM_IDS<name>
+ * (ct_range_new's window, its checks ct_range's).  create and clone make
+ * a VM's; rm spends them (CT_SPENT), never given again.  qemu runs as
+ * them; the VM's disk, seed, vars and VM_RUN/<name> are theirs.  The
+ * range's other ids are no one's.  vm_ids: 0; 1 when name has none, a VM
+ * from before them; or -1 said.  vm_ids_take: name's made under VM_DIR's
+ * lock, unless there by then, and what its YAML's drives name in VM_DIR
+ * that the vm user owns made theirs, each by its fd; a failure spends
+ * them, so the next take begins again.  0, or -1 said.
+ */
+#define VM_IDS		"-vm-"		/* no user's name: a '-' first */
+#define VM_IDS_MAX	(sizeof(VM_IDS) + VM_NAME_MAX)
+int	vm_ids(const char *name, uid_t *uid, gid_t *gid);
+int	vm_ids_take(const char *name, uid_t *uid, gid_t *gid);
+/*
+ * Root's connect to name's sockets (vm.c, sock_open's): its ids; a VM
+ * from before them, still running as the vm user, or name NULL, that
+ * user's.
+ */
+int	vm_sock_ids(const char *name, uid_t *uid, gid_t *gid);
 
 /*
  * Base images and the VMs cloned from them (vm_image.c): VM_IMAGES's
@@ -330,6 +350,9 @@ int	vm_shred(const char *path);
  * when there is none, unsaid; or -1 said (sv.c, sv_yaml_read's too).
  */
 int	vm_file_read(const char *path, size_t max, char **buf, size_t *len);
+/* vm_file_read's of fd, open for reading, closed after; path its name. */
+int	vm_fd_read(int fd, const char *path, size_t max, char **buf,
+	    size_t *len);
 int	vm_image_list(void);
 int	vm_image_rm(const char *image);
 /*
@@ -559,14 +582,28 @@ int	vm_image_build_void(int argc, char **argv);
 int	vm_image_sha256(const char *path, char hex[SHA256_HEX]);
 
 /*
- * A build's end (vm_image.c): disk's sha256 as dir/<image>.sha256, yaml
- * (NULL: none) and "seed: VM_SEED_NAT" as dir/<image>.yaml, both 0444;
- * dir/<image>.log 0444 when there; then disk 0444, renamed
- * dir/<image>.qcow2: there, the image is whole.  disk in dir's file
- * system.  0, or -1 said.
+ * A build's end (vm_image.c): refused when dir/<image>.qcow2 is there,
+ * or disk's header names a file past it (vm_qcow2_head: a backing file,
+ * an external data file), which every VM of the image would read.  Then
+ * disk's sha256 as dir/<image>.sha256, yaml (NULL: none) and "seed:
+ * VM_SEED_NAT" as dir/<image>.yaml, both 0444; dir/<image>.log 0444 when
+ * there; then disk 0444, renamed dir/<image>.qcow2, never over one
+ * there: there, the image is whole.  disk in dir's file system.  0, or
+ * -1 said.
  */
 int	vm_image_seal(const char *dir, const char *image, const char *disk,
 	    const char *yaml);
+
+/*
+ * A qcow2's header at fd (vm_deps.c): its backing file's name into
+ * backing (n bytes), "" when none; *data 1 when its data is in an
+ * external file.  0, or -1: not a qcow2, or a name past n.
+ */
+#define QCOW2_MAGIC	"QFI\xfb"
+#define QCOW2_HEAD_V2	72		/* version 2's header, its bytes */
+#define QCOW2_HEAD	80		/* to version 3's features */
+#define QCOW2_DATA_FILE	(1ULL << 2)	/* an incompatible feature */
+int	vm_qcow2_head(int fd, char *backing, size_t n, int *data);
 
 /* secs as its two largest units: 45s, 12m, 3h4m, 2d5h (vm_fmt.c). */
 void	vm_uptime_str(char *b, size_t n, time_t secs);
@@ -1048,7 +1085,11 @@ int	vm_root(const char *kind);
  */
 int	vm_mkdir(const char *dir);
 
-/* This process the vm user's, for good (vm.c).  0, or -1 said. */
+/*
+ * This process uid's and gid's, for good, kvm its one other group
+ * (vm_kvm): a VM's qemu, and the qemu-img of its disk (vm.c).  0, or -1
+ * said.
+ */
 int	vm_become(uid_t uid, gid_t gid);
 
 /*

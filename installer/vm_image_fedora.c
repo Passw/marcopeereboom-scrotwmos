@@ -471,15 +471,14 @@ vmb_own(int wfd, const char *file, int root, mode_t mode, int *fdp)
 }
 
 /*
- * gate, root's and 0700, opened to uid alone: an access ACL of --x for
- * uid and nothing for its group or others (0710 its mode: the mask's
- * x).  The work's own w beneath
- * it is out of every other user's reach whatever w's mode, and the
- * work, not gate's owner, cannot change the ACL.  No ACL on its file
- * system: refused.  0, or -1 said.
+ * gate (its fd gfd), root's and 0700, opened to uid alone: an access ACL
+ * of --x for uid and nothing for its group or others (0710 its mode: the
+ * mask's x).  The work's own w beneath it is out of every other user's
+ * reach whatever w's mode, and the work, not gate's owner, cannot change
+ * the ACL.  No ACL on its file system: refused.  0, or -1 said.
  */
 static int
-vmb_gate(const char *gate, uid_t uid)
+vmb_gate(int gfd, const char *gate, uid_t uid)
 {
 	static const struct {
 		uint16_t	tag, perm;
@@ -503,7 +502,7 @@ vmb_gate(const char *gate, uid_t uid)
 		acl.e[i].e_id = htole32(ent[i].tag == ACL_USER ?
 		    (uint32_t)uid : (uint32_t)ACL_UNDEFINED_ID);
 	}
-	if (setxattr(gate, "system.posix_acl_access", &acl, sizeof(acl),
+	if (fsetxattr(gfd, "system.posix_acl_access", &acl, sizeof(acl),
 	    0) != 0) {
 		warn("%s: no POSIX ACL", gate);
 		return (-1);
@@ -531,7 +530,7 @@ vmb_go(const char *name, const char *dir_arg, int steps, int kvm,
 	uid_t			 uid = 0;
 	gid_t			 gid = 0, kg = 0;
 	int			 root = geteuid() == 0, st, rc = 1;
-	int			 wfd = -1, dfd = -1;
+	int			 wfd = -1, dfd = -1, gfd = -1;
 
 	if (kvm && access("/dev/kvm", F_OK) != 0) {
 		warn("KVM needed, and no /dev/kvm (no kvm module, or nested "
@@ -569,7 +568,10 @@ vmb_go(const char *name, const char *dir_arg, int steps, int kvm,
 	/*
 	 * w in a gate of root's, 0700, that uid alone passes (vmb_gate):
 	 * whatever the work makes in w, setuid or setgid to its ids among
-	 * them, no other user reaches it, whatever w's mode.
+	 * them, no other user reaches it, whatever w's mode.  The ACL and
+	 * w's owner set by the gate's fd: in a DIR another user may write, a
+	 * name swapped for a link between would hand root's chown or ACL to
+	 * that link's target.
 	 */
 	(void)snprintf(g, sizeof(g), "%s/.%s.XXXXXX", dir, name);
 	if (mkdtemp(g) == NULL) {
@@ -577,16 +579,23 @@ vmb_go(const char *name, const char *dir_arg, int steps, int kvm,
 		return (1);
 	}
 	(void)snprintf(w, sizeof(w), "%s/w", g);
-	if (root && vmb_gate(g, uid) != 0)
+	if ((gfd = open(g, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("%s", g);
 		goto out;
-	if (mkdir(w, 0700) != 0) {
+	}
+	if (root && vmb_gate(gfd, g, uid) != 0)
+		goto out;
+	if (mkdirat(gfd, "w", 0700) != 0 || (wfd = openat(gfd, "w",
+	    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+	    (root && fchown(wfd, uid, gid) != 0)) {
 		warn("%s", w);
 		goto out;
 	}
-	if (root && chown(w, uid, gid) != 0) {
-		warn("%s", w);
-		goto out;
-	}
+	(void)close(wfd);
+	wfd = -1;
+	(void)close(gfd);
+	gfd = -1;
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = vmb_sig;
 	(void)sigemptyset(&sa.sa_mask);
@@ -660,6 +669,8 @@ out:
 		(void)close(dfd);
 	if (wfd >= 0)
 		(void)close(wfd);
+	if (gfd >= 0)
+		(void)close(gfd);
 	/* By fd, no link followed: w's directories were the work's. */
 	if (remove_beneath(AT_FDCWD, g) != 0)
 		warn("%s", g);

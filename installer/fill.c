@@ -74,7 +74,8 @@
  *
  *   swmtool fill byol-vm-user <mnt>
  *	swmtool vm's user, a system one in kvm with no shell, by useradd
- *	in the root when it has no vm user; an owner's own vm kept.
+ *	in the root when it has no vm user; an owner's own vm kept.  The
+ *	owner of a VM's files from before its own ids, never qemu's.
  *	The build range, scrotwmos-build: 65536 ids at the lowest free
  *	aligned start below the sessions' uids, in /etc/subuid and
  *	/etc/subgid when they have none.
@@ -2706,9 +2707,11 @@ fill_guest_user(int argc, char **argv, const char **av, const char *user,
 }
 
 /*
- * swmtool fill byol-vm-user <mnt>: swmtool vm's user, qemu's, never
- * root, kvm its /dev/kvm.  Then the build range, a build's ids, in its
- * /etc/subuid and /etc/subgid (range_lay).
+ * swmtool fill byol-vm-user <mnt>: swmtool vm's user, never root, in
+ * kvm.  No qemu runs as it: each VM runs as its own ids (vm_ids); a VM
+ * from before them has its files the vm user's till its next start or
+ * clone moves them (vm_ids_take).  Then the build range, a build's ids,
+ * in its /etc/subuid and /etc/subgid (range_lay).
  */
 static int
 fill_byol_vm_user(int argc, char **argv)

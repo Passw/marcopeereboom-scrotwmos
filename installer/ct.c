@@ -107,10 +107,14 @@ ct_usage(void)
 	    "       swmtool ct deny <user> [-f] [-k]\n");
 }
 
-/* The runs' ids: the ct user's, or a user's own for their place. */
+/*
+ * The runs' ids, every container's alike (name unused): the ct user's, or
+ * a user's own for their place.
+ */
 int
-ct_user(uid_t *uid, gid_t *gid)
+ct_user(const char *name, uid_t *uid, gid_t *gid)
 {
+	(void)name;
 	if (ct_at.user != NULL) {
 		*uid = ct_at.uid;
 		*gid = ct_at.gid;
@@ -160,7 +164,7 @@ ct_root(const char *name, uid_t *uid, gid_t *gid)
 	}
 	*uid = s;
 	*gid = (gid_t)s;
-	return (ct_range(*uid, *gid));
+	return (ct_range(ct_at.owner, *uid, *gid));
 }
 
 int
@@ -239,7 +243,8 @@ ct_check(const char *name, struct ct_conf *c, uid_t *uid, gid_t *gid)
 		ct_conf_free(c);
 		return (-1);
 	}
-	if (ct_user(&cuid, &cgid) != 0 || ct_root(name, uid, gid) != 0) {
+	if (ct_user(name, &cuid, &cgid) != 0 ||
+	    ct_root(name, uid, gid) != 0) {
 		ct_conf_free(c);
 		return (-1);
 	}

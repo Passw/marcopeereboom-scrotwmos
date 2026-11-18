@@ -37,7 +37,11 @@ struct sv_kind {
 	const char	*swmtool;	/* the swmtool its run file execs */
 	int		 term;		/* control/t: swmtool <kind> term */
 	int		 finish;	/* finish: swmtool <kind> finish */
-	int		(*user)(uid_t *, gid_t *);	/* its sockets' */
+	/*
+	 * its sockets' owner, name's: root connects with its fs ids; name
+	 * NULL, the user every one's run step is (vm top's), if any
+	 */
+	int		(*user)(const char *, uid_t *, gid_t *);
 };
 
 /* A service's state, from supervise/status. */
@@ -130,12 +134,12 @@ int	sv_yaml_read(const struct sv_kind *k, const char *name, char **buf,
 	    size_t *len, char *file, size_t fn);
 
 /*
- * A unix socket at path, connected (nonblock: SOCK_NONBLOCK); as user's
- * fs ids when root (sv.c): path is in a directory that user owns.  fd,
- * or -1.
+ * A unix socket at path, connected (nonblock: SOCK_NONBLOCK); as name's
+ * user's fs ids when root (sv.c): path is in a directory that user owns.
+ * fd, or -1.
  */
 int	sock_open(const char *path, int nonblock,
-	    int (*user)(uid_t *, gid_t *));
+	    int (*user)(const char *, uid_t *, gid_t *), const char *name);
 
 /* name's console, <run>/<name>/console, on this terminal; Ctrl-] leaves. */
 int	sv_console(const struct sv_kind *k, const char *name);
@@ -148,7 +152,7 @@ int	sv_console(const struct sv_kind *k, const char *name);
 #define SV_RELAY_ESC	0x1
 int	sv_relay(int fd, const char *name, int in, int out, int flags);
 
-/* user's ids, not root's (vm_user, ct_user).  0, or -1 said. */
+/* user's ids, not root's (ct_user).  0, or -1 said. */
 int	sv_user(const char *user, uid_t *uid, gid_t *gid);
 
 /*

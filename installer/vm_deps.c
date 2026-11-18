@@ -31,6 +31,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -356,8 +357,8 @@ struct ct_place	ct_at = { NULL, CT_USER, 0, 0, CT_DIR, CT_DIR, CT_RUN,
     CT_CGROUP, "/etc/sv", "/var/service", "/var/log" };
 
 int
-ct_range_scan(const char *buf, size_t len, unsigned long start,
-    unsigned long *next, char *err, size_t errlen)
+ct_range_scan(const char *buf, size_t len, const char *owner,
+    unsigned long start, unsigned long *next, char *err, size_t errlen)
 {
 	unsigned long long	 s, c;
 	const char		*p;
@@ -371,18 +372,16 @@ ct_range_scan(const char *buf, size_t len, unsigned long start,
 		return (subid_free(buf, CT_RANGE_FLOOR, CT_RANGE_TOP, next, err,
 		    errlen));
 	for (p = buf; (r = subid_line(&p, name, sizeof(name), &s, &c)) != 0;)
-		if (r == 1 && strcmp(name, ct_at.owner) == 0 && s == start) {
+		if (r == 1 && strcmp(name, owner) == 0 && s == start) {
 			if (c != CT_RANGE_IDS) {
 				snprintf(err, errlen, "%s:%lu:%llu: not "
-				    "%lu ids", ct_at.owner, start, c,
-				    CT_RANGE_IDS);
+				    "%lu ids", owner, start, c, CT_RANGE_IDS);
 				return (-1);
 			}
-			return (subid_own(buf, ct_at.owner, s, c,
-			    CT_RANGE_FLOOR, CT_RANGE_TOP, err, errlen));
+			return (subid_own(buf, owner, s, c, CT_RANGE_FLOOR,
+			    CT_RANGE_TOP, err, errlen));
 		}
-	snprintf(err, errlen, "no %s:%lu:%lu", ct_at.owner, start,
-	    CT_RANGE_IDS);
+	snprintf(err, errlen, "no %s:%lu:%lu", owner, start, CT_RANGE_IDS);
 	return (-1);
 }
 
@@ -557,6 +556,49 @@ ct_subid_starts(const char *buf, size_t len, const char *owner,
 			start[n++] = (unsigned long)s;
 		}
 	return (n);
+}
+
+/* n big-endian bytes at p. */
+static uint64_t
+be_of(const unsigned char *p, int n)
+{
+	uint64_t	v = 0;
+	int		i;
+
+	for (i = 0; i < n; i++)
+		v = v << 8 | p[i];
+	return (v);
+}
+
+/*
+ * The fields read, qcow2's spec: magic at 0, version at 4, the backing
+ * file's offset at 8 and length at 16; from version 3 the incompatible
+ * features at 72, QCOW2_DATA_FILE among them.
+ */
+int
+vm_qcow2_head(int fd, char *backing, size_t n, int *data)
+{
+	unsigned char	h[QCOW2_HEAD];
+	uint64_t	off, inc = 0;
+	uint32_t	len;
+	ssize_t		r;
+
+	if ((r = pread(fd, h, sizeof(h), 0)) < QCOW2_HEAD_V2 ||
+	    memcmp(h, QCOW2_MAGIC, 4) != 0)
+		return (-1);
+	if (be_of(h + 4, 4) >= 3) {
+		if (r < QCOW2_HEAD)
+			return (-1);
+		inc = be_of(h + 72, 8);
+	}
+	off = be_of(h + 8, 8);
+	len = (uint32_t)be_of(h + 16, 4);
+	if (len >= n || (len > 0 && pread(fd, backing, len, (off_t)off) !=
+	    (ssize_t)len))
+		return (-1);
+	backing[len] = '\0';
+	*data = (inc & QCOW2_DATA_FILE) != 0;
+	return (0);
 }
 
 int

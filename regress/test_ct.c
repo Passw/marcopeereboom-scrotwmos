@@ -377,50 +377,63 @@ t_range(void)
 	    "ct:1073872896:65536\n";
 	int		rc;
 
-	rc = ct_range_scan(two, strlen(two), 1073741824, &next, why,
-	    sizeof(why));
+	rc = ct_range_scan(two, strlen(two), ct_at.owner, 1073741824, &next,
+	    why, sizeof(why));
 	tally_check(rc == 0, "range: ct:1073741824, 2^30, found (%s)", why);
-	rc = ct_range_scan(two, strlen(two), 1073872896, &next, why,
-	    sizeof(why));
+	rc = ct_range_scan(two, strlen(two), ct_at.owner, 1073872896, &next,
+	    why, sizeof(why));
 	tally_check(rc == 0, "range: a second container's (%s)", why);
-	rc = ct_range_scan(two, strlen(two), 0, &next, why, sizeof(why));
+	rc = ct_range_scan(two, strlen(two), ct_at.owner, 0, &next, why,
+	    sizeof(why));
 	tally_check(rc == 0 && next == 1073807360, "range: free, the first "
 	    "gap from 2^30: %lu (%s)", next, why);
-	rc = ct_range_scan("marco:100000:65536\n", 19, 0, &next, why,
-	    sizeof(why));
+	rc = ct_range_scan("marco:100000:65536\n", 19, ct_at.owner, 0, &next,
+	    why, sizeof(why));
 	tally_check(rc == 0 && next == 1073741824, "range: a stock subuid's "
 	    "first, 2^30: %lu (%s)", next, why);
-	rc = ct_range_scan(two, strlen(two), 1073938432, &next, why,
-	    sizeof(why));
+	rc = ct_range_scan(two, strlen(two), ct_at.owner, 1073938432, &next,
+	    why, sizeof(why));
 	tally_check(rc == -1 && strcmp(why, "no ct:1073938432:65536") == 0,
 	    "range: no line refused (%s)", why);
-	rc = ct_range_scan("ct:1073741824:4096\n", 19, 1073741824, &next,
-	    why, sizeof(why));
+	rc = ct_range_scan("ct:1073741824:4096\n", 19, ct_at.owner, 1073741824,
+	    &next, why, sizeof(why));
 	tally_check(rc == -1 && strcmp(why, "ct:1073741824:4096: not 65536 "
 	    "ids") == 0, "range: short refused (%s)", why);
-	rc = ct_range_scan("ct:327680:65536\n", 16, 327680, &next, why,
-	    sizeof(why));
+	rc = ct_range_scan("ct:327680:65536\n", 16, ct_at.owner, 327680, &next,
+	    why, sizeof(why));
 	tally_check(rc == -1 && strncmp(why, "ct 327680:65536: not", 20) == 0,
 	    "range: below 2^30, among the tree's ids, refused (%s)", why);
-	rc = ct_range_scan("ct:2147483648:65536\n", 20, 2147483648UL, &next,
-	    why, sizeof(why));
+	rc = ct_range_scan("ct:2147483648:65536\n", 20, ct_at.owner,
+	    2147483648UL, &next, why, sizeof(why));
 	tally_check(rc == -1 && strncmp(why, "ct 2147483648:65536: not", 24) ==
 	    0, "range: 2^31 up refused (%s)", why);
-	rc = ct_range_scan("ct:1073741824:65536\nbig:1073700000:100000\n",
-	    42, 1073741824, &next, why, sizeof(why));
+	rc = ct_range_scan("ct:1073741824:65536\nbig:1073700000:100000\n", 42,
+	    ct_at.owner, 1073741824, &next, why, sizeof(why));
 	tally_check(rc == -1 && strcmp(why, "ct 1073741824:65536 meets "
 	    "big's 1073700000:100000") == 0,
 	    "range: meeting another's line refused (%s)", why);
-	rc = ct_range_scan("ct:x:1\n", 7, 1073741824, &next, why,
+	rc = ct_range_scan("ct:x:1\n", 7, ct_at.owner, 1073741824, &next, why,
 	    sizeof(why));
 	tally_check(rc == -1 && strcmp(why, "line 1: not name:start:count") ==
 	    0, "range: a bad line refused (%s)", why);
+	/* A VM's ids (vm_ids): its own name, -vm-<name>, never ct's. */
+	rc = ct_range_scan("-vm-web:1073741824:65536\n", 25, "-vm-web",
+	    1073741824, &next, why, sizeof(why));
+	tally_check(rc == 0, "range: a VM's ids, -vm-web's line (%s)", why);
+	rc = ct_range_scan("-vm-web:1073741824:65536\n", 25, "-vm-we",
+	    1073741824, &next, why, sizeof(why));
+	tally_check(rc == -1, "range: a VM's ids, a shorter name's not");
+	rc = ct_range_scan("-vm-web:1073741824:65536\n", 25, "ct", 0, &next,
+	    why, sizeof(why));
+	tally_check(rc == 0 && next == 1073807360, "range: a VM's ids, no "
+	    "container's range (%lu)", next);
 }
 
 /* The kind's user: none, sockets are not opened here. */
 static int
-no_user(uid_t *uid, gid_t *gid)
+no_user(const char *name, uid_t *uid, gid_t *gid)
 {
+	(void)name;
 	(void)uid;
 	(void)gid;
 	return (-1);
@@ -1323,6 +1336,11 @@ t_rootless(void)
 	    "-spent:1073938432:65536\n") == 0,
 	    "rootless: retire renames the user's two ranges alone, useradd's "
 	    "line and a longer name kept (%d: %s)", rc, out);
+	rc = retire("-vm-web:1073741824:65536\n-vm-web2:1073807360:65536\n",
+	    "-vm-web", out, sizeof(out));
+	tally_check(rc == 1 && strcmp(out, "-spent:1073741824:65536\n"
+	    "-vm-web2:1073807360:65536\n") == 0, "vm rm: its ids spent, "
+	    "another VM's kept (%d: %s)", rc, out);
 	{
 		char	*cb;
 		size_t	 cl;
@@ -1354,18 +1372,21 @@ t_rootless(void)
 	tally_check(rc == 1, "rootless: a retired line is the name - (%d)",
 	    rc);
 	ct_at.owner = "alice";
-	rc = ct_range_scan(f, strlen(f), 1073741824, &next, why, sizeof(why));
+	rc = ct_range_scan(f, strlen(f), ct_at.owner, 1073741824, &next, why,
+	    sizeof(why));
 	tally_check(rc == 0, "rootless: the scan as alice's place: her line "
 	    "(%s)", rc == 0 ? "" : why);
-	rc = ct_range_scan(f, strlen(f), 1073807360, &next, why, sizeof(why));
+	rc = ct_range_scan(f, strlen(f), ct_at.owner, 1073807360, &next, why,
+	    sizeof(why));
 	tally_check(rc == -1 && strstr(why, "no alice:1073807360") != NULL,
 	    "rootless: alice's place: root's ct line not hers (%s)", why);
-	rc = ct_range_scan(f, strlen(f), 1073872896, &next, why, sizeof(why));
+	rc = ct_range_scan(f, strlen(f), ct_at.owner, 1073872896, &next, why,
+	    sizeof(why));
 	tally_check(rc == -1, "rootless: alice's place: alicex's line not "
 	    "hers (%s)", why);
 	ct_at.owner = CT_USER;
-	rc = ct_range_scan("-:1073741824:65536\n", 19, 0, &next, why,
-	    sizeof(why));
+	rc = ct_range_scan("-:1073741824:65536\n", 19, ct_at.owner, 0, &next,
+	    why, sizeof(why));
 	tally_check(rc == 0 && next == 1073807360UL, "rootless: a retired "
 	    "range never given again (%lu)", next);
 
@@ -1664,7 +1685,7 @@ main(int argc, char **argv)
 	/* test_ct_boot's: an image sealed as its build seals it. */
 	if (argc == 4 && strcmp(argv[1], "seal") == 0)
 		return (seal_inner(argv[2], argv[3]));
-	tally_plan(213);
+	tally_plan(217);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());

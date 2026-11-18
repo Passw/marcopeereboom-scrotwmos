@@ -2569,7 +2569,8 @@ ct_run(struct ct_run *r)
 	gid_t	cgid;
 	int	st;
 
-	if (ct_user(&cuid, &cgid) != 0 || cg_lay(r, cuid, cgid) != 0 ||
+	if (ct_user(r->name, &cuid, &cgid) != 0 ||
+	    cg_lay(r, cuid, cgid) != 0 ||
 	    rundir_lay(r->name, cuid, cgid) != 0 ||
 	    nics_start(r, cuid, cgid) != 0)
 		return (1);

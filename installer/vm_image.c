@@ -33,9 +33,9 @@
  * its OS (void: vm_image_void.c; a recipe, fedora-45:
  * vm_image_fedora.c; openbsd-8.0: vm_image_openbsd.c); each ends in
  * vm_image_seal, which lays the sum, the fragment and the disk, the log
- * made 0444.  A VM made from it has
- * a sparse qcow2 disk over it, VM_DIR/<name>.qcow2, the vm user's; its
- * seed, VM_DIR/<name>.seed.img, the vm user's and 0400; and its YAML:
+ * made 0444.  A VM made from it has its own ids (vm_ids); a sparse
+ * qcow2 disk over it, VM_DIR/<name>.qcow2, theirs; its seed,
+ * VM_DIR/<name>.seed.img, theirs and 0400; and its YAML:
  * the base options, the image's fragment, the size's (VM_RECIPES_ETC's,
  * else VM_RECIPES's sizes/<size>.yaml), each key of a later one
  * replacing an earlier's, then the disk, the seed, and each NIC's net and
@@ -96,7 +96,6 @@
 			    sizeof(VMNAT_BR))
 #define VM_MAC_TRIES	256
 #define VM_PASS_COST	12		/* bcrypt's */
-#define QCOW2_MAGIC	"QFI\xfb"
 
 /* What every VM has before its fragments. */
 static const char	vm_base[] = "machine: q35,accel=kvm\n"
@@ -108,6 +107,13 @@ static void
 p_vm(char *b, size_t n, const char *name, const char *ext)
 {
 	(void)snprintf(b, n, VM_DIR "/%s%s", name, ext);
+}
+
+/* A VM's ids' name in /etc/subuid and /etc/subgid: VM_IDS<name>. */
+static void
+p_ids(char *b, size_t n, const char *name)
+{
+	(void)snprintf(b, n, VM_IDS "%s", name);
 }
 
 /* An image's file: VM_IMAGES/<image><ext>. */
@@ -452,19 +458,28 @@ seed_keys(const char *user, char **buf, size_t *len)
 	struct passwd	*pw;
 	struct stat	 sb;
 	char		 p[PATH_MAX];
-	int		 rc;
+	int		 fd, rc = 1;
 
 	if ((pw = getpwnam(user)) == NULL) {
 		warnx("%s: no such user", user);
 		return (-1);
 	}
 	(void)snprintf(p, sizeof(p), "%s/.ssh/id_ed25519.pub", pw->pw_dir);
-	if (lstat(p, &sb) == 0 && (!S_ISREG(sb.st_mode) ||
-	    sb.st_uid != pw->pw_uid)) {
-		warnx("%s: not %s's file", p, user);
+	/* The file checked is the file read: its fd's, no link followed. */
+	if ((fd = open(p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+	    O_CLOEXEC)) < 0 && errno != ENOENT && errno != ELOOP) {
+		warn("%s", p);
 		return (-1);
 	}
-	if ((rc = vm_file_read(p, VM_KEYS_MAX, buf, len)) == 0 && *len == 0) {
+	if (fd < 0 ? errno == ELOOP : fstat(fd, &sb) != 0 ||
+	    !S_ISREG(sb.st_mode) || sb.st_uid != pw->pw_uid) {
+		warnx("%s: not %s's file", p, user);
+		if (fd >= 0)
+			(void)close(fd);
+		return (-1);
+	}
+	if (fd >= 0 && (rc = vm_fd_read(fd, p, VM_KEYS_MAX, buf, len)) == 0 &&
+	    *len == 0) {
 		free(*buf);
 		*buf = NULL;
 		rc = 1;
@@ -474,12 +489,13 @@ seed_keys(const char *user, char **buf, size_t *len)
 	return (rc == 0 ? 0 : -1);
 }
 
-/* w read.  0, or -1 said. */
+/* w read, zeroed first: its caller frees w->keys on every path.  0, -1. */
 int
 vm_who_read(struct vm_who *w)
 {
 	char	user[VM_USER_MAX + 1];
 
+	memset(w, 0, sizeof(*w));
 	return (seed_user(user, sizeof(user)) != 0 ? -1 : vm_who_of(user, w));
 }
 
@@ -712,7 +728,7 @@ out:
 /*
  * name's seed, VM_DIR/<name>.seed.img, m its YAML, w its user and key
  * (who_read): its files in a directory of their own, a vfat image of it
- * by qemu-img's vvfat, the vm user's (uid, gid) and 0400: passhash,
+ * by qemu-img's vvfat, the VM's ids' (uid, gid) and 0400: passhash,
  * pass's bcrypt hash, never pass, is no other user's to read.  0, or -1.
  */
 static int
@@ -819,18 +835,26 @@ vm_yaml_write(const char *path, const struct vm_map *m, const char *head)
 }
 
 /*
- * src copied to dst, a new file, uid's and gid's, 0600.  0, or -1 said,
- * dst gone.
+ * src, a regular file of max bytes at most (-1: no bound), copied to
+ * dst, a new file, uid's and gid's, 0600.  0, or -1 said, dst gone.
  */
 static int
-file_copy(const char *src, const char *dst, uid_t uid, gid_t gid)
+file_copy(const char *src, const char *dst, off_t max, uid_t uid, gid_t gid)
 {
-	char	b[65536];
-	ssize_t	r;
-	int	in, out, rc = -1;
+	struct stat	sb;
+	char		b[65536];
+	off_t		at = 0;
+	ssize_t		r;
+	int		in, out, rc = -1;
 
-	if ((in = open(src, O_RDONLY | O_CLOEXEC)) < 0) {
+	if ((in = open(src, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+	    O_CLOEXEC)) < 0) {
 		warn("%s", src);
+		return (-1);
+	}
+	if (fstat(in, &sb) != 0 || !S_ISREG(sb.st_mode)) {
+		warnx("%s: not a file", src);
+		(void)close(in);
 		return (-1);
 	}
 	if ((out = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
@@ -839,9 +863,14 @@ file_copy(const char *src, const char *dst, uid_t uid, gid_t gid)
 		(void)close(in);
 		return (-1);
 	}
+	/* Bounded as it is read: a file grown since the fstat is caught. */
 	while ((r = read(in, b, sizeof(b))) != 0) {
 		if (r < 0 && errno == EINTR)
 			continue;
+		if (r > 0 && max >= 0 && (at += r) > max) {
+			warnx("%s: over %lld bytes", src, (long long)max);
+			goto out;
+		}
 		if (r < 0 || write(out, b, (size_t)r) != r) {
 			warn("%s", r < 0 ? src : dst);
 			goto out;
@@ -863,27 +892,194 @@ out:
 	return (rc);
 }
 
+/* name's ids spent (CT_SPENT): never any VM's again.  0, or -1 said. */
+static int
+ids_spend(const char *name)
+{
+	char	owner[VM_IDS_MAX];
+
+	p_ids(owner, sizeof(owner), name);
+	return (ct_subid_retire_files(owner) < 0 ? -1 : 0);
+}
+
+int
+vm_ids(const char *name, uid_t *uid, gid_t *gid)
+{
+	unsigned long	 start[2];
+	char		 owner[VM_IDS_MAX], *b;
+	size_t		 n;
+	int		 k;
+
+	p_ids(owner, sizeof(owner), name);
+	if ((k = vm_file_read("/etc/subuid", VM_SUBID_MAX, &b, &n)) != 0)
+		return (k);
+	k = ct_subid_starts(b, n, owner, start, 2);
+	free(b);
+	if (k == 0)
+		return (1);
+	if (k != 1) {
+		warnx("/etc/subuid: %s's line not one", owner);
+		return (-1);
+	}
+	if (ct_range(owner, (uid_t)start[0], (gid_t)start[0]) != 0)
+		return (-1);
+	*uid = (uid_t)start[0];
+	*gid = (gid_t)start[0];
+	return (0);
+}
+
+/*
+ * name's new ids (ct_range_new), under VM_DIR's lock; its lines from
+ * before, a cut create's, spent first: a VM's ids are never another's.
+ * 0, or -1 said.
+ */
+static int
+ids_new(const char *name, uid_t *uid, gid_t *gid)
+{
+	char		owner[VM_IDS_MAX];
+	unsigned long	start;
+
+	p_ids(owner, sizeof(owner), name);
+	if (ids_spend(name) != 0 || (start = ct_range_new(owner)) == 0)
+		return (-1);
+	*uid = (uid_t)start;
+	*gid = (gid_t)start;
+	return (0);
+}
+
+/*
+ * A drive's file= (v, one of its YAML's drive values), when it names a
+ * file in VM_DIR (VM_DIR/<f>, or <f> alone, qemu's cwd the run's): its
+ * name in VM_DIR into b.  1, or 0.
+ */
+static int
+drive_file(const char *v, char *b, size_t n)
+{
+	const char	*s, *e;
+	size_t		 k, d = sizeof(VM_DIR);	/* VM_DIR and its '/' */
+
+	for (s = v; ; s = e + 1) {
+		e = s + strcspn(s, ",");
+		k = (size_t)(e - s);
+		if (k > 5 && strncmp(s, "file=", 5) == 0) {
+			s += 5;
+			k -= 5;
+			if (k > d && strncmp(s, VM_DIR "/", d) == 0) {
+				s += d;
+				k -= d;
+			}
+			if (k >= n || memchr(s, '/', k) != NULL)
+				return (0);
+			memcpy(b, s, k);
+			b[k] = '\0';
+			return (1);
+		}
+		if (*e == '\0')
+			return (0);
+	}
+}
+
+/*
+ * vm_ids_take's, VM_DIR's lock held: a regular file of one link, the vm
+ * user's (never root's: a vm user of uid 0 takes nothing), made the
+ * VM's by its fd, its own alone: no other VM's uid reads it.
+ */
+static int
+ids_take(const char *name, uid_t *uid, gid_t *gid)
+{
+	struct vm_map	 m = { NULL, 0 };
+	struct vm_opt	*o = NULL;
+	struct passwd	*pw;
+	struct stat	 sb;
+	char		 p[PATH_MAX], f[NAME_MAX + 1];
+	size_t		 i;
+	int		 dfd = -1, fd, rc;
+
+	if ((rc = vm_ids(name, uid, gid)) != 1)
+		return (rc);
+	p_vm(p, sizeof(p), name, ".yaml");
+	if (merge_file(&m, p) != 0 || ids_new(name, uid, gid) != 0) {
+		vm_map_free(&m);
+		return (-1);
+	}
+	rc = 0;
+	if ((pw = getpwnam(VM_USER)) != NULL && pw->pw_uid != 0 &&
+	    (o = vm_map_get(&m, "drive")) != NULL &&
+	    (dfd = open(VM_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn(VM_DIR);
+		rc = -1;
+	}
+	for (i = 0; dfd >= 0 && rc == 0 && i < o->n; i++) {
+		if (o->v[i] == NULL || !drive_file(o->v[i], f, sizeof(f)))
+			continue;
+		if ((fd = openat(dfd, f, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+		    O_CLOEXEC)) < 0) {
+			if (errno != ENOENT) {
+				warn(VM_DIR "/%s", f);
+				rc = -1;
+			}
+			continue;
+		}
+		if (fstat(fd, &sb) != 0 || (S_ISREG(sb.st_mode) &&
+		    sb.st_nlink == 1 && sb.st_uid == pw->pw_uid &&
+		    (fchown(fd, *uid, *gid) != 0 ||
+		    fchmod(fd, sb.st_mode & S_IRWXU) != 0))) {
+			warn(VM_DIR "/%s", f);
+			rc = -1;
+		}
+		(void)close(fd);
+	}
+	if (dfd >= 0)
+		(void)close(dfd);
+	vm_map_free(&m);
+	if (rc != 0) {
+		(void)ids_spend(name);
+		return (-1);
+	}
+	printf("%s: its own ids, %lu\n", name, (unsigned long)*uid);
+	(void)fflush(stdout);
+	return (0);
+}
+
+int
+vm_ids_take(const char *name, uid_t *uid, gid_t *gid)
+{
+	int	lk, rc;
+
+	if ((lk = vm_lock()) < 0)
+		return (-1);
+	rc = ids_take(name, uid, gid);
+	(void)close(lk);
+	return (rc);
+}
+
 /*
  * name's YAML from m, under VM_DIR's lock (*lk, vm_lock): it holds the
  * name, its MACs and its address on vmnat0, so the lock goes once it is
  * written (*lk -1).  Its build lock, <name>.build, taken first and held
  * to the end: vm rm, vm start and another create or clone of name refuse
- * while it is (vm_building).  Then its disk at disk, the vm user's (made
- * by argv, run as that user), its UEFI vars (a copy of vars; NULL:
- * none), its password (pass; NULL a new one) and its seed: what was made
- * gone again on a failure, the YAML last.  0, or -1.
+ * while it is (vm_building).  Its own ids made under VM_DIR's lock too
+ * (ids_new).  Then its disk, VM_DIR/<name>.qcow2, its ids' (made by
+ * argv, run as its uid and tgid: a clone's src's group, which reads src's
+ * disk; -1 its own), its UEFI vars (a copy of vars, vmax bytes at most;
+ * NULL: none), its password (pass; NULL a new one) and its seed: what
+ * was made gone again on a failure, its ids spent, the YAML last.  0, or
+ * -1.
  */
 static int
-vm_make(const char *name, const char *const argv[], const char *disk,
-    const char *vars, const struct vm_map *m, const char *head, int boot,
-    const char *pass, const struct vm_who *w, int *lk)
+vm_make(const char *name, const char *const argv[], gid_t tgid,
+    const char *vars, off_t vmax, const struct vm_map *m, const char *head,
+    int boot, const char *pass, const struct vm_who *w, int *lk)
 {
 	char	yaml[PATH_MAX], seed[PATH_MAX], pf[PATH_MAX], vf[PATH_MAX];
 	char	made[VM_PASS_LEN + 1], rel[NAME_MAX + 1], bp[PATH_MAX];
+	char	disk[PATH_MAX];
 	uid_t	uid;
 	gid_t	gid;
-	int	dfd, bfd, ok, rc = -1;
+	int	dfd, bfd, ok, ided, rc = -1;
 
+	p_vm(disk, sizeof(disk), name, ".qcow2");
 	p_vm(yaml, sizeof(yaml), name, ".yaml");
 	p_vm(seed, sizeof(seed), name, ".seed.img");
 	p_vm(pf, sizeof(pf), name, ".pass");
@@ -901,16 +1097,17 @@ vm_make(const char *name, const char *const argv[], const char *disk,
 	}
 	if (bfd < 0)
 		warn("%s", bp);
-	ok = bfd >= 0 && vm_user(&uid, &gid) == 0 &&
-	    vm_yaml_write(yaml, m, head) == 0;
+	ided = bfd >= 0 && ids_new(name, &uid, &gid) == 0;
+	ok = ided && vm_yaml_write(yaml, m, head) == 0;
 	(void)close(*lk);
 	*lk = -1;
 	if (!ok)
 		goto out;
 	/*
-	 * The disk the vm user's, 0600, made by root first; qemu-img that
-	 * user's too: a source disk's header, the guest's to write, never
-	 * root's to follow (a backing file of /etc/shadow: EACCES).
+	 * The disk its ids', 0600, made by root first; qemu-img its uid's
+	 * too: a source disk's header, the guest's to write, never root's to
+	 * follow (a backing file of /etc/shadow: EACCES), nor another VM's
+	 * disk.  Its group tgid's while it runs, then the VM's own.
 	 */
 	(void)snprintf(rel, sizeof(rel), "%s.qcow2", name);
 	if ((dfd = open(VM_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
@@ -918,12 +1115,18 @@ vm_make(const char *name, const char *const argv[], const char *disk,
 		warn(VM_DIR);
 		goto unyaml;
 	}
-	ok = run_tool_into(argv[0], argv, dfd, rel, 0600, vm_become, uid,
-	    gid);
-	(void)close(dfd);
-	if (ok != 0)
+	if (run_tool_into(argv[0], argv, dfd, rel, 0600, vm_become, uid,
+	    tgid == (gid_t)-1 ? gid : tgid) != 0) {
+		(void)close(dfd);
 		goto unyaml;
-	if (vars != NULL && file_copy(vars, vf, uid, gid) != 0)
+	}
+	if (fchownat(dfd, rel, uid, gid, AT_SYMLINK_NOFOLLOW) != 0) {
+		warn("%s", disk);
+		(void)close(dfd);
+		goto fail;
+	}
+	(void)close(dfd);
+	if (vars != NULL && file_copy(vars, vf, vmax, uid, gid) != 0)
 		goto fail;
 	if (vm_pass_write(pf, pass) != 0)
 		goto fail;
@@ -941,6 +1144,8 @@ fail:
 unyaml:
 	(void)unlink(yaml);
 out:
+	if (rc != 0 && ided)
+		(void)ids_spend(name);
 	/* The build done: its lock and file go together. */
 	if (bfd >= 0) {
 		(void)unlink(bp);
@@ -993,6 +1198,7 @@ vm_lock(void)
 {
 	return (vm_dir_lock(VM_DIR, "vm"));
 }
+
 /* VM_NAT_TOP's address, host order; 0 when none is kept or read. */
 static uint32_t
 nat_top_read(void)
@@ -1169,8 +1375,8 @@ create_locked(const char *name, const char *image, const char *size,
 		warnx("%s: the YAML's head line too long", name);
 		goto out;
 	}
-	if (vm_make(name, argv, qcow, vars[0] != '\0' ? vars : NULL, &m, head,
-	    boot, pass, w, lk) != 0)
+	if (vm_make(name, argv, (gid_t)-1, vars[0] != '\0' ? vars : NULL, -1,
+	    &m, head, boot, pass, w, lk) != 0)
 		goto out;
 	printf("%s: created, %s, %s, %s%s%s%s\n", name, image, size, dsize,
 	    macs, addr[0] != '\0' ? ", " : "", addr);
@@ -1310,6 +1516,32 @@ vm_image_of(const char *yaml, size_t len, char *s, size_t n)
 		(void)strlcpy(s, c, n);
 }
 
+/*
+ * image's UEFI vars template's size, its fragment's vars (create's
+ * copy), into *max.  0, or -1 said: no fragment, no vars, no template.
+ */
+static int
+vars_max(const char *image, off_t *max)
+{
+	struct vm_map	 m = { NULL, 0 };
+	struct vm_opt	*o;
+	struct stat	 sb;
+	char		 frag[PATH_MAX];
+	int		 rc = -1;
+
+	p_image(frag, sizeof(frag), image, ".yaml");
+	if (merge_file(&m, frag) == 0 && (o = vm_map_get(&m, "vars")) !=
+	    NULL && o->n == 1 && o->v[0] != NULL && stat(o->v[0], &sb) == 0 &&
+	    S_ISREG(sb.st_mode)) {
+		*max = sb.st_size;
+		rc = 0;
+	} else
+		warnx("%s: no UEFI vars template, the bound of a VM's vars",
+		    image);
+	vm_map_free(&m);
+	return (rc);
+}
+
 static int
 clone_locked(const char *src, const char *dst, const struct vm_who *w,
     int *lk)
@@ -1326,8 +1558,11 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
 	    from, qcow, NULL };
 	pid_t		 pid;
 	time_t		 since;
+	off_t		 vmax = -1;
+	uid_t		 suid;
+	gid_t		 sgid;
 	size_t		 i, j, len;
-	int		 has[3] = { 0, 0, 0 }, boot, rc = 1;
+	int		 has[3] = { 0, 0, 0 }, fd, boot, rc = 1;
 
 	p_vm(yaml, sizeof(yaml), src, ".yaml");
 	p_vm(from, sizeof(from), src, ".qcow2");
@@ -1345,10 +1580,29 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
 		warnx("%s: %s", src, st == VM_UNKNOWN ? "state unknown" : "up");
 		return (1);
 	}
-	if (stat(from, &sb) != 0 || !S_ISREG(sb.st_mode)) {
+	/*
+	 * src's ids (a VM from before them takes them here), and its disk
+	 * its group's to read: the copy runs as dst's uid in that group.
+	 */
+	if ((rc = vm_ids(src, &suid, &sgid)) == 1)
+		rc = ids_take(src, &suid, &sgid);
+	if (rc != 0)
+		return (1);
+	rc = 1;
+	if ((fd = open(from, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+	    O_CLOEXEC)) < 0 || fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode)) {
 		warnx("%s: no disk, %s", src, from);
+		if (fd >= 0)
+			(void)close(fd);
 		return (1);
 	}
+	if (sb.st_uid == suid && fchmod(fd, (sb.st_mode & 0777) | S_IRGRP) !=
+	    0) {
+		warn("%s", from);
+		(void)close(fd);
+		return (1);
+	}
+	(void)close(fd);
 	mac[0] = '\0';
 	if (merge_file(&m, yaml) != 0 || update_of(&m, &boot) != 0 ||
 	    vm_text_load(&t) != 0)
@@ -1387,10 +1641,16 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
 	free(b);
 	(void)snprintf(head, sizeof(head), "# swmtool vm clone %s %s %s\n",
 	    src, dst, img);
-	/* Its vars, src's copied: its boot entries kept. */
+	/*
+	 * Its vars, src's copied: its boot entries kept.  No larger than
+	 * the image's template, as qemu's pflash keeps them: src's guest
+	 * writes them.
+	 */
 	p_vm(vars, sizeof(vars), src, ".vars.fd");
-	if (vm_make(dst, argv, qcow, has[2] ? vars : NULL, &m, head, boot,
-	    NULL, w, lk) != 0)
+	if (has[2] && vars_max(img, &vmax) != 0)
+		goto out;
+	if (vm_make(dst, argv, sgid, has[2] ? vars : NULL, vmax, &m, head,
+	    boot, NULL, w, lk) != 0)
 		goto out;
 	printf("%s: cloned, %s, %s%s%s\n", dst, src, mac[0] != '\0' ? mac :
 	    "no MAC", addr[0] != '\0' ? ", " : "", addr);
@@ -1441,6 +1701,8 @@ rm_locked(const char *name, int keep)
 		/* A build cut before its YAML: its build file alone. */
 		p_vm(p, sizeof(p), name, ".build");
 		if (unlink(p) == 0) {
+			if (ids_spend(name) != 0)
+				return (1);
 			printf("%s: removed, a cut build's file\n", name);
 			return (0);
 		}
@@ -1464,6 +1726,9 @@ rm_locked(const char *name, int keep)
 			rc = 1;
 		}
 	}
+	/* Spent, a kept disk's owner too: no VM is ever given them again. */
+	if (ids_spend(name) != 0)
+		rc = 1;
 	if (rc == 0)
 		printf("%s: removed%s\n", name, keep ? ", disk kept" : "");
 	return (rc);
@@ -1564,35 +1829,22 @@ vm_image_list(void)
 static int
 qcow2_backing(const char *path, char *b, size_t n)
 {
-	unsigned char	h[20];
-	uint64_t	off = 0;
-	uint32_t	len = 0;
-	char		name[PATH_MAX];
-	int		fd, i, rc = -1;
+	char	name[PATH_MAX];
+	int	fd, data, rc;
 
 	if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
 	    O_CLOEXEC)) < 0)
 		return (-1);
-	if (pread(fd, h, sizeof(h), 0) != (ssize_t)sizeof(h) ||
-	    memcmp(h, QCOW2_MAGIC, 4) != 0)
-		goto out;
-	for (i = 8; i < 16; i++)
-		off = off << 8 | h[i];
-	for (i = 16; i < 20; i++)
-		len = len << 8 | h[i];
-	if (len >= sizeof(name) || (len > 0 &&
-	    pread(fd, name, len, (off_t)off) != (ssize_t)len))
-		goto out;
-	name[len] = '\0';
-	if (len == 0)
-		b[0] = '\0';
-	else
-		(void)snprintf(b, n, "%s%s", name[0] == '/' ? "" : VM_DIR "/",
-		    name);
-	rc = 0;
-out:
+	rc = vm_qcow2_head(fd, name, sizeof(name), &data);
 	(void)close(fd);
-	return (rc);
+	if (rc != 0)
+		return (-1);
+	if (name[0] == '\0')
+		b[0] = '\0';
+	else if ((size_t)snprintf(b, n, "%s%s", name[0] == '/' ? "" :
+	    VM_DIR "/", name) >= n)
+		return (-1);
+	return (0);
 }
 
 /* A VM's disk's file name, VM_DIR's <name>.qcow2. */
@@ -1620,16 +1872,20 @@ vm_image_rm(const char *image)
 	char				  img[PATH_MAX], p[PATH_MAX];
 	char				  b[PATH_MAX];
 	size_t				  i;
-	int				  n, k, rc = 1;
+	int				  n = 0, k, lk, rc = 1;
 
+	/* No create's check of the image, nor a clone, between. */
+	if ((lk = vm_lock()) < 0)
+		return (1);
 	p_image(img, sizeof(img), image, ".qcow2");
 	if (!vm_there(img)) {
 		warnx("%s: no image", image);
-		return (1);
+		goto out;
 	}
 	if ((n = scandir(VM_DIR, &d, is_disk, alphasort)) < 0) {
 		warn(VM_DIR);
-		return (1);
+		n = 0;
+		goto out;
 	}
 	for (k = 0; k < n; k++) {
 		(void)snprintf(p, sizeof(p), VM_DIR "/%s", d[k]->d_name);
@@ -1657,6 +1913,7 @@ vm_image_rm(const char *image)
 	if (rc == 0)
 		printf("%s: removed\n", image);
 out:
+	(void)close(lk);
 	for (k = 0; k < n; k++)
 		free(d[k]);
 	free(d);
@@ -1734,9 +1991,28 @@ vm_image_seal(const char *dir, const char *image, const char *disk,
     const char *yaml)
 {
 	char	hex[SHA256_HEX], line[SHA256_HEX + VM_IMAGE_MAX + 16];
-	char	p[PATH_MAX], *frag;
-	int	rc;
+	char	p[PATH_MAX], past[PATH_MAX], *frag;
+	int	fd, data, rc;
 
+	/* An image there keeps its sum and fragment: none written over. */
+	(void)snprintf(p, sizeof(p), "%s/%s.qcow2", dir, image);
+	if (vm_there(p)) {
+		warnx("%s: there; a new version is a new name", p);
+		return (-1);
+	}
+	if ((fd = open(disk, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+	    O_CLOEXEC)) < 0) {
+		warn("%s", disk);
+		return (-1);
+	}
+	rc = vm_qcow2_head(fd, past, sizeof(past), &data);
+	(void)close(fd);
+	if (rc != 0 || past[0] != '\0' || data) {
+		warnx("%s: %s", disk, rc != 0 ? "not a qcow2" : data ?
+		    "an external data file, which every VM of it would read" :
+		    "a backing file, which every VM of it would read");
+		return (-1);
+	}
 	if (vm_image_sha256(disk, hex) != 0)
 		return (-1);
 	(void)snprintf(line, sizeof(line), "%s  %s.qcow2\n", hex, image);
@@ -1757,7 +2033,8 @@ vm_image_seal(const char *dir, const char *image, const char *disk,
 		return (-1);
 	}
 	(void)snprintf(p, sizeof(p), "%s/%s.qcow2", dir, image);
-	if (chmod(disk, 0444) != 0 || rename(disk, p) != 0) {
+	if (chmod(disk, 0444) != 0 || renameat2(AT_FDCWD, disk, AT_FDCWD, p,
+	    RENAME_NOREPLACE) != 0) {
 		warn("%s", p);
 		return (-1);
 	}

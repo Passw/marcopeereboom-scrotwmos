@@ -332,7 +332,7 @@ qmp_begin(struct vt_row *w, int64_t now)
 	int	fd;
 
 	(void)snprintf(p, sizeof(p), VM_RUN "/%s/qmp", w->s.name);
-	if ((fd = sock_open(p, 1, vm_user)) < 0) {
+	if ((fd = sock_open(p, 1, vm_sock_ids, w->s.name)) < 0) {
 		w->rd = w->wr = -1;
 		return;
 	}
@@ -766,7 +766,7 @@ vt_top(const struct vt_kind *kind)
 	 * containers): runit's supervise unread, each state "?".
 	 */
 	if (geteuid() != 0 && (kind->sv->user == NULL ||
-	    kind->sv->user(&su, &sg) != 0 || su != geteuid()))
+	    kind->sv->user(NULL, &su, &sg) != 0 || su != geteuid()))
 		(void)strlcpy(t.status, "not root: states unread  q quit",
 		    sizeof(t.status));
 	/* The signals blocked but in ppoll and sigsuspend: none lost. */

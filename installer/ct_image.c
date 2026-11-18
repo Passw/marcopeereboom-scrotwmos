@@ -329,15 +329,12 @@ subid_put(const char *owner, unsigned long start, int add)
 }
 
 /*
- * A new range, owner's: the lowest start no line of either file meets
- * (ct_range_scan), the same in each, found and added in one change under
- * both locks: no other create, useradd or usermod between the scan and
- * the add.  ct_at.owner's checked after (ct_range); a CT_RETIRED one
- * (a user's, till its root is in place) is no one's to map.  The start,
- * or 0 said.
+ * Found and added in one change under both locks: no other create,
+ * useradd or usermod between the scan and the add.  A CT_RETIRED one (a
+ * user's, till its root is in place) is no one's to map, so not checked.
  */
-static unsigned long
-range_new(const char *owner)
+unsigned long
+ct_range_new(const char *owner)
 {
 	struct subid_io	io;
 	char		why[256];
@@ -349,8 +346,8 @@ range_new(const char *owner)
 		return (0);
 	}
 	for (i = 0; i < 2; i++)
-		if (ct_range_scan(io.old[i], io.olen[i], 0, &next[i], why,
-		    sizeof(why)) != 0) {
+		if (ct_range_scan(io.old[i], io.olen[i], owner, 0, &next[i],
+		    why, sizeof(why)) != 0) {
 			warnx("%s: %s", ct_subid[i], why);
 			(void)subid_end(&io, 0);
 			return (0);
@@ -367,8 +364,8 @@ range_new(const char *owner)
 	}
 	if (subid_end(&io, 1) != 0)
 		return (0);
-	if (strcmp(owner, ct_at.owner) == 0 &&
-	    ct_range((uid_t)next[0], (gid_t)next[0]) != 0) {
+	if (strcmp(owner, CT_RETIRED) != 0 &&
+	    ct_range(owner, (uid_t)next[0], (gid_t)next[0]) != 0) {
 		(void)subid_put(owner, next[0], 0);
 		return (0);
 	}
@@ -395,7 +392,8 @@ subid_claim(unsigned long start)
 		}
 		if (subid_end(&io, 1) != 0)
 			return (-1);
-		if (i == 0 && ct_range((uid_t)start, (gid_t)start) == 0)
+		if (i == 0 && ct_range(ct_at.owner, (uid_t)start,
+		    (gid_t)start) == 0)
 			return (0);
 	}
 	return (-1);
@@ -767,7 +765,8 @@ ct_wrap(const char *name)
 		goto out;
 	}
 	/* Its group the range's, or the wrapper would bar it. */
-	if (sb.st_uid != sb.st_gid || ct_range(sb.st_uid, sb.st_gid) != 0) {
+	if (sb.st_uid != sb.st_gid ||
+	    ct_range(ct_at.owner, sb.st_uid, sb.st_gid) != 0) {
 		warnx("%s: not a container's root: a directory its range owns",
 		    p);
 		goto out;
@@ -1037,7 +1036,7 @@ create_locked(const char *name, const char *image, const char *size,
 	    lan != NULL ? " -a '" : "", lan != NULL ? lw : "",
 	    lan != NULL ? "'" : "");
 	if (yaml_new(&m, name, size, net, br, nb, lan, &t, &ns, &nat) != 0 ||
-	    (start = range_new(ct_at.owner)) == 0)
+	    (start = ct_range_new(ct_at.owner)) == 0)
 		goto out;
 	/* Its resolver: lan0's, else VMNAT_BR's gateway, else the host's. */
 	if (lan != NULL && lan->dns != 0) {
@@ -1130,7 +1129,8 @@ ct_down_root(const char *name, unsigned long *start)
 		return (-1);
 	}
 	/* A user's: its wrapper's group, the root past it the range's. */
-	if (ct_range_of(name, &u) != 0 || ct_range(u, (gid_t)u) != 0) {
+	if (ct_range_of(name, &u) != 0 ||
+	    ct_range(ct_at.owner, u, (gid_t)u) != 0) {
 		warnx("%s: no container's root", name);
 		return (-1);
 	}
@@ -1220,7 +1220,7 @@ clone_locked(const char *src, const char *dst, const char *pass,
 	    dst);
 	if (nics_renew(&m, dst, &t, &ns, &nat, &nb) != 0 ||
 	    (nb > 0 && yaml_check(&m, dst) != 0) ||
-	    (start = range_new(ct_at.owner)) == 0)
+	    (start = ct_range_new(ct_at.owner)) == 0)
 		goto out;
 	ct_root_path(sp, sizeof(sp), src);
 	/* src's ids still: its seed's files theirs, the shift moves them. */
@@ -1708,7 +1708,7 @@ ct_place_create(const char *name, const char *image, unsigned long *start,
 		goto out;
 	}
 	/* CT_RETIRED's till the rename: no user maps it before. */
-	if ((*start = range_new(CT_RETIRED)) == 0) {
+	if ((*start = ct_range_new(CT_RETIRED)) == 0) {
 		(void)snprintf(why, wn, "no range free");
 		goto out;
 	}
@@ -1814,7 +1814,7 @@ ct_place_clone(const char *src, const char *dst, unsigned long *start,
 		(void)snprintf(why, wn, "%s: taken", dst);
 		goto out;
 	}
-	if ((*start = range_new(CT_RETIRED)) == 0) {
+	if ((*start = ct_range_new(CT_RETIRED)) == 0) {
 		(void)snprintf(why, wn, "no range free");
 		goto out;
 	}

@@ -99,9 +99,6 @@ sv_down_path(const struct sv_kind *k, char *b, size_t n, const char *name,
 int
 vm_file_read(const char *path, size_t max, char **buf, size_t *len)
 {
-	ssize_t	r;
-	size_t	n = 0;
-	char	*b;
 	int	fd;
 
 	if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
@@ -111,6 +108,16 @@ vm_file_read(const char *path, size_t max, char **buf, size_t *len)
 		warn("%s", path);
 		return (-1);
 	}
+	return (vm_fd_read(fd, path, max, buf, len));
+}
+
+int
+vm_fd_read(int fd, const char *path, size_t max, char **buf, size_t *len)
+{
+	ssize_t	r;
+	size_t	n = 0;
+	char	*b;
+
 	if ((b = malloc(max + 1)) == NULL) {
 		warn("malloc");
 		(void)close(fd);
@@ -635,17 +642,18 @@ sv_boot(const struct sv_kind *k, const char *name)
 /*
  * A unix socket at path, connected.  fd, or -1 (errno).
  *
- * path is in <run>/<name>, the kind's user's: that user may swap any
- * name there for a symlink, and connect(2) follows one, so a check of
- * the path before it (lstat) proves nothing.  Root connects as that user
- * instead: its fs ids that user's (setfsuid, setfsgid, which drop root's
- * DAC override while they are not 0), its groups that user's alone, for
- * the connect, then root's again.  A symlink swapped in reaches only a
- * socket that user may reach, never root's.  Not root: its own ids,
- * which a symlink lends nothing.
+ * path is in <run>/<name>, its user's (user's for name): that user may
+ * swap any name there for a symlink, and connect(2) follows one, so a
+ * check of the path before it (lstat) proves nothing.  Root connects as
+ * that user instead: its fs ids that user's (setfsuid, setfsgid, which
+ * drop root's DAC override while they are not 0), its groups that user's
+ * alone, for the connect, then root's again.  A symlink swapped in
+ * reaches only a socket that user may reach, never root's.  Not root:
+ * its own ids, which a symlink lends nothing.
  */
 int
-sock_open(const char *path, int nonblock, int (*user)(uid_t *, gid_t *))
+sock_open(const char *path, int nonblock,
+    int (*user)(const char *, uid_t *, gid_t *), const char *name)
 {
 	struct sockaddr_un	 sun;
 	gid_t			*was = NULL;
@@ -661,7 +669,7 @@ sock_open(const char *path, int nonblock, int (*user)(uid_t *, gid_t *))
 		return (-1);
 	}
 	if (geteuid() == 0) {
-		if (user(&uid, &gid) != 0) {
+		if (user(name, &uid, &gid) != 0) {
 			errno = EPERM;
 			return (-1);
 		}
@@ -869,7 +877,7 @@ sv_console(const struct sv_kind *k, const char *name)
 	int	fd, rc;
 
 	(void)snprintf(p, sizeof(p), "%s/%s/console", k->run, name);
-	if ((fd = sock_open(p, 0, k->user)) < 0) {
+	if ((fd = sock_open(p, 0, k->user, name)) < 0) {
 		warn("%s", p);
 		return (1);
 	}

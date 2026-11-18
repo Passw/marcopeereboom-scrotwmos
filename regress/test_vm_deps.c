@@ -27,6 +27,9 @@
  *   mkdir     VM_IMAGES' path made beneath the sandbox, each part 0755
  *	       under a 077 umask, the umask kept; again: 0; a link in the
  *	       path refused, nothing made through it
+ *   qcow2     a header's backing file and its external data file's bit,
+ *	       v2 and v3, as the seal and image rm read them; a name past
+ *	       the buffer, a file not a qcow2: refused
  *   swmtool   not root: "vm: needs root", exit 1, for build, create,
  *	       clone and start; root in a user namespace, PATH the
  *	       sandbox's: fedora-45's missing line, exit 1
@@ -40,6 +43,7 @@
 
 #include <fcntl.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,6 +75,39 @@ mode_of(const char *rel)
 
 	(void)snprintf(p, sizeof(p), "%s/%s", W, rel);
 	return (lstat(p, &sb) == 0 ? (int)(sb.st_mode & 07777) : -1);
+}
+
+/*
+ * W/rel, a qcow2's header as qemu-img writes one: version ver, the
+ * backing file's name at 512 (NULL: none), incompatible features inc
+ * at 72.  Its fd, open for reading, or -1.
+ */
+static int
+qcow2(const char *rel, int ver, const char *backing, uint64_t inc)
+{
+	unsigned char	h[512];
+	char		p[PATH_MAX];
+	size_t		len = backing != NULL ? strlen(backing) : 0;
+	int		fd, i;
+
+	memset(h, 0, sizeof(h));
+	memcpy(h, QCOW2_MAGIC, 4);
+	h[7] = (unsigned char)ver;
+	if (len > 0) {
+		h[14] = 512 >> 8;
+		h[19] = (unsigned char)len;
+	}
+	for (i = 0; i < 8; i++)
+		h[72 + i] = (unsigned char)(inc >> (56 - 8 * i));
+	(void)snprintf(p, sizeof(p), "%s/%s", W, rel);
+	if ((fd = open(p, O_RDWR | O_CREAT | O_TRUNC, 0600)) < 0)
+		return (-1);
+	if (write(fd, h, sizeof(h)) != (ssize_t)sizeof(h) || (len > 0 &&
+	    write(fd, backing, len) != (ssize_t)len)) {
+		(void)close(fd);
+		return (-1);
+	}
+	return (fd);
 }
 
 /* s's times in b. */
@@ -111,9 +148,9 @@ main(void)
 	char			 cmd[3 * PATH_MAX], out[1024];
 	mode_t			 m;
 	size_t			 i;
-	int			 rc, ok;
+	int			 rc, ok, fd, data;
 
-	tally_plan(11);
+	tally_plan(18);
 	if (mkdtemp(W) == NULL)
 		tally_skip("mkdtemp");
 	(void)snprintf(root, sizeof(root), "%s/root", W);
@@ -183,6 +220,56 @@ main(void)
 	rc = vm_mkdir(q);
 	tally_check(rc == -1 && mode_of("other/vm") == -1,
 	    "mkdir: a link in the path refused, nothing made through it");
+
+	/* qcow2: the header the seal and image rm read */
+	fd = qcow2("plain", 3, NULL, 0);
+	rc = vm_qcow2_head(fd, b, sizeof(b), &data);
+	tally_check(rc == 0 && b[0] == '\0' && data == 0, "qcow2: a plain v3, "
+	    "no backing file, no data file (%d)", rc);
+	(void)close(fd);
+	fd = qcow2("back", 3, "/etc/shadow", 0);
+	rc = vm_qcow2_head(fd, b, sizeof(b), &data);
+	tally_check(rc == 0 && strcmp(b, "/etc/shadow") == 0 && data == 0,
+	    "qcow2: v3, its backing file read (%d, \"%s\")", rc, b);
+	(void)close(fd);
+	fd = qcow2("data", 3, NULL, QCOW2_DATA_FILE);
+	rc = vm_qcow2_head(fd, b, sizeof(b), &data);
+	tally_check(rc == 0 && b[0] == '\0' && data == 1, "qcow2: v3, an "
+	    "external data file's bit (%d)", rc);
+	(void)close(fd);
+	fd = qcow2("v2", 2, "base.qcow2", QCOW2_DATA_FILE);
+	rc = vm_qcow2_head(fd, b, sizeof(b), &data);
+	tally_check(rc == 0 && strcmp(b, "base.qcow2") == 0 && data == 0,
+	    "qcow2: v2, its backing file; no feature bits before v3 (%d)",
+	    rc);
+	rc = vm_qcow2_head(fd, b, 4, &data);
+	tally_check(rc == -1, "qcow2: a backing file's name past the buffer "
+	    "refused");
+	(void)close(fd);
+	(void)put("bin/notq", 0644);
+	(void)snprintf(p, sizeof(p), "%s/bin/notq", W);
+	fd = open(p, O_RDONLY);
+	rc = vm_qcow2_head(fd, b, sizeof(b), &data);
+	tally_check(rc == -1, "qcow2: not one refused");
+	(void)close(fd);
+	(void)snprintf(cmd, sizeof(cmd), "cd %s && qemu-img create -q -f qcow2 "
+	    "-u -F raw -b /nonexistent realb.qcow2 1M && qemu-img create -q "
+	    "-f qcow2 -o data_file=real.data reald.qcow2 1M 2>&1", W);
+	if (run(cmd, out, sizeof(out)) != 0)
+		tally_skip_note(1, "no qemu-img (%s)", out);
+	else {
+		(void)snprintf(p, sizeof(p), "%s/realb.qcow2", W);
+		fd = open(p, O_RDONLY);
+		rc = vm_qcow2_head(fd, b, sizeof(b), &data);
+		ok = rc == 0 && strcmp(b, "/nonexistent") == 0 && data == 0;
+		(void)close(fd);
+		(void)snprintf(p, sizeof(p), "%s/reald.qcow2", W);
+		fd = open(p, O_RDONLY);
+		rc = vm_qcow2_head(fd, b, sizeof(b), &data);
+		tally_check(ok && rc == 0 && b[0] == '\0' && data == 1,
+		    "qcow2: qemu-img's own, -b and data_file, read so");
+		(void)close(fd);
+	}
 
 	/* swmtool */
 	if (geteuid() == 0)
