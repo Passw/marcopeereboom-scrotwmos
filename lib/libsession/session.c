@@ -439,10 +439,28 @@ path_at_or_under(const char *path, const char *p)
 }
 
 /*
- * A mount's dst, opened O_PATH with no link on the way: under /tmp or
- * /run made first in the launcher's tmpfs, a part at a time beneath it
- * (RESOLVE_NO_XDEV: never into a mount in it), a directory when isdir,
- * else an empty file, 0755 and 0600 whatever the umask;
+ * The launcher's own tmpfs mounts, each writable in a read-only root.
+ */
+static const char	*launcher_tops[] = { "/tmp", "/var/tmp", "/run" };
+#define N_LAUNCHER_TOPS	(sizeof(launcher_tops) / sizeof(*launcher_tops))
+
+/* The launcher's tmpfs dst is at or under, or NULL. */
+static const char *
+launcher_tmpfs(const char *dst)
+{
+	size_t	i;
+
+	for (i = 0; i < N_LAUNCHER_TOPS; i++)
+		if (path_at_or_under(dst, launcher_tops[i]))
+			return (launcher_tops[i]);
+	return (NULL);
+}
+
+/*
+ * A mount's dst, opened O_PATH with no link on the way: under /tmp,
+ * /var/tmp or /run made first in the launcher's tmpfs, a part at a time
+ * beneath it (RESOLVE_NO_XDEV: never into a mount in it), a directory
+ * when isdir, else an empty file, 0755 and 0600 whatever the umask;
  * anywhere else the root's own (session_rootfs_ok checked it from the
  * pin), never made -- the launcher writes nothing in a root.  Its fd, or
  * -1.
@@ -455,9 +473,7 @@ mount_dst_open(const char *dst, int isdir)
 	mode_t		 mask;
 	int		 fd, nfd, cfd, e;
 
-	top = path_at_or_under(dst, "/tmp") ? "/tmp" :
-	    path_at_or_under(dst, "/run") ? "/run" : NULL;
-	if (top == NULL) {
+	if ((top = launcher_tmpfs(dst)) == NULL) {
 		if ((fd = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC)) == -1)
 			return (-1);
 		nfd = openat_beneath(fd, dst + 1, O_PATH | O_NOFOLLOW, 0, 0);
@@ -715,10 +731,12 @@ mounts_place(const struct session_mount *mounts, int nmounts, int *fds,
  * Two classes:
  *   Sealed: block exact match AND children.  Mounting into
  *           /proc or /dev could shadow security-critical paths.
- *   Exact: block only the exact path.  /tmp and /run are the
- *          launcher's tmpfs, which user mounts are expected to
- *          populate (Wayland sockets, state files); /run itself holds
- *          the passwd overlay and the bus.
+ *   Tops: block the path and each parent of it, never its
+ *          children.  /tmp, /var/tmp and /run are the launcher's
+ *          tmpfs, which user mounts are expected to populate (Wayland
+ *          sockets, state files); a mount at one, or over it (/var),
+ *          would hide it.  /run itself holds the passwd overlay and
+ *          the bus.
  *
  */
 static int
@@ -726,9 +744,6 @@ mount_dst_reserved(const char *dst)
 {
 	static const char	*sealed[] = {
 		"/", "/proc", "/dev", "/sys", OLD_ROOT,
-	};
-	static const char	*exact[] = {
-		"/tmp", "/run",
 	};
 	size_t			 i, len;
 
@@ -749,11 +764,9 @@ mount_dst_reserved(const char *dst)
 			return (1);
 	}
 
-	for (i = 0; i < sizeof(exact) / sizeof(exact[0]); i++) {
-		if (strcmp(dst, exact[i]) == 0)
+	for (i = 0; i < N_LAUNCHER_TOPS; i++)
+		if (path_at_or_under(launcher_tops[i], dst))
 			return (1);
-	}
-
 	return (0);
 }
 
@@ -3598,7 +3611,8 @@ tree_fixed_ok(int pin, const struct session_config *cfg, char *errbuf,
     size_t errlen)
 {
 	static const char	*fixed[] = {
-		".old_root", "proc", "sys", "tmp", "run", "dev", "etc", "share",
+		".old_root", "proc", "sys", "tmp", "var", "var/tmp", "run",
+		"dev", "etc", "share",
 	};
 	struct stat		 st;
 	size_t			 i;
@@ -3626,7 +3640,8 @@ tree_fixed_ok(int pin, const struct session_config *cfg, char *errbuf,
 	return (0);
 }
 
-/* Each mount's dst in the tree, but under /tmp or /run: none is made. */
+/* Each mount's dst in the tree, but under the launcher's tmpfs (none is
+ * made). */
 static int
 tree_dsts_ok(int pin, const struct session_config *cfg, char *errbuf,
     size_t errlen)
@@ -3637,8 +3652,7 @@ tree_dsts_ok(int pin, const struct session_config *cfg, char *errbuf,
 
 	for (i = 0; i < cfg->nmounts; i++) {
 		dst = cfg->mounts[i].dst;
-		if (path_at_or_under(dst, "/tmp") ||
-		    path_at_or_under(dst, "/run"))
+		if (launcher_tmpfs(dst) != NULL)
 			continue;
 		if (stat(cfg->mounts[i].src, &st) != 0) {
 			snprintf(errbuf, errlen, "session_mount src %s: %s",
@@ -4438,6 +4452,7 @@ close_all_but(int *keep, int n)
 static const char *rw_exempt[] = {
 	"/proc",
 	"/tmp",
+	"/var/tmp",
 	"/run",		/* the D-Bus system bus binds its socket here */
 	"/dev",
 	"/dev/pts",
@@ -4761,6 +4776,16 @@ setup_rootfs_inner(const struct session_config *cfg)
 		return (-1);
 	if (mount("tmpfs", "/tmp", "tmpfs",
 	    MS_NOSUID | MS_NODEV, "size=512m") != 0)
+		return (-1);
+
+	/*
+	 * /var/tmp, as /tmp: vi's recovery files, mktemp -p /var/tmp, package
+	 * tools' scratch.  128m: those are small, and a tmpfs is RAM.
+	 */
+	if (mkdir("/var/tmp", 01777) != 0 && errno != EEXIST)
+		return (-1);
+	if (mount("tmpfs", "/var/tmp", "tmpfs",
+	    MS_NOSUID | MS_NODEV, "mode=1777,size=128m") != 0)
 		return (-1);
 
 	/*

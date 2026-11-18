@@ -38,7 +38,7 @@ SCROTWMD="${2:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 TEST_CLIENT="${3:?usage: $0 <swm-wl> <scrotwmd> <wl_test_client>}"
 ROOTFS="${ROOTFS:-${HOME}/scrotwmos-root}"
 
-PLAN=82
+PLAN=83
 # foot's background for the tile moves: the other foot in this suite is
 # pure black, and black is what ppm_region reads as an empty region, so
 # the one whose position must be measured gets a color of its own.
@@ -260,7 +260,7 @@ program[ffspawn]	= sh -c 'p=\$(mktemp -d); exec firefox --no-remote --profile "\
 bind[ffspawn]		= MOD+Shift+b
 program[crspawn]	= env XDG_CONFIG_HOME=/tmp/cfg XDG_CACHE_HOME=/tmp/cache chromium --ozone-platform=wayland --disable-gpu
 bind[crspawn]		= MOD+Shift+c
-program[rotest]		= sh -c 'touch /ro/.swmct-ro-canary 2>/dev/null && echo MOUNT-POLICY-RW || echo MOUNT-POLICY-RO; touch /tmp/.swmct-tmp-canary && echo TMP-RW; [ "\$PWD" = "\$HOME" ] && echo SPAWN-IN-HOME || echo SPAWN-IN-\$PWD'
+program[rotest]		= sh -c 'touch /ro/.swmct-ro-canary 2>/dev/null && echo MOUNT-POLICY-RW || echo MOUNT-POLICY-RO; touch /tmp/.swmct-tmp-canary && echo TMP-RW; touch /var/tmp/c && echo VARTMP-RW; [ "\$PWD" = "\$HOME" ] && echo SPAWN-IN-HOME || echo SPAWN-IN-\$PWD'
 bind[rotest]		= MOD+Shift+m
 program[tapp]		= /probe/wl_testapp -t tapp -c 336699 -e 'transient 300x200 stripes'
 bind[tapp]		= MOD+Shift+a
@@ -1011,6 +1011,12 @@ if grep -q '] TMP-RW$' "$LOG"; then
 	pass "container /tmp writable"
 else
 	fail "container /tmp not writable"
+fi
+
+if grep -q '] VARTMP-RW$' "$LOG"; then
+	pass "container /var/tmp writable"
+else
+	fail "container /var/tmp not writable"
 fi
 
 # A program starts in its HOME, not the agent's /.

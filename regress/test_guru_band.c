@@ -2134,7 +2134,8 @@ root_panel_legs(void)
 	 */
 	(void)snprintf(cmd, sizeof(cmd), "mount -t tmpfs -o "
 	    "mode=0755,nosuid,nodev tmpfs /srv/live && cd /srv/live && "
-	    "mkdir -m 0700 .old_root && mkdir proc sys tmp run dev etc usr && "
+	    "mkdir -m 0700 .old_root && "
+	    "mkdir -p proc sys tmp var/tmp run dev etc usr && "
 	    "for l in bin sbin lib lib64; do ln -s \"$(readlink /$l)\" $l; "
 	    "done && mount --bind /usr usr && mount -o remount,bind,ro usr && "
 	    "install -m 0755 '%s' scrotwmd", src);

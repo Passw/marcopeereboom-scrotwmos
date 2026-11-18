@@ -405,6 +405,7 @@ $(RS)/mounts: $(RS)/nvidia
 	for d in $(ROOTFS_MOUNTS); do [ -d $(RFS)/$$d ] || \
 	    $(R) install -d -m 0755 $(RFS)/$$d || exit 1; done
 	[ -d $(RFS)/tmp ] || $(R) install -d -m 1777 $(RFS)/tmp
+	[ -d $(RFS)/var/tmp ] || $(R) install -d -m 1777 $(RFS)/var/tmp
 	touch $@
 
 # The locale, after the packages (ubuntu and fedora fetch one for it).

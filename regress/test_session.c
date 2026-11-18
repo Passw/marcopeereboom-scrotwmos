@@ -5461,7 +5461,7 @@ st_tree(const char *root, const char *marker)
 {
 	static const char	*dirs[] = { "", "/.old_root", "/proc", "/sys",
 		"/tmp", "/run", "/dev", "/etc", "/usr", "/usr/bin", "/usr/lib",
-		"/var", "/var/lib", "/var/lib/dbus" };
+		"/var", "/var/tmp", "/var/lib", "/var/lib/dbus" };
 	char			p[SESSION_PATH_MAX];
 	size_t			i;
 
@@ -5816,7 +5816,7 @@ static const struct st_row	st_rows[] = {
 	{ "/runner/a walked", O1(SO_NONE, "", NULL, 0), NULL, 0, "/usr",
 	    "/runner/a", 0, NIN },
 	{ "\"/\", a dst there", O1(SO_NONE, "", NULL, 0), "/", 0, "/var/tmp",
-	    "/var/tmp", 1, NULL },
+	    "/usr", 1, NULL },
 };
 
 /*
@@ -7221,6 +7221,7 @@ test_envp_custom_mode(void)
 	struct session_config	 cfg;
 	const char		*argv[3];
 	char			 script[] = "/var/tmp/scrotwm-test-env.sh";
+	const char		*inside = "/var/tmp/out/scrotwm-test-env.sh";
 	char			 envout[] = "/var/tmp/scrotwm-test-env.out";
 	pid_t			 pid;
 	int			 status, fd;
@@ -7234,8 +7235,8 @@ test_envp_custom_mode(void)
 
 	/*
 	 * Write a script that dumps env and exits.
-	 * Output goes to /tmp which is a private tmpfs inside the
-	 * namespace, so we bind-mount /var/tmp rw to retrieve it.
+	 * /tmp and /var/tmp are private tmpfs inside the namespace, so the
+	 * host's /var/tmp is bound rw at /var/tmp/out to retrieve the output.
 	 */
 	(void)unlink(envout);
 	fd = open(script, O_WRONLY | O_CREAT | O_TRUNC, 0755);
@@ -7244,7 +7245,7 @@ test_envp_custom_mode(void)
 	{
 		const char *s =
 		    "#!/bin/sh\n"
-		    "/usr/bin/env > /var/tmp/scrotwm-test-env.out\n";
+		    "/usr/bin/env > /var/tmp/out/scrotwm-test-env.out\n";
 		(void)write(fd, s, strlen(s));
 	}
 	(void)close(fd);
@@ -7253,15 +7254,15 @@ test_envp_custom_mode(void)
 	default_config(&cfg);
 	cfg.name = "envtest";
 	cfg.rootfs = "/";
-	cfg.daemon_path = script;
+	cfg.daemon_path = inside;
 	cfg.net = SESSION_NET_HOST;
-	argv[0] = script;
+	argv[0] = inside;
 	argv[1] = NULL;
 	cfg.argv = argv;
 
-	/* Bind-mount /var/tmp rw so the script can write output. */
+	/* The host's /var/tmp rw at /var/tmp/out: the script and its output. */
 	cfg.mounts[0].src = "/var/tmp";
-	cfg.mounts[0].dst = "/var/tmp";
+	cfg.mounts[0].dst = "/var/tmp/out";
 	cfg.mounts[0].flags = SESSION_MOUNT_RW;
 	cfg.nmounts = 1;
 
@@ -7318,6 +7319,8 @@ test_envp_bus_mode(void)
 {
 	struct session_config	 cfg;
 	char			 script[] = "/var/tmp/scrotwm-test-envbus.sh";
+	const char		*inside =
+	    "/var/tmp/out/scrotwm-test-envbus.sh";
 	char			 envout[] = "/var/tmp/scrotwm-test-envbus.out";
 	pid_t			 pid;
 	int			 status, fd;
@@ -7337,7 +7340,7 @@ test_envp_bus_mode(void)
 	{
 		const char *s =
 		    "#!/bin/sh\n"
-		    "/usr/bin/env > /var/tmp/scrotwm-test-envbus.out\n"
+		    "/usr/bin/env > /var/tmp/out/scrotwm-test-envbus.out\n"
 		    "exit 0\n";
 		(void)write(fd, s, strlen(s));
 	}
@@ -7347,13 +7350,13 @@ test_envp_bus_mode(void)
 	default_config(&cfg);
 	cfg.name = "envbus";
 	cfg.rootfs = "/";
-	cfg.daemon_path = script;
+	cfg.daemon_path = inside;
 	cfg.net = SESSION_NET_HOST;
 	/* Bus mode: argv == NULL (default from memset). */
 
-	/* Bind-mount /var/tmp rw so the script can write output. */
+	/* The host's /var/tmp rw at /var/tmp/out: the script and its output. */
 	cfg.mounts[0].src = "/var/tmp";
-	cfg.mounts[0].dst = "/var/tmp";
+	cfg.mounts[0].dst = "/var/tmp/out";
 	cfg.mounts[0].flags = SESSION_MOUNT_RW;
 	cfg.nmounts = 1;
 

@@ -98,7 +98,7 @@ root_make() {
 	_r=$1
 	mkdir -p "$_r/etc/runit/runsvdir/default" "$_r/etc/sv/hello" \
 	    "$_r/usr/bin" "$_r/usr/lib" "$_r/proc" "$_r/sys" "$_r/dev" \
-	    "$_r/run" "$_r/tmp" "$_r/data" "$_r/root"
+	    "$_r/run" "$_r/tmp" "$_r/var/tmp" "$_r/data" "$_r/root"
 	ln -s usr/bin "$_r/bin"
 	ln -s usr/bin "$_r/usr/sbin"
 	ln -s usr/lib "$_r/lib"
