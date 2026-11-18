@@ -70,6 +70,15 @@
 #	       user's create, as root's create refuses them
 #   hook       fill's 06-vm.sh: ctu's container stopped as ctu, its
 #	       supervise link not followed, its cgroup killed; ctplace left
+#   disk       the places on an XFS of a loop file in $W, prjquota: allow
+#	       -d, kept by an allow without it, the place's id; the cap's
+#	       sum and a size with no disk refuse a create; a root its id,
+#	       block and inode limits, a write past it refused (ENOSPC); a
+#	       clone its own id, src's limit, a pre-quota one's refused;
+#	       userboot lays the limits again; the user, root of a
+#	       namespace over its range, gets EINVAL changing a root
+#	       file's id; rm and deny clear the limits (no mkfs.xfs or
+#	       loop: skipped)
 #   leftover   after the namespaces: no process of the test's uids or
 #	       ranges, no cgroup of the box's left
 #
@@ -85,6 +94,7 @@ CTUID=64124
 U=64200		# ctu, allowed
 V=64201		# ctv, allowed
 N=64202		# ctn, never allowed
+Q=64203		# ctq, the disk leg's, on an XFS of its own
 RANGE=1073741824
 CD=/var/lib/scrotwmos/ct
 CU=/var/lib/scrotwmos/ct-users
@@ -187,7 +197,7 @@ if [ "${2:-}" = inner ]; then
 	chmod 700 "$CD/images"
 	echo "ct:x:$CTUID:$CTUID::$CD:/sbin/nologin" >> /etc/passwd
 	echo "ct:x:$CTUID:" >> /etc/group
-	for _u in ctu:$U ctv:$V ctn:$N; do
+	for _u in ctu:$U ctv:$V ctn:$N ctq:$Q; do
 		_n=${_u%:*}
 		_i=${_u#*:}
 		echo "$_n:x:$_i:$_i::$W/home/$_n:/bin/sh" >> /etc/passwd
@@ -213,7 +223,7 @@ if [ "${2:-}" = inner ]; then
 	mkdir -p "$CD/r1"
 	chown "$RANGE:$RANGE" "$CD/r1"
 	printf 'net: none\n' > "$CD/r1.yaml"
-	printf 'memory: 256M\npids: 64\n' > \
+	printf 'memory: 256M\npids: 64\ndisk: 256M\n' > \
 	    /etc/scrotwmos/ct/recipes/sizes/tiny.yaml
 	echo "nameserver 192.0.2.53" > "$W/resolv"
 	rm -f /etc/resolv.conf
@@ -752,11 +762,111 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" ct deny ctv -f > "$W/deny4.out" 2>&1
 	res DENYEND "$(cat "$W/deny3.out" "$W/deny4.out" | grep -c denied)"
 	res ENDCG "$(find "$CG" -mindepth 1 -type d 2>&1 | tr '\n' ' ')"
+
+	# disk: the users' places on an XFS of the test's own, a loop file
+	# in $W mounted prjquota over $CU, after the rest (ctu and ctv
+	# denied).  allow -d: the cap, the place's id; a create past the
+	# cap, and one of a size with no disk, refused; one in it its own
+	# id, block and inode limits (the helper's); a write past it
+	# refused (XFS says ENOSPC for a project's limit); past what is
+	# left refused; a clone its own id and src's limit; a pre-quota
+	# root's clone refused under the cap; the limits taken off and
+	# laid again by ctq's next boot (userboot); as root of a namespace
+	# over its own range, a project id change EINVAL, on the host the
+	# root unreached; rm and deny clear the limits.
+	if command -v mkfs.xfs > /dev/null 2>&1 &&
+	    truncate -s 1G "$W/q.img" && mkfs.xfs -q -f "$W/q.img" &&
+	    mount -o loop,prjquota "$W/q.img" "$CU"; then
+		chmod 755 "$CU"
+		cp "$B/test_ct" "$W/test_ct" && chmod 755 "$W/test_ct"
+		QT="$W/test_ct"
+		"$SWMTOOL" ct allow ctq -d 2G > "$W/qallow.out" 2>&1
+		res QALLOW "$? $(sed -n 's/^disk: //p' "$CU/ctq.yaml" 2>&1)"
+		"$SWMTOOL" ct allow ctq > "$W/qallow2.out" 2>&1
+		res QALLOW2 "$? $(sed -n 's/^disk: //p' "$CU/ctq.yaml" 2>&1)"
+		_pp=$((65536 + Q))
+		res QPLACE "$("$QT" prj "$CU/ctq") $("$QT" prj "$CU/ctq/ct") \
+		    $("$QT" prj "$CU/ctq/roots") $_pp \
+		    $("$QT" quota "$CU" "$_pp" | cut -d' ' -f2)"
+		as "$Q" "$SWMTOOL" ct create q1 img-1 tiny -n none -d 2G \
+		    > "$W/q1.out" 2>&1
+		res QCAP "$? $(grep -c 'past the cap of 2147483648' \
+		    "$W/q1.out")"
+		printf 'memory: 256M\n' > \
+		    /etc/scrotwmos/ct/recipes/sizes/nodisk.yaml
+		as "$Q" "$SWMTOOL" ct create q2 img-1 nodisk -n none \
+		    > "$W/q2.out" 2>&1
+		res QNONE "$? $(grep -c 'no disk limit' "$W/q2.out")"
+		as "$Q" "$SWMTOOL" ct create q3 img-1 tiny -n none \
+		    > "$W/q3.out" 2>&1
+		res Q3 "$? $(grep -c 'disk quota' "$W/q3.out")"
+		_qs=$(stat -c %g "$CU/ctq/roots/q3" 2>/dev/null)
+		_qp=$((${_qs:-0} / 65536))
+		res Q3PRJ "$("$QT" prj "$CU/ctq/roots/q3/root") $_qp \
+		    $(cat "$CU/ctq/roots/q3/disk" 2>&1) $("$QT" quota "$CU" \
+		    "$_qp" | cut -d' ' -f2-3)"
+		setpriv --reuid="${_qs:-1}" --regid="${_qs:-1}" --clear-groups \
+		    dd if=/dev/zero of="$CU/ctq/roots/q3/root/big" bs=1M \
+		    count=300 > "$W/qdd.out" 2>&1
+		res QDD "$? $(grep -c 'No space left on device' "$W/qdd.out") \
+		    $(stat -c %s "$CU/ctq/roots/q3/root/big" 2>&1)"
+		rm -f "$CU/ctq/roots/q3/root/big"
+		# 1G, 256M and 900M: past 2G.
+		as "$Q" "$SWMTOOL" ct create q4 img-1 tiny -n none -d 900M \
+		    > "$W/q4.out" 2>&1
+		res QSUM "$? $(grep -c 'past the cap' "$W/q4.out")"
+		as "$Q" "$SWMTOOL" ct clone q3 q5 > "$W/q5.out" 2>&1
+		_q5=$(stat -c %g "$CU/ctq/roots/q5" 2>/dev/null)
+		_q5p=$((${_q5:-0} / 65536))
+		res QCLONE "$? $(cat "$CU/ctq/roots/q5/disk" 2>&1) \
+		    $("$QT" prj "$CU/ctq/roots/q5/root") $_q5p \
+		    $("$QT" quota "$CU" "$_q5p" | cut -d' ' -f2)"
+		# q5 as one made before quotas: no disk file, no clone of it.
+		rm -f "$CU/ctq/roots/q5/disk"
+		as "$Q" "$SWMTOOL" ct clone q5 q6 > "$W/q6.out" 2>&1
+		res QOLD "$? $(grep -c 'made before disk limits' "$W/q6.out")"
+		# The limits off, then ctq's next boot: laid again.
+		"$QT" quota "$CU/ctq/roots/q3/root" "$_qp" 0 > /dev/null
+		"$QT" quota "$CU/ctq" "$_pp" 0 > /dev/null
+		res QBOOTOFF "$("$QT" quota "$CU" "$_qp" | cut -d' ' -f2) \
+		    $("$QT" quota "$CU" "$_pp" | cut -d' ' -f2)"
+		sv restart /var/service/runsvdir-ctq > /dev/null 2>&1
+		until_ok 20 sh -c "[ \"\$('$QT' quota '$CU' $_qp |
+		    cut -d' ' -f2)\" = 268435456 ] &&
+		    [ \"\$('$QT' quota '$CU' $_pp | cut -d' ' -f2)\" = \
+		    1073741824 ]" && res QBOOT "laid"
+		# ctq's own user namespace, its range mapped at 0 (newuidmap,
+		# its own lines).
+		setpriv --reuid="$Q" --regid="$Q" --clear-groups \
+		    unshare -U sleep 30 &
+		_un=$!
+		until_ok 5 sh -c "[ \"\$(readlink /proc/$_un/ns/user)\" != \
+		    \"\$(readlink /proc/self/ns/user)\" ]"
+		as "$Q" newuidmap "$_un" 0 "${_qs:-1}" 65536 &&
+		    as "$Q" newgidmap "$_un" 0 "${_qs:-1}" 65536 ||
+		    res QMAP "no"
+		res QPRJNS "$(as "$Q" nsenter --user --target "$_un" \
+		    --setuid 0 --setgid 0 "$QT" prj \
+		    "$CU/ctq/roots/q3/root/etc" 0 2>&1)"
+		kill "$_un" 2>/dev/null
+		wait "$_un" 2>/dev/null
+		res QPRJHOST "$(as "$Q" "$QT" prj \
+		    "$CU/ctq/roots/q3/root/etc" 0 2>&1)"
+		res QPRJKEPT "$("$QT" prj "$CU/ctq/roots/q3/root/etc")"
+		as "$Q" "$SWMTOOL" ct rm q3 > "$W/q3rm.out" 2>&1
+		res QRM "$? $("$QT" quota "$CU" "$_qp")"
+		"$SWMTOOL" ct deny ctq -f > "$W/qdeny.out" 2>&1
+		res QDENY "$? $("$QT" quota "$CU" "$_pp") $("$QT" quota "$CU" \
+		    "$_q5p")"
+		umount -l "$CU"
+	else
+		res QSKIP "no XFS of a loop file here"
+	fi
 	exit 0
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=53
+PLAN=62
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 if [ "$(readlink /proc/self/ns/cgroup)" = "$(readlink /proc/1/ns/cgroup)" ]; then
@@ -764,7 +874,7 @@ if [ "$(readlink /proc/self/ns/cgroup)" = "$(readlink /proc/1/ns/cgroup)" ]; the
 	exit 1
 fi
 for _p in unshare runsvdir runsv sv svlogd newuidmap newgidmap ldd \
-    setpriv pgrep pkill flock chpst script; do
+    setpriv pgrep pkill flock chpst script nsenter; do
 	command -v "$_p" > /dev/null 2>&1 || skip "no $_p"
 done
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
@@ -772,7 +882,7 @@ done
 [ -x "$B/test_ct" ] || skip "no test_ct (its seal)"
 [ -d /sys/fs/cgroup/scrotwmos-ct-users ] &&
     skip "a scrotwmos-ct-users is there already; refusing to run beside it"
-for _i in $U $V $N; do
+for _i in $U $V $N $Q; do
 	getent passwd "$_i" > /dev/null &&
 	    skip "uid $_i is a user here; the test's users must be its own"
 done
@@ -1252,6 +1362,53 @@ if [ -z "$_cgl" ]; then
 	pass "leftover: no cgroup below scrotwmos-ct-users"
 else
 	fail "leftover: cgroups $_cgl"
+fi
+
+# disk (doc/design-byol-containers.md, "A user's disk")
+QL=268435456
+if [ -n "${QSKIP:-}" ]; then
+	skip_note "disk: $QSKIP" 9
+else
+	# shellcheck disable=SC2086
+	set -- ${QPLACE:-}
+	[ "${QALLOW:-}" = "0 2147483648" ] &&
+	    [ "${QALLOW2:-}" = "0 2147483648" ] && [ $# = 8 ] &&
+	    [ "$1 $2 $3 $4 $5 $6 $8" = "$7 1 $7 1 $7 0 1073741824" ] &&
+	    pass "disk: allow -d the cap, kept by an allow without it; the place's id and 1G limit, no PROJINHERIT on roots/" ||
+	    { cat "$W/qallow.out" "$W/qallow2.out"; fail "disk: allow: ${QALLOW:-?}, ${QALLOW2:-?}, place ${QPLACE:-?}"; }
+	[ "${QCAP:-}" = "1 1" ] && [ "${QNONE:-}" = "1 1" ] &&
+	    [ "${QSUM:-}" = "1 1" ] &&
+	    pass "disk: the cap's sum refuses a create; a size with no disk refused" ||
+	    { cat "$W/q1.out" "$W/q2.out" "$W/q4.out"; fail "disk: cap ${QCAP:-?}, none ${QNONE:-?}, sum ${QSUM:-?}"; }
+	set -- ${Q3PRJ:-}
+	[ "${Q3:-}" = "0 0" ] && [ $# = 6 ] && [ "$1" = "$3" ] &&
+	    [ "$2" = 1 ] && [ "$4" = $QL ] && [ "$5" = $QL ] &&
+	    [ "$6" = $((QL / 4096)) ] &&
+	    pass "disk: a user's root its own id, block and inode limits, laid by the helper" ||
+	    { cat "$W/q3.out"; fail "disk: q3: ${Q3:-?}, ${Q3PRJ:-?}"; }
+	set -- ${QDD:-}
+	[ $# = 3 ] && [ "$1" != 0 ] && [ "$2" -ge 1 ] && [ "$3" -lt $QL ] &&
+	    pass "disk: a write past a user's root's limit refused (ENOSPC), short of it" ||
+	    { cat "$W/qdd.out"; fail "disk: past the limit: ${QDD:-?}"; }
+	set -- ${QCLONE:-}
+	[ $# = 6 ] && [ "$1" = 0 ] && [ "$2" = $QL ] && [ "$3" = "$5" ] &&
+	    [ "$4" = 1 ] && [ "$6" = $QL ] && [ "${QOLD:-}" = "1 1" ] &&
+	    pass "disk: a user's clone its own id, src's limit; a pre-quota root's clone refused under the cap" ||
+	    { cat "$W/q5.out" "$W/q6.out"; fail "disk: clone ${QCLONE:-?}, old ${QOLD:-?}"; }
+	[ "$(echo ${QBOOTOFF:-})" = "0 0" ] && [ "${QBOOT:-}" = laid ] &&
+	    pass "disk: the limits off, the user's next boot (userboot) lays the root's and the place's again" ||
+	    fail "disk: userboot: off ${QBOOTOFF:-?}, ${QBOOT:-not laid}"
+	[ -z "${QMAP:-}" ] && [ "${QPRJNS:-}" = "Invalid argument" ] &&
+	    [ "${QPRJHOST:-}" = "Permission denied" ] &&
+	    [ "$(echo ${QPRJKEPT:-})" = "$(echo ${Q3PRJ:-} | cut -d' ' -f1-2)" ] &&
+	    pass "disk: the user as root of a namespace over its range: a project id change EINVAL; on the host the root unreached" ||
+	    fail "disk: id change: map ${QMAP:-ok}, ns ${QPRJNS:-?}, host ${QPRJHOST:-?}, kept ${QPRJKEPT:-?}"
+	[ "$(echo ${QRM:-})" = "0 0 0 0" ] &&
+	    pass "disk: a user's rm clears the root's limits" ||
+	    { cat "$W/q3rm.out"; fail "disk: rm: ${QRM:-?}"; }
+	[ "$(echo ${QDENY:-})" = "0 0 0 0 0 0 0" ] &&
+	    pass "disk: deny clears the place's and the roots' limits" ||
+	    { cat "$W/qdeny.out"; fail "disk: deny: ${QDENY:-?}"; }
 fi
 
 tally_done

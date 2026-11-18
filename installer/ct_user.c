@@ -481,11 +481,17 @@ ct_allow(int argc, char **argv)
 		return (1);
 	}
 	r.uid = pw->pw_uid;
-	/* Allowed already: a grant not given again kept, one dropped said. */
+	/*
+	 * Allowed already: a grant not given again kept, one dropped said;
+	 * the disk cap kept with no -d: -d alone changes it.
+	 */
 	rec_path(p, sizeof(p), user);
 	if (lstat(p, &sb) == 0 && ct_record_read(user, &old) == 0 &&
-	    old.uid == r.uid)
+	    old.uid == r.uid) {
 		grants_keep(user, &r, &old, gotf, gotl);
+		if (r.disk < 0)
+			r.disk = old.disk;
+	}
 	(void)strlcat(p, CT_REC_DENY, sizeof(p));
 	if (vm_there(p)) {
 		warnx("%s: a deny of theirs was cut: ct deny %s first", user,
@@ -1095,17 +1101,6 @@ place_up(char *name, size_t n)
 }
 
 /*
- * ct deny <user> [-f] [-k], by root, from their record's uid (their
- * passwd entry may be gone): refused while a container of theirs is up
- * (their cgroup's words, never their supervise files); -f goes on.  The
- * record set aside first (the place helper refuses them), a create of
- * theirs under way waited out (roots/'s lock), then their ranges
- * retired: none is mapped again.  Then their runsvdir gone, their cgroup
- * killed, every process of their uid killed as them (kill -1), every one
- * left with an id of theirs or their ranges' killed; their place and
- * record gone (-k: roots/ kept, root's alone, 0700).
- */
-/*
  * A denied user's disk limits gone: their place's, and, their roots gone
  * with it (n not 0), each root's, start's n.  Said; never reused ids, so a
  * limit left holds nothing.
@@ -1123,6 +1118,17 @@ deny_disks(uid_t uid, int n, const unsigned long *start)
 	(void)close(fd);
 }
 
+/*
+ * ct deny <user> [-f] [-k], by root, from their record's uid (their
+ * passwd entry may be gone): refused while a container of theirs is up
+ * (their cgroup's words, never their supervise files); -f goes on.  The
+ * record set aside first (the place helper refuses them), a create of
+ * theirs under way waited out (roots/'s lock), then their ranges
+ * retired: none is mapped again.  Then their runsvdir gone, their cgroup
+ * killed, every process of their uid killed as them (kill -1), every one
+ * left with an id of theirs or their ranges' killed; their place and
+ * record gone (-k: roots/ kept, root's alone, 0700).
+ */
 int
 ct_deny(int argc, char **argv)
 {
@@ -1200,6 +1206,7 @@ ct_deny(int argc, char **argv)
 	}
 	(void)cg_gone(ct_at.cgroup, 3);
 	(void)snprintf(base, sizeof(base), CT_USERS "/%s", user);
+	deny_disks(r.uid, keep ? 0 : k, start);
 	(void)snprintf(p, sizeof(p), "%s/ct", base);
 	if (keep && (chmod(ct_at.roots, 0700) != 0 || chmod(base, 0700) !=
 	    0) && errno != ENOENT) {
@@ -1211,7 +1218,6 @@ ct_deny(int argc, char **argv)
 		warn("%s", keep ? p : base);
 		return (1);
 	}
-	deny_disks(r.uid, keep ? 0 : k, start);
 	(void)remove_beneath(AT_FDCWD, ct_at.run);
 	deny_starts_path(p, sizeof(p), user);
 	if ((unlink(p) != 0 && errno != ENOENT) ||

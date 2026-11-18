@@ -141,6 +141,7 @@ req(struct ct_place_req *q, const char *name, const char *image)
 	memset(q, 0, sizeof(*q));
 	q->magic = CT_PLACE_MAGIC;
 	q->op = CT_PLACE_CREATE;
+	q->disk = 1LL << 30;		/* a create takes a limit */
 	(void)strlcpy(q->name, name, sizeof(q->name));
 	(void)strlcpy(q->image, image, sizeof(q->image));
 }
@@ -163,6 +164,7 @@ main(int argc, char **argv)
 	if (argc == 3 && strcmp(argv[1], "rm") == 0) {
 		req(&q, argv[2], "");
 		q.op = CT_PLACE_RM;
+		q.disk = 0;
 		fd = dial();
 		(void)send(fd, &q, sizeof(q), MSG_NOSIGNAL);
 		return (answer(fd, 600));
@@ -170,6 +172,7 @@ main(int argc, char **argv)
 	if (argc == 4 && strcmp(argv[1], "clone") == 0) {
 		req(&q, argv[3], argv[2]);
 		q.op = CT_PLACE_CLONE;
+		q.disk = 0;
 		fd = dial();
 		(void)send(fd, &q, sizeof(q), MSG_NOSIGNAL);
 		return (answer(fd, 600));

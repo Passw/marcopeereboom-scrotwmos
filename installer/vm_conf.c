@@ -363,6 +363,8 @@ ct_place_req_ok(const struct ct_place_req *q)
 		return ("not a size");
 	if (q->op != CT_PLACE_CREATE && q->disk != 0)
 		return ("a disk is a create's");
+	if (q->op == CT_PLACE_CREATE && q->disk == 0)
+		return ("a create takes a disk limit");
 	return (NULL);
 }
 

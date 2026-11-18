@@ -674,7 +674,7 @@ new_reclaim(const char *name)
 	 * A user's range stays retired (CT_RETIRED, range_new's): a user
 	 * who mapped it holds the map by a namespace fd, so it is never
 	 * given again.  Its range file is not read for its limit either: a
-	 * clone's directory is src's range's while it copies.
+	 * clone's directory is its child's to write while it copies.
 	 */
 	if (ct_at.user != NULL)
 		start = 0;
@@ -1793,10 +1793,11 @@ place_lock(int *lk, char *why, size_t wn)
  * roots' lock (doc/design-byol-containers.md, "A user's disk"): the
  * place's own CT_PLACE_DISK, each root's wrapper's CT_DISK in roots/ (one
  * with none, made before quotas, 0), and disk, summed (ct_disk_sum), not
- * past it.  No cap: any.  0, or -1 with why.
+ * past it.  No cap: any.  A clone of src, a root made before quotas (no
+ * limit to keep), under a cap: refused, said so.  0, or -1 with why.
  */
 static int
-disk_fits(int64_t disk, char *why, size_t wn)
+disk_fits(int64_t disk, const char *src, char *why, size_t wn)
 {
 	struct ct_record	 r;
 	struct dirent		*de;
@@ -1812,9 +1813,10 @@ disk_fits(int64_t disk, char *why, size_t wn)
 	}
 	if (r.disk <= 0)
 		return (0);
+	/* A create always has one: ct_place_req_ok. */
 	if (disk <= 0) {
-		(void)snprintf(why, wn, "a disk cap of %lld: each container "
-		    "takes a limit, -d", (long long)r.disk);
+		(void)snprintf(why, wn, "%s: made before disk limits, none to "
+		    "keep: no clone of it under a disk cap", src);
 		return (-1);
 	}
 	if ((each = reallocarray(NULL, max, sizeof(*each))) == NULL) {
@@ -1904,7 +1906,7 @@ ct_place_create(const char *name, const char *image, int64_t disk,
 		(void)snprintf(why, wn, "%s: taken", name);
 		goto out;
 	}
-	if (disk_fits(disk, why, wn) != 0)
+	if (disk_fits(disk, name, why, wn) != 0)
 		goto out;
 	/* CT_RETIRED's till the rename: no user maps it before. */
 	if ((*start = ct_range_new(CT_RETIRED)) == 0) {
@@ -1987,9 +1989,11 @@ clone_copy(const char *src, const char *priv, int pfd, unsigned long from,
  * clone_copy, never by host root; the new range CT_RETIRED's till the
  * root is in place (range_new), then the user's.  Its disk limit src's
  * (disk_of), held to the cap (disk_fits), laid on roots/.new.<dst> before
- * the child copies, so the copy is the new id's.  roots/.new.<dst> src's
- * range's while the child copies (its id and PROJINHERIT no one's to
- * change from the child's namespace); root's again, 0700, before the root
+ * the child copies, so the copy is the new id's.  roots/.new.<dst> the
+ * new range's while the child copies, 0700: that range is CT_RETIRED's,
+ * no one's to map, so the user, who maps src's, reaches nothing of the
+ * copy before its ids move (the child's files are src's till its shift);
+ * root's again, 0700, before the root
  * in it is judged (a directory, the new range's) and renamed by
  * directory fd, never over one there.  On a failure the copy gone, the
  * range spent.  The new range's start in *start; 0, or -1 with
@@ -2023,7 +2027,7 @@ ct_place_clone(const char *src, const char *dst, unsigned long *start,
 		(void)snprintf(why, wn, "%s: its disk unread", src);
 		goto out;
 	}
-	if (disk_fits(disk, why, wn) != 0)
+	if (disk_fits(disk, src, why, wn) != 0)
 		goto out;
 	if ((*start = ct_range_new(CT_RETIRED)) == 0) {
 		(void)snprintf(why, wn, "no range free");
@@ -2032,7 +2036,7 @@ ct_place_clone(const char *src, const char *dst, unsigned long *start,
 	if (mkdir(priv, 0700) != 0 || (pfd = open(priv, O_RDONLY |
 	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
 	    ct_disk_lay(pfd, priv, ct_prj_of(*start), disk, 1) != 0 ||
-	    fchown(pfd, (uid_t)from, (gid_t)from) != 0) {
+	    fchown(pfd, (uid_t)*start, (gid_t)*start) != 0) {
 		(void)snprintf(why, wn, "%s: %s", priv, strerror(errno));
 		goto undo;
 	}
@@ -2231,8 +2235,15 @@ ct_user_create(const char *name, const char *image, const char *size,
 	    "%s%s\n", name, image, size, net_word(net, br, nb),
 	    lan != NULL ? " -a dhcp" : "");
 	if (yaml_new(&m, name, size, net, br, nb, lan, NULL, NULL, &nat,
-	    &disk) != 0 || user_make(name, &m, head, CT_PLACE_CREATE, image,
-	    disk, &start) != 0)
+	    &disk) != 0)
+		goto out;
+	/* The helper's wire takes no create without one. */
+	if (disk == 0) {
+		warnx("%s: no disk limit: a size with " CT_DISK ", or -d", name);
+		goto out;
+	}
+	if (user_make(name, &m, head, CT_PLACE_CREATE, image, disk,
+	    &start) != 0)
 		goto out;
 	printf("%s: created, %s, %s, range %lu, net %s%s\n", name, image,
 	    size, start, net_word(net, br, nb),

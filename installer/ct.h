@@ -661,10 +661,10 @@ extern struct sv_kind	ct_kind;
  * its NICs (VM_NIC_* bits: 0, lan0 when lan is given and the box has
  * it, else VMNAT_BR), lan0's address lan (NULL: none, and no NIC on
  * lan0; one another container holds refused), its disk limit disk (0:
- * its size's), its password asked (ask) or new; clone: src stopped, a copy with a range, seed, password and
- * NICs of its own, refused for a src on lan0 (its address is src's);
- * rm: stopped, its root and
- * range gone but with keep, and a name whose root alone rm -k kept:
+ * its size's), its password asked (ask) or new; clone: src stopped, a
+ * copy with a range, seed, password and NICs of its own, refused for a
+ * src on lan0 (its address is src's); rm: stopped, its root and range
+ * gone but with keep, and a name whose root alone rm -k kept:
  * that root and its range; pass: its password printed.  0, or 1 said.
  */
 int	ct_create(const char *name, const char *image, const char *size,

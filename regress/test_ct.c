@@ -63,6 +63,7 @@
 #include "lib/libsession/seccomp.h"
 #include "tally.h"
 
+#include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -71,7 +72,10 @@
 #include <sys/wait.h>
 #include <sys/xattr.h>
 
+#include <linux/dqblk_xfs.h>
+#include <linux/fs.h>		/* FS_IOC_FSGETXATTR */
 #include <linux/netlink.h>
+#include <linux/quota.h>
 #include <netinet/in.h>
 
 #include <errno.h>
@@ -1324,6 +1328,70 @@ seal_inner(const char *dir, const char *name)
 	return (rc != 0);
 }
 
+/*
+ * test_ct_boot's and test_ct_rootless's: path's project id and
+ * PROJINHERIT, "<id> <0|1>"; with id, a change of its id to it tried,
+ * "ok" or why (strerror).  0, or 1 unopened.
+ */
+static int
+prj_inner(const char *path, const char *id)
+{
+	struct fsxattr	fa;
+	int		fd, rc;
+
+	if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		printf("%s\n", strerror(errno));
+		return (1);
+	}
+	if ((rc = ioctl(fd, FS_IOC_FSGETXATTR, &fa)) == 0 && id == NULL)
+		printf("%u %d\n", fa.fsx_projid,
+		    (fa.fsx_xflags & FS_XFLAG_PROJINHERIT) != 0);
+	else if (rc == 0) {
+		fa.fsx_projid = (uint32_t)strtoul(id, NULL, 10);
+		rc = ioctl(fd, FS_IOC_FSSETXATTR, &fa);
+		printf("%s\n", rc == 0 ? "ok" : strerror(errno));
+	} else
+		printf("%s\n", strerror(errno));
+	(void)close(fd);
+	return (0);
+}
+
+/*
+ * dir's file system's project id's numbers, "<used> <limit> <inode
+ * limit>" in bytes and inodes, or why; with bytes, its limits laid first
+ * as create lays them, the id on dir too (ct_disk_lay): a cut create's,
+ * or a limit taken off to see it laid again.
+ */
+static int
+quota_inner(const char *dir, const char *id, const char *bytes)
+{
+	struct fs_disk_quota	d;
+	uint32_t		p;
+	int			fd, r;
+
+	if ((fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+		printf("%s\n", strerror(errno));
+		return (1);
+	}
+	p = (uint32_t)strtoul(id, NULL, 10);
+	if (bytes != NULL && ct_disk_lay(fd, dir, p,
+	    (int64_t)strtoll(bytes, NULL, 10), 1) != 0) {
+		(void)close(fd);
+		return (1);
+	}
+	memset(&d, 0, sizeof(d));
+	r = (int)syscall(SYS_quotactl_fd, fd, QCMD(Q_XGETQUOTA, PRJQUOTA), p,
+	    &d);
+	(void)close(fd);
+	if (r == 0 || errno == ENOENT)
+		printf("%llu %llu %llu\n", (unsigned long long)d.d_bcount * 512,
+		    (unsigned long long)d.d_blk_hardlimit * 512,
+		    (unsigned long long)d.d_ino_hardlimit);
+	else
+		printf("%s\n", strerror(errno));
+	return (0);
+}
+
 /* ct_subid_retire of in for owner: out, and rc. */
 static int
 retire(const char *in, const char *owner, char *out, size_t n)
@@ -1501,6 +1569,7 @@ t_rootless(void)
 	g.op = CT_PLACE_CREATE;
 	(void)strlcpy(g.name, "web", sizeof(g.name));
 	(void)strlcpy(g.image, "void-1", sizeof(g.image));
+	g.disk = 10LL << 30;
 	tally_check(ct_place_req_ok(&g) == NULL, "wire: a good request");
 	q = g;
 	q.magic = 0;
@@ -1535,6 +1604,7 @@ t_rootless(void)
 	q = g;
 	q.op = CT_PLACE_CLONE;
 	(void)strlcpy(q.image, "web2", sizeof(q.image));
+	q.disk = 0;
 	tally_check(ct_place_req_ok(&q) == NULL, "wire: a clone's request, "
 	    "its source a container");
 	(void)strlcpy(q.image, "../web2", sizeof(q.image));
@@ -1548,6 +1618,7 @@ t_rootless(void)
 	q = g;
 	q.op = CT_PLACE_RM;
 	q.image[0] = '\0';
+	q.disk = 0;
 	tally_check(ct_place_req_ok(&q) == NULL, "wire: a rm's request, no "
 	    "image");
 	(void)strlcpy(q.image, "void-1", sizeof(q.image));
@@ -1555,8 +1626,10 @@ t_rootless(void)
 	tally_check(w != NULL && strcmp(w, "a rm names no image") == 0,
 	    "wire: a rm naming an image refused");
 	q = g;
-	q.disk = 10LL << 30;
-	tally_check(ct_place_req_ok(&q) == NULL, "wire: a create's disk");
+	q.disk = 0;
+	w = ct_place_req_ok(&q);
+	tally_check(w != NULL && strcmp(w, "a create takes a disk limit") == 0,
+	    "wire: a create with no disk refused");
 	q.disk = -1;
 	w = ct_place_req_ok(&q);
 	tally_check(w != NULL && strcmp(w, "not a size") == 0,
@@ -1937,6 +2010,12 @@ main(int argc, char **argv)
 	/* test_ct_boot's: an image sealed as its build seals it. */
 	if (argc == 4 && strcmp(argv[1], "seal") == 0)
 		return (seal_inner(argv[2], argv[3]));
+	/* The root legs' project ids and limits (test_ct_boot, _rootless). */
+	if ((argc == 3 || argc == 4) && strcmp(argv[1], "prj") == 0)
+		return (prj_inner(argv[2], argc == 4 ? argv[3] : NULL));
+	if ((argc == 4 || argc == 5) && strcmp(argv[1], "quota") == 0)
+		return (quota_inner(argv[2], argv[3], argc == 5 ? argv[4] :
+		    NULL));
 	tally_plan(242);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");

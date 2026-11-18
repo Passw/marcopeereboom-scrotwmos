@@ -82,6 +82,12 @@
 #	       finish and replaced by a start; clone: refused on lan0, on
 #	       vmnat0 new MACs and the next address; a VM made after, named
 #	       as a container, skips their MACs and addresses
+#   disk       CT_DIR on an XFS of a loop file in $W: without prjquota,
+#	       create says quota is off and goes on, the root its id; the
+#	       same file system with it, that root's start lays its limit;
+#	       a new root's block and inode limits, a write past it refused
+#	       (ENOSPC), list -v, clone keeps it, rm and a cut create's rm
+#	       clear it (no mkfs.xfs or loop: skipped)
 #
 # usage: make check-root, which runs it in runbox (sh test_ct_boot.sh
 # <builddir>/regress): never bare, the host's cgroups are not its own
@@ -1042,11 +1048,83 @@ if [ "${2:-}" = inner ]; then
 	res SUMOWNER "$? $(cat "$W/sum5.out")"
 	"$SWMTOOL" ct image rm img-s > /dev/null 2>&1
 	[ -e "$CD/images/img-s.sha256" ] || res SUMRM "gone"
+
+	# disk: CT_DIR on an XFS of the test's own, a loop file in $W, in
+	# this mount namespace.  Without prjquota: create says quota is
+	# off and goes on, its root its id all the same.  Then the same
+	# file system mounted with it (the next boot's): q0 has no limit
+	# till its start lays it; a new one's laid at create (blocks and
+	# inodes), a write past it refused (XFS says ENOSPC for a
+	# project's limit), list -v says it, clone keeps it, rm and a cut
+	# create's rm clear it.
+	if command -v mkfs.xfs > /dev/null 2>&1 &&
+	    truncate -s 1G "$W/q.img" && mkfs.xfs -q -f "$W/q.img" &&
+	    mount -o loop "$W/q.img" "$CD"; then
+		chmod 755 "$CD" && mkdir -p "$CD/images" &&
+		    image_make "$CD/images/img-q" &&
+		    "$B/test_ct" seal "$CD/images" img-q &&
+		    chmod 700 "$CD/images" || res QIMG "no"
+		"$SWMTOOL" ct create q0 img-q tiny -n none -d 256M \
+		    > "$W/q0.out" 2>&1
+		res QOFF "$? $(grep -cx 'disk quota: off until reboot' \
+		    "$W/q0.out")"
+		_s=$(stat -c %u "$CD/q0/root" 2>/dev/null)
+		_p0=$((${_s:-0} / 65536))
+		res QOFFPRJ "$("$B/test_ct" prj "$CD/q0/root") $_p0 \
+		    $(cat "$CD/q0/disk" 2>&1)"
+		umount "$CD"
+		mount -o loop,prjquota "$W/q.img" "$CD" || res QIMG "no"
+		res QRELAY0 "$("$B/test_ct" quota "$CD" "$_p0" | cut -d' ' -f2)"
+		"$SWMTOOL" ct start q0 > "$W/q0start.out" 2>&1
+		res QRELAY "$? $("$B/test_ct" quota "$CD" "$_p0" |
+		    cut -d' ' -f2)"
+		"$SWMTOOL" ct stop q0 > /dev/null 2>&1
+		"$SWMTOOL" ct create q1 img-q tiny -n none -d 256M \
+		    > "$W/q1.out" 2>&1
+		res QON "$? $(grep -c 'disk quota' "$W/q1.out")"
+		_s=$(stat -c %u "$CD/q1/root" 2>/dev/null)
+		_p=$((${_s:-0} / 65536))
+		res QPRJ "$("$B/test_ct" prj "$CD/q1/root") $_p"
+		res QLIM "$("$B/test_ct" quota "$CD" "$_p" | cut -d' ' -f2-3)"
+		setpriv --reuid="${_s:-1}" --regid="${_s:-1}" --clear-groups \
+		    dd if=/dev/zero of="$CD/q1/root/big" bs=1M count=300 \
+		    > "$W/qdd.out" 2>&1
+		res QDD "$? $(grep -c 'No space left on device' "$W/qdd.out") \
+		    $(stat -c %s "$CD/q1/root/big" 2>&1)"
+		rm -f "$CD/q1/root/big"
+		res QLIST "$("$SWMTOOL" ct list -v | awk 'NR == 1 {
+		    for (i = 1; i <= NF; i++) h[$i] = i }
+		    $1 == "q1" { print $h["disk"] }')"
+		"$SWMTOOL" ct clone q1 q2 > "$W/q2.out" 2>&1
+		_s2=$(stat -c %u "$CD/q2/root" 2>/dev/null)
+		_p2=$((${_s2:-0} / 65536))
+		res QCLONE "$? $(cat "$CD/q2/disk" 2>&1) \
+		    $("$B/test_ct" prj "$CD/q2/root") $_p2 \
+		    $("$B/test_ct" quota "$CD" "$_p2" | cut -d' ' -f2)"
+		"$SWMTOOL" ct rm q2 > "$W/q2rm.out" 2>&1
+		res QRM "$? $("$B/test_ct" quota "$CD" "$_p2")"
+		# A cut create: its directory, its range, its id and limit.
+		_cq=1076887552
+		mkdir -m 700 "$CD/.new.q9" && echo "$_cq" > "$CD/.new.q9/range"
+		echo "ct:$_cq:65536" >> /etc/subuid
+		echo "ct:$_cq:65536" >> /etc/subgid
+		"$B/test_ct" quota "$CD/.new.q9" $((_cq / 65536)) 1048576 \
+		    > /dev/null
+		res QCUT0 "$("$B/test_ct" quota "$CD" $((_cq / 65536)) |
+		    cut -d' ' -f2)"
+		"$SWMTOOL" ct rm q9 > "$W/q9rm.out" 2>&1
+		res QCUT "$? $("$B/test_ct" quota "$CD" $((_cq / 65536)))"
+		"$SWMTOOL" ct rm q1 > /dev/null 2>&1
+		"$SWMTOOL" ct rm q0 > /dev/null 2>&1
+		umount "$CD"
+	else
+		res QSKIP "no XFS of a loop file here"
+	fi
 	exit 0
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=68
+PLAN=76
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 # runbox's cgroup namespace, its cgroup2 the box's alone; the host's
@@ -1676,4 +1754,44 @@ case "${SUMOWNER:-}" in
 *)
 	fail "sum: an owner changed: ${SUMOWNER:-?}" ;;
 esac
+# disk (doc/design-byol-containers.md, "Disk")
+QL=268435456
+if [ -n "${QSKIP:-}" ]; then
+	skip_note "disk: $QSKIP" 8
+else
+	# shellcheck disable=SC2086
+	set -- ${QOFFPRJ:-}
+	[ "${QOFF:-}" = "0 1" ] && [ $# = 4 ] && [ "$1" = "$3" ] &&
+	    [ "$1" -ge 16384 ] && [ "$2" = 1 ] && [ "$4" = $QL ] &&
+	    pass "disk: quota off, said, create goes on; the root its id, PROJINHERIT, its disk file" ||
+	    { cat "$W/q0.out"; fail "disk: quota off: ${QOFF:-?}, ${QOFFPRJ:-?}"; }
+	[ "${QRELAY0:-}" = 0 ] && [ "${QRELAY:-}" = "0 $QL" ] &&
+	    pass "disk: made with quota off, mounted with it after: its start lays the limit" ||
+	    { cat "$W/q0start.out"; fail "disk: laid again: ${QRELAY0:-?}, ${QRELAY:-?}"; }
+	set -- ${QPRJ:-}
+	[ "${QON:-}" = "0 0" ] && [ $# = 3 ] && [ "$1" = "$3" ] &&
+	    [ "$2" = 1 ] && [ "$(echo ${QLIM:-})" = "$QL $((QL / 4096))" ] &&
+	    pass "disk: quota on: unsaid, the root its id, its block and inode limits" ||
+	    { cat "$W/q1.out"; fail "disk: quota on: ${QON:-?}, ${QPRJ:-?}, limits ${QLIM:-?}"; }
+	set -- ${QDD:-}
+	[ $# = 3 ] && [ "$1" != 0 ] && [ "$2" -ge 1 ] && [ "$3" -lt $QL ] &&
+	    pass "disk: a write past the limit, the range's, refused (ENOSPC), short of it" ||
+	    { cat "$W/qdd.out"; fail "disk: past the limit: ${QDD:-?}"; }
+	case "${QLIST:-}" in
+	*/256M) pass "disk: list -v, used/limit" ;;
+	*) fail "disk: list -v: ${QLIST:-?}" ;;
+	esac
+	set -- ${QCLONE:-}
+	[ $# = 6 ] && [ "$1" = 0 ] && [ "$2" = $QL ] && [ "$3" = "$5" ] &&
+	    [ "$4" = 1 ] && [ "$6" = $QL ] &&
+	    pass "disk: clone keeps src's limit, on its own id" ||
+	    { cat "$W/q2.out"; fail "disk: clone: ${QCLONE:-?}"; }
+	[ "$(echo ${QRM:-})" = "0 0 0 0" ] &&
+	    pass "disk: rm clears the id's limits" ||
+	    { cat "$W/q2rm.out"; fail "disk: rm: ${QRM:-?}"; }
+	[ "${QCUT0:-}" = 1048576 ] && [ "$(echo ${QCUT:-})" = "0 0 0 0" ] &&
+	    pass "disk: a cut create's rm clears its limit" ||
+	    { cat "$W/q9rm.out"; fail "disk: cut: ${QCUT0:-?}, ${QCUT:-?}"; }
+fi
+
 tally_done
