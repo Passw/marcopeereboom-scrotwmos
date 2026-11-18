@@ -35,15 +35,14 @@
 #include <xkbcommon/xkbcommon.h>	/* xkb_keysym_t, XKB_KEY_* */
 
 #define F11_LINES	29	/* the body's, line 0 the keys */
+#define F11_BODY	2	/* the first line under line 1, where */
 #define F11_DR		3	/* the Disaster recovery row, selectable */
 #define F11_FIELD	4	/* the first field, a label and one value */
 #define F11_FIELD_END	12	/* the last */
 #define F11_ANSWER	13	/* the answer line, under the fields */
 #define F11_HEADER	15	/* the list's header, a blank line over it */
-#define F11_ROWS	11	/* the list's rows, from F11_LIST, a blank under */
+#define F11_ROWS	13	/* the list's rows, from F11_LIST */
 #define F11_LIST	16
-/* The settings' keys: the body's last line, over the keys line. */
-#define F11_SETKEYS	(F11_LINES - 1)
 /* The disaster recovery page: its header, its rows to the body's end. */
 #define F11_DR_ROWS	(F11_LINES - F11_DR - 1)
 #define F11_WIDTH	106	/* PANEL_COLS less the frame */
@@ -53,6 +52,7 @@
 #define F11_POINT	2	/* a point's details, Enter's */
 #define F11_DRPAGE	3	/* disaster recovery: each image, the phrase */
 #define F11_BROWSE	4	/* a mounted point's directories, b's */
+#define F11_HELP	5	/* every key and what it does, h's */
 #define F11_SEL_DR	(-1)	/* sel on the Disaster recovery row */
 
 #define F11_ROWS_NEED	0	/* the browse page is to be asked for */
@@ -92,6 +92,7 @@ struct f11 {
 	int			 rows_off;	/* the page's first row */
 	char			 rows_why[HELPER_ERR_MAX + 1];
 	int			 browse_from;	/* F11_TOP or F11_POINT */
+	int			 help_from;	/* the level h was pressed on */
 	time_t			 browse_hour;
 	char			 msg[HELPER_ERR_MAX + 32];
 	struct ans_pass		 pw;	/* HELPER_TM_ASKS's */
@@ -118,6 +119,8 @@ void		f11_line(const struct f11 *, time_t now, int idx, char *raw,
 enum f11_do	f11_press(struct f11 *, xkb_keysym_t sym, const char *utf8,
 		    size_t utf8_len, f11_gate *may, void *arg);
 bool		f11_back(struct f11 *);
+/* Every key that works now, the keys line's and those past its width. */
+void		f11_keys_all(const struct f11 *, char *raw, size_t len);
 /* The browse page wanted now, and TM_LIST's answer to it. */
 bool		f11_wants_list(const struct f11 *);
 void		f11_listed(struct f11 *, int rc, const char *err);

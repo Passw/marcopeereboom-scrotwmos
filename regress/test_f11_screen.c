@@ -164,6 +164,47 @@ static const struct {
 	{ F11_FIELD + 5, "  Backup        " },
 };
 
+/*
+ * A question's box: drawn, and in the middle of the body, across (its
+ * margins left and right) and down (the lines over and under it), one
+ * column or line apart at most.  False and why on a miss.
+ */
+static bool
+box_ok(const char *name, char *why, size_t len)
+{
+	char		 raw[RAW];
+	const char	*e;
+	bool		 b;
+	int		 i, top = -1, bot = -1, left = 0, right = 0;
+
+	for (i = 1; i < F11_LINES; i++) {
+		line(i, raw, sizeof(raw));
+		if ((e = strstr(raw, "+---")) == NULL)
+			continue;
+		if (top < 0) {
+			top = i;
+			left = (int)(e - raw);
+			right = F11_WIDTH - (int)strlen(raw);
+		}
+		bot = i;
+	}
+	if (top < 0 || bot <= top)
+		return (snprintf(why, len, "%s: no box", name), false);
+	/* A blank line over and under it, inside lines F11_BODY to the last. */
+	line(top - 1, raw, sizeof(raw));
+	b = raw[0] == '\0';
+	line(bot + 1, raw, sizeof(raw));
+	if (!b || raw[0] != '\0' || top - 1 < F11_BODY || bot + 1 >= F11_LINES)
+		return (snprintf(why, len, "%s: no blank line over or under "
+		    "the box", name), false);
+	if (abs(left - right) > 1 || abs((top - 1 - F11_BODY) -
+	    (F11_LINES - 1 - (bot + 1))) > 1)
+		return (snprintf(why, len, "%s: the box is off the middle: "
+		    "lines %d-%d, margins %d and %d", name, top, bot, left,
+		    right), false);
+	return (true);
+}
+
 /* The whole screen's checks, in state name: false and why on a miss. */
 static bool
 screen(const char *name, char *why, size_t len)
@@ -178,6 +219,10 @@ screen(const char *name, char *why, size_t len)
 			    name, i, strlen(raw), raw);
 			return (false);
 		}
+		/* No screen text has parentheses. */
+		if (strchr(raw, '(') != NULL)
+			return (snprintf(why, len, "%s: line %d has a (: %s",
+			    name, i, raw), false);
 		for (b = 0; banned[b] != NULL; b++)
 			if (strstr(raw, banned[b]) != NULL) {
 				(void)snprintf(why, len, "%s: line %d says "
@@ -185,8 +230,11 @@ screen(const char *name, char *why, size_t len)
 				return (false);
 			}
 	}
-	/* The disaster recovery page: a table, no fields, its own header. */
-	if (f.level == F11_DRPAGE)
+	/* A question: its box over the middle, the fields under it. */
+	if (f.ask != 0)
+		return (box_ok(name, why, len));
+	/* The disaster recovery page, the help: no fields, their own lines. */
+	if (f.level == F11_DRPAGE || f.level == F11_HELP)
 		return (true);
 	/* The browse: a table too, its header on the same line. */
 	if (f.level == F11_BROWSE) {
@@ -203,15 +251,13 @@ screen(const char *name, char *why, size_t len)
 			    fields[i].idx, raw), false);
 	}
 	/*
-	 * Every field drawn: a 14-wide label, one value, no ( or ,; a
-	 * disk's device on the Backup line the one ( the owner allows.
+	 * Every field drawn: a 14-wide label, one value, no comma; no ( on
+	 * any line (the check above).
 	 */
 	for (i = F11_FIELD; i <= F11_FIELD_END; i++) {
 		line(i, raw, sizeof(raw));
 		if (raw[0] != '\0' && (strlen(raw) <= 16 || raw[2] == ' ' ||
-		    raw[15] != ' ' || raw[16] == ' ' || (strchr(raw, '(') !=
-		    NULL && (i != F11_FIELD + 5 || strncmp(raw + 16,
-		    "USB disk ", 9) != 0)) || strchr(raw, ',') != NULL))
+		    raw[15] != ' ' || raw[16] == ' ' || strchr(raw, ',') != NULL))
 			return (snprintf(why, len, "%s: field %d: %s", name, i,
 			    raw), false);
 	}
@@ -223,15 +269,19 @@ screen(const char *name, char *why, size_t len)
 	return (true);
 }
 
-/* The keys named: on the keys line, or the settings' over it. */
+/*
+ * The keys that work now: on the keys line, or past its width (h's,
+ * f11_keys_all).  The line is a start of that list, h help and Esc at
+ * its end.
+ */
 static bool
 keys_say(const char *s)
 {
-	char	raw[RAW], set[RAW];
+	char	raw[RAW], all[RAW];
 
 	line(0, raw, sizeof(raw));
-	line(F11_SETKEYS, set, sizeof(set));
-	return (strstr(raw, s) != NULL || strstr(set, s) != NULL);
+	f11_keys_all(&f, all, sizeof(all));
+	return (strstr(raw, s) != NULL || strstr(all, s) != NULL);
 }
 
 static bool
@@ -259,7 +309,7 @@ main(void)
 	/* So the clock's words are the same on every box. */
 	(void)setenv("TZ", "UTC", 1);
 	tzset();
-	tally_plan(25);
+	tally_plan(26);
 
 	/* width, words, rows: every state drawn. */
 	why[0] = '\0';
@@ -336,22 +386,22 @@ main(void)
 
 	/* keys: what the keys line names works, what it does not, does not. */
 	world(true, 40, true, 0);
-	ok = keys_say("Up/Down select") && keys_say("o turn points off") &&
-	    keys_say("d delete all points") && !keys_say("p set up") &&
+	ok = keys_say("Up/Down select") && keys_say("o stop points") &&
+	    keys_say("d delete all") && !keys_say("p set backup") &&
 	    keys_say("Esc close");
 	ok = ok && press(XKB_KEY_Down) == F11_DRAW && f.sel == 1;
 	ok = ok && press(XKB_KEY_Delete) == F11_NONE &&
 	    press(XKB_KEY_p) == F11_NONE && f.ask == 0 && f.level == F11_TOP;
 	world(true, 0, false, 1);
 	/* No point: the Disaster recovery row alone, under the cursor. */
-	ok = ok && keys_say("o turn points off") && !keys_say("d delete") &&
+	ok = ok && keys_say("o stop points") && !keys_say("d delete") &&
 	    keys_say("Enter details") && !keys_say("m mount") &&
-	    keys_say("p set up a backup place") && f.sel == F11_SEL_DR &&
+	    keys_say("p set backup disk") && f.sel == F11_SEL_DR &&
 	    press(XKB_KEY_d) == F11_NONE && press(XKB_KEY_Down) == F11_DRAW &&
 	    f.sel == F11_SEL_DR && press(XKB_KEY_Return) == F11_DRAW &&
 	    f.level == F11_DRPAGE && f11_back(&f) && f.level == F11_TOP;
 	world(false, 0, false, 0);
-	ok = ok && keys_say("o turn points on");
+	ok = ok && keys_say("o start points");
 	tally_check(ok, "keys: the keys line names only what works; Delete "
 	    "and p on the points do nothing, d with no point nothing, Enter "
 	    "the Disaster recovery row's page");
@@ -362,10 +412,10 @@ main(void)
 	 */
 	world(true, 40, true, 0);
 	ok = press(XKB_KEY_o) == F11_DRAW && f.ask == HELPER_TM_OFF &&
-	    any_line("Turn points off?") && any_line("Password: _") &&
-	    keys_say("type the password    Enter turn off    Esc cancel");
+	    any_line("Turn off hourly points?") && any_line("Password: _") &&
+	    keys_say("Esc cancels    Enter turns them off");
 	ok = ok && press(XKB_KEY_Return) == F11_DRAW && f.ask == 0 &&
-	    !any_line("Turn points off?");
+	    !any_line("Turn off hourly points?");
 	(void)press(XKB_KEY_o);
 	ok = ok && type("n") == F11_DRAW && any_line("Password: *_") &&
 	    press(XKB_KEY_Return) == F11_SET && f.ask == 0 &&
@@ -385,8 +435,9 @@ main(void)
 	    any_line("The 40 points are being deleted");
 	world(false, 0, false, 0);
 	ok = ok && press(XKB_KEY_o) == F11_DRAW && f.ask == HELPER_TM_ON &&
-	    any_line("Turn points on?") && any_line("Worst case: about 32 x") &&
-	    keys_say("y yes");
+	    any_line("Turn on hourly points?") &&
+	    any_line("32 times the size") &&
+	    keys_say("y turns them on");
 	tally_check(ok, "cursor: o asks in a box; off and d ask the password, "
 	    "d with the count, Enter with one does it, with none keeps them, "
 	    "the answer wipes it and names the count; on: y");
@@ -475,7 +526,7 @@ main(void)
 	(void)snprintf(f.st.place.dev, sizeof(f.st.place.dev), "sdb");
 	line(F11_FIELD + 5, raw, sizeof(raw));
 	ok = ok && strcmp(raw, "  Backup        USB disk "
-	    "6e1c2a4b-8f0d-4a51-9c3e-2b7d1f0a9e44 (sdb)") == 0 &&
+	    "6e1c2a4b-8f0d-4a51-9c3e-2b7d1f0a9e44 sdb") == 0 &&
 	    screen("a disk's address", why, sizeof(why));
 	f.st.place.dev[0] = '\0';
 	line(F11_FIELD + 5, raw, sizeof(raw));
@@ -542,11 +593,11 @@ main(void)
 	/* list: position, scroll, Home and End. */
 	world(true, 40, true, 0);
 	line(F11_HEADER, raw, sizeof(raw));
-	ok = strstr(raw, "1-11 of 40") != NULL;
+	ok = strstr(raw, "1-13 of 40") != NULL;
 	ok = ok && press(XKB_KEY_End) == F11_DRAW && f.sel == 39 &&
 	    f.top == 40 - F11_ROWS;
 	line(F11_HEADER, raw, sizeof(raw));
-	ok = ok && strstr(raw, "30-40 of 40") != NULL;
+	ok = ok && strstr(raw, "28-40 of 40") != NULL;
 	line(F11_LIST + F11_ROWS - 1, raw, sizeof(raw));
 	ok = ok && raw[0] == '>';
 	/* Home: the Disaster recovery row, over the first point. */
@@ -577,7 +628,7 @@ main(void)
 	(void)press(XKB_KEY_Down);
 	(void)press(XKB_KEY_Return);
 	ok = f.ask == HELPER_TM_PLACE && f.dev == 0x811 &&
-	    any_line("Make sdc1 the backup place.");
+	    any_line("Use sdc1 as the backup place?");
 	(void)type("p");
 	(void)type("\xc3\xa9");
 	(void)type("w");
@@ -598,7 +649,7 @@ main(void)
 	f.st.place.kind = KEYS_PLACE_USB;
 	f.st.place.state = HELPER_PLACE_DONE;
 	f11_sampled(&f);
-	tally_check(f.level == F11_TOP && !keys_say("p set up"), "made: once "
+	tally_check(f.level == F11_TOP && !keys_say("p set backup"), "made: once "
 	    "the place is there, F11 is back on the points and p is gone");
 
 	/* point: m mounts, u unmounts, as many as asked; the rows say so. */
@@ -688,9 +739,9 @@ main(void)
 
 	/* now: n and c, their ends. */
 	world(true, 40, true, 0);
-	ok = keys_say("n take point") && keys_say("c consolidate") &&
+	ok = keys_say("n take point") && keys_say("c delete old") &&
 	    press(XKB_KEY_n) == F11_NOW && f.now == HELPER_TM_TAKE &&
-	    !keys_say("n take point") && !keys_say("c consolidate") &&
+	    !keys_say("n take point") && !keys_say("c delete old") &&
 	    !keys_say("m mount") && press(XKB_KEY_c) == F11_NONE;
 	f11_answer(&f, HELPER_TM_TAKE, 0, "");
 	f.st.now = HELPER_TM_MAKE_RUNNING;
@@ -760,7 +811,7 @@ main(void)
 	/* Busy: no s to the share meanwhile, its end not lost. */
 	f.st.share_there = 1;
 	ok = ok && press(XKB_KEY_n) == F11_NOW &&
-	    !keys_say("s show the share's points") &&
+	    !keys_say("s shared folder") &&
 	    press(XKB_KEY_s) == F11_NONE && !f.share;
 	f11_answer(&f, HELPER_TM_TAKE, 0, "");
 	f11_sampled(&f);
@@ -769,13 +820,13 @@ main(void)
 	f11_answer(&f, HELPER_TM_CONSOLIDATE, 1, "the clock is not trusted: "
 	    "nothing deleted");
 	ok = ok && any_line("Refused: the clock is not trusted: nothing "
-	    "deleted") && f.nowing == 0 && keys_say("c consolidate");
+	    "deleted") && f.nowing == 0 && keys_say("c delete old");
 	/* Not named, nothing: points off, no points, the share, details. */
 	world(false, 40, true, 0);
 	ok = ok && !keys_say("n take") && press(XKB_KEY_n) == F11_NONE &&
-	    keys_say("c consolidate");
+	    keys_say("c delete old");
 	world(true, 0, true, 0);
-	ok = ok && keys_say("n take point") && !keys_say("c consolid") &&
+	ok = ok && keys_say("n take point") && !keys_say("c delete old") &&
 	    press(XKB_KEY_c) == F11_NONE;
 	world(true, 40, true, 0);
 	f.st.last = POINTS_NOREFLINK + 1;
@@ -789,7 +840,7 @@ main(void)
 	(void)press(XKB_KEY_s);
 	f.ok = true;
 	f11_sampled(&f);
-	ok = ok && !keys_say("n take") && !keys_say("c consolid") &&
+	ok = ok && !keys_say("n take") && !keys_say("c delete old") &&
 	    press(XKB_KEY_n) == F11_NONE && press(XKB_KEY_c) == F11_NONE;
 	world(true, 40, true, 0);
 	allow = false;
@@ -1033,6 +1084,64 @@ main(void)
 	    "back%s%s", ok ? "" : ": ", why);
 
 	/*
+	 * help: the keys line ends h help, Esc close; what does not fit is
+	 * in the full list, never on the line past its width; h's page
+	 * names every key; Esc back to the list as it was; keys there do
+	 * nothing.
+	 */
+	world(true, 40, false, 0);
+	f.st.share_there = 1;
+	f.st.mounted[3] = 1;
+	(void)press(XKB_KEY_Down);
+	line(0, raw, sizeof(raw));
+	{
+		char	all[RAW];
+		size_t	n = strlen(raw);
+
+		f11_keys_all(&f, all, sizeof(all));
+		ok = n <= F11_WIDTH && n > 6 &&
+		    strncmp(raw, "Esc close    Up/Down select", 27) == 0 &&
+		    strcmp(raw + n - 6, "h help") == 0 &&
+		    strstr(all, "o stop points") != NULL &&
+		    strstr(all, "p set backup disk") != NULL &&
+		    strstr(all, "c delete old") != NULL &&
+		    strstr(raw, "c delete old") == NULL &&
+		    !keys_say("d delete");
+	}
+	ok = ok && press(XKB_KEY_h) == F11_DRAW && f.level == F11_HELP &&
+	    screen("help", why, sizeof(why));
+	line(1, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "Session marco > help") == 0;
+	{
+		static const char *const keys[] = { "Up/Down ", "Enter ",
+		    "m ", "u ", "b ", "n ", "c ", "s ", "o ", "p ", "d ", "h ",
+		    "Esc " };
+		char	r2[RAW];
+		size_t	k;
+		int	j, seen;
+
+		for (k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
+			for (seen = 0, j = 1; j < F11_LINES && !seen; j++) {
+				line(j, r2, sizeof(r2));
+				seen = strncmp(r2 + 2, keys[k],
+				    strlen(keys[k])) == 0;
+			}
+			ok = ok && seen;
+		}
+	}
+	line(0, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "Esc back") == 0 &&
+	    press(XKB_KEY_o) == F11_NONE && press(XKB_KEY_Down) == F11_NONE &&
+	    f.sel == 1 && f11_back(&f) && f.level == F11_TOP && f.sel == 1;
+	/* h on a point's details: Esc back to them. */
+	ok = ok && press(XKB_KEY_Return) == F11_DRAW && f.level == F11_POINT &&
+	    keys_say("h help") && press(XKB_KEY_h) == F11_DRAW &&
+	    f.level == F11_HELP && f11_back(&f) && f.level == F11_POINT;
+	tally_check(ok, "help: the keys line ends h help, Esc close, within "
+	    "the width, the rest in the full list; h names every key; Esc "
+	    "back to the list as it was%s%s", ok ? "" : ": ", why);
+
+	/*
 	 * browse: b on a point not mounted mounts it, then its top
 	 * directory; in and up, a page at a time; Esc back where b was.
 	 */
@@ -1076,8 +1185,8 @@ main(void)
 	line(F11_DR + 3, raw, sizeof(raw));
 	ok = ok && strstr(raw, "file02.txt") != NULL &&
 	    strstr(raw, "4.0 KiB") != NULL && strstr(raw, "Tue 27 Oct") != NULL;
-	ok = ok && keys_say("Enter open directory") && !keys_say("Backspace") &&
-	    !keys_say("o turn") && !keys_say("b browse");
+	ok = ok && keys_say("Enter open folder") && !keys_say("Backspace") &&
+	    !keys_say("o st") && !keys_say("b browse");
 	ok = ok && press(XKB_KEY_Return) == F11_DRAW &&
 	    strcmp(f.path, "dir0") == 0 && f.sel == 0 && f11_wants_list(&f);
 	f11_listed(&f, 0, "");
@@ -1167,10 +1276,10 @@ main(void)
 
 	/* share: s shows the world's share's points, a view of its own. */
 	world(true, 3, false, 0);
-	ok = !keys_say("s show the share's points") &&
+	ok = !keys_say("s shared folder") &&
 	    press(XKB_KEY_s) == F11_NONE;
 	f.st.share_there = 1;
-	ok = ok && keys_say("s show the share's points") &&
+	ok = ok && keys_say("s shared folder") &&
 	    press(XKB_KEY_s) == F11_SAMPLE &&
 	    f.share && !f.ok && any_line("Reading the points.") &&
 	    press(XKB_KEY_m) == F11_NONE;
@@ -1179,8 +1288,8 @@ main(void)
 	f11_sampled(&f);
 	line(1, raw, sizeof(raw));
 	ok = ok && strcmp(raw, "Session marco > share") == 0 &&
-	    keys_say("s show my home's points") && !keys_say("o turn") &&
-	    !keys_say("p set up") && !keys_say("d delete") &&
+	    keys_say("s my home") && !keys_say("o st") &&
+	    !keys_say("p set backup") && !keys_say("d delete") &&
 	    press(XKB_KEY_o) == F11_NONE && press(XKB_KEY_d) == F11_NONE &&
 	    press(XKB_KEY_p) == F11_NONE;
 	ok = ok && screen("share", why, sizeof(why)) &&
