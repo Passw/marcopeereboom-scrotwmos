@@ -54,6 +54,12 @@
  *   details  Enter shows a point's Taken, Size and Mounted, nothing
  *            asked; m and u there too; it follows its point as newer
  *            ones come, and a point gone goes back to the list
+ *   browse   b on a point mounts it when it is not, then its top
+ *            directory: line 1 the point and the path, a row a name, its
+ *            kind, size and modify time; Enter in, Backspace up, a page
+ *            at a time; Esc back where b was, the point still mounted;
+ *            unmounted elsewhere, back, said; a refused mount, a VM's
+ *            disk and a refused keyboard browse nothing
  *   session  line 1 names the focused workspace's session; a workspace
  *            with none says so, and nothing else is drawn
  */
@@ -182,6 +188,13 @@ screen(const char *name, char *why, size_t len)
 	/* The disaster recovery page: a table, no fields, its own header. */
 	if (f.level == F11_DRPAGE)
 		return (true);
+	/* The browse: a table too, its header on the same line. */
+	if (f.level == F11_BROWSE) {
+		line(F11_DR, raw, sizeof(raw));
+		return (strncmp(raw, "  Name", 6) == 0 ? true :
+		    (snprintf(why, len, "%s: line %d: %s", name, F11_DR,
+		    raw), false));
+	}
 	for (i = 0; i < (int)(sizeof(fields) / sizeof(fields[0])) &&
 	    f.level != F11_POINT; i++) {
 		line(fields[i].idx, raw, sizeof(raw));
@@ -246,7 +259,7 @@ main(void)
 	/* So the clock's words are the same on every box. */
 	(void)setenv("TZ", "UTC", 1);
 	tzset();
-	tally_plan(24);
+	tally_plan(25);
 
 	/* width, words, rows: every state drawn. */
 	why[0] = '\0';
@@ -1018,6 +1031,139 @@ main(void)
 	    "Mounted, nothing asked; m and u there; it follows its point as "
 	    "newer ones come; a point gone is said, back to the list; Esc "
 	    "back%s%s", ok ? "" : ": ", why);
+
+	/*
+	 * browse: b on a point not mounted mounts it, then its top
+	 * directory; in and up, a page at a time; Esc back where b was.
+	 */
+	world(true, 40, true, 0);
+	ok = keys_say("b browse") && press(XKB_KEY_b) == F11_MOUNT &&
+	    f.mount == HELPER_TM_OPEN && f.hour == (time_t)f.st.hours[0] &&
+	    f.browse_hour == f.hour && f.level == F11_TOP;
+	/* A state from before the mount was asked: no browse yet, kept. */
+	f11_sampled(&f);
+	ok = ok && f.level == F11_TOP && f.browse_hour == f.hour;
+	f11_answer(&f, HELPER_TM_OPEN, 0, "");
+	f.st.open = HELPER_TM_OPEN_RUNNING;
+	f11_sampled(&f);
+	ok = ok && f.level == F11_TOP && !keys_say("b browse");
+	f.st.open = HELPER_TM_OPEN_DONE;
+	f.st.mounted[0] = 1;
+	f11_sampled(&f);
+	ok = ok && f.level == F11_BROWSE && f.path[0] == '\0' &&
+	    f11_wants_list(&f) && any_line("Reading the directory.");
+	/* Being read: still wanted, asked again the next tick. */
+	f11_listed(&f, 1, "");
+	ok = ok && f11_wants_list(&f) && f.rows_state == F11_ROWS_NEED;
+	memset(&f.rows, 0, sizeof(f.rows));
+	f.rows.count = 40;
+	f.rows.n = HELPER_TM_ROWS;
+	for (i = 0; i < HELPER_TM_ROWS; i++) {
+		(void)snprintf(f.rows.row[i].name, sizeof(f.rows.row[i].name),
+		    i < 2 ? "dir%d" : "file%02d.txt", i);
+		f.rows.row[i].kind = i < 2 ? HELPER_TM_KIND_DIR :
+		    HELPER_TM_KIND_FILE;
+		f.rows.row[i].size = 4198;
+		f.rows.row[i].mtime = NOW - 86400;
+	}
+	f11_listed(&f, 0, "");
+	ok = ok && !f11_wants_list(&f) && screen("browse", why, sizeof(why));
+	line(1, raw, sizeof(raw));
+	ok = ok && strcmp(raw, "Session marco > Wed 28 Oct 11:00 > ") == 0;
+	line(F11_DR + 1, raw, sizeof(raw));
+	ok = ok && raw[0] == '>' && strstr(raw, "dir0 ") != NULL &&
+	    strstr(raw, "directory") != NULL;
+	line(F11_DR + 3, raw, sizeof(raw));
+	ok = ok && strstr(raw, "file02.txt") != NULL &&
+	    strstr(raw, "4.0 KiB") != NULL && strstr(raw, "Tue 27 Oct") != NULL;
+	ok = ok && keys_say("Enter open directory") && !keys_say("Backspace") &&
+	    !keys_say("o turn") && !keys_say("b browse");
+	ok = ok && press(XKB_KEY_Return) == F11_DRAW &&
+	    strcmp(f.path, "dir0") == 0 && f.sel == 0 && f11_wants_list(&f);
+	f11_listed(&f, 0, "");
+	line(1, raw, sizeof(raw));
+	ok = ok && strstr(raw, "> dir0/") != NULL && keys_say("Backspace up");
+	ok = ok && press(XKB_KEY_Return) == F11_DRAW &&
+	    strcmp(f.path, "dir0/dir0") == 0;
+	f11_listed(&f, 0, "");
+	ok = ok && press(XKB_KEY_BackSpace) == F11_DRAW &&
+	    strcmp(f.path, "dir0") == 0;
+	f11_listed(&f, 0, "");
+	ok = ok && press(XKB_KEY_BackSpace) == F11_DRAW && f.path[0] == '\0';
+	f11_listed(&f, 0, "");
+	/* Past the page: the next one asked for. */
+	ok = ok && press(XKB_KEY_End) == F11_DRAW && f.sel == 39 &&
+	    f.top == 39 - F11_DR_ROWS + 1 && f11_wants_list(&f);
+	f11_listed(&f, 0, "");
+	ok = ok && f.rows_off == f.top && press(XKB_KEY_d) == F11_NONE &&
+	    press(XKB_KEY_o) == F11_NONE && press(XKB_KEY_m) == F11_NONE;
+	/* Back up from the last page: the first asked for again. */
+	ok = ok && press(XKB_KEY_Home) == F11_DRAW && f.top == 0 &&
+	    f11_wants_list(&f);
+	f11_listed(&f, 0, "");
+	ok = ok && f.rows_off == 0 && press(XKB_KEY_End) == F11_DRAW;
+	f11_listed(&f, -1, "no such directory in the point");
+	ok = ok && any_line("Cannot read it: no such directory in the point");
+	/* Esc: the list on that point, the point still mounted. */
+	ok = ok && f11_back(&f) && f.level == F11_TOP && f.sel == 0 &&
+	    f.st.mounted[0] && keys_say("u unmount") && keys_say("b browse");
+	/* b on a point mounted: its browse at once, nothing asked. */
+	ok = ok && press(XKB_KEY_b) == F11_DRAW && f.level == F11_BROWSE &&
+	    f11_wants_list(&f);
+	/* Unmounted elsewhere: back where b was, said. */
+	f.st.mounted[0] = 0;
+	f11_sampled(&f);
+	ok = ok && f.level == F11_TOP && !f11_wants_list(&f) &&
+	    any_line("That point is no longer mounted.");
+	/* From the details: b there, Esc back to them. */
+	world(true, 40, true, 0);
+	f.st.mounted[2] = 1;
+	(void)press(XKB_KEY_Down);
+	(void)press(XKB_KEY_Down);
+	ok = ok && press(XKB_KEY_Return) == F11_DRAW && f.level == F11_POINT &&
+	    keys_say("b browse") && press(XKB_KEY_b) == F11_DRAW &&
+	    f.level == F11_BROWSE && f.hour == (time_t)f.st.hours[2] &&
+	    f11_back(&f) && f.level == F11_POINT;
+	/* The mount refused: no browse, the refusal said. */
+	world(true, 40, true, 0);
+	ok = ok && press(XKB_KEY_b) == F11_MOUNT;
+	f11_answer(&f, HELPER_TM_OPEN, -1, "busy");
+	ok = ok && f.browse_hour == 0 && f.level == F11_TOP;
+	ok = ok && press(XKB_KEY_b) == F11_MOUNT;
+	f11_answer(&f, HELPER_TM_OPEN, 0, "");
+	f.st.open = HELPER_TM_OPEN_REFUSED;
+	(void)snprintf(f.st.open_why, sizeof(f.st.open_why), "the point "
+	    "does not map");
+	f11_sampled(&f);
+	ok = ok && f.level == F11_TOP && f.browse_hour == 0 &&
+	    any_line("Not mounted: the point does not map");
+	/* Another point's details meanwhile: the mount stays, no browse. */
+	world(true, 40, true, 0);
+	ok = ok && press(XKB_KEY_b) == F11_MOUNT;
+	f11_answer(&f, HELPER_TM_OPEN, 0, "");
+	(void)press(XKB_KEY_Down);
+	ok = ok && press(XKB_KEY_Return) == F11_DRAW && f.level == F11_POINT;
+	f.st.open = HELPER_TM_OPEN_DONE;
+	f.st.mounted[0] = 1;
+	f11_sampled(&f);
+	ok = ok && f.level == F11_POINT && f.hour == (time_t)f.st.hours[1] &&
+	    f.browse_hour == 0;
+	/* A VM's disk, or a refused keyboard: no b. */
+	world(true, 40, true, 0);
+	f.st.vm = 1;
+	ok = ok && !keys_say("b browse") && press(XKB_KEY_b) == F11_NONE;
+	world(true, 40, true, 0);
+	allow = false;
+	ok = ok && press(XKB_KEY_b) == F11_DRAW && f.mount == 0 &&
+	    f.browse_hour == 0;
+	allow = true;
+	tally_check(ok, "browse: b mounts the point, then its top directory; "
+	    "its rows and line 1; Enter in, Backspace up, a page past the "
+	    "first asked for and the first again from the last; Esc back "
+	    "where b was, the point still mounted; b on a mounted point at "
+	    "once; unmounted elsewhere, back, said; a refused mount, a VM's "
+	    "disk and a refused keyboard browse nothing%s%s",
+	    ok ? "" : ": ", why);
 
 	/* share: s shows the world's share's points, a view of its own. */
 	world(true, 3, false, 0);

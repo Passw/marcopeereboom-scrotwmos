@@ -325,6 +325,7 @@ f11_reset(struct f11 *f)
 	f->sel = f->top = 0;
 	f->ask = 0;
 	f->mount = f->mounting = f->now = f->nowing = 0;
+	f->browse_hour = 0;
 	f->ds_ok = f->ds_bad = false;	/* asked anew: "-" until said */
 	f->msg[0] = '\0';
 	ans_pass_clear(&f->pw);
@@ -332,6 +333,8 @@ f11_reset(struct f11 *f)
 
 static int	f11_dr_nrows(const struct f11 *);
 static bool	f11_dr_shown(const struct f11 *);
+static bool	f11_brow_dir(const struct f11 *);
+static void	f11_browse_top(struct f11 *);
 static int	f11_window(const struct f11 *);
 
 /* The rows of the list the level shows; a point's details has none. */
@@ -340,6 +343,8 @@ f11_nrows(const struct f11 *f)
 {
 	if (f->level == F11_POINT)
 		return (0);
+	if (f->level == F11_BROWSE)
+		return (f->rows_state == F11_ROWS_OK ? (int)f->rows.count : 0);
 	if (f->level == F11_DRPAGE)
 		return (f11_dr_nrows(f));
 	return (f->level == F11_PLACE ? (int)f->st.ndisks :
@@ -415,8 +420,8 @@ f11_cursor_kept(struct f11 *f, int n)
 void
 f11_sampled(struct f11 *f)
 {
-	int	n = f->level == F11_DRPAGE ? f11_dr_nrows(f) : !f->ok ? 0 :
-		    f->level == F11_POINT ? (int)f->st.npoints : f11_nrows(f);
+	int	n, k;
+	time_t	h;
 
 	f->reading = false;
 	/* Made: the disks are done, and what came of it is the answer. */
@@ -437,20 +442,48 @@ f11_sampled(struct f11 *f)
 			    f->st.open_why);
 		f->mounting = 0;
 	}
+	/*
+	 * b's mount ended (not still to be sent, nor running): the browse,
+	 * once the point is mounted, if F11 is where b was, on that point.
+	 */
+	if (f->browse_hour != 0 && f->mount == 0 && f->mounting == 0 &&
+	    f->ok) {
+		h = f->browse_hour;
+		f->browse_hour = 0;
+		if (f->level == f->browse_from && (f->level != F11_POINT ||
+		    f->hour == h)) {
+			f->hour = h;
+			if ((k = f11_point_at(f)) >= 0 && f->st.mounted[k])
+				f11_browse_top(f);
+		}
+	}
 	/* An n or a c asked has ended: its words, once. */
 	if (f->nowing != 0 && f->ok && f->st.now != HELPER_TM_MAKE_RUNNING) {
 		if (f->st.now == HELPER_TM_MAKE_DONE)
 			f11_now_said(f);
 		f->nowing = 0;
 	}
+	/* The point browsed, unmounted elsewhere or gone: where b was. */
+	if (f->level == F11_BROWSE && f->ok && ((k = f11_point_at(f)) < 0 ||
+	    !f->st.mounted[k])) {
+		(void)f11_back(f);
+		(void)snprintf(f->msg, sizeof(f->msg), "That point is no "
+		    "longer mounted.");
+	}
 	/* The point the details are of, thinned or deleted: the list. */
 	if (f->level == F11_POINT && f->ok && f11_point_at(f) < 0) {
 		f->level = F11_TOP;
 		(void)snprintf(f->msg, sizeof(f->msg), "That point is gone.");
 	}
-	/* No answer: no list to keep the cursor in, so it stays. */
-	if (f->ok || f->level == F11_DRPAGE)
-		f11_cursor_kept(f, n);
+	/*
+	 * No answer: no list to keep the cursor in, so it stays.  The
+	 * browse list is TM_LIST's (f11_listed).
+	 */
+	if (f->level == F11_BROWSE || (!f->ok && f->level != F11_DRPAGE))
+		return;
+	n = f->level == F11_DRPAGE ? f11_dr_nrows(f) : f->level == F11_POINT ?
+	    (int)f->st.npoints : f11_nrows(f);
+	f11_cursor_kept(f, n);
 }
 
 /* DISK_STATUS's answer: the disaster recovery page's cursor kept. */
@@ -540,6 +573,18 @@ f11_now_ok(const struct f11 *f, uint32_t mode)
 	    s->last != POINTS_NOREFLINK + 1 : s->npoints > 0);
 }
 
+/*
+ * b, when it works now: on a point, the details' or the one under the
+ * cursor, not a VM's disk, nothing busy (f11_busy).  Mounted, it browses
+ * it; not, it mounts it first.
+ */
+static bool
+f11_browse_ok(const struct f11 *f)
+{
+	return ((f->level == F11_TOP || f->level == F11_POINT) &&
+	    f11_target(f) >= 0 && !f->st.vm && !f11_busy(f));
+}
+
 /* That mode's key on the keys line, "" none. */
 static const char *
 f11_mount_key(const struct f11 *f)
@@ -571,19 +616,26 @@ f11_keys(const struct f11 *f, char *raw, size_t len)
 		(void)snprintf(raw, len, "y yes    any other key no");
 	else if (f->level == F11_DRPAGE)
 		(void)snprintf(raw, len, "Up/Down scroll    Esc back");
+	else if (f->level == F11_BROWSE)
+		(void)snprintf(raw, len, "%s%s%sEsc back", f11_nrows(f) > 0 ?
+		    "Up/Down select    " : "", f11_brow_dir(f) ?
+		    "Enter open directory    " : "", f->path[0] != '\0' ?
+		    "Backspace up    " : "");
 	else if (!f11_live(f))
 		(void)snprintf(raw, len, "Esc close");
 	else if (f->level == F11_POINT)
-		(void)snprintf(raw, len, "%sEsc back", f11_mount_key(f));
+		(void)snprintf(raw, len, "%s%sEsc back", f11_mount_key(f),
+		    f11_browse_ok(f) ? "b browse    " : "");
 	else if (f->level == F11_PLACE)
 		(void)snprintf(raw, len, "%sEsc back", s->ndisks > 0 ?
 		    "Up/Down select    Enter make this disk the backup place    " :
 		    "");
 	else
-		(void)snprintf(raw, len, "%s%s%s%sEsc close",
+		(void)snprintf(raw, len, "%s%s%s%s%sEsc close",
 		    s->npoints > 0 || f11_dr_shown(f) ?
 		    "Up/Down select    Enter details    " : "",
-		    f11_mount_key(f), f11_now_ok(f, HELPER_TM_TAKE) ?
+		    f11_mount_key(f), f11_browse_ok(f) ? "b browse    " : "",
+		    f11_now_ok(f, HELPER_TM_TAKE) ?
 		    "n take point    " : "", f11_now_ok(f,
 		    HELPER_TM_CONSOLIDATE) ? "c consolidate    " : "");
 }
@@ -618,6 +670,10 @@ f11_title(const struct f11 *f, char *raw, size_t len)
 		(void)snprintf(raw, len, "Session %s%s > %s", f->session,
 		    f->share ? " > share" : "", f11_clock(c, sizeof(c), f->hour,
 		    false));
+	else if (f->level == F11_BROWSE)
+		(void)snprintf(raw, len, "Session %s%s > %s > %s%s", f->session,
+		    f->share ? " > share" : "", f11_clock(c, sizeof(c), f->hour,
+		    false), f->path, f->path[0] != '\0' ? "/" : "");
 	else if (f->level == F11_DRPAGE)
 		(void)snprintf(raw, len, "Session %s > disaster recovery",
 		    f->session);
@@ -1063,12 +1119,18 @@ f11_row(const struct f11 *f, time_t now, int k, char *raw, size_t len)
 	    c, a, s->mounted[k] ? "mounted" : "");
 }
 
-/* The disaster recovery page: its header, then its rows from top. */
+/*
+ * A page of its own (the disaster recovery page, the browse): on line
+ * F11_DR its header head, the position at its right end; under it,
+ * F11_DR_ROWS rows from top, each row()'s.
+ */
 static void
-f11_dr_page(const struct f11 *f, int idx, char *raw, size_t len)
+f11_table(const struct f11 *f, int idx, const char *head,
+    void (*row)(const struct f11 *, int, char *, size_t), char *raw,
+    size_t len)
 {
 	char	pos[48];
-	int	n = f11_dr_nrows(f), k;
+	int	n = f11_nrows(f);
 
 	if (idx == F11_DR) {
 		pos[0] = '\0';
@@ -1076,13 +1138,17 @@ f11_dr_page(const struct f11 *f, int idx, char *raw, size_t len)
 			(void)snprintf(pos, sizeof(pos), "%d-%d of %d",
 			    f->top + 1, f->top + F11_DR_ROWS < n ? f->top +
 			    F11_DR_ROWS : n, n);
-		(void)snprintf(raw, len, "  %-11s %-7s %-14s %-18s %-20s%*s",
-		    "Session", "Image", "Backup place", "Last backup", "State",
-		    F11_WIDTH - 77, pos);
-		return;
-	}
-	k = f->top + idx - F11_DR - 1;
-	if (idx <= F11_DR || k >= n)
+		(void)snprintf(raw, len, "%s%*s", head, F11_WIDTH - 1 -
+		    (int)strlen(head), pos);
+	} else if (idx > F11_DR && idx <= F11_DR + F11_DR_ROWS)
+		row(f, f->top + idx - F11_DR - 1, raw, len);
+}
+
+/* The disaster recovery page's row k: the sessions read, or why not. */
+static void
+f11_dr_page_row(const struct f11 *f, int k, char *raw, size_t len)
+{
+	if (k >= f11_dr_nrows(f))
 		return;
 	if (!f->ds_ok) {
 		if (k == 0)
@@ -1096,11 +1162,104 @@ f11_dr_page(const struct f11 *f, int idx, char *raw, size_t len)
 		raw[0] = '>';
 }
 
+/* The browse list's row k, loaded: NULL when it is not in the page. */
+static const struct helper_tm_row *
+f11_brow(const struct f11 *f, int k)
+{
+	if (f->rows_state != F11_ROWS_OK || k < f->rows_off ||
+	    k >= f->rows_off + (int)f->rows.n)
+		return (NULL);
+	return (&f->rows.row[k - f->rows_off]);
+}
+
+/* The browse cursor on a directory. */
+static bool
+f11_brow_dir(const struct f11 *f)
+{
+	const struct helper_tm_row	*r = f11_brow(f, f->sel);
+
+	return (r != NULL && r->kind == HELPER_TM_KIND_DIR);
+}
+
+/* Row k of the browse list: a name, its kind, size and modify time. */
+static void
+f11_brow_line(const struct f11 *f, int k, char *raw, size_t len)
+{
+	static const char *const	 kind[] = { "", "file", "directory",
+					     "link", "other" };
+	const struct helper_tm_row	*r = f11_brow(f, k);
+	struct tm			 tm;
+	char				 sz[32], m[32];
+	time_t				 t;
+
+	/* On the first row the screen shows, wherever the list is. */
+	if (k == f->top && f->rows_state == F11_ROWS_NEED) {
+		(void)snprintf(raw, len, "  Reading the directory.");
+		return;
+	}
+	if (k == f->top && f->rows_state == F11_ROWS_BAD) {
+		(void)snprintf(raw, len, "  Cannot read it: %s", f->rows_why);
+		return;
+	}
+	if (k == 0 && f->rows_state == F11_ROWS_OK && f->rows.count == 0) {
+		(void)snprintf(raw, len, "  This directory is empty.");
+		return;
+	}
+	if (r == NULL)
+		return;
+	sz[0] = m[0] = '\0';
+	if (r->kind == HELPER_TM_KIND_FILE)
+		(void)panel_bytes(sz, sizeof(sz), r->size);
+	t = (time_t)r->mtime;
+	if (localtime_r(&t, &tm) != NULL)
+		(void)strftime(m, sizeof(m), "%a %d %b %Y %H:%M", &tm);
+	(void)snprintf(raw, len, "%c %-34.34s %-10s %10s  %s", k == f->sel ?
+	    '>' : ' ', r->name, kind[r->kind], sz, m);
+}
+
+/* path's parent: its last part off, "" the top's. */
+static void
+f11_path_up(char *path)
+{
+	char	*sl;
+
+	*((sl = strrchr(path, '/')) != NULL ? sl : path) = '\0';
+}
+
+/* path/name into dst; -1 when it does not fit. */
+static int
+f11_path_join(char *dst, size_t len, const char *path, const char *name)
+{
+	return ((size_t)snprintf(dst, len, "%s%s%s", path, path[0] != '\0' ?
+	    "/" : "", name) < len ? 0 : -1);
+}
+
+/*
+ * The browse list at path anew: its first page wanted, asked for by the
+ * panel (f11_wants_list) as every page is.
+ */
+static void
+f11_browse(struct f11 *f)
+{
+	f->sel = f->top = f->rows_off = 0;
+	f->rows_state = F11_ROWS_NEED;
+}
+
+/* The browse of f->hour's point, mounted, from its top. */
+static void
+f11_browse_top(struct f11 *f)
+{
+	f->level = F11_BROWSE;
+	f->path[0] = '\0';
+	f11_browse(f);
+}
+
 void
 f11_line(const struct f11 *f, time_t now, int idx, char *raw, size_t len)
 {
 	const struct helper_tm_status	*s = &f->st;
 	const char			*w;
+	char				 head[F11_WIDTH + 1];
 
 	raw[0] = '\0';
 	if (idx == 0) {
@@ -1119,7 +1278,16 @@ f11_line(const struct f11 *f, time_t now, int idx, char *raw, size_t len)
 	}
 	/* The page is the world's, DISK_STATUS's: the points' state aside. */
 	if (f->level == F11_DRPAGE) {
-		f11_dr_page(f, idx, raw, len);
+		(void)snprintf(head, sizeof(head), "  %-11s %-7s %-14s %-18s %s",
+		    "Session", "Image", "Backup place", "Last backup", "State");
+		f11_table(f, idx, head, f11_dr_page_row, raw, len);
+		return;
+	}
+	/* The page is TM_LIST's, of the point browsed. */
+	if (f->level == F11_BROWSE) {
+		(void)snprintf(head, sizeof(head), "  %-34s %-10s %10s  %s",
+		    "Name", "Kind", "Size", "Modified");
+		f11_table(f, idx, head, f11_brow_line, raw, len);
 		return;
 	}
 	if (!f->ok) {
@@ -1184,7 +1352,8 @@ f11_line(const struct f11 *f, time_t now, int idx, char *raw, size_t len)
 static int
 f11_window(const struct f11 *f)
 {
-	return (f->level == F11_DRPAGE ? F11_DR_ROWS : F11_ROWS);
+	return (f->level == F11_DRPAGE || f->level == F11_BROWSE ? F11_DR_ROWS :
+	    F11_ROWS);
 }
 
 /*
@@ -1209,6 +1378,11 @@ f11_move(struct f11 *f, int d)
 		f->top = f->sel > 0 ? f->sel : 0;
 	else if (f->sel >= f->top + rows)
 		f->top = f->sel - rows + 1;
+	/* A browse page that no longer holds what shows: the one that does. */
+	if (f->level == F11_BROWSE && (f->top < f->rows_off ||
+	    (f->top + rows < n ? f->top + rows : n) > f->rows_off +
+	    (int)f->rows.n))
+		f->rows_state = F11_ROWS_NEED;
 	return (F11_DRAW);
 }
 
@@ -1266,6 +1440,8 @@ f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
 {
 	const struct helper_tm_status	*s = &f->st;
 	uint32_t			 mode;
+	char				 p[sizeof(f->path)];
+	int				 k;
 
 	if (HELPER_TM_ASKS(f->ask)) {
 		if (!may(f, f->ask, arg)) {
@@ -1310,6 +1486,22 @@ f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
 			return (f11_ask(f, HELPER_TM_PLACE, may, arg));
 		return (F11_NONE);
 	}
+	/* The browse: Enter into a directory, Backspace up a level. */
+	if (f->level == F11_BROWSE) {
+		if ((sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) &&
+		    f11_brow_dir(f) && f11_path_join(p, sizeof(p), f->path,
+		    f11_brow(f, f->sel)->name) == 0) {
+			memcpy(f->path, p, sizeof(f->path));
+			f11_browse(f);
+			return (F11_DRAW);
+		}
+		if (sym == XKB_KEY_BackSpace && f->path[0] != '\0') {
+			f11_path_up(f->path);
+			f11_browse(f);
+			return (F11_DRAW);
+		}
+		return (F11_NONE);
+	}
 	/*
 	 * m, u, the one the keys line names: the point mounted or
 	 * unmounted at once, it loses nothing.
@@ -1321,6 +1513,24 @@ f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
 			return (F11_DRAW);
 		f->hour = (time_t)s->hours[f11_target(f)];
 		f->mount = mode;
+		return (F11_MOUNT);
+	}
+	/*
+	 * b: the point browsed, mounted first when it is not (its mount
+	 * as m's; the browse once it ends, f11_sampled).
+	 */
+	if (sym == XKB_KEY_b && f11_browse_ok(f)) {
+		k = f11_target(f);
+		f->hour = (time_t)s->hours[k];
+		f->browse_from = f->level;
+		if (s->mounted[k]) {
+			f11_browse_top(f);
+			return (F11_DRAW);
+		}
+		if (!may(f, HELPER_TM_OPEN, arg))
+			return (F11_DRAW);
+		f->mount = HELPER_TM_OPEN;
+		f->browse_hour = f->hour;
 		return (F11_MOUNT);
 	}
 	if (f->level != F11_TOP)
@@ -1384,10 +1594,16 @@ f11_back(struct f11 *f)
 		ans_pass_clear(&f->pw);
 		return (true);
 	}
-	/* From a point's details, the list on that point. */
-	if (f->level == F11_POINT) {
+	/* From the browse, where b was: the details, or the list on it. */
+	if (f->level == F11_BROWSE && f->browse_from == F11_POINT) {
+		f->level = F11_POINT;	/* the point stays mounted */
+		return (true);
+	}
+	/* From a point's details or its browse, the list on that point. */
+	if (f->level == F11_POINT || f->level == F11_BROWSE) {
 		k = f11_point_at(f);
 		f->level = F11_TOP;	/* a point mounted stays mounted */
+		f->sel = f->top = 0;	/* the browse's, if from it */
 		(void)f11_move(f, (k >= 0 ? k : 0) - f->sel);
 		return (true);
 	}
@@ -1429,9 +1645,41 @@ f11_answer(struct f11 *f, uint32_t mode, int rc, const char *err)
 	if (mode == HELPER_TM_OPEN || mode == HELPER_TM_CLOSE) {
 		f->mount = 0;
 		f->mounting = rc == 0 ? mode : 0;
+		if (rc != 0)
+			f->browse_hour = 0;	/* b's mount refused */
 	}
 	if (mode == HELPER_TM_TAKE || mode == HELPER_TM_CONSOLIDATE) {
 		f->now = 0;
 		f->nowing = rc == 0 ? mode : 0;
 	}
+}
+
+/* The browse page wanted: the point browsed is mounted. */
+bool
+f11_wants_list(const struct f11 *f)
+{
+	int	k;
+
+	return (f->level == F11_BROWSE && f->rows_state == F11_ROWS_NEED &&
+	    f->ok && (k = f11_point_at(f)) >= 0 && f->st.mounted[k]);
+}
+
+/*
+ * TM_LIST's answer: the page from top, or why there is none; being
+ * read (1), still wanted, asked again the next tick.
+ */
+void
+f11_listed(struct f11 *f, int rc, const char *err)
+{
+	if (rc > 0)
+		return;
+	if (rc != 0) {
+		f->rows_state = F11_ROWS_BAD;
+		(void)snprintf(f->rows_why, sizeof(f->rows_why), "%s", err);
+		return;
+	}
+	f->rows_state = F11_ROWS_OK;
+	f->rows_off = f->top;
+	if (f->sel >= (int)f->rows.count)
+		f->sel = f->rows.count > 0 ? (int)f->rows.count - 1 : 0;
 }

@@ -708,19 +708,19 @@ once(struct tt *t, const void *arg)
 }
 
 /*
- * The top page of the session's open point, asked for each pass of the
- * loop until it is here (0) or refused (-1); *asked the first ask's
- * answer.
+ * A page of path in the session's point of hour, mounted, asked for each
+ * pass of the loop until it is here (0) or refused (-1); *asked the first
+ * ask's answer.
  */
 static int
-page_of(struct tt *t, const char *session, int share, const char *path,
-    struct helper_tm_rows *r, int *asked, const char **why)
+page_of(struct tt *t, const char *session, int share, time_t hour,
+    const char *path, struct helper_tm_rows *r, int *asked, const char **why)
 {
 	int	i, rc = 1;
 
 	*why = NULL;
 	for (i = 0; i < WAIT_MS / 10 && rc == 1; i++) {
-		rc = tt_list(t, session, share, path, 0, r, why);
+		rc = tt_list(t, session, share, hour, path, 0, r, why);
 		if (i == 0)
 			*asked = rc;
 		if (rc == 1) {
@@ -732,23 +732,24 @@ page_of(struct tt *t, const char *session, int share, const char *path,
 }
 
 static int
-page(struct tt *t, const char *session, int share, struct helper_tm_rows *r,
-    int *asked)
+page(struct tt *t, const char *session, int share, time_t hour,
+    struct helper_tm_rows *r, int *asked)
 {
 	const char	*why;
 
-	return (page_of(t, session, share, "", r, asked, &why));
+	return (page_of(t, session, share, hour, "", r, asked, &why));
 }
 
-/* A page of the session's open point has name. */
+/* The top page of the session's point of hour, mounted, has name. */
 static int
-page_has(struct tt *t, const char *session, int share, const char *name)
+page_has(struct tt *t, const char *session, int share, time_t hour,
+    const char *name)
 {
 	static struct helper_tm_rows	r;
 	uint32_t			i;
 	int				asked;
 
-	if (page(t, session, share, &r, &asked) != 0)
+	if (page(t, session, share, hour, &r, &asked) != 0)
 		return (0);
 	for (i = 0; i < r.n; i++)
 		if (strcmp(r.row[i].name, name) == 0)
@@ -1061,15 +1062,26 @@ suite(int argc, char **argv)
 	    "b's session reads b's point");
 	tally_check(reads_at(a, 0, hour, "plan.txt", "new a"),
 	    "a's session still reads its own");
-	tally_check(page_has(t, "a", 0, "only-a") &&
-	    !page_has(t, "a", 0, "only-b") &&
-	    page_has(t, "b", 0, "plan.txt") && !page_has(t, "b", 0, "only-a"),
-	    "a page: each session's own");
+	tally_check(page_has(t, "a", 0, hour, "only-a") &&
+	    !page_has(t, "a", 0, hour, "only-b") &&
+	    page_has(t, "b", 0, prev, "plan.txt") &&
+	    !page_has(t, "b", 0, prev, "only-a"),
+	    "a page: each session's own, of the point named");
+	{
+		static struct helper_tm_rows	r;
+		const char			*w = NULL;
+		int				asked;
+
+		tally_check(page_of(t, "a", 0, prev, "", &r, &asked, &w) ==
+		    -1 && w != NULL && strcmp(w, "that point is not "
+		    "mounted") == 0, "a page of a point not mounted there: "
+		    "refused");
+	}
 	{
 		static struct helper_tm_rows	r;
 		int				asked = 0, rc;
 
-		rc = page(t, "a", 0, &r, &asked);
+		rc = page(t, "a", 0, hour, &r, &asked);
 		tally_check(asked == 1 && rc == 0 && r.n > 0,
 		    "a page: its ask answered at once, being read, the loop "
 		    "on; the page a pass later");
@@ -1085,8 +1097,9 @@ suite(int argc, char **argv)
 		const char			*w = NULL;
 		int				asked;
 
-		tally_check(page_has(t, "a", 0, "private") && page_of(t, "a", 0,
-		    "private", &r, &asked, &w) == -1 && w != NULL &&
+		tally_check(page_has(t, "a", 0, hour, "private") &&
+		    page_of(t, "a", 0, hour, "private", &r, &asked, &w) == -1 &&
+		    w != NULL &&
 		    strcmp(w, "no such directory in the point") == 0,
 		    "a page of another user's directory: refused as the user");
 		tally_check(look(t, "a", 0, "private/secret") == 0 &&
@@ -1122,10 +1135,10 @@ suite(int argc, char **argv)
 		const char			*w = NULL;
 		int				asked;
 
-		tally_check(page_has(t, "a", 1, "theirs") &&
-		    page_has(t, "a", 1, "team.txt") &&
-		    !page_has(t, "a", 0, "team.txt") &&
-		    page_of(t, "a", 1, "theirs", &r, &asked, &w) == -1,
+		tally_check(page_has(t, "a", 1, hour, "theirs") &&
+		    page_has(t, "a", 1, hour, "team.txt") &&
+		    !page_has(t, "a", 0, hour, "team.txt") &&
+		    page_of(t, "a", 1, hour, "theirs", &r, &asked, &w) == -1,
 		    "the share's page as a's user: another's closed "
 		    "directory named, not paged; the home's page its own");
 	}

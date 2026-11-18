@@ -81,11 +81,19 @@ test_f11(void)
 {
 	struct ans_for	f;
 
-	ans_for_set(&f, "work", 0);
-	CHECK(ans_for_same(&f, "work", 0),
+	ans_for_set(&f, "work", 0, 0, NULL, 0);
+	CHECK(ans_for_same(&f, "work", 0, 0, "", 0),
 	    "f11: the session F11 still shows: applied");
-	CHECK(!ans_for_same(&f, "play", 0) && !ans_for_same(&f, "work", 1),
+	CHECK(!ans_for_same(&f, "play", 0, 0, NULL, 0) &&
+	    !ans_for_same(&f, "work", 1, 0, NULL, 0),
 	    "f11: another session or share since: dropped");
+	ans_for_set(&f, "work", 0, 3600, "Documents", 32);
+	CHECK(ans_for_same(&f, "work", 0, 3600, "Documents", 32),
+	    "f11: the page F11 still shows: applied");
+	CHECK(!ans_for_same(&f, "work", 0, 7200, "Documents", 32) &&
+	    !ans_for_same(&f, "work", 0, 3600, "Music", 32) &&
+	    !ans_for_same(&f, "work", 0, 3600, "Documents", 0),
+	    "f11: another point, path or page since: dropped");
 }
 
 /*
@@ -352,7 +360,7 @@ test_pass(void)
 int
 main(void)
 {
-	tally_plan(44);
+	tally_plan(46);
 	test_wifi();
 	test_f11();
 	test_start();

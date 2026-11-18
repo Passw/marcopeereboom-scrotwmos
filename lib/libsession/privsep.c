@@ -4768,8 +4768,8 @@ handle_tm_status(int ctl_fd)
 /*
  * TM_LIST: the body checked whole (its session as TM_STATUS's, zero
  * zero, the path NUL-terminated, every byte after it zero), then
- * libtt's page of the point last mounted (tt_list), which checks the path's
- * parts.
+ * libtt's page of the point of hour, mounted (tt_list), which checks the
+ * path's parts.
  */
 static int
 handle_tm_list(int ctl_fd)
@@ -4789,7 +4789,7 @@ handle_tm_list(int ctl_fd)
 			if (*e != '\0')
 				why = "a request F11 does not make";
 	if (why == NULL && (rc = tt_list(monitor_tt, b.session, (int)b.share,
-	    b.path, b.off, &out, &why)) < 0 && why == NULL)
+	    (time_t)b.hour, b.path, b.off, &out, &why)) < 0 && why == NULL)
 		why = "the point's directory did not answer";
 	if (why != NULL) {
 		send_error(ctl_fd, why);

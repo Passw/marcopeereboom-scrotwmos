@@ -52,7 +52,12 @@
 #define F11_PLACE	1	/* the USB disks, to set one up as the place */
 #define F11_POINT	2	/* a point's details, Enter's */
 #define F11_DRPAGE	3	/* disaster recovery: each image, the phrase */
+#define F11_BROWSE	4	/* a mounted point's directories, b's */
 #define F11_SEL_DR	(-1)	/* sel on the Disaster recovery row */
+
+#define F11_ROWS_NEED	0	/* the browse page is to be asked for */
+#define F11_ROWS_OK	1
+#define F11_ROWS_BAD	2
 
 struct f11 {
 	char			 session[SESSION_NAME_MAX];	/* "" none */
@@ -64,7 +69,7 @@ struct f11 {
 	bool			 ds_bad; /* the monitor did not answer it */
 	bool			 ok;	/* st is the monitor's answer */
 	bool			 reading; /* st asked anew, not here yet */
-	int			 level;	/* F11_TOP, _PLACE, _POINT, _DRPAGE */
+	int			 level;	/* F11_TOP, _PLACE, _POINT, ... */
 	int			 sel, top;
 	uint32_t		 ask;	/* HELPER_TM_*, 0 none */
 	uint32_t		 count;	/* DELETE's, as asked */
@@ -74,6 +79,20 @@ struct f11 {
 	uint32_t		 mounting; /* that, its child not ended */
 	uint32_t		 now;	/* F11_NOW's: TAKE or CONSOLIDATE */
 	uint32_t		 nowing; /* that, its end not here yet */
+	/*
+	 * F11_BROWSE's: the point of hour, its path beneath it, its page
+	 * from top; the level b came from, Esc's; b on a point not mounted
+	 * mounts it first: browse_hour that point until the mount ends, 0
+	 * none; F11 left meanwhile (another level, another point's
+	 * details), no browse.
+	 */
+	char			 path[PATH_MAX];
+	struct helper_tm_rows	 rows;
+	int			 rows_state;	/* F11_ROWS_* */
+	int			 rows_off;	/* the page's first row */
+	char			 rows_why[HELPER_ERR_MAX + 1];
+	int			 browse_from;	/* F11_TOP or F11_POINT */
+	time_t			 browse_hour;
 	char			 msg[HELPER_ERR_MAX + 32];
 	struct ans_pass		 pw;	/* HELPER_TM_ASKS's */
 };
@@ -99,6 +118,9 @@ void		f11_line(const struct f11 *, time_t now, int idx, char *raw,
 enum f11_do	f11_press(struct f11 *, xkb_keysym_t sym, const char *utf8,
 		    size_t utf8_len, f11_gate *may, void *arg);
 bool		f11_back(struct f11 *);
+/* The browse page wanted now, and TM_LIST's answer to it. */
+bool		f11_wants_list(const struct f11 *);
+void		f11_listed(struct f11 *, int rc, const char *err);
 /* DISK_STATUS's answer, ok or not: the world's sessions, for DR. */
 void		f11_disks(struct f11 *, const struct helper_disk_status *,
 		    bool ok);

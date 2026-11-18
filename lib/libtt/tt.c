@@ -3473,7 +3473,7 @@ tt_read_as(const struct tt_home *h, int user)
 /*
  * The list child: its answer at 3, the session's namespace at 4, nothing
  * else of the monitor's.  In the session, path beneath dir, the point
- * last mounted, /points/<hour> (openat_beneath: no link, no ..) read
+ * asked, /points/<hour> (openat_beneath: no link, no ..) read
  * whole and sorted, the page from off written: a code (0, or 1 and a
  * why), then the rows.
  */
@@ -3517,21 +3517,23 @@ monitor_list_fork(const struct tt_home *h, int ch, int nsfd, const char *dir,
 }
 
 /*
- * TM_LIST: a page of path beneath session's point last mounted, from row off.
+ * TM_LIST: a page of path beneath session's point of hour, mounted, from
+ * row off.
  * The page asked for before and read: into *o, 0, or why not, -1, once;
  * being read still, 1; else its child started, the one list child, and
  * 1: F11 asks again each tick.  Another page's child running: 1 too,
  * this one's after it.  Refused before a child, -1 with *why.
  */
 int
-tt_list(struct tt *t, const char *session, int share, const char *path,
-    uint32_t off, struct helper_tm_rows *o, const char **why)
+tt_list(struct tt *t, const char *session, int share, time_t hour,
+    const char *path, uint32_t off, struct helper_tm_rows *o,
+    const char **why)
 {
 	struct tt_lister	*l;
 	struct tt_home		*h;
 	char			 d[sizeof(TT_POINTS_SHARE) + POINTS_HOUR_LEN +
 				    1];
-	char			 hour[POINTS_HOUR_LEN + 1];
+	char			 hs[POINTS_HOUR_LEN + 1];
 	int			 nsfd, cv[2] = { -1, -1 }, rc, i = -1;
 	pid_t			 pid;
 
@@ -3541,13 +3543,12 @@ tt_list(struct tt *t, const char *session, int share, const char *path,
 		*why = "this session has no home image: no points";
 	else if (!tt_path_ok(path))
 		*why = "not a path F11 asks for";
-	else if ((i = tt_open_latest(h, share)) < 0)
-		*why = "no point is mounted";
+	else if ((i = tt_open_at(h, share, hour)) < 0 ||
+	    points_hour(h->open[i].hour, hs) != 0)
+		*why = "that point is not mounted";
 	if (*why != NULL)
 		return (-1);
-	/* The point last mounted: the page is of that one. */
-	(void)points_hour(h->open[i].hour, hour);
-	(void)snprintf(d, sizeof(d), "%s/%s", TT_POINTS_BASE(share), hour);
+	(void)snprintf(d, sizeof(d), "%s/%s", TT_POINTS_BASE(share), hs);
 	l = &t->lister;
 	if (l->state != LIST_NONE && tt_owner_home(t, &l->owner) == h &&
 	    strcmp(l->path, path) == 0 && l->off == off &&

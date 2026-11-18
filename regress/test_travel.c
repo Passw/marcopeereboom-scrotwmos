@@ -2666,15 +2666,18 @@ main(int argc, char *argv[])
 	    "monitor: points: on, set in F11", NULL }, (const char *[]){
 	    "monitor: points: a point taken (ab)", "F11 refused", NULL });
 	/*
-	 * f11 mount: the hour's point mounted in the session, read,
-	 * unmounted; then s, the share's point of the hour the same.  Enter
-	 * shows a point's details first, asking nothing.
+	 * f11 mount: the hour's point mounted in the session by b, its top
+	 * directory paged in F11 once the mount is done, read, unmounted;
+	 * then s, the share's point of the hour by m, mounted, unmounted.
+	 * Enter shows a point's details first, asking nothing.
 	 */
 	boot(12, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--until", "session vm3: launched", "--key", "meta_l shift f6",
 	    "--until", F6_SPAWNED, "--until", "monitor: place: copied",
-	    "--key", "meta_l f11", "--key", "ret", "--key", "m",
+	    "--key", "meta_l f11", "--key", "ret", "--key", "b",
 	    "--until", "monitor: points: a point mounted in its session",
+	    "--until", "panel 11: a page of the point",
+	    "--key", "esc",
 	    "--key", "esc", "--key", "esc",
 	    "--key", "meta_l shift f5",
 	    "--until", F5_SPAWNED, "--key", "meta_l f11", "--wait", "3",
@@ -2690,13 +2693,15 @@ main(int argc, char *argv[])
 	    "monitor: points: a point taken (share)",
 	    "monitor: place: copied, whole",
 	    "monitor: points: a point mounted in its session",
+	    "panel 11: a page of the point",
 	    "monitor: points: a point unmounted",
 	    "monitor: points: a point of the share mounted in its session",
 	    "monitor: points: a point of the share unmounted",
 	    "monitor: place (share): copied", NULL },
 	    (const char *[]){
 	    "the copy child died", "a scrub is due",
-	    "its base read back whole first", "F11 refused", NULL });
+	    "its base read back whole first", "F11 refused",
+	    "panel 11: the point's directory", NULL });
 	(void)snprintf(why, sizeof(why), "%s", boot_why(10));
 	if (why[0] == '\0')
 		(void)snprintf(why, sizeof(why), "%s", boot_why(11));
@@ -2721,12 +2726,12 @@ main(int argc, char *argv[])
 		if (ow == NULL && place_share_restore(hours[12]) != 0)
 			ow = "the share's copy not restored (see "
 			    "place-restore-share.out)";
-		tally_check(ow == NULL, "f11 mount: F11's m mounted the "
-		    "hour's point at /points/<hour> in the session, it read as "
-		    "the home before the press, u unmounted it; the share's "
-		    "point mounted and unmounted, its copy in ab's place "
-		    "opened by "
-		    "rescue with the place's password and restored%s%s",
+		tally_check(ow == NULL, "f11 mount: F11's b mounted the "
+		    "hour's point at /points/<hour> in the session and paged "
+		    "it, it read as the home before the press, u unmounted it; "
+		    "the share's point mounted by m and unmounted, its copy in "
+		    "ab's place opened by rescue with the place's password and "
+		    "restored%s%s",
 		    ow != NULL ? ": " : "",
 		    ow != NULL ? ow : "");
 	}

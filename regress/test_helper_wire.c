@@ -2145,7 +2145,7 @@ test_tm_list(void)
 	struct helper_resp		resp;
 	struct helper_cmd		cmd;
 	char				err[HELPER_ERR_MAX + 1];
-	static const char		why[] = "no point is open";
+	static const char		why[] = "that point is not mounted";
 	pid_t				pid;
 	size_t				k;
 	int				sv[2], i, status, rv, z;
@@ -2160,7 +2160,7 @@ test_tm_list(void)
 			    cmd.version != HELPER_VERSION ||
 			    fake_readn(sv[1], &b, sizeof(b)) != 0 ||
 			    !tm_named(b.session, "marco") || b.off != 32 ||
-			    b.share != 0 ||
+			    b.share != 0 || b.hour != 1794988800 ||
 			    strcmp(b.path, "Documents/old") != 0)
 				_exit(1);
 			for (k = strlen(b.path); k < sizeof(b.path); k++)
@@ -2202,8 +2202,8 @@ test_tm_list(void)
 		(void)close(sv[1]);
 		privsep_monitor_fd = sv[0];
 		privsep_async_test_revive();	/* a case before may kill it */
-		rv = privsep_tm_list("marco", 0, "Documents/old", 32, &r, err,
-		    sizeof(err));
+		rv = privsep_tm_list("marco", 0, 1794988800, "Documents/old",
+		    32, &r, err, sizeof(err));
 		privsep_monitor_fd = -1;
 		(void)close(sv[0]);
 		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
@@ -2231,7 +2231,8 @@ test_tm_list(void)
 		ASSERT(0, "socketpair");
 	privsep_monitor_fd = sv[0];
 	privsep_async_test_revive();	/* a case before may kill it */
-	rv = privsep_tm_list("marco", 0, lng, 0, &r, err, sizeof(err));
+	rv = privsep_tm_list("marco", 0, 1794988800, lng, 0, &r, err,
+	    sizeof(err));
 	z = recv(sv[1], &cmd, sizeof(cmd), MSG_DONTWAIT) <= 0;
 	privsep_monitor_fd = -1;
 	(void)close(sv[0]);

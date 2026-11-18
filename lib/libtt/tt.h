@@ -239,10 +239,10 @@ int		 tt_share_status(struct tt *, struct helper_disk_place *);
  */
 void		 tt_status(struct tt *, const char *session, int share,
 		    struct helper_tm_status *);
-/* A page of the point last mounted: 0 in it, 1 being read, -1 why. */
+/* A page of the point of hour, mounted: 0 in it, 1 being read, -1 why. */
 int		 tt_list(struct tt *, const char *session, int share,
-		    const char *path, uint32_t off, struct helper_tm_rows *,
-		    const char **why);
+		    time_t hour, const char *path, uint32_t off,
+		    struct helper_tm_rows *, const char **why);
 int		 tt_set(struct tt *, const char *session, int share,
 		    uint32_t mode, uint32_t count, uint64_t dev, time_t hour,
 		    const char *path, char *pass, const char **why);

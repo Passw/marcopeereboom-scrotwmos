@@ -1157,7 +1157,7 @@ bad:
 
 static int
 tm_list_req(struct helper_tm_list *b, const char *session, int share,
-    const char *path, uint32_t off, char *err, size_t errlen)
+    time_t hour, const char *path, uint32_t off, char *err, size_t errlen)
 {
 	memset(b, 0, sizeof(*b));
 	if (tm_session(b->session, session) != 0 ||
@@ -1167,6 +1167,7 @@ tm_list_req(struct helper_tm_list *b, const char *session, int share,
 	}
 	b->off = off;
 	b->share = share != 0;
+	b->hour = (int64_t)hour;
 	return (0);
 }
 
@@ -1464,19 +1465,20 @@ privsep_tm_status(const char *session, int share, struct helper_tm_status *s)
 }
 
 /*
- * TM_LIST: a page of path beneath session's point last mounted, from row
- * off, into *r.  0, or -1 with *r zeroed and the reason in err (no
+ * TM_LIST: a page of path beneath session's point of hour, mounted, from
+ * row off, into *r.  0, or -1 with *r zeroed and the reason in err (no
  * monitor, a path or name too long, a refusal, a page past its bound, a
  * row's kind out of range); each name made NUL-terminated.
  */
 int
-privsep_tm_list(const char *session, int share, const char *path, uint32_t off,
-    struct helper_tm_rows *r, char *err, size_t errlen)
+privsep_tm_list(const char *session, int share, time_t hour,
+    const char *path, uint32_t off, struct helper_tm_rows *r, char *err,
+    size_t errlen)
 {
 	static struct helper_tm_list	 b;
 
 	memset(r, 0, sizeof(*r));
-	if (tm_list_req(&b, session, share, path, off, err, errlen) != 0)
+	if (tm_list_req(&b, session, share, hour, path, off, err, errlen) != 0)
 		return (-1);
 	if (privsep_call(HELPER_OP_TM_LIST, &b, sizeof(b), r, sizeof(*r), err,
 	    errlen) != 0)
@@ -1958,6 +1960,21 @@ privsep_async_tm_point(const char *session, int share, uint32_t mode,
 	b.hour = (int64_t)hour;
 	b.share = share != 0;
 	tm_send_async(&b, done, arg);
+}
+
+void
+privsep_async_tm_list(const char *session, int share, time_t hour,
+    const char *path, uint32_t off, struct helper_tm_rows *r,
+    privsep_done_fn done, void *arg)
+{
+	static struct helper_tm_list	b;
+	char				err[HELPER_ERR_MAX + 1];
+
+	if (tm_list_req(&b, session, share, hour, path, off, err,
+	    sizeof(err)) != 0)
+		PRIVSEP_REFUSE("a name or a path too long");
+	privsep_async_call(HELPER_OP_TM_LIST, &b, sizeof(b), r,
+	    sizeof(*r), sizeof(*r), tm_list_check, 0, done, arg);
 }
 
 void

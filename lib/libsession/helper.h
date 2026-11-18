@@ -53,7 +53,8 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		67	/* v67: END, the box going down;
+#define HELPER_VERSION		68	/* v68: TM_LIST names its point;
+					 * v67: END, the box going down;
 					 * v66: a place's address and
 					 * the disk it was found on;
 					 * v65: DISK_STATUS's phrase
@@ -183,7 +184,7 @@
 #define HELPER_OP_TM_STATUS	14	/* F11: the points and the place */
 #define HELPER_OP_TM_SET	15	/* F11: points on, off, deleted */
 #define HELPER_OP_SETTINGS	16	/* F12: the world's settings */
-#define HELPER_OP_TM_LIST	17	/* a page of the point last mounted */
+#define HELPER_OP_TM_LIST	17	/* a page of a mounted point */
 #define HELPER_OP_WIFI		18	/* F5: the world's networks, a choice */
 #define HELPER_OP_GPU_ROMS	19	/* F9: the world's ROM records */
 #define HELPER_OP_GPU_REVOKE	20	/* F9: a ROM record evicted */
@@ -885,16 +886,17 @@ _Static_assert(sizeof(struct helper_tm_set) == SESSION_NAME_MAX + 32 +
 
 /*
  * TM_LIST (doc/design-timemachine.md, "Browsing it"): a page of the
- * directory path beneath the point last mounted in session's namespace
- * (TM_SET's OPEN).  The body: the session as TM_STATUS's, the page's
- * first row, and the path, relative, NUL-terminated, every byte after
- * it zero, no empty part, no "." or ".."; "" the point's top.  The
- * reply a status, then count (the directory's rows) and n rows from
- * off, directories first, each by name: its kind, size and modify time,
- * the name NUL-terminated; or reading 1 and no rows: the monitor's child
- * reads the page, and F11 asks again each tick until it is there.
- * Refused, an error string: none mounted, no such directory, the child did
- * not answer.
+ * directory path beneath the point of hour mounted in session's
+ * namespace (TM_SET's OPEN).  The body: the session as TM_STATUS's, the
+ * page's first row, the point's hour, and the path, relative,
+ * NUL-terminated, every byte after it zero, no empty part, no "." or
+ * ".."; "" the point's top.  The reply a status, then count (the
+ * directory's rows) and n rows from off, directories first, each by
+ * name: its kind, size and modify time, the name NUL-terminated; or
+ * reading 1 and no rows: the monitor's child reads the page, and F11
+ * asks again each tick until it is there.
+ * Refused, an error string: that point not mounted, no such directory,
+ * the child did not answer.
  */
 #define HELPER_TM_ROWS		32
 #define HELPER_TM_KIND_FILE	1
@@ -904,7 +906,8 @@ _Static_assert(sizeof(struct helper_tm_set) == SESSION_NAME_MAX + 32 +
 struct helper_tm_list {
 	char		session[SESSION_NAME_MAX];
 	uint32_t	off;
-	uint32_t	share;		/* 1: the share's point last mounted */
+	uint32_t	share;		/* 1: the share's point of hour */
+	int64_t		hour;		/* the point's, a mounted one */
 	char		path[PATH_MAX];
 };
 struct helper_tm_row {
@@ -921,7 +924,7 @@ struct helper_tm_rows {
 	uint32_t		pad;
 	struct helper_tm_row	row[HELPER_TM_ROWS];
 };
-_Static_assert(sizeof(struct helper_tm_list) == SESSION_NAME_MAX + 8 +
+_Static_assert(sizeof(struct helper_tm_list) == SESSION_NAME_MAX + 16 +
     PATH_MAX, "helper_tm_list is packed");
 _Static_assert(sizeof(struct helper_tm_row) == NAME_MAX + 1 + 24,
     "helper_tm_row is packed");

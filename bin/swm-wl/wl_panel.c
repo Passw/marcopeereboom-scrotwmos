@@ -4911,9 +4911,50 @@ static bool		f11_pinned;
 
 static struct helper_tm_status	f11_st_in;	/* the reply, as it comes */
 static struct helper_disk_status f11_ds_in;	/* DISK_STATUS's, for it */
-/* What the state out was asked for. */
-static struct ans_for	f11_st_for;
+static struct helper_tm_rows	f11_rows_in;	/* TM_LIST's, as it comes */
+/* What the state and the browse page out were asked for. */
+static struct ans_for	f11_st_for, f11_page_for;
 static void	f11_sample(void);
+static void	f11_page(void);
+
+/* TM_LIST's reply: 0 the page, 1 being read, -1 refused (err). */
+static void
+f11_page_done(int rc, const char *err, void *arg)
+{
+	(void)arg;
+	/* Asked for another page than F11 shows now: dropped, asked again. */
+	if (!ans_for_same(&f11_page_for, f11.session, f11.share,
+	    (long long)f11.hour, f11.path, (long long)f11.top)) {
+		if (f11_wants_list(&f11))
+			f11_page();
+		return;
+	}
+	if (rc == 0 && f11_rows_in.reading)
+		rc = 1;
+	else if (rc > 0)
+		rc = -1;
+	f11.rows = f11_rows_in;
+	f11_listed(&f11, rc, err);
+	if (rc < 0)
+		warnx("panel 11: the point's directory: %s", err);
+	else if (rc == 0)
+		warnx("panel 11: a page of the point: %u of %u rows",
+		    f11.rows.n, f11.rows.count);
+	if (panel_open == 11)
+		panel_draw();
+}
+
+/* The browse page F11 wants, from the monitor, never waited on. */
+static void
+f11_page(void)
+{
+	if (privsep_async_pending(f11_page_done))
+		return;
+	ans_for_set(&f11_page_for, f11.session, f11.share, (long long)f11.hour,
+	    f11.path, (long long)f11.top);
+	privsep_async_tm_list(f11.session, f11.share, f11.hour, f11.path,
+	    (uint32_t)f11.top, &f11_rows_in, f11_page_done, NULL);
+}
 
 /* TM_STATUS's reply: the state. */
 static void
@@ -4922,7 +4963,7 @@ f11_sample_done(int rc, const char *err, void *arg)
 	(void)err;
 	(void)arg;
 	/* Asked for another session than F11 shows now: dropped, asked. */
-	if (!ans_for_same(&f11_st_for, f11.session, f11.share)) {
+	if (!ans_for_same(&f11_st_for, f11.session, f11.share, 0, NULL, 0)) {
 		f11_sample();
 		return;
 	}
@@ -4932,6 +4973,8 @@ f11_sample_done(int rc, const char *err, void *arg)
 	else
 		memset(&f11.st, 0, sizeof(f11.st));
 	f11_sampled(&f11);
+	if (f11_wants_list(&f11))
+		f11_page();
 	if (panel_open == 11)
 		panel_draw();
 }
@@ -4964,7 +5007,7 @@ f11_sample(void)
 		f11_sampled(&f11);
 		return;
 	}
-	ans_for_set(&f11_st_for, f11.session, f11.share);
+	ans_for_set(&f11_st_for, f11.session, f11.share, 0, NULL, 0);
 	privsep_async_tm_status(f11.session, f11.share, &f11_st_in,
 	    f11_sample_done, NULL);
 }
@@ -5001,7 +5044,8 @@ f11_act_done(int rc, const char *err, void *arg)
 
 	(void)arg;
 	/* Asked for another F11 than this one now: said, never applied. */
-	if (!ans_for_same(&f11_act_ctx.f, f11.session, f11.share)) {
+	if (!ans_for_same(&f11_act_ctx.f, f11.session, f11.share, 0, NULL,
+	    0)) {
 		warnx("panel 11: %s: an answer for a session no longer shown: "
 		    "%s", f11_act_ctx.f.session, rc == 0 ? "done" : err);
 		return;
@@ -5036,7 +5080,7 @@ f11_act_sent(uint32_t mode, int kind)
 {
 	f11_act_ctx.mode = mode;
 	f11_act_ctx.kind = kind;
-	ans_for_set(&f11_act_ctx.f, f11.session, f11.share);
+	ans_for_set(&f11_act_ctx.f, f11.session, f11.share, 0, NULL, 0);
 }
 
 static void
@@ -5062,6 +5106,8 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 			    "asking for a place" : "asking");
 		else if (asked != 0 && f11.ask == 0)
 			warnx("panel 11: kept as it is");
+		if (f11_wants_list(&f11))
+			f11_page();
 		break;
 	case F11_SET:
 		panel_draw();
@@ -6928,6 +6974,8 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		}
 		if (panel_open == 11 && f11_back(&f11)) {
 			warnx("panel 11: back");
+			if (f11_wants_list(&f11))
+				f11_page();
 			panel_draw();
 			return;
 		}

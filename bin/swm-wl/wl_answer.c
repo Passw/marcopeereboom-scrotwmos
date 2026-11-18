@@ -56,16 +56,23 @@ ans_wifi_answer(struct ans_wifi *w, bool ready, bool radio_off,
 }
 
 void
-ans_for_set(struct ans_for *f, const char *session, int share)
+ans_for_set(struct ans_for *f, const char *session, int share,
+    long long hour, const char *path, long long top)
 {
 	(void)strlcpy(f->session, session, sizeof(f->session));
 	f->share = share;
+	f->hour = hour;
+	(void)strlcpy(f->path, path != NULL ? path : "", sizeof(f->path));
+	f->top = top;
 }
 
 bool
-ans_for_same(const struct ans_for *f, const char *session, int share)
+ans_for_same(const struct ans_for *f, const char *session, int share,
+    long long hour, const char *path, long long top)
 {
-	return (strcmp(f->session, session) == 0 && f->share == share);
+	return (strcmp(f->session, session) == 0 && f->share == share &&
+	    f->hour == hour && strcmp(f->path, path != NULL ? path : "") ==
+	    0 && f->top == top);
 }
 
 int

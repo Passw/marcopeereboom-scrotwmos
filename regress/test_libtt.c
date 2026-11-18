@@ -393,14 +393,15 @@ main(void)
 		int				i, ok = 1;
 
 		for (i = 0; bad[i] != NULL; i++)
-			ok = ok && tt_list(t, "a", 0, bad[i], 0, &r, &why) ==
+			ok = ok && tt_list(t, "a", 0, 0, bad[i], 0, &r, &why) ==
 			    -1 && strcmp(why, "not a path F11 asks for") == 0;
 		tally_check(ok, "a page: an absolute path, a .. or . part, an "
 		    "empty part, a trailing /: each refused");
-		tally_check(tt_list(t, "a", 0, "Documents/x", 0, &r, &why) ==
-		    -1 && strcmp(why, "no point is mounted") == 0 && r.n == 0,
-		    "a page with no point open: refused, nothing");
-		tally_check(tt_list(t, "zz", 0, "", 0, &r, &why) == -1 &&
+		tally_check(tt_list(t, "a", 0, 0, "Documents/x", 0, &r, &why) ==
+		    -1 && strcmp(why, "that point is not mounted") == 0 &&
+		    r.n == 0, "a page of a point not mounted: refused, "
+		    "nothing");
+		tally_check(tt_list(t, "zz", 0, 0, "", 0, &r, &why) == -1 &&
 		    strcmp(why, "this session has no home image: no points") ==
 		    0, "a page of a session with no home: refused");
 	}
