@@ -1172,8 +1172,9 @@ void	keys_phrase_mark(const uint8_t master[KEYS_MASTER_LEN],
  * secrets, each enrolled on a phone, sealed after the KEK in each
  * kernel's sealed file (KEYS_TOTP_SEALED_LEN), so one unseal gives all.
  * The loader's: the stub shows its code before the prompt, and a fake
- * stub cannot, so no code or a wrong one says do not type the password.
- * The login's: typed after the password, so no one gets in without the
+ * stub cannot, so no code or a wrong one says type nothing: power off.
+ * The login's: typed first, before the username and the password, and
+ * checked again after the password, so no password is tried without the
  * phone; the screen never shows it; swmtool recover takes none.
  * RFC 6238: HMAC-SHA-1, KEYS_TOTP_STEP seconds, 6 digits.
  * keys_totp_time: seconds since 1970 of a UTC date and time.

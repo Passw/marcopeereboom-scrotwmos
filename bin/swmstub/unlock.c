@@ -184,47 +184,55 @@ unlock(EFI_SYSTEM_TABLE *st, const struct con_look *look, const CHAR16 *warn,
 		 * password again) are thrown away, or they would show.
 		 */
 		con_drain(st);
-		puts16(st, u"USERNAME: ");
-		(void)con_read_line(st, user, UNLOCK_USER_MAX, 1);
-		/* Return alone: a fresh loader code, no try spent. */
-		if (codes != NULL && user[0] == '\0') {
-			codes->show(st, codes->loader);
-			continue;
-		}
-		puts16(st, u"PASSWORD: ");
-		(void)con_read_line(st, pass, sizeof(pass), 0);
-		/* The login code last, the phone's freshest. */
+		/*
+		 * The login code first: no username or password is asked
+		 * without the phone.  It is checked as it is typed, and
+		 * again after the password, so a prompt left open does not
+		 * take password tries once the code is stale.  A wrong one
+		 * is a try spent; that no username is asked then says the
+		 * code was wrong.  Return alone: a fresh loader code, no try
+		 * spent.
+		 */
+		rc = -1;
 		if (codes != NULL) {
 			puts16(st, u"LOGIN CODE: ");
 			(void)con_read_line(st, code, sizeof(code), 1);
+			if (code[0] == '\0') {
+				explicit_bzero(code, sizeof(code));
+				codes->show(st, codes->loader);
+				continue;
+			}
 		}
+		if (codes == NULL || codes->ok(st, codes->login, code)) {
+			puts16(st, u"USERNAME: ");
+			(void)con_read_line(st, user, UNLOCK_USER_MAX, 1);
+			puts16(st, u"PASSWORD: ");
+			(void)con_read_line(st, pass, sizeof(pass), 0);
 
-		/*
-		 * The password goes straight into keys_unwrap -- no copy
-		 * (keys_unwrap wipes the KEK it derives) -- and is wiped the
-		 * instant it is done with, whether it opened or not.  The
-		 * username selects the slot, so a wrong username and a wrong
-		 * password are the same "unlock failed", by design; so is a
-		 * wrong login code, checked after the unwrap, which runs
-		 * whatever the code: the time taken says nothing of which
-		 * was wrong.
-		 */
-		rc = -1;
-		if (tpm != NULL)
-			rc = keys_unwrap_tpm_password(kw, tpm, user, pass,
-			    master);
-		if (rc < 0)
-			rc = keys_unwrap(kw, user, pass, master);
-		/*
-		 * The recovery slot is swmtool recover's, never the loader's:
-		 * a loader that took the phrase teaches the user to type it
-		 * to a fake one.
-		 */
-		if ((codes != NULL && !codes->ok(st, codes->login, code)) ||
-		    (rc >= 0 &&
-		    kw->slot[rc].type == KEYS_SLOT_RECOVERY_CODE)) {
-			explicit_bzero(master, KEYS_MASTER_LEN);
-			rc = -1;
+			/*
+			 * The password goes straight into keys_unwrap -- no
+			 * copy (keys_unwrap wipes the KEK it derives) -- and
+			 * is wiped the instant it is done with, whether it
+			 * opened or not.  The username selects the slot, so a
+			 * wrong username and a wrong password are the same
+			 * "unlock failed", by design.
+			 */
+			if (tpm != NULL)
+				rc = keys_unwrap_tpm_password(kw, tpm, user,
+				    pass, master);
+			if (rc < 0)
+				rc = keys_unwrap(kw, user, pass, master);
+			/*
+			 * The recovery slot is swmtool recover's, never the
+			 * loader's: a loader that took the phrase teaches the
+			 * user to type it to a fake one.
+			 */
+			if (rc >= 0 && (kw->slot[rc].type ==
+			    KEYS_SLOT_RECOVERY_CODE || (codes != NULL &&
+			    !codes->ok(st, codes->login, code)))) {
+				explicit_bzero(master, KEYS_MASTER_LEN);
+				rc = -1;
+			}
 		}
 		explicit_bzero(code, sizeof(code));
 		if (rc >= 0 && live != NULL)
