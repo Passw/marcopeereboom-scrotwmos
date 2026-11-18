@@ -2302,10 +2302,9 @@ const char *
 gpu_revoke_words(uint32_t code)
 {
 	static const char *const	w[] = {
-		[HELPER_REVOKE_OK] = "evicted: record removed; GPU held if "
-		    "here",
+		[HELPER_REVOKE_OK] = "record deleted",
 		[HELPER_REVOKE_NONE] = "refused: no such record",
-		[HELPER_REVOKE_BUSY] = "refused: GPU checking; try again",
+		[HELPER_REVOKE_BUSY] = "refused: card busy; try again",
 		[HELPER_REVOKE_NO_WORLD] = "refused: no world swmdata",
 		[HELPER_REVOKE_WRITE] = "refused: record not removed",
 	};

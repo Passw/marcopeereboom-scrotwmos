@@ -37,7 +37,7 @@
 #define F9_BRIDGE	0x06	/* a bridge's base class: a row, last */
 #define F9_DEV_ROW	"%c %-12.12s  %-11.11s  %-9.9s  %-13.13s  %-10.10s  " \
 			"%-12s  %s"
-#define F9_ROM_ROW	"%c %-12.12s  %-4s  %-9s  %-9s  %-10s  %-8s  %-18s  %s"
+#define F9_ROM_ROW	"%c %-12.12s  %-4s  %-9s  %-9s  %-18s  %s"
 
 /* A row's place: a function, a bridge; then its address. */
 static int
@@ -88,7 +88,7 @@ f9_give(struct f9_dev *d, int n, int at, const char *who)
 
 /*
  * Network function d's measure (doc/design-nic-measure.md): NET_STATUS
- * ns's of this card, its step; else none run, h's reason "not measured".
+ * ns's of this card, its step; else none run, h's reason UNMEASURED.
  */
 static void
 f9_meas(struct f9_dev *d, const struct helper_gpu *h,
@@ -132,8 +132,7 @@ f9_meas(struct f9_dev *d, const struct helper_gpu *h,
 		    gpu_check_words(h->first, GPU_WHY7_NONE));
 		(void)snprintf(d->state, sizeof(d->state),
 		    "measure FAILED: check %u", h->first);
-	} else if (d->meas_w[0] == '\0')
-		(void)strlcpy(d->meas_w, "not run", sizeof(d->meas_w));
+	}
 }
 
 void
@@ -147,11 +146,11 @@ f9_meas_answer(char *buf, size_t len, uint32_t act, int rc,
 		    "approved: NIC recorded", len);
 	else if (rc == HELPER_NICM_GATE && h != NULL && h->first != 0 &&
 	    h->first != GPU_GATE_NOT_RUN)
-		(void)snprintf(buf, len, "not measured: check %u: %s",
+		(void)snprintf(buf, len, "measure refused: check %u: %s",
 		    h->first, gpu_check_words(h->first, GPU_WHY7_NONE));
 	else
 		(void)snprintf(buf, len, "%s: %s", act == HELPER_NICM_START ?
-		    "not measured" : "not approved", mon_nicm_answer(rc < 0 ?
+		    "measure refused" : "not approved", mon_nicm_answer(rc < 0 ?
 		    HELPER_NICM_MAX + 1 : (uint32_t)rc));
 }
 
@@ -166,7 +165,9 @@ f9_state(struct f9_dev *d, const struct helper_gpu *h,
 	const char	*w;
 
 	if (h != NULL && h->cls == GPU_CLASS_NETWORK) {
-		w = gpu_net_words(h->net);
+		/* Not measured yet, in F9's words: what m does next. */
+		w = h->net == HELPER_NET_UPLINK_UNMEASURED ? "waits: measure" :
+		    gpu_net_words(h->net);
 		(void)strlcpy(d->state, w != NULL ? w : "-", sizeof(d->state));
 		f9_meas(d, h, ns);
 	} else if (h != NULL)
@@ -324,11 +325,10 @@ f9_rom_state(const struct f9_table *t, int k)
 
 void
 f9_rom_line(const struct helper_gpu_roms *roms, const struct f9_table *t,
-    int sel, int k, char *raw, size_t len)
+    int k, char *raw, size_t len)
 {
 	const struct helper_gpu_rom	*r;
-	char				 ids[16], watched[48], sha[12];
-	char				 day[16], when[24];
+	char				 ids[16], day[16], when[24];
 	int				 n = f9_rom_lines(roms);
 
 	raw[0] = '\0';
@@ -338,7 +338,7 @@ f9_rom_line(const struct helper_gpu_roms *roms, const struct f9_table *t,
 		(void)snprintf(raw, len, "  %-8s not read: no monitor",
 		    "records");
 	else if (k == 0 && roms->status == HELPER_ROMS_NO_WORLD)
-		(void)snprintf(raw, len, "  %-8s none: no world swmdata",
+		(void)snprintf(raw, len, "  %-8s none: no world open",
 		    "records");
 	else if (k == 0 && roms->status != HELPER_ROMS_OK)
 		(void)snprintf(raw, len, "  %-8s not read: /swmdata/gpu",
@@ -347,32 +347,20 @@ f9_rom_line(const struct helper_gpu_roms *roms, const struct f9_table *t,
 		(void)snprintf(raw, len, "  %-8s none", "records");
 	else if (k == 0)
 		(void)snprintf(raw, len, F9_ROM_ROW, ' ', "record", "kind",
-		    "ids", "source", "watch KiB", "sha256", "approved",
-		    "state");
+		    "ids", "source", "approved", "state");
 	else if (k == n - 1 && roms->more > 0)
 		(void)snprintf(raw, len, "  and %u more", roms->more);
 	else if (k > 0 && k < n) {
 		r = &roms->r[k - 1];
 		(void)snprintf(ids, sizeof(ids), "%04x:%04x", r->vendor,
 		    r->device);
-		(void)strlcpy(watched, "-", sizeof(watched));
-		(void)strlcpy(sha, "-", sizeof(sha));
-		if (r->kind != HELPER_ROM_KIND_NIC &&
-		    r->src != GPU_ROM_SRC_NONE) {
-			(void)snprintf(watched, sizeof(watched), "%llu of %llu",
-			    (unsigned long long)(r->watched / 1024),
-			    (unsigned long long)(r->len / 1024));
-			(void)snprintf(sha, sizeof(sha), "%02x%02x%02x%02x",
-			    r->sha[0], r->sha[1], r->sha[2], r->sha[3]);
-		}
 		f9_day(r->when, day, sizeof(day));
 		(void)snprintf(when, sizeof(when), "%s %s",
 		    r->how == GPU_ROM_HOW_INSTALL ? "install" : "here", day);
-		(void)snprintf(raw, len, F9_ROM_ROW, k - 1 == sel ? '>' : ' ',
-		    r->addr, r->kind == HELPER_ROM_KIND_NIC ? "NIC" : "ROM",
-		    ids, r->kind == HELPER_ROM_KIND_NIC ? "-" :
-		    gpu_rom_src_words(r->src), watched, sha, when,
-		    f9_rom_state(t, k - 1));
+		(void)snprintf(raw, len, F9_ROM_ROW, PANEL_DRILL, r->addr,
+		    r->kind == HELPER_ROM_KIND_NIC ? "NIC" : "ROM", ids,
+		    r->kind == HELPER_ROM_KIND_NIC ? "-" :
+		    gpu_rom_src_words(r->src), when, f9_rom_state(t, k - 1));
 	}
 }
 
@@ -499,9 +487,9 @@ f9_kind(const struct f9_dev *d)
 	    "wifi" : gpu_kind(d->cls));
 }
 
-/* d's row, sel marked with '>'. */
+/* d's row, PANEL_DRILL first: Enter opens it. */
 static void
-f9_row(const struct f9_dev *d, bool sel, char *raw, size_t len)
+f9_row(const struct f9_dev *d, char *raw, size_t len)
 {
 	char	ids[16], grp[24], given[F9_GIVEN + 1];
 
@@ -516,7 +504,7 @@ f9_row(const struct f9_dev *d, bool sel, char *raw, size_t len)
 	    sizeof(given));
 	if (strlen(d->given) > F9_GIVEN)
 		given[F9_GIVEN - 1] = '~';
-	(void)snprintf(raw, len, F9_DEV_ROW, sel ? '>' : ' ', d->addr,
+	(void)snprintf(raw, len, F9_DEV_ROW, PANEL_DRILL, d->addr,
 	    f9_kind(d), ids,
 	    d->drv[0] != '\0' ? d->drv : "-", grp, given, d->state);
 }
@@ -538,7 +526,7 @@ f9_view_line(const struct f9_view *v, const struct f9_table *t, int rows,
 	else if (r == 0 && t->n == 0)
 		(void)snprintf(raw, len, "  no devices");
 	else if (r < t->n)
-		f9_row(&t->d[r], r == f9_view_dev(v, t), raw, len);
+		f9_row(&t->d[r], raw, len);
 	else if (r == t->n && t->more > 0)
 		(void)snprintf(raw, len, "  and %d more", t->more);
 	return (-1);
@@ -552,18 +540,56 @@ f9_view_more(const struct f9_view *v, const struct f9_table *t, int rows,
 	*below = v->top + rows < f9_total(t, part);
 }
 
+int
+f9_view_sel(const struct f9_view *v, const struct f9_table *t, int rows,
+    int part)
+{
+	int	i;
+
+	if (f9_items(t) == 0)
+		return (-1);
+	i = f9_line_of(t, part, v->sel) - v->top;
+	/* Under the header pinned on line 0, or not shown. */
+	if (i < (f9_pinned(v, part) ? 1 : 0) || i >= rows)
+		return (-1);
+	return (i);
+}
+
+void
+f9_unparen(char *buf, size_t len, const char *s)
+{
+	size_t	o = 0;
+	int	depth = 0;
+
+	for (; *s != '\0' && o + 1 < len; s++) {
+		if (*s == '(') {
+			if (depth++ == 0 && o > 0 && buf[o - 1] == ' ')
+				o--;
+		} else if (*s == ')' && depth > 0)
+			depth--;
+		else if (depth == 0)
+			buf[o++] = *s;
+	}
+	if (len > 0)
+		buf[o] = '\0';
+}
+
 void
 f9_paths(char *buf, size_t len, uint8_t paths)
 {
 	static const uint8_t	bit[] = { GPU_NCTX, GPU_GFXVM, GPU_VFIO };
+	char			w[32];
 	size_t			i;
 
 	buf[0] = '\0';
 	for (i = 0; i < sizeof(bit) / sizeof(bit[0]); i++)
-		if (paths & bit[i])
+		if (paths & bit[i]) {
+			/* "gfx VM (Venus)" as F9 says it: "gfx VM". */
+			f9_unparen(w, sizeof(w), gpu_path_words((size_t)
+			    gpu_path_slot(bit[i])));
 			(void)snprintf(buf + strlen(buf), len - strlen(buf),
-			    "%s%s", buf[0] != '\0' ? ", " : "",
-			    gpu_path_words((size_t)gpu_path_slot(bit[i])));
+			    "%s%s", buf[0] != '\0' ? ", " : "", w);
+		}
 	if (buf[0] == '\0')
 		(void)strlcpy(buf, "no path", len);
 }
@@ -763,30 +789,40 @@ f9_dgroup(struct f9_detail *d, const struct f9_table *t,
 static void
 f9_dgpu(struct f9_detail *d, const struct helper_gpu *h)
 {
-	const struct gpu_row	*r = gpu_status_row(h);
+	const struct gpu_row	*r = gpu_status_row(h), *no;
 	const char		*gate = "gate";
-	char			 w[160];
+	char			 w[160], path[32];
 	size_t			 p, k;
 
 	f9_dadd(d, "role", "%s", h->where == GPU_DISPLAY ? "display" :
 	    h->held ? "held" : "released");
-	f9_dadd(d, "ATS", "%s", h->ats & HELPER_ATS_UNREAD ? "ATS not read" :
-	    h->ats & HELPER_ATS_ON ? "ATS on" : h->ats & HELPER_ATS_CAP ?
-	    "ATS off" : "no ATS");
-	if (r != NULL)
-		f9_dadd(d, "row", "'%s'", r->gpu);
-	else
-		f9_dadd(d, "row", "not in table");
+	f9_dadd(d, "ATS", "%s", h->ats & HELPER_ATS_UNREAD ? "not read" :
+	    h->ats & HELPER_ATS_ON ? "on" : h->ats & HELPER_ATS_CAP ?
+	    "off" : "none");
+	if (r != NULL) {
+		f9_unparen(w, sizeof(w), r->gpu);
+		f9_dadd(d, "model", "%s", w);
+	} else
+		f9_dadd(d, "model", "not in table");
 	if (r == NULL && !h->held)
 		return;
 	f9_paths(w, sizeof(w), h->paths);
 	f9_dadd(d, "paths", "%s", w);
-	for (p = 0; p < HELPER_GPU_PATHS; p++)
-		if (h->row[p] != GPU_ROW_NONE && h->row[p] < gpu_nrows &&
-		    gpu_rows[h->row[p]].state != GPU_ALLOWED)
-			f9_dadd(d, "refused", "%s %s (%s)", gpu_path_words(p),
-			    gpu_state_words(gpu_rows[h->row[p]].state),
-			    gpu_rows[h->row[p]].why);
+	/* Each path refused, why; a path not measured is "untested". */
+	for (p = 0; p < HELPER_GPU_PATHS; p++) {
+		if (h->row[p] == GPU_ROW_NONE || h->row[p] >= gpu_nrows ||
+		    gpu_rows[h->row[p]].state == GPU_ALLOWED)
+			continue;
+		no = &gpu_rows[h->row[p]];
+		f9_unparen(path, sizeof(path), gpu_path_words(p));
+		f9_unparen(w, sizeof(w), no->why);
+		if (no->state == GPU_UNMEASURED ||
+		    strcmp(w, "not measured") == 0)
+			f9_dadd(d, "refused", "%s: untested", path);
+		else
+			f9_dadd(d, "refused", "%s: %s, %s", path,
+			    gpu_state_words(no->state), w);
+	}
 	if (h->held && h->first == GPU_GATE_NOT_RUN) {
 		f9_dadd(d, gate, "not run");
 		gate = "";
@@ -852,7 +888,7 @@ f9_drecord(struct f9_detail *d, const struct f9_dev *v,
 		if (h != NULL)
 			f9_dadd(d, "record", "%s", roms == NULL ? "not read" :
 			    roms->status == HELPER_ROMS_NO_WORLD ?
-			    "none: no world swmdata" :
+			    "none: no world open" :
 			    "not read: /swmdata/gpu");
 		return;
 	}
@@ -1011,18 +1047,12 @@ f9_detail_fill(struct f9_detail *d, const struct f9_table *t,
 	    v->drv[0] != '\0' ? v->drv : "no driver");
 	if (answer != NULL && answer[0] != '\0')
 		f9_dadd(d, "answer", "%s", answer);
-	f9_dadd(d, "class", "%06x", v->cls);
 	f9_dgroup(d, t, v);
 	f9_dadd(d, "given to", "%s", v->given[0] != '\0' ? v->given : "-");
 	if (h == NULL || h->cls == GPU_CLASS_NETWORK)
 		f9_dadd(d, "state", "%s", v->state);
 	if (v->meas_w[0] != '\0')
 		f9_dadd(d, "measure", "%s", v->meas_w);
-	if (d->act == F9_ACT_NIC)
-		f9_dadd(d, "approves", "net VM gets card");
-	if (d->act == F9_ACT_NIC && v->ends > 0)
-		f9_dadd(d, "ends", "%u session%s", v->ends,
-		    v->ends == 1 ? "" : "s");
 	if (h != NULL)
 		f9_dgpu(d, h);
 	f9_drecord(d, v, h, roms);
@@ -1060,26 +1090,9 @@ void
 f9_detail_line(const struct f9_detail *d, int w, int rows, int i, char *raw,
     size_t len)
 {
-	char	pw[ANS_PASS_LINE];
 	int	k, n;
 
 	raw[0] = '\0';
-	if (i == -1 && d->ask && d->ask_act == F9_ACT_ROM) {
-		ans_pass_line(&d->pw, pw, sizeof(pw));
-		(void)snprintf(raw, len, "approve %s %04x:%04x ROM   %s   "
-		    "Enter: approve    Esc: cancel", d->addr, d->vendor,
-		    d->device, pw);
-	} else if (i == -1 && d->ask && d->ask_act == F9_ACT_MEASURE)
-		(void)snprintf(raw, len, "measure %s %04x:%04x?   y: yes",
-		    d->addr, d->vendor, d->device);
-	else if (i == -1 && d->ask)
-		(void)snprintf(raw, len, "approve %s %04x:%04x NIC?   y: yes",
-		    d->addr, d->vendor, d->device);
-	else if (i == -1)
-		(void)snprintf(raw, len, "%s%sEsc: devices",
-		    f9_detail_lines(d, w) > rows ? "Up/Down scrolls    " : "",
-		    d->act == F9_ACT_MEASURE ? "Enter: measure    " :
-		    d->act != F9_ACT_NONE ? "Enter: approve    " : "");
 	if (i < 0 || i >= rows)
 		return;
 	i += f9_dtop(d, w, rows);
@@ -1169,4 +1182,316 @@ f9_detail_confirm(const struct f9_detail *d)
 	return (d->act != F9_ACT_NONE && d->act == d->ask_act &&
 	    d->vendor == d->ask_vendor &&
 	    d->device == d->ask_device);
+}
+
+static const struct panel_key	f9_list_key[] = {
+	{ "Enter", "open", "open selected device or record", PANEL_S_ROWS },
+	{ "m", "measure", "measure selected network card, asks first",
+	    PANEL_S_ROWS | F9_S_MEASURE },
+	{ "d", "delete", "delete selected ROM or NIC record, asks first",
+	    PANEL_S_ROWS | F9_S_RECORD },
+};
+static const struct panel_key	f9_open_key[] = {
+	{ "Enter", "approve", "approve this card's ROM or NIC, asks first",
+	    F9_S_APPROVE },
+	{ "Enter", "measure", "measure this network card, asks first",
+	    F9_S_MEASURE },
+};
+static const char *const	f9_note[] = {
+	"Intel ME, AMD PSP: a computer of its own in the chipset or the CPU,",
+	"under the OS and the IOMMU. It reads all memory. You cannot turn it",
+	"off.",
+	"lazy: the IOMMU frees a mapping late; a device can reach memory just",
+	"freed, for a short time.",
+	"not isolated: the IOMMU does not translate; each device in the group",
+	"reaches all memory.",
+};
+
+const struct panel_keys	f9_keys_list = { f9_list_key, 3, f9_note, 7,
+			    PANEL_S_ROWS | PANEL_S_SCROLLS };
+const struct panel_keys	f9_keys_open = { f9_open_key, 2, f9_note, 7,
+			    PANEL_S_BACK | PANEL_S_SCROLLS };
+
+/* A card's word in a question, by its class: GPU, network card, card. */
+static const char *
+f9_card(const struct f9_table *t, const char *addr)
+{
+	int	i;
+
+	for (i = 0; i < t->n; i++)
+		if (strcmp(t->d[i].addr, addr) == 0)
+			return (t->d[i].cls >> 16 == GPU_CLASS_DISPLAY ? "GPU" :
+			    t->d[i].cls >> 16 == GPU_CLASS_NETWORK ?
+			    "network card" : "card");
+	return ("card");
+}
+
+/* p's line k of its body, printf-style. */
+static void	f9_pop_line(struct f9_pop *, int, const char *, ...)
+		    __attribute__((__format__(__printf__, 3, 4)));
+
+static void
+f9_pop_line(struct f9_pop *p, int k, const char *fmt, ...)
+{
+	va_list	ap;
+
+	if (k < 0 || k >= F9_POP_BODY)
+		return;
+	va_start(ap, fmt);
+	(void)vsnprintf(p->body[k], sizeof(p->body[k]), fmt, ap);
+	va_end(ap);
+	p->p.body[k] = p->body[k];
+}
+
+/* p empty, its question ask's words, its key and label. */
+static void
+f9_pop_start(struct f9_pop *p, const char *key, const char *label)
+{
+	memset(p, 0, sizeof(*p));
+	p->p.ask = p->ask;
+	p->p.key = key;
+	p->p.label = label;
+}
+
+void
+f9_pop_ask(struct f9_pop *p, const struct f9_detail *d,
+    const struct f9_table *t, const struct helper_gpu_status *gs)
+{
+	const struct helper_gpu	*h = f9_status(gs, d->addr);
+	const char		*card = f9_card(t, d->addr);
+	char			 line[ANS_PASS_LINE];
+	uint32_t		 ends = 0;
+	int			 i, k = 0;
+
+	for (i = 0; i < t->n; i++)
+		if (strcmp(t->d[i].addr, d->addr) == 0)
+			ends = t->d[i].ends;
+	if (d->ask_act == F9_ACT_ROM) {
+		f9_pop_start(p, "Enter", "approve");
+		(void)snprintf(p->ask, sizeof(p->ask), "Trust the ROM of %s "
+		    "%s?", card, d->addr);
+		if (h != NULL && h->rom_src != GPU_ROM_SRC_NONE)
+			f9_pop_line(p, k++, "A ROM record goes into your "
+			    "world: %u KiB, from %s.", h->rom_kib,
+			    gpu_rom_src_words(h->rom_src));
+		else
+			f9_pop_line(p, k++, "A ROM record goes into your "
+			    "world.");
+		f9_pop_line(p, k++, "The monitor examines the card again. Then "
+		    "a VM can get it.");
+		f9_pop_line(p, k++, "Other records stay.");
+		/* The world's screen password: the monitor checks it. */
+		ans_pass_line(&d->pw, line, sizeof(line));
+		(void)snprintf(p->field, sizeof(p->field), "World password:%s",
+		    line + strlen("Password:"));
+		p->p.field = p->field;
+	} else if (d->ask_act == F9_ACT_MEASURE) {
+		f9_pop_start(p, "y", "measure");
+		(void)snprintf(p->ask, sizeof(p->ask), "Measure %s %s?", card,
+		    d->addr);
+		f9_pop_line(p, k++, "A measure VM gets the card 2 times. Then "
+		    "the monitor examines the card.");
+		f9_pop_line(p, k++, "Your network stays up.");
+		f9_pop_line(p, k++, "The machine cannot sleep until the "
+		    "measure ends.");
+		f9_pop_line(p, k++, "Time: %d s at most.",
+		    MON_NICM_DEADLINE_MS / 1000);
+	} else {
+		f9_pop_start(p, "y", "approve");
+		(void)snprintf(p->ask, sizeof(p->ask), "Approve %s %s?", card,
+		    d->addr);
+		f9_pop_line(p, k++, "The net VM stops and starts again with "
+		    "this card.");
+		f9_pop_line(p, k++, "A NIC record goes into your world. Other "
+		    "records stay.");
+		if (ends > 0) {
+			f9_pop_line(p, k++, "%u session%s no network.", ends,
+			    ends == 1 ? " has" : "s have");
+			f9_pop_line(p, k++, "The approval stops %s %u "
+			    "session%s.", ends == 1 ? "this" : "these", ends,
+			    ends == 1 ? "" : "s");
+			f9_pop_line(p, k++, "Each session starts again with "
+			    "its next program.");
+			(void)snprintf(p->caution, sizeof(p->caution), "Save "
+			    "your work in %s %u session%s first.",
+			    ends == 1 ? "this" : "these", ends,
+			    ends == 1 ? "" : "s");
+			p->p.caution = p->caution;
+		}
+	}
+}
+
+void
+f9_pop_delete(struct f9_pop *p, const struct helper_gpu_rom *r)
+{
+	int	k = 0;
+
+	f9_pop_start(p, "y", "delete");
+	if (r->kind == HELPER_ROM_KIND_NIC) {
+		(void)snprintf(p->ask, sizeof(p->ask), "Delete the NIC record "
+		    "of %s?", r->addr);
+		f9_pop_line(p, k++, "The net VM stops and starts again without "
+		    "this card.");
+		f9_pop_line(p, k++, "Sessions keep running. If this card is "
+		    "your uplink, the network stops.");
+		p->p.caution = "Measure and approve the card again to use "
+		    "it. The NIC record is gone.";
+	} else {
+		(void)snprintf(p->ask, sizeof(p->ask), "Delete the ROM record "
+		    "of %s?", r->addr);
+		p->p.caution = "Approve the ROM again to give the card to "
+		    "a VM. The ROM record is gone.";
+		f9_pop_line(p, k++, "A session that uses the card now keeps it "
+		    "until that session ends.");
+	}
+	f9_pop_line(p, k++, "Other records stay.");
+}
+
+int
+f9_view_state(const struct f9_view *v, const struct f9_table *t, int rows,
+    int part)
+{
+	bool	above, below;
+	int	dev = f9_view_dev(v, t), rec = f9_view_rec(v, t);
+
+	f9_view_more(v, t, rows, part, &above, &below);
+	return ((rec >= 0 || dev >= 0 ? PANEL_S_ROWS : 0) |
+	    (above || below ? PANEL_S_SCROLLS : 0) |
+	    (dev >= 0 && t->d[dev].meas == F9_MEAS_CAN ? F9_S_MEASURE : 0) |
+	    (rec >= 0 ? F9_S_RECORD : 0));
+}
+
+int
+f9_detail_state(const struct f9_detail *d, int w, int rows)
+{
+	return (PANEL_S_BACK | (f9_detail_lines(d, w) > rows ?
+	    PANEL_S_SCROLLS : 0) | (d->act == F9_ACT_MEASURE ? F9_S_MEASURE :
+	    d->act != F9_ACT_NONE ? F9_S_APPROVE : 0));
+}
+
+void
+f9_cpu_line(char *raw, size_t len, const char *virt)
+{
+	(void)snprintf(raw, len, F9_FIXED, "cpu", virt[0] != '\0' ? virt :
+	    "none or off in firmware");
+}
+
+void
+f9_iommu_line(char *raw, size_t len, const char *kind, int units)
+{
+	if (kind[0] == '\0')
+		(void)snprintf(raw, len, F9_FIXED, "iommu",
+		    "none: devices reach all memory");
+	else
+		(void)snprintf(raw, len, "  %-8s %s, %d unit%s", "iommu", kind,
+		    units, units == 1 ? "" : "s");
+}
+
+void
+f9_groups_line(char *raw, size_t len, int n, const int types[F9_GTYPES])
+{
+	/* Strict DMA not said: the others, each a word. */
+	static const char	*type[F9_GTYPES] = { NULL, "lazy",
+				    "not isolated", "blocked", "unknown" };
+	size_t			 at;
+	int			 k;
+
+	(void)snprintf(raw, len, "  %-8s %d", "groups", n);
+	for (k = 1; k < F9_GTYPES; k++)
+		if (types[k] > 0 && (at = strlen(raw)) < len)
+			(void)snprintf(raw + at, len - at, ", %d %s", types[k],
+			    type[k]);
+}
+
+void
+f9_unit_line(char *raw, size_t len, const char *name, bool amd,
+    uint64_t cap, uint64_t ecap)
+{
+	if (name == NULL)
+		(void)snprintf(raw, len, "  %-8s %-10s %-13s %-13s %-9s %s",
+		    "unit", "irq remap", "queued inval", "pass-through",
+		    "scalable", "posted irq");
+	else if (amd)
+		(void)snprintf(raw, len, "  %-8.8s", name);
+	else
+		/* VT-d: ecap QI 1, IR 3, PT 6, SMTS 43; cap PI 59. */
+		(void)snprintf(raw, len, "  %-8.8s %-10s %-13s %-13s %-9s %s",
+		    name, ecap >> 3 & 1 ? "yes" : "no",
+		    ecap >> 1 & 1 ? "yes" : "no",
+		    ecap >> 6 & 1 ? "yes" : "no",
+		    ecap >> 43 & 1 ? "yes" : "no",
+		    cap >> 59 & 1 ? "yes" : "no");
+}
+
+void
+f9_me_line(char *raw, size_t len, bool read, const char *what,
+    const char *ver)
+{
+	/* Alone on the last line: its name, two spaces, its value. */
+	if (!read)
+		(void)snprintf(raw, len, "  ME, PSP  not read: no monitor");
+	else if (what == NULL)
+		(void)snprintf(raw, len, "  ME, PSP  none answered");
+	else
+		(void)snprintf(raw, len, "  %s  on, firmware %.20s: reads all "
+		    "memory", what, ver);
+}
+
+/* A device's name, from its row: the words before the row's first ",". */
+static void
+f9_dev_name(const struct helper_gpu *h, char *buf, size_t len)
+{
+	const struct gpu_row	*r = gpu_status_row(h);
+	char			 w[128];
+
+	if (r != NULL) {
+		f9_unparen(w, sizeof(w), r->gpu);
+		(void)snprintf(buf, len, "%.*s", (int)strcspn(w, ","), w);
+	} else
+		(void)strlcpy(buf, h->cls == GPU_CLASS_NETWORK ?
+		    "network card" : "GPU", len);
+}
+
+void
+f9_appr_line(char *raw, size_t len, const struct f9_table *t,
+    const struct helper_gpu_status *gs, const char *tag, const char *answer)
+{
+	const char	*at = NULL;
+	char		 name[64], w[96];
+	int		 i, k;
+
+	if ((k = gpu_approve_wait(gs, w, sizeof(w))) >= 0) {
+		f9_dev_name(&gs->g[k], name, sizeof(name));
+		at = gs->g[k].addr;
+	}
+	for (i = 0; at == NULL && i < t->n; i++)
+		if (t->d[i].meas == F9_MEAS_OK) {
+			(void)strlcpy(name, "network card", sizeof(name));
+			at = t->d[i].addr;
+		}
+	if (answer[0] != '\0' && at != NULL)
+		/* The answer, and the next that waits: none hidden. */
+		(void)snprintf(raw, len, "  %-7s  %s    APPROVE  %s %s", tag,
+		    answer, name, at);
+	else if (answer[0] != '\0')
+		(void)snprintf(raw, len, "  %-7s  %s", tag, answer);
+	else if (at != NULL)
+		(void)snprintf(raw, len, "  APPROVE  %s %s", name, at);
+	else
+		(void)snprintf(raw, len, "  APPROVE  nothing waits");
+}
+
+int
+f9_ask_key(struct f9_detail *d, enum panel_answer a, const char *utf8,
+    size_t len, bool may, int w, int rows)
+{
+	/* Esc on the password box: closed, nothing sent. */
+	if (a == PANEL_CANCEL && d->ask_act == F9_ACT_ROM) {
+		f9_unask(d);
+		return (F9_DK_NO);
+	}
+	return (f9_detail_press(d, a == PANEL_ERASE ? F9_BACK :
+	    a == PANEL_TYPED || a == PANEL_CANCEL ? F9_OTHER :
+	    d->ask_act == F9_ACT_ROM ? F9_ENTER : F9_YES, utf8, len, may, w,
+	    rows));
 }

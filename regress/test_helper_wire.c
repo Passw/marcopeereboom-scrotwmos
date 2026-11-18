@@ -7577,7 +7577,7 @@ test_gpu_revoke(void)
 		    "gpu: GPU_REVOKE: the answer returned, one past the "
 		    "refusals refused");
 	}
-	ASSERT(strncmp(gpu_revoke_words(HELPER_REVOKE_OK), "evicted", 7) ==
+	ASSERT(strcmp(gpu_revoke_words(HELPER_REVOKE_OK), "record deleted") ==
 	    0 && strncmp(gpu_revoke_words(HELPER_REVOKE_BUSY),
 	    "refused", 7) == 0 && strcmp(gpu_revoke_words(
 	    HELPER_REVOKE_MAX + 1), "refused: no answer") == 0,

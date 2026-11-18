@@ -30,6 +30,7 @@
 #define SWM_WL_F9_H
 
 #include "bin/swm-wl/wl_answer.h"	/* ans_pass */
+#include "bin/swm-wl/wl_fscreen.h"	/* struct panel_keys */
 #include "lib/libsession/gpu.h"		/* struct gpu_fn */
 #include "lib/libsession/helper.h"	/* struct helper_gpu_status */
 
@@ -42,7 +43,7 @@
 
 /* A network function's measure (doc/design-nic-measure.md). */
 #define F9_MEAS_NONE	0
-#define F9_MEAS_CAN	1	/* not measured: m starts it */
+#define F9_MEAS_CAN	1	/* waits for its measure: m starts it */
 #define F9_MEAS_RUN	2	/* measuring */
 #define F9_MEAS_OK	3	/* measured: its approval waits */
 
@@ -144,13 +145,13 @@ void	f9_table_fill(struct f9_table *, const struct gpu_fn *, size_t,
 	    const struct helper_net_status *);
 /*
  * The records' table of roms (NULL: not read) in t: its lines, a header
- * and a line each record, or why none; line k into raw, record sel
- * marked with '>' (-1 none).  A record's state its card's row's, or
- * "not in box".
+ * and a line each record, or why none; line k into raw, each record
+ * PANEL_DRILL first.  A record's state its card's row's, or "not in
+ * box".
  */
 int	f9_rom_lines(const struct helper_gpu_roms *);
 void	f9_rom_line(const struct helper_gpu_roms *, const struct f9_table *,
-	    int, int, char *, size_t);
+	    int, char *, size_t);
 /*
  * The scrolled lines, rows of them shown, part lines above the table:
  * the part's, the records' table its last t->rlines but the line under
@@ -213,7 +214,7 @@ void	f9_detail_fill(struct f9_detail *, const struct f9_table *,
 	    const char *, const char *);
 /* d's lines wrapped at the body's w columns. */
 int	f9_detail_lines(const struct f9_detail *, int);
-/* d's screen line i of rows at w columns, its foot's keys at -1. */
+/* d's screen line i of rows at w columns. */
 void	f9_detail_line(const struct f9_detail *, int, int, int, char *,
 	    size_t);
 /* An F9_* key on d, rows lines at w columns; 1 when it moved. */
@@ -236,6 +237,13 @@ int	f9_detail_press(struct f9_detail *, int, const char *, size_t, bool,
  */
 bool	f9_detail_confirm(const struct f9_detail *);
 /*
+ * Answer a to d's popup (wl_fscreen.h), may the gate's verdict on its
+ * key (panel_may_act): as f9_detail_press's keys, a ROM's password box
+ * closed by Esc; a key the gate refuses does nothing.  An F9_DK_*.
+ */
+int	f9_ask_key(struct f9_detail *, enum panel_answer, const char *,
+	    size_t, bool, int, int);
+/*
  * NIC_MEASURE's answer rc (privsep_nic_measure: HELPER_NICM_*, -1 none)
  * to act (HELPER_NICM_START or APPROVE) on the card at addr, in F9's
  * words into buf; a refusal by the gate names its first check (gs).
@@ -244,5 +252,78 @@ void	f9_meas_answer(char *, size_t, uint32_t, int,
 	    const struct helper_gpu_status *, const char *);
 /* Whether d's lines are past its view, above and below. */
 void	f9_detail_more(const struct f9_detail *, int, int, bool *, bool *);
+
+/*
+ * F9's own keys (wl_fscreen.h): on the table, Enter on any row, m on a
+ * network card that waits for its measure, d on a record's row; on a
+ * device opened, Enter on its act.  The help page's notes: the ME.
+ */
+extern const struct panel_keys	f9_keys_list, f9_keys_open;
+#define F9_S_MEASURE	PANEL_S_OWN(0)	/* the row's act: measure it */
+#define F9_S_RECORD	PANEL_S_OWN(1)	/* a record's row: d deletes it */
+#define F9_S_APPROVE	PANEL_S_OWN(2)	/* the device's act: approve it */
+/*
+ * The keys' state (PANEL_*) of v on t, rows of its lines shown, part
+ * lines above the table; of row d opened, rows of its lines at w.
+ */
+int	f9_view_state(const struct f9_view *, const struct f9_table *, int,
+	    int);
+int	f9_detail_state(const struct f9_detail *, int, int);
+
+/* A popup of F9's (wl_fscreen.h), its words in its own buffers. */
+#define F9_POP_BODY	5
+struct f9_pop {
+	char			ask[96];
+	char			body[F9_POP_BODY][128];
+	char			field[sizeof("World ") + ANS_PASS_LINE];
+	char			caution[96];
+	struct panel_popup	p;
+};
+
+/*
+ * p's words for d's question (d->ask_act) on its row in t, gs its ROM's
+ * size and source (NULL: not read); its answer the caller's.
+ */
+void	f9_pop_ask(struct f9_pop *, const struct f9_detail *,
+	    const struct f9_table *, const struct helper_gpu_status *);
+/* p's words to delete record r; its answer the caller's. */
+void	f9_pop_delete(struct f9_pop *, const struct helper_gpu_rom *);
+/*
+ * Screen line i of the scrolled lines, rows of them, part lines above
+ * the table, that has v's selection, or -1 when it does not show.
+ */
+int	f9_view_sel(const struct f9_view *, const struct f9_table *, int, int);
+/* s with every "(...)" and the space before it dropped, into buf. */
+void	f9_unparen(char *, size_t, const char *);
+
+/*
+ * F9's fixed lines, as wl_panel.c samples them, each its label and
+ * one value: F9_FIXED's.
+ */
+#define F9_FIXED	"  %-8s %s"
+#define F9_GTYPES	5	/* DMA, DMA-FQ, identity, blocked, other */
+/* The cpu's virtualization: "VT-x", "AMD-V", "" none. */
+void	f9_cpu_line(char *, size_t, const char *);
+/* The IOMMU's kind, "VT-d" or "AMD-Vi" ("" none), and its units. */
+void	f9_iommu_line(char *, size_t, const char *, int);
+/* n groups, of them those not strict by type (F9_GTYPES, DMA's first). */
+void	f9_groups_line(char *, size_t, int, const int [F9_GTYPES]);
+/*
+ * A unit's line by name (NULL: the header): an AMD-Vi unit's its name, a
+ * VT-d unit's its features from cap and ecap.
+ */
+void	f9_unit_line(char *, size_t, const char *, bool, uint64_t,
+	    uint64_t);
+/*
+ * The ME's or the PSP's line, the body's last: FW_STATUS not read; what
+ * answered ("Intel ME", "AMD PSP", NULL none) and its firmware ver.
+ */
+void	f9_me_line(char *, size_t, bool, const char *, const char *);
+/*
+ * The approval line, the body's first: answer of tag ("" none), and the
+ * first of t that waits, a GPU in gs or a NIC measured, or nothing.
+ */
+void	f9_appr_line(char *, size_t, const struct f9_table *,
+	    const struct helper_gpu_status *, const char *, const char *);
 
 #endif

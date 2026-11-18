@@ -1437,18 +1437,20 @@ inverse_end(const char *name, int end, int past, int y0, int y1)
 #define F10_FOURTH	222, 238
 #define F10_THIRD	182, 198	/* row 9: under the lock, power off */
 /*
- * F9, a line each 20 pixels: line l at y F9_Y(l) to 16 below, its iommu line,
- * 2, at 122.  The rest moves with this host's groups: the approval on the
- * line the compositor printed ("panel 9: approve line N"), a line under the
- * gpus line, which is under the groups; two lines under the approval the
- * scrolled lines: the part above the devices (units, the ME's note, the
- * records), as many lines as printed ("panel 9: part N lines"); then the
- * devices' header, and the devices straight under it.  Enter opens a device:
- * its lines from line 1, its class on line 2, "  class      " and six hex
- * digits, 19 cells.
+ * F9, a line each 20 pixels: line l at y F9_Y(l) to 16 below.  The
+ * approval on line 1, alone; the cpu on 3, its iommu line on 4, at 162.
+ * The rest moves with this host's groups: the gpus line under them; a
+ * line under it the scrolled lines, from the line the compositor printed
+ * ("panel 9: table line N"): the part above the devices (units, records),
+ * as many lines as printed ("panel 9: part N lines"); then the devices'
+ * header, and the devices straight under it, each a '>' first, the one
+ * selected inverse; the ME on the body's last line.  Enter opens a
+ * device: its lines from line 1, its device line longer than the
+ * approval's.
  */
 #define F9_Y(l)		(82 + 20 * (l))
-#define F9_IOMMU_Y	F9_Y(2)
+#define F9_APPR_Y	F9_Y(1)
+#define F9_IOMMU_Y	F9_Y(4)
 /* The body's last line, 33 (row 37, the body's last at 40 rows). */
 #define F9_BODY_END	33
 /* The approval when nothing waits, the words F9 draws. */
@@ -1456,13 +1458,10 @@ inverse_end(const char *name, int end, int past, int y0, int y1)
 /* F9's gpus line's words: no monitor; a monitor, not PID 1. */
 #define G9_NOMON	((int)sizeof("not read: no monitor") - 1)
 #define G9_NOPID1	((int)sizeof("not held: not PID 1") - 1)
-/* The ME's note wraps at the body's columns, 128 less 6, less its indent. */
-#define F9_NOTE_COLS	120
-#define F9_CLASS_END	19
 
 /*
  * What F9 said of its lines, the last time ("panel 9: <what> N"): its
- * approve line, its note's length; -1 when it never did.
+ * table line, its part's length; -1 when it never did.
  */
 static int
 f9_said(const char *log, const char *what)
@@ -1479,31 +1478,6 @@ f9_said(const char *log, const char *what)
 			(void)sscanf(p + strlen(pre), "%d", &n);
 	(void)fclose(f);
 	return (n);
-}
-
-/*
- * The length, in cells, of line k of s wrapped at w columns at spaces, a
- * word longer than w cut, indented two, as F9 wraps its note; 0 past its
- * last line.
- */
-static int
-wrap_len(const char *s, int w, int k)
-{
-	const char	*p = s, *e, *brk;
-	int		 n;
-
-	for (n = 0; *p != '\0'; n++) {
-		for (e = p, brk = NULL; *e != '\0' && e - p < w; e++)
-			if (*e == ' ')
-				brk = e;
-		if (*e == '\0' || *e == ' ' || brk == NULL)
-			brk = e;
-		if (n == k)
-			return (2 + (int)(brk - p));
-		for (p = brk; *p == ' '; p++)
-			;
-	}
-	return (0);
 }
 
 /*
@@ -1545,8 +1519,7 @@ iommu_line_len(void)
 
 	n = iommu_units(&kind);
 	if (kind == NULL)
-		return (11 + (int)strlen("none: every device can reach all "
-		    "memory"));
+		return (11 + (int)strlen("none: devices reach all memory"));
 	return (11 + (int)strlen(kind) + 2 + snprintf(NULL, 0, "%d", n) +
 	    (n == 1 ? 5 : 6));
 }
@@ -1890,7 +1863,7 @@ panel_legs(void)
 	/*
 	 * F9 is the IOMMU (About is F1's): its iommu line and its device rows
 	 * end where this host's do, to the cell -- each device's state --
-	 * below its note, moved down by the length the compositor printed.
+	 * under its part, moved down by the length the compositor printed.
 	 */
 	check(alt("F9") == 0 && seen(log, "panel 9: open", 0) &&
 	    green("p9") == 1, "MOD+F9 draws iommu");
@@ -1900,28 +1873,29 @@ panel_legs(void)
 	    cells("p9iommupast", (F8_TEXT_COL + i) * 10, F9_IOMMU_Y, 1270,
 	    F9_IOMMU_Y + 16) == 0, "F9 names this host's IOMMU and its units");
 	/*
-	 * The approval is under this host's units and groups, a line under
-	 * them, not at a line set for the most units: its words end to the
-	 * cell, the line above them is blank and the one above that is not.
+	 * The approval first, alone: its words end to the cell, the line
+	 * under them blank and the cpu's under that.
 	 */
-	a9 = f9_said(log, "approve line");
-	printf("  (F9: the approval on line %d)\n", a9);
-	check(a9 >= 4 && a9 < F9_BODY_END - 2 &&
-	    cells("p9appr", (F8_TEXT_COL + F9_NOWAIT - 3) * 10, F9_Y(a9),
-	    (F8_TEXT_COL + F9_NOWAIT) * 10, F9_Y(a9) + 16) == 1 &&
-	    cells("p9apprpast", (F8_TEXT_COL + F9_NOWAIT) * 10, F9_Y(a9),
-	    1270, F9_Y(a9) + 16) == 0 &&
-	    cells("p9apprgap", F8_TEXT_COL * 10, F9_Y(a9 - 1), 1270,
-	    F9_Y(a9 - 1) + 16) == 0 &&
-	    cells("p9apprup", F8_TEXT_COL * 10, F9_Y(a9 - 2), 1270,
-	    F9_Y(a9 - 2) + 16) == 1,
-	    "F9's approval says nothing waits, a line under the groups");
-	/* Not placed: the gpus line and the devices are not looked for. */
-	if (a9 < 4 || a9 >= F9_BODY_END - 2)
+	check(cells("p9appr", (F8_TEXT_COL + F9_NOWAIT - 3) * 10, F9_APPR_Y,
+	    (F8_TEXT_COL + F9_NOWAIT) * 10, F9_APPR_Y + 16) == 1 &&
+	    cells("p9apprpast", (F8_TEXT_COL + F9_NOWAIT) * 10, F9_APPR_Y,
+	    1270, F9_APPR_Y + 16) == 0 &&
+	    cells("p9apprgap", F8_TEXT_COL * 10, F9_Y(2), 1270,
+	    F9_Y(2) + 16) == 0 &&
+	    cells("p9apprcpu", F8_TEXT_COL * 10, F9_Y(3), 1270,
+	    F9_Y(3) + 16) == 1,
+	    "F9's approval first, alone: nothing waits");
+	/*
+	 * The scrolled lines from the line printed, a line under the gpus
+	 * line; not placed, the gpus line and the devices not looked for.
+	 */
+	a9 = f9_said(log, "table line");
+	printf("  (F9: the table from line %d)\n", a9);
+	if (a9 < 7 || a9 >= F9_BODY_END - 1)
 		goto f9keys;
 	gy = F9_Y(a9 - 2);
-	dy = F9_Y(a9 + 3);
-	rows9 = F9_BODY_END - (a9 + 2);
+	dy = F9_Y(a9 + 1);
+	rows9 = F9_BODY_END - a9 - 1;
 	/*
 	 * The gpus line under the groups: as a user no monitor answers, as
 	 * root under one it is no PID 1; it ends where those words do.
@@ -1934,12 +1908,13 @@ panel_legs(void)
 	    (F8_TEXT_COL + 11 + G9_NOPID1) * 10, gy + 16) == 1 &&
 	    cells("p9gpu1past", (F8_TEXT_COL + 11 + G9_NOPID1) * 10,
 	    gy, 1270, gy + 16) == 0;
-	check(gm || gp, "F9's gpus line over the approval: no monitor, or "
-	    "not PID 1");
+	check(gm || gp, "F9's gpus line over the table: no monitor, or not "
+	    "PID 1");
 	/*
 	 * The part above the devices (g9 lines) in F9's scrolled lines,
 	 * rows9 + 1 of them: the header straight under it, then the rows
-	 * as many as fit, the bridges after them (wl_f9.c).
+	 * as many as fit, the bridges after them (wl_f9.c).  Each row a
+	 * '>' first; the one selected inverse, lit past its words.
 	 */
 	g9 = f9_said(log, "part");
 	nd = iommu_rows(dl, 128, &nb);
@@ -1954,43 +1929,40 @@ panel_legs(void)
 		    (F8_TEXT_COL + i) * 10, y + 16) == 1;
 		(void)snprintf(nm, sizeof(nm), "p9dev%dpast", r);
 		ok = ok && cells(nm, (F8_TEXT_COL + i) * 10, y, 1270,
-		    y + 16) == 0;
+		    y + 16) == (r == 0);
 		(void)snprintf(nm, sizeof(nm), "p9dev%dmark", r);
 		ok = ok && cells(nm, F8_TEXT_COL * 10, y,
-		    (F8_TEXT_COL + 1) * 10, y + 16) == (r == 0);
+		    (F8_TEXT_COL + 1) * 10, y + 16) == 1;
 	}
 	printf("  (F9: %d of %d device rows looked at, %d bridges)\n", r,
 	    nd, nb);
 	check(ok && r > 0, "F9 lists this host's devices by address, each "
-	    "its state, the first marked");
-	/* Down selects the second row, Up the first: the mark moves. */
+	    "its state, the first selected");
+	/* Down selects the second row, Up the first: the inverse moves. */
 	if (sh >= 2 && nd >= 2) {
 		check(run((const char *[]){ "wtype", "-k", "Down", NULL }) ==
-		    0 && cells("p9down1", F8_TEXT_COL * 10, y0 + 20,
-		    (F8_TEXT_COL + 1) * 10, y0 + 36) == 1 &&
-		    cells("p9down0", F8_TEXT_COL * 10, y0,
-		    (F8_TEXT_COL + 1) * 10, y0 + 16) == 0,
+		    0 && cells("p9down1", (F8_TEXT_COL + dl[1]) * 10, y0 + 20,
+		    1270, y0 + 36) == 1 &&
+		    cells("p9down0", (F8_TEXT_COL + dl[0]) * 10, y0, 1270,
+		    y0 + 16) == 0,
 		    "Down selects F9's second device");
 		check(run((const char *[]){ "wtype", "-k", "Up", NULL }) ==
-		    0 && cells("p9up0", F8_TEXT_COL * 10, y0,
-		    (F8_TEXT_COL + 1) * 10, y0 + 16) == 1 &&
-		    cells("p9up1", F8_TEXT_COL * 10, y0 + 20,
-		    (F8_TEXT_COL + 1) * 10, y0 + 36) == 0,
+		    0 && cells("p9up0", (F8_TEXT_COL + dl[0]) * 10, y0, 1270,
+		    y0 + 16) == 1 &&
+		    cells("p9up1", (F8_TEXT_COL + dl[1]) * 10, y0 + 20, 1270,
+		    y0 + 36) == 0,
 		    "and Up the first");
 	}
 	/*
-	 * Enter opens the first device: its class line where the iommu
-	 * line was, 19 cells; Esc goes back to the table, F9 still open.
+	 * Enter opens the first device: its device line where the approval
+	 * was, longer than it; Esc goes back to the table, F9 still open.
 	 */
 	if (r > 0) {
 		check(run((const char *[]){ "wtype", "-k", "Return", NULL }) ==
 		    0 && seen(log, "panel 9: opening device", 0) &&
-		    cells("p9class", (F8_TEXT_COL + F9_CLASS_END - 3) * 10,
-		    F9_IOMMU_Y, (F8_TEXT_COL + F9_CLASS_END) * 10,
-		    F9_IOMMU_Y + 16) == 1 &&
-		    cells("p9classpast", (F8_TEXT_COL + F9_CLASS_END) * 10,
-		    F9_IOMMU_Y, 1270, F9_IOMMU_Y + 16) == 0,
-		    "Enter opens F9's device: its lines, its class");
+		    cells("p9device", (F8_TEXT_COL + F9_NOWAIT) * 10,
+		    F9_APPR_Y, 1270, F9_APPR_Y + 16) == 1,
+		    "Enter opens F9's device: its lines, its device first");
 		check(run((const char *[]){ "wtype", "-k", "Return", "-k",
 		    "y", NULL }) == 0 &&
 		    seen(log, "panel 9: a client's keyboard approves nothing",
@@ -2008,9 +1980,10 @@ panel_legs(void)
 		    "Esc goes back to F9's devices");
 	}
 f9keys:
-	check(run((const char *[]){ "wtype", "-k", "Delete", NULL }) == 0 &&
-	    seen(log, "panel 9: a client's keyboard evicts nothing", 0),
-	    "F9: a program's Delete evicts no ROM record");
+	check(run((const char *[]){ "wtype", "-k", "d", NULL }) == 0 &&
+	    seen(log, "panel 9: a client's keyboard deletes nothing", 0) &&
+	    lines(log, "asking to delete record") == 0,
+	    "F9: a program's d deletes no ROM record");
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 9: closed", 0), "Esc closes F9");
 	check(alt("F10") == 0 && seen(log, "panel 10: open", 0) &&
@@ -2227,8 +2200,8 @@ root_panel_legs(void)
 {
 	char		 log[PATH_MAX + 16], text[4 * PATH_MAX];
 	char		 src[PATH_MAX], cmd[2 * PATH_MAX + 64], note[256];
-	const char	*p, *kind;
-	int		 fd, i, me, n, ok = 1, g = 0, srv;
+	const char	*p;
+	int		 fd, i, me, ok = 1, g = 0, srv;
 	int		 glen[F6_GROUPS], ng;
 
 	srv = root_setup();
@@ -2353,46 +2326,28 @@ root_panel_legs(void)
 	    lines(log, "bad sensor-status response") == 0,
 	    "F8 draws this host's first hwmon's readings from the monitor");
 	/*
-	 * F9 says the ME from the monitor's FW_STATUS: its note, on this
-	 * host's version, read here as the monitor reads it, wrapped as F9
-	 * wraps it, its first two lines end to the cell; with no ME, "no
-	 * Intel ME or AMD PSP answered" and no second line; the line above
-	 * it blank, past the groups.
+	 * F9 says the ME from the monitor's FW_STATUS: its line, on this
+	 * host's version, read here as the monitor reads it, ends to the
+	 * cell; with no ME, "ME, PSP  none answered"; on the body's last
+	 * line.
 	 */
 	sys_line("/sys/class/mei/mei0/fw_ver", text, sizeof(text));
 	p = strchr(text, ':') != NULL ? strchr(text, ':') + 1 : text;
 	if (text[0] != '\0') {
-		(void)snprintf(note, sizeof(note), "NOTE: Intel ME is ON, "
-		    "firmware %.20s: Intel's own computer in the chipset, "
-		    "under the OS and the IOMMU. It reads all memory, and you "
-		    "cannot turn it off. The US government can.", p);
-		i = wrap_len(note, F9_NOTE_COLS, 0);
-		g = wrap_len(note, F9_NOTE_COLS, 1);
-	} else {
-		i = (int)sizeof("  NOTE: no Intel ME or AMD PSP answered") - 1;
-		g = 0;
-	}
+		(void)snprintf(note, sizeof(note), "  Intel ME  on, firmware "
+		    "%.20s: reads all memory", p);
+		i = (int)strlen(note);
+	} else
+		i = (int)sizeof("  ME, PSP  none answered") - 1;
 	ok = run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 8: closed", 0) && alt("F9") == 0 &&
 	    seen(log, "panel 9: open", 0);
-	/*
-	 * The note two lines under the approval, under the units' table
-	 * when there are units: its header, a line each, a blank
-	 * line; the line above the note blank.
-	 */
-	n = iommu_units(&kind);
-	me = F9_Y(f9_said(log, "approve line") + 2 + (n > 0 ? n + 2 : 0));
-	check(ok && cells("PF9gap", F8_TEXT_COL * 10, me - 20, 1270,
-	    me - 4) == 0 &&
-	    cells("PF9me", (F8_TEXT_COL + i - 3) * 10, me,
+	me = F9_Y(F9_BODY_END);
+	check(ok && cells("PF9me", (F8_TEXT_COL + i - 3) * 10, me,
 	    (F8_TEXT_COL + i) * 10, me + 16) == 1 &&
 	    cells("PF9mepast", (F8_TEXT_COL + i) * 10, me, 1270,
-	    me + 16) == 0 &&
-	    (g == 0 || cells("PF9me2", (F8_TEXT_COL + g - 3) * 10,
-	    me + 20, (F8_TEXT_COL + g) * 10, me + 36) == 1) &&
-	    cells("PF9me2past", (F8_TEXT_COL + (g > 0 ? g : 0)) * 10,
-	    me + 20, 1270, me + 36) == 0,
-	    "F9 says this host's Intel ME from the monitor, and what it is");
+	    me + 16) == 0,
+	    "F9 says this host's Intel ME from the monitor, on its last line");
 	stop();
 }
 

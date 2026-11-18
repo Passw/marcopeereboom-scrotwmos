@@ -23,9 +23,9 @@
  * them; the help page from the same table, every state's keys; the
  * popup's box centred, held to its rows and its width as drawn, its keys
  * routed; a line cut with its mark; the title bar's alerts and world; F7's
- * keys per state; and no parenthesis in any F1 to F8 screen text.
+ * keys per state; and no parenthesis in any F1 to F9 screen text.
  *
- * test_fscreen -r prints F1 to F8 as text, a screen per state, for a
+ * test_fscreen -r prints F1 to F9 as text, a screen per state, for a
  * reviewer to read: each screen's rows from its wl_fN.c in the frame
  * wl_panel.c draws, 112 x 30; F7's device detail and popups from a fake
  * sysfs made here.  A '#' left of the frame marks the selected row, drawn
@@ -41,10 +41,12 @@
 #include "bin/swm-wl/wl_f6.h"
 #include "bin/swm-wl/wl_f7.h"
 #include "bin/swm-wl/wl_f8.h"
+#include "bin/swm-wl/wl_f9.h"
 #include "bin/swm-wl/wl_fscreen.h"
 #include "lib/libcompat/strl.h"
 #include "lib/libsession/alert.h"
 #include "lib/libsession/gpu_top.h"
+#include "lib/libsession/session.h"	/* NET_TRUNK_NAME */
 #include "regress/tally.h"
 
 #include <sys/stat.h>
@@ -891,6 +893,333 @@ render_f7(void)
 	(void)snprintf(rm, sizeof(rm), "rm -rf -- '%s'", f7_root);
 	if (system(rm) != 0)
 		tally_detail("%s left", f7_root);
+	screen = s;
+	title = ti;
+	tabs = ta;
+}
+
+/*
+ * F9 as wl_panel.c lays it out, wl_f9.c's words: a box with a GPU whose
+ * ROM waits, a NIC measured, a Wi-Fi card that waits for its measure, a
+ * NIC in the net VM; two VT-d units, two records.  Line k of its body at
+ * body(k - 1): the approval on 1, the fixed lines from 3, the scrolled
+ * lines a line under the gpus line, the ME on the body's last.
+ */
+static const struct {
+	const char	*addr;
+	unsigned int	 vendor, device, cls;
+	int		 group;
+	const char	*drv;
+} f9fn[] = {
+	{ "0000:00:00.0", 0x8086, 0x7d14, 0x060000, 1, "" },
+	{ "0000:00:02.0", 0x8086, 0x7d55, 0x030000, 0, "i915" },
+	{ "0000:00:14.0", 0x8086, 0x7e7d, 0x0c0330, 7, "xhci_hcd" },
+	{ "0000:00:14.3", 0x8086, 0x7e40, 0x028000, 7, "" },
+	{ "0000:01:00.0", 0x10de, 0x2684, 0x030000, 16, "vfio-pci" },
+	{ "0000:58:00.0", 0x8086, 0x125c, 0x020000, 13, "pci-stub" },
+	{ "0000:59:00.0", 0x8086, 0x15f3, 0x020000, 14, "vfio-pci" },
+};
+#define F9FN		(sizeof(f9fn) / sizeof(f9fn[0]))
+#define F9_BODY		(ROWS - 7)	/* panel_body */
+#define F9_DEV0		8	/* the scrolled lines: the groups said */
+
+static struct gpu_fn			f9g[F9FN];
+static struct helper_gpu_status		f9gs;
+static struct helper_gpu_roms		f9roms;
+static struct helper_net_status		f9ns;
+static struct f9_table			f9t;
+static struct f9_view			f9v;
+static struct f9_detail			f9d;
+
+static struct helper_gpu *
+f9_gs(const char *addr, uint8_t cls, uint8_t where, uint8_t net)
+{
+	struct helper_gpu	*h = &f9gs.g[f9gs.n++];
+	size_t			 p;
+
+	memset(h, 0, sizeof(*h));
+	(void)snprintf(h->addr, sizeof(h->addr), "%s", addr);
+	h->cls = cls;
+	h->where = where;
+	h->net = net;
+	h->first = 0;
+	for (p = 0; p < HELPER_GPU_PATHS; p++)
+		h->row[p] = GPU_ROW_NONE;
+	return (h);
+}
+
+static void
+f9_box(void)
+{
+	struct helper_gpu	*h;
+	struct helper_gpu_rom	*r;
+	size_t			 i;
+
+	memset(f9g, 0, sizeof(f9g));
+	for (i = 0; i < F9FN; i++) {
+		(void)snprintf(f9g[i].addr, sizeof(f9g[i].addr), "%s",
+		    f9fn[i].addr);
+		f9g[i].vendor = f9fn[i].vendor;
+		f9g[i].device = f9fn[i].device;
+		f9g[i].cls = f9fn[i].cls;
+		f9g[i].cls_ok = 1;
+		f9g[i].group = f9fn[i].group;
+		(void)snprintf(f9g[i].drv, sizeof(f9g[i].drv), "%s",
+		    f9fn[i].drv);
+	}
+	memset(&f9gs, 0, sizeof(f9gs));
+	f9gs.box = GPU_BOX_READ;
+	h = f9_gs("0000:00:02.0", GPU_CLASS_DISPLAY, GPU_DISPLAY, 0);
+	h->paths = GPU_NCTX | GPU_GFXVM;
+	h = f9_gs("0000:01:00.0", GPU_CLASS_DISPLAY, GPU_SECOND, 0);
+	h->vendor = 0x10de;
+	h->device = 0x2684;
+	h->held = 1;
+	h->paths = GPU_VFIO;
+	h->hand = GPU_HAND_HELD;
+	h->hand_why = GPU_HELD_NO_RECORD;
+	h->rom_src = GPU_ROM_SRC_CARD;
+	h->rom_kib = 62;
+	h->bar_kib = 1024;
+	for (i = 0; i < gpu_nrows; i++)
+		if (gpu_rows[i].vendor == PCI_VENDOR_NVIDIA &&
+		    gpu_rows[i].where == GPU_SECOND &&
+		    gpu_rows[i].state == GPU_ALLOWED &&
+		    (gpu_rows[i].paths & GPU_VFIO) && h->row[2] == GPU_ROW_NONE)
+			h->row[2] = (uint16_t)i;
+	h = f9_gs("0000:00:14.3", GPU_CLASS_NETWORK, GPU_NET,
+	    HELPER_NET_UPLINK_UNMEASURED);
+	h->wifi = 1;
+	h = f9_gs("0000:58:00.0", GPU_CLASS_NETWORK, GPU_NET,
+	    HELPER_NET_UPLINK_NOT);
+	h->held = 1;
+	h = f9_gs("0000:59:00.0", GPU_CLASS_NETWORK, GPU_NET,
+	    HELPER_NET_UPLINK_HELD);
+	h->held = 1;
+	h->hand = GPU_HAND_IN_USE;
+	(void)snprintf(h->user, sizeof(h->user), "%s", NET_TRUNK_NAME);
+	memset(&f9ns, 0, sizeof(f9ns));
+	f9ns.uplink = HELPER_NET_UPLINK_HELD;
+	(void)snprintf(f9ns.measure_addr, sizeof(f9ns.measure_addr),
+	    "0000:58:00.0");
+	f9ns.measure_step = HELPER_NICM_STEP_OK;
+	f9ns.measure_ends = 3;
+	memset(&f9roms, 0, sizeof(f9roms));
+	f9roms.status = HELPER_ROMS_OK;
+	r = &f9roms.r[f9roms.n++];
+	(void)snprintf(r->addr, sizeof(r->addr), "0000:03:00.0");
+	r->vendor = 0x1002;
+	r->device = 0x73bf;
+	r->kind = HELPER_ROM_KIND_ROM;
+	r->src = GPU_ROM_SRC_CARD;
+	r->when = 1793000000;
+	r = &f9roms.r[f9roms.n++];
+	(void)snprintf(r->addr, sizeof(r->addr), "0000:59:00.0");
+	r->vendor = 0x8086;
+	r->device = 0x15f3;
+	r->kind = HELPER_ROM_KIND_NIC;
+	r->how = GPU_ROM_HOW_INSTALL;
+	r->when = 1793000000;
+	f9_table_fill(&f9t, f9g, F9FN, &f9gs, &f9roms, &f9ns);
+}
+
+/* F9's part: two VT-d units, the records, a line under each. */
+static int
+f9_part(void)
+{
+	return (2 + 2 + f9_rom_lines(&f9roms) + 1);
+}
+
+static void
+f9_part_at(int i, char *raw, size_t len)
+{
+	static const char	*unit[] = { "dmar0", "dmar1" };
+
+	raw[0] = '\0';
+	if (i == 0)
+		f9_unit_line(raw, len, NULL, false, 0, 0);
+	else if (i <= 2)
+		f9_unit_line(raw, len, unit[i - 1], false, 1ULL << 59,
+		    1ULL << 1 | 1ULL << 3 | 1ULL << 6);
+	else if (i > 3)
+		f9_rom_line(&f9roms, &f9t, i - 4, raw, len);
+}
+
+/* F9's table, the selection's row marked; its keys line under it. */
+static void
+f9_list(void)
+{
+	static const int	types[F9_GTYPES] = { 12, 1, 1, 0, 0 };
+	char			raw[RAW];
+	char			gp[128];
+	int			i, j, rows = F9_BODY - F9_DEV0, first = 0, s;
+
+	f9_view_fix(&f9v, &f9t, rows, f9_part());
+	f9_appr_line(raw, sizeof(raw), &f9t, &f9gs, "APPROVE", "");
+	body(0, raw);
+	f9_cpu_line(raw, sizeof(raw), "VT-x");
+	body(2, raw);
+	f9_iommu_line(raw, sizeof(raw), "VT-d", 2);
+	body(3, raw);
+	f9_groups_line(raw, sizeof(raw), 14, types);
+	body(4, raw);
+	f9_gpus_line(&f9gs, gp, sizeof(gp));
+	(void)snprintf(raw, sizeof(raw), F9_FIXED, "gpus", gp);
+	body(5, raw);
+	for (i = 0; i < rows; i++) {
+		if ((j = f9_view_line(&f9v, &f9t, rows, f9_part(), i, raw,
+		    sizeof(raw))) >= 0)
+			f9_part_at(j, raw, sizeof(raw));
+		body(F9_DEV0 - 1 + i, raw);
+	}
+	f9_me_line(raw, sizeof(raw), true, "Intel ME", "16.1.30.2307");
+	body(F9_BODY - 1, raw);
+	s = f9_view_sel(&f9v, &f9t, rows, f9_part());
+	sel = s >= 0 ? 4 + F9_DEV0 + s : -1;
+	put(ROWS - 1, 2, keys(&f9_keys_list, f9_view_state(&f9v, &f9t, rows,
+	    f9_part()), WIDTH, &first));
+}
+
+/* Device addr opened, its lines in the body; its keys line. */
+static void
+f9_open(const char *addr)
+{
+	char	raw[RAW];
+	int	i, first = 0;
+
+	for (i = 0; i < f9t.n && strcmp(f9t.d[i].addr, addr) != 0; i++)
+		;
+	(void)f9_detail_open(&f9d, &f9t, i);
+	f9_detail_fill(&f9d, &f9t, &f9gs, &f9roms, NULL, NULL);
+	for (i = 0; i < F9_BODY; i++) {
+		f9_detail_line(&f9d, WIDTH, F9_BODY, i, raw, sizeof(raw));
+		body(i, raw);
+	}
+	put(ROWS - 1, 2, keys(&f9_keys_open, f9_detail_state(&f9d, WIDTH,
+	    F9_BODY), WIDTH, &first));
+}
+
+/* p over what is drawn, its keys on the keys line. */
+static void
+f9_popup(const struct panel_popup *p)
+{
+	struct panel_box	b;
+	char			raw[RAW];
+	int			i, r, c;
+
+	panel_popup_box(&b, p, COLS - 4, BODY);
+	panel_box_at(&b, ROWS - 6, COLS, &r, &c);
+	for (i = 0; i < b.n; i++)
+		put(4 + r + i, c, b.line[i]);
+	panel_popup_keys(raw, sizeof(raw), p);
+	memset(&scr[ROWS - 1][2], ' ', COLS - 2);
+	put(ROWS - 1, 2, raw);
+}
+
+/* The selection moved to device addr's row. */
+static void
+f9_select(const char *addr)
+{
+	int	i;
+
+	f9v.sel = f9t.nrec;
+	for (i = 0; i < f9t.n && strcmp(f9t.d[i].addr, addr) != 0; i++)
+		(void)f9_view_key(&f9v, &f9t, F9_BODY - F9_DEV0, f9_part(),
+		    F9_DOWN);
+}
+
+/* F9 as text: its frame's words F9's while it prints, then back. */
+static void
+render_f9(void)
+{
+	const char	*s = screen, *ti = title, *ta = tabs;
+	struct f9_pop	 p;
+	int		 first = 0;
+
+	screen = "F9";
+	title = " scrotwmos   MOD+F9 iommu";
+	tabs = " F1   F2   F3   F4   F5   F6   F7   F8   F9 iommu   F10   F11   "
+	    "F12 ";
+	f9_box();
+	memset(&f9v, 0, sizeof(f9v));
+
+	frame("");
+	f9_list();
+	show("table, a record selected");
+	tally_check(strcmp(keys(&f9_keys_list, f9_view_state(&f9v, &f9t,
+	    F9_BODY - F9_DEV0, f9_part()), WIDTH, &first), "Esc close    "
+	    "Up/Down select    PgUp/PgDn scroll    "
+	    "Enter open    d delete    h help") == 0,
+	    "F9 on a record: Enter open, d delete, h help");
+
+	frame("");
+	f9_select("0000:00:14.3");
+	f9_list();
+	show("table, a Wi-Fi card that waits for its measure selected");
+	first = 0;
+	tally_check(strcmp(keys(&f9_keys_list, f9_view_state(&f9v, &f9t,
+	    F9_BODY - F9_DEV0, f9_part()), WIDTH, &first), "Esc close    "
+	    "Up/Down select    PgUp/PgDn scroll    "
+	    "Enter open    m measure    h help") == 0,
+	    "F9 on a card that waits: m measure, no d");
+
+	frame("");
+	help_page(&f9_keys_list, PANEL_S_ROWS | PANEL_S_SCROLLS, WIDTH);
+	show("help page, h on the table");
+
+	frame("");
+	f9_open("0000:00:14.3");
+	show("drill-down, Wi-Fi card that waits for its measure");
+	tally_check(strcmp(keys(&f9_keys_open, f9_detail_state(&f9d, WIDTH,
+	    F9_BODY), WIDTH, &first), "Esc back    Enter measure    h help") ==
+	    0, "F9 drill-down: Esc back, Enter its act");
+
+	frame("");
+	f9_open("0000:00:14.3");
+	f9d.ask = true;
+	f9d.ask_act = F9_ACT_MEASURE;
+	f9_pop_ask(&p, &f9d, &f9t, &f9gs);
+	f9_popup(&p.p);
+	show("popup, Enter on the Wi-Fi card: measure");
+
+	frame("");
+	f9_open("0000:58:00.0");
+	show("drill-down, network card measured");
+	frame("");
+	f9_open("0000:58:00.0");
+	f9d.ask = true;
+	f9d.ask_act = F9_ACT_NIC;
+	f9_pop_ask(&p, &f9d, &f9t, &f9gs);
+	f9_popup(&p.p);
+	show("popup, Enter on the card measured: approve, 3 sessions");
+
+	frame("");
+	f9_open("0000:01:00.0");
+	show("drill-down, GPU whose ROM waits");
+	frame("");
+	f9_open("0000:01:00.0");
+	f9d.ask = true;
+	f9d.ask_act = F9_ACT_ROM;
+	(void)ans_pass_key(&f9d.pw, ANS_PASS_CHAR, "s", 1);
+	(void)ans_pass_key(&f9d.pw, ANS_PASS_CHAR, "e", 1);
+	(void)ans_pass_key(&f9d.pw, ANS_PASS_CHAR, "c", 1);
+	f9_pop_ask(&p, &f9d, &f9t, &f9gs);
+	f9_popup(&p.p);
+	show("popup, Enter on the GPU: its ROM, the password typed");
+	ans_pass_clear(&f9d.pw);
+
+	frame("");
+	memset(&f9v, 0, sizeof(f9v));
+	f9_list();
+	f9_pop_delete(&p, &f9roms.r[0]);
+	f9_popup(&p.p);
+	show("popup, d on the ROM record");
+	frame("");
+	f9v.sel = 1;
+	f9_list();
+	f9_pop_delete(&p, &f9roms.r[1]);
+	f9_popup(&p.p);
+	show("popup, d on the NIC record");
 	screen = s;
 	title = ti;
 	tabs = ta;
@@ -2289,7 +2618,7 @@ main(int argc, char *argv[])
 	while ((ch = getopt(argc, argv, "r")) != -1)
 		if (ch == 'r')
 			print = true;
-	tally_plan(107);
+	tally_plan(110);
 	test_keys();
 	test_help();
 	test_popup();
@@ -2313,6 +2642,7 @@ main(int argc, char *argv[])
 	render6();
 	render_f7();
 	f8_render();
-	tally_check(parens == 0, "no parenthesis in F1 to F8 screen text");
+	render_f9();
+	tally_check(parens == 0, "no parenthesis in F1 to F9 screen text");
 	return (tally_done());
 }

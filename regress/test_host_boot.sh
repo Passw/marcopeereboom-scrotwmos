@@ -337,10 +337,10 @@ WHY=$(SWM_WPASS="$TEST_PASS" ram_why "$SCAN" "$RAM/ram.elf" "$WORK/esp" \
 # "VT-d, 1 unit" -- its last three cells lit (to x 208 at 1280x800, 8-pixel
 # cells from x 8) and dark past them -- and the two non-bridge functions of
 # the ICH9 device (00:1f.2, 00:1f.3), one group, marked shared (x 624..672).
-# The panel's body line i is at y 64 + 16 * i (its iommu line, 2, at 96..112).
-# Its rows are not fixed: the scrolled lines start two lines under the
-# approval ("panel 9: approve line N"); the part above the device table (its
-# units, the ME's note, the records) is as many lines as the panel says
+# The panel's body line i is at y 64 + 16 * i (its iommu line, 4, at 128..144,
+# under the approval and the cpu).  Its rows are not fixed: the scrolled
+# lines start on the line the panel says ("panel 9: table line N"); the part
+# above the device table (its units, the records) is as many lines as it says
 # ("panel 9: part N lines", in the console's log); then the devices' header,
 # the seven devices straight under it, 00:1f.2 and 00:1f.3 the last two, the
 # bridges after them.  dark: ppm_region's share under its band (exit 1), not
@@ -350,17 +350,17 @@ dark() {
 	[ $? -eq 1 ]
 }
 f9_ok() {
-	"$PPM" "$1" $(($2 - 24)) 96 "$2" 112 1 100 >/dev/null 2>&1 &&
-	    dark "$1" "$3" 96 1270 112
+	"$PPM" "$1" $(($2 - 24)) 128 "$2" 144 1 100 >/dev/null 2>&1 &&
+	    dark "$1" "$3" 128 1270 144
 }
 # The y of the device row d (1..7) on a boot whose log is $1, or nothing.
 f9_dev_y() {
-	_a=$(grep -a 'panel 9: approve line [0-9]*' "$1" | tail -1 |
-	    sed 's/.*panel 9: approve line \([0-9]*\).*/\1/')
+	_a=$(grep -a 'panel 9: table line [0-9]*' "$1" | tail -1 |
+	    sed 's/.*panel 9: table line \([0-9]*\).*/\1/')
 	_m=$(grep -a 'panel 9: part [0-9]* lines' "$1" | tail -1 |
 	    sed 's/.*panel 9: part \([0-9]*\) lines.*/\1/')
 	[ -n "$_a" ] && [ -n "$_m" ] &&
-	    echo $((64 + 16 * (_a + 2 + _m + $2)))
+	    echo $((64 + 16 * (_a + _m + $2)))
 }
 _y=$(f9_dev_y "$LOG" 6)
 f9_ok "$WORK/f9.ppm" 208 212 && [ -n "$_y" ] &&
