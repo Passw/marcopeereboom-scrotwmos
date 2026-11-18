@@ -73,10 +73,11 @@
 #	      itself reach 192.0.2.1:8080, the guest's listener on 80; a
 #	      spoofed source of the subnet's sends the guest no segment;
 #	      the guest's own
-#	      connect to it (hairpin) not its forward; a port the host
-#	      listens on (udp 53) refused, then, its socket gone, the LAN
-#	      host's unanswered query's flow flushed at the add of udp 53
-#	      to the guest's dns_serve, which answers the next; after the heal
+#	      connect to it (hairpin) not its forward; the box's own udp
+#	      53 refused; a port the host listens on (udp 5353) refused,
+#	      then, its socket gone, the LAN host's unanswered query's flow
+#	      flushed at the add of udp 5353 to the guest's dns_serve on
+#	      53, which answers the next; after the heal
 #	      the forward is back, and a session's client on its port, its
 #	      session's rules gone, reaches none (the guest's log); vm port
 #	      rm and the HUP: gone, its flows flushed, said; then a
@@ -108,6 +109,8 @@ set -u
 B="${1:-../build/regress}"
 case "$B" in /*) ;; *) B="$PWD/$B" ;; esac
 SWMTOOL="$(cd "$(dirname "$0")/.." && pwd)/build/installer/swmtool"
+# The inner run's most, and its namespaces' holders' life: they outlive it.
+RUN_S=300
 
 # In the namespaces; each result a KEY=value line in $W/res.
 if [ "${2:-}" = inner ]; then
@@ -120,8 +123,8 @@ if [ "${2:-}" = inner ]; then
 	# up.  0, or 1.
 	peer() {
 		mkfifo "$W/peer.fifo" || return 1
-		unshare --net sh -c 'echo in > "$1"; exec sleep 180' sh \
-		    "$W/peer.fifo" &
+		unshare --net sh -c 'echo in > "$1"; exec sleep "$2"' sh \
+		    "$W/peer.fifo" "$RUN_S" &
 		P=$!
 		timeout 10 head -n 1 "$W/peer.fifo" > /dev/null
 		_r=$?
@@ -561,7 +564,13 @@ if [ "${2:-}" = inner ]; then
 	at "$O" ip addr add 10.83.87.9/32 dev oo0 &&
 	    at "$O" ip route add 192.0.2.1/32 dev oo0 src 10.83.87.9 &&
 	    echo "SPOOFFWDSET=yes" >> "$W/res"
-	_s=$(segs "$G")
+	# the earlier probes' last segments in first: G's count still.
+	_s=$(segs "$G") _t=-1
+	while [ "$_s" != "$_t" ]; do
+		_t=$_s
+		sleep 0.5
+		_s=$(segs "$G")
+	done
 	at "$O" "$B/netprobe" n tcp 192.0.2.1 8080 > /dev/null 2>&1
 	echo "SPOOFSEGS=$(($(segs "$G") - _s))" >> "$W/res"
 	at "$O" ip route del 192.0.2.1/32
@@ -572,17 +581,27 @@ if [ "${2:-}" = inner ]; then
 	echo "HAIRPIN='$(at "$G" "$B/netprobe" n tcp 192.0.2.1 8080 2>&1)'" \
 	    >> "$W/res"
 	echo "HAIRPINLOG=$(($(wc -l < "$W/bulk.out") - _b))" >> "$W/res"
-	# udp: a port the host listens on (the gateway's dns_serve, udp 53)
+	# udp: the box's own port (udp 53) refused, whatever listens; a
+	# port the host listens on (a dns_serve of the gateway's on 5353)
 	# refused; that dns_serve gone, the LAN host's query to the host's
-	# 53 unanswered, its flow the host's; udp 53 to the guest's
-	# dns_serve, the HUP: that flow flushed, said, and the next query
-	# answered by the guest; then removed.
+	# 5353 unanswered, its flow the host's; udp 5353 to the guest's
+	# dns_serve on 53, the HUP: that flow flushed, said, and the next
+	# query answered by the guest; then removed.
 	"$SWMTOOL" vm port g add udp:53:53 > "$W/port53.out" 2>&1
 	echo "PORT53=$?" >> "$W/res"
-	grep -q "the host listens" "$W/port53.out" &&
+	grep -q "the box's own port" "$W/port53.out" &&
 	    echo "PORT53_SAID=yes" >> "$W/res"
-	kill "$DGW"
-	wait "$DGW" 2> /dev/null
+	"$B/dns_serve" 10.83.87.1 198.51.100.1 60 5353 > "$W/dnsgw5.out" \
+	    2>&1 &
+	DGW5=$!
+	PIDS="$PIDS $!"
+	waitline "$W/dnsgw5.out" 10 "up on" || setup_no
+	"$SWMTOOL" vm port g add udp:5353:53 > "$W/port5353.out" 2>&1
+	echo "PORTLISTEN=$?" >> "$W/res"
+	grep -q "the host listens" "$W/port5353.out" &&
+	    echo "PORTLISTEN_SAID=yes" >> "$W/res"
+	kill "$DGW5" "$DGW"
+	wait "$DGW5" "$DGW" 2> /dev/null
 	at "$G" "$B/dns_serve" 10.83.87.5 198.51.100.5 120 > "$W/dnsg.out" \
 	    2>&1 &
 	PIDS="$PIDS $!"
@@ -590,11 +609,11 @@ if [ "${2:-}" = inner ]; then
 	echo "nameserver 192.0.2.1" > "$W/host.resolv"
 	hostq() {
 		at "$O" unshare --mount sh -c 'mount --bind "$1" \
-		    /etc/resolv.conf && exec "$2" q dns probe.test' sh \
+		    /etc/resolv.conf && exec "$2" q dns probe.test 5353' sh \
 		    "$W/host.resolv" "$B/netprobe" > "$W/udp.out" 2>&1
 	}
 	hostq
-	"$SWMTOOL" vm port g add udp:53:53 > "$W/portudp.out" 2>&1
+	"$SWMTOOL" vm port g add udp:5353:53 > "$W/portudp.out" 2>&1
 	echo "PORTUDP=$?" >> "$W/res"
 	_l=$(wc -l < "$W/vmnat.out")
 	kill -HUP "$V"
@@ -604,7 +623,7 @@ if [ "${2:-}" = inner ]; then
 	hostq
 	grep -q 'DNS-OK' "$W/udp.out" && echo "UDPFWD=yes" >> "$W/res"
 	echo "UDPQ=$(grep -c ' type 1$' "$W/dnsg.out")" >> "$W/res"
-	"$SWMTOOL" vm port g rm udp:53:53 > /dev/null 2>&1
+	"$SWMTOOL" vm port g rm udp:5353:53 > /dev/null 2>&1
 	kill -HUP "$V"
 	said UDP_RM_SAID 'nth "vmnat0: 1 forward$" 2'
 
@@ -950,12 +969,8 @@ if [ "${2:-}" = inner ]; then
 	# X behind it.  The watch stopped: the host's pings of H's .6 go
 	# out that port by the bridge's table, and the pins' way out drops
 	# them: X takes none.  The watch on: the port deleted, said; H
-	# answers again.
-	# rxp PID LINK: LINK's received packets in PID's namespace.
-	rxp() {
-		at "$1" awk -v l="$2:" '{ sub(/:/, ": ") } $1 == l { print $3 }' \
-		    /proc/net/dev
-	}
+	# answers again.  X's count is of the pings alone, their payload
+	# SWMTM: a broadcast of another guest's in the meantime is none.
 	peer swmq0e0e0e0 xg0 || setup_no
 	X=$P PIDS="$PIDS $P"
 	ip link set swmq0e0e0e0 master vmnat0 || setup_no
@@ -964,9 +979,12 @@ if [ "${2:-}" = inner ]; then
 	ip neigh replace 10.83.87.6 lladdr 52:54:00:0d:0e:0f dev vmnat0 \
 	    nud permanent
 	ip link set swmq0e0e0e0 address 52:54:00:0d:0e:0f
-	_rx=$(rxp "$X" xg0)
-	ping -c 3 -i 0.2 -W 1 10.83.87.6 > /dev/null 2>&1
-	echo "TM_TAKEN=$(($(rxp "$X" xg0) - ${_rx:-0}))" >> "$W/res"
+	at "$X" "$B/frame_send" -r xg0 SWMTM 3 > "$W/tm.out" 2>&1 &
+	_r=$!
+	sleep 0.5
+	ping -c 3 -i 0.2 -W 1 -p 53574d544d 10.83.87.6 > /dev/null 2>&1
+	wait "$_r"
+	echo "TM_TAKEN=$(cat "$W/tm.out")" >> "$W/res"
 	kill -CONT "$V"
 	said TM_SAID 'waitline "$W/vmnat.out" 10 \
 	    "swmq0e0e0e0: its MAC set since it was made: deleted"'
@@ -981,6 +999,7 @@ if [ "${2:-}" = inner ]; then
 	# reached.
 	at "$H" "$B/bulk_serve" 0.0.0.0 80 5 120 > "$W/hbulk.out" 2>&1 &
 	PIDS="$PIDS $!"
+	at "$H" ip route replace default via 10.83.87.1
 	for _n in 8 11 64; do
 		{
 			printf '%s\n' "netdev: bridge,id=n1,br=vmnat0" \
@@ -1035,7 +1054,7 @@ done
 W=$(mktemp -d "${TMPDIR:-/tmp}/byolvmnat.XXXXXX") || exit 1
 trap 'rm -rf "${W:?}"' EXIT
 
-timeout 180 unshare --net --mount --fork sh "$0" "$B" inner "$W"
+timeout "$RUN_S" unshare --net --mount --fork sh "$0" "$B" inner "$W"
 [ -r "$W/res" ] || skip "the namespaces did not run"
 . "$W/res"
 [ "${ETC:-}" = no ] && skip "no overlay on /etc"
@@ -1223,7 +1242,7 @@ fi
     fail "fwd: port ${PORT:-?}, YAML ${PORTYAML:-no}, said ${FWD_SAID:-no}" \
     "$(cat "$W/port.out")"
 [ "${FWD_ADD_CT:-}" = yes ] &&
-    pass "fwd: the LAN host's unanswered flow to 53 flushed at the add, said" ||
+    pass "fwd: the LAN host's unanswered flow to 5353 flushed at the add, said" ||
     fail "fwd: add: no flow flushed said" "$(cat "$W/vmnat.out")"
 [ "${FWDLAN:-}" = "NETPROBE n TCP-OK" ] &&
     pass "fwd: the LAN host reaches the host's 8080, the guest's 80 answers" ||
@@ -1241,14 +1260,16 @@ fi
 [ "${PORTUDP:-}" = 0 ] && [ "${UDP_SAID:-}" = yes ] &&
     [ "${UDPFWD:-}" = yes ] && [ "${UDPQ:-}" = 1 ] &&
     [ "${UDP_RM_SAID:-}" = yes ] &&
-    pass "fwd: udp 53 to the guest's resolver, the LAN host's query answered" ||
+    pass "fwd: udp 5353 to the guest's resolver, the LAN host's query answered" ||
     fail "fwd: udp: port ${PORTUDP:-?}, said ${UDP_SAID:-no}," \
     "answered ${UDPFWD:-no}, queries ${UDPQ:-?}, rm ${UDP_RM_SAID:-no}" \
     "$(cat "$W/udp.out" 2>/dev/null)"
-[ "${PORT53:-}" = 1 ] && [ "${PORT53_SAID:-}" = yes ] &&
-    pass "fwd: a port the host listens on refused, said" ||
-    fail "fwd: udp 53: ${PORT53:-?}, said ${PORT53_SAID:-no}" \
-    "$(cat "$W/port53.out")"
+[ "${PORT53:-}" = 2 ] && [ "${PORT53_SAID:-}" = yes ] &&
+    [ "${PORTLISTEN:-}" = 1 ] && [ "${PORTLISTEN_SAID:-}" = yes ] &&
+    pass "fwd: the box's own udp 53 refused, and a port the host listens on, said" ||
+    fail "fwd: udp 53: ${PORT53:-?}, said ${PORT53_SAID:-no}; 5353:" \
+    "${PORTLISTEN:-?}, said ${PORTLISTEN_SAID:-no}" \
+    "$(cat "$W/port53.out" "$W/port5353.out")"
 [ "${FWD_HEALED:-}" = "NETPROBE n TCP-OK" ] &&
     pass "fwd: the rules flushed and laid again, the forward with them" ||
     fail "fwd: healed ${FWD_HEALED:-?}"

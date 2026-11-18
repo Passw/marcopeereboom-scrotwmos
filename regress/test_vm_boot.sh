@@ -61,6 +61,8 @@
 #	       t3's held by qemu refused, a new one refused, and a setuid
 #	       qemu-bridge-helper (when there) refuses lan0 with no
 #	       bridge.conf
+#   tapname    t4, a MAC ending as t3's: its tap's name t3's, held: the
+#	       start refused, said; t3's tap kept
 #   runit      fill's 06-vm.sh, as the box's stage 3 runs it: control/t's
 #	       QMP system_powerdown, the guest's power button, qemu ended
 #	       by it, no TERM; down
@@ -361,6 +363,19 @@ if [ "${2:-}" = inner ]; then
 			    > "$W/helper.out" 2>&1
 			echo "HELPERRC=$?" >> "$R"
 		fi
+		# t4: a hand-set MAC ending as t3's (12:34:03), its tap's name
+		# t3's, held by t3's qemu: the start refused, said; t3's tap
+		# kept, still lan0's
+		sed 's/t3/t4/g; s/mac=52:54:00:12:34:03/mac=02:00:00:12:34:03/' \
+		    "$VD/t3.yaml" > "$VD/t4.yaml"
+		"$SWMTOOL" vm start t4 > "$W/start4.out" 2>&1
+		echo "T4START=$?" >> "$R"
+		"$SWMTOOL" vm stop t4 > /dev/null 2>&1
+		grep -rqs "swmq1234030: a running VM's tap" /var/log/vm-t4 &&
+		    echo "T4SAID=yes" >> "$R"
+		ip -o link show master lan0 2>/dev/null | grep -q swmq1234030 &&
+		    echo "T3TAPKEPT=yes" >> "$R"
+		"$SWMTOOL" vm rm t4 > /dev/null 2>&1
 		# top: t3's row, its tap's rates
 		{ sleep 3; printf q; sleep 0.5; } |
 		    timeout 30 script -qec "$SWMTOOL vm top" /dev/null \
@@ -423,7 +438,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=31
+PLAN=34
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 for _p in unshare qemu-system-x86_64 runsvdir modprobe zstd cpio sha256sum \
@@ -528,12 +543,12 @@ if grep -qx \
     awk '$1 == "t1" && $2 == "up" && $3 ~ /^[0-9]+(\.[0-9])?$/ &&
     $4 ~ /^[0-9.]+[BKMG]$/ && $5 ~ /^[0-9.]+[BKMG]$/ &&
     $6 ~ /^[0-9.]+[BKMG]$/ && $7 == "-" && $8 == "-" &&
-    $9 ~ /^[0-9]+s$/ { ok = 1 }
+    $9 ~ /^([0-9]+[dhms])+$/ { ok = 1 }
     END { exit !ok }' "$W/top.txt" &&
     grep -qx 'bad  *down  *-  *-  *-  *-  *-  *-  *- *' "$W/top.txt"; then
 	pass "top: t1 up, its cpu%, rss, disk rates, no tap -, uptime; bad down, -"
 else
-	tail -12 "$W/top.txt"
+	grep -a -E "^(name|t1|t2|bad) " "$W/top.txt" | tail -8
 	fail "top: no row of t1's numbers"
 fi
 if [ "$(cat "$W/toprc" 2>/dev/null)" = 0 ] && [ -s "$W/tty4" ] &&
@@ -695,6 +710,14 @@ else
 	fail "refused: ${BAD:-?}"
 fi
 # lan0
+if [ "${T4START:-}" = 1 ] && [ "${T4SAID:-}" = yes ] &&
+    [ "${T3TAPKEPT:-}" = yes ]; then
+	pass "lan0: t4's MAC ends as t3's: its start refused, said; t3's tap kept"
+else
+	cat "$W/start4.out" 2>/dev/null
+	fail "lan0: t4 start ${T4START:-?}, said ${T4SAID:-no}, t3's tap" \
+	    "${T3TAPKEPT:-gone}"
+fi
 if [ "${BRIDGE:-}" = yes ] && [ "${BRSTART:-}" = 0 ] &&
     [ "${BRIF:-}" = swmq1234030 ] &&
     grep -aq "vm_guest_init: lease 10.9.0.50 on " "$W/serial3.log" &&

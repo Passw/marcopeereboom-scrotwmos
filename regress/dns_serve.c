@@ -16,14 +16,14 @@
 
 /*
  * dns_serve -- the LAN's resolver for test_vm_switch and
- * test_byol_vmnat: on ADDR:53, UDP and TCP (a 2-byte length before each
+ * test_byol_vmnat: on ADDR:53 (or PORT), UDP and TCP (a 2-byte length before each
  * message, one query a connection), every A query is answered with
  * ANSWER, any other type with no record, until SECONDS have passed.  A
  * test fixture, not a resolver: it reads the question's name only to
  * find where it ends.  Prints one line a query: its peer and its type,
  * and " tcp" for one over TCP.
  *
- * usage: dns_serve ADDR ANSWER SECONDS
+ * usage: dns_serve ADDR ANSWER SECONDS [PORT]
  */
 
 #include <sys/socket.h>
@@ -131,11 +131,11 @@ main(int argc, char *argv[])
 	time_t			end;
 	int			s, t, qtype, on = 1;
 
-	if (argc != 4)
-		errx(2, "usage: dns_serve ADDR ANSWER SECONDS");
+	if (argc != 4 && argc != 5)
+		errx(2, "usage: dns_serve ADDR ANSWER SECONDS [PORT]");
 	memset(&sin, 0, sizeof(sin));
 	sin.sin_family = AF_INET;
-	sin.sin_port = htons(53);
+	sin.sin_port = htons(argc == 5 ? atoi(argv[4]) : 53);
 	if (inet_pton(AF_INET, argv[1], &sin.sin_addr) != 1 ||
 	    inet_pton(AF_INET, argv[2], &ans) != 1)
 		errx(2, "not an address");

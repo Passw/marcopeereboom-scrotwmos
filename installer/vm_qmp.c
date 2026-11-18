@@ -548,7 +548,13 @@ qmp_next(struct qmp *q, long long end, char *desc, size_t cap)
 	enum qmp_kind	k;
 	ssize_t		len;
 
+	/*
+	 * The clock before each line: a flood keeps a line in b and the
+	 * socket readable, so neither the buffer nor poll ever waits.
+	 */
 	for (;;) {
+		if (qmp_left(end) == 0)
+			return (QMP_BAD);
 		if ((len = qmp_line(q)) >= 0) {
 			k = qmp_msg(q->b, (size_t)len, desc, cap);
 			qmp_drop(q, (size_t)len);

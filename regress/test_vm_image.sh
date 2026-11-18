@@ -406,7 +406,7 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" vm image rm base-1 > "$W/ir4.out" 2>&1; RC=$?
 	t "image rm: no image refused" '[ $RC = 1 ] && grep -q "base-1: no image" "$W/ir4.out"'
 	"$SWMTOOL" vm rm s2 > /dev/null 2>&1
-	t "rm: the clone's password shredded" '[ ! -e $VD/s2.pass ] && [ -z "$(ls -A $VD | grep -v "^images$\|^\.lock$")" ]'
+	t "rm: the clone's password shredded; left the images, the lock, vmnat0's top address" '[ ! -e $VD/s2.pass ] && [ -z "$(ls -A $VD | grep -v "^images$\|^\.lock$\|^\.nat_top$")" ]'
 	tally_done
 fi
 

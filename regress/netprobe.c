@@ -23,7 +23,7 @@
  * rootfs's libnss and the probe would measure glibc compatibility, not
  * the network.
  *
- * Usage: netprobe <tag> dns|dnstcp <name>
+ * Usage: netprobe <tag> dns <name> [port] | dnstcp <name>
  *        netprobe <tag> tcp <ipv4> <port>
  *        netprobe <tag> self
  *        netprobe <tag> mounts
@@ -94,7 +94,7 @@ resolv_nameserver(struct in_addr *out)
  * with our id, RCODE 0, and at least one answer.
  */
 static int
-probe_dns(const char *name, int tcp)
+probe_dns(const char *name, int tcp, int port)
 {
 	struct timeval		 tv = { PROBE_TIMEOUT_MS / 1000, 0 };
 	struct sockaddr_in	 sin;
@@ -144,7 +144,7 @@ probe_dns(const char *name, int tcp)
 
 	memset(&sin, 0, sizeof(sin));
 	sin.sin_family = AF_INET;
-	sin.sin_port = htons(DNS_PORT);
+	sin.sin_port = htons((uint16_t)port);
 	sin.sin_addr = ns;
 
 	/*
@@ -318,7 +318,8 @@ probe_mounts(void)
 static void
 usage(void)
 {
-	fprintf(stderr, "usage: netprobe <tag> dns|dnstcp <name> | "
+	fprintf(stderr, "usage: netprobe <tag> dns <name> [port] | "
+	    "dnstcp <name> | "
 	    "tcp <ipv4> <port> | self | mounts | xt | xthi | "
 	    "sock raw|packet|alg|vsock | "
 	    "msend <group> <port> | mrecv <group> <port> <ifaddr> <secs>\n");
@@ -445,10 +446,11 @@ main(int argc, char **argv)
 		usage();
 	tag = argv[1];
 
-	if (strcmp(argv[2], "dns") == 0 && argc == 4)
-		verdict("DNS", probe_dns(argv[3], 0));
+	if (strcmp(argv[2], "dns") == 0 && (argc == 4 || argc == 5))
+		verdict("DNS", probe_dns(argv[3], 0, argc == 5 ?
+		    atoi(argv[4]) : DNS_PORT));
 	else if (strcmp(argv[2], "dnstcp") == 0 && argc == 4)
-		verdict("DNSTCP", probe_dns(argv[3], 1));
+		verdict("DNSTCP", probe_dns(argv[3], 1, DNS_PORT));
 	else if (strcmp(argv[2], "tcp") == 0 && argc == 5)
 		verdict("TCP", probe_tcp(argv[3], argv[4]));
 	else if (strcmp(argv[2], "self") == 0 && argc == 3)

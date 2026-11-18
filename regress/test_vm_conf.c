@@ -184,10 +184,11 @@ joined(const struct vm_argv *a, size_t from, char *b, size_t n)
 
 /*
  * A qemu at the other end of a socket pair: say written, then, flood
- * set, flood again and again, 10 ms apart, until the socket is gone.
+ * set, flood again and again, gap us apart (0: none), until the socket
+ * is gone.
  */
 static pid_t
-peer(int fd[2], const char *say, const char *flood)
+peer(int fd[2], const char *say, const char *flood, useconds_t gap)
 {
 	pid_t	pid;
 
@@ -198,13 +199,15 @@ peer(int fd[2], const char *say, const char *flood)
 	if (write(fd[1], say, strlen(say)) < 0)
 		_exit(1);
 	while (flood != NULL && write(fd[1], flood, strlen(flood)) >= 0)
-		(void)usleep(10000);
+		if (gap > 0)
+			(void)usleep(gap);
 	_exit(0);
 }
 
 /* cmd run by qmp_exec against a peer: its result, its ms in *ms. */
 static int
-exec_against(const char *say, const char *flood, int64_t *ms)
+exec_against(const char *say, const char *flood, useconds_t gap,
+    int64_t *ms)
 {
 	struct qmp	*q;
 	pid_t		 pid;
@@ -214,7 +217,7 @@ exec_against(const char *say, const char *flood, int64_t *ms)
 	if ((q = calloc(1, sizeof(*q))) == NULL ||
 	    socketpair(AF_UNIX, SOCK_STREAM, 0, fd) != 0)
 		err(1, "peer");
-	if ((pid = peer(fd, say, flood)) < 0)
+	if ((pid = peer(fd, say, flood, gap)) < 0)
 		err(1, "fork");
 	(void)close(fd[1]);
 	q->fd = fd[0];
@@ -232,13 +235,15 @@ int
 main(void)
 {
 	struct vm_argv	a;
+	static char	flood[56 * 1024 + 1];
+	static const char ev[] = "{\"event\":\"X\"}\n";
 	char		why[256], got[1024], desc[64], small[4];
 	size_t		i;
 	int64_t		ms;
 	int		snap, rc;
 
 	tally_plan((int)(sizeof(conf) / sizeof(conf[0]) +
-	    sizeof(qmp) / sizeof(qmp[0])) + 17);
+	    sizeof(qmp) / sizeof(qmp[0])) + 18);
 
 	for (i = 0; i < sizeof(conf) / sizeof(conf[0]); i++) {
 		memset(&a, 0, sizeof(a));
@@ -406,19 +411,28 @@ main(void)
 	 */
 	(void)alarm(60);
 	tally_check(exec_against("{\"event\": \"X\"}\n{\"event\": \"Y\"}\n"
-	    "{\"return\": {}}\n", NULL, &ms) == 0,
+	    "{\"return\": {}}\n", NULL, 0, &ms) == 0,
 	    "qmp_exec: events, then its return");
-	tally_check(exec_against("{\"error\": {\"desc\": \"no\"}}\n", NULL,
+	tally_check(exec_against("{\"error\": {\"desc\": \"no\"}}\n", NULL, 0,
 	    &ms) == -1, "qmp_exec: its error");
-	rc = exec_against("", "{\"event\": \"X\"}\n", &ms);
+	rc = exec_against("", "{\"event\": \"X\"}\n", 10000, &ms);
 	tally_check(rc == -1 &&
 	    ms >= VM_QMP_REPLY_MS - 100 && ms < VM_QMP_REPLY_MS + 2000,
 	    "qmp_exec: events without end, let go at its deadline (%lld ms)",
 	    (long long)ms);
-	rc = exec_against("{\"ret", "x", &ms);
+	rc = exec_against("{\"ret", "x", 10000, &ms);
 	tally_check(rc == -1 &&
 	    ms >= VM_QMP_REPLY_MS - 100 && ms < VM_QMP_REPLY_MS + 2000,
 	    "qmp_exec: a line without end, let go at its deadline (%lld ms)",
+	    (long long)ms);
+	/* A flood with no gap, 56 KiB of events a write: lines always in. */
+	for (i = 0; i + sizeof(ev) <= sizeof(flood); i += sizeof(ev) - 1)
+		memcpy(flood + i, ev, sizeof(ev) - 1);
+	flood[i] = '\0';
+	rc = exec_against("", flood, 0, &ms);
+	tally_check(rc == -1 &&
+	    ms >= VM_QMP_REPLY_MS - 100 && ms < VM_QMP_REPLY_MS + 2000,
+	    "qmp_exec: events with no gap, let go at its deadline (%lld ms)",
 	    (long long)ms);
 
 	return (tally_done());

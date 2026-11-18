@@ -54,6 +54,7 @@
 #include "lib/libsession/beneath.h"
 #include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_tap.h"
+#include "lib/libsession/sysfs.h"
 
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -512,17 +513,27 @@ vm_become(uid_t uid, gid_t gid)
 
 /*
  * Tap t made, as root, a port of its bridge, up, over the rtnetlink
- * socket rq: one of its name left (a qemu gone, a tap made persistent by
- * its fd's holder) deleted first.  No owner, not persistent: no user
- * but the fd's holder reaches it.  Its fd, kept open across exec, or -1
- * said.
+ * socket rq: one of its name left (a tap made persistent by its fd's
+ * holder) deleted first.  One not persistent is held open, a running
+ * VM's (its name is its MAC's last three bytes: two VMs whose MACs end
+ * alike): refused, never deleted under it.  No owner, not persistent: no
+ * user but the fd's holder reaches it.  Its fd, kept open across exec,
+ * or -1 said.
  */
 static int
 vm_tap_make(int rq, const struct vm_tap *t)
 {
 	struct nl_link	br, l;
+	char		dir[PATH_MAX], fl[32];
 	int		fd;
 
+	(void)snprintf(dir, sizeof(dir), "/sys/class/net/%s", t->name);
+	if (nl_link_get(t->name, 0, &l) == 0 && sys_line(dir, "tun_flags", fl,
+	    sizeof(fl)) == 0 && !(strtoul(fl, NULL, 16) & IFF_PERSIST)) {
+		warnx("%s: a running VM's tap: its MAC ends as this one's, "
+		    "give one another MAC", t->name);
+		return (-1);
+	}
 	if (nl_link_get(t->name, 0, &l) == 0 && nl_link_del(rq, t->name) != 0) {
 		warn("%s: a stale one not deleted", t->name);
 		return (-1);
