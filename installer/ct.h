@@ -516,8 +516,17 @@ unsigned long	ct_range_new(const char *owner);
  */
 int	ct_scope(void);
 
-/* The ct user's ids, every container's run step's (ct.c).  0, or -1 said. */
+/*
+ * A run step's ids (ct.c): a user's own for their place; root's
+ * container's own, the line CT_IDS<name> (vm_ids); name NULL, or a
+ * container from before them, the ct user's.  ct_run_ids, the run's:
+ * root's container's made under CT_DIR's lock when it has none.  0, or
+ * -1 said.
+ */
+#define CT_IDS		"-ct-"		/* no user's name: a '-' first */
+_Static_assert(sizeof(CT_IDS) == sizeof(VM_IDS), "VM_IDS_MAX holds CT_IDS");
 int	ct_user(const char *name, uid_t *uid, gid_t *gid);
+int	ct_run_ids(const char *name, uid_t *uid, gid_t *gid);
 
 /* What the run step takes (ct_run.c). */
 struct ct_run {
@@ -550,17 +559,17 @@ struct ct_run {
 };
 
 /*
- * runit's run, as root: the cgroup laid, then as the ct user the
- * container started, its console served, its stop taken (ct_run.c).
- * Its exit status.
+ * runit's run, as root: its ids (ct_run_ids) and the cgroup laid, then
+ * as those ids the container started, its console served, its stop
+ * taken (ct_run.c).  Its exit status.
  */
 int	ct_run(struct ct_run *r);
 /*
  * Is pid name's pid 1: its cgroup exactly CT_CGROUP/<name>/ct (as its own
  * cgroup namespace's root says it), its real and effective uid uid, and,
  * ppid not 0, its parent ppid?  ct exec's (uid the range's root, after
- * pid 1 is its root) and the mover's (uid the ct user's, the run's
- * child, before).  The pid file is the ct user's to write; this is what
+ * pid 1 is its root) and the mover's (uid the run's, the run's
+ * child, before).  The pid file is the run's to write; this is what
  * root trusts.  ct_pid1_words on the texts of /proc/<pid>/cgroup and
  * /proc/<pid>/status (vm_deps.c), ct_pid1_is on the files (ct_run.c).
  * 1 or 0.
@@ -648,7 +657,7 @@ int	ct_cg_kill(const char *name, const char *sub);
 
 /*
  * The mark of name's stop that needed cgroup.kill, CT_RUN/<name>/killed:
- * the run's, the ct user's (ct.c).
+ * the run's (ct.c).
  */
 void	ct_killed_path(const char *name, char *b, size_t n);
 

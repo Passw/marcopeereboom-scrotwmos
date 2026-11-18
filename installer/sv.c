@@ -905,15 +905,15 @@ sv_user(const char *user, uid_t *uid, gid_t *gid)
 }
 
 int
-sv_become(const char *user, uid_t uid, gid_t gid)
+sv_become(uid_t uid, gid_t gid, const gid_t *group)
 {
-	if (initgroups(user, gid) != 0 || setgid(gid) != 0 ||
-	    setuid(uid) != 0) {
-		warn("user %s", user);
+	if (setgroups(group != NULL ? 1 : 0, group) != 0 ||
+	    setresgid(gid, gid, gid) != 0 || setresuid(uid, uid, uid) != 0) {
+		warn("uid %lu", (unsigned long)uid);
 		return (-1);
 	}
 	if (setuid(0) == 0) {
-		warnx("user %s: root again", user);
+		warnx("uid %lu: root again", (unsigned long)uid);
 		return (-1);
 	}
 	return (0);

@@ -245,20 +245,27 @@ int	vm_stop(const char *name);
 int	vm_restart(const char *name);
 
 /*
- * A VM's own ids (vm_image.c): one uid, its gid the same number, the
- * first of a range in /etc/subuid and /etc/subgid, the line VM_IDS<name>
+ * A guest's own ids (vm_image.c): one uid, its gid the same number, the
+ * first of a range in /etc/subuid and /etc/subgid, the line <ids><name>,
+ * ids VM_IDS for a VM, CT_IDS for root's container's run step
  * (ct_range_new's window, its checks ct_range's).  create and clone make
- * a VM's; rm spends them (CT_SPENT), never given again.  qemu runs as
- * them; the VM's disk, seed, vars and VM_RUN/<name> are theirs.  The
- * range's other ids are no one's.  vm_ids: 0; 1 when name has none, a VM
- * from before them; or -1 said.  vm_ids_take: name's made under VM_DIR's
- * lock, unless there by then, and what its YAML's drives name in VM_DIR
- * that the vm user owns made theirs, each by its fd; a failure spends
- * them, so the next take begins again.  0, or -1 said.
+ * them, under the guests' directory's lock; rm spends them (CT_SPENT),
+ * never given again.  qemu runs as a VM's: its disk, seed, vars and
+ * VM_RUN/<name> are theirs.  The range's other ids are no one's.
+ * vm_ids: 0; 1 when name has none, a guest from before them; or -1 said.
+ * vm_ids_new: name's lines from before, a cut create's, spent first,
+ * then new ones.  vm_ids_spend: name's lines spent.  0, or -1 said.
+ * vm_ids_take: a VM's made under VM_DIR's lock, unless there by then,
+ * and what its YAML's drives name in VM_DIR that the vm user owns made
+ * theirs, each by its fd; a failure spends them, so the next take begins
+ * again.  0, or -1 said.
  */
 #define VM_IDS		"-vm-"		/* no user's name: a '-' first */
 #define VM_IDS_MAX	(sizeof(VM_IDS) + VM_NAME_MAX)
-int	vm_ids(const char *name, uid_t *uid, gid_t *gid);
+int	vm_ids(const char *ids, const char *name, uid_t *uid, gid_t *gid);
+int	vm_ids_new(const char *ids, const char *name, uid_t *uid,
+	    gid_t *gid);
+int	vm_ids_spend(const char *ids, const char *name);
 int	vm_ids_take(const char *name, uid_t *uid, gid_t *gid);
 /*
  * Root's connect to name's sockets (vm.c, sock_open's): its ids; a VM
@@ -1175,6 +1182,12 @@ int	vm_become_range(uid_t uid, gid_t gid, const gid_t *kvm,
 struct vm_id_ext {
 	unsigned long	in, out, n;
 };
+/*
+ * A map into fd, a /proc/<pid>/uid_map or gid_map open to write (vm_range.c):
+ * "0 base VM_RANGE_IDS", then x's extent when x is not NULL, in one
+ * write, as the kernel takes a map.  0, or -1 (errno).
+ */
+int	vm_id_map(int fd, unsigned long base, const struct vm_id_ext *x);
 /*
  * This process the root of a user namespace of its own over two ranges,
  * from mapped at 0 and to at VM_RANGE_IDS (uids and gids alike), its

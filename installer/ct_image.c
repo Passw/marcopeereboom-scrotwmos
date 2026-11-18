@@ -737,10 +737,38 @@ ct_hostnics_is(const char *name)
 }
 
 /*
+ * A new container's range (ct_range_new) and its run's own ids
+ * (vm_ids_new, CT_IDS), both or neither: the range's start, or 0 said.
+ */
+static unsigned long
+range_ids_new(const char *name)
+{
+	unsigned long	start;
+	uid_t		uid;
+	gid_t		gid;
+
+	if (vm_ids_new(CT_IDS, name, &uid, &gid) != 0)
+		return (0);
+	if ((start = ct_range_new(ct_at.owner)) == 0)
+		(void)vm_ids_spend(CT_IDS, name);
+	return (start);
+}
+
+/* range_ids_new undone: the range's limit and lines gone, its ids spent. */
+static void
+range_ids_free(const char *name, unsigned long start)
+{
+	disk_clear(start);
+	(void)subid_put(ct_at.owner, start, 0);
+	(void)vm_ids_spend(CT_IDS, name);
+}
+
+/*
  * create's and clone's tail: the copy's ids moved from [uf, gf) up to
  * the range at start, its root renamed to CT_DIR/<name>, its disk limit
  * (CT_DISK, none with disk 0), password and YAML (m, head first) laid.
- * On a failure all of it gone, the range freed.  0, or -1 said.
+ * On a failure all of it gone, the range freed, the run's ids spent
+ * (range_ids_free).  0, or -1 said.
  */
 static int
 ct_place(const char *name, unsigned long uf, unsigned long gf,
@@ -784,8 +812,7 @@ ct_place(const char *name, unsigned long uf, unsigned long gf,
 	(void)unlink(yp);
 	(void)remove_beneath(AT_FDCWD, wrap);
 	(void)remove_beneath(AT_FDCWD, priv);
-	disk_clear(start);
-	(void)subid_put(ct_at.owner, start, 0);
+	range_ids_free(name, start);
 	return (-1);
 }
 
@@ -936,7 +963,7 @@ console_on(int rootfd)
 	return (rc);
 }
 
-/* The copy at rootfd failed before ct_place: its directory, its range. */
+/* The copy at rootfd failed before ct_place: its directory, range, ids. */
 static void
 ct_unmake(const char *name, int rootfd, unsigned long start)
 {
@@ -946,8 +973,7 @@ ct_unmake(const char *name, int rootfd, unsigned long start)
 		(void)close(rootfd);
 	p_new(priv, sizeof(priv), name);
 	(void)remove_beneath(AT_FDCWD, priv);
-	disk_clear(start);
-	(void)subid_put(ct_at.owner, start, 0);
+	range_ids_free(name, start);
 }
 
 /*
@@ -1134,7 +1160,7 @@ create_locked(const char *name, const char *image, const char *size,
 	    lan != NULL ? " -a '" : "", lan != NULL ? lw : "",
 	    lan != NULL ? "'" : "");
 	if (yaml_new(&m, name, size, net, br, nb, lan, &t, &ns, &nat,
-	    &disk) != 0 || (start = ct_range_new(ct_at.owner)) == 0)
+	    &disk) != 0 || (start = range_ids_new(name)) == 0)
 		goto out;
 	/* Its resolver: lan0's, else VMNAT_BR's gateway, else the host's. */
 	if (lan != NULL && lan->dns != 0) {
@@ -1322,7 +1348,7 @@ clone_locked(const char *src, const char *dst, const char *pass,
 	    dst);
 	if (nics_renew(&m, dst, &t, &ns, &nat, &nb) != 0 ||
 	    (nb > 0 && yaml_check(&m, dst) != 0) ||
-	    (start = ct_range_new(ct_at.owner)) == 0)
+	    (start = range_ids_new(dst)) == 0)
 		goto out;
 	ct_root_path(sp, sizeof(sp), src);
 	/* src's ids still: its seed's files theirs, the shift moves them. */
@@ -1413,6 +1439,9 @@ rm_locked(const char *name, int keep)
 		warn("%s", p);
 		rc = 1;
 	}
+	/* Its run's ids spent, rm -k's too: they own nothing it keeps. */
+	if (vm_ids_spend(CT_IDS, name) != 0)
+		rc = 1;
 	p_ct(p, sizeof(p), name, ".pass");
 	if (vm_shred(p) != 0)
 		rc = 1;

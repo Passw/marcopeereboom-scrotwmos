@@ -109,11 +109,11 @@ p_vm(char *b, size_t n, const char *name, const char *ext)
 	(void)snprintf(b, n, VM_DIR "/%s%s", name, ext);
 }
 
-/* A VM's ids' name in /etc/subuid and /etc/subgid: VM_IDS<name>. */
+/* A guest's ids' name in /etc/subuid and /etc/subgid: <ids><name>. */
 static void
-p_ids(char *b, size_t n, const char *name)
+p_ids(char *b, size_t n, const char *ids, const char *name)
 {
-	(void)snprintf(b, n, VM_IDS "%s", name);
+	(void)snprintf(b, n, "%s%s", ids, name);
 }
 
 /* An image's file: VM_IMAGES/<image><ext>. */
@@ -892,25 +892,24 @@ out:
 	return (rc);
 }
 
-/* name's ids spent (CT_SPENT): never any VM's again.  0, or -1 said. */
-static int
-ids_spend(const char *name)
+int
+vm_ids_spend(const char *ids, const char *name)
 {
 	char	owner[VM_IDS_MAX];
 
-	p_ids(owner, sizeof(owner), name);
+	p_ids(owner, sizeof(owner), ids, name);
 	return (ct_subid_retire_files(owner) < 0 ? -1 : 0);
 }
 
 int
-vm_ids(const char *name, uid_t *uid, gid_t *gid)
+vm_ids(const char *ids, const char *name, uid_t *uid, gid_t *gid)
 {
 	unsigned long	 start[2];
 	char		 owner[VM_IDS_MAX], *b;
 	size_t		 n;
 	int		 k;
 
-	p_ids(owner, sizeof(owner), name);
+	p_ids(owner, sizeof(owner), ids, name);
 	if ((k = vm_file_read("/etc/subuid", VM_SUBID_MAX, &b, &n)) != 0)
 		return (k);
 	k = ct_subid_starts(b, n, owner, start, 2);
@@ -928,19 +927,15 @@ vm_ids(const char *name, uid_t *uid, gid_t *gid)
 	return (0);
 }
 
-/*
- * name's new ids (ct_range_new), under VM_DIR's lock; its lines from
- * before, a cut create's, spent first: a VM's ids are never another's.
- * 0, or -1 said.
- */
-static int
-ids_new(const char *name, uid_t *uid, gid_t *gid)
+int
+vm_ids_new(const char *ids, const char *name, uid_t *uid, gid_t *gid)
 {
 	char		owner[VM_IDS_MAX];
 	unsigned long	start;
 
-	p_ids(owner, sizeof(owner), name);
-	if (ids_spend(name) != 0 || (start = ct_range_new(owner)) == 0)
+	p_ids(owner, sizeof(owner), ids, name);
+	if (vm_ids_spend(ids, name) != 0 ||
+	    (start = ct_range_new(owner)) == 0)
 		return (-1);
 	*uid = (uid_t)start;
 	*gid = (gid_t)start;
@@ -997,10 +992,11 @@ ids_take(const char *name, uid_t *uid, gid_t *gid)
 	size_t		 i;
 	int		 dfd = -1, fd, rc;
 
-	if ((rc = vm_ids(name, uid, gid)) != 1)
+	if ((rc = vm_ids(VM_IDS, name, uid, gid)) != 1)
 		return (rc);
 	p_vm(p, sizeof(p), name, ".yaml");
-	if (merge_file(&m, p) != 0 || ids_new(name, uid, gid) != 0) {
+	if (merge_file(&m, p) != 0 ||
+	    vm_ids_new(VM_IDS, name, uid, gid) != 0) {
 		vm_map_free(&m);
 		return (-1);
 	}
@@ -1036,7 +1032,7 @@ ids_take(const char *name, uid_t *uid, gid_t *gid)
 		(void)close(dfd);
 	vm_map_free(&m);
 	if (rc != 0) {
-		(void)ids_spend(name);
+		(void)vm_ids_spend(VM_IDS, name);
 		return (-1);
 	}
 	printf("%s: its own ids, %lu\n", name, (unsigned long)*uid);
@@ -1062,7 +1058,7 @@ vm_ids_take(const char *name, uid_t *uid, gid_t *gid)
  * written (*lk -1).  Its build lock, <name>.build, taken first and held
  * to the end: vm rm, vm start and another create or clone of name refuse
  * while it is (vm_building).  Its own ids made under VM_DIR's lock too
- * (ids_new).  Then its disk, VM_DIR/<name>.qcow2, its ids' (made by
+ * (vm_ids_new).  Then its disk, VM_DIR/<name>.qcow2, its ids' (made by
  * argv, run as its uid and tgid: a clone's src's group, which reads src's
  * disk; -1 its own), its UEFI vars (a copy of vars, vmax bytes at most;
  * NULL: none), its password (pass; NULL a new one) and its seed: what
@@ -1099,7 +1095,7 @@ vm_make(const char *name, const char *const argv[], gid_t tgid,
 	}
 	if (bfd < 0)
 		warn("%s", bp);
-	ided = bfd >= 0 && ids_new(name, &uid, &gid) == 0;
+	ided = bfd >= 0 && vm_ids_new(VM_IDS, name, &uid, &gid) == 0;
 	ok = ided && vm_yaml_write(yaml, m, head) == 0;
 	(void)close(*lk);
 	*lk = -1;
@@ -1147,7 +1143,7 @@ unyaml:
 	(void)unlink(yaml);
 out:
 	if (rc != 0 && ided)
-		(void)ids_spend(name);
+		(void)vm_ids_spend(VM_IDS, name);
 	/* The build done: its lock and file go together. */
 	if (bfd >= 0) {
 		(void)unlink(bp);
@@ -1586,7 +1582,7 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
 	 * src's ids (a VM from before them takes them here), and its disk
 	 * its group's to read: the copy runs as dst's uid in that group.
 	 */
-	if ((rc = vm_ids(src, &suid, &sgid)) == 1)
+	if ((rc = vm_ids(VM_IDS, src, &suid, &sgid)) == 1)
 		rc = ids_take(src, &suid, &sgid);
 	if (rc != 0)
 		return (1);
@@ -1703,7 +1699,7 @@ rm_locked(const char *name, int keep)
 		/* A build cut before its YAML: its build file alone. */
 		p_vm(p, sizeof(p), name, ".build");
 		if (unlink(p) == 0) {
-			if (ids_spend(name) != 0)
+			if (vm_ids_spend(VM_IDS, name) != 0)
 				return (1);
 			printf("%s: removed, a cut build's file\n", name);
 			return (0);
@@ -1729,7 +1725,7 @@ rm_locked(const char *name, int keep)
 		}
 	}
 	/* Spent, a kept disk's owner too: no VM is ever given them again. */
-	if (ids_spend(name) != 0)
+	if (vm_ids_spend(VM_IDS, name) != 0)
 		rc = 1;
 	if (rc == 0)
 		printf("%s: removed%s\n", name, keep ? ", disk kept" : "");

@@ -69,7 +69,10 @@
 struct sv_kind	ct_kind = { "ct", ct_at.dir, ct_at.run, ct_at.sv,
     ct_at.service, ct_at.log, "/usr/local/bin/swmtool", 0, 1, ct_user };
 
-/* What ct start needs of the host: the maps' writers (Void's shadow). */
+/*
+ * What a user's ct start needs of the host: the maps' writers (Void's
+ * shadow).  Root's run writes its own (ct_run.c's mover).
+ */
 static const char *const	ct_need[] = { "newuidmap", "newgidmap", NULL };
 
 /*
@@ -110,20 +113,39 @@ ct_usage(void)
 	    "       swmtool ct deny <user> [-f] [-k]\n");
 }
 
-/*
- * The runs' ids, every container's alike (name unused): the ct user's, or
- * a user's own for their place.
- */
 int
 ct_user(const char *name, uid_t *uid, gid_t *gid)
 {
-	(void)name;
+	int	rc;
+
 	if (ct_at.user != NULL) {
 		*uid = ct_at.uid;
 		*gid = ct_at.gid;
 		return (0);
 	}
+	if (name != NULL && (rc = vm_ids(CT_IDS, name, uid, gid)) != 1)
+		return (rc);
 	return (sv_user(CT_USER, uid, gid));
+}
+
+int
+ct_run_ids(const char *name, uid_t *uid, gid_t *gid)
+{
+	int	lk, rc;
+
+	if (ct_at.user != NULL)
+		return (ct_user(name, uid, gid));
+	if ((rc = vm_ids(CT_IDS, name, uid, gid)) != 1)
+		return (rc);
+	if ((lk = vm_dir_lock(ct_at.dir, "ct")) < 0)
+		return (-1);
+	if ((rc = vm_ids(CT_IDS, name, uid, gid)) == 1 &&
+	    (rc = vm_ids_new(CT_IDS, name, uid, gid)) == 0) {
+		printf("%s: its own ids, %lu\n", name, (unsigned long)*uid);
+		(void)fflush(stdout);
+	}
+	(void)close(lk);
+	return (rc);
 }
 
 /*
@@ -196,7 +218,7 @@ ct_range_of(const char *name, uid_t *start)
 }
 
 /*
- * pid 1's host pid, CT_RUN/<name>/pid: the ct user's file, read with no
+ * pid 1's host pid, CT_RUN/<name>/pid: the run's file, read with no
  * link followed and no FIFO waited on.  0, or -1.
  */
 static int
@@ -1336,7 +1358,7 @@ ct_create_args(int argc, char **argv)
 		return (ct_who() != 0 ? 1 : ct_user_create(argv[0], argv[1],
 		    argv[2], cn, nics, lan != NULL ? &l : NULL, disk));
 	}
-	if (vm_root("ct") != 0 || (pkgs != NULL && vm_need(ct_need) != 0))
+	if (vm_root("ct") != 0)
 		return (1);
 	if ((rc = ct_create(argv[0], argv[1], argv[2], cn, nics,
 	    lan != NULL ? &l : NULL, disk, ask)) != 0 ||
@@ -1505,7 +1527,7 @@ cmd_ct(int argc, char **argv)
 		return (1);
 	if ((strcmp(cmd, "start") == 0 || strcmp(cmd, "run") == 0 ||
 	    strcmp(cmd, "restart") == 0 || strcmp(cmd, "enable") == 0) &&
-	    (ct_who() != 0 || vm_need(ct_need) != 0 ||
+	    (ct_who() != 0 || (ct_at.user != NULL && vm_need(ct_need) != 0) ||
 	    ct_wrap(argv[0]) != 0))
 		return (1);
 	if (strcmp(cmd, "start") == 0)

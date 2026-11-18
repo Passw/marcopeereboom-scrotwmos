@@ -200,27 +200,33 @@ vm_kvm(gid_t *gid)
 	return (0);
 }
 
-/*
- * /proc/<pid>/<file>: "0 base VM_RANGE_IDS", then x's extent when x is
- * not NULL: one write, as the kernel takes a map.  0, or -1 said.
- */
-static int
-id_map(pid_t pid, const char *file, unsigned long base,
-    const struct vm_id_ext *x)
+int
+vm_id_map(int fd, unsigned long base, const struct vm_id_ext *x)
 {
-	char	p[64], b[128];
-	int	fd, n, rc;
+	char	b[128];
+	int	n;
 
-	(void)snprintf(p, sizeof(p), "/proc/%d/%s", (int)pid, file);
 	n = snprintf(b, sizeof(b), "0 %lu %lu\n", base, VM_RANGE_IDS);
 	if (x != NULL)
 		n += snprintf(b + n, sizeof(b) - (size_t)n, "%lu %lu %lu\n",
 		    x->in, x->out, x->n);
+	return (write(fd, b, (size_t)n) == n ? 0 : -1);
+}
+
+/* /proc/<pid>/<file>'s map, vm_id_map's.  0, or -1 said. */
+static int
+id_map(pid_t pid, const char *file, unsigned long base,
+    const struct vm_id_ext *x)
+{
+	char	p[64];
+	int	fd, rc;
+
+	(void)snprintf(p, sizeof(p), "/proc/%d/%s", (int)pid, file);
 	if ((fd = open(p, O_WRONLY | O_CLOEXEC)) < 0) {
 		warn("%s", p);
 		return (-1);
 	}
-	rc = write(fd, b, (size_t)n) == n ? 0 : -1;
+	rc = vm_id_map(fd, base, x);
 	if (close(fd) != 0)
 		rc = -1;
 	if (rc != 0)

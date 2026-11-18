@@ -61,10 +61,16 @@
 #	       cgroup
 #   getty      c1 from an image with Void's agetty-console and no link:
 #	       create links it; ct console, an Enter: a login prompt
+#   run ids    t1 and c1 up at once: each run step its own uid and gid
+#	       (-ct-<name> in subuid and subgid), not the ct user's, its
+#	       /run/ct dir's owner, 0700; t1, a root from before them, takes
+#	       them at its first start; c1's ids read neither t1's pid nor its
+#	       dir, their own pid they do
 #   clone      ct clone c1 c2: a range of its own, its seed's hostname c2
 #   rm         ct rm: the root, the YAML, the password and the range's
-#	       lines gone; rm -k keeps the root and its range, a second
-#	       rm -k refused, a later rm of the name frees both
+#	       lines gone, its run's ids spent; rm -k keeps the root and
+#	       its range, a second rm -k refused, a later rm of the name
+#	       frees both
 #   cut        a cut create's .new.<name> and range: create of the name
 #	       refused, rm takes both
 #   lock       shadow's lock on /etc/subuid a live pid's: create waits it
@@ -553,6 +559,38 @@ if [ "${2:-}" = inner ]; then
 	{ until_ok 15 con_login; printf '\035'; } |
 	    timeout 20 "$SWMTOOL" ct console c1 > "$W/con1.out" 2> "$W/con1.err"
 	res C1CON "$?"
+	# Each run step its own ids, both up at once: c1's its create's, t1's
+	# taken at its first start (a root from before them); neither the ct
+	# user's, each its CT_RUN dir's owner.  c1's ids reach none of t1's
+	# CT_RUN (its pid, its console's dir); their own they do.
+	"$SWMTOOL" ct start t1 > "$W/ids.out" 2>&1
+	run_ids() {
+		_p=$(cat "/run/ct/$1/pid" 2> /dev/null)
+		_r=$(awk '/^PPid:/ { print $2 }' "/proc/$_p/status" \
+		    2> /dev/null)
+		awk '/^Uid:/ { u = $2 " " $3 } /^Gid:/ { g = $2 }
+		    END { print u, g }' "/proc/$_r/status" 2> /dev/null
+	}
+	_it=$(awk -F: '$1 == "-ct-t1" { print $2 }' /etc/subuid)
+	_ic=$(awk -F: '$1 == "-ct-c1" { print $2 }' /etc/subuid)
+	res IDST1 "$_it $(awk -F: '$1 == "-ct-t1" { print $2 }' /etc/subgid)"
+	res IDSC1 "$_ic $(awk -F: '$1 == "-ct-c1" { print $2 }' /etc/subgid)"
+	res RUNT1 "$(run_ids t1)"
+	res RUNC1 "$(run_ids c1)"
+	res RUNDIRS "$(stat -c '%u %a' /run/ct/t1 /run/ct/c1 2>&1)"
+	grep -q "t1: its own ids, $_it" "$W/ctlog1" 2> /dev/null &&
+	    res T1TAKE "said"
+	as_c1() {
+		setpriv --reuid="${_ic:-0}" --regid="${_ic:-0}" --clear-groups \
+		    "$@" > /dev/null 2>&1
+	}
+	if [ -n "$_ic" ]; then
+		as_c1 cat /run/ct/t1/pid && res XPID "read" ||
+		    res XPID "refused"
+		as_c1 ls /run/ct/t1 && res XDIR "read" || res XDIR "refused"
+		as_c1 cat /run/ct/c1/pid && res OWNPID "read"
+	fi
+	"$SWMTOOL" ct stop t1 > /dev/null 2>&1
 	"$SWMTOOL" ct stop c1 > /dev/null 2>&1
 	[ -e "$CG/c1" ] || res STOPCG "gone"
 	"$SWMTOOL" ct clone c1 c2 > "$W/clone.out" 2>&1
@@ -560,10 +598,14 @@ if [ "${2:-}" = inner ]; then
 	res C2OWN "$(stat -c '%u' "$CD/c2/root" 2>&1)"
 	res C2HOST "$(cat "$CD/c2/root/etc/swmseed/hostname" 2>&1)"
 	_r2=$(stat -c %u "$CD/c2/root" 2>/dev/null)
+	_c2ids=$(grep -c "^-ct-c2:" /etc/subuid /etc/subgid | tr '\n' ' ')
 	"$SWMTOOL" ct rm c2 > "$W/rm.out" 2>&1
 	res RM "$?"
 	[ -e "$CD/c2" ] || [ -e "$CD/c2.yaml" ] || [ -e "$CD/c2.pass" ] ||
 	    grep -q "^ct:$_r2:" /etc/subuid /etc/subgid || res RMGONE "yes"
+	# clone made c2's run ids; rm spent them, never given again.
+	res C2IDS "$_c2ids$(grep -c "^-ct-c2:" /etc/subuid /etc/subgid |
+	    tr '\n' ' ')"
 	_r1=$(stat -c %u "$CD/c1/root" 2>/dev/null)
 	"$SWMTOOL" ct rm c1 -k > "$W/rmk.out" 2>&1
 	res RMK "$?"
@@ -797,7 +839,7 @@ if [ "${2:-}" = inner ]; then
 	res V2MAC "$(sed -n 's/.*mac=\(52:54:00:[0-9a-f:]*\).*/\1/p' \
 	    /var/lib/scrotwmos/vm/n1.yaml)"
 
-	# lan0: dhcp: the host's DHCP client (its keeper, the ct user's with
+	# lan0: dhcp: the host's DHCP client (its keeper, the run's ids' with
 	# CAP_NET_ADMIN alone; its engine its own uid) on the container's
 	# eth0 in its net namespace, -n both: eth1 vmnat0's.  A server on
 	# lan0 (dhcp_serve, a 6 s lease, gone after 14 s): the lease's
@@ -840,10 +882,10 @@ if [ "${2:-}" = inner ]; then
 	    /etc/resolv.conf' > /dev/null 2>&1 || res D1RESRO "refused"
 	grep -q 192.0.2.66 "$CD/d1/resolv.conf" && res D1RESRO "written"
 	res D1LIST "$(d1_lan0)"
-	# The keeper: the run's child but pid 1, the ct user's (the host's,
-	# a host's own line first), CapEff and CapBnd CAP_NET_ADMIN alone;
-	# its engine its child, neither root nor ct.
-	res D1CTUID "$(id -u ct 2> /dev/null)"
+	# The keeper: the run's child but pid 1, the run's own ids (d1's
+	# line, -ct-d1), CapEff and CapBnd CAP_NET_ADMIN alone; its engine its
+	# child, neither root nor the run's.
+	res D1RUNUID "$(awk -F: '$1 == "-ct-d1" { print $2 }' /etc/subuid)"
 	_p1=$(cat /run/ct/d1/pid 2> /dev/null)
 	_rn=$(awk '/^PPid:/ { print $2 }' "/proc/$_p1/status" 2> /dev/null)
 	_kp=
@@ -1124,7 +1166,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=76
+PLAN=77
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 # runbox's cgroup namespace, its cgroup2 the box's alone; the host's
@@ -1426,11 +1468,32 @@ else
 	fail "clone: ${CLONE:-?}, owner ${C2OWN:-?}, hostname ${C2HOST:-?}"
 fi
 # rm
-if [ "${RM:-}" = 0 ] && [ "${RMGONE:-}" = yes ]; then
-	pass "rm: root, YAML, password, range's lines gone"
+_l="/etc/subuid:1 /etc/subgid:1"
+if [ "${RM:-}" = 0 ] && [ "${RMGONE:-}" = yes ] &&
+    [ "${C2IDS:-}" = "$_l /etc/subuid:0 /etc/subgid:0 " ]; then
+	pass "rm: root, YAML, password, range's lines gone, its run's ids spent"
 else
 	cat "$W/rm.out"
-	fail "rm: ${RM:-?}, ${RMGONE:-kept}"
+	fail "rm: ${RM:-?}, ${RMGONE:-kept}, run ids ${C2IDS:-?}"
+fi
+# each run step its own ids
+_t=${IDST1%% *}
+_c=${IDSC1%% *}
+if [ -n "$_t" ] && [ -n "$_c" ] && [ "$_t" != "$_c" ] &&
+    [ "${IDST1:-}" = "$_t $_t" ] && [ "${IDSC1:-}" = "$_c $_c" ] &&
+    [ "$_t" != "$CTUID" ] && [ "$_c" != "$CTUID" ] &&
+    [ "${RUNT1:-}" = "$_t $_t $_t" ] && [ "${RUNC1:-}" = "$_c $_c $_c" ] &&
+    [ "${RUNDIRS:-}" = "$_t 700 $_c 700" ] && [ "${T1TAKE:-}" = said ] &&
+    [ "${XPID:-}" = refused ] && [ "${XDIR:-}" = refused ] &&
+    [ "${OWNPID:-}" = read ]; then
+	pass "run ids: two runs up, each its own uid and gid, not the ct" \
+	    "user's; an old root takes them at start; one's ids read none of" \
+	    "the other's /run/ct"
+else
+	cat "$W/ids.out"
+	fail "run ids: t1 ${IDST1:-?} run ${RUNT1:-?}, c1 ${IDSC1:-?} run" \
+	    "${RUNC1:-?}, dirs ${RUNDIRS:-?}, taken ${T1TAKE:-unsaid}, t1's" \
+	    "pid ${XPID:-?}, dir ${XDIR:-?}, own ${OWNPID:-unread}"
 fi
 # rm -k, then rm of its root alone
 if [ "${RMK:-}" = 0 ] && [ "${RMKKEPT:-}" = yes ] &&
@@ -1596,14 +1659,14 @@ else
 	    "eth1 ${D1NAT:-no}, ${D1RESOLV:-?}, root ${D1ROOTRES:-written}," \
 	    "resolver ${D1RESRO:-?}, list ${D1LIST:-?}"
 fi
-if [ -n "${D1CTUID:-}" ] && [ "${D1KEEPER:-}" = "$D1CTUID $(printf \
+if [ -n "${D1RUNUID:-}" ] && [ "${D1KEEPER:-}" = "$D1RUNUID $(printf \
     '%016x' $((1 << 12))) $(printf '%016x' $((1 << 12)))" ] &&
     [ -n "${D1ENGINE:-}" ] && [ "${D1ENGINE:-}" != 0 ] &&
-    [ "${D1ENGINE:-}" != "$D1CTUID" ] &&
+    [ "${D1ENGINE:-}" != "$D1RUNUID" ] &&
     [ "${D1KCG:-}" = \
     "0::/scrotwmos-ct/d1/keeper 0::/scrotwmos-ct/d1/keeper " ] &&
     [ "${D1INITCAPS:-}" = clean ]; then
-	pass "lan0 dhcp: its keeper the ct user's with CAP_NET_ADMIN alone," \
+	pass "lan0 dhcp: its keeper the run's ids' with CAP_NET_ADMIN alone," \
 	    "its engine its own uid, both in the keeper's cgroup"
 else
 	fail "lan0 dhcp: keeper ${D1KEEPER:-?}, engine ${D1ENGINE:-?}," \

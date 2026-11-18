@@ -156,10 +156,10 @@ int	sv_relay(int fd, const char *name, int in, int out, int flags);
 int	sv_user(const char *user, uid_t *uid, gid_t *gid);
 
 /*
- * This process user's, uid and gid, for good: root never again.  0, or
- * -1 said.
+ * This process uid's and gid's for good, group its one other (NULL:
+ * none): root never again.  0, or -1 said.
  */
-int	sv_become(const char *user, uid_t uid, gid_t gid);
+int	sv_become(uid_t uid, gid_t gid, const gid_t *group);
 
 /*
  * The mark of a guest whose last stop needed the kill (sv.c): path made,

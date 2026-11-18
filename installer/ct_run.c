@@ -18,11 +18,13 @@
  * A container's run step, runit's run (`swmtool ct run <name>`), and
  * ct exec.  Three processes:
  *
- *   run	root first: the cgroup CT_CGROUP/<name> (its limits root's,
- *		the directory given to the ct user), CT_RUN/<name> the ct
- *		user's.  Then the ct user's for good: it makes <name>/ct,
- *		clones the container into it, has newuidmap and newgidmap
- *		write its maps from the ct user's lines, writes
+ *   run	root first: its own ids (ct_run_ids, the line CT_IDS<name>;
+ *		a container from before them takes them here), the cgroup
+ *		CT_CGROUP/<name> (its limits root's, the directory given to
+ *		those ids), CT_RUN/<name> theirs, and the mover forked.  Then
+ *		its ids' for good: it makes <name>/ct, clones the container
+ *		into it, has the mover write its maps (a user's run:
+ *		newuidmap and newgidmap, from the user's lines), writes
  *		CT_RUN/<name>/pid, serves the console (the master pid 1
  *		sends) on CT_RUN/<name>/console, and takes runsv's TERM as
  *		the stop: a byte to pid 1, then cgroup.kill CT_STOP_WAIT_S
@@ -328,8 +330,8 @@ cg_limit(const char *dir, const char *file, const char *v)
 /*
  * The cgroup, root's part: CT_CGROUP/<name> with the YAML's limits (its
  * files root's: the container cannot raise them), the directory itself
- * and the files a delegate writes given to the ct user, and this process
- * moved into its child run: the ct user makes ct beside it, the
+ * and the files a delegate writes given to the run's ids, and this
+ * process moved into its child run: the run makes ct beside it, the
  * container's, and clones into it (CLONE_INTO_CGROUP, <name> the two's
  * ancestor).
  */
@@ -373,14 +375,24 @@ cg_lay(const struct ct_run *r, uid_t cuid, gid_t cgid)
 	return (put(p, mem));
 }
 
-/* CT_RUN/<name>, the ct user's alone.  0, or -1 said. */
+/*
+ * CT_RUN/<name>, the run's ids' alone.  One of other ids (a run from
+ * before them, a name made again) is emptied first: nothing in it is
+ * these ids' to write.  0, or -1 said.
+ */
 static int
 rundir_lay(const char *name, uid_t cuid, gid_t cgid)
 {
-	char	dir[PATH_MAX];
-	int	fd, rc;
+	struct stat	sb;
+	char		dir[PATH_MAX];
+	int		fd, rc;
 
 	(void)snprintf(dir, sizeof(dir), "%s/%s", ct_at.run, name);
+	if (lstat(dir, &sb) == 0 && sb.st_uid != cuid &&
+	    remove_beneath(AT_FDCWD, dir) != 0) {
+		warn("%s", dir);
+		return (-1);
+	}
 	if ((mkdir(ct_at.run, 0755) != 0 && errno != EEXIST) ||
 	    (mkdir(dir, 0700) != 0 && errno != EEXIST)) {
 		warn("%s", dir);
@@ -1317,7 +1329,10 @@ pid1(const struct ct_run *r, struct pid1_fds *f)
 	pid1_reap(r->conf->init, ipid, f->stop, sfd);
 }
 
-/* newuidmap or newgidmap, pid's map: 0 the range's first, id. */
+/*
+ * newuidmap or newgidmap, a user's run's pid's map: 0 the range's first,
+ * id.  Root's run's, the mover's (pid1_maps).
+ */
 static int
 id_map(const char *tool, pid_t pid, unsigned long id)
 {
@@ -1331,7 +1346,7 @@ id_map(const char *tool, pid_t pid, unsigned long id)
 }
 
 /*
- * The console's socket, CT_RUN/<name>/console, listening, the ct user's
+ * The console's socket, CT_RUN/<name>/console, listening, the run's
  * alone (its directory 0700).  fd, or -1 said.
  */
 static int
@@ -1384,7 +1399,7 @@ pid_put(const char *name, pid_t pid)
 }
 
 /*
- * <name>/ct, the ct user's, the container's cgroup, emptied of a crashed
+ * <name>/ct, the run's, the container's cgroup, emptied of a crashed
  * run's leftovers: open (O_PATH), for CLONE_INTO_CGROUP.  fd, or -1.
  */
 static int
@@ -1522,7 +1537,7 @@ struct run_st {
 
 /*
  * The mark of a stop that needed cgroup.kill: CT_RUN/<name>/killed, the
- * ct user's (ct list -v), made at the kill, gone at a clean stop.
+ * run's (ct list -v), made at the kill, gone at a clean stop.
  */
 static void
 run_killed(const char *name, int on)
@@ -1564,8 +1579,8 @@ run_kill(struct run_st *u)
 }
 
 /*
- * lan0's lease word, CT_RUN/<name>/CT_LEASE (the ct user's run
- * directory; the keeper's and the run's, both the ct user's): w, or
+ * lan0's lease word, CT_RUN/<name>/CT_LEASE (the run's directory;
+ * the keeper's and the run's, both the run's ids): w, or
  * none with w NULL.  ct list -v's.
  */
 static void
@@ -1591,7 +1606,7 @@ lease_put(const char *name, const char *w)
 }
 
 /*
- * run's loop, the ct user's: the console served, runsv's TERM (or INT,
+ * run's loop, its ids': the console served, runsv's TERM (or INT,
  * HUP) the stop, lan0: dhcp's keeper (keeper, 0: none) reaped and said
  * if it ends first, pid 1's end the run's.  Its exit: pid 1's.
  */
@@ -1892,7 +1907,7 @@ ct_pid1_is(const char *name, pid_t pid, uid_t uid, pid_t ppid)
 }
 
 /*
- * A helper of the run's root part the ct user's, its task's caps kept
+ * A helper of the run's root part the run's ids', its task's caps kept
  * alone (keep, caps below 32): the mover's CAP_SYS_PTRACE, pid 1's net
  * namespace opened (/proc/<pid>/ns/net, a ptrace read of a process no
  * longer dumpable), and CAP_NET_ADMIN, the peers moved into it; the
@@ -1930,43 +1945,88 @@ helper_become(uid_t uid, gid_t gid, uint32_t keep, pid_t parent)
 }
 
 /*
- * pid 1's net namespace, opened by a helper of the run's (its parent)
- * with pid from the run, uid the ct user's (pid 1's before it is the
- * container's root): the pidfd first, then the checks of the process it
- * holds (ct_pid1_is), then the namespace, never the host's; the pidfd's
- * signal 0 after, the pid not reused.  The fd, or -1 said.
+ * pid 1's /proc/<pid>/<file>, opened (flags) by a helper of the run's
+ * (its parent) with pid from the run, uid the run's (pid 1's before it
+ * is the container's root): the pidfd first, then the checks of the
+ * process it holds (ct_pid1_is), then the file; the pidfd's signal 0
+ * after, the pid not reused.  The fd, or -1 said.
  */
+static int
+pid1_open(const struct ct_run *r, pid_t pid, uid_t uid, const char *file,
+    int flags)
+{
+	char	p[64];
+	int	pfd, fd = -1;
+
+	(void)snprintf(p, sizeof(p), "/proc/%d/%s", (int)pid, file);
+	if ((pfd = (int)syscall(SYS_pidfd_open, pid, 0)) < 0 ||
+	    !ct_pid1_is(r->name, pid, uid, getppid()) ||
+	    (fd = open(p, flags | O_CLOEXEC)) < 0 ||
+	    syscall(SYS_pidfd_send_signal, pfd, 0, NULL, 0) != 0) {
+		warnx("%s: pid %d: not its pid 1", r->name, (int)pid);
+		if (fd >= 0)
+			(void)close(fd);
+		fd = -1;
+	}
+	if (pfd >= 0)
+		(void)close(pfd);
+	return (fd);
+}
+
+/* pid 1's net namespace (pid1_open), never the host's.  fd, or -1 said. */
 static int
 pid1_net(const struct ct_run *r, pid_t pid, uid_t uid)
 {
 	struct stat	its;
-	char		p[64];
-	int		pfd, ns = -1;
+	int		ns;
 
-	(void)snprintf(p, sizeof(p), "/proc/%d/ns/net", (int)pid);
-	if ((pfd = (int)syscall(SYS_pidfd_open, pid, 0)) < 0 ||
-	    !ct_pid1_is(r->name, pid, uid, getppid()) ||
-	    (ns = open(p, O_RDONLY | O_CLOEXEC)) < 0 ||
-	    syscall(SYS_pidfd_send_signal, pfd, 0, NULL, 0) != 0 ||
-	    fstat(ns, &its) != 0 || ct_net_mine(&its) != 0) {
-		warnx("%s: pid %d: not its pid 1", r->name, (int)pid);
-		if (ns >= 0)
-			(void)close(ns);
+	if ((ns = pid1_open(r, pid, uid, "ns/net", O_RDONLY)) >= 0 &&
+	    (fstat(ns, &its) != 0 || ct_net_mine(&its) != 0)) {
+		warnx("%s: pid %d: the host's net namespace", r->name,
+		    (int)pid);
+		(void)close(ns);
 		ns = -1;
 	}
-	if (pfd >= 0)
-		(void)close(pfd);
 	return (ns);
 }
 
 /*
- * The mover: forked by the run's root part, the ct user's with two caps
- * (helper_become), its one task the peers into pid 1's net namespace
- * (owned by the container's user namespace), named eth<i>; pid 1 sets
- * their addresses and routes before init (net_lay).  pid 1's pid from
- * req, its byte on ack once they are there; an end of req, the run gone
- * before pid 1, or a pid not the run's pid 1 (ct_pid1_is): none moved,
- * no byte.  It dies with the run.
+ * pid 1's maps (pid1_open), root's writes: its range at 0, r's uid and
+ * gid, the range the root's owner is (ct_root's check).  The run's own
+ * ids are no account's, so newuidmap, which maps the caller's lines by
+ * its name, has none to map.  0, or -1 said.
+ */
+static int
+pid1_maps(const struct ct_run *r, pid_t pid, uid_t uid)
+{
+	static const char *const	 file[] = { "uid_map", "gid_map" };
+	unsigned long			 base[] = { r->uid, r->gid };
+	size_t				 i;
+	int				 fd, rc;
+
+	for (i = 0; i < sizeof(file) / sizeof(file[0]); i++) {
+		if ((fd = pid1_open(r, pid, uid, file[i], O_WRONLY)) < 0)
+			return (-1);
+		rc = vm_id_map(fd, base[i], NULL);
+		if (close(fd) != 0)
+			rc = -1;
+		if (rc != 0) {
+			warn("%s: pid 1's %s", r->name, file[i]);
+			return (-1);
+		}
+	}
+	return (0);
+}
+
+/*
+ * The mover: forked by the run's root part, root's till it has pid 1's
+ * pid from req and has written its maps (pid1_maps), as newuidmap would
+ * have.  With a NIC on a bridge it is then the run's with two caps
+ * (helper_become), the peers into pid 1's net namespace (owned by the
+ * container's user namespace), named eth<i>; pid 1 sets their addresses
+ * and routes before init (net_lay).  Its byte on ack once that is done;
+ * an end of req, the run gone before pid 1, or a pid not the run's pid
+ * 1 (ct_pid1_is): no map, none moved, no byte.  It dies with the run.
  */
 /* c's peers into the net namespace ns, named eth<i>.  0, or -1 said. */
 static int
@@ -2003,13 +2063,17 @@ mover(const struct ct_run *r, int req, int ack, uid_t uid, gid_t gid,
 	pid_t	pid;
 	int	ns;
 
+	if (read(req, &pid, sizeof(pid)) != (ssize_t)sizeof(pid))
+		_exit(0);
+	if (pid1_maps(r, pid, uid) != 0)
+		_exit(1);
+	if (r->conf->net != CT_NET_BRIDGE)
+		_exit(write(ack, "", 1) == 1 ? 0 : 1);
 	if (helper_become(uid, gid, (1U << CAP_NET_ADMIN) |
 	    (1U << CAP_SYS_PTRACE), parent) != 0) {
 		warn("%s: the mover", r->name);
 		_exit(1);
 	}
-	if (read(req, &pid, sizeof(pid)) != (ssize_t)sizeof(pid))
-		_exit(0);
 	if ((ns = pid1_net(r, pid, uid)) < 0 ||
 	    nics_move(r->name, r->conf, ns) != 0)
 		_exit(1);
@@ -2201,7 +2265,7 @@ ct_lan_eth(const struct ct_conf *c, char eth[IFNAMSIZ])
 }
 
 /*
- * Root's keeper: in its own cgroup (CT_CG_KEEPER, the ct user's to
+ * Root's keeper: in its own cgroup (CT_CG_KEEPER, the run's to
  * kill), its engine with it; pid 1's pid from req (after the mover's),
  * its net namespace opened (pid1_net); then ct_keep, the lease noted in
  * the run's directory (lease_note), its death the run's.
@@ -2324,33 +2388,36 @@ keeper_start(struct ct_run *r, uid_t cuid, gid_t cgid)
 }
 
 /*
- * The NICs laid and their mover forked, as host root, before the run
- * is the ct user's (cuid, cgid, the mover's too): r's nic_req, nic_ack
- * and mover.  None with no NIC on a bridge, nor for a user's run: vmnat
- * lays theirs (nics_ask).  0, or -1 said, none left.
+ * The mover forked, as host root, before the run is its ids' (cuid,
+ * cgid, the mover's too after the maps), the NICs on a bridge laid
+ * first: r's nic_req, nic_ack and mover.  None for a user's run:
+ * newuidmap maps it, vmnat lays its NICs (nics_ask).  0, or -1 said,
+ * none left.
  */
 static int
 nics_start(struct ct_run *r, uid_t cuid, gid_t cgid)
 {
 	pid_t	run = getpid();
-	int	req[2], ack[2];
+	int	req[2], ack[2], br = r->conf->net == CT_NET_BRIDGE;
 
 	r->nic_req = r->nic_ack = r->lease_req = r->lease_ack = -1;
 	r->mover = r->keeper = 0;
-	if (r->conf->net != CT_NET_BRIDGE || ct_at.user != NULL)
+	if (ct_at.user != NULL)
 		return (0);
-	if (r->conf->lan.dhcp && keeper_start(r, cuid, cgid) != 0)
+	if (br && r->conf->lan.dhcp && keeper_start(r, cuid, cgid) != 0)
 		return (-1);
-	if (nics_lay(r->conf) != 0)
+	if (br && nics_lay(r->conf) != 0)
 		return (-1);
 	if (pipe2(req, O_CLOEXEC) != 0 || pipe2(ack, O_CLOEXEC) != 0) {
 		warn("pipe");
-		(void)ct_nics_clean(r->conf);
+		if (br)
+			(void)ct_nics_clean(r->conf);
 		return (-1);
 	}
 	if ((r->mover = fork()) < 0) {
 		warn("fork");
-		(void)ct_nics_clean(r->conf);
+		if (br)
+			(void)ct_nics_clean(r->conf);
 		return (-1);
 	}
 	if (r->mover == 0) {
@@ -2400,9 +2467,9 @@ nics_ask(const struct ct_run *r, pid_t p1)
 }
 
 /*
- * pid 1's NICs, its pid to the mover and its byte back, the mover
- * reaped; a user's, vmnat's (nics_ask): before pid 1 lays its root (its
- * sysfs shows them).  None with no NIC on a bridge.  0, or -1 said.
+ * pid 1's maps and NICs, its pid to the mover and its byte back, the
+ * mover reaped; a user's NICs, vmnat's (nics_ask): before pid 1 lays
+ * its root (its sysfs shows them).  0, or -1 said.
  */
 static int
 nics_give(struct ct_run *r, pid_t p1)
@@ -2423,7 +2490,7 @@ nics_give(struct ct_run *r, pid_t p1)
 		continue;
 	r->mover = 0;
 	if (!ok) {
-		warnx("%s: its NICs not moved", r->name);
+		warnx("%s: pid 1 not mapped or its NICs not moved", r->name);
 		return (-1);
 	}
 	/* lan0: dhcp's keeper, its byte once it holds pid 1's namespace. */
@@ -2474,9 +2541,9 @@ p1_child(const struct ct_run *r, int sync[2], int stop[2], int ready[2],
 
 /*
  * pid 1 cloned into <name>/ct (shut[1], the cgroup) with its namespaces,
- * its maps written by newuidmap and newgidmap, init exec'd.  Its host
- * pid, its stop's end in *stop, the console's master in *master; or -1
- * said, pid 1 gone.
+ * its maps written (the mover's, or a user's newuidmap's), init
+ * exec'd.  Its host pid, its stop's end in *stop, the console's master
+ * in *master; or -1 said, pid 1 gone.
  */
 static pid_t
 p1_start(struct ct_run *r, const int shut[2], int *stop, int *master)
@@ -2505,8 +2572,9 @@ p1_start(struct ct_run *r, const int shut[2], int *stop, int *master)
 	(void)close(st[0]);
 	(void)close(ready[1]);
 	*master = -1;
-	if (id_map("newuidmap", p1, (unsigned long)r->uid) != 0 ||
-	    id_map("newgidmap", p1, (unsigned long)r->gid) != 0 ||
+	if ((ct_at.user != NULL &&
+	    (id_map("newuidmap", p1, (unsigned long)r->uid) != 0 ||
+	    id_map("newgidmap", p1, (unsigned long)r->gid) != 0)) ||
 	    nics_give(r, p1) != 0 || write(sync[1], "", 1) != 1 ||
 	    (*master = ready_wait(ready[0])) < 0) {
 		warnx("%s: init not started", r->name);
@@ -2523,8 +2591,8 @@ p1_start(struct ct_run *r, const int shut[2], int *stop, int *master)
 }
 
 /*
- * The ct user's part: the container started, its pid laid, its console
- * served till pid 1 ends.  Its exit: pid 1's.
+ * The run's part as its ids: the container started, its pid laid, its
+ * console served till pid 1 ends.  Its exit: pid 1's.
  */
 static int
 run_ct(struct ct_run *r)
@@ -2573,13 +2641,13 @@ ct_run(struct ct_run *r)
 	gid_t	cgid;
 	int	st;
 
-	if (ct_user(r->name, &cuid, &cgid) != 0 ||
+	if (ct_run_ids(r->name, &cuid, &cgid) != 0 ||
 	    cg_lay(r, cuid, cgid) != 0 ||
 	    rundir_lay(r->name, cuid, cgid) != 0 ||
 	    nics_start(r, cuid, cgid) != 0)
 		return (1);
 	/* A user's run is the user's already: runsvdir-<user>'s. */
-	if (ct_at.user == NULL && sv_become(CT_USER, cuid, cgid) != 0) {
+	if (ct_at.user == NULL && sv_become(cuid, cgid, NULL) != 0) {
 		/* No pid 1: req's end, the mover gone, nothing moved. */
 		if (r->mover > 0) {
 			(void)close(r->nic_req);

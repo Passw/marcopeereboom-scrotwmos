@@ -145,7 +145,7 @@ vm_sock_ids(const char *name, uid_t *uid, gid_t *gid)
 {
 	int	rc;
 
-	if (name != NULL && (rc = vm_ids(name, uid, gid)) != 1)
+	if (name != NULL && (rc = vm_ids(VM_IDS, name, uid, gid)) != 1)
 		return (rc);
 	return (sv_user(VM_USER, uid, gid));
 }
@@ -499,16 +499,7 @@ vm_become(uid_t uid, gid_t gid)
 
 	if (vm_kvm(&kvm) != 0)
 		return (-1);
-	if (setgroups(1, &kvm) != 0 || setresgid(gid, gid, gid) != 0 ||
-	    setresuid(uid, uid, uid) != 0) {
-		warn("uid %lu", (unsigned long)uid);
-		return (-1);
-	}
-	if (setuid(0) == 0) {
-		warnx("uid %lu: root again", (unsigned long)uid);
-		return (-1);
-	}
-	return (0);
+	return (sv_become(uid, gid, &kvm));
 }
 
 /*
@@ -636,7 +627,7 @@ vm_run(const char *name, int temp)
 
 	if (vm_argv_of(name, temp, &a, &snapshot) != 0)
 		return (1);
-	if ((rc = vm_ids(name, &uid, &gid)) == 1)
+	if ((rc = vm_ids(VM_IDS, name, &uid, &gid)) == 1)
 		rc = vm_ids_take(name, &uid, &gid);
 	if (rc != 0)
 		return (1);
