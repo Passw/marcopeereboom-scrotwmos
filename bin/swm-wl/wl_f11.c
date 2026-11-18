@@ -215,7 +215,7 @@ panel_place_kind(const struct helper_disk_place *p)
 {
 	switch (p->kind) {
 	case 0:
-		return ("Backups NOT enabled");
+		return ("not enabled");
 	case KEYS_PLACE_USB:
 		return ("USB disk");
 	case KEYS_PLACE_NFS:
@@ -232,7 +232,7 @@ panel_place_kind(const struct helper_disk_place *p)
  * .md, "F11: disaster recovery"): nfs://host/path, smb://host/share, or a
  * disk's bus, its file system's UUID and, while it is plugged in, its
  * device.  Places are
- * USB disks, so the bus is USB.  No place: "Backups NOT enabled"; an
+ * USB disks, so the bus is USB.  No place: "not enabled"; an
  * address of no shape known: the place's kind.
  */
 static const char *
@@ -318,10 +318,16 @@ panel_place_state(const struct helper_disk_place *p)
 	    "ok");
 }
 
-/* F11 opened: the top level, nothing asked. */
+/* F11 opened: the top level, nothing asked, no state but a sample's:
+ * nothing acts on the state of an F11 opened before, or of the other
+ * image's view, until the monitor answers again.
+ */
 void
 f11_reset(struct f11 *f)
 {
+	f->ok = false;
+	f->reading = true;	/* "Reading the points." until it answers */
+	memset(&f->st, 0, sizeof(f->st));
 	f->level = F11_TOP;
 	f->share = false;
 	f->sel = f->top = 0;
@@ -562,8 +568,9 @@ f11_mount_mode(const struct f11 *f)
 }
 
 /*
- * n and c, when they work now: at the top level of the home's points,
- * not busy (f11_busy); n with points on, c with points to thin.
+ * n and d's old points, when they work now: at the top level of the
+ * home's points, not busy (f11_busy); n with points on, d with points
+ * to delete.
  */
 static bool
 f11_now_ok(const struct f11 *f, uint32_t mode)
@@ -656,6 +663,11 @@ f11_keys_in(const struct f11 *f, char *raw, size_t len, size_t room)
 		    HELPER_TM_OFF ? "turns them off" : "deletes them");
 		return;
 	}
+	if (f->ask == F11_ASK_DELETE) {
+		(void)snprintf(raw, len, "any other key cancels    o old points%s",
+		    f11_any_mounted(s) ? "" : "    a all points");
+		return;
+	}
 	if (f->ask != 0) {
 		(void)snprintf(raw, len, "any other key cancels    y turns "
 		    "them on");
@@ -702,12 +714,10 @@ f11_keys_in(const struct f11 *f, char *raw, size_t len, size_t room)
 		if (f11_share_ok(f))
 			f11_key_add(&k, f->share ? "s my home" :
 			    "s shared folder");
-		if (!f->share && s->npoints > 0 && !f11_any_mounted(s))
-			f11_key_add(&k, "d delete all points");
+		if (f11_now_ok(f, HELPER_TM_CONSOLIDATE))
+			f11_key_add(&k, "d delete points");
 		if (f11_now_ok(f, HELPER_TM_TAKE))
 			f11_key_add(&k, "n take point");
-		if (f11_now_ok(f, HELPER_TM_CONSOLIDATE))
-			f11_key_add(&k, "c delete old");
 	}
 	k.room = len;	/* the tail always */
 	k.full = false;
@@ -864,7 +874,7 @@ f11_dr_row(const struct f11 *f, int k, char *raw, size_t len)
 		    false) : "-", t != 0 ? "shown" : "never shown");
 		return;
 	}
-	st = pl->kind == 0 ? "Backups NOT enabled" : s != NULL &&
+	st = pl->kind == 0 ? "not enabled" : s != NULL &&
 	    s->stopped ? "stopped" : panel_place_state(pl);
 	(void)snprintf(raw, len, "  %-11.11s %-7s %-14s %-18s %s", name, img,
 	    pl->kind == 0 ? "-" : panel_place_kind(pl), last[0] != '\0' ?
@@ -1017,6 +1027,8 @@ f11_box_n(const struct f11 *f)
 		return (9);
 	case HELPER_TM_OFF:
 		return (7);
+	case F11_ASK_DELETE:
+		return (7);
 	case HELPER_TM_DELETE:
 	case HELPER_TM_PLACE:
 		return (6);
@@ -1094,6 +1106,25 @@ f11_box(const struct f11 *f, int k, char *raw, size_t len)
 		else if (k == 5)
 			(void)snprintf(w, sizeof(w), "%-36s%s",
 			    "Enter turns them off", "Esc cancels");
+		break;
+	case F11_ASK_DELETE:
+		if (k == 1)
+			(void)snprintf(w, sizeof(w), "Delete points?");
+		else if (k == 2)
+			(void)snprintf(w, sizeof(w), "o  Delete the old points "
+			    "now, the ones the next hour would delete.");
+		else if (k == 3 && f11_any_mounted(s))
+			(void)snprintf(w, sizeof(w), "a  Not now: a point is "
+			    "mounted. Unmount it first with u.");
+		else if (k == 3)
+			(void)snprintf(w, sizeof(w), f->count == 1 ? "a  Delete "
+			    "your one point, after your password." : "a  Delete "
+			    "all %u points, after your password.", f->count);
+		else if (k == 4)
+			(void)snprintf(w, sizeof(w), "The backups on the backup "
+			    "place stay.");
+		else if (k == 5)
+			(void)snprintf(w, sizeof(w), "any other key cancels");
 		break;
 	case HELPER_TM_DELETE:
 		if (k == 1)
@@ -1184,8 +1215,9 @@ f11_row(const struct f11 *f, time_t now, int k, char *raw, size_t len)
 
 	if (f->level == F11_PLACE) {
 		if (k == 0 && s->ndisks == 0)
-			(void)snprintf(raw, len, "  No USB disk.  Plug one in "
-			    "that has a file system, and accept it in F7.");
+			(void)snprintf(raw, len, "  No USB disk. Plug one in "
+			    "that has a file system, and accept it on the USB "
+			    "screen.");
 		else if (k < (int)s->ndisks)
 			(void)snprintf(raw, len, "%c %-12s %s", k == f->sel ?
 			    '>' : ' ', s->disks[k].name, f11_gib(a, sizeof(a),
@@ -1194,8 +1226,7 @@ f11_row(const struct f11 *f, time_t now, int k, char *raw, size_t len)
 	}
 	if (k == 0 && s->npoints == 0) {
 		(void)snprintf(raw, len, "  %s", s->on ? "No points yet: the "
-		    "first is taken at the next hour." : "Points are off: o "
-		    "turns them on.");
+		    "first is taken at the next hour." : "Points are off.");
 		return;
 	}
 	if (k >= (int)s->npoints)
@@ -1373,10 +1404,10 @@ static const char *const f11_help[] = {
 	"o          Start or stop hourly points. To stop them, type your "
 	    "password.",
 	"s          Show the shared folder's points, or go back to your home's.",
-	"d          Delete all points. Type your password to confirm.",
+	"d          Delete points: o the old ones now, as the next hour would, or "
+	    "a all of them.",
+	"           Deleting all asks for your password.",
 	"n          Take a point now.",
-	"c          Delete the old points now. Without c, F11 deletes them at "
-	    "the next hour.",
 	"h          Show this help: every key and what it does.",
 	"Esc        Go back one screen, or close F11. Every screen has h.",
 };
@@ -1444,7 +1475,7 @@ f11_line(const struct f11 *f, time_t now, int idx, char *raw, size_t len)
 			(void)snprintf(raw, len, "  Reading the points.");
 		else if (idx == 3)
 			(void)snprintf(raw, len, "  Cannot read the points: the "
-			    "monitor did not answer.  Esc closes.");
+			    "monitor did not answer.");
 		return;
 	}
 	if (!s->home) {
@@ -1467,12 +1498,12 @@ f11_line(const struct f11 *f, time_t now, int idx, char *raw, size_t len)
 	}
 	if (idx == F11_ANSWER) {
 		if (s->make == HELPER_TM_MAKE_RUNNING)
-			(void)snprintf(raw, len, "  Making the backup place.");
+			(void)snprintf(raw, len, "  Setting the backup place.");
 		else if (f->msg[0] != '\0')
 			(void)snprintf(raw, len, "  %s", f->msg);
 		else if (f->level == F11_PLACE &&
 		    s->make == HELPER_TM_MAKE_REFUSED)
-			(void)snprintf(raw, len, "  Not made: %s", s->make_why);
+			(void)snprintf(raw, len, "  Not set: %s", s->make_why);
 		else if ((w = f11_idle(f)) != NULL)
 			(void)snprintf(raw, len, "  %s", w);
 		return;
@@ -1592,6 +1623,23 @@ f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
 		return (f11_typed(f, sym, utf8, utf8_len));
 	}
 	f->msg[0] = '\0';
+	/*
+	 * d's question: o deletes the old points now, as the next hour would,
+	 * no password; a asks the password to delete them all.  Any other key
+	 * cancels.
+	 */
+	if (f->ask == F11_ASK_DELETE) {
+		f->ask = 0;
+		if (sym == XKB_KEY_o && f11_now_ok(f, HELPER_TM_CONSOLIDATE)) {
+			if (!may(f, HELPER_TM_CONSOLIDATE, arg))
+				return (F11_DRAW);
+			f->now = HELPER_TM_CONSOLIDATE;
+			return (F11_NOW);
+		}
+		if (sym == XKB_KEY_a && !f11_any_mounted(s))
+			return (f11_ask(f, HELPER_TM_DELETE, may, arg));
+		return (F11_DRAW);
+	}
 	if (f->ask != 0) {
 		mode = f->ask;
 		f->ask = 0;
@@ -1683,9 +1731,8 @@ f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
 	}
 	if (f->level != F11_TOP)
 		return (F11_NONE);
-	/* n, c: a point now, or the thinning now, no question. */
-	mode = sym == XKB_KEY_n ? HELPER_TM_TAKE : sym == XKB_KEY_c ?
-	    HELPER_TM_CONSOLIDATE : 0;
+	/* n: a point now, no question. */
+	mode = sym == XKB_KEY_n ? HELPER_TM_TAKE : 0;
 	if (mode != 0 && f11_now_ok(f, mode)) {
 		if (!may(f, mode, arg))
 			return (F11_DRAW);
@@ -1720,8 +1767,14 @@ f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
 	if (sym == XKB_KEY_o)
 		return (f11_ask(f, s->on ? HELPER_TM_OFF : HELPER_TM_ON, may,
 		    arg));
-	if (sym == XKB_KEY_d && s->npoints > 0 && !f11_any_mounted(s))
-		return (f11_ask(f, HELPER_TM_DELETE, may, arg));
+	/* d: which points, a question of F11's own (F11_ASK_DELETE). */
+	if (sym == XKB_KEY_d && f11_now_ok(f, HELPER_TM_CONSOLIDATE)) {
+		if (!may(f, HELPER_TM_CONSOLIDATE, arg))
+			return (F11_DRAW);	/* as o and p: gated first */
+		f->ask = F11_ASK_DELETE;
+		f->count = s->npoints;
+		return (F11_DRAW);
+	}
 	if (sym == XKB_KEY_p && s->place.kind == 0) {
 		f->level = F11_PLACE;
 		f->sel = f->top = 0;
@@ -1787,11 +1840,11 @@ f11_answer(struct f11 *f, uint32_t mode, int rc, const char *err)
 	if (rc != 0)
 		(void)snprintf(f->msg, sizeof(f->msg), "Refused: %s", err);
 	else if (mode == HELPER_TM_ON)
-		(void)snprintf(f->msg, sizeof(f->msg), "Points on: the first "
-		    "is taken at the next hour");
+		(void)snprintf(f->msg, sizeof(f->msg), "Points started: the "
+		    "first is taken at the next hour");
 	else if (mode == HELPER_TM_OFF)
-		(void)snprintf(f->msg, sizeof(f->msg), "Points off: the kept "
-		    "points stay");
+		(void)snprintf(f->msg, sizeof(f->msg), "Points stopped: the "
+		    "kept points stay");
 	else if (mode == HELPER_TM_DELETE)
 		(void)snprintf(f->msg, sizeof(f->msg), "The %u points are being "
 		    "deleted", f->count);

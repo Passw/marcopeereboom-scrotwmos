@@ -1212,8 +1212,8 @@ suite(int argc, char **argv)
 	/* Mounted points are kept: no delete while one is. */
 	(void)snprintf(pass, sizeof(pass), "%s", FH_PASS);
 	tally_check(tt_set(t, "a", 0, HELPER_TM_DELETE, MOUNT_MORE + 2, 0, 0,
-	    "", pass, &why) == -1 && strcmp(why, "a point is mounted: u "
-	    "unmounts it first") == 0 && point_there(a, prev),
+	    "", pass, &why) == -1 && strcmp(why, "a point is mounted: unmount "
+	    "it first") == 0 && point_there(a, prev),
 	    "a delete while a point is mounted: refused, every point kept");
 
 	/* u takes that one alone, its mapping too; then the rest. */
@@ -1268,7 +1268,7 @@ suite(int argc, char **argv)
 	    "made");
 	tally_check(point_mount(t, b, hour) == 0 && tt_set(t, "b", 0,
 	    HELPER_TM_TAKE, 0, 0, 0, "", pass, &why) == -1 &&
-	    strcmp(why, "this hour's point is mounted: u unmounts it first") ==
+	    strcmp(why, "this hour's point is mounted: unmount it first") ==
 	    0 && point_unmount(t, b, hour) == 0, "b's n with this hour's "
 	    "point mounted: refused, u first");
 	n_at = time(NULL);

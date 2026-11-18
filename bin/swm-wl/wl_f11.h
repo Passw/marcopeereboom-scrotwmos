@@ -54,6 +54,8 @@
 #define F11_BROWSE	4	/* a mounted point's directories, b's */
 #define F11_HELP	5	/* every key and what it does, h's */
 #define F11_SEL_DR	(-1)	/* sel on the Disaster recovery row */
+/* d's question, F11's own, never sent: o the old points, a all. */
+#define F11_ASK_DELETE	100
 
 #define F11_ROWS_NEED	0	/* the browse page is to be asked for */
 #define F11_ROWS_OK	1

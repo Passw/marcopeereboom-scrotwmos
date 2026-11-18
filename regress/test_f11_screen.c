@@ -94,6 +94,15 @@ press(xkb_keysym_t sym)
 	return (f11_press(&f, sym, NULL, 0, gate, NULL));
 }
 
+/* d, then o: the old points deleted now, as c did; NONE when d asks nothing. */
+static enum f11_do
+old(void)
+{
+	if (press(XKB_KEY_d) != F11_DRAW || f.ask != F11_ASK_DELETE)
+		return (F11_NONE);
+	return (press(XKB_KEY_o));
+}
+
 static enum f11_do
 type(const char *c)
 {
@@ -114,6 +123,7 @@ world(bool on, uint32_t n, bool place, uint32_t ndisks)
 
 	memset(&f, 0, sizeof(f));
 	(void)snprintf(f.session, sizeof(f.session), "marco");
+	f11_reset(&f);	/* opened: then its first sample */
 	f.ok = true;
 	f.st.home = 1;
 	f.st.on = on;
@@ -144,7 +154,6 @@ world(bool on, uint32_t n, bool place, uint32_t ndisks)
 		(void)snprintf(f.st.disks[i].name, sizeof(f.st.disks[i].name),
 		    "sd%c1", 'b' + i);
 	}
-	f11_reset(&f);
 	f11_sampled(&f);
 }
 
@@ -373,7 +382,7 @@ main(void)
 	ok = ok && raw[0] == '\0';
 	f.level = F11_PLACE;
 	line(F11_ANSWER, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Not made: this is the boot disk") == 0;
+	ok = ok && strcmp(raw, "  Not set: this is the boot disk") == 0;
 	/* Every place state drawn whole, each its one value. */
 	for (i = 0; i < PLACE_CODES; i++) {
 		world(true, 40, true, 0);
@@ -387,7 +396,7 @@ main(void)
 	/* keys: what the keys line names works, what it does not, does not. */
 	world(true, 40, true, 0);
 	ok = keys_say("Up/Down select") && keys_say("o stop points") &&
-	    keys_say("d delete all") && !keys_say("p set backup") &&
+	    keys_say("d delete points") && !keys_say("p set backup") &&
 	    keys_say("Esc close");
 	ok = ok && press(XKB_KEY_Down) == F11_DRAW && f.sel == 1;
 	ok = ok && press(XKB_KEY_Delete) == F11_NONE &&
@@ -422,7 +431,10 @@ main(void)
 	    strcmp(f.pw.pass, "n") == 0;
 	f11_answer(&f, HELPER_TM_OFF, 0, "");
 	ok = ok && f.pw.len == 0 && f.pw.pass[0] == '\0';
-	ok = ok && press(XKB_KEY_d) == F11_DRAW && f.ask == HELPER_TM_DELETE &&
+	ok = ok && press(XKB_KEY_d) == F11_DRAW && f.ask == F11_ASK_DELETE &&
+	    any_line("Delete points?") && any_line("a  Delete all 40 points") &&
+	    keys_say("o old points") && press(XKB_KEY_a) == F11_DRAW &&
+	    f.ask == HELPER_TM_DELETE &&
 	    f.count == 40 && any_line("Delete all 40 points?") &&
 	    keys_say("Enter delete");
 	ok = ok && press(XKB_KEY_y) == F11_NONE && f.ask == HELPER_TM_DELETE;
@@ -513,7 +525,7 @@ main(void)
 	ok = ok && strcmp(panel_place_kind(&f.st.place), "unknown") == 0;
 	world(true, 40, false, 0);
 	line(F11_FIELD + 5, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Backup        Backups NOT enabled") == 0 &&
+	ok = ok && strcmp(raw, "  Backup        not enabled") == 0 &&
 	    strcmp(panel_place_state(&f.st.place), "") == 0;
 	for (i = F11_FIELD + 6; i <= F11_FIELD_END; i++) {
 		line(i, raw, sizeof(raw));
@@ -558,7 +570,7 @@ main(void)
 	line(F11_FIELD + 5, raw, sizeof(raw));
 	ok = ok && strcmp(raw, "  Backup        USB disk") == 0;
 	tally_check(ok, "place: Backup its address (a disk's UUID and device, "
-	    "nfs://, smb://) or Backups NOT enabled; its state one value, the "
+	    "nfs://, smb://) or not enabled; its state one value, the "
 	    "most pressing first; Last backup, Backup free with one%s%s",
 	    ok ? "" : ": ", why);
 
@@ -573,7 +585,7 @@ main(void)
 	ok = ok && strcmp(raw, "  Mounting the point.") == 0;
 	f.st.make = HELPER_TM_MAKE_RUNNING;
 	line(F11_ANSWER, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Making the backup place.") == 0;
+	ok = ok && strcmp(raw, "  Setting the backup place.") == 0;
 	/* A make done: once, as the answer, then the line is the state's. */
 	world(true, 3, false, 2);
 	(void)press(XKB_KEY_p);
@@ -615,7 +627,7 @@ main(void)
 	world(true, 0, false, 0);
 	ok = any_line("No points yet: the first is taken at the next hour.");
 	world(false, 0, false, 0);
-	ok = ok && any_line("Points are off: o turns them on.");
+	ok = ok && any_line("Points are off.");
 	f.ok = false;
 	ok = ok && any_line("Cannot read the points: the monitor did not "
 	    "answer.") && keys_say("Esc close");
@@ -682,8 +694,10 @@ main(void)
 	ok = ok && strstr(raw, "mounted") == NULL;
 	ok = ok && keys_say("u unmount") && !keys_say("m mount") &&
 	    press(XKB_KEY_m) == F11_NONE;
-	/* A point mounted: no delete of every point, u first. */
-	ok = ok && !keys_say("d delete") && press(XKB_KEY_d) == F11_NONE &&
+	/* A point mounted: d's a says not now, u first; o still works. */
+	ok = ok && keys_say("d delete points") && press(XKB_KEY_d) == F11_DRAW &&
+	    any_line("a  Not now: a point is mounted") &&
+	    !keys_say("a all points") && press(XKB_KEY_a) == F11_DRAW &&
 	    f.ask == 0;
 	/* No limit: every point mounted, every row says so. */
 	for (i = 0; i < 40; i++)
@@ -739,10 +753,10 @@ main(void)
 
 	/* now: n and c, their ends. */
 	world(true, 40, true, 0);
-	ok = keys_say("n take point") && keys_say("c delete old") &&
+	ok = keys_say("n take point") && keys_say("d delete points") &&
 	    press(XKB_KEY_n) == F11_NOW && f.now == HELPER_TM_TAKE &&
-	    !keys_say("n take point") && !keys_say("c delete old") &&
-	    !keys_say("m mount") && press(XKB_KEY_c) == F11_NONE;
+	    !keys_say("n take point") && !keys_say("d delete points") &&
+	    !keys_say("m mount") && old() == F11_NONE;
 	f11_answer(&f, HELPER_TM_TAKE, 0, "");
 	f.st.now = HELPER_TM_MAKE_RUNNING;
 	f.st.now_mode = HELPER_TM_TAKE;
@@ -768,8 +782,8 @@ main(void)
 	f.st.now_time = NOW - 3600;
 	f11_sampled(&f);
 	ok = ok && any_line("No change since 11:00");
-	/* c: the count, one, or none; refused, the monitor's why. */
-	ok = ok && press(XKB_KEY_c) == F11_NOW &&
+	/* d, o: the count, one, or none; refused, the monitor's why. */
+	ok = ok && old() == F11_NOW &&
 	    f.now == HELPER_TM_CONSOLIDATE;
 	f11_answer(&f, HELPER_TM_CONSOLIDATE, 0, "");
 	f.st.now_mode = HELPER_TM_CONSOLIDATE;
@@ -777,18 +791,18 @@ main(void)
 	f.st.now_count = 12;
 	f11_sampled(&f);
 	ok = ok && any_line("12 points deleted");
-	ok = ok && press(XKB_KEY_c) == F11_NOW;
+	ok = ok && old() == F11_NOW;
 	f11_answer(&f, HELPER_TM_CONSOLIDATE, 0, "");
 	f.st.now_count = 1;
 	f11_sampled(&f);
 	ok = ok && any_line("1 point deleted");
-	ok = ok && press(XKB_KEY_c) == F11_NOW;
+	ok = ok && old() == F11_NOW;
 	f11_answer(&f, HELPER_TM_CONSOLIDATE, 0, "");
 	f.st.now_count = 0;
 	f11_sampled(&f);
 	ok = ok && any_line("Nothing to delete");
 	/* Its child killed or failed: said so, no count. */
-	ok = ok && press(XKB_KEY_c) == F11_NOW;
+	ok = ok && old() == F11_NOW;
 	f11_answer(&f, HELPER_TM_CONSOLIDATE, 0, "");
 	f.st.now_count = 12;
 	f.st.now_code = POINTS_FAILED + 1;
@@ -816,38 +830,38 @@ main(void)
 	f11_answer(&f, HELPER_TM_TAKE, 0, "");
 	f11_sampled(&f);
 	f.st.now_mode = HELPER_TM_CONSOLIDATE;
-	ok = ok && press(XKB_KEY_c) == F11_NOW;
+	ok = ok && old() == F11_NOW;
 	f11_answer(&f, HELPER_TM_CONSOLIDATE, 1, "the clock is not trusted: "
 	    "nothing deleted");
 	ok = ok && any_line("Refused: the clock is not trusted: nothing "
-	    "deleted") && f.nowing == 0 && keys_say("c delete old");
+	    "deleted") && f.nowing == 0 && keys_say("d delete points");
 	/* Not named, nothing: points off, no points, the share, details. */
 	world(false, 40, true, 0);
 	ok = ok && !keys_say("n take") && press(XKB_KEY_n) == F11_NONE &&
-	    keys_say("c delete old");
+	    keys_say("d delete points");
 	world(true, 0, true, 0);
-	ok = ok && keys_say("n take point") && !keys_say("c delete old") &&
-	    press(XKB_KEY_c) == F11_NONE;
+	ok = ok && keys_say("n take point") && !keys_say("d delete points") &&
+	    old() == F11_NONE;
 	world(true, 40, true, 0);
 	f.st.last = POINTS_NOREFLINK + 1;
 	ok = ok && !keys_say("n take") && press(XKB_KEY_n) == F11_NONE;
 	world(true, 40, true, 0);
 	(void)press(XKB_KEY_Return);
 	ok = ok && !keys_say("n take") && press(XKB_KEY_n) == F11_NONE &&
-	    press(XKB_KEY_c) == F11_NONE;
+	    old() == F11_NONE;
 	world(true, 40, true, 0);
 	f.st.share_there = 1;
 	(void)press(XKB_KEY_s);
 	f.ok = true;
 	f11_sampled(&f);
-	ok = ok && !keys_say("n take") && !keys_say("c delete old") &&
-	    press(XKB_KEY_n) == F11_NONE && press(XKB_KEY_c) == F11_NONE;
+	ok = ok && !keys_say("n take") && !keys_say("d delete points") &&
+	    press(XKB_KEY_n) == F11_NONE && old() == F11_NONE;
 	world(true, 40, true, 0);
 	allow = false;
 	ok = ok && press(XKB_KEY_n) == F11_DRAW && f.now == 0;
 	allow = true;
-	tally_check(ok, "now: n takes a point and c consolidates, no "
-	    "question, named only where they work; their ends said once: "
+	tally_check(ok, "now: n takes a point and d, o deletes the old ones, no "
+	    "password, named only where they work; their ends said once: "
 	    "the time, no change since, the count or nothing; a refusal "
 	    "its why%s%s", ok ? "" : ": ", why);
 
@@ -927,7 +941,7 @@ main(void)
 	f.ds.s[1].img[0].last[0] = '\0';
 	line(F11_DR + 3, raw, sizeof(raw));
 	ok = ok && strcmp(raw, "  build       disk    -              -    "
-	    "              Backups NOT enabled") == 0;
+	    "              not enabled") == 0;
 	/* The page is DISK_STATUS's: the points' state lost, it stays. */
 	f.ok = false;
 	line(F11_DR + 1, raw, sizeof(raw));
@@ -996,7 +1010,6 @@ main(void)
 	ok = ok && f.sel == 1;
 	f.ok = true;
 	/* The share's view has no row; its state awaited, said so. */
-	f11_reset(&f);
 	f.share = true;
 	line(F11_DR, raw, sizeof(raw));
 	ok = ok && raw[0] == '\0';
@@ -1104,9 +1117,8 @@ main(void)
 		    strcmp(raw + n - 6, "h help") == 0 &&
 		    strstr(all, "o stop points") != NULL &&
 		    strstr(all, "p set backup disk") != NULL &&
-		    strstr(all, "c delete old") != NULL &&
-		    strstr(raw, "c delete old") == NULL &&
-		    !keys_say("d delete");
+		    strstr(all, "d delete points") != NULL &&
+		    strstr(raw, "d delete points") == NULL;
 	}
 	ok = ok && press(XKB_KEY_h) == F11_DRAW && f.level == F11_HELP &&
 	    screen("help", why, sizeof(why));
@@ -1114,7 +1126,7 @@ main(void)
 	ok = ok && strcmp(raw, "Session marco > help") == 0;
 	{
 		static const char *const keys[] = { "Up/Down ", "Enter ",
-		    "m ", "u ", "b ", "n ", "c ", "s ", "o ", "p ", "d ", "h ",
+		    "m ", "u ", "b ", "n ", "s ", "o ", "p ", "d ", "h ",
 		    "Esc " };
 		char	r2[RAW];
 		size_t	k;
@@ -1293,7 +1305,7 @@ main(void)
 	    press(XKB_KEY_o) == F11_NONE && press(XKB_KEY_d) == F11_NONE &&
 	    press(XKB_KEY_p) == F11_NONE;
 	ok = ok && screen("share", why, sizeof(why)) &&
-	    any_line("  Backup        Backups NOT enabled") &&
+	    any_line("  Backup        not enabled") &&
 	    any_line("The share is backed up with a session's backup place.");
 	line(F11_FIELD + 4, raw, sizeof(raw));
 	ok = ok && strncmp(raw, "  Share size    ", 16) == 0;
@@ -1306,10 +1318,11 @@ main(void)
 	ok = ok && press(XKB_KEY_s) == F11_SAMPLE && !f.share;
 	f.share = true;
 	f11_reset(&f);
-	ok = ok && !f.share;
+	ok = ok && !f.share && !f.ok &&
+	    press(XKB_KEY_n) == F11_NONE && press(XKB_KEY_d) == F11_NONE;
 	tally_check(ok, "share: s is offered with a share and shows its "
-	    "points, its own view: no switch, delete or place, Backups NOT "
-	    "enabled and why, Share size; m mounts; s again is the home%s%s",
+	    "points, its own view: no switch, delete or place, not enabled "
+	    "and why, Share size; m mounts; s again is the home%s%s",
 	    ok ? "" : ": ", why);
 
 	/* session: line 1 names it; none, said, and nothing else. */

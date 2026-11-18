@@ -2654,7 +2654,7 @@ main(int argc, char *argv[])
 	    "F11 refused", "the copy child died", NULL });
 	boot(11, WORLD, pass1, "session ab: launched", 0, (const char *[]){
 	    "--until", "session vm3: launched", "--wait", "10", "--key",
-	    "meta_l f11", "--key", "d",
+	    "meta_l f11", "--key", "d", "--key", "a",
 	    "--wait", "2", "--type-env", "SWM_TEST_PASS",
 	    "--until", "deleted in F11: every point goes",
 	    "--until", "monitor: points: points thinned", "--key", "o",

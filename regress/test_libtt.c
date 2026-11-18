@@ -357,8 +357,9 @@ main(void)
 
 	/* F11's n and c: refused with points off; nothing to thin, said. */
 	tally_check(tt_set(t, "b", 0, HELPER_TM_TAKE, 0, 0, 0, "", pass,
-	    &why) == -1 && strcmp(why, "points are off: o turns them on") ==
-	    0, "b's n, points off: refused");
+	    &why) == -1 &&
+	    strcmp(why, "points are stopped: start them first") == 0,
+	    "b's n, points stopped: refused");
 	tt_status(t, "a", 0, &s);
 	n = (int)s.npoints;
 	tally_check(n > 0 && tt_set(t, "a", 0, HELPER_TM_CONSOLIDATE, 0, 0, 0,

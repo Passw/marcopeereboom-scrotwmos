@@ -79,7 +79,7 @@ tm_points_plan(const struct points_found *f, long n, time_t hour,
 	if (there && take == TM_TAKE_HOUR)
 		take = TM_TAKE_OFF;
 	j->replace = there && take == TM_TAKE_NOW;
-	/* F11's n takes a point and deletes none: c is the thinning. */
+	/* F11's n takes a point and deletes none: d's o is the thinning. */
 	if (take == TM_TAKE_NOW) {
 		if (newest >= 0 && newest < n)
 			memcpy(j->newest, f[newest].name, sizeof(j->newest));

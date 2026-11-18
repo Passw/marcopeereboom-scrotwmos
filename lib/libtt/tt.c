@@ -288,7 +288,7 @@ struct tt_point {
 	int		have_held;
 	char		unresumed[DMCRYPT_NAME_MAX]; /* a home a resume left suspended */
 	int		dfd;		/* its home's directory, a dup; -1 */
-	int		asked;		/* F11's n or c: its end the home's */
+	int		asked;		/* F11's n or d o: the home's end */
 };
 
 /*
@@ -956,9 +956,9 @@ tt_now_begin(struct tt_home *ms, int sfd, int take, const struct points_job *j)
  * there, or the store is under 5% free (the thinning still runs); else
  * the child, with the thinning's list.  TM_TAKE_NOW, F11's n: a point,
  * this hour's replaced, none under 5% free, nothing thinned.
- * TM_TAKE_OFF (points off in F11, or F11's c): no point, the kept ones
+ * TM_TAKE_OFF (points stopped in F11, or d's o): no point, the kept ones
  * thinned as the keep set says, the child only when one goes.  asked
- * (F11's n or c): its end the home's now for TM_STATUS (tt_now_begin),
+ * (F11's n or d's o): its end the home's now for TM_STATUS (tt_now_begin),
  * a refusal its why, the clock's too.  NULL, or why not.
  */
 static const char *
@@ -1142,7 +1142,7 @@ monitor_points_finish(struct tt *t)
 	if (h != NULL)
 		h->tm.last = code >= POINTS_TAKEN && code <= POINTS_FAILED &&
 		    !t->point.killed ? (uint32_t)code + 1 : POINTS_FAILED + 1;
-	/* F11's n or c: its end, a take's time. */
+	/* F11's n or d's o: its end, a take's time. */
 	if (h != NULL && t->point.asked) {
 		h->tm.now = HELPER_TM_MAKE_DONE;
 		h->tm.now_code = h->tm.last;
@@ -1221,7 +1221,7 @@ monitor_anchor_check(struct tt *t, struct tt_home *ms, time_t hour)
 		ms->tm.anchor_hour = hour;
 		return (0);
 	}
-	/* A copy holds the anchor: its own home's killed when points are off. */
+	/* A copy holds the anchor: its own home's killed when points stop. */
 	if (t->place.child != -1) {
 		if (!monitor_points_on(t, ms) &&
 		    tt_owner_home(t, &t->place.owner) == ms)
@@ -1315,7 +1315,7 @@ tt_mapped(const char *node)
 }
 
 /*
- * A point may be taken now (the tick's, and F11's n and c): the store
+ * A point may be taken now (the tick's, F11's n and d's o): the store
  * at its one time, the box not going down, no mount child running.
  */
 static int
@@ -3961,7 +3961,8 @@ monitor_place_make_disk(const struct tt_home *h, dev_t dev, const char **why)
 	for (i = 0; i < n && d[i].dev != dev; i++)
 		;
 	if (i == n) {
-		*why = "not a USB disk the box admitted: accept it in F7";
+		*why = "not a USB disk the box admitted: accept it on the USB "
+		    "screen";
 		return (-1);
 	}
 	(void)snprintf(path, sizeof(path), "/dev/%s", d[i].name);
@@ -4266,7 +4267,7 @@ tt_set(struct tt *t, const char *session, int share, uint32_t mode,
 		if (h->tm.npoints <= 0)
 			*why = "no points to delete";
 		else if (tt_open_latest(h, 0) >= 0)
-			*why = "a point is mounted: u unmounts it first";
+			*why = "a point is mounted: unmount it first";
 		else if ((uint32_t)h->tm.npoints != count)
 			*why = "the points changed: look again";
 		else
@@ -4282,7 +4283,7 @@ tt_set(struct tt *t, const char *session, int share, uint32_t mode,
 		*why = "busy: a point or a copy is running; try again in a "
 		    "minute";
 	else if (mode == HELPER_TM_TAKE && !monitor_points_on(t, h))
-		*why = "points are off: o turns them on";
+		*why = "points are stopped: start them first";
 	else if (mode == HELPER_TM_TAKE && t->points_noreflink)
 		*why = "points are not possible on this disk";
 	/* The tick's rule: the home's log replayed, its file system up. */
@@ -4291,7 +4292,7 @@ tt_set(struct tt *t, const char *session, int share, uint32_t mode,
 		    "the home is not mounted yet";
 	/* Replaced, it would no longer be the point the session reads. */
 	else if (mode == HELPER_TM_TAKE && tt_open_at(h, 0, tt_hour()) >= 0)
-		*why = "this hour's point is mounted: u unmounts it first";
+		*why = "this hour's point is mounted: unmount it first";
 	else if (mode == HELPER_TM_TAKE || mode == HELPER_TM_CONSOLIDATE)
 		*why = monitor_points_take(t, h, tt_hour(),
 		    mode == HELPER_TM_TAKE ? TM_TAKE_NOW : TM_TAKE_OFF, 1);

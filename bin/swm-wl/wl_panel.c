@@ -4553,7 +4553,8 @@ f11_may(struct f11 *f, uint32_t mode, void *arg)
 	if (key != KEY_PROGRAM && panel_may_act(KEY_KEPT, f11_act_needs(mode),
 	    panel_real, panel_drawn)) {
 		(void)snprintf(f->msg, sizeof(f->msg), "This keyboard cannot "
-		    "do that: it was not there at boot or accepted in F7");
+		    "do that: it was not there at boot or accepted on the USB "
+		    "screen");
 		warnx("panel 11: %s", f->msg);
 	} else
 		warnx("panel 11: a client's keyboard cannot ask");
