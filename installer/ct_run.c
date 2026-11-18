@@ -40,7 +40,8 @@
  *		stage 3), any other init TERM.  It ends when nothing is
  *		left.
  *   init	the YAML's, as uid 0 of the namespace, the console its
- *		terminal.
+ *		terminal; a runsvdir's not, as Void's stage 2: the
+ *		console's getty takes it.
  *
  * ct exec joins pid 1's namespaces by a pidfd, as the container's root,
  * a pty of the container's for the caller's terminal.
@@ -1233,7 +1234,9 @@ pid1_lay(const struct ct_run *r, struct pid1_fds *f)
 }
 
 /*
- * init, pid 1's child: a session of its own, the console its terminal,
+ * init, pid 1's child: a session of its own, the console its terminal
+ * (a runsvdir's, its stdio alone: in a user namespace no getty can take
+ * a terminal another session holds, so CT_CONSOLE_SV's takes it free),
  * ready kept to its exec (fd 3, CLOEXEC), the network caps gone.  On a
  * failed exec, READY_FAILED on ready.
  */
@@ -1254,7 +1257,8 @@ init_exec(const struct ct_run *r, const struct pid1_fds *f)
 	 * there: first where no end pid 1 hands over can be.
 	 */
 	if ((log = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, CT_LOG_FD)) < 0 ||
-	    setsid() < 0 || ioctl(f->slave, TIOCSCTTY, 0) != 0 ||
+	    setsid() < 0 || (!init_runsvdir(r->conf->init) &&
+	    ioctl(f->slave, TIOCSCTTY, 0) != 0) ||
 	    dup2(f->slave, STDIN_FILENO) < 0 ||
 	    dup2(f->slave, STDOUT_FILENO) < 0 ||
 	    dup2(f->slave, STDERR_FILENO) < 0 ||

@@ -839,6 +839,38 @@ resolv_put(int rootfd, const char *dns)
 	return (rc);
 }
 
+/*
+ * The root at rootfd's console getty on, CT_SVDIR's CT_CONSOLE_SV link,
+ * the root's owner's, when its image ships the service: one built
+ * before ct image build laid the link has none.  0, or -1 said.
+ */
+static int
+console_on(int rootfd)
+{
+	struct stat	sb;
+	int		d, rc = 0;
+
+	if ((d = openat_beneath(rootfd, "etc/sv/" CT_CONSOLE_SV, O_RDONLY |
+	    O_DIRECTORY, 0, 0)) < 0)
+		return (0);
+	(void)close(d);
+	if (fstat(rootfd, &sb) != 0 || (d = openat_beneath(rootfd,
+	    CT_SVDIR + 1, O_RDONLY | O_DIRECTORY, 0, 0)) < 0) {
+		warn(CT_SVDIR);
+		return (-1);
+	}
+	/* One there: the image's own, laid at its build. */
+	if (symlinkat("/etc/sv/" CT_CONSOLE_SV, d, CT_CONSOLE_SV) == 0)
+		rc = fchownat(d, CT_CONSOLE_SV, sb.st_uid, sb.st_gid,
+		    AT_SYMLINK_NOFOLLOW);
+	else if (errno != EEXIST)
+		rc = -1;
+	if (rc != 0)
+		warn(CT_SVDIR "/" CT_CONSOLE_SV);
+	(void)close(d);
+	return (rc);
+}
+
 /* The copy at rootfd failed before ct_place: its directory, its range. */
 static void
 ct_unmake(const char *name, int rootfd, unsigned long start)
@@ -1047,7 +1079,7 @@ create_locked(const char *name, const char *image, const char *size,
 	if (copy_root(img, name, start, &rootfd) != 0 ||
 	    copy_sum_ok(image, name) != 0 ||
 	    seed_root(rootfd, name, w, pass, (uid_t)-1, (gid_t)-1) != 0 ||
-	    resolv_put(rootfd, dns) != 0) {
+	    resolv_put(rootfd, dns) != 0 || console_on(rootfd) != 0) {
 		ct_unmake(name, rootfd, start);
 		goto out;
 	}
@@ -1724,6 +1756,8 @@ ct_place_create(const char *name, const char *image, unsigned long *start,
 		    "used", image);
 	else if (resolv_put(root, NULL) != 0)
 		(void)snprintf(why, wn, "%s: no resolv.conf", name);
+	else if (console_on(root) != 0)
+		(void)snprintf(why, wn, "%s: no console getty", name);
 	else if ((pfd = open(priv, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0 || (rfd = open(ct_at.roots, O_RDONLY |
 	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0)

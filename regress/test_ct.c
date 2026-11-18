@@ -127,13 +127,14 @@ mode_of(const char *rel)
 
 /*
  * out has a row whose first word is name and whose word col (from 0) is
- * want: the stop column, after vmnat0 (vm, 8) or after range (ct, 8).
+ * want: the stop column, after vmnat0 (vm, 8) or after range (ct, 8);
+ * ct's ip after stop (9, -a's 10).
  */
 static int
 has_row(const char *out, const char *name, int col, const char *want)
 {
 	const char	*l;
-	char		 row[512], w[10][32];
+	char		 row[512], w[12][32];
 	size_t		 n;
 
 	for (l = out; *l != '\0'; l += n + (l[n] == '\n')) {
@@ -143,8 +144,9 @@ has_row(const char *out, const char *name, int col, const char *want)
 		memcpy(row, l, n);
 		row[n] = '\0';
 		if (sscanf(row, "%31s %31s %31s %31s %31s %31s %31s %31s %31s "
-		    "%31s", w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8],
-		    w[9]) <= col || strcmp(w[0], name) != 0)
+		    "%31s %31s %31s", w[0], w[1], w[2], w[3], w[4], w[5], w[6],
+		    w[7], w[8], w[9], w[10], w[11]) <= col ||
+		    strcmp(w[0], name) != 0)
 			continue;
 		return (strcmp(w[col], want) == 0);
 	}
@@ -646,6 +648,8 @@ t_pid1(void)
  * one container up by its cgroup, its run this shell, one down, a
  * staged create's .new. not a row; root's own beside them, its owner
  * root.  The rows read by the header's place, as a shell reader would.
+ * -v's ip of the one up: vmnat's record's (lan0 then vmnat0), lan0's
+ * lease's, its end after it.
  */
 static void
 t_list_all(void)
@@ -664,6 +668,11 @@ t_list_all(void)
 	    "$u/u1.yaml && echo \"net: none\" > /var/lib/scrotwmos/ct/c1.yaml "
 	    "&& printf \"populated 1\\nfrozen 0\\n\" > "
 	    "$g/box1/ct/cgroup.events && echo $$ > $g/box1/run/cgroup.procs "
+	    "&& n=/var/lib/scrotwmos/ct-users-net/u1 && mkdir -p $n "
+	    "/run/ct-users-net/u1 && printf \"net:\\n  - lan0\\n  - vmnat0\\n"
+	    "mac:\\n  - 52:54:00:0a:0b:0c\\n  - 52:54:00:0a:0b:0d\\n"
+	    "lan0: dhcp\\nvmnat0: 10.83.87.9\\n\" > $n/box1.yaml && "
+	    "echo \"10.9.0.50/24 99\" > /run/ct-users-net/u1/box1.lease "
 	    "&& %s ct list -a && %s ct list -v -a' 2>&1", SWMTOOL, SWMTOOL);
 	rc = run(cmd, out, sizeof(out));
 	tally_check(rc == 0 && strstr(out, "name             owner            "
@@ -674,10 +683,15 @@ t_list_all(void)
 	    "list -a: root's and a user's, owner and state by cgroup (%d)\n%s",
 	    rc, out);
 	tally_check(rc == 0 && strstr(out, " net    lan0               range  "
-	    "stop forward\n") != NULL && has_row(out, "box1", 8, "0") &&
-	    has_row(out, "box1", 6, "?"),
+	    "stop ip ") != NULL && has_row(out, "name", 11, "forward") &&
+	    has_row(out, "box1", 8, "0") && has_row(out, "box1", 6, "?"),
 	    "list -v -a: a user's range by its root, its YAML's words \"?\" "
 	    "(%d)\n%s", rc, out);
+	tally_check(has_row(out, "name", 10, "ip") && has_row(out, "box1", 10,
+	    "10.9.0.50,10.83.87.9") && has_row(out, "box2", 10, "-") &&
+	    has_row(out, "c1", 10, "-"),
+	    "list -v -a: ip, up, vmnat's record's and lease's; down, -\n%s",
+	    out);
 	(void)snprintf(cmd, sizeof(cmd), "%s ct top -v 2>&1; %s ct list -x "
 	    "-a 2>&1", SWMTOOL, SWMTOOL);
 	rc = run(cmd, out, sizeof(out));
@@ -719,7 +733,7 @@ t_killed(void)
 	tally_check(rc == 0 &&
 	    strstr(out, " stop forward         image\n") != NULL &&
 	    has_row(out, "v1", 8, "kill") && has_row(out, "v2", 8, "-") &&
-	    strstr(out, " net    lan0               range  stop forward\n") !=
+	    strstr(out, " net    lan0               range  stop ip ") !=
 	    NULL && has_row(out, "c1", 8, "kill") && has_row(out, "c2", 8,
 	    "-"),
 	    "killed: list -v says kill for the marked, - else (%d)\n%s", rc,
@@ -752,8 +766,9 @@ t_port(void)
 	    "$t ct port c2 add tcp:18082:80; echo R3=$?; "
 	    "$t ct port c1 add tcp:18081:80; echo R4=$?; "
 	    "$t ct port c1 add tcp:1:2:3; echo R5=$?; "
-	    "$t ct list -v | grep \"^c1 \" | grep -o \"[^ ]*$\" | "
-	    "sed s/^/L=/; "
+	    "$t ct list -v | awk \"NR == 1 { for (i = 1; i <= NF; i++) "
+	    "h[\\$i] = i } \\$1 == \\\"c1\\\" { print \\\"L=\\\" "
+	    "\\$h[\\\"forward\\\"] }\"; "
 	    "$t ct port c1 rm tcp:18080:80; echo R6=$?; "
 	    "$t ct port c1 rm tcp:18080:80; echo R7=$?; "
 	    "grep -c forward ct/c1.yaml' 2>&1", SWMTOOL);
@@ -1685,7 +1700,7 @@ main(int argc, char **argv)
 	/* test_ct_boot's: an image sealed as its build seals it. */
 	if (argc == 4 && strcmp(argv[1], "seal") == 0)
 		return (seal_inner(argv[2], argv[3]));
-	tally_plan(217);
+	tally_plan(218);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());

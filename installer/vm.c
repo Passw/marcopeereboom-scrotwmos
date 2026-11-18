@@ -352,7 +352,6 @@ struct vm_row {
 	char	img[VM_IMAGE_MAX + 1];
 	char	nat[INET_ADDRSTRLEN];
 	char	fwd[128];
-	int	first;		/* the VMNAT_BR NIC the one of its MAC */
 };
 
 /*
@@ -360,8 +359,8 @@ struct vm_row {
  * "-" when it has none, "?" when its YAML is not read or no VM's; into
  * r, the image it was made over (vm_image_of), "?" when its YAML is not
  * read, its address on VMNAT_BR (vm_nat_addr), "-" when it has none,
- * first 1 when that NIC is the one of mac, and its forwards
- * (vm_fwd_join), "-" none.  1 when it has a MAC, else 0.
+ * and its forwards
+ * (vm_join), "-" none.  1 when it has a MAC, else 0.
  */
 static int
 vm_mac_of(const char *name, uint8_t mac[VM_MAC_LEN], char *s, size_t n,
@@ -378,7 +377,6 @@ vm_mac_of(const char *name, uint8_t mac[VM_MAC_LEN], char *s, size_t n,
 	(void)strlcpy(r->img, "?", sizeof(r->img));
 	(void)strlcpy(r->nat, "-", sizeof(r->nat));
 	(void)strlcpy(r->fwd, "?", sizeof(r->fwd));
-	r->first = 0;
 	if (sv_yaml_read(&vm_kind, name, &buf, &len, file, sizeof(file)) == 0) {
 		vm_image_of(buf, len, r->img, sizeof(r->img));
 		if (vm_conf_parse(file, buf, len, &a, &snapshot, why,
@@ -386,12 +384,9 @@ vm_mac_of(const char *name, uint8_t mac[VM_MAC_LEN], char *s, size_t n,
 			rc = vm_mac(&a, mac);
 		if (vm_map_merge(&m, file, buf, len, why, sizeof(why)) == 0) {
 			o = vm_map_get(&m, VM_FWD_KEY);
-			vm_fwd_join(o != NULL ? o->v : NULL, o != NULL ? o->n :
+			vm_join(o != NULL ? o->v : NULL, o != NULL ? o->n :
 			    0, r->fwd, sizeof(r->fwd));
-			if (vm_nat_addr(&m, NULL, r->nat, sizeof(r->nat)) &&
-			    rc == 1)
-				r->first = vm_nat_addr(&m, mac, r->nat,
-				    sizeof(r->nat));
+			(void)vm_nat_addr(&m, r->nat, sizeof(r->nat));
 		}
 		free(buf);
 		vm_argv_free(&a);
@@ -406,13 +401,13 @@ vm_mac_of(const char *name, uint8_t mac[VM_MAC_LEN], char *s, size_t n,
 }
 
 /*
- * A VM's address is its first NIC's, the one of its mac.  On lan0, its
- * MAC's in lan0's neighbour table, read once, no packet sent: the
- * guest's own ARP put it there (lan0_link.c's arp_accept), or the box's
- * talk with it; no lan0: none read.  On VMNAT_BR, its YAML's, the
- * address create picked and seeded.  -v adds each VM's address on
- * VMNAT_BR, down or up, its last stop's kill, its port forwards and the
- * image it was made over.
+ * A VM's addresses, up: on lan0, its first NIC's MAC's in lan0's
+ * neighbour table, read once, no packet sent: the guest's own ARP put it
+ * there (lan0_link.c's arp_accept), or the box's talk with it; no lan0:
+ * none read.  On VMNAT_BR, its YAML's, the address create picked and
+ * seeded, first NIC or not.  Both: lan0's, then VMNAT_BR's.  -v adds
+ * each VM's address on VMNAT_BR, down or up, its last stop's kill, its
+ * port forwards and the image it was made over.
  */
 static int
 vm_list(int verbose)
@@ -423,10 +418,11 @@ vm_list(int verbose)
 	enum vm_state	 st;
 	uint8_t		 mac[VM_MAC_LEN];
 	struct vm_row	 r;
-	char		 up[32], pid[16], ms[18], ip[INET_ADDRSTRLEN];
-	char		 kp[SV_PATH];
+	char		 up[32], pid[16], ms[18], ip[2 * INET_ADDRSTRLEN];
+	char		 lan[INET_ADDRSTRLEN], kp[SV_PATH], *w[2];
 	pid_t		 p;
 	time_t		 since;
+	size_t		 nw;
 	int		 n, i, at, nn = 0, bridge;
 
 	if ((n = sv_scan(&vm_kind, &names)) < 0)
@@ -437,7 +433,7 @@ vm_list(int verbose)
 		nn = 0;
 	printf("%-*s %-5s %-8s %-7s %-4s %-17s %-*s%-*s%s\n", VM_NAME_MAX / 2,
 	    "name", "state", "pid", "uptime", "boot", "mac",
-	    verbose ? INET_ADDRSTRLEN : 0, "ip",
+	    verbose ? (int)sizeof(ip) : 0, "ip",
 	    verbose ? INET_ADDRSTRLEN : 0, verbose ? VMNAT_BR : "",
 	    verbose ? " stop forward         image" : "");
 	for (i = 0; i < n; i++) {
@@ -449,20 +445,22 @@ vm_list(int verbose)
 			(void)strlcpy(pid, "-", sizeof(pid));
 			(void)strlcpy(up, "-", sizeof(up));
 		}
-		(void)strlcpy(ip, "-", sizeof(ip));
+		nw = 0;
 		if (vm_mac_of(names[i].s, mac, ms, sizeof(ms), &r) &&
 		    st != VM_DOWN) {
-			if (r.first)
-				(void)strlcpy(ip, r.nat, sizeof(ip));
-			else if ((at = nl_neigh_by_mac(nb, nn, mac)) >= 0)
-				(void)inet_ntop(AF_INET, &nb[at].addr, ip,
-				    sizeof(ip));
+			if ((at = nl_neigh_by_mac(nb, nn, mac)) >= 0 &&
+			    inet_ntop(AF_INET, &nb[at].addr, lan,
+			    sizeof(lan)) != NULL)
+				w[nw++] = lan;
+			if (strcmp(r.nat, "-") != 0)
+				w[nw++] = r.nat;
 		}
+		vm_join(w, nw, ip, sizeof(ip));
 		printf("%-*s %-5s %-8s %-7s %-4s %-17s %-*s%-*s",
 		    VM_NAME_MAX / 2, names[i].s, st == VM_DOWN ? "down" :
 		    st == VM_TEMP ? "temp" : st == VM_UNKNOWN ? "?" : "up",
 		    pid, up, sv_boot(&vm_kind, names[i].s), ms,
-		    verbose ? INET_ADDRSTRLEN : 0, ip,
+		    verbose ? (int)sizeof(ip) : 0, ip,
 		    verbose ? INET_ADDRSTRLEN : 0, verbose ? r.nat : "");
 		if (verbose) {
 			vm_killed_path(names[i].s, kp, sizeof(kp));

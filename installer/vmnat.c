@@ -598,14 +598,6 @@ nat_path(char *b, size_t n, const char *user, const char *name,
 	(void)snprintf(b, n, CT_NAT_DIR "/%s/%s%s", user, name, ext);
 }
 
-/* A lease's path, user's name's, in CT_NAT_RUN, into b. */
-static void
-nat_lease_path(char *b, size_t n, const char *user, const char *name)
-{
-	(void)snprintf(b, n, CT_NAT_RUN "/%s/%s" CT_NAT_LEASE_EXT, user,
-	    name);
-}
-
 /* A peer let in: a user's with a record. */
 static int
 nat_known(uid_t uid)
@@ -1213,7 +1205,7 @@ nat_leased(const char *user, const char *name, const struct ct_lan *l,
 		continue;
 	if (!dhcp || i == rec.nlan)
 		return ("no lan0: dhcp of root's grant");
-	nat_lease_path(p, sizeof(p), user, name);
+	ct_nat_lease_path(p, sizeof(p), user, name);
 	if (l->addr == 0)
 		return (unlink(p) != 0 && errno != ENOENT ? "not taken away" :
 		    NULL);
@@ -1284,7 +1276,7 @@ nat_serve(int fd, uid_t uid)
 	if (nat_lay(&q, &rec, user, q.op == CT_NAT_NICS, &c, &why) == 0 &&
 	    q.op == CT_NAT_NICS) {
 		nat_keep_kill(user, q.name);
-		nat_lease_path(p, sizeof(p), user, q.name);
+		ct_nat_lease_path(p, sizeof(p), user, q.name);
 		(void)unlink(p);
 		if (ct_nics_give(q.name, &c, ns) != 0)
 			why = "its NICs not laid";
@@ -1395,7 +1387,7 @@ nat_prune(void)
 		}
 		nat_path(p, sizeof(p), r[i].user, r[i].name, ".yaml");
 		(void)unlink(p);
-		nat_lease_path(p, sizeof(p), r[i].user, r[i].name);
+		ct_nat_lease_path(p, sizeof(p), r[i].user, r[i].name);
 		(void)unlink(p);
 		nat_keep_gone(r[i].user, r[i].name);
 		printf("%s: %s's %s: its container gone, its record removed\n",
@@ -1464,7 +1456,7 @@ nat_lan_lease(const char *user, const char *name, const struct ct_nic *nic)
 		(void)strlcpy(l->user, user, sizeof(l->user));
 		(void)strlcpy(l->name, name, sizeof(l->name));
 	}
-	nat_lease_path(p, sizeof(p), user, name);
+	ct_nat_lease_path(p, sizeof(p), user, name);
 	if (vm_file_read(p, 96, &b, &len) != 0)
 		return (0);
 	if ((e = strchr(b, ' ')) != NULL) {

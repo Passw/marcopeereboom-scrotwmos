@@ -522,8 +522,11 @@ int	vm_fwd_parse(const char *s, struct net_nat_fwd *f);
 int	vm_fwd_reserved(uint8_t proto, uint16_t p);
 /* a and b on one port of the host's: one protocol, one port.  1, or 0. */
 int	vm_fwd_same(const struct net_nat_fwd *a, const struct net_nat_fwd *b);
-/* v's n forwards as list -v says them, into b: a,b,... or "-". */
-void	vm_fwd_join(char *const *v, size_t n, char *b, size_t len);
+/*
+ * v's n words, forwards or addresses, as list says them, into b:
+ * a,b,... or "-".
+ */
+void	vm_join(char *const *v, size_t n, char *b, size_t len);
 /*
  * Every guest's forwards in t, at most max, into f: one of a guest with
  * no VMNAT_BR address, not a forward, or on a host port one before took,
@@ -584,11 +587,9 @@ int	vm_nat_addr_of(const char *s, size_t n, uint32_t *a);
 int	vm_nat_addr_get(const struct vm_map *m, uint32_t *a);
 /*
  * m's address on VMNAT_BR, a.b.c.d, as vm_nat_seed reads it, into s (n
- * bytes); with mac, only when its NIC there has that MAC.  1; 0, none:
- * no NIC there, another MAC, or its words refused.
+ * bytes).  1; 0, none: no NIC there, or its words refused.
  */
-int	vm_nat_addr(const struct vm_map *m, const uint8_t *mac, char *s,
-	    size_t n);
+int	vm_nat_addr(const struct vm_map *m, char *s, size_t n);
 
 /*
  * swmtool vm image build <os> [options] (vm_image.c): argv the OS and

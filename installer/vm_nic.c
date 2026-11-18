@@ -250,17 +250,13 @@ vm_nat_seed_set(struct vm_nat_seed *s, const char *mac, uint32_t a)
 }
 
 int
-vm_nat_addr(const struct vm_map *m, const uint8_t *mac, char *s, size_t n)
+vm_nat_addr(const struct vm_map *m, char *s, size_t n)
 {
 	struct vm_nat_seed	ns;
-	uint8_t			b[VM_MAC_LEN];
 	char			why[128];
 	size_t			l;
 
 	if (vm_nat_seed(m, &ns, why, sizeof(why)) != 1)
-		return (0);
-	if (mac != NULL && (vm_mac_parse(ns.mac, b) != 0 ||
-	    memcmp(b, mac, VM_MAC_LEN) != 0))
 		return (0);
 	if ((l = strcspn(ns.addr, "/")) >= n)
 		return (0);
@@ -324,7 +320,7 @@ vm_fwd_parse(const char *s, struct net_nat_fwd *f)
 }
 
 void
-vm_fwd_join(char *const *v, size_t n, char *b, size_t len)
+vm_join(char *const *v, size_t n, char *b, size_t len)
 {
 	size_t	i;
 

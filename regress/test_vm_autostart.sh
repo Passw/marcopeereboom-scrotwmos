@@ -31,7 +31,7 @@
 #   ?      its service dir unreadable, no capabilities: "?"; the others
 #          as before
 #   nat    up, its one NIC on vmnat0: ip its YAML's address
-#   both   up, lan0's NIC first: ip lan0's, not vmnat0's: "-"
+#   both   up, lan0's NIC first, not heard: ip vmnat0's, its second
 #   -v     the vmnat0 column: nat's and both's address, natd's down
 #          too, "-" for a VM with no NIC there
 #
@@ -160,9 +160,9 @@ trap 'rm -rf "$W"' EXIT
 unshare -Urmn sh "$0" "$SWMTOOL" inner "$W"
 [ -s "$W/refused" ] && skip "sandbox: $(cat "$W/refused")"
 
-# boot <file> <name>: name's boot column, the fifth.
+# boot <file> <name>: name's boot column.
 boot() {
-	awk -v n="$2" '$1 == n { print $5 }' "$1"
+	list_col "$1" "$2" boot
 }
 
 if head -1 "$W/list.out" |
@@ -208,36 +208,31 @@ else
 	fail "no capabilities: en, dis, new not as before"
 fi
 
-
-# col <file> <name> <n>: name's column n.
-col() {
-	awk -v n="$2" -v c="$3" '$1 == n { print $c }' "$1"
-}
-if [ "$(col "$W/list.out" nat 2)" = up ] &&
-    [ "$(col "$W/list.out" nat 6)" = 52:54:00:5a:00:02 ] &&
-    [ "$(col "$W/list.out" nat 7)" = 10.83.87.2 ] &&
-    [ "$(col "$W/list.out" natd 7)" = - ]; then
+if [ "$(list_col "$W/list.out" nat state)" = up ] &&
+    [ "$(list_col "$W/list.out" nat mac)" = 52:54:00:5a:00:02 ] &&
+    [ "$(list_col "$W/list.out" nat ip)" = 10.83.87.2 ] &&
+    [ "$(list_col "$W/list.out" natd ip)" = - ]; then
 	pass "nat: up, ip its YAML's vmnat0 address; natd down, -"
 else
 	cat "$W/list.out"
-	fail "nat: ip $(col "$W/list.out" nat 7)"
+	fail "nat: ip $(list_col "$W/list.out" nat ip)"
 fi
-if [ "$(col "$W/list.out" both 2)" = up ] &&
-    [ "$(col "$W/list.out" both 6)" = 52:54:00:5a:00:04 ] &&
-    [ "$(col "$W/list.out" both 7)" = - ]; then
-	pass "both: lan0's NIC first, ip lan0's, not heard: -"
+if [ "$(list_col "$W/list.out" both state)" = up ] &&
+    [ "$(list_col "$W/list.out" both mac)" = 52:54:00:5a:00:04 ] &&
+    [ "$(list_col "$W/list.out" both ip)" = 10.83.87.4 ]; then
+	pass "both: lan0's NIC first, not heard: ip vmnat0's, its second"
 else
 	cat "$W/list.out"
-	fail "both: ip $(col "$W/list.out" both 7)"
+	fail "both: ip $(list_col "$W/list.out" both ip)"
 fi
 if head -1 "$W/listv.out" | grep -q \
     '^name  *state  *pid  *uptime  *boot  *mac  *ip  *vmnat0  *stop  *forward  *image$' &&
-    [ "$(col "$W/listv.out" nat 7)" = 10.83.87.2 ] &&
-    [ "$(col "$W/listv.out" nat 8)" = 10.83.87.2 ] &&
-    [ "$(col "$W/listv.out" both 7)" = - ] &&
-    [ "$(col "$W/listv.out" both 8)" = 10.83.87.4 ] &&
-    [ "$(col "$W/listv.out" natd 8)" = 10.83.87.3 ] &&
-    [ "$(col "$W/listv.out" en 8)" = - ]; then
+    [ "$(list_col "$W/listv.out" nat ip)" = 10.83.87.2 ] &&
+    [ "$(list_col "$W/listv.out" nat vmnat0)" = 10.83.87.2 ] &&
+    [ "$(list_col "$W/listv.out" both ip)" = 10.83.87.4 ] &&
+    [ "$(list_col "$W/listv.out" both vmnat0)" = 10.83.87.4 ] &&
+    [ "$(list_col "$W/listv.out" natd vmnat0)" = 10.83.87.3 ] &&
+    [ "$(list_col "$W/listv.out" en vmnat0)" = - ]; then
 	pass "-v: vmnat0's address, up or down; - with no NIC there"
 else
 	cat "$W/listv.out"

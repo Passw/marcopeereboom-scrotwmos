@@ -705,7 +705,8 @@ if [ "${2:-}" = inner ]; then
 	at "$H" ip link set hg0 address 52:54:00:0d:0e:0f
 	at "$H" ip addr add 10.83.87.6/24 dev hg0
 	ip link set swmc0a0b0c0 up
-	"$SWMTOOL" ct list -v | awk '$1 == "c" { print $NF }' > "$W/ctlist.out"
+	"$SWMTOOL" ct list -v | awk 'NR == 1 { for (i = 1; i <= NF; i++) h[$i] = i }
+	    $1 == "c" { print $h["forward"] }' > "$W/ctlist.out"
 	echo "CTLIST='$(cat "$W/ctlist.out")'" >> "$W/res"
 	# closed: a VM's YAML not YAML, its HUP: skipped and said, the
 	# container's forward laid still; then the container's YAML gone and

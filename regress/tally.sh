@@ -208,6 +208,13 @@ hasnt() {
 	fi
 }
 
+# list_col <file> <name> <head>: a list's (swmtool vm or ct list) row
+# name's word in the column its header, the first line, names head.
+list_col() {
+	awk -v n="$2" -v c="$3" 'NR == 1 { for (i = 1; i <= NF; i++) h[$i] = i }
+	    $1 == n { print $h[c] }' "$1"
+}
+
 # wl_socket <log> <runtime dir> <tenths> [pid]: the Wayland socket a
 # compositor's log names, once it is there to connect to -- its name,
 # or nothing after tenths of a second, or once pid is gone.

@@ -59,6 +59,8 @@
 #	       (hostname, user, the user's own key), its service link one
 #	       runsvdir saw dangling; its runsv kept; ct stop leaves no
 #	       cgroup
+#   getty      c1 from an image with Void's agetty-console and no link:
+#	       create links it; ct console, an Enter: a login prompt
 #   clone      ct clone c1 c2: a range of its own, its seed's hostname c2
 #   rm         ct rm: the root, the YAML, the password and the range's
 #	       lines gone; rm -k keeps the root and its range, a second
@@ -108,6 +110,21 @@ nic_image_make() {
 		case $_p in /*) ;; *) return 1 ;; esac
 		prog_put "$1" "$_p" || return 1
 	done
+}
+
+# The console's getty in an image, as Void's runit-void ships it: the
+# service agetty-console, its run Void's (the tty its name's tail), and
+# no link in the runsvdir: an image older than ct image build's link,
+# which create lays.  0, or 1 with no agetty here.
+getty_put() {
+	_g=$(command -v agetty) || return 1
+	prog_put "$1" "$_g" || return 1
+	mkdir -p "$1/etc/sv/agetty-console" || return 1
+	printf '#!/bin/sh\ntty=${PWD##*-}\nexec agetty -L "$tty" 38400 %s\n' \
+	    xterm-256color > "$1/etc/sv/agetty-console/run"
+	chmod 755 "$1/etc/sv/agetty-console/run"
+	ln -s /run/runit/supervise.agetty-console \
+	    "$1/etc/sv/agetty-console/supervise"
 }
 
 # -P's image: the NICs' with xbps-install and xbps-query, and a repo of
@@ -484,6 +501,7 @@ if [ "${2:-}" = inner ]; then
 
 	# create, its seed, clone, rm: an image, a size, a user with a key.
 	image_make "$CD/images/img-1" || res IMG "no"
+	getty_put "$CD/images/img-1" || res NOGETTY "yes"
 	"$B/test_ct" seal "$CD/images" img-1 || res SEAL1 "no"
 	chmod 700 "$CD/images"
 	mkdir -p /etc/scrotwmos/ct/recipes/sizes /etc/sv/swm-wl "$W/home/.ssh"
@@ -516,6 +534,12 @@ if [ "${2:-}" = inner ]; then
 	sleep 1
 	res SEEDED "$(cat "$CD/c1/root/var/seeded" 2>&1)"
 	res SEEDOWN "$(stat -c '%u' "$CD/c1/root/var/seeded" 2>&1)"
+	# The console's getty: create linked it; an Enter, its login prompt.
+	[ -L "$CD/c1/root/etc/runit/runsvdir/default/agetty-console" ] &&
+	    res C1GETTY "linked"
+	{ sleep 2; printf '\r'; sleep 3; printf '\035'; } |
+	    timeout 20 "$SWMTOOL" ct console c1 > "$W/con1.out" 2> "$W/con1.err"
+	res C1CON "$?"
 	"$SWMTOOL" ct stop c1 > /dev/null 2>&1
 	[ -e "$CG/c1" ] || res STOPCG "gone"
 	"$SWMTOOL" ct clone c1 c2 > "$W/clone.out" 2>&1
@@ -994,7 +1018,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=66
+PLAN=67
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 # runbox's cgroup namespace, its cgroup2 the box's alone; the host's
@@ -1276,6 +1300,16 @@ else
 	fail "seed: ${C1START:-?}, stale link ${STALE:-not taken}," \
 	    "stop's cgroup ${STOPCG:-left}," \
 	    "\"${SEEDED:-}\", owner ${SEEDOWN:-?}"
+fi
+# the console's getty
+if [ "${NOGETTY:-}" = yes ]; then
+	skip_note "console getty: no agetty here" 1
+elif [ "${C1GETTY:-}" = linked ] && [ "${C1CON:-}" = 0 ] &&
+    grep -q "login:" "$W/con1.out"; then
+	pass "console getty: an older image's linked at create; a login prompt"
+else
+	cat "$W/con1.out" "$W/con1.err"
+	fail "console getty: link ${C1GETTY:-none}, console ${C1CON:-?}"
 fi
 # clone
 if [ "${CLONE:-}" = 0 ] && [ -n "${C2OWN:-}" ] &&

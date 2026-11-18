@@ -254,7 +254,7 @@ if [ "${2:-}" = inner ]; then
 	t "clone: the rest as src's" '[ "$(opt s2 m)" = 1G ] && [ "$(opt s2 update)" = boot ] && [ "$(opt s2 device | head -1)" = virtio-rng-pci ]'
 	"$SWMTOOL" vm list -v > "$W/lv.out" 2>&1; RC=$?
 	"$SWMTOOL" vm list > "$W/l.out" 2>&1
-	t "list -v: the image each was made over, a clone its src's; list alone none" '[ $RC = 0 ] && head -1 "$W/lv.out" | grep -q " ip  *vmnat0  *stop  *forward  *image$" && [ "$(awk "\$1 == \"s1\" { print \$NF }" "$W/lv.out")" = base-1 ] && [ "$(awk "\$1 == \"s2\" { print \$NF }" "$W/lv.out")" = base-1 ] && [ "$(awk "\$1 == \"m1\" { print \$NF }" "$W/lv.out")" = base-2 ] && head -1 "$W/l.out" | grep -q " ip$" && ! grep -q base- "$W/l.out"'
+	t "list -v: the image each was made over, a clone its src's; list alone none" '[ $RC = 0 ] && head -1 "$W/lv.out" | grep -q " ip  *vmnat0  *stop  *forward  *image$" && [ "$(list_col "$W/lv.out" s1 image)" = base-1 ] && [ "$(list_col "$W/lv.out" s2 image)" = base-1 ] && [ "$(list_col "$W/lv.out" m1 image)" = base-2 ] && head -1 "$W/l.out" | grep -q " ip$" && ! grep -q base- "$W/l.out"'
 
 	# nat: -n vmnat0, -n both; the address picked and seeded; a clone's
 	# a new one

@@ -112,12 +112,22 @@ static const char *const	img_services[] = { "dhcpcd", "sshd",
 
 /*
  * A container's (swmtool ct image build void): no kernel, no boot
- * loader, no console getty, no DHCP client (the host sets its NICs,
- * ct_run.c).  sshd alone on.
+ * loader, no DHCP client (the host sets its NICs, ct_run.c).  sshd and
+ * the console's getty on (ct_console_conf).
  */
 static const char *const	ct_pkgs[] = { "base-minimal", "openssh",
     "opendoas", "xbps", NULL };
-static const char *const	ct_services[] = { "sshd", NULL };
+static const char *const	ct_services[] = { "sshd", CT_CONSOLE_SV, NULL };
+/*
+ * The console's getty's conf: /dev/console is ct console's pty (ct_run.c),
+ * no modem lines (-L), its speed no matter; the far end a terminal
+ * emulator, as ct exec's caller's.
+ */
+static const char	ct_console_conf[] =
+    "# scrotwmos: ct console's pty (swmtool ct image build).\n"
+    "GETTY_ARGS=\"-L\"\n"
+    "BAUD_RATE=38400\n"
+    "TERM_NAME=xterm-256color\n";
 #define CT_STEPS	4		/* the last vmb_build_root's: Writing */
 
 static const char	img_ignore[] =
@@ -597,8 +607,8 @@ img_scan(int rootfd, const char *rel, const char *pre, char *kver,
 /*
  * The root's userland, a VM's and a container's: the seed's script as
  * rc.local, dhcpcd's conf for the seed's vmnat0 NIC, sshd and doas,
- * services on, each runsvdir entry starting getty off; no host keys, no
- * machine-id, root locked.  0, or -1 said.
+ * each runsvdir entry starting getty off, then services on; no host
+ * keys, no machine-id, root locked.  0, or -1 said.
  */
 static int
 img_userland(const struct img *im, int fd, const char *const services[],
@@ -616,14 +626,15 @@ img_userland(const struct img *im, int fd, const char *const services[],
 	    0644) != 0 ||
 	    img_file(fd, "etc/doas.conf", img_doas, 0400) != 0)
 		return (-1);
+	if (img_scan(fd, "etc/runit/runsvdir/default", getty, NULL, 0) != 0)
+		return (-1);
 	for (i = 0; services[i] != NULL; i++) {
 		(void)snprintf(buf, sizeof(buf), "/etc/sv/%s", services[i]);
 		if (img_link(fd, "etc/runit/runsvdir/default", services[i],
 		    buf) != 0)
 			return (-1);
 	}
-	if (img_scan(fd, "etc/runit/runsvdir/default", getty, NULL, 0) != 0 ||
-	    img_scan(fd, "etc/ssh", "ssh_host_", NULL, 0) != 0 ||
+	if (img_scan(fd, "etc/ssh", "ssh_host_", NULL, 0) != 0 ||
 	    img_scan(fd, "etc", "machine-id", NULL, 0) != 0)
 		return (-1);
 	return (run_tool("usermod", av, NULL) != 0 ? -1 : 0);
@@ -905,7 +916,7 @@ fail:
 /*
  * A container's root: its userland alone (img_configure's half); its
  * rc.local is read by ct's pid 1 before runsvdir, as Void's stage 2
- * does (ct_run.c), its seed CT_SEED.  No getty.
+ * does (ct_run.c), its seed CT_SEED.  Its getty the console's alone.
  */
 static int
 ct_configure(const struct img *im)
@@ -916,7 +927,8 @@ ct_configure(const struct img *im)
 		warn("%s", im->root);
 		return (-1);
 	}
-	rc = img_userland(im, fd, ct_services, "agetty-");
+	rc = img_file(fd, "etc/sv/" CT_CONSOLE_SV "/conf", ct_console_conf,
+	    0644) != 0 ? -1 : img_userland(im, fd, ct_services, "agetty-");
 	(void)close(fd);
 	return (rc);
 }

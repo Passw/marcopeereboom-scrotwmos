@@ -135,6 +135,8 @@ const char	*ct_place_req_ok(const struct ct_place_req *q);
 #define CT_STOP_WAIT_S	60	/* the stop's signal to cgroup.kill */
 #define CT_INIT		"/usr/bin/runsvdir"	/* the default init */
 #define CT_SVDIR	"/etc/runit/runsvdir/default"	/* its services */
+/* Void's getty on /dev/console, the console's pty: ct console's login. */
+#define CT_CONSOLE_SV	"agetty-console"
 #define CT_ARGS_MAX	32	/* init's words */
 #define CT_BINDS_MAX	32
 #define CT_FWD_MAX	16			/* a container's forwards */
@@ -240,6 +242,13 @@ const char	*ct_nat_req_ok(const struct ct_nat_req *q);
 #define CT_NAT_LEASE_EXT ".lease"
 #define CT_NAT_RUN	"/run/ct-users-net"	/* <user>/<name>.lease */
 #define CT_NAT_KEEP_CG	"/sys/fs/cgroup/scrotwmos-ct-keepers"
+/* A lease's path, user's name's, in CT_NAT_RUN, into b. */
+static inline void
+ct_nat_lease_path(char *b, size_t n, const char *user, const char *name)
+{
+	(void)snprintf(b, n, CT_NAT_RUN "/%s/%s" CT_NAT_LEASE_EXT, user,
+	    name);
+}
 /*
  * The users with records (vm_image.c): CT_NAT_DIR's directories of a
  * user's name, sorted, into *users (free(3)): how many, or -1 said.
