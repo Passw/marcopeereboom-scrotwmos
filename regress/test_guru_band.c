@@ -1569,21 +1569,72 @@ iommu_rows(int len[], int max, int *bridges)
 #define F2_LIVE_GRAPH	790, 122, 1230, 138
 #define F2_FIRST_PROC	182, 198
 /*
- * F6, one row apart: its first disk, line 2, row 6, its graph from
+ * F6, one row apart, its groups one blank row apart: with no backup
+ * line (no monitor, or no session in focus), its first disk is line 2,
+ * row 6, selected and drawn inverse, its graph black on the green from
  * column 63 (x 630) for 60 cells on a base at y 137, the box x
- * 640..1220, y 122..138; its first mount, line 10, row 14: y 282..298;
- * the sessions' images' header (or why there are none), line 16, row
- * 20: y 402..418, and the first image's row, line 17, row 21: y
- * 422..438.  Opened: the reads' graph, row 6, from column 26, the box
- * x 270..850, y 122..138; the first partition, line 6, row 10: y
- * 202..218, where the list has a fifth disk, which the test boxes lack.
+ * 640..1220, y 122..138.  Then the mounts and the images, where the
+ * disks' count puts them (f6_groups).  Opened: the reads' graph, row 6,
+ * from column 26 for 60 cells, its newest a tick even idle, the box x
+ * 270..860, y 122..138; the first partition, line 6, row 10: y 202..218.
  */
 #define F6_LIST_GRAPH	640, 122, 1220, 138
-#define F6_MOUNT	282, 298
-#define F6_IMG_HEAD	402, 418
-#define F6_IMAGE	422, 438
-#define F6_READS	270, 122, 850, 138
+#define F6_READS	270, 122, 860, 138
 #define F6_PART		202, 218
+#define F6_GROUPS	8	/* the most f6_groups counts */
+
+/*
+ * F6's body in groups, from one shot of each output: rows 5 to 37 lit
+ * on either from x 200, each run of lit rows a group.  Each group's
+ * rows into len, at most F6_GROUPS; the groups, or -1 when a shot
+ * failed.
+ */
+static int
+f6_groups(const char *name, int len[F6_GROUPS])
+{
+	static const char	*outs[2] = { "HEADLESS-1", "HEADLESS-2" };
+	char			 p[2][PATH_MAX + 32], n[64];
+	int			 i, r, lit, was = 0, k = 0;
+
+	for (i = 0; i < 2; i++) {
+		(void)snprintf(n, sizeof(n), "%s-%d", name, i + 1);
+		if (shot(outs[i], n, p[i], sizeof(p[i])) != 0)
+			return (-1);
+	}
+	for (r = 5; r <= 37; r++) {
+		lit = any(p[0], GREEN, 200, r * 20 + 2, 1000, r * 20 + 18) ||
+		    any(p[1], GREEN, 200, r * 20 + 2, 1000, r * 20 + 18);
+		if (lit && !was && k < F6_GROUPS)
+			len[k++] = 0;
+		if (lit && k > 0)
+			len[k - 1]++;
+		was = lit;
+	}
+	return (k);
+}
+
+/*
+ * The first disk's graph on F6's list: the selected row drawn inverse,
+ * most of its box green, and its bars black on the green: 1, 0, or -1
+ * when a shot failed.
+ */
+static int
+f6_graph(const char *name)
+{
+	static const char	*outs[2] = { "HEADLESS-1", "HEADLESS-2" };
+	char			 p[PATH_MAX + 32], n[64];
+	int			 i, g = 0;
+
+	for (i = 0; i < 2; i++) {
+		(void)snprintf(n, sizeof(n), "%s-%d", name, i + 1);
+		if (shot(outs[i], n, p, sizeof(p)) != 0)
+			return (-1);
+		if (region(p, GREEN, F6_LIST_GRAPH, "60", "100") == 0 &&
+		    any(p, "000000", F6_LIST_GRAPH))
+			g = 1;
+	}
+	return (g);
+}
 
 /*
  * Whether either output's shot shows the panel over all of it: its
@@ -1686,6 +1737,7 @@ panel_legs(void)
 	char	more[sizeof(panel_conf) + 64];
 	int	a9, dy, fi, fo, g = 0, g9, gm, gp, gy, i, nk, nl, ok, r;
 	int	rows9, s, sh, y, y0, nd, nb, dl[128];
+	int	glen[F6_GROUPS], ng;
 	char	nm[32], sp[PATH_MAX + 32];
 
 	(void)snprintf(conf, sizeof(conf), "%s/p.conf", work);
@@ -1925,25 +1977,24 @@ f9keys:
 	check(alt("F6") == 0 && seen(log, "panel 6: open", 0) &&
 	    green("p6") == 1, "MOD+F6 draws disks");
 	/* Its first disk's graph needs two of the rings' seconds. */
-	for (i = 0; i < WAIT_TENTHS && (g = cells("p6io", F6_LIST_GRAPH)) == 0;
+	for (i = 0; i < WAIT_TENTHS && (g = f6_graph("p6io")) == 0;
 	    i++)
 		tenth();
-	check(g == 1 && rows("p6mnt", F6_MOUNT) == 1 &&
-	    rows("p6list", F6_PART) == 0,
+	ng = f6_groups("p6list", glen);
+	check(g == 1 && ng == 3 && glen[0] >= 2 && glen[1] >= 2,
 	    "F6 lists a disk with its reads and writes as a graph, and a "
 	    "mount below (this box's root is on a disk)");
-	check(rows("p6nomon", F6_IMG_HEAD) == 1 &&
-	    rows("p6noimg", F6_IMAGE) == 0,
+	check(ng == 3 && glen[2] == 1,
 	    "F6's images, with no monitor to ask: says so, and no row");
 	check(run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
 	    seen(log, "panel 6: opening disk", 0) &&
-	    rows("p6part", F6_PART) == 1 && rows("p6nomnt", F6_MOUNT) == 0 &&
+	    rows("p6part", F6_PART) == 1 && f6_groups("p6open", glen) == 2 &&
 	    cells("p6rd", F6_READS) == 1,
 	    "Enter opens the disk: its reads' graph and its partitions");
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 6: back to the disks", 0) &&
 	    lines(log, "panel 6: closed") == 0 &&
-	    rows("p6back", F6_PART) == 0 &&
+	    f6_groups("p6back", glen) == 3 &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 6: closed", 0),
 	    "Esc goes back to the disks, and Esc again closes");
@@ -2105,6 +2156,7 @@ root_panel_legs(void)
 	char		 src[PATH_MAX], cmd[2 * PATH_MAX + 64], note[256];
 	const char	*p, *kind;
 	int		 fd, i, me, n, ok = 1, g = 0, srv;
+	int		 glen[F6_GROUPS], ng;
 
 	srv = root_setup();
 	check(root_start("", root_conf, "P", log, sizeof(log)) == 0,
@@ -2199,13 +2251,18 @@ root_panel_legs(void)
 	    seen(log, "panel 2: opening session live", 0) &&
 	    inverse("PF2proc", F2_FIRST_PROC) == 1,
 	    "F2 opened on live lists its processes from its cgroup");
-	/* F6 asks the monitor for the sessions' images: live has a row. */
+	/*
+	 * F6 asks the monitor for the sessions' images: live is in its
+	 * answer, so the backup line of live, the session in focus, comes
+	 * first; live, a container on a directory, has no image, so the
+	 * images say so in one line.
+	 */
 	check(run((const char *[]){ "wtype", "-k", "Escape", "-k", "Escape",
 	    NULL }) == 0 && seen(log, "panel 2: closed", 0) &&
 	    alt("F6") == 0 && seen(log, "panel 6: open", 0) &&
-	    rows("PF6head", F6_IMG_HEAD) == 1 &&
-	    rows("PF6img", F6_IMAGE) == 1,
-	    "F6 has live's row among the sessions' images, from DISK_STATUS");
+	    (ng = f6_groups("PF6", glen)) == 4 && glen[0] == 1 &&
+	    glen[ng - 1] == 1,
+	    "F6 has live from DISK_STATUS: its backup line, no image row");
 	/*
 	 * F8's sensors from the monitor's pass (SENSOR_STATUS): this host's
 	 * first hwmon, read here as the monitor reads it, makes the row F8

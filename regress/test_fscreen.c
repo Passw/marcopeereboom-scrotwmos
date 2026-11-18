@@ -23,12 +23,13 @@
  * them; the help page from the same table, every state's keys; the
  * popup's box centred, held to its rows and its width as drawn, its keys
  * routed; a line cut with its mark; the title bar's alerts and world; and
- * no parenthesis in any F1 to F5 screen text.
+ * no parenthesis in any F1 to F6 screen text.
  *
- * test_fscreen -r prints F1 to F5 as text, a screen per state, for a
+ * test_fscreen -r prints F1 to F6 as text, a screen per state, for a
  * reviewer to read: each screen's rows from its wl_fN.c in the frame
  * wl_panel.c draws, 112 x 30.  A '#' left of the frame marks the selected
- * row, drawn inverse; the popup's dimmed background is not shown.
+ * row, drawn inverse; the popup's dimmed background and F6's graphs are
+ * not shown.
  */
 
 #include "bin/swm-wl/wl_f1.h"
@@ -37,6 +38,7 @@
 #include "bin/swm-wl/wl_f3.h"
 #include "bin/swm-wl/wl_f4.h"
 #include "bin/swm-wl/wl_f5.h"
+#include "bin/swm-wl/wl_f6.h"
 #include "bin/swm-wl/wl_fscreen.h"
 #include "lib/libcompat/strl.h"
 #include "lib/libsession/alert.h"
@@ -1596,6 +1598,150 @@ test_f5(void)
 	    "f5: no lease: no Address, Route, DNS; Internet says why");
 }
 
+/* F6's title and tab, over frame's F2's. */
+static void
+frame6(void)
+{
+	frame("dom0");
+	put(0, 0, " scrotwmos   MOD+F6 disks");
+	put(2, 2, " F1   F2   F3   F4   F5   F6 disks   F7   F8   F9   F10   "
+	    "F11   F12   ");
+}
+
+/* F6's mounts, the list's and an opened disk's. */
+static const struct f6_mount	boot = { "nvme0n1p1", "/boot", "vfat", 512, 61,
+				    451 };
+static const struct f6_mount	data = { "nvme0n1p2", "/swmdata", "ext4",
+				    471142, 83251, 363929 };
+
+/* F6's list, wl_f6.c's rows, as wl_panel.c's f6_layout lays them out. */
+static void
+f6_list(bool answers)
+{
+	struct f6_img	im;
+	char		raw[RAW];
+	int		l = 0;
+
+	f6_status(raw, sizeof(raw), "Backup of work", "NOT enabled");
+	body(l, raw);
+	l += 2;
+	f6_disk_head(raw, sizeof(raw));
+	body(l++, raw);
+	f6_disk_line(raw, sizeof(raw), "nvme0n1", 488386, 312, 1433, false);
+	body(l++, raw);
+	f6_disk_line(raw, sizeof(raw), "sda", 29510, 0, 0, true);
+	body(l++, raw);
+	l++;
+	f6_mount_head(raw, sizeof(raw));
+	body(l++, raw);
+	f6_mount_line(raw, sizeof(raw), &boot);
+	body(l++, raw);
+	f6_mount_line(raw, sizeof(raw), &data);
+	body(l++, raw);
+	l++;
+	if (!answers) {
+		f6_status(raw, sizeof(raw), "Images",
+		    "monitor does not answer");
+		body(l, raw);
+		sel = 5 + 3;
+		return;
+	}
+	f6_img_head(raw, sizeof(raw), false);
+	body(l++, raw);
+	memset(&im, 0, sizeof(im));
+	(void)snprintf(im.session, sizeof(im.session), "work");
+	im.kind = HELPER_DISK_VM;
+	im.which = F6_IMG_ROOT;
+	im.mib = 22937;
+	im.kib[0] = 12;
+	im.kib[1] = 40;
+	im.rd = 2048LL * 1229;
+	im.wr = 2048LL * 880;
+	f6_img_line(raw, sizeof(raw), &im, 0, false);
+	body(l++, raw);
+	im.which = F6_IMG_HOME;
+	im.mib = 9318;
+	im.kib[0] = 0;
+	im.kib[1] = 4;
+	im.rd = 2048LL * 210;
+	im.wr = 2048LL * 96;
+	f6_img_line(raw, sizeof(raw), &im, 0, false);
+	body(l++, raw);
+	sel = 5 + 3;	/* nvme0n1 */
+}
+
+static void
+render6(void)
+{
+	char	raw[RAW];
+	int	first = 0;
+
+	screen = "F6";
+	frame6();
+	f6_list(true);
+	put(ROWS - 1, 2, keys(&f6_keys_list, PANEL_S_ROWS, WIDTH, &first));
+	show("list");
+
+	frame6();
+	f6_list(false);
+	put(ROWS - 1, 2, keys(&f6_keys_list, PANEL_S_ROWS, WIDTH, &first));
+	show("list, monitor not answering");
+
+	frame6();
+	help_page(&f6_keys_list, PANEL_S_ROWS | PANEL_S_SCROLLS, WIDTH);
+	show("help page, h on a list that scrolls");
+
+	frame6();
+	f6_open_head(raw, sizeof(raw), "nvme0n1", 488386, false);
+	body(0, raw);
+	f6_rate_line(raw, sizeof(raw), "read/s", 312);
+	body(1, raw);
+	f6_rate_line(raw, sizeof(raw), "write/s", 1433);
+	body(2, raw);
+	f6_part_head(raw, sizeof(raw));
+	body(4, raw);
+	f6_part_line(raw, sizeof(raw), "nvme0n1p1", 512, &boot);
+	body(5, raw);
+	f6_part_line(raw, sizeof(raw), "nvme0n1p2", 487362, &data);
+	body(6, raw);
+	f6_part_line(raw, sizeof(raw), "nvme0n1p3", 512, NULL);
+	body(7, raw);
+	put(ROWS - 1, 2, keys(&f6_keys_open, PANEL_S_BACK, WIDTH, &first));
+	show("disk opened, Enter on nvme0n1");
+
+	frame6();
+	f6_status(raw, sizeof(raw), "sda", "removed");
+	body(0, raw);
+	put(ROWS - 1, 2, keys(&f6_keys_open, PANEL_S_BACK, WIDTH, &first));
+	show("disk opened, then unplugged");
+}
+
+static void
+test_f6(void)
+{
+	char	raw[RAW];
+	int	first = 0;
+
+	tally_check(strcmp(keys(&f6_keys_list, PANEL_S_ROWS, WIDTH, &first),
+	    "Esc close    Up/Down select    Enter open    h help") == 0 &&
+	    strcmp(keys(&f6_keys_list, PANEL_S_ROWS | PANEL_S_SCROLLS, WIDTH,
+	    &first), "Esc close    Up/Down select    PgUp/PgDn scroll    "
+	    "Enter open    h help") == 0 &&
+	    strcmp(keys(&f6_keys_list, 0, WIDTH, &first),
+	    "Esc close    h help") == 0, "F6 list: Enter open on disks, "
+	    "PgUp/PgDn while it scrolls");
+	tally_check(strcmp(keys(&f6_keys_open, PANEL_S_BACK, WIDTH, &first),
+	    "Esc back    h help") == 0, "F6 disk opened: Esc back, h help");
+	f6_disk_line(raw, sizeof(raw), "sda", 1024, -1, 0, true);
+	tally_check(raw[0] == PANEL_DRILL && strstr(raw, "  -  ") != NULL &&
+	    strstr(raw, "  yes") != NULL, "F6 disk row: > first, an unread "
+	    "rate -, removable yes");
+	f6_part_line(raw, sizeof(raw), "sda1", 1024, NULL);
+	tally_check(strcmp(raw, "  sda1            1.0 GiB  -      "
+	    "not mounted") == 0, "F6 partition not mounted: nothing read "
+	    "from it");
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1604,7 +1750,7 @@ main(int argc, char *argv[])
 	while ((ch = getopt(argc, argv, "r")) != -1)
 		if (ch == 'r')
 			print = true;
-	tally_plan(83);
+	tally_plan(87);
 	test_keys();
 	test_help();
 	test_popup();
@@ -1616,12 +1762,14 @@ main(int argc, char *argv[])
 	test_f3();
 	test_f4();
 	test_f4_place();
+	test_f6();
 	render();
 	render_f1();
 	render_f3();
 	f4_render();
 	test_f5();
 	f5_render();
-	tally_check(parens == 0, "no parenthesis in F1 to F5 screen text");
+	render6();
+	tally_check(parens == 0, "no parenthesis in F1 to F6 screen text");
 	return (tally_done());
 }

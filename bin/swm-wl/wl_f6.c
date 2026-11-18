@@ -15,15 +15,17 @@
  */
 
 /*
- * wl_f6.c -- F6's sessions' images (wl_panel.c): what is read from a block
- * device's stat and how an image's row says it.
+ * wl_f6.c -- F6 disks (wl_panel.c): what is read from a block device's stat,
+ * and the words of F6's rows and keys.
  */
 
 #include "bin/swm-wl/wl_f6.h"
 #include "bin/swm-wl/wl_f11.h"		/* panel_gib, panel_rate */
+#include "lib/libcompat/strl.h"
 
 #include <limits.h>
 #include <stdio.h>
+#include <string.h>
 
 /*
  * A block device's stat at path (fields 3 and 7, 512-byte sectors): its
@@ -82,30 +84,262 @@ f6_bytes(char *buf, size_t len, long long sectors)
 	return (buf);
 }
 
-#define F6_IMG_ROW	"  %-12.12s %-9s %-5s %10s %11s %11s %10s %10s  %s"
+/*
+ * s into buf as a column w wide: cut with PANEL_CUT when longer
+ * (panel_cut), padded with spaces to w columns, the mark one column.
+ */
+static const char *
+f6_field(char *buf, size_t len, const char *s, int w)
+{
+	size_t	n, mark = sizeof(PANEL_CUT) - 1;
+	int	cols;
+
+	(void)strlcpy(buf, s, len);
+	panel_cut(buf, len, w);
+	n = strlen(buf);
+	cols = (int)n;
+	if (n >= mark && strcmp(buf + n - mark, PANEL_CUT) == 0)
+		cols -= (int)mark - 1;
+	for (; cols < w && n + 1 < len; cols++)
+		buf[n++] = ' ';
+	buf[n] = '\0';
+	return (buf);
+}
+
+/* The images' columns; the backup's last, only while F6 shows it. */
+#define F6_IMG_ROW	"  %s %-9s %-5s %10s %11s %11s %10s %10s%s%s"
 
 void
-f6_img_head(char *raw, size_t len)
+f6_img_head(char *raw, size_t len, bool backup)
 {
-	(void)snprintf(raw, len, F6_IMG_ROW, "session", "kind", "image",
-	    "du", "read/s", "write/s", "read", "written", "backed up");
+	(void)snprintf(raw, len, F6_IMG_ROW, "session     ", "kind", "image",
+	    "used", "read/s", "write/s", "read", "written", backup ? "  " : "",
+	    backup ? "backup" : "");
 }
 
 void
-f6_img_line(char *raw, size_t len, const struct f6_img *im, time_t now)
+f6_img_line(char *raw, size_t len, const struct f6_img *im, time_t now,
+    bool backup)
 {
 	char	a[32], b[32], c[32], d[32], e[32], f[32];
+	char	s[SESSION_NAME_MAX + 8];
 
-	(void)snprintf(raw, len, F6_IMG_ROW, im->session,
+	(void)snprintf(raw, len, F6_IMG_ROW,
+	    f6_field(s, sizeof(s), im->session, 12),
 	    im->kind == HELPER_DISK_VM ? "vm" :
 	    im->kind == HELPER_DISK_CONTAINER ? "container" : "daemon",
-	    im->which == F6_IMG_ROOT ? "root" :
-	    im->which == F6_IMG_DISK ? "disk" :
-	    im->which == F6_IMG_HOME ? "home" : "-",
+	    im->which == F6_IMG_HOME ? "home" : "root",
 	    panel_gib(a, sizeof(a), im->mib),
 	    panel_rate(b, sizeof(b), im->kib[0]),
 	    panel_rate(c, sizeof(c), im->kib[1]),
 	    f6_bytes(d, sizeof(d), im->rd),
-	    f6_bytes(e, sizeof(e), im->wr), im->which == F6_IMG_NONE ? "-" :
-	    panel_copied(f, sizeof(f), im->last, im->placed, now));
+	    f6_bytes(e, sizeof(e), im->wr), backup ? "  " : "",
+	    backup ? panel_copied(f, sizeof(f), im->last, im->placed, now) :
+	    "");
 }
+
+/* The list's disk columns, the graph past them (wl_panel.c, F6_GRAPH_COL). */
+#define F6_DISK_ROW	"%c %s %10s %11s %11s  %-9s"
+
+void
+f6_disk_head(char *raw, size_t len)
+{
+	(void)snprintf(raw, len, F6_DISK_ROW "  last minute", ' ',
+	    "disk      ", "size", "read/s", "write/s", "removable");
+}
+
+void
+f6_disk_line(char *raw, size_t len, const char *name, long long mib, int rd,
+    int wr, bool removable)
+{
+	char	a[32], b[32], c[32], n[NAME_MAX + 8];
+
+	(void)snprintf(raw, len, F6_DISK_ROW, PANEL_DRILL,
+	    f6_field(n, sizeof(n), name, 10), panel_gib(a, sizeof(a), mib),
+	    panel_rate(b, sizeof(b), rd), panel_rate(c, sizeof(c), wr),
+	    removable ? "yes" : "");
+}
+
+#define F6_MOUNT_ROW	"  %s %s %s %10s %10s %10s"
+
+void
+f6_mount_head(char *raw, size_t len)
+{
+	(void)snprintf(raw, len, F6_MOUNT_ROW, "partition ",
+	    "mounted on          ", "type  ", "size", "used", "free");
+}
+
+void
+f6_mount_line(char *raw, size_t len, const struct f6_mount *m)
+{
+	char	a[32], b[32], c[32], p[NAME_MAX + 8], o[72], t[24];
+
+	(void)snprintf(raw, len, F6_MOUNT_ROW,
+	    f6_field(p, sizeof(p), m->part, 10),
+	    f6_field(o, sizeof(o), m->on, 20), f6_field(t, sizeof(t), m->fs, 6),
+	    panel_gib(a, sizeof(a), m->mib), panel_gib(b, sizeof(b), m->used),
+	    panel_gib(c, sizeof(c), m->avail));
+}
+
+void
+f6_open_head(char *raw, size_t len, const char *name, long long mib,
+    bool removable)
+{
+	char	a[32], n[NAME_MAX + 8];
+
+	(void)strlcpy(n, name, sizeof(n));
+	panel_cut(n, sizeof(n), 64);
+	(void)snprintf(raw, len, "  %s   %s%s", n,
+	    panel_gib(a, sizeof(a), mib), removable ? "   removable" : "");
+}
+
+/* A rate's line, its graph past it (wl_panel.c, F6_DGRAPH_COL). */
+void
+f6_rate_line(char *raw, size_t len, const char *label, int kib)
+{
+	char	a[32];
+
+	(void)snprintf(raw, len, "  %-7s %11s", label,
+	    panel_rate(a, sizeof(a), kib));
+}
+
+#define F6_PART_ROW	"  %s %10s  %s %s %10s %10s"
+
+void
+f6_part_head(char *raw, size_t len)
+{
+	(void)snprintf(raw, len, F6_PART_ROW, "partition   ", "size",
+	    "type  ", "mounted on          ", "used", "free");
+}
+
+/*
+ * A partition's row: nothing is read from inside one not mounted, its
+ * type not either.
+ */
+void
+f6_part_line(char *raw, size_t len, const char *name, long long mib,
+    const struct f6_mount *m)
+{
+	char	a[32], b[32], c[32], p[NAME_MAX + 8], o[72], t[24];
+
+	(void)f6_field(p, sizeof(p), name, 12);
+	if (m == NULL)
+		(void)snprintf(raw, len, "  %s %10s  %-6s %s", p,
+		    panel_gib(a, sizeof(a), mib), "-", "not mounted");
+	else
+		(void)snprintf(raw, len, F6_PART_ROW, p,
+		    panel_gib(a, sizeof(a), mib),
+		    f6_field(t, sizeof(t), m->fs, 6),
+		    f6_field(o, sizeof(o), m->on, 20),
+		    panel_gib(b, sizeof(b), m->used),
+		    panel_gib(c, sizeof(c), m->avail));
+}
+
+void
+f6_status(char *raw, size_t len, const char *label, const char *value)
+{
+	if (value == NULL)
+		(void)snprintf(raw, len, "  %s", label);
+	else
+		(void)snprintf(raw, len, "  %s    %s", label, value);
+}
+
+void
+f6_more_line(char *raw, size_t len, int n)
+{
+	(void)snprintf(raw, len, "  and %d more", n);
+}
+
+void
+f6_layout(struct f6_at *a, const struct f6_have *h)
+{
+	int	line;
+
+	line = 1;
+	a->place = -1;
+	if (h->place) {
+		a->place = line;
+		line += 2;
+	}
+	a->disks = line;
+	line += h->disks == 0 ? 1 : 1 + h->disks + (h->disks_more > 0);
+	a->mounts = ++line;
+	line += h->mounts == 0 ? 1 : 1 + h->mounts + (h->mounts_more > 0);
+	a->images = ++line;
+	line += !h->images_ok || h->images == 0 ? 1 : 1 + h->images +
+	    (h->images_more > 0);
+	a->n = line;
+}
+
+int
+f6_nav_line(const struct f6_nav *v, const struct f6_at *a, int disks)
+{
+	return (disks > 0 ? a->disks + 1 + v->sel : -1);
+}
+
+void
+f6_nav_disks(struct f6_nav *v, int disks)
+{
+	v->sel = panel_step(v->sel, 0, disks - 1);
+}
+
+/* top moved by d, from 0 to the most that leaves no body row empty. */
+static void
+f6_nav_scroll(struct f6_nav *v, int d, const struct f6_at *a, int body)
+{
+	v->top = panel_step(v->top, d, a->n - 1 - body);
+}
+
+void
+f6_nav_move(struct f6_nav *v, int d, int disks, const struct f6_at *a,
+    int body)
+{
+	if (disks == 0) {
+		f6_nav_scroll(v, d, a, body);
+		return;
+	}
+	v->sel = panel_step(v->sel, d, disks - 1);
+	v->follow = true;
+}
+
+void
+f6_nav_page(struct f6_nav *v, int d, const struct f6_at *a, int body)
+{
+	f6_nav_scroll(v, d * body, a, body);
+}
+
+void
+f6_nav_view(struct f6_nav *v, int disks, const struct f6_at *a, int body)
+{
+	int	line;
+
+	line = f6_nav_line(v, a, disks);
+	if (v->follow && line >= 0) {
+		if (v->sel == 0 || line - v->top < 1)
+			v->top = v->sel == 0 ? 0 : line - 1;
+		else if (line - v->top > body)
+			v->top = line - body;
+	}
+	v->follow = false;
+	f6_nav_scroll(v, 0, a, body);
+}
+
+bool
+f6_nav_shown(const struct f6_nav *v, int disks, const struct f6_at *a,
+    int body)
+{
+	int	line;
+
+	line = f6_nav_line(v, a, disks);
+	return (line > v->top && line <= v->top + body);
+}
+
+static const struct panel_key	f6_list_key[] = {
+	{ "Enter", "open", "open selected disk: its partitions, read/s and "
+	    "write/s", PANEL_S_ROWS },
+};
+
+const struct panel_keys	f6_keys_list = { f6_list_key, 1, NULL, 0,
+			    PANEL_S_ROWS | PANEL_S_SCROLLS };
+const struct panel_keys	f6_keys_open = { NULL, 0, NULL, 0,
+			    PANEL_S_BACK };
