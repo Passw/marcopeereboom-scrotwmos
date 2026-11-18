@@ -1081,11 +1081,7 @@ ct_words(struct ct_conf *c, const char *v, int item)
 	return (NULL);
 }
 
-/*
- * A size: digits, then K, M, G or T (1024's), bytes without one.  0,
- * or -1 when not one, or past 2^62.
- */
-static int
+int
 ct_size(const char *v, int64_t *out)
 {
 	unsigned long long	 n;

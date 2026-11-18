@@ -370,6 +370,12 @@ int	ct_conf_parse(const char *file, const void *buf, size_t len,
 void	ct_conf_free(struct ct_conf *c);
 
 /*
+ * A size, v (vm_conf.c): digits, then K, M, G or T (1024's), bytes
+ * without one, into *out.  0, or -1 when not one, 0, or past 2^62.
+ */
+int	ct_size(const char *v, int64_t *out);
+
+/*
  * buf, len bytes, a subordinate id file's words (vm_deps.c): with start
  * not 0, a line <owner>:<start>:CT_RANGE_IDS in [CT_RANGE_FLOOR,
  * CT_RANGE_TOP) that meets no other line, else -1 and why in err; with

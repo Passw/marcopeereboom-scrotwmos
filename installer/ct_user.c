@@ -65,34 +65,6 @@ rec_path(char *b, size_t n, const char *user)
 	(void)snprintf(b, n, CT_USERS "/%s.yaml", user);
 }
 
-/* A size, "1G": digits, then K, M, G or T; plain bytes.  0, or -1. */
-static int
-rec_size(const char *v, int64_t *out)
-{
-	unsigned long long	 n;
-	char			*e;
-	int			 shift = 0;
-
-	errno = 0;
-	n = strtoull(v, &e, 10);
-	if (errno != 0 || e == v)
-		return (-1);
-	if (*e == 'K')
-		shift = 10;
-	else if (*e == 'M')
-		shift = 20;
-	else if (*e == 'G')
-		shift = 30;
-	else if (*e == 'T')
-		shift = 40;
-	if (shift != 0)
-		e++;
-	if (*e != '\0' || n > (1ULL << 62) >> shift)
-		return (-1);
-	*out = (int64_t)(n << shift);
-	return (0);
-}
-
 /*
  * user's record, root's file alone (a link, another's, or one others may
  * write refused), into r; with deny, a cut deny's (CT_REC_DENY) when
@@ -144,12 +116,12 @@ rec_read_of(const char *user, struct ct_record *r, int deny)
 	}
 	r->uid = (uid_t)u;
 	if ((o = vm_map_get(&m, "memory")) != NULL && (o->n != 1 ||
-	    rec_size(o->v[0], &r->memory) != 0 || r->memory == 0)) {
+	    ct_size(o->v[0], &r->memory) != 0)) {
 		warnx("%s: memory", p);
 		goto out;
 	}
 	if ((o = vm_map_get(&m, "pids")) != NULL && (o->n != 1 ||
-	    rec_size(o->v[0], &r->pids) != 0 || r->pids == 0)) {
+	    ct_size(o->v[0], &r->pids) != 0)) {
 		warnx("%s: pids", p);
 		goto out;
 	}
@@ -415,13 +387,12 @@ ct_allow(int argc, char **argv)
 	r.memory = r.pids = -1;
 	for (i = 1; i < argc; i++)
 		if (strcmp(argv[i], "-m") == 0 && i + 1 < argc) {
-			if (rec_size(argv[++i], &r.memory) != 0 ||
-			    r.memory == 0) {
+			if (ct_size(argv[++i], &r.memory) != 0) {
 				warnx("-m %s: a size", argv[i]);
 				return (2);
 			}
 		} else if (strcmp(argv[i], "-p") == 0 && i + 1 < argc) {
-			if (rec_size(argv[++i], &r.pids) != 0 || r.pids == 0 ||
+			if (ct_size(argv[++i], &r.pids) != 0 ||
 			    r.pids > CT_PIDS_MAX) {
 				warnx("-p %s: 1 to " CT_PIDS_MAX_S, argv[i]);
 				return (2);
