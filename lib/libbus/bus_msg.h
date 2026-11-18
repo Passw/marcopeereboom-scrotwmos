@@ -828,9 +828,11 @@ struct bus_net_wifi_link {
  * of them, the rest 0; and serve, the one the clients' resolver goes to
  * now, net_dns's or one of the lease's (0: none); network order.  With
  * a lease, multihome's standby (BUS_NET_MODE_BOTH): the other link's
- * kind, address, mask and router, all 0 when it holds none.  At minor
- * BUS_MINOR_NET_MODE the message is this long; the relay takes no net
- * VM below it, the two one release.
+ * kind, address, mask and router, all 0 when it holds none.  at and
+ * sb_at: the NIC each lease is on, its PCI function in the net VM, as
+ * NET_STATS names it (slot << 3 | function), 0 not known; sb_at 0 with
+ * no standby.  At minor BUS_MINOR_NET_MODE the message is this long;
+ * the relay takes no net VM below it, the two one release.
  */
 #define BUS_NET_UPLINK_NONE	1
 #define BUS_NET_UPLINK_LEASE	2
@@ -846,12 +848,15 @@ struct bus_net_uplink {
 	uint32_t	dns[BUS_NET_UPLINK_DNS];
 	uint32_t	kind;
 	uint32_t	serve;
-	uint32_t	pad;
+	uint8_t		at;
+	uint8_t		sb_at;
+	uint16_t	pad;
 	uint32_t	sb_kind;
 	uint32_t	sb_addr;
 	uint32_t	sb_mask;
 	uint32_t	sb_router;
 };
+_Static_assert(sizeof(struct bus_net_uplink) == 64, "the uplink is packed");
 
 /*
  * BUS_MSG_NET_STATS -- the net VM's counters at ms, its CLOCK_MONOTONIC
@@ -897,12 +902,12 @@ _Static_assert(sizeof(struct bus_net_count) == 48 &&
     8 + 56 * BUS_NET_STATS_NICS, "the counters are packed");
 
 /*
- * BUS_MSG_NET_UPLINK_MODE -- which of a wired NIC and a radio, both in
- * the net VM, carries the uplink: WIRED, the wired one while its cable
- * has carrier, else Wi-Fi; WIFI, Wi-Fi while it is joined, else wired;
- * WIRED_ONLY and WIFI_ONLY, that one alone; BOTH, multihome: each
- * holds a lease, wired carries while its cable has carrier, else Wi-Fi
- * at once, with no new lease to wait for.
+ * BUS_MSG_NET_UPLINK_MODE -- which of wired and Wi-Fi, both in the net
+ * VM, carries the uplink, wired any of its wired NICs with a cable in:
+ * WIRED, wired while a cable has carrier, else Wi-Fi; WIFI, Wi-Fi while
+ * it is joined, else wired; WIRED_ONLY and WIFI_ONLY, that one alone;
+ * BOTH, multihome: each holds a lease, wired carries while its cable
+ * has carrier, else Wi-Fi at once, with no new lease to wait for.
  */
 #define BUS_NET_MODE_WIRED	0
 #define BUS_NET_MODE_WIFI	1

@@ -14,8 +14,11 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+
+#include <net/if_arp.h>
 
 #include <linux/filter.h>
 #include <linux/seccomp.h>
@@ -28,7 +31,9 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "lib/libcompat/strl.h"
 #include "lib/libsession/net_agent.h"
+#include "lib/libsession/net_dhcp.h"	/* net_dhcp_carrier */
 #include "lib/libsession/net_nl.h"
 #include "lib/libsession/net_switch.h"	/* NET_SWITCH_PORTS */
 #include "lib/libsession/net_tap.h"
@@ -417,6 +422,56 @@ net_agent_nics(const char *sys, struct net_nic *nic, int max)
 	}
 	(void)closedir(dp);
 	return (k);
+}
+
+int
+net_agent_links(int s, struct net_links *l)
+{
+	static const uint8_t	 tmac[] = NET_TRUNK_MAC;
+	struct if_nameindex	*ifs, *p;
+	struct ifreq		 ifr;
+
+	memset(l, 0, sizeof(*l));
+	if ((ifs = if_nameindex()) == NULL)
+		return (-1);
+	for (p = ifs; p->if_index != 0; p++) {
+		net_ifr(&ifr, p->if_name);
+		if (ioctl(s, SIOCGIFHWADDR, &ifr) != 0 ||
+		    ifr.ifr_hwaddr.sa_family != ARPHRD_ETHER)
+			continue;
+		if (memcmp(ifr.ifr_hwaddr.sa_data, tmac, sizeof(tmac)) == 0)
+			(void)strlcpy(l->trunk, p->if_name, IFNAMSIZ);
+		else if (strncmp(p->if_name, "wlan", 4) == 0) {
+			if (l->nradio < NET_AGENT_LINKS)
+				(void)strlcpy(l->radio[l->nradio++], p->if_name,
+				    IFNAMSIZ);
+		} else if (l->nwired < NET_AGENT_LINKS)
+			(void)strlcpy(l->wired[l->nwired++], p->if_name,
+			    IFNAMSIZ);
+	}
+	if_freenameindex(ifs);
+	return (l->trunk[0] == '\0' ? -1 : 0);
+}
+
+const char *
+net_agent_wired(const struct net_links *l, const char *cur, int *out)
+{
+	int	i;
+
+	if (cur[0] != '\0' && net_dhcp_carrier(cur) != 0) {
+		*out = 0;
+		return (cur);
+	}
+	for (i = 0; i < l->nwired; i++) {
+		if (net_dhcp_carrier(l->wired[i]) != 1)
+			continue;
+		if (cur[0] != '\0' && ++*out < NET_AGENT_HOLD)
+			return (cur);
+		*out = 0;
+		return (l->wired[i]);
+	}
+	*out = 0;
+	return (cur);
 }
 
 void

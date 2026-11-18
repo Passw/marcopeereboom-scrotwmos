@@ -2747,7 +2747,8 @@ f5_top_sample(void)
 
 	up = f5.uplink == HELPER_NET_UPLINK_HELD ? f5.up.name : "";
 	for (i = 0; f5_ok && i < f5.nnic; i++) {
-		role = panel_nic_role(f5.nic, f5.nnic, i, &r->uplink, up);
+		role = panel_nic_role(f5.nic, f5.nic_at, f5.nnic, i,
+		    &r->uplink, up);
 		k = net_relay_nic(r, f5.gen, f5.nic_at[i]);
 		f5_row[n].name = f5.nic[i].name;
 		f5_row[n].role = panel_nic_role_name(role);

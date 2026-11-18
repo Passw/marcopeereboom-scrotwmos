@@ -575,14 +575,16 @@ uint32_t	dev_net_why(const struct dev_box *box, size_t g, int *with);
 uint32_t	dev_net_state(const struct dev_box *box, const int *trunk,
 		    size_t n, int measuring, size_t g, int *with);
 /*
- * The network function F5's Wi-Fi line names: the lowest-address one not
- * wired (GPU_NET_WIRED; the dom0 cannot tell Wi-Fi itself).  Its index,
- * or -1.
+ * The network function F5's Wi-Fi line names, of the box's not wired
+ * (GPU_NET_WIRED; the dom0 cannot tell Wi-Fi itself): the first of the
+ * trunk's n NICs (trunk NULL, n 0: none runs), in its order, the net
+ * VM's (-A's), else the lowest-address one.  Its index, or -1.
  */
-int	dev_net_unwired(const struct dev_box *box);
+int	dev_net_unwired(const struct dev_box *box, const int *trunk,
+	    size_t n);
 /*
  * A PCI class, the whole 24 bits, as one kind word: "usb", "wired",
- * "net"; F9 says "wifi" for the card F5 names Wi-Fi.
+ * "net"; F9 says "wifi" for each network function not wired.
  */
 const char	*gpu_kind(unsigned int cls);
 /* dev_net_why's words, HELD's too; NULL for any other code. */

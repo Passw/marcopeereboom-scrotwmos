@@ -120,31 +120,19 @@ panel_net_at(int idx, int first, int last, int nrow, int top, int *row)
 	return (PANEL_NET_ROW);
 }
 
-/* A NIC's kind as the net VM tells them: wired, or a radio. */
-static bool
-nic_wired(const struct helper_net_card *c)
-{
-	return ((c->cls >> 8) == 0x0200);	/* GPU_NET_WIRED */
-}
-
 int
-panel_nic_role(const struct helper_net_card *nic, uint32_t n, uint32_t i,
-    const struct bus_net_uplink *u, const char *up)
+panel_nic_role(const struct helper_net_card *nic, const uint32_t *at,
+    uint32_t n, uint32_t i, const struct bus_net_uplink *u, const char *up)
 {
-	uint32_t	j, kind;
-
 	if (i >= n)
 		return (PANEL_NIC_NONE);
-	for (j = 0; j < i; j++)
-		if (nic_wired(&nic[j]) == nic_wired(&nic[i]))
-			return (PANEL_NIC_NONE);	/* not the first */
 	if (u->state != BUS_NET_UPLINK_LEASE)
 		return (up[0] != '\0' && strcmp(nic[i].name, up) == 0 ?
 		    PANEL_NIC_UPLINK : PANEL_NIC_NONE);
-	kind = nic_wired(&nic[i]) ? BUS_NET_UPLINK_WIRED : BUS_NET_UPLINK_WIFI;
-	if (u->kind == kind)
+	if (u->at != 0 && at[i] == u->at)
 		return (PANEL_NIC_UPLINK);
-	return (u->sb_kind == kind ? PANEL_NIC_STANDBY : PANEL_NIC_NONE);
+	return (u->sb_at != 0 && at[i] == u->sb_at ? PANEL_NIC_STANDBY :
+	    PANEL_NIC_NONE);
 }
 
 const char *

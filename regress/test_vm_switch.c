@@ -145,6 +145,7 @@
 #include "lib/libkeys/keys.h"
 #include "lib/libsession/gpu_rom.h"
 #include "lib/libsession/net_nl.h"
+#include "lib/libsession/vfio_place.h"	/* VFIO_SLOT */
 #include "lib/libsession/session.h"
 
 #include <sys/ioctl.h>
@@ -190,6 +191,7 @@
 #define PLAN_S4		7		/* rows 57-63 */
 #define PLAN_RUN4	9		/* rows 64-72 */
 #define PLAN_RUN5	3		/* rows 73-75 */
+#define PLAN_NICS	4		/* run6, NICS=3's run alone */
 
 #define NO		"vmnone"
 #define NO_UID		500002
@@ -3083,6 +3085,204 @@ out:
 }
 
 /*
+ * Whether L1 has the three e1000e of test_vm_switch_boot.sh's NICS=3:
+ * two wired uplinks on the hub and a broken one, whose MAC is no
+ * unicast one, so its driver in the net VM takes no netdev.  Then run6
+ * alone runs.
+ */
+static int
+nics_mode(void)
+{
+	char		 path[PATH_MAX], v[16], d[16];
+	struct dirent	*e;
+	DIR		*dp;
+	FILE		*f;
+	int		 n = 0;
+
+	if ((dp = opendir("/sys/bus/pci/devices")) == NULL)
+		return (0);
+	while ((e = readdir(dp)) != NULL) {
+		if (e->d_name[0] == '.')
+			continue;
+		v[0] = d[0] = '\0';
+		(void)snprintf(path, sizeof(path),
+		    "/sys/bus/pci/devices/%s/vendor", e->d_name);
+		if ((f = fopen(path, "r")) != NULL) {
+			if (fgets(v, sizeof(v), f) == NULL)
+				v[0] = '\0';
+			(void)fclose(f);
+		}
+		(void)snprintf(path, sizeof(path),
+		    "/sys/bus/pci/devices/%s/device", e->d_name);
+		if ((f = fopen(path, "r")) != NULL) {
+			if (fgets(d, sizeof(d), f) == NULL)
+				d[0] = '\0';
+			(void)fclose(f);
+		}
+		n += strncmp(v, "0x8086", 6) == 0 && strncmp(d, "0x10d3", 6) == 0;
+	}
+	(void)closedir(dp);
+	return (n == 3);
+}
+
+/* The place a "trunk: uplink: lease on" line names, "00:ss.f", in out. */
+static void
+upl_place(const char *line, char *out, size_t len)
+{
+	const char	*p = strstr(line, " NIC ");
+
+	(void)strlcpy(out, p != NULL ? p + 5 : "", len);
+}
+
+/*
+ * The hub port of the NIC at place p in the net VM: the VMM puts -A's
+ * functions from slot VFIO_SLOT in the order the monitor gave them
+ * ("given whole"), and test_vm_switch_boot.sh's NICS=3 puts 01:00.0 on
+ * "up", 03:00.0 on "up2".  NULL when it is neither.
+ */
+static const char *
+place_port(const char *p)
+{
+	char	line[512], want[32];
+	long	at = 0;
+	int	k;
+
+	for (k = 0; k < 8; k++, at++) {
+		if ((at = e2e_log_find(L(), RE_GIVEN_ANY, (size_t)at)) == -1)
+			return (NULL);
+		e2e_log_line(L(), at, line, sizeof(line));
+		(void)snprintf(want, sizeof(want), "00:%02x.0", VFIO_SLOT + k);
+		if (strcmp(p, want) != 0)
+			continue;
+		if (strstr(line, "0000:01:00.0 ") != NULL)
+			return ("up");
+		if (strstr(line, "0000:03:00.0 ") != NULL)
+			return ("up2");
+		return (NULL);
+	}
+	return (NULL);
+}
+
+/* NIC port's carrier, its hub port, down or up (QMP set_link). */
+static int
+port_link(const char *port, int up)
+{
+	char	args[64];
+
+	(void)snprintf(args, sizeof(args), "{\"name\":\"%s\",\"up\":%s}", port,
+	    up ? "true" : "false");
+	return (qmp("set_link", args));
+}
+
+/*
+ * Run 6, NICS=3's alone: the net VM with two wired NICs and a broken
+ * one, each given whole.  The uplink on one; its cable out past
+ * NET_AGENT_HOLD (5) s, the uplink on the other, a lease there, the
+ * lease's NIC another place; the broken NIC stops nothing: one trunk,
+ * never restarted.  Rows 1-4 of PLAN_NICS.
+ */
+static void
+run6(void)
+{
+	char		 ups[IFNAMSIZ], line[512], p1[32], p2[32];
+	const char	*port = NULL;
+	FILE		*f;
+	size_t		 m;
+	long long	 d, w = 0, t;
+	long		 at;
+	pid_t		 vpid = 0, tpid = 0;
+	int		 vpfd = -1, tpfd = -1, ok;
+
+	lname(ups, 'n');
+	srv_stop(&V.srv);
+	srv_stop(&V.bulk);
+	srv_stop(&V.dns);
+	srv_stop(&V.ntpp);
+	srv_stop(&V.ntpcp);
+	uplink_ns_close(V.uns);
+	(void)strlcpy(V.ups, ups, sizeof(V.ups));
+	ok = (V.uns = e2e_ns_new()) != -1 && uplink_wire(ups, 0) == 0 &&
+	    dhcp_start("ok", ups) == 0 &&
+	    (f = conf_open("swm-nics.conf")) != NULL;
+	if (ok) {
+		conf_head(f);
+		conf_session(f, SW, "guest", SW_UID);
+		fprintf(f, "workspace_session[1]\t= %s\n", SW);
+		fprintf(f, "session_default\t\t= %s\n", SW);
+		fprintf(f, "net_uplink\t\t= auto\n");
+		(void)fclose(f);
+		ok = wm_start(&V.r3, "wm-nics.log") == 0 &&
+		    wm_display(&V.r3) == 0 && wait_launch(SW) == 0 &&
+		    (vpid = launched(SW, SW_UID, &vpfd)) > 0 &&
+		    wait_re(RE_STARTED, 0, 30000) != -1 &&
+		    (tpid = trunk_pid(&tpfd)) > 0 &&
+		    wait_re(RE_READY, 0, 90000) != -1 &&
+		    wait_re(RE_LEASE_ANY, 0, 90000) != -1;
+	}
+	row();
+	if (!tally_check(ok && count(RE_GIVEN_ANY, 0) == 3,
+	    "nics: three e1000e, each given whole to the one trunk")) {
+		show("uplink|trunk|launch|dhcp|given", 0, 10);
+		tally_skip_note(PLAN_NICS - 1, "no trunk with three NICs");
+		V.row += PLAN_NICS - 1;
+		goto out;
+	}
+	row();
+	at = wait_re(RE_UPL_LEASE, 0, 30000);
+	e2e_log_line(L(), at, line, sizeof(line));
+	upl_place(line, p1, sizeof(p1));
+	port = place_port(p1);
+	if (!tally_check(at != -1 && port != NULL,
+	    "nics: the lease on one wired NIC, its place in the net VM one "
+	    "of -A's on the hub"))
+		show("trunk: uplink|net: uplink|net: dhcp|given", 0, 6);
+	/*
+	 * The carrying NIC's cable out: the other carries once the first has
+	 * had none NET_AGENT_HOLD ticks, and the lease is on it.
+	 */
+	m = mark();
+	d = e2e_ms();
+	if (port == NULL || port_link(port, 0) != 0)
+		printf("    QMP: the carrying NIC not taken down\n");
+	for (t = d + 15000; w == 0 && e2e_ms() < t; e2e_sleep(100)) {
+		stop_check();
+		if (seen(RE_WIRED_MOVE, m))
+			w = e2e_ms();
+	}
+	at = wait_re(RE_UPL_LEASE, m, 60000);
+	e2e_log_line(L(), at, line, sizeof(line));
+	upl_place(line, p2, sizeof(p2));
+	row();
+	if (tally_check(w != 0 && w - d >= 5000 && seen(RE_UPL_WIRED, m) &&
+	    at != -1 && p2[0] != '\0' && strcmp(p2, p1) != 0 &&
+	    strcmp(p2, "00:00.0") != 0,
+	    "nics: the carrying NIC's cable out past the hold: the uplink "
+	    "on the other, its lease there, another place"))
+		timing("the cable out to the wired NIC's move", w - d, 0, 100);
+	else {
+		tally_detail("move after %lld ms; lease on %s, was %s",
+		    w != 0 ? w - d : -1, p2, p1);
+		show("net: wired|net: uplink|trunk: uplink|net: dhcp", m, 8);
+	}
+	if (port != NULL && port_link(port, 1) != 0)
+		printf("    QMP: the carrying NIC not put back up\n");
+	e2e_sleep(3000);
+	row();
+	if (!tally_check(count(RE_STARTED, 0) == 1 &&
+	    count(RE_TRUNK_END, 0) == 0 && trunk_pid(NULL) == tpid,
+	    "nics: the broken NIC stops nothing: one trunk, never ended"))
+		show("trunk:|net: a wired|e1000e", 0, 8);
+out:
+	if (V.r == &V.r3)
+		wm_stop(&V.r3);
+	srv_stop(&V.srv);
+	if (vpfd != -1)
+		(void)close(vpfd);
+	if (tpfd != -1)
+		(void)close(tpfd);
+}
+
+/*
  * The fds of pid that are /dev/net/tun, into fds: their count, or -1.
  * A tap has no name of its own in /proc: each one reads as the node.
  */
@@ -3712,91 +3912,10 @@ servers(void)
 	    srv_spawn(&V.ntpcp, "ntpc.log", ntpc) == 0 ? 0 : -1);
 }
 
-static int
-run(void *arg)
+/* Runs 1 to 5, the full suite's, each past a clean gate. */
+static void
+runs(void)
 {
-	FILE		*f;
-	const char	*why;
-	char		 bad[4096], p[PATH_MAX];
-	int		 made_root, i;
-
-	tally_plan(PLAN);
-	V.base = e2e_ns_base();
-	V.srvns = -1;
-	V.uns = -1;
-	preflight(&made_root);
-	if (dirs(made_root) != 0) {
-		tally_fail("the run's directories: %s", strerror(errno));
-		tally_skip_note(PLAN - 1, "no run");
-		return (tally_done());
-	}
-	if (stage() != 0) {
-		tally_fail("the staged tree %s: %s", V.tree, strerror(errno));
-		tally_skip_note(PLAN - 1, "no tree");
-		return (tally_done());
-	}
-	if (kernel_file(V.tree, "netvm", V.netvm, sizeof(V.netvm)) != 0) {
-		tally_fail("no netvm blob: the trunk has no kernel (make "
-		    "kernel)");
-		tally_skip_note(PLAN - 1, "no trunk to read");
-		return (tally_done());
-	}
-	bad[0] = '\0';
-	(void)snprintf(p, sizeof(p), "%s/kernel/TREE", V.tree);
-	(void)tree_ok(p, 0, bad, sizeof(bad));
-	(void)tree_ok(V.vmm, 1, bad, sizeof(bad));
-	if (bad[0] != '\0') {
-		tally_fail("group- or other-writable, or another's, so the "
-		    "monitor starts no trunk:%s (chmod go-w)", bad);
-		tally_skip_note(PLAN - 1, "no trunk to read");
-		return (tally_done());
-	}
-	if (on_path("wtype", V.wtype, sizeof(V.wtype)) != 0) {
-		tally_fail("no wtype: the probe cannot be run in a guest");
-		tally_skip_note(PLAN - 1, "no probe");
-		return (tally_done());
-	}
-	lname(V.ups, 'b');
-	why = access(V.dhcpd, X_OK) != 0 || access(V.bulkd, X_OK) != 0 ||
-	    access(V.dnsd, X_OK) != 0 || access(V.ntpd, X_OK) != 0 ?
-	    "no dhcp_serve, bulk_serve, dns_serve or ntp_serve (make "
-	    "check-vm builds them)" : (V.uns = e2e_ns_new()) == -1 ?
-	    "no servers' netns" : uplink_wire(V.ups, 1) != 0 ?
-	    "the servers' NIC not moved or set (test_vm_switch_boot.sh's L1 "
-	    "alone has it)" : servers() != 0 ? "a server did not start" : NULL;
-	if (why != NULL) {
-		tally_fail("the uplink's wire: %s: %s", why, strerror(errno));
-		tally_skip_note(PLAN - 1, "no uplink");
-		return (tally_done());
-	}
-	if (volumes() != 0) {
-		tally_skip_note(PLAN, "the volumes were not made");
-		return (tally_done());
-	}
-	if ((f = conf_open("swm.conf")) == NULL) {
-		tally_fail("the config: %s", strerror(errno));
-		tally_skip_note(PLAN - 1, "no config");
-		return (tally_done());
-	}
-	conf_head(f);
-	conf_session(f, NO, "none", NO_UID);
-	conf_session(f, SW, "guest", SW_UID);
-	/* SW2 is guest too: with a net VM and an uplink it takes the switch (5). */
-	conf_session(f, SW2, "guest", SW2_UID);
-	fprintf(f, "workspace_session[1]\t= %s\n", SW);
-	fprintf(f, "workspace_session[2]\t= %s\n", NO);
-	fprintf(f, "workspace_session[3]\t= %s\n", SW2);
-	fprintf(f, "session_default\t\t= %s\n", SW);
-	conf_prog(f, "probe", PROBE_BODY, "p");
-	conf_prog(f, "probe2", PROBE2_BODY, "q");
-	conf_prog(f, "rtt", RTT_BODY, "r");
-	conf_prog(f, "bulk", BULK_BODY, "u");
-	conf_prog(f, "dnsprobe", DNS_BODY, "d");
-	fprintf(f, "net_uplink\t\t= auto\n");
-	fprintf(f, "net_dns\t\t\t= 10.9.0.54\n");
-	fprintf(f, "net_ntp\t\t\t= 10.9.0.124\n");
-	(void)fclose(f);
-
 	run1();
 	stop_check();
 	if (gate() != 0) {
@@ -3835,6 +3954,98 @@ run(void *arg)
 		} else
 			run5();
 	}
+}
+
+static int
+run(void *arg)
+{
+	FILE		*f;
+	const char	*why;
+	char		 bad[4096], p[PATH_MAX];
+	int		 made_root, i, plan;
+
+	plan = nics_mode() ? PLAN_NICS : PLAN;
+	tally_plan(plan);
+	V.base = e2e_ns_base();
+	V.srvns = -1;
+	V.uns = -1;
+	preflight(&made_root);
+	if (dirs(made_root) != 0) {
+		tally_fail("the run's directories: %s", strerror(errno));
+		tally_skip_note(plan - 1, "no run");
+		return (tally_done());
+	}
+	if (stage() != 0) {
+		tally_fail("the staged tree %s: %s", V.tree, strerror(errno));
+		tally_skip_note(plan - 1, "no tree");
+		return (tally_done());
+	}
+	if (kernel_file(V.tree, "netvm", V.netvm, sizeof(V.netvm)) != 0) {
+		tally_fail("no netvm blob: the trunk has no kernel (make "
+		    "kernel)");
+		tally_skip_note(plan - 1, "no trunk to read");
+		return (tally_done());
+	}
+	bad[0] = '\0';
+	(void)snprintf(p, sizeof(p), "%s/kernel/TREE", V.tree);
+	(void)tree_ok(p, 0, bad, sizeof(bad));
+	(void)tree_ok(V.vmm, 1, bad, sizeof(bad));
+	if (bad[0] != '\0') {
+		tally_fail("group- or other-writable, or another's, so the "
+		    "monitor starts no trunk:%s (chmod go-w)", bad);
+		tally_skip_note(plan - 1, "no trunk to read");
+		return (tally_done());
+	}
+	if (on_path("wtype", V.wtype, sizeof(V.wtype)) != 0) {
+		tally_fail("no wtype: the probe cannot be run in a guest");
+		tally_skip_note(plan - 1, "no probe");
+		return (tally_done());
+	}
+	lname(V.ups, 'b');
+	why = access(V.dhcpd, X_OK) != 0 || access(V.bulkd, X_OK) != 0 ||
+	    access(V.dnsd, X_OK) != 0 || access(V.ntpd, X_OK) != 0 ?
+	    "no dhcp_serve, bulk_serve, dns_serve or ntp_serve (make "
+	    "check-vm builds them)" : (V.uns = e2e_ns_new()) == -1 ?
+	    "no servers' netns" : uplink_wire(V.ups, 1) != 0 ?
+	    "the servers' NIC not moved or set (test_vm_switch_boot.sh's L1 "
+	    "alone has it)" : servers() != 0 ? "a server did not start" : NULL;
+	if (why != NULL) {
+		tally_fail("the uplink's wire: %s: %s", why, strerror(errno));
+		tally_skip_note(plan - 1, "no uplink");
+		return (tally_done());
+	}
+	if (volumes() != 0) {
+		tally_skip_note(plan, "the volumes were not made");
+		return (tally_done());
+	}
+	if ((f = conf_open("swm.conf")) == NULL) {
+		tally_fail("the config: %s", strerror(errno));
+		tally_skip_note(plan - 1, "no config");
+		return (tally_done());
+	}
+	conf_head(f);
+	conf_session(f, NO, "none", NO_UID);
+	conf_session(f, SW, "guest", SW_UID);
+	/* SW2 is guest too: with a net VM and an uplink it takes the switch (5). */
+	conf_session(f, SW2, "guest", SW2_UID);
+	fprintf(f, "workspace_session[1]\t= %s\n", SW);
+	fprintf(f, "workspace_session[2]\t= %s\n", NO);
+	fprintf(f, "workspace_session[3]\t= %s\n", SW2);
+	fprintf(f, "session_default\t\t= %s\n", SW);
+	conf_prog(f, "probe", PROBE_BODY, "p");
+	conf_prog(f, "probe2", PROBE2_BODY, "q");
+	conf_prog(f, "rtt", RTT_BODY, "r");
+	conf_prog(f, "bulk", BULK_BODY, "u");
+	conf_prog(f, "dnsprobe", DNS_BODY, "d");
+	fprintf(f, "net_uplink\t\t= auto\n");
+	fprintf(f, "net_dns\t\t\t= 10.9.0.54\n");
+	fprintf(f, "net_ntp\t\t\t= 10.9.0.124\n");
+	(void)fclose(f);
+
+	if (plan == PLAN_NICS)
+		run6();
+	else
+		runs();
 	srv_stop(&V.srv);
 	srv_stop(&V.bulk);
 	srv_stop(&V.dns);

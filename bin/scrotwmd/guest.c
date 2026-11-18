@@ -1908,7 +1908,7 @@ guest_net_agent(const char *lower, int pid1, int tfd, int ufd, int card)
 /*
  * Whether each network function a driver took has its netdev: ath10k
  * makes its own from a work queue after its firmware loads, past the
- * probe, so net_links could look before it is there.  With sysfs
+ * probe, so net_agent_links could look before it is there.  With sysfs
  * mounted (net_sys).  1 all there, or 0 one not yet.
  */
 static int
@@ -1945,41 +1945,6 @@ nics_named(void)
 
 /* How long the net VM waits on a NIC's netdev (nics_named). */
 #define GUEST_NIC_WAIT_MS	15000
-
-/*
- * The net VM's devices, the trunk's known by its MAC, NET_TRUNK_MAC, not
- * by the name the kernel gave in probe order; the NICs passed in whole
- * by theirs: a radio is the kernel's "wlan", a wired one any other: the
- * first of each, wired and wifi.  Both stay: the uplink is the wired NIC
- * while its cable has carrier, else the radio (uplink_pick).  0 with
- * trunk named and wired and wifi named or "", or -1: no trunk.
- */
-static int
-net_links(int s, char *trunk, char *wired, char *wifi)
-{
-	static const uint8_t	 tmac[] = NET_TRUNK_MAC;
-	struct if_nameindex	*ifs, *p;
-	struct ifreq		 ifr;
-
-	trunk[0] = wired[0] = wifi[0] = '\0';
-	if ((ifs = if_nameindex()) == NULL)
-		return (-1);
-	for (p = ifs; p->if_index != 0; p++) {
-		net_ifr(&ifr, p->if_name);
-		if (ioctl(s, SIOCGIFHWADDR, &ifr) != 0 ||
-		    ifr.ifr_hwaddr.sa_family != ARPHRD_ETHER)
-			continue;
-		if (memcmp(ifr.ifr_hwaddr.sa_data, tmac, sizeof(tmac)) == 0)
-			(void)strlcpy(trunk, p->if_name, IFNAMSIZ);
-		else if (strncmp(p->if_name, "wlan", 4) == 0) {
-			if (wifi[0] == '\0')
-				(void)strlcpy(wifi, p->if_name, IFNAMSIZ);
-		} else if (wired[0] == '\0')
-			(void)strlcpy(wired, p->if_name, IFNAMSIZ);
-	}
-	if_freenameindex(ifs);
-	return (trunk[0] == '\0' ? -1 : 0);
-}
 
 /*
  * Between two DHCP engines on the uplink, a pause: an engine looks for a
@@ -2169,6 +2134,24 @@ ptp_link(void)
  */
 static struct net_nic	net_nic[BUS_NET_STATS_NICS];
 static int		net_nnic, net_radio = -1;
+
+/*
+ * The place of the NIC a lease is on (net_nic's at), BUS_MSG_NET_UPLINK's:
+ * the link ifname's, or the radio's when wifi (its ipvlan on the card);
+ * 0 not known.
+ */
+static uint8_t
+nic_at(const char *ifname, int wifi)
+{
+	int	i;
+
+	if (wifi)
+		return (net_radio >= 0 ? (uint8_t)net_nic[net_radio].at : 0);
+	for (i = 0; i < net_nnic; i++)
+		if (strcmp(net_nic[i].name, ifname) == 0)
+			return ((uint8_t)net_nic[i].at);
+	return (0);
+}
 
 /*
  * What the net VM reads of sysfs, mounted for the reads alone (it keeps
@@ -2404,9 +2387,10 @@ uplink_tick(struct net_dhcp *nd, const char *uplink,
  * *said (state 0 before the first), on the radio when wifi, with the
  * clients' resolver in force (dns_tick's, host order; 0 or UINT32_MAX
  * none), and sb's, multihome's standby on the other link, when it holds
- * one with carrier; for the monitor's network place and F5
- * (BUS_MSG_NET_UPLINK).  Sent without a wait, as the supplicant's records
- * are: one that did not go goes on the next pass.
+ * one with carrier, each with its NIC's place (nic_at); for the monitor's
+ * network place and F5 (BUS_MSG_NET_UPLINK).  Sent without a wait, as
+ * the supplicant's records are: one that did not go goes on the next
+ * pass.
  */
 static void
 uplink_lease_say(int afd, const struct net_dhcp *nd, const struct net_dhcp *sb,
@@ -2424,6 +2408,7 @@ uplink_lease_say(int afd, const struct net_dhcp *nd, const struct net_dhcp *sb,
 	    net_dhcp_carrier(nd->ifname) != 0) {
 		u->state = BUS_NET_UPLINK_LEASE;
 		u->kind = wifi ? BUS_NET_UPLINK_WIFI : BUS_NET_UPLINK_WIRED;
+		u->at = nic_at(nd->ifname, wifi);
 		u->addr = nd->lease.addr;
 		u->mask = nd->lease.mask;
 		u->router = nd->lease.router;
@@ -2439,6 +2424,7 @@ uplink_lease_say(int afd, const struct net_dhcp *nd, const struct net_dhcp *sb,
 			u->sb_addr = sb->lease.addr;
 			u->sb_mask = sb->lease.mask;
 			u->sb_router = sb->lease.router;
+			u->sb_at = nic_at(sb->ifname, !wifi);
 		}
 	}
 	if (memcmp(u, said, sizeof(*u)) == 0)
@@ -2483,15 +2469,34 @@ stats_say(const struct guest_wifi *wf, const char *trunk, const char *uplink)
  * resolver is, so the next dns_tick commits its rule again on the new
  * uplink's name (rules->uplink is uplink) -- net_dns's as well as a
  * lease's.  The lease's rules follow its NIC (net_nat_lease_hook).  The
- * new uplink's engine starts at once.
+ * new uplink's engine starts at once (uplink_move).
  */
 #define GUEST_UPLINK_HOLD	5
 struct uplink_hold {
-	const char	*first;	/* the link it holds for */
+	char		 first[IFNAMSIZ];	/* the link it holds for */
 	int		 ticks;	/* its carrier's, unbroken, up or down */
 	long		 ups;	/* its carrier_up_count then */
 	int		 up;	/* its carrier then */
 };
+
+/* The uplink moved to want, a link of kind: its engine stopped, said. */
+static void
+uplink_move(struct net_dhcp *nd, char *uplink, const char *want,
+    const char *kind, struct net_carrier_line *lim, uint64_t *next,
+    uint32_t *in_force)
+{
+	char	line[64];
+
+	net_dhcp_stop(nd);
+	nd->ups = -1;
+	net_carrier_line_init(lim);
+	*next = 0;
+	*in_force = UINT32_MAX;
+	(void)strlcpy(uplink, want, IFNAMSIZ);
+	(void)snprintf(line, sizeof(line), "net: uplink: %s (%s)\n", kind,
+	    want);
+	guest_say(line);
+}
 
 static void
 uplink_pick(struct net_dhcp *nd, char *uplink, const char *wired,
@@ -2499,7 +2504,6 @@ uplink_pick(struct net_dhcp *nd, char *uplink, const char *wired,
     uint64_t *next, uint32_t *in_force, struct uplink_hold *h)
 {
 	const char	*first, *want;
-	char		 line[64];
 	long		 ups;
 	int		 up;
 
@@ -2511,28 +2515,21 @@ uplink_pick(struct net_dhcp *nd, char *uplink, const char *wired,
 		first = mode == BUS_NET_MODE_WIFI ? radio : wired;
 		up = net_dhcp_carrier(first) != 0;
 		ups = net_dhcp_ups(first);
-		if (first != h->first || up != h->up || ups != h->ups)
+		if (strcmp(first, h->first) != 0 || up != h->up ||
+		    ups != h->ups)
 			h->ticks = 0;
 		else if (h->ticks < GUEST_UPLINK_HOLD)
 			h->ticks++;
-		h->first = first;
+		(void)strlcpy(h->first, first, sizeof(h->first));
 		h->up = up;
 		h->ups = ups;
 		if (h->ticks < GUEST_UPLINK_HOLD)
 			return;
 		want = up ? first : first == wired ? radio : wired;
 	}
-	if (strcmp(want, uplink) == 0)
-		return;
-	net_dhcp_stop(nd);
-	nd->ups = -1;
-	net_carrier_line_init(lim);
-	*next = 0;
-	*in_force = UINT32_MAX;
-	(void)strlcpy(uplink, want, IFNAMSIZ);
-	(void)snprintf(line, sizeof(line), "net: uplink: %s (%s)\n",
-	    want == wired ? "wired" : "Wi-Fi", want);
-	guest_say(line);
+	if (strcmp(want, uplink) != 0)
+		uplink_move(nd, uplink, want, want == wired ? "wired" :
+		    "Wi-Fi", lim, next, in_force);
 }
 
 /*
@@ -2650,6 +2647,37 @@ both_pick(struct net_dhcp *nd, struct net_dhcp *sb, char *uplink,
 	guest_say(line);
 }
 
+/*
+ * The wired link, wired, of the net VM's wired NICs (net_agent_wired),
+ * from net_watch each GUEST_UPLINK_TICK_MS: one whose cable has been out
+ * NET_AGENT_HOLD ticks (*out) gives way to another with carrier --
+ * multihome's both_pick, each pass, has moved the uplink to Wi-Fi by
+ * then.  The engine on the old NIC stops: the uplink's, which moves with
+ * it (uplink_move), or multihome's standby, which starts again on the
+ * new one (both_pick).  0, or -1 when the standby's rules do not commit.
+ */
+static int
+wired_pick(const struct net_links *nl, char *wired, int *out, char *uplink,
+    struct net_dhcp *nd, struct net_dhcp *sb, const struct lease_rules *lr,
+    struct net_carrier_line *lim, uint64_t *next, uint32_t *in_force)
+{
+	const char	*want = net_agent_wired(nl, wired, out);
+	char		 line[64];
+
+	if (strcmp(want, wired) == 0)
+		return (0);
+	if (strcmp(uplink, wired) == 0)
+		uplink_move(nd, uplink, want, "wired", lim, next, in_force);
+	else if (strcmp(sb->ifname, wired) == 0 && standby_stop(sb, nd,
+	    lr) != 0)
+		return (-1);
+	(void)snprintf(line, sizeof(line), "net: wired: %s, %s no carrier\n",
+	    want, wired);
+	(void)strlcpy(wired, want, IFNAMSIZ);
+	guest_say(line);
+	return (0);
+}
+
 /* Multihome: the mode both, with a wired NIC and a radio to hold it. */
 static int
 both(const struct guest_wifi *wf, const char *wired, const char *radio)
@@ -2665,17 +2693,17 @@ both(const struct guest_wifi *wf, const char *wired, const char *radio)
  * started again GUEST_DHCP_RETRY_MS after one ends -- and the clients'
  * resolver, each pass (dns_tick: net_dns, conf, from the first).  And
  * the net VM's time, each pass (ntp_tick): swm-ntp on the lease's
- * servers, its log relayed (ntp_log).  On a 1 s deadline, the uplink
- * picked between wired and radio (uplink_pick) and its carrier (its
- * uplink_tick); its lease said to the agent (uplink_lease_say); and the
- * counters, uplink or none, each second (stats_say).  The
- * agent's status when it ends, or -1 when it cannot be reaped, a port or
- * its flush fails, or the resolver's or the time servers' rules do not
- * commit.
+ * servers, its log relayed (ntp_log).  On a 1 s deadline, the wired
+ * link of nl's wired NICs (wired_pick), the uplink picked between wired
+ * and radio (uplink_pick) and its carrier (4c-2, uplink_tick); its
+ * lease said to the agent (uplink_lease_say); and the counters, uplink
+ * or none, each second (stats_say).  The agent's status when it ends,
+ * or -1 when it cannot be reaped, a port or its flush fails, or the
+ * resolver's or the time servers' rules do not commit.
  */
 static int
 net_watch(pid_t agent, int s, const char *trunk, char *uplink,
-    const char *wired, const char *radio, int pid1,
+    const struct net_links *nl, char *wired, const char *radio, int pid1,
     const struct dns_rules *rules, uint32_t conf, struct ntp_run *ntp,
     struct guest_wifi *wf)
 {
@@ -2684,12 +2712,12 @@ net_watch(pid_t agent, int s, const char *trunk, char *uplink,
 	struct lease_rules	lr;
 	struct net_carrier_line	lim;
 	struct bus_net_uplink	said;
-	struct uplink_hold	hold = { NULL, 0, -1, 0 };
+	struct uplink_hold	hold = { "", 0, -1, 0 };
 	struct pollfd		pfd[6];
 	uint64_t		next = 0, snext = 0, tick = 0, stick = 0;
 	uint32_t		in_force = 0;
 	pid_t			p;
-	int			st;
+	int			st, wout = 0;
 
 	memset(&said, 0, sizeof(said));	/* state 0: none said yet */
 	(void)net_dhcp_init(&nd, NULL, "net");	/* no resolver file here */
@@ -2710,6 +2738,9 @@ net_watch(pid_t agent, int s, const char *trunk, char *uplink,
 			return (-1);
 		if (uplink[0] != '\0' && session_now_ms() >= tick) {
 			tick = session_now_ms() + GUEST_UPLINK_TICK_MS;
+			if (wired_pick(nl, wired, &wout, uplink, &nd, &sb, &lr,
+			    &lim, &next, &in_force) != 0)
+				return (-1);
 			if (!both(wf, wired, radio)) {
 				if (standby_stop(&sb, &nd, &lr) != 0)
 					return (-1);
@@ -2904,13 +2935,15 @@ guest_net_trunk(const char *cmdline)
 	struct dns_rules	rules;
 	struct ntp_run		ntp;
 	struct guest_wifi	wf;
-	char			trunk[IFNAMSIZ], uplink[IFNAMSIZ], wifi[IFNAMSIZ];
+	static struct net_links	nl;
+	char			uplink[IFNAMSIZ], wifi[IFNAMSIZ];
 	char			wired[IFNAMSIZ];
-	const char	       *radio;
+	const char	       *radio, *trunk = nl.trunk;
 	char			line[64];
 	uint32_t		conf = 0, ntpconf[NET_NTP_MAX];
 	pid_t			pid;
-	int			s, st, fl[2], tm[2], wp[2], named, nntp, i, bad;
+	int			s, st, fl[2], tm[2], wp[2], named, nntp, i, k;
+	int			bad;
 
 	memset(&rules, 0, sizeof(rules));
 	if ((named = net_dns_cmdline(cmdline, &conf)) == -1 ||
@@ -2933,36 +2966,64 @@ guest_net_trunk(const char *cmdline)
 		say_err("net: socket", errno);
 		guest_halt(RB_POWER_OFF);
 	}
-	if (net_links(s, trunk, wired, wifi) != 0) {
+	if (net_agent_links(s, &nl) != 0) {
 		guest_say("net: no trunk device\n");
 		guest_halt(RB_POWER_OFF);
 	}
-	/* The card to its own namespace: the router's uplink an ipvlan on it. */
-	/* One that fails costs the Wi-Fi alone: the wired NIC serves on. */
-	if (guest_wifi_init(&wf, wifi, wp[0]) != 0) {
-		say_err("net: wifi: the card's namespace; no Wi-Fi", errno);
-		wf.ifname[0] = wifi[0] = '\0';
+	/*
+	 * A card to its own namespace: the router's uplink an ipvlan on it.
+	 * One that fails costs that card alone: the next is tried, and the
+	 * wired NICs serve on.  One card serves: the bus carries one Wi-Fi
+	 * link, one scan and one join.
+	 */
+	wifi[0] = '\0';
+	for (i = 0; i < nl.nradio; i++) {
+		if (guest_wifi_init(&wf, nl.radio[i], wp[0]) == 0) {
+			(void)strlcpy(wifi, nl.radio[i], sizeof(wifi));
+			break;
+		}
+		say_err("net: wifi: a card's namespace; not that card", errno);
+		(void)close(wf.ns);
+		(void)close(wf.home);
 	}
+	if (wifi[0] == '\0')
+		(void)guest_wifi_init(&wf, "", wp[0]);	/* none */
 	/* The card's counters are its namespace's (stats_say). */
 	for (i = 0; wifi[0] != '\0' && i < net_nnic; i++)
 		if (strcmp(net_nic[i].name, wifi) == 0) {
 			net_nic[i].name[0] = '\0';
 			net_radio = i;
 		}
-	/* Two uplinks, the wired one first; net_watch picks (uplink_pick). */
+	/*
+	 * Two uplinks, wired and the radio, the wired one first; net_watch
+	 * picks (uplink_pick), and which wired NIC (wired_pick).
+	 */
+	(void)strlcpy(wired, nl.nwired > 0 ? nl.wired[0] : "", sizeof(wired));
 	radio = wifi[0] != '\0' ? GUEST_WPA_UPLINK : "";
 	(void)strlcpy(uplink, wired[0] != '\0' ? wired : radio, IFNAMSIZ);
 	if (named == 1 && uplink[0] == '\0')
 		guest_say("net: swm_dns, but no uplink: no clients' resolver\n");
-	/*
-	 * The wired NIC up after the router's rules, as net_dhcp_start brings
-	 * an uplink: its carrier read even while the radio is the uplink.
-	 */
 	if (net_port_policy() != 0 || net_if_up(s, trunk) != 0 ||
-	    net_router(trunk, uplink, &rules) != 0 ||
-	    (wired[0] != '\0' && net_if_up_nov6(wired) != 0)) {
+	    net_router(trunk, uplink, &rules) != 0) {
 		say_err("net: the trunk", errno);
 		guest_halt(RB_POWER_OFF);
+	}
+	/*
+	 * Each wired NIC up after the router's rules, IPv6 off, as
+	 * net_dhcp_start brings an uplink: its carrier read even while
+	 * another link is the uplink.  One that does not come up costs that
+	 * NIC alone: it leaves the list, and the uplink, the next.
+	 */
+	for (i = k = 0; i < nl.nwired; i++)
+		if (net_if_up_nov6(nl.wired[i]) != 0)
+			say_err("net: a wired NIC; not that NIC", errno);
+		else if (k++ != i)
+			memcpy(nl.wired[k - 1], nl.wired[i], IFNAMSIZ);
+	nl.nwired = k;
+	if (wired[0] != '\0' && (k == 0 || strcmp(wired, nl.wired[0]) != 0)) {
+		(void)strlcpy(wired, k > 0 ? nl.wired[0] : "", sizeof(wired));
+		(void)strlcpy(uplink, wired[0] != '\0' ? wired : radio,
+		    IFNAMSIZ);
 	}
 	if ((pid = fork()) < 0) {
 		say_err("net: fork", errno);
@@ -2990,8 +3051,8 @@ guest_net_trunk(const char *cmdline)
 	memcpy(ntp.conf, ntpconf, sizeof(*ntpconf) * (size_t)nntp);
 	(void)strlcpy(log_prefix, "[swm-ntp] ", sizeof(log_prefix));
 	log_prefix_len = strlen(log_prefix);
-	st = net_watch(pid, s, trunk, uplink, wired, radio, fl[0], &rules, conf,
-	    &ntp, &wf);
+	st = net_watch(pid, s, trunk, uplink, &nl, wired, radio, fl[0], &rules,
+	    conf, &ntp, &wf);
 	if (st == -1)
 		(void)strlcpy(line, "net: the agent ended, unreaped, or a "
 		    "port or rule failed\n", sizeof(line));

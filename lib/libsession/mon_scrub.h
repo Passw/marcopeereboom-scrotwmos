@@ -318,9 +318,10 @@ uint32_t	mon_scrub_net_uplink(const struct dev_box *, int trunk,
 		    int measuring, int *g, int *with);
 
 /*
- * F5's Wi-Fi card, dev_net_unwired's, its index in *g (-1 none):
- * dev_net_state on the trunk's n NICs (trunk), its with in *with (-1);
- * 0 with no such card; UNREAD with no scan of the box.
+ * F5's Wi-Fi card, dev_net_unwired's, the trunk's n NICs' (trunk) first,
+ * its index in *g (-1 none): dev_net_state on the trunk's n NICs, its
+ * with in *with (-1); 0 with no such card; UNREAD with no scan of the
+ * box.
  */
 uint32_t	mon_scrub_net_wifi(const struct dev_box *, const int *trunk,
 		    size_t n, int *g, int *with);

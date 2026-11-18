@@ -6725,6 +6725,16 @@ unit_cases(void)
 	ASSERT(s.g[1].wifi == 1 && s.g[2].wifi == 0 &&
 	    gpu_status_check(&s) == 0, "GPU_STATUS: F5's Wi-Fi card "
 	    "marked");
+	/* Two radios: each F9's wifi; F5 names the trunk's, else the lowest. */
+	fn[4].cls = 0x028000;
+	gpu_status_pack(&b, NULL, 0, -1, &s);
+	ASSERT(s.g[1].wifi == 1 && s.g[2].wifi == 1 &&
+	    gpu_status_check(&s) == 0, "GPU_STATUS: each radio marked");
+	ASSERT(dev_net_unwired(&b, NULL, 0) == 1 &&
+	    dev_net_unwired(&b, trunk, nitems(trunk)) == 2,
+	    "two radios: F5's the trunk's, 04:00.0; none in the trunk, the "
+	    "lowest address, 03:00.0");
+	fn[4].cls = 0x020000;
 	fn[1].cls = 0x020000;
 	b.g[1].where = GPU_EXTERNAL;
 	dev_box_rows(&b);

@@ -778,17 +778,29 @@ dev_net_state(const struct dev_box *box, const int *trunk, size_t n,
 	return (dev_net_why(box, g, with));
 }
 
+/* Whether f is a network function not wired: a radio, F5's and F9's. */
+static int
+net_unwired(const struct gpu_fn *f)
+{
+	return (gpu_is_net(f) && (f->cls >> 8) != GPU_NET_WIRED);
+}
+
 int
-dev_net_unwired(const struct dev_box *box)
+dev_net_unwired(const struct dev_box *box, const int *trunk, size_t n)
 {
 	const struct gpu_fn	*f;
-	size_t			 g;
+	size_t			 g, i;
 	int			 w = -1;
 
+	/* The trunk's first, as the net VM tries its cards (-A's order). */
+	for (i = 0; trunk != NULL && i < n; i++)
+		if (trunk[i] >= 0 && (size_t)trunk[i] < box->ng &&
+		    net_unwired(&box->fn[box->g[trunk[i]].fi]))
+			return (trunk[i]);
 	for (g = 0; g < box->ng; g++) {
 		f = &box->fn[box->g[g].fi];
-		if (gpu_is_net(f) && (f->cls >> 8) != GPU_NET_WIRED &&
-		    (w < 0 || strcmp(f->addr, box->fn[box->g[w].fi].addr) < 0))
+		if (net_unwired(f) && (w < 0 ||
+		    strcmp(f->addr, box->fn[box->g[w].fi].addr) < 0))
 			w = (int)g;
 	}
 	return (w);
@@ -2066,7 +2078,7 @@ gpu_status_pack(const struct dev_box *box, const int *trunk, size_t n,
 	const struct dev_one	*o;
 	const struct gpu_fn	*f;
 	size_t			 i, p;
-	int			 slot, with, wifi = dev_net_unwired(box);
+	int			 slot, with;
 
 	memset(s, 0, sizeof(*s));
 	s->box = (uint32_t)box->box;
@@ -2082,7 +2094,7 @@ gpu_status_pack(const struct dev_box *box, const int *trunk, size_t n,
 		h->cls = (uint8_t)(f->cls >> 16);
 		h->net = gpu_is_net(f) ? (uint8_t)dev_net_state(box, trunk, n,
 		    measuring, i, &with) : 0;
-		h->wifi = (int)i == wifi;
+		h->wifi = net_unwired(f);
 		h->where = o->where;
 		h->held = f->held ? 1 : 0;
 		h->first = o->first;

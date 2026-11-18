@@ -888,8 +888,17 @@ test_net_uplink(void)
 	u.sb_addr = 7;
 	u.sb_mask = 2;
 	u.sb_router = 8;
+	u.at = 2 << 3;
+	u.sb_at = 3 << 3;
 	tally_check(bus_msg_validate_net_uplink(&u) == 0,
 	    "uplink: multihome's standby lease, the other link's");
+	u.sb_at = 2 << 3;
+	tally_check(bus_msg_validate_net_uplink(&u) == -1,
+	    "uplink: a standby on the carrying NIC, refused");
+	u.sb_at = 0;
+	tally_check(bus_msg_validate_net_uplink(&u) == 0,
+	    "uplink: a standby on a NIC not known");
+	u.sb_at = 3 << 3;
 	u.sb_kind = BUS_NET_UPLINK_WIFI;
 	tally_check(bus_msg_validate_net_uplink(&u) == -1,
 	    "uplink: a standby on the same link, refused");
@@ -911,6 +920,11 @@ test_net_uplink(void)
 	tally_check(bus_msg_validate_net_uplink(&u) == -1,
 	    "uplink: no standby with its address, refused");
 	u.sb_addr = 0;
+	tally_check(bus_msg_validate_net_uplink(&u) == -1,
+	    "uplink: no standby with its NIC, refused");
+	u.sb_at = 0;
+	tally_check(bus_msg_validate_net_uplink(&u) == 0 && u.at == 2 << 3,
+	    "uplink: the NIC the lease is on, its place");
 	u.pad = 1;
 	tally_check(bus_msg_validate_net_uplink(&u) == -1,
 	    "uplink: its pad set, refused");
@@ -2235,7 +2249,7 @@ test_buf_bounds(void)
 int
 main(void)
 {
-	tally_plan(395);
+	tally_plan(399);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();

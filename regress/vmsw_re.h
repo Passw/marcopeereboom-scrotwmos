@@ -127,6 +127,13 @@
 			"\\([0-9]+, count [0-9]+\\)$"
 #define RE_HOLDS	RE_GWARN "net: dhcp: [^ ]+: the lease holds$"
 #define RE_NOOFFER	RE_GWARN "net: dhcp: [^ ]+: no offer [0-9]+s$"
+/* Two wired NICs and a broken one (run6, test_vm_switch_boot.sh NICS=3). */
+#define RE_GIVEN_ANY	RE_DOM0 "trunk: [0-9a-f:.]+ given whole$"
+#define RE_UPL_LEASE	RE_DOM0 "trunk: uplink: lease on wired NIC " \
+			"00:[0-9a-f]{2}\\.[0-7]$"
+#define RE_WIRED_MOVE	RE_GSAY "net: wired: eth[0-9]+, eth[0-9]+ no " \
+			"carrier$"
+#define RE_UPL_WIRED	RE_GSAY "net: uplink: wired \\(eth[0-9]+\\)$"
 /* The probes' lines, and what each field must read. */
 #define RE_PROBE_F	RE_GUEST "\\[compositor %s\\] .*swmprobe nat=[RT]"
 #define RE_PROBE2_F	RE_GUEST "\\[compositor %s\\] .*swmprob2 nat=[RT]"
@@ -443,6 +450,14 @@ static const struct vmsw_re	vmsw_res[] = {
 	    "ntp_serve: on 10.9.0.124:123, offset +181.000 s" },
 	{ RE_NTP_ANY, NULL, "ntp_serve: 10.9.0.50 answered",
 	    "ntp_serve: on 10.9.0.123:123, offset +3600.000 s" },
+	{ RE_GIVEN_ANY, NULL, "swm-wl: trunk: 0000:03:00.0 given whole",
+	    "swm-wl: trunk: 0000:03:00.0 back: the hold next" },
+	{ RE_UPL_LEASE, NULL, "swm-wl: trunk: uplink: lease on wired NIC "
+	    "00:03.0", "swm-wl: trunk: uplink: lease on Wi-Fi NIC 00:03.0" },
+	{ RE_WIRED_MOVE, NULL, "vmm 7| guest-std net: wired: eth2, eth1 no "
+	    "carrier", "vmm 7| guest-std net: wired: eth2" },
+	{ RE_UPL_WIRED, NULL, "vmm 7| guest-std net: uplink: wired (eth2)",
+	    "vmm 7| guest-std net: uplink: Wi-Fi (wifi0)" },
 	{ NULL, NULL, NULL, NULL }
 };
 #endif /* VMSW_RE_TABLE */

@@ -2659,6 +2659,27 @@ trunk_mode_again(void)
 		trunk_close("the uplink mode not sent");
 }
 
+/*
+ * The uplink's lease said at each change of its link: its kind and the
+ * NIC it is on, its place in the net VM (NET_UPLINK's at), or none.
+ */
+static void
+trunk_uplink_said(const struct bus_net_uplink *u)
+{
+	static struct bus_net_uplink	said;
+
+	if (said.state == u->state && said.kind == u->kind &&
+	    said.at == u->at)
+		return;
+	said = *u;
+	if (u->state != BUS_NET_UPLINK_LEASE)
+		warnx("trunk: uplink: no lease");
+	else
+		warnx("trunk: uplink: lease on %s NIC 00:%02x.%u",
+		    u->kind == BUS_NET_UPLINK_WIFI ? "Wi-Fi" : "wired",
+		    (unsigned int)u->at >> 3, (unsigned int)u->at & 7);
+}
+
 /* One message from the trunk, by net_relay's rules. */
 static int
 trunk_msg(void *arg, struct bus_msg *msg)
@@ -2677,6 +2698,8 @@ trunk_msg(void *arg, struct bus_msg *msg)
 		return (-1);
 	if (msg->hdr.type == BUS_MSG_NET_STATS)
 		panel_net_sampled();
+	if (msg->hdr.type == BUS_MSG_NET_UPLINK)
+		trunk_uplink_said(&trunk.relay.uplink);
 	/* A new net VM told F5's radio off at its handshake, not its scan. */
 	if (rv == 1 && r.op == MON_SYNC_READY && trunk_wifi_off &&
 	    trunk.conn.peer_minor >= BUS_MINOR_NET_WIFI && trunk_wifi() != 0)

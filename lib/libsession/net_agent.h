@@ -33,6 +33,7 @@
 #include <stdint.h>
 
 #include "lib/libbus/bus_msg.h"
+#include "lib/libsession/vfio_place.h"	/* VFIO_FN_MAX */
 
 struct net_agent {
 	const char	*lower;		/* the trunk's device, "eth0": its log */
@@ -148,6 +149,37 @@ struct net_nic {
  * Read while the net VM has sysfs (net_sys).  How many.
  */
 int	net_agent_nics(const char *sys, struct net_nic *nic, int max);
+
+/*
+ * The net VM's links, on the socket s (SIOCGIFHWADDR): the trunk's
+ * device, known by its MAC, NET_TRUNK_MAC, not by the name the kernel
+ * gave in probe order; then every NIC passed in whole, by its name, in
+ * ifindex order: a radio is the kernel's "wlan", a wired one any other
+ * Ethernet device.  NET_AGENT_LINKS of each at most: the VMM takes no
+ * more functions (VFIO_FN_MAX), each NIC one at least.  0 with the
+ * trunk named, or -1: no trunk.
+ */
+#define NET_AGENT_LINKS	VFIO_FN_MAX
+struct net_links {
+	char	trunk[IFNAMSIZ];
+	char	wired[NET_AGENT_LINKS][IFNAMSIZ];
+	int	nwired;
+	char	radio[NET_AGENT_LINKS][IFNAMSIZ];
+	int	nradio;
+};
+int	net_agent_links(int s, struct net_links *l);
+
+/*
+ * The wired NIC of l to carry, read once a tick, cur the one that does
+ * now ("" none): cur while its cable has carrier, or its carrier cannot
+ * be read (net_dhcp_carrier); else the first of l's wired NICs that has
+ * carrier, once cur has had none for NET_AGENT_HOLD ticks in a row
+ * (*out, the caller's, 0 at the start): a cable that blips, or a NIC
+ * still negotiating, keeps its lease.  With none, cur.
+ */
+#define NET_AGENT_HOLD	5
+const char	*net_agent_wired(const struct net_links *l, const char *cur,
+		    int *out);
 
 /*
  * PID 1's counters for F5's network top (BUS_MSG_NET_STATS), asked of

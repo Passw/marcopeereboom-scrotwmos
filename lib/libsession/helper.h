@@ -462,9 +462,10 @@ struct helper_net_status {
 	 */
 	char		port_name[HELPER_NET_PORTS][SESSION_NAME_MAX];
 	/*
-	 * The box's Wi-Fi card, the network function F5 names for it
-	 * (dev_net_unwired): HELPER_NET_UPLINK_HELD in the net VM's trunk,
-	 * else why not (dev_net_why); 0 with none; UNREAD with no scan.
+	 * The box's Wi-Fi card, the network function F5 names for it, one in
+	 * the trunk first (dev_net_unwired): HELPER_NET_UPLINK_HELD in the net
+	 * VM's trunk, else why not (dev_net_why); 0 with none; UNREAD with no
+	 * scan.
 	 */
 	uint32_t	wifi;
 	uint32_t	pad;		/* 0 */
@@ -1138,7 +1139,7 @@ struct helper_gpu {
 	/*
 	 * A network function's HELPER_NET_UPLINK_* (gpu.h dev_net_state):
 	 * MEASURING, HELD in the net VM's trunk, else why not; 0 for any
-	 * other.  wifi: 1 for the card F5 names Wi-Fi (dev_net_unwired).
+	 * other.  wifi: 1 for each network function not wired, F9's "wifi".
 	 */
 	uint8_t		net;
 	uint8_t		wifi;

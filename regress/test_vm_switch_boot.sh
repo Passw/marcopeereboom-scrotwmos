@@ -37,6 +37,10 @@
 # test_vm_switch runs in L1 as root (vmsw_l1.sh); its logs are kept in
 # the build directory as before.  Needs QEMU, nested KVM, cpio and sudo
 # -n (QEMU's 9p passes ownership through as root).  Not in check-all.
+# NICS=3 (check-vm-switch-nics): two more e1000e, each behind a root
+# port of its own: a second uplink on the hub, and a broken one, its MAC
+# a multicast one, which its driver in the net VM refuses; test_vm_switch
+# then runs its run6 alone.
 #
 # usage: sh regress/test_vm_switch_boot.sh <L1 kernel> <build dir>
 #     <swm-wl> <swm-vmm> <rootfs>
@@ -76,6 +80,16 @@ truncate -s 24G "$SCRATCH" && mkfs.xfs -q -f "$SCRATCH" ||
     die "the scratch disk not made"
 LOG="$BUILD/regress/vmsw-l1.log"
 RP=pcie-root-port,x-speed=5,hotplug=off
+MORE=
+case ${NICS:-1} in
+1) ;;
+3) MORE="-netdev hubport,id=up2,hubid=0 -netdev hubport,id=up3,hubid=0
+    -device $RP,id=rp2,chassis=3,slot=2,addr=0x6
+    -device e1000e,rombar=0,romfile=,netdev=up2,mac=52:54:00:3a:00:03,bus=rp2,addr=0x0
+    -device $RP,id=rp3,chassis=4,slot=3,addr=0x7
+    -device e1000e,rombar=0,romfile=,netdev=up3,mac=03:54:00:3a:00:04,bus=rp3,addr=0x0" ;;
+*) die "NICS is 1 or 3" ;;
+esac
 echo "=== test_vm_switch in L1; its console in $LOG ==="
 timeout 7200 sudo -n qemu-system-x86_64 -machine q35,kernel-irqchip=split \
     -accel kvm -cpu host -m 12G -smp 8 \
@@ -92,6 +106,7 @@ timeout 7200 sudo -n qemu-system-x86_64 -machine q35,kernel-irqchip=split \
     -device pci-bridge,id=br1,chassis_nr=2,addr=0x5 \
     -device virtio-net-pci,netdev=srv,mac=52:54:00:3a:00:02,bus=br1,addr=0x1 \
     -device virtio-rng-pci,bus=br1,addr=0x2 \
+    $MORE \
     -drive "file=$SCRATCH,if=virtio,format=raw" \
     -chardev "socket,id=qmps,path=$W/qmp.sock,server=on,wait=off" \
     -mon chardev=qmps,mode=control \

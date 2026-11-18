@@ -210,17 +210,17 @@ void		 panel_net_head(char *raw, size_t len);
 void		 panel_net_row(char *raw, size_t len, const char *name,
 		    const char *role, const struct net_rate *rt);
 /*
- * NIC i of the trunk's n, nic[], its role: the net VM's uplink takes the
- * first wired NIC and the first radio (guest.c, net_links), so another
- * of a kind is NONE.  With a lease (u), the uplink's kind is UPLINK and
- * its standby's (multihome) STANDBY; before one, the NIC the monitor
- * names the uplink, up ("" none), is UPLINK.
+ * NIC i of the trunk's n, nic[], at[i] its place in the net VM, its
+ * role: with a lease (u), the NIC the lease is on (u's at) is UPLINK
+ * and multihome's standby's (sb_at) STANDBY, any other NONE; before
+ * one, the NIC the monitor names the uplink, up ("" none), is UPLINK.
  */
 #define PANEL_NIC_NONE		0
 #define PANEL_NIC_UPLINK	1
 #define PANEL_NIC_STANDBY	2
-int		 panel_nic_role(const struct helper_net_card *nic, uint32_t n,
-		    uint32_t i, const struct bus_net_uplink *u, const char *up);
+int		 panel_nic_role(const struct helper_net_card *nic,
+		    const uint32_t *at, uint32_t n, uint32_t i,
+		    const struct bus_net_uplink *u, const char *up);
 const char	*panel_nic_role_name(int role);
 /* A size in bytes as a person reads it: B, KiB, MiB, GiB or TiB. */
 const char	*panel_bytes(char *buf, size_t len, uint64_t b);

@@ -1168,7 +1168,7 @@ mon_scrub_net_wifi(const struct dev_box *box, const int *trunk, size_t n,
 	*g = -1;
 	if (box->box == GPU_BOX_SCAN_FAILED)
 		return (HELPER_NET_UPLINK_UNREAD);
-	if ((*g = dev_net_unwired(box)) < 0)
+	if ((*g = dev_net_unwired(box, trunk, n)) < 0)
 		return (0);
 	return (dev_net_state(box, trunk, n, -1, (size_t)*g, with));
 }

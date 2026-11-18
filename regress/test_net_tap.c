@@ -50,6 +50,7 @@
 #include <netinet/in.h>
 
 #include <linux/if_tun.h>
+#include <linux/netlink.h>
 #include <linux/if_vlan.h>
 #include <linux/sockios.h>
 
@@ -1194,6 +1195,122 @@ tap_open_busy(uint32_t index)
 	    if_nametoindex(again.ifname) == 0 && busy);
 }
 
+/*
+ * The net VM's links (net_agent_links) and which wired NIC carries
+ * (net_agent_wired), in the throwaway netns test_privileged made: veth
+ * ends as the net VM's devices, their peers in a second netns, where
+ * each peer's state is each cable.  The trunk by its MAC; two wired, two
+ * radios, each kept; the wired one with carrier carries, the one that
+ * does holds while it has carrier, or while it cannot be read.
+ */
+static int
+links_up(int fd, const char *name, int up)
+{
+	unsigned int	i = if_nametoindex(name);
+
+	return (i != 0 && nl_link_up(fd, (int)i, up) == 0 ? 0 : -1);
+}
+
+/* Peer p in the far netns, its cable, plugged or not: 0, or -1. */
+static int
+links_cable(int home, int far, const char *p, int in)
+{
+	int	fd, rc;
+
+	if (setns(far, CLONE_NEWNET) != 0)
+		return (-1);
+	fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+	rc = fd >= 0 ? links_up(fd, p, in) : -1;
+	if (fd >= 0)
+		(void)close(fd);
+	if (setns(home, CLONE_NEWNET) != 0)
+		abort();
+	return (rc);
+}
+
+/* net_agent_wired asked ticks times in a row, cur kept as it says. */
+static const char *
+links_ticks(const struct net_links *l, const char *cur, int ticks)
+{
+	int	out = 0;
+
+	while (ticks-- > 0)
+		cur = net_agent_wired(l, cur, &out);
+	return (cur);
+}
+
+static void
+test_links(void)
+{
+	static const uint8_t	 tmac[] = NET_TRUNK_MAC;
+	static const char *const dev[] = { "eth0", "eth1", "eth2", "wlan0",
+				    "wlan1" };
+	static struct net_links	 l;
+	char			 p[IFNAMSIZ];
+	size_t			 i;
+	int			 fd, s, home, far, ok = 1;
+
+	fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+	s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	home = open("/proc/self/ns/net", O_RDONLY | O_CLOEXEC);
+	far = -1;
+	if (fd >= 0 && s >= 0 && home >= 0 && unshare(CLONE_NEWNET) == 0) {
+		far = open("/proc/self/ns/net", O_RDONLY | O_CLOEXEC);
+		if (setns(home, CLONE_NEWNET) != 0)
+			abort();
+	}
+	if (far < 0) {
+		fprintf(stderr, "  skip: no second netns; links not run\n");
+		skips++;
+		(void)close(fd);
+		(void)close(s);
+		(void)close(home);
+		return;
+	}
+	for (i = 0; ok && i < sizeof(dev) / sizeof(dev[0]); i++) {
+		(void)snprintf(p, sizeof(p), "p%zu", i);
+		ok = nl_veth_add(fd, p, dev[i], i == 0 ? tmac : NULL) == 0 &&
+		    nl_link_move(fd, (int)if_nametoindex(p), far, p) == 0 &&
+		    links_up(fd, dev[i], 1) == 0;
+	}
+	tally_check(ok && net_agent_links(s, &l) == 0 &&
+	    strcmp(l.trunk, "eth0") == 0 && l.nwired == 2 &&
+	    strcmp(l.wired[0], "eth1") == 0 &&
+	    strcmp(l.wired[1], "eth2") == 0 && l.nradio == 2 &&
+	    strcmp(l.radio[0], "wlan0") == 0 &&
+	    strcmp(l.radio[1], "wlan1") == 0,
+	    "links: the trunk by its MAC; both wired and both radios kept");
+	tally_check(links_cable(home, far, "p2", 1) == 0 &&
+	    strcmp(links_ticks(&l, "eth1", NET_AGENT_HOLD - 1), "eth1") == 0 &&
+	    strcmp(links_ticks(&l, "eth1", NET_AGENT_HOLD), "eth2") == 0 &&
+	    strcmp(links_ticks(&l, "", 1), "eth2") == 0,
+	    "links: the first wired's cable out, the second's in: the second "
+	    "carries once the first has had none NET_AGENT_HOLD ticks; none "
+	    "yet, at once");
+	tally_check(links_cable(home, far, "p1", 1) == 0 &&
+	    strcmp(links_ticks(&l, "eth2", NET_AGENT_HOLD), "eth2") == 0 &&
+	    strcmp(links_ticks(&l, "", 1), "eth1") == 0,
+	    "links: both cables in: the one that carries holds; none yet, "
+	    "the first");
+	tally_check(links_cable(home, far, "p2", 0) == 0 &&
+	    strcmp(links_ticks(&l, "eth2", NET_AGENT_HOLD), "eth1") == 0,
+	    "links: its cable out: the other one with carrier carries");
+	tally_check(links_cable(home, far, "p1", 0) == 0 &&
+	    strcmp(links_ticks(&l, "eth1", NET_AGENT_HOLD), "eth1") == 0,
+	    "links: no cable in: the one that carried stays");
+	tally_check(links_cable(home, far, "p2", 1) == 0 &&
+	    links_up(fd, "eth1", 0) == 0 &&
+	    strcmp(links_ticks(&l, "eth1", NET_AGENT_HOLD), "eth1") == 0,
+	    "links: its carrier not read, the link down: it holds");
+	tally_check(nl_link_del(fd, "eth0") == 0 &&
+	    net_agent_links(s, &l) == -1 && l.nwired == 2,
+	    "links: no trunk: -1, the NICs listed all the same");
+	(void)close(far);
+	(void)close(home);
+	(void)close(s);
+	(void)close(fd);
+}
+
 static void
 test_privileged(void)
 {
@@ -1247,6 +1364,7 @@ test_privileged(void)
 	tally_check(nt.fd == -1 && if_nametoindex(nt.ifname) == 0,
 	    "close: the interface is gone");
 	net_tap_close(&nt);		/* idempotent */
+	test_links();
 }
 
 /*

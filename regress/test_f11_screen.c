@@ -377,7 +377,7 @@ main(void)
 	/* So the clock's words are the same on every box. */
 	(void)setenv("TZ", "UTC", 1);
 	tzset();
-	tally_plan(27);
+	tally_plan(28);
 
 	/* width, words, rows: every state drawn. */
 	why[0] = '\0';
@@ -1556,14 +1556,16 @@ main(void)
 		    "net top: no room for a row, no header; one row, one line");
 	}
 	/*
-	 * A row a NIC, its role: two wired and a radio.  The net VM's
-	 * uplink takes the first wired and the first radio alone, so the
-	 * second wired is none; with a wired lease and a Wi-Fi standby,
-	 * uplink and standby; with the radio the uplink, the first wired
-	 * is standby or none; before a lease, the NIC the monitor names.
+	 * A row a NIC, its role: two wired and a radio, by the place each
+	 * lease is on.  Either wired one carries: the second wired the
+	 * uplink, the radio standby; the radio the uplink, the first wired
+	 * standby; a place not known, none; before a lease, the NIC the
+	 * monitor names.
 	 */
 	{
 		struct helper_net_card	nic[HELPER_NET_NICS];
+		uint32_t		at[HELPER_NET_NICS] = { 2 << 3, 3 << 3,
+					    4 << 3 };
 		struct bus_net_uplink	u;
 
 		memset(nic, 0, sizeof(nic));
@@ -1579,24 +1581,35 @@ main(void)
 		nic[2].cls = 0x028000;
 		u.state = BUS_NET_UPLINK_LEASE;
 		u.kind = BUS_NET_UPLINK_WIRED;
+		u.at = 3 << 3;
 		u.sb_kind = BUS_NET_UPLINK_WIFI;
-		tally_check(panel_nic_role(nic, 3, 0, &u, "") ==
-		    PANEL_NIC_UPLINK && panel_nic_role(nic, 3, 1, &u, "") ==
-		    PANEL_NIC_NONE && panel_nic_role(nic, 3, 2, &u, "") ==
-		    PANEL_NIC_STANDBY && panel_nic_role(nic, 3, 3, &u, "") ==
-		    PANEL_NIC_NONE,
-		    "nic: 2 wired and a radio, each its row: uplink, none (the "
-		    "net VM's second wired), standby");
+		u.sb_at = 4 << 3;
+		tally_check(panel_nic_role(nic, at, 3, 0, &u, "") ==
+		    PANEL_NIC_NONE && panel_nic_role(nic, at, 3, 1, &u, "") ==
+		    PANEL_NIC_UPLINK && panel_nic_role(nic, at, 3, 2, &u, "") ==
+		    PANEL_NIC_STANDBY && panel_nic_role(nic, at, 3, 3, &u,
+		    "") == PANEL_NIC_NONE,
+		    "nic: 2 wired and a radio, each its row: none, uplink (the "
+		    "second wired carries), standby");
 		u.kind = BUS_NET_UPLINK_WIFI;
-		u.sb_kind = 0;
-		tally_check(panel_nic_role(nic, 3, 0, &u, "") ==
-		    PANEL_NIC_NONE && panel_nic_role(nic, 3, 2, &u, "") ==
-		    PANEL_NIC_UPLINK, "nic: the radio the uplink, no standby");
+		u.at = 4 << 3;
+		u.sb_kind = BUS_NET_UPLINK_WIRED;
+		u.sb_at = 2 << 3;
+		tally_check(panel_nic_role(nic, at, 3, 0, &u, "") ==
+		    PANEL_NIC_STANDBY && panel_nic_role(nic, at, 3, 1, &u,
+		    "") == PANEL_NIC_NONE && panel_nic_role(nic, at, 3, 2, &u,
+		    "") == PANEL_NIC_UPLINK,
+		    "nic: the radio the uplink, the first wired standby");
+		u.at = 0;
+		u.sb_at = 0;
+		tally_check(panel_nic_role(nic, at, 3, 0, &u, "") ==
+		    PANEL_NIC_NONE && panel_nic_role(nic, at, 3, 2, &u, "") ==
+		    PANEL_NIC_NONE, "nic: a lease on a place not known: none");
 		u.state = 1;
-		tally_check(panel_nic_role(nic, 3, 0, &u, "0000:59:00.0") ==
-		    PANEL_NIC_UPLINK && panel_nic_role(nic, 3, 1, &u,
+		tally_check(panel_nic_role(nic, at, 3, 0, &u, "0000:59:00.0") ==
+		    PANEL_NIC_UPLINK && panel_nic_role(nic, at, 3, 1, &u,
 		    "0000:59:00.0") == PANEL_NIC_NONE &&
-		    panel_nic_role(nic, 3, 2, &u, "0000:59:00.0") ==
+		    panel_nic_role(nic, at, 3, 2, &u, "0000:59:00.0") ==
 		    PANEL_NIC_NONE && strcmp(panel_nic_role_name(
 		    PANEL_NIC_STANDBY), "standby") == 0 &&
 		    strcmp(panel_nic_role_name(PANEL_NIC_NONE), "none") == 0,

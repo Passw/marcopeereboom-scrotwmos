@@ -491,7 +491,11 @@ $(B)/test_helper_wire: $(LIBSESSION) $(LIBKEYS) $(LIBBUS) $(LIBCOMPAT)
 $(B)/test_helper_wire: private CFLAGS += -DSWMTOOL_TEST='"$(abspath \
     $(B))/swmtool-test"' -DSWMTOOL_NOKEY='"$(abspath $(B))/swmtool-nokey"'
 
-$(B)/test_net_tap: $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT)
+# net_dhcp.c built in (SWM_DOM0_DHCP; the host libsession has the stubs):
+# net_agent_wired reads each link's carrier (net_dhcp_carrier).
+$(B)/test_net_tap: ../lib/libsession/net_dhcp.c $(LIBSESSION) $(LIBBUS) \
+    $(LIBCOMPAT) ../lib/libsession/net_dhcp.h
+$(B)/test_net_tap: private CFLAGS += -DSWM_DOM0_DHCP
 
 $(B)/test_net_dns: $(LIBSESSION) $(LIBCOMPAT)
 
@@ -3577,6 +3581,15 @@ check-vm-switch: $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/dhcp_serve \
 	@sh test_vm_switch_boot.sh $(L1KERNEL) $(BUILDDIR) \
 	    $(MUSL_WL_TEST) $(MUSLTREE)/vmm/swm-vmm \
 	    $(ROOTFS)
+# The same with two wired uplinks and a broken NIC (NICS=3): run6 alone,
+# the uplink moved to the second NIC past its hold.
+check-vm-switch-nics: $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/dhcp_serve \
+    $(B)/dns_serve $(B)/bulk_serve $(B)/ntp_serve $(B)/test_vm_switch \
+    $(NB)/vmsw_l1
+	@echo "=== Running VM switch tests, three NICs ==="
+	@NICS=3 sh test_vm_switch_boot.sh $(L1KERNEL) $(BUILDDIR) \
+	    $(MUSL_WL_TEST) $(MUSLTREE)/vmm/swm-vmm \
+	    $(ROOTFS)
 
 # The backup VM booted on its signed image, and the corners that can
 # lose or corrupt a copy (doc/design-timemachine-place.md, "Tests"):
@@ -4259,7 +4272,7 @@ clean:
 		$(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c
 	rm -rf $(COVER) $(B)/fuzz_check
 
-.PHONY: check-ta check-ta-root check-ta-pr check-ta-root-pr $(TA_CHECKS) $(TA_ROOT_CHECKS) netplace-vm check-months check-gfxvm-fuzz check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes measure-volume measure-files nested-handoff check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey swmtool-proof check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-backup-vm check-vm-dmabuf check-vm-switch check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
+.PHONY: check-ta check-ta-root check-ta-pr check-ta-root-pr $(TA_CHECKS) $(TA_ROOT_CHECKS) netplace-vm check-months check-gfxvm-fuzz check-mon-flood check-tsan vmm-brk vmm-pcitest ada-probes measure-volume measure-files nested-handoff check-build check-clean suite-trees appliance-tools check-keys check-session check-installer swmtool-test swmtool-nokey swmtool-proof check-seat check-root check-musl-vmm all check check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns check-vm check-backup-vm check-vm-dmabuf check-vm-switch check-vm-switch-nics check-sleep-resume check-power-off check-template-end check-stub check-hostboot kvm-tests fuzz fuzz-check cover bench-vnet bench-trunk clean
 
 # A recipe that fails leaves no target behind for the next make to trust.
 .DELETE_ON_ERROR:

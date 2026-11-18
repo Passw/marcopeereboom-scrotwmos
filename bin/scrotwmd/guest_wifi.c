@@ -239,7 +239,8 @@ radio_nsids(const struct guest_wifi *w)
  * an ipvlan on the card, made in the radio's namespace and given to the
  * router's: a frame for its address comes to it; the 4-way's EAPOL,
  * with no address, stays the card's.  The radio's namespace may hold
- * no id of another (radio_nsids).  0, or -1.
+ * no id of another (radio_nsids); one that does: its ipvlan deleted, so
+ * the next card can make its own.  0, or -1.
  */
 static int
 radio_make(struct guest_wifi *w)
@@ -316,7 +317,16 @@ radio_make(struct guest_wifi *w)
 	nl_msg_end(&b);
 	rc = nl_talk(s, &b, 1);
 	(void)close(s);
-	return (rc != 0 ? -1 : radio_nsids(w));
+	if (rc != 0)
+		return (-1);
+	if (radio_nsids(w) == 0)
+		return (0);
+	if ((s = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_ROUTE)) != -1) {
+		(void)nl_link_del(s, GUEST_WPA_UPLINK);
+		(void)close(s);
+	}
+	return (-1);
 }
 
 int
