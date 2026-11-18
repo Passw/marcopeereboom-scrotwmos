@@ -19,7 +19,7 @@
  * opens a session image LUKS2-formatted by the installer/rescue (cryptsetup)
  * WITHOUT cryptsetup, purely by mapping the data area past the header with the
  * volume key at DMCRYPT_LUKS2_OFFSET_SECTORS (dmcrypt.c, ioctl-only).  This
- * harness is driven by verify-session-image-luks.sh: cryptsetup writes a known
+ * harness is driven by test_luks_interop.sh: cryptsetup writes a known
  * pattern through its own LUKS2 mapping, then this opens the same image the
  * dom0 way and checks the pattern survives -- so our bare "aes-xts-plain64
  * <volkey> 0 <loop> <offset>" table agrees byte-for-byte with cryptsetup's
@@ -105,15 +105,9 @@ main(int argc, char **argv)
 			break;
 		}
 
-	if (want_match && matched) {
-		printf("PASS: ioctl-only open read cryptsetup's plaintext\n");
+	if (want_match == matched)
 		return (0);
-	}
-	if (!want_match && !matched) {
-		printf("PASS: wrong key did not recover the plaintext\n");
-		return (0);
-	}
-	fprintf(stderr, "FAIL: expected %s, %s\n", expect,
+	fprintf(stderr, "expected %s, %s\n", expect,
 	    matched ? "matched" : "did not match");
 	return (1);
 }

@@ -19,7 +19,7 @@
  * installer and the compositor do, and write it to a file for cryptsetup's
  * --volume-key-file.  This is the exact production derivation
  * (keys_data_key(master, session-name) = 64-byte aes-256-xts / LUKS2 volume
- * key), exercised by verify-session-image-luks.sh so the whole chain --
+ * key), exercised by test_luks_interop.sh so the whole chain --
  * master -> keys_data_key -> LUKS2 volume key -> dom0 ioctl-only open -- is
  * proven, not just a random raw key.
  *

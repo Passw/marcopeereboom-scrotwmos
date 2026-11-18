@@ -694,15 +694,14 @@ $(B)/test_dmcrypt: test_dmcrypt.c $(RO)/tally.o $(LIBSESSION) $(LIBCOMPAT) FORCE
 $(B)/test_points_root: $(RO)/e2e.o $(LIBSESSION) $(LIBCOMPAT)
 
 # LUKS2 interop probe: opens a cryptsetup-formatted image the dom0 way (ioctl-
-# only, at the pinned offset with the volume key).  Driven by, and only useful
-# with, scripts/appliance/verify-session-image-luks.sh (needs cryptsetup+root).
+# only, at the pinned offset with the volume key); test_luks_interop's.
 $(B)/dmcrypt_luks_probe: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ dmcrypt_luks_probe.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
 $(B)/dmcrypt_luks_probe: dmcrypt_luks_probe.c $(LIBSESSION) $(LIBCOMPAT) FORCE | $(B)
 	$(call if_changed,cc)
 
 # Derives keys_data_key(master, id) to a keyfile -- the production layer-2 key
 # the installer feeds cryptsetup --volume-key-file and the compositor derives at
-# launch.  Used by verify-session-image-luks.sh to prove the whole chain.
+# launch; test_luks_interop's, to prove the whole chain.
 $(B)/keys_data_key_file: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ keys_data_key_file.c $(LIBKEYS)
 $(B)/keys_data_key_file: keys_data_key_file.c $(LIBKEYS) FORCE | $(B)
 	$(call if_changed,cc)
@@ -3866,7 +3865,7 @@ swmtool-proof: $(LIBKEYS) swmtool-nokey
 # runs only the suites whose inputs changed since they passed: each
 # stamp's prerequisites are what its suite runs and reads.
 ROOT_OK = $(OK)/root
-ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_byol_ctr_net test_net_dhcp_wire test_dhcp_link test_media_dhcp test_byol_dhcp test_byol_lan0 test_byol_totp test_byol_hook test_byol_recover test_byol_vmnat test_vm_boot test_ct_boot test_ct_rootless test_vm_image test_vm_addr_ns test_swm_ntp_live test_dmcrypt test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
+ROOT_SUITES = test_e2elib test_dom0_floor test_mon_gfxvm test_gfxvm_jail test_vnet test_disk test_session test_net_tap test_points_root test_libtt_root test_mon_points test_backup_place test_net_nat test_net_router test_resolv test_net_isolation test_byol_ctr_net test_net_dhcp_wire test_dhcp_link test_media_dhcp test_byol_dhcp test_byol_lan0 test_byol_totp test_byol_hook test_byol_recover test_byol_vmnat test_vm_boot test_ct_boot test_ct_rootless test_vm_image test_vm_addr_ns test_swm_ntp_live test_dmcrypt test_luks_interop test_dom0_paths test_provision test_appliance test_monitor_keys test_async_alerts test_guru_band dom0_panels dom0_panels_root test_dom0_noexec test_dom0_pid1
 ROOT_OKS = $(addprefix $(ROOT_OK)/,$(ROOT_SUITES))
 $(ROOT_OK):
 	mkdir -p $@
@@ -4115,6 +4114,13 @@ $(ROOT_OK)/test_vm_image: $(B)/runbox test_vm_image.sh tally.sh $(B)/vm_seed \
 $(ROOT_OK)/test_dmcrypt: $(B)/runbox $(B)/test_dmcrypt | $(ROOT_OK)
 	@echo "=== Running dmcrypt dataplane test as root (real mapping) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 $(B)/test_dmcrypt
+	@echo ""
+	@touch $@
+
+$(ROOT_OK)/test_luks_interop: $(B)/runbox test_luks_interop.sh tally.sh \
+    $(B)/dmcrypt_luks_probe $(B)/keys_data_key_file | $(ROOT_OK)
+	@echo "=== Running LUKS2 interop as root (cryptsetup's image, the dom0's open) ==="
+	@$(BOX) env FAIL_ON_SKIP=1 sh test_luks_interop.sh $(B)
 	@echo ""
 	@touch $@
 
