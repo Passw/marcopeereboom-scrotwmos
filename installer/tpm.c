@@ -97,6 +97,7 @@
 #include "appliance.h"
 #include "install.h"
 #include "provision.h"
+#include "lib/libcompat/rw.h"
 #include "lib/libdigest/sha256.h"
 #include "lib/libkeys/keys.h"
 #include "lib/libtpm/tpm2.h"
@@ -1485,7 +1486,11 @@ rtc_off(void)
  * letters, digits and "-._~".
  */
 #define TOTP_URI	"otpauth://totp/scrotwmos:-?secret=&issuer=scrotwmos"
-static void
+#define TOTP_WHAT_MAX	16	/* a name: "loader", "dom0-login" */
+#define TOTP_URI_MAX	(sizeof(TOTP_URI) + TOTP_WHAT_MAX + \
+			    3 * HOST_NAME_MAX + KEYS_TOTP_B32_LEN)
+/* 0, or -1 when what is longer than TOTP_WHAT_MAX. */
+static int
 uri_of(char *out, size_t cap, const char *what, const char *host,
     const char *b32)
 {
@@ -1505,45 +1510,69 @@ uri_of(char *out, size_t cap, const char *what, const char *host,
 		enc[n++] = hex[*host & 0xf];
 	}
 	enc[n] = '\0';
+	if (strlen(what) > TOTP_WHAT_MAX)
+		return (-1);
 	(void)snprintf(out, cap, "otpauth://totp/scrotwmos:%s-%s?secret=%s&"
 	    "issuer=scrotwmos", what, enc, b32);
+	explicit_bzero(enc, sizeof(enc));
+	return (0);
 }
 
 /*
  * One secret for a phone, what names it ("loader", "login"): its letters
  * in fours, its otpauth URI, and its QR code by TOTP_QRENCODE (byol's
  * base, fill.c).  A qrencode that stops before it read the URI is a
- * SIGPIPE, ignored and said.
+ * SIGPIPE, ignored and said.  The secret goes out whole (write_exact),
+ * and to qrencode unbuffered: no stdio buffer keeps it.  0, or -1 said.
  */
-static void
+static int
 totp_enroll(const char *what, const char *host,
     const uint8_t sec[KEYS_TOTP_LEN])
 {
 	struct sigaction ign = { .sa_handler = SIG_IGN }, pipe_was;
-	char		 b32[KEYS_TOTP_B32_LEN + 1];
-	char		 uri[sizeof(TOTP_URI) + 3 * HOST_NAME_MAX +
-			    KEYS_TOTP_B32_LEN + 8];
+	char		 b32[KEYS_TOTP_B32_LEN + 1], uri[TOTP_URI_MAX];
+	char		 out[2 * TOTP_URI_MAX];
+	char		 fours[KEYS_TOTP_B32_LEN / 4 * 5 + 1];
 	FILE		*qr = NULL;
-	int		 i, bad;
+	size_t		 n;
+	int		 i, m, bad, rc = -1;
 
 	(void)keys_totp_b32(sec, b32);
-	uri_of(uri, sizeof(uri), what, host, b32);
-	printf("%s secret:", what);
-	for (i = 0; i < KEYS_TOTP_B32_LEN; i += 4)
-		printf(" %.4s", b32 + i);
-	printf("\n%s uri: %s\n", what, uri);
+	if (uri_of(uri, sizeof(uri), what, host, b32) != 0) {
+		warnx("totp: %s: name too long", what);
+		goto out;
+	}
+	/* The letters in fours, a space before each. */
+	for (i = 0, n = 0; i < KEYS_TOTP_B32_LEN; i += 4, n += 5) {
+		fours[n] = ' ';
+		memcpy(fours + n + 1, b32 + i, 4);
+	}
+	fours[n] = '\0';
+	m = snprintf(out, sizeof(out), "%s secret:%s\n%s uri: %s\n", what,
+	    fours, what, uri);
 	fflush(stdout);
+	if (m < 0 || (size_t)m >= sizeof(out) ||
+	    write_exact(STDOUT_FILENO, out, (size_t)m, NULL) != 0) {
+		warnx("totp: %s: secret not shown", what);
+		goto out;
+	}
 	(void)sigaction(SIGPIPE, &ign, &pipe_was);
-	if (access(TOTP_QRENCODE, X_OK) == 0)
-		qr = popen(TOTP_QRENCODE " -t ANSIUTF8", "w");
+	if (access(TOTP_QRENCODE, X_OK) == 0 &&
+	    (qr = popen(TOTP_QRENCODE " -t ANSIUTF8", "w")) != NULL)
+		(void)setvbuf(qr, NULL, _IONBF, 0);
 	bad = qr == NULL || fputs(uri, qr) == EOF;
 	if (qr != NULL && pclose(qr) != 0)
 		bad = 1;
 	if (bad)
 		warnx("totp: no QR: xbps-install qrencode");
 	(void)sigaction(SIGPIPE, &pipe_was, NULL);
+	rc = 0;
+out:
+	explicit_bzero(fours, sizeof(fours));
+	explicit_bzero(out, sizeof(out));
 	explicit_bzero(b32, sizeof(b32));
 	explicit_bzero(uri, sizeof(uri));
+	return (rc);
 }
 
 /*
@@ -1569,27 +1598,33 @@ totp_asked(const char *prompt, const uint8_t sec[KEYS_TOTP_LEN])
 }
 
 /*
- * The two secrets at sec, the loader's then the login's, each shown for
- * a phone (totp_enroll) and its code typed back (totp_asked); then the
- * screen and its scrollback cleared, typed right or not.  0, or -1 said.
+ * The two secrets at sec, the loader's then the login's, one at a time:
+ * shown for a phone (totp_enroll), its code typed back (totp_asked), and
+ * the screen and its scrollback cleared, typed right or not, so no QR
+ * code scrolls off before it is scanned.  0, or -1 said.
  */
 static int
 totp_phone(const uint8_t sec[2 * KEYS_TOTP_LEN])
 {
+	static const char *const what[] = { "loader", "login" };
+	static const char *const ask[] = { "Loader code", "Login code" };
 	char	host[HOST_NAME_MAX + 1];
-	int	ok;
+	int	ok, shown, i;
 
 	if (gethostname(host, sizeof(host)) != 0)
 		host[0] = '\0';
 	host[sizeof(host) - 1] = '\0';
-	totp_enroll("loader", host, sec);
-	totp_enroll("login", host, sec + KEYS_TOTP_LEN);
-	ok = totp_asked("Loader code", sec) &&
-	    totp_asked("Login code", sec + KEYS_TOTP_LEN);
-	printf("\033[H\033[2J\033[3J");
-	fflush(stdout);
+	for (i = 0, ok = 1, shown = 1; ok && i < 2; i++) {
+		if (totp_enroll(what[i], host, sec + i * KEYS_TOTP_LEN) != 0)
+			ok = shown = 0;
+		else
+			ok = totp_asked(ask[i], sec + i * KEYS_TOTP_LEN);
+		printf("\033[H\033[2J\033[3J");
+		fflush(stdout);
+	}
 	if (!ok) {
-		warnx("totp: wrong code; nothing changed");
+		/* totp_enroll said why it showed nothing. */
+		warnx("totp: %snothing changed", shown ? "wrong code; " : "");
 		return (-1);
 	}
 	return (0);

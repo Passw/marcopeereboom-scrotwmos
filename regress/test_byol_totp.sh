@@ -167,9 +167,7 @@ drive() {
 		*"stick takes phrase")
 			sleep 1; set -- $_words; printf '%s\n' "$*" >&3 ;;
 		"loader uri: "*)
-			_s1=${_l#*secret=}; _s1=${_s1%%&*} ;;
-		"login uri: "*)
-			_s2=${_l#*secret=}; _s2=${_s2%%&*}
+			_s=${_l#*secret=}; _s=${_s%%&*}
 			sleep 1
 			if [ -n "${ANSWER:-}" ]; then
 				# The loader's code's three tries.
@@ -177,9 +175,12 @@ drive() {
 				    "$ANSWER" >&3
 			else
 				[ -z "${RETRY:-}" ] || printf '000 000\n' >&3
-				"$CODE" "$_s1" >&3
-				"$CODE" "$_s2" >&3
+				"$CODE" "$_s" >&3
 			fi ;;
+		"login uri: "*)
+			_s=${_l#*secret=}; _s=${_s%%&*}
+			sleep 1
+			"$CODE" "$_s" >&3 ;;
 		esac
 	done < "$W/out"
 	exec 3>&-
@@ -219,12 +220,19 @@ cmp -s "$STUB" "$E/EFI/BOOT/BOOTX64.EFI" &&
     grep -q "^totp: on" "$W/on.log" &&
     pass "totp: on, both phone codes typed back: both secrets sealed" ||
     { sed 's/^/    /' "$W/on.log"; fail "totp: on"; }
+# The login's secret is shown after the loader's code is asked, the
+# screen cleared: its line starts with the clear, and nothing else.
+ESC=$(printf '\033')
+CLR="\(${ESC}\[[0-9]*[HJ]\)*"
+a=$(grep -n "Loader code" "$W/on.log" | head -1 | cut -d: -f1)
+b=$(grep -n "^${CLR}login secret: " "$W/on.log" | head -1 | cut -d: -f1)
 grep -q "^loader secret: \(.... \)\{7\}....$" "$W/on.log" &&
-    grep -q "^login secret: \(.... \)\{7\}....$" "$W/on.log" &&
+    grep -q "^${CLR}login secret: \(.... \)\{7\}....$" "$W/on.log" &&
     grep -q "^loader uri: otpauth://totp/scrotwmos:loader-" "$W/on.log" &&
     grep -q "^login uri: otpauth://totp/scrotwmos:login-" "$W/on.log" &&
-    pass "totp: each secret shown in fours, with its otpauth URI" ||
-    fail "totp: a secret or a URI not shown"
+    [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] &&
+    pass "totp: each secret in fours, its URI; the loader's code first" ||
+    fail "totp: a secret or a URI not shown, or the login's first"
 K1=$(kek)
 
 # D's old KEK, as an old sealed file would give it, opens no D slot.

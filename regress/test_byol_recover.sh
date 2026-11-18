@@ -227,13 +227,10 @@ drive() {
 			    '{ for (i = 2; i <= NF; i += 2) printf " %s", $i }')" ;;
 		*"stick takes phrase")
 			sleep 1; set -- $_words; printf '%s\n' "$*" >&3 ;;
-		"loader uri: "*)
-			_s1=${_l#*secret=}; _s1=${_s1%%&*} ;;
-		"login uri: "*)
-			_s2=${_l#*secret=}; _s2=${_s2%%&*}
+		"loader uri: "*|"login uri: "*)
+			_s=${_l#*secret=}; _s=${_s%%&*}
 			sleep 1
-			"$CODE" "$_s1" >&3
-			"$CODE" "$_s2" >&3 ;;
+			"$CODE" "$_s" >&3 ;;
 		esac
 	done < "$W/out"
 	exec 3>&-
