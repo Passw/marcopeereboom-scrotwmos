@@ -44,8 +44,11 @@ panel_gib(char *buf, size_t len, long long mib)
 {
 	if (mib < 0)
 		return ("-");
-	(void)snprintf(buf, len, "%lld.%lld GiB", mib / 1024,
-	    (mib % 1024) * 10 / 1024);
+	if (mib < 1024)		/* never "0.0 GiB" */
+		(void)snprintf(buf, len, "%lld MiB", mib);
+	else
+		(void)snprintf(buf, len, "%lld.%lld GiB", mib / 1024,
+		    (mib % 1024) * 10 / 1024);
 	return (buf);
 }
 

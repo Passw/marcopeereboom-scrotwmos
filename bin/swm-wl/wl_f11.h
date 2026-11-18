@@ -134,7 +134,10 @@ bool		f11_dr_when(const struct helper_disk_status *, time_t *when);
 void		f11_answer(struct f11 *, uint32_t mode, int rc,
 		    const char *err);
 
-/* F6's words too: MiB as GiB ("-" for none), the backup place's state. */
+/*
+ * F6's words too: MiB as GiB, as MiB under 1 GiB ("-" for none), the
+ * backup place's state.
+ */
 const char	*panel_gib(char *buf, size_t len, long long mib);
 /*
  * An image's last backup for F6's column: its age ("3 h ago"), "never"

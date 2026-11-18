@@ -43,7 +43,7 @@ LIBCOMPAT = $(BUILDDIR)/lib/libcompat/libcompat.a
 LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
-TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_gate $(B)/test_f11_screen $(B)/test_f2_engine $(B)/test_f6_io $(B)/test_f7_detail $(B)/test_f9_table $(B)/test_wl_answer \
+TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_gate $(B)/test_f11_screen $(B)/test_f2_engine $(B)/test_fscreen $(B)/test_f6_io $(B)/test_f7_detail $(B)/test_f9_table $(B)/test_wl_answer \
 	$(B)/test_alert $(B)/test_mon_hang $(B)/test_mon_scrub $(B)/test_mon_warm \
 	$(B)/test_gpu_rom \
 	$(B)/test_frame_copy $(B)/test_chromium_flags $(B)/test_chromium_lock \
@@ -1167,10 +1167,20 @@ $(B)/test_f11_screen: ../bin/swm-wl/wl_f11.c ../bin/swm-wl/wl_answer.c \
     ../bin/swm-wl/wl_answer.h
 
 # F2's engine opened on GPU_TOP samples.
-$(B)/test_f2_engine: ../bin/swm-wl/wl_f2.c ../lib/libsession/gpu_top.c \
-    $(LIBCOMPAT) ../bin/swm-wl/wl_f2.h ../lib/libsession/gpu_top.h \
+$(B)/test_f2_engine: ../bin/swm-wl/wl_f2.c ../bin/swm-wl/wl_fscreen.c \
+    ../lib/libswm/safe_text.c ../lib/libswm/safe_text.h \
+    ../lib/libsession/gpu_top.c $(LIBCOMPAT) ../bin/swm-wl/wl_f2.h \
+    ../bin/swm-wl/wl_fscreen.h ../lib/libsession/gpu_top.h \
     ../lib/libsession/helper.h
 $(B)/test_f2_engine: private CFLAGS += $(UBSAN)
+
+# Every F screen's keys line, help page and popup, on F2's; -r prints F2.
+$(B)/test_fscreen: ../bin/swm-wl/wl_fscreen.c ../bin/swm-wl/wl_f2.c \
+    ../lib/libswm/safe_text.c ../lib/libswm/safe_text.h \
+    ../lib/libsession/gpu_top.c $(LIBCOMPAT) ../bin/swm-wl/wl_fscreen.h \
+    ../bin/swm-wl/wl_f2.h ../lib/libsession/gpu_top.h \
+    ../lib/libsession/helper.h
+$(B)/test_fscreen: private CFLAGS += $(UBSAN)
 
 # F6's sessions' images on fake block device stat files.
 $(B)/test_f6_io: ../bin/swm-wl/wl_f6.c ../bin/swm-wl/wl_f11.c \
@@ -2255,6 +2265,7 @@ SUITES = test_tally \
 	test_panel_gate \
 	test_f11_screen \
 	test_f2_engine \
+	test_fscreen \
 	test_f6_io \
 	test_f7_detail \
 	test_f9_table \
@@ -3037,6 +3048,11 @@ $(OK)/test_f11_screen: $(B)/test_f11_screen | $(OK)
 $(OK)/test_f2_engine: $(B)/test_f2_engine | $(OK)
 	@echo "=== Running test_f2_engine ==="
 	@$(B)/test_f2_engine
+	@touch $@
+
+$(OK)/test_fscreen: $(B)/test_fscreen | $(OK)
+	@echo "=== Running test_fscreen ==="
+	@$(B)/test_fscreen
 	@touch $@
 
 $(OK)/test_f6_io: $(B)/test_f6_io | $(OK)

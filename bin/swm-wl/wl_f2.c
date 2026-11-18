@@ -19,6 +19,7 @@
  */
 
 #include "bin/swm-wl/wl_f2.h"
+#include "lib/libcompat/strl.h"
 #include "lib/libsession/gpu_top.h"
 
 #include <stdio.h>
@@ -32,6 +33,70 @@ f2_tenths(char *buf, size_t len, int v)
 		return ("-");
 	(void)snprintf(buf, len, "%d.%d", v / 10, v % 10);
 	return (buf);
+}
+
+/* The list's columns: the header's and each row's, sessions' and GPU's. */
+#define F2_FMT		"%c %-12.12s %-9s %8s %-5s %6s %6s %8s %6s %10s"
+
+void
+f2_head(char *raw, size_t len)
+{
+	(void)snprintf(raw, len, F2_FMT "  cpu, last 60 s", ' ', "session",
+	    "kind", "uid", "state", "cpu %", "gpu %", "mem MiB", "tasks",
+	    "up");
+}
+
+void
+f2_row(char *raw, size_t len, const struct f2_cols *c)
+{
+	(void)snprintf(raw, len, F2_FMT, PANEL_DRILL, c->name, c->kind,
+	    c->uid, c->state, c->cpu, c->gpu, c->mem, c->tasks, c->up);
+}
+
+void
+f2_gpu_row(char *raw, size_t len, char mark, const char *name,
+    const char *busy, bool head)
+{
+	(void)snprintf(raw, len, head ? F2_FMT "  gpu, last 60 s" : F2_FMT,
+	    mark, name, "", "", "", "", busy, "", "", "");
+}
+
+void
+f2d_line(char *raw, size_t len, int idx, const struct f2d *d,
+    const char *name)
+{
+	raw[0] = '\0';
+	if (d == NULL) {
+		if (idx == 1)
+			(void)snprintf(raw, len, "  %s: gone", name);
+		return;
+	}
+	if (idx == 1)
+		(void)snprintf(raw, len, "  %s   %s   %s   uid %s   %.24s "
+		    "tasks   %.24s MiB   swap %.24s MiB", name, d->kind,
+		    d->up ? "up" : "down", d->uid, d->tasks, d->mem, d->swap);
+	else if (idx == 2 && d->up)
+		(void)snprintf(raw, len, "  cpu, last 60 s");
+	else if (idx == 4 && d->vm)
+		(void)snprintf(raw, len, "  memory    given %s MiB   vmm "
+		    "resident %s MiB   swap %s MiB", d->ram, d->mem, d->swap);
+	else if (idx == 5 && d->vm)
+		(void)snprintf(raw, len, "  processes  guest, not read");
+	else if (idx == 4 && d->nproc == 0 && !d->up)
+		(void)snprintf(raw, len, "  %s: down", name);
+	else if (idx == 4 && d->nproc == 0)
+		(void)snprintf(raw, len, "  no processes");
+	else if (idx == 4)
+		(void)snprintf(raw, len, "  %7s  %6s  %9s  %-15s  %10s", "pid",
+		    "cpu %", "mem", "command", "since");
+}
+
+void
+f2d_proc(char *raw, size_t len, const char *pid, const char *cpu,
+    const char *mem, const char *comm, const char *age)
+{
+	(void)snprintf(raw, len, "  %7s  %6s  %9s  %-15s  %10s", pid, cpu, mem,
+	    comm, age);
 }
 
 /* f2e_rows' sort: now and the class, a qsort has no argument. */
@@ -88,10 +153,6 @@ f2e_line(char *raw, size_t len, int idx, const char *engine,
 	uint32_t			 i;
 
 	raw[0] = '\0';
-	if (idx == 0) {
-		(void)snprintf(raw, len, "Up/Down scrolls    Esc: engines");
-		return;
-	}
 	for (i = 0; i < now->neng && strcmp(now->eng[i].name, engine) != 0;
 	    i++)
 		;
@@ -136,4 +197,49 @@ f2e_line(char *raw, size_t len, int idx, const char *engine,
 	(void)snprintf(raw, len, "  %7u  %-12.12s  %-15.15s  %16s", p->pid,
 	    p->owner[0] != '\0' ? p->owner : "dom0", p->comm,
 	    f2_tenths(a, sizeof(a), gpu_top_proc_busy(now, p, k)));
+}
+
+static const struct panel_key	f2_list_key[] = {
+	{ "Enter", "open", "open row: session's processes, engine's clients",
+	    PANEL_S_ROWS },
+	{ "d", "remove", "remove selected session, asks first",
+	    PANEL_S_ROWS | F2_S_ENDS },
+};
+
+const struct panel_keys	f2_keys_list = { f2_list_key, 2, NULL, 0,
+			    PANEL_S_ROWS | PANEL_S_SCROLLS };
+const struct panel_keys	f2_keys_session = { NULL, 0, NULL, 0,
+			    PANEL_S_BACK | PANEL_S_ROWS | PANEL_S_SCROLLS };
+const struct panel_keys	f2_keys_engine = { NULL, 0, NULL, 0,
+			    PANEL_S_BACK | PANEL_S_SCROLLS };
+
+/* A count, or "-" when not known. */
+static const char *
+count(char *buf, size_t len, long long v)
+{
+	if (v < 0)
+		return ("-");
+	(void)snprintf(buf, len, "%lld", v);
+	return (buf);
+}
+
+void
+f2_end_confirm(struct f2_end *e, const char *name, long long tasks,
+    long long mib)
+{
+	char	t[24], m[24];
+
+	(void)strlcpy(e->name, name, sizeof(e->name));
+	(void)snprintf(e->ask, sizeof(e->ask), "Remove session \"%s\"?",
+	    e->name);
+	(void)snprintf(e->cost, sizeof(e->cost), "Stops: %s tasks, frees %s "
+	    "MiB", count(t, sizeof(t), tasks), count(m, sizeof(m), mib));
+	memset(&e->p, 0, sizeof(e->p));
+	e->p.ask = e->ask;
+	e->p.body[0] = "Sends shutdown, then stops session.";
+	e->p.body[1] = "Kept: disk images, files";
+	e->p.body[2] = e->cost;
+	e->p.caution = "Save work first. Unsaved work is lost.";
+	e->p.key = "y";
+	e->p.label = "remove";
 }

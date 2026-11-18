@@ -37,6 +37,7 @@
 #include "bin/swm-wl/wl_f6.h"
 #include "bin/swm-wl/wl_f7.h"
 #include "bin/swm-wl/wl_f9.h"
+#include "bin/swm-wl/wl_fscreen.h"
 #include "bin/swm-wl/wl_gate.h"
 #include "lib/libsession/alert.h"
 #include "lib/libsession/gpu.h"
@@ -108,6 +109,20 @@ static uint64_t			 eye_t0;	/* the end's start, 0: not yet */
 #define PANEL_EDGE	7
 static int			 panel_body;
 static int			 panel_width = 80;	/* the body's columns */
+/*
+ * The keys line (wl_fscreen.h), on a screen with a key table: the key
+ * shown first, Left/Right's; the keys still to its right; the table it
+ * was for, so a new screen or level starts at its first.  The help page,
+ * open: the keys and state it lists.
+ */
+static int			 keys_first, keys_right;
+static int			 sel_row = -1;	/* the inverse row's, drawn */
+static const struct panel_keys	*keys_was;
+static const struct panel_keys	*panel_help;
+static int			 help_state;
+static int			 help_top;	/* its lines scrolled past */
+/* A popup up (wl_fscreen.h): every key its own, NULL none. */
+static const struct panel_popup	*panel_pop;
 
 static void	panel_close(void);
 static void	panel_draw(void);
@@ -128,8 +143,6 @@ static struct wlr_output *panel_where(void);
 #define F2_TICK_MS	1000
 #define PANEL_HIST	60	/* a graph's samples, one a second */
 #define F2_GRAPH_COL	85	/* where F2's graph starts, past its words */
-/* The table's columns: the header's and each row's, sessions' and GPU's. */
-#define F2_FMT		"%c %-12.12s %-9s %8s %-5s %6s %6s %8s %6s %10s"
 _Static_assert(GPU_TOP_NONE == F2_NONE, "a busy not known is F2's");
 
 struct f2_row {
@@ -165,8 +178,10 @@ static struct f2_row		*f2, *f2_old;
 static int			 f2_n, f2_cap;
 static int			 f2_sel;	/* a session's, then an engine's */
 static int			 f2_top;	/* the lines scrolled past */
-/* The session Delete asked to end, by name: rows move on each sample. */
-static char			 f2_ask[SWM_SESSION_NAME_MAX];
+/* d's popup, panel_pop: the session asked about, by name. */
+static struct f2_end		 f2_pop;
+_Static_assert(sizeof(f2_pop.name) == SWM_SESSION_NAME_MAX,
+    "a popup's session is a session's name");
 static uint64_t			 f2_ms;		/* when f2 was sampled */
 static struct wl_event_source	*f2_timer;
 /*
@@ -193,8 +208,7 @@ f2_rows(void)
 static void
 f2_sel_clamp(void)
 {
-	if (f2_sel >= f2_rows())
-		f2_sel = f2_rows() > 0 ? f2_rows() - 1 : 0;
+	f2_sel = panel_step(f2_sel, 0, f2_rows() - 1);
 }
 
 /* The engine opened's processes, and how many the body shows. */
@@ -217,10 +231,7 @@ f2e_shown(void)
 static void
 f2e_clamp(void)
 {
-	int	most = f2e_count() - f2e_shown();
-
-	if (f2e_top > most)
-		f2e_top = most > 0 ? most : 0;
+	f2e_top = panel_step(f2e_top, 0, f2e_count() - f2e_shown());
 }
 
 /* The engines' header's line: past the sessions, one line apart. */
@@ -246,6 +257,14 @@ f2_shown(void)
 	return (panel_body - 1 > 1 ? panel_body - 1 : 1);
 }
 
+/* The selection's line, f2_line's. */
+static int
+f2_sel_line(void)
+{
+	return (f2_sel < f2_n ? 2 + f2_sel : f2_gpu_head() + 1 + f2_sel -
+	    f2_n);
+}
+
 /*
  * The list scrolled so the selection is shown, and dom0's line with the
  * last engine; never past the last line.
@@ -255,7 +274,7 @@ f2_scroll(void)
 {
 	int	line, need, most;
 
-	line = f2_sel < f2_n ? 2 + f2_sel : f2_gpu_head() + 1 + f2_sel - f2_n;
+	line = f2_sel_line();
 	need = f2_sel == f2_rows() - 1 && f2_sel >= f2_n ? f2_lines() - 1 :
 	    line;
 	if (line < 2 + f2_top)
@@ -464,20 +483,17 @@ f2_gpu_line(char *raw, size_t len, int idx)
 	if (f2g_now.neng == 0 && f2g_now.n == 0)
 		return;
 	if (idx == f2_gpu_head()) {
-		(void)snprintf(raw, len, F2_FMT "  gpu, last 60 s", ' ',
-		    "engine", "", "", "", "", "gpu %", "", "", "");
+		f2_gpu_row(raw, len, ' ', "engine", "gpu %", true);
 		return;
 	}
 	i = (uint32_t)(idx - f2_gpu_head() - 1);
 	if (i < f2g_now.neng)
-		(void)snprintf(raw, len, F2_FMT, f2_n + (int)i == f2_sel ?
-		    '>' : ' ', f2g_now.eng[i].name, "", "", "", "",
+		f2_gpu_row(raw, len, PANEL_DRILL, f2g_now.eng[i].name,
 		    f2_tenths(busy, sizeof(busy),
-		    gpu_top_engine(&f2g_was, &f2g_now, i)), "", "", "");
+		    gpu_top_engine(&f2g_was, &f2g_now, i)), false);
 	else if (i == f2g_now.neng)
-		(void)snprintf(raw, len, F2_FMT, ' ', "dom0", "", "", "", "",
-		    f2_tenths(busy, sizeof(busy),
-		    gpu_top_owner_busy(&f2g_was, &f2g_now, "")), "", "", "");
+		f2_gpu_row(raw, len, ' ', "dom0", f2_tenths(busy, sizeof(busy),
+		    gpu_top_owner_busy(&f2g_was, &f2g_now, "")), false);
 }
 
 /* Line idx of F2 into raw. */
@@ -485,25 +501,14 @@ static void
 f2_line(char *raw, size_t len, int idx)
 {
 	const struct f2_row	*r;
+	struct f2_cols		 c;
 	char			 cpu[16], gpu[16], mem[24], pids[24], uid[16];
 	char			 up[24];
 	long long		 s;
 
-	if (idx == 0 && f2_ask[0] != '\0') {
-		(void)snprintf(raw, len, "end session %s?   y: yes",
-		    f2_ask);
-		return;
-	}
-	if (idx == 0) {
-		(void)snprintf(raw, len, "Up/Down selects    Enter opens    "
-		    "Delete ends (y confirms)    Esc closes");
-		return;
-	}
 	/* 80 columns of words; the graph from F2_GRAPH_COL, past them. */
 	if (idx == 1) {
-		(void)snprintf(raw, len, F2_FMT "  cpu, last 60 s", ' ',
-		    "session", "kind", "uid", "state", "cpu %", "gpu %",
-		    "mem MiB", "tasks", "up");
+		f2_head(raw, len);
 		return;
 	}
 	if (idx >= f2_gpu_head()) {
@@ -528,13 +533,18 @@ f2_line(char *raw, size_t len, int idx)
 		(void)snprintf(up, sizeof(up), "%lldd %02lld:%02lld",
 		    s / 86400, s % 86400 / 3600, s % 3600 / 60);
 	}
-	(void)snprintf(raw, len, F2_FMT, idx - 2 == f2_sel ? '>' : ' ',
-	    r->name, r->kind == SWM_SESSION_VM ? "vm" :
-	    r->kind == SWM_SESSION_CONTAINER ? "container" : "none", uid,
-	    r->up ? "up" : "down", f2_tenths(cpu, sizeof(cpu), r->cpu),
-	    f2_tenths(gpu, sizeof(gpu), gpu_top_owner_busy(&f2g_was,
-	    &f2g_now, r->name)), f2_num(mem, sizeof(mem), r->mem),
-	    f2_num(pids, sizeof(pids), r->pids), up);
+	c.name = r->name;
+	c.kind = r->kind == SWM_SESSION_VM ? "vm" :
+	    r->kind == SWM_SESSION_CONTAINER ? "container" : "none";
+	c.uid = uid;
+	c.state = r->up ? "up" : "down";
+	c.cpu = f2_tenths(cpu, sizeof(cpu), r->cpu);
+	c.gpu = f2_tenths(gpu, sizeof(gpu), gpu_top_owner_busy(&f2g_was,
+	    &f2g_now, r->name));
+	c.mem = f2_num(mem, sizeof(mem), r->mem);
+	c.tasks = f2_num(pids, sizeof(pids), r->pids);
+	c.up = up;
+	f2_row(raw, len, &c);
 }
 
 /*
@@ -662,8 +672,7 @@ f2_proc_sample(void)
 	}
 	(void)fclose(f);
 	qsort(f2p, (size_t)f2p_n, sizeof(f2p[0]), f2_proc_cmp);
-	if (f2p_sel >= f2p_n)
-		f2p_sel = f2p_n > 0 ? f2p_n - 1 : 0;
+	f2p_sel = panel_step(f2p_sel, 0, f2p_n - 1);
 }
 
 /* An opened session's process rows the body shows, from line 5. */
@@ -686,78 +695,43 @@ f2_detail_line(char *raw, size_t len, int idx)
 {
 	const struct f2_row	*r = NULL;
 	const struct f2_proc	*p;
-	char			 mem[48], age[48], swap[48];
+	struct f2d		 d;
+	char			 mem[48], age[48], swap[48], ram[48], uid[16];
+	char			 tasks[24], pid[24], cpu[16];
 	int			 i, top;
 
 	for (i = 0; i < f2_n; i++)
 		if (strcmp(f2[i].name, f2_open) == 0)
 			r = &f2[i];
-	if (idx == 0) {
-		(void)snprintf(raw, len, "Up/Down selects    Esc: sessions");
+	memset(&d, 0, sizeof(d));
+	if (r != NULL) {
+		(void)snprintf(uid, sizeof(uid), "%" PRIu32, r->uid);
+		d.kind = r->kind == SWM_SESSION_VM ? "vm" :
+		    r->kind == SWM_SESSION_CONTAINER ? "container" : "none";
+		d.uid = uid;
+		d.tasks = f2_num(tasks, sizeof(tasks), r->pids);
+		d.mem = f2_num(mem, sizeof(mem), r->mem);
+		d.swap = f2_num(swap, sizeof(swap), r->swap);
+		d.ram = f2_num(ram, sizeof(ram), r->ram);
+		d.up = r->up;
+		d.vm = r->kind == SWM_SESSION_VM;
+		d.nproc = f2p_n;
+	}
+	if (r == NULL || idx < 5 || d.vm) {
+		f2d_line(raw, len, idx, r != NULL ? &d : NULL, f2_open);
 		return;
 	}
-	if (r == NULL) {
-		if (idx == 1)
-			(void)snprintf(raw, len, "  %s: gone", f2_open);
+	top = f2p_top();
+	i = top + idx - 5;
+	if (i >= f2p_n)
 		return;
-	}
-	if (idx == 1) {
-		(void)snprintf(raw, len, "  %s   %s   %s   uid %" PRIu32
-		    "   %.24s tasks   %.24s MiB   swap %.24s MiB", r->name,
-		    r->kind == SWM_SESSION_VM ? "vm" :
-		    r->kind == SWM_SESSION_CONTAINER ? "container" : "none",
-		    r->up ? "up" : "down", r->uid,
-		    f2_num(age, sizeof(age), r->pids),
-		    f2_num(mem, sizeof(mem), r->mem),
-		    f2_num(swap, sizeof(swap), r->swap));
-		return;
-	}
-	if (idx == 2) {
-		if (r->up)
-			(void)snprintf(raw, len, "  cpu, last 60 s");
-		return;
-	}
-	if (r->kind == SWM_SESSION_VM) {
-		if (idx == 4)
-			(void)snprintf(raw, len, "  memory    given %s MiB   "
-			    "resident %s MiB (vmm)   swap %s MiB",
-			    f2_num(age, sizeof(age), r->ram),
-			    f2_num(mem, sizeof(mem), r->mem),
-			    f2_num(swap, sizeof(swap), r->swap));
-		else if (idx == 5)
-			(void)snprintf(raw, len, "  processes  guest, not read");
-		return;
-	}
-	/* The table's header; none, the session down or no processes. */
-	if (idx == 4) {
-		if (f2p_n == 0 && !r->up)
-			(void)snprintf(raw, len, "  %s: down", r->name);
-		else if (f2p_n == 0)
-			(void)snprintf(raw, len, "  no processes");
-		else
-			(void)snprintf(raw, len, "  %7s  %6s  %9s  %-15s  %10s",
-			    "pid", "cpu %", "mem", "command", "since");
-		return;
-	}
-	if (idx >= 5) {
-		top = f2p_top();
-		i = top + idx - 5;
-		if (i >= f2p_n)
-			return;
-		p = &f2p[i];
-		(void)panel_bytes(mem, sizeof(mem), (uint64_t)p->rss << 10);
-		(void)snprintf(age, sizeof(age), "%lldd %02lld:%02lld",
-		    p->age / 86400, p->age % 86400 / 3600, p->age % 3600 / 60);
-		if (p->cpu == F2_NONE)
-			(void)snprintf(raw, len, "%c %7ld  %6s  %9s  %-15s  %10s",
-			    i == f2p_sel ? '>' : ' ', (long)p->pid, "-", mem,
-			    p->comm, age);
-		else
-			(void)snprintf(raw, len, "%c %7ld  %4d.%d  %9s  %-15s  "
-			    "%10s", i == f2p_sel ? '>' : ' ', (long)p->pid,
-			    p->cpu / 10, p->cpu % 10, mem, p->comm, age);
-		return;
-	}
+	p = &f2p[i];
+	(void)panel_bytes(mem, sizeof(mem), (uint64_t)p->rss << 10);
+	(void)snprintf(age, sizeof(age), "%lldd %02lld:%02lld",
+	    p->age / 86400, p->age % 86400 / 3600, p->age % 3600 / 60);
+	(void)snprintf(pid, sizeof(pid), "%ld", (long)p->pid);
+	f2d_proc(raw, len, pid, f2_tenths(cpu, sizeof(cpu), p->cpu), mem,
+	    p->comm, age);
 }
 
 /*
@@ -4643,7 +4617,7 @@ static const char *const	f1_power[] = {
 	"A world cannot halt the machine: halt in a world is",
 	"refused, by design.",
 	"",
-	"To end a world's session: F2, select it, Delete, y.  Its",
+	"To end a world's session: F2, select it, d, y.  Its",
 	"next program starts it again.",
 	NULL
 };
@@ -5494,11 +5468,121 @@ f12_key(xkb_keysym_t sym, enum key_trust key)
 	panel_draw();
 }
 
+/*
+ * The open screen's own keys and *state, its PANEL_* now; NULL, a screen
+ * not on wl_fscreen.h yet.  The help page's, those it was opened on.
+ */
+static const struct panel_keys *
+panel_keys_now(int *state)
+{
+	if (panel_open != 2)
+		return (NULL);
+	if (f2_open[0] != '\0') {
+		*state = PANEL_S_BACK | (f2p_n > 0 ? PANEL_S_ROWS : 0) |
+		    (f2p_n > f2p_shown() ? PANEL_S_SCROLLS : 0);
+		return (&f2_keys_session);
+	}
+	if (f2e_open[0] != '\0') {
+		*state = PANEL_S_BACK | (f2e_count() > f2e_shown() ?
+		    PANEL_S_SCROLLS : 0);
+		return (&f2_keys_engine);
+	}
+	*state = (f2_rows() > 0 ? PANEL_S_ROWS : 0) |
+	    (f2_lines() - 2 > f2_shown() ? PANEL_S_SCROLLS : 0) |
+	    (f2_sel < f2_n && f2[f2_sel].up ? F2_S_ENDS : 0);
+	return (&f2_keys_list);
+}
+
+/*
+ * The open screen's selected row, its line as panel_words numbers them,
+ * drawn inverse; -1 none, or a screen not on wl_fscreen.h yet.
+ */
+static int
+panel_sel_line(void)
+{
+	if (panel_open != 2 || panel_help != NULL)
+		return (-1);
+	if (f2_open[0] != '\0')
+		return (f2p_n > 0 ? 5 + f2p_sel - f2p_top() : -1);
+	if (f2e_open[0] != '\0' || f2_rows() == 0)
+		return (-1);
+	return (f2_sel_line());
+}
+
+/*
+ * F2's popup answered: y ends the session named when d asked, the
+ * existing DESTROY, only a real keyboard's on a drawn F2 a real keyboard
+ * opened; any other key keeps it.
+ */
+static void
+f2_answer(enum panel_answer a, const char *utf8, size_t len,
+    enum key_trust trust, void *arg)
+{
+	(void)utf8;
+	(void)len;
+	(void)arg;
+	if (a == PANEL_YES && panel_may_act(trust, KEY_REAL,
+	    panel_real, panel_drawn)) {
+		warnx("panel 2: ending session %s", f2_pop.name);
+		(void)session_bus_end(f2_pop.name);
+		f2_sample();
+	} else
+		warnx("panel 2: session %s kept", f2_pop.name);
+	panel_pop = NULL;
+	panel_draw();
+}
+
+/*
+ * Line 0, a screen with a key table's keys line: the popup's keys while
+ * one is up, else its keys from the one shown first, a new state's from
+ * its first.
+ */
+static void
+panel_keys_words(char *raw, size_t len, const struct panel_keys *k,
+    int state)
+{
+	if (k != keys_was) {
+		keys_was = k;
+		keys_first = 0;
+	}
+	if (panel_pop != NULL)
+		panel_popup_keys(raw, len, panel_pop);
+	else
+		keys_right = panel_keys_line(raw, len, k, state, panel_width,
+		    &keys_first);
+}
+
+/* The help page's lines, its header in, from line 1. */
+static int
+help_lines(void)
+{
+	char	raw[PANEL_RAW];
+
+	return (panel_help_line(raw, sizeof(raw), panel_help, help_state,
+	    panel_width, 0));
+}
+
 /* Line idx of panel n into raw; "" for none. */
 static void
 panel_words(char *raw, size_t len, int n, int idx)
 {
+	const struct panel_keys	*k;
+	int			 state;
+
 	raw[0] = '\0';
+	if (panel_help != NULL) {
+		if (idx == 0)
+			panel_help_keys(raw, len, help_lines() - 1 >
+			    panel_body - 1 ? PANEL_S_SCROLLS : 0);
+		else
+			(void)panel_help_line(raw, len, panel_help, help_state,
+			    panel_width, idx - 1);
+		return;
+	}
+	if (idx == 0 && (k = panel_keys_now(&state)) != NULL) {
+		panel_keys_words(raw, len, k, state);
+		return;
+	}
 	switch (n) {
 	case 1:
 		f1_line(raw, len, idx);
@@ -5596,7 +5680,7 @@ struct panel_grid {
 /*
  * Words at cell (row, col), w cells wide, fg on bg: rendered once at the
  * bar font's size and drawn k times that, nearest-neighbour, so a bitmap
- * font stays sharp.  Through safe_text, markup off.  0, or -1 when
+ * font stays sharp.  Through panel_text, safe_text's, markup off.  0, or -1 when
  * nothing was drawn.
  */
 static int
@@ -5611,7 +5695,7 @@ panel_put(const struct panel_grid *g, int row, int col, int w,
 		return (-1);
 	if (col + w > g->cols)
 		w = g->cols - col;
-	(void)safe_text(esc, sizeof(esc), raw);
+	panel_text(esc, sizeof(esc), raw, w);
 	(void)snprintf(text, sizeof(text), "+@stp;%s", esc);
 	if ((buf = bar_text_buffer(text, w * g->cw, g->lh, 0, fg, bg)) == NULL)
 		return (-1);
@@ -5627,24 +5711,34 @@ panel_put(const struct panel_grid *g, int row, int col, int w,
 }
 
 /*
- * A panel that scrolls marks, where the eye is, that it has more: at
- * the body's foot, on the border, right.
+ * A status on the body's bottom border, right, where the eye is: a
+ * screen's own, or panel_more's.
  */
 static void
-panel_more(const struct panel_grid *g, bool above, bool below)
+panel_foot(const struct panel_grid *g, const char *what)
 {
-	char	raw[32];
+	char	raw[PANEL_RAW];
 	int	w;
 
-	if (!above && !below)
-		return;
-	(void)snprintf(raw, sizeof(raw), " more %s%s%s ", above ? "above" :
-	    "", above && below ? " and " : "", below ? "below" : "");
+	(void)snprintf(raw, sizeof(raw), " %s ", what);
 	w = (int)strlen(raw);
 	if (g->rows < 3 || g->cols - 3 - w < 0)
 		return;
 	(void)panel_put(g, g->rows - 2, g->cols - 3 - w, w, raw, PANEL_GREEN,
 	    PANEL_BLACK);
+}
+
+/* A panel that scrolls marks that it has more, on the foot. */
+static void
+panel_more(const struct panel_grid *g, bool above, bool below)
+{
+	char	raw[32];
+
+	if (!above && !below)
+		return;
+	(void)snprintf(raw, sizeof(raw), "more %s%s%s", above ? "above" :
+	    "", above && below ? " and " : "", below ? "below" : "");
+	panel_foot(g, raw);
 }
 
 /* Tab i into buf, its width: named but at fit 2, where only the open one is. */
@@ -5672,13 +5766,18 @@ panel_rect(int x, int y, int w, int h, const float color[4])
  * A graph in row, from col for at most PANEL_HIST cells to the border:
  * one bar a sample, the newest on the right, three quarters of a row
  * high at max, a sample of 0 a tick, one not read (F2_NONE) a gap, over
- * a dim axis.  Rects, not glyphs: safe_text lets no byte past ASCII by.
+ * a dim axis; on the selected row, inverse, black on its green.  Rects,
+ * not glyphs: safe_text lets no byte past ASCII by.
  */
 static void
 panel_graph(const struct panel_grid *g, int row, int col, const int *hist,
     int n, int max, const float fg[4], const float dim[4])
 {
-	int	cells, w, h, hh, x0, x, bw, base, i, lead;
+	static const float	ink[4] = { 0, 0, 0, 1 };
+	int			cells, w, h, hh, x0, x, bw, base, i, lead;
+
+	if (row == sel_row)
+		fg = dim = ink;
 
 	cells = g->cols - 4 - col;
 	if (cells > PANEL_HIST)
@@ -5880,13 +5979,16 @@ panel_draw(void)
 	struct panel_grid	 g;
 	struct wlr_output	*o;
 	struct wlr_box		 box;
+	struct panel_box	 pbox;
 	struct tm		 tm;
 	time_t			 now;
 	char			 raw[PANEL_RAW], left[PANEL_RAW], right[PANEL_RAW];
-	char			 tab[32], host[256], clock[32];
+	char			 tab[32], world[SWM_SESSION_NAME_MAX];
+	char			 clock[32];
 	float			 green[4], black[4], dim[4];
-	int			 i, c, r, n, w, t, fit, x0, x1, y0, y1, nl, step, skip;
-	int			 hold;
+	const float		 shade[4] = { 0, 0, 0, 0.6f };
+	int			 i, c, r, w, t, fit, x0, x1, y0, y1, nl, step, skip;
+	int			 hold, idx, sel;
 
 	if (sheet != NULL)
 		wlr_scene_node_destroy(&sheet->node);
@@ -5939,17 +6041,12 @@ panel_draw(void)
 		(void)snprintf(left, sizeof(left), " scrotwmos   MOD+F%d %s",
 		    panel_open, panel_open >= 1 && panel_open <= PANEL_LAST ?
 		    panel_name[panel_open] : "");
-	host[0] = '\0';
-	if (gethostname(host, sizeof(host)) != 0)
-		host[0] = '\0';
-	host[sizeof(host) - 1] = '\0';
 	now = time(NULL);
 	clock[0] = '\0';
 	if (localtime_r(&now, &tm) != NULL)
 		(void)strftime(clock, sizeof(clock), "%H:%M:%S %Z", &tm);
-	n = guru_waiting();
-	(void)snprintf(right, sizeof(right), "%d alert%s waiting   world %.64s   "
-	    "%s ", n, n == 1 ? "" : "s", host, clock);
+	panel_session(world, sizeof(world));
+	panel_title_right(right, sizeof(right), guru_waiting(), world, clock);
 	(void)panel_put(&g, 0, 0, g.cols, "", PANEL_BLACK, PANEL_GREEN);
 	(void)panel_put(&g, 0, 0, g.cols / 2, left, PANEL_BLACK,
 	    PANEL_GREEN);
@@ -5996,7 +6093,8 @@ panel_draw(void)
 	 */
 	panel_body = g.rows - PANEL_EDGE;	/* g.rows >= 8 here */
 	panel_width = g.cols - 6;
-	nl = panel_open == 1 || panel_open == 9 ||
+	nl = panel_help != NULL ? 1 + help_lines() :
+	    panel_open == 1 || panel_open == 9 ||
 	    panel_open == PANEL_UNICONIFY ? 1 + panel_body :
 	    panel_open == 3 ? F3_LINES :
 	    panel_open == 4 ? F4_LINES :
@@ -6012,15 +6110,24 @@ panel_draw(void)
 	    1;
 	/* F2's list scrolls under its header, line 1, held. */
 	hold = 0;
-	skip = panel_open == 3 && f3_ok ? (int)(f3.n - f3_shown()) : 0;
-	if (panel_open == 2 && f2_open[0] == '\0' && f2e_open[0] == '\0') {
+	skip = panel_open == 3 && f3_ok && panel_help == NULL ?
+	    (int)(f3.n - f3_shown()) : 0;
+	if (panel_help != NULL) {	/* under its header, held */
+		help_top = panel_step(help_top, 0, help_lines() - panel_body);
+		hold = 1;
+		skip = help_top;
+	}
+	if (panel_open == 2 && f2_open[0] == '\0' && f2e_open[0] == '\0' &&
+	    panel_help == NULL) {
 		f2_scroll();
 		hold = 1;
 		skip = f2_top;
 	}
+	sel = panel_sel_line();
+	sel_row = -1;
 	for (i = 0; i < nl - skip; i++) {
-		panel_words(raw, sizeof(raw), panel_open, i <= hold ? i :
-		    i + skip);
+		idx = i <= hold ? i : i + skip;
+		panel_words(raw, sizeof(raw), panel_open, idx);
 		if (raw[0] == '\0')
 			continue;
 		r = i == 0 ? g.rows - 1 : 5 + (i - 1) * step;
@@ -6028,9 +6135,17 @@ panel_draw(void)
 			r = 5 + (F8_SENS_LINE - 1) * step + i - F8_SENS_LINE;
 		if (r > g.rows - 3 && i != 0)
 			break;
+		if (i != 0 && idx == sel)
+			sel_row = r;
 		if (panel_put(&g, r, i == 0 ? 2 : 3, g.cols - 6, raw,
-		    i == 0 ? PANEL_DIM : PANEL_GREEN, PANEL_BLACK) == 0)
+		    i == 0 ? PANEL_DIM : idx == sel ? PANEL_BLACK : PANEL_GREEN,
+		    idx == sel ? PANEL_GREEN : PANEL_BLACK) == 0)
 			panel_drawn = true;
+	}
+	if (panel_help != NULL) {	/* the help page: its marks alone */
+		panel_more(&g, help_top > 0, help_top + panel_body <
+		    help_lines());
+		return;
 	}
 	if (panel_open == 3 && f3_ok)
 		panel_more(&g, f3_back + f3_shown() < f3.total, f3_back > 0);
@@ -6069,6 +6184,19 @@ panel_draw(void)
 		panel_more(&g, top > 0, top + panel_body < u.n);
 	}
 	panel_graphs(&g, green, dim);
+
+	/* A popup: over all of it dimmed, centred across and down. */
+	if (panel_pop != NULL) {
+		panel_rect(g.px, g.py, g.cols * g.cw * g.k, g.rows * g.lh * g.k,
+		    shade);
+		panel_popup_box(&pbox, panel_pop, g.cols - 4, g.rows -
+		    PANEL_EDGE + 1);
+		panel_box_at(&pbox, g.rows - PANEL_EDGE + 1, g.cols, &r, &c);
+		r += 4;		/* the body's, inside its border */
+		for (i = 0; i < pbox.n; i++)
+			(void)panel_put(&g, r + i, c, pbox.w, pbox.line[i],
+			    PANEL_GREEN, PANEL_BLACK);
+	}
 }
 
 bool
@@ -6155,59 +6283,41 @@ f2_arm(bool on)
 }
 
 /*
- * A key on F2: Up and Down select a session; Delete asks to end it and y
- * ends it, the existing DESTROY, only when a real keyboard opened the
- * panel and pressed both.  Enter ends nothing: it is the key a person presses
- * for "done".
+ * A key on F2: Up and Down select a row, PgUp and PgDn a page of them; d
+ * asks to end a session and y ends it, the existing DESTROY, only when a
+ * real keyboard opened the panel and pressed both.  Enter ends nothing:
+ * it is the key a person presses for "done".
  */
 static void
 f2_key(xkb_keysym_t sym, enum key_trust key)
 {
+	int	d;
+
 	/* On an F2 a real keyboard opened, no client moves the selection. */
 	if (panel_real && key == KEY_PROGRAM) {
 		warnx("panel 2: a client's keyboard cannot move the "
 		    "selection");
 		return;
 	}
-	/*
-	 * Asked: y ends the session named when Delete asked, any other key
-	 * keeps it.  The question and its answer are a real keyboard's on
-	 * a drawn F2 a real keyboard opened.
-	 */
-	if (f2_ask[0] != '\0') {
-		if (sym == XKB_KEY_y && panel_may_act(key, KEY_REAL,
-		    panel_real, panel_drawn)) {
-			warnx("panel 2: ending session %s", f2_ask);
-			(void)session_bus_end(f2_ask);
-			f2_ask[0] = '\0';
-			f2_sample();
-		} else {
-			warnx("panel 2: session %s kept", f2_ask);
-			f2_ask[0] = '\0';
-		}
-		panel_draw();
-		return;
-	}
 	/* An engine opened: Up and Down scroll its processes. */
 	if (f2e_open[0] != '\0') {
-		if (sym == XKB_KEY_Up && f2e_top > 0)
-			f2e_top--;
-		else if (sym == XKB_KEY_Down &&
-		    f2e_top + f2e_shown() < f2e_count())
-			f2e_top++;
-		else
+		d = sym == XKB_KEY_Up ? -1 : sym == XKB_KEY_Down ? 1 :
+		    sym == XKB_KEY_Prior ? -f2e_shown() :
+		    sym == XKB_KEY_Next ? f2e_shown() : 0;
+		if (d == 0)
 			return;
+		f2e_top = panel_step(f2e_top, d, f2e_count() - f2e_shown());
 		panel_draw();
 		return;
 	}
-	/* Opened on a session: Up and Down move through its processes. */
+	/* Opened on a session: its processes, as the list's rows. */
 	if (f2_open[0] != '\0') {
-		if (sym == XKB_KEY_Up && f2p_sel > 0)
-			f2p_sel--;
-		else if (sym == XKB_KEY_Down && f2p_sel < f2p_n - 1)
-			f2p_sel++;
-		else
+		d = sym == XKB_KEY_Up ? -1 : sym == XKB_KEY_Down ? 1 :
+		    sym == XKB_KEY_Prior ? -f2p_shown() :
+		    sym == XKB_KEY_Next ? f2p_shown() : 0;
+		if (d == 0)
 			return;
+		f2p_sel = panel_step(f2p_sel, d, f2p_n - 1);
 		panel_draw();
 		return;
 	}
@@ -6230,15 +6340,18 @@ f2_key(xkb_keysym_t sym, enum key_trust key)
 		f2_proc_sample();
 		break;
 	case XKB_KEY_Up:
-		if (f2_sel > 0)
-			f2_sel--;
+		f2_sel = panel_step(f2_sel, -1, f2_rows() - 1);
 		break;
 	case XKB_KEY_Down:
-		if (f2_sel < f2_rows() - 1)
-			f2_sel++;
+		f2_sel = panel_step(f2_sel, 1, f2_rows() - 1);
 		break;
-	case XKB_KEY_Delete:
-	case XKB_KEY_KP_Delete:
+	case XKB_KEY_Prior:
+		f2_sel = panel_step(f2_sel, -f2_shown(), f2_rows() - 1);
+		break;
+	case XKB_KEY_Next:
+		f2_sel = panel_step(f2_sel, f2_shown(), f2_rows() - 1);
+		break;
+	case XKB_KEY_d:
 		if (key == KEY_PROGRAM || !panel_real) {
 			warnx("panel 2: a client's keyboard cannot end a "
 			    "session");
@@ -6252,8 +6365,11 @@ f2_key(xkb_keysym_t sym, enum key_trust key)
 			warnx("panel 2: nothing running to end");
 			return;
 		}
-		(void)strlcpy(f2_ask, f2[f2_sel].name, sizeof(f2_ask));
-		warnx("panel 2: asking to end session %s", f2_ask);
+		warnx("panel 2: asking to end session %s", f2[f2_sel].name);
+		f2_end_confirm(&f2_pop, f2[f2_sel].name, f2[f2_sel].pids,
+		    f2[f2_sel].mem);
+		f2_pop.p.answer = f2_answer;
+		panel_pop = &f2_pop.p;
 		break;
 	default:
 		return;
@@ -6548,7 +6664,10 @@ panel_drop(void)
 		f8_closed();
 	f2_arm(false);
 	f2_gpu_end();		/* the GPU's clients, the monitor's */
-	f2_ask[0] = '\0';	/* a question dies with its panel */
+	panel_pop = NULL;	/* a question dies with its panel */
+	panel_help = NULL;	/* and a help page */
+	keys_was = NULL;	/* and the keys line's place */
+	keys_first = 0;
 	f2_open[0] = '\0';	/* and a session opened, the list next */
 	f2e_open[0] = '\0';	/* an engine opened too */
 	f6_open[0] = '\0';	/* a disk too */
@@ -6745,9 +6864,13 @@ panel_toggle(int n, bool real)
 #endif
 	if (n == panel_open) {
 		/* A real press takes a client's F2 over, from the top row. */
+		if (real && !panel_real) {
+			panel_help = NULL;
+			keys_first = 0;
+		}
 		if (n == 2 && real && !panel_real) {
 			f2_sel = f2_top = 0;
-			f2_ask[0] = '\0';
+			panel_pop = NULL;
 			f2_open[0] = '\0';
 			f2e_open[0] = '\0';
 		}
@@ -6799,7 +6922,7 @@ panel_toggle(int n, bool real)
 	switch (n) {
 	case 2:
 		f2_sel = f2_top = 0;
-		f2_ask[0] = '\0';
+		panel_pop = NULL;
 		f2_open[0] = '\0';
 		f2e_open[0] = '\0';
 		f2_sample();
@@ -6894,6 +7017,54 @@ panel_toggle(int n, bool real)
 }
 
 /*
+ * A screen's keys line and help page keys (wl_fscreen.h): h opens the
+ * help page, Left/Right scroll the line; the help page open, Up, Down,
+ * PgUp and PgDn scroll it and no other key acts.  A popup up has every
+ * key its own.  On a panel a real keyboard opened, a client's do nothing.
+ * Whether the key was taken.
+ */
+static bool
+panel_keys_key(xkb_keysym_t sym, bool real)
+{
+	const struct panel_keys	*k;
+	int			 state, d;
+
+	if (panel_help != NULL) {
+		d = sym == XKB_KEY_Up ? -1 : sym == XKB_KEY_Down ? 1 :
+		    sym == XKB_KEY_Prior ? -(panel_body - 1) :
+		    sym == XKB_KEY_Next ? panel_body - 1 : 0;
+		if (d != 0 && (!panel_real || real)) {
+			help_top = panel_step(help_top + d, 0, help_lines() -
+			    panel_body);
+			panel_draw();
+		}
+		return (true);
+	}
+	if ((k = panel_keys_now(&state)) == NULL ||
+	    panel_pop != NULL || (state & PANEL_S_PROMPT))
+		return (false);
+	if (sym != XKB_KEY_h && sym != XKB_KEY_Left && sym != XKB_KEY_Right)
+		return (false);
+	if (panel_real && !real) {
+		warnx("panel %d: a client's keyboard cannot use its keys",
+		    panel_open);
+		return (true);
+	}
+	if (sym == XKB_KEY_h) {
+		panel_help = k;
+		help_state = state;
+		help_top = 0;
+	} else if (sym == XKB_KEY_Left && keys_first > 0)
+		keys_first--;
+	else if (sym == XKB_KEY_Right && keys_right > 0)
+		keys_first++;
+	else
+		return (true);
+	panel_draw();
+	return (true);
+}
+
+/*
  * A key press while a panel is open.  Esc closes it, but a panel a real
  * keyboard opened only a real Esc.  On F10 Enter does the item selected
  * (lock, reboot, power off) only when a real keyboard both opened the
@@ -6907,10 +7078,25 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 {
 	bool	real = key != KEY_PROGRAM;
 
+	/* A popup up has every key, Esc too; a client's not on a real one. */
+	if (panel_pop != NULL) {
+		if (panel_real && !real) {
+			warnx("panel %d: a client's keyboard cannot answer",
+			    panel_open);
+			return;
+		}
+		panel_popup_key(panel_pop, sym, utf8, utf8_len, key);
+		return;
+	}
 	if (sym == XKB_KEY_Escape) {
 		if (panel_real && !real) {
 			warnx("panel %d: a client's Esc cannot close a panel a "
 			    "keyboard opened", panel_open);
+			return;
+		}
+		if (panel_help != NULL) {
+			panel_help = NULL;
+			panel_draw();
 			return;
 		}
 		/* F2 opened on a session: Esc goes back to the sessions. */
@@ -6982,6 +7168,8 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		panel_close();
 		return;
 	}
+	if (panel_keys_key(sym, real))
+		return;
 	if (panel_open == 7) {
 		f7_key(sym, real);
 		return;

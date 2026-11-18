@@ -89,9 +89,14 @@ setup(void)
 static void
 test_head(void)
 {
+	char	keys[RAW];
+	int	first = 0;
+
 	setup();
-	tally_check(strcmp(line("vcs0", 0, 0), "Up/Down scrolls    Esc: "
-	    "engines") == 0, "the keys");
+	tally_check(panel_keys_line(keys, sizeof(keys), &f2_keys_engine,
+	    PANEL_S_BACK | PANEL_S_SCROLLS, WIDTH, &first) == 0 &&
+	    strcmp(keys, "Esc back    Up/Down scroll    PgUp/PgDn scroll    "
+	    "h help") == 0, "the keys: the helper's");
 	tally_check(strstr(line("vcs0", 1, 0), "vcs0") != NULL &&
 	    strstr(line("vcs0", 1, 0), "video") != NULL &&
 	    strstr(line("vcs0", 1, 0), "busy  12.3 %") != NULL &&

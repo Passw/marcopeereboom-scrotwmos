@@ -27,6 +27,7 @@
  *            labels only, every line within F6's width
  */
 
+#include "bin/swm-wl/wl_f11.h"		/* panel_gib */
 #include "bin/swm-wl/wl_f6.h"
 #include "lib/libsession/mon_points.h"	/* points_hour_parse */
 #include "regress/tally.h"
@@ -78,7 +79,7 @@ main(void)
 	int		 kib[2];
 	bool		 ok;
 
-	tally_plan(5);
+	tally_plan(6);
 	if (mkdtemp(dir) == NULL) {
 		perror("mkdtemp");
 		return (1);
@@ -169,6 +170,11 @@ main(void)
 	f6_img_head(raw, sizeof(raw));
 	ok = ok && strstr(raw, " the ") == NULL && strstr(raw, " a ") == NULL;
 	tally_check(ok, "words: labels only");
+	tally_check(strcmp(panel_gib(raw, sizeof(raw), 512), "512 MiB") == 0 &&
+	    strcmp(panel_gib(raw, sizeof(raw), 1023), "1023 MiB") == 0 &&
+	    strcmp(panel_gib(raw, sizeof(raw), 1536), "1.5 GiB") == 0 &&
+	    strcmp(panel_gib(raw, sizeof(raw), -1), "-") == 0,
+	    "sizes: MiB under 1 GiB, never 0.0 GiB");
 
 	(void)unlink(path);
 	(void)rmdir(dir);

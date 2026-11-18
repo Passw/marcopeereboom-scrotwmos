@@ -1280,13 +1280,13 @@ usb_line_len(int row)
 			"r rescan    Esc closes    hotplug: refused"
 
 /*
- * Whether either output's shot shows the panels' green in rows y0..y1
- * across the panel's middle (x 200..1000, inside its border at 1280
- * wide): 1, 0, or -1 when a shot failed.  A line the panel drew there
- * is green; a line it did not, black.
+ * Whether either output's shot has lo..hi % of the panels' green in rows
+ * y0..y1, from x0 to 1000, inside its border at 1280 wide: 1, 0, or -1
+ * when a shot failed.
  */
 static int
-rows_at(const char *name, int x0, int y0, int y1)
+green_in(const char *name, int x0, int y0, int y1, const char *lo,
+    const char *hi)
 {
 	static const char	*outs[2] = { "HEADLESS-1", "HEADLESS-2" };
 	char			 p[PATH_MAX + 32], n[64];
@@ -1296,10 +1296,20 @@ rows_at(const char *name, int x0, int y0, int y1)
 		(void)snprintf(n, sizeof(n), "%s-%d", name, i + 1);
 		if (shot(outs[i], n, p, sizeof(p)) != 0)
 			return (-1);
-		if (some(p, GREEN, x0, y0, 1000, y1))
+		if (region(p, GREEN, x0, y0, 1000, y1, lo, hi) == 0)
 			g = 1;
 	}
 	return (g);
+}
+
+/*
+ * A line the panel drew in rows y0..y1, across the panel's middle: its
+ * words green on black.  A line it did not, black.
+ */
+static int
+rows_at(const char *name, int x0, int y0, int y1)
+{
+	return (green_in(name, x0, y0, y1, "1", "60"));
 }
 
 /* The same from x 200, past a line's first words. */
@@ -1307,6 +1317,13 @@ static int
 rows(const char *name, int y0, int y1)
 {
 	return (rows_at(name, 200, y0, y1));
+}
+
+/* A selected row in y0..y1, drawn inverse (wl_fscreen.h): mostly green. */
+static int
+inverse(const char *name, int y0, int y1)
+{
+	return (green_in(name, 200, y0, y1, "60", "100"));
 }
 
 /*
@@ -1547,7 +1564,7 @@ iommu_rows(int len[], int max, int *bridges)
  * 780) for 46 cells, on a base at y 137: the box x 790..1230, y
  * 122..138.  Opened,
  * its first process, line 5, row 9: y 182..198, drawn only for a
- * process ("no processes" is on line 4).
+ * process ("no processes" is on line 4), the one selected: inverse.
  */
 #define F2_LIVE_GRAPH	790, 122, 1230, 138
 #define F2_FIRST_PROC	182, 198
@@ -1877,13 +1894,13 @@ f9keys:
 	    seen(log, "panel 10: closed", 0), "Esc closes F10");
 	check(alt("F2") == 0 && seen(log, "panel 2: open", 0) &&
 	    green("p2") == 1 &&
-	    run((const char *[]){ "wtype", "-k", "Down", "-k", "Delete",
+	    run((const char *[]){ "wtype", "-k", "Down", "-k", "d",
 	    "-k", "y", NULL }) == 0 &&
 	    seen(log, "panel 2: a client's keyboard cannot end a session",
 	    0) && lines(log, "asking to end") == 0 &&
 	    lines(log, "ending session") == 0 &&
 	    rows("p2list", F2_OPENED) == 0,
-	    "MOD+F2 draws top; a client's Delete and y end nothing, nor ask");
+	    "MOD+F2 draws top; a client's d and y end nothing, nor ask");
 	check(run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
 	    seen(log, "panel 2: opening session work", 0) &&
 	    rows_at("p2open", 30, F2_OPENED) == 1,
@@ -2159,7 +2176,7 @@ root_panel_legs(void)
 	check(g == 1, "F2's row for live has its cpu graph");
 	check(run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
 	    seen(log, "panel 2: opening session live", 0) &&
-	    rows("PF2proc", F2_FIRST_PROC) == 1,
+	    inverse("PF2proc", F2_FIRST_PROC) == 1,
 	    "F2 opened on live lists its processes from its cgroup");
 	/* F6 asks the monitor for the sessions' images: live has a row. */
 	check(run((const char *[]){ "wtype", "-k", "Escape", "-k", "Escape",
