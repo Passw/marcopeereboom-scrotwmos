@@ -36,6 +36,7 @@
 #include "bin/swm-wl/wl_f1.h"
 #include "bin/swm-wl/wl_f2.h"
 #include "bin/swm-wl/wl_f3.h"
+#include "bin/swm-wl/wl_f4.h"
 #include "bin/swm-wl/wl_f6.h"
 #include "bin/swm-wl/wl_f7.h"
 #include "bin/swm-wl/wl_f9.h"
@@ -2137,20 +2138,19 @@ f8_line(char *raw, size_t len, int idx)
 }
 
 /*
- * F4 alerts: the guru's, as the band shows them one at a time: those
- * waiting and the lost line, then those continued this boot, each its
- * id, what happened, its session and how often, F4_LIST at a time about
- * the selected one; then the selected one taken apart -- its code's
- * digits named, what happened, what to do, where the log is.  RAM only.
- * One row apart, as F3.
+ * F4 alerts: the guru's, a row each (wl_f4.c), and under them what to do
+ * about the selected one; Enter opens it, Esc goes back.  The selection
+ * and the alert opened are the alert, by its serial, never its place: a
+ * new alert moves the rows, and Up/Down or Enter must never land on one
+ * not chosen.  RAM only.  One row apart, as F3.
  */
-#define F4_LIST		8
-#define F4_DETAIL	(2 + F4_LIST + 1)	/* the first line of it */
-#define F4_LINES	(F4_DETAIL + 11)
+static int			f4_sel, f4_top, f4d_top;
+static struct guru_alert	f4_pick;	/* the selected one */
+static bool			f4_picked, f4_pwait;	/* and waiting */
+static struct guru_alert	f4_opened;	/* Enter's */
+static bool			f4_open, f4_owait;
+static struct f4_text		f4d;
 
-static int	f4_sel;
-
-/* The subsystems' names, S of #DSCCEEEE (alert.h). */
 /* How many alerts F4 lists: those waiting, the lost line, those done. */
 static int
 f4_count(void)
@@ -2164,123 +2164,130 @@ f4_count(void)
 	return (n);
 }
 
-/* The detail's line d (0..10) of alert a into raw. */
-static void
-f4_detail(char *raw, size_t len, int d, const struct guru_alert *a)
+/* The rows the body shows: under the header, over the what to do. */
+static int
+f4_shown(void)
 {
-	const struct alert_words	*w = alert_words(a->code);
-	uint32_t			 sub, cls, err;
-	char				 id[ALERT_ID_LEN], obj[32];
-
-	sub = (a->code >> 24) & 0x0f;	/* one hex digit, below D's */
-	cls = (a->code >> 16) & 0xff;
-	err = a->code & 0xffff;
-	alert_object(obj, sizeof(obj), a->code, a->object);
-	switch (d) {
-	case 0:
-		alert_id(id, a->code, a->object);
-		(void)snprintf(raw, len, "  %s%s%s", id,
-		    a->name[0] != '\0' ? "  " : "", a->name);
-		break;
-	case 1:
-		(void)snprintf(raw, len, "  %c  %" PRIX32 "  %02" PRIX32
-		    "  %04" PRIX32 "   %08" PRIX32, alert_dead(a->code) ? '8' :
-		    '0', sub, cls, err, a->object);
-		break;
-	case 2:
-		(void)snprintf(raw, len, "  |  |  |   |      `- %s", obj);
-		break;
-	case 3:
-		(void)snprintf(raw, len, "  |  |  |   `- error %04" PRIX32, err);
-		break;
-	case 4:
-		(void)snprintf(raw, len, "  |  |  `- class %02" PRIX32, cls);
-		break;
-	case 5:
-		(void)snprintf(raw, len, "  |  `- subsystem %" PRIX32 ": %s",
-		    sub, alert_sub_name(a->code));
-		break;
-	case 6:
-		(void)snprintf(raw, len, "  `- %s", alert_dead(a->code) ?
-		    "8: a dead end" : "0: recoverable");
-		break;
-	case 8:
-		(void)snprintf(raw, len, "  what happened   %s",
-		    w != NULL ? w->what : "?");
-		break;
-	case 9:
-		(void)snprintf(raw, len, "  what to do      %s",
-		    w != NULL ? w->todo : "?");
-		break;
-	default:
-		break;
-	}
-}
-
-static void
-f4_line(char *raw, size_t len, int idx)
-{
-	const struct alert_words	*w;
-	struct guru_alert		 a;
-	char				 id[ALERT_ID_LEN], n[32];
-	bool				 waiting;
-	int				 top, i;
-
-	if (idx == 0) {
-		(void)snprintf(raw, len, "%d waiting    Up/Down selects    "
-		    "Esc closes", guru_waiting());
-		return;
-	}
-	if (idx == 1) {
-		if (!guru_list(0, &a, &waiting))
-			(void)snprintf(raw, len, "  none this boot");
-		else
-			(void)snprintf(raw, len, "  %-7s  %-18s  %s", "",
-			    "alert", "what happened");
-		return;
-	}
-	if (idx >= F4_DETAIL) {
-		if (guru_list(f4_sel, &a, &waiting))
-			f4_detail(raw, len, idx - F4_DETAIL, &a);
-		return;
-	}
-	if (idx >= 2 + F4_LIST)
-		return;
-	top = f4_sel < F4_LIST ? 0 : f4_sel - F4_LIST + 1;
-	i = top + idx - 2;
-	if (!guru_list(i, &a, &waiting))
-		return;
-	alert_id(id, a.code, a.object);
-	w = alert_words(a.code);
-	n[0] = '\0';
-	if (a.count > 1)
-		(void)snprintf(n, sizeof(n), " x%" PRIu32, a.count);
-	(void)snprintf(raw, len, "%c %-7s  %s  %s%s%s%s", i == f4_sel ? '>' :
-	    ' ', waiting ? "waiting" : "done", id, w != NULL ? w->what : "?",
-	    a.name[0] != '\0' ? "  " : "", a.name, n);
+	return (panel_body - 3 > 1 ? panel_body - 3 : 1);
 }
 
 /*
- * A key on F4: Up and Down select an alert, only a real keyboard's on
- * an F4 a real keyboard opened, as F2's.
+ * The selection on its alert, or on its place when it is gone; the list
+ * scrolled to it; the alert opened as it is now, its scroll held.
+ */
+static void
+f4_sync(void)
+{
+	int	n;
+
+	n = f4_count();
+	f4_sel = f4_place(&f4_pick, f4_picked, f4_sel, guru_list);
+	f4_picked = guru_list(f4_sel, &f4_pick, &f4_pwait);
+	if (f4_sel < f4_top)
+		f4_top = f4_sel;
+	if (f4_sel >= f4_top + f4_shown())
+		f4_top = f4_sel - f4_shown() + 1;
+	f4_top = panel_step(f4_top, 0, n - f4_shown());
+	if (f4_open) {
+		(void)f4_find(&f4_opened, &f4_owait, guru_list);
+		f4_detail(&f4d, &f4_opened, f4_owait, privsep_byol);
+		f4d_top = panel_step(f4d_top, 0, f4d.n - panel_body);
+	}
+}
+
+/* The lines F4 has, synced: the keys line's, then the body's. */
+static int
+f4_lines(void)
+{
+	int	n;
+
+	f4_sync();
+	if (f4_open)
+		return (1 + f4d.n - f4d_top);
+	n = f4_count() - f4_top;
+	if (n > f4_shown())
+		n = f4_shown();
+	return (n == 0 ? 2 : 2 + n + 2);
+}
+
+/* F4's line idx, after f4_lines: the header, the rows, the what to do. */
+static void
+f4_line(char *raw, size_t len, int idx)
+{
+	struct guru_alert	a;
+	bool			waiting;
+	int			shown;
+
+	if (f4_open) {
+		if (idx >= 1 && f4d_top + idx - 1 < f4d.n)
+			(void)snprintf(raw, len, "%s",
+			    f4d.line[f4d_top + idx - 1]);
+		return;
+	}
+	if (!f4_picked) {
+		if (idx == 1)
+			f4_none(raw, len);
+		return;
+	}
+	shown = f4_count() - f4_top;
+	if (shown > f4_shown())
+		shown = f4_shown();
+	if (idx == 1)
+		f4_head(raw, len);
+	else if (idx >= 2 && idx < 2 + shown &&
+	    guru_list(f4_top + idx - 2, &a, &waiting))
+		f4_row(raw, len, &a, waiting);
+	else if (idx == 3 + shown)
+		f4_todo(raw, len, &f4_pick, privsep_byol);
+}
+
+/*
+ * A key on F4: Up and Down select an alert, PgUp and PgDn a page of them,
+ * Enter opens it; opened, they scroll it.  Only a real keyboard's on an
+ * F4 a real keyboard opened, as F2's.  The list first as it is now: the
+ * selection moves from the alert chosen, never from a stale place.
  */
 static void
 f4_key(xkb_keysym_t sym, bool real)
 {
-	int	n;
+	char	id[ALERT_ID_LEN];
+	int	d, n;
 
 	if (panel_real && !real) {
 		warnx("panel 4: a client's keyboard cannot move the "
 		    "selection");
 		return;
 	}
-	n = f4_count();
-	if (sym == XKB_KEY_Up && f4_sel > 0)
-		f4_sel--;
-	else if (sym == XKB_KEY_Down && f4_sel < n - 1)
-		f4_sel++;
-	else
-		return;
+	f4_sync();
+	n = f4_open ? panel_body : f4_shown();
+	d = 0;
+	if (sym == XKB_KEY_Up)
+		d = -1;
+	else if (sym == XKB_KEY_Down)
+		d = 1;
+	else if (sym == XKB_KEY_Prior)
+		d = -n;
+	else if (sym == XKB_KEY_Next)
+		d = n;
+	if (f4_open) {
+		if (d == 0)
+			return;
+		f4d_top = panel_step(f4d_top, d, f4d.n - panel_body);
+	} else if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
+		if (!f4_picked)
+			return;
+		f4_opened = f4_pick;
+		f4_owait = f4_pwait;
+		f4_open = true;
+		f4d_top = 0;
+		alert_id(id, f4_opened.code, f4_opened.object);
+		warnx("panel 4: opening alert %s", id);
+	} else {
+		if (d == 0 || !f4_picked)
+			return;
+		f4_sel = panel_step(f4_sel, d, f4_count() - 1);
+		f4_picked = guru_list(f4_sel, &f4_pick, &f4_pwait);
+	}
 	panel_draw();
 }
 
@@ -5298,6 +5305,16 @@ panel_keys_now(int *state)
 		*state = f3_state();
 		return (&f3_keys);
 	}
+	if (panel_open == 4 && f4_open) {
+		*state = PANEL_S_BACK | (f4d.n > panel_body ? PANEL_S_SCROLLS :
+		    0);
+		return (&f4_keys_open);
+	}
+	if (panel_open == 4) {
+		*state = (f4_picked ? PANEL_S_ROWS : 0) |
+		    (f4_count() > f4_shown() ? PANEL_S_SCROLLS : 0);
+		return (&f4_keys_list);
+	}
 	if (panel_open != 2)
 		return (NULL);
 	if (f2_open[0] != '\0') {
@@ -5327,6 +5344,8 @@ panel_sel_line(void)
 		return (-1);
 	if (panel_open == 1)
 		return (f1_sel_line(f1_now()));
+	if (panel_open == 4)
+		return (f4_open || !f4_picked ? -1 : 2 + f4_sel - f4_top);
 	if (panel_open != 2)
 		return (-1);
 	if (f2_open[0] != '\0')
@@ -5945,7 +5964,7 @@ panel_draw(void)
 	    panel_open == 1 || panel_open == 9 ||
 	    panel_open == PANEL_UNICONIFY ? 1 + panel_body :
 	    panel_open == 3 ? F3_LINES :
-	    panel_open == 4 ? F4_LINES :
+	    panel_open == 4 ? f4_lines() :
 	    panel_open == 2 ? (f2_open[0] != '\0' ? F2_DLINES :
 	    f2e_open[0] != '\0' ? F2E_LINES : f2_lines()) :
 	    panel_open == 6 ? (f6_open[0] != '\0' ? F6_DLINES : F6_LINES) :
@@ -6001,7 +6020,11 @@ panel_draw(void)
 	if (panel_open == 3 && f3_ok) {
 		f3_status(raw, sizeof(raw));
 		panel_foot(&g, raw);
-	} else if (panel_open == 2 && f2e_open[0] != '\0')
+	} else if (panel_open == 4 && f4_open)
+		panel_more(&g, f4d_top > 0, f4d_top + panel_body < f4d.n);
+	else if (panel_open == 4)
+		panel_more(&g, f4_top > 0, f4_top + f4_shown() < f4_count());
+	else if (panel_open == 2 && f2e_open[0] != '\0')
 		panel_more(&g, f2e_top > 0, f2e_top + f2e_shown() <
 		    f2e_count());
 	else if (panel_open == 2 && f2_open[0] != '\0')
@@ -6831,7 +6854,8 @@ panel_toggle(int n, bool real)
 		un_first();
 		break;
 	case 4:
-		f4_sel = 0;
+		f4_sel = f4_top = 0;
+		f4_picked = f4_open = false;
 		break;
 	case 3:
 		f3_boot = 0;
@@ -6967,6 +6991,12 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		if (panel_open == 2 && f2_open[0] != '\0') {
 			warnx("panel 2: back to the sessions");
 			f2_open[0] = '\0';
+			panel_draw();
+			return;
+		}
+		if (panel_open == 4 && f4_open) {
+			warnx("panel 4: back to the alerts");
+			f4_open = false;
 			panel_draw();
 			return;
 		}

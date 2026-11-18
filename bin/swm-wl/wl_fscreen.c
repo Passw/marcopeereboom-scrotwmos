@@ -44,6 +44,8 @@ static const struct panel_key	k_lines = { "Up/Down", "scroll",
 				    "scroll one line", 0 };
 static const struct panel_key	k_page = { "PgUp/PgDn", "scroll",
 				    "scroll one page", 0 };
+static const struct panel_key	k_rows = { "PgUp/PgDn", "scroll",
+				    "move selection one page", 0 };
 static const struct panel_key	k_cut = { "Left/Right", NULL,
 				    "scroll keys line", 0 };
 static const struct panel_key	k_help = { PANEL_HELP_KEY, PANEL_HELP_LABEL,
@@ -77,7 +79,7 @@ keys_all(const struct panel_keys *k, int state, bool help, bool cut,
 		else if (s & PANEL_S_SCROLLS)
 			key[n++] = &k_lines;
 		if (s & PANEL_S_SCROLLS)
-			key[n++] = &k_page;
+			key[n++] = s & PANEL_S_ROWS ? &k_rows : &k_page;
 	}
 	for (i = 0; i < k->n && n < KEYS_MAX - 2; i++)
 		if (help || key_acts(&k->key[i], state))

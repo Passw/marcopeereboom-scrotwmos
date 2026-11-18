@@ -412,6 +412,7 @@ guru_list(int i, struct guru_alert *out, bool *waiting)
 			out->code = ALERT_LOST;
 			out->object = alerts.worst;
 			out->count = alerts.lost;
+			out->serial = alerts.lost_serial;
 			*waiting = true;
 			return (1);
 		}

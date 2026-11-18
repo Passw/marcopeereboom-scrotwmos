@@ -24,6 +24,7 @@
 #include "lib/libsession/alert.h"
 #include "tally.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -212,15 +213,53 @@ test_order(void)
 	    "order: two dead ends, the older first");
 }
 
+/*
+ * F4 follows an alert by its serial: kept by a merge, its own for the
+ * same end raised after a dismiss, the lost line's from its first loss;
+ * past the last, 1, never 0.
+ */
+static void
+test_serial(void)
+{
+	struct guru_set		s;
+	struct guru_alert	g, a, b, l;
+
+	memset(&s, 0, sizeof(s));
+	(void)guru_set_raise(&s, ALERT_END_KILLED, 3, "work", 1, &g);
+	(void)guru_set_head(&s, &a);
+	(void)guru_set_raise(&s, ALERT_END_KILLED, 3, "work", 1, &g);
+	(void)guru_set_head(&s, &b);
+	tally_check(a.serial != 0 && guru_set_same(&a, &b) && b.count == 2,
+	    "serial: kept by a merge");
+	(void)guru_set_dismiss(&s);
+	(void)guru_set_raise(&s, ALERT_END_KILLED, 3, "work", 1, &g);
+	(void)guru_set_head(&s, &b);
+	tally_check(!guru_set_same(&a, &b), "serial: the same end raised "
+	    "again is another alert");
+	(void)guru_set_raise(&s, ALERT_LOST, ALERT_END_KILLED, NULL, 1, &g);
+	(void)guru_set_head(&s, &l);
+	(void)guru_set_raise(&s, ALERT_LOST, ALERT_END_FILTER, NULL, 1, &g);
+	(void)guru_set_head(&s, &a);
+	tally_check(l.code == ALERT_LOST && l.serial != 0 &&
+	    guru_set_same(&l, &a) && !guru_set_same(&l, &b),
+	    "serial: the lost line keeps its own as its worst changes");
+	memset(&s, 0, sizeof(s));
+	s.serials = UINT32_MAX;
+	(void)guru_set_raise(&s, ALERT_END_KILLED, 3, "work", 1, &g);
+	(void)guru_set_head(&s, &a);
+	tally_check(a.serial == 1, "serial: past the last, 1, never 0");
+}
+
 int
 main(void)
 {
-	tally_plan(29);
+	tally_plan(33);
 	printf("=== guru_set ===\n");
 	test_empty();
 	test_merge();
 	test_evict();
 	test_lost();
 	test_order();
+	test_serial();
 	return (tally_done());
 }

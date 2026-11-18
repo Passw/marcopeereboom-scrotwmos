@@ -38,10 +38,22 @@ fill(struct guru_alert *a, uint32_t code, uint32_t object, const char *name,
 		(void)strlcpy(a->name, name, sizeof(a->name));
 }
 
+/* The next serial: never 0, which no alert has. */
+static uint32_t
+serial(struct guru_set *s)
+{
+	s->serials++;
+	if (s->serials == 0)
+		s->serials = 1;
+	return (s->serials);
+}
+
 /* count losses of code into the lost line; its object the most severe. */
 static void
 lose(struct guru_set *s, uint32_t code, uint32_t count)
 {
+	if (s->lost == 0)
+		s->lost_serial = serial(s);
 	if (s->lost == 0 || alert_rank(code) > alert_rank(s->worst))
 		s->worst = code;
 	s->lost = sat_add(s->lost, count);
@@ -57,6 +69,19 @@ first_dead(const struct guru_set *s)
 		if (alert_dead(s->a[i].code))
 			return (i);
 	return (-1);
+}
+
+/* A new alert waits, with a serial of its own. */
+static void
+add(struct guru_set *s, uint32_t code, uint32_t object, const char *name,
+    uint32_t count)
+{
+	struct guru_alert	*a;
+
+	a = &s->a[s->n];
+	s->n++;
+	fill(a, code, object, name, count);
+	a->serial = serial(s);
 }
 
 static void
@@ -105,10 +130,10 @@ guru_set_raise(struct guru_set *s, uint32_t code, uint32_t object,
 		*gone = s->a[low];
 		lose(s, gone->code, gone->count);
 		drop(s, low);
-		fill(&s->a[s->n++], code, object, name, count);
+		add(s, code, object, name, count);
 		return (GURU_SET_EVICTED);
 	}
-	fill(&s->a[s->n++], code, object, name, count);
+	add(s, code, object, name, count);
 	return (GURU_SET_RAISED);
 }
 
@@ -120,9 +145,10 @@ guru_set_head(const struct guru_set *s, struct guru_alert *out)
 	d = first_dead(s);
 	if (d != -1)
 		*out = s->a[d];
-	else if (s->lost > 0)
+	else if (s->lost > 0) {
 		fill(out, ALERT_LOST, s->worst, NULL, s->lost);
-	else if (s->n > 0)
+		out->serial = s->lost_serial;
+	} else if (s->n > 0)
 		*out = s->a[0];
 	else
 		return (0);
@@ -150,4 +176,10 @@ int
 guru_set_waiting(const struct guru_set *s)
 {
 	return (s->n + (s->lost > 0));
+}
+
+int
+guru_set_same(const struct guru_alert *a, const struct guru_alert *b)
+{
+	return (a->serial == b->serial);
 }

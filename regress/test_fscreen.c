@@ -23,10 +23,10 @@
  * them; the help page from the same table, every state's keys; the
  * popup's box centred, held to its rows and its width as drawn, its keys
  * routed; a line cut with its mark; the title bar's alerts and world; and
- * no parenthesis in any F1, F2 or F3 screen text.
+ * no parenthesis in any F1 to F4 screen text.
  *
- * test_fscreen -r prints F1, F2 and F3 as text, a screen per state, for a
- * reviewer to read: wl_f1.c's, wl_f2.c's and wl_f3.c's rows in the frame
+ * test_fscreen -r prints F1 to F4 as text, a screen per state, for a
+ * reviewer to read: each screen's rows from its wl_fN.c in the frame
  * wl_panel.c draws, 112 x 30.  A '#' left of the frame marks the selected
  * row, drawn inverse; the popup's dimmed background is not shown.
  */
@@ -34,7 +34,9 @@
 #include "bin/swm-wl/wl_f1.h"
 #include "bin/swm-wl/wl_f2.h"
 #include "bin/swm-wl/wl_f3.h"
+#include "bin/swm-wl/wl_f4.h"
 #include "bin/swm-wl/wl_fscreen.h"
+#include "lib/libsession/alert.h"
 #include "lib/libsession/gpu_top.h"
 #include "regress/tally.h"
 
@@ -56,7 +58,11 @@ static char	scr[ROWS][COLS + 1];
 static int	sel = -1;	/* the selected row, -1 none */
 static int	parens;		/* screen text with ( or ) */
 static bool	print;		/* -r: the screens printed */
-static const char	*screen = "F2";	/* the one framed */
+static const char	*screen = "F2";	/* the one printed */
+static const char	*title = " scrotwmos   MOD+F2 top";
+static int		waiting;	/* the title bar's alerts */
+static const char	*tabs = " F1   F2 top   F3   F4   F5   F6   F7   F8   "
+			    "F9   F10   F11   F12 ";
 
 /* The columns s takes on the glass: UTF-8's continuations none. */
 static int
@@ -96,31 +102,21 @@ put(int row, int col, const char *s)
 	memcpy(&scr[row][col], s, n);
 }
 
-/*
- * wl_panel.c's frame: the title bar, the tabs, the border round the body;
- * screen's, F2 or F3.
- */
+/* wl_panel.c's frame: the title bar, the tabs, the border round the body. */
 static void
 frame(const char *world)
 {
-	static const char	*tabs2 = " F1   F2 top   F3   F4   F5   F6   "
-				    "F7   F8   F9   F10   F11   F12 ";
-	static const char	*tabs3 = " F1   F2   F3 log   F4   F5   F6   "
-				    "F7   F8   F9   F10   F11   F12 ";
-	bool			 f3;
-	char			 right[RAW];
-	int			 r;
-
-	f3 = strcmp(screen, "F3") == 0;
+	char	right[RAW];
+	int	r;
 
 	for (r = 0; r < ROWS; r++) {
 		memset(scr[r], ' ', COLS);
 		scr[r][COLS] = '\0';
 	}
-	put(0, 0, f3 ? " scrotwmos   MOD+F3 log" : " scrotwmos   MOD+F2 top");
-	panel_title_right(right, sizeof(right), 0, world, "12:00:00 UTC");
+	put(0, 0, title);
+	panel_title_right(right, sizeof(right), waiting, world, "12:00:00 UTC");
 	put(0, COLS - (int)strlen(right), right);
-	put(2, 2, f3 ? tabs3 : tabs2);
+	put(2, 2, tabs);
 	for (r = 3; r <= ROWS - 2; r++)
 		scr[r][0] = scr[r][COLS - 1] = '|';
 	memset(&scr[3][0], '-', COLS);
@@ -573,15 +569,20 @@ f3_body(int rows, uint32_t boot, uint32_t last, uint32_t total,
 	foot(count);
 }
 
-/* F3, as wl_panel.c draws it, in each state. */
+/* F3, as wl_panel.c draws it, in each state; the frame's words F3's. */
 static void
 render_f3(void)
 {
-	char	raw[RAW];
-	int	first = 0, body_rows = ROWS - 7;
-	int	view = F3_S_VIEW | F3_S_LOG | PANEL_S_SCROLLS | F3_S_OLDER;
+	const char	*s = screen, *ti = title, *ta = tabs;
+	char		 raw[RAW];
+	int		 first = 0, body_rows = ROWS - 7;
+	int		 view = F3_S_VIEW | F3_S_LOG | PANEL_S_SCROLLS |
+			    F3_S_OLDER;
 
 	screen = "F3";
+	title = " scrotwmos   MOD+F3 log";
+	tabs = " F1   F2   F3 log   F4   F5   F6   F7   F8   F9   F10   F11   "
+	    "F12 ";
 	frame("");
 	f3_body(body_rows, 0, 812, 812, "", false);
 	put(ROWS - 1, 2, keys(&f3_keys, view, WIDTH, &first));
@@ -608,6 +609,9 @@ render_f3(void)
 	frame("");
 	help_page(&f3_keys, view | F3_S_PAST, WIDTH);
 	show("help page, h");
+	screen = s;
+	title = ti;
+	tabs = ta;
 }
 
 /* F3's keys by its state, its prompt and its count. */
@@ -1033,6 +1037,261 @@ test_small(void)
 	    "popup 2 rows high: its question and its keys, no edges");
 }
 
+/* F4's alerts, as guru_list gives them: waiting, the lost line, done. */
+static struct guru_alert	f4a[3];
+static const bool		f4w[3] = { true, true, false };
+
+static void
+f4_alerts(void)
+{
+	memset(f4a, 0, sizeof(f4a));
+	f4a[0].code = ALERT_END_OOM;
+	f4a[0].object = 3;
+	f4a[0].count = 3;
+	(void)snprintf(f4a[0].name, sizeof(f4a[0].name), "work");
+	f4a[1].code = ALERT_LOST;
+	f4a[1].object = ALERT_END_OOM;
+	f4a[1].count = 12;
+	f4a[2].code = ALERT_END_CRASH;
+	f4a[2].object = 2;
+	f4a[2].count = 1;
+	(void)snprintf(f4a[2].name, sizeof(f4a[2].name), "dev");
+}
+
+/* F4's list, wl_f4.c's rows, the selected one's what to do under them. */
+static void
+f4_list(int at)
+{
+	char	raw[RAW];
+	int	i;
+
+	f4_head(raw, sizeof(raw));
+	body(0, raw);
+	for (i = 0; i < 3; i++) {
+		f4_row(raw, sizeof(raw), &f4a[i], f4w[i]);
+		body(1 + i, raw);
+	}
+	f4_todo(raw, sizeof(raw), &f4a[at], false);
+	body(5, raw);
+	sel = 6 + at;
+}
+
+static const char *
+f4_text_has(const struct f4_text *t, const char *s)
+{
+	int	i;
+
+	for (i = 0; i < t->n; i++)
+		if (strstr(t->line[i], s) != NULL)
+			return (t->line[i]);
+	return (NULL);
+}
+
+static void
+test_f4(void)
+{
+	struct guru_alert	 a;
+	struct f4_text		 t;
+	char			 head[RAW], raw[RAW];
+	const char		*w;
+	int			 first = 0;
+
+	f4_alerts();
+	tally_check(strcmp(keys(&f4_keys_list, PANEL_S_ROWS, WIDTH, &first),
+	    "Esc close    Up/Down select    Enter open    h help") == 0 &&
+	    strcmp(keys(&f4_keys_list, 0, WIDTH, &first),
+	    "Esc close    h help") == 0, "F4 list: Enter open with rows; "
+	    "none: Esc and h alone, no waiting count");
+	tally_check(strcmp(keys(&f4_keys_open, PANEL_S_BACK | PANEL_S_SCROLLS,
+	    WIDTH, &first), "Esc back    Up/Down scroll    PgUp/PgDn scroll"
+	    "    h help") == 0 && strcmp(keys(&f4_keys_open, PANEL_S_BACK,
+	    WIDTH, &first), "Esc back    h help") == 0,
+	    "F4 opened: Esc back; scroll keys only when it scrolls");
+
+	f4_head(head, sizeof(head));
+	f4_row(raw, sizeof(raw), &f4a[0], true);
+	w = strstr(raw, "A session ran out");
+	tally_check(raw[0] == PANEL_DRILL && strstr(raw, "waiting") != NULL &&
+	    strstr(raw, " 3  work") != NULL && w != NULL &&
+	    w - raw == strstr(head, "what happened") - head &&
+	    strchr(raw, '#') == NULL, "F4 row: > first, status, count, "
+	    "session, what happened under its header, no id");
+	f4_row(raw, sizeof(raw), &f4a[2], false);
+	tally_check(strstr(raw, "continued") != NULL &&
+	    strstr(raw, " 1 ") == NULL, "F4 row: continued; count blank "
+	    "for once");
+	a = f4a[0];
+	(void)snprintf(a.name, sizeof(a.name), "a-very-long-session-name");
+	f4_row(raw, sizeof(raw), &a, true);
+	w = strstr(raw, "A session ran out");
+	tally_check(strstr(raw, PANEL_CUT) != NULL && w != NULL &&
+	    w - raw == strstr(head, "what happened") - head +
+	    (int)strlen(PANEL_CUT) - 1, "F4 row: a long session cut with "
+	    "its mark, what happened still under its header");
+
+	f4_detail(&t, &f4a[2], false, false);
+	tally_check(t.n <= F4_DLINES && strstr(t.line[0], "ALERT  #") != NULL &&
+	    f4_text_has(&t, "log             F3 log") != NULL &&
+	    f4_text_has(&t, alert_words(ALERT_END_CRASH)->todo) != NULL &&
+	    f4_text_has(&t, "status          continued") != NULL &&
+	    f4_text_has(&t, "count ") == NULL &&
+	    f4_text_has(&t, "session         dev") != NULL &&
+	    strstr(t.line[t.n - 1], "0: Recoverable Alert, amber") != NULL,
+	    "F4 opened: what to do, session, status, log F3, code apart; "
+	    "no count for once");
+	f4_detail(&t, &f4a[2], false, true);
+	tally_check(f4_text_has(&t, ALERT_BYOL_LOG) != NULL &&
+	    f4_text_has(&t, alert_byol_todo(ALERT_END_CRASH)) != NULL &&
+	    f4_text_has(&t, alert_words(ALERT_END_CRASH)->todo) == NULL,
+	    "F4 on a byol: byol's what to do and its log file");
+	f4_todo(raw, sizeof(raw), &f4a[2], true);
+	tally_check(strstr(raw, alert_byol_todo(ALERT_END_CRASH)) != NULL,
+	    "F4 list on a byol: byol's what to do");
+	f4_detail(&t, &f4a[1], true, false);
+	tally_check(f4_text_has(&t, "session ") == NULL,
+	    "F4 opened, the lost line: no session line");
+	a = f4a[0];
+	a.code |= ALERT_DEAD;
+	f4_detail(&t, &a, true, false);
+	tally_check(strstr(t.line[t.n - 1], "8: Software Failure, red") !=
+	    NULL, "F4 opened, a dead end: the band's words");
+}
+
+/* F4's list for f4_place: a guru set waiting, then those continued. */
+static struct guru_set		fset;
+static struct guru_alert	fdone[4];
+static int			fdone_n;
+
+static int
+flist(int i, struct guru_alert *a, bool *w)
+{
+	if (i < fset.n) {
+		*a = fset.a[i];
+		*w = true;
+		return (1);
+	}
+	i -= fset.n;
+	if (i < fdone_n) {
+		*a = fdone[i];
+		*w = false;
+		return (1);
+	}
+	return (0);
+}
+
+/* The alert waiting first continued: newest first in fdone, as wl_guru's. */
+static void
+fcontinue(void)
+{
+	memmove(&fdone[1], &fdone[0], sizeof(fdone[0]) * 3);
+	(void)guru_set_head(&fset, &fdone[0]);
+	(void)guru_set_dismiss(&fset);
+	if (fdone_n < 4)
+		fdone_n++;
+}
+
+/* Whether k's help page in state has a line with s. */
+static bool
+help_has(const struct panel_keys *k, int state, const char *s)
+{
+	char	raw[RAW];
+	int	i, n;
+
+	n = panel_help_line(raw, sizeof(raw), k, state, WIDTH, 0);
+	for (i = 0; i < n; i++) {
+		(void)panel_help_line(raw, sizeof(raw), k, state, WIDTH, i);
+		if (strstr(raw, s) != NULL)
+			return (true);
+	}
+	return (false);
+}
+
+static void
+test_f4_place(void)
+{
+	struct guru_alert	pick, g;
+	bool			w;
+
+	memset(&fset, 0, sizeof(fset));
+	fdone_n = 0;
+	(void)guru_set_raise(&fset, ALERT_END_CRASH, 2, "dev", 1, &g);
+	fcontinue();
+	(void)guru_set_raise(&fset, ALERT_END_CRASH, 2, "dev", 1, &g);
+	fcontinue();
+	(void)guru_set_raise(&fset, ALERT_END_OOM, 3, "work", 1, &g);
+	/* waiting work, then dev twice: the older dev selected */
+	(void)flist(2, &pick, &w);
+	(void)guru_set_raise(&fset, ALERT_END_KILLED, 3, "work", 1, &g);
+	tally_check(f4_place(&pick, true, 2, flist) == 3 &&
+	    pick.serial == fdone[1].serial, "F4: a new alert moves the rows; "
+	    "the selection stays on its alert, not its twin");
+	fdone_n = 1;
+	tally_check(f4_place(&pick, true, 3, flist) == 2 &&
+	    f4_place(&pick, false, 0, flist) == 0,
+	    "F4: its alert gone, the selection holds its place in the rows");
+	tally_check(help_has(&f4_keys_list, PANEL_S_ROWS | PANEL_S_SCROLLS,
+	    "PgUp/PgDn    move selection one page") &&
+	    help_has(&f4_keys_open, PANEL_S_BACK | PANEL_S_SCROLLS,
+	    "PgUp/PgDn    scroll one page"), "F4 help: PgUp/PgDn moves the "
+	    "selection on the list, scrolls an alert opened");
+}
+
+/* F4 as text: its frame's words F4's while it prints, then back. */
+static void
+f4_render(void)
+{
+	const char	*s = screen, *ti = title, *ta = tabs;
+	struct f4_text	 t;
+	char		 raw[RAW];
+	int		 i, first = 0;
+
+	screen = "F4";
+	title = " scrotwmos   MOD+F4 alerts";
+	waiting = 2;
+	tabs = " F1   F2   F3   F4 alerts   F5   F6   F7   F8   F9   F10   "
+	    "F11   F12 ";
+	f4_alerts();
+
+	frame("");
+	f4_list(0);
+	keysline(keys(&f4_keys_list, PANEL_S_ROWS, WIDTH, &first));
+	show("list");
+
+	waiting = 0;
+	frame("");
+	f4_none(raw, sizeof(raw));
+	body(0, raw);
+	keysline(keys(&f4_keys_list, 0, WIDTH, &first));
+	show("none this boot");
+
+	waiting = 2;
+	frame("");
+	f4_detail(&t, &f4a[0], true, false);
+	for (i = 0; i < t.n; i++)
+		body(i, t.line[i]);
+	keysline(keys(&f4_keys_open, PANEL_S_BACK, WIDTH, &first));
+	show("Enter on work's alert");
+
+	frame("");
+	f4_detail(&t, &f4a[2], false, true);
+	for (i = 0; i < t.n; i++)
+		body(i, t.line[i]);
+	keysline(keys(&f4_keys_open, PANEL_S_BACK, WIDTH, &first));
+	show("Enter on dev's alert, on a byol");
+
+	frame("");
+	help_page(&f4_keys_list, PANEL_S_ROWS, WIDTH);
+	show("help page, h on list");
+
+	frame("");
+	help_page(&f4_keys_open, PANEL_S_BACK, WIDTH);
+	show("help page, h on an alert opened");
+	screen = s;
+	title = ti;
+	tabs = ta;
+	waiting = 0;
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -1041,7 +1300,7 @@ main(int argc, char *argv[])
 	while ((ch = getopt(argc, argv, "r")) != -1)
 		if (ch == 'r')
 			print = true;
-	tally_plan(57);
+	tally_plan(70);
 	test_keys();
 	test_help();
 	test_popup();
@@ -1051,9 +1310,12 @@ main(int argc, char *argv[])
 	test_small();
 	test_f1();
 	test_f3();
+	test_f4();
+	test_f4_place();
 	render();
 	render_f1();
 	render_f3();
-	tally_check(parens == 0, "no parenthesis in F1, F2 or F3 screen text");
+	f4_render();
+	tally_check(parens == 0, "no parenthesis in F1 to F4 screen text");
 	return (tally_done());
 }

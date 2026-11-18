@@ -41,6 +41,7 @@ struct guru_alert {
 	uint32_t	object;		/* ALERT_OBJ_NONE for none */
 	uint32_t	count;		/* 1 or more */
 	char		name[SESSION_NAME_MAX];	/* "" for none */
+	uint32_t	serial;		/* not 0; a merge keeps it */
 };
 
 struct guru_set {
@@ -48,6 +49,8 @@ struct guru_set {
 	int			n;
 	uint32_t		lost;	/* the lost line's count; 0 none */
 	uint32_t		worst;	/* the most severe code lost */
+	uint32_t		serials;	/* the last serial given */
+	uint32_t		lost_serial;	/* the lost line's */
 };
 
 /* What a raise did; *gone is the alert that went, for the last two. */
@@ -73,5 +76,11 @@ int	guru_set_dismiss(struct guru_set *s);
 
 /* How many wait, the lost line counted as one. */
 int	guru_set_waiting(const struct guru_set *s);
+
+/*
+ * a and b are one alert, waiting or dismissed, whatever merged into it
+ * since: its serial.  The lost line has one from its first loss.
+ */
+int	guru_set_same(const struct guru_alert *a, const struct guru_alert *b);
 
 #endif

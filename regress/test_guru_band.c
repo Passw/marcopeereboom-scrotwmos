@@ -1354,10 +1354,10 @@ inverse(const char *name, int y0, int y1)
 #define F3_DEEP		482, 498
 #define F3_FOOT		742, 758
 /*
- * F4, one row apart: its detail's "what happened", line 19, row 23:
- * y 462..478; drawn only for an alert.
+ * F4, one row apart: an alert opened, its code taken apart, row 15: y
+ * 302..318.  The list there, with an alert or two, is black.
  */
-#define F4_WHAT		462, 478
+#define F4_CODE		302, 318
 /*
  * F10's fourth item, row 11 (items two rows apart from row 5): y
  * 222..238.  Unlocked it is power off; under the lock there are three
@@ -2012,10 +2012,16 @@ f9keys:
 	check(seen(log, "alert #02030001\\.FFFFFFFF work: .* raised", 0),
 	    "work did not start at boot: its alert is raised");
 	check(alt("F4") == 0 && seen(log, "panel 4: open", 0) &&
-	    green("p4") == 1 && rows("p4boot", F4_WHAT) == 1 &&
+	    green("p4") == 1 && rows("p4boot", F4_CODE) == 0 &&
+	    run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
+	    seen(log, "panel 4: opening alert #02030001\\.FFFFFFFF", 0) &&
+	    rows("p4open", F4_CODE) == 1 &&
+	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 4: back to the alerts", 0) &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 4: closed", 0),
-	    "MOD+F4 takes the boot's alert apart; Esc closes");
+	    "MOD+F4 lists the boot's alert; Enter takes it apart, Esc back, "
+	    "Esc closes");
 	check(alt("F5") == 0 && seen(log, "panel 5: open", 0) &&
 	    green("p5") == 1 && cells("p5wifi", F5_WIFI) == 0 &&
 	    cells("p5uplink", F5_UPLINK) == 0 &&
@@ -2069,10 +2075,15 @@ f9keys:
 	    seen(log, "alert #03010002\\.00000002 work: .* raised", 0),
 	    "a spawn into work, which will not start, raises its alert");
 	check(alt("F4") == 0 && seen(log, "panel 4: open", 1) &&
-	    rows("p4alert", F4_WHAT) == 1 &&
+	    rows("p4list", F4_CODE) == 0 &&
+	    run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
+	    seen(log, "panel 4: opening alert", 1) &&
+	    rows("p4alert", F4_CODE) == 1 &&
+	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
+	    seen(log, "panel 4: back to the alerts", 1) &&
 	    run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 4: closed", 1),
-	    "MOD+F4 takes the alert apart: its detail, what happened; Esc "
+	    "MOD+F4 lists the alert; Enter takes it apart, Esc back, Esc "
 	    "closes");
 	reap(cw);
 	stop();
