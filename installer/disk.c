@@ -815,12 +815,13 @@ disk_resolve(const char *rule, int force, const char *sysroot,
 
 /* The ESP to update, picked: install.h. */
 int
-esp_pick(const char *sysroot, const char *devroot, FILE *in, FILE *out,
+esp_pick(const char *sysroot, const char *devroot,
+    char *(*ask)(const char *, const char *), FILE *out,
     const char *(*kind)(const char *, void *), void *arg, char *dev,
     size_t cap)
 {
 	struct blockdev	 devs[INSTALL_DISKS_MAX];
-	char		 line[128], *a;
+	char		*line = NULL, *a;
 	int		 n, i, e[INSTALL_DISKS_MAX], ne = 0, pick = -1;
 	size_t		 len, dl = strlen(devroot);
 
@@ -840,7 +841,7 @@ esp_pick(const char *sysroot, const char *devroot, FILE *in, FILE *out,
 		return (-1);
 	if (ne == 1)
 		pick = e[0];
-	else if (in == NULL) {
+	else if (ask == NULL) {
 		warnx("ESP: %d found; --esp <part>", ne);
 		return (-2);
 	} else {
@@ -857,10 +858,9 @@ esp_pick(const char *sysroot, const char *devroot, FILE *in, FILE *out,
 			    kind != NULL ? kind(p, arg) : "-");
 		}
 		while (pick < 0) {
-			fprintf(out, "Update [%s]: ", devs[e[0]].esp);
 			(void)fflush(out);
-			if (fgets(line, sizeof(line), in) == NULL) {
-				fprintf(out, "\n");
+			free(line);
+			if ((line = ask("Update", devs[e[0]].esp)) == NULL) {
 				warnx("ESP: none taken");
 				return (-2);
 			}
@@ -878,6 +878,7 @@ esp_pick(const char *sysroot, const char *devroot, FILE *in, FILE *out,
 			if (pick < 0)
 				fprintf(out, "'%s': not listed\n", line);
 		}
+		free(line);
 	}
 	len = (size_t)snprintf(dev, cap, "%s/%s", devroot, devs[pick].esp);
 	if (len >= cap) {

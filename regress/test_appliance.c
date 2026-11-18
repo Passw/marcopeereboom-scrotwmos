@@ -988,6 +988,9 @@ struct tty_leg {
 	int			(*run)(void *);	/* the child's, else passwords */
 	void			*arg;
 	const char		*first;		/* typed at once, the echo on */
+	int			 shown;		/* each prompt shown as typed */
+	const char		*intr_at;	/* a Ctrl-C once this is out */
+	size_t			 intr_n;	/* this many times */
 };
 
 /* Monotonic milliseconds. */
@@ -1132,9 +1135,10 @@ tty_child(struct tty_leg *t, int slave, int out, int errfd)
 
 /*
  * Type t's lines at the prompts of a child whose stdin is a pty's slave:
- * each once the child has asked for it (its prompt seen) and turned the
- * echo off -- ask_secret's TCSAFLUSH drops what came before.  The child's
- * exit status, or -1 (it was killed at the deadline, or never ran).
+ * each once the child has asked for it (its prompt seen) and, unless
+ * t's prompts are shown as typed (a line, a phrase), turned the echo off
+ * -- ask_secret's TCSAFLUSH drops what came before.  The child's exit
+ * status, or -1 (it was killed at the deadline, or never ran).
  */
 static int
 tty_passwords(struct tty_leg *t)
@@ -1170,12 +1174,16 @@ tty_passwords(struct tty_leg *t)
 		    count_of(t->out, "(empty: ") < i + 1)
 			ok = now_ms() < end && drain(po[0], t->out,
 			    sizeof(t->out), &olen, TTY_READ_MS) == 0;
-		while (ok && (tcgetattr(sl, &tio) != 0 ||
-		    (tio.c_lflag & ECHO) != 0)) {
+		while (ok && !t->shown &&
+		    (tcgetattr(sl, &tio) != 0 || (tio.c_lflag & ECHO) != 0)) {
 			ok = now_ms() < end;
 			(void)nanosleep(&pause, NULL);
 		}
 		if (strcmp(t->typed[i], TTY_INTR) == 0) {
+			while (ok && t->intr_at != NULL &&
+			    count_of(t->out, t->intr_at) < t->intr_n)
+				ok = now_ms() < end && drain(po[0], t->out,
+				    sizeof(t->out), &olen, TTY_READ_MS) == 0;
 			if (ok && kill(pid, SIGINT) != 0)
 				ok = 0;
 			continue;
@@ -1277,8 +1285,8 @@ tty_pass_until(void *arg)
 	size_t	 len;
 	int	 r;
 
-	(void)setvbuf(stdin, NULL, _IONBF, 0);
-	r = upgrade_pass_until("Password", pass_is, arg, &pass, &len);
+	r = upgrade_pass_until(ask_secret, "Password", pass_is, arg, &pass,
+	    &len);
 	if (r == 0 && strcmp(pass, arg) != 0)
 		r = 4;
 	return (r < 0 ? 1 : r);
@@ -4366,10 +4374,11 @@ root_point_legs(const char *espdev, const char *store, const char *pf,
 static int
 run_tty_out(char *const av[], char *out, size_t cap)
 {
+	struct timespec	pause = { 0, TTY_POLL_NS };
 	long long	end = now_ms() + TTY_WAIT_MS;
 	size_t		len = 0;
 	ssize_t		n;
-	pid_t		pid;
+	pid_t		pid, r;
 	int		m, sl, st, nul;
 
 	out[0] = '\0';
@@ -4386,6 +4395,7 @@ run_tty_out(char *const av[], char *out, size_t cap)
 	}
 	(void)close(sl);
 	/* The slave shut at its end: EIO. */
+	n = 1;
 	while (pid > 0 && now_ms() < end && len + 1 < cap &&
 	    (n = read(m, out + len, cap - 1 - len)) > 0)
 		len += (size_t)n;
@@ -4393,12 +4403,20 @@ run_tty_out(char *const av[], char *out, size_t cap)
 	(void)close(m);
 	if (pid < 0)
 		return (-1);
-	if (waitpid(pid, &st, WNOHANG) == 0) {
+	/*
+	 * The slave's EIO: the child's last fd on it shut, in its exit,
+	 * which may not have made it a zombie yet -- its end waited for, to
+	 * the deadline.  Else (the deadline, out full), or past it: killed.
+	 */
+	while ((r = waitpid(pid, &st, WNOHANG)) == 0 && n <= 0 &&
+	    now_ms() < end)
+		(void)nanosleep(&pause, NULL);
+	if (r == 0) {
 		(void)kill(pid, SIGKILL);
 		(void)waitpid(pid, &st, 0);
 		return (-1);
 	}
-	return (WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+	return (r == pid && WIFEXITED(st) ? WEXITSTATUS(st) : -1);
 }
 
 /*
@@ -4406,9 +4424,13 @@ run_tty_out(char *const av[], char *out, size_t cap)
  * recovery phrase on a terminal, each word numbered as keys_phrase_words
  * writes the master's, and the time it was shown in the world's record
  * in the store, the store at its one time; off a terminal, refused with
- * no word said; a wrong password refused and no word said; neither moves
- * the time.  No VM.
+ * no word said (stdout a log, stdin no terminal either: the phrase goes
+ * to a terminal alone); a wrong password refused and no word said;
+ * neither moves the time.  No VM.
  */
+static int	script_run(const char *, const char *, const char *,
+		    char *const []);
+
 static int
 phrase_legs(const char *espdev, const char *pf, const char *store,
     const uint8_t master[KEYS_MASTER_LEN])
@@ -4462,12 +4484,12 @@ phrase_legs(const char *espdev, const char *pf, const char *store,
 	r.phrase = 1;
 	ok = ok && place_rec_store(sfd, name, master, &r) == 0 &&
 	    session_store_stamp(sfd) == 0;
-	ok = ok && run_log("lph0", NULL, NULL, av) == 1 &&
+	ok = ok && script_run("lph0", "", NULL, av) == 1 &&
 	    logged("lph0", "shown on a terminal alone") &&
 	    !logged_quiet("lph0", first);
 	(void)snprintf(line, sizeof(line), "%s %s\n", users[0], "wrong");
 	puts_to(pf, line, 0600);
-	ok = ok && run_log("lph1", NULL, NULL, av) == 1 &&
+	ok = ok && script_run("lph1", "", NULL, av) == 1 &&
 	    logged("lph1", "wrong username or password") &&
 	    !logged_quiet("lph1", first) &&
 	    place_rec_load(sfd, name, master, &r) >= 0 && r.phrase == 1;
@@ -6235,6 +6257,7 @@ rekey_legs(struct built *b)
 	tl.arg = av;
 	tl.typed = typed;
 	tl.ntyped = 1;
+	tl.shown = 1;		/* the phrase */
 	/* Another world's master on this box: refused, nothing written. */
 	typed[0] = words[1];
 	h0 = dev_hash(p);
@@ -7398,9 +7421,11 @@ session_add_legs(char *espdev, const char *efi, const char *store,
     char *const sv[])
 {
 	char		 c[2][4096], r[2][2][64], h[2][64], p[700], *lv[8];
+	char		 c0[4096];
 	uint8_t		 b[KEYS_CONFIG_BOOT_LEN];
 	struct stat	 sb;
 	struct timespec	 t;
+	ssize_t		 n0;
 	int		 ok, s, i;
 
 	TEST("swmtool session add: a container and a VM, list, dump");
@@ -7461,6 +7486,67 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		PASS();
 	else
 		FAILM("a container session removed left its lines or images");
+
+	/*
+	 * A question that gives nothing (the end of its input, as Ctrl-C
+	 * gives: plan_gen.c) with the world's keys held, after an add made
+	 * its root and home: the run goes out its own way, nothing written,
+	 * the add's images gone.
+	 */
+	TEST("swmtool session: a question unanswered: exit 3, nothing "
+	    "written, its images gone");
+	n0 = entries_of(store);
+	ok = conf_of(espdev, efi, 0, c0, sizeof(c0), b) == 0 && n0 >= 0 &&
+	    session_run("lsx", "add\nbox9\ncontainer\n6\n\n\n\n\n", sv) ==
+	    INSTALL_EXIT_UNWRITTEN &&
+	    conf_of(espdev, efi, 0, c[0], sizeof(c[0]), b) == 0 &&
+	    strcmp(c0, c[0]) == 0 && entries_of(store) == n0;
+	if (ok && !mounted_under(efi))
+		PASS();
+	else
+		FAILM("a question unanswered wrote, or left the add's images");
+
+	/*
+	 * Ctrl-C at its next question, as a person on a terminal gives it,
+	 * the world's keys held (provision_hold): the prompt takes it, the
+	 * run goes out its own way, exit 3, nothing written, the add's
+	 * images gone.
+	 */
+	TEST("swmtool session: Ctrl-C after an add, the keys held: exit 3, "
+	    "nothing written, its images gone");
+	{
+		static const char *const	typed[] = { "add", "box9",
+		    "container", "6", "", "", "", "", TTY_INTR };
+		static struct tty_leg		tl;
+		char				f[600];
+		int				rc;
+
+		at("fill", f, sizeof(f));
+		(void)setenv("SWM_FILL", f, 1);
+		tl.run = av_run;
+		tl.arg = (void *)sv;
+		tl.typed = typed;
+		tl.ntyped = sizeof(typed) / sizeof(typed[0]);
+		tl.shown = 1;
+		tl.intr_at = "Session to change, or add";
+		tl.intr_n = 2;
+		n0 = entries_of(store);
+		rc = conf_of(espdev, efi, 0, c0, sizeof(c0), b) == 0 &&
+		    n0 >= 0 ? tty_passwords(&tl) : -1;
+		(void)unsetenv("SWM_FILL");
+		ok = rc == INSTALL_EXIT_UNWRITTEN &&
+		    strstr(tl.err, "interrupted: nothing taken") != NULL &&
+		    tl.echo_on &&
+		    conf_of(espdev, efi, 0, c[0], sizeof(c[0]), b) == 0 &&
+		    strcmp(c0, c[0]) == 0 && entries_of(store) == n0;
+		if (!ok)
+			printf("\n    exit %d; stdout:\n%s    stderr:\n%s\n",
+			    rc, tl.out, tl.err);
+	}
+	if (ok && !mounted_under(efi))
+		PASS();
+	else
+		FAILM("Ctrl-C after an add wrote, left its images, or not 3");
 
 	/*
 	 * A uid once given is never given again: box2 takes
@@ -7733,6 +7819,37 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		show_log("lu9");
 		FAILM("update ran with swmdata open");
 	}
+}
+
+/*
+ * swmtool world, its first question unanswered (its input's end, as
+ * Ctrl-C gives it): exit 3, keys.wrap's slots as they were.
+ */
+static void
+world_unasked(char *espdev, const char *efi)
+{
+	char	pf[600], *wv[7];
+	int	n0;
+
+	TEST("swmtool world: a question unanswered: exit 3, nothing "
+	    "written");
+	at("pwwu", pf, sizeof(pf));
+	puts_to(pf, "marco banana12\n", 0600);
+	wv[0] = swmtool;
+	wv[1] = w_world;
+	wv[2] = w_passwords;
+	wv[3] = pf;
+	wv[4] = w_esp;
+	wv[5] = espdev;
+	wv[6] = NULL;
+	n0 = slots_of(espdev, efi);
+	if (n0 > 0 && script_run("lwu", "", "fill", wv) ==
+	    INSTALL_EXIT_UNWRITTEN && slots_of(espdev, efi) == n0 &&
+	    !mounted_under(efi))
+		PASS();
+	else
+		FAILM("a world run with its question unanswered wrote, or "
+		    "not 3");
 }
 
 /*
@@ -8332,6 +8449,7 @@ session_change(char *espdev, const char *efi, const char *store,
 	session_add_legs(espdev, efi, store, sv);
 	session_shut(store, sv);
 	session_one_slot(espdev, efi);
+	world_unasked(espdev, efi);
 	world_legs(espdev, efi, store);
 	firmware_legs(espdev, efi);
 	(void)unsetenv("SWM_SYS");
@@ -12713,9 +12831,11 @@ update_boot(struct built *b)
 			tl.ntyped = sizeof(typed) / sizeof(typed[0]);
 			rc = tty_passwords(&tl);
 			s1 = snap("up2", &n1);
+			/* The username not shown: it picks the world. */
 			ok = rc == 0 && count_of(tl.err,
 			    "slot A: wrong username or password") == 1 &&
 			    count_of(tl.out, "Slot A password: ") == 2 &&
+			    strstr(tl.echo, "marco") == NULL &&
 			    secrets_none(tl.err) && n0 == n1 &&
 			    memcmp(s0, s1, n0) == 0;
 			if (!ok)
@@ -12771,7 +12891,7 @@ update_boot(struct built *b)
 			tl.typed = typed;
 			tl.ntyped = sizeof(typed) / sizeof(typed[0]);
 			rc = tty_passwords(&tl);
-			ok = rc == 0 && count_of(tl.err, "wrong password") ==
+			ok = rc == 0 && count_of(tl.err, "Password: wrong") ==
 			    2 && count_of(tl.out, "Password: ") == 3;
 			if (!ok)
 				printf("\n    exit %d; stderr:\n%s\n", rc,

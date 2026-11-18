@@ -597,7 +597,7 @@ cmd_preboot(int argc, char **argv)
 	const char	*esp = "/boot/efi", *luks = NULL;
 	int		 i;
 
-	/* No stdio buffer keeps what is typed (appliance.c). */
+	/* No stdio buffer keeps the passphrase on stdin (read_pass). */
 	(void)setvbuf(stdin, NULL, _IONBF, 0);
 	if (argc == 5 && strcmp(argv[1], "make") == 0)
 		return (preboot_make(argv[2], argv[3], argv[4]) == 0 ? 0 : 1);

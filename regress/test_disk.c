@@ -410,28 +410,50 @@ fake_kind(const char *part, void *arg)
 	return (n >= 4 && strcmp(part + n - 4, "sdv1") == 0 ? "dom0" : "byol");
 }
 
+/* pick's answers, a line each, and where its questions go. */
+static const char	*pick_in;
+static FILE		*pick_out;
+
+/*
+ * esp_pick's ask, as ask_line asks: the question and its default on
+ * pick_out, the next line of pick_in, Enter the default; NULL at its end.
+ */
+static char *
+pick_ask(const char *prompt, const char *def)
+{
+	size_t	 n;
+	char	*s;
+
+	fprintf(pick_out, "%s [%s]: ", prompt, def);
+	if (*pick_in == '\0')
+		return (NULL);
+	n = strcspn(pick_in, "\n");
+	if ((s = n == 0 ? strdup(def) : strndup(pick_in, n)) == NULL)
+		err(1, "strdup");
+	pick_in += n + (pick_in[n] == '\n');
+	return (s);
+}
+
 /* <in>: esp_pick on fx with a second ESP; its rc, dev, out. */
 static int
 pick(const char *fx, const char *dv, const char *in, char *dev,
     size_t cap, char *out, size_t ocap)
 {
-	FILE	*fi = NULL, *fo;
+	FILE	*fo;
 	size_t	 n;
 	int	 rc;
 
 	if ((fo = tmpfile()) == NULL)
 		err(1, "tmpfile");
-	if (in != NULL && (fi = fmemopen((void *)(uintptr_t)in, strlen(in),
-	    "r")) == NULL)
-		err(1, "fmemopen");
+	pick_in = in;
+	pick_out = fo;
 	dev[0] = '\0';
-	rc = esp_pick(fx, dv, fi, fo, fake_kind, NULL, dev, cap);
+	rc = esp_pick(fx, dv, in != NULL ? pick_ask : NULL, fo, fake_kind,
+	    NULL, dev, cap);
 	rewind(fo);
 	n = fread(out, 1, ocap - 1, fo);
 	out[n] = '\0';
 	(void)fclose(fo);
-	if (fi != NULL)
-		(void)fclose(fi);
 	return (rc);
 }
 

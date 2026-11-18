@@ -90,8 +90,6 @@ release_seckey(const char *path, uint8_t sk[KEYS_SIGN_SK_LEN])
 
 	rv = keys_signify_seckey(path, NULL, sk, why, sizeof(why));
 	if (rv == -2) {
-		/* Unbuffered: no copy of the passphrase left in stdio's. */
-		(void)setvbuf(stdin, NULL, _IONBF, 0);
 		if (asprintf(&prompt, "passphrase for %s", path) < 0) {
 			warn("asprintf");
 			return (-1);

@@ -620,16 +620,14 @@ cmd_install(int argc, char **argv)
 		 * The login user and its password together, at the end: a
 		 * plan with no user has it asked here, beside the password.
 		 */
-		/* No stdio buffer keeps what is typed: before any read. */
-		if (!batch && isatty(STDIN_FILENO))
-			(void)setvbuf(stdin, NULL, _IONBF, 0);
 		if (ans.user == NULL) {
 			if (batch || !isatty(STDIN_FILENO)) {
 				warnx("byol: no user");
 				goto out;
 			}
-			ans.user = ask_valid("Login user", "swm", "user", 0,
-			    "reserved, or not [a-z][a-z0-9_-]");
+			if ((ans.user = ask_valid("Login user", "swm", "user",
+			    0, "reserved, or not [a-z][a-z0-9_-]")) == NULL)
+				goto out;
 		}
 		/* None handed in: asked at the terminal (the media's). */
 		if (passphrase == NULL && passfile == NULL && !batch &&

@@ -28,8 +28,10 @@
 
 #include "installer/appliance.h"
 #include "installer/install.h"
+#include "lib/libcompat/rw.h"
 #include "lib/libsession/gpu.h"
 
+#include <sys/select.h>		/* a prompt waits, SIGINT let in */
 #include <sys/stat.h>		/* fchmod on the plan file */
 #include <sys/utsname.h>	/* the repodata's arch */
 #include <sys/wait.h>
@@ -37,6 +39,7 @@
 #include <dirent.h>		/* suggest zones in a region */
 #include <limits.h>		/* PATH_MAX */
 #include <err.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -58,23 +61,142 @@
 /* A disk's by-id path, as answer.c takes one. */
 #define ASK_BYID_MAX	(sizeof(INSTALL_DISK_BYID) + 128)
 
+/*
+ * A line to whoever answers, on stderr: the wizard's refusals and notes,
+ * with no program name before them -- the media's text names no tool.
+ */
+static void __attribute__((format(printf, 1, 2)))
+say(const char *fmt, ...)
+{
+	va_list	ap;
+
+	va_start(ap, fmt);
+	(void)vfprintf(stderr, fmt, ap);
+	va_end(ap);
+	(void)fputc('\n', stderr);
+}
+
+/*
+ * Ctrl-C at a prompt ends it, and the prompt gives nothing, as at EOF:
+ * its caller's own way out runs, with what that cleans up.  So it works
+ * at every prompt: SIGINT is caught for the prompt whether it was
+ * ignored (the stick's update ignores it outside a prompt) or held
+ * (provision_hold: a world's or a session's keys open), let in only
+ * while the prompt waits for input, and put back as it was after.  A
+ * Ctrl-C pressed while held ends the next prompt at once.
+ */
+struct prompt_sig {
+	struct sigaction	old_int;
+	sigset_t		omask;		/* as it was */
+	sigset_t		open;		/* it, SIGINT let in */
+};
+static volatile sig_atomic_t	prompt_intr;
+
+static void
+prompt_onint(int sig)
+{
+	(void)sig;
+	prompt_intr = 1;
+}
+
+/*
+ * SIGINT caught, and held but in prompt_wait.  stdin unbuffered, once,
+ * before a prompt's first read: no stdio buffer keeps what is typed, and
+ * prompt_wait's fd is all there is to read.
+ */
+static void
+prompt_catch(struct prompt_sig *ps)
+{
+	static int		unbuffered;
+	struct sigaction	sa;
+	sigset_t		intr;
+
+	if (!unbuffered) {
+		(void)setvbuf(stdin, NULL, _IONBF, 0);
+		unbuffered = 1;
+	}
+	prompt_intr = 0;
+	(void)sigemptyset(&intr);
+	(void)sigaddset(&intr, SIGINT);
+	(void)sigprocmask(SIG_BLOCK, &intr, &ps->omask);
+	ps->open = ps->omask;
+	(void)sigdelset(&ps->open, SIGINT);
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = prompt_onint;
+	(void)sigemptyset(&sa.sa_mask);
+	(void)sigaction(SIGINT, &sa, &ps->old_int);
+}
+
+/*
+ * Until stdin has something to read, SIGINT let in only for the wait
+ * (pselect): a Ctrl-C before the read starts is not lost.  0, or -1
+ * when Ctrl-C came.
+ */
+static int
+prompt_wait(const struct prompt_sig *ps)
+{
+	fd_set	r;
+
+	while (!prompt_intr) {
+		FD_ZERO(&r);
+		FD_SET(STDIN_FILENO, &r);
+		if (pselect(STDIN_FILENO + 1, &r, NULL, NULL, NULL,
+		    &ps->open) >= 0 || errno != EINTR)
+			break;		/* the read says what is there */
+	}
+	return (prompt_intr ? -1 : 0);
+}
+
+/*
+ * SIGINT as before prompt_catch.  One that came in the read is the
+ * prompt's, taken here (sigtimedwait), not left pending for a held
+ * caller's release to die of; taken, the line was all in (its Enter, or
+ * EOF after it): the Ctrl-C after it is no answer's, and the line
+ * stands.  1 when Ctrl-C ended the read: said.
+ */
+static int
+prompt_uncatch(struct prompt_sig *ps, int taken)
+{
+	static const struct timespec	now = { 0, 0 };
+	sigset_t			intr;
+
+	(void)sigemptyset(&intr);
+	(void)sigaddset(&intr, SIGINT);
+	if (sigtimedwait(&intr, NULL, &now) == SIGINT && !taken)
+		prompt_intr = 1;
+	(void)sigprocmask(SIG_SETMASK, &ps->omask, NULL);
+	(void)sigaction(SIGINT, &ps->old_int, NULL);
+	if (!prompt_intr)
+		return (0);
+	printf("\n");
+	fflush(stdout);		/* before the word on stderr */
+	say("interrupted: nothing taken");
+	return (1);
+}
+
 /* Read a line from stdin into a malloc'd string (newline stripped).  Returns
- * NULL on EOF.  On empty input returns a copy of def (which may be NULL). */
+ * NULL on EOF or Ctrl-C.  On empty input returns a copy of def (which may be
+ * NULL). */
 static char *
 ask(const char *prompt, const char *def)
 {
-	char	*line = NULL;
-	size_t	 cap = 0;
-	ssize_t	 n;
+	struct prompt_sig	 ps;
+	char			*line = NULL;
+	size_t			 cap = 0;
+	ssize_t			 n = -1;
+	int			 intr;
 
+	/* Caught before the prompt is up: a Ctrl-C at it is the prompt's. */
+	prompt_catch(&ps);
 	if (def != NULL && *def != '\0')
 		printf("%s [%s]: ", prompt, def);
 	else
 		printf("%s: ", prompt);
 	fflush(stdout);
-
-	n = getline(&line, &cap, stdin);
-	if (n < 0) {			/* EOF */
+	if (prompt_wait(&ps) == 0)
+		n = getline(&line, &cap, stdin);
+	intr = prompt_uncatch(&ps, n > 0);	/* a line, its Enter or EOF */
+	if (intr || n < 0) {		/* Ctrl-C, EOF */
 		free(line);
 		return (NULL);
 	}
@@ -90,21 +212,6 @@ ask(const char *prompt, const char *def)
 		return (d);
 	}
 	return (line);
-}
-
-/*
- * A line to whoever answers, on stderr: the wizard's refusals and notes,
- * with no program name before them -- the media's text names no tool.
- */
-static void __attribute__((format(printf, 1, 2)))
-say(const char *fmt, ...)
-{
-	va_list	ap;
-
-	va_start(ap, fmt);
-	(void)vfprintf(stderr, fmt, ap);
-	va_end(ap);
-	(void)fputc('\n', stderr);
 }
 
 /* ask, for rescue's questions as the wizard's. */
@@ -127,7 +234,29 @@ asked_yes(const char *q)
 	return (y);
 }
 
-/* Ask until the answer is one of a NULL-terminated choice list. */
+/*
+ * A question that gave nothing (Ctrl-C, Ctrl-D) ends the wizard, which
+ * writes nothing before its end.
+ */
+static void __attribute__((noreturn))
+wizard_end(void)
+{
+	errx(1, "aborted");
+}
+
+/* The wizard's answer, or its end when the question gave nothing. */
+static char *
+wizard(char *ans)
+{
+	if (ans == NULL)
+		wizard_end();
+	return (ans);
+}
+
+/*
+ * Ask until the answer is one of a NULL-terminated choice list.  NULL
+ * when the question gave nothing (Ctrl-C, Ctrl-D).
+ */
 char *
 ask_choice(const char *prompt, const char *const *choices, const char *def)
 {
@@ -149,9 +278,8 @@ ask_choice(const char *prompt, const char *const *choices, const char *def)
 		char	 p[300];
 
 		(void)snprintf(p, sizeof(p), "%s (%s)", prompt, buf);
-		ans = ask(p, def);
-		if (ans == NULL)
-			errx(1, "aborted");
+		if ((ans = ask(p, def)) == NULL)
+			return (NULL);
 		for (i = 0, ok = 0; choices[i] != NULL; i++)
 			if (strcmp(ans, choices[i]) == 0) { ok = 1; break; }
 		if (ok)
@@ -209,7 +337,7 @@ ask_disk(const char *sysroot, const char *devroot)
 		char	*name;
 
 		if (pick == NULL)
-			errx(1, "aborted");
+			wizard_end();
 		if (*pick == '\0') {		/* empty with no default */
 			free(pick);
 			continue;
@@ -235,19 +363,13 @@ ask_disk(const char *sysroot, const char *devroot)
 
 /* Saved terminal state while echo is off, so a terminating signal during the
  * read can restore it before dying instead of leaving the operator's terminal
- * echo-disabled.  Ctrl-C is no terminating signal here: it ends the read
- * (no SA_RESTART), and the prompt gives nothing, as at EOF -- the install
- * then refuses before the disk, and says it wrote nothing. */
+ * echo-disabled.  Ctrl-C is no terminating signal here (prompt_catch). */
 static struct termios		secret_tio;
-static volatile sig_atomic_t	secret_tio_off, secret_intr;
+static volatile sig_atomic_t	secret_tio_off;
 
 static void
 secret_onsig(int sig)
 {
-	if (sig == SIGINT) {
-		secret_intr = 1;
-		return;
-	}
 	if (secret_tio_off)
 		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &secret_tio);
 	(void)signal(sig, SIG_DFL);	/* default action, right exit status */
@@ -255,32 +377,34 @@ secret_onsig(int sig)
 }
 
 /*
- * Read a passphrase with echo off; caller wipes and frees.  Read into one
- * buffer of ASK_SECRET_MAX, never grown -- a buffer realloc'd would leave
- * the secret in the heap it freed -- and a longer line is wiped and
+ * A secret read, echo off when hidden; caller wipes and frees.  Read into
+ * one buffer of ASK_SECRET_MAX, never grown -- a buffer realloc'd would
+ * leave the secret in the heap it freed -- and a longer line is wiped and
  * refused.  A NUL typed is refused too: past it strlen would not reach
  * what was stored, so a caller's wipe of strlen bytes would leave it (and
- * crypt would take the secret cut short).  NULL on EOF, or on a line too
- * long or holding a NUL (said).
+ * crypt would take the secret cut short).  NULL on EOF or Ctrl-C, or on a
+ * line too long or holding a NUL (said).
  */
-char *
-ask_secret(const char *prompt)
+static char *
+ask_typed(const char *prompt, int hidden)
 {
-	struct sigaction old_int, old_term, old_quit, sa;
-	struct termios	 raw;
-	char		*line;
-	size_t		 n = 0;
-	int		 c = EOF, tty = isatty(STDIN_FILENO), over = 0, nul = 0;
+	struct sigaction	 old_term, old_quit, sa;
+	struct prompt_sig	 ps;
+	struct termios		 raw;
+	char			*line;
+	size_t			 n = 0;
+	int			 c = EOF, over = 0, nul = 0, intr;
 
 	if ((line = malloc(ASK_SECRET_MAX + 1)) == NULL)
 		err(1, "malloc");
+	/* Caught before the prompt is up: a Ctrl-C at it is the prompt's. */
+	prompt_catch(&ps);
 	printf("%s: ", prompt);
 	fflush(stdout);
-	secret_intr = 0;
-	if (tty && tcgetattr(STDIN_FILENO, &secret_tio) == 0) {
+	if (hidden && isatty(STDIN_FILENO) &&
+	    tcgetattr(STDIN_FILENO, &secret_tio) == 0) {
 		memset(&sa, 0, sizeof(sa));
 		sa.sa_handler = secret_onsig;
-		(void)sigaction(SIGINT, &sa, &old_int);
 		(void)sigaction(SIGTERM, &sa, &old_term);
 		(void)sigaction(SIGQUIT, &sa, &old_quit);
 		raw = secret_tio;
@@ -288,7 +412,7 @@ ask_secret(const char *prompt)
 		secret_tio_off = 1;
 		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw);
 	}
-	while (!secret_intr && (c = getchar()) != EOF && c != '\n') {
+	while (prompt_wait(&ps) == 0 && (c = getchar()) != EOF && c != '\n') {
 		if (c == '\0')
 			nul = 1;	/* read to its end, refuse it */
 		else if (n == ASK_SECRET_MAX)
@@ -297,28 +421,99 @@ ask_secret(const char *prompt)
 			line[n++] = (char)c;
 	}
 	line[n] = '\0';
-	if (tty && secret_tio_off) {
+	if (secret_tio_off) {
 		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &secret_tio);
 		secret_tio_off = 0;
-		(void)sigaction(SIGINT, &old_int, NULL);
 		(void)sigaction(SIGTERM, &old_term, NULL);
 		(void)sigaction(SIGQUIT, &old_quit, NULL);
 	}
-	printf("\n");
+	if (hidden && !prompt_intr)
+		printf("\n");	/* the Enter: not echoed, or no terminal */
+	/* Shown, it is off the screen at once, a wrong one too. */
+	if (!hidden)
+		screen_clear();
 	fflush(stdout);		/* before any refusal on stderr */
-	if (secret_intr) {
-		clearerr(stdin);	/* the read's EINTR, not the end */
-		say("interrupted: nothing taken");
-	} else if (over)
+	intr = prompt_uncatch(&ps, !prompt_intr && (c == '\n' ||
+	    (c == EOF && n > 0)));
+	if (!intr && over)
 		say("longer than %d characters: refused", ASK_SECRET_MAX);
-	else if (nul)
+	else if (!intr && nul)
 		say("NUL: refused");
-	if ((c == EOF && n == 0) || over || nul || secret_intr) {
+	if ((c == EOF && n == 0) || over || nul || intr) {
 		explicit_bzero(line, ASK_SECRET_MAX + 1);
 		free(line);
 		return (NULL);
 	}
 	return (line);
+}
+
+/* A password: echo off (ask_typed). */
+char *
+ask_secret(const char *prompt)
+{
+	return (ask_typed(prompt, 1));
+}
+
+/*
+ * A recovery phrase: shown as typed, twelve words being impossible to
+ * type blind, kept as a secret is (ask_typed), and the screen cleared
+ * once it is read, right or wrong.
+ */
+char *
+ask_shown(const char *prompt)
+{
+	return (ask_typed(prompt, 0));
+}
+
+/*
+ * The terminal of the person at the prompts, open to write: stdout's
+ * when it is one, else stdin's (the stick's update: stdout a pipe to its
+ * log, tee).  Never a pipe or a file.  The fd, or -1: no terminal.
+ */
+static int
+tty_open(void)
+{
+	const char	*t;
+
+	if (isatty(STDOUT_FILENO))
+		return (dup(STDOUT_FILENO));
+	if (isatty(STDIN_FILENO) && (t = ttyname(STDIN_FILENO)) != NULL)
+		return (open(t, O_WRONLY | O_NOCTTY | O_CLOEXEC));
+	return (-1);
+}
+
+/*
+ * s, n bytes, to that terminal alone, never through stdout or its stdio
+ * buffer: what no log may hold (a recovery phrase), or what a log has no
+ * use for (screen_clear's escapes).  What stdout was given goes first.
+ * 0, or -1: no terminal, or the write failed.
+ */
+int
+tty_write(const char *s, size_t n)
+{
+	int	fd, rc;
+
+	(void)fflush(stdout);
+	if ((fd = tty_open()) < 0)
+		return (-1);
+	rc = write_exact(fd, s, n, NULL);
+	(void)close(fd);
+	return (rc);
+}
+
+/*
+ * The screen and its scrollback cleared (home, erase, erase the saved
+ * lines), on the terminal itself (tty_write): after a recovery phrase or
+ * a secret was on it, shown or typed.  A secret never goes through
+ * stdout (tty_write, a tty's own echo), so what a pipe to a log brings
+ * the screen after the clear is no secret.
+ */
+void
+screen_clear(void)
+{
+	static const char	clear[] = "\033[H\033[2J\033[3J";
+
+	(void)tty_write(clear, sizeof(clear) - 1);
 }
 
 /*
@@ -358,7 +553,8 @@ suggest_timezones(const char *bad)
 
 /*
  * Ask until the answer passes the parser's own check for key, or, when
- * empty_ok, is empty.  Caller frees.
+ * empty_ok, is empty.  Caller frees.  NULL when the question gave
+ * nothing (Ctrl-C, Ctrl-D).
  */
 char *
 ask_valid(const char *prompt, const char *def, const char *key,
@@ -368,7 +564,7 @@ ask_valid(const char *prompt, const char *def, const char *key,
 
 	for (;;) {
 		if ((ans = ask(prompt, def)) == NULL)
-			errx(1, "aborted");
+			return (NULL);
 		if ((empty_ok && ans[0] == '\0') || answer_valid(key, ans))
 			return (ans);
 		say("'%s': %s", ans, hint);
@@ -391,14 +587,16 @@ user_taken(const char *s)
 	return (0);
 }
 
+/* A username no world has; NULL when the question gave nothing. */
 static char *
 ask_user(const char *prompt)
 {
 	char	*u;
 
 	for (;;) {
-		u = ask_valid(prompt, NULL, "user", 0, "reserved, or not "
-		    "[a-z][a-z0-9_-]");
+		if ((u = ask_valid(prompt, NULL, "user", 0,
+		    "reserved, or not [a-z][a-z0-9_-]")) == NULL)
+			return (NULL);
 		if (!user_taken(u))
 			break;
 		say("'%s': taken", u);
@@ -431,20 +629,24 @@ name_taken(const char *s)
 	return (0);
 }
 
-/* A new world name, or vm's (empty: NULL); def offered while it is free. */
-static char *
-ask_world_name(const char *prompt, const char *def, int vm)
+/*
+ * A new world name, or vm's, into *namep (vm's empty: NULL); def offered
+ * while it is free.  0, or -1 when the question gave nothing.
+ */
+static int
+ask_world_name(const char *prompt, const char *def, int vm, char **namep)
 {
 	char	*name;
 
+	*namep = NULL;
 	if (def != NULL && name_taken(def))
 		def = NULL;
 	for (;;) {
 		if ((name = ask(prompt, def)) == NULL)
-			errx(1, "aborted");
+			return (-1);
 		if (vm && name[0] == '\0') {
 			free(name);
-			return (NULL);
+			return (0);
 		}
 		if (answer_valid_world_name(name) && !name_taken(name))
 			break;
@@ -456,12 +658,14 @@ ask_world_name(const char *prompt, const char *def, int vm)
 		vnames[nvnames++] = name;
 	else if ((names[nnames++] = strdup(name)) == NULL)
 		err(1, "strdup");
-	return (name);
+	*namep = name;
+	return (0);
 }
 
 /*
  * The package sets, a comma list of the parser's one list, which the
- * prompt shows; def the default, key the parser's.  Caller frees.
+ * prompt shows; def the default, key the parser's.  Caller frees.  NULL
+ * when the question gave nothing (Ctrl-C, Ctrl-D).
  */
 static char *
 ask_sets(const char *def, const char *key)
@@ -491,23 +695,30 @@ static void	repo_done(void);
  * sets' default.  The other packages one a line until an empty one, each
  * asked again until the list takes it (world_apps: a name, once, 32 at
  * most) and the repo has it (repo_has): never at the end.  Caller frees.
+ * 0; -1 when a question gave nothing (Ctrl-C, Ctrl-D), both NULL.
  */
-static void
+static int
 ask_pkgs(const char *pdef, const char *fetch, const char *query,
     const char *repo, char **pk, char **apps)
 {
 	char	*a, *next, *bad, arch[64];
 
-	*pk = ask_sets(pdef, "world_packages");
+	*apps = NULL;
+	if ((*pk = ask_sets(pdef, "world_packages")) == NULL)
+		return (-1);
 	if ((*apps = strdup("")) == NULL)
 		err(1, "strdup");
 	for (;;) {
 		if ((a = ask((*apps)[0] == '\0' ? "Package [none]" :
-		    "Package [done]", NULL)) == NULL)
-			errx(1, "aborted");
+		    "Package [done]", NULL)) == NULL) {
+			free(*pk);
+			free(*apps);
+			*pk = *apps = NULL;
+			return (-1);
+		}
 		if (a[0] == '\0') {
 			free(a);
-			return;
+			return (0);
 		}
 		if (asprintf(&next, "%s%s%s", *apps, (*apps)[0] != '\0' ?
 		    "," : "", a) < 0)
@@ -565,7 +776,7 @@ plan_gpu(const char *sys, struct plan_held *h)
 	dev_box_free(&b);
 }
 
-void
+int
 plan_ask_gpu(const struct plan_held *h, const char *def, char **v,
     char **pk)
 {
@@ -573,14 +784,15 @@ plan_ask_gpu(const struct plan_held *h, const char *def, char **v,
 
 	(void)snprintf(q, sizeof(q), "Held GPU %s", h->name);
 	if ((*v = ask_choice(q, answer_gpu_menu, def)) == NULL)
-		err(1, "ask_choice");
+		return (-1);
 	if (pk == NULL || h->kind != PLAN_GPU_NVIDIA ||
 	    strcmp(*v, "none") == 0 || answer_has_set(*pk, "nvidia"))
-		return;
+		return (0);
 	if (asprintf(&p, "%s%snvidia", *pk, **pk != '\0' ? "," : "") < 0)
 		err(1, "asprintf");
 	free(*pk);
 	*pk = p;
+	return (0);
 }
 
 /*
@@ -590,20 +802,24 @@ plan_ask_gpu(const struct plan_held *h, const char *def, char **v,
  * its sets' default), a world session's held GPU (onit: the world's VM has
  * it), and its place in the share when share (byol: always asked; the first
  * join makes it).  Written to f as world_session or (byol) session keys.
+ * 0, or -1 when a question gave nothing.
  */
-static void
+static int
 ask_sessions(FILE *f, const char *world, int share, const char *pdef,
     int onit, const char *fetch, const char *query, const char *repo)
 {
 	const char *const	 isos[] = { "container", "vm", NULL };
 	const char *const	 yesno[] = { "no", "yes", NULL };
 	const struct world_menu	*m, *vn = NULL, *cn = NULL;
-	const char		*vs, *k = world != NULL ? "world_session" :
+	const char		*k = world != NULL ? "world_session" :
 				    "session";
-	char			*v, *sk, *cp, *spk, *sap, *sh, *g, q[80], sq[80];
+	char			*vs, *v = NULL, *sk = NULL, *cp = NULL;
+	char			*spk = NULL, *sap = NULL, *sh, *g;
+	char			 q[80], sq[80];
 	unsigned int		 used;
 	size_t			 i, max = world != NULL ? INSTALL_SESSIONS_MAX :
 				    INSTALL_BYOL_SESSIONS_MAX;
+	int			 rc = -1;
 
 	for (i = 0; (m = world_menu(i)) != NULL; i++) {
 		vn = m->vm && strcmp(m->key, "world_net") == 0 ? m : vn;
@@ -613,35 +829,42 @@ ask_sessions(FILE *f, const char *world, int share, const char *pdef,
 		(void)snprintf(q, sizeof(q), "Session for %s [none]", world);
 	else
 		(void)snprintf(q, sizeof(q), "\nSession [none]");
-	for (i = 0, used = 0; i < max &&
-	    (vs = ask_world_name(q, NULL, 1)) != NULL; i++, free(v)) {
+	for (i = 0, used = 0; i < max; i++, free(v), v = NULL) {
+		if (ask_world_name(q, NULL, 1, &vs) != 0)
+			goto out;
+		if (vs == NULL)
+			break;
 		for (v = NULL; v == NULL || (answer_ws(v) & used) != 0 ||
 		    (answer_ws(v) | used) == (1U << INSTALL_WS_MAX) - 1;) {
 			if (v != NULL)
 				say("'%s': taken, or none left for %s", v,
 				    world != NULL ? world : "host");
 			free(v);
-			v = ask_valid("Workspaces (3-5, 4,6)", NULL,
-			    "session_ws", 0, "not 1-10, each once");
+			if ((v = ask_valid("Workspaces (3-5, 4,6)", NULL,
+			    "session_ws", 0, "not 1-10, each once")) == NULL)
+				goto out;
 		}
 		used |= answer_ws(v);
-		sk = ask_choice("Isolation", isos, world != NULL ? "vm" :
-		    "container");
+		if ((sk = ask_choice("Isolation", isos, world != NULL ? "vm" :
+		    "container")) == NULL)
+			goto out;
 		m = strcmp(sk, "vm") == 0 ? vn : cn;
-		cp = ask_choice(m->ask, m->v, m->def);
-		ask_pkgs(pdef, fetch, query, repo, &spk, &sap);
+		if ((cp = ask_choice(m->ask, m->v, m->def)) == NULL ||
+		    ask_pkgs(pdef, fetch, query, repo, &spk, &sap) != 0)
+			goto out;
 		if (world != NULL && box_gpu.kind != PLAN_GPU_NONE &&
 		    strcmp(sk, "vm") == 0) {
-			plan_ask_gpu(&box_gpu, onit ? "none" : "graphics", &g,
-			    &spk);
+			if (plan_ask_gpu(&box_gpu, onit ? "none" : "graphics",
+			    &g, &spk) != 0)
+				goto out;
 			fprintf(f, "world_session_gpu[%s]\t= %s\n", vs, g);
 			onit |= strcmp(g, "none") != 0;
 			free(g);
 		}
 		(void)snprintf(sq, sizeof(sq), "%s in share", vs);
-		sh = share ? ask_choice(sq, yesno, "no") : strdup("no");
-		if (sh == NULL)
-			err(1, NULL);
+		if ((sh = share ? ask_choice(sq, yesno, "no") :
+		    strdup("no")) == NULL)
+			goto out;
 		if (world != NULL)
 			fprintf(f, "world_session[%s]\t= %s\n"
 			    "world_session_kind[%s]\t= %s\n", vs, world, vs,
@@ -659,7 +882,16 @@ ask_sessions(FILE *f, const char *world, int share, const char *pdef,
 		free(cp);
 		free(spk);
 		free(sap);
+		sk = cp = spk = sap = NULL;
 	}
+	rc = 0;
+out:
+	free(v);
+	free(sk);
+	free(cp);
+	free(spk);
+	free(sap);
+	return (rc);
 }
 
 /*
@@ -667,38 +899,38 @@ ask_sessions(FILE *f, const char *world, int share, const char *pdef,
  * is a vm, a rescue a container), its session fields (the menus, the
  * reach guest by default; none of a decoy's or rescue's), its packages,
  * and an A/B world's sessions, each with its own, written to f as world
- * keys.
+ * keys.  0, or -1 when a question gave nothing.
  */
-static void
+static int
 ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
     const char *repo)
 {
 	const char *const	 isos[] = { "container", "vm", NULL };
 	const char *const	 yesno[] = { "no", "yes", NULL };
 	const struct world_menu	*m;
-	char			*name, *u1, *u2 = NULL, *iso, *pk, *apps, *v, *g;
-	char			 sq[80];
+	char			*name, *u1 = NULL, *u2 = NULL, *iso = NULL;
+	char			*pk = NULL, *apps = NULL, *v, *g, sq[80];
 	size_t			 i;
 	int			 ab = strcmp(kind, "ab") == 0;
 	int			 decoy = strcmp(kind, "decoy") == 0;
 	int			 rescue = strcmp(kind, "rescue") == 0;
-	int			 share = 0, onit = 0;
+	int			 share = 0, onit = 0, rc = -1;
 
 	printf("\n-- %s world --\n", ab ? "A/B" : kind);
-	name = ask_world_name("World name", decoy ? NULL : kind, 0);
-	if (ab) {
-		u1 = ask_user("Slot A username");
-		u2 = ask_user("Slot B username");
-	} else
-		u1 = ask_user("Username");
+	if (ask_world_name("World name", decoy ? NULL : kind, 0, &name) != 0)
+		return (-1);
+	if (ab ? (u1 = ask_user("Slot A username")) == NULL ||
+	    (u2 = ask_user("Slot B username")) == NULL :
+	    (u1 = ask_user("Username")) == NULL)
+		goto out;
 	if (decoy) {
 		if ((iso = strdup("vm")) == NULL)
 			err(1, "strdup");
 	} else if (rescue) {
 		if ((iso = strdup("container")) == NULL)
 			err(1, "strdup");
-	} else
-		iso = ask_choice("Isolation", isos, "container");
+	} else if ((iso = ask_choice("Isolation", isos, "container")) == NULL)
+		goto out;
 	fprintf(f, "world[%s]\t= %s\n", name, kind);
 	fprintf(f, "world_users[%s]\t= %s%s%s\n", name, u1,
 	    u2 != NULL ? "," : "", u2 != NULL ? u2 : "");
@@ -713,14 +945,17 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 		if (decoy || m->vm != (strcmp(iso, "vm") == 0) ||
 		    strcmp(m->key, "world_lang") == 0)
 			continue;
-		v = ask_choice(m->ask, m->v, m->def);
+		if ((v = ask_choice(m->ask, m->v, m->def)) == NULL)
+			goto out;
 		fprintf(f, "%s[%s]\t= %s\n", m->key, name, v);
 		free(v);
 	}
-	ask_pkgs(rescue ? "shell,rescue" : "shell,firefox", fetch, query,
-	    repo, &pk, &apps);
+	if (ask_pkgs(rescue ? "shell,rescue" : "shell,firefox", fetch, query,
+	    repo, &pk, &apps) != 0)
+		goto out;
 	if (ab && box_gpu.kind != PLAN_GPU_NONE && strcmp(iso, "vm") == 0) {
-		plan_ask_gpu(&box_gpu, "graphics", &g, &pk);
+		if (plan_ask_gpu(&box_gpu, "graphics", &g, &pk) != 0)
+			goto out;
 		fprintf(f, "world_gpu[%s]\t= %s\n", name, g);
 		onit = strcmp(g, "none") != 0;
 		free(g);
@@ -733,24 +968,30 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	 * name) first, none in it by default; no other world's ever sees it.
 	 */
 	if (ab) {
-		v = ask_choice("Share between sessions", yesno, "no");
+		if ((v = ask_choice("Share between sessions", yesno, "no")) ==
+		    NULL)
+			goto out;
 		share = strcmp(v, "yes") == 0;
 		free(v);
 		(void)snprintf(sq, sizeof(sq), "%s in share", name);
-		v = share ? ask_choice(sq, yesno, "no") : strdup("no");
-		if (v == NULL)
-			err(1, NULL);
+		if ((v = share ? ask_choice(sq, yesno, "no") :
+		    strdup("no")) == NULL)
+			goto out;
 		fprintf(f, "world_share[%s]\t= %s\n", name, v);
 		free(v);
+		if (ask_sessions(f, name, share, pk, onit, fetch, query,
+		    repo) != 0)
+			goto out;
 	}
-	if (ab)
-		ask_sessions(f, name, share, pk, onit, fetch, query, repo);
+	rc = 0;
+out:
 	free(name);
 	free(u1);
 	free(u2);
 	free(iso);
 	free(pk);
 	free(apps);
+	return (rc);
 }
 
 /*
@@ -765,7 +1006,8 @@ ask_worlds(FILE *f, const char *fetch, const char *query, const char *repo)
 	char		*k;
 	int		 rescue = 0, decoy = 0, n;
 
-	ask_world(f, "ab", fetch, query, repo);
+	if (ask_world(f, "ab", fetch, query, repo) != 0)
+		wizard_end();
 	while (nnames < INSTALL_WORLDS_MAX) {
 		n = 0;
 		if (!rescue)
@@ -775,25 +1017,29 @@ ask_worlds(FILE *f, const char *fetch, const char *query, const char *repo)
 		kinds[n++] = "ab";
 		kinds[n++] = "done";
 		kinds[n] = NULL;
-		k = ask_choice("\nNext world", kinds, rescue ? "done" :
-		    "rescue");
+		k = wizard(ask_choice("\nNext world", kinds, rescue ? "done" :
+		    "rescue"));
 		if (strcmp(k, "done") == 0) {
 			free(k);
 			break;
 		}
 		rescue |= strcmp(k, "rescue") == 0;
 		decoy |= strcmp(k, "decoy") == 0;
-		ask_world(f, k, fetch, query, repo);
+		if (ask_world(f, k, fetch, query, repo) != 0)
+			wizard_end();
 		free(k);
 	}
 	return (decoy);
 }
 
-void
+int
 plan_pkgs(const char *pdef, const char *repo, char **pk, char **apps)
 {
-	ask_pkgs(pdef, "xbps-fetch", "xbps-query", repo, pk, apps);
+	int	r;
+
+	r = ask_pkgs(pdef, "xbps-fetch", "xbps-query", repo, pk, apps);
 	repo_done();
+	return (r);
 }
 
 int
@@ -802,11 +1048,15 @@ plan_world(FILE *f, const char *repo, const struct plan_held *gpu)
 	const char *const	 kinds[] = { "ab", "decoy", "rescue", NULL };
 	char			*k;
 
+	int			 rc = -1;
+
 	box_gpu = *gpu;
-	k = ask_choice("Kind", kinds, "ab");
-	ask_world(f, k, "xbps-fetch", "xbps-query", repo);
+	if ((k = ask_choice("Kind", kinds, "ab")) != NULL &&
+	    ask_world(f, k, "xbps-fetch", "xbps-query", repo) == 0)
+		rc = 0;
 	free(k);
-	free(names[--nnames]);
+	while (nnames > 0)
+		free(names[--nnames]);
 	while (ntaken > 0) {
 		ntaken--;
 		explicit_bzero(taken[ntaken], strlen(taken[ntaken]));
@@ -815,7 +1065,7 @@ plan_world(FILE *f, const char *repo, const struct plan_held *gpu)
 	while (nvnames > 0)
 		free(vnames[--nvnames]);
 	repo_done();
-	return (0);
+	return (rc);
 }
 
 /* av run, its words to /dev/null: did it exit 0?  1 or 0. */
@@ -983,7 +1233,7 @@ ask_backup(FILE *f, const char *sysroot, const char *devroot,
 	(void)snprintf(p, sizeof(p), "\nBackup disk (%s)", list);
 	for (;;) {
 		if ((s = ask(p, "none")) == NULL)
-			errx(1, "aborted");
+			wizard_end();
 		if (strcmp(s, "none") == 0) {
 			free(s);
 			return;
@@ -1043,7 +1293,7 @@ ask_devices(FILE *f, const char *sys)
 			continue;
 		(void)snprintf(p, sizeof(p), "Network card %s %04x:%04x: allow",
 		    addr, id.vendor, id.device);
-		a = ask_choice(p, yesno, "yes");
+		a = wizard(ask_choice(p, yesno, "yes"));
 		if ((allow[g] = strcmp(a, "yes") == 0))
 			fprintf(f, "nic_allow[%s]\t= %04x:%04x:%04x:%04x\n",
 			    addr, id.vendor, id.device, id.subvendor,
@@ -1059,7 +1309,7 @@ ask_devices(FILE *f, const char *sys)
 			(void)snprintf(hex + 2 * j, 3, "%02x", rom.sha[j]);
 		(void)snprintf(p, sizeof(p), "ROM %s %04x:%04x %.8s: approve",
 		    addr, rom.id.vendor, rom.id.device, hex);
-		a = ask_choice(p, yesno, "yes");
+		a = wizard(ask_choice(p, yesno, "yes"));
 		if (strcmp(a, "yes") == 0)
 			fprintf(f, "rom_approve[%s]\t= %s\n", addr, hex);
 		free(a);
@@ -1078,21 +1328,23 @@ ask_advanced(FILE *f, int dom0, const char *fetch, int *advp)
 	char			*adv, *s = NULL, *bad, arch[64];
 	int			 fill;
 
-	adv = ask_choice("\nAdvanced", yesno, "no");
+	adv = wizard(ask_choice("\nAdvanced", yesno, "no"));
 	*advp = strcmp(adv, "yes") == 0;
 	if (*advp) {
 		/* byol's alone: a dom0 has no use for it. */
 		if (!dom0) {
-			s = ask_valid("Serial console (ttyS0,115200) [none]",
-			    NULL, "serial_console", 1,
-			    "not tty<name>[,speed], or a VT");
+			s = wizard(ask_valid(
+			    "Serial console (ttyS0,115200) [none]", NULL,
+			    "serial_console", 1,
+			    "not tty<name>[,speed], or a VT"));
 			if (s[0] != '\0')
 				fprintf(f, "serial_console = %s\n", s);
 			free(s);
 		}
 		/* A dom0's policy; byol's is its own OS's. */
 		if (dom0) {
-			s = ask_choice("Hotplug after boot", yesno, "no");
+			s = wizard(ask_choice("Hotplug after boot", yesno,
+			    "no"));
 			fprintf(f, "allow_hotplug  = %s\n", s);
 			free(s);
 		}
@@ -1102,20 +1354,21 @@ ask_advanced(FILE *f, int dom0, const char *fetch, int *advp)
 		 * refuses a disk too small for it (appliance_room), asking
 		 * a smaller swap; none asks no fill.
 		 */
-		s = ask_valid("Swap (auto/none/8G/4096M)", "auto", "swap", 0,
-		    "not auto, none, <n>M or <n>G");
+		s = wizard(ask_valid("Swap (auto/none/8G/4096M)", "auto",
+		    "swap", 0, "not auto, none, <n>M or <n>G"));
 		fprintf(f, "swap           = %s\n", s);
 		/* none: nothing to fill. */
 		fill = strcmp(s, "none") != 0;
 		free(s);
 		if (fill) {
-			s = ask_choice("Swap random fill", yesno, "yes");
+			s = wizard(ask_choice("Swap random fill", yesno,
+			    "yes"));
 			fprintf(f, "swap_fill      = %s\n", s);
 			free(s);
 		}
 		/* byol's desktop, its user's choice. */
 		if (!dom0) {
-			s = ask_choice("Dark mode", yesno, "yes");
+			s = wizard(ask_choice("Dark mode", yesno, "yes"));
 			fprintf(f, "dark           = %s\n", s);
 			free(s);
 		}
@@ -1130,16 +1383,16 @@ ask_advanced(FILE *f, int dom0, const char *fetch, int *advp)
 			const char *const tpm[] = { "no", "yes", "password",
 			    NULL };
 
-			s = ask_choice("TPM boot; yes: TPM alone, password: "
-			    "TPM and password", tpm, "no");
+			s = wizard(ask_choice("TPM boot; yes: TPM alone, "
+			    "password: TPM and password", tpm, "no"));
 			fprintf(f, "tpm            = %s\n", s);
 			free(s);
 		}
 		/* Asked again until it holds the packages: never at the end. */
 		for (;;) {
-			s = ask_valid("Package repository",
+			s = wizard(ask_valid("Package repository",
 			    INSTALL_REPO_DEFAULT, "repo", 0,
-			    "not https URL or absolute path");
+			    "not https URL or absolute path"));
 			if (repo_has(fetch, NULL, s, arch, sizeof(arch),
 			    NULL, &bad))
 				break;
@@ -1294,7 +1547,7 @@ cmd_plan(int argc, char **argv)
 		if ((base = strdup(given)) == NULL)
 			err(1, "strdup");
 	} else
-		base = ask_choice("Install", bases, "dom0");
+		base = wizard(ask_choice("Install", bases, "dom0"));
 	dom0 = strcmp(base, "dom0") == 0;
 	/*
 	 * The keyboard, a dom0's as a byol's, here.  A dom0's is one the
@@ -1308,8 +1561,8 @@ cmd_plan(int argc, char **argv)
 	free(kp);
 	kp = NULL;
 	for (;;) {
-		kbd = ask_valid("Keyboard layout", "us", "keyboard", 0,
-		    "unknown layout");
+		kbd = wizard(ask_valid("Keyboard layout", "us", "keyboard", 0,
+		    "unknown layout"));
 		if (!dom0 || (rel != NULL && (kp = appliance_keymap_path(rel,
 		    kbd)) != NULL))
 			break;
@@ -1318,8 +1571,8 @@ cmd_plan(int argc, char **argv)
 	}
 	free(kp);
 	disk = ask_disk(sysroot, devroot);
-	host = ask_valid("Hostname", "scrotwmos", "hostname", 0,
-	    "not letters, digits, dots, hyphens");
+	host = wizard(ask_valid("Hostname", "scrotwmos", "hostname", 0,
+	    "not letters, digits, dots, hyphens"));
 	if (dom0) {
 		if ((tz = strdup("UTC")) == NULL)
 			err(1, "strdup");
@@ -1327,7 +1580,7 @@ cmd_plan(int argc, char **argv)
 		for (;;) {	/* a real zone, not just a well-formed one */
 			tz = ask("Timezone", "UTC");
 			if (tz == NULL)
-				errx(1, "aborted");
+				wizard_end();
 			if (answer_valid("timezone", tz))
 				break;
 			say("'%s': unknown timezone", tz);
@@ -1356,7 +1609,7 @@ cmd_plan(int argc, char **argv)
 	 * always encrypted too; its worlds each name their own sets.
 	 */
 	if (!dom0) {
-		pk = ask_sets("shell", "packages");
+		pk = wizard(ask_sets("shell", "packages"));
 		fprintf(f, "packages       = %s\n", pk);
 		free(pk);
 	}
@@ -1369,8 +1622,9 @@ cmd_plan(int argc, char **argv)
 		/* The box's own cards: on the stick alone, the box it lays. */
 		if (media)
 			ask_devices(f, gpusys);
-	} else
-		ask_sessions(f, NULL, 1, "shell", 0, fetch, query, repo);
+	} else if (ask_sessions(f, NULL, 1, "shell", 0, fetch, query,
+	    repo) != 0)
+		wizard_end();
 	free(repo);
 
 	if (fclose(f) != 0)

@@ -1165,8 +1165,6 @@ passwords_tty(struct appliance *a)
 	char	*p1;
 	size_t	 n;
 
-	/* No stdio buffer keeps what is typed: only ask_secret's, wiped. */
-	(void)setvbuf(stdin, NULL, _IONBF, 0);
 	for (n = 0; n < a->nslot; n++) {
 		if ((p1 = appliance_ask_password(a->user[n])) == NULL)
 			return (-1);

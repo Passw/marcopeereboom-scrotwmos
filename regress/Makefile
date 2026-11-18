@@ -786,6 +786,11 @@ $(B)/test_appliance: private cmd_cc = $(CC) $(CFLAGS) $(TA_LEG_NAMES) $(APPLIANC
 $(B)/test_appliance: test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(RO)/uECC.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/ct.h ../installer/sv.h ../installer/vm.h ../installer/provision.h kernels_fixture.h mem_holds.h place_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B) $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin $(B)/keys_open_disk swmtool-test swmtool-nokey
 	$(call if_changed,cc)
 
+# test_prompts' prompt, asked as swmtool asks it (plan_gen.c).
+$(B)/prompt_drive: private cmd_cc = $(CC) $(CFLAGS) $(APPLIANCE_TEST_KEY) -D_GNU_SOURCE $(LDFLAGS) -o $@ prompt_drive.c $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
+$(B)/prompt_drive: prompt_drive.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/ct.h ../installer/sv.h ../installer/vm.h ../installer/provision.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B)
+	$(call if_changed,cc)
+
 $(B)/test_firmware: ../installer/firmware.c ../lib/libsession/beneath.c \
     ../installer/execute.c $(LIBKEYS) \
     $(LIBCOMPAT) ../installer/firmware.h ../installer/install.h
@@ -2242,6 +2247,7 @@ SUITES = test_tally \
 	test_media_done \
 	test_media_wifi \
 	test_plan_gen \
+	test_prompts \
 	test_byol_conf \
 	test_byol_vmnat_fill \
 	test_release_stamp \
@@ -2726,6 +2732,13 @@ $(OK)/test_world_repo: test_world_repo.sh $(BUILD_TREE) $(SRC_TREE) | $(OK)
 $(OK)/test_xbps_order: test_xbps_order.sh tally.sh | $(OK)
 	@echo "=== Running update's xbps order test (real xbps, a local repo) ==="
 	@sh test_xbps_order.sh
+	@echo ""
+	@touch $@
+
+$(OK)/test_prompts: test_prompts.sh tally.sh $(B)/prompt_drive \
+    $(B)/swmtool-test | $(OK)
+	@echo "=== Running swmtool prompts test (pty: echo, Ctrl-C) ==="
+	@sh test_prompts.sh $(B) $(B)/swmtool-test
 	@echo ""
 	@touch $@
 

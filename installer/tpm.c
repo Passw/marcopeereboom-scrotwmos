@@ -1176,7 +1176,7 @@ phrase_of(const uint8_t master[KEYS_MASTER_LEN], int show,
 	printf("\nnote: write it down; swmtool preboot tpm phrase shows it "
 	    "again\nnote: TPM refuses: boot halts; swmtool recover on install "
 	    "stick takes phrase\n\n");
-	if ((got = ask_line("Recovery phrase, again", NULL)) == NULL)
+	if ((got = ask_shown("Recovery phrase, again")) == NULL)
 		;
 	else if (keys_phrase_canon(got, back, &bad) != 0 ||
 	    strcmp(back, words) != 0)
@@ -1684,8 +1684,7 @@ totp_phone(const char *loader, const char *login, const uint8_t *sec)
 			ok = shown = 0;
 		else
 			ok = totp_asked(ask[i], sec + i * KEYS_TOTP_LEN);
-		printf("\033[H\033[2J\033[3J");
-		fflush(stdout);
+		screen_clear();
 	}
 	if (!ok) {
 		/* totp_enroll said why it showed nothing. */
@@ -2138,10 +2137,7 @@ preboot_tpm_recover(const char *esp, const char *dev,
 		warnx("recover: no recovery phrase on disk; nothing changed");
 		goto out;
 	}
-	phrase = ask_line("Recovery phrase", NULL);
-	printf("\033[H\033[2J\033[3J");
-	fflush(stdout);
-	if (phrase == NULL)
+	if ((phrase = ask_shown("Recovery phrase")) == NULL)
 		goto out;
 	if (keys_phrase_canon(phrase, words, &bad) != 0 ||
 	    (i = keys_unwrap(&p.kw, KEYS_RECOVERY_USER, words, p.master)) <

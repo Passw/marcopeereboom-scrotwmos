@@ -276,8 +276,19 @@ int	answer_serial(const char *s, struct serial_console *c);
 char	*exe_near(const char *rel);
 int	tmp_path(char *tmp, size_t cap, const char *name);
 
-/* Read a secret from stdin, echo off on a terminal (plan_gen.c); NULL: EOF. */
+/*
+ * Read a secret from stdin, echo off on a terminal (plan_gen.c); NULL: EOF
+ * or Ctrl-C.  ask_shown: a recovery phrase, shown as typed.
+ */
 char	*ask_secret(const char *prompt);
+char	*ask_shown(const char *prompt);
+/* The screen and its scrollback cleared, after a phrase or a secret. */
+void	screen_clear(void);
+/*
+ * Bytes to the terminal of the person at the prompts alone, never stdout
+ * (a log): a recovery phrase (plan_gen.c).  0, or -1: no terminal.
+ */
+int	tty_write(const char *s, size_t n);
 /* An asked string wiped and freed; NULL is none (preboot.c). */
 void	secret_free(char *p);
 /*
@@ -304,15 +315,15 @@ struct plan_held {
 /*
  * One world's questions, the install's (ask_world): its kind -- A/B,
  * decoy or rescue -- then its world keys, written to f; its packages
- * checked against repo.  0.
+ * checked against repo.  0, or -1 when a question gave nothing.
  */
 int	plan_world(FILE *f, const char *repo, const struct plan_held *gpu);
 /*
  * A session's package sets (pdef the default) and its other packages,
  * one a line, each checked against repo, as the wizard asks a world's.
- * Caller frees.
+ * Caller frees.  0; -1 when a question gave nothing (Ctrl-C, Ctrl-D).
  */
-void	plan_pkgs(const char *pdef, const char *repo, char **pk, char **apps);
+int	plan_pkgs(const char *pdef, const char *repo, char **pk, char **apps);
 /*
  * The box's second GPU under sysfs root sys: a display-class function
  * past the display GPU, NVIDIA's first.  An accelerator (class 0x12, an
@@ -323,9 +334,10 @@ void	plan_gpu(const char *sys, struct plan_held *h);
  * Whether a VM takes the held GPU h names, and for what (none, graphics,
  * compute; def the choice offered), on the answer: into *v (the caller
  * frees), with the nvidia set added to *pk (pk NULL: a root already
- * filled) where the GPU needs it.
+ * filled) where the GPU needs it.  0, or -1 when the question gave
+ * nothing (Ctrl-C, Ctrl-D).
  */
-void	plan_ask_gpu(const struct plan_held *h, const char *def, char **v,
+int	plan_ask_gpu(const struct plan_held *h, const char *def, char **v,
 	    char **pk);
 /* A held GPU's menu. */
 extern const char *const	answer_gpu_menu[];
@@ -769,14 +781,15 @@ int	disk_usb(const char *sysroot, const char *path);
 /*
  * The ESP to update: the partitions labelled ESP that block_scan finds
  * under sysroot, their nodes under devroot.  One is taken.  Two or more
- * are refused with in NULL (no terminal, a scripted run): "ESP: <n>
+ * are refused with ask NULL (no terminal, a scripted run): "ESP: <n>
  * found; --esp <part>"; else each is listed on out, a line each (its
  * partition, disk, size, bus, model and kind(part, arg): dom0, byol or
- * "-"), and "Update [<first>]:" asked on in until a listed partition (or
- * /dev/ and its name) or Enter, the first.  The path (devroot/<part>)
- * into dev.  0; -1 none found (nothing said); -2 refused or ended, said.
+ * "-"), and "Update [<first>]:" asked by ask (ask_line: Ctrl-C ends it)
+ * until a listed partition (or /dev/ and its name) or Enter, the first.
+ * The path (devroot/<part>) into dev.  0; -1 none found (nothing said); -2 refused or ended, said.
  */
-int	esp_pick(const char *sysroot, const char *devroot, FILE *in,
+int	esp_pick(const char *sysroot, const char *devroot,
+	    char *(*ask)(const char *, const char *),
 	    FILE *out, const char *(*kind)(const char *, void *), void *arg,
 	    char *dev, size_t cap);
 /*
