@@ -1,4 +1,5 @@
-# swmtool ct create's size small: its cgroup's limits
+# swmtool ct create's size small: its cgroup's limits, its root's disk
 cpus: 1
 memory: 1G
 pids: 1024
+disk: 10G

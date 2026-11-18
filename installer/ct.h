@@ -76,13 +76,16 @@ enum ct_place_op {
 };
 /*
  * One request, fixed size, then one answer, then the close.  image: a
- * create's image, a clone's source container; a rm's none.
+ * create's image, a clone's source container; a rm's none.  disk: a
+ * create's limit, bytes (its size's, or -d), 0 none; a clone's is its
+ * source's, a rm's none, each 0.
  */
 struct ct_place_req {
 	uint32_t	magic;
 	uint32_t	op;
 	char		name[VM_NAME_MAX + 1];
 	char		image[VM_IMAGE_MAX + 1];
+	int64_t		disk;
 };
 struct ct_place_ans {
 	int32_t		status;		/* 0 done, else refused */
@@ -376,6 +379,57 @@ void	ct_conf_free(struct ct_conf *c);
 int	ct_size(const char *v, int64_t *out);
 
 /*
+ * A root's disk limit (ct_quota.c; doc/design-byol-containers.md,
+ * "Disk"): an XFS project id, ct_prj_of its range's start, with
+ * PROJINHERIT on the directory its copy goes into; hard block and inode
+ * limits on the id.  Its bytes in the wrapper's CT_DISK, root's.  A
+ * user's place takes ct_prj_place, another space (CT_PRJ_PLACE up), its
+ * limit CT_PLACE_DISK.
+ */
+#define CT_DISK		"disk"		/* a size's key; the wrapper's file */
+#define CT_DISK_INODE	4096		/* a limit's bytes per inode */
+#define CT_PRJ_PLACE	65536U		/* past the ranges' ids, 16384 up */
+#define CT_PLACE_DISK	(1LL << 30)	/* a place's own: YAMLs, logs */
+enum ct_quota {
+	CT_QUOTA_NONE,			/* not XFS */
+	CT_QUOTA_OFF,			/* XFS, no prjquota at its mount */
+	CT_QUOTA_ON
+};
+/* start's id: start / CT_RANGE_IDS; 0 for no range's start. */
+uint32_t	ct_prj_of(unsigned long start);
+/* uid's place's id; 0 for root or a range's uid. */
+uint32_t	ct_prj_place(uid_t uid);
+/* each's n sizes summed, those <= 0 none; INT64_MAX past it. */
+int64_t		ct_disk_sum(const int64_t *each, size_t n);
+/* fd's file system's project quota. */
+enum ct_quota	ct_quota_state(int fd);
+/* dir's quota said, when not on: "disk quota: off until reboot". */
+void		ct_disk_say(const char *dir);
+/*
+ * id laid on fd (PROJINHERIT with inherit, else off), and with quota on
+ * its limits, bytes (0 none); not XFS, nothing.  0, or -1 said (what).
+ */
+int		ct_disk_lay(int fd, const char *what, uint32_t id,
+		    int64_t bytes, int inherit);
+/* id's limits gone, quota on.  0, or -1 said. */
+int		ct_disk_clear(int fd, const char *what, uint32_t id);
+/* id's blocks used and limit, in bytes: 0; 1 quota not on; -1. */
+int		ct_disk_used(int fd, uint32_t id, int64_t *used,
+		    int64_t *limit);
+/*
+ * The wrapper wfd's CT_DISK, its bytes: put, 0 or -1 said; got, 0, 1
+ * none, -1 not root's or not a size.
+ */
+int		ct_disk_put(int wfd, int64_t bytes);
+int		ct_disk_get(int wfd, int64_t *bytes);
+/*
+ * name's limit laid again on its root (ct_image.c), its wrapper's CT_DISK
+ * on start's id: each start of root's, each boot of a user's.  None, 0.
+ * 0, or -1 said.
+ */
+int		ct_disk_again(const char *name, unsigned long start);
+
+/*
  * buf, len bytes, a subordinate id file's words (vm_deps.c): with start
  * not 0, a line <owner>:<start>:CT_RANGE_IDS in [CT_RANGE_FLOOR,
  * CT_RANGE_TOP) that meets no other line, else -1 and why in err; with
@@ -606,15 +660,16 @@ extern struct sv_kind	ct_kind;
  * name from image, its size's limits, net (CT_NET_*), with a bridge's
  * its NICs (VM_NIC_* bits: 0, lan0 when lan is given and the box has
  * it, else VMNAT_BR), lan0's address lan (NULL: none, and no NIC on
- * lan0; one another container holds refused), its password asked (ask)
- * or new; clone: src stopped, a copy with a range, seed, password and
+ * lan0; one another container holds refused), its disk limit disk (0:
+ * its size's), its password asked (ask) or new; clone: src stopped, a copy with a range, seed, password and
  * NICs of its own, refused for a src on lan0 (its address is src's);
  * rm: stopped, its root and
  * range gone but with keep, and a name whose root alone rm -k kept:
  * that root and its range; pass: its password printed.  0, or 1 said.
  */
 int	ct_create(const char *name, const char *image, const char *size,
-	    enum ct_net net, int nics, const struct ct_lan *lan, int ask);
+	    enum ct_net net, int nics, const struct ct_lan *lan, int64_t disk,
+	    int ask);
 int	ct_clone(const char *src, const char *dst);
 int	ct_rm(const char *name, int keep);
 /*
@@ -686,16 +741,18 @@ int	ct_pass(const char *name);
  * Rootless (ct_image.c): owner's lines of both subordinate id files
  * retired (ct_subid_retire), both written or neither: their count, or
  * -1 said.  The place helper's create, clone and rm (0, or -1 with why
- * in why); a user's create, clone and rm, as the user (0, or 1 said).
+ * in why), create's root its disk limit, held with the user's others to
+ * their record's cap; a user's create (disk: -d's, 0 its size's), clone
+ * and rm, as the user (0, or 1 said).
  */
 int	ct_subid_retire_files(const char *owner);
-int	ct_place_create(const char *name, const char *image,
+int	ct_place_create(const char *name, const char *image, int64_t disk,
 	    unsigned long *start, char *why, size_t wn);
 int	ct_place_clone(const char *src, const char *dst, unsigned long *start,
 	    char *why, size_t wn);
 int	ct_place_rm(const char *name, char *why, size_t wn);
 int	ct_user_create(const char *name, const char *image, const char *size,
-	    enum ct_net net, int nics, const struct ct_lan *lan);
+	    enum ct_net net, int nics, const struct ct_lan *lan, int64_t disk);
 int	ct_user_clone(const char *src, const char *dst);
 int	ct_user_rm(const char *name, int keep);
 /*
@@ -708,7 +765,7 @@ int	ct_cg_populated(const char *dir);
  * done, or -1 said (its refusal's words).
  */
 int	ct_place_ask(enum ct_place_op op, const char *name, const char *image,
-	    struct ct_place_ans *a);
+	    int64_t disk, struct ct_place_ans *a);
 /*
  * What a user's container cannot have, which root's can (the design's
  * list): a NIC that names its MAC or address, a device bind.  Why, or
@@ -728,6 +785,7 @@ struct ct_record {
 	uid_t		uid;
 	int64_t		memory;			/* -1 none */
 	int64_t		pids;			/* -1 none */
+	int64_t		disk;			/* -1 none: the cap, allow -d */
 	uint16_t	port[VM_FWD_MAX];
 	size_t		nport;
 	struct ct_lan	lan[CT_REC_LANS];

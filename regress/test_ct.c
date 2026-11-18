@@ -41,8 +41,12 @@
  *   args      swmtool ct: usage, a bad name, not root (a user with no
  *	       record; --temp, create -P, allow, deny, placed, userboot
  *	       refused), allow's refusals, list with none
+ *   disk      the size parse (ct_size) -d and a size's disk take, a
+ *	       root's project id from its range, a place's from its uid,
+ *	       the sum a user's cap holds, the wrapper's disk file
  *   rootless  ct_subid_retire, ct_subid_starts, ct_range_scan as a
- *	       user's place (vm_deps.c), the helper's wire (ct_place_req_ok)
+ *	       user's place (vm_deps.c), the helper's wire (ct_place_req_ok),
+ *	       its disk (a create's alone, 0 to 2^62)
  *	       and what a user's YAML may not have (ct_user_refuse)
  *   spent     a failed create's range spent and merged: 4000 leave one
  *	       line; ct_range_new's start free in both files, they apart;
@@ -853,14 +857,17 @@ t_args(void)
 	}
 	(void)snprintf(cmd, sizeof(cmd), "%s ct allow ../x 2>&1; echo R=$?; "
 	    "%s ct allow Bob 2>&1; %s ct allow a -q 1 2>&1; "
-	    "%s ct allow a -p 0 2>&1", SWMTOOL, SWMTOOL, SWMTOOL, SWMTOOL);
+	    "%s ct allow a -p 0 2>&1; %s ct allow a -d 512M 2>&1", SWMTOOL,
+	    SWMTOOL, SWMTOOL, SWMTOOL, SWMTOOL);
 	rc = run(cmd, out, sizeof(out));
 	tally_check(strstr(out, "../x: not a user's name\nR=2\n") != NULL &&
 	    strstr(out, "Bob: not a user's name") != NULL &&
 	    strstr(out, "usage: swmtool ct allow <user> [-m size] "
-	    "[-p pids]") != NULL && strstr(out, "-p 0: 1 to ") != NULL,
-	    "args: allow's refusals before root: a bad name, no -q, -p 0 "
-	    "(%s)", out);
+	    "[-p pids] [-d disk]") != NULL &&
+	    strstr(out, "-p 0: 1 to ") != NULL &&
+	    strstr(out, "-d 512M: a size, 1G at least") != NULL,
+	    "args: allow's refusals before root: a bad name, no -q, -p 0, "
+	    "-d below the place's own (%s)", out);
 	(void)snprintf(cmd, sizeof(cmd), "%s ct start --temp 2>&1", SWMTOOL);
 	rc = run(cmd, out, sizeof(out));
 	tally_check(rc == 2, "args: --temp with no name: usage (%d)", rc);
@@ -1268,6 +1275,9 @@ t_create_args(void)
 		    "its resolver; or dhcp", 2 },
 		{ "create web void-1 small -a '10.0.0.5/8 via 10.0.0.1 x'",
 		    "<addr>/<bits> via <gateway>", 2 },
+		{ "create web void-1 small -d 0", "-d 0: a size: digits, then "
+		    "K, M, G or T", 2 },
+		{ "create web void-1 small -d 10GB", "-d 10GB: a size", 2 },
 		{ "create ../w void-1 small", "../w void-1 small: a name", 2 },
 		{ "clone web ../x", "web ../x: not containers' names", 2 },
 		{ "image frob", "usage:", 2 },
@@ -1328,6 +1338,82 @@ retire(const char *in, const char *owner, char *out, size_t n)
 	(void)snprintf(out, n, "%.*s", (int)len, b);
 	free(b);
 	return (rc);
+}
+
+/*
+ * Disk (doc/design-byol-containers.md, "Disk"): the size parse -d and a
+ * size's disk take, a root's project id from its range, a place's from
+ * its uid, the sum a user's cap is held to, the wrapper's disk file.
+ */
+static void
+t_disk(void)
+{
+	static const struct {
+		const char	*v;
+		int64_t		 want;		/* -1: refused */
+	} sz[] = {
+		{ "10G", 10LL << 30 }, { "512", 512 }, { "1T", 1LL << 40 },
+		{ "4194304K", 4LL << 30 }, { "0", -1 }, { "-1", -1 },
+		{ "+1G", -1 }, { " 1G", -1 }, { "1X", -1 }, { "1G2", -1 },
+		{ "1GB", -1 }, { "", -1 }, { "4194305T", -1 },
+		{ "18446744073709551616", -1 },
+	};
+	const int64_t	set[] = { CT_PLACE_DISK, 10LL << 30, 40LL << 30 };
+	const int64_t	skip[] = { -1, 0, 1LL << 30 };
+	const int64_t	big[] = { 1LL << 62, 1LL << 62, 1LL << 62 };
+	int64_t		v;
+	size_t		i;
+	char		p[PATH_MAX];
+	int		ok, wfd;
+
+	for (i = 0, ok = 1; i < sizeof(sz) / sizeof(sz[0]); i++) {
+		v = -1;
+		if ((ct_size(sz[i].v, &v) == 0 ? v : -1) != sz[i].want) {
+			ok = 0;
+			tally_fail("disk: ct_size \"%s\": %lld", sz[i].v,
+			    (long long)v);
+		}
+	}
+	tally_check(ok, "disk: the size parse: K to T, bytes; 0, signs, "
+	    "blanks, other units and past 2^62 refused");
+	tally_check(ct_prj_of(CT_RANGE_FLOOR) == 16384 &&
+	    ct_prj_of(CT_RANGE_FLOOR + CT_RANGE_IDS) == 16385 &&
+	    ct_prj_of(CT_RANGE_TOP - CT_RANGE_IDS) == 32767,
+	    "disk: a range's id its start / 65536, 16384 to 32767");
+	tally_check(ct_prj_of(CT_RANGE_TOP) == 0 &&
+	    ct_prj_of(CT_RANGE_FLOOR - CT_RANGE_IDS) == 0 &&
+	    ct_prj_of(CT_RANGE_FLOOR + 1) == 0 && ct_prj_of(0) == 0,
+	    "disk: no id for a start out of the window or unaligned");
+	tally_check(ct_prj_place(1000) == 66536 && ct_prj_place(0) == 0 &&
+	    ct_prj_place((uid_t)CT_RANGE_FLOOR) == 0 &&
+	    ct_prj_place((uid_t)CT_RANGE_FLOOR - 1) > 32767,
+	    "disk: a place's id 65536 + uid, past every range's; none for "
+	    "root or a range's uid");
+	tally_check(ct_disk_sum(set, 3) == CT_PLACE_DISK + (50LL << 30) &&
+	    ct_disk_sum(skip, 3) == 1LL << 30 && ct_disk_sum(set, 0) == 0,
+	    "disk: the sum, none and 0 counted 0");
+	tally_check(ct_disk_sum(big, 3) == INT64_MAX,
+	    "disk: a sum past int64 held at its top, never wrapped");
+	(void)snprintf(p, sizeof(p), "%s/wrap", W);
+	if (mkdir(p, 0700) != 0 || (wfd = open(p, O_RDONLY |
+	    O_DIRECTORY)) < 0) {
+		tally_fail("disk: %s", p);
+		return;
+	}
+	tally_check(ct_disk_get(wfd, &v) == 1 && v == 0,
+	    "disk: no disk file, no limit");
+	tally_check(ct_disk_put(wfd, 10LL << 30) == 0 &&
+	    mode_of("wrap/disk") == 0644, "disk: the file laid, 0644");
+	slurp("wrap/disk", p, sizeof(p));
+	tally_check(strcmp(p, "10737418240\n") == 0,
+	    "disk: its bytes, one line (%s)", p);
+	if (geteuid() == 0)
+		tally_check(ct_disk_get(wfd, &v) == 0 && v == 10LL << 30,
+		    "disk: read back");
+	else
+		tally_check(ct_disk_get(wfd, &v) == -1,
+		    "disk: a file not root's refused");
+	(void)close(wfd);
 }
 
 /*
@@ -1468,9 +1554,26 @@ t_rootless(void)
 	w = ct_place_req_ok(&q);
 	tally_check(w != NULL && strcmp(w, "a rm names no image") == 0,
 	    "wire: a rm naming an image refused");
-	/* Its words and its padding to 4: the wire's size never moves. */
-	tally_check(sizeof(struct ct_place_req) == 108,
-	    "wire: the request's size fixed, 108 (%zu)",
+	q = g;
+	q.disk = 10LL << 30;
+	tally_check(ct_place_req_ok(&q) == NULL, "wire: a create's disk");
+	q.disk = -1;
+	w = ct_place_req_ok(&q);
+	tally_check(w != NULL && strcmp(w, "not a size") == 0,
+	    "wire: a disk below 0 refused");
+	q.disk = (1LL << 62) + 1;
+	w = ct_place_req_ok(&q);
+	tally_check(w != NULL && strcmp(w, "not a size") == 0,
+	    "wire: a disk past 2^62 refused");
+	q.op = CT_PLACE_CLONE;
+	(void)strlcpy(q.image, "web2", sizeof(q.image));
+	q.disk = 1LL << 30;
+	w = ct_place_req_ok(&q);
+	tally_check(w != NULL && strcmp(w, "a disk is a create's") == 0,
+	    "wire: a clone naming a disk refused: its is src's");
+	/* Its words, the disk on 8: the wire's size never moves. */
+	tally_check(sizeof(struct ct_place_req) == 120,
+	    "wire: the request's size fixed, 120 (%zu)",
 	    sizeof(struct ct_place_req));
 
 	memset(&c, 0, sizeof(c));
@@ -1834,7 +1937,7 @@ main(int argc, char **argv)
 	/* test_ct_boot's: an image sealed as its build seals it. */
 	if (argc == 4 && strcmp(argv[1], "seal") == 0)
 		return (seal_inner(argv[2], argv[3]));
-	tally_plan(226);
+	tally_plan(242);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
@@ -1853,6 +1956,7 @@ main(int argc, char **argv)
 	t_subid();
 	t_shift(argv[0]);
 	t_create_args();
+	t_disk();
 	t_sum();
 	t_dhcp_id();
 	t_rootless();

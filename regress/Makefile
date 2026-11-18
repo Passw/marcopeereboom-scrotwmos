@@ -399,6 +399,7 @@ $(B)/test_vm_range: private CFLAGS += -D_GNU_SOURCE $(UBSAN) \
 # range (ct_range_scan), its service's files (sv_lay) in a sandbox, and
 # swmtool ct's usage and refusals.
 $(B)/test_ct: ../installer/vm_conf.c ../installer/vm_deps.c ../installer/ct_sum.c \
+    ../installer/ct_quota.c \
     ../lib/libdigest/sha256.c ../lib/libdigest/sha256.h \
     ../installer/vm_nic.c ../lib/libsession/net_nat.h \
     ../installer/sv.c ../lib/libsession/beneath.c ../lib/libcompat/rw.c \

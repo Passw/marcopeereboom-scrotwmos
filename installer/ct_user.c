@@ -102,7 +102,7 @@ rec_read_of(const char *user, struct ct_record *r, int deny)
 		warnx("%s", why);
 		goto out;
 	}
-	r->memory = r->pids = -1;
+	r->memory = r->pids = r->disk = -1;
 	if ((o = vm_map_get(&m, "uid")) == NULL || o->n != 1) {
 		warnx("%s: no uid", p);
 		goto out;
@@ -123,6 +123,11 @@ rec_read_of(const char *user, struct ct_record *r, int deny)
 	if ((o = vm_map_get(&m, "pids")) != NULL && (o->n != 1 ||
 	    ct_size(o->v[0], &r->pids) != 0)) {
 		warnx("%s: pids", p);
+		goto out;
+	}
+	if ((o = vm_map_get(&m, CT_DISK)) != NULL && (o->n != 1 ||
+	    ct_size(o->v[0], &r->disk) != 0)) {
+		warnx("%s: " CT_DISK, p);
 		goto out;
 	}
 	if (ct_grants_read(&m, r, why, sizeof(why)) != 0) {
@@ -160,6 +165,9 @@ rec_write(const char *user, const struct ct_record *r)
 	if (r->pids > 0)
 		n += snprintf(b + n, sizeof(b) - (size_t)n, "pids: %lld\n",
 		    (long long)r->pids);
+	if (r->disk > 0)
+		n += snprintf(b + n, sizeof(b) - (size_t)n, CT_DISK ": %lld\n",
+		    (long long)r->disk);
 	if (r->nport > 0)
 		n += snprintf(b + n, sizeof(b) - (size_t)n, "ports:\n");
 	for (i = 0; i < r->nport; i++)
@@ -283,6 +291,40 @@ dir_lay(const char *dir, uid_t uid, gid_t gid, mode_t mode)
 }
 
 /*
+ * The place base's disk (doc/design-byol-containers.md, "A user's
+ * disk"): uid's place id on it and its ct/ tree with PROJINHERIT, on
+ * roots/ without (a root's wrapper, its own id, renames into it); its
+ * limit CT_PLACE_DISK.  At allow, and again at each boot.  0, or -1 said.
+ */
+static int
+place_disk(const char *base, uid_t uid)
+{
+	static const struct {
+		const char	*sub;
+		int		 inherit;
+	}			 d[] = {
+		{ "", 1 }, { "/ct", 1 }, { "/ct/sv", 1 }, { "/ct/sv.d", 1 },
+		{ "/ct/log", 1 }, { "/roots", 0 }
+	};
+	char			 p[PATH_MAX];
+	size_t			 i;
+	int			 fd, rc = 0;
+
+	for (i = 0; rc == 0 && i < sizeof(d) / sizeof(d[0]); i++) {
+		(void)snprintf(p, sizeof(p), "%s%s", base, d[i].sub);
+		if ((fd = open(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+		    O_CLOEXEC)) < 0) {
+			warn("%s", p);
+			return (-1);
+		}
+		rc = ct_disk_lay(fd, p, ct_prj_place(uid), CT_PLACE_DISK,
+		    d[i].inherit);
+		(void)close(fd);
+	}
+	return (rc);
+}
+
+/*
  * A root runit service, /etc/sv/<svc>, whose run execs words, laid and
  * linked in /var/service, held by a runsv before the return: once, a
  * service there left as it is.  0, or -1 said.
@@ -384,7 +426,7 @@ ct_allow(int argc, char **argv)
 		goto usage;
 	user = argv[0];
 	memset(&r, 0, sizeof(r));
-	r.memory = r.pids = -1;
+	r.memory = r.pids = r.disk = -1;
 	for (i = 1; i < argc; i++)
 		if (strcmp(argv[i], "-m") == 0 && i + 1 < argc) {
 			if (ct_size(argv[++i], &r.memory) != 0) {
@@ -395,6 +437,13 @@ ct_allow(int argc, char **argv)
 			if (ct_size(argv[++i], &r.pids) != 0 ||
 			    r.pids > CT_PIDS_MAX) {
 				warnx("-p %s: 1 to " CT_PIDS_MAX_S, argv[i]);
+				return (2);
+			}
+		} else if (strcmp(argv[i], "-d") == 0 && i + 1 < argc) {
+			if (ct_size(argv[++i], &r.disk) != 0 ||
+			    r.disk < CT_PLACE_DISK) {
+				warnx("-d %s: a size, 1G at least: the place's "
+				    "own", argv[i]);
 				return (2);
 			}
 		} else if (strcmp(argv[i], "-f") == 0 && i + 1 < argc) {
@@ -459,22 +508,26 @@ ct_allow(int argc, char **argv)
 		if (dir_lay(p, pw->pw_uid, pw->pw_gid, 0700) != 0)
 			return (1);
 	}
+	if (place_disk(base, pw->pw_uid) != 0)
+		return (1);
 	(void)snprintf(p, sizeof(p), CT_USERS_SV "%s", user);
 	(void)snprintf(w, sizeof(w), "%s ct userboot %s", ct_kind.swmtool,
 	    user);
 	if (svc_lay(CT_PLACE_SVC, "/usr/local/bin/swmtool ct placed") != 0 ||
 	    svc_lay(p, w) != 0)
 		return (1);
-	printf("%s: allowed, uid %lu%s%s, %zu port%s, %zu lan0%s\n", user,
+	printf("%s: allowed, uid %lu%s%s%s, %zu port%s, %zu lan0%s\n", user,
 	    (unsigned long)r.uid, r.memory > 0 ? ", memory limited" : "",
-	    r.pids > 0 ? ", pids limited" : "", r.nport, r.nport == 1 ? "" :
-	    "s", r.nlan, r.nlan == 1 ? "" : "s");
+	    r.pids > 0 ? ", pids limited" : "",
+	    r.disk > 0 ? ", disk capped" : "", r.nport, r.nport == 1 ? "" : "s",
+	    r.nlan, r.nlan == 1 ? "" : "s");
+	ct_disk_say(base);
 	/* vmnat's pins and forwards: a grant gone is no user's now. */
 	(void)vm_nat_hup();
 	return (0);
 usage:
 	fprintf(stderr, "usage: swmtool ct allow <user> [-m size] "
-	    "[-p pids] [-f ports] [-l lan0]\n");
+	    "[-p pids] [-d disk] [-f ports] [-l lan0]\n");
 	return (2);
 }
 
@@ -507,11 +560,40 @@ cg_hand(const char *dir)
 }
 
 /*
+ * The user's disk limits laid again, as root at each boot: their place's
+ * and each root's (ct_disk_again, its range its wrapper's group), one
+ * made while quota was off.  A failure said; the boot goes on: one
+ * root's limit is no reason to keep every other from its start.
+ */
+static void
+user_disks(const char *user)
+{
+	struct dirent	*de;
+	struct stat	 sb;
+	char		 base[PATH_MAX];
+	DIR		*d;
+
+	(void)snprintf(base, sizeof(base), CT_USERS "/%s", user);
+	(void)place_disk(base, ct_at.uid);
+	if ((d = opendir(ct_at.roots)) == NULL) {
+		warn("%s", ct_at.roots);
+		return;
+	}
+	while ((de = readdir(d)) != NULL)
+		if (vm_name_ok(de->d_name) && fstatat(dirfd(d), de->d_name, &sb,
+		    AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(sb.st_mode) &&
+		    sb.st_uid == 0)
+			(void)ct_disk_again(de->d_name, (unsigned long)sb.st_gid);
+	(void)closedir(d);
+}
+
+/*
  * ct userboot <user>, runsvdir-<user>'s run, as root at each boot: the
  * user's cgroup, CT_USERS_CG/<uid>, its limits the record's, delegated
  * (the directory and the files a delegate writes theirs), this process
- * moved into its child sv; their run directory; then the user for good,
- * no group but their own, runsvdir over their services.
+ * moved into its child sv; their run directory; their disk limits
+ * (user_disks); then the user for good, no group but their own, runsvdir
+ * over their services.
  */
 int
 ct_userboot(const char *user)
@@ -548,6 +630,7 @@ ct_userboot(const char *user)
 	/* Root's file: deny's walk of it is CT_CG_DEPTH deep at most. */
 	if (cg_put(cg, "cgroup.max.depth", CT_CG_DEPTH) != 0)
 		return (1);
+	user_disks(user);
 	cg_hand(cg);
 	if (lchown(cg, ct_at.uid, ct_at.gid) != 0) {
 		warn("%s", cg);
@@ -1022,6 +1105,24 @@ place_up(char *name, size_t n)
  * left with an id of theirs or their ranges' killed; their place and
  * record gone (-k: roots/ kept, root's alone, 0700).
  */
+/*
+ * A denied user's disk limits gone: their place's, and, their roots gone
+ * with it (n not 0), each root's, start's n.  Said; never reused ids, so a
+ * limit left holds nothing.
+ */
+static void
+deny_disks(uid_t uid, int n, const unsigned long *start)
+{
+	int	fd, i;
+
+	if ((fd = open(CT_USERS, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return;
+	(void)ct_disk_clear(fd, CT_USERS, ct_prj_place(uid));
+	for (i = 0; i < n; i++)
+		(void)ct_disk_clear(fd, CT_USERS, ct_prj_of(start[i]));
+	(void)close(fd);
+}
+
 int
 ct_deny(int argc, char **argv)
 {
@@ -1110,6 +1211,7 @@ ct_deny(int argc, char **argv)
 		warn("%s", keep ? p : base);
 		return (1);
 	}
+	deny_disks(r.uid, keep ? 0 : k, start);
 	(void)remove_beneath(AT_FDCWD, ct_at.run);
 	deny_starts_path(p, sizeof(p), user);
 	if ((unlink(p) != 0 && errno != ENOENT) ||
@@ -1179,7 +1281,7 @@ place_serve(int fd, uid_t uid)
 	}
 	start = 0;
 	if ((q.op == CT_PLACE_CREATE ? ct_place_create(q.name, q.image,
-	    &start, w, sizeof(w)) : q.op == CT_PLACE_CLONE ?
+	    q.disk, &start, w, sizeof(w)) : q.op == CT_PLACE_CLONE ?
 	    ct_place_clone(q.image, q.name, &start, w, sizeof(w)) :
 	    ct_place_rm(q.name, w, sizeof(w))) != 0) {
 		ct_ans_send(fd, -1, 0, w);
@@ -1437,7 +1539,7 @@ helper_ask(const char *sock, const char *who, const char *name,
 
 int
 ct_place_ask(enum ct_place_op op, const char *name, const char *image,
-    struct ct_place_ans *a)
+    int64_t disk, struct ct_place_ans *a)
 {
 	struct ct_place_req	q;
 
@@ -1446,6 +1548,7 @@ ct_place_ask(enum ct_place_op op, const char *name, const char *image,
 	q.op = op;
 	(void)strlcpy(q.name, name, sizeof(q.name));
 	(void)strlcpy(q.image, image, sizeof(q.image));
+	q.disk = disk;
 	return (helper_ask(CT_PLACE_SOCK, "the place helper", name, &q,
 	    sizeof(q), -1, a));
 }

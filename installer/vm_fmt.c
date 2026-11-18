@@ -262,9 +262,8 @@ vt_uptime(uint64_t start, int64_t boot_ms, long hz)
 	return (boot_ms >= s ? (boot_ms - s) / 1000 : 0);
 }
 
-/* A size, or "-": humanize_number's, B K M G, as many as fit 4 places. */
-static void
-size_str(char *b, size_t n, int64_t v)
+void
+vt_size_str(char *b, size_t n, int64_t v)
 {
 	if (v < 0 || humanize_number(b, n < VT_SIZE_W + 1 ? n : VT_SIZE_W + 1,
 	    v, "", HN_AUTOSCALE, HN_DECIMAL | HN_NOSPACE | HN_B) < 0)
@@ -294,11 +293,11 @@ vt_row(char *b, size_t n, const struct vt_view *v, int namew)
 	else
 		(void)snprintf(cpu, sizeof(cpu), "%lld",
 		    (long long)v->cpu10 / 10);
-	size_str(mem, sizeof(mem), v->mem);
-	size_str(rd, sizeof(rd), v->rd);
-	size_str(wr, sizeof(wr), v->wr);
-	size_str(rx, sizeof(rx), v->rx);
-	size_str(tx, sizeof(tx), v->tx);
+	vt_size_str(mem, sizeof(mem), v->mem);
+	vt_size_str(rd, sizeof(rd), v->rd);
+	vt_size_str(wr, sizeof(wr), v->wr);
+	vt_size_str(rx, sizeof(rx), v->rx);
+	vt_size_str(tx, sizeof(tx), v->tx);
 	if (v->up < 0)
 		(void)snprintf(up, sizeof(up), "-");
 	else

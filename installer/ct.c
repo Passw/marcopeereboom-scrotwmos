@@ -97,15 +97,16 @@ ct_usage(void)
 	    "       swmtool ct top [-a]\n"
 	    "       swmtool ct exec <name> [command ...]\n"
 	    "       swmtool ct create <name> <image> <size> [-n net] "
-	    "[-a 'addr/bits via gw [dns addr]'] [-P pkg,...] [-p]\n"
+	    "[-a 'addr/bits via gw [dns addr]'] [-d disk] "
+	    "[-P pkg,...] [-p]\n"
 	    "       swmtool ct clone <src> <dst>\n"
 	    "       swmtool ct rm <name> [-k]\n"
 	    "       swmtool ct pass <name>\n"
 	    "       swmtool ct port <name> add | rm <proto:host:guest>\n"
 	    "       swmtool ct image list | check <image> | rm <image>\n"
 	    "       swmtool ct image build void [--repo URL]\n"
-	    "       swmtool ct allow <user> [-m size] [-p pids] [-f ports] "
-	    "[-l lan0]\n"
+	    "       swmtool ct allow <user> [-m size] [-p pids] [-d disk] "
+	    "[-f ports] [-l lan0]\n"
 	    "       swmtool ct deny <user> [-f] [-k]\n");
 }
 
@@ -525,15 +526,43 @@ ct_user_ip(const char *user, const char *name, char *ip, size_t n)
 }
 
 /*
+ * -v's disk word of the root at root, its range start's: its blocks used
+ * and its limit, "1.2G/10G"; "-" with no limit or quota not on; "?"
+ * unread (not root: the kernel tells a project's numbers to root alone).
+ */
+#define CT_DISK_STR	16
+static void
+ct_disk_word(const char *root, unsigned long start, char *b, size_t n)
+{
+	char	u[8], l[8];
+	int64_t	used, limit;
+	int	fd, r;
+
+	(void)strlcpy(b, "?", n);
+	if (getuid() != 0 || (fd = open(root, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return;
+	r = ct_disk_used(fd, ct_prj_of(start), &used, &limit);
+	(void)close(fd);
+	if (r == 1 || (r == 0 && limit == 0))
+		(void)strlcpy(b, "-", n);
+	else if (r == 0) {
+		vt_size_str(u, sizeof(u), used);
+		vt_size_str(l, sizeof(l), limit);
+		(void)snprintf(b, n, "%s/%s", u, l);
+	}
+}
+
+/*
  * -v's words: the YAML's net, lan0's address (its words', or, up, dhcp's
  * lease; "-" none), up, every NIC's address (ct_ip_word; a user's place,
- * ct_user_ip; "-" down) and forwards, the root's range ("?" unread).  A
- * user's lease is vmnat's (ct_nat_lease_path).
+ * ct_user_ip; "-" down) and forwards, the root's range ("?" unread) and
+ * its disk (ct_disk_word).  A user's lease is vmnat's (ct_nat_lease_path).
  */
 static void
 ct_more(const char *name, int up, char *net, size_t nn, char *lan,
     size_t ln, char *ip, size_t ipn, char *range, size_t rn, char *fwd,
-    size_t fn)
+    size_t fn, char *disk, size_t dn)
 {
 	struct ct_conf	c;
 	char		w[CT_LAN_STR], p[PATH_MAX];
@@ -544,6 +573,7 @@ ct_more(const char *name, int up, char *net, size_t nn, char *lan,
 	(void)strlcpy(ip, up ? "?" : "-", ipn);
 	(void)strlcpy(range, "?", rn);
 	(void)strlcpy(fwd, "?", fn);
+	(void)strlcpy(disk, "?", dn);
 	if (ct_at.user != NULL)
 		ct_nat_lease_path(p, sizeof(p), ct_at.user, name);
 	else
@@ -568,8 +598,11 @@ ct_more(const char *name, int up, char *net, size_t nn, char *lan,
 		vm_join(c.fwd, c.nfwd, fwd, fn);
 		ct_conf_free(&c);
 	}
-	if (ct_range_of(name, &s) == 0)
-		(void)snprintf(range, rn, "%lu", (unsigned long)s);
+	if (ct_range_of(name, &s) != 0)
+		return;
+	(void)snprintf(range, rn, "%lu", (unsigned long)s);
+	ct_root_path(p, sizeof(p), name);
+	ct_disk_word(p, s, disk, dn);
 }
 
 /* A row's state word, pid and uptime: "-" each when down. */
@@ -601,6 +634,7 @@ ct_list_user(const char *user, uid_t uid, const char *name, void *arg)
 	struct stat	 sb;
 	char		 up[32], pid[16], range[16], p[PATH_MAX];
 	char		 ip[CT_IP_STR];
+	char		 disk[CT_DISK_STR];
 	const char	*w;
 	pid_t		 pp;
 	time_t		 since;
@@ -611,17 +645,21 @@ ct_list_user(const char *user, uid_t uid, const char *name, void *arg)
 	    VM_USER_MAX / 2, user, w, pid, up, "?");
 	if (*verbose) {
 		/* The range, its wrapper's group; the rest the YAML's. */
+		(void)strlcpy(disk, "?", sizeof(disk));
 		(void)strlcpy(range, "?", sizeof(range));
 		(void)snprintf(p, sizeof(p), CT_USERS "/%s/roots/%s", user,
 		    name);
-		if (lstat(p, &sb) == 0 && S_ISDIR(sb.st_mode))
+		if (lstat(p, &sb) == 0 && S_ISDIR(sb.st_mode)) {
 			(void)snprintf(range, sizeof(range), "%lu",
 			    (unsigned long)sb.st_gid);
+			(void)strlcat(p, "/" CT_ROOT, sizeof(p));
+			ct_disk_word(p, sb.st_gid, disk, sizeof(disk));
+		}
 		(void)strlcpy(ip, "-", sizeof(ip));
 		if (st == VM_UP || st == VM_TEMP)
 			ct_user_ip(user, name, ip, sizeof(ip));
-		printf(" %-6s %-18s %-6s %-4s %-*s %s", "?", "?", range, "?",
-		    CT_IP_STR - 1, ip, "?");
+		printf(" %-6s %-18s %-6s %-4s %-*s %-10s %s", "?", "?", range,
+		    "?", CT_IP_STR - 1, ip, "?", disk);
 	}
 	printf("\n");
 	return (0);
@@ -639,6 +677,7 @@ ct_list(int verbose, int all)
 	enum vm_state	 st;
 	char		 up[32], pid[16], net[8], range[16], kp[SV_PATH];
 	char		 fwd[128], lan[CT_LAN_STR], ip[CT_IP_STR];
+	char		 disk[CT_DISK_STR];
 	const char	*w;
 	pid_t		 p;
 	time_t		 since;
@@ -649,8 +688,8 @@ ct_list(int verbose, int all)
 	printf("%-*s %s%-5s %-8s %-7s %-4s", VM_NAME_MAX / 2, "name",
 	    all ? "owner            " : "", "state", "pid", "uptime", "boot");
 	if (verbose)
-		printf(" net    lan0               range  stop %-*s forward",
-		    CT_IP_STR - 1, "ip");
+		printf(" net    lan0               range  stop %-*s forward    "
+		    "disk", CT_IP_STR - 1, "ip");
 	printf("\n");
 	for (i = 0; i < n; i++) {
 		st = sv_state(&ct_kind, names[i].s, &p, &since);
@@ -664,10 +703,11 @@ ct_list(int verbose, int all)
 		if (verbose) {
 			ct_more(names[i].s, st == VM_UP || st == VM_TEMP, net,
 			    sizeof(net), lan, sizeof(lan), ip, sizeof(ip),
-			    range, sizeof(range), fwd, sizeof(fwd));
+			    range, sizeof(range), fwd, sizeof(fwd), disk,
+			    sizeof(disk));
 			ct_killed_path(names[i].s, kp, sizeof(kp));
-			printf(" %-6s %-18s %-6s %-4s %-*s %s", net, lan, range,
-			    sv_killed(kp), CT_IP_STR - 1, ip, fwd);
+			printf(" %-6s %-18s %-6s %-4s %-*s %-10s %s", net, lan,
+			    range, sv_killed(kp), CT_IP_STR - 1, ip, fwd, disk);
 		}
 		printf("\n");
 	}
@@ -1015,6 +1055,11 @@ ct_run_of(const char *name, int temp)
 	memset(&r, 0, sizeof(r));
 	if (ct_check(name, &c, &r.uid, &r.gid) != 0)
 		return (1);
+	/* root's: its disk limit laid again, one made while quota was off. */
+	if (ct_at.user == NULL && ct_disk_again(name, r.uid) != 0) {
+		ct_conf_free(&c);
+		return (1);
+	}
 	/* -P's mark is root's: a user's create has no -P. */
 	if (ct_at.user == NULL && (r.pkgnet = pkgnet_take(name)))
 		c.net = CT_NET_HOST;
@@ -1226,7 +1271,8 @@ ct_who(void)
 
 /*
  * create's arguments: <name> <image> <size>, then -n net, -a lan0's
- * address, -P pkgs, -p, in any order.  -n lan0, vmnat0 or both (vm
+ * address, -d disk (the size's disk limit replaced: ct_size), -P pkgs,
+ * -p, in any order.  -n lan0, vmnat0 or both (vm
  * create -n's), none or host; none given: lan0 when -a is and the box has
  * it, else VMNAT_BR (ct_create).  -a's one word: "<addr>/<bits> via
  * <gw> [dns <addr>]" (ct_lan_parse).
@@ -1238,6 +1284,7 @@ ct_create_args(int argc, char **argv)
 	char		*av[CT_ARGS_MAX + 8], *pkgs = NULL;
 	const char	*net = NULL, *lan = NULL, *why;
 	enum ct_net	 cn = CT_NET_BRIDGE;
+	int64_t		 disk = 0;
 	int		 i, ask = 0, nics = 0, rc;
 
 	if (argc < 3)
@@ -1249,6 +1296,13 @@ ct_create_args(int argc, char **argv)
 			net = argv[++i];
 		else if (strcmp(argv[i], "-a") == 0 && i + 1 < argc)
 			lan = argv[++i];
+		else if (strcmp(argv[i], "-d") == 0 && i + 1 < argc) {
+			if (ct_size(argv[++i], &disk) != 0) {
+				warnx("-d %s: a size: digits, then K, M, G or T",
+				    argv[i]);
+				return (2);
+			}
+		}
 		else if (strcmp(argv[i], "-P") == 0 && i + 1 < argc)
 			pkgs = argv[++i];
 		else
@@ -1280,12 +1334,12 @@ ct_create_args(int argc, char **argv)
 			return (2);
 		}
 		return (ct_who() != 0 ? 1 : ct_user_create(argv[0], argv[1],
-		    argv[2], cn, nics, lan != NULL ? &l : NULL));
+		    argv[2], cn, nics, lan != NULL ? &l : NULL, disk));
 	}
 	if (vm_root("ct") != 0 || (pkgs != NULL && vm_need(ct_need) != 0))
 		return (1);
 	if ((rc = ct_create(argv[0], argv[1], argv[2], cn, nics,
-	    lan != NULL ? &l : NULL, ask)) != 0 ||
+	    lan != NULL ? &l : NULL, disk, ask)) != 0 ||
 	    pkgs == NULL)
 		return (rc);
 	return (ct_packages(argv[0], av));

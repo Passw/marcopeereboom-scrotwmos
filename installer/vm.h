@@ -719,6 +719,9 @@ int	vt_net_if(const char *sys, const char *ifn, struct vt_taps *t,
 /* 1: a and b the same taps, one at least, by ifindex; else 0. */
 int	vt_taps_same(const struct vt_taps *a, const struct vt_taps *b);
 
+/* A size, or "-" when < 0: humanize_number's, B K M G, in 4 places. */
+void	vt_size_str(char *b, size_t n, int64_t v);
+
 /* The header's labels, or a row, in b (n bytes); the name namew wide. */
 void	vt_header(char *b, size_t n, int namew, const char *mem);
 void	vt_row(char *b, size_t n, const struct vt_view *v, int namew);

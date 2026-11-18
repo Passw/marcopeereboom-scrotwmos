@@ -1,4 +1,5 @@
-# swmtool ct create's size large: its cgroup's limits
+# swmtool ct create's size large: its cgroup's limits, its root's disk
 cpus: 4
 memory: 8G
 pids: 16384
+disk: 100G
