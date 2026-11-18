@@ -17,25 +17,27 @@
 /*
  * test_fscreen -- every F screen's keys line, help page and popup
  * (bin/swm-wl/wl_fscreen.c), on F2's own keys and popup (wl_f2.c), on
- * F3's keys, prompt row and line count (wl_f3.c) and on F10's (wl_f10.c):
- * the common keys in their order and only where they act, a screen's own
- * by its state, typed input's apart; Esc and h pinned while Left/Right
- * scroll the keys between them; the help page from the same table, every
- * state's keys; the popup's box centred, held to its rows and its width
- * as drawn, its keys routed; a line cut with its mark; the title bar's
- * alerts and world; F7's keys per state; and no parenthesis in any F1 to
- * F10 screen text.
+ * F3's keys, prompt row and line count (wl_f3.c), on F10's (wl_f10.c)
+ * and on F12's keys and rows (wl_f12.c): the common keys in their order
+ * and only where they act, a screen's own by its state, typed input's
+ * apart; Esc and h pinned while Left/Right scroll the keys between them;
+ * the help page from the same table, every state's keys; the popup's box
+ * centred, held to its rows and its width as drawn, its keys routed; a
+ * line cut with its mark; the title bar's alerts and world; F7's keys
+ * per state; and no parenthesis in any F screen's text.
  *
- * test_fscreen -r prints F1 to F10 as text, a screen per state, for a
- * reviewer to read: each screen's rows from its wl_fN.c in the frame
- * wl_panel.c draws, 112 x 30; F7's device detail and popups from a fake
- * sysfs made here.  A '#' left of the frame marks the selected row, drawn
- * inverse; the popup's dimmed background and F6's graphs are not shown.
+ * test_fscreen -r prints F1 to F10 and F12 as text, a screen per state,
+ * for a reviewer to read: each screen's rows from its wl_fN.c in the
+ * frame wl_panel.c draws, 112 x 30; F7's device detail and popups from a
+ * fake sysfs made here.  A '#' left of the frame marks the selected row,
+ * drawn inverse; the popup's dimmed background and F6's graphs are not
+ * shown.
  */
 
 #include "bin/swm-wl/wl_f1.h"
 #include "bin/swm-wl/wl_f10.h"
 #include "bin/swm-wl/wl_f11.h"	/* panel_net_head, panel_net_row */
+#include "bin/swm-wl/wl_f12.h"
 #include "bin/swm-wl/wl_f2.h"
 #include "bin/swm-wl/wl_f3.h"
 #include "bin/swm-wl/wl_f4.h"
@@ -1225,6 +1227,96 @@ render_f9(void)
 	screen = s;
 	title = ti;
 	tabs = ta;
+}
+
+/* F12 at its defaults: wl_f12.c's lines, msg a failed save's or "". */
+static const struct keys_settings	f12_s = { 21, KEYS_SET_ADAPTIVE,
+					    KEYS_SET_OFF, KEYS_SET_OFF,
+					    KEYS_SET_OFF, 25, 600, 24, 0, 0 };
+
+static void
+f12_body(int at, const char *msg)
+{
+	char	raw[RAW];
+	int	i;
+
+	frame("");
+	for (i = 1; i < F12_LINES; i++) {
+		f12_line(raw, sizeof(raw), i, &f12_s, msg);
+		body(i - 1, raw);
+	}
+	sel = 5 + f12_sel_line(at, msg[0] != '\0') - 1;
+}
+
+static void
+render_f12(void)
+{
+	int	first = 0;
+
+	screen = "F12";
+	title = " scrotwmos   MOD+F12 settings";
+	tabs = " F1   F2   F3   F4   F5   F6   F7   F8   F9   F10   F11   "
+	    "F12 settings ";
+	f12_body(0, "");
+	keysline(keys(&f12_keys, PANEL_S_ROWS, WIDTH, &first));
+	show("settings");
+
+	f12_body(F12_DELAY, "busy, press again");
+	keysline(keys(&f12_keys, PANEL_S_ROWS, WIDTH, &first));
+	show("settings, a save failed, repeat delay selected");
+
+	frame("");
+	help_page(&f12_keys, PANEL_S_ROWS, WIDTH);
+	show("help page, h on settings");
+}
+
+static void
+test_f12(void)
+{
+	struct keys_settings	 s = f12_s;
+	char			 raw[RAW];
+	int			 first = 0, row, ok = 1;
+
+	tally_check(strcmp(keys(&f12_keys, PANEL_S_ROWS, WIDTH, &first),
+	    "Esc close    Up/Down select    + increase    - decrease    "
+	    "h help") == 0, "F12: common keys, + and -, h last");
+	for (row = 0; row < F12_ROWS; row++) {
+		f12_line(raw, sizeof(raw), f12_sel_line(row, false), &s, "");
+		if (strncmp(raw, "  ", 2) != 0 || raw[2] == ' ')
+			ok = 0;
+		f12_line(raw, sizeof(raw), f12_sel_line(row, true), &s, "x");
+		if (strncmp(raw, "  ", 2) != 0 || raw[2] == ' ')
+			ok = 0;
+	}
+	f12_line(raw, sizeof(raw), 1, &s, "busy, press again");
+	tally_check(ok && strcmp(raw, "not saved  busy, press again") == 0,
+	    "F12: the selected line is a row's, a failed save first");
+	f12_step(&s, F12_TAP, 1);
+	f12_step(&s, F12_NATURAL, -1);
+	f12_step(&s, F12_PROFILE, -1);
+	f12_step(&s, F12_SPEED, 1);
+	tally_check(s.tap == KEYS_SET_ON && s.natural == KEYS_SET_OFF &&
+	    s.profile == KEYS_SET_FLAT && s.speed == KEYS_SET_SPEED_MAX,
+	    "F12: + on, - off, - flat, + stops at its top");
+	f12_step(&s, F12_CURSOR, 1);
+	f12_step(&s, F12_DELAY, -1);
+	f12_step(&s, F12_RATE, 1);
+	tally_check(s.cursor == 32 && s.delay == 550 && s.rate == 30,
+	    "F12: cursor, delay and rate a step each");
+
+	s = f12_s;
+	tally_check(f12_change(&s, F12_TAP, XKB_KEY_plus, KEY_REAL, true,
+	    true) == F12_CHANGED && s.tap == KEYS_SET_ON &&
+	    f12_change(&s, F12_TAP, XKB_KEY_minus, KEY_REAL, true, true) ==
+	    F12_CHANGED && s.tap == KEYS_SET_OFF &&
+	    f12_change(&s, F12_TAP, XKB_KEY_Left, KEY_REAL, true, true) ==
+	    F12_NONE, "F12: + and - from a real key change the row, Left not");
+	tally_check(f12_change(&s, F12_TAP, XKB_KEY_plus, KEY_PROGRAM, true,
+	    true) == F12_REFUSED && f12_change(&s, F12_TAP, XKB_KEY_minus,
+	    KEY_PROGRAM, false, true) == F12_REFUSED &&
+	    f12_change(&s, F12_TAP, XKB_KEY_plus, KEY_REAL, true, false) ==
+	    F12_REFUSED && s.tap == KEYS_SET_OFF,
+	    "F12: a program's + or -, or one on an F12 not drawn, refused");
 }
 
 /* An answer, as a screen's callback has it. */
@@ -2743,7 +2835,7 @@ main(int argc, char *argv[])
 	while ((ch = getopt(argc, argv, "r")) != -1)
 		if (ch == 'r')
 			print = true;
-	tally_plan(122);
+	tally_plan(128);
 	test_keys();
 	test_help();
 	test_popup();
@@ -2759,6 +2851,7 @@ main(int argc, char *argv[])
 	test_f8();
 	test_f8_view();
 	test_f10();
+	test_f12();
 	render();
 	render_f1();
 	render_f3();
@@ -2770,6 +2863,7 @@ main(int argc, char *argv[])
 	f8_render();
 	render_f9();
 	f10_render();
-	tally_check(parens == 0, "no parenthesis in F1 to F10 screen text");
+	render_f12();
+	tally_check(parens == 0, "no parenthesis in any F screen's text");
 	return (tally_done());
 }

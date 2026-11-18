@@ -43,6 +43,7 @@
 #include "bin/swm-wl/wl_f8.h"
 #include "bin/swm-wl/wl_f9.h"
 #include "bin/swm-wl/wl_f10.h"
+#include "bin/swm-wl/wl_f12.h"
 #include "bin/swm-wl/wl_fscreen.h"
 #include "bin/swm-wl/wl_gate.h"
 #include "lib/libsession/alert.h"
@@ -4829,152 +4830,24 @@ panel_uniconify(bool real)
 
 /*
  * F12 settings (doc/design-settings.md): the world's pointer and
- * keyboard, a row each, as in force now (settings_now).  Up and Down
- * select; Left and Right change the row selected, written to the world's
- * record at once and set on every device.  A change takes a
- * real keyboard's key on an F12 a real keyboard opened and drew
- * itself; a program's keys do nothing.
+ * keyboard, a row each, as in force now (settings_now); the rows' words
+ * and steps in wl_f12.c.  Up and Down select; + and - change the row
+ * selected, written to the world's record at once (decision 7) and set
+ * on every device.  A change takes a real keyboard's key on an F12 a
+ * real keyboard opened and drew (decision 5); a program's keys do
+ * nothing.
  */
-#define F12_SPEED	0
-#define F12_PROFILE	1
-#define F12_NATURAL	2
-#define F12_TAP		3
-#define F12_LEFT	4
-#define F12_CURSOR	5
-#define F12_DELAY	6
-#define F12_RATE	7
-#define F12_ROWS	8
-#define F12_LINES	(1 + F12_ROWS + 2)
-#define F12_DELAY_STEP	50	/* ms */
-#define F12_RATE_STEP	5	/* keys a second */
-
-static const uint16_t	f12_cursors[] = { 16, 24, 32, 48 };
 static int		f12_sel;
-static char		f12_msg[PANEL_RAW - 2];	/* a row's, less its indent */
+/* A failed save's reason, "" none: the body's first line says it. */
+static char		f12_msg[PANEL_RAW - sizeof("not saved  ")];
 
-static const char *
-f12_on(uint8_t v)
-{
-	return (v == KEYS_SET_ON ? "on" : "off");
-}
-
-static void
-f12_line(char *raw, size_t len, int idx)
-{
-	struct keys_settings	s;
-	char			v[64];
-	int			row = idx - 1;
-
-	if (idx == 0) {
-		(void)snprintf(raw, len, "Up/Down selects    Left/Right changes "
-		    "it, saved at once    Esc closes");
-		return;
-	}
-	if (idx == F12_ROWS + 2) {
-		(void)snprintf(raw, len, "  %s", f12_msg[0] != '\0' ? f12_msg :
-		    "These are this world's; each world keeps its own.");
-		return;
-	}
-	if (row < 0 || row >= F12_ROWS)
-		return;
-	settings_now(&s);
-	switch (row) {
-	case F12_SPEED:
-		(void)snprintf(v, sizeof(v), "%+.1f   (-1.0 slow, 1.0 fast)",
-		    (s.speed - 11) / 10.0);
-		break;
-	case F12_PROFILE:
-		(void)snprintf(v, sizeof(v), "%s", s.profile == KEYS_SET_FLAT ?
-		    "flat" : "adaptive");
-		break;
-	case F12_NATURAL:
-		(void)snprintf(v, sizeof(v), "%s", f12_on(s.natural));
-		break;
-	case F12_TAP:
-		(void)snprintf(v, sizeof(v), "%s", f12_on(s.tap));
-		break;
-	case F12_LEFT:
-		(void)snprintf(v, sizeof(v), "%s", f12_on(s.left));
-		break;
-	case F12_CURSOR:
-		(void)snprintf(v, sizeof(v), "%u px", s.cursor);
-		break;
-	case F12_DELAY:
-		(void)snprintf(v, sizeof(v), "%u ms before a held key repeats",
-		    s.delay);
-		break;
-	default:
-		(void)snprintf(v, sizeof(v), "%u keys a second", s.rate);
-		break;
-	}
-	(void)snprintf(raw, len, "%c %-22s %s", row == f12_sel ? '>' : ' ',
-	    row == F12_SPEED ? "pointer speed" : row == F12_PROFILE ?
-	    "pointer acceleration" : row == F12_NATURAL ?
-	    "natural scrolling" : row == F12_TAP ? "tap to click" :
-	    row == F12_LEFT ? "left-handed" : row == F12_CURSOR ?
-	    "cursor size" : row == F12_DELAY ? "key repeat delay" :
-	    "key repeat rate", v);
-}
-
-/* The row's value one step on, dir -1 or 1, in its range. */
-static void
-f12_step(struct keys_settings *s, int row, int dir)
-{
-	size_t	i, n = sizeof(f12_cursors) / sizeof(f12_cursors[0]);
-	int	v;
-
-	switch (row) {
-	case F12_SPEED:
-		v = s->speed + dir;
-		s->speed = (uint8_t)(v < 1 ? 1 : v > KEYS_SET_SPEED_MAX ?
-		    KEYS_SET_SPEED_MAX : v);
-		break;
-	case F12_PROFILE:
-		s->profile = s->profile == KEYS_SET_FLAT ? KEYS_SET_ADAPTIVE :
-		    KEYS_SET_FLAT;
-		break;
-	case F12_NATURAL:
-		s->natural = s->natural == KEYS_SET_ON ? KEYS_SET_OFF :
-		    KEYS_SET_ON;
-		break;
-	case F12_TAP:
-		s->tap = s->tap == KEYS_SET_ON ? KEYS_SET_OFF : KEYS_SET_ON;
-		break;
-	case F12_LEFT:
-		s->left = s->left == KEYS_SET_ON ? KEYS_SET_OFF : KEYS_SET_ON;
-		break;
-	case F12_CURSOR:
-		/* The first size at or past it; down, the one before. */
-		for (i = 0; i < n - 1 && f12_cursors[i] < s->cursor; i++)
-			;
-		if (dir < 0)
-			i = i > 0 ? i - 1 : 0;
-		else if (f12_cursors[i] == s->cursor && i < n - 1)
-			i++;
-		s->cursor = f12_cursors[i];
-		break;
-	case F12_DELAY:
-		v = s->delay + dir * F12_DELAY_STEP;
-		s->delay = (uint16_t)(v < KEYS_SET_DELAY_MIN ?
-		    KEYS_SET_DELAY_MIN : v > KEYS_SET_DELAY_MAX ?
-		    KEYS_SET_DELAY_MAX : v);
-		break;
-	default:
-		v = s->rate + dir * F12_RATE_STEP;
-		s->rate = (uint8_t)(v < F12_RATE_STEP ? F12_RATE_STEP :
-		    v > KEYS_SET_RATE_MAX ? KEYS_SET_RATE_MAX : v);
-		break;
-	}
-}
-
-/* A setting's save answered: not saved, the row says why. */
+/* A setting's save answered: not saved, the body says why. */
 static void
 f12_told(int rc, const char *err)
 {
 	if (rc != 0) {
 		warnx("panel 12: not saved: %s", err);
-		(void)snprintf(f12_msg, sizeof(f12_msg), "Not saved: %.*s",
-		    (int)(sizeof(f12_msg) - sizeof("Not saved: ")), err);
+		(void)strlcpy(f12_msg, err, sizeof(f12_msg));
 	}
 	if (panel_open == 12)
 		panel_draw();
@@ -4984,42 +4857,31 @@ static void
 f12_key(xkb_keysym_t sym, enum key_trust key)
 {
 	struct keys_settings	s;
-	int			dir;
 
 	if (panel_real && key == KEY_PROGRAM) {
 		warnx("panel 12: a client's keyboard cannot use F12");
 		return;
 	}
-	switch (sym) {
-	case XKB_KEY_Up:
-		if (f12_sel > 0)
-			f12_sel--;
+	if (sym == XKB_KEY_Up || sym == XKB_KEY_Down) {
+		f12_sel = panel_step(f12_sel, sym == XKB_KEY_Up ? -1 : 1,
+		    F12_ROWS - 1);
 		panel_draw();
-		return;
-	case XKB_KEY_Down:
-		if (f12_sel < F12_ROWS - 1)
-			f12_sel++;
-		panel_draw();
-		return;
-	case XKB_KEY_Left:
-		dir = -1;
-		break;
-	case XKB_KEY_Right:
-		dir = 1;
-		break;
-	default:
 		return;
 	}
-	if (!panel_may_act(key, KEY_REAL, panel_real, panel_drawn)) {
+	/* Saved, the row shows its new value; not, the body says why. */
+	settings_now(&s);
+	switch (f12_change(&s, f12_sel, sym, key, panel_real, panel_drawn)) {
+	case F12_NONE:
+		return;
+	case F12_REFUSED:
 		warnx("panel 12: a client's keyboard cannot change a setting");
 		return;
+	default:
+		break;
 	}
-	/* Saved, the row shows its new value; not, it says why. */
-	settings_now(&s);
-	f12_step(&s, f12_sel, dir);
 	f12_msg[0] = '\0';
 	if (settings_set(&s, f12_told) != 0)
-		(void)snprintf(f12_msg, sizeof(f12_msg), "Not saved: busy");
+		(void)strlcpy(f12_msg, "busy, press again", sizeof(f12_msg));
 	panel_draw();
 }
 
@@ -5065,6 +4927,10 @@ panel_keys_now(int *state)
 #endif
 		return (&f10_keys);
 	}
+	if (panel_open == 12) {
+		*state = PANEL_S_ROWS;
+		return (&f12_keys);
+	}
 	if (panel_open != 2)
 		return (NULL);
 	if (f2_open[0] != '\0') {
@@ -5106,6 +4972,8 @@ panel_sel_line(void)
 		return (f8_view_sel_line(&f8v, f8_over()));
 	if (panel_open == 9)
 		return (f9_sel_line());
+	if (panel_open == 12)
+		return (f12_sel_line(f12_sel, f12_msg[0] != '\0'));
 	if (panel_open != 2)
 		return (-1);
 	if (f2_open[0] != '\0')
@@ -5186,6 +5054,7 @@ static void
 panel_words(char *raw, size_t len, int n, int idx)
 {
 	const struct panel_keys	*k;
+	struct keys_settings	 s;
 	int			 state;
 
 	raw[0] = '\0';
@@ -5244,7 +5113,8 @@ panel_words(char *raw, size_t len, int n, int idx)
 		f11_line(&f11, time(NULL), idx, raw, len);
 		break;
 	case 12:
-		f12_line(raw, len, idx);
+		settings_now(&s);
+		f12_line(raw, len, idx, &s, f12_msg);
 		break;
 	case 9:
 		f9_line(raw, len, idx);
@@ -5608,7 +5478,7 @@ panel_draw(void)
 	char			 prompt[PANEL_RAW];
 	float			 green[4], black[4], dim[4];
 	const float		 shade[4] = { 0, 0, 0, 0.6f };
-	int			 i, c, r, w, t, fit, x0, x1, y0, y1, nl, step, skip;
+	int			 i, c, r, w, t, fit, x0, x1, y0, y1, nl, skip;
 	int			 hold, idx, sel, ask;
 
 	if (sheet != NULL)
@@ -5707,12 +5577,12 @@ panel_draw(void)
 
 	/*
 	 * The body: the panel's lines from row 5 to g.rows - 3, one row
-	 * apart (F12 two); its line 0, its keys, on the hint line at the
-	 * foot.  Typed input's prompt (panel_prompt_now) is on the last row,
-	 * a blank row over it, the lines stop above.  F1 and F9 page by the
-	 * body's height, F3 asks for more than it holds and draws the newest
-	 * that fit; what each scrolls to, or F3's count, is on the body's
-	 * bottom border.
+	 * apart; its line 0, its keys, on the hint line at the foot.  Typed
+	 * input's prompt (panel_prompt_now) is on the last row, a blank row
+	 * over it, the lines stop above.  F1 and F9 page by the body's
+	 * height, F3 asks for more than it holds and draws the newest that
+	 * fit; what each scrolls to, or F3's count, is on the body's bottom
+	 * border.
 	 */
 	panel_body = g.rows - PANEL_EDGE;	/* g.rows >= 8 here */
 	panel_width = g.cols - 6;
@@ -5734,7 +5604,6 @@ panel_draw(void)
 	    panel_open == 11 ? F11_LINES :
 	    panel_open == 12 ? F12_LINES : panel_open == 5 ? F5_LINES :
 	    PANEL_LINES;
-	step = panel_open == 12 ? 2 : 1;
 	/* F2's list scrolls under its header, line 1, held; F6's all of it. */
 	hold = 0;
 	skip = panel_open == 3 && f3_ok && panel_help == NULL ?
@@ -5775,7 +5644,7 @@ panel_draw(void)
 		panel_words(raw, sizeof(raw), panel_open, idx);
 		if (raw[0] == '\0')
 			continue;
-		r = i == 0 ? g.rows - 1 : 5 + (i - 1) * step;
+		r = i == 0 ? g.rows - 1 : 4 + i;
 		if (r > g.rows - 3 - ask && i != 0)
 			break;
 		if (i != 0 && idx == sel)
@@ -6668,7 +6537,7 @@ panel_toggle(int n, bool real)
 			f11.ask = 0;
 			ans_pass_clear(&f11.pw);
 		}
-		/* And F12's: a client's row never meets a real Left or Right. */
+		/* And F12's: a client's row never meets a real + or -. */
 		if (n == 12 && real && !panel_real)
 			f12_sel = 0;
 		/* And the list's: a client's selection, the same. */
