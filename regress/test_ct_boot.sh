@@ -67,6 +67,8 @@
 #	       rm -k refused, a later rm of the name frees both
 #   cut        a cut create's .new.<name> and range: create of the name
 #	       refused, rm takes both
+#   lock       shadow's lock on /etc/subuid a live pid's: create waits it
+#	       out; held past the wait, refused; its pid dead, removed
 #   nics       lan0 and vmnat0 bridges of the test's own net: create -n
 #	       both -a, its vmnat0 address the one past a VM's (one pool),
 #	       lan0's words and resolver in its YAML and root, no DHCP
@@ -534,10 +536,15 @@ if [ "${2:-}" = inner ]; then
 	sleep 1
 	res SEEDED "$(cat "$CD/c1/root/var/seeded" 2>&1)"
 	res SEEDOWN "$(stat -c '%u' "$CD/c1/root/var/seeded" 2>&1)"
-	# The console's getty: create linked it; an Enter, its login prompt.
+	# The console's getty: create linked it; an Enter till its login
+	# prompt is there, then Ctrl-].
 	[ -L "$CD/c1/root/etc/runit/runsvdir/default/agetty-console" ] &&
 	    res C1GETTY "linked"
-	{ sleep 2; printf '\r'; sleep 3; printf '\035'; } |
+	con_login() {
+		printf '\r'
+		grep -q 'login:' "$W/con1.out" 2> /dev/null
+	}
+	{ until_ok 15 con_login; printf '\035'; } |
 	    timeout 20 "$SWMTOOL" ct console c1 > "$W/con1.out" 2> "$W/con1.err"
 	res C1CON "$?"
 	"$SWMTOOL" ct stop c1 > /dev/null 2>&1
@@ -590,6 +597,29 @@ if [ "${2:-}" = inner ]; then
 	    res CUTGONE "yes"
 	[ -e "$CD/c1" ] || grep -q "^ct:$_r1:" /etc/subuid /etc/subgid ||
 	    res RMKGONE "yes"
+	# shadow's lock on /etc/subuid, a live pid's: create waits it out;
+	# held past the wait, refused; its pid dead, the lock removed.
+	sleep 60 &
+	_lh=$!
+	echo "$_lh" > /etc/subuid.lock
+	"$SWMTOOL" ct create c4 img-1 tiny > "$W/lk1.out" 2>&1 &
+	_lc=$!
+	# Polled till the create waits: its pid's file beside the lock.
+	until_ok 5 sh -c 'ls /etc/subuid.[0-9]* > /dev/null 2>&1'
+	rm -f /etc/subuid.lock
+	wait "$_lc"
+	res LKWAIT "$?"
+	"$SWMTOOL" ct rm c4 > /dev/null 2>&1
+	echo "$_lh" > /etc/subuid.lock
+	"$SWMTOOL" ct create c4 img-1 tiny > "$W/lk2.out" 2>&1
+	res LKHELD "$?"
+	[ -e "$CD/c4" ] && res LKMADE "yes"
+	kill "$_lh"
+	wait "$_lh" 2> /dev/null
+	"$SWMTOOL" ct create c4 img-1 tiny > "$W/lk3.out" 2>&1
+	res LKSTALE "$?"
+	[ -e /etc/subuid.lock ] && res LKLEFT "yes"
+	"$SWMTOOL" ct rm c4 > /dev/null 2>&1
 
 	# NICs: lan0 and vmnat0 of this net namespace's own, a VM's address
 	# on vmnat0 taken: the container's the next, one pool.
@@ -1016,7 +1046,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=67
+PLAN=68
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 # runbox's cgroup namespace, its cgroup2 the box's alone; the host's
@@ -1349,6 +1379,17 @@ if [ "${CUTTAKEN:-}" = 1 ] && grep -q "a cut create" "$W/cut1.out" &&
 else
 	cat "$W/cut1.out" "$W/cut2.out"
 	fail "cut create: ${CUTTAKEN:-?}, rm ${CUTRM:-?} ${CUTGONE:-kept}"
+fi
+# shadow's lock
+if [ "${LKWAIT:-}" = 0 ] && [ "${LKHELD:-0}" != 0 ] &&
+    [ -z "${LKMADE:-}" ] && grep -q "held by another" "$W/lk2.out" &&
+    [ "${LKSTALE:-}" = 0 ] && [ -z "${LKLEFT:-}" ]; then
+	pass "lock: a live holder's waited out; held past the wait," \
+	    "refused; a dead pid's removed"
+else
+	cat "$W/lk1.out" "$W/lk2.out" "$W/lk3.out"
+	fail "lock: waited ${LKWAIT:-?}, held ${LKHELD:-?}" \
+	    "${LKMADE:-not made}, stale ${LKSTALE:-?} ${LKLEFT:-removed}"
 fi
 # nics: vmnat told
 [ "${N1HUP:-}" = h ] && [ "${N2HUP:-}" = h ] &&

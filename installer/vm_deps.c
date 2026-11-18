@@ -31,6 +31,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -365,12 +366,12 @@ ct_range_scan(const char *buf, size_t len, const char *owner,
 	char			 name[256];
 	int			 r;
 
-	*next = 0;
 	if (subid_check(buf, len, err, errlen) != 0)
 		return (-1);
 	if (start == 0)
-		return (subid_free(buf, CT_RANGE_FLOOR, CT_RANGE_TOP, next, err,
-		    errlen));
+		return (subid_free(buf, *next > CT_RANGE_FLOOR ? *next :
+		    CT_RANGE_FLOOR, CT_RANGE_TOP, next, err, errlen));
+	*next = 0;
 	for (p = buf; (r = subid_line(&p, name, sizeof(name), &s, &c)) != 0;)
 		if (r == 1 && strcmp(name, owner) == 0 && s == start) {
 			if (c != CT_RANGE_IDS) {
@@ -556,6 +557,80 @@ ct_subid_starts(const char *buf, size_t len, const char *owner,
 			start[n++] = (unsigned long)s;
 		}
 	return (n);
+}
+
+/* lock's word a pid no process has now: 1, else 0. */
+static int
+subid_lock_stale(const char *lock)
+{
+	char	b[CT_LOCK_PID], *e;
+	ssize_t	n;
+	long	pid;
+	int	fd;
+
+	if ((fd = open(lock, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+	    O_CLOEXEC)) < 0)
+		return (0);
+	n = read(fd, b, sizeof(b) - 1);
+	(void)close(fd);
+	if (n <= 0)
+		return (0);
+	b[n] = '\0';
+	errno = 0;
+	pid = strtol(b, &e, 10);
+	return (errno == 0 && e != b && (*e == '\0' || *e == '\n') &&
+	    pid > 0 && kill((pid_t)pid, 0) != 0 && errno == ESRCH);
+}
+
+int
+ct_subid_lock(const char *file)
+{
+	static const struct timespec	nap = { 0, CT_LOCK_NAP_MS * 1000000L };
+	char				tmp[PATH_MAX], lock[PATH_MAX];
+	char				pid[CT_LOCK_PID];
+	int				fd, i, rc = -1;
+
+	(void)snprintf(tmp, sizeof(tmp), "%s.%ld", file, (long)getpid());
+	(void)snprintf(lock, sizeof(lock), "%s.lock", file);
+	(void)snprintf(pid, sizeof(pid), "%ld", (long)getpid());
+	(void)unlink(tmp);
+	if ((fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+	    O_CLOEXEC, 0600)) < 0) {
+		warn("%s", tmp);
+		return (-1);
+	}
+	if (write(fd, pid, strlen(pid)) != (ssize_t)strlen(pid)) {
+		warn("%s", tmp);
+		(void)close(fd);
+		goto out;
+	}
+	if (close(fd) != 0) {
+		warn("%s", tmp);
+		goto out;
+	}
+	for (i = 0; (rc = link(tmp, lock)) != 0 && errno == EEXIST &&
+	    i < CT_LOCK_TRIES; i++)
+		if (subid_lock_stale(lock))
+			(void)unlink(lock);
+		else
+			(void)nanosleep(&nap, NULL);
+	if (rc != 0 && errno == EEXIST)
+		warnx("%s: held by another useradd, usermod or swmtool: try "
+		    "again", lock);
+	else if (rc != 0)
+		warn("%s", lock);
+out:
+	(void)unlink(tmp);
+	return (rc);
+}
+
+void
+ct_subid_unlock(const char *file)
+{
+	char	lock[PATH_MAX];
+
+	(void)snprintf(lock, sizeof(lock), "%s.lock", file);
+	(void)unlink(lock);
 }
 
 /* n big-endian bytes at p. */

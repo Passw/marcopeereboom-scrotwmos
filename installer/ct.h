@@ -373,8 +373,8 @@ void	ct_conf_free(struct ct_conf *c);
  * buf, len bytes, a subordinate id file's words (vm_deps.c): with start
  * not 0, a line <owner>:<start>:CT_RANGE_IDS in [CT_RANGE_FLOOR,
  * CT_RANGE_TOP) that meets no other line, else -1 and why in err; with
- * start 0, the lowest CT_RANGE_IDS aligned start that meets no line into
- * *next.  0, or -1.
+ * start 0, the lowest CT_RANGE_IDS aligned start from *next up
+ * (CT_RANGE_FLOOR at least) that meets no line into *next.  0, or -1.
  */
 int	ct_range_scan(const char *buf, size_t len, const char *owner,
 	    unsigned long start, unsigned long *next, char *err,
@@ -401,11 +401,12 @@ int	ct_subid_edit(const char *buf, size_t len, const char *owner,
 int	ct_subid_retire(const char *buf, size_t len, const char *owner,
 	    char **out, size_t *olen);
 /*
- * A range spent for good, a deny's or a user's rm's: CT_SPENT's, no
- * user's name, never claimed back as a create's CT_RETIRED is.  coalesce:
- * buf with its CT_SPENT lines merged where one range ends at the next's
- * start, after the rest as it was: into *out (malloc'd), *olen bytes, so
- * every deny and rm leaves the files no longer.  0, or -1 (errno).
+ * A range spent for good, a deny's, a user's rm's or a failed create's:
+ * CT_SPENT's, no user's name, never claimed back as a create's
+ * CT_RETIRED is.  coalesce: buf with its CT_SPENT lines merged where one
+ * range ends at the next's start, after the rest as it was: into *out
+ * (malloc'd), *olen bytes, so every deny, rm and failure leaves the
+ * files no longer.  0, or -1 (errno).
  */
 #define CT_SPENT	"-spent"
 /* A file read for its retire, deny's or rm's: past a reader's limit. */
@@ -418,6 +419,19 @@ int	ct_subid_coalesce(const char *buf, size_t len, char **out,
  */
 int	ct_subid_starts(const char *buf, size_t len, const char *owner,
 	    unsigned long *start, int max);
+
+/*
+ * file's lock, shadow's own (vm_deps.c): <file>.lock made by a link of
+ * a file of this pid's, as commonio takes it, so useradd and usermod
+ * wait on this as on each other.  One held is waited on, CT_LOCK_TRIES
+ * naps of CT_LOCK_NAP_MS at most; one whose pid is no process's is
+ * removed, as shadow removes it.  0, or -1 said.
+ */
+#define CT_LOCK_TRIES	30
+#define CT_LOCK_NAP_MS	100
+#define CT_LOCK_PID	24	/* the lock's word, a pid's digits */
+int	ct_subid_lock(const char *file);
+void	ct_subid_unlock(const char *file);
 
 /*
  * owner's range, uid and gid its first ids (vm_range.c): /etc/subuid's

@@ -44,6 +44,10 @@
  *   rootless  ct_subid_retire, ct_subid_starts, ct_range_scan as a
  *	       user's place (vm_deps.c), the helper's wire (ct_place_req_ok)
  *	       and what a user's YAML may not have (ct_user_refuse)
+ *   spent     a failed create's range spent and merged: 4000 leave one
+ *	       line; ct_range_new's start free in both files, they apart;
+ *	       shadow's lock (ct_subid_lock): a dead pid's removed, a live
+ *	       one's waited on and refused
  *   net       vmnat's wire (ct_nat_req_ok), a user's YAML that asks for
  *	       its NICs, root's record of them (vmnat's), the record's
  *	       grants (ct allow -f, -l), a user's port's pin (vm_pins)
@@ -389,6 +393,7 @@ t_range(void)
 	    sizeof(why));
 	tally_check(rc == 0 && next == 1073807360, "range: free, the first "
 	    "gap from 2^30: %lu (%s)", next, why);
+	next = 0;
 	rc = ct_range_scan("marco:100000:65536\n", 19, ct_at.owner, 0, &next,
 	    why, sizeof(why));
 	tally_check(rc == 0 && next == 1073741824, "range: a stock subuid's "
@@ -1489,6 +1494,135 @@ t_rootless(void)
 }
 
 /*
+ * a and b, two subordinate id files' words: the start ct_range_new
+ * takes, each file's lowest free one from the other's up till neither
+ * moves it.  0 said by why.
+ */
+static unsigned long
+both_next(const char *a, const char *b, char *why, size_t wn)
+{
+	const char	*f[2] = { a, b };
+	unsigned long	 next = 0, was;
+	int		 i;
+
+	do {
+		was = next;
+		for (i = 0; i < 2; i++)
+			if (ct_range_scan(f[i], strlen(f[i]), CT_RETIRED, 0,
+			    &next, why, wn) != 0)
+				return (0);
+	} while (next != was);
+	return (next);
+}
+
+/*
+ * A failed create's range, as ct_range_new and the failure take it in
+ * *f: added CT_RETIRED's, moved to CT_SPENT, the file coalesced.  0, or
+ * -1.
+ */
+static int
+fail_once(char **f, size_t *n)
+{
+	unsigned long	 next = 0;
+	char		 why[256], *a, *b;
+	size_t		 al, bl;
+
+	if (ct_range_scan(*f, *n, CT_RETIRED, 0, &next, why,
+	    sizeof(why)) != 0 || ct_subid_edit(*f, *n, CT_RETIRED, next, 1,
+	    &a, &al) < 0)
+		return (-1);
+	if (ct_subid_edit(a, al, CT_RETIRED, next, 0, &b, &bl) != 1) {
+		free(a);
+		return (-1);
+	}
+	free(a);
+	if (ct_subid_edit(b, bl, CT_SPENT, next, 1, &a, &al) < 0) {
+		free(b);
+		return (-1);
+	}
+	free(b);
+	if (ct_subid_coalesce(a, al, &b, &bl) != 0) {
+		free(a);
+		return (-1);
+	}
+	free(a);
+	free(*f);
+	*f = b;
+	*n = bl;
+	return (0);
+}
+
+/* Past the 3449 failures a -: line each would take to fill the file. */
+#define T_FAILS	4000
+
+/*
+ * A create's range: failures spent and merged, the files no longer for
+ * them; the files apart after a crash between their renames; shadow's
+ * lock, a stale one removed, a held one waited on and refused.
+ */
+static void
+t_spent(void)
+{
+	const char	*drift = "-:1073741824:65536\n";
+	const char	*one = "ct:1073741824:65536\n"
+	    "-spent:1073807360:262144000\n";
+	char		 lock[PATH_MAX + 8], file[PATH_MAX], why[256], *f, *b;
+	unsigned long	 s;
+	size_t		 n, bn;
+	pid_t		 pid;
+	int		 i, fd, rc;
+
+	if ((f = strdup("ct:1073741824:65536\n")) == NULL) {
+		tally_fail("strdup");
+		return;
+	}
+	n = strlen(f);
+	for (i = 0; i < T_FAILS && fail_once(&f, &n) == 0; i++)
+		;
+	tally_check(i == T_FAILS && n == strlen(one) &&
+	    strncmp(f, one, n) == 0, "spent: %d failed creates, one -spent "
+	    "line (%d: %.*s)", T_FAILS, i, (int)n, f);
+	rc = fail_once(&f, &n);
+	tally_check(rc == 0 && n == strlen(one) && strstr(f,
+	    "-spent:1073807360:262209536\n") != NULL, "spent: one more "
+	    "merged, the file no longer (%zu bytes)", n);
+	free(f);
+
+	s = both_next(drift, "", why, sizeof(why));
+	tally_check(s == 1073807360UL, "drift: a line in subuid alone: the "
+	    "start past it, free in both (%lu %s)", s, s == 0 ? why : "");
+	s = both_next("", drift, why, sizeof(why));
+	tally_check(s == 1073807360UL, "drift: a line in subgid alone: the "
+	    "same (%lu %s)", s, s == 0 ? why : "");
+	s = both_next(drift, "-:1073807360:65536\n", why, sizeof(why));
+	tally_check(s == 1073872896UL, "drift: each file a line of its own: "
+	    "the start past both (%lu %s)", s, s == 0 ? why : "");
+
+	(void)snprintf(file, sizeof(file), "%s/subuid", W);
+	(void)snprintf(lock, sizeof(lock), "%s.lock", file);
+	if ((pid = fork()) == 0)
+		_exit(0);
+	(void)waitpid(pid, NULL, 0);
+	if ((fd = open(lock, O_WRONLY | O_CREAT | O_EXCL, 0600)) >= 0) {
+		(void)dprintf(fd, "%ld", (long)pid);
+		(void)close(fd);
+	}
+	rc = ct_subid_lock(file);
+	b = NULL;
+	if (rc == 0 && (fd = open(lock, O_RDONLY)) >= 0)
+		(void)vm_fd_read(fd, lock, CT_LOCK_PID, &b, &bn);
+	tally_check(rc == 0 && b != NULL && strtol(b, NULL, 10) ==
+	    (long)getpid(), "lock: a dead pid's removed, the lock this "
+	    "pid's (%d %s)", rc, b != NULL ? b : "none");
+	free(b);
+	rc = ct_subid_lock(file);
+	tally_check(rc == -1 && access(lock, F_OK) == 0, "lock: one a live "
+	    "pid holds waited on, then refused, kept (%d)", rc);
+	ct_subid_unlock(file);
+	tally_check(access(lock, F_OK) != 0, "lock: let go");
+}
+
+/*
  * vmnat's socket for a user's containers: its wire (ct_nat_req_ok), a
  * user's YAML that asks (asked), root's record (its NICs, not asked),
  * the record's grants, and a user's port's pin, CT_VETH_UHOST's.
@@ -1700,7 +1834,7 @@ main(int argc, char **argv)
 	/* test_ct_boot's: an image sealed as its build seals it. */
 	if (argc == 4 && strcmp(argv[1], "seal") == 0)
 		return (seal_inner(argv[2], argv[3]));
-	tally_plan(218);
+	tally_plan(226);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
@@ -1722,6 +1856,7 @@ main(int argc, char **argv)
 	t_sum();
 	t_dhcp_id();
 	t_rootless();
+	t_spent();
 	t_net();
 	(void)snprintf(b, sizeof(b), "rm -rf -- %s", W);
 	(void)system(b);

@@ -133,46 +133,6 @@ ct_taken(const char *name)
 	return (0);
 }
 
-/*
- * file's lock, shadow's own: <file>.lock made by a link, as commonio
- * takes it, so useradd and usermod wait on this as on each other.  0,
- * or -1 said.
- */
-static int
-subid_lock(const char *file)
-{
-	char	tmp[PATH_MAX], lock[PATH_MAX], pid[24];
-	int	fd, rc;
-
-	(void)snprintf(tmp, sizeof(tmp), "%s.%ld", file, (long)getpid());
-	(void)snprintf(lock, sizeof(lock), "%s.lock", file);
-	(void)snprintf(pid, sizeof(pid), "%ld", (long)getpid());
-	(void)unlink(tmp);
-	if ((fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
-	    O_CLOEXEC, 0600)) < 0) {
-		warn("%s", tmp);
-		return (-1);
-	}
-	rc = write(fd, pid, strlen(pid)) == (ssize_t)strlen(pid) &&
-	    close(fd) == 0 ? link(tmp, lock) : -1;
-	if (rc != 0 && errno == EEXIST)
-		warnx("%s: held by another useradd, usermod or swmtool: try "
-		    "again; a stale one, its pid's, is removed by hand", lock);
-	else if (rc != 0)
-		warn("%s", lock);
-	(void)unlink(tmp);
-	return (rc);
-}
-
-static void
-subid_unlock(const char *file)
-{
-	char	lock[PATH_MAX];
-
-	(void)snprintf(lock, sizeof(lock), "%s.lock", file);
-	(void)unlink(lock);
-}
-
 /* buf, n bytes, beside file and renamed over it, root's, 0644; synced. */
 static int
 subid_write(const char *file, const char *buf, size_t n)
@@ -214,7 +174,7 @@ subid_begin(struct subid_io *io)
 
 	memset(io, 0, sizeof(*io));
 	for (; io->locked < 2; io->locked++)
-		if (subid_lock(ct_subid[io->locked]) != 0)
+		if (ct_subid_lock(ct_subid[io->locked]) != 0)
 			return (-1);
 	/* Past VM_SUBID_MAX read still: the coalesce may bring it back. */
 	for (i = 0; i < 2; i++) {
@@ -271,7 +231,7 @@ subid_end(struct subid_io *io, int commit)
 		rc = 0;
 	}
 	while (io->locked-- > 0)
-		subid_unlock(ct_subid[io->locked]);
+		ct_subid_unlock(ct_subid[io->locked]);
 	for (i = 0; i < 2; i++) {
 		free(io->old[i]);
 		free(io->out[i]);
@@ -282,7 +242,8 @@ subid_end(struct subid_io *io, int commit)
 /*
  * io's old with owner's line at start added (add) or taken out, into
  * io's out; with to not NULL, owner's taken out and to's added: the
- * range moved from one name to another.  0, or -1 said.
+ * range moved from one name to another, in a file that had it.  0, or
+ * -1 said.
  */
 static int
 subid_edit(struct subid_io *io, const char *owner, const char *to,
@@ -290,15 +251,15 @@ subid_edit(struct subid_io *io, const char *owner, const char *to,
 {
 	char	*mid;
 	size_t	 mlen;
-	int	 i;
+	int	 i, had;
 
 	for (i = 0; i < 2; i++) {
-		if (ct_subid_edit(io->old[i], io->olen[i], owner, start,
-		    to != NULL ? 0 : add, &io->out[i], &io->len[i]) < 0) {
+		if ((had = ct_subid_edit(io->old[i], io->olen[i], owner, start,
+		    to != NULL ? 0 : add, &io->out[i], &io->len[i])) < 0) {
 			warn("%s", ct_subid[i]);
 			return (-1);
 		}
-		if (to == NULL)
+		if (to == NULL || !had)
 			continue;
 		mid = io->out[i];
 		mlen = io->len[i];
@@ -338,38 +299,40 @@ ct_range_new(const char *owner)
 {
 	struct subid_io	io;
 	char		why[256];
-	unsigned long	next[2];
+	unsigned long	next = 0, was;
 	int		i;
 
 	if (subid_begin(&io) != 0) {
 		(void)subid_end(&io, 0);
 		return (0);
 	}
-	for (i = 0; i < 2; i++)
-		if (ct_range_scan(io.old[i], io.olen[i], owner, 0, &next[i],
-		    why, sizeof(why)) != 0) {
-			warnx("%s: %s", ct_subid[i], why);
-			(void)subid_end(&io, 0);
-			return (0);
-		}
-	if (next[0] != next[1]) {
-		warnx("/etc/subuid's first free range, %lu, is not "
-		    "/etc/subgid's, %lu", next[0], next[1]);
-		(void)subid_end(&io, 0);
-		return (0);
-	}
-	if (subid_edit(&io, owner, NULL, next[0], 1) != 0) {
+	/*
+	 * Each file's lowest free start from the other's up, till neither
+	 * moves it: one free in both, though a crash between the two
+	 * renames left the files apart.
+	 */
+	do {
+		was = next;
+		for (i = 0; i < 2; i++)
+			if (ct_range_scan(io.old[i], io.olen[i], owner, 0,
+			    &next, why, sizeof(why)) != 0) {
+				warnx("%s: %s", ct_subid[i], why);
+				(void)subid_end(&io, 0);
+				return (0);
+			}
+	} while (next != was);
+	if (subid_edit(&io, owner, NULL, next, 1) != 0) {
 		(void)subid_end(&io, 0);
 		return (0);
 	}
 	if (subid_end(&io, 1) != 0)
 		return (0);
 	if (strcmp(owner, CT_RETIRED) != 0 &&
-	    ct_range(owner, (uid_t)next[0], (gid_t)next[0]) != 0) {
-		(void)subid_put(owner, next[0], 0);
+	    ct_range(owner, (uid_t)next, (gid_t)next) != 0) {
+		(void)subid_put(owner, next, 0);
 		return (0);
 	}
-	return (next[0]);
+	return (next);
 }
 
 /*
@@ -841,8 +804,9 @@ resolv_put(int rootfd, const char *dns)
 
 /*
  * The root at rootfd's console getty on, CT_SVDIR's CT_CONSOLE_SV link,
- * the root's owner's, when its image ships the service: one built
- * before ct image build laid the link has none.  0, or -1 said.
+ * the root's owner's, when its image ships the service and CT_SVDIR:
+ * one built before ct image build laid the link has none.  0, or -1
+ * said.
  */
 static int
 console_on(int rootfd)
@@ -856,6 +820,9 @@ console_on(int rootfd)
 	(void)close(d);
 	if (fstat(rootfd, &sb) != 0 || (d = openat_beneath(rootfd,
 	    CT_SVDIR + 1, O_RDONLY | O_DIRECTORY, 0, 0)) < 0) {
+		/* No runsvdir of its own: nothing would run the getty. */
+		if (errno == ENOENT)
+			return (0);
 		warn(CT_SVDIR);
 		return (-1);
 	}
@@ -1604,13 +1571,13 @@ cut_reclaim(const char *name)
 	return (1);
 }
 
-/* The user's range start spent: CT_SPENT's, never given again. */
+/* from's range start spent: CT_SPENT's, never given again. */
 static int
-subid_retire(unsigned long start)
+subid_retire(const char *from, unsigned long start)
 {
 	struct subid_io	io;
 
-	if (subid_begin(&io) != 0 || subid_edit(&io, ct_at.owner, CT_SPENT,
+	if (subid_begin(&io) != 0 || subid_edit(&io, from, CT_SPENT,
 	    start, 1) != 0) {
 		(void)subid_end(&io, 0);
 		return (-1);
@@ -1707,7 +1674,7 @@ place_lock(int *lk, char *why, size_t wn)
  * maps it while it is laid), then renamed to roots/<name> by directory fd,
  * never over one there (RENAME_NOREPLACE), the range then the user's.
  * Nothing written in the user's ct/.  On a failure the copy gone, the
- * range left CT_RETIRED.  The range's start in *start; 0, or -1 with why
+ * range spent.  The range's start in *start; 0, or -1 with why
  * in why.
  */
 int
@@ -1779,9 +1746,14 @@ ct_place_create(const char *name, const char *image, unsigned long *start,
 	if (rfd >= 0)
 		(void)close(rfd);
 	(void)remove_beneath(AT_FDCWD, priv);
-	/* A failure's range stays CT_RETIRED: never freed, never given. */
-	if (rc != 0)
+	/*
+	 * A failure's range spent, never given: merged with the spent one
+	 * next to it, so failures leave the files no longer.
+	 */
+	if (rc != 0) {
+		(void)subid_retire(CT_RETIRED, *start);
 		*start = 0;
+	}
 out:
 	(void)close(lk);
 	return (rc);
@@ -1823,7 +1795,7 @@ clone_copy(const char *src, const char *priv, int pfd, unsigned long from,
  * range's while the child copies; root's again, 0700, before the root
  * in it is judged (a directory, the new range's) and renamed by
  * directory fd, never over one there.  On a failure the copy gone, the
- * range left retired.  The new range's start in *start; 0, or -1 with
+ * range spent.  The new range's start in *start; 0, or -1 with
  * why.
  */
 int
@@ -1895,9 +1867,14 @@ undo:
 	if (rfd >= 0)
 		(void)close(rfd);
 	(void)remove_beneath(AT_FDCWD, priv);
-	/* A failure's range stays CT_RETIRED: never freed, never given. */
-	if (rc != 0)
+	/*
+	 * A failure's range spent, never given: merged with the spent one
+	 * next to it, so failures leave the files no longer.
+	 */
+	if (rc != 0) {
+		(void)subid_retire(CT_RETIRED, *start);
 		*start = 0;
+	}
 out:
 	(void)close(lk);
 	return (rc);
@@ -1931,7 +1908,7 @@ ct_place_rm(const char *name, char *why, size_t wn)
 		;
 	else if (remove_beneath(AT_FDCWD, p) != 0)
 		(void)snprintf(why, wn, "%s: %s", name, strerror(errno));
-	else if (subid_retire(start) != 0)
+	else if (subid_retire(ct_at.owner, start) != 0)
 		(void)snprintf(why, wn, "%s: its range not retired", name);
 	else
 		rc = 0;

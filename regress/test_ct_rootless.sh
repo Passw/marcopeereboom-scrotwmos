@@ -31,7 +31,7 @@
 #   create     ctu's create -n none and -n host by the place helper: roots/
 #	       <name> its new range's (ctu's subuid and subgid lines), the
 #	       YAML, password and seed ctu's in ct/; a create failed past
-#	       its range leaves it retired, never given again
+#	       its range leaves it spent, never given again
 #   run        ctu's start: through runsvdir-ctu, pid 1 the range's root,
 #	       seccomp, in <uid>/<name>/ct; exec id -u 0, lo alone; the seed
 #	       copied in, its root's alone, read by rc.local; ct list; net host the
@@ -57,13 +57,15 @@
 #	       on eth0, its record, the resolver bound; stopped: the keeper
 #	       gone; ctu's own list -v shows n1's and n3's addresses
 #	       (vmnat's record and lease, ctu's group's to read), ctv
-#	       reads neither
+#	       reads neither; ctu writes no file or link in the record's
+#	       directory; 0700 at a HUP for a shared primary group, a
+#	       group with members, no group of ctu's name
 #   deny       refused while up; -f: pid 1, strays of the range, a
 #	       respawner, ctu's namespace fd holder killed, a zombie no
 #	       matter, ctu's supervise link to a root file not followed;
 #	       the ranges retired in both files, useradd's line kept, the
-#	       record, place, service and cgroup gone; allow again: a new
-#	       range
+#	       record, place, service and cgroup gone, vmnat's directories
+#	       of ctu's at its start; allow again: a new range
 #   sum        a tampered image and one with no sum refused for a
 #	       user's create, as root's create refuses them
 #   hook       fill's 06-vm.sh: ctu's container stopped as ctu, its
@@ -278,13 +280,12 @@ if [ "${2:-}" = inner ]; then
 	    2>&1 || res U1VREAD "refused"
 	as "$U" ls "$CU/ctu/roots/u1/root" > /dev/null 2>&1 ||
 	    res U1UREAD "refused"
-	# A create that fails after its range is made: the range stays
-	# retired, and the next create gets the one past it.
+	# A create that fails after its range is made: the range spent,
+	# and the next create gets the one past it.
 	as "$U" "$SWMTOOL" ct create f1 img-bad tiny -n none \
 	    > "$W/f1.out" 2>&1
 	res F1CREATE "$?"
-	res F1SUB "$(grep -c "^-:1073938432:65536$" /etc/subuid /etc/subgid |
-	    tr '\n' ' ')"
+	res F1SUB "$(spent 1073938432)"
 	as "$U" "$SWMTOOL" ct create u4 img-1 tiny -n none > "$W/u4.out" 2>&1
 	res S4 "$(stat -c %u "$CU/ctu/roots/u4/root" 2>/dev/null)"
 	ls -a "$CU/ctu/roots" > "$W/roots.ls" 2>&1
@@ -393,7 +394,7 @@ if [ "${2:-}" = inner ]; then
 		    awk -v lo="${_s3:-0}" '$1 < lo || $1 >= lo + 65536 ||
 		    $2 < lo || $2 >= lo + 65536' | wc -l)"
 	else
-		res C3 "refused $(grep -c "^-:1074135040:65536$" /etc/subuid)"
+		res C3 "refused $(spent 1074135040)"
 	fi
 	res C3LEAK "$(grep -rl swmsecret "$CU/ctu/roots/c3/root" 2>/dev/null |
 	    wc -l) $(stat -c '%u %a' "$W/secret" "$W/secret/word" |
@@ -510,6 +511,35 @@ if [ "${2:-}" = inner ]; then
 	# ctu's own list -v reads vmnat's record (its own group's); ctv not.
 	as "$U" "$SWMTOOL" ct list -v > "$W/n1list.out" 2>&1
 	as "$V" cat "$_nr/ctu/n1.yaml" > /dev/null 2>&1 || res N1VREC "no"
+	# Its directory ctu's group's to read, never to write: no file, no
+	# link planted.  Not ctu's own group alone (a second account's
+	# primary group, a group with members, none of ctu's name): 0700,
+	# root's, as vmnat's HUP lays it again from the accounts now.
+	res N1GID "$(stat -c %g "$_nr/ctu" 2>&1)"
+	as "$U" touch "$_nr/ctu/x" 2>/dev/null && res N1UWRITE "wrote"
+	as "$U" ln -s /etc/shadow "$_nr/ctu/n9.yaml" 2>/dev/null &&
+	    res N1ULINK "planted"
+	nat_dir_is() {
+		[ "$(stat -c '%g %a' "$_nr/ctu" 2>/dev/null)" = "$1" ]
+	}
+	nat_dir_after() {
+		kill -HUP "$_vn"
+		until_ok 10 nat_dir_is "$1"
+		stat -c '%g %a' "$_nr/ctu" 2>&1
+	}
+	cp /etc/passwd "$W/passwd.keep"
+	cp /etc/group "$W/group.keep"
+	echo "ctw:x:64203:$U::/:/sbin/nologin" >> /etc/passwd
+	res N1SHARED "$(nat_dir_after '0 700')"
+	cp "$W/passwd.keep" /etc/passwd
+	res N1BACK "$(nat_dir_after "$U 750")"
+	sed -i "s/^ctu:x:$U:\$/ctu:x:$U:ctv/" /etc/group
+	res N1MEMBERS "$(nat_dir_after '0 700')"
+	cp "$W/group.keep" /etc/group
+	sed -i "s/^ctu:x:$U:\$/ctux:x:$U:/" /etc/group
+	res N1NOGROUP "$(nat_dir_after '0 700')"
+	cp "$W/group.keep" /etc/group
+	res N1BACK2 "$(nat_dir_after "$U 750")"
 	res N1KEYS "$(sed -n 's/^\(vmnat0\|lan0\): //p; s/^  - tcp/tcp/p' \
 	    "$_nr/ctu/n1.yaml" 2>&1 | tr -d '"')"
 	res N1NICS "$(as "$U" "$SWMTOOL" ct exec n1 ls /sys/class/net 2>&1)"
@@ -638,6 +668,16 @@ if [ "${2:-}" = inner ]; then
 	    /var/service/runsvdir-ctu "$CG/$U" /run/ct-users/ctu; do
 		[ -e "$_p" ] && res LEFT "$_p"
 	done
+	# vmnat's start prunes: ctu's record and lease directories gone
+	# with the deny, none left for a gid given again.
+	nat_dirs_gone() {
+		[ ! -e "$_nr/ctu" ] && [ ! -e /run/ct-users-net/ctu ]
+	}
+	"$SWMTOOL" vmnat > "$W/vmnat2.out" 2>&1 &
+	_vn=$!
+	until_ok 10 nat_dirs_gone && res NATGONE "gone"
+	kill "$_vn" 2>/dev/null
+	wait "$_vn" 2>/dev/null
 	pgrep -u "$U" > /dev/null && res UPROCS "left"
 	"$SWMTOOL" ct allow ctu > "$W/allow2.out" 2>&1
 	res ALLOW2 "$?"
@@ -716,7 +756,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=52
+PLAN=53
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 if [ "$(readlink /proc/self/ns/cgroup)" = "$(readlink /proc/1/ns/cgroup)" ]; then
@@ -823,7 +863,7 @@ fi
 if [ "${F1CREATE:-}" = 1 ] && grep -q "f1: no resolv.conf" "$W/f1.out" &&
     [ "${F1SUB:-}" = "/etc/subuid:1 /etc/subgid:1 " ] &&
     [ "${S4:-}" = 1074003968 ]; then
-	pass "create: a failed one's range left retired, never given again"
+	pass "create: a failed one's range spent, never given again"
 else
 	cat "$W/f1.out" "$W/u4.out"
 	fail "create: failed ${F1CREATE:-?}, its line '${F1SUB:-}', the next" \
@@ -995,7 +1035,7 @@ else
 	fail "clone: rm '${C2RM:-}', retired '${C2RET:-}', ${C2LEFT:-}"
 fi
 case "${C3:-}" in
-"made 0"|"refused 1") _c3ok=1 ;;
+"made 0"|"refused /etc/subuid:1 /etc/subgid:1 ") _c3ok=1 ;;
 *) _c3ok= ;;
 esac
 if [ -n "$_c3ok" ] && [ "${C3LEAK:-}" = "0 0 700 0 644 swmsecret" ] &&
@@ -1077,6 +1117,19 @@ else
 	fail "net: ctu's list -v ip n1 '${N1UIP:-}', n3 '${N3UIP:-}';" \
 	    "ctv read the record ${N1VREC:-yes}, the lease ${N3VLEASE:-yes}"
 fi
+if [ "${N1GID:-}" = "$U" ] && [ -z "${N1UWRITE:-}" ] &&
+    [ -z "${N1ULINK:-}" ] && [ "${N1SHARED:-}" = "0 700" ] &&
+    [ "${N1BACK:-}" = "$U 750" ] && [ "${N1MEMBERS:-}" = "0 700" ] &&
+    [ "${N1NOGROUP:-}" = "0 700" ] && [ "${N1BACK2:-}" = "$U 750" ]; then
+	pass "net: the record's directory ctu's group's, no file or link" \
+	    "of ctu's in it; 0700 for a shared group, members, no own group"
+else
+	cat "$W/vmnat.out"
+	fail "net: the record's directory gid ${N1GID:-?}," \
+	    "ctu ${N1UWRITE:-} ${N1ULINK:-}; shared '${N1SHARED:-}'," \
+	    "back '${N1BACK:-}', members '${N1MEMBERS:-}', no group" \
+	    "'${N1NOGROUP:-}', back '${N1BACK2:-}'"
+fi
 if [ "${N3CREATE:-}" = 0 ] && [ "${N3START:-}" = 0 ] &&
     [ "${N3LEASE:-}" = "10.9.0.50/24" ] && [ "${N3ADDR:-0}" -ge 1 ] &&
     [ -n "${N3RESOLV:-}" ] &&
@@ -1122,12 +1175,13 @@ fi
 if [ "${RETIRED:-}" = "/etc/subuid:2 /etc/subgid:2 " ] &&
     [ "${UGONE:-}" = "/etc/subuid:1 /etc/subgid:1 " ] &&
     [ "${UKEEP:-}" = "/etc/subuid:1 /etc/subgid:1 " ] &&
-    [ -z "${LEFT:-}" ]; then
+    [ -z "${LEFT:-}" ] && [ "${NATGONE:-}" = gone ]; then
 	pass "deny: its ranges retired in both files, useradd's line kept;" \
-	    "record, place, service, cgroup gone"
+	    "record, place, service, cgroup, vmnat's directories gone"
 else
 	fail "deny: retired '${RETIRED:-}', ctu's '${UGONE:-}' (useradd's" \
-	    "'${UKEEP:-}'), left ${LEFT:-}"
+	    "'${UKEEP:-}'), left ${LEFT:-}" \
+	    "${NATGONE:-vmnat's directories left}"
 fi
 if [ "${ALLOW2:-}" = 0 ] && [ "${U3CREATE:-}" = 0 ] &&
     [ "${S3:-}" = 1074397184 ]; then

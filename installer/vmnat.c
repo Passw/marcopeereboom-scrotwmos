@@ -602,10 +602,10 @@ nat_path(char *b, size_t n, const char *user, const char *name,
 /*
  * top/<user>/, made when missing, and top, root's: top 0711, listed by
  * no user; <user>/ 0750, its group the user's own (useradd's group of
- * the user's name, no members, not gid 0), so their own ct list -v
- * reads their record and lease and no other user's, and they write
- * none.  A user with no group of their own: 0700, root's alone.  0, or
- * -1 (errno).
+ * the user's name, no members, no other account's primary group, not
+ * gid 0), so their own ct list -v reads their record and lease and no
+ * other user's, and they write none.  A user with no group of their
+ * own, or no account now: 0700, root's alone.  0, or -1 (errno).
  */
 static int
 nat_user_dir(const char *top, const char *user)
@@ -619,6 +619,11 @@ nat_user_dir(const char *top, const char *user)
 	    (gr = getgrgid(pw->pw_gid)) != NULL &&
 	    strcmp(gr->gr_name, user) == 0 && gr->gr_mem[0] == NULL)
 		gid = pw->pw_gid;
+	setpwent();
+	while (gid != 0 && (pw = getpwent()) != NULL)
+		if (pw->pw_gid == gid && strcmp(pw->pw_name, user) != 0)
+			gid = 0;
+	endpwent();
 	if ((mkdir(top, 0711) != 0 && errno != EEXIST) || (t = open(top,
 	    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0)
 		return (-1);
@@ -1408,8 +1413,9 @@ nat_prune(void)
 	struct vm_name		*u;
 	struct dirent		*d;
 	DIR			*dp;
+	static const char	*const top[2] = { CT_NAT_RUN, CT_NAT_DIR };
 	char			 p[PATH_MAX];
-	int			 k, i;
+	int			 k, i, j;
 
 	if ((k = nat_recs(&r)) < 0)
 		return;
@@ -1428,12 +1434,19 @@ nat_prune(void)
 		    VMNAT_BR, r[i].user, r[i].name);
 	}
 	free(r);
-	/* A user's directory with no record left: gone (ENOTEMPTY kept). */
+	/*
+	 * A user's directories with no record left gone, a deny's too; the
+	 * rest's group the account's now (nat_user_dir), so a removed
+	 * user's gid, given again, reads none of theirs.
+	 */
 	if ((k = ct_nat_users(&u)) > 0) {
-		for (i = 0; i < k; i++) {
-			(void)snprintf(p, sizeof(p), CT_NAT_DIR "/%s", u[i].s);
-			(void)rmdir(p);
-		}
+		for (i = 0; i < k; i++)
+			for (j = 0; j < 2; j++) {
+				(void)snprintf(p, sizeof(p), "%s/%s", top[j],
+				    u[i].s);
+				if (rmdir(p) != 0 && errno == ENOTEMPTY)
+					(void)nat_user_dir(top[j], u[i].s);
+			}
 		free(u);
 	}
 	if ((dp = opendir(CT_NAT_KEEP_CG)) == NULL)
