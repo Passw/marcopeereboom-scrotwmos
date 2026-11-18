@@ -46,7 +46,7 @@
 #define F8_L_THREADS	3	/* a bar a thread */
 #define F8_L_TEMP	4	/* the cpu's temperature, a graph */
 #define F8_L_MEM	6	/* the memory used, a bar */
-#define F8_GRAPH_COL	50
+#define F8_GRAPH_COL	53
 
 /* What the head says, as sampled. */
 struct f8_head {

@@ -34,11 +34,14 @@
  * line has that mode's keys alone, those whose when has PANEL_S_PROMPT,
  * and no other key shows; the prompt is on the body's last row, never on
  * the keys line.  The help page lists every key the screen has, in every
- * state it can be in (its states).
+ * state it can be in (its states), each key once in each mode, typed
+ * input's and the rest, as it acts now: Esc "close screen" at the top,
+ * "back one level" below it, and typed input's Esc on its own row.
  *
  * A destructive act's key is always d, never Delete or Backspace: its
  * label "delete" when data is gone after it, "remove" when nothing is
- * erased; a popup (panel_popup_box) asks first.
+ * erased, "stop" when a running thing stops; a popup (panel_popup_box)
+ * asks first.
  *
  * Screen text has no parentheses: one plain word, "8 threads", "vmx".
  *
@@ -103,8 +106,9 @@ int	panel_keys_line(char *raw, size_t len, const struct panel_keys *k,
 	    int state, int width, int *first);
 /*
  * Line idx of k's help page into raw ("" past it and between): a header,
- * every key k has in its states, Left/Right when state's keys line is cut
- * at width, then a blank line and k's notes.  Its lines.
+ * every key k has in its states, Esc as it acts in state, Left/Right
+ * when state's keys line is cut at width, then a blank line and k's
+ * notes.  Its lines.
  */
 int	panel_help_line(char *raw, size_t len, const struct panel_keys *k,
 	    int state, int width, int idx);
@@ -121,8 +125,12 @@ void	panel_cut(char *s, size_t len, int width);
  * width columns.
  */
 void	panel_text(char *out, size_t len, const char *raw, int width);
-/* The help page's own keys line: Esc back, the scroll keys when it does. */
-void	panel_help_keys(char *raw, size_t len, int state);
+/*
+ * The help page's own keys line, at most width columns (as
+ * panel_keys_line, but keys past it cut, no ">"): Esc back, the scroll
+ * keys when it does.
+ */
+void	panel_help_keys(char *raw, size_t len, int state, int width);
 /*
  * The title bar's right end: the alerts waiting when there are any, the
  * world open when one is ("" none: dom0's own), the clock.
@@ -135,17 +143,32 @@ void	panel_title_right(char *raw, size_t len, int alerts,
  */
 void	panel_prompt(char *raw, size_t len, const char *label,
 	    const char *typed);
+/*
+ * A status line: label, then value at PANEL_STATUS_COL on every screen
+ * while the label fits PANEL_STATUS_W, the longest label; two spaces
+ * after a longer one.  value NULL: the label alone.  snprintf's count.
+ * panel_status_in: indent spaces before the label, not PANEL_STATUS_IN,
+ * for a line its caller indents itself.
+ */
+#define PANEL_STATUS_IN		2	/* a body line's first cell */
+#define PANEL_STATUS_W		14	/* "natural scroll" */
+#define PANEL_STATUS_COL	(PANEL_STATUS_IN + PANEL_STATUS_W + 2)
+int	panel_status(char *raw, size_t len, const char *label,
+	    const char *value);
+int	panel_status_in(char *raw, size_t len, int indent, const char *label,
+	    const char *value);
 
 /*
  * A popup: every confirm and every typed-input box.  A box centred across
  * and down over the body, what is behind it dimmed: the question first,
  * then the body lines (what happens, what is kept, the cost in numbers),
- * a text field when it takes typed input, a CAUTION line before any data
- * loss, and the keys in the keys line's words: for key "y", "y <label>
- * any other key cancels"; for "Enter", "Enter <label>    Esc cancels".
- * A question with more than one answer adds picks, one letter each:
- * "o old points    a all points    any other key cancels".  A popup with a
- * field is Enter's, whatever its key: the field takes the letters.
+ * a CAUTION line before any data loss, a text field when it takes typed
+ * input, read after the CAUTION, and the keys in the keys line's words:
+ * "y <label>    Esc cancel", "Enter <label>    Esc cancel"; with no
+ * Enter any other key cancels too.  A question with more than one answer
+ * adds picks, one letter each: "o old points    a all points    Esc
+ * cancel".  A popup with a field is Enter's, whatever its key: the field
+ * takes the letters.
  * Its keys come back to the screen through answer alone (panel_popup_key).
  */
 enum panel_answer {
@@ -166,7 +189,7 @@ struct panel_pick {
 };
 
 struct panel_popup {
-	const char	*ask;			/* "Remove session work?" */
+	const char	*ask;			/* "Stop session \"work\"?" */
 	const char	*body[PANEL_POPUP_BODY];	/* NULL ends them */
 	const char	*field;		/* the text field's words, its
 					 * secret starred by the screen;
@@ -193,14 +216,20 @@ struct panel_box {
 /*
  * p as box b, at most cols wide and never more than rows high, so it
  * never covers the keys line; its words wrapped to fit as panel_put
- * draws them, escaped.  Short of rows its blank lines go first, then its
- * body, then the field, CAUTION, the question; its keys last, and its
- * edges under 3 rows.
+ * draws them, escaped.  Short of rows it drops, in order: its blank
+ * lines, its body, CAUTION, the field, then the question; its keys last,
+ * and its edges under 3 rows.
  */
 void	panel_popup_box(struct panel_box *b, const struct panel_popup *p,
 	    int cols, int rows);
-/* p's keys: the box's last line and the keys line's while it is up. */
-void	panel_popup_keys(char *raw, size_t len, const struct panel_popup *p);
+/*
+ * p's keys at most width columns (as panel_keys_line, its answer and Esc
+ * pinned, keys past it cut, no "<" or ">": Right cancels a y popup):
+ * the box's last line, INT_MAX wide and wrapped, and the keys line's
+ * while it is up.
+ */
+void	panel_popup_keys(char *raw, size_t len, const struct panel_popup *p,
+	    int width);
 /* Where b goes on a body of rows x cols: centred across and down. */
 void	panel_box_at(const struct panel_box *b, int rows, int cols, int *row,
 	    int *col);

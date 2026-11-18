@@ -1066,24 +1066,26 @@ cells(const char *name, int x0, int y0, int x1, int y1)
 }
 
 /*
- * F8's graphs at 1280x800 (k = 1), all from column 50, x 500, a body
+ * F8's graphs at 1280x800 (k = 1), all from column 53, x 530, a body
  * line i on row 4 + i: the cpu's, line 2, row 6, bars three quarters of
- * a row high on a base at y 137; the box x 520..1090, y 122..138 holds
+ * a row high on a base at y 137; the box x 550..1090, y 122..138 holds
  * bars and no words.  The memory's bar, line 6, row 10: y 205..215; its
  * first cells hold the used part of any machine.
  */
-#define F8_CPU_CELLS	520, 122, 1090, 138
-#define F8_MEM_CELLS	501, 206, 510, 214
+#define F8_CPU_CELLS	550, 122, 1090, 138
+#define F8_MEM_CELLS	531, 206, 540, 214
 /*
  * Its cores' bars, line 3, row 7: a base at y 157, a bar or a tick a core
- * above it, the box x 501..1099, y 142..158, no words.  The sensors' first
+ * above it, the box x 531..1099, y 142..158, no words.  The sensors' first
  * row, under the head (f8_sens_row): drawn a hwmon or none.
  */
-#define F8_CORE_CELLS	501, 142, 1099, 158
+#define F8_CORE_CELLS	531, 142, 1099, 158
 #define F8_SENS_Y0	(f8_sens_row() * 20 + 2)
 #define F8_SENS_Y1	(f8_sens_row() * 20 + 18)
 #define F8_SENS		F8_SENS_Y0, F8_SENS_Y1
 #define F8_TEXT_COL	3	/* a line's first cell: its text's column 0 */
+/* A status line's value: wl_fscreen.h's PANEL_STATUS_COL. */
+#define STATUS_COL	18
 
 /* A sysfs file's first line, its newline cut, into buf ("" for none). */
 static void
@@ -1169,7 +1171,8 @@ sensor_row_len(void)
 		    "/sys/class/hwmon/hwmon%d/device/power/runtime_status", h);
 		sys_line(path, pm, sizeof(pm));
 		asleep = strcmp(pm, "suspended") == 0;
-		head = 28;	/* "> sensors      " and the name's 13 */
+		/* "> sensors" to its value, the name's 13 */
+		head = STATUS_COL + 13;
 		len = head;
 		for (k = 0, n = 0; k < 5; k++) {
 			own = 0;
@@ -1453,8 +1456,8 @@ inverse_end(const char *name, int end, int past, int y0, int y1)
  * ("panel 9: table line N"): the part above the devices (units, records),
  * as many lines as printed ("panel 9: part N lines"); then the devices'
  * header, and the devices straight under it, each a '>' first, the one
- * selected inverse; the ME on the body's last line.  Enter opens a
- * device: its lines from line 1, its device line longer than the
+ * selected inverse; a blank line, the ME on the body's last.  Enter
+ * opens a device: its lines from line 1, its device line longer than the
  * approval's.
  */
 #define F9_Y(l)		(82 + 20 * (l))
@@ -1463,7 +1466,7 @@ inverse_end(const char *name, int end, int past, int y0, int y1)
 /* The body's last line, 33 (row 37, the body's last at 40 rows). */
 #define F9_BODY_END	33
 /* The approval when nothing waits, the words F9 draws. */
-#define F9_NOWAIT	((int)sizeof("  APPROVE  nothing waits") - 1)
+#define F9_NOWAIT	(STATUS_COL + (int)sizeof("nothing waits") - 1)
 /* F9's gpus line's words: no monitor; a monitor, not PID 1. */
 #define G9_NOMON	((int)sizeof("not read: no monitor") - 1)
 #define G9_NOPID1	((int)sizeof("not held: not PID 1") - 1)
@@ -1528,9 +1531,10 @@ iommu_line_len(void)
 
 	n = iommu_units(&kind);
 	if (kind == NULL)
-		return (11 + (int)strlen("none: devices reach all memory"));
-	return (11 + (int)strlen(kind) + 2 + snprintf(NULL, 0, "%d", n) +
-	    (n == 1 ? 5 : 6));
+		return (STATUS_COL +
+		    (int)strlen("none: devices reach all memory"));
+	return (STATUS_COL + (int)strlen(kind) + 2 +
+	    snprintf(NULL, 0, "%d", n) + (n == 1 ? 5 : 6));
 }
 
 /*
@@ -1628,11 +1632,11 @@ iommu_rows(int len[], int max, int *bridges)
  * column 63 (x 630) for 60 cells on a base at y 137, the box x
  * 640..1220, y 122..138.  Then the mounts and the images, where the
  * disks' count puts them (f6_groups).  Opened: the reads' graph, row 6,
- * from column 26 for 60 cells, its newest a tick even idle, the box x
- * 270..860, y 122..138; the first partition, line 6, row 10: y 202..218.
+ * from column 34 for 60 cells, its newest a tick even idle, the box x
+ * 350..940, y 122..138; the first partition, line 6, row 10: y 202..218.
  */
 #define F6_LIST_GRAPH	640, 122, 1220, 138
-#define F6_READS	270, 122, 860, 138
+#define F6_READS	350, 122, 940, 138
 #define F6_PART		202, 218
 #define F6_GROUPS	8	/* the most f6_groups counts */
 
@@ -1906,18 +1910,18 @@ panel_legs(void)
 		goto f9keys;
 	gy = F9_Y(a9 - 2);
 	dy = F9_Y(a9 + 1);
-	rows9 = F9_BODY_END - a9 - 1;
+	rows9 = F9_BODY_END - a9 - 2;	/* a blank line over the ME */
 	/*
 	 * The gpus line under the groups: as a user no monitor answers, as
 	 * root under one it is no PID 1; it ends where those words do.
 	 */
-	gm = cells("p9gpu", (F8_TEXT_COL + 11 + G9_NOMON - 3) * 10, gy,
-	    (F8_TEXT_COL + 11 + G9_NOMON) * 10, gy + 16) == 1 &&
-	    cells("p9gpupast", (F8_TEXT_COL + 11 + G9_NOMON) * 10, gy,
+	gm = cells("p9gpu", (F8_TEXT_COL + STATUS_COL + G9_NOMON - 3) * 10, gy,
+	    (F8_TEXT_COL + STATUS_COL + G9_NOMON) * 10, gy + 16) == 1 &&
+	    cells("p9gpupast", (F8_TEXT_COL + STATUS_COL + G9_NOMON) * 10, gy,
 	    1270, gy + 16) == 0;
-	gp = cells("p9gpu1", (F8_TEXT_COL + 11 + G9_NOPID1 - 3) * 10, gy,
-	    (F8_TEXT_COL + 11 + G9_NOPID1) * 10, gy + 16) == 1 &&
-	    cells("p9gpu1past", (F8_TEXT_COL + 11 + G9_NOPID1) * 10,
+	gp = cells("p9gpu1", (F8_TEXT_COL + STATUS_COL + G9_NOPID1 - 3) * 10,
+	    gy, (F8_TEXT_COL + STATUS_COL + G9_NOPID1) * 10, gy + 16) == 1 &&
+	    cells("p9gpu1past", (F8_TEXT_COL + STATUS_COL + G9_NOPID1) * 10,
 	    gy, 1270, gy + 16) == 0;
 	check(gm || gp, "F9's gpus line over the table: no monitor, or not "
 	    "PID 1");
@@ -2042,10 +2046,18 @@ f9keys:
 	    "mount below (this box's root is on a disk)");
 	check(ng == 3 && glen[2] == 1,
 	    "F6's images, with no monitor to ask: says so, and no row");
-	check(run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
-	    seen(log, "panel 6: opening disk", 0) &&
-	    rows("p6part", F6_PART) == 1 && f6_groups("p6open", glen) == 2 &&
-	    cells("p6rd", F6_READS) == 1,
+	/*
+	 * Opened: its reads' graph needs a read sample, the ring's second
+	 * at the least: the list's graph passes on its axis alone, black on
+	 * the selected row, and an idle disk's first sample is a gap.
+	 */
+	ok = run((const char *[]){ "wtype", "-k", "Return", NULL }) == 0 &&
+	    seen(log, "panel 6: opening disk", 0);
+	for (i = 0, g = 0; ok && i < WAIT_TENTHS &&
+	    (g = cells("p6rd", F6_READS)) == 0; i++)
+		tenth();
+	check(ok && g == 1 && rows("p6part", F6_PART) == 1 &&
+	    f6_groups("p6open", glen) == 2,
 	    "Enter opens the disk: its reads' graph and its partitions");
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 6: back to the disks", 0) &&
@@ -2346,11 +2358,11 @@ root_panel_legs(void)
 	sys_line("/sys/class/mei/mei0/fw_ver", text, sizeof(text));
 	p = strchr(text, ':') != NULL ? strchr(text, ':') + 1 : text;
 	if (text[0] != '\0') {
-		(void)snprintf(note, sizeof(note), "  Intel ME  on, firmware "
-		    "%.20s: reads all memory", p);
-		i = (int)strlen(note);
+		(void)snprintf(note, sizeof(note), "on, firmware %.20s: reads "
+		    "all memory", p);
+		i = STATUS_COL + (int)strlen(note);
 	} else
-		i = (int)sizeof("  ME, PSP  none answered") - 1;
+		i = STATUS_COL + (int)sizeof("none answered") - 1;
 	ok = run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 8: closed", 0) && alt("F9") == 0 &&
 	    seen(log, "panel 9: open", 0);

@@ -60,33 +60,68 @@ key_acts(const struct panel_key *key, int state)
 }
 
 /*
+ * add onto key[*n] for the help page, acts whether it acts in the state
+ * now: a key once in each mode, typed input's and the rest, the one of
+ * its name that acts, else the first.
+ */
+static void
+help_add(const struct panel_key **key, bool *acting, int *n,
+    const struct panel_key *add, bool acts)
+{
+	int	j;
+
+	for (j = 0; j < *n; j++)
+		if (strcmp(key[j]->key, add->key) == 0 &&
+		    (key[j]->when & PANEL_S_PROMPT) == (add->when &
+		    PANEL_S_PROMPT)) {
+			if (!acting[j] && acts) {
+				key[j] = add;
+				acting[j] = true;
+			}
+			return;
+		}
+	key[*n] = add;
+	acting[(*n)++] = acts;
+}
+
+/*
  * The keys in the keys line's order into key: Esc first, Up/Down,
  * PgUp/PgDn, the screen's own, h last.  For the keys line, those that act
  * in state, typed input's its own alone; for the help page (help), every
- * key of the states k can be in, Left/Right before h with cut.  Their
- * count.
+ * key of the states k can be in, each name once, as it acts in state
+ * (help_add), and Left/Right before h with cut.  Their count.
  */
 static int
 keys_all(const struct panel_keys *k, int state, bool help, bool cut,
     const struct panel_key **key)
 {
+	bool	acting[KEYS_MAX];
+	bool	typing = (state & PANEL_S_PROMPT) != 0;
 	int	i, n = 0, s = help ? k->states : state;
 
-	if (help || !(state & PANEL_S_PROMPT)) {
-		key[n++] = s & PANEL_S_BACK ? &k_back : &k_close;
+	if (help || !typing) {
+		key[n] = state & PANEL_S_BACK ? &k_back : &k_close;
+		acting[n++] = !typing;
 		if (s & PANEL_S_ROWS)
-			key[n++] = &k_select;
+			key[n] = &k_select;
 		else if (s & PANEL_S_SCROLLS)
-			key[n++] = &k_lines;
-		if (s & PANEL_S_SCROLLS)
-			key[n++] = s & PANEL_S_ROWS ? &k_rows : &k_page;
+			key[n] = &k_lines;
+		if (s & (PANEL_S_ROWS | PANEL_S_SCROLLS))
+			acting[n++] = true;
+		if (s & PANEL_S_SCROLLS) {
+			key[n] = s & PANEL_S_ROWS ? &k_rows : &k_page;
+			acting[n++] = true;
+		}
 	}
 	for (i = 0; i < k->n && n < KEYS_MAX - 2; i++)
-		if (help || key_acts(&k->key[i], state))
+		if (help)
+			help_add(key, acting, &n, &k->key[i],
+			    key_acts(&k->key[i], state));
+		else if (key_acts(&k->key[i], state))
 			key[n++] = &k->key[i];
 	if (help && cut)
 		key[n++] = &k_cut;
-	if (help || !(state & PANEL_S_PROMPT))
+	if (help || !typing)
 		key[n++] = &k_help;
 	return (n);
 }
@@ -147,52 +182,36 @@ keys_put(char *raw, size_t len, size_t *at, const char *a, const char *b)
 	    *at > 0 ? SEP : "", a, b != NULL ? " " : "", b != NULL ? b : "");
 }
 
-int
-panel_keys_line(char *raw, size_t len, const struct panel_keys *k,
-    int state, int width, int *first)
+/*
+ * The keys lo..hi - 1 from first'th that fit in room, with their marks
+ * (more the right one), onto mid.  None fits: the first, its label cut,
+ * or its name alone; the marks alone only when its name does not fit
+ * either, and none if they do not.  *first is clamped to the keys there
+ * are.  The last shown.
+ */
+static int
+keys_mid(char *mid, size_t len, const struct panel_key **key, int lo,
+    int hi, int room, const char *more, int *first)
 {
-	const struct panel_key	*key[KEYS_MAX];
-	char			 mid[KEYS_RAW], part[KEYS_RAW];
-	size_t			 at = 0, mat = 0;
-	int			 n, i, lo, hi, room, last, escw, hw, cut;
+	char	part[KEYS_RAW];
+	size_t	at = 0;
+	int	i, last, cut;
 
-	raw[0] = '\0';
-	n = keys_all(k, state, false, false, key);
-	/* Esc and h pinned at the ends; typed input's keys all scroll. */
-	lo = !(state & PANEL_S_PROMPT) && n >= 2 ? 1 : 0;
-	hi = lo == 1 ? n - 1 : n;
-	if (hi <= lo || keys_w(key, 0, n) <= width) {
-		*first = 0;
-		for (i = 0; i < n; i++)
-			keys_put(raw, len, &at, key[i]->key, key[i]->label);
-		return (0);
-	}
-	/* Too narrow for Esc and h: Esc's label goes, then Esc; never h. */
-	escw = lo == 1 ? key_w(key[0]) : 0;
-	hw = lo == 1 ? key_w(key[n - 1]) : 0;
-	if (lo == 1 && escw + SEP_W + hw > width)
-		escw = (int)strlen(key[0]->key);
-	if (lo == 1 && escw + SEP_W + hw > width)
-		escw = -SEP_W;
-	room = lo == 1 ? width - escw - hw - 2 * SEP_W : width;
-	if (*first < 0)
-		*first = 0;
+	mid[0] = '\0';
 	if (*first > hi - lo - 1)
 		*first = hi - lo - 1;
+	if (*first < 0)
+		*first = 0;
+	if (hi <= lo)		/* Esc and h alone: none between */
+		return (hi - 1);
 	/* Wider now: back while the rest still fits. */
 	while (*first > 0 && keys_fit(key, lo, hi, lo + *first - 1, room) ==
 	    hi - 1)
 		(*first)--;
 	last = keys_fit(key, lo, hi, lo + *first, room);
 
-	/*
-	 * The keys between and their marks.  None fits: the first, its
-	 * label cut, or its name alone; the marks alone only when its name
-	 * does not fit either, and none if they do not.
-	 */
-	mid[0] = '\0';
 	if (*first > 0)
-		keys_put(mid, sizeof(mid), &mat, LEFT, NULL);
+		keys_put(mid, len, &at, LEFT, NULL);
 	if (last < lo + *first) {
 		i = lo + *first;
 		cut = room - (*first > 0 ? 1 + SEP_W : 0) -
@@ -200,28 +219,86 @@ panel_keys_line(char *raw, size_t len, const struct panel_keys *k,
 		if (cut >= 2) {
 			(void)snprintf(part, sizeof(part), "%.*s" PANEL_CUT,
 			    cut - 1, key[i]->label);
-			keys_put(mid, sizeof(mid), &mat, key[i]->key, part);
+			keys_put(mid, len, &at, key[i]->key, part);
 			last = i;
 		} else if (cut >= -1) {
-			keys_put(mid, sizeof(mid), &mat, key[i]->key, NULL);
+			keys_put(mid, len, &at, key[i]->key, NULL);
 			last = i;
 		}
 	} else
 		for (i = lo + *first; i <= last; i++)
-			keys_put(mid, sizeof(mid), &mat, key[i]->key,
-			    key[i]->label);
+			keys_put(mid, len, &at, key[i]->key, key[i]->label);
 	if (last < hi - 1)
-		keys_put(mid, sizeof(mid), &mat, RIGHT, NULL);
+		keys_put(mid, len, &at, more, NULL);
 	if (cols_of(mid) > room)
 		mid[0] = '\0';
+	return (last);
+}
+
+/*
+ * key[0..n - 1] as a keys line into raw, at most width columns: key[0]
+ * pinned first with head, key[n - 1] last with tail, the keys between
+ * from the first'th (keys_mid).  Too narrow for the pinned: the first's
+ * label goes, then the first; never the last, but its label when it
+ * alone is too wide, and its name cut when that is.  more marks keys
+ * still to the right: ">" where Right scrolls them, else PANEL_CUT.  The
+ * keys still to the right: 0 none.
+ */
+static int
+keys_line(char *raw, size_t len, const struct panel_key **key, int n,
+    bool head, bool tail, const char *more, int width, int *first)
+{
+	char	mid[KEYS_RAW];
+	size_t	at = 0;
+	int	i, lo, hi, room, last, escw, hw;
+	bool	short_tail;
+
+	raw[0] = '\0';
+	if (keys_w(key, 0, n) <= width) {
+		*first = 0;
+		for (i = 0; i < n; i++)
+			keys_put(raw, len, &at, key[i]->key, key[i]->label);
+		return (0);
+	}
+	lo = head && n >= 1 + tail ? 1 : 0;
+	hi = tail && n >= 1 + lo ? n - 1 : n;
+	escw = lo == 1 ? key_w(key[0]) : 0;
+	/* The last alone too wide: its name alone. */
+	short_tail = hi < n && key_w(key[n - 1]) > width;
+	hw = hi == n ? 0 : (short_tail ? (int)strlen(key[n - 1]->key) :
+	    key_w(key[n - 1])) + SEP_W;
+	if (lo == 1 && escw + hw > width)
+		escw = (int)strlen(key[0]->key);
+	if (lo == 1 && escw + hw > width)
+		escw = -SEP_W;
+	room = width - (lo == 1 ? escw + SEP_W : 0) - hw;
+	last = keys_mid(mid, sizeof(mid), key, lo, hi, room, more, first);
 	if (lo == 1 && escw > 0)
 		keys_put(raw, len, &at, key[0]->key, escw > (int)strlen(
 		    key[0]->key) ? key[0]->label : NULL);
 	if (mid[0] != '\0')
 		keys_put(raw, len, &at, mid, NULL);
-	if (lo == 1)
-		keys_put(raw, len, &at, key[n - 1]->key, key[n - 1]->label);
+	if (hi < n)
+		keys_put(raw, len, &at, key[n - 1]->key, short_tail ? NULL :
+		    key[n - 1]->label);
+	/* Its name alone still too wide: cut, as any line. */
+	if (cols_of(raw) > width)
+		panel_cut(raw, len, width);
 	return (hi - 1 - last);
+}
+
+int
+panel_keys_line(char *raw, size_t len, const struct panel_keys *k,
+    int state, int width, int *first)
+{
+	const struct panel_key	*key[KEYS_MAX];
+	bool			 pin;
+	int			 n;
+
+	n = keys_all(k, state, false, false, key);
+	/* Esc and h pinned at the ends; typed input's keys all scroll. */
+	pin = !(state & PANEL_S_PROMPT) && n >= 2;
+	return (keys_line(raw, len, key, n, pin, pin, RIGHT, width, first));
 }
 
 #define HELP_ROW	"  %-12s %s"
@@ -327,16 +404,14 @@ panel_text(char *out, size_t len, const char *raw, int width)
 }
 
 void
-panel_help_keys(char *raw, size_t len, int state)
+panel_help_keys(char *raw, size_t len, int state, int width)
 {
-	size_t	at = 0;
+	const struct panel_key	*key[3] = { &k_back, &k_lines, &k_page };
+	int			 first = 0;
 
-	raw[0] = '\0';
-	keys_put(raw, len, &at, k_back.key, k_back.label);
-	if (state & PANEL_S_SCROLLS) {
-		keys_put(raw, len, &at, k_lines.key, k_lines.label);
-		keys_put(raw, len, &at, k_page.key, k_page.label);
-	}
+	/* No Left/Right here: keys past the width cut, no ">". */
+	(void)keys_line(raw, len, key, state & PANEL_S_SCROLLS ? 3 : 1, true,
+	    false, PANEL_CUT, width, &first);
 }
 
 void
@@ -367,24 +442,50 @@ panel_prompt(char *raw, size_t len, const char *label, const char *typed)
 	(void)snprintf(raw, len, "  %s: %s_", label, typed);
 }
 
-void
-panel_popup_keys(char *raw, size_t len, const struct panel_popup *p)
+int
+panel_status_in(char *raw, size_t len, int indent, const char *label,
+    const char *value)
 {
-	bool	enter = popup_enter(p);
-	size_t	at = 0;
-	int	i;
+	if (value == NULL)
+		return (snprintf(raw, len, "%*s%s", indent, "", label));
+	return (snprintf(raw, len, "%*s%-*s  %s", indent, "", PANEL_STATUS_W,
+	    label, value));
+}
 
-	raw[0] = '\0';
-	if (p->key != NULL || enter)
-		at = (size_t)snprintf(raw, len, "%s %s" SEP, enter ? "Enter" :
-		    p->key, p->label);
+int
+panel_status(char *raw, size_t len, const char *label, const char *value)
+{
+	return (panel_status_in(raw, len, PANEL_STATUS_IN, label, value));
+}
+
+void
+panel_popup_keys(char *raw, size_t len, const struct panel_popup *p,
+    int width)
+{
+	static const struct panel_key	 k_cancel = { "Esc", "cancel", NULL,
+					    0 };
+	struct panel_key		 own[1 + PANEL_POPUP_PICKS];
+	const struct panel_key		*key[2 + PANEL_POPUP_PICKS];
+	bool				 enter = popup_enter(p);
+	int				 i, n = 0, first = 0;
+
+	/* Its answer first, pinned; the picks; Esc last, never cut. */
+	if (p->key != NULL || enter) {
+		own[n].key = enter ? "Enter" : p->key;
+		own[n].label = p->label;
+		key[n] = &own[n];
+		n++;
+	}
 	for (i = 0; p->field == NULL && i < PANEL_POPUP_PICKS &&
-	    p->pick[i].key != NULL && at < len; i++)
-		at += (size_t)snprintf(raw + at, len - at, "%s %s" SEP,
-		    p->pick[i].key, p->pick[i].label);
-	if (at < len)
-		(void)snprintf(raw + at, len - at, "%s", enter ? "Esc cancels" :
-		    "any other key cancels");
+	    p->pick[i].key != NULL; i++, n++) {
+		own[n].key = p->pick[i].key;
+		own[n].label = p->pick[i].label;
+		key[n] = &own[n];
+	}
+	key[n++] = &k_cancel;
+	/* No Left/Right in a popup: Right cancels a y popup. */
+	(void)keys_line(raw, len, key, n, p->key != NULL || enter, true,
+	    PANEL_CUT, width, &first);
 }
 
 /*
@@ -392,7 +493,7 @@ panel_popup_keys(char *raw, size_t len, const struct panel_popup *p)
  * kept first when the rows are short.
  */
 #define DRAFT_LINES	64
-enum { RANK_KEYS, RANK_ASK, RANK_CAUTION, RANK_FIELD, RANK_BODY, RANK_GAP,
+enum { RANK_KEYS, RANK_ASK, RANK_FIELD, RANK_CAUTION, RANK_BODY, RANK_GAP,
     RANKS };
 
 struct box_draft {
@@ -502,26 +603,27 @@ panel_popup_box(struct panel_box *b, const struct panel_popup *p, int cols,
 	iw = cols - 6 > 1 ? cols - 6 : 1;	/* "|  " and "  |" */
 
 	/*
-	 * Its tail first, the field, CAUTION and keys, so a draft full of
-	 * its head never drops it.
+	 * Its tail first, CAUTION, the field and keys, so a draft full of
+	 * its head never drops it.  A blank line between two groups.
 	 */
 	t.n = 0;
-	if (p->field != NULL) {
-		box_add(&t, RANK_GAP, "");
-		box_wrap(&t, RANK_FIELD, "", p->field, iw);
-	}
 	if (p->caution != NULL) {
 		box_add(&t, RANK_GAP, "");
 		box_wrap(&t, RANK_CAUTION, "CAUTION: ", p->caution, iw);
 	}
+	if (p->field != NULL) {
+		box_add(&t, RANK_GAP, "");
+		box_wrap(&t, RANK_FIELD, "", p->field, iw);
+	}
 	box_add(&t, RANK_GAP, "");
-	panel_popup_keys(keys, sizeof(keys), p);
+	panel_popup_keys(keys, sizeof(keys), p, INT_MAX);
 	box_wrap(&t, RANK_KEYS, "", keys, iw);
 	box_add(&t, RANK_GAP, "");
 	d.n = 0;
 	box_add(&d, RANK_GAP, "");
 	box_wrap(&d, RANK_ASK, "", p->ask, iw);
-	box_add(&d, RANK_GAP, "");
+	if (p->body[0] != NULL)
+		box_add(&d, RANK_GAP, "");
 	for (i = 0; i < PANEL_POPUP_BODY && p->body[i] != NULL; i++)
 		box_wrap(&d, RANK_BODY, "", p->body[i], iw);
 	if (d.n > DRAFT_LINES - t.n)

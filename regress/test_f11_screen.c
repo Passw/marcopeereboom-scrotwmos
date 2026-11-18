@@ -156,7 +156,7 @@ line(int idx, char *raw, size_t len)
 	}
 	k = f11_keys_now(&f, &st);
 	if (f11_popup(&f, &p))
-		panel_popup_keys(raw, len, &p);
+		panel_popup_keys(raw, len, &p, F11_WIDTH);
 	else
 		(void)panel_keys_line(raw, len, k, st, F11_WIDTH, &first);
 }
@@ -224,11 +224,11 @@ static const struct {
 	int		 idx;
 	const char	*label;
 } fields[] = {
-	{ F11_FIELD, "  Points        " },
-	{ F11_FIELD + 1, "  Points count  " },
-	{ F11_FIELD + 2, "  Last point    " },
-	{ F11_FIELD + 3, "  Free space    " },
-	{ F11_FIELD + 5, "  Backup        " },
+	{ F11_FIELD, "  Points          " },
+	{ F11_FIELD + 1, "  Points count    " },
+	{ F11_FIELD + 2, "  Last point      " },
+	{ F11_FIELD + 3, "  Free space      " },
+	{ F11_FIELD + 5, "  Backup          " },
 };
 
 /*
@@ -301,18 +301,19 @@ screen(const char *name, char *why, size_t len)
 	for (i = 0; i < (int)(sizeof(fields) / sizeof(fields[0])) &&
 	    f.level != F11_POINT; i++) {
 		line(fields[i].idx, raw, sizeof(raw));
-		if (strncmp(raw, fields[i].label, 16) != 0)
+		if (strncmp(raw, fields[i].label, PANEL_STATUS_COL) != 0)
 			return (snprintf(why, len, "%s: line %d: %s", name,
 			    fields[i].idx, raw), false);
 	}
 	/*
-	 * Every field drawn: a 14-wide label, one value, no comma; no ( on
-	 * any line (the check above).
+	 * Every field drawn: a status line's label, one value at
+	 * PANEL_STATUS_COL, no comma; no ( on any line (the check above).
 	 */
 	for (i = F11_FIELD; i <= F11_FIELD_END; i++) {
 		line(i, raw, sizeof(raw));
-		if (raw[0] != '\0' && (strlen(raw) <= 16 || raw[2] == ' ' ||
-		    raw[15] != ' ' || raw[16] == ' ' || strchr(raw, ',') != NULL))
+		if (raw[0] != '\0' && (strlen(raw) <= PANEL_STATUS_COL ||
+		    raw[2] == ' ' || raw[PANEL_STATUS_COL - 1] != ' ' ||
+		    raw[PANEL_STATUS_COL] == ' ' || strchr(raw, ',') != NULL))
 			return (snprintf(why, len, "%s: field %d: %s", name, i,
 			    raw), false);
 	}
@@ -339,7 +340,7 @@ keys_say(const char *s)
 	line(0, raw, sizeof(raw));
 	k = f11_keys_now(&f, &st);
 	if (f11_popup(&f, &p))
-		panel_popup_keys(all, sizeof(all), &p);
+		panel_popup_keys(all, sizeof(all), &p, F11_WIDTH);
 	else
 		(void)panel_keys_line(all, sizeof(all), k, st, 1000, &first);
 	return (strstr(raw, s) != NULL || strstr(all, s) != NULL);
@@ -394,24 +395,24 @@ main(void)
 	f.st.last = POINTS_NOREFLINK + 1;
 	ok = ok && screen("low, no shared blocks", why, sizeof(why));
 	line(F11_FIELD, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Points        not possible on this disk") ==
+	ok = ok && strcmp(raw, "  Points          not possible on this disk") ==
 	    0;
 	f.st.last = POINTS_TAKEN + 1;
 	line(F11_FIELD, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Points        paused under 5% free") == 0;
+	ok = ok && strcmp(raw, "  Points          paused under 5% free") == 0;
 	f.st.room = POINTS_ROOM_FULL;
 	ok = ok && screen("full", why, sizeof(why));
 	line(F11_FIELD + 4, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Home size     18.0 GiB") == 0;
+	ok = ok && strcmp(raw, "  Home size       18.0 GiB") == 0;
 	line(F11_FIELD, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Points        all deleted under 1% free") ==
+	ok = ok && strcmp(raw, "  Points          all deleted under 1% free") ==
 	    0;
 	f.st.vm = 1;
 	line(F11_FIELD + 4, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Disk size     18.0 GiB") == 0;
+	ok = ok && strcmp(raw, "  Disk size       18.0 GiB") == 0;
 	world(false, 0, false, 0);
 	line(F11_FIELD + 2, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Last point    none") == 0;
+	ok = ok && strcmp(raw, "  Last point      none") == 0;
 	world(false, 40, true, 0);
 	(void)press(XKB_KEY_o);
 	ok = ok && screen("asking on", why, sizeof(why));
@@ -480,7 +481,7 @@ main(void)
 	world(true, 40, true, 0);
 	ok = press(XKB_KEY_o) == F11_DRAW && f.ask == HELPER_TM_OFF &&
 	    any_line("Stop hourly points?") && any_line("Password: _") &&
-	    keys_say("Enter stop points    Esc cancels");
+	    keys_say("Enter stop points    Esc cancel");
 	ok = ok && press(XKB_KEY_Return) == F11_DRAW && f.ask == 0 &&
 	    !any_line("Stop hourly points?");
 	(void)press(XKB_KEY_o);
@@ -543,13 +544,13 @@ main(void)
 	/* place: each state one value, in the user's words. */
 	world(true, 40, true, 0);
 	line(F11_FIELD + 5, raw, sizeof(raw));
-	ok = strcmp(raw, "  Backup        USB disk") == 0;
+	ok = strcmp(raw, "  Backup          USB disk") == 0;
 	line(F11_FIELD + 6, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Backup state  ok") == 0;
+	ok = ok && strcmp(raw, "  Backup state    ok") == 0;
 	line(F11_FIELD + 7, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Last backup   Wed 28 Oct 10:00") == 0;
+	ok = ok && strcmp(raw, "  Last backup     Wed 28 Oct 10:00") == 0;
 	line(F11_FIELD_END, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Backup free   120.0 GiB") == 0;
+	ok = ok && strcmp(raw, "  Backup free     120.0 GiB") == 0;
 	f.st.place.state = HELPER_PLACE_ABSENT;
 	line(F11_FIELD_END, raw, sizeof(raw));
 	ok = ok && raw[0] == '\0' &&
@@ -584,7 +585,7 @@ main(void)
 	ok = ok && strcmp(panel_place_kind(&f.st.place), "unknown") == 0;
 	world(true, 40, false, 0);
 	line(F11_FIELD + 5, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Backup        not enabled") == 0 &&
+	ok = ok && strcmp(raw, "  Backup          not enabled") == 0 &&
 	    strcmp(panel_place_state(&f.st.place), "") == 0;
 	for (i = F11_FIELD + 6; i <= F11_FIELD_END; i++) {
 		line(i, raw, sizeof(raw));
@@ -596,38 +597,39 @@ main(void)
 	    "usb:6e1c2a4b-8f0d-4a51-9c3e-2b7d1f0a9e44/backups/marco");
 	(void)snprintf(f.st.place.dev, sizeof(f.st.place.dev), "sdb");
 	line(F11_FIELD + 5, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Backup        USB disk "
+	ok = ok && strcmp(raw, "  Backup          USB disk "
 	    "6e1c2a4b-8f0d-4a51-9c3e-2b7d1f0a9e44 sdb") == 0 &&
 	    screen("a disk's address", why, sizeof(why));
 	f.st.place.dev[0] = '\0';
 	line(F11_FIELD + 5, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Backup        USB disk "
+	ok = ok && strcmp(raw, "  Backup          USB disk "
 	    "6e1c2a4b-8f0d-4a51-9c3e-2b7d1f0a9e44") == 0;
 	f.st.place.kind = KEYS_PLACE_NFS;
 	(void)snprintf(f.st.place.addr, sizeof(f.st.place.addr),
 	    "nfs:192.168.1.10:/srv/backup/user");
 	line(F11_FIELD + 5, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Backup        "
+	ok = ok && strcmp(raw, "  Backup          "
 	    "nfs://192.168.1.10/srv/backup/user") == 0 &&
 	    screen("an NFS address", why, sizeof(why));
 	f.st.place.kind = KEYS_PLACE_SMB;
 	(void)snprintf(f.st.place.addr, sizeof(f.st.place.addr),
 	    "smb://192.168.1.10/backup/user");
 	line(F11_FIELD + 5, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Backup        "
+	ok = ok && strcmp(raw, "  Backup          "
 	    "smb://192.168.1.10/backup/user") == 0;
 	/* Too long for the line: cut at the body's edge, said so. */
 	memset(f.st.place.addr + 6, 'x', sizeof(f.st.place.addr) - 7);
 	f.st.place.addr[sizeof(f.st.place.addr) - 1] = '\0';
 	line(F11_FIELD + 5, raw, sizeof(raw));
 	ok = ok && screen("a long address", why, sizeof(why)) &&
-	    strlen(raw) == F11_WIDTH && strncmp(raw + 16, "smb://xxx", 9) ==
-	    0 && strcmp(raw + F11_WIDTH - 3, "...") == 0;
+	    strlen(raw) == F11_WIDTH &&
+	    strncmp(raw + PANEL_STATUS_COL, "smb://xxx", 9) == 0 &&
+	    strcmp(raw + F11_WIDTH - 3, "...") == 0;
 	/* An address of no shape known, or none: the kind. */
 	f.st.place.kind = KEYS_PLACE_USB;
 	(void)snprintf(f.st.place.addr, sizeof(f.st.place.addr), "usb:/x");
 	line(F11_FIELD + 5, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Backup        USB disk") == 0;
+	ok = ok && strcmp(raw, "  Backup          USB disk") == 0;
 	tally_check(ok, "place: Backup its address (a disk's UUID and device, "
 	    "nfs://, smb://) or not enabled; its state one value, the "
 	    "most pressing first; Last backup, Backup free with one%s%s",
@@ -795,7 +797,7 @@ main(void)
 	f.st.vm = 1;
 	ok = ok && !keys_say("m mount") && press(XKB_KEY_m) == F11_NONE &&
 	    keys_say("Enter open") && press(XKB_KEY_Return) == F11_DRAW &&
-	    any_line("  Mounted       not possible for a VM");
+	    any_line("  Mounted         not possible for a VM");
 	world(true, 40, true, 0);
 	allow = false;
 	ok = ok && press(XKB_KEY_m) == F11_DRAW && f.mount == 0;
@@ -1096,11 +1098,11 @@ main(void)
 	line(1, raw, sizeof(raw));
 	ok = ok && strcmp(raw, "Session marco > Wed 28 Oct 09:00") == 0;
 	line(F11_FIELD, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Taken         Wed 28 Oct 09:00") == 0;
+	ok = ok && strcmp(raw, "  Taken           Wed 28 Oct 09:00") == 0;
 	line(F11_FIELD + 1, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Size          18.1 GiB") == 0;
+	ok = ok && strcmp(raw, "  Size            18.1 GiB") == 0;
 	line(F11_FIELD + 2, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Mounted       no") == 0;
+	ok = ok && strcmp(raw, "  Mounted         no") == 0;
 	line(F11_LIST, raw, sizeof(raw));
 	ok = ok && raw[0] == '\0' && keys_say("m mount") &&
 	    keys_say("Esc back") && !keys_say("Up/Down") &&
@@ -1113,7 +1115,7 @@ main(void)
 	f.st.mounted[2] = 1;
 	f11_sampled(&f);
 	line(F11_FIELD + 2, raw, sizeof(raw));
-	ok = ok && strcmp(raw, "  Mounted       /points/20261028T09Z") == 0 &&
+	ok = ok && strcmp(raw, "  Mounted         /points/20261028T09Z") == 0 &&
 	    keys_say("u unmount");
 	/* A newer point comes: the details stay on theirs. */
 	memmove(&f.st.hours[1], &f.st.hours[0], 39 * sizeof(f.st.hours[0]));
@@ -1124,7 +1126,7 @@ main(void)
 	f11_sampled(&f);
 	line(F11_FIELD, raw, sizeof(raw));
 	ok = ok && f.level == F11_POINT &&
-	    strcmp(raw, "  Taken         Wed 28 Oct 09:00") == 0 &&
+	    strcmp(raw, "  Taken           Wed 28 Oct 09:00") == 0 &&
 	    keys_say("u unmount");
 	/* Thinned: back to the list, said. */
 	f.st.hours[3] = f.st.hours[4];
@@ -1150,7 +1152,7 @@ main(void)
 	f11_sampled(&f);
 	f.st.mounted[0] = 1;
 	ok = ok && press(XKB_KEY_Return) == F11_DRAW &&
-	    any_line("  Mounted       /points/share/20261028T11Z");
+	    any_line("  Mounted         /points/share/20261028T11Z");
 	line(1, raw, sizeof(raw));
 	ok = ok && strcmp(raw, "Session marco > share > Wed 28 Oct 11:00") == 0;
 	tally_check(ok, "details: Enter shows a point's Taken, Size and "
@@ -1424,10 +1426,10 @@ main(void)
 	    press(XKB_KEY_o) == F11_NONE && press(XKB_KEY_d) == F11_NONE &&
 	    press(XKB_KEY_p) == F11_NONE;
 	ok = ok && screen("share", why, sizeof(why)) &&
-	    any_line("  Backup        not enabled") &&
+	    any_line("  Backup          not enabled") &&
 	    any_line("The share is backed up with a session's backup place.");
 	line(F11_FIELD + 4, raw, sizeof(raw));
-	ok = ok && strncmp(raw, "  Share size    ", 16) == 0;
+	ok = ok && strncmp(raw, "  Share size      ", PANEL_STATUS_COL) == 0;
 	ok = ok && keys_say("Enter open") && keys_say("m mount") &&
 	    press(XKB_KEY_m) == F11_MOUNT && f.mount == HELPER_TM_OPEN &&
 	    f.hour == (time_t)f.st.hours[0] && press(XKB_KEY_s) == F11_NONE;

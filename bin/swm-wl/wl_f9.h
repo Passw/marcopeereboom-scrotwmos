@@ -82,16 +82,15 @@ struct f9_view {
 };
 
 /*
- * A row's detail (Enter): its lines, a label of F9_DLABEL cells and its
- * text each, wrapped to the panel, scrolled from top.
+ * A row's detail (Enter): its lines, each a status line's label and
+ * text (panel_status_in), wrapped to the panel, scrolled from top.
  */
 #define F9_DLINES	64
 #define F9_DCOLS	256
-#define F9_DLABEL	10
-#define F9_WRAP_INDENT	2	/* a line's first cell */
+#define F9_WRAP_INDENT	PANEL_STATUS_IN	/* a line's first cell */
 #define F9_WRAP_MIN	8	/* the columns a line has at least */
 #define F9_WRAP_MAX	16	/* a line's wrapped lines; ~ past them */
-#define F9_DHANG	(F9_WRAP_INDENT + F9_DLABEL + 1)	/* its text */
+#define F9_DHANG	PANEL_STATUS_COL	/* its text */
 #define F9_DMORE	16	/* room for ", and NN more" */
 
 struct f9_detail {
@@ -296,11 +295,7 @@ int	f9_view_sel(const struct f9_view *, const struct f9_table *, int, int);
 /* s with every "(...)" and the space before it dropped, into buf. */
 void	f9_unparen(char *, size_t, const char *);
 
-/*
- * F9's fixed lines, as wl_panel.c samples them, each its label and
- * one value: F9_FIXED's.
- */
-#define F9_FIXED	"  %-8s %s"
+/* F9's fixed lines, each a status line (panel_status). */
 #define F9_GTYPES	5	/* DMA, DMA-FQ, identity, blocked, other */
 /* The cpu's virtualization: "VT-x", "AMD-V", "" none. */
 void	f9_cpu_line(char *, size_t, const char *);

@@ -176,8 +176,7 @@ has(const struct f7_detail *d, const char *label, const char *want)
 	char	line[F7_DCOLS];
 	int	i;
 
-	(void)snprintf(line, sizeof(line), "  %-*s %s", F7_DLABEL, label,
-	    want);
+	(void)panel_status(line, sizeof(line), label, want);
 	for (i = 0; i < d->n; i++)
 		if (strcmp(d->l[i], line) == 0)
 			return (true);
@@ -194,7 +193,7 @@ lacks(const struct f7_detail *d, const char *label)
 	char	pre[F7_DCOLS];
 	int	i;
 
-	(void)snprintf(pre, sizeof(pre), "  %-*s ", F7_DLABEL, label);
+	(void)panel_status(pre, sizeof(pre), label, "");
 	for (i = 0; i < d->n; i++)
 		if (strncmp(d->l[i], pre, strlen(pre)) == 0) {
 			tally_detail("line \"%s\"", d->l[i]);
@@ -445,8 +444,8 @@ main(void)
 	    strcmp(a.p.body[0], "1234:5678  mass storage, human interface, "
 	    "vendor's own") == 0 && strcmp(a.p.body[1], "says: Disk") == 0 &&
 	    a.p.caution != NULL &&
-	    strncmp(a.p.caution, "Accept only", 11) == 0 &&
-	    strstr(a.p.caution, "keyboard") != NULL &&
+	    strcmp(a.p.caution, "Accept only a device you know: a false "
+	    "keyboard types commands.") == 0 && a.p.body[4] == NULL &&
 	    strcmp(a.p.label, "accept") == 0 && ok;
 	ok = f7_ask_fill(&a, root, "1-9", 1, NULL, 0, false) == -1 && ok;
 	for (i = 0; ok && i < PANEL_POPUP_BODY && a.p.body[i] != NULL; i++)

@@ -35,7 +35,7 @@
 
 #define F7_DLINES	32
 #define F7_DCOLS	160
-#define F7_DLABEL	14
+#define F7_DLABEL	PANEL_STATUS_W	/* a label's bytes */
 #define F7_DIFS		8	/* interfaces a line each; more counted */
 #define F7_DSTR		48	/* a string descriptor's bytes shown */
 
@@ -79,10 +79,9 @@ void	f7_detail_fill(struct f7_detail *, const char *,
 void	f7_detail_line(const struct f7_detail *, int, char *, size_t);
 
 /*
- * The list's rows, a status line's label and value, each table's header
- * and row; no '>' but on a USB row, which Enter opens.
+ * The list's rows, each table's header and row; no '>' but on a USB
+ * row, which Enter opens.  Its status lines are panel_status's.
  */
-void	f7_stat_row(char *, size_t, const char *, const char *);
 void	f7_in_head(char *, size_t);
 /* An input: its state, kind, USB port or "-", and name. */
 void	f7_in_row(char *, size_t, const char *, const char *, const char *,

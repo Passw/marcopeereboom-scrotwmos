@@ -27,9 +27,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#define ROW		"%c %-13s%s"		/* mark, label, value */
-#define SENS_ROW	"%c %-13s%-13.11s%s"	/* mark, label, name, values */
-#define READ_ROW	"  %-16s%s"		/* a sensor opened: a reading */
 
 /* The head's lines, in order; a battery's only when there is one. */
 enum head {
@@ -179,18 +176,18 @@ used_of(char *buf, size_t len, long long used, long long total)
 void
 f8_head_line(char *raw, size_t len, const struct f8_head *h, int idx)
 {
-	char	a[128];
+	char	a[128], t[160];
 
 	raw[0] = '\0';
 	switch (head_kind(h, idx)) {
 	case H_CPU:
 		(void)no_marks(a, sizeof(a), h->model);
 		if (a[0] != '\0')
-			(void)snprintf(raw, len, "  %-13s%.60s, %ld threads",
-			    "cpu", a, h->cpus);
-		else
-			(void)snprintf(raw, len, "  %-13s%ld threads", "cpu",
+			(void)snprintf(t, sizeof(t), "%.60s, %ld threads", a,
 			    h->cpus);
+		else
+			(void)snprintf(t, sizeof(t), "%ld threads", h->cpus);
+		(void)panel_status(raw, len, "cpu", t);
 		break;
 	case H_USE:
 		if (h->use == F8_NONE)
@@ -198,10 +195,10 @@ f8_head_line(char *raw, size_t len, const struct f8_head *h, int idx)
 		else
 			(void)snprintf(a, sizeof(a), "%d %%",
 			    (h->use + 5) / 10);
-		(void)snprintf(raw, len, ROW, ' ', "cpu use", a);
+		(void)panel_status(raw, len, "cpu use", a);
 		break;
 	case H_THREADS:
-		(void)snprintf(raw, len, ROW, ' ', "threads", "");
+		(void)panel_status(raw, len, "threads", "");
 		break;
 	case H_TEMP:
 		if (h->temp == F8_NONE)
@@ -209,12 +206,12 @@ f8_head_line(char *raw, size_t len, const struct f8_head *h, int idx)
 		else
 			(void)snprintf(a, sizeof(a), "%d C",
 			    (h->temp + 5) / 10);
-		(void)snprintf(raw, len, ROW, ' ', "temperature", a);
+		(void)panel_status(raw, len, "temperature", a);
 		break;
 	case H_MEM:
 		used_of(a, sizeof(a), h->mem < 0 || h->avail < 0 ? F8_NONE :
 		    h->mem - h->avail, h->mem);
-		(void)snprintf(raw, len, ROW, ' ', "memory", a);
+		(void)panel_status(raw, len, "memory", a);
 		break;
 	case H_SWAP:
 		if (h->swap <= 0)
@@ -222,22 +219,22 @@ f8_head_line(char *raw, size_t len, const struct f8_head *h, int idx)
 		else
 			used_of(a, sizeof(a), h->swap_free < 0 ? F8_NONE :
 			    h->swap - h->swap_free, h->swap);
-		(void)snprintf(raw, len, ROW, ' ', "swap", a);
+		(void)panel_status(raw, len, "swap", a);
 		break;
 	case H_BAT:
 		battery(a, sizeof(a), h->bat);
-		(void)snprintf(raw, len, ROW, ' ', "battery", a);
+		(void)panel_status(raw, len, "battery", a);
 		break;
 	case H_POWER:
 		battery_use(a, sizeof(a), h->bat);
-		(void)snprintf(raw, len, ROW, ' ', "battery use", a);
+		(void)panel_status(raw, len, "battery use", a);
 		break;
 	case H_UP:
 		if (h->up < 0)
 			(void)snprintf(a, sizeof(a), "-");
 		else
 			uptime(a, sizeof(a), h->up);
-		(void)snprintf(raw, len, ROW, ' ', "uptime", a);
+		(void)panel_status(raw, len, "uptime", a);
 		break;
 	default:
 		break;
@@ -453,6 +450,7 @@ f8_list_line(char *raw, size_t len, const struct f8_sensors *s,
 	char		 v[PANEL_BOX_COLS * 3], w[HELPER_SENSOR_NAME];
 	char		 what[HELPER_FW_WHAT], ver[HELPER_FW_VER];
 	char		 about[HELPER_FW_ABOUT];
+	char		 t[PANEL_BOX_COLS * 3 + 16];
 	uint32_t	 i;
 
 	raw[0] = '\0';
@@ -460,15 +458,17 @@ f8_list_line(char *raw, size_t len, const struct f8_sensors *s,
 		return;
 	if (idx < sensor_rows(s)) {
 		if (s->ss == NULL)
-			(void)snprintf(raw, len, ROW, ' ', "sensors",
+			(void)panel_status(raw, len, "sensors",
 			    "not read: no answer");
 		else if (s->n == 0)
-			(void)snprintf(raw, len, ROW, ' ', "sensors", "none");
+			(void)panel_status(raw, len, "sensors", "none");
 		else {
 			readings(v, sizeof(v), s, (uint32_t)idx);
-			(void)snprintf(raw, len, SENS_ROW, PANEL_DRILL,
-			    idx == 0 ? "sensors" : "", hwmon_word(w,
+			(void)snprintf(t, sizeof(t), "%-13.11s%s", hwmon_word(w,
 			    sizeof(w), &s->ss->s[s->first[idx]]), v);
+			if (panel_status(raw, len, idx == 0 ? "sensors" : "",
+			    t) > 0)
+				raw[0] = PANEL_DRILL;
 		}
 		return;
 	}
@@ -478,17 +478,18 @@ f8_list_line(char *raw, size_t len, const struct f8_sensors *s,
 	i = (uint32_t)idx;
 	if (fw == NULL) {
 		if (i == 0)
-			(void)snprintf(raw, len, ROW, ' ', "firmware",
+			(void)panel_status(raw, len, "firmware",
 			    "not read: no answer");
 	} else if (fw->n == 0) {
 		if (i == 0)
-			(void)snprintf(raw, len, ROW, ' ', "firmware", "none");
-	} else if (i < fw->n && i < HELPER_FWS)
-		(void)snprintf(raw, len, "  %-13s%-13.11s%-28.39s %.40s",
-		    i == 0 ? "firmware" : "",
+			(void)panel_status(raw, len, "firmware", "none");
+	} else if (i < fw->n && i < HELPER_FWS) {
+		(void)snprintf(t, sizeof(t), "%-13.11s%-28.39s %.40s",
 		    no_marks(what, sizeof(what), fw->f[i].what),
 		    no_marks(ver, sizeof(ver), fw->f[i].ver),
 		    no_marks(about, sizeof(about), fw->f[i].about));
+		(void)panel_status(raw, len, i == 0 ? "firmware" : "", t);
+	}
 }
 
 int
@@ -515,20 +516,20 @@ f8_sensor_line(char *raw, size_t len, const struct f8_sensors *s,
 	raw[0] = '\0';
 	if (s->ss == NULL || r >= s->n) {
 		if (idx == 0)
-			(void)snprintf(raw, len, READ_ROW, "sensor", "gone");
+			(void)panel_status(raw, len, "sensor", "gone");
 		return;
 	}
 	x = &s->ss->s[s->first[r]];
 	if (idx == 0)
-		(void)snprintf(raw, len, READ_ROW, "sensor",
+		(void)panel_status(raw, len, "sensor",
 		    hwmon_word(w, sizeof(w), x));
 	else if (idx == 1)
-		(void)snprintf(raw, len, READ_ROW, "driver",
+		(void)panel_status(raw, len, "driver",
 		    x->hwmon == HELPER_SENSOR_POWERCAP ? "rapl" :
 		    no_marks(w, sizeof(w), x->name));
 	else if (idx >= F8_SENSOR_HEAD && x->value == HELPER_SENSOR_ASLEEP) {
 		if (idx == F8_SENSOR_HEAD)
-			(void)snprintf(raw, len, READ_ROW, "readings",
+			(void)panel_status(raw, len, "readings",
 			    "asleep");
 	} else if (idx >= F8_SENSOR_HEAD) {
 		i = s->first[r] + (uint32_t)(idx - F8_SENSOR_HEAD);
@@ -543,7 +544,7 @@ f8_sensor_line(char *raw, size_t len, const struct f8_sensors *s,
 		reading(v, sizeof(v), x->kind, x->value);
 		(void)snprintf(v + strlen(v), sizeof(v) - strlen(v), " %s",
 		    kind_unit[x->kind]);
-		(void)snprintf(raw, len, READ_ROW, l, v);
+		(void)panel_status(raw, len, l, v);
 	}
 }
 

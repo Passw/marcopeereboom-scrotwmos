@@ -190,17 +190,17 @@ static void
 f7_dadd(struct f7_detail *d, const char *label, const char *fmt, ...)
 {
 	va_list	ap;
-	int	n, m;
+	char	v[F7_DCOLS];
+	int	m;
 
 	if (d->n >= F7_DLINES)
 		return;
-	n = snprintf(d->l[d->n], F7_DCOLS, "  %-*s ", F7_DLABEL, label);
-	if (n < 0 || n >= F7_DCOLS)
-		return;
 	va_start(ap, fmt);
-	m = vsnprintf(d->l[d->n] + n, F7_DCOLS - (size_t)n, fmt, ap);
+	m = vsnprintf(v, sizeof(v), fmt, ap);
 	va_end(ap);
-	if (m >= F7_DCOLS - n)
+	if (m < 0)
+		return;
+	if (panel_status(d->l[d->n], F7_DCOLS, label, v) >= F7_DCOLS)
 		f7_cut(d->l[d->n], F7_DCOLS);
 	d->n++;
 }
@@ -480,12 +480,6 @@ f7_detail_line(const struct f7_detail *d, int idx, char *raw, size_t len)
 		(void)strlcpy(raw, d->l[idx - 1], len);
 }
 
-void
-f7_stat_row(char *raw, size_t len, const char *label, const char *value)
-{
-	(void)snprintf(raw, len, "  %-12s %s", label, value);
-}
-
 /*
  * s into col, cut to width with PANEL_CUT and padded to it, as drawn: a
  * UTF-8 sequence one column.  col has room for width + PANEL_CUT.
@@ -717,8 +711,8 @@ f7_ask_fill(struct f7_ask *a, const char *sysroot, const char *port,
 		a->p.body[n++] = "Device gets its driver now.";
 		a->p.body[n] =
 		    "scrotwmos remembers it: next plug needs no scan.";
-		a->p.caution = hid ? "Accept only a device you know. A false "
-		    "keyboard can type commands." : NULL;
+		a->p.caution = hid ? "Accept only a device you know: a false "
+		    "keyboard types commands." : NULL;
 		a->p.label = "accept";
 		return (0);
 	}

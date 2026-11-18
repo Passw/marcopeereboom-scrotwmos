@@ -759,7 +759,8 @@ f2_detail_line(char *raw, size_t len, int idx)
 #define F6_IMAGES	10
 #define F6_DLINES	(6 + F6_PARTS + 1)
 #define F6_GRAPH_COL	63	/* the list's graph: col 3, 58 of words, 2 */
-#define F6_DGRAPH_COL	26	/* an opened disk's two, past 21 of words */
+/* An opened disk's two: col 3, a status line with an 11-cell rate, 2. */
+#define F6_DGRAPH_COL	(3 + PANEL_STATUS_COL + 11 + 2)
 #define F6_RATE_MIN	1024	/* KiB/s: a graph's least full height */
 
 struct f6_row {
@@ -1242,11 +1243,11 @@ f6_line(char *raw, size_t len, int idx)
 	if (idx == a.place) {
 		v = f6_place(name, sizeof(name));
 		(void)snprintf(label, sizeof(label), "Backup of %s", name);
-		f6_status(raw, len, label, v);
+		(void)panel_status(raw, len, label, v);
 	} else if (idx >= a.disks && idx < a.mounts - 1) {
 		i = idx - a.disks - 1;
 		if (f6_n == 0)
-			f6_status(raw, len, "no disks", NULL);
+			(void)panel_status(raw, len, "no disks", NULL);
 		else if (i < 0)
 			f6_disk_head(raw, len);
 		else if (i < f6_n) {
@@ -1259,7 +1260,7 @@ f6_line(char *raw, size_t len, int idx)
 	} else if (idx >= a.mounts && idx < a.images - 1) {
 		i = idx - a.mounts - 1;
 		if (f6m_n == 0)
-			f6_status(raw, len, "nothing mounted", NULL);
+			(void)panel_status(raw, len, "nothing mounted", NULL);
 		else if (i < 0)
 			f6_mount_head(raw, len);
 		else if (i < f6m_n)
@@ -1269,10 +1270,10 @@ f6_line(char *raw, size_t len, int idx)
 	} else if (idx >= a.images && idx < a.n) {
 		i = idx - a.images - 1;
 		if (!f6i_ok)
-			f6_status(raw, len, "Images",
+			(void)panel_status(raw, len, "Images",
 			    "monitor does not answer");
 		else if (f6i_n == 0)
-			f6_status(raw, len, "Images", f6i_runs == 0 ?
+			(void)panel_status(raw, len, "Images", f6i_runs == 0 ?
 			    "no session runs" : "no session has an image");
 		else if (i < 0)
 			f6_img_head(raw, len, f6_backup());
@@ -1301,7 +1302,7 @@ f6_detail_line(char *raw, size_t len, int idx)
 			r = &f6[i];
 	if (r == NULL) {
 		if (idx == 1)
-			f6_status(raw, len, f6_open, "removed");
+			(void)panel_status(raw, len, f6_open, "removed");
 		return;
 	}
 	if (idx == 1)
@@ -1641,16 +1642,17 @@ f7_stat(char *raw, size_t len, int k)
 				(void)strlcat(v, ", ", sizeof(v));
 			(void)strlcat(v, f7u[i].port, sizeof(v));
 		}
-		f7_stat_row(raw, len, "blocked", v[0] != '\0' ? v : "none");
+		(void)panel_status(raw, len, "blocked", v[0] != '\0' ? v :
+		    "none");
 	} else if (k == 1)
-		f7_stat_row(raw, len, "new devices", allow_hotplug ?
+		(void)panel_status(raw, len, "new devices", allow_hotplug ?
 		    "accepted at once" : "blocked until scan");
 	else if (k == 2 && now < f7_scan_until) {
 		(void)snprintf(v, sizeof(v), "%" PRIu64 " s left",
 		    (f7_scan_until - now + 999) / 1000);
-		f7_stat_row(raw, len, "scan", v);
+		(void)panel_status(raw, len, "scan", v);
 	} else if (k >= 2 && f7_err[0] != '\0')
-		f7_stat_row(raw, len, "error", f7_err);
+		(void)panel_status(raw, len, "error", f7_err);
 }
 
 /* Line idx of F7 into raw, f7_layout's; a device opened, its detail's. */
@@ -3425,13 +3427,13 @@ static struct helper_net_status	 f9_ns;
 static bool			 f9_ns_ok;
 
 /*
- * The scrolled lines: the body's from f9_dev0 down to the ME's line, the
- * body's last; 0 when it ends above.
+ * The scrolled lines: the body's from f9_dev0 down to a blank line over
+ * the ME's, the body's last; 0 when it ends above.
  */
 static int
 f9_rows(void)
 {
-	return (panel_body > f9_dev0 ? panel_body - f9_dev0 : 0);
+	return (panel_body - 1 > f9_dev0 ? panel_body - 1 - f9_dev0 : 0);
 }
 
 /* The units' lines in the part: their header, each, a line under. */
@@ -3847,7 +3849,7 @@ f9_line(char *raw, size_t len, int idx)
 	else if (idx == F9_CPU_L + 2 && f9_ngroups > 0)
 		f9_groups_line(raw, len, f9_ngroups, f9_types);
 	else if (idx == F9_GPUS_L)
-		(void)snprintf(raw, len, F9_FIXED, "gpus", f9_gpus);
+		(void)panel_status(raw, len, "gpus", f9_gpus);
 	else if (idx == panel_body)
 		f9_me(raw, len);
 	else if (idx >= f9_dev0 && idx - f9_dev0 < f9_rows())
@@ -4890,7 +4892,8 @@ panel_uniconify(bool real)
  */
 static int		f12_sel;
 /* A failed save's reason, "" none: the body's first line says it. */
-static char		f12_msg[PANEL_RAW - sizeof("not saved  ")];
+static char		f12_msg[PANEL_RAW - PANEL_STATUS_COL -
+			    sizeof("failed: ")];
 
 /* A setting's save answered: not saved, the body says why. */
 static void
@@ -5088,7 +5091,7 @@ panel_keys_words(char *raw, size_t len, const struct panel_keys *k,
 		keys_first = 0;
 	}
 	if (panel_pop != NULL)
-		panel_popup_keys(raw, len, panel_pop);
+		panel_popup_keys(raw, len, panel_pop, panel_width);
 	else
 		keys_right = panel_keys_line(raw, len, k, state, panel_width,
 		    &keys_first);
@@ -5116,7 +5119,7 @@ panel_words(char *raw, size_t len, int n, int idx)
 	if (panel_help != NULL) {
 		if (idx == 0)
 			panel_help_keys(raw, len, help_lines() - 1 >
-			    panel_body - 1 ? PANEL_S_SCROLLS : 0);
+			    panel_body - 1 ? PANEL_S_SCROLLS : 0, panel_width);
 		else
 			(void)panel_help_line(raw, len, panel_help, help_state,
 			    panel_width, idx - 1);

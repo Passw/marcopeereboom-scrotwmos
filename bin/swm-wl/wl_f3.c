@@ -30,16 +30,12 @@ static const struct panel_key	f3_key_list[] = {
 	{ "l", "this boot", "back to this boot", F3_S_VIEW | F3_S_PAST },
 	{ "Esc", "clear", "typing filter: clear it", PANEL_S_PROMPT },
 	{ "Enter", "keep", "typing filter: keep it", PANEL_S_PROMPT },
-};
-
-/* Typing a filter: Backspace, in the help page's columns. */
-static const char *const	f3_note[] = {
-	"Backspace    typing filter: erase last letter",
+	{ "Backspace", "erase", "typing filter: erase last letter",
+	    PANEL_S_PROMPT },
 };
 
 const struct panel_keys	f3_keys = { f3_key_list,
-	    (int)(sizeof(f3_key_list) / sizeof(f3_key_list[0])), f3_note,
-	    (int)(sizeof(f3_note) / sizeof(f3_note[0])),
+	    (int)(sizeof(f3_key_list) / sizeof(f3_key_list[0])), NULL, 0,
 	    PANEL_S_SCROLLS | PANEL_S_PROMPT };
 
 int

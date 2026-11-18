@@ -92,9 +92,6 @@ void	f5_layout(struct f5_layout *l, int nhead, bool list, size_t nnet,
 /* The last act's result, msg, as its line. */
 void	f5_result(char *raw, size_t len, const char *msg);
 
-/* A status line's label and value, every one of F5's in one column. */
-#define F5_STATUS	"  %-10s %s"
-
 /*
  * The head's lines in v, their kinds into kind (F5_HEADS of them): with
  * no answer the Internet alone; Address, Route and DNS with a lease

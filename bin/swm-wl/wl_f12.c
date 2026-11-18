@@ -41,6 +41,7 @@ static const char *const	f12_note[] = {
 	"cursor size: 16, 24, 32 or 48 px",
 	"repeat delay: 100 to 2000 ms, in steps of 50",
 	"repeat rate: 5 to 100 per second, in steps of 5",
+	"also: = and keypad + / -",
 };
 
 const struct panel_keys	f12_keys = {
@@ -77,12 +78,13 @@ void
 f12_line(char *raw, size_t len, int idx, const struct keys_settings *s,
     const char *msg)
 {
-	char	v[32];
+	char	v[32], why[256];
 	int	i, row;
 
 	raw[0] = '\0';
 	if (msg[0] != '\0' && idx == 1) {
-		(void)snprintf(raw, len, "not saved  %s", msg);
+		(void)snprintf(why, sizeof(why), "failed: %s", msg);
+		(void)panel_status(raw, len, "save", why);
 		return;
 	}
 	i = idx - f12_top(msg[0] != '\0');
@@ -120,7 +122,7 @@ f12_line(char *raw, size_t len, int idx, const struct keys_settings *s,
 		(void)snprintf(v, sizeof(v), "%u per second", s->rate);
 		break;
 	}
-	(void)snprintf(raw, len, "  %-16s %s", f12_name[row], v);
+	(void)panel_status(raw, len, f12_name[row], v);
 }
 
 void
@@ -178,9 +180,11 @@ f12_change(struct keys_settings *s, int row, xkb_keysym_t sym,
 {
 	int	dir;
 
-	if (sym == XKB_KEY_plus)
+	/* = is + without Shift; the keypad's + and - the same. */
+	if (sym == XKB_KEY_plus || sym == XKB_KEY_equal ||
+	    sym == XKB_KEY_KP_Add)
 		dir = 1;
-	else if (sym == XKB_KEY_minus)
+	else if (sym == XKB_KEY_minus || sym == XKB_KEY_KP_Subtract)
 		dir = -1;
 	else
 		return (F12_NONE);

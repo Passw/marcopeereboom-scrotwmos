@@ -99,6 +99,7 @@ struct f2_end {
 	char			name[64];	/* SWM_SESSION_NAME_MAX */
 	char			ask[96];
 	char			cost[96];
+	char			frees[64];
 	struct panel_popup	p;
 };
 

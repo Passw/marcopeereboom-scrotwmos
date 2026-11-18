@@ -330,7 +330,7 @@ f5_head_line(char *raw, size_t len, const struct f5_view *v,
 	default:
 		return;
 	}
-	(void)snprintf(raw, len, F5_STATUS, label[kind], val);
+	(void)panel_status(raw, len, label[kind], val);
 }
 
 /* The networks' columns: the header's and each row's. */
@@ -353,13 +353,13 @@ f5_net_head(char *raw, size_t len, const struct f5_view *v, size_t nnet)
 		(void)snprintf(raw, len, F5_ROW, "network", "saved",
 		    "security", "signal");
 	else if (v->r->wifi_link.state == BUS_WIFI_LINK_DOWN)
-		(void)snprintf(raw, len, F5_STATUS, "Networks",
+		(void)panel_status(raw, len, "Networks",
 		    "none: Wi-Fi off");
 	/* The radio on, a scan of none: the rows are saved ones, Other. */
 	if (v->r->wifi_link.state != 0 &&
 	    v->r->wifi_link.state != BUS_WIFI_LINK_DOWN &&
 	    v->r->wifi_scan.n == 0)
-		(void)snprintf(raw, len, F5_STATUS, "Networks",
+		(void)panel_status(raw, len, "Networks",
 		    "none in range");
 }
 
@@ -550,5 +550,5 @@ f5_layout(struct f5_layout *l, int nhead, bool list, size_t nnet,
 void
 f5_result(char *raw, size_t len, const char *msg)
 {
-	(void)snprintf(raw, len, F5_STATUS, "Result", msg);
+	(void)panel_status(raw, len, "Result", msg);
 }

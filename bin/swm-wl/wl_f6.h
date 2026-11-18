@@ -91,8 +91,7 @@ void		 f6_part_head(char *, size_t);
 void		 f6_part_line(char *, size_t, const char *, long long,
 		    const struct f6_mount *);
 
-/* A status line, label and value (NULL: the label alone); "and n more". */
-void		 f6_status(char *, size_t, const char *, const char *);
+/* "and n more". */
 void		 f6_more_line(char *, size_t, int);
 
 /*

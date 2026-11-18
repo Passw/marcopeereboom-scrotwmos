@@ -64,15 +64,15 @@ int	f12_sel_line(int sel, bool msg);
 void	f12_step(struct keys_settings *s, int row, int dir);
 
 /* What f12_change did with a key. */
-#define F12_NONE	0	/* not + or -: nothing */
+#define F12_NONE	0	/* not + or - (=, keypad): nothing */
 #define F12_CHANGED	1	/* s stepped, to be saved */
 #define F12_REFUSED	2	/* + or -, but not a real key on an F12 a
 				 * real keyboard opened and drew */
 
 /*
- * Key sym on row of s: + steps it up, - down (f12_step), only when
- * panel_may_act lets key on an F12 opened by a real keyboard (real) and
- * drawn.
+ * Key sym on row of s: + (or =, keypad +) steps it up, - (keypad -)
+ * down (f12_step), only when panel_may_act lets key on an F12 opened by
+ * a real keyboard (real) and drawn.
  */
 int	f12_change(struct keys_settings *s, int row, xkb_keysym_t sym,
 	    enum key_trust key, bool real, bool drawn);

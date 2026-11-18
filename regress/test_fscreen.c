@@ -72,6 +72,7 @@
 #define WIDTH	(COLS - 6)	/* the keys line's and the body's */
 #define BODY	(ROWS - 6)	/* the body's rows, inside its border */
 #define NITEMS(a)	(sizeof(a) / sizeof((a)[0]))
+#define SWEEP_STEPS	32	/* offsets tried, past any screen's keys */
 
 static char	scr[ROWS][COLS + 1];
 static int	sel = -1;	/* the selected row, -1 none */
@@ -102,6 +103,13 @@ drawn(const char *s)
 
 	panel_text(esc, sizeof(esc), s, INT_MAX);
 	return (cols_of(esc));
+}
+
+/* Whether a box line has no words: edges and spaces. */
+static bool
+blank(const char *s)
+{
+	return (s[strspn(s, "| ")] == '\0');
 }
 
 /* Words at (row, col) on the screen, cut at its edge. */
@@ -236,7 +244,8 @@ help_page(const struct panel_keys *k, int state, int width)
 		(void)panel_help_line(raw, sizeof(raw), k, state, width, i);
 		body(i, raw);
 	}
-	panel_help_keys(raw, sizeof(raw), n > BODY - 1 ? PANEL_S_SCROLLS : 0);
+	panel_help_keys(raw, sizeof(raw), n > BODY - 1 ? PANEL_S_SCROLLS : 0,
+	    WIDTH);
 	keysline(raw);
 }
 
@@ -328,7 +337,7 @@ render(void)
 	panel_box_at(&b, BODY, COLS, &r, &c);
 	for (i = 0; i < b.n; i++)
 		put(4 + r + i, c, b.line[i]);
-	panel_popup_keys(raw, sizeof(raw), &e.p);
+	panel_popup_keys(raw, sizeof(raw), &e.p, WIDTH);
 	keysline(raw);
 	show("popup, d on work");
 
@@ -636,6 +645,22 @@ render_f3(void)
 	tabs = ta;
 }
 
+/* Whether k's help page in state has a line with s. */
+static bool
+help_has(const struct panel_keys *k, int state, const char *s)
+{
+	char	raw[RAW];
+	int	i, n;
+
+	n = panel_help_line(raw, sizeof(raw), k, state, WIDTH, 0);
+	for (i = 0; i < n; i++) {
+		(void)panel_help_line(raw, sizeof(raw), k, state, WIDTH, i);
+		if (strstr(raw, s) != NULL)
+			return (true);
+	}
+	return (false);
+}
+
 /* F3's keys by its state, its prompt and its count. */
 static void
 test_f3(void)
@@ -666,7 +691,12 @@ test_f3(void)
 	    WIDTH, &first), "Esc close    l this boot    h help") == 0,
 	    "F3, no reply: no / and no b, l still back to this boot");
 	tally_check(strcmp(keys(&f3_keys, PANEL_S_PROMPT, WIDTH, &first),
-	    "Esc clear    Enter keep") == 0, "F3 typing: Esc and Enter alone");
+	    "Esc clear    Enter keep    Backspace erase") == 0,
+	    "F3 typing: Esc, Enter and Backspace alone");
+	tally_check(help_has(&f3_keys, F3_S_VIEW, "close screen") &&
+	    help_has(&f3_keys, F3_S_VIEW, "typing filter: clear it") &&
+	    help_has(&f3_keys, F3_S_VIEW, "typing filter: erase last letter"),
+	    "F3 help: Esc close and typing's Esc clear, each its row");
 	panel_prompt(raw, sizeof(raw), F3_PROMPT, "usb");
 	tally_check(strcmp(raw, "  filter: usb_") == 0, "F3's prompt row");
 	f3_foot(raw, sizeof(raw), 0, 790, 23, 812, "");
@@ -764,12 +794,13 @@ f7_list(bool scan, int at)
 	char	raw[RAW];
 	int	l = 0, usb;
 
-	f7_stat_row(raw, sizeof(raw), "blocked", "1-3");
+	(void)panel_status(raw, sizeof(raw), "blocked", "1-3");
 	body(l++, raw);
-	f7_stat_row(raw, sizeof(raw), "new devices", "blocked until scan");
+	(void)panel_status(raw, sizeof(raw), "new devices",
+	    "blocked until scan");
 	body(l++, raw);
 	if (scan) {
-		f7_stat_row(raw, sizeof(raw), "scan", "27 s left");
+		(void)panel_status(raw, sizeof(raw), "scan", "27 s left");
 		body(l++, raw);
 	}
 	l++;
@@ -820,7 +851,7 @@ f7_popup(const struct panel_popup *p)
 	panel_box_at(&b, BODY, COLS, &r, &c);
 	for (i = 0; i < b.n; i++)
 		put(4 + r + i, c, b.line[i]);
-	panel_popup_keys(raw, sizeof(raw), p);
+	panel_popup_keys(raw, sizeof(raw), p, WIDTH);
 	keysline(raw);
 }
 
@@ -926,6 +957,8 @@ static const struct {
 #define F9FN		(sizeof(f9fn) / sizeof(f9fn[0]))
 #define F9_BODY		(ROWS - 7)	/* panel_body */
 #define F9_DEV0		8	/* the scrolled lines: the groups said */
+/* f9_rows: a blank line over the ME. */
+#define F9_ROWS		(F9_BODY - 1 - F9_DEV0)
 
 static struct gpu_fn			f9g[F9FN];
 static struct helper_gpu_status		f9gs;
@@ -1056,7 +1089,7 @@ f9_list(void)
 	static const int	types[F9_GTYPES] = { 12, 1, 1, 0, 0 };
 	char			raw[RAW];
 	char			gp[128];
-	int			i, j, rows = F9_BODY - F9_DEV0, first = 0, s;
+	int			i, j, rows = F9_ROWS, first = 0, s;
 
 	f9_view_fix(&f9v, &f9t, rows, f9_part());
 	f9_appr_line(raw, sizeof(raw), &f9t, &f9gs, "APPROVE", "");
@@ -1068,7 +1101,7 @@ f9_list(void)
 	f9_groups_line(raw, sizeof(raw), 14, types);
 	body(4, raw);
 	f9_gpus_line(&f9gs, gp, sizeof(gp));
-	(void)snprintf(raw, sizeof(raw), F9_FIXED, "gpus", gp);
+	(void)panel_status(raw, sizeof(raw), "gpus", gp);
 	body(5, raw);
 	for (i = 0; i < rows; i++) {
 		if ((j = f9_view_line(&f9v, &f9t, rows, f9_part(), i, raw,
@@ -1115,7 +1148,7 @@ f9_popup(const struct panel_popup *p)
 	panel_box_at(&b, ROWS - 6, COLS, &r, &c);
 	for (i = 0; i < b.n; i++)
 		put(4 + r + i, c, b.line[i]);
-	panel_popup_keys(raw, sizeof(raw), p);
+	panel_popup_keys(raw, sizeof(raw), p, WIDTH);
 	memset(&scr[ROWS - 1][2], ' ', COLS - 2);
 	put(ROWS - 1, 2, raw);
 }
@@ -1128,7 +1161,7 @@ f9_select(const char *addr)
 
 	f9v.sel = f9t.nrec;
 	for (i = 0; i < f9t.n && strcmp(f9t.d[i].addr, addr) != 0; i++)
-		(void)f9_view_key(&f9v, &f9t, F9_BODY - F9_DEV0, f9_part(),
+		(void)f9_view_key(&f9v, &f9t, F9_ROWS, f9_part(),
 		    F9_DOWN);
 }
 
@@ -1151,7 +1184,7 @@ render_f9(void)
 	f9_list();
 	show("table, a record selected");
 	tally_check(strcmp(keys(&f9_keys_list, f9_view_state(&f9v, &f9t,
-	    F9_BODY - F9_DEV0, f9_part()), WIDTH, &first), "Esc close    "
+	    F9_ROWS, f9_part()), WIDTH, &first), "Esc close    "
 	    "Up/Down select    PgUp/PgDn scroll    "
 	    "Enter open    d delete    h help") == 0,
 	    "F9 on a record: Enter open, d delete, h help");
@@ -1162,7 +1195,7 @@ render_f9(void)
 	show("table, a Wi-Fi card that waits for its measure selected");
 	first = 0;
 	tally_check(strcmp(keys(&f9_keys_list, f9_view_state(&f9v, &f9t,
-	    F9_BODY - F9_DEV0, f9_part()), WIDTH, &first), "Esc close    "
+	    F9_ROWS, f9_part()), WIDTH, &first), "Esc close    "
 	    "Up/Down select    PgUp/PgDn scroll    "
 	    "Enter open    m measure    h help") == 0,
 	    "F9 on a card that waits: m measure, no d");
@@ -1289,7 +1322,8 @@ test_f12(void)
 			ok = 0;
 	}
 	f12_line(raw, sizeof(raw), 1, &s, "busy, press again");
-	tally_check(ok && strcmp(raw, "not saved  busy, press again") == 0,
+	tally_check(ok && strcmp(raw, "  save            failed: busy, press "
+	    "again") == 0,
 	    "F12: the selected line is a row's, a failed save first");
 	f12_step(&s, F12_TAP, 1);
 	f12_step(&s, F12_NATURAL, -1);
@@ -1311,6 +1345,26 @@ test_f12(void)
 	    F12_CHANGED && s.tap == KEYS_SET_OFF &&
 	    f12_change(&s, F12_TAP, XKB_KEY_Left, KEY_REAL, true, true) ==
 	    F12_NONE, "F12: + and - from a real key change the row, Left not");
+	s = f12_s;
+	tally_check(f12_change(&s, F12_DELAY, XKB_KEY_equal, KEY_REAL, true,
+	    true) == F12_CHANGED && s.delay == f12_s.delay + 50 &&
+	    f12_change(&s, F12_DELAY, XKB_KEY_KP_Add, KEY_REAL, true, true) ==
+	    F12_CHANGED && s.delay == f12_s.delay + 100 &&
+	    f12_change(&s, F12_DELAY, XKB_KEY_KP_Subtract, KEY_REAL, true,
+	    true) == F12_CHANGED && s.delay == f12_s.delay + 50,
+	    "F12: = and keypad + up, keypad - down, from a real key");
+	tally_check(f12_change(&s, F12_DELAY, XKB_KEY_equal, KEY_PROGRAM, true,
+	    true) == F12_REFUSED && f12_change(&s, F12_DELAY, XKB_KEY_KP_Add,
+	    KEY_REAL, false, true) == F12_REFUSED &&
+	    f12_change(&s, F12_DELAY, XKB_KEY_KP_Subtract, KEY_REAL, true,
+	    false) == F12_REFUSED && s.delay == f12_s.delay + 50,
+	    "F12: a program's =, keypad + or - on an F12 not real or not "
+	    "drawn, refused");
+	tally_check(help_has(&f12_keys, PANEL_S_ROWS, "also: = and keypad "
+	    "+ / -") && strcmp(keys(&f12_keys, PANEL_S_ROWS, WIDTH,
+	    &first), "Esc close    Up/Down select    + increase    - decrease"
+	    "    h help") == 0, "F12: keys line + and -, help says = and "
+	    "the keypad");
 	tally_check(f12_change(&s, F12_TAP, XKB_KEY_plus, KEY_PROGRAM, true,
 	    true) == F12_REFUSED && f12_change(&s, F12_TAP, XKB_KEY_minus,
 	    KEY_PROGRAM, false, true) == F12_REFUSED &&
@@ -1371,11 +1425,11 @@ test_keys(void)
 	int				 first = 0, right, ok, at;
 
 	tally_check(strcmp(keys(&f2_keys_list, list_state, WIDTH, &first),
-	    "Esc close    Up/Down select    Enter open    d remove    "
+	    "Esc close    Up/Down select    Enter open    d stop    "
 	    "h help") == 0, "list: common keys first, then F2's, h last");
 	tally_check(strcmp(keys(&f2_keys_list, list_state | PANEL_S_SCROLLS,
 	    WIDTH, &first), "Esc close    Up/Down select    "
-	    "PgUp/PgDn scroll    Enter open    d remove    h help") == 0,
+	    "PgUp/PgDn scroll    Enter open    d stop    h help") == 0,
 	    "PgUp/PgDn only while the body scrolls");
 	tally_check(strcmp(keys(&f2_keys_list, 0, WIDTH, &first),
 	    "Esc close    h help") == 0 &&
@@ -1422,6 +1476,8 @@ test_help(void)
 		"Speed: -1.0 slow, 1.0 fast"
 	};
 	static const struct panel_keys	 noted = { NULL, 0, notes, 1, 0 };
+	static struct f11		 f11z;
+	const struct panel_keys		*k11;
 	char				 raw[RAW], up[RAW], h[RAW];
 	int				 n;
 
@@ -1448,7 +1504,7 @@ test_help(void)
 	(void)panel_help_line(raw, sizeof(raw), &f2_keys_list, list_state,
 	    WIDTH, 5);
 	tally_check(strncmp(raw, "  d ", 4) == 0 &&
-	    strstr(raw, "remove selected session") != NULL,
+	    strstr(raw, "stop selected session") != NULL,
 	    "help: d, from F2's own table");
 	(void)panel_help_line(raw, sizeof(raw), &f2_keys_list, list_state,
 	    WIDTH, 6);
@@ -1457,11 +1513,22 @@ test_help(void)
 	(void)panel_help_line(raw, sizeof(raw), &noted, 0, WIDTH, n - 1);
 	tally_check(strcmp(raw, "  Speed: -1.0 slow, 1.0 fast") == 0,
 	    "help: a note under the keys");
-	panel_help_keys(raw, sizeof(raw), 0);
-	panel_help_keys(up, sizeof(up), PANEL_S_SCROLLS);
+	panel_help_keys(raw, sizeof(raw), 0, WIDTH);
+	panel_help_keys(up, sizeof(up), PANEL_S_SCROLLS, WIDTH);
 	tally_check(strcmp(raw, "Esc back") == 0 && strcmp(up, "Esc back    "
 	    "Up/Down scroll    PgUp/PgDn scroll") == 0,
 	    "help page's keys: its scroll keys while it scrolls");
+
+	/* F11's table has deeper levels: Esc as it acts where h was. */
+	k11 = f11_keys_now(&f11z, &n);
+	(void)panel_help_line(raw, sizeof(raw), k11, 0, WIDTH, 1);
+	(void)panel_help_line(up, sizeof(up), k11, PANEL_S_BACK | PANEL_S_ROWS,
+	    WIDTH, 1);
+	tally_check((k11->states & PANEL_S_BACK) && strcmp(raw,
+	    "  Esc          close screen") == 0 &&
+	    strcmp(up, "  Esc          back one level") == 0,
+	    "help: Esc close screen at the top, back one level below, on a "
+	    "table with both");
 }
 
 static void
@@ -1473,7 +1540,7 @@ test_popup(void)
 	struct panel_box	 b;
 	char			 keys[PANEL_BOX_COLS + 1];
 	int			 i, j, r, c, same = 1, caution = 0, ask, key;
-	int			 body;
+	int			 body, field;
 
 	f2_end_confirm(&e, "work", 42, 2048);
 	panel_popup_box(&b, &e.p, COLS - 4, BODY);
@@ -1484,10 +1551,10 @@ test_popup(void)
 			caution = i;
 	}
 	tally_check(same && b.line[0][0] == '+' && b.line[b.n - 1][0] == '+' &&
-	    strstr(b.line[2], "Remove session \"work\"?") != NULL,
+	    strstr(b.line[2], "Stop session \"work\"?") != NULL,
 	    "popup: a box, the question first");
 	tally_check(caution > 0 && strstr(b.line[b.n - 3],
-	    "y remove    any other key cancels") != NULL && caution < b.n - 3,
+	    "y stop    Esc cancel") != NULL && caution < b.n - 3,
 	    "popup: CAUTION before the keys, in the keys line's words");
 	panel_box_at(&b, BODY, COLS, &r, &c);
 	tally_check(r == (BODY - b.n) / 2 && c == (COLS - b.w) / 2,
@@ -1499,8 +1566,8 @@ test_popup(void)
 	tally_check(same && b.w <= 30, "popup: wrapped to its width");
 	panel_popup_box(&b, &e.p, COLS - 4, 7);
 	for (ask = key = caution = body = 0, i = 0; i < b.n; i++) {
-		ask |= strstr(b.line[i], "Remove session") != NULL;
-		key |= strstr(b.line[i], "y remove") != NULL;
+		ask |= strstr(b.line[i], "Stop session") != NULL;
+		key |= strstr(b.line[i], "y stop") != NULL;
 		caution |= strstr(b.line[i], "CAUTION") != NULL;
 		body |= strstr(b.line[i], "Stops:") != NULL;
 	}
@@ -1515,6 +1582,58 @@ test_popup(void)
 	}
 	tally_check(same, "popup: a UTF-8 or a \\ name drawn as wide as "
 	    "its box");
+
+	/* No body: one blank line between question and keys, not two. */
+	memset(&p, 0, sizeof(p));
+	p.ask = "Lock screen?";
+	p.key = "y";
+	p.label = "lock";
+	panel_popup_box(&b, &p, COLS - 4, BODY);
+	for (same = 1, i = 2; i < b.n - 1; i++)
+		if (blank(b.line[i]) && blank(b.line[i - 1]))
+			same = 0;
+	tally_check(same && b.n == 7 && strstr(b.line[2], "Lock screen?") !=
+	    NULL && strstr(b.line[4], "y lock") != NULL,
+	    "popup with no body: one blank line between its groups");
+
+	/* A field: CAUTION read before it, the field after, then keys. */
+	p.body[0] = "Approves ROM for this machine.";
+	p.caution = "A bad ROM runs in the GPU.";
+	p.field = "Password: ***";
+	p.key = "Enter";
+	p.label = "approve";
+	for (j = 0; j < 3; j++) {
+		panel_popup_box(&b, &p, COLS - 4, j == 0 ? BODY : j == 1 ? 6 :
+		    5);
+		for (ask = key = caution = body = field = -1, i = 0; i < b.n;
+		    i++) {
+			if (strstr(b.line[i], "Lock screen?") != NULL)
+				ask = i;
+			if (strstr(b.line[i], "Approves ROM") != NULL)
+				body = i;
+			if (strstr(b.line[i], "CAUTION: A bad ROM") != NULL)
+				caution = i;
+			if (strstr(b.line[i], "Password: ***") != NULL)
+				field = i;
+			if (strstr(b.line[i], "Enter approve") != NULL)
+				key = i;
+		}
+		if (j == 0)
+			tally_check(ask >= 0 && ask < body && body < caution &&
+			    caution < field && field < key,
+			    "popup with a field: question, body, CAUTION, "
+			    "field, keys");
+		else if (j == 1)
+			tally_check(b.n <= 6 && body < 0 && ask >= 0 &&
+			    ask < caution && caution < field && field < key,
+			    "popup with a field short of rows: its body goes, "
+			    "never question, CAUTION, field or keys");
+		else
+			tally_check(b.n <= 5 && body < 0 && caution < 0 &&
+			    ask >= 0 && ask < field && field < key,
+			    "popup with a field shorter still: CAUTION goes "
+			    "before the field, never the field");
+	}
 
 	f2_end_confirm(&e, "work", 42, 2048);
 	p = e.p;
@@ -1534,8 +1653,8 @@ test_popup(void)
 	    strcmp(typed, "a") == 0 && press(&p, XKB_KEY_F1, NULL) == 0,
 	    "Enter popup with a field: Enter, Esc, Backspace, typed");
 	p.key = "y";
-	panel_popup_keys(keys, sizeof(keys), &p);
-	tally_check(strcmp(keys, "Enter remove    Esc cancels") == 0 &&
+	panel_popup_keys(keys, sizeof(keys), &p, WIDTH);
+	tally_check(strcmp(keys, "Enter stop    Esc cancel") == 0 &&
 	    press(&p, XKB_KEY_y, "y") == 1 && got == PANEL_TYPED &&
 	    press(&p, XKB_KEY_Return, "\r") == 1 && got == PANEL_YES,
 	    "a field's popup is Enter's whatever its key");
@@ -1547,9 +1666,9 @@ test_popup(void)
 	p.pick[1].key = "a";
 	p.pick[1].label = "all points";
 	p.pick[2].key = NULL;
-	panel_popup_keys(keys, sizeof(keys), &p);
-	tally_check(strcmp(keys, "o old points    a all points    any other "
-	    "key cancels") == 0 && press(&p, XKB_KEY_a, "a") == 1 &&
+	panel_popup_keys(keys, sizeof(keys), &p, WIDTH);
+	tally_check(strcmp(keys, "o old points    a all points    "
+	    "Esc cancel") == 0 && press(&p, XKB_KEY_a, "a") == 1 &&
 	    got == PANEL_PICK && strcmp(typed, "a") == 0 &&
 	    press(&p, XKB_KEY_o, "o") == 1 && got == PANEL_PICK &&
 	    strcmp(typed, "o") == 0 && press(&p, XKB_KEY_y, "y") == 1 &&
@@ -1670,35 +1789,228 @@ test_narrow(void)
 	    "wider now: back as far as the rest still fits");
 }
 
-/* The popup at every small size: inside it, its tail kept. */
+/* b's words, its edges, padding and spaces out: its text, wrapped or not. */
+static void
+box_words(const struct panel_box *b, char *out, size_t len)
+{
+	const char	*p;
+	size_t		 at = 0;
+	int		 i;
+
+	for (i = 0; i < b->n; i++)
+		for (p = b->line[i]; *p != '\0' && at < len - 1; p++)
+			if (strchr(" |+-", *p) == NULL)
+				out[at++] = *p;
+	out[at] = '\0';
+}
+
+/*
+ * The popup at every small size: inside its rows and columns, its keys
+ * always, whole when there is room, and only then its question.
+ */
 static void
 test_small(void)
 {
+	static const char	 keys[] = "ystopEsccancel";
 	struct f2_end		 e;
 	struct panel_box	 b;
-	int			 cols, rows, i, ok = 1, keys, ask;
+	char			 w[PANEL_BOX_LINES * (PANEL_BOX_COLS + 1)];
+	size_t			 n;
+	int			 cols, rows, i, ok = 1, wide = 1, ask, whole;
 
 	f2_end_confirm(&e, "work", 42, 2048);
 	for (cols = 8; cols <= 16; cols++)
 		for (rows = 1; rows <= 24; rows++) {
 			panel_popup_box(&b, &e.p, cols, rows);
-			for (keys = ask = 0, i = 0; i < b.n; i++) {
-				keys |= strstr(b.line[i], "y") != NULL;
-				ask |= strstr(b.line[i], "Remove") != NULL;
-			}
-			if (b.n < 1 || b.n > rows || !keys ||
+			for (i = 0; i < b.n; i++)
+				if (drawn(b.line[i]) > cols) {
+					tally_detail("%d x %d: \"%s\"", cols,
+					    rows, b.line[i]);
+					wide = 0;
+				}
+			box_words(&b, w, sizeof(w));
+			n = strlen(w);
+			whole = n >= sizeof(keys) - 1 &&
+			    strcmp(w + n - (sizeof(keys) - 1), keys) == 0;
+			ask = strstr(w, "Stopsession\"work\"?") != NULL;
+			/* Keys cut short: nothing but their start. */
+			if (b.n < 1 || b.n > rows || (!whole && (n == 0 ||
+			    strncmp(keys, w, n) != 0)) || (ask && !whole) ||
 			    (cols == 16 && rows >= 9 && !ask)) {
-				tally_detail("%d x %d: %d lines", cols, rows,
-				    b.n);
+				tally_detail("%d x %d: %d lines \"%s\"", cols,
+				    rows, b.n, w);
 				ok = 0;
 			}
 		}
 	tally_check(ok, "popup 8..16 wide, 1..24 high: within its rows, "
-	    "its keys always, its question when there is room");
+	    "its keys always, the question only after them");
+	tally_check(wide, "popup 8..16 wide: no line wider than its columns");
 	panel_popup_box(&b, &e.p, COLS - 4, 2);
-	tally_check(b.n == 2 && strstr(b.line[1], "y remove") != NULL &&
-	    strstr(b.line[0], "Remove") != NULL,
+	tally_check(b.n == 2 &&
+	    strcmp(b.line[1], "y stop    Esc cancel") == 0 &&
+	    strstr(b.line[0], "Stop session") != NULL,
 	    "popup 2 rows high: its question and its keys, no edges");
+}
+
+/* Every screen's keys, its tables a screen may show: SWEEP_TABLES. */
+#define SWEEP_TABLES	20
+static const struct panel_keys *
+sweep_keys(int i)
+{
+	static struct f1_view	 v1;
+	static struct f11	 v11;
+	int			 state;
+
+	switch (i) {
+	case 0:
+		v1.page = false;
+		return (f1_keys(&v1, &state));
+	case 1:
+		v1.page = true;
+		return (f1_keys(&v1, &state));
+	case 2:
+		return (&f2_keys_list);
+	case 3:
+		return (&f2_keys_session);
+	case 4:
+		return (&f2_keys_engine);
+	case 5:
+		return (&f3_keys);
+	case 6:
+		return (&f4_keys_list);
+	case 7:
+		return (&f4_keys_open);
+	case 8:
+		return (&f5_keys);
+	case 9:
+		return (&f6_keys_list);
+	case 10:
+		return (&f6_keys_open);
+	case 11:
+		return (&f7_keys_list);
+	case 12:
+		return (&f7_keys_open);
+	case 13:
+		return (&f8_keys_list);
+	case 14:
+		return (&f8_keys_open);
+	case 15:
+		return (&f9_keys_list);
+	case 16:
+		return (&f9_keys_open);
+	case 17:
+		return (&f10_keys);
+	case 18:
+		return (f11_keys_now(&v11, &state));
+	case 19:
+		return (&f12_keys);
+	default:
+		return (NULL);
+	}
+}
+
+/*
+ * k's keys line in state at every width 1..60 and every offset: within
+ * its width, h last from 6 columns, Esc first from 13; typed input's
+ * within it.
+ * Its fails.
+ */
+static int
+sweep_one(const struct panel_keys *k, int state)
+{
+	char	raw[RAW];
+	size_t	n;
+	int	w, first, step, right, bad = 0;
+	bool	prompt = (state & PANEL_S_PROMPT) != 0;
+
+	for (w = 1; w <= 60; w++)
+		for (first = 0, step = 0; step <= SWEEP_STEPS; step++,
+		    first++) {
+			right = panel_keys_line(raw, sizeof(raw), k, state, w,
+			    &first);
+			n = strlen(raw);
+			if (cols_of(raw) > w || (!prompt && w >= 6 && (n < 6 ||
+			    strcmp(raw + n - 6, "h help") != 0)) || (!prompt &&
+			    w >= 13 && strncmp(raw, "Esc ", 4) != 0)) {
+				if (bad++ < 4)
+					tally_detail("state %#x width %d: "
+					    "\"%s\"", state, w, raw);
+			}
+			if (right == 0)
+				break;
+		}
+	return (bad);
+}
+
+/*
+ * Every screen's keys tables, F1 to F12, in every state they can be in:
+ * each set of the common states with none of its own, all, or each key's.
+ */
+static void
+test_sweep(void)
+{
+	const struct panel_keys	*k;
+	struct f2_end		 e;
+	struct panel_popup	 p;
+	char			 raw[RAW];
+	size_t			 n;
+	int			 i, j, c, w, own, common, bad = 0, tables = 0;
+	struct panel_popup	 none;
+
+	for (i = 0; (k = sweep_keys(i)) != NULL; i++, tables++) {
+		common = k->states & (PANEL_S_OWN(0) - 1);
+		for (c = common; ; c = (c - 1) & common) {
+			bad += sweep_one(k, c);
+			bad += sweep_one(k, c | (k->states & ~common));
+			for (j = 0; j < k->n; j++) {
+				own = k->key[j].when & ~(PANEL_S_OWN(0) - 1);
+				if (own != 0)
+					bad += sweep_one(k, c | own);
+			}
+			if (c == 0)
+				break;
+		}
+	}
+	tally_check(bad == 0 && tables == SWEEP_TABLES, "every screen's keys "
+	    "line, every state, width 1..60, every offset: within its width, h "
+	    "last, Esc first from 13 columns");
+
+	/*
+	 * The help page's keys and a popup's: the same fit, their ends
+	 * kept, no "<" or ">" (no Left/Right there), at every width from 1.
+	 * Popups: y's, y's with a pick, one with no key (any key cancels).
+	 */
+	f2_end_confirm(&e, "work", 42, 2048);
+	p = e.p;
+	p.pick[0].key = "o";
+	p.pick[0].label = "old points";
+	memset(&none, 0, sizeof(none));
+	none.ask = "Gone.";
+	for (bad = 0, w = 1; w <= 60; w++) {
+		panel_help_keys(raw, sizeof(raw), PANEL_S_SCROLLS, w);
+		if (cols_of(raw) > w || strpbrk(raw, "<>") != NULL ||
+		    (w >= 8 && strncmp(raw, "Esc back", 8) != 0)) {
+			tally_detail("help keys %d: \"%s\"", w, raw);
+			bad++;
+		}
+		for (j = 0; j < 3; j++) {
+			panel_popup_keys(raw, sizeof(raw), j == 0 ? &e.p :
+			    j == 1 ? &p : &none, w);
+			n = strlen(raw);
+			if (cols_of(raw) > w || strpbrk(raw, "<>") != NULL ||
+			    (w >= 10 && (n < 10 ||
+			    strcmp(raw + n - 10, "Esc cancel") != 0)) ||
+			    (w >= 3 && w < 10 && strcmp(raw + n - 3, "Esc") !=
+			    0) || (j < 2 && w >= 16 &&
+			    strncmp(raw, "y ", 2) != 0)) {
+				tally_detail("popup keys %d: \"%s\"", w, raw);
+				bad++;
+			}
+		}
+	}
+	tally_check(bad == 0, "help page's and popup's keys, width 1..60: "
+	    "within it, no < or >, Esc back first, the answer first, Esc "
+	    "cancel last, its name alone under 10 columns");
 }
 
 /* F4's alerts, as guru_list gives them: waiting, the lost line, done. */
@@ -1852,22 +2164,6 @@ fcontinue(void)
 	(void)guru_set_dismiss(&fset);
 	if (fdone_n < 4)
 		fdone_n++;
-}
-
-/* Whether k's help page in state has a line with s. */
-static bool
-help_has(const struct panel_keys *k, int state, const char *s)
-{
-	char	raw[RAW];
-	int	i, n;
-
-	n = panel_help_line(raw, sizeof(raw), k, state, WIDTH, 0);
-	for (i = 0; i < n; i++) {
-		(void)panel_help_line(raw, sizeof(raw), k, state, WIDTH, i);
-		if (strstr(raw, s) != NULL)
-			return (true);
-	}
-	return (false);
 }
 
 static void
@@ -2090,7 +2386,7 @@ f5_popup(const struct panel_popup *p)
 	panel_box_at(&b, ROWS - 6, COLS, &r, &c);
 	for (i = 0; i < b.n; i++)
 		put(4 + r + i, c, b.line[i]);
-	panel_popup_keys(raw, sizeof(raw), p);
+	panel_popup_keys(raw, sizeof(raw), p, WIDTH);
 	memset(&scr[ROWS - 1][0], ' ', COLS);
 	put(ROWS - 1, 2, raw);
 }
@@ -2218,8 +2514,8 @@ test_f5(void)
 	f5r.uplink.state = BUS_NET_UPLINK_LEASE;
 
 	f5_stop_box(&e, &v, F5_RADIO_OFF);
-	panel_popup_keys(raw, sizeof(raw), &e.p);
-	tally_check(strcmp(raw, "y Wi-Fi off    any other key cancels") == 0 &&
+	panel_popup_keys(raw, sizeof(raw), &e.p, WIDTH);
+	tally_check(strcmp(raw, "y Wi-Fi off    Esc cancel") == 0 &&
 	    strcmp(e.p.ask, "Turn Wi-Fi off?") == 0,
 	    "f5: w's box: its question, y in the keys line's words");
 	f5_delete_box(&e, "Office", 2);
@@ -2227,9 +2523,9 @@ test_f5(void)
 	for (i = 0; i < b.n; i++)
 		if (strstr(b.line[i], "CAUTION: Make sure") != NULL)
 			caution = i;
-	panel_popup_keys(raw, sizeof(raw), &e.p);
-	tally_check(caution > 0 && strcmp(raw, "y delete    any other key "
-	    "cancels") == 0 && strstr(b.line[caution - 2], "2 now, 1 after") !=
+	panel_popup_keys(raw, sizeof(raw), &e.p, WIDTH);
+	tally_check(caution > 0 && strcmp(raw, "y delete    Esc cancel") ==
+	    0 && strstr(b.line[caution - 2], "2 now, 1 after") !=
 	    NULL, "f5: d's box: the count, CAUTION, y delete");
 	f5_pass_box(&e, "x", false, false, 3, 63);
 	tally_check(strcmp(e.p.field, "Passphrase  ***_") == 0 &&
@@ -2244,14 +2540,14 @@ test_f5(void)
 	f5_world(&v);
 	f5r.wifi_scan.n = 0;
 	f5_net_head(raw, sizeof(raw), &v, 2);
-	tally_check(strcmp(raw, "  Networks   none in range") == 0,
+	tally_check(strcmp(raw, "  Networks        none in range") == 0,
 	    "f5: radio on, nothing scanned: none in range");
 
 	f5_world(&v);
 	f5r.uplink.state = 0;
 	f5_head_line(raw, sizeof(raw), &v, F5_INTERNET);
 	tally_check(f5_heads(&v, (enum f5_head[F5_HEADS]){ 0 }) == 4 &&
-	    strcmp(raw, "  Internet   no address: asking for one") == 0,
+	    strcmp(raw, "  Internet        no address: asking for one") == 0,
 	    "f5: no lease: no Address, Route, DNS; Internet says why");
 }
 
@@ -2279,7 +2575,7 @@ f6_list(bool answers)
 	char		raw[RAW];
 	int		l = 0;
 
-	f6_status(raw, sizeof(raw), "Backup of work", "NOT enabled");
+	(void)panel_status(raw, sizeof(raw), "Backup of work", "NOT enabled");
 	body(l, raw);
 	l += 2;
 	f6_disk_head(raw, sizeof(raw));
@@ -2297,7 +2593,7 @@ f6_list(bool answers)
 	body(l++, raw);
 	l++;
 	if (!answers) {
-		f6_status(raw, sizeof(raw), "Images",
+		(void)panel_status(raw, sizeof(raw), "Images",
 		    "monitor does not answer");
 		body(l, raw);
 		sel = 5 + 3;
@@ -2367,7 +2663,7 @@ render6(void)
 	show("disk opened, Enter on nvme0n1");
 
 	frame6();
-	f6_status(raw, sizeof(raw), "sda", "removed");
+	(void)panel_status(raw, sizeof(raw), "sda", "removed");
 	body(0, raw);
 	put(ROWS - 1, 2, keys(&f6_keys_open, PANEL_S_BACK, WIDTH, &first));
 	show("disk opened, then unplugged");
@@ -2560,7 +2856,7 @@ f8_render(void)
 		    f8_state(&s, PANEL_S_SCROLLS), WIDTH, i);
 		body(i, raw);
 	}
-	panel_help_keys(raw, sizeof(raw), 0);
+	panel_help_keys(raw, sizeof(raw), 0, WIDTH);
 	put(ROWS - 1, 2, raw);
 	show("help page, h on list");
 
@@ -2620,10 +2916,10 @@ test_f8(void)
 	tally_check(strstr(raw, "Intel Core i7-1165G7 @ 2.80GHz, 8 threads") !=
 	    NULL, "F8 cpu: its model without its marks");
 	f8_head_line(raw, sizeof(raw), &h, 9);
-	tally_check(strcmp(raw, "  battery      87 %, 3 h 41 min left") == 0,
+	tally_check(strcmp(raw, "  battery         87 %, 3 h 41 min left") == 0,
 	    "F8 battery: its charge and its time left");
 	f8_head_line(raw, sizeof(raw), &h, 12);
-	tally_check(strcmp(raw, "  uptime       2 days 4 h") == 0,
+	tally_check(strcmp(raw, "  uptime          2 days 4 h") == 0,
 	    "F8 uptime in words");
 	h.bat = &full;
 	tally_check(f8_head_lines(&h) == 13,
@@ -2631,9 +2927,15 @@ test_f8(void)
 	h.bat = NULL;
 	tally_check(f8_head_lines(&h) == 10, "F8 no battery: no battery lines");
 	f8_head_line(raw, sizeof(raw), &h, F8_L_MEM);
-	tally_check(strcmp(raw, "  memory       3.1 GiB of 15.4 GiB used") ==
+	tally_check(strcmp(raw, "  memory          3.1 GiB of 15.4 GiB used") ==
 	    0 && (int)strlen(raw) <= F8_GRAPH_COL - 4,
 	    "F8 memory: used of total, clear of its bar");
+	h.mem = 1048500;	/* MiB: 1023.9 GiB, four digits */
+	h.avail = 0;
+	f8_head_line(raw, sizeof(raw), &h, F8_L_MEM);
+	tally_check(strcmp(raw, "  memory          1023.9 GiB of 1023.9 GiB "
+	    "used") == 0 && (int)strlen(raw) <= F8_GRAPH_COL - 4,
+	    "F8 memory: the widest, clear of its bar");
 
 	f8_list_line(raw, sizeof(raw), &s, &f8_fw, 1);
 	tally_check(raw[0] == PANEL_DRILL && strstr(raw, "cpu          "
@@ -2736,30 +3038,30 @@ test_f10(void)
 	    "nothing here.") == 0, "F10 help: its keys, then its note");
 
 	f10_status(raw, sizeof(raw), f10_wake);
-	tally_check(strcmp(raw, "  last sleep  woke by USB") == 0,
+	tally_check(strcmp(raw, "  last sleep      woke by USB") == 0,
 	    "F10: the last sleep, its wake source a word");
 	f10_status(raw, sizeof(raw), "woken by irq 9 (acpi) after 2 s");
-	tally_check(strcmp(raw, "  last sleep  woke by power button") == 0,
-	    "F10: ACPI's own irq, no GPE, is the power button");
+	tally_check(strcmp(raw, "  last sleep      woke by power button") ==
+	    0, "F10: ACPI's own irq, no GPE, is the power button");
 	f10_status(raw, sizeof(raw), "woken by irq 9 (acpi, gpe 6D) after 0 s");
-	tally_check(strcmp(raw, "  last sleep  woken by irq 9, acpi, gpe 6D, "
-	    "after 0 s") == 0, "F10: a source not known, the monitor's line, "
-	    "its parentheses made commas");
+	tally_check(strcmp(raw, "  last sleep      woken by irq 9, acpi, "
+	    "gpe 6D, after 0 s") == 0, "F10: a source not known, the "
+	    "monitor's line, its parentheses made commas");
 	f10_status(raw, sizeof(raw), "(acpi) after 3 s");
-	tally_check(strcmp(raw, "  last sleep  acpi, after 3 s") == 0,
+	tally_check(strcmp(raw, "  last sleep      acpi, after 3 s") == 0,
 	    "F10: a parenthesis first keeps the label's column");
 	f10_status(raw, sizeof(raw), "");
-	tally_check(strcmp(raw, "  last sleep  none since boot") == 0,
+	tally_check(strcmp(raw, "  last sleep      none since boot") == 0,
 	    "F10: no sleep yet");
 
 	f10_end_confirm(&e, true, 3);
 	panel_popup_box(&b, &e.p, COLS - 4, BODY);
 	for (caution = 0, i = 0; i < b.n; i++)
-		if (strstr(b.line[i], "CAUTION: save work first") != NULL)
+		if (strstr(b.line[i], "CAUTION: Save work first") != NULL)
 			caution = i;
 	tally_check(strstr(b.line[2], "Reboot machine?") != NULL &&
 	    strstr(b.line[6], "Stops: 3 sessions") != NULL && caution > 6 &&
-	    strstr(b.line[b.n - 3], "y reboot    any other key cancels") !=
+	    strstr(b.line[b.n - 3], "y reboot    Esc cancel") !=
 	    NULL, "F10 r: the box, the sessions that stop, CAUTION, y");
 	f10_end_confirm(&e, false, 1);
 	tally_check(strcmp(e.cost, "Stops: 1 session") == 0 &&
@@ -2800,7 +3102,7 @@ f10_box(bool reboot, int n, const char *what)
 	panel_box_at(&b, BODY, COLS, &r, &c);
 	for (i = 0; i < b.n; i++)
 		put(4 + r + i, c, b.line[i]);
-	panel_popup_keys(raw, sizeof(raw), &e.p);
+	panel_popup_keys(raw, sizeof(raw), &e.p, WIDTH);
 	keysline(raw);
 	show(what);
 }
@@ -2835,7 +3137,7 @@ main(int argc, char *argv[])
 	while ((ch = getopt(argc, argv, "r")) != -1)
 		if (ch == 'r')
 			print = true;
-	tally_plan(128);
+	tally_plan(141);
 	test_keys();
 	test_help();
 	test_popup();
@@ -2843,6 +3145,7 @@ main(int argc, char *argv[])
 	test_title();
 	test_narrow();
 	test_small();
+	test_sweep();
 	test_f1();
 	test_f3();
 	test_f4();

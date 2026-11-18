@@ -186,11 +186,13 @@ f6_open_head(char *raw, size_t len, const char *name, long long mib,
     bool removable)
 {
 	char	a[32], n[NAME_MAX + 8];
+	char	v[48];
 
 	(void)strlcpy(n, name, sizeof(n));
 	panel_cut(n, sizeof(n), 64);
-	(void)snprintf(raw, len, "  %s   %s%s", n,
-	    panel_gib(a, sizeof(a), mib), removable ? "   removable" : "");
+	(void)snprintf(v, sizeof(v), "%s%s", panel_gib(a, sizeof(a), mib),
+	    removable ? "   removable" : "");
+	(void)panel_status(raw, len, n, v);
 }
 
 /* A rate's line, its graph past it (wl_panel.c, F6_DGRAPH_COL). */
@@ -199,8 +201,7 @@ f6_rate_line(char *raw, size_t len, const char *label, int kib)
 {
 	char	a[32];
 
-	(void)snprintf(raw, len, "  %-7s %11s", label,
-	    panel_rate(a, sizeof(a), kib));
+	(void)panel_status(raw, len, label, panel_rate(a, sizeof(a), kib));
 }
 
 #define F6_PART_ROW	"  %s %10s  %s %s %10s %10s"
@@ -233,15 +234,6 @@ f6_part_line(char *raw, size_t len, const char *name, long long mib,
 		    f6_field(o, sizeof(o), m->on, 20),
 		    panel_gib(b, sizeof(b), m->used),
 		    panel_gib(c, sizeof(c), m->avail));
-}
-
-void
-f6_status(char *raw, size_t len, const char *label, const char *value)
-{
-	if (value == NULL)
-		(void)snprintf(raw, len, "  %s", label);
-	else
-		(void)snprintf(raw, len, "  %s    %s", label, value);
 }
 
 void

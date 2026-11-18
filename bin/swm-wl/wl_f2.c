@@ -202,7 +202,7 @@ f2e_line(char *raw, size_t len, int idx, const char *engine,
 static const struct panel_key	f2_list_key[] = {
 	{ "Enter", "open", "open row: session's processes, engine's clients",
 	    PANEL_S_ROWS },
-	{ "d", "remove", "remove selected session, asks first",
+	{ "d", "stop", "stop selected session, asks first",
 	    PANEL_S_ROWS | F2_S_ENDS },
 };
 
@@ -230,16 +230,19 @@ f2_end_confirm(struct f2_end *e, const char *name, long long tasks,
 	char	t[24], m[24];
 
 	(void)strlcpy(e->name, name, sizeof(e->name));
-	(void)snprintf(e->ask, sizeof(e->ask), "Remove session \"%s\"?",
+	(void)snprintf(e->ask, sizeof(e->ask), "Stop session \"%s\"?",
 	    e->name);
-	(void)snprintf(e->cost, sizeof(e->cost), "Stops: %s tasks, frees %s "
-	    "MiB", count(t, sizeof(t), tasks), count(m, sizeof(m), mib));
+	(void)snprintf(e->cost, sizeof(e->cost), "Stops: %s tasks",
+	    count(t, sizeof(t), tasks));
+	(void)snprintf(e->frees, sizeof(e->frees), "Frees: %s MiB",
+	    count(m, sizeof(m), mib));
 	memset(&e->p, 0, sizeof(e->p));
 	e->p.ask = e->ask;
-	e->p.body[0] = "Sends shutdown, then stops session.";
+	e->p.body[0] = "Shutdown first, then stop.";
 	e->p.body[1] = "Kept: disk images, files";
 	e->p.body[2] = e->cost;
+	e->p.body[3] = e->frees;
 	e->p.caution = "Save work first. Unsaved work is lost.";
 	e->p.key = "y";
-	e->p.label = "remove";
+	e->p.label = "stop";
 }

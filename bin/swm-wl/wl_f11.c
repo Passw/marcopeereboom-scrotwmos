@@ -865,47 +865,51 @@ f11_field(const struct f11 *f, int idx, char *raw, size_t len)
 	const char			*v;
 	char				 a[48], b[32];
 	char				 ad[HELPER_PLACE_ADDR + 32];
+	char				 cut[F11_WIDTH + 1];
 
 	switch (idx) {
 	case F11_FIELD:
 		v = !s->on ? "stopped" : s->last == POINTS_NOREFLINK + 1 ?
 		    "not possible on this disk" : s->room == POINTS_ROOM_OK ?
 		    "started" : NULL;
-		if (v != NULL)
-			(void)snprintf(raw, len, "  %-14s%s", "Points", v);
-		else
-			(void)snprintf(raw, len, "  %-14s%s under %d%% free",
-			    "Points", s->room == POINTS_ROOM_LOW ? "paused" :
+		if (v == NULL) {
+			v = a;
+			(void)snprintf(a, sizeof(a), "%s under %d%% free",
+			    s->room == POINTS_ROOM_LOW ? "paused" :
 			    "all deleted", s->room == POINTS_ROOM_LOW ?
 			    POINTS_LOW_PCT : POINTS_FULL_PCT);
+		}
+		(void)panel_status(raw, len, "Points", v);
 		return;
 	case F11_FIELD + 1:
-		(void)snprintf(raw, len, "  %-14s%u", "Points count",
-		    s->npoints);
+		(void)snprintf(a, sizeof(a), "%u", s->npoints);
+		(void)panel_status(raw, len, "Points count", a);
 		return;
 	case F11_FIELD + 2:
-		(void)snprintf(raw, len, "  %-14s%s", "Last point",
+		(void)panel_status(raw, len, "Last point",
 		    s->npoints > 0 ? f11_clock(a, sizeof(a),
 		    (time_t)s->hours[0], false) : s->on ? "none yet" : "none");
 		return;
 	case F11_FIELD + 3:
-		(void)snprintf(raw, len, "  %-14s%s of %s", "Free space",
-		    f11_gib(a, sizeof(a), s->store_free), f11_gib(b,
-		    sizeof(b), s->store_size));
+		(void)snprintf(ad, sizeof(ad), "%s of %s", f11_gib(a,
+		    sizeof(a), s->store_free), f11_gib(b, sizeof(b),
+		    s->store_size));
+		(void)panel_status(raw, len, "Free space", ad);
 		return;
 	case F11_FIELD + 4:
-		(void)snprintf(raw, len, "  %-14s%s", f->share ? "Share size" :
+		(void)panel_status(raw, len, f->share ? "Share size" :
 		    s->vm ? "Disk size" : "Home size", f11_gib(a, sizeof(a),
 		    s->home_bytes));
 		return;
 	case F11_FIELD + 5:
 		/* Past the body's edge, cut and said so. */
 		v = panel_place_addr(ad, sizeof(ad), p);
-		if (strlen(v) > F11_WIDTH - 16)
-			(void)snprintf(raw, len, "  %-14s%.*s...", "Backup",
-			    F11_WIDTH - 19, v);
-		else
-			(void)snprintf(raw, len, "  %-14s%s", "Backup", v);
+		if (strlen(v) > F11_WIDTH - PANEL_STATUS_COL) {
+			(void)snprintf(cut, sizeof(cut), "%.*s...",
+			    F11_WIDTH - PANEL_STATUS_COL - 3, v);
+			v = cut;
+		}
+		(void)panel_status(raw, len, "Backup", v);
 		return;
 	default:
 		break;
@@ -913,13 +917,13 @@ f11_field(const struct f11 *f, int idx, char *raw, size_t len)
 	if (p->kind == 0)
 		return;
 	if (idx == F11_FIELD + 6)
-		(void)snprintf(raw, len, "  %-14s%s", "Backup state",
+		(void)panel_status(raw, len, "Backup state",
 		    panel_place_state(p));
 	else if (idx == F11_FIELD + 7)
-		(void)snprintf(raw, len, "  %-14s%s", "Last backup",
+		(void)panel_status(raw, len, "Last backup",
 		    f11_day(a, sizeof(a), p->last));
 	else if (idx == F11_FIELD_END && p->state == HELPER_PLACE_DONE)
-		(void)snprintf(raw, len, "  %-14s%s", "Backup free",
+		(void)panel_status(raw, len, "Backup free",
 		    f11_gib(a, sizeof(a), p->free));
 }
 
@@ -938,20 +942,21 @@ f11_point_field(const struct f11 *f, int idx, char *raw, size_t len)
 	if (k < 0)
 		return;
 	if (idx == F11_FIELD)
-		(void)snprintf(raw, len, "  %-14s%s", "Taken", f11_clock(a,
+		(void)panel_status(raw, len, "Taken", f11_clock(a,
 		    sizeof(a), f->hour, false));
 	else if (idx == F11_FIELD + 1)
-		(void)snprintf(raw, len, "  %-14s%s", "Size", panel_bytes(a,
+		(void)panel_status(raw, len, "Size", panel_bytes(a,
 		    sizeof(a), s->bytes[k]));
 	else if (idx == F11_FIELD + 2 && s->vm)
-		(void)snprintf(raw, len, "  %-14s%s", "Mounted",
+		(void)panel_status(raw, len, "Mounted",
 		    "not possible for a VM");
 	else if (idx == F11_FIELD + 2 && s->mounted[k] &&
-	    points_hour(f->hour, h) == 0)
-		(void)snprintf(raw, len, "  %-14s%s%s/%s", "Mounted",
-		    SESSION_POINTS_ROOT, f->share ? "/share" : "", h);
-	else if (idx == F11_FIELD + 2)
-		(void)snprintf(raw, len, "  %-14s%s", "Mounted", "no");
+	    points_hour(f->hour, h) == 0) {
+		(void)snprintf(a, sizeof(a), "%s%s/%s", SESSION_POINTS_ROOT,
+		    f->share ? "/share" : "", h);
+		(void)panel_status(raw, len, "Mounted", a);
+	} else if (idx == F11_FIELD + 2)
+		(void)panel_status(raw, len, "Mounted", "no");
 }
 
 /*

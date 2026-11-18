@@ -19,11 +19,11 @@
  */
 
 #include "bin/swm-wl/wl_f10.h"
+#include "lib/libcompat/strl.h"
 
 #include <stdio.h>
 #include <string.h>
 
-#define F10_LABEL	14	/* the status line's label, indent in */
 #define F10_WOKEN	"woken by irq "	/* mon_scrub.c's wake line */
 
 static const struct panel_key	f10_key[] = {
@@ -95,34 +95,32 @@ void
 f10_status(char *raw, size_t len, const char *last)
 {
 	const char	*what;
-	size_t		 at, start;
+	char		 v[128];
+	size_t		 at = 0;
 
-	at = (size_t)snprintf(raw, len, "%-*s", F10_LABEL, "  last sleep");
-	if (at >= len)
-		return;
-	if (last[0] == '\0') {
-		(void)snprintf(raw + at, len - at, "none since boot");
-		return;
+	if (last[0] == '\0')
+		(void)strlcpy(v, "none since boot", sizeof(v));
+	else if ((what = f10_woke(last)) != NULL)
+		(void)snprintf(v, sizeof(v), "woke by %s", what);
+	else {
+		/*
+		 * Not known: the monitor's line, and screen text has no
+		 * parentheses: "irq 77 (gpe 6D 13) after 1 s" reads
+		 * "irq 77, gpe 6D 13, after 1 s".
+		 */
+		for (; *last != '\0' && at < sizeof(v) - 2; last++) {
+			if (*last == '(' && at > 0 && v[at - 1] == ' ') {
+				v[at - 1] = ',';
+				v[at++] = ' ';
+			} else if (*last == ')') {
+				if (last[1] != '\0')
+					v[at++] = ',';
+			} else if (*last != '(')
+				v[at++] = *last;
+		}
+		v[at] = '\0';
 	}
-	if ((what = f10_woke(last)) != NULL) {
-		(void)snprintf(raw + at, len - at, "woke by %s", what);
-		return;
-	}
-	/*
-	 * Not known: the monitor's line, and screen text has no parentheses:
-	 * "irq 77 (gpe 6D 13) after 1 s" reads "irq 77, gpe 6D 13, after 1 s".
-	 */
-	for (start = at; *last != '\0' && at < len - 2; last++) {
-		if (*last == '(' && at > start && raw[at - 1] == ' ') {
-			raw[at - 1] = ',';
-			raw[at++] = ' ';
-		} else if (*last == ')') {
-			if (last[1] != '\0')
-				raw[at++] = ',';
-		} else if (*last != '(')
-			raw[at++] = *last;
-	}
-	raw[at] = '\0';
+	(void)panel_status(raw, len, "last sleep", v);
 }
 
 void
@@ -140,7 +138,7 @@ f10_end_confirm(struct f10_end *e, bool reboot, int n)
 		(void)snprintf(e->cost, sizeof(e->cost), "Stops: %d session%s",
 		    n, n == 1 ? "" : "s");
 		e->p.body[2] = e->cost;
-		e->p.caution = "save work first. Unsaved work is lost.";
+		e->p.caution = "Save work first. Unsaved work is lost.";
 	}
 	e->p.key = "y";
 	e->p.label = reboot ? "reboot" : "power off";
