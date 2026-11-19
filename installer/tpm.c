@@ -943,24 +943,6 @@ out:
 	return (rc);
 }
 
-/* keys.wrap off the ESP: 0 into kw, or -1 said. */
-static int
-wrap_read(int dirfd, struct keys_wrap *kw)
-{
-	uint8_t	*in;
-	size_t	 n;
-	int	 bad;
-
-	if ((in = provision_read(dirfd, PROVISION_WRAP_NAME, "keys.wrap",
-	    1, KEYS_WRAP_WIRE_LEN, &n)) == NULL)
-		return (-1);
-	bad = keys_deserialize(kw, in, n);
-	free(in);
-	if (bad)
-		warnx("keys.wrap: not a keys.wrap");
-	return (bad ? -1 : 0);
-}
-
 static int
 wrap_write(int dirfd, const struct keys_wrap *kw)
 {
@@ -1004,7 +986,7 @@ preboot_tpm_mode(int dirfd)
 	struct keys_wrap	kw;
 	int			mode;
 
-	if (wrap_read(dirfd, &kw) != 0)
+	if (provision_wrap_read(dirfd, "byol", &kw) != 0)
 		return (-1);
 	mode = slot_of(&kw, KEYS_SLOT_TPM_PASSWORD) >= 0 ? PREBOOT_TPM_D :
 	    slot_of(&kw, KEYS_SLOT_TPM) >= 0 ? PREBOOT_TPM_B : PREBOOT_TPM_A;
@@ -1031,7 +1013,8 @@ tpm_on(const char *esp, const char *root, int seal)
 	char		*pass = NULL;
 	int		 dirfd = -1, rc = -1;
 
-	if ((dirfd = byol_open(esp)) == -1 || wrap_read(dirfd, &kw) != 0 ||
+	if ((dirfd = byol_open(esp)) == -1 ||
+	    provision_wrap_read(dirfd, "preboot tpm", &kw) != 0 ||
 	    d_refused(&kw, "on"))
 		goto out;
 	if (slot_of(&kw, KEYS_SLOT_TPM) >= 0) {
@@ -1126,7 +1109,8 @@ tpm_off(const char *esp)
 	char		*pass = NULL;
 	int		 dirfd = -1, i, rc = -1;
 
-	if ((dirfd = byol_open(esp)) == -1 || wrap_read(dirfd, &kw) != 0 ||
+	if ((dirfd = byol_open(esp)) == -1 ||
+	    provision_wrap_read(dirfd, "preboot tpm", &kw) != 0 ||
 	    d_refused(&kw, "off"))
 		goto out;
 	/* The password, as on asks it: nothing turns off without it. */
@@ -1288,7 +1272,8 @@ tpm_password(const char *esp, const char *root, const char *luks)
 	int		 dirfd = -1, made = 0, from_b = 0, rc = -1;
 
 	explicit_bzero(words, sizeof(words));
-	if ((dirfd = byol_open(esp)) == -1 || wrap_read(dirfd, &kw) != 0)
+	if ((dirfd = byol_open(esp)) == -1 ||
+	    provision_wrap_read(dirfd, "preboot tpm", &kw) != 0)
 		goto out;
 	if (slot_of(&kw, KEYS_SLOT_TPM_PASSWORD) >= 0) {
 		printf("preboot tpm: the TPM and the password are on "
@@ -1423,7 +1408,8 @@ tpm_password_off(const char *esp)
 	    NULL };
 	int		 dirfd = -1, rc = -1;
 
-	if ((dirfd = byol_open(esp)) == -1 || wrap_read(dirfd, &kw) != 0)
+	if ((dirfd = byol_open(esp)) == -1 ||
+	    provision_wrap_read(dirfd, "preboot tpm", &kw) != 0)
 		goto out;
 	if (slot_of(&kw, KEYS_SLOT_TPM_PASSWORD) < 0) {
 		printf("preboot tpm: the TPM and the password are not on\n");
@@ -1500,7 +1486,8 @@ tpm_phrase(const char *esp)
 	char		*user = NULL, *pass = NULL;
 	int		 dirfd = -1, rc = -1;
 
-	if ((dirfd = byol_open(esp)) == -1 || wrap_read(dirfd, &kw) != 0)
+	if ((dirfd = byol_open(esp)) == -1 ||
+	    provision_wrap_read(dirfd, "preboot tpm", &kw) != 0)
 		goto out;
 	if (slot_of(&kw, KEYS_SLOT_RECOVERY_CODE) < 0) {
 		warnx("preboot tpm: the TPM and the password are not on: no "
@@ -1819,7 +1806,8 @@ tpm_totp(const char *esp, int on)
 	size_t		 olen, slen = on ? TPM_SEALED_LEN : KEYS_KEK_LEN;
 	int		 dirfd = -1, idx[2], rc = -1;
 
-	if ((dirfd = byol_open(esp)) == -1 || wrap_read(dirfd, &kw) != 0)
+	if ((dirfd = byol_open(esp)) == -1 ||
+	    provision_wrap_read(dirfd, "preboot tpm", &kw) != 0)
 		goto out;
 	if (slot_of(&kw, KEYS_SLOT_TPM_PASSWORD) < 0) {
 		warnx("totp: needs tpm password first");
@@ -1888,7 +1876,8 @@ tpm_pending(const char *esp)
 	char		 dev[PATH_MAX];
 	int		 dirfd = -1, had, rc = -1;
 
-	if ((dirfd = byol_open(esp)) == -1 || wrap_read(dirfd, &kw) != 0)
+	if ((dirfd = byol_open(esp)) == -1 ||
+	    provision_wrap_read(dirfd, "preboot tpm", &kw) != 0)
 		goto out;
 	if (slot_of(&kw, KEYS_SLOT_TPM_PASSWORD) < 0) {
 		rc = 0;
@@ -2167,7 +2156,8 @@ preboot_tpm_recover(const char *esp, const char *dev,
 	int		 i, bad, rc = -1;
 
 	explicit_bzero(words, sizeof(words));
-	if ((p.dirfd = byol_open(esp)) == -1 || wrap_read(p.dirfd, &p.kw) != 0)
+	if ((p.dirfd = byol_open(esp)) == -1 ||
+	    provision_wrap_read(p.dirfd, "preboot tpm", &p.kw) != 0)
 		goto out;
 	if (slot_of(&p.kw, KEYS_SLOT_RECOVERY_CODE) < 0) {
 		warnx("recover: no recovery phrase on disk; nothing changed");

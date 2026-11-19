@@ -2409,7 +2409,7 @@ main(void)
 	uint8_t			buf[KEYS_WRAP_WIRE_LEN];
 	uint8_t			id1[KEYS_ID_LEN], id2[KEYS_ID_LEN];
 
-	tally_plan(385);
+	tally_plan(386);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -2659,7 +2659,11 @@ main(void)
 		    "totp mark: under another container id: refused");
 		sb[16] ^= 1;
 		tally_check(keys_deserialize(&m, sb, KEYS_WRAP_BASE_LEN) ==
-		    -1, "totp mark: a keys.wrap without it: refused");
+		    -2, "totp mark: a keys.wrap without it: said older");
+		sb[0] ^= 1;
+		tally_check(keys_deserialize(&m, sb, KEYS_WRAP_BASE_LEN) ==
+		    -1, "totp mark: slots alone, bad magic: not a keys.wrap");
+		sb[0] ^= 1;
 		sb[KEYS_WRAP_BASE_LEN] ^= 1;
 		tally_check(keys_deserialize(&m, sb, sizeof(sb)) == -1,
 		    "totp mark: its magic changed: refused");

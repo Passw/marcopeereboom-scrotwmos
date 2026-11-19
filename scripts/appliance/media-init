@@ -502,10 +502,13 @@ update_failed() {
 # halfway: Ctrl-C is ignored from before its session starts (a subshell
 # ignores it, then execs), so it ends no shell before swmtool either.  A
 # wrong password is asked again.  Every prompt (plan_gen.c prompt_catch)
-# catches Ctrl-C for its read: a password's gives nothing written,
-# swmtool exits $NOTHING, and a shell (stopped); its exit returns, the
-# wizard again.  At any other question (the repository) Ctrl-C ends the
-# update as Ctrl-D does.  Else it ends as an install does.
+# catches Ctrl-C for its read: a password's gives nothing written.  A
+# refusal before anything is written (that, a keys.wrap from before the
+# TOTP mark, dom0's older release; byol's older stick is refused once its
+# root is open: exit 1) exits $NOTHING: a shell (stopped), its exit
+# returns, the wizard again.  At any other question (the repository)
+# Ctrl-C ends the update as Ctrl-D does.  Else it ends as an install
+# does.
 update_now() {
 	tell "update: started"
 	: > /run/urc

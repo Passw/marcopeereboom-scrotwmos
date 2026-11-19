@@ -289,9 +289,17 @@ size_t	keys_serialize(const struct keys_wrap *kw, uint8_t *buf,
 	    size_t buflen);
 
 /*
+ * What keys_deserialize's -2 is, said by swmtool and the stubs alike: a
+ * file the length of slots alone, from before the mark or cut short.
+ */
+#define KEYS_WRAP_OLDER	\
+	"keys.wrap: no TOTP mark: older install, or cut; reinstall"
+
+/*
  * Parse a serialized container, KEYS_WRAP_WIRE_LEN bytes, its TOTP mark
- * with it (the MAC not checked: keys_totp_mark_check).  0 ok, -1 on a
- * bad magic/version/size or no mark.
+ * with it (the MAC not checked: keys_totp_mark_check).  0 ok; -2 slots
+ * alone, KEYS_WRAP_BASE_LEN bytes that parse (KEYS_WRAP_OLDER: not
+ * read); -1 any other bad magic, version, size or mark.
  */
 int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
 	    size_t buflen);

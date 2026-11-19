@@ -397,6 +397,13 @@ int	provision_replace_at(int dirfd, const char *name, const uint8_t *buf,
 uint8_t	*provision_read(int dirfd, const char *path, const char *what,
 	    size_t min, size_t max, size_t *lenp);
 /*
+ * keys.wrap under dirfd into kw, the bytes read wiped.  One that does
+ * not parse said after who: KEYS_WRAP_OLDER, or not a keys.wrap.  0, or
+ * -1 with kw wiped.
+ */
+int	provision_wrap_read(int dirfd, const char *who,
+	    struct keys_wrap *kw);
+/*
  * Every entry under dirfd, and below, in name order (a directory entered
  * where its name sorts): each regular file written again with its own
  * bytes (provision_replace_at), then given ts; then the directory itself

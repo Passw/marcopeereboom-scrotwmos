@@ -67,7 +67,7 @@ WD_WAIT=25		# watching a halt, past watchdog.efi's 10 s
 
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/swtpm.sh"
-PLAN=72
+PLAN=73
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make check-stub)"
 [ -f "$INSTALL" ] || skip "no swminstall.efi (make check-stub)"
@@ -556,6 +556,19 @@ printf '\377' | dd of="$WORK/esp-badkeys/keys.wrap" bs=1 seek=0 count=1 \
 	conv=notrunc 2>/dev/null
 boot_fail badkeys "$WORK/esp-badkeys" "keys.wrap is corrupt" \
 	"a corrupt keys.wrap is refused"
+
+# A keys.wrap from before the TOTP mark: its slots alone (mkkeys -c).
+# Said so, and what to do.
+mkdir -p "$WORK/esp-oldkeys/EFI/BOOT"
+cp "$STUB" "$WORK/esp-oldkeys/EFI/BOOT/BOOTX64.EFI"
+"$MKKEYS" "$WORK/esp-oldkeys/keys.wrap" "$TEST_USER" "$TEST_PASS" \
+	"$PAYLOAD" > /dev/null ||
+	{ fail "mkkeys (oldkeys) fixture"; tally_done; }
+"$MKKEYS" -c "$WORK/esp-oldkeys/keys.wrap" ||
+	{ fail "mkkeys -c (oldkeys) fixture"; tally_done; }
+boot_fail oldkeys "$WORK/esp-oldkeys" \
+	"keys.wrap: no TOTP mark: older install, or cut; reinstall" \
+	"a keys.wrap from before the mark is said so"
 
 # A valid container and config but no boot blob at the derived name:
 # unlock, then fail.  mkkeys names each blob it writes.

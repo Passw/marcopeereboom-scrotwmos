@@ -347,7 +347,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	struct keys_wrap kw;
 	UINTN		 keys_len;
 	EFI_STATUS	 s;
-	int		 rc;
+	int		 rc, r;
 	uint8_t		 master[KEYS_MASTER_LEN];
 	struct screen	 sc;
 	char		 user[UNLOCK_USER_MAX];
@@ -394,9 +394,9 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	}
 
 	/* Parse the container into kw, then release the raw buffer. */
-	if (keys_deserialize(&kw, keys, keys_len) != 0) {
+	if ((r = keys_deserialize(&kw, keys, keys_len)) != 0) {
 		st->BootServices->FreePool(keys);
-		puts16(st, u"?BAD DATA  ERROR -- keys.wrap is corrupt\r\n");
+		puts16(st, WRAP_REFUSED(r));
 		unlock_halt();
 	}
 	st->BootServices->FreePool(keys);

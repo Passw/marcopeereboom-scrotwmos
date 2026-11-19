@@ -2730,7 +2730,8 @@ served(pid_t pid)
  * swmtool update-boot's words uv, their release (uv[6]) the URL of dir/<rel>'s
  * image, served once: its output in dir/<log>.  With hop, the URL asked
  * is a second server's that redirects to it (as a GitHub release
- * download does).  1 if it exited 1 and each server was asked.
+ * download does).  1 if it exited 3 (refused before writing) and each
+ * server was asked.
  */
 static int
 fetched(const char *rel, const char *log, char *uv[], int hop)
@@ -2758,7 +2759,7 @@ fetched(const char *rel, const char *log, char *uv[], int hop)
 	/* Each server reaped, asked or not. */
 	ok = fwd < 0 || served(fwd);
 	ok = served(srv) && ok;
-	return (ok && rc == 1);
+	return (ok && rc == INSTALL_EXIT_UNWRITTEN);
 }
 
 /*
@@ -2809,7 +2810,8 @@ stall_dumpable(const char *log, char *uv[])
 	if (!gone && waitpid(pid, &st, 0) != pid)
 		return (0);
 	return ((root || geteuid() == 0) && WIFEXITED(st) &&
-	    WEXITSTATUS(st) == 1 && logged(log, "fetch release failed"));
+	    WEXITSTATUS(st) ==
+	    INSTALL_EXIT_UNWRITTEN && logged(log, "fetch release failed"));
 }
 
 /* How many fetched releases the run's TMPDIR holds (update-boot's). */
@@ -3216,8 +3218,8 @@ passwd_legs(struct built *b)
 		put(p, keep, klen, 0600);
 		free(keep);
 	}
-	ok = ok && chpw_refused(&cw, "passwd: " PROVISION_WRAP_NAME ": "
-	    "unparsable", buf, sizeof(buf));
+	ok = ok && chpw_refused(&cw, PROVISION_WRAP_NAME ": not a "
+	    PROVISION_WRAP_NAME, buf, sizeof(buf));
 	if (ok)
 		PASS();
 	else
@@ -12821,7 +12823,7 @@ update_boot(struct built *b)
 			put(p, keep, klen, 0600);
 			free(keep);
 		}
-		if (ok && up_refused(&u, "keys.wrap: unparsable", buf,
+		if (ok && up_refused(&u, "keys.wrap: not a keys.wrap", buf,
 		    sizeof(buf)))
 			PASS();
 		else
@@ -13601,7 +13603,8 @@ swmtool_cli(struct built *b)
 				ov[0] = ob;
 				ov[1] = w_upgrade;
 				ov[2] = NULL;
-				if (run_log("ulo", NULL, NULL, ov) == 1 &&
+				if (run_log("ulo", NULL, NULL, ov) ==
+				    INSTALL_EXIT_UNWRITTEN &&
 				    logged("ulo", "update-boot: release: "
 				    "boot image: not signed by release key") &&
 				    !logged_quiet("ulo", "TEST release key"))
@@ -13617,7 +13620,8 @@ swmtool_cli(struct built *b)
 			uv[0] = rel;
 			uv[2] = nopw;
 			uv[3] = NULL;
-			if (run_log("uln", NULL, NULL, uv) == 1 &&
+			if (run_log("uln", NULL, NULL, uv) ==
+			    INSTALL_EXIT_UNWRITTEN &&
 			    logged("uln", "built with no release key") &&
 			    !logged_quiet("uln", "release: "))
 				PASS();
@@ -13627,7 +13631,8 @@ swmtool_cli(struct built *b)
 
 			TEST("swmtool update-boot: "
 			    "a release not there, said once");
-			if (run_log("ulr", NULL, NULL, uv) == 1 &&
+			if (run_log("ulr", NULL, NULL, uv) ==
+			    INSTALL_EXIT_UNWRITTEN &&
 			    logged("ulr", "swmtool: release: No such file") &&
 			    !logged_quiet("ulr", "boot image: none"))
 				PASS();
@@ -13642,7 +13647,8 @@ swmtool_cli(struct built *b)
 			uv[3] = nopw;
 			uv[4] = rel;
 			uv[5] = NULL;
-			if (run_log("ul0", NULL, NULL, uv) == 1 &&
+			if (run_log("ul0", NULL, NULL, uv) ==
+			    INSTALL_EXIT_UNWRITTEN &&
 			    logged("ul0", "release: boot image: not signed "
 			    "by release key") &&
 			    !logged_quiet("ul0", "--passwords"))
@@ -13662,12 +13668,14 @@ swmtool_cli(struct built *b)
 			uv[6] = rel;
 			uv[7] = NULL;
 			/* A bad one, the same words: refused before root. */
-			ok = run_log("ul1b", NULL, NULL, uv) == 1 &&
+			ok = run_log("ul1b", NULL, NULL, uv) ==
+			    INSTALL_EXIT_UNWRITTEN &&
 			    logged("ul1b", "not signed by release key") &&
 			    !logged_quiet("ul1b", "root only") &&
 			    !logged_quiet("ul1b", "--passwords");
 			at("r6/" APPLIANCE_IMAGE, rel, sizeof(rel));
-			ok = ok && run_log("ul1", NULL, NULL, uv) == 1 &&
+			ok = ok && run_log("ul1", NULL, NULL, uv) ==
+			    INSTALL_EXIT_UNWRITTEN &&
 			    !logged_quiet("ul1", "not signed by release key");
 			if (geteuid() != 0)
 				ok = ok && logged("ul1", "root only") &&
@@ -13688,12 +13696,14 @@ swmtool_cli(struct built *b)
 				dv[k + 1] = uv[k];
 			dv[k + 1] = NULL;
 			at("r6bad/" APPLIANCE_IMAGE, rel, sizeof(rel));
-			ok = run_log("uldb", NULL, NULL, dv) == 1 &&
+			ok = run_log("uldb", NULL, NULL, dv) ==
+			    INSTALL_EXIT_UNWRITTEN &&
 			    logged("uldb", "not signed by release key") &&
 			    !logged_quiet("uldb", "root only") &&
 			    !logged_quiet("uldb", "--passwords");
 			at("r6/" APPLIANCE_IMAGE, rel, sizeof(rel));
-			ok = ok && run_log("uld", NULL, NULL, dv) == 1 &&
+			ok = ok && run_log("uld", NULL, NULL, dv) ==
+			    INSTALL_EXIT_UNWRITTEN &&
 			    !logged_quiet("uld", "usage") &&
 			    !logged_quiet("uld", "not signed by release key");
 			if (geteuid() != 0)
@@ -13775,7 +13785,8 @@ swmtool_cli(struct built *b)
 			uv[6] = (char *)"http://127.0.0.1:1/dom0.signed";
 			if (system("command -v curl >/dev/null 2>&1") != 0)
 				SKIPM("no curl");
-			else if (run_log("ul4", NULL, NULL, uv) == 1 &&
+			else if (run_log("ul4", NULL, NULL, uv) ==
+			    INSTALL_EXIT_UNWRITTEN &&
 			    logged("ul4", "fetch release failed") &&
 			    !logged_quiet("ul4", "release: ") &&
 			    fetched_left() == left)
@@ -15237,11 +15248,13 @@ install_loop(struct built *b)
 			TEST("swmtool update-boot: "
 			    "A's and B's lines, or a tty");
 			puts_to(pwu, "marco banana12\nmarcob\n", 0600);
-			ok = run_log("lu0", NULL, NULL, uv) == 1 &&
+			ok = run_log("lu0", NULL, NULL, uv) ==
+			    INSTALL_EXIT_UNWRITTEN &&
 			    logged("lu0", "--passwords: line 2");
 			puts_to(pwu, "marco banana12\nmarcob cherry12\n"
 			    "rescue rescue12\n", 0600);
-			ok = ok && run_log("lu1", NULL, NULL, uv) == 1 &&
+			ok = ok && run_log("lu1", NULL, NULL, uv) ==
+			    INSTALL_EXIT_UNWRITTEN &&
 			    logged("lu1", "more than two lines");
 			/* Its stdin no terminal, whatever this test's is. */
 			uv[4] = rel8;
@@ -15250,7 +15263,8 @@ install_loop(struct built *b)
 			    (rc = open("/dev/null", O_RDONLY)) < 0 ||
 			    dup2(rc, STDIN_FILENO) < 0 || close(rc) != 0)
 				err(1, "stdin");
-			ok = ok && run_log("lu3", NULL, NULL, uv) == 1 &&
+			ok = ok && run_log("lu3", NULL, NULL, uv) ==
+			    INSTALL_EXIT_UNWRITTEN &&
 			    logged("lu3", "no terminal to ask on");
 			if (dup2(fd, STDIN_FILENO) < 0 || close(fd) != 0)
 				err(1, "stdin back");
@@ -15350,7 +15364,8 @@ install_loop(struct built *b)
 			    up_state_of("esp", &uw) == 0;
 			(void)umount(mnt);
 			(void)setenv("SWM_EFI", efi, 1);
-			ok = ok && run_log("lud", NULL, NULL, uv) == 1 &&
+			ok = ok && run_log("lud", NULL, NULL, uv) ==
+			    INSTALL_EXIT_UNWRITTEN &&
 			    logged("lud", "older than slot A ") &&
 			    mount(espdev, mnt, "vfat", MS_RDONLY, NULL) == 0;
 			ok = ok && up_state_of("esp", &ui) == 0 &&

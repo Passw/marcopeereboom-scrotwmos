@@ -392,7 +392,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	EFI_STATUS			 s;
 	int				 rc = 0, rescue = 0, held;
 	int				 by_tpm = 0;
-	int				 d, pending, kek_ok = 0;
+	int				 d, pending, kek_ok = 0, r;
 	int				 tpm_pw = 0;
 	int				 has_totp = 0;
 	struct unlock_codes		 codes = { .show = totp_show,
@@ -412,9 +412,9 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	explicit_bzero(&key, sizeof(key));
 
 	must_read(image, st, "keys.wrap", NULL, ESP_KEYS_MAX, &buf, &len);
-	if (keys_deserialize(&kw, buf, len) != 0) {
+	if ((r = keys_deserialize(&kw, buf, len)) != 0) {
 		bs->FreePool(buf);
-		puts16(st, u"?BAD DATA  ERROR -- keys.wrap is corrupt\r\n");
+		puts16(st, WRAP_REFUSED(r));
 		unlock_halt();
 	}
 	bs->FreePool(buf);

@@ -38,6 +38,8 @@
  *                                    no handoff: the stub, not an image it runs
  *        mkkeys -i <dir> <payload>   <dir>/installer.signed, the installer key
  *        mkkeys -t <dir> <username>  keys.wrap's TOTP mark against <dir>/totp
+ *        mkkeys -c <dir>/keys.wrap   its TOTP mark cut off: slots alone, as
+ *                                   one written before the mark
  *                                    as the stub checks it after the unlock
  *                                    (keys_totp_mark_check), SWM_WPASS1 the
  *                                    password: "totp: on", "off", "refused"
@@ -905,6 +907,15 @@ main(int argc, char *argv[])
 	}
 	if (argc == 4 && strcmp(argv[1], "-t") == 0) {
 		totp_mark_said(argv[2], argv[3]);
+		return (0);
+	}
+	if (argc == 3 && strcmp(argv[1], "-c") == 0) {
+		struct stat	sb;
+
+		if (stat(argv[2], &sb) != 0 ||
+		    sb.st_size != (off_t)KEYS_WRAP_WIRE_LEN ||
+		    truncate(argv[2], (off_t)KEYS_WRAP_BASE_LEN) != 0)
+			errx(1, "%s: not a keys.wrap to cut", argv[2]);
 		return (0);
 	}
 	if (argc == 4 && strcmp(argv[1], "-i") == 0) {

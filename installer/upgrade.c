@@ -382,32 +382,6 @@ update_unlock(int espfd)
 }
 
 /*
- * keys.wrap on espfd, read and parsed into kw, the bytes read wiped; one
- * that does not parse said after who.  0, or -1 with kw wiped.
- */
-static int
-wrap_open(int espfd, const char *who, struct keys_wrap *kw)
-{
-	uint8_t	*wrap;
-	size_t	 wlen;
-	int	 rc;
-
-	if ((wrap = provision_read(espfd, PROVISION_WRAP_NAME,
-	    PROVISION_WRAP_NAME, KEYS_WRAP_WIRE_LEN, KEYS_WRAP_WIRE_LEN,
-	    &wlen)) == NULL)
-		return (-1);
-	rc = keys_deserialize(kw, wrap, wlen);
-	explicit_bzero(wrap, wlen);
-	free(wrap);
-	if (rc != 0) {
-		warnx("%s: %s: unparsable", who, PROVISION_WRAP_NAME);
-		explicit_bzero(kw, sizeof(*kw));
-		return (-1);
-	}
-	return (0);
-}
-
-/*
  * A's and B's credentials open keys.wrap on espfd to one world's master,
  * into k->master[UPGRADE_A]: each password wiped at its last use, B's copy
  * of the master at once.  One username is one slot, and two masters are
@@ -427,7 +401,7 @@ world_open(int espfd, const char *const user[UPGRADE_SLOTS],
 		warnx("slot B username: same as slot A (empty: none)");
 		return (-1);
 	}
-	if (wrap_open(espfd, "update-boot", &kw) != 0)
+	if (provision_wrap_read(espfd, "update-boot", &kw) != 0)
 		return (-1);
 	rc = -1;
 	for (s = 0; s < ns; s++) {
@@ -679,7 +653,7 @@ totp_state(int espfd, const uint8_t master[KEYS_MASTER_LEN],
 	if (disk_open(espfd, master, "totp", disk) != 0)
 		return (-2);
 	if ((sealed = totp_seal(espfd, dg)) < 0 ||
-	    wrap_open(espfd, "totp", &kw) != 0)
+	    provision_wrap_read(espfd, "totp", &kw) != 0)
 		return (-2);
 	if ((rc = keys_totp_mark_check(&kw, disk->pt, sealed ? dg : NULL)) <
 	    0)
@@ -697,7 +671,7 @@ totp_mark(int espfd, const struct upgrade_blob *disk, int on)
 	size_t			n;
 	int			rc = -1;
 
-	if (wrap_open(espfd, "totp", &kw) != 0)
+	if (provision_wrap_read(espfd, "totp", &kw) != 0)
 		return (-1);
 	if (on && totp_seal(espfd, dg) != 1)
 		warnx("totp: the seal: gone; not marked");
@@ -1020,7 +994,7 @@ early:
 	for (s = 0; s < UPGRADE_SLOTS; s++)
 		if (in->pass[s] != NULL)
 			explicit_bzero(in->pass[s], strlen(in->pass[s]));
-	return (rc);
+	return (rc == 0 || wrote ? rc : INSTALL_EXIT_UNWRITTEN);
 }
 
 static void
@@ -1691,7 +1665,7 @@ boot_on(int espfd, void *arg)
 {
 	const struct upgrade_in	*in = arg;
 
-	return (upgrade_boot(espfd, in) != 0 ? -1 : 0);
+	return (upgrade_boot(espfd, in));
 }
 
 /*
@@ -1807,8 +1781,8 @@ byol_look_on(int espfd, void *arg)
 		return (0);
 	b->byol = faccessat(d, PROVISION_WRAP_NAME, F_OK,
 	    AT_SYMLINK_NOFOLLOW) == 0;
-	if (b->byol && (on = preboot_tpm_mode(d)) < 0)
-		warnx("keys.wrap: unreadable; nothing changed");
+	if (b->byol)
+		on = preboot_tpm_mode(d);
 	b->tpm = on < 0 ? PREBOOT_TPM_A : on;
 	if (b->byol && on >= 0 && ((fd = openat(d, "cmdline", O_RDONLY |
 	    O_NOFOLLOW | O_CLOEXEC)) < 0 || (f = fdopen(fd, "r")) == NULL ||
@@ -1884,8 +1858,8 @@ byol_takes_phrase(const char *pass, void *arg)
  * line's, or asked until root takes it (upgrade_pass_until).  The root
  * of a box whose boot takes the TPM and the password (tpm, D) has no
  * password keyslot: the recovery phrase is asked, and kept as its words
- * are on the root.  0; INSTALL_EXIT_UNWRITTEN, the prompt gave nothing;
- * or 1 said.
+ * are on the root.  0, or INSTALL_EXIT_UNWRITTEN said (nothing written:
+ * the prompt gave nothing, or the password was refused).
  */
 static int
 byol_pass(const char *passfile, const char *root, int tpm, char **passp,
@@ -1899,7 +1873,7 @@ byol_pass(const char *passfile, const char *root, int tpm, char **passp,
 	if (passfile == NULL) {
 		if (!isatty(STDIN_FILENO)) {
 			warnx("PASSWORD: no --passwords, no terminal");
-			return (1);
+			return (INSTALL_EXIT_UNWRITTEN);
 		}
 		r = tpm == PREBOOT_TPM_D ?
 		    upgrade_pass_until(ask_shown, "Recovery phrase",
@@ -1907,17 +1881,17 @@ byol_pass(const char *passfile, const char *root, int tpm, char **passp,
 		    upgrade_pass_until(ask_secret, "Password", byol_takes,
 		    (void *)root, passp, lenp);
 		if (r != 0)
-			return (r < 0 ? 1 : r);
+			return (r < 0 ? INSTALL_EXIT_UNWRITTEN : r);
 	} else {
 		if ((buf = cur = appliance_passfile("--passwords",
 		    passfile)) == NULL)
-			return (1);
+			return (INSTALL_EXIT_UNWRITTEN);
 		if (appliance_passline(&cur, &u, &p) <= 0 ||
 		    (*passp = cred_keep(p, lenp)) == NULL)
 			warnx("--passwords: no line");
 		appliance_passfile_free(buf);
 		if (*passp == NULL)
-			return (1);
+			return (INSTALL_EXIT_UNWRITTEN);
 	}
 	if (tpm != PREBOOT_TPM_D)
 		return (0);
@@ -1927,9 +1901,10 @@ byol_pass(const char *passfile, const char *root, int tpm, char **passp,
 	*lenp = 0;
 	if (r != 0) {
 		warnx("--passwords: not a recovery phrase");
-		return (1);
+		return (INSTALL_EXIT_UNWRITTEN);
 	}
-	return ((*passp = cred_keep(words, lenp)) == NULL);
+	return ((*passp = cred_keep(words, lenp)) == NULL ?
+	    INSTALL_EXIT_UNWRITTEN : 0);
 }
 
 /*
@@ -2033,11 +2008,13 @@ byol_sessions_call(void *arg)
 
 /*
  * swmtool update on a byol: -1 when esp's disk is not one (the caller
- * goes on, dom0's), else 0 or 1, said.  The root opened (plan_byol_open),
- * its versions checked (fill_byol_versions: an older stick refused but
- * with force) and its steps named by what it has (plan_byol_name), then
- * the stick's release laid and the sessions' packages updated as
- * plan_byol_update says: one screen of both plans' steps.  The root
+ * goes on, dom0's), else 0, INSTALL_EXIT_UNWRITTEN (refused before the
+ * root opened: nothing written), or 1, said.  The root opened
+ * (plan_byol_open), its versions checked (fill_byol_versions: an older
+ * stick refused but with force) and its steps named by what it has
+ * (plan_byol_name), then the stick's release laid and the sessions'
+ * packages updated as plan_byol_update says: one screen of both plans'
+ * steps.  The root
  * unmounted and closed whatever happened.
  */
 static int
@@ -2054,7 +2031,7 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	size_t			 plen = 0;
 	struct byol_look	 b;
 	char			 espat[PATH_MAX];
-	int			 rc = 1, closed = 1;
+	int			 rc = INSTALL_EXIT_UNWRITTEN, closed = 1;
 	int			 refused = 0, sealed = 0;
 
 	memset(&b, 0, sizeof(b));
@@ -2081,7 +2058,7 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	/* Asked: a wrong one asked again, before anything opens. */
 	if ((rc = byol_pass(passfile, root, b.tpm, &pass, &plen)) != 0)
 		goto out;
-	rc = 1;
+	rc = INSTALL_EXIT_UNWRITTEN;
 	if (asprintf(&map, "swmupdate-%s", dev_base(root)) < 0) {
 		warn("asprintf");
 		map = NULL;
@@ -2103,6 +2080,7 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	pass = NULL;
 	(void)plan_byol_update(esp, target, self, rel, byol_sessions_call,
 	    &bs, &up);
+	rc = 1;		/* from here a step may write */
 	step_begin(plan_steps(&open) + plan_steps(&up));
 	if (plan_execute(&open) == 0) {
 		if (fill_byol_versions(tree, target, force, now, was,
@@ -2323,6 +2301,11 @@ cmd_recover(int argc, char **argv)
 	return (upgrade_mounted(r.esp, r.efi, recover_on, &r) == 0 ? 0 : 1);
 }
 
+/*
+ * swmtool update and update-boot.  A refusal before the first step
+ * writes anything exits INSTALL_EXIT_UNWRITTEN: the stick's wizard comes
+ * back (media-init); after, 1.
+ */
 int
 cmd_upgrade(int argc, char **argv)
 {
@@ -2345,7 +2328,7 @@ cmd_upgrade(int argc, char **argv)
 	size_t			 ulen[UPGRADE_SLOTS] = { 0, 0 };
 	size_t			 plen[UPGRADE_SLOTS] = { 0, 0 };
 	size_t			 len;
-	int			 i, s, rc = 1, test;
+	int			 i, s, r, rc = INSTALL_EXIT_UNWRITTEN, test;
 	/* swmtool update: update-boot's, then update-root's, asked once. */
 	int			 roots = strcmp(argv[0], "update") == 0;
 
@@ -2390,17 +2373,17 @@ cmd_upgrade(int argc, char **argv)
 	if (roots && i == argc) {
 		if (as_root("update", "it mounts the ESP") != 0 ||
 		    (esp = esp_of("update", esp, dev, &efi)) == NULL)
-			return (1);
+			return (INSTALL_EXIT_UNWRITTEN);
 		if ((s = byol_update(esp, efi, passfile, in.downgrade)) >= 0)
 			return (s);
 	}
 
 	/* The release, whole and checked, before anything is asked. */
 	if ((in.release_pk = appliance_release_key(&test)) == NULL)
-		return (1);
+		return (INSTALL_EXIT_UNWRITTEN);
 	if (i == argc && (own = exe_near(UPGRADE_OWN_RELEASE)) == NULL) {
 		warn("exe_near");
-		return (1);
+		return (INSTALL_EXIT_UNWRITTEN);
 	}
 	rel = own != NULL ? own : argv[i];
 	if (release_with_stub("update-boot", in.release_pk, rel, sgiven, &h,
@@ -2445,17 +2428,11 @@ cmd_upgrade(int argc, char **argv)
 		struct creds_ask	ca = { passfile, &in, user, pass, ulen,
 		    plen, -1 };
 
-		if (upgrade_mounted(esp, efi, creds_ask_on, &ca) != 0) {
-			if (ca.rc == INSTALL_EXIT_UNWRITTEN)
-				rc = ca.rc;
+		if (upgrade_mounted(esp, efi, creds_ask_on, &ca) != 0)
 			goto out;
-		}
 	} else if ((in.nslot = creds("--passwords", passfile, 1,
-	    UPGRADE_SLOTS, user, ulen, pass, plen)) < 1) {
-		if (in.nslot == CREDS_UNASKED)
-			rc = INSTALL_EXIT_UNWRITTEN;
+	    UPGRADE_SLOTS, user, ulen, pass, plen)) < 1)
 		goto out;
-	}
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		in.user[s] = user[s];
 		in.pass[s] = pass[s];
@@ -2488,9 +2465,13 @@ cmd_upgrade(int argc, char **argv)
 		goto out;
 	/* swmdata open: a change of worlds cut off taken back first. */
 	in.store = store_if_open(esp);
-	if (provision_now(&in.stamp) != 0 ||
-	    upgrade_mounted(esp, efi, boot_on, &in) != 0)
+	if (provision_now(&in.stamp) != 0)
 		goto out;
+	if ((r = upgrade_mounted(esp, efi, boot_on, &in)) != 0) {
+		rc = run_exit(r);
+		goto out;
+	}
+	rc = 1;		/* boot image written: a failure now is one */
 	/* Then the world's roots, opened by slot A's credentials. */
 	if (roots && update_roots(esp, efi, ownr, kern, repo, rk[2], rk[3],
 	    NULL) !=
@@ -2630,7 +2611,7 @@ upgrade_passwd(int espfd, const struct upgrade_passwd_in *in)
 		goto out;
 	wrote = r == 1;
 	if ((master = provision_pages(KEYS_MASTER_LEN, "the world's master"))
-	    == NULL || wrap_open(espfd, "passwd", &kw) != 0)
+	    == NULL || provision_wrap_read(espfd, "passwd", &kw) != 0)
 		goto out;
 	slot = keys_unwrap(&kw, in->user, in->oldpass, master);
 	explicit_bzero(in->oldpass, strlen(in->oldpass));
@@ -3441,7 +3422,7 @@ esp_restore_check(int tfd, const char *esp, struct timespec *t)
 	char			when[32], ewhen[32];
 	int			efd, rc;
 
-	rc = wrap_open(tfd, "esp restore: the twin", &kw);
+	rc = provision_wrap_read(tfd, "esp restore: twin", &kw);
 	explicit_bzero(&kw, sizeof(kw));
 	if (rc != 0 || fstatat(tfd, PROVISION_WRAP_NAME, &sb, 0) != 0 ||
 	    provision_tree_times(tfd, sb.st_mtime) != 0) {
@@ -5155,7 +5136,7 @@ world_on(int espfd, void *arg)
 		goto out;
 	}
 	if ((k = provision_pages(sizeof(*k), "the world's keys")) == NULL ||
-	    wrap_open(espfd, "world", &k->kw) != 0)
+	    provision_wrap_read(espfd, "world", &k->kw) != 0)
 		goto out;
 	/* A change of worlds cut off before: done or undone first. */
 	gfd = gpu_dir_open(in->swmdata, in->unlock);
@@ -6102,7 +6083,7 @@ add_on(int espfd, void *arg)
 
 	memset(&cfg, 0, sizeof(cfg));
 	if ((master = provision_pages(KEYS_MASTER_LEN, "world master")) ==
-	    NULL || wrap_open(espfd, "add", &kw) != 0)
+	    NULL || provision_wrap_read(espfd, "add", &kw) != 0)
 		goto out;
 	ok = keys_unwrap(&kw, in->user, in->pass, master) >= 0;
 	/* place init wraps the place's header under it: wiped at out. */

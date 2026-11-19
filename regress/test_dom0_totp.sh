@@ -57,6 +57,8 @@
 #	     holding a change of worlds cut off before keys.wrap: the
 #	     change taken back first (its file on the ESP gone, the
 #	     journal gone), then the codes off.
+#   older    a keys.wrap from before the mark: update-boot says so and
+#	     exits 3, nothing written.
 #
 # swmdata's store, for every leg but nostore and shut: a dm device on
 # the loop disk's second partition, so it is on the ESP's disk, as the
@@ -71,7 +73,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=19
+PLAN=20
 
 B=${1:?usage: test_dom0_totp.sh <regress builddir> <swmstub.efi>}
 STUB=${2:?usage: test_dom0_totp.sh <regress builddir> <swmstub.efi>}
@@ -412,5 +414,22 @@ grep -q "reclaim: a change of worlds cut off before keys.wrap: 1 of" \
     pass "reclaim: update-boot takes a cut-off change back first" ||
     { sed 's/^/    /' "$W/on5.log" "$W/reclaim.log";
       fail "reclaim: $MARK (file $G)"; }
+
+# A keys.wrap from before the TOTP mark: its slots alone (mkkeys -c).
+# Said, exit 3: nothing written, the stick's wizard back.
+mount "$DEV" "$E" && cp "$E/keys.wrap" "$W/wrap.keep" &&
+    "$MK" -c "$E/keys.wrap" && umount "$E"
+mount -o ro "$DEV" "$E" && cp "$E/keys.wrap" "$W/wrap.old" && umount "$E"
+"$SW" update-boot --esp "$DEV" --passwords "$W/pw.m" "$REL" \
+    < /dev/null > "$W/older.log" 2>&1
+R=$?
+mount -o ro "$DEV" "$E" && cmp -s "$E/keys.wrap" "$W/wrap.old" && O=1 || O=0
+umount "$E"
+[ $R -eq 3 ] && [ "$O" = 1 ] &&
+    grep -q "update-boot: keys.wrap: no TOTP mark: older install, or cut" \
+    "$W/older.log" &&
+    pass "older: keys.wrap without mark: said, exit 3, nothing written" ||
+    { sed 's/^/    /' "$W/older.log"; fail "older: exit $R"; }
+mount "$DEV" "$E" && cp "$W/wrap.keep" "$E/keys.wrap" && umount "$E"
 
 tally_done

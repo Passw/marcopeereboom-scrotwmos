@@ -451,12 +451,11 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 	uint8_t		 mu[KEYS_MASTER_LEN];
 	uint8_t		 kek[KEYS_KEK_LEN], *tpm = NULL;
 	uint8_t		 wrap[KEYS_WRAP_WIRE_LEN];
-	uint8_t		*in;
 	size_t		 wlen;
 	const char *const change[] = { "cryptsetup", "luksChangeKey",
 	    "--batch-mode", "--pbkdf", "argon2id", "--iter-time",
 	    INSTALL_ROOT_ITER_MS, "--key-file", ok.path, dev, nk.path, NULL };
-	int		 idx[2], dirfd = -1, held = 0, bad, on = 0, bydk = 0;
+	int		 idx[2], dirfd = -1, held = 0, on = 0, bydk = 0;
 	int		 rc = -1;
 
 	if (geteuid() != 0) {
@@ -474,15 +473,8 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 	if (mlock(mu, sizeof(mu)) != 0)
 		warn("preboot passwd: mlock");	/* on, as make */
 	if ((dirfd = byol_dir(esp, 0, path)) == -1 ||
-	    (in = provision_read(dirfd, PROVISION_WRAP_NAME, "keys.wrap", 1,
-	    sizeof(wrap), &wlen)) == NULL)
+	    provision_wrap_read(dirfd, "preboot passwd", &kw) != 0)
 		goto out;
-	bad = keys_deserialize(&kw, in, wlen);
-	free(in);
-	if (bad) {
-		warnx("preboot passwd: %s/keys.wrap is not a keys.wrap", path);
-		goto out;
-	}
 
 	if (preboot_tpm_mode(dirfd) == PREBOOT_TPM_D) {
 		if (preboot_tpm_kek(kek) != 0)

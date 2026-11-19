@@ -29,6 +29,11 @@
 #define UNLOCK_PASS_MAX	(KEYS_WORLD_PASS_MAX + 1)	/* typed + NUL */
 #define UNLOCK_DIR_MAX	64	/* blob_read's dir, UTF-16 units */
 
+/* keys.wrap refused at boot: r, keys_deserialize's (-2: KEYS_WRAP_OLDER). */
+#define WRAP_REFUSED(r)	((r) == -2 ?				\
+	u"?BAD DATA  ERROR -- " KEYS_WRAP_OLDER "\r\n" :		\
+	u"?BAD DATA  ERROR -- keys.wrap is corrupt\r\n")
+
 /*
  * The initrd the kernel takes through LoadFile2: a prefix (a pool buffer,
  * not secret: the firmware's archive, or dracut's initramfs), zeros to a

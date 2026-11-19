@@ -1648,6 +1648,10 @@ keys_deserialize(struct keys_wrap *kw, const uint8_t *buf, size_t buflen)
 {
 	const uint8_t	*p = buf + KEYS_WRAP_BASE_LEN;
 
+	if (buflen == KEYS_WRAP_BASE_LEN && keys_wrap_get(kw, buf) == 0) {
+		explicit_bzero(kw, sizeof(*kw));
+		return (-2);
+	}
 	if (buflen != KEYS_WRAP_WIRE_LEN || keys_wrap_get(kw, buf) != 0)
 		return (-1);
 	/* The TOTP mark: a container without one is refused. */

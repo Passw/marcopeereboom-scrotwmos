@@ -238,6 +238,28 @@ write_new_at(int dirfd, const char *name, const uint8_t *buf, size_t len)
 	return (0);
 }
 
+int
+provision_wrap_read(int dirfd, const char *who, struct keys_wrap *kw)
+{
+	uint8_t	*in;
+	size_t	 n;
+	int	 r;
+
+	if ((in = provision_read(dirfd, PROVISION_WRAP_NAME,
+	    PROVISION_WRAP_NAME, 1, KEYS_WRAP_WIRE_LEN, &n)) == NULL)
+		return (-1);
+	r = keys_deserialize(kw, in, n);
+	explicit_bzero(in, n);
+	free(in);
+	if (r == -2)
+		warnx("%s: " KEYS_WRAP_OLDER, who);
+	else if (r != 0)
+		warnx("%s: keys.wrap: not a keys.wrap", who);
+	if (r != 0)
+		explicit_bzero(kw, sizeof(*kw));
+	return (r == 0 ? 0 : -1);
+}
+
 uint8_t *
 provision_read(int dirfd, const char *path, const char *what, size_t min,
     size_t max, size_t *lenp)

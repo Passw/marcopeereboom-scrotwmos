@@ -374,6 +374,11 @@ struct upgrade_in {
 	const char	*store;		/* swmdata's, open, or NULL */
 	struct timespec	 stamp;		/* provision_now's: whole, even */
 };
+/*
+ * swmtool update-boot's work on the ESP open as espfd.  0;
+ * INSTALL_EXIT_UNWRITTEN, refused before anything was written; or -1,
+ * failed after (said).
+ */
 int	upgrade_boot(int espfd, const struct upgrade_in *in);
 /*
  * update's credentials, on the ESP open as espfd: creds' (file's, or
