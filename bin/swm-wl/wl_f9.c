@@ -205,24 +205,9 @@ f9_dev_init(struct f9_dev *d, const char *addr, uint16_t vendor,
 	d->device = device;
 	d->cls = cls;
 	d->group = group;
-	d->rom = -1;
 	(void)strlcpy(d->drv, drv, sizeof(d->drv));
 	if (d->drv[0] != '\0' && !f9_holds(d->drv))
 		(void)strlcpy(d->given, "dom0", sizeof(d->given));
-}
-
-/* roms's record of addr with vendor and device: its index, or -1. */
-static int
-f9_rom_of(const struct helper_gpu_roms *roms, const char *addr,
-    uint16_t vendor, uint16_t device)
-{
-	uint32_t	i;
-
-	for (i = 0; roms != NULL && i < roms->n && i < HELPER_GPU_ROMS; i++)
-		if (strcmp(roms->r[i].addr, addr) == 0 &&
-		    roms->r[i].vendor == vendor && roms->r[i].device == device)
-			return ((int)i);
-	return (-1);
 }
 
 void
@@ -292,8 +277,6 @@ f9_table_fill(struct f9_table *t, const struct gpu_fn *fn, size_t nfn,
 		f9_state(&all[i], h, ns);
 		all[i].waits = f9_act_of(h, &all[i]) != F9_ACT_NONE;
 		t->measuring = t->measuring || all[i].meas == F9_MEAS_RUN;
-		all[i].rom = f9_rom_of(roms, all[i].addr, all[i].vendor,
-		    all[i].device);
 	}
 	/*
 	 * The rows that wait, the functions, the bridges, each by address;
@@ -329,16 +312,29 @@ f9_rom_lines(const struct helper_gpu_roms *roms)
 	return (1 + (int)n + (roms->more > 0));
 }
 
-/* The record k's state: its card's row's, or "not in box". */
-static const char *
-f9_rom_state(const struct f9_table *t, int k)
+/*
+ * Record r's card: t's row at its address with its ids, NULL for none.
+ * A card has a ROM record and a NIC record; each finds the one row.
+ */
+static const struct f9_dev *
+f9_rec_dev(const struct f9_table *t, const struct helper_gpu_rom *r)
 {
 	int	i;
 
 	for (i = 0; i < t->n; i++)
-		if (t->d[i].rom == k)
-			return (t->d[i].state);
-	return ("not in box");
+		if (strcmp(t->d[i].addr, r->addr) == 0 &&
+		    t->d[i].vendor == r->vendor && t->d[i].device == r->device)
+			return (&t->d[i]);
+	return (NULL);
+}
+
+/* Record r's state: its card's row's, or "not in box". */
+static const char *
+f9_rom_state(const struct f9_table *t, const struct helper_gpu_rom *r)
+{
+	const struct f9_dev	*v = f9_rec_dev(t, r);
+
+	return (v != NULL ? v->state : "not in box");
 }
 
 void
@@ -378,7 +374,7 @@ f9_rom_line(const struct helper_gpu_roms *roms, const struct f9_table *t,
 		(void)snprintf(raw, len, F9_ROM_ROW, PANEL_DRILL, r->addr,
 		    r->kind == HELPER_ROM_KIND_NIC ? "NIC" : "ROM", ids,
 		    r->kind == HELPER_ROM_KIND_NIC ? "-" :
-		    gpu_rom_src_words(r->src), when, f9_rom_state(t, k - 1));
+		    gpu_rom_src_words(r->src), when, f9_rom_state(t, r));
 	}
 }
 
@@ -904,14 +900,16 @@ f9_drom(struct f9_detail *d, const struct helper_gpu_rom *r)
 }
 
 /*
- * v's record in roms: its lines; another card's at its address, "other
- * ids"; none, said for a function the monitor lists (h).
+ * v's records in roms, a ROM's and a NIC's: each one's lines; another
+ * card's at its address, "other ids"; none, said for a function the
+ * monitor lists (h).
  */
 static void
 f9_drecord(struct f9_detail *d, const struct f9_dev *v,
     const struct helper_gpu *h, const struct helper_gpu_roms *roms)
 {
 	uint32_t	i;
+	bool		any = false;
 
 	if (roms == NULL || roms->status != HELPER_ROMS_OK) {
 		if (h != NULL)
@@ -921,10 +919,15 @@ f9_drecord(struct f9_detail *d, const struct f9_dev *v,
 			    "not read: /swmdata/gpu");
 		return;
 	}
-	if (v->rom >= 0 && (uint32_t)v->rom < roms->n) {
-		f9_drom(d, &roms->r[v->rom]);
+	for (i = 0; i < roms->n && i < HELPER_GPU_ROMS; i++)
+		if (strcmp(roms->r[i].addr, v->addr) == 0 &&
+		    roms->r[i].vendor == v->vendor &&
+		    roms->r[i].device == v->device) {
+			f9_drom(d, &roms->r[i]);
+			any = true;
+		}
+	if (any)
 		return;
-	}
 	for (i = 0; i < roms->n && i < HELPER_GPU_ROMS; i++)
 		if (strcmp(roms->r[i].addr, v->addr) == 0) {
 			f9_dadd(d, "record", "other ids %04x:%04x",
@@ -956,10 +959,9 @@ f9_drec(struct f9_detail *d, const struct f9_table *t,
     const struct helper_gpu_roms *roms)
 {
 	const struct helper_gpu_rom	*r = NULL;
-	const struct f9_dev		*v = NULL;
+	const struct f9_dev		*v;
 	char				 day[16], sha[2 * sizeof(r->sha) + 1];
 	uint32_t			 k;
-	int				 i;
 
 	for (k = 0; roms != NULL && roms->status == HELPER_ROMS_OK &&
 	    k < roms->n && k < HELPER_GPU_ROMS && r == NULL; k++)
@@ -972,9 +974,7 @@ f9_drec(struct f9_detail *d, const struct f9_table *t,
 		f9_dadd(d, "record", "%s gone", d->addr);
 		return;
 	}
-	for (i = 0; i < t->n && v == NULL; i++)
-		if (t->d[i].rom == (int)(r - roms->r))
-			v = &t->d[i];
+	v = f9_rec_dev(t, r);
 	f9_dadd(d, "record", "%s  %s  %04x:%04x", r->addr,
 	    r->kind == HELPER_ROM_KIND_NIC ? "NIC" : "ROM", r->vendor,
 	    r->device);

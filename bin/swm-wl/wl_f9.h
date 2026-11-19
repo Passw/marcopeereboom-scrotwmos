@@ -57,7 +57,6 @@ struct f9_dev {
 	char		drv[24];		/* "" none */
 	char		given[HELPER_GPU_USER];	/* "dom0", a VM, "" none */
 	char		state[32];
-	int		rom;		/* its record in roms, -1 */
 	bool		bridge;		/* a bridge's row: last */
 	bool		waits;		/* Enter asks: a row first */
 	int		meas;		/* F9_MEAS_* */

@@ -937,7 +937,8 @@ render_f7(void)
 /*
  * F9 as wl_panel.c lays it out, wl_f9.c's words: a box with a GPU whose
  * ROM waits, a NIC measured, a Wi-Fi card that waits for its measure, a
- * NIC in the net VM; two VT-d units, two records.  Line k of its body at
+ * NIC in the net VM; two VT-d units, three records: the NIC's ROM's, no
+ * image, and its own, both made at install.  Line k of its body at
  * body(k - 1): the approval on 1, the fixed lines from 3, the scrolled
  * lines a line under the gpus line, the ME on the body's last.
  */
@@ -1050,6 +1051,14 @@ f9_box(void)
 	r->device = 0x73bf;
 	r->kind = HELPER_ROM_KIND_ROM;
 	r->src = GPU_ROM_SRC_CARD;
+	r->when = 1793000000;
+	r = &f9roms.r[f9roms.n++];
+	(void)snprintf(r->addr, sizeof(r->addr), "0000:59:00.0");
+	r->vendor = 0x8086;
+	r->device = 0x15f3;
+	r->kind = HELPER_ROM_KIND_ROM;
+	r->src = GPU_ROM_SRC_NONE;
+	r->how = GPU_ROM_HOW_INSTALL;
 	r->when = 1793000000;
 	r = &f9roms.r[f9roms.n++];
 	(void)snprintf(r->addr, sizeof(r->addr), "0000:59:00.0");
@@ -1253,9 +1262,9 @@ render_f9(void)
 	f9_popup(&p.p);
 	show("popup, d on the ROM record");
 	frame("");
-	f9v.sel = 1;
+	f9v.sel = 2;
 	f9_list();
-	f9_pop_delete(&p, &f9roms.r[1]);
+	f9_pop_delete(&p, &f9roms.r[2]);
 	f9_popup(&p.p);
 	show("popup, d on the NIC record");
 	screen = s;

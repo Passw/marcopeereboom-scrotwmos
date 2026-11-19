@@ -402,7 +402,7 @@ main(void)
 	bool		 ok, above, below;
 	int		 i, k, rows;
 
-	tally_plan(36);
+	tally_plan(37);
 	nuc_fill();
 	nuc_status();
 	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
@@ -1003,7 +1003,7 @@ record_tests(void)
 	rom_add("0000:02:00.0", 0x1002, 0x73bf, HELPER_ROM_KIND_ROM);
 	rom_add("0000:01:00.1", 0x10de, 0x1111, HELPER_ROM_KIND_ROM);
 	tower_fill();
-	ok = t.n == 3 && t.d[0].rom == 0 && t.d[1].rom == -1 &&
+	ok = t.n == 3 &&
 	    t.d[2].bridge && t.nrec == 3 && t.rlines == 4;
 	for (i = 0; i < t.n; i++)
 		ok = ok && strcmp(t.d[i].addr, "0000:02:00.0") != 0;
@@ -1164,6 +1164,58 @@ rom_table_ok(void)
 	return (ok);
 }
 
+
+/*
+ * A NIC with two records, its ROM's ("no image") and its own, both made
+ * at install, held as the net VM did not take it: each record finds the
+ * one row, its state; its detail has both.
+ */
+static bool
+nic_recs_ok(void)
+{
+	static const char *const	want[] = {
+		"> 0000:59:00.0  ROM   8086:15f3  no image   install "
+		    "2026-10-26  held, not given",
+		"> 0000:59:00.0  NIC   8086:15f3  -          install "
+		    "2026-10-26  held, not given",
+	};
+	char	raw[RAW];
+	bool	ok = true;
+	int	k;
+
+	nuc_fill();
+	nuc_status();
+	gs.g[4].hand = GPU_HAND_HELD;
+	gs.g[4].net = HELPER_NET_UPLINK_NOT;
+	gs.g[4].user[0] = '\0';
+	memset(&roms, 0, sizeof(roms));
+	roms.status = HELPER_ROMS_OK;
+	rom_add("0000:59:00.0", 0x8086, 0x15f3, HELPER_ROM_KIND_ROM);
+	roms.r[0].src = GPU_ROM_SRC_NONE;
+	roms.r[0].len = roms.r[0].watched = 0;
+	roms.r[0].how = GPU_ROM_HOW_INSTALL;
+	rom_add("0000:59:00.0", 0x8086, 0x15f3, HELPER_ROM_KIND_NIC);
+	roms.r[1].how = GPU_ROM_HOW_INSTALL;
+	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
+	for (k = 0; k < 2; k++) {
+		f9_rom_line(&roms, &t, k + 1, raw, sizeof(raw));
+		tally_detail("%s", raw);
+		if (strcmp(raw, want[k]) != 0) {
+			tally_detail("    want: \"%s\"", want[k]);
+			ok = false;
+		}
+	}
+	ok = ok && rec_open(1) &&
+	    dline_is(20, 4, "  device          0000:59:00.0  wired  "
+	    "8086:15f3  vfio-pci") &&
+	    dline_is(20, 5, "  state           held, not given");
+	ok = ok && open_at("0000:59:00.0", NULL, NULL) &&
+	    dline_is(20, 9, "  record          ROM approved at install "
+	    "2026-10-26") && dline_is(20, 10, "  source          no image") &&
+	    dline_is(20, 12, "  record          NIC approved at install "
+	    "2026-10-26") && f9_detail_lines(&d, WIDTH) == 14;
+	return (ok);
+}
 /*
  * The open row's NIC approval in its popup: what the net VM does, the
  * record, the 3 sessions it stops, a CAUTION for their work.
@@ -1200,6 +1252,8 @@ measure_tests(void)
 
 	tally_check(rom_table_ok(), "records: table of each record, ids, "
 	    "source, watched, digest, day, state or not in box");
+	tally_check(nic_recs_ok(), "records: a NIC's ROM and NIC record, "
+	    "each its row's state; its detail both");
 
 	nuc_fill();
 	nuc_status();
