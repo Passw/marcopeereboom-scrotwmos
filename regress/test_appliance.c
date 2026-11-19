@@ -2933,9 +2933,12 @@ loop_disk(const char *name, unsigned ss, char *dev, size_t cap)
 
 	at(name, img, sizeof(img));
 	if (close(open(img, O_WRONLY | O_CREAT | O_EXCL, 0600)) != 0 ||
-	    truncate(img, (off_t)DISK_BYTES) != 0)
+	    truncate(img, (off_t)DISK_BYTES) != 0 ||
+	    loop_on(img, ss, dev, cap) != 0)
 		return (-1);
-	return (loop_on(img, ss, dev, cap));
+	/* The loop holds it: its blocks go with loop_free, not at exit. */
+	(void)unlink(img);
+	return (0);
 }
 
 static void

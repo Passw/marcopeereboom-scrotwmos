@@ -1319,10 +1319,14 @@ boot(int k, const char *user, const char *pass, const char *done,
 	 * line, or it can be pressed before the band is up.  A boot that
 	 * slows the place does it first, before the band: a copy's delta is
 	 * the extents the hour changed, a few seconds' writes, and the slow
-	 * must be on before them.
+	 * must be on before them; a pull that follows it, too, or the copy
+	 * ends before it.
 	 */
-	if (*extra != NULL && strcmp(*extra, "--place-slow") == 0)
+	if (*extra != NULL && strcmp(*extra, "--place-slow") == 0) {
 		av[n++] = *extra++;
+		if (*extra != NULL && strcmp(*extra, "--unplug") == 0)
+			av[n++] = *extra++;
+	}
 	av[n++] = "--until";
 	av[n++] = "no screen VM this boot";
 	av[n++] = "--key";

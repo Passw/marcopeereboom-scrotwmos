@@ -986,6 +986,14 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 		return (drain_serial(serial_fd, 40, NULL, 0));
 	if (s->kind == STEP_WAIT)
 		return (drain_serial(serial_fd, s->secs, NULL, 0));
+	/*
+	 * The place's disk slowed, put in or pulled: the next step at once,
+	 * as a hand does; a pull after a slow lands inside the copy the slow
+	 * stretched, not after it.
+	 */
+	if (s->kind == STEP_SLOW || s->kind == STEP_PLUG ||
+	    s->kind == STEP_UNPLUG)
+		return (0);
 	if (s->kind == STEP_UNTIL) {
 		from = s->next ? loglen : 0;
 		if (drain_serial(serial_fd, s->secs, s->arg, from))
