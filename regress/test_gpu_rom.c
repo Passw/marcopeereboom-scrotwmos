@@ -767,10 +767,118 @@ test_no_write(const char *src)
 	tally_check(hits == 0, "gpu_rom.c has no open for writing, no write");
 }
 
+/*
+ * A card's make and model from pci.ids (gpu_rom_id_name): found under
+ * its own vendor alone; a vendor or device not there; a line too long,
+ * its rest no line; a NUL in a line, the next still read; control bytes
+ * shown as '?'; the classes end the last vendor; a short buf; a link,
+ * a FIFO, no file; the ids when there is no name.
+ */
+static char	idsdir[] = "/tmp/test_gpu_rom_ids.XXXXXX";
+
+static void
+test_name(void)
+{
+	static const char	head[] =
+	    "# pci.ids\n"
+	    "10ec  Realtek Semiconductor Co., Ltd.\n"
+	    "\t15f3  Not Intel's\n"
+	    "8086  Intel Corporation\n"
+	    "\t125c  Ethernet Controller I226-V\n"
+	    "\t\t8086 0000  A subsystem\n"
+	    "\t15f3  Ethernet Controller I225-V\n";
+	static const char	tail[] =
+	    "\t6666  After the NUL\n"
+	    "\t5555  Bad\033[2Jname\177\200\n"
+	    "fffe  Last vendor\n"
+	    "C 02  Network controller\n"
+	    "\t0200  Not a device\n";
+	struct gpu_rom_id	id = { "0000:59:00.0", 0x8086, 0x15f3, 0x8086,
+				    0 };
+	char			path[sizeof(idsdir) + 16], buf[GPU_ROM_NAME_LEN];
+	char			other[sizeof(idsdir) + 16];
+	char			lng[GPU_IDS_LINE + 64];
+	FILE			*f;
+	size_t			n;
+
+	printf("the make and model:\n");
+	if (mkdtemp(idsdir) == NULL) {
+		tally_check(0, "a scratch directory");
+		return;
+	}
+	(void)snprintf(path, sizeof(path), "%s/pci.ids", idsdir);
+	if ((f = fopen(path, "w")) == NULL) {
+		tally_check(0, "the ids file");
+		return;
+	}
+	fputs(head, f);
+	/* A device line one byte over, its rest a device line as fgets cuts. */
+	n = (size_t)snprintf(lng, sizeof(lng), "\t1234  ");
+	memset(lng + n, 'x', GPU_IDS_LINE - 1 - n);
+	(void)snprintf(lng + GPU_IDS_LINE - 1, sizeof(lng) - GPU_IDS_LINE + 1,
+	    "\t9999  Evil\n");
+	fputs(lng, f);
+	fwrite("\t7777  Nul\0x\n", 1, 13, f);
+	fputs(tail, f);
+	(void)fclose(f);
+
+	tally_check(gpu_rom_id_name(path, &id, buf, sizeof(buf)) == 0 &&
+	    strcmp(buf, "Intel Corporation Ethernet Controller I225-V") == 0,
+	    "8086:15f3: its vendor's and device's names, not 10ec's 15f3");
+	id.vendor = 0x10ec, id.device = 0x8168;
+	tally_check(gpu_rom_id_name(path, &id, buf, sizeof(buf)) == -1 &&
+	    strcmp(buf, "10ec:8168") == 0,
+	    "a device not under its vendor: its ids");
+	id.vendor = 0x1d6a, id.device = 0x07b1;
+	tally_check(gpu_rom_id_name(path, &id, buf, sizeof(buf)) == -1,
+	    "a vendor not there: none");
+	id.vendor = 0x8086, id.device = 0x8086;
+	tally_check(gpu_rom_id_name(path, &id, buf, sizeof(buf)) == -1,
+	    "a subsystem line is no device");
+	id.device = 0x9999;
+	tally_check(gpu_rom_id_name(path, &id, buf, sizeof(buf)) == -1,
+	    "a line too long: its rest is no line");
+	id.device = 0x1234;
+	tally_check(gpu_rom_id_name(path, &id, buf, sizeof(buf)) == -1,
+	    "a line too long: passed over");
+	id.device = 0x7777;
+	tally_check(gpu_rom_id_name(path, &id, buf, sizeof(buf)) == -1,
+	    "a line with a NUL: passed over");
+	id.device = 0x6666;
+	tally_check(gpu_rom_id_name(path, &id, buf, sizeof(buf)) == 0 &&
+	    strcmp(buf, "Intel Corporation After the NUL") == 0,
+	    "the line after a NUL's read");
+	id.device = 0x5555;
+	tally_check(gpu_rom_id_name(path, &id, buf, sizeof(buf)) == 0 &&
+	    strcmp(buf, "Intel Corporation Bad?[2Jname??") == 0,
+	    "an escape, a DEL, a high byte: each a '?'");
+	tally_check(gpu_rom_id_name(path, &id, buf, 10) == 0 &&
+	    strcmp(buf, "Intel Cor") == 0, "cut at the caller's length");
+	id.vendor = 0xfffe, id.device = 0x0200;
+	tally_check(gpu_rom_id_name(path, &id, buf, sizeof(buf)) == -1,
+	    "the classes end the last vendor");
+	id.vendor = 0x8086, id.device = 0x15f3;
+	tally_check(gpu_rom_id_name(idsdir, &id, buf, sizeof(buf)) == -1,
+	    "a directory: none");
+	(void)snprintf(other, sizeof(other), "%s/link", idsdir);
+	tally_check(symlink(path, other) == 0 &&
+	    gpu_rom_id_name(other, &id, buf, sizeof(buf)) == -1,
+	    "a link: not followed");
+	(void)unlink(other);
+	tally_check(mkfifo(other, 0600) == 0 &&
+	    gpu_rom_id_name(other, &id, buf, sizeof(buf)) == -1,
+	    "a FIFO: no block, none");
+	(void)unlink(other);
+	(void)unlink(path);
+	tally_check(gpu_rom_id_name(path, &id, buf, sizeof(buf)) == -1 &&
+	    strcmp(buf, "8086:15f3") == 0, "no file: its ids");
+	(void)rmdir(idsdir);
+}
+
 int
 main(int argc, char *argv[])
 {
-	tally_plan(91);
+	tally_plan(106);
 	printf("a held GPU's ROM record:\n");
 	test_format();
 	test_reader();
@@ -779,6 +887,7 @@ main(int argc, char *argv[])
 	test_judge();
 	test_install();
 	test_walk();
+	test_name();
 	test_no_write(argc > 1 ? argv[1] : "../lib/libsession/gpu_rom.c");
 	return (tally_done());
 }

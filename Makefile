@@ -2715,6 +2715,9 @@ $(LIVE)/.base: $(MEDIA_DIR)/live-pkgs $(MEDIA_DIR)/netvm-modinfo \
 	@[ -s $(LIVE)/etc/ssl/certs/ca-certificates.crt ] || \
 	    { echo "install-media: the live system has no CA bundle (the" \
 	    "mirror is https)" >&2; exit 1; }
+	@[ -s $(LIVE)/usr/share/hwdata/pci.ids ] || \
+	    { echo "install-media: the live system has no pci.ids (hwids," \
+	    "the wizard's card names)" >&2; exit 1; }
 # The stick's Wi-Fi: of the firmware packages, the files its NIC and radio
 # drivers ask for alone.
 	$(call live_firmware,$(LIVE),$(word 2,$^),$(MEDIA_DIR)/live-firmware)

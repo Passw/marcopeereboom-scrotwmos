@@ -21,9 +21,9 @@
  * gpu_rom -- a held GPU's ROM record and note (doc/design-gpu-handoff.md,
  * "The record", "The note"): their plaintext built and parsed, the
  * kernel's walk of a ROM's images, the reader of a sealed file, and the
- * answer a probe's reading gets against them.  The one place of the
- * format: the approval links it to write a record, and adds no
- * second parser.  Nothing here writes a file.
+ * answer a probe's reading gets against them; a card's name from
+ * pci.ids.  The one place of the format: step 24b's approval links it to
+ * write a record, and adds no second parser.  Nothing here writes a file.
  */
 
 #include <stddef.h>
@@ -247,5 +247,18 @@ int	gpu_rom_nics(const char *sysroot, struct gpu_rom_id *out,
  */
 int	gpu_rom_id_read(const char *sysroot, const char *addr,
 	    struct gpu_rom_id *id);
+
+/*
+ * id's make and model from the pci.ids at path (hwids, lspci's): its
+ * vendor's name and its device's, a space between, into buf, each byte
+ * not printable ASCII a '?', cut at len and at GPU_ROM_NAME_LEN each;
+ * a line over GPU_IDS_LINE, or with a NUL, passed over.  0; or -1, no
+ * regular file or no vendor or device line, its ids "vvvv:dddd" in buf.
+ */
+#define GPU_PCI_IDS		"/usr/share/hwdata/pci.ids"
+#define GPU_IDS_LINE		256
+#define GPU_ROM_NAME_LEN	128
+int	gpu_rom_id_name(const char *path, const struct gpu_rom_id *id,
+	    char *buf, size_t len);
 
 #endif /* _SESSION_GPU_ROM_H_ */

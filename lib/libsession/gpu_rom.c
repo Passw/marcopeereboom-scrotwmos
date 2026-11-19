@@ -698,3 +698,110 @@ gpu_rom_nics(const char *sysroot, struct gpu_rom_id *out, size_t max)
 	free(fn);
 	return (k);
 }
+
+/*
+ * A pci.ids line into line (len bytes), its newline gone: 1, a line
+ * whole; 0, one too long or with a NUL (read to its end, no line); -1,
+ * the end of the file.
+ */
+static int
+ids_line(FILE *f, char *line, size_t len)
+{
+	size_t	n = 0;
+	int	c, whole = 1;
+
+	while ((c = getc(f)) != EOF && c != '\n') {
+		if (c == '\0' || n + 1 >= len)
+			whole = 0;
+		else
+			line[n++] = (char)c;
+	}
+	line[n] = '\0';
+	if (c == EOF && n == 0 && whole)
+		return (-1);
+	return (whole);
+}
+
+/* A pci.ids line's id: 4 hex digits and two spaces, its name after. */
+#define IDS_ID		6
+
+/* The id at the start of s: 0, or -1 when it is no id. */
+static int
+ids_hex(const char *s, uint32_t *v)
+{
+	int	i;
+
+	for (i = 0; i < 4; i++)
+		if (!isxdigit((unsigned char)s[i]))
+			return (-1);
+	if (s[4] != ' ' || s[5] != ' ' || s[IDS_ID] == '\0')
+		return (-1);
+	*v = (uint32_t)strtoul(s, NULL, 16);	/* ends at the space */
+	return (0);
+}
+
+/* A name from the file into out, each byte not printable ASCII a '?'. */
+static void
+ids_text(const char *s, char *out, size_t len)
+{
+	size_t	i;
+
+	for (i = 0; s[i] != '\0' && i + 1 < len; i++)
+		out[i] = s[i] >= ' ' && s[i] <= '~' ? s[i] : '?';
+	out[i] = '\0';
+}
+
+/* id's vendor and device line in f: the names into buf, 0; or -1. */
+static int
+ids_find(FILE *f, const struct gpu_rom_id *id, char *buf, size_t len)
+{
+	char		 line[GPU_IDS_LINE], ven[GPU_ROM_NAME_LEN];
+	char		 dev[GPU_ROM_NAME_LEN];
+	uint32_t	 v;
+	int		 in = 0, whole;
+
+	while ((whole = ids_line(f, line, sizeof(line))) != -1) {
+		if (line[0] == '#' || line[0] == '\0' || !whole) {
+			/* A vendor's line too long ends id's vendor too. */
+			if (in && line[0] != '\t' && line[0] != '#')
+				return (-1);
+			continue;
+		}
+		if (line[0] != '\t') {
+			/* The next vendor, or the classes: id's are done. */
+			if (in)
+				return (-1);
+			if (ids_hex(line, &v) == 0 && v == id->vendor) {
+				ids_text(line + IDS_ID, ven, sizeof(ven));
+				in = 1;
+			}
+		} else if (in && ids_hex(line + 1, &v) == 0 &&
+		    v == id->device) {
+			ids_text(line + 1 + IDS_ID, dev, sizeof(dev));
+			(void)snprintf(buf, len, "%s %s", ven, dev);
+			return (0);
+		}
+	}
+	return (-1);
+}
+
+int
+gpu_rom_id_name(const char *path, const struct gpu_rom_id *id, char *buf,
+    size_t len)
+{
+	struct stat	 sb;
+	FILE		*f = NULL;
+	int		 fd, rc = -1;
+
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW |
+	    O_NONBLOCK)) != -1 && fstat(fd, &sb) == 0 &&
+	    S_ISREG(sb.st_mode) && (f = fdopen(fd, "r")) != NULL)
+		rc = ids_find(f, id, buf, len);
+	if (f != NULL)
+		(void)fclose(f);
+	else if (fd != -1)
+		(void)close(fd);
+	if (rc != 0)
+		(void)snprintf(buf, len, "%04x:%04x", id->vendor, id->device);
+	return (rc);
+}

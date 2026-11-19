@@ -1282,9 +1282,11 @@ ask_backup(FILE *f, const char *sysroot, const char *devroot,
  * option ROM of a device its release row or this install allows,
  * approved.  yes by default; each yes a key, nic_allow or rom_approve.
  * A box with no identity is asked no card: no record binds one there.
+ * Each card shown by its address and make and model (pci.ids at ids),
+ * or its ids when the file has no name.
  */
 static void
-ask_devices(FILE *f, const char *sys)
+ask_devices(FILE *f, const char *sys, const char *ids)
 {
 	const char *const	 yesno[] = { "yes", "no", NULL };
 	struct dev_box		 b;
@@ -1293,6 +1295,7 @@ ask_devices(FILE *f, const char *sys)
 	uint8_t			 boxid[GPU_ROM_SHA];
 	char			 p[ASK_PROMPT_MAX];
 	char			 hex[2 * GPU_ROM_SHA + 1], *a;
+	char			 name[GPU_ROM_NAME_LEN];
 	const char		*addr;
 	int			 allow[DEV_MAX], ident;
 	size_t			 g, j;
@@ -1306,8 +1309,9 @@ ask_devices(FILE *f, const char *sys)
 		if (!ident || !dev_box_installable(&b, g) ||
 		    gpu_rom_id_read(sys, addr, &id) != 0)
 			continue;
-		(void)snprintf(p, sizeof(p), "Network card %s %04x:%04x: allow",
-		    addr, id.vendor, id.device);
+		(void)gpu_rom_id_name(ids, &id, name, sizeof(name));
+		(void)snprintf(p, sizeof(p), "Network card %s %s: allow", addr,
+		    name);
 		a = wizard(ask_choice(p, yesno, "yes"));
 		if ((allow[g] = strcmp(a, "yes") == 0))
 			fprintf(f, "nic_allow[%s]\t= %04x:%04x:%04x:%04x\n",
@@ -1322,8 +1326,9 @@ ask_devices(FILE *f, const char *sys)
 			continue;
 		for (j = 0; j < GPU_ROM_SHA; j++)
 			(void)snprintf(hex + 2 * j, 3, "%02x", rom.sha[j]);
-		(void)snprintf(p, sizeof(p), "ROM %s %04x:%04x %.8s: approve",
-		    addr, rom.id.vendor, rom.id.device, hex);
+		(void)gpu_rom_id_name(ids, &rom.id, name, sizeof(name));
+		(void)snprintf(p, sizeof(p), "ROM %s %.8s %s: approve", addr,
+		    hex, name);
 		a = wizard(ask_choice(p, yesno, "yes"));
 		if (strcmp(a, "yes") == 0)
 			fprintf(f, "rom_approve[%s]\t= %s\n", addr, hex);
@@ -1486,6 +1491,7 @@ cmd_plan(int argc, char **argv)
 	const char	*const bases[] = { "dom0", "byol", NULL };
 	const char	*out = NULL, *sysroot = "/sys/block", *release = NULL;
 	const char	*devroot = NULL, *gpusys = "/sys";
+	const char	*ids = GPU_PCI_IDS;
 	const char	*mark = WIZARD_MEDIA_MARK, *fetch = "xbps-fetch";
 	const char	*query = "xbps-query", *given = NULL;
 	char		*base, *kbd, *disk, *tz, *host, *pk, *plan = NULL;
@@ -1504,6 +1510,8 @@ cmd_plan(int argc, char **argv)
 			devroot = argv[++ai];	/* its nodes, the tests' */
 		else if (strcmp(argv[ai], "-G") == 0 && ai + 1 < argc)
 			gpusys = argv[++ai];	/* the GPUs' and TPM's sysfs */
+		else if (strcmp(argv[ai], "-I") == 0 && ai + 1 < argc)
+			ids = argv[++ai];	/* the cards' names, the tests' */
 		else if (strcmp(argv[ai], "-R") == 0 && ai + 1 < argc)
 			release = argv[++ai];	/* the media's, for the tests */
 		else if (strcmp(argv[ai], "-M") == 0 && ai + 1 < argc)
@@ -1520,7 +1528,7 @@ cmd_plan(int argc, char **argv)
 			fprintf(stderr, "usage: swmtool plan [-o <file>] "
 			    "[-B dom0|byol] "
 			    "[-S <sysfs block dir>] [-D <dev dir>] "
-			    "[-G <sysfs>] "
+			    "[-G <sysfs>] [-I <pci.ids>] "
 			    "[-R <release dir>] [-M <media mark>] "
 			    "[-F <fetch>] [-Q <query>]\n");
 			return (2);
@@ -1636,7 +1644,7 @@ cmd_plan(int argc, char **argv)
 			ask_backup(f, sysroot, devroot, disk);
 		/* The box's own cards: on the stick alone, the box it lays. */
 		if (media)
-			ask_devices(f, gpusys);
+			ask_devices(f, gpusys, ids);
 	} else if (ask_sessions(f, NULL, 1, "shell", 0, fetch, query,
 	    repo) != 0)
 		wizard_end();

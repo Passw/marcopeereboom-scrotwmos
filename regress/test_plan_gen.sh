@@ -71,7 +71,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=75
+PLAN=77
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -118,6 +118,11 @@ printf '%s\n' '#!/bin/sh' \
     "    grep -qxF \"\$5\" '$W/query.ok'" > "$W/query"
 chmod +x "$W/query"
 printf '%s\n' htop mpv > "$W/query.ok"
+# The cards' names, pci.ids as hwids lays it: Intel's 15f3 named;
+# Realtek's 8168 not there, its ids shown.
+printf '%s\n' '# pci.ids' '10ec  Realtek Semiconductor Co., Ltd.' \
+    '8086  Intel Corporation' "$(printf '\t')15f3  Ethernet Controller I225-V" \
+    > "$W/pci.ids"
 show() { sed 's/^/    /' "$1"; }
 # <in> <out> [plan]: run the wizard; its rc in _rc.
 # The release directory beside the wizard, REL, and the media's mark,
@@ -139,13 +144,15 @@ wizard() {
 	[ -z "${DEVROOT:-}" ] || _b="$_b -D $DEVROOT"
 	if [ -n "${3:-}" ]; then
 		"$SWMTOOL" plan $_b -S "${SYS:-$W/sys}" \
-		    -G "${GPUS:-$W/nogpu}" -R "$REL" \
+		    -G "${GPUS:-$W/nogpu}" -I "${IDS:-$W/pci.ids}" \
+		    -R "$REL" \
 		    -M "$MARK" \
 		    -F "${FETCH:-$W/fetch}" -Q "$W/query" -o "$3" \
 		    < "$W/wizard.in" > "$2" 2>&1
 	else
 		"$SWMTOOL" plan $_b -S "${SYS:-$W/sys}" \
-		    -G "${GPUS:-$W/nogpu}" -R "$REL" \
+		    -G "${GPUS:-$W/nogpu}" -I "${IDS:-$W/pci.ids}" \
+		    -R "$REL" \
 		    -M "$MARK" \
 		    -F "${FETCH:-$W/fetch}" -Q "$W/query" \
 		    < "$W/wizard.in" > "$2" 2>&1
@@ -293,7 +300,7 @@ _sha=$(cat "$W/devs.sha")
 GPUS="$W/devs" wizard "$W/devs.in" "$W/devs.out" "$W/devs.plan"
 [ "$_rc" = 0 ] &&
     [ "$(grep -c 'Network card ' "$W/devs.out")" = 1 ] &&
-    grep -q "Network card 0000:59:00.0 8086:15f3: allow (yes/no) \[yes\]: " \
+    grep -q "Network card 0000:59:00.0 Intel Corporation Ethernet Controller I225-V: allow (yes/no) \[yes\]: " \
     "$W/devs.out" &&
     grep -qx "nic_allow\[0000:59:00.0\]	= 8086:15f3:8086:0000" \
     "$W/devs.plan" &&
@@ -301,11 +308,10 @@ GPUS="$W/devs" wizard "$W/devs.in" "$W/devs.out" "$W/devs.plan"
     pass "install: a card alone and unmeasured asked, yes by default" ||
     { show "$W/devs.out"; cat "$W/devs.plan"; fail "install: the cards asked wrong"; }
 [ "$_rc" = 0 ] &&
-    [ "$(grep -o 'ROM 0000:[0-9a-f:.]* [0-9a-f:]* [0-9a-f]*: approve' \
-    "$W/devs.out" | wc -l)" = 2 ] &&
-    grep -q "ROM 0000:59:00.0 8086:15f3 $(echo "$_sha" | cut -c1-8): approve (yes/no) \[yes\]: " \
+    [ "$(grep -o 'ROM 0000:' "$W/devs.out" | wc -l)" = 2 ] &&
+    grep -q "ROM 0000:59:00.0 $(echo "$_sha" | cut -c1-8) Intel Corporation Ethernet Controller I225-V: approve (yes/no) \[yes\]: " \
     "$W/devs.out" &&
-    grep -q "ROM 0000:02:00.0 10ec:8168 " "$W/devs.out" &&
+    grep -q "ROM 0000:02:00.0 [0-9a-f]\{8\} 10ec:8168: approve " "$W/devs.out" &&
     ! grep -q "ROM 0000:5a:00.0" "$W/devs.out" &&
     grep -qx "rom_approve\[0000:59:00.0\]	= $_sha" "$W/devs.plan" &&
     grep -q "^rom_approve\[0000:02:00.0\]	= [0-9a-f]\{64\}$" \
@@ -320,6 +326,21 @@ GPUS="$W/devs" wizard "$W/devno.in" "$W/devno.out" "$W/devno.plan"
     ! grep -q "ROM 0000:59:00.0" "$W/devno.out" &&
     pass "install: no writes no key; a card refused, its ROM not asked" ||
     { show "$W/devno.out"; cat "$W/devno.plan"; fail "install: a no wrote a key"; }
+# A name with an escape: a '?' on the screen; no pci.ids: the ids.
+printf '8086  Intel\033[2J Corp\n\t15f3  I225-V\n' > "$W/esc.ids"
+IDS="$W/esc.ids" GPUS="$W/devs" wizard "$W/devs.in" "$W/devesc.out" "$W/devesc.plan"
+[ "$_rc" = 0 ] && ! grep -q "$(printf '\033')" "$W/devesc.out" &&
+    grep -q "Network card 0000:59:00.0 Intel?\[2J Corp I225-V: allow " \
+    "$W/devesc.out" &&
+    pass "install: a control byte in a name shown as ?" ||
+    { show "$W/devesc.out"; fail "install: a name's control byte on the screen"; }
+IDS="$W/none.ids" GPUS="$W/devs" wizard "$W/devs.in" "$W/devnone.out" "$W/devnone.plan"
+[ "$_rc" = 0 ] &&
+    grep -q "Network card 0000:59:00.0 8086:15f3: allow " "$W/devnone.out" &&
+    grep -q "ROM 0000:59:00.0 [0-9a-f]\{8\} 8086:15f3: approve " \
+    "$W/devnone.out" &&
+    pass "install: no pci.ids: each card by its ids" ||
+    { show "$W/devnone.out"; fail "install: no pci.ids, no ids shown"; }
 # No identity: no card asked (no record binds it); off the media, none.
 rm "$W/devs/class/dmi/id/product_uuid"
 GPUS="$W/devs" wizard "$W/devs.in" "$W/devid.out" "$W/devid.plan"
