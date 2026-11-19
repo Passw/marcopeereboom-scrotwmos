@@ -313,6 +313,11 @@ static const char	plan_preboot_hook[] =
 	"}\n"
 	"printf '%s' \"${list#/}\" | tr / '\\n' > \"$d/kernels.new\" &&\n"
 	"    mv -f \"$d/kernels.new\" \"$d/kernels\" || exit 1\n"
+	"# The ESP this root's now: a rollback staged (tt back) would boot\n"
+	"# another root on its kernels; it goes.  A chroot of the staged root\n"
+	"# (store kernels) has no store mounted.\n"
+	"! mountpoint -q " PLAN_STORE_AT " ||\n"
+	"    rm -f " PLAN_STORE_AT "/" SESSION_IMAGE_STORE "/" PLAN_STORE_ROOT_NEXT "\n"
 	"# Every other version directory goes, and its sums: one the root has\n"
 	"# no kernel for (planted, or left) said.  Files stay; a kernel not\n"
 	"# made keeps its copy.\n"
@@ -510,6 +515,22 @@ plan_luks_uuid(FILE *f, char *uuid, size_t cap)
 }
 
 /*
+ * The kernel hook run in the root as a kernel's install runs it, each
+ * kernel there named: each initrd made again, the stub laid, the list.
+ * A kernel that fails (a stale vmlinuz whose modules are gone) is said
+ * by the hook and the others listed (its 2); the run fails only when
+ * none took, so one broken kernel does not fail every update after.
+ */
+#define UPDATE_HOOK_SCRIPT						\
+	"set --\n"							\
+	"for k in /boot/vmlinuz-*; do\n"					\
+	"\t[ -f \"$k\" ] && set -- \"$@\" \"${k#/boot/vmlinuz-}\"\n"	\
+	"done\n"							\
+	"rc=0\n"							\
+	INSTALL_BYOL_HOOK " linux \"$@\" || rc=$?\n"			\
+	"[ $rc -eq 2 ] || exit $rc\n"
+
+/*
  * byol's store (install.h): its root image mapped as the root's own
  * device on a loop with direct I/O and 4 KiB sectors (no second page
  * cache of the root), through a dm-linear, so a point's freeze is
@@ -548,7 +569,28 @@ const char	plan_store_script[] =
 	"\"0 $(blockdev --getsz \"$l\") linear $l 0\"\n"
 	"\t[ -n \"${SWM_NOSETTLE:-}\" ] || udevadm settle || :\n"
 	"}\n"
-	"isstore() {\n"
+	"# The staged root's own kernel hook in a chroot of it, the ESP bound,\n"
+	"# as a kernel's install runs it: the ESP its kernels (tt back).  The\n"
+	"# hook changes no list it made none for; one that fails, the stage\n"
+	"# goes: the root boots on its own kernels.\n"
+	"kernels() {\n"
+	"\tn=\"$3/" SESSION_IMAGE_STORE "/" PLAN_STORE_ROOT_NEXT "\"\n"
+	"\t[ -f \"$n\" ] || { echo \"store $1: no rollback staged\" >&2; exit 1; }\n"
+	"\tmountpoint -q /boot/efi ||\n"
+	"\t    { echo \"store $1: no ESP at /boot/efi\" >&2; exit 1; }\n"
+	"\tt=$(mktemp -d /run/swm-back.XXXXXX)\n"
+	"\ttrap 'umount -R -l \"$t\" 2>/dev/null; rmdir \"$t\"' EXIT\n"
+	"\tmount -o loop,nouuid \"$n\" \"$t\"\n"
+	"\tmount --bind /boot/efi \"$t/boot/efi\"\n"
+	"\tfor m in dev proc sys; do mount --rbind \"/$m\" \"$t/$m\"; done\n"
+	"\tchroot \"$t\" sh <<'HOOK' && return 0\n"
+	UPDATE_HOOK_SCRIPT
+	"HOOK\n"
+	"\trm -f \"$n\"\n"
+	"\techo \"store $1: its kernels not laid; rollback cancelled\" >&2\n"
+	"\texit 1\n"
+	"}\n"
+"isstore() {\n"
 	"\t[ \"$(blkid -o value -s LABEL \"$1\" || :)\" = "
 	INSTALL_LABEL_SWMDATA " ]\n"
 	"}\n"
@@ -572,7 +614,8 @@ const char	plan_store_script[] =
 	"\tattach \"$@\" ;;\n"
 	"dev) dev \"$@\" ;;\n"
 	"mount) mount \"$(dev \"$1\" \"$2\")\" \"$3\" ;;\n"
-	"cancel)\n"
+	"kernels) kernels \"$@\" ;;\n"
+"cancel)\n"
 	"\t! mountpoint -q \"$3\" ||\n"
 	"\t    rm -f \"$3/" SESSION_IMAGE_STORE "/" PLAN_STORE_ROOT_NEXT "\" "
 	"\"$3/" SESSION_IMAGE_STORE "/" PLAN_STORE_ROOT_NEXT ".part\" ;;\n"
@@ -1230,21 +1273,8 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	return (rc);
 }
 
-/*
- * The kernel hook run in the root as a kernel's install runs it, each
- * kernel there named: each initrd made again, the stub laid, the list.
- * A kernel that fails (a stale vmlinuz whose modules are gone) is said
- * by the hook and the others listed (its 2); the step fails only when
- * none took, so one broken kernel does not fail every update after.
- */
-static const char	update_hook_script[] =
-	"set --\n"
-	"for k in /boot/vmlinuz-*; do\n"
-	"\t[ -f \"$k\" ] && set -- \"$@\" \"${k#/boot/vmlinuz-}\"\n"
-	"done\n"
-	"rc=0\n"
-	INSTALL_BYOL_HOOK " linux \"$@\" || rc=$?\n"
-	"[ $rc -eq 2 ] || exit $rc\n";
+/* The update's run of the kernel hook (UPDATE_HOOK_SCRIPT). */
+static const char	update_hook_script[] = UPDATE_HOOK_SCRIPT;
 
 int
 plan_byol_open(const char *root, const char *mapname, const char *target,

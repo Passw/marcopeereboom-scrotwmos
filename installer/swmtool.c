@@ -763,6 +763,8 @@ usage(void)
 	    "swmtool help: what each command does\n");
 }
 
+static int	cmd_store(int, char **);
+
 /*
  * swmtool tt: byol's time travel, asked of ttd (bin/ttd/ttd.h) by one
  * command; ttd's answer copied out.  1 refused, 3 ttd not running.
@@ -779,6 +781,10 @@ cmd_tt(int argc, char **argv)
 	};
 	struct sockaddr_un		 sun;
 	char				 buf[8192];
+	static char			 ks[] = "store", kk[] = "kernels",
+					 km[] = "-", kn[] = PLAN_STORE_NAME,
+					 ka[] = PLAN_STORE_AT;
+	char				*kv[] = { ks, kk, km, kn, ka, NULL };
 	size_t				 i, len = 0;
 	ssize_t				 n;
 	int				 s;
@@ -822,11 +828,15 @@ cmd_tt(int argc, char **argv)
 		return (3);
 	}
 	(void)fputs(buf, stdout);
+	(void)fflush(stdout);
 	/* The last line's start, its newline left out. */
 	i = buf[len - 1] == '\n' ? len - 1 : len;
 	while (i > 0 && buf[i - 1] != '\n')
 		i--;
-	return (strncmp(buf + i, "refused:", 8) == 0);
+	if (strncmp(buf + i, "refused:", 8) == 0)
+		return (1);
+	/* A rollback staged: the ESP its root's kernels (store kernels). */
+	return (strcmp(argv[1], "back") == 0 ? cmd_store(5, kv) : 0);
 }
 
 /*
@@ -847,7 +857,8 @@ cmd_store(int argc, char **argv)
 	if (strcmp(v, "make") == 0)
 		want = 6;
 	else if (strcmp(v, "open") == 0 || strcmp(v, "attach") == 0 ||
-	    strcmp(v, "cancel") == 0 || strcmp(v, "mount") == 0)
+	    strcmp(v, "cancel") == 0 || strcmp(v, "kernels") == 0 ||
+	    strcmp(v, "mount") == 0)
 		want = 5;
 	else if (strcmp(v, "dev") == 0 || strcmp(v, "close") == 0)
 		want = 4;
@@ -856,7 +867,7 @@ cmd_store(int argc, char **argv)
 	if (argc != want) {
 		fprintf(stderr,
 		    "usage: swmtool store make MAP NAME MNT UUID\n"
-		    "       swmtool store open|attach|cancel MAP NAME MNT\n"
+		    "       swmtool store open|attach|cancel|kernels MAP NAME MNT\n"
 		    "       swmtool store mount MAP NAME TARGET\n"
 		    "       swmtool store dev MAP NAME\n"
 		    "       swmtool store close NAME MNT|-\n");

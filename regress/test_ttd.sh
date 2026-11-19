@@ -29,7 +29,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=30
+PLAN=31
 
 BD=${1:?usage: test_ttd.sh <builddir>}
 SW=$BD/installer/swmtool
@@ -63,6 +63,7 @@ cleanup() {
 	rm -f /run/ttd.sock
 	umount /points/* 2>/dev/null
 	umount /points 2>/dev/null
+	umount /boot/efi 2>/dev/null
 	[ $PMADE = 1 ] && rmdir /points
 	[ $MADE = 1 ] && rmdir /swmdata
 	rm -rf "$W"
@@ -77,6 +78,25 @@ L=$(losetup --show -f "$W/disk.img") || fail "no loop"
     dd if=/dev/urandom of="$W/root/a" bs=1M count=64 conv=fsync \
     status=none ||
     { sed 's/^/    /' "$W/make.log"; fail "no store"; tally_done; }
+# The root's kernel hook, as a byol's (plan_preboot_hook): a stand-in that
+# names on the ESP what it was given, with the sh it runs under; the ESP
+# a tmpfs in this test's own namespace, over the box's.
+mkdir -p "$W/root/boot/efi" "$W/root/dev" "$W/root/proc" "$W/root/sys" \
+    "$W/root/etc/kernel.d/post-install" "$W/root/bin" "$W/root/usr/bin"
+_sh=$(readlink -f /bin/sh)
+for _d in /lib /lib64 /usr/lib64; do
+	[ -L "$_d" ] && ln -s "$(readlink "$_d")" "$W/root$_d"
+done
+for _f in "$_sh" $(ldd "$_sh" 2>/dev/null | grep -o '/[^ ]*'); do
+	mkdir -p "$W/root${_f%/*}" && cp -L "$_f" "$W/root$_f"
+done
+cp "$_sh" "$W/root/bin/sh" && cp "$_sh" "$W/root/usr/bin/sh"
+printf '#!/bin/sh\necho "$*" > /boot/efi/laid\n' \
+    > "$W/root/etc/kernel.d/post-install/60-scrotwmos-efi"
+chmod 0755 "$W/root/etc/kernel.d/post-install/60-scrotwmos-efi"
+: > "$W/root/boot/vmlinuz-6.1.2_1"
+sync
+mount -t tmpfs -o size=1m tmpfs /boot/efi || { fail "no tmpfs ESP"; tally_done; }
 
 start() {
 	"$TTD" > "$W/ttd.log" 2>&1 &
@@ -210,6 +230,9 @@ echo after > "$W/root/after" && sync
     grep -q "^ok: the next boot boots the point $_h" "$W/out" &&
     [ -f /swmdata/images/root.next.img ] && pass "tt back: the point staged" ||
     { sed 's/^/    /' "$W/out"; fail "tt back"; }
+[ "$(cat /boot/efi/laid 2>/dev/null)" = "linux 6.1.2_1" ] &&
+    pass "tt back: the staged root's hook laid its kernels on the ESP" ||
+    { sed 's/^/    /' "$W/out"; fail "tt back: the ESP not the staged root's"; }
 "$SW" tt back "$_h" > "$W/out" 2>&1; rc=$?
 [ $rc = 1 ] && grep -q "^refused: a rollback is staged already" "$W/out" &&
     pass "a second tt back refused: one is staged" ||
