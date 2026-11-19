@@ -73,7 +73,7 @@ CRYPT_PASS="correct horse battery staple"
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/swtpm.sh"
 . "$ROOT/regress/repo_check.sh"
-PLAN=22
+PLAN=24
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 # byol's tree, the one list (mk/byol-tree.mk): its binaries built.
@@ -253,7 +253,7 @@ if build_image crypt "$EIMG" qcryptbox; then
 	pass "encrypted: swmtool install produced the LUKS image"
 else
 	fail "encrypted: swmtool install failed"
-	skip_note "no encrypted image to boot" 6
+	skip_note "no encrypted image to boot" 8
 	tally_done
 fi
 
@@ -326,6 +326,66 @@ grep -aq "$WANT" "$RLOG" \
 	&& pass "encrypted: rescue's / and /boot/efi are the pinned ids" \
 	|| { grep -a ESPCHECK "$RLOG"; echo "    want: $WANT"; \
 	     fail "encrypted: rescue's / or /boot/efi not the pinned one"; }
+
+# Time travel's place (doc/design-byol-timetravel.md, decision 9): a USB
+# disk beside it (--place, the box admits it at boot), its XFS a blank
+# one; in the booted byol, tt on and a point, tt place on that disk with
+# a password from a pipe, then its first copy, as tt status says.  The
+# copy on the disk read after, from the host: the root's image's copy.
+cat > "$WORK/placecheck" <<'CHECK'
+#!/bin/sh
+exec > /dev/console 2>&1
+st() { /usr/local/bin/swmtool tt status 2>&1; }
+i=0
+while ! [ -S /run/ttd.sock ] && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done
+/usr/local/bin/swmtool tt on
+i=0
+until st | grep -q '^points: [1-9]' || [ $i -ge 120 ]; do
+	sleep 2; i=$((i + 1))
+done
+d=$(ls /sys/block | grep '^sd' | head -n 1)
+i=0
+until printf 'place-pw-1234\n' | /usr/local/bin/swmtool tt place "$d" \
+    > /tmp/place.out 2>&1 || [ $i -ge 30 ]; do
+	grep -q 'busy' /tmp/place.out || break
+	sleep 2; i=$((i + 1))
+done
+sed 's/^/PLACECHECK /' /tmp/place.out
+i=0
+until st | grep -q '^place: usb .*, newest copy [0-9]' || [ $i -ge 150 ]; do
+	sleep 2; i=$((i + 1))
+done
+st | sed 's/^/PLACECHECK /'
+sync
+echo "PLACECHECK end"
+exec sv down placecheck
+CHECK
+PIMG="$WORK/place.img"
+truncate -s 2G "$PIMG" && mkfs.xfs -q -f -L backup "$PIMG" ||
+    { fail "place: no place disk (mkfs.xfs)"; exit 1; }
+check_lay "$EIMG" placecheck "$WORK/placecheck" ||
+    { fail "place: the check not laid"; exit 1; }
+PVARS="$WORK/crypt-place-vars.fd"; PLOG="$WORK/crypt-place.log"
+cp "$OVMF_VARS" "$PVARS"
+SWM_TEST_PASS="$CRYPT_PASS" timeout $((CBOOT + 600)) "$DRIVER" \
+    --img "$EIMG" --ovmf "$OVMF" --vars "$PVARS" --place "$PIMG" \
+    --expect "USERNAME: " --send marco \
+    --expect "PASSWORD: " --send-env SWM_TEST_PASS \
+    --nogo "Enter passphrase for" \
+    --done "PLACECHECK end" --timeout $((CBOOT + 540)) \
+    > "$PLOG" 2>"$WORK/crypt-place-driver.log"
+grep -aq '^PLACECHECK ok: making the place on sd' "$PLOG" &&
+    grep -aq '^PLACECHECK place: usb sd[a-z]*, newest copy [0-9]' "$PLOG" &&
+    pass "place: tt place made the USB disk its place, its first copy made" ||
+    { grep -a PLACECHECK "$PLOG" | sed 's/^/    /'; \
+      sed 's/^/    /' "$PLOG" | tail -15; fail "place: no place, or no copy"; }
+PMNT="$WORK/place.mnt"
+mkdir -p "$PMNT" && sudo -n mount -o ro,nouuid "$PIMG" "$PMNT" &&
+    sudo -n find "$PMNT" -type f -size +1M | grep -q . &&
+    ! sudo -n grep -rqa 'ESPCHECK end' "$PMNT" &&
+    pass "place: the copy on the disk, ciphertext (no root text in it)" ||
+    fail "place: no copy on the disk, or the root's text in it"
+sudo -n umount "$PMNT" 2>/dev/null
 
 # Negative control: a WRONG password must NOT unlock -- what proves the
 # key is required, not merely that an encrypted image boots.  The stub

@@ -31,6 +31,7 @@
 
 #include "lib/libtt/tt.h"
 #include "lib/libsession/mon_points.h"	/* points_hour_parse */
+#include "lib/libsession/mon_place.h"	/* place_kind_name, _code_name */
 #include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT, _POINTS_ROOT */
 #include "lib/libsession/dom0_fstab.h"	/* dom0_mount_of */
 #include "installer/install.h"		/* PLAN_STORE_* */
@@ -380,6 +381,38 @@ ttd_mounted(const struct helper_tm_status *st)
 }
 
 /* The points, a line each: the hour, its bytes, mounted or not. */
+/*
+ * The place, as dom0's F11 words it (place_kind_name, place_code_name):
+ * its kind and disk, its newest copy and its last job; with none, the
+ * disks the box admitted, one of which tt place takes.
+ */
+static void
+ttd_say_place(FILE *f, const struct helper_tm_status *st)
+{
+	const struct helper_disk_place	*p = &st->place;
+	uint32_t			 i;
+
+	if (p->kind == 0) {
+		fprintf(f, "place: none\n");
+		for (i = 0; i < st->ndisks && i < HELPER_TM_DISKS; i++)
+			fprintf(f, "  disk %s  %llu GiB\n", st->disks[i].name,
+			    (unsigned long long)(st->disks[i].bytes >> 30));
+		return;
+	}
+	fprintf(f, "place: %s %s, newest copy %s\n", place_kind_name(p->kind),
+	    p->dev[0] != '\0' ? p->dev : p->addr, p->last[0] != '\0' ?
+	    p->last : "none");
+	if (p->state == HELPER_PLACE_RUNNING)
+		fprintf(f, "  a copy is running\n");
+	else if (p->state == HELPER_PLACE_ABSENT)
+		fprintf(f, "  not there\n");
+	else if (p->state == HELPER_PLACE_DONE)
+		fprintf(f, "  last job: %s\n", place_code_name((int)p->code));
+	if (p->free != 0)
+		fprintf(f, "  %llu GiB free\n",
+		    (unsigned long long)(p->free >> 30));
+}
+
 static void
 ttd_say_status(FILE *f, const struct helper_tm_status *st)
 {
@@ -402,6 +435,7 @@ ttd_say_status(FILE *f, const struct helper_tm_status *st)
 		    (unsigned long long)(st->bytes[i] >> 20),
 		    st->mounted[i] ? "  mounted" : "");
 	}
+	ttd_say_place(f, st);
 	if (st->make_why[0] != '\0')
 		fprintf(f, "%s\n", st->make_why);
 }
@@ -411,13 +445,14 @@ ttd_say_status(FILE *f, const struct helper_tm_status *st)
  * a mount's or an unmount's.  0, or -1.
  */
 static int
-ttd_set(FILE *f, struct tt *t, uint32_t mode, uint32_t count, time_t hour)
+ttd_set(FILE *f, struct tt *t, uint32_t mode, uint32_t count, time_t hour,
+    dev_t dev, char *pass)
 {
-	char		 pass[1] = "";
+	char		 none[1] = "";
 	const char	*why = NULL;
 
-	if (tt_set(t, TTD_SESSION, 0, mode, count, 0, hour, "", pass,
-	    &why) != 0) {
+	if (tt_set(t, TTD_SESSION, 0, mode, count, (uint64_t)dev, hour, "",
+	    pass != NULL ? pass : none, &why) != 0) {
 		fprintf(f, "refused: %s\n", why != NULL ? why : "?");
 		return (-1);
 	}
@@ -448,6 +483,28 @@ ttd_back(FILE *f, struct tt *t, time_t hour)
 	return (rc);
 }
 
+/*
+ * arg a disk, sdX or /dev/sdX, its device number into *dev: libtt's
+ * make takes it only when it is one the box admitted (a USB disk, its
+ * own O_EXCL open).  0, or -1 said.
+ */
+static int
+ttd_disk(FILE *f, const char *arg, dev_t *dev)
+{
+	struct stat	 st;
+	char		 p[64];
+	const char	*b = strrchr(arg, '/') != NULL ? strrchr(arg, '/') + 1 : arg;
+
+	if (b[0] == '\0' || strchr(b, '.') != NULL ||
+	    (size_t)snprintf(p, sizeof(p), "/dev/%s", b) >= sizeof(p) ||
+	    stat(p, &st) != 0 || !S_ISBLK(st.st_mode)) {
+		fprintf(f, "refused: %s: not a disk\n", arg);
+		return (-1);
+	}
+	*dev = st.st_rdev;
+	return (0);
+}
+
 /* arg an hour (YYYYMMDDTHHZ) into *hour: 0, or -1 said. */
 static int
 ttd_hour(FILE *f, const char *arg, time_t *hour)
@@ -471,9 +528,12 @@ ttd_client(int s, struct tt *t)
 	struct timeval			tv = { 1, 0 };
 	struct ucred			cr;
 	socklen_t			len = sizeof(cr);
-	char				cmd[TTD_LINE], *arg;
+	char				msg[TTD_LINE + KEYS_PHRASE_MAX + 2];
+	char				*cmd = msg, *arg, *pass = NULL;
 	time_t				hour;
-	ssize_t				n;
+	dev_t				dev;
+	ssize_t				n = 0;
+	size_t				got = 0;
 	FILE				*f;
 	int				fd;
 
@@ -481,13 +541,24 @@ ttd_client(int s, struct tt *t)
 		return;
 	if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0 ||
 	    getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &len) != 0 ||
-	    cr.uid != 0 || (n = read(fd, cmd, sizeof(cmd) - 1)) <= 0 ||
-	    (f = fdopen(fd, "w")) == NULL) {
+	    cr.uid != 0 || (f = fdopen(fd, "w")) == NULL) {
 		(void)close(fd);
 		return;
 	}
-	cmd[n] = '\0';
-	cmd[strcspn(cmd, "\n")] = '\0';
+	/* The command's line, and a place's password's after it, to EOF. */
+	while (got < sizeof(msg) - 1 && (n = read(fd, msg + got,
+	    sizeof(msg) - 1 - got)) > 0)
+		got += (size_t)n;
+	msg[got] = '\0';
+	if ((pass = strchr(msg, '\n')) != NULL) {
+		*pass++ = '\0';
+		pass[strcspn(pass, "\n")] = '\0';
+	}
+	if (got == 0 || strlen(cmd) >= TTD_LINE) {
+		explicit_bzero(msg, sizeof(msg));
+		(void)fclose(f);
+		return;
+	}
 	if ((arg = strchr(cmd, ' ')) != NULL)
 		*arg++ = '\0';
 	memset(&st, 0, sizeof(st));
@@ -495,23 +566,23 @@ ttd_client(int s, struct tt *t)
 	if (arg == NULL && strcmp(cmd, "status") == 0)
 		ttd_say_status(f, &st);
 	else if (arg == NULL && strcmp(cmd, "on") == 0) {
-		if (ttd_set(f, t, HELPER_TM_ON, 0, 0) == 0)
+		if (ttd_set(f, t, HELPER_TM_ON, 0, 0, 0, NULL) == 0)
 			fprintf(f, "ok: time travel on\n");
 	} else if (arg == NULL && strcmp(cmd, "off") == 0) {
 		/* The switch; its points go at a tick (tt_off_none). */
-		if (ttd_set(f, t, HELPER_TM_OFF, 0, 0) == 0)
+		if (ttd_set(f, t, HELPER_TM_OFF, 0, 0, 0, NULL) == 0)
 			fprintf(f, "ok: time travel off, its %u points "
 			    "deleted %s\n", st.npoints, ttd_mounted(&st) ?
 			    "once its point is unmounted" : ttd_busy(&st) ?
 			    "once the point or copy running ends" : "now");
 	} else if (arg != NULL && strcmp(cmd, "mount") == 0) {
 		if (ttd_hour(f, arg, &hour) == 0 &&
-		    ttd_set(f, t, HELPER_TM_OPEN, 0, hour) == 0)
+		    ttd_set(f, t, HELPER_TM_OPEN, 0, hour, 0, NULL) == 0)
 			fprintf(f, "ok: mounting it at " SESSION_POINTS_ROOT
 			    "/%s\n", arg);
 	} else if (arg != NULL && strcmp(cmd, "umount") == 0) {
 		if (ttd_hour(f, arg, &hour) == 0 &&
-		    ttd_set(f, t, HELPER_TM_CLOSE, 0, hour) == 0)
+		    ttd_set(f, t, HELPER_TM_CLOSE, 0, hour, 0, NULL) == 0)
 			fprintf(f, "ok: unmounting " SESSION_POINTS_ROOT
 			    "/%s\n", arg);
 	} else if (arg != NULL && strcmp(cmd, "back") == 0 &&
@@ -524,17 +595,26 @@ ttd_client(int s, struct tt *t)
 			fprintf(f, "ok: the next boot boots the point %s; the "
 			    "root now kept as the one before (tt back undo)\n",
 			    arg);
+	} else if (arg != NULL && strcmp(cmd, "place") == 0) {
+		if (pass == NULL || pass[0] == '\0')
+			fprintf(f, "refused: no password\n");
+		else if (ttd_disk(f, arg, &dev) == 0 &&
+		    ttd_set(f, t, HELPER_TM_PLACE, 0, 0, dev, pass) == 0)
+			fprintf(f, "ok: making the place on %s; tt status says "
+			    "when it is made\n", arg);
 	} else if (arg == NULL && strcmp(cmd, "take") == 0) {
-		if (ttd_set(f, t, HELPER_TM_TAKE, 0, 0) == 0)
+		if (ttd_set(f, t, HELPER_TM_TAKE, 0, 0, 0, NULL) == 0)
 			fprintf(f, "ok: a point is being taken\n");
 	} else if (arg == NULL && strcmp(cmd, "delete") == 0) {
 		if (st.npoints == 0)
 			fprintf(f, "refused: no points to delete\n");
-		else if (ttd_set(f, t, HELPER_TM_DELETE, st.npoints, 0) == 0)
+		else if (ttd_set(f, t, HELPER_TM_DELETE, st.npoints, 0, 0,
+		    NULL) == 0)
 			fprintf(f, "ok: %u points deleted\n", st.npoints);
 	} else
 		fprintf(f, "refused: %s%s%s?\n", cmd, arg != NULL ? " " : "",
 		    arg != NULL ? arg : "");
+	explicit_bzero(msg, sizeof(msg));	/* a place's password */
 	(void)fclose(f);
 }
 
