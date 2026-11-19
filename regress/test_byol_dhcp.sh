@@ -23,7 +23,8 @@
 # dc0 is up, as at boot before the carrier.  The host's dhcpcd, its
 # control socket and lease files (a tmpfs on /run/dhcpcd and
 # /var/db/dhcpcd here), its config (-f /dev/null) and its hooks (a stub,
-# -c) are not touched.
+# -c) are not touched; --nodev, as udev never sees this namespace's
+# links.
 #
 #   conf       the update writes /etc/sv/dhcpcd/conf.
 #   lease      dhcpcd puts dhcp_serve's 10.9.0.50 on dc0.
@@ -73,7 +74,8 @@ if [ "${2:-}" = inner ]; then
 	OPTS=
 	. "$W/root/etc/sv/dhcpcd/conf"
 	# shellcheck disable=SC2086
-	dhcpcd -B ${OPTS:--M -q} -f /dev/null -c "$W/hook" > "$W/log" 2>&1 &
+	dhcpcd -B ${OPTS:--M -q} --nodev -f /dev/null -c "$W/hook" \
+	    > "$W/log" 2>&1 &
 	D=$!
 	sleep 0.5
 	t0=$(now_ms)
