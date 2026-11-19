@@ -1077,12 +1077,13 @@ cells(const char *name, int x0, int y0, int x1, int y1)
 /*
  * Its cores' bars, line 3, row 7: a base at y 157, a bar or a tick a core
  * above it, the box x 531..1099, y 142..158, no words.  The sensors' first
- * row, under the head (f8_sens_row): drawn a hwmon or none.
+ * row, under the head (f8_sens_row, mon 1 with a monitor): drawn a hwmon
+ * or none.
  */
 #define F8_CORE_CELLS	531, 142, 1099, 158
-#define F8_SENS_Y0	(f8_sens_row() * 20 + 2)
-#define F8_SENS_Y1	(f8_sens_row() * 20 + 18)
-#define F8_SENS		F8_SENS_Y0, F8_SENS_Y1
+#define F8_SENS_Y0(mon)	(f8_sens_row(mon) * 20 + 2)
+#define F8_SENS_Y1(mon)	(f8_sens_row(mon) * 20 + 18)
+#define F8_SENS(mon)	F8_SENS_Y0(mon), F8_SENS_Y1(mon)
 #define F8_TEXT_COL	3	/* a line's first cell: its text's column 0 */
 /* A status line's value: wl_fscreen.h's PANEL_STATUS_COL. */
 #define STATUS_COL	18
@@ -1105,17 +1106,18 @@ sys_line(const char *path, char *buf, size_t len)
 /*
  * The row of F8's first sensor line on this host: under its head, 10
  * lines, 13 with a system battery as monitor_power finds one; body line
- * i on row 4 + i, the head's last blank.
+ * i on row 4 + i, the head's last blank.  The battery comes from the
+ * monitor (SENSOR_STATUS): with none, mon 0, no battery's lines.
  */
 static int
-f8_sens_row(void)
+f8_sens_row(int mon)
 {
 	char		 path[PATH_MAX], v[32];
 	struct dirent	*de;
 	DIR		*d;
 	int		 n = 10, pct;
 
-	if ((d = opendir("/sys/class/power_supply")) == NULL)
+	if (!mon || (d = opendir("/sys/class/power_supply")) == NULL)
 		return (4 + n + 1);
 	while ((de = readdir(d)) != NULL) {
 		if (de->d_name[0] == '.')
@@ -2115,7 +2117,7 @@ f9keys:
 	check(g == 1 && cells("p8mem", F8_MEM_CELLS) == 1,
 	    "F8 draws its cpu graph and its memory bar");
 	check(cells("p8cores", F8_CORE_CELLS) == 1 &&
-	    rows("p8sens", F8_SENS) == 1,
+	    rows("p8sens", F8_SENS(0)) == 1,
 	    "F8 draws a bar a core, and its sensors' first row (a hwmon, or "
 	    "none)");
 	check(run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
@@ -2346,7 +2348,7 @@ root_panel_legs(void)
 	    seen(log, "panel 6: closed", 0) && alt("F8") == 0 &&
 	    seen(log, "panel 8: open", 0) &&
 	    inverse_end("PF8end", F8_TEXT_COL + i, F8_TEXT_COL + i + 2,
-	    F8_SENS_Y0, F8_SENS_Y1) == 1 &&
+	    F8_SENS_Y0(1), F8_SENS_Y1(1)) == 1 &&
 	    lines(log, "bad sensor-status response") == 0,
 	    "F8 draws this host's first hwmon's readings from the monitor");
 	/*
