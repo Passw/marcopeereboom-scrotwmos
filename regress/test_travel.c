@@ -2237,7 +2237,7 @@ main(int argc, char *argv[])
 	char			 vlog[PATH_MAX + 32];
 	const char		*e;
 	char			*lt;
-	int			 i, k, fd, prior = 0;
+	int			 i, k, fd, prior = 0, plan;
 
 	/*
 	 * TRAVEL_ONLY=nfs: the network legs alone, on the disk as given;
@@ -2248,7 +2248,8 @@ main(int argc, char *argv[])
 	    strcmp(getenv("TRAVEL_ONLY"), "nfs") == 0;
 	only_local = getenv("TRAVEL_ONLY") != NULL &&
 	    strcmp(getenv("TRAVEL_ONLY"), "local") == 0;
-	tally_plan(only_nfs ? 6 : only_local ? PLAN - 6 : PLAN);
+	plan = only_nfs ? 6 : only_local ? PLAN - 6 : PLAN;
+	tally_plan(plan);
 	e2e_signals();
 	if (argc != 3) {
 		fprintf(stderr, "usage: test_travel IMG OUTDIR\n");
@@ -2357,7 +2358,7 @@ main(int argc, char *argv[])
 	if (place_init() != 0) {
 		tally_fail("the place made the world's (see %s/place-init.out)",
 		    outdir);
-		for (k = 1; k < PLAN; k++)
+		for (k = 1; k < plan; k++)
 			tally_fail("not reached: no place");
 		goto done;
 	}
@@ -2478,7 +2479,7 @@ main(int argc, char *argv[])
 
 	if (read_back() != 0) {
 		tally_fail("the disk read back (see %s/read.out)", outdir);
-		for (k = 1; k < PLAN; k++)
+		for (k = 1; k < plan; k++)
 			tally_fail("not reached: the disk not read back");
 		goto done;
 	}
