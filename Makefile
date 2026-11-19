@@ -210,7 +210,8 @@ MANPAGES = lib/libswm/scrotwmos.conf.5 installer/swmtool.8 \
 	bin/swm-x11/swm-x11.1 bin/scrotwmd/scrotwmd.8 vmm/swm-vmm.8 \
 	bin/scrotwmctl/scrotwmctl.1 bin/swm-web/swm-web.1 bin/swm-ntp/swm-ntp.8 \
 	bin/vmm-gfx/vmm-gfx.8 bin/gpu-probe/gpu-probe.8 \
-	bin/swm-backup/swm-backup.8 bin/swmstub/swmstub.8
+	bin/swm-backup/swm-backup.8 bin/swmstub/swmstub.8 \
+	bin/ttd/ttd.8
 
 # The tree's C flags, for a script that compiles outside make.
 cflags:

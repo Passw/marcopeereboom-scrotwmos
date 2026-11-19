@@ -25,6 +25,8 @@
 #include "installer/install.h"
 #include "lib/libswm/conflex.h"
 #include "lib/libsession/session_uid.h"	/* SESSION_SHARE_GROUP */
+#include "lib/libsession/points_hour.h"	/* points_hour_parse */
+#include "lib/libkeys/keys.h"		/* KEYS_PLACE_ADDR_MAX */
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -119,6 +121,27 @@ v_hash(const char *s)
 	while (*d >= '0' && *d <= '9')
 		d++;
 	return (n >= INSTALL_HASH_ROUNDS && *d == '$' ? 0 : -1);
+}
+
+/*
+ * A restore's place, its shape: a /dev/ disk, nfs: or smb:// (install.c
+ * parses a network one whole, place_net_parse, before a disk is touched).
+ */
+static int
+v_restore(const char *s)
+{
+	return ((strncmp(s, "/dev/", 5) == 0 || strncmp(s, "nfs:", 4) == 0 ||
+	    strncmp(s, "smb://", 6) == 0) && strlen(s) < KEYS_PLACE_ADDR_MAX &&
+	    strpbrk(s, " \t") == NULL ? 0 : -1);
+}
+
+/* An hour, YYYYMMDDTHHZ, a real one: a copy's name (points_hour). */
+static int
+v_hour(const char *s)
+{
+	time_t	t;
+
+	return (points_hour_parse(s, &t));
 }
 
 /*
@@ -788,6 +811,8 @@ static const struct field fields[] = {
 	{ "swap_fill",		offsetof(struct install_answer, swap_fill),	0, v_yesno },
 	{ "dark",		offsetof(struct install_answer, dark),		0, v_yesno },
 	{ "tpm",		offsetof(struct install_answer, tpm),		0, v_tpm },
+	{ "restore",		offsetof(struct install_answer, restore),	0, v_restore },
+	{ "restore_hour",	offsetof(struct install_answer, restore_hour),	0, v_hour },
 	/* byol's package sets; a dom0 world names its own (world_packages). */
 	{ "packages",		offsetof(struct install_answer, packages),	0, v_pkgsets },
 };
@@ -1569,6 +1594,13 @@ answer_parse(const char *path, struct install_answer *ans)
 	}
 	if (!dom0)
 		answer_default(&ans->dark, "yes");
+	/* A restore is byol's, its copy named (decision 10). */
+	if ((ans->restore != NULL || ans->restore_hour != NULL) && (dom0 ||
+	    ans->restore == NULL || ans->restore_hour == NULL)) {
+		warnx("%s: restore and restore_hour: byol's, both", path);
+		answer_free(ans);
+		return (-1);
+	}
 	/* The TPM opens byol's disk; a dom0's boot is its own (later). */
 	if (ans->tpm != NULL && dom0) {
 		warnx("%s: tpm is byol's", path);
@@ -1628,6 +1660,8 @@ answer_free(struct install_answer *ans)
 	free(ans->swap_fill);
 	free(ans->dark);
 	free(ans->tpm);
+	free(ans->restore);
+	free(ans->restore_hour);
 	free(ans->packages);
 	for (i = 0; i < ans->nworld; i++) {
 		free(ans->world[i].name);

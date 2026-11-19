@@ -5634,6 +5634,7 @@ struct place_at {
 	char		*user, *pass;	/* SMB's, cred_keep's */
 	size_t		 ulen, plen;
 	const char	*vmlog;		/* the VM's console: --vmlog, or none */
+	const char	*agent;		/* byol's ttd-place in place of the VM */
 };
 struct add_in {
 	const char	*store, *xbps, *repo;
@@ -8723,27 +8724,26 @@ place_by(struct backup_vm *vm, uint64_t alloc)
 }
 
 /*
- * The backup VM booted from tree on the place at: a USB disk (opened
- * O_EXCL, held in *dfd: swm-vmm's lease is the open file's), its file
- * system at->uuid ("" the disk's one) at its path, the UUID into out; or a
- * network target, through the user's tap, out "".  Mounted with MOUNT's
- * flags (BACKUP_MOUNT_RO for list and open, BACKUP_MOUNT_MAKE for init).
- * 0, or -1 said, nothing left running.
+ * What serves the place at: byol's agent on the box (at->agent,
+ * ttd-place, which mounts the disk itself: *dfd closed), or the backup
+ * VM booted from tree, *dfd its disk, a network place through the user's
+ * tap.  0, or -1 said.
  */
 static int
-place_vm(struct backup_vm *vm, const char *tree, const struct place_at *at,
-    unsigned flags, char out[BACKUP_UUID_TEXT], int *dfd)
+place_start(struct backup_vm *vm, const char *tree, const struct place_at *at,
+    int *dfd)
 {
-	struct backup_reply	r;
-	char			err[256];
-	int			rc, log, nfd = -1;
+	char	err[256];
+	int	rc, log, nfd = -1;
 
-	out[0] = '\0';
-	*dfd = -1;
-	if (at->kind == KEYS_PLACE_USB && (*dfd = open(at->dev, O_RDWR |
-	    O_EXCL | O_CLOEXEC)) < 0) {
-		warn("place: %s: in use, mounted, or not there", at->dev);
-		return (-1);
+	if (at->agent != NULL) {
+		rc = backup_agent_start(vm, at->agent, *dfd, err, sizeof(err));
+		if (*dfd >= 0)
+			(void)close(*dfd);
+		*dfd = -1;
+		if (rc != 0)
+			warnx("place: ttd-place: %s", err);
+		return (rc);
 	}
 	if (at->kind != KEYS_PLACE_USB && (nfd = place_tap(at->tap)) < 0)
 		return (-1);
@@ -8760,10 +8760,35 @@ place_vm(struct backup_vm *vm, const char *tree, const struct place_at *at,
 		(void)close(log);
 	if (nfd >= 0)
 		(void)close(nfd);
-	if (rc != 0) {
+	if (rc != 0)
 		warnx("place: backup VM: %s", err);
-		goto fail;
+	return (rc);
+}
+
+/*
+ * The backup VM booted from tree on the place at: a USB disk (opened
+ * O_EXCL, held in *dfd: swm-vmm's lease is the open file's), its file
+ * system at->uuid ("" the disk's one) at its path, the UUID into out; or a
+ * network target, through the user's tap, out "".  Mounted with MOUNT's
+ * flags (BACKUP_MOUNT_RO for list and open, BACKUP_MOUNT_MAKE for init).
+ * 0, or -1 said, nothing left running.
+ */
+static int
+place_vm(struct backup_vm *vm, const char *tree, const struct place_at *at,
+    unsigned flags, char out[BACKUP_UUID_TEXT], int *dfd)
+{
+	struct backup_reply	r;
+	int			rc;
+
+	out[0] = '\0';
+	*dfd = -1;
+	if (at->kind == KEYS_PLACE_USB && (*dfd = open(at->dev, O_RDWR |
+	    O_EXCL | O_CLOEXEC)) < 0) {
+		warn("place: %s: in use, mounted, or not there", at->dev);
+		return (-1);
 	}
+	if (place_start(vm, tree, at, dfd) != 0)
+		goto fail;
 	place_by(vm, 0);
 	if (at->kind == KEYS_PLACE_USB)
 		rc = backup_vm_mount_usb_flags(vm, flags, at->uuid, at->path,
@@ -10534,6 +10559,122 @@ home_opens(int fd, const uint8_t *key)
 	}
 	(void)dmcrypt_close(&dc);
 	return (ok);
+}
+
+/*
+ * byol's restore's root (doc/design-byol-timetravel.md, decision 10):
+ * where (a disk, nfs:... or smb://<account>@...) opened through agent,
+ * byol's ttd-place (place_vm), its header by the place's password, the
+ * copy of hour pulled into the images' directory sfd (place_copy_in,
+ * home_opens: dom0's place restore's), named the root's image, and
+ * mapped as name's by the header's key, the old box's disk key.  pass
+ * and cred (an SMB account's) wiped by the caller.  0, or -1 said.
+ */
+static int
+store_root_pull(const char *mapping, const char *name, const char *mnt,
+    int sfd, const char *where, const char *hour, const char *agent,
+    const char *pass, char *cred)
+{
+	struct backup_vm	 vm;
+	struct place_at		 at;
+	struct keys_place	 p;
+	uint8_t			 hdr[KEYS_PLACE_HDR_LEN];
+	char			 uuid[BACKUP_UUID_TEXT], part[PLACE_PART_LEN];
+	char			 user[KEYS_PLACE_USER_MAX];
+	char			 sp[KEYS_PLACE_ADDR_MAX];
+	const char		*why;
+	int			 dfd = -1, nfd = -1, rc = -1, r;
+
+	memset(&at, 0, sizeof(at));
+	memset(&p, 0, sizeof(p));
+	memset(&vm, 0, sizeof(vm));
+	vm.pid = vm.bus = -1;
+	at.agent = agent;
+	at.uuid = "";
+	/* The session's directory, where ttd's make put its header. */
+	if (place_sess_path("", PLAN_STORE_SESSION, sp, sizeof(sp)) != 0)
+		return (-1);
+	at.path = sp;
+	if ((r = place_net_parse(where, "", &at.kind, at.addr,
+	    sizeof(at.addr), user, sizeof(user), &why)) < 0) {
+		warnx("restore: %s: %s", where, why);
+		return (-1);
+	}
+	if (r == 1) {
+		at.kind = KEYS_PLACE_USB;
+		at.dev = where;
+	} else {
+		at.user = user;
+		at.pass = cred;
+	}
+	if (place_vm(&vm, NULL, &at, BACKUP_MOUNT_RO, uuid, &dfd) != 0)
+		return (-1);
+	if (place_hdr_opened(&vm, pass, &p, hdr) <= 0)
+		warnx("restore: the place's password opens no header there");
+	else if ((nfd = place_copy_in(&vm, &p, hour, sfd, part, NULL)) < 0)
+		;
+	else if (!home_opens(nfd, p.home)) {
+		warnx("restore: the copy does not open under the place's key");
+		(void)unlinkat(sfd, part, 0);
+	} else if (fsync(nfd) != 0 || renameat2(sfd, part, sfd,
+	    PLAN_STORE_ROOT_IMG, RENAME_NOREPLACE) != 0 || fsync(sfd) != 0) {
+		warn("restore: the root's image");
+		(void)unlinkat(sfd, part, 0);
+	} else
+		rc = 0;
+	if (nfd >= 0)
+		(void)close(nfd);
+	if (place_vm_done(&vm, &dfd) != 0)
+		rc = -1;
+	if (rc == 0)
+		rc = provision_store_map(mapping, name, mnt, p.home,
+		    sizeof(p.home));
+	explicit_bzero(&p, sizeof(p));
+	explicit_bzero(hdr, sizeof(hdr));
+	explicit_bzero(&at, sizeof(at));
+	return (rc);
+}
+
+int
+byol_store_restore(const char *mapping, const char *name, const char *mnt,
+    const char *where, const char *hour, const char *agent)
+{
+	char		 pass[KEYS_PHRASE_MAX + 2], cred[KEYS_PLACE_PASS_MAX + 2];
+	time_t		 t;
+	uint64_t	 bytes;
+	int		 sfd, rc = -1;
+
+	explicit_bzero(pass, sizeof(pass));
+	explicit_bzero(cred, sizeof(cred));
+	if (mlock(pass, sizeof(pass)) != 0 || mlock(cred, sizeof(cred)) != 0)
+		warn("restore: mlock");	/* on: the box may lack the limit */
+	/* The place's password, an SMB account's after it: stdin's lines. */
+	(void)setvbuf(stdin, NULL, _IONBF, 0);
+	if (fgets(pass, sizeof(pass), stdin) == NULL) {
+		warnx("restore: no place password on stdin");
+		return (-1);
+	}
+	/* A line longer than its room is refused, never cut. */
+	if ((strchr(pass, '\n') == NULL && !feof(stdin)) ||
+	    (fgets(cred, sizeof(cred), stdin) != NULL &&
+	    strchr(cred, '\n') == NULL && !feof(stdin))) {
+		warnx("restore: a place or account password too long");
+		explicit_bzero(pass, sizeof(pass));
+		explicit_bzero(cred, sizeof(cred));
+		return (-1);
+	}
+	pass[strcspn(pass, "\n")] = '\0';
+	cred[strcspn(cred, "\n")] = '\0';
+	if (points_hour_parse(hour, &t) != 0)
+		warnx("restore: %s: not an hour (YYYYMMDDTHHZ)", hour);
+	else if ((sfd = provision_store_fs(mapping, mnt, &bytes)) >= 0) {
+		rc = store_root_pull(mapping, name, mnt, sfd, where, hour,
+		    agent, pass, cred[0] != '\0' ? cred : NULL);
+		(void)close(sfd);
+	}
+	explicit_bzero(pass, sizeof(pass));
+	explicit_bzero(cred, sizeof(cred));
+	return (rc);
 }
 
 /*

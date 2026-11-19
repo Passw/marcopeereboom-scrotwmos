@@ -27,6 +27,8 @@
 
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/wait.h>
 
 #include <errno.h>
@@ -614,4 +616,90 @@ backup_vm_publish(struct backup_vm *vm, const char *name, const char *part)
 		return (BACKUP_BAD);
 	return (backup_vm_cmd(vm, BACKUP_PUBLISH, &p, sizeof(p), NULL, 0, &r,
 	    &extra, 0));
+}
+
+int
+backup_disk_name(int fd, char *out, size_t len)
+{
+	struct stat	 st;
+	char		 p[64], real[PATH_MAX];
+	const char	*base;
+
+	if (fstat(fd, &st) != 0 || !S_ISBLK(st.st_mode) ||
+	    (size_t)snprintf(p, sizeof(p), "/sys/dev/block/%u:%u",
+	    major(st.st_rdev), minor(st.st_rdev)) >= sizeof(p) ||
+	    realpath(p, real) == NULL || (base = strrchr(real, '/')) == NULL ||
+	    strlcpy(out, base + 1, len) >= len)
+		return (-1);
+	return (0);
+}
+
+pid_t
+backup_agent_spawn(const char *prog, const char *disk, int point_fd,
+    int *bus)
+{
+	int	sv[2], b, p;
+	pid_t	pid;
+
+	*bus = -1;
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
+		return (-1);
+	if ((pid = fork()) == 0) {
+		(void)signal(SIGTERM, SIG_DFL);
+		(void)signal(SIGINT, SIG_DFL);
+		(void)signal(SIGPIPE, SIG_DFL);
+		/* Both above where they go first: either may be 3 or 4. */
+		b = fcntl(sv[1], F_DUPFD, 10);
+		p = point_fd >= 0 ? fcntl(point_fd, F_DUPFD, 10) : -1;
+		if (b < 0 || (point_fd >= 0 && p < 0) || dup2(b, 4) != 4 ||
+		    (p >= 0 ? dup2(p, 3) != 3 :
+		    close(3) != 0 && errno != EBADF))
+			_exit(127);
+		closefrom(5);
+		execl(prog, "ttd-place", disk, (char *)NULL);
+		_exit(127);
+	}
+	(void)close(sv[1]);
+	if (pid == -1) {
+		(void)close(sv[0]);
+		return (-1);
+	}
+	*bus = sv[0];
+	return (pid);
+}
+
+pid_t
+backup_agent_on(const char *prog, int disk_fd, int point_fd, int *bus)
+{
+	char	disk[32] = "-";
+
+	*bus = -1;
+	if (disk_fd >= 0 && backup_disk_name(disk_fd, disk,
+	    sizeof(disk)) != 0) {
+		errno = ENODEV;
+		return (-1);
+	}
+	return (backup_agent_spawn(prog, disk, point_fd, bus));
+}
+
+int
+backup_agent_start(struct backup_vm *vm, const char *prog, int disk_fd,
+    char *err, size_t errlen)
+{
+	pid_t	pid;
+	int	bus;
+
+	if ((pid = backup_agent_on(prog, disk_fd, -1, &bus)) < 0) {
+		(void)snprintf(err, errlen, "%s: %s", prog, strerror(errno));
+		return (-1);
+	}
+	if (backup_vm_attach(vm, bus) != 0) {
+		(void)close(bus);
+		(void)kill(pid, SIGKILL);
+		(void)waitpid(pid, NULL, 0);
+		(void)snprintf(err, errlen, "no memory");
+		return (-1);
+	}
+	vm->pid = pid;
+	return (0);
 }

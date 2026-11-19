@@ -103,8 +103,6 @@
 #include "lib/libtpm/tpm2.h"
 
 #define TPM_DEV		"/dev/tpmrm0"
-#define TPM_KEK_DIR	"/etc/swm"
-#define TPM_KEK_NAME	"tpm.kek"
 /* tpm.kek: the KEK, then the two TOTP secrets when they are on. */
 #define TPM_SEALED_LEN	KEYS_TOTP_SEALED_LEN
 #define TOTP_TRIES	3		/* each phone code's */

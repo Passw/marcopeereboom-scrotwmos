@@ -280,7 +280,8 @@ $(B)/test_conflex: private CFLAGS += -D_GNU_SOURCE
 # The install answer-file parser, on answer.c + the shared lexer alone —
 # no compositor, no libswm archive.
 $(B)/test_answer: ../installer/answer.c ../lib/libswm/conflex.c \
-    ../lib/libcompat/fparseln.c ../installer/install.h \
+    ../lib/libcompat/fparseln.c ../lib/libsession/points_hour.c \
+    ../installer/install.h \
     ../lib/libswm/conflex.h ../lib/libcompat/fparseln.h
 $(B)/test_answer: private CFLAGS += -D_GNU_SOURCE
 
@@ -288,6 +289,7 @@ $(B)/test_answer: private CFLAGS += -D_GNU_SOURCE
 # checked with no disk touched.  Links plan.c + answer.c + conflex.c.
 $(B)/test_plan: ../installer/plan.c ../installer/answer.c \
     ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c \
+    ../lib/libsession/points_hour.c \
     ../installer/install.h ../lib/libswm/conflex.h ../lib/libcompat/fparseln.h
 $(B)/test_plan: private CFLAGS += -D_GNU_SOURCE
 
@@ -601,19 +603,21 @@ $(B)/test_qz: ../lib/libsession/qz.c ../lib/libsession/qz.h
 $(B)/test_qz: private CFLAGS += $(UBSAN)
 
 $(B)/test_mon_tm: ../lib/libsession/mon_tm.c ../lib/libsession/mon_points.c \
+    ../lib/libsession/points_hour.c \
     ../lib/libsession/dmcrypt.c ../lib/libsession/sysfs.c \
     ../lib/libsession/beneath.c $(LIBKEYS) $(LIBCOMPAT) \
     ../lib/libsession/mon_tm.h
 $(B)/test_mon_tm: private CFLAGS += $(UBSAN)
 
 $(B)/test_mon_points: ../lib/libsession/mon_points.c \
+    ../lib/libsession/points_hour.c \
     ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c $(LIBCOMPAT) \
     ../lib/libsession/mon_points.h
 $(B)/test_mon_points: private CFLAGS += $(UBSAN)
 
 # The backup VM's place work, on the host (bin/swm-backup/place.c).
 $(B)/test_backup_place: ../bin/swm-backup/place.c \
-    ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c \
+    ../lib/libsession/mon_points.c ../lib/libsession/points_hour.c ../lib/libsession/dmcrypt.c \
     ../lib/libsession/beneath.c $(LIBCOMPAT) ../bin/swm-backup/place.h \
     ../vmm/backup_wire.h ../lib/libsession/mon_points.h \
     ../lib/libsession/beneath.h
@@ -720,8 +724,8 @@ $(B)/keys_data_key_file: keys_data_key_file.c $(LIBKEYS) FORCE | $(B)
 	$(call if_changed,cc)
 
 # Recovers a test stick's swmdata disk key the stub's way (read-boot-log.sh).
-$(B)/keys_open_disk: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) $(TA_MAP) -o $@ keys_open_disk.c ../lib/libsession/mon_points.c ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c $(LIBKEYS) $(COMPAT)
-$(B)/keys_open_disk: keys_open_disk.c ../lib/libsession/mon_points.c ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B)
+$(B)/keys_open_disk: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) $(TA_MAP) -o $@ keys_open_disk.c ../lib/libsession/mon_points.c ../lib/libsession/points_hour.c ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c $(LIBKEYS) $(COMPAT)
+$(B)/keys_open_disk: keys_open_disk.c ../lib/libsession/mon_points.c ../lib/libsession/points_hour.c ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B)
 	$(call if_changed,cc)
 
 # Counts the boot handoff's secrets in a qemu dump of guest RAM (the host
@@ -867,6 +871,7 @@ $(B)/byol_hook: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) \
 	-o $@ $(filter %.c,$^)
 $(B)/byol_hook: byol_hook.c ../installer/plan.c ../installer/answer.c \
     ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c \
+    ../lib/libsession/points_hour.c \
     ../installer/install.h ../installer/appliance.h ../installer/provision.h \
     ../lib/libkeys/keys.h ../lib/libsession/session.h \
     ../lib/libsession/session_uid.h ../lib/libsession/gpu_rom.h \

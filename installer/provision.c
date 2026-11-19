@@ -2164,36 +2164,22 @@ swmdata_make(struct prov_keys *k)
  * root mapped as name's (plan_store_script's attach).  0, or -1 said.
  */
 int
-provision_store_make(const char *mapping, const char *name, const char *mnt,
-    const char *uuid)
+provision_store_fs(const char *mapping, const char *mnt, uint64_t *bytes)
 {
-	struct secret	 dk = { -1, NULL, 0, "" };
-	uint8_t		 disk[KEYS_DISK_KEY_LEN];
-	char		 slot[PROVISION_SLOTPASS_LEN * 2 + 1];
-	int		 mapped;
 	const char	*mkstore[] = { "mkfs.xfs", "-q", "-f", "-m",
 			    "reflink=1", "-L", INSTALL_LABEL_SWMDATA, mapping,
 			    NULL };
-	const char	*av[PLAN_STORE_ARGV];
-	char		 img[PATH_MAX], u[64];
-	uint64_t	 bytes;
-	int		 fd, dfd = -1, sfd = -1, rc = -1;
+	int		 fd, dfd = -1, sfd = -1;
 
-	if ((size_t)snprintf(u, sizeof(u), "uuid=%s", uuid) >= sizeof(u) ||
-	    (size_t)snprintf(img, sizeof(img), "%s/%s/%s", mnt,
-	    SESSION_IMAGE_STORE, PLAN_STORE_ROOT_IMG) >= sizeof(img)) {
-		warnx("store: a name too long");
-		return (-1);
-	}
 	if ((fd = open(mapping, O_RDONLY | O_CLOEXEC)) < 0 ||
-	    ioctl(fd, BLKGETSIZE64, &bytes) != 0) {
+	    ioctl(fd, BLKGETSIZE64, bytes) != 0) {
 		warn("the size of %s", mapping);
 		if (fd >= 0)
 			(void)close(fd);
 		return (-1);
 	}
 	(void)close(fd);
-	bytes = bytes / PROVISION_SECTOR_BYTES * PROVISION_SECTOR_BYTES;
+	*bytes = *bytes / PROVISION_SECTOR_BYTES * PROVISION_SECTOR_BYTES;
 	if (run_tool("make the store (xfs)", mkstore, NULL) != 0)
 		return (-1);
 	if ((mkdir(mnt, 0700) != 0 && errno != EEXIST) ||
@@ -2209,8 +2195,49 @@ provision_store_make(const char *mapping, const char *name, const char *mnt,
 	    O_NOFOLLOW | O_CLOEXEC)) < 0 ||
 	    mkdirat(sfd, POINTS_STORE_DIR, 0700) != 0) {
 		warn("the store's image store at %s", mnt);
-		goto out;
+		if (sfd >= 0)
+			(void)close(sfd);
+		sfd = -1;
 	}
+	if (dfd >= 0)
+		(void)close(dfd);
+	return (sfd);
+}
+
+int
+provision_store_map(const char *mapping, const char *name, const char *mnt,
+    const uint8_t *key, size_t len)
+{
+	struct secret	 dk = { -1, NULL, 0, "" };
+	const char	*av[PLAN_STORE_ARGV];
+	int		 rc;
+
+	if (secret_open(&dk, key, len) != 0)
+		return (-1);
+	plan_store_argv(av, "attach", mapping, name, mnt, dk.path);
+	rc = run_tool("map the root", av, NULL);
+	secret_close(&dk);		/* its last use */
+	return (rc);
+}
+
+int
+provision_store_make(const char *mapping, const char *name, const char *mnt,
+    const char *uuid)
+{
+	uint8_t		 disk[KEYS_DISK_KEY_LEN];
+	char		 slot[PROVISION_SLOTPASS_LEN * 2 + 1];
+	char		 img[PATH_MAX], u[64];
+	uint64_t	 bytes;
+	int		 sfd = -1, rc = -1;
+
+	if ((size_t)snprintf(u, sizeof(u), "uuid=%s", uuid) >= sizeof(u) ||
+	    (size_t)snprintf(img, sizeof(img), "%s/%s/%s", mnt,
+	    SESSION_IMAGE_STORE, PLAN_STORE_ROOT_IMG) >= sizeof(img)) {
+		warnx("store: a name too long");
+		return (-1);
+	}
+	if ((sfd = provision_store_fs(mapping, mnt, &bytes)) < 0)
+		return (-1);
 	/*
 	 * The root's image LUKS2 of its own under the disk key, made here
 	 * (decision 6): its points and copies ciphertext.  preboot make reads
@@ -2219,17 +2246,16 @@ provision_store_make(const char *mapping, const char *name, const char *mnt,
 	if (mlock(disk, sizeof(disk)) != 0)
 		warn("store: mlock");	/* on: the box may lack the limit */
 	if (alloc_image(sfd, PLAN_STORE_ROOT_IMG, bytes) != 0 ||
-	    keys_random(disk, sizeof(disk)) != 0 ||
-	    luks_format(disk, sizeof(disk), img, NULL, slot) != 0 ||
-	    secret_open(&dk, disk, sizeof(disk)) != 0)
+	    keys_random(disk, sizeof(disk)) != 0)
 		goto out;
+	rc = luks_format(disk, sizeof(disk), img, NULL, slot);
+	explicit_bzero(slot, sizeof(slot));	/* the throwaway slot, done */
+	if (rc != 0 ||
+	    provision_store_map(mapping, name, mnt, disk, sizeof(disk)) != 0) {
+		rc = -1;
+		goto out;
+	}
 	explicit_bzero(disk, sizeof(disk));
-	explicit_bzero(slot, sizeof(slot));
-	plan_store_argv(av, "attach", mapping, name, mnt, dk.path);
-	mapped = run_tool("map the root", av, NULL);
-	secret_close(&dk);		/* its last use */
-	if (mapped != 0)
-		goto out;
 	{
 		char		 ss[16], root[PATH_MAX];
 		const char	*mkroot[] = { "mkfs.xfs", "-q", "-f", "-s", ss,
@@ -2245,11 +2271,7 @@ provision_store_make(const char *mapping, const char *name, const char *mnt,
 out:
 	explicit_bzero(disk, sizeof(disk));
 	explicit_bzero(slot, sizeof(slot));
-	secret_close(&dk);
-	if (sfd >= 0)
-		(void)close(sfd);
-	if (dfd >= 0)
-		(void)close(dfd);
+	(void)close(sfd);
 	return (rc);
 }
 

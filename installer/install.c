@@ -22,6 +22,7 @@
  */
 
 #include "installer/appliance.h"
+#include "lib/libsession/mon_place.h"	/* place_net_parse */
 #include "installer/firmware.h"
 #include "installer/install.h"
 #include "lib/libcompat/timingsafe.h"
@@ -144,6 +145,7 @@ install_usage(void)
 	    "usage: swmtool install [--dry-run | --which-disk] [--force] "
 	    "[--allow-real-disk] [--batch]\n"
 	    "                       [--passphrase-file <file>] [--passwords <file>]\n"
+	    "                       [--place-passwords <file>]\n"
 	    "                       [--log <file>]\n"
 	    "                       [-S <block dir, fixture: never runs> "
 	    "[-D </dev>]]\n"
@@ -264,6 +266,62 @@ read_passphrase(const char *file)
 		err(1, "strndup");
 	appliance_passfile_free(buf);
 	return (p);
+}
+
+/*
+ * A restore's place secrets (step
+ * 10), the store restore step's stdin: the place's password, then an
+ * SMB account's, a line each; from file (--place-passwords: its first
+ * two lines), or asked at a terminal.  The place's address is parsed
+ * whole first (place_net_parse), before a disk is touched.  The lines,
+ * locked, the caller's to wipe; or NULL said.
+ */
+static char *
+restore_secrets(const struct install_answer *ans, const char *file,
+    int batch, int dry)
+{
+	char		 addr[KEYS_PLACE_ADDR_MAX], user[KEYS_PLACE_USER_MAX];
+	char		*buf = NULL, *pass = NULL, *cred = NULL, *out = NULL;
+	const char	*why;
+	uint32_t	 kind = KEYS_PLACE_USB;
+	size_t		 n;
+
+	if (strncmp(ans->restore, "/dev/", 5) != 0 &&
+	    place_net_parse(ans->restore, "", &kind, addr, sizeof(addr), user,
+	    sizeof(user), &why) != 0) {
+		warnx("restore: %s: %s", ans->restore, why);
+		return (NULL);
+	}
+	/* A dry run checks the place, and needs no secret. */
+	if (dry)
+		return (strdup("<place>\n\n"));
+	if (file != NULL) {
+		if ((buf = appliance_passfile("--place-passwords", file)) ==
+		    NULL)
+			return (NULL);
+		n = strcspn(buf, "\n");
+		if ((pass = strndup(buf, n)) == NULL || (buf[n] == '\n' &&
+		    (cred = strndup(buf + n + 1, strcspn(buf + n + 1, "\n"))) ==
+		    NULL))
+			err(1, "strndup");
+		appliance_passfile_free(buf);
+	} else if (!batch && isatty(STDIN_FILENO)) {
+		if ((pass = ask_secret("The place's password")) != NULL &&
+		    kind == KEYS_PLACE_SMB)
+			cred = ask_secret("The account's password");
+	}
+	if (pass == NULL || pass[0] == '\0' || (kind == KEYS_PLACE_SMB &&
+	    (cred == NULL || cred[0] == '\0')))
+		warnx("restore: no place password%s (--place-passwords, or at "
+		    "terminal)", kind == KEYS_PLACE_SMB ? ", or account's" : "");
+	else if (asprintf(&out, "%s\n%s\n", pass, kind == KEYS_PLACE_SMB ?
+	    cred : "") < 0)
+		out = NULL;
+	else if (mlock(out, strlen(out) + 1) != 0)
+		warn("mlock place password");
+	wipe_free(&pass);
+	wipe_free(&cred);
+	return (out);
 }
 
 /*
@@ -521,6 +579,8 @@ cmd_install(int argc, char **argv)
 	char			 what[160];
 	const char		*target, *passfile = NULL, *sysroot = NULL;
 	const char		*wpassfile = NULL, *logpath = NULL;
+	const char		*placefile = NULL;
+	char			*placepw = NULL;
 	const char		*devroot = NULL;
 	char			*disk = NULL, *passphrase = NULL;
 	char			*luks_uuid = NULL, *rel = NULL, *self = NULL;
@@ -565,6 +625,13 @@ cmd_install(int argc, char **argv)
 				return (2);
 			}
 			passfile = argv[++i];
+		} else if (strcmp(argv[i], "--place-passwords") == 0) {
+			/* A restore's place: its password, an SMB account's. */
+			if (i + 1 >= argc) {
+				install_usage();
+				return (2);
+			}
+			placefile = argv[++i];
 		} else if (strcmp(argv[i], "--passwords") == 0) {
 			/* The world passwords: "username password" lines. */
 			if (i + 1 >= argc) {
@@ -809,6 +876,10 @@ cmd_install(int argc, char **argv)
 		    (ans.password_hash = make_hash(passphrase)) == NULL)
 			goto out;
 	}
+	/* A restore's place secrets: its address checked, before a disk. */
+	if (byol && ans.restore != NULL && (placepw = restore_secrets(&ans,
+	    placefile, batch, dry)) == NULL)
+		goto out;
 	if (byol && (luks_uuid = gen_uuid()) == NULL) {
 		warnx("could not generate LUKS uuid");
 		goto out;
@@ -925,7 +996,7 @@ cmd_install(int argc, char **argv)
 		}
 		if ((conf = appliance_byol_conf(&ans)) == NULL ||
 		    plan_compute(&ans, disk, target, self, rel, conf,
-		    passphrase, luks_uuid, root_uuid, esp_id, swap_mib,
+		    passphrase, placepw, luks_uuid, root_uuid, esp_id, swap_mib,
 		    swap_uuid, &plan) != 0)
 			goto out;
 	}
@@ -937,6 +1008,7 @@ cmd_install(int argc, char **argv)
 	 * are wiped by plan_execute the instant each is consumed.
 	 */
 	wipe_free(&passphrase);
+	wipe_free(&placepw);		/* copied into its step too */
 	if (ans.password_hash != NULL) {
 		explicit_bzero(ans.password_hash, strlen(ans.password_hash));
 		free(ans.password_hash);
@@ -988,6 +1060,7 @@ out:
 	free(self);
 	free(conf);
 	wipe_free(&passphrase);		/* only set if we goto'd before the wipe */
+	wipe_free(&placepw);
 	free(luks_uuid);
 	free(swap_uuid);
 	free(root_uuid);

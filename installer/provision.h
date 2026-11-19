@@ -284,6 +284,20 @@ int	provision_blob_in_store(int kind);
 int	provision_store_make(const char *mapping, const char *name,
 	    const char *mnt, const char *uuid);
 /*
+ * The store's XFS on mapping, mounted at mnt, its images' directory and
+ * the points' made: that directory's fd, the mapping's size in *bytes;
+ * or -1 said.  provision_store_make's and byol's restore's.
+ */
+int	provision_store_fs(const char *mapping, const char *mnt,
+	    uint64_t *bytes);
+/*
+ * The root image in the store at mnt mapped as name's by its key (the
+ * store script's attach, the key a locked memfd closed after).  0, or
+ * -1.
+ */
+int	provision_store_map(const char *mapping, const char *name,
+	    const char *mnt, const uint8_t *key, size_t len);
+/*
  * The blobs of a world of master: each of its nslot slots' boot image
  * and config (user[] its usernames), its disk and home keys and its
  * record; with PROVISION_W_SHARE its share's, _KERNELS its kernel

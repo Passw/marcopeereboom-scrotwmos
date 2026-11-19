@@ -247,6 +247,11 @@ struct install_answer {
 				   password, the recovery phrase the
 				   fallback; "no" (default) the password
 				   (doc/design-byol-tpm.md)		*/
+	char	*restore;	/* byol: the place a restore pulls the root
+				   from: /dev/... a disk, nfs:... or smb://...;
+				   NULL an install (doc/design-byol-
+				   timetravel.md, decision 10)	*/
+	char	*restore_hour;	/* its copy's hour, YYYYMMDDTHHZ	*/
 	char	*packages;	/* byol: package sets on top of the base;
 				   default "shell".  dom0: per world	*/
 	struct install_world	world[INSTALL_WORLDS_MAX];
@@ -525,9 +530,9 @@ struct plan {
  */
 int	plan_compute(const struct install_answer *ans, const char *disk,
 	    const char *target, const char *tool, const char *rel,
-	    const char *conf, const char *passphrase, const char *luks_uuid,
-	    const char *root_uuid, const char *esp_id, unsigned long swap_mib,
-	    const char *swap_uuid, struct plan *plan);
+	    const char *conf, const char *passphrase, const char *placepw,
+	    const char *luks_uuid, const char *root_uuid, const char *esp_id,
+	    unsigned long swap_mib, const char *swap_uuid, struct plan *plan);
 /*
  * The LUKS container's uuid that rd.luks.uuid names on f's first line
  * (a kernel command line: /etc/kernel/cmdline, the ESP's copy), into
@@ -587,6 +592,17 @@ void	plan_byol_kernels(const char *esp, const char *target,
  */
 int	byol_back_kernels(void);
 /*
+ * byol's restore's store (doc/design-byol-timetravel.md, decision 10):
+ * made on mapping and mounted at mnt (provision_store_fs), its root's
+ * image the copy of hour on the place where, pulled through agent
+ * (ttd-place), and mapped as name's by the place header's key.  The
+ * place's password stdin's first line, an SMB account's its second.  0,
+ * or -1 said.  swmtool store restore's.
+ */
+int	byol_store_restore(const char *mapping, const char *name,
+	    const char *mnt, const char *where, const char *hour,
+	    const char *agent);
+/*
  * byol's store (doc/design-byol-timetravel.md): the LUKS2 mapping is an
  * XFS store as a dom0's swmdata, its images in SESSION_IMAGE_STORE, the
  * root one of them.  The running byol's store at PLAN_STORE_AT, its root
@@ -628,6 +644,11 @@ int	byol_back_kernels(void);
 #define PLAN_STORE_ROOT_SUFFIX	"-root"
 #define PLAN_STORE_ROOTDEV	"/dev/mapper/" PLAN_STORE_NAME \
 				    PLAN_STORE_ROOT_SUFFIX
+/* The root's session's name in libtt and on a place: ttd's, the restore's. */
+#define PLAN_STORE_SESSION	"root"
+/* byol's TPM KEK on the root (installer/tpm.c; the kernel hook reads it). */
+#define TPM_KEK_DIR		"/etc/swm"
+#define TPM_KEK_NAME		"tpm.kek"
 #define PLAN_STORE_ARGV		10
 /* Every tool plan_store_script runs, which its dracut module carries. */
 #define PLAN_STORE_TOOLS	"basename blkid cryptsetup dmsetup " \

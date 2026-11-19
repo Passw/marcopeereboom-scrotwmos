@@ -31,7 +31,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
 PLAN=34
 MODE=${2:-}	# nfs|smb: the place legs, under netplace_run (check-backup-vm)
-[ -z "$MODE" ] || PLAN=7
+[ -z "$MODE" ] || PLAN=8
 
 BD=${1:?usage: test_ttd.sh <builddir> [nfs|smb]}
 SW=$BD/installer/swmtool
@@ -240,6 +240,23 @@ if [ -n "$MODE" ]; then
 	grep -q "^place: $MODE .*, newest copy [0-9]" "$W/st" &&
 	    pass "$MODE: the place made, its first copy on it" ||
 	    { sed 's/^/    /' "$W/st" "$W/ttd.log"; fail "$MODE: no copy"; }
+	# --- restore: the copy pulled into a new store ---
+	_c=$(sed -n "s/^place: $MODE .*, newest copy \([0-9TZ]*\)$/\1/p" \
+	    "$W/st")
+	truncate -s 3G "$W/disk2.img"
+	L2=$(losetup --show -f "$W/disk2.img") &&
+	    { printf 'place-pw-1234\n'
+	    [ "$MODE" = nfs ] || printf '%s\n' "$NETPLACE_SMB_PASS"; } |
+	    "$SW" store restore "$L2" swmrest "$W/rest.store" "$_w" "$_c" \
+	    "$BD/bin/ttd/ttd-place" > "$W/out" 2>&1 &&
+	    mkdir -p "$W/rest" &&
+	    mount -o ro,nouuid /dev/mapper/swmrest-root "$W/rest" &&
+	    cmp -s "$W/rest/a" "$W/root/a" &&
+	    pass "$MODE: restore: its copy in a new store, the file kept" ||
+	    { sed 's/^/    /' "$W/out"; fail "$MODE: restore"; }
+	umount "$W/rest" 2>/dev/null
+	"$SW" store close swmrest "$W/rest.store" 2>/dev/null
+	[ -z "$L2" ] || losetup -d "$L2"
 	tally_done
 	exit
 fi

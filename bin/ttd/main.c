@@ -33,6 +33,7 @@
 #include "lib/libsession/mon_points.h"	/* points_hour_parse */
 #include "lib/libsession/mon_place.h"	/* place_kind_name, _code_name */
 #include "lib/libsession/mon_tm.h"	/* tm_place_net */
+#include "lib/libsession/backup_vm.h"	/* backup_agent_spawn */
 #include "lib/libcompat/closefrom.h"
 #include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT, _POINTS_ROOT */
 #include "lib/libsession/dom0_fstab.h"	/* dom0_mount_of */
@@ -64,7 +65,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define TTD_SESSION	"root"	/* the one image's name in libtt */
+#define TTD_SESSION	PLAN_STORE_SESSION	/* the one image, libtt's */
 #define TTD_END_MS	10000	/* a running point's time to end, at SIGTERM */
 #define TTD_READ_MS	2000	/* a client's message, whole */
 /* A message: its command, a place's password and an SMB account's. */
@@ -244,23 +245,6 @@ ttd_place_prog(void)
 	return (0);
 }
 
-/* dfd's whole disk's name under /sys/block, into out.  0, or -1. */
-static int
-ttd_disk_name(int dfd, char *out, size_t len)
-{
-	struct stat	 st;
-	char		 p[64], real[PATH_MAX];
-	const char	*base;
-
-	if (fstat(dfd, &st) != 0 || !S_ISBLK(st.st_mode) ||
-	    (size_t)snprintf(p, sizeof(p), "/sys/dev/block/%u:%u",
-	    major(st.st_rdev), minor(st.st_rdev)) >= sizeof(p) ||
-	    realpath(p, real) == NULL || (base = strrchr(real, '/')) == NULL ||
-	    strlcpy(out, base + 1, len) >= len)
-		return (-1);
-	return (0);
-}
-
 /* The box's own network: no switch to wait for, none busy. */
 static int
 ttd_vm_net(void *arg, uint32_t kind, int reach, int *busy, int *wait)
@@ -278,8 +262,6 @@ ttd_vm_net(void *arg, uint32_t kind, int reach, int *busy, int *wait)
 static pid_t
 ttd_vm_start(void *arg, int dfd, int pfd, int reach, int *bus)
 {
-	char	disk[32] = "-";
-	int	sv[2], b, p;
 	pid_t	pid;
 
 	*bus = -1;
@@ -287,36 +269,8 @@ ttd_vm_start(void *arg, int dfd, int pfd, int reach, int *bus)
 		warnx("ttd: place: no ttd-place beside ttd");
 		return (-1);
 	}
-	if (dfd >= 0 && ttd_disk_name(dfd, disk, sizeof(disk)) != 0) {
-		warnx("ttd: place: the disk's name");
-		return (-1);
-	}
-	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
-		warn("ttd: place: the agent's bus");
-		return (-1);
-	}
-	if ((pid = fork()) == 0) {
-		(void)signal(SIGTERM, SIG_DFL);
-		(void)signal(SIGINT, SIG_DFL);
-		(void)signal(SIGPIPE, SIG_DFL);
-		/* Both above where they go first: either may be 3 or 4. */
-		b = fcntl(sv[1], F_DUPFD, 10);
-		p = pfd >= 0 ? fcntl(pfd, F_DUPFD, 10) : -1;
-		if (b < 0 || (pfd >= 0 && p < 0) || dup2(b, 4) != 4 ||
-		    (p >= 0 ? dup2(p, 3) != 3 :
-		    close(3) != 0 && errno != EBADF))
-			_exit(127);
-		closefrom(5);
-		execl(place_prog, "ttd-place", disk, (char *)NULL);
-		_exit(127);
-	}
-	(void)close(sv[1]);
-	if (pid == -1) {
-		warn("ttd: place: fork");
-		(void)close(sv[0]);
-		return (-1);
-	}
-	*bus = sv[0];
+	if ((pid = backup_agent_on(place_prog, dfd, pfd, bus)) < 0)
+		warn("ttd: place: the agent");
 	return (pid);
 }
 

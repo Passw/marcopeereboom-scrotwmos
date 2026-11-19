@@ -73,7 +73,7 @@ CRYPT_PASS="correct horse battery staple"
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/swtpm.sh"
 . "$ROOT/regress/repo_check.sh"
-PLAN=24
+PLAN=30
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 # byol's tree, the one list (mk/byol-tree.mk): its binaries built.
@@ -152,13 +152,13 @@ make -s --no-print-directory -C "$ROOT" -f mk/byol-tree.mk byol-tree \
     OUT="$WORK/release/byol" BUILDDIR="$ROOT/build" ||
     { fail "the byol tree failed"; exit 1; }
 
-# build_image <tag> <img> <hostname> [line] -- writes an answer, installs
-# onto a fresh loop-backed image, detaches the loop.  Returns 0 on a
-# completed install.  The password is passed by env, never on argv; the
-# answer holds its hash, as the login's.  line, when given, is one more
-# answer line.
+# build_image <tag> <img> <hostname> [line [placepw]] -- writes an answer,
+# installs onto a fresh loop-backed image, detaches the loop.  Returns 0
+# on a completed install.  The password is passed by env, never on argv;
+# the answer holds its hash, as the login's.  line, when given, is more
+# answer lines; placepw a restore's place passwords' file.
 build_image() {
-	_tag=$1; _img=$2; _host=$3; _more=${4:-}
+	_tag=$1; _img=$2; _host=$3; _more=${4:-}; _pp=${5:-}
 	_target="$WORK/target-$_tag"
 	_ans="$WORK/answer-$_tag"
 	_ilog="$WORK/install-$_tag.log"
@@ -183,7 +183,7 @@ build_image() {
 
 	if printf '%s\n' "$CRYPT_PASS" | sudo -n env SWM_TARGET="$_target" \
 	    SWM_RELEASE="$WORK/release" "$SWMTOOL" install \
-	    --passphrase-file - "$_ans" \
+	    --passphrase-file - ${_pp:+--place-passwords "$_pp"} "$_ans" \
 	    > "$_ilog" 2>&1; then
 		_rc=0
 	else
@@ -254,7 +254,7 @@ if build_image crypt "$EIMG" qcryptbox; then
 	pass "encrypted: swmtool install produced the LUKS image"
 else
 	fail "encrypted: swmtool install failed"
-	skip_note "no encrypted image to boot" 8
+	skip_note "no encrypted image to boot" 14
 	tally_done
 fi
 
@@ -337,6 +337,13 @@ cat > "$WORK/placecheck" <<'CHECK'
 #!/bin/sh
 exec > /dev/console 2>&1
 st() { /usr/local/bin/swmtool tt status 2>&1; }
+# Once, on the first box: a restore boots this root again.
+[ -e /etc/placecheck.done ] && exec sv down placecheck
+# The data a restore must bring back, in the point the copy is of.
+head -c 4194304 /dev/urandom > /home/marco/dr.bin
+echo "PLACECHECK sum=$(sha256sum < /home/marco/dr.bin | cut -c1-64)"
+: > /etc/placecheck.done
+sync
 i=0
 while ! [ -S /run/ttd.sock ] && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done
 /usr/local/bin/swmtool tt on
@@ -358,6 +365,9 @@ until st | grep -q '^place: usb .*, newest copy [0-9]' || [ $i -ge 450 ]; do
 	sleep 2; i=$((i + 1))
 done
 st | sed 's/^/PLACECHECK /'
+sync
+# After the copy: on this box only, never on a restored one.
+: > /home/marco/dr-after
 sync
 echo "PLACECHECK end"
 exec sv down placecheck
@@ -388,6 +398,112 @@ mkdir -p "$PMNT" && sudo -n mount -o ro,nouuid "$PIMG" "$PMNT" &&
     tr -d ' \n')" = 4c554b53babe ] &&
     pass "place: the copy on the disk, the root's LUKS2 image (ciphertext)" ||
     fail "place: no copy on the disk, or not the root's LUKS2 image"
+sudo -n umount "$PMNT" 2>/dev/null
+
+# Restore (decision 10): a new disk, its root the place's copy, pulled
+# by ttd-place (restore = the place's disk), booted through the stub: its
+# root the first one's, by the UUID the first one's check says.
+_rh=$(sed -n \
+    's/.*PLACECHECK place: usb sd[a-z]*, newest copy \([0-9TZ]*\).*/\1/p' \
+    "$PLOG" | tail -n 1)
+RIMG="$WORK/restored.img"
+printf 'place-pw-1234\n' |
+    sudo -n install -m 0600 /dev/stdin "$WORK/place-pw"
+PLOOP=$(sudo -n losetup -f --show "$PIMG") &&
+    build_image restored "$RIMG" qrestored "restore = $PLOOP
+restore_hour = $_rh" "$WORK/place-pw" &&
+    pass "restore: a new disk installed, its root from the place" ||
+    fail "restore: no install from the place (hour '$_rh')"
+[ -z "${PLOOP:-}" ] || sudo -n losetup -d "$PLOOP"
+RVARS2="$WORK/crypt-restored-vars.fd"; RLOG2="$WORK/crypt-restored.log"
+cp "$OVMF_VARS" "$RVARS2"
+SWM_TEST_PASS="$CRYPT_PASS" timeout $((CBOOT + 60)) "$DRIVER" \
+    --img "$RIMG" --ovmf "$OVMF" --vars "$RVARS2" \
+    --expect "USERNAME: " --send marco \
+    --expect "PASSWORD: " --send-env SWM_TEST_PASS \
+    --nogo "Enter passphrase for" \
+    --done "ESPCHECK end" --timeout "$CBOOT" \
+    > "$RLOG2" 2>"$WORK/crypt-restored-driver.log"
+grep -aq "ESPCHECK root=$LAY_ROOT " "$RLOG2" &&
+    pass "restore: the new disk boots the first box's root" ||
+    { grep -a ESPCHECK "$RLOG2" | sed 's/^/    /'; \
+      sed 's/^/    /' "$RLOG2" | tail -15; \
+      fail "restore: no boot, or another root"; }
+
+# The whole disaster recovery: the restored box's data the first box's
+# at its copy (the sum PLACECHECK said, dr-after not there), its user
+# its own, and time travel back on it: tt on and a point, the point
+# mounted, tt place on the same disk under the same password, and a
+# copy of the new box's beside the first box's.
+cat > "$WORK/drcheck" <<'CHECK'
+#!/bin/sh
+exec > /dev/console 2>&1
+st() { /usr/local/bin/swmtool tt status 2>&1; }
+echo "DRCHECK sum=$(sha256sum < /home/marco/dr.bin | cut -c1-64)"
+[ -e /home/marco/dr-after ] && echo "DRCHECK after=yes" ||
+    echo "DRCHECK after=no"
+echo "DRCHECK uid=$(id -u marco)"
+i=0
+while ! [ -S /run/ttd.sock ] && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done
+st | sed 's/^/DRCHECK before /'
+/usr/local/bin/swmtool tt on 2>&1 | sed 's/^/DRCHECK /'
+i=0
+until st | grep -q '^points: [1-9]' || [ $i -ge 120 ]; do
+	sleep 2; i=$((i + 1))
+done
+h=$(st | sed -n 's/^  \([0-9]\{8\}T[0-9]\{2\}Z\) .*/\1/p' | head -n 1)
+/usr/local/bin/swmtool tt mount "$h" 2>&1 | sed 's/^/DRCHECK /'
+echo "DRCHECK point=$(sha256sum < /points/$h/home/marco/dr.bin | cut -c1-64)"
+/usr/local/bin/swmtool tt umount "$h" 2>&1 | sed 's/^/DRCHECK /'
+d=$(ls /sys/block | grep '^sd' | head -n 1)
+i=0
+until printf 'place-pw-1234\nplace-pw-1234\n' |
+    /usr/local/bin/swmtool tt place "$d" \
+    > /tmp/place.out 2>&1 || [ $i -ge 30 ]; do
+	grep -q 'busy' /tmp/place.out || break
+	sleep 2; i=$((i + 1))
+done
+sed 's/^/DRCHECK /' /tmp/place.out
+i=0
+until st | grep -q '^place: usb .*, newest copy [0-9]' || [ $i -ge 450 ]; do
+	sleep 2; i=$((i + 1))
+done
+st | sed 's/^/DRCHECK /'
+sync
+echo "DRCHECK end"
+exec sv down drcheck
+CHECK
+_sum=$(sed -n 's/.*PLACECHECK sum=\([0-9a-f]\{64\}\).*/\1/p' "$PLOG" |
+    head -n 1)
+RROOT=$LAY_ROOT
+check_lay "$RIMG" drcheck "$WORK/drcheck" ||
+    fail "dr: the check not laid on the restored disk"
+DVARS="$WORK/crypt-dr-vars.fd"; DLOG="$WORK/crypt-dr.log"
+cp "$OVMF_VARS" "$DVARS"
+SWM_TEST_PASS="$CRYPT_PASS" timeout $((CBOOT + 1260)) "$DRIVER" \
+    --img "$RIMG" --ovmf "$OVMF" --vars "$DVARS" --place "$PIMG" \
+    --expect "USERNAME: " --send marco \
+    --expect "PASSWORD: " --send-env SWM_TEST_PASS \
+    --nogo "Enter passphrase for" \
+    --done "DRCHECK end" --timeout $((CBOOT + 1200)) \
+    > "$DLOG" 2>"$WORK/crypt-dr-driver.log"
+dr_show() { grep -a DRCHECK "$DLOG" | sed 's/^/    /'; }
+[ -n "$_sum" ] && grep -aq "DRCHECK sum=$_sum" "$DLOG" &&
+    grep -aq 'DRCHECK after=no' "$DLOG" &&
+    grep -aq 'DRCHECK uid=[0-9]' "$DLOG" &&
+    grep -aq "ESPCHECK root=$RROOT " "$DLOG" &&
+    pass "dr: the restored box's data the first box's at its copy, its user" ||
+    { dr_show; fail "dr: the restored box's data or user not the copy's"; }
+grep -aq "DRCHECK point=$_sum" "$DLOG" &&
+    pass "dr: time travel on the restored box, its point mounted" ||
+    { dr_show; fail "dr: no point on the restored box, or not its data"; }
+grep -aq 'DRCHECK place: usb sd[a-z]*, newest copy [0-9]' "$DLOG" &&
+    pass "dr: the restored box copies to the same place" ||
+    { dr_show; fail "dr: the restored box makes no copy to the place"; }
+mkdir -p "$PMNT" && sudo -n mount -o ro,nouuid "$PIMG" "$PMNT" &&
+    [ "$(sudo -n find "$PMNT" -type f -size +100M | wc -l)" -ge 2 ] &&
+    pass "dr: the place holds both boxes' copies" ||
+    fail "dr: the place lacks the restored box's copy"
 sudo -n umount "$PMNT" 2>/dev/null
 
 # Negative control: a WRONG password must NOT unlock -- what proves the

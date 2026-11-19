@@ -30,17 +30,7 @@
 #include <time.h>
 #include "lib/libkeys/keys.h"	/* KEYS_TT_DIR_LEN */
 #include "lib/libsession/dmcrypt.h"	/* DMCRYPT_NAME_MAX */
-
-/* "YYYYMMDDTHHZ": a point's hour, UTC, in its name and on swmtool's line. */
-#define POINTS_HOUR_LEN		12
-
-/*
- * The hour t falls in, as text, into out.  0, or -1 for a time gmtime
- * cannot take or a year not of four digits.
- */
-int	points_hour(time_t t, char out[POINTS_HOUR_LEN + 1]);
-/* s, exactly as points_hour writes one, into *t (the hour's start). */
-int	points_hour_parse(const char *s, time_t *t);
+#include "lib/libsession/points_hour.h"	/* POINTS_HOUR_LEN, points_hour */
 
 /*
  * The store's room, from statvfs's f_bavail and f_blocks: under 5% free

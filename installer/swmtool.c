@@ -901,6 +901,8 @@ cmd_store(int argc, char **argv)
 		want = 6;
 	else if (strcmp(v, "cancel") == 0 || strcmp(v, "mount") == 0)
 		want = 5;
+	else if (strcmp(v, "restore") == 0)
+		want = 8;
 	else if (strcmp(v, "dev") == 0 || strcmp(v, "close") == 0)
 		want = 4;
 	else
@@ -919,6 +921,9 @@ cmd_store(int argc, char **argv)
 	if (strcmp(v, "make") == 0)
 		return (provision_store_make(argv[2], argv[3], argv[4],
 		    argv[5]) != 0);
+	if (strcmp(v, "restore") == 0)
+		return (byol_store_restore(argv[2], argv[3], argv[4], argv[5],
+		    argv[6], argv[7]) != 0);
 	/*
 	 * esp:DIR: the root key from DIR's keys.wrap by the password or the
 	 * phrase on stdin, as the stick takes it (preboot_root_key), its
@@ -982,6 +987,8 @@ help(void)
 	    "twin\n"
 	    "  store make MAP NAME MNT UUID  byol, install's: store on MAP, "
 	    "root in it\n"
+	    "  store restore MAP NAME MNT WHERE HOUR AGENT  byol, restore's: "
+	    "store, root from place\n"
 	    "  store open MAP NAME MNT KEY  byol: store at MNT, root as "
 	    "NAME-root by KEY\n"
 	    "  store attach MAP NAME MNT KEY  byol: open's, MAP known a "
