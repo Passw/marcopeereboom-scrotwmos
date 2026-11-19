@@ -571,6 +571,42 @@ void	plan_byol_name(struct plan *plan, const char *now, const char *was,
  */
 void	plan_byol_hook(const char *esp, const char *target, char *heading,
 	    struct plan *plan);
+/*
+ * byol's store (doc/design-byol-timetravel.md): the LUKS2 mapping is an
+ * XFS store as a dom0's swmdata, its images in SESSION_IMAGE_STORE, the
+ * root one of them.  The running byol's store at PLAN_STORE_AT, its root
+ * mapped by the initramfs as PLAN_STORE_ROOTDEV (PLAN_STORE_NAME's).
+ * The store is made by provision_store_make (swmtool store make).
+ * plan_store_script's verbs, as sh -c's arguments after $0:
+ *   open <mapping> <name> <mnt>   a store mounted at mnt and its root
+ *       mapped; a mapping that is no store left as it is (a byol from
+ *       before the store)
+ *   attach <mapping> <name> <mnt>   open's, the store known (the
+ *       initramfs, provision_store_make)
+ *   dev <mapping> <name>   the root's device: <name>-root's, the
+ *       mapping's own when it is no store, an error for a store whose
+ *       root is not mapped
+ *   mount <mapping> <name> <target>   dev's device mounted at target
+ *   close <name> <mnt|->   the root unmapped, each loop on its image
+ *       freed, the store unmounted (-: no mount, its namespace gone);
+ *       what is not there is skipped
+ * plan_store_argv: av (PLAN_STORE_ARGV long) the argv that runs verb
+ * with up to three arguments, NULL-ended at the first NULL.
+ */
+#define PLAN_STORE_AT		"/swmdata"
+#define PLAN_STORE_ROOT_IMG	"root.img"
+#define PLAN_STORE_NAME		"swmstore"
+#define PLAN_STORE_ROOT_SUFFIX	"-root"
+#define PLAN_STORE_ROOTDEV	"/dev/mapper/" PLAN_STORE_NAME \
+				    PLAN_STORE_ROOT_SUFFIX
+#define PLAN_STORE_ARGV		9
+/* Every tool plan_store_script runs, which its dracut module carries. */
+#define PLAN_STORE_TOOLS	"basename blkid blockdev cut dmsetup " \
+				    "losetup mkdir mount mountpoint readlink " \
+				    "udevadm umount"
+extern const char	plan_store_script[];
+void	plan_store_argv(const char *av[PLAN_STORE_ARGV], const char *verb,
+	    const char *a, const char *b, const char *c);
 int	plan_byol_open(const char *root, const char *mapname,
 	    const char *target, const char *passphrase, const char *keyfile,
 	    struct plan *plan);

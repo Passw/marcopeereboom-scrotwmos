@@ -86,17 +86,25 @@ cleanup() {
 	# a mountpoint -- leak the temp dir loudly instead of eating /dev.
 	sudo -n umount -R "$CHECK" 2>/dev/null || true
 	sudo -n umount -R "$TARGET" 2>/dev/null || true
+	# A store's root mapping and loop outlive their mounts.
+	sudo -n "$SWMTOOL" store close "$MAPPER" "$CHECK.store" 2>/dev/null
 	[ ! -e "/dev/mapper/$MAPPER" ] ||
 	    sudo -n cryptsetup close "$MAPPER" 2>/dev/null || true
 	# The install's own mapper, if it died with it open.
 	# Every partition's, not one number: the root is p3, after the swap.
 	if [ -n "$LOOP" ]; then
 		for _m in /dev/mapper/swmroot-"${LOOP#/dev/}"p*; do
+			case $_m in *-root) continue ;; esac
+			[ -e "$_m" ] && sudo -n "$SWMTOOL" store close \
+			    "${_m#/dev/mapper/}" "$TARGET.store" 2>/dev/null
 			[ -e "$_m" ] && sudo -n cryptsetup close \
 			    "${_m#/dev/mapper/}" 2>/dev/null
 		done
 	fi
 	for _m in /dev/mapper/swmsession-*; do
+		case $_m in *-root) continue ;; esac
+		[ -e "$_m" ] && sudo -n "$SWMTOOL" store close \
+		    "${_m#/dev/mapper/}" - 2>/dev/null
 		[ -e "$_m" ] && sudo -n cryptsetup close "${_m#/dev/mapper/}" \
 		    2>/dev/null
 	done
@@ -178,11 +186,14 @@ else
 fi
 
 # Open and mount the installed image back for inspection: the password
-# opens the root (partition 3, past the swap), as the stub's keys do at
-# boot.
+# opens the store (partition 3, past the swap), as the stub's keys do at
+# boot, and the root is its image (swmtool store, the initramfs's script).
 printf '%s' "$PW" | sudo -n cryptsetup open --key-file - "${LOOP}p3" \
     "$MAPPER" 2>/dev/null
-sudo -n mount "/dev/mapper/$MAPPER" "$CHECK" 2>/dev/null
+sudo -n "$SWMTOOL" store open "/dev/mapper/$MAPPER" "$MAPPER" \
+    "$CHECK.store" 2>/dev/null
+sudo -n "$SWMTOOL" store mount "/dev/mapper/$MAPPER" "$MAPPER" "$CHECK" \
+    2>/dev/null
 sudo -n mkdir -p "$CHECK/boot/efi"
 sudo -n mount "${LOOP}p1" "$CHECK/boot/efi" 2>/dev/null
 
@@ -214,18 +225,24 @@ else
 	fail "no initramfs under /boot"
 fi
 
-# The root and the ESP by the ids install pinned: the ones on the disk.
-_ru=$(sudo -n blkid -s UUID -o value "/dev/mapper/$MAPPER" 2>/dev/null)
+# The root as the initramfs maps it, the store by the LUKS2 uuid and the
+# ESP by the ids install pinned: the ones on the disk.
+_lu=$(sudo -n cryptsetup luksUUID "${LOOP}p3" 2>/dev/null)
 _eu=$(sudo -n blkid -s UUID -o value "${LOOP}p1" 2>/dev/null)
-[ -n "$_ru" ] && [ -n "$_eu" ] &&
-    sudo -n grep -q "^UUID=$_ru  /  " "$CHECK/etc/fstab" 2>/dev/null &&
+[ -n "$_lu" ] && [ -n "$_eu" ] &&
+    sudo -n grep -q "^/dev/mapper/swmstore-root  /  " "$CHECK/etc/fstab" \
+    2>/dev/null &&
+    sudo -n grep -q "^/dev/mapper/luks-$_lu  /swmdata  xfs" \
+    "$CHECK/etc/fstab" 2>/dev/null &&
+    sudo -n test -f "$CHECK.store/images/root.img" &&
+    sudo -n test -d "$CHECK.store/images/tt" &&
     sudo -n grep -q "^UUID=$_eu  /boot/efi  " "$CHECK/etc/fstab" \
     2>/dev/null &&
     ! sudo -n grep -q 'LABEL=' "$CHECK/etc/fstab" 2>/dev/null &&
-    sudo -n grep -q "^root=UUID=$_ru " "$CHECK/etc/kernel/cmdline" \
-    2>/dev/null \
-	&& pass "fstab and the cmdline name the root and the ESP by UUID" \
-	|| fail "fstab or the cmdline does not name them by UUID"
+    sudo -n grep -q "^root=/dev/mapper/swmstore-root .* rd.swm.store" \
+    "$CHECK/etc/kernel/cmdline" 2>/dev/null \
+	&& pass "the root an image in the store; fstab and the cmdline name it, the store and the ESP" \
+	|| fail "no root image in the store, or fstab or the cmdline does not name it"
 
 sudo -n grep -qx "$HOSTNAME" "$CHECK/etc/hostname" 2>/dev/null \
 	&& pass "the hostname is set" \
@@ -301,6 +318,7 @@ sudo -n test -s "$CHECK/etc/scrotwmos/install-manifest.txt" \
 # cmdline's rd.luks.uuid; a cmdline with an unknown one, or none, opens
 # nothing.
 sudo -n umount "$CHECK/boot/efi" "$CHECK" 2>/dev/null
+sudo -n "$SWMTOOL" store close "$MAPPER" "$CHECK.store" 2>/dev/null
 sudo -n cryptsetup close "$MAPPER" 2>/dev/null
 ESPM="$WORK/espm"
 mkdir -p "$ESPM" "$WORK/efi" "$WORK/sroot"

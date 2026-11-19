@@ -400,6 +400,7 @@ $(PROOF_OUT)/travel-net.ok: $(PROOF_LEG_IN) $(PW)/newbox.img \
 # the boot is cut off, the root's log replayed at the mount, and read.
 # Its own copy of the disk, as a leg's.
 PROOF_BYOL_CHECKS = \
+    'the root is the store'\''s image, its points'\'' dir beside it|test -f $$R.store/images/root.img && test -d $$R.store/images/tt && test -d $$R/swmdata' \
     'swm-wl came up on its display|sudo -n grep -q "Running on Wayland display" $$R/var/log/swm-wl.log' \
     'dhcpcd took a lease (byol is on the host'\''s DHCP)|sudo -n sh -c "ls $$R/var/db/dhcpcd/*.lease" > /dev/null' \
     'the login is marco, with bash|grep -q "^marco:.*:/bin/bash$$" $$R/etc/passwd' \
@@ -414,7 +415,7 @@ PROOF_BYOL_CHECKS = \
     'no login on tty2, swm-wl'\''s|test ! -L $$R/etc/runit/runsvdir/default/agetty-tty2' \
     'a login on the serial console, ttyS0 at 115200|test -L $$R/etc/runit/runsvdir/default/swm-getty-ttyS0 && grep -qx BAUD_RATE=115200 $$R/etc/sv/swm-getty-ttyS0/conf' \
     'the serial console'\''s getty asked for a login|grep -aq "orchard login:" $(PROOF_OUT)/byol-boot.log'
-$(PROOF_OUT)/byol.ok: $(PROOF_DISK) $(PROOF_IN)
+$(PROOF_OUT)/byol.ok: $(PROOF_DISK) $(PROOF_IN) $(SWMTOOL_BIN)
 	@cp --reflink=auto --sparse=always $(PROOF_DISK) $(PW)/byol.img
 	@cp $(OVMF_VARS) $(PW)/byol.vars
 	@$(call proof_say,phase 2 -- boot the byol then read its disk)
@@ -429,21 +430,26 @@ $(PROOF_OUT)/byol.ok: $(PROOF_DISK) $(PROOF_IN)
 	    rm -f $(PW)/byol.img; $(call proof_die,phase 2: the byol did \
 	    not boot through its stub (see $(PROOF_OUT)/byol-boot.log)); }
 	@sudo -n --preserve-env=SWM_WPASS1 sh -uc ' \
-	    img=$$1 R=$$2; shift 2; \
+	    img=$$1 R=$$2 st=$$3; shift 3; \
 	    loop=$$(losetup -fP --show "$$img") || exit 1; \
-	    trap "umount $$R 2> /dev/null; cryptsetup close swmproofroot \
+	    trap "umount $$R 2> /dev/null; $$st store close swmproofroot \
+	    $$R.store 2> /dev/null; cryptsetup close swmproofroot \
 	    2> /dev/null; losetup -d $$loop" EXIT; udevadm settle; \
 	    dev=$$(blkid -o device -t TYPE=crypto_LUKS $$loop"p"*) || \
 	    { echo "install-proof: no LUKS root on $$img"; exit 1; }; \
 	    printf %s "$$SWM_WPASS1" | cryptsetup open --key-file - \
 	    "$$dev" swmproofroot || exit 1; mkdir -p $$R; \
-	    mount -o ro /dev/mapper/swmproofroot $$R || exit 1; \
+	    $$st store open /dev/mapper/swmproofroot swmproofroot \
+	    $$R.store || exit 1; \
+	    mount -o ro "$$($$st store dev /dev/mapper/swmproofroot \
+	    swmproofroot)" $$R || exit 1; \
 	    has() { for b; do [ -x $$R/usr/bin/$$b ] || return 1; done; }; \
 	    f=0; for c; do w=$${c%%|*}; if eval "$${c#*|}"; then \
 	    echo "install-proof: ok: $$w"; else \
 	    echo "install-proof: FAIL: $$w"; f=1; fi; done; \
 	    [ $$f = 0 ] || tail -30 $$R/var/log/swm-wl.log; exit $$f' \
-	    sh $(PW)/byol.img $(PW)/byol.root $(PROOF_BYOL_CHECKS) || \
+	    sh $(PW)/byol.img $(PW)/byol.root $(abspath $(SWMTOOL_BIN)) \
+	    $(PROOF_BYOL_CHECKS) || \
 	    { rm -f $(PW)/byol.img; $(call proof_die,phase 2: the byol is \
 	    wrong (see $(PROOF_OUT)/byol-boot.log)); }
 	@rm -f $(PW)/byol.img

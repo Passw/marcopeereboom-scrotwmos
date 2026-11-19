@@ -82,6 +82,37 @@ find_chroot(const struct plan *p, const char *sub)
 	return (-1);
 }
 
+/* The first step that runs tool sub (its argv[1]), or -1. */
+static int
+find_tool(const struct plan *p, const char *tool, const char *sub)
+{
+	size_t	i;
+
+	for (i = 0; i < p->n; i++)
+		if (p->step[i].kind == STEP_CMD &&
+		    strcmp(p->step[i].argv[0], tool) == 0 &&
+		    p->step[i].argv[1] != NULL &&
+		    strcmp(p->step[i].argv[1], sub) == 0)
+			return ((int)i);
+	return (-1);
+}
+
+/* The first step that runs plan_store_script's verb, or -1. */
+static int
+find_store(const struct plan *p, const char *verb)
+{
+	size_t	i;
+
+	for (i = 0; i < p->n; i++)
+		if (p->step[i].kind == STEP_CMD &&
+		    strcmp(p->step[i].argv[0], "sh") == 0 &&
+		    p->step[i].argv[2] != NULL &&
+		    strcmp(p->step[i].argv[2], plan_store_script) == 0 &&
+		    strcmp(p->step[i].argv[4], verb) == 0)
+			return ((int)i);
+	return (-1);
+}
+
 /* First write step whose path contains suffix, or -1. */
 static int
 find_write(const struct plan *p, const char *suffix)
@@ -172,7 +203,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_rc;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(83);
+	tally_plan(85);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -233,11 +264,12 @@ main(void)
 	}
 	/*
 	 * A failed install leaves nothing mounted or open: the target's
-	 * unmount undoes its mount, the mapper's close its open.
+	 * unmount undoes its mount, the store's close its make, the
+	 * mapper's close its open.
 	 */
 	{
 		size_t	k, u;
-		int	um = 0, cl = 0, other = 0;
+		int	um = 0, sc = 0, cl = 0, other = 0;
 
 		for (k = 0; k < p.n; k++) {
 			if ((u = p.step[k].undoes) == 0)
@@ -245,6 +277,10 @@ main(void)
 			if (strcmp(p.step[k].desc, "unmount target") == 0)
 				um = strcmp(p.step[u - 1].desc,
 				    "mount root") == 0;
+			else if (strcmp(p.step[k].desc, "close the store") == 0)
+				sc = strcmp(p.step[u - 1].desc,
+				    "make the store and the root's image in it "
+				    "(xfs)") == 0;
 			else if (strcmp(p.step[k].desc,
 			    "close encrypted root") == 0)
 				cl = strcmp(p.step[u - 1].desc,
@@ -252,24 +288,32 @@ main(void)
 			else
 				other = 1;
 		}
-		tally_check(um && cl && !other,
-		    "the target's unmount and the mapper's close run after a "
-		    "failure too");
+		tally_check(um && sc && cl && !other,
+		    "the target's unmount, the store's and the mapper's close "
+		    "run after a failure too");
 	}
-	i_mkroot = find_cmd(&p, "mkfs.xfs");
+	/*
+	 * The store on vda3's mapper, as a dom0's swmdata; the root a thin
+	 * image in it, its XFS labelled void-root, its UUID pinned
+	 * (doc/design-byol-timetravel.md).
+	 */
+	i_mkroot = find_tool(&p, "/opt/swmtool", "store");
 	tally_check(i_mkroot >= 0 &&
-	    cmd_has(&p.step[i_mkroot], "/dev/mapper/swmroot-vda3") &&
-	    cmd_has(&p.step[i_mkroot], INSTALL_LABEL_ROOT) &&
-	    cmd_has(&p.step[i_mkroot], "uuid=" RU),
-	    "the root is xfs, on vda3's mapper, labelled void-root, its UUID "
-	    "pinned");
-	/* No boot loader reads the xfs: mkfs.xfs's own features. */
-	tally_check(i_mkroot >= 0 && !cmd_has(&p.step[i_mkroot],
-	    "exchange=0,nrext64=0") && !cmd_has(&p.step[i_mkroot], "parent=0"),
-	    "the root xfs keeps mkfs.xfs's features");
+	    strcmp(p.step[i_mkroot].argv[0], "/opt/swmtool") == 0 &&
+	    strcmp(p.step[i_mkroot].argv[1], "store") == 0 &&
+	    strcmp(p.step[i_mkroot].argv[2], "make") == 0 &&
+	    strcmp(p.step[i_mkroot].argv[3], "/dev/mapper/swmroot-vda3") == 0 &&
+	    strcmp(p.step[i_mkroot].argv[4], "swmroot-vda3") == 0 &&
+	    strcmp(p.step[i_mkroot].argv[5], "/mnt.store") == 0 &&
+	    strcmp(p.step[i_mkroot].argv[6], RU) == 0 &&
+	    p.step[i_mkroot].argv[7] == NULL,
+	    "swmtool store make: the store on vda3's mapper, the root's image "
+	    "in it under its pinned UUID (test_install: what it makes)");
+	tally_check(find_cmd(&p, "mkfs.xfs") < 0,
+	    "no xfs on the mapper but the store's");
 
 	/* --- the root, filled as a world root is --- */
-	i_xbps = find_cmd(&p, "/opt/swmtool");
+	i_xbps = find_tool(&p, "/opt/swmtool", "fill");
 	tally_check(i_xbps >= 0 && strcmp(p.step[i_xbps].argv[1],
 	    "fill") == 0 &&
 	    strcmp(p.step[i_xbps].argv[2], "byol") == 0 &&
@@ -312,10 +356,13 @@ main(void)
 	/* --- fstab by the pinned ids, not labels --- */
 	i_fstab = find_write(&p, "/etc/fstab");
 	tally_check(i_fstab >= 0 &&
-	    strstr(p.step[i_fstab].content, "UUID=" RU "  /  ") &&
+	    strstr(p.step[i_fstab].content, PLAN_STORE_ROOTDEV "  /  ") &&
+	    strstr(p.step[i_fstab].content, "/dev/mapper/luks-" UUID "  "
+	    PLAN_STORE_AT "  xfs  noexec,nosuid,nodev") &&
 	    strstr(p.step[i_fstab].content, "UUID=A1B2-C3D4  /boot/efi") &&
 	    strstr(p.step[i_fstab].content, "LABEL=") == NULL,
-	    "fstab names the root and the ESP by their pinned ids");
+	    "fstab names the root as the initramfs maps it, the store and the "
+	    "ESP by their pinned ids");
 	/*
 	 * --- the swap: its partition by a pinned uuid, a new key at each
 	 * boot (crypttab, its line alone), in fstab ---
@@ -410,10 +457,19 @@ main(void)
 	tally_check(i_part < i_mkroot && i_mkroot < i_xbps && i_xbps < i_rc &&
 	    i_rc < i_user && i_user < i_umount,
 	    "partition < mkfs < fill < kernels < user < umount");
-	tally_check(i_umount == (int)p.n - 2 &&
+	tally_check(i_umount == (int)p.n - 3 &&
+	    strcmp(p.step[p.n - 2].argv[0], "sh") == 0 &&
+	    strcmp(p.step[p.n - 2].argv[2], plan_store_script) == 0 &&
+	    strcmp(p.step[p.n - 2].argv[4], "close") == 0 &&
+	    strcmp(p.step[p.n - 2].argv[5], "swmroot-vda3") == 0 &&
+	    strcmp(p.step[p.n - 2].argv[6], "/mnt.store") == 0 &&
 	    strcmp(p.step[p.n - 1].argv[0], "cryptsetup") == 0 &&
 	    cmd_has(&p.step[p.n - 1], "close"),
-	    "the unmount, then the mapper's close, last");
+	    "the unmount, the store's close, then the mapper's, last");
+	tally_check(find_store(&p, "close") >= 0 &&
+	    find_store(&p, "close") < find_cmd(&p, "cryptsetup") &&
+	    p.step[find_store(&p, "close")].ignore_fail,
+	    "a stale store's close (ignore-fail) before the stale mapper's");
 
 	/*
 	 * Mount ordering: the base must never be laid into an unmounted
@@ -431,7 +487,7 @@ main(void)
 			if (st->kind != STEP_CMD)
 				continue;
 			if (strcmp(st->argv[0], "mount") == 0 &&
-			    cmd_has(st, "/dev/mapper/swmroot-vda3") &&
+			    cmd_has(st, "/dev/mapper/swmroot-vda3-root") &&
 			    cmd_has(st, "/mnt"))
 				i_mroot = (int)k;
 			else if (strcmp(st->argv[0], "mount") == 0 &&
@@ -592,7 +648,7 @@ main(void)
 		tally_check(ig >= 0 && strstr(sp.step[ig].content,
 		    " console=tty0 console=ttyS0,115200 ") != NULL,
 		    "serial_console adds console=ttyS0 beside tty0");
-		ig = find_cmd(&sp, "t");
+		ig = find_tool(&sp, "t", "fill");
 		tally_check(ig >= 0 &&
 		    strcmp(sp.step[ig].argv[2], "byol") == 0 &&
 		    strcmp(sp.step[ig].argv[9], "ttyS0,115200") == 0 &&
@@ -801,10 +857,10 @@ main(void)
 		    cmd_has(&ep.step[i_open], "swmroot-vda2"),
 		    "the container is opened as the mapper");
 
-		i_mkroot2 = find_cmd(&ep, "mkfs.xfs");
+		i_mkroot2 = find_tool(&ep, "t", "store");
 		tally_check(i_mkroot2 >= 0 &&
 		    cmd_has(&ep.step[i_mkroot2], "/dev/mapper/swmroot-vda2"),
-		    "the xfs is made on the mapper, not the raw partition");
+		    "the store is made on the mapper, not the raw partition");
 
 		i_mount2 = -1;
 		{
@@ -813,12 +869,12 @@ main(void)
 				if (ep.step[k].kind == STEP_CMD &&
 				    strcmp(ep.step[k].argv[0], "mount") == 0 &&
 				    cmd_has(&ep.step[k],
-				    "/dev/mapper/swmroot-vda2")) {
+				    "/dev/mapper/swmroot-vda2-root")) {
 					i_mount2 = (int)k;
 					break;
 				}
 		}
-		tally_check(i_mount2 >= 0, "the mapper is mounted");
+		tally_check(i_mount2 >= 0, "the store's root image is mounted");
 
 		/*
 		 * byol's stub, not GRUB: the kernel's command line names the
@@ -827,8 +883,9 @@ main(void)
 		 */
 		i_cmd2 = find_write(&ep, "/mnt/etc/kernel/cmdline");
 		tally_check(i_cmd2 >= 0 &&
-		    strncmp(ep.step[i_cmd2].content, "root=UUID=" RU " ",
-		    strlen("root=UUID=" RU " ")) == 0 &&
+		    strncmp(ep.step[i_cmd2].content, "root=" PLAN_STORE_ROOTDEV " ",
+		    strlen("root=" PLAN_STORE_ROOTDEV " ")) == 0 &&
+		    strstr(ep.step[i_cmd2].content, " rd.swm.store") &&
 		    strstr(ep.step[i_cmd2].content, "rd.luks.uuid=") &&
 		    strstr(ep.step[i_cmd2].content, uuid) &&
 		    strstr(ep.step[i_cmd2].content,
@@ -845,8 +902,8 @@ main(void)
 		 * dracut omits the crypt module: the fill's rescue set brings
 		 * it, and the fill comes first.
 		 */
-		tally_check(find_cmd(&ep, "t") >= 0 && find_cmd(&ep,
-		    "t") < i_cmd2 &&
+		tally_check(find_tool(&ep, "t", "fill") >= 0 &&
+		    find_tool(&ep, "t", "fill") < i_cmd2 &&
 		    find_chroot(&ep, "xbps-reconfigure") > i_cmd2,
 		    "the fill (cryptsetup, rescue's) precedes the initramfs");
 
@@ -855,6 +912,28 @@ main(void)
 		    "no crypttab: dracut opens the root, runit would again");
 		tally_check(find_write(&ep, "dracut.conf.d") >= 0,
 		    "a dracut drop-in forces the crypt module");
+		/*
+		 * The store's dracut module carries every tool its script
+		 * runs: the initramfs has no other (a head the script once
+		 * called stopped the boot).
+		 */
+		{
+			static const char *const	 not[] = { "head ",
+			    "tail ", "sed ", "awk ", "grep ", "tr ", "sort ",
+			    "cat ", "xargs ", "find ", "stat ", "od ",
+			    "truncate ", "mkfs" };
+			int	im = find_write(&ep,
+				    "90swm-store/module-setup.sh");
+			int	ok = im >= 0 && strstr(ep.step[im].content,
+				    "inst_multiple " PLAN_STORE_TOOLS "\n");
+			size_t	k;
+
+			for (k = 0; ok && k < sizeof(not) / sizeof(not[0]); k++)
+				ok = strstr(plan_store_script, not[k]) == NULL;
+			tally_check(ok, "the store's dracut module carries "
+			    "PLAN_STORE_TOOLS; its script runs no tool "
+			    "besides");
+		}
 
 		/*
 		 * byol's boot stub: a hook that lays the stub and each kernel
@@ -1080,15 +1159,21 @@ main(void)
 		int			 same;
 
 		tally_check(plan_byol_open("/dev/vda3", "swmsession-vda3",
-		    "/mnt", "s3kr1t", NULL, &sp) == 0 && sp.n == 3 &&
+		    "/mnt", "s3kr1t", NULL, &sp) == 0 && sp.n == 4 &&
 		    sp.step[0].secret && strcmp(sp.step[0].input, "s3kr1t") ==
 		    0 && strcmp(sp.step[0].argv[4], "/dev/vda3") == 0 &&
 		    sp.step[0].heading != NULL &&
 		    strcmp(sp.step[0].heading, "Unlocking root vda3") == 0 &&
-		    strcmp(sp.step[2].argv[0], "mount") == 0 &&
-		    strcmp(sp.step[2].argv[1], "/dev/mapper/swmsession-vda3") ==
-		    0 && strcmp(sp.step[2].argv[2], "/mnt") == 0,
-		    "session: the root opened by the password, mounted");
+		    find_store(&sp, "open") == 2 &&
+		    strcmp(sp.step[2].argv[5], "/dev/mapper/swmsession-vda3") ==
+		    0 && strcmp(sp.step[2].argv[6], "swmsession-vda3") == 0 &&
+		    strcmp(sp.step[2].argv[7], "/mnt.store") == 0 &&
+		    find_store(&sp, "mount") == 3 &&
+		    strcmp(sp.step[3].argv[5], "/dev/mapper/swmsession-vda3") ==
+		    0 && strcmp(sp.step[3].argv[6], "swmsession-vda3") == 0 &&
+		    strcmp(sp.step[3].argv[7], "/mnt") == 0,
+		    "session: the root opened by the password, its store opened "
+		    "when it is one, the root mounted");
 		plan_free(&sp);
 		memset(&sp, 0, sizeof(sp));
 		plan_byol_sessions(ans5, 4, "", "t", "r/repo", "r/kernels",

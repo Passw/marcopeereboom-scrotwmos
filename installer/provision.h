@@ -277,6 +277,13 @@ struct provision_names {
 /* 1 when a world's blob of kind lives in the store, 0 on the ESP. */
 int	provision_blob_in_store(int kind);
 /*
+ * byol's store on the opened LUKS2 mapping, mounted at mnt, its root's
+ * image made under uuid and mapped as name's (install.h, PLAN_STORE_*).
+ * 0, or -1 said.
+ */
+int	provision_store_make(const char *mapping, const char *name,
+	    const char *mnt, const char *uuid);
+/*
  * The blobs of a world of master: each of its nslot slots' boot image
  * and config (user[] its usernames), its disk and home keys and its
  * record; with PROVISION_W_SHARE its share's, _KERNELS its kernel

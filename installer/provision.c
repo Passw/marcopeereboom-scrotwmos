@@ -68,6 +68,8 @@
 #include "lib/libsession/mon_points.h"	/* POINTS_STORE_DIR */
 #include "lib/libsession/session.h"	/* session_image_label_valid */
 
+#include <linux/fs.h>	/* BLKGETSIZE64 */
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
@@ -2141,6 +2143,83 @@ swmdata_make(struct prov_keys *k)
 	}
 	(void)close(dfd);
 	return (0);
+}
+
+/*
+ * byol's store (doc/design-byol-timetravel.md), on the opened LUKS2
+ * mapping: XFS with reflink, labelled as a dom0's swmdata, mounted at mnt
+ * as the dom0 mounts swmdata (noexec, nosuid, nodev), root's, 0700; its
+ * image store and the points' directory in it; the root's image made as
+ * a dom0's are (alloc_image: thin, 0600, as large as the store), XFS in
+ * it at the store's sector size under the root's pinned uuid; then the
+ * root mapped as name's (plan_store_script's attach).  0, or -1 said.
+ */
+int
+provision_store_make(const char *mapping, const char *name, const char *mnt,
+    const char *uuid)
+{
+	const char	*mkstore[] = { "mkfs.xfs", "-q", "-f", "-m",
+			    "reflink=1", "-L", INSTALL_LABEL_SWMDATA, mapping,
+			    NULL };
+	const char	*av[PLAN_STORE_ARGV];
+	char		 img[PATH_MAX], u[64];
+	uint64_t	 bytes;
+	int		 fd, dfd = -1, sfd = -1, rc = -1;
+
+	if ((size_t)snprintf(u, sizeof(u), "uuid=%s", uuid) >= sizeof(u) ||
+	    (size_t)snprintf(img, sizeof(img), "%s/%s/%s", mnt,
+	    SESSION_IMAGE_STORE, PLAN_STORE_ROOT_IMG) >= sizeof(img)) {
+		warnx("store: a name too long");
+		return (-1);
+	}
+	if ((fd = open(mapping, O_RDONLY | O_CLOEXEC)) < 0 ||
+	    ioctl(fd, BLKGETSIZE64, &bytes) != 0) {
+		warn("the size of %s", mapping);
+		if (fd >= 0)
+			(void)close(fd);
+		return (-1);
+	}
+	(void)close(fd);
+	bytes = bytes / PROVISION_SECTOR_BYTES * PROVISION_SECTOR_BYTES;
+	if (run_tool("make the store (xfs)", mkstore, NULL) != 0)
+		return (-1);
+	if ((mkdir(mnt, 0700) != 0 && errno != EEXIST) ||
+	    mount(mapping, mnt, "xfs", MS_NOEXEC | MS_NOSUID | MS_NODEV,
+	    NULL) != 0) {
+		warn("mount the store at %s", mnt);
+		return (-1);
+	}
+	if ((dfd = open(mnt, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0 || fchmod(dfd, 0700) != 0 ||
+	    mkdirat(dfd, SESSION_IMAGE_STORE, 0700) != 0 ||
+	    (sfd = openat(dfd, SESSION_IMAGE_STORE, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+	    mkdirat(sfd, POINTS_STORE_DIR, 0700) != 0) {
+		warn("the store's image store at %s", mnt);
+		goto out;
+	}
+	if (alloc_image(sfd, PLAN_STORE_ROOT_IMG, bytes) != 0)
+		goto out;
+	{
+		char		 ss[16];
+		const char	*mkroot[] = { "mkfs.xfs", "-q", "-f", "-s", ss,
+				    "-m", u, "-L", INSTALL_LABEL_ROOT, img,
+				    NULL };
+
+		(void)snprintf(ss, sizeof(ss), "size=%d",
+		    PROVISION_SECTOR_BYTES);
+		if (run_tool("make the root (xfs) in its image", mkroot,
+		    NULL) != 0)
+			goto out;
+	}
+	plan_store_argv(av, "attach", mapping, name, mnt);
+	rc = run_tool("map the root", av, NULL);
+out:
+	if (sfd >= 0)
+		(void)close(sfd);
+	if (dfd >= 0)
+		(void)close(dfd);
+	return (rc);
 }
 
 /*

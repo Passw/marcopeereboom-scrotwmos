@@ -27,6 +27,7 @@
 #include "installer/appliance.h"	/* APPLIANCE_SESSION_UID, _SHARE_GID */
 #include "lib/libkeys/keys.h"		/* KEYS_ROOTKEY_PATH, _BYOL_DIR */
 #include "lib/libsession/session.h"	/* SESSION_ROOTS_ROOT, _SHARE_ROOT */
+#include "lib/libsession/mon_points.h"	/* POINTS_STORE_DIR */
 
 #include <sys/mman.h>
 
@@ -70,35 +71,48 @@ plan_push(struct plan *p)
 	return (s);
 }
 
+/* The most arguments a step_cmd takes. */
+#define STEP_ARGV_MAX	64
+
 /*
- * A command step: desc, optional stdin, then a NULL-terminated argv.
- * Every argv string is copied, so the caller keeps ownership of what it
+ * A command step: desc, optional stdin, then a NULL-terminated argv,
+ * an array (step_cmdv) or the arguments themselves (step_cmd).  Every
+ * argv string is copied, so the caller keeps ownership of what it
  * passes and frees its own temporaries.
  */
 static void
-step_cmd(struct plan *p, const char *desc, const char *input, ...)
+step_cmdv(struct plan *p, const char *desc, const char *input,
+    const char *const argv[])
 {
 	struct step	*s = plan_push(p);
-	va_list		 ap;
 	size_t		 argc = 0, i;
-	const char	*a;
 
-	va_start(ap, input);
-	while ((a = va_arg(ap, const char *)) != NULL)
+	while (argv[argc] != NULL)
 		argc++;
-	va_end(ap);
-
 	s->kind = STEP_CMD;
 	s->desc = xstrdup(desc);
 	s->input = input != NULL ? xstrdup(input) : NULL;
 	s->argv = calloc(argc + 1, sizeof(*s->argv));
 	if (s->argv == NULL)
 		err(1, "calloc");
+	for (i = 0; i < argc; i++)
+		s->argv[i] = xstrdup(argv[i]);
+}
+
+static void
+step_cmd(struct plan *p, const char *desc, const char *input, ...)
+{
+	const char	*argv[STEP_ARGV_MAX + 1];
+	va_list		 ap;
+	size_t		 argc = 0;
 
 	va_start(ap, input);
-	for (i = 0; i < argc; i++)
-		s->argv[i] = xstrdup(va_arg(ap, const char *));
+	while ((argv[argc] = va_arg(ap, const char *)) != NULL)
+		if (++argc == STEP_ARGV_MAX)
+			errx(1, "step %s: more than %d arguments", desc,
+			    STEP_ARGV_MAX);
 	va_end(ap);
+	step_cmdv(p, desc, input, argv);
 }
 
 /* A file-write step.  It takes ownership of the path and content. */
@@ -496,6 +510,160 @@ plan_luks_uuid(FILE *f, char *uuid, size_t cap)
 }
 
 /*
+ * byol's store (install.h): its root image mapped as the root's own
+ * device on a loop with direct I/O and 4 KiB sectors (no second page
+ * cache of the root), through a dm-linear, so a point's freeze is
+ * dom0's dm suspend.  attach takes again the loop a run before it left
+ * on the image, so a rerun leaks none; close frees each loop on the
+ * image, the one its dm names and any a half-done attach left.
+ */
+#define STORE_ROOT	"\"$2" PLAN_STORE_ROOT_SUFFIX "\""
+const char	plan_store_script[] =
+	"set -eu\n"
+	"img=" SESSION_IMAGE_STORE "/" PLAN_STORE_ROOT_IMG "\n"
+	"attach() {\n"
+	"\tdmsetup info " STORE_ROOT " >/dev/null 2>&1 && return 0\n"
+	"\tmkdir -p \"$3\"\n"
+	"\tmountpoint -q \"$3\" ||\n"
+	"\t    mount -o noexec,nosuid,nodev \"$1\" \"$3\"\n"
+	"\t[ -f \"$3/$img\" ] || { echo \"store $1: no $img\" >&2; exit 1; }\n"
+	"\tl=\n"
+	"\tfor x in $(losetup -n -O NAME -j \"$3/$img\"); do\n"
+	"\t\tl=$x; break\n"
+	"\tdone\n"
+	"\t[ -n \"$l\" ] || l=$(losetup --show -f --direct-io=on "
+	"--sector-size 4096 \"$3/$img\")\n"
+	"\tdmsetup create " STORE_ROOT " --table "
+	"\"0 $(blockdev --getsz \"$l\") linear $l 0\"\n"
+	"\t[ -n \"${SWM_NOSETTLE:-}\" ] || udevadm settle || :\n"
+	"}\n"
+	"isstore() {\n"
+	"\t[ \"$(blkid -o value -s LABEL \"$1\" || :)\" = "
+	INSTALL_LABEL_SWMDATA " ]\n"
+	"}\n"
+	"dev() {\n"
+	"\tif dmsetup info " STORE_ROOT " >/dev/null 2>&1; then\n"
+	"\t\techo \"/dev/mapper/$2" PLAN_STORE_ROOT_SUFFIX "\"\n"
+	"\telif isstore \"$1\"; then\n"
+	"\t\techo \"store $1: its root is not mapped\" >&2; exit 1\n"
+	"\telse echo \"$1\"; fi\n"
+	"}\n"
+	"v=$1; shift\n"
+	"case $v in\n"
+	"open) ! isstore \"$1\" || attach \"$@\" ;;\n"
+	"attach) attach \"$@\" ;;\n"
+	"dev) dev \"$@\" ;;\n"
+	"mount) mount \"$(dev \"$1\" \"$2\")\" \"$3\" ;;\n"
+	"close)\n"
+	"\tif dmsetup info \"$1" PLAN_STORE_ROOT_SUFFIX "\" >/dev/null 2>&1;"
+	" then\n"
+	"\t\td=$(dmsetup table \"$1" PLAN_STORE_ROOT_SUFFIX "\" | "
+	"cut -d' ' -f4)\n"
+	"\t\tdmsetup remove --retry \"$1" PLAN_STORE_ROOT_SUFFIX "\"\n"
+	"\t\tlosetup -d \"/dev/$(basename \"$(readlink -f "
+	"\"/sys/dev/block/$d\")\")\"\n"
+	"\tfi\n"
+	"\t[ \"$2\" != - ] && mountpoint -q \"$2\" || exit 0\n"
+	"\tfor l in $(losetup -n -O NAME -j \"$2/$img\"); do\n"
+	"\t\tlosetup -d \"$l\"\n"
+	"\tdone\n"
+	"\tumount \"$2\" ;;\n"
+	"*) echo \"store: $v?\" >&2; exit 2 ;;\n"
+	"esac\n";
+#undef STORE_ROOT
+
+void
+plan_store_argv(const char *av[PLAN_STORE_ARGV], const char *verb,
+    const char *a, const char *b, const char *c)
+{
+	av[0] = "sh";
+	av[1] = "-c";
+	av[2] = plan_store_script;
+	av[3] = "store";
+	av[4] = verb;
+	av[5] = a;
+	av[6] = a != NULL ? b : NULL;
+	av[7] = a != NULL && b != NULL ? c : NULL;
+	av[8] = NULL;
+}
+
+/* A step that runs plan_store_script's verb (plan_store_argv). */
+static void
+step_store(struct plan *p, const char *desc, const char *verb,
+    const char *a, const char *b, const char *c)
+{
+	const char	*av[PLAN_STORE_ARGV];
+
+	plan_store_argv(av, verb, a, b, c);
+	step_cmdv(p, desc, NULL, av);
+}
+
+/*
+ * The store at boot: dracut's module (90swm-store) in the root, which
+ * the kernel hook's dracut puts in every initrd.  Its settled hook waits
+ * for the LUKS2 mapping crypt opens (rd.luks.uuid's, dracut's luks-<uuid>),
+ * mounts the store and maps the root as PLAN_STORE_ROOTDEV, the root=
+ * dracut waits for; its pre-pivot hook moves the store's mount to
+ * PLAN_STORE_AT in the new root.  And runit's stage 3, after
+ * 80-filesystems makes the root read-only: the store synced and frozen,
+ * so its log is clean at the next boot (the loop keeps it from going
+ * read-only).
+ */
+static void
+plan_store_dracut(const char *target, struct plan *p)
+{
+	char	*md = xasprintf("%s/usr/lib/dracut/modules.d/90swm-store",
+		    target);
+	char	*sd = xasprintf("%s/etc/runit/shutdown.d", target);
+
+	step_cmd(p, "make the store's dracut module dir", NULL,
+	    "mkdir", "-p", md, sd, (char *)NULL);
+	step_write(p, "write the store's dracut module",
+	    xasprintf("%s/module-setup.sh", md), xstrdup(
+	    "#!/bin/bash\n"
+	    "# generated by swmtool install: byol's store\n"
+	    "check() { return 0; }\n"
+	    "depends() { echo dm crypt; }\n"
+	    "installkernel() { instmods loop dm-mod xfs; }\n"
+	    "install() {\n"
+	    "\tinst_multiple " PLAN_STORE_TOOLS "\n"
+	    "\tinst_simple \"$moddir/store.sh\" /sbin/swm-store\n"
+	    "\tinst_hook initqueue/settled 60 \"$moddir/settled.sh\"\n"
+	    "\tinst_hook pre-pivot 60 \"$moddir/pivot.sh\"\n"
+	    "}\n"), 0755);
+	step_write(p, "write the store's script",
+	    xasprintf("%s/store.sh", md), xstrdup(plan_store_script), 0755);
+	step_write(p, "write the store's settled hook",
+	    xasprintf("%s/settled.sh", md), xstrdup(
+	    "#!/bin/sh\n"
+	    "# generated by swmtool install: byol's store\n"
+	    "if getargbool 0 rd.swm.store && [ ! -b " PLAN_STORE_ROOTDEV
+	    " ]; then\n"
+	    "\tu=$(getarg rd.luks.uuid=)\n"
+	    "\t[ -b \"/dev/mapper/luks-$u\" ] && SWM_NOSETTLE=1 sh "
+	    "/sbin/swm-store attach \"/dev/mapper/luks-$u\" " PLAN_STORE_NAME
+	    " /run/" PLAN_STORE_NAME "\n"
+	    "fi\n"), 0755);
+	step_write(p, "write the store's pivot hook",
+	    xasprintf("%s/pivot.sh", md), xstrdup(
+	    "#!/bin/sh\n"
+	    "# generated by swmtool install: byol's store\n"
+	    "if getargbool 0 rd.swm.store && mountpoint -q /run/"
+	    PLAN_STORE_NAME "; then\n"
+	    "\tmount --move /run/" PLAN_STORE_NAME " \"$NEWROOT"
+	    PLAN_STORE_AT "\" ||\n"
+	    "\t    warn \"the store stays at /run/" PLAN_STORE_NAME "\"\n"
+	    "fi\n"), 0755);
+	step_write(p, "write the store's shutdown step",
+	    xasprintf("%s/85-swm-store.sh", sd), xstrdup(
+	    "# generated by swmtool install: byol's store, its log clean\n"
+	    "sync\n"
+	    "fsfreeze -f " PLAN_STORE_AT " 2>/dev/null || :\n"), 0644);
+	free(md);
+	free(sd);
+}
+
+/*
  * The ESP made vfat, of the volume id given (byol's fstab names it), or
  * of mkfs's own with "-"; its twin, when named (a dom0's), made vfat of
  * its own label; a dom0's backup disk, when named, erased whole and made
@@ -569,8 +737,8 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	char		*bootx64 = xasprintf("%s/boot/efi/EFI/BOOT/BOOTX64.EFI",
 			    target);
 	char		*zone = xasprintf("/usr/share/zoneinfo/%s", ans->timezone);
-	char		*creds, *xfsuuid = NULL, *espuuid = NULL, *u;
-	size_t		 opened = 0, mounted = 0;
+	char		*creds, *espuuid = NULL, *u;
+	size_t		 opened = 0, made = 0, mounted = 0;
 	int		 rc = -1;
 	/*
 	 * byol is always encrypted: the root partition becomes a LUKS2
@@ -584,7 +752,11 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	const char	*leaf = strrchr(root, '/');
 	char		*mapname = xasprintf("swmroot-%s", leaf != NULL ?
 			    leaf + 1 : root);
-	char		*rootdev = xasprintf("/dev/mapper/%s", mapname);
+	char		*cryptdev = xasprintf("/dev/mapper/%s", mapname);
+	char		*rootdev = xasprintf("/dev/mapper/%s"
+			    PLAN_STORE_ROOT_SUFFIX, mapname);
+	char		*storemnt = xasprintf("%s.store", target);
+	char		*storeat = xasprintf("%s" PLAN_STORE_AT, target);
 
 	memset(p, 0, sizeof(*p));
 	if (passphrase == NULL || luks_uuid == NULL || root_uuid == NULL ||
@@ -595,11 +767,10 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		goto out;
 	}
 	/*
-	 * The filesystems by the ids pinned: the root xfs's UUID (mkfs.xfs
-	 * -m uuid=), the ESP's volume id (mkfs.vfat -i), named as blkid
-	 * names it, XXXX-XXXX in capitals.
+	 * The filesystems by the ids pinned: the root xfs's UUID
+	 * (provision_store_make's mkfs.xfs -m uuid=), the ESP's volume id
+	 * (mkfs.vfat -i), named as blkid names it, XXXX-XXXX in capitals.
 	 */
-	xfsuuid = xasprintf("uuid=%s", root_uuid);
 	espuuid = xasprintf("%.4s-%.4s", esp_id, esp_id + 4);
 	for (u = espuuid; *u != '\0'; u++)
 		*u = (char)toupper((unsigned char)*u);
@@ -671,6 +842,9 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * half-finished run so a re-run is idempotent; harmless (ignored)
 	 * when none is active.
 	 */
+	step_store(p, "close any stale store (idempotent)", "close", mapname,
+	    storemnt, NULL);
+	p->step[p->n - 1].ignore_fail = 1;
 	step_cmd(p, "close any stale mapper (idempotent)", NULL,
 	    "cryptsetup", "close", mapname, (char *)NULL);
 	p->step[p->n - 1].ignore_fail = 1;
@@ -696,13 +870,23 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	    (char *)NULL);
 	step_mark_secret(p);
 	opened = p->n;
-	step_cmd(p, "format root (xfs)", NULL,
-	    "mkfs.xfs", "-q", "-f", "-m", xfsuuid, "-L", INSTALL_LABEL_ROOT,
-	    rootdev, (char *)NULL);
+	/*
+	 * The mapper is the store, as a dom0's swmdata
+	 * (doc/design-byol-timetravel.md): XFS with reflink, and the root
+	 * a thin image in it as large as it, its points clones beside it
+	 * (swmtool store make, provision_store_make).  The root's XFS keeps
+	 * its pinned UUID.
+	 */
+	step_cmd(p, "make the store and the root's image in it (xfs)", NULL,
+	    tool, "store", "make", cryptdev, mapname, storemnt, root_uuid,
+	    (char *)NULL);
+	made = p->n;
 
 	step_cmd(p, "mount root", NULL,
 	    "mount", rootdev, target, (char *)NULL);
 	mounted = p->n;
+	step_cmd(p, "make store mountpoint in root", NULL,
+	    "install", "-d", "-m", "0700", storeat, (char *)NULL);
 	step_cmd(p, "make ESP mountpoint", NULL,
 	    "mkdir", "-p", efidir, (char *)NULL);
 	step_cmd(p, "mount ESP", NULL,
@@ -766,14 +950,20 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * fstab and the kernel's command line name the filesystems by the
 	 * ids pinned: nothing here depends on a value a command produced,
 	 * and another disk's labels (another install's, beside this one)
-	 * never stand in.  The ESP holds the stub's keys: root's alone.
+	 * never stand in.  The root is the store's image by the name the
+	 * initramfs maps it as (PLAN_STORE_ROOTDEV), not by its UUID, which
+	 * its loop device carries too; the store is the LUKS2 mapping dracut
+	 * names by its pinned UUID, at PLAN_STORE_AT already from the
+	 * initramfs.  The ESP holds the stub's keys: root's alone.
 	 */
-	step_write(p, "write fstab (by UUID)",
+	step_write(p, "write fstab (by the ids pinned)",
 	    xasprintf("%s/etc/fstab", target),
 	    xasprintf("# /etc/fstab -- generated by swmtool install\n"
-	    "UUID=%s  /          xfs   defaults          0 1\n"
+	    PLAN_STORE_ROOTDEV "  /  xfs  defaults  0 1\n"
+	    "/dev/mapper/luks-%s  " PLAN_STORE_AT
+	    "  xfs  noexec,nosuid,nodev  0 0\n"
 	    "UUID=%s  /boot/efi  vfat  noatime,umask=0077  0 2\n%s",
-	    root_uuid, espuuid, swap != NULL ?
+	    luks_uuid, espuuid, swap != NULL ?
 	    "/dev/mapper/" PLAN_SWAP_MAPPER "  none  swap  defaults,nofail"
 	    "  0 0\n" : ""), 0644);
 	/*
@@ -814,10 +1004,10 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		    "mkdir", "-p", kdir, (char *)NULL);
 		step_write(p, "write kernel's command line",
 		    xasprintf("%s/cmdline", kdir),
-		    xasprintf("root=UUID=%s ro rootflags=" INSTALL_ROOT_QUOTA
-		    " quiet loglevel=3 video=efifb:nobgrt%s rd.luks.uuid=%s "
-		    "rd.luks.key=" KEYS_ROOTKEY_PATH ":/\n", root_uuid, cons,
-		    luks_uuid),
+		    xasprintf("root=" PLAN_STORE_ROOTDEV " ro rootflags="
+		    INSTALL_ROOT_QUOTA " quiet loglevel=3 video=efifb:nobgrt%s "
+		    "rd.luks.uuid=%s rd.luks.key=" KEYS_ROOTKEY_PATH ":/ "
+		    "rd.swm.store\n", cons, luks_uuid),
 		    0644);
 		free(cons);
 		free(kdir);
@@ -834,7 +1024,9 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	step_write(p, "force dracut crypt module",
 	    xasprintf("%s/etc/dracut.conf.d/10-swm-crypt.conf", target),
 	    xstrdup("# generated by swmtool install\n"
-	    "add_dracutmodules+=\" crypt dm rootfs-block \"\n"), 0644);
+	    "add_dracutmodules+=\" crypt dm swm-store rootfs-block \"\n"),
+	    0644);
+	plan_store_dracut(target, p);
 
 	{
 		char	*rmdir, *rmhook, *list, *wrap;
@@ -975,6 +1167,9 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	    "umount", "-R", target, (char *)NULL);
 	p->step[p->n - 1].retries = 10;
 	p->step[p->n - 1].undoes = mounted;
+	step_store(p, "close the store", "close", mapname, storemnt, NULL);
+	p->step[p->n - 1].retries = 10;
+	p->step[p->n - 1].undoes = made;
 
 	/* Close the LUKS mapper so the loop/disk is free for the caller. */
 	step_cmd(p, "close encrypted root", NULL,
@@ -992,6 +1187,9 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	free(swap);
 	free(mapname);
 	free(rootdev);
+	free(cryptdev);
+	free(storemnt);
+	free(storeat);
 	free(efidir);
 	free(devdir);
 	free(procdir);
@@ -1000,7 +1198,6 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	free(xbpsd);
 	free(bootx64);
 	free(zone);
-	free(xfsuuid);
 	free(espuuid);
 	return (rc);
 }
@@ -1025,7 +1222,8 @@ int
 plan_byol_open(const char *root, const char *mapname, const char *target,
     const char *passphrase, const char *keyfile, struct plan *p)
 {
-	char		*rootdev = xasprintf("/dev/mapper/%s", mapname);
+	char		*cryptdev = xasprintf("/dev/mapper/%s", mapname);
+	char		*storemnt = xasprintf("%s.store", target);
 	const char	*base = strrchr(root, '/');
 
 	memset(p, 0, sizeof(*p));
@@ -1047,9 +1245,15 @@ plan_byol_open(const char *root, const char *mapname, const char *target,
 	    base != NULL ? base + 1 : root));
 	step_cmd(p, "make mountpoint", NULL, "mkdir", "-p", target,
 	    (char *)NULL);
-	step_cmd(p, "mount root", NULL, "mount", rootdev, target,
-	    (char *)NULL);
-	free(rootdev);
+	/*
+	 * A store's root is its image, mapped; a byol from before the store
+	 * mounts its mapping as it is (plan_store_script's open and mount).
+	 */
+	step_store(p, "open the store, when the root is in one", "open",
+	    cryptdev, mapname, storemnt);
+	step_store(p, "mount root", "mount", cryptdev, mapname, target);
+	free(cryptdev);
+	free(storemnt);
 	return (0);
 }
 

@@ -117,11 +117,16 @@ cleanup() {
 	[ -n "$TPID" ] && kill "$TPID" 2>/dev/null || true
 	sudo -n umount "$WORK/tesp" 2>/dev/null || true
 	sudo -n umount -R "$WORK"/target-* 2>/dev/null || true
+	sudo -n umount "$WORK/troot" "$WORK/troot.store" "$WORK"/target-*.store \
+	    2>/dev/null || true
 	# A crypt install that died mid-way can leave the mapper open, holding
 	# the loop device; close it (named by its partition) before detaching.
 	# Every partition's, not one number: the root is p3, after the swap.
 	if [ -n "$LOOP" ]; then
 		for _m in /dev/mapper/swmroot-"${LOOP#/dev/}"p*; do
+			case $_m in *-root) continue ;; esac
+			[ -e "$_m" ] && sudo -n "$SWMTOOL" store close \
+			    "${_m#/dev/mapper/}" - 2>/dev/null
 			[ -e "$_m" ] && sudo -n cryptsetup close \
 			    "${_m#/dev/mapper/}" 2>/dev/null
 		done
@@ -203,8 +208,10 @@ check_lay() {
 	printf '%s' "${LAY_KEY:-$CRYPT_PASS}" | sudo -n cryptsetup open \
 	    "${LOOP}p3" \
 	    "$_m" --key-file - &&
-	    LAY_ROOT=$(sudo -n blkid -s UUID -o value "/dev/mapper/$_m") &&
-	    sudo -n mount "/dev/mapper/$_m" "$_r" &&
+	    sudo -n "$SWMTOOL" store open "/dev/mapper/$_m" "$_m" "$_r.store" &&
+	    LAY_ROOT=$(sudo -n blkid -s UUID -o value \
+	    "$(sudo -n "$SWMTOOL" store dev "/dev/mapper/$_m" "$_m")") &&
+	    sudo -n "$SWMTOOL" store mount "/dev/mapper/$_m" "$_m" "$_r" &&
 	    sudo -n install -D -m 0755 "$3" "$_r/etc/sv/$2/run" &&
 	    { [ -z "${4:-}" ] || sudo -n install -D -m 0755 "$4" \
 	    "$_r/usr/local/bin/${4##*/}"; } &&
@@ -212,6 +219,7 @@ check_lay() {
 	    "$_r/etc/runit/runsvdir/default/$2"
 	_rc=$?
 	sudo -n umount "$_r" 2>/dev/null
+	sudo -n "$SWMTOOL" store close "$_m" "$_r.store" 2>/dev/null
 	sudo -n cryptsetup close "$_m" 2>/dev/null
 	sudo -n losetup -d "$LOOP" 2>/dev/null
 	LOOP=""

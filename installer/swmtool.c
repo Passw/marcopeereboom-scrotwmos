@@ -51,6 +51,7 @@
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/sysfs.h"
 #include "installer/install.h"
+#include "installer/provision.h"	/* provision_store_make */
 
 #define MAXDEV		256
 #define MAXGRP		256
@@ -754,9 +755,54 @@ usage(void)
 	    "preboot,\n"
 	    "             firmware, session, place, share, world, esp, "
 	    "release, vm,\n"
-	    "             kernel-verify, recover, totp\n"
+	    "             kernel-verify, recover, totp, store\n"
 	    "command's usage: on misuse, and in man swmtool\n"
 	    "swmtool help: what each command does\n");
+}
+
+/*
+ * swmtool store: byol's store made (the install's step,
+ * provision_store_make), or opened, its root named or mounted, closed,
+ * by the script the stick and the initramfs run (plan_store_script,
+ * install.h), for the install, rescue and the tests.
+ */
+static int
+cmd_store(int argc, char **argv)
+{
+	const char	*av[PLAN_STORE_ARGV];
+	char		*cv[PLAN_STORE_ARGV];
+	const char	*v = argc >= 2 ? argv[1] : "";
+	int		 i, want;
+
+	if (strcmp(v, "make") == 0)
+		want = 6;
+	else if (strcmp(v, "open") == 0 || strcmp(v, "attach") == 0 ||
+	    strcmp(v, "mount") == 0)
+		want = 5;
+	else if (strcmp(v, "dev") == 0 || strcmp(v, "close") == 0)
+		want = 4;
+	else
+		want = -1;
+	if (argc != want) {
+		fprintf(stderr,
+		    "usage: swmtool store make MAP NAME MNT UUID\n"
+		    "       swmtool store open|attach MAP NAME MNT\n"
+		    "       swmtool store mount MAP NAME TARGET\n"
+		    "       swmtool store dev MAP NAME\n"
+		    "       swmtool store close NAME MNT|-\n");
+		return (2);
+	}
+	if (want == 6)
+		return (provision_store_make(argv[2], argv[3], argv[4],
+		    argv[5]) != 0);
+	plan_store_argv(av, v, argv[2], argv[3], want == 5 ? argv[4] : NULL);
+	/* execv takes no const strings: its own copies, the process's last. */
+	for (i = 0; av[i] != NULL; i++)
+		if ((cv[i] = strdup(av[i])) == NULL)
+			err(1, "strdup");
+	cv[i] = NULL;
+	execv("/bin/sh", cv);
+	err(1, "/bin/sh");
 }
 
 static void
@@ -796,6 +842,15 @@ help(void)
 	    "on this new install\n"
 	    "  esp restore               in rescue: dead ESP made again from "
 	    "twin\n"
+	    "  store make MAP NAME MNT UUID  byol, install's: store on MAP, "
+	    "root in it\n"
+	    "  store open MAP NAME MNT   byol: store at MNT, root as "
+	    "NAME-root\n"
+	    "  store attach MAP NAME MNT  byol: open's, MAP known a store\n"
+	    "  store dev MAP NAME        byol: root's device\n"
+	    "  store mount MAP NAME DIR  byol: root mounted at DIR\n"
+	    "  store close NAME MNT      byol: root unmapped, store "
+	    "unmounted\n"
 	    "  passwd                    change world's password\n"
 	    "  preboot passwd USER       byol: change byol password, "
 	    "login's, boot's\n"
@@ -929,6 +984,8 @@ main(int argc, char **argv)
 		return (cmd_plan(argc - 1, argv + 1));
 	if (strcmp(argv[1], "fill") == 0)
 		return (cmd_fill(argc - 1, argv + 1));
+	if (strcmp(argv[1], "store") == 0)
+		return (cmd_store(argc - 1, argv + 1));
 	if (strcmp(argv[1], "update") == 0 ||
 	    strcmp(argv[1], "update-boot") == 0)
 		return (cmd_upgrade(argc - 1, argv + 1));

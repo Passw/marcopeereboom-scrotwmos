@@ -1961,32 +1961,54 @@ byol_pass(const char *passfile, const char *root, int tpm, char **passp,
 
 /*
  * A run killed before its close left byol's root open as map (dm its
- * node): closed first.  Its mounts were its namespace's, gone with it
+ * node): closed first, its store's root mapping and loop with it, which
+ * outlive the namespace.  Its mounts were its namespace's, gone with it
  * (upgrade_mounted); one mounted elsewhere keeps it in use.  0, or -1
  * said.
  */
 static int
 byol_stale(const char *map, const char *dm)
 {
+	const char	*sv[PLAN_STORE_ARGV];
 	const char	*argv[4] = { "cryptsetup", "close", map, NULL };
 
-	if (access(dm, F_OK) != 0 || run_tool("close stale root", argv,
-	    NULL) == 0)
+	if (access(dm, F_OK) != 0)
 		return (0);
-	warnx("%s: in use; nothing changed", dm);
-	return (-1);
+	plan_store_argv(sv, "close", map, "-", NULL);
+	if (run_tool("close stale store", sv, NULL) != 0) {
+		warnx("%s: its store's root in use; nothing changed", dm);
+		return (-1);
+	}
+	if (run_tool("close stale root", argv, NULL) != 0) {
+		warnx("%s: in use; its store's root closed, it not", dm);
+		return (-1);
+	}
+	return (0);
 }
 
-/* byol's root at target unmounted, then map closed.  0, or -1 said. */
+/*
+ * byol's root at target unmounted, its store's root unmapped and the
+ * store at target.store unmounted, then map closed.  0, or -1 said.
+ */
 static int
 byol_shut(const char *target, const char *map)
 {
 	const char	*argv[4] = { "umount", "-R", target, NULL };
+	const char	*sv[PLAN_STORE_ARGV];
+	char		 mnt[PATH_MAX];
 	int		 i;
 
 	for (i = 0; i < 10 && run_tool("unmount root", argv, NULL) != 0;
 	    i++)
 		(void)usleep(300000);
+	if ((size_t)snprintf(mnt, sizeof(mnt), "%s.store", target) >=
+	    sizeof(mnt)) {
+		warnx("%s.store: too long", target);
+		return (-1);
+	}
+	plan_store_argv(sv, "close", map, mnt, NULL);
+	if (run_tool("close the store", sv, NULL) != 0)
+		return (-1);
 	argv[0] = "cryptsetup";
 	argv[1] = "close";
 	argv[2] = map;

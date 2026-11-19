@@ -13709,7 +13709,7 @@ swmtool_cli(struct built *b)
 			    run_log("uhelp2", NULL, NULL, dv) == 2 &&
 			    logged("uhelp2", " session, place, share, world, "
 			    "esp, release, vm,\n             kernel-verify, "
-			    "recover, totp\n") &&
+			    "recover, totp, store\n") &&
 			    logged("uhelp2", "swmtool help: what each command "
 			    "does\n"))
 				PASS();
