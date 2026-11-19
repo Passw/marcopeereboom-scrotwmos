@@ -1241,7 +1241,9 @@ else
 	fi
 	# -i.  The decoy, swm-decoy, is no package of Void's: a list that
 	# names it can only take it from the decoy's repository.  It has no
-	# file, and is removed after if a root took it.
+	# file, and is removed after if a root took it.  Its make says its
+	# commands (--no-silent), a caller's -s or not: its install line is
+	# read.
 	_dp=swm-decoy
 	_mp=$(mkvar MUSL_PKGS)
 	D=$WORK/decoy
@@ -1259,7 +1261,7 @@ else
 	elif [ "$(XBPS_ARCH=$_march xbps-query -r "$MROOT" -R -p pkgver \
 	    "$_dp" 2> /dev/null)" != "$_dp-1.0_1" ]; then
 		fail "the decoy is not what xbps without -i takes in the root"
-	elif (cd "$ROOT" && make musl-root MUSLROOT="$MROOT" \
+	elif (cd "$ROOT" && make --no-silent musl-root MUSLROOT="$MROOT" \
 	    MUSL_PKGS="$_mp $_dp") > "$WORK/decoy.log" 2>&1; then
 		fail "a musl root whose list names a decoy was made"
 	elif ! grep -q 'xbps-install .* -i .* swm-decoy' "$WORK/decoy.log" ||
