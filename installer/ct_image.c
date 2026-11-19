@@ -129,7 +129,7 @@ disk_of(const char *name)
 	r = ct_disk_get(wfd, &b);
 	(void)close(wfd);
 	if (r < 0) {
-		warnx("%s/" CT_DISK ": not root's, or not a size", p);
+		warnx("%s/" CT_DISK ": not root's, or not size", p);
 		return (-1);
 	}
 	return (r == 1 ? 0 : b);
@@ -181,7 +181,7 @@ disk_take(struct vm_map *m, const char *size, int64_t *disk)
 	if ((o = vm_map_get(m, CT_DISK)) == NULL)
 		return (0);
 	if (o->n != 1 || o->v[0] == NULL || ct_size(o->v[0], &b) != 0) {
-		warnx("%s: " CT_DISK ": a size: digits, then K, M, G or T",
+		warnx("%s: " CT_DISK ": size: digits, then K, M, G or T",
 		    size);
 		return (-1);
 	}
@@ -204,13 +204,13 @@ ct_taken(const char *name)
 		return (1);
 	p_new(p, sizeof(p), name);
 	if (vm_there(p)) {
-		warnx("%s: a cut create's or clone's, %s: swmtool ct rm %s",
+		warnx("%s: cut create's or clone's, %s: swmtool ct rm %s",
 		    name, p, name);
 		return (1);
 	}
 	(void)snprintf(p, sizeof(p), "%s/.wrap.%s", ct_at.dir, name);
 	if (vm_there(p)) {
-		warnx("%s: a cut move's, %s: swmtool ct rm %s", name, p, name);
+		warnx("%s: cut move's, %s: swmtool ct rm %s", name, p, name);
 		return (1);
 	}
 	return (0);
@@ -684,8 +684,8 @@ new_reclaim(const char *name)
 		disk_clear(start);
 	if (start != 0 && subid_put(ct_at.owner, start, 0) != 0)
 		return (-1);
-	printf("%s: a cut create's files removed%s\n", name, start != 0 ?
-	    ", its range freed" : "");
+	printf("%s: cut create's files removed%s\n", name, start != 0 ?
+	    ", range freed" : "");
 	return (1);
 }
 
@@ -790,7 +790,7 @@ ct_place(const char *name, unsigned long uf, unsigned long gf,
 	    O_CLOEXEC)) < 0)
 		warn("%s", priv);
 	else if (shift_beneath(pfd, "root", &r) != 0)
-		warn("%s: its ids to %lu", name, start);
+		warn("%s: ids to %lu", name, start);
 	else if ((wfd = wrap_make(wrap, (gid_t)start)) < 0)
 		;
 	else if (renameat(pfd, "root", wfd, CT_ROOT) != 0)
@@ -859,7 +859,7 @@ range_own(const char *name, unsigned long s)
 		return (k);
 	if (subid_move(CT_USER, CT_OWNER, s) != 0)
 		return (-1);
-	printf("%s: its range %lu no account's\n", name, s);
+	printf("%s: range %lu no account's\n", name, s);
 	return (0);
 }
 
@@ -889,7 +889,7 @@ ct_wrap(const char *name)
 				warn("%s", p);
 				goto out;
 			}
-			printf("%s: a cut move's wrapper at its name\n", name);
+			printf("%s: cut move's wrapper at name\n", name);
 		} else if (vm_there(tr) || rmdir(t) != 0) {
 			warnx("%s: %s and %s both: one by hand", name, t, p);
 			goto out;
@@ -903,7 +903,7 @@ ct_wrap(const char *name)
 	/* Its group the range's, or the wrapper would bar it. */
 	if (sb.st_uid != sb.st_gid || range_own(name, sb.st_uid) != 0 ||
 	    ct_range(ct_at.owner, sb.st_uid, sb.st_gid) != 0) {
-		warnx("%s: not a container's root: a directory its range owns",
+		warnx("%s: not container's root: directory range owns",
 		    p);
 		goto out;
 	}
@@ -918,7 +918,7 @@ ct_wrap(const char *name)
 		warn("%s", p);
 		goto out;
 	}
-	printf("%s: its root moved into its wrapper, %o\n", name,
+	printf("%s: root moved into wrapper, %o\n", name,
 	    CT_WRAP_MODE);
 	rc = 0;
 out:
@@ -1145,12 +1145,12 @@ copy_sum_ok(const char *image, const char *name)
 	if (r == CT_SUM_OK)
 		return (0);
 	if (r == CT_SUM_BAD)
-		warnx("%s: its tree is not its sum's: changed since it was "
+		warnx("%s: tree is not sum's: changed since it was "
 		    "built; not used (ct image check %s)", image, image);
 	else if (r == CT_SUM_NONE)
-		warnx("%s: its sum is gone", image);
+		warnx("%s: sum is gone", image);
 	else
-		warn("%s: its sum", image);
+		warn("%s: sum", image);
 	return (-1);
 }
 
@@ -1194,7 +1194,7 @@ create_locked(const char *name, const char *image, const char *size,
 		goto out;
 	/* dhcp's engine runs as NET_DHCP_UID: no account's, no range's. */
 	if (lan != NULL && lan->dhcp && vm_id_free(NET_DHCP_UID,
-	    "the DHCP engine") != 0)
+	    "DHCP engine") != 0)
 		goto out;
 	/* Only an image with its sum: create checks its copy against it. */
 	if (image_has_sum(image) != 0)
@@ -1346,7 +1346,7 @@ nics_renew(struct vm_map *m, const char *dst, struct vm_text *t,
 		if ((lo = vm_map_get(m, "lan0")) == NULL || lo->n == 0 ||
 		    lo->v[0] == NULL || ct_lan_parse(lo->v[0], &lan) != NULL ||
 		    !lan.dhcp) {
-			warnx("%s: on lan0, its address src's: a clone takes "
+			warnx("%s: on lan0, address src's: clone takes "
 			    "none", dst);
 			return (-1);
 		}
@@ -1478,7 +1478,7 @@ rm_locked(const char *name, int keep)
 	 * range stay, or a new container's range would be that process's.
 	 */
 	if (ct_cg_clean(name) != 0) {
-		warnx("%s: its cgroup holds a process; root and range kept",
+		warnx("%s: cgroup holds process; root and range kept",
 		    name);
 		return (1);
 	}
@@ -1519,7 +1519,7 @@ rm_locked(const char *name, int keep)
 		}
 	}
 	if (rc == 0)
-		printf("%s: removed%s\n", name, start != 0 ? ", its range freed" :
+		printf("%s: removed%s\n", name, start != 0 ? ", range freed" :
 		    "");
 	return (rc);
 }
@@ -1561,11 +1561,11 @@ ct_image_take(int wfd, const char *dir, const char *name, uid_t uid,
 	if (fstatat(wfd, "root", &sb, AT_SYMLINK_NOFOLLOW) != 0 ||
 	    !S_ISDIR(sb.st_mode) || uid == 0 || sb.st_uid != uid ||
 	    sb.st_gid != gid) {
-		warnx("root: not the build range's root directory");
+		warnx("root: not build range's root directory");
 		return (-1);
 	}
 	if (shift_beneath(wfd, "root", &r) != 0) {
-		warn("root: its ids to 0");
+		warn("root: ids to 0");
 		return (-1);
 	}
 	/*
@@ -1623,7 +1623,7 @@ ct_image_check(const char *image)
 		return (1);
 	}
 	printf("%s: %s\n", image, r == CT_SUM_OK ? "ok" : r == CT_SUM_BAD ?
-	    "bad: its tree is not its sum's" : "no sum: built before sums");
+	    "bad: tree is not sum's" : "no sum: built before sums");
 	return (r == CT_SUM_OK ? 0 : 1);
 }
 
@@ -1729,7 +1729,7 @@ cut_reclaim(const char *name)
 		warn("%s", p);
 		return (-1);
 	}
-	printf("%s: a cut create's root removed, its range %lu retired\n",
+	printf("%s: cut create's root removed, range %lu retired\n",
 	    name, (unsigned long)sb.st_gid);
 	return (1);
 }
@@ -1871,7 +1871,7 @@ disk_fits(int64_t disk, const char *src, char *why, size_t wn)
 	/* A create always has one: ct_place_req_ok. */
 	if (disk <= 0) {
 		(void)snprintf(why, wn, "%s: made before disk limits, none to "
-		    "keep: no clone of it under a disk cap", src);
+		    "keep: no clone of it under disk cap", src);
 		return (-1);
 	}
 	if ((each = reallocarray(NULL, max, sizeof(*each))) == NULL) {
@@ -1889,7 +1889,7 @@ disk_fits(int64_t disk, const char *src, char *why, size_t wn)
 		    &sb, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(sb.st_mode))
 			continue;
 		if ((b = disk_of(de->d_name)) < 0) {
-			(void)snprintf(why, wn, "%s: its disk unread",
+			(void)snprintf(why, wn, "%s: disk unread",
 			    de->d_name);
 			goto out;
 		}
@@ -1907,7 +1907,7 @@ disk_fits(int64_t disk, const char *src, char *why, size_t wn)
 	each[n++] = CT_PLACE_DISK;
 	each[n++] = disk;
 	if ((b = ct_disk_sum(each, n)) > r.disk)
-		(void)snprintf(why, wn, "disk: %lld with this one, past the cap "
+		(void)snprintf(why, wn, "disk: %lld with this one, past cap "
 		    "of %lld", (long long)b, (long long)r.disk);
 	else
 		rc = 0;
@@ -1976,7 +1976,7 @@ ct_place_create(const char *name, const char *image, int64_t disk,
 	if (copy_root(img, name, *start, disk, &root) != 0)
 		(void)snprintf(why, wn, "%s: not copied", image);
 	else if (copy_sum_ok(image, name) != 0)
-		(void)snprintf(why, wn, "%s: its tree is not its sum's: not "
+		(void)snprintf(why, wn, "%s: tree is not sum's: not "
 		    "used", image);
 	else if (resolv_put(root, NULL) != 0)
 		(void)snprintf(why, wn, "%s: no resolv.conf", name);
@@ -1987,11 +1987,11 @@ ct_place_create(const char *name, const char *image, int64_t disk,
 	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0)
 		(void)snprintf(why, wn, "%s: not opened", name);
 	else if (shift_beneath(pfd, "root", &r) != 0)
-		(void)snprintf(why, wn, "%s: its ids not moved", name);
+		(void)snprintf(why, wn, "%s: ids not moved", name);
 	else if (user_wrap(pfd, rfd, name, *start, disk) != 0)
 		(void)snprintf(why, wn, "%s: %s", name, strerror(errno));
 	else if (subid_claim(*start) != 0) {
-		(void)snprintf(why, wn, "%s: its range not given", name);
+		(void)snprintf(why, wn, "%s: range not given", name);
 		(void)syscall(SYS_renameat2, rfd, name, pfd, "wrap",
 		    RENAME_NOREPLACE);
 	} else
@@ -2079,7 +2079,7 @@ ct_place_clone(const char *src, const char *dst, unsigned long *start,
 	}
 	/* src's limit, its wrapper's, never the wire's. */
 	if ((disk = disk_of(src)) < 0) {
-		(void)snprintf(why, wn, "%s: its disk unread", src);
+		(void)snprintf(why, wn, "%s: disk unread", src);
 		goto out;
 	}
 	if (disk_fits(disk, src, why, wn) != 0)
@@ -2114,14 +2114,14 @@ ct_place_clone(const char *src, const char *dst, unsigned long *start,
 	else if (fstatat(pfd, "root", &sb, AT_SYMLINK_NOFOLLOW) != 0 ||
 	    !S_ISDIR(sb.st_mode) || sb.st_uid != *start ||
 	    sb.st_gid != *start)
-		(void)snprintf(why, wn, "%s: its copy not its range's", dst);
+		(void)snprintf(why, wn, "%s: copy not range's", dst);
 	else if ((rfd = open(ct_at.roots, O_RDONLY | O_DIRECTORY |
 	    O_NOFOLLOW | O_CLOEXEC)) < 0)
 		(void)snprintf(why, wn, "%s: not opened", ct_at.roots);
 	else if (user_wrap(pfd, rfd, dst, *start, disk) != 0)
 		(void)snprintf(why, wn, "%s: %s", dst, strerror(errno));
 	else if (subid_claim(*start) != 0) {
-		(void)snprintf(why, wn, "%s: its range not given", dst);
+		(void)snprintf(why, wn, "%s: range not given", dst);
 		(void)syscall(SYS_renameat2, rfd, dst, pfd, "wrap",
 		    RENAME_NOREPLACE);
 	} else
@@ -2168,7 +2168,7 @@ ct_place_rm(const char *name, char *why, size_t wn)
 	else if (remove_beneath(AT_FDCWD, p) != 0)
 		(void)snprintf(why, wn, "%s: %s", name, strerror(errno));
 	else if (subid_retire(ct_at.owner, start) != 0)
-		(void)snprintf(why, wn, "%s: its range not retired", name);
+		(void)snprintf(why, wn, "%s: range not retired", name);
 	else
 		rc = 0;
 	if (rc == 0 && start != 0)
@@ -2294,7 +2294,7 @@ ct_user_create(const char *name, const char *image, const char *size,
 		goto out;
 	/* The helper's wire takes no create without one. */
 	if (disk == 0) {
-		warnx("%s: no disk limit: a size with " CT_DISK ", or -d", name);
+		warnx("%s: no disk limit: size with " CT_DISK ", or -d", name);
 		goto out;
 	}
 	if (user_make(name, &m, head, CT_PLACE_CREATE, image, disk,
@@ -2391,7 +2391,7 @@ ct_user_rm(const char *name, int keep)
 		goto out;
 	if (yaml && (sv_remove(&ct_kind, name) != 0 || ct_cg_clean(name) !=
 	    0)) {
-		warnx("%s: its cgroup holds a process; root and range kept",
+		warnx("%s: cgroup holds process; root and range kept",
 		    name);
 		goto out;
 	}
@@ -2419,7 +2419,7 @@ ct_user_rm(const char *name, int keep)
 	}
 	if (rc == 0)
 		printf("%s: removed%s\n", name, keep ? ", root and range kept" :
-		    root ? ", its range retired" : "");
+		    root ? ", range retired" : "");
 out:
 	(void)close(lk);
 	return (rc);

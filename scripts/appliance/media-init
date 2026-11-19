@@ -666,7 +666,7 @@ fi
 chvt 1 2>/dev/null
 # Said before the page is drawn: a screen shot taken while the serial
 # has no word of media-init yet is swminstall's splash, not this page.
-tell "the scrotwmos installer"
+tell "scrotwmos installer"
 banner
 powerwatch
 consoles

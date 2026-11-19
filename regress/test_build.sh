@@ -1637,7 +1637,7 @@ else
 	mkdir "$WORK/km" && cp "$OUT/index" "$OUT/index.sig" "$OUT/$NMAN" \
 	    "$WORK/km/" && echo 'gcc-0.0_1 0000' >> "$WORK/km/$NMAN"
 	if ! kv nctx-mesa-manifest "$WORK/km" > "$WORK/km.log" 2>&1 &&
-	    grep -qF "its hash is not the index's" "$WORK/km.log"; then
+	    grep -qF "hash is not index's" "$WORK/km.log"; then
 		pass "a manifest changed after signing is refused"
 	else
 		fail "a manifest changed after signing was taken"

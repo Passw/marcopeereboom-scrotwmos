@@ -635,7 +635,7 @@ test_book(void)
 	v.s[2].gfx.pid = waiter();
 	tally_check(mon_gfxvm_due_ms(&v, 1, t + GFXVM_BACKOFF_MS) ==
 	    MON_GFXVM_NOT_DUE, "book: the last run's slots reaped before "
-	    "the next start");
+	    "next start");
 	pid = v.s[2].gfx.pid;
 	mon_gfxvm_kill(&v);
 	(void)reap(pid);

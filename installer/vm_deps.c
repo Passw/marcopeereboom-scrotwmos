@@ -262,7 +262,7 @@ subid_check(const char *buf, size_t len, char *err, size_t errlen)
 		return (-1);
 	}
 	if (memchr(buf, '\0', len) != NULL) {
-		snprintf(err, errlen, "a NUL in it");
+		snprintf(err, errlen, "NUL in it");
 		return (-1);
 	}
 	for (p = buf, line = 1; (r = subid_line(&p, name, sizeof(name), &s,
@@ -772,7 +772,7 @@ ct_pid1_open(const char *name, pid_t pid, uid_t uid, pid_t run,
 	    !ct_pid1_is(name, pid, uid, run) ||
 	    (fd = open(p, flags | O_CLOEXEC)) < 0 ||
 	    syscall(SYS_pidfd_send_signal, pfd, 0, NULL, 0) != 0) {
-		warnx("%s: pid %d: not its pid 1", name, (int)pid);
+		warnx("%s: pid %d: not pid 1", name, (int)pid);
 		if (fd >= 0)
 			(void)close(fd);
 		fd = -1;

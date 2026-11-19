@@ -214,7 +214,7 @@ static int
 dirs_in(int rootfd, const char *rel)
 {
 	if (mkdir_beneath(rootfd, rel, 0755) != 0) {
-		warn("%s in the image", rel);
+		warn("%s in image", rel);
 		return (-1);
 	}
 	return (0);
@@ -228,11 +228,11 @@ regular_at(int dirfd, const char *name, int flags, mode_t mode)
 
 	if ((fd = openat(dirfd, name, flags | O_NOFOLLOW | O_NONBLOCK |
 	    O_CLOEXEC, mode)) < 0) {
-		warn("%s in the image", name);
+		warn("%s in image", name);
 		return (-1);
 	}
 	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode)) {
-		warnx("%s in the image: not a regular file", name);
+		warnx("%s in image: not regular file", name);
 		(void)close(fd);
 		return (-1);
 	}
@@ -249,12 +249,12 @@ fill_file_at(int dirfd, const char *name, const void *buf, size_t len,
 	    mode)) < 0)
 		return (-1);
 	if (write(fd, buf, len) != (ssize_t)len || fchmod(fd, mode) != 0) {
-		warn("%s in the image", name);
+		warn("%s in image", name);
 		(void)close(fd);
 		return (-1);
 	}
 	if (close(fd) != 0) {
-		warn("%s in the image", name);
+		warn("%s in image", name);
 		return (-1);
 	}
 	return (0);
@@ -421,7 +421,7 @@ root_locale(int rootfd, const char *lang)
 
 	if (dirs_in(rootfd, "etc/default") != 0 ||
 	    (d = dir_in(rootfd, "etc/default")) < 0) {
-		warn("etc/default in the image");
+		warn("etc/default in image");
 		return (-1);
 	}
 	if ((in = read_at(d, "libc-locales", &inlen)) == NULL) {
@@ -463,7 +463,7 @@ root_locale(int rootfd, const char *lang)
 	(void)close(d);
 	d = -1;
 	if ((d = dir_in(rootfd, "etc")) < 0) {
-		warn("etc in the image");
+		warn("etc in image");
 		goto done;
 	}
 	rc = fill_file_at(d, "locale.conf", conf, strlen(conf), 0644);
@@ -566,7 +566,7 @@ root_dark(int rootfd, int dark, int px)
 	for (i = 0; dark && rc == 0 && i < 2; i++) {
 		if (dirs_in(rootfd, gtkdir[i]) != 0 ||
 		    (d = dir_in(rootfd, gtkdir[i])) < 0) {
-			warn("%s in the image", gtkdir[i]);
+			warn("%s in image", gtkdir[i]);
 			return (-1);
 		}
 		rc = fill_file_at(d, "settings.ini", gtk, strlen(gtk), 0644);
@@ -582,7 +582,7 @@ root_dark(int rootfd, int dark, int px)
 	    fill_scale(px));
 	if (dirs_in(rootfd, "etc/firefox/policies") != 0 ||
 	    (d = dir_in(rootfd, "etc/firefox/policies")) < 0) {
-		warn("etc/firefox/policies in the image");
+		warn("etc/firefox/policies in image");
 		return (-1);
 	}
 	rc = fill_file_at(d, "policies.json", pol, strlen(pol), 0644);
@@ -599,7 +599,7 @@ root_dark(int rootfd, int dark, int px)
 	    dark ? " --force-dark-mode" : "");
 	if (dirs_in(rootfd, KEYS_CONFIG_CONF_DIR) != 0 ||
 	    (d = dir_in(rootfd, KEYS_CONFIG_CONF_DIR)) < 0) {
-		warn("etc/scrotwmos in the image");
+		warn("etc/scrotwmos in image");
 		return (-1);
 	}
 	rc = fill_file_at(d, "chromium-flags", pol, strlen(pol), 0644);
@@ -629,11 +629,11 @@ root_desktop(int rootfd, int px)
 		    "70-yes-bitmaps.conf", d, "70-yes-bitmaps.conf");
 		(void)close(d);
 		if (rc != 0) {
-			warn("70-yes-bitmaps.conf in the image");
+			warn("70-yes-bitmaps.conf in image");
 			return (-1);
 		}
 	} else if (errno != ENOENT) {
-		warn("etc/fonts/conf.d in the image");
+		warn("etc/fonts/conf.d in image");
 		return (-1);
 	}
 	/* The font by the screen's density, as the run script's. */
@@ -646,7 +646,7 @@ root_desktop(int rootfd, int px)
 	if (dirs_in(rootfd, "etc/xdg/foot") != 0)
 		return (-1);
 	if ((d = dir_in(rootfd, "etc/xdg/foot")) < 0) {
-		warn("etc/xdg/foot in the image");
+		warn("etc/xdg/foot in image");
 		return (-1);
 	}
 	rc = fill_file_at(d, "foot.ini", foot, strlen(foot), 0644);
@@ -654,7 +654,7 @@ root_desktop(int rootfd, int px)
 	if (rc != 0)
 		return (-1);
 	if ((d = dir_in(rootfd, "etc")) < 0) {
-		warn("etc in the image");
+		warn("etc in image");
 		return (-1);
 	}
 	if (fstatat(d, "resolv.conf", &sb, AT_SYMLINK_NOFOLLOW) != 0)
@@ -678,7 +678,7 @@ root_desktop(int rootfd, int px)
  * interactive shell.  The agent and rescue's swmtool are packages.
  */
 static const char	rescue_motd[] = "scrotwmos rescue -- root here, on "
-    "every disk; a world opens only with its password.\n"
+    "every disk; world opens only with password.\n"
     "  swmtool add [--repo URL] USER PKG...  install packages into USER's "
     "root\n"
     "  swmtool update [RELEASE]              new boot image and every "
@@ -688,25 +688,25 @@ static const char	rescue_motd[] = "scrotwmos rescue -- root here, on "
     "  swmtool open [--rw] USER              unlock USER's world: "
     "/mnt/USER/{root,home}\n"
     "  swmtool close USER                    lock it again\n"
-    "  swmtool place init USER DISK PATH     back USER's home up to a "
+    "  swmtool place init USER DISK PATH     back USER's home up to "
     "USB disk\n"
-    "  swmtool place open HOUR DISK PATH USER  a copy: "
+    "  swmtool place open HOUR DISK PATH USER  copy: "
     "/mnt/USER/place\n"
     "  swmtool place phrase USER             USER's recovery phrase, "
     "12 words\n"
-    "  swmtool place world DISK PATH USER    a dead box's world, on a "
+    "  swmtool place world DISK PATH USER    dead box's world, on "
     "new install\n"
-    "  swmtool passwd                        change a world's password\n"
-    "  swmtool session [list|dump]           a world's sessions: list, show,\n"
+    "  swmtool passwd                        change world's password\n"
+    "  swmtool session [list|dump]           world's sessions: list, show,\n"
     "                                        add, change, remove\n"
-    "  swmtool share join|part USER SESSION  a session in its world's share,\n"
-    "                                        or out; its data is kept\n"
-    "  swmtool totp on|off                   the loader and login codes\n"
-    "  swmtool update-boot [RELEASE]         new boot image: B keeps the "
+    "  swmtool share join|part USER SESSION  session in world's share,\n"
+    "                                        or out; data is kept\n"
+    "  swmtool totp on|off                   loader and login codes\n"
+    "  swmtool update-boot [RELEASE]         new boot image: B keeps "
     "old one\n"
-    "  the store: " SESSION_IMAGE_ROOT "   the ESP is mounted only while "
-    "an update runs\n"
-    "  a mirror on your own network: --repo http://<host>/current\n"
+    "  store: " SESSION_IMAGE_ROOT "   ESP is mounted only while "
+    "update runs\n"
+    "  mirror on your own network: --repo http://<host>/current\n"
     "  swmtool help: every command\n";
 static const char	rescue_sh[] = "# scrotwmos rescue: what it does.\n"
     "[ -r /etc/motd ] && cat /etc/motd\n";
@@ -739,7 +739,7 @@ root_session(int rootfd, const char *mnt, const char *own,
 	}
 
 	if (fchmod(rootfd, 0755) != 0) {
-		warn("the image's root");
+		warn("image's root");
 		return (-1);
 	}
 	(void)snprintf(rel, sizeof(rel), "home/%s", session);
@@ -859,7 +859,7 @@ fill_dir_replace(const char *path, const char *next,
 	 */
 	if (strlcpy(up, path, sizeof(up)) >= sizeof(up) ||
 	    (slash = strrchr(up, '/')) == NULL) {
-		warnx("%s: not a path in a directory", path);
+		warnx("%s: not path in directory", path);
 		return (-1);
 	}
 	*slash = '\0';
@@ -972,9 +972,9 @@ fill_root(int argc, char **argv)
 	    !answer_valid("repo", repo) ||
 	    (strcmp(home, "home") != 0 && strcmp(home, "nohome") != 0) ||
 	    !answer_valid("world_lang", lang)) {
-		warnx("fill root: a repo, the worlds' repo, the kernels and "
-		    "a mount by absolute path, a world name, its package sets, "
-		    "its own packages (or none), home or nohome, a language");
+		warnx("fill root: repo, worlds' repo, kernels and "
+		    "mount by absolute path, world name, package sets, "
+		    "own packages (or none), home or nohome, language");
 		return (2);
 	}
 	rescue = answer_has_set(sets, "rescue");
@@ -1174,7 +1174,7 @@ byol_lock(int rootfd)
 	int	d, rc;
 
 	if ((d = dir_in(rootfd, "etc/scrotwmos")) < 0) {
-		warn("etc/scrotwmos in the image");
+		warn("etc/scrotwmos in image");
 		return (-1);
 	}
 	rc = fill_file_at(d, "lock-start", byol_lock_start,
@@ -1184,7 +1184,7 @@ byol_lock(int rootfd)
 		return (-1);
 	if (dirs_in(rootfd, "etc/zzz.d/suspend") != 0 ||
 	    (d = dir_in(rootfd, "etc/zzz.d/suspend")) < 0) {
-		warn("etc/zzz.d/suspend in the image");
+		warn("etc/zzz.d/suspend in image");
 		return (-1);
 	}
 	rc = fill_file_at(d, "10-scrotwmos-lock", byol_zzz_lock,
@@ -1221,7 +1221,7 @@ byol_tpm(int rootfd)
 
 	if (dirs_in(rootfd, "etc/sv/swm-tpm-seal") != 0 ||
 	    (d = dir_in(rootfd, "etc/sv/swm-tpm-seal")) < 0) {
-		warn("etc/sv/swm-tpm-seal in the image");
+		warn("etc/sv/swm-tpm-seal in image");
 		return (-1);
 	}
 	rc = fill_file_at(d, "run", byol_tpm_seal, strlen(byol_tpm_seal),
@@ -1326,7 +1326,7 @@ byol_lan0_link(int rootfd)
 
 	if (dirs_in(rootfd, "etc/sv/lan0-link") != 0 ||
 	    (d = dir_in(rootfd, "etc/sv/lan0-link")) < 0) {
-		warn("etc/sv/lan0-link in the image");
+		warn("etc/sv/lan0-link in image");
 		return (-1);
 	}
 	rc = fill_file_at(d, "run", byol_lan0_link_run,
@@ -1352,12 +1352,12 @@ link_in(int rootfd, const char *rel, const char *name, const char *to)
 	int	d, rc;
 
 	if (dirs_in(rootfd, rel) != 0 || (d = dir_in(rootfd, rel)) < 0) {
-		warnx("%s in the image", rel);
+		warnx("%s in image", rel);
 		return (-1);
 	}
 	(void)unlinkat(d, name, 0);
 	if ((rc = symlinkat(to, d, name)) != 0)
-		warn("%s/%s in the image", rel, name);
+		warn("%s/%s in image", rel, name);
 	(void)close(d);
 	return (rc);
 }
@@ -1378,7 +1378,7 @@ byol_getty(int rootfd, const char *serial)
 	int			 d, rc = -1;
 
 	if (answer_serial(serial, &c) != 0) {
-		warnx("%s: not a serial console", serial);
+		warnx("%s: not serial console", serial);
 		return (-1);
 	}
 	(void)snprintf(sv, sizeof(sv), "swm-getty-%s", c.port);
@@ -1395,7 +1395,7 @@ byol_getty(int rootfd, const char *serial)
 		return (-1);
 	}
 	if (dirs_in(rootfd, rel) != 0 || (d = dir_in(rootfd, rel)) < 0) {
-		warn("%s in the image", rel);
+		warn("%s in image", rel);
 		goto out;
 	}
 	rc = fill_file_at(d, "conf", conf, strlen(conf), 0644);
@@ -1457,7 +1457,7 @@ byol_scripts(int rootfd, const char *user, const char *keyboard)
 	}
 	if (dirs_in(rootfd, "etc/sv/swm-wl") != 0 ||
 	    (d = dir_in(rootfd, "etc/sv/swm-wl")) < 0) {
-		warn("etc/sv/swm-wl in the image");
+		warn("etc/sv/swm-wl in image");
 		goto out;
 	}
 	rc = fill_file_at(d, "run", run, strlen(run), 0755);
@@ -1466,7 +1466,7 @@ byol_scripts(int rootfd, const char *user, const char *keyboard)
 		goto out;
 	if (dirs_in(rootfd, "etc/runit/shutdown.d") != 0 ||
 	    (d = dir_in(rootfd, "etc/runit/shutdown.d")) < 0) {
-		warn("etc/runit/shutdown.d in the image");
+		warn("etc/runit/shutdown.d in image");
 		rc = -1;
 		goto out;
 	}
@@ -1483,7 +1483,7 @@ byol_scripts(int rootfd, const char *user, const char *keyboard)
 		goto out;
 	if (dirs_in(rootfd, "etc/sv/dhcpcd") != 0 ||
 	    (d = dir_in(rootfd, "etc/sv/dhcpcd")) < 0) {
-		warn("etc/sv/dhcpcd in the image");
+		warn("etc/sv/dhcpcd in image");
 		rc = -1;
 		goto out;
 	}
@@ -1519,7 +1519,7 @@ byol_scripts(int rootfd, const char *user, const char *keyboard)
 		goto out;
 	if (dirs_in(rootfd, "etc/sv/agetty-tty2") != 0 ||
 	    (d = dir_in(rootfd, "etc/sv/agetty-tty2")) < 0) {
-		warn("etc/sv/agetty-tty2 in the image");
+		warn("etc/sv/agetty-tty2 in image");
 		goto out;
 	}
 	if (fill_file_at(d, "down", "", 0, 0644) != 0) {
@@ -1528,11 +1528,11 @@ byol_scripts(int rootfd, const char *user, const char *keyboard)
 	}
 	(void)close(d);
 	if ((d = dir_in(rootfd, "etc/runit/runsvdir/default")) < 0) {
-		warn("etc/runit/runsvdir/default in the image");
+		warn("etc/runit/runsvdir/default in image");
 		goto out;
 	}
 	if (unlinkat(d, "agetty-tty2", 0) != 0 && errno != ENOENT)
-		warn("agetty-tty2 in the image");
+		warn("agetty-tty2 in image");
 	else
 		rc = 0;
 	(void)close(d);
@@ -1552,7 +1552,7 @@ byol_config(int rootfd)
 
 	if (dirs_in(rootfd, "etc/sudoers.d") != 0 ||
 	    (d = dir_in(rootfd, "etc/sudoers.d")) < 0) {
-		warn("etc/sudoers.d in the image");
+		warn("etc/sudoers.d in image");
 		return (-1);
 	}
 	rc = fill_file_at(d, "wheel", byol_sudoers, strlen(byol_sudoers),
@@ -1562,7 +1562,7 @@ byol_config(int rootfd)
 		return (-1);
 	if (dirs_in(rootfd, "etc/swaylock") != 0 ||
 	    (d = dir_in(rootfd, "etc/swaylock")) < 0) {
-		warn("etc/swaylock in the image");
+		warn("etc/swaylock in image");
 		return (-1);
 	}
 	rc = fill_file_at(d, "config", byol_swaylock, strlen(byol_swaylock),
@@ -1703,7 +1703,7 @@ byol_open_dir(int rootfd, const char *rel, int *dp, char **dirp,
 	*(*namep)++ = '\0';
 	if (dirs_in(rootfd, *dirp) != 0 ||
 	    (*dp = dir_in(rootfd, *dirp)) < 0) {
-		warn("/%s in the image", *dirp);
+		warn("/%s in image", *dirp);
 		free(*dirp);
 		return (-1);
 	}
@@ -1731,7 +1731,7 @@ fill_file_swap(int d, const char *name, const void *buf, size_t len,
 	(void)unlinkat(d, tmp, 0);
 	if ((fd = openat(d, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
 	    O_CLOEXEC, mode)) < 0) {
-		warn("%s in the image", tmp);
+		warn("%s in image", tmp);
 		return (-1);
 	}
 	if (write(fd, buf, len) == (ssize_t)len && fchmod(fd, mode) == 0 &&
@@ -1742,7 +1742,7 @@ fill_file_swap(int d, const char *name, const void *buf, size_t len,
 	if (rc == 0 && (renameat(d, tmp, d, name) != 0 || fsync(d) != 0))
 		rc = -1;
 	if (rc != 0) {
-		warn("%s in the image", name);
+		warn("%s in image", name);
 		(void)unlinkat(d, tmp, 0);
 	}
 	return (rc);
@@ -1778,7 +1778,7 @@ byol_record_write(int rootfd, char hex[][SHA256_HEX], char also[][SHA256_HEX])
 			len += (size_t)n;
 		}
 	if ((d = dir_in(rootfd, "etc/scrotwmos")) < 0) {
-		warn("/etc/scrotwmos in the image");
+		warn("/etc/scrotwmos in image");
 		return (-1);
 	}
 	rc = fill_file_swap(d, "generated", buf, len, 0644);
@@ -1808,7 +1808,7 @@ byol_hashes(int rootfd, int rec, char hex[][SHA256_HEX],
 	}
 	if (rec) {
 		if ((d = dir_in(rootfd, "etc/scrotwmos")) < 0) {
-			warn("/etc/scrotwmos in the image");
+			warn("/etc/scrotwmos in image");
 			return (-1);
 		}
 		buf = read_at(d, "generated", &len);
@@ -1911,7 +1911,7 @@ byol_conf_steps_on(const char *old, size_t oldlen, size_t i, int edited,
 	*outp = NULL;
 	/* Read as text to its first NUL: one inside is refused, not cut. */
 	if (memchr(old, '\0', oldlen) != NULL) {
-		warnx("CONFIG /%s: a NUL byte in it; not changed",
+		warnx("CONFIG /%s: NUL byte in it; not changed",
 		    byol_generated[i].file);
 		return (-1);
 	}
@@ -2303,7 +2303,7 @@ byol_cmdline(int rootfd)
 	if ((d = dir_in(rootfd, "etc/kernel")) < 0) {
 		if (errno == ENOENT)
 			return (0);
-		warn("/etc/kernel in the image");
+		warn("/etc/kernel in image");
 		return (-1);
 	}
 	if ((old = read_at(d, "cmdline", &len)) != NULL &&
@@ -2313,7 +2313,7 @@ byol_cmdline(int rootfd)
 		    strlen(line), 0644)) == 0)
 			printf("CONFIG /etc/kernel/cmdline: rootflags="
 			    INSTALL_ROOT_QUOTA " added: disk quotas on from "
-			    "the next boot\n");
+			    "next boot\n");
 	}
 	free(line);
 	free(old);
@@ -2348,7 +2348,7 @@ fill_byol_update(int argc, char **argv)
 		return (1);
 	}
 	if ((d = dir_in(rootfd, "etc/sv/swm-wl")) < 0) {
-		warn("etc/sv/swm-wl: not a byol root");
+		warn("etc/sv/swm-wl: not byol root");
 		(void)close(rootfd);
 		return (1);
 	}
@@ -2423,7 +2423,7 @@ fill_uplink_wired(const char *route, const char *net, char *mac, size_t cap,
 		if (i % 3 == 2 ? addr[i] != ':' :
 		    strchr("0123456789abcdef", addr[i]) == NULL ||
 		    addr[i] == '\0') {
-			warnx("%s: %s: not a MAC", ifn, addr);
+			warnx("%s: %s: not MAC", ifn, addr);
 			return (-1);
 		}
 	(void)strlcpy(mac, addr, cap);
@@ -2491,7 +2491,7 @@ guest_user_at(int rootfd, const char *user, const char *home)
 	if ((d = dir_in(rootfd, "etc")) < 0) {
 		if (errno == ENOENT)
 			return (0);
-		warn("etc in the image");
+		warn("etc in image");
 		return (-1);
 	}
 	(void)snprintf(key, sizeof(key), "%s:", user);
@@ -2526,11 +2526,11 @@ line_add(int d, const char *name, const char *buf, size_t len,
 	if ((len > 0 && buf[len - 1] != '\n' && write(fd, "\n", 1) != 1) ||
 	    write(fd, line, strlen(line)) != (ssize_t)strlen(line) ||
 	    (made && fchmod(fd, 0644) != 0))
-		warn("%s in the image", name);
+		warn("%s in image", name);
 	else
 		rc = 0;
 	if (close(fd) != 0 && rc == 0) {
-		warn("%s in the image", name);
+		warn("%s in image", name);
 		rc = -1;
 	}
 	return (rc);
@@ -2597,7 +2597,7 @@ range_lay(int rootfd)
 	int				 d, i;
 
 	if ((d = dir_in(rootfd, "etc")) < 0) {
-		warn("etc in the image: no " VM_RANGE " laid");
+		warn("etc in image: no " VM_RANGE " laid");
 		return;
 	}
 	for (i = 0; i < 2; i++) {
@@ -2606,7 +2606,7 @@ range_lay(int rootfd)
 		else if (vm_range_scan(b[i], len[i], &start[i], &next[i], why,
 		    sizeof(why)) == 0)
 			continue;
-		warnx("%s in the image: %s; no " VM_RANGE " laid, so vm image "
+		warnx("%s in image: %s; no " VM_RANGE " laid, so vm image "
 		    "build void refuses", file[i], why);
 		goto out;
 	}
@@ -2691,7 +2691,7 @@ out:
 static const char	byol_vmnat_run[] = "#!/bin/sh\n"
     "exec 2>&1\n"
     "if [ -e /var/service/nftables ] && [ ! -r /etc/nftables.conf ]; then\n"
-    "\techo \"vmnat: nftables on, no /etc/nftables.conf: its finish\" \\\n"
+    "\techo \"vmnat: nftables on, no /etc/nftables.conf: finish\" \\\n"
     "\t    \"flushes the ruleset each second\"\n"
     "fi\n"
     "exec /usr/local/bin/swmtool vmnat\n";
@@ -2729,7 +2729,7 @@ fill_byol_vmnat(int argc, char **argv)
 	for (i = 0; i < sizeof(sv) / sizeof(sv[0]) && rc == 0; i++) {
 		if (dirs_in(rootfd, sv[i][0]) != 0 ||
 		    (d = dir_in(rootfd, sv[i][0])) < 0) {
-			warn("%s in the image", sv[i][0]);
+			warn("%s in image", sv[i][0]);
 			rc = 1;
 			break;
 		}
@@ -2827,8 +2827,8 @@ fill_byol(int argc, char **argv)
 	    !answer_valid("packages", argv[2]) || !answer_valid("user", user) ||
 	    !answer_valid("keyboard", keyboard) ||
 	    (serial != NULL && !answer_valid("serial_console", serial))) {
-		warnx("fill byol: a repo, the package sets, a login, a "
-		    "keyboard, a tree and a mount by absolute path, and a "
+		warnx("fill byol: repo, package sets, login, "
+		    "keyboard, tree and mount by absolute path, and "
 		    "serial console if any");
 		return (2);
 	}
@@ -2875,7 +2875,7 @@ root_prompt(int rootfd, const char *session)
 	    !answer_valid_world_name(session) ||
 	    dirs_in(rootfd, "etc/profile.d") != 0 ||
 	    (d = dir_in(rootfd, "etc/profile.d")) < 0) {
-		warnx("etc/profile.d/scrotwmos-prompt.sh in the image");
+		warnx("etc/profile.d/scrotwmos-prompt.sh in image");
 		return (-1);
 	}
 	rc = fill_file_at(d, "scrotwmos-prompt.sh", buf, (size_t)n, 0644);
@@ -2981,7 +2981,7 @@ home_bashrc(const char *mnt, uid_t uid)
 	if (close(fd) != 0)
 		r = -1;
 	if (r != 0)
-		warn(".bashrc in the home");
+		warn(".bashrc in home");
 	return (r);
 }
 
@@ -3003,7 +3003,7 @@ fill_home(int argc, char **argv, int share)
 	mnt = argv[2];
 	if (errno != 0 || *end != '\0' || argv[1][0] == '\0' ||
 	    uid < SESSION_UID_FLOOR || uid >= UINT32_MAX || mnt[0] != '/') {
-		warnx("fill %s: a session id (from %u) and a mount by "
+		warnx("fill %s: session id (from %u) and mount by "
 		    "absolute path", argv[0], SESSION_UID_FLOOR);
 		return (2);
 	}
@@ -3046,7 +3046,7 @@ fill_host(const char *mode)
 	px = fill_font_px("/sys");
 	if ((rc = root_desktop(rootfd, px) != 0 ? 1 : 0) == 0) {
 		if (root_dark(rootfd, strcmp(mode, "dark") == 0, px) != 0)
-			warnx("fill host: the %s settings not written", mode);
+			warnx("fill host: %s settings not written", mode);
 		printf("%d\n", px);
 	}
 	(void)close(rootfd);

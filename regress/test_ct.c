@@ -969,7 +969,7 @@ t_args(void)
 	tally_check(rc == 2, "args: an unknown command: 2 (%d)", rc);
 	(void)snprintf(cmd, sizeof(cmd), "%s ct start ../x 2>&1", SWMTOOL);
 	rc = run(cmd, out, sizeof(out));
-	tally_check(rc == 2 && strstr(out, "../x: not a container's name") !=
+	tally_check(rc == 2 && strstr(out, "../x: not container's name") !=
 	    NULL, "args: a bad name: 2 (%s)", out);
 	if (geteuid() != 0) {
 		(void)snprintf(cmd, sizeof(cmd), "%s ct start web 2>&1",
@@ -1233,13 +1233,13 @@ t_dhcp_id(void)
 	    "mount --bind p /etc/passwd && { $t; echo R3=$?; }' 2>&1", W, W,
 	    SWMTOOL);
 	rc = run(cmd, out, sizeof(out));
-	tally_check(rc == 0 && strstr(out, "/etc/subuid: a line over the "
+	tally_check(rc == 0 && strstr(out, "/etc/subuid: line over "
 	    "DHCP engine's id 499999\nR1=1\n") != NULL &&
 	    (r1 = strstr(out, "R1=1\n")) != NULL &&
 	    (r2 = strstr(r1, "R2=")) != NULL &&
 	    memmem(r1, (size_t)(r2 - r1), "DHCP engine", 11) == NULL &&
 	    strstr(r2, "/etc/passwd: d's id "
-	    "499999 in the DHCP engine 499999:1\nR3=1\n") != NULL,
+	    "499999 in DHCP engine 499999:1\nR3=1\n") != NULL,
 	    "create -a dhcp: a subuid line, then a passwd entry, over the "
 	    "engine's uid refused; neither, past it (%d)\n%s", rc, out);
 }
@@ -1424,19 +1424,19 @@ t_create_args(void)
 		{ "create web void-1", "usage:", 2 },
 		{ "create web void-1 small -n wat", "-n wat: lan0, vmnat0, "
 		    "both, none or host", 2 },
-		{ "create web void-1 small -P a,,b", "-P a,,b: not a list", 2 },
+		{ "create web void-1 small -P a,,b", "-P a,,b: not list", 2 },
 		{ "create web void-1 small -n lan0 -a dhcpx", "-a dhcpx: "
 		    "<addr>/<bits> via <gateway>, then dns <addr> if it names "
 		    "its resolver; or dhcp", 2 },
 		{ "create web void-1 small -a '10.0.0.5/8 via 10.0.0.1 x'",
 		    "<addr>/<bits> via <gateway>", 2 },
-		{ "create web void-1 small -d 0", "-d 0: a size: digits, then "
+		{ "create web void-1 small -d 0", "-d 0: size: digits, then "
 		    "K, M, G or T", 2 },
-		{ "create web void-1 small -d 10GB", "-d 10GB: a size", 2 },
-		{ "create ../w void-1 small", "../w void-1 small: a name", 2 },
+		{ "create web void-1 small -d 10GB", "-d 10GB: size", 2 },
+		{ "create ../w void-1 small", "../w void-1 small: name", 2 },
 		{ "clone web ../x", "web ../x: not containers' names", 2 },
 		{ "image frob", "usage:", 2 },
-		{ "image check ../x", "../x: not an image's name", 2 },
+		{ "image check ../x", "../x: not image's name", 2 },
 	};
 	char		cmd[PATH_MAX + 128], out[1024];
 	size_t		i;

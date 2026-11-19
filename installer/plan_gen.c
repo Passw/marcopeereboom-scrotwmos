@@ -1356,7 +1356,7 @@ ask_advanced(FILE *f, int dom0, const char *fetch, int *advp)
 			s = wizard(ask_valid(
 			    "Serial console (ttyS0,115200) [none]", NULL,
 			    "serial_console", 1,
-			    "not tty<name>[,speed], or a VT"));
+			    "not tty<name>[,speed], or VT"));
 			if (s[0] != '\0')
 				fprintf(f, "serial_console = %s\n", s);
 			free(s);
@@ -1651,7 +1651,7 @@ cmd_plan(int argc, char **argv)
 	free(repo);
 
 	if (fclose(f) != 0)
-		err(1, "the plan in memory");
+		err(1, "plan in memory");
 	if (plan_write(out, plan, plen) != 0) {
 		rc = 1;
 		goto done;		/* still free below */

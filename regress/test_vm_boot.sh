@@ -371,7 +371,7 @@ if [ "${2:-}" = inner ]; then
 		"$SWMTOOL" vm start t4 > "$W/start4.out" 2>&1
 		echo "T4START=$?" >> "$R"
 		"$SWMTOOL" vm stop t4 > /dev/null 2>&1
-		grep -rqs "swmq1234030: a running VM's tap" /var/log/vm-t4 &&
+		grep -rqs "swmq1234030: running VM's tap" /var/log/vm-t4 &&
 		    echo "T4SAID=yes" >> "$R"
 		ip -o link show master lan0 2>/dev/null | grep -q swmq1234030 &&
 		    echo "T3TAPKEPT=yes" >> "$R"
@@ -703,7 +703,7 @@ else
 fi
 # refused
 if [ "${BAD:-}" = 1 ] && [ "${BADNONE:-}" = yes ] &&
-    grep -q "$VD/bad.yaml:3: drive: a map under it" "$W/bad.out"; then
+    grep -q "$VD/bad.yaml:3: drive: map under it" "$W/bad.out"; then
 	pass "refused: file:line said, nothing started"
 else
 	cat "$W/bad.out"

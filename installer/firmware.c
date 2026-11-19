@@ -219,7 +219,7 @@ firmware_names(const struct fwmap *map, const char *sys, char **names,
 	if ((i = dev_aliases(sys, &dev, &ndev)) != 0) {
 		if (i < 0)
 			return (-1);
-		warnx("firmware: cannot read the devices under %s", sys);
+		warnx("firmware: cannot read devices under %s", sys);
 		return (0);
 	}
 	for (f = map->fw; f->mod != NULL; f++) {
@@ -237,11 +237,11 @@ firmware_names(const struct fwmap *map, const char *sys, char **names,
 			continue;
 		}
 		if (!name_ok(f->val)) {
-			warnx("firmware: %s: not a name to lay down", f->val);
+			warnx("firmware: %s: not name to lay down", f->val);
 			continue;
 		}
 		if (k == max) {
-			warnx("firmware: more than %d wanted: %s and the rest "
+			warnx("firmware: more than %d wanted: %s and rest "
 			    "left out", max, f->val);
 			break;
 		}
@@ -668,7 +668,7 @@ fw_wanted(char **names, int *net)
 		return (0);
 	}
 	if (uname(&u) == 0 && strcmp(u.release, firmware_map.release) != 0)
-		warnx("firmware: the device table is kernel %s's, this is "
+		warnx("firmware: device table is kernel %s's, this is "
 		    "%s: taken as it is", firmware_map.release, u.release);
 	return (firmware_names(&firmware_map, "/sys", names, net,
 	    FIRMWARE_NAMES_MAX));
@@ -721,13 +721,13 @@ firmware_collect(const char *repo, uint8_t **out, size_t *len)
 		goto done;
 	}
 	if (mkdtemp(root) == NULL) {
-		warn("firmware: a scratch root");
+		warn("firmware: scratch root");
 		goto done;
 	}
 	made = 1;
 	if (snprintf(cache, sizeof(cache), "%s/cache", root) >=
 	    (int)sizeof(cache) || fw_keys(root) != 0) {
-		warnx("firmware: the repo's keys into %s", root);
+		warnx("firmware: repo's keys into %s", root);
 		goto done;
 	}
 	/*
@@ -744,14 +744,14 @@ firmware_collect(const char *repo, uint8_t **out, size_t *len)
 				    0 ? nonfree : repo, "-c", cache, pkgs[i],
 				    NULL };
 
-		if (run_tool("fetch a firmware package", argv, NULL) != 0)
+		if (run_tool("fetch firmware package", argv, NULL) != 0)
 			warnx("firmware: %s: not fetched", pkgs[i]);
 	}
 	if ((rootfd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0 ||
 	    faccessat(rootfd, "bin/sh", F_OK, AT_SYMLINK_NOFOLLOW) == 0 ||
 	    faccessat(rootfd, "usr/bin/sh", F_OK, AT_SYMLINK_NOFOLLOW) == 0 ||
 	    nk < 0 || fw_nkeys(root) != nk) {
-		warnx("firmware: the scratch root has a shell, or a key it was "
+		warnx("firmware: scratch root has shell, or key it was "
 		    "not given: none laid down");
 		goto done;
 	}
@@ -855,7 +855,7 @@ done:
 	if (rootfd >= 0)
 		(void)close(rootfd);
 	if (made)
-		(void)run_tool("remove the firmware's scratch root", rm, NULL);
+		(void)run_tool("remove firmware's scratch root", rm, NULL);
 	for (j = 0; j < n; j++)
 		free(names[j]);
 	if (rc == 0 && *out == NULL)

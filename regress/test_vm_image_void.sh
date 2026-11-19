@@ -276,7 +276,7 @@ dbg "stat /etc/passwd" | grep -Eq "User: +0 +Group: +0 " &&
     pass "owners: root, as the build's namespace saw them" ||
     fail "owners" "$(dbg 'stat /etc/passwd')"
 build > "$W/again.out" 2>&1 && fail "a second build the same day" ||
-    { grep -q "there; a new version is a new name" "$W/again.out" &&
+    { grep -q "there; new version is new name" "$W/again.out" &&
     pass "a second the same day: refused" ||
     fail "again" "$(cat "$W/again.out")"; }
 

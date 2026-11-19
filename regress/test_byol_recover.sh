@@ -514,7 +514,7 @@ cryptsetup luksAddKey -q --key-slot 0 --pbkdf pbkdf2 \
 "$SW" preboot tpm pending --esp "$E" > "$W/pend3.log" 2>&1
 r1=$?
 takes "$N" && [ $r1 -ne 0 ] &&
-    grep -q "pending: keyslot 0 a key, not a password; left" "$W/pend3.log" &&
+    grep -q "pending: keyslot 0 key, not password; left" "$W/pend3.log" &&
     pass "tpm pending: a key's keyslot 0 said and left" ||
     { sed 's/^/    /' "$W/pend3.log"; fail "tpm pending: a key's keyslot"; }
 cryptsetup luksKillSlot -q "${L}p2" 0 < /dev/null 2>/dev/null
@@ -526,7 +526,7 @@ cryptsetup luksAddKey -q --key-slot 5 --pbkdf argon2id \
 "$SW" preboot tpm pending --esp "$E" > "$W/pend4.log" 2>&1
 r1=$?
 takes "$N" && [ $r1 -ne 0 ] &&
-    grep -q "pending: keyslot 5 a password, not guarded by TPM" \
+    grep -q "pending: keyslot 5 password, not guarded by TPM" \
     "$W/pend4.log" &&
     pass "tpm pending: a password keyslot at 5 said, never killed" ||
     { sed 's/^/    /' "$W/pend4.log"; fail "tpm pending: keyslot 5"; }

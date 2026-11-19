@@ -413,11 +413,11 @@ test_pin(void)
 	tally_check(vmi_pin(p, ABC, why, sizeof(why)) == 0,
 	    "pin: the file's sha256, taken");
 	tally_check(vmi_pin(p, OTHER, why, sizeof(why)) == -1 &&
-	    has(why, "not the recipe's") && has(why, ABC),
+	    has(why, "not recipe's") && has(why, ABC),
 	    "pin: another sha256 refused, said");
 	put(p, "ab", 2);
 	tally_check(vmi_pin(p, ABC, why, sizeof(why)) == -1 &&
-	    has(why, "not the recipe's"), "pin: a changed file refused");
+	    has(why, "not recipe's"), "pin: a changed file refused");
 	(void)unlink(p);
 	tally_check(vmi_pin(p, ABC, why, sizeof(why)) == -1 &&
 	    has(why, "install.img"), "pin: no file refused");

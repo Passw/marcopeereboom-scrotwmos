@@ -700,7 +700,7 @@ test_gpufw_open(void)
 		FAIL("gpufw: the tree's key");
 	(void)snprintf(p, sizeof(p), "%s/build/kernel/gpu-fw-595.112.07."
 	    "cpio.zst", tree);
-	if (write_file(p, "a firmware\n", 0644) != 0)
+	if (write_file(p, "firmware\n", 0644) != 0)
 		FAIL("gpufw: the archive");
 	(void)snprintf(cmd, sizeof(cmd), "sha256sum %s | cut -c1-64 > "
 	    "%s/dg", p, tree);
@@ -772,7 +772,7 @@ test_gpufw_open(void)
 	(void)close(fd);
 	ASSERT(session_gpufw_open(tree, &cfg, "ga10x", line, sizeof(line)) == 0 &&
 	    strstr(line, "more than") != NULL && cfg.initrd_fd == 0,
-	    "gpufw: a firmware past GPU_FW_MAX: none, said");
+	    "gpufw: firmware past GPU_FW_MAX: none, said");
 	ASSERT(open_fds() == before, "gpufw: nothing left open");
 
 	(void)snprintf(cmd, sizeof(cmd), "rm -rf %s", tree);
@@ -873,7 +873,7 @@ test_backup_config(void)
 	    SESSION_NET_SWITCH, c.net_tag = NET_TAG_BACKUP,
 	    c.reach = SESSION_REACH_NONE));
 	BACKUP_REFUSED("on a container", c.kind = SESSION_KIND_CONTAINER);
-	BACKUP_REFUSED("with a NIC", c.net = SESSION_NET_NAT);
+	BACKUP_REFUSED("with NIC", c.net = SESSION_NET_NAT);
 	BACKUP_REFUSED("as the net VM", c.net = SESSION_NET_TRUNK);
 	BACKUP_REFUSED("with a share", (c.share = 1, c.share_dir = "/srv"));
 	BACKUP_REFUSED("with its own kernel", c.kernel_path = "/boot/k");
@@ -3003,7 +3003,7 @@ test_bus_argv(void)
 
 			hfd = mkstemp(huge_f);
 			ASSERT(hfd > 2 && ftruncate(hfd, (off_t)GPU_FW_MAX +
-			    1) == 0, "bus argv: a firmware past GPU_FW_MAX");
+			    1) == 0, "bus argv: firmware past GPU_FW_MAX");
 			(void)unlink(huge_f);
 			cfg.vfio_container = 16;
 			cfg.vfio_group[0] = 17;
@@ -3023,7 +3023,7 @@ test_bus_argv(void)
 			    0, "bus argv: a whole GPU's, firmware too big");
 			for (gi = 0; argv[gi] != NULL; gi++)
 				ASSERT(strcmp(argv[gi], "-i") != 0,
-				    "bus argv: a firmware past GPU_FW_MAX: no -i");
+				    "bus argv: firmware past GPU_FW_MAX: no -i");
 			(void)close(hfd);
 			cfg.vfio_container = cfg.vfio_group[0] = 0;
 			cfg.vfio_fns = NULL;
@@ -8366,7 +8366,7 @@ test_vfio_config(void)
 	/* Its NICs' firmware (mon_netfw.h): -i and -I, only with them. */
 	g = b;
 	ASSERT((g.initrd_fd = memfd_create("netfw", MFD_CLOEXEC)) > 2 &&
-	    write(g.initrd_fd, "070701", 6) == 6, "a firmware archive");
+	    write(g.initrd_fd, "070701", 6) == 6, "firmware archive");
 	(void)strlcpy(g.initrd_hash, "ab", sizeof(g.initrd_hash));
 	ASSERT(session_bus_argv(&g, argv, buf, sizeof(buf)) == 0,
 	    "vfio config: the trunk's argv with its firmware");

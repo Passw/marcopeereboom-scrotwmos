@@ -229,7 +229,7 @@ appliance_media(const char *dir, struct appliance_media *m)
 	if (appliance_release_key(&test) == NULL)
 		return (-1);
 	if (!test && release_notrel)
-		warnx("a release key that is not a release's (not-a-release: "
+		warnx("release key that is not release's (not-a-release: "
 		    "the nightly's): for testing, not for a real machine");
 	if ((m->stub = media_path(dir, APPLIANCE_STUB)) == NULL ||
 	    (m->repo = media_path(dir, APPLIANCE_REPO_NAME)) == NULL ||
@@ -239,18 +239,18 @@ appliance_media(const char *dir, struct appliance_media *m)
 	if (lstat(m->stub, &sb) != 0 || !S_ISREG(sb.st_mode) ||
 	    sb.st_size == 0 || (unsigned long long)sb.st_size >
 	    KEYS_BOOT_BLOB_MAX) {
-		warnx("%s: the stub is not there (a file of 1 to %lu bytes)",
+		warnx("%s: stub is not there (file of 1 to %lu bytes)",
 		    m->stub, KEYS_BOOT_BLOB_MAX);
 		goto out;
 	}
 	m->stubsize = (size_t)sb.st_size;
 	if (repo_is(m->repo) != 0) {
-		warnx("%s: the worlds' repo is not there (make release)",
+		warnx("%s: worlds' repo is not there (make release)",
 		    m->repo);
 		goto out;
 	}
 	if (kernels_is(m->kernels) != 0) {
-		warnx("%s: the VM kernels are not there (make release)",
+		warnx("%s: VM kernels are not there (make release)",
 		    m->kernels);
 		goto out;
 	}
@@ -705,7 +705,7 @@ label_new(void)
 	size_t	 i;
 
 	if (keys_random(r, sizeof(r)) != 0) {
-		warnx("no entropy for an image name");
+		warnx("no entropy for image name");
 		return (NULL);
 	}
 	if ((l = malloc(2 * sizeof(r) + 1)) == NULL) {
@@ -729,9 +729,9 @@ appliance_room(const char *disk, unsigned long long disk_bytes,
 
 	if (disk_bytes >= used + min)
 		return (0);
-	warnx("disk %s: %llu MiB leave no room for %s beside the ESP (%lu "
+	warnx("disk %s: %llu MiB leave no room for %s beside ESP (%lu "
 	    "MiB) and swap (%lu MiB)%s", disk, disk_bytes / mib, what, esp_mib,
-	    swap_mib, swap_mib != 0 ? ": answer a smaller swap" : "");
+	    swap_mib, swap_mib != 0 ? ": answer smaller swap" : "");
 	return (-1);
 }
 
@@ -778,7 +778,7 @@ layout_of(const struct install_answer *ans, const struct appliance_target *t,
 	 */
 	if (appliance_room(t->disk, t->disk_bytes, a->layout.esp_mib,
 	    a->layout.swap_mib, APPLIANCE_SWMDATA_MIN_BYTES +
-	    a->layout.esp_mib * mib, "swmdata and the ESP's twin") != 0)
+	    a->layout.esp_mib * mib, "swmdata and ESP's twin") != 0)
 		return (-1);
 	a->layout.esp = part_name(t->disk, 1);
 	a->layout.swap = swap != 0 ? part_name(t->disk, 2) : NULL;
@@ -795,12 +795,12 @@ appliance_compute(const struct install_answer *ans,
 	/* The layouts the release compiled (doc/design-settings.md, 3). */
 	if ((a->keymap = appliance_keymap_path(a->media.keymaps,
 	    ans->keyboard)) == NULL) {
-		warnx("keyboard %s: the install media has no such layout",
+		warnx("keyboard %s: install media has no such layout",
 		    ans->keyboard);
 		return (-1);
 	}
 	if (strcmp(ans->timezone, "UTC") != 0) {
-		warnx("timezone %s: a dom0 with worlds runs UTC (a zone of "
+		warnx("timezone %s: dom0 with worlds runs UTC (zone of "
 		    "its own is not laid down yet)", ans->timezone);
 		return (-1);
 	}
@@ -923,7 +923,7 @@ appliance_worlds(const struct install_answer *ans, const char *fill,
 			    "rw,noexec,crypt\n", PROVISION_SWMDATA_LABEL,
 			    SESSION_SWMDATA_ROOT) < 0 ||
 			    (a->host[n] = strdup(ans->hostname)) == NULL) {
-				warnx("world %s: its config", aw->name);
+				warnx("world %s: config", aw->name);
 				free(home);
 				return (-1);
 			}
@@ -1042,7 +1042,7 @@ appliance_passfile(const char *flag, const char *file)
 	if (!(in && S_ISFIFO(sb.st_mode)) &&
 	    (!S_ISREG(sb.st_mode) || sb.st_uid != geteuid() ||
 	    (sb.st_mode & 077) != 0 || sb.st_size > APPLIANCE_PASSFILE_MAX)) {
-		warnx("%s %s: a pipe on -, or a regular file of the "
+		warnx("%s %s: pipe on -, or regular file of "
 		    "installer's own, mode 0600 or less, at most %d bytes",
 		    flag, file, APPLIANCE_PASSFILE_MAX);
 		goto fail;
@@ -1246,7 +1246,7 @@ appliance_totp(struct appliance *a, int batch)
 		warnx("totp: no tty; codes not offered");
 		return (0);
 	}
-	if (!asked_yes("totp: codes at the loader, for a phone"))
+	if (!asked_yes("totp: codes at loader, for phone"))
 		return (0);
 	if (rtc_off()) {
 		printf("totp: codes off; swmtool totp on from install stick\n");
@@ -1256,10 +1256,10 @@ appliance_totp(struct appliance *a, int batch)
 		warn("malloc");
 		return (-1);
 	}
-	if ((sec = provision_pages(KEYS_TOTP_BOX_LEN, "the TOTP secrets")) ==
+	if ((sec = provision_pages(KEYS_TOTP_BOX_LEN, "TOTP secrets")) ==
 	    NULL)
 		return (-1);
-	stub = provision_read(AT_FDCWD, a->media.stub, "the stub", 1,
+	stub = provision_read(AT_FDCWD, a->media.stub, "stub", 1,
 	    a->media.stubsize, &n);
 	ok = stub != NULL && keys_random(sec, KEYS_TOTP_BOX_LEN) == 0 &&
 	    totp_phone("dom0-loader", "dom0-login", sec) == 0 &&
@@ -1274,7 +1274,7 @@ appliance_totp(struct appliance *a, int batch)
 	}
 	a->in.totp = a->totp;
 	a->in.totp_len = flen;
-	printf("totp: codes sealed; the install lays them\n");
+	printf("totp: codes sealed; install lays them\n");
 	return (0);
 }
 
@@ -1350,7 +1350,7 @@ shred_part(struct appliance *a, const char *part, int n, const char *name)
 		warn("%s", a->disk);
 		return (-1);
 	}
-	(void)snprintf(what, sizeof(what), "the old partition %d", n);
+	(void)snprintf(what, sizeof(what), "old partition %d", n);
 	rc = zero_out(fd, what, start * 512, len * 512);
 	(void)close(fd);
 	return (rc);
@@ -1390,7 +1390,7 @@ zero_part(const char *path)
 		return (-1);
 	}
 	if (ioctl(fd, BLKGETSIZE64, &bytes) != 0) {
-		warn("the size of %s", path);
+		warn("size of %s", path);
 		(void)close(fd);
 		return (-1);
 	}
@@ -1416,7 +1416,7 @@ appliance_parts(void *arg)
 	 * may be written to those.
 	 */
 	if (ioctl(a->diskfd, BLKGETSIZE64, &bytes) != 0) {
-		warn("the size of %s", a->disk);
+		warn("size of %s", a->disk);
 		return (-1);
 	}
 	twin = ((bytes >> 20) - 1 - a->layout.esp_mib) * 2048ULL;
@@ -1427,7 +1427,7 @@ appliance_parts(void *arg)
 	    NULL ? 3 : 2, data, twin - data) ||
 	    !disk_part_of(a->diskfd, a->layout.twin, a->layout.swap != NULL ?
 	    4 : 3, twin, esp)) {
-		warnx("%s: its partitions are not the ones laid out", a->disk);
+		warnx("%s: partitions are not ones laid out", a->disk);
 		return (-1);
 	}
 	return (zero_part(a->layout.esp) != 0 || zero_part(a->layout.twin) !=
@@ -1495,7 +1495,7 @@ appliance_esp_close(int espfd, const struct timespec ts[2], int need)
 	if (fstat(espfd, &sb) != 0 || disk_part_beside(sb.st_dev,
 	    INSTALL_PART_TWIN, twin, sizeof(twin)) != 0) {
 		if (need) {
-			warnx("the ESP's twin: none beside the ESP");
+			warnx("ESP's twin: none beside ESP");
 			return (-1);
 		}
 		return (0);
@@ -1504,7 +1504,7 @@ appliance_esp_close(int espfd, const struct timespec ts[2], int need)
 	if (appliance_vfat_copy(espfd, twin, ts) != 0) {
 		if (need)
 			return (-1);
-		warnx("the ESP's twin is not written: the next change to the "
+		warnx("ESP's twin is not written: next change to "
 		    "ESP writes it");
 	}
 	return (0);
@@ -1621,13 +1621,13 @@ appliance_laydown(void *arg)
 	 */
 	if (unshare(CLONE_NEWNS) != 0 ||
 	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) {
-		warn("a mount namespace of its own");
+		warn("own mount namespace");
 		return (-1);
 	}
 	/* Every image thin, as large as swmdata: nothing reserved. */
 	if ((fd = open(a->layout.swmdata, O_RDONLY | O_CLOEXEC)) < 0 ||
 	    ioctl(fd, BLKGETSIZE64, &bytes) != 0) {
-		warn("the size of %s", a->layout.swmdata);
+		warn("size of %s", a->layout.swmdata);
 		if (fd >= 0)
 			(void)close(fd);
 		return (-1);
@@ -1705,8 +1705,8 @@ appliance_ram(void)
 		(void)fclose(f);
 	}
 	if (kb == 0)
-		warnx("the machine's RAM is unknown (/proc/meminfo): swap, if "
-		    "auto, is the least");
+		warnx("machine's RAM is unknown (/proc/meminfo): swap, if "
+		    "auto, is least");
 	return (kb * 1024);
 }
 

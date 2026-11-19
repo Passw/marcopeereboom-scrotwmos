@@ -1549,7 +1549,7 @@ f7_why(char *why, size_t len)
 		(void)snprintf(why, len, "no copy of %s at the place",
 		    hours[14]);
 	else if (strstr(c, hours[12]) == NULL)
-		(void)snprintf(why, len, "the copy of %s does not hold boot "
+		(void)snprintf(why, len, "copy of %s does not hold boot "
 		    "12's press", hours[14]);
 	free(c);
 }
@@ -1811,7 +1811,7 @@ sameback_why(char *why, size_t len)
 		goto out;
 	}
 	if (place_tool_net(&nfs_leg_of, "restore", hours[18], NULL,
-	    "adopted, its copies kept") != 0) {
+	    "adopted, copies kept") != 0) {
 		(void)snprintf(why, len, "the restore (see "
 		    "place-restore-nfs.out)");
 		goto out;
@@ -2120,7 +2120,7 @@ dr_why(char *why, size_t len)
 			    "place (see place-list-dr-%s%s.out)", sess, root ?
 			    "root" : "image", sess, root ? "-root" : "");
 		else if (place_tool_net(&dr, "restore", hr, &pr,
-		    "adopted, its copies kept") != 0)
+		    "adopted, copies kept") != 0)
 			(void)snprintf(why, len, "%s's %s at %s not restored "
 			    "(see place-restore-dr.out)", sess, root ? "root" :
 			    "image", hr);
@@ -2193,7 +2193,7 @@ esp_why(char *why, size_t len)
 	(void)snprintf(out, sizeof(out), "%s/esp-restore-sd.out", outdir);
 	if (part_named(loop, "swmdata", sd, sizeof(sd)) != 0 ||
 	    cmd((const char *[]){ swmtool, "esp", "restore", "--esp", sd,
-	    NULL }, NULL, out, CMD_S) == 0 || !has(out, "is not an "
+	    NULL }, NULL, out, CMD_S) == 0 || !has(out, "is not "
 	    "appliance's ESP")) {
 		(void)snprintf(why, len, "swmdata as the ESP not refused (see "
 		    "esp-restore-sd.out)");
@@ -2210,7 +2210,7 @@ esp_why(char *why, size_t len)
 		(void)snprintf(why, len, "the ESP not zeroed");
 	else if (cmd((const char *[]){ swmtool, "esp", "restore", "--esp",
 	    esp, NULL }, NULL, out, CMD_S) != 0 || !has(out, "esp restore: "
-	    "the ESP as it was at ") || !has(out, "esp restore: done"))
+	    "ESP as it was at ") || !has(out, "esp restore: done"))
 		(void)snprintf(why, len, "esp restore (see esp-restore.out)");
 	detach(loop);
 	if (why[0] != '\0')

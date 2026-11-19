@@ -528,7 +528,7 @@ sv_start(const struct sv_kind *k, const char *name, int temp)
 	sv_link_path(k, link, sizeof(link), name, temp);
 	/* A temporary guest's last service let go of before the next. */
 	if (temp && sv_wait_held(dir, 0, SV_WAIT_S) != 0) {
-		warnx("%s: its last runsv holds on", dir);
+		warnx("%s: last runsv holds on", dir);
 		return (-1);
 	}
 	if (sv_lay(k, name, temp) != 0 || sv_link(k, name, temp) != 0 ||

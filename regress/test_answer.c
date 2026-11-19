@@ -309,12 +309,12 @@ test_worlds(void)
 	    refused_with(D W4 NA NA,
 	    "duplicate key: nic_allow[0000:59:00.0]") &&
 	    refused_with(D W4 "nic_allow = 8086:15f3:8086:0000\n",
-	    "needs a PCI address") &&
+	    "needs PCI address") &&
 	    refused_with(D W4 "rom_approve[0000:59:00.0] = x\n",
-	    "not a sha256"),
+	    "not sha256"),
 	    "nic_allow, rom_approve: bad address, ids, digest, twice refused");
-	tally_check(refused_with(B NA, "nic_allow is a dom0's") &&
-	    refused_with(B RA, "rom_approve is a dom0's"),
+	tally_check(refused_with(B NA, "nic_allow is dom0's") &&
+	    refused_with(B RA, "rom_approve is dom0's"),
 	    "nic_allow, rom_approve: refused for a byol");
 	{
 		char	devs[4096];
@@ -473,7 +473,7 @@ test_worlds(void)
 	    "world_users[ab] = a,b\nworld[ab] = ab\n",
 	    "byol takes no worlds: world ab"),
 	    "byol: world keys with no user: the world keys named first");
-	tally_check(refused_with(D, "a dom0 is its worlds, one at least"),
+	tally_check(refused_with(D, "dom0 is worlds, one at least"),
 	    "dom0: no world is refused");
 	tally_check(refused_with(D W4 "packages = shell\n",
 	    "packages is byol's"),
@@ -823,8 +823,8 @@ test_byol_sessions(void)
 	    !parses(B CA "session_gpu[dev-a] = graphics\n") &&
 	    !parses(B CA "session_kind[dev-a] = vm\n"),
 	    "byol: no rescue root, no held GPU, no second kind key");
-	tally_check(refused_with(D W4 CA, "a dom0 takes no byol sessions: "
-	    "session dev-a; a world's is world_session[dev-a]"),
+	tally_check(refused_with(D W4 CA, "dom0 takes no byol sessions: "
+	    "session dev-a; world's is world_session[dev-a]"),
 	    "dom0: a byol session is refused by its name");
 	off = (size_t)snprintf(many, sizeof(many), "%s", B);
 	for (i = 1; i <= INSTALL_BYOL_SESSIONS_MAX; i++)

@@ -794,7 +794,7 @@ if [ "${2:-}" = inner ]; then
 		    $("$QT" quota "$CU" "$_pp" | cut -d' ' -f2)"
 		as "$Q" "$SWMTOOL" ct create q1 img-1 tiny -n none -d 2G \
 		    > "$W/q1.out" 2>&1
-		res QCAP "$? $(grep -c 'past the cap of 2147483648' \
+		res QCAP "$? $(grep -c 'past cap of 2147483648' \
 		    "$W/q1.out")"
 		printf 'memory: 256M\n' > \
 		    /etc/scrotwmos/ct/recipes/sizes/nodisk.yaml
@@ -818,7 +818,7 @@ if [ "${2:-}" = inner ]; then
 		# 1G, 256M and 900M: past 2G.
 		as "$Q" "$SWMTOOL" ct create q4 img-1 tiny -n none -d 900M \
 		    > "$W/q4.out" 2>&1
-		res QSUM "$? $(grep -c 'past the cap' "$W/q4.out")"
+		res QSUM "$? $(grep -c 'past cap' "$W/q4.out")"
 		as "$Q" "$SWMTOOL" ct clone q3 q5 > "$W/q5.out" 2>&1
 		_q5=$(stat -c %g "$CU/ctq/roots/q5" 2>/dev/null)
 		_q5p=$((${_q5:-0} / 65536))
@@ -1129,7 +1129,7 @@ if [ "${C2CLONE:-}" = 0 ] && [ "${SC:-}" = 1074069504 ] &&
 else
 	cat "$W/c2.out"
 	fail "clone: ${C2CLONE:-?}, range ${SC:-?}, record '${C2SUB:-}'," \
-	    "not its range's ${C2OWN:-?}, forwards ${C2FWD:-?}"
+	    "not range's ${C2OWN:-?}, forwards ${C2FWD:-?}"
 fi
 if [ "${C2START:-}" = "0 0" ] &&
     [ "${C2UIDS:-}" = "${S2:-x} ${SC:-x} " ] && [ "${C9:-}" = "1 " ] &&
@@ -1325,7 +1325,7 @@ else
 	fail "create: a cut create's name: '${W3:-}'"
 fi
 if [ "${T1:-}" = "1 " ] &&
-    grep -q "img-t: its tree is not its sum's: not used" "$W/t1.out" &&
+    grep -q "img-t: tree is not sum's: not used" "$W/t1.out" &&
     [ "${T2:-}" = "1 " ] && grep -q "img-n: no sum: not used" "$W/t2.out"
 then
 	pass "create: a tampered image and one with no sum refused"

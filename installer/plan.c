@@ -232,7 +232,7 @@ static const char	plan_preboot_hook[] =
 	"\t    made \"$w\" > \"$sums/$w\" || return 1\n"
 	"\tsync -f \"$d/$w\" \"$sums\" 2>/dev/null || sync\n"
 	"\tif [ -e \"$d/$1\" ] && [ ! -d \"$d/$1\" ]; then\n"
-	"\t\techo \"$0: $1: not a directory on ESP; removed\" >&2\n"
+	"\t\techo \"$0: $1: not directory on ESP; removed\" >&2\n"
 	"\t\trm -f \"$d/$1\" || return 1\n"
 	"\tfi\n"
 	"\tmkdir -p \"$d/$1\" &&\n"
@@ -310,7 +310,7 @@ static const char	plan_preboot_hook[] =
 	"\t*/\"$v\"/*) continue ;;\n"
 	"\tesac\n"
 	"\t[ -f \"/boot/vmlinuz-$v\" ] || [ \"$v\" = \"$gone\" ] ||\n"
-	"\t    echo \"$0: $v: not a root kernel; removed, not booted\" >&2\n"
+	"\t    echo \"$0: $v: not root kernel; removed, not booted\" >&2\n"
 	"\trm -rf \"${d:?}/$v\"\n"
 	"done\n"
 	"for f in \"$sums\"/*; do\n"
@@ -361,9 +361,9 @@ plan_byol_share(const char *target, const char *tool, struct plan *p)
 	char	*share = xasprintf("%s" SESSION_SHARE_ROOT, target);
 	char	*gid = xasprintf("%d", APPLIANCE_SHARE_GID);
 
-	step_cmd(p, "make the share", NULL, "mkdir", "-p", share,
+	step_cmd(p, "make share", NULL, "mkdir", "-p", share,
 	    (char *)NULL);
-	step_cmd(p, "fill the share (swmtool fill share)", NULL, tool,
+	step_cmd(p, "fill share (swmtool fill share)", NULL, tool,
 	    "fill", "share", gid, share, (char *)NULL);
 	free(share);
 	free(gid);
@@ -394,9 +394,9 @@ plan_byol_sessions(const struct install_answer *ans, size_t base,
 	vms = xasprintf("%s" INSTALL_BYOL_DATA "/vm", target);
 	for (i = 0; i < ans->nsession; i++)
 		if (strcmp(ans->session[i].kind, "vm") == 0) {
-			step_cmd(p, "make the VM disks' directory", NULL,
+			step_cmd(p, "make VM disks' directory", NULL,
 			    "mkdir", "-p", vms, (char *)NULL);
-			step_cmd(p, "make the mount point", NULL, "mkdir", "-p",
+			step_cmd(p, "make mount point", NULL, "mkdir", "-p",
 			    mnt, (char *)NULL);
 			break;
 		}
@@ -436,7 +436,7 @@ plan_byol_sessions(const struct install_answer *ans, size_t base,
 			step_cmd(p, "unmount it", NULL, "umount", mnt,
 			    (char *)NULL);
 			p->step[p->n - 1].retries = 10;
-			desc = xasprintf("give %s's disk to its uid", s->name);
+			desc = xasprintf("give %s's disk to uid", s->name);
 			step_cmd(p, desc, NULL, "chown", ugid, at,
 			    (char *)NULL);
 			free(desc);
@@ -534,7 +534,7 @@ static const char	format_script[] =
 	"trap - EXIT\n"
 	"if cryptsetup status \"$m\" >/dev/null 2>&1; then\n"
 	"\tcryptsetup close \"$m\" || :\n"
-	"\techo \"the swap's mapping $m is still there after its close\" >&2\n"
+	"\techo \"swap's mapping $m is still there after close\" >&2\n"
 	"\texit 1\n"
 	"fi\n";
 
@@ -614,7 +614,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 			    "type=swap, uuid=%s, name=\"swap\"\n", swap_mib,
 			    swap_uuid) : xstrdup("");
 
-		step_cmd(p, "partition the disk (GPT: ESP, swap, root)",
+		step_cmd(p, "partition disk (GPT: ESP, swap, root)",
 		    NULL, "sfdisk", disk, (char *)NULL);
 		/* The ESP install's room check counts (appliance_room). */
 		p->step[p->n - 1].input = xasprintf("label: gpt\n"
@@ -635,7 +635,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * to appear (settling udev each poll) before anyone touches them.  The
 	 * arguments are the partition paths; up to ~10s, then fail loudly.
 	 */
-	step_cmd(p, "wait for the partition nodes", NULL,
+	step_cmd(p, "wait for partition nodes", NULL,
 	    "sh", "-c",
 	    "_i=0; while [ $_i -lt 50 ]; do _ok=1; "
 	    "for _d; do [ -b \"$_d\" ] || _ok=0; done; "
@@ -649,7 +649,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * asked (swap_fill), as a dom0's (format_script).  The swap gets a
 	 * new key from /dev/urandom at each boot (crypttab, below).
 	 */
-	step_cmd(p, "format the ESP, fill the swap", NULL, "sh", "-c",
+	step_cmd(p, "format ESP, fill swap", NULL, "sh", "-c",
 	    format_script, "format", esp, esp_id, "-", swap != NULL &&
 	    strcmp(ans->swap_fill, "yes") == 0 ? swap : "-", (char *)NULL);
 	p->step[p->n - 1].clean = 1;
@@ -680,7 +680,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * step is marked secret so its stored copy is wiped when the plan
 	 * is freed.
 	 */
-	step_cmd(p, "encrypt the root (LUKS2, argon2id)",
+	step_cmd(p, "encrypt root (LUKS2, argon2id)",
 	    passphrase,
 	    "cryptsetup", "luksFormat", "--type", "luks2",
 	    "--pbkdf", "argon2id", "--iter-time", INSTALL_ROOT_ITER_MS,
@@ -688,19 +688,19 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	    "--cipher", "aes-xts-plain64", "--key-size", "512",
 	    "--uuid", luks_uuid, "--batch-mode", root, (char *)NULL);
 	step_mark_secret(p);
-	step_cmd(p, "open the encrypted root", passphrase,
+	step_cmd(p, "open encrypted root", passphrase,
 	    "cryptsetup", "open", "--type", "luks2", root, mapname,
 	    (char *)NULL);
 	step_mark_secret(p);
-	step_cmd(p, "format the root (xfs)", NULL,
+	step_cmd(p, "format root (xfs)", NULL,
 	    "mkfs.xfs", "-q", "-f", "-m", xfsuuid, "-L", INSTALL_LABEL_ROOT,
 	    rootdev, (char *)NULL);
 
-	step_cmd(p, "mount the root", NULL,
+	step_cmd(p, "mount root", NULL,
 	    "mount", rootdev, target, (char *)NULL);
-	step_cmd(p, "make the ESP mountpoint", NULL,
+	step_cmd(p, "make ESP mountpoint", NULL,
 	    "mkdir", "-p", efidir, (char *)NULL);
-	step_cmd(p, "mount the ESP", NULL,
+	step_cmd(p, "mount ESP", NULL,
 	    "mount", esp, efidir, (char *)NULL);
 
 	/*
@@ -711,10 +711,10 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * later xbps-install too.  byol is a normal Void on its machine: its
 	 * firmware comes with base-system.
 	 */
-	step_cmd(p, "make the target xbps.d dir", NULL,
+	step_cmd(p, "make target xbps.d dir", NULL,
 	    "mkdir", "-p", xbpsd, (char *)NULL);
 	step_head(p, xstrdup("Void and scrotwmos"));
-	step_write(p, "pin the kernel series to 7.3",
+	step_write(p, "pin kernel series to 7.3",
 	    xasprintf("%s/etc/xbps.d/00-kernel-7.3.conf", target),
 	    xstrdup(
 	    "# generated by swmtool install -- the kernel pinned to 7.3\n"
@@ -730,23 +730,23 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * and the console are words the answer checked; with no console the
 	 * argv ends before it.
 	 */
-	step_cmd(p, "fill the root (swmtool fill byol)", NULL,
+	step_cmd(p, "fill root (swmtool fill byol)", NULL,
 	    tool, "fill", "byol", ans->repo, ans->packages, ans->user,
 	    ans->keyboard, tree, target, ans->serial_console, (char *)NULL);
-	step_write(p, "write the compositor's config, its sessions'",
+	step_write(p, "write compositor's config, sessions'",
 	    xasprintf("%s/etc/scrotwmos/swm-wl.conf", target), xstrdup(conf),
 	    0644);
-	step_cmd(p, "record the config as written (swmtool fill "
+	step_cmd(p, "record config as written (swmtool fill "
 	    "byol-generated)", NULL, tool, "fill", "byol-generated", target,
 	    (char *)NULL);
 	plan_byol_sessions(ans, 0, target, tool, own, kernels, p);
 
 	/* The chroot needs the kernel interfaces bound in. */
-	step_cmd(p, "bind /dev into the target", NULL,
+	step_cmd(p, "bind /dev into target", NULL,
 	    "mount", "--rbind", "/dev", devdir, (char *)NULL);
-	step_cmd(p, "bind /proc into the target", NULL,
+	step_cmd(p, "bind /proc into target", NULL,
 	    "mount", "--rbind", "/proc", procdir, (char *)NULL);
-	step_cmd(p, "bind /sys into the target", NULL,
+	step_cmd(p, "bind /sys into target", NULL,
 	    "mount", "--rbind", "/sys", sysdir, (char *)NULL);
 	/*
 	 * DNS for the chroot -- only an ONLINE install (ans->repo a URL) needs
@@ -754,7 +754,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * in the installer environment and needs none, so a missing source is
 	 * not fatal.
 	 */
-	step_cmd(p, "carry resolv.conf in for the chroot's network", NULL,
+	step_cmd(p, "carry resolv.conf in for chroot's network", NULL,
 	    "cp", "/etc/resolv.conf", resolv, (char *)NULL);
 	p->step[p->n - 1].ignore_fail = 1;
 
@@ -779,7 +779,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * again, asking the passphrase.
 	 */
 	if (swap != NULL)
-		step_write(p, "write the swap's crypttab line",
+		step_write(p, "write swap's crypttab line",
 		    xasprintf("%s/etc/crypttab", target),
 		    xasprintf("# /etc/crypttab -- generated by swmtool install"
 		    "\n" PLAN_SWAP_MAPPER "  PARTUUID=%s  /dev/urandom  "
@@ -787,9 +787,9 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		    0600);
 	/* Dark, the user's choice: the run script reads it (FILL_DARK). */
 	if (strcmp(ans->dark, "yes") == 0)
-		step_write(p, "mark the desktop dark",
+		step_write(p, "mark desktop dark",
 		    xasprintf("%s" FILL_DARK, target), xstrdup(""), 0644);
-	step_write(p, "write the hostname",
+	step_write(p, "write hostname",
 	    xasprintf("%s/etc/hostname", target),
 	    xasprintf("%s\n", ans->hostname), 0644);
 
@@ -806,9 +806,9 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		    xasprintf(" console=tty0 console=%s", sc) : xstrdup("");
 		char		*kdir = xasprintf("%s/etc/kernel", target);
 
-		step_cmd(p, "make the kernel's config dir", NULL,
+		step_cmd(p, "make kernel's config dir", NULL,
 		    "mkdir", "-p", kdir, (char *)NULL);
-		step_write(p, "write the kernel's command line",
+		step_write(p, "write kernel's command line",
 		    xasprintf("%s/cmdline", kdir),
 		    xasprintf("root=UUID=%s ro rootflags=" INSTALL_ROOT_QUOTA
 		    " quiet loglevel=3 video=efifb:nobgrt%s rd.luks.uuid=%s "
@@ -827,7 +827,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * the stub's key, and runit's stage 1 opens each crypttab line again,
 	 * asking the passphrase for a root already open.
 	 */
-	step_write(p, "force the dracut crypt module",
+	step_write(p, "force dracut crypt module",
 	    xasprintf("%s/etc/dracut.conf.d/10-swm-crypt.conf", target),
 	    xstrdup("# generated by swmtool install\n"
 	    "add_dracutmodules+=\" crypt dm rootfs-block \"\n"), 0644);
@@ -847,16 +847,16 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		 * kernel's install and, by the link, its removal; the base's
 		 * reconfigure runs it the first time.
 		 */
-		step_write(p, "write the kernel hook that lays the boot stub",
+		step_write(p, "write kernel hook that lays boot stub",
 		    xasprintf("%s" INSTALL_BYOL_HOOK, target),
 		    xstrdup(plan_preboot_hook), 0755);
 		step_head(p, xstrdup("Boot stub and keys"));
-		step_cmd(p, "make the kernel's remove hooks' dir", NULL,
+		step_cmd(p, "make kernel's remove hooks' dir", NULL,
 		    "mkdir", "-p", rmdir, (char *)NULL);
-		step_cmd(p, "the same hook on a kernel's removal", NULL,
+		step_cmd(p, "same hook on kernel's removal", NULL,
 		    "ln", "-sfn", "../post-install/60-scrotwmos-efi", rmhook,
 		    (char *)NULL);
-		step_cmd(p, "reconfigure the base (kernel, initramfs, stub)",
+		step_cmd(p, "reconfigure base (kernel, initramfs, stub)",
 		    NULL, "chroot", target, "xbps-reconfigure", "-fa",
 		    (char *)NULL);
 		/*
@@ -880,14 +880,14 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		 * password slots out.
 		 */
 		if (strcmp(ans->tpm, "yes") == 0) {
-			step_cmd(p, "the TPM's slot (swmtool preboot tpm ready)",
+			step_cmd(p, "TPM's slot (swmtool preboot tpm ready)",
 			    passphrase, tool, "preboot", "tpm", "ready",
 			    "--esp", efidir, "--root", target, (char *)NULL);
 			step_mark_secret(p);
 		} else if (strcmp(ans->tpm, "password") == 0) {
 			char	*in = xasprintf("%s\n%s\n", ans->user,
 			    passphrase);
-			step_cmd(p, "the TPM and the password's slots "
+			step_cmd(p, "TPM and password's slots "
 			    "(swmtool preboot tpm password)", in, tool,
 			    "preboot", "tpm", "password", "--esp", efidir,
 			    "--root", target, "--luks", root, (char *)NULL);
@@ -903,11 +903,11 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		 * unbootable disk.
 		 */
 		step_cmd(p,
-		    "verify the removable EFI boot file exists (anti-brick)",
+		    "verify removable EFI boot file exists (anti-brick)",
 		    NULL, "test", "-f", bootx64, (char *)NULL);
-		step_cmd(p, "verify the stub has a kernel (anti-brick)", NULL,
+		step_cmd(p, "verify stub has kernel (anti-brick)", NULL,
 		    "test", "-s", list, (char *)NULL);
-		step_cmd(p, "verify the stub has its keys (anti-brick)", NULL,
+		step_cmd(p, "verify stub has keys (anti-brick)", NULL,
 		    "test", "-s", wrap, (char *)NULL);
 		free(rmdir);
 		free(rmhook);
@@ -915,7 +915,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		free(wrap);
 	}
 
-	step_cmd(p, "set the timezone", NULL,
+	step_cmd(p, "set timezone", NULL,
 	    "chroot", target, "ln", "-sf", zone, "/etc/localtime",
 	    (char *)NULL);
 	step_head(p, xstrdup("Login"));
@@ -927,9 +927,9 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * by the fill's sudoers.d/wheel.  Not video: card* stays root's,
 	 * behind the seat; a card with no render node draws with pixman.
 	 */
-	step_cmd(p, "create the kvm group", NULL,
+	step_cmd(p, "create kvm group", NULL,
 	    "chroot", target, "groupadd", "-f", "kvm", (char *)NULL);
-	step_cmd(p, "create the login user", NULL,
+	step_cmd(p, "create login user", NULL,
 	    "chroot", target, "useradd", "-m", "-G", "kvm,wheel",
 	    "-s", "/bin/bash", ans->user, (char *)NULL);
 	/*
@@ -940,7 +940,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * instant chpasswd has consumed it.
 	 */
 	creds = xasprintf("%s:%s\n", ans->user, ans->password_hash);
-	step_cmd(p, "set the login password (hash, off argv)", creds,
+	step_cmd(p, "set login password (hash, off argv)", creds,
 	    "chroot", target, "chpasswd", "--encrypted", (char *)NULL);
 	step_mark_secret(p);
 	explicit_bzero(creds, strlen(creds));	/* step_cmd copied it */
@@ -955,7 +955,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * floats, so the answer file alone does not pin the output.  The
 	 * manifest lands in the config dir the fill made.
 	 */
-	step_cmd(p, "record the package manifest", NULL,
+	step_cmd(p, "record package manifest", NULL,
 	    "chroot", target, "xbps-query", "-l", (char *)NULL);
 	p->step[p->n - 1].outpath =
 	    xasprintf("%s/etc/scrotwmos/install-manifest.txt", target);
@@ -965,12 +965,12 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * tree when this runs; retry the unmount a few times against that
 	 * transient EBUSY rather than fail the whole install.
 	 */
-	step_cmd(p, "unmount the target", NULL,
+	step_cmd(p, "unmount target", NULL,
 	    "umount", "-R", target, (char *)NULL);
 	p->step[p->n - 1].retries = 10;
 
 	/* Close the LUKS mapper so the loop/disk is free for the caller. */
-	step_cmd(p, "close the encrypted root", NULL,
+	step_cmd(p, "close encrypted root", NULL,
 	    "cryptsetup", "close", mapname, (char *)NULL);
 	p->step[p->n - 1].retries = 10;
 	rc = 0;
@@ -1183,7 +1183,7 @@ static const char	part_script[] =
 	"_i=0\n"
 	"until [ -b \"$esp\" ] && [ -b \"$swmdata\" ] && [ -b \"$twin\" ] &&\n"
 	"    { [ \"$swap\" = - ] || [ -b \"$swap\" ]; }; do\n"
-	"\t[ $_i -lt 50 ] || { echo \"the partitions never appeared\" >&2; "
+	"\t[ $_i -lt 50 ] || { echo \"partitions never appeared\" >&2; "
 	"exit 1; }\n"
 	"\tsleep 0.2\n"
 	"\t_i=$((_i + 1))\n"

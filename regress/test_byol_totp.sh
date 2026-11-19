@@ -251,7 +251,7 @@ cp "$W/kf.d" "$KF"
 drive "$W/old.log" ttest "$SW preboot tpm phrase --esp $E"
 cp "$W/kf.1" "$KF"
 drive "$W/new.log" ttest "$SW preboot tpm phrase --esp $E"
-[ "$K1" != "$KD" ] && grep -q "not a login" "$W/old.log" &&
+[ "$K1" != "$KD" ] && grep -q "not login" "$W/old.log" &&
     grep -q "RECOVERY PHRASE" "$W/new.log" &&
     pass "totp: on, a new KEK: D's slots rewrapped, the old KEK opens none" ||
     { sed 's/^/    /' "$W/old.log" "$W/new.log"; fail "totp: the old KEK"; }
@@ -267,7 +267,7 @@ drive "$W/new.log" ttest "$SW preboot tpm phrase --esp $E"
     pass "totp: tpm seal keeps the secrets" ||
     { sed 's/^/    /' "$W/seal.log"; fail "totp: tpm seal dropped them"; }
 
-(P="not the password"; drive "$W/offno.log" ttest \
+(P="not password"; drive "$W/offno.log" ttest \
     "$SW preboot tpm totp off --esp $E")
 [ "$(size $KF)" = 72 ] && [ "$(size "$SF")" = $((S0 + 40)) ] &&
     pass "totp: off without the login's password: refused" ||
@@ -283,7 +283,7 @@ K2=$(kek)
     pass "totp: off, a new KEK" || fail "totp: off kept the KEK"
 
 "$SW" preboot tpm totp --esp "$E" < /dev/null > "$W/tty.log" 2>&1
-[ $? -ne 0 ] && grep -q "not a tty" "$W/tty.log" && [ "$(kek)" = "$K2" ] &&
+[ $? -ne 0 ] && grep -q "no tty" "$W/tty.log" && [ "$(kek)" = "$K2" ] &&
     pass "totp: no tty: refused, nothing shown" ||
     { sed 's/^/    /' "$W/tty.log"; fail "totp: no tty"; }
 
@@ -344,7 +344,7 @@ printf 'ttest\n%s\n' "$P" | "$SW" preboot tpm password off --esp "$E" \
     { sed 's/^/    /' "$W/on2.log" "$W/b3.log"; fail "totp: kept in B"; }
 
 # B to A: tpm off asks the password as tpm on does.
-printf 'not the password\n' | "$SW" preboot tpm off --esp "$E" \
+printf 'not password\n' | "$SW" preboot tpm off --esp "$E" \
     > "$W/aoffno.log" 2>&1
 [ -f "$KF" ] && grep -q "wrong password" "$W/aoffno.log" &&
     pass "tpm off without the password: refused" ||

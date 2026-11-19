@@ -65,7 +65,7 @@ preboot_usage(void)
 {
 	fprintf(stderr, "usage: swmtool preboot make <esp> <user> "
 	    "<luks-device>\n"
-	    "       (the disk's passphrase on stdin)\n"
+	    "       (disk's passphrase on stdin)\n"
 	    "       swmtool preboot passwd [--esp <dir>] [--luks <dev>] "
 	    "<user>\n"
 	    "       swmtool preboot tpm on|off|password|password off|seal|"
@@ -75,7 +75,7 @@ preboot_usage(void)
 	    "       swmtool preboot tpm seal --esp <dir> --root <dir>\n"
 	    "       swmtool preboot tpm password --esp <dir> --root <dir> "
 	    "--luks <dev>\n"
-	    "       (the password on stdin)\n");
+	    "       (password on stdin)\n");
 }
 
 /* The passphrase: stdin's first line, without its newline. */
@@ -90,15 +90,15 @@ read_pass(char pass[KEYS_WORLD_PASS_MAX + 2])
 	}
 	n = strcspn(pass, "\n");
 	if (pass[n] != '\n' && !feof(stdin)) {
-		warnx("preboot: the passphrase is longer than %d bytes",
+		warnx("preboot: passphrase is longer than %d bytes",
 		    KEYS_WORLD_PASS_MAX);
 		return (-1);
 	}
 	pass[n] = '\0';
 	if (!provision_pass_ok(pass)) {
 		/* The stub types printable ASCII only: keys.wrap must open. */
-		warnx("preboot: the passphrase is not %d to %d bytes of "
-		    "printable ASCII, all the boot prompt can type",
+		warnx("preboot: passphrase is not %d to %d bytes of "
+		    "printable ASCII, all boot prompt can type",
 		    INSTALL_PASSPHRASE_MIN, KEYS_WORLD_PASS_MAX);
 		return (-1);
 	}
@@ -139,7 +139,7 @@ preboot_make(const char *esp, const char *user, const char *dev)
 
 	if (strcmp(user, KEYS_RESCUE_USER) == 0 ||
 	    !stub_typeable(user, 1, KEYS_WORLD_USER_MAX)) {
-		warnx("preboot: %s: not a login name the prompt can take",
+		warnx("preboot: %s: not login name prompt can take",
 		    user);
 		return (-1);
 	}
@@ -174,7 +174,7 @@ preboot_make(const char *esp, const char *user, const char *dev)
 	if (keys_blob_name(master, KEYS_BLOB_DISK, NULL, name) != 0 ||
 	    (blen = keys_blob_seal(master, name, disk, sizeof(disk), blob,
 	    sizeof(blob))) == 0) {
-		warnx("preboot: the disk key's blob");
+		warnx("preboot: disk key's blob");
 		goto out;
 	}
 
@@ -198,8 +198,8 @@ preboot_make(const char *esp, const char *user, const char *dev)
 	    provision_replace_at(dirfd, PROVISION_WRAP_NAME, wrap, wlen,
 	    NULL) != 0)
 		goto out;
-	printf("preboot: keys.wrap (%s, %s) and the disk key in %s; the "
-	    "disk key is a keyslot of %s\n", user, KEYS_RESCUE_USER, path,
+	printf("preboot: keys.wrap (%s, %s) and disk key in %s; "
+	    "disk key is keyslot of %s\n", user, KEYS_RESCUE_USER, path,
 	    dev);
 	rc = 0;
 out:
@@ -369,7 +369,7 @@ preboot_slot_put(const char *dev, const char *slot, const struct secret *by,
 	if (preboot_disk_takes(dev, slot, key))
 		return (0);
 	if (preboot_disk_takes(dev, slot, by)) {
-		warnx("%s: keyslot %s holds the adding key; nothing changed",
+		warnx("%s: keyslot %s holds adding key; nothing changed",
 		    dev, slot);
 		return (-1);
 	}
@@ -459,7 +459,7 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 	int		 rc = -1;
 
 	if (geteuid() != 0) {
-		warnx("preboot passwd: as root (it writes the login's "
+		warnx("preboot passwd: as root (it writes login's "
 		    "password, the ESP and the disk's keyslot)");
 		return (-1);
 	}
@@ -492,12 +492,12 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 	    (n2 = ask_secret("Again")) == NULL)
 		goto out;
 	if (strcmp(n1, n2) != 0) {
-		warnx("preboot passwd: the two differ; nothing changed");
+		warnx("preboot passwd: two differ; nothing changed");
 		goto out;
 	}
 	if (!provision_pass_ok(n1)) {
 		warnx("preboot passwd: %d to %d bytes of printable ASCII, all "
-		    "the boot prompt can type; nothing changed",
+		    "boot prompt can type; nothing changed",
 		    INSTALL_PASSPHRASE_MIN, KEYS_WORLD_PASS_MAX);
 		goto out;
 	}
@@ -524,8 +524,8 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 	    !preboot_disk_takes(dev, NULL, &nk) &&
 	    !(bydk = preboot_disk_key(dirfd, mu, &dk) == 0 &&
 	    preboot_disk_takes(dev, NULL, &dk))) {
-		warnx("preboot passwd: %s opens with neither the password now "
-		    "nor the new one; nothing changed", dev);
+		warnx("preboot passwd: %s opens with neither password now "
+		    "nor new one; nothing changed", dev);
 		goto out;
 	}
 	if (preboot_login_passwd("", user, n1) != 0) {
@@ -539,31 +539,31 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 		/* A header back from its stripped copy: the password's slot. */
 		if (preboot_slot_put(dev, INSTALL_ROOT_KEYSLOT, &dk, &nk,
 		    1) != 0) {
-			warnx("preboot passwd: the login takes the new password, "
-			    "the disk its key alone: run swmtool preboot passwd "
-			    "again, with the same new password");
+			warnx("preboot passwd: login takes new password, "
+			    "disk key alone: run swmtool preboot passwd "
+			    "again, with same new password");
 			goto out;
 		}
-		printf("preboot passwd: the disk takes the new password again "
-		    "(its header from a copy with the disk key alone)\n");
+		printf("preboot passwd: disk takes new password again "
+		    "(header from copy with disk key alone)\n");
 	} else if (!on)
-		printf("preboot passwd: the disk takes the new password "
+		printf("preboot passwd: disk takes new password "
 		    "already\n");
 	else if (run_tool("luksChangeKey", change, NULL) != 0) {
-		warnx("preboot passwd: the login takes the new password, the "
-		    "disk and the boot the old: run swmtool preboot passwd "
-		    "again, with the same new password");
+		warnx("preboot passwd: login takes new password, "
+		    "disk and boot old: run swmtool preboot passwd "
+		    "again, with same new password");
 		goto out;
 	}
 	if (provision_replace_at(dirfd, PROVISION_WRAP_NAME, wrap, wlen,
 	    NULL) != 0) {
-		warnx("preboot passwd: the login and the disk take the new "
-		    "password, the boot the old: run swmtool preboot passwd "
-		    "again, with the same new password");
+		warnx("preboot passwd: login and disk take new "
+		    "password, boot old: run swmtool preboot passwd "
+		    "again, with same new password");
 		goto out;
 	}
-	printf("preboot passwd: the login, %sthe boot (%s, %s) take the new "
-	    "password\n", tpm == NULL ? "the disk and " : "", user,
+	printf("preboot passwd: login, %sboot (%s, %s) take new "
+	    "password\n", tpm == NULL ? "disk and " : "", user,
 	    KEYS_RESCUE_USER);
 	rc = 0;
 out:

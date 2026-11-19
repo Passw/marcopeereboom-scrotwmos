@@ -615,7 +615,7 @@ room_in(void *arg)
 	const struct room	*r = arg;
 
 	return (appliance_room("/dev/fake", r->disk, INSTALL_BYOL_ESP_MIB,
-	    r->swap, INSTALL_BYOL_ROOT_MIN, "the root"));
+	    r->swap, INSTALL_BYOL_ROOT_MIN, "root"));
 }
 
 /* An appliance from answer and release, for a disk and RAM; 0, or -1. */
@@ -1222,7 +1222,7 @@ struct files {
 	const char	*root;
 	int		 home;
 	int		 rescue;
-	int		 norepo;	/* the worlds' repo not there */
+	int		 norepo;	/* worlds' repo not there */
 	int		 nokern;	/* the VM kernels not there */
 };
 
@@ -1325,10 +1325,10 @@ byol_sessions_lay(const char *conf, const struct install_answer *ans)
 	    "0123abcd-0000-4000-8000-00000000beef", "a1b2c3d4", 0, NULL,
 	    &pl) != 0)
 		return (-1);
-	for (k = 0; k < pl.n && strcmp(pl.step[k].desc, "write the "
-	    "compositor's config, its sessions'") != 0; k++)
+	for (k = 0; k < pl.n && strcmp(pl.step[k].desc, "write "
+	    "compositor's config, sessions'") != 0; k++)
 		;
-	for (last = k; last < pl.n && strcmp(pl.step[last].desc, "fill the "
+	for (last = k; last < pl.n && strcmp(pl.step[last].desc, "fill "
 	    "share (swmtool fill share)") != 0; last++)
 		;
 	if (last == pl.n) {
@@ -3114,7 +3114,7 @@ passwd_legs(struct built *b)
 	pid_t		pid;
 	int		ok, hold, st;
 
-	TEST("passwd: the new password opens the world, the old no more");
+	TEST("passwd: new password opens the world, the old no more");
 	if (esp_at("pw1", UP_VERSION, UP_DATE, 0, "") != 0)
 		errx(1, "esp_at pw1");
 	at("pw1", e, sizeof(e));
@@ -3151,14 +3151,14 @@ passwd_legs(struct built *b)
 	TEST("passwd refused: an empty new password");
 	cw.old = "a-new-one-42";
 	cw.new = "";
-	if (chpw_refused(&cw, "the new password must be 1-", buf,
+	if (chpw_refused(&cw, "new password must be 1-", buf,
 	    sizeof(buf)))
 		PASS();
 	else
 		FAILM("taken");
 	TEST("passwd refused: a new password the stub cannot type");
 	cw.new = "caf\xc3\xa9-cafe";
-	if (chpw_refused(&cw, "the new password must be 1-", buf,
+	if (chpw_refused(&cw, "new password must be 1-", buf,
 	    sizeof(buf)))
 		PASS();
 	else
@@ -3195,7 +3195,7 @@ passwd_legs(struct built *b)
 
 		_exit(session_caps_drop_phase2(0) == 0 &&
 		    setrlimit(RLIMIT_MEMLOCK, &rl) == 0 &&
-		    chpw_refused(&cw, "mlock the world's master", buf,
+		    chpw_refused(&cw, "mlock world's master", buf,
 		    sizeof(buf)) ? 0 : 1);
 	}
 	if (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
@@ -3242,8 +3242,8 @@ passwd_legs(struct built *b)
 	memset(&t, 0, sizeof(t));
 	ok = unwrap(e, users[0], passes[0], m0) == 0 &&
 	    caught(chpw_run, &cw, buf, sizeof(buf)) != 0 && cw.wiped &&
-	    strstr(buf, "remove a stale blob") != NULL &&
-	    strstr(buf, "keys.wrap is not written; the old password still "
+	    strstr(buf, "remove stale blob") != NULL &&
+	    strstr(buf, "keys.wrap is not written; old password still "
 	    "opens it") != NULL && strstr(buf, "marco") == NULL &&
 	    unwrap(e, users[0], passes[0], m1) == 0 &&
 	    memcmp(m0, m1, sizeof(m0)) == 0 &&
@@ -3269,8 +3269,8 @@ passwd_legs(struct built *b)
 		errx(1, "unwrap pw3");
 	cw.esp = "pw3";
 	memset(&t, 0, sizeof(t));
-	ok = chpw_denied(&cw, __NR_fsync, "keys.wrap may hold the new wrap: "
-	    "try the new password, then the password now") &&
+	ok = chpw_denied(&cw, __NR_fsync, "keys.wrap may hold new wrap: "
+	    "try new password, then password now") &&
 	    unwrap(e, users[0], "another-one-7", m1) == 0 &&
 	    memcmp(m0, m1, sizeof(m0)) == 0 &&
 	    unwrap(e, users[0], passes[0], m1) != 0 && !has_new("pw3") &&
@@ -3295,7 +3295,7 @@ passwd_legs(struct built *b)
 		errx(1, "unwrap pw5");
 	cw.esp = "pw5";
 	memset(&t, 0, sizeof(t));
-	ok = chpw_denied(&cw, RENAME_NR, "keys.wrap is not written; the old "
+	ok = chpw_denied(&cw, RENAME_NR, "keys.wrap is not written; old "
 	    "password still opens it") &&
 	    unwrap(e, users[0], passes[0], m1) == 0 &&
 	    memcmp(m0, m1, sizeof(m0)) == 0 &&
@@ -3338,20 +3338,20 @@ passwd_on_install(char *espdev, const char *efi, const char *mnt)
 	    users[0], passes[0], users[1]);
 	puts_to(pf, lines, 0600);
 	rc = run_log("lpw0", NULL, NULL, pv);
-	ok = rc != 0 && logged("lpw0", "line 2: not the same username");
+	ok = rc != 0 && logged("lpw0", "line 2: not same username");
 	/* An empty new password: refused before the advice to take it. */
 	(void)snprintf(lines, sizeof(lines), "%s %s\n%s \n", users[0],
 	    passes[0], users[0]);
 	puts_to(pf, lines, 0600);
 	rc = run_log("lpw1", NULL, NULL, pv);
-	ok = ok && rc != 0 && logged("lpw1", "the new password must be 1-") &&
+	ok = ok && rc != 0 && logged("lpw1", "new password must be 1-") &&
 	    !logged_quiet("lpw1", "WEAK PASSWORD");
 	(void)snprintf(lines, sizeof(lines), "%s %s\n%s a-new-one-42\n",
 	    users[0], passes[0], users[0]);
 	puts_to(pf, lines, 0600);
 	rc = run_log("lpw", NULL, NULL, pv);
 	ok = ok && rc == 0 &&
-	    logged("lpw", "passwd: the new password opens") &&
+	    logged("lpw", "passwd: new password opens") &&
 	    !mounted_under(dir) &&
 	    mount(espdev, mnt, "vfat", MS_RDONLY, NULL) == 0 &&
 	    unwrap(mnt, users[0], "a-new-one-42", m) == 0 &&
@@ -3950,7 +3950,7 @@ point_legs(const char *espdev, const char *store, const char *pf,
 	    faccessat(in, pp, F_OK, 0) == 0;
 	ok = ok && point_run("lp3", espdev, pf, w_point, "1", users[0],
 	    passes[0], 0) == 0 &&
-	    logged("lp3", "its point of") &&
+	    logged("lp3", "point of") &&
 	    stat("/mnt/marco/point", &sb) == 0 &&
 	    stat("/mnt/marco/home/after-point", &sb) == 0 &&
 	    stat("/mnt/marco/point/after-point", &sb) != 0 &&
@@ -3963,10 +3963,10 @@ point_legs(const char *espdev, const char *store, const char *pf,
 	    logged("lp5", "no point 2: swmtool points lists 1") &&
 	    stat("/mnt/marco", &sb) != 0 && count_maps() == maps;
 	ok = ok && point_run("lp6", espdev, pf, w_point, "today", users[0],
-	    passes[0], 0) == 2 && logged("lp6", "not a number") &&
+	    passes[0], 0) == 2 && logged("lp6", "not number") &&
 	    point_run("lp7",
 	    espdev, pf, w_point, h, users[0], passes[0], 0) == 2 &&
-	    logged("lp7", "not a number");
+	    logged("lp7", "not number");
 	/*
 	 * points --back (the rollback), with point 2 the hour before's, the
 	 * home without the file as point 1 is.  A fault between the anchor
@@ -3986,8 +3986,8 @@ point_legs(const char *espdev, const char *store, const char *pf,
 		    O_CLOEXEC, 0600)) >= 0 && close(fd) == 0;
 		(void)setenv("SWM_FAULT", "home-mid", 1);
 		ok = ok && point_run("lr0", espdev, pf, w_back, "2", users[0],
-		    passes[0], 0) == 1 && logged("lr0", "stopped between the "
-		    "anchor and the home") && faccessat(in, an, F_OK, 0) != 0;
+		    passes[0], 0) == 1 && logged("lr0", "stopped between "
+		    "anchor and home") && faccessat(in, an, F_OK, 0) != 0;
 		(void)unsetenv("SWM_FAULT");
 		ok = ok && open_run("lr1", espdev, pf, "open", users[0],
 		    passes[0], 0) == 0 &&
@@ -3995,7 +3995,7 @@ point_legs(const char *espdev, const char *store, const char *pf,
 		    open_run("lr2", espdev, pf, "close", users[0], "", 0) == 0;
 		ok = ok && point_run("lr3", espdev, pf, w_back, "2", users[0],
 		    passes[0], 0) == 0 &&
-		    logged("lr3", "the home is point 2's") &&
+		    logged("lr3", "home is point 2's") &&
 		    open_run("lr4", espdev, pf, "open", users[0], passes[0],
 		    0) == 0 && stat("/mnt/marco/home/after-point", &sb) != 0 &&
 		    open_run("lr5", espdev, pf, "close", users[0], "", 0) == 0;
@@ -4280,7 +4280,7 @@ root_point_legs(const char *espdev, const char *store, const char *pf,
 		    (char *)users[3], NULL };
 
 		ok = ok && run_log("lrt5", NULL, NULL, av2) == 1 &&
-		    logged("lrt5", "a VM session's root is its disk");
+		    logged("lrt5", "VM session's root is disk");
 	}
 	(void)snprintf(cred, sizeof(cred), "%s %s\n", users[0], passes[0]);
 	puts_to(pf, cred, 0600);
@@ -4365,7 +4365,7 @@ phrase_legs(const char *espdev, const char *pf, const char *store,
 	ok = ok && place_rec_store(sfd, name, master, &r) == 0 &&
 	    session_store_stamp(sfd) == 0;
 	ok = ok && script_run("lph0", "", NULL, av) == 1 &&
-	    logged("lph0", "shown on a terminal alone") &&
+	    logged("lph0", "shown on terminal alone") &&
 	    !logged_quiet("lph0", first);
 	(void)snprintf(line, sizeof(line), "%s %s\n", users[0], "wrong");
 	puts_to(pf, line, 0600);
@@ -4450,13 +4450,13 @@ place_legs(const char *espdev, const char *pf, const char *store,
 	av[2] = (char *)"init";
 	av[12] = img;
 	ok = ok && run_log("lp13", NULL, NULL, av) == 1 &&
-	    logged("lp13", "the session has a place");
+	    logged("lp13", "session has place");
 	/* A reinstall: the record gone, the place's header there. */
 	ok = ok && (sfd = open(store, O_RDONLY | O_DIRECTORY |
 	    O_CLOEXEC)) >= 0 && point_path(master, "record", rec,
 	    sizeof(rec)) == 0 && unlinkat(sfd, rec, 0) == 0 &&
 	    run_log("lp14", NULL, NULL, av) == 0 &&
-	    logged("lp14", "adopted, its copies kept");
+	    logged("lp14", "adopted, copies kept");
 	/*
 	 * A VM session's place (doc/design-points-later.md, A): its header
 	 * holds the disk's own key (keys_data_key of its label under the
@@ -4531,7 +4531,7 @@ place_legs(const char *espdev, const char *pf, const char *store,
 		ok = ok && run_log("lp1r", NULL, NULL, ar) == 1 &&
 		    logged("lp1r", "no copy of") &&
 		    run_log("lp1s", NULL, NULL, av) == 1 &&
-		    logged("lp1s", "the session has a place");
+		    logged("lp1s", "session has place");
 		ok = ok && open_run("lpf0", espdev, pf, "open", users[0],
 		    passes[0], 1) == 0 && (fd = open("/mnt/marco/home/"
 		    "before-restore", O_WRONLY | O_CREAT | O_CLOEXEC, 0644)) >=
@@ -4554,10 +4554,10 @@ place_legs(const char *espdev, const char *pf, const char *store,
 		if (ok && (fd = run_log("lpf2", NULL, NULL, af)) != 1) {
 			printf("    a foreign copy's restore: exit %d, not 1 "
 			    "(lpf2)\n", fd);
-			(void)log_holds("lpf2", "does not open as a home", 1);
+			(void)log_holds("lpf2", "does not open as home", 1);
 			ok = 0;
 		}
-		ok = ok && logged("lpf2", "does not open as a home") &&
+		ok = ok && logged("lpf2", "does not open as home") &&
 		    open_run("lpf3", espdev, pf, "open", users[0], passes[0],
 		    0) == 0 && stat("/mnt/marco/home/before-restore", &sb) ==
 		    0 && open_run("lpf4", espdev, pf, "close", users[0], "",
@@ -4635,7 +4635,7 @@ open_legs(const char *espdev, const char *smnt, const char *store,
 	rc = open_run("lo0", espdev, pf, "open", users[0], passes[0], 0);
 	fd = open("/mnt/marco/root/x", O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
 	if (rc != 0 || fd >= 0 || errno != EROFS ||
-	    !logged("lo0", "the world is open, read-only") ||
+	    !logged("lo0", "world is open, read-only") ||
 	    stat("/mnt/marco/root/mark", &sb) != 0 ||
 	    stat("/mnt/marco/home", &sb) != 0 ||
 	    sb.st_uid != APPLIANCE_SESSION_UID || logged_quiet("lo0", "slot"))
@@ -4643,7 +4643,7 @@ open_legs(const char *espdev, const char *smnt, const char *store,
 	if (fd >= 0)
 		(void)close(fd);
 	if (open_run("lo1", espdev, pf, "open", users[0], passes[0], 0) !=
-	    1 || !logged("lo1", "the world is open already") ||
+	    1 || !logged("lo1", "world is open already") ||
 	    stat("/mnt/marco/root/mark", &sb) != 0)
 		bad |= 1 << 1;
 	{
@@ -4655,7 +4655,7 @@ open_legs(const char *espdev, const char *smnt, const char *store,
 			bad |= 1 << 1;
 	}
 	if (open_run("lo3", espdev, pf, "close", users[0], "", 0) != 0 ||
-	    !logged("lo3", "the world is closed") ||
+	    !logged("lo3", "world is closed") ||
 	    stat("/mnt/marco", &sb) == 0 || count_maps() != maps ||
 	    !store_one_time(store))
 		bad |= 1 << 2;
@@ -4679,7 +4679,7 @@ open_legs(const char *espdev, const char *smnt, const char *store,
 	if ((fd = open(img, O_RDONLY | O_CLOEXEC)) < 0 ||
 	    flock(fd, LOCK_EX | LOCK_NB) != 0 ||
 	    open_run("lo8", espdev, pf, "open", users[1], passes[1], 0) != 1 ||
-	    !logged("lo8", "open: the root: in use") ||
+	    !logged("lo8", "open: root: in use") ||
 	    stat("/mnt/marcob", &sb) == 0 || count_maps() != maps)
 		bad |= 1 << 5;
 	if (fd >= 0)
@@ -4714,9 +4714,9 @@ open_legs(const char *espdev, const char *smnt, const char *store,
 	    (fd = open("/mnt/f2/.root", O_WRONLY | O_CREAT | O_CLOEXEC,
 	    0600)) < 0 || close(fd) != 0 ||
 	    open_run("lo11", espdev, pf, "close", "f1", "", 0) != 1 ||
-	    !logged("lo11", "the root's node is not open's") ||
+	    !logged("lo11", "root's node is not open's") ||
 	    open_run("lo12", espdev, pf, "close", "f2", "", 0) != 1 ||
-	    !logged("lo12", "the root's node is not open's") ||
+	    !logged("lo12", "root's node is not open's") ||
 	    access("/mnt/f1/.root", F_OK) == 0 ||
 	    access("/mnt/f2/.root", F_OK) == 0 || count_maps() != maps ||
 	    stat(store, &sb) != 0)
@@ -4798,7 +4798,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	    root_standin(smnt, master, roots[0]) == 0;
 	h0 = dev_hash(espdev);
 	rc = run_log("la0", NULL, NULL, av);
-	ok = ok && rc == 0 && logged("la0", "SWM_XBPS: a test hook") &&
+	ok = ok && rc == 0 && logged("la0", "SWM_XBPS: test hook") &&
 	    logged("la0", "xbps: done") &&
 	    logged("la0", "htop: ok\n") &&
 	    !logged_quiet("la0", "standin:") &&
@@ -5564,7 +5564,7 @@ share_back_legs(const char *dev, const char *smnt,
 	ok = ok && run_log("lsb1", NULL, NULL, (char *[]){ swmtool, w_points,
 	    (char *)"--share", w_back, (char *)"1", w_esp, espdev,
 	    w_passwords, pf, (char *)"marco", NULL }) == 0 &&
-	    logged("lsb1", "the share is point 1's") &&
+	    logged("lsb1", "share is point 1's") &&
 	    file_sum(in, lab, &s) == 0 && s == s_old &&
 	    fstatat(in, lab, &sa, 0) == 0 && sa.st_uid == sb.st_uid &&
 	    sa.st_gid == sb.st_gid && sa.st_mode == sb.st_mode;
@@ -5574,7 +5574,7 @@ share_back_legs(const char *dev, const char *smnt,
 	ok = ok && run_log("lsb2", NULL, NULL, (char *[]){ swmtool, w_points,
 	    (char *)"--share", w_esp, espdev, w_passwords, pf,
 	    (char *)"rescue", NULL }) == 1 &&
-	    logged("lsb2", "the world has no share");
+	    logged("lsb2", "world has no share");
 	/*
 	 * swmtool passwd with swmdata open: ab's place record (a USB
 	 * place, its header under the password now) re-wrapped at once:
@@ -5610,7 +5610,7 @@ share_back_legs(const char *dev, const char *smnt,
 		puts_to(pf, "marco banana12\nmarco kiwi1234\n", 0600);
 		ok = ok && run_log("lsb3", NULL, NULL, (char *[]){ swmtool,
 		    w_passwd, w_esp, espdev, w_passwords, pf, NULL }) == 0 &&
-		    logged("lsb3", "1 place to the new password") &&
+		    logged("lsb3", "1 place to new password") &&
 		    place_rec_load(dfd, PLACE_REC, tm, &nr) == 0 &&
 		    (nr.flags & KEYS_PLACE_PENDING) && nr.place.gen == 2 &&
 		    memcmp(nr.old, r.place.master, sizeof(nr.old)) == 0 &&
@@ -6132,7 +6132,7 @@ rekey_legs(struct built *b)
 	h0 = dev_hash(p);
 	rc = ok ? tty_passwords(&tl) : -1;
 	ok = ok && rc == 1 && strstr(tl.err, "another world on this box "
-	    "holds the world's keys") != NULL && dev_hash(p) == h0 &&
+	    "holds world's keys") != NULL && dev_hash(p) == h0 &&
 	    h0 != 0 && conf_images_in(oconf, store, 1);
 	if (!ok)
 		printf("\n    refusal: exit %d; stdout:\n%s    stderr:\n%s", rc,
@@ -6178,8 +6178,8 @@ rekey_legs(struct built *b)
 		printf("\n    cut off: exit %d; stdout:\n%s    stderr:\n%s", rc,
 		    tl.out, tl.err);
 	rc = ok ? tty_passwords(&tl) : -1;
-	ok = ok && rc == 0 && strstr(tl.out, "place world: the world is its "
-	    "own already.  Its images") != NULL &&
+	ok = ok && rc == 0 && strstr(tl.out, "place world: world already "
+	    "this box's.  Images") != NULL &&
 	    strstr(tl.out, "--session ") != NULL;
 	if (!ok)
 		printf("\n    restore: exit %d; stdout:\n%s    stderr:\n%s", rc,
@@ -6246,7 +6246,7 @@ rekey_legs(struct built *b)
 	(void)snprintf(p, sizeof(p), "%sp1", dev);
 	h0 = dev_hash(p);
 	rc = ok ? tty_passwords(&tl) : -1;
-	ok = ok && rc == 0 && strstr(tl.out, "the world is its own already") !=
+	ok = ok && rc == 0 && strstr(tl.out, "world already this box's") !=
 	    NULL && dev_hash(p) == h0;
 	if (!ok)
 		printf("\n    again: exit %d; stdout:\n%s    stderr:\n%s", rc,
@@ -6391,8 +6391,8 @@ byol_header_legs(void)
 	    old, nw, nw, swmtool, esp, dev, lg);
 	ok = ok && (st = ns_sh(cmd, etc, "/etc", NULL, MS_BIND, NULL)) !=
 	    -1 && WIFEXITED(st) && WEXITSTATUS(st) == 0 &&
-	    logged("lbh", "the disk takes the new password again") &&
-	    logged("lbh", "the login, the disk and the boot") &&
+	    logged("lbh", "disk takes new password again") &&
+	    logged("lbh", "login, disk and boot") &&
 	    !logged_quiet("lbh", old) && !logged_quiet("lbh", nw);
 	if (!ok && st != -1)
 		printf("\n    preboot passwd: wait status %#x\n", st);
@@ -6658,7 +6658,7 @@ share_wizard_legs(void)
 	ni = store_blobs_of(store, 2 * APPLIANCE_LABEL_BYTES, -1);
 	ok = ok && sw_run("lsw0", p, "ann apple123\nannb grape123\n", "join",
 	    "ann", "work") == 0 &&
-	    logged("lsw0", "share: work in the share at the next boot; its "
+	    logged("lsw0", "share: work in share at next boot; "
 	    "data is kept") && !logged_quiet("lsw0", "annb") &&
 	    /* Before anything here reads the store, and moves an atime. */
 	    store_one_time(store) && sw_snap(p, esp, store, &s1) == 0 &&
@@ -6743,8 +6743,8 @@ share_wizard_legs(void)
 	TEST("swmtool share part: ab out; its share, blob and data kept");
 	ok = ok && sw_run("lsw2", p, "marco banana12\nmarcob cherry12\n",
 	    "part", "marco", "ab") == 0 &&
-	    logged("lsw2", "share: ab out of the share at the next boot; "
-	    "its data is kept") && store_one_time(store) &&
+	    logged("lsw2", "share: ab out of share at next boot; "
+	    "data is kept") && store_one_time(store) &&
 	    sw_snap(p, esp, store, &s3) == 0 && sw_shares(&s3, 2) == 1 &&
 	    memcmp(s3.pt[2], s2.pt[2], KEYS_SHARE_BLOB_LEN) == 0 &&
 	    store_blobs(store) == SW_WORLDS;
@@ -6771,7 +6771,7 @@ share_wizard_legs(void)
 	ni = store_blobs_of(store, 2 * APPLIANCE_LABEL_BYTES, -1);
 	ok = ok && sw_refused("lsw2r", p, esp, store, &s3, "lee melon123\n"
 	    "leeb lemon123\n", "join", "lee", "nosuch",
-	    "share: nosuch: no session of the world") &&
+	    "share: nosuch: no session of world") &&
 	    store_blobs_of(store, 2 * APPLIANCE_LABEL_BYTES, -1) == ni &&
 	    store_blobs(store) == SW_WORLDS;
 	ok = ok && mount(p, esp, "vfat", MS_RDONLY, NULL) == 0;
@@ -6802,10 +6802,10 @@ share_wizard_legs(void)
 	    "slots A, B: not one world") &&
 	    sw_refused("lsw5", p, esp, store, &s4, "ann apple123\n"
 	    "annb grape123\n", "join", "ann", "work",
-	    "share: work: in the share already") &&
+	    "share: work: in share already") &&
 	    sw_refused("lsw6", p, esp, store, &s4, "marco banana12\n"
 	    "marcob cherry12\n", "part", "marco", "ab",
-	    "share: ab: not in the share") &&
+	    "share: ab: not in share") &&
 	    sw_refused("lsw7", p, esp, store, &s4, "lee melon123\n"
 	    "marcob cherry12\n", "join", "lee", "lab",
 	    "slots A, B: not one world") &&
@@ -6891,7 +6891,7 @@ share_wizard_legs(void)
 		    NULL, 1) && sw_shares(&s3, 0) == 1 &&
 		    sw_refused("lsw16", p, esp, store, &s3, "ann apple123\n"
 		    "annb grape123\n", "part", "ann", "work",
-		    "share: work: not in the share");
+		    "share: work: not in share");
 	}
 	if (ok)
 		PASS();
@@ -7526,7 +7526,7 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
 		ok = ok && session_run("lsg", "vm2\nno\nguest\n\ndone\n", sv) ==
 		    0 && logged("lsg", "Held GPU 0000:01:00.0 10de:1234 ") &&
-		    logged("lsg", "session vm2: its root gets the GPU's packages") &&
+		    logged("lsg", "session vm2: root gets GPU's packages") &&
 		    root_holds(smnt, m, vm2, "etc/xbps.d/" ROOT_NVIDIA_FILE, got,
 		    sizeof(got)) && strcmp(got, ROOT_NVIDIA_IGNORE) == 0 &&
 		    root_holds(smnt, m, vm2, "added", got, sizeof(got)) &&
@@ -7943,7 +7943,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 		puts_to(pw, "marco wrongpass9\n", 0600);
 		wv[3] = pw;
 		ok = ok && script_run("lwr", "add\n", "fill", wv) != 0 &&
-		    logged("lwr", "reclaim: a change of worlds cut off "
+		    logged("lwr", "reclaim: change of worlds cut off "
 		    "before keys.wrap") && lstat(j, &sb) != 0 &&
 		    errno == ENOENT &&
 		    entries(efi, espdev) == ne && entries(store, NULL) == ns &&
@@ -8031,7 +8031,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 			wv[3] = pw;
 			ok = ok && wl > 0 &&
 			    script_run("lwp", "add\n", "fill", wv) != 0 &&
-			    logged("lwp", "1 of its files removed") &&
+			    logged("lwp", "1 of files removed") &&
 			    lstat(dummy, &sb) != 0 && lstat(other, &sb) == 0 &&
 			    slots_of(espdev, efi) == n1 &&
 			    lstat(j, &sb) != 0;
@@ -8050,7 +8050,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 	puts_to(nf, "marco banana12\nw3b lemon123\n", 0600);
 	ok = ok && session_run("lwr", "add\nab\nw3\nmarco\nw3b\ncontainer\n"
 	    "\n\n\n\nyes\nyes\n\n", wv) != 0 &&
-	    logged("lwr", "open a world already");
+	    logged("lwr", "open world already");
 	if (ok && !mounted_under(efi))
 		PASS();
 	else
@@ -8059,7 +8059,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 	TEST("swmtool world remove: whole, slots and images, not the opener");
 	puts_to(nf, "marco banana12\nmarcob cherry12\n", 0600);
 	ok = ok && session_run("lwx", "remove\n", wv) != 0 &&
-	    logged("lwx", "the world that opened is not removed");
+	    logged("lwx", "world that opened is not removed");
 	/* Half an A/B world is not removed. */
 	puts_to(nf, "w2a grape123\n", 0600);
 	ok = ok && session_run("lwh", "remove\n", wv) != 0 &&
@@ -8431,7 +8431,7 @@ firmware_legs(char *espdev, const char *efi)
 	n0 = esp_files(espdev, efi);
 	puts_to(pf, "marco banana12\nmarcob cherry12\n", 0600);
 	ok = n0 > 0 && run_log("lfw", NULL, NULL, fv) == 0 &&
-	    logged("lfw", "takes the new firmware from its next boot") &&
+	    logged("lfw", "takes new firmware from next boot") &&
 	    fw_is(espdev, efi, "marco", "banana12", d2) &&
 	    fw_is(espdev, efi, "marcob", "cherry12", d2) &&
 	    fw_is(espdev, efi, "rescue", "rescue12", fw_dg) &&
@@ -8444,7 +8444,7 @@ firmware_legs(char *espdev, const char *efi)
 	    esp_files(espdev, efi) == n1;
 	puts_to(pf, "rescue rescue12\n", 0600);
 	ok = ok && run_log("lfw3", NULL, NULL, fv) == 0 &&
-	    logged("lfw3", "takes the new firmware") &&
+	    logged("lfw3", "takes new firmware") &&
 	    fw_is(espdev, efi, "rescue", "rescue12", d2) &&
 	    esp_files(espdev, efi) == n1;
 	fw_make("fw3", "fixture three\n", d3);
@@ -8455,7 +8455,7 @@ firmware_legs(char *espdev, const char *efi)
 	    esp_files(espdev, efi) == n1 + 1;
 	puts_to(pf, "marco banana12\nmarcob cherry12\n", 0600);
 	ok = ok && run_log("lfw5", NULL, NULL, fv) == 0 &&
-	    logged("lfw5", "takes the new firmware") &&
+	    logged("lfw5", "takes new firmware") &&
 	    fw_is(espdev, efi, "marco", "banana12", d3) &&
 	    fw_is(espdev, efi, "marcob", "cherry12", d3) &&
 	    esp_files(espdev, efi) == n1 + 1 &&
@@ -8731,7 +8731,7 @@ add_session(char *espdev, const char *efi, const char *smnt,
 	av[1] = w_open;
 	av[9] = NULL;
 	ok = ok && run_log("las3", NULL, NULL, av) == 0 &&
-	    logged("las3", "the world is open, read-only, at /mnt/marco\n");
+	    logged("las3", "world is open, read-only, at /mnt/marco\n");
 	b = ok ? slurp("/mnt/marco/root/added", &bl) : NULL;
 	ok = ok && b != NULL && strcmp((char *)b, "-R /.swmrepo chromium\n") ==
 	    0 && access("/mnt/marco/home", F_OK) != 0 &&
@@ -8756,7 +8756,7 @@ add_session(char *espdev, const char *efi, const char *smnt,
 	av[9] = (char *)users[0];
 	av[10] = NULL;
 	ok = ok && run_log("las5", NULL, NULL, av) == 0 &&
-	    logged("las5", "the world is open, read-write, at /mnt/marco\n");
+	    logged("las5", "world is open, read-write, at /mnt/marco\n");
 	if (ok)
 		puts_to("/mnt/marco/root/w", "vm1's\n", 0600);
 	av[1] = (char *)"close";
@@ -9354,15 +9354,15 @@ release_refused(struct built *b)
 			mode_t		 mode;
 			const char	*want;
 		} bad[] = {
-			{ APPLIANCE_STUB, GONE, NULL, 0, 0, "the stub" },
-			{ APPLIANCE_STUB, PUT, "", 0, 0644, "the stub" },
-			{ APPLIANCE_STUB, LINK, NULL, 0, 0, "the stub" },
+			{ APPLIANCE_STUB, GONE, NULL, 0, 0, "stub is not there" },
+			{ APPLIANCE_STUB, PUT, "", 0, 0644, "stub is not there" },
+			{ APPLIANCE_STUB, LINK, NULL, 0, 0, "stub is not there" },
 			{ APPLIANCE_STUB, HUGE, NULL, KEYS_BOOT_BLOB_MAX + 1,
-			    0644, "the stub" },
+			    0644, "stub is not there" },
 			{ APPLIANCE_REPO_NAME "/x86_64-repodata", GONE, NULL,
-			    0, 0, "the worlds' repo" },
+			    0, 0, "worlds' repo" },
 			{ APPLIANCE_REPO_NAME "/x86_64-repodata", LINK, NULL,
-			    0, 0, "the worlds' repo" },
+			    0, 0, "worlds' repo" },
 			{ APPLIANCE_IMAGE, PUT, "short", 5, 0644,
 			    APPLIANCE_IMAGE },
 			{ APPLIANCE_IMAGE, LINK, NULL, 0, 0, APPLIANCE_IMAGE },
@@ -10090,7 +10090,7 @@ lay_down(struct built *b)
 		    n <= 4 * 300 * 5 / 4 + 300 + 2)
 			PASS();
 		else
-			FAILM("out of its bounds");
+			FAILM("out of bounds");
 	}
 
 	TEST("the plan: shred, GPT, prove, format, lay down; scripts clean");
@@ -10437,7 +10437,7 @@ lay_down(struct built *b)
 				ok = ok && strstr(m, "\ncryptsetup status "
 				    "swmfill-") != NULL;
 			if (leg[k].keep == 1)
-				ok = ok && strstr(e, "is still there after its "
+				ok = ok && strstr(e, "is still there after "
 				    "close") != NULL;
 			if (!ok)
 				printf("\n    leg %zu: status %d, log: %s, "
@@ -10638,7 +10638,7 @@ lay_down(struct built *b)
 	pw.file = "pwbad";
 	if (caught(pw_read, &pw, buf, sizeof(buf)) == 0 &&
 	    caught(check_in, &b->app.in, buf, sizeof(buf)) != 0 &&
-	    strstr(buf, "the password must be 1-") != NULL)
+	    strstr(buf, "password must be 1-") != NULL)
 		PASS();
 	else
 		FAILM(buf);
@@ -10719,7 +10719,7 @@ layout(struct built *b)
 			{ ROOM - MIB, "none", "no room for swmdata" },
 			{ 64 * GIB, "63G", "no room for swmdata" },
 			/* auto on a disk too small for it: asks a size. */
-			{ 4 * GIB, "auto", "answer a smaller swap" },
+			{ 4 * GIB, "auto", "answer smaller swap" },
 		};
 
 		for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
@@ -10829,14 +10829,14 @@ byol_update(struct built *b)
 		    buf[0] == '\0';
 		r.disk--;
 		ok = ok && caught(room_in, &r, buf, sizeof(buf)) == -1 &&
-		    strstr(buf, "no room for the root") != NULL &&
-		    strstr(buf, "answer a smaller swap") != NULL;
+		    strstr(buf, "no room for root") != NULL &&
+		    strstr(buf, "answer smaller swap") != NULL;
 		r.swap = 0;
 		r.disk = need;
 		ok = ok && caught(room_in, &r, buf, sizeof(buf)) == 0;
 		r.disk = need - 1;
 		ok = ok && caught(room_in, &r, buf, sizeof(buf)) == -1 &&
-		    strstr(buf, "no room for the root") != NULL &&
+		    strstr(buf, "no room for root") != NULL &&
 		    strstr(buf, "smaller swap") == NULL;
 	}
 	if (ok)
@@ -10861,7 +10861,7 @@ answers(struct built *b)
 			const char	*kbd, *tz, *repo, *want;
 		} bad[] = {
 			{ "fr", "UTC", "https://m.example/current",
-			    "the install media has no such layout" },
+			    "install media has no such layout" },
 			{ "us", "Europe/Amsterdam", "https://m.example/current",
 			    "runs UTC" },
 		};
@@ -11208,7 +11208,7 @@ root_files(struct built *b)
 		FAILM(buf);
 
 	TEST("no home image: no home mount point; a resolver link is kept; "
-	    "rescue: the disks' mount points, the worlds' repo, its motd");
+	    "rescue: the disks' mount points, worlds' repo, its motd");
 	at("fr2", p, sizeof(p));
 	(void)mkdir(p, 0755);
 	at("fr2/etc", p, sizeof(p));
@@ -12906,7 +12906,7 @@ update_boot(struct built *b)
 			at(q, p, sizeof(p));
 			ok = ok && mkdir(p, 0755) == 0;
 			ok = ok && caught(up_run, &u, buf, sizeof(buf)) != 0 &&
-			    u.wiped && strstr(buf, "remove a stale blob") !=
+			    u.wiped && strstr(buf, "remove stale blob") !=
 			    NULL && strstr(buf, "marco") == NULL &&
 			    strstr(buf, k < 2 ? "slot B not written whole; "
 			    "slot A unchanged" : "slot A not written whole; "
@@ -13247,7 +13247,7 @@ update_boot(struct built *b)
 			    memcmp(got, raw, gl) == 0)
 				PASS();
 			else
-				FAILM(ok ? "the loader changed" : buf);
+				FAILM(ok ? "loader changed" : buf);
 			free(got);
 			free(raw);
 			free(rel);
@@ -13351,7 +13351,7 @@ swmtool_cli(struct built *b)
 		TEST("off a loop device the release hook is not honoured");
 		if (run_log("hook", "rel", "fill", av) != 0 &&
 		    logged("hook", APPLIANCE_STUB) &&
-		    !logged_quiet("hook", "a test hook"))
+		    !logged_quiet("hook", "test hook"))
 			PASS();
 		else
 			FAILM("the hook was honoured");
@@ -13444,7 +13444,7 @@ swmtool_cli(struct built *b)
 			dv[9] = NULL;
 			ok = ok && run_log("bkloop", NULL, NULL, dv) == 3 &&
 			    logged("bkloop", "refusing to install to /dev/sdu: "
-			    "it is not a loop device");
+			    "it is not loop device");
 		}
 		if (ok)
 			PASS();
@@ -13480,7 +13480,7 @@ swmtool_cli(struct built *b)
 			/* Its own packages not xbps names: a misuse. */
 			fv[8] = w_bad_apps;
 			ok = ok && run_log("fillr3", NULL, NULL, fv) == 2 &&
-			    logged("fillr3", "its own packages");
+			    logged("fillr3", "own packages");
 			fv[8] = b->app.fill[0][8];
 			/* One word short: a misuse. */
 			fv[k - 2] = fmnt;
@@ -13508,7 +13508,7 @@ swmtool_cli(struct built *b)
 		av[7] = p;
 		av[8] = NULL;
 		if (run_log("byol", NULL, NULL, av) == 2 &&
-		    logged("byol", "--passwords: the answer has no worlds"))
+		    logged("byol", "--passwords: answer has no worlds"))
 			PASS();
 		else
 			FAILM("taken");
@@ -13659,7 +13659,7 @@ swmtool_cli(struct built *b)
 			/* Root: the credentials next; else refused for it. */
 			TEST("swmtool update-boot: "
 			    "a good release, then root, then "
-			    "the credentials");
+			    "credentials");
 			at("r6bad/" APPLIANCE_IMAGE, rel, sizeof(rel));
 			uv[2] = w_esp;
 			uv[3] = (char *)"/dev/null";
@@ -13851,7 +13851,7 @@ swmtool_cli(struct built *b)
 					aw[4] = (char *)bad[w];
 					aw[5] = NULL;
 					ok = run_log("ad1", NULL, NULL, aw) ==
-					    2 && logged("ad1", "not a package");
+					    2 && logged("ad1", "not package");
 				}
 				aw[1] = w_add;
 				aw[2] = w_repo;
@@ -14643,14 +14643,14 @@ install_loop(struct built *b)
 			ok = install("i.conf", "pwbad", "rel", "fill",
 			    "l0", 0) == INSTALL_EXIT_UNWRITTEN &&
 			    untouched(dev) &&
-			    logged("l0", "the password must be 1-") &&
+			    logged("l0", "password must be 1-") &&
 			    install("i.conf", "pw644", "rel", "fill",
 			    "l1", 0) == INSTALL_EXIT_UNWRITTEN &&
 			    untouched(dev) && logged("l1", "mode 0600") &&
 			    install("ide.conf", "pw", "rel", "fill",
 			    "l2", 0) == INSTALL_EXIT_UNWRITTEN &&
 			    untouched(dev) &&
-			    logged("l2", "the install media has no such layout") &&
+			    logged("l2", "install media has no such layout") &&
 			    install("i.conf", "pw", "relbad", "fill",
 			    "l3", 0) == INSTALL_EXIT_UNWRITTEN &&
 			    untouched(dev) &&
@@ -14661,7 +14661,7 @@ install_loop(struct built *b)
 				ok = install("i.conf", "pw", "rel", "fill",
 				    "l3h", 0) == INSTALL_EXIT_UNWRITTEN &&
 				    untouched(dev) &&
-				    logged("l3h", "the kernel holds it");
+				    logged("l3h", "kernel holds it");
 				(void)close(hold);
 			} else
 				ok = 0;
@@ -14761,9 +14761,9 @@ install_loop(struct built *b)
 			(void)unsetenv("SWM_SYS");
 			/* --batch: dom0's TOTP codes not offered, said. */
 			ok = ok && no_mappers() &&
-			    logged("l5", "SWM_RELEASE: a test hook") &&
-			    logged("l5", "SWM_FILL: a test hook") &&
-			    logged("l5", "SWM_SYS: a test hook: the NICs") &&
+			    logged("l5", "SWM_RELEASE: test hook") &&
+			    logged("l5", "SWM_FILL: test hook") &&
+			    logged("l5", "SWM_SYS: test hook: NICs") &&
 			    logged("l5", "totp: no tty; codes not offered");
 		}
 		if (ok)
@@ -14774,7 +14774,7 @@ install_loop(struct built *b)
 				printf("\n%s", (char *)got);
 				free(got);
 			}
-			FAILM("the install failed");
+			FAILM("install failed");
 			loop_free(dev);
 			return;
 		}
@@ -15157,7 +15157,7 @@ install_loop(struct built *b)
 					    sb.st_uid == APPLIANCE_SESSION_UID;
 					if (!ok)
 						printf("\n    %s: missing, or "
-						    "not the session's", p);
+						    "not session's", p);
 				}
 				(void)closedir(d);
 			}
@@ -15303,7 +15303,7 @@ install_loop(struct built *b)
 			(void)setenv("SWM_EFI", efi, 1);
 			rc = run_log("lu", NULL, NULL, uv);
 			(void)unsetenv("SWM_EFI");
-			ok = ok && rc == 0 && logged("lu", "SWM_EFI: a test "
+			ok = ok && rc == 0 && logged("lu", "SWM_EFI: test "
 			    "hook") && logged("lu", "[2/2] Writing slot A ") &&
 			    !mounted_under(dir);
 			/* Unmounted: the device is no one's. */
@@ -15397,7 +15397,7 @@ install_loop(struct built *b)
 			(void)setenv("SWM_EFI", efi, 1);
 			rc = run_log("lu2", NULL, NULL, uv);
 			(void)unsetenv("SWM_EFI");
-			if (rc == 1 && !logged_quiet("lu2", "a test hook") &&
+			if (rc == 1 && !logged_quiet("lu2", "test hook") &&
 			    logged("lu2", "mount /dev/null at /efi"))
 				PASS();
 			else
@@ -15513,7 +15513,7 @@ install_loop(struct built *b)
 			    O_CLOEXEC)) >= 0;
 			ok = ok && caught(appliance_parts, &b->app, buf,
 			    sizeof(buf)) != 0 &&
-			    strstr(buf, "not the ones laid out") != NULL;
+			    strstr(buf, "not ones laid out") != NULL;
 			if (b->app.diskfd >= 0)
 				(void)close(b->app.diskfd);
 			unbuild(b);

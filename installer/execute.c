@@ -180,11 +180,11 @@ run_cmd(const struct step *s, char *const envp[])
 		if (tool_log >= 0) {
 			if (s->outpath == NULL &&
 			    dup2(tool_log, STDOUT_FILENO) < 0) {
-				warn("%s: stdout to the log", s->argv[0]);
+				warn("%s: stdout to log", s->argv[0]);
 				_exit(126);
 			}
 			if (dup2(tool_log, STDERR_FILENO) < 0) {
-				warn("%s: stderr to the log", s->argv[0]);
+				warn("%s: stderr to log", s->argv[0]);
 				_exit(126);
 			}
 		} else if (s->ignore_fail) {

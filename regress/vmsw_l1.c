@@ -98,7 +98,7 @@ main(void)
 		die("mount the build directory");
 	(void)mkdir(L1_NEW, 0755);
 	if (mount("tmpfs", L1_NEW, "tmpfs", 0, "mode=0755") != 0)
-		die("mount the root");
+		die("mount root");
 	if ((d = opendir(L1_ROOT)) == NULL)
 		die("the host's tree");
 	while ((de = readdir(d)) != NULL) {

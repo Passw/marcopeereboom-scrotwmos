@@ -754,7 +754,7 @@ vt_top(const struct vt_kind *kind)
 
 	if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO) ||
 	    tcgetattr(STDIN_FILENO, &vt_was) != 0) {
-		warnx("top: not a terminal");
+		warnx("top: not terminal");
 		return (1);
 	}
 	memset(&t, 0, sizeof(t));

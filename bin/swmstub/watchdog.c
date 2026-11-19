@@ -63,7 +63,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	    esp_read(image, st, u"loader.efi", LOADER_MAX, &buf, &len) !=
 	    EFI_SUCCESS ||
 	    bs->LoadImage(0, image, esp_dp, buf, len, &child) != EFI_SUCCESS) {
-		say(st, u"watchdog: FAIL load the loader\r\n");
+		say(st, u"watchdog: FAIL load loader\r\n");
 		return (EFI_LOAD_ERROR);
 	}
 	/* Armed last: the loader's own time starts here. */
@@ -74,6 +74,6 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	}
 	say(st, u"watchdog: armed\r\n");
 	(void)bs->StartImage(child, (UINTN *)0, (CHAR16 **)0);
-	say(st, u"watchdog: the loader returned\r\n");
+	say(st, u"watchdog: loader returned\r\n");
 	return (EFI_SUCCESS);
 }

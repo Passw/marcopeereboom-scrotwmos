@@ -122,7 +122,7 @@ log_open(const char *path)
 	}
 	if (!S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
 	    st.st_nlink != 1) {
-		warnx("--log %s: not a regular file of this user's alone",
+		warnx("--log %s: not regular file of this user's alone",
 		    path);
 		goto bad;
 	}
@@ -144,10 +144,10 @@ install_usage(void)
 	    "[--allow-real-disk] [--batch]\n"
 	    "                       [--passphrase-file <file>] [--passwords <file>]\n"
 	    "                       [--log <file>]\n"
-	    "                       [-S <block dir, a fixture: never runs> "
-	    "[-D <its /dev>]]\n"
+	    "                       [-S <block dir, fixture: never runs> "
+	    "[-D </dev>]]\n"
 	    "                       <answer-file>\n"
-	    "exit: 0 installed, 1 failed once the disk was written, 2 a misuse,\n"
+	    "exit: 0 installed, 1 failed once disk was written, 2 misuse,\n"
 	    "      3 refused before anything was written\n");
 }
 
@@ -283,7 +283,7 @@ byol_release_why(const char *rel, int sessions)
 		(void)snprintf(p, sizeof(p), "%s/" APPLIANCE_BYOL_NAME "/%s",
 		    rel, need[i]);
 		if (access(p, R_OK) != 0) {
-			warn("%s: byol's tree from the release", p);
+			warn("%s: byol's tree from release", p);
 			return (-1);
 		}
 	}
@@ -291,13 +291,13 @@ byol_release_why(const char *rel, int sessions)
 		return (0);
 	(void)snprintf(p, sizeof(p), "%s/" APPLIANCE_REPO_NAME, rel);
 	if (repo_is(p) != 0) {
-		warnx("%s: the worlds' repo is not there, for the sessions' "
+		warnx("%s: worlds' repo is not there, for sessions' "
 		    "roots", p);
 		return (-1);
 	}
 	(void)snprintf(p, sizeof(p), "%s/" APPLIANCE_KERNELS_NAME, rel);
 	if (kernels_is(p) != 0) {
-		warnx("%s: the VM kernels are not there, for the sessions' "
+		warnx("%s: VM kernels are not there, for sessions' "
 		    "roots", p);
 		return (-1);
 	}
@@ -492,7 +492,7 @@ cmd_install(int argc, char **argv)
 	/* A dom0 with worlds is the appliance: its own plan (plan_appliance). */
 	worlds = ans.nworld > 0;
 	if (wpassfile != NULL && !worlds) {
-		warnx("--passwords: the answer has no worlds");
+		warnx("--passwords: answer has no worlds");
 		answer_free(&ans);
 		return (2);
 	}
@@ -565,13 +565,13 @@ cmd_install(int argc, char **argv)
 		if (getenv("SWM_RELEASE") != NULL) {
 			free(rel);
 			rel = strdup(getenv("SWM_RELEASE"));
-			warnx("SWM_RELEASE: a test hook: the release from %s",
+			warnx("SWM_RELEASE: test hook: release from %s",
 			    rel != NULL ? rel : "?");
 		}
 		if (getenv("SWM_FILL") != NULL) {
 			free(self);
 			self = strdup(getenv("SWM_FILL"));
-			warnx("SWM_FILL: a test hook: every root filled by %s",
+			warnx("SWM_FILL: test hook: every root filled by %s",
 			    self != NULL ? self : "?");
 		}
 	}
@@ -600,7 +600,7 @@ cmd_install(int argc, char **argv)
 		swap_mib = appliance_swap_mib(ans.swap, appliance_ram());
 		if (!dry && size != 0 && appliance_room(disk, size,
 		    INSTALL_BYOL_ESP_MIB, swap_mib, INSTALL_BYOL_ROOT_MIN,
-		    "the root") != 0)
+		    "root") != 0)
 			goto out;
 	}
 	if (byol && dry) {
@@ -640,7 +640,7 @@ cmd_install(int argc, char **argv)
 		}
 		if (passphrase == NULL) {
 			warnx("byol: no password supplied "
-			    "(--passphrase-file, or at a terminal)");
+			    "(--passphrase-file, or at terminal)");
 			goto out;
 		}
 		if (ans.password_hash != NULL &&
@@ -663,18 +663,18 @@ cmd_install(int argc, char **argv)
 			goto out;
 	}
 	if (byol && (luks_uuid = gen_uuid()) == NULL) {
-		warnx("could not generate a LUKS uuid");
+		warnx("could not generate LUKS uuid");
 		goto out;
 	}
 	if (byol && swap_mib != 0 && (swap_uuid = gen_uuid()) == NULL) {
-		warnx("could not generate the swap's uuid");
+		warnx("could not generate swap's uuid");
 		goto out;
 	}
 	if (byol) {
 		/* The root xfs's UUID and the ESP's volume id, pinned. */
 		if ((root_uuid = gen_uuid()) == NULL ||
 		    getentropy(esp_b, sizeof(esp_b)) != 0) {
-			warnx("could not generate the filesystems' ids");
+			warnx("could not generate filesystems' ids");
 			goto out;
 		}
 		(void)snprintf(esp_id, sizeof(esp_id), "%02x%02x%02x%02x",
@@ -694,11 +694,11 @@ cmd_install(int argc, char **argv)
 		 * plaintext ready made, said.
 		 */
 		if (dry)
-			printf("firmware: fetched from %s at the install\n",
+			printf("firmware: fetched from %s at install\n",
 			    ans.repo);
 		else if (disk_is_loop(disk)) {
 			if (getenv("SWM_FIRMWARE") != NULL) {
-				warnx("SWM_FIRMWARE: a test hook: the firmware "
+				warnx("SWM_FIRMWARE: test hook: firmware "
 				    "from %s", getenv("SWM_FIRMWARE"));
 				app.fw = fw_file(getenv("SWM_FIRMWARE"),
 				    &app.in.fw_len);
@@ -716,7 +716,7 @@ cmd_install(int argc, char **argv)
 			nics = "/sys";
 		else if (!dry && getenv("SWM_SYS") != NULL) {
 			nics = getenv("SWM_SYS");
-			warnx("SWM_SYS: a test hook: the NICs are read from %s",
+			warnx("SWM_SYS: test hook: NICs are read from %s",
 			    nics);
 		}
 		if (nics != NULL && (n = gpu_rom_nics(nics, app.nic,
@@ -772,7 +772,7 @@ cmd_install(int argc, char **argv)
 		 */
 		if (strcmp(ans.tpm, "no") != 0 && !dry &&
 		    !disk_is_loop(disk) && access(INSTALL_TPM_ACPI, F_OK) != 0) {
-			warnx("the plan says tpm = %s, and this box has no "
+			warnx("plan says tpm = %s, and this box has no "
 			    "TPM 2.0 (" INSTALL_TPM_ACPI ")", ans.tpm);
 			goto out;
 		}
@@ -808,24 +808,24 @@ cmd_install(int argc, char **argv)
 		 * disk cannot destroy it by accident.  A real install opts in
 		 * with --allow-real-disk, deliberately.
 		 */
-		warnx("refusing to install to %s: it is not a loop device.",
+		warnx("refusing to install to %s: it is not loop device.",
 		    disk_is_loop(disk) ? backup : disk);
-		warnx("test against a file (losetup -fP), or pass "
-		    "--allow-real-disk to install to a real disk on purpose.");
+		warnx("test against file (losetup -fP), or pass "
+		    "--allow-real-disk to install to real disk on purpose.");
 	} else if (sysroot != NULL) {
 		/*
 		 * The disk was chosen from a fixture: nothing may run on it.
 		 * Refused before the root check, so a test without root sees
 		 * it.
 		 */
-		warnx("-S names a test fixture: nothing is executed");
+		warnx("-S names test fixture: nothing is executed");
 	} else if (geteuid() != 0) {
 		/* The plan partitions and formats a disk; that needs root. */
 		warnx("install must run as root (it partitions %s)", disk);
 	} else if (!disk_is_block(disk) || (backup != NULL &&
 	    !disk_is_block(backup))) {
 		/* Verify the target is really a block device, not a name. */
-		warnx("refusing to install to %s: not a block device",
+		warnx("refusing to install to %s: not block device",
 		    disk_is_block(disk) ? backup : disk);
 	} else if (worlds && (appliance_passwords(&app, wpassfile, batch) != 0 ||
 	    (fwlater && machine_firmware(&ans, &t, &app, &calls, &plan) != 0) ||

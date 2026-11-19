@@ -535,7 +535,7 @@ img_file(int rootfd, const char *rel, const char *words, mode_t mode)
 	if (mkdir_beneath(rootfd, dir, 0755) != 0 ||
 	    (d = openat_beneath(rootfd, dir, O_RDONLY | O_DIRECTORY, 0,
 	    0)) < 0) {
-		warn("%s in the image", dir);
+		warn("%s in image", dir);
 		return (-1);
 	}
 	rc = fill_file_at(d, slash + 1, words, strlen(words), mode);
@@ -552,12 +552,12 @@ img_link(int rootfd, const char *rel, const char *name, const char *to)
 	if (mkdir_beneath(rootfd, rel, 0755) != 0 ||
 	    (d = openat_beneath(rootfd, rel, O_RDONLY | O_DIRECTORY, 0,
 	    0)) < 0) {
-		warn("%s in the image", rel);
+		warn("%s in image", rel);
 		return (-1);
 	}
 	if ((unlinkat(d, name, 0) != 0 && errno != ENOENT) ||
 	    symlinkat(to, d, name) != 0) {
-		warn("%s/%s in the image", rel, name);
+		warn("%s/%s in image", rel, name);
 		(void)close(d);
 		return (-1);
 	}
@@ -584,7 +584,7 @@ img_scan(int rootfd, const char *rel, const char *pre, char *kver,
 			(void)close(d);
 		if (kver == NULL && errno == ENOENT)
 			return (0);
-		warn("%s in the image", rel);
+		warn("%s in image", rel);
 		return (-1);
 	}
 	while ((de = readdir(dp)) != NULL) {
@@ -592,13 +592,13 @@ img_scan(int rootfd, const char *rel, const char *pre, char *kver,
 			continue;
 		if (kver == NULL) {
 			if (unlinkat(dirfd(dp), de->d_name, 0) != 0)
-				warn("%s/%s in the image", rel, de->d_name);
+				warn("%s/%s in image", rel, de->d_name);
 		} else if (n++ == 0)
 			(void)strlcpy(kver, de->d_name + pl, kn);
 	}
 	(void)closedir(dp);
 	if (kver != NULL && n != 1) {
-		warnx("%s in the image: %d kernels, not one", rel, n);
+		warnx("%s in image: %d kernels, not one", rel, n);
 		return (-1);
 	}
 	return (0);
@@ -1011,7 +1011,7 @@ img_args(int argc, char **argv, int dir_ok, char **repo, const char **dir,
 	if (*repo == NULL && (*repo = img_repo()) == NULL)
 		err(1, "strdup");
 	if (!answer_valid("repo", *repo)) {
-		warnx("%s: not a repo", *repo);
+		warnx("%s: not repo", *repo);
 		goto fail;
 	}
 	if (localtime_r(&now, &tm) == NULL || strftime(name, nn,

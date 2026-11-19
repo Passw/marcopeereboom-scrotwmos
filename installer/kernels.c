@@ -117,7 +117,7 @@ index_parse(struct kernels_lay *l)
 	size_t	i;
 
 	if (strlen((char *)l->index) != l->ilen) {
-		warnx("kernels: index: holds a NUL");
+		warnx("kernels: index: holds NUL");
 		return (-1);
 	}
 	for (line = (char *)l->index; *line != '\0'; line = nl) {
@@ -675,7 +675,7 @@ fetch_one(const char *url, const char *name, const char *dir, uint64_t max)
 		const char *const	av[] = { "curl", "-fsSL",
 		    "--max-filesize", m, "-o", p, u, NULL };
 
-		return (run_tool("fetch the VM kernels", av, NULL));
+		return (run_tool("fetch VM kernels", av, NULL));
 	}
 }
 
@@ -752,7 +752,7 @@ archive_check(int fd, const char *path, const char *kind)
 		return (-1);
 	}
 	if (got == 0) {
-		warnx("kernel-verify: %s refused: not a newc cpio archive", path);
+		warnx("kernel-verify: %s refused: not newc cpio archive", path);
 		(void)close(mfd);
 		return (-1);
 	}
@@ -810,7 +810,7 @@ cmd_kernel_verify(int argc, char **argv)
 		(void)close(fd);
 		if (rc != 0)
 			return (1);
-		printf("kernel-verify: %s ok (an archive for %s)\n", argv[2],
+		printf("kernel-verify: %s ok (archive for %s)\n", argv[2],
 		    kind);
 		return (0);
 	}
@@ -831,7 +831,7 @@ cmd_kernel_verify(int argc, char **argv)
 		return (1);
 	}
 	if (!blob_good(fd, hash)) {
-		warnx("kernel-verify: %s: its hash is not the index's", blob);
+		warnx("kernel-verify: %s: hash is not index's", blob);
 		(void)close(fd);
 		return (1);
 	}

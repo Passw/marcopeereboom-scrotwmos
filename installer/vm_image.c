@@ -853,7 +853,7 @@ file_copy(const char *src, const char *dst, off_t max, uid_t uid, gid_t gid)
 		return (-1);
 	}
 	if (fstat(in, &sb) != 0 || !S_ISREG(sb.st_mode)) {
-		warnx("%s: not a file", src);
+		warnx("%s: not file", src);
 		(void)close(in);
 		return (-1);
 	}
@@ -1035,7 +1035,7 @@ ids_take(const char *name, uid_t *uid, gid_t *gid)
 		(void)vm_ids_spend(VM_IDS, name);
 		return (-1);
 	}
-	printf("%s: its own ids, %lu\n", name, (unsigned long)*uid);
+	printf("%s: own ids, %lu\n", name, (unsigned long)*uid);
 	(void)fflush(stdout);
 	return (0);
 }
@@ -1274,7 +1274,7 @@ create_locked(const char *name, const char *image, const char *size,
 	int		 given = nics, nb = 0, i, boot, rc = 1;
 
 	if (disk != NULL && !disk_ok(disk)) {
-		warnx("%s: not a disk size", disk);
+		warnx("%s: not disk size", disk);
 		return (2);
 	}
 	if (vm_taken(name))
@@ -1312,7 +1312,7 @@ create_locked(const char *name, const char *image, const char *size,
 	if ((o = vm_map_get(&m, "vars")) != NULL) {
 		if (o->n != 1 || o->v[0] == NULL || o->v[0][0] != '/' ||
 		    strlcpy(vars, o->v[0], sizeof(vars)) >= sizeof(vars)) {
-			warnx("%s: vars: a path", frag);
+			warnx("%s: vars: path", frag);
 			goto out;
 		}
 		vm_map_del(&m, "vars");
@@ -1336,8 +1336,8 @@ create_locked(const char *name, const char *image, const char *size,
 	o = vm_map_get(&m, "seed");
 	if ((nics & VM_NIC_VMNAT) && (o == NULL || o->n != 1 ||
 	    o->v[0] == NULL || atoi(o->v[0]) < VM_SEED_NAT)) {
-		warnx("%s: built before %s, its first boot sets no address on "
-		    "it: build the image again", image, VMNAT_BR);
+		warnx("%s: built before %s, first boot sets no address on "
+		    "it: build image again", image, VMNAT_BR);
 		goto out;
 	}
 	vm_map_del(&m, "seed");
@@ -1370,7 +1370,7 @@ create_locked(const char *name, const char *image, const char *size,
 	    given != 0 ? " -n " : "", given == 0 ? "" : given ==
 	    VM_NIC_LAN0 ? "lan0" : given == VM_NIC_VMNAT ? VMNAT_BR : "both") >=
 	    sizeof(head)) {
-		warnx("%s: the YAML's head line too long", name);
+		warnx("%s: YAML's head line too long", name);
 		goto out;
 	}
 	if (vm_make(name, argv, (gid_t)-1, vars[0] != '\0' ? vars : NULL, -1,
@@ -1534,7 +1534,7 @@ vars_max(const char *image, off_t *max)
 		*max = sb.st_size;
 		rc = 0;
 	} else
-		warnx("%s: no UEFI vars template, the bound of a VM's vars",
+		warnx("%s: no UEFI vars template, bound of VM's vars",
 		    image);
 	vm_map_free(&m);
 	return (rc);
@@ -1619,7 +1619,7 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
 		}
 	/* Its disk elsewhere, the clone would share it. */
 	if (!has[0]) {
-		warnx("%s: its YAML has no file=%s", src, from);
+		warnx("%s: YAML has no file=%s", src, from);
 		goto out;
 	}
 	seed_drive(drv, sizeof(drv), dst);
@@ -1701,7 +1701,7 @@ rm_locked(const char *name, int keep)
 		if (unlink(p) == 0) {
 			if (vm_ids_spend(VM_IDS, name) != 0)
 				return (1);
-			printf("%s: removed, a cut build's file\n", name);
+			printf("%s: removed, cut build's file\n", name);
 			return (0);
 		}
 		warnx("%s: no VM", name);
@@ -1995,7 +1995,7 @@ vm_image_seal(const char *dir, const char *image, const char *disk,
 	/* An image there keeps its sum and fragment: none written over. */
 	(void)snprintf(p, sizeof(p), "%s/%s.qcow2", dir, image);
 	if (vm_there(p)) {
-		warnx("%s: there; a new version is a new name", p);
+		warnx("%s: there; new version is new name", p);
 		return (-1);
 	}
 	if ((fd = open(disk, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
@@ -2006,9 +2006,9 @@ vm_image_seal(const char *dir, const char *image, const char *disk,
 	rc = vm_qcow2_head(fd, past, sizeof(past), &data);
 	(void)close(fd);
 	if (rc != 0 || past[0] != '\0' || data) {
-		warnx("%s: %s", disk, rc != 0 ? "not a qcow2" : data ?
-		    "an external data file, which every VM of it would read" :
-		    "a backing file, which every VM of it would read");
+		warnx("%s: %s", disk, rc != 0 ? "not qcow2" : data ?
+		    "external data file, which every VM of it would read" :
+		    "backing file, which every VM of it would read");
 		return (-1);
 	}
 	if (vm_image_sha256(disk, hex) != 0)

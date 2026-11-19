@@ -800,7 +800,7 @@ static const struct {
 	const char	*hint;
 } hints[] = {
 	{ "password_hash", "not $6$rounds=<n>$... with n at least "
-	    INSTALL_HASH_ROUNDS_S " (it is of the disk's password too)" },
+	    INSTALL_HASH_ROUNDS_S " (it is of disk's password too)" },
 	/* plan_gen's question: "Swap (auto/none/8G/4096M)". */
 	{ "swap", "not auto, none, or 1-6 digits and M or G, at least "
 	    INSTALL_SWAP_MIN_MIB_S "M" },
@@ -979,11 +979,11 @@ answer_dev(struct install_answer *ans, const char *name, const char *selector,
 	d = nic ? ans->nic_allow : ans->rom_approve;
 	n = nic ? &ans->nnic_allow : &ans->nrom_approve;
 	if (selector == NULL || v_pciaddr(selector) != 0)
-		r = asprintf(emsg, "%s: needs a PCI address, %s[dddd:bb:dd.f]",
+		r = asprintf(emsg, "%s: needs PCI address, %s[dddd:bb:dd.f]",
 		    name, name);
 	else if ((nic ? v_nicids(value) : v_sha256(value)) != 0)
 		r = asprintf(emsg, "%s[%s]: %s", name, selector, nic ?
-		    "not vvvv:dddd:ssss:ssss" : "not a sha256 (64 hex)");
+		    "not vvvv:dddd:ssss:ssss" : "not sha256 (64 hex)");
 	else {
 		for (i = 0; i < *n && strcmp(d[i].addr, selector) != 0; i++)
 			;
@@ -1038,7 +1038,7 @@ answer_apply(const char *name, const char *selector, enum conf_asop op,
 		 * selector is its name (answer_known passed the key).
 		 */
 		if (selector == NULL || v_world_name(selector) != 0) {
-			if (asprintf(emsg, "%s: needs a name, "
+			if (asprintf(emsg, "%s: needs name, "
 			    "%s[name]", name, name) == -1)
 				*emsg = NULL;
 			return (-1);
@@ -1128,12 +1128,12 @@ world_shape(const char *path, struct install_world *w, int dhcp,
 	(void)snprintf(buf, sizeof(buf), "%s", w->users);
 	nu = list_split(buf, u, 2);
 	if (nu != (strcmp(w->kind, "ab") == 0 ? 2 : 1)) {
-		warnx("%s: world %s: an A/B world has two users, a %s world "
+		warnx("%s: world %s: A/B world has two users, %s world "
 		    "one", path, w->name, w->kind);
 		return (-1);
 	}
 	if (decoy && w->isolation != NULL && strcmp(w->isolation, "vm") != 0) {
-		warnx("%s: world %s: a decoy is always a vm", path, w->name);
+		warnx("%s: world %s: decoy is always vm", path, w->name);
 		return (-1);
 	}
 	answer_default(&w->isolation, decoy ? "vm" : "container");
@@ -1145,21 +1145,21 @@ world_shape(const char *path, struct install_world *w, int dhcp,
 	 */
 	answer_default(&w->share, "no");
 	if (strcmp(w->kind, "ab") != 0 && strcmp(w->share, "yes") == 0) {
-		warnx("%s: world %s: a share is an A/B world's", path,
+		warnx("%s: world %s: share is A/B world's", path,
 		    w->name);
 		return (-1);
 	}
 	answer_default(&w->gpu, "none");
 	if (strcmp(w->gpu, "none") != 0 && (strcmp(w->kind, "ab") != 0 ||
 	    strcmp(w->isolation, "vm") != 0)) {
-		warnx("%s: world %s: a held GPU is an A/B world's VM's", path,
+		warnx("%s: world %s: held GPU is A/B world's VM's", path,
 		    w->name);
 		return (-1);
 	}
 	/* Rescue is root in a container, with every repair tool. */
 	if (rescue && (strcmp(w->isolation, "container") != 0 ||
 	    !answer_has_set(w->packages, "rescue"))) {
-		warnx("%s: world %s: a rescue world is a container with the "
+		warnx("%s: world %s: rescue world is container with "
 		    "rescue package set", path, w->name);
 		return (-1);
 	}
@@ -1182,10 +1182,10 @@ world_shape(const char *path, struct install_world *w, int dhcp,
 				break;
 		if (*s != NULL && (rescue || decoy || m == menus + NMENUS ||
 		    !on_menu(dhcp ? m->v : m->nonet, *s))) {
-			warnx("%s: world %s: %s = %s: not on a %s world's "
+			warnx("%s: world %s: %s = %s: not on %s world's "
 			    "menu%s", path, w->name, world_fields[j].name, *s,
 			    rescue ? "rescue" : decoy ? "decoy" : vm ? "vm" :
-			    "container", dhcp ? "" : " (a dom0 with no "
+			    "container", dhcp ? "" : " (dom0 with no "
 			    "network)");
 			return (-1);
 		}
@@ -1227,9 +1227,9 @@ answer_sessions(const char *path, struct install_answer *ans, int dhcp)
 		    (used[w] & (m = answer_ws(s->ws))) != 0 ||
 		    (used[w] | m) == (1U << INSTALL_WS_MAX) - 1 ||
 		    ++n[w] > INSTALL_SESSIONS_MAX) {
-			warnx("%s: session %s: of an A/B world, workspaces "
-			    "its own, one left to it, %d a world, named as no "
-			    "world, a network only with the dom0's", path,
+			warnx("%s: session %s: of A/B world, workspaces "
+			    "own, one left to it, %d world, named as no "
+			    "world, network only with dom0's", path,
 			    s->name, INSTALL_SESSIONS_MAX);
 			return (-1);
 		}
@@ -1242,7 +1242,7 @@ answer_sessions(const char *path, struct install_answer *ans, int dhcp)
 		answer_default(&s->gpu, "none");
 		if (strcmp(s->gpu, "none") != 0 &&
 		    strcmp(s->kind, "vm") != 0) {
-			warnx("%s: session %s: a held GPU is a VM's", path,
+			warnx("%s: session %s: held GPU is VM's", path,
 			    s->name);
 			return (-1);
 		}
@@ -1270,14 +1270,14 @@ answer_byol_sessions(const char *path, struct install_answer *ans, int dhcp)
 		m = answer_ws(s->ws);
 		if ((used & m) != 0 ||
 		    (used | m) == (1U << INSTALL_WS_MAX) - 1) {
-			warnx("%s: session %s: its workspaces are its own, and "
-			    "the host keeps one", path, s->name);
+			warnx("%s: session %s: workspaces private, and "
+			    "host keeps one", path, s->name);
 			return (-1);
 		}
 		used |= m;
 		if (s->net != NULL && !on_menu(dhcp ? net_menu : net_none,
 		    s->net)) {
-			warnx("%s: session %s: session_net = %s: not on the "
+			warnx("%s: session %s: session_net = %s: not on "
 			    "menu%s", path, s->name, s->net, dhcp ? "" :
 			    " (no network)");
 			return (-1);
@@ -1285,7 +1285,7 @@ answer_byol_sessions(const char *path, struct install_answer *ans, int dhcp)
 		answer_default(&s->net, dhcp ? "guest" : "none");
 		answer_default(&s->packages, "shell");
 		if (answer_has_set(s->packages, "rescue")) {
-			warnx("%s: session %s: the rescue set is byol's own "
+			warnx("%s: session %s: rescue set is byol's own "
 			    "root's", path, s->name);
 			return (-1);
 		}
@@ -1328,12 +1328,12 @@ answer_worlds(const char *path, struct install_answer *ans)
 	for (i = 0; i < nu; i++)
 		for (j = 0; j < i; j++)
 			if (strcmp(u[i], u[j]) == 0) {
-				warnx("%s: user %s is in two slots; a username "
+				warnx("%s: user %s is in two slots; username "
 				    "picks one world", path, u[i]);
 				return (-1);
 			}
 	if (nab < 1 || nrescue > 1 || ndecoy > 1) {
-		warnx("%s: the worlds are one or more A/B, at most one rescue "
+		warnx("%s: worlds are one or more A/B, at most one rescue "
 		    "and at most one decoy", path);
 		return (-1);
 	}
@@ -1391,7 +1391,7 @@ answer_network(const char *path, struct install_answer *ans)
 		return (-1);
 	}
 	if (!gateway_ok(ans->address, ans->gateway)) {
-		warnx("%s: the gateway is not another host on %s", path,
+		warnx("%s: gateway is not another host on %s", path,
 		    ans->address);
 		return (-1);
 	}
@@ -1476,7 +1476,7 @@ answer_parse(const char *path, struct install_answer *ans)
 		return (-1);
 	}
 	if (dom0 && ans->nsession > 0) {
-		warnx("%s: a dom0 takes no byol sessions: session %s; a "
+		warnx("%s: dom0 takes no byol sessions: session %s; "
 		    "world's is world_session[%s]", path, ans->session[0].name,
 		    ans->session[0].name);
 		answer_free(ans);
@@ -1489,13 +1489,13 @@ answer_parse(const char *path, struct install_answer *ans)
 	 * -- so user/password_hash are meaningless there and stay unset.
 	 */
 	if (dom0 && ans->nworld == 0) {
-		warnx("%s: a dom0 is its worlds, one at least; this file "
+		warnx("%s: dom0 is worlds, one at least; this file "
 		    "has no world key", path);
 		answer_free(ans);
 		return (-1);
 	}
 	if (dom0 && ans->packages != NULL) {
-		warnx("%s: packages is byol's; a dom0 world names its own, "
+		warnx("%s: packages is byol's; dom0 world names own, "
 		    "world_packages", path);
 		answer_free(ans);
 		return (-1);
@@ -1506,8 +1506,8 @@ answer_parse(const char *path, struct install_answer *ans)
 	 * silently would misstate the install.
 	 */
 	if (dom0 && (ans->user != NULL || ans->password_hash != NULL)) {
-		warnx("%s: a dom0 takes no user or password_hash: its worlds "
-		    "are its logins", path);
+		warnx("%s: dom0 takes no user or password_hash: worlds "
+		    "are logins", path);
 		answer_free(ans);
 		return (-1);
 	}
@@ -1525,14 +1525,14 @@ answer_parse(const char *path, struct install_answer *ans)
 	 * them; byol's own OS drives its cards.
 	 */
 	if (!dom0 && (ans->nnic_allow > 0 || ans->nrom_approve > 0)) {
-		warnx("%s: %s is a dom0's", path, ans->nnic_allow > 0 ?
+		warnx("%s: %s is dom0's", path, ans->nnic_allow > 0 ?
 		    "nic_allow" : "rom_approve");
 		answer_free(ans);
 		return (-1);
 	}
 	/* Hotplug is a dom0's policy; byol's is its own OS's. */
 	if (ans->allow_hotplug != NULL && !dom0) {
-		warnx("%s: allow_hotplug is a dom0's", path);
+		warnx("%s: allow_hotplug is dom0's", path);
 		answer_free(ans);
 		return (-1);
 	}
@@ -1541,7 +1541,7 @@ answer_parse(const char *path, struct install_answer *ans)
 	answer_default(&ans->unattended, "no");
 	/* A home's points: the monitor's, a dom0's (byol's home is a dir). */
 	if (ans->points != NULL && !dom0) {
-		warnx("%s: points are for a dom0 with worlds", path);
+		warnx("%s: points are for dom0 with worlds", path);
 		answer_free(ans);
 		return (-1);
 	}
@@ -1563,7 +1563,7 @@ answer_parse(const char *path, struct install_answer *ans)
 	answer_default(&ans->swap_fill, "yes");
 	/* Dark is byol's desktop's, its user's choice; a dom0's is its own. */
 	if (ans->dark != NULL && dom0) {
-		warnx("%s: dark is a byol's", path);
+		warnx("%s: dark is byol's", path);
 		answer_free(ans);
 		return (-1);
 	}
@@ -1571,7 +1571,7 @@ answer_parse(const char *path, struct install_answer *ans)
 		answer_default(&ans->dark, "yes");
 	/* The TPM opens byol's disk; a dom0's boot is its own (later). */
 	if (ans->tpm != NULL && dom0) {
-		warnx("%s: tpm is a byol's", path);
+		warnx("%s: tpm is byol's", path);
 		answer_free(ans);
 		return (-1);
 	}
@@ -1583,7 +1583,7 @@ answer_parse(const char *path, struct install_answer *ans)
 	 * its kernel (kernel/host.fragment CONFIG_CMDLINE_OVERRIDE).
 	 */
 	if (ans->serial_console != NULL && dom0) {
-		warnx("%s: serial_console is a byol's", path);
+		warnx("%s: serial_console is byol's", path);
 		answer_free(ans);
 		return (-1);
 	}

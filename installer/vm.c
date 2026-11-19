@@ -521,12 +521,12 @@ vm_tap_make(int rq, const struct vm_tap *t)
 	(void)snprintf(dir, sizeof(dir), "/sys/class/net/%s", t->name);
 	if (nl_link_get(t->name, 0, &l) == 0 && sys_line(dir, "tun_flags", fl,
 	    sizeof(fl)) == 0 && !(strtoul(fl, NULL, 16) & IFF_PERSIST)) {
-		warnx("%s: a running VM's tap: its MAC ends as this one's, "
+		warnx("%s: running VM's tap: MAC ends as this one's, "
 		    "give one another MAC", t->name);
 		return (-1);
 	}
 	if (nl_link_get(t->name, 0, &l) == 0 && nl_link_del(rq, t->name) != 0) {
-		warn("%s: a stale one not deleted", t->name);
+		warn("%s: stale one not deleted", t->name);
 		return (-1);
 	}
 	if (nl_link_get(t->br, 0, &br) != 0) {
@@ -541,7 +541,7 @@ vm_tap_make(int rq, const struct vm_tap *t)
 	    net_if_sysctl("ipv6", t->name, "disable_ipv6", "1\n", 1) != 0 ||
 	    nl_link_master(rq, l.index, br.index) != 0 ||
 	    nl_link_up(rq, l.index, 1) != 0 || fcntl(fd, F_SETFD, 0) != 0) {
-		warn("%s: not a port of %s", t->name, t->br);
+		warn("%s: not port of %s", t->name, t->br);
 		(void)close(fd);
 		return (-1);
 	}
@@ -583,7 +583,7 @@ vm_taps_make(const char *name, struct vm_argv *a)
 			    strcmp(a->v[j + 1], t[i].netdev) == 0)
 				break;
 		if (j + 1 >= a->n) {
-			warnx("%s: %s not in its words", name, t[i].netdev);
+			warnx("%s: %s not in words", name, t[i].netdev);
 			break;
 		}
 		if ((fd = vm_tap_make(rq, &t[i])) == -1)
@@ -686,15 +686,15 @@ vm_create_args(int argc, char **argv)
 		}
 	}
 	if (!vm_name_ok(argv[0])) {
-		warnx("%s: not a VM name", argv[0]);
+		warnx("%s: not VM name", argv[0]);
 		return (2);
 	}
 	if (!vm_image_name_ok(argv[1])) {
-		warnx("%s: not an image name", argv[1]);
+		warnx("%s: not image name", argv[1]);
 		return (2);
 	}
 	if (!vm_name_ok(argv[2])) {
-		warnx("%s: not a size name", argv[2]);
+		warnx("%s: not size name", argv[2]);
 		return (2);
 	}
 	return (vm_create(argv[0], argv[1], argv[2], disk, ask, nics));
@@ -761,7 +761,7 @@ cmd_vm(int argc, char **argv)
 	if (strcmp(cmd, "image") == 0 && argc == 2 &&
 	    strcmp(argv[0], "rm") == 0) {
 		if (!vm_image_name_ok(argv[1])) {
-			warnx("%s: not an image name", argv[1]);
+			warnx("%s: not image name", argv[1]);
 			return (2);
 		}
 		return (vm_image_rm(argv[1]));
@@ -778,7 +778,7 @@ cmd_vm(int argc, char **argv)
 	if (strcmp(cmd, "port") == 0 && argc == 3 && (strcmp(argv[1],
 	    "add") == 0 || strcmp(argv[1], "rm") == 0)) {
 		if (!vm_name_ok(argv[0])) {
-			warnx("%s: not a VM name", argv[0]);
+			warnx("%s: not VM name", argv[0]);
 			return (2);
 		}
 		return (vm_port(&vm_kind, argv[0], strcmp(argv[1], "add") == 0,
@@ -786,7 +786,7 @@ cmd_vm(int argc, char **argv)
 	}
 	if (strcmp(cmd, "clone") == 0 && argc == 2) {
 		if (!vm_name_ok(argv[0]) || !vm_name_ok(argv[1])) {
-			warnx("%s: not a VM name", vm_name_ok(argv[0]) ?
+			warnx("%s: not VM name", vm_name_ok(argv[0]) ?
 			    argv[1] : argv[0]);
 			return (2);
 		}
@@ -805,7 +805,7 @@ cmd_vm(int argc, char **argv)
 		return (2);
 	}
 	if (!vm_name_ok(argv[0])) {
-		warnx("%s: not a VM name", argv[0]);
+		warnx("%s: not VM name", argv[0]);
 		return (2);
 	}
 	if (strcmp(cmd, "start") == 0)

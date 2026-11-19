@@ -343,7 +343,7 @@ if [ "${2:-}" = inner ]; then
 	res T1LINES "$(grep -c "^-ct:$RANGE:65536$" /etc/subuid /etc/subgid |
 	    tr '\n' ' ')$(grep -c "^ct:$RANGE:" /etc/subuid /etc/subgid |
 	    tr '\n' ' ')"
-	grep -q "^t1: its range $RANGE no account's$" "$W/start.out" &&
+	grep -q "^t1: range $RANGE no account's$" "$W/start.out" &&
 	    res T1MOVED "said"
 	# t1 laid as the old layout's, its range's at CT_DIR/t1: the start
 	# moved it into its wrapper, root's, the range's group, 0710.
@@ -442,7 +442,7 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" ct start --temp t1 > "$W/temp.out" 2>&1
 	res TEMP "$?"
 	[ -d "$CD/t1/root" ] && [ ! -e "$CD/.wrap.t1" ] &&
-	    grep -q "a cut move's wrapper at its name" "$W/temp.out" &&
+	    grep -q "cut move's wrapper at name" "$W/temp.out" &&
 	    res CUTMOVE "yes"
 	"$SWMTOOL" ct exec t1 touch /etc/scratch > "$W/temp2.out" 2>&1
 	res TEMPW "$?"
@@ -501,7 +501,7 @@ if [ "${2:-}" = inner ]; then
 	    > "$CD/t1.yaml"
 	"$SWMTOOL" ct start t1 > "$W/dstart.out" 2>&1
 	res DSTART "$?"
-	grep -q "not a character device" /var/log/ct-t1/current \
+	grep -q "not character device" /var/log/ct-t1/current \
 	    "$W/dstart.out" 2>/dev/null && res DSAID "yes"
 	"$SWMTOOL" ct stop t1 > /dev/null 2>&1
 	cp "$W/t1.yaml" "$CD/t1.yaml"
@@ -514,7 +514,7 @@ if [ "${2:-}" = inner ]; then
 	: > /var/log/ct-t1/current 2>/dev/null
 	"$SWMTOOL" ct start t1 > "$W/bstart.out" 2>&1
 	res BSTART "$?"
-	grep -q "not a character device" /var/log/ct-t1/current \
+	grep -q "not character device" /var/log/ct-t1/current \
 	    "$W/bstart.out" 2>/dev/null && res BSAID "yes"
 	"$SWMTOOL" ct stop t1 > /dev/null 2>&1
 	cp "$W/t1.yaml" "$CD/t1.yaml"
@@ -613,7 +613,7 @@ if [ "${2:-}" = inner ]; then
 	res RUNT1 "$(run_ids t1)"
 	res RUNC1 "$(run_ids c1)"
 	res RUNDIRS "$(stat -c '%u %a' /run/ct/t1 /run/ct/c1 2>&1)"
-	grep -q "t1: its own ids, $_it" "$W/ctlog1" 2> /dev/null &&
+	grep -q "t1: own ids, $_it" "$W/ctlog1" 2> /dev/null &&
 	    res T1TAKE "said"
 	as_c1() {
 		setpriv --reuid="${_ic:-0}" --regid="${_ic:-0}" --clear-groups \
@@ -849,7 +849,7 @@ if [ "${2:-}" = inner ]; then
 	ln -s /etc/sv/dhcpcd "$CD/n4/root/etc/runit/runsvdir/default/dhcpcd"
 	"$SWMTOOL" ct start n4 > "$W/n4start.out" 2>&1
 	res N4START "$?"
-	grep -qx "n4: its dhcpcd off: the host sets its NICs" \
+	grep -qx "n4: dhcpcd off: host sets NICs" \
 	    "$W/n4start.out" &&
 	    [ ! -e "$CD/n4/root/etc/runit/runsvdir/default/dhcpcd" ] &&
 	    [ ! -L "$CD/n4/root/etc/runit/runsvdir/default/dhcpcd" ] &&
@@ -1122,7 +1122,7 @@ if [ "${2:-}" = inner ]; then
 	echo x >> "$CD/images/img-s/etc/rc.local"
 	"$SWMTOOL" ct create cs2 img-s tiny > "$W/sum3.out" 2>&1
 	res SUMREFUSE "$?"
-	grep -q "img-s: its tree is not its sum's" "$W/sum3.out" &&
+	grep -q "img-s: tree is not sum's" "$W/sum3.out" &&
 	    res SUMREFUSESAID "said"
 	[ -e "$CD/cs2.yaml" ] || [ -e "$CD/cs2" ] || [ -e "$CD/.new.cs2" ] ||
 	    res SUMNOTMADE "yes"
@@ -1392,7 +1392,7 @@ else
 	fail "refused: ${BAD:-?}"
 fi
 if [ "${GRP:-}" = "1 $RANGE 100" ] && [ "${GRPNOWRAP:-}" = yes ] &&
-    grep -q "not a container's root" "$W/grp.out"; then
+    grep -q "not container's root" "$W/grp.out"; then
 	pass "refused: an old root of another group, not wrapped"
 else
 	cat "$W/grp.out"
@@ -1404,7 +1404,7 @@ else
 	cat "$W/temp.out"
 	fail "wrapper: a cut move ${CUTMOVE:-not finished}"
 fi
-if [ "${ROOTOWN:-}" = 1 ] && grep -q "not a container's root" \
+if [ "${ROOTOWN:-}" = 1 ] && grep -q "not container's root" \
     "$W/rootown.out"; then
 	pass "refused: a root owned by root"
 else
@@ -1585,7 +1585,7 @@ else
 	fail "rm: busy ${RMBUSY:-?}, kept ${RMBUSYKEPT:-no}"
 fi
 # a cut create
-if [ "${CUTTAKEN:-}" = 1 ] && grep -q "a cut create" "$W/cut1.out" &&
+if [ "${CUTTAKEN:-}" = 1 ] && grep -q "cut create" "$W/cut1.out" &&
     [ "${CUTRM:-}" = 0 ] && [ "${CUTGONE:-}" = yes ]; then
 	pass "cut create: its name refused; rm takes its files and range"
 else
@@ -1924,7 +1924,7 @@ else
 	    pass "disk: rm clears the id's limits" ||
 	    { cat "$W/q2rm.out"; fail "disk: rm: ${QRM:-?}"; }
 	[ "${QCUT0:-}" = 1048576 ] && [ "$(echo ${QCUT:-})" = "0 0 0 0" ] &&
-	    pass "disk: a cut create's rm clears its limit" ||
+	    pass "disk: cut create's rm clears its limit" ||
 	    { cat "$W/q9rm.out"; fail "disk: cut: ${QCUT0:-?}, ${QCUT:-?}"; }
 fi
 

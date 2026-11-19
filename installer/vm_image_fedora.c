@@ -402,7 +402,7 @@ work(const void *arg, const char *w, const char *self)
 		return (1);
 	}
 	if (strcmp(hex, r->iso_sha256) != 0) {
-		warnx("CHECKSUM: %s %s, not the recipe's %s", r->iso, hex,
+		warnx("CHECKSUM: %s %s, not recipe's %s", r->iso, hex,
 		    r->iso_sha256);
 		return (1);
 	}
@@ -456,11 +456,11 @@ vmb_own(int wfd, const char *file, int root, mode_t mode, int *fdp)
 		return (-1);
 	}
 	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) || sb.st_nlink != 1)
-		warnx("%s: not a file of its own", file);
+		warnx("%s: not own file", file);
 	else if ((root && fchown(fd, 0, 0) != 0) || fchmod(fd, mode) != 0)
 		warn("%s", file);
 	else if (fstat(fd, &sb) != 0 || sb.st_nlink != 1)
-		warnx("%s: not a file of its own", file);
+		warnx("%s: not own file", file);
 	else
 		rc = 0;
 	if (rc == 0 && fdp != NULL)
@@ -556,13 +556,13 @@ vmb_go(const char *name, const char *dir_arg, int steps, int kvm,
 	}
 	self[n] = '\0';
 	if (!vmb_word_ok(dir) || !vmb_word_ok(self)) {
-		warnx("%s, %s: a comma, blank or quote", dir, self);
+		warnx("%s, %s: comma, blank or quote", dir, self);
 		return (1);
 	}
 	(void)snprintf(p, sizeof(p), "%s/%s%s", dir, name, take != NULL ? "" :
 	    ".qcow2");
 	if (access(p, F_OK) == 0) {
-		warnx("%s: there; a new version is a new name", p);
+		warnx("%s: there; new version is new name", p);
 		return (1);
 	}
 	/*

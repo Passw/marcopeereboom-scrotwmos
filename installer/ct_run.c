@@ -426,7 +426,7 @@ at_root(int dirfd, const char *rel, char *p, size_t n)
 	how.resolve = RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS;
 	if ((fd = (int)syscall(SYS_openat2, dirfd, rel, &how,
 	    sizeof(how))) < 0) {
-		warn("%s in the root", rel);
+		warn("%s in root", rel);
 		return (-1);
 	}
 	(void)snprintf(p, n, "/proc/self/fd/%d", fd);
@@ -446,7 +446,7 @@ mount_at(int dirfd, const char *name, const char *src, const char *type,
 	int	fd, rc;
 
 	if (mkdirat(dirfd, name, 0755) != 0 && errno != EEXIST) {
-		warn("%s in the root", name);
+		warn("%s in root", name);
 		return (-1);
 	}
 	if ((fd = at_root(dirfd, name, p, sizeof(p))) < 0)
@@ -467,7 +467,7 @@ dir_at(int dirfd, const char *name)
 	if ((fd = at_root(dirfd, name, p, sizeof(p))) < 0)
 		return (-1);
 	if ((d = open(p, O_PATH | O_DIRECTORY | O_CLOEXEC)) < 0)
-		warn("%s in the root", name);
+		warn("%s in root", name);
 	(void)close(fd);
 	return (d);
 }
@@ -525,12 +525,12 @@ console_lay(int dev, int *master, int *slave)
 	(void)snprintf(ptmx, sizeof(ptmx), "%s/ptmx", ct_dev_made[CT_DEV_PTS]);
 	if ((*master = openat(dev, ptmx, O_RDWR | O_NOCTTY | O_NONBLOCK |
 	    O_CLOEXEC)) < 0) {
-		warn("dev/%s in the root", ptmx);
+		warn("dev/%s in root", ptmx);
 		return (-1);
 	}
 	if (unlockpt(*master) != 0 || (*slave = ioctl(*master, TIOCGPTPEER,
 	    O_RDWR | O_NOCTTY | O_CLOEXEC)) < 0) {
-		warn("the console's pty");
+		warn("console's pty");
 		(void)close(*master);
 		return (-1);
 	}
@@ -576,7 +576,7 @@ dev_lay(int rootfd, int *master, int *slave)
 	for (i = 0; ct_dev_links[i][0] != NULL; i++)
 		if (symlinkat(ct_dev_links[i][0], dev, ct_dev_links[i][1]) !=
 		    0) {
-			warn("dev/%s in the root", ct_dev_links[i][1]);
+			warn("dev/%s in root", ct_dev_links[i][1]);
 			goto out;
 		}
 	rc = 0;
@@ -596,7 +596,7 @@ run_lay(int rootfd)
 	    (run = dir_at(rootfd, "run")) < 0)
 		return (-1);
 	if ((rc = mkdirat(run, "runit", 0755)) != 0)
-		warn("run/runit in the root");
+		warn("run/runit in root");
 	(void)close(run);
 	return (rc);
 }
@@ -632,10 +632,10 @@ bind_host(int rootfd, const struct ct_bind *b)
 		if ((e = strrchr(dir, '/')) != NULL)
 			*e = '\0';
 		if (fstat(fd, &sb) != 0 || !S_ISCHR(sb.st_mode))
-			warnx("%s: not a character device, as a bind under "
+			warnx("%s: not character device, as bind under "
 			    "/dev takes", b->host);
 		else if (mkdir_beneath(rootfd, dir, 0755) != 0)
-			warn("%s in the root", dir);
+			warn("%s in root", dir);
 		else
 			rc = bind_at(rootfd, b->path + 1, fd, "", 1, b->ro);
 	} else
@@ -715,7 +715,7 @@ seed_copy(int rootfd, int seed)
 	if ((b = malloc(CT_SEED_MAX + 1)) == NULL || (s = openat(seed, ".",
 	    O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0 ||
 	    (dp = fdopendir(s)) == NULL) {
-		warn("the seed");
+		warn("seed");
 		free(b);
 		(void)close(dfd);
 		return (-1);
@@ -738,7 +738,7 @@ seed_copy(int rootfd, int seed)
 		rc = 0;
 out:
 	if (rc != 0)
-		warn("the seed: %s", d != NULL ? d->d_name : CT_SEED);
+		warn("seed: %s", d != NULL ? d->d_name : CT_SEED);
 	explicit_bzero(b, CT_SEED_MAX + 1);
 	free(b);
 	(void)closedir(dp);
@@ -1180,7 +1180,7 @@ root_be(void)
 	if (setgroups(0, NULL) != 0 || setresgid(0, 0, 0) != 0 ||
 	    setresuid(0, 0, 0) != 0 || prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) !=
 	    0) {
-		warn("the container's root");
+		warn("container's root");
 		return (-1);
 	}
 	return (0);
@@ -1655,7 +1655,7 @@ run_loop(const char *name, pid_t p1, pid_t keeper, int stop, struct con *k)
 		/* lan0: dhcp's keeper ended before pid 1: said, listed. */
 		if (keeper > 0 && waitpid(keeper, &st, WNOHANG) == keeper) {
 			warnx("%s: lan0's keeper ended (%s %d): no lease till "
-			    "the next start", name,
+			    "next start", name,
 			    WIFEXITED(st) ? "exit" : "signal",
 			    WIFEXITED(st) ? WEXITSTATUS(st) : WTERMSIG(st));
 			lease_put(name, CT_LEASE_DEAD "\n");
@@ -1701,7 +1701,7 @@ ct_cg_kill(const char *name, const char *sub)
 			return (0);
 		sv_nap_ms(100);
 	}
-	warnx("%s: its cgroup %s still holds a process", name, sub);
+	warnx("%s: cgroup %s still holds process", name, sub);
 	return (-1);
 }
 
@@ -1925,7 +1925,7 @@ pid1_net(const struct ct_run *r, pid_t pid, uid_t uid, pid_t run)
 	if ((ns = ct_pid1_open(r->name, pid, uid, run, "ns/net",
 	    O_RDONLY)) >= 0 &&
 	    (fstat(ns, &its) != 0 || ct_net_mine(&its) != 0)) {
-		warnx("%s: pid %d: the host's net namespace", r->name,
+		warnx("%s: pid %d: host's net namespace", r->name,
 		    (int)pid);
 		(void)close(ns);
 		ns = -1;
@@ -2019,7 +2019,7 @@ mover(const struct ct_run *r, int req, int ack, uid_t uid, gid_t gid,
 		_exit(write(ack, "", 1) == 1 ? 0 : 1);
 	if (helper_become(uid, gid, (1U << CAP_NET_ADMIN) |
 	    (1U << CAP_SYS_PTRACE), parent) != 0) {
-		warn("%s: the mover", r->name);
+		warn("%s: mover", r->name);
 		_exit(1);
 	}
 	if ((ns = pid1_net(r, pid, uid, parent)) < 0 ||
@@ -2051,7 +2051,7 @@ ct_nics_give(const char *name, const struct ct_conf *c, int ns)
 	while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
 		continue;
 	if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
-		warnx("%s: its NICs' addresses not set", name);
+		warnx("%s: NICs' addresses not set", name);
 		return (-1);
 	}
 	return (0);
@@ -2138,7 +2138,7 @@ ct_keep(const struct ct_keep *k)
 	int		st, d, owed = 0;
 
 	if (syscall(SYS_setns, k->ns, CLONE_NEWNET) != 0) {
-		warn("%s: the keeper", k->name);
+		warn("%s: keeper", k->name);
 		_exit(1);
 	}
 	(void)close(k->ns);
@@ -2150,7 +2150,7 @@ ct_keep(const struct ct_keep *k)
 		_exit(1);
 	if (helper_become(k->uid, k->gid, 1U << CAP_NET_ADMIN,
 	    k->parent) != 0 || (k->ack >= 0 && write(k->ack, "", 1) != 1)) {
-		warn("%s: the keeper", k->name);
+		warn("%s: keeper", k->name);
 		keeper_end(k, &nd);
 	}
 	if (k->ack >= 0)
@@ -2236,7 +2236,7 @@ keeper(const struct ct_run *r, int req, int ack, int rfd, uid_t uid,
 		_exit(0);
 	memset(&k, 0, sizeof(k));
 	if ((k.ns = pid1_net(r, pid, uid, run)) < 0) {
-		warn("%s: the keeper", r->name);
+		warn("%s: keeper", r->name);
 		_exit(1);
 	}
 	(void)close(req);
@@ -2311,13 +2311,13 @@ keeper_start(struct ct_run *r, uid_t cuid, gid_t cgid)
 	pid_t	run = getpid();
 	int	req[2], ack[2], rfd;
 
-	if (vm_id_free(NET_DHCP_UID, "the DHCP engine") != 0 ||
+	if (vm_id_free(NET_DHCP_UID, "DHCP engine") != 0 ||
 	    keeper_cg(r->name, cuid, cgid) != 0 ||
 	    (rfd = resolv_lay(r->name)) < 0)
 		return (-1);
 	if (pipe2(req, O_CLOEXEC) != 0 || pipe2(ack, O_CLOEXEC) != 0 ||
 	    (r->keeper = fork()) < 0) {
-		warn("%s: the keeper", r->name);
+		warn("%s: keeper", r->name);
 		(void)close(rfd);
 		r->keeper = 0;
 		return (-1);
@@ -2438,7 +2438,7 @@ nics_give(struct ct_run *r, pid_t p1)
 		continue;
 	r->mover = 0;
 	if (!ok) {
-		warnx("%s: pid 1 not mapped or its NICs not moved", r->name);
+		warnx("%s: pid 1 not mapped or NICs not moved", r->name);
 		return (-1);
 	}
 	/* lan0: dhcp's keeper, its byte once it holds pid 1's namespace. */
@@ -2449,7 +2449,7 @@ nics_give(struct ct_run *r, pid_t p1)
 		(void)close(r->lease_ack);
 		r->lease_req = r->lease_ack = -1;
 		if (!ok) {
-			warnx("%s: no keeper of its lease", r->name);
+			warnx("%s: no keeper of lease", r->name);
 			return (-1);
 		}
 	}

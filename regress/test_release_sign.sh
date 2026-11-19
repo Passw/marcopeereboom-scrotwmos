@@ -126,7 +126,7 @@ refused "-r with the installer key" "not the release key" \
 refused "-i with the release key" "not the installer key" \
     sign -i $R -v 1 -d 0 -o "$WORK/no" "$WORK/kernel"
 refused "the installer key's secret, the release key's public" \
-    "not the secret key" sign -r -s "$KEYS/test-installer.sec" \
+    "not secret key" sign -r -s "$KEYS/test-installer.sec" \
     -p "$KEYS/test-release.pub" -v 1 -d 0 -o "$WORK/no" "$WORK/kernel"
 # A checksum byte of the key changed (base64 character 33: byte 24).
 awk 'NR == 2 { c = substr($0, 33, 1)

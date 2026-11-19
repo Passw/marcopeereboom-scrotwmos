@@ -64,7 +64,7 @@ release_usage(void)
 	fprintf(stderr, "usage: swmtool release sign {-r | -b | -i} -s key.sec "
 	    "-p key.pub\n"
 	    "                            -v version -d date -o out kernel\n"
-	    "       -d is the date in UTC seconds; out must not exist\n");
+	    "       -d is date in UTC seconds; out must not exist\n");
 }
 
 /* A whole number up to max, digits only; -1 if s is not one. */
@@ -197,8 +197,8 @@ release_sign(int argc, char **argv)
 		goto usage;
 	if (keys_image_version(v, &ver) != 0 ||
 	    release_num(d, UINT64_MAX, &date) != 0) {
-		warnx("-v: a whole number or a.b.c (release/VERSION); -d: a "
-		    "whole number, the date in UTC seconds");
+		warnx("-v: whole number or.b.c (release/VERSION); -d: "
+		    "whole number, date in UTC seconds");
 		return (2);
 	}
 
@@ -211,7 +211,7 @@ release_sign(int argc, char **argv)
 		return (1);
 	}
 	if (memcmp(pk, pinned, KEYS_SIGN_PK_LEN) != 0) {
-		warnx("%s is not the %s key this swmtool pins (RELEASE_KEY)",
+		warnx("%s is not %s key this swmtool pins (RELEASE_KEY)",
 		    pub, kind != 'i' ? "release" : "installer");
 		return (1);
 	}
@@ -219,7 +219,7 @@ release_sign(int argc, char **argv)
 		goto out;
 	if (memcmp(sk + KEYS_SIGN_SK_LEN - KEYS_SIGN_PK_LEN, pk,
 	    KEYS_SIGN_PK_LEN) != 0) {
-		warnx("%s is not the secret key of %s", sec, pub);
+		warnx("%s is not secret key of %s", sec, pub);
 		goto out;
 	}
 	if ((img = provision_read(AT_FDCWD, argv[optind], argv[optind],
@@ -248,18 +248,18 @@ release_sign(int argc, char **argv)
 	/* What the loader will hold it to, before anything is written. */
 	if (keys_image_accept(pinned, out, outlen, m.handoff, &h) != 0 ||
 	    h.version != m.version || h.date != m.date) {
-		warnx("%s: the signed image does not verify under the pinned "
+		warnx("%s: signed image does not verify under pinned "
 		    "key", argv[optind]);
 		goto out;
 	}
 	if (release_write(dst, out, outlen) != 0)
 		goto out;
 	printf("%s: %s, version " KEYS_IMAGE_VERSION_FMT ", signed by %s\n",
-	    dst, kind == 'r' ? "a dom0 kernel" : kind == 'b' ? "the boot stub" :
-	    "an installer kernel",
+	    dst, kind == 'r' ? "dom0 kernel" : kind == 'b' ? "boot stub" :
+	    "installer kernel",
 	    KEYS_IMAGE_VERSION_ARGS(ver), pub);
 	if (appliance_not_release())
-		printf("%s: the key is not a release's (not-a-release)\n",
+		printf("%s: key is not release's (not-a-release)\n",
 		    dst);
 	rc = 0;
 out:

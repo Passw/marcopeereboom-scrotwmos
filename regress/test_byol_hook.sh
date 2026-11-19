@@ -182,7 +182,7 @@ echo evil > $D/99.0_1/initrd
 printf '99.0_1\n%s\n%s\n%s\n' $THREE > $D/kernels
 hook planted $HOOK
 [ $HRC = 0 ] && listed $THREE && [ ! -e $D/99.0_1 ] &&
-    grep -q "99.0_1: not a root kernel; removed" "$W/planted.log" &&
+    grep -q "99.0_1: not root kernel; removed" "$W/planted.log" &&
     pass "planted: version root has no kernel for removed, said" ||
     { said planted; fail "planted: version kept or unsaid"; }
 
@@ -244,7 +244,7 @@ mkdir $D/.evil $D/.make-6.2.1_1
 echo x > $D/.evil/vmlinuz
 hook file $HOOK
 [ $HRC = 0 ] && listed $THREE && made 6.1.1_1 &&
-    grep -q "6.1.1_1: not a directory on ESP; removed" "$W/file.log" &&
+    grep -q "6.1.1_1: not directory on ESP; removed" "$W/file.log" &&
     pass "file: planted at a kernel's path: removed, said, kernel made" ||
     { said file; fail "file: planted file blocks the kernel"; }
 [ ! -e $D/.evil ] && [ ! -e $D/.make-6.2.1_1 ] &&

@@ -168,7 +168,7 @@ vm_taps(const struct vm_map *m, struct vm_tap *t, size_t max, char *why,
 		if (nd->v[i] == NULL || strncmp(nd->v[i], "bridge,", 7) != 0)
 			continue;
 		if (n == max) {
-			(void)snprintf(why, len, "past %zu NICs on a bridge",
+			(void)snprintf(why, len, "past %zu NICs on bridge",
 			    max);
 			return (-1);
 		}
@@ -181,7 +181,7 @@ vm_taps(const struct vm_map *m, struct vm_tap *t, size_t max, char *why,
 		}
 		if (strcmp(t[n].br, "lan0") != 0 &&
 		    strcmp(t[n].br, VMNAT_BR) != 0) {
-			(void)snprintf(why, len, "%s: a bridge not lan0 or "
+			(void)snprintf(why, len, "%s: bridge not lan0 or "
 			    VMNAT_BR, nd->v[i]);
 			return (-1);
 		}
@@ -193,7 +193,7 @@ vm_taps(const struct vm_map *m, struct vm_tap *t, size_t max, char *why,
 				break;
 		if (dev == NULL || j == dev->n ||
 		    vm_mac_parse(t[n].mac, t[n].addr) != 0) {
-			(void)snprintf(why, len, "%s: no device with a MAC",
+			(void)snprintf(why, len, "%s: no device with MAC",
 			    nd->v[i]);
 			return (-1);
 		}
@@ -222,11 +222,11 @@ vm_nat_seed(const struct vm_map *m, struct vm_nat_seed *s, char *why,
 		return (0);
 	if (o == NULL || i == n) {
 		(void)snprintf(why, len, VMNAT_BR ": %s", o == NULL ?
-		    "a NIC, no address" : "an address, no NIC with a MAC");
+		    "NIC, no address" : "address, no NIC with MAC");
 		return (-1);
 	}
 	if (vm_nat_addr_get(m, &a) != 1) {
-		(void)snprintf(why, len, VMNAT_BR ": not an address of its "
+		(void)snprintf(why, len, VMNAT_BR ": not address of "
 		    "subnet");
 		return (-1);
 	}
@@ -350,13 +350,13 @@ vm_fwds(const struct vm_text *t, struct net_nat_fwd *f, size_t max)
 		if ((o = vm_map_get(&t->m[i], VM_FWD_KEY)) == NULL)
 			continue;
 		if (vm_nat_addr_get(&t->m[i], &a) != 1) {
-			warnx("a forward of a guest with no %s address: "
+			warnx("forward of guest with no %s address: "
 			    "skipped", VMNAT_BR);
 			continue;
 		}
 		for (j = 0; j < o->n; j++) {
 			if (o->v[j] == NULL || vm_fwd_parse(o->v[j], &x) != 0) {
-				warnx("%s: not a forward: skipped", o->v[j] !=
+				warnx("%s: not forward: skipped", o->v[j] !=
 				    NULL ? o->v[j] : "");
 				continue;
 			}
@@ -364,7 +364,7 @@ vm_fwds(const struct vm_text *t, struct net_nat_fwd *f, size_t max)
 			for (k = 0; k < n && !vm_fwd_same(&f[k], &x); k++)
 				;
 			if (k < n)
-				warnx("%s: its host port forwarded already: "
+				warnx("%s: host port forwarded already: "
 				    "skipped", o->v[j]);
 			else if (n == max)
 				warnx("%s: past %zu forwards: skipped",
@@ -441,9 +441,9 @@ pin_add(struct net_nat_pin *p, size_t *n, size_t max, const uint8_t *mac,
 	if (*n == max)
 		warnx("%s: past %zu pins: not pinned", port, max);
 	else if (a != 0 && vm_pin_taken(p, *n, a))
-		warnx("%s %s: a second guest's: not pinned", VMNAT_BR, as);
+		warnx("%s %s: second guest's: not pinned", VMNAT_BR, as);
 	else if (vm_pin_mac_taken(p, *n, mac))
-		warnx("%s: %02x:%02x:%02x:%02x:%02x:%02x a second guest's "
+		warnx("%s: %02x:%02x:%02x:%02x:%02x:%02x second guest's "
 		    "MAC: not pinned", port, mac[0], mac[1], mac[2], mac[3],
 		    mac[4], mac[5]);
 	else {
@@ -472,7 +472,7 @@ pin_vm(const struct vm_map *m, struct net_nat_pin *p, size_t *n, size_t max)
 		if (strcmp(t[i].br, VMNAT_BR) == 0 &&
 		    (r = vm_nat_addr_get(m, &a)) != 1) {
 			warnx("%s: %s: not pinned", t[i].name, r == 0 ?
-			    "no " VMNAT_BR " address" : "an address not its "
+			    "no " VMNAT_BR " address" : "address not "
 			    "subnet's");
 			continue;
 		}
@@ -497,11 +497,11 @@ vm_pins(const struct vm_text *t, struct net_nat_pin *p, size_t max)
 			continue;
 		}
 		if (r < 0)
-			warnx("a container's net and mac not in step: not "
+			warnx("container's net and mac not in step: not "
 			    "pinned");
 		else if ((r = vm_nat_addr_get(&t->m[i], &a)) != 1)
 			warnx("%s: %s: not pinned", port, r == 0 ? "no "
-			    VMNAT_BR " address" : "an address not its "
+			    VMNAT_BR " address" : "address not "
 			    "subnet's");
 		else
 			pin_add(p, &n, max, mac, a, port);

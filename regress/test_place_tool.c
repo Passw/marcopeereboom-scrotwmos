@@ -658,7 +658,7 @@ tap_legs(void)
 	if (run((const char *[]){ swmtool, "place", "list", PLACE_T,
 	    "--passwords", pf, "--tap", tap, "--ip", TAP_IP, "--account", acct,
 	    "smb://u@100.126.0.1/share", "p", "marco", NULL }, out) != 1 ||
-	    !logged(out, "has a comma")) {
+	    !logged(out, "has comma")) {
 		printf("    a comma in the share's password: not said\n");
 		ok = 0;
 	}
@@ -770,7 +770,7 @@ legs(void)
 	if (big_at < 0 || spoil(big_at) != 0 || run((const char *[]){ swmtool,
 	    "place", "open", PLACE_T, "--passwords", pf, "--store", store,
 	    HOUR, place, "backups", "marco", NULL }, out) != 1 ||
-	    !logged(out, "damaged: its chunk") ||
+	    !logged(out, "damaged: chunk") ||
 	    stat("/mnt/marco", &sb) == 0 || !store_empty(store))
 		bad |= 1 << 3;
 	/*
@@ -809,7 +809,7 @@ legs(void)
 		    run((const char *[]){ swmtool, "place", "open", PLACE_T,
 		    "--passwords", pf, "--store", small, HOUR, place,
 		    "backups", "marco", NULL }, out) != 1 ||
-		    !logged(out, "the store has no room") ||
+		    !logged(out, "store has no room") ||
 		    stat("/mnt/marco", &sb) == 0 || !store_empty(small))
 			bad |= 1 << 5;
 		(void)umount(small);

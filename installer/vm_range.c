@@ -173,7 +173,7 @@ vm_id_free(unsigned long id, const char *what)
 			e = l + strcspn(l, "\n");
 			if (sscanf(l, "%*[^:\n]:%lu:%lu", &start,
 			    &count) == 2 && id >= start && id - start < count) {
-				warnx("%s: a line over %s's id %lu", file[i],
+				warnx("%s: line over %s's id %lu", file[i],
 				    what, id);
 				return (-1);
 			}
@@ -295,7 +295,7 @@ range_landlock(const char *w, int kvm)
 	if (abi < 1) {
 		warnx("Landlock: not in this kernel (lsm=landlock, "
 		    "CONFIG_SECURITY_LANDLOCK): nothing would hold the "
-		    "build's writes to its work directory");
+		    "build's writes to work directory");
 		return (-1);
 	}
 	wr = LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_REMOVE_DIR |
@@ -343,8 +343,8 @@ ct_scope(void)
 	abi = (int)syscall(SYS_landlock_create_ruleset, NULL, 0,
 	    LANDLOCK_CREATE_RULESET_VERSION);
 	if (abi < 6) {
-		warnx("Landlock: ABI %d, not 6: nothing would hold a "
-		    "container on the host's network from the host's abstract "
+		warnx("Landlock: ABI %d, not 6: nothing would hold "
+		    "container on host's network from host's abstract "
 		    "sockets", abi < 0 ? 0 : abi);
 		return (-1);
 	}
@@ -417,7 +417,7 @@ vm_become_ranges(unsigned long from, unsigned long to)
 	if (setgroups(0, NULL) != 0 || setresgid(0, 0, 0) != 0 ||
 	    setresuid(0, 0, 0) != 0 ||
 	    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
-		warn("the two ranges' namespace");
+		warn("two ranges' namespace");
 		return (-1);
 	}
 	return (0);

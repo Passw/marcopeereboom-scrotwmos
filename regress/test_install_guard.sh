@@ -86,7 +86,7 @@ out=$(pw "$GPASS" -S "$WORK/sys" "$WORK/answer" 2>&1)
 rc=$?
 [ $rc -eq 3 ] && pass "install to a non-loop disk exits 3 (unwritten)" \
 	|| fail "install to a non-loop disk exited $rc, not 3" "$out"
-echo "$out" | grep -q "not a loop device" \
+echo "$out" | grep -q "not loop device" \
 	&& pass "the refusal names the loop-device guard" \
 	|| fail "the refusal did not mention the loop guard" "$out"
 
@@ -94,7 +94,7 @@ echo "$out" | grep -q "not a loop device" \
 #    (it touches nothing, so a real-disk plan is fine to show).
 out=$("$SWMTOOL" install -S "$WORK/sys" --dry-run "$WORK/answer" 2>&1)
 rc=$?
-{ [ $rc -eq 0 ] && echo "$out" | grep -q "partition the disk"; } \
+{ [ $rc -eq 0 ] && echo "$out" | grep -q "partition disk"; } \
 	&& pass "--dry-run prints the plan for a real disk without executing" \
 	|| fail "--dry-run did not print the plan" "$out"
 
@@ -103,7 +103,7 @@ rc=$?
 out=$(pw "$GPASS" -S "$WORK/sys" --allow-real-disk "$WORK/answer" 2>&1)
 rc=$?
 { [ $rc -eq 3 ] &&
-    echo "$out" | grep -q "names a test fixture: nothing is executed"; } \
+    echo "$out" | grep -q "names test fixture: nothing is executed"; } \
 	&& pass "--allow-real-disk clears the loop guard; a fixture never runs" \
 	|| fail "a fixture disk was not refused before anything ran" "$out"
 
@@ -124,7 +124,7 @@ fi
 sed 's|^disk = .*|disk = /dev/loop987p1|' "$WORK/answer" > "$WORK/looppart"
 out=$("$SWMTOOL" install -S "$WORK/sys" --force --dry-run "$WORK/looppart" 2>&1)
 rc=$?
-{ [ $rc -eq 3 ] && echo "$out" | grep -q "not a whole disk"; } \
+{ [ $rc -eq 3 ] && echo "$out" | grep -q "not whole disk"; } \
 	&& pass "a loop partition is refused, even forced" \
 	|| fail "a loop partition was taken" "$out"
 
@@ -134,7 +134,7 @@ sed 's|^disk = .*|disk = /dev/sdq|' "$WORK/answer" > "$WORK/nodisk"
 out=$("$SWMTOOL" install -S "$WORK/sys" --dry-run "$WORK/nodisk" 2>&1)
 rc=$?
 { [ $rc -eq 3 ] &&
-    echo "$out" | grep -q "not a whole disk this machine has"; } \
+    echo "$out" | grep -q "not whole disk this machine has"; } \
 	&& pass "a disk the machine does not have is refused" \
 	|| fail "an unscanned disk was taken" "$out"
 
@@ -174,7 +174,7 @@ sed 's|^disk = .*|disk = /dev/disk/by-id/nvme-swmtool_guard_none|' \
     "$WORK/answer" > "$WORK/byid"
 out=$("$SWMTOOL" install -S "$WORK/sys" --which-disk "$WORK/byid" 2>&1)
 rc=$?
-[ $rc -eq 3 ] && echo "$out" | grep -q "not a disk this machine has" &&
+[ $rc -eq 3 ] && echo "$out" | grep -q "not disk this machine has" &&
 	pass "a by-id name the machine does not have is refused (exit 3)" ||
 	fail "a missing by-id name exited $rc" "$out"
 sed 's|^disk = .*|disk = only|' "$WORK/erase" > "$WORK/only"
@@ -237,8 +237,8 @@ bk usb-U
 	pass "--which-disk prints the disk, then the backup disk" ||
 	fail "--which-disk with a backup disk exited $rc" "$out"
 _ok=1
-for _c in "wwn-0x5000:install disk" "usb-U-part1:not a whole disk" \
-    "usb-Stick:the install media" "usb-Busy:in use" "ata-X:not USB" \
+for _c in "wwn-0x5000:install disk" "usb-U-part1:not whole disk" \
+    "usb-Stick:install media" "usb-Busy:in use" "ata-X:not USB" \
     "usb-Data:not blank"; do
 	bk "${_c%%:*}"
 	{ [ $rc -eq 3 ] && echo "$out" | grep -q "${_c#*:}" &&
@@ -269,7 +269,7 @@ bk usb-Data "erase = yes"
 out=$("$SWMTOOL" install -S "$WORK/sys" --dry-run --passwords "$WORK/none" \
     "$WORK/answer" 2>&1)
 rc=$?
-{ [ $rc -eq 2 ] && echo "$out" | grep -q "the answer has no worlds"; } \
+{ [ $rc -eq 2 ] && echo "$out" | grep -q "answer has no worlds"; } \
 	&& pass "--passwords with no worlds is a misuse (exit 2)" \
 	|| fail "--passwords with no worlds exited $rc, not 2" "$out"
 
@@ -284,13 +284,13 @@ out=$("$SWMTOOL" install -S "$WORK/sys" --dry-run --log "$WORK/no/such/log" \
     "$WORK/answer" 2>&1)
 rc=$?
 { [ $rc -eq 3 ] && echo "$out" | grep -q -- "--log $WORK/no/such/log" &&
-    ! echo "$out" | grep -q "partition the disk"; } &&
+    ! echo "$out" | grep -q "partition disk"; } &&
 	pass "a --log that cannot be opened is refused before anything (3)" ||
 	fail "an unopenable --log exited $rc, not 3" "$out"
 out=$("$SWMTOOL" install -S "$WORK/sys" --dry-run --log \
     "$WORK/tools.log" "$WORK/answer" 2>&1)
 rc=$?
-{ [ $rc -eq 0 ] && echo "$out" | grep -q "partition the disk" &&
+{ [ $rc -eq 0 ] && echo "$out" | grep -q "partition disk" &&
     [ "$(stat -c %a "$WORK/tools.log")" = 600 ] &&
     [ ! -s "$WORK/tools.log" ]; } &&
 	pass "--log is made 0600; a dry run's plan is not in it" ||
@@ -322,7 +322,7 @@ ln "$WORK/target" "$WORK/link.log"
 for _l in sym dir fifo rfifo link; do
 	case $_l in
 	sym)	_w="a symlink" ;;
-	dir)	_w="a directory" ;;
+	dir)	_w="directory" ;;
 	fifo)	_w="a FIFO" ;;
 	rfifo)	_w="a FIFO with a reader" ;;
 	link)	_w="a second link to a file" ;;
@@ -331,7 +331,7 @@ for _l in sym dir fifo rfifo link; do
 	    "$WORK/$_l.log" "$WORK/answer" 2>&1 7>&-)
 	rc=$?
 	{ [ $rc -eq 3 ] && echo "$out" | grep -q -- "--log $WORK/$_l.log" &&
-	    ! echo "$out" | grep -q "partition the disk" &&
+	    ! echo "$out" | grep -q "partition disk" &&
 	    [ "$(cat "$WORK/target")" = target ] &&
 	    [ "$(stat -c %a "$WORK/target")" = 644 ] &&
 	    [ "$(cat "$WORK/symtarget")" = symtarget ] &&
@@ -397,7 +397,7 @@ rc=$?
 grep -v '^password_hash' "$WORK/answer" > "$WORK/nohash"
 out=$(pw "$GPASS" -S "$WORK/sys" "$WORK/nohash" 2>&1)
 rc=$?
-[ $rc -eq 3 ] && echo "$out" | grep -q "not a loop device" &&
+[ $rc -eq 3 ] && echo "$out" | grep -q "not loop device" &&
     ! echo "$out" | grep -q "password" \
 	&& pass "a plan with no hash: the password taken, the disk refused" \
 	|| fail "a plan with no hash was refused for its password" "$out"
@@ -425,7 +425,7 @@ sed 's|^disk = .*|disk = /dev/swmtool-guard-small|' "$WORK/answer" \
     > "$WORK/small"
 out=$("$SWMTOOL" install -S "$WORK/sys" "$WORK/small" < /dev/null 2>&1)
 rc=$?
-[ $rc -ne 0 ] && echo "$out" | grep -q "no room for the root" &&
+[ $rc -ne 0 ] && echo "$out" | grep -q "no room for root" &&
     ! echo "$out" | grep -q "password" \
 	&& pass "a 4 GiB disk: no room for the root, before the password" \
 	|| fail "a 4 GiB disk was not refused before the password" "$out"
@@ -436,7 +436,7 @@ answer short "$WORK/enc"
 out=$(pw short -S "$WORK/sys" "$WORK/enc" 2>&1)
 rc=$?
 [ $rc -eq 3 ] && echo "$out" | grep -qx "WEAK PASSWORD: under 12 characters" &&
-    echo "$out" | grep -q "not a loop device" \
+    echo "$out" | grep -q "not loop device" \
 	&& pass "a short passphrase is taken with a warning, then the disk refused (exit 3)" \
 	|| fail "a short passphrase was not taken with a warning" "$out"
 
@@ -452,7 +452,7 @@ answer abcdefghijkl "$WORK/enc"
 out=$(pw abcdefghijkl -S "$WORK/sys" "$WORK/enc" 2>&1)
 rc=$?
 [ $rc -eq 3 ] && ! echo "$out" | grep -q "WEAK PASSWORD" \
-	&& echo "$out" | grep -q "not a loop device" \
+	&& echo "$out" | grep -q "not loop device" \
 	&& pass "twelve characters: taken, no advice (exit 3, the guard)" \
 	|| fail "twelve characters advised against" "$out"
 
@@ -475,7 +475,7 @@ chmod 600 "$WORK/pp"
 out=$("$SWMTOOL" install -S "$WORK/sys" --passphrase-file "$WORK/pp" \
     "$WORK/answer" 2>&1)
 rc=$?
-[ $rc -eq 3 ] && echo "$out" | grep -q "not a loop device" &&
+[ $rc -eq 3 ] && echo "$out" | grep -q "not loop device" &&
     ! echo "$out" | grep -q "password" \
 	&& pass "a 0600 passphrase file, CRLF: taken, then the disk refused" \
 	|| fail "a 0600 passphrase file was not taken" "$out"
@@ -483,7 +483,7 @@ chmod 644 "$WORK/pp"
 out=$("$SWMTOOL" install -S "$WORK/sys" --passphrase-file "$WORK/pp" \
     "$WORK/answer" 2>&1)
 rc=$?
-[ $rc -eq 3 ] && echo "$out" | grep -q "regular file of the installer's own" \
+[ $rc -eq 3 ] && echo "$out" | grep -q "regular file of installer's own" \
 	&& pass "a 0644 passphrase file is refused (exit 3)" \
 	|| fail "a 0644 passphrase file was taken" "$out"
 dd if=/dev/zero bs=8193 count=1 2>/dev/null | tr '\0' a > "$WORK/pp"
@@ -512,7 +512,7 @@ out=$("$SWMTOOL" install -S "$WORK/sys" --passphrase-file "$WORK/fifo" \
     "$WORK/answer" 2>&1)
 rc=$?
 [ $rc -eq 3 ] && echo "$out" | grep -qF \
-    -e "--passphrase-file $WORK/fifo: a pipe on -, or a regular file" \
+    -e "--passphrase-file $WORK/fifo: pipe on -, or regular file" \
 	&& pass "a FIFO by path: refused, not waited on (exit 3), option said" \
 	|| fail "a FIFO by path was taken" "$out"
 

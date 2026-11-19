@@ -141,7 +141,7 @@ ct_run_ids(const char *name, uid_t *uid, gid_t *gid)
 		return (-1);
 	if ((rc = vm_ids(CT_IDS, name, uid, gid)) == 1 &&
 	    (rc = vm_ids_new(CT_IDS, name, uid, gid)) == 0) {
-		printf("%s: its own ids, %lu\n", name, (unsigned long)*uid);
+		printf("%s: own ids, %lu\n", name, (unsigned long)*uid);
 		(void)fflush(stdout);
 	}
 	(void)close(lk);
@@ -186,8 +186,8 @@ ct_root(const char *name, uid_t *uid, gid_t *gid)
 
 	if (ct_range_of(name, &s) != 0) {
 		ct_root_path(p, sizeof(p), name);
-		warnx("%s: not a container's root: a directory its range "
-		    "owns, in its wrapper", p);
+		warnx("%s: not container's root: directory range "
+		    "owns, in wrapper", p);
 		return (-1);
 	}
 	*uid = s;
@@ -266,7 +266,7 @@ ct_check(const char *name, struct ct_conf *c, uid_t *uid, gid_t *gid)
 		return (-1);
 	}
 	if (ct_at.user == NULL && c->asked) {
-		warnx("%s: a NIC with no mac: root's YAML names them (ct "
+		warnx("%s: NIC with no mac: root's YAML names them (ct "
 		    "create's)", name);
 		ct_conf_free(c);
 		return (-1);
@@ -308,7 +308,7 @@ old_dhcpcd(const char *name)
 		t[n] = '\0';
 		if (strcmp(t, "/etc/sv/dhcpcd") == 0) {
 			if (unlinkat(d, "dhcpcd", 0) == 0)
-				printf("%s: its dhcpcd off: the host sets its "
+				printf("%s: dhcpcd off: host sets "
 				    "NICs\n", name);
 			else {
 				warn("%s: " CT_SVDIR "/dhcpcd", name);
@@ -356,7 +356,7 @@ ct_start(const char *name, int temp)
 		sv_nap_ms(100);
 	}
 	if (i == CT_UP_WAIT_S * 10)
-		warnx("%s: not up in %d s: its log, %s/ct-%s%s/current",
+		warnx("%s: not up in %d s: log, %s/ct-%s%s/current",
 		    name, CT_UP_WAIT_S, ct_kind.log, name, temp ? ".temp" : "");
 	else if (sv_status(link, &s) == 0 && s.up) {
 		printf("%s: up%s, pid %ld\n", name, temp ? ", temp" : "",
@@ -1062,7 +1062,7 @@ pkgnet_take(const char *name)
 	if (unlink(p) != 0 && errno != ENOENT)
 		warn("%s", p);
 	if (!ok)
-		warnx("%s: a stale -P mark, its swmtool gone: ignored", name);
+		warnx("%s: stale -P mark, swmtool gone: ignored", name);
 	return (ok);
 }
 
@@ -1227,7 +1227,7 @@ pkg_args(char *pkgs, char *av[], size_t n)
 	for (s = pkgs; ; s = e + 1) {
 		e = s + strcspn(s, ",");
 		if (!pkg_ok(s, (size_t)(e - s)) || k + 1 >= n) {
-			warnx("-P %s: not a list of packages", pkgs);
+			warnx("-P %s: not list of packages", pkgs);
 			return (-1);
 		}
 		av[k++] = s;
@@ -1256,7 +1256,7 @@ ct_packages(const char *name, char *const av[])
 
 	if (pkgnet_lay(name) != 0)
 		return (1);
-	printf("%s: packages, on the host's network\n", name);
+	printf("%s: packages, on host's network\n", name);
 	(void)fflush(stdout);
 	rc = ct_start(name, 0) != 0 || ct_exec_of(name, av) != 0;
 	if (ct_stop(name) != 0)
@@ -1320,7 +1320,7 @@ ct_create_args(int argc, char **argv)
 			lan = argv[++i];
 		else if (strcmp(argv[i], "-d") == 0 && i + 1 < argc) {
 			if (ct_size(argv[++i], &disk) != 0) {
-				warnx("-d %s: a size: digits, then K, M, G or T",
+				warnx("-d %s: size: digits, then K, M, G or T",
 				    argv[i]);
 				return (2);
 			}
@@ -1331,7 +1331,7 @@ ct_create_args(int argc, char **argv)
 			goto usage;
 	if (!vm_name_ok(argv[0]) || !vm_image_name_ok(argv[1]) ||
 	    !vm_image_name_ok(argv[2])) {
-		warnx("%s %s %s: a name, an image, a size", argv[0], argv[1],
+		warnx("%s %s %s: name, image, size", argv[0], argv[1],
 		    argv[2]);
 		return (2);
 	}
@@ -1380,7 +1380,7 @@ ct_image(int argc, char **argv)
 	if (argc == 2 && (strcmp(argv[0], "rm") == 0 ||
 	    strcmp(argv[0], "check") == 0)) {
 		if (!vm_image_name_ok(argv[1])) {
-			warnx("%s: not an image's name", argv[1]);
+			warnx("%s: not image's name", argv[1]);
 			return (2);
 		}
 		if (vm_root("ct") != 0)
@@ -1481,7 +1481,7 @@ cmd_ct(int argc, char **argv)
 	if (strcmp(cmd, "port") == 0 && argc == 3 && (strcmp(argv[1],
 	    "add") == 0 || strcmp(argv[1], "rm") == 0)) {
 		if (!vm_name_ok(argv[0])) {
-			warnx("%s: not a container's name", argv[0]);
+			warnx("%s: not container's name", argv[0]);
 			return (2);
 		}
 		/* A user's: vmnat checks grant and port (ct_nat_ports). */
@@ -1496,7 +1496,7 @@ cmd_ct(int argc, char **argv)
 		keep = vm_keep_arg(&argc, &argv);
 	if (strcmp(cmd, "exec") == 0 && argc >= 1) {
 		if (!vm_name_ok(argv[0])) {
-			warnx("%s: not a container's name", argv[0]);
+			warnx("%s: not container's name", argv[0]);
 			return (2);
 		}
 		if (ct_who() != 0 || ct_wrap(argv[0]) != 0)
@@ -1514,7 +1514,7 @@ cmd_ct(int argc, char **argv)
 		return (2);
 	}
 	if (!vm_name_ok(argv[0])) {
-		warnx("%s: not a container's name", argv[0]);
+		warnx("%s: not container's name", argv[0]);
 		return (2);
 	}
 	/* A user's run dir is theirs, 0700: a temp's overlay root's. */

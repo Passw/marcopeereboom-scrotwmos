@@ -607,7 +607,7 @@ prep(const struct vmo_fw *fw, const char *w)
 	sp_pid = vmb_spawn(ssh, fd, -1);
 	(void)close(fd);
 	if (sp_pid < 0 || vmb_wait(sp_pid, "ssh (prep)", VMO_PREP_S) != 0) {
-		warnx("prep: its script failed");
+		warnx("prep: script failed");
 		goto out;
 	}
 	if ((rc = vmb_wait(pid, VMO_QEMU, VMO_HALT_S)) != 0)

@@ -187,7 +187,7 @@ must_read(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const char *a,
 	if (path16(path, PATH_MAX16, a, b) != 0 ||
 	    esp_read(image, st, path, max, buf, len) != EFI_SUCCESS) {
 		puts16(st, u"?FILE NOT FOUND  ERROR -- ");
-		puts16(st, path[0] != 0 ? path : u"a path too long");
+		puts16(st, path[0] != 0 ? path : u"path too long");
 		puts16(st, u"\r\n");
 		unlock_halt();
 	}
@@ -583,7 +583,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	li->LoadOptionsSize = (UINT32)((i + 1) * sizeof(CHAR16));
 	handoff_offer(st, sizeof(rootkey));
 	s = bs->StartImage(child, (UINTN *)0, (CHAR16 **)0);
-	puts16(st, u"?BREAK  ERROR -- the kernel returned\r\n");
+	puts16(st, u"?BREAK  ERROR -- kernel returned\r\n");
 	(void)s;
 	unlock_halt();
 }

@@ -1271,7 +1271,7 @@ world_rows(void)
 	r.f[0] = (struct fault){ BACKUP_PUT, "w0", FAULT_DROP, 0 };
 	rc = world_seal(&prec, m, 8, r.j.world) ?
 	    pjob(&r, PLACE_JOB_COPY, k++) : -100;
-	tally_check(rc == PLACE_FAILED && strstr(r.o.why, "the world's file "
+	tally_check(rc == PLACE_FAILED && strstr(r.o.why, "world's file "
 	    "written did not read back") != NULL && file_get(pdfd, "w1", wf,
 	    sizeof(wf)) == KEYS_WORLD_LEN && memcmp(wf, r.j.world,
 	    KEYS_WORLD_LEN) == 0 && file_get(pdfd, "w0", wf, sizeof(wf)) ==

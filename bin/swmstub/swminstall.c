@@ -70,7 +70,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	if (keys_image_accept(pinned_pk, buf, len, KEYS_IMAGE_NO_HANDOFF,
 	    &hdr) != 0) {
 		puts16(st, u"?LOAD  ERROR -- installer.signed failed "
-		    u"its check\r\n");
+		    u"check\r\n");
 		con_halt();
 	}
 	pe = (uint8_t *)buf + KEYS_IMAGE_PREFIX_LEN;
@@ -93,7 +93,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		con_halt();
 	}
 	s = bs->StartImage(child, (UINTN *)0, (CHAR16 **)0);
-	puts16(st, u"?BREAK  ERROR -- the installer returned\r\n");
+	puts16(st, u"?BREAK  ERROR -- installer returned\r\n");
 	(void)s;
 	con_halt();
 }

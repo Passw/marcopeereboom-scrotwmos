@@ -407,7 +407,7 @@ ANSWER=n drive "$W/reclaim.log" \
     "$SW update-boot --esp $DEV --passwords $W/pw.m $REL"
 look
 mount -o ro "$DEV" "$E" && { [ -e "$E/$GONE" ] && G=1 || G=0; } && umount "$E"
-grep -q "reclaim: a change of worlds cut off before keys.wrap: 1 of" \
+grep -q "reclaim: change of worlds cut off before keys.wrap: 1 of" \
     "$W/reclaim.log" && [ "$G" = 0 ] && [ ! -e "$W/store/.adding" ] &&
     grep -q "totp: off; next boot: username and password" "$W/reclaim.log" &&
     [ "$MARK" = "totp: off" ] && [ -z "$SEALED" ] &&

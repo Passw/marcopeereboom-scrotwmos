@@ -1455,7 +1455,7 @@ main(void)
 	stick(w);
 	in = install_of(esp, w, NWORLD);
 	in.release_pk = NULL;
-	REFUSE("no release key is refused", "a release key, an ESP");
+	REFUSE("no release key is refused", "release key, ESP");
 	in = install_of(esp, w, 0);
 	REFUSE("no world is refused", "1 to 8 worlds");
 	memset(bad, 0, sizeof(bad));
@@ -1501,22 +1501,22 @@ main(void)
 	/* Each credential rule, the stub's: KEYS_TYPEABLE, and the lengths. */
 	stick(w);
 	w[1].slot[0].pass = pw("");
-	REFUSE("an empty password is refused", "world 1 slot 0: the password");
+	REFUSE("an empty password is refused", "world 1 slot 0: password");
 	memset(longpass, 'p', KEYS_WORLD_PASS_MAX + 1);
 	longpass[KEYS_WORLD_PASS_MAX + 1] = '\0';
 	w[1].slot[0].pass = pw(longpass);
 	REFUSE("a password longer than the stub types is refused",
-	    "world 1 slot 0: the password");
+	    "world 1 slot 0: password");
 	/* Each long enough that its bytes, not its length, are the reason. */
 	w[1].slot[0].pass = pw("caf\xc3\xa9-cafe");
 	REFUSE("a non-ASCII password is refused",
-	    "world 1 slot 0: the password");
+	    "world 1 slot 0: password");
 	w[1].slot[0].pass = pw("tab\there-too");
 	REFUSE("a password with a control byte is refused",
-	    "world 1 slot 0: the password");
+	    "world 1 slot 0: password");
 	w[1].slot[0].pass = pw("del\x7f-delete");
 	REFUSE("a password with DEL is refused",
-	    "world 1 slot 0: the password");
+	    "world 1 slot 0: password");
 	/* The rule an installer asks again by is the one it refuses by. */
 	TEST("provision_pass_ok is the password rule provision holds to");
 	memset(longpass, 'p', KEYS_WORLD_PASS_MAX + 1);
@@ -1537,15 +1537,15 @@ main(void)
 	longu[KEYS_WORLD_USER_MAX + 1] = '\0';
 	w[1].slot[0].user = longu;
 	REFUSE("a username longer than the stub types is refused",
-	    "world 1 slot 0: the username");
+	    "world 1 slot 0: username");
 	w[1].slot[0].user = "d\x1b[m";
 	REFUSE("a username with an escape is refused",
-	    "world 1 slot 0: the username");
+	    "world 1 slot 0: username");
 	w[1].slot[0].user = NULL;
-	REFUSE("no username is refused", "world 1 slot 0: the username");
+	REFUSE("no username is refused", "world 1 slot 0: username");
 	stick(w);
 	w[1].slot[0].pass = NULL;
-	REFUSE("no password is refused", "world 1 slot 0: the password");
+	REFUSE("no password is refused", "world 1 slot 0: password");
 	stick(w);
 	/* The one time every file is given: whole, even seconds, or none. */
 	in.stamp.tv_sec = 0;
@@ -1596,11 +1596,11 @@ main(void)
 	/* The config the stub would refuse. */
 	stick(w);
 	w[2].slot[0].config.len[KEYS_CONFIG_CONF] = 0;
-	REFUSE("an empty dom0.conf is refused", "a config the stub would");
+	REFUSE("an empty dom0.conf is refused", "config stub would");
 	stick(w);
 	w[2].slot[0].config.f[KEYS_CONFIG_HOST] = (const uint8_t *)"a/b";
 	w[2].slot[0].config.len[KEYS_CONFIG_HOST] = 3;
-	REFUSE("a bad hostname is refused", "a config the stub would");
+	REFUSE("a bad hostname is refused", "config stub would");
 
 	/* The images, checked with the rest, before any key. */
 	stick(w);
@@ -1614,7 +1614,7 @@ main(void)
 	in.nimage = 1;
 	in.swmdata = NULL;
 	im[0].label = "ab.a";
-	REFUSE("images with no swmdata are refused", "in a swmdata");
+	REFUSE("images with no swmdata are refused", "in swmdata");
 	TEST("a swmdata not a device or file, by an absolute path, is refused");
 	{
 		/* No image: swmdata alone (an image needs its stores). */
@@ -1660,20 +1660,20 @@ main(void)
 	im[0].world = 1;
 	im[0].home = 1;
 	REFUSE("a home for a world with none is refused",
-	    "image 0: its world has no home");
+	    "image 0: world has no home");
 	im[0].home = 0;
 	im[0].share = 1;
 	REFUSE("a share of a world that does not share is refused",
-	    "image 0: a share of a world that shares");
+	    "image 0: share of world that shares");
 	w[1].share = 1;
 	im[0].share = 0;
 	REFUSE("a sharing world with no share image is refused",
-	    "world 1: a share is one image of its own world");
+	    "world 1: share is one image of that world");
 	/* World 1's share is its own: world 0 holds none of it. */
 	w[0].share = 1;
 	im[0].share = 1;
 	REFUSE("a share of another world is no world's own: refused",
-	    "world 0: a share is one image of its own world");
+	    "world 0: share is one image of that world");
 	w[0].share = w[1].share = 0;
 	im[0].share = 0;
 	/*
@@ -1685,23 +1685,23 @@ main(void)
 
 		im[0].kernels = 1;
 		REFUSE("a kernel store with a label is refused",
-		    "image 0: a kernel store has no label");
+		    "image 0: kernel store has no label");
 		im[0].label = NULL;
 		im[0].fill = NULL;
 		REFUSE("a kernel store with no fill is refused",
-		    "image 0: a kernel store has no label");
+		    "image 0: kernel store has no label");
 		im[0].fill = markfill;
 		im[0].world = 0;
 		im[0].home = 1;
 		REFUSE("a kernel store that is a home is refused",
-		    "image 0: a kernel store has no label");
+		    "image 0: kernel store has no label");
 		im[0].home = 0;
 		REFUSE("images and a world with no kernel store are refused",
-		    "world 1: a kernel store is one image of its own world");
+		    "world 1: kernel store is one image of that world");
 		im[1] = im[0];
 		in.nimage = 2;
 		REFUSE("a world with two kernel stores is refused",
-		    "world 0: a kernel store is one image of its own world");
+		    "world 0: kernel store is one image of that world");
 		in.nimage = 1;
 		im[0] = keep;
 	}
@@ -1716,11 +1716,11 @@ main(void)
 		ok = 1;
 		for (b = 0; b < sizeof(badl) / sizeof(badl[0]); b++) {
 			im[0].label = badl[b];
-			if (!refused_for(&in, esp, 0, "image 0: its label"))
+			if (!refused_for(&in, esp, 0, "image 0: label"))
 				ok = 0;
 		}
 		im[0].label = longl;
-		if (!refused_for(&in, esp, 0, "image 0: its label"))
+		if (!refused_for(&in, esp, 0, "image 0: label"))
 			ok = 0;
 		if (ok)
 			PASS();
@@ -1729,7 +1729,7 @@ main(void)
 	}
 	im[0].label = "world/ab.a";
 	REFUSE("a label with '/' is refused (the provisioner makes no "
-	    "directory)", "image 0: its label");
+	    "directory)", "image 0: label");
 	im[0].label = "ab.a";
 	im[1] = im[0];
 	in.nimage = 2;
@@ -1737,22 +1737,22 @@ main(void)
 	    "images 0 and 1 have one label");
 	in.nimage = 1;
 	im[0].fill = nofill;
-	REFUSE("a fill of no words is refused", "image 0: a fill is a command");
+	REFUSE("a fill of no words is refused", "image 0: fill is command");
 	im[0].fill = emptyfill;
 	REFUSE("a fill whose command is \"\" is refused",
-	    "image 0: a fill is a command");
+	    "image 0: fill is command");
 	for (i = 0; i <= PROVISION_FILL_ARGS_MAX; i++)
 		longfill[i] = "true";
 	longfill[PROVISION_FILL_ARGS_MAX + 1] = NULL;
 	im[0].fill = longfill;
 	REFUSE("a fill of more than PROVISION_FILL_ARGS_MAX words is refused",
-	    "image 0: a fill is a command");
+	    "image 0: fill is command");
 	/* The most words pass the fill check: the next check refuses. */
 	longfill[PROVISION_FILL_ARGS_MAX] = NULL;
 	im[1] = im[0];
 	in.nimage = 2;
 	REFUSE("a fill of PROVISION_FILL_ARGS_MAX words passes its check",
-	    "images 0 and 1 have one label|!a fill is a command");
+	    "images 0 and 1 have one label|!fill is command");
 	in.nimage = 1;
 	im[0].fill = NULL;
 	/* Exactly the floor passes its check: the next check refuses. */
@@ -1760,14 +1760,14 @@ main(void)
 	im[1] = im[0];
 	in.nimage = 2;
 	REFUSE("an image of exactly PROVISION_IMAGE_MIN_BYTES passes its check",
-	    "images 0 and 1 have one label|!its size");
+	    "images 0 and 1 have one label|!size");
 	in.nimage = 1;
 	im[0].bytes = PROVISION_IMAGE_MIN_BYTES - 4096;
 	REFUSE("an image under PROVISION_IMAGE_MIN_BYTES is refused",
-	    "image 0: its size");
+	    "image 0: size");
 	im[0].bytes = PROVISION_IMAGE_MIN_BYTES + 512;
 	REFUSE("an image not a multiple of 4096 bytes is refused",
-	    "image 0: its size");
+	    "image 0: size");
 	im[0].bytes = 0;
 
 	/* The ESP. */

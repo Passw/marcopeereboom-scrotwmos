@@ -7389,7 +7389,7 @@ swmtool_cases(void)
 	ASSERT(strstr(out, "SR-IOV vGPU") == NULL && strstr(out, "mdev/vGPU") ==
 	    NULL && strstr(out, " clean") == NULL &&
 	    strstr(out, "sr-iov:7 (SR-IOV impossible: doc/gpu.md)") != NULL &&
-	    strstr(out, "Thunderbolt and gate: on the dom0's F9") != NULL,
+	    strstr(out, "Thunderbolt and gate: on dom0's F9") != NULL,
 	    "text: no offer, no clean; sr-iov a fact with its row's reason");
 
 	/* Every config unreadable: the same output (root reads any). */

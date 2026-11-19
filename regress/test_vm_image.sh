@@ -216,7 +216,7 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" vm create 'a/b' base-2 small > "$W/r2.out" 2>&1; RC=$?
 	R2=$RC
 	"$SWMTOOL" vm create x1 base-2 small -s 12Q > "$W/r3.out" 2>&1; RC=$?
-	t "refused: a bad name, a bad -s" '[ $R2 = 2 ] && [ $RC = 2 ] && grep -q "not a VM name" "$W/r2.out" && grep -q "not a disk size" "$W/r3.out"'
+	t "refused: a bad name, a bad -s" '[ $R2 = 2 ] && [ $RC = 2 ] && grep -q "not VM name" "$W/r2.out" && grep -q "not disk size" "$W/r3.out"'
 	"$SWMTOOL" vm create x1 nosuch small > "$W/r4.out" 2>&1; RC=$?
 	R4=$RC
 	"$SWMTOOL" vm create x1 base-2 huge > "$W/r5.out" 2>&1; RC=$?
@@ -331,7 +331,7 @@ if [ "${2:-}" = inner ]; then
 	rm -f "$IM/bad-1.qcow2"
 	: > "$VD/x9.build"
 	"$SWMTOOL" vm rm x9 > "$W/x9.out" 2>&1; RC=$?
-	t "a lone build file, held by none: rm takes it" '[ $RC = 0 ] && grep -qx "x9: removed, a cut build'"'"'s file" "$W/x9.out" && [ ! -e $VD/x9.build ]'
+	t "a lone build file, held by none: rm takes it" '[ $RC = 0 ] && grep -qx "x9: removed, cut build'"'"'s file" "$W/x9.out" && [ ! -e $VD/x9.build ]'
 	for _v in n1 n2 n3 c5 c6; do "$SWMTOOL" vm rm $_v > /dev/null 2>&1; done
 	ip link del vmnat0
 	ip link del lan0
@@ -347,7 +347,7 @@ if [ "${2:-}" = inner ]; then
 	chmod 600 $VD/ev.qcow2
 	"$SWMTOOL" vm clone ev ev2 > "$W/ev2.out" 2>&1; RC=$?
 	t "clone: a backing file root's alone, refused; nothing left" '[ $RC = 1 ] && grep -q "Permission denied" "$W/ev2.out" && [ -z "$(ls $VD | grep "^ev2\.")" ]'
-	t "clone: the root-only file's bytes nowhere in the VMs; root's qemu-img would copy them" 'qemu-img convert -O raw $VD/ev.qcow2 "$W/ctl.raw" && grep -qa "$SEC" "$W/ctl.raw" && ! grep -rqa "$SEC" $VD'
+	t "clone: root-only file's bytes nowhere in VMs; root's qemu-img would copy them" 'qemu-img convert -O raw $VD/ev.qcow2 "$W/ctl.raw" && grep -qa "$SEC" "$W/ctl.raw" && ! grep -rqa "$SEC" $VD'
 	"$SWMTOOL" vm rm ev > /dev/null 2>&1
 
 	# a VM from before its own ids: no line, its files the vm user's;
@@ -356,7 +356,7 @@ if [ "${2:-}" = inner ]; then
 	sed -i '/^-vm-mv:/d' /etc/subuid /etc/subgid
 	chown "$VMUID:$VMUID" $VD/mv.qcow2 $VD/mv.seed.img
 	"$SWMTOOL" vm clone mv mv2 > "$W/mv2.out" 2>&1; RC=$?
-	t "a VM from before its ids: a clone takes them for it, its disk and seed theirs; the clone its own" '[ $RC = 0 ] && [ -n "$(ids mv)" ] && grep -qx "mv: its own ids, $(ids mv)" "$W/mv2.out" && [ "$(stat -c %u $VD/mv.qcow2)" = "$(ids mv)" ] && [ "$(stat -c %u $VD/mv.seed.img)" = "$(ids mv)" ] && [ "$(ids mv2)" != "$(ids mv)" ] && [ "$(stat -c %u $VD/mv2.qcow2)" = "$(ids mv2)" ]'
+	t "a VM from before its ids: a clone takes them for it, its disk and seed theirs; the clone its own" '[ $RC = 0 ] && [ -n "$(ids mv)" ] && grep -qx "mv: own ids, $(ids mv)" "$W/mv2.out" && [ "$(stat -c %u $VD/mv.qcow2)" = "$(ids mv)" ] && [ "$(stat -c %u $VD/mv.seed.img)" = "$(ids mv)" ] && [ "$(ids mv2)" != "$(ids mv)" ] && [ "$(stat -c %u $VD/mv2.qcow2)" = "$(ids mv2)" ]'
 	"$SWMTOOL" vm rm mv > /dev/null 2>&1
 	"$SWMTOOL" vm rm mv2 > /dev/null 2>&1
 

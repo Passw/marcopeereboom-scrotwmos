@@ -327,7 +327,7 @@ codes_take(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 	else if (s != EFI_SUCCESS)
 		why = u"totp: seal not read; tampering suspected" TOTP_BACK;
 	else if (u == -2)
-		why = u"totp: boot changed since the seal; tampering "
+		why = u"totp: boot changed since seal; tampering "
 		    u"suspected" TOTP_BACK;
 	else if (u != 0 || got != sizeof(sec))
 		why = u"totp: TPM gave no code" TOTP_BACK;

@@ -85,10 +85,10 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 	    EFI_SUCCESS ||
 	    esp_read(image, st, u"swmstub.efi", ROGUE_STUB_MAX, &buf, &len) != EFI_SUCCESS ||
 	    bs->LoadImage(0, image, esp_dp, buf, len, &child) != EFI_SUCCESS) {
-		say(st, u"rogue_initrd: FAIL load the stub\r\n");
+		say(st, u"rogue_initrd: FAIL load stub\r\n");
 		return (EFI_LOAD_ERROR);
 	}
 	(void)bs->StartImage(child, (UINTN *)0, (CHAR16 **)0);
-	say(st, u"rogue_initrd: the stub returned\r\n");
+	say(st, u"rogue_initrd: stub returned\r\n");
 	return (EFI_SUCCESS);
 }

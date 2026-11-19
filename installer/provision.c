@@ -194,13 +194,13 @@ secret_open(struct secret *s, const uint8_t *buf, size_t len)
 	if (ftruncate(s->fd, (off_t)len) != 0 ||
 	    (s->map = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED,
 	    s->fd, 0)) == MAP_FAILED) {
-		warn("the key's memory");
+		warn("key's memory");
 		s->map = NULL;
 		secret_close(s);
 		return (-1);
 	}
 	if (mlock(s->map, len) != 0) {
-		warn("mlock the key");
+		warn("mlock key");
 		secret_close(s);
 		return (-1);
 	}
@@ -274,7 +274,7 @@ provision_read(int dirfd, const char *path, const char *what, size_t min,
 	}
 	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) ||
 	    (size_t)sb.st_size < min || (size_t)sb.st_size > max) {
-		warnx("%s: not a regular file of %zu to %zu bytes", what, min,
+		warnx("%s: not regular file of %zu to %zu bytes", what, min,
 		    max);
 		goto fail;
 	}
@@ -312,31 +312,31 @@ provision_replace_at(int dirfd, const char *name, const uint8_t *buf,
 
 	if (snprintf(tmp, sizeof(tmp), "%s" PROVISION_NEW_SUFFIX, name) >=
 	    (int)sizeof(tmp)) {
-		warnx("a name is too long");
+		warnx("name is too long");
 		return (-1);
 	}
 	/* One a crash left is stale: gone first. */
 	if (unlinkat(dirfd, tmp, 0) != 0 && errno != ENOENT) {
-		warn("remove a stale blob");
+		warn("remove stale blob");
 		return (-1);
 	}
 	if ((fd = openat(dirfd, tmp, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW |
 	    O_CLOEXEC, 0600)) < 0) {
-		warn("create a blob");
+		warn("create blob");
 		return (-1);
 	}
 	if (write_exact(fd, buf, len, NULL) != 0 || fsync(fd) != 0) {
-		warn("write a blob");
+		warn("write blob");
 		goto fail;
 	}
 	if (renameat(dirfd, tmp, dirfd, name) != 0) {
-		warn("rename a blob");
+		warn("rename blob");
 		goto fail;
 	}
 	*renamed = 1;
 	/* On vfat the file's fsync writes its renamed entry; then the dir. */
 	if (fsync(fd) != 0 || fsync(dirfd) != 0) {
-		warn("sync a blob");
+		warn("sync blob");
 		goto fail;
 	}
 	/* Read back from the disk, not the cache, and compared. */
@@ -354,11 +354,11 @@ provision_replace_at(int dirfd, const char *name, const uint8_t *buf,
 			break;
 	}
 	if (off != len || pread(fd, chunk, 1, (off_t)len) != 0) {
-		warnx("a blob read back is not what was written");
+		warnx("blob read back is not what was written");
 		goto fail;
 	}
 	if (close(fd) != 0) {
-		warn("close a blob");
+		warn("close blob");
 		return (-1);
 	}
 	return (0);
@@ -426,8 +426,8 @@ swmdata_open(const char *dev)
 		warn("provision: swmdata");
 	if (fd < 0 || fstat(fd, &sb) != 0 ||
 	    (!S_ISBLK(sb.st_mode) && !S_ISREG(sb.st_mode))) {
-		warnx("provision: swmdata must be a block device or a file, "
-		    "by an absolute path, not a link");
+		warnx("provision: swmdata must be block device or file, "
+		    "by absolute path, not link");
 		if (fd >= 0)
 			(void)close(fd);
 		return (-1);
@@ -480,7 +480,7 @@ tree_names(int dirfd, char ***names, size_t *n)
 	*names = NULL;
 	*n = 0;
 	if ((fd = dup(dirfd)) < 0 || (d = fdopendir(fd)) == NULL) {
-		warn("the ESP's names");
+		warn("ESP's names");
 		if (fd >= 0)
 			(void)close(fd);
 		return (-1);
@@ -502,7 +502,7 @@ tree_names(int dirfd, char ***names, size_t *n)
 			(*n)++;
 	}
 	if (rc != 0 || errno != 0) {
-		warn("the ESP's names");
+		warn("ESP's names");
 		rc = -1;
 	}
 	(void)closedir(d);
@@ -565,7 +565,7 @@ provision_tree_copy(int srcfd, int dstfd, const struct timespec ts[2])
 	int		 rc = 0, self;
 
 	if (fstat(srcfd, &sd) != 0 || fstat(dstfd, &dd) != 0) {
-		warn("the ESP's tree");
+		warn("ESP's tree");
 		return (-1);
 	}
 	if (tree_names(srcfd, &names, &n) != 0)
@@ -620,7 +620,7 @@ provision_tree_copy(int srcfd, int dstfd, const struct timespec ts[2])
 	}
 	tree_names_free(names, n);
 	if (futimens(dstfd, ts) != 0) {
-		warn("stamp a directory of the ESP");
+		warn("stamp directory of ESP");
 		rc = -1;
 	}
 	return (rc);
@@ -652,7 +652,7 @@ provision_tree_times(int dirfd, time_t t)
 			}
 		} else if (S_ISREG(sb.st_mode)) {
 			if (sb.st_mtime != t) {
-				warnx("%s: not of the tree's one time",
+				warnx("%s: not of tree's one time",
 				    names[i]);
 				rc = -1;
 			} else if ((buf = provision_read(dirfd, names[i],
@@ -719,7 +719,7 @@ store_stamp(const struct prov_keys *k, const struct prov_install *in)
 	 * theirs (session_store_stamp).
 	 */
 	if (futimens(storefd, ts) != 0) {
-		warn("stamp the image store");
+		warn("stamp image store");
 		return (-1);
 	}
 	return (0);
@@ -1179,12 +1179,12 @@ slot_ok(const struct prov_slot *s, size_t w, size_t i,
 	/* A world the stub cannot type is a world that cannot boot. */
 	if (s->user == NULL ||
 	    !stub_typeable(s->user, 0, KEYS_WORLD_USER_MAX)) {
-		warnx("provision: world %zu slot %zu: the username must be at "
+		warnx("provision: world %zu slot %zu: username must be at "
 		    "most %d printable ASCII chars", w, i, KEYS_WORLD_USER_MAX);
 		return (0);
 	}
 	if (!provision_pass_ok(s->pass)) {
-		warnx("provision: world %zu slot %zu: the password must be "
+		warnx("provision: world %zu slot %zu: password must be "
 		    "%d-%d printable ASCII chars", w, i, INSTALL_PASSPHRASE_MIN,
 		    KEYS_WORLD_PASS_MAX);
 		return (0);
@@ -1199,7 +1199,7 @@ slot_ok(const struct prov_slot *s, size_t w, size_t i,
 	cf.f[KEYS_CONFIG_FW] = NULL;
 	cf.len[KEYS_CONFIG_FW] = 0;
 	if (provision_config(&cf, s->image, s->imagelen, pt) == 0) {
-		warnx("provision: world %zu slot %zu: a config the stub would "
+		warnx("provision: world %zu slot %zu: config stub would "
 		    "refuse", w, i);
 		return (0);
 	}
@@ -1225,31 +1225,31 @@ image_ok(const struct prov_install *in, size_t i)
 		return (0);
 	}
 	if (im->home && !in->worlds[im->world].home) {
-		warnx("provision: image %zu: its world has no home", i);
+		warnx("provision: image %zu: world has no home", i);
 		return (0);
 	}
 	if (im->share && (im->home || !in->worlds[im->world].share)) {
-		warnx("provision: image %zu: a share of a world that shares",
+		warnx("provision: image %zu: share of world that shares",
 		    i);
 		return (0);
 	}
 	/* A kernel store: provision names it, and fills it. */
 	if (im->kernels && (im->label != NULL || im->home || im->share ||
 	    im->fill == NULL)) {
-		warnx("provision: image %zu: a kernel store has no label, is "
-		    "no home or share, and has a fill", i);
+		warnx("provision: image %zu: kernel store has no label, is "
+		    "no home or share, and has fill", i);
 		return (0);
 	}
 	if (!im->kernels && (!session_image_label_valid(im->label) ||
 	    strchr(im->label, '/') != NULL)) {
-		warnx("provision: image %zu: its label is 1-%d bytes, no '/', "
+		warnx("provision: image %zu: label is 1-%d bytes, no '/', "
 		    "not \".\" or \"..\"", i, SESSION_IMAGE_LABEL_MAX);
 		return (0);
 	}
 	/* Sized for the dom0 opener, which maps whole sectors. */
 	if (im->bytes != 0 && (im->bytes < PROVISION_IMAGE_MIN_BYTES ||
 	    im->bytes % PROVISION_SECTOR_BYTES != 0)) {
-		warnx("provision: image %zu: its size is whole %d-byte "
+		warnx("provision: image %zu: size is whole %d-byte "
 		    "sectors, at least %llu", i, PROVISION_SECTOR_BYTES,
 		    (unsigned long long)PROVISION_IMAGE_MIN_BYTES);
 		return (0);
@@ -1260,7 +1260,7 @@ image_ok(const struct prov_install *in, size_t i)
 				break;
 		if (j == 0 || j > PROVISION_FILL_ARGS_MAX ||
 		    im->fill[0][0] == '\0') {
-			warnx("provision: image %zu: a fill is a command in "
+			warnx("provision: image %zu: fill is command in "
 			    "1-%d words", i, PROVISION_FILL_ARGS_MAX);
 			return (0);
 		}
@@ -1301,14 +1301,14 @@ install_ok(const struct prov_install *in, uint8_t *pt)
 	if (in->release_pk == NULL || in->esp == NULL ||
 	    in->worlds == NULL || in->nworld == 0 ||
 	    in->nworld > PROV_WORLDS_MAX) {
-		warnx("provision: a release key, an ESP and 1 to %d worlds",
+		warnx("provision: release key, ESP and 1 to %d worlds",
 		    PROV_WORLDS_MAX);
 		return (0);
 	}
 	if (in->nimage > PROVISION_IMAGES_MAX ||
 	    (in->nimage > 0 && (in->images == NULL || (in->swmdata == NULL &&
 	    in->wrap == NULL)))) {
-		warnx("provision: at most %d images, in a swmdata",
+		warnx("provision: at most %d images, in swmdata",
 		    PROVISION_IMAGES_MAX);
 		return (0);
 	}
@@ -1352,8 +1352,8 @@ install_ok(const struct prov_install *in, uint8_t *pt)
 		for (j = 0, n = 0; j < in->nimage; j++)
 			n += in->images[j].share && in->images[j].world == w;
 		if (n != (in->worlds[w].share != 0)) {
-			warnx("provision: world %zu: a share is one image of "
-			    "its own world", w);
+			warnx("provision: world %zu: share is one image of "
+			    "that world", w);
 			return (0);
 		}
 	}
@@ -1362,8 +1362,8 @@ install_ok(const struct prov_install *in, uint8_t *pt)
 		for (j = 0, n = 0; j < in->nimage; j++)
 			n += in->images[j].kernels && in->images[j].world == w;
 		if (n != (in->nimage > 0)) {
-			warnx("provision: world %zu: a kernel store is one "
-			    "image of its own world", w);
+			warnx("provision: world %zu: kernel store is one "
+			    "image of that world", w);
 			return (0);
 		}
 	}
@@ -1630,7 +1630,7 @@ provision_adding(int espfd, int storefd, const struct provision_names *made,
 	memcpy(buf, ADDING_HEAD, sizeof(ADDING_HEAD) - 1);
 	n = sizeof(ADDING_HEAD) - 1;
 	if (adding_wrap(espfd, buf, &n) != 0) {
-		warnx("provision: %s, for the journal", PROVISION_WRAP_NAME);
+		warnx("provision: %s, for journal", PROVISION_WRAP_NAME);
 		return (-1);
 	}
 	/* The keys.wrap the change writes: landed only when it is that. */
@@ -1730,7 +1730,7 @@ provision_reclaim(int espfd, int storefd, int gpufd)
 	if ((size_t)r < sizeof(ADDING_HEAD) - 1 ||
 	    memcmp(buf, ADDING_HEAD, sizeof(ADDING_HEAD) - 1) != 0 ||
 	    (e = strchr(wrap, '\n')) == NULL) {
-		warnx("reclaim: %s is not a journal this writes: left",
+		warnx("reclaim: %s is not journal this writes: left",
 		    PROVISION_ADDING);
 		return (-1);
 	}
@@ -1760,7 +1760,7 @@ provision_reclaim(int espfd, int storefd, int gpufd)
 	else if (nx == NULL || strcmp(now, nx) == 0)
 		landed = 1;
 	else {
-		warnx("reclaim: %s is neither the one before a change nor the "
+		warnx("reclaim: %s is neither one before change nor "
 		    "one it wrote: nothing removed, %s left",
 		    PROVISION_WRAP_NAME, PROVISION_ADDING);
 		return (-1);
@@ -1799,10 +1799,10 @@ provision_reclaim(int espfd, int storefd, int gpufd)
 		}
 	}
 	if (!landed)
-		printf("reclaim: a change of worlds cut off before keys.wrap: "
-		    "%zu of its files removed\n", gone);
+		printf("reclaim: change of worlds cut off before keys.wrap: "
+		    "%zu of files removed\n", gone);
 	else if (gone > 0)
-		printf("reclaim: a change cut off after keys.wrap: %zu files "
+		printf("reclaim: change cut off after keys.wrap: %zu files "
 		    "it left removed\n", gone);
 	if (kept > 0)
 		warnx("reclaim: swmdata's %s is not open: %d GPU records stay, "
@@ -2352,7 +2352,7 @@ provision(const struct prov_install *in)
 			if (in->totp != NULL && renamed_totp &&
 			    unlinkat(k->espfd, KEYS_TOTP_ESP_FILE, 0) != 0 &&
 			    errno != ENOENT) {
-				warn("totp: the seal: not removed");
+				warn("totp: seal: not removed");
 				goto out;
 			}
 			if (in->totp != NULL)
@@ -2405,7 +2405,7 @@ provision(const struct prov_install *in)
 	if (in->wrap == NULL && in->fw_len > 0) {
 		/* What the stub would refuse is not sealed: none, said. */
 		if (keys_firmware_cpio(in->fw, in->fw_len, NULL, 0) == 0)
-			warnx("provision: the firmware does not check: none "
+			warnx("provision: firmware does not check: none "
 			    "laid down");
 		else {
 			keys_firmware_digest(in->fw, in->fw_len, fwdg);
@@ -2475,7 +2475,7 @@ provision(const struct prov_install *in)
 	/* With swmdata, every world's share blob first, under its master. */
 	if (in->wrap != NULL && (k->storefd = fcntl(in->storefd,
 	    F_DUPFD_CLOEXEC, 0)) < 0) {
-		warn("the image store");
+		warn("image store");
 		goto out;
 	}
 	if ((k->swmfd >= 0 && (swmdata_make(k) != 0 ||
@@ -2517,8 +2517,8 @@ provision(const struct prov_install *in)
 		    k->wrapbuf, wlen, &renamed) != 0) {
 			/* Past the rename its slots are live: nothing goes. */
 			if (renamed)
-				warnx("provision: %s holds the world; it may "
-				    "not be on the disk yet", PROVISION_WRAP_NAME);
+				warnx("provision: %s holds world; it may "
+				    "not be on disk yet", PROVISION_WRAP_NAME);
 			goto out;
 		}
 		if (in->crash_test == PROVISION_CRASH_AFTER)
@@ -2533,8 +2533,8 @@ provision(const struct prov_install *in)
 		 * None written is no failure: F9 asks at its first boot.
 		 */
 		if (nic_records(k, in) != 0)
-			warnx("provision: the world's NIC records are not "
-			    "written: F9 asks at its first boot");
+			warnx("provision: world's NIC records are not "
+			    "written: F9 asks at first boot");
 		for (i = 0; i < in->nworld; i++) {
 			explicit_bzero(k->master[i], sizeof(k->master[i]));
 			explicit_bzero(k->home[i], sizeof(k->home[i]));

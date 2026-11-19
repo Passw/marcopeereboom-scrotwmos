@@ -253,7 +253,7 @@ block_scan(const char *sysroot, const char *devroot, struct blockdev *out,
 			continue;
 		/* A disk: one past the cap is the one that says so. */
 		if ((size_t)n == max) {
-			warnx("%s: more than %zu disks; the rest are not "
+			warnx("%s: more than %zu disks; rest are not "
 			    "seen", sysroot, max);
 			break;
 		}
@@ -402,7 +402,7 @@ disk_state(const char *name, const char *sysroot, const char *mounts,
 		return (DISK_BUSY);
 	}
 	if (disk_mounted(name, mounts)) {
-		*why = "it has a mounted filesystem";
+		*why = "it has mounted filesystem";
 		return (DISK_BUSY);
 	}
 	parts = has_partitions(devdir, name, &held_part);
@@ -461,7 +461,7 @@ disk_claim(const char *path, unsigned long long seq, int lock)
 	 * the same name, or a loop device attached again, is not it.
 	 */
 	if (seq == 0) {
-		warnx("disk %s: no sequence number (a kernel before 5.15?); "
+		warnx("disk %s: no sequence number (kernel before 5.15?); "
 		    "it is never overwritten", path);
 		return (-1);
 	}
@@ -473,14 +473,14 @@ disk_claim(const char *path, unsigned long long seq, int lock)
 	 */
 	if ((fd = open(path, O_RDONLY | O_EXCL | O_CLOEXEC)) < 0) {
 		if (errno == EBUSY)
-			warnx("disk %s is in use (the kernel holds it); it is "
+			warnx("disk %s is in use (kernel holds it); it is "
 			    "never overwritten", path);
 		else
 			warn("disk %s", path);
 		return (-1);
 	}
 	if (ioctl(fd, BLKGETDISKSEQ, &got) != 0 || got != seq) {
-		warnx("disk %s: not the disk it was when it was chosen", path);
+		warnx("disk %s: not disk it was when it was chosen", path);
 		(void)close(fd);
 		return (-1);
 	}
@@ -495,7 +495,7 @@ disk_claim(const char *path, unsigned long long seq, int lock)
 	 */
 	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0 ||
 	    ioctl(fd, BLKGETDISKSEQ, &got) != 0 || got != seq) {
-		warnx("disk %s: not the disk it was when it was chosen", path);
+		warnx("disk %s: not disk it was when it was chosen", path);
 		if (fd >= 0)
 			(void)close(fd);
 		return (-1);
@@ -654,7 +654,7 @@ disk_byid(const char *link, char *out, size_t cap)
 	ssize_t		 len;
 
 	if ((len = readlink(link, to, sizeof(to) - 1)) < 0) {
-		warn("%s: not a disk this machine has", link);
+		warn("%s: not disk this machine has", link);
 		return (-1);
 	}
 	to[len] = '\0';
@@ -766,14 +766,14 @@ disk_resolve(const char *rule, int force, const char *sysroot,
 			if (strcmp(devs[i].name, name) == 0)
 				break;
 		if (i == n && !disk_is_loop(rule)) {
-			warnx("%s is not a whole disk this machine has (name "
+			warnx("%s is not whole disk this machine has (name "
 			    "the disk, e.g. /dev/sdb: not a partition, an "
 			    "alias or a mapper path)", rule);
 			return (NULL);
 		}
 		if (i < n && devs[i].media) {
-			warnx("%s: the install media, the stick this runs "
-			    "from: never a target", rule);
+			warnx("%s: install media, stick this runs "
+			    "from: never target", rule);
 			return (NULL);
 		}
 		if (disk_take(rule, name, force, sysroot, mounts) != 0)

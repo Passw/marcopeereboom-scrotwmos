@@ -493,7 +493,7 @@ vmi_pin(const char *path, const char *want, char *err, size_t errlen)
 	sha256_final(&c, d);
 	sha256_tohex(d, hex);
 	if (strcmp(hex, want) != 0) {
-		(void)snprintf(err, errlen, "%s: sha256 %s, not the recipe's "
+		(void)snprintf(err, errlen, "%s: sha256 %s, not recipe's "
 		    "%s", path, hex, want);
 		return (-1);
 	}

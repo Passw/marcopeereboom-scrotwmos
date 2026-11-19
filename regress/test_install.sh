@@ -157,8 +157,8 @@ if sudo -n mkswap "$LOOP" > /dev/null 2>&1 &&
 	sudo -n swapoff "$LOOP" 2>/dev/null || true
 	sudo -n wipefs -a "$LOOP" > /dev/null 2>&1 || true
 	{ [ $_rc -ne 0 ] &&
-	    grep -q "in use (the kernel holds it)" "$WORK/held.log" &&
-	    ! grep -q "partition the disk" "$WORK/held.log"; } &&
+	    grep -q "in use (kernel holds it)" "$WORK/held.log" &&
+	    ! grep -q "partition disk" "$WORK/held.log"; } &&
 	    pass "a disk the kernel holds (swap on it) is refused, nothing run" ||
 	    { sed 's/^/    /' "$WORK/held.log" | tail -10
 	      fail "a held disk was not refused at the kernel's word"; }

@@ -513,7 +513,7 @@ printf 'world_session_net[vm1]\t= guest\n' >> "$W/static.plan"
 if "$SWMTOOL" install --dry-run "$W/static.plan" > "$W/inst.out" 2>&1; then
 	fail "install took guest for a VM on a dom0 with no network"
 else
-	grep -q "session vm1: .*a network only with the dom0's" \
+	grep -q "session vm1: .*network only with dom0's" \
 	    "$W/inst.out" &&
 	    pass "a VM's guest on a dom0 with no network is refused, said" ||
 	    { show "$W/inst.out"; fail "guest refused for another reason"; }
@@ -560,7 +560,7 @@ grep -qx "serial_console = ttyS0,115200" "$W/byol.plan" &&
     "$W/byol.plan" &&
     pass "byol: the advanced answers are written" ||
     fail "byol: the advanced answers are wrong"
-grep -q "'tty2': not tty<name>\[,speed\], or a VT" "$W/byol.out" &&
+grep -q "'tty2': not tty<name>\[,speed\], or VT" "$W/byol.out" &&
     ! grep -q "swmtool: 'tty2'" "$W/byol.out" &&
     ! grep -q "tty2" "$W/byol.plan" &&
     pass "byol: a VT for the serial console is asked again, no tool named" ||
@@ -633,7 +633,7 @@ wizard "$W/bs.in" "$W/bs.out" "$W/bs.plan"
 "$SWMTOOL" install --dry-run -S "$W/sys" "$W/bs.plan" > "$W/bs.dry" 2>&1 &&
     grep -q "fill dev-a's root (swmtool fill root)" "$W/bs.dry" &&
     grep -q "fill dev-b's root (swmtool fill root)" "$W/bs.dry" &&
-    grep -q "fill the share (swmtool fill share)" "$W/bs.dry" &&
+    grep -q "fill share (swmtool fill share)" "$W/bs.dry" &&
     pass "byol: a plan with sessions installs (dry run)" ||
     { show "$W/bs.dry"; fail "byol: the sessions' plan does not install"; }
 
@@ -872,7 +872,7 @@ if "$SWMTOOL" install -S "$W/sys" --dry-run "$W/usbp.plan" \
     > "$W/usbp.out" 2>&1; then
 	fail "install took a partition of the USB disk"
 else
-	grep -q "not a whole disk" "$W/usbp.out" &&
+	grep -q "not whole disk" "$W/usbp.out" &&
 	    pass "install refuses a partition of the USB disk" ||
 	    { show "$W/usbp.out"; fail "refused for another reason"; }
 fi

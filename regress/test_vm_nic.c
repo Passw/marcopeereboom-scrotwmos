@@ -373,11 +373,11 @@ main(void)
 	/* Refused: a NIC with no address, an address with no NIC, one off. */
 	(void)vm_nic_add(&m, 0, VMNAT_BR, "52:54:00:00:00:05");
 	tally_check(vm_nat_seed(&m, &s, why, sizeof(why)) == -1 &&
-	    strstr(why, "no address") != NULL, "seed: a NIC, no address: %s",
+	    strstr(why, "no address") != NULL, "seed: NIC, no address: %s",
 	    why);
 	(void)vm_map_add(&m, VMNAT_BR, "10.83.88.5");
 	tally_check(vm_nat_seed(&m, &s, why, sizeof(why)) == -1 &&
-	    strstr(why, "not an address") != NULL,
+	    strstr(why, "not address") != NULL,
 	    "seed: an address off the subnet: %s", why);
 	vm_map_del(&m, VMNAT_BR);
 	(void)vm_map_add(&m, VMNAT_BR, "10.83.87.1");

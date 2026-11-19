@@ -854,21 +854,21 @@ inst_fail() {
 }
 inst_fail none none "cannot read installer.signed" \
 	"no installer.signed halts; nothing starts"
-inst_fail sig sig "failed its check" \
+inst_fail sig sig "failed check" \
 	"a flipped signature byte halts; nothing starts"
-inst_fail body body "failed its check" \
+inst_fail body body "failed check" \
 	"a flipped PE byte halts; nothing starts"
-inst_fail short short "failed its check" \
+inst_fail short short "failed check" \
 	"a file shorter than a signature halts; nothing starts"
-inst_fail other other "failed its check" \
+inst_fail other other "failed check" \
 	"a good signature by a key not built in halts; nothing starts"
-inst_fail release release "failed its check" \
+inst_fail release release "failed check" \
 	"a dom0 kernel (the release key's) as the installer halts; nothing starts"
 inst_fail notpe notpe "LoadImage failed" \
 	"a signed file that is no PE: LoadImage refuses it"
-inst_fail arch arch "failed its check" \
+inst_fail arch arch "failed check" \
 	"a signed header for another architecture halts; nothing starts"
-inst_fail handoff handoff "failed its check" \
+inst_fail handoff handoff "failed check" \
 	"a signed header that takes a handoff halts; nothing starts"
 
 # A foreign initrd provider before swminstall (rogue_initrd.efi starts

@@ -292,14 +292,14 @@ main(void)
 	    "again: both unchanged (%d, %s)", rc, out);
 	(void)put("root/etc/subuid", "marco:lots\n");
 	rc = fill(out, sizeof(out));
-	tally_check(rc == 0 && strstr(out, "subuid in the image: line 1: "
+	tally_check(rc == 0 && strstr(out, "subuid in image: line 1: "
 	    "not name:start:count; no scrotwmos-build laid") != NULL &&
 	    strcmp(get("root/etc/subuid", b, sizeof(b)), "marco:lots\n") == 0,
 	    "a line it cannot read: said, nothing laid, the fill goes on (%d, "
 	    "%s)", rc, out);
 	(void)put("root/etc/subuid", "a:100000:400000\n");
 	rc = fill(out, sizeof(out));
-	tally_check(rc == 0 && strstr(out, "subuid in the image: no 65536 ids "
+	tally_check(rc == 0 && strstr(out, "subuid in image: no 65536 ids "
 	    "free from 100000 up, below 499932; no scrotwmos-build laid") !=
 	    NULL &&
 	    strcmp(get("root/etc/subuid", b, sizeof(b)),
@@ -309,7 +309,7 @@ main(void)
 	(void)put("root/etc/subuid", "marco:100000:65536\n");
 	(void)put("root/etc/subgid", "marco:lots\n");
 	rc = fill(out, sizeof(out));
-	tally_check(rc == 0 && strstr(out, "subgid in the image: line 1") !=
+	tally_check(rc == 0 && strstr(out, "subgid in image: line 1") !=
 	    NULL && strcmp(get("root/etc/subuid", b, sizeof(b)),
 	    "marco:100000:65536\n") == 0 &&
 	    strcmp(get("root/etc/subgid", b, sizeof(b)), "marco:lots\n") == 0,
@@ -319,7 +319,7 @@ main(void)
 	(void)put("root/etc/subgid", "");
 	rc = mkdir(cmd, 0755);
 	rc = rc == 0 ? fill(out, sizeof(out)) : -1;
-	tally_check(rc == 0 && strstr(out, "subuid in the image: unread; no "
+	tally_check(rc == 0 && strstr(out, "subuid in image: unread; no "
 	    "scrotwmos-build laid") != NULL &&
 	    strcmp(get("root/etc/subgid", b, sizeof(b)), "") == 0,
 	    "a subuid it cannot read (a directory): said, neither laid, the "
