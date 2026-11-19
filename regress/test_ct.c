@@ -2170,6 +2170,12 @@ main(int argc, char **argv)
 	if ((argc == 4 || argc == 5) && strcmp(argv[1], "quota") == 0)
 		return (quota_inner(argv[2], argv[3], argc == 5 ? argv[4] :
 		    NULL));
+	/*
+	 * The fixtures' modes the tests' own, not the caller's umask's: a
+	 * group's 002 made a user's record one its group may write, which
+	 * is not root's record, and list -a showed none of its rows.
+	 */
+	(void)umask(022);
 	tally_plan(244);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
