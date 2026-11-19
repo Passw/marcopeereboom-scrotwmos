@@ -158,7 +158,6 @@ _Static_assert(POINTS_DIR_MAX <= KEYS_DATA_ID_MAX &&
 struct tt_home {
 	int			active;
 	int			off_said;	/* tt_off_none: a mount said */
-	int			plain;	/* tt_dev's: no key of its own */
 	int			vm;		/* a VM session's disk (tt_dev) */
 	int			root;		/* a container's root (tt_dev) */
 	int			last;		/* a last point due (quitting) */
@@ -3252,7 +3251,7 @@ out:
 static pid_t
 monitor_open_fork(const struct tt *t, int ch, int dfd, int nsfd,
     const char *base, const char *name, const char *evict, uint8_t *key,
-    size_t keylen, const char *node)
+    const char *node)
 {
 	struct tt_open_out	o;
 	struct dmcrypt		dc;
@@ -3279,9 +3278,8 @@ monitor_open_fork(const struct tt *t, int ch, int dfd, int nsfd,
 		(void)strlcpy(o.why, errno == ENOENT ? "that point is not "
 		    "there any more" : "the point does not clone",
 		    sizeof(o.why));
-	else if (dmcrypt_open(fd, keylen > 0 ? key : NULL, keylen,
-	    keylen > 0 ? DMCRYPT_LUKS2_OFFSET_SECTORS : 0, node,
-	    DMCRYPT_POINT_PREFIX, &dc) != 0)
+	else if (dmcrypt_open(fd, key, KEYS_HOME_KEY_LEN,
+	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, DMCRYPT_POINT_PREFIX, &dc) != 0)
 		(void)strlcpy(o.why, "the point does not map", sizeof(o.why));
 	else {
 		(void)strlcpy(o.name, dc.name, sizeof(o.name));
@@ -3340,7 +3338,6 @@ monitor_open_start(struct tt *t, struct tt_home *h, struct tt_home *img,
 	int			 dfd = -1, nsfd = -1, cv[2] = { -1, -1 };
 	int			 share = img != h;
 	pid_t			 pid;
-	size_t			 keylen;
 
 	memset(key, 0, sizeof(key));
 	name[0] = evict[0] = '\0';
@@ -3363,16 +3360,13 @@ monitor_open_start(struct tt *t, struct tt_home *h, struct tt_home *img,
 		return ("the point's node does not fit");
 	if ((nsfd = t->host.session_ns(t->host.arg, h->session)) < 0)
 		return ("the session's namespace does not open");
-	/* A plain image (tt_dev.plain): no key, its point mapped linear. */
-	keylen = img->plain ? 0 : KEYS_HOME_KEY_LEN;
-	if (name[0] != '\0' && keylen != 0 &&
-	    tt_home_key(t, img, key, keylen) != 0)
+	if (name[0] != '\0' && tt_home_key(t, img, key, sizeof(key)) != 0)
 		why = "the home's key is not held";
 	else if ((dfd = tt_home_fd(img)) < 0 ||
 	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cv) != 0 ||
 	    fcntl(cv[0], F_SETFL, O_NONBLOCK) != 0 ||
 	    (pid = monitor_open_fork(t, cv[1], dfd, nsfd,
-	    TT_POINTS_BASE(share), name, evict, key, keylen, node)) < 0)
+	    TT_POINTS_BASE(share), name, evict, key, node)) < 0)
 		why = "no child for it";
 	explicit_bzero(key, sizeof(key));
 	if (why == NULL) {
@@ -4481,7 +4475,6 @@ tt_home_add(struct tt *t, const struct tt_dev *d)
 	h->share_gid = d->share_gid;
 	h->vm = d->vm;
 	h->root = d->root;
-	h->plain = d->plain;
 	h->qz_fd = d->vm ? d->qz_fd : -1;
 	h->gate = d->gate > 0 ? d->gate : 0;	/* libtt's from here */
 	h->tm.npoints = -1;

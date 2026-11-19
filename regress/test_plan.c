@@ -203,7 +203,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_rc;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(85);
+	tally_plan(86);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -1164,7 +1164,8 @@ main(void)
 		int			 same;
 
 		tally_check(plan_byol_open("/dev/vda3", "swmsession-vda3",
-		    "/mnt", "s3kr1t", NULL, &sp) == 0 && sp.n == 4 &&
+		    "/mnt", "s3kr1t", NULL, "/proc/1/fd/9", &sp) == 0 &&
+		    sp.n == 4 &&
 		    sp.step[0].secret && strcmp(sp.step[0].input, "s3kr1t") ==
 		    0 && strcmp(sp.step[0].argv[4], "/dev/vda3") == 0 &&
 		    sp.step[0].heading != NULL &&
@@ -1173,12 +1174,13 @@ main(void)
 		    strcmp(sp.step[2].argv[5], "/dev/mapper/swmsession-vda3") ==
 		    0 && strcmp(sp.step[2].argv[6], "swmsession-vda3") == 0 &&
 		    strcmp(sp.step[2].argv[7], "/mnt.store") == 0 &&
+		    strcmp(sp.step[2].argv[8], "/proc/1/fd/9") == 0 &&
 		    find_store(&sp, "mount") == 3 &&
 		    strcmp(sp.step[3].argv[5], "/dev/mapper/swmsession-vda3") ==
 		    0 && strcmp(sp.step[3].argv[6], "swmsession-vda3") == 0 &&
 		    strcmp(sp.step[3].argv[7], "/mnt") == 0,
 		    "session: the root opened by the password, its store opened "
-		    "when it is one, the root mounted");
+		    "when it is one, by the root key, the root mounted");
 		plan_free(&sp);
 		memset(&sp, 0, sizeof(sp));
 		plan_byol_sessions(ans5, 4, "", "t", "r/repo", "r/kernels",

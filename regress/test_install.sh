@@ -190,8 +190,11 @@ fi
 # boot, and the root is its image (swmtool store, the initramfs's script).
 printf '%s' "$PW" | sudo -n cryptsetup open --key-file - "${LOOP}p3" \
     "$MAPPER" 2>/dev/null
-sudo -n "$SWMTOOL" store open "/dev/mapper/$MAPPER" "$MAPPER" \
-    "$CHECK.store" 2>/dev/null
+sudo -n mkdir -p "$CHECK.esp"
+sudo -n mount -o ro "${LOOP}p1" "$CHECK.esp" 2>/dev/null
+printf '%s\n' "$PW" | sudo -n "$SWMTOOL" store open "/dev/mapper/$MAPPER" \
+    "$MAPPER" "$CHECK.store" "esp:$CHECK.esp" 2>/dev/null
+sudo -n umount "$CHECK.esp" 2>/dev/null
 sudo -n "$SWMTOOL" store mount "/dev/mapper/$MAPPER" "$MAPPER" "$CHECK" \
     2>/dev/null
 sudo -n mkdir -p "$CHECK/boot/efi"

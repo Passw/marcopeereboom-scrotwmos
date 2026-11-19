@@ -208,7 +208,11 @@ check_lay() {
 	printf '%s' "${LAY_KEY:-$CRYPT_PASS}" | sudo -n cryptsetup open \
 	    "${LOOP}p3" \
 	    "$_m" --key-file - &&
-	    sudo -n "$SWMTOOL" store open "/dev/mapper/$_m" "$_m" "$_r.store" &&
+	    sudo -n mkdir -p "$_r.esp" &&
+	    sudo -n mount -o ro "${LOOP}p1" "$_r.esp" &&
+	    { printf '%s\n' "${LAY_KEY:-$CRYPT_PASS}" | sudo -n "$SWMTOOL" \
+	    store open "/dev/mapper/$_m" "$_m" "$_r.store" "esp:$_r.esp";
+	    _o=$?; sudo -n umount "$_r.esp"; [ $_o = 0 ]; } &&
 	    LAY_ROOT=$(sudo -n blkid -s UUID -o value \
 	    "$(sudo -n "$SWMTOOL" store dev "/dev/mapper/$_m" "$_m")") &&
 	    sudo -n "$SWMTOOL" store mount "/dev/mapper/$_m" "$_m" "$_r" &&

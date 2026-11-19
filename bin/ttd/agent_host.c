@@ -28,6 +28,7 @@
 #include "bin/swm-backup/serve.h"
 #include "lib/libsession/mon_tm.h"	/* tm_place_net, TM_NET_* */
 #include "lib/libsession/session.h"	/* SESSION_REACH_FULL */
+#include "lib/libcompat/closefrom.h"
 
 #include <sys/mount.h>
 #include <sys/socket.h>

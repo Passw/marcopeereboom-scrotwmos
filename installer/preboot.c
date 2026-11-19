@@ -20,8 +20,11 @@
  *	swmtool preboot make <esp> <user> <luks-device>
  *	swmtool preboot passwd [--esp <dir>] [--luks <dev>] <user>
  *
- * The disk's passphrase on stdin, its first line.  A new master; a new
- * disk key, 64 random bytes, added to the LUKS device as a keyslot (by
+ * The disk's passphrase on stdin, its first line.  A new master; the
+ * disk key, the root image's volume key, read from the root's mapping
+ * over the store <luks-device> holds (root_map_of; swmtool store make
+ * made it: doc/design-byol-timetravel.md, decision 6), added to the
+ * LUKS device as a keyslot (by
  * cryptsetup, the key in a locked memfd, never in a file); then on the
  * ESP, in <esp>/KEYS_BYOL_DIR: keys.wrap, two slots of the master, (user,
  * passphrase) and (rescue, passphrase), and the disk key sealed under
@@ -45,7 +48,9 @@
  */
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 
+#include <dirent.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -59,6 +64,7 @@
 #include "provision.h"
 #include "lib/libcompat/timingsafe.h"
 #include "lib/libkeys/keys.h"
+#include "lib/libsession/dmcrypt.h"	/* dmcrypt_key_read */
 
 static const struct usage_line	preboot_use[] = {
 	{ "make", "make <esp> <user> <luks-device>" },
@@ -102,6 +108,49 @@ read_pass(char pass[KEYS_WORLD_PASS_MAX + 2])
 	return (0);
 }
 
+/*
+ * The root's mapping over the store dev holds (swmtool store make): the
+ * name of dev's one dm holder, the store's mapping, and
+ * PLAN_STORE_ROOT_SUFFIX, into out.  0, or -1 said.
+ */
+static int
+root_map_of(const char *dev, char *out, size_t cap)
+{
+	struct dirent	*de;
+	struct stat	 st;
+	char		 p[PATH_MAX], name[DMCRYPT_NAME_MAX];
+	DIR		*d;
+	int		 fd, n = 0;
+	ssize_t		 r = -1;
+
+	if (stat(dev, &st) != 0 || !S_ISBLK(st.st_mode) ||
+	    (size_t)snprintf(p, sizeof(p), "/sys/dev/block/%u:%u/holders",
+	    major(st.st_rdev), minor(st.st_rdev)) >= sizeof(p) ||
+	    (d = opendir(p)) == NULL) {
+		warn("preboot: %s's holder", dev);
+		return (-1);
+	}
+	while ((de = readdir(d)) != NULL)
+		if (strncmp(de->d_name, "dm-", 3) == 0 && n++ == 0 &&
+		    (size_t)snprintf(p, sizeof(p), "/sys/block/%s/dm/name",
+		    de->d_name) < sizeof(p) && (fd = open(p, O_RDONLY |
+		    O_CLOEXEC)) >= 0) {
+			r = read(fd, name, sizeof(name) - 1);
+			(void)close(fd);
+		}
+	(void)closedir(d);
+	if (n != 1 || r <= 0) {
+		warnx("preboot: %s: not one store mapping over it", dev);
+		return (-1);
+	}
+	name[r] = '\0';
+	name[strcspn(name, "\n")] = '\0';
+	if ((size_t)snprintf(out, cap, "%s" PLAN_STORE_ROOT_SUFFIX, name) >=
+	    cap)
+		return (-1);
+	return (0);
+}
+
 int
 preboot_byol_dir(const char *esp, int mk)
 {
@@ -133,6 +182,7 @@ preboot_make(const char *esp, const char *user, const char *dev)
 	char		 pass[KEYS_WORLD_PASS_MAX + 2];
 	char		 name[KEYS_BLOB_NAME_LEN + 1];
 	uint8_t		 master[KEYS_MASTER_LEN], disk[KEYS_DISK_KEY_LEN];
+	char		 rootmap[DMCRYPT_NAME_MAX];
 	uint8_t		 id[KEYS_ID_LEN];
 	uint8_t		 wrap[KEYS_WRAP_WIRE_LEN];
 	uint8_t		 blob[KEYS_DISK_KEY_LEN + KEYS_BLOB_OVERHEAD];
@@ -154,9 +204,14 @@ preboot_make(const char *esp, const char *user, const char *dev)
 	if (read_pass(pass) != 0)
 		goto out;
 	if (keys_gen_master(master) != 0 ||
-	    keys_random(disk, sizeof(disk)) != 0 ||
 	    keys_random(id, sizeof(id)) != 0) {
 		warnx("preboot: no randomness");
+		goto out;
+	}
+	/* The disk key the root's image is under, made by store make. */
+	if (root_map_of(dev, rootmap, sizeof(rootmap)) != 0 ||
+	    dmcrypt_key_read(rootmap, disk, sizeof(disk)) != 0) {
+		warnx("preboot: %s: its root's key not read", dev);
 		goto out;
 	}
 	if (keys_set_id(&kw, id, sizeof(id)) != 0) {
@@ -401,6 +456,52 @@ preboot_disk_key(int dirfd, const uint8_t *master, struct secret *k)
 		rc = secret_open(k, pt, ptlen);
 	explicit_bzero(b, len);
 	free(b);
+	return (rc);
+}
+
+int
+preboot_root_key(int dirfd, const char *secret, struct secret *k)
+{
+	struct keys_wrap	 kw;
+	uint8_t			 master[KEYS_MASTER_LEN];
+	char			 words[KEYS_PHRASE_MAX];
+	int			 bad, rc = -1;
+
+	explicit_bzero(words, sizeof(words));
+	if (provision_wrap_read(dirfd, "root key", &kw) != 0)
+		return (-1);
+	/* The password's rescue slot, else the phrase's (D's, recover's). */
+	if (keys_unwrap(&kw, KEYS_RESCUE_USER, secret, master) >= 0 ||
+	    (keys_phrase_canon(secret, words, &bad) == 0 &&
+	    keys_unwrap(&kw, KEYS_RECOVERY_USER, words, master) >= 0))
+		rc = preboot_disk_key(dirfd, master, k);
+	else
+		warnx("root key: the password or phrase opens no slot");
+	explicit_bzero(master, sizeof(master));
+	explicit_bzero(words, sizeof(words));
+	explicit_bzero(&kw, sizeof(kw));
+	return (rc);
+}
+
+int
+preboot_root_key_stdin(const char *esp, struct secret *k)
+{
+	char	line[KEYS_PHRASE_MAX + 2], path[PATH_MAX];
+	int	dfd, rc = -1;
+
+	explicit_bzero(line, sizeof(line));
+	/* No stdio buffer keeps the secret (read_pass's rule). */
+	(void)setvbuf(stdin, NULL, _IONBF, 0);
+	if (mlock(line, sizeof(line)) != 0)
+		warn("root key: mlock");	/* on: the box may lack it */
+	if (fgets(line, sizeof(line), stdin) == NULL)
+		warnx("root key: no password or phrase on stdin");
+	else if ((dfd = byol_dir(esp, 0, path)) != -1) {
+		line[strcspn(line, "\n")] = '\0';
+		rc = preboot_root_key(dfd, line, k);
+		(void)close(dfd);
+	}
+	explicit_bzero(line, sizeof(line));
 	return (rc);
 }
 

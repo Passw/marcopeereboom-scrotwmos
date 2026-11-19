@@ -845,13 +845,14 @@ cmd_store(int argc, char **argv)
 {
 	const char	*av[PLAN_STORE_ARGV];
 	char		*cv[PLAN_STORE_ARGV];
+	struct secret	 k = { -1, NULL, 0, "" };
 	const char	*v = argc >= 2 ? argv[1] : "";
 	int		 i, want;
 
-	if (strcmp(v, "make") == 0)
+	if (strcmp(v, "make") == 0 || strcmp(v, "open") == 0 ||
+	    strcmp(v, "attach") == 0)
 		want = 6;
-	else if (strcmp(v, "open") == 0 || strcmp(v, "attach") == 0 ||
-	    strcmp(v, "cancel") == 0 || strcmp(v, "mount") == 0)
+	else if (strcmp(v, "cancel") == 0 || strcmp(v, "mount") == 0)
 		want = 5;
 	else if (strcmp(v, "dev") == 0 || strcmp(v, "close") == 0)
 		want = 4;
@@ -860,17 +861,32 @@ cmd_store(int argc, char **argv)
 	if (argc != want) {
 		fprintf(stderr,
 		    "usage: swmtool store make MAP NAME MNT UUID\n"
-		    "       swmtool store open|attach MAP NAME MNT\n"
+		    "       swmtool store open|attach MAP NAME MNT "
+		    "KEY|esp:DIR\n"
 		    "       swmtool store cancel - - MNT\n"
 		    "       swmtool store mount MAP NAME TARGET\n"
 		    "       swmtool store dev MAP NAME\n"
 		    "       swmtool store close NAME MNT|-\n");
 		return (2);
 	}
-	if (want == 6)
+	if (strcmp(v, "make") == 0)
 		return (provision_store_make(argv[2], argv[3], argv[4],
 		    argv[5]) != 0);
-	plan_store_argv(av, v, argv[2], argv[3], want == 5 ? argv[4] : NULL);
+	/*
+	 * esp:DIR: the root key from DIR's keys.wrap by the password or the
+	 * phrase on stdin, as the stick takes it (preboot_root_key), its
+	 * memfd this process's: the script runs as a child, not exec'd.
+	 */
+	if (want == 6 && strncmp(argv[5], "esp:", 4) == 0) {
+		if (preboot_root_key_stdin(argv[5] + 4, &k) != 0)
+			return (1);
+		plan_store_argv(av, v, argv[2], argv[3], argv[4], k.path);
+		i = run_tool("store", av, NULL) != 0;
+		secret_close(&k);
+		return (i);
+	}
+	plan_store_argv(av, v, argv[2], argv[3], want >= 5 ? argv[4] : NULL,
+	    want == 6 ? argv[5] : NULL);
 	/* execv takes no const strings: its own copies, the process's last. */
 	for (i = 0; av[i] != NULL; i++)
 		if ((cv[i] = strdup(av[i])) == NULL)
@@ -919,9 +935,10 @@ help(void)
 	    "twin\n"
 	    "  store make MAP NAME MNT UUID  byol, install's: store on MAP, "
 	    "root in it\n"
-	    "  store open MAP NAME MNT   byol: store at MNT, root as "
-	    "NAME-root\n"
-	    "  store attach MAP NAME MNT  byol: open's, MAP known a store\n"
+	    "  store open MAP NAME MNT KEY  byol: store at MNT, root as "
+	    "NAME-root by KEY\n"
+	    "  store attach MAP NAME MNT KEY  byol: open's, MAP known a "
+	    "store\n"
 	    "  store dev MAP NAME        byol: root's device\n"
 	    "  store mount MAP NAME DIR  byol: root mounted at DIR\n"
 	    "  store close NAME MNT      byol: root unmapped, store "

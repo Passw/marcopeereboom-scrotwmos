@@ -1821,6 +1821,28 @@ struct byol_look {
 	char	luks[64];
 };
 
+/* The root key by a password or phrase (preboot_root_key), on the ESP. */
+struct byol_key {
+	const char	*secret;
+	struct secret	*key;
+};
+
+static int
+byol_key_on(int espfd, void *arg)
+{
+	struct byol_key	*k = arg;
+	int		 d, rc;
+
+	if ((d = openat(espfd, KEYS_BYOL_DIR, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		warn(KEYS_BYOL_DIR);
+		return (-1);
+	}
+	rc = preboot_root_key(d, k->secret, k->key);
+	(void)close(d);
+	return (rc);
+}
+
 static int
 byol_look_on(int espfd, void *arg)
 {
@@ -1974,7 +1996,7 @@ byol_stale(const char *map, const char *dm)
 
 	if (access(dm, F_OK) != 0)
 		return (0);
-	plan_store_argv(sv, "close", map, "-", NULL);
+	plan_store_argv(sv, "close", map, "-", NULL, NULL);
 	if (run_tool("close stale store", sv, NULL) != 0) {
 		warnx("%s: its store's root in use; nothing changed", dm);
 		return (-1);
@@ -2006,7 +2028,7 @@ byol_shut(const char *target, const char *map)
 		warnx("%s.store: too long", target);
 		return (-1);
 	}
-	plan_store_argv(sv, "close", map, mnt, NULL);
+	plan_store_argv(sv, "close", map, mnt, NULL, NULL);
 	if (run_tool("close the store", sv, NULL) != 0)
 		return (-1);
 	argv[0] = "cryptsetup";
@@ -2098,18 +2120,58 @@ back_run(struct plan *p)
 }
 
 /*
- * The staged root mounted at a directory of its own, its kernels laid
- * on esp by this swmtool's hook (plan_byol_kernels), then sealed as
- * swmtool update seals, by the staged root, when the box's TPM is on.
- * Still staged after (a kernel's install cancels it while this waits on
- * the ESP's lock): 0, or -1.
+ * The staged root mapped by the root's key (the disk key, read from
+ * the root's live mapping), as libtt maps a point, its node in /dev
+ * (root's alone; /run is nodev), and mounted read-write (its hook writes
+ * its sums) at root, dir/root.  0, or -1 said.
+ */
+static int
+back_map(const char *dir, char root[PATH_MAX], struct dmcrypt *dc)
+{
+	uint8_t		 key[KEYS_DISK_KEY_LEN];
+	char		 node[PATH_MAX];
+	int		 fd, rc = -1;
+
+	if ((size_t)snprintf(root, PATH_MAX, "%s/root", dir) >= PATH_MAX ||
+	    (size_t)snprintf(node, sizeof(node), "/dev/swm-back-%ld",
+	    (long)getpid()) >= sizeof(node) || mkdir(root, 0700) != 0) {
+		warn("tt back: %s", dir);
+		return (-1);
+	}
+	if (mlock(key, sizeof(key)) != 0)
+		warn("tt back: mlock");	/* on: the box may lack the limit */
+	if (dmcrypt_key_read(PLAN_STORE_NAME PLAN_STORE_ROOT_SUFFIX, key,
+	    sizeof(key)) != 0)
+		warnx("tt back: the root's key is not in its mapping");
+	else if ((fd = open(BACK_NEXT, O_RDWR | O_NOFOLLOW | O_CLOEXEC)) < 0)
+		warn("tt back: " BACK_NEXT);
+	else if (dmcrypt_open(fd, key, sizeof(key),
+	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, "swmback-", dc) != 0)
+		warnx("tt back: the staged root does not map");
+	else if (mount(dc->node, root, "xfs", MS_NOSUID | MS_NODEV,
+	    "nouuid") != 0) {
+		warn("tt back: the staged root does not mount");
+		(void)dmcrypt_close(dc);
+	} else
+		rc = 0;
+	explicit_bzero(key, sizeof(key));
+	return (rc);
+}
+
+/*
+ * The staged root mapped by the root's key and mounted (back_map), its
+ * kernels laid on esp by this swmtool's hook (plan_byol_kernels), then
+ * sealed as swmtool update seals, by the staged root, when the box's TPM
+ * is on.  Still staged after (a kernel's install cancels it while this
+ * waits on the ESP's lock): 0, or -1.
  */
 static int
 back_lay(const char *esp)
 {
-	const char	*mv[] = { "mount", "-o", "loop,nouuid", BACK_NEXT, NULL,
-			    NULL };
-	char		 tmp[] = "/run/swm-back.XXXXXX", dir[PATH_MAX];
+	const char	*um[] = { "umount", "-R", NULL, NULL };
+	char		 tmp[] = "/run/swm-back.XXXXXX", root[PATH_MAX];
+	char		 dir[PATH_MAX];
+	struct dmcrypt	 dc;
 	struct plan	 p;
 	int		 d, m, rc = -1;
 
@@ -2117,23 +2179,27 @@ back_lay(const char *esp)
 		warn("tt back: %s", tmp);
 		return (-1);
 	}
-	mv[4] = tmp;
 	memset(&p, 0, sizeof(p));
-	if (run_tool("mount the staged root", mv, NULL) == 0) {
-		plan_byol_kernels(esp, tmp, &p);
+	if (back_map(tmp, root, &dc) == 0) {
+		plan_byol_kernels(esp, root, &p);
 		rc = back_run(&p);
 		if (rc == 0 && (size_t)snprintf(dir, sizeof(dir), "%s/"
 		    KEYS_BYOL_DIR, esp) < sizeof(dir) && (d = open(dir,
 		    O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0) {
 			if ((m = preboot_tpm_mode(d)) >= 0 &&
 			    m != PREBOOT_TPM_A &&
-			    preboot_tpm("seal", esp, tmp, NULL) != 0)
+			    preboot_tpm("seal", esp, root, NULL) != 0)
 				warnx("tt back: not sealed: the next boot "
 				    "asks the password");
 			(void)close(d);
 		}
-		(void)umount2(tmp, MNT_DETACH);
+		/* Its binds first, then the root, written, then its map. */
+		um[2] = root;
+		if (run_tool("unmount the staged root", um, NULL) != 0 ||
+		    dmcrypt_close(&dc) != 0)
+			rc = -1;
 	}
+	(void)rmdir(root);
 	(void)rmdir(tmp);
 	if (rc == 0 && access(BACK_NEXT, F_OK) != 0) {
 		warnx("tt back: the rollback cancelled while its kernels were "
@@ -2172,7 +2238,7 @@ byol_back_kernels(void)
 			warnx("tt back: the root's kernels not laid again: "
 			    "swmtool update from the stick");
 	}
-	plan_store_argv(sv, "cancel", "-", "-", PLAN_STORE_AT);
+	plan_store_argv(sv, "cancel", "-", "-", PLAN_STORE_AT, NULL);
 	if (run_tool("cancel the rollback", sv, NULL) == 0)
 		warnx("tt back: the rollback cancelled");
 	return (1);
@@ -2194,6 +2260,9 @@ byol_update(const char *esp, const char *efi, const char *passfile,
     int force)
 {
 	struct plan		 open, up;
+	int			 opened;
+	struct byol_key		 bk;
+	struct secret		 rk = { -1, NULL, 0, "" };
 	struct byol_sessions	 bs;
 	char			 root[UPGRADE_DEV_MAX], *rel, *self, *tree = NULL;
 	char			 now[128], was[128], kern[256];
@@ -2247,14 +2316,22 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	bs.esp = esp;
 	bs.target = target;
 	bs.own = own;
-	(void)plan_byol_open(root, map, target, pass, NULL, &open);
+	bk.secret = pass;
+	bk.key = &rk;
+	if (upgrade_mounted(esp, efi, byol_key_on, &bk) != 0) {
+		warnx("DISK: no root key; nothing changed");
+		goto out;
+	}
+	(void)plan_byol_open(root, map, target, pass, NULL, rk.path, &open);
 	cred_free(pass, plen);
 	pass = NULL;
 	(void)plan_byol_update(esp, target, self, rel, byol_sessions_call,
 	    &bs, &up);
 	rc = 1;		/* from here a step may write */
 	step_begin(plan_steps(&open) + plan_steps(&up));
-	if (plan_execute(&open) == 0) {
+	opened = plan_execute(&open);
+	secret_close(&rk);		/* the root key's last use */
+	if (opened == 0) {
 		if (fill_byol_versions(tree, target, force, now, was,
 		    sizeof(now)) != 0)
 			refused = 1;
@@ -2315,6 +2392,7 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	if (rc != 0 && !bs.host && !refused && closed)
 		warnx("STOPPED: box still boots; swmtool update again");
 out:
+	secret_close(&rk);
 	cred_free(pass, plen);
 	plan_free(&open);
 	plan_free(&up);
@@ -2363,7 +2441,8 @@ recover_root(const char *key, int (*fn)(const char *, void *),
 	}
 	if (byol_stale(map, dm) != 0)
 		goto out;
-	(void)plan_byol_open(r->root, map, r->target, NULL, key, &plan);
+	/* recover's key is the disk key, the root's too (decision 6). */
+	(void)plan_byol_open(r->root, map, r->target, NULL, key, key, &plan);
 	if (plan_execute(&plan) == 0)
 		rc = fn(r->target, fnarg);
 	if (access(dm, F_OK) == 0 && byol_shut(r->target, map) != 0) {
@@ -8367,6 +8446,9 @@ byol_session(const char *esp, const char *efi, const char *passfile,
 {
 	struct byol_sess	 b;
 	struct plan		 plan;
+	int			 opened;
+	struct byol_key		 bk;
+	struct secret		 rk = { -1, NULL, 0, "" };
 	char			 root[UPGRADE_DEV_MAX], *self = NULL;
 	char			*myrel = NULL, *own = NULL, *kern = NULL;
 	char			*map = NULL, *dm = NULL, *pass = NULL;
@@ -8425,7 +8507,13 @@ byol_session(const char *esp, const char *efi, const char *passfile,
 	}
 	if (byol_stale(map, dm) != 0)
 		goto out;
-	(void)plan_byol_open(root, map, b.root, pass, NULL, &plan);
+	bk.secret = pass;
+	bk.key = &rk;
+	if (upgrade_mounted(esp, efi, byol_key_on, &bk) != 0) {
+		warnx("DISK: no root key; nothing changed");
+		goto out;
+	}
+	(void)plan_byol_open(root, map, b.root, pass, NULL, rk.path, &plan);
 	cred_free(pass, plen);
 	pass = NULL;
 	(void)strlcpy(byol_open_map, map, sizeof(byol_open_map));
@@ -8434,8 +8522,12 @@ byol_session(const char *esp, const char *efi, const char *passfile,
 	if (atexit(byol_atexit) != 0) {
 		warn("atexit");
 		byol_open_map[0] = '\0';
-	} else if (plan_execute(&plan) == 0)
-		rc = byol_edit(&b, mode);
+	} else {
+		opened = plan_execute(&plan);
+		secret_close(&rk);	/* the root key's last use */
+		if (opened == 0)
+			rc = byol_edit(&b, mode);
+	}
 	/* Taken down, after a failure too; a wrong password opened none. */
 	if (access(dm, F_OK) != 0) {
 		byol_open_map[0] = '\0';
@@ -8447,6 +8539,7 @@ byol_session(const char *esp, const char *efi, const char *passfile,
 	byol_open_map[0] = '\0';
 	(void)sync();
 out:
+	secret_close(&rk);
 	cred_free(pass, plen);
 	plan_free(&plan);
 	free(map);

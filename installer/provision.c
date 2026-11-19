@@ -130,7 +130,6 @@ struct prov_keys {
 	uint8_t			vkey[KEYS_DATA_KEY_LEN];
 	/* Each world's share's key, then its label: its blob's plaintext. */
 	uint8_t			share[PROV_WORLDS_MAX][KEYS_SHARE_BLOB_LEN];
-	uint8_t			slot_raw[PROVISION_SLOTPASS_LEN];
 	char			slot_hex[PROVISION_SLOTPASS_LEN * 2 + 1];
 	uint8_t			wrapbuf[KEYS_WRAP_WIRE_LEN];
 	char			blob[PROVISION_ESP_FILES_MAX]
@@ -774,76 +773,88 @@ map_close(char *map, int deferred)
 }
 
 /*
- * LUKS2-format dev the way the dom0 opens it, ioctl-only, under k->vkey,
- * the 64-byte volume key the caller put there (the disk key, a root's
- * derived key, or a home key): the data-encrypting key itself, which the
- * dom0 opens with directly.  With a label, the LUKS2 header and the xfs
- * carry it (swmdata, which the dom0 finds by it).  Then open it as name
- * and lay an xfs in it.  Once open, name goes in held: the mapping's one
- * owner, prov_keys, closes it (map_close), on success or failure.  A
- * random throwaway passphrase fills keyslot 0 only so cryptsetup can open
- * it here -- the dom0 never uses that slot -- so its KDF strength is
- * irrelevant; it goes on a pipe (--key-file -).  The volume key goes to
- * luksFormat as a locked memfd (secret_open), wiped as soon as luksFormat
- * returns, and k->vkey is wiped once it is copied there: the key never
- * touches a filesystem or swap.  0, or -1.
+ * LUKS2-format dev the way the dom0 opens it, ioctl-only, under vkey,
+ * the 64-byte volume key (the disk key, a root's derived key, or a home
+ * key): the data-encrypting key itself, which the dom0 opens with
+ * directly, at its fixed offset.  With a label, the LUKS2 header
+ * carries it.  A random throwaway passphrase fills keyslot 0 only so
+ * cryptsetup can open it -- the dom0 never uses that slot -- so its KDF
+ * strength is irrelevant; it goes on a pipe (--key-file -), its hex into
+ * slot_hex for the caller's open (the caller wipes it).  The volume key
+ * goes to luksFormat as a locked memfd (secret_open), wiped as soon as
+ * luksFormat returns: the key never touches a filesystem or swap.  0, or
+ * -1.
+ */
+static int
+luks_format(const uint8_t *vkey, size_t vlen, const char *dev,
+    const char *label, char slot_hex[PROVISION_SLOTPASS_LEN * 2 + 1])
+{
+	struct secret	 vk = { -1, NULL, 0, "" };
+	uint8_t		 raw[PROVISION_SLOTPASS_LEN];
+	const char	*av[32];
+	size_t		 n = 0;
+	int		 rc;
+
+	if (keys_random(raw, sizeof(raw)) != 0) {
+		warnx("keys_random (keyslot passphrase)");
+		return (-1);
+	}
+	hex_encode(raw, sizeof(raw), slot_hex);
+	explicit_bzero(raw, sizeof(raw));
+	if (secret_open(&vk, vkey, vlen) != 0)
+		return (-1);
+	av[n++] = "cryptsetup";
+	av[n++] = "luksFormat";
+	av[n++] = "--type";
+	av[n++] = "luks2";
+	av[n++] = "--cipher";
+	av[n++] = "aes-xts-plain64";
+	av[n++] = "--key-size";
+	av[n++] = PROVISION_LUKS_KEY_BITS;
+	av[n++] = "--pbkdf";
+	av[n++] = "pbkdf2";
+	av[n++] = "--pbkdf-force-iterations";
+	av[n++] = PROVISION_SLOT_ITERS;
+	av[n++] = "--sector-size";
+	av[n++] = PROVISION_LUKS_SECTOR;
+	av[n++] = "--volume-key-file";
+	av[n++] = vk.path;
+	av[n++] = "--offset";
+	av[n++] = PROVISION_LUKS_OFFSET;
+	av[n++] = "--batch-mode";
+	av[n++] = "--key-file";
+	av[n++] = "-";
+	if (label != NULL) {
+		av[n++] = "--label";
+		av[n++] = label;
+	}
+	av[n++] = dev;
+	av[n] = NULL;
+	rc = run_tool("luksFormat", av, slot_hex);
+	/* The volume key's only reader is done: wipe it now. */
+	secret_close(&vk);
+	return (rc);
+}
+
+/*
+ * dev LUKS2 under k->vkey (luks_format; k->vkey wiped once it is copied
+ * there), opened as name and an xfs laid in it.  With a label, the xfs
+ * carries it too (swmdata, which the dom0 finds by it).  Once open, name
+ * goes in held: the mapping's one owner, prov_keys, closes it
+ * (map_close), on success or failure.  0, or -1.
  */
 static int
 luks_make(struct prov_keys *k, const char *dev, const char *label,
     const char *name, char *held)
 {
 	char	 mapper[sizeof("/dev/mapper/") - 1 + PROVISION_MAPNAME_MAX];
-	struct secret	 vk = { -1, NULL, 0, "" };
 	int	 rc = -1, fmt;
 
 	(void)snprintf(mapper, sizeof(mapper), "/dev/mapper/%s", name);
-	if (keys_random(k->slot_raw, sizeof(k->slot_raw)) != 0) {
-		warnx("keys_random (keyslot passphrase)");
-		goto out;
-	}
-	hex_encode(k->slot_raw, sizeof(k->slot_raw), k->slot_hex);
-	explicit_bzero(k->slot_raw, sizeof(k->slot_raw));
-	fmt = secret_open(&vk, k->vkey, sizeof(k->vkey));
+	fmt = luks_format(k->vkey, sizeof(k->vkey), dev, label, k->slot_hex);
 	explicit_bzero(k->vkey, sizeof(k->vkey));	/* its last use */
 	if (fmt != 0)
 		goto out;
-	{
-		const char	*av[32];
-		size_t		 n = 0;
-
-		av[n++] = "cryptsetup";
-		av[n++] = "luksFormat";
-		av[n++] = "--type";
-		av[n++] = "luks2";
-		av[n++] = "--cipher";
-		av[n++] = "aes-xts-plain64";
-		av[n++] = "--key-size";
-		av[n++] = PROVISION_LUKS_KEY_BITS;
-		av[n++] = "--pbkdf";
-		av[n++] = "pbkdf2";
-		av[n++] = "--pbkdf-force-iterations";
-		av[n++] = PROVISION_SLOT_ITERS;
-		av[n++] = "--sector-size";
-		av[n++] = PROVISION_LUKS_SECTOR;
-		av[n++] = "--volume-key-file";
-		av[n++] = vk.path;
-		av[n++] = "--offset";
-		av[n++] = PROVISION_LUKS_OFFSET;
-		av[n++] = "--batch-mode";
-		av[n++] = "--key-file";
-		av[n++] = "-";
-		if (label != NULL) {
-			av[n++] = "--label";
-			av[n++] = label;
-		}
-		av[n++] = dev;
-		av[n] = NULL;
-		fmt = run_tool("luksFormat", av, k->slot_hex);
-		/* The volume key's only reader is done: wipe it now. */
-		secret_close(&vk);
-		if (fmt != 0)
-			goto out;
-	}
 	{
 		const char *const av[] = {
 		    "cryptsetup", "open", "--type", "luks2",
@@ -877,9 +888,7 @@ luks_make(struct prov_keys *k, const char *dev, const char *label,
 	rc = 0;
 out:
 	explicit_bzero(k->vkey, sizeof(k->vkey));
-	explicit_bzero(k->slot_raw, sizeof(k->slot_raw));
 	explicit_bzero(k->slot_hex, sizeof(k->slot_hex));
-	secret_close(&vk);
 	return (rc);
 }
 
@@ -2158,6 +2167,10 @@ int
 provision_store_make(const char *mapping, const char *name, const char *mnt,
     const char *uuid)
 {
+	struct secret	 dk = { -1, NULL, 0, "" };
+	uint8_t		 disk[KEYS_DISK_KEY_LEN];
+	char		 slot[PROVISION_SLOTPASS_LEN * 2 + 1];
+	int		 mapped;
 	const char	*mkstore[] = { "mkfs.xfs", "-q", "-f", "-m",
 			    "reflink=1", "-L", INSTALL_LABEL_SWMDATA, mapping,
 			    NULL };
@@ -2198,23 +2211,41 @@ provision_store_make(const char *mapping, const char *name, const char *mnt,
 		warn("the store's image store at %s", mnt);
 		goto out;
 	}
-	if (alloc_image(sfd, PLAN_STORE_ROOT_IMG, bytes) != 0)
+	/*
+	 * The root's image LUKS2 of its own under the disk key, made here
+	 * (decision 6): its points and copies ciphertext.  preboot make reads
+	 * it back from the mapping and seals it.
+	 */
+	if (mlock(disk, sizeof(disk)) != 0)
+		warn("store: mlock");	/* on: the box may lack the limit */
+	if (alloc_image(sfd, PLAN_STORE_ROOT_IMG, bytes) != 0 ||
+	    keys_random(disk, sizeof(disk)) != 0 ||
+	    luks_format(disk, sizeof(disk), img, NULL, slot) != 0 ||
+	    secret_open(&dk, disk, sizeof(disk)) != 0)
+		goto out;
+	explicit_bzero(disk, sizeof(disk));
+	explicit_bzero(slot, sizeof(slot));
+	plan_store_argv(av, "attach", mapping, name, mnt, dk.path);
+	mapped = run_tool("map the root", av, NULL);
+	secret_close(&dk);		/* its last use */
+	if (mapped != 0)
 		goto out;
 	{
-		char		 ss[16];
+		char		 ss[16], root[PATH_MAX];
 		const char	*mkroot[] = { "mkfs.xfs", "-q", "-f", "-s", ss,
-				    "-m", u, "-L", INSTALL_LABEL_ROOT, img,
+				    "-m", u, "-L", INSTALL_LABEL_ROOT, root,
 				    NULL };
 
 		(void)snprintf(ss, sizeof(ss), "size=%d",
 		    PROVISION_SECTOR_BYTES);
-		if (run_tool("make the root (xfs) in its image", mkroot,
-		    NULL) != 0)
-			goto out;
+		(void)snprintf(root, sizeof(root), "/dev/mapper/%s"
+		    PLAN_STORE_ROOT_SUFFIX, name);
+		rc = run_tool("make the root (xfs) in its image", mkroot, NULL);
 	}
-	plan_store_argv(av, "attach", mapping, name, mnt);
-	rc = run_tool("map the root", av, NULL);
 out:
+	explicit_bzero(disk, sizeof(disk));
+	explicit_bzero(slot, sizeof(slot));
+	secret_close(&dk);
 	if (sfd >= 0)
 		(void)close(sfd);
 	if (dfd >= 0)

@@ -536,13 +536,14 @@ plan_luks_uuid(FILE *f, char *uuid, size_t cap)
 /*
  * byol's store (install.h): its root image mapped as the root's own
  * device on a loop with direct I/O and 4 KiB sectors (no second page
- * cache of the root), through a dm-linear, so a point's freeze is
- * dom0's dm suspend.  attach takes again the loop a run before it left
- * on the image, so a rerun leaks none; close frees each loop on the
- * image, the one its dm names and any a half-done attach left.  boot,
- * the initramfs's attach alone, runs swm-exchange first (a rollback
- * staged); one that fails
- * boots the root as it was.  cancel, the update's, removes a staged
+ * cache of the root), through its LUKS2 by the disk key (a dm-crypt,
+ * decision 6), so a point's freeze is dom0's dm suspend.  attach takes
+ * again the loop a run before it left on the image, so a rerun leaks
+ * none; close frees each loop on the image, the one its dm names and any
+ * a half-done attach left.  boot, the initramfs's attach alone, runs
+ * swm-exchange first (a rollback staged, decision 8 of
+ * doc/design-byol-timetravel.md); one that fails boots the root as it
+ * was.  cancel, the update's, removes a staged
  * one (a clone: a point's, or of the root before), so the root it
  * updates boots.
  */
@@ -558,8 +559,14 @@ const char	plan_store_script[] =
 	"\tmountpoint -q \"$3\" ||\n"
 	"\t    mount -o noexec,nosuid,nodev \"$1\" \"$3\"\n"
 	"}\n"
+	"# No key, no root: never a keyless map (decision 6), checked first.\n"
+	"haskey() {\n"
+	"\t[ -r \"${4:-}\" ] ||\n"
+	"\t    { echo \"store $1: no root key\" >&2; exit 1; }\n"
+	"}\n"
 	"attach() {\n"
 	"\tmapped \"$@\" && return 0\n"
+	"\thaskey \"$@\"\n"
 	"\tstore \"$@\"\n"
 	"\t[ -f \"$3/$img\" ] || { echo \"store $1: no $img\" >&2; exit 1; }\n"
 	"\tl=\n"
@@ -568,8 +575,9 @@ const char	plan_store_script[] =
 	"\tdone\n"
 	"\t[ -n \"$l\" ] || l=$(losetup --show -f --direct-io=on "
 	"--sector-size 4096 \"$3/$img\")\n"
-	"\tdmsetup create " STORE_ROOT " --table "
-	"\"0 $(blockdev --getsz \"$l\") linear $l 0\"\n"
+	"\t# Discards: ttd's hourly trim gives the store back what it freed.\n"
+	"\tcryptsetup open --type luks2 --volume-key-file \"$4\" "
+	"--disable-keyring --allow-discards \"$l\" " STORE_ROOT "\n"
 	"\t[ -n \"${SWM_NOSETTLE:-}\" ] || udevadm settle || :\n"
 	"}\n"
 	"isstore() {\n"
@@ -589,6 +597,7 @@ const char	plan_store_script[] =
 	"attach) attach \"$@\" ;;\n"
 	"boot)\n"
 	"\tif ! mapped \"$@\"; then\n"
+	"\t\thaskey \"$@\"\n"
 	"\t\tstore \"$@\"\n"
 	"\t\t/sbin/swm-exchange \"$3/" SESSION_IMAGE_STORE "\" ||\n"
 	"\t\t    echo \"store $1: no rollback; the root as it was\" >&2\n"
@@ -605,11 +614,11 @@ const char	plan_store_script[] =
 	"close)\n"
 	"\tif dmsetup info \"$1" PLAN_STORE_ROOT_SUFFIX "\" >/dev/null 2>&1;"
 	" then\n"
-	"\t\td=$(dmsetup table \"$1" PLAN_STORE_ROOT_SUFFIX "\" | "
-	"cut -d' ' -f4)\n"
+	"\t\td=$(basename \"$(readlink -f \"/dev/mapper/$1"
+	PLAN_STORE_ROOT_SUFFIX "\")\")\n"
+	"\t\ts=$(ls \"/sys/block/$d/slaves\")\n"
 	"\t\tdmsetup remove --retry \"$1" PLAN_STORE_ROOT_SUFFIX "\"\n"
-	"\t\tlosetup -d \"/dev/$(basename \"$(readlink -f "
-	"\"/sys/dev/block/$d\")\")\"\n"
+	"\t\tlosetup -d \"/dev/$s\"\n"
 	"\tfi\n"
 	"\t[ \"$2\" != - ] && mountpoint -q \"$2\" || exit 0\n"
 	"\tfor l in $(losetup -n -O NAME -j \"$2/$img\"); do\n"
@@ -622,7 +631,7 @@ const char	plan_store_script[] =
 
 void
 plan_store_argv(const char *av[PLAN_STORE_ARGV], const char *verb,
-    const char *a, const char *b, const char *c)
+    const char *a, const char *b, const char *c, const char *key)
 {
 	av[0] = "sh";
 	av[1] = "-c";
@@ -632,17 +641,18 @@ plan_store_argv(const char *av[PLAN_STORE_ARGV], const char *verb,
 	av[5] = a;
 	av[6] = a != NULL ? b : NULL;
 	av[7] = a != NULL && b != NULL ? c : NULL;
-	av[8] = NULL;
+	av[8] = av[7] != NULL ? key : NULL;
+	av[9] = NULL;
 }
 
 /* A step that runs plan_store_script's verb (plan_store_argv). */
 static void
 step_store(struct plan *p, const char *desc, const char *verb,
-    const char *a, const char *b, const char *c)
+    const char *a, const char *b, const char *c, const char *key)
 {
 	const char	*av[PLAN_STORE_ARGV];
 
-	plan_store_argv(av, verb, a, b, c);
+	plan_store_argv(av, verb, a, b, c, key);
 	step_cmdv(p, desc, NULL, av);
 }
 
@@ -690,9 +700,14 @@ plan_store_dracut(const char *target, struct plan *p)
 	    "if getargbool 0 rd.swm.store && [ ! -b " PLAN_STORE_ROOTDEV
 	    " ]; then\n"
 	    "\tu=$(getarg rd.luks.uuid=)\n"
+	    "\t# The root only by the stub's key: dracut's own prompt opened\n"
+	    "\t# the store alone, and that boot stops here, said (decision\n"
+	    "\t# 6).\n"
+	    "\t[ -b \"/dev/mapper/luks-$u\" ] && [ ! -r " KEYS_ROOTKEY_PATH
+	    " ] && die \"no root key: boot through the scrotwmos stub\"\n"
 	    "\t[ -b \"/dev/mapper/luks-$u\" ] && SWM_NOSETTLE=1 sh "
 	    "/sbin/swm-store boot \"/dev/mapper/luks-$u\" " PLAN_STORE_NAME
-	    " /run/" PLAN_STORE_NAME "\n"
+	    " /run/" PLAN_STORE_NAME " " KEYS_ROOTKEY_PATH "\n"
 	    "fi\n"), 0755);
 	step_write(p, "write the store's pivot hook",
 	    xasprintf("%s/pivot.sh", md), xstrdup(
@@ -894,7 +909,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	 * when none is active.
 	 */
 	step_store(p, "close any stale store (idempotent)", "close", mapname,
-	    storemnt, NULL);
+	    storemnt, NULL, NULL);
 	p->step[p->n - 1].ignore_fail = 1;
 	step_cmd(p, "close any stale mapper (idempotent)", NULL,
 	    "cryptsetup", "close", mapname, (char *)NULL);
@@ -1220,7 +1235,8 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	    "umount", "-R", target, (char *)NULL);
 	p->step[p->n - 1].retries = 10;
 	p->step[p->n - 1].undoes = mounted;
-	step_store(p, "close the store", "close", mapname, storemnt, NULL);
+	step_store(p, "close the store", "close", mapname, storemnt, NULL,
+	    NULL);
 	p->step[p->n - 1].retries = 10;
 	p->step[p->n - 1].undoes = made;
 
@@ -1261,7 +1277,8 @@ static const char	update_hook_script[] = UPDATE_HOOK_SCRIPT;
 
 int
 plan_byol_open(const char *root, const char *mapname, const char *target,
-    const char *passphrase, const char *keyfile, struct plan *p)
+    const char *passphrase, const char *keyfile, const char *rootkey,
+    struct plan *p)
 {
 	char		*cryptdev = xasprintf("/dev/mapper/%s", mapname);
 	char		*storemnt = xasprintf("%s.store", target);
@@ -1291,8 +1308,8 @@ plan_byol_open(const char *root, const char *mapname, const char *target,
 	 * mounts its mapping as it is (plan_store_script's open and mount).
 	 */
 	step_store(p, "open the store, when the root is in one", "open",
-	    cryptdev, mapname, storemnt);
-	step_store(p, "mount root", "mount", cryptdev, mapname, target);
+	    cryptdev, mapname, storemnt, rootkey);
+	step_store(p, "mount root", "mount", cryptdev, mapname, target, NULL);
 	free(cryptdev);
 	free(storemnt);
 	return (0);
@@ -1313,7 +1330,7 @@ plan_byol_update(const char *esp, const char *target, const char *tool,
 	step_head(p, xstrdup(""));		/* plan_byol_name's */
 	/* The root updated is the one the next boot boots. */
 	step_store(p, "cancel a staged rollback (tt back)", "cancel", "-", "-",
-	    storemnt);
+	    storemnt, NULL);
 	/* What install laid from the release, laid again (fill byol). */
 	step_cmd(p, "tree, scripts, config (swmtool fill byol-update)", NULL,
 	    tool, "fill", "byol-update", tree, target, (char *)NULL);

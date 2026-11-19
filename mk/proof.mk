@@ -440,8 +440,10 @@ $(PROOF_OUT)/byol.ok: $(PROOF_DISK) $(PROOF_IN) $(SWMTOOL_BIN)
 	    { echo "install-proof: no LUKS root on $$img"; exit 1; }; \
 	    printf %s "$$SWM_WPASS1" | cryptsetup open --key-file - \
 	    "$$dev" swmproofroot || exit 1; mkdir -p $$R; \
-	    $$st store open /dev/mapper/swmproofroot swmproofroot \
-	    $$R.store || exit 1; \
+	    mkdir -p $$R.esp; mount -o ro $$loop"p1" $$R.esp || exit 1; \
+	    printf "%s\n" "$$SWM_WPASS1" | $$st store open \
+	    /dev/mapper/swmproofroot swmproofroot $$R.store esp:$$R.esp || \
+	    { umount $$R.esp; exit 1; }; umount $$R.esp; \
 	    mount -o ro "$$($$st store dev /dev/mapper/swmproofroot \
 	    swmproofroot)" $$R || exit 1; \
 	    has() { for b; do [ -x $$R/usr/bin/$$b ] || return 1; done; }; \

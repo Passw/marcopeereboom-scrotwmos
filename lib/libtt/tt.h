@@ -163,11 +163,6 @@ struct tt_dev {
 	 */
 	int			 root;
 	/*
-	 * An image with no encryption of its own (byol's root, under its
-	 * disk's LUKS2): a point of it mounts mapped linear, with no key.
-	 */
-	int			 plain;
-	/*
 	 * The session's start held (session.h point_gate), the host's end:
 	 * libtt's once added, one byte sent when the hour's point of the
 	 * home (and of the share, the session in it) is taken or not owed

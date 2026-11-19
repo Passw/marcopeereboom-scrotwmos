@@ -99,8 +99,6 @@ struct dmcrypt {
  *     mapping a later decoy/rescue boot could read.  Do NOT call this from the
  *     container grandchild.
  *   - `key` is the caller's; wipe it (explicit_bzero) at last use.
- *   - keylen 0, key NULL: an image with no encryption of its own (byol's
- *     root and its points, under the disk's LUKS2), mapped linear.
  *   - `node_path` must live in a root-only directory.
  */
 int	dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
@@ -156,6 +154,15 @@ int	dmcrypt_loop_attach(int ifd, int ro, int *nr, int *fd);
 int	dmcrypt_mounted(const char *node);
 /* The mapping still suspended: 1; resumed: 0; no such mapping: -1. */
 int	dmcrypt_suspended(const char *name);
+/*
+ * The key of name, a crypt mapping whose key is in its table (one
+ * dmcrypt_open or cryptsetup --disable-keyring made), len bytes, into
+ * key: its live root's, the one place byol keeps it while it runs
+ * (doc/design-byol-timetravel.md, decision 6).  The ioctl's buffer
+ * wiped, key too on a failure; the caller wipes it at last use.  0, or
+ * -1.
+ */
+int	dmcrypt_key_read(const char *name, uint8_t *key, size_t len);
 
 /*
  * Tear a mapping down: remove the dm device, detach + close the loop, unlink

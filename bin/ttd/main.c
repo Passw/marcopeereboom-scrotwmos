@@ -68,6 +68,12 @@ static volatile sig_atomic_t	quit;
 static int			store_fd = -1;
 /* The root's mount, FITRIM's. */
 static int			root_fd = -1;
+/*
+ * The root image's key, the disk key, read from its live
+ * mapping at start (dmcrypt_key_read): locked with the rest of ttd
+ * (mlockall), never written anywhere.  No key, no ttd.
+ */
+static uint8_t			root_key[KEYS_HOME_KEY_LEN];
 
 static uint64_t
 ttd_now_ms(void *arg)
@@ -148,6 +154,16 @@ ttd_key_none(void *arg, const char *image, uint8_t *out, size_t len)
 	return (-1);
 }
 
+/* The root's key, its home key: the one image there is. */
+static int
+ttd_home_key(void *arg, const char *image, uint8_t *out, size_t len)
+{
+	if (len != sizeof(root_key))
+		return (-1);
+	memcpy(out, root_key, len);
+	return (0);
+}
+
 static size_t
 ttd_world(void *arg, const struct keys_place_rec *rec, const uint8_t *key,
     uint64_t gen, uint8_t *out, size_t cap)
@@ -218,7 +234,7 @@ static const struct tt_host	ttd_host = {
 	.dir = tt_plain_dir,
 	.adopt = ttd_adopt,
 	.image_key = ttd_key_none,
-	.home_key = ttd_key_none,
+	.home_key = ttd_home_key,
 	.world = ttd_world,
 	.screen_hash = ttd_screen_hash,
 	.screen_check = ttd_screen_check,
@@ -249,9 +265,9 @@ ttd_root_dir(dev_t dev)
 }
 
 /*
- * The store, and the root as libtt's one home: its dm-linear's name (a
- * point's suspend, dom0's), its image's fd (the clone's source) and node.
- * 0, or -1 said.
+ * The store, and the root as libtt's one home: its dm-crypt's name (a
+ * point's suspend, dom0's), its image's fd (the clone's source), node
+ * and key (root_key).  0, or -1 said.
  */
 static int
 ttd_root(struct dmcrypt *dc, struct tt_dev *d)
@@ -271,6 +287,10 @@ ttd_root(struct dmcrypt *dc, struct tt_dev *d)
 		return (-1);
 	}
 	dc->dev = st.st_rdev;
+	if (dmcrypt_key_read(dc->name, root_key, sizeof(root_key)) != 0) {
+		warnx("ttd: the root's key is not in its mapping");
+		return (-1);
+	}
 	root_fd = ttd_root_dir(st.st_rdev);
 	memset(d, 0, sizeof(*d));
 	d->slot = 0;
@@ -278,7 +298,6 @@ ttd_root(struct dmcrypt *dc, struct tt_dev *d)
 	d->label = PLAN_STORE_ROOT_IMG;
 	d->dc = dc;
 	d->qz_fd = -1;
-	d->plain = 1;	/* plain XFS: the store's LUKS2 is its encryption */
 	return (0);
 }
 
@@ -583,8 +602,10 @@ main(int argc, char *argv[])
 	if ((t = tt_new(&ttd_host, 0)) == NULL)
 		errx(1, "ttd: no memory for time travel");
 	tt_off_none(t);
-	if (ttd_root(&dc, &d) != 0 || tt_home_add(t, &d) != 0)
+	if (ttd_root(&dc, &d) != 0 || tt_home_add(t, &d) != 0) {
+		explicit_bzero(root_key, sizeof(root_key));
 		errx(1, "ttd: the root is not a store's image: no time travel");
+	}
 	/*
 	 * /points, as a dom0 session's: a tmpfs whose mount is read-only, a
 	 * point mounted at /points/<hour>.  One a ttd before this one left is
@@ -612,6 +633,7 @@ main(int argc, char *argv[])
 		tt_tick(t);
 	}
 	ttd_end(t);
+	explicit_bzero(root_key, sizeof(root_key));
 	(void)unlink(TTD_SOCKET);
 	warnx("ttd: down");
 	return (0);

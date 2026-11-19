@@ -593,11 +593,15 @@ int	byol_back_kernels(void);
  * mapped by the initramfs as PLAN_STORE_ROOTDEV (PLAN_STORE_NAME's).
  * The store is made by provision_store_make (swmtool store make).
  * plan_store_script's verbs, as sh -c's arguments after $0:
- *   open <mapping> <name> <mnt>   a store mounted at mnt and its root
- *       mapped; a mapping that is no store left as it is (a byol from
- *       before the store)
- *   attach <mapping> <name> <mnt>   open's, the store known (the
- *       initramfs, provision_store_make)
+ *   open <mapping> <name> <mnt> <key>   a store mounted at mnt and its
+ *       root mapped by key, a file of the disk key (its LUKS2 volume
+ *       key: decision 6); a mapping that is no store left as it is (a
+ *       byol from before the store)
+ *   attach <mapping> <name> <mnt> <key>   open's, the store known
+ *       (provision_store_make)
+ *   boot <mapping> <name> <mnt> <key>   attach's, the initramfs's:
+ *       swm-exchange first
+ *   cancel - - <mnt>   a staged rollback removed (the update's)
  *   dev <mapping> <name>   the root's device: <name>-root's, the
  *       mapping's own when it is no store, an error for a store whose
  *       root is not mapped
@@ -606,7 +610,8 @@ int	byol_back_kernels(void);
  *       freed, the store unmounted (-: no mount, its namespace gone);
  *       what is not there is skipped
  * plan_store_argv: av (PLAN_STORE_ARGV long) the argv that runs verb
- * with up to three arguments, NULL-ended at the first NULL.
+ * with up to four arguments, NULL-ended at the first NULL.  No key, no
+ * root: the root is never mapped without one.
  */
 #define PLAN_STORE_AT		"/swmdata"
 #define PLAN_STORE_ROOT_IMG	"root.img"
@@ -623,17 +628,17 @@ int	byol_back_kernels(void);
 #define PLAN_STORE_ROOT_SUFFIX	"-root"
 #define PLAN_STORE_ROOTDEV	"/dev/mapper/" PLAN_STORE_NAME \
 				    PLAN_STORE_ROOT_SUFFIX
-#define PLAN_STORE_ARGV		9
+#define PLAN_STORE_ARGV		10
 /* Every tool plan_store_script runs, which its dracut module carries. */
-#define PLAN_STORE_TOOLS	"basename blkid blockdev cut dmsetup " \
-				    "losetup mkdir mount mountpoint readlink " \
-				    "udevadm umount"
+#define PLAN_STORE_TOOLS	"basename blkid cryptsetup dmsetup " \
+				    "losetup ls mkdir mount mountpoint " \
+				    "readlink udevadm umount"
 extern const char	plan_store_script[];
 void	plan_store_argv(const char *av[PLAN_STORE_ARGV], const char *verb,
-	    const char *a, const char *b, const char *c);
+	    const char *a, const char *b, const char *c, const char *key);
 int	plan_byol_open(const char *root, const char *mapname,
 	    const char *target, const char *passphrase, const char *keyfile,
-	    struct plan *plan);
+	    const char *rootkey, struct plan *plan);
 /*
  * byol's sessions of ans laid under target (the install's, swmtool
  * session's one added): each root filled by tool (swmtool fill root)
@@ -1023,6 +1028,15 @@ int	preboot_disk_key(int dirfd, const uint8_t *master, struct secret *k);
  * when mk, opened: the fd, or -1 said ("no byol ESP" when not there).
  */
 int	preboot_byol_dir(const char *esp, int mk);
+/*
+ * byol's root key, the disk key (doc/design-byol-timetravel.md, decision
+ * 6), into k by secret, the password (keys.wrap's rescue slot) or the
+ * recovery phrase (its recovery slot): the stick's way to the root.
+ * The master wiped.  0, or -1 said.
+ */
+int	preboot_root_key(int dirfd, const char *secret, struct secret *k);
+/* preboot_root_key on esp's keys.wrap, by stdin's first line.  0, or -1. */
+int	preboot_root_key_stdin(const char *esp, struct secret *k);
 /*
  * swmtool preboot tpm (tpm.c): what "on", "off", "password", "password
  * off", "seal", "pending" or "phrase", byol's ESP at esp; or the

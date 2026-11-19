@@ -79,6 +79,13 @@ L=$(losetup --show -f "$W/disk.img") || fail "no loop"
     dd if=/dev/urandom of="$W/root/a" bs=1M count=64 conv=fsync \
     status=none ||
     { sed 's/^/    /' "$W/make.log"; fail "no store"; tally_done; }
+# The root's key (the disk key, decision 6), as ttd reads it: from its live
+# mapping, into a file of this test's own for its attaches.
+dmsetup table --showkeys swmstore-root | LC_ALL=C awk '{ h = "0123456789abcdef"
+    for (i = 1; i < length($5); i += 2) printf "%c", (index(h, substr($5, i,
+    1)) - 1) * 16 + index(h, substr($5, i + 1, 1)) - 1 }' \
+    > "$W/root.key" && [ "$(wc -c < "$W/root.key")" -eq 64 ] ||
+    { fail "no root key in the mapping"; tally_done; }
 # The root as a byol's to its kernel hook (plan_preboot_hook), which tt
 # back runs in a chroot of a staged root: the tools it runs, the box's,
 # with their libraries; this swmtool as its /usr/local/bin/swmtool; a
@@ -256,7 +263,8 @@ boot() {	# ttd down, the root unmapped, then as the initramfs: the
 	stop
 	esp_off && umount "$W/root" && "$SW" store close swmstore /swmdata &&
 	    mount -o noexec,nosuid,nodev "$L" /swmdata &&
-	    "$EX" /swmdata/images && "$SW" store attach "$L" swmstore /swmdata &&
+	    "$EX" /swmdata/images && "$SW" store attach "$L" swmstore /swmdata \
+	    "$W/root.key" &&
 	    "$SW" store mount "$L" swmstore "$W/root" && esp_on && start
 }
 _h=$(ls /swmdata/images/tt/*/ | grep '^[0-9]\{8\}T[0-9][0-9]Z$' | head -n 1)
@@ -295,7 +303,8 @@ mount -o noexec,nosuid,nodev "$L" /swmdata && "$EX" /swmdata/images &&
     pass "swm-exchange again: nothing changed" ||
     fail "swm-exchange again changed the root"
 umount /swmdata
-"$SW" store open "$L" swmstore /swmdata && "$SW" store mount "$L" swmstore \
+"$SW" store open "$L" swmstore /swmdata "$W/root.key" &&
+    "$SW" store mount "$L" swmstore \
     "$W/root" && esp_on && start
 "$SW" tt back undo > "$W/out" 2>&1 && boot && [ -f "$W/root/after" ] &&
     pass "tt back undo: the next boot, the file after the point back" ||
