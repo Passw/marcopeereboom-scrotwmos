@@ -719,7 +719,7 @@ if [ "${2:-}" = inner ]; then
 
 	# A create cut between its rename and its claim: its root there,
 	# its range still -'s, its client's files gone.  The name is free
-	# again: the next create clears it.
+	# again: the next create clears it, the old range spent.
 	as "$U" "$SWMTOOL" ct create w3 img-1 tiny -n none > "$W/w3.out" 2>&1
 	_s=$(stat -c %u "$CU/ctu/roots/w3/root" 2>/dev/null)
 	for _f in /etc/subuid /etc/subgid; do
@@ -727,8 +727,11 @@ if [ "${2:-}" = inner ]; then
 	done
 	rm -rf "$CU/ctu/ct/w3.yaml" "$CU/ctu/ct/w3.pass" "$CU/ctu/ct/w3.seed"
 	as "$U" "$SWMTOOL" ct create w3 img-1 tiny -n none > "$W/w3b.out" 2>&1
-	res W3 "$? $( [ "$(stat -c %u "$CU/ctu/roots/w3/root" 2>/dev/null)" != \
-	    "$_s" ] && echo new) $(grep -c "^-:$_s:65536$" /etc/subuid)"
+	_rc=$?
+	_sp=$(awk -F: -v s="$_s" '$1 == "-spent" && s >= $2 &&
+	    s < $2 + $3 { n++ } END { print n + 0 }' /etc/subuid)
+	res W3 "$_rc $( [ "$(stat -c %u "$CU/ctu/roots/w3/root" 2>/dev/null)" != \
+	    "$_s" ] && echo new) $_sp"
 
 	# The image's sum, as root's create checks it: a tampered image
 	# and one with no sum refused for a user's create.
@@ -1319,7 +1322,7 @@ else
 	fail "create: after the lock: '${W2:-}'"
 fi
 if [ "${W3:-}" = "0 new 1" ]; then
-	pass "create: a cut create's root, its range -'s, cleared; the name free"
+	pass "create: a cut create's root, its range -'s, cleared and spent; the name free"
 else
 	cat "$W/w3.out" "$W/w3b.out"
 	fail "create: a cut create's name: '${W3:-}'"

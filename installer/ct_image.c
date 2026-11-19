@@ -685,6 +685,33 @@ range_left(unsigned long *start)
 }
 
 /*
+ * s the start of one of owner's lines in either subordinate id file (a
+ * crash between their renames leaves them apart): 1, 0, or -1.
+ */
+static int
+range_owns(const char *owner, unsigned long s)
+{
+	unsigned long	 start[4096];
+	char		*b;
+	size_t		 n;
+	int		 f, i, k;
+
+	for (f = 0; f < 2; f++) {
+		if (vm_file_read(ct_subid[f], VM_SUBID_MAX, &b, &n) != 0)
+			return (-1);
+		k = ct_subid_starts(b, n, owner, start,
+		    (int)(sizeof(start) / sizeof(start[0])));
+		free(b);
+		if (k < 0)
+			return (-1);
+		for (i = 0; i < k; i++)
+			if (s == start[i])
+				return (1);
+	}
+	return (0);
+}
+
+/*
  * The start in priv's range file, root's (a user's clone's child writes
  * priv while it copies, never a file of root's), or 0.
  */
@@ -740,6 +767,13 @@ new_reclaim(const char *name)
 	}
 	(void)snprintf(p, sizeof(p), "%s/%s", ct_at.roots, name);
 	if (lstat(p, &sb) == 0 && S_ISDIR(sb.st_mode) && sb.st_gid == start)
+		start = 0;
+	/*
+	 * A user's: one still laid (CT_RETIRED's) alone, never another
+	 * range a word in the file names: the clone's child wrote there.
+	 */
+	if (start != 0 && ct_at.user != NULL &&
+	    range_owns(CT_RETIRED, start) != 1)
 		start = 0;
 	if (start != 0 && ct_at.user != NULL) {
 		range_left(&start);
@@ -881,33 +915,6 @@ ct_place(const char *name, unsigned long uf, unsigned long gf,
 	(void)remove_beneath(AT_FDCWD, priv);
 	range_ids_free(name, start);
 	return (-1);
-}
-
-/*
- * s the start of one of owner's lines in either subordinate id file (a
- * crash between their renames leaves them apart): 1, 0, or -1.
- */
-static int
-range_owns(const char *owner, unsigned long s)
-{
-	unsigned long	 start[4096];
-	char		*b;
-	size_t		 n;
-	int		 f, i, k;
-
-	for (f = 0; f < 2; f++) {
-		if (vm_file_read(ct_subid[f], VM_SUBID_MAX, &b, &n) != 0)
-			return (-1);
-		k = ct_subid_starts(b, n, owner, start,
-		    (int)(sizeof(start) / sizeof(start[0])));
-		free(b);
-		if (k < 0)
-			return (-1);
-		for (i = 0; i < k; i++)
-			if (s == start[i])
-				return (1);
-	}
-	return (0);
 }
 
 /*
@@ -1515,12 +1522,16 @@ rm_locked(const char *name, int keep)
 {
 	static const char *const	ext[] = { ".yaml", CT_PKGNET };
 	unsigned long			start = 0;
-	char				p[PATH_MAX];
+	char				p[PATH_MAX], r[PATH_MAX];
 	size_t				i;
 	int				cut, yaml, rc = 0;
 
-	/* Up, nothing taken: a cut create's leavings neither. */
 	p_ct(p, sizeof(p), name, "");
+	/* A create cut before its root's rename: its wrapper empty. */
+	ct_root_path(r, sizeof(r), name);
+	if (vm_there(p) && !vm_there(r) && rmdir(p) == 0)
+		printf("%s: cut create's empty wrapper removed\n", name);
+	/* Up, nothing taken: a cut create's leavings neither. */
 	if (vm_there(p) && ct_down_root(name, &start) != 0)
 		return (1);
 	if ((cut = new_reclaim(name)) < 0)

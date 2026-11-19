@@ -82,7 +82,9 @@
 #   cut        a cut create's .new.<name> and range: create of the name
 #	       refused, rm takes both; one cut past its rename, the wrapper at
 #	       its name too: up, rm refused, root and range kept, a create
-#	       after it a new range; down, rm takes all of it
+#	       after it a new range; down, rm takes all of it; one cut before
+#	       its rename, its wrapper empty: rm takes it, .new.<name> and
+#	       the range, the name made again
 #   lock       shadow's lock on /etc/subuid a live pid's: create waits it
 #	       out; held past the wait, refused; its pid dead, removed
 #   nics       lan0 and vmnat0 bridges of the test's own net: create -n
@@ -713,6 +715,22 @@ if [ "${2:-}" = inner ]; then
 	[ -e "$CD/c5" ] || [ -e "$CD/.new.c5" ] ||
 	    grep -q "^-ct:$_r5:" /etc/subuid /etc/subgid || res CUTALL "gone"
 	"$SWMTOOL" ct rm c6 > /dev/null 2>&1
+	# One cut before its root's rename: its wrapper empty, the root in
+	# .new.c7 still.  rm takes the wrapper, .new.c7 and the range; the
+	# name made again after.
+	"$SWMTOOL" ct create c7 img-1 tiny > "$W/cut8.out" 2>&1
+	_r7=$(stat -c %u "$CD/c7/root" 2>/dev/null)
+	mkdir -m 700 "$CD/.new.c7" && echo "${_r7:-0}" > "$CD/.new.c7/range" &&
+	    mv "$CD/c7/root" "$CD/.new.c7/root" &&
+	    find "$CD/c7" -mindepth 1 -delete &&
+	    rm -f "$CD/c7.yaml" "$CD/c7.pass"
+	"$SWMTOOL" ct rm c7 > "$W/cut9.out" 2>&1
+	res CUTEMPTYRM "$?"
+	[ -e "$CD/c7" ] || [ -e "$CD/.new.c7" ] ||
+	    grep -q "^-ct:$_r7:" /etc/subuid /etc/subgid || res CUTEMPTY "gone"
+	"$SWMTOOL" ct create c7 img-1 tiny > "$W/cut10.out" 2>&1
+	res CUTEMPTYNEW "$?"
+	"$SWMTOOL" ct rm c7 > /dev/null 2>&1
 	[ -e "$CD/c1" ] || grep -q "^-ct:$_r1:" /etc/subuid /etc/subgid ||
 	    res RMKGONE "yes"
 	# shadow's lock on /etc/subuid, a live pid's: create waits it out;
@@ -1243,7 +1261,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=81
+PLAN=82
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 # runbox's cgroup namespace, its cgroup2 the box's alone; the host's
@@ -1635,6 +1653,16 @@ else
 	fail "cut past rename: up rm ${CUTUPRM:-?} ${CUTUPKEPT:-taken}," \
 	    "new range ${CUTNEWRANGE:-no}, down rm ${CUTDOWNRM:-?}" \
 	    "${CUTALL:-kept}"
+fi
+# a cut create before its root's rename
+if [ "${CUTEMPTYRM:-}" = 0 ] && [ "${CUTEMPTY:-}" = gone ] &&
+    [ "${CUTEMPTYNEW:-}" = 0 ]; then
+	pass "cut create before its rename: rm takes its empty wrapper," \
+	    ".new.<name> and range; the name made again"
+else
+	cat "$W/cut8.out" "$W/cut9.out" "$W/cut10.out"
+	fail "cut before rename: rm ${CUTEMPTYRM:-?} ${CUTEMPTY:-kept}," \
+	    "create again ${CUTEMPTYNEW:-?}"
 fi
 # shadow's lock
 if [ "${LKWAIT:-}" = 0 ] && [ "${LKHELD:-0}" != 0 ] &&
