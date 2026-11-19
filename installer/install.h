@@ -595,6 +595,15 @@ void	plan_byol_hook(const char *esp, const char *target, char *heading,
  */
 #define PLAN_STORE_AT		"/swmdata"
 #define PLAN_STORE_ROOT_IMG	"root.img"
+/*
+ * A rollback: tt back stages
+ * a point as PLAN_STORE_ROOT_NEXT, marked PLAN_STORE_BACK_XATTR; at the
+ * next boot swm-exchange swaps it with the root, the old root named
+ * PLAN_STORE_ROOT_PREV, which tt back undo stages back.
+ */
+#define PLAN_STORE_ROOT_NEXT	"root.next.img"
+#define PLAN_STORE_ROOT_PREV	"root.prev.img"
+#define PLAN_STORE_BACK_XATTR	"user.swm.back"
 #define PLAN_STORE_NAME		"swmstore"
 #define PLAN_STORE_ROOT_SUFFIX	"-root"
 #define PLAN_STORE_ROOTDEV	"/dev/mapper/" PLAN_STORE_NAME \

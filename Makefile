@@ -22,7 +22,7 @@ include $(CURDIR)/mk/cc.mk
 # Rootfs for the container/ns suites; override for a nonstandard path.
 ROOTFS ?= $(HOME)/scrotwmos-root
 
-all: libcompat libswm libbus libsession libkeys swm-x11 swm-wl swm-web scrotwmd scrotwmctl swmtool ttd
+all: libcompat libswm libbus libsession libkeys swm-x11 swm-wl swm-web scrotwmd scrotwmctl swmtool ttd swm-exchange
 
 # The build's version, $(VERSION_FILE).
 include $(CURDIR)/mk/version.mk
@@ -53,6 +53,7 @@ WEB_BIN = $(BUILDDIR)/bin/swm-web/swm-web
 SCROTWMD_BIN = $(BUILDDIR)/bin/scrotwmd/scrotwmd
 SCROTWMCTL_BIN = $(BUILDDIR)/bin/scrotwmctl/scrotwmctl
 TTD_BIN = $(BUILDDIR)/bin/ttd/ttd
+EXCHANGE_BIN = $(BUILDDIR)/bin/swm-exchange/swm-exchange
 NTP_BIN = $(BUILDDIR)/bin/swm-ntp/swm-ntp
 BACKUP_BIN = $(BUILDDIR)/bin/swm-backup/swm-backup
 SWMTOOL_BIN = $(BUILDDIR)/installer/swmtool
@@ -137,6 +138,11 @@ scrotwmctl: $(SCROTWMCTL_BIN)
 $(TTD_BIN): $(LIBSESSION_A) $(LIBKEYS_A) $(LIBCOMPAT_A) FORCE
 	cd bin/ttd && $(MAKE) BUILDDIR=$(BUILDDIR)
 ttd: $(TTD_BIN)
+
+# byol's rollback at boot, in the initramfs (bin/swm-exchange).
+$(EXCHANGE_BIN): FORCE
+	cd bin/swm-exchange && $(MAKE) BUILDDIR=$(BUILDDIR)
+swm-exchange: $(EXCHANGE_BIN)
 
 # The appliance's proofs (make check-appliance, make install-proof) make
 # TEST media unless RELEASE_KEY names a key directory: media-init reads
@@ -241,7 +247,8 @@ check-seat.needs = swm-wl libsession libcompat
 # pin, made again when the key changes.  The byol legs (test_byol_totp
 # and the rest) lay the stubs on the TEST key (TEST_STUBS).
 check-root.needs = libswm libbus libsession libcompat libkeys agent \
-    swm-ntp swm-wl scrotwmd swmtool ttd musl-dom0 $(BACKUP_VM) $(TEST_STUBS)
+    swm-ntp swm-wl scrotwmd swmtool ttd swm-exchange musl-dom0 $(BACKUP_VM) \
+    $(TEST_STUBS)
 
 # The guest agent: scrotwmd, static, linked in the musl root against
 # the dom0 prefix (the musl root section, below).  The blob and
@@ -2640,6 +2647,7 @@ RELEASE_FILES = $(REL)/swmstub.efi $(REL)/swmstub.signed $(REL)/keymaps/.made \
 # worlds' repo packs byol's scrotwmd and swmtool.
 REL_BINS = $(addprefix $(REL)/byol/build/,bin/swm-wl/swm-wl \
 	bin/scrotwmctl/scrotwmctl bin/scrotwmd/scrotwmd bin/ttd/ttd \
+	bin/swm-exchange/swm-exchange \
 	static/swmtool \
 	vmm/swm-vmm vmm-gfx/vmm-gfx) \
 	$(addprefix $(KOUT)/dom0root/usr/local/bin/,swm-wl swm-vmm vmm-gfx) \
@@ -3226,4 +3234,4 @@ guestrd: $(if $(GUESTRD_AGENT),,$(BUILDDIR)/agent/scrotwmd)
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-vm-switch-nics check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool ttd clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files media-stamps release-files release-stamps pkg-font-stamp swm-backup
+.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-vm-switch-nics check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool ttd swm-exchange clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files media-stamps release-files release-stamps pkg-font-stamp swm-backup

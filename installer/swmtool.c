@@ -770,20 +770,29 @@ usage(void)
 static int
 cmd_tt(int argc, char **argv)
 {
-	static const char *const	 cmds[] = { "status", "on", "off", "take",
-					    "delete" };
+	static const struct {
+		const char	*name;
+		int		 argc;	/* 3: an argument after it */
+	}				 cmds[] = {
+		{ "status", 2 }, { "on", 2 }, { "off", 2 }, { "take", 2 },
+		{ "delete", 2 }, { "mount", 3 }, { "umount", 3 }, { "back", 3 }
+	};
 	struct sockaddr_un		 sun;
 	char				 buf[8192];
 	size_t				 i, len = 0;
 	ssize_t				 n;
 	int				 s;
 
-	for (i = 0; argc == 2 && i < sizeof(cmds) / sizeof(cmds[0]); i++)
-		if (strcmp(argv[1], cmds[i]) == 0)
+	for (i = 0; argc >= 2 && i < sizeof(cmds) / sizeof(cmds[0]); i++)
+		if (strcmp(argv[1], cmds[i].name) == 0)
 			break;
-	if (argc != 2 || i == sizeof(cmds) / sizeof(cmds[0])) {
+	if (i == sizeof(cmds) / sizeof(cmds[0]) || argc != cmds[i].argc ||
+	    strlen(argv[1]) + (argc == 3 ? 1 + strlen(argv[2]) : 0) + 1 >=
+	    TTD_LINE) {
 		fprintf(stderr,
-		    "usage: swmtool tt status|on|off|take|delete\n");
+		    "usage: swmtool tt status|on|off|take|delete\n"
+		    "       swmtool tt mount|umount YYYYMMDDTHHZ\n"
+		    "       swmtool tt back YYYYMMDDTHHZ|undo\n");
 		return (2);
 	}
 	memset(&sun, 0, sizeof(sun));
@@ -794,7 +803,8 @@ cmd_tt(int argc, char **argv)
 		warn("tt: ttd (%s)", TTD_SOCKET);
 		return (3);
 	}
-	if (dprintf(s, "%s\n", argv[1]) < 0) {
+	if (dprintf(s, "%s%s%s\n", argv[1], argc == 3 ? " " : "",
+	    argc == 3 ? argv[2] : "") < 0) {
 		warn("tt: ttd");
 		(void)close(s);
 		return (3);
@@ -912,6 +922,10 @@ help(void)
 	    "unmounted\n"
 	    "  tt status|on|off|take|delete  byol: time travel (ttd): points, "
 	    "on, off\n"
+	    "  tt mount|umount HOUR      byol: point at /points/HOUR, or no "
+	    "more\n"
+	    "  tt back HOUR|undo         byol: next boot boots that point, or "
+	    "root before\n"
 	    "  passwd                    change world's password\n"
 	    "  preboot passwd USER       byol: change byol password, "
 	    "login's, boot's\n"

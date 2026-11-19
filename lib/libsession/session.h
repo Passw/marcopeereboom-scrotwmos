@@ -304,6 +304,12 @@ session_name_valid(const char *name)
 #define SESSION_POINTS_ROOT	"/points"
 #define SESSION_POINTS_INODES	1026
 /*
+ * /points, a tmpfs mounted read-only in this namespace (a session's, at
+ * its setup; byol's box's, by ttd).  0 (none when the root has no
+ * /points), or -1.
+ */
+int	session_points_mount(void);
+/*
  * Inside a world's root image: the agent (bus mode's daemon, which the
  * installer's fill puts there), and the resolver file a container binds
  * read-only from the dom0's (the dom0's DHCP client writes it).  A rescue

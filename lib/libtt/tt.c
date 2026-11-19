@@ -46,7 +46,10 @@
 #include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <linux/fs.h>	/* FICLONE */
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/xattr.h>
 #include <sys/statvfs.h>
 #include <sys/sysmacros.h>
 #include <sys/wait.h>
@@ -155,6 +158,7 @@ _Static_assert(POINTS_DIR_MAX <= KEYS_DATA_ID_MAX &&
 struct tt_home {
 	int			active;
 	int			off_said;	/* tt_off_none: a mount said */
+	int			plain;	/* tt_dev's: no key of its own */
 	int			vm;		/* a VM session's disk (tt_dev) */
 	int			root;		/* a container's root (tt_dev) */
 	int			last;		/* a last point due (quitting) */
@@ -381,7 +385,7 @@ struct tt_seen {
 struct tt {
 	struct tt_host		host;
 	int			points_conf;	/* dom0.conf's points line */
-	int			off_none;	/* tt_off_none: off, no points */
+	int			off_none;	/* tt_off_none: off: no points */
 	struct tt_home		homes[TT_IMAGES]; /* the share last */
 	struct tt_seen		seen[TT_SEEN];
 	size_t			seen_next;	/* the slot taken when full */
@@ -3243,7 +3247,7 @@ out:
 static pid_t
 monitor_open_fork(const struct tt *t, int ch, int dfd, int nsfd,
     const char *base, const char *name, const char *evict, uint8_t *key,
-    const char *node)
+    size_t keylen, const char *node)
 {
 	struct tt_open_out	o;
 	struct dmcrypt		dc;
@@ -3270,8 +3274,9 @@ monitor_open_fork(const struct tt *t, int ch, int dfd, int nsfd,
 		(void)strlcpy(o.why, errno == ENOENT ? "that point is not "
 		    "there any more" : "the point does not clone",
 		    sizeof(o.why));
-	else if (dmcrypt_open(fd, key, KEYS_HOME_KEY_LEN,
-	    DMCRYPT_LUKS2_OFFSET_SECTORS, node, DMCRYPT_POINT_PREFIX, &dc) != 0)
+	else if (dmcrypt_open(fd, keylen > 0 ? key : NULL, keylen,
+	    keylen > 0 ? DMCRYPT_LUKS2_OFFSET_SECTORS : 0, node,
+	    DMCRYPT_POINT_PREFIX, &dc) != 0)
 		(void)strlcpy(o.why, "the point does not map", sizeof(o.why));
 	else {
 		(void)strlcpy(o.name, dc.name, sizeof(o.name));
@@ -3330,6 +3335,7 @@ monitor_open_start(struct tt *t, struct tt_home *h, struct tt_home *img,
 	int			 dfd = -1, nsfd = -1, cv[2] = { -1, -1 };
 	int			 share = img != h;
 	pid_t			 pid;
+	size_t			 keylen;
 
 	memset(key, 0, sizeof(key));
 	name[0] = evict[0] = '\0';
@@ -3352,13 +3358,16 @@ monitor_open_start(struct tt *t, struct tt_home *h, struct tt_home *img,
 		return ("the point's node does not fit");
 	if ((nsfd = t->host.session_ns(t->host.arg, h->session)) < 0)
 		return ("the session's namespace does not open");
-	if (name[0] != '\0' && tt_home_key(t, img, key, sizeof(key)) != 0)
+	/* A plain image (tt_dev.plain): no key, its point mapped linear. */
+	keylen = img->plain ? 0 : KEYS_HOME_KEY_LEN;
+	if (name[0] != '\0' && keylen != 0 &&
+	    tt_home_key(t, img, key, keylen) != 0)
 		why = "the home's key is not held";
 	else if ((dfd = tt_home_fd(img)) < 0 ||
 	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cv) != 0 ||
 	    fcntl(cv[0], F_SETFL, O_NONBLOCK) != 0 ||
 	    (pid = monitor_open_fork(t, cv[1], dfd, nsfd,
-	    TT_POINTS_BASE(share), name, evict, key, node)) < 0)
+	    TT_POINTS_BASE(share), name, evict, key, keylen, node)) < 0)
 		why = "no child for it";
 	explicit_bzero(key, sizeof(key));
 	if (why == NULL) {
@@ -4276,6 +4285,20 @@ monitor_tm_place(struct tt *t, struct tt_home *h, dev_t dev, char *pass)
  * before the answer: its rename the commit.  pass is wiped.  0, or -1
  * with the reason in *why.
  */
+/*
+ * Busy for mode on h's image img: a point, a mount, a re-wrap; a place
+ * job of this image's (another's, the share's, is not this one's
+ * records), or any for a place made (one backup VM).
+ */
+static int
+tt_busy(struct tt *t, struct tt_home *h, struct tt_home *img, uint32_t mode)
+{
+	return (t->point.pid != -1 || (t->place.child != -1 &&
+	    (mode == HELPER_TM_PLACE || tt_owner_home(t, &t->place.owner) ==
+	    img)) || t->opener.pid != -1 ||
+	    t->rewrap[h - t->homes].pid != -1 || !h->tm.read);
+}
+
 int
 tt_set(struct tt *t, const char *session, int share, uint32_t mode,
     uint32_t count, uint64_t dev, time_t hour, const char *path, char *pass,
@@ -4298,15 +4321,7 @@ tt_set(struct tt *t, const char *session, int share, uint32_t mode,
 	    mode != HELPER_TM_LOOK)
 		*why = "the share's points are the world's: a session mounts "
 		    "and looks in them, nothing more";
-	/*
-	 * Busy: a point, a mount, a re-wrap; a place job of this image's
-	 * (another's, the share's, is not this one's records), or any for a
-	 * place made (one backup VM).
-	 */
-	else if (t->point.pid != -1 || (t->place.child != -1 &&
-	    (mode == HELPER_TM_PLACE || tt_owner_home(t, &t->place.owner) ==
-	    img)) || t->opener.pid != -1 ||
-	    t->rewrap[h - t->homes].pid != -1 || !h->tm.read)
+	else if (tt_busy(t, h, img, mode))
 		*why = "busy: a point or a copy is running; try again in a "
 		    "minute";
 	else if ((mode == HELPER_TM_TAKE || mode == HELPER_TM_CONSOLIDATE ||
@@ -4461,6 +4476,7 @@ tt_home_add(struct tt *t, const struct tt_dev *d)
 	h->share_gid = d->share_gid;
 	h->vm = d->vm;
 	h->root = d->root;
+	h->plain = d->plain;
 	h->qz_fd = d->vm ? d->qz_fd : -1;
 	h->gate = d->gate > 0 ? d->gate : 0;	/* libtt's from here */
 	h->tm.npoints = -1;
@@ -4751,4 +4767,72 @@ tt_off_none(struct tt *t)
 {
 	if (t != NULL)
 		t->off_none = 1;
+}
+
+int
+tt_stage(int sdfd, const char *src, int dfd, const char *name,
+    const char *mark, const char **why)
+{
+	char	part[NAME_MAX + 1];
+	int	sfd, fd = -1, rc = -1;
+
+	*why = NULL;
+	if ((size_t)snprintf(part, sizeof(part), "%s.part", name) >=
+	    sizeof(part)) {
+		*why = "that name makes no file";
+		return (-1);
+	}
+	if ((sfd = openat_beneath(sdfd, src, O_RDONLY, 0, 0)) < 0) {
+		*why = "there is nothing of that name to stage";
+		return (-1);
+	}
+	(void)unlinkat(dfd, part, 0);
+	/* Marked before its rename: the rename is the stage's one commit. */
+	if ((fd = openat(dfd, part, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+	    O_CLOEXEC, 0600)) < 0 || ioctl(fd, FICLONE, sfd) != 0 ||
+	    fsetxattr(fd, mark, "1", 1, 0) != 0 || fsync(fd) != 0)
+		*why = "it does not clone";
+	else if (renameat2(dfd, part, dfd, name, RENAME_NOREPLACE) != 0)
+		*why = errno == EEXIST ? "a rollback is staged already: boot "
+		    "it first" : "the clone is not named";
+	else if (fsync(dfd) != 0)
+		*why = "staged, but not synced: it may not be there at the "
+		    "next boot";
+	else
+		rc = 0;
+	if (fd >= 0) {
+		(void)close(fd);
+		if (rc != 0)	/* ours; after a rename, gone already */
+			(void)unlinkat(dfd, part, 0);
+	}
+	(void)close(sfd);
+	return (rc);
+}
+
+int
+tt_point_stage(struct tt *t, const char *session, time_t hour, int dfd,
+    const char *name, const char *mark, const char **why)
+{
+	struct tt_home	*h, *img;
+	char		 pt[POINTS_HOUR_LEN + 1];
+	int		 hd, rc;
+
+	*why = NULL;
+	if (t == NULL || (h = tt_home_find(t, session)) == NULL ||
+	    (img = tt_image(t, h, 0)) == NULL)
+		*why = "this session has no home image: no points";
+	else if (tt_busy(t, h, img, HELPER_TM_OPEN))
+		*why = "busy: a point or a copy is running; try again in a "
+		    "minute";
+	else if (tt_quitting(t))
+		*why = "the box is going down";
+	else if (points_hour(hour, pt) != 0)
+		*why = "that hour makes no point's name";
+	else if ((hd = tt_home_fd(h)) < 0)
+		*why = "the points' directory does not open";
+	if (*why != NULL)
+		return (-1);
+	rc = tt_stage(hd, pt, dfd, name, mark, why);
+	(void)close(hd);
+	return (rc);
 }

@@ -157,6 +157,11 @@ struct tt_dev {
 	 */
 	int			 root;
 	/*
+	 * An image with no encryption of its own (byol's root, under its
+	 * disk's LUKS2): a point of it mounts mapped linear, with no key.
+	 */
+	int			 plain;
+	/*
 	 * The session's start held (session.h point_gate), the host's end:
 	 * libtt's once added, one byte sent when the hour's point of the
 	 * home (and of the share, the session in it) is taken or not owed
@@ -178,8 +183,8 @@ struct tt_dev {
 /*
  * A container session's root (doc/design-points-later.md, D), past the
  * share: slot TT_ROOT_SLOT(i) for the session in slot i.  Its points and
- * record are its label's ("root:" and the label, the directory's name, which no session's can be),
- * not a session's.  One session maps a root at a time: dmcrypt_open's
+ * record are its label's ("root:" and the label, the directory's name,
+ * which no session's can be), not a session's.  One session maps a root at a time: dmcrypt_open's
  * flock refuses a second.
  */
 #define TT_ROOT_SLOT(i)	(TT_HOMES + 1 + (i))
@@ -198,6 +203,20 @@ struct tt;
  * off keeps its points.
  */
 void		 tt_off_none(struct tt *);
+/*
+ * src in sdfd cloned to name in dfd, whole: name.part written, given the
+ * xattr mark, synced, then renamed to name, which must not be there.  A
+ * rollback's staging (byol's tt back).  0, or -1 and why.
+ */
+int		 tt_stage(int sdfd, const char *src, int dfd, const char *name,
+		    const char *mark, const char **why);
+/*
+ * session's point of hour staged as name in dfd (tt_stage), when no
+ * point or copy runs.  0, or -1 and why.
+ */
+int		 tt_point_stage(struct tt *, const char *session, time_t hour,
+		    int dfd, const char *name, const char *mark,
+		    const char **why);
 
 /*
  * A host with no world's master (byol's ttd, the tests' host): its

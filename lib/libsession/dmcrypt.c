@@ -300,7 +300,7 @@ dm_load(int cfd, const char *name, uint64_t sectors, uint64_t dev_off,
 	size_t			 i, plen, tsoff, poff, total;
 	int			 rc = -1;
 
-	if (keylen == 0 || keylen > DMCRYPT_KEY_MAX)
+	if (keylen > DMCRYPT_KEY_MAX)
 		return (-1);
 	for (i = 0; i < keylen; i++)
 		(void)snprintf(keyhex + 2 * i, 3, "%02x", key[i]);
@@ -314,9 +314,17 @@ dm_load(int cfd, const char *name, uint64_t sectors, uint64_t dev_off,
 	 * default -- without it the aes-xts tweak is numbered per 512 bytes and
 	 * the mapping decrypts a cryptsetup-written image to garbage.
 	 */
-	plen = (size_t)snprintf(params, sizeof(params),
-	    "aes-xts-plain64 %s 0 %s %llu 1 sector_size:%d", keyhex, loopdev,
-	    (unsigned long long)dev_off, DMCRYPT_ENC_SECTOR);
+	/*
+	 * No key: an image with no encryption of its own (byol's root, under
+	 * its disk's LUKS2), mapped by a linear target: <device> <start>.
+	 */
+	if (keylen == 0)
+		plen = (size_t)snprintf(params, sizeof(params), "%s %llu",
+		    loopdev, (unsigned long long)dev_off);
+	else
+		plen = (size_t)snprintf(params, sizeof(params),
+		    "aes-xts-plain64 %s 0 %s %llu 1 sector_size:%d", keyhex,
+		    loopdev, (unsigned long long)dev_off, DMCRYPT_ENC_SECTOR);
 	explicit_bzero(keyhex, sizeof(keyhex));
 	if (plen >= sizeof(params)) {
 		explicit_bzero(params, sizeof(params));
@@ -340,7 +348,8 @@ dm_load(int cfd, const char *name, uint64_t sectors, uint64_t dev_off,
 	ts->sector_start = 0;
 	ts->length = sectors;
 	ts->next = (uint32_t)(total - tsoff);
-	(void)snprintf(ts->target_type, sizeof(ts->target_type), "%s", "crypt");
+	(void)snprintf(ts->target_type, sizeof(ts->target_type), "%s",
+	    keylen == 0 ? "linear" : "crypt");
 	memcpy(buf + poff, params, plen);		/* calloc left the NUL */
 	explicit_bzero(params, sizeof(params));		/* held the key */
 
@@ -501,6 +510,12 @@ dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
 
 	if (strlen(node_path) >= sizeof(dc->node)) {
 		warnx("dmcrypt: node path too long");
+		(void)close(ifd);
+		return (-1);
+	}
+	/* No key is a plain map, by both: a key of length 0 is no key. */
+	if ((key == NULL) != (keylen == 0)) {
+		warnx("dmcrypt: a key with no length, or a length with no key");
 		(void)close(ifd);
 		return (-1);
 	}

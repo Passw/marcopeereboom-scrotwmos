@@ -29,15 +29,16 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=17
+PLAN=28
 
 BD=${1:?usage: test_ttd.sh <builddir>}
 SW=$BD/installer/swmtool
 TTD=$BD/bin/ttd/ttd
+EX=$BD/bin/swm-exchange/swm-exchange
 
 [ "$(id -u)" = 0 ] || skip "not root"
 own_mounts "$@"
-[ -x "$SW" ] && [ -x "$TTD" ] || skip "not built"
+[ -x "$SW" ] && [ -x "$TTD" ] && [ -x "$EX" ] || skip "not built"
 for t in losetup dmsetup mkfs.xfs mountpoint; do
 	command -v $t > /dev/null 2>&1 || skip "no $t"
 done
@@ -49,6 +50,8 @@ done
 W=$(mktemp -d "${TMPDIR:-/tmp}/ttd.XXXXXX") || exit 1
 MADE=0
 [ -d /swmdata ] || { mkdir /swmdata && MADE=1; }
+PMADE=0
+[ -d /points ] || { mkdir /points && PMADE=1; }
 L= TP= WP=
 cleanup() {
 	[ -n "$TP" ] && kill "$TP" 2>/dev/null && wait "$TP" 2>/dev/null
@@ -58,6 +61,9 @@ cleanup() {
 	[ -n "$L" ] && losetup -d "$L"
 	# A ttd that died left its socket: none was there before this test.
 	rm -f /run/ttd.sock
+	umount /points/* 2>/dev/null
+	umount /points 2>/dev/null
+	[ $PMADE = 1 ] && rmdir /points
 	[ $MADE = 1 ] && rmdir /swmdata
 	rm -rf "$W"
 }
@@ -87,6 +93,16 @@ stop() {
 }
 points() {	# the points on the store
 	ls /swmdata/images/tt/*/ 2>/dev/null | grep -c '^[0-9]\{8\}T[0-9][0-9]Z$'
+}
+until_file() {	# path: wait up to 30 s for it
+	_i=0
+	while [ ! -e "$1" ] && [ $_i -lt 60 ]; do sleep 0.5; _i=$((_i + 1)); done
+	[ -e "$1" ]
+}
+until_gone() {	# path: wait up to 30 s for it to go
+	_i=0
+	while [ -e "$1" ] && [ $_i -lt 60 ]; do sleep 0.5; _i=$((_i + 1)); done
+	[ ! -e "$1" ]
 }
 until_points() {	# n: wait up to 60 s for n points
 	_i=0
@@ -162,11 +178,83 @@ touch "$W/stop"; wait "$WP"; WP=
 [ ! -s "$W/writer.log" ] && pass "the writer's every write went through" ||
     { sed 's/^/    /' "$W/writer.log"; fail "a write failed under the point"; }
 
-# --- off: every point deleted ---
-"$SW" tt off > "$W/out" 2>&1 && grep -q "^ok: time travel off, its 1 points" \
-    "$W/out" && until_points 0 &&
-    pass "tt off deletes every point" ||
-    { sed 's/^/    /' "$W/out"; fail "tt off kept a point"; }
+# --- back: the next boot boots a point; undo; each boot as the initramfs ---
+boot() {	# ttd down, the root unmapped, then as the initramfs: the
+		# store mounted, swm-exchange, the root mapped; ttd up
+	stop
+	umount "$W/root" && "$SW" store close swmstore /swmdata &&
+	    mount -o noexec,nosuid,nodev "$L" /swmdata &&
+	    "$EX" /swmdata/images && "$SW" store attach "$L" swmstore /swmdata &&
+	    "$SW" store mount "$L" swmstore "$W/root" && start
+}
+_h=$(ls /swmdata/images/tt/*/ | grep '^[0-9]\{8\}T[0-9][0-9]Z$' | head -n 1)
+echo after > "$W/root/after" && sync
+"$SW" tt back "$_h" > "$W/out" 2>&1 &&
+    grep -q "^ok: the next boot boots the point $_h" "$W/out" &&
+    [ -f /swmdata/images/root.next.img ] && pass "tt back: the point staged" ||
+    { sed 's/^/    /' "$W/out"; fail "tt back"; }
+"$SW" tt back "$_h" > "$W/out" 2>&1; rc=$?
+[ $rc = 1 ] && grep -q "^refused: a rollback is staged already" "$W/out" &&
+    pass "a second tt back refused: one is staged" ||
+    { sed 's/^/    /' "$W/out"; fail "a second tt back (rc $rc)"; }
+# A stage a power cut stopped: its .part, which the boot removes.
+: > /swmdata/images/root.next.img.part
+boot && [ ! -e "$W/root/after" ] && [ -f "$W/root/a" ] &&
+    pass "the next boot: the root is the point, the file after it gone" ||
+    fail "the next boot did not roll back"
+[ -f /swmdata/images/root.prev.img ] && [ ! -e /swmdata/images/root.next.img ] &&
+    [ ! -e /swmdata/images/root.next.img.part ] &&
+    pass "the root before kept as root.prev.img, the cut stage gone" ||
+    fail "no root.prev.img, or a root.next.img or its .part left"
+_s=$(stat -c %i /swmdata/images/root.img)
+stop
+umount "$W/root"; "$SW" store close swmstore /swmdata
+mount -o noexec,nosuid,nodev "$L" /swmdata && "$EX" /swmdata/images &&
+    [ "$(stat -c %i /swmdata/images/root.img)" = "$_s" ] &&
+    pass "swm-exchange again: nothing changed" ||
+    fail "swm-exchange again changed the root"
+umount /swmdata
+"$SW" store open "$L" swmstore /swmdata && "$SW" store mount "$L" swmstore \
+    "$W/root" && start
+"$SW" tt back undo > "$W/out" 2>&1 && boot && [ -f "$W/root/after" ] &&
+    pass "tt back undo: the next boot, the file after the point back" ||
+    { sed 's/^/    /' "$W/out"; fail "tt back undo"; }
+
+# --- mount: the point at /points/<hour>, read-only; off waits for it ---
+_h=$(ls /swmdata/images/tt/*/ | grep '^[0-9]\{8\}T[0-9][0-9]Z$' | head -n 1)
+# The hour's own point may be running (a new hour): busy, asked again.
+_i=0
+while "$SW" tt mount "$_h" > "$W/out" 2>&1; [ $? = 1 ] &&
+    grep -q "^refused: busy" "$W/out" && [ $_i -lt 60 ]; do
+	sleep 1; _i=$((_i + 1))
+done
+grep -q "^ok: mounting it at /points/$_h" "$W/out" &&
+    until_file "/points/$_h/a" && pass "tt mount: the point at /points/$_h" ||
+    { sed 's/^/    /' "$W/out" "$W/ttd.log"; fail "tt mount"; }
+cmp -s "/points/$_h/a" "$W/root/a" &&
+    pass "the mounted point holds the root's file as it was" ||
+    fail "the mounted point's file differs or is missing"
+! touch "/points/$_h/x" 2>/dev/null && ! touch /points/x 2>/dev/null &&
+    pass "the point and /points are read-only" ||
+    fail "the point or /points is writable"
+# libtt takes the mount child's answer at the tick after it: a second.
+_i=0
+while "$SW" tt status > "$W/st" 2>&1 &&
+    ! grep -q "^  $_h  .*  mounted$" "$W/st" && [ $_i -lt 10 ]; do
+	sleep 0.5; _i=$((_i + 1))
+done
+grep -q "^  $_h  .*  mounted$" "$W/st" && pass "status: the point mounted" ||
+    { sed 's/^/    /' "$W/st"; fail "status does not say mounted"; }
+
+# --- off: every point deleted, once none is mounted ---
+_n=$(points)
+"$SW" tt off > "$W/out" 2>&1 && grep -q "^ok: time travel off, its $_n points \
+deleted once its point is unmounted" "$W/out" && sleep 3 &&
+    [ "$(points)" = "$_n" ] && pass "off with a point mounted: the points kept" ||
+    { sed 's/^/    /' "$W/out"; fail "off with a point mounted"; }
+"$SW" tt umount "$_h" > "$W/out" 2>&1 && until_gone "/points/$_h" &&
+    until_points 0 && pass "tt umount: the point gone, then every point" ||
+    { sed 's/^/    /' "$W/out" "$W/ttd.log"; fail "tt umount, or a point kept"; }
 "$SW" tt take > "$W/out" 2>&1; rc=$?
 [ $rc = 1 ] && pass "off again: a take refused" ||
     fail "off again: a take not refused (rc $rc)"

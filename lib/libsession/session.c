@@ -24,6 +24,7 @@
 #include "lib/libsession/seccomp.h"
 #include "lib/libsession/seccomp_app.h"
 #include "lib/libsession/seccomp_relay.h"
+#include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/kernel_blob.h"
 #include "lib/libsession/mon_gfx.h"
 #include "lib/libsession/net_nl.h"
@@ -4696,11 +4697,12 @@ container_resolver(const struct session_config *cfg)
  * 0755, nosuid, nodev, noexec, a few KiB and SESSION_POINTS_INODES
  * inodes, read-only, moved onto the root's /points.  The session's user
  * reads it and writes nothing in it; the monitor alone mounts a point at
- * /points/<hour>.  A root made before /points was: none, said, 0.  0, or
- * -1.
+ * /points/<hour>.  A root made before /points was: none, said, 0.  One mounted
+ * there already (byol's ttd started again) is kept, with its points:
+ * 0.  0, or -1.
  */
-static int
-mount_points(void)
+int
+session_points_mount(void)
 {
 	struct mount_attr	attr;
 	char			inodes[16];
@@ -4711,6 +4713,10 @@ mount_points(void)
 			return (-1);
 		warnx("points: the root has no " SESSION_POINTS_ROOT ": no "
 		    "point mounts in this session");
+		return (0);
+	}
+	if (dom0_mounted(SESSION_POINTS_ROOT)) {
+		(void)close(dfd);
 		return (0);
 	}
 	(void)snprintf(inodes, sizeof(inodes), "%d", SESSION_POINTS_INODES);
@@ -4946,7 +4952,7 @@ setup_rootfs_inner(const struct session_config *cfg)
 	}
 	/* A home's points: where F11 opens one. */
 	if (cfg->kind == SESSION_KIND_CONTAINER && cfg->home != NULL &&
-	    mount_points() != 0) {
+	    session_points_mount() != 0) {
 		warn("points: " SESSION_POINTS_ROOT);
 		goto fail;
 	}

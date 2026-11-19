@@ -30,7 +30,8 @@
  */
 
 #include "lib/libtt/tt.h"
-#include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT */
+#include "lib/libsession/mon_points.h"	/* points_hour_parse */
+#include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT, _POINTS_ROOT */
 #include "installer/install.h"		/* PLAN_STORE_* */
 #include "bin/ttd/ttd.h"
 
@@ -253,6 +254,7 @@ ttd_root(struct dmcrypt *dc, struct tt_dev *d)
 	d->label = PLAN_STORE_ROOT_IMG;
 	d->dc = dc;
 	d->qz_fd = -1;
+	d->plain = 1;	/* plain XFS: the store's LUKS2 is its encryption */
 	return (0);
 }
 
@@ -328,14 +330,17 @@ ttd_say_status(FILE *f, const struct helper_tm_status *st)
 		fprintf(f, "%s\n", st->make_why);
 }
 
-/* A command's answer: "ok" or "refused: why" last.  0, or -1. */
+/*
+ * A command's answer: "ok" or "refused: why" last.  count a delete's, hour
+ * a mount's or an unmount's.  0, or -1.
+ */
 static int
-ttd_set(FILE *f, struct tt *t, uint32_t mode, uint32_t count)
+ttd_set(FILE *f, struct tt *t, uint32_t mode, uint32_t count, time_t hour)
 {
 	char		 pass[1] = "";
 	const char	*why = NULL;
 
-	if (tt_set(t, TTD_SESSION, 0, mode, count, 0, 0, "", pass,
+	if (tt_set(t, TTD_SESSION, 0, mode, count, 0, hour, "", pass,
 	    &why) != 0) {
 		fprintf(f, "refused: %s\n", why != NULL ? why : "?");
 		return (-1);
@@ -344,9 +349,44 @@ ttd_set(FILE *f, struct tt *t, uint32_t mode, uint32_t count)
 }
 
 /*
- * One client, one command (ttd.h): status, on, off, take, delete.  Its
- * read waits a second at most: a client that writes nothing keeps no
- * point waiting on the loop.
+ * tt back: hour's point staged as the next boot's root, or with hour 0
+ * the root before a rollback (tt back undo), both through libtt's
+ * tt_stage, which marks it for swm-exchange.  0, or -1 said.
+ */
+static int
+ttd_back(FILE *f, struct tt *t, time_t hour)
+{
+	const char	*why;
+	int		 rc;
+
+	if (hour != 0)
+		rc = tt_point_stage(t, TTD_SESSION, hour, store_fd,
+		    PLAN_STORE_ROOT_NEXT, PLAN_STORE_BACK_XATTR, &why);
+	else if ((rc = tt_stage(store_fd, PLAN_STORE_ROOT_PREV, store_fd,
+	    PLAN_STORE_ROOT_NEXT, PLAN_STORE_BACK_XATTR, &why)) != 0 &&
+	    faccessat(store_fd, PLAN_STORE_ROOT_PREV, F_OK,
+	    AT_SYMLINK_NOFOLLOW) != 0)
+		why = "no root before a rollback to go back to";
+	if (rc != 0)
+		fprintf(f, "refused: %s\n", why);
+	return (rc);
+}
+
+/* arg an hour (YYYYMMDDTHHZ) into *hour: 0, or -1 said. */
+static int
+ttd_hour(FILE *f, const char *arg, time_t *hour)
+{
+	if (points_hour_parse(arg, hour) == 0)
+		return (0);
+	fprintf(f, "refused: %s: not an hour (YYYYMMDDTHHZ)\n", arg);
+	return (-1);
+}
+
+/*
+ * One client, one command (ttd.h): status, on, off, take, delete, mount
+ * <hour>, umount <hour>, back <hour>, back undo.  Its read waits a second
+ * at most: a client that writes nothing keeps no point waiting on the
+ * loop.
  */
 static void
 ttd_client(int s, struct tt *t)
@@ -355,7 +395,8 @@ ttd_client(int s, struct tt *t)
 	struct timeval			tv = { 1, 0 };
 	struct ucred			cr;
 	socklen_t			len = sizeof(cr);
-	char				cmd[32];
+	char				cmd[TTD_LINE], *arg;
+	time_t				hour;
 	ssize_t				n;
 	FILE				*f;
 	int				fd;
@@ -371,30 +412,53 @@ ttd_client(int s, struct tt *t)
 	}
 	cmd[n] = '\0';
 	cmd[strcspn(cmd, "\n")] = '\0';
+	if ((arg = strchr(cmd, ' ')) != NULL)
+		*arg++ = '\0';
 	memset(&st, 0, sizeof(st));
 	tt_status(t, TTD_SESSION, 0, &st);
-	if (strcmp(cmd, "status") == 0)
+	if (arg == NULL && strcmp(cmd, "status") == 0)
 		ttd_say_status(f, &st);
-	else if (strcmp(cmd, "on") == 0) {
-		if (ttd_set(f, t, HELPER_TM_ON, 0) == 0)
+	else if (arg == NULL && strcmp(cmd, "on") == 0) {
+		if (ttd_set(f, t, HELPER_TM_ON, 0, 0) == 0)
 			fprintf(f, "ok: time travel on\n");
-	} else if (strcmp(cmd, "off") == 0) {
+	} else if (arg == NULL && strcmp(cmd, "off") == 0) {
 		/* The switch; its points go at a tick (tt_off_none). */
-		if (ttd_set(f, t, HELPER_TM_OFF, 0) == 0)
+		if (ttd_set(f, t, HELPER_TM_OFF, 0, 0) == 0)
 			fprintf(f, "ok: time travel off, its %u points "
 			    "deleted %s\n", st.npoints, ttd_mounted(&st) ?
 			    "once its point is unmounted" : ttd_busy(&st) ?
 			    "once the point or copy running ends" : "now");
-	} else if (strcmp(cmd, "take") == 0) {
-		if (ttd_set(f, t, HELPER_TM_TAKE, 0) == 0)
+	} else if (arg != NULL && strcmp(cmd, "mount") == 0) {
+		if (ttd_hour(f, arg, &hour) == 0 &&
+		    ttd_set(f, t, HELPER_TM_OPEN, 0, hour) == 0)
+			fprintf(f, "ok: mounting it at " SESSION_POINTS_ROOT
+			    "/%s\n", arg);
+	} else if (arg != NULL && strcmp(cmd, "umount") == 0) {
+		if (ttd_hour(f, arg, &hour) == 0 &&
+		    ttd_set(f, t, HELPER_TM_CLOSE, 0, hour) == 0)
+			fprintf(f, "ok: unmounting " SESSION_POINTS_ROOT
+			    "/%s\n", arg);
+	} else if (arg != NULL && strcmp(cmd, "back") == 0 &&
+	    strcmp(arg, "undo") == 0) {
+		if (ttd_back(f, t, 0) == 0)
+			fprintf(f, "ok: the next boot boots the root as it was "
+			    "before the rollback\n");
+	} else if (arg != NULL && strcmp(cmd, "back") == 0) {
+		if (ttd_hour(f, arg, &hour) == 0 && ttd_back(f, t, hour) == 0)
+			fprintf(f, "ok: the next boot boots the point %s; the "
+			    "root now kept as the one before (tt back undo)\n",
+			    arg);
+	} else if (arg == NULL && strcmp(cmd, "take") == 0) {
+		if (ttd_set(f, t, HELPER_TM_TAKE, 0, 0) == 0)
 			fprintf(f, "ok: a point is being taken\n");
-	} else if (strcmp(cmd, "delete") == 0) {
+	} else if (arg == NULL && strcmp(cmd, "delete") == 0) {
 		if (st.npoints == 0)
 			fprintf(f, "refused: no points to delete\n");
-		else if (ttd_set(f, t, HELPER_TM_DELETE, st.npoints) == 0)
+		else if (ttd_set(f, t, HELPER_TM_DELETE, st.npoints, 0) == 0)
 			fprintf(f, "ok: %u points deleted\n", st.npoints);
 	} else
-		fprintf(f, "refused: %s?\n", cmd);
+		fprintf(f, "refused: %s%s%s?\n", cmd, arg != NULL ? " " : "",
+		    arg != NULL ? arg : "");
 	(void)fclose(f);
 }
 
@@ -464,6 +528,13 @@ main(int argc, char *argv[])
 	tt_off_none(t);
 	if (ttd_root(&dc, &d) != 0 || tt_home_add(t, &d) != 0)
 		errx(1, "ttd: the root is not a store's image: no time travel");
+	/*
+	 * /points, as a dom0 session's: a tmpfs whose mount is read-only, a
+	 * point mounted at /points/<hour>.  One there already (a ttd before
+	 * this one) is kept, with what is mounted in it.
+	 */
+	if (session_points_mount() != 0)
+		warn("ttd: " SESSION_POINTS_ROOT ": no point mounts");
 	/* The record read and the points found before a client asks. */
 	tt_tick(t);
 	s = ttd_listen();

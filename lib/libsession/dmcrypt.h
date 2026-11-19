@@ -99,6 +99,8 @@ struct dmcrypt {
  *     mapping a later decoy/rescue boot could read.  Do NOT call this from the
  *     container grandchild.
  *   - `key` is the caller's; wipe it (explicit_bzero) at last use.
+ *   - keylen 0, key NULL: an image with no encryption of its own (byol's
+ *     root and its points, under the disk's LUKS2), mapped linear.
  *   - `node_path` must live in a root-only directory.
  */
 int	dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,

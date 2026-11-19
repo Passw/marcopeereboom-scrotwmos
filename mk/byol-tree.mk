@@ -63,6 +63,8 @@ BYOL_SIZES = $(BYOL_VM_SIZES) $(BYOL_CT_SIZES)
 byol_take = $(1)/bin/swm-wl/swm-wl build/bin/swm-wl/swm-wl 0755 \
 	$(1)/bin/scrotwmctl/scrotwmctl build/bin/scrotwmctl/scrotwmctl 0755 \
 	$(1)/bin/ttd/ttd build/bin/ttd/ttd 0755 \
+	$(1)/bin/swm-exchange/swm-exchange \
+	    build/bin/swm-exchange/swm-exchange 0755 \
 	$(1)/agent/scrotwmd build/bin/scrotwmd/scrotwmd 0755 \
 	$(1)/static/swmtool build/static/swmtool 0755 \
 	$(1)/vmm/swm-vmm build/vmm/swm-vmm 0755 \

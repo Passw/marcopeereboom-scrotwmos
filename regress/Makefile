@@ -4082,7 +4082,8 @@ $(ROOT_OK)/test_dom0_totp: $(B)/runbox test_dom0_totp.sh tally.sh \
 # mapped as a byol's (doc/design-byol-timetravel.md); ttd is made by the
 # top make (check-root.needs).
 $(ROOT_OK)/test_ttd: $(B)/runbox test_ttd.sh tally.sh \
-    $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/ttd/ttd | $(ROOT_OK)
+    $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/ttd/ttd \
+    $(BUILDDIR)/bin/swm-exchange/swm-exchange | $(ROOT_OK)
 	@echo "=== Running ttd, byol's time travel, on a store (root) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_ttd.sh $(BUILDDIR)
 	@echo ""

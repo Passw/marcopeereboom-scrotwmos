@@ -515,17 +515,26 @@ plan_luks_uuid(FILE *f, char *uuid, size_t cap)
  * cache of the root), through a dm-linear, so a point's freeze is
  * dom0's dm suspend.  attach takes again the loop a run before it left
  * on the image, so a rerun leaks none; close frees each loop on the
- * image, the one its dm names and any a half-done attach left.
+ * image, the one its dm names and any a half-done attach left.  boot,
+ * the initramfs's attach alone, runs swm-exchange first (a rollback
+ * staged); one that fails
+ * boots the root as it was.
  */
 #define STORE_ROOT	"\"$2" PLAN_STORE_ROOT_SUFFIX "\""
 const char	plan_store_script[] =
 	"set -eu\n"
 	"img=" SESSION_IMAGE_STORE "/" PLAN_STORE_ROOT_IMG "\n"
-	"attach() {\n"
-	"\tdmsetup info " STORE_ROOT " >/dev/null 2>&1 && return 0\n"
+	"mapped() {\n"
+	"\tdmsetup info " STORE_ROOT " >/dev/null 2>&1\n"
+	"}\n"
+	"store() {\n"
 	"\tmkdir -p \"$3\"\n"
 	"\tmountpoint -q \"$3\" ||\n"
 	"\t    mount -o noexec,nosuid,nodev \"$1\" \"$3\"\n"
+	"}\n"
+	"attach() {\n"
+	"\tmapped \"$@\" && return 0\n"
+	"\tstore \"$@\"\n"
 	"\t[ -f \"$3/$img\" ] || { echo \"store $1: no $img\" >&2; exit 1; }\n"
 	"\tl=\n"
 	"\tfor x in $(losetup -n -O NAME -j \"$3/$img\"); do\n"
@@ -542,7 +551,7 @@ const char	plan_store_script[] =
 	INSTALL_LABEL_SWMDATA " ]\n"
 	"}\n"
 	"dev() {\n"
-	"\tif dmsetup info " STORE_ROOT " >/dev/null 2>&1; then\n"
+	"\tif mapped \"$@\"; then\n"
 	"\t\techo \"/dev/mapper/$2" PLAN_STORE_ROOT_SUFFIX "\"\n"
 	"\telif isstore \"$1\"; then\n"
 	"\t\techo \"store $1: its root is not mapped\" >&2; exit 1\n"
@@ -552,6 +561,13 @@ const char	plan_store_script[] =
 	"case $v in\n"
 	"open) ! isstore \"$1\" || attach \"$@\" ;;\n"
 	"attach) attach \"$@\" ;;\n"
+	"boot)\n"
+	"\tif ! mapped \"$@\"; then\n"
+	"\t\tstore \"$@\"\n"
+	"\t\t/sbin/swm-exchange \"$3/" SESSION_IMAGE_STORE "\" ||\n"
+	"\t\t    echo \"store $1: no rollback; the root as it was\" >&2\n"
+	"\tfi\n"
+	"\tattach \"$@\" ;;\n"
 	"dev) dev \"$@\" ;;\n"
 	"mount) mount \"$(dev \"$1\" \"$2\")\" \"$3\" ;;\n"
 	"close)\n"
@@ -628,6 +644,8 @@ plan_store_dracut(const char *target, struct plan *p)
 	    "install() {\n"
 	    "\tinst_multiple " PLAN_STORE_TOOLS "\n"
 	    "\tinst_simple \"$moddir/store.sh\" /sbin/swm-store\n"
+	    "\tinst_binary /" INSTALL_BYOL_TREE "/build/bin/swm-exchange/"
+	    "swm-exchange /sbin/swm-exchange || return 1\n"
 	    "\tinst_hook initqueue/settled 60 \"$moddir/settled.sh\"\n"
 	    "\tinst_hook pre-pivot 60 \"$moddir/pivot.sh\"\n"
 	    "}\n"), 0755);
@@ -641,7 +659,7 @@ plan_store_dracut(const char *target, struct plan *p)
 	    " ]; then\n"
 	    "\tu=$(getarg rd.luks.uuid=)\n"
 	    "\t[ -b \"/dev/mapper/luks-$u\" ] && SWM_NOSETTLE=1 sh "
-	    "/sbin/swm-store attach \"/dev/mapper/luks-$u\" " PLAN_STORE_NAME
+	    "/sbin/swm-store boot \"/dev/mapper/luks-$u\" " PLAN_STORE_NAME
 	    " /run/" PLAN_STORE_NAME "\n"
 	    "fi\n"), 0755);
 	step_write(p, "write the store's pivot hook",
@@ -757,6 +775,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 			    PLAN_STORE_ROOT_SUFFIX, mapname);
 	char		*storemnt = xasprintf("%s.store", target);
 	char		*storeat = xasprintf("%s" PLAN_STORE_AT, target);
+	char		*pointsat = xasprintf("%s" SESSION_POINTS_ROOT, target);
 
 	memset(p, 0, sizeof(*p));
 	if (passphrase == NULL || luks_uuid == NULL || root_uuid == NULL ||
@@ -887,6 +906,8 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	mounted = p->n;
 	step_cmd(p, "make store mountpoint in root", NULL,
 	    "install", "-d", "-m", "0700", storeat, (char *)NULL);
+	step_cmd(p, "make points mountpoint in root", NULL,
+	    "install", "-d", "-m", "0755", pointsat, (char *)NULL);
 	step_cmd(p, "make ESP mountpoint", NULL,
 	    "mkdir", "-p", efidir, (char *)NULL);
 	step_cmd(p, "mount ESP", NULL,
@@ -1190,6 +1211,7 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	free(cryptdev);
 	free(storemnt);
 	free(storeat);
+	free(pointsat);
 	free(efidir);
 	free(devdir);
 	free(procdir);
