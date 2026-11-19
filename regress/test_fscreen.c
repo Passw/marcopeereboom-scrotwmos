@@ -2182,22 +2182,90 @@ f4_alerts(void)
 	(void)snprintf(f4a[2].name, sizeof(f4a[2].name), "dev");
 }
 
-/* F4's list, wl_f4.c's rows, the selected one's what to do under them. */
-static void
-f4_list(int at)
-{
-	char	raw[RAW];
-	int	i;
+/* The dom0's alerts alone, each once, all continued: no count, no session. */
+static struct guru_alert	f4s[3];
+static const bool		f4sw[3] = { false, false, false };
 
-	f4_head(raw, sizeof(raw));
+static void
+f4_system(void)
+{
+	memset(f4s, 0, sizeof(f4s));
+	f4s[0].code = ALERT_GPU_SETUP_FAILED;
+	f4s[0].object = 1;
+	f4s[0].count = 1;
+	f4s[1] = f4s[0];
+	f4s[1].object = 2;
+	f4s[2].code = ALERT_NET_FAILED;
+	f4s[2].count = 1;
+}
+
+/* f4_get's alerts: f4_use's. */
+static const struct guru_alert	*f4l;
+static const bool		*f4lw;
+static int			 f4ln;
+
+static int
+f4_get(int i, struct guru_alert *a, bool *w)
+{
+	if (i < 0 || i >= f4ln)
+		return (0);
+	*a = f4l[i];
+	*w = f4lw[i];
+	return (1);
+}
+
+/* l's n alerts the list's, waiting as w; their columns into *c. */
+static void
+f4_use(const struct guru_alert *l, const bool *w, int n, struct f4_cols *c)
+{
+	f4l = l;
+	f4lw = w;
+	f4ln = n;
+	f4_cols(c, f4_get);
+}
+
+/* F4's list of l, wl_f4.c's rows, the selected one's what to do under. */
+static void
+f4_list(const struct guru_alert *l, const bool *w, int n, int at)
+{
+	struct f4_cols	c;
+	char		raw[RAW];
+	int		i;
+
+	f4_use(l, w, n, &c);
+	f4_head(raw, sizeof(raw), &c);
 	body(0, raw);
-	for (i = 0; i < 3; i++) {
-		f4_row(raw, sizeof(raw), &f4a[i], f4w[i]);
+	for (i = 0; i < n; i++) {
+		f4_row(raw, sizeof(raw), &l[i], w[i], &c);
 		body(1 + i, raw);
 	}
-	f4_todo(raw, sizeof(raw), &f4a[at], false);
-	body(5, raw);
+	f4_todo(raw, sizeof(raw), &l[at], false);
+	body(n + 2, raw);
 	sel = 6 + at;
+}
+
+/* Each of l's rows: what happened under its header, in 1 to WIDTH. */
+static bool
+f4_aligned(const struct guru_alert *l, const bool *w, int n)
+{
+	struct f4_cols	 c;
+	char		 head[RAW], raw[RAW];
+	const char	*h, *s;
+	int		 i;
+
+	f4_use(l, w, n, &c);
+	f4_head(head, sizeof(head), &c);
+	h = strstr(head, "what happened");
+	if (h == NULL)
+		return (false);
+	for (i = 0; i < n; i++) {
+		f4_row(raw, sizeof(raw), &l[i], w[i], &c);
+		s = strstr(raw, alert_words(l[i].code)->what);
+		if (s == NULL || s - raw != h - head ||
+		    strlen(raw) > WIDTH)
+			return (false);
+	}
+	return (true);
 }
 
 static const char *
@@ -2216,6 +2284,7 @@ test_f4(void)
 {
 	struct guru_alert	 a;
 	struct f4_text		 t;
+	struct f4_cols		 c;
 	char			 head[RAW], raw[RAW];
 	const char		*w;
 	int			 first = 0;
@@ -2232,26 +2301,59 @@ test_f4(void)
 	    WIDTH, &first), "Esc back    h help") == 0,
 	    "F4 opened: Esc back; scroll keys only when it scrolls");
 
-	f4_head(head, sizeof(head));
-	f4_row(raw, sizeof(raw), &f4a[0], true);
+	f4_use(f4a, f4w, 3, &c);
+	f4_head(head, sizeof(head), &c);
+	f4_row(raw, sizeof(raw), &f4a[0], true, &c);
 	w = strstr(raw, "A session ran out");
 	tally_check(raw[0] == PANEL_DRILL && strstr(raw, "waiting") != NULL &&
 	    strstr(raw, " 3  work") != NULL && w != NULL &&
-	    w - raw == strstr(head, "what happened") - head &&
-	    strchr(raw, '#') == NULL, "F4 row: > first, status, count, "
-	    "session, what happened under its header, no id");
-	f4_row(raw, sizeof(raw), &f4a[2], false);
-	tally_check(strstr(raw, "continued") != NULL &&
-	    strstr(raw, " 1 ") == NULL, "F4 row: continued; count blank "
-	    "for once");
+	    strstr(head, "status    count  session  what happened") != NULL &&
+	    f4_aligned(f4a, f4w, 3) && strchr(raw, '#') == NULL,
+	    "F4 row: > first, status, count, session as wide as its widest, "
+	    "what happened under its header, no id");
+	f4_row(raw, sizeof(raw), &f4a[2], false, &c);
+	tally_check(strstr(raw, "continued     1  dev") != NULL,
+	    "F4 row: continued; once is 1 when another came more");
+	f4_row(raw, sizeof(raw), &f4a[1], true, &c);
+	tally_check(strstr(raw, " 12  system ") != NULL,
+	    "F4 row: no session's alert is the system's");
+
+	f4_system();
+	f4_use(f4s, f4sw, 3, &c);
+	f4_head(head, sizeof(head), &c);
+	tally_check(!c.count && c.name == 0 &&
+	    strcmp(head, "  status     what happened") == 0 &&
+	    f4_aligned(f4s, f4sw, 3), "F4 list, system alerts each once: "
+	    "no count, no session column");
+	f4s[2].count = 4;
+	f4_use(f4s, f4sw, 3, &c);
+	f4_head(head, sizeof(head), &c);
+	tally_check(c.count && c.name == 0 &&
+	    strcmp(head, "  status    count  what happened") == 0 &&
+	    f4_aligned(f4s, f4sw, 3), "F4 list, system alerts, one 4 times: "
+	    "count, no session column");
+	f4s[2].count = 1;
+	f4s[2].code = ALERT_END_CRASH;
+	(void)snprintf(f4s[2].name, sizeof(f4s[2].name), "dev");
+	f4_use(f4s, f4sw, 3, &c);
+	f4_head(head, sizeof(head), &c);
+	f4_row(raw, sizeof(raw), &f4s[0], false, &c);
+	tally_check(!c.count && c.name == 7 &&
+	    strcmp(head, "  status     session  what happened") == 0 &&
+	    strstr(raw, "continued  system   A VM") != NULL &&
+	    f4_aligned(f4s, f4sw, 3), "F4 list, a session's among system "
+	    "alerts: session column, system on the rest, no count");
+
 	a = f4a[0];
 	(void)snprintf(a.name, sizeof(a.name), "a-very-long-session-name");
-	f4_row(raw, sizeof(raw), &a, true);
+	f4_use(&a, f4w, 1, &c);
+	f4_head(head, sizeof(head), &c);
+	f4_row(raw, sizeof(raw), &a, true, &c);
 	w = strstr(raw, "A session ran out");
-	tally_check(strstr(raw, PANEL_CUT) != NULL && w != NULL &&
-	    w - raw == strstr(head, "what happened") - head +
-	    (int)strlen(PANEL_CUT) - 1, "F4 row: a long session cut with "
-	    "its mark, what happened still under its header");
+	tally_check(c.name == 16 && strstr(raw, PANEL_CUT) != NULL &&
+	    w != NULL && w - raw == strstr(head, "what happened") - head +
+	    (int)strlen(PANEL_CUT) - 1, "F4 row: a long session cut at 16 "
+	    "with its mark, what happened still under its header");
 
 	f4_detail(&t, &f4a[2], false, false);
 	tally_check(t.n <= F4_DLINES && strstr(t.line[0], "ALERT  #") != NULL &&
@@ -2361,9 +2463,23 @@ f4_render(void)
 	f4_alerts();
 
 	frame("");
-	f4_list(0);
+	f4_list(f4a, f4w, 3, 0);
 	keysline(keys(&f4_keys_list, PANEL_S_ROWS, WIDTH, &first));
-	show("list");
+	show("list, sessions' and system's");
+
+	waiting = 0;
+	f4_system();
+	frame("");
+	f4_list(f4s, f4sw, 3, 0);
+	keysline(keys(&f4_keys_list, PANEL_S_ROWS, WIDTH, &first));
+	show("list, system's alone, each once");
+
+	f4s[1].code = ALERT_END_CRASH;
+	(void)snprintf(f4s[1].name, sizeof(f4s[1].name), "dev");
+	frame("");
+	f4_list(f4s, f4sw, 3, 1);
+	keysline(keys(&f4_keys_list, PANEL_S_ROWS, WIDTH, &first));
+	show("list, a session's among system's, each once");
 
 	waiting = 0;
 	frame("");
@@ -3313,7 +3429,7 @@ main(int argc, char *argv[])
 	while ((ch = getopt(argc, argv, "r")) != -1)
 		if (ch == 'r')
 			print = true;
-	tally_plan(145);
+	tally_plan(149);
 	test_keys();
 	test_help();
 	test_popup();

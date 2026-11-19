@@ -28,12 +28,16 @@
 #include <stdio.h>
 #include <string.h>
 
-/* The list's columns: mark, status, count, session, what happened. */
-#define F4_FMT		"%c %-9s %5s  %s  %s"
-#define F4_NAME		16	/* the session column's width */
+/*
+ * The list's columns: mark, status, then count and session where an alert
+ * in the list fills them (f4_cols), then what happened.
+ */
+#define F4_NAME		16	/* the session column's widest */
 #define F4_COL		(SESSION_NAME_MAX + 16)	/* a column's words */
 #define F4_NUM		16	/* a count's */
 #define F4_OBJ		32	/* alert_object's */
+#define F4_SESSION	"session"	/* its header; its narrowest */
+#define F4_SYSTEM	"system"	/* no session's: the dom0's or host's */
 
 /* s into buf, w columns: panel_cut's when longer, else padded. */
 static const char *
@@ -84,27 +88,80 @@ output(const struct guru_alert *a)
 	return (strcmp(alert_name_kind(a->code), "Output") == 0);
 }
 
-void
-f4_head(char *raw, size_t len)
+/* a's session cell: its name, an output's marked, else F4_SYSTEM. */
+static void
+cell(char *buf, size_t len, const struct guru_alert *a)
 {
-	char	c[F4_COL];
-
-	(void)snprintf(raw, len, F4_FMT, ' ', "status", "count",
-	    col(c, sizeof(c), "session", F4_NAME), "what happened");
+	if (a->name[0] == '\0')
+		(void)snprintf(buf, len, "%s", F4_SYSTEM);
+	else
+		(void)snprintf(buf, len, "%s%s", output(a) ? "output " : "",
+		    a->name);
 }
 
 void
-f4_row(char *raw, size_t len, const struct guru_alert *a, bool waiting)
+f4_cols(struct f4_cols *c, f4_list_fn list)
 {
-	char	n[F4_NUM], nm[F4_COL], c[F4_COL];
+	struct guru_alert	a;
+	char			nm[F4_COL];
+	bool			w;
+	int			i, n;
 
-	n[0] = '\0';
-	if (a->count > 1)
-		(void)snprintf(n, sizeof(n), "%" PRIu32, a->count);
-	(void)snprintf(nm, sizeof(nm), "%s%s", a->name[0] != '\0' &&
-	    output(a) ? "output " : "", a->name);
-	(void)snprintf(raw, len, F4_FMT, PANEL_DRILL, waiting ? "waiting" :
-	    "continued", n, col(c, sizeof(c), nm, F4_NAME), what(a));
+	c->count = false;
+	c->name = 0;
+	for (i = 0; list(i, &a, &w); i++) {
+		if (a.count > 1)
+			c->count = true;
+		if (a.name[0] == '\0')
+			continue;
+		cell(nm, sizeof(nm), &a);
+		n = (int)strlen(nm);
+		if (n > c->name)
+			c->name = n;
+	}
+	if (c->name > 0 && c->name < (int)strlen(F4_SESSION))
+		c->name = (int)strlen(F4_SESSION);
+	if (c->name > F4_NAME)
+		c->name = F4_NAME;
+}
+
+/* The row's columns into raw: those c shows, what happened last. */
+static void
+fill(char *raw, size_t len, char mark, const char *status, const char *n,
+    const char *nm, const char *what, const struct f4_cols *c)
+{
+	char	b[F4_COL];
+	size_t	at;
+
+	(void)snprintf(raw, len, "%c %-9s", mark, status);
+	at = strlen(raw);
+	if (c->count && at < len)
+		(void)snprintf(raw + at, len - at, " %5s", n);
+	at = strlen(raw);
+	if (c->name > 0 && at < len)
+		(void)snprintf(raw + at, len - at, "  %s",
+		    col(b, sizeof(b), nm, c->name));
+	at = strlen(raw);
+	if (at < len)
+		(void)snprintf(raw + at, len - at, "  %s", what);
+}
+
+void
+f4_head(char *raw, size_t len, const struct f4_cols *c)
+{
+	fill(raw, len, ' ', "status", "count", F4_SESSION, "what happened", c);
+}
+
+void
+f4_row(char *raw, size_t len, const struct guru_alert *a, bool waiting,
+    const struct f4_cols *c)
+{
+	char	n[F4_NUM], nm[F4_COL];
+
+	(void)snprintf(n, sizeof(n), "%" PRIu32, a->count);
+	cell(nm, sizeof(nm), a);
+	fill(raw, len, PANEL_DRILL, waiting ? "waiting" : "continued", n, nm,
+	    what(a), c);
 }
 
 void

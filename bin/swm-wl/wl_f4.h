@@ -41,11 +41,26 @@ struct f4_text {
 	char	line[F4_DLINES][F4_RAW];
 };
 
-/* The list's header. */
-void	f4_head(char *raw, size_t len);
-/* An alert's row: status, count, session, what happened. */
+/* The alerts as guru_list gives them: alert i into *a; 0 past the last. */
+typedef int	(*f4_list_fn)(int i, struct guru_alert *a, bool *waiting);
+
+/*
+ * The list's columns past status, by what its alerts fill: count when one
+ * came more than once, session as wide as the widest name when one has a
+ * name.  A row with no name shows "system" there.
+ */
+struct f4_cols {
+	bool	count;
+	int	name;	/* the session column's width; 0 none */
+};
+
+/* The columns the alerts in list fill, into *c. */
+void	f4_cols(struct f4_cols *c, f4_list_fn list);
+/* The list's header: c's columns. */
+void	f4_head(char *raw, size_t len, const struct f4_cols *c);
+/* An alert's row: status, c's columns, what happened. */
 void	f4_row(char *raw, size_t len, const struct guru_alert *a,
-	    bool waiting);
+	    bool waiting, const struct f4_cols *c);
 /* No alert this boot: the body's one line. */
 void	f4_none(char *raw, size_t len);
 /* Under the rows: what to do about a, byol's words on a byol. */
@@ -53,8 +68,6 @@ void	f4_todo(char *raw, size_t len, const struct guru_alert *a, bool byol);
 /* a opened, into t. */
 void	f4_detail(struct f4_text *t, const struct guru_alert *a, bool waiting,
 	    bool byol);
-/* The alerts as guru_list gives them: alert i into *a; 0 past the last. */
-typedef int	(*f4_list_fn)(int i, struct guru_alert *a, bool *waiting);
 
 /* *a and *waiting as list has them now; its place, or -1 gone. */
 int	f4_find(struct guru_alert *a, bool *waiting, f4_list_fn list);

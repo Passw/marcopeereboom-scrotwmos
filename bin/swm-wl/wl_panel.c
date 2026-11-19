@@ -2086,6 +2086,7 @@ static bool			f4_picked, f4_pwait;	/* and waiting */
 static struct guru_alert	f4_opened;	/* Enter's */
 static bool			f4_open, f4_owait;
 static struct f4_text		f4d;
+static struct f4_cols		f4_c;	/* the list's columns, f4_sync's */
 
 /* How many alerts F4 lists: those waiting, the lost line, those done. */
 static int
@@ -2117,6 +2118,7 @@ f4_sync(void)
 	int	n;
 
 	n = f4_count();
+	f4_cols(&f4_c, guru_list);
 	f4_sel = f4_place(&f4_pick, f4_picked, f4_sel, guru_list);
 	f4_picked = guru_list(f4_sel, &f4_pick, &f4_pwait);
 	if (f4_sel < f4_top)
@@ -2169,10 +2171,10 @@ f4_line(char *raw, size_t len, int idx)
 	if (shown > f4_shown())
 		shown = f4_shown();
 	if (idx == 1)
-		f4_head(raw, len);
+		f4_head(raw, len, &f4_c);
 	else if (idx >= 2 && idx < 2 + shown &&
 	    guru_list(f4_top + idx - 2, &a, &waiting))
-		f4_row(raw, len, &a, waiting);
+		f4_row(raw, len, &a, waiting, &f4_c);
 	else if (idx == 3 + shown)
 		f4_todo(raw, len, &f4_pick, privsep_byol);
 }
