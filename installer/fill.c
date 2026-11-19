@@ -169,6 +169,8 @@ fill_usage(void)
 	    "[dark|light]\n"
 	    "       swmtool fill byol <repo> <sets> <user> <keyboard> <tree> "
 	    "<mnt> [serial]\n"
+	    "       swmtool fill check <repo> <own> <root> <byol|root> <sets> "
+	    "<apps>\n"
 	    "       swmtool fill byol-update <tree> <mnt>\n"
 	    "       swmtool fill byol-generated <mnt>\n"
 	    "       swmtool fill byol-lan0 <mnt>\n"
@@ -337,13 +339,59 @@ static const char	packages_script[] =
 	"-R \"$repo/nonfree\" -c \"$cache\" \"$@\"\n";
 
 /*
- * The packages script on mnt, from repo and own, fetched into cache: the base
+ * The same packages resolved, nothing installed (xbps-install -n): on
+ * root, a scratch root of the install's before its disk is touched, its
+ * etc/xbps.d as the fill's (pin: byol's kernel pin, or ""), the repo's
+ * index synced there once.  On a failure xbps's words go to the standard
+ * error, and one line to the standard output: "missing <package>", or
+ * "error <xbps's last line>".
+ */
+static const char	check_script[] =
+	"set -eu\n"
+	"root=$1 repo=$2 own=$3 cache=$4 pin=$5\n"
+	"shift 5\n"
+	"x() {\n"
+	"\txbps-install -y -r \"$root\" ${own:+-R \"$own\"} -R \"$repo\" "
+	"-R \"$repo/nonfree\" -c \"$cache\" \"$@\" 2>&1 >/dev/null\n"
+	"}\n"
+	"said() {\n"
+	"\tprintf '%s\\n' \"$out\" >&2\n"
+	"\tprintf 'error %s\\n' \"$(printf '%s\\n' \"$out\" | grep . | "
+	"tail -n 1)\"\n"
+	"\texit 1\n"
+	"}\n"
+	"if [ ! -d \"$root/var/db/xbps/keys\" ]; then\n"
+	"\tmkdir -p \"$root/var/db/xbps/keys\" \"$root/etc/xbps.d\"\n"
+	"\tcp /var/db/xbps/keys/*.plist \"$root/var/db/xbps/keys/\"\n"
+	"\tprintf '" ROOT_NVIDIA_IGNORE "' > "
+	"\"$root/etc/xbps.d/" ROOT_NVIDIA_FILE "\"\n"
+	"\tout=$(x -S) || said\n"
+	"fi\n"
+	"if [ -n \"$pin\" ]; then\n"
+	"\tprintf '%s' \"$pin\" > "
+	"\"$root/etc/xbps.d/" INSTALL_BYOL_PIN_FILE "\"\n"
+	"else\n"
+	"\trm -f \"$root/etc/xbps.d/" INSTALL_BYOL_PIN_FILE "\"\n"
+	"fi\n"
+	"out=$(x -n \"$@\") && exit 0\n"
+	"p=$(printf '%s\\n' \"$out\" |\n"
+	"    sed -n \"s/.*Package '\\([^']*\\)' not found.*/\\1/p\" | head -n 1)\n"
+	"[ -n \"$p\" ] || said\n"
+	"printf '%s\\n' \"$out\" >&2\n"
+	"printf 'missing %s\\n' \"$p\"\n"
+	"exit 1\n";
+
+/*
+ * script on mnt, from repo and own, fetched into cache: the base
  * (NULL-terminated), the session essentials, the world's own packages
- * (apps, a comma list) and the sets' packages, from repo.
+ * (apps, a comma list) and the sets' packages, from repo.  script is
+ * packages_script (installed), or check_script (resolved alone) with
+ * pin, its kernel pin ("" none).
  */
 static int
-root_packages(const char *repo, const char *own, const char *const *base,
-    const char *sets, const char *apps, const char *mnt, const char *cache)
+root_packages(const char *script, const char *repo, const char *own,
+    const char *const *base, const char *sets, const char *apps,
+    const char *mnt, const char *cache, const char *pin)
 {
 	const char	*av[FILL_ARGS_MAX + 1];
 	char		*words = NULL, *set, *p, *setlist;
@@ -352,12 +400,14 @@ root_packages(const char *repo, const char *own, const char *const *base,
 
 	av[n++] = "sh";
 	av[n++] = "-c";
-	av[n++] = packages_script;
+	av[n++] = script;
 	av[n++] = "packages";
 	av[n++] = mnt;
 	av[n++] = repo;
 	av[n++] = own;
 	av[n++] = cache;
+	if (pin != NULL)
+		av[n++] = pin;
 	for (i = 0; base[i] != NULL; i++)
 		av[n++] = base[i];
 	for (i = 0; answer_essentials[i] != NULL; i++)
@@ -978,8 +1028,8 @@ fill_root(int argc, char **argv)
 		return (2);
 	}
 	rescue = answer_has_set(sets, "rescue");
-	if (root_packages(repo, own, rescue ? rescue_base : root_base, sets,
-	    apps, mnt, "/var/cache/xbps") != 0)
+	if (root_packages(packages_script, repo, own, rescue ? rescue_base :
+	    root_base, sets, apps, mnt, "/var/cache/xbps", NULL) != 0)
 		return (1);
 	if ((rootfd = open(mnt, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0) {
@@ -2806,6 +2856,65 @@ fill_byol_ct_user(int argc, char **argv)
 }
 
 /* A byol root. */
+/* byol's sets: the plan's, and rescue always: a byol is its own rescue. */
+static char *
+byol_sets(const char *sets)
+{
+	char	*s;
+
+	if (asprintf(&s, "%s%s", sets, answer_has_set(sets, "rescue") ? "" :
+	    ",rescue") < 0) {
+		warn("asprintf");
+		return (NULL);
+	}
+	return (s);
+}
+
+/*
+ * fill check <repo> <own or ""> <scratch root> byol|root <sets> <apps>:
+ * a root's packages, as fill byol or fill root would install them,
+ * resolved alone on the scratch root (check_script): 0 when every one
+ * is in a repository, 1 when not (xbps says which), 2 misuse.
+ */
+static int
+fill_check(int argc, char **argv)
+{
+	const char	*repo, *own, *root, *kind, *apps;
+	char		*sets, cache[PATH_MAX];
+	int		 byol, rc;
+
+	if (argc != 7) {
+		fill_usage();
+		return (2);
+	}
+	repo = argv[1];
+	own = argv[2];
+	root = argv[3];
+	kind = argv[4];
+	apps = argv[6];
+	byol = strcmp(kind, "byol") == 0;
+	if (root[0] != '/' || (own[0] != '\0' && own[0] != '/') ||
+	    (!byol && strcmp(kind, "root") != 0) ||
+	    !answer_valid("repo", repo) ||
+	    !answer_valid("world_packages", argv[5]) ||
+	    !answer_valid("world_apps", apps)) {
+		warnx("fill check: repo, worlds' repo (or none) and scratch "
+		    "root by absolute path, byol or root, package sets, own "
+		    "packages (or none)");
+		return (2);
+	}
+	sets = byol ? byol_sets(argv[5]) : strdup(argv[5]);
+	if (sets == NULL || under(cache, sizeof(cache), root, "cache") != 0) {
+		free(sets);
+		return (1);
+	}
+	rc = root_packages(check_script, repo, own, byol ? byol_base :
+	    answer_has_set(sets, "rescue") ? rescue_base : root_base, sets,
+	    apps, root, cache, byol ? INSTALL_BYOL_PIN : "") != 0 ? 1 : 0;
+	free(sets);
+	return (rc);
+}
+
 static int
 fill_byol(int argc, char **argv)
 {
@@ -2832,14 +2941,11 @@ fill_byol(int argc, char **argv)
 		    "serial console if any");
 		return (2);
 	}
-	/* The rescue set always: a byol is its own rescue. */
-	if (asprintf(&sets, "%s%s", argv[2], answer_has_set(argv[2],
-	    "rescue") ? "" : ",rescue") < 0) {
-		warn("asprintf");
+	if ((sets = byol_sets(argv[2])) == NULL)
 		return (1);
-	}
 	if (under(cache, sizeof(cache), mnt, "var/cache/xbps") != 0 ||
-	    root_packages(repo, "", byol_base, sets, "", mnt, cache) != 0)
+	    root_packages(packages_script, repo, "", byol_base, sets, "", mnt,
+	    cache, NULL) != 0)
 		goto out;
 	if ((rootfd = open(mnt, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0) {
@@ -3060,6 +3166,8 @@ cmd_fill(int argc, char **argv)
 		return (fill_root(argc - 1, argv + 1));
 	if (argc >= 2 && strcmp(argv[1], "byol") == 0)
 		return (fill_byol(argc - 1, argv + 1));
+	if (argc >= 2 && strcmp(argv[1], "check") == 0)
+		return (fill_check(argc - 1, argv + 1));
 	if (argc >= 2 && strcmp(argv[1], "byol-update") == 0)
 		return (fill_byol_update(argc - 1, argv + 1));
 	if (argc >= 2 && strcmp(argv[1], "byol-generated") == 0)

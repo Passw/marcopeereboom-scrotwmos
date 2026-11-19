@@ -150,6 +150,12 @@ struct install_dev {
 /* byol's kernel hook, on the root (installer/plan.c plan_preboot_hook). */
 #define INSTALL_BYOL_HOOK	"/etc/kernel.d/post-install/60-scrotwmos-efi"
 /*
+ * byol's kernel pinned to the 7.3 series, in its root's etc/xbps.d: Void's
+ * linux metapackage and the LTS series ignored (plan.c, fill.c's check).
+ */
+#define INSTALL_BYOL_PIN_FILE	"00-kernel-7.3.conf"
+#define INSTALL_BYOL_PIN	"ignorepkg=linux\nignorepkg=linux6.18\n"
+/*
  * The root's mount option for swmtool ct's disk limits, on byol's kernel
  * command line (doc/design-byol-containers.md, "Disk"): XFS turns no
  * quota on at a remount.  Install writes it; an update adds it
@@ -452,6 +458,7 @@ struct step {
 	int		  ignore_fail;	/* STEP_CMD: a non-zero exit is not fatal */
 	int		  secret;	/* input holds a secret: wipe on free */
 	int		  clean;	/* STEP_CMD: PATH its whole environment */
+	size_t		  undoes;	/* 1 + step undone on failure */
 	int		(*call)(void *);	/* STEP_CALL */
 	void		 *arg;		/* STEP_CALL: the caller's, not freed */
 	int		(*become)(uid_t, gid_t); /* STEP_CMD: child's, or NULL */

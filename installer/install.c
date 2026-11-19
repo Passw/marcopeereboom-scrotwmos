@@ -30,6 +30,7 @@
 #include <sys/prctl.h>
 #include <sys/stat.h>
 
+#include <ctype.h>
 #include <crypt.h>
 #include <err.h>
 #include <fcntl.h>
@@ -375,6 +376,140 @@ backup_resolve(const struct install_answer *ans, const char *disk, int force,
 	return (NULL);
 }
 
+/*
+ * The disk an install may write: a loop device unless allow_real
+ * (death-proofing: a rule that resolved to a real disk cannot destroy it
+ * by accident), never a test fixture's (sysroot), as root, a block
+ * device; the backup disk's the same.  0, or -1, said when say.
+ */
+static int
+install_gates(const char *disk, const char *backup, int allow_real,
+    const char *sysroot, int say)
+{
+	if (!allow_real && (!disk_is_loop(disk) || (backup != NULL &&
+	    !disk_is_loop(backup)))) {
+		if (say) {
+			warnx("refusing to install to %s: it is not loop "
+			    "device.", disk_is_loop(disk) ? backup : disk);
+			warnx("test against file (losetup -fP), or pass "
+			    "--allow-real-disk to install to real disk on "
+			    "purpose.");
+		}
+	} else if (sysroot != NULL) {
+		/* Refused before the root check: a test without root sees it. */
+		if (say)
+			warnx("-S names test fixture: nothing is executed");
+	} else if (geteuid() != 0) {
+		/* The plan partitions and formats a disk; that needs root. */
+		if (say)
+			warnx("install must run as root (it partitions %s)",
+			    disk);
+	} else if (!disk_is_block(disk) || (backup != NULL &&
+	    !disk_is_block(backup))) {
+		if (say)
+			warnx("refusing to install to %s: not block device",
+			    disk_is_block(disk) ? backup : disk);
+	} else
+		return (0);
+	return (-1);
+}
+
+/*
+ * One root's packages resolved by tool's fill check on scratch: kind
+ * "byol" or "root", its sets and apps, from repo and own.  What fails is
+ * said as fill check says it, "missing <package>" or "error <xbps's last
+ * line>", its bytes printable.  0, or -1 said.
+ */
+static int
+packages_root(const char *tool, const char *repo, const char *own,
+    const char *scratch, const char *kind, const char *name,
+    const char *sets, const char *apps)
+{
+	const char *const	av[] = { tool, "fill", "check", repo, own,
+	    scratch, kind, sets, apps != NULL ? apps : "", NULL };
+	char			out[PATH_MAX], why[256] = "", *c;
+	FILE			*f;
+
+	if (sets == NULL)
+		return (0);
+	if (snprintf(out, sizeof(out), "%s/missing", scratch) >=
+	    (int)sizeof(out)) {
+		warnx("%s: too long", scratch);
+		return (-1);
+	}
+	if (run_tool_out("packages", av, NULL, out) == 0)
+		return (0);
+	if ((f = fopen(out, "re")) != NULL) {
+		if (fgets(why, sizeof(why), f) == NULL)
+			why[0] = '\0';
+		why[strcspn(why, "\n")] = '\0';
+		(void)fclose(f);
+	}
+	for (c = why; *c != '\0'; c++)
+		if (!isprint((unsigned char)*c))
+			*c = '?';
+	if (strncmp(why, "missing ", 8) == 0)
+		warnx("packages: %s: %s not in repository; nothing written",
+		    name, why + 8);
+	else if (strncmp(why, "error ", 6) == 0)
+		warnx("packages: %s: %s; nothing written", name, why + 6);
+	else
+		warnx("packages: %s: not checked; nothing written", name);
+	return (-1);
+}
+
+/*
+ * Every root's packages the plan names, resolved against its repository
+ * before the disk is touched: byol's own and its sessions', or each
+ * world's and each VM session's.  A package no repository has would
+ * fail the install halfway, its disk erased.  0, or -1 said.
+ */
+static int
+packages_check(const struct install_answer *a, const char *tool,
+    const char *rel, int byol)
+{
+	char	scratch[] = "/tmp/swm-packages.XXXXXX", *own;
+	size_t	i;
+	int	rc = -1;
+
+	if (asprintf(&own, "%s/" APPLIANCE_REPO_NAME, rel) < 0) {
+		warn("asprintf");
+		return (-1);
+	}
+	if (mkdtemp(scratch) == NULL) {
+		warn("%s", scratch);
+		free(own);
+		return (-1);
+	}
+	if (byol) {
+		if (packages_root(tool, a->repo, "", scratch, "byol", "byol",
+		    a->packages, "") != 0)
+			goto out;
+		for (i = 0; i < a->nsession; i++)
+			if (packages_root(tool, a->repo, own, scratch, "root",
+			    a->session[i].name, a->session[i].packages,
+			    a->session[i].apps) != 0)
+				goto out;
+	} else {
+		for (i = 0; i < a->nworld; i++)
+			if (packages_root(tool, a->repo, own, scratch, "root",
+			    a->world[i].name, a->world[i].packages,
+			    a->world[i].apps) != 0)
+				goto out;
+		for (i = 0; i < a->nvm; i++)
+			if (packages_root(tool, a->repo, own, scratch, "root",
+			    a->vm[i].name, a->vm[i].packages,
+			    a->vm[i].apps) != 0)
+				goto out;
+	}
+	rc = 0;
+out:
+	if (fill_dir_gone(scratch) != 0)
+		warnx("%s: not removed", scratch);
+	free(own);
+	return (rc);
+}
+
 int
 cmd_install(int argc, char **argv)
 {
@@ -579,6 +714,18 @@ cmd_install(int argc, char **argv)
 		warnx("no release directory beside swmtool, or no swmtool");
 		goto out;
 	}
+	/*
+	 * What needs no secret, checked before any is asked or the phone
+	 * offered codes, on a disk the gates will pass (they say why not
+	 * after the passwords, which a test without root checks): byol's
+	 * tree in the release (with none the install would erase the disk
+	 * and then fail), and every package the plan names in its
+	 * repository (one missing would fail the fill with the disk erased).
+	 */
+	if (!dry && install_gates(disk, backup, allow_real, sysroot, 0) == 0 &&
+	    ((!worlds && byol_release_why(rel, ans.nsession > 0) != 0) ||
+	    packages_check(&ans, self, rel, !worlds) != 0))
+		goto out;
 
 	/*
 	 * byol is always encrypted, by its one password: the login's, its
@@ -799,34 +946,8 @@ cmd_install(int argc, char **argv)
 	if (dry) {
 		plan_render(&plan, stdout);
 		rc = 0;
-	} else if (!allow_real && (!disk_is_loop(disk) || (backup != NULL &&
-	    !disk_is_loop(backup)))) {
-		/*
-		 * Death-proofing: the executor partitions and formats.  By
-		 * default it will only do that to a loop device -- a file
-		 * standing in for a disk -- so a rule that resolved to a real
-		 * disk cannot destroy it by accident.  A real install opts in
-		 * with --allow-real-disk, deliberately.
-		 */
-		warnx("refusing to install to %s: it is not loop device.",
-		    disk_is_loop(disk) ? backup : disk);
-		warnx("test against file (losetup -fP), or pass "
-		    "--allow-real-disk to install to real disk on purpose.");
-	} else if (sysroot != NULL) {
-		/*
-		 * The disk was chosen from a fixture: nothing may run on it.
-		 * Refused before the root check, so a test without root sees
-		 * it.
-		 */
-		warnx("-S names test fixture: nothing is executed");
-	} else if (geteuid() != 0) {
-		/* The plan partitions and formats a disk; that needs root. */
-		warnx("install must run as root (it partitions %s)", disk);
-	} else if (!disk_is_block(disk) || (backup != NULL &&
-	    !disk_is_block(backup))) {
-		/* Verify the target is really a block device, not a name. */
-		warnx("refusing to install to %s: not block device",
-		    disk_is_block(disk) ? backup : disk);
+	} else if (install_gates(disk, backup, allow_real, sysroot, 1) != 0) {
+		/* Said: the disk this install may not write. */
 	} else if (worlds && (appliance_passwords(&app, wpassfile, batch) != 0 ||
 	    (fwlater && machine_firmware(&ans, &t, &app, &calls, &plan) != 0) ||
 	    provision_check(&app.in) != 0 ||
@@ -838,11 +959,6 @@ cmd_install(int argc, char **argv)
 		 * claimed or touched.  Last, dom0's TOTP codes offered: the
 		 * phone takes them and the TPM seals them now, so provision
 		 * lays them with keys.wrap.
-		 */
-	} else if (!worlds && byol_release_why(rel, ans.nsession > 0) != 0) {
-		/*
-		 * byol's tree, from the release: with none, the install would
-		 * erase the disk and then fail.  Refused before the disk.
 		 */
 	} else if ((diskfd = disk_claim(disk, diskseq, worlds)) < 0 ||
 	    (backup != NULL && (backupfd = disk_claim(backup, backupseq,

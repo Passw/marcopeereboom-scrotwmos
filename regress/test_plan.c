@@ -172,7 +172,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_rc;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(82);
+	tally_plan(83);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -230,6 +230,31 @@ main(void)
 		    strcmp(p.step[i_fmt].argv[5], EI) == 0,
 		    "the ESP is vfat, on vda1, its volume id pinned; the swap, "
 		    "vda2, filled");
+	}
+	/*
+	 * A failed install leaves nothing mounted or open: the target's
+	 * unmount undoes its mount, the mapper's close its open.
+	 */
+	{
+		size_t	k, u;
+		int	um = 0, cl = 0, other = 0;
+
+		for (k = 0; k < p.n; k++) {
+			if ((u = p.step[k].undoes) == 0)
+				continue;
+			if (strcmp(p.step[k].desc, "unmount target") == 0)
+				um = strcmp(p.step[u - 1].desc,
+				    "mount root") == 0;
+			else if (strcmp(p.step[k].desc,
+			    "close encrypted root") == 0)
+				cl = strcmp(p.step[u - 1].desc,
+				    "open encrypted root") == 0;
+			else
+				other = 1;
+		}
+		tally_check(um && cl && !other,
+		    "the target's unmount and the mapper's close run after a "
+		    "failure too");
 	}
 	i_mkroot = find_cmd(&p, "mkfs.xfs");
 	tally_check(i_mkroot >= 0 &&

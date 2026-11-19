@@ -331,10 +331,70 @@ step_fail(const char *fmt, ...)
 		    step_what, why);
 }
 
+/*
+ * One step run: a write, a call, or a command, the command tried again
+ * when it opts in (retries).  Its secret input wiped once consumed.  0,
+ * or non-zero: failed.
+ */
+static int
+step_run(struct step *s)
+{
+	int	rc, try;
+
+	if (s->kind == STEP_WRITE)
+		return (write_file(s));
+	if (s->kind == STEP_CALL)
+		return (s->call(s->arg));
+	/*
+	 * Retry a command that opts in: unmounting a tree the previous
+	 * chroot step just left can hit a transient EBUSY while the kernel
+	 * finishes releasing it.  A few short waits, not a lazy unmount that
+	 * would leave the loop device busy for the caller.
+	 */
+	for (try = 0; ; try++) {
+		rc = run_cmd(s, s->clean ? tool_envp : environ);
+		if (rc == 0 || try >= s->retries)
+			break;
+		{
+			struct timespec ts = { 0, 300000000 };
+
+			(void)nanosleep(&ts, NULL);
+		}
+	}
+	/*
+	 * The secret (a passphrase) is done the instant the command has
+	 * consumed it -- wipe it now, not later.
+	 */
+	if (s->secret && s->input != NULL) {
+		size_t	n = strlen(s->input);
+
+		(void)munlock(s->input, n + 1);
+		explicit_bzero(s->input, n);
+		free(s->input);
+		s->input = NULL;
+	}
+	return (rc);
+}
+
+/* A teardown step that failed: its command, to run by hand. */
+static void
+step_left(const struct step *s)
+{
+	char	cmd[512] = "";
+	size_t	j;
+
+	for (j = 0; s->argv != NULL && s->argv[j] != NULL; j++) {
+		if (j > 0)
+			(void)strlcat(cmd, " ", sizeof(cmd));
+		(void)strlcat(cmd, s->argv[j], sizeof(cmd));
+	}
+	warnx("%s: not done; run: %s", s->desc, cmd);
+}
+
 int
 plan_execute(struct plan *p)
 {
-	size_t	i;
+	size_t	i, failed;
 	int	nhead, own = !step_on(), rc = -1;
 
 	/*
@@ -369,10 +429,24 @@ plan_execute(struct plan *p)
 		nhead = p->step[i].heading != NULL;
 	if (own)
 		step_begin(plan_steps(p));
-	for (i = 0; i < p->n; i++) {
+	for (i = 0, failed = 0; i < p->n; i++) {
 		struct step	*s = &p->step[i];
-		int		 try;
 
+		/*
+		 * After a failure only the teardown runs: each step that
+		 * undoes one before the failure (a mount, a mapper), so the
+		 * same install runs again.  One that fails is said, with its
+		 * command, for a hand to run.
+		 */
+		if (failed) {
+			if (s->undoes == 0 || s->undoes >= failed)
+				continue;
+			log_file("step %zu: %s (after failure)\n", i + 1,
+			    s->desc);
+			if (step_run(s) != 0)
+				step_left(s);
+			continue;
+		}
 		if (!nhead)
 			step_next("%s", s->desc);
 		else {
@@ -380,41 +454,7 @@ plan_execute(struct plan *p)
 				step_next("%s", s->heading);
 			log_file("step %zu: %s\n", i + 1, s->desc);
 		}
-		if (s->kind == STEP_WRITE) {
-			rc = write_file(s);
-		} else if (s->kind == STEP_CALL) {
-			rc = s->call(s->arg);
-		} else {
-			/*
-			 * Retry a command that opts in: unmounting a tree the
-			 * previous chroot step just left can hit a transient
-			 * EBUSY while the kernel finishes releasing it.  A few
-			 * short waits, not a lazy unmount that would leave the
-			 * loop device busy for the caller.
-			 */
-			for (try = 0; ; try++) {
-				rc = run_cmd(s, s->clean ? tool_envp : environ);
-				if (rc == 0 || try >= s->retries)
-					break;
-				{
-					struct timespec ts = { 0, 300000000 };
-
-					(void)nanosleep(&ts, NULL);
-				}
-			}
-			/*
-			 * The secret (a passphrase) is done the instant the
-			 * command has consumed it -- wipe it now, not later.
-			 */
-			if (s->secret && s->input != NULL) {
-				size_t	n = strlen(s->input);
-
-				(void)munlock(s->input, n + 1);
-				explicit_bzero(s->input, n);
-				free(s->input);
-				s->input = NULL;
-			}
-		}
+		rc = step_run(s);
 		if (rc != 0 && s->ignore_fail) {
 			/* Best-effort step (e.g. tearing down a stale mapper). */
 			log_file("      (non-fatal: step %zu, %s, failed; "
@@ -427,11 +467,13 @@ plan_execute(struct plan *p)
 				step_fail("%s", s->desc);
 			else
 				step_fail(NULL);
-			goto out;
+			/* A teardown of its own: its command, for a hand. */
+			if (s->undoes != 0)
+				step_left(s);
+			failed = i + 1;
 		}
 	}
-	rc = 0;
- out:
+	rc = failed ? -1 : 0;
 	if (own)
 		step_end();
 	return (rc);

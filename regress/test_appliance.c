@@ -14613,15 +14613,26 @@ install_loop(struct built *b)
 		    "    chmod 0755 \"${11}\" ;;\n"
 		    "home|share|kernels) exec '%s' fill \"$2\" \"$3\" "
 		    "\"$4\" ;;\n"
+		    "check) exit 0 ;;\n"
 		    "*) exit 2 ;;\n"
 		    "esac\n", swmtool);
 		puts_to(fill, buf, 0755);
+		/* fill-nopkg: its check finds a package no repository has. */
+		at("fill-nopkg", q, sizeof(q));
+		(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"
+		    "[ \"$2\" = check ] || exec '%s' \"$@\"\n"
+		    "echo \"ERROR: Package 'nosuchpkg' not found in repository "
+		    "pool.\" >&2\n"
+		    "echo missing nosuchpkg\n"
+		    "exit 1\n", fill);
+		puts_to(q, buf, 0755);
 		at("fill-bad", q, sizeof(q));
 		puts_to(q, "#!/bin/sh\ncase \"$2\" in root|jail) exit 1;; esac\n"
 		    "exit 0\n", 0755);
 		/* fill-hold: says it runs, then holds its image till killed. */
 		at("hold.ready", p, sizeof(p));
 		(void)snprintf(buf, sizeof(buf), "#!/bin/sh\n"
+		    "[ \"$2\" = check ] && exit 0\n"
 		    "touch '%s' && exec sleep 600\n", p);
 		at("fill-hold", q, sizeof(q));
 		puts_to(q, buf, 0755);
@@ -14654,7 +14665,12 @@ install_loop(struct built *b)
 			    install("i.conf", "pw", "relbad", "fill",
 			    "l3", 0) == INSTALL_EXIT_UNWRITTEN &&
 			    untouched(dev) &&
-			    logged("l3", "not signed by release key");
+			    logged("l3", "not signed by release key") &&
+			    install("i.conf", "pw", "rel", "fill-nopkg",
+			    "l3p", 0) == INSTALL_EXIT_UNWRITTEN &&
+			    untouched(dev) &&
+			    logged("l3p", "packages: ab: nosuchpkg not in "
+			    "repository; nothing written");
 			/* Held by another, the way a mount holds it. */
 			if (ok && (hold = open(dev, O_RDONLY | O_EXCL |
 			    O_CLOEXEC)) >= 0) {

@@ -211,10 +211,11 @@ main(void)
 	struct sigaction	sa;
 	struct plan		p;
 	char			dir[] = "/tmp/exec.XXXXXX";
-	char			fpath[64], marker[64], sink[64];
+	char			fpath[64], marker[64], marker2[64];
+	char			sink[64];
 	struct stat		st;
 
-	tally_plan(40);
+	tally_plan(41);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -225,6 +226,7 @@ main(void)
 		err(1, "mkdtemp");
 	(void)snprintf(fpath, sizeof(fpath), "%s/hello", dir);
 	(void)snprintf(marker, sizeof(marker), "%s/marker", dir);
+	(void)snprintf(marker2, sizeof(marker2), "%s/marker2", dir);
 	(void)snprintf(sink, sizeof(sink), "%s/sink", dir);
 
 	/*
@@ -267,6 +269,26 @@ main(void)
 	tally_check(stat(marker, &st) != 0,
 	    "the step after the failure did not run");
 	plan_free(&p);
+
+	/*
+	 * After a failure only the teardown runs, and only of a step that
+	 * ran before it: a failed install leaves nothing mounted or open,
+	 * and undoes nothing it never did.
+	 */
+	memset(&p, 0, sizeof(p));
+	add_cmd(&p, "made", NULL, "true", (char *)NULL);
+	add_cmd(&p, "fail", NULL, "sh", "-c", "exit 3", (char *)NULL);
+	add_cmd(&p, "never made", NULL, "true", (char *)NULL);
+	add_cmd(&p, "would mark", NULL, "touch", marker, (char *)NULL);
+	add_cmd(&p, "undo made", NULL, "touch", marker2, (char *)NULL);
+	p.step[p.n - 1].undoes = 1;
+	add_cmd(&p, "undo never made", NULL, "touch", marker, (char *)NULL);
+	p.step[p.n - 1].undoes = 3;
+	tally_check(plan_execute(&p) == -1 && stat(marker, &st) != 0 &&
+	    stat(marker2, &st) == 0,
+	    "after a failure the teardown of what ran runs, the rest not");
+	plan_free(&p);
+	(void)unlink(marker2);
 
 	/* A command is fed its input on stdin. */
 	memset(&p, 0, sizeof(p));
