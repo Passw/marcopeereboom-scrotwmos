@@ -7820,8 +7820,8 @@ world_legs(char *espdev, const char *efi, const char *store)
 
 	/*
 	 * Its NICs, read as an install reads them: the world added's record
-	 * of the one with no ROM image, approved; none of the card with a
-	 * ROM; none made for the world that opened -- one file in all.
+	 * of the one with no ROM image, approved at install; none of the card
+	 * with a ROM; none made for the world that opened -- one file in all.
 	 */
 	TEST("swmtool world add: its record of each NIC with no ROM, its alone");
 	{
@@ -7855,6 +7855,7 @@ world_legs(char *espdev, const char *efi, const char *store)
 		    (gfd = open(gd, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0 &&
 		    gpu_rom_rec_read(gfd, m2, &nid[0], &rec) == 0 &&
 		    gpu_rom_judge(0, &rec, &seen, NULL) == GPU_ROM_APPROVED &&
+		    rec.how == GPU_ROM_HOW_INSTALL &&
 		    gpu_rom_rec_read(gfd, m2, &nid[1], &rec) == 1 &&
 		    gpu_rom_rec_read(gfd, m0, &nid[0], &rec) == 1 &&
 		    (d = opendir(gd)) != NULL;
@@ -15030,9 +15031,10 @@ install_loop(struct built *b)
 		/*
 		 * The NICs (SWM_SYS, nic_sys): each world's record of the one
 		 * with no ROM image, which the monitor's reader opens under its
-		 * master and the probe's "no ROM image" finds approved; none of
-		 * the card with a ROM, which F9 asks at its first use; the
-		 * directory root's, 0700, as the monitor opens it.
+		 * master and the probe's "no ROM image" finds approved at
+		 * install; none of the card with a ROM, which F9 asks at its
+		 * first use; the directory root's, 0700, as the monitor opens
+		 * it.
 		 */
 		TEST("the NICs: each world's record of no ROM, none of a ROM");
 		{
@@ -15066,6 +15068,7 @@ install_loop(struct built *b)
 				ok = gpu_rom_rec_read(gfd, master[k], &nid[0],
 				    &rec) == 0 && gpu_rom_judge(0, &rec, &seen,
 				    NULL) == GPU_ROM_APPROVED &&
+				    rec.how == GPU_ROM_HOW_INSTALL &&
 				    gpu_rom_rec_read(gfd, master[k], &nid[1],
 				    &rec) == 1;
 			if (gfd >= 0)

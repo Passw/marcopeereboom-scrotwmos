@@ -2125,13 +2125,13 @@ swmdata_make(struct prov_keys *k)
  * Each world's record of each NIC found with no ROM image (in->nic), for
  * the worlds made -- an install's every one, an add's one -- sealed under
  * its master into swmdata's SESSION_GPU_DIR, root's, 0700, as F9's
- * approval seals one: its first boot's probe reads "no ROM image" and
- * finds it approved.  Then the devices approved at install: each ROM's
- * record (in->rom) as F9's, each NIC's (in->nicrec, KEYS_BLOB_NIC) as
- * F5's; the monitor's start applies them (monitor_nic_here) before any
- * session.  An install's into its swmdata, before its images;
- * an add's into swmdata_dir, past keys.wrap (provision); neither, none.
- * 0, or -1.
+ * approval seals one, approved at install (F9 says so): its first boot's
+ * probe reads "no ROM image" and finds it approved.  Then the devices
+ * approved at install: each ROM's record (in->rom) as F9's, each NIC's
+ * (in->nicrec, KEYS_BLOB_NIC) as F5's; the monitor's start applies them
+ * (monitor_nic_here) before any session.  An install's into its swmdata,
+ * before its images; an add's into swmdata_dir, past keys.wrap
+ * (provision); neither, none.  0, or -1.
  */
 static int
 nic_records(struct prov_keys *k, const struct prov_install *in)
@@ -2173,6 +2173,7 @@ nic_records(struct prov_keys *k, const struct prov_install *in)
 			rec.id = in->nic[i];
 			rec.src = GPU_ROM_SRC_NONE;
 			rec.when = (uint64_t)in->stamp.tv_sec;
+			rec.how = GPU_ROM_HOW_INSTALL;
 			gpu_rom_rec_pack(&rec, pt);
 			if (gpu_rom_ident(&rec.id, ident, sizeof(ident)) != 0 ||
 			    seal_into(gfd, name, k->master[w], KEYS_BLOB_GPU,
