@@ -29,7 +29,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=32
+PLAN=33
 
 BD=${1:?usage: test_ttd.sh <builddir>}
 SW=$BD/installer/swmtool
@@ -301,6 +301,22 @@ start && "$SW" tt status > "$W/st" 2>&1 &&
     grep -qx "time travel: off" "$W/st" &&
     pass "off kept across ttd's restart" ||
     { sed 's/^/    /' "$W/st"; fail "off lost across the restart"; }
+
+# --- trim: what the root deleted back to the store, at ttd's first pass ---
+stop
+dd if=/dev/urandom of="$W/root/t" bs=1M count=256 conv=fsync status=none &&
+    rm "$W/root/t" && sync
+_u=$(df --output=used -B1M /swmdata | tail -n 1)
+start
+_i=0
+while [ "$(df --output=used -B1M /swmdata | tail -n 1)" -gt $((_u - 200)) ] &&
+    [ $_i -lt 40 ]; do
+	sleep 0.5; _i=$((_i + 1))
+done
+[ "$(df --output=used -B1M /swmdata | tail -n 1)" -le $((_u - 200)) ] &&
+    grep -q "FITRIM: [0-9]* MiB back to the store" "$W/ttd.log" &&
+    pass "trim: a deleted file's 256 MiB back to the store" ||
+    { sed 's/^/    /' "$W/ttd.log"; fail "trim: the store kept them"; }
 
 # --- full: under 1% free, the root before the rollback deleted ---
 _t=$(df --output=size -B1 /swmdata | tail -n 1)

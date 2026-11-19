@@ -35,6 +35,9 @@
 #include "installer/install.h"		/* PLAN_STORE_* */
 #include "bin/ttd/ttd.h"
 
+#include <linux/fs.h>		/* FITRIM */
+
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/socket.h>
@@ -47,6 +50,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <mntent.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -60,6 +64,7 @@
 
 static volatile sig_atomic_t	quit;
 static int			store_fd = -1;
+static int			root_fd = -1;	/* the root's mount, FITRIM's */
 
 static uint64_t
 ttd_now_ms(void *arg)
@@ -242,6 +247,30 @@ static const struct tt_host	ttd_host = {
 };
 
 /*
+ * The directory the root (dev) is mounted at, opened: a byol's /, a
+ * test's own.  -1 (said) when none is.
+ */
+static int
+ttd_root_dir(dev_t dev)
+{
+	struct mntent	*m;
+	struct stat	 st;
+	FILE		*f;
+	int		 fd = -1;
+
+	if ((f = setmntent("/proc/self/mounts", "re")) == NULL)
+		return (-1);
+	while (fd < 0 && (m = getmntent(f)) != NULL)
+		if (stat(m->mnt_dir, &st) == 0 && st.st_dev == dev)
+			fd = open(m->mnt_dir, O_RDONLY | O_DIRECTORY |
+			    O_CLOEXEC);
+	(void)endmntent(f);
+	if (fd < 0)
+		warnx("ttd: the root is not mounted: no FITRIM");
+	return (fd);
+}
+
+/*
  * The store, and the root as libtt's one home: its dm-linear's name (a
  * point's suspend, dom0's), its image's fd (the clone's source) and node.
  * 0, or -1 said.
@@ -264,6 +293,7 @@ ttd_root(struct dmcrypt *dc, struct tt_dev *d)
 		return (-1);
 	}
 	dc->dev = st.st_rdev;
+	root_fd = ttd_root_dir(st.st_rdev);
 	memset(d, 0, sizeof(*d));
 	d->slot = 0;
 	d->session = TTD_SESSION;
@@ -305,6 +335,35 @@ ttd_busy(const struct helper_tm_status *st)
 	return (st->make == HELPER_TM_MAKE_RUNNING ||
 	    st->now == HELPER_TM_MAKE_RUNNING ||
 	    st->open == HELPER_TM_OPEN_RUNNING);
+}
+
+/*
+ * The root's FITRIM, once an hour when no point or mount runs, before
+ * libtt's space check: what the root deleted goes back to
+ * the store, unless a point holds it.
+ */
+static void
+ttd_trim(struct tt *t)
+{
+	static time_t			trimmed = -1;
+	static struct helper_tm_status	st;
+	struct fstrim_range		r;
+	time_t				hour = time(NULL) / 3600;
+
+	if (root_fd < 0 || hour == trimmed)
+		return;
+	memset(&st, 0, sizeof(st));
+	tt_status(t, TTD_SESSION, 0, &st);
+	if (ttd_busy(&st))
+		return;
+	trimmed = hour;
+	memset(&r, 0, sizeof(r));
+	r.len = UINT64_MAX;
+	if (ioctl(root_fd, FITRIM, &r) != 0)
+		warn("ttd: the root's FITRIM");
+	else
+		warnx("ttd: the root's FITRIM: %llu MiB back to the store",
+		    (unsigned long long)(r.len >> 20));
 }
 
 /* A point of the status mounted: 1, or 0. */
@@ -565,6 +624,7 @@ main(int argc, char *argv[])
 			ttd_client(s, t);
 		/* Each pass: no SIGCHLD to miss. */
 		ttd_reap(t);
+		ttd_trim(t);
 		tt_tick(t);
 	}
 	ttd_end(t);
