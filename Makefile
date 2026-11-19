@@ -232,9 +232,10 @@ check-seat.needs = swm-wl libsession libcompat
 # The musl dom0 swm-wl and swm-vmm the dom0 legs run are built in their
 # root (musl-dom0).  test_appliance's place leg boots the backup VM
 # (BACKUP_VM): its blob signed and indexed under the kernel key, and the
-# pin, made again when the key changes.
+# pin, made again when the key changes.  The byol legs (test_byol_totp
+# and the rest) lay the stubs on the TEST key (TEST_STUBS).
 check-root.needs = libswm libbus libsession libcompat libkeys agent \
-    swm-ntp swm-wl scrotwmd swmtool musl-dom0 $(BACKUP_VM)
+    swm-ntp swm-wl scrotwmd swmtool musl-dom0 $(BACKUP_VM) $(TEST_STUBS)
 
 # The guest agent: scrotwmd, static, linked in the musl root against
 # the dom0 prefix (the musl root section, below).  The blob and

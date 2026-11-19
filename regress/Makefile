@@ -888,12 +888,18 @@ $(B)/test_dhcp_link: private cmd_cc = $(CC) $(CFLAGS) -DSWM_DOM0_DHCP -DNET_DHCP
 $(B)/test_dhcp_link: test_dhcp_link.c e2e.c e2e.h ../lib/libsession/net_dhcp.c ../lib/libsession/net_dhcp.h $(LIBSESSION) $(LIBCOMPAT) FORCE | $(B)
 	$(call if_changed,cc)
 
-# swm-ntp's own code, against the objects make swm-ntp built; the
-# kernel's calls stubbed by --wrap (test_swm_ntp.c says which).
+# swm-ntp's own code, against swm-ntp's objects; the kernel's calls
+# stubbed by --wrap (test_swm_ntp.c says which).  The objects are
+# swm-ntp's own make, as an archive is its library's: made on a tree
+# that never made swm-ntp, and again as its sources are now.  Its make
+# writes an object only when it changes (if_changed).
 NTP_OBJ = $(BUILDDIR)/bin/swm-ntp
 NTP_OBJS = $(NTP_OBJ)/swm_ntp.o $(NTP_OBJ)/compat.o $(NTP_OBJ)/pledge.o \
 	$(NTP_OBJ)/v_config.o $(NTP_OBJ)/v_log.o $(NTP_OBJ)/v_imsg.o \
 	$(NTP_OBJ)/v_imsg-buffer.o
+$(NTP_OBJS) &: FORCE
+	@$(MAKE) -s --no-print-directory -C ../bin/swm-ntp \
+	    BUILDDIR=$(BUILDDIR) $(NTP_OBJS)
 NTP_CFLAGS = -D_GNU_SOURCE -I../bin/swm-ntp -I../bin/swm-ntp/compat -I../bin/swm-ntp/VENDOR \
 	-include ../bin/swm-ntp/compat/compat.h
 NTP_WRAP = -Wl,--wrap=ioctl,--wrap=open,--wrap=adjtimex,--wrap=clock_gettime \
