@@ -29,7 +29,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=31
+PLAN=32
 
 BD=${1:?usage: test_ttd.sh <builddir>}
 SW=$BD/installer/swmtool
@@ -136,9 +136,11 @@ until_file() {	# path: wait up to 30 s for it
 	while [ ! -e "$1" ] && [ $_i -lt 60 ]; do sleep 0.5; _i=$((_i + 1)); done
 	[ -e "$1" ]
 }
-until_gone() {	# path: wait up to 30 s for it to go
+until_gone() {	# path [s]: wait up to s (30) seconds for it to go
 	_i=0
-	while [ -e "$1" ] && [ $_i -lt 60 ]; do sleep 0.5; _i=$((_i + 1)); done
+	while [ -e "$1" ] && [ $_i -lt $((${2:-30} * 2)) ]; do
+		sleep 0.5; _i=$((_i + 1))
+	done
 	[ ! -e "$1" ]
 }
 until_points() {	# n: wait up to 60 s for n points
@@ -299,6 +301,17 @@ start && "$SW" tt status > "$W/st" 2>&1 &&
     grep -qx "time travel: off" "$W/st" &&
     pass "off kept across ttd's restart" ||
     { sed 's/^/    /' "$W/st"; fail "off lost across the restart"; }
+
+# --- full: under 1% free, the root before the rollback deleted ---
+_t=$(df --output=size -B1 /swmdata | tail -n 1)
+_a=$(df --output=avail -B1 /swmdata | tail -n 1)
+[ -f /swmdata/images/root.prev.img ] &&
+    fallocate -l $((_a - _t / 200)) /swmdata/fill && sync &&
+    until_gone /swmdata/images/root.prev.img 90 &&
+    [ -f /swmdata/images/root.img ] &&
+    pass "full: the root before the rollback deleted, the root kept" ||
+    { sed 's/^/    /' "$W/ttd.log"; fail "full: root.prev.img kept"; }
+rm -f /swmdata/fill
 
 # --- end: SIGTERM, the root not left suspended ---
 "$SW" tt on > /dev/null 2>&1

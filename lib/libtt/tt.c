@@ -1282,7 +1282,8 @@ monitor_points_child(struct tt *t, uint64_t now)
 
 /*
  * The 1% rule, once a minute: the store's free bytes kept for F11, and
- * under 1% free a copy killed, else every point dropped.  1 it acted.
+ * under 1% free a copy killed, else the host's own freed (store_full)
+ * and every point dropped.  1 it acted.
  */
 static int
 monitor_points_room(struct tt *t, uint64_t now)
@@ -1309,6 +1310,8 @@ monitor_points_room(struct tt *t, uint64_t now)
 		t->point_room_ms = 0;
 		return (1);
 	}
+	if (t->host.store_full != NULL)
+		t->host.store_full(t->host.arg);
 	monitor_points_drop(t, NULL, "the store is under 1% free", 0);
 	return (1);
 }

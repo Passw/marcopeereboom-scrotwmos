@@ -105,6 +105,11 @@ struct tt_host {
 	 */
 	void			(*open_step)(void *, const char *step);
 	/*
+	 * The store under 1% free, before its points go (monitor_points_room):
+	 * what else the host's store holds freed, NULL nothing.
+	 */
+	void			(*store_full)(void *);
+	/*
 	 * Pinned session i's home label, mapped or not, its name in
 	 * *session: "" none, NULL past the last.
 	 */

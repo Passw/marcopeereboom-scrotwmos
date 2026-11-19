@@ -199,6 +199,20 @@ ttd_vm_reaped(void *arg, int c)
 {
 }
 
+/*
+ * The store under 1% free: the root before a rollback goes, as every
+ * point then does.  A staged one stays: the ESP has its kernels.
+ */
+static void
+ttd_store_full(void *arg)
+{
+	if (unlinkat(store_fd, PLAN_STORE_ROOT_PREV, 0) == 0) {
+		(void)fsync(store_fd);
+		warnx("ttd: the store under 1%% free: the root before the "
+		    "rollback deleted");
+	}
+}
+
 static const struct tt_host	ttd_host = {
 	.now_ms = ttd_now_ms,
 	.clock_synced = ttd_clock_synced,
@@ -219,6 +233,7 @@ static const struct tt_host	ttd_host = {
 	.screen_hash = ttd_screen_hash,
 	.screen_check = ttd_screen_check,
 	.session_ns = ttd_session_ns,
+	.store_full = ttd_store_full,
 	.label = ttd_label,
 	.vm_net = ttd_vm_net,
 	.vm_start = ttd_vm_start,
