@@ -84,7 +84,7 @@ runs && [ ! -s "$W/run.out" ] &&
     pass "service: no nftables service, the rules at once" ||
     fail "service: no nftables service, no run"
 mkdir -p "$W/nft"
-runs && grep -q "nft.conf: its finish flushes the ruleset" "$W/run.out" &&
+runs && grep -q "nft.conf: finish flushes the ruleset" "$W/run.out" &&
     pass "service: nftables on, no conf: said, the rules at once" ||
     fail "service: nftables with no conf" "$(cat "$W/run.out")"
 : > "$W/nft.conf"
