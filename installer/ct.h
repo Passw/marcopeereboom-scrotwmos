@@ -262,12 +262,13 @@ ct_nat_lease_path(char *b, size_t n, const char *user, const char *name)
 	    name);
 }
 /*
- * The users with records (vm_image.c): CT_NAT_DIR's directories of a
- * user's name, sorted, into *users (free(3)): how many, or -1 said.
+ * The users with records (vm_image.c): top's (CT_NAT_DIR, CT_NAT_RUN)
+ * directories of a user's name, sorted, into *users (free(3)): how
+ * many, or -1 said.
  * ct_nat_kind: k, a kind whose dir, dir (n bytes), is user's, for
  * sv_scan of their records.
  */
-int	ct_nat_users(struct vm_name **users);
+int	ct_nat_users(const char *top, struct vm_name **users);
 void	ct_nat_kind(struct sv_kind *k, char *dir, size_t n, const char *user);
 
 /*
@@ -492,8 +493,11 @@ int	ct_subid_starts(const char *buf, size_t len, const char *owner,
  * a file of this pid's, as commonio takes it, so useradd and usermod
  * wait on this as on each other.  One held is waited on, CT_LOCK_TRIES
  * naps of CT_LOCK_NAP_MS at most; one whose pid is no process's is
- * removed, as shadow removes it.  0, or -1 said.
+ * removed, as shadow removes it, under a flock of <file>CT_LOCK_OWN,
+ * swmtool's own: two that saw one stale lock remove it once.  0, or -1
+ * said.
  */
+#define CT_LOCK_OWN	".swmlock"
 #define CT_LOCK_TRIES	30
 #define CT_LOCK_NAP_MS	100
 #define CT_LOCK_PID	24	/* the lock's word, a pid's digits */
@@ -787,6 +791,11 @@ int	ct_user_rm(const char *name, int keep);
  * cgroup; -1 unread (ct_user.c).
  */
 int	ct_cg_populated(const char *dir);
+/*
+ * name's container or run cgroup (CT_CGROUP/<name>/ct, run) holds a
+ * process: 1; 0 neither; -1 unread (ct_user.c).
+ */
+int	ct_cg_up(const char *name);
 /*
  * One request to the place helper, its answer into a (ct_user.c): 0
  * done, or -1 said (its refusal's words).

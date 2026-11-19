@@ -51,7 +51,8 @@
  *   spent     a failed create's range spent and merged: 4000 leave one
  *	       line; ct_range_new's start free in both files, they apart;
  *	       shadow's lock (ct_subid_lock): a dead pid's removed, a live
- *	       one's waited on and refused
+ *	       one's waited on and refused; two waiters on one
+ *	       stale lock hold it in turn
  *   net       vmnat's wire (ct_nat_req_ok), a user's YAML that asks for
  *	       its NICs, root's record of them (vmnat's), the record's
  *	       grants (ct allow -f, -l), a user's port's pin (vm_pins)
@@ -1879,13 +1880,66 @@ fail_once(char **f, size_t *n)
 	return (0);
 }
 
+/*
+ * One round of two waiters on one stale lock: a dead pid's in lock, two
+ * children let go at once by a pipe's end, each holding file's lock
+ * (ct_subid_lock) while it makes mark (O_EXCL) and holds it
+ * T_LOCK_HOLD_MS.  One that found the other's mark, both holding, or
+ * got no lock: 1; each alone 0; -1 not run.
+ */
+#define T_LOCK_ROUNDS	20
+#define T_LOCK_HOLD_MS	20
+static int
+lock_race(const char *file, const char *lock, const char *mark)
+{
+	static const struct timespec	hold = { 0,
+	    T_LOCK_HOLD_MS * 1000000L };
+	pid_t				pid, kid[2];
+	char				c;
+	int				go[2], fd, i, st, both = 0;
+
+	if ((pid = fork()) == 0)
+		_exit(0);
+	(void)waitpid(pid, NULL, 0);
+	(void)unlink(lock);
+	if ((fd = open(lock, O_WRONLY | O_CREAT | O_EXCL, 0600)) < 0)
+		return (-1);
+	(void)dprintf(fd, "%ld", (long)pid);
+	(void)close(fd);
+	if (pipe(go) != 0)
+		return (-1);
+	for (i = 0; i < 2; i++)
+		if ((kid[i] = fork()) == 0) {
+			(void)close(go[1]);
+			(void)read(go[0], &c, 1);
+			if (ct_subid_lock(file) != 0)
+				_exit(2);
+			if ((fd = open(mark, O_WRONLY | O_CREAT | O_EXCL,
+			    0600)) < 0)
+				_exit(1);
+			(void)close(fd);
+			(void)nanosleep(&hold, NULL);
+			(void)unlink(mark);
+			ct_subid_unlock(file);
+			_exit(0);
+		}
+	(void)close(go[0]);
+	(void)close(go[1]);
+	for (i = 0; i < 2; i++)
+		if (kid[i] < 0 || waitpid(kid[i], &st, 0) != kid[i] ||
+		    !WIFEXITED(st) || WEXITSTATUS(st) != 0)
+			both = 1;
+	return (both);
+}
+
 /* Past the 3449 failures a -: line each would take to fill the file. */
 #define T_FAILS	4000
 
 /*
  * A create's range: failures spent and merged, the files no longer for
  * them; the files apart after a crash between their renames; shadow's
- * lock, a stale one removed, a held one waited on and refused.
+ * lock, a stale one removed, a held one waited on and refused, two
+ * waiters on one stale lock in turn.
  */
 static void
 t_spent(void)
@@ -1894,6 +1948,7 @@ t_spent(void)
 	const char	*one = "ct:1073741824:65536\n"
 	    "-spent:1073807360:262144000\n";
 	char		 lock[PATH_MAX + 8], file[PATH_MAX], why[256], *f, *b;
+	char		 mark[PATH_MAX];
 	unsigned long	 s;
 	size_t		 n, bn;
 	pid_t		 pid;
@@ -1947,6 +2002,13 @@ t_spent(void)
 	    "pid holds waited on, then refused, kept (%d)", rc);
 	ct_subid_unlock(file);
 	tally_check(access(lock, F_OK) != 0, "lock: let go");
+	(void)snprintf(mark, sizeof(mark), "%s/held", W);
+	for (i = 0; i < T_LOCK_ROUNDS &&
+	    (rc = lock_race(file, lock, mark)) == 0; i++)
+		;
+	tally_check(i == T_LOCK_ROUNDS, "lock: two waiters on one stale lock "
+	    "hold it in turn, %d rounds (%d at round %d)", T_LOCK_ROUNDS, rc,
+	    i);
 }
 
 /*
@@ -2176,7 +2238,7 @@ main(int argc, char **argv)
 	 * is not root's record, and list -a showed none of its rows.
 	 */
 	(void)umask(022);
-	tally_plan(244);
+	tally_plan(245);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());

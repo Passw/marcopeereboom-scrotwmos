@@ -25,6 +25,7 @@
 #include "installer/ct.h"
 #include "lib/libsession/beneath.h"
 
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 
@@ -583,16 +584,42 @@ subid_lock_stale(const char *lock)
 	    pid > 0 && kill((pid_t)pid, 0) != 0 && errno == ESRCH);
 }
 
+/*
+ * tmp linked to lock, a stale one removed first, under sfd's flock:
+ * two swmtools that saw one stale lock remove it once, never the
+ * other's new one.  link's 0, or -1 with errno.
+ */
+static int
+subid_lock_link(int sfd, const char *tmp, const char *lock)
+{
+	int	rc, e;
+
+	while (flock(sfd, LOCK_EX) != 0)
+		if (errno != EINTR)
+			return (-1);
+	rc = link(tmp, lock);
+	e = errno;
+	if (rc != 0 && e == EEXIST && subid_lock_stale(lock)) {
+		(void)unlink(lock);
+		rc = link(tmp, lock);
+		e = errno;
+	}
+	(void)flock(sfd, LOCK_UN);
+	errno = e;
+	return (rc);
+}
+
 int
 ct_subid_lock(const char *file)
 {
 	static const struct timespec	nap = { 0, CT_LOCK_NAP_MS * 1000000L };
 	char				tmp[PATH_MAX], lock[PATH_MAX];
-	char				pid[CT_LOCK_PID];
-	int				fd, i, rc = -1;
+	char				own[PATH_MAX], pid[CT_LOCK_PID];
+	int				fd, sfd = -1, i, rc = -1;
 
 	(void)snprintf(tmp, sizeof(tmp), "%s.%ld", file, (long)getpid());
 	(void)snprintf(lock, sizeof(lock), "%s.lock", file);
+	(void)snprintf(own, sizeof(own), "%s" CT_LOCK_OWN, file);
 	(void)snprintf(pid, sizeof(pid), "%ld", (long)getpid());
 	(void)unlink(tmp);
 	if ((fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
@@ -609,18 +636,22 @@ ct_subid_lock(const char *file)
 		warn("%s", tmp);
 		goto out;
 	}
-	for (i = 0; (rc = link(tmp, lock)) != 0 && errno == EEXIST &&
-	    i < CT_LOCK_TRIES; i++)
-		if (subid_lock_stale(lock))
-			(void)unlink(lock);
-		else
-			(void)nanosleep(&nap, NULL);
+	if ((sfd = open(own, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC,
+	    0600)) < 0) {
+		warn("%s", own);
+		goto out;
+	}
+	for (i = 0; (rc = subid_lock_link(sfd, tmp, lock)) != 0 &&
+	    errno == EEXIST && i < CT_LOCK_TRIES; i++)
+		(void)nanosleep(&nap, NULL);
 	if (rc != 0 && errno == EEXIST)
 		warnx("%s: held by another useradd, usermod or swmtool: try "
 		    "again", lock);
 	else if (rc != 0)
 		warn("%s", lock);
 out:
+	if (sfd >= 0)
+		(void)close(sfd);
 	(void)unlink(tmp);
 	return (rc);
 }

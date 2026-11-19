@@ -80,7 +80,9 @@
 #	       its range, a second rm -k refused, a later rm of the name
 #	       frees both
 #   cut        a cut create's .new.<name> and range: create of the name
-#	       refused, rm takes both
+#	       refused, rm takes both; one cut past its rename, the wrapper at
+#	       its name too: up, rm refused, root and range kept, a create
+#	       after it a new range; down, rm takes all of it
 #   lock       shadow's lock on /etc/subuid a live pid's: create waits it
 #	       out; held past the wait, refused; its pid dead, removed
 #   nics       lan0 and vmnat0 bridges of the test's own net: create -n
@@ -101,7 +103,8 @@
 #	       same file system with it, that root's start lays its limit;
 #	       a new root's block and inode limits, a write past it refused
 #	       (ENOSPC), list -v, clone keeps it, rm and a cut create's rm
-#	       clear it (no mkfs.xfs or loop: skipped)
+#	       clear it, one cut past its rename, up: rm refused, its
+#	       limit kept (no mkfs.xfs or loop: skipped)
 #
 # usage: make check-root, which runs it in runbox (sh test_ct_boot.sh
 # <builddir>/regress): never bare, the host's cgroups are not its own
@@ -689,6 +692,27 @@ if [ "${2:-}" = inner ]; then
 	res CUTRM "$?"
 	[ -e "$CD/.new.c3" ] || grep -q "^-ct:$_cut:" /etc/subuid /etc/subgid ||
 	    res CUTGONE "yes"
+	# One cut past its rename: the wrapper at its name, its .new.c5
+	# left.  Up: rm refused, root and range kept, a create after it a
+	# range of its own.  Down: rm takes all of it.
+	"$SWMTOOL" ct create c5 img-1 tiny > "$W/cut3.out" 2>&1
+	_r5=$(stat -c %u "$CD/c5/root" 2>/dev/null)
+	mkdir -m 700 "$CD/.new.c5" && echo "${_r5:-0}" > "$CD/.new.c5/range"
+	"$SWMTOOL" ct start c5 > "$W/cut4.out" 2>&1
+	"$SWMTOOL" ct rm c5 > "$W/cut5.out" 2>&1
+	res CUTUPRM "$?"
+	[ -d "$CD/c5/root" ] && [ "$(grep -c "^-ct:$_r5:65536$" /etc/subuid \
+	    /etc/subgid | tr '\n' ' ')" = "/etc/subuid:1 /etc/subgid:1 " ] &&
+	    res CUTUPKEPT "yes"
+	"$SWMTOOL" ct create c6 img-1 tiny > "$W/cut6.out" 2>&1
+	_r6=$(stat -c %u "$CD/c6/root" 2>/dev/null)
+	[ -n "$_r6" ] && [ "$_r6" != "${_r5:-}" ] && res CUTNEWRANGE "yes"
+	"$SWMTOOL" ct stop c5 > /dev/null 2>&1
+	"$SWMTOOL" ct rm c5 > "$W/cut7.out" 2>&1
+	res CUTDOWNRM "$?"
+	[ -e "$CD/c5" ] || [ -e "$CD/.new.c5" ] ||
+	    grep -q "^-ct:$_r5:" /etc/subuid /etc/subgid || res CUTALL "gone"
+	"$SWMTOOL" ct rm c6 > /dev/null 2>&1
 	[ -e "$CD/c1" ] || grep -q "^-ct:$_r1:" /etc/subuid /etc/subgid ||
 	    res RMKGONE "yes"
 	# shadow's lock on /etc/subuid, a live pid's: create waits it out;
@@ -1202,6 +1226,13 @@ if [ "${2:-}" = inner ]; then
 		    cut -d' ' -f2)"
 		"$SWMTOOL" ct rm q9 > "$W/q9rm.out" 2>&1
 		res QCUT "$? $("$B/test_ct" quota "$CD" $((_cq / 65536)))"
+		# q1 cut past its rename, its .new.q1 left, up: rm refused,
+		# its limit kept.
+		"$SWMTOOL" ct start q1 > /dev/null 2>&1
+		mkdir -m 700 "$CD/.new.q1" && echo "${_s:-0}" > "$CD/.new.q1/range"
+		"$SWMTOOL" ct rm q1 > "$W/q1rm.out" 2>&1
+		res QCUTUP "$? $("$B/test_ct" quota "$CD" "$_p" | cut -d' ' -f2)"
+		"$SWMTOOL" ct stop q1 > /dev/null 2>&1
 		"$SWMTOOL" ct rm q1 > /dev/null 2>&1
 		"$SWMTOOL" ct rm q0 > /dev/null 2>&1
 		umount "$CD"
@@ -1212,7 +1243,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=79
+PLAN=81
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
 # runbox's cgroup namespace, its cgroup2 the box's alone; the host's
@@ -1592,6 +1623,19 @@ else
 	cat "$W/cut1.out" "$W/cut2.out"
 	fail "cut create: ${CUTTAKEN:-?}, rm ${CUTRM:-?} ${CUTGONE:-kept}"
 fi
+# a cut create past its rename
+if [ "${CUTUPRM:-0}" != 0 ] && [ "${CUTUPKEPT:-}" = yes ] &&
+    [ "${CUTNEWRANGE:-}" = yes ] && [ "${CUTDOWNRM:-}" = 0 ] &&
+    [ "${CUTALL:-}" = gone ]; then
+	pass "cut create past its rename: up, rm keeps root and range," \
+	    "a create after it a new range; down, rm takes all"
+else
+	cat "$W/cut3.out" "$W/cut4.out" "$W/cut5.out" "$W/cut6.out" \
+	    "$W/cut7.out"
+	fail "cut past rename: up rm ${CUTUPRM:-?} ${CUTUPKEPT:-taken}," \
+	    "new range ${CUTNEWRANGE:-no}, down rm ${CUTDOWNRM:-?}" \
+	    "${CUTALL:-kept}"
+fi
 # shadow's lock
 if [ "${LKWAIT:-}" = 0 ] && [ "${LKHELD:-0}" != 0 ] &&
     [ -z "${LKMADE:-}" ] && grep -q "held by another" "$W/lk2.out" &&
@@ -1891,7 +1935,7 @@ esac
 # disk (doc/design-byol-containers.md, "Disk")
 QL=268435456
 if [ -n "${QSKIP:-}" ]; then
-	skip_note "disk: $QSKIP" 8
+	skip_note "disk: $QSKIP" 9
 else
 	# shellcheck disable=SC2086
 	set -- ${QOFFPRJ:-}
@@ -1926,6 +1970,11 @@ else
 	[ "${QCUT0:-}" = 1048576 ] && [ "$(echo ${QCUT:-})" = "0 0 0 0" ] &&
 	    pass "disk: cut create's rm clears its limit" ||
 	    { cat "$W/q9rm.out"; fail "disk: cut: ${QCUT0:-?}, ${QCUT:-?}"; }
+	# shellcheck disable=SC2086
+	set -- ${QCUTUP:-}
+	[ $# = 2 ] && [ "$1" != 0 ] && [ "$2" = $QL ] &&
+	    pass "disk: cut create past its rename, up: rm refused, its limit kept" ||
+	    { cat "$W/q1rm.out"; fail "disk: cut up: ${QCUTUP:-?}"; }
 fi
 
 tally_done

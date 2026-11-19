@@ -109,6 +109,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "lib/libsession/beneath.h"
 #include "lib/libsession/net_dhcp.h"
 #include "lib/libsession/net_dns.h"
 #include "lib/libsession/net_nat.h"
@@ -680,7 +681,7 @@ nat_recs(struct nat_rec **r)
 	int		 nu, n, i, j, got = 0;
 
 	*r = NULL;
-	if ((nu = ct_nat_users(&u)) < 0)
+	if ((nu = ct_nat_users(CT_NAT_DIR, &u)) < 0)
 		return (-1);
 	for (i = 0; i < nu; i++) {
 		ct_nat_kind(&k, dir, sizeof(dir), u[i].s);
@@ -1413,8 +1414,8 @@ nat_prune(void)
 	struct vm_name		*u;
 	struct dirent		*d;
 	DIR			*dp;
-	static const char	*const top[2] = { CT_NAT_RUN, CT_NAT_DIR };
-	char			 p[PATH_MAX];
+	static const char	*const top[2] = { CT_NAT_DIR, CT_NAT_RUN };
+	char			 p[PATH_MAX], q[PATH_MAX];
 	int			 k, i, j;
 
 	if ((k = nat_recs(&r)) < 0)
@@ -1437,16 +1438,23 @@ nat_prune(void)
 	/*
 	 * A user's directories with no record left gone, a deny's too; the
 	 * rest's group the account's now (nat_user_dir), so a removed
-	 * user's gid, given again, reads none of theirs.
+	 * user's gid, given again, reads none of theirs.  Each top's own
+	 * users, CT_NAT_DIR's first: a lease's directory whose user has no
+	 * record's left goes whole.
 	 */
-	if ((k = ct_nat_users(&u)) > 0) {
-		for (i = 0; i < k; i++)
-			for (j = 0; j < 2; j++) {
-				(void)snprintf(p, sizeof(p), "%s/%s", top[j],
-				    u[i].s);
-				if (rmdir(p) != 0 && errno == ENOTEMPTY)
-					(void)nat_user_dir(top[j], u[i].s);
-			}
+	for (j = 0; j < 2; j++) {
+		if ((k = ct_nat_users(top[j], &u)) <= 0)
+			continue;
+		for (i = 0; i < k; i++) {
+			(void)snprintf(p, sizeof(p), "%s/%s", top[j], u[i].s);
+			if (rmdir(p) == 0 || errno != ENOTEMPTY)
+				continue;
+			(void)snprintf(q, sizeof(q), CT_NAT_DIR "/%s", u[i].s);
+			if (!vm_there(q))
+				(void)remove_beneath(AT_FDCWD, p);
+			else
+				(void)nat_user_dir(top[j], u[i].s);
+		}
 		free(u);
 	}
 	if ((dp = opendir(CT_NAT_KEEP_CG)) == NULL)

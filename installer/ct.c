@@ -382,8 +382,9 @@ ct_clean(const char *name)
 
 /*
  * runit's finish, as root, each time its run ends: what it left -- its
- * cgroup, a NIC's pair its pid 1 never took -- but while a start, clone
- * or rm holds the lock (a start lays it again).
+ * cgroup and what its run step forked there, a NIC's pair its pid 1
+ * never took -- but while a start, clone or rm holds the lock (a start
+ * lays it again).
  */
 static int
 ct_finish(const char *name)
@@ -395,7 +396,8 @@ ct_finish(const char *name)
 		return (0);
 	if (lk < 0)
 		return (1);
-	rc = ct_cg_kill(name, CT_CG_KEEPER) != 0 || ct_cg_clean(name) != 0;
+	rc = ct_cg_kill(name, CT_CG_KEEPER) != 0 ||
+	    ct_cg_kill(name, "run") != 0 || ct_cg_clean(name) != 0;
 	if (ct_conf_of(&ct_kind, name, &c, 0) == 0) {
 		rc |= ct_nics_clean(&c) != 0;
 		ct_conf_free(&c);

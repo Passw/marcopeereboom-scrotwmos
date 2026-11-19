@@ -600,22 +600,18 @@ yaml_new(struct vm_map *m, const char *name, const char *size,
 }
 
 /*
- * from (a directory) copied whole, cp -a, reflinked where it can be, no
- * link followed, as CT_DIR/.new.<name>/root: that directory root's,
- * 0700, made new, start beside it in range, so a cut create's rm frees
- * the range.  The directory takes start's project id, PROJINHERIT, and
- * its limit, disk, before the copy: the copy's files are the root's
- * project's, and one past the limit fails here (doc/design-byol-
- * containers.md, "Disk").  root's fd into *rootfd.  0, or -1 said.
+ * name's own directory, .new.<name> (p_new), made new: root's, 0700,
+ * start in its range file, root's, so a cut create's or clone's rm
+ * takes the range (new_reclaim); start's project id, PROJINHERIT, and
+ * its limit, disk, so what is copied in is the root's project's, and
+ * one past the limit fails (doc/design-byol-containers.md, "Disk").
+ * Its fd, or -1 said.
  */
 static int
-copy_root(const char *from, const char *name, unsigned long start,
-    int64_t disk, int *rootfd)
+new_make(const char *name, unsigned long start, int64_t disk)
 {
-	char		 priv[SV_PATH], src[PATH_MAX], dst[PATH_MAX];
-	char		 r[24];
-	const char	*av[] = { "cp", "-a", "--reflink=auto", src, dst, NULL };
-	int		 pfd;
+	char	priv[SV_PATH], r[24];
+	int	pfd;
 
 	p_new(priv, sizeof(priv), name);
 	if (mkdir(priv, 0700) != 0 || (pfd = open(priv, O_RDONLY |
@@ -624,15 +620,31 @@ copy_root(const char *from, const char *name, unsigned long start,
 		return (-1);
 	}
 	(void)snprintf(r, sizeof(r), "%lu\n", start);
-	if (fill_file_at(pfd, "range", r, strlen(r), 0600) != 0) {
+	if (fill_file_at(pfd, "range", r, strlen(r), 0600) != 0 ||
+	    ct_disk_lay(pfd, priv, ct_prj_of(start), disk, 1) != 0) {
 		(void)close(pfd);
 		return (-1);
 	}
-	if (ct_disk_lay(pfd, priv, ct_prj_of(start), disk, 1) != 0) {
-		(void)close(pfd);
+	return (pfd);
+}
+
+/*
+ * from (a directory) copied whole, cp -a, reflinked where it can be, no
+ * link followed, as root in name's own directory (new_make).  root's fd
+ * into *rootfd.  0, or -1 said.
+ */
+static int
+copy_root(const char *from, const char *name, unsigned long start,
+    int64_t disk, int *rootfd)
+{
+	char		 priv[SV_PATH], src[PATH_MAX], dst[PATH_MAX];
+	const char	*av[] = { "cp", "-a", "--reflink=auto", src, dst, NULL };
+	int		 pfd;
+
+	if ((pfd = new_make(name, start, disk)) < 0)
 		return (-1);
-	}
 	(void)close(pfd);
+	p_new(priv, sizeof(priv), name);
 	(void)snprintf(src, sizeof(src), "%s/.", from);
 	(void)snprintf(dst, sizeof(dst), "%s/root", priv);
 	if (run_tool("cp", av, NULL) != 0 ||
@@ -645,47 +657,100 @@ copy_root(const char *from, const char *name, unsigned long start,
 	return (0);
 }
 
+/* from's range start spent: CT_SPENT's, never given again. */
+static int
+subid_retire(const char *from, unsigned long start)
+{
+	struct subid_io	io;
+
+	if (subid_begin(&io) != 0 || subid_edit(&io, from, CT_SPENT,
+	    start, 1) != 0) {
+		(void)subid_end(&io, 0);
+		return (-1);
+	}
+	return (subid_end(&io, 1));
+}
+
 /*
- * A cut create's or clone's own directory, CT_DIR/.new.<name>: gone,
- * and the range its range file names freed.  1 when there was one, 0
- * not, -1 said.
+ * A user's failed create's or clone's range: its limit gone, the range
+ * spent, never given: merged with the spent one next to it, so failures
+ * leave the files no longer.  *start 0.
+ */
+static void
+range_left(unsigned long *start)
+{
+	disk_clear(*start);
+	(void)subid_retire(CT_RETIRED, *start);
+	*start = 0;
+}
+
+/*
+ * The start in priv's range file, root's (a user's clone's child writes
+ * priv while it copies, never a file of root's), or 0.
+ */
+static unsigned long
+new_range(const char *priv)
+{
+	struct stat	 sb;
+	unsigned long	 start = 0;
+	char		 p[PATH_MAX], *b, *e;
+	size_t		 n;
+	int		 fd;
+
+	(void)snprintf(p, sizeof(p), "%s/range", priv);
+	if ((fd = open(p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+	    O_CLOEXEC)) < 0)
+		return (0);
+	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) || sb.st_uid != 0) {
+		(void)close(fd);
+		return (0);
+	}
+	if (vm_fd_read(fd, p, 32, &b, &n) != 0)
+		return (0);
+	errno = 0;
+	start = strtoul(b, &e, 10);
+	if (errno != 0 || e == b || *e != '\n')
+		start = 0;
+	free(b);
+	return (start);
+}
+
+/*
+ * A cut create's or clone's own directory, .new.<name> (p_new): gone.
+ * The range its range file names is the wrapper's when one at name has
+ * it as its group, rm's to free once that root is gone; else freed, a
+ * user's spent (range_left: a user who mapped it holds the map by a
+ * namespace fd).  1 when there was one, 0 not, -1 said.
  */
 static int
 new_reclaim(const char *name)
 {
-	char		 priv[SV_PATH], p[PATH_MAX], *b, *e;
-	unsigned long	 start = 0;
-	size_t		 n;
+	struct stat	 sb;
+	char		 priv[SV_PATH], p[PATH_MAX];
+	const char	*how = "";
+	unsigned long	 start;
 
 	p_new(priv, sizeof(priv), name);
 	if (!vm_there(priv))
 		return (0);
-	(void)snprintf(p, sizeof(p), "%s/range", priv);
-	if (vm_file_read(p, 32, &b, &n) == 0) {
-		errno = 0;
-		start = strtoul(b, &e, 10);
-		if (errno != 0 || e == b || *e != '\n')
-			start = 0;
-		free(b);
-	}
+	start = new_range(priv);
 	if (remove_beneath(AT_FDCWD, priv) != 0) {
 		warn("%s", priv);
 		return (-1);
 	}
-	/*
-	 * A user's range stays retired (CT_RETIRED, range_new's): a user
-	 * who mapped it holds the map by a namespace fd, so it is never
-	 * given again.  Its range file is not read for its limit either: a
-	 * clone's directory is its child's to write while it copies.
-	 */
-	if (ct_at.user != NULL)
+	(void)snprintf(p, sizeof(p), "%s/%s", ct_at.roots, name);
+	if (lstat(p, &sb) == 0 && S_ISDIR(sb.st_mode) && sb.st_gid == start)
 		start = 0;
-	if (start != 0)
+	if (start != 0 && ct_at.user != NULL) {
+		range_left(&start);
+		how = ", range spent";
+	} else if (start != 0) {
 		disk_clear(start);
-	if (start != 0 && subid_put(ct_at.owner, start, 0) != 0)
-		return (-1);
-	printf("%s: cut create's files removed%s\n", name, start != 0 ?
-	    ", range freed" : "");
+		if (subid_put(ct_at.owner, start, 0) != 0)
+			return (-1);
+		how = ", range freed";
+	}
+	printf("%s: cut create's files removed%s\n", name, how);
 	return (1);
 }
 
@@ -1298,7 +1363,10 @@ ct_down_root(const char *name, unsigned long *start)
 	uid_t		u;
 	int		temp, up;
 
-	if ((up = sv_up(&ct_kind, name, &temp, &s)) != 0) {
+	/* Its runsv down, and nothing of a run left in its cgroups. */
+	if ((up = sv_up(&ct_kind, name, &temp, &s)) == 0)
+		up = ct_cg_up(name);
+	if (up != 0) {
 		warnx("%s: %s", name, up < 0 ? "state unknown" : "up");
 		return (-1);
 	}
@@ -1451,10 +1519,11 @@ rm_locked(const char *name, int keep)
 	size_t				i;
 	int				cut, yaml, rc = 0;
 
-	if ((cut = new_reclaim(name)) < 0)
-		return (1);
+	/* Up, nothing taken: a cut create's leavings neither. */
 	p_ct(p, sizeof(p), name, "");
 	if (vm_there(p) && ct_down_root(name, &start) != 0)
+		return (1);
+	if ((cut = new_reclaim(name)) < 0)
 		return (1);
 	p_ct(p, sizeof(p), name, ".yaml");
 	if (!(yaml = vm_there(p))) {
@@ -1709,13 +1778,14 @@ ct_subid_retire_files(const char *owner)
 /*
  * A user's roots/<name> whose range is not theirs: a create cut between
  * its rename and its claim (subid_claim), its range still CT_RETIRED's.
- * Its root removed, the range left retired, so the name is free again.
- * 1 when there was one, 0 not, -1 said.
+ * Its root removed, the range spent (range_left), so the name is free
+ * again.  1 when there was one, 0 not, -1 said.
  */
 static int
 cut_reclaim(const char *name)
 {
 	struct stat	 sb;
+	unsigned long	 start;
 	char		 p[PATH_MAX];
 	int		 r;
 
@@ -1729,36 +1799,11 @@ cut_reclaim(const char *name)
 		warn("%s", p);
 		return (-1);
 	}
-	printf("%s: cut create's root removed, range %lu retired\n",
+	printf("%s: cut create's root removed, range %lu spent\n",
 	    name, (unsigned long)sb.st_gid);
+	start = sb.st_gid;
+	range_left(&start);
 	return (1);
-}
-
-/* from's range start spent: CT_SPENT's, never given again. */
-static int
-subid_retire(const char *from, unsigned long start)
-{
-	struct subid_io	io;
-
-	if (subid_begin(&io) != 0 || subid_edit(&io, from, CT_SPENT,
-	    start, 1) != 0) {
-		(void)subid_end(&io, 0);
-		return (-1);
-	}
-	return (subid_end(&io, 1));
-}
-
-/*
- * A user's failed create's or clone's range: its limit gone, the range
- * spent, never given: merged with the spent one next to it, so failures
- * leave the files no longer.  *start 0.
- */
-static void
-range_left(unsigned long *start)
-{
-	disk_clear(*start);
-	(void)subid_retire(CT_RETIRED, *start);
-	*start = 0;
 }
 
 /*
@@ -1786,8 +1831,7 @@ user_root_down(const char *name, unsigned long *start, char *why, size_t wn)
 		(void)snprintf(why, wn, "%s: no container", name);
 		return (-1);
 	}
-	(void)snprintf(p, sizeof(p), "%s/%s/ct", ct_at.cgroup, name);
-	if (ct_cg_populated(p) != 0) {
+	if (ct_cg_up(name) != 0) {
 		(void)snprintf(why, wn, "%s: up", name);
 		return (-1);
 	}
@@ -2043,8 +2087,9 @@ clone_copy(const char *src, const char *priv, int pfd, unsigned long from,
  * src's root (theirs, down: user_root_down) copied to roots/<dst> by
  * clone_copy, never by host root; the new range CT_RETIRED's till the
  * root is in place (range_new), then the user's.  Its disk limit src's
- * (disk_of), held to the cap (disk_fits), laid on roots/.new.<dst> before
- * the child copies, so the copy is the new id's.  roots/.new.<dst> the
+ * (disk_of), held to the cap (disk_fits), laid on roots/.new.<dst>
+ * (new_make) before the child copies, so the copy is the new id's.
+ * roots/.new.<dst> the
  * new range's while the child copies, 0700: that range is CT_RETIRED's,
  * no one's to map, so the user, who maps src's, reaches nothing of the
  * copy before its ids move (the child's files are src's till its shift);
@@ -2088,9 +2133,7 @@ ct_place_clone(const char *src, const char *dst, unsigned long *start,
 		(void)snprintf(why, wn, "no range free");
 		goto out;
 	}
-	if (mkdir(priv, 0700) != 0 || (pfd = open(priv, O_RDONLY |
-	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
-	    ct_disk_lay(pfd, priv, ct_prj_of(*start), disk, 1) != 0 ||
+	if ((pfd = new_make(dst, *start, disk)) < 0 ||
 	    fchown(pfd, (uid_t)*start, (gid_t)*start) != 0) {
 		(void)snprintf(why, wn, "%s: %s", priv, strerror(errno));
 		goto undo;

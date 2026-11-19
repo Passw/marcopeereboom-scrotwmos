@@ -686,6 +686,22 @@ ct_cg_populated(const char *dir)
 	return (strstr(b, "populated 1\n") != NULL);
 }
 
+int
+ct_cg_up(const char *name)
+{
+	static const char *const	sub[] = { "ct", "run" };
+	char				p[PATH_MAX];
+	size_t				i;
+	int				up = 0;
+
+	for (i = 0; up == 0 && i < sizeof(sub) / sizeof(sub[0]); i++) {
+		(void)snprintf(p, sizeof(p), "%s/%s/%s", ct_at.cgroup, name,
+		    sub[i]);
+		up = ct_cg_populated(p);
+	}
+	return (up);
+}
+
 /*
  * dir's cgroups emptied (cgroup.kill), waited till "populated 0", then
  * removed children first, depth levels below at most (userboot's
@@ -1126,8 +1142,9 @@ deny_disks(uid_t uid, int n, const unsigned long *start)
  * theirs under way waited out (roots/'s lock), then their ranges
  * retired: none is mapped again.  Then their runsvdir gone, their cgroup
  * killed, every process of their uid killed as them (kill -1), every one
- * left with an id of theirs or their ranges' killed; their place and
- * record gone (-k: roots/ kept, root's alone, 0700).
+ * left with an id of theirs or their ranges' killed, a failed retire
+ * too; then, retired, their place and record gone (-k: roots/ kept,
+ * root's alone, 0700).
  */
 int
 ct_deny(int argc, char **argv)
@@ -1139,7 +1156,7 @@ ct_deny(int argc, char **argv)
 	char			 link[PATH_MAX], up[VM_NAME_MAX + 1];
 	char			 user[VM_USER_MAX + 1], rp[SV_PATH];
 	unsigned long		 start[4096];
-	int			 i, k, lk, force = 0, keep = 0;
+	int			 i, k, lk, retired = 1, force = 0, keep = 0;
 
 	if (argc < 1)
 		goto usage;
@@ -1174,9 +1191,11 @@ ct_deny(int argc, char **argv)
 		return (1);
 	if ((k = deny_starts(user, start, (int)(sizeof(start) /
 	    sizeof(start[0])))) < 0 || ct_subid_retire_files(user) < 0) {
-		warnx("%s: ranges not retired", user);
-		return (1);
+		warnx("%s: ranges not retired: kill goes on", user);
+		retired = 0;
 	}
+	if (k < 0)
+		k = 0;
 	if (lk >= 0)
 		(void)close(lk);
 	/* Their runsvdir: root's files alone, never the user's. */
@@ -1205,6 +1224,9 @@ ct_deny(int argc, char **argv)
 		return (1);
 	}
 	(void)cg_gone(ct_at.cgroup, 3);
+	/* Their place and record stay: deny again retires the ranges. */
+	if (!retired)
+		return (1);
 	(void)snprintf(base, sizeof(base), CT_USERS "/%s", user);
 	deny_disks(r.uid, keep ? 0 : k, start);
 	(void)snprintf(p, sizeof(p), "%s/ct", base);
@@ -1470,9 +1492,9 @@ ct_placed(void)
 			(void)close(lfd);
 			/*
 			 * Its own process group, cp's too: at
-			 * CT_PLACE_COPY_S all of it killed; the range stays
-			 * CT_RETIRED, the next create of the name takes the
-			 * copy's directory.
+			 * CT_PLACE_COPY_S all of it killed; the next create,
+			 * clone or rm of the name takes the copy's directory
+			 * and spends its range (new_reclaim, cut_reclaim).
 			 */
 			(void)setpgid(0, 0);
 			(void)signal(SIGALRM, place_late);

@@ -326,16 +326,16 @@ is_user(const struct dirent *d)
 }
 
 int
-ct_nat_users(struct vm_name **users)
+ct_nat_users(const char *top, struct vm_name **users)
 {
 	struct dirent	**d = NULL;
 	int		  n, i;
 
 	*users = NULL;
-	if ((n = scandir(CT_NAT_DIR, &d, is_user, alphasort)) < 0) {
+	if ((n = scandir(top, &d, is_user, alphasort)) < 0) {
 		if (errno == ENOENT)
 			return (0);
-		warn("%s", CT_NAT_DIR);
+		warn("%s", top);
 		return (-1);
 	}
 	if (n > 0 && (*users = calloc((size_t)n, sizeof(**users))) == NULL)
@@ -370,7 +370,8 @@ vm_text_read(struct vm_text *t, int skip)
 
 	memset(t, 0, sizeof(*t));
 	if (text_add(t, "", 0) == 0 && text_kind(t, &vm_kind, skip) == 0 &&
-	    text_kind(t, &ct_kind, skip) == 0 && (nu = ct_nat_users(&u)) >= 0) {
+	    text_kind(t, &ct_kind, skip) == 0 &&
+	    (nu = ct_nat_users(CT_NAT_DIR, &u)) >= 0) {
 		n = t->nm;
 		for (i = 0, rc = 0; i < nu && rc == 0; i++) {
 			ct_nat_kind(&k, dir, sizeof(dir), u[i].s);
