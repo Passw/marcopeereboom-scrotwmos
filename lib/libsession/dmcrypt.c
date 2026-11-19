@@ -187,6 +187,35 @@ dmcrypt_loop_attach(int ifd, int ro, int *nr_out, int *fd_out)
 	return (rc == 0 ? 0 : -1);
 }
 
+/*
+ * The device-mapper control node, opened once and held: a point suspends
+ * the root of a byol, where ttd lives, and its resume must not walk a
+ * path then.  A child forked inherits it (O_CLOEXEC: no program run);
+ * one that closed it (a point child's closefrom), or whose number now
+ * names another file, opens it again: its device checked by fstat, no
+ * path walked.  The fd, or -1 said.
+ */
+static int
+dmcrypt_control(void)
+{
+	static int	cfd = -1;
+	static dev_t	rdev;
+	struct stat	st;
+
+	if (cfd >= 0 && fstat(cfd, &st) == 0 && S_ISCHR(st.st_mode) &&
+	    st.st_rdev == rdev)
+		return (cfd);
+	if ((cfd = open("/dev/mapper/control", O_RDWR | O_CLOEXEC)) < 0 ||
+	    fstat(cfd, &st) != 0) {
+		warn("dmcrypt: open /dev/mapper/control");
+		if (cfd >= 0)
+			(void)close(cfd);
+		return (cfd = -1);
+	}
+	rdev = st.st_rdev;
+	return (cfd);
+}
+
 /* One try: 0, -1, or 1 the loop taken under it (EBUSY). */
 static int
 loop_attach_once(int ifd, int ro, int *nr_out, int *fd_out)
@@ -519,13 +548,10 @@ dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
 	}
 	dc->img_fd = ifd;			/* keep open: holds the flock */
 
-	cfd = open("/dev/mapper/control", O_RDWR | O_CLOEXEC);
-	if (cfd < 0) {
-		warn("dmcrypt: open /dev/mapper/control");
+	if ((cfd = dmcrypt_control()) < 0)
 		goto fail_loop;
-	}
 	if (dm_create(cfd, dc->name, &dc->dev) != 0)
-		goto fail_cfd;
+		goto fail_loop;
 	if (dm_load(cfd, dc->name, sectors, data_offset, loopdev, key,
 	    keylen, ro) != 0)
 		goto fail_dm;
@@ -538,14 +564,11 @@ dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
 		goto fail_dm;
 	}
 	(void)snprintf(dc->node, sizeof(dc->node), "%s", node_path);
-	(void)close(cfd);
 	return (0);
 
 fail_dm:
 	/* Nothing has opened the device yet; an immediate remove is safe. */
 	(void)dm_remove(cfd, dc->name, 0);
-fail_cfd:
-	(void)close(cfd);
 fail_loop:
 	if (dc->loop_fd >= 0) {
 		(void)ioctl(dc->loop_fd, LOOP_CLR_FD, 0);
@@ -573,9 +596,7 @@ dmcrypt_close(struct dmcrypt *dc)
 		dc->node[0] = '\0';
 	}
 	if (dc->name[0] != '\0') {
-		cfd = open("/dev/mapper/control", O_RDWR | O_CLOEXEC);
-		if (cfd < 0) {
-			warn("dmcrypt: open /dev/mapper/control (close)");
+		if ((cfd = dmcrypt_control()) < 0) {
 			rc = -1;
 		} else {
 			/*
@@ -588,7 +609,6 @@ dmcrypt_close(struct dmcrypt *dc)
 			 */
 			if (dm_remove(cfd, dc->name, DM_DEFERRED_REMOVE) != 0)
 				rc = -1;
-			(void)close(cfd);
 		}
 		dc->name[0] = '\0';
 	}
@@ -617,20 +637,16 @@ dmcrypt_close(struct dmcrypt *dc)
 static int
 dmcrypt_suspend_flags(const char *name, uint32_t flags)
 {
-	int	cfd, rc;
+	int	cfd;
 
 	if (name[0] == '\0') {
 		warnx("dmcrypt: no mapping to %s", flags != 0 ? "suspend" :
 		    "resume");
 		return (-1);
 	}
-	if ((cfd = open("/dev/mapper/control", O_RDWR | O_CLOEXEC)) < 0) {
-		warn("dmcrypt: open /dev/mapper/control");
+	if ((cfd = dmcrypt_control()) < 0)
 		return (-1);
-	}
-	rc = dm_suspend_flags(cfd, name, flags);
-	(void)close(cfd);
-	return (rc);
+	return (dm_suspend_flags(cfd, name, flags));
 }
 
 int
@@ -677,14 +693,12 @@ dmcrypt_suspended(const char *name)
 	struct dm_ioctl	di;
 	int		cfd, rc;
 
-	if (name[0] == '\0' || (cfd = open("/dev/mapper/control", O_RDWR |
-	    O_CLOEXEC)) < 0)
+	if (name[0] == '\0' || (cfd = dmcrypt_control()) < 0)
 		return (-1);
 	memset(&di, 0, sizeof(di));
 	dm_hdr(&di, (uint32_t)sizeof(di), 0, name);
 	rc = ioctl(cfd, DM_DEV_STATUS, &di) != 0 ? -1 :
 	    (di.flags & DM_SUSPEND_FLAG) != 0;
-	(void)close(cfd);
 	return (rc);
 }
 
@@ -713,10 +727,10 @@ dmcrypt_reap(const char *prefix, int (*keep)(const char *, void *),
 
 	if ((tag = dmcrypt_tag()) == NULL)
 		return (-1);
-	if ((cfd = open("/dev/mapper/control", O_RDWR | O_CLOEXEC)) < 0 ||
-	    (d = opendir("/sys/block")) == NULL) {
+	if ((cfd = dmcrypt_control()) < 0)
+		return (-1);
+	if ((d = opendir("/sys/block")) == NULL) {
 		warn("dmcrypt: reap %s", prefix);
-		(void)close(cfd);
 		return (-1);
 	}
 	while ((de = readdir(d)) != NULL) {
@@ -734,7 +748,6 @@ dmcrypt_reap(const char *prefix, int (*keep)(const char *, void *),
 		    dm_remove(cfd, name, DM_DEFERRED_REMOVE) == 0)
 			warnx("dmcrypt: %s, left mapped, removed", name);
 	}
-	(void)close(cfd);
 	(void)closedir(d);
 	return (0);
 }

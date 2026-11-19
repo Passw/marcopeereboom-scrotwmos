@@ -400,6 +400,7 @@ $(PROOF_OUT)/travel-net.ok: $(PROOF_LEG_IN) $(PW)/newbox.img \
 # the boot is cut off, the root's log replayed at the mount, and read.
 # Its own copy of the disk, as a leg's.
 PROOF_BYOL_CHECKS = \
+    'time travel'\''s host, ttd: in the tree, its service on, and it ran|test -x $$R/usr/lib/scrotwmos/build/bin/ttd/ttd && test -L $$R/etc/runit/runsvdir/default/ttd && sudo -n grep -q "ttd: up" $$R/var/log/ttd/current' \
     'the root is the store'\''s image, its points'\'' dir beside it|test -f $$R.store/images/root.img && test -d $$R.store/images/tt && test -d $$R/swmdata' \
     'swm-wl came up on its display|sudo -n grep -q "Running on Wayland display" $$R/var/log/swm-wl.log' \
     'dhcpcd took a lease (byol is on the host'\''s DHCP)|sudo -n sh -c "ls $$R/var/db/dhcpcd/*.lease" > /dev/null' \

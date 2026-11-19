@@ -191,6 +191,29 @@ struct tt_dev {
  */
 struct tt;
 
+/*
+ * The host's rule (byol's: doc/design-byol-timetravel.md, decision 1): a
+ * home whose switch is off holds no points.  Each goes at the first tick
+ * no job holds the store; a mounted one keeps them, said once.  A dom0's
+ * off keeps its points.
+ */
+void		 tt_off_none(struct tt *);
+
+/*
+ * A host with no world's master (byol's ttd, the tests' host): its
+ * callbacks for the record, its room and a session's directory.  The
+ * record is a dom0's (place_rec_load, place_rec_store: versioned, written
+ * beside and renamed over), sealed under a master of zeros: the store's
+ * own encryption is what keeps it.  The directory is keys_tt_dir's name
+ * under the same; the room a page wiped in each child forked.
+ */
+int		 tt_plain_record(void *, int dfd, const char *dir,
+		    struct keys_place_rec *);
+int		 tt_plain_record_put(void *, int dfd, const char *dir,
+		    const struct keys_place_rec *);
+struct keys_place_rec	*tt_plain_scratch(void *);
+int		 tt_plain_dir(void *, const char *session, char *out);
+
 struct tt	*tt_new(const struct tt_host *, int points);
 void		 tt_free(struct tt *);
 int		 tt_home_add(struct tt *, const struct tt_dev *);

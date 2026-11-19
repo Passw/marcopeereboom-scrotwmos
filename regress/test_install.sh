@@ -241,8 +241,10 @@ _eu=$(sudo -n blkid -s UUID -o value "${LOOP}p1" 2>/dev/null)
     ! sudo -n grep -q 'LABEL=' "$CHECK/etc/fstab" 2>/dev/null &&
     sudo -n grep -q "^root=/dev/mapper/swmstore-root .* rd.swm.store" \
     "$CHECK/etc/kernel/cmdline" 2>/dev/null \
-	&& pass "the root an image in the store; fstab and the cmdline name it, the store and the ESP" \
-	|| fail "no root image in the store, or fstab or the cmdline does not name it"
+	&& pass "the root an image in the store; fstab and the cmdline \
+name it, the store and the ESP" \
+	|| fail "no root image in the store, or fstab or the cmdline does \
+not name it"
 
 sudo -n grep -qx "$HOSTNAME" "$CHECK/etc/hostname" 2>/dev/null \
 	&& pass "the hostname is set" \

@@ -117,8 +117,8 @@ cleanup() {
 	[ -n "$TPID" ] && kill "$TPID" 2>/dev/null || true
 	sudo -n umount "$WORK/tesp" 2>/dev/null || true
 	sudo -n umount -R "$WORK"/target-* 2>/dev/null || true
-	sudo -n umount "$WORK/troot" "$WORK/troot.store" "$WORK"/target-*.store \
-	    2>/dev/null || true
+	sudo -n umount "$WORK/troot" "$WORK/troot.store" \
+	    "$WORK"/target-*.store 2>/dev/null || true
 	# A crypt install that died mid-way can leave the mapper open, holding
 	# the loop device; close it (named by its partition) before detaching.
 	# Every partition's, not one number: the root is p3, after the swap.

@@ -32,7 +32,9 @@
  */
 
 #include <sys/types.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 
 #include <ctype.h>
 #include <dirent.h>
@@ -52,6 +54,7 @@
 #include "lib/libsession/sysfs.h"
 #include "installer/install.h"
 #include "installer/provision.h"	/* provision_store_make */
+#include "bin/ttd/ttd.h"		/* TTD_SOCKET */
 
 #define MAXDEV		256
 #define MAXGRP		256
@@ -755,9 +758,65 @@ usage(void)
 	    "preboot,\n"
 	    "             firmware, session, place, share, world, esp, "
 	    "release, vm,\n"
-	    "             kernel-verify, recover, totp, store\n"
+	    "             kernel-verify, recover, totp, store, tt\n"
 	    "command's usage: on misuse, and in man swmtool\n"
 	    "swmtool help: what each command does\n");
+}
+
+/*
+ * swmtool tt: byol's time travel, asked of ttd (bin/ttd/ttd.h) by one
+ * command; ttd's answer copied out.  1 refused, 3 ttd not running.
+ */
+static int
+cmd_tt(int argc, char **argv)
+{
+	static const char *const	 cmds[] = { "status", "on", "off", "take",
+					    "delete" };
+	struct sockaddr_un		 sun;
+	char				 buf[8192];
+	size_t				 i, len = 0;
+	ssize_t				 n;
+	int				 s;
+
+	for (i = 0; argc == 2 && i < sizeof(cmds) / sizeof(cmds[0]); i++)
+		if (strcmp(argv[1], cmds[i]) == 0)
+			break;
+	if (argc != 2 || i == sizeof(cmds) / sizeof(cmds[0])) {
+		fprintf(stderr,
+		    "usage: swmtool tt status|on|off|take|delete\n");
+		return (2);
+	}
+	memset(&sun, 0, sizeof(sun));
+	sun.sun_family = AF_UNIX;
+	(void)strlcpy(sun.sun_path, TTD_SOCKET, sizeof(sun.sun_path));
+	if ((s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)) < 0 ||
+	    connect(s, (struct sockaddr *)&sun, sizeof(sun)) != 0) {
+		warn("tt: ttd (%s)", TTD_SOCKET);
+		return (3);
+	}
+	if (dprintf(s, "%s\n", argv[1]) < 0) {
+		warn("tt: ttd");
+		(void)close(s);
+		return (3);
+	}
+	(void)shutdown(s, SHUT_WR);
+	/* The answer whole (ttd's is short), then its last line read. */
+	while (len < sizeof(buf) - 1 && ((n = read(s, buf + len,
+	    sizeof(buf) - 1 - len)) > 0 || (n < 0 && errno == EINTR)))
+		if (n > 0)
+			len += (size_t)n;
+	(void)close(s);
+	buf[len] = '\0';
+	if (len == 0) {
+		warnx("tt: ttd gave no answer");
+		return (3);
+	}
+	(void)fputs(buf, stdout);
+	/* The last line's start, its newline left out. */
+	i = buf[len - 1] == '\n' ? len - 1 : len;
+	while (i > 0 && buf[i - 1] != '\n')
+		i--;
+	return (strncmp(buf + i, "refused:", 8) == 0);
 }
 
 /*
@@ -851,6 +910,8 @@ help(void)
 	    "  store mount MAP NAME DIR  byol: root mounted at DIR\n"
 	    "  store close NAME MNT      byol: root unmapped, store "
 	    "unmounted\n"
+	    "  tt status|on|off|take|delete  byol: time travel (ttd): points, "
+	    "on, off\n"
 	    "  passwd                    change world's password\n"
 	    "  preboot passwd USER       byol: change byol password, "
 	    "login's, boot's\n"
@@ -986,6 +1047,8 @@ main(int argc, char **argv)
 		return (cmd_fill(argc - 1, argv + 1));
 	if (strcmp(argv[1], "store") == 0)
 		return (cmd_store(argc - 1, argv + 1));
+	if (strcmp(argv[1], "tt") == 0)
+		return (cmd_tt(argc - 1, argv + 1));
 	if (strcmp(argv[1], "update") == 0 ||
 	    strcmp(argv[1], "update-boot") == 0)
 		return (cmd_upgrade(argc - 1, argv + 1));

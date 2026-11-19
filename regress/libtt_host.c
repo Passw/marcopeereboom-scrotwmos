@@ -146,14 +146,11 @@ fh_record_scratch(void *arg)
 	return (s = p);
 }
 
-/* A session's directory: its name in hex, zeros after, 32 digits. */
+/* A session's directory: libtt's rule for a host with no master. */
 int
 fh_dir(void *arg, const char *session, char *out)
 {
-	static const uint8_t	m[KEYS_MASTER_LEN];
-
-	/* keys_tt_dir's own rule and name, under a master of zeros. */
-	return (keys_tt_dir(m, session, out));
+	return (tt_plain_dir(arg, session, out));
 }
 
 static int

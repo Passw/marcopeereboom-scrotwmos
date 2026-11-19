@@ -1,0 +1,484 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * ttd -- byol's time travel (doc/design-byol-timetravel.md): libtt's
+ * second host (doc/design-libtt.md), its one image byol's root in the
+ * store, taken as a dom0 takes a home's points.  A runit service, root's.
+ * What time travel does is libtt's; ttd holds what only a host has: the
+ * clock, the store, the end, and a socket for swmtool tt.  The record
+ * and a session's directory are libtt's for a host with no world's
+ * master (tt_plain_*); off holds no points (tt_off_none).
+ *
+ * Its memory is locked: ttd lives on the root it suspends for a point,
+ * and a page of it read from there under the suspend would wait for the
+ * resume that it is to do.  The store is opened once, for the same
+ * reason: no path is walked from the root while it is held.
+ */
+
+#include "lib/libtt/tt.h"
+#include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT */
+#include "installer/install.h"		/* PLAN_STORE_* */
+#include "bin/ttd/ttd.h"
+
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/timex.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define TTD_SESSION	"root"	/* the one image's name in libtt */
+#define TTD_END_MS	10000	/* a running point's time to end, at SIGTERM */
+
+static volatile sig_atomic_t	quit;
+static int			store_fd = -1;
+
+static uint64_t
+ttd_now_ms(void *arg)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
+}
+
+/* The kernel's clock synced (openntpd's adjtime): an hour named is true. */
+static int
+ttd_clock_synced(void *arg)
+{
+	struct timex	tx;
+
+	memset(&tx, 0, sizeof(tx));
+	return (adjtimex(&tx) != -1 && (tx.status & STA_UNSYNC) == 0);
+}
+
+static int
+ttd_quitting(void *arg)
+{
+	return (quit != 0);
+}
+
+/* The store, opened at the start: a copy of its fd, the caller's. */
+static int
+ttd_store_open(void *arg)
+{
+	return (fcntl(store_fd, F_DUPFD_CLOEXEC, 0));
+}
+
+/*
+ * The store's one time (doc/design-timemachine.md): a dom0's is its
+ * directory's, given back to every image so none tells which world was
+ * used.  byol's has one world: its directory's time, nothing stamped.
+ */
+static int
+ttd_store_one(void *arg, time_t *t)
+{
+	struct stat	st;
+
+	if (fstat(store_fd, &st) != 0)
+		return (-1);
+	*t = st.st_mtime;
+	return (0);
+}
+
+static void
+ttd_none(void *arg)
+{
+}
+
+static int
+ttd_yes(void *arg)
+{
+	return (1);
+}
+
+/* The record is under no key that changes: nothing to seal again. */
+static int
+ttd_reseal(void *arg, int dfd, const char *dir)
+{
+	return (0);
+}
+
+static int
+ttd_adopt(void *arg, int dfd, const char *dir, const char *label)
+{
+	return (0);
+}
+
+/* The copies' keys are a place's: none yet. */
+static int
+ttd_key_none(void *arg, const char *image, uint8_t *out, size_t len)
+{
+	return (-1);
+}
+
+static size_t
+ttd_world(void *arg, const struct keys_place_rec *rec, const uint8_t *key,
+    uint64_t gen, uint8_t *out, size_t cap)
+{
+	return (0);
+}
+
+static int
+ttd_screen_hash(void *arg, uint8_t *out, size_t len)
+{
+	return (-1);
+}
+
+/* swmtool tt is root's alone (the socket's peer, ttd_client): no password. */
+static int
+ttd_screen_check(void *arg, const char *pass, int *throttled)
+{
+	*throttled = 0;
+	return (1);
+}
+
+/* A point mounts in the box's own namespace, at /points/<hour>. */
+static int
+ttd_session_ns(void *arg, const char *session)
+{
+	return (open("/proc/self/ns/mnt", O_RDONLY | O_CLOEXEC));
+}
+
+static const char *
+ttd_label(void *arg, size_t i, const char **session)
+{
+	if (i > 0) {
+		*session = NULL;
+		return (NULL);
+	}
+	*session = TTD_SESSION;
+	return (PLAN_STORE_ROOT_IMG);
+}
+
+/* A place's backup VM: no place yet, no network. */
+static int
+ttd_vm_net(void *arg, uint32_t kind, int reach, int *busy, int *wait)
+{
+	*busy = *wait = 0;
+	return (-1);
+}
+
+static pid_t
+ttd_vm_start(void *arg, int dfd, int pfd, int reach, int *bus)
+{
+	*bus = -1;
+	return (-1);
+}
+
+static void
+ttd_vm_reaped(void *arg, int c)
+{
+}
+
+static const struct tt_host	ttd_host = {
+	.now_ms = ttd_now_ms,
+	.clock_synced = ttd_clock_synced,
+	.quitting = ttd_quitting,
+	.store_open = ttd_store_open,
+	.store_one = ttd_store_one,
+	.store_put = ttd_none,
+	.keys_ready = ttd_yes,
+	.record = tt_plain_record,
+	.record_put = tt_plain_record_put,
+	.record_reseal = ttd_reseal,
+	.record_scratch = tt_plain_scratch,
+	.dir = tt_plain_dir,
+	.adopt = ttd_adopt,
+	.image_key = ttd_key_none,
+	.home_key = ttd_key_none,
+	.world = ttd_world,
+	.screen_hash = ttd_screen_hash,
+	.screen_check = ttd_screen_check,
+	.session_ns = ttd_session_ns,
+	.label = ttd_label,
+	.vm_net = ttd_vm_net,
+	.vm_start = ttd_vm_start,
+	.vm_reaped = ttd_vm_reaped,
+	.vm_end = ttd_none,
+};
+
+/*
+ * The store, and the root as libtt's one home: its dm-linear's name (a
+ * point's suspend, dom0's), its image's fd (the clone's source) and node.
+ * 0, or -1 said.
+ */
+static int
+ttd_root(struct dmcrypt *dc, struct tt_dev *d)
+{
+	struct stat	st;
+
+	memset(dc, 0, sizeof(*dc));
+	dc->img_fd = dc->loop_fd = dc->loop_nr = -1;
+	(void)strlcpy(dc->name, PLAN_STORE_NAME PLAN_STORE_ROOT_SUFFIX,
+	    sizeof(dc->name));
+	(void)strlcpy(dc->node, PLAN_STORE_ROOTDEV, sizeof(dc->node));
+	if ((store_fd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0 || (dc->img_fd = openat(store_fd,
+	    PLAN_STORE_ROOT_IMG, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+	    stat(PLAN_STORE_ROOTDEV, &st) != 0 || !S_ISBLK(st.st_mode)) {
+		warn("ttd: the store, the root's image or its device");
+		return (-1);
+	}
+	dc->dev = st.st_rdev;
+	memset(d, 0, sizeof(*d));
+	d->slot = 0;
+	d->session = TTD_SESSION;
+	d->label = PLAN_STORE_ROOT_IMG;
+	d->dc = dc;
+	d->qz_fd = -1;
+	return (0);
+}
+
+static void
+ttd_signal(int sig)
+{
+	quit = 1;
+}
+
+/* The socket swmtool tt talks to, root's alone. */
+static int
+ttd_listen(void)
+{
+	struct sockaddr_un	sun;
+	int			s;
+
+	memset(&sun, 0, sizeof(sun));
+	sun.sun_family = AF_UNIX;
+	(void)strlcpy(sun.sun_path, TTD_SOCKET, sizeof(sun.sun_path));
+	(void)unlink(TTD_SOCKET);
+	if ((s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
+	    0)) < 0 || bind(s, (struct sockaddr *)&sun, sizeof(sun)) != 0 ||
+	    chmod(TTD_SOCKET, 0600) != 0 || listen(s, 4) != 0)
+		err(1, "ttd: %s", TTD_SOCKET);
+	return (s);
+}
+
+/* A point or a copy running, by the status: 1, or 0. */
+static int
+ttd_busy(const struct helper_tm_status *st)
+{
+	return (st->make == HELPER_TM_MAKE_RUNNING ||
+	    st->now == HELPER_TM_MAKE_RUNNING ||
+	    st->open == HELPER_TM_OPEN_RUNNING);
+}
+
+/* A point of the status mounted: 1, or 0. */
+static int
+ttd_mounted(const struct helper_tm_status *st)
+{
+	uint32_t	i;
+
+	for (i = 0; i < st->npoints && i < HELPER_TM_POINTS; i++)
+		if (st->mounted[i])
+			return (1);
+	return (0);
+}
+
+/* The points, a line each: the hour, its bytes, mounted or not. */
+static void
+ttd_say_status(FILE *f, const struct helper_tm_status *st)
+{
+	char		hour[32];
+	struct tm	tm;
+	time_t		h;
+	uint32_t	i;
+
+	fprintf(f, "time travel: %s\n", st->on ? "on" : "off");
+	fprintf(f, "store: %llu MiB, %llu MiB free\n",
+	    (unsigned long long)(st->store_size >> 20),
+	    (unsigned long long)(st->store_free >> 20));
+	fprintf(f, "points: %u\n", st->npoints);
+	for (i = 0; i < st->npoints && i < HELPER_TM_POINTS; i++) {
+		h = (time_t)st->hours[i];
+		if (gmtime_r(&h, &tm) == NULL ||
+		    strftime(hour, sizeof(hour), "%Y%m%dT%HZ", &tm) == 0)
+			(void)strlcpy(hour, "?", sizeof(hour));
+		fprintf(f, "  %s  %llu MiB%s\n", hour,
+		    (unsigned long long)(st->bytes[i] >> 20),
+		    st->mounted[i] ? "  mounted" : "");
+	}
+	if (st->make_why[0] != '\0')
+		fprintf(f, "%s\n", st->make_why);
+}
+
+/* A command's answer: "ok" or "refused: why" last.  0, or -1. */
+static int
+ttd_set(FILE *f, struct tt *t, uint32_t mode, uint32_t count)
+{
+	char		 pass[1] = "";
+	const char	*why = NULL;
+
+	if (tt_set(t, TTD_SESSION, 0, mode, count, 0, 0, "", pass,
+	    &why) != 0) {
+		fprintf(f, "refused: %s\n", why != NULL ? why : "?");
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * One client, one command (ttd.h): status, on, off, take, delete.  Its
+ * read waits a second at most: a client that writes nothing keeps no
+ * point waiting on the loop.
+ */
+static void
+ttd_client(int s, struct tt *t)
+{
+	static struct helper_tm_status	st;
+	struct timeval			tv = { 1, 0 };
+	struct ucred			cr;
+	socklen_t			len = sizeof(cr);
+	char				cmd[32];
+	ssize_t				n;
+	FILE				*f;
+	int				fd;
+
+	if ((fd = accept4(s, NULL, NULL, SOCK_CLOEXEC)) < 0)
+		return;
+	if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0 ||
+	    getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &len) != 0 ||
+	    cr.uid != 0 || (n = read(fd, cmd, sizeof(cmd) - 1)) <= 0 ||
+	    (f = fdopen(fd, "w")) == NULL) {
+		(void)close(fd);
+		return;
+	}
+	cmd[n] = '\0';
+	cmd[strcspn(cmd, "\n")] = '\0';
+	memset(&st, 0, sizeof(st));
+	tt_status(t, TTD_SESSION, 0, &st);
+	if (strcmp(cmd, "status") == 0)
+		ttd_say_status(f, &st);
+	else if (strcmp(cmd, "on") == 0) {
+		if (ttd_set(f, t, HELPER_TM_ON, 0) == 0)
+			fprintf(f, "ok: time travel on\n");
+	} else if (strcmp(cmd, "off") == 0) {
+		/* The switch; its points go at a tick (tt_off_none). */
+		if (ttd_set(f, t, HELPER_TM_OFF, 0) == 0)
+			fprintf(f, "ok: time travel off, its %u points "
+			    "deleted %s\n", st.npoints, ttd_mounted(&st) ?
+			    "once its point is unmounted" : ttd_busy(&st) ?
+			    "once the point or copy running ends" : "now");
+	} else if (strcmp(cmd, "take") == 0) {
+		if (ttd_set(f, t, HELPER_TM_TAKE, 0) == 0)
+			fprintf(f, "ok: a point is being taken\n");
+	} else if (strcmp(cmd, "delete") == 0) {
+		if (st.npoints == 0)
+			fprintf(f, "refused: no points to delete\n");
+		else if (ttd_set(f, t, HELPER_TM_DELETE, st.npoints) == 0)
+			fprintf(f, "ok: %u points deleted\n", st.npoints);
+	} else
+		fprintf(f, "refused: %s?\n", cmd);
+	(void)fclose(f);
+}
+
+/* Each child reaped that is libtt's (its tick finishes it). */
+static void
+ttd_reap(struct tt *t)
+{
+	pid_t	pid;
+	int	status;
+
+	while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
+		(void)tt_reaped(t, pid, status);
+}
+
+/*
+ * The end: no new point, and one running given TTD_END_MS to end inside
+ * runit's stop; then what still runs stopped, the root resumed.
+ */
+static void
+ttd_end(struct tt *t)
+{
+	static struct helper_tm_status	st;
+	uint64_t			by = ttd_now_ms(NULL) + TTD_END_MS;
+
+	tt_ending(t);
+	for (;;) {
+		ttd_reap(t);
+		tt_tick(t);
+		memset(&st, 0, sizeof(st));
+		tt_status(t, TTD_SESSION, 0, &st);
+		if (!ttd_busy(&st) || ttd_now_ms(NULL) >= by)
+			break;
+		(void)poll(NULL, 0, 200);
+	}
+	tt_stop(t);
+}
+
+int
+main(int argc, char *argv[])
+{
+	struct sigaction	sa;
+	struct dmcrypt		dc;
+	struct tt_dev		d;
+	struct pollfd		pfd;
+	struct tt		*t;
+	int			s;
+
+	if (argc != 1) {
+		fprintf(stderr, "usage: ttd\n");
+		return (2);
+	}
+	if (geteuid() != 0)
+		errx(1, "ttd: root's");
+	if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0)
+		err(1, "ttd: mlockall");
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = ttd_signal;
+	sa.sa_flags = SA_RESTART;
+	(void)sigemptyset(&sa.sa_mask);
+	if (sigaction(SIGTERM, &sa, NULL) != 0 ||
+	    sigaction(SIGINT, &sa, NULL) != 0 ||
+	    signal(SIGPIPE, SIG_IGN) == SIG_ERR)
+		err(1, "ttd: sigaction");
+	/* Off until the record's switch says on (tt on); off holds none. */
+	if ((t = tt_new(&ttd_host, 0)) == NULL)
+		errx(1, "ttd: no memory for time travel");
+	tt_off_none(t);
+	if (ttd_root(&dc, &d) != 0 || tt_home_add(t, &d) != 0)
+		errx(1, "ttd: the root is not a store's image: no time travel");
+	/* The record read and the points found before a client asks. */
+	tt_tick(t);
+	s = ttd_listen();
+	warnx("ttd: up, the root %s", PLAN_STORE_ROOTDEV);
+	pfd.fd = s;
+	pfd.events = POLLIN;
+	while (!quit) {
+		if (poll(&pfd, 1, 1000) > 0 && (pfd.revents & POLLIN))
+			ttd_client(s, t);
+		/* Each pass: no SIGCHLD to miss. */
+		ttd_reap(t);
+		tt_tick(t);
+	}
+	ttd_end(t);
+	(void)unlink(TTD_SOCKET);
+	warnx("ttd: down");
+	return (0);
+}

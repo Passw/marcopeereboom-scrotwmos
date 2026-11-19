@@ -46,6 +46,7 @@
 #include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 #include <sys/statvfs.h>
 #include <sys/sysmacros.h>
 #include <sys/wait.h>
@@ -153,6 +154,7 @@ _Static_assert(POINTS_DIR_MAX <= KEYS_DATA_ID_MAX &&
     "a directory's name is keys_tt_dir's, and keys its record");
 struct tt_home {
 	int			active;
+	int			off_said;	/* tt_off_none: a mount said */
 	int			vm;		/* a VM session's disk (tt_dev) */
 	int			root;		/* a container's root (tt_dev) */
 	int			last;		/* a last point due (quitting) */
@@ -379,6 +381,7 @@ struct tt_seen {
 struct tt {
 	struct tt_host		host;
 	int			points_conf;	/* dom0.conf's points line */
+	int			off_none;	/* tt_off_none: off, no points */
 	struct tt_home		homes[TT_IMAGES]; /* the share last */
 	struct tt_seen		seen[TT_SEEN];
 	size_t			seen_next;	/* the slot taken when full */
@@ -473,6 +476,7 @@ tt_record(const struct tt *t, const char *dir, int sfd,
 }
 
 static void	tt_seen_drop(struct tt *, const char *dir);
+static int	tt_open_latest(const struct tt_home *, int share);
 
 /* dir's record written: a stopped session's read of it forgotten. */
 static int
@@ -745,6 +749,11 @@ monitor_points_fork(struct tt *t)
 
 	if ((pid = fork()) != 0)
 		return (pid < 0 ? -1 : (int)pid);
+	/*
+	 * Locked, as a host that lives on the image it suspends must be
+	 * (byol's ttd): a fork does not carry the parent's lock.
+	 */
+	(void)mlockall(MCL_CURRENT | MCL_FUTURE);
 	if ((hs = fcntl(j->store_fd, F_DUPFD_CLOEXEC, 10)) < 0 ||
 	    (j->img_fd >= 0 && (hi = fcntl(j->img_fd, F_DUPFD_CLOEXEC, 10)) <
 	    0) || (j->dev_fd >= 0 && (hd = fcntl(j->dev_fd, F_DUPFD_CLOEXEC,
@@ -1397,6 +1406,45 @@ tt_qz_hello(struct tt *t)
  * minute the 1% rule; then each mapped home's turn (monitor_points_home)
  * until one starts a child.  One at a time.
  */
+/*
+ * tt_off_none's rule: a home whose switch is off holds no points, each
+ * deleted at the first tick no job of its holds the store (tt_set's busy
+ * test); one mounted keeps them, said once, until its unmount.  1 a drop
+ * started.
+ */
+static int
+monitor_points_off_none(struct tt *t)
+{
+	struct tt_home	*h;
+	size_t		 i;
+
+	if (!t->off_none)
+		return (0);
+	for (i = 0; i < TT_IMAGES; i++) {
+		h = &t->homes[i];
+		if (!h->active || !h->tm.read || monitor_points_on(t, h))
+			continue;
+		monitor_tm_list(t, h);
+		if (h->tm.npoints <= 0)
+			continue;
+		if (t->place.child != -1 || t->opener.pid != -1 ||
+		    t->rewrap[i].pid != -1)
+			return (0);
+		if (tt_open_latest(h, 0) >= 0) {
+			if (!h->off_said)
+				warnx("monitor: points: off: a point is "
+				    "mounted; the points go once it is "
+				    "unmounted");
+			h->off_said = 1;
+			continue;
+		}
+		h->off_said = 0;
+		monitor_points_drop(t, h, "off: it holds none", 0);
+		return (1);
+	}
+	return (0);
+}
+
 static void
 monitor_points_tick(struct tt *t)
 {
@@ -1410,6 +1458,8 @@ monitor_points_tick(struct tt *t)
 	if (!tt_points_may(t))
 		return;
 	if (monitor_points_room(t, now))
+		return;
+	if (monitor_points_off_none(t))
 		return;
 	hour = tt_hour();
 	for (i = 0; i < TT_IMAGES; i++)
@@ -4652,4 +4702,53 @@ tt_stop(struct tt *t)
 	if (t->place.dfd >= 0)
 		(void)close(t->place.dfd);
 	t->place.dfd = -1;
+}
+
+/* A host with no world's master (tt.h): a master of zeros. */
+static const uint8_t	tt_plain_master[KEYS_MASTER_LEN];
+
+int
+tt_plain_record(void *arg, int dfd, const char *dir, struct keys_place_rec *r)
+{
+	int	rc = place_rec_load(dfd, PLACE_REC, tt_plain_master, r);
+
+	return (rc < -1 ? -1 : rc);
+}
+
+int
+tt_plain_record_put(void *arg, int dfd, const char *dir,
+    const struct keys_place_rec *r)
+{
+	return (place_rec_store(dfd, PLACE_REC, tt_plain_master, r));
+}
+
+struct keys_place_rec *
+tt_plain_scratch(void *arg)
+{
+	static struct keys_place_rec	*s;
+	void				*p;
+
+	if (s != NULL)
+		return (s);
+	if ((p = mmap(NULL, sizeof(*s), PROT_READ | PROT_WRITE, MAP_PRIVATE |
+	    MAP_ANONYMOUS, -1, 0)) == MAP_FAILED)
+		return (NULL);
+	if (madvise(p, sizeof(*s), MADV_WIPEONFORK) != 0) {
+		(void)munmap(p, sizeof(*s));
+		return (NULL);
+	}
+	return (s = p);
+}
+
+int
+tt_plain_dir(void *arg, const char *session, char *out)
+{
+	return (keys_tt_dir(tt_plain_master, session, out));
+}
+
+void
+tt_off_none(struct tt *t)
+{
+	if (t != NULL)
+		t->off_none = 1;
 }

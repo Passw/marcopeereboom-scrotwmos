@@ -1287,6 +1287,48 @@ byol_tpm(int rootfd)
 }
 
 /*
+ * byol's time travel (doc/design-byol-timetravel.md): ttd, libtt's host,
+ * on a root that is a store's image; on a byol from before the store it
+ * goes down, not restarted each second.  Off until swmtool tt on.
+ */
+static const char	byol_ttd_run[] = "#!/bin/sh\n"
+    "exec 2>&1\n"
+    "[ -b " PLAN_STORE_ROOTDEV " ] || exec sv down ttd\n"
+    "exec /usr/lib/scrotwmos/build/bin/ttd/ttd\n";
+
+/*
+ * Its log, /var/log/ttd: a point holds the root, and with it svlogd's
+ * writes, a moment; ttd's few lines wait in the pipe meanwhile.
+ */
+static const char	byol_ttd_log[] = "#!/bin/sh\n"
+    "mkdir -p /var/log/ttd\n"
+    "exec svlogd -tt /var/log/ttd\n";
+
+static int
+byol_ttd(int rootfd)
+{
+	int	d, rc;
+
+	if (dirs_in(rootfd, "etc/sv/ttd") != 0 ||
+	    (d = dir_in(rootfd, "etc/sv/ttd")) < 0) {
+		warn("etc/sv/ttd in the image");
+		return (-1);
+	}
+	rc = fill_file_at(d, "run", byol_ttd_run, strlen(byol_ttd_run),
+	    0755);
+	(void)close(d);
+	if (rc != 0 || dirs_in(rootfd, "etc/sv/ttd/log") != 0 ||
+	    (d = dir_in(rootfd, "etc/sv/ttd/log")) < 0) {
+		warn("etc/sv/ttd/log in the image");
+		return (-1);
+	}
+	rc = fill_file_at(d, "run", byol_ttd_log, strlen(byol_ttd_log),
+	    0755);
+	(void)close(d);
+	return (rc);
+}
+
+/*
  * byol's dhcpcd: Void's service with its own flags (-M -q, its run's
  * default when no conf sets OPTS) and two more, as the install stick's:
  * -A, no RFC 5227 ARP probe of the lease (4-7 s), and --nodelay, no
@@ -1547,15 +1589,15 @@ byol_scripts(int rootfd, const char *user, const char *keyboard)
 	    strlen(byol_dhcpcd_conf), 0644);
 	(void)close(d);
 	if (rc != 0 || (rc = byol_lock(rootfd)) != 0 ||
-	    (rc = byol_tpm(rootfd)) != 0 ||
+	    (rc = byol_tpm(rootfd)) != 0 || (rc = byol_ttd(rootfd)) != 0 ||
 	    (rc = byol_lan0_link(rootfd)) != 0)
 		goto out;
 	/*
 	 * The services: the compositor, dhcpcd (byol is on the host's DHCP;
 	 * base-system carries it and its service), openntpd and acpid (their
 	 * packages, in byol_base; acpid's handler powers off on the power
-	 * button), the TPM's seal (byol_tpm_seal), lan0 after its NIC's
-	 * carrier (byol_lan0_link_run).  VT 2 is the
+	 * button), the TPM's seal (byol_tpm_seal), time travel (byol_ttd_run),
+	 * lan0 after its NIC's carrier (byol_lan0_link_run).  VT 2 is the
 	 * compositor's: its getty goes, the others stay, for the users.  Its
 	 * down file keeps it gone: runit-void's post-install links
 	 * agetty-tty1..4 again at every reconfigure, but for one that has it.
@@ -1570,6 +1612,8 @@ byol_scripts(int rootfd, const char *user, const char *keyboard)
 	    "/etc/sv/acpid") != 0 ||
 	    link_in(rootfd, "etc/runit/runsvdir/default", "swm-tpm-seal",
 	    "/etc/sv/swm-tpm-seal") != 0 ||
+	    link_in(rootfd, "etc/runit/runsvdir/default", "ttd",
+	    "/etc/sv/ttd") != 0 ||
 	    link_in(rootfd, "etc/runit/runsvdir/default", "lan0-link",
 	    "/etc/sv/lan0-link") != 0)
 		goto out;
