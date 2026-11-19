@@ -2176,7 +2176,7 @@ f4_line(char *raw, size_t len, int idx)
 	    guru_list(f4_top + idx - 2, &a, &waiting))
 		f4_row(raw, len, &a, waiting, &f4_c);
 	else if (idx == 3 + shown)
-		f4_todo(raw, len, &f4_pick, privsep_byol);
+		f4_todo(raw, len, &f4_pick, privsep_byol, &f4_c);
 }
 
 /*

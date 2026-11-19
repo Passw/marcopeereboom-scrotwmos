@@ -151,7 +151,7 @@ guru_line(char *buf, size_t len, int idx, const struct guru_alert *a,
 		/* A byol has no F3: the band names its log. */
 		if (waiting > 1)
 			(void)snprintf(raw, sizeof(raw), "Guru Meditation %s"
-			    "    (%d waiting)%s", id, waiting - 1,
+			    "    %d waiting%s", id, waiting - 1,
 			    privsep_byol ? "    log: " ALERT_BYOL_LOG : "");
 		else
 			(void)snprintf(raw, sizeof(raw), "Guru Meditation %s%s",
@@ -167,7 +167,7 @@ guru_line(char *buf, size_t len, int idx, const struct guru_alert *a,
 		    a->name[0] != '\0' ? alert_name_kind(a->code) : "",
 		    a->name[0] != '\0' ? ": " : "", a->name,
 		    obj[0] != '\0' ? "  " : "", obj,
-		    a->count > 1 ? "  (more than once)" : "");
+		    a->count > 1 ? "  more than once" : "");
 		break;
 	default:
 		(void)snprintf(raw, sizeof(raw), "%s", privsep_byol ?

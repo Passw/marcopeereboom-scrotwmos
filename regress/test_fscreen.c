@@ -2239,7 +2239,7 @@ f4_list(const struct guru_alert *l, const bool *w, int n, int at)
 		f4_row(raw, sizeof(raw), &l[i], w[i], &c);
 		body(1 + i, raw);
 	}
-	f4_todo(raw, sizeof(raw), &l[at], false);
+	f4_todo(raw, sizeof(raw), &l[at], false, &c);
 	body(n + 2, raw);
 	sel = 6 + at;
 }
@@ -2260,9 +2260,11 @@ f4_aligned(const struct guru_alert *l, const bool *w, int n)
 		return (false);
 	for (i = 0; i < n; i++) {
 		f4_row(raw, sizeof(raw), &l[i], w[i], &c);
+		/* What happened, or a GPU's address before it. */
 		s = strstr(raw, alert_words(l[i].code)->what);
-		if (s == NULL || s - raw != h - head ||
-		    strlen(raw) > WIDTH)
+		if (s == NULL || strlen(raw) > WIDTH ||
+		    (s - raw != h - head && (!alert_obj_is_gpu(l[i].code) ||
+		    strncmp(raw + (h - head), "gpu ", 4) != 0)))
 			return (false);
 	}
 	return (true);
@@ -2285,7 +2287,7 @@ test_f4(void)
 	struct guru_alert	 a;
 	struct f4_text		 t;
 	struct f4_cols		 c;
-	char			 head[RAW], raw[RAW];
+	char			 head[RAW], raw[RAW], row2[RAW];
 	const char		*w;
 	int			 first = 0;
 
@@ -2307,12 +2309,12 @@ test_f4(void)
 	w = strstr(raw, "session out of memory");
 	tally_check(raw[0] == PANEL_DRILL && strstr(raw, "waiting") != NULL &&
 	    strstr(raw, " 3  work") != NULL && w != NULL &&
-	    strstr(head, "status    count  session  what happened") != NULL &&
+	    strstr(head, "status     count  session  what happened") != NULL &&
 	    f4_aligned(f4a, f4w, 3) && strchr(raw, '#') == NULL,
 	    "F4 row: > first, status, count, session as wide as its widest, "
 	    "what happened under its header, no id");
 	f4_row(raw, sizeof(raw), &f4a[2], false, &c);
-	tally_check(strstr(raw, "continued     1  dev") != NULL,
+	tally_check(strstr(raw, "continued      1  dev") != NULL,
 	    "F4 row: continued; once is 1 when another came more");
 	f4_row(raw, sizeof(raw), &f4a[1], true, &c);
 	tally_check(strstr(raw, " 12  system ") != NULL,
@@ -2322,14 +2324,48 @@ test_f4(void)
 	f4_use(f4s, f4sw, 3, &c);
 	f4_head(head, sizeof(head), &c);
 	tally_check(!c.count && c.name == 0 &&
-	    strcmp(head, "  status     what happened") == 0 &&
+	    strcmp(head, "  status      what happened") == 0 &&
 	    f4_aligned(f4s, f4sw, 3), "F4 list, system alerts each once: "
 	    "no count, no session column");
+	f4_row(raw, sizeof(raw), &f4s[0], false, &c);
+	f4_row(row2, sizeof(row2), &f4s[1], false, &c);
+	tally_check(strstr(raw, "   gpu 0000:00:00.1  VM GPU") != NULL &&
+	    strstr(row2, "   gpu 0000:00:00.2  VM GPU") != NULL,
+	    "F4 row: two GPUs' alerts of one code, each its GPU");
+	{
+		const struct alert_words	*tb;
+		struct guru_alert		 g;
+		struct f4_cols			 wide = { true, 16 };	/* F4_NAME */
+		size_t				 tn, k;
+		int				 fit = 1;
+
+		/* The widest columns: a GPU's address within 80 all the same. */
+		tb = alert_table(&tn);
+		memset(&g, 0, sizeof(g));
+		g.object = 0x00ffffffU;
+		g.count = 99999;
+		for (k = 0; k < tn; k++) {
+			if (!alert_obj_is_gpu(tb[k].code))
+				continue;
+			g.code = tb[k].code;
+			f4_row(row2, sizeof(row2), &g, true, &wide);
+			if ((w = strstr(row2, "gpu 00ff:ff:1f.7")) == NULL ||
+			    w - row2 + 16 > 80)
+				fit = 0;
+		}
+		tally_check(fit, "F4 row: a GPU's address within 80 columns, "
+		    "count and session columns at their widest");
+	}
+	f4_todo(raw, sizeof(raw), &f4s[0], false, &c);
+	w = strstr(raw, alert_words(f4s[0].code)->todo);
+	tally_check(strncmp(raw, "  what to do  ", 14) == 0 && w != NULL &&
+	    w - raw == strstr(head, "what happened") - head,
+	    "F4 what to do: its words under what happened");
 	f4s[2].count = 4;
 	f4_use(f4s, f4sw, 3, &c);
 	f4_head(head, sizeof(head), &c);
 	tally_check(c.count && c.name == 0 &&
-	    strcmp(head, "  status    count  what happened") == 0 &&
+	    strcmp(head, "  status     count  what happened") == 0 &&
 	    f4_aligned(f4s, f4sw, 3), "F4 list, system alerts, one 4 times: "
 	    "count, no session column");
 	f4s[2].count = 1;
@@ -2339,8 +2375,8 @@ test_f4(void)
 	f4_head(head, sizeof(head), &c);
 	f4_row(raw, sizeof(raw), &f4s[0], false, &c);
 	tally_check(!c.count && c.name == 7 &&
-	    strcmp(head, "  status     session  what happened") == 0 &&
-	    strstr(raw, "continued  system   VM GPU") != NULL &&
+	    strcmp(head, "  status      session  what happened") == 0 &&
+	    strstr(raw, "continued   system   gpu 0000:00:00.1  VM GPU") != NULL &&
 	    f4_aligned(f4s, f4sw, 3), "F4 list, a session's among system "
 	    "alerts: session column, system on the rest, no count");
 
@@ -2370,7 +2406,7 @@ test_f4(void)
 	    f4_text_has(&t, alert_byol_todo(ALERT_END_CRASH)) != NULL &&
 	    f4_text_has(&t, alert_words(ALERT_END_CRASH)->todo) == NULL,
 	    "F4 on a byol: byol's what to do and its log file");
-	f4_todo(raw, sizeof(raw), &f4a[2], true);
+	f4_todo(raw, sizeof(raw), &f4a[2], true, &c);
 	tally_check(strstr(raw, alert_byol_todo(ALERT_END_CRASH)) != NULL,
 	    "F4 list on a byol: byol's what to do");
 	f4_detail(&t, &f4a[1], true, false);
@@ -3429,7 +3465,7 @@ main(int argc, char *argv[])
 	while ((ch = getopt(argc, argv, "r")) != -1)
 		if (ch == 'r')
 			print = true;
-	tally_plan(149);
+	tally_plan(152);
 	test_keys();
 	test_help();
 	test_popup();

@@ -58,13 +58,20 @@ struct f4_cols {
 void	f4_cols(struct f4_cols *c, f4_list_fn list);
 /* The list's header: c's columns. */
 void	f4_head(char *raw, size_t len, const struct f4_cols *c);
-/* An alert's row: status, c's columns, what happened. */
+/*
+ * An alert's row: status, c's columns, what happened, a GPU's alert its
+ * GPU first, so two GPUs' alerts of one code differ.
+ */
 void	f4_row(char *raw, size_t len, const struct guru_alert *a,
 	    bool waiting, const struct f4_cols *c);
 /* No alert this boot: the body's one line. */
 void	f4_none(char *raw, size_t len);
-/* Under the rows: what to do about a, byol's words on a byol. */
-void	f4_todo(char *raw, size_t len, const struct guru_alert *a, bool byol);
+/*
+ * Under the rows: what to do about a, byol's words on a byol, its words
+ * under c's what happened.
+ */
+void	f4_todo(char *raw, size_t len, const struct guru_alert *a, bool byol,
+	    const struct f4_cols *c);
 /* a opened, into t. */
 void	f4_detail(struct f4_text *t, const struct guru_alert *a, bool waiting,
 	    bool byol);

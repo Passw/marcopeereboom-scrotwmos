@@ -133,7 +133,7 @@ fill(char *raw, size_t len, char mark, const char *status, const char *n,
 	char	b[F4_COL];
 	size_t	at;
 
-	(void)snprintf(raw, len, "%c %-9s", mark, status);
+	(void)snprintf(raw, len, "%c %-10s", mark, status);
 	at = strlen(raw);
 	if (c->count && at < len)
 		(void)snprintf(raw + at, len - at, " %5s", n);
@@ -156,12 +156,18 @@ void
 f4_row(char *raw, size_t len, const struct guru_alert *a, bool waiting,
     const struct f4_cols *c)
 {
-	char	n[F4_NUM], nm[F4_COL];
+	char	n[F4_NUM], nm[F4_COL], obj[F4_OBJ], w[F4_RAW];
 
 	(void)snprintf(n, sizeof(n), "%" PRIu32, a->count);
 	cell(nm, sizeof(nm), a);
+	/* A GPU's alert names its GPU first: a cut takes the words, not it. */
+	obj[0] = '\0';
+	if (alert_obj_is_gpu(a->code))
+		alert_object(obj, sizeof(obj), a->code, a->object);
+	(void)snprintf(w, sizeof(w), "%s%s%s", obj, obj[0] != '\0' ? "  " : "",
+	    what(a));
 	fill(raw, len, PANEL_DRILL, waiting ? "waiting" : "continued", n, nm,
-	    what(a), c);
+	    w, c);
 }
 
 void
@@ -171,9 +177,15 @@ f4_none(char *raw, size_t len)
 }
 
 void
-f4_todo(char *raw, size_t len, const struct guru_alert *a, bool byol)
+f4_todo(char *raw, size_t len, const struct guru_alert *a, bool byol,
+    const struct f4_cols *c)
 {
-	(void)snprintf(raw, len, "  what to do  %s", todo(a, byol));
+	int	at;
+
+	/* Its words under what happened: that column, c's. */
+	fill(raw, len, ' ', "", "", "", "", c);
+	at = (int)strlen(raw);
+	(void)snprintf(raw, len, "%-*s%s", at, "  what to do", todo(a, byol));
 }
 
 /* The next line of t, printf's. */
