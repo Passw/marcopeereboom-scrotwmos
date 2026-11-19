@@ -36,6 +36,7 @@
 #include "bin/ttd/ttd.h"
 
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -530,9 +531,12 @@ main(int argc, char *argv[])
 		errx(1, "ttd: the root is not a store's image: no time travel");
 	/*
 	 * /points, as a dom0 session's: a tmpfs whose mount is read-only, a
-	 * point mounted at /points/<hour>.  One there already (a ttd before
-	 * this one) is kept, with what is mounted in it.
+	 * point mounted at /points/<hour>.  One a ttd before this one left is
+	 * detached, with its points' mounts: this libtt knows none of them,
+	 * and reaps their maps (tt_open_reap) once they are gone.
 	 */
+	while (umount2(SESSION_POINTS_ROOT, MNT_DETACH) == 0)
+		;
 	if (session_points_mount() != 0)
 		warn("ttd: " SESSION_POINTS_ROOT ": no point mounts");
 	/* The record read and the points found before a client asks. */

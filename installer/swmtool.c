@@ -831,7 +831,8 @@ cmd_tt(int argc, char **argv)
 
 /*
  * swmtool store: byol's store made (the install's step,
- * provision_store_make), or opened, its root named or mounted, closed,
+ * provision_store_make), or opened, its root named or mounted, a staged
+ * rollback cancelled, closed,
  * by the script the stick and the initramfs run (plan_store_script,
  * install.h), for the install, rescue and the tests.
  */
@@ -846,7 +847,7 @@ cmd_store(int argc, char **argv)
 	if (strcmp(v, "make") == 0)
 		want = 6;
 	else if (strcmp(v, "open") == 0 || strcmp(v, "attach") == 0 ||
-	    strcmp(v, "mount") == 0)
+	    strcmp(v, "cancel") == 0 || strcmp(v, "mount") == 0)
 		want = 5;
 	else if (strcmp(v, "dev") == 0 || strcmp(v, "close") == 0)
 		want = 4;
@@ -855,7 +856,7 @@ cmd_store(int argc, char **argv)
 	if (argc != want) {
 		fprintf(stderr,
 		    "usage: swmtool store make MAP NAME MNT UUID\n"
-		    "       swmtool store open|attach MAP NAME MNT\n"
+		    "       swmtool store open|attach|cancel MAP NAME MNT\n"
 		    "       swmtool store mount MAP NAME TARGET\n"
 		    "       swmtool store dev MAP NAME\n"
 		    "       swmtool store close NAME MNT|-\n");

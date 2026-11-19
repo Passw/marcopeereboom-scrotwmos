@@ -1062,19 +1062,24 @@ main(void)
 		    { "mount", "/dev/vda1", "/mnt/boot/efi" },
 		    { "t", "fill", "byol-update", "r/byol", "/mnt" } };
 		struct plan	 up;
-		size_t		 k, j;
+		size_t		 k, j, at;
 		int		 same = 1, i_hook, i_bind, i_run;
 
 		tally_check(plan_byol_update("/dev/vda1", "/mnt", "t", "r",
 		    sessions_none, &up, &up) == 0 && up.n > 0 &&
 		    plan_steps(&up) == 3, "update: planned, three steps");
+		/* The ESP, a staged rollback cancelled, the fill. */
 		for (k = 0; same && k < sizeof(want) / sizeof(want[0]); k++) {
-			same = k < up.n && up.step[k].kind == STEP_CMD;
+			at = k == 0 ? 0 : 2;
+			same = at < up.n && up.step[at].kind == STEP_CMD;
 			for (j = 0; same && want[k][j] != NULL; j++)
-				same = up.step[k].argv[j] != NULL &&
-				    strcmp(up.step[k].argv[j], want[k][j]) == 0;
-			same = same && up.step[k].argv[j] == NULL;
+				same = up.step[at].argv[j] != NULL &&
+				    strcmp(up.step[at].argv[j], want[k][j]) == 0;
+			same = same && up.step[at].argv[j] == NULL;
 		}
+		tally_check(find_store(&up, "cancel") == 1 &&
+		    strcmp(up.step[1].argv[7], "/mnt.store") == 0,
+		    "update: a staged rollback cancelled, on the store, first");
 		/* After the fill: the hook written, /dev /proc /sys, its run. */
 		i_hook = find_write(&up, "/post-install/60-scrotwmos-efi");
 		i_bind = i_hook + 1;
@@ -1083,16 +1088,16 @@ main(void)
 			    strcmp(up.step[k].argv[0], "chroot") == 0)
 				i_run = (int)k;
 		tally_check(same, "update: the ESP, then the fill");
-		tally_check(up.n > 5 && up.step[2].kind == STEP_CMD &&
-		    strcmp(up.step[2].argv[0], "t") == 0 &&
-		    cmd_has(&up.step[2], "byol-lan0") &&
-		    cmd_has(&up.step[2], "/mnt") &&
-		    fill_step(&up.step[3], "t", "byol-vm-range", "/mnt") &&
-		    fill_step(&up.step[4], "t", "byol-ct-user", "/mnt") &&
-		    fill_step(&up.step[5], "t", "byol-vmnat", "/mnt"),
+		tally_check(up.n > 6 && up.step[3].kind == STEP_CMD &&
+		    strcmp(up.step[3].argv[0], "t") == 0 &&
+		    cmd_has(&up.step[3], "byol-lan0") &&
+		    cmd_has(&up.step[3], "/mnt") &&
+		    fill_step(&up.step[4], "t", "byol-vm-range", "/mnt") &&
+		    fill_step(&up.step[5], "t", "byol-ct-user", "/mnt") &&
+		    fill_step(&up.step[6], "t", "byol-vmnat", "/mnt"),
 		    "update: then lan0, the build range, the ct user, vmnat0, "
 		    "as install's");
-		tally_check(i_hook == 6 && up.n == 12 &&
+		tally_check(i_hook == 7 && up.n == 13 &&
 		    cmd_has(&up.step[i_bind], "--rbind") &&
 		    cmd_has(&up.step[i_bind + 1], "--rbind") &&
 		    cmd_has(&up.step[i_bind + 2], "--bind") &&

@@ -518,7 +518,9 @@ plan_luks_uuid(FILE *f, char *uuid, size_t cap)
  * image, the one its dm names and any a half-done attach left.  boot,
  * the initramfs's attach alone, runs swm-exchange first (a rollback
  * staged); one that fails
- * boots the root as it was.
+ * boots the root as it was.  cancel, the update's, removes a staged
+ * one (a clone: a point's, or of the root before), so the root it
+ * updates boots.
  */
 #define STORE_ROOT	"\"$2" PLAN_STORE_ROOT_SUFFIX "\""
 const char	plan_store_script[] =
@@ -570,7 +572,11 @@ const char	plan_store_script[] =
 	"\tattach \"$@\" ;;\n"
 	"dev) dev \"$@\" ;;\n"
 	"mount) mount \"$(dev \"$1\" \"$2\")\" \"$3\" ;;\n"
-	"close)\n"
+	"cancel)\n"
+	"\t! mountpoint -q \"$3\" ||\n"
+	"\t    rm -f \"$3/" SESSION_IMAGE_STORE "/" PLAN_STORE_ROOT_NEXT "\" "
+	"\"$3/" SESSION_IMAGE_STORE "/" PLAN_STORE_ROOT_NEXT ".part\" ;;\n"
+"close)\n"
 	"\tif dmsetup info \"$1" PLAN_STORE_ROOT_SUFFIX "\" >/dev/null 2>&1;"
 	" then\n"
 	"\t\td=$(dmsetup table \"$1" PLAN_STORE_ROOT_SUFFIX "\" | "
@@ -1285,12 +1291,16 @@ plan_byol_update(const char *esp, const char *target, const char *tool,
 {
 	char		*tree = xasprintf("%s/" APPLIANCE_BYOL_NAME, rel);
 	char		*efidir = xasprintf("%s/boot/efi", target);
+	char		*storemnt = xasprintf("%s.store", target);
 	struct step	*s;
 
 	memset(p, 0, sizeof(*p));
 	step_cmd(p, "mount ESP", NULL, "mount", esp, efidir,
 	    (char *)NULL);
 	step_head(p, xstrdup(""));		/* plan_byol_name's */
+	/* The root updated is the one the next boot boots. */
+	step_store(p, "cancel a staged rollback (tt back)", "cancel", "-", "-",
+	    storemnt);
 	/* What install laid from the release, laid again (fill byol). */
 	step_cmd(p, "tree, scripts, config (swmtool fill byol-update)", NULL,
 	    tool, "fill", "byol-update", tree, target, (char *)NULL);
@@ -1306,6 +1316,7 @@ plan_byol_update(const char *esp, const char *target, const char *tool,
 	plan_byol_name(p, "", "", "");
 	free(tree);
 	free(efidir);
+	free(storemnt);
 	return (0);
 }
 

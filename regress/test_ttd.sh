@@ -29,7 +29,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=28
+PLAN=30
 
 BD=${1:?usage: test_ttd.sh <builddir>}
 SW=$BD/installer/swmtool
@@ -93,6 +93,23 @@ stop() {
 }
 points() {	# the points on the store
 	ls /swmdata/images/tt/*/ 2>/dev/null | grep -c '^[0-9]\{8\}T[0-9][0-9]Z$'
+}
+tt_mount() {	# hour: mounted, its file there; the hour's own point may be
+		# running (a new hour): busy, asked again
+	_i=0
+	while "$SW" tt mount "$1" > "$W/out" 2>&1; [ $? = 1 ] &&
+	    grep -q "^refused: busy" "$W/out" && [ $_i -lt 60 ]; do
+		sleep 1; _i=$((_i + 1))
+	done
+	grep -q "^ok: mounting it at /points/$1" "$W/out" &&
+	    until_file "/points/$1/a" || return 1
+	# libtt takes the mount child's answer at a tick after it
+	_i=0
+	while "$SW" tt status > "$W/st" 2>&1 &&
+	    ! grep -q "^  $1  .*  mounted$" "$W/st" && [ $_i -lt 10 ]; do
+		sleep 0.5; _i=$((_i + 1))
+	done
+	grep -q "^  $1  .*  mounted$" "$W/st"
 }
 until_file() {	# path: wait up to 30 s for it
 	_i=0
@@ -197,6 +214,11 @@ echo after > "$W/root/after" && sync
 [ $rc = 1 ] && grep -q "^refused: a rollback is staged already" "$W/out" &&
     pass "a second tt back refused: one is staged" ||
     { sed 's/^/    /' "$W/out"; fail "a second tt back (rc $rc)"; }
+"$SW" store cancel "$L" swmstore /swmdata &&
+    [ ! -e /swmdata/images/root.next.img ] &&
+    "$SW" tt back "$_h" > "$W/out" 2>&1 &&
+    pass "the update's cancel: the stage gone, a tt back then staged" ||
+    { sed 's/^/    /' "$W/out"; fail "store cancel"; }
 # A stage a power cut stopped: its .part, which the boot removes.
 : > /swmdata/images/root.next.img.part
 boot && [ ! -e "$W/root/after" ] && [ -f "$W/root/a" ] &&
@@ -222,14 +244,7 @@ umount /swmdata
 
 # --- mount: the point at /points/<hour>, read-only; off waits for it ---
 _h=$(ls /swmdata/images/tt/*/ | grep '^[0-9]\{8\}T[0-9][0-9]Z$' | head -n 1)
-# The hour's own point may be running (a new hour): busy, asked again.
-_i=0
-while "$SW" tt mount "$_h" > "$W/out" 2>&1; [ $? = 1 ] &&
-    grep -q "^refused: busy" "$W/out" && [ $_i -lt 60 ]; do
-	sleep 1; _i=$((_i + 1))
-done
-grep -q "^ok: mounting it at /points/$_h" "$W/out" &&
-    until_file "/points/$_h/a" && pass "tt mount: the point at /points/$_h" ||
+tt_mount "$_h" && pass "tt mount: the point at /points/$_h" ||
     { sed 's/^/    /' "$W/out" "$W/ttd.log"; fail "tt mount"; }
 cmp -s "/points/$_h/a" "$W/root/a" &&
     pass "the mounted point holds the root's file as it was" ||
@@ -237,14 +252,12 @@ cmp -s "/points/$_h/a" "$W/root/a" &&
 ! touch "/points/$_h/x" 2>/dev/null && ! touch /points/x 2>/dev/null &&
     pass "the point and /points are read-only" ||
     fail "the point or /points is writable"
-# libtt takes the mount child's answer at the tick after it: a second.
-_i=0
-while "$SW" tt status > "$W/st" 2>&1 &&
-    ! grep -q "^  $_h  .*  mounted$" "$W/st" && [ $_i -lt 10 ]; do
-	sleep 0.5; _i=$((_i + 1))
-done
 grep -q "^  $_h  .*  mounted$" "$W/st" && pass "status: the point mounted" ||
     { sed 's/^/    /' "$W/st"; fail "status does not say mounted"; }
+stop
+start && [ ! -e "/points/$_h/a" ] && tt_mount "$_h" &&
+    pass "ttd again: the old mount detached, the point mounted anew" ||
+    { sed 's/^/    /' "$W/out" "$W/ttd.log"; fail "ttd again, a mount"; }
 
 # --- off: every point deleted, once none is mounted ---
 _n=$(points)
