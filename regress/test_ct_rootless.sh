@@ -80,7 +80,7 @@
 #	       file's id; rm and deny clear the limits (no mkfs.xfs or
 #	       loop: skipped)
 #   leftover   after the namespaces: no process of the test's uids or
-#	       ranges, no cgroup of the box's left
+#	       ranges in the box, no cgroup of the box's left
 #
 # usage: make check-root, which runs it in runbox (sh test_ct_rootless.sh
 # <builddir>/regress): never bare, the host's cgroups are not its own
@@ -163,15 +163,19 @@ spent() {
 	done
 }
 
-# Pids with a real, effective or saved uid in [$1, $1 + 65536), but 1.
+# Pids with a real, effective or saved uid in [$1, $1 + ${2:-65536}),
+# but 1, the box's alone: runbox shares the host's pids, and a run of
+# this test in another box has the same uids and ranges.  A pid out of
+# the box's cgroup namespace reads as /.. in its cgroup file.
 in_range() {
 	for _s in /proc/[0-9]*/status; do
 		_p=${_s#/proc/}
 		_p=${_p%/status}
 		[ "$_p" = 1 ] && continue
-		awk -v lo="$1" '/^Uid:/ { for (i = 2; i <= 4; i++)
-		    if ($i >= lo && $i < lo + 65536) f = 1 }
-		    END { exit !f }' "$_s" 2>/dev/null && echo "$_p"
+		grep -q '^0::/\.\.' "/proc/$_p/cgroup" 2>/dev/null && continue
+		awk -v lo="$1" -v n="${2:-65536}" '/^Uid:/ {
+		    for (i = 2; i <= 4; i++) if ($i >= lo && $i < lo + n)
+		    f = 1 } END { exit !f }' "$_s" 2>/dev/null && echo "$_p"
 	done
 }
 
@@ -1345,7 +1349,7 @@ fi
 # leftover, here, after the namespaces' end
 _left=
 for _i in $U $V $N; do
-	pgrep -u "$_i" > /dev/null 2>&1 && _left="$_left $_i"
+	[ -n "$(in_range "$_i" 1)" ] && _left="$_left $_i"
 done
 for _s in ${S1:-} ${S2:-} ${S3:-}; do
 	[ -n "$(in_range "$_s")" ] && _left="$_left range$_s"
