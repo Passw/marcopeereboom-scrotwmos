@@ -668,8 +668,8 @@ endef
 # A library's source, held to its pin, unpacked to one directory under
 # SRC (through its own .extract-<name>: libraries unpack at once),
 # patched, and each line the build depends on in it checked
-# (libinput's shared library made static here too).  LIB_BUILD makes it
-# first; alone, it gives the host's tests a library's source, nothing
+# (libinput's shared library made static here too).  <name>.unpacked
+# runs it; alone, it gives the host's tests a library's source, nothing
 # built ($(OUT)/<name>.src, below).
 define LIB_SRC
 	@got=$$(sha256sum $(TAR) | cut -d' ' -f1); [ "$$got" = "$(SHA)" ] || \
@@ -754,48 +754,64 @@ define LIB_SRC
 	fi
 endef
 
-# How one library is built and installed: the files of its last install
-# taken out of the prefix first, the source unpacked to one directory,
-# libinput's shared library made static, then meson, autotools or a
-# plain Makefile, whichever it has; the supplicant its own make, with
-# wpa_supplicant.config, installed as sbin/wpa_supplicant.  Each installs
-# into a stage of its own (DESTDIR), which is listed in
-# $(OUT)/<name>.files beside the stamp and then copied into the prefix:
-# two libraries installing at once each list their own files alone.  The
-# stamp stands only while all of them are there (mk/prefix.mk).
-# This text is part of every stamp: a change to it rebuilds the stack.
-define LIB_BUILD
-	rm -f $@
+# How one library is built and installed, a stage a target, so a make
+# after a failure goes on from the stage that failed: <name>.unpacked
+# (LIB_SRC), <name>.configured (its last install taken out of the
+# prefix, then meson setup, autotools' configure, or the supplicant's
+# wpa_supplicant.config), <name>.built (ninja, make; mesa's shader and
+# isl checks), <name>.stamp (installed into a stage of its own, DESTDIR,
+# listed in $(OUT)/<name>.files beside the stamp and then copied into
+# the prefix: two libraries installing at once each list their own files
+# alone).  A plain Makefile's library is built by its install.  The
+# stamp stands only while all of its files are there (mk/prefix.mk);
+# gone, the install alone runs again.  The text of these is part of
+# every stage: a change to it rebuilds the stack.
+define LIB_CONF
+	rm -f $@ $(OUT)/$(NAME).stamp
 	mkdir -p $(PREFIX)
 	if [ -f $(OUT)/$(NAME).files ]; then \
 		( cd $(PREFIX) && tr '\n' '\0' | xargs -0 -r rm -f ) \
 		    < $(OUT)/$(NAME).files; \
 	fi
 	rm -f $(OUT)/$(NAME).files
-	@case '$(STAGE)' in $(OUT)/stage/?*) ;; *) echo "agent: $(NAME):" \
-	    "the stage '$(STAGE)' is not a directory under $(OUT)/stage:" \
-	    "nothing removed" >&2; exit 1 ;; esac
-	rm -rf $(STAGE)
-	$(LIB_SRC)
-	@echo "agent: building $(NAME)-$(VER)"
+	@echo "agent: configuring $(NAME)-$(VER)"
 	@d=$(SRC)/$(NAME)-$(VER); \
 	if [ $(NAME) = wpa_supplicant ]; then \
 		cp $(dir $(PINS))wpa_supplicant.config \
-		    $$d/wpa_supplicant/.config && \
-		( cd $$d/wpa_supplicant && make -j$$(nproc) \
-		  EXTRA_CFLAGS="-fPIE -I$(PREFIX)/include" \
-		  LDFLAGS="-static-pie -L$(PREFIX)/lib" \
-		  PKG_CONFIG="pkg-config --static" wpa_supplicant && \
-		  install -D -m 0755 wpa_supplicant \
-		  $(STAGE)$(PREFIX)/sbin/wpa_supplicant ) \
-		  > $(OUT)/$(NAME).build.log 2>&1 || \
-		    { echo "agent: build of wpa_supplicant failed: see" \
-		    "$(OUT)/$(NAME).build.log" >&2; exit 1; }; \
+		    $$d/wpa_supplicant/.config; \
 	elif [ -f $$d/meson.build ]; then \
+		rm -rf $$d/build-static; \
 		meson setup $$d/build-static $$d $(COMMON) $(OPTS) \
 		    > $(OUT)/$(NAME).setup.log 2>&1 || \
 		    { echo "agent: meson setup $(NAME) failed: see" \
 		    "$(OUT)/$(NAME).setup.log" >&2; exit 1; }; \
+	elif [ -x $$d/configure ] || [ -f $$d/autogen.sh ]; then \
+		( cd $$d && { [ -x ./configure ] || ./autogen.sh; } && \
+		  ./configure --prefix=$(PREFIX) --libdir=$(PREFIX)/lib \
+		      --enable-static --disable-shared $(OPTS) ) \
+		  > $(OUT)/$(NAME).setup.log 2>&1 || \
+		    { echo "agent: configure of $(NAME) failed: see" \
+		    "$(OUT)/$(NAME).setup.log" >&2; exit 1; }; \
+	elif [ ! -f $$d/Makefile ]; then \
+		echo "agent: $(NAME): no meson.build, configure or Makefile in" \
+		    "the source" >&2; exit 1; \
+	fi
+	cp $(WANT) $@
+endef
+
+define LIB_MAKE
+	rm -f $@
+	@echo "agent: building $(NAME)-$(VER)"
+	@d=$(SRC)/$(NAME)-$(VER); \
+	if [ $(NAME) = wpa_supplicant ]; then \
+		( cd $$d/wpa_supplicant && make -j$$(nproc) \
+		  EXTRA_CFLAGS="-fPIE -I$(PREFIX)/include" \
+		  LDFLAGS="-static-pie -L$(PREFIX)/lib" \
+		  PKG_CONFIG="pkg-config --static" wpa_supplicant ) \
+		  > $(OUT)/$(NAME).build.log 2>&1 || \
+		    { echo "agent: build of wpa_supplicant failed: see" \
+		    "$(OUT)/$(NAME).build.log" >&2; exit 1; }; \
+	elif [ -f $$d/meson.build ]; then \
 		ninja -C $$d/build-static > $(OUT)/$(NAME).build.log 2>&1 || \
 		    { echo "agent: build of $(NAME) failed: see" \
 		    "$(OUT)/$(NAME).build.log" >&2; exit 1; }; \
@@ -843,28 +859,41 @@ define LIB_BUILD
 				rm -f $$x; \
 			done; \
 		fi; \
-		DESTDIR=$(STAGE) ninja -C $$d/build-static install \
-		    >> $(OUT)/$(NAME).build.log 2>&1 || \
-		    { echo "agent: install of $(NAME) failed: see" \
-		    "$(OUT)/$(NAME).build.log" >&2; exit 1; }; \
-	elif [ -x $$d/configure ] || [ -f $$d/autogen.sh ]; then \
-		( cd $$d && { [ -x ./configure ] || ./autogen.sh; } && \
-		  ./configure --prefix=$(PREFIX) --libdir=$(PREFIX)/lib \
-		      --enable-static --disable-shared $(OPTS) && \
-		  make -j$$(nproc) && make install DESTDIR=$(STAGE) ) \
-		  > $(OUT)/$(NAME).build.log \
-		  2>&1 || \
+	elif [ -f $$d/configure ]; then \
+		( cd $$d && make -j$$(nproc) ) > $(OUT)/$(NAME).build.log 2>&1 || \
 		    { echo "agent: autotools build of $(NAME) failed: see" \
 		    "$(OUT)/$(NAME).build.log" >&2; exit 1; }; \
-	elif [ -f $$d/Makefile ]; then \
+	fi
+	cp $(WANT) $@
+endef
+
+define LIB_INSTALL
+	rm -f $@
+	@case '$(STAGE)' in $(OUT)/stage/?*) ;; *) echo "agent: $(NAME):" \
+	    "the stage '$(STAGE)' is not a directory under $(OUT)/stage:" \
+	    "nothing removed" >&2; exit 1 ;; esac
+	rm -rf $(STAGE)
+	@echo "agent: installing $(NAME)-$(VER)"
+	@d=$(SRC)/$(NAME)-$(VER); \
+	if [ $(NAME) = wpa_supplicant ]; then \
+		install -D -m 0755 $$d/wpa_supplicant/wpa_supplicant \
+		    $(STAGE)$(PREFIX)/sbin/wpa_supplicant; \
+	elif [ -f $$d/meson.build ]; then \
+		DESTDIR=$(STAGE) ninja -C $$d/build-static install \
+		    > $(OUT)/$(NAME).install.log 2>&1 || \
+		    { echo "agent: install of $(NAME) failed: see" \
+		    "$(OUT)/$(NAME).install.log" >&2; exit 1; }; \
+	elif [ -f $$d/configure ]; then \
+		( cd $$d && make install DESTDIR=$(STAGE) ) \
+		    > $(OUT)/$(NAME).install.log 2>&1 || \
+		    { echo "agent: install of $(NAME) failed: see" \
+		    "$(OUT)/$(NAME).install.log" >&2; exit 1; }; \
+	else \
 		( cd $$d && make -j$$(nproc) install-static PREFIX=$(PREFIX) \
 		  LIBDIR=$(PREFIX)/lib DESTDIR=$(STAGE) ) \
-		  > $(OUT)/$(NAME).build.log 2>&1 || \
+		  > $(OUT)/$(NAME).install.log 2>&1 || \
 		    { echo "agent: make build of $(NAME) failed: see" \
-		    "$(OUT)/$(NAME).build.log" >&2; exit 1; }; \
-	else \
-		echo "agent: $(NAME): no meson.build, configure or Makefile in" \
-		    "the source" >&2; exit 1; \
+		    "$(OUT)/$(NAME).install.log" >&2; exit 1; }; \
 	fi
 	@if [ $(NAME) = libudev-zero ]; then \
 		[ -f $(STAGE)$(PREFIX)/lib/libudev.a ] && \
@@ -891,7 +920,8 @@ define LIB_BUILD
 	cp $(WANT) $@
 endef
 RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value LIB_SRC) \
-	$(value LIB_BUILD))' | sha256sum | cut -c1-16)
+	$(value LIB_CONF) $(value LIB_MAKE) $(value LIB_INSTALL))' | \
+	sha256sum | cut -c1-16)
 
 # What a library is built from, by content, the level among it: rewritten
 # only when it changes.
@@ -903,22 +933,36 @@ $(OUT)/$(1).want: agent-want
 	    '$(VER_$(1)) $(SHA_$(1)) $(OPT_$(1)) $(COMMON) $(CFLAGS) $(RECIPE_SUM) $(PSUM_$(1)) $(WANT_$(1))' > $$@
 endef
 
-# The build: its stamp needs its tarball, its want and the stamps of the
-# libraries it builds against, so a rebuild of one rebuilds those built
-# against it, and no other.  ONLY_PINS builds against what it names.
+# The build's stages: the unpack needs the tarball, the want and the
+# stamps of the libraries it builds against, so a rebuild of one
+# rebuilds from its source those built against it, and no other; its
+# source gone, it unpacks again.  ONLY_PINS builds against what it
+# names.
 define lib_stamp
-$(OUT)/$(1).stamp: NAME = $(1)
-$(OUT)/$(1).stamp: VER = $(VER_$(1))
-$(OUT)/$(1).stamp: SHA = $(SHA_$(1))
-$(OUT)/$(1).stamp: TAR = $(TAR_$(1))
-$(OUT)/$(1).stamp: OPTS = $(OPT_$(1))
-$(OUT)/$(1).stamp: WANT = $(OUT)/$(1).want
-$(OUT)/$(1).stamp: PATCH = $(PATCH_$(1))
+$(OUT)/$(1).unpacked $(OUT)/$(1).configured $(OUT)/$(1).built \
+    $(OUT)/$(1).stamp: NAME = $(1)
+$(OUT)/$(1).unpacked $(OUT)/$(1).configured $(OUT)/$(1).built \
+    $(OUT)/$(1).stamp: VER = $(VER_$(1))
+$(OUT)/$(1).unpacked $(OUT)/$(1).configured $(OUT)/$(1).built \
+    $(OUT)/$(1).stamp: WANT = $(OUT)/$(1).want
+$(OUT)/$(1).unpacked: SHA = $(SHA_$(1))
+$(OUT)/$(1).unpacked: TAR = $(TAR_$(1))
+$(OUT)/$(1).unpacked: PATCH = $(PATCH_$(1))
+$(OUT)/$(1).configured: OPTS = $(OPT_$(1))
 $(OUT)/$(1).stamp: STAGE = $(OUT)/stage/$(1)
-$(OUT)/$(1).stamp: $(OUT)/$(1).want $(PATCH_$(1)) $(DEPS_$(1)) \
+$(OUT)/$(1).unpacked: $(OUT)/$(1).want $(PATCH_$(1)) $(DEPS_$(1)) \
     $(patsubst %,$(OUT)/%.stamp,$(filter $(NAMES),$(LIBS_$(1)))) \
+    $(if $(wildcard $(SRC)/$(1)-$(VER_$(1))/.),,agent-gone) \
     | $(TAR_$(1)) $(TOOLS_OK)
-	$$(LIB_BUILD)
+	rm -f $$@
+	$$(LIB_SRC)
+	cp $$(WANT) $$@
+$(OUT)/$(1).configured: $(OUT)/$(1).unpacked
+	$$(LIB_CONF)
+$(OUT)/$(1).built: $(OUT)/$(1).configured
+	$$(LIB_MAKE)
+$(OUT)/$(1).stamp: $(OUT)/$(1).built
+	$$(LIB_INSTALL)
 endef
 
 # A library's source alone, for a test the host builds itself
