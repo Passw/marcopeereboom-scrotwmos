@@ -32,11 +32,12 @@
 #include "lib/libtt/tt.h"
 #include "lib/libsession/mon_points.h"	/* points_hour_parse */
 #include "lib/libsession/mon_place.h"	/* place_kind_name, _code_name */
+#include "lib/libsession/mon_tm.h"	/* tm_place_net */
+#include "lib/libcompat/closefrom.h"
 #include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT, _POINTS_ROOT */
 #include "lib/libsession/dom0_fstab.h"	/* dom0_mount_of */
 #include "installer/install.h"		/* PLAN_STORE_* */
 #include "bin/ttd/ttd.h"
-#include "bin/ttd/agent_host.h"	/* the place agent, libtt's vm_* */
 
 #include <linux/fs.h>		/* FITRIM */
 
@@ -45,6 +46,7 @@
 #include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/time.h>
 #include <sys/timex.h>
 #include <sys/un.h>
@@ -64,6 +66,10 @@
 
 #define TTD_SESSION	"root"	/* the one image's name in libtt */
 #define TTD_END_MS	10000	/* a running point's time to end, at SIGTERM */
+#define TTD_READ_MS	2000	/* a client's message, whole */
+/* A message: its command, a place's password and an SMB account's. */
+#define TTD_MSG		(TTD_LINE + KEYS_WORLD_PASS_MAX + \
+			    KEYS_PLACE_PASS_MAX + 3)
 
 static volatile sig_atomic_t	quit;
 static int			store_fd = -1;
@@ -172,10 +178,16 @@ ttd_world(void *arg, const struct keys_place_rec *rec, const uint8_t *key,
 	return (0);
 }
 
+/*
+ * A record's screen hash: dom0's re-wraps a place's header when its
+ * screen password changes (at an unlock).  byol has no screen password
+ * and no unlock, so the place's password stands alone: zeros, one hash.
+ */
 static int
 ttd_screen_hash(void *arg, uint8_t *out, size_t len)
 {
-	return (-1);
+	memset(out, 0, len);
+	return (0);
 }
 
 /* swmtool tt is root's alone (the socket's peer, ttd_client): no password. */
@@ -202,6 +214,116 @@ ttd_label(void *arg, size_t i, const char **session)
 	}
 	*session = TTD_SESSION;
 	return (PLAN_STORE_ROOT_IMG);
+}
+
+/*
+ * The place agent, ttd-place beside ttd (bin/ttd/agent_host.c): libtt's
+ * tt_host vm_*, where dom0 starts its backup VM.  Its path, at start.
+ */
+static char			place_prog[PATH_MAX];
+
+/* place_prog: ttd-place, beside this ttd.  0, or -1 said. */
+static int
+ttd_place_prog(void)
+{
+	char	*slash;
+	ssize_t	 n;
+
+	if ((n = readlink("/proc/self/exe", place_prog,
+	    sizeof(place_prog) - 1)) > 0)
+		place_prog[n] = '\0';
+	if (n <= 0 || (slash = strrchr(place_prog, '/')) == NULL ||
+	    (size_t)(slash + 1 - place_prog) + sizeof("ttd-place") >
+	    sizeof(place_prog)) {
+		warnx("ttd: no ttd-place beside ttd: no place copies");
+		place_prog[0] = '\0';
+		return (-1);
+	}
+	(void)strlcpy(slash + 1, "ttd-place",
+	    sizeof(place_prog) - (size_t)(slash + 1 - place_prog));
+	return (0);
+}
+
+/* dfd's whole disk's name under /sys/block, into out.  0, or -1. */
+static int
+ttd_disk_name(int dfd, char *out, size_t len)
+{
+	struct stat	 st;
+	char		 p[64], real[PATH_MAX];
+	const char	*base;
+
+	if (fstat(dfd, &st) != 0 || !S_ISBLK(st.st_mode) ||
+	    (size_t)snprintf(p, sizeof(p), "/sys/dev/block/%u:%u",
+	    major(st.st_rdev), minor(st.st_rdev)) >= sizeof(p) ||
+	    realpath(p, real) == NULL || (base = strrchr(real, '/')) == NULL ||
+	    strlcpy(out, base + 1, len) >= len)
+		return (-1);
+	return (0);
+}
+
+/* The box's own network: no switch to wait for, none busy. */
+static int
+ttd_vm_net(void *arg, uint32_t kind, int reach, int *busy, int *wait)
+{
+	*busy = *wait = 0;
+	return (tm_place_net(kind, 1, SESSION_REACH_FULL));
+}
+
+/*
+ * The agent on dfd (the place's disk, -1 none: its name is its
+ * argument) and pfd (the point, -1 none), its end of the bus *bus.  The
+ * child keeps the point at 3 and the bus at 4, nothing else of ttd's,
+ * its signals the default, then execs.  Its pid, or -1.
+ */
+static pid_t
+ttd_vm_start(void *arg, int dfd, int pfd, int reach, int *bus)
+{
+	char	disk[32] = "-";
+	int	sv[2], b, p;
+	pid_t	pid;
+
+	*bus = -1;
+	if (place_prog[0] == '\0') {
+		warnx("ttd: place: no ttd-place beside ttd");
+		return (-1);
+	}
+	if (dfd >= 0 && ttd_disk_name(dfd, disk, sizeof(disk)) != 0) {
+		warnx("ttd: place: the disk's name");
+		return (-1);
+	}
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
+		warn("ttd: place: the agent's bus");
+		return (-1);
+	}
+	if ((pid = fork()) == 0) {
+		(void)signal(SIGTERM, SIG_DFL);
+		(void)signal(SIGINT, SIG_DFL);
+		(void)signal(SIGPIPE, SIG_DFL);
+		/* Both above where they go first: either may be 3 or 4. */
+		b = fcntl(sv[1], F_DUPFD, 10);
+		p = pfd >= 0 ? fcntl(pfd, F_DUPFD, 10) : -1;
+		if (b < 0 || (pfd >= 0 && p < 0) || dup2(b, 4) != 4 ||
+		    (p >= 0 ? dup2(p, 3) != 3 :
+		    close(3) != 0 && errno != EBADF))
+			_exit(127);
+		closefrom(5);
+		execl(place_prog, "ttd-place", disk, (char *)NULL);
+		_exit(127);
+	}
+	(void)close(sv[1]);
+	if (pid == -1) {
+		warn("ttd: place: fork");
+		(void)close(sv[0]);
+		return (-1);
+	}
+	*bus = sv[0];
+	return (pid);
+}
+
+/* libtt reaps the agent itself; nothing of it here. */
+static void
+ttd_vm_reaped(void *arg, int child)
+{
 }
 
 /*
@@ -245,7 +367,7 @@ static const struct tt_host	ttd_host = {
 	.vm_net = ttd_vm_net,
 	.vm_start = ttd_vm_start,
 	.vm_reaped = ttd_vm_reaped,
-	.vm_end = ttd_vm_end,
+	.vm_end = ttd_none,
 };
 
 /*
@@ -380,11 +502,11 @@ ttd_mounted(const struct helper_tm_status *st)
 	return (0);
 }
 
-/* The points, a line each: the hour, its bytes, mounted or not. */
 /*
- * The place, as dom0's F11 words it (place_kind_name, place_code_name):
- * its kind and disk, its newest copy and its last job; with none, the
- * disks the box admitted, one of which tt place takes.
+ * The place, as dom0's F11 words it (place_kind_name, place_state_word,
+ * place_code_name): its kind and where, its newest copy, its state and
+ * its last job's end; with none, the disks the box admitted, one of
+ * which tt place takes.
  */
 static void
 ttd_say_place(FILE *f, const struct helper_tm_status *st)
@@ -400,19 +522,17 @@ ttd_say_place(FILE *f, const struct helper_tm_status *st)
 		return;
 	}
 	fprintf(f, "place: %s %s, newest copy %s\n", place_kind_name(p->kind),
-	    p->dev[0] != '\0' ? p->dev : p->addr, p->last[0] != '\0' ?
-	    p->last : "none");
-	if (p->state == HELPER_PLACE_RUNNING)
-		fprintf(f, "  a copy is running\n");
-	else if (p->state == HELPER_PLACE_ABSENT)
-		fprintf(f, "  not there\n");
-	else if (p->state == HELPER_PLACE_DONE)
+	    p->dev[0] != '\0' ? p->dev : p->addr,
+	    p->last[0] != '\0' ? p->last : "none");
+	fprintf(f, "  %s\n", place_state_word(p));
+	if (p->state == HELPER_PLACE_DONE)
 		fprintf(f, "  last job: %s\n", place_code_name((int)p->code));
 	if (p->free != 0)
 		fprintf(f, "  %llu GiB free\n",
 		    (unsigned long long)(p->free >> 30));
 }
 
+/* The points, a line each: the hour, its bytes, mounted or not. */
 static void
 ttd_say_status(FILE *f, const struct helper_tm_status *st)
 {
@@ -445,14 +565,13 @@ ttd_say_status(FILE *f, const struct helper_tm_status *st)
  * a mount's or an unmount's.  0, or -1.
  */
 static int
-ttd_set(FILE *f, struct tt *t, uint32_t mode, uint32_t count, time_t hour,
-    dev_t dev, char *pass)
+ttd_set(FILE *f, struct tt *t, uint32_t mode, uint32_t count, time_t hour)
 {
 	char		 none[1] = "";
 	const char	*why = NULL;
 
-	if (tt_set(t, TTD_SESSION, 0, mode, count, (uint64_t)dev, hour, "",
-	    pass != NULL ? pass : none, &why) != 0) {
+	if (tt_set(t, TTD_SESSION, 0, mode, count, 0, hour, "", none, NULL,
+	    &why) != 0) {
 		fprintf(f, "refused: %s\n", why != NULL ? why : "?");
 		return (-1);
 	}
@@ -484,24 +603,65 @@ ttd_back(FILE *f, struct tt *t, time_t hour)
 }
 
 /*
- * arg a disk, sdX or /dev/sdX, its device number into *dev: libtt's
- * make takes it only when it is one the box admitted (a USB disk, its
- * own O_EXCL open).  0, or -1 said.
+ * arg a disk, its name (sdX) or a path to its node (/dev/sdX,
+ * /dev/disk/by-id/...), its device number into *dev: libtt's make takes
+ * it only when it is one the box admitted (a USB disk, its own O_EXCL
+ * open).  0, or -1 said.
  */
 static int
 ttd_disk(FILE *f, const char *arg, dev_t *dev)
 {
 	struct stat	 st;
-	char		 p[64];
-	const char	*b = strrchr(arg, '/') != NULL ? strrchr(arg, '/') + 1 : arg;
+	char		 p[PATH_MAX];
 
-	if (b[0] == '\0' || strchr(b, '.') != NULL ||
-	    (size_t)snprintf(p, sizeof(p), "/dev/%s", b) >= sizeof(p) ||
-	    stat(p, &st) != 0 || !S_ISBLK(st.st_mode)) {
+	if (strchr(arg, '/') != NULL ? realpath(arg, p) == NULL ||
+	    strncmp(p, "/dev/", 5) != 0 : arg[0] == '\0' ||
+	    strchr(arg, '.') != NULL || (size_t)snprintf(p, sizeof(p),
+	    "/dev/%s", arg) >= sizeof(p)) {
+		fprintf(f, "refused: %s: not a disk\n", arg);
+		return (-1);
+	}
+	if (stat(p, &st) != 0 || !S_ISBLK(st.st_mode)) {
 		fprintf(f, "refused: %s: not a disk\n", arg);
 		return (-1);
 	}
 	*dev = st.st_rdev;
+	return (0);
+}
+
+/*
+ * tt place: a USB disk, or a network place (place_net_parse: nfs:...,
+ * smb://...), made the place by libtt's make, pass its password, cred an
+ * SMB account's (both wiped by tt_set).  0, or -1 said.
+ */
+static int
+ttd_place(FILE *f, struct tt *t, const char *where, char *pass, char *cred)
+{
+	const char	*why = NULL, *path = "";
+	char		 addr[KEYS_PLACE_ADDR_MAX], user[KEYS_PLACE_USER_MAX];
+	uint32_t	 kind;
+	dev_t		 dev = 0;
+	int		 r;
+
+	if (pass == NULL || pass[0] == '\0') {
+		fprintf(f, "refused: no password\n");
+		return (-1);
+	}
+	r = place_net_parse(where, "", &kind, addr, sizeof(addr), user,
+	    sizeof(user), &why);
+	if (r < 0) {
+		fprintf(f, "refused: %s: %s\n", where, why);
+		return (-1);
+	}
+	if (r == 0)
+		path = where;
+	else if (ttd_disk(f, where, &dev) != 0)
+		return (-1);
+	if (tt_set(t, TTD_SESSION, 0, HELPER_TM_PLACE, 0, (uint64_t)dev, 0,
+	    path, pass, cred, &why) != 0) {
+		fprintf(f, "refused: %s\n", why != NULL ? why : "?");
+		return (-1);
+	}
 	return (0);
 }
 
@@ -516,46 +676,77 @@ ttd_hour(FILE *f, const char *arg, time_t *hour)
 }
 
 /*
+ * A client's message, to its EOF, into msg (cap long), within
+ * TTD_READ_MS: a client that trickles keeps no point waiting on the
+ * loop.  Its lines split: the command, then a place's password and an
+ * SMB account's (NULL none).  0, or -1 (none, short, cut or too long).
+ */
+static int
+ttd_read(int fd, char *msg, size_t cap, char **pass, char **cred)
+{
+	struct timespec	 now, end;
+	struct timeval	 tv;
+	size_t		 got = 0;
+	ssize_t		 n = -1;
+	long		 ms;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &end);
+	end.tv_sec += TTD_READ_MS / 1000;
+	for (;;) {
+		(void)clock_gettime(CLOCK_MONOTONIC, &now);
+		ms = (end.tv_sec - now.tv_sec) * 1000 +
+		    (end.tv_nsec - now.tv_nsec) / 1000000;
+		if (ms <= 0 || got == cap - 1)
+			return (-1);
+		tv.tv_sec = ms / 1000;
+		tv.tv_usec = (ms % 1000) * 1000;
+		if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv,
+		    sizeof(tv)) != 0 || (n = read(fd, msg + got,
+		    cap - 1 - got)) <= 0)
+			break;
+		got += (size_t)n;
+	}
+	if (n < 0 || got == 0)
+		return (-1);
+	msg[got] = '\0';
+	*pass = *cred = NULL;
+	if ((*pass = strchr(msg, '\n')) != NULL) {
+		*(*pass)++ = '\0';
+		if ((*cred = strchr(*pass, '\n')) != NULL) {
+			*(*cred)++ = '\0';
+			(*cred)[strcspn(*cred, "\n")] = '\0';
+		}
+	}
+	return (strlen(msg) < TTD_LINE ? 0 : -1);
+}
+
+/*
  * One client, one command (ttd.h): status, on, off, take, delete, mount
- * <hour>, umount <hour>, back <hour>, back undo.  Its read waits a second
- * at most: a client that writes nothing keeps no point waiting on the
- * loop.
+ * <hour>, umount <hour>, back <hour>, back undo, place <where> with its
+ * password's line, and an SMB account's.  Every secret in msg, wiped.
  */
 static void
 ttd_client(int s, struct tt *t)
 {
 	static struct helper_tm_status	st;
-	struct timeval			tv = { 1, 0 };
 	struct ucred			cr;
 	socklen_t			len = sizeof(cr);
-	char				msg[TTD_LINE + KEYS_PHRASE_MAX + 2];
-	char				*cmd = msg, *arg, *pass = NULL;
+	char				msg[TTD_MSG];
+	char				*cmd = msg, *arg, *pass, *cred;
 	time_t				hour;
-	dev_t				dev;
-	ssize_t				n = 0;
-	size_t				got = 0;
 	FILE				*f;
 	int				fd;
 
 	if ((fd = accept4(s, NULL, NULL, SOCK_CLOEXEC)) < 0)
 		return;
-	if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0 ||
-	    getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &len) != 0 ||
+	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &len) != 0 ||
 	    cr.uid != 0 || (f = fdopen(fd, "w")) == NULL) {
 		(void)close(fd);
 		return;
 	}
-	/* The command's line, and a place's password's after it, to EOF. */
-	while (got < sizeof(msg) - 1 && (n = read(fd, msg + got,
-	    sizeof(msg) - 1 - got)) > 0)
-		got += (size_t)n;
-	msg[got] = '\0';
-	if ((pass = strchr(msg, '\n')) != NULL) {
-		*pass++ = '\0';
-		pass[strcspn(pass, "\n")] = '\0';
-	}
-	if (got == 0 || strlen(cmd) >= TTD_LINE) {
+	if (ttd_read(fd, msg, sizeof(msg), &pass, &cred) != 0) {
 		explicit_bzero(msg, sizeof(msg));
+		fprintf(f, "refused: the command did not come whole\n");
 		(void)fclose(f);
 		return;
 	}
@@ -566,23 +757,23 @@ ttd_client(int s, struct tt *t)
 	if (arg == NULL && strcmp(cmd, "status") == 0)
 		ttd_say_status(f, &st);
 	else if (arg == NULL && strcmp(cmd, "on") == 0) {
-		if (ttd_set(f, t, HELPER_TM_ON, 0, 0, 0, NULL) == 0)
+		if (ttd_set(f, t, HELPER_TM_ON, 0, 0) == 0)
 			fprintf(f, "ok: time travel on\n");
 	} else if (arg == NULL && strcmp(cmd, "off") == 0) {
 		/* The switch; its points go at a tick (tt_off_none). */
-		if (ttd_set(f, t, HELPER_TM_OFF, 0, 0, 0, NULL) == 0)
+		if (ttd_set(f, t, HELPER_TM_OFF, 0, 0) == 0)
 			fprintf(f, "ok: time travel off, its %u points "
 			    "deleted %s\n", st.npoints, ttd_mounted(&st) ?
 			    "once its point is unmounted" : ttd_busy(&st) ?
 			    "once the point or copy running ends" : "now");
 	} else if (arg != NULL && strcmp(cmd, "mount") == 0) {
 		if (ttd_hour(f, arg, &hour) == 0 &&
-		    ttd_set(f, t, HELPER_TM_OPEN, 0, hour, 0, NULL) == 0)
+		    ttd_set(f, t, HELPER_TM_OPEN, 0, hour) == 0)
 			fprintf(f, "ok: mounting it at " SESSION_POINTS_ROOT
 			    "/%s\n", arg);
 	} else if (arg != NULL && strcmp(cmd, "umount") == 0) {
 		if (ttd_hour(f, arg, &hour) == 0 &&
-		    ttd_set(f, t, HELPER_TM_CLOSE, 0, hour, 0, NULL) == 0)
+		    ttd_set(f, t, HELPER_TM_CLOSE, 0, hour) == 0)
 			fprintf(f, "ok: unmounting " SESSION_POINTS_ROOT
 			    "/%s\n", arg);
 	} else if (arg != NULL && strcmp(cmd, "back") == 0 &&
@@ -596,25 +787,21 @@ ttd_client(int s, struct tt *t)
 			    "root now kept as the one before (tt back undo)\n",
 			    arg);
 	} else if (arg != NULL && strcmp(cmd, "place") == 0) {
-		if (pass == NULL || pass[0] == '\0')
-			fprintf(f, "refused: no password\n");
-		else if (ttd_disk(f, arg, &dev) == 0 &&
-		    ttd_set(f, t, HELPER_TM_PLACE, 0, 0, dev, pass) == 0)
-			fprintf(f, "ok: making the place on %s; tt status says "
+		if (ttd_place(f, t, arg, pass, cred) == 0)
+			fprintf(f, "ok: making the place at %s; tt status says "
 			    "when it is made\n", arg);
 	} else if (arg == NULL && strcmp(cmd, "take") == 0) {
-		if (ttd_set(f, t, HELPER_TM_TAKE, 0, 0, 0, NULL) == 0)
+		if (ttd_set(f, t, HELPER_TM_TAKE, 0, 0) == 0)
 			fprintf(f, "ok: a point is being taken\n");
 	} else if (arg == NULL && strcmp(cmd, "delete") == 0) {
 		if (st.npoints == 0)
 			fprintf(f, "refused: no points to delete\n");
-		else if (ttd_set(f, t, HELPER_TM_DELETE, st.npoints, 0, 0,
-		    NULL) == 0)
+		else if (ttd_set(f, t, HELPER_TM_DELETE, st.npoints, 0) == 0)
 			fprintf(f, "ok: %u points deleted\n", st.npoints);
 	} else
 		fprintf(f, "refused: %s%s%s?\n", cmd, arg != NULL ? " " : "",
 		    arg != NULL ? arg : "");
-	explicit_bzero(msg, sizeof(msg));	/* a place's password */
+	explicit_bzero(msg, sizeof(msg));	/* a place's passwords */
 	(void)fclose(f);
 }
 
@@ -670,6 +857,7 @@ main(int argc, char *argv[])
 		errx(1, "ttd: root's");
 	if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0)
 		err(1, "ttd: mlockall");
+	(void)ttd_place_prog();
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = ttd_signal;
 	sa.sa_flags = SA_RESTART;

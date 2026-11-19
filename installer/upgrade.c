@@ -9926,12 +9926,8 @@ add_place(struct add_in *in, int espfd, const uint8_t *master)
 	if (in->at->pass != NULL)
 		(void)strlcpy(rec.pass, in->at->pass, sizeof(rec.pass));
 	/* Its address the session's directory: the next mount goes there. */
-	for (al = strlen(in->at->addr); al > 0 && in->at->addr[al - 1] == '/';
-	    al--)
-		;
-	if ((rec.kind == KEYS_PLACE_USB ? snprintf(rec.addr, sizeof(rec.addr),
-	    "usb:%s/%s", uuid, sp) : snprintf(rec.addr, sizeof(rec.addr),
-	    "%.*s/%s", (int)al, in->at->addr, sp)) >= (int)sizeof(rec.addr) ||
+	if (place_rec_addr(rec.addr, sizeof(rec.addr), rec.kind, uuid,
+	    in->at->addr, sp) != 0 ||
 	    keys_screen_hash(master, in->pass, rec.screen) != 0 ||
 	    keys_tt_master(master, in->ttdir, m) != 0 ||
 	    place_rec_store(tfd, PLACE_REC, m, &rec) != 0 ||
@@ -10736,8 +10732,8 @@ place_at_parse(struct place_at *at, const char *where, const char *path,
     const char *uuid, const char *tap, const char *ip)
 {
 	struct in_addr	 a;
-	const char	*h, *e, *at_sign;
-	char		 host[INET_ADDRSTRLEN];
+	const char	*why;
+	char		 host[INET_ADDRSTRLEN], user[KEYS_PLACE_USER_MAX];
 	int		 n;
 
 	memset(at, 0, sizeof(*at));
@@ -10751,26 +10747,9 @@ place_at_parse(struct place_at *at, const char *where, const char *path,
 		warnx("place: --uuid %s: not file system's UUID", at->uuid);
 		return (-1);
 	}
-	if (strncmp(where, "nfs:", 4) == 0) {
-		at->kind = KEYS_PLACE_NFS;
-		h = where + 4;
-		e = strchr(h, ':');
-	} else if (strncmp(where, "smb://", 6) == 0) {
-		at->kind = KEYS_PLACE_SMB;
-		h = where + 6;
-		if ((at_sign = strchr(h, '@')) != NULL &&
-		    at_sign < h + strcspn(h, "/")) {
-			at->user = strndup(h, (size_t)(at_sign - h));
-			if (at->user == NULL || at->user[0] == '\0' ||
-			    strlen(at->user) >= KEYS_PLACE_USER_MAX) {
-				warnx("place: %s: not account's name", where);
-				return (-1);
-			}
-			at->ulen = strlen(at->user);
-			h = at_sign + 1;
-		}
-		e = strchr(h, '/');
-	} else {
+	n = place_net_parse(where, path, &at->kind, at->addr, sizeof(at->addr),
+	    user, sizeof(user), &why);
+	if (n == 1) {
 		at->kind = KEYS_PLACE_USB;
 		if (tap != NULL || ip != NULL) {
 			warnx("place: %s: disk takes no --tap or --ip", where);
@@ -10782,18 +10761,15 @@ place_at_parse(struct place_at *at, const char *where, const char *path,
 		warnx("place: %s: network place takes no --uuid", where);
 		return (-1);
 	}
-	/* By its address alone: the VM resolves no name. */
-	if (e != NULL && (size_t)(e - h) < sizeof(host)) {
-		memcpy(host, h, (size_t)(e - h));
-		host[e - h] = '\0';
-	} else
-		host[0] = '\0';
-	if (inet_pton(AF_INET, host, &a) != 1 || (at->kind ==
-	    KEYS_PLACE_NFS ? e[1] != '/' : e[1] == '\0' || e[1] == '/')) {
-		warnx("place: %s: not nfs:<IP>:/<export> or "
-		    "smb://[<user>@]<IP>/<share>", where);
+	if (n < 0) {
+		warnx("place: %s: %s", where, why);
 		return (-1);
 	}
+	if (user[0] != '\0' && (at->user = strdup(user)) == NULL) {
+		warn("place");
+		return (-1);
+	}
+	at->ulen = at->user != NULL ? strlen(at->user) : 0;
 	if (tap == NULL || ip == NULL) {
 		warnx("place: %s: network place takes --tap and --ip, "
 		    "VM's NIC", where);
@@ -10811,13 +10787,6 @@ place_at_parse(struct place_at *at, const char *where, const char *path,
 	}
 	at->tap = tap;
 	at->ip = ip;
-	n = snprintf(at->addr, sizeof(at->addr), "%s%s%s%s",
-	    at->kind == KEYS_PLACE_NFS ? "nfs:" : "smb://", h,
-	    *path != '\0' && h[strlen(h) - 1] != '/' ? "/" : "", path);
-	if (n < 0 || (size_t)n >= sizeof(at->addr)) {
-		warnx("place: %s: too long", where);
-		return (-1);
-	}
 	return (0);
 }
 
@@ -11042,11 +11011,6 @@ cmd_place(int argc, char **argv)
 		at.vmlog = vmlog;
 		if (at.kind != KEYS_PLACE_SMB && acct != NULL) {
 			warnx("place: --account is SMB share's");
-			goto out;
-		}
-		if (at.kind == KEYS_PLACE_SMB && at.user == NULL) {
-			warnx("place: %s: no account: smb://<account>@...",
-			    argv[n]);
 			goto out;
 		}
 		if (at.kind == KEYS_PLACE_SMB && ((at.pass = acct != NULL ?

@@ -16,8 +16,8 @@
 
 /*
  * agent.c -- a place mounted for serve.c, whoever hosts it: the backup
- * VM's /init (main.c) or byol's ttd (bin/ttd/place.c).  A USB place is
- * the file system whose UUID MOUNT names on the host's place disk
+ * VM's /init (main.c) or byol's ttd-place (bin/ttd/agent_host.c).  A USB
+ * place is the file system whose UUID MOUNT names on the host's place disk
  * (agent_disk) or one of its partitions, mounted at agent_mnt nosuid,
  * nodev, noexec; the place is the directory below it MOUNT names,
  * reached with no symlink and not above the mount.  NFS and SMB places

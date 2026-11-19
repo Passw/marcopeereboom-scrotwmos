@@ -564,39 +564,39 @@ main(void)
 	f.st.place.state = HELPER_PLACE_ABSENT;
 	line(F11_FIELD_END, raw, sizeof(raw));
 	ok = ok && raw[0] == '\0' &&
-	    strcmp(panel_place_state(&f.st.place), "not tried yet") == 0;
+	    strcmp(place_state_word(&f.st.place), "not tried yet") == 0;
 	f.st.place.state = HELPER_PLACE_RUNNING;
-	ok = ok && strcmp(panel_place_state(&f.st.place), "backing up") == 0;
+	ok = ok && strcmp(place_state_word(&f.st.place), "backing up") == 0;
 	f.st.place.state = HELPER_PLACE_DONE;
 	f.st.place.code = PLACE_ABSENT;
-	ok = ok && strcmp(panel_place_state(&f.st.place), "not plugged in") ==
+	ok = ok && strcmp(place_state_word(&f.st.place), "not plugged in") ==
 	    0;
 	f.st.place.kind = KEYS_PLACE_NFS;
-	ok = ok && strcmp(panel_place_state(&f.st.place), "not reachable") ==
+	ok = ok && strcmp(place_state_word(&f.st.place), "not reachable") ==
 	    0 && strcmp(panel_place_kind(&f.st.place), "NFS share") == 0;
 	f.st.place.code = PLACE_FULL;
 	f.st.place.flags = HELPER_PLACE_F_OLDHDR;
-	ok = ok && strcmp(panel_place_state(&f.st.place), "full") == 0;
+	ok = ok && strcmp(place_state_word(&f.st.place), "full") == 0;
 	f.st.place.code = PLACE_COPIED;
-	ok = ok && strcmp(panel_place_state(&f.st.place), "old password") == 0;
+	ok = ok && strcmp(place_state_word(&f.st.place), "old password") == 0;
 	f.st.place.flags = HELPER_PLACE_F_NONET;
-	ok = ok && strcmp(panel_place_state(&f.st.place), "no network") == 0;
+	ok = ok && strcmp(place_state_word(&f.st.place), "no network") == 0;
 	f.st.place.flags = HELPER_PLACE_F_LATE;
-	ok = ok && strcmp(panel_place_state(&f.st.place), "timing out") == 0;
+	ok = ok && strcmp(place_state_word(&f.st.place), "timing out") == 0;
 	f.st.place.flags = HELPER_PLACE_F_NOREFLINK;
-	ok = ok && strcmp(panel_place_state(&f.st.place),
+	ok = ok && strcmp(place_state_word(&f.st.place),
 	    "daily full backups") == 0;
 	f.st.place.flags = 0;
 	f.st.place.code = PLACE_DAMAGED;
-	ok = ok && strcmp(panel_place_state(&f.st.place), "damaged") == 0;
+	ok = ok && strcmp(place_state_word(&f.st.place), "damaged") == 0;
 	f.st.place.code = PLACE_FAILED;
-	ok = ok && strcmp(panel_place_state(&f.st.place), "failed") == 0;
+	ok = ok && strcmp(place_state_word(&f.st.place), "failed") == 0;
 	f.st.place.kind = 9;
 	ok = ok && strcmp(panel_place_kind(&f.st.place), "unknown") == 0;
 	world(true, 40, false, 0);
 	line(F11_FIELD + 5, raw, sizeof(raw));
 	ok = ok && strcmp(raw, "  Backup          not enabled") == 0 &&
-	    strcmp(panel_place_state(&f.st.place), "") == 0;
+	    strcmp(place_state_word(&f.st.place), "") == 0;
 	for (i = F11_FIELD + 6; i <= F11_FIELD_END; i++) {
 		line(i, raw, sizeof(raw));
 		ok = ok && raw[0] == '\0';

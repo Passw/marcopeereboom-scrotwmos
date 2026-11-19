@@ -660,7 +660,8 @@ image_mount(struct tt *t, const char *session, int share, uint32_t mode,
 	const char			*why = NULL;
 	char				 pass[8] = "";
 
-	if (tt_set(t, session, share, mode, 0, 0, hour, "", pass, &why) != 0) {
+	if (tt_set(t, session, share, mode, 0, 0, hour, "", pass,
+	    NULL, &why) != 0) {
 		printf("    %s: %s\n", session, why != NULL ? why : "?");
 		return (-1);
 	}
@@ -766,7 +767,7 @@ look(struct tt *t, const char *session, int share, const char *path)
 	const char			*why = NULL;
 	char				 pass[8] = "";
 
-	if (tt_set(t, session, share, HELPER_TM_LOOK, 0, 0, 0, path, pass,
+	if (tt_set(t, session, share, HELPER_TM_LOOK, 0, 0, 0, path, pass, NULL,
 	    &why) != 0 || drive(t, look_ended, &v) != 0)
 		return (-1);
 	tt_status(t, session, share, &s);
@@ -983,12 +984,13 @@ suite(int argc, char **argv)
 	/* The VM's: taken mapped, unmounted; its mapping resumed after. */
 	tt_status(t, "v", 0, &s);
 	tally_check(s.vm == 1 && !v->mounted && dmcrypt_suspended(v->dc.name) ==
-	    0 && tt_set(t, "v", 0, HELPER_TM_OPEN, 0, 0, hour, "", pass,
+	    0 && tt_set(t, "v", 0, HELPER_TM_OPEN, 0, 0, hour, "", pass, NULL,
 	    &why) == -1 && strcmp(why, "a VM session's point is not mounted "
 	    "in dom0") == 0, "a VM's disk: its point taken unmounted, the "
 	    "mapping resumed; F11 says a VM, its point not mounted in dom0");
 	tally_check(tt_set(t, "v", 0, HELPER_TM_LOOK, 0, 0, 0, "plan.txt",
-	    pass, &why) == -1 && strcmp(why, "a VM session's point is not "
+	    pass,
+	    NULL, &why) == -1 && strcmp(why, "a VM session's point is not "
 	    "mounted in dom0") == 0, "a VM's disk: no look for a file's "
 	    "versions either");
 	/*
@@ -1051,6 +1053,7 @@ suite(int argc, char **argv)
 	    "a's point: its log replayed on the clone, "
 	    "its bytes as they were");
 	tally_check(tt_set(t, "a", 0, HELPER_TM_OPEN, 0, 0, hour, "", pass,
+	    NULL,
 	    &why) == -1 && strcmp(why, "that point is mounted already") == 0,
 	    "a's point mounted again: refused");
 
@@ -1154,7 +1157,7 @@ suite(int argc, char **argv)
 	    "a look in the share as a's user: the group's file found "
 	    "through the share's group, one in a closed directory in no "
 	    "point");
-	tally_check(tt_set(t, "a", 1, HELPER_TM_DELETE, 2, 0, 0, "", pass,
+	tally_check(tt_set(t, "a", 1, HELPER_TM_DELETE, 2, 0, 0, "", pass, NULL,
 	    &why) == -1 && strstr(why, "the world's") != NULL &&
 	    point_there(sh, hour) && point_there(sh, prev),
 	    "the share's points: not deleted from a session");
@@ -1212,7 +1215,8 @@ suite(int argc, char **argv)
 	/* Mounted points are kept: no delete while one is. */
 	(void)snprintf(pass, sizeof(pass), "%s", FH_PASS);
 	tally_check(tt_set(t, "a", 0, HELPER_TM_DELETE, MOUNT_MORE + 2, 0, 0,
-	    "", pass, &why) == -1 && strcmp(why, "a point is mounted: unmount "
+	    "", pass,
+	    NULL, &why) == -1 && strcmp(why, "a point is mounted: unmount "
 	    "it first") == 0 && point_there(a, prev),
 	    "a delete while a point is mounted: refused, every point kept");
 
@@ -1239,7 +1243,7 @@ suite(int argc, char **argv)
 	/* A delete of a's points, b's kept. */
 	(void)snprintf(pass, sizeof(pass), "%s", FH_PASS);
 	tally_check(tt_set(t, "a", 0, HELPER_TM_DELETE, MOUNT_MORE + 2, 0, 0,
-	    "", pass, &why) == 0 &&
+	    "", pass, NULL, &why) == 0 &&
 	    drive(t, gone, "a") == 0 && !point_there(a, hour) &&
 	    !point_there(a, prev), "a's points deleted");
 	tally_check(point_there(b, hour) && point_there(b, prev) &&
@@ -1260,20 +1264,20 @@ suite(int argc, char **argv)
 	 */
 	point_path(b, hour, p, sizeof(p));
 	tally_check(stat(p, &st) == 0 && tt_set(t, "b", 0, HELPER_TM_TAKE, 0,
-	    0, 0, "", pass, &why) == 0 && drive(t, now_ended, "b") == 0 &&
+	    0, 0, "", pass, NULL, &why) == 0 && drive(t, now_ended, "b") == 0 &&
 	    (tt_status(t, "b", 0, &s), s.now == HELPER_TM_MAKE_DONE &&
 	    s.now_mode == HELPER_TM_TAKE && s.now_code ==
 	    POINTS_UNCHANGED + 1 && s.now_time == (int64_t)st.st_mtime),
 	    "b's n, unchanged: no point, no change since this hour's was "
 	    "made");
 	tally_check(point_mount(t, b, hour) == 0 && tt_set(t, "b", 0,
-	    HELPER_TM_TAKE, 0, 0, 0, "", pass, &why) == -1 &&
+	    HELPER_TM_TAKE, 0, 0, 0, "", pass, NULL, &why) == -1 &&
 	    strcmp(why, "this hour's point is mounted: unmount it first") ==
 	    0 && point_unmount(t, b, hour) == 0, "b's n with this hour's "
 	    "point mounted: refused, u first");
 	n_at = time(NULL);
 	tally_check(put(b, "after-n", "n") == 0 && tt_set(t, "b", 0,
-	    HELPER_TM_TAKE, 0, 0, 0, "", pass, &why) == 0 &&
+	    HELPER_TM_TAKE, 0, 0, 0, "", pass, NULL, &why) == 0 &&
 	    drive(t, now_ended, "b") == 0 && (tt_status(t, "b", 0, &s),
 	    s.now_code == POINTS_TAKEN + 1 && s.now_time >= (int64_t)n_at &&
 	    s.now_time <= (int64_t)time(NULL)) && point_mount(t, b, hour) ==
@@ -1285,13 +1289,13 @@ suite(int argc, char **argv)
 	tally_check(point_seed(b, day + 3600) == 0 &&
 	    point_seed(b, day + 2 * 3600) == 0 &&
 	    point_mount(t, b, day + 3600) == 0 &&
-	    tt_set(t, "b", 0, HELPER_TM_CONSOLIDATE, 0, 0, 0, "", pass,
+	    tt_set(t, "b", 0, HELPER_TM_CONSOLIDATE, 0, 0, 0, "", pass, NULL,
 	    &why) == 0 && (tt_status(t, "b", 0, &s),
 	    s.now == HELPER_TM_MAKE_DONE && s.now_count == 0) &&
 	    point_there(b, day + 3600), "b's c, the one to go mounted: "
 	    "nothing deleted, it is kept");
 	tally_check(point_unmount(t, b, day + 3600) == 0 && tt_set(t, "b", 0,
-	    HELPER_TM_CONSOLIDATE, 0, 0, 0, "", pass, &why) == 0 &&
+	    HELPER_TM_CONSOLIDATE, 0, 0, 0, "", pass, NULL, &why) == 0 &&
 	    drive(t, now_ended, "b") == 0 && (tt_status(t, "b", 0, &s),
 	    s.now_count == 1) && !point_there(b, day + 3600) &&
 	    point_there(b, day + 2 * 3600) && point_there(b, hour) &&
@@ -1322,10 +1326,12 @@ suite(int argc, char **argv)
 		quitting = 0;
 		tt_ending(t);	/* END: b closed */
 		tally_check(tt_set(t, "a", 0, HELPER_TM_TAKE, 0, 0, 0, "", pass,
-		    &why) == -1 && strcmp(why, "the box is going down") == 0,
+		    NULL, &why) == -1 &&
+		    strcmp(why, "the box is going down") == 0,
 		    "END: no new point, as on SIGTERM");
 		tally_check(tt_set(t, "a", 0, HELPER_TM_PLACE, 0, 1, 0, "", pass,
-		    &why) == -1 && strcmp(why, "the box is going down") == 0,
+		    NULL, &why) == -1 &&
+		    strcmp(why, "the box is going down") == 0,
 		    "END: no new place, so no new copy");
 		home_down(t, b, slots[1]);
 		b->added = b->mounted = b->mapped = 0;

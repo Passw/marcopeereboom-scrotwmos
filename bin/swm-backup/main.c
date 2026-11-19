@@ -19,8 +19,9 @@
  * (doc/design-timemachine-place.md, "The backup VM"): devtmpfs and sysfs
  * mounted, the bus opened, dom0's commands (vmm/backup_wire.h) served
  * one at a time (serve.c), the power off at DONE or when the bus is
- * gone.  Here: the disks and the mount, serve.c's agent_* calls.  The bus
- * is the lowest-numbered virtio console port (lib/libbus/bus_port.h).
+ * gone.  Here: the VM's disks (agent_disk, agent_point; the mount is
+ * agent.c's).  The bus is the lowest-numbered virtio console port
+ * (lib/libbus/bus_port.h).
  *
  * The disks are swm-vmm's: the place's (-b) read-write, a USB disk; the
  * point (-r) read-only, told apart by sysfs's ro.  The place mounts at

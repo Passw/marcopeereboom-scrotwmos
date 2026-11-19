@@ -24,20 +24,26 @@ LIBS = $(BUILDDIR)/lib/libsession/libsession.a \
     $(BUILDDIR)/lib/libkeys/libkeys.a $(BUILDDIR)/lib/libcompat/libcompat.a
 LDFLAGS += -pthread -Wl,--gc-sections
 
-# The place agent a dom0 runs in its backup VM, run here as a child
-# (agent_host.c): bin/swm-backup's command loop, place work and mount.
+# ttd, and ttd-place: the place agent a dom0 runs in its backup VM,
+# exec'd here by ttd (agent_host.c), bin/swm-backup's command loop,
+# place work and mount.
 vpath agent.c ../swm-backup
 vpath serve.c ../swm-backup
 vpath place.c ../swm-backup
-SRCS = main.c agent_host.c agent.c serve.c place.c
-OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
+TTD_OBJS = $(B)/main.o
+PLACE_OBJS = $(addprefix $(B)/, agent_host.o agent.o serve.o place.o)
 
 PROG = $(B)/ttd
+PLACE = $(B)/ttd-place
 
-all: $(PROG)
+all: $(PROG) $(PLACE)
 
-cmd_ld = $(CC) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
-$(PROG): $(OBJS) $(LIBS) FORCE | $(B)
+$(PROG): private cmd_ld = $(CC) $(LDFLAGS) -o $@ $(TTD_OBJS) $(LIBS)
+$(PROG): $(TTD_OBJS) $(LIBS) FORCE | $(B)
+	$(call if_changed,ld)
+
+$(PLACE): private cmd_ld = $(CC) $(LDFLAGS) -o $@ $(PLACE_OBJS) $(LIBS)
+$(PLACE): $(PLACE_OBJS) $(LIBS) FORCE | $(B)
 	$(call if_changed,ld)
 
 cmd_cc = $(CC) $(CFLAGS) -c -o $@ $<

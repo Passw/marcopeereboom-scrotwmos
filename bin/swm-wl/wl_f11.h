@@ -224,8 +224,10 @@ int		 panel_nic_role(const struct helper_net_card *nic,
 const char	*panel_nic_role_name(int role);
 /* A size in bytes as a person reads it: B, KiB, MiB, GiB or TiB. */
 const char	*panel_bytes(char *buf, size_t len, uint64_t b);
-/* The backup place's kind, or "Backups NOT enabled"; its state, "" none. */
+/*
+ * The backup place's kind, or "Backups NOT enabled"; its state is
+ * place_state_word's.
+ */
 const char	*panel_place_kind(const struct helper_disk_place *p);
-const char	*panel_place_state(const struct helper_disk_place *p);
 
 #endif /* SWM_WL_F11_H */

@@ -20,8 +20,9 @@
 /*
  * serve -- dom0's commands (vmm/backup_wire.h) on the bus, one at a time,
  * each record checked whole before a field of it is used, until DONE or
- * the bus is gone.  The disks and the mount are main.c's, behind the
- * agent_* calls, so a host test serves with its own.
+ * the bus is gone.  The disks and the mount are the host's, behind the
+ * agent_* calls (agent.c, and the backup VM's main.c or byol's
+ * ttd-place), so a host test serves with its own.
  */
 
 #include <stddef.h>
@@ -31,7 +32,7 @@
 void	serve(int port);
 
 /*
- * main.c's: the place m names mounted (read-only with BACKUP_MOUNT_RO),
+ * agent.c's: the place m names mounted (read-only with BACKUP_MOUNT_RO),
  * its directory open into *dfd (place_open, made with BACKUP_MOUNT_MAKE),
  * a USB place's UUID into uuid; *net 1 for
  * NFS and SMB (no RENAME_NOREPLACE there).  m's fields are NUL-ended,
@@ -39,9 +40,9 @@ void	serve(int port);
  */
 unsigned	agent_mount(const struct backup_mount *m,
 		    char uuid[BACKUP_UUID_TEXT], int *dfd, int *net);
-/* main.c's: the point's disk open into *src, -1 when the VM has none. */
+/* The host's: the point open into *src, -1 when the job has none. */
 unsigned	agent_point(int *src);
-/* main.c's: the place unmounted, after a MOUNT that failed. */
+/* agent.c's: the place unmounted, after a MOUNT that failed. */
 void		agent_unmount(void);
 
 /*

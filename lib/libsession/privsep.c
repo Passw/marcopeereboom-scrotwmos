@@ -4853,7 +4853,7 @@ handle_tm_set(int ctl_fd)
 		warnx("monitor: points: F11 refused: %s", why);
 	} else
 		(void)tt_set(monitor_tt, b.session, (int)b.share, b.mode,
-		    b.count, b.dev, (time_t)b.hour, b.path, b.pass, &why);
+		    b.count, b.dev, (time_t)b.hour, b.path, b.pass, NULL, &why);
 	explicit_bzero(b.pass, sizeof(b.pass));	/* held the password */
 	if (why != NULL) {
 		send_error(ctl_fd, why);

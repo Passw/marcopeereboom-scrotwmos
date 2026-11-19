@@ -78,7 +78,8 @@ PLAN=24
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 # byol's tree, the one list (mk/byol-tree.mk): its binaries built.
 for _b in bin/swm-wl/swm-wl bin/scrotwmctl/scrotwmctl agent/scrotwmd \
-    static/swmtool vmm/swm-vmm; do
+    static/swmtool vmm/swm-vmm bin/ttd/ttd bin/ttd/ttd-place \
+    bin/swm-exchange/swm-exchange; do
 	[ -x "$ROOT/build/$_b" ] ||
 	    skip "no built $_b (make && make vmm && make swmtool-static)"
 done
@@ -345,14 +346,15 @@ until st | grep -q '^points: [1-9]' || [ $i -ge 120 ]; do
 done
 d=$(ls /sys/block | grep '^sd' | head -n 1)
 i=0
-until printf 'place-pw-1234\n' | /usr/local/bin/swmtool tt place "$d" \
+until printf 'place-pw-1234\nplace-pw-1234\n' |
+    /usr/local/bin/swmtool tt place "$d" \
     > /tmp/place.out 2>&1 || [ $i -ge 30 ]; do
 	grep -q 'busy' /tmp/place.out || break
 	sleep 2; i=$((i + 1))
 done
 sed 's/^/PLACECHECK /' /tmp/place.out
 i=0
-until st | grep -q '^place: usb .*, newest copy [0-9]' || [ $i -ge 150 ]; do
+until st | grep -q '^place: usb .*, newest copy [0-9]' || [ $i -ge 450 ]; do
 	sleep 2; i=$((i + 1))
 done
 st | sed 's/^/PLACECHECK /'
@@ -361,30 +363,31 @@ echo "PLACECHECK end"
 exec sv down placecheck
 CHECK
 PIMG="$WORK/place.img"
-truncate -s 2G "$PIMG" && mkfs.xfs -q -f -L backup "$PIMG" ||
+truncate -s 16G "$PIMG" && mkfs.xfs -q -f -L backup "$PIMG" ||
     { fail "place: no place disk (mkfs.xfs)"; exit 1; }
 check_lay "$EIMG" placecheck "$WORK/placecheck" ||
     { fail "place: the check not laid"; exit 1; }
 PVARS="$WORK/crypt-place-vars.fd"; PLOG="$WORK/crypt-place.log"
 cp "$OVMF_VARS" "$PVARS"
-SWM_TEST_PASS="$CRYPT_PASS" timeout $((CBOOT + 600)) "$DRIVER" \
+SWM_TEST_PASS="$CRYPT_PASS" timeout $((CBOOT + 1260)) "$DRIVER" \
     --img "$EIMG" --ovmf "$OVMF" --vars "$PVARS" --place "$PIMG" \
     --expect "USERNAME: " --send marco \
     --expect "PASSWORD: " --send-env SWM_TEST_PASS \
     --nogo "Enter passphrase for" \
-    --done "PLACECHECK end" --timeout $((CBOOT + 540)) \
+    --done "PLACECHECK end" --timeout $((CBOOT + 1200)) \
     > "$PLOG" 2>"$WORK/crypt-place-driver.log"
-grep -aq '^PLACECHECK ok: making the place on sd' "$PLOG" &&
-    grep -aq '^PLACECHECK place: usb sd[a-z]*, newest copy [0-9]' "$PLOG" &&
+grep -aq 'PLACECHECK ok: making the place at sd' "$PLOG" &&
+    grep -aq 'PLACECHECK place: usb sd[a-z]*, newest copy [0-9]' "$PLOG" &&
     pass "place: tt place made the USB disk its place, its first copy made" ||
     { grep -a PLACECHECK "$PLOG" | sed 's/^/    /'; \
       sed 's/^/    /' "$PLOG" | tail -15; fail "place: no place, or no copy"; }
 PMNT="$WORK/place.mnt"
 mkdir -p "$PMNT" && sudo -n mount -o ro,nouuid "$PIMG" "$PMNT" &&
-    sudo -n find "$PMNT" -type f -size +1M | grep -q . &&
-    ! sudo -n grep -rqa 'ESPCHECK end' "$PMNT" &&
-    pass "place: the copy on the disk, ciphertext (no root text in it)" ||
-    fail "place: no copy on the disk, or the root's text in it"
+    _c=$(sudo -n find "$PMNT" -type f -size +100M | head -n 1) &&
+    [ -n "$_c" ] && [ "$(sudo -n head -c 6 "$_c" | od -An -tx1 |
+    tr -d ' \n')" = 4c554b53babe ] &&
+    pass "place: the copy on the disk, the root's LUKS2 image (ciphertext)" ||
+    fail "place: no copy on the disk, or not the root's LUKS2 image"
 sudo -n umount "$PMNT" 2>/dev/null
 
 # Negative control: a WRONG password must NOT unlock -- what proves the

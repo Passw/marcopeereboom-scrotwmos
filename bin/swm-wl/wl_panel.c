@@ -51,6 +51,7 @@
 #include "lib/libsession/gpu_top.h"
 #include "lib/libsession/helper.h"
 #include "lib/libsession/mon_nicm.h"
+#include "lib/libsession/mon_place.h"	/* place_state_word */
 #include "lib/libsession/privsep.h"
 #include "lib/libsession/net_relay.h"
 #include "lib/libsession/session.h"
@@ -1159,7 +1160,7 @@ f6_place(char *name, size_t len)
 	for (i = 0; i < f6ds.n; i++)
 		if (!f6ds.s[i].stopped && strcmp(f6ds.s[i].name, name) == 0) {
 			p = &f6ds.s[i].place;
-			return (p->kind != 0 ? panel_place_state(p) :
+			return (p->kind != 0 ? place_state_word(p) :
 			    "NOT enabled");
 		}
 	return (NULL);

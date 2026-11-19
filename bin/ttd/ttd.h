@@ -17,15 +17,17 @@
 /*
  * ttd's socket (bin/ttd/main.c), swmtool tt's way in: root's, 0600.  A
  * client writes one command, a line shorter than TTD_LINE: status, on,
- * off, take, delete, mount <hour>, umount <hour>, back <hour> or back
- * undo; ttd answers in lines, and a refusal's last line starts
- * "refused: ".
+ * off, take, delete, mount <hour>, umount <hour>, back <hour>, back undo
+ * or place <where>, a place's password on the next line and an SMB
+ * account's after it; ttd answers in lines, and a refusal's last line
+ * starts "refused: ".
  */
 
 #ifndef TTD_TTD_H
 #define TTD_TTD_H
 
 #define TTD_SOCKET	"/run/ttd.sock"
-#define TTD_LINE	32
+/* "place" and an address (KEYS_PLACE_ADDR_MAX) fit. */
+#define TTD_LINE	320
 
 #endif /* TTD_TTD_H */

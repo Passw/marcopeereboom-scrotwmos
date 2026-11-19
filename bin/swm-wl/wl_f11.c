@@ -242,63 +242,6 @@ panel_place_addr(char *buf, size_t len, const struct helper_disk_place *p)
 	return (buf);
 }
 
-/* The last job's end, when it is a failure: its words, or NULL. */
-static const char *
-place_failed(const struct helper_disk_place *p)
-{
-	switch (p->code) {
-	case PLACE_ABSENT:
-		return (p->kind == KEYS_PLACE_USB ? "not plugged in" :
-		    "not reachable");
-	case PLACE_UNREACHABLE:
-		return ("not reachable");
-	case PLACE_LOCKED:
-		return ("locked by another box");
-	case PLACE_FULL:
-		return ("full");
-	case PLACE_WRITER:
-		return ("used by another box");
-	case PLACE_BEHIND:
-		return ("clock behind");
-	case PLACE_DAMAGED:
-		return ("damaged");
-	case PLACE_LATE:
-		return ("timing out");
-	case PLACE_REFUSED:
-	case PLACE_FAILED:
-		return ("failed");
-	default:
-		return (NULL);
-	}
-}
-
-/*
- * One value, the most pressing first: a backup running, no network for
- * one, the last one failed, the header under the old password, backups
- * timing out, none tried yet this boot, then ok.
- */
-const char *
-panel_place_state(const struct helper_disk_place *p)
-{
-	const char	*w;
-
-	if (p->kind == 0)
-		return ("");
-	if (p->state == HELPER_PLACE_RUNNING)
-		return ("backing up");
-	if (p->flags & HELPER_PLACE_F_NONET)
-		return ("no network");
-	if (p->state == HELPER_PLACE_DONE && (w = place_failed(p)) != NULL)
-		return (w);
-	if (p->flags & HELPER_PLACE_F_OLDHDR)
-		return ("old password");
-	if (p->flags & HELPER_PLACE_F_LATE)
-		return ("timing out");
-	if (p->state != HELPER_PLACE_DONE)
-		return ("not tried yet");
-	return (p->flags & HELPER_PLACE_F_NOREFLINK ? "daily full backups" :
-	    "ok");
-}
 
 /* F11 opened: the top level, nothing asked, no state but a sample's:
  * nothing acts on the state of an F11 opened before, or of the other
@@ -825,7 +768,7 @@ f11_dr_row(const struct f11 *f, int k, char *raw, size_t len)
 		return;
 	}
 	st = pl->kind == 0 ? "not enabled" : s != NULL &&
-	    s->stopped ? "stopped" : panel_place_state(pl);
+	    s->stopped ? "stopped" : place_state_word(pl);
 	(void)snprintf(raw, len, "  %-11.11s %-7s %-14s %-18s %s", name, img,
 	    pl->kind == 0 ? "-" : panel_place_kind(pl), last[0] != '\0' ?
 	    f11_day(b, sizeof(b), last) : "-", st);
@@ -906,7 +849,7 @@ f11_field(const struct f11 *f, int idx, char *raw, size_t len)
 		return;
 	if (idx == F11_FIELD + 6)
 		(void)panel_status(raw, len, "Backup state",
-		    panel_place_state(p));
+		    place_state_word(p));
 	else if (idx == F11_FIELD + 7)
 		(void)panel_status(raw, len, "Last backup",
 		    f11_day(a, sizeof(a), p->last));

@@ -30,8 +30,10 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
 PLAN=34
+MODE=${2:-}	# nfs|smb: the place legs, under netplace_run (check-backup-vm)
+[ -z "$MODE" ] || PLAN=7
 
-BD=${1:?usage: test_ttd.sh <builddir>}
+BD=${1:?usage: test_ttd.sh <builddir> [nfs|smb]}
 SW=$BD/installer/swmtool
 TTD=$BD/bin/ttd/ttd
 EX=$BD/bin/swm-exchange/swm-exchange
@@ -211,6 +213,36 @@ grep -qx "time travel: off" "$W/st" && grep -qx "points: 0" "$W/st" &&
 until_points 1 && pass "on: the hour's point taken" ||
     { sed 's/^/    /' "$W/out"; find /swmdata/images -maxdepth 3 |
     sed 's/^/    /'; fail "on: no point"; }
+
+# --- nfs|smb: a network share the place, dom0's server (netplace_run) ---
+if [ -n "$MODE" ]; then
+	case $MODE in
+	nfs)	_w=$NETPLACE_NFS ;;
+	*)	_w="smb://$NETPLACE_SMB_USER@${NETPLACE_SMB#smb://}" ;;
+	esac
+	# The hour's point may be running: busy, asked again.
+	_i=0
+	while { printf 'place-pw-1234\nplace-pw-1234\n'
+	    [ "$MODE" = nfs ] || printf '%s\n' "$NETPLACE_SMB_PASS"; } |
+	    "$SW" tt place "$_w" > "$W/out" 2>&1; [ $? = 1 ] &&
+	    grep -q "^refused: busy" "$W/out" && [ $_i -lt 60 ]; do
+		sleep 1; _i=$((_i + 1))
+	done
+	grep -q "^ok: making the place at" "$W/out" &&
+	    pass "$MODE: tt place took the share" ||
+	    { sed 's/^/    /' "$W/out" "$W/ttd.log"; fail "$MODE: tt place"; }
+	_i=0
+	while ! "$SW" tt status 2>&1 |
+	    grep -q "^place: $MODE .*, newest copy [0-9]" && [ $_i -lt 300 ]; do
+		sleep 1; _i=$((_i + 1))
+	done
+	"$SW" tt status > "$W/st" 2>&1
+	grep -q "^place: $MODE .*, newest copy [0-9]" "$W/st" &&
+	    pass "$MODE: the place made, its first copy on it" ||
+	    { sed 's/^/    /' "$W/st" "$W/ttd.log"; fail "$MODE: no copy"; }
+	tally_done
+	exit
+fi
 _p=$(ls -d /swmdata/images/tt/*/[0-9]*Z 2>/dev/null | head -n 1)
 [ -n "$_p" ] && [ "$(stat -c %s "$_p")" = \
     "$(stat -c %s /swmdata/images/root.img)" ] &&

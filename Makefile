@@ -53,6 +53,7 @@ WEB_BIN = $(BUILDDIR)/bin/swm-web/swm-web
 SCROTWMD_BIN = $(BUILDDIR)/bin/scrotwmd/scrotwmd
 SCROTWMCTL_BIN = $(BUILDDIR)/bin/scrotwmctl/scrotwmctl
 TTD_BIN = $(BUILDDIR)/bin/ttd/ttd
+TTD_PLACE_BIN = $(BUILDDIR)/bin/ttd/ttd-place
 EXCHANGE_BIN = $(BUILDDIR)/bin/swm-exchange/swm-exchange
 NTP_BIN = $(BUILDDIR)/bin/swm-ntp/swm-ntp
 BACKUP_BIN = $(BUILDDIR)/bin/swm-backup/swm-backup
@@ -135,9 +136,10 @@ $(SCROTWMCTL_BIN): $(LIBBUS_A) $(LIBCOMPAT_A) FORCE
 scrotwmctl: $(SCROTWMCTL_BIN)
 
 # byol's time travel (doc/design-byol-timetravel.md): libtt's second host.
-$(TTD_BIN): $(LIBSESSION_A) $(LIBKEYS_A) $(LIBCOMPAT_A) FORCE
+# ttd and ttd-place, its place agent: one sub-make makes both.
+$(TTD_BIN) $(TTD_PLACE_BIN) &: $(LIBSESSION_A) $(LIBKEYS_A) $(LIBCOMPAT_A) FORCE
 	cd bin/ttd && $(MAKE) BUILDDIR=$(BUILDDIR)
-ttd: $(TTD_BIN)
+ttd: $(TTD_BIN) $(TTD_PLACE_BIN)
 
 # byol's rollback at boot, in the initramfs (bin/swm-exchange).
 $(EXCHANGE_BIN): FORCE
@@ -961,7 +963,8 @@ vmm: $(VMM_BIN)
 # The backup VM on its signed image: a place's copies over its bus
 # (regress/test_backup_vm.c).  KVM, as the build user.
 BACKUP_VM = vmm swm-backup $(call KDONE,backup)
-check-backup-vm.needs = libcompat libsession libkeys swmtool $(BACKUP_VM)
+check-backup-vm.needs = libcompat libsession libkeys swmtool ttd swm-exchange \
+    $(BACKUP_VM)
 
 # Time travel over 92 simulated days (regress/test_months.c): some
 # six hours unpaced, so not in check-all; a test box's nightly, named in
@@ -1123,8 +1126,10 @@ check-kernel:
 	$(REGRESS)
 	cd regress && SWMTOOL=$(abspath $(SWMTOOL_BIN)) sh test_kernel.sh
 
-check-install.needs = swmtool swm-wl vmm kernel
-check-boot.needs = swmtool scrotwmd kernel
+check-install.needs = swmtool swmtool-static swm-wl scrotwmctl scrotwmd vmm \
+    ttd swm-exchange kernel
+check-boot.needs = swmtool swmtool-static swm-wl scrotwmctl scrotwmd vmm ttd \
+    swm-exchange kernel
 check-keys.needs = libkeys
 
 # The session launcher's tests alone, as root; the installer's alone.
@@ -2647,6 +2652,7 @@ RELEASE_FILES = $(REL)/swmstub.efi $(REL)/swmstub.signed $(REL)/keymaps/.made \
 # worlds' repo packs byol's scrotwmd and swmtool.
 REL_BINS = $(addprefix $(REL)/byol/build/,bin/swm-wl/swm-wl \
 	bin/scrotwmctl/scrotwmctl bin/scrotwmd/scrotwmd bin/ttd/ttd \
+	bin/ttd/ttd-place \
 	bin/swm-exchange/swm-exchange \
 	static/swmtool \
 	vmm/swm-vmm vmm-gfx/vmm-gfx) \

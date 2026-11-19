@@ -287,8 +287,14 @@ void		 tt_status(struct tt *, const char *session, int share,
 int		 tt_list(struct tt *, const char *session, int share,
 		    time_t hour, const char *path, uint32_t off,
 		    struct helper_tm_rows *, const char **why);
+/*
+ * A place made (mode HELPER_TM_PLACE): on the USB disk dev, or with dev
+ * 0 the network place path names (place_net_parse), cred its SMB
+ * account's password (NULL none).  pass and cred are wiped.
+ */
 int		 tt_set(struct tt *, const char *session, int share,
 		    uint32_t mode, uint32_t count, uint64_t dev, time_t hour,
-		    const char *path, char *pass, const char **why);
+		    const char *path, char *pass, char *cred,
+		    const char **why);
 
 #endif /* LIBTT_TT_H */

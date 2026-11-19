@@ -317,10 +317,10 @@ main(void)
 	    (tt_tick(t), tt_status(t, "v", 0, &s), s.home == 1 &&
 	    s.vm == 1 && s.npoints == 2), "a VM's disk: its 2 points, F11 "
 	    "told it is a VM's");
-	tally_check(tt_set(t, "v", 0, HELPER_TM_OPEN, 0, 0, 1, "", pass,
+	tally_check(tt_set(t, "v", 0, HELPER_TM_OPEN, 0, 0, 1, "", pass, NULL,
 	    &why) == -1 && strcmp(why, "a VM session's point is not mounted "
 	    "in dom0") == 0 && tt_set(t, "v", 0, HELPER_TM_LOOK, 0, 0, 0,
-	    "plan.txt", pass, &why) == -1 && strcmp(why, "a VM session's "
+	    "plan.txt", pass, NULL, &why) == -1 && strcmp(why, "a VM session's "
 	    "point is not mounted in dom0") == 0, "a VM's point: no mount, no "
 	    "look in dom0");
 
@@ -329,16 +329,17 @@ main(void)
 	 * b's record alone.
 	 */
 	tally_check(tt_set(t, "b", 0, HELPER_TM_OFF, 0, 0, 0, "", pw("wrong"),
-	    &why) == -1 && strcmp(why, "the password is wrong") == 0 &&
+	    NULL, &why) == -1 && strcmp(why, "the password is wrong") == 0 &&
 	    fh_wait && tt_set(t, "b", 0, HELPER_TM_OFF, 0, 0, 0, "",
-	    pw(FH_PASS), &why) == -1 && strcmp(why, "the password was wrong: "
+	    pw(FH_PASS),
+	    NULL, &why) == -1 && strcmp(why, "the password was wrong: "
 	    "wait, then try again") == 0 && (tt_status(t, "b", 0, &s),
 	    s.on == 1) && dir_count("b", PLACE_REC) == 0,
 	    "b's off, a wrong password: refused, then the right one in the "
 	    "wait refused too, nothing written");
 	fh_wait = 0;	/* the wait over */
 	tally_check(tt_set(t, "b", 0, HELPER_TM_OFF, 0, 0, 0, "", pw(FH_PASS),
-	    &why) == 0,
+	    NULL, &why) == 0,
 	    "b's points off, its password right");
 	tt_status(t, "b", 0, &s);
 	tally_check(s.on == 0 && s.src == HELPER_TM_SRC_F11,
@@ -350,20 +351,20 @@ main(void)
 	    PLACE_REC) ==
 	    0 && dir_count("c", PLACE_REC) == 0,
 	    "the switch written to b's record alone");
-	tally_check(tt_set(t, "zz", 0, HELPER_TM_ON, 0, 0, 0, "", pass,
+	tally_check(tt_set(t, "zz", 0, HELPER_TM_ON, 0, 0, 0, "", pass, NULL,
 	    &why) == -1 &&
 	    strcmp(why, "this session has no home image: no points") == 0,
 	    "a session with no home: refused");
 
 	/* F11's n and c: refused with points off; nothing to thin, said. */
-	tally_check(tt_set(t, "b", 0, HELPER_TM_TAKE, 0, 0, 0, "", pass,
+	tally_check(tt_set(t, "b", 0, HELPER_TM_TAKE, 0, 0, 0, "", pass, NULL,
 	    &why) == -1 &&
 	    strcmp(why, "points are stopped: start them first") == 0,
 	    "b's n, points stopped: refused");
 	tt_status(t, "a", 0, &s);
 	n = (int)s.npoints;
 	tally_check(n > 0 && tt_set(t, "a", 0, HELPER_TM_CONSOLIDATE, 0, 0, 0,
-	    "", pass, &why) == 0 && (tt_status(t, "a", 0, &s),
+	    "", pass, NULL, &why) == 0 && (tt_status(t, "a", 0, &s),
 	    s.now == HELPER_TM_MAKE_DONE &&
 	    s.now_mode == HELPER_TM_CONSOLIDATE && s.now_count == 0 &&
 	    (int)s.npoints == n) && dir_count("a", NULL) == n,
@@ -371,17 +372,17 @@ main(void)
 	    "every one kept");
 
 	/* An open: refused before any child, each why said. */
-	tally_check(tt_set(t, "a", 0, HELPER_TM_OPEN, 0, 0, 1, "", pass,
+	tally_check(tt_set(t, "a", 0, HELPER_TM_OPEN, 0, 0, 1, "", pass, NULL,
 	    &why) == -1 &&
 	    strcmp(why, "that point is not there any more") == 0,
 	    "an open of an hour with no point: refused");
-	tally_check(tt_set(t, "a", 0, HELPER_TM_CLOSE, 0, 0, 1, "", pass,
+	tally_check(tt_set(t, "a", 0, HELPER_TM_CLOSE, 0, 0, 1, "", pass, NULL,
 	    &why) == -1 &&
 	    strcmp(why, "that point is not mounted") == 0,
 	    "an unmount of a point not mounted: refused");
 	tt_status(t, "a", 0, &s);
 	tally_check(tt_set(t, "a", 0, HELPER_TM_OPEN, 0, 0,
-	    (time_t)s.hours[0], "", pass, &why) == -1 &&
+	    (time_t)s.hours[0], "", pass, NULL, &why) == -1 &&
 	    strcmp(why, "the session's namespace does "
 	    "not open") == 0 && !s.mounted[0] && s.open == HELPER_TM_OPEN_NONE,
 	    "a mount with no session's namespace: refused, none mounted");
@@ -408,40 +409,42 @@ main(void)
 	}
 
 	/* A look: a path refused, none of c's points, no key held. */
-	tally_check(tt_set(t, "a", 0, HELPER_TM_LOOK, 0, 0, 0, "", pass,
+	tally_check(tt_set(t, "a", 0, HELPER_TM_LOOK, 0, 0, 0, "", pass, NULL,
 	    &why) == -1 &&
 	    strcmp(why, "not a path F11 asks for") == 0 &&
-	    tt_set(t, "a", 0, HELPER_TM_LOOK, 0, 0, 0, "x/../y", pass, &why) ==
+	    tt_set(t, "a", 0, HELPER_TM_LOOK, 0, 0, 0, "x/../y", pass,
+	    NULL, &why) ==
 	    -1 && strcmp(why, "not a path F11 asks for") == 0,
 	    "a look with no path, or a .. in it: refused");
 	tally_check(tt_set(t, "c", 0, HELPER_TM_LOOK, 0, 0, 0, "plan.txt", pass,
-	    &why) == -1 && strcmp(why, "no points to look in") == 0,
+	    NULL, &why) == -1 && strcmp(why, "no points to look in") == 0,
 	    "a look in a home with no points: refused");
 	tally_check(tt_set(t, "a", 0, HELPER_TM_LOOK, 0, 0, 0, "plan.txt", pass,
-	    &why) == -1 && strcmp(why, "the home's key is not held") == 0,
+	    NULL, &why) == -1 && strcmp(why, "the home's key is not held") == 0,
 	    "a look with no home key held: refused, no child");
 	tt_status(t, "a", 0, &s);
 	tally_check(s.look == HELPER_TM_OPEN_NONE && s.nversions == 0,
 	    "no look: none said, no versions");
 
 	/* A delete: a's points alone, every other request waits on it. */
-	tally_check(tt_set(t, "a", 0, HELPER_TM_DELETE, 2, 0, 0, "", pass,
+	tally_check(tt_set(t, "a", 0, HELPER_TM_DELETE, 2, 0, 0, "", pass, NULL,
 	    &why) == -1 &&
 	    strcmp(why, "the points changed: look again") == 0,
 	    "a's delete with another count: refused");
 	tally_check(tt_set(t, "a", 0, HELPER_TM_DELETE, 3, 0, 0, "",
-	    pw("wrong"), &why) == -1 &&
+	    pw("wrong"), NULL, &why) == -1 &&
 	    strcmp(why, "the password is wrong") == 0 &&
 	    fh_wait && tt_set(t, "a", 0, HELPER_TM_DELETE, 3, 0, 0, "",
-	    pw(FH_PASS), &why) == -1 && strcmp(why, "the password was wrong: "
+	    pw(FH_PASS),
+	    NULL, &why) == -1 && strcmp(why, "the password was wrong: "
 	    "wait, then try again") == 0 && dir_count("a", NULL) == 3,
 	    "a's delete, a wrong password: refused, then the wait; its points "
 	    "kept");
 	fh_wait = 0;
 	tally_check(tt_set(t, "a", 0, HELPER_TM_DELETE, 3, 0, 0, "",
-	    pw(FH_PASS), &why) == 0,
+	    pw(FH_PASS), NULL, &why) == 0,
 	    "a's 3 points deleted, its password right");
-	tally_check(tt_set(t, "c", 0, HELPER_TM_ON, 0, 0, 0, "", pass,
+	tally_check(tt_set(t, "c", 0, HELPER_TM_ON, 0, 0, 0, "", pass, NULL,
 	    &why) == -1 &&
 	    strncmp(why, "busy", 4) == 0, "c waits while a's child runs");
 	tally_check(child_end(t) == 0, "a's child reaped, its end taken");
@@ -457,7 +460,7 @@ main(void)
 	 * the job ends in b's directory, d is handed nothing of it.
 	 */
 	tally_check(tt_set(t, "b", 0, HELPER_TM_DELETE, 1, 0, 0, "",
-	    pw(FH_PASS), &why) == 0,
+	    pw(FH_PASS), NULL, &why) == 0,
 	    "b's point deleted");
 	tally_check(tt_home_gone(t, 1) == 0 && home_add(t, 1, "d") == 0,
 	    "b gone mid-job, d in its slot");
@@ -478,7 +481,7 @@ main(void)
 	    "no share: the world has none to back up");
 	tt_status(t, "a", 1, &s);
 	tally_check(s.home == 0 && !s.share_there && tt_set(t, "a", 1,
-	    HELPER_TM_OPEN, 0, 0, 1, "", pass, &why) == -1 &&
+	    HELPER_TM_OPEN, 0, 0, 1, "", pass, NULL, &why) == -1 &&
 	    strcmp(why, "this session has no share: no points of it") == 0,
 	    "no share: no view of one, no open in it");
 	tally_check(home_add(t, TT_SHARE_SLOT, TT_SHARE) == 0 &&
@@ -495,9 +498,10 @@ main(void)
 	tt_status(t, "d", 1, &s);
 	tally_check(s.home == 0 && !s.share_there,
 	    "d, not in the share's group: no view of it");
-	tally_check(tt_set(t, "a", 1, HELPER_TM_DELETE, 2, 0, 0, "", pass,
+	tally_check(tt_set(t, "a", 1, HELPER_TM_DELETE, 2, 0, 0, "", pass, NULL,
 	    &why) == -1 && strstr(why, "the world's") != NULL &&
-	    tt_set(t, "a", 1, HELPER_TM_OFF, 0, 0, 0, "", pass, &why) == -1 &&
+	    tt_set(t, "a", 1, HELPER_TM_OFF, 0, 0, 0, "", pass,
+	    NULL, &why) == -1 &&
 	    strstr(why, "the world's") != NULL &&
 	    dir_count(TT_SHARE, NULL) == 2,
 	    "the share's points: not deleted or switched from a session");
@@ -608,7 +612,7 @@ main(void)
 			tally_check((s.place.flags & HELPER_PLACE_F_NONET) == 0,
 			    "the share waits while a's job has not run");
 			ok = tt_set(t, "a", 0, HELPER_TM_OFF, 0, 0, 0, "",
-			    pw(FH_PASS), &why) == 0;
+			    pw(FH_PASS), NULL, &why) == 0;
 			for (i = 0; i < 4; i++)
 				tick_past(t);
 			tt_status(t, "a", 1, &s);

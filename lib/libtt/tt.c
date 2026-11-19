@@ -49,6 +49,7 @@
 #include <linux/fs.h>	/* FICLONE */
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/xattr.h>
 #include <sys/statvfs.h>
 #include <sys/sysmacros.h>
@@ -239,6 +240,12 @@ struct tt_place {
 	 */
 	pid_t		keys;
 	int		keys_ch;
+	/*
+	 * A network make's place (kind 0: a disk's): its kind, address,
+	 * and an SMB account's user and password, the record's once made;
+	 * wiped at the make's end.
+	 */
+	struct keys_place_rec net;
 };
 
 /*
@@ -1599,6 +1606,10 @@ monitor_place_fork(struct place_job *j, int ch, int bus)
 	j->point_fd = h[2] >= 0 ? PLACE_FD_POINT : -1;
 	j->anchor_fd = h[3] >= 0 ? PLACE_FD_ANCHOR : -1;
 	j->keys_fd = h[4] >= 0 ? PLACE_FD_KEYS : -1;
+	/* Its record's secrets (an SMB account's password): no swap or core. */
+	if (mlockall(MCL_CURRENT) != 0 ||
+	    prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0)
+		goto out;
 	if (place_cage() != 0 || backup_vm_attach(&vm, PLACE_FD_BUS) != 0)
 		goto out;
 	(void)place_run(&vm, j, &o);
@@ -1639,21 +1650,27 @@ monitor_place_kill(struct tt *t, const char *why)
 }
 
 /*
- * The backup VM launched on dfd (the place's disk, -1 none; the VMM's
- * open is this one, so its O_EXCL holds) and j's point, and the child
- * forked on j: the job runs.  reach 0: no NIC; else an NFS or SMB place's
- * port on the switch (the host's, tt_host.vm_start).  0, or -1 said.  The
- * caller closes its fds.
+ * The backup VM launched on *dfd (the place's disk, -1 none) and j's
+ * point, and the child forked on j: the job runs.  The host's VMM or
+ * agent holds its own open of the disk (its O_EXCL), so this one is
+ * closed, set -1, before the job's child forks: no MOUNT finds it held
+ * here (byol's agent mounts it on the box).  reach 0: no NIC; else an
+ * NFS or SMB place's port on the switch (the host's, tt_host.vm_start).
+ * 0, or -1 said.  The caller closes its other fds.
  */
 static int
 monitor_place_launch(struct tt *t, struct tt_home *h, struct place_job *j,
-    int dfd, int reach)
+    int *dfd, int reach)
 {
 	int	cv[2] = { -1, -1 }, rc = -1, bus;
 	pid_t	pid;
 
-	if ((pid = t->host.vm_start(t->host.arg, dfd, j->point_fd, reach,
-	    &bus)) < 0)
+	pid = t->host.vm_start(t->host.arg, *dfd, j->point_fd, reach, &bus);
+	if (*dfd >= 0) {
+		(void)close(*dfd);
+		*dfd = -1;
+	}
+	if (pid < 0)
 		return (-1);
 	t->place.vmm = pid;
 	t->place.killed = 0;
@@ -1693,7 +1710,8 @@ out:
 struct monitor_place_go {
 	struct tt	*t;
 	struct tt_home	*h;
-	int		 sfd, dfd, reach;
+	int		 sfd, reach;
+	int		*dfd;
 	struct place_job *j;
 };
 
@@ -2190,7 +2208,7 @@ monitor_place_start(struct tt *t, struct tt_home *ms, int mode)
 	bc.t = t;
 	bc.h = ms;
 	bc.sfd = sfd;
-	bc.dfd = dfd;
+	bc.dfd = &dfd;
 	bc.reach = net == TM_NET_SWITCH ? ms->reach : 0;
 	bc.j = &j;
 	rc = monitor_place_begin(&bc, rec);
@@ -2206,7 +2224,7 @@ monitor_place_start(struct tt *t, struct tt_home *ms, int mode)
 	}
 out:
 	if (dfd >= 0)
-		(void)close(dfd);	/* the VMM's open holds O_EXCL */
+		(void)close(dfd);	/* not launched: none holds it */
 	if (j.point_fd >= 0)
 		(void)close(j.point_fd);
 	if (j.anchor_fd >= 0)
@@ -4080,47 +4098,82 @@ monitor_place_keys_start(struct tt *t, const struct tt_home *h, char *pass,
 }
 
 /*
+ * A network make's place, addr ("nfs:<IP>:/<export>" or
+ * "smb://[<user>@]<IP>/<share>", place_net_parse, dom0's swmtool place
+ * init's), into rec: its kind, address, an SMB account's user and its
+ * password, cred.  Its network there (monitor_place_net): the host's
+ * switch.  0, or -1 with the reason in *why.
+ */
+static int
+monitor_place_make_net(struct tt *t, struct tt_home *h, const char *addr,
+    const char *cred, struct keys_place_rec *rec, int *net, const char **why)
+{
+	const char	*bad;
+	int		 r;
+
+	if ((r = place_net_parse(addr, "", &rec->kind, rec->addr,
+	    sizeof(rec->addr), rec->user, sizeof(rec->user), &bad)) != 0) {
+		*why = r > 0 ? "not a disk, nfs:<IP>:/<export> or "
+		    "smb://[<user>@]<IP>/<share>" : bad;
+		return (-1);
+	}
+	if (rec->kind == KEYS_PLACE_SMB && cred != NULL &&
+	    strlcpy(rec->pass, cred, sizeof(rec->pass)) >= sizeof(rec->pass)) {
+		*why = "the account's password is too long";
+		return (-1);
+	}
+	if (monitor_place_net(t, h, rec->kind, net) != 0 ||
+	    *net != TM_NET_SWITCH) {
+		*why = "no network for the place now: try again";
+		return (-1);
+	}
+	return (0);
+}
+
+/*
  * F11's make (doc/design-timemachine.md, "A USB disk made the place at
  * run time"): dev one of the USB disks the box admitted, opened O_EXCL
  * (the boot disk and a mounted one refuse it) and checked to be dev, that
- * open the backup VM's; the job a make.  The password and the home key
- * go to the key child alone, and pass is wiped here before the bus child
- * forks: the child that parses the disk's replies never holds them.  0
- * started, or -1 with the reason in *why.
+ * open the backup VM's; or with dev 0 a network place, addr, the SMB
+ * account's password cred (monitor_place_make_net); the job a make.  The
+ * password and the home key go to the key child alone, and pass is wiped
+ * here before the bus child forks: the child that parses the disk's
+ * replies never holds them (an SMB account's password it does: its
+ * MOUNT carries it, as a copy's).  0 started, or -1 with the reason in *why.
  */
 static int
-monitor_place_make(struct tt *t, struct tt_home *h, dev_t dev, char *pass,
-    const char **why)
+monitor_place_make(struct tt *t, struct tt_home *h, dev_t dev,
+    const char *addr, const char *cred, char *pass, const char **why)
 {
 	struct place_job	 j;
-	int			 dfd, kfd, rc;
+	int			 dfd = -1, kfd, rc = -1, net = TM_NET_NONE;
 
 	memset(&j, 0, sizeof(j));
 	j.point_fd = j.anchor_fd = j.keys_fd = -1;
 	*why = "the backup VM did not start";
-	if ((dfd = monitor_place_make_disk(h, dev, why)) < 0)
-		return (-1);
-	if ((kfd = monitor_place_keys_start(t, h, pass, why)) < 0) {
-		(void)close(dfd);
-		return (-1);
-	}
+	if (dev != 0 ? (dfd = monitor_place_make_disk(h, dev, why)) < 0 :
+	    monitor_place_make_net(t, h, addr, cred, &j.rec, &net, why) != 0)
+		goto out;
+	if ((kfd = monitor_place_keys_start(t, h, pass, why)) < 0)
+		goto out;
 	j.mode = PLACE_JOB_MAKE;
 	j.keys_fd = kfd;
 	if (place_sess_path("", h->session, j.path, sizeof(j.path)) != 0) {
 		*why = "the session's name makes no directory";
 		(void)close(kfd);
-		(void)close(dfd);
-		return (-1);
+		goto out;
 	}
 	j.now = time(NULL);
 	j.by_ms = tt_now_ms(t) + TM_PLACE_MAKE_MS;
-	if ((rc = monitor_place_launch(t, h, &j, dfd, 0)) == 0) {
+	if ((rc = monitor_place_launch(t, h, &j, &dfd, net == TM_NET_SWITCH ?
+	    h->reach : 0)) == 0) {
 		*why = NULL;
 		/* The made record's: its home's, until the make ends. */
 		(void)strlcpy(t->place.dir, h->dir, sizeof(t->place.dir));
 		(void)strlcpy(t->place.path, j.path, sizeof(t->place.path));
 		t->place.dfd = tt_home_fd(h);
 		t->place.disk = dev;
+		t->place.net = j.rec;
 		h->tm.make = HELPER_TM_MAKE_RUNNING;
 		h->tm.make_why[0] = '\0';
 		warnx("monitor: place: F11 makes one");
@@ -4130,7 +4183,10 @@ monitor_place_make(struct tt *t, struct tt_home *h, dev_t dev, char *pass,
 		t->place.keys_ch = -1;
 	}
 	(void)close(kfd);
-	(void)close(dfd);	/* the VMM's open holds O_EXCL */
+out:
+	if (dfd >= 0)
+		(void)close(dfd);	/* not launched: none holds it */
+	explicit_bzero(&j, sizeof(j));	/* an SMB account's password */
 	return (rc);
 }
 
@@ -4156,6 +4212,30 @@ monitor_place_keys_take(struct tt *t, struct place_made *m)
 }
 
 /*
+ * The made record's kind and address, as dom0's swmtool place init writes
+ * them: a disk's file system by its UUID, "usb:<UUID>/<path>"; a network
+ * place's address and its session's path, with its SMB account (the
+ * make's, t->place.net).  0, or -1 (too long).
+ */
+static int
+monitor_place_addr(const struct tt *t, const struct place_out *o,
+    struct keys_place_rec *r)
+{
+	const struct keys_place_rec	*n = &t->place.net;
+
+	if (n->kind == 0) {
+		r->kind = KEYS_PLACE_USB;
+		return (place_rec_addr(r->addr, sizeof(r->addr), r->kind,
+		    o->uuid, "", t->place.path));
+	}
+	r->kind = n->kind;
+	(void)strlcpy(r->user, n->user, sizeof(r->user));
+	(void)strlcpy(r->pass, n->pass, sizeof(r->pass));
+	return (place_rec_addr(r->addr, sizeof(r->addr), r->kind, "", n->addr,
+	    t->place.path));
+}
+
+/*
  * F11's make reaped: a place made or adopted, as the bus child put it
  * and the key child judged it, written into its home's record (the
  * session's must still have none): the key child's keys and header, its
@@ -4169,6 +4249,9 @@ monitor_place_made(struct tt *t, struct place_out *o)
 	struct keys_place_rec	 r;
 	struct place_made	 m;
 	struct tt_home		*h = tt_owner_home(t, &t->place.owner);
+	/* The kind made, read before the make's network state is wiped. */
+	uint32_t		 kind = t->place.net.kind != 0 ?
+				    t->place.net.kind : KEYS_PLACE_USB;
 	char			 why[sizeof(h->tm.make_why)];
 	char			 addr[sizeof(r.addr)];
 	uint32_t		 tm;
@@ -4190,12 +4273,10 @@ monitor_place_made(struct tt *t, struct place_out *o)
 		else {
 			tm = r.flags & KEYS_PLACE_TM;
 			memset(&r, 0, sizeof(r));
-			r.kind = KEYS_PLACE_USB;
 			r.flags = tm;
 			r.place = m.place;
 			memcpy(r.hdr, m.hdr, sizeof(r.hdr));
-			ok = snprintf(r.addr, sizeof(r.addr), "usb:%s/%s",
-			    o->uuid, t->place.path) < (int)sizeof(r.addr) &&
+			ok = monitor_place_addr(t, o, &r) == 0 &&
 			    tt_screen_hash(t, r.screen,
 			    sizeof(r.screen)) == 0 &&
 			    tt_record_put(t, t->place.dir, sfd, &r) == 0;
@@ -4212,6 +4293,7 @@ monitor_place_made(struct tt *t, struct place_out *o)
 	if (t->place.dfd >= 0)		/* the make's end */
 		(void)close(t->place.dfd);
 	t->place.dfd = -1;
+	explicit_bzero(&t->place.net, sizeof(t->place.net));
 	if (ok)
 		(void)snprintf(why, sizeof(why), "%s", o->code == PLACE_MADE ?
 		    "the place is made" :
@@ -4223,10 +4305,11 @@ monitor_place_made(struct tt *t, struct place_out *o)
 	h->tm.make = ok ? HELPER_TM_MAKE_DONE : HELPER_TM_MAKE_REFUSED;
 	(void)strlcpy(h->tm.make_why, why, sizeof(h->tm.make_why));
 	if (ok) {
-		h->place.kind = KEYS_PLACE_USB;
+		h->place.kind = kind;
 		h->place.newest[0] = '\0';
 		(void)strlcpy(h->place.addr, addr, sizeof(h->place.addr));
-		tm_round_found(&h->place.r, t->place.disk);
+		if (t->place.disk != 0)
+			tm_round_found(&h->place.r, t->place.disk);
 		tm_round_poke(&h->place.r);
 		/* The share's copies may go to this place now (decision 33). */
 		tm_round_poke(&t->homes[TT_SHARE_SLOT].place.r);
@@ -4249,11 +4332,13 @@ tt_pass_why(struct tt *t, const char *pass)
 }
 
 /*
- * F11's new place on dev: the session has none yet, the password is
- * the screen's, and the make started.  NULL it runs, or why not.
+ * F11's new place on dev, or with dev 0 the network place addr (cred
+ * its SMB account's password): the session has none yet, the password
+ * is the screen's, and the make started.  NULL it runs, or why not.
  */
 static const char *
-monitor_tm_place(struct tt *t, struct tt_home *h, dev_t dev, char *pass)
+monitor_tm_place(struct tt *t, struct tt_home *h, dev_t dev, const char *addr,
+    const char *cred, char *pass)
 {
 	struct keys_place_rec	 r;
 	const char		*why = NULL;
@@ -4266,7 +4351,8 @@ monitor_tm_place(struct tt *t, struct tt_home *h, dev_t dev, char *pass)
 		(void)close(sfd);
 	if (why == NULL)
 		why = tt_pass_why(t, pass);
-	if (why == NULL && monitor_place_make(t, h, dev, pass, &why) != 0 &&
+	if (why == NULL && monitor_place_make(t, h, dev, addr, cred, pass,
+	    &why) != 0 &&
 	    why == NULL)
 		why = "the backup VM did not start";
 	return (why);
@@ -4301,7 +4387,7 @@ tt_busy(struct tt *t, struct tt_home *h, struct tt_home *img, uint32_t mode)
 int
 tt_set(struct tt *t, const char *session, int share, uint32_t mode,
     uint32_t count, uint64_t dev, time_t hour, const char *path, char *pass,
-    const char **why)
+    char *cred, const char **why)
 {
 	struct tt_home	*h = NULL, *img = NULL;
 	char		 msg[96];
@@ -4339,7 +4425,7 @@ tt_set(struct tt *t, const char *session, int share, uint32_t mode,
 	} else if (mode == HELPER_TM_OFF)
 		*why = tt_pass_why(t, pass);
 	else if (mode == HELPER_TM_PLACE)
-		*why = monitor_tm_place(t, h, (dev_t)dev, pass);
+		*why = monitor_tm_place(t, h, (dev_t)dev, path, cred, pass);
 	else if (mode == HELPER_TM_OPEN || mode == HELPER_TM_CLOSE)
 		*why = monitor_open_start(t, h, img, mode, hour);
 	else if ((mode == HELPER_TM_TAKE || mode == HELPER_TM_CONSOLIDATE) &&
@@ -4363,6 +4449,8 @@ tt_set(struct tt *t, const char *session, int share, uint32_t mode,
 	else if (mode == HELPER_TM_LOOK)
 		*why = monitor_look_start(t, h, img, path);
 	explicit_bzero(pass, strlen(pass));
+	if (cred != NULL)
+		explicit_bzero(cred, strlen(cred));
 	if (*why == NULL && (mode == HELPER_TM_ON || mode == HELPER_TM_OFF) &&
 	    monitor_tm_write(t, h, KEYS_PLACE_TM_SET | (mode == HELPER_TM_ON ?
 	    KEYS_PLACE_TM_ON : 0)) != 0)

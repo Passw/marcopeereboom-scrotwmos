@@ -22,7 +22,7 @@
 /*
  * What agent.c's host gives it: where a place mounts, and the place's
  * disk, its name under /sys/block, into out (0, or -1: none).  The
- * backup VM's (main.c) and byol's ttd's (bin/ttd/place.c).
+ * backup VM's (main.c) and byol's ttd-place's (bin/ttd/agent_host.c).
  */
 extern const char	*agent_mnt;
 int	agent_disk(char *out, size_t len);

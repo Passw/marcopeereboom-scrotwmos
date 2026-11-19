@@ -657,6 +657,14 @@ $(B)/test_months: ../lib/libdigest/sha256.c $(RO)/e2e.o $(LIBSESSION) \
     $(LIBKEYS) $(LIBCOMPAT)
 $(B)/test_months: private CFLAGS += -D_GNU_SOURCE
 
+# byol's NFS and SMB places' legs beside the server (test_ttd.sh nfs|smb).
+$(B)/netplace_run: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) \
+    -o $@ netplace_run.c netplace.c $(RO)/e2e.o $(LIBSESSION) $(LIBKEYS) \
+    $(LIBCOMPAT)
+$(B)/netplace_run: netplace_run.c netplace.c netplace.h $(RO)/e2e.o \
+    $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B)
+	$(call if_changed,cc)
+
 # The copy child's work on the backup VM (make check-backup-vm).
 $(B)/test_mon_place: netplace.c $(RO)/e2e.o $(LIBSESSION) $(LIBKEYS) \
     $(LIBCOMPAT) netplace.h
@@ -3657,7 +3665,8 @@ check-months: $(B)/runbox $(B)/test_months swmtool-test
 	    $(abspath ..)
 
 check-backup-vm: $(B)/runbox $(B)/test_backup_vm $(B)/test_place_tool $(B)/test_mon_place \
-    $(NP)/base.qcow2 swmtool-test swmtool-nokey
+    $(NP)/base.qcow2 swmtool-test swmtool-nokey \
+    check-ttd-net-nfs check-ttd-net-smb
 	@echo "=== Running test_backup_vm ==="
 	@unset LD_PRELOAD; $(BOX) env FAIL_ON_SKIP=1 $(B)/test_backup_vm \
 	    $(abspath ..)
@@ -3667,6 +3676,22 @@ check-backup-vm: $(B)/runbox $(B)/test_backup_vm $(B)/test_place_tool $(B)/test_
 	@echo "=== Running test_mon_place ==="
 	@unset LD_PRELOAD; $(BOX) env FAIL_ON_SKIP=1 $(B)/test_mon_place \
 	    $(abspath ..)
+
+# byol's NFS and SMB places (test_ttd.sh nfs|smb), each beside a server
+# of its own in a network namespace of its own (netplace_run).
+check-ttd-net-nfs check-ttd-net-smb: check-ttd-net-%: $(B)/runbox \
+    $(B)/netplace_run $(NP)/base.qcow2 test_ttd.sh tally.sh \
+    $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/ttd/ttd \
+    $(BUILDDIR)/bin/ttd/ttd-place $(BUILDDIR)/bin/swm-exchange/swm-exchange \
+    | $(B)/ttdnet-%
+	@echo "=== Running byol's $* place (test_ttd.sh $*) ==="
+	@unset LD_PRELOAD; $(BOX) env FAIL_ON_SKIP=1 $(B)/netplace_run \
+	    $(B)/ttdnet-$* $(abspath ..) sh test_ttd.sh $(BUILDDIR) $*
+$(B)/ttdnet-nfs $(B)/ttdnet-smb:
+	mkdir -p $@
+# One at a time: each holds /swmdata, the store's mapping and ttd's socket.
+check-ttd-net-smb: check-ttd-net-nfs
+.PHONY: check-ttd-net-nfs check-ttd-net-smb
 
 check-vm: $(B)/runbox $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/dns_serve $(BUILDDIR)/bin/scrotwmd/scrotwmd \
@@ -4083,6 +4108,7 @@ $(ROOT_OK)/test_dom0_totp: $(B)/runbox test_dom0_totp.sh tally.sh \
 # top make (check-root.needs).
 $(ROOT_OK)/test_ttd: $(B)/runbox test_ttd.sh tally.sh \
     $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/ttd/ttd \
+    $(BUILDDIR)/bin/ttd/ttd-place \
     $(BUILDDIR)/bin/swm-exchange/swm-exchange | $(ROOT_OK)
 	@echo "=== Running ttd, byol's time travel, on a store (root) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_ttd.sh $(BUILDDIR)

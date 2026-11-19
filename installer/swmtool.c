@@ -47,6 +47,7 @@
 #include <unistd.h>
 
 #include "installer/appliance.h"
+#include "lib/libsession/mon_place.h"	/* place_net_parse */
 #include "installer/ct.h"
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/helper.h"
@@ -763,32 +764,17 @@ usage(void)
 	    "swmtool help: what each command does\n");
 }
 
-/*
- * tt place's password, the one a restore asks: twice at a terminal,
- * once from a pipe (a test's); printable ASCII the stub types, as a
- * password must be (provision_pass_ok).  stdin unbuffered: no stdio
- * copy of it.  The caller's to wipe (secret_free), or NULL said.
- */
-static char *
-tt_place_pass(void)
+/* A secret's line to ttd, by write(2): no stdio copy.  NULL none.  0, or -1. */
+static int
+tt_line(int s, const char *line)
 {
-	char	*pass, *again = NULL;
-	int	 ok;
+	size_t	n;
 
-	(void)setvbuf(stdin, NULL, _IONBF, 0);
-	if ((pass = ask_secret("The place's password")) == NULL)
-		return (NULL);
-	ok = provision_pass_ok(pass) && (!isatty(STDIN_FILENO) ||
-	    ((again = ask_secret("Again")) != NULL && strcmp(pass, again) == 0));
-	secret_free(again);
-	if (!ok) {
-		warnx("tt place: the passwords differ, or one is not %d to %d "
-		    "bytes of printable ASCII", INSTALL_PASSPHRASE_MIN,
-		    KEYS_WORLD_PASS_MAX);
-		secret_free(pass);
-		return (NULL);
-	}
-	return (pass);
+	if (line == NULL)
+		return (0);
+	n = strlen(line);
+	return (write(s, line, n) == (ssize_t)n && write(s, "\n", 1) == 1 ?
+	    0 : -1);
 }
 
 /*
@@ -808,7 +794,11 @@ cmd_tt(int argc, char **argv)
 	};
 	struct sockaddr_un		 sun;
 	char				 buf[8192];
-	char				*pass = NULL;
+	char				*pass = NULL, *cred = NULL;
+	char				 addr[KEYS_PLACE_ADDR_MAX];
+	char				 user[KEYS_PLACE_USER_MAX];
+	const char			*why;
+	uint32_t			 kind = 0;
 	size_t				 i, len = 0;
 	ssize_t				 n;
 	int				 s;
@@ -823,12 +813,28 @@ cmd_tt(int argc, char **argv)
 		    "usage: swmtool tt status|on|off|take|delete\n"
 		    "       swmtool tt mount|umount YYYYMMDDTHHZ\n"
 		    "       swmtool tt back YYYYMMDDTHHZ|undo\n"
-		    "       swmtool tt place DISK\n");
+		    "       swmtool tt place DISK|nfs:IP:/EXPORT|"
+		    "smb://[USER@]IP/SHARE\n");
 		return (2);
 	}
-	/* A place's password, a new one: asked twice at a terminal. */
-	if (strcmp(argv[1], "place") == 0 && (pass = tt_place_pass()) == NULL)
-		return (2);
+	/*
+	 * A place's password, a new one, asked twice (a restore asks it);
+	 * an SMB place's account's too.  stdin unbuffered: no stdio copy.
+	 */
+	if (strcmp(argv[1], "place") == 0) {
+		(void)setvbuf(stdin, NULL, _IONBF, 0);
+		if (place_net_parse(argv[2], "", &kind, addr, sizeof(addr),
+		    user, sizeof(user), &why) < 0) {
+			warnx("tt place: %s: %s", argv[2], why);
+			return (2);
+		}
+		if ((pass = appliance_ask_password("the place")) == NULL ||
+		    (kind == KEYS_PLACE_SMB && (cred =
+		    ask_secret("The account's password")) == NULL)) {
+			secret_free(pass);
+			return (2);
+		}
+	}
 	memset(&sun, 0, sizeof(sun));
 	sun.sun_family = AF_UNIX;
 	(void)strlcpy(sun.sun_path, TTD_SOCKET, sizeof(sun.sun_path));
@@ -836,19 +842,20 @@ cmd_tt(int argc, char **argv)
 	    connect(s, (struct sockaddr *)&sun, sizeof(sun)) != 0) {
 		warn("tt: ttd (%s)", TTD_SOCKET);
 		secret_free(pass);
+		secret_free(cred);
 		return (3);
 	}
 	if (dprintf(s, "%s%s%s\n", argv[1], argc == 3 ? " " : "",
-	    argc == 3 ? argv[2] : "") < 0 || (pass != NULL &&
-	    (write(s, pass, strlen(pass)) != (ssize_t)strlen(pass) ||
-	    write(s, "\n", 1) != 1))) {
+	    argc == 3 ? argv[2] : "") < 0 || tt_line(s, pass) != 0 ||
+	    tt_line(s, cred) != 0) {
 		warn("tt: ttd");
 		secret_free(pass);
+		secret_free(cred);
 		(void)close(s);
 		return (3);
 	}
 	secret_free(pass);
-	pass = NULL;
+	secret_free(cred);
 	(void)shutdown(s, SHUT_WR);
 	/* The answer whole (ttd's is short), then its last line read. */
 	while (len < sizeof(buf) - 1 && ((n = read(s, buf + len,
@@ -989,8 +996,9 @@ help(void)
 	    "more\n"
 	    "  tt back HOUR|undo         byol: next boot boots that point, or "
 	    "root before\n"
-	    "  tt place DISK             byol: USB DISK made its backup place; "
-	    "copies to it\n"	    "  passwd                    change world's password\n"
+	    "  tt place WHERE            byol: a USB disk, NFS or SMB share "
+	    "made its place\n"
+	    "  passwd                    change world's password\n"
 	    "  preboot passwd USER       byol: change byol password, "
 	    "login's, boot's\n"
 	    "                            and disk's\n"

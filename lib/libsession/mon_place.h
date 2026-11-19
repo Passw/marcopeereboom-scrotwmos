@@ -252,6 +252,31 @@ const char	*place_code_name(int code);
 const char	*place_probe_lack(uint32_t flags);
 /* A record's KEYS_PLACE_* as a word: usb, nfs, smb; "?" any other. */
 const char	*place_kind_name(uint32_t kind);
+/*
+ * A made place's record address, the next mount's, into out (cap): a
+ * USB place's file system by uuid, "usb:<uuid>/<path>"; a network place's
+ * addr (no trailing slash) and path, the session's directory.  dom0's
+ * swmtool place init and libtt's make.  0, or -1 (too long).
+ */
+int		 place_rec_addr(char *out, size_t cap, uint32_t kind,
+		    const char *uuid, const char *addr, const char *path);
+/*
+ * A place's state in one value, the most pressing first, as dom0's F11
+ * and F6 say it and byol's tt status: "" none.
+ */
+struct helper_disk_place;
+const char	*place_state_word(const struct helper_disk_place *p);
+/*
+ * A network place a user names, "nfs:<IP>:/<export>" or
+ * "smb://<user>@<IP>/<share>", by its address alone, with path in it:
+ * its kind, its address with no user in it (the record's, a copy's
+ * MOUNT's), and the SMB account's user, which SMB must have.  dom0's
+ * swmtool place and libtt's run-time make, byol's tt place.  0; 1,
+ * where is no network place (a disk); -1, not one, why said in *why.
+ */
+int		 place_net_parse(const char *where, const char *path,
+		    uint32_t *kind, char *addr, size_t alen, char *user,
+		    size_t ulen, const char **why);
 
 /*
  * The copy child's filter, after its fds are set and before

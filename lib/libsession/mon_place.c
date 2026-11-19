@@ -37,6 +37,8 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 
+#include <arpa/inet.h>
+
 #include <linux/fiemap.h>
 #include <linux/fs.h>
 #include <linux/seccomp.h>
@@ -52,6 +54,7 @@
 
 #include "lib/libcompat/timingsafe.h"
 #include "lib/libsession/beneath.h"
+#include "lib/libsession/helper.h"	/* helper_disk_place */
 #include "lib/libsession/mon_place.h"
 #include "lib/libsession/mon_points.h"
 #include "lib/libsession/seccomp.h"
@@ -159,6 +162,135 @@ place_kind_name(uint32_t kind)
 	default:
 		return ("?");
 	}
+}
+
+int
+place_rec_addr(char *out, size_t cap, uint32_t kind, const char *uuid,
+    const char *addr, const char *path)
+{
+	size_t	al;
+
+	if (kind == KEYS_PLACE_USB)
+		return (snprintf(out, cap, "usb:%s/%s", uuid, path) < (int)cap ?
+		    0 : -1);
+	for (al = strlen(addr); al > 0 && addr[al - 1] == '/'; al--)
+		;
+	return (snprintf(out, cap, "%.*s/%s", (int)al, addr, path) < (int)cap ?
+	    0 : -1);
+}
+
+int
+place_net_parse(const char *where, const char *path, uint32_t *kind,
+    char *addr, size_t alen, char *user, size_t ulen, const char **why)
+{
+	struct in_addr	 a;
+	const char	*h, *e, *at;
+	char		 host[INET_ADDRSTRLEN];
+	int		 n;
+
+	*why = "not nfs:<IP>:/<export> or smb://[<user>@]<IP>/<share>";
+	user[0] = '\0';
+	if (strncmp(where, "nfs:", 4) == 0) {
+		*kind = KEYS_PLACE_NFS;
+		h = where + 4;
+		e = strchr(h, ':');
+	} else if (strncmp(where, "smb://", 6) == 0) {
+		*kind = KEYS_PLACE_SMB;
+		h = where + 6;
+		if ((at = strchr(h, '@')) != NULL && at < h + strcspn(h, "/")) {
+			if (at == h || (size_t)(at - h) >= ulen ||
+			    (size_t)(at - h) >= KEYS_PLACE_USER_MAX) {
+				*why = "not account's name";
+				return (-1);
+			}
+			memcpy(user, h, (size_t)(at - h));
+			user[at - h] = '\0';
+			h = at + 1;
+		}
+		e = strchr(h, '/');
+	} else
+		return (1);
+	/* An SMB share by its account alone (dom0's swmtool place rule). */
+	if (*kind == KEYS_PLACE_SMB && user[0] == '\0') {
+		*why = "no account: smb://<account>@...";
+		return (-1);
+	}
+	/* By its address alone: no name to resolve. */
+	if (e != NULL && (size_t)(e - h) < sizeof(host)) {
+		memcpy(host, h, (size_t)(e - h));
+		host[e - h] = '\0';
+	} else
+		host[0] = '\0';
+	if (inet_pton(AF_INET, host, &a) != 1 || (*kind == KEYS_PLACE_NFS ?
+	    e[1] != '/' : e[1] == '\0' || e[1] == '/'))
+		return (-1);
+	n = snprintf(addr, alen, "%s%s%s%s", *kind == KEYS_PLACE_NFS ?
+	    "nfs:" : "smb://", h, *path != '\0' && h[strlen(h) - 1] !=
+	    '/' ? "/" : "", path);
+	if (n < 0 || (size_t)n >= alen) {
+		*why = "too long";
+		return (-1);
+	}
+	*why = NULL;
+	return (0);
+}
+
+/* The last job's end, when it is a failure: its words, or NULL. */
+static const char *
+place_failed(const struct helper_disk_place *p)
+{
+	switch (p->code) {
+	case PLACE_ABSENT:
+		return (p->kind == KEYS_PLACE_USB ? "not plugged in" :
+		    "not reachable");
+	case PLACE_UNREACHABLE:
+		return ("not reachable");
+	case PLACE_LOCKED:
+		return ("locked by another box");
+	case PLACE_FULL:
+		return ("full");
+	case PLACE_WRITER:
+		return ("used by another box");
+	case PLACE_BEHIND:
+		return ("clock behind");
+	case PLACE_DAMAGED:
+		return ("damaged");
+	case PLACE_LATE:
+		return ("timing out");
+	case PLACE_REFUSED:
+	case PLACE_FAILED:
+		return ("failed");
+	default:
+		return (NULL);
+	}
+}
+
+/*
+ * One value, the most pressing first: a backup running, no network for
+ * one, the last one failed, the header under the old password, backups
+ * timing out, none tried yet this boot, then ok.
+ */
+const char *
+place_state_word(const struct helper_disk_place *p)
+{
+	const char	*w;
+
+	if (p->kind == 0)
+		return ("");
+	if (p->state == HELPER_PLACE_RUNNING)
+		return ("backing up");
+	if (p->flags & HELPER_PLACE_F_NONET)
+		return ("no network");
+	if (p->state == HELPER_PLACE_DONE && (w = place_failed(p)) != NULL)
+		return (w);
+	if (p->flags & HELPER_PLACE_F_OLDHDR)
+		return ("old password");
+	if (p->flags & HELPER_PLACE_F_LATE)
+		return ("timing out");
+	if (p->state != HELPER_PLACE_DONE)
+		return ("not tried yet");
+	return (p->flags & HELPER_PLACE_F_NOREFLINK ? "daily full backups" :
+	    "ok");
 }
 
 /* The job's end: code, and its words. */
@@ -1419,9 +1551,11 @@ place_make_child(int fd, int out, const char *pass,
 }
 
 /*
- * A make (F11): the disk's one file system; its headers to the key
- * child, and its verdict back: a new header put, an adoption, or a
- * refusal.  This child holds no password, home key nor place key.
+ * A make (F11): the disk's one file system, or a network place's share;
+ * its headers to the key child, and its verdict back: a new header put,
+ * an adoption, or a refusal.  This child holds no place password, home
+ * key nor place key; an SMB share's account password, which its MOUNT
+ * carries, as a copy's child does (mount_place).
  */
 static int
 make(struct work *w)
@@ -1429,14 +1563,25 @@ make(struct work *w)
 	static struct place_seen	s;
 	static struct place_made	m;
 	struct backup_reply		r;
-	int				rc;
+	int				rc, net;
 
 	w->stage = "MOUNT";
-	if ((rc = backup_vm_mount_usb_flags(w->vm, BACKUP_MOUNT_MAKE, "",
-	    w->j->path, &r, w->o->uuid)) == BACKUP_REFUSED) {
-		(void)snprintf(w->o->why, sizeof(w->o->why), "its file system "
-		    "keeps no %s: use XFS, btrfs or ext4",
-		    place_probe_lack(r.flags));
+	/* A network place: its address, the session's path made in it. */
+	net = w->j->rec.kind == KEYS_PLACE_NFS ||
+	    w->j->rec.kind == KEYS_PLACE_SMB;
+	if (net)
+		rc = backup_vm_mount_net_flags(w->vm, BACKUP_MOUNT_MAKE,
+		    w->j->rec.kind == KEYS_PLACE_NFS ? BACKUP_NFS : BACKUP_SMB,
+		    w->j->rec.addr + 4, w->j->path, w->j->rec.user,
+		    w->j->rec.pass, &r);
+	else
+		rc = backup_vm_mount_usb_flags(w->vm, BACKUP_MOUNT_MAKE, "",
+		    w->j->path, &r, w->o->uuid);
+	if (rc == BACKUP_REFUSED) {
+		(void)snprintf(w->o->why, sizeof(w->o->why), "%s keeps no "
+		    "%s: %s", net ? "the share" : "its file system",
+		    place_probe_lack(r.flags), net ? "use a server whose share "
+		    "does" : "use XFS, btrfs or ext4");
 		w->o->code = PLACE_REFUSED;
 		return (PLACE_REFUSED);
 	}
