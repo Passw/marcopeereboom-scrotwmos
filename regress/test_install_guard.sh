@@ -56,11 +56,13 @@ trap 'exit 1' INT TERM HUP
 # answer <password> <file>: a well-formed answer naming a real (non-loop)
 # device that does not exist on this box, so nothing can be harmed even
 # if the guard failed; its login's hash is the password's, byol's one
-# password.
+# password.  Its swap is pinned (1G): auto follows this box's RAM, and a
+# big box's swap leaves the 64 GiB disk no root, refused before the guard.
 answer() {
 	{
 		printf 'base = byol\nkeyboard = us\n'
 		printf 'disk = /dev/swmtool-guard-not-a-real-disk\n'
+		printf 'swap = 1G\n'
 		printf 'hostname = guardbox\nuser = guard\n'
 		printf 'password_hash = %s\n' \
 		    "$(printf '%s\n' "$1" | openssl passwd -6 \
