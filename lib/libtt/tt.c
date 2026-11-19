@@ -1310,8 +1310,10 @@ monitor_points_room(struct tt *t, uint64_t now)
 		t->point_room_ms = 0;
 		return (1);
 	}
-	if (t->host.store_full != NULL)
-		t->host.store_full(t->host.arg);
+	if (t->host.store_full != NULL && t->host.store_full(t->host.arg)) {
+		t->point_room_ms = 0;	/* read again at the next tick */
+		return (1);
+	}
 	monitor_points_drop(t, NULL, "the store is under 1% free", 0);
 	return (1);
 }

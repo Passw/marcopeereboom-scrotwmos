@@ -17,6 +17,8 @@
 #ifndef _LIBSESSION_DOM0_FSTAB_H_
 #define _LIBSESSION_DOM0_FSTAB_H_
 
+#include <sys/types.h>
+
 #include <stdio.h>
 
 /*
@@ -127,6 +129,13 @@ void	dom0_fstab_mounted(const struct dom0_fstab_ent *e, const char *src);
  * through a symlink.
  */
 int	dom0_mounted(const char *path);
+/*
+ * The directory the file system on dev is mounted at whole (its root, not
+ * a bind of a directory in it), in this namespace (/proc/self/mountinfo,
+ * no stat of any mount: a dead NFS one hangs none), into out: 0, or -1
+ * (none, a name with an escape, or it does not fit).
+ */
+int	dom0_mount_of(dev_t dev, char *out, size_t cap);
 
 /* PID 1: mount every plain line; crypt lines are the monitor's. */
 void	dom0_fstab_mount_plain(void);

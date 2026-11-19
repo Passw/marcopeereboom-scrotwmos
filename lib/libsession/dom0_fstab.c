@@ -40,6 +40,7 @@
 
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 
 #include <ctype.h>
 #include <dirent.h>
@@ -48,6 +49,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 #include <time.h>
@@ -381,6 +383,27 @@ dom0_fstab_mounted(const struct dom0_fstab_ent *e, const char *src)
 
 	warnx("dom0 init: mounted %s (%s) at %s (%s%s%s,nosuid,nodev,noexec,"
 	    "noatime)", e->dev, src, e->mnt, e->fs, ro, crypt);
+}
+
+int
+dom0_mount_of(dev_t dev, char *out, size_t cap)
+{
+	char		 line[4096], fsroot[PATH_MAX], at[PATH_MAX];
+	unsigned int	 ma, mi;
+	FILE		*f;
+	int		 rc = -1;
+
+	if ((f = fopen("/proc/self/mountinfo", "re")) == NULL)
+		return (-1);
+	/* id parent major:minor root mount-point ...: no stat of a mount. */
+	while (rc != 0 && fgets(line, sizeof(line), f) != NULL)
+		if (sscanf(line, "%*u %*u %u:%u %4095s %4095s", &ma, &mi,
+		    fsroot, at) == 4 && makedev(ma, mi) == dev &&
+		    strcmp(fsroot, "/") == 0 && strchr(at, '\\') == NULL &&
+		    strlcpy(out, at, cap) < cap)
+			rc = 0;
+	(void)fclose(f);
+	return (rc);
 }
 
 int

@@ -215,6 +215,9 @@ static const char	plan_preboot_hook[] =
 	"esac\n"
 	"mkdir -p \"$d\" \"$esp/EFI/BOOT\" &&\n"
 	"    mkdir -p -m 0700 \"${sums%/*}\" \"$sums\" || exit 1\n"
+	"# One run on the ESP at a time: a kernel's install, and tt back's\n"
+	"# run in its staged root, each removes the other's .make-*.\n"
+	"exec 9>\"$d/.lock\" && flock 9 || exit 1\n"
 	"# A version is made in .make-<v>, a name no version has; what a run\n"
 	"# cut short left, and every other dot directory in $d, goes.\n"
 	"trap 'rm -rf \"$d\"/.make-* \"$sums\"/.make-*' EXIT\n"
@@ -315,9 +318,9 @@ static const char	plan_preboot_hook[] =
 	"    mv -f \"$d/kernels.new\" \"$d/kernels\" || exit 1\n"
 	"# The ESP this root's now: a rollback staged (tt back) would boot\n"
 	"# another root on its kernels; it goes.  A chroot of the staged root\n"
-	"# (store kernels) has no store mounted.\n"
-	"! mountpoint -q " PLAN_STORE_AT " ||\n"
-	"    rm -f " PLAN_STORE_AT "/" SESSION_IMAGE_STORE "/" PLAN_STORE_ROOT_NEXT "\n"
+	"# has no store mounted.\n"
+	"/usr/local/bin/swmtool store cancel - - " PLAN_STORE_AT " ||\n"
+	"    echo \"$0: a staged rollback not cancelled\" >&2\n"
 	"# Every other version directory goes, and its sums: one the root has\n"
 	"# no kernel for (planted, or left) said.  Files stay; a kernel not\n"
 	"# made keeps its copy.\n"
@@ -569,28 +572,7 @@ const char	plan_store_script[] =
 	"\"0 $(blockdev --getsz \"$l\") linear $l 0\"\n"
 	"\t[ -n \"${SWM_NOSETTLE:-}\" ] || udevadm settle || :\n"
 	"}\n"
-	"# The staged root's own kernel hook in a chroot of it, the ESP bound,\n"
-	"# as a kernel's install runs it: the ESP its kernels (tt back).  The\n"
-	"# hook changes no list it made none for; one that fails, the stage\n"
-	"# goes: the root boots on its own kernels.\n"
-	"kernels() {\n"
-	"\tn=\"$3/" SESSION_IMAGE_STORE "/" PLAN_STORE_ROOT_NEXT "\"\n"
-	"\t[ -f \"$n\" ] || { echo \"store $1: no rollback staged\" >&2; exit 1; }\n"
-	"\tmountpoint -q /boot/efi ||\n"
-	"\t    { echo \"store $1: no ESP at /boot/efi\" >&2; exit 1; }\n"
-	"\tt=$(mktemp -d /run/swm-back.XXXXXX)\n"
-	"\ttrap 'umount -R -l \"$t\" 2>/dev/null; rmdir \"$t\"' EXIT\n"
-	"\tmount -o loop,nouuid \"$n\" \"$t\"\n"
-	"\tmount --bind /boot/efi \"$t/boot/efi\"\n"
-	"\tfor m in dev proc sys; do mount --rbind \"/$m\" \"$t/$m\"; done\n"
-	"\tchroot \"$t\" sh <<'HOOK' && return 0\n"
-	UPDATE_HOOK_SCRIPT
-	"HOOK\n"
-	"\trm -f \"$n\"\n"
-	"\techo \"store $1: its kernels not laid; rollback cancelled\" >&2\n"
-	"\texit 1\n"
-	"}\n"
-"isstore() {\n"
+	"isstore() {\n"
 	"\t[ \"$(blkid -o value -s LABEL \"$1\" || :)\" = "
 	INSTALL_LABEL_SWMDATA " ]\n"
 	"}\n"
@@ -614,12 +596,13 @@ const char	plan_store_script[] =
 	"\tattach \"$@\" ;;\n"
 	"dev) dev \"$@\" ;;\n"
 	"mount) mount \"$(dev \"$1\" \"$2\")\" \"$3\" ;;\n"
-	"kernels) kernels \"$@\" ;;\n"
-"cancel)\n"
-	"\t! mountpoint -q \"$3\" ||\n"
-	"\t    rm -f \"$3/" SESSION_IMAGE_STORE "/" PLAN_STORE_ROOT_NEXT "\" "
-	"\"$3/" SESSION_IMAGE_STORE "/" PLAN_STORE_ROOT_NEXT ".part\" ;;\n"
-"close)\n"
+	"cancel)\n"
+	"\t! mountpoint -q \"$3\" || {\n"
+	"\t\tn=\"$3/" SESSION_IMAGE_STORE "/" PLAN_STORE_ROOT_NEXT "\"\n"
+	"\t\trm -f \"$n\" \"$n.part\"\n"
+	"\t\tsync -f \"$3/" SESSION_IMAGE_STORE "\"\n"
+	"\t} ;;\n"
+	"close)\n"
 	"\tif dmsetup info \"$1" PLAN_STORE_ROOT_SUFFIX "\" >/dev/null 2>&1;"
 	" then\n"
 	"\t\td=$(dmsetup table \"$1" PLAN_STORE_ROOT_SUFFIX "\" | "
@@ -1389,6 +1372,16 @@ plan_byol_hook(const char *esp, const char *target, char *heading,
 	free(devdir);
 	free(procdir);
 	free(sysdir);
+}
+
+void
+plan_byol_kernels(const char *esp, const char *target, struct plan *p)
+{
+	if (strcmp(target, "/") == 0)
+		step_cmd(p, "kernel hook, each kernel (initrd, stub, list)",
+		    NULL, "sh", "-c", update_hook_script, (char *)NULL);
+	else
+		plan_byol_hook(esp, target, NULL, p);
 }
 
 void

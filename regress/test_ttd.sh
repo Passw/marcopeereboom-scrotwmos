@@ -29,7 +29,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=33
+PLAN=34
 
 BD=${1:?usage: test_ttd.sh <builddir>}
 SW=$BD/installer/swmtool
@@ -56,14 +56,15 @@ L= TP= WP=
 cleanup() {
 	[ -n "$TP" ] && kill "$TP" 2>/dev/null && wait "$TP" 2>/dev/null
 	[ -n "$WP" ] && { touch "$W/stop"; wait "$WP"; }
+	umount "$W/root/boot/efi" 2>/dev/null
 	umount "$W/root" 2>/dev/null
+	umount "$W/esp" 2>/dev/null
 	"$SW" store close swmstore /swmdata 2>/dev/null
 	[ -n "$L" ] && losetup -d "$L"
 	# A ttd that died left its socket: none was there before this test.
 	rm -f /run/ttd.sock
 	umount /points/* 2>/dev/null
 	umount /points 2>/dev/null
-	umount /boot/efi 2>/dev/null
 	[ $PMADE = 1 ] && rmdir /points
 	[ $MADE = 1 ] && rmdir /swmdata
 	rm -rf "$W"
@@ -78,25 +79,49 @@ L=$(losetup --show -f "$W/disk.img") || fail "no loop"
     dd if=/dev/urandom of="$W/root/a" bs=1M count=64 conv=fsync \
     status=none ||
     { sed 's/^/    /' "$W/make.log"; fail "no store"; tally_done; }
-# The root's kernel hook, as a byol's (plan_preboot_hook): a stand-in that
-# names on the ESP what it was given, with the sh it runs under; the ESP
-# a tmpfs in this test's own namespace, over the box's.
+# The root as a byol's to its kernel hook (plan_preboot_hook), which tt
+# back runs in a chroot of a staged root: the tools it runs, the box's,
+# with their libraries; this swmtool as its /usr/local/bin/swmtool; a
+# stand-in dracut (one that fails while /etc/dracut-fails is there);
+# the stub, a kernel, its command line; the ESP a tmpfs ($W/esp, kept
+# across the root's mounts) bound at the root's /boot/efi, in this test's
+# own namespace.
 mkdir -p "$W/root/boot/efi" "$W/root/dev" "$W/root/proc" "$W/root/sys" \
-    "$W/root/etc/kernel.d/post-install" "$W/root/bin" "$W/root/usr/bin"
-_sh=$(readlink -f /bin/sh)
-for _d in /lib /lib64 /usr/lib64; do
+    "$W/root/run" "$W/root/usr/local/bin" "$W/root/etc/kernel" \
+    "$W/root/etc/kernel.d/post-install" \
+    "$W/root/usr/lib/scrotwmos/build/swmstub" "$W/root/usr/bin"
+for _d in /bin /sbin /lib /lib64 /usr/sbin /usr/lib64; do
 	[ -L "$_d" ] && ln -s "$(readlink "$_d")" "$W/root$_d"
 done
-for _f in "$_sh" $(ldd "$_sh" 2>/dev/null | grep -o '/[^ ]*'); do
-	mkdir -p "$W/root${_f%/*}" && cp -L "$_f" "$W/root$_f"
+put() {	# a file, and each library it loads, at its own path in the root
+	for _f in "$1" $(ldd "$1" 2>/dev/null | grep -o '/[^ ]*'); do
+		mkdir -p "$W/root${_f%/*}" && cp -L "$_f" "$W/root$_f"
+	done
+}
+for _t in sh mountpoint mkdir flock rm sha256sum cmp cp sync mv sort tr \
+    cat; do
+	put "$(command -v $_t)"
 done
-cp "$_sh" "$W/root/bin/sh" && cp "$_sh" "$W/root/usr/bin/sh"
-printf '#!/bin/sh\necho "$*" > /boot/efi/laid\n' \
-    > "$W/root/etc/kernel.d/post-install/60-scrotwmos-efi"
-chmod 0755 "$W/root/etc/kernel.d/post-install/60-scrotwmos-efi"
-: > "$W/root/boot/vmlinuz-6.1.2_1"
+put "$SW"
+cp "$SW" "$W/root/usr/local/bin/swmtool"
+cat > "$W/root/usr/bin/dracut" <<'DRACUT'
+#!/bin/sh
+[ ! -e /etc/dracut-fails ] || exit 1
+eval "o=\${$#}"
+echo initrd > "$o"
+DRACUT
+chmod 0755 "$W/root/usr/bin/dracut"
+echo stub > "$W/root/usr/lib/scrotwmos/build/swmstub/byolstub.efi"
+echo "root=/dev/mapper/swmstore-root rd.swm.store" \
+    > "$W/root/etc/kernel/cmdline"
+echo kernel > "$W/root/boot/vmlinuz-6.1.2_1"
 sync
-mount -t tmpfs -o size=1m tmpfs /boot/efi || { fail "no tmpfs ESP"; tally_done; }
+esp_on() {	mount --bind "$W/esp" "$W/root/boot/efi"; }
+esp_off() {	umount "$W/root/boot/efi"; }
+mkdir -p "$W/esp"
+mount -t tmpfs -o size=8m tmpfs "$W/esp" && esp_on ||
+    { fail "no tmpfs ESP"; tally_done; }
+ESPV="$W/esp/EFI/scrotwmos/6.1.2_1/vmlinuz"
 
 start() {
 	"$TTD" > "$W/ttd.log" 2>&1 &
@@ -113,6 +138,14 @@ stop() {
 }
 points() {	# the points on the store
 	ls /swmdata/images/tt/*/ 2>/dev/null | grep -c '^[0-9]\{8\}T[0-9][0-9]Z$'
+}
+tt_take() {	# a point taken: asked again while a point or copy runs
+	_i=0
+	while "$SW" tt take > "$W/out" 2>&1; [ $? = 1 ] &&
+	    grep -q "^refused: busy" "$W/out" && [ $_i -lt 60 ]; do
+		sleep 1; _i=$((_i + 1))
+	done
+	grep -q "^ok: a point is being taken" "$W/out"
 }
 tt_mount() {	# hour: mounted, its file there; the hour's own point may be
 		# running (a new hour): busy, asked again
@@ -221,18 +254,19 @@ touch "$W/stop"; wait "$WP"; WP=
 boot() {	# ttd down, the root unmapped, then as the initramfs: the
 		# store mounted, swm-exchange, the root mapped; ttd up
 	stop
-	umount "$W/root" && "$SW" store close swmstore /swmdata &&
+	esp_off && umount "$W/root" && "$SW" store close swmstore /swmdata &&
 	    mount -o noexec,nosuid,nodev "$L" /swmdata &&
 	    "$EX" /swmdata/images && "$SW" store attach "$L" swmstore /swmdata &&
-	    "$SW" store mount "$L" swmstore "$W/root" && start
+	    "$SW" store mount "$L" swmstore "$W/root" && esp_on && start
 }
 _h=$(ls /swmdata/images/tt/*/ | grep '^[0-9]\{8\}T[0-9][0-9]Z$' | head -n 1)
-echo after > "$W/root/after" && sync
+echo after > "$W/root/after" &&
+    echo kernel-after > "$W/root/boot/vmlinuz-6.1.2_1" && sync
 "$SW" tt back "$_h" > "$W/out" 2>&1 &&
     grep -q "^ok: the next boot boots the point $_h" "$W/out" &&
     [ -f /swmdata/images/root.next.img ] && pass "tt back: the point staged" ||
     { sed 's/^/    /' "$W/out"; fail "tt back"; }
-[ "$(cat /boot/efi/laid 2>/dev/null)" = "linux 6.1.2_1" ] &&
+[ "$(cat "$ESPV" 2>/dev/null)" = kernel ] &&
     pass "tt back: the staged root's hook laid its kernels on the ESP" ||
     { sed 's/^/    /' "$W/out"; fail "tt back: the ESP not the staged root's"; }
 "$SW" tt back "$_h" > "$W/out" 2>&1; rc=$?
@@ -255,17 +289,39 @@ boot && [ ! -e "$W/root/after" ] && [ -f "$W/root/a" ] &&
     fail "no root.prev.img, or a root.next.img or its .part left"
 _s=$(stat -c %i /swmdata/images/root.img)
 stop
-umount "$W/root"; "$SW" store close swmstore /swmdata
+esp_off; umount "$W/root"; "$SW" store close swmstore /swmdata
 mount -o noexec,nosuid,nodev "$L" /swmdata && "$EX" /swmdata/images &&
     [ "$(stat -c %i /swmdata/images/root.img)" = "$_s" ] &&
     pass "swm-exchange again: nothing changed" ||
     fail "swm-exchange again changed the root"
 umount /swmdata
 "$SW" store open "$L" swmstore /swmdata && "$SW" store mount "$L" swmstore \
-    "$W/root" && start
+    "$W/root" && esp_on && start
 "$SW" tt back undo > "$W/out" 2>&1 && boot && [ -f "$W/root/after" ] &&
     pass "tt back undo: the next boot, the file after the point back" ||
     { sed 's/^/    /' "$W/out"; fail "tt back undo"; }
+
+# A staged root whose kernels fail (its dracut does): the running root's
+# laid again, the stage cancelled.
+"$SW" tt delete > "$W/out" 2>&1 && until_points 0 &&
+    touch "$W/root/etc/dracut-fails" &&
+    echo kernel-fails > "$W/root/boot/vmlinuz-6.1.2_1" && sync &&
+    tt_take && until_points 1 &&
+    rm "$W/root/etc/dracut-fails" && echo kernel-now > \
+    "$W/root/boot/vmlinuz-6.1.2_1" && sync
+_h=$(ls /swmdata/images/tt/*/ | grep '^[0-9]\{8\}T[0-9][0-9]Z$' | head -n 1)
+_i=0
+while :; do
+	"$SW" tt back "$_h" > "$W/out" 2>&1; rc=$?
+	[ $rc = 1 ] && grep -q "^refused: busy" "$W/out" && [ $_i -lt 60 ] ||
+	    break
+	sleep 1; _i=$((_i + 1))
+done
+[ $rc = 1 ] && grep -q "the rollback cancelled" "$W/out" &&
+    [ ! -e /swmdata/images/root.next.img ] &&
+    [ "$(cat "$ESPV" 2>/dev/null)" = kernel-now ] &&
+    pass "kernels that fail: the root's laid again, the stage cancelled" ||
+    { sed 's/^/    /' "$W/out"; fail "kernels that fail (rc $rc)"; }
 
 # --- mount: the point at /points/<hour>, read-only; off waits for it ---
 _h=$(ls /swmdata/images/tt/*/ | grep '^[0-9]\{8\}T[0-9][0-9]Z$' | head -n 1)
@@ -314,7 +370,7 @@ while [ "$(df --output=used -B1M /swmdata | tail -n 1)" -gt $((_u - 200)) ] &&
 	sleep 0.5; _i=$((_i + 1))
 done
 [ "$(df --output=used -B1M /swmdata | tail -n 1)" -le $((_u - 200)) ] &&
-    grep -q "FITRIM: [0-9]* MiB back to the store" "$W/ttd.log" &&
+    grep -q "FITRIM: [0-9]* MiB of free space trimmed in" "$W/ttd.log" &&
     pass "trim: a deleted file's 256 MiB back to the store" ||
     { sed 's/^/    /' "$W/ttd.log"; fail "trim: the store kept them"; }
 

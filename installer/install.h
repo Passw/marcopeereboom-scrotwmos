@@ -572,6 +572,21 @@ void	plan_byol_name(struct plan *plan, const char *now, const char *was,
 void	plan_byol_hook(const char *esp, const char *target, char *heading,
 	    struct plan *plan);
 /*
+ * plan_byol_hook's run at target, or with target "/" the running root's
+ * own hook run as it is (its /sys whole: it seals as a kernel's install
+ * does).  Appended to plan.
+ */
+void	plan_byol_kernels(const char *esp, const char *target,
+	    struct plan *plan);
+/*
+ * tt back's second step, after ttd staged PLAN_STORE_ROOT_NEXT: in a
+ * mount namespace of its own, the staged root mounted, its kernels laid
+ * on the running root's ESP by this swmtool's hook (plan_byol_hook)
+ * and sealed as swmtool update seals; one that fails lays the running
+ * root's again and cancels the stage.  0, or 1 said.
+ */
+int	byol_back_kernels(void);
+/*
  * byol's store (doc/design-byol-timetravel.md): the LUKS2 mapping is an
  * XFS store as a dom0's swmdata, its images in SESSION_IMAGE_STORE, the
  * root one of them.  The running byol's store at PLAN_STORE_AT, its root

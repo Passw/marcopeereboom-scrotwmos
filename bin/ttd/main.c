@@ -32,6 +32,7 @@
 #include "lib/libtt/tt.h"
 #include "lib/libsession/mon_points.h"	/* points_hour_parse */
 #include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT, _POINTS_ROOT */
+#include "lib/libsession/dom0_fstab.h"	/* dom0_mount_of */
 #include "installer/install.h"		/* PLAN_STORE_* */
 #include "bin/ttd/ttd.h"
 
@@ -50,7 +51,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <mntent.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -64,7 +65,8 @@
 
 static volatile sig_atomic_t	quit;
 static int			store_fd = -1;
-static int			root_fd = -1;	/* the root's mount, FITRIM's */
+/* The root's mount, FITRIM's. */
+static int			root_fd = -1;
 
 static uint64_t
 ttd_now_ms(void *arg)
@@ -208,14 +210,16 @@ ttd_vm_reaped(void *arg, int c)
  * The store under 1% free: the root before a rollback goes, as every
  * point then does.  A staged one stays: the ESP has its kernels.
  */
-static void
+static int
 ttd_store_full(void *arg)
 {
-	if (unlinkat(store_fd, PLAN_STORE_ROOT_PREV, 0) == 0) {
-		(void)fsync(store_fd);
-		warnx("ttd: the store under 1%% free: the root before the "
-		    "rollback deleted");
-	}
+	if (unlinkat(store_fd, PLAN_STORE_ROOT_PREV, 0) != 0)
+		return (0);
+	/* syncfs: XFS frees its blocks (inodegc) before the room is read. */
+	(void)syncfs(store_fd);
+	warnx("ttd: the store under 1%% free: the root before the rollback "
+	    "deleted");
+	return (1);
 }
 
 static const struct tt_host	ttd_host = {
@@ -253,18 +257,11 @@ static const struct tt_host	ttd_host = {
 static int
 ttd_root_dir(dev_t dev)
 {
-	struct mntent	*m;
-	struct stat	 st;
-	FILE		*f;
-	int		 fd = -1;
+	char	dir[PATH_MAX];
+	int	fd = -1;
 
-	if ((f = setmntent("/proc/self/mounts", "re")) == NULL)
-		return (-1);
-	while (fd < 0 && (m = getmntent(f)) != NULL)
-		if (stat(m->mnt_dir, &st) == 0 && st.st_dev == dev)
-			fd = open(m->mnt_dir, O_RDONLY | O_DIRECTORY |
-			    O_CLOEXEC);
-	(void)endmntent(f);
+	if (dom0_mount_of(dev, dir, sizeof(dir)) == 0)
+		fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (fd < 0)
 		warnx("ttd: the root is not mounted: no FITRIM");
 	return (fd);
@@ -349,6 +346,7 @@ ttd_trim(struct tt *t)
 	static struct helper_tm_status	st;
 	struct fstrim_range		r;
 	time_t				hour = time(NULL) / 3600;
+	time_t				a;
 
 	if (root_fd < 0 || hour == trimmed)
 		return;
@@ -359,11 +357,14 @@ ttd_trim(struct tt *t)
 	trimmed = hour;
 	memset(&r, 0, sizeof(r));
 	r.len = UINT64_MAX;
+	/* Its time said: the loop waits on it, clients and points too. */
+	a = time(NULL);
 	if (ioctl(root_fd, FITRIM, &r) != 0)
 		warn("ttd: the root's FITRIM");
 	else
-		warnx("ttd: the root's FITRIM: %llu MiB back to the store",
-		    (unsigned long long)(r.len >> 20));
+		warnx("ttd: the root's FITRIM: %llu MiB of free space trimmed "
+		    "in %lld s", (unsigned long long)(r.len >> 20),
+		    (long long)(time(NULL) - a));
 }
 
 /* A point of the status mounted: 1, or 0. */
@@ -610,7 +611,9 @@ main(int argc, char *argv[])
 	 * and reaps their maps (tt_open_reap) once they are gone.
 	 */
 	while (umount2(SESSION_POINTS_ROOT, MNT_DETACH) == 0)
-		;
+		warnx("ttd: an earlier ttd's " SESSION_POINTS_ROOT " detached");
+	if (errno != EINVAL && errno != ENOENT)
+		warn("ttd: " SESSION_POINTS_ROOT " left as it was");
 	if (session_points_mount() != 0)
 		warn("ttd: " SESSION_POINTS_ROOT ": no point mounts");
 	/* The record read and the points found before a client asks. */

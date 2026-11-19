@@ -2080,6 +2080,104 @@ byol_sessions_call(void *arg)
 	return (byol_roots(b->esp, b->target, b->own) == 0 ? 0 : -1);
 }
 
+/* The rollback ttd stages (tt back), its path on the running box. */
+#define BACK_NEXT	\
+	PLAN_STORE_AT "/" SESSION_IMAGE_STORE "/" PLAN_STORE_ROOT_NEXT
+
+/* plan's steps run, a heading line for each: 0, or -1.  plan freed. */
+static int
+back_run(struct plan *p)
+{
+	int	rc;
+
+	step_begin(plan_steps(p));
+	rc = plan_execute(p);
+	step_end();
+	plan_free(p);
+	return (rc == 0 ? 0 : -1);
+}
+
+/*
+ * The staged root mounted at a directory of its own, its kernels laid
+ * on esp by this swmtool's hook (plan_byol_kernels), then sealed as
+ * swmtool update seals, by the staged root, when the box's TPM is on.
+ * Still staged after (a kernel's install cancels it while this waits on
+ * the ESP's lock): 0, or -1.
+ */
+static int
+back_lay(const char *esp)
+{
+	const char	*mv[] = { "mount", "-o", "loop,nouuid", BACK_NEXT, NULL,
+			    NULL };
+	char		 tmp[] = "/run/swm-back.XXXXXX", dir[PATH_MAX];
+	struct plan	 p;
+	int		 d, m, rc = -1;
+
+	if (mkdtemp(tmp) == NULL) {
+		warn("tt back: %s", tmp);
+		return (-1);
+	}
+	mv[4] = tmp;
+	memset(&p, 0, sizeof(p));
+	if (run_tool("mount the staged root", mv, NULL) == 0) {
+		plan_byol_kernels(esp, tmp, &p);
+		rc = back_run(&p);
+		if (rc == 0 && (size_t)snprintf(dir, sizeof(dir), "%s/"
+		    KEYS_BYOL_DIR, esp) < sizeof(dir) && (d = open(dir,
+		    O_RDONLY | O_DIRECTORY | O_CLOEXEC)) >= 0) {
+			if ((m = preboot_tpm_mode(d)) >= 0 &&
+			    m != PREBOOT_TPM_A &&
+			    preboot_tpm("seal", esp, tmp, NULL) != 0)
+				warnx("tt back: not sealed: the next boot "
+				    "asks the password");
+			(void)close(d);
+		}
+		(void)umount2(tmp, MNT_DETACH);
+	}
+	(void)rmdir(tmp);
+	if (rc == 0 && access(BACK_NEXT, F_OK) != 0) {
+		warnx("tt back: the rollback cancelled while its kernels were "
+		    "laid");
+		rc = -1;
+	}
+	return (rc);
+}
+
+int
+byol_back_kernels(void)
+{
+	const char	*sv[PLAN_STORE_ARGV];
+	char		 root[PATH_MAX], esp[PATH_MAX];
+	struct plan	 p;
+	struct stat	 st;
+
+	/* Its mounts its own: none reaches the box's, all gone at its end. */
+	if (unshare(CLONE_NEWNS) != 0 ||
+	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
+		warn("tt back: a mount namespace");
+	else if (stat(PLAN_STORE_ROOTDEV, &st) != 0 ||
+	    dom0_mount_of(st.st_rdev, root, sizeof(root)) != 0 ||
+	    (size_t)snprintf(esp, sizeof(esp), "%s/boot/efi",
+	    strcmp(root, "/") == 0 ? "" : root) >= sizeof(esp))
+		warnx("tt back: the root's mount not found");
+	else if (back_lay(esp) == 0)
+		return (0);
+	else {
+		/* The ESP the running root's again: it boots what it lists. */
+		memset(&p, 0, sizeof(p));
+		plan_byol_kernels(NULL, root, &p);
+		if (back_run(&p) == 0)
+			warnx("tt back: the root's kernels laid again");
+		else
+			warnx("tt back: the root's kernels not laid again: "
+			    "swmtool update from the stick");
+	}
+	plan_store_argv(sv, "cancel", "-", "-", PLAN_STORE_AT);
+	if (run_tool("cancel the rollback", sv, NULL) == 0)
+		warnx("tt back: the rollback cancelled");
+	return (1);
+}
+
 /*
  * swmtool update on a byol: -1 when esp's disk is not one (the caller
  * goes on, dom0's), else 0, INSTALL_EXIT_UNWRITTEN (refused before the
