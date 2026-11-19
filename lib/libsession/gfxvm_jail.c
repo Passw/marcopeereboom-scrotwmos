@@ -34,6 +34,7 @@
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -245,23 +246,25 @@ jail_child(int slot, int exe, char *const argv[], int minor)
 
 /*
  * The process that unshares, PID 1's child: in the slot's cgroup first,
- * so its cgroup namespace is rooted there; then the namespaces; then the
- * child, the new PID namespace's first, whose exit it waits for and
- * takes as its own.  Killed, it takes that child with it.
+ * so its cgroup namespace is rooted there -- its parent moves it in, as
+ * dom0's launch moves its child, and says so on go; then the namespaces;
+ * then the child, the new PID namespace's first, whose exit it waits for
+ * and takes as its own.  Killed, it takes that child with it.
  */
 static void __attribute__((__noreturn__))
-jail_outer(const char *root, int slot, int exe, int fd, int log,
-    char *const argv[], int minor)
+jail_outer(int go, int slot, int exe, int fd, int log, char *const argv[],
+    int minor)
 {
-	char		path[PATH_MAX], pid[16];
 	sigset_t	all;
 	pid_t		c;
+	ssize_t		n;
 	int		st, null;
+	char		b;
 
-	if (cg_path(path, sizeof(path), root, slot, "cgroup.procs") != 0)
-		_exit(GFXVM_JAIL_EXIT_CGROUP);
-	(void)snprintf(pid, sizeof(pid), "%d", (int)getpid());
-	if (sys_put(path, pid) != 0)
+	/* A byte: in the cgroup.  EOF: its parent failed, or is gone. */
+	while ((n = read(go, &b, 1)) < 0 && errno == EINTR)
+		;
+	if (n != 1 || close(go) != 0)
 		_exit(GFXVM_JAIL_EXIT_CGROUP);
 	/*
 	 * Its descriptors: the socket as 3, the binary, its log as its
@@ -302,8 +305,9 @@ pid_t
 gfxvm_jail_start(const char *root, int slot, uint64_t ram, uint32_t cpu,
     int exe, int fd, int log, char *const argv[], int minor)
 {
-	char	path[PATH_MAX];
+	char	path[PATH_MAX], value[16];
 	pid_t	pid;
+	int	go[2], st;
 
 	if (slot < 1 || slot > GFXVM_SLOTS || cpu > GFXVM_CPU_MAX_PCT ||
 	    exe < 0 || fd < 0)
@@ -313,12 +317,40 @@ gfxvm_jail_start(const char *root, int slot, uint64_t ram, uint32_t cpu,
 			(void)rmdir(path);
 		return (-1);
 	}
-	if ((pid = fork()) < 0) {
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, go) != 0) {
 		(void)gfxvm_jail_stop(root, slot);
 		return (-1);
 	}
-	if (pid == 0)
-		jail_outer(root, slot, exe, fd, log, argv, minor);
+	if ((pid = fork()) < 0) {
+		(void)close(go[0]);
+		(void)close(go[1]);
+		(void)gfxvm_jail_stop(root, slot);
+		return (-1);
+	}
+	if (pid == 0) {
+		(void)close(go[1]);
+		jail_outer(go[0], slot, exe, fd, log, argv, minor);
+	}
+	(void)close(go[0]);
+	/*
+	 * The child in the slot's cgroup before this returns, so a stop or
+	 * a kill at once takes it: cgroup.kill takes only the processes in
+	 * the cgroup, and a child that joined after it would run on, its
+	 * slot never empty.
+	 */
+	(void)snprintf(value, sizeof(value), "%d", (int)pid);
+	if (cg_path(path, sizeof(path), root, slot, "cgroup.procs") != 0 ||
+	    sys_put(path, value) != 0 ||
+	    send(go[1], "", 1, MSG_NOSIGNAL) != 1) {
+		/* Not yet in namespaces of its own: its pid is ours to kill. */
+		(void)kill(pid, SIGKILL);
+		(void)close(go[1]);
+		while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+			;
+		(void)gfxvm_jail_stop(root, slot);
+		return (-1);
+	}
+	(void)close(go[1]);
 	return (pid);
 }
 

@@ -27,7 +27,10 @@
  * empty read-only root, its six namespaces, read from the host's /proc,
  * PID 1 of its own -- and
  * the cgroup's files to what was asked.  Then the slot's end: the
- * cgroup killed, emptied and gone, the probe's socket at EOF.
+ * cgroup killed, emptied and gone, the probe's socket at EOF; a second
+ * slot's first process in its cgroup as its start returns, its stop at
+ * once taking it.  Each wait has its deadline (reap): a jail that
+ * outlives its slot is killed and fails its check, never hangs here.
  *
  * The jails' cgroup is made under the host's cgroup2 root, which must
  * have the memory, pids and cpu controllers on already: the test never
@@ -43,6 +46,7 @@
 
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 
 #include <err.h>
@@ -55,6 +59,9 @@
 #include <string.h>
 #include <unistd.h>
 
+
+/* How long a jail's first process may take to end once its slot is. */
+#define REAP_MS		(2 * GFXVM_KILL_MS)
 
 static char	root[128];
 
@@ -83,6 +90,30 @@ slot_gone(int slot)
 
 	(void)snprintf(path, sizeof(path), "%s/slot%d", root, slot);
 	return (access(path, F_OK) != 0 && errno == ENOENT);
+}
+
+/* Whether pid is among the processes of the slot's cgroup. */
+static int
+in_slot(int slot, pid_t pid)
+{
+	char	path[256], buf[128], *w, *last;
+	ssize_t	n;
+	int	fd;
+
+	(void)snprintf(path, sizeof(path), "%s/slot%d/cgroup.procs", root,
+	    slot);
+	if ((fd = open(path, O_RDONLY)) < 0)
+		return (0);
+	n = read(fd, buf, sizeof(buf) - 1);
+	(void)close(fd);
+	if (n <= 0)
+		return (0);
+	buf[n] = '\0';
+	for (w = strtok_r(buf, "\n", &last); w != NULL;
+	    w = strtok_r(NULL, "\n", &last))
+		if (strtol(w, NULL, 10) == pid)
+			return (1);
+	return (0);
 }
 
 /*
@@ -125,6 +156,33 @@ ns_apart(pid_t outer)
 			return (0);
 	}
 	return (1);
+}
+
+/*
+ * pid reaped, by a deadline: a jail's first process not ended by
+ * REAP_MS is killed and reaped, so the suite never hangs on one.  1
+ * when it ended in time, else 0.
+ */
+static int
+reap(pid_t pid, int *st)
+{
+	struct pollfd	p;
+	int		in;
+
+	*st = 0;
+	if (pid <= 0)
+		return (0);
+	if ((p.fd = (int)syscall(SYS_pidfd_open, pid, 0)) < 0)
+		err(1, "pidfd_open");
+	p.events = POLLIN;
+	in = poll(&p, 1, REAP_MS) == 1;
+	if (!in) {
+		fprintf(stderr, "pid %d not ended in %d ms: killed\n",
+		    (int)pid, REAP_MS);
+		(void)kill(pid, SIGKILL);
+	}
+	(void)close(p.fd);
+	return (waitpid(pid, st, 0) == pid && in);
 }
 
 static void
@@ -194,7 +252,7 @@ main(int argc, char **argv)
 	    "the probe ran as vmm-gfx and said what it is");
 	if (n <= 0) {
 		/* Said why, and nothing left behind in the host's tree. */
-		if (waitpid(pid, &st, 0) == pid)
+		if (reap(pid, &st))
 			fprintf(stderr, "the jail's child: %s %d\n",
 			    WIFEXITED(st) ? "exit" : "signal", WIFEXITED(st) ?
 			    WEXITSTATUS(st) : WTERMSIG(st));
@@ -244,7 +302,7 @@ main(int argc, char **argv)
 	    "stop: the slot's cgroup killed, emptied and removed");
 	tally_check(poll(&p, 1, 5000) == 1 && recv(sv[0], line, 1, 0) == 0,
 	    "its vmm-gfx is gone: its socket at EOF");
-	tally_check(waitpid(pid, &st, 0) == pid && WIFSIGNALED(st),
+	tally_check(reap(pid, &st) && WIFSIGNALED(st),
 	    "the jail's first process killed, reaped");
 	(void)close(sv[0]);
 	tally_check(gfxvm_jail_stop(root, 1) == 0, "stop of an empty slot: 0");
@@ -254,11 +312,14 @@ main(int argc, char **argv)
 	pid = gfxvm_jail_start(root, 2, 1ULL << 30, 0, exe, sv[1], -1, jargv,
 	    -1);
 	(void)close(sv[1]);
+	tally_check(pid > 0 && in_slot(2, pid),
+	    "start: its first process in the slot's cgroup at the return, so "
+	    "a stop at once takes it");
 	tally_check(pid > 0 && file_is(2, "cpu.max", "max 100000"),
 	    "a cpu.max of 0: max, no limit");
 	tally_check(gfxvm_jail_stop(root, 2) == 0 && slot_gone(2),
 	    "and its slot ends the same");
-	(void)waitpid(pid, &st, 0);
+	tally_check(reap(pid, &st), "its first process ended, reaped");
 	(void)close(sv[0]);
 	tally_check(gfxvm_jail_start(root, 3, 1, 0, -1, 0, -1, jargv,
 	    -1) == -1 &&
@@ -281,7 +342,7 @@ main(int argc, char **argv)
 	pid = gfxvm_jail_start(root, 3, 1ULL << 30, 0, exe, sv[1], -1, jargv,
 	    250);
 	(void)close(sv[1]);
-	tally_check(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	tally_check(reap(pid, &st) && WIFEXITED(st) &&
 	    WEXITSTATUS(st) == GFXVM_JAIL_EXIT_ROOT,
 	    "a render node not there: the root is not made, exit "
 	    "GFXVM_JAIL_EXIT_ROOT");

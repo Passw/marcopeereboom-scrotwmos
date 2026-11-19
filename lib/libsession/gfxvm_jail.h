@@ -99,8 +99,9 @@ int	gfxvm_jail_init(const char *root);
  * stdout are), and nothing else, and execs exe (a descriptor, as
  * from O_PATH) with argv and no environment, in a root empty but for
  * render node minor and its sysfs subset (-1: none, as a test's fake
- * vmm-gfx has).  The child's pid, or -1 with nothing left running and
- * the cgroup gone.
+ * vmm-gfx has).  The child's pid, the child in the cgroup already, so
+ * a stop or a kill at once takes it; or -1 with nothing left running
+ * and the cgroup gone.
  */
 pid_t	gfxvm_jail_start(const char *root, int slot, uint64_t ram,
 	    uint32_t cpu, int exe, int fd, int log, char *const argv[],
