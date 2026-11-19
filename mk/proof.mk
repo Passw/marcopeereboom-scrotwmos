@@ -83,6 +83,12 @@ PROOF_SCRIPTS = scripts/appliance/verify-appliance-usb.sh \
 # it first, and its own graph is not this make's to walk again.
 PROOF_MEDIA = $(PW)/media.stat
 PROOF_IN = $(PROOF_MEDIA) $(QC) $(PROOF_MK) $(PW)/proof.set
+# The regress tools the stages run, made by regress's own appliance-tools
+# (one make of it), so a stage made alone never runs one stale.
+PROOF_TOOLS = $(QC) $(addprefix $(BUILDDIR)/regress/,qmp handoff_scan \
+    keys_open_disk ppm_region test_travel)
+$(PROOF_TOOLS) &: $(LIBSESSION_A) $(LIBKEYS_A) $(LIBCOMPAT_A) FORCE
+	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) appliance-tools
 
 # The proof's own settings, refused when a proof is asked for.
 ifneq ($(filter $(PROOF_GOALS) proof-stages negative-legs web-legs wifi-legs,$(MAKECMDGOALS)),)
