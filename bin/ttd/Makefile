@@ -17,32 +17,40 @@
 # ttd -- byol's time travel, libtt's second host (doc/design-byol-timetravel.md)
 
 include ../../mk/cc.mk
-CFLAGS += $(TREE_CFLAGS) -D_GNU_SOURCE
+CFLAGS += $(TREE_CFLAGS) -D_GNU_SOURCE -pthread -MMD -MP
 
 B = $(BUILDDIR)/bin/ttd
 LIBS = $(BUILDDIR)/lib/libsession/libsession.a \
     $(BUILDDIR)/lib/libkeys/libkeys.a $(BUILDDIR)/lib/libcompat/libcompat.a
-LDFLAGS += -Wl,--gc-sections
+LDFLAGS += -pthread -Wl,--gc-sections
+
+# The place agent a dom0 runs in its backup VM, run here as a child
+# (agent_host.c): bin/swm-backup's command loop, place work and mount.
+vpath agent.c ../swm-backup
+vpath serve.c ../swm-backup
+vpath place.c ../swm-backup
+SRCS = main.c agent_host.c agent.c serve.c place.c
+OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 
 PROG = $(B)/ttd
 
 all: $(PROG)
 
-cmd_ld = $(CC) $(LDFLAGS) -o $@ $(B)/main.o $(LIBS)
-$(PROG): $(B)/main.o $(LIBS) FORCE | $(B)
+cmd_ld = $(CC) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
+$(PROG): $(OBJS) $(LIBS) FORCE | $(B)
 	$(call if_changed,ld)
 
-cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ main.c
-$(B)/main.o: main.c FORCE | $(B)
+cmd_cc = $(CC) $(CFLAGS) -c -o $@ $<
+$(B)/%.o: %.c FORCE | $(B)
 	$(call if_changed,cc)
 
--include $(B)/main.d
+-include $(wildcard $(B)/*.d)
 
 $(B):
 	mkdir -p $@
 
 clean:
-	rm -f $(B)/main.o $(B)/main.d $(PROG) $(B)/main.o.cmd $(PROG).cmd
+	rm -rf $(B)
 
 .PHONY: all clean
 

@@ -35,6 +35,7 @@
 #include "lib/libsession/dom0_fstab.h"	/* dom0_mount_of */
 #include "installer/install.h"		/* PLAN_STORE_* */
 #include "bin/ttd/ttd.h"
+#include "bin/ttd/agent_host.h"	/* the place agent, libtt's vm_* */
 
 #include <linux/fs.h>		/* FITRIM */
 
@@ -186,26 +187,6 @@ ttd_label(void *arg, size_t i, const char **session)
 	return (PLAN_STORE_ROOT_IMG);
 }
 
-/* A place's backup VM: no place yet, no network. */
-static int
-ttd_vm_net(void *arg, uint32_t kind, int reach, int *busy, int *wait)
-{
-	*busy = *wait = 0;
-	return (-1);
-}
-
-static pid_t
-ttd_vm_start(void *arg, int dfd, int pfd, int reach, int *bus)
-{
-	*bus = -1;
-	return (-1);
-}
-
-static void
-ttd_vm_reaped(void *arg, int c)
-{
-}
-
 /*
  * The store under 1% free: the root before a rollback goes, as every
  * point then does.  A staged one stays: the ESP has its kernels.
@@ -247,7 +228,7 @@ static const struct tt_host	ttd_host = {
 	.vm_net = ttd_vm_net,
 	.vm_start = ttd_vm_start,
 	.vm_reaped = ttd_vm_reaped,
-	.vm_end = ttd_none,
+	.vm_end = ttd_vm_end,
 };
 
 /*

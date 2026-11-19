@@ -32,7 +32,7 @@ LDFLAGS += -static -pthread -Wl,--gc-sections
 vpath bus_port.c ../../lib/libbus
 vpath beneath.c ../../lib/libsession
 vpath rw.c ../../lib/libcompat
-SRCS = main.c serve.c place.c bus_port.c beneath.c rw.c
+SRCS = main.c agent.c serve.c place.c bus_port.c beneath.c rw.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 
 PROG = $(B)/swm-backup
