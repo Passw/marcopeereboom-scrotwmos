@@ -285,9 +285,13 @@ char	*ask_shown(const char *prompt);
 /* The screen and its scrollback cleared, after a phrase or a secret. */
 void	screen_clear(void);
 /*
- * Bytes to the terminal of the person at the prompts alone, never stdout
- * (a log): a recovery phrase (plan_gen.c).  0, or -1: no terminal.
+ * The terminal of the person at the prompts, never stdout when that is a
+ * pipe to a log (plan_gen.c).  tty_open: an fd to write to, close-on-exec,
+ * or -1.  tty_ok: 1 when one is there and stdin is a terminal.
+ * tty_write: bytes to it alone (a recovery phrase); 0, or -1.
  */
+int	tty_open(void);
+int	tty_ok(void);
 int	tty_write(const char *s, size_t n);
 /* An asked string wiped and freed; NULL is none (preboot.c). */
 void	secret_free(char *p);

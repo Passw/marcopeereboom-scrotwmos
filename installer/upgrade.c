@@ -759,7 +759,7 @@ totp_make(int espfd, const struct upgrade_blob *disk, const uint8_t *stub,
 	size_t	flen, wlen = 0;
 	int	rc = -1, renamed;
 
-	if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
+	if (!tty_ok()) {
 		warnx("totp: not a tty; nothing changed");
 		return (-1);
 	}
@@ -799,7 +799,7 @@ static int
 totp_again(int espfd, const struct upgrade_blob *disk, const uint8_t *stub,
     size_t stublen)
 {
-	int	tty = isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
+	int	tty = tty_ok();
 
 	if (totp_drop(espfd, disk) != 0)
 		return (-1);

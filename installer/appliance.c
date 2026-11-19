@@ -1242,7 +1242,7 @@ appliance_totp(struct appliance *a, int batch)
 	size_t	 n, flen;
 	int	 ok;
 
-	if (batch || !isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
+	if (batch || !tty_ok()) {
 		warnx("totp: no tty; codes not offered");
 		return (0);
 	}

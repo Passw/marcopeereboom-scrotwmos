@@ -80,6 +80,7 @@
  * totp: D's TOTP codes, tpm_totp's comment.
  */
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 #include <dirent.h>
 #include <err.h>
@@ -1582,12 +1583,49 @@ uri_of(char *out, size_t cap, const char *what, const char *host,
 }
 
 /*
+ * uri's QR code by TOTP_QRENCODE on tty, the terminal: the URI on its
+ * stdin, never its argv; no shell.  0, or -1: no qrencode, or it failed.
+ */
+static int
+qr_show(int tty, const char *uri)
+{
+	pid_t	pid;
+	int	p[2], st, bad;
+
+	if (access(TOTP_QRENCODE, X_OK) != 0 || pipe2(p, O_CLOEXEC) != 0)
+		return (-1);
+	if ((pid = fork()) == -1) {
+		(void)close(p[0]);
+		(void)close(p[1]);
+		return (-1);
+	}
+	if (pid == 0) {
+		if (dup2(p[0], STDIN_FILENO) == -1 ||
+		    dup2(tty, STDOUT_FILENO) == -1)
+			_exit(127);
+		execl(TOTP_QRENCODE, TOTP_QRENCODE, "-t", "ANSIUTF8",
+		    (char *)NULL);
+		_exit(127);
+	}
+	(void)close(p[0]);
+	bad = write_exact(p[1], uri, strlen(uri), NULL) != 0;
+	(void)close(p[1]);
+	while (waitpid(pid, &st, 0) == -1)
+		if (errno != EINTR)
+			return (-1);
+	return (bad || !WIFEXITED(st) || WEXITSTATUS(st) != 0 ? -1 : 0);
+}
+
+/*
  * One secret for a phone, what names it ("loader", "login"): its letters
  * in fours, its otpauth URI, and its QR code by TOTP_QRENCODE (byol's
  * base, fill.c; the stick's, MEDIA_PKGS).  A qrencode that stops before
- * it read the URI is a SIGPIPE, ignored and said.  The secret goes out
- * whole (write_exact), and to qrencode unbuffered: no stdio buffer keeps
- * it.  0, or -1 said.
+ * it read the URI is a SIGPIPE, ignored and said.  The secret and the
+ * QR go to the terminal alone (tty_open), never stdout: on the stick's
+ * update stdout is a pipe to its log.  The secret goes out whole
+ * (write_exact), and to qrencode by a pipe (qr_show): no stdio buffer
+ * keeps it.
+ * 0, or -1 said.
  */
 static int
 totp_enroll(const char *what, const char *host,
@@ -1597,10 +1635,13 @@ totp_enroll(const char *what, const char *host,
 	char		 b32[KEYS_TOTP_B32_LEN + 1], uri[TOTP_URI_MAX];
 	char		 out[2 * TOTP_URI_MAX];
 	char		 fours[KEYS_TOTP_B32_LEN / 4 * 5 + 1];
-	FILE		*qr = NULL;
 	size_t		 n;
-	int		 i, m, bad, rc = -1;
+	int		 i, m, rc = -1, tty;
 
+	if ((tty = tty_open()) < 0) {
+		warnx("totp: %s: no terminal; secret not shown", what);
+		return (-1);
+	}
 	(void)keys_totp_b32(sec, b32);
 	if (uri_of(uri, sizeof(uri), what, host, b32) != 0) {
 		warnx("totp: %s: name too long", what);
@@ -1616,22 +1657,17 @@ totp_enroll(const char *what, const char *host,
 	    fours, what, uri);
 	fflush(stdout);
 	if (m < 0 || (size_t)m >= sizeof(out) ||
-	    write_exact(STDOUT_FILENO, out, (size_t)m, NULL) != 0) {
+	    write_exact(tty, out, (size_t)m, NULL) != 0) {
 		warnx("totp: %s: secret not shown", what);
 		goto out;
 	}
 	(void)sigaction(SIGPIPE, &ign, &pipe_was);
-	if (access(TOTP_QRENCODE, X_OK) == 0 &&
-	    (qr = popen(TOTP_QRENCODE " -t ANSIUTF8", "w")) != NULL)
-		(void)setvbuf(qr, NULL, _IONBF, 0);
-	bad = qr == NULL || fputs(uri, qr) == EOF;
-	if (qr != NULL && pclose(qr) != 0)
-		bad = 1;
-	if (bad)
+	if (qr_show(tty, uri) != 0)
 		warnx("totp: no QR: xbps-install qrencode");
 	(void)sigaction(SIGPIPE, &pipe_was, NULL);
 	rc = 0;
 out:
+	(void)close(tty);
 	explicit_bzero(fours, sizeof(fours));
 	explicit_bzero(out, sizeof(out));
 	explicit_bzero(b32, sizeof(b32));
@@ -1795,7 +1831,7 @@ tpm_totp(const char *esp, int on)
 		warnx("totp: on already");
 		goto out;
 	}
-	if (on && (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))) {
+	if (on && !tty_ok()) {
 		warnx("totp: not a tty; nothing changed");
 		goto out;
 	}

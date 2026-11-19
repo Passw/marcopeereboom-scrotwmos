@@ -249,13 +249,16 @@ look
     { sed 's/^/    /' "$W/same.log"; fail "same: $MARK"; }
 
 loader_new
+# As the stick runs it: stdout a pipe to its log (tee), the codes asked
+# and the secrets shown on the terminal alone.
 ANSWER=y drive "$W/yes.log" \
-    "$SW update-boot --esp $DEV --passwords $W/pw.m $REL"
+    "$SW update-boot --esp $DEV --passwords $W/pw.m $REL | tee $W/yes.tee"
 look
 S2=$SEALED
 grep -q "totp: on$" "$W/yes.log" && [ -n "$S2" ] && [ "$S2" != "$S1" ] &&
-    [ "$MARK" = "totp: on" ] &&
-    pass "yes: a new loader, new codes: a new seal, the mark on" ||
+    [ "$MARK" = "totp: on" ] && grep -q "dom0-login uri: " "$W/yes.log" &&
+    grep -q "totp: on$" "$W/yes.tee" && ! grep -q "secret" "$W/yes.tee" &&
+    pass "yes: a new loader, new codes, a new seal; no secret in the log" ||
     { sed 's/^/    /' "$W/yes.log"; fail "yes: $MARK"; }
 
 loader_new

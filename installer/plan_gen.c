@@ -470,16 +470,31 @@ ask_shown(const char *prompt)
  * when it is one, else stdin's (the stick's update: stdout a pipe to its
  * log, tee).  Never a pipe or a file.  The fd, or -1: no terminal.
  */
-static int
+int
 tty_open(void)
 {
 	const char	*t;
 
 	if (isatty(STDOUT_FILENO))
-		return (dup(STDOUT_FILENO));
+		return (fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 0));
 	if (isatty(STDIN_FILENO) && (t = ttyname(STDIN_FILENO)) != NULL)
 		return (open(t, O_WRONLY | O_NOCTTY | O_CLOEXEC));
 	return (-1);
+}
+
+/*
+ * A person at a terminal: stdin one, to type on, and one to write to
+ * (tty_open), stdout a pipe to a log or not.  1 or 0.
+ */
+int
+tty_ok(void)
+{
+	int	fd;
+
+	if (!isatty(STDIN_FILENO) || (fd = tty_open()) < 0)
+		return (0);
+	(void)close(fd);
+	return (1);
 }
 
 /*
