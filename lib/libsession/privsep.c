@@ -6168,13 +6168,16 @@ monitor_launch(struct session_config *cfg)
 	return (pid);
 }
 
-/* The hand-off's parts (mon_scrub.h): its alert, the GPU its object. */
+/*
+ * The hand-off's parts (mon_scrub.h): its alert, the GPU its object; a
+ * net VM's alert none (alert.h).
+ */
 static void
 monitor_scrub_alert(uint32_t code, size_t g)
 {
-	mon_async_raise(&monitor_alerts, code,
-	    alert_gpu_obj(devs.fn[devs.g[g].fi].addr, g), NULL,
-	    (uint64_t)monitor_now_ms());
+	mon_async_raise(&monitor_alerts, code, alert_obj_is_gpu(code) ?
+	    alert_gpu_obj(devs.fn[devs.g[g].fi].addr, g) : ALERT_OBJ_NONE,
+	    NULL, (uint64_t)monitor_now_ms());
 }
 
 static void

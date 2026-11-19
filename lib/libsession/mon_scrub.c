@@ -1332,7 +1332,11 @@ vfio_close(struct mon_scrub *s)
 	s->vfio[0] = s->vfio[1] = -1;
 }
 
-/* code raised for the GPU, once a boot a code of class 5 or its own. */
+/*
+ * code raised for the GPU, once a boot a code of class 5 or its own.  A
+ * NIC's setup failed or taken is the net VM's (ALERT_NET_NIC_SETUP): the
+ * GPU's words send a VM to its next path, and the net VM has none.
+ */
 static void
 hand_alert(struct mon_scrub *s, uint32_t code)
 {
@@ -1346,6 +1350,10 @@ hand_alert(struct mon_scrub *s, uint32_t code)
 			return;
 		s->o->hand_said |= bit;
 	}
+	if (s->job.net && code == ALERT_GPU_SETUP_FAILED)
+		code = ALERT_NET_NIC_SETUP;
+	else if (s->job.net && code == ALERT_GPU_HAND_TAKEN)
+		code = ALERT_NET_NIC_TAKEN;
 	if (s->ops->alert != NULL)
 		s->ops->alert(code, s->g);
 }

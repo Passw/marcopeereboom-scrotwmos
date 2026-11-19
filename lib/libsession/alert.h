@@ -136,6 +136,14 @@
  * that lies.  Name ".", object ALERT_OBJ_NONE.
  */
 #define ALERT_NET_TIME_STEP	ALERT_CODE(0, ALERT_S_NET, 6, 1)
+/*
+ * A NIC's hand-off to the net VM (doc/design-gpu-handoff.md): its VMM
+ * could not set it up, or another driver took it; held for the boot.
+ * Raised in place of ALERT_GPU_SETUP_FAILED and ALERT_GPU_HAND_TAKEN,
+ * whose words are a VM's GPU.  Name ".", object ALERT_OBJ_NONE.
+ */
+#define ALERT_NET_NIC_SETUP	ALERT_CODE(0, ALERT_S_NET, 7, 1)
+#define ALERT_NET_NIC_TAKEN	ALERT_CODE(0, ALERT_S_NET, 7, 2)
 
 /* Sleep: the monitor refused it, or was not asked. */
 #define ALERT_SLEEP_REFUSED	ALERT_CODE(0, ALERT_S_POWER, 1, 1)

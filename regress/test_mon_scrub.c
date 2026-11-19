@@ -1285,9 +1285,12 @@ tick_run(struct mon_scrub *s)
 	return (s->phase == MON_SCRUB_IDLE);
 }
 
-/* A fresh world, the box's GPU ready, given to "work", then ended. */
+/*
+ * A fresh world, the box's GPU ready, its class cls, given to "work",
+ * then ended.
+ */
 static int
-hand_ended(struct mon_scrub *s, int status)
+hand_ended_as(struct mon_scrub *s, int status, unsigned int cls)
 {
 	uint32_t	alert;
 	char		fns[64];
@@ -1295,6 +1298,7 @@ hand_ended(struct mon_scrub *s, int status)
 
 	world();
 	hand_box();
+	hfn[0].cls = cls;
 	mon_scrub_init(s, &fk_ops, sysr, devr);
 	if (mon_scrub_give(s, &hbox, 0, "work", 1234, &c, &g, fns,
 	    sizeof(fns)) != 0)
@@ -1304,6 +1308,13 @@ hand_ended(struct mon_scrub *s, int status)
 	why = mon_scrub_end_why(status, &chk, &alert);
 	mon_scrub_end(&hbox, 0, why, chk, alert);
 	return (tick_run(s));
+}
+
+/* The box's GPU ready, given to "work", then ended. */
+static int
+hand_ended(struct mon_scrub *s, int status)
+{
+	return (hand_ended_as(s, status, 0x030000));
 }
 
 static void
@@ -1419,6 +1430,20 @@ test_hand(void)
 	    "attach, its alert after the hold");
 	check(mon_scrub_pick(&hbox) == -1, "held for the boot: never taken "
 	    "again");
+
+	ok = hand_ended(&s, VMM_EXIT_GPU << 8);
+	check(ok && hbox.g[0].hand_why == GPU_HELD_SETUP && nalert == 1 &&
+	    alerts[0] == ALERT_GPU_SETUP_FAILED,
+	    "exit 5, a GPU: held, setup failed, the GPU's alert");
+	ok = hand_ended_as(&s, VMM_EXIT_GPU << 8, 0x028000);
+	check(ok && hbox.g[0].hand == GPU_HAND_HELD &&
+	    hbox.g[0].hand_why == GPU_HELD_SETUP && nalert == 1 &&
+	    alerts[0] == ALERT_NET_NIC_SETUP,
+	    "exit 5, a NIC: held, setup failed, the net VM's alert");
+	ok = hand_ended_as(&s, VMM_EXIT_GPU_TAKEN << 8, 0x020000);
+	check(ok && hbox.g[0].hand_why == GPU_HELD_TAKEN && nalert == 1 &&
+	    alerts[0] == ALERT_NET_NIC_TAKEN,
+	    "exit 10, a NIC: held, taken, the net VM's alert");
 
 	f_busy = HAND_BUSY_TRIES;
 	ok = hand_ended(&s, VMM_EXIT_CLEAN << 8);
@@ -3182,7 +3207,7 @@ test_nicm_seam(void)
 int
 main(void)
 {
-	tally_plan(213);
+	tally_plan(216);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();
