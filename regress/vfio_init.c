@@ -85,6 +85,7 @@
 #define VI_AHCI		"0000:03:00.0"	/* an AHCI disk, behind the third */
 #define VI_NVME		"0000:04:00.0"	/* an NVMe disk, the fourth */
 #define VI_DUO		"0000:05:00.0,0000:05:00.1"	/* both, one slot */
+#define VI_LONE		"0000:05:00.1"	/* the second alone, no function 0 */
 #define VI_SDHCI	"0000:06:00.0"	/* an SD card's host, the sixth */
 
 static void
@@ -664,6 +665,7 @@ main(void)
 		    0 },
 		{ "msix", VI_NVME, NULL, VI_RAM, 0, NULL, 0 },
 		{ "pair", VI_DUO, "", VI_RAM, 0, NULL, 0 },
+		{ "lone", VI_LONE, "flr", VI_RAM, 0, NULL, 0 },
 		{ "intx", VI_SDHCI, NULL, VI_RAM, 0, NULL, 1 },
 	};
 	static const struct leg	ir_leg = { "ir", VI_DEV, NULL, VI_RAM, 0, NULL,

@@ -17,7 +17,10 @@
 /*
  * vfio_place -- where the VMM puts the functions it is given whole (-A,
  * doc/design-vm-vfio.md): each device a slot on the guest's bus 0, from
- * VFIO_SLOT in -A's order, each function at its host function number.
+ * VFIO_SLOT in -A's order, each function at its host function number
+ * less its device's lowest in -A: the guest finds a slot's functions
+ * through its function 0 alone, so a Wi-Fi card at 00:14.3, given alone,
+ * is the guest's 00:02.0.
  * The VMM places them by it, and the monitor names a function in its VM
  * by it (F5's NICs), so the two cannot disagree.
  */
@@ -38,6 +41,7 @@ struct vfio_place {
 	uint8_t		bus;
 	uint8_t		devfn;
 	uint8_t		slot;			/* the guest's */
+	uint8_t		fn;			/* the guest's */
 };
 
 /*
@@ -45,12 +49,13 @@ struct vfio_place {
  * matches the name it is given against its own, so no other spelling of
  * a function is one), at most VFIO_FN_MAX, none twice, into p, *n of
  * them: a function takes the slot of the first one named before it on
- * the same host device, or the next.  NULL, or why the list is refused.
+ * the same host device, or the next; its function, its host one less the
+ * lowest of its device's.  NULL, or why the list is refused.
  */
 const char	*vfio_place(const char *list, struct vfio_place *p, int *n);
 
 /* p's function in the guest, on bus 0: its slot << 3 | its function. */
-#define VFIO_PLACE_AT(p)	((uint32_t)(p)->slot << 3 | ((p)->devfn & 7))
+#define VFIO_PLACE_AT(p)	((uint32_t)(p)->slot << 3 | (p)->fn)
 /* Whether at is one VFIO_PLACE_AT gives: a slot of -A's, any function. */
 #define VFIO_PLACE_OK(at)	((at) >= (uint32_t)VFIO_SLOT << 3 && \
 				 (at) < (uint32_t)(VFIO_SLOT + VFIO_FN_MAX) << 3)

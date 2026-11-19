@@ -136,6 +136,7 @@ struct vfio_fn {
 	uint8_t			 bus;
 	uint8_t			 devfn;
 	uint8_t			 slot;		/* the guest's, VFIO_SLOT on */
+	uint8_t			 fn;		/* the guest's */
 	int			 grp;		/* of -V's, the one that has it */
 	int			 fd;
 	struct vfio_device_info	 info;
@@ -213,6 +214,7 @@ vfio_addrs(const char *list)
 		vf.fn[i].bus = p[i].bus;
 		vf.fn[i].devfn = p[i].devfn;
 		vf.fn[i].slot = p[i].slot;
+		vf.fn[i].fn = p[i].fn;
 		if (p[i].slot - VFIO_SLOT + 1 > vf.nslot)
 			vf.nslot = p[i].slot - VFIO_SLOT + 1;
 	}
@@ -1164,13 +1166,13 @@ vecs(const struct vfio_fn *f, struct pci_func *pf)
 }
 
 /*
- * Slot s's functions on bus 0, at their host function numbers, in
- * function order, as the bus asks: its ids, its BARs, of the device's
+ * Slot s's functions on bus 0, at their places (vfio_place: the host's
+ * function numbers less the lowest, so function 0 is there), in function
+ * order, as the bus asks: its ids, its BARs, of the device's
  * capabilities its PCI Express alone, rewritten, and the VMM's own MSI
  * and MSI-X in place of the device's, an INTx line when it has a pin
  * and VFIO offers the index, and the multifunction bit when the device
- * has more than one.  The guest sees a slot's functions only with its
- * function 0 there.
+ * has more than one.
  */
 static int
 slot_add(struct vm *vm, int s)
@@ -1182,16 +1184,9 @@ slot_add(struct vm *vm, int s)
 
 	for (i = 0; i < vf.nfn; i++)
 		if (vf.fn[i].slot == s) {
-			by_fn[vf.fn[i].devfn & 7] = &vf.fn[i];
+			by_fn[vf.fn[i].fn] = &vf.fn[i];
 			nf++;
 		}
-	if (by_fn[0] == NULL) {
-		for (i = 0; vf.fn[i].slot != s; i++)
-			;
-		warnx("vfio: no function 0 in -A for %.10s: the guest would "
-		    "see none of it", vf.fn[i].addr);
-		return (VMM_EXIT_GPU);
-	}
 	for (n = 0; n < VFIO_FN_MAX; n++) {
 		if ((f = by_fn[n]) == NULL)
 			continue;

@@ -1302,8 +1302,8 @@ test_reset(void)
  * group attached, the IOMMU set once, KVM told each, each function from
  * the group that has it, a reset a device, a slot a device in -A's
  * order; the hot reset with the groups of the devices it reaches; a
- * function neither group has, and a device without its function 0,
- * refused.
+ * function neither group has refused; a device without its function 0
+ * set up, its lowest at function 0.
  */
 static void
 test_groups(void)
@@ -1367,9 +1367,12 @@ test_groups(void)
 	    "the second group closed");
 
 	fresh_two();
-	fk.dev[1].addr = "0000:02:00.1";
-	late("a device without its function 0", VMM_EXIT_GPU,
-	    "no function 0 in -A for 0000:02:00");
+	fk.dev[1].addr = "0000:02:00.3";
+	tally_check(setup() == 0 && strstr(said,
+	    "vfio: 0000:02:00.3 is 00:03.0,") != NULL,
+	    "a device without its function 0, the NUC's Wi-Fi at .3 alone: "
+	    "set up, at 00:03.0");
+	teardown();
 }
 
 /*
@@ -1755,10 +1758,21 @@ test_intx(void)
 	fk.nointx = 1;
 	late("VFIO refusing INTx", VMM_EXIT_GPU, "VFIO refuses INTx");
 	fresh(1);
-	fk.dev[0].addr = "0000:01:00.1";
-	late("-A without function 0", VMM_EXIT_GPU,
-	    "vfio: no function 0 in -A for 0000:01:00: the guest would see "
-	    "none of it");
+	fk.dev[0].addr = "0000:01:00.3";
+	tally_check(setup() == 0 && strstr(said,
+	    "vfio: 0000:01:00.3 is 00:02.0,") != NULL,
+	    "-A without function 0: its .3 at 00:02.0");
+	tally_check(cfg_rd(0, PCI_VENDOR_ID, 4) == 0x28b810de,
+	    "it: the guest reads its ids at 00:02.0");
+	teardown();
+	fresh(2);
+	fk.dev[0].addr = "0000:01:00.2";
+	fk.dev[1].addr = "0000:01:00.5";
+	tally_check(setup() == 0 && strstr(said,
+	    "vfio: 0000:01:00.2 is 00:02.0,") != NULL && strstr(said,
+	    "vfio: 0000:01:00.5 is 00:02.3,") != NULL,
+	    "-A of .2 and .5: 00:02.0 and 00:02.3, the lowest at 0");
+	teardown();
 
 	fresh(5);
 	late("a fifth INTx function on the slot", VMM_EXIT_GPU,

@@ -60,6 +60,9 @@
 #      emptied: one hot reset reaches both, L2 binds both, each reads
 #      its own pin, INTA and INTB, and each disk reads on an IRQ of its
 #      own (decision 22);
+#   lone: the pair's nvme alone, its function 1 and no function 0 in
+#      -A (a Wi-Fi card at 00:14.3, alone): FLR, L2 finds it at 00:02.0,
+#      binds nvme and reads its disk;
 #   intx: an sdhci-pci with an SD card, which has no MSI capability, so
 #      its driver takes the line (pci=nomsi cannot be had: the VMM writes
 #      L2's command line): L2 binds sdhci-pci on GSI 16 and reads 1 MiB
@@ -81,7 +84,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=70
+PLAN=76
 
 [ $# -eq 3 ] || { echo "usage: test_vfio_boot.sh <kernel source> <out dir>" \
     "<build dir>" >&2; exit 1; }
@@ -429,6 +432,19 @@ else
 fi
 has "$OUT/pair.leg" "vfioinit: pair exit 0" "pair: the VMM ends clean"
 
+# The pair's second function alone: no function 0 in -A, so the VMM
+# puts it at 00:02.0, where L2 finds it (vfio_place.h).
+leg main lone
+has "$OUT/lone.leg" "vfio: 0000:05:00.1 VFIO_DEVICE_RESET ok, " \
+    "lone: its FLR, VFIO_DEVICE_RESET"
+has "$OUT/lone.leg" "vfio: 0000:05:00.1 is 00:02.0, " \
+    "lone: function 1 alone is the guest's 00:02.0"
+has "$OUT/lone.leg" "pci_client: function 0000:00:02.0 1b36:0010 driver nvme" \
+    "lone: L2 binds nvme to 00:02.0"
+disk lone nvme0n1 "$CK_nvme2" "PCI-MSIX-0000:00:02.0 0-edge" \
+    "lone: the NVMe disk read on its MSI-X"
+has "$OUT/lone.leg" "vfioinit: lone exit 0" "lone: the VMM ends clean"
+
 # INTx alone: an SD card's host has no MSI capability, so its driver
 # takes the line (pci=nomsi cannot be had: the VMM writes L2's command
 # line).
@@ -458,7 +474,7 @@ else
 	fail "census: L1's kernel logs a call a filter logs (type=1326)" \
 	    "$(grep 'census control' "$OUT/census.log")"
 fi
-for _l in setup limit hot group unbind msi storm msix pair intx; do
+for _l in setup limit hot group unbind msi storm msix pair lone intx; do
 	leg census "$_l" "census-$_l"
 	_x=$(sed -n "s/^vfioinit: $_l exit \([0-9]*\)\$/\1/p" "$OUT/$_l.leg")
 	_y=$(sed -n "s/^vfioinit: $_l exit \([0-9]*\)\$/\1/p" \

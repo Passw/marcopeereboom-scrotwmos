@@ -1756,6 +1756,16 @@ test_nic_rows(void)
 	    "0000:12:00.0,0000:13:00.0,0000:14:00.0,0000:15:00.0,"
 	    "0000:16:00.0,0000:17:00.0,0000:18:00.0", card, at) == 0,
 	    "rows: past the VMM's most: none");
+	/* The NUC's: its Wi-Fi at 00:14.3 alone, function 0 in the guest. */
+	(void)strlcpy(g[0].addr, "0000:00:14.3", sizeof(g[0].addr));
+	g[0].cls = 0x028000;
+	(void)strlcpy(g[1].addr, "0000:59:00.0", sizeof(g[1].addr));
+	box8.n = 2;
+	n = dev_net_trunk(&box8, "0000:00:14.3,0000:59:00.0", card, at);
+	tally_check(n == 2 && at[0] == (VFIO_SLOT << 3) &&
+	    at[1] == ((VFIO_SLOT + 1) << 3) &&
+	    strcmp(card[0].name, "0000:00:14.3") == 0,
+	    "rows: a function alone at .3 is its slot's function 0");
 	n = dev_net_trunk(&box, fns, card, at);
 
 	mk_sys(sys, sizeof(sys));

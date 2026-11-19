@@ -55,7 +55,7 @@ vfio_place(const char *list, struct vfio_place *p, int *n)
 	static char	 many[32];
 	const char	*s = list;
 	size_t		 len;
-	int		 i, j, nslot;
+	int		 i, j, nslot, low;
 
 	*n = 0;
 	for (;;) {
@@ -82,6 +82,14 @@ vfio_place(const char *list, struct vfio_place *p, int *n)
 				break;
 		}
 		p[i].slot = j < i ? p[j].slot : (uint8_t)(VFIO_SLOT + nslot++);
+	}
+	/* Each function less its slot's lowest: every slot has its 0. */
+	for (i = 0; i < *n; i++) {
+		low = 7;
+		for (j = 0; j < *n; j++)
+			if (p[j].slot == p[i].slot && (p[j].devfn & 7) < low)
+				low = p[j].devfn & 7;
+		p[i].fn = (uint8_t)((p[i].devfn & 7) - low);
 	}
 	return (NULL);
 }
