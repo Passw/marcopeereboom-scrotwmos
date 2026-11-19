@@ -1319,7 +1319,7 @@ boot(int k, const char *user, const char *pass, const char *done,
 	if (*extra != NULL && strcmp(*extra, "--place-slow") == 0)
 		av[n++] = *extra++;
 	av[n++] = "--until";
-	av[n++] = "No screen VM this boot";
+	av[n++] = "no screen VM this boot";
 	av[n++] = "--key";
 	av[n++] = "esc";
 	for (; *extra != NULL && n < 94; extra++)

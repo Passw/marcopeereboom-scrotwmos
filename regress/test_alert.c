@@ -16,9 +16,9 @@
 
 /*
  * test_alert -- the dom0's alert codes (alert.c).  The table: in code
- * order, each code once, none 0, two lines each of at most 64 columns, a
- * dead end only for swmdata.  The id's layout, and the alert each end
- * of a session raises, a hostile one only for a VM.  The docs:
+ * order, each code once, none 0, two lines each of at most 64 columns and
+ * each a label, a dead end only for swmdata.  The id's layout, and the
+ * alert each end of a session raises, a hostile one only for a VM.  The docs:
  * doc/scrotwmos.7's alert list is the C table, row for row.
  *
  * usage: test_alert [path/to/scrotwmos.7]
@@ -31,6 +31,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 
 /*
@@ -47,6 +48,29 @@
 #define STOPPED(s)	((((s) & 0xff) << 8) | 0x7f)
 #define CONTINUED	0xffff
 #define CORED(s)	(SIGNALED(s) | 0x80)
+
+/* 1 when s is a label: no a, an or the; no ( or ); no end period. */
+static int
+terse_line(const char *s)
+{
+	static const char *const	art[] = { "a", "an", "the" };
+	const char			*p = s, *e;
+	size_t				 k, m = strlen(s), w;
+
+	if (m == 0 || s[m - 1] == '.' || strpbrk(s, "()") != NULL)
+		return (0);
+	while (*p != '\0') {
+		p += strspn(p, " ,;:");
+		e = p + strcspn(p, " ,;:");
+		w = (size_t)(e - p);
+		for (k = 0; k < sizeof(art) / sizeof(art[0]); k++)
+			if (w == strlen(art[k]) &&
+			    strncasecmp(p, art[k], w) == 0)
+				return (0);
+		p = e;
+	}
+	return (1);
+}
 
 static void
 table_legs(void)
@@ -95,6 +119,26 @@ table_legs(void)
 				here = 0;
 	}
 	tally_check(here, "no line sends the reader elsewhere for the why");
+	{
+		const char	*s[3];
+		size_t		 j;
+		int		 terse = 1;
+
+		for (i = 0; i < n; i++) {
+			s[0] = t[i].what;
+			s[1] = t[i].todo;
+			s[2] = t[i].byol;
+			for (j = 0; j < 3; j++) {
+				if (s[j] == NULL || terse_line(s[j]))
+					continue;
+				fprintf(stderr, "    %#010x: %s\n",
+				    t[i].code, s[j]);
+				terse = 0;
+			}
+		}
+		tally_check(terse, "every line a label: no a, an or the, no "
+		    "parentheses, no end period");
+	}
 	tally_check(named, "each code's subsystem has a word (F4 says it)");
 	tally_check(strcmp(alert_sub_name(ALERT_CODE(0, ALERT_S_GPU, 2, 2)),
 	    "gpu") == 0 && strcmp(alert_sub_name(ALERT_CODE(0, 0xf, 1, 1)),
@@ -165,9 +209,9 @@ table_legs(void)
 		    alert_words(ALERT_LOST)->todo && alert_byol_todo(0) == NULL,
 		    "byol's words: the dom0's where byol has none of its own");
 		tally_check(strcmp(alert_words(ALERT_NET_NIC_UNMEASURED)->todo,
-		    "F9: measure.") == 0 &&
+		    "F9: measure") == 0 &&
 		    strcmp(alert_byol_todo(ALERT_NET_NIC_UNMEASURED),
-		    "Update scrotwmos for a release that measured it.") == 0,
+		    "update scrotwmos for release that measured it") == 0,
 		    "a card not measured: F9 measures it on dom0; byol's "
 		    "update");
 		tally_check(strstr(alert_words(ALERT_NET_NIC_NO_GROUP)->what,
@@ -463,7 +507,7 @@ doc_legs(const char *path)
 int
 main(int argc, char *argv[])
 {
-	tally_plan(50);
+	tally_plan(51);
 	printf("dom0 alerts: the code table, the id, a session's end, "
 	    "the docs:\n");
 	table_legs();

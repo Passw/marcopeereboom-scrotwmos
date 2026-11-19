@@ -168,7 +168,7 @@ seen 'Running on Wayland display' &&
 # an end is read at the end, after the last alert: the channel is in
 # order, and this one was destroyed first.
 seen "session $SLEEP: no handshake in [0-9]+ s, session gone" &&
-    seen "alert #02030001\.FFFFFFFF $SLEEP: A session did not start" &&
+    seen "alert #02030001\.FFFFFFFF $SLEEP: session did not start" &&
     pass "the sleeping daemon's launch fails, and the monitor destroys it" ||
     fail "the sleeping daemon's launch fails, and the monitor destroys it"
 
@@ -177,7 +177,7 @@ seen "session $SLEEP: no handshake in [0-9]+ s, session gone" &&
 seen "session $SEGV: killed by signal 11" &&
     pass "the monitor says the crash: signal 11, not exit 139" ||
     fail "the monitor says the crash: signal 11, not exit 139"
-seen "alert #02020002\.[0-9A-F]{8} $SEGV: A session was killed by a" &&
+seen "alert #02020002\.[0-9A-F]{8} $SEGV: session killed by signal" &&
     pass "the compositor says its alert: #02020002, killed, by name" ||
     fail "the compositor says its alert: #02020002, killed, by name"
 
@@ -185,7 +185,7 @@ seen "alert #02020002\.[0-9A-F]{8} $SEGV: A session was killed by a" &&
 seen "session $ERR: exited 2" &&
     pass "the monitor says the error's end: exited 2" ||
     fail "the monitor says the error's end: exited 2"
-seen "alert #02020001\.[0-9A-F]{8} $ERR: A session ended with an error" &&
+seen "alert #02020001\.[0-9A-F]{8} $ERR: session ended with error" &&
     pass "the compositor says its alert: #02020001, the error, by name" ||
     fail "the compositor says its alert: #02020001, the error, by name"
 grep -q "alert #02020001\.[0-9A-F]* $ERR:" "$LOG" &&
@@ -206,7 +206,7 @@ _pid=$(launched "$KILL")
 seen "session $KILL: killed by signal 9" &&
     pass "the monitor says the kill: signal 9" ||
     fail "the monitor says the kill: signal 9"
-seen "alert #02020002\.[0-9A-F]{8} $KILL: A session was killed by a" &&
+seen "alert #02020002\.[0-9A-F]{8} $KILL: session killed by signal" &&
     pass "the compositor says its alert: #02020002, killed, by name" ||
     fail "the compositor says its alert: #02020002, killed, by name"
 grep -q "alert #02020002\.[0-9A-F]* $KILL:" "$LOG" &&

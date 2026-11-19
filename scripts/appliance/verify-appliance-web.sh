@@ -124,7 +124,7 @@ boot() {
 	    --expect "password: " --send-env SWM_TEST_PASS \
 	    --done "session $_s: launched" --nogo "launch failed" \
 	    --timeout 300 \
-	    --until "No screen VM this boot" --key esc \
+	    --until "no screen VM this boot" --key esc \
 	    --until "net: dns: clients to " "$@" --powerdown > "$_log" 2>&1
 	_rc=$?
 	_pw=

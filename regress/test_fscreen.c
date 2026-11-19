@@ -2304,7 +2304,7 @@ test_f4(void)
 	f4_use(f4a, f4w, 3, &c);
 	f4_head(head, sizeof(head), &c);
 	f4_row(raw, sizeof(raw), &f4a[0], true, &c);
-	w = strstr(raw, "A session ran out");
+	w = strstr(raw, "session out of memory");
 	tally_check(raw[0] == PANEL_DRILL && strstr(raw, "waiting") != NULL &&
 	    strstr(raw, " 3  work") != NULL && w != NULL &&
 	    strstr(head, "status    count  session  what happened") != NULL &&
@@ -2340,7 +2340,7 @@ test_f4(void)
 	f4_row(raw, sizeof(raw), &f4s[0], false, &c);
 	tally_check(!c.count && c.name == 7 &&
 	    strcmp(head, "  status     session  what happened") == 0 &&
-	    strstr(raw, "continued  system   A VM") != NULL &&
+	    strstr(raw, "continued  system   VM GPU") != NULL &&
 	    f4_aligned(f4s, f4sw, 3), "F4 list, a session's among system "
 	    "alerts: session column, system on the rest, no count");
 
@@ -2349,7 +2349,7 @@ test_f4(void)
 	f4_use(&a, f4w, 1, &c);
 	f4_head(head, sizeof(head), &c);
 	f4_row(raw, sizeof(raw), &a, true, &c);
-	w = strstr(raw, "A session ran out");
+	w = strstr(raw, "session out of memory");
 	tally_check(c.name == 16 && strstr(raw, PANEL_CUT) != NULL &&
 	    w != NULL && w - raw == strstr(head, "what happened") - head +
 	    (int)strlen(PANEL_CUT) - 1, "F4 row: a long session cut at 16 "

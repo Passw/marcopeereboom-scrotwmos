@@ -789,7 +789,7 @@ boot_world() {
 	    --expect "password: " --send-env SWM_TEST_PASS \
 	    --done "$_done" --nogo "launch failed" "$@" --timeout 300 \
 	    --settle 12 ${_pd:+--usb-kbd} ${_pd:+--gpu2} \
-	    --until "No screen VM this boot" \
+	    --until "no screen VM this boot" \
 	    ${_pd:+--until} ${_pd:+"new keyboard 'QEMU QEMU USB Keyboard'"} \
 	    --key esc \
 	    ${_pd:+--key} ${_pd:+"meta_l shift f4"} \
