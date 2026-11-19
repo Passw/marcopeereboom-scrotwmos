@@ -262,7 +262,7 @@ void	f9_detail_more(const struct f9_detail *, int, int, bool *, bool *);
 /*
  * F9's own keys (wl_fscreen.h): on the table, Enter on any row, m on a
  * network card that waits for its measure, d on a record's row; on a
- * device opened, Enter on its act.  The help page's notes: the ME.
+ * device opened, Enter on its act.  The help page's notes: the group types.
  */
 extern const struct panel_keys	f9_keys_list, f9_keys_open;
 #define F9_S_MEASURE	PANEL_S_OWN(0)	/* the row's act: measure it */
@@ -317,10 +317,12 @@ void	f9_groups_line(char *, size_t, int, const int [F9_GTYPES]);
 void	f9_unit_line(char *, size_t, const char *, bool, uint64_t,
 	    uint64_t);
 /*
- * The ME's or the PSP's line, the body's last: FW_STATUS not read; what
- * answered ("Intel ME", "AMD PSP", NULL none) and its firmware ver.
+ * The ME's or the PSP's note, wrapped between the units and the records:
+ * FW_STATUS not read; what answered ("Intel ME", "AMD PSP", NULL none)
+ * and its firmware ver.
  */
-void	f9_me_line(char *, size_t, bool, const char *, const char *);
+#define F9_ME_NOTE	256	/* f9_me_note's words, whole */
+void	f9_me_note(char *, size_t, bool, const char *, const char *);
 /*
  * The approval line, the body's first: answer of tag ("" none), and the
  * first of t that waits, a GPU in gs or a NIC measured, or nothing.

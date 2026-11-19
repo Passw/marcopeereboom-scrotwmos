@@ -940,7 +940,8 @@ render_f7(void)
  * NIC in the net VM; two VT-d units, three records: the NIC's ROM's, no
  * image, and its own, both made at install.  Line k of its body at
  * body(k - 1): the approval on 1, the fixed lines from 3, the scrolled
- * lines a line under the gpus line, the ME on the body's last.
+ * lines a line under the gpus line: the units, the ME's note, the
+ * records, the table, a line apart.
  */
 static const struct {
 	const char	*addr;
@@ -959,8 +960,7 @@ static const struct {
 #define F9FN		(sizeof(f9fn) / sizeof(f9fn[0]))
 #define F9_BODY		(ROWS - 7)	/* panel_body */
 #define F9_DEV0		8	/* the scrolled lines: the groups said */
-/* f9_rows: a blank line over the ME. */
-#define F9_ROWS		(F9_BODY - 1 - F9_DEV0)
+#define F9_ROWS		(F9_BODY - F9_DEV0 + 1)
 
 static struct gpu_fn			f9g[F9FN];
 static struct helper_gpu_status		f9gs;
@@ -1070,17 +1070,35 @@ f9_box(void)
 	f9_table_fill(&f9t, f9g, F9FN, &f9gs, &f9roms, &f9ns);
 }
 
-/* F9's part: two VT-d units, the records, a line under each. */
+/* The ME's note, as wl_panel.c's f9_note: this box's Intel ME. */
+static void
+f9_note(char *note, size_t len)
+{
+	f9_me_note(note, len, true, "Intel ME", "15.0.56.2834");
+}
+
+/* The note's lines, wrapped as wl_panel.c wraps it. */
+static int
+f9_note_n(void)
+{
+	char	note[F9_ME_NOTE];
+
+	f9_note(note, sizeof(note));
+	return (f9_wrap_n(note, WIDTH - 2, 2));
+}
+
+/* F9's part: two VT-d units, the ME's note, the records, a line under each. */
 static int
 f9_part(void)
 {
-	return (2 + 2 + f9_rom_lines(&f9roms) + 1);
+	return (2 + 2 + f9_note_n() + 1 + f9_rom_lines(&f9roms) + 1);
 }
 
 static void
 f9_part_at(int i, char *raw, size_t len)
 {
 	static const char	*unit[] = { "dmar0", "dmar1" };
+	char			 note[F9_ME_NOTE];
 
 	raw[0] = '\0';
 	if (i == 0)
@@ -1088,8 +1106,11 @@ f9_part_at(int i, char *raw, size_t len)
 	else if (i <= 2)
 		f9_unit_line(raw, len, unit[i - 1], false, 1ULL << 59,
 		    1ULL << 1 | 1ULL << 3 | 1ULL << 6);
-	else if (i > 3)
-		f9_rom_line(&f9roms, &f9t, i - 4, raw, len);
+	else if (i > 3 && i - 4 < f9_note_n()) {
+		f9_note(note, sizeof(note));
+		f9_wrap(note, WIDTH - 2, 2, i - 4, raw, len);
+	} else if (i > 4 + f9_note_n())
+		f9_rom_line(&f9roms, &f9t, i - 5 - f9_note_n(), raw, len);
 }
 
 /* F9's table, the selection's row marked; its keys line under it. */
@@ -1119,8 +1140,6 @@ f9_list(void)
 			f9_part_at(j, raw, sizeof(raw));
 		body(F9_DEV0 - 1 + i, raw);
 	}
-	f9_me_line(raw, sizeof(raw), true, "Intel ME", "16.1.30.2307");
-	body(F9_BODY - 1, raw);
 	s = f9_view_sel(&f9v, &f9t, rows, f9_part());
 	sel = s >= 0 ? 4 + F9_DEV0 + s : -1;
 	put(ROWS - 1, 2, keys(&f9_keys_list, f9_view_state(&f9v, &f9t, rows,

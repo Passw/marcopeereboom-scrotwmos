@@ -1525,6 +1525,23 @@ words_tests(void)
 		ok = label_ok(mon_nicm_answer(c)) && ok;
 	tally_check(ok, "labels: waiting and answer words, no the, a, "
 	    "parenthesis or sentence");
+
+	/* The ME's note: Marco's warning whole, two lines at F9's width. */
+	f9_me_note(raw, sizeof(raw), true, "Intel ME", "15.0.56.2834");
+	ok = strcmp(raw, "NOTE: Intel ME is ON, firmware 15.0.56.2834: "
+	    "Intel's own computer in the chipset, under the OS and the IOMMU. "
+	    "It reads all memory, and you cannot turn it off. The US "
+	    "government can.") == 0 && f9_wrap_n(raw, 104, 2) == 2;
+	f9_me_note(raw, sizeof(raw), true, "AMD PSP", "0.24.0.7c");
+	ok = ok && strcmp(raw, "NOTE: AMD PSP is ON, firmware 0.24.0.7c: "
+	    "AMD's own computer in the CPU, under the OS and the IOMMU. It "
+	    "reads all memory, and you cannot turn it off.") == 0;
+	f9_me_note(raw, sizeof(raw), true, NULL, "");
+	ok = ok && strcmp(raw, "NOTE: no Intel ME or AMD PSP answered") == 0;
+	f9_me_note(raw, sizeof(raw), false, NULL, "");
+	ok = ok && strcmp(raw, "NOTE: Intel ME, AMD PSP: not read, no monitor "
+	    "to ask") == 0;
+	tally_check(ok, "ME note: ME's warning, PSP's, none, not read");
 }
 
 /*

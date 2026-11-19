@@ -1455,12 +1455,11 @@ inverse_end(const char *name, int end, int past, int y0, int y1)
  * approval on line 1, alone; the cpu on 3, its iommu line on 4, at 162.
  * The rest moves with this host's groups: the gpus line under them; a
  * line under it the scrolled lines, from the line the compositor printed
- * ("panel 9: table line N"): the part above the devices (units, records),
- * as many lines as printed ("panel 9: part N lines"); then the devices'
- * header, and the devices straight under it, each a '>' first, the one
- * selected inverse; a blank line, the ME on the body's last.  Enter
- * opens a device: its lines from line 1, its device line longer than the
- * approval's.
+ * ("panel 9: table line N"): the part above the devices (units, the ME's
+ * note, records), as many lines as printed ("panel 9: part N lines");
+ * then the devices' header, and the devices straight under it, each a
+ * '>' first, the one selected inverse.  Enter opens a device: its lines
+ * from line 1, its device line longer than the approval's.
  */
 #define F9_Y(l)		(82 + 20 * (l))
 #define F9_APPR_Y	F9_Y(1)
@@ -1472,6 +1471,8 @@ inverse_end(const char *name, int end, int past, int y0, int y1)
 /* F9's gpus line's words: no monitor; a monitor, not PID 1. */
 #define G9_NOMON	((int)sizeof("not read: no monitor") - 1)
 #define G9_NOPID1	((int)sizeof("not held: not PID 1") - 1)
+/* The ME's note wraps at the body's columns, 128 less 6, less its indent. */
+#define F9_NOTE_COLS	120
 
 /*
  * What F9 said of its lines, the last time ("panel 9: <what> N"): its
@@ -1492,6 +1493,32 @@ f9_said(const char *log, const char *what)
 			(void)sscanf(p + strlen(pre), "%d", &n);
 	(void)fclose(f);
 	return (n);
+}
+
+
+/*
+ * The length, in cells, of line k of s wrapped at w columns at spaces, a
+ * word longer than w cut, indented two, as F9 wraps its note; 0 past its
+ * last line.
+ */
+static int
+wrap_len(const char *s, int w, int k)
+{
+	const char	*p = s, *e, *brk;
+	int		 n;
+
+	for (n = 0; *p != '\0'; n++) {
+		for (e = p, brk = NULL; *e != '\0' && e - p < w; e++)
+			if (*e == ' ')
+				brk = e;
+		if (*e == '\0' || *e == ' ' || brk == NULL)
+			brk = e;
+		if (n == k)
+			return (2 + (int)(brk - p));
+		for (p = brk; *p == ' '; p++)
+			;
+	}
+	return (0);
 }
 
 /*
@@ -1912,7 +1939,7 @@ panel_legs(void)
 		goto f9keys;
 	gy = F9_Y(a9 - 2);
 	dy = F9_Y(a9 + 1);
-	rows9 = F9_BODY_END - a9 - 2;	/* a blank line over the ME */
+	rows9 = F9_BODY_END - a9;
 	/*
 	 * The gpus line under the groups: as a user no monitor answers, as
 	 * root under one it is no PID 1; it ends where those words do.
@@ -2226,8 +2253,8 @@ root_panel_legs(void)
 {
 	char		 log[PATH_MAX + 16], text[4 * PATH_MAX];
 	char		 src[PATH_MAX], cmd[2 * PATH_MAX + 64], note[256];
-	const char	*p;
-	int		 fd, i, me, ok = 1, g = 0, srv;
+	const char	*p, *kind;
+	int		 fd, i, me, ok = 1, g = 0, srv, n, nl;
 	int		 glen[F6_GROUPS], ng;
 
 	srv = root_setup();
@@ -2352,28 +2379,49 @@ root_panel_legs(void)
 	    lines(log, "bad sensor-status response") == 0,
 	    "F8 draws this host's first hwmon's readings from the monitor");
 	/*
-	 * F9 says the ME from the monitor's FW_STATUS: its line, on this
-	 * host's version, read here as the monitor reads it, ends to the
-	 * cell; with no ME, "ME, PSP  none answered"; on the body's last
-	 * line.
+	 * F9 says the ME from the monitor's FW_STATUS: its note, on this
+	 * host's version, read here as the monitor reads it, wrapped as F9
+	 * wraps it, its first two lines end to the cell; with no ME, "no
+	 * Intel ME or AMD PSP answered" and no second line.
 	 */
 	sys_line("/sys/class/mei/mei0/fw_ver", text, sizeof(text));
 	p = strchr(text, ':') != NULL ? strchr(text, ':') + 1 : text;
 	if (text[0] != '\0') {
-		(void)snprintf(note, sizeof(note), "on, firmware %.20s: reads "
-		    "all memory", p);
-		i = STATUS_COL + (int)strlen(note);
-	} else
-		i = STATUS_COL + (int)sizeof("none answered") - 1;
+		(void)snprintf(note, sizeof(note), "NOTE: Intel ME is ON, "
+		    "firmware %.20s: Intel's own computer in the chipset, "
+		    "under the OS and the IOMMU. It reads all memory, and you "
+		    "cannot turn it off. The US government can.", p);
+		i = wrap_len(note, F9_NOTE_COLS, 0);
+		g = wrap_len(note, F9_NOTE_COLS, 1);
+	} else {
+		i = (int)sizeof("  NOTE: no Intel ME or AMD PSP answered") - 1;
+		g = 0;
+	}
 	ok = run((const char *[]){ "wtype", "-k", "Escape", NULL }) == 0 &&
 	    seen(log, "panel 8: closed", 0) && alt("F9") == 0 &&
 	    seen(log, "panel 9: open", 0);
-	me = F9_Y(F9_BODY_END);
-	check(ok && cells("PF9me", (F8_TEXT_COL + i - 3) * 10, me,
+	/*
+	 * The note at the top of the scrolled lines, under the units'
+	 * table when there are units: its header, a line each, a blank
+	 * line; the line above the note blank, the line under it too.
+	 */
+	n = iommu_units(&kind);
+	me = F9_Y(f9_said(log, "table line") + (n > 0 ? n + 2 : 0));
+	nl = g > 0 ? 2 : 1;
+	check(ok && f9_said(log, "table line") > 0 &&
+	    cells("PF9gap", F8_TEXT_COL * 10, me - 20, 1270, me - 4) == 0 &&
+	    cells("PF9me", (F8_TEXT_COL + i - 3) * 10, me,
 	    (F8_TEXT_COL + i) * 10, me + 16) == 1 &&
 	    cells("PF9mepast", (F8_TEXT_COL + i) * 10, me, 1270,
-	    me + 16) == 0,
-	    "F9 says this host's Intel ME from the monitor, on its last line");
+	    me + 16) == 0 &&
+	    (g == 0 || cells("PF9me2", (F8_TEXT_COL + g - 3) * 10,
+	    me + 20, (F8_TEXT_COL + g) * 10, me + 36) == 1) &&
+	    cells("PF9me2past", (F8_TEXT_COL + (g > 0 ? g : 0)) * 10,
+	    me + 20, 1270, me + 36) == 0 &&
+	    cells("PF9gap2", F8_TEXT_COL * 10, me + 20 * nl, 1270,
+	    me + 20 * nl + 16) == 0,
+	    "F9 says this host's Intel ME from the monitor, its warning "
+	    "between the units and the records");
 	stop();
 }
 

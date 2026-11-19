@@ -3361,11 +3361,11 @@ f5_line(char *raw, size_t len, int idx)
  * (GPU_STATUS); then, scrolled, each unit, a VT-d unit's interrupt
  * remapping, queued invalidation, pass-through, scalable mode and posted
  * interrupts from its cap and ecap (the VT-d spec's bits), an AMD-Vi unit
- * by its name; the approval records (GPU_ROMS); then the device table
- * (wl_f9.c): a row each PCI function, the bridges last.  On the body's last
- * line the Intel ME or the AMD PSP, from the monitor's FW_STATUS: each reads
- * every page and no IOMMU stops it, so F9 says so whenever one answered,
- * what it is on the help page.  Enter opens a row's detail (wl_f9.c), a
+ * by its name; a line apart, the Intel ME or the AMD PSP, from the
+ * monitor's FW_STATUS: each reads every page and no IOMMU stops it, so F9
+ * says so in a note; a line apart, the approval records (GPU_ROMS); then
+ * the device table (wl_f9.c): a row each PCI function, the bridges last.
+ * Enter opens a row's detail (wl_f9.c), a
  * GPU's lines among it, Esc goes back; m on a network card that waits for
  * its measure opens it and asks to measure it; d asks to delete a record.
  * Every question is a popup (wl_fscreen.h).  Sampled on open from sysfs,
@@ -3378,8 +3378,8 @@ f5_line(char *raw, size_t len, int idx)
 /*
  * The fixed lines: the approval, alone, a line under it; the CPU, the
  * IOMMU, the groups, as this host has them, the GPUs' paths; then the
- * scrolled lines, from f9_dev0: the units, the records, the device table,
- * a line apart; the ME on the body's last line.
+ * scrolled lines, from f9_dev0: the units, the ME's note, the records, the
+ * device table, a line apart.
  */
 #define F9_APPR_L	1
 #define F9_CPU_L	(F9_APPR_L + 2)
@@ -3407,6 +3407,7 @@ static struct f9_detail	f9d;		/* the row Enter opened */
  */
 static char		f9_gpus[128];
 static char		f9_preempt[F9_DCOLS];
+static int		f9_note_n;	/* the ME's note's lines, as last drawn */
 static int		f9_part_n = -1;	/* f9_part, as last said */
 
 /*
@@ -3433,14 +3434,11 @@ static struct f9_pop		 f9_pop;
 static struct helper_net_status	 f9_ns;
 static bool			 f9_ns_ok;
 
-/*
- * The scrolled lines: the body's from f9_dev0 down to a blank line over
- * the ME's, the body's last; 0 when it ends above.
- */
+/* The scrolled lines: the body's from f9_dev0 down, 0 when it ends above. */
 static int
 f9_rows(void)
 {
-	return (panel_body - 1 > f9_dev0 ? panel_body - 1 - f9_dev0 : 0);
+	return (panel_body >= f9_dev0 ? panel_body - f9_dev0 + 1 : 0);
 }
 
 /* The units' lines in the part: their header, each, a line under. */
@@ -3450,12 +3448,15 @@ f9_units_n(void)
 	return (f9u_n > 0 ? f9u_n + 2 : 0);
 }
 
-/* The part above the device table, its lines: the units, the records. */
+/*
+ * The part above the device table, its lines: the units, the ME's note,
+ * the records, a line under each.
+ */
 static int
 f9_part(void)
 {
-	return (f9_units_n() + f9_rom_lines(f9_roms_ok ? &f9_roms : NULL) +
-	    1);
+	return (f9_units_n() + f9_note_n + 1 +
+	    f9_rom_lines(f9_roms_ok ? &f9_roms : NULL) + 1);
 }
 
 static void	f9_cat(char *, size_t, const char *, ...)
@@ -3782,11 +3783,11 @@ f9_sample_rest(unsigned seq)
 }
 
 /*
- * The ME's or the PSP's line, from the monitor's FW_STATUS read as F9
- * opened; what it is on the help page (f9_keys_list's notes).
+ * The ME's or the PSP's note, from the monitor's FW_STATUS read as F9
+ * opened, into note: what it is, and that no IOMMU stops it.
  */
 static void
-f9_me(char *raw, size_t len)
+f9_note(char *note, size_t len)
 {
 	const struct helper_fw	*me = NULL;	/* the ME or the PSP */
 	bool			 psp = false;
@@ -3796,7 +3797,7 @@ f9_me(char *raw, size_t len)
 		if (strcmp(panel_fw.f[k].what, "intel me") == 0 ||
 		    (psp = strcmp(panel_fw.f[k].what, "amd psp") == 0))
 			me = &panel_fw.f[k];
-	f9_me_line(raw, len, panel_fw_ok, me == NULL ? NULL : psp ?
+	f9_me_note(note, len, panel_fw_ok, me == NULL ? NULL : psp ?
 	    "AMD PSP" : "Intel ME", me != NULL ? me->ver : "");
 }
 
@@ -3810,12 +3811,14 @@ f9_unit(int k, char *raw, size_t len)
 }
 
 /*
- * The part's line i, above the device table: the units, the records
- * (wl_f9.c), a line under each.
+ * The part's line i, above the device table: the units, the ME's note,
+ * the records (wl_f9.c), a line under each.
  */
 static void
 f9_part_line(int i, char *raw, size_t len)
 {
+	char	note[F9_ME_NOTE];
+
 	if (i < 0)
 		return;
 	if (i < f9_units_n()) {
@@ -3823,7 +3826,13 @@ f9_part_line(int i, char *raw, size_t len)
 			f9_unit(i - 1, raw, len);
 		return;
 	}
-	f9_rom_line(f9_roms_ok ? &f9_roms : NULL, &f9t, i - f9_units_n(),
+	i -= f9_units_n();
+	if (i < f9_note_n) {
+		f9_note(note, sizeof(note));
+		f9_wrap(note, panel_width - 2, 2, i, raw, len);
+		return;
+	}
+	f9_rom_line(f9_roms_ok ? &f9_roms : NULL, &f9t, i - f9_note_n - 1,
 	    raw, len);
 }
 
@@ -3831,8 +3840,13 @@ f9_part_line(int i, char *raw, size_t len)
 static void
 f9_view_now(void)
 {
+	char	note[F9_ME_NOTE];
 	int	k;
 
+	f9_note(note, sizeof(note));
+	if ((k = f9_wrap_n(note, panel_width - 2, 2)) != f9_note_n)
+		warnx("panel 9: note %d lines", k);
+	f9_note_n = k;
 	if ((k = f9_part()) != f9_part_n)
 		warnx("panel 9: part %d lines", k);
 	f9_part_n = k;
@@ -3858,8 +3872,6 @@ f9_line(char *raw, size_t len, int idx)
 		f9_groups_line(raw, len, f9_ngroups, f9_types);
 	else if (idx == F9_GPUS_L)
 		(void)panel_status(raw, len, "gpus", f9_gpus);
-	else if (idx == panel_body)
-		f9_me(raw, len);
 	else if (idx >= f9_dev0 && idx - f9_dev0 < f9_rows())
 		/* The part, the device table straight under it. */
 		f9_part_line(f9_view_line(&f9v, &f9t, f9_rows(), f9_part(),

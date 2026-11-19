@@ -1218,18 +1218,15 @@ static const struct panel_key	f9_open_key[] = {
 	    F9_S_MEASURE },
 };
 static const char *const	f9_note[] = {
-	"Intel ME, AMD PSP: a computer of its own in the chipset or the CPU,",
-	"under the OS and the IOMMU. It reads all memory. You cannot turn it",
-	"off.",
 	"lazy: the IOMMU frees a mapping late; a device can reach memory just",
 	"freed, for a short time.",
 	"not isolated: the IOMMU does not translate; each device in the group",
 	"reaches all memory.",
 };
 
-const struct panel_keys	f9_keys_list = { f9_list_key, 3, f9_note, 7,
+const struct panel_keys	f9_keys_list = { f9_list_key, 3, f9_note, 4,
 			    PANEL_S_ROWS | PANEL_S_SCROLLS };
-const struct panel_keys	f9_keys_open = { f9_open_key, 2, f9_note, 7,
+const struct panel_keys	f9_keys_open = { f9_open_key, 2, f9_note, 4,
 			    PANEL_S_BACK | PANEL_S_SCROLLS };
 
 /* A card's word in a question, by its class: GPU, network card, card. */
@@ -1448,21 +1445,23 @@ f9_unit_line(char *raw, size_t len, const char *name, bool amd,
 }
 
 void
-f9_me_line(char *raw, size_t len, bool read, const char *what,
+f9_me_note(char *note, size_t len, bool read, const char *what,
     const char *ver)
 {
-	char	v[64];
+	bool	psp = what != NULL && strcmp(what, "AMD PSP") == 0;
 
-	/* Alone on the last line, a status line. */
 	if (!read)
-		(void)panel_status(raw, len, "ME, PSP", "not read: no monitor");
+		(void)snprintf(note, len, "NOTE: Intel ME, AMD PSP: not read, "
+		    "no monitor to ask");
 	else if (what == NULL)
-		(void)panel_status(raw, len, "ME, PSP", "none answered");
-	else {
-		(void)snprintf(v, sizeof(v), "on, firmware %.20s: reads all "
-		    "memory", ver);
-		(void)panel_status(raw, len, what, v);
-	}
+		(void)snprintf(note, len, "NOTE: no Intel ME or AMD PSP "
+		    "answered");
+	else
+		(void)snprintf(note, len, "NOTE: %s is ON, firmware %.20s: %s "
+		    "own computer in the %s, under the OS and the IOMMU. It "
+		    "reads all memory, and you cannot turn it off.%s",
+		    what, ver, psp ? "AMD's" : "Intel's", psp ? "CPU" :
+		    "chipset", psp ? "" : " The US government can.");
 }
 
 /* A device's name, from its row: the words before the row's first ",". */
