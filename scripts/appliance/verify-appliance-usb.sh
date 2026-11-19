@@ -668,7 +668,7 @@ panel_why() {
 # release's "test: " rows (qemu's e1000e) aside: its GPU
 # column, its path (the table's "any" for every path, "any shared" for
 # native context and Venus) and its state; a held GPU among them; and
-# the panel placed its lines ("panel 9: approve line N").
+# the panel placed its lines ("panel 9: table line N").
 gpu_f9_why() {
 	[ -s "$2" ] || { echo "no F9 shot $2"; return; }
 	tr -d '\r' < "$1" > "$1.gpu"
@@ -678,7 +678,7 @@ gpu_f9_why() {
 		echo "no GPU held"
 	elif ! grep -aq "gpu: $_held row '" "$1.gpu"; then
 		echo "the held GPU $_held has no row"
-	elif ! grep -aqE 'panel 9: approve line [0-9]+' "$1.gpu"; then
+	elif ! grep -aqE 'panel 9: table line [0-9]+' "$1.gpu"; then
 		echo "F9 did not draw"
 	else
 		awk -F'|' '
@@ -825,7 +825,7 @@ boot_world() {
 	    ${_pd:+--key} ${_pd:+"esc"} \
 	    ${_pd:+--key} ${_pd:+"meta_l f12"} ${_pd:+--key} ${_pd:+"down"} \
 	    ${_pd:+--key} ${_pd:+"down"} ${_pd:+--keyshot} ${_pd:+"$_f12a"} \
-	    ${_pd:+--key} ${_pd:+"right"} ${_pd:+--keyshot} ${_pd:+"$_f12b"} \
+	    ${_pd:+--key} ${_pd:+"kp_add"} ${_pd:+--keyshot} ${_pd:+"$_f12b"} \
 	    ${_pd:+--key} ${_pd:+"esc"} \
 	    ${_f12c:+--key} ${_f12c:+"meta_l f12"} ${_f12c:+--key} ${_f12c:+"down"} \
 	    ${_f12c:+--key} ${_f12c:+"down"} ${_f12c:+--keyshot} ${_f12c:+"$_f12c"} \
