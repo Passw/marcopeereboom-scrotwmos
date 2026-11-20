@@ -815,21 +815,23 @@ disk_resolve(const char *rule, int force, const char *sysroot,
 
 /* The ESP to update, picked: install.h. */
 int
-esp_pick(const char *sysroot, const char *devroot,
-    char *(*ask)(const char *, const char *), FILE *out,
-    const char *(*kind)(const char *, void *), void *arg, char *dev,
-    size_t cap)
+esp_pick(const char *sysroot, const char *devroot, const char *disk,
+    char *(*ask)(const char *, const char *), const char *label, FILE *out,
+    const char *(*kind)(const char *, void *), void *arg, const char *want,
+    char *dev, size_t cap)
 {
 	struct blockdev	 devs[INSTALL_DISKS_MAX];
 	char		*line = NULL, *a;
-	int		 n, i, e[INSTALL_DISKS_MAX], ne = 0, pick = -1;
+	const char	*k;
+	int		 n, i, e[INSTALL_DISKS_MAX], ne = 0, pick = -1, d;
 	size_t		 len, dl = strlen(devroot);
 
 	n = block_scan(sysroot, devroot, devs, INSTALL_DISKS_MAX);
 	for (i = 0; i < n; i++) {
 		int	j;
 
-		if (devs[i].esp[0] == '\0')
+		if (devs[i].esp[0] == '\0' || (disk != NULL &&
+		    strcmp(devs[i].name, disk) != 0))
 			continue;
 		/* By name: the first, the default, is the same each time. */
 		for (j = ne++; j > 0 && strcmp(devs[e[j - 1]].esp,
@@ -845,22 +847,27 @@ esp_pick(const char *sysroot, const char *devroot,
 		warnx("ESP: %d found; --esp <part>", ne);
 		return (-2);
 	} else {
-		for (i = 0; i < ne; i++) {
+		/* The default: the first of kind want, else the first. */
+		for (i = 0, d = -1; i < ne; i++) {
 			const struct blockdev	*b = &devs[e[i]];
 			char			 p[PATH_MAX];
 
 			(void)snprintf(p, sizeof(p), "%s/%s", devroot, b->esp);
+			k = kind != NULL ? kind(p, arg) : "-";
+			if (want != NULL && d < 0 && strcmp(k, want) == 0)
+				d = e[i];
 			fprintf(out, "  %-10s %-8s %7.1f GiB  %-6s %-24s %s\n",
 			    b->esp, b->name,
 			    (double)b->size / (1024.0 * 1024.0 * 1024.0),
 			    b->bus[0] != '\0' ? b->bus : "-",
-			    b->model[0] != '\0' ? b->model : "-",
-			    kind != NULL ? kind(p, arg) : "-");
+			    b->model[0] != '\0' ? b->model : "-", k);
 		}
+		if (d < 0)
+			d = e[0];
 		while (pick < 0) {
 			(void)fflush(out);
 			free(line);
-			if ((line = ask("Update", devs[e[0]].esp)) == NULL) {
+			if ((line = ask(label, devs[d].esp)) == NULL) {
 				warnx("ESP: none taken");
 				return (-2);
 			}
@@ -871,7 +878,7 @@ esp_pick(const char *sysroot, const char *devroot,
 			else if (strncmp(a, "/dev/", 5) == 0)
 				a += 5;
 			if (*a == '\0')
-				pick = e[0];
+				pick = d;
 			for (i = 0; pick < 0 && i < ne; i++)
 				if (strcmp(a, devs[e[i]].esp) == 0)
 					pick = e[i];

@@ -434,6 +434,9 @@ pick_ask(const char *prompt, const char *def)
 	return (s);
 }
 
+/* esp_pick's disk, label and want, the tests' own: update's by default. */
+static const char	*pick_disk, *pick_label = "Update", *pick_want;
+
 /* <in>: esp_pick on fx with a second ESP; its rc, dev, out. */
 static int
 pick(const char *fx, const char *dv, const char *in, char *dev,
@@ -448,8 +451,8 @@ pick(const char *fx, const char *dv, const char *in, char *dev,
 	pick_in = in;
 	pick_out = fo;
 	dev[0] = '\0';
-	rc = esp_pick(fx, dv, in != NULL ? pick_ask : NULL, fo, fake_kind,
-	    NULL, dev, cap);
+	rc = esp_pick(fx, dv, pick_disk, in != NULL ? pick_ask : NULL,
+	    pick_label, fo, fake_kind, NULL, pick_want, dev, cap);
 	rewind(fo);
 	n = fread(out, 1, ocap - 1, fo);
 	out[n] = '\0';
@@ -461,7 +464,8 @@ pick(const char *fx, const char *dv, const char *in, char *dev,
  * The ESP to update: one taken; a second disk's (sdy1, a byol's beside
  * sdv1, a dom0's): refused with no terminal; on one, listed with its
  * disk, size, bus, model and kind, and asked: a name not listed asked
- * again, /dev/ and a name taken, Enter the first, the end refused.
+ * again, /dev/ and a name taken, Enter the first, the end refused;
+ * add's label and its default by kind; one disk's ESP alone.
  */
 static void
 esp_tests(const char *fx, const char *dv)
@@ -511,6 +515,63 @@ esp_tests(const char *fx, const char *dv)
 	    "two ESPs: Enter takes the first, by name");
 	rc = pick(fx, dv, "", dev, sizeof(dev), out, sizeof(out));
 	tally_check(rc == -2, "two ESPs: the end of input takes none");
+	/* add's: its label, dom0's the default (here byol's, sdy1). */
+	pick_label = "ESP";
+	pick_want = "byol";
+	rc = pick(fx, dv, "\n", dev, sizeof(dev), out, sizeof(out));
+	(void)snprintf(want, sizeof(want), "%s/sdy1", dv);
+	if (!tally_check(rc == 0 && strcmp(dev, want) == 0 &&
+	    strstr(out, "ESP [sdy1]: ") != NULL &&
+	    strstr(out, "Update") == NULL,
+	    "two ESPs, want byol: asked as ESP, Enter takes byol's"))
+		printf("%s", out);
+	/* swmdata open on sdy: its disk's ESP alone, nothing asked. */
+	pick_disk = "sdy";
+	rc = pick(fx, dv, "", dev, sizeof(dev), out, sizeof(out));
+	tally_check(rc == 0 && strcmp(dev, want) == 0 && out[0] == '\0',
+	    "two ESPs, one disk's: taken, nothing asked");
+	pick_disk = "sdx";
+	rc = pick(fx, dv, "", dev, sizeof(dev), out, sizeof(out));
+	tally_check(rc == -1 && out[0] == '\0',
+	    "two ESPs, a disk with none: none, nothing asked");
+	pick_disk = pick_want = NULL;
+	pick_label = "Update";
+	/*
+	 * A byol's ESP first by name (sda1, before dom0's sdv1): a dom0
+	 * command's default dom0's, a byol command's byol's; taken out after.
+	 */
+	(void)snprintf(p, sizeof(p), "%s/devices/pci0/ata3/sda", fx);
+	(void)snprintf(q, sizeof(q), "mkdir -p '%s/device'", p);
+	if (system(q) != 0)
+		errx(1, "%s", q);
+	(void)snprintf(q, sizeof(q), "%s/size", p);
+	put(q, "200000000");
+	(void)snprintf(q, sizeof(q), "%s/removable", p);
+	put(q, "0");
+	(void)snprintf(q, sizeof(q), "%s/sda", fx);
+	if (symlink("devices/pci0/ata3/sda", q) != 0)
+		err(1, "symlink");
+	(void)snprintf(p, sizeof(p), "%s/devices/pci0/ata3/sda/sda1", fx);
+	(void)snprintf(q, sizeof(q), "%s/sda1", dv);
+	mkpart(p, "EFI System", q, "ESP");
+	pick_want = "dom0";
+	rc = pick(fx, dv, "\n", dev, sizeof(dev), out, sizeof(out));
+	(void)snprintf(want, sizeof(want), "%s/sdv1", dv);
+	if (!tally_check(rc == 0 && strcmp(dev, want) == 0 &&
+	    strstr(out, "Update [sdv1]: ") != NULL,
+	    "byol's ESP first by name: a dom0 command's Enter takes dom0's"))
+		printf("%s", out);
+	pick_want = "byol";
+	rc = pick(fx, dv, "\n", dev, sizeof(dev), out, sizeof(out));
+	(void)snprintf(want, sizeof(want), "%s/sda1", dv);
+	tally_check(rc == 0 && strcmp(dev, want) == 0 &&
+	    strstr(out, "Update [sda1]: ") != NULL,
+	    "byol's ESP first by name: a byol command's Enter takes byol's");
+	pick_want = NULL;
+	(void)snprintf(q, sizeof(q), "rm -rf '%s/devices/pci0/ata3' '%s/sda' "
+	    "'%s/sda1'", fx, fx, dv);
+	if (system(q) != 0)
+		errx(1, "%s", q);
 }
 
 int
@@ -519,7 +580,7 @@ main(void)
 	struct sigaction	sa;
 	char			mpath[64];
 
-	tally_plan(89);
+	tally_plan(94);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);

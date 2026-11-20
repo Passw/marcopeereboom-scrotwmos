@@ -1366,24 +1366,38 @@ esp_kind(const char *part, void *arg)
 	return (k == ESP_BYOL ? "byol" : k == ESP_DOM0 ? "dom0" : "-");
 }
 
+static const char	*dev_base(const char *);
+
 /*
  * The ESP of verb: esp, --esp (sdc1 is /dev/sdc1), or else the one
  * partition labelled as the installer labels it, into dev; and where it
  * mounts, into *efi (/efi, but SWM_EFI on a loop device: a test's).  A
  * name that is not there is refused here, before a question or a
  * password.  Two or more labelled: on a terminal (no --passwords) each
- * listed with its disk and kind and one asked (esp_pick); else refused,
- * "ESP: <n> found; --esp <part>".  None among the disks: the labels read
- * whole (dom0_label_dev: a loop device, a test's), else "ESP: none".
- * NULL, said.
+ * listed with its disk and kind and one asked, "<label> [<default>]:",
+ * the default the first of kind want, else the first (esp_pick); else
+ * refused, "ESP: <n> found; --esp <part>".  With part (swmdata's), those
+ * on its disk alone.  None among the disks: the labels read whole
+ * (dom0_label_dev, with part on its disk alone: a loop device, a
+ * test's), else "ESP: none".  NULL, said.
  */
 static const char *
-esp_of(const char *verb, const char *esp, char dev[UPGRADE_DEV_MAX],
+esp_at(const char *verb, const char *esp, const char *part,
+    const char *label, const char *want, char dev[UPGRADE_DEV_MAX],
     const char **efi)
 {
 	struct stat	 sb;
+	char		 disk[PATH_MAX], dir[PATH_MAX];
+	char		 uuid[DOM0_BOOT_PART_LEN] = "";
 	int		 rc;
 
+	if (part != NULL && (sys_disk_of(UPGRADE_BLOCK, part, disk) != 0 ||
+	    snprintf(dir, sizeof(dir), "%s/%s", UPGRADE_BLOCK, part) >=
+	    (int)sizeof(dir) || sys_uevent(dir, "PARTUUID", uuid,
+	    sizeof(uuid)) != 0)) {
+		warnx("%s: swmdata's partition: no disk, or not GPT", part);
+		return (NULL);
+	}
 	if (esp != NULL) {
 		if (strchr(esp, '/') == NULL && snprintf(dev, UPGRADE_DEV_MAX,
 		    "/dev/%s", esp) < UPGRADE_DEV_MAX)
@@ -1392,20 +1406,33 @@ esp_of(const char *verb, const char *esp, char dev[UPGRADE_DEV_MAX],
 			warnx("--esp %s: no such partition", esp);
 			return (NULL);
 		}
-	} else if ((rc = esp_pick("/sys/block", "/dev", esp_ask &&
-	    isatty(STDIN_FILENO) ? ask_line : NULL, stdout, esp_kind, NULL,
-	    dev, UPGRADE_DEV_MAX)) == 0)
+	} else if ((rc = esp_pick("/sys/block", "/dev", part != NULL ?
+	    dev_base(disk) : NULL, esp_ask && isatty(STDIN_FILENO) ?
+	    ask_line : NULL, label, stdout, esp_kind, NULL, want, dev,
+	    UPGRADE_DEV_MAX)) == 0)
 		esp = dev;
 	else if (rc == -1 && (rc = dom0_label_dev(verb, INSTALL_LABEL_ESP,
-	    DOM0_LABEL_VFAT, NULL, 0, dev, UPGRADE_DEV_MAX)) == 0)
+	    DOM0_LABEL_VFAT, part != NULL ? uuid : NULL, 0, dev,
+	    UPGRADE_DEV_MAX)) == 0)
 		esp = dev;
 	else {
-		if (rc == -1)
+		if (rc == -1 && part != NULL)
+			warnx("ESP: none on %s, swmdata's disk",
+			    dev_base(disk));
+		else if (rc == -1)
 			warnx("ESP: none");
 		return (NULL);
 	}
 	*efi = hook(esp, "SWM_EFI", UPGRADE_EFI, "ESP mounts at");
 	return (esp);
+}
+
+/* esp_at's for a dom0 command: "Update" asked, dom0's the default. */
+static const char *
+esp_of(const char *verb, const char *esp, char dev[UPGRADE_DEV_MAX],
+    const char **efi)
+{
+	return (esp_at(verb, esp, NULL, "Update", "dom0", dev, efi));
 }
 
 /* A device's name under /dev: /dev/sdc1 and sdc1 are sdc1. */
@@ -1472,17 +1499,17 @@ swmdata_shut(const char *mnt, struct dmcrypt *dc)
 }
 
 /*
- * The disk of the partition that holds the file system store is on,
- * through its mapping (swmdata is a crypt line: one slave), into disk
- * (PATH_MAX).  0, or -1.
+ * The partition that holds the file system store is on, through its
+ * mapping (swmdata is a crypt line: one slave), into part, and its disk
+ * into disk (PATH_MAX).  0, or -1.
  */
 static int
-store_disk(const char *store, char *disk)
+store_disk(const char *store, char *disk, char part[NAME_MAX + 1])
 {
 	struct dirent	*de;
 	struct stat	 sb;
 	DIR		*d;
-	char		 p[PATH_MAX], part[NAME_MAX + 1];
+	char		 p[PATH_MAX];
 	int		 n = 0;
 
 	if (stat(store, &sb) != 0 || snprintf(p, sizeof(p),
@@ -1491,7 +1518,7 @@ store_disk(const char *store, char *disk)
 		return (-1);
 	while ((de = readdir(d)) != NULL)
 		if (de->d_name[0] != '.' && n++ == 0)
-			(void)snprintf(part, sizeof(part), "%s", de->d_name);
+			(void)snprintf(part, NAME_MAX + 1, "%s", de->d_name);
 	(void)closedir(d);
 	return (n == 1 ? sys_disk_of(UPGRADE_BLOCK, part, disk) : -1);
 }
@@ -1506,20 +1533,36 @@ static const char *
 store_on(const char *esp)
 {
 	const char	*store;
-	char		 sd[PATH_MAX], ed[PATH_MAX];
+	char		 sd[PATH_MAX], ed[PATH_MAX], part[NAME_MAX + 1];
 
 	store = hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT, "store is");
 	if (access(store, F_OK) != 0) {
 		warnx("%s: swmdata not open: swmtool unlock first", store);
 		return (NULL);
 	}
-	if (store_disk(store, sd) != 0 || sys_disk_of(UPGRADE_BLOCK,
+	if (store_disk(store, sd, part) != 0 || sys_disk_of(UPGRADE_BLOCK,
 	    dev_base(esp), ed) != 0 || strcmp(sd, ed) != 0) {
 		warnx("%s: swmdata open, not on disk of %s: refused",
 		    store, esp);
 		return (NULL);
 	}
 	return (store);
+}
+
+/*
+ * The store when no ESP is named yet: SESSION_IMAGE_ROOT, or SWM_STORE on
+ * a TEST-key build (no loop device yet to hold the hook to, as hook does).
+ */
+static const char *
+store_unnamed(void)
+{
+	int	test;
+
+	(void)appliance_release_key(&test);
+	if (!test || getenv("SWM_STORE") == NULL)
+		return (SESSION_IMAGE_ROOT);
+	warnx("SWM_STORE: test hook: store is %s", getenv("SWM_STORE"));
+	return (getenv("SWM_STORE"));
 }
 
 /* store_on's, when swmdata is open at all; NULL, unsaid, when not. */
@@ -2307,7 +2350,9 @@ cmd_recover(int argc, char **argv)
 		warnx("recover: runs from install stick; nothing changed");
 		return (1);
 	}
-	if ((r.esp = esp_of("recover", esp, dev, &r.efi)) == NULL)
+	/* recover is byol's: byol's ESP the default. */
+	if ((r.esp = esp_at("recover", esp, NULL, "ESP", "byol", dev,
+	    &r.efi)) == NULL)
 		return (1);
 	r.target = hook(r.esp, "SWM_TARGET", INSTALL_TARGET,
 	    "root mounts at");
@@ -4397,6 +4442,34 @@ static int	update_roots(const char *, const char *, const char *,
 static int	byol_session(const char *, const char *, const char *,
 		    const char *, const char *, int);
 
+/*
+ * swmdata shut, as on the stick: opened by the world's user and pass, as
+ * update opens it (update_roots, on copies it wipes), its mount point in
+ * *mnt and its mapping in *dc for swmdata_shut.  The store (store_on), or
+ * NULL said.
+ */
+static const char *
+store_opened(const char *esp, const char *efi, const char *user,
+    const char *pass, struct dmcrypt *dc, const char **mnt)
+{
+	const char	*store = NULL;
+	char		*u = NULL, *p = NULL;
+
+	if ((u = strdup(user)) == NULL || (p = strdup(pass)) == NULL) {
+		warn("strdup");
+		free(u);
+		return (NULL);
+	}
+	*mnt = hook(esp, "SWM_SWMDATA", SESSION_SWMDATA_ROOT,
+	    "swmdata mounts at");
+	if (update_roots(esp, efi, NULL, NULL, NULL, u, p, dc) == 0)
+		store = store_on(esp);
+	explicit_bzero(p, strlen(p));
+	free(u);
+	free(p);
+	return (store);
+}
+
 int
 cmd_session(int argc, char **argv)
 {
@@ -4407,7 +4480,7 @@ cmd_session(int argc, char **argv)
 	const char	*passfile = NULL, *esp = NULL, *efi, *store;
 	const char	*mnt = NULL, *rel = NULL;
 	struct dmcrypt	 dc;
-	char		*self = NULL, *ou = NULL, *op = NULL;
+	char		*self = NULL;
 	char		*ownp = NULL, *kernp = NULL, *kept = NULL, *cp;
 	size_t		 ulen[UPGRADE_SLOTS], plen[UPGRADE_SLOTS], n, klen = 0;
 	int		 i, s, rc = 1;
@@ -4478,18 +4551,9 @@ cmd_session(int argc, char **argv)
 	 * A change with swmdata shut, as on the stick: opened by slot A's
 	 * credentials, as update opens it, and closed at the end.
 	 */
-	if (in.mode == 0 && in.store == NULL) {
-		if ((ou = strdup(user[UPGRADE_A])) == NULL ||
-		    (op = strdup(pass[UPGRADE_A])) == NULL) {
-			warn("strdup");
-			goto out;
-		}
-		mnt = hook(esp, "SWM_SWMDATA", SESSION_SWMDATA_ROOT,
-		    "swmdata mounts at");
-		if (update_roots(esp, efi, NULL, NULL, NULL, ou, op, &dc) != 0 ||
-		    (in.store = store_on(esp)) == NULL)
-			goto out;
-	}
+	if (in.mode == 0 && in.store == NULL && (in.store = store_opened(esp,
+	    efi, user[UPGRADE_A], pass[UPGRADE_A], &dc, &mnt)) == NULL)
+		goto out;
 	/* session_on wipes the passwords; a VM's root needs A's after it. */
 	if (in.gpu.kind == PLAN_GPU_NVIDIA && in.mode == 0 && ((cp =
 	    strdup(pass[UPGRADE_A])) == NULL || (kept = cred_keep(cp,
@@ -4516,8 +4580,6 @@ out:
 		cred_free(pass[s], plen[s]);
 	}
 	cred_free(kept, klen);
-	free(ou);
-	free(op);
 	free(self);
 	free(ownp);
 	free(kernp);
@@ -10885,16 +10947,20 @@ cmd_add(int argc, char **argv)
 {
 	struct add_in	 in;
 	struct prov_sig	 sig;
+	struct dmcrypt	 dc;
 	char		*end;
 	char		 dev[UPGRADE_DEV_MAX], *p;
 	char		 top[PATH_MAX], *ownp = NULL, *asked = NULL;
-	char		*kernp = NULL, ktmp[PATH_MAX] = "";
+	char		*kernp = NULL, ktmp[PATH_MAX] = "", sd[PATH_MAX];
+	char		 part[NAME_MAX + 1];
 	const char	*passfile = NULL, *esp = NULL, *efi, *kgiven = NULL;
+	const char	*swpart = NULL, *store, *mnt = NULL;
 	size_t		 ulen = 0, plen = 0;
 	int		 i, n, rc = 1, shut = strcmp(argv[0], "close") == 0;
-	int		 sh = strcmp(argv[0], "share") == 0;
+	int		 sh = strcmp(argv[0], "share") == 0, roots, opens;
 
 	memset(&in, 0, sizeof(in));
+	memset(&dc, 0, sizeof(dc));
 	in.sfd = -1;
 	for (n = 0; n < ADD_ROOTS_MAX; n++)
 		in.r[n].fd = -1;
@@ -10988,11 +11054,32 @@ cmd_add(int argc, char **argv)
 		printf("world is closed\n");
 	if (shut)
 		return (rc);
-	if ((esp = esp_of(argv[0], esp, dev, &efi)) == NULL)
+	/*
+	 * swmdata open (an unlock's): its disk's ESP, none asked; --esp
+	 * another disk's refused below (store_on).  Shut: open, points and
+	 * share refused before a question; add and update-root open it
+	 * themselves, as update does.  The ESP asked: dom0's the default.
+	 */
+	roots = !in.open && !in.unlock && !in.points && !sh;
+	store = esp == NULL ? store_unnamed() : NULL;
+	if (store != NULL && access(store, F_OK) == 0) {
+		if (store_disk(store, sd, part) != 0) {
+			warnx("%s: swmdata's disk not found", store);
+			return (1);
+		}
+		swpart = part;
+	} else if (store != NULL && !roots && !in.unlock) {
+		warnx("%s: swmdata not open: swmtool unlock first", store);
+		return (1);
+	}
+	if ((esp = esp_at(argv[0], esp, swpart, "ESP", "dom0", dev,
+	    &efi)) == NULL)
 		return (1);
 	in.esp = esp;		/* its test hooks, as place's */
 	/* unlock's store is not there yet: the others', on the ESP's disk. */
-	if (!in.unlock && (in.store = store_on(esp)) == NULL)
+	opens = roots && access(hook(esp, "SWM_STORE", SESSION_IMAGE_ROOT,
+	    "store is"), F_OK) != 0;
+	if (!in.unlock && !opens && (in.store = store_on(esp)) == NULL)
 		return (1);
 	in.xbps = hook(esp, "SWM_XBPS", ADD_XBPS, "xbps-install is");
 	if (sh)
@@ -11022,15 +11109,20 @@ cmd_add(int argc, char **argv)
 		    efi, top);
 		provision_release(&sig);
 	} else if (in.pass != NULL) {
-		if (in.update)
-			step_begin(ADD_ROOTS_STEPS);
-		rc = add_roots(&in, esp, efi);
+		/* swmdata shut: opened before the roots, closed at the end. */
+		step_begin((opens ? UNLOCK_STEPS : 0) + (in.update ?
+		    ADD_ROOTS_STEPS : 0));
+		if (!opens || (in.store = store_opened(esp, efi, in.user,
+		    in.pass, &dc, &mnt)) != NULL)
+			rc = add_roots(&in, esp, efi);
 		step_end();
 	}
 	if (rc == 0 && !in.update && !in.open && !in.unlock && !in.points)
 		for (i = 0; in.pkg[i] != NULL; i++)
 			printf("%s: ok\n", in.pkg[i]);
 out:
+	if (swmdata_shut(mnt, &dc) != 0)
+		rc = 1;
 	cred_free(in.user, ulen);
 	cred_free(in.pass, plen);
 	free(ownp);

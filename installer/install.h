@@ -791,18 +791,20 @@ char	*disk_resolve(const char *rule, int force, const char *sysroot,
 int	disk_usb(const char *sysroot, const char *path);
 /*
  * The ESP to update: the partitions labelled ESP that block_scan finds
- * under sysroot, their nodes under devroot.  One is taken.  Two or more
- * are refused with ask NULL (no terminal, a scripted run): "ESP: <n>
- * found; --esp <part>"; else each is listed on out, a line each (its
- * partition, disk, size, bus, model and kind(part, arg): dom0, byol or
- * "-"), and "Update [<first>]:" asked by ask (ask_line: Ctrl-C ends it)
- * until a listed partition (or /dev/ and its name) or Enter, the first.
- * The path (devroot/<part>) into dev.  0; -1 none found (nothing said); -2 refused or ended, said.
+ * under sysroot, their nodes under devroot; with disk ("sdb"), those on
+ * that disk alone.  One is taken.  Two or more are refused with ask NULL
+ * (no terminal, a scripted run): "ESP: <n> found; --esp <part>"; else
+ * each is listed on out, a line each (its partition, disk, size, bus,
+ * model and kind(part, arg): dom0, byol or "-"), and "<label>
+ * [<default>]:" asked by ask (ask_line: Ctrl-C ends it) until a listed
+ * partition (or /dev/ and its name) or Enter, the default: the first of
+ * kind want, else the first.  The path (devroot/<part>) into dev.  0; -1
+ * none found (nothing said); -2 refused or ended, said.
  */
-int	esp_pick(const char *sysroot, const char *devroot,
-	    char *(*ask)(const char *, const char *),
+int	esp_pick(const char *sysroot, const char *devroot, const char *disk,
+	    char *(*ask)(const char *, const char *), const char *label,
 	    FILE *out, const char *(*kind)(const char *, void *), void *arg,
-	    char *dev, size_t cap);
+	    const char *want, char *dev, size_t cap);
 /*
  * byol's root: the partition of the disk at diskdir (its sysfs
  * directory, the ESP's disk) whose LUKS header has the uuid install

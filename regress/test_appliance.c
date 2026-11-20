@@ -8511,13 +8511,13 @@ static void
 unlock_leg(char *espdev, const char *efi, const char *dev)
 {
 	char		 pf[600], top[600], p[700], user[] = "marco", *uv[8];
-	char		 rel[600], *upv[10], *rv[10], *sv[7];
+	char		 rel[600], *upv[10], *rv[11], *sv[8];
 	char		 odev[64] = "", oesp[80], cmd[256];
 	const char	*o;
 	uint8_t		*lg;
 	struct stat	 sb;
 	size_t		 len;
-	int		 ok, ok2;
+	int		 ok, ok2, k;
 
 	/*
 	 * swmtool update with swmdata not open: both slots' credentials
@@ -8608,6 +8608,82 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 		FAILM("session needs an unlock, or left swmdata open");
 	}
 
+	/*
+	 * add and update-root with swmdata shut: opened by the world's
+	 * credential, as update opens it, its step first; closed after,
+	 * done or not.  open with swmdata shut: refused, none read.
+	 */
+	TEST("swmtool add, update-root: swmdata shut: opened, then closed");
+	(void)snprintf(p, sizeof(p), "%s/images", top);
+	(void)setenv("SWM_STORE", p, 1);
+	(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
+	puts_to(pf, "marco banana12\n", 0600);
+	rv[0] = swmtool;
+	rv[1] = w_add;
+	rv[2] = w_passwords;
+	rv[3] = pf;
+	rv[4] = w_esp;
+	rv[5] = espdev;
+	rv[6] = user;
+	rv[7] = (char *)"htop";
+	rv[8] = NULL;
+	ok = run_log("luad", NULL, "fill", rv) == 0 &&
+	    logged("luad", "[1/1] Unlocking swmdata\n") &&
+	    logged("luad", "htop: ok\n") &&
+	    !logged_quiet("luad", "swmtool: swmdata") &&
+	    lstat(unode, &sb) != 0 && !mounted_under(top);
+	rv[1] = w_update;
+	rv[7] = NULL;
+	ok = ok && run_log("luar", NULL, "fill", rv) == 0 &&
+	    logged("luar", "[1/3] Unlocking swmdata\n") &&
+	    logged("luar", "[2/3] Updating VM kernels\n[3/3] Updating roots") &&
+	    lstat(unode, &sb) != 0 && !mounted_under(top);
+	/* A wrong password: refused, swmdata not left open. */
+	puts_to(pf, "marco banana13\n", 0600);
+	rv[1] = w_add;
+	rv[7] = (char *)"htop";
+	ok = ok && run_log("luaw", NULL, "fill", rv) == 1 &&
+	    logged("luaw", "wrong username or password") &&
+	    !logged_quiet("luaw", "htop: ok") &&
+	    lstat(unode, &sb) != 0 && !mounted_under(top);
+	rv[1] = w_open;
+	rv[7] = NULL;
+	ok = ok && run_log("luao", NULL, "fill", rv) == 1 &&
+	    logged("luao", "swmdata not open: swmtool unlock first") &&
+	    !logged_quiet("luao", "wrong username or password") &&
+	    lstat(unode, &sb) != 0 && !mounted_under(top);
+	/*
+	 * No --esp, swmdata shut: open, points and share refused before
+	 * the ESP is asked or the password read.
+	 */
+	for (k = 0; k < 3; k++) {
+		sv[0] = swmtool;
+		sv[1] = (char *)(k == 0 ? "open" : k == 1 ? "points" :
+		    "share");
+		sv[2] = w_passwords;
+		sv[3] = pf;
+		sv[4] = k == 2 ? (char *)"join" : user;
+		sv[5] = k == 2 ? user : NULL;
+		sv[6] = k == 2 ? (char *)"work" : NULL;
+		sv[7] = NULL;
+		ok = ok && run_log("luas", NULL, "fill", sv) == 1 &&
+		    logged("luas", "swmdata not open: swmtool unlock first") &&
+		    !logged_quiet("luas", "ESP") &&
+		    !logged_quiet("luas", "wrong username or password");
+	}
+	(void)unsetenv("SWM_XBPS");
+	(void)unsetenv("SWM_STORE");
+	if (ok)
+		PASS();
+	else {
+		show_log("luad");
+		show_log("luar");
+		show_log("luaw");
+		show_log("luao");
+		show_log("luas");
+		FAILM("add needs an unlock, or left swmdata open");
+	}
+
 	TEST("swmtool unlock: swmdata opens by a world's credential, once");
 	puts_to(pf, "marco banana12\n", 0600);
 	uv[0] = swmtool;
@@ -8658,6 +8734,43 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	ok = ok && run_log("luno", NULL, "fill", rv) != 0 &&
 	    logged("luno", "not on disk of") &&
 	    !logged_quiet("luno", "] Updating root");
+	/*
+	 * add with it open: --esp another disk's refused before the
+	 * password is read (a wrong one, never said); the open one's
+	 * taken, swmdata left open, no unlock of its own.
+	 */
+	puts_to(pf, "marco banana13\n", 0600);
+	rv[1] = w_add;
+	rv[8] = user;
+	rv[9] = (char *)"htop";
+	rv[10] = NULL;
+	ok = ok && run_log("lunp", NULL, "fill", rv) == 1 &&
+	    logged("lunp", "not on disk of") &&
+	    !logged_quiet("lunp", "wrong username or password") &&
+	    !logged_quiet("lunp", "htop: ok");
+	puts_to(pf, "marco banana12\n", 0600);
+	rv[7] = espdev;
+	(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
+	ok = ok && run_log("lunq", NULL, "fill", rv) == 0 &&
+	    logged("lunq", "htop: ok\n") &&
+	    !logged_quiet("lunq", "Unlocking swmdata") && mounted_under(top);
+	/*
+	 * No --esp, swmdata open: the ESP on swmdata's disk (store_disk),
+	 * none listed or asked, though the box has others.
+	 */
+	sv[0] = swmtool;
+	sv[1] = w_add;
+	sv[2] = w_passwords;
+	sv[3] = pf;
+	sv[4] = user;
+	sv[5] = (char *)"htop";
+	sv[6] = NULL;
+	ok = ok && run_log("lunr", NULL, "fill", sv) == 0 &&
+	    logged("lunr", "SWM_STORE: test hook") &&
+	    logged("lunr", "SWM_EFI: test hook") &&
+	    logged("lunr", "htop: ok\n") && !logged_quiet("lunr", "ESP [") &&
+	    !logged_quiet("lunr", "Unlocking swmdata") && mounted_under(top);
+	(void)unsetenv("SWM_XBPS");
 	(void)unsetenv("SWM_STORE");
 	if (odev[0] != '\0')
 		loop_free(odev);
@@ -8677,6 +8790,9 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 		show_log("lun2");
 		show_log("lunx");
 		show_log("luno");
+		show_log("lunp");
+		show_log("lunq");
+		show_log("lunr");
 		show_log("lun3");
 		FAILM("unlock did not open swmdata, or opened it twice");
 	}
@@ -13880,18 +13996,20 @@ swmtool_cli(struct built *b)
 				aw[7] = (char *)"htop";
 				aw[8] = NULL;
 				/*
-				 * As root, no swmdata open: refused before
-				 * any password is read (store_on).
+				 * As root, no swmdata open: add opens it,
+				 * but a password file not the user's one
+				 * line, or none and no terminal, refused
+				 * before anything mounts.
 				 */
 				puts_to(pf, "marcob cherry12\n", 0600);
 				ok = ok && run_log("ad3", NULL, NULL, aw) ==
 				    1 && logged("ad3", geteuid() != 0 ?
-				    "root only" : "swmdata not open") &&
+				    "root only" : "not one line of user's") &&
 				    !logged_quiet("ad3", "marcob");
 				puts_to(pf, "marco banana12\nmarco x\n", 0600);
 				ok = ok && run_log("ad4", NULL, NULL, aw) ==
 				    1 && logged("ad4", geteuid() != 0 ?
-				    "root only" : "swmdata not open");
+				    "root only" : "not one line of user's");
 				if (geteuid() != 0)
 					ok = ok && !logged_quiet("ad4",
 					    "--passwords");
@@ -13906,7 +14024,7 @@ swmtool_cli(struct built *b)
 					err(1, "stdin");
 				ok = ok && run_log("ad5", NULL, NULL, aw) ==
 				    1 && logged("ad5", geteuid() != 0 ?
-				    "root only" : "swmdata not open");
+				    "root only" : "no terminal to ask on");
 				if (dup2(fd0, STDIN_FILENO) < 0 ||
 				    close(fd0) != 0)
 					err(1, "stdin back");
@@ -13920,6 +14038,35 @@ swmtool_cli(struct built *b)
 				PASS();
 			else
 				FAILM("taken, or root not first");
+
+			/*
+			 * preboot passwd off a byol box (the stick), as
+			 * root: byol's ESP looked for first, "byol only",
+			 * before the root's LUKS or a password.
+			 */
+			TEST("swmtool preboot passwd off a byol box: byol "
+			    "only, nothing asked");
+			{
+				char	*pv[5];
+
+				pv[0] = mine;
+				pv[1] = (char *)"preboot";
+				pv[2] = (char *)"passwd";
+				pv[3] = (char *)"marco";
+				pv[4] = NULL;
+				ok = run_log("pb0", NULL, NULL, pv) == 1 &&
+				    logged("pb0", geteuid() != 0 ?
+				    "preboot passwd: as root" :
+				    "no byol ESP; byol only") &&
+				    !logged_quiet("pb0", "cmdline") &&
+				    !logged_quiet("pb0", "assword now");
+			}
+			if (byol_here("/"))
+				SKIPM("this box is a byol box");
+			else if (ok)
+				PASS();
+			else
+				FAILM("LUKS or password before byol's ESP");
 		}
 	}
 }

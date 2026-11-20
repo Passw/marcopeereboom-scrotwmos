@@ -468,17 +468,18 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 		    "password, the ESP and the disk's keyslot)");
 		return (-1);
 	}
-	if (luks != NULL) {
-		if ((size_t)snprintf(dev, sizeof(dev), "%s", luks) >=
-		    sizeof(dev))
-			return (-1);
-	} else if (preboot_luks_dev(dev, sizeof(dev)) != 0)
-		return (-1);
 	keys_init(&kw);
 	if (mlock(mu, sizeof(mu)) != 0)
 		warn("preboot passwd: mlock");	/* on, as make */
+	/* byol's ESP first: off a byol box, "byol only" before the rest. */
 	if ((dirfd = preboot_byol_dir(esp, 0)) == -1 ||
 	    provision_wrap_read(dirfd, "preboot passwd", &kw) != 0)
+		goto out;
+	if (luks != NULL) {
+		if ((size_t)snprintf(dev, sizeof(dev), "%s", luks) >=
+		    sizeof(dev))
+			goto out;
+	} else if (preboot_luks_dev(dev, sizeof(dev)) != 0)
 		goto out;
 
 	if (preboot_tpm_mode(dirfd) == PREBOOT_TPM_D) {
