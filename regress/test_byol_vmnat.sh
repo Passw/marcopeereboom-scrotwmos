@@ -1047,6 +1047,11 @@ if [ "${2:-}" = inner ]; then
 		done
 		printf '%s' "$_v"
 	}
+	# tt_drop PORT [ADDR]: one try, once tt_probe has seen the path up:
+	# a drop then needs no wait for ARP or the route.
+	tt_drop() {
+		at "$T" "$B/netprobe" n tcp "${2:-192.0.2.2}" "$1" 2>&1
+	}
 	peer swmq5357bf0 tt0 || setup_no
 	T=$P PIDS="$PIDS $P"
 	ip link set swmq5357bf0 master vmnat0 &&
@@ -1067,21 +1072,21 @@ if [ "${2:-}" = inner ]; then
 	"$B/nat_ensure" -t add nfs 192.0.2.2
 	echo "TT_ADD=$?" >> "$W/res"
 	echo "TT_PLACE='$(tt_probe 2049)'" >> "$W/res"
-	echo "TT_PORT='$(tt_probe 2050)'" >> "$W/res"
-	echo "TT_KIND='$(tt_probe 445)'" >> "$W/res"
+	echo "TT_PORT='$(tt_drop 2050)'" >> "$W/res"
+	echo "TT_KIND='$(tt_drop 445)'" >> "$W/res"
 	"$B/nat_ensure" -t add smb 192.0.2.2
 	echo "TT_SMB='$(tt_probe 445)'" >> "$W/res"
 	"$B/nat_ensure" -t del smb 192.0.2.2
 	# The host: nothing, its listener and a ping of the gateway neither;
 	# another guest on the bridge (H) neither: its port to no other.
-	echo "TT_HOST='$(tt_probe 2049 10.83.87.1)'" >> "$W/res"
+	echo "TT_HOST='$(tt_drop 2049 10.83.87.1)'" >> "$W/res"
 	said TT_GW 'reach "$T" 10.83.87.1'
 	said TT_GUEST 'reach "$T" 10.83.87.6'
 	# A source not its own (.7 from its port): the pins drop it.
 	at "$T" ip addr add 10.83.87.7/24 dev tt0 &&
 	    at "$T" ip route replace default via 10.83.87.1 src 10.83.87.7 ||
 	    setup_no
-	echo "TT_SPOOF='$(tt_probe 2049)'" >> "$W/res"
+	echo "TT_SPOOF='$(tt_drop 2049)'" >> "$W/res"
 	at "$T" ip route replace default via 10.83.87.1 src 10.83.87.191
 	at "$T" ip addr del 10.83.87.7/24 dev tt0
 	# The table flushed, the heal's lay (H's last forward reached

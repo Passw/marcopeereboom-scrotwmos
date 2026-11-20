@@ -1198,8 +1198,9 @@ else
 	    "'${N1KEYS:-}', NICs '${N1NICS:-}' (${N1ADDR:-?}), swmu" \
 	    "'${N1PORTS:-}'"
 fi
+# n1's two ports, and ttvm's, pinned always (vmnat's ttvm_pin).
 if echo "${N1LAID:-}" | grep -q '1 forward' &&
-    echo "${N1LAID:-}" | grep -q '2 guests pinned'; then
+    echo "${N1LAID:-}" | grep -q '3 guests pinned'; then
 	pass "net: vmnat laid n1's forward and pinned both its ports"
 else
 	cat "$W/vmnat.out"

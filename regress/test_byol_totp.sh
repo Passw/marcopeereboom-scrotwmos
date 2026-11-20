@@ -71,7 +71,7 @@ EVLOG=/sys/kernel/security/tpm0/binary_bios_measurements
 # A box's /sys may be a namespace's, with no securityfs on it.
 [ -r $EVLOG ] || mount -t securityfs none /sys/kernel/security 2>/dev/null
 [ -r $EVLOG ] || skip "no TPM event log"
-for t in cryptsetup sfdisk mkfs.vfat script losetup; do
+for t in cryptsetup sfdisk mkfs.vfat mkfs.xfs dmsetup script losetup; do
 	command -v $t > /dev/null 2>&1 || skip "no $t"
 done
 
@@ -80,6 +80,8 @@ L=
 RTC=
 cleanup() {
 	umount "$W/esp" 2>/dev/null
+	"$SW" store close rtest "$W/st" 2>/dev/null
+	cryptsetup close rtest 2>/dev/null
 	[ -z "$RTC" ] || umount "$RTC" 2>/dev/null
 	[ -z "$L" ] || losetup -d "$L" 2>/dev/null
 	for d in usr/lib etc; do umount "/$d" 2>/dev/null; done
@@ -104,7 +106,8 @@ cp "$STUB" /usr/lib/scrotwmos/build/swmstub/byolstub.efi
 echo 'ttest:x:4242:4242::/:/bin/false' >> /etc/passwd
 echo 'ttest:!:20000::::::' >> /etc/shadow
 
-truncate -s 128M "$W/disk.img"
+# p2 the store's LUKS2 (an XFS 300 MiB at least, its root image's too).
+truncate -s 400M "$W/disk.img"
 L=$(losetup -fP --show "$W/disk.img") || skip "no loop device"
 printf 'label: gpt\n,32M,U\n,,L\n' | sfdisk -q "$L"
 partx -u "$L" 2>/dev/null
@@ -112,6 +115,14 @@ mkfs.vfat -n ESP "${L}p1" > /dev/null
 U=$(cat /proc/sys/kernel/random/uuid)
 printf '%s' "$P" | cryptsetup luksFormat -q --type luks2 --pbkdf pbkdf2 \
     --pbkdf-force-iterations 1000 --uuid "$U" "${L}p2" --key-file -
+# The root: byol's, an image in the store on p2's LUKS2 (swmtool store
+# make, the install's), mapped (rtest-root) for preboot make, which reads
+# its key, the disk key, from that mapping.
+mkdir -p "$W/st"
+printf '%s' "$P" | cryptsetup open --key-file - "${L}p2" rtest &&
+    "$SW" store make /dev/mapper/rtest rtest "$W/st" \
+    "$(cat /proc/sys/kernel/random/uuid)" > "$W/make.log" 2>&1 ||
+    { sed 's/^/    /' "$W/make.log"; skip "no store on the root"; }
 echo "root=/dev/mapper/x rd.luks.uuid=$U" > /etc/kernel/cmdline
 mkdir -p "$W/esp"
 mount "${L}p1" "$W/esp"
@@ -195,6 +206,8 @@ drive() {
 
 printf '%s\n' "$P" | "$SW" preboot make "$E" ttest "${L}p2" > "$W/a.log" 2>&1 ||
     { sed 's/^/    /' "$W"/a.log; fail "A"; tally_done; }
+"$SW" store close rtest "$W/st" && cryptsetup close rtest ||
+    { fail "the root not closed after preboot make"; tally_done; }
 # byol's keys.wrap carries the dom0 TOTP mark too, off, under its own
 # disk key: as the dom0 stub would check it.
 M=$(SWM_WPASS1="$P" "$MK" -t "$E/EFI/scrotwmos" ttest 2>&1)

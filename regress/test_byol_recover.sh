@@ -148,9 +148,10 @@ printf '%s' "$P" | cryptsetup open --key-file - "${L}p2" rtest &&
     "$SW" store make /dev/mapper/rtest rtest "$W/st" \
     "$(cat /proc/sys/kernel/random/uuid)" > "$W/make.log" 2>&1 &&
     dmsetup table --showkeys rtest-root | LC_ALL=C awk '{
-    h = "0123456789abcdef"; for (i = 1; i < length($5); i += 2)
-    printf "%c", (index(h, substr($5, i, 1)) - 1) * 16 +
-    index(h, substr($5, i + 1, 1)) - 1 }' > "$W/root.key" &&
+    h = "0123456789abcdef"; for (i = 1; i < length($5); i += 2) {
+    x = (index(h, substr($5, i, 1)) - 1) * 16
+    printf "%c", x + index(h, substr($5, i + 1, 1)) - 1 } }' \
+    > "$W/root.key" &&
     [ "$(wc -c < "$W/root.key")" -eq 64 ] ||
     { sed 's/^/    /' "$W/make.log"; skip "no store on the root"; }
 echo "root=/dev/mapper/x rd.luks.uuid=$U" > /etc/kernel/cmdline
