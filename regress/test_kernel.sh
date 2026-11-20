@@ -104,10 +104,10 @@ HALTTEST="$ROOT/build/regress/test_vmm_halt"
 VMM_OK=0
 [ -e /dev/kvm ] && [ -x "$VMM" ] && VMM_OK=1
 # Five always-run artifact asserts (the fifth is the in-process signify
-# verifier) and eighty-one over swm-vmm; the qemu boot leg (hello plus
+# verifier) and eighty over swm-vmm; the qemu boot leg (hello plus
 # the W^X verdict, two) and the PCI reference boots (two) need qemu;
 # the qemu wire leg (three) only stands in where swm-vmm cannot run.
-PLAN=$((90 + (1 - VMM_OK) * 3))
+PLAN=$((89 + (1 - VMM_OK) * 3))
 [ -n "$QEMU" ] || skip_note "no qemu system emulator for $ARCH" 2
 
 # Boot the blob; arch decides machine, console, and accelerator.
@@ -479,22 +479,19 @@ else
 			fail "swm-vmm refused -T with $_x for the wrong reason"
 		fi
 	done
-	# A client's -N address makes its MAC: none, or one that would make
-	# the trunk's (0.0.0.1) or a plan-less guest's (0.0.0.2), is refused
-	# before the device.
-	for _a in "0.0.0.0:no client address first" \
-	    "0.0.0.1:its MAC would be the trunk" \
-	    "0.0.0.2:its MAC would be the trunk"; do
-		_ip=${_a%%:*}
-		if timeout 30 "$VMM" -n 9 -N "$_ip::100.64.0.1:255.255.255.252" \
+	# A client's -N address is inside the client block, or its MAC
+	# could be the trunk's: one outside is refused before the device.
+	for _a in 0.0.0.1 10.0.0.2; do
+		if timeout 30 "$VMM" -n 9 -N "$_a::100.64.0.1:255.255.255.252" \
 		    -d "$OUT" -t 1 9< /dev/null < /dev/null \
 		    > "$WORK/vmm-N.log" 2>&1; then
-			fail "swm-vmm accepted -N $_ip"
-		elif grep -q -- "-N $_ip::.*: ${_a#*:}" "$WORK/vmm-N.log"; then
-			pass "swm-vmm refuses -N $_ip: ${_a#*:}"
+			fail "swm-vmm accepted -N $_a"
+		elif grep -q -- "-N $_a::.*: no client address first" \
+		    "$WORK/vmm-N.log"; then
+			pass "swm-vmm refuses -N $_a, outside the client block"
 		else
 			tail -2 "$WORK/vmm-N.log" | sed 's/^/    /'
-			fail "swm-vmm refused -N $_ip for the wrong reason"
+			fail "swm-vmm refused -N $_a for the wrong reason"
 		fi
 	done
 	# The clients' resolver (-D, 3c): one address, and only beside -T.

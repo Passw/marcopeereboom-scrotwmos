@@ -43,8 +43,8 @@
 #include <unistd.h>
 
 #define TTD_CLIENT_MS	2000	/* a client's message, whole; its answer */
-/* A message: its command, a place's password and an SMB account's. */
-#define TTD_MSG		(TTD_LINE + 2 * KEYS_PLACE_PASS_MAX + 3)
+/* A message: its command and a place's password. */
+#define TTD_MSG		(TTD_LINE + KEYS_PLACE_PASS_MAX + 2)
 #define TTD_CLIENTS	4	/* read at once; the listen's backlog too */
 
 static volatile sig_atomic_t	quit;
@@ -72,8 +72,7 @@ static struct ttd_client	clients[TTD_CLIENTS];
  * said.
  */
 static pid_t
-ttd_place_start(int dfd, int pfd, int reach, uint32_t kind, uint32_t place,
-    int *bus)
+ttd_place_start(int pfd, int *bus)
 {
 	struct tt_child	c;
 	pid_t		pid;
@@ -81,15 +80,11 @@ ttd_place_start(int dfd, int pfd, int reach, uint32_t kind, uint32_t place,
 	*bus = -1;
 	if (tt_child_fork(&c, 1) != 0)
 		return (-1);
-	pid = tt_child_job(&c, dfd, pfd, bus);
+	pid = tt_child_job(&c, pfd, bus);
 	tt_child_end(&c);
 	return (pid);
 }
 
-static void
-ttd_place_end(void)
-{
-}
 
 static void
 ttd_signal(int sig)
@@ -174,7 +169,7 @@ ttd_end(struct ttd_client *c)
 	c->fd = -1;
 	free(c->ans);
 	c->ans = NULL;
-	explicit_bzero(c->msg, TTD_MSG);	/* a place's passwords */
+	explicit_bzero(c->msg, TTD_MSG);	/* a place's password */
 }
 
 /*
@@ -303,7 +298,6 @@ main(int argc, char *argv[])
 {
 	struct tt_byol		b = {
 		.place_start = ttd_place_start,
-		.place_end = ttd_place_end,
 		.trim = 1,
 		.quit = &quit,
 	};

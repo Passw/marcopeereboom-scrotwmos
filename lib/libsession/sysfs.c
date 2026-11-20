@@ -20,7 +20,13 @@
 #include "lib/libsession/beneath.h"
 #include "lib/libcompat/strl.h"
 
+#include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/sysmacros.h>
+
+#include <linux/btrfs.h>	/* BTRFS_IOC_FS_INFO */
+#include <linux/magic.h>	/* BTRFS_SUPER_MAGIC */
 
 #include <dirent.h>
 #include <errno.h>
@@ -157,6 +163,126 @@ sys_disk_of(const char *sysroot, const char *name, char *out)
 
 	return (snprintf(p, sizeof(p), "%s/%s/..", sysroot, name) <
 	    (int)sizeof(p) && realpath(p, out) != NULL ? 0 : -1);
+}
+
+/*
+ * dev's disks into out from *n on (sys_fd_disks), depth the chain's
+ * length so far: a mapping walked into its slaves, a loop device into
+ * its backing file's device, a partition up to its disk.
+ */
+static int
+dev_disks(dev_t dev, char out[][PATH_MAX], size_t max, size_t *n,
+    int depth)
+{
+	struct dirent	*de;
+	struct stat	 sb;
+	DIR		*d;
+	char		 dir[sizeof("/sys/class/block/") + NAME_MAX];
+	char		 p[PATH_MAX], name[NAME_MAX + 1], line[PATH_MAX];
+	unsigned int	 maj, min;
+	int		 rc = 0, any = 0;
+
+	if (depth > 8)
+		return (-1);
+	if (sys_block_name(major(dev), minor(dev), name, sizeof(name)) != 0)
+		return (0);		/* no block device: no disk */
+	(void)snprintf(dir, sizeof(dir), "/sys/class/block/%s", name);
+	(void)snprintf(p, sizeof(p), "%s/slaves", dir);
+	if ((d = opendir(p)) != NULL) {
+		while (rc == 0 && (de = readdir(d)) != NULL) {
+			if (de->d_name[0] == '.')
+				continue;
+			any = 1;
+			(void)snprintf(p, sizeof(p), "/sys/class/block/%s",
+			    de->d_name);
+			if (sys_line(p, "dev", line, sizeof(line)) != 0 ||
+			    sscanf(line, "%u:%u", &maj, &min) != 2)
+				rc = -1;
+			else
+				rc = dev_disks(makedev(maj, min), out, max, n,
+				    depth + 1);
+		}
+		(void)closedir(d);
+		if (any || rc != 0)
+			return (rc);
+	}
+	if (sys_line(dir, "loop/backing_file", line, sizeof(line)) == 0 &&
+	    line[0] != '\0')
+		return (stat(line, &sb) == 0 ? dev_disks(sb.st_dev, out, max,
+		    n, depth + 1) : -1);
+	(void)snprintf(p, sizeof(p), "%s/partition", dir);
+	if (access(p, F_OK) == 0) {
+		if (sys_disk_of("/sys/class/block", name, line) != 0)
+			return (-1);
+	} else if (realpath(dir, line) == NULL)
+		return (-1);
+	for (maj = 0; maj < *n; maj++)
+		if (strcmp(out[maj], line) == 0)
+			return (0);
+	if (*n >= max)
+		return (-1);
+	(void)strlcpy(out[(*n)++], line, PATH_MAX);
+	return (0);
+}
+
+/* A btrfs's members (fd on it), each walked by dev_disks.  0, or -1. */
+static int
+btrfs_disks(int fd, char out[][PATH_MAX], size_t max, size_t *n)
+{
+	struct btrfs_ioctl_fs_info_args	 fi;
+	struct dirent			*de;
+	DIR				*d;
+	char				 p[PATH_MAX], line[32];
+	unsigned int			 maj, min;
+	int				 rc = 0, any = 0, i, rfd;
+
+	/* The ioctl needs an open file, not an O_PATH one: its own. */
+	memset(&fi, 0, sizeof(fi));
+	if ((rfd = openat(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return (-1);
+	i = ioctl(rfd, BTRFS_IOC_FS_INFO, &fi);
+	(void)close(rfd);
+	if (i != 0)
+		return (-1);
+	(void)snprintf(p, sizeof(p), "/sys/fs/btrfs/");
+	for (i = 0; i < BTRFS_FSID_SIZE; i++)
+		(void)snprintf(p + strlen(p), sizeof(p) - strlen(p), "%s%02x",
+		    i == 4 || i == 6 || i == 8 || i == 10 ? "-" : "",
+		    fi.fsid[i]);
+	(void)strlcat(p, "/devices", sizeof(p));
+	if ((d = opendir(p)) == NULL)
+		return (-1);
+	while (rc == 0 && (de = readdir(d)) != NULL) {
+		if (de->d_name[0] == '.')
+			continue;
+		any = 1;
+		(void)snprintf(p, sizeof(p), "/sys/class/block/%s",
+		    de->d_name);
+		if (sys_line(p, "dev", line, sizeof(line)) != 0 ||
+		    sscanf(line, "%u:%u", &maj, &min) != 2)
+			rc = -1;
+		else
+			rc = dev_disks(makedev(maj, min), out, max, n, 1);
+	}
+	(void)closedir(d);
+	return (any ? rc : -1);
+}
+
+int
+sys_fd_disks(int fd, char out[][PATH_MAX], size_t max, size_t *n)
+{
+	struct statfs	sf;
+	struct stat	sb;
+
+	*n = 0;
+	if (fstatfs(fd, &sf) != 0)
+		return (-1);
+	/* A btrfs's own device is no block device: its members are. */
+	if (sf.f_type == BTRFS_SUPER_MAGIC)
+		return (btrfs_disks(fd, out, max, n));
+	if (fstat(fd, &sb) != 0)
+		return (-1);
+	return (dev_disks(sb.st_dev, out, max, n, 0));
 }
 
 int

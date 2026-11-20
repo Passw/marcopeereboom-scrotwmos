@@ -33,7 +33,7 @@
 #include "lib/libtt/byol.h"
 #include "lib/libtt/child.h"
 #include "lib/libsession/mon_points.h"	/* points_hour_parse */
-#include "lib/libsession/mon_place.h"	/* place_net_parse */
+#include "lib/libkeys/keys.h"		/* KEYS_PLACE_PASS_MAX */
 #include "lib/libsession/session.h"	/* SESSION_POINTS_ROOT */
 #include "bin/ttd/ttd.h"
 
@@ -79,15 +79,9 @@ tt_signal(int sig)
 }
 
 static pid_t
-tt_place_start(int dfd, int pfd, int reach, uint32_t kind, uint32_t place,
-    int *bus)
+tt_place_start(int pfd, int *bus)
 {
-	return (tt_child_job(&child, dfd, pfd, bus));
-}
-
-static void
-tt_place_end(void)
-{
+	return (tt_child_job(&child, pfd, bus));
 }
 
 static void
@@ -274,7 +268,6 @@ main(int argc, char *argv[])
 	};
 	struct tt_byol		 b = {
 		.place_start = tt_place_start,
-		.place_end = tt_place_end,
 		.quit = &quit,
 	};
 	struct sigaction	 sa;

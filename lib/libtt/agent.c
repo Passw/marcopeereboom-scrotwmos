@@ -16,20 +16,23 @@
 
 /*
  * agent.c -- a place mounted for serve.c, whoever hosts it (agent.h): the
- * ttvm's /init or a place child on the metal.  A USB place is the file system
+ * ttvm's /init or byol's place child.  A USB place is the file system
  * whose UUID MOUNT names on the host's place disk or one of its
  * partitions, mounted at the host's mnt nosuid, nodev, noexec; the place
  * is the directory below it MOUNT names, reached with no symlink and not
- * above the mount.  NFS and SMB places are the kernel's own mount.
+ * above the mount.  NFS and SMB places are the kernel's own mount; a
+ * directory place, byol's, the host's dir (the user's own mount).
  */
 
 #include <sys/mount.h>
+#include <sys/statfs.h>
 #include <sys/stat.h>
 
 #include <dirent.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/magic.h>	/* NFS_SUPER_MAGIC, CIFS_, SMB2_ */
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -149,6 +152,8 @@ mount_usb(const struct agent_host *h, const struct backup_mount *m,
 	DIR		*d = NULL;
 	int		 n = 0, first = 1;
 
+	if (h->disk == NULL)
+		return (BACKUP_BAD);	/* a host with no disk place */
 	if (h->disk(disk, sizeof(disk)) != 0)
 		return (BACKUP_ABSENT);
 	/* The whole disk first, then each partition sysfs lists under it. */
@@ -191,13 +196,14 @@ unsigned
 agent_mount(const struct agent_host *h, const struct backup_mount *m,
     char uuid[BACKUP_UUID_TEXT], int *dfd, int *net)
 {
+	struct statfs	sf;
 	unsigned long	mf = MS_NOSUID | MS_NODEV | MS_NOEXEC;
 	unsigned	code;
 
 	/* Read-only: the journal's replay is the kernel's, nothing else. */
 	if (m->flags & BACKUP_MOUNT_RO)
 		mf |= MS_RDONLY;
-	*net = m->kind == BACKUP_NFS || m->kind == BACKUP_SMB;
+	*net = 0;
 	if (m->kind == BACKUP_DIR)
 		code = h->dir != NULL ? h->dir(h, m, mf) : BACKUP_BAD;
 	else
@@ -205,6 +211,15 @@ agent_mount(const struct agent_host *h, const struct backup_mount *m,
 		    mount_net(h, m, mf);
 	if (code == BACKUP_OK)
 		code = place_dir(h, m->path, place_make_mode(m->flags), dfd);
+	/* The mount's own file system says how a copy is published. */
+	if (code == BACKUP_OK) {
+		if (fstatfs(*dfd, &sf) != 0)
+			code = BACKUP_IO;
+		else
+			*net = sf.f_type == NFS_SUPER_MAGIC ||
+			    sf.f_type == CIFS_SUPER_MAGIC ||
+			    sf.f_type == SMB2_SUPER_MAGIC;
+	}
 	return (code);
 }
 

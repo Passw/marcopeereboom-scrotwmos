@@ -47,7 +47,7 @@
 #include <unistd.h>
 
 #include "installer/appliance.h"
-#include "lib/libsession/mon_place.h"	/* place_net_parse */
+#include "lib/libsession/mon_place.h"	/* place_dir_parse */
 #include "installer/ct.h"
 #include "lib/libsession/gpu.h"
 #include "lib/libsession/helper.h"
@@ -795,6 +795,8 @@ cmd_tt(int argc, char **argv)
 	struct sockaddr_un		 sun;
 	char				 buf[8192], last[16] = "";
 	char				*pass = NULL;
+	char				 addr[KEYS_PLACE_ADDR_MAX];
+	const char			*why;
 	size_t				 i, len = 0;
 	ssize_t				 n;
 	int				 s, nl = 0, got = 0;
@@ -819,9 +821,9 @@ cmd_tt(int argc, char **argv)
 	 */
 	if (strcmp(argv[1], "place") == 0) {
 		(void)setvbuf(stdin, NULL, _IONBF, 0);
-		if (argv[2][0] != '/') {
-			warnx("tt place: %s: a place is a directory you "
-			    "mounted", argv[2]);
+		if (place_dir_parse(argv[2], "", addr, sizeof(addr), &why) !=
+		    0) {
+			warnx("tt place: %s: %s", argv[2], why);
 			return (2);
 		}
 		if ((pass = appliance_ask_password("the place")) == NULL)

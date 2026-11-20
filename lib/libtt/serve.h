@@ -34,7 +34,8 @@ void	serve(int port, const struct agent_host *ah);
 /*
  * agent.c's: the place m names mounted (read-only with BACKUP_MOUNT_RO),
  * its directory open into *dfd (place_open, made with BACKUP_MOUNT_MAKE),
- * a USB place's UUID into uuid; *net 1 for NFS and SMB (no
+ * a USB place's UUID into uuid; *net 1 when the directory is on NFS or
+ * SMB, by its file system, whatever the place's kind (no
  * RENAME_NOREPLACE there).  m's fields are NUL-ended, its kind and
  * flags known.  A BACKUP_* code.
  */

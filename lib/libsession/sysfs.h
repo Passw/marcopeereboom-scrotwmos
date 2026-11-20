@@ -23,6 +23,9 @@
 #ifndef _SYSFS_H_
 #define _SYSFS_H_
 
+#include <sys/types.h>
+
+#include <limits.h>
 #include <stddef.h>
 
 /*
@@ -72,6 +75,17 @@ int	sys_disk_of(const char *sysroot, const char *name, char *out);
  */
 int	sys_block_name(unsigned int maj, unsigned int min, char *out,
 	    size_t len);
+
+/*
+ * The whole disks under the file system fd is on, each disk's
+ * /sys/class/block directory resolved (sys_disk_of's), into
+ * out[0..max): *n of them.  Its block device, or each member of a
+ * btrfs, walked through its mappings' slaves and its loop devices'
+ * backing files.  One with no block device (NFS's, SMB's) has none.  0,
+ * or -1 (a chain too deep, more than max, or a btrfs not read).
+ */
+#define SYS_DEV_DISKS		8
+int	sys_fd_disks(int fd, char out[][PATH_MAX], size_t max, size_t *n);
 
 /* DRM's character major, and its render nodes' minors (Linux). */
 #define SYS_DRM_MAJOR		226

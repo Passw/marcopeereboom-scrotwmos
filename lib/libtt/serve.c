@@ -42,7 +42,7 @@ static int	lock_fd = -1;
 static int	src_fd = -1;		/* the point */
 static unsigned	probe;
 static int	ro;		/* MOUNT's BACKUP_MOUNT_RO: nothing written */
-static int	netpub;		/* NFS and SMB: no RENAME_NOREPLACE there */
+static int	netpub;		/* on NFS or SMB: no RENAME_NOREPLACE */
 /* The copies at MOUNT, and those published since: any other is a writer's. */
 static char	*known;
 static size_t	 nknown, known_max;

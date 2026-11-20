@@ -1824,6 +1824,46 @@ sess_path_test(void)
 }
 
 /*
+ * byol's place, a directory (place_dir_parse): its address "dir:" and
+ * the path, the session's below it, one slash between; no ".", no "..",
+ * not from "/", a newline, or no room refused.  dom0's parse keeps a
+ * path a disk's (1), never a directory.
+ */
+static void
+dir_parse_test(void)
+{
+	char		 a[64], u[KEYS_PLACE_USER_MAX];
+	const char	*why;
+	uint32_t	 k = 0;
+
+	tally_check(place_dir_parse("/mnt/nas", "", a, sizeof(a), &why) ==
+	    0 && strcmp(a, "dir:/mnt/nas") == 0 &&
+	    place_dir_parse("/mnt/nas", "ab", a, sizeof(a), &why) == 0 &&
+	    strcmp(a, "dir:/mnt/nas/ab") == 0 &&
+	    place_dir_parse("/mnt/nas/", "ab", a, sizeof(a), &why) == 0 &&
+	    strcmp(a, "dir:/mnt/nas/ab") == 0,
+	    "dir parse: its address, the session's below, one slash");
+	tally_check(place_dir_parse("/mnt/..", "", a, sizeof(a), &why) ==
+	    -1 && place_dir_parse("/mnt/.", "", a, sizeof(a), &why) == -1 &&
+	    place_dir_parse("/../x", "", a, sizeof(a), &why) == -1 &&
+	    place_dir_parse("/a/./b", "", a, sizeof(a), &why) == -1 &&
+	    place_dir_parse("/mnt//nas", "", a, sizeof(a), &why) == -1 &&
+	    place_dir_parse("mnt/nas", "", a, sizeof(a), &why) == -1 &&
+	    strcmp(why, PLACE_DIR_ONLY) == 0 &&
+	    place_dir_parse("/a\nb", "", a, sizeof(a), &why) == -1 &&
+	    place_dir_parse("/mnt/..x", "", a, sizeof(a), &why) == 0,
+	    "dir parse: \".\", \"..\", an empty name, not from /, a newline "
+	    "refused; ..x a name");
+	tally_check(place_dir_parse("/0123456789", "", a, 16, &why) == 0 &&
+	    place_dir_parse("/0123456789", "", a, 15, &why) == -1,
+	    "dir parse: room for it and its NUL, not one less");
+	tally_check(place_net_parse("/dev/sdb", "", &k, a, sizeof(a), u,
+	    sizeof(u), &why) == 1 && place_net_parse("/var/place.img", "",
+	    &k, a, sizeof(a), u, sizeof(u), &why) == 1,
+	    "net parse: a path is dom0's disk, never a directory");
+}
+
+/*
  * A session's record (doc/design-libtt.md): stored in its directory
  * under its own master and loaded back; copied into another session's
  * directory, or loaded under another world's master, it does not open;
@@ -1981,13 +2021,14 @@ main(void)
 	time_t		t0;
 	int		rc, pfd;
 
-	tally_plan(87);
+	tally_plan(91);
 	printf("the copy child against an agent of the test's own:\n");
 	(void)signal(SIGPIPE, SIG_IGN);
 	cage_test();
 	out_take_test();
 	rec_test();
 	sess_path_test();
+	dir_parse_test();
 
 	/* The scripted agent's record: its newest copy is C1. */
 	memset(hk, 0x42, sizeof(hk));

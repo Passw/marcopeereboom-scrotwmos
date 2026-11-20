@@ -24,14 +24,16 @@
 #include "lib/libtt/child.h"
 #include "lib/libtt/agent.h"
 #include "lib/libtt/serve.h"
-#include "lib/libsession/backup_vm.h"	/* backup_disk_name */
 #include "lib/libcompat/closefrom.h"
 #include "lib/libcompat/mount_api.h"
+#include "lib/libcompat/strl.h"
+#include "lib/libsession/sysfs.h"	/* sys_fd_disks */
 
-#include <linux/openat2.h>
+#include <linux/magic.h>	/* the file systems a place may be on */
 
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
@@ -48,19 +50,9 @@
 #include <unistd.h>
 
 #define CHILD_MNT	"/run/swm-place"
-#define CHILD_DISK	32
+#define CHILD_DEPTH	64		/* a place path's directories, most */
 
-static char	child_disk[CHILD_DISK];
 static int	child_point = -1;
-
-static int
-child_disk_name(char *out, size_t len)
-{
-	if (child_disk[0] == '\0' ||
-	    (size_t)snprintf(out, len, "%s", child_disk) >= len)
-		return (-1);
-	return (0);
-}
 
 /* The job's point, a copy's source, once; none: OK, no source. */
 static unsigned
@@ -72,36 +64,161 @@ child_point_fd(int *src)
 }
 
 /*
+ * fd's mount id, or 0.
+ */
+static uint64_t
+child_mnt_id(int fd)
+{
+	struct statx	sx;
+
+	if (statx(fd, "", AT_EMPTY_PATH, STATX_MNT_ID, &sx) != 0 ||
+	    (sx.stx_mask & STATX_MNT_ID) == 0)
+		return (0);
+	return (sx.stx_mnt_id);
+}
+
+/*
+ * path walked from "/" a name at a time, no symlink taken, into *fd
+ * (O_PATH): every directory on the way that is not on the place's own
+ * mount root's and writable by root alone, so no user can put a mount or
+ * another directory at path later (a FUSE mount of theirs would take
+ * root's copies).  The place's mount is the last directory's; one the
+ * root's own is the user's mount not there.  A BACKUP_* code, said.
+ */
+static unsigned
+child_walk(const char *path, int *fd)
+{
+	struct stat	 sb[CHILD_DEPTH];
+	char		 p[PATH_MAX], *c, *next;
+	uint64_t	 root, mnt[CHILD_DEPTH + 1];
+	size_t		 n = 0, i;
+	int		 d, e;
+
+	if (strlcpy(p, path, sizeof(p)) >= sizeof(p) || p[0] != '/' ||
+	    (d = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return (BACKUP_BAD);
+	root = child_mnt_id(d);
+	for (c = p + 1; c != NULL && *c != '\0'; c = next) {
+		if ((next = strchr(c, '/')) != NULL)
+			*next++ = '\0';
+		if (n == CHILD_DEPTH) {
+			(void)close(d);
+			return (BACKUP_BAD);
+		}
+		if (fstat(d, &sb[n]) != 0 || (mnt[n] = child_mnt_id(d)) == 0) {
+			(void)close(d);
+			return (BACKUP_IO);
+		}
+		n++;
+		if (strcmp(c, "..") == 0 || strcmp(c, ".") == 0) {
+			(void)close(d);
+			return (BACKUP_BAD);
+		}
+		if ((e = openat(d, c, O_PATH | O_DIRECTORY | O_NOFOLLOW |
+		    O_CLOEXEC)) < 0) {
+			e = errno;
+			(void)close(d);
+			/* Gone: a mount not there; a link or a file: not. */
+			if (e == ENOENT) {
+				warnx("place: %s: not mounted", path);
+				return (BACKUP_ABSENT);
+			}
+			errno = e;
+			warn("place: %s: %s", path, e == ELOOP ? "a symlink on "
+			    "its way" : c);
+			return (BACKUP_REFUSED);
+		}
+		(void)close(d);
+		d = e;
+	}
+	if (root == 0 || (mnt[n] = child_mnt_id(d)) == 0 || mnt[n] == root) {
+		(void)close(d);
+		warnx("place: %s: not mounted", path);
+		return (BACKUP_ABSENT);
+	}
+	for (i = 0; i < n; i++)
+		if (mnt[i] != mnt[n] && (sb[i].st_uid != 0 ||
+		    (sb[i].st_mode & (S_IWGRP | S_IWOTH)) != 0)) {
+			(void)close(d);
+			warnx("place: %s: a directory on its way is not "
+			    "root's alone", path);
+			return (BACKUP_REFUSED);
+		}
+	*fd = d;
+	return (BACKUP_OK);
+}
+
+/*
+ * Is the place's file system one a copy may go to: a disk's or a
+ * network's, never RAM's, the kernel's or a user's FUSE; a disk's not the
+ * root's, which holds the store and the ESP.  A BACKUP_* code, said.
+ */
+static unsigned
+child_fs_ok(const char *path, int fd)
+{
+	char		 dd[SYS_DEV_DISKS][PATH_MAX];
+	char		 rd[SYS_DEV_DISKS][PATH_MAX];
+	struct statfs	 sf;
+	size_t		 nd, nr, i, j;
+	int		 rfd, r;
+
+	if (fstatfs(fd, &sf) != 0)
+		return (BACKUP_IO);
+	switch (sf.f_type) {
+	case NFS_SUPER_MAGIC:
+	case CIFS_SUPER_MAGIC:
+	case SMB2_SUPER_MAGIC:
+		return (BACKUP_OK);
+	case XFS_SUPER_MAGIC:
+	case EXT4_SUPER_MAGIC:
+	case BTRFS_SUPER_MAGIC:
+	case MSDOS_SUPER_MAGIC:
+	case EXFAT_SUPER_MAGIC:
+		break;
+	default:
+		warnx("place: %s: not a disk's or a network's file system",
+		    path);
+		return (BACKUP_REFUSED);
+	}
+	/* A disk's: found, each of a btrfs's too, and none the root's. */
+	if ((rfd = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC)) < 0)
+		return (BACKUP_IO);
+	r = sys_fd_disks(fd, dd, SYS_DEV_DISKS, &nd) != 0 ||
+	    sys_fd_disks(rfd, rd, SYS_DEV_DISKS, &nr) != 0;
+	(void)close(rfd);
+	if (r || nd == 0 || nr == 0) {
+		warnx("place: %s: its disk not found", path);
+		return (BACKUP_REFUSED);
+	}
+	for (i = 0; i < nd; i++)
+		for (j = 0; j < nr; j++)
+			if (strcmp(dd[i], rd[j]) == 0) {
+				warnx("place: %s: on the disk the store is on",
+				    path);
+				return (BACKUP_REFUSED);
+			}
+	return (BACKUP_OK);
+}
+
+/*
  * A directory place (BACKUP_DIR): the directory m->addr names (the one
- * the user mounted, or its session's below it), opened with no symlink
- * taken, on a mount not the root's (the user's mount: not mounted, the
- * place ABSENT, its points kept here), cloned by that fd and put at
- * h->mnt with mf's flags: no path walked twice.  A BACKUP_* code.
+ * the user mounted, or its session's below it), walked to (child_walk),
+ * on a file system a copy may go to (child_fs_ok), cloned by that fd and
+ * put at h->mnt with mf's flags: no path walked twice.  A BACKUP_* code.
  */
 static unsigned
 child_dir(const struct agent_host *h, const struct backup_mount *m,
     unsigned long mf)
 {
-	struct open_how		how;
 	struct mount_attr	attr;
-	struct statx		sx, rx;
+	unsigned		code;
 	int			fd, tfd;
 
-	if (m->addr[0] != '/')
-		return (BACKUP_BAD);
-	memset(&how, 0, sizeof(how));
-	how.flags = O_PATH | O_DIRECTORY | O_CLOEXEC;
-	how.resolve = RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS;
-	if ((fd = (int)syscall(SYS_openat2, AT_FDCWD, m->addr, &how,
-	    sizeof(how))) < 0)
-		return (BACKUP_ABSENT);
-	if (statx(fd, "", AT_EMPTY_PATH, STATX_MNT_ID, &sx) != 0 ||
-	    statx(AT_FDCWD, "/", 0, STATX_MNT_ID, &rx) != 0 ||
-	    (sx.stx_mask & rx.stx_mask & STATX_MNT_ID) == 0 ||
-	    sx.stx_mnt_id == rx.stx_mnt_id) {
+	if ((code = child_walk(m->addr, &fd)) != BACKUP_OK)
+		return (code);
+	if ((code = child_fs_ok(m->addr, fd)) != BACKUP_OK) {
 		(void)close(fd);
-		warnx("place: %s: not mounted", m->addr);
-		return (BACKUP_ABSENT);
+		return (code);
 	}
 	tfd = open_tree(fd, "", OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC |
 	    AT_EMPTY_PATH);
@@ -126,11 +243,10 @@ child_dir(const struct agent_host *h, const struct backup_mount *m,
 static const struct agent_host	child_host = {
 	.mnt = CHILD_MNT,
 	.dir = child_dir,
-	.disk = child_disk_name,
 	.point = child_point_fd,
 };
 
-/* The job off ctl: the disk's name, the bus, the point.  The bus, or -1. */
+/* The job off ctl: the bus, the point.  The bus, or -1. */
 static int
 child_take(int ctl)
 {
@@ -141,14 +257,15 @@ child_take(int ctl)
 	struct msghdr	 m;
 	struct iovec	 v;
 	struct cmsghdr	*h;
+	char		 b;
 	int		 fds[2] = { -1, -1 };
 	ssize_t		 n;
 	size_t		 nfd;
 
 	memset(&m, 0, sizeof(m));
 	memset(&c, 0, sizeof(c));
-	v.iov_base = child_disk;
-	v.iov_len = sizeof(child_disk) - 1;
+	v.iov_base = &b;
+	v.iov_len = 1;
 	m.msg_iov = &v;
 	m.msg_iovlen = 1;
 	m.msg_control = c.b;
@@ -161,8 +278,6 @@ child_take(int ctl)
 		return (-1);
 	nfd = (h->cmsg_len - CMSG_LEN(0)) / sizeof(int);
 	memcpy(fds, CMSG_DATA(h), (nfd > 2 ? 2 : nfd) * sizeof(int));
-	child_disk[n] = '\0';
-	child_disk[strcspn(child_disk, "\n")] = '\0';
 	child_point = fds[1];
 	return (fds[0]);
 }
@@ -178,10 +293,10 @@ child_harden(void)
 	(void)signal(SIGINT, SIG_DFL);
 	(void)signal(SIGPIPE, SIG_DFL);
 	/*
-	 * An SMB account's password passes by: no swap, no core of it.  Its
-	 * caller's end is its own (PDEATHSIG): no place held mounted after.
-	 * It stays root, CAP_SYS_ADMIN its mounts' and so all of root's: a
-	 * bug in its parse reaches the box, the key too (tt(8)'s cost).
+	 * No swap, no core of what it reads.  Its caller's end is its own
+	 * (PDEATHSIG): no place held mounted after.  It stays root,
+	 * CAP_SYS_ADMIN its mounts' and so all of root's: a bug in its parse
+	 * reaches the box, the key too (tt(8)'s cost).
 	 */
 	if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0 ||
 	    prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 ||
@@ -192,7 +307,7 @@ child_harden(void)
 	return (0);
 }
 
-/* The job in child_disk and child_point, served: no return. */
+/* The job on bus, its point child_point, served: no return. */
 static void __attribute__((__noreturn__))
 child_serve(int bus)
 {
@@ -277,7 +392,7 @@ fail:
 }
 
 pid_t
-tt_child_job(struct tt_child *c, int dfd, int pfd, int *bus)
+tt_child_job(struct tt_child *c, int pfd, int *bus)
 {
 	union {
 		struct cmsghdr	h;
@@ -286,7 +401,6 @@ tt_child_job(struct tt_child *c, int dfd, int pfd, int *bus)
 	struct msghdr	 m;
 	struct iovec	 v;
 	struct cmsghdr	*h;
-	char		 disk[CHILD_DISK] = "";
 	char		 nl[] = "\n";
 	int		 sv[2], fds[2], nfd;
 	pid_t		 pid;
@@ -300,10 +414,6 @@ tt_child_job(struct tt_child *c, int dfd, int pfd, int *bus)
 		warnx("place child: no child left for a job: run tt again");
 		return (-1);
 	}
-	if (dfd >= 0 && backup_disk_name(dfd, disk, sizeof(disk)) != 0) {
-		warnx("place child: the place's disk not named");
-		return (-1);
-	}
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
 		warn("place child: its bus");
 		return (-1);
@@ -313,9 +423,9 @@ tt_child_job(struct tt_child *c, int dfd, int pfd, int *bus)
 	nfd = pfd >= 0 ? 2 : 1;
 	memset(&m, 0, sizeof(m));
 	memset(&cm, 0, sizeof(cm));
-	/* One byte at least: a job with no disk is not an EOF. */
-	v.iov_base = disk[0] != '\0' ? disk : nl;
-	v.iov_len = disk[0] != '\0' ? strlen(disk) : 1;
+	/* One byte: a job is not an EOF. */
+	v.iov_base = nl;
+	v.iov_len = 1;
 	m.msg_iov = &v;
 	m.msg_iovlen = 1;
 	m.msg_control = cm.b;

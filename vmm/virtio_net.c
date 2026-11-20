@@ -160,8 +160,7 @@ struct txpend {
  * slot's next session gets the same MAC and address, which is why a
  * DEL must flush every state keyed on them.  A guest with no planned address
  * gets mac_client; the trunk, at the other end of every port, has its own.
- * No plan maps to either: swm-vmm refuses an -N address that would
- * (netip_addr).
+ * No plan maps to either: a plan is inside 100.64.0.0/10.
  */
 static const uint8_t mac_client[VNET_CFG_MAC_LEN] = {
 	0x02, 0x00, 0x00, 0x00, 0x00, 0x02

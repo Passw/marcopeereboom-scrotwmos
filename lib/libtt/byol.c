@@ -237,26 +237,28 @@ byol_vm_net(void *arg, uint32_t kind, int reach, int *busy, int *wait)
 	return (tm_place_net(kind, 1, SESSION_REACH_FULL));
 }
 
+/* A directory place's half: no disk of its own (monitor_tm_place). */
 static pid_t
 byol_vm_start(void *arg, int dfd, int pfd, int reach, uint32_t kind,
     uint32_t place, int *bus)
 {
 	*bus = -1;
-	return (front->place_start(dfd, pfd, reach, kind, place, bus));
+	if (dfd >= 0) {
+		warnx("place: a disk: byol's places are directories");
+		return (-1);
+	}
+	return (front->place_start(pfd, bus));
 }
 
+/* Nothing of the place's half outlives its child. */
 static void
 byol_vm_end(void *arg)
 {
-	front->place_end();
 }
 
-/* The place's half reaped: one whose job's child never ran ends here. */
 static void
 byol_vm_reaped(void *arg, int child)
 {
-	if (!child)
-		byol_vm_end(arg);
 }
 
 /*
@@ -628,11 +630,6 @@ byol_place(FILE *f, struct tt *t, const char *where, char *pass)
 
 	if (pass == NULL || pass[0] == '\0') {
 		fprintf(f, "refused: no password\n");
-		return (-1);
-	}
-	if (where[0] != '/') {
-		fprintf(f, "refused: %s: a place is a directory you mounted: "
-		    "tt place /<dir>\n", where);
 		return (-1);
 	}
 	if (tt_set(t, BYOL_SESSION, 0, HELPER_TM_PLACE, 0, 0, 0, where, pass,

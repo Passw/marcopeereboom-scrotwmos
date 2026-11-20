@@ -2272,7 +2272,8 @@ monitor_place_start(struct tt *t, struct tt_home *ms, int mode)
 	if (mode == PLACE_JOB_COPY &&
 	    (j.point_fd = monitor_place_point(t, sfd, rec, j.hour)) < 0)
 		goto out;		/* nothing new to copy: no VM */
-	if (net == TM_NET_NONE && (dfd = monitor_place_disk(t, ms, mode)) < 0)
+	if (rec->kind == KEYS_PLACE_USB &&
+	    (dfd = monitor_place_disk(t, ms, mode)) < 0)
 		goto out;		/* no disk to try: the round ends */
 	if (net == TM_NET_SWITCH)
 		t->place.disk = 0;	/* a network place has none */
@@ -4217,11 +4218,13 @@ monitor_place_keys_start(struct tt *t, const struct tt_home *h, char *pass,
 }
 
 /*
- * A network make's place, addr ("nfs:<IP>:/<export>" or
- * "smb://<account>@<IP>/<share>", place_net_parse, dom0's swmtool place
- * init's), into rec: its kind, address, an SMB account's user and its
- * password, cred.  Its network there (monitor_place_net): the host's
- * switch.  0, or -1 with the reason in *why.
+ * A make's place by its address, addr, into rec: dom0's network one
+ * ("nfs:<IP>:/<export>" or "smb://<account>@<IP>/<share>",
+ * place_net_parse, swmtool place init's), its kind, address, an SMB
+ * account's user and its password, cred, its network there
+ * (monitor_place_net) the host's switch; or byol's directory
+ * (dir_places, place_dir_parse), no network of its own.  0, or -1 with
+ * the reason in *why.
  */
 static int
 monitor_place_make_net(struct tt *t, struct tt_home *h, const char *addr,
@@ -4230,6 +4233,12 @@ monitor_place_make_net(struct tt *t, struct tt_home *h, const char *addr,
 	const char	*bad;
 	int		 r;
 
+	if (t->host.dir_places) {
+		rec->kind = KEYS_PLACE_DIR;
+		*net = TM_NET_NONE;
+		return (place_dir_parse(addr, "", rec->addr, sizeof(rec->addr),
+		    why));
+	}
 	if ((r = place_net_parse(addr, "", &rec->kind, rec->addr,
 	    sizeof(rec->addr), rec->user, sizeof(rec->user), &bad)) != 0) {
 		*why = r > 0 ? "not a disk, nfs:<IP>:/<export> or "
@@ -4240,11 +4249,6 @@ monitor_place_make_net(struct tt *t, struct tt_home *h, const char *addr,
 	    strlcpy(rec->pass, cred, sizeof(rec->pass)) >= sizeof(rec->pass)) {
 		*why = "the account's password is too long";
 		return (-1);
-	}
-	/* A directory the user mounted: no network of the place's own. */
-	if (rec->kind == KEYS_PLACE_DIR) {
-		*net = TM_NET_NONE;
-		return (0);
 	}
 	if (monitor_place_net(t, h, rec->kind, net) != 0 ||
 	    *net != TM_NET_SWITCH) {
@@ -4473,15 +4477,9 @@ monitor_tm_place(struct tt *t, struct tt_home *h, dev_t dev, const char *addr,
 	explicit_bzero(&r, sizeof(r));
 	if (sfd >= 0)
 		(void)close(sfd);
-	/*
-	 * The host's kind of place: byol's a directory the user mounted
-	 * (dir_places), dom0's a disk or a share, never a path of its own.
-	 */
-	if (why == NULL && t->host.dir_places && (dev != 0 || addr[0] != '/'))
-		why = "a place is a directory you mounted: tt place /<dir>";
-	else if (why == NULL && !t->host.dir_places && addr[0] == '/')
-		why = "not a disk, nfs:<IP>:/<export> or "
-		    "smb://<account>@<IP>/<share>";
+	/* byol's place a directory the user mounted (dir_places), no disk. */
+	if (why == NULL && t->host.dir_places && dev != 0)
+		why = PLACE_DIR_ONLY;
 	if (why == NULL)
 		why = tt_pass_why(t, pass);
 	if (why == NULL && monitor_place_make(t, h, dev, addr, cred, pass,

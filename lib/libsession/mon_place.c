@@ -169,8 +169,18 @@ place_kind_name(uint32_t kind)
 int
 place_backup_kind(uint32_t kind)
 {
-	return (kind == KEYS_PLACE_NFS ? BACKUP_NFS : kind == KEYS_PLACE_SMB ?
-	    BACKUP_SMB : kind == KEYS_PLACE_DIR ? BACKUP_DIR : BACKUP_USB);
+	switch (kind) {
+	case KEYS_PLACE_USB:
+		return (BACKUP_USB);
+	case KEYS_PLACE_NFS:
+		return (BACKUP_NFS);
+	case KEYS_PLACE_SMB:
+		return (BACKUP_SMB);
+	case KEYS_PLACE_DIR:
+		return (BACKUP_DIR);
+	default:
+		return (0);	/* the agent refuses it */
+	}
 }
 
 int
@@ -214,6 +224,34 @@ place_net_host(const struct keys_place_rec *rec, uint32_t *ip)
 }
 
 int
+place_dir_parse(const char *where, const char *path, char *addr,
+    size_t alen, const char **why)
+{
+	const char	*c;
+	size_t		 n;
+	int		 r;
+
+	*why = PLACE_DIR_ONLY;
+	if (where[0] != '/' || strchr(where, '\n') != NULL)
+		return (-1);
+	/* Each name on the way a name: none empty, no ".", no "..". */
+	for (c = where + 1; *c != '\0'; c += n + (c[n] == '/')) {
+		n = strcspn(c, "/");
+		if (n == 0 || (n == 1 && c[0] == '.') ||
+		    (n == 2 && c[0] == '.' && c[1] == '.'))
+			return (-1);
+	}
+	r = snprintf(addr, alen, "dir:%s%s%s", where, *path != '\0' &&
+	    where[strlen(where) - 1] != '/' ? "/" : "", path);
+	if (r < 0 || (size_t)r >= alen) {
+		*why = "the directory's path is too long";
+		return (-1);
+	}
+	*why = NULL;
+	return (0);
+}
+
+int
 place_net_parse(const char *where, const char *path, uint32_t *kind,
     char *addr, size_t alen, char *user, size_t ulen, const char **why)
 {
@@ -224,20 +262,6 @@ place_net_parse(const char *where, const char *path, uint32_t *kind,
 
 	*why = "not nfs:<IP>:/<export> or smb://<account>@<IP>/<share>";
 	user[0] = '\0';
-	/* A directory the user mounted (byol's): its path, whole. */
-	if (where[0] == '/') {
-		*kind = KEYS_PLACE_DIR;
-		if (strstr(where, "/../") != NULL || strstr(where, "/./") !=
-		    NULL || strchr(where, '\n') != NULL ||
-		    (n = snprintf(addr, alen, "dir:%s%s%s", where,
-		    *path != '\0' && where[strlen(where) - 1] != '/' ? "/" : "",
-		    path)) < 0 || (size_t)n >= alen) {
-			*why = "not a directory's path, or too long";
-			return (-1);
-		}
-		*why = NULL;
-		return (0);
-	}
 	if (strncmp(where, "nfs:", 4) == 0) {
 		*kind = KEYS_PLACE_NFS;
 		h = where + 4;

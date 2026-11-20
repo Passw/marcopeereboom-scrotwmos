@@ -22,9 +22,9 @@
 /*
  * What agent.c's and serve.c's host gives them (serve): where a place
  * mounts; the place's disk, its name under /sys/block, into out (0, or
- * -1: none); and the job's point open into *src (-1 when it has none),
- * a BACKUP_* code.  ttvm's (bin/swm-tt/main.c) and the place child's
- * on the metal (lib/libtt/child.c).
+ * -1: none; NULL: a host with no disk place); and the job's point open
+ * into *src (-1 when it has none), a BACKUP_* code.  ttvm's
+ * (bin/swm-tt/main.c) and byol's place child's (lib/libtt/child.c).
  */
 struct backup_mount;
 struct agent_host {
@@ -35,8 +35,8 @@ struct agent_host {
 	 * A directory place (BACKUP_DIR, byol's): its mount put at mnt with
 	 * the mount flags mf, a BACKUP_* code.  NULL: none taken (ttvm).
 	 */
-	unsigned	(*dir)(const struct agent_host *, const struct backup_mount *,
-			    unsigned long mf);
+	unsigned	(*dir)(const struct agent_host *,
+			    const struct backup_mount *, unsigned long mf);
 };
 
 #endif /* _TT_AGENT_H_ */

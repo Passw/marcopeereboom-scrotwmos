@@ -122,7 +122,6 @@
 #include "vmm/acpi.h"
 #include "vmm/bzimage.h"
 #include "vmm/pci.h"
-#include "vmm/virtio_mmio.h"	/* VNET_CFG_MAC_LEN */
 #include "vmm/vgpu_trunk.h"	/* GFXVM_CPU_MAX_PCT */
 #include "lib/libdigest/sha256.h"
 
@@ -336,17 +335,15 @@ stdio_no_socket(const char *opt)
 /*
  * A client's planned address, the first field of -N's ip= value
  * ("client::gateway:mask:::off"), host order; 0 with no -N.  Its MAC is
- * made from it (vnet_mac_plan), so an address whose MAC would be the
- * trunk's or that of a guest with no plan is refused: a session's plan
- * (net_tap_plan) and byol's ttvm on vmnat0 make neither.
+ * made from it (vnet_mac_plan).  Every plan, a nat guest's or a switch
+ * client's, is inside the client block (net_tap_plan), so an address
+ * outside it is refused: no MAC it would make is the trunk's.
  */
 static uint32_t
 netip_addr(const char *ipcfg)
 {
 	struct in_addr	in;
 	char		buf[INET_ADDRSTRLEN];
-	uint8_t		mac[VNET_CFG_MAC_LEN], none[VNET_CFG_MAC_LEN];
-	uint8_t		trunk[VNET_CFG_MAC_LEN];
 	size_t		n;
 
 	if (ipcfg == NULL)
@@ -356,16 +353,11 @@ netip_addr(const char *ipcfg)
 		errx(VMM_EXIT_FAILURE, "-N %s: no address first", ipcfg);
 	memcpy(buf, ipcfg, n);
 	buf[n] = '\0';
-	if (inet_pton(AF_INET, buf, &in) != 1 || in.s_addr == 0)
+	if (inet_pton(AF_INET, buf, &in) != 1 ||
+	    ntohl(in.s_addr) >> (32 - BUS_NET_BLOCK_BITS) !=
+	    BUS_NET_BLOCK >> (32 - BUS_NET_BLOCK_BITS))
 		errx(VMM_EXIT_FAILURE, "-N %s: no client address first",
 		    ipcfg);
-	vnet_mac_plan(ntohl(in.s_addr), 0, mac);
-	vnet_mac_plan(0, 0, none);
-	vnet_mac_plan(0, 1, trunk);
-	if (memcmp(mac, none, sizeof(mac)) == 0 ||
-	    memcmp(mac, trunk, sizeof(mac)) == 0)
-		errx(VMM_EXIT_FAILURE, "-N %s: its MAC would be the trunk's "
-		    "or a guest's with no plan", ipcfg);
 	return (ntohl(in.s_addr));
 }
 

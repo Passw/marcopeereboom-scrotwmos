@@ -231,8 +231,9 @@ struct tm_round {
  */
 /*
  * ttvm's network for a place of kind KEYS_PLACE_*:
- * TM_NET_NONE, a USB place's, none needed; TM_NET_SWITCH, an NFS or SMB
- * place's port on the net VM's switch, when the trunk's path is the switch
+ * TM_NET_NONE, none needed (a USB place's, byol's directory's);
+ * TM_NET_SWITCH, an NFS or SMB place's port on the net VM's switch, when
+ * the trunk's path is the switch
  * (net_trunk_nat_path: the net VM can run, an uplink) and the booted world
  * reaches past itself (reach SESSION_REACH_GUEST..FULL); else TM_NET_NO:
  * the job does not start, F6 says "no network for ttvm", never

@@ -22,7 +22,7 @@
  */
 
 #include "installer/appliance.h"
-#include "lib/libsession/mon_place.h"	/* place_net_parse */
+#include "lib/libsession/mon_place.h"	/* place_dir_parse */
 #include "installer/firmware.h"
 #include "installer/install.h"
 #include "lib/libcompat/timingsafe.h"
@@ -272,7 +272,7 @@ read_passphrase(const char *file)
  * A restore's place secret (doc/design-byol-timetravel.md, decision
  * 10), the store restore step's stdin: the place's password, a line;
  * from file (--place-passwords: its first line), or asked at a terminal.
- * The place, a directory, is parsed whole first (place_net_parse),
+ * The place, a directory, is parsed whole first (place_dir_parse),
  * before a disk is touched.  The line, locked, the caller's to wipe; or
  * NULL said.
  */
@@ -281,15 +281,11 @@ restore_secrets(const struct install_answer *ans, const char *file,
     int batch, int dry)
 {
 	char		 addr[KEYS_PLACE_ADDR_MAX];
-	char		 user[KEYS_PLACE_USER_MAX];
 	char		*buf = NULL, *pass = NULL, *out = NULL;
 	const char	*why;
-	uint32_t	 kind = 0;
 
-	if (place_net_parse(ans->restore, "", &kind, addr, sizeof(addr), user,
-	    sizeof(user), &why) != 0 || kind != KEYS_PLACE_DIR) {
-		warnx("restore: %s: a place is a directory you mounted",
-		    ans->restore);
+	if (place_dir_parse(ans->restore, "", addr, sizeof(addr), &why) != 0) {
+		warnx("restore: %s: %s", ans->restore, why);
 		return (NULL);
 	}
 	/* A dry run checks the place, and needs no secret. */

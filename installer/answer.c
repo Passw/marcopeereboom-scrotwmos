@@ -125,7 +125,7 @@ v_hash(const char *s)
 
 /*
  * A restore's place, its shape: a directory the user mounted, its path
- * (install.c parses it whole, place_net_parse, before a disk is touched).
+ * (install.c parses it whole, place_dir_parse, before a disk is touched).
  */
 static int
 v_restore(const char *s)

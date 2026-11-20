@@ -38,10 +38,11 @@
 #define TT_LOCK		"/run/tt.lock"
 
 struct tt_byol {
-	/* libtt's vm_start and vm_end (tt.h): the place's half started. */
-	pid_t			(*place_start)(int dfd, int pfd, int reach,
-				    uint32_t kind, uint32_t place, int *bus);
-	void			(*place_end)(void);
+	/*
+	 * libtt's vm_start (tt.h): a place child given the job, the point
+	 * pfd (-1 none), its bus in *bus; its pid, or -1 said.
+	 */
+	pid_t			(*place_start)(int pfd, int *bus);
 	/* 1: points and copies only when asked (tt_host on_demand). */
 	int			on_demand;
 	/*

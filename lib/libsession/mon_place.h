@@ -271,20 +271,29 @@ const char	*place_state_word(const struct helper_disk_place *p);
  * "smb://<user>@<IP>/<share>", by its address alone, with path in it:
  * its kind, its address with no user in it (the record's, a copy's
  * MOUNT's), and the SMB account's user, which SMB must have.  dom0's
- * swmtool place and libtt's run-time make, byol's tt place.  0; 1,
- * where is no network place (a disk); -1, not one, why said in *why.
+ * swmtool place and libtt's run-time make.  0; 1, where is no network
+ * place (a disk); -1, not one, why said in *why.
  */
 int		 place_net_parse(const char *where, const char *path,
 		    uint32_t *kind, char *addr, size_t alen, char *user,
 		    size_t ulen, const char **why);
 /*
+ * byol's place, a directory the user mounted: where, a path from "/"
+ * with no "." or ".." in it, path below it, as a record's address,
+ * "dir:<where>[/<path>]", into addr.  tt place's, ttd's and the
+ * restore's.  0, or -1 with why (PLACE_DIR_ONLY, or its length).
+ */
+#define PLACE_DIR_ONLY	"a place is a directory you mounted: tt place /<dir>"
+int		 place_dir_parse(const char *where, const char *path,
+		    char *addr, size_t alen, const char **why);
+/*
  * rec's network place's address (its record's, place_net_parse's) into
  * *ip, host order: 0; -1, a disk's, or no address in it.
  */
-/* A record's kind (KEYS_PLACE_*) as the wire's (BACKUP_*). */
-int		 place_backup_kind(uint32_t kind);
 int		 place_net_host(const struct keys_place_rec *rec,
 		    uint32_t *ip);
+/* A record's kind (KEYS_PLACE_*) as the wire's (BACKUP_*), or 0. */
+int		 place_backup_kind(uint32_t kind);
 
 /*
  * The copy child's filter, after its fds are set and before

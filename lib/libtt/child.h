@@ -16,12 +16,15 @@
 
 /*
  * The place child (doc/design-byol-timetravel.md, "The tools"): the
- * place's half of a job on the box, serve.c on the same wire as ttvm's
- * console, for the bare tt.  Forked before the host reads any key, so
- * none is in its memory; each waits for one job, then serves it in a
- * mount namespace of its own, memory locked, not dumpable.  The kernel
- * that holds the key parses the place: its cost (tt(8)).  A tt run has
- * TT_CHILD_JOBS of them: tt place's make and its first copy.
+ * place's half of a job on byol, serve.c on the same wire as ttvm's
+ * console, for ttd, tt and the restore.  tt and the restore fork theirs
+ * before they read a key; ttd forks one at each job, holding what ttd
+ * holds then.  Each waits for one job, then serves it in a mount
+ * namespace of its own, memory locked, not dumpable.  It is root on the
+ * box: a child the place took over could read its parent's memory and
+ * the store's mapping, so it guards no secret from the place.  The
+ * kernel that holds the key parses the place: its cost (tt(8)).  A tt
+ * run has TT_CHILD_JOBS of them: tt place's make and its first copy.
  */
 
 #ifndef LIBTT_CHILD_H
@@ -49,11 +52,11 @@ struct tt_child {
  */
 int	tt_child_fork(struct tt_child *, size_t n);
 /*
- * A job for the next child (tt_host vm_start): the place's disk dfd
- * (-1: a network place), the point pfd (-1 none); its bus in *bus.  The
- * child's pid, or -1 said: none left, or one that did not take it.
+ * A job for the next child (tt_host vm_start): the point pfd (-1 none);
+ * its bus in *bus.  The child's pid, or -1 said: none left, or one that
+ * did not take it.
  */
-pid_t	tt_child_job(struct tt_child *, int dfd, int pfd, int *bus);
+pid_t	tt_child_job(struct tt_child *, int pfd, int *bus);
 /* The children given no job: told to end, and reaped. */
 void	tt_child_end(struct tt_child *);
 

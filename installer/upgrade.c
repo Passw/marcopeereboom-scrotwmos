@@ -8726,10 +8726,7 @@ place_start(struct backup_vm *vm, const char *tree, const struct place_at *at,
 
 	/* On the box: the child mounts its directory itself. */
 	if (at->child != NULL) {
-		pid = tt_child_job(at->child, *dfd, -1, &bus);
-		if (*dfd >= 0)
-			(void)close(*dfd);
-		*dfd = -1;
+		pid = tt_child_job(at->child, -1, &bus);
 		if (pid < 0)
 			return (-1);
 		if (backup_vm_attach(vm, bus) != 0) {
@@ -10301,7 +10298,6 @@ store_root_pull(const char *mapping, const char *name, const char *mnt,
 	uint8_t			 hdr[KEYS_PLACE_HDR_LEN];
 	char			 uuid[BACKUP_UUID_TEXT];
 	char			 part[PLACE_PART_LEN];
-	char			 user[KEYS_PLACE_USER_MAX];
 	char			 sp[KEYS_PLACE_ADDR_MAX];
 	const char		*why;
 	int			 dfd = -1, nfd = -1, rc = -1;
@@ -10316,9 +10312,9 @@ store_root_pull(const char *mapping, const char *name, const char *mnt,
 	if (place_sess_path("", SESSION_STORE_SESSION, sp, sizeof(sp)) != 0)
 		return (-1);
 	at.path = sp;
-	if (place_net_parse(where, "", &at.kind, at.addr, sizeof(at.addr),
-	    user, sizeof(user), &why) != 0 || at.kind != KEYS_PLACE_DIR) {
-		warnx("restore: %s: a place is a directory you mounted", where);
+	at.kind = KEYS_PLACE_DIR;
+	if (place_dir_parse(where, "", at.addr, sizeof(at.addr), &why) != 0) {
+		warnx("restore: %s: %s", where, why);
 		return (-1);
 	}
 	if (place_vm(&vm, NULL, &at, BACKUP_MOUNT_RO, uuid, &dfd) != 0)

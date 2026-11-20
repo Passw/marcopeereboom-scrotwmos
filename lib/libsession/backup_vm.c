@@ -27,8 +27,6 @@
 
 #include <sys/prctl.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/sysmacros.h>
 #include <sys/wait.h>
 
 #include <errno.h>
@@ -623,21 +621,5 @@ backup_vm_publish(struct backup_vm *vm, const char *name, const char *part)
 		return (BACKUP_BAD);
 	return (backup_vm_cmd(vm, BACKUP_PUBLISH, &p, sizeof(p), NULL, 0, &r,
 	    &extra, 0));
-}
-
-int
-backup_disk_name(int fd, char *out, size_t len)
-{
-	struct stat	 st;
-	char		 p[64], real[PATH_MAX];
-	const char	*base;
-
-	if (fstat(fd, &st) != 0 || !S_ISBLK(st.st_mode) ||
-	    (size_t)snprintf(p, sizeof(p), "/sys/dev/block/%u:%u",
-	    major(st.st_rdev), minor(st.st_rdev)) >= sizeof(p) ||
-	    realpath(p, real) == NULL || (base = strrchr(real, '/')) == NULL ||
-	    strlcpy(out, base + 1, len) >= len)
-		return (-1);
-	return (0);
 }
 
