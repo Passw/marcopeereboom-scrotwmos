@@ -682,6 +682,11 @@ point_into(int sfd, const char *name, int img_fd, const char *dm, int replace)
 	int	fd, e = 0;
 
 	(void)snprintf(part, sizeof(part), "%s.part", name);
+	/*
+	 * One a point killed before its rename left: no point runs beside
+	 * this one (the host's one job slot), so it is a dead one's.
+	 */
+	(void)unlinkat(sfd, part, 0);
 	if ((fd = openat(sfd, part, O_WRONLY | O_CREAT | O_EXCL |
 	    O_NOFOLLOW | O_CLOEXEC, 0600)) < 0) {
 		warn("points: %s", part);

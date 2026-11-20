@@ -10713,7 +10713,7 @@ out:
 
 /*
  * The place a user names: a disk, its file system uuid (NULL: the disk's
- * one), or "nfs:<IP>:/<export>" or "smb://[<user>@]<IP>/<share>", with
+ * one), or "nfs:<IP>:/<export>" or "smb://<user>@<IP>/<share>", with
  * path in it, into at; a network's through tap and ip.  0, or -1 said.
  */
 static int
