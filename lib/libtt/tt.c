@@ -4655,6 +4655,7 @@ int
 tt_home_add(struct tt *t, const struct tt_dev *d)
 {
 	struct tt_home	*h;
+	int		 n;
 
 	if (t == NULL || d->slot < 0 || d->slot >= TT_IMAGES)
 		return (-1);
@@ -4672,6 +4673,16 @@ tt_home_add(struct tt *t, const struct tt_dev *d)
 	    h->session, d->root ? d->label : NULL, h->dir) != 0 ||
 	    (h->dfd = tt_dir_open(t, h->dir, 1)) < 0)
 		return (-1);
+	/*
+	 * What a job left that died with its host (no reap came:
+	 * monitor_points_finish's unlink), a .part that would pin the
+	 * home's blocks: gone, when no point or copy runs (a home gone and
+	 * added again may still have its killed point unreaped).
+	 */
+	if (t->point.pid == -1 && t->place.child == -1 &&
+	    (n = tm_parts_sweep(h->dfd)) > 0)
+		warnx("monitor: points: %s: %d file%s a dead job left, removed",
+		    h->session, n, n == 1 ? "" : "s");
 	tt_seen_drop(t, h->dir);	/* running: its record moves */
 	if (t->host.adopt(t->host.arg, h->dfd, h->dir, h->label) != 0)
 		warnx("monitor: points: a home's old points not all moved");
