@@ -693,6 +693,23 @@ cmd_install(int argc, char **argv)
 		answer_free(&ans);
 		return (INSTALL_EXIT_UNWRITTEN);
 	}
+	/*
+	 * A restore reads its place in ttvm (KVM), or on the metal (tt
+	 * restore's --on-metal): refused before a prompt or a disk.  A
+	 * restore is byol's alone (answer_parse).
+	 */
+	ans.restore_metal = metal;
+	if (metal && ans.restore == NULL) {
+		warnx("--on-metal: a byol restore's (tt restore) alone");
+		answer_free(&ans);
+		return (INSTALL_EXIT_UNWRITTEN);
+	}
+	if (ans.restore != NULL && !dry && !metal &&
+	    access("/dev/kvm", R_OK | W_OK) != 0) {
+		warnx("restore: " INSTALL_RESTORE_NO_KVM);
+		answer_free(&ans);
+		return (INSTALL_EXIT_UNWRITTEN);
+	}
 	/* A dom0 with worlds is the appliance: its own plan (plan_appliance). */
 	worlds = ans.nworld > 0;
 	if (wpassfile != NULL && !worlds) {
@@ -877,17 +894,6 @@ cmd_install(int argc, char **argv)
 		if (ans.password_hash == NULL &&
 		    (ans.password_hash = make_hash(passphrase)) == NULL)
 			goto out;
-	}
-	/* A restore reads its place in ttvm (KVM, before a disk), or tt's. */
-	ans.restore_metal = metal;
-	if (metal && (!byol || ans.restore == NULL)) {
-		warnx("--on-metal: a byol restore's (tt restore) alone");
-		goto out;
-	}
-	if (byol && ans.restore != NULL && !dry && !metal &&
-	    access("/dev/kvm", R_OK | W_OK) != 0) {
-		warnx("restore: " INSTALL_RESTORE_NO_KVM);
-		goto out;
 	}
 	/* A restore's place secrets: its address checked, before a disk. */
 	if (byol && ans.restore != NULL && (placepw = restore_secrets(&ans,

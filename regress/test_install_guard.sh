@@ -39,7 +39,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 
 . "$ROOT/regress/tally.sh"
-PLAN=50
+PLAN=51
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 command -v openssl > /dev/null 2>&1 || skip "no openssl"
@@ -374,6 +374,14 @@ rc=$?
     echo "$out" | grep -q "network = static: this install does not lay"; } \
 	&& pass "a static address is refused (exit 3)" \
 	|| fail "a static address exited $rc, not 3" "$out"
+# --on-metal is tt restore's: an answer with no restore refuses it.
+out=$("$SWMTOOL" install -S "$WORK/sys" --dry-run --on-metal \
+    "$WORK/answer" 2>&1)
+rc=$?
+{ [ $rc -eq 3 ] &&
+    echo "$out" | grep -q -- "--on-metal: a byol restore's (tt restore) alone"; } \
+	&& pass "--on-metal with no restore is refused (exit 3)" \
+	|| fail "--on-metal with no restore exited $rc, not 3" "$out"
 
 # 5: byol is always encrypted: no password is refused (before any disk
 #    work), and so is one that is not the one the hash is of.  The

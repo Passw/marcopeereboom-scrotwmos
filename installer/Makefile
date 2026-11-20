@@ -86,7 +86,8 @@ SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c preboot.c
 SRCS += ../lib/libsession/net_dhcp.c
 # A copy read back off a place, and tt restore's place child on the metal
 # (its half of the wire: agent.c, serve.c, place.c): libtt's, compiled in
-# as libsession's are.  serve.c's beat is a thread.
+# as libsession's are.  serve.c's beat is a thread: glibc's link takes
+# -pthread; musl's (swmtool-static, its own LDFLAGS) has threads in libc.
 SRCS += ../lib/libtt/restore.c ../lib/libtt/child.c ../lib/libtt/agent.c \
 	../lib/libtt/serve.c ../lib/libtt/place.c
 LDFLAGS += -pthread

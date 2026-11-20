@@ -8717,10 +8717,9 @@ place_tap(const char *name)
 /*
  * What serves the place at: tt restore's place child on the metal
  * (at->child: it mounts the disk itself, *dfd closed); or ttvm booted
- * from tree, *dfd its disk; a network
- * place through the user's tap, or byol's restore's through vmnat0
- * (net_nat_tt_nic, the place in tt-place: the caller takes it out).  0,
- * or -1 said.
+ * from tree, *dfd its disk, a network place through the user's tap or
+ * byol's restore's vmnat0 (net_nat_tt_nic, the place in tt-place: the
+ * caller takes it out).  0, or -1 said.
  */
 static int
 place_start(struct backup_vm *vm, const char *tree, const struct place_at *at,
@@ -10296,18 +10295,18 @@ home_remake(struct add_in *in, const uint8_t *master, int sfd,
 /*
  * byol's NAT bridge for the restore's ttvm (net_nat_tt_nic): a vmnat0
  * with ttvm's chains, 0; one with none (an older vmnat's), -1 said; none,
- * this swmtool's vmnat run, dead with this process, its pid once its
- * chains are laid (RESTORE_NAT_MS), or -1 said.  What it lays stays: the
- * media's, gone at its power-off.
+ * this swmtool's vmnat run, dead with this process, its pid once it says
+ * its chains are laid (--ready-fd) within RESTORE_NAT_MS, or -1 said.
+ * What it lays stays: the media's, gone at its power-off.
  */
-#define RESTORE_NAT_MS		10000
-#define RESTORE_NAT_POLL_MS	100
+#define RESTORE_NAT_MS	10000
 static pid_t
 restore_vmnat(void)
 {
-	char	*self;
-	pid_t	 pid;
-	int	 i;
+	struct pollfd	 pfd;
+	char		*self, fds[16], b;
+	pid_t		 pid;
+	int		 sv[2];
 
 	if (if_nametoindex(VMNAT_BR) != 0) {
 		if (net_nat_bridge_tt_laid() == 1)
@@ -10318,31 +10317,69 @@ restore_vmnat(void)
 	}
 	if ((self = exe_near(NULL)) == NULL)
 		return (-1);
+	if (pipe2(sv, O_CLOEXEC) != 0) {
+		warn("restore: pipe");
+		free(self);
+		return (-1);
+	}
 	if ((pid = fork()) == 0) {
 		(void)prctl(PR_SET_PDEATHSIG, SIGTERM);
-		execl(self, "swmtool", "vmnat", (char *)NULL);
+		/* Its end at 3, open across the exec (dup2 drops CLOEXEC). */
+		if (sv[1] == 3 ? fcntl(3, F_SETFD, 0) != 0 :
+		    dup2(sv[1], 3) != 3)
+			_exit(127);
+		(void)snprintf(fds, sizeof(fds), "%d", 3);
+		execl(self, "swmtool", "vmnat", "--ready-fd", fds,
+		    (char *)NULL);
 		warn("restore: %s vmnat", self);
 		_exit(127);
 	}
 	free(self);
+	(void)close(sv[1]);
 	if (pid < 0) {
 		warn("restore: fork");
+		(void)close(sv[0]);
 		return (-1);
 	}
-	for (i = 0; i < RESTORE_NAT_MS / RESTORE_NAT_POLL_MS; i++) {
-		if (if_nametoindex(VMNAT_BR) != 0 &&
-		    net_nat_bridge_tt_laid() == 1)
-			return (pid);
-		if (waitpid(pid, NULL, WNOHANG) == pid) {
-			warnx("restore: swmtool vmnat ended: no %s", VMNAT_BR);
-			return (-1);
-		}
-		(void)poll(NULL, 0, RESTORE_NAT_POLL_MS);
+	/* Its byte, or its end (EOF) and none: vmnat said why. */
+	pfd.fd = sv[0];
+	pfd.events = POLLIN;
+	if (poll(&pfd, 1, RESTORE_NAT_MS) == 1 && read(sv[0], &b, 1) == 1) {
+		(void)close(sv[0]);
+		return (pid);
 	}
+	(void)close(sv[0]);
 	warnx("restore: no %s: a network place is not reached", VMNAT_BR);
 	(void)kill(pid, SIGTERM);
 	(void)waitpid(pid, NULL, 0);
 	return (-1);
+}
+
+/*
+ * What ttvm needs to read the place at (where, as given): KVM; for a
+ * network place its address in at->tt and vmnat0 (restore_vmnat, the
+ * pid it ran into *nat, else 0).  0, or -1 said.
+ */
+static int
+restore_ttvm(struct place_at *at, const char *where, pid_t *nat)
+{
+	struct keys_place_rec	rec;
+
+	*nat = 0;
+	if (access("/dev/kvm", R_OK | W_OK) != 0) {
+		warnx("restore: " INSTALL_RESTORE_NO_KVM);
+		return (-1);
+	}
+	if (at->kind == KEYS_PLACE_USB)
+		return (0);
+	memset(&rec, 0, sizeof(rec));
+	rec.kind = at->kind;
+	(void)strlcpy(rec.addr, at->addr, sizeof(rec.addr));
+	if (place_net_host(&rec, &at->tt) != 0) {
+		warnx("restore: %s: no IPv4 address", where);
+		return (-1);
+	}
+	return ((*nat = restore_vmnat()) < 0 ? -1 : 0);
 }
 
 /*
@@ -10359,7 +10396,6 @@ store_root_pull(const char *mapping, const char *name, const char *mnt,
     int sfd, const char *where, const char *hour, const char *tree,
     struct tt_child *child, const char *pass, char *cred)
 {
-	struct keys_place_rec	 rec;
 	pid_t			 nat = 0;
 	struct backup_vm	 vm;
 	struct place_at		 at;
@@ -10374,15 +10410,9 @@ store_root_pull(const char *mapping, const char *name, const char *mnt,
 	memset(&at, 0, sizeof(at));
 	memset(&p, 0, sizeof(p));
 	memset(&vm, 0, sizeof(vm));
-	memset(&rec, 0, sizeof(rec));
 	vm.pid = vm.bus = -1;
 	at.uuid = "";
 	at.child = child;
-	/* The place is read in ttvm, or on the metal by tt restore alone. */
-	if (child == NULL && access("/dev/kvm", R_OK | W_OK) != 0) {
-		warnx("restore: " INSTALL_RESTORE_NO_KVM);
-		return (-1);
-	}
 	/* The session's directory, where ttd's make put its header. */
 	if (place_sess_path("", SESSION_STORE_SESSION, sp, sizeof(sp)) != 0)
 		return (-1);
@@ -10398,15 +10428,10 @@ store_root_pull(const char *mapping, const char *name, const char *mnt,
 	} else {
 		at.user = user;
 		at.pass = cred;
-		rec.kind = at.kind;
-		(void)strlcpy(rec.addr, at.addr, sizeof(rec.addr));
-		if (child == NULL && place_net_host(&rec, &at.tt) != 0) {
-			warnx("restore: %s: no IPv4 address", where);
-			return (-1);
-		}
-		if (child == NULL && (nat = restore_vmnat()) < 0)
-			return (-1);
 	}
+	/* ttvm's, unless a place child reads it on the metal (tt restore). */
+	if (child == NULL && restore_ttvm(&at, where, &nat) != 0)
+		return (-1);
 	if (place_vm(&vm, tree, &at, BACKUP_MOUNT_RO, uuid, &dfd) != 0) {
 		rc = -1;
 		goto out;

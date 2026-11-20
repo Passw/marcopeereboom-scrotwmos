@@ -1959,11 +1959,19 @@ cmd_vmnat(int argc, char **argv)
 	struct pollfd	 pfd[6];
 	sigset_t	 set;
 	long long	 now, due;
+	const char	*e = NULL;
+	long		 rfd = -1;
 	int		 fd, hup, lfd, sfd = -1, ev, shut[6];
 
-	(void)argv;
-	if (argc != 1) {
-		fprintf(stderr, "usage: swmtool vmnat\n");
+	/* --ready-fd N: one byte there once the bridge is laid, then shut. */
+	if (argc == 3 && strcmp(argv[1], "--ready-fd") == 0) {
+		errno = 0;
+		rfd = strtol(argv[2], (char **)&e, 10);
+		if (errno != 0 || *e != '\0' || rfd < 3 || rfd > INT_MAX)
+			rfd = -1;
+	}
+	if (argc != 1 && rfd < 0) {
+		fprintf(stderr, "usage: swmtool vmnat [--ready-fd N]\n");
 		return (2);
 	}
 	/* Watched before the first read, so no change after it goes unheard. */
@@ -1994,6 +2002,10 @@ cmd_vmnat(int argc, char **argv)
 	printf("%s: %u.%u.%u.%u/%d, NAT\n", VMNAT_BR, VMNAT_GW >> 24,
 	    (VMNAT_GW >> 16) & 0xff, (VMNAT_GW >> 8) & 0xff, VMNAT_GW & 0xff,
 	    VMNAT_BITS);
+	if (rfd >= 0) {
+		(void)write((int)rfd, "", 1);
+		(void)close((int)rfd);
+	}
 	resolv_say();
 	/* A user's containers' socket; none, said: root's guests alone. */
 	if ((lfd = ct_helper_listen(CT_NAT_SOCK)) >= 0)

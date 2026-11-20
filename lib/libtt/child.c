@@ -36,6 +36,7 @@
 #include <err.h>
 #include <errno.h>
 #include <sched.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -160,13 +161,18 @@ tt_place_serve(int bus, const char *disk, int point)
 static void
 child_run(int ctl)
 {
-	int	bus;
+	int	bus, nul;
 
 	/* Nothing of the host's but its job's way in, at 3. */
 	if (ctl != 3 && dup2(ctl, 3) != 3)
 		_exit(1);
 	ctl = 3;
 	closefrom(4);
+	/* No caller's stdin (a restore's: its place's password's pipe). */
+	if ((nul = open("/dev/null", O_RDWR | O_CLOEXEC)) < 0 ||
+	    dup2(nul, STDIN_FILENO) != STDIN_FILENO)
+		_exit(1);
+	(void)close(nul);
 	if (tt_place_harden() != 0)
 		_exit(1);
 	if ((bus = child_take(ctl)) < 0)

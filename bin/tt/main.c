@@ -53,8 +53,12 @@
 #include <termios.h>
 #include <unistd.h>
 
-/* swmtool's, which lays a staged root's kernels on the ESP. */
-#define TT_SWMTOOL	"/usr/local/bin/swmtool"
+/*
+ * swmtool, by root's PATH: a byol's /usr/local/bin, the media's
+ * /opt/scrotwmos/bin.  It lays a staged root's kernels on the ESP, and
+ * runs the install tt restore is.
+ */
+#define TT_SWMTOOL	"swmtool"
 #define TT_SECRET	(KEYS_PLACE_PASS_MAX + 1)
 
 static volatile sig_atomic_t	quit;
@@ -110,7 +114,7 @@ usage(void)
 static void
 tt_restore(int argc, char *argv[])
 {
-	static char	  sw[] = "swmtool", in[] = "install", om[] = "--on-metal";
+	static char	  sw[] = TT_SWMTOOL, in[] = "install", om[] = "--on-metal";
 	char		**av;
 	int		  i;
 
@@ -124,7 +128,7 @@ tt_restore(int argc, char *argv[])
 	for (i = 2; i < argc; i++)
 		av[i + 1] = argv[i];
 	execvp(av[0], av);
-	err(1, "swmtool");
+	err(1, "%s", TT_SWMTOOL);
 }
 
 /* 1: ttd answers on its socket. */
@@ -274,7 +278,8 @@ tt_back_kernels(void)
 
 	(void)fflush(stdout);
 	if ((pid = fork()) == 0) {
-		execl(TT_SWMTOOL, "swmtool", "store", "kernels", (char *)NULL);
+		execlp(TT_SWMTOOL, "swmtool", "store", "kernels",
+		    (char *)NULL);
 		warn("%s", TT_SWMTOOL);
 		_exit(127);
 	}

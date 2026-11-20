@@ -793,7 +793,7 @@ cmd_tt(int argc, char **argv)
 		{ "place", 3 }
 	};
 	struct sockaddr_un		 sun;
-	char				 buf[8192];
+	char				 buf[8192], last[16] = "";
 	char				*pass = NULL, *cred = NULL;
 	char				 addr[KEYS_PLACE_ADDR_MAX];
 	char				 user[KEYS_PLACE_USER_MAX];
@@ -801,12 +801,13 @@ cmd_tt(int argc, char **argv)
 	uint32_t			 kind = 0;
 	size_t				 i, len = 0;
 	ssize_t				 n;
-	int				 s;
+	int				 s, nl = 0, got = 0;
 
 	for (i = 0; argc >= 2 && i < sizeof(cmds) / sizeof(cmds[0]); i++)
 		if (strcmp(argv[1], cmds[i].name) == 0)
 			break;
 	if (i == sizeof(cmds) / sizeof(cmds[0]) || argc != cmds[i].argc ||
+	    (argc == 3 && strchr(argv[2], '\n') != NULL) ||
 	    strlen(argv[1]) + (argc == 3 ? 1 + strlen(argv[2]) : 0) + 1 >=
 	    TTD_LINE) {
 		fprintf(stderr,
@@ -857,24 +858,32 @@ cmd_tt(int argc, char **argv)
 	secret_free(pass);
 	secret_free(cred);
 	(void)shutdown(s, SHUT_WR);
-	/* The answer whole (ttd's is short), then its last line read. */
-	while (len < sizeof(buf) - 1 && ((n = read(s, buf + len,
-	    sizeof(buf) - 1 - len)) > 0 || (n < 0 && errno == EINTR)))
-		if (n > 0)
-			len += (size_t)n;
+	/*
+	 * The answer copied out as it comes (a status of many points is
+	 * long), the start of its last line kept: a refusal's is "refused:".
+	 */
+	while ((n = read(s, buf, sizeof(buf))) > 0 || (n < 0 && errno == EINTR))
+		for (i = 0; i < (size_t)n; i++) {
+			(void)putchar(buf[i]);
+			if (buf[i] == '\n') {
+				nl = 1;
+				continue;
+			}
+			if (nl)
+				len = 0;
+			nl = 0;
+			if (len < sizeof(last) - 1)
+				last[len++] = buf[i];
+			last[len] = '\0';
+			got = 1;
+		}
 	(void)close(s);
-	buf[len] = '\0';
-	if (len == 0) {
+	(void)fflush(stdout);
+	if (!got) {
 		warnx("tt: ttd gave no answer");
 		return (3);
 	}
-	(void)fputs(buf, stdout);
-	(void)fflush(stdout);
-	/* The last line's start, its newline left out. */
-	i = buf[len - 1] == '\n' ? len - 1 : len;
-	while (i > 0 && buf[i - 1] != '\n')
-		i--;
-	if (strncmp(buf + i, "refused:", 8) == 0)
+	if (strncmp(last, "refused:", 8) == 0)
 		return (1);
 	/* A rollback staged: the ESP its root's kernels (byol_back_kernels). */
 	return (strcmp(argv[1], "back") == 0 ? byol_back_kernels() : 0);
@@ -994,7 +1003,7 @@ help(void)
 	    "twin\n"
 	    "  store make MAP NAME MNT UUID  byol, install's: store on MAP, "
 	    "root in it\n"
-	    "  store restore MAP NAME MNT WHERE HOUR AGENT  byol, restore's: "
+	    "  store restore MAP NAME MNT WHERE HOUR TREE|-  byol, restore's: "
 	    "store, root from place\n"
 	    "  store open MAP NAME MNT KEY  byol: store at MNT, root as "
 	    "NAME-root by KEY\n"
