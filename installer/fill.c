@@ -344,7 +344,9 @@ static const char	packages_script[] =
 
 /*
  * The same packages resolved, nothing installed (xbps-install -n): on
- * root, a scratch root of the install's before its disk is touched, its
+ * root, a scratch root of the install's before its disk is touched, in
+ * RAM: -D, as a download, so xbps does not weigh the packages' size
+ * against the scratch root's free space (the disk's is what counts); its
  * etc/xbps.d as the fill's (pin: byol's kernel pin, or ""), the repo's
  * index synced there once.  On a failure xbps's words go to the standard
  * error, and one line to the standard output: "missing <package>", or
@@ -377,7 +379,7 @@ static const char	check_script[] =
 	"else\n"
 	"\trm -f \"$root/etc/xbps.d/" INSTALL_BYOL_PIN_FILE "\"\n"
 	"fi\n"
-	"out=$(x -n \"$@\") && exit 0\n"
+	"out=$(x -n -D \"$@\") && exit 0\n"
 	"p=$(printf '%s\\n' \"$out\" |\n"
 	"    sed -n \"s/.*Package '\\([^']*\\)' not found.*/\\1/p\" | head -n 1)\n"
 	"[ -n \"$p\" ] || said\n"

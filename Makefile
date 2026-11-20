@@ -3122,6 +3122,10 @@ check-appliance: check-appliance-tools
 # STICK=1, DISK_GB=N.  The installed disk stays,
 # build/install-proof/w/target.img, for the suites that boot one.
 include mk/proof.mk
+# What two parts' makes would each write (the install's stages and the
+# negative legs both take the passwords), written first by this make:
+# two writers of one file, each its own $@.tmp then mv, lose it.
+$(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART): $(PW)/proof.set $(PW)/pw
 install-proof.goal = $(check-appliance.goal)
 install-proof.needs = media all vmm
 install-proof:

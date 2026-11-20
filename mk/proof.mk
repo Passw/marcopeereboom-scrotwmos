@@ -599,7 +599,7 @@ neg_pass.no-repo = $(PW)/pw
 neg_want.no-network = --want '$(neg_failed): no network'
 neg_want.no-pass = --want 'swmtool: no --passwords file (--batch never asks)' \
     --want '$(neg_exited) 3'
-neg_want.no-disk = --want '/dev/nvme1n1 is not a whole disk this machine has' \
+neg_want.no-disk = --want '/dev/nvme1n1 is not whole disk this machine has' \
     --want '$(neg_exited) 3'
 neg_want.no-repo = --want '$(neg_exited) 1'
 neg_written.no-repo = yes

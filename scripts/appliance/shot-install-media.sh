@@ -23,8 +23,10 @@
 # cleared), still running then: its start is the last word on the serial.
 # The first question is the task (Install, dom0 by Enter), then the
 # network (wired by Enter), then the address.
-# Then Ctrl-C, a shell, and man swmtool paged by Space and ended by q;
-# the shell's exit asks the task again, and the network, up, is not.
+# Then Ctrl-C at the wizard: stopped, nothing written, and Enter asks
+# the task again; Ctrl-C there, a shell, and man swmtool paged by Space
+# and ended by q; the shell's exit asks the task again, and the network,
+# up, is not.
 # Then the power button (ACPI, by QMP), which must power it off.  Each
 # shot must be green on black: green pixels, and no white one (the
 # palette took).  The splash must come before media-init said a word, the
@@ -47,8 +49,8 @@
 #
 # Then update with no network, a fourth boot: update, none; swmtool
 # update runs (no wizard) and, on a blank disk, finds no partition
-# labelled ESP (the stick's FAT is SWMINSTALL): it exits 1 before any
-# question (upgrade.c esp_of), UPDATE FAILED: exit 1, a shell.
+# labelled ESP (the stick's FAT is SWMINSTALL): it exits 3, nothing
+# written, before any question (upgrade.c esp_of), STOPPED, a shell.
 #
 # usage: sh scripts/appliance/shot-install-media.sh [outdir] [boot]
 #   boot: one boot alone, as make check-appliance-media runs each, a
@@ -236,16 +238,23 @@ leg_shots() {
 	until_serial 'swm-install: network: [^;]* on [[:alnum:]]*[[:cntrl:]]*$' 180
 	sleep 4
 	shot wizard
-	grep -aq 'swm-install: the scrotwmos installer' "$SER" ||
+	grep -aq 'swm-install: scrotwmos installer' "$SER" ||
 	    _why="${_why:+$_why; }media-init never started"
 	wizard_up
 	verdict wizard "the banner and the wizard, green, the wizard up"
 
-	# Ctrl-C at the wizard's first question: a shell, nothing written.  man
+	# Ctrl-C at the wizard's first question: stopped, nothing written, and
+	# Enter asks the task again.  Ctrl-C at the task: a shell.  man
 	# swmtool's pager (more) takes its keys: Space turns the page (the screen
 	# changes), q ends it, and the shell's exit starts the wizard again.
 	"$QMP" "$W/qmp.sock" key ctrl c >/dev/null || die "qmp key ctrl c failed"
 	until_serial 'swm-install: STOPPED: nothing written' 30
+	sleep 1
+	"$QMP" "$W/qmp.sock" key ret >/dev/null || die "qmp key ret failed"
+	until_count "$TASK" 2 30
+	sleep 0.5
+	"$QMP" "$W/qmp.sock" key ctrl c >/dev/null || die "qmp key ctrl c failed"
+	until_serial 'swm-install: SHELL: exit to restart wizard' 30
 	sleep 1
 	"$QMP" "$W/qmp.sock" type "man swmtool" >/dev/null || die "qmp type failed"
 	sleep 3
@@ -258,7 +267,7 @@ leg_shots() {
 	"$QMP" "$W/qmp.sock" key q >/dev/null || die "qmp key q failed"
 	sleep 1
 	"$QMP" "$W/qmp.sock" type "exit" >/dev/null || die "qmp type failed"
-	enter_at "$TASK" 2
+	enter_at "$TASK" 3
 	_t=0
 	until [ "$(grep -ac 'swm-install: wizard: started' "$SER")" = 2 ] ||
 	    [ "$_t" -ge 300 ]; do
@@ -382,14 +391,14 @@ leg_static() {
 }
 
 # update, no network: swmtool update runs, no wizard; a blank disk has
-# no ESP: exit 1 before any question, UPDATE FAILED, a shell.
+# no ESP: exit 3, nothing written, before any question; STOPPED, a shell.
 leg_update() {
 	SER="$OUTDIR/serial-update"
 	rm -f "$SER"
 	boot
 	answer "$TASK" 1 update
 	answer "$NETQ" 1 none
-	until_serial 'swm-install: UPDATE FAILED: exit 1 ' 60
+	until_serial 'swm-install: STOPPED: nothing written (exit 3)' 60
 	_why=
 	grep -aq 'swm-install: install: update' "$SER" ||
 	    _why="the task was not update"

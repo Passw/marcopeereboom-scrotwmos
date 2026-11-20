@@ -701,13 +701,15 @@ struct place_run {
  * The network place, rescue's way, its backup VM on tap2: verb init (made
  * the world's), restore (hour h's copy taken back) or world (the dead
  * box's world made this disk's), r the run's (NULL: none).  0 when it
- * did as want says ("!..." a refusal saying ...), else -1.
+ * did as want says ("!..." a refusal saying ...), else -1, its output
+ * named.
  */
 static int
 place_tool_net(const struct netleg *l, const char *verb, const char *h,
     struct place_run *r, const char *want)
 {
 	static struct place_run	 none;
+	static unsigned		 runs;
 	struct disk		 d;
 	char			 st[PATH_MAX + 64], efi[PATH_MAX + 64];
 	char			 fault[64], vl[PATH_MAX + 64];
@@ -721,8 +723,9 @@ place_tool_net(const struct netleg *l, const char *verb, const char *h,
 		memset(&none, 0, sizeof(none));
 		r = &none;
 	}
-	(void)snprintf(r->out, sizeof(r->out), "%s/place-%s-%s%s.out", outdir,
-	    verb, l->name, r->fault != NULL ? "-fault" : "");
+	/* Each run its own: a later run of one verb and leg keeps this one. */
+	(void)snprintf(r->out, sizeof(r->out), "%s/place-%s-%s%s.%u.out",
+	    outdir, verb, l->name, r->fault != NULL ? "-fault" : "", ++runs);
 	(void)snprintf(fault, sizeof(fault), "SWM_FAULT=%s", r->fault !=
 	    NULL ? r->fault : "");
 	(void)snprintf(st, sizeof(st), "SWM_STORE=%s/sd/images", w);
@@ -774,6 +777,8 @@ place_tool_net(const struct netleg *l, const char *verb, const char *h,
 	    CMD_S, r->typed, r->tty);
 	rc = want[0] == '!' ? (rc != 0 && has(r->out, want + 1) ? 0 : -1) :
 	    rc == 0 && has(r->out, want) ? 0 : -1;
+	if (rc != 0)
+		printf("    place %s: see %s\n", verb, r->out);
 	disk_close(&d);
 	return (rc);
 }
@@ -1733,24 +1738,23 @@ newbox_why(char *why, size_t len)
 	 * under no key.
 	 */
 	if (place_tool_net(&nfs_leg_of, "restore", hours[18], NULL,
-	    "!session box: no copy of its home on the place") != 0) {
+	    "!session box: no copy of home on place") != 0) {
 		(void)snprintf(why, len, "the restore not refused for box's "
-		    "home (see place-restore-nfs.out)");
+		    "home");
 		goto out;
 	}
 	pr.fault = "restore-mid";
 	pr.opts = remake;
 	if (place_tool_net(&nfs_leg_of, "restore", hours[18], &pr,
-	    "!stopped between the points and the key") != 0) {
+	    "!stopped between points and key") != 0) {
 		(void)snprintf(why, len, "the restore did not stop at the "
-		    "hook (see place-restore-nfs-fault.out)");
+		    "hook");
 		goto out;
 	}
 	pr.fault = NULL;
 	if (place_tool_net(&nfs_leg_of, "restore", hours[18], &pr,
-	    "session box: its home made anew under the new key") != 0) {
-		(void)snprintf(why, len, "the restore (see "
-		    "place-restore-nfs.out)");
+	    "session box: home made anew under new key") != 0) {
+		(void)snprintf(why, len, "the restore");
 		goto out;
 	}
 	npts = 0;
@@ -1769,9 +1773,8 @@ newbox_why(char *why, size_t len)
 		(void)snprintf(why, len, "%d points, not the copy's alone",
 		    npts);
 	else if (place_tool_net(&smb_leg_of, "restore", hours[21], NULL,
-	    "!the session has a place") != 0)
-		(void)snprintf(why, len, "another place not refused (see "
-		    "place-restore-smb.out)");
+	    "!session has place") != 0)
+		(void)snprintf(why, len, "another place not refused");
 out:
 	free(was);
 }
@@ -1812,8 +1815,7 @@ sameback_why(char *why, size_t len)
 	}
 	if (place_tool_net(&nfs_leg_of, "restore", hours[18], NULL,
 	    "adopted, copies kept") != 0) {
-		(void)snprintf(why, len, "the restore (see "
-		    "place-restore-nfs.out)");
+		(void)snprintf(why, len, "the restore");
 		goto out;
 	}
 	/* The home is not the one the anchor was cloned from: it goes. */
@@ -2056,10 +2058,9 @@ dr_why(char *why, size_t len)
 	memset(&pr, 0, sizeof(pr));
 	pr.opts = byphrase;
 	pr.typed = ph;
-	if (place_tool_net(&drp, "world", NULL, &pr, "the world is its own "
+	if (place_tool_net(&drp, "world", NULL, &pr, "world this box's "
 	    "again") != 0) {
-		(void)snprintf(why, len, "place world --phrase (see "
-		    "place-world-drp.out)");
+		(void)snprintf(why, len, "place world --phrase");
 		goto out;
 	}
 	(void)snprintf(out, sizeof(out), "%s/place-list-drp.out", outdir);
@@ -2077,31 +2078,31 @@ dr_why(char *why, size_t len)
 	pr.opts = newer;
 	pr.typed = "no\n";
 	pr.tty = 1;
-	if (place_tool_net(&dr, "world", NULL, &pr, "!not the world's "
+	if (place_tool_net(&dr, "world", NULL, &pr, "!not world's "
 	    "phrase: refused, nothing written") != 0 || !dr_said(pr.out, ph)) {
-		(void)snprintf(why, len, "place world by the password, no (see "
-		    "place-world-dr.out)");
+		printf("    place world: see %s\n", pr.out);
+		(void)snprintf(why, len, "place world by the password, no");
 		goto out;
 	}
 	pr.typed = "yes\n";
-	if (place_tool_net(&dr, "world", NULL, &pr, "the world is its own "
+	if (place_tool_net(&dr, "world", NULL, &pr, "world this box's "
 	    "again") != 0 || !dr_said(pr.out, ph) ||
 	    (t = slurp(pr.out)) == NULL) {
-		(void)snprintf(why, len, "place world by the password (see "
-		    "place-world-dr.out)");
+		printf("    place world: see %s\n", pr.out);
+		(void)snprintf(why, len, "place world by the password");
 		goto out;
 	}
 	/* ab's root among those with a copy; the others' said with none. */
 	for (nc = (const char *const[]){ "  --session ab --root",
-	    "session box: no copy of its root on the place: swmtool "
-	    "update-root",
-	    "session box: no copy of its home on the place: it starts empty",
-	    "session vm1: no copy of its disk", "session vm2: no copy of its "
-	    "disk", "session vm3: no copy of its disk", NULL }; *nc != NULL;
+	    "session box: no copy of root on place: swmtool update-root",
+	    "session box: no copy of home on place: it starts empty",
+	    "session vm1: no copy of disk", "session vm2: no copy of disk",
+	    "session vm3: no copy of disk", NULL }; *nc != NULL;
 	    nc++)
 		if (strstr(t, *nc) == NULL) {
+			printf("    place world: see %s\n", pr.out);
 			(void)snprintf(why, len, "place world did not say "
-			    "\"%s\" (see place-world-dr.out)", *nc);
+			    "\"%s\"", *nc);
 			goto out;
 		}
 	/* Each image it said with a copy, from its newest. */
@@ -2121,9 +2122,8 @@ dr_why(char *why, size_t len)
 			    "root" : "image", sess, root ? "-root" : "");
 		else if (place_tool_net(&dr, "restore", hr, &pr,
 		    "adopted, copies kept") != 0)
-			(void)snprintf(why, len, "%s's %s at %s not restored "
-			    "(see place-restore-dr.out)", sess, root ? "root" :
-			    "image", hr);
+			(void)snprintf(why, len, "%s's %s at %s not restored",
+			    sess, root ? "root" : "image", hr);
 	}
 	if (why[0] != '\0')
 		goto out;
@@ -2156,10 +2156,9 @@ dr_why(char *why, size_t len)
 	memset(&pr, 0, sizeof(pr));
 	pr.opts = byphrase;
 	pr.typed = ph;
-	if (place_tool_net(&dr, "world", NULL, &pr, "!the world installed "
+	if (place_tool_net(&dr, "world", NULL, &pr, "!world installed "
 	    "has run") != 0)
-		(void)snprintf(why, len, "a booted install not refused (see "
-		    "place-world-dr.out)");
+		(void)snprintf(why, len, "a booted install not refused");
 out:
 	explicit_bzero(ph, sizeof(ph));
 	free(t);
@@ -2805,7 +2804,7 @@ nfs_leg:
 	else if (place_tool_net(&nfs_leg_of, "init", NULL, NULL,
 	    "place: made at nfs:") != 0)
 		(void)snprintf(why, sizeof(why), "the NFS place not made the "
-		    "world's (see place-init-nfs.out)");
+		    "world's");
 	else {
 		/* 15: a press, so 16 has a point; its own copy whatever. */
 		boot(15, WORLD, pass1, "session ab: launched", 0,
@@ -2900,7 +2899,7 @@ nfs_leg:
 	else if ((img = smbimg, place_tool_net(&smb_leg_of, "init", NULL, NULL,
 	    "place: made at smb:")) != 0)
 		(void)snprintf(why, sizeof(why), "the SMB place not made the "
-		    "world's (see place-init-smb.out)");
+		    "world's");
 	else
 		smb_why(why, sizeof(why));
 	tally_check(why[0] == '\0', "smb: the place over SMB through the net "
