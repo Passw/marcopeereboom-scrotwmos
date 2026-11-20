@@ -14,36 +14,35 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
-#ifndef _SERVE_H_
-#define _SERVE_H_
+#ifndef _TT_SERVE_H_
+#define _TT_SERVE_H_
 
 /*
  * serve -- dom0's commands (vmm/backup_wire.h) on the bus, one at a time,
  * each record checked whole before a field of it is used, until DONE or
- * the bus is gone.  The disks and the mount are the host's, behind the
- * agent_* calls (agent.c, and the backup VM's main.c or byol's
- * ttd-place), so a host test serves with its own.
+ * the bus is gone.  The disks and the point are h's (agent.h), the
+ * mount agent.c's, so a host test serves with its own.
  */
 
 #include <stddef.h>
 
+#include "agent.h"
 #include "vmm/backup_wire.h"
 
-void	serve(int port);
+void	serve(int port, const struct agent_host *ah);
 
 /*
  * agent.c's: the place m names mounted (read-only with BACKUP_MOUNT_RO),
  * its directory open into *dfd (place_open, made with BACKUP_MOUNT_MAKE),
- * a USB place's UUID into uuid; *net 1 for
- * NFS and SMB (no RENAME_NOREPLACE there).  m's fields are NUL-ended,
- * its kind and flags known.  A BACKUP_* code.
+ * a USB place's UUID into uuid; *net 1 for NFS and SMB (no
+ * RENAME_NOREPLACE there).  m's fields are NUL-ended, its kind and
+ * flags known.  A BACKUP_* code.
  */
-unsigned	agent_mount(const struct backup_mount *m,
-		    char uuid[BACKUP_UUID_TEXT], int *dfd, int *net);
-/* The host's: the point open into *src, -1 when the job has none. */
-unsigned	agent_point(int *src);
-/* agent.c's: the place unmounted, after a MOUNT that failed. */
-void		agent_unmount(void);
+unsigned	agent_mount(const struct agent_host *h,
+		    const struct backup_mount *m, char uuid[BACKUP_UUID_TEXT],
+		    int *dfd, int *net);
+/* agent.c's: the place unmounted, after a failed MOUNT and at the end. */
+void		agent_unmount(const struct agent_host *h);
 
 /*
  * An NFS or SMB target of m as mount(2) takes it: its source, type and
@@ -53,4 +52,4 @@ void		agent_unmount(void);
 unsigned	net_args(const struct backup_mount *m, char *src, size_t slen,
 		    const char **type, char *opts, size_t olen);
 
-#endif /* _SERVE_H_ */
+#endif /* _TT_SERVE_H_ */

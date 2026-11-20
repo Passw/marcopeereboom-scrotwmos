@@ -39,6 +39,10 @@ WL_LIBS = $(call once,WL_LIBS,pkg-config --libs wayland-client 2>/dev/null)
 LIBSWM = $(BUILDDIR)/lib/libswm/libswm.a
 LIBBUS = $(BUILDDIR)/lib/libbus/libbus.a
 LIBSESSION = $(BUILDDIR)/lib/libsession/libsession.a
+# dom0's monitor (privsep.o) and libtt, above libsession: a link that
+# takes the monitor takes libtt and libsession after it, in that order.
+LIBMONITOR = $(BUILDDIR)/lib/libsession/libmonitor.a
+LIBTT = $(BUILDDIR)/lib/libtt/libtt.a
 LIBCOMPAT = $(BUILDDIR)/lib/libcompat/libcompat.a
 LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
 # mon_points.c and the hour's code it uses, one list for each link line.
@@ -483,8 +487,8 @@ $(B)/test_wl_log: private LDLIBS += $(WLR_LIBS)
 
 $(B)/test_bus_conn: $(LIBBUS) $(LIBCOMPAT)
 
-$(B)/test_session: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_session.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(LIBBUS) $(COMPAT)
-$(B)/test_session: test_session.c fail_on.h $(B)/ignore_term $(B)/vmjail_probe $(B)/gfxjail_probe $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) $(LIBBUS) FORCE | $(B)
+$(B)/test_session: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_session.c -L$(BUILDDIR)/lib/libsession -L$(BUILDDIR)/lib/libtt -lmonitor -ltt -lsession $(LIBKEYS) $(LIBBUS) $(COMPAT)
+$(B)/test_session: test_session.c fail_on.h $(B)/ignore_term $(B)/vmjail_probe $(B)/gfxjail_probe $(LIBMONITOR) $(LIBTT) $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) $(LIBBUS) FORCE | $(B)
 	$(call if_changed,cc)
 
 $(B)/test_driver: $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) $(B)/ignore_term
@@ -492,7 +496,7 @@ $(B)/test_driver: $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) $(B)/ignore_term
 # Links libkeys too: privsep_screen_verify pulls in the monitor (privsep.o),
 # which holds the world master through libkeys; and libbus: a WIFI reply's
 # check (privsep_async_wifi) validates its join.
-$(B)/test_helper_wire: $(LIBSESSION) $(LIBKEYS) $(LIBBUS) $(LIBCOMPAT)
+$(B)/test_helper_wire: $(LIBMONITOR) $(LIBTT) $(LIBSESSION) $(LIBKEYS) $(LIBBUS) $(LIBCOMPAT)
 $(B)/test_helper_wire: private CFLAGS += -DSWMTOOL_TEST='"$(abspath \
     $(B))/swmtool-test"' -DSWMTOOL_NOKEY='"$(abspath $(B))/swmtool-nokey"'
 
@@ -615,19 +619,19 @@ $(B)/test_mon_points: $(MON_POINTS_SRCS) \
     ../lib/libsession/mon_points.h
 $(B)/test_mon_points: private CFLAGS += $(UBSAN)
 
-# The backup VM's place work, on the host (bin/swm-backup/place.c).
-$(B)/test_backup_place: ../bin/swm-backup/place.c \
+# The backup VM's place work, on the host (lib/libtt/place.c).
+$(B)/test_backup_place: ../lib/libtt/place.c \
     $(MON_POINTS_SRCS) ../lib/libsession/dmcrypt.c \
-    ../lib/libsession/beneath.c $(LIBCOMPAT) ../bin/swm-backup/place.h \
+    ../lib/libsession/beneath.c $(LIBCOMPAT) ../lib/libtt/place.h \
     ../vmm/backup_wire.h ../lib/libsession/mon_points.h \
     ../lib/libsession/beneath.h
 $(B)/test_backup_place: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 
 # The backup VM's wire parsed at both ends, on the host: the agent's
-# command loop (bin/swm-backup/serve.c) and dom0's (backup_vm.c).
-$(B)/test_backup_wire: ../bin/swm-backup/serve.c ../bin/swm-backup/place.c \
-    $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) ../bin/swm-backup/serve.h \
-    ../bin/swm-backup/place.h ../vmm/backup_wire.h
+# command loop (lib/libtt/serve.c) and dom0's (backup_vm.c).
+$(B)/test_backup_wire: ../lib/libtt/serve.c ../lib/libtt/place.c \
+    $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) ../lib/libtt/serve.h \
+    ../lib/libtt/place.h ../vmm/backup_wire.h
 $(B)/test_backup_wire: private CFLAGS += -D_GNU_SOURCE -pthread
 
 # The backup VM booted (make check-backup-vm): dom0's end of its bus.
@@ -641,19 +645,19 @@ $(B)/test_place_tool: netplace.c place_fixture.c $(RO)/e2e.o $(LIBSESSION) \
 $(B)/test_place_tool: private CFLAGS += -D_GNU_SOURCE
 
 # libtt's homes kept apart, through its API, a fake host (make test).
-$(B)/test_libtt: libtt_host.c mem_holds.c $(LIBSESSION) $(LIBKEYS) \
+$(B)/test_libtt: libtt_host.c mem_holds.c $(LIBTT) $(LIBSESSION) $(LIBKEYS) \
     $(LIBCOMPAT) libtt_host.h mem_holds.h ../lib/libtt/tt.h
 $(B)/test_libtt: private CFLAGS += -D_GNU_SOURCE
 
 # Two homes' real points on a loop XFS, each mounted in its session's
 # namespace (check-root; doc/design-libtt.md, decision 2).
-$(B)/test_libtt_root: libtt_host.c $(RO)/e2e.o $(LIBSESSION) $(LIBKEYS) \
+$(B)/test_libtt_root: libtt_host.c $(RO)/e2e.o $(LIBTT) $(LIBSESSION) $(LIBKEYS) \
     $(LIBCOMPAT) libtt_host.h ../lib/libtt/tt.h
 $(B)/test_libtt_root: private CFLAGS += -D_GNU_SOURCE
 
 # The copy child against an agent of the test's own (make test).
-$(B)/test_mon_place_wire: ../bin/swm-backup/place.c $(LIBSESSION) \
-    $(LIBKEYS) $(LIBCOMPAT) ../bin/swm-backup/place.h
+$(B)/test_mon_place_wire: ../lib/libtt/place.c $(LIBSESSION) \
+    $(LIBKEYS) $(LIBCOMPAT) ../lib/libtt/place.h
 $(B)/test_mon_place_wire: private CFLAGS += -D_GNU_SOURCE
 
 # Time travel over months on a clock of its own (make check-months).
@@ -674,7 +678,7 @@ $(B)/test_mon_place: netplace.c $(RO)/e2e.o $(LIBSESSION) $(LIBKEYS) \
     $(LIBCOMPAT) netplace.h
 $(B)/test_mon_place: private CFLAGS += -D_GNU_SOURCE
 
-$(B)/test_mon_gfx: $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) \
+$(B)/test_mon_gfx: $(LIBMONITOR) $(LIBTT) $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) \
     ../lib/libsession/mon_gfx.h
 $(B)/test_mon_gfx: private CFLAGS += $(UBSAN)
 
@@ -738,7 +742,7 @@ $(B)/keys_open_disk: keys_open_disk.c $(MON_POINTS_SRCS) ../lib/libsession/mon_p
 # again with the test rows (GPU_TEST_ROWS), linked ahead of
 # libsession's own.
 NB = $(B)/nested
-NESTED_LIBS = $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT)
+NESTED_LIBS = $(LIBMONITOR) $(LIBTT) $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT)
 $(NB):
 	mkdir -p $@
 $(NB)/l2_idle: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ l2_idle.c
@@ -767,7 +771,7 @@ $(B)/test_dom0_paths: $(LIBSESSION) $(LIBCOMPAT) \
     ../lib/libsession/session.h ../lib/libsession/dom0_fstab.h
 
 # The monitor's held-master module: links libsession + libkeys.
-$(B)/test_monitor_keys: $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT)
+$(B)/test_monitor_keys: $(LIBMONITOR) $(LIBTT) $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT)
 
 # The install-time world provisioning, opened the dom0 way: links the
 # installer's provision.c (and execute.c, its run_cmd) with libkeys +
@@ -1797,6 +1801,8 @@ gcov -n -b -c $(foreach s,$(3),$(COVER)/$(1)-$(notdir $(s:.c=)).gcda) > $(COVER)
 $(foreach s,$(3),@$(call COVER_GATE,$(notdir $(s)),$(COVER)/$(1).txt)$(nl))
 endef
 SESSION = -L$(BUILDDIR)/lib/libsession -lsession
+# dom0's monitor and libtt, before SESSION on a line that takes them.
+MONITOR = -L$(BUILDDIR)/lib/libsession -L$(BUILDDIR)/lib/libtt -lmonitor -ltt
 BUS = -L$(BUILDDIR)/lib/libbus -lbus
 # swm-ntp's own C (make swm-ntp first): -DCOVER records pledge's
 # filter rather than install it, as a child the filter kills writes
@@ -1818,7 +1824,7 @@ cover: | $(B)
 	$(call cover_run,async,test_mon_async.c,../lib/libsession/mon_async.c, \
 	    $(SESSION) $(COMPAT))
 	$(call cover_run,gfx,test_mon_gfx.c,../lib/libsession/mon_gfx.c, \
-	    $(SESSION) $(LIBKEYS) $(BUS) $(COMPAT))
+	    $(MONITOR) $(SESSION) $(LIBKEYS) $(BUS) $(COMPAT))
 	$(call cover_run,trunk,test_net_trunk.c,../lib/libsession/net_trunk.c, \
 	    $(SESSION) $(BUS) $(COMPAT))
 	$(call cover_run,time,test_net_time.c,../lib/libsession/net_time.c, \

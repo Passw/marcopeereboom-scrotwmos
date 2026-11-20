@@ -54,13 +54,7 @@ $(addprefix $(B)/,net_time.o privsep.o mon_sync.o net_relay.o): \
     CFLAGS += $(EPOCH_FLAGS)
 
 
-SRCS = alert.c beneath.c session.c session_rw.c session_uid.c session_caps.c seccomp.c seccomp_app.c seccomp_dom0.c dbus.c driver.c driver_none.c driver_container.c driver_privsep.c helper_wire.c privsep.c seat.c kernel_blob.c net_tap.c net_nat.c net_nl.c net_switch.c net_rec.c net_trunk.c net_agent.c gfxvm_agent.c gfxvm_jail.c mon_async.c mon_sync.c world_mark.c mon_gfx.c mon_gfxvm.c mon_screen.c mon_hang.c gpu_rom.c mon_probe.c mon_scrub.c mon_nicm.c mon_warm.c mon_netfw.c mon_wifi.c mon_log.c net_relay.c net_wifi.c dmcrypt.c monitor_keys.c dom0_fstab.c gpu.c gpu_top.c swap_part.c sysfs.c vfio_place.c net_dhcp.c net_dns.c net_ntp.c net_time.c mon_points.c points_hour.c backup_vm.c mon_place.c mon_tm.c qz.c stop_order.c seccomp_relay.c
-# Time travel (lib/libtt, doc/design-libtt.md), in this archive until its
-# helpers above (mon_points, mon_place, mon_tm, backup_vm) move with it:
-# privsep.c is its host and it calls them, so two archives would need each
-# other.
-SRCS += tt.c
-vpath tt.c ../libtt
+SRCS = alert.c beneath.c session.c session_rw.c session_uid.c session_caps.c seccomp.c seccomp_app.c seccomp_dom0.c dbus.c driver.c driver_none.c driver_container.c driver_privsep.c helper_wire.c seat.c kernel_blob.c net_tap.c net_nat.c net_nl.c net_switch.c net_rec.c net_trunk.c net_agent.c gfxvm_agent.c gfxvm_jail.c mon_async.c mon_sync.c world_mark.c mon_gfx.c mon_gfxvm.c mon_screen.c mon_hang.c gpu_rom.c mon_probe.c mon_scrub.c mon_nicm.c mon_warm.c mon_netfw.c mon_wifi.c mon_log.c net_relay.c net_wifi.c dmcrypt.c monitor_keys.c dom0_fstab.c gpu.c gpu_top.c swap_part.c sysfs.c vfio_place.c net_dhcp.c net_dns.c net_ntp.c net_time.c mon_points.c points_hour.c backup_vm.c mon_place.c mon_tm.c qz.c stop_order.c seccomp_relay.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 # The digest, shared with the VMM as source (lib/libdigest).
 OBJS += $(B)/sha256.o
@@ -80,14 +74,23 @@ OBJS += $(addprefix $(B)/sig_, $(addsuffix .o, $(SIGVENDOR)))
 SIGVCFLAGS = -w $(TREE_BASE) -I$(SIGDIR) -include $(SIGDIR)/compat.h \
     -DSHA512_SMALL -DVERIFYONLY
 LIB = $(B)/libsession.a
+# dom0's monitor, libtt's first host, an archive of its own above libtt
+# (lib/libtt), which is above this one: monitor, libtt, session, in that
+# order, and no archive needs one before it.
+MONITOR = $(B)/libmonitor.a
+MONITOR_OBJS = $(B)/privsep.o
 
-all: $(LIB)
+all: $(LIB) $(MONITOR)
 
 cmd_ar = rm -f $@ && $(AR) rcs $@ $(OBJS)
 $(LIB): $(OBJS) FORCE
 	$(call if_changed,ar)
 
-DEPS = $(OBJS:.o=.d)
+$(MONITOR): private cmd_ar = rm -f $@ && $(AR) rcs $@ $(MONITOR_OBJS)
+$(MONITOR): $(MONITOR_OBJS) FORCE
+	$(call if_changed,ar)
+
+DEPS = $(OBJS:.o=.d) $(MONITOR_OBJS:.o=.d)
 
 cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
@@ -129,7 +132,8 @@ $(B):
 	mkdir -p $@
 
 clean:
-	rm -f $(OBJS) $(DEPS) $(LIB) $(OBJS:=.cmd) $(LIB).cmd
+	rm -f $(OBJS) $(MONITOR_OBJS) $(DEPS) $(LIB) $(MONITOR) $(OBJS:=.cmd) \
+	    $(MONITOR_OBJS:=.cmd) $(LIB).cmd $(MONITOR).cmd
 
 .PHONY: all clean dhcp-stamp
 

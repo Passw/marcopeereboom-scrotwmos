@@ -15,13 +15,12 @@
  */
 
 /*
- * agent.c -- a place mounted for serve.c, whoever hosts it: the backup
- * VM's /init (main.c) or byol's ttd-place (bin/ttd/agent_host.c).  A USB
- * place is the file system whose UUID MOUNT names on the host's place disk
- * (agent_disk) or one of its partitions, mounted at agent_mnt nosuid,
- * nodev, noexec; the place is the directory below it MOUNT names,
- * reached with no symlink and not above the mount.  NFS and SMB places
- * are the kernel's own mount.
+ * agent.c -- a place mounted for serve.c, whoever hosts it (agent.h): the
+ * backup VM's /init or byol's ttd-place.  A USB place is the file system
+ * whose UUID MOUNT names on the host's place disk or one of its
+ * partitions, mounted at the host's mnt nosuid, nodev, noexec; the place
+ * is the directory below it MOUNT names, reached with no symlink and not
+ * above the mount.  NFS and SMB places are the kernel's own mount.
  */
 
 #include <sys/mount.h>
@@ -90,11 +89,12 @@ fs_ident(const char *dev, const char **type, char uuid[UUID_TEXT])
 
 /* The place's directory below the mount (place_open), made with make. */
 static unsigned
-place_dir(const char *path, int make, int *dfd)
+place_dir(const struct agent_host *h, const char *path, int make,
+    int *dfd)
 {
 	int	mnt;
 
-	if ((mnt = open(agent_mnt, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
+	if ((mnt = open(h->mnt, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
 		return (BACKUP_IO);
 	*dfd = place_open(mnt, path, make);
 	(void)close(mnt);
@@ -109,7 +109,8 @@ place_dir(const char *path, int make, int *dfd)
  * answer.
  */
 static unsigned
-mount_net(const struct backup_mount *m, unsigned long mf)
+mount_net(const struct agent_host *h, const struct backup_mount *m,
+    unsigned long mf)
 {
 	char		 opts[640], src[300];
 	const char	*type;
@@ -119,8 +120,8 @@ mount_net(const struct backup_mount *m, unsigned long mf)
 	if ((code = net_args(m, src, sizeof(src), &type, opts,
 	    sizeof(opts))) != BACKUP_OK)
 		return (code);
-	if ((mkdir(agent_mnt, 0700) != 0 && errno != EEXIST) ||
-	    mount(src, agent_mnt, type, mf, opts) != 0) {
+	if ((mkdir(h->mnt, 0700) != 0 && errno != EEXIST) ||
+	    mount(src, h->mnt, type, mf, opts) != 0) {
 		e = errno;
 		explicit_bzero(opts, sizeof(opts));
 		warnx("mount %s: %s", type, strerror(e));
@@ -138,8 +139,8 @@ mount_net(const struct backup_mount *m, unsigned long mf)
  * directory open; the UUID into got.
  */
 static unsigned
-mount_usb(const struct backup_mount *m, unsigned long mf,
-    char got[UUID_TEXT])
+mount_usb(const struct agent_host *h, const struct backup_mount *m,
+    unsigned long mf, char got[UUID_TEXT])
 {
 	struct dirent	*de;
 	const char	*type, *ft = NULL;
@@ -148,7 +149,7 @@ mount_usb(const struct backup_mount *m, unsigned long mf,
 	DIR		*d = NULL;
 	int		 n = 0, first = 1;
 
-	if (agent_disk(disk, sizeof(disk)) != 0)
+	if (h->disk(disk, sizeof(disk)) != 0)
 		return (BACKUP_ABSENT);
 	/* The whole disk first, then each partition sysfs lists under it. */
 	(void)snprintf(p, sizeof(p), "/sys/block/%s", disk);
@@ -178,8 +179,8 @@ mount_usb(const struct backup_mount *m, unsigned long mf,
 		(void)closedir(d);
 	if (n != 1)
 		return (BACKUP_ABSENT);
-	if ((mkdir(agent_mnt, 0700) != 0 && errno != EEXIST) ||
-	    mount(fdev, agent_mnt, ft, mf, NULL) != 0) {
+	if ((mkdir(h->mnt, 0700) != 0 && errno != EEXIST) ||
+	    mount(fdev, h->mnt, ft, mf, NULL) != 0) {
 		warn("mount %s", fdev);
 		return (BACKUP_IO);
 	}
@@ -187,8 +188,8 @@ mount_usb(const struct backup_mount *m, unsigned long mf,
 }
 
 unsigned
-agent_mount(const struct backup_mount *m, char uuid[BACKUP_UUID_TEXT],
-    int *dfd, int *net)
+agent_mount(const struct agent_host *h, const struct backup_mount *m,
+    char uuid[BACKUP_UUID_TEXT], int *dfd, int *net)
 {
 	unsigned long	mf = MS_NOSUID | MS_NODEV | MS_NOEXEC;
 	unsigned	code;
@@ -197,15 +198,15 @@ agent_mount(const struct backup_mount *m, char uuid[BACKUP_UUID_TEXT],
 	if (m->flags & BACKUP_MOUNT_RO)
 		mf |= MS_RDONLY;
 	*net = m->kind != BACKUP_USB;
-	code = m->kind == BACKUP_USB ? mount_usb(m, mf, uuid) :
-	    mount_net(m, mf);
+	code = m->kind == BACKUP_USB ? mount_usb(h, m, mf, uuid) :
+	    mount_net(h, m, mf);
 	if (code == BACKUP_OK)
-		code = place_dir(m->path, place_make_mode(m->flags), dfd);
+		code = place_dir(h, m->path, place_make_mode(m->flags), dfd);
 	return (code);
 }
 
 void
-agent_unmount(void)
+agent_unmount(const struct agent_host *h)
 {
-	(void)umount2(agent_mnt, 0);
+	(void)umount2(h->mnt, 0);
 }

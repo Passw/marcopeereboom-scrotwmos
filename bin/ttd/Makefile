@@ -20,18 +20,14 @@ include ../../mk/cc.mk
 CFLAGS += $(TREE_CFLAGS) -D_GNU_SOURCE -pthread -MMD -MP
 
 B = $(BUILDDIR)/bin/ttd
-LIBS = $(BUILDDIR)/lib/libsession/libsession.a \
+LIBS = $(BUILDDIR)/lib/libtt/libtt.a $(BUILDDIR)/lib/libsession/libsession.a \
     $(BUILDDIR)/lib/libkeys/libkeys.a $(BUILDDIR)/lib/libcompat/libcompat.a
 LDFLAGS += -pthread -Wl,--gc-sections
 
-# ttd, and ttd-place: the place agent a dom0 runs in its backup VM,
-# exec'd here by ttd (agent_host.c), bin/swm-backup's command loop,
-# place work and mount.
-vpath agent.c ../swm-backup
-vpath serve.c ../swm-backup
-vpath place.c ../swm-backup
+# ttd, and ttd-place: the place agent a dom0 runs in its backup VM
+# (libtt's agent.c, serve.c and place.c), exec'd here by ttd.
 TTD_OBJS = $(B)/main.o
-PLACE_OBJS = $(addprefix $(B)/, agent_host.o agent.o serve.o place.o)
+PLACE_OBJS = $(B)/agent_host.o
 
 PROG = $(B)/ttd
 PLACE = $(B)/ttd-place

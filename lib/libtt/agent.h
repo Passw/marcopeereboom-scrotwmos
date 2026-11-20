@@ -14,17 +14,22 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
-#ifndef _AGENT_H_
-#define _AGENT_H_
+#ifndef _TT_AGENT_H_
+#define _TT_AGENT_H_
 
 #include <stddef.h>
 
 /*
- * What agent.c's host gives it: where a place mounts, and the place's
- * disk, its name under /sys/block, into out (0, or -1: none).  The
- * backup VM's (main.c) and byol's ttd-place's (bin/ttd/agent_host.c).
+ * What agent.c's and serve.c's host gives them (serve): where a place
+ * mounts; the place's disk, its name under /sys/block, into out (0, or
+ * -1: none); and the job's point open into *src (-1 when it has none),
+ * a BACKUP_* code.  The backup VM's (bin/swm-backup/main.c) and byol's
+ * ttd-place's (bin/ttd/agent_host.c).
  */
-extern const char	*agent_mnt;
-int	agent_disk(char *out, size_t len);
+struct agent_host {
+	const char	*mnt;
+	int		(*disk)(char *out, size_t len);
+	unsigned	(*point)(int *src);
+};
 
-#endif /* _AGENT_H_ */
+#endif /* _TT_AGENT_H_ */

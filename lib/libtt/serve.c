@@ -35,6 +35,7 @@
 #include "serve.h"
 #include "lib/libcompat/rw.h"
 
+static const struct agent_host	*host;
 static int	port_fd = -1;
 static int	place_fd = -1;		/* the place's directory */
 static int	lock_fd = -1;
@@ -159,7 +160,7 @@ place_drop(void)
 	probe = 0;
 	netpub = 0;
 	ro = 0;
-	agent_unmount();
+	agent_unmount(host);
 }
 
 static void
@@ -176,8 +177,8 @@ do_mount(const void *pl, uint32_t len)
 	}
 	memcpy(&m, pl, sizeof(m));
 	memset(uuid, 0, sizeof(uuid));
-	code = mount_ok(&m) ? agent_mount(&m, uuid, &place_fd, &netpub) :
-	    BACKUP_BAD;
+	code = mount_ok(&m) ? agent_mount(host, &m, uuid, &place_fd,
+	    &netpub) : BACKUP_BAD;
 	ro = (m.flags & BACKUP_MOUNT_RO) != 0;
 	explicit_bzero(&m, sizeof(m));
 	/*
@@ -186,7 +187,7 @@ do_mount(const void *pl, uint32_t len)
 	 * reads back, and nothing on it changes.
 	 */
 	if (code == BACKUP_OK && !ro)
-		code = agent_point(&src_fd);
+		code = host->point(&src_fd);
 	if (code == BACKUP_OK && !ro) {
 		probe = place_probe(place_fd);
 		if ((probe & BACKUP_P_NEED) != BACKUP_P_NEED)
@@ -416,11 +417,12 @@ do_put(const char *pl, uint32_t len)
 }
 
 void
-serve(int port)
+serve(int port, const struct agent_host *ah)
 {
 	struct backup_hdr	 h;
 	char			*pl;
 
+	host = ah;
 	port_fd = port;
 	if ((pl = malloc(BACKUP_PAYLOAD_MAX)) == NULL)
 		return;
@@ -474,7 +476,7 @@ serve(int port)
 	}
 done:
 	free(pl);
-	/* Nothing of the place held open: main.c unmounts it next. */
+	/* Nothing of the place held open: the host unmounts it next. */
 	if (place_fd >= 0)
 		(void)close(place_fd);
 	if (lock_fd >= 0)

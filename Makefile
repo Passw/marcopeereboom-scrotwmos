@@ -22,7 +22,7 @@ include $(CURDIR)/mk/cc.mk
 # Rootfs for the container/ns suites; override for a nonstandard path.
 ROOTFS ?= $(HOME)/scrotwmos-root
 
-all: libcompat libswm libbus libsession libkeys swm-x11 swm-wl swm-web scrotwmd scrotwmctl swmtool ttd swm-exchange
+all: libcompat libswm libbus libsession libtt libkeys swm-x11 swm-wl swm-web scrotwmd scrotwmctl swmtool ttd swm-exchange
 
 # The build's version, $(VERSION_FILE).
 include $(CURDIR)/mk/version.mk
@@ -45,6 +45,8 @@ LIBCOMPAT_A = $(BUILDDIR)/lib/libcompat/libcompat.a
 LIBSWM_A = $(BUILDDIR)/lib/libswm/libswm.a
 LIBBUS_A = $(BUILDDIR)/lib/libbus/libbus.a
 LIBSESSION_A = $(BUILDDIR)/lib/libsession/libsession.a
+LIBMONITOR_A = $(BUILDDIR)/lib/libsession/libmonitor.a
+LIBTT_A = $(BUILDDIR)/lib/libtt/libtt.a
 LIBKEYS_A = $(BUILDDIR)/lib/libkeys/libkeys.a
 LIBSWMHACK_SO = $(BUILDDIR)/lib/libswmhack/libswmhack.so
 X11_BIN = $(BUILDDIR)/bin/swm-x11/swm-x11
@@ -82,9 +84,13 @@ $(LIBBUS_A): FORCE
 	cd lib/libbus && $(MAKE) BUILDDIR=$(BUILDDIR)
 libbus: $(LIBBUS_A)
 
-$(LIBSESSION_A): FORCE
+$(LIBSESSION_A) $(LIBMONITOR_A) &: FORCE
 	cd lib/libsession && $(MAKE) BUILDDIR=$(BUILDDIR)
-libsession: $(LIBSESSION_A)
+libsession: $(LIBSESSION_A) $(LIBMONITOR_A)
+
+$(LIBTT_A): FORCE
+	cd lib/libtt && $(MAKE) BUILDDIR=$(BUILDDIR)
+libtt: $(LIBTT_A)
 
 $(LIBKEYS_A): FORCE
 	cd lib/libkeys && $(MAKE) BUILDDIR=$(BUILDDIR)
@@ -104,8 +110,8 @@ $(WEB_BIN): $(LIBSWM_A) $(LIBCOMPAT_A) FORCE
 	cd bin/swm-web && $(MAKE) BUILDDIR=$(BUILDDIR)
 swm-web: $(WEB_BIN)
 
-$(WL_BIN): $(LIBSWM_A) $(LIBBUS_A) $(LIBSESSION_A) $(LIBKEYS_A) \
-    $(LIBCOMPAT_A) $(VERSION_FILE) FORCE
+$(WL_BIN): $(LIBSWM_A) $(LIBBUS_A) $(LIBMONITOR_A) $(LIBTT_A) $(LIBSESSION_A) \
+    $(LIBKEYS_A) $(LIBCOMPAT_A) $(VERSION_FILE) FORCE
 	cd bin/swm-wl && $(MAKE) BUILDDIR=$(BUILDDIR) \
 	    VERSION_FILE=$(VERSION_FILE)
 swm-wl: $(WL_BIN)
@@ -127,7 +133,7 @@ swm-ntp: $(NTP_BIN)
 
 # The backup VM's /init (doc/design-timemachine-place.md): static, for
 # its initramfs.
-$(BACKUP_BIN): FORCE
+$(BACKUP_BIN): $(LIBTT_A) FORCE
 	cd bin/swm-backup && $(MAKE) BUILDDIR=$(BUILDDIR)
 swm-backup: $(BACKUP_BIN)
 
@@ -137,7 +143,8 @@ scrotwmctl: $(SCROTWMCTL_BIN)
 
 # byol's time travel (doc/design-byol-timetravel.md): libtt's second host.
 # ttd and ttd-place, its place agent: one sub-make makes both.
-$(TTD_BIN) $(TTD_PLACE_BIN) &: $(LIBSESSION_A) $(LIBKEYS_A) $(LIBCOMPAT_A) FORCE
+$(TTD_BIN) $(TTD_PLACE_BIN) &: $(LIBTT_A) $(LIBSESSION_A) $(LIBKEYS_A) \
+    $(LIBCOMPAT_A) FORCE
 	cd bin/ttd && $(MAKE) BUILDDIR=$(BUILDDIR)
 ttd: $(TTD_BIN) $(TTD_PLACE_BIN)
 
@@ -2158,10 +2165,11 @@ DOM0_SRCS := Makefile mk/cc.mk $(shell find bin/swm-wl lib vmm -type f \( \
 	-name '*.[ch]' -o -name Makefile -o -name '*.xml' -o -name '*.data' \
 	-o -name '*.mk' \))
 DOM0_STAMP = $(BUILDDIR)/dom0-flags
-# In the chroot: dom0_libs, the tree's libraries but libsession;
-# dom0_wl <tree> <1 for the TEST build>, libsession and swm-wl in <tree>.
-# The TEST tree's other libraries are the tree's (dom0_test_libs).
-DOM0_LIBS = libcompat libswm libbus libkeys
+# In the chroot: dom0_libs, the tree's libraries but libsession (its
+# monitor archive too); dom0_wl <tree> <1 for the TEST build>, libsession
+# and swm-wl in <tree>.  The TEST tree's other libraries, libtt among
+# them, are the tree's (dom0_test_libs).
+DOM0_LIBS = libcompat libswm libbus libtt libkeys
 DOM0_LIB_FLAGS = DOM0=$(MUSL_PBD)/dom0 DOM0_DHCP=$(DOM0_DHCP) HOST_ROOTFS=0
 dom0_libs = for l in $(DOM0_LIBS); do \
 		make -C lib/$$l BUILDDIR=$(MUSL_TBD) $(DOM0_LIB_FLAGS); \
@@ -3200,7 +3208,7 @@ RUN_NEEDS = $(foreach s,$(RUN_SUITES), \
     $($(patsubst check-ta-%,check-ta,$(s)).needs))
 KEEP_GOING = $(findstring k,$(firstword -$(MAKEFLAGS)))
 regress-tools: $(filter $(REGRESS_TOOL_NEEDS),$(RUN_NEEDS) $(RUN_GOALS)) \
-    $(if $(RUN_SUITES),libcompat libswm libbus libsession libkeys)
+    $(if $(RUN_SUITES),libcompat libswm libbus libsession libtt libkeys)
 	$(if $(RUN_SUITES),$(if $(KEEP_GOING),-)cd regress && \
 	    $(MAKE) $(REGRESS_ARGS) TOOLS_ONLY=1 \
 	    $(sort $(foreach s,$(RUN_SUITES),$(or $($(s).goal),$(s)))))
@@ -3241,4 +3249,4 @@ guestrd: $(if $(GUESTRD_AGENT),,$(BUILDDIR)/agent/scrotwmd)
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-vm-switch-nics check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool ttd swm-exchange clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files media-stamps release-files release-stamps pkg-font-stamp swm-backup
+.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-vm-switch-nics check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libtt libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool ttd swm-exchange clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files media-stamps release-files release-stamps pkg-font-stamp swm-backup

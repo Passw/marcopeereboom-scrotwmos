@@ -46,8 +46,8 @@ DATE_FLAGS =	-DSWM_BUILDDATE=\"$(BUILDDATE)\"
 
 B =		$(BUILDDIR)/bin/swm-wl
 CFLAGS +=	-I$(B)
-LDFLAGS	=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libsession -L$(BUILDDIR)/lib/libkeys -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections -Wl,-z,now
-LIBS	=	-lswm -lbus -lsession -lkeys -lcompat $(PC_LIBS) -lxcb -lm
+LDFLAGS	=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libsession -L$(BUILDDIR)/lib/libtt -L$(BUILDDIR)/lib/libkeys -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections -Wl,-z,now
+LIBS	=	-lswm -lbus -lmonitor -ltt -lsession -lkeys -lcompat $(PC_LIBS) -lxcb -lm
 
 SRCS	= main.c stubs.c guru_set.c wl_answer.c wl_bar.c wl_clip.c wl_close.c wl_cursor.c wl_dmabuf.c wl_fbuf.c wl_fchan.c wl_f2.c wl_f3.c wl_f4.c wl_f5.c wl_f6.c wl_f7.c wl_f8.c wl_f9.c wl_f10.c wl_f11.c wl_f12.c wl_f1.c wl_fscreen.c wl_guru.c wl_import.c wl_layer.c wl_log.c wl_lock.c wl_menu.c wl_panel.c wl_scene.c wl_screen.c wl_session.c wl_xwayland.c
 OBJS	= $(addprefix $(B)/, $(SRCS:.c=.o))
@@ -67,6 +67,7 @@ $(B)/wlr-output-power-management-unstable-v1-protocol.h: \
 
 cmd_ld = $(CC) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
 $(BIN): $(OBJS) $(BUILDDIR)/lib/libswm/libswm.a $(BUILDDIR)/lib/libbus/libbus.a \
+    $(BUILDDIR)/lib/libsession/libmonitor.a $(BUILDDIR)/lib/libtt/libtt.a \
     $(BUILDDIR)/lib/libsession/libsession.a $(BUILDDIR)/lib/libkeys/libkeys.a \
     $(BUILDDIR)/lib/libcompat/libcompat.a FORCE
 	$(call if_changed,ld)
@@ -136,7 +137,7 @@ DOM0_SRCS =	main.c stubs.c guru_set.c wl_answer.c \
 		wl_log.c wl_lock.c wl_menu.c wl_panel.c wl_session.c wl_xwayland_stub.c
 DOM0_OBJS =	$(addprefix $(D)/, $(DOM0_SRCS:.c=.o))
 # wlroots' private requires come in link order; none is Mesa's.
-DOM0_LDLIBS =	-lswm -lbus -lsession -lkeys -lcompat \
+DOM0_LDLIBS =	-lswm -lbus -lmonitor -ltt -lsession -lkeys -lcompat \
 		$(DOM0_PC_LIBS) -lm
 
 static: $(D)/swm-wl
@@ -159,7 +160,8 @@ $(D)/%.o: %.c FORCE | $(D)
 
 # Relinked when the prefix is built again (a new pin), not only ours.
 $(D)/swm-wl: $(DOM0_OBJS) $(BUILDDIR)/lib/libswm/libswm.a \
-    $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libsession/libsession.a \
+    $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libsession/libmonitor.a \
+    $(BUILDDIR)/lib/libtt/libtt.a $(BUILDDIR)/lib/libsession/libsession.a \
     $(BUILDDIR)/lib/libkeys/libkeys.a $(BUILDDIR)/lib/libcompat/libcompat.a \
     $(PREFIX_DONE) FORCE | $(D)
 	$(call if_changed,ld_dom0)

@@ -14,15 +14,15 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
-#ifndef _PLACE_H_
-#define _PLACE_H_
+#ifndef _TT_PLACE_H_
+#define _TT_PLACE_H_
 
 /*
  * place -- what swm-backup does in a backup place
  * (doc/design-timemachine-place.md, "Copying"), on the place's directory
- * dfd, the point read from src.  No mount and no wire: main.c has those,
- * so a host test runs these on any directory.  Each returns a
- * BACKUP_* code (vmm/backup_wire.h).
+ * dfd, the point read from src.  No mount and no wire: agent.c and
+ * serve.c have those, so a host test runs these on any directory.  Each
+ * returns a BACKUP_* code (vmm/backup_wire.h).
  */
 
 #include <stddef.h>
@@ -109,4 +109,4 @@ void	place_abort(int dfd, const char *name, const char *part);
 int	place_read(int dfd, const char *name, uint64_t off, uint32_t len,
 	    int direct, void *buf, uint32_t *got);
 
-#endif /* _PLACE_H_ */
+#endif /* _TT_PLACE_H_ */

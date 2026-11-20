@@ -54,6 +54,8 @@ struct privsep_entry {
 	int	active;
 };
 
+/* privsep.h's: privsep_init sets it in the compositor; this driver uses it. */
+int				privsep_monitor_fd = -1;
 static struct privsep_entry	sessions[MAX_PRIVSEP_SESSIONS];
 
 static struct privsep_entry *

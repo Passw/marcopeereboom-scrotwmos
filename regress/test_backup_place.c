@@ -16,7 +16,7 @@
 
 /*
  * test_backup_place -- the backup VM's work in a place, on the host
- * (bin/swm-backup/place.c, doc/design-timemachine-place.md, "Tests"): the
+ * (lib/libtt/place.c, doc/design-timemachine-place.md, "Tests"): the
  * wire's names and headers; the probe; the lock; the sweep; a small file
  * put, got, listed and unlinked; the fit rule; a whole copy and then a
  * delta, their runs from points_ranges, each read back byte for byte the
@@ -29,7 +29,7 @@
 #define _GNU_SOURCE		/* fallocate, SEEK_DATA */
 #endif
 
-#include "bin/swm-backup/place.h"
+#include "lib/libtt/place.h"
 #include "lib/libsession/mon_points.h"
 
 #include <sys/ioctl.h>

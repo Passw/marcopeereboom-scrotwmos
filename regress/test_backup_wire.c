@@ -17,7 +17,7 @@
 /*
  * test_backup_wire -- the backup VM's wire (vmm/backup_wire.h) parsed
  * at its guest end, on the host: the agent's own command loop
- * (bin/swm-backup/serve.c) in a child on a socket pair, its mount this
+ * (lib/libtt/serve.c) in a child on a socket pair, its mount this
  * test's (a scratch directory beside this binary), fed records that are
  * short, long, of no known type, cut off, or with fields that do not
  * end.  Each must be refused (BAD) or end the bus, never used.  And at
@@ -33,8 +33,8 @@
 #define _GNU_SOURCE
 #endif
 
-#include "bin/swm-backup/place.h"
-#include "bin/swm-backup/serve.h"
+#include "lib/libtt/place.h"
+#include "lib/libtt/serve.h"
 #include "lib/libsession/backup_vm.h"
 #include "tally.h"
 
@@ -72,8 +72,8 @@ static uint32_t	mounted_flags(void);
  * agent's child has no other way back.
  */
 unsigned
-agent_mount(const struct backup_mount *m, char uuid[BACKUP_UUID_TEXT],
-    int *dfd, int *net)
+agent_mount(const struct agent_host *h, const struct backup_mount *m,
+    char uuid[BACKUP_UUID_TEXT], int *dfd, int *net)
 {
 	int	fd;
 
@@ -90,17 +90,19 @@ agent_mount(const struct backup_mount *m, char uuid[BACKUP_UUID_TEXT],
 
 /* Nothing mounted here to undo. */
 void
-agent_unmount(void)
+agent_unmount(const struct agent_host *h)
 {
 }
 
 /* No point: a VM for list, restore or the scrub. */
-unsigned
-agent_point(int *src)
+static unsigned
+test_point(int *src)
 {
 	*src = -1;
 	return (BACKUP_OK);
 }
+
+static const struct agent_host test_host = { .point = test_point };
 
 /* The agent's end of a socket pair, served in a child; dom0's end. */
 static int
@@ -112,7 +114,7 @@ agent(pid_t *pid)
 		return (-1);
 	if ((*pid = fork()) == 0) {
 		(void)close(sv[0]);
-		serve(sv[1]);
+		serve(sv[1], &test_host);
 		_exit(0);
 	}
 	(void)close(sv[1]);

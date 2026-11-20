@@ -218,7 +218,6 @@ struct monitor_session {
 	uint64_t	gpu_kill_at;
 };
 
-int				privsep_monitor_fd = -1;
 int				privsep_sync_fd = -1;
 int				privsep_async_fd = -1;
 

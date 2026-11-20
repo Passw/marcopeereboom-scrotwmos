@@ -32,8 +32,11 @@ LDFLAGS += -static -pthread -Wl,--gc-sections
 vpath bus_port.c ../../lib/libbus
 vpath beneath.c ../../lib/libsession
 vpath rw.c ../../lib/libcompat
-SRCS = main.c agent.c serve.c place.c bus_port.c beneath.c rw.c
+SRCS = main.c bus_port.c beneath.c rw.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
+# The place's own half of libtt (agent.c, serve.c, place.c): an archive,
+# so only what main.c reaches links.
+LIBS = $(BUILDDIR)/lib/libtt/libtt.a
 
 PROG = $(B)/swm-backup
 
@@ -46,8 +49,8 @@ cmd_cc = $(CC) $(CFLAGS) -c -o $@ $<
 $(B)/%.o: %.c FORCE | $(B)
 	$(call if_changed,cc)
 
-cmd_ld = $(CC) $(LDFLAGS) -o $@ $(OBJS)
-$(PROG): $(OBJS) FORCE
+cmd_ld = $(CC) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
+$(PROG): $(OBJS) $(LIBS) FORCE
 	$(call if_changed,ld)
 
 -include $(wildcard $(B)/*.d)

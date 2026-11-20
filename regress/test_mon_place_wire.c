@@ -61,7 +61,7 @@
 #endif
 
 #include "lib/libsession/backup_vm.h"
-#include "bin/swm-backup/place.h"
+#include "lib/libtt/place.h"
 #include "lib/libsession/mon_place.h"
 #include "lib/libsession/mon_points.h"
 #include "lib/libsession/mon_tm.h"

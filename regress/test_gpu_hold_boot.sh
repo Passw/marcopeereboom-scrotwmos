@@ -79,7 +79,8 @@ OUT=$(cd "$OUT" && pwd)
 CFLAGS=$(make -s -C "$TREE" cflags) || exit 1
 cc $CFLAGS -static -o "$OUT/init" \
     "$TREE/regress/gpu_hold_init.c" \
-    -Wl,--gc-sections -L"$BUILD/lib/libsession" -lsession \
+    -Wl,--gc-sections -L"$BUILD/lib/libsession" -L"$BUILD/lib/libtt" \
+    -lmonitor -ltt -lsession \
     "$BUILD/lib/libkeys/libkeys.a" -L"$BUILD/lib/libcompat" -lcompat \
     2>"$OUT/link.log" || { cat "$OUT/link.log"; exit 1; }
 {

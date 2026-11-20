@@ -18,14 +18,14 @@
  * main.c -- swm-backup as PID 1 of the backup VM
  * (doc/design-timemachine-place.md, "The backup VM"): devtmpfs and sysfs
  * mounted, the bus opened, dom0's commands (vmm/backup_wire.h) served
- * one at a time (serve.c), the power off at DONE or when the bus is
- * gone.  Here: the VM's disks (agent_disk, agent_point; the mount is
- * agent.c's).  The bus is the lowest-numbered virtio console port
- * (lib/libbus/bus_port.h).
+ * one at a time (libtt's serve.c), the power off at DONE or when the
+ * bus is gone.  Here: the VM's disks, its agent_host (lib/libtt/agent.h;
+ * the mount is libtt's agent.c).  The bus is the lowest-numbered virtio
+ * console port (lib/libbus/bus_port.h).
  *
  * The disks are swm-vmm's: the place's (-b) read-write, a USB disk; the
  * point (-r) read-only, told apart by sysfs's ro.  The place mounts at
- * PLACE_MNT (agent.c); NFS and SMB places through the VM's NIC.
+ * PLACE_MNT; NFS and SMB places through the VM's NIC.
  */
 
 #include <sys/mount.h>
@@ -45,9 +45,9 @@
 
 #include "lib/libbus/bus_port.h"
 
-#include "agent.h"
-#include "place.h"
-#include "serve.h"
+#include "lib/libtt/agent.h"
+#include "lib/libtt/place.h"
+#include "lib/libtt/serve.h"
 
 #define PACE_MS		100
 #define DISK_TRIES	50
@@ -99,11 +99,9 @@ disk_find(int ro, int tries, char *out, size_t len)
 	return (found ? 0 : -1);
 }
 
-const char	*agent_mnt = PLACE_MNT;
-
 /* The place's disk: the read-write virtio one swm-vmm gives the VM. */
-int
-agent_disk(char *out, size_t len)
+static int
+vm_disk(char *out, size_t len)
 {
 	return (disk_find(0, DISK_TRIES, out, len));
 }
@@ -113,8 +111,8 @@ agent_disk(char *out, size_t len)
  * before /init ran, so one look: none is a VM for init, list, restore or
  * the scrub, which booted none.
  */
-unsigned
-agent_point(int *src)
+static unsigned
+vm_point(int *src)
 {
 	char	disk[32], dev[PATH_MAX];
 
@@ -126,6 +124,12 @@ agent_point(int *src)
 		return (BACKUP_IO);
 	return (BACKUP_OK);
 }
+
+static const struct agent_host vm_host = {
+	.mnt = PLACE_MNT,
+	.disk = vm_disk,
+	.point = vm_point,
+};
 
 int
 main(void)
@@ -147,11 +151,11 @@ main(void)
 		warn("sysfs");
 	else if ((port = bus_port_open("/dev", BUS_PORT_TRIES,
 	    BUS_PORT_PACE_MS)) >= 0) {
-		serve(port);
+		serve(port, &vm_host);
 		(void)fsync(port);
 	}
 	sync();
-	(void)umount2(PLACE_MNT, 0);
+	agent_unmount(&vm_host);
 	(void)reboot(RB_POWER_OFF);
 	for (;;)
 		(void)poll(NULL, 0, -1);
