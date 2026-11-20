@@ -644,7 +644,7 @@ conf_walk(const char *file, const void *buf, size_t len,
 				at = AT_LIST;
 			} else {
 				(void)bad(err, errlen, file,
-				    ev.start_mark.line, "%s: a map under it",
+				    ev.start_mark.line, "%s: map under it",
 				    key);
 				goto next_out;
 			}

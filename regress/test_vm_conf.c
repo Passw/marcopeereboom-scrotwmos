@@ -81,7 +81,7 @@ static const struct {
 	{ "m: !foo 1G\n", NULL, "f.yaml:1: a tag" },
 	{ "%YAML 1.1\n---\nm: 1G\n", NULL, "f.yaml:1: a directive" },
 	{ "m: 1G\n---\nn: 2\n", NULL, "f.yaml:2: a second document" },
-	{ "drive:\n  file: a.img\n", NULL, "f.yaml:2: drive: a map under it" },
+	{ "drive:\n  file: a.img\n", NULL, "f.yaml:2: drive: map under it" },
 	{ "drive:\n  - [a, b]\n", NULL, "f.yaml:2: drive: a list in its list" },
 	{ "drive:\n  - {a: b}\n", NULL, "f.yaml:2: drive: a map in its list" },
 	{ "drive: []\n", NULL, "f.yaml:1: drive: an empty list" },
