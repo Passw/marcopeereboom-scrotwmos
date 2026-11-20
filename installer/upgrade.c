@@ -8818,6 +8818,8 @@ place_vm(struct backup_vm *vm, const char *tree, const struct place_at *at,
 	else if (rc == BACKUP_REFUSED)
 		warnx("place: file system keeps no %s: refused (XFS, "
 		    "btrfs or ext4)", place_probe_lack(r.flags));
+	else if (rc == BACKUP_UNFIT)
+		warnx("place: %s: %s", at->addr + 4, place_unfit_why(r.flags));
 	else if (rc == BACKUP_LOCKED)
 		warnx("place: another writer holds it");
 	else if (rc == BACKUP_BAD && at->kind == KEYS_PLACE_SMB)

@@ -250,6 +250,8 @@ int	place_manifest_get(struct backup_vm *vm,
 const char	*place_code_name(int code);
 /* What a refused probe's flags (BACKUP_P_*) lack, as words: "holes"... */
 const char	*place_probe_lack(uint32_t flags);
+/* Why a directory place is unfit, a BACKUP_UNFIT reply's flags. */
+const char	*place_unfit_why(uint32_t flags);
 /* A record's KEYS_PLACE_* as a word: usb, nfs, smb; "?" any other. */
 const char	*place_kind_name(uint32_t kind);
 /*

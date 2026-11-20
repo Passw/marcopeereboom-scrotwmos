@@ -150,6 +150,27 @@ place_probe_lack(uint32_t flags)
 }
 
 const char *
+place_unfit_why(uint32_t flags)
+{
+	switch (flags) {
+	case BACKUP_U_OWNER:
+		return ("a directory on its way is not root's alone");
+	case BACKUP_U_LINK:
+		return ("a symlink on its way");
+	case BACKUP_U_NOTDIR:
+		return ("a name on its way is no directory");
+	case BACKUP_U_FS:
+		return ("not a disk's or a network's file system");
+	case BACKUP_U_DISK:
+		return ("on the disk the store is on");
+	case BACKUP_U_NODISK:
+		return ("its disk not found");
+	default:
+		return ("refused");
+	}
+}
+
+const char *
 place_kind_name(uint32_t kind)
 {
 	switch (kind) {
@@ -400,6 +421,7 @@ code_of(int rc)
 	case BACKUP_FULL:
 		return (PLACE_FULL);
 	case BACKUP_REFUSED:
+	case BACKUP_UNFIT:
 		return (PLACE_REFUSED);
 	case BACKUP_ABSENT:
 		return (PLACE_ABSENT);
@@ -457,7 +479,8 @@ mount_place(struct work *w)
 		    w->j->leaf, w->j->rec.user,
 		    w->j->rec.pass, &r);
 		if (rc != BACKUP_OK)
-			return (end(w, code_of(rc), NULL));
+			return (end(w, code_of(rc), rc == BACKUP_UNFIT ?
+			    place_unfit_why(r.flags) : NULL));
 		w->o->noreflink = (r.flags & BACKUP_P_CLONE) == 0;
 		w->o->free = r.a;
 		return (PLACE_COPIED);
@@ -1654,6 +1677,12 @@ make(struct work *w)
 	else
 		rc = backup_vm_mount_usb_flags(w->vm, BACKUP_MOUNT_MAKE, "",
 		    w->j->path, &r, w->o->uuid);
+	if (rc == BACKUP_UNFIT) {
+		(void)snprintf(w->o->why, sizeof(w->o->why), "%s",
+		    place_unfit_why(r.flags));
+		w->o->code = PLACE_REFUSED;
+		return (PLACE_REFUSED);
+	}
 	if (rc == BACKUP_REFUSED) {
 		(void)snprintf(w->o->why, sizeof(w->o->why), "%s keeps no "
 		    "%s: %s", net ? "the share" : "its file system",
@@ -1663,8 +1692,9 @@ make(struct work *w)
 		return (PLACE_REFUSED);
 	}
 	if (rc != BACKUP_OK)
-		return (end(w, code_of(rc), rc == BACKUP_ABSENT ? "no one file "
-		    "system on this disk: make one in rescue" : NULL));
+		return (end(w, code_of(rc), rc != BACKUP_ABSENT ? NULL : dir ?
+		    "not mounted: mount it first" : "no one file system on "
+		    "this disk: make one in rescue"));
 	w->o->noreflink = (r.flags & BACKUP_P_CLONE) == 0;
 	w->o->free = r.a;
 	w->stage = "GET";

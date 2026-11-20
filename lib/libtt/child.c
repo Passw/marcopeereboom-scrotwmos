@@ -84,12 +84,13 @@ child_mnt_id(int fd)
  * mount root's and writable by root alone, so no user can put a mount or
  * another directory at path later (a FUSE mount of theirs would take
  * root's copies).  The place's mount is the last directory's; one the
- * root's own is the user's mount not there.  A BACKUP_* code, said.
+ * root's own is the user's mount not there.  A BACKUP_* code; an unfit
+ * one's (BACKUP_UNFIT) why in *why.
  */
 static unsigned
-child_walk(const char *path, int *fd)
+child_walk(const char *path, int *fd, uint32_t *why)
 {
-	struct stat	 sb[CHILD_DEPTH];
+	struct stat	 sb[CHILD_DEPTH], lb;
 	char		 p[PATH_MAX], *c, *next;
 	uint64_t	 root, mnt[CHILD_DEPTH + 1];
 	size_t		 n = 0, i;
@@ -115,19 +116,29 @@ child_walk(const char *path, int *fd)
 			(void)close(d);
 			return (BACKUP_BAD);
 		}
-		if ((e = openat(d, c, O_PATH | O_DIRECTORY | O_NOFOLLOW |
-		    O_CLOEXEC)) < 0) {
+		/* Gone: a mount not there; a link or a file: unfit. */
+		if (fstatat(d, c, &lb, AT_SYMLINK_NOFOLLOW) != 0) {
 			e = errno;
 			(void)close(d);
-			/* Gone: a mount not there; a link or a file: not. */
 			if (e == ENOENT) {
 				warnx("place: %s: not mounted", path);
 				return (BACKUP_ABSENT);
 			}
 			errno = e;
-			warn("place: %s: %s", path, e == ELOOP ? "a symlink on "
-			    "its way" : c);
-			return (BACKUP_REFUSED);
+			warn("place: %s: %s", path, c);
+			return (BACKUP_IO);
+		}
+		if (!S_ISDIR(lb.st_mode)) {
+			(void)close(d);
+			*why = S_ISLNK(lb.st_mode) ? BACKUP_U_LINK :
+			    BACKUP_U_NOTDIR;
+			return (BACKUP_UNFIT);
+		}
+		if ((e = openat(d, c, O_PATH | O_DIRECTORY | O_NOFOLLOW |
+		    O_CLOEXEC)) < 0) {
+			warn("place: %s: %s", path, c);
+			(void)close(d);
+			return (BACKUP_IO);
 		}
 		(void)close(d);
 		d = e;
@@ -141,9 +152,8 @@ child_walk(const char *path, int *fd)
 		if (mnt[i] != mnt[n] && (sb[i].st_uid != 0 ||
 		    (sb[i].st_mode & (S_IWGRP | S_IWOTH)) != 0)) {
 			(void)close(d);
-			warnx("place: %s: a directory on its way is not "
-			    "root's alone", path);
-			return (BACKUP_REFUSED);
+			*why = BACKUP_U_OWNER;
+			return (BACKUP_UNFIT);
 		}
 	*fd = d;
 	return (BACKUP_OK);
@@ -153,10 +163,11 @@ child_walk(const char *path, int *fd)
  * Is the place's file system one a copy may go to: a disk's or a
  * network's, never RAM's, the kernel's or a user's FUSE; a disk's none
  * of the store's (child_store, the job's: the box's own, or a restore's
- * new one on its target), which hold the ESP too.  A BACKUP_* code, said.
+ * new one on its target), which hold the ESP too.  A BACKUP_* code; an
+ * unfit one's (BACKUP_UNFIT) why in *why.
  */
 static unsigned
-child_fs_ok(const char *path, int fd)
+child_fs_ok(int fd, uint32_t *why)
 {
 	char		 dd[SYS_DEV_DISKS][PATH_MAX];
 	char		 rd[SYS_DEV_DISKS][PATH_MAX];
@@ -177,23 +188,21 @@ child_fs_ok(const char *path, int fd)
 	case EXFAT_SUPER_MAGIC:
 		break;
 	default:
-		warnx("place: %s: not a disk's or a network's file system",
-		    path);
-		return (BACKUP_REFUSED);
+		*why = BACKUP_U_FS;
+		return (BACKUP_UNFIT);
 	}
 	/* A disk's: found, each of a btrfs's too, and none the store's. */
 	if (sys_fd_disks(fd, dd, SYS_DEV_DISKS, &nd) != 0 ||
 	    sys_fd_disks(child_store, rd, SYS_DEV_DISKS, &nr) != 0 ||
 	    nd == 0 || nr == 0) {
-		warnx("place: %s: its disk not found", path);
-		return (BACKUP_REFUSED);
+		*why = BACKUP_U_NODISK;
+		return (BACKUP_UNFIT);
 	}
 	for (i = 0; i < nd; i++)
 		for (j = 0; j < nr; j++)
 			if (strcmp(dd[i], rd[j]) == 0) {
-				warnx("place: %s: on the disk the store is on",
-				    path);
-				return (BACKUP_REFUSED);
+				*why = BACKUP_U_DISK;
+				return (BACKUP_UNFIT);
 			}
 	return (BACKUP_OK);
 }
@@ -206,15 +215,15 @@ child_fs_ok(const char *path, int fd)
  */
 static unsigned
 child_dir(const struct agent_host *h, const struct backup_mount *m,
-    unsigned long mf)
+    unsigned long mf, uint32_t *why)
 {
 	struct mount_attr	attr;
 	unsigned		code;
 	int			fd, tfd;
 
-	if ((code = child_walk(m->addr, &fd)) != BACKUP_OK)
+	if ((code = child_walk(m->addr, &fd, why)) != BACKUP_OK)
 		return (code);
-	if ((code = child_fs_ok(m->addr, fd)) != BACKUP_OK) {
+	if ((code = child_fs_ok(fd, why)) != BACKUP_OK) {
 		(void)close(fd);
 		return (code);
 	}

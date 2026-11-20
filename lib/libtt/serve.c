@@ -169,6 +169,7 @@ do_mount(const void *pl, uint32_t len)
 	struct backup_mount	m;
 	char			uuid[BACKUP_UUID_TEXT];
 	uint64_t		free = 0, size = 0;
+	uint32_t		why = 0;
 	unsigned		code;
 
 	if (len != sizeof(m) || place_fd >= 0) {
@@ -178,7 +179,7 @@ do_mount(const void *pl, uint32_t len)
 	memcpy(&m, pl, sizeof(m));
 	memset(uuid, 0, sizeof(uuid));
 	code = mount_ok(&m) ? agent_mount(host, &m, uuid, &place_fd,
-	    &netpub) : BACKUP_BAD;
+	    &netpub, &why) : BACKUP_BAD;
 	ro = (m.flags & BACKUP_MOUNT_RO) != 0;
 	explicit_bzero(&m, sizeof(m));
 	/*
@@ -205,8 +206,9 @@ do_mount(const void *pl, uint32_t len)
 	}
 	if (code == BACKUP_OK)
 		code = place_room(place_fd, &free, &size);
-	(void)reply(code, probe, free, size, uuid, code == BACKUP_OK ?
-	    sizeof(uuid) : 0);
+	/* The probe's flags, or why a directory place is unfit. */
+	(void)reply(code, code == BACKUP_UNFIT ? why : probe, free, size,
+	    uuid, code == BACKUP_OK ? sizeof(uuid) : 0);
 	if (code != BACKUP_OK)
 		place_drop();
 }

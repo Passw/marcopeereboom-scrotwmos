@@ -134,7 +134,7 @@ backup_vm_cmd(struct backup_vm *vm, uint16_t type, const void *p1,
 	*extra = h.len - sizeof(*r);
 	if (*extra > 0 && io_full(vm, vm->buf, *extra, 0, end) != 0)
 		return (-1);
-	return (r->code > BACKUP_OTHER ? -1 : (int)r->code);
+	return (r->code > BACKUP_UNFIT ? -1 : (int)r->code);
 }
 
 /* fd above BACKUP_VM_FD, close-on-exec, the first kept: the caller's. */
@@ -467,7 +467,8 @@ backup_vm_mount_net_flags(struct backup_vm *vm, unsigned flags,
 	memset(&m, 0, sizeof(m));
 	m.kind = kind;
 	m.flags = flags;
-	if ((kind != BACKUP_NFS && kind != BACKUP_SMB) ||
+	if ((kind != BACKUP_NFS && kind != BACKUP_SMB &&
+	    kind != BACKUP_DIR) ||
 	    snprintf(m.addr, sizeof(m.addr), "%s", addr) >=
 	    (int)sizeof(m.addr) || snprintf(m.path, sizeof(m.path), "%s",
 	    path) >= (int)sizeof(m.path) || snprintf(m.user, sizeof(m.user),

@@ -18,6 +18,7 @@
 #define _TT_AGENT_H_
 
 #include <stddef.h>
+#include <stdint.h>
 
 /*
  * What agent.c's and serve.c's host gives them (serve): where a place
@@ -33,10 +34,12 @@ struct agent_host {
 	unsigned	(*point)(int *src);
 	/*
 	 * A directory place (BACKUP_DIR, byol's): its mount put at mnt with
-	 * the mount flags mf, a BACKUP_* code.  NULL: none taken (ttvm).
+	 * the mount flags mf, a BACKUP_* code; BACKUP_UNFIT, why it is
+	 * refused in *why (BACKUP_U_*).  NULL: none taken (ttvm).
 	 */
 	unsigned	(*dir)(const struct agent_host *,
-			    const struct backup_mount *, unsigned long mf);
+			    const struct backup_mount *, unsigned long mf,
+			    uint32_t *why);
 };
 
 #endif /* _TT_AGENT_H_ */

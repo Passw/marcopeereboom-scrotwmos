@@ -94,6 +94,14 @@
 #define BACKUP_IO		7	/* any other failure */
 #define BACKUP_BAD		8	/* a command the guest cannot take */
 #define BACKUP_OTHER		9	/* another writer: a copy appeared */
+/* byol's directory place, refused by the host's rule: flags say why. */
+#define BACKUP_UNFIT		10
+#define BACKUP_U_OWNER		1	/* a directory on its way not root's */
+#define BACKUP_U_LINK		2	/* a symlink on its way */
+#define BACKUP_U_NOTDIR		3	/* a name on its way not a dir */
+#define BACKUP_U_FS		4	/* not a disk's or a network's */
+#define BACKUP_U_DISK		5	/* on the store's disk */
+#define BACKUP_U_NODISK		6	/* its disk not found */
 
 /* A place's kind. */
 #define BACKUP_USB		1

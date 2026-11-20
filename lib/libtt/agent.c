@@ -194,7 +194,7 @@ mount_usb(const struct agent_host *h, const struct backup_mount *m,
 
 unsigned
 agent_mount(const struct agent_host *h, const struct backup_mount *m,
-    char uuid[BACKUP_UUID_TEXT], int *dfd, int *net)
+    char uuid[BACKUP_UUID_TEXT], int *dfd, int *net, uint32_t *why)
 {
 	struct statfs	sf;
 	unsigned long	mf = MS_NOSUID | MS_NODEV | MS_NOEXEC;
@@ -205,7 +205,7 @@ agent_mount(const struct agent_host *h, const struct backup_mount *m,
 		mf |= MS_RDONLY;
 	*net = 0;
 	if (m->kind == BACKUP_DIR)
-		code = h->dir != NULL ? h->dir(h, m, mf) : BACKUP_BAD;
+		code = h->dir != NULL ? h->dir(h, m, mf, why) : BACKUP_BAD;
 	else
 		code = m->kind == BACKUP_USB ? mount_usb(h, m, mf, uuid) :
 		    mount_net(h, m, mf);

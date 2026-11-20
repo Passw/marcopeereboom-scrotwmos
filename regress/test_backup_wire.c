@@ -73,7 +73,7 @@ static uint32_t	mounted_flags(void);
  */
 unsigned
 agent_mount(const struct agent_host *h, const struct backup_mount *m,
-    char uuid[BACKUP_UUID_TEXT], int *dfd, int *net)
+    char uuid[BACKUP_UUID_TEXT], int *dfd, int *net, uint32_t *why)
 {
 	int	fd;
 
@@ -916,7 +916,7 @@ test_dom0_replies(void)
 	    "-1");
 	tally_check(dom0(call_list) == -1, "dom0: no reply at all, the bus "
 	    "closed: -1");
-	ans_reply(BACKUP_OTHER + 1, 0);
+	ans_reply(BACKUP_UNFIT + 1, 0);
 	tally_check(dom0(call_list) == -1, "dom0: a code past the last: -1");
 	ans_reply(BACKUP_OK, 4);
 	ans_put("a\0bc", 4);

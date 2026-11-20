@@ -37,11 +37,11 @@ void	serve(int port, const struct agent_host *ah);
  * a USB place's UUID into uuid; *net 1 when the directory is on NFS or
  * SMB, by its file system, whatever the place's kind (no
  * RENAME_NOREPLACE there).  m's fields are NUL-ended, its kind and
- * flags known.  A BACKUP_* code.
+ * flags known.  A BACKUP_* code; BACKUP_UNFIT, why in *why.
  */
 unsigned	agent_mount(const struct agent_host *h,
 		    const struct backup_mount *m, char uuid[BACKUP_UUID_TEXT],
-		    int *dfd, int *net);
+		    int *dfd, int *net, uint32_t *why);
 /* agent.c's: the place unmounted, after a failed MOUNT and at the end. */
 void		agent_unmount(const struct agent_host *h);
 
