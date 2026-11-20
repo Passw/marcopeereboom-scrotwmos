@@ -97,7 +97,10 @@ find_tool(const struct plan *p, const char *tool, const char *sub)
 	return (-1);
 }
 
-/* The first step that runs plan_store_script's verb, or -1. */
+/*
+ * The first step that runs plan_store_script's verb, or -1.  argv ends at
+ * a NULL: each word is checked before the next is read.
+ */
 static int
 find_store(const struct plan *p, const char *verb)
 {
@@ -106,8 +109,11 @@ find_store(const struct plan *p, const char *verb)
 	for (i = 0; i < p->n; i++)
 		if (p->step[i].kind == STEP_CMD &&
 		    strcmp(p->step[i].argv[0], "sh") == 0 &&
+		    p->step[i].argv[1] != NULL &&
 		    p->step[i].argv[2] != NULL &&
 		    strcmp(p->step[i].argv[2], plan_store_script) == 0 &&
+		    p->step[i].argv[3] != NULL &&
+		    p->step[i].argv[4] != NULL &&
 		    strcmp(p->step[i].argv[4], verb) == 0)
 			return ((int)i);
 	return (-1);
