@@ -399,8 +399,7 @@ ask_typed(const char *prompt, int hidden)
 		err(1, "malloc");
 	/* Caught before the prompt is up: a Ctrl-C at it is the prompt's. */
 	prompt_catch(&ps);
-	printf("%s: ", prompt);
-	fflush(stdout);
+	/* The echo off before the prompt: a key typed at it is not shown. */
 	if (hidden && isatty(STDIN_FILENO) &&
 	    tcgetattr(STDIN_FILENO, &secret_tio) == 0) {
 		memset(&sa, 0, sizeof(sa));
@@ -412,6 +411,8 @@ ask_typed(const char *prompt, int hidden)
 		secret_tio_off = 1;
 		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw);
 	}
+	printf("%s: ", prompt);
+	fflush(stdout);
 	while (prompt_wait(&ps) == 0 && (c = getchar()) != EOF && c != '\n') {
 		if (c == '\0')
 			nul = 1;	/* read to its end, refuse it */
