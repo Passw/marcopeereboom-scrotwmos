@@ -1294,7 +1294,7 @@ byol_tpm(int rootfd)
  */
 static const char	byol_ttd_run[] = "#!/bin/sh\n"
     "exec 2>&1\n"
-    "[ -b " PLAN_STORE_ROOTDEV " ] || exec sv down ttd\n"
+    "[ -b " SESSION_STORE_ROOTDEV " ] || exec sv down ttd\n"
     "exec /usr/lib/scrotwmos/build/bin/ttd/ttd\n";
 
 /*

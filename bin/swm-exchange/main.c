@@ -17,9 +17,9 @@
 /*
  * swm-exchange -- byol's rollback at boot (doc/design-byol-timetravel.md,
  * decision 8), in the initramfs before the root is mapped: a staged
- * point (PLAN_STORE_ROOT_NEXT, marked) swapped with the root by one
+ * point (SESSION_STORE_ROOT_NEXT, marked) swapped with the root by one
  * renameat2(RENAME_EXCHANGE), the old root then named
- * PLAN_STORE_ROOT_PREV, the root's mark cleared.  A stage is marked
+ * SESSION_STORE_ROOT_PREV, the root's mark cleared.  A stage is marked
  * before its rename, so that rename is its one commit.  Each step is one
  * the next boot does again or skips, so a power cut anywhere boots the
  * old root or the new one:
@@ -30,7 +30,7 @@
  * usage: swm-exchange <images dir>.  0, nothing or all done; 1 said.
  */
 
-#include "installer/install.h"		/* PLAN_STORE_* */
+#include "lib/libsession/session.h"	/* SESSION_STORE_* */
 
 #include <sys/stat.h>
 #include <sys/xattr.h>
@@ -56,7 +56,7 @@ marked(int dfd, const char *name)
 			err(1, "swm-exchange: %s", name);
 		return (-1);
 	}
-	rc = fgetxattr(fd, PLAN_STORE_BACK_XATTR, v, sizeof(v)) >= 0;
+	rc = fgetxattr(fd, SESSION_STORE_BACK_XATTR, v, sizeof(v)) >= 0;
 	if (rc == 0 && errno != ENODATA)
 		err(1, "swm-exchange: %s: its mark", name);
 	(void)close(fd);
@@ -69,11 +69,11 @@ root_unmark(int dfd)
 {
 	int	fd;
 
-	if (marked(dfd, PLAN_STORE_ROOT_IMG) != 1)
+	if (marked(dfd, SESSION_STORE_ROOT_IMG) != 1)
 		return;
-	if ((fd = openat(dfd, PLAN_STORE_ROOT_IMG,
+	if ((fd = openat(dfd, SESSION_STORE_ROOT_IMG,
 	    O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
-	    fremovexattr(fd, PLAN_STORE_BACK_XATTR) != 0 ||
+	    fremovexattr(fd, SESSION_STORE_BACK_XATTR) != 0 ||
 	    fsync(fd) != 0)
 		err(1, "swm-exchange: the root's mark");
 	(void)close(fd);
@@ -90,7 +90,7 @@ main(int argc, char *argv[])
 	}
 	if ((dfd = open(argv[1], O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0)
 		err(1, "swm-exchange: %s", argv[1]);
-	if (unlinkat(dfd, PLAN_STORE_ROOT_NEXT ".part", 0) == 0 &&
+	if (unlinkat(dfd, SESSION_STORE_ROOT_NEXT ".part", 0) == 0 &&
 	    fsync(dfd) != 0)
 		err(1, "swm-exchange: a cut stage's removal");
 	/*
@@ -98,16 +98,16 @@ main(int argc, char *argv[])
 	 * would read as a stage and come back unasked.
 	 */
 	root_unmark(dfd);
-	if (marked(dfd, PLAN_STORE_ROOT_NEXT) == 1) {
-		if (renameat2(dfd, PLAN_STORE_ROOT_NEXT, dfd,
-		    PLAN_STORE_ROOT_IMG, RENAME_EXCHANGE) != 0 ||
+	if (marked(dfd, SESSION_STORE_ROOT_NEXT) == 1) {
+		if (renameat2(dfd, SESSION_STORE_ROOT_NEXT, dfd,
+		    SESSION_STORE_ROOT_IMG, RENAME_EXCHANGE) != 0 ||
 		    fsync(dfd) != 0)
 			err(1, "swm-exchange: the swap");
 		warnx("swm-exchange: the root rolled back to its point");
 	}
-	if (marked(dfd, PLAN_STORE_ROOT_NEXT) == 0 &&
-	    (renameat(dfd, PLAN_STORE_ROOT_NEXT, dfd,
-	    PLAN_STORE_ROOT_PREV) != 0 || fsync(dfd) != 0))
+	if (marked(dfd, SESSION_STORE_ROOT_NEXT) == 0 &&
+	    (renameat(dfd, SESSION_STORE_ROOT_NEXT, dfd,
+	    SESSION_STORE_ROOT_PREV) != 0 || fsync(dfd) != 0))
 		err(1, "swm-exchange: the previous root's name");
 	root_unmark(dfd);
 	(void)close(dfd);

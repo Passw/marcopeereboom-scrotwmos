@@ -20,12 +20,14 @@
  * daemon, no VM.  A run does its command and what that starts, to its
  * end: a point only when asked (tt take), and tt copy is ttd's hourly
  * pass (the hour's point, then a copy to the place), cron's to run.  tt
- * place's run is one too: the place made, its first copy.  A place's job runs in the place child (lib/libtt/child.c),
- * forked before the key is read: the kernel that holds the key parses
- * the place.  One writer: tt refuses while ttd runs (swmtool tt is its
- * way in) or another tt does.
+ * place's run is one too: the place made, its first copy.  A place's
+ * job runs in a place child (lib/libtt/child.c), forked before the key
+ * is read: the kernel that holds the key parses the place.  One writer:
+ * tt refuses while ttd runs (swmtool tt is its way in) or another tt
+ * does.
  *
- * Exit: 0 done, 1 refused, 2 usage, 3 ttd or another tt runs.
+ * Exit: 0 done, 1 refused or failed (a point not made, a place's job
+ * that failed), 2 usage, 3 ttd or another tt runs.
  */
 
 #include "lib/libtt/byol.h"
@@ -35,18 +37,13 @@
 #include "lib/libsession/session.h"	/* SESSION_POINTS_ROOT */
 #include "bin/ttd/ttd.h"
 
-#include <linux/magic.h>	/* TMPFS_MAGIC */
-
-#include <sys/file.h>
 #include <sys/mount.h>
 #include <sys/socket.h>
-#include <sys/statfs.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 
 #include <err.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
@@ -58,13 +55,25 @@
 
 /* swmtool's, which lays a staged root's kernels on the ESP. */
 #define TT_SWMTOOL	"/usr/local/bin/swmtool"
+#define TT_SECRET	(KEYS_PLACE_PASS_MAX + 1)
 
 static volatile sig_atomic_t	quit;
-static struct tt_child		child = { -1, -1 };
+static struct tt_child		child;
+/* The terminal as it was, while a secret's echo is off. */
+static struct termios		tty_was;
+static volatile sig_atomic_t	tty_off;
+/* The place's password, again, and an SMB account's: wiped at the end. */
+static char			pass[TT_SECRET], again[TT_SECRET];
+static char			cred[TT_SECRET];
 
 static void
 tt_signal(int sig)
 {
+	/* A secret's prompt: the terminal's echo back, then the end. */
+	if (tty_off) {
+		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &tty_was);
+		_exit(1);
+	}
 	quit = 1;
 }
 
@@ -107,57 +116,53 @@ tt_ttd_runs(void)
 	return (up);
 }
 
-/*
- * One writer (ttd.h TT_LOCK): refused, said, while ttd answers or the
- * lock is held.  0, or 3.
- */
+/* One writer (byol.h TT_LOCK): 0, or 3 said. */
 static int
 tt_alone(void)
 {
-	int	fd;
-
 	if (tt_ttd_runs()) {
 		warnx("ttd runs: swmtool tt is its way in");
 		return (3);
 	}
-	if ((fd = open(TT_LOCK, O_RDWR | O_CREAT | O_CLOEXEC, 0600)) < 0 ||
-	    flock(fd, LOCK_EX | LOCK_NB) != 0) {
+	if (tt_byol_lock() != 0) {
 		warnx("%s: ttd or another tt runs", TT_LOCK);
 		return (3);
 	}
-	return (0);	/* held until the process ends */
+	return (0);
 }
 
 /*
- * A secret off stdin, a line, into buf (cap): echo off on a terminal,
- * prompt said there.  0, or -1 (none, cut, or too long).
+ * A secret off stdin, a line, into buf (TT_SECRET): echo off on a
+ * terminal, the prompt said there, the echo back at a signal.  0, or -1
+ * (none, too long, or a NUL in it).
  */
 static int
-tt_secret(const char *prompt, char *buf, size_t cap)
+tt_secret(const char *prompt, char *buf)
 {
-	struct termios	 old, raw;
+	struct termios	 raw;
 	size_t		 n = 0;
-	int		 c = EOF, tty, over = 0;
+	int		 c, bad = 0;
 
-	if ((tty = isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO,
-	    &old) == 0)) {
+	if (isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &tty_was) == 0) {
 		fprintf(stderr, "%s: ", prompt);
-		raw = old;
+		raw = tty_was;
 		raw.c_lflag &= ~(tcflag_t)ECHO;
+		tty_off = 1;
 		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw);
 	}
 	while ((c = getchar()) != EOF && c != '\n')
-		if (n == cap - 1)
-			over = 1;
+		if (c == '\0' || n == TT_SECRET - 1)
+			bad = 1;	/* read to its end, refused */
 		else
 			buf[n++] = (char)c;
 	buf[n] = '\0';
-	if (tty) {
-		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &old);
+	if (tty_off) {
+		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &tty_was);
+		tty_off = 0;
 		fprintf(stderr, "\n");
 	}
-	if (n == 0 || over) {
-		explicit_bzero(buf, cap);
+	if (n == 0 || bad) {
+		explicit_bzero(buf, TT_SECRET);
 		return (-1);
 	}
 	return (0);
@@ -165,15 +170,15 @@ tt_secret(const char *prompt, char *buf, size_t cap)
 
 /*
  * tt place's secrets: the place's password, a new one, twice on a
- * terminal; an SMB place's account's.  0, or -1 said.
+ * terminal; an SMB place's account's.  *smb said.  0, or -1 said.
  */
 static int
-tt_place_secrets(const char *where, char *pass, char *again, char *cred,
-    size_t cap, int *smb)
+tt_place_secrets(const char *where, int *smb)
 {
 	char		 addr[KEYS_PLACE_ADDR_MAX], user[KEYS_PLACE_USER_MAX];
 	const char	*why;
 	uint32_t	 kind = 0;
+	int		 tty = isatty(STDIN_FILENO);
 
 	if (place_net_parse(where, "", &kind, addr, sizeof(addr), user,
 	    sizeof(user), &why) < 0) {
@@ -181,26 +186,14 @@ tt_place_secrets(const char *where, char *pass, char *again, char *cred,
 		return (-1);
 	}
 	*smb = kind == KEYS_PLACE_SMB;
-	if (tt_secret("The place's password", pass, cap) != 0 ||
-	    (isatty(STDIN_FILENO) && (tt_secret("Again", again, cap) != 0 ||
+	if (tt_secret("The place's password", pass) != 0 ||
+	    (tty && (tt_secret("Again", again) != 0 ||
 	    strcmp(pass, again) != 0)) ||
-	    (*smb && tt_secret("The account's password", cred, cap) != 0)) {
-		warnx("place: no password, or two that differ");
+	    (*smb && tt_secret("The account's password", cred) != 0)) {
+		warnx("place: no password, a bad one, or two that differ");
 		return (-1);
 	}
 	return (0);
-}
-
-/* /points, the points' mounts, mounted when it is not (session.c's). */
-static void
-tt_points_root(void)
-{
-	struct statfs	sf;
-
-	if (statfs(SESSION_POINTS_ROOT, &sf) == 0 && sf.f_type == TMPFS_MAGIC)
-		return;
-	if (session_points_mount() != 0)
-		warn(SESSION_POINTS_ROOT ": no point mounts");
 }
 
 /* What libtt started, run to its end, or to a signal. */
@@ -243,7 +236,7 @@ tt_umount(const char *arg)
 
 /*
  * A rollback staged: the ESP its root's kernels, by swmtool (swmtool tt
- * back's, byol_back_kernels).  Its exit.
+ * back's, byol_back_kernels).  0, or 1: not laid (swmtool said why).
  */
 static int
 tt_back_kernels(void)
@@ -257,9 +250,39 @@ tt_back_kernels(void)
 		warn("%s", TT_SWMTOOL);
 		_exit(127);
 	}
-	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st))
+	if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st) ||
+	    WEXITSTATUS(st) != 0)
 		return (1);
-	return (WEXITSTATUS(st));
+	return (0);
+}
+
+/*
+ * The run: what is due first (tt copy's; the record read), the command,
+ * what it started, to its end; the status after a place's job.  Its
+ * exit.
+ */
+static int
+tt_do(struct tt *t, const char *verb, char *cmd, int smb)
+{
+	int	job = strcmp(verb, "copy") == 0 || strcmp(verb, "place") == 0;
+	int	rc = 0;
+
+	tt_run(t);
+	if (strcmp(verb, "copy") != 0)
+		rc = tt_byol_do(t, stdout, cmd, pass, smb ? cred : NULL) != 0;
+	tt_run(t);
+	if (rc == 0 && job) {
+		(void)strlcpy(cmd, "status", TTD_LINE);
+		(void)tt_byol_do(t, stdout, cmd, NULL, NULL);
+		rc = tt_byol_place_ok(t) != 0;
+	}
+	if (rc == 0 && strcmp(verb, "take") == 0 && !tt_byol_hour_taken(t)) {
+		printf("failed: no point of this hour\n");
+		rc = 1;
+	}
+	if (rc == 0 && strcmp(verb, "back") == 0)
+		rc = tt_back_kernels();
+	return (rc);
 }
 
 int
@@ -273,9 +296,6 @@ main(int argc, char *argv[])
 		{ "delete", 2 }, { "copy", 2 }, { "mount", 3 },
 		{ "umount", 3 }, { "back", 3 }, { "place", 3 }
 	};
-	static char		 pass[KEYS_PLACE_PASS_MAX + 1];
-	static char		 again[KEYS_PLACE_PASS_MAX + 1];
-	static char		 cred[KEYS_PLACE_PASS_MAX + 1];
 	struct tt_byol		 b = {
 		.place_start = tt_place_start,
 		.place_end = tt_place_end,
@@ -308,7 +328,7 @@ main(int argc, char *argv[])
 	    sigaction(SIGINT, &sa, NULL) != 0 ||
 	    signal(SIGPIPE, SIG_IGN) == SIG_ERR)
 		err(1, "sigaction");
-	/* The place child first: nothing of a key in its memory. */
+	/* The place children first: nothing of a key in their memory. */
 	if (tt_child_fork(&child) != 0)
 		return (1);
 	b.on_demand = strcmp(argv[1], "copy") != 0 &&
@@ -318,28 +338,16 @@ main(int argc, char *argv[])
 		errx(1, "no time travel");
 	}
 	(void)setvbuf(stdin, NULL, _IONBF, 0);	/* no stdio copy of a secret */
-	if (strcmp(argv[1], "place") == 0 && tt_place_secrets(argv[2], pass,
-	    again, cred, sizeof(pass), &smb) != 0) {
+	if (strcmp(argv[1], "place") == 0 && tt_place_secrets(argv[2],
+	    &smb) != 0)
 		rc = 1;
-		goto out;
+	else {
+		explicit_bzero(again, sizeof(again));
+		tt_byol_points(0);
+		rc = tt_do(t, argv[1], cmd, smb);
 	}
-	explicit_bzero(again, sizeof(again));
-	tt_points_root();
-	/* The record read; what is due (tt copy's) first: nothing busy. */
-	tt_run(t);
-	rc = 0;
-	if (strcmp(argv[1], "copy") != 0)
-		rc = tt_byol_do(t, stdout, cmd, pass, smb ? cred : NULL) != 0;
-	tt_run(t);
-	if (rc == 0 && (strcmp(argv[1], "copy") == 0 ||
-	    strcmp(argv[1], "place") == 0)) {
-		(void)strlcpy(cmd, "status", sizeof(cmd));
-		(void)tt_byol_do(t, stdout, cmd, NULL, NULL);
-	}
-	if (rc == 0 && strcmp(argv[1], "back") == 0)
-		rc = tt_back_kernels();
-out:
 	explicit_bzero(pass, sizeof(pass));
+	explicit_bzero(again, sizeof(again));
 	explicit_bzero(cred, sizeof(cred));
 	tt_byol_close(t);
 	tt_child_end(&child);

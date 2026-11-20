@@ -2154,7 +2154,7 @@ preboot_tpm_recover(const char *esp, const char *dev,
 	}
 	if ((p.user = ask_line("Username", NULL)) == NULL)
 		goto out;
-	if (!stub_typeable(p.user, 1, KEYS_WORLD_USER_MAX) ||
+	if (!keys_pass_typeable(p.user, 1, KEYS_WORLD_USER_MAX) ||
 	    strcmp(p.user, KEYS_RESCUE_USER) == 0 ||
 	    strcmp(p.user, KEYS_RECOVERY_USER) == 0) {
 		warnx("recover: bad username; nothing changed");

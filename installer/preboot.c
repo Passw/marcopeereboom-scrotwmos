@@ -111,7 +111,7 @@ read_pass(char pass[KEYS_WORLD_PASS_MAX + 2])
 /*
  * The root's mapping over the store dev holds (swmtool store make): the
  * name of dev's one dm holder, the store's mapping, and
- * PLAN_STORE_ROOT_SUFFIX, into out.  0, or -1 said.
+ * SESSION_STORE_ROOT_SUFFIX, into out.  0, or -1 said.
  */
 static int
 root_map_of(const char *dev, char *out, size_t cap)
@@ -145,7 +145,7 @@ root_map_of(const char *dev, char *out, size_t cap)
 	}
 	name[r] = '\0';
 	name[strcspn(name, "\n")] = '\0';
-	if ((size_t)snprintf(out, cap, "%s" PLAN_STORE_ROOT_SUFFIX, name) >=
+	if ((size_t)snprintf(out, cap, "%s" SESSION_STORE_ROOT_SUFFIX, name) >=
 	    cap)
 		return (-1);
 	return (0);
@@ -190,7 +190,7 @@ preboot_make(const char *esp, const char *user, const char *dev)
 	int		 dirfd = -1, rc = -1, added;
 
 	if (strcmp(user, KEYS_RESCUE_USER) == 0 ||
-	    !stub_typeable(user, 1, KEYS_WORLD_USER_MAX)) {
+	    !keys_pass_typeable(user, 1, KEYS_WORLD_USER_MAX)) {
 		warnx("preboot: %s: not login name prompt can take",
 		    user);
 		return (-1);

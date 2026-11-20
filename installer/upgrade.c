@@ -2104,7 +2104,7 @@ byol_sessions_call(void *arg)
 
 /* The rollback ttd stages (tt back), its path on the running box. */
 #define BACK_NEXT	\
-	PLAN_STORE_AT "/" SESSION_IMAGE_STORE "/" PLAN_STORE_ROOT_NEXT
+	SESSION_SWMDATA_ROOT "/" SESSION_IMAGE_STORE "/" SESSION_STORE_ROOT_NEXT
 
 /* plan's steps run, a heading line for each: 0, or -1.  plan freed. */
 static int
@@ -2140,7 +2140,7 @@ back_map(const char *dir, char root[PATH_MAX], struct dmcrypt *dc)
 	}
 	if (mlock(key, sizeof(key)) != 0)
 		warn("tt back: mlock");	/* on: the box may lack the limit */
-	if (dmcrypt_key_read(PLAN_STORE_NAME PLAN_STORE_ROOT_SUFFIX, key,
+	if (dmcrypt_key_read(SESSION_STORE_NAME SESSION_STORE_ROOT_SUFFIX, key,
 	    sizeof(key)) != 0)
 		warnx("tt back: the root's key is not in its mapping");
 	else if ((fd = open(BACK_NEXT, O_RDWR | O_NOFOLLOW | O_CLOEXEC)) < 0)
@@ -2221,7 +2221,7 @@ byol_back_kernels(void)
 	if (unshare(CLONE_NEWNS) != 0 ||
 	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
 		warn("tt back: a mount namespace");
-	else if (stat(PLAN_STORE_ROOTDEV, &st) != 0 ||
+	else if (stat(SESSION_STORE_ROOTDEV, &st) != 0 ||
 	    dom0_mount_of(st.st_rdev, root, sizeof(root)) != 0 ||
 	    (size_t)snprintf(esp, sizeof(esp), "%s/boot/efi",
 	    strcmp(root, "/") == 0 ? "" : root) >= sizeof(esp))
@@ -2238,7 +2238,7 @@ byol_back_kernels(void)
 			warnx("tt back: the root's kernels not laid again: "
 			    "swmtool update from the stick");
 	}
-	plan_store_argv(sv, "cancel", "-", "-", PLAN_STORE_AT, NULL);
+	plan_store_argv(sv, "cancel", "-", "-", SESSION_SWMDATA_ROOT, NULL);
 	if (run_tool("cancel the rollback", sv, NULL) == 0)
 		warnx("tt back: the rollback cancelled");
 	return (1);
@@ -10592,7 +10592,7 @@ store_root_pull(const char *mapping, const char *name, const char *mnt,
 	at.agent = agent;
 	at.uuid = "";
 	/* The session's directory, where ttd's make put its header. */
-	if (place_sess_path("", PLAN_STORE_SESSION, sp, sizeof(sp)) != 0)
+	if (place_sess_path("", SESSION_STORE_SESSION, sp, sizeof(sp)) != 0)
 		return (-1);
 	at.path = sp;
 	if ((r = place_net_parse(where, "", &at.kind, at.addr,
@@ -10617,7 +10617,7 @@ store_root_pull(const char *mapping, const char *name, const char *mnt,
 		warnx("restore: the copy does not open under the place's key");
 		(void)unlinkat(sfd, part, 0);
 	} else if (fsync(nfd) != 0 || renameat2(sfd, part, sfd,
-	    PLAN_STORE_ROOT_IMG, RENAME_NOREPLACE) != 0 || fsync(sfd) != 0) {
+	    SESSION_STORE_ROOT_IMG, RENAME_NOREPLACE) != 0 || fsync(sfd) != 0) {
 		warn("restore: the root's image");
 		(void)unlinkat(sfd, part, 0);
 	} else

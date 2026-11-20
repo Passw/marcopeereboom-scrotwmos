@@ -27,11 +27,6 @@
 #define TTD_TTD_H
 
 #define TTD_SOCKET	"/run/ttd.sock"
-/*
- * One writer at a time (doc/design-byol-timetravel.md, "The tools"):
- * ttd holds it while it runs, the bare tt (bin/tt) for its run.
- */
-#define TT_LOCK		"/run/tt.lock"
 /* "place" and an address (KEYS_PLACE_ADDR_MAX) fit. */
 #define TTD_LINE	320
 

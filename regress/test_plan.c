@@ -356,9 +356,9 @@ main(void)
 	/* --- fstab by the pinned ids, not labels --- */
 	i_fstab = find_write(&p, "/etc/fstab");
 	tally_check(i_fstab >= 0 &&
-	    strstr(p.step[i_fstab].content, PLAN_STORE_ROOTDEV "  /  ") &&
+	    strstr(p.step[i_fstab].content, SESSION_STORE_ROOTDEV "  /  ") &&
 	    strstr(p.step[i_fstab].content, "/dev/mapper/luks-" UUID "  "
-	    PLAN_STORE_AT "  xfs  noexec,nosuid,nodev") &&
+	    SESSION_SWMDATA_ROOT "  xfs  noexec,nosuid,nodev") &&
 	    strstr(p.step[i_fstab].content, "UUID=A1B2-C3D4  /boot/efi") &&
 	    strstr(p.step[i_fstab].content, "LABEL=") == NULL,
 	    "fstab names the root as the initramfs maps it, the store and the "
@@ -946,8 +946,9 @@ main(void)
 		 */
 		i_cmd2 = find_write(&ep, "/mnt/etc/kernel/cmdline");
 		tally_check(i_cmd2 >= 0 &&
-		    strncmp(ep.step[i_cmd2].content, "root=" PLAN_STORE_ROOTDEV " ",
-		    strlen("root=" PLAN_STORE_ROOTDEV " ")) == 0 &&
+		    strncmp(ep.step[i_cmd2].content,
+	    "root=" SESSION_STORE_ROOTDEV " ",
+		    strlen("root=" SESSION_STORE_ROOTDEV " ")) == 0 &&
 		    strstr(ep.step[i_cmd2].content, " rd.swm.store") &&
 		    strstr(ep.step[i_cmd2].content, "rd.luks.uuid=") &&
 		    strstr(ep.step[i_cmd2].content, uuid) &&

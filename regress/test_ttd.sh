@@ -32,9 +32,10 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=45
+PLAN=46
 MODE=${2:-}	# nfs|smb: the place legs, under netplace_run (check-backup-vm)
 [ -z "$MODE" ] || PLAN=8
+[ "$MODE" != smb ] || PLAN=9
 
 BD=${1:?usage: test_ttd.sh <builddir> [nfs|smb]}
 SW=$BD/installer/swmtool
@@ -286,6 +287,12 @@ if [ -n "$MODE" ]; then
 		    grep -q "^ok: making the place at" "$W/st" &&
 		    pass "$MODE: the bare tt place took the share" ||
 		    { sed 's/^/    /' "$W/st"; fail "$MODE: bare tt place"; }
+		# tt copy, cron's pass, again this hour: a place takes one
+		# copy an hour, said; 0, it ended well.
+		"$TT" copy > "$W/cp" 2>&1 &&
+		    grep -q "^  last job: this hour's copy is there" "$W/cp" &&
+		    pass "$MODE: bare tt copy: this hour's copy there, said" ||
+		    { sed 's/^/    /' "$W/cp"; fail "$MODE: bare tt copy"; }
 	fi
 	grep -q "^place: $MODE .*, newest copy [0-9]" "$W/st" &&
 	    pass "$MODE: the place made, its first copy on it" ||
@@ -545,6 +552,13 @@ mount -t tmpfs -o size=64m tmpfs /usr/local/bin && LB=1 && cp "$SW" \
     { sed 's/^/    /' "$W/out"; fail "bare tt back"; }
 "$SW" store cancel "$L" swmstore /swmdata
 umount /usr/local/bin && LB=0
+# A place's password the restore's console cannot type: refused, by
+# libtt, for every front.
+printf 'pl\303\244ce-pw\n' | "$TT" place nfs:192.0.2.1:/tt > "$W/out" 2>&1
+rc=$?
+[ $rc = 1 ] && grep -q "^refused: the place's password: 1 to 128 printable" \
+    "$W/out" && pass "bare tt place: a password not ASCII refused" ||
+    { sed 's/^/    /' "$W/out"; fail "bare tt place: not ASCII (rc $rc)"; }
 "$TT" delete > "$W/out" 2>&1 && grep -q "^ok: 1 points deleted" "$W/out" &&
     [ "$(points)" = 0 ] && pass "bare tt delete: no point, none retaken" ||
     { sed 's/^/    /' "$W/out"; fail "bare tt delete"; }

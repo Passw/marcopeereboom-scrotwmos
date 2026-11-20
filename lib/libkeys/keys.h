@@ -533,6 +533,17 @@ keys_typeable(int c)
 {
 	return (c >= 0x20 && c <= 0x7e);
 }
+/* s: min to max bytes, each one the stub's console takes.  1 or 0. */
+static inline int
+keys_pass_typeable(const char *s, size_t min, size_t max)
+{
+	size_t	n;
+
+	for (n = 0; s[n] != '\0'; n++)
+		if (n >= max || !keys_typeable((unsigned char)s[n]))
+			return (0);
+	return (n >= min);
+}
 _Static_assert(KEYS_SCREEN_PASS_MAX >= KEYS_WORLD_PASS_MAX,
     "the lock screen must accept every world password");
 
@@ -1415,6 +1426,7 @@ int	keys_settings_ok(const struct keys_settings *s);
 #define KEYS_PLACE_ADDR_MAX	256
 #define KEYS_PLACE_USER_MAX	64
 #define KEYS_PLACE_PASS_MAX	128
+#define KEYS_PLACE_PASS_MIN	1
 #define KEYS_PLACE_PENDING	0x1
 #define KEYS_PLACE_UNCLEAN	0x2	/* a copy ended uncleanly: scrub first */
 #define KEYS_PLACE_TM_SET	0x4	/* F11 set the points' switch */

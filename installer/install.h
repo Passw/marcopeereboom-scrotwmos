@@ -25,6 +25,8 @@
 #include <stdio.h>	/* FILE */
 #include <string.h>	/* xstrdup */
 
+#include "lib/libsession/session.h"	/* SESSION_STORE_* */
+
 /*
  * swmtool install -- the disk half of a Void install, packaged as
  * stage 2 of the MVP-rides-Void direction.  A byol: it partitions a
@@ -584,7 +586,7 @@ void	plan_byol_hook(const char *esp, const char *target, char *heading,
 void	plan_byol_kernels(const char *esp, const char *target,
 	    struct plan *plan);
 /*
- * tt back's second step, after ttd staged PLAN_STORE_ROOT_NEXT: in a
+ * tt back's second step, after ttd staged SESSION_STORE_ROOT_NEXT: in a
  * mount namespace of its own, the staged root mounted, its kernels laid
  * on the running root's ESP by this swmtool's hook (plan_byol_hook)
  * and sealed as swmtool update seals; one that fails lays the running
@@ -605,8 +607,8 @@ int	byol_store_restore(const char *mapping, const char *name,
 /*
  * byol's store (doc/design-byol-timetravel.md): the LUKS2 mapping is an
  * XFS store as a dom0's swmdata, its images in SESSION_IMAGE_STORE, the
- * root one of them.  The running byol's store at PLAN_STORE_AT, its root
- * mapped by the initramfs as PLAN_STORE_ROOTDEV (PLAN_STORE_NAME's).
+ * root one of them.  The running byol's store at SESSION_SWMDATA_ROOT, its root
+ * mapped by the initramfs as SESSION_STORE_ROOTDEV (SESSION_STORE_NAME's).
  * The store is made by provision_store_make (swmtool store make).
  * plan_store_script's verbs, as sh -c's arguments after $0:
  *   open <mapping> <name> <mnt> <key>   a store mounted at mnt and its
@@ -629,23 +631,6 @@ int	byol_store_restore(const char *mapping, const char *name,
  * with up to four arguments, NULL-ended at the first NULL.  No key, no
  * root: the root is never mapped without one.
  */
-#define PLAN_STORE_AT		"/swmdata"
-#define PLAN_STORE_ROOT_IMG	"root.img"
-/*
- * A rollback: tt back stages
- * a point as PLAN_STORE_ROOT_NEXT, marked PLAN_STORE_BACK_XATTR; at the
- * next boot swm-exchange swaps it with the root, the old root named
- * PLAN_STORE_ROOT_PREV, which tt back undo stages back.
- */
-#define PLAN_STORE_ROOT_NEXT	"root.next.img"
-#define PLAN_STORE_ROOT_PREV	"root.prev.img"
-#define PLAN_STORE_BACK_XATTR	"user.swm.back"
-#define PLAN_STORE_NAME		"swmstore"
-#define PLAN_STORE_ROOT_SUFFIX	"-root"
-#define PLAN_STORE_ROOTDEV	"/dev/mapper/" PLAN_STORE_NAME \
-				    PLAN_STORE_ROOT_SUFFIX
-/* The root's session's name in libtt and on a place: ttd's, the restore's. */
-#define PLAN_STORE_SESSION	"root"
 /* byol's TPM KEK on the root (installer/tpm.c; the kernel hook reads it). */
 #define TPM_KEK_DIR		"/etc/swm"
 #define TPM_KEK_NAME		"tpm.kek"

@@ -35,7 +35,6 @@
 
 #include <err.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
@@ -109,30 +108,31 @@ child_take(int ctl)
 	return (fds[0]);
 }
 
-/* The child's body: no return. */
-static void
-child_run(int ctl)
+int
+tt_place_harden(void)
 {
-	int	bus;
-
-	/* Nothing of the host's but its job's way in, at 3. */
-	if (ctl != 3 && dup2(ctl, 3) != 3)
-		_exit(1);
-	ctl = 3;
-	closefrom(4);
 	(void)signal(SIGTERM, SIG_DFL);
 	(void)signal(SIGINT, SIG_DFL);
 	(void)signal(SIGPIPE, SIG_DFL);
-	/* An SMB account's password passes by: no swap, no core of it. */
+	/*
+	 * An SMB account's password passes by: no swap, no core of it.  Its
+	 * caller's end is its own (PDEATHSIG): no place held mounted after.
+	 * It stays root, CAP_SYS_ADMIN its mounts' and so all of root's: a
+	 * bug in its parse reaches the box, the key too (tt(8)'s cost).
+	 */
 	if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0 ||
 	    prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 ||
 	    prctl(PR_SET_PDEATHSIG, SIGKILL) != 0) {
 		warn("place child: its memory");
-		_exit(1);
+		return (-1);
 	}
-	if ((bus = child_take(ctl)) < 0)
-		_exit(0);
-	(void)close(ctl);
+	return (0);
+}
+
+/* The job in child_disk and child_point, served: no return. */
+static void __attribute__((__noreturn__))
+child_serve(int bus)
+{
 	if (unshare(CLONE_NEWNS) != 0 ||
 	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) {
 		warn("place child: a mount namespace");
@@ -144,29 +144,69 @@ child_run(int ctl)
 	_exit(0);
 }
 
+void
+tt_place_serve(int bus, const char *disk, int point)
+{
+	if ((size_t)snprintf(child_disk, sizeof(child_disk), "%s", disk) >=
+	    sizeof(child_disk)) {
+		warnx("place child: %s: not a disk's name", disk);
+		_exit(1);
+	}
+	child_point = point;
+	child_serve(bus);
+}
+
+/* The child's body: no return. */
+static void
+child_run(int ctl)
+{
+	int	bus;
+
+	/* Nothing of the host's but its job's way in, at 3. */
+	if (ctl != 3 && dup2(ctl, 3) != 3)
+		_exit(1);
+	ctl = 3;
+	closefrom(4);
+	if (tt_place_harden() != 0)
+		_exit(1);
+	if ((bus = child_take(ctl)) < 0)
+		_exit(0);
+	(void)close(ctl);
+	child_serve(bus);
+}
+
 int
 tt_child_fork(struct tt_child *c)
 {
 	int	sv[2];
+	size_t	i;
 
-	c->pid = -1;
-	c->ctl = -1;
-	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
-		warn("place child: socketpair");
-		return (-1);
+	for (i = 0; i < TT_CHILD_JOBS; i++) {
+		c->pid[i] = -1;
+		c->ctl[i] = -1;
 	}
-	if ((c->pid = fork()) == 0) {
-		(void)close(sv[0]);
-		child_run(sv[1]);
+	for (i = 0; i < TT_CHILD_JOBS; i++) {
+		if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0,
+		    sv) != 0) {
+			warn("place child: socketpair");
+			goto fail;
+		}
+		if ((c->pid[i] = fork()) == 0) {
+			(void)close(sv[0]);
+			child_run(sv[1]);
+		}
+		(void)close(sv[1]);
+		if (c->pid[i] == -1) {
+			warn("place child: fork");
+			(void)close(sv[0]);
+			goto fail;
+		}
+		c->ctl[i] = sv[0];
 	}
-	(void)close(sv[1]);
-	if (c->pid == -1) {
-		warn("place child: fork");
-		(void)close(sv[0]);
-		return (-1);
-	}
-	c->ctl = sv[0];
 	return (0);
+fail:
+	tt_child_end(c);
+	return (-1);
 }
 
 pid_t
@@ -184,10 +224,13 @@ tt_child_job(struct tt_child *c, int dfd, int pfd, int *bus)
 	int		 sv[2], fds[2], nfd;
 	pid_t		 pid;
 	ssize_t		 n;
+	size_t		 i;
 
 	*bus = -1;
-	if (c->ctl < 0) {
-		warnx("place child: one job a run: run tt again");
+	for (i = 0; i < TT_CHILD_JOBS && c->ctl[i] < 0; i++)
+		;
+	if (i == TT_CHILD_JOBS) {
+		warnx("place child: no child left for a job: run tt again");
 		return (-1);
 	}
 	if (dfd >= 0 && backup_disk_name(dfd, disk, sizeof(disk)) != 0) {
@@ -215,18 +258,21 @@ tt_child_job(struct tt_child *c, int dfd, int pfd, int *bus)
 	h->cmsg_type = SCM_RIGHTS;
 	h->cmsg_len = CMSG_LEN(nfd * sizeof(int));
 	memcpy(CMSG_DATA(h), fds, nfd * sizeof(int));
-	while ((n = sendmsg(c->ctl, &m, MSG_NOSIGNAL)) < 0 && errno == EINTR)
+	while ((n = sendmsg(c->ctl[i], &m, MSG_NOSIGNAL)) < 0 &&
+	    errno == EINTR)
 		;
 	(void)close(sv[1]);
-	(void)close(c->ctl);
-	c->ctl = -1;
-	pid = c->pid;
-	c->pid = -1;
+	(void)close(c->ctl[i]);
+	c->ctl[i] = -1;
+	pid = c->pid[i];
+	c->pid[i] = -1;
+	/*
+	 * Not taken: the child is gone (EPIPE), or ends at the close; either
+	 * way tt_byol_reap's waitpid reaps it, so no kill of a pid reaped.
+	 */
 	if (n < 0) {
 		warn("place child: its job");
 		(void)close(sv[0]);
-		(void)kill(pid, SIGKILL);
-		(void)waitpid(pid, NULL, 0);
 		return (-1);
 	}
 	*bus = sv[0];
@@ -236,10 +282,15 @@ tt_child_job(struct tt_child *c, int dfd, int pfd, int *bus)
 void
 tt_child_end(struct tt_child *c)
 {
-	if (c->ctl >= 0)
-		(void)close(c->ctl);
-	c->ctl = -1;
-	if (c->pid > 0)
-		(void)waitpid(c->pid, NULL, 0);
-	c->pid = -1;
+	size_t	i;
+
+	for (i = 0; i < TT_CHILD_JOBS; i++) {
+		if (c->ctl[i] >= 0)
+			(void)close(c->ctl[i]);
+		c->ctl[i] = -1;
+		/* Already reaped (tt_byol_reap): ECHILD, nothing to do. */
+		if (c->pid[i] > 0)
+			(void)waitpid(c->pid[i], NULL, 0);
+		c->pid[i] = -1;
+	}
 }

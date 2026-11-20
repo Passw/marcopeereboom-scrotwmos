@@ -97,6 +97,9 @@ struct tt_switch {
 
 /* An hour as a record and F6 keep it: "YYYYMMDDTHHZ", NUL, room. */
 #define TT_HOUR_LEN	16
+/* A number's digits in a string: a bound said as its define holds it. */
+#define TT_STR1(x)	#x
+#define TT_STR(x)	TT_STR1(x)
 _Static_assert(TT_HOUR_LEN == sizeof(((struct helper_disk_place *)0)->last),
     "an hour is F6's");
 _Static_assert(TT_HOUR_LEN ==
@@ -4429,6 +4432,12 @@ tt_set(struct tt *t, const char *session, int share, uint32_t mode,
 	else if ((mode == HELPER_TM_TAKE || mode == HELPER_TM_CONSOLIDATE ||
 	    mode == HELPER_TM_PLACE) && tt_quitting(t))
 		*why = "the box is going down";	/* no new point or copy */
+	/* The restore's console types it (a stub's, the media's). */
+	else if (mode == HELPER_TM_PLACE && !keys_pass_typeable(pass,
+	    KEYS_PLACE_PASS_MIN, KEYS_PLACE_PASS_MAX))
+		*why = "the place's password: " TT_STR(KEYS_PLACE_PASS_MIN)
+		    " to " TT_STR(KEYS_PLACE_PASS_MAX) " printable ASCII "
+		    "characters, as a restore's console types them";
 	else if (mode == HELPER_TM_DELETE) {
 		monitor_tm_list(t, h);
 		if (h->tm.npoints <= 0)

@@ -32,16 +32,19 @@
 #include "lib/libsession/mon_points.h"	/* points_hour, _parse */
 #include "lib/libsession/mon_place.h"	/* place_kind_name, _code_name */
 #include "lib/libsession/mon_tm.h"	/* tm_place_net */
-#include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT, _POINTS_ROOT */
+#include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT, _STORE_* */
 #include "lib/libsession/dom0_fstab.h"	/* dom0_mount_of */
-#include "installer/install.h"		/* PLAN_STORE_* */
 
 #include <linux/fs.h>		/* FITRIM */
+#include <linux/magic.h>	/* TMPFS_MAGIC */
 
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
 #include <sys/timex.h>
 #include <sys/wait.h>
 
@@ -55,7 +58,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#define BYOL_SESSION	PLAN_STORE_SESSION	/* the one image, libtt's */
+/* The one image, libtt's. */
+#define BYOL_SESSION	SESSION_STORE_SESSION
 #define BYOL_END_MS	10000	/* a running point's time to end, at its end */
 
 static const struct tt_byol	*front;
@@ -201,7 +205,7 @@ byol_label(void *arg, size_t i, const char **session)
 		return (NULL);
 	}
 	*session = BYOL_SESSION;
-	return (PLAN_STORE_ROOT_IMG);
+	return (SESSION_STORE_ROOT_IMG);
 }
 
 /* The box's own network: no switch to wait for, none busy. */
@@ -245,7 +249,7 @@ byol_vm_reaped(void *arg, int child)
 static int
 byol_store_full(void *arg)
 {
-	if (unlinkat(store_fd, PLAN_STORE_ROOT_PREV, 0) != 0)
+	if (unlinkat(store_fd, SESSION_STORE_ROOT_PREV, 0) != 0)
 		return (0);
 	/* syncfs: XFS frees its blocks (inodegc) before the room is read. */
 	(void)syncfs(store_fd);
@@ -312,13 +316,13 @@ byol_root(struct dmcrypt *dc, struct tt_dev *d)
 
 	memset(dc, 0, sizeof(*dc));
 	dc->img_fd = dc->loop_fd = dc->loop_nr = -1;
-	(void)strlcpy(dc->name, PLAN_STORE_NAME PLAN_STORE_ROOT_SUFFIX,
+	(void)strlcpy(dc->name, SESSION_STORE_NAME SESSION_STORE_ROOT_SUFFIX,
 	    sizeof(dc->name));
-	(void)strlcpy(dc->node, PLAN_STORE_ROOTDEV, sizeof(dc->node));
+	(void)strlcpy(dc->node, SESSION_STORE_ROOTDEV, sizeof(dc->node));
 	if ((store_fd = open(SESSION_IMAGE_ROOT, O_RDONLY | O_DIRECTORY |
 	    O_NOFOLLOW | O_CLOEXEC)) < 0 || (dc->img_fd = openat(store_fd,
-	    PLAN_STORE_ROOT_IMG, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
-	    stat(PLAN_STORE_ROOTDEV, &st) != 0 || !S_ISBLK(st.st_mode)) {
+	    SESSION_STORE_ROOT_IMG, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+	    stat(SESSION_STORE_ROOTDEV, &st) != 0 || !S_ISBLK(st.st_mode)) {
 		warn("the store, the root's image or its device");
 		return (-1);
 	}
@@ -331,7 +335,7 @@ byol_root(struct dmcrypt *dc, struct tt_dev *d)
 	memset(d, 0, sizeof(*d));
 	d->slot = 0;
 	d->session = BYOL_SESSION;
-	d->label = PLAN_STORE_ROOT_IMG;
+	d->label = SESSION_STORE_ROOT_IMG;
 	d->dc = dc;
 	d->qz_fd = -1;
 	return (0);
@@ -520,10 +524,10 @@ byol_back(FILE *f, struct tt *t, time_t hour)
 
 	if (hour != 0)
 		rc = tt_point_stage(t, BYOL_SESSION, hour, store_fd,
-		    PLAN_STORE_ROOT_NEXT, PLAN_STORE_BACK_XATTR, &why);
-	else if ((rc = tt_stage(store_fd, PLAN_STORE_ROOT_PREV, store_fd,
-	    PLAN_STORE_ROOT_NEXT, PLAN_STORE_BACK_XATTR, &why)) != 0 &&
-	    faccessat(store_fd, PLAN_STORE_ROOT_PREV, F_OK,
+		    SESSION_STORE_ROOT_NEXT, SESSION_STORE_BACK_XATTR, &why);
+	else if ((rc = tt_stage(store_fd, SESSION_STORE_ROOT_PREV, store_fd,
+	    SESSION_STORE_ROOT_NEXT, SESSION_STORE_BACK_XATTR, &why)) != 0 &&
+	    faccessat(store_fd, SESSION_STORE_ROOT_PREV, F_OK,
 	    AT_SYMLINK_NOFOLLOW) != 0)
 		why = "no root before a rollback to go back to";
 	if (rc != 0)
@@ -668,6 +672,70 @@ tt_byol_do(struct tt *t, FILE *f, char *cmd, char *pass, char *cred)
 		fprintf(f, "refused: %s%s%s?\n", cmd, arg != NULL ? " " : "",
 		    arg != NULL ? arg : "");
 	return (rc);
+}
+
+int
+tt_byol_lock(void)
+{
+	int	fd;
+
+	/* Never closed: the lock is the process's until it ends. */
+	if ((fd = open(TT_LOCK, O_RDWR | O_CREAT | O_CLOEXEC, 0600)) < 0 ||
+	    flock(fd, LOCK_EX | LOCK_NB) != 0) {
+		if (fd >= 0)
+			(void)close(fd);
+		return (-1);
+	}
+	return (0);
+}
+
+void
+tt_byol_points(int fresh)
+{
+	struct statfs	sf;
+
+	/* An earlier host's: libtt knows none, and reaps their maps. */
+	while (fresh && umount2(SESSION_POINTS_ROOT, MNT_DETACH) == 0)
+		warnx("an earlier " SESSION_POINTS_ROOT " detached");
+	if (fresh && errno != EINVAL && errno != ENOENT)
+		warn(SESSION_POINTS_ROOT " left as it was");
+	if (!fresh && statfs(SESSION_POINTS_ROOT, &sf) == 0 &&
+	    sf.f_type == TMPFS_MAGIC)
+		return;
+	if (session_points_mount() != 0)
+		warn(SESSION_POINTS_ROOT ": no point mounts");
+}
+
+int
+tt_byol_place_ok(struct tt *t)
+{
+	struct helper_disk_place	p;
+
+	memset(&p, 0, sizeof(p));
+	tt_place_status(t, BYOL_SESSION, 0, &p);
+	if (p.kind == 0 || p.state != HELPER_PLACE_DONE)
+		return (0);
+	switch (p.code) {
+	case PLACE_COPIED:
+	case PLACE_SCRUBBED:
+	case PLACE_SKIPPED:
+	case PLACE_EXISTS:
+	case PLACE_MADE:
+	case PLACE_ADOPTED:
+		return (0);
+	}
+	return (-1);
+}
+
+int
+tt_byol_hour_taken(struct tt *t)
+{
+	static struct helper_tm_status	st;
+	time_t				now = time(NULL);
+
+	memset(&st, 0, sizeof(st));
+	tt_status(t, BYOL_SESSION, 0, &st);
+	return (st.npoints > 0 && (time_t)st.hours[0] == now - now % 3600);
 }
 
 void

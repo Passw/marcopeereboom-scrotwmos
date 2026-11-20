@@ -274,6 +274,28 @@ session_name_valid(const char *name)
 #define SESSION_IMAGE_STORE	"images"
 #define SESSION_IMAGE_ROOT	SESSION_SWMDATA_ROOT "/" SESSION_IMAGE_STORE
 /*
+ * byol's store (doc/design-byol-timetravel.md): its swmdata at
+ * SESSION_SWMDATA_ROOT, the root an image in its SESSION_IMAGE_STORE,
+ * mapped as SESSION_STORE_ROOTDEV (installer/install.h plan_store_script,
+ * libtt's byol host, swm-exchange).
+ */
+#define SESSION_STORE_ROOT_IMG	"root.img"
+/*
+ * A rollback: tt back stages
+ * a point as SESSION_STORE_ROOT_NEXT, marked SESSION_STORE_BACK_XATTR; at the
+ * next boot swm-exchange swaps it with the root, the old root named
+ * SESSION_STORE_ROOT_PREV, which tt back undo stages back.
+ */
+#define SESSION_STORE_ROOT_NEXT	"root.next.img"
+#define SESSION_STORE_ROOT_PREV	"root.prev.img"
+#define SESSION_STORE_BACK_XATTR	"user.swm.back"
+#define SESSION_STORE_NAME	"swmstore"
+#define SESSION_STORE_ROOT_SUFFIX	"-root"
+#define SESSION_STORE_ROOTDEV	"/dev/mapper/" SESSION_STORE_NAME \
+				    SESSION_STORE_ROOT_SUFFIX
+/* The root's session's name in libtt and on a place: ttd's, the restore's. */
+#define SESSION_STORE_SESSION	"root"
+/*
  * The hand-off's records and notes in the swmdata disk, root's, 0700: each
  * sealed under a world's master (gpu_rom.h).  The monitor makes it if it
  * is not there; the install writes its NICs' records in it.

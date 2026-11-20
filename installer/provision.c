@@ -371,31 +371,20 @@ fail:
 }
 
 /*
- * A world credential the boot stub can type: printable ASCII only (its
- * console reads nothing else, bin/swmstub read_line), min to max bytes: a
- * username 0 (keys_slot_add takes ""), a password INSTALL_PASSPHRASE_MIN.
+ * A world credential the boot stub can type (keys_pass_typeable: its
+ * console reads nothing else, bin/swmstub read_line): a username 0
+ * (keys_slot_add takes ""), a password INSTALL_PASSPHRASE_MIN.
  */
 _Static_assert(KEYS_WORLD_PASS_MAX >= INSTALL_PASSPHRASE_MIN,
     "the stub types a password as long as the floor");
-int
-stub_typeable(const char *s, size_t min, size_t max)
-{
-	size_t	n;
-
-	for (n = 0; s[n] != '\0'; n++) {
-		if (n >= max)
-			return (0);
-		if (!keys_typeable((unsigned char)s[n]))
-			return (0);
-	}
-	return (n >= min);
-}
-
+_Static_assert(KEYS_PLACE_PASS_MIN == INSTALL_PASSPHRASE_MIN &&
+    KEYS_PLACE_PASS_MAX == KEYS_WORLD_PASS_MAX,
+    "a place's password held as the installer holds its own");
 /* The floor the installer holds every secret to, as the stub types it. */
 int
 provision_pass_ok(const char *pass)
 {
-	return (pass != NULL && stub_typeable(pass, INSTALL_PASSPHRASE_MIN,
+	return (pass != NULL && keys_pass_typeable(pass, INSTALL_PASSPHRASE_MIN,
 	    KEYS_WORLD_PASS_MAX));
 }
 
@@ -1189,7 +1178,7 @@ slot_ok(const struct prov_slot *s, size_t w, size_t i,
 
 	/* A world the stub cannot type is a world that cannot boot. */
 	if (s->user == NULL ||
-	    !stub_typeable(s->user, 0, KEYS_WORLD_USER_MAX)) {
+	    !keys_pass_typeable(s->user, 0, KEYS_WORLD_USER_MAX)) {
 		warnx("provision: world %zu slot %zu: username must be at "
 		    "most %d printable ASCII chars", w, i, KEYS_WORLD_USER_MAX);
 		return (0);
@@ -2232,7 +2221,7 @@ provision_store_make(const char *mapping, const char *name, const char *mnt,
 
 	if ((size_t)snprintf(u, sizeof(u), "uuid=%s", uuid) >= sizeof(u) ||
 	    (size_t)snprintf(img, sizeof(img), "%s/%s/%s", mnt,
-	    SESSION_IMAGE_STORE, PLAN_STORE_ROOT_IMG) >= sizeof(img)) {
+	    SESSION_IMAGE_STORE, SESSION_STORE_ROOT_IMG) >= sizeof(img)) {
 		warnx("store: a name too long");
 		return (-1);
 	}
@@ -2245,7 +2234,7 @@ provision_store_make(const char *mapping, const char *name, const char *mnt,
 	 */
 	if (mlock(disk, sizeof(disk)) != 0)
 		warn("store: mlock");	/* on: the box may lack the limit */
-	if (alloc_image(sfd, PLAN_STORE_ROOT_IMG, bytes) != 0 ||
+	if (alloc_image(sfd, SESSION_STORE_ROOT_IMG, bytes) != 0 ||
 	    keys_random(disk, sizeof(disk)) != 0)
 		goto out;
 	rc = luks_format(disk, sizeof(disk), img, NULL, slot);
@@ -2265,7 +2254,7 @@ provision_store_make(const char *mapping, const char *name, const char *mnt,
 		(void)snprintf(ss, sizeof(ss), "size=%d",
 		    PROVISION_SECTOR_BYTES);
 		(void)snprintf(root, sizeof(root), "/dev/mapper/%s"
-		    PLAN_STORE_ROOT_SUFFIX, name);
+		    SESSION_STORE_ROOT_SUFFIX, name);
 		rc = run_tool("make the root (xfs) in its image", mkroot, NULL);
 	}
 out:

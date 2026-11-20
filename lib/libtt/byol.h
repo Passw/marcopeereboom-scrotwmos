@@ -30,6 +30,12 @@
 #include <signal.h>
 #include <stdio.h>
 
+/*
+ * One writer at a time (doc/design-byol-timetravel.md, "The tools"):
+ * ttd holds it while it runs, the bare tt for its run.
+ */
+#define TT_LOCK		"/run/tt.lock"
+
 struct tt_byol {
 	/* libtt's vm_start and vm_end (tt.h): the place's half started. */
 	pid_t			(*place_start)(int dfd, int pfd, int reach,
@@ -57,6 +63,22 @@ struct tt	*tt_byol_open(const struct tt_byol *b);
  */
 int		 tt_byol_do(struct tt *, FILE *f, char *cmd, char *pass,
 		    char *cred);
+/* TT_LOCK held, for the process's life.  0, or -1: another holds it. */
+int		 tt_byol_lock(void);
+/*
+ * /points, the points' mounts, a tmpfs (session_points_mount): with
+ * fresh one an earlier host left detached first, its points' mounts
+ * with it (ttd's start); else mounted only when it is not (tt's run).
+ */
+void		 tt_byol_points(int fresh);
+/*
+ * The place's last job, when the run had one: 0 none or it ended well
+ * (copied, scrubbed, made, adopted, this hour's or today's there), -1
+ * it failed.
+ */
+int		 tt_byol_place_ok(struct tt *);
+/* 1: the root's newest point is this hour's (tt take's, done). */
+int		 tt_byol_hour_taken(struct tt *);
 /* Each child that is libtt's reaped. */
 void		 tt_byol_reap(struct tt *);
 /* The root's FITRIM, once an hour, when libtt holds nothing. */

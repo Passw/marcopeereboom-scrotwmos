@@ -278,7 +278,7 @@ struct provision_names {
 int	provision_blob_in_store(int kind);
 /*
  * byol's store on the opened LUKS2 mapping, mounted at mnt, its root's
- * image made under uuid and mapped as name's (install.h, PLAN_STORE_*).
+ * image made under uuid and mapped as name's (session.h, SESSION_STORE_*).
  * 0, or -1 said.
  */
 int	provision_store_make(const char *mapping, const char *name,
@@ -341,8 +341,6 @@ int	provision_check(const struct prov_install *in);
 int	provision_pass_ok(const char *pass);
 /* Says WEAK PASSWORD when pass is under INSTALL_PASSPHRASE_ADVISE. */
 void	provision_pass_weak(const char *pass);
-/* s: printable ASCII the stub can type, min to max bytes.  1 or 0. */
-int	stub_typeable(const char *s, size_t min, size_t max);
 
 /*
  * A secret for one tool to read, never on a filesystem: len bytes in a

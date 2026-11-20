@@ -17,75 +17,34 @@
 /*
  * ttd-place -- byol's place agent (doc/design-byol-timetravel.md,
  * its design): what a dom0 runs in its ttvm, libtt's serve.c,
- * place.c and agent.c, run on the box.  ttd forks and execs it for libtt
- * (tt_host vm_start): a process of its own, nothing of ttd's memory in it
- * (the root's key, libtt's secrets).  Its mounts are in a namespace of its
- * own, the place at AGENT_MNT, gone with it.
+ * place.c and agent.c, run on the box.  swmtool store restore execs it
+ * (backup_agent_on): a process of its own, nothing of its caller's
+ * memory in it.  Its body is the bare
+ * tt's place child's (tt_place_harden, tt_place_serve): its mounts in a
+ * namespace of its own, gone with it.
  * usage: ttd-place <disk>|-  (<disk>: the place's, its name under
- * /sys/block; -: a network place's job, or none); its point at fd 3
- * (closed: none), its end of the bus at fd 4.
+ * /sys/block; -: a network place's job, or none); its end of the bus at
+ * fd 4.  A restore reads: no point.
  */
 
-#include "lib/libtt/agent.h"
-#include "lib/libtt/serve.h"
+#include "lib/libtt/child.h"
 
-#include <sys/mman.h>
-#include <sys/mount.h>
-#include <sys/prctl.h>
-
-#include <err.h>
-#include <fcntl.h>
-#include <sched.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
-#define AGENT_MNT	"/run/swm-place"
-#define AGENT_POINT_FD	3
 #define AGENT_BUS_FD	4
-
-static char	 place_disk[32];
-
-static int
-place_disk_name(char *out, size_t len)
-{
-	if (place_disk[0] == '\0' ||
-	    (size_t)snprintf(out, len, "%s", place_disk) >= len)
-		return (-1);
-	return (0);
-}
-
-/* The point ttd gave the job, a copy's source; none: OK, no source. */
-static unsigned
-place_point(int *src)
-{
-	*src = fcntl(AGENT_POINT_FD, F_DUPFD_CLOEXEC, 0);
-	return (BACKUP_OK);
-}
-
-static const struct agent_host place_host = {
-	.mnt = AGENT_MNT,
-	.disk = place_disk_name,
-	.point = place_point,
-};
 
 int
 main(int argc, char *argv[])
 {
-	if (argc != 2 || (strcmp(argv[1], "-") != 0 &&
-	    (size_t)snprintf(place_disk, sizeof(place_disk), "%s", argv[1]) >=
-	    sizeof(place_disk))) {
+	if (argc != 2) {
 		fprintf(stderr, "usage: ttd-place <disk>|-\n");
 		return (2);
 	}
-	/* An SMB account's password passes by: no swap, no core of it. */
-	if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0 ||
-	    prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0)
-		err(1, "ttd-place: its memory");
-	if (unshare(CLONE_NEWNS) != 0 ||
-	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
-		err(1, "ttd-place: a mount namespace");
-	serve(AGENT_BUS_FD, &place_host);
-	/* The unmount writes the place's file system out. */
-	agent_unmount(&place_host);
-	return (0);
+	/* The place child's body (lib/libtt/child.c), exec'd: the same. */
+	if (tt_place_harden() != 0)
+		return (1);
+	tt_place_serve(AGENT_BUS_FD, strcmp(argv[1], "-") == 0 ? "" :
+	    argv[1], -1);
 }

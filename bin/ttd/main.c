@@ -26,15 +26,12 @@
 #include "lib/libsession/backup_vm.h"	/* backup_vm_start_tree_net */
 #include "lib/libsession/net_nat.h"	/* net_nat_tt_place */
 #include "lib/libsession/net_tap.h"	/* net_tap_bridged */
-#include "lib/libsession/session.h"	/* SESSION_POINTS_ROOT */
 #include "installer/install.h"		/* INSTALL_BYOL_TREE */
 #include "installer/vm.h"		/* VMNAT_* */
 #include "bin/ttd/ttd.h"
 
 #include <linux/netlink.h>	/* NETLINK_ROUTE */
 
-#include <sys/file.h>
-#include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -280,9 +277,8 @@ main(int argc, char *argv[])
 	if (geteuid() != 0)
 		errx(1, "ttd: root's");
 	/* One writer: a bare tt holds it while it runs (bin/tt). */
-	if ((fd = open(TT_LOCK, O_RDWR | O_CREAT | O_CLOEXEC, 0600)) < 0 ||
-	    flock(fd, LOCK_EX | LOCK_NB) != 0)
-		err(1, "ttd: %s: a tt runs", TT_LOCK);
+	if (tt_byol_lock() != 0)
+		errx(1, "ttd: %s: a tt runs", TT_LOCK);
 	/* No KVM: no copy to a place, ever; the points go on. */
 	if ((fd = open("/dev/kvm", O_RDWR | O_CLOEXEC)) >= 0)
 		(void)close(fd);
@@ -300,22 +296,12 @@ main(int argc, char *argv[])
 		err(1, "ttd: sigaction");
 	if ((t = tt_byol_open(&b)) == NULL)
 		errx(1, "ttd: no time travel");
-	/*
-	 * /points, as a dom0 session's: a tmpfs whose mount is read-only, a
-	 * point mounted at /points/<hour>.  One a ttd or tt before this one
-	 * left is detached, with its points' mounts: this libtt knows none
-	 * of them, and reaps their maps (tt_open_reap) once they are gone.
-	 */
-	while (umount2(SESSION_POINTS_ROOT, MNT_DETACH) == 0)
-		warnx("ttd: an earlier " SESSION_POINTS_ROOT " detached");
-	if (errno != EINVAL && errno != ENOENT)
-		warn("ttd: " SESSION_POINTS_ROOT " left as it was");
-	if (session_points_mount() != 0)
-		warn("ttd: " SESSION_POINTS_ROOT ": no point mounts");
+	/* /points anew: what a ttd or tt before this one left, detached. */
+	tt_byol_points(1);
 	/* The record read and the points found before a client asks. */
 	tt_tick(t);
 	s = ttd_listen();
-	warnx("ttd: up, the root %s", PLAN_STORE_ROOTDEV);
+	warnx("ttd: up, the root %s", SESSION_STORE_ROOTDEV);
 	pfd.fd = s;
 	pfd.events = POLLIN;
 	while (!quit) {
