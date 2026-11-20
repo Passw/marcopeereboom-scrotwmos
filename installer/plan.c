@@ -218,6 +218,11 @@ static const char	plan_preboot_hook[] =
 	"# One run on the ESP at a time: a kernel's install, and tt back's\n"
 	"# run in its staged root, each removes the other's .make-*.\n"
 	"exec 9>\"$d/.lock\" && flock 9 || exit 1\n"
+	"# The ESP is this root's from here, even when a lay below fails: a\n"
+	"# rollback staged (tt back) would boot another root on its kernels;\n"
+	"# it goes first.  A chroot of the staged root has no store mounted.\n"
+	"/usr/local/bin/swmtool store cancel - - " PLAN_STORE_AT " ||\n"
+	"    echo \"$0: a staged rollback not cancelled\" >&2\n"
 	"# A version is made in .make-<v>, a name no version has; what a run\n"
 	"# cut short left, and every other dot directory in $d, goes.\n"
 	"trap 'rm -rf \"$d\"/.make-* \"$sums\"/.make-*' EXIT\n"
@@ -316,12 +321,7 @@ static const char	plan_preboot_hook[] =
 	"}\n"
 	"printf '%s' \"${list#/}\" | tr / '\\n' > \"$d/kernels.new\" &&\n"
 	"    mv -f \"$d/kernels.new\" \"$d/kernels\" || exit 1\n"
-	"# The ESP this root's now: a rollback staged (tt back) would boot\n"
-	"# another root on its kernels; it goes.  A chroot of the staged root\n"
-	"# has no store mounted.\n"
-	"/usr/local/bin/swmtool store cancel - - " PLAN_STORE_AT " ||\n"
-	"    echo \"$0: a staged rollback not cancelled\" >&2\n"
-	"# Every other version directory goes, and its sums: one the root has\n"
+		"# Every other version directory goes, and its sums: one the root has\n"
 	"# no kernel for (planted, or left) said.  Files stay; a kernel not\n"
 	"# made keeps its copy.\n"
 	"for e in \"$d\"/*/; do\n"
@@ -524,14 +524,14 @@ plan_luks_uuid(FILE *f, char *uuid, size_t cap)
  * by the hook and the others listed (its 2); the run fails only when
  * none took, so one broken kernel does not fail every update after.
  */
-#define UPDATE_HOOK_SCRIPT						\
-	"set --\n"							\
-	"for k in /boot/vmlinuz-*; do\n"					\
-	"\t[ -f \"$k\" ] && set -- \"$@\" \"${k#/boot/vmlinuz-}\"\n"	\
-	"done\n"							\
-	"rc=0\n"							\
-	INSTALL_BYOL_HOOK " linux \"$@\" || rc=$?\n"			\
-	"[ $rc -eq 2 ] || exit $rc\n"
+static const char	update_hook_script[] =
+	"set --\n"
+	"for k in /boot/vmlinuz-*; do\n"
+	"\t[ -f \"$k\" ] && set -- \"$@\" \"${k#/boot/vmlinuz-}\"\n"
+	"done\n"
+	"rc=0\n"
+	INSTALL_BYOL_HOOK " linux \"$@\" || rc=$?\n"
+	"[ $rc -eq 2 ] || exit $rc\n";
 
 /*
  * byol's store (install.h): its root image mapped as the root's own
@@ -543,7 +543,7 @@ plan_luks_uuid(FILE *f, char *uuid, size_t cap)
  * a half-done attach left.  boot, the initramfs's attach alone, runs
  * swm-exchange first (a rollback staged, decision 8 of
  * doc/design-byol-timetravel.md); one that fails boots the root as it
- * was.  cancel, the update's, removes a staged
+ * was.  cancel, each stick open's (plan_byol_open), removes a staged
  * one (a clone: a point's, or of the root before), so the root it
  * updates boots.
  */
@@ -1326,9 +1326,6 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	return (rc);
 }
 
-/* The update's run of the kernel hook (UPDATE_HOOK_SCRIPT). */
-static const char	update_hook_script[] = UPDATE_HOOK_SCRIPT;
-
 int
 plan_byol_open(const char *root, const char *mapname, const char *target,
     const char *passphrase, const char *keyfile, const char *rootkey,
@@ -1364,6 +1361,13 @@ plan_byol_open(const char *root, const char *mapname, const char *target,
 	step_store(p, "open the store, when the root is in one", "open",
 	    cryptdev, mapname, storemnt, rootkey);
 	step_store(p, "mount root", "mount", cryptdev, mapname, target, NULL);
+	/*
+	 * The stick opens a root to change it (update, a session, recover):
+	 * the one changed is the one the next boot boots, so a rollback
+	 * staged (tt back) goes.
+	 */
+	step_store(p, "cancel a staged rollback (tt back)", "cancel", "-", "-",
+	    storemnt, NULL);
 	free(cryptdev);
 	free(storemnt);
 	return (0);
@@ -1382,9 +1386,6 @@ plan_byol_update(const char *esp, const char *target, const char *tool,
 	step_cmd(p, "mount ESP", NULL, "mount", esp, efidir,
 	    (char *)NULL);
 	step_head(p, xstrdup(""));		/* plan_byol_name's */
-	/* The root updated is the one the next boot boots. */
-	step_store(p, "cancel a staged rollback (tt back)", "cancel", "-", "-",
-	    storemnt, NULL);
 	/* What install laid from the release, laid again (fill byol). */
 	step_cmd(p, "tree, scripts, config (swmtool fill byol-update)", NULL,
 	    tool, "fill", "byol-update", tree, target, (char *)NULL);

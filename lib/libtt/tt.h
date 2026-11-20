@@ -37,6 +37,12 @@
 
 struct tt_host {
 	void			*arg;
+	/*
+	 * 1: the host lives on the image it suspends, its memory locked
+	 * (byol's ttd); its point and place children lock theirs, which a
+	 * fork does not carry.
+	 */
+	int			locked;
 	uint64_t		(*now_ms)(void *);
 	int			(*clock_synced)(void *);
 	int			(*quitting)(void *);
@@ -204,6 +210,8 @@ struct tt;
  * off keeps its points.
  */
 void		 tt_off_none(struct tt *);
+/* 1: no point, copy, mount or re-wrap runs: a host may hold the image. */
+int		 tt_idle(const struct tt *);
 /*
  * src in sdfd cloned to name in dfd, whole: name.part written, given the
  * xattr mark, synced, then renamed to name, which must not be there.  A

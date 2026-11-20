@@ -1131,18 +1131,17 @@ main(void)
 		tally_check(plan_byol_update("/dev/vda1", "/mnt", "t", "r",
 		    sessions_none, &up, &up) == 0 && up.n > 0 &&
 		    plan_steps(&up) == 3, "update: planned, three steps");
-		/* The ESP, a staged rollback cancelled, the fill. */
+		/* The ESP, the fill (the open cancels a stage: plan_byol_open). */
 		for (k = 0; same && k < sizeof(want) / sizeof(want[0]); k++) {
-			at = k == 0 ? 0 : 2;
+			at = k;
 			same = at < up.n && up.step[at].kind == STEP_CMD;
 			for (j = 0; same && want[k][j] != NULL; j++)
 				same = up.step[at].argv[j] != NULL &&
 				    strcmp(up.step[at].argv[j], want[k][j]) == 0;
 			same = same && up.step[at].argv[j] == NULL;
 		}
-		tally_check(find_store(&up, "cancel") == 1 &&
-		    strcmp(up.step[1].argv[7], "/mnt.store") == 0,
-		    "update: a staged rollback cancelled, on the store, first");
+		tally_check(find_store(&up, "cancel") == -1,
+		    "update: no cancel of its own: the open's");
 		/* After the fill: the hook written, /dev /proc /sys, its run. */
 		i_hook = find_write(&up, "/post-install/60-scrotwmos-efi");
 		i_bind = i_hook + 1;
@@ -1151,16 +1150,16 @@ main(void)
 			    strcmp(up.step[k].argv[0], "chroot") == 0)
 				i_run = (int)k;
 		tally_check(same, "update: the ESP, then the fill");
-		tally_check(up.n > 6 && up.step[3].kind == STEP_CMD &&
-		    strcmp(up.step[3].argv[0], "t") == 0 &&
-		    cmd_has(&up.step[3], "byol-lan0") &&
-		    cmd_has(&up.step[3], "/mnt") &&
-		    fill_step(&up.step[4], "t", "byol-vm-range", "/mnt") &&
-		    fill_step(&up.step[5], "t", "byol-ct-user", "/mnt") &&
-		    fill_step(&up.step[6], "t", "byol-vmnat", "/mnt"),
+		tally_check(up.n > 5 && up.step[2].kind == STEP_CMD &&
+		    strcmp(up.step[2].argv[0], "t") == 0 &&
+		    cmd_has(&up.step[2], "byol-lan0") &&
+		    cmd_has(&up.step[2], "/mnt") &&
+		    fill_step(&up.step[3], "t", "byol-vm-range", "/mnt") &&
+		    fill_step(&up.step[4], "t", "byol-ct-user", "/mnt") &&
+		    fill_step(&up.step[5], "t", "byol-vmnat", "/mnt"),
 		    "update: then lan0, the build range, the ct user, vmnat0, "
 		    "as install's");
-		tally_check(i_hook == 7 && up.n == 13 &&
+		tally_check(i_hook == 6 && up.n == 12 &&
 		    cmd_has(&up.step[i_bind], "--rbind") &&
 		    cmd_has(&up.step[i_bind + 1], "--rbind") &&
 		    cmd_has(&up.step[i_bind + 2], "--bind") &&
@@ -1228,7 +1227,7 @@ main(void)
 
 		tally_check(plan_byol_open("/dev/vda3", "swmsession-vda3",
 		    "/mnt", "s3kr1t", NULL, "/proc/1/fd/9", &sp) == 0 &&
-		    sp.n == 4 &&
+		    sp.n == 5 &&
 		    sp.step[0].secret && strcmp(sp.step[0].input, "s3kr1t") ==
 		    0 && strcmp(sp.step[0].argv[4], "/dev/vda3") == 0 &&
 		    sp.step[0].heading != NULL &&
@@ -1241,9 +1240,12 @@ main(void)
 		    find_store(&sp, "mount") == 3 &&
 		    strcmp(sp.step[3].argv[5], "/dev/mapper/swmsession-vda3") ==
 		    0 && strcmp(sp.step[3].argv[6], "swmsession-vda3") == 0 &&
-		    strcmp(sp.step[3].argv[7], "/mnt") == 0,
+		    strcmp(sp.step[3].argv[7], "/mnt") == 0 &&
+		    find_store(&sp, "cancel") == 4 &&
+		    strcmp(sp.step[4].argv[7], "/mnt.store") == 0,
 		    "session: the root opened by the password, its store opened "
-		    "when it is one, by the root key, the root mounted");
+		    "when it is one, by the root key, the root mounted, a staged "
+		    "rollback cancelled");
 		plan_free(&sp);
 		memset(&sp, 0, sizeof(sp));
 		plan_byol_sessions(ans5, 4, "", "t", "r/repo", "r/kernels",

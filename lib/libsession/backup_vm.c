@@ -618,7 +618,8 @@ backup_vm_publish(struct backup_vm *vm, const char *name, const char *part)
 	    &extra, 0));
 }
 
-int
+/* The whole disk fd is, its name under /sys/block, into out.  0, or -1. */
+static int
 backup_disk_name(int fd, char *out, size_t len)
 {
 	struct stat	 st;
@@ -634,7 +635,8 @@ backup_disk_name(int fd, char *out, size_t len)
 	return (0);
 }
 
-pid_t
+/* prog exec'd with disk ("-" none) its argument, as backup_agent_on says. */
+static pid_t
 backup_agent_spawn(const char *prog, const char *disk, int point_fd,
     int *bus)
 {

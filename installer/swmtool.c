@@ -910,6 +910,7 @@ cmd_store(int argc, char **argv)
 	if (argc != want) {
 		fprintf(stderr,
 		    "usage: swmtool store make MAP NAME MNT UUID\n"
+		    "       swmtool store restore MAP NAME MNT WHERE HOUR AGENT\n"
 		    "       swmtool store open|attach MAP NAME MNT "
 		    "KEY|esp:DIR\n"
 		    "       swmtool store cancel - - MNT\n"

@@ -2157,11 +2157,11 @@ swmdata_make(struct prov_keys *k)
 /*
  * byol's store (doc/design-byol-timetravel.md), on the opened LUKS2
  * mapping: XFS with reflink, labelled as a dom0's swmdata, mounted at mnt
- * as the dom0 mounts swmdata (noexec, nosuid, nodev), root's, 0700; its
- * image store and the points' directory in it; the root's image made as
- * a dom0's are (alloc_image: thin, 0600, as large as the store), XFS in
- * it at the store's sector size under the root's pinned uuid; then the
- * root mapped as name's (plan_store_script's attach).  0, or -1 said.
+ * as the dom0 mounts swmdata (noexec, nosuid, nodev), root's, 0700, for
+ * the install's steps after (not in a namespace of its own, as dom0's);
+ * its image store, root's alone, and the points' directory in it.  *bytes
+ * the mapping's size, in whole sectors.  The image store's fd, or -1
+ * said.
  */
 int
 provision_store_fs(const char *mapping, const char *mnt, uint64_t *bytes)

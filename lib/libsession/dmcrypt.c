@@ -716,7 +716,11 @@ dmcrypt_key_read(const char *name, uint8_t *key, size_t len)
 	if (name[0] == '\0' || len == 0 || (cfd = dmcrypt_control()) < 0)
 		return (-1);
 	memset(buf, 0, sizeof(buf));
-	(void)mlock(buf, sizeof(buf));	/* off: the key held all the same */
+	/*
+	 * Locked, and left so: an munlock would unlock the stack of a caller
+	 * under mlockall (ttd), which MCL_FUTURE does not lock again.
+	 */
+	(void)mlock(buf, sizeof(buf));
 	/* The table, its key shown (no keyring), scrubbed by the kernel. */
 	dm_hdr(di, (uint32_t)sizeof(buf), DM_STATUS_TABLE_FLAG |
 	    DM_SECURE_DATA_FLAG, name);
@@ -739,7 +743,6 @@ dmcrypt_key_read(const char *name, uint8_t *key, size_t len)
 	rc = 0;
 out:
 	explicit_bzero(buf, sizeof(buf));
-	(void)munlock(buf, sizeof(buf));
 	if (rc != 0)
 		explicit_bzero(key, len);
 	return (rc);

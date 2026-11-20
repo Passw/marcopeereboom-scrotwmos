@@ -10639,7 +10639,7 @@ int
 byol_store_restore(const char *mapping, const char *name, const char *mnt,
     const char *where, const char *hour, const char *agent)
 {
-	char		 pass[KEYS_PHRASE_MAX + 2], cred[KEYS_PLACE_PASS_MAX + 2];
+	char		 pass[KEYS_PLACE_PASS_MAX + 2], cred[KEYS_PLACE_PASS_MAX + 2];
 	time_t		 t;
 	uint64_t	 bytes;
 	int		 sfd, rc = -1;

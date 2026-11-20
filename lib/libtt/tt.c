@@ -759,11 +759,9 @@ monitor_points_fork(struct tt *t)
 
 	if ((pid = fork()) != 0)
 		return (pid < 0 ? -1 : (int)pid);
-	/*
-	 * Locked, as a host that lives on the image it suspends must be
-	 * (byol's ttd): a fork does not carry the parent's lock.
-	 */
-	(void)mlockall(MCL_CURRENT | MCL_FUTURE);
+	/* A locked host's child: it lives on the image it suspends too. */
+	if (t->host.locked)
+		(void)mlockall(MCL_CURRENT | MCL_FUTURE);
 	if ((hs = fcntl(j->store_fd, F_DUPFD_CLOEXEC, 10)) < 0 ||
 	    (j->img_fd >= 0 && (hi = fcntl(j->img_fd, F_DUPFD_CLOEXEC, 10)) <
 	    0) || (j->dev_fd >= 0 && (hd = fcntl(j->dev_fd, F_DUPFD_CLOEXEC,
@@ -1417,11 +1415,6 @@ tt_qz_hello(struct tt *t)
 }
 
 /*
- * Each pass: a live child finished or, past its time, killed; each
- * minute the 1% rule; then each mapped home's turn (monitor_points_home)
- * until one starts a child.  One at a time.
- */
-/*
  * tt_off_none's rule: a home whose switch is off holds no points, each
  * deleted at the first tick no job of its holds the store (tt_set's busy
  * test); one mounted keeps them, said once, until its unmount.  1 a drop
@@ -1460,6 +1453,11 @@ monitor_points_off_none(struct tt *t)
 	return (0);
 }
 
+/*
+ * Each pass: a live child finished or, past its time, killed; each
+ * minute the 1% rule; then each mapped home's turn (monitor_points_home)
+ * until one starts a child.  One at a time.
+ */
 static void
 monitor_points_tick(struct tt *t)
 {
@@ -1573,7 +1571,7 @@ monitor_place_disks(const struct tt_home *h, struct monitor_place_disk *d,
 #define PLACE_FD_KEYS	7
 #define PLACE_FDS	5
 static pid_t
-monitor_place_fork(struct place_job *j, int ch, int bus)
+monitor_place_fork(struct place_job *j, int ch, int bus, int locked)
 {
 	struct backup_vm	vm;
 	struct place_out	o;
@@ -1606,9 +1604,9 @@ monitor_place_fork(struct place_job *j, int ch, int bus)
 	j->point_fd = h[2] >= 0 ? PLACE_FD_POINT : -1;
 	j->anchor_fd = h[3] >= 0 ? PLACE_FD_ANCHOR : -1;
 	j->keys_fd = h[4] >= 0 ? PLACE_FD_KEYS : -1;
-	/* Its record's secrets (an SMB account's password): no swap or core. */
-	if (mlockall(MCL_CURRENT) != 0 ||
-	    prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0)
+	/* Its record's secrets: no core; and, a locked host's, no swap. */
+	if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 ||
+	    (locked && mlockall(MCL_CURRENT) != 0))
 		goto out;
 	if (place_cage() != 0 || backup_vm_attach(&vm, PLACE_FD_BUS) != 0)
 		goto out;
@@ -1680,7 +1678,7 @@ monitor_place_launch(struct tt *t, struct tt_home *h, struct place_job *j,
 		(void)close(bus);
 		goto out;
 	}
-	pid = monitor_place_fork(j, cv[1], bus);
+	pid = monitor_place_fork(j, cv[1], bus, t->host.locked);
 	(void)close(bus);	/* the child's now */
 	if (pid < 0) {
 		warn("monitor: place: fork");
@@ -4359,18 +4357,6 @@ monitor_tm_place(struct tt *t, struct tt_home *h, dev_t dev, const char *addr,
 }
 
 /*
- * TM_SET for session: its points on, off, every one deleted, a USB disk
- * made its place, or its point of hour mounted in it or unmounted, the body
- * checked whole by the host first; then
- * each checked: its home, no point child, copy or re-wrap of its
- * running, a delete's count still the count; a place's: none yet; an
- * off's, a delete's and a place's password the screen hash's under the
- * lock screen's backoff (tt_pass_why); a place's disk as
- * monitor_place_make takes it.  The switch is written to its record
- * before the answer: its rename the commit.  pass is wiped.  0, or -1
- * with the reason in *why.
- */
-/*
  * Busy for mode on h's image img: a point, a mount, a re-wrap; a place
  * job of this image's (another's, the share's, is not this one's
  * records), or any for a place made (one backup VM).
@@ -4384,6 +4370,31 @@ tt_busy(struct tt *t, struct tt_home *h, struct tt_home *img, uint32_t mode)
 	    t->rewrap[h - t->homes].pid != -1 || !h->tm.read);
 }
 
+int
+tt_idle(const struct tt *t)
+{
+	size_t	i;
+
+	if (t->point.pid != -1 || t->place.child != -1 || t->opener.pid != -1)
+		return (0);
+	for (i = 0; i < TT_IMAGES; i++)
+		if (t->rewrap[i].pid != -1)
+			return (0);
+	return (1);
+}
+
+/*
+ * TM_SET for session: its points on, off, every one deleted, a USB disk
+ * made its place, or its point of hour mounted in it or unmounted, the body
+ * checked whole by the host first; then
+ * each checked: its home, no point child, copy or re-wrap of its
+ * running, a delete's count still the count; a place's: none yet; an
+ * off's, a delete's and a place's password the screen hash's under the
+ * lock screen's backoff (tt_pass_why); a place's disk as
+ * monitor_place_make takes it.  The switch is written to its record
+ * before the answer: its rename the commit.  pass is wiped.  0, or -1
+ * with the reason in *why.
+ */
 int
 tt_set(struct tt *t, const char *session, int share, uint32_t mode,
     uint32_t count, uint64_t dev, time_t hour, const char *path, char *pass,
@@ -4881,9 +4892,12 @@ tt_stage(int sdfd, const char *src, int dfd, const char *name,
 	else if (renameat2(dfd, part, dfd, name, RENAME_NOREPLACE) != 0)
 		*why = errno == EEXIST ? "a rollback is staged already: boot "
 		    "it first" : "the clone is not named";
-	else if (fsync(dfd) != 0)
-		*why = "staged, but not synced: it may not be there at the "
-		    "next boot";
+	else if (fsync(dfd) != 0) {
+		/* Not known on disk: undone, so no boot takes it unasked. */
+		(void)unlinkat(dfd, name, 0);
+		(void)fsync(dfd);
+		*why = "the stage is not synced: undone";
+	}
 	else
 		rc = 0;
 	if (fd >= 0) {

@@ -30,11 +30,10 @@
  */
 
 #include "lib/libtt/tt.h"
-#include "lib/libsession/mon_points.h"	/* points_hour_parse */
+#include "lib/libsession/mon_points.h"	/* points_hour, _parse */
 #include "lib/libsession/mon_place.h"	/* place_kind_name, _code_name */
 #include "lib/libsession/mon_tm.h"	/* tm_place_net */
-#include "lib/libsession/backup_vm.h"	/* backup_agent_spawn */
-#include "lib/libcompat/closefrom.h"
+#include "lib/libsession/backup_vm.h"	/* backup_agent_on */
 #include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT, _POINTS_ROOT */
 #include "lib/libsession/dom0_fstab.h"	/* dom0_mount_of */
 #include "installer/install.h"		/* PLAN_STORE_* */
@@ -45,6 +44,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -155,7 +155,7 @@ ttd_adopt(void *arg, int dfd, const char *dir, const char *label)
 	return (0);
 }
 
-/* The copies' keys are a place's: none yet. */
+/* No image keyed apart: the root, the one image, is keyed as a home. */
 static int
 ttd_key_none(void *arg, const char *image, uint8_t *out, size_t len)
 {
@@ -297,6 +297,7 @@ ttd_store_full(void *arg)
 }
 
 static const struct tt_host	ttd_host = {
+	.locked = 1,
 	.now_ms = ttd_now_ms,
 	.clock_synced = ttd_clock_synced,
 	.quitting = ttd_quitting,
@@ -403,14 +404,6 @@ ttd_listen(void)
 }
 
 /* A point or a copy running, by the status: 1, or 0. */
-static int
-ttd_busy(const struct helper_tm_status *st)
-{
-	return (st->make == HELPER_TM_MAKE_RUNNING ||
-	    st->now == HELPER_TM_MAKE_RUNNING ||
-	    st->open == HELPER_TM_OPEN_RUNNING);
-}
-
 /*
  * The root's FITRIM, once an hour when no point or mount runs, before
  * libtt's space check: what the root deleted goes back to
@@ -419,17 +412,14 @@ ttd_busy(const struct helper_tm_status *st)
 static void
 ttd_trim(struct tt *t)
 {
-	static time_t			trimmed = -1;
-	static struct helper_tm_status	st;
-	struct fstrim_range		r;
-	time_t				hour = time(NULL) / 3600;
-	time_t				a;
+	static time_t		trimmed = -1;
+	struct fstrim_range	r;
+	time_t			hour = time(NULL) / 3600;
+	time_t			a;
 
 	if (root_fd < 0 || hour == trimmed)
 		return;
-	memset(&st, 0, sizeof(st));
-	tt_status(t, TTD_SESSION, 0, &st);
-	if (ttd_busy(&st))
+	if (!tt_idle(t))
 		return;
 	trimmed = hour;
 	memset(&r, 0, sizeof(r));
@@ -490,9 +480,7 @@ ttd_say_place(FILE *f, const struct helper_tm_status *st)
 static void
 ttd_say_status(FILE *f, const struct helper_tm_status *st)
 {
-	char		hour[32];
-	struct tm	tm;
-	time_t		h;
+	char		hour[POINTS_HOUR_LEN + 1];
 	uint32_t	i;
 
 	fprintf(f, "time travel: %s\n", st->on ? "on" : "off");
@@ -501,9 +489,7 @@ ttd_say_status(FILE *f, const struct helper_tm_status *st)
 	    (unsigned long long)(st->store_free >> 20));
 	fprintf(f, "points: %u\n", st->npoints);
 	for (i = 0; i < st->npoints && i < HELPER_TM_POINTS; i++) {
-		h = (time_t)st->hours[i];
-		if (gmtime_r(&h, &tm) == NULL ||
-		    strftime(hour, sizeof(hour), "%Y%m%dT%HZ", &tm) == 0)
+		if (points_hour((time_t)st->hours[i], hour) != 0)
 			(void)strlcpy(hour, "?", sizeof(hour));
 		fprintf(f, "  %s  %llu MiB%s\n", hour,
 		    (unsigned long long)(st->bytes[i] >> 20),
@@ -601,6 +587,7 @@ ttd_place(FILE *f, struct tt *t, const char *where, char *pass, char *cred)
 		fprintf(f, "refused: no password\n");
 		return (-1);
 	}
+	/* Its kind alone: a disk is ttd's to check, an address libtt's. */
 	r = place_net_parse(where, "", &kind, addr, sizeof(addr), user,
 	    sizeof(user), &why);
 	if (r < 0) {
@@ -718,7 +705,7 @@ ttd_client(int s, struct tt *t)
 		if (ttd_set(f, t, HELPER_TM_OFF, 0, 0) == 0)
 			fprintf(f, "ok: time travel off, its %u points "
 			    "deleted %s\n", st.npoints, ttd_mounted(&st) ?
-			    "once its point is unmounted" : ttd_busy(&st) ?
+			    "once its point is unmounted" : !tt_idle(t) ?
 			    "once the point or copy running ends" : "now");
 	} else if (arg != NULL && strcmp(cmd, "mount") == 0) {
 		if (ttd_hour(f, arg, &hour) == 0 &&
@@ -777,16 +764,13 @@ ttd_reap(struct tt *t)
 static void
 ttd_end(struct tt *t)
 {
-	static struct helper_tm_status	st;
-	uint64_t			by = ttd_now_ms(NULL) + TTD_END_MS;
+	uint64_t	by = ttd_now_ms(NULL) + TTD_END_MS;
 
 	tt_ending(t);
 	for (;;) {
 		ttd_reap(t);
 		tt_tick(t);
-		memset(&st, 0, sizeof(st));
-		tt_status(t, TTD_SESSION, 0, &st);
-		if (!ttd_busy(&st) || ttd_now_ms(NULL) >= by)
+		if (tt_idle(t) || ttd_now_ms(NULL) >= by)
 			break;
 		(void)poll(NULL, 0, 200);
 	}
@@ -809,8 +793,11 @@ main(int argc, char *argv[])
 	}
 	if (geteuid() != 0)
 		errx(1, "ttd: root's");
+	/* The disk key and place passwords: in no page out and no core. */
 	if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0)
 		err(1, "ttd: mlockall");
+	if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0)
+		err(1, "ttd: not dumpable");
 	(void)ttd_place_prog();
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = ttd_signal;

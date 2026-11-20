@@ -41,6 +41,8 @@ LIBBUS = $(BUILDDIR)/lib/libbus/libbus.a
 LIBSESSION = $(BUILDDIR)/lib/libsession/libsession.a
 LIBCOMPAT = $(BUILDDIR)/lib/libcompat/libcompat.a
 LIBKEYS = $(BUILDDIR)/lib/libkeys/libkeys.a
+# mon_points.c and the hour's code it uses, one list for each link line.
+MON_POINTS_SRCS = ../lib/libsession/mon_points.c ../lib/libsession/points_hour.c
 COMPAT = -L$(BUILDDIR)/lib/libcompat -lcompat
 
 TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_gate $(B)/test_f11_screen $(B)/test_f2_engine $(B)/test_fscreen $(B)/test_f6_io $(B)/test_f7_detail $(B)/test_f9_table $(B)/test_wl_answer \
@@ -602,22 +604,20 @@ $(B)/test_mon_netfw: private CFLAGS += $(UBSAN)
 $(B)/test_qz: ../lib/libsession/qz.c ../lib/libsession/qz.h
 $(B)/test_qz: private CFLAGS += $(UBSAN)
 
-$(B)/test_mon_tm: ../lib/libsession/mon_tm.c ../lib/libsession/mon_points.c \
-    ../lib/libsession/points_hour.c \
+$(B)/test_mon_tm: ../lib/libsession/mon_tm.c $(MON_POINTS_SRCS) \
     ../lib/libsession/dmcrypt.c ../lib/libsession/sysfs.c \
     ../lib/libsession/beneath.c $(LIBKEYS) $(LIBCOMPAT) \
     ../lib/libsession/mon_tm.h
 $(B)/test_mon_tm: private CFLAGS += $(UBSAN)
 
-$(B)/test_mon_points: ../lib/libsession/mon_points.c \
-    ../lib/libsession/points_hour.c \
+$(B)/test_mon_points: $(MON_POINTS_SRCS) \
     ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c $(LIBCOMPAT) \
     ../lib/libsession/mon_points.h
 $(B)/test_mon_points: private CFLAGS += $(UBSAN)
 
 # The backup VM's place work, on the host (bin/swm-backup/place.c).
 $(B)/test_backup_place: ../bin/swm-backup/place.c \
-    ../lib/libsession/mon_points.c ../lib/libsession/points_hour.c ../lib/libsession/dmcrypt.c \
+    $(MON_POINTS_SRCS) ../lib/libsession/dmcrypt.c \
     ../lib/libsession/beneath.c $(LIBCOMPAT) ../bin/swm-backup/place.h \
     ../vmm/backup_wire.h ../lib/libsession/mon_points.h \
     ../lib/libsession/beneath.h
@@ -724,8 +724,8 @@ $(B)/keys_data_key_file: keys_data_key_file.c $(LIBKEYS) FORCE | $(B)
 	$(call if_changed,cc)
 
 # Recovers a test stick's swmdata disk key the stub's way (read-boot-log.sh).
-$(B)/keys_open_disk: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) $(TA_MAP) -o $@ keys_open_disk.c ../lib/libsession/mon_points.c ../lib/libsession/points_hour.c ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c $(LIBKEYS) $(COMPAT)
-$(B)/keys_open_disk: keys_open_disk.c ../lib/libsession/mon_points.c ../lib/libsession/points_hour.c ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B)
+$(B)/keys_open_disk: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) $(TA_MAP) -o $@ keys_open_disk.c $(MON_POINTS_SRCS) ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c $(LIBKEYS) $(COMPAT)
+$(B)/keys_open_disk: keys_open_disk.c $(MON_POINTS_SRCS) ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B)
 	$(call if_changed,cc)
 
 # Counts the boot handoff's secrets in a qemu dump of guest RAM (the host

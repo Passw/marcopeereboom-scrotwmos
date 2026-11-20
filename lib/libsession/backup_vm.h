@@ -81,30 +81,22 @@ void	backup_vm_kill(struct backup_vm *vm);
 int	backup_vm_attach(struct backup_vm *vm, int bus);
 /*
  * byol's place agent (ttd-place, case
- * 9) on the box, where dom0 boots its backup VM: prog exec'd with disk
- * ("-" none) its argument, point_fd at fd 3 (-1 none), its end of a
- * socketpair's bus at fd 4, nothing else of the caller's, its signals the
- * default.  Its pid and *bus, or -1.  ttd's, for libtt's jobs.
- */
-pid_t	backup_agent_spawn(const char *prog, const char *disk, int point_fd,
-	    int *bus);
-/*
- * backup_agent_spawn on the place disk disk_fd's whole disk (its name,
- * backup_disk_name; -1 none, "-"), point_fd its point: its pid and
- * *bus, or -1 (errno).  ttd's, for libtt's jobs, and backup_agent_start's.
+ * 9), run on the box where dom0 boots its backup VM: prog exec'd on the
+ * place disk disk_fd's whole disk (-1 none), point_fd at fd 3 (-1 none),
+ * its end of a socketpair's bus at fd 4, nothing else of the caller's,
+ * its signals the default.  Its pid and *bus, or -1 (errno).  ttd's, for
+ * libtt's jobs, and backup_agent_start's.
  */
 pid_t	backup_agent_on(const char *prog, int disk_fd, int point_fd,
 	    int *bus);
 /*
- * backup_agent_spawn's agent on the place disk disk_fd (-1 a network
+ * backup_agent_on's agent on the place disk disk_fd (-1 a network
  * place's), as backup_vm_start's VM: vm attached to its bus, vm->pid its.
  * The caller closes disk_fd before a MOUNT: the agent mounts the disk.
  * 0, or -1 said in err.  swmtool's, for byol's restore.
  */
 int	backup_agent_start(struct backup_vm *vm, const char *prog,
 	    int disk_fd, char *err, size_t errlen);
-/* The whole disk fd is, its name under /sys/block, into out.  0, or -1. */
-int	backup_disk_name(int fd, char *out, size_t len);
 
 /*
  * One command: p1 and p2 its payload; the reply's fixed part into *r,

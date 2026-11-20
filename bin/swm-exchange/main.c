@@ -63,10 +63,26 @@ marked(int dfd, const char *name)
 	return (rc);
 }
 
+/* The root's mark, from a swap before, cleared, or the tool stops. */
+static void
+root_unmark(int dfd)
+{
+	int	fd;
+
+	if (marked(dfd, PLAN_STORE_ROOT_IMG) != 1)
+		return;
+	if ((fd = openat(dfd, PLAN_STORE_ROOT_IMG,
+	    O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
+	    fremovexattr(fd, PLAN_STORE_BACK_XATTR) != 0 ||
+	    fsync(fd) != 0)
+		err(1, "swm-exchange: the root's mark");
+	(void)close(fd);
+}
+
 int
 main(int argc, char *argv[])
 {
-	int	dfd, fd;
+	int	dfd;
 
 	if (argc != 2) {
 		fprintf(stderr, "usage: swm-exchange <images dir>\n");
@@ -77,6 +93,11 @@ main(int argc, char *argv[])
 	if (unlinkat(dfd, PLAN_STORE_ROOT_NEXT ".part", 0) == 0 &&
 	    fsync(dfd) != 0)
 		err(1, "swm-exchange: a cut stage's removal");
+	/*
+	 * A mark a swap before left on the root, first: swapped out, it
+	 * would read as a stage and come back unasked.
+	 */
+	root_unmark(dfd);
 	if (marked(dfd, PLAN_STORE_ROOT_NEXT) == 1) {
 		if (renameat2(dfd, PLAN_STORE_ROOT_NEXT, dfd,
 		    PLAN_STORE_ROOT_IMG, RENAME_EXCHANGE) != 0 ||
@@ -88,14 +109,7 @@ main(int argc, char *argv[])
 	    (renameat(dfd, PLAN_STORE_ROOT_NEXT, dfd,
 	    PLAN_STORE_ROOT_PREV) != 0 || fsync(dfd) != 0))
 		err(1, "swm-exchange: the previous root's name");
-	if (marked(dfd, PLAN_STORE_ROOT_IMG) == 1) {
-		if ((fd = openat(dfd, PLAN_STORE_ROOT_IMG,
-		    O_RDONLY | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
-		    fremovexattr(fd, PLAN_STORE_BACK_XATTR) != 0 ||
-		    fsync(fd) != 0)
-			err(1, "swm-exchange: the root's mark");
-		(void)close(fd);
-	}
+	root_unmark(dfd);
 	(void)close(dfd);
 	return (0);
 }

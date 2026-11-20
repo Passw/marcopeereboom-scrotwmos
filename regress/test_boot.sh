@@ -73,7 +73,7 @@ CRYPT_PASS="correct horse battery staple"
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/swtpm.sh"
 . "$ROOT/regress/repo_check.sh"
-PLAN=30
+PLAN=31
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 # byol's tree, the one list (mk/byol-tree.mk): its binaries built.
@@ -254,7 +254,7 @@ if build_image crypt "$EIMG" qcryptbox; then
 	pass "encrypted: swmtool install produced the LUKS image"
 else
 	fail "encrypted: swmtool install failed"
-	skip_note "no encrypted image to boot" 14
+	skip_note "no encrypted image to boot" 15
 	tally_done
 fi
 
@@ -365,6 +365,9 @@ until st | grep -q '^place: usb .*, newest copy [0-9]' || [ $i -ge 450 ]; do
 	sleep 2; i=$((i + 1))
 done
 st | sed 's/^/PLACECHECK /'
+# ttd stopped: it waits on the job, the agent unmounts the place, its
+# file system clean for the host to read.
+sv -w 300 down ttd | sed 's/^/PLACECHECK /'
 sync
 # After the copy: on this box only, never on a restored one.
 : > /home/marco/dr-after
@@ -433,42 +436,90 @@ grep -aq "ESPCHECK root=$LAY_ROOT " "$RLOG2" &&
 # The whole disaster recovery: the restored box's data the first box's
 # at its copy (the sum PLACECHECK said, dr-after not there), its user
 # its own, and time travel back on it: tt on and a point, the point
-# mounted, tt place on the same disk under the same password, and a
-# copy of the new box's beside the first box's.
+# mounted, tt place on the same disk under the same password: the
+# place adopted, the first box's copies kept.
 cat > "$WORK/drcheck" <<'CHECK'
 #!/bin/sh
 exec > /dev/console 2>&1
 st() { /usr/local/bin/swmtool tt status 2>&1; }
-echo "DRCHECK sum=$(sha256sum < /home/marco/dr.bin | cut -c1-64)"
-[ -e /home/marco/dr-after ] && echo "DRCHECK after=yes" ||
-    echo "DRCHECK after=no"
-echo "DRCHECK uid=$(id -u marco)"
+# tt's verb, again while an hourly job holds it busy; its exit said.
+tt() {
+	l=$1; shift; i=0
+	while :; do
+		/usr/local/bin/swmtool tt "$@" > /tmp/tt.out 2>&1; rc=$?
+		[ $rc -ne 0 ] && grep -q busy /tmp/tt.out && [ $i -lt 30 ] ||
+		    break
+		sleep 2; i=$((i + 1))
+	done
+	sed "s/^/DRCHECK $l /" /tmp/tt.out
+	echo "DRCHECK $l rc=$rc"
+}
+# The boot's phase on the ESP: a rollback swaps the root, not the ESP.
+ph=/boot/efi/drphase
+p=$(cat $ph 2>/dev/null || echo 1)
+echo "DRCHECK phase=$p"
+[ -e /home/marco/dr.bin ] &&
+    echo "DRCHECK sum=$(sha256sum < /home/marco/dr.bin | cut -c1-64)" ||
+    echo "DRCHECK sum=none"
 i=0
 while ! [ -S /run/ttd.sock ] && [ $i -lt 60 ]; do sleep 1; i=$((i + 1)); done
-st | sed 's/^/DRCHECK before /'
-/usr/local/bin/swmtool tt on 2>&1 | sed 's/^/DRCHECK /'
-i=0
-until st | grep -q '^points: [1-9]' || [ $i -ge 120 ]; do
-	sleep 2; i=$((i + 1))
-done
-h=$(st | sed -n 's/^  \([0-9]\{8\}T[0-9]\{2\}Z\) .*/\1/p' | head -n 1)
-/usr/local/bin/swmtool tt mount "$h" 2>&1 | sed 's/^/DRCHECK /'
-echo "DRCHECK point=$(sha256sum < /points/$h/home/marco/dr.bin | cut -c1-64)"
-/usr/local/bin/swmtool tt umount "$h" 2>&1 | sed 's/^/DRCHECK /'
-d=$(ls /sys/block | grep '^sd' | head -n 1)
-i=0
-until printf 'place-pw-1234\nplace-pw-1234\n' |
-    /usr/local/bin/swmtool tt place "$d" \
-    > /tmp/place.out 2>&1 || [ $i -ge 30 ]; do
-	grep -q 'busy' /tmp/place.out || break
-	sleep 2; i=$((i + 1))
-done
-sed 's/^/DRCHECK /' /tmp/place.out
-i=0
-until st | grep -q '^place: usb .*, newest copy [0-9]' || [ $i -ge 450 ]; do
-	sleep 2; i=$((i + 1))
-done
-st | sed 's/^/DRCHECK /'
+case $p in
+1)
+	[ -e /home/marco/dr-after ] && echo "DRCHECK after=yes" ||
+	    echo "DRCHECK after=no"
+	echo "DRCHECK uid=$(id -u marco)"
+	st | sed 's/^/DRCHECK before /'
+	/usr/local/bin/swmtool tt on 2>&1 | sed 's/^/DRCHECK /'
+	i=0
+	until st | grep -q '^points: [1-9]' || [ $i -ge 120 ]; do
+		sleep 2; i=$((i + 1))
+	done
+	h=$(st | sed -n 's/^  \([0-9]\{8\}T[0-9]\{2\}Z\) .*/\1/p' | head -n 1)
+	/usr/local/bin/swmtool tt mount "$h" 2>&1 | sed 's/^/DRCHECK /'
+	i=0
+	until st | grep -q "^  $h .*mounted" || [ $i -ge 60 ]; do
+		sleep 1; i=$((i + 1))
+	done
+	echo "DRCHECK point=$(sha256sum < /points/$h/home/marco/dr.bin |
+	    cut -c1-64)"
+	/usr/local/bin/swmtool tt umount "$h" 2>&1 | sed 's/^/DRCHECK /'
+	i=0
+	while st | grep -q "^  $h .*mounted" && [ $i -lt 60 ]; do
+		sleep 1; i=$((i + 1))
+	done
+	d=$(ls /sys/block | grep '^sd' | head -n 1)
+	i=0
+	until printf 'place-pw-1234\nplace-pw-1234\n' |
+	    /usr/local/bin/swmtool tt place "$d" \
+	    > /tmp/place.out 2>&1 || [ $i -ge 30 ]; do
+		grep -q 'busy' /tmp/place.out || break
+		sleep 2; i=$((i + 1))
+	done
+	sed 's/^/DRCHECK /' /tmp/place.out
+	i=0
+	until st | grep -q '^place: usb .*, newest copy [0-9]' ||
+	    [ $i -ge 450 ]; do
+		sleep 2; i=$((i + 1))
+	done
+	st | sed 's/^/DRCHECK /'
+	# The file goes; the next boot rolls back to the point that has it.
+	rm -f /home/marco/dr.bin
+	sync
+	tt back back "$h"
+	echo 2 > $ph ;;
+2)
+	st | sed 's/^/DRCHECK /'
+	tt undo back undo
+	echo 3 > $ph ;;
+3)
+	tt off off
+	i=0
+	until st | grep -q '^points: 0' || [ $i -ge 60 ]; do
+		sleep 2; i=$((i + 1))
+	done
+	st | sed 's/^/DRCHECK /'
+	echo 4 > $ph ;;
+esac
 sync
 echo "DRCHECK end"
 exec sv down drcheck
@@ -497,14 +548,45 @@ dr_show() { grep -a DRCHECK "$DLOG" | sed 's/^/    /'; }
 grep -aq "DRCHECK point=$_sum" "$DLOG" &&
     pass "dr: time travel on the restored box, its point mounted" ||
     { dr_show; fail "dr: no point on the restored box, or not its data"; }
-grep -aq 'DRCHECK place: usb sd[a-z]*, newest copy [0-9]' "$DLOG" &&
-    pass "dr: the restored box copies to the same place" ||
-    { dr_show; fail "dr: the restored box makes no copy to the place"; }
-mkdir -p "$PMNT" && sudo -n mount -o ro,nouuid "$PIMG" "$PMNT" &&
-    [ "$(sudo -n find "$PMNT" -type f -size +100M | wc -l)" -ge 2 ] &&
-    pass "dr: the place holds both boxes' copies" ||
-    fail "dr: the place lacks the restored box's copy"
-sudo -n umount "$PMNT" 2>/dev/null
+grep -aq 'DRCHECK the place is adopted, its copies kept' "$DLOG" &&
+    grep -aq 'DRCHECK place: usb sd[a-z]*, newest copy [0-9]' "$DLOG" &&
+    pass "dr: the restored box takes the same place back, its copies kept" ||
+    { dr_show; fail "dr: the restored box does not take the place back"; }
+
+# Its rollback, through the initramfs's swap (swm-exchange): the boot
+# after tt back has the file the point has; the boot after tt back undo
+# the root before, the file gone; tt off then deletes every point.  The
+# same box each boot, its place disk beside it: the firmware's boot
+# entry names the system disk's PCI slot, which the USB disk moves.
+dr_boot() {
+	SWM_TEST_PASS="$CRYPT_PASS" timeout $((CBOOT + 360)) "$DRIVER" \
+	    --img "$RIMG" --ovmf "$OVMF" --vars "$DVARS" --place "$PIMG" \
+	    --expect "USERNAME: " --send marco \
+	    --expect "PASSWORD: " --send-env SWM_TEST_PASS \
+	    --nogo "Enter passphrase for" \
+	    --done "DRCHECK end" --timeout $((CBOOT + 300)) \
+	    > "$1" 2>"$1.driver"
+}
+DLOG2="$WORK/crypt-dr2.log"; DLOG3="$WORK/crypt-dr3.log"
+dr_boot "$DLOG2"
+grep -aq 'DRCHECK back rc=0' "$DLOG" &&
+    grep -aq 'DRCHECK phase=2' "$DLOG2" &&
+    grep -aq "DRCHECK sum=$_sum" "$DLOG2" &&
+    grep -aq 'swm-exchange: the root rolled back to its point' "$DLOG2" &&
+    pass "dr: tt back, and the next boot boots the point" ||
+    { dr_show; grep -a 'DRCHECK\|swm-exchange' "$DLOG2" |
+      sed 's/^/    /'; tail -25 "$DLOG2" | sed 's/^/    /';
+      fail "dr: no rollback at the boot after tt back"; }
+dr_boot "$DLOG3"
+grep -aq 'DRCHECK undo rc=0' "$DLOG2" &&
+    grep -aq 'DRCHECK off rc=0' "$DLOG3" &&
+    grep -aq 'DRCHECK phase=3' "$DLOG3" &&
+    grep -aq 'DRCHECK sum=none' "$DLOG3" &&
+    grep -aq 'DRCHECK points: 0' "$DLOG3" &&
+    pass "dr: tt back undo boots the root before; tt off deletes the points" ||
+    { grep -a 'DRCHECK\|swm-exchange' "$DLOG2" "$DLOG3" |
+      sed 's/^/    /'; tail -25 "$DLOG3" | sed 's/^/    /';
+      fail "dr: no undo, or tt off left points"; }
 
 # Negative control: a WRONG password must NOT unlock -- what proves the
 # key is required, not merely that an encrypted image boots.  The stub
