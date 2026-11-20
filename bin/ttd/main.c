@@ -30,7 +30,6 @@
 
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/time.h>
 #include <sys/un.h>
 
 #include <net/if.h>		/* if_nametoindex */
@@ -43,14 +42,30 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include <unistd.h>
 
-#define TTD_READ_MS	2000	/* a client's message, whole */
+#define TTD_CLIENT_MS	2000	/* a client's message, whole; its answer */
 /* A message: its command, a place's password and an SMB account's. */
 #define TTD_MSG		(TTD_LINE + 2 * KEYS_PLACE_PASS_MAX + 3)
+#define TTD_CLIENTS	4	/* read at once; the listen's backlog too */
 
 static volatile sig_atomic_t	quit;
+
+/*
+ * A client, in the loop's one wait: its message read as its bytes come,
+ * its answer written as the socket takes it, each within TTD_CLIENT_MS,
+ * so one that trickles holds no other and no point.  msg, a place's
+ * passwords, in a secret's page (tt_byol_secret): no child has a copy.
+ */
+struct ttd_client {
+	int		 fd;		/* -1 none */
+	uint64_t	 by_ms;		/* the message's end, the answer's */
+	size_t		 got;
+	char		*msg;		/* TTD_MSG */
+	char		*ans;		/* the answer, NULL until whole */
+	size_t		 len, sent;
+};
+static struct ttd_client	clients[TTD_CLIENTS];
 
 /*
  * ttvm (doc/design-byol-timetravel.md, "The tools"): libtt's place
@@ -143,43 +158,19 @@ ttd_listen(void)
 	(void)unlink(TTD_SOCKET);
 	if ((s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
 	    0)) < 0 || bind(s, (struct sockaddr *)&sun, sizeof(sun)) != 0 ||
-	    chmod(TTD_SOCKET, 0600) != 0 || listen(s, 4) != 0)
+	    chmod(TTD_SOCKET, 0600) != 0 || listen(s, TTD_CLIENTS) != 0)
 		err(1, "ttd: %s", TTD_SOCKET);
 	return (s);
 }
 
 /*
- * A client's message, to its EOF, into msg (cap long), within
- * TTD_READ_MS: a client that trickles keeps no point waiting on the
- * loop.  Its lines split: the command, then a place's password and an
- * SMB account's (NULL none).  0, or -1 (none, short, cut or too long).
+ * A whole message's lines split: the command, then a place's password and
+ * an SMB account's (NULL none).  0, or -1 (none, or a command too long).
  */
 static int
-ttd_read(int fd, char *msg, size_t cap, char **pass, char **cred)
+ttd_split(char *msg, size_t got, char **pass, char **cred)
 {
-	struct timespec	 now, end;
-	struct timeval	 tv;
-	size_t		 got = 0;
-	ssize_t		 n = -1;
-	long		 ms;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &end);
-	end.tv_sec += TTD_READ_MS / 1000;
-	for (;;) {
-		(void)clock_gettime(CLOCK_MONOTONIC, &now);
-		ms = (end.tv_sec - now.tv_sec) * 1000 +
-		    (end.tv_nsec - now.tv_nsec) / 1000000;
-		if (ms <= 0 || got == cap - 1)
-			return (-1);
-		tv.tv_sec = ms / 1000;
-		tv.tv_usec = (ms % 1000) * 1000;
-		if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv,
-		    sizeof(tv)) != 0 || (n = read(fd, msg + got,
-		    cap - 1 - got)) <= 0)
-			break;
-		got += (size_t)n;
-	}
-	if (n < 0 || got == 0)
+	if (got == 0)
 		return (-1);
 	msg[got] = '\0';
 	*pass = *cred = NULL;
@@ -193,33 +184,170 @@ ttd_read(int fd, char *msg, size_t cap, char **pass, char **cred)
 	return (strlen(msg) < TTD_LINE ? 0 : -1);
 }
 
-/*
- * One client, one command (ttd.h), done by libtt's byol host
- * (tt_byol_do).  Every secret in msg, wiped.
- */
-static void
-ttd_client(int s, struct tt *t)
+/* A free client, or NULL. */
+static struct ttd_client *
+ttd_slot(void)
 {
-	struct ucred	 cr;
-	socklen_t	 len = sizeof(cr);
-	char		 msg[TTD_MSG];
-	char		*pass, *cred;
-	FILE		*f;
-	int		 fd;
+	size_t	i;
 
-	if ((fd = accept4(s, NULL, NULL, SOCK_CLOEXEC)) < 0)
+	for (i = 0; i < TTD_CLIENTS; i++)
+		if (clients[i].fd == -1)
+			return (&clients[i]);
+	return (NULL);
+}
+
+/* A client taken, root's alone, its message's time begun. */
+static void
+ttd_accept(int s)
+{
+	struct ttd_client	*c;
+	struct ucred		 cr;
+	socklen_t		 len = sizeof(cr);
+	int			 fd;
+
+	if ((c = ttd_slot()) == NULL ||
+	    (fd = accept4(s, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK)) < 0)
 		return;
 	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &len) != 0 ||
-	    cr.uid != 0 || (f = fdopen(fd, "w")) == NULL) {
+	    cr.uid != 0) {
 		(void)close(fd);
 		return;
 	}
-	if (ttd_read(fd, msg, sizeof(msg), &pass, &cred) != 0)
-		fprintf(f, "refused: the command did not come whole\n");
+	c->fd = fd;
+	c->got = 0;
+	c->by_ms = tt_byol_now_ms() + TTD_CLIENT_MS;
+}
+
+/* The client gone: its answer freed, its message wiped. */
+static void
+ttd_end(struct ttd_client *c)
+{
+	(void)close(c->fd);
+	c->fd = -1;
+	free(c->ans);
+	c->ans = NULL;
+	explicit_bzero(c->msg, TTD_MSG);	/* a place's passwords */
+}
+
+/*
+ * The client's answer: its command (ttd.h) done by libtt's byol host
+ * (tt_byol_do), whole, or refused, into ans, its time begun.  Every
+ * secret in msg, wiped.
+ */
+static void
+ttd_answer(struct ttd_client *c, struct tt *t, int whole)
+{
+	char	*pass, *cred;
+	FILE	*f;
+
+	if ((f = open_memstream(&c->ans, &c->len)) == NULL) {
+		warn("ttd: an answer");
+		ttd_end(c);
+		return;
+	}
+	if (!whole || ttd_split(c->msg, c->got, &pass, &cred) != 0)
+		fprintf(f, "refused: command not whole\n");
 	else
-		(void)tt_byol_do(t, f, msg, pass, cred);
-	explicit_bzero(msg, sizeof(msg));	/* a place's passwords */
-	(void)fclose(f);
+		(void)tt_byol_do(t, f, c->msg, pass, cred);
+	explicit_bzero(c->msg, TTD_MSG);
+	if (fclose(f) != 0) {
+		warn("ttd: an answer");
+		ttd_end(c);
+		return;
+	}
+	c->sent = 0;
+	c->by_ms = tt_byol_now_ms() + TTD_CLIENT_MS;
+}
+
+/*
+ * What came of the client's message, into msg: at its EOF, answered;
+ * a read that failed or a message too long, refused.
+ */
+static void
+ttd_take(struct ttd_client *c, struct tt *t)
+{
+	ssize_t	n;
+
+	if (c->got == TTD_MSG - 1) {
+		ttd_answer(c, t, 0);
+		return;
+	}
+	n = read(c->fd, c->msg + c->got, TTD_MSG - 1 - c->got);
+	if (n > 0)
+		c->got += (size_t)n;
+	else if (n == 0)
+		ttd_answer(c, t, 1);
+	else if (errno != EAGAIN && errno != EINTR)
+		ttd_answer(c, t, 0);
+}
+
+/* As much of the answer as the socket takes; all of it, the client's end. */
+static void
+ttd_send(struct ttd_client *c)
+{
+	ssize_t	n;
+
+	n = send(c->fd, c->ans + c->sent, c->len - c->sent,
+	    MSG_DONTWAIT | MSG_NOSIGNAL);
+	if (n > 0)
+		c->sent += (size_t)n;
+	if (c->sent == c->len || (n < 0 && errno != EAGAIN && errno != EINTR))
+		ttd_end(c);
+}
+
+/*
+ * The wait's set: the socket while a client is free, each client while
+ * its message comes or its answer goes.  The nearest client's end, 0
+ * none.
+ */
+static uint64_t
+ttd_pollset(int s, struct pollfd *pfd)
+{
+	struct ttd_client	*c;
+	uint64_t		 by = 0;
+	size_t			 i;
+
+	pfd[0].fd = ttd_slot() != NULL ? s : -1;
+	pfd[0].events = POLLIN;
+	for (i = 0; i < TTD_CLIENTS; i++) {
+		c = &clients[i];
+		pfd[i + 1].fd = c->fd;
+		pfd[i + 1].events = c->ans != NULL ? POLLOUT : POLLIN;
+		if (c->fd >= 0 && (by == 0 || c->by_ms < by))
+			by = c->by_ms;
+	}
+	for (i = 0; i <= TTD_CLIENTS; i++)
+		pfd[i].revents = 0;
+	return (by);
+}
+
+/*
+ * The clients after the wait: each read or written to as its socket
+ * says; one past its time refused, or its answer cut, said.
+ */
+static void
+ttd_clients(int s, struct pollfd *pfd, struct tt *t)
+{
+	struct ttd_client	*c;
+	size_t			 i;
+
+	if (pfd[0].revents & POLLIN)
+		ttd_accept(s);
+	for (i = 0; i < TTD_CLIENTS; i++) {
+		c = &clients[i];
+		if (c->fd >= 0 && c->ans == NULL && pfd[i + 1].revents != 0)
+			ttd_take(c, t);
+		if (c->fd >= 0 && c->ans == NULL &&
+		    tt_byol_now_ms() >= c->by_ms)
+			ttd_answer(c, t, 0);
+		if (c->fd >= 0 && c->ans != NULL)
+			ttd_send(c);
+		if (c->fd >= 0 && c->ans != NULL &&
+		    tt_byol_now_ms() >= c->by_ms) {
+			warnx("ttd: a client: its answer not read, cut");
+			ttd_end(c);
+		}
+	}
 }
 
 int
@@ -229,11 +357,15 @@ main(int argc, char *argv[])
 		.place_start = ttd_vm_start,
 		.place_end = ttd_vm_end,
 		.net_up = ttd_net_up,
+		.trim = 1,
 		.quit = &quit,
 	};
 	struct sigaction	sa;
-	struct pollfd		pfd;
+	struct pollfd		pfd[1 + TTD_CLIENTS + TT_FDS];
 	struct tt		*t;
+	char			*msgs;
+	uint64_t		by;
+	size_t			i;
 	int			s, fd;
 
 	if (argc != 1) {
@@ -271,16 +403,20 @@ main(int argc, char *argv[])
 	tt_tick(t);
 	s = ttd_listen();
 	warnx("ttd: up, the root %s", SESSION_STORE_ROOTDEV);
-	pfd.fd = s;
-	pfd.events = POLLIN;
-	while (!quit) {
-		if (poll(&pfd, 1, 1000) > 0 && (pfd.revents & POLLIN))
-			ttd_client(s, t);
-		/* Each pass: no SIGCHLD to miss. */
-		tt_byol_reap(t);
-		tt_byol_trim(t);
-		tt_tick(t);
+	if ((msgs = tt_byol_secret(TTD_CLIENTS * TTD_MSG)) == NULL)
+		errx(1, "ttd: no page for the clients' messages");
+	for (i = 0; i < TTD_CLIENTS; i++) {
+		clients[i].fd = -1;
+		clients[i].msg = msgs + i * TTD_MSG;
 	}
+	while (!quit) {
+		by = ttd_pollset(s, pfd);
+		(void)tt_byol_wait(t, pfd, 1 + TTD_CLIENTS, by);
+		ttd_clients(s, pfd, t);
+	}
+	for (i = 0; i < TTD_CLIENTS; i++)
+		if (clients[i].fd >= 0)
+			ttd_end(&clients[i]);
 	tt_byol_close(t);
 	(void)unlink(TTD_SOCKET);
 	warnx("ttd: down");

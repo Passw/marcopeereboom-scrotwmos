@@ -34,6 +34,7 @@
 #include "lib/libsession/mon_tm.h"	/* tm_place_net */
 #include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT, _STORE_* */
 #include "lib/libsession/dom0_fstab.h"	/* dom0_mount_of */
+#include "lib/libcompat/closefrom.h"
 
 #include <linux/fs.h>		/* FITRIM */
 #include <linux/magic.h>	/* TMPFS_MAGIC */
@@ -53,6 +54,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -61,11 +63,15 @@
 /* The one image, libtt's. */
 #define BYOL_SESSION	SESSION_STORE_SESSION
 #define BYOL_END_MS	10000	/* a running point's time to end, at its end */
-
 static const struct tt_byol	*front;
 static int			 store_fd = -1;
-/* The root's mount, FITRIM's. */
+/* The root's mount, FITRIM's; the FITRIM's child, -1 none. */
 static int			 root_fd = -1;
+static pid_t			 trim_pid = -1;
+static time_t			 trim_hour = -1;	/* the last one's */
+/* tt_byol_close's: a stop no longer ends the wait. */
+static int			 closing;
+
 /*
  * The root image's key, the disk key, read from its live
  * mapping at the open (dmcrypt_key_read) into a page of its own: locked,
@@ -77,13 +83,19 @@ static uint8_t			*root_key;
 #define ROOT_KEY_LEN		KEYS_HOME_KEY_LEN
 static struct dmcrypt		 root_dc;
 
-static uint64_t
-byol_now_ms(void *arg)
+uint64_t
+tt_byol_now_ms(void)
 {
 	struct timespec	ts;
 
 	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
 	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
+}
+
+static uint64_t
+byol_now_ms(void *arg)
+{
+	return (tt_byol_now_ms());
 }
 
 /* The kernel's clock synced (openntpd's adjtime): an hour named is true. */
@@ -94,6 +106,12 @@ byol_clock_synced(void *arg)
 
 	memset(&tx, 0, sizeof(tx));
 	return (adjtimex(&tx) != -1 && (tx.status & STA_UNSYNC) == 0);
+}
+
+/* A child's end: tt_byol_wait's ppoll woken, nothing more. */
+static void
+byol_child(int sig)
+{
 }
 
 static int
@@ -265,6 +283,13 @@ byol_store_full(void *arg)
 	return (1);
 }
 
+/* The FITRIM's time: no point or mount starts under it. */
+static int
+byol_holds(void *arg)
+{
+	return (trim_pid != -1);
+}
+
 static struct tt_host	byol_host = {
 	.locked = 1,
 	.now_ms = byol_now_ms,
@@ -292,7 +317,27 @@ static struct tt_host	byol_host = {
 	.vm_start = byol_vm_start,
 	.vm_reaped = byol_vm_reaped,
 	.vm_end = byol_vm_end,
+	.hold = byol_holds,
 };
+
+void *
+tt_byol_secret(size_t len)
+{
+	void	*p;
+
+	if ((p = mmap(NULL, len, PROT_READ | PROT_WRITE,
+	    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) == MAP_FAILED) {
+		warn("a secret's page");
+		return (NULL);
+	}
+	if (mlock(p, len) != 0 || madvise(p, len, MADV_DONTDUMP) != 0 ||
+	    madvise(p, len, MADV_WIPEONFORK) != 0) {
+		warn("a secret's page");
+		(void)munmap(p, len);
+		return (NULL);
+	}
+	return (p);
+}
 
 /*
  * The directory the root (dev) is mounted at, opened: a byol's /, a
@@ -334,17 +379,8 @@ byol_root(struct dmcrypt *dc, struct tt_dev *d)
 		return (-1);
 	}
 	dc->dev = st.st_rdev;
-	if ((root_key = mmap(NULL, ROOT_KEY_LEN, PROT_READ | PROT_WRITE,
-	    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) == MAP_FAILED ||
-	    mlock(root_key, ROOT_KEY_LEN) != 0 ||
-	    madvise(root_key, ROOT_KEY_LEN, MADV_DONTDUMP) != 0 ||
-	    madvise(root_key, ROOT_KEY_LEN, MADV_WIPEONFORK) != 0) {
-		warn("the root's key: its page");
-		if (root_key != MAP_FAILED)
-			(void)munmap(root_key, ROOT_KEY_LEN);
-		root_key = NULL;
+	if ((root_key = tt_byol_secret(ROOT_KEY_LEN)) == NULL)
 		return (-1);
-	}
 	if (dmcrypt_key_read(dc->name, root_key, ROOT_KEY_LEN) != 0) {
 		warnx("the root's key is not in its mapping");
 		return (-1);
@@ -362,8 +398,9 @@ byol_root(struct dmcrypt *dc, struct tt_dev *d)
 struct tt *
 tt_byol_open(const struct tt_byol *b)
 {
-	struct tt_dev	 d;
-	struct tt	*t;
+	struct sigaction	 sa;
+	struct tt_dev		 d;
+	struct tt		*t;
 
 	front = b;
 	byol_host.on_demand = b->on_demand;
@@ -374,6 +411,14 @@ tt_byol_open(const struct tt_byol *b)
 	}
 	if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0) {
 		warn("not dumpable");
+		return (NULL);
+	}
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = byol_child;
+	sa.sa_flags = SA_RESTART | SA_NOCLDSTOP;
+	(void)sigemptyset(&sa.sa_mask);
+	if (sigaction(SIGCHLD, &sa, NULL) != 0) {
+		warn("sigaction SIGCHLD");
 		return (NULL);
 	}
 	/* Off until the record's switch says on (tt on); off holds none. */
@@ -392,33 +437,58 @@ tt_byol_open(const struct tt_byol *b)
 }
 
 /*
- * The root's FITRIM, once an hour when no point or mount runs, before
- * libtt's space check: what the root deleted goes back to
- * the store, unless a point holds it.
+ * The FITRIM's child: the root's mount at 3, nothing else of the host's.
+ * It says its end.  No return.
  */
-void
-tt_byol_trim(struct tt *t)
+static void __attribute__((__noreturn__))
+byol_trim_run(void)
 {
-	static time_t		trimmed = -1;
 	struct fstrim_range	r;
-	time_t			hour = time(NULL) / 3600;
-	time_t			a;
+	time_t			a = time(NULL);
 
-	if (root_fd < 0 || hour == trimmed)
-		return;
-	if (!tt_idle(t))
-		return;
-	trimmed = hour;
+	if ((root_fd != 3 && dup2(root_fd, 3) != 3) ||
+	    prctl(PR_SET_PDEATHSIG, SIGKILL) != 0) {
+		warn("FITRIM: child");
+		_exit(1);
+	}
+	closefrom(4);
 	memset(&r, 0, sizeof(r));
 	r.len = UINT64_MAX;
-	/* Its time said: the loop waits on it, clients and points too. */
-	a = time(NULL);
-	if (ioctl(root_fd, FITRIM, &r) != 0)
+	if (ioctl(3, FITRIM, &r) != 0) {
 		warn("the root's FITRIM");
-	else
-		warnx("the root's FITRIM: %llu MiB of free space trimmed "
-		    "in %lld s", (unsigned long long)(r.len >> 20),
-		    (long long)(time(NULL) - a));
+		_exit(1);
+	}
+	warnx("the root's FITRIM: %llu MiB of free space trimmed in %lld s",
+	    (unsigned long long)(r.len >> 20), (long long)(time(NULL) - a));
+	_exit(0);
+}
+
+/*
+ * The root's FITRIM due (the front's, trim): once an hour, after the
+ * hour's point (tt_idle), when no mount runs and the host is not ending.
+ * 1, or 0.
+ */
+static int
+byol_trim_due(const struct tt *t)
+{
+	return (front->trim && trim_pid == -1 && root_fd >= 0 &&
+	    time(NULL) / 3600 != trim_hour && !*front->quit && tt_idle(t));
+}
+
+/*
+ * The root's FITRIM (decision 12): what the root deleted goes back to
+ * the store, unless a point holds it.  It runs in a child, reaped by
+ * byol_reap, the space check at its end; while it runs libtt holds its
+ * images (byol_holds).
+ */
+static void
+byol_trim(void)
+{
+	trim_hour = time(NULL) / 3600;
+	if ((trim_pid = fork()) == 0)
+		byol_trim_run();
+	if (trim_pid == -1)
+		warn("the root's FITRIM: fork");
 }
 
 /* A point of the status mounted: 1, or 0. */
@@ -789,29 +859,83 @@ tt_byol_hour_taken(struct tt *t)
 	return (st.npoints > 0 && (time_t)st.hours[0] == now - now % 3600);
 }
 
-void
-tt_byol_reap(struct tt *t)
+/*
+ * Each child ended reaped: libtt's, or the FITRIM's.  How many, 0 none.
+ */
+static int
+byol_reap(struct tt *t)
 {
 	pid_t	pid;
-	int	status;
+	int	status, n = 0;
 
-	while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
-		(void)tt_reaped(t, pid, status);
+	while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+		n++;
+		if (pid != trim_pid) {
+			(void)tt_reaped(t, pid, status);
+			continue;
+		}
+		trim_pid = -1;
+		/* What it gave back counted before the 1% rule's next. */
+		tt_room_due(t);
+		if (WIFSIGNALED(status))
+			warnx("the root's FITRIM: signal %d",
+			    WTERMSIG(status));
+	}
+	return (n);
+}
+
+int
+tt_byol_wait(struct tt *t, struct pollfd *fds, nfds_t nfds, uint64_t by_ms)
+{
+	struct timespec	 ts, *tsp = NULL;
+	sigset_t	 stop, open;
+	uint64_t	 now = tt_byol_now_ms(), next = tt_next_ms(t);
+	int		 n = 0;
+
+	if (by_ms != 0 && by_ms < next)
+		next = by_ms;
+	if (byol_trim_due(t))
+		next = now;
+	if (next != UINT64_MAX) {
+		next = next > now ? next - now : 0;
+		ts.tv_sec = (time_t)(next / 1000);
+		ts.tv_nsec = (long)(next % 1000) * 1000000;
+		tsp = &ts;
+	}
+	nfds += (nfds_t)tt_fds(t, fds + nfds, TT_FDS);
+	/*
+	 * Blocked from the reap to ppoll: a child's end or a stop between
+	 * them is not missed.  Open again for the tick, so its children
+	 * start with the mask they always had (a mask outlives execve).
+	 */
+	(void)sigemptyset(&stop);
+	(void)sigaddset(&stop, SIGCHLD);
+	(void)sigaddset(&stop, SIGTERM);
+	(void)sigaddset(&stop, SIGINT);
+	(void)sigprocmask(SIG_BLOCK, &stop, &open);
+	if (byol_reap(t) == 0 && (closing || !*front->quit) &&
+	    (n = ppoll(fds, nfds, tsp, &open)) < 0 && errno != EINTR)
+		warn("ppoll");
+	(void)sigprocmask(SIG_SETMASK, &open, NULL);
+	tt_tick(t);
+	if (byol_trim_due(t))
+		byol_trim();
+	return (n);
 }
 
 void
 tt_byol_close(struct tt *t)
 {
-	uint64_t	by = byol_now_ms(NULL) + BYOL_END_MS;
+	struct pollfd	pfd[TT_FDS];
+	uint64_t	by = tt_byol_now_ms() + BYOL_END_MS;
 
+	closing = 1;
 	tt_ending(t);
-	for (;;) {
-		tt_byol_reap(t);
-		tt_tick(t);
-		if (tt_idle(t) || byol_now_ms(NULL) >= by)
-			break;
-		(void)poll(NULL, 0, 200);
-	}
+	/* Its pid is ours until reaped: the kill reaches the FITRIM. */
+	if (trim_pid != -1)
+		(void)kill(trim_pid, SIGKILL);
+	while ((!tt_idle(t) || trim_pid != -1) && tt_byol_now_ms() < by)
+		(void)tt_byol_wait(t, pfd, 0, by);
 	tt_stop(t);
 	if (root_key != NULL)
 		explicit_bzero(root_key, ROOT_KEY_LEN);

@@ -27,6 +27,7 @@
 
 #include "lib/libtt/tt.h"
 
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 
@@ -50,6 +51,11 @@ struct tt_byol {
 	const char		*no_copy;
 	/* 1: points and copies only when asked (tt_host on_demand). */
 	int			on_demand;
+	/*
+	 * 1: the root's FITRIM each hour (ttd's), started by tt_byol_wait
+	 * after the hour's point; no point or mount starts while it runs.
+	 */
+	int			trim;
 	/* The front's, its SIGTERM's: no new point or copy. */
 	volatile sig_atomic_t	*quit;
 };
@@ -84,10 +90,22 @@ void		 tt_byol_points(int fresh);
 int		 tt_byol_place_ok(struct tt *);
 /* 1: the root's newest point is this hour's (tt take's, done). */
 int		 tt_byol_hour_taken(struct tt *);
-/* Each child that is libtt's reaped. */
-void		 tt_byol_reap(struct tt *);
-/* The root's FITRIM, once an hour, when libtt holds nothing. */
-void		 tt_byol_trim(struct tt *);
+/* The clock of the deadlines below: ms, monotonic. */
+uint64_t	 tt_byol_now_ms(void);
+/*
+ * The host's one wait: fds (nfds of the caller's, then TT_FDS more of
+ * room, libtt's), a child's end, a SIGTERM or SIGINT (the front's quit;
+ * none in tt_byol_close), by_ms (tt_byol_now_ms; 0 none) or libtt's next
+ * tick due (tt_next_ms); then libtt's tick, and the FITRIM when due
+ * (trim).  ppoll's count, its revents set, or 0 or -1 (none ready).
+ */
+int		 tt_byol_wait(struct tt *, struct pollfd *fds, nfds_t nfds,
+		    uint64_t by_ms);
+/*
+ * len bytes for a secret: locked, in no core, zeros in each child forked
+ * (MADV_WIPEONFORK).  NULL said.
+ */
+void		*tt_byol_secret(size_t len);
 /*
  * The end: no new point; one running given its time to end; what still
  * runs stopped, the root resumed, the key wiped.

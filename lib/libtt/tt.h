@@ -31,6 +31,8 @@
 
 #include <sys/types.h>
 
+#include <poll.h>
+
 #include <stddef.h>
 #include <stdint.h>
 #include <time.h>
@@ -140,6 +142,11 @@ struct tt_host {
 				    uint32_t kind, uint32_t place, int *bus);
 	void			(*vm_reaped)(void *, int child);
 	void			(*vm_end)(void *);
+	/*
+	 * 1: the host holds the images (byol's FITRIM): no point and no
+	 * mount starts, tt_set's refused busy.  NULL: never.
+	 */
+	int			(*hold)(void *);
 };
 
 /* A home the host mapped: its slot, session, label and device. */
@@ -275,6 +282,18 @@ void		 tt_ending(struct tt *);
 void		 tt_last_points(struct tt *);
 
 void		 tt_tick(struct tt *);
+/* The 1% rule read at the next tick: the host freed room (byol's FITRIM). */
+void		 tt_room_due(struct tt *);
+/*
+ * A host that waits for libtt's work, not on a fixed tick: the next tick
+ * due (now_ms's clock; UINT64_MAX none), and the fds the tick reads,
+ * into pfd (POLLIN; n of room, TT_FDS enough), how many: the hour's
+ * timer, a look's records.  A child's end is the host's to wake on (its
+ * SIGCHLD): what a running job holds is tried again then.
+ */
+#define TT_FDS		2
+uint64_t	 tt_next_ms(struct tt *);
+int		 tt_fds(const struct tt *, struct pollfd *pfd, int n);
 int		 tt_reaped(struct tt *, pid_t, int status);
 void		 tt_uevent(struct tt *, const char *buf, size_t len);
 void		 tt_unlock(struct tt *, char *pass);

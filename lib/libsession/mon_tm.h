@@ -281,6 +281,12 @@ int	tm_copy_new(const struct keys_place_rec *r, const char *hour);
  * points are on: a copy would make the anchor again.
  */
 int	tm_round_next(struct tm_round *r, uint64_t now_ms);
+/*
+ * When tm_round_next has a job: the ms it is due at (not_before), or
+ * TM_ROUND_NONE: no scrub due, no poke that off does not hold.
+ */
+#define TM_ROUND_NONE	UINT64_MAX
+uint64_t	tm_round_due(const struct tm_round *r);
 /* The disk of d[0..n) the job opens: its index, or -1 for none left. */
 long	tm_round_pick(struct tm_round *r, int mode, const dev_t *d,
 	    size_t n);

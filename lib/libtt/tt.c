@@ -53,6 +53,7 @@
 #include <sys/xattr.h>
 #include <sys/statvfs.h>
 #include <sys/sysmacros.h>
+#include <sys/timerfd.h>
 #include <sys/wait.h>
 
 #include <dirent.h>
@@ -421,6 +422,11 @@ struct tt {
 	char			points_first[TT_DIR_MAX + POINTS_NAME_LEN + 2];
 	struct tt_frees		frees;
 	int			ending;	/* tt_ending: the box is going down */
+	/*
+	 * The next hour on the wall clock (CLOCK_REALTIME, absolute): it
+	 * fires at the hour, or at a step of the clock (ECANCELED).
+	 */
+	int			hour_fd;
 };
 
 _Static_assert(POINTS_MAX == HELPER_TM_POINTS, "F11's points are POINTS_MAX");
@@ -443,6 +449,13 @@ tt_quitting(const struct tt *t)
 	return (t->ending || t->host.quitting(t->host.arg));
 }
 
+/* The host holds the images (tt_host hold): no point or mount starts. */
+static int
+tt_host_holds(const struct tt *t)
+{
+	return (t->host.hold != NULL && t->host.hold(t->host.arg));
+}
+
 /* The hour now, a point's: the top of it. */
 static time_t
 tt_hour(void)
@@ -450,6 +463,25 @@ tt_hour(void)
 	time_t	now = time(NULL);
 
 	return (now - now % 3600);
+}
+
+/*
+ * hour_fd set to the next hour.  A clock stepped since cancels it
+ * (TFD_TIMER_CANCEL_ON_SET): the hour named again.  0, or -1 said.
+ */
+static int
+tt_hour_arm(struct tt *t)
+{
+	struct itimerspec	its;
+
+	memset(&its, 0, sizeof(its));
+	its.it_value.tv_sec = tt_hour() + 3600;
+	if (timerfd_settime(t->hour_fd, TFD_TIMER_ABSTIME |
+	    TFD_TIMER_CANCEL_ON_SET, &its, NULL) != 0) {
+		warn("monitor: points: the hour's timer");
+		return (-1);
+	}
+	return (0);
 }
 
 static time_t
@@ -1384,7 +1416,8 @@ monitor_points_home(struct tt *t, struct tt_home *ms, time_t hour)
 	if (t->host.on_demand)
 		return (0);
 	/* A VM's disk is mapped, never mounted in dom0: due while mapped. */
-	if (t->points_noreflink || !tt_point_due(ms, ms->pt_hour, hour))
+	if (t->points_noreflink || !tt_point_due(ms, ms->pt_hour, hour) ||
+	    tt_host_holds(t))
 		return (0);
 	ms->pt_hour = hour;
 	(void)monitor_points_take(t, ms, hour, monitor_points_on(t, ms) ?
@@ -2612,6 +2645,31 @@ monitor_rewrap_finish(struct tt *t, struct tt_rewrap *w)
 }
 
 /*
+ * No job on a place starts now: the box going down, the store not at its
+ * one time, a point, a job's VM or a mount running, or the host's own
+ * asking (on_demand).  Each ends at an event the host wakes on.
+ */
+static int
+tt_place_waits(const struct tt *t)
+{
+	return (tt_quitting(t) || !tt_store_timed(t) || t->point.pid != -1 ||
+	    t->place.vmm != -1 || t->opener.pid != -1 || t->host.on_demand);
+}
+
+/*
+ * Image i's turn at its place: the share's once its sessions' are done
+ * (tt_share_turn), a root's after its session's (tt_root_turn), and a
+ * copy not before the hour's point (a scrub does not wait).
+ */
+static int
+tt_place_turn(struct tt *t, size_t i, const struct tt_home *h)
+{
+	return (h->active && (i != TT_SHARE_SLOT || tt_share_turn(t)) &&
+	    (!h->root || tt_root_turn(t, h)) &&
+	    (h->place.r.scrub_due || !tt_point_awaited(t, h)));
+}
+
+/*
  * Each pass: a re-wrap reaped, finished; a job's end merged once both
  * are reaped; else the homes in turn, from the one after the last that
  * ran, the first poked or with a scrub due its next job.  Never during a
@@ -2645,8 +2703,7 @@ monitor_place_tick(struct tt *t)
 		}
 		return;
 	}
-	if (tt_quitting(t) || !tt_store_timed(t) || t->point.pid != -1 ||
-	    t->place.vmm != -1 || t->opener.pid != -1 || t->host.on_demand)
+	if (tt_place_waits(t))
 		return;
 	/*
 	 * The sessions' in turn, then the share's, only when none of theirs
@@ -2655,16 +2712,13 @@ monitor_place_tick(struct tt *t)
 	for (k = 0; k < TT_IMAGES; k++) {
 		/* The sessions', the share's, then the roots' (TT_ROOT_SLOT). */
 		i = k < TT_HOMES ? (t->place_next + k) % TT_HOMES : k;
-		if (!(h = &t->homes[i])->active ||
-		    (i == TT_SHARE_SLOT && !tt_share_turn(t)) ||
-		    (h->root && !tt_root_turn(t, h)))
+		h = &t->homes[i];
+		/* Its turn first: the round's next takes a poke. */
+		if (!tt_place_turn(t, i, h))
 			continue;
 		/* Points off: no copy, but a header the place still needs. */
 		h->place.r.off = !monitor_points_on(t, h) && !h->place.pending;
-		/* A copy waits for the hour's point (a scrub does not): */
-		/* asked before the round's next, which takes its poke. */
-		if ((!h->place.r.scrub_due && tt_point_awaited(t, h)) ||
-		    (mode = tm_round_next(&h->place.r, tt_now_ms(t))) < 0)
+		if ((mode = tm_round_next(&h->place.r, tt_now_ms(t))) < 0)
 			continue;
 		if (i < TT_HOMES)
 			t->place_next = i + 1;
@@ -4070,8 +4124,7 @@ monitor_place_make_disk(const struct tt_home *h, dev_t dev, const char **why)
 	for (i = 0; i < n && d[i].dev != dev; i++)
 		;
 	if (i == n) {
-		*why = "not a USB disk the box admitted: accept it on the USB "
-		    "screen";
+		*why = "USB disk not admitted";
 		return (-1);
 	}
 	(void)snprintf(path, sizeof(path), "/dev/%s", d[i].name);
@@ -4132,7 +4185,7 @@ monitor_place_keys_start(struct tt *t, const struct tt_home *h, char *pass,
 
 /*
  * A network make's place, addr ("nfs:<IP>:/<export>" or
- * "smb://[<user>@]<IP>/<share>", place_net_parse, dom0's swmtool place
+ * "smb://<account>@<IP>/<share>", place_net_parse, dom0's swmtool place
  * init's), into rec: its kind, address, an SMB account's user and its
  * password, cred.  Its network there (monitor_place_net): the host's
  * switch.  0, or -1 with the reason in *why.
@@ -4147,7 +4200,7 @@ monitor_place_make_net(struct tt *t, struct tt_home *h, const char *addr,
 	if ((r = place_net_parse(addr, "", &rec->kind, rec->addr,
 	    sizeof(rec->addr), rec->user, sizeof(rec->user), &bad)) != 0) {
 		*why = r > 0 ? "not a disk, nfs:<IP>:/<export> or "
-		    "smb://[<user>@]<IP>/<share>" : bad;
+		    "smb://<account>@<IP>/<share>" : bad;
 		return (-1);
 	}
 	if (rec->kind == KEYS_PLACE_SMB && cred != NULL &&
@@ -4456,6 +4509,10 @@ tt_set(struct tt *t, const char *session, int share, uint32_t mode,
 		*why = "busy: a point or a copy is running; try again in a "
 		    "minute";
 	else if ((mode == HELPER_TM_TAKE || mode == HELPER_TM_CONSOLIDATE ||
+	    mode == HELPER_TM_OPEN || mode == HELPER_TM_LOOK) &&
+	    tt_host_holds(t))
+		*why = "busy: the host holds the image; try again in a minute";
+	else if ((mode == HELPER_TM_TAKE || mode == HELPER_TM_CONSOLIDATE ||
 	    mode == HELPER_TM_PLACE) && tt_quitting(t))
 		*why = "the box is going down";	/* no new point or copy */
 	/* The restore's console types it (a stub's, the media's). */
@@ -4537,6 +4594,17 @@ tt_new(const struct tt_host *host, int points)
 	if (dmcrypt_tag() == NULL ||
 	    (t = calloc(1, sizeof(*t))) == NULL)
 		return (NULL);
+	if ((t->hour_fd = timerfd_create(CLOCK_REALTIME, TFD_NONBLOCK |
+	    TFD_CLOEXEC)) < 0) {
+		warn("monitor: points: the hour's timer");
+		free(t);
+		return (NULL);
+	}
+	if (tt_hour_arm(t) != 0) {
+		(void)close(t->hour_fd);
+		free(t);
+		return (NULL);
+	}
 	t->host = *host;
 	t->points_conf = points;
 	t->place.child = t->place.vmm = t->place.ch = -1;
@@ -4574,6 +4642,7 @@ tt_free(struct tt *t)
 			(void)close(t->homes[i].dfd);
 		free(t->homes[i].open);
 	}
+	(void)close(t->hour_fd);
 	free(t);
 }
 
@@ -4720,17 +4789,132 @@ tt_last_points(struct tt *t)
 	tt_store_put(t);
 }
 
+void
+tt_room_due(struct tt *t)
+{
+	if (t != NULL)
+		t->point_room_ms = 0;
+}
+
+/* The hour come, or the clock stepped: the next one set. */
+static void
+tt_hour_tick(struct tt *t)
+{
+	uint64_t	n;
+
+	if (read(t->hour_fd, &n, sizeof(n)) < 0 && errno == EAGAIN)
+		return;
+	(void)tt_hour_arm(t);
+}
+
 /* Each pass of the host's loop. */
 void
 tt_tick(struct tt *t)
 {
 	if (t == NULL)
 		return;
+	tt_hour_tick(t);	/* the hour's wake, for tt_fds' host */
 	(void)monitor_open_tick(t);	/* a point mounted in its session */
 	monitor_list_tick(t);	/* a page of a mounted point */
 	monitor_points_tick(t);	/* a home's points */
 	tt_gate_tick(t);	/* the sessions held for them */
 	monitor_place_tick(t);	/* their copies to its place */
+}
+
+/* A deadline at into the nearest *next; one passed is due now. */
+static void
+tt_nearest(uint64_t *next, uint64_t now, uint64_t at)
+{
+	if (at < now)
+		at = now;
+	if (at < *next)
+		*next = at;
+}
+
+/*
+ * The round's job of image i, when nothing holds it.  What does (a job
+ * running, its turn not come) ends at a child's end, the host's wake.
+ */
+static void
+tt_home_next(struct tt *t, size_t i, uint64_t now, uint64_t *next)
+{
+	struct tt_home	*h = &t->homes[i];
+	uint64_t	 due = tm_round_due(&h->place.r);
+
+	if (h->gate > 0)
+		tt_nearest(next, now, h->added_ms + TT_GATE_MS);
+	if (tt_point_awaited(t, h))
+		tt_nearest(next, now, h->added_ms + MONITOR_POINT_WAIT_MS);
+	if (due != TM_ROUND_NONE && t->place.child == -1 &&
+	    !tt_place_waits(t) && tt_place_turn(t, i, h))
+		tt_nearest(next, now, due);
+}
+
+/*
+ * A home left suspended: its resume tried again each TT_RESUME_MS, as
+ * nothing says when dm would take it.
+ */
+#define TT_RESUME_MS	1000
+
+uint64_t
+tt_next_ms(struct tt *t)
+{
+	const struct tt_place	*p;
+	uint64_t		 now, next = UINT64_MAX;
+	size_t			 i;
+
+	if (t == NULL)
+		return (next);
+	p = &t->place;
+	now = tt_now_ms(t);
+	/* The 1% rule's minute; a point running holds it to its end. */
+	if (t->point.pid == -1 && t->point.unresumed[0] == '\0' &&
+	    tt_points_may(t))
+		tt_nearest(&next, now, t->point_room_ms);
+	if (t->point.unresumed[0] != '\0')
+		tt_nearest(&next, now, now + TT_RESUME_MS);
+	/* Each child's kill: past it, killed, its end awaited. */
+	if (t->point.pid != -1 && !t->point.killed)
+		tt_nearest(&next, now, t->point.by_ms);
+	if (t->opener.pid != -1 && !t->opener.killed)
+		tt_nearest(&next, now, t->opener.by_ms);
+	if (t->lister.pid != -1 && !t->lister.killed)
+		tt_nearest(&next, now, t->lister.by_ms);
+	if (p->child != -1 && !p->killed)
+		tt_nearest(&next, now, p->by_ms + TM_PLACE_GRACE_MS);
+	/* The VM's power-off: past it, killed (TM_TICK_VMM), its reap. */
+	if (p->child != -1 && p->child_done && p->vmm != -1 &&
+	    p->done_ms + TM_PLACE_DOWN_MS > now)
+		tt_nearest(&next, now, p->done_ms + TM_PLACE_DOWN_MS);
+	for (i = 0; i < TT_IMAGES; i++)
+		if (t->homes[i].active)
+			tt_home_next(t, i, now, &next);
+	return (next);
+}
+
+int
+tt_fds(const struct tt *t, struct pollfd *pfd, int n)
+{
+	const struct tt_opener	*op;
+	int			 k = 0;
+
+	if (t == NULL)
+		return (0);
+	op = &t->opener;
+	/* The hour, the wall clock's (tt_hour_tick). */
+	if (k < n) {
+		pfd[k].fd = t->hour_fd;
+		pfd[k].events = POLLIN;
+		pfd[k++].revents = 0;
+	}
+	/* A look's records, read as they come (monitor_look_read). */
+	if (k < n && op->pid != -1 && !op->reaped &&
+	    op->mode == HELPER_TM_LOOK) {
+		pfd[k].fd = op->ch;
+		pfd[k].events = POLLIN;
+		pfd[k++].revents = 0;
+	}
+	return (k);
 }
 
 /* A child reaped: 1 libtt's (its tick finishes it), 0 not. */

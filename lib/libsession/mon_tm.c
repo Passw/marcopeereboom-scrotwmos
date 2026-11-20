@@ -318,15 +318,23 @@ tm_copy_new(const struct keys_place_rec *r, const char *hour)
 	    strncmp(r->anchor.hour, hour, sizeof(r->anchor.hour)) != 0);
 }
 
+uint64_t
+tm_round_due(const struct tm_round *r)
+{
+	if (!r->scrub_due && (!r->poke || r->off))
+		return (TM_ROUND_NONE);
+	return (r->not_before);
+}
+
 int
 tm_round_next(struct tm_round *r, uint64_t now_ms)
 {
-	if (now_ms < r->not_before)
+	uint64_t	due = tm_round_due(r);
+
+	if (due == TM_ROUND_NONE || now_ms < due)
 		return (-1);
 	if (r->scrub_due)
 		return (PLACE_JOB_SCRUB);	/* the poke kept for after */
-	if (!r->poke || r->off)
-		return (-1);
 	r->poke = 0;
 	return (PLACE_JOB_COPY);
 }

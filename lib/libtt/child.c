@@ -281,7 +281,7 @@ tt_child_job(struct tt_child *c, int dfd, int pfd, int *bus)
 	c->pfd[i] = -1;
 	/*
 	 * Not taken: the child is gone (EPIPE), or ends at the close; either
-	 * way tt_byol_reap's waitpid reaps it, so no kill of a pid reaped.
+	 * way byol.c's waitpid reaps it, so no kill of a pid reaped.
 	 */
 	if (n < 0) {
 		warn("place child: its job");

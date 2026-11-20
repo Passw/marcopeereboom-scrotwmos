@@ -42,6 +42,7 @@
 #include <sys/ptrace.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/timerfd.h>
 #include <sys/wait.h>
 
 #include <errno.h>
@@ -200,6 +201,13 @@ child_end(struct tt *t)
 	return (0);
 }
 
+/* A host holding its images (tt_host hold). */
+static int
+host_holds(void *arg)
+{
+	return (1);
+}
+
 /* s in a buffer of its own: tt_set wipes the password it is given. */
 static char *
 pw(const char *s)
@@ -284,7 +292,7 @@ main(void)
 	int				 n;
 	char				 pass[8] = "";
 
-	tally_plan(72);
+	tally_plan(74);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	fh_store = store;
 	if (mkdtemp(store) == NULL || (t = tt_new(&fh, 1)) == NULL) {
@@ -896,6 +904,33 @@ main(void)
 		    "points off: no point owed, no wait");
 		(void)close(sv[1]);
 		tt_free(off);
+	}
+
+	/* A host that waits on libtt: its next tick, its fds, its hold. */
+	{
+		struct tt_host		 hh = fh;
+		struct itimerspec	 its;
+		struct pollfd		 pfd[TT_FDS];
+		struct tt		*held;
+		uint64_t		 now = fh.now_ms(fh.arg);
+		int			 ok;
+
+		tt_tick(t);
+		tally_check(tt_next_ms(t) >= now &&
+		    tt_fds(t, pfd, TT_FDS) == 1 &&
+		    timerfd_gettime(pfd[0].fd, &its) == 0 &&
+		    its.it_value.tv_sec + (its.it_value.tv_nsec != 0) > 0 &&
+		    its.it_value.tv_sec < 3600, "idle: no tick due before now, "
+		    "one fd, the hour's timer set within the hour");
+		hh.hold = host_holds;
+		ok = (held = tt_new(&hh, 1)) != NULL &&
+		    home_add(held, 24, "j") == 0;
+		tt_tick(held);
+		tally_check(ok && tt_set(held, "j", 0, HELPER_TM_TAKE, 0, 0, 0,
+		    "", pass, NULL, &why) == -1 && strcmp(why, "busy: the host "
+		    "holds the image; try again in a minute") == 0,
+		    "the host's hold: no point taken, busy said");
+		tt_free(held);
 	}
 
 	tt_stop(t);

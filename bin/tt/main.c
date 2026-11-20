@@ -45,7 +45,6 @@
 #include <err.h>
 #include <errno.h>
 #include <limits.h>
-#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -73,7 +72,7 @@ static char			cred[TT_SECRET];
 static void
 tt_signal(int sig)
 {
-	/* A secret's prompt: the terminal's echo back, then the end. */
+	/* A secret's prompt (SIGQUIT too): the echo back, then the end. */
 	if (tty_off) {
 		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &tty_was);
 		_exit(1);
@@ -173,16 +172,22 @@ tt_alone(void)
 static int
 tt_secret(const char *prompt, char *buf)
 {
-	struct termios	 raw;
-	size_t		 n = 0;
-	int		 c, bad = 0;
+	struct sigaction	 sa, old_quit;
+	struct termios		 raw;
+	size_t			 n = 0;
+	int			 c, bad = 0;
 
+	/* The echo off before the prompt: a key typed at it is not shown. */
 	if (isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &tty_was) == 0) {
-		fprintf(stderr, "%s: ", prompt);
+		memset(&sa, 0, sizeof(sa));
+		sa.sa_handler = tt_signal;
+		(void)sigemptyset(&sa.sa_mask);
+		(void)sigaction(SIGQUIT, &sa, &old_quit);
 		raw = tty_was;
 		raw.c_lflag &= ~(tcflag_t)ECHO;
 		tty_off = 1;
 		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw);
+		fprintf(stderr, "%s: ", prompt);
 	}
 	while ((c = getchar()) != EOF && c != '\n')
 		if (c == '\0' || n == TT_SECRET - 1)
@@ -193,6 +198,7 @@ tt_secret(const char *prompt, char *buf)
 	if (tty_off) {
 		(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &tty_was);
 		tty_off = 0;
+		(void)sigaction(SIGQUIT, &old_quit, NULL);
 		fprintf(stderr, "\n");
 	}
 	if (n == 0 || bad) {
@@ -234,13 +240,11 @@ tt_place_secrets(const char *where, int *smb)
 static void
 tt_run(struct tt *t)
 {
-	for (;;) {
-		tt_byol_reap(t);
-		tt_tick(t);
-		if (tt_idle(t) || quit)
-			return;
-		(void)poll(NULL, 0, 200);
-	}
+	struct pollfd	pfd[TT_FDS];
+
+	tt_tick(t);
+	while (!tt_idle(t) && !quit)
+		(void)tt_byol_wait(t, pfd, 0, 0);
 }
 
 /*

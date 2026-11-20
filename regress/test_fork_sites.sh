@@ -68,6 +68,7 @@ lib/libtt/tt.c|monitor_rewrap_fork|1|the re-wrap child|tt_fds_place|closefrom|
 lib/libtt/tt.c|monitor_place_keys_fork|1|the make's key child|tt_fds_place|closefrom|
 lib/libtt/child.c|tt_child_fork|1|a place child, on the metal|child_run|closefrom|
 lib/libsession/mon_points.c|point_guard|1|a point's suspend's guard|point_guard|point_close_rest|
+lib/libtt/byol.c|byol_trim|1|the root's FITRIM|byol_trim_run|closefrom|
 lib/libsession/backup_vm.c|start|1|ttvm's swm-vmm|start|closefrom|"
 
 # Each code line's fork, as file|function: comments are not code.
