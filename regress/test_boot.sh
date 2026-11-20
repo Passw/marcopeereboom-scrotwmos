@@ -86,14 +86,6 @@ done
 [ -f "$ROOT/build/kernel/index" ] || skip "no guest blob (make kernel)"
 sudo -n true 2>/dev/null || skip "no passwordless sudo"
 [ -e /dev/kvm ] || skip "no /dev/kvm"
-# The booted byol's ttd copies in ttvm: KVM in its qemu, the host's
-# nested KVM.
-_nk=$(cat /sys/module/kvm_intel/parameters/nested \
-    /sys/module/kvm_amd/parameters/nested 2>/dev/null | head -n 1)
-case $_nk in
-Y|1) ;;
-*) skip "nested KVM off: the booted byol's ttvm cannot run" ;;
-esac
 command -v qemu-system-x86_64 > /dev/null 2>&1 || skip "no qemu"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
 [ -x "$UNSEAL" ] || skip "no tpm_unseal (make -C regress)"
@@ -112,10 +104,13 @@ CRYPT_HASH=$(printf '%s\n' "$CRYPT_PASS" |
     openssl passwd -6 -salt "$_salt" -stdin) ||
     skip "openssl passwd -6 failed"
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/boot.XXXXXX")
+# On a disk, not a tmpfs: the restore's place child finds the place's
+# disk and the new store's by their loops' backing files.
+WORK=$(mktemp -d "$ROOT/build/boot.XXXXXX")
 LOOP=""
 QPID=""
 TPID=""
+PDIR=""
 
 cleanup() {
 	# A second signal ends what cleanup runs, never cleanup: the signal
@@ -125,6 +120,8 @@ cleanup() {
 	[ -n "$QPID" ] && kill "$QPID" 2>/dev/null || true
 	[ -n "$TPID" ] && kill "$TPID" 2>/dev/null || true
 	sudo -n umount "$WORK/tesp" 2>/dev/null || true
+	[ -z "$PDIR" ] || { sudo -n umount "$PDIR"; sudo -n rmdir "$PDIR"; } \
+	    2>/dev/null || true
 	sudo -n umount -R "$WORK"/target-* 2>/dev/null || true
 	sudo -n umount "$WORK/troot" "$WORK/troot.store" \
 	    "$WORK"/target-*.store 2>/dev/null || true
@@ -336,11 +333,12 @@ grep -aq "$WANT" "$RLOG" \
 	|| { grep -a ESPCHECK "$RLOG"; echo "    want: $WANT"; \
 	     fail "encrypted: rescue's / or /boot/efi not the pinned one"; }
 
-# Time travel's place (doc/design-byol-timetravel.md, decision 9): a USB
-# disk beside it (--place, the box admits it at boot), its XFS a blank
-# one; in the booted byol, tt on and a point, tt place on that disk with
-# a password from a pipe, then its first copy, as tt status says.  The
-# copy on the disk read after, from the host: the root's image's copy.
+# Time travel's place (doc/design-byol-timetravel.md, decision 9): a
+# directory the user mounted.  A USB disk beside the box (--place), its
+# XFS a blank one, mounted at /mnt/place in the booted byol; tt on and a
+# point, tt place /mnt/place with a password from a pipe, then its first
+# copy, as tt status says.  The copy on the disk read after, from the
+# host: the root's image's copy.
 cat > "$WORK/placecheck" <<'CHECK'
 #!/bin/sh
 exec > /dev/console 2>&1
@@ -360,22 +358,24 @@ until st | grep -q '^points: [1-9]' || [ $i -ge 120 ]; do
 	sleep 2; i=$((i + 1))
 done
 d=$(ls /sys/block | grep '^sd' | head -n 1)
+mkdir -p /mnt/place && mount /dev/$d /mnt/place && chmod 0755 /mnt/place
 i=0
 until printf 'place-pw-1234\nplace-pw-1234\n' |
-    /usr/local/bin/swmtool tt place "$d" \
+    /usr/local/bin/swmtool tt place /mnt/place \
     > /tmp/place.out 2>&1 || [ $i -ge 30 ]; do
 	grep -q 'busy' /tmp/place.out || break
 	sleep 2; i=$((i + 1))
 done
 sed 's/^/PLACECHECK /' /tmp/place.out
 i=0
-until st | grep -q '^place: usb .*, newest copy [0-9]' || [ $i -ge 450 ]; do
+until st | grep -q '^place: dir .*, newest copy [0-9]' || [ $i -ge 450 ]; do
 	sleep 2; i=$((i + 1))
 done
 st | sed 's/^/PLACECHECK /'
-# ttd stopped: it waits on the job, the agent unmounts the place, its
-# file system clean for the host to read.
+# ttd stopped (it waits on the job), then the place unmounted: its file
+# system clean for the host to read.
 sv -w 300 down ttd | sed 's/^/PLACECHECK /'
+umount /mnt/place
 sync
 # After the copy: on this box only, never on a restored one.
 : > /home/marco/dr-after
@@ -397,9 +397,9 @@ SWM_TEST_PASS="$CRYPT_PASS" timeout $((CBOOT + 1260)) "$DRIVER" \
     --nogo "Enter passphrase for" \
     --done "PLACECHECK end" --timeout $((CBOOT + 1200)) \
     > "$PLOG" 2>"$WORK/crypt-place-driver.log"
-grep -aq 'PLACECHECK ok: making the place at sd' "$PLOG" &&
-    grep -aq 'PLACECHECK place: usb sd[a-z]*, newest copy [0-9]' "$PLOG" &&
-    pass "place: tt place made the USB disk its place, its first copy made" ||
+grep -aq 'PLACECHECK ok: making the place at /mnt/place' "$PLOG" &&
+    grep -aq 'PLACECHECK place: dir .*, newest copy [0-9]' "$PLOG" &&
+    pass "place: tt place made /mnt/place its place, its first copy made" ||
     { grep -a PLACECHECK "$PLOG" | sed 's/^/    /'; \
       sed 's/^/    /' "$PLOG" | tail -15; fail "place: no place, or no copy"; }
 PMNT="$WORK/place.mnt"
@@ -411,21 +411,25 @@ mkdir -p "$PMNT" && sudo -n mount -o ro,nouuid "$PIMG" "$PMNT" &&
     fail "place: no copy on the disk, or not the root's LUKS2 image"
 sudo -n umount "$PMNT" 2>/dev/null
 
-# Restore (decision 10): a new disk, its root the place's copy, read in
-# ttvm (restore = the place's disk), booted through the stub: its
-# root the first one's, by the UUID the first one's check says.
+# Restore (decision 10): a new disk, its root the place's copy, read on
+# the host by its place child (restore = the directory the place disk is
+# mounted at, root's, in /run: a path no other user owns or writes),
+# booted through the stub: its root the first one's, by the UUID the
+# first one's check says.
 _rh=$(sed -n \
-    's/.*PLACECHECK place: usb sd[a-z]*, newest copy \([0-9TZ]*\).*/\1/p' \
+    's/.*PLACECHECK place: dir .*, newest copy \([0-9TZ]*\).*/\1/p' \
     "$PLOG" | tail -n 1)
 RIMG="$WORK/restored.img"
 printf 'place-pw-1234\n' |
     sudo -n install -m 0600 /dev/stdin "$WORK/place-pw"
-PLOOP=$(sudo -n losetup -f --show "$PIMG") &&
-    build_image restored "$RIMG" qrestored "restore = $PLOOP
+PDIR=/run/swmboot-place.$$
+sudo -n mkdir -m 0755 "$PDIR" && sudo -n mount -o nouuid "$PIMG" "$PDIR" &&
+    build_image restored "$RIMG" qrestored "restore = $PDIR
 restore_hour = $_rh" "$WORK/place-pw" &&
     pass "restore: a new disk installed, its root from the place" ||
     fail "restore: no install from the place (hour '$_rh')"
-[ -z "${PLOOP:-}" ] || sudo -n losetup -d "$PLOOP"
+sudo -n umount "$PDIR" 2>/dev/null
+sudo -n rmdir "$PDIR" 2>/dev/null && PDIR=
 RVARS2="$WORK/crypt-restored-vars.fd"; RLOG2="$WORK/crypt-restored.log"
 cp "$OVMF_VARS" "$RVARS2"
 SWM_TEST_PASS="$CRYPT_PASS" timeout $((CBOOT + 60)) "$DRIVER" \
@@ -444,8 +448,8 @@ grep -aq "ESPCHECK root=$LAY_ROOT " "$RLOG2" &&
 # The whole disaster recovery: the restored box's data the first box's
 # at its copy (the sum PLACECHECK said, dr-after not there), its user
 # its own, and time travel back on it: tt on and a point, the point
-# mounted, tt place on the same disk under the same password: the
-# place adopted, the first box's copies kept.
+# mounted, tt place on the same disk, mounted again, under the same
+# password: the place adopted, the first box's copies kept.
 cat > "$WORK/drcheck" <<'CHECK'
 #!/bin/sh
 exec > /dev/console 2>&1
@@ -496,17 +500,25 @@ case $p in
 		sleep 1; i=$((i + 1))
 	done
 	d=$(ls /sys/block | grep '^sd' | head -n 1)
+	mkdir -p /mnt/place && mount /dev/$d /mnt/place &&
+	    chmod 0755 /mnt/place
 	i=0
 	until printf 'place-pw-1234\nplace-pw-1234\n' |
-	    /usr/local/bin/swmtool tt place "$d" \
+	    /usr/local/bin/swmtool tt place /mnt/place \
 	    > /tmp/place.out 2>&1 || [ $i -ge 30 ]; do
 		grep -q 'busy' /tmp/place.out || break
 		sleep 2; i=$((i + 1))
 	done
 	sed 's/^/DRCHECK /' /tmp/place.out
 	i=0
-	until st | grep -q '^place: usb .*, newest copy [0-9]' ||
+	until st | grep -q '^place: dir .*, newest copy [0-9]' ||
 	    [ $i -ge 450 ]; do
+		sleep 2; i=$((i + 1))
+	done
+	# Its jobs ended (the adopted place's copy, a scrub): tt back is
+	# refused while one runs.
+	i=0
+	while st | grep -q '^  backing up$' && [ $i -lt 450 ]; do
 		sleep 2; i=$((i + 1))
 	done
 	st | sed 's/^/DRCHECK /'
@@ -557,7 +569,7 @@ grep -aq "DRCHECK point=$_sum" "$DLOG" &&
     pass "dr: time travel on the restored box, its point mounted" ||
     { dr_show; fail "dr: no point on the restored box, or not its data"; }
 grep -aq 'DRCHECK the place is adopted, its copies kept' "$DLOG" &&
-    grep -aq 'DRCHECK place: usb sd[a-z]*, newest copy [0-9]' "$DLOG" &&
+    grep -aq 'DRCHECK place: dir .*, newest copy [0-9]' "$DLOG" &&
     pass "dr: the restored box takes the same place back, its copies kept" ||
     { dr_show; fail "dr: the restored box does not take the place back"; }
 

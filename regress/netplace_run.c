@@ -18,8 +18,8 @@
  * netplace_run -- a command run beside the network place's server
  * (netplace.h): the server up in a network namespace of this process's
  * own, the command run in it with the server's addresses in its
- * environment, the server stopped after.  byol's place legs (test_ttd.sh
- * nfs|smb): its ttd's ttvm reaches the server through vmnat0.
+ * environment, the server stopped after.  byol's place on NFS
+ * (test_ttd.sh nfs): the test mounts the export, the place.
  * usage: netplace_run <dir> <tree> <command> [<arg>]...
  * Its command's exit; 77, no server image (make -C regress netplace-vm);
  * 1, the server not up.

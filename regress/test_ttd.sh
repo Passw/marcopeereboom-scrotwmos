@@ -34,32 +34,29 @@
 #   bare      tt, no daemon: refused beside ttd or another tt, ttd beside
 #             it; status, on, take, mount, umount, back, delete; its
 #             record ttd's; killed in a point's suspend as ttd is
-#   no KVM    /dev/kvm unopenable: ttd says no copy, its points go on
+#   place     a directory the user mounted, /ttdplace (an XFS of the
+#             test's own, mounted in its mount namespace): the make; ttd
+#             killed mid-copy leaves no job, the next ttd makes the copy,
+#             the point byte for byte; a restore killed mid-copy, closed
+#             as the install closes it; the restore; the bare tt's copy;
+#             unmounted: absent, "not mounted", the points go on; mounted
+#             again: the next job ends well
 #   end       SIGTERM: ttd ends, the root not left suspended
-# The place legs (nfs|smb|nfs-tt): the place made and its first copy;
-# ttd (nfs) or the bare tt (nfs-tt) killed mid-copy, then a restore
-# killed mid-copy: no VM, map or mount left, the next run makes it; the
-# copy restored through ttvm and on the metal; no KVM: the status says
-# no copies (nfs).
-# usage: sh test_ttd.sh <builddir> [nfs|smb|nfs-tt]  (root)
+# nfs (check-ttd-nfs, under netplace_run) and btrfs: the store, on, a
+# point, then the place legs on the network place's NFS export or on a
+# btrfs of the test's own, and the end.
+# usage: sh test_ttd.sh <builddir> [nfs | btrfs]  (root)
 
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=67
-# nfs|smb|nfs-tt: the place legs, under netplace_run (check-backup-vm):
-# nfs ttd's copies in ttvm, smb and nfs-tt the bare tt's on the metal.
-MODE=${2:-}
-KIND=${MODE%-tt}	# the place's kind, as tt status says it
-AMIB=64		# the root's file; a place leg's copy long enough to stop
-case $MODE in
-nfs)	PLAN=13 ;;
-smb)	PLAN=10 ;;
-nfs-tt)	PLAN=12 ;;
-esac
-[ -z "$MODE" ] || AMIB=512
+PLAN=80
+MODE=${2:-}	# nfs, btrfs: the place an NFS export, a btrfs
+[ -z "$MODE" ] || PLAN=15
+AMIB=512	# the root's file: a copy and a restore long enough to stop
+PL=/ttdplace	# the place: a directory on /'s own mount, a mount on it
 
-BD=${1:?usage: test_ttd.sh <builddir> [nfs|smb|nfs-tt]}
+BD=${1:?usage: test_ttd.sh <builddir> [nfs | btrfs]}
 SW=$BD/installer/swmtool
 TTD=$BD/bin/ttd/ttd
 TT=$BD/bin/tt/tt
@@ -70,23 +67,40 @@ PH=$BD/regress/point_hold	# a point held in its suspend
 own_mounts "$@"
 [ -x "$SW" ] && [ -x "$TTD" ] && [ -x "$TT" ] && [ -x "$EX" ] && [ -x "$PH" ] ||
     skip "not built"
-for t in losetup dmsetup mkfs.xfs mountpoint flock; do
+for t in losetup dmsetup mkfs.xfs mountpoint flock modprobe; do
 	command -v $t > /dev/null 2>&1 || skip "no $t"
 done
 ! dmsetup info swmstore-root > /dev/null 2>&1 ||
     skip "a byol's root is mapped here (swmstore-root)"
 [ -e /swmdata ] && ! [ -d /swmdata ] && skip "/swmdata is not a directory"
 [ -e /run/ttd.sock ] && skip "a ttd runs here (/run/ttd.sock)"
+[ -e "$PL" ] && skip "$PL is there: another run's, or not this test's"
+[ "$MODE" != nfs ] || [ -n "${NETPLACE_NFS:-}" ] ||
+    skip "nfs: no network place (netplace_run)"
+[ "$MODE" != btrfs ] || command -v mkfs.btrfs > /dev/null 2>&1 ||
+    skip "btrfs: no mkfs.btrfs"
+[ "$MODE" = nfs ] || { ! [ -e /dev/ram0 ] && ! [ -e /sys/module/brd ]; } ||
+    skip "brd is loaded here: the place's RAM disk is this test's"
 
+# The disks' images (the store's, a restore's) on a disk: the place child
+# finds a disk's by its backing file (lib/libsession/sysfs.c dev_disks),
+# and none behind a tmpfs.  The place's own disk, another one: a brd RAM
+# disk (ttd_place.sh).
+D=$(mktemp -d "$BD/regress/ttd.XXXXXX") || exit 1
+case $(df --output=source "$D" | tail -n 1) in
+/dev/*) ;;
+*) rmdir "$D"; skip "$BD not on a disk: the store's image is not" ;;
+esac
 W=$(mktemp -d "${TMPDIR:-/tmp}/ttd.XXXXXX") || exit 1
 MADE=0
 [ -d /swmdata ] || { mkdir /swmdata && MADE=1; }
 PMADE=0
 [ -d /points ] || { mkdir /points && PMADE=1; }
-TMADE=0 VP= LB=0 KVM=0
+LB=0 LP= PLMADE=0 BRD=0
 TL=0
 [ -e /run/tt.lock ] || TL=1	# ttd's and tt's lock, made by this test
-L= TP= WP= PC= BP= RP= HP=	# PC BP RP HP: cleared once reaped or killed
+# PC BP RP HP: cleared once reaped or killed
+L= TP= WP= PC= BP= RP= HP= L2= L4=
 boxed() {	# pid: a process of this test's box (runbox's cgroup: one
 		# outside it sees its own cgroup above the box's root), so a
 		# pid another process took since is never signalled
@@ -103,13 +117,17 @@ cleanup() {
 	dmsetup info swmstore-root 2>/dev/null | grep -q "^State: *SUSPENDED" &&
 	    dmsetup resume swmstore-root
 	[ -n "$TP" ] && kill "$TP" 2>/dev/null && wait "$TP" 2>/dev/null
-	# vmnat, its PID namespace's init: KILL to it, and unshare ends.
-	[ -n "$VP" ] && { kill -KILL $(pgrep -P "$VP") 2>/dev/null
-	    wait "$VP" 2>/dev/null; }
-	umount /usr/lib/scrotwmos 2>/dev/null
-	[ $KVM = 1 ] && umount /dev/kvm
 	[ $LB = 1 ] && umount /usr/local/bin
-	[ $TMADE = 1 ] && rmdir /usr/lib/scrotwmos
+	umount "$W/rest" 2>/dev/null
+	"$SW" store close swmrest "$W/rest.store" 2>/dev/null
+	for _l in $L2 $L4; do losetup -d "$_l" 2>/dev/null; done
+	while mountpoint -q "$PL" && umount -R "$PL"; do :; done 2>/dev/null
+	# brd, this test's (BRD), once no place child holds its disk: ttd's,
+	# tt's, a killed restore's (swmtool's).
+	[ $BRD = 1 ] && poll 300 procs_are ttd 0 && poll 300 procs_are tt 0 &&
+	    poll 300 procs_are swmtool 0
+	[ $BRD = 1 ] && rmmod brd
+	[ $PLMADE = 1 ] && rmdir "$PL"
 	[ -n "$WP" ] && { touch "$W/stop"; wait "$WP"; }
 	umount "$W/root/boot/efi" 2>/dev/null
 	umount "$W/root" 2>/dev/null
@@ -123,13 +141,14 @@ cleanup() {
 	umount /points 2>/dev/null
 	[ $PMADE = 1 ] && rmdir /points
 	[ $MADE = 1 ] && rmdir /swmdata
-	rm -rf "$W"
+	rm -rf "$W" "$D"
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
+mkdir "$PL" && PLMADE=1 || exit 1
 mkdir -p "$W/root"
-truncate -s 3G "$W/disk.img"
-L=$(losetup --show -f "$W/disk.img") || fail "no loop"
+truncate -s 3G "$D/disk.img"
+L=$(losetup --show -f "$D/disk.img") || fail "no loop"
 "$SW" store make "$L" swmstore /swmdata 01234567-89ab-cdef-0123-456789abcdef \
     > "$W/make.log" 2>&1 && "$SW" store mount "$L" swmstore "$W/root" &&
     dd if=/dev/urandom of="$W/root/a" bs=1M count=$AMIB conv=fsync \
@@ -186,34 +205,6 @@ mount -t tmpfs -o size=8m tmpfs "$W/esp" && esp_on ||
     { fail "no tmpfs ESP"; tally_done; }
 ESPV="$W/esp/EFI/scrotwmos/6.1.2_1/vmlinuz"
 
-# A network place's copies run in ttvm (doc/design-byol-timetravel.md,
-# "The tools"): KVM; ttd's tree, this checkout (its swm-vmm, the signed
-# ttvm blob), at /usr/lib/scrotwmos in this test's own mount namespace;
-# vmnat0 and its rules, ttvm's among them, by the service's swmtool
-# vmnat in netplace_run's network namespace, in a PID namespace of its
-# own (VP: unshare gone, it is).
-if [ -n "$MODE" ]; then
-	[ -c /dev/kvm ] || skip "no /dev/kvm: ttvm copies to the place"
-	[ -d /usr/lib/scrotwmos ] || { mkdir -p /usr/lib/scrotwmos &&
-	    TMADE=1; }
-	mount --bind "$ROOT" /usr/lib/scrotwmos ||
-	    { fail "the tree not at /usr/lib/scrotwmos"; tally_done; }
-	# vmnat finds its bridge by /sys/class/net (VMNAT_SYS): the sysfs of
-	# this network namespace, not the host's, mounted in this test's own
-	# mount namespace, the box's cgroup2 again under it.
-	mount -t sysfs sysfs /sys &&
-	    mount -t cgroup2 -o nosuid,nodev,noexec cgroup2 /sys/fs/cgroup ||
-	    { fail "no sysfs of this network namespace"; tally_done; }
-	unshare --pid --kill-child "$SW" vmnat > "$W/vmnat.out" 2>&1 &
-	VP=$!
-	_i=0
-	while ! grep -q NAT "$W/vmnat.out" && [ $_i -lt 100 ]; do
-		sleep 0.1; _i=$((_i + 1))
-	done
-	grep -q NAT "$W/vmnat.out" ||
-	    { sed 's/^/    /' "$W/vmnat.out"; fail "no vmnat0"; tally_done; }
-fi
-
 start() {	# ttd up: its log says so once its socket listens (a ttd
 		# killed leaves its socket: the file alone says nothing); the
 		# log of the ttd before it kept in ttd.all
@@ -224,6 +215,18 @@ start() {	# ttd up: its log says so once its socket listens (a ttd
 }
 stop() {
 	kill "$TP" 2>/dev/null; wait "$TP" 2>/dev/null; TP=
+}
+end_legs() {	# --- end: SIGTERM, the root not left suspended ---
+	"$SW" tt on > /dev/null 2>&1
+	kill "$TP"; wait "$TP"; rc=$?; TP=
+	[ $rc = 0 ] && grep -q "ttd: down" "$W/ttd.log" &&
+	    dmsetup info swmstore-root | grep -q "^State: *ACTIVE" &&
+	    pass "SIGTERM: ttd ends, the root active" ||
+	    { sed 's/^/    /' "$W/ttd.log"
+	    fail "SIGTERM: ttd (rc $rc) or the root"; }
+	cat "$W/ttd.log" >> "$W/ttd.all" 2>/dev/null
+	echo "--- ttd's log, all its runs:"
+	sed 's/^/    /' "$W/ttd.all"
 }
 points() {	# the points on the store
 	ls /swmdata/images/tt/*/ 2>/dev/null | grep -c '^[0-9]\{8\}T[0-9][0-9]Z$'
@@ -345,185 +348,14 @@ grep -qx "time travel: off" "$W/st" && grep -qx "points: 0" "$W/st" &&
 until_points 1 && pass "on: the hour's point taken" ||
     { sed 's/^/    /' "$W/out"; find /swmdata/images -maxdepth 3 |
     sed 's/^/    /'; fail "on: no point"; }
-
-# --- nfs|smb|nfs-tt: a network share the place, dom0's server
-# (netplace_run); a job killed mid-copy (-9) leaves nothing, the next
-# run makes the copy ---
+# nfs, btrfs: the place legs alone, then the end.
 if [ -n "$MODE" ]; then
-	case $KIND in
-	nfs)	_w=$NETPLACE_NFS ;;
-	*)	_w="smb://$NETPLACE_SMB_USER@${NETPLACE_SMB#smb://}" ;;
-	esac
-	maps() {	# the test's maps: the store's, the points', a restore's
-		dmsetup ls | cut -f1 | grep '^sw\(mstore\|p-\|mrest\)' | sort
-	}
-	maps > "$W/maps"
-	clean() {	# who: killed mid-copy, it left no VM or map, root up
-		if until_procs swm-vmm 0 && until_procs tt 0 &&
-		    dmsetup info swmstore-root | grep -q "^State: *ACTIVE" &&
-		    maps | cmp -s - "$W/maps"; then
-			pass "$MODE: $1 killed mid-copy: nothing left"
-		else
-			{ procs swm-vmm; procs tt; maps; } | sed 's/^/    /'
-			fail "$MODE: $1 killed mid-copy: a VM or map left"
-		fi
-	}
-	if [ "$MODE" = nfs ]; then
-		# ttd's, in ttvm.  The hour's point may be running: busy,
-		# asked again.
-		_i=0
-		while printf 'place-pw-1234\nplace-pw-1234\n' |
-		    "$SW" tt place "$_w" > "$W/out" 2>&1; [ $? = 1 ] &&
-		    grep -q "^refused: busy" "$W/out" && [ $_i -lt 60 ]; do
-			sleep 1; _i=$((_i + 1))
-		done
-		grep -q "^ok: making the place at" "$W/out" &&
-		    pass "$MODE: tt place took the share" ||
-		    { sed 's/^/    /' "$W/out" "$W/ttd.log"
-		    fail "$MODE: tt place"; }
-		# Its first copy written, ttd killed: its VM dies with it
-		# (PDEATHSIG); ttd again makes the copy at its start's round.
-		until_line "the copy is being written" "$W/ttd.log" 300 &&
-		    ! "$SW" tt status | grep -q "newest copy [0-9]" ||
-		    { sed 's/^/    /' "$W/ttd.log"
-		    fail "$MODE: no copy started"; }
-		kill -KILL "$TP"; wait "$TP"; TP=
-		clean ttd
-		start || fail "$MODE: ttd again"
-		_i=0
-		while ! "$SW" tt status 2>&1 | grep -q \
-		    "^place: $KIND .*, newest copy [0-9]" && [ $_i -lt 300 ]
-		do
-			sleep 1; _i=$((_i + 1))
-		done
-		"$SW" tt status > "$W/st" 2>&1
-	elif [ "$MODE" = smb ]; then
-		# The bare tt's, in its place child: ttd stopped, one run
-		# makes the place and its first copy, then says the status.
-		stop
-		printf 'place-pw-1234\n%s\n' "$NETPLACE_SMB_PASS" |
-		    "$TT" place "$_w" > "$W/st" 2>&1 &&
-		    grep -q "^ok: making the place at" "$W/st" &&
-		    pass "$MODE: the bare tt place took the share" ||
-		    { sed 's/^/    /' "$W/st"; fail "$MODE: bare tt place"; }
-		# tt copy again this hour: a place takes one copy an hour,
-		# said; 0, it ended well.
-		"$TT" copy > "$W/cp" 2>&1 &&
-		    grep -q "^  last job: this hour's copy is there" "$W/cp" &&
-		    pass "$MODE: bare tt copy: this hour's copy there, said" ||
-		    { sed 's/^/    /' "$W/cp"; fail "$MODE: bare tt copy"; }
-	else
-		# The bare tt's over NFS: its place made, then killed as its
-		# first copy is written; tt copy then makes it, on the metal.
-		stop
-		printf 'place-pw-1234\n' | "$TT" place "$_w" > "$W/pl" 2>&1 &
-		BP=$!
-		until_line "the copy is being written" "$W/pl" 300 &&
-		    grep -q "^ok: making the place at" "$W/pl" &&
-		    pass "$MODE: bare tt place: the share, its copy begun" ||
-		    { sed 's/^/    /' "$W/pl"; fail "$MODE: bare tt place"; }
-		kill -KILL "$BP"; wait "$BP"; BP=
-		clean "the bare tt"
-		"$TT" status 2>&1 |
-		    grep -q "^place: nfs .*, newest copy none" ||
-		    fail "$MODE: the bare tt's copy ended before its kill"
-		"$TT" copy > "$W/st" 2>&1 &&
-		    grep -q "^  last job: copied" "$W/st" &&
-		    pass "$MODE: bare tt copy: the copy made on the metal" ||
-		    { sed 's/^/    /' "$W/st"; fail "$MODE: bare tt copy"; }
-	fi
-	grep -q "^place: $KIND .*, newest copy [0-9]" "$W/st" &&
-	    pass "$MODE: the place made, its first copy on it" ||
-	    { sed 's/^/    /' "$W/st" "$W/ttd.log"; fail "$MODE: no copy"; }
-	_c=$(sed -n "s/^place: $KIND .*, newest copy \([0-9TZ]*\)$/\1/p" \
-	    "$W/st")
-	pw() {	# the restore's secrets
-		printf 'place-pw-1234\n'
-		[ "$KIND" = nfs ] || printf '%s\n' "$NETPLACE_SMB_PASS"
-	}
-	# --- a restore killed mid-copy (-9), through ttvm (nfs) or on the
-	# metal (nfs-tt): no VM left; its store, mapped and mounted in this
-	# namespace (swmtool store restore unshares none), closed by the
-	# install's teardown (store close): no map, mount or loop left ---
-	if [ "$MODE" != smb ]; then
-		_t=/usr/lib/scrotwmos
-		[ "$MODE" = nfs ] || _t=-
-		truncate -s 3G "$W/disk4.img"
-		L4=$(losetup --show -f "$W/disk4.img")
-		pw | "$SW" store restore "$L4" swmrest "$W/rest.store" "$_w" \
-		    "$_c" "$_t" > "$W/rk" 2>&1 &
-		RP=$!
-		# Its copy begun (its .part in the new store), the restore
-		# still running when it is killed.
-		restoring() {
-			ls "$W/rest.store/images/"*.part > /dev/null 2>&1 &&
-			    kill -0 "$RP" 2>/dev/null
-		}
-		poll 600 restoring ||
-		    { sed 's/^/    /' "$W/rk"; fail "$MODE: no restore begun"; }
-		kill -KILL "$RP"; wait "$RP"; RP=
-		if until_procs swm-vmm 0 &&
-		    "$SW" store close swmrest "$W/rest.store" &&
-		    maps | cmp -s - "$W/maps" &&
-		    ! mountpoint -q "$W/rest.store" &&
-		    ! losetup -a | grep -qF "$W/rest.store" &&
-		    losetup -d "$L4"; then
-			pass "$MODE: a restore killed, its store closed: clean"
-		else
-			{ sed 's/^/    /' "$W/rk"; procs swm-vmm; maps
-			mountpoint "$W/rest.store"; losetup -a; } |
-			    sed 's/^/    /'
-			fail "$MODE: a restore killed mid-copy: a thing left"
-			"$SW" store close swmrest "$W/rest.store" 2>/dev/null
-			losetup -d "$L4" 2>/dev/null
-		fi
-	fi
-	# --- restore: the copy pulled into a new store ---
-	truncate -s 3G "$W/disk2.img"
-	L2=$(losetup --show -f "$W/disk2.img") && pw |
-	    "$SW" store restore "$L2" swmrest "$W/rest.store" "$_w" "$_c" \
-	    /usr/lib/scrotwmos > "$W/out" 2>&1 &&
-	    mkdir -p "$W/rest" &&
-	    mount -o ro,nouuid /dev/mapper/swmrest-root "$W/rest" &&
-	    cmp -s "$W/rest/a" "$W/root/a" &&
-	    pass "$MODE: restore: its copy in a new store, the file kept" ||
-	    { sed 's/^/    /' "$W/out"; fail "$MODE: restore"; }
-	umount "$W/rest" 2>/dev/null
-	"$SW" store close swmrest "$W/rest.store" 2>/dev/null
-	[ -z "$L2" ] || losetup -d "$L2"
-	# --- restore on the metal (tt restore's step, TREE "-"): the same
-	# copy, read by a place child of the step's, no ttvm ---
-	truncate -s 3G "$W/disk3.img"
-	L3=$(losetup --show -f "$W/disk3.img") && pw |
-	    "$SW" store restore "$L3" swmrest "$W/rest.store" "$_w" "$_c" - \
-	    > "$W/out" 2>&1 && mkdir -p "$W/rest" &&
-	    mount -o ro,nouuid /dev/mapper/swmrest-root "$W/rest" &&
-	    cmp -s "$W/rest/a" "$W/root/a" &&
-	    pass "$MODE: restore on the metal: its copy, the file kept" ||
-	    { sed 's/^/    /' "$W/out"; fail "$MODE: restore on the metal"; }
-	umount "$W/rest" 2>/dev/null
-	"$SW" store close swmrest "$W/rest.store" 2>/dev/null
-	[ -z "${L3:-}" ] || losetup -d "$L3"
-	# --- no KVM (bin/ttd/main.c): its place kept, its status says no
-	# copies, its points go on; /dev/kvm made unopenable as below ---
-	if [ "$MODE" = nfs ]; then
-		stop
-		mount --bind /dev/kvm /dev/kvm && KVM=1 &&
-		    mount -o remount,bind,nodev /dev/kvm && start &&
-		    "$SW" tt status > "$W/st" 2>&1 &&
-		    grep -q "^place: nfs " "$W/st" &&
-		    grep -qx "  no copies: no KVM" "$W/st" &&
-		    pass "$MODE: no KVM: the status says no copies" ||
-		    { sed 's/^/    /' "$W/st"; fail "$MODE: no KVM: status"; }
-		"$SW" tt delete > /dev/null 2>&1 && until_points 0 &&
-		    tt_take && until_points 1 &&
-		    pass "$MODE: no KVM: a point taken" ||
-		    { sed 's/^/    /' "$W/out"
-		    fail "$MODE: no KVM: no point"; }
-	fi
+	. "$ROOT/regress/ttd_place.sh"
+	end_legs
 	tally_done
 	exit
 fi
+
 _p=$(ls -d /swmdata/images/tt/*/[0-9]*Z 2>/dev/null | head -n 1)
 [ -n "$_p" ] && [ "$(stat -c %s "$_p")" = \
     "$(stat -c %s /swmdata/images/root.img)" ] &&
@@ -861,7 +693,7 @@ mount -t tmpfs -o size=64m tmpfs /usr/local/bin && LB=1 && cp "$SW" \
 umount /usr/local/bin && LB=0
 # A place's password the restore's console cannot type: refused, by
 # libtt, for every front.
-printf 'pl\303\244ce-pw\n' | "$TT" place nfs:192.0.2.1:/tt > "$W/out" 2>&1
+printf 'pl\303\244ce-pw\n' | "$TT" place "$PL" > "$W/out" 2>&1
 rc=$?
 [ $rc = 1 ] && grep -q "^refused: the place's password: 1 to 128 printable" \
     "$W/out" && pass "bare tt place: a password not ASCII refused" ||
@@ -916,31 +748,7 @@ start && "$SW" tt status > "$W/st" 2>&1 &&
     pass "ttd again: the bare tt's switch and point are its" ||
     { sed 's/^/    /' "$W/st"; fail "ttd after the bare tt"; }
 
-# --- no KVM: no copy, the points go on (bin/ttd/main.c, its /dev/kvm
-# open at its start): /dev/kvm bound on itself nodev in this test's
-# mount namespace, so its open fails as on a box with none ---
-stop
-[ ! -c /dev/kvm ] || { mount --bind /dev/kvm /dev/kvm && KVM=1 &&
-    mount -o remount,bind,nodev /dev/kvm; }
-! ( : <> /dev/kvm ) 2>/dev/null && start &&
-    grep -q "ttd: no KVM: no copy to a place; points go on" "$W/ttd.log" &&
-    pass "no KVM: ttd up, its start says no copy, points go on" ||
-    { sed 's/^/    /' "$W/ttd.log"; fail "no KVM: ttd's start"; }
-"$SW" tt delete > /dev/null 2>&1 && until_points 0 && tt_take &&
-    until_points 1 && pass "no KVM: a point taken" ||
-    { sed 's/^/    /' "$W/out"; fail "no KVM: no point"; }
-stop
-[ $KVM = 0 ] || { umount /dev/kvm && KVM=0; }
-start || fail "ttd again after no KVM"
+. "$ROOT/regress/ttd_place.sh"
 
-# --- end: SIGTERM, the root not left suspended ---
-"$SW" tt on > /dev/null 2>&1
-kill "$TP"; wait "$TP"; rc=$?; TP=
-[ $rc = 0 ] && grep -q "ttd: down" "$W/ttd.log" &&
-    dmsetup info swmstore-root | grep -q "^State: *ACTIVE" &&
-    pass "SIGTERM: ttd ends, the root active" ||
-    { sed 's/^/    /' "$W/ttd.log"; fail "SIGTERM: ttd (rc $rc) or the root"; }
-cat "$W/ttd.log" >> "$W/ttd.all" 2>/dev/null
-echo "--- ttd's log, all its runs:"
-sed 's/^/    /' "$W/ttd.all"
+end_legs
 tally_done
