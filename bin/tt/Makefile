@@ -22,7 +22,8 @@ CFLAGS += $(TREE_CFLAGS) -D_GNU_SOURCE -pthread -MMD -MP
 B = $(BUILDDIR)/bin/tt
 LIBS = $(BUILDDIR)/lib/libtt/libtt.a $(BUILDDIR)/lib/libsession/libsession.a \
     $(BUILDDIR)/lib/libkeys/libkeys.a $(BUILDDIR)/lib/libcompat/libcompat.a
-LDFLAGS += -pthread -Wl,--gc-sections
+# Bound at load: nothing resolved later, under a point's suspend.
+LDFLAGS += -pthread -Wl,--gc-sections -Wl,-z,now
 
 OBJS = $(B)/main.o
 PROG = $(B)/tt

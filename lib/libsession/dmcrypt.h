@@ -138,6 +138,12 @@ int	dmcrypt_reap(const char *prefix, int (*keep)(const char *, void *),
  * after that process died) resumes it.  0, or -1 said.
  */
 int	dmcrypt_suspend(const char *name);
+/*
+ * The device-mapper control this process uses, open (opened now if it
+ * is not): a child that must reach dm with no path walked keeps it.
+ * The fd, or -1 said.
+ */
+int	dmcrypt_control_fd(void);
 int	dmcrypt_resume(const char *name);
 /*
  * Attach the open file `ifd` to a free loop device, read-only if `ro`, with

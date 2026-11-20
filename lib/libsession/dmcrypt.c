@@ -217,6 +217,12 @@ dmcrypt_control(void)
 	return (cfd);
 }
 
+int
+dmcrypt_control_fd(void)
+{
+	return (dmcrypt_control());
+}
+
 /* One try: 0, -1, or 1 the loop taken under it (EBUSY). */
 static int
 loop_attach_once(int ifd, int ro, int *nr_out, int *fd_out)

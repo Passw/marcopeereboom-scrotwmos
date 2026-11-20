@@ -30,10 +30,12 @@
 #include "lib/libsession/qz.h"
 
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <sys/xattr.h>
 
 #include <dirent.h>
@@ -42,6 +44,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -581,6 +584,73 @@ point_unchanged(const struct points_job *j)
 }
 
 /*
+ * The suspend's guard: a child of this one, in a session of its own and
+ * its memory locked, that waits on this process's end (its pidfd) and
+ * then resumes dm when it is still suspended.  A home's writes wait on
+ * the resume; byol's root is the one ttd and this child live on, and
+ * with both killed in the suspend nothing on it could run to resume it.
+ * It keeps dm's control open (dmcrypt_control_fd) and closes the rest by
+ * close_range: no path is walked while the root may be held.  This
+ * child ends it after its own resume (point_guard_end), so a guard
+ * never wakes into a later suspend.  Its pid, or -1: no guard, and no
+ * suspend.
+ */
+/*
+ * Every descriptor past stdio closed but a and b, by close_range: no
+ * path walked (closefrom reads /proc/self/fd).  0, or -1.
+ */
+static int
+point_close_rest(int a, int b)
+{
+	unsigned int	lo = (unsigned int)(a < b ? a : b);
+	unsigned int	hi = (unsigned int)(a < b ? b : a);
+
+	if ((lo > 3 && syscall(SYS_close_range, 3U, lo - 1, 0) != 0) ||
+	    (hi > lo + 1 && syscall(SYS_close_range, lo + 1, hi - 1, 0) !=
+	    0) || syscall(SYS_close_range, hi + 1, ~0U, 0) != 0)
+		return (-1);
+	return (0);
+}
+
+static pid_t
+point_guard(const char *dm)
+{
+	struct pollfd	pfd;
+	pid_t		pid;
+	int		fd, cfd;
+
+	if ((cfd = dmcrypt_control_fd()) < 0 ||
+	    (fd = (int)syscall(SYS_pidfd_open, getpid(), 0)) < 0)
+		return (-1);
+	if ((pid = fork()) == 0) {
+		/* Nothing of the point's but stdio, the pidfd and dm's. */
+		if (point_close_rest(fd, cfd) != 0)
+			_exit(1);
+		(void)setsid();
+		(void)mlockall(MCL_CURRENT | MCL_FUTURE);
+		pfd.fd = fd;
+		pfd.events = POLLIN;
+		while (poll(&pfd, 1, -1) < 0 && errno == EINTR)
+			;
+		if (dmcrypt_suspended(dm) == 1 && dmcrypt_resume(dm) == 0)
+			warnx("points: %s resumed by the suspend's guard", dm);
+		_exit(0);
+	}
+	(void)close(fd);
+	return (pid);
+}
+
+/* The guard ended and reaped: the suspend it kept is resumed. */
+static void
+point_guard_end(pid_t guard)
+{
+	if (guard <= 0)
+		return;
+	(void)kill(guard, SIGKILL);
+	(void)waitpid(guard, NULL, 0);
+}
+
+/*
  * The point: the image cloned into <name>.part under the device's
  * suspend, resumed always, fsynced, renamed to name (replacing one
  * there only with replace: the power-down point, F11's n), the store
@@ -590,6 +660,7 @@ static int
 point_into(int sfd, const char *name, int img_fd, const char *dm, int replace)
 {
 	char	part[POINTS_NAME_LEN + sizeof(".part")];
+	pid_t	guard = 0;
 	int	fd, e = 0;
 
 	(void)snprintf(part, sizeof(part), "%s.part", name);
@@ -598,7 +669,10 @@ point_into(int sfd, const char *name, int img_fd, const char *dm, int replace)
 		warn("points: %s", part);
 		return (POINTS_FAILED);
 	}
-	if (dm[0] != '\0' && dmcrypt_suspend(dm) != 0) {
+	if (dm[0] != '\0' && ((guard = point_guard(dm)) < 0 ||
+	    dmcrypt_suspend(dm) != 0)) {
+		warnx("points: %s: no guard, or not suspended", dm);
+		point_guard_end(guard);
 		(void)close(fd);
 		(void)unlinkat(sfd, part, 0);
 		return (POINTS_FAILED);
@@ -608,6 +682,7 @@ point_into(int sfd, const char *name, int img_fd, const char *dm, int replace)
 	/* Always: the home's writes wait on this. */
 	if (dm[0] != '\0' && dmcrypt_resume(dm) != 0 && e == 0)
 		e = EIO;
+	point_guard_end(guard);
 	if (e == 0 && fsync(fd) != 0)
 		e = errno;
 	(void)close(fd);
