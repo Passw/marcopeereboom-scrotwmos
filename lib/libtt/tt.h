@@ -294,7 +294,8 @@ void		 tt_tick(struct tt *);
 void		 tt_room_due(struct tt *);
 /*
  * A host that waits for libtt's work, not on a fixed tick: the next tick
- * due (now_ms's clock; UINT64_MAX none), and the fds the tick reads,
+ * due (now_ms's clock; UINT64_MAX none; now after a command tt_set
+ * took, whose work is the tick's), and the fds the tick reads,
  * into pfd (POLLIN; n of room, TT_FDS enough), how many: the hour's
  * timer, a look's records.  A child's end is the host's to wake on (its
  * SIGCHLD): what a running job holds is tried again then.

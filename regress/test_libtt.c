@@ -292,7 +292,7 @@ main(void)
 	int				 n;
 	char				 pass[8] = "";
 
-	tally_plan(74);
+	tally_plan(75);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	fh_store = store;
 	if (mkdtemp(store) == NULL || (t = tt_new(&fh, 1)) == NULL) {
@@ -912,7 +912,7 @@ main(void)
 		struct itimerspec	 its;
 		struct pollfd		 pfd[TT_FDS];
 		struct tt		*held;
-		uint64_t		 now = fh.now_ms(fh.arg);
+		uint64_t		 now = fh.now_ms(fh.arg), idle;
 		int			 ok;
 
 		tt_tick(t);
@@ -922,6 +922,12 @@ main(void)
 		    its.it_value.tv_sec + (its.it_value.tv_nsec != 0) > 0 &&
 		    its.it_value.tv_sec < 3600, "idle: no tick due before now, "
 		    "one fd, the hour's timer set within the hour");
+		/* A command's work (an on's point): its tick due at once. */
+		idle = tt_next_ms(t);
+		tally_check(tt_set(t, "c", 0, HELPER_TM_ON, 0, 0, 0, "", pass,
+		    NULL, &why) == 0 && tt_next_ms(t) == fh.now_ms(fh.arg) &&
+		    (tt_tick(t), tt_next_ms(t) == idle), "a command taken: "
+		    "the next tick due now, then as it was");
 		hh.hold = host_holds;
 		ok = (held = tt_new(&hh, 1)) != NULL &&
 		    home_add(held, 24, "j") == 0;

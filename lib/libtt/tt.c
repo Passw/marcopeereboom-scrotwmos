@@ -423,6 +423,11 @@ struct tt {
 	struct tt_frees		frees;
 	int			ending;	/* tt_ending: the box is going down */
 	/*
+	 * A command taken (tt_set): its work is the next tick's (an off's
+	 * drop, an on's point of the hour), now: tt_next_ms says so.
+	 */
+	int			tick_due;
+	/*
 	 * The next hour on the wall clock (CLOCK_REALTIME, absolute): it
 	 * fires at the hour, or at a step of the clock (ECANCELED).
 	 */
@@ -4609,6 +4614,7 @@ tt_set(struct tt *t, const char *session, int share, uint32_t mode,
 			warnx("monitor: points: off, set in F11, %ld kept",
 			    h->tm.npoints > 0 ? h->tm.npoints : 0);
 	}
+	t->tick_due = 1;
 	return (0);
 }
 
@@ -4853,6 +4859,7 @@ tt_tick(struct tt *t)
 {
 	if (t == NULL)
 		return;
+	t->tick_due = 0;	/* a command's work, this tick's */
 	tt_hour_tick(t);	/* the hour's wake, for tt_fds' host */
 	(void)monitor_open_tick(t);	/* a point mounted in its session */
 	monitor_list_tick(t);	/* a page of a mounted point */
@@ -4907,6 +4914,9 @@ tt_next_ms(struct tt *t)
 		return (next);
 	p = &t->place;
 	now = tt_now_ms(t);
+	/* A command taken since the last tick: its work at once. */
+	if (t->tick_due)
+		return (now);
 	/* The 1% rule's minute; a point running holds it to its end. */
 	if (t->point.pid == -1 && t->point.unresumed[0] == '\0' &&
 	    tt_points_may(t))
