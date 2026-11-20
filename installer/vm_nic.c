@@ -28,6 +28,7 @@
 #include "installer/ct.h"		/* CT_VETH_HOST */
 #include "installer/vm.h"
 #include "lib/libsession/net_nat.h"
+#include "lib/libsession/net_tap.h"
 
 #include <arpa/inet.h>
 #include <net/if.h>			/* IFNAMSIZ */
@@ -197,8 +198,8 @@ vm_taps(const struct vm_map *m, struct vm_tap *t, size_t max, char *why,
 			    nd->v[i]);
 			return (-1);
 		}
-		(void)snprintf(t[n].name, sizeof(t[n].name), VM_TAP_HOST,
-		    t[n].addr[3], t[n].addr[4], t[n].addr[5], (int)n);
+		net_tap_vm_name(t[n].name, sizeof(t[n].name), t[n].addr,
+		    (int)n);
 		n++;
 	}
 	return ((int)n);
@@ -472,8 +473,8 @@ pin_vm(const struct vm_map *m, struct net_nat_pin *p, size_t *n, size_t max)
 		if (strcmp(t[i].br, VMNAT_BR) == 0 &&
 		    (r = vm_nat_addr_get(m, &a)) != 1) {
 			warnx("%s: %s: not pinned", t[i].name, r == 0 ?
-			    "no " VMNAT_BR " address" : "address not "
-			    "subnet's");
+			    "no " VMNAT_BR " address" : "address not in "
+			    "the VMs' pool");
 			continue;
 		}
 		pin_add(p, n, max, t[i].addr, strcmp(t[i].br, VMNAT_BR) == 0 ?

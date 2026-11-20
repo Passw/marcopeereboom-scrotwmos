@@ -69,6 +69,12 @@
 #define NAT_BRIN_RULES	2		/* its drops of 53, UDP, TCP */
 #define NAT_CHAIN_BRFIN	"bridge-fwdin"	/* net_nat_bridge_fwd: prerouting */
 #define NAT_CHAIN_BRFOUT "bridge-fwdout" /* output: the host's own */
+#define NAT_CHAIN_BRTT	"bridge-tt"	/* net_nat_bridge_tt: forward */
+#define NAT_BRTT_RULES	3		/* its drops: place, protocol, port */
+#define NAT_CHAIN_BRTTIN "bridge-ttin"	/* input: ttvm to the host */
+#define NAT_BRTTIN_RULES 1
+#define NAT_CHAIN_PINTT	"pin-tt"	/* bridge family: ttvm's port's way */
+#define NAT_PINTT_RULES	1
 #define NAT_CHAIN_PIN	"pin"		/* net_nat_bridge_pin, bridge family */
 #define NAT_CHAIN_PINIP	"pin-ip"
 #define NAT_CHAIN_PINARP "pin-arp"
@@ -108,6 +114,10 @@
 #define NAT_SET_LAN_ID	3
 #define NAT_SET_NOWAN	"nowan"		/* one that reaches nothing else */
 #define NAT_SET_NOWAN_ID 4
+#define NAT_SET_TT	"tt-place"	/* the places ttvm may reach */
+#define NAT_SET_TT_ID	5
+#define NAT_TT_NFS	2049		/* the ports it may reach them on */
+#define NAT_TT_SMB	445
 #define NAT_CHAIN_NOWAN	"nowan"		/* net_nat_ensure: a nowan source */
 #define NAT_CHAIN_NOWANL "nowan-lease"	/* net_nat_lease: its lease's subnet */
 #define NAT_TYPE_NAT	"nat"
@@ -1775,6 +1785,109 @@ net_nat_bridge_laid(uint32_t dns, size_t nf)
 	    in == NAT_BRIN_RULES && bdns == (dns != 0 ? NAT_BRDNS_RULES : 0) &&
 	    (size_t)fin == nf && (size_t)fout == nf &&
 	    (!ip6 || fwd6 == NAT_BRFWD6_RULES));
+}
+
+/*
+ * A drop of bridge-tt, from the bridge br (its whole name) and ttvm's
+ * address tt (host order): what follows in b is what it drops.
+ */
+static size_t
+tt_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
+    const char *br, uint32_t tt)
+{
+	size_t	exprs = rule_begin(b, req, seq, chain);
+
+	match_if(b, NFT_META_IIFNAME, br, (uint16_t)(strlen(br) + 1),
+	    NFT_CMP_EQ);
+	match_addr(b, 12, tt, 0xFFFFFFFFU, NFT_CMP_EQ);	/* ip saddr */
+	return (exprs);
+}
+
+int
+net_nat_bridge_tt(const char *br, uint32_t tt, const char *ttp)
+{
+	struct nlbuf	b;
+	uint32_t	seq = 1;
+	uint16_t	req = NLM_F_REQUEST | NLM_F_ACK;
+	uint16_t	nfs = htons(NAT_TT_NFS), smb = htons(NAT_TT_SMB);
+	uint8_t		tcp = IPPROTO_TCP;
+	size_t		exprs;
+
+	nat_begin(&b, seq++);
+	nat_table(&b, req, seq++);
+	/* The set made if not there: a lay keeps the places a job added. */
+	nat_set(&b, req, seq++, NAT_SET_TT, NAT_SET_TT_ID, 0);
+	nat_chain(&b, req, seq++, NAT_CHAIN_BRTT, NAT_TYPE_FILTER,
+	    NF_INET_FORWARD, FILTER_PRIO);
+	nat_flush(&b, req, seq++, NAT_CHAIN_BRTT);
+	/* To no place of the set; then not TCP; then not NFS's or SMB's. */
+	exprs = tt_rule(&b, req, seq++, NAT_CHAIN_BRTT, br, tt);
+	expr_payload(&b, NFT_REG_1, NFT_PAYLOAD_NETWORK_HEADER, 16,
+	    4);						/* ip daddr */
+	expr_lookup(&b, NAT_SET_TT, NAT_SET_TT_ID, NFT_LOOKUP_F_INV);
+	expr_drop(&b);
+	rule_end(&b, exprs);
+	exprs = tt_rule(&b, req, seq++, NAT_CHAIN_BRTT, br, tt);
+	expr_meta(&b, NFT_META_L4PROTO);
+	expr_cmp(&b, NFT_CMP_NEQ, &tcp, sizeof(tcp));
+	expr_drop(&b);
+	rule_end(&b, exprs);
+	exprs = tt_rule(&b, req, seq++, NAT_CHAIN_BRTT, br, tt);
+	expr_payload(&b, NFT_REG_1, NFT_PAYLOAD_TRANSPORT_HEADER, 2,
+	    sizeof(nfs));				/* th dport */
+	expr_cmp(&b, NFT_CMP_NEQ, &nfs, sizeof(nfs));
+	expr_cmp(&b, NFT_CMP_NEQ, &smb, sizeof(smb));
+	expr_drop(&b);
+	rule_end(&b, exprs);
+	/* The host: nothing of it, its resolver neither. */
+	nat_chain(&b, req, seq++, NAT_CHAIN_BRTTIN, NAT_TYPE_FILTER,
+	    NF_INET_LOCAL_IN, FILTER_PRIO);
+	nat_flush(&b, req, seq++, NAT_CHAIN_BRTTIN);
+	exprs = tt_rule(&b, req, seq++, NAT_CHAIN_BRTTIN, br, tt);
+	expr_drop(&b);
+	rule_end(&b, exprs);
+	/* Its port to another port of the bridge: none, routed alone. */
+	nat_table_af(&b, req, seq++, NFPROTO_BRIDGE);
+	nat_chain_af(&b, req, seq++, NFPROTO_BRIDGE, NAT_CHAIN_PINTT,
+	    NAT_TYPE_FILTER, NF_BR_FORWARD,
+	    (uint32_t)NF_BR_PRI_FILTER_BRIDGED);
+	nat_flush_af(&b, req, seq++, NFPROTO_BRIDGE, NAT_CHAIN_PINTT);
+	exprs = rule_begin_af(&b, req, seq++, NFPROTO_BRIDGE, NAT_CHAIN_PINTT);
+	match_if(&b, NFT_META_IIFNAME, ttp, (uint16_t)(strlen(ttp) + 1),
+	    NFT_CMP_EQ);
+	expr_drop(&b);
+	rule_end(&b, exprs);
+	/*
+	 * The table, the set, two chains and their flushes and rules; the
+	 * bridge family's table, its chain, its flush and its rule.
+	 */
+	return (nat_commit(&b, seq, 6 + NAT_BRTT_RULES + NAT_BRTTIN_RULES +
+	    3 + NAT_PINTT_RULES));
+}
+
+int
+net_nat_bridge_tt_laid(void)
+{
+	int	fwd, in, pin;
+
+	if ((fwd = nat_rules(NFPROTO_IPV4, NAT_CHAIN_BRTT)) == -1 ||
+	    (in = nat_rules(NFPROTO_IPV4, NAT_CHAIN_BRTTIN)) == -1 ||
+	    (pin = nat_rules(NFPROTO_BRIDGE, NAT_CHAIN_PINTT)) == -1)
+		return (-1);
+	return (fwd == NAT_BRTT_RULES && in == NAT_BRTTIN_RULES &&
+	    pin == NAT_PINTT_RULES);
+}
+
+int
+net_nat_tt_place(uint32_t addr, int add)
+{
+	struct nlbuf	b;
+	uint32_t	seq = 1;
+
+	nat_begin(&b, seq++);
+	nat_elem(&b, NLM_F_REQUEST | NLM_F_ACK, seq++, add ?
+	    NFT_MSG_NEWSETELEM : NFT_MSG_DESTROYSETELEM, NAT_SET_TT, addr);
+	return (nat_commit(&b, seq, 1));
 }
 
 /*

@@ -104,6 +104,7 @@
 #include "lib/libsession/beneath.h"
 #include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT */
 #include "lib/libsession/session_uid.h"	/* SESSION_UID_FLOOR */
+#include "lib/libsession/net_tap.h"	/* NET_VM_TAP_PREFIX */
 #include "lib/libsession/sysfs.h"	/* sys_line */
 
 #include <sys/stat.h>
@@ -1346,7 +1347,7 @@ byol_ttd(int rootfd)
  * the NIC in lan0: its -z (allowinterfaces) list, made here at each
  * start, so no user's bridge, tun or wg link gets dhcpcd.  -Z
  * (denyinterfaces), lan0 or none, keeps the VMs' taps (swmq, vm.h's
- * VM_TAP_PREFIX; any tapN, a user's own), the containers' veths (swmc,
+ * NET_VM_TAP_PREFIX; any tapN, a user's own), the containers' veths (swmc,
  * ct.h's CT_VETH_PREFIX; a user's, swmu, CT_VETH_USER), the NAT bridge vmnat0
  * and the sessions' links (swmt, swmv) out, and the NIC in lan0: a
  * guest's DHCP server would give the box a lease, a route and a
@@ -1370,7 +1371,7 @@ static const char	byol_dhcpcd_conf[] = "# scrotwmos: no ARP probe, "
     "# swmu), the NAT bridge vmnat0 or the sessions' links (swmt, swmv): a\n"
     "# guest's DHCP server would give the box a lease, a route and a\n"
     "# resolver.\n"
-    "deny='" VM_TAP_PREFIX "*,tap*," CT_VETH_PREFIX "*," CT_VETH_USER
+    "deny='" NET_VM_TAP_PREFIX "*,tap*," CT_VETH_PREFIX "*," CT_VETH_USER
     "*,vmnat0,swmt*,swmv*'\n"
     "# The wired uplink the install found (its MAC in lan0), in the bridge\n"
     "# lan0 for the VMs (swmtool vm run).  dhcpcd on every other\n"

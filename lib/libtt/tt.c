@@ -1660,10 +1660,13 @@ static int
 monitor_place_launch(struct tt *t, struct tt_home *h, struct place_job *j,
     int *dfd, int reach)
 {
-	int	cv[2] = { -1, -1 }, rc = -1, bus;
-	pid_t	pid;
+	uint32_t	place = 0;
+	int		cv[2] = { -1, -1 }, rc = -1, bus;
+	pid_t		pid;
 
-	pid = t->host.vm_start(t->host.arg, *dfd, j->point_fd, reach, &bus);
+	(void)place_net_host(&j->rec, &place);
+	pid = t->host.vm_start(t->host.arg, *dfd, j->point_fd, reach, place,
+	    &bus);
 	if (*dfd >= 0) {
 		(void)close(*dfd);
 		*dfd = -1;

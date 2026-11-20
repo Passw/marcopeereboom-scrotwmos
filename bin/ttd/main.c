@@ -33,13 +33,17 @@
 #include "lib/libsession/mon_points.h"	/* points_hour, _parse */
 #include "lib/libsession/mon_place.h"	/* place_kind_name, _code_name */
 #include "lib/libsession/mon_tm.h"	/* tm_place_net */
-#include "lib/libsession/backup_vm.h"	/* backup_agent_on */
+#include "lib/libsession/backup_vm.h"	/* backup_vm_start_tree_net */
+#include "lib/libsession/net_nat.h"	/* net_nat_tt_place */
+#include "lib/libsession/net_tap.h"	/* net_tap_bridged */
 #include "lib/libsession/session.h"	/* SESSION_IMAGE_ROOT, _POINTS_ROOT */
 #include "lib/libsession/dom0_fstab.h"	/* dom0_mount_of */
 #include "installer/install.h"		/* PLAN_STORE_* */
+#include "installer/vm.h"		/* VMNAT_* */
 #include "bin/ttd/ttd.h"
 
 #include <linux/fs.h>		/* FITRIM */
+#include <linux/netlink.h>	/* NETLINK_ROUTE */
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -52,6 +56,9 @@
 #include <sys/timex.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+
+#include <arpa/inet.h>
+#include <net/if.h>		/* IFNAMSIZ */
 
 #include <err.h>
 #include <errno.h>
@@ -218,34 +225,26 @@ ttd_label(void *arg, size_t i, const char **session)
 }
 
 /*
- * The place agent, ttd-place beside ttd (bin/ttd/agent_host.c): libtt's
- * tt_host vm_*, where dom0 starts its ttvm.  Its path, at start.
+ * ttvm (doc/design-byol-timetravel.md, "The tools"): libtt's tt_host
+ * vm_*, as dom0's monitor starts it, from the byol tree (its swm-vmm and
+ * the signed index's ttvm blob).  kvm: /dev/kvm opened at ttd's start;
+ * without it no copy runs, and none falls back to one on the box.
+ * ttd_tt: the network place in vmnat's tt-place while a job runs, 0 none.
  */
-static char			place_prog[PATH_MAX];
+#define TTD_TREE	"/" INSTALL_BYOL_TREE
+static int			kvm;
+static uint32_t			ttd_tt;
 
-/* place_prog: ttd-place, beside this ttd.  0, or -1 said. */
-static int
-ttd_place_prog(void)
+/* A place's address out of tt-place: ttvm reaches it no more. */
+static void
+ttd_tt_out(void)
 {
-	char	*slash;
-	ssize_t	 n;
-
-	if ((n = readlink("/proc/self/exe", place_prog,
-	    sizeof(place_prog) - 1)) > 0)
-		place_prog[n] = '\0';
-	if (n <= 0 || (slash = strrchr(place_prog, '/')) == NULL ||
-	    (size_t)(slash + 1 - place_prog) + sizeof("ttd-place") >
-	    sizeof(place_prog)) {
-		warnx("ttd: no ttd-place beside ttd: no place copies");
-		place_prog[0] = '\0';
-		return (-1);
-	}
-	(void)strlcpy(slash + 1, "ttd-place",
-	    sizeof(place_prog) - (size_t)(slash + 1 - place_prog));
-	return (0);
+	if (ttd_tt != 0 && net_nat_tt_place(ttd_tt, 0) != 0)
+		warn("ttd: place: its address not out of tt-place");
+	ttd_tt = 0;
 }
 
-/* The box's own network: no switch to wait for, none busy. */
+/* The box's own network, vmnat0's: no switch to wait for, none busy. */
 static int
 ttd_vm_net(void *arg, uint32_t kind, int reach, int *busy, int *wait)
 {
@@ -254,30 +253,98 @@ ttd_vm_net(void *arg, uint32_t kind, int reach, int *busy, int *wait)
 }
 
 /*
- * The agent on dfd (the place's disk, -1 none: its name is its
- * argument) and pfd (the point, -1 none), its end of the bus *bus.  The
- * child keeps the point at 3 and the bus at 4, nothing else of ttd's,
- * its signals the default, then execs.  Its pid, or -1.
+ * ttvm's NIC for a network place, place (host order): its tap on
+ * VMNAT_BR, ttvm's own (vm.h VMNAT_TTVM), the place put in tt-place, so
+ * vmnat's chains let ttvm reach it on NFS's or SMB's port alone; the
+ * kernel's ip= into ip.  The tap's fd, or -1 said.
  */
-static pid_t
-ttd_vm_start(void *arg, int dfd, int pfd, int reach, int *bus)
+static int
+ttd_vm_nic(uint32_t place, char *ip, size_t len)
 {
-	pid_t	pid;
+	static const uint8_t	mac[VM_MAC_LEN] = VMNAT_TTVM_MAC;
+	struct in_addr		a, g, m;
+	char			tap[IFNAMSIZ], as[INET_ADDRSTRLEN];
+	char			gs[INET_ADDRSTRLEN], ms[INET_ADDRSTRLEN];
+	int			rq, fd;
 
-	*bus = -1;
-	if (place_prog[0] == '\0') {
-		warnx("ttd: place: no ttd-place beside ttd");
+	net_tap_vm_name(tap, sizeof(tap), mac, 0);
+	if ((rq = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_ROUTE)) < 0) {
+		warn("ttd: place: rtnetlink");
 		return (-1);
 	}
-	if ((pid = backup_agent_on(place_prog, dfd, pfd, bus)) < 0)
-		warn("ttd: place: the agent");
-	return (pid);
+	fd = net_tap_bridged(rq, tap, VMNAT_BR);
+	(void)close(rq);
+	if (fd < 0) {
+		warnx("ttd: place: no %s (swmtool vmnat): no network copy",
+		    VMNAT_BR);
+		return (-1);
+	}
+	if (net_nat_tt_place(place, 1) != 0) {
+		warn("ttd: place: the place not put in tt-place");
+		(void)close(fd);
+		return (-1);
+	}
+	ttd_tt = place;
+	a.s_addr = htonl(VMNAT_TTVM);
+	g.s_addr = htonl(VMNAT_GW);
+	m.s_addr = htonl(VMNAT_MASK);
+	(void)snprintf(ip, len, "%s::%s:%s:::off",
+	    inet_ntop(AF_INET, &a, as, sizeof(as)),
+	    inet_ntop(AF_INET, &g, gs, sizeof(gs)),
+	    inet_ntop(AF_INET, &m, ms, sizeof(ms)));
+	return (fd);
 }
 
-/* libtt reaps the agent itself; nothing of it here. */
+/*
+ * ttvm on dfd (the place's disk, -1 none; the VMM's open is this one,
+ * so its O_EXCL holds) and pfd (the point, -1 none), a network place's
+ * NIC with place (ttd_vm_nic), its console ttd's log.  Its bus in *bus;
+ * its pid, or -1 said.
+ */
+static pid_t
+ttd_vm_start(void *arg, int dfd, int pfd, int reach, uint32_t place,
+    int *bus)
+{
+	struct backup_vm	vm;
+	char			err[256], ip[64];
+	int			nfd = -1, rc;
+
+	*bus = -1;
+	if (!kvm) {
+		warnx("ttd: place: no KVM: no copy");
+		return (-1);
+	}
+	if (place != 0 && (nfd = ttd_vm_nic(place, ip, sizeof(ip))) < 0)
+		return (-1);
+	rc = backup_vm_start_tree_net(&vm, TTD_TREE, dfd, pfd, -1, nfd,
+	    nfd >= 0 ? ip : NULL, err, sizeof(err));
+	if (nfd >= 0)
+		(void)close(nfd);
+	if (rc != 0) {
+		warnx("ttd: place: ttvm: %s", err);
+		ttd_tt_out();
+		return (-1);
+	}
+	/* libtt drives its bus with its own; nothing of ours is kept. */
+	free(vm.buf);
+	*bus = vm.bus;
+	return (vm.pid);
+}
+
+/* ttvm's end, the job's: its place out of tt-place. */
+static void
+ttd_vm_end(void *arg)
+{
+	ttd_tt_out();
+}
+
+/* ttvm reaped: a VM whose job's child never ran ends here. */
 static void
 ttd_vm_reaped(void *arg, int child)
 {
+	if (!child)
+		ttd_vm_end(arg);
 }
 
 /*
@@ -322,7 +389,7 @@ static const struct tt_host	ttd_host = {
 	.vm_net = ttd_vm_net,
 	.vm_start = ttd_vm_start,
 	.vm_reaped = ttd_vm_reaped,
-	.vm_end = ttd_none,
+	.vm_end = ttd_vm_end,
 };
 
 /*
@@ -447,6 +514,28 @@ ttd_mounted(const struct helper_tm_status *st)
 }
 
 /*
+ * The newest copy's age, hour its name ("" none): a place that stopped
+ * taking copies says so, whatever its last job said.
+ */
+static void
+ttd_say_age(FILE *f, const char *hour)
+{
+	time_t		t;
+	long long	h;
+
+	if (hour[0] == '\0' || points_hour_parse(hour, &t) != 0)
+		return;
+	h = ((long long)time(NULL) - (long long)t) / 3600;
+	if (h < 0)
+		h = 0;
+	if (h < 48)
+		fprintf(f, "  newest copy %lld hour%s old\n", h, h == 1 ? "" :
+		    "s");
+	else
+		fprintf(f, "  newest copy %lld days old\n", h / 24);
+}
+
+/*
  * The place, as dom0's F11 words it (place_kind_name, place_state_word,
  * place_code_name): its kind and where, its newest copy, its state and
  * its last job's end; with none, the disks the box admitted, one of
@@ -468,6 +557,9 @@ ttd_say_place(FILE *f, const struct helper_tm_status *st)
 	fprintf(f, "place: %s %s, newest copy %s\n", place_kind_name(p->kind),
 	    p->dev[0] != '\0' ? p->dev : p->addr,
 	    p->last[0] != '\0' ? p->last : "none");
+	if (!kvm)
+		fprintf(f, "  no copies: no KVM\n");
+	ttd_say_age(f, p->last);
 	fprintf(f, "  %s\n", place_state_word(p));
 	if (p->state == HELPER_PLACE_DONE)
 		fprintf(f, "  last job: %s\n", place_code_name((int)p->code));
@@ -785,7 +877,7 @@ main(int argc, char *argv[])
 	struct tt_dev		d;
 	struct pollfd		pfd;
 	struct tt		*t;
-	int			s;
+	int			s, fd;
 
 	if (argc != 1) {
 		fprintf(stderr, "usage: ttd\n");
@@ -798,7 +890,12 @@ main(int argc, char *argv[])
 		err(1, "ttd: mlockall");
 	if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0)
 		err(1, "ttd: not dumpable");
-	(void)ttd_place_prog();
+	/* No KVM: no copy to a place, ever; the points go on. */
+	if ((fd = open("/dev/kvm", O_RDWR | O_CLOEXEC)) >= 0) {
+		kvm = 1;
+		(void)close(fd);
+	} else
+		warnx("ttd: no KVM: no copy to a place; points go on");
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = ttd_signal;
 	sa.sa_flags = SA_RESTART;

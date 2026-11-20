@@ -54,9 +54,15 @@ MADE=0
 [ -d /swmdata ] || { mkdir /swmdata && MADE=1; }
 PMADE=0
 [ -d /points ] || { mkdir /points && PMADE=1; }
+TMADE=0 VP=
 L= TP= WP=
 cleanup() {
 	[ -n "$TP" ] && kill "$TP" 2>/dev/null && wait "$TP" 2>/dev/null
+	# vmnat, its PID namespace's init: KILL to it, and unshare ends.
+	[ -n "$VP" ] && { kill -KILL $(pgrep -P "$VP") 2>/dev/null
+	    wait "$VP" 2>/dev/null; }
+	umount /usr/lib/scrotwmos 2>/dev/null
+	[ $TMADE = 1 ] && rmdir /usr/lib/scrotwmos
 	[ -n "$WP" ] && { touch "$W/stop"; wait "$WP"; }
 	umount "$W/root/boot/efi" 2>/dev/null
 	umount "$W/root" 2>/dev/null
@@ -131,6 +137,28 @@ mkdir -p "$W/esp"
 mount -t tmpfs -o size=8m tmpfs "$W/esp" && esp_on ||
     { fail "no tmpfs ESP"; tally_done; }
 ESPV="$W/esp/EFI/scrotwmos/6.1.2_1/vmlinuz"
+
+# A network place's copies run in ttvm (doc/design-byol-timetravel.md,
+# "The tools"): KVM; ttd's tree, this checkout (its swm-vmm, the signed
+# ttvm blob), at /usr/lib/scrotwmos in this test's own mount namespace;
+# vmnat0 and its rules, ttvm's among them, by the service's swmtool
+# vmnat in netplace_run's network namespace, in a PID namespace of its
+# own (VP: unshare gone, it is).
+if [ -n "$MODE" ]; then
+	[ -c /dev/kvm ] || skip "no /dev/kvm: ttvm copies to the place"
+	[ -d /usr/lib/scrotwmos ] || { mkdir -p /usr/lib/scrotwmos &&
+	    TMADE=1; }
+	mount --bind "$ROOT" /usr/lib/scrotwmos ||
+	    { fail "the tree not at /usr/lib/scrotwmos"; tally_done; }
+	unshare --pid --kill-child "$SW" vmnat > "$W/vmnat.out" 2>&1 &
+	VP=$!
+	_i=0
+	while ! grep -q NAT "$W/vmnat.out" && [ $_i -lt 100 ]; do
+		sleep 0.1; _i=$((_i + 1))
+	done
+	grep -q NAT "$W/vmnat.out" ||
+	    { sed 's/^/    /' "$W/vmnat.out"; fail "no vmnat0"; tally_done; }
+fi
 
 start() {
 	"$TTD" > "$W/ttd.log" 2>&1 &

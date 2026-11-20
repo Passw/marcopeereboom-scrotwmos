@@ -72,7 +72,19 @@
 #define VMNAT_MASK	(~0U << (32 - VMNAT_BITS))
 #define VMNAT_GW	(VMNAT_NET | 1)
 #define VMNAT_FIRST	(VMNAT_NET | 2)
-#define VMNAT_LAST	(VMNAT_NET | 191)
+#define VMNAT_LAST	(VMNAT_NET | 190)
+/*
+ * ttvm's, byol's time travel VM (doc/design-byol-timetravel.md, "The
+ * tools"): one address of its own, out of create's pool, its MAC the one
+ * swm-vmm makes from it (VMNAT_TTVM_MAC: 02:00 and the address,
+ * vnet_mac_plan), its tap that MAC's name (net_tap_vm_name, NIC 0).  vmnat
+ * pins it always and lets its tap
+ * reach only a place in its set (net_nat_bridge's tt), on NFS's or
+ * SMB's port.
+ */
+#define VMNAT_TTVM	(VMNAT_NET | 191)
+#define VMNAT_TTVM_MAC	{ 0x02, 0x00, VMNAT_TTVM >> 24 & 0xff, \
+	    VMNAT_TTVM >> 16 & 0xff, VMNAT_TTVM >> 8 & 0xff, VMNAT_TTVM & 0xff }
 
 /*
  * The seed an image's first boot reads, its fragment's create key seed
@@ -415,12 +427,11 @@ int	vm_nic_add(struct vm_map *m, int i, const char *br, const char *mac);
  * the user's words: the run step makes its tap itself, as root, a port
  * of br (lan0 or VMNAT_BR alone), and hands qemu its fd in place of the
  * word (tap,id=<id>,fd=<n>); qemu-bridge-helper is not used.  The tap's
- * name, VM_TAP_HOST: VM_TAP_PREFIX, the MAC's last three bytes, the NIC's
- * number among the VM's bridge NICs (swmq0a0b0c0): vmnat pins it by its
- * name (net_nat_bridge_pin), and byol's dhcpcd denies it (fill.c).
+ * name, net_tap_vm_name's (NET_VM_TAP_PREFIX, the MAC's last three
+ * bytes, the NIC's number among the VM's bridge NICs: swmq0a0b0c0): vmnat
+ * pins it by its name (net_nat_bridge_pin), and byol's dhcpcd denies it
+ * (fill.c).
  */
-#define VM_TAP_PREFIX	"swmq"
-#define VM_TAP_HOST	VM_TAP_PREFIX "%02x%02x%02x%d"
 #define VM_TAPS_MAX	8
 struct vm_tap {
 	char		 name[16];		/* IFNAMSIZ */

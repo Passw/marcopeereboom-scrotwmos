@@ -281,6 +281,29 @@ int	net_nat_bridge_pin(const char *br, const char *lan, const char *ctp,
 	    size_t n);
 
 /*
+ * byol's ttvm on the bridge br (doc/design-byol-timetravel.md, "The
+ * tools"), its address tt (host order) and its tap's name ttp, in
+ * chains of their own that only drop, beside net_nat_bridge's, which
+ * pass a guest out to anywhere: bridge-tt (filter at forward) drops from
+ * br and tt what is not TCP to a place of the set tt-place on NFS's
+ * 2049 or SMB's 445; bridge-ttin (filter at input) drops all of it to
+ * the host, its resolver too; pin-tt (the bridge family's forward) drops
+ * every frame from ttp to another port.  The pins (net_nat_bridge_pin)
+ * keep tt to ttp's frames alone.  The set is made when not there and
+ * kept: a lay keeps the places a job added, and a ruleset's flush leaves
+ * the next lay an empty one.  Idempotent.  0, or -1.
+ */
+int	net_nat_bridge_tt(const char *br, uint32_t tt, const char *ttp);
+/* net_nat_bridge_tt's rules there, each of them: 1, 0, or -1. */
+int	net_nat_bridge_tt_laid(void);
+/*
+ * A place's address addr (host order) put in tt-place (add 1) or taken
+ * out of it (0; nothing when not there): ttvm reaches it while a job
+ * runs.  0, or -1.
+ */
+int	net_nat_tt_place(uint32_t addr, int add);
+
+/*
  * The generation of sets the pins' rules name now, 0 or 1; -1 when none
  * is laid; -2 not read.
  */

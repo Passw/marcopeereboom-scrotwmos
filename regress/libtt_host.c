@@ -262,7 +262,8 @@ fh_vm_net(void *arg, uint32_t kind, int reach, int *busy, int *wait)
 }
 
 static pid_t
-fh_vm_start(void *arg, int dfd, int pfd, int reach, int *bus)
+fh_vm_start(void *arg, int dfd, int pfd, int reach, uint32_t place,
+    int *bus)
 {
 	return (-1);
 }

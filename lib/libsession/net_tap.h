@@ -42,6 +42,7 @@
 
 #include <net/if.h>		/* IFNAMSIZ */
 #include <stdint.h>
+#include <stdio.h>		/* snprintf: net_tap_vm_name */
 
 #include "lib/libbus/bus_msg.h"	/* BUS_NET_BLOCK */
 
@@ -113,6 +114,31 @@ int	net_tap_open(struct net_tap *nt);
  * CAP_NET_ADMIN.  net_tap_open's, and a byol VM's NIC (swmtool vm run).
  */
 int	net_tap_fd(const char *name, short flags);
+
+/*
+ * A tap of name made, as root, a port of the bridge br, up, over the
+ * rtnetlink socket rq: one of its name left (a tap made persistent by
+ * its fd's holder) deleted first.  One not persistent is held open, a
+ * running VM's (a VM's tap's name is its MAC's last three bytes: two
+ * whose MACs end alike): refused, never deleted under it.  No owner,
+ * not persistent: no user but the fd's holder reaches it.  Its fd, kept
+ * open across exec (IFF_VNET_HDR), or -1 said.  A byol VM's NIC
+ * (swmtool vm run) and ttvm's (ttd).
+ */
+int	net_tap_bridged(int rq, const char *name, const char *br);
+
+/*
+ * A byol VM's tap's name (swmtool vm run, ttd's ttvm): NET_VM_TAP_PREFIX,
+ * the last three bytes of its NIC's MAC mac, then the NIC's number nic
+ * among the VM's bridge NICs (swmq0a0b0c0), into name (len, IFNAMSIZ).
+ */
+#define NET_VM_TAP_PREFIX	"swmq"
+static inline void
+net_tap_vm_name(char *name, size_t len, const uint8_t *mac, int nic)
+{
+	(void)snprintf(name, len, NET_VM_TAP_PREFIX "%02x%02x%02x%d", mac[3],
+	    mac[4], mac[5], nic);
+}
 
 /*
  * A port's device name, <lower>.<tag>: the kernel takes VID 0 and names

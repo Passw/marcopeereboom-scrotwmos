@@ -39,7 +39,7 @@
 #   ipv6      IPv6 on vmnat0 by hand, routed: none from the guest's
 #	      port, the gateway's either (the pins)
 #   pin       the guests' YAMLs, G's and H's (52:54:00:0a:0b:0c at .5,
-#	      0d:0e:0f at .6), read at the start, both pinned, said; G's
+#	      0d:0e:0f at .6), read at the start, both pinned with ttvm, said; G's
 #	      source .9, not its own, dropped; H off the bridge, G answering
 #	      for H's .6: the host reaches no .6; G's unasked ARP claiming
 #	      the gateway's .1: not H's entry (H takes unasked ARP); G with
@@ -93,6 +93,11 @@
 #   fwdn      8, 11 and 64 forwards in H's YAML: laid on the HUP, laid
 #	      again by the heal after the table's flush, the run up, the
 #	      last forward reached
+#   ttvm      T on vmnat0 as ttd's ttvm (swmq5357bf0, 02:00:0a:53:57:bf,
+#	      .191): the LAN host's 2049 reached only once 192.0.2.2 is in
+#	      tt-place (nat_ensure -t), its 2050 not; the host, its 2049
+#	      and a ping, none; H none; from .7, none; after the table's
+#	      flush and the heal, the set empty: the place not reached
 #   fail      a new vmnat whose lay fails (bridge-in another hook's):
 #	      said, vmnat0 down#
 # The watch runs in a PID namespace of its own (unshare --kill-child):
@@ -366,7 +371,7 @@ if [ "${2:-}" = inner ]; then
 	said V6 'reach "$G" fd00:2::2 -6'
 
 	# pin: G and H said pinned at the start; H reaches the gateway.
-	said PIN_SAID 'grep -qx "vmnat0: 2 guests pinned" "$W/vmnat.out"'
+	said PIN_SAID 'grep -qx "vmnat0: 3 guests pinned" "$W/vmnat.out"'
 	said PIN_H 'reach "$H" 10.83.87.1'
 	# A source not its own address: G's from 10.83.87.9, H's.
 	at "$G" ip addr add 10.83.87.9/32 dev gg0
@@ -1024,6 +1029,64 @@ if [ "${2:-}" = inner ]; then
 		kill -0 "$V" 2> /dev/null && echo "FN_UP_$_n=yes" >> "$W/res"
 	done
 
+	# ttvm: T on vmnat0 as ttd's ttvm (its tap's name, its MAC, .191),
+	# vmnat's chains for it laid at its start (net_nat_bridge_tt); the
+	# LAN host's 2049 and 2050, and the host's own 2049, listening.
+	# tt_probe PORT [ADDR]: netprobe's TCP verdict on ADDR (the LAN
+	# host)'s PORT from T, tried each 0.2 s, 5 s at most.
+	tt_probe() {
+		_i=0
+		while :; do
+			_v=$(at "$T" "$B/netprobe" n tcp "${2:-192.0.2.2}" "$1" \
+			    2>&1)
+			[ "$_v" = "NETPROBE n TCP-OK" ] || [ $_i -ge 25 ] &&
+			    break
+			_i=$((_i + 1))
+			sleep 0.2
+		done
+		printf '%s' "$_v"
+	}
+	peer swmq5357bf0 tt0 || setup_no
+	T=$P PIDS="$PIDS $P"
+	ip link set swmq5357bf0 master vmnat0 &&
+	    at "$T" ip link set tt0 address 02:00:0a:53:57:bf &&
+	    at "$T" ip link set lo up &&
+	    at "$T" ip addr add 10.83.87.191/24 dev tt0 &&
+	    at "$T" ip route add default via 10.83.87.1 || setup_no
+	for _p in 2049 2050; do
+		at "$O" "$B/bulk_serve" 0.0.0.0 $_p 5 120 > "$W/tt$_p.out" 2>&1 &
+		PIDS="$PIDS $!"
+	done
+	"$B/bulk_serve" 0.0.0.0 2049 5 120 > "$W/tthost.out" 2>&1 &
+	PIDS="$PIDS $!"
+	# Its place not in the set: none reached; then put there, as ttd
+	# puts its place for a job: its NFS port reached, its other not.
+	echo "TT_NONE='$(tt_probe 2049)'" >> "$W/res"
+	"$B/nat_ensure" -t add 192.0.2.2
+	echo "TT_ADD=$?" >> "$W/res"
+	echo "TT_PLACE='$(tt_probe 2049)'" >> "$W/res"
+	echo "TT_PORT='$(tt_probe 2050)'" >> "$W/res"
+	# The host: nothing, its listener and a ping of the gateway neither;
+	# another guest on the bridge (H) neither: its port to no other.
+	echo "TT_HOST='$(tt_probe 2049 10.83.87.1)'" >> "$W/res"
+	said TT_GW 'reach "$T" 10.83.87.1'
+	said TT_GUEST 'reach "$T" 10.83.87.6'
+	# A source not its own (.7 from its port): the pins drop it.
+	at "$T" ip addr add 10.83.87.7/24 dev tt0 &&
+	    at "$T" ip route replace default via 10.83.87.1 src 10.83.87.7 ||
+	    setup_no
+	echo "TT_SPOOF='$(tt_probe 2049)'" >> "$W/res"
+	at "$T" ip route replace default via 10.83.87.1 src 10.83.87.191
+	at "$T" ip addr del 10.83.87.7/24 dev tt0
+	# The table flushed, the heal's lay (H's last forward reached
+	# again): the set made anew, empty, the place not reached.
+	kill -STOP "$V"
+	"$B/nat_ensure" -d > /dev/null 2>&1
+	kill -CONT "$V"
+	echo "TT_HEAL='$(fwd_probe "$O" 20064)'" >> "$W/res"
+	echo "TT_FLUSH='$(at "$T" "$B/netprobe" n tcp 192.0.2.2 2049 2>&1)'" \
+	    >> "$W/res"
+
 	# fail: the watch gone, vmnat0 up; the table gone, bridge-in another
 	# hook's (nat_ensure -b): a new vmnat's lay fails, said, and
 	# vmnat0 taken down.
@@ -1040,7 +1103,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=67
+PLAN=73
 
 [ "$(id -u)" = 0 ] || skip "not root"
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
@@ -1094,7 +1157,7 @@ grep -q '^SETUP=no' "$W/res" && skip "no veth across the namespaces"
     pass "ipv6: none from a guest's port, the gateway's either (the pins)" ||
     fail "ipv6: set ${V6SET:-no}, gateway ${V6GW:-no}, through ${V6:-no}"
 [ "${PIN_SAID:-}" = yes ] && [ "${PIN_H:-}" = yes ] &&
-    pass "pin: two guests pinned at the start, said; H's own reaches the gateway" ||
+    pass "pin: G, H and ttvm pinned at the start, said; H's own reaches the gateway" ||
     fail "pin: said ${PIN_SAID:-no}, H ${PIN_H:-no}" "$(cat "$W/vmnat.out")"
 [ "${PIN_IP:-}" != yes ] &&
     pass "pin: a guest's source not its own: dropped" ||
@@ -1335,4 +1398,26 @@ _f=${FL_FLAGS:-0x1}
     pass "fail: a lay that fails takes vmnat0 down, said" ||
     fail "fail: said ${FL_SAID:-no}, flags ${FL_FLAGS0:-?} to $_f" \
     "$(cat "$W/fail.out" 2>/dev/null)"
+_ok="NETPROBE n TCP-OK"
+[ -n "${TT_NONE:-}" ] && [ "${TT_NONE:-}" != "$_ok" ] &&
+    [ "${TT_ADD:-}" = 0 ] && [ "${TT_PLACE:-}" = "$_ok" ] &&
+    pass "ttvm: its place's 2049 reached once in tt-place, not before" ||
+    fail "ttvm: before ${TT_NONE:-?}, add ${TT_ADD:-?}, in ${TT_PLACE:-?}"
+[ -n "${TT_PORT:-}" ] && [ "${TT_PORT:-}" != "$_ok" ] &&
+    pass "ttvm: another port of its place: dropped" ||
+    fail "ttvm: its place's 2050 ${TT_PORT:-?}"
+[ -n "${TT_HOST:-}" ] && [ "${TT_HOST:-}" != "$_ok" ] &&
+    [ "${TT_GW:-}" != yes ] &&
+    pass "ttvm: the host: nothing, its 2049 and a ping neither" ||
+    fail "ttvm: the host's 2049 ${TT_HOST:-?}, ping ${TT_GW:-no}"
+[ "${TT_GUEST:-}" != yes ] &&
+    pass "ttvm: another guest on the bridge: none" ||
+    fail "ttvm: reached H"
+[ -n "${TT_SPOOF:-}" ] && [ "${TT_SPOOF:-}" != "$_ok" ] &&
+    pass "ttvm: a source not its own: dropped" ||
+    fail "ttvm: from .7 ${TT_SPOOF:-?}"
+[ "${TT_HEAL:-}" = "$_ok" ] && [ -n "${TT_FLUSH:-}" ] &&
+    [ "${TT_FLUSH:-}" != "$_ok" ] &&
+    pass "ttvm: after a flush, the heal's lay: its set empty, the place not reached" ||
+    fail "ttvm: heal ${TT_HEAL:-?}, after it ${TT_FLUSH:-?}"
 tally_done

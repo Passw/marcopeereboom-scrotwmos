@@ -740,7 +740,7 @@ else
 fi
 _vf=$(mkvar VM_FLAVORS)
 if [ "$(printf '%s\n' $_vf | sort | tr '\n' ' ')" = \
-    "backup gfxvm gpu-fw-ga10x gpu-fw-tu10x guest-std nctx-mesa nctx-mesa-manifest netvm screen " ]; then
+    "gfxvm gpu-fw-ga10x gpu-fw-tu10x guest-std nctx-mesa nctx-mesa-manifest netvm screen ttvm " ]; then
 	pass "the release's VM kernels: the five kernels, nctx-mesa and its manifest, gpu-fw a family"
 else
 	echo "    $_vf"

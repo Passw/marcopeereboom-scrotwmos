@@ -3689,11 +3689,13 @@ check-backup-vm: $(B)/runbox $(B)/test_backup_vm $(B)/test_place_tool $(B)/test_
 	    $(abspath ..)
 
 # byol's NFS and SMB places (test_ttd.sh nfs|smb), each beside a server
-# of its own in a network namespace of its own (netplace_run).
+# of its own in a network namespace of its own (netplace_run), each copy
+# in ttvm (swm-vmm, the tree's signed index), vmnat0 its network.
 check-ttd-net-nfs check-ttd-net-smb: check-ttd-net-%: $(B)/runbox \
     $(B)/netplace_run $(NP)/base.qcow2 test_ttd.sh tally.sh \
     $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/ttd/ttd \
     $(BUILDDIR)/bin/ttd/ttd-place $(BUILDDIR)/bin/swm-exchange/swm-exchange \
+    $(BUILDDIR)/vmm/swm-vmm $(BUILDDIR)/kernel/index \
     | $(B)/ttdnet-%
 	@echo "=== Running byol's $* place (test_ttd.sh $*) ==="
 	@unset LD_PRELOAD; $(BOX) env FAIL_ON_SKIP=1 $(B)/netplace_run \

@@ -30,6 +30,7 @@
 #include <linux/netlink.h>	/* NETLINK_ROUTE */
 #include <linux/sockios.h>
 
+#include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -219,6 +220,43 @@ net_tap_fd(const char *name, short flags)
 	 */
 	ifr.ifr_flags = IFF_TAP | IFF_NO_PI | IFF_TUN_EXCL | flags;
 	if (ioctl(fd, TUNSETIFF, &ifr) == -1) {
+		(void)close(fd);
+		return (-1);
+	}
+	return (fd);
+}
+
+int
+net_tap_bridged(int rq, const char *name, const char *br)
+{
+	struct nl_link	b, l;
+	char		dir[PATH_MAX], fl[32];
+	int		fd;
+
+	(void)snprintf(dir, sizeof(dir), "/sys/class/net/%s", name);
+	if (nl_link_get(name, 0, &l) == 0 && sys_line(dir, "tun_flags", fl,
+	    sizeof(fl)) == 0 && !(strtoul(fl, NULL, 16) & IFF_PERSIST)) {
+		warnx("%s: running VM's tap: MAC ends as this one's, "
+		    "give one another MAC", name);
+		return (-1);
+	}
+	if (nl_link_get(name, 0, &l) == 0 && nl_link_del(rq, name) != 0) {
+		warn("%s: stale one not deleted", name);
+		return (-1);
+	}
+	if (nl_link_get(br, 0, &b) != 0) {
+		warnx("%s: no bridge %s", name, br);
+		return (-1);
+	}
+	if ((fd = net_tap_fd(name, IFF_VNET_HDR)) == -1) {
+		warn("%s", name);
+		return (-1);
+	}
+	if (nl_link_get(name, 0, &l) != 0 ||
+	    net_if_sysctl("ipv6", name, "disable_ipv6", "1\n", 1) != 0 ||
+	    nl_link_master(rq, l.index, b.index) != 0 ||
+	    nl_link_up(rq, l.index, 1) != 0 || fcntl(fd, F_SETFD, 0) != 0) {
+		warn("%s: not port of %s", name, br);
 		(void)close(fd);
 		return (-1);
 	}

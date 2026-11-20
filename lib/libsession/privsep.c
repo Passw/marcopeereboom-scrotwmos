@@ -1155,7 +1155,8 @@ tth_vm_net(void *arg, uint32_t kind, int reach, int *busy, int *wait)
  * NIC.  Its bus in *bus; its pid, or -1 said.
  */
 static pid_t
-tth_vm_start(void *arg, int dfd, int pfd, int reach, int *bus)
+tth_vm_start(void *arg, int dfd, int pfd, int reach, uint32_t place,
+    int *bus)
 {
 	struct session_config	cfg;
 	char			errbuf[256];

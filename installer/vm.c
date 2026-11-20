@@ -510,54 +510,8 @@ vm_become(uid_t uid, gid_t gid)
 }
 
 /*
- * Tap t made, as root, a port of its bridge, up, over the rtnetlink
- * socket rq: one of its name left (a tap made persistent by its fd's
- * holder) deleted first.  One not persistent is held open, a running
- * VM's (its name is its MAC's last three bytes: two VMs whose MACs end
- * alike): refused, never deleted under it.  No owner, not persistent: no
- * user but the fd's holder reaches it.  Its fd, kept open across exec,
- * or -1 said.
- */
-static int
-vm_tap_make(int rq, const struct vm_tap *t)
-{
-	struct nl_link	br, l;
-	char		dir[PATH_MAX], fl[32];
-	int		fd;
-
-	(void)snprintf(dir, sizeof(dir), "/sys/class/net/%s", t->name);
-	if (nl_link_get(t->name, 0, &l) == 0 && sys_line(dir, "tun_flags", fl,
-	    sizeof(fl)) == 0 && !(strtoul(fl, NULL, 16) & IFF_PERSIST)) {
-		warnx("%s: running VM's tap: MAC ends as this one's, "
-		    "give one another MAC", t->name);
-		return (-1);
-	}
-	if (nl_link_get(t->name, 0, &l) == 0 && nl_link_del(rq, t->name) != 0) {
-		warn("%s: stale one not deleted", t->name);
-		return (-1);
-	}
-	if (nl_link_get(t->br, 0, &br) != 0) {
-		warnx("%s: no bridge %s", t->name, t->br);
-		return (-1);
-	}
-	if ((fd = net_tap_fd(t->name, IFF_VNET_HDR)) == -1) {
-		warn("%s", t->name);
-		return (-1);
-	}
-	if (nl_link_get(t->name, 0, &l) != 0 ||
-	    net_if_sysctl("ipv6", t->name, "disable_ipv6", "1\n", 1) != 0 ||
-	    nl_link_master(rq, l.index, br.index) != 0 ||
-	    nl_link_up(rq, l.index, 1) != 0 || fcntl(fd, F_SETFD, 0) != 0) {
-		warn("%s: not port of %s", t->name, t->br);
-		(void)close(fd);
-		return (-1);
-	}
-	return (fd);
-}
-
-/*
  * name's NICs on a bridge (vm_taps of its YAML): each one's tap made
- * (vm_tap_make) and its netdev word in a, the YAML's, replaced by
+ * (net_tap_bridged) and its netdev word in a, the YAML's, replaced by
  * tap,id=<id>,fd=<n>; then vmnat told, which pins each tap by its name.
  * 0, or -1 said.
  */
@@ -593,7 +547,7 @@ vm_taps_make(const char *name, struct vm_argv *a)
 			warnx("%s: %s not in words", name, t[i].netdev);
 			break;
 		}
-		if ((fd = vm_tap_make(rq, &t[i])) == -1)
+		if ((fd = net_tap_bridged(rq, t[i].name, t[i].br)) == -1)
 			break;
 		if (asprintf(&w, "tap,id=%s,fd=%d", t[i].id, fd) == -1) {
 			warn("%s", t[i].name);

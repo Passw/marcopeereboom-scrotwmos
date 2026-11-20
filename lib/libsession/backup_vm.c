@@ -196,6 +196,7 @@ start(struct backup_vm *vm, const char *vmm, int kernel, const char *hash,
 	char	*argv[26];
 	int	 sv[2], pf = -1, rf = -1, lf = -1, bf = -1, kf = -1, nf = -1;
 	int	 xf = -1, mf = -1, i = 0, nul;
+	pid_t	 parent;
 
 	memset(vm, 0, sizeof(*vm));
 	vm->pid = -1;
@@ -246,6 +247,7 @@ start(struct backup_vm *vm, const char *vmm, int kernel, const char *hash,
 		argv[i++] = (char *)(uintptr_t)netip;
 	}
 	argv[i] = NULL;
+	parent = getpid();
 	if ((vm->pid = fork()) == -1)
 		goto fail;
 	if (vm->pid == 0) {
@@ -273,7 +275,12 @@ start(struct backup_vm *vm, const char *vmm, int kernel, const char *hash,
 			(void)close(9);
 		closefrom(12);
 		(void)setpgid(0, 0);
-		if (drop() != 0)
+		/*
+		 * Its caller gone, it goes: an orphan would hold the place's
+		 * O_EXCL.  After the drop, which clears it; its exec keeps it.
+		 */
+		if (drop() != 0 || prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 ||
+		    getppid() != parent)
 			_exit(127);
 		fexecve(11, argv, environ);
 		_exit(127);

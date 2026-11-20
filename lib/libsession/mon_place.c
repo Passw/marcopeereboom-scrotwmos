@@ -180,6 +180,31 @@ place_rec_addr(char *out, size_t cap, uint32_t kind, const char *uuid,
 }
 
 int
+place_net_host(const struct keys_place_rec *rec, uint32_t *ip)
+{
+	struct in_addr	 a;
+	const char	*h;
+	char		 host[INET_ADDRSTRLEN];
+	size_t		 n;
+
+	if (rec->kind == KEYS_PLACE_NFS && strncmp(rec->addr, "nfs:", 4) == 0)
+		n = strcspn(h = rec->addr + 4, ":");
+	else if (rec->kind == KEYS_PLACE_SMB &&
+	    strncmp(rec->addr, "smb://", 6) == 0)
+		n = strcspn(h = rec->addr + 6, "/");
+	else
+		return (-1);
+	if (n == 0 || n >= sizeof(host))
+		return (-1);
+	memcpy(host, h, n);
+	host[n] = '\0';
+	if (inet_pton(AF_INET, host, &a) != 1)
+		return (-1);
+	*ip = ntohl(a.s_addr);
+	return (0);
+}
+
+int
 place_net_parse(const char *where, const char *path, uint32_t *kind,
     char *addr, size_t alen, char *user, size_t ulen, const char **why)
 {
