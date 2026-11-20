@@ -407,7 +407,7 @@ CLC_HOST := llvm=$(call clc_ver,llvm-config --version) \
 SHADER_SUMS = $(dir $(PINS))mesa-shaders.sha256
 DEPS_mesa = $(CLC_STAMP)
 BUILD_DEPS_mesa = $(SHADER_SUMS)
-WANT_mesa = clc $(CLC_HOST) $(CLC_RECIPE_SUM)
+WANT_DEPS_mesa = $(CLC_WANT)
 
 # The tools' versions and packages of the root this runs in, one line:
 # the Makefile asks each root for its own and holds the glibc root's to
@@ -416,63 +416,33 @@ WANT_mesa = clc $(CLC_HOST) $(CLC_RECIPE_SUM)
 clc-host:
 	@printf '%s\n' '$(CLC_HOST)'
 
-# The tools are the host's, not the prefix's: they see no library of it,
-# so a fresh build and a rebuild configure alike.
-define CLC_SRC
+# The tools, a flavor of Mesa (below): its tarball unpacked again,
+# unpatched, configured with the host's tools, not the prefix's (they see
+# no library of it, so a fresh build and a rebuild configure alike), the
+# two tools built, then copied out with the native file that names them.
+FLAVORS += mesa_clc
+FLAVOR_DIR_mesa_clc = $(CLC)
+FLAVOR_LIB_mesa_clc = mesa
+FLAVOR_OWN_mesa_clc = unpatched
+FLAVOR_ENV_mesa_clc = env -u CFLAGS -u CXXFLAGS PKG_CONFIG_LIBDIR=$(HOST_PC_PATH)
+FLAVOR_OPTS_mesa_clc = --buildtype=release --wrap-mode=nofallback \
+	-Dwerror=false $(CLC_OPTS)
+FLAVOR_TARGETS_mesa_clc = src/compiler/clc/mesa_clc \
+	src/compiler/spirv/vtn_bindgen2
+FLAVOR_WANT_mesa_clc = $(CLC_HOST)
+define PRE_CONFIGURE_mesa_clc
 	@for v in $(CLC_HOST); do case "$$v" in *=) echo "agent: mesa_clc:" \
 	    "$${v%=} missing from the root (CLC_PKGS)" >&2; exit 1 ;; \
 	    esac; done
-	@got=$$(sha256sum $(TAR_mesa) | cut -d' ' -f1); [ "$$got" = "$(SHA_mesa)" ] || \
-	    { echo "agent: $(notdir $(TAR_mesa)) hash mismatch: $$got" >&2; exit 1; }
-	rm -rf $(CLC)/src $@
-	mkdir -p $(CLC)/src
-	tar -C $(CLC)/src --strip-components=1 -xf $(TAR_mesa)
-	cp $(CLC_WANT) $@
 endef
-
-define CLC_CONF
-	rm -rf $(CLC)/build $@
-	@echo "agent: configuring mesa_clc and vtn_bindgen2 ($(CLC_HOST))"
-	@env -u CFLAGS -u CXXFLAGS PKG_CONFIG_LIBDIR=$(HOST_PC_PATH) \
-	    meson setup $(CLC)/build $(CLC)/src \
-	    --buildtype=release --wrap-mode=nofallback -Dwerror=false \
-	    $(CLC_OPTS) > $(OUT)/clc.setup.log 2>&1 || \
-	    { echo "agent: meson setup mesa_clc failed: see" \
-	    "$(OUT)/clc.setup.log" >&2; exit 1; }
-	cp $(CLC_WANT) $@
-endef
-
-define CLC_BUILD
-	rm -rf $(CLC)/bin $@
+define DO_INSTALL_mesa_clc
+	rm -rf $(CLC)/bin
 	mkdir -p $(CLC)/bin
-	@echo "agent: building mesa_clc and vtn_bindgen2"
-	@ninja -C $(CLC)/build src/compiler/clc/mesa_clc \
-	    src/compiler/spirv/vtn_bindgen2 > $(OUT)/clc.build.log 2>&1 || \
-	    { echo "agent: build of mesa_clc failed: see" \
-	    "$(OUT)/clc.build.log" >&2; exit 1; }
 	cp $(CLC)/build/src/compiler/clc/mesa_clc \
 	    $(CLC)/build/src/compiler/spirv/vtn_bindgen2 $(CLC)/bin/
 	printf "[binaries]\nmesa_clc = '%s'\nvtn_bindgen2 = '%s'\n" \
 	    $(CLC)/bin/mesa_clc $(CLC)/bin/vtn_bindgen2 > $(CLC_NATIVE)
-	touch $@
 endef
-CLC_RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value CLC_SRC) \
-	$(value CLC_CONF) $(value CLC_BUILD))' | \
-	sha256sum | cut -c1-16)
-
-$(CLC_WANT): agent-want
-	@mkdir -p $(@D)
-	@printf '%s\n' '$(VER_mesa) $(SHA_mesa) $(CLC_OPTS) $(CLC_HOST) $(CLC_RECIPE_SUM)' | \
-	    cmp -s - $@ 2>/dev/null || printf '%s\n' \
-	    '$(VER_mesa) $(SHA_mesa) $(CLC_OPTS) $(CLC_HOST) $(CLC_RECIPE_SUM)' > $@
-
-# The tools' phases, a cookie each in their work directory, CLC.
-$(CLC)/.unpacked: $(CLC_WANT) | $(TAR_mesa) $(TOOLS_OK)
-	$(CLC_SRC)
-$(CLC)/.configured: $(CLC)/.unpacked
-	$(CLC_CONF)
-$(CLC_STAMP): $(CLC)/.configured
-	$(CLC_BUILD)
 
 # --- the overlay: the guest's own Mesa (doc/design-vm-guest-gpu.md) --------
 
@@ -561,47 +531,39 @@ define NCTX_SHADER_CHECK
 	    $(NCTX)/shaders.got >&2; exit 1; }
 endef
 
-define NCTX_SRC
+# The overlay, a flavor of Mesa: its tarball unpacked again and patched
+# as the stack's, its version its own, configured with libdrm's names
+# kept local to each library (libdrm is the glibc prefix's archive,
+# linked into more than one: --exclude-libs, so no library of the
+# overlay gives a program's own libdrm another's code), its shaders held
+# to the list once built, then installed, held to its lists and packed.
+# Its want holds libdrm's and the tools', and the root's manifest's
+# digest.
+FLAVORS += nctx-mesa
+FLAVOR_DIR_nctx-mesa = $(NCTX)
+FLAVOR_LIB_nctx-mesa = mesa
+FLAVOR_OWN_nctx-mesa = patched
+FLAVOR_ENV_nctx-mesa = SOURCE_DATE_EPOCH=0 LDFLAGS='-Wl,-rpath,$(NCTX_RUN) \
+	-Wl,--enable-new-dtags -Wl,--exclude-libs,libdrm.a'
+FLAVOR_MAKE_ENV_nctx-mesa = SOURCE_DATE_EPOCH=0
+FLAVOR_OPTS_nctx-mesa = $(NCTX_OPTS)
+FLAVOR_WANT_nctx-mesa = $(NCTX_VER) $(NCTX_LIBS) root \
+	$(shell sha256sum $(NCTX_ROOT) 2>/dev/null | cut -c1-64)
+FLAVOR_WANT_DEPS_nctx-mesa = $(OUT)/libdrm.want $(CLC_WANT)
+FLAVOR_ORDER_nctx-mesa = $(CLC_STAMP) $(OUT)/libdrm.stamp
+FLAVOR_BUILD_DEPS_nctx-mesa = $(NCTX_SHADERS) $(SHADER_SUMS)
+FLAVOR_INSTALL_DEPS_nctx-mesa = $(NCTX_NEEDED) $(NCTX_SYMVERS)
+define PRE_CONFIGURE_nctx-mesa
 	@[ -s $(NCTX_ROOT) ] || { echo "agent: nctx-mesa: no $(NCTX_ROOT)," \
 	    "the glibc root's manifest" >&2; exit 1; }
-	rm -f $@
-	$(LIB_SRC)
-	printf '%s\n' '$(NCTX_VER)' > $(SRC)/mesa-$(VER_mesa)/VERSION
-	cp $(NCTX_WANT) $@
+	printf '%s\n' '$(NCTX_VER)' > $(NCTX)/src/mesa-$(VER_mesa)/VERSION
 endef
-
-# libdrm is the glibc prefix's archive, linked into more than one of the
-# libraries: its names are kept local to each (--exclude-libs), so no
-# library of the overlay gives a program's own libdrm another's code.
-define NCTX_CONF
-	rm -rf $(NCTX)/build $@
-	@echo "agent: configuring nctx-mesa $(NCTX_VER)"
-	@SOURCE_DATE_EPOCH=0 LDFLAGS='-Wl,-rpath,$(NCTX_RUN) \
-	    -Wl,--enable-new-dtags -Wl,--exclude-libs,libdrm.a' \
-	    meson setup $(NCTX)/build \
-	    $(SRC)/mesa-$(VER_mesa) $(NCTX_OPTS) > $(NCTX)/setup.log 2>&1 || \
-	    { echo "agent: meson setup nctx-mesa failed: see" \
-	    "$(NCTX)/setup.log" >&2; exit 1; }
-	cp $(NCTX_WANT) $@
-endef
-
-define NCTX_MAKE
-	rm -f $@
-	@echo "agent: building nctx-mesa $(NCTX_VER)"
-	@SOURCE_DATE_EPOCH=0 ninja -C $(NCTX)/build \
-	    > $(NCTX)/build.log 2>&1 || \
-	    { echo "agent: build of nctx-mesa failed: see $(NCTX)/build.log" \
-	    >&2; exit 1; }
-	$(NCTX_SHADER_CHECK)
-	cp $(NCTX_WANT) $@
-endef
-
-define NCTX_INSTALL
-	rm -rf $(NCTX)/dest $(NCTX)/tree $@
-	@echo "agent: installing nctx-mesa $(NCTX_VER)"
+POST_BUILD_nctx-mesa = $(NCTX_SHADER_CHECK)
+define DO_INSTALL_nctx-mesa
+	rm -rf $(NCTX)/dest $(NCTX)/tree
 	@DESTDIR=$(NCTX)/dest ninja -C $(NCTX)/build install \
-	    >> $(NCTX)/build.log 2>&1 || { echo "agent: install of nctx-mesa" \
-	    "failed: see $(NCTX)/build.log" >&2; exit 1; }
+	    > $(NCTX)/install.log 2>&1 || { echo "agent: install of" \
+	    "nctx-mesa failed: see $(NCTX)/install.log" >&2; exit 1; }
 	@for f in $(NCTX_LIBS); do \
 		[ -f $(NCTX)/dest/usr/lib/$$f ] && \
 		    [ ! -h $(NCTX)/dest/usr/lib/$$f ] || { echo "agent:" \
@@ -649,40 +611,10 @@ define NCTX_INSTALL
 	cp $(NCTX_ROOT) $(NCTX)/nctx-mesa-$(VER_mesa).manifest
 	@echo "agent: nctx-mesa $(NCTX_VER): $$(wc -c < $(NCTX_CPIO)) bytes," \
 	    "$$(find $(NCTX)/tree -type f -exec cat {} + | wc -c) unpacked"
-	cp $(NCTX_WANT) $@
 endef
-NCTX_RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value NCTX_SRC) \
-	$(value NCTX_CONF) $(value NCTX_MAKE) $(value NCTX_INSTALL) \
-	$(value NCTX_SHADER_CHECK) $(value nctx_needed) \
-	$(value nctx_symvers))' | sha256sum | cut -c1-16)
-NCTX_WANT_LINE = $(VER_mesa) $(SHA_mesa) $(NCTX_OPTS) $(NCTX_LIBS) \
-	$(RECIPE_SUM) $(call hook_sum,mesa) $(NCTX_RECIPE_SUM) $(PSUM_mesa) $(WANT_mesa) root \
-	$(shell sha256sum $(NCTX_ROOT) 2>/dev/null | cut -c1-64)
-
-$(NCTX_WANT): agent-want $(OUT)/libdrm.want
-	@mkdir -p $(@D)
-	@{ printf '%s\n' '$(NCTX_WANT_LINE)'; cat $(OUT)/libdrm.want; } \
-	    > $@.new && { cmp -s $@.new $@ && rm -f $@.new || mv $@.new $@; }
-
-# The overlay's phases, as a library's, a cookie each in its work
-# directory, NCTX: the unpack needs its want, which holds libdrm's, and,
-# order alone, libdrm and the tools; the build what its check reads; the
-# install and pack the lists it holds the libraries to.
-$(NCTX)/.unpacked: private NAME = mesa
-$(NCTX)/.unpacked: private VER = $(VER_mesa)
-$(NCTX)/.unpacked: private SHA = $(SHA_mesa)
-$(NCTX)/.unpacked: private TAR = $(TAR_mesa)
-$(NCTX)/.unpacked: private PATCH = $(PATCH_mesa)
-$(NCTX)/.unpacked $(NCTX)/.configured: private SRC = $(NCTX)/src
-$(NCTX)/.unpacked: $(NCTX_WANT) | $(TAR_mesa) $(TOOLS_OK) $(DEPS_mesa) \
-    $(OUT)/libdrm.stamp
-	$(NCTX_SRC)
-$(NCTX)/.configured: $(NCTX)/.unpacked
-	$(NCTX_CONF)
-$(NCTX)/.built: $(NCTX)/.configured $(NCTX_SHADERS) $(BUILD_DEPS_mesa)
-	$(NCTX_MAKE)
-$(NCTX_STAMP): $(NCTX)/.built $(NCTX_NEEDED) $(NCTX_SYMVERS)
-	$(NCTX_INSTALL)
+# What the hooks call is theirs too.
+FLAVOR_TEXT_nctx-mesa = $(value NCTX_SHADER_CHECK) $(value nctx_needed) \
+	$(value nctx_symvers)
 
 nctx-mesa: $(NCTX_STAMP)
 
@@ -740,12 +672,12 @@ $(foreach n,$(NAMES),$(if $(filter meson gnu make wpa,$(STYLE_$(n))),,\
 ALL_TARGET_libudev-zero = libudev.a libudev.pc
 INSTALL_TARGET_libudev-zero = install-static
 
-# The source: held to its pin, unpacked to one directory under SRC
-# (through its own .extract-<name>: libraries unpack at once), then its
-# POST_EXTRACT hook, its patch, its POST_PATCH hook.  <name>.unpacked
-# runs it; alone, it gives the host's tests a library's source, nothing
-# built ($(OUT)/<name>.src, below).
-define LIB_SRC
+# The source: held to its pin and unpacked to one directory under SRC
+# (through its own .extract-<name>: libraries unpack at once), the
+# extract; then its POST_EXTRACT hook, its patch, its POST_PATCH hook.
+# <name>.unpacked runs it; alone, it gives the host's tests a library's
+# source, nothing built ($(OUT)/<name>.src, below).
+define LIB_EXTRACT
 	@got=$$(sha256sum $(TAR) | cut -d' ' -f1); [ "$$got" = "$(SHA)" ] || \
 	    { echo "agent: $(notdir $(TAR)) hash mismatch: $$got" >&2; exit 1; }
 	rm -rf $(SRC)/$(NAME)-[0-9]* $(SRC)/.extract-$(NAME)
@@ -757,6 +689,10 @@ define LIB_SRC
 	    exit 1; }; \
 	mv "$(SRC)/.extract-$(NAME)/$$top" $(WRKSRC) && \
 	    rmdir $(SRC)/.extract-$(NAME)
+endef
+
+define LIB_SRC
+	$(LIB_EXTRACT)
 	$(POST_EXTRACT_$(NAME))
 	if [ -n "$(PATCH)" ]; then \
 		patch -p1 -N -s -F0 --no-backup-if-mismatch \
@@ -818,7 +754,7 @@ define LIB_INSTALL
 	mv $(OUT)/$(NAME).files.new $(OUT)/$(NAME).files
 	cp $(WANT) $@
 endef
-RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value LIB_SRC) \
+RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value LIB_EXTRACT) $(value LIB_SRC) \
 	$(value LIB_CONF) $(value LIB_MAKE) $(value LIB_INSTALL))' | \
 	sha256sum | cut -c1-16)
 
@@ -1020,7 +956,7 @@ define POST_PATCH_virglrenderer
 	    cat $(SRC)/audit.diff >&2; exit 1; }
 	@grep -v '^#' $(VIRGL_AUDIT) | grep . | cut -f1 | sort -u | \
 	    grep -vxF $(addprefix -e ,$(VIRGL_AUDIT_KEYS)) \
-	    > $(SRC)/audit.keys || :
+	    > $(SRC)/audit.keys || [ $$? -eq 1 ]
 	@[ ! -s $(SRC)/audit.keys ] || { echo "agent: virglrenderer:" \
 	    "$(notdir $(VIRGL_AUDIT)) keys lines to no row of the" \
 	    "design's audit table (doc/design-vmm-gfx.md):" >&2; \
@@ -1050,7 +986,7 @@ hook_sum = $(if $(strip $(call hook_text,$(1))),hooks $(shell printf '%s' \
 # changes, so a library built again from what it was built from builds
 # nothing against it again.
 define lib_want
-$(OUT)/$(1).want: agent-want \
+$(OUT)/$(1).want: agent-want $(WANT_DEPS_$(1)) \
     $(patsubst %,$(OUT)/%.want,$(filter $(NAMES),$(LIBS_$(1))))
 	@mkdir -p $$(@D)
 	@{ printf '%s\n' '$(VER_$(1)) $(SHA_$(1)) $(OPT_$(1)) $(COMMON) $(CFLAGS) $(RECIPE_SUM) $(STYLE_$(1)) $(STYLE_SUM_$(STYLE_$(1))) $(call hook_sum,$(1)) $(PSUM_$(1)) $(WANT_$(1))'; \
@@ -1100,7 +1036,7 @@ $(OUT)/$(1).src: SHA = $(SHA_$(1))
 $(OUT)/$(1).src: TAR = $(TAR_$(1))
 $(OUT)/$(1).src: PATCH = $(PATCH_$(1))
 $(OUT)/$(1).src: SRC = $(OUT)/host-src
-$(OUT)/$(1).src: $(OUT)/$(1).want $(PATCH_$(1)) $(DEPS_$(1)) | $(TAR_$(1))
+$(OUT)/$(1).src: $(OUT)/$(1).want | $(TAR_$(1))
 	$$(LIB_SRC)
 	cp $(OUT)/$(1).want $$@
 endef
@@ -1131,35 +1067,34 @@ all: $(STACK)
 
 # --- wlroots again, for swm-wl: no renderer, no allocator --------------------
 
-# The patched source as the stack built it, built again with no renderer
-# and no allocator named: wlroots
-# then builds pixman, dumb buffers and shared memory alone, which it
-# always builds, and no EGL, GBM or GLES2, so nothing of Mesa's.
-# Installed in a prefix of its own, which swm-wl's static link reads
-# before the stack's (bin/swm-wl/Makefile); the agent and swm-screen keep
-# the stack's GLES2 wlroots.  Its pkg-config file and its config.h are
-# held to that: no EGL, GBM or GLES2 named, no renderer on.  The recipe
-# and the options are its want.
+# A flavor of wlroots: the patched source as the stack built it, built
+# again with no renderer and no allocator named
+# (doc/design-gfx-all-vm.md, decision 19): wlroots then builds pixman,
+# dumb buffers and shared memory alone, which it always builds, and no
+# EGL, GBM or GLES2, so nothing of Mesa's.  Installed in a prefix of its
+# own, which swm-wl's static link reads before the stack's
+# (bin/swm-wl/Makefile); the agent and swm-screen keep the stack's GLES2
+# wlroots.  Its pkg-config file and its config.h are held to that: no
+# EGL, GBM or GLES2 named, no renderer on.
 WLR_PIX = $(OUT)/wlr-pixman
 WLR_PIX_PREFIX = $(WLR_PIX)/prefix
-WLR_PIX_WANT = $(WLR_PIX)/.want
 OPT_wlroots_pixman = $(filter-out -Drenderers=% -Dallocators=%,\
 	$(OPT_wlroots)) -Drenderers=[] -Dallocators=[]
 WLR_PIX_CONFIG = $(WLR_PIX_PREFIX)/include/wlroots-$(basename \
 	$(VER_wlroots))/wlr/config.h
-define WLR_PIX_BUILD
-	rm -rf $(WLR_PIX)/build $(WLR_PIX_PREFIX) $@
-	mkdir -p $(WLR_PIX)
-	@echo "agent: building wlroots for swm-wl: no renderer, no allocator"
-	@meson setup $(WLR_PIX)/build $(SRC)/wlroots-$(VER_wlroots) \
-	    $(subst --prefix=$(PREFIX),--prefix=$(WLR_PIX_PREFIX),$(COMMON)) \
-	    $(OPT_wlroots_pixman) > $(WLR_PIX)/setup.log 2>&1 || \
-	    { echo "agent: meson setup of swm-wl's wlroots failed: see" \
-	    "$(WLR_PIX)/setup.log" >&2; exit 1; }
-	@ninja -C $(WLR_PIX)/build > $(WLR_PIX)/build.log 2>&1 && \
-	    ninja -C $(WLR_PIX)/build install >> $(WLR_PIX)/build.log 2>&1 || \
-	    { echo "agent: swm-wl's wlroots failed: see" \
-	    "$(WLR_PIX)/build.log" >&2; exit 1; }
+ifneq ($(filter wlroots,$(NAMES)),)
+FLAVORS += wlr-pixman
+endif
+FLAVOR_DIR_wlr-pixman = $(WLR_PIX)
+FLAVOR_LIB_wlr-pixman = wlroots
+FLAVOR_OPTS_wlr-pixman = \
+	$(subst --prefix=$(PREFIX),--prefix=$(WLR_PIX_PREFIX),$(COMMON)) \
+	$(OPT_wlroots_pixman)
+define DO_INSTALL_wlr-pixman
+	rm -rf $(WLR_PIX_PREFIX)
+	@ninja -C $(WLR_PIX)/build install > $(WLR_PIX)/install.log 2>&1 || \
+	    { echo "agent: install of wlr-pixman failed: see" \
+	    "$(WLR_PIX)/install.log" >&2; exit 1; }
 	@! grep -E '^(Requires|Libs)' \
 	    $(WLR_PIX_PREFIX)/lib/pkgconfig/wlroots-*.pc | \
 	    grep -qiE 'egl|gbm|glesv2' || \
@@ -1169,62 +1104,115 @@ define WLR_PIX_BUILD
 	    grep -q 'define WLR_HAS_GBM_ALLOCATOR 0' $(WLR_PIX_CONFIG) || \
 	    { echo "agent: swm-wl's wlroots has GLES2 or GBM on" \
 	    "($(WLR_PIX_CONFIG))" >&2; exit 1; }
-	cp $(WLR_PIX_WANT) $@
 endef
-WLR_PIX_SUM := $(shell printf '%s' '$(subst ','\'',$(value WLR_PIX_BUILD) \
-	$(OPT_wlroots_pixman) $(COMMON) $(CFLAGS))' | sha256sum | \
-	cut -c1-16)
-
-$(WLR_PIX_WANT): agent-want
-	@mkdir -p $(@D)
-	@printf '%s\n' '$(WLR_PIX_SUM)' | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' '$(WLR_PIX_SUM)' > $@
-
-$(WLR_PIX)/.stamp: $(OUT)/wlroots.stamp $(WLR_PIX_WANT)
-	$(WLR_PIX_BUILD)
-wlr-pixman: $(WLR_PIX)/.stamp
 ifneq ($(filter wlroots,$(NAMES)),)
 all: $(WLR_PIX)/.stamp
 endif
 
 # --- virglrenderer again, for the gfx VM's vmm-gfx ---------------------------
 
-# The patched source as the stack built it, built again with the gfx VM's
-# options, not installed: bin/vmm-gfx/Makefile links it into the gfx VM's
-# vmm-gfx, and dom0's vmm-gfx never
-# has its lines.  The recipe and the options are its want.
+# A flavor of virglrenderer: the patched source as the stack built it,
+# built again with the gfx VM's options, not installed:
+# bin/vmm-gfx/Makefile links it into the gfx VM's vmm-gfx
+# (doc/design-gfx-vm.md, decision 47), and dom0's vmm-gfx never has its
+# lines.
 GFXVM_V = $(OUT)/gfxvm-virgl
-GFXVM_WANT = $(GFXVM_V)/.want
-define GFXVM_VBUILD
-	rm -rf $(GFXVM_V)/build $@
-	mkdir -p $(GFXVM_V)
-	@echo "agent: building virglrenderer for the gfx VM's vmm-gfx"
-	@CFLAGS='$(CFLAGS) -DSWM_GFXVM' meson setup $(GFXVM_V)/build \
-	    $(SRC)/virglrenderer-$(VER_virglrenderer) $(COMMON) \
-	    $(OPT_virglrenderer_gfxvm) > $(GFXVM_V)/setup.log 2>&1 || \
-	    { echo "agent: meson setup of the gfx VM's virglrenderer failed:" \
-	    "see $(GFXVM_V)/setup.log" >&2; exit 1; }
-	@ninja -C $(GFXVM_V)/build src/libvirglrenderer.a \
-	    > $(GFXVM_V)/build.log 2>&1 || { echo "agent: the gfx VM's" \
-	    "virglrenderer failed: see $(GFXVM_V)/build.log" >&2; exit 1; }
-	cp $(GFXVM_WANT) $@
-endef
-GFXVM_VSUM := $(shell printf '%s' '$(subst ','\'',$(value GFXVM_VBUILD) \
-	$(OPT_virglrenderer_gfxvm) $(COMMON) $(CFLAGS))' | sha256sum | \
-	cut -c1-16)
-
-$(GFXVM_WANT): agent-want
-	@mkdir -p $(@D)
-	@printf '%s\n' '$(GFXVM_VSUM)' | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' '$(GFXVM_VSUM)' > $@
-
-$(GFXVM_V)/.stamp: $(OUT)/virglrenderer.stamp $(GFXVM_WANT)
-	$(GFXVM_VBUILD)
-gfxvm-virgl: $(GFXVM_V)/.stamp
+ifneq ($(filter virglrenderer,$(NAMES)),)
+FLAVORS += gfxvm-virgl
+endif
+FLAVOR_DIR_gfxvm-virgl = $(GFXVM_V)
+FLAVOR_LIB_gfxvm-virgl = virglrenderer
+FLAVOR_ENV_gfxvm-virgl = CFLAGS='$(CFLAGS) -DSWM_GFXVM'
+FLAVOR_OPTS_gfxvm-virgl = $(COMMON) $(OPT_virglrenderer_gfxvm)
+FLAVOR_TARGETS_gfxvm-virgl = src/libvirglrenderer.a
 # The gfx VM is x86_64's (the top Makefile's KX86).
+ifneq ($(filter virglrenderer,$(NAMES)),)
 ifeq ($(shell uname -m),x86_64)
 all: $(GFXVM_V)/.stamp
 endif
+endif
+
+# --- flavors: a library built again, another way -----------------------------
+
+# As a port's FLAVOR: a library's source built again in a work directory
+# of its own, FLAVOR_DIR_<f>, a cookie a phase.  The source is the
+# library's own, FLAVOR_LIB_<f>, once it is installed; or, with
+# FLAVOR_OWN_<f> (patched or unpatched), its tarball unpacked again under
+# the work directory.  Configured with meson (FLAVOR_ENV_<f>,
+# FLAVOR_OPTS_<f>), built with ninja (FLAVOR_MAKE_ENV_<f>,
+# FLAVOR_TARGETS_<f>), then installed by its DO_INSTALL hook, if it has
+# one; its other hooks are PRE_CONFIGURE and POST_BUILD.  Its want: the
+# library's pin, the flavor's options, environment and targets, these
+# phases' text, its hooks' (and FLAVOR_TEXT_<f>, what they call),
+# FLAVOR_WANT_<f>, then the wants of its library, or, its own source,
+# what that source is made from, and of FLAVOR_WANT_DEPS_<f>, a line
+# each.  FLAVOR_ORDER_<f> is made first, by order alone.
+fsrc = $(if $(FLAVOR_OWN_$(1)),$(FLAVOR_DIR_$(1))/src,$(SRC))/$(2)-$(VER_$(2))
+fhook_text = $(foreach h,PRE_CONFIGURE POST_BUILD DO_INSTALL,\
+	$(value $(h)_$(1))) $(FLAVOR_TEXT_$(1))
+fhook_sum = $(shell printf '%s' '$(subst ','\'',$(call fhook_text,$(1)))' | \
+	sha256sum | cut -c1-16)
+fwant = $(1) $(VER_$(2)) $(SHA_$(2)) $(FLAVOR_OPTS_$(1)) \
+	$(FLAVOR_ENV_$(1)) $(FLAVOR_MAKE_ENV_$(1)) $(FLAVOR_TARGETS_$(1)) \
+	$(CFLAGS) $(FLAVOR_SUM) $(call fhook_sum,$(1)) \
+	$(if $(filter patched,$(FLAVOR_OWN_$(1))),$(RECIPE_SUM) \
+	$(PSUM_$(2)) $(call hook_sum,$(2))) $(FLAVOR_WANT_$(1))
+
+define flavor_rules
+$(FLAVOR_DIR_$(1))/.want: agent-want $(FLAVOR_WANT_DEPS_$(1)) \
+    $(if $(FLAVOR_OWN_$(1)),,$(OUT)/$(2).want)
+	@mkdir -p $$(@D)
+	@{ printf '%s\n' '$(subst ','\'',$(call fwant,$(1),$(2)))'; \
+	    cat /dev/null $$(filter %.want,$$^); } > $$@.new && \
+	    { cmp -s $$@.new $$@ && rm -f $$@.new || mv $$@.new $$@; }
+ifneq ($(FLAVOR_OWN_$(1)),)
+$(FLAVOR_DIR_$(1))/.unpacked: private NAME = $(2)
+$(FLAVOR_DIR_$(1))/.unpacked: private VER = $(VER_$(2))
+$(FLAVOR_DIR_$(1))/.unpacked: private SHA = $(SHA_$(2))
+$(FLAVOR_DIR_$(1))/.unpacked: private TAR = $(TAR_$(2))
+$(FLAVOR_DIR_$(1))/.unpacked: private PATCH = \
+    $(if $(filter patched,$(FLAVOR_OWN_$(1))),$(PATCH_$(2)))
+$(FLAVOR_DIR_$(1))/.unpacked: private SRC = $(FLAVOR_DIR_$(1))/src
+$(FLAVOR_DIR_$(1))/.unpacked: $(FLAVOR_DIR_$(1))/.want | $(TAR_$(2)) \
+    $(TOOLS_OK) $(FLAVOR_ORDER_$(1))
+	rm -f $$@
+	$(if $(filter patched,$(FLAVOR_OWN_$(1))),$$(LIB_SRC),$$(LIB_EXTRACT))
+	cp $$< $$@
+$(FLAVOR_DIR_$(1))/.configured: $(FLAVOR_DIR_$(1))/.unpacked
+else
+$(FLAVOR_DIR_$(1))/.configured: $(FLAVOR_DIR_$(1))/.want | \
+    $(OUT)/$(2).stamp $(FLAVOR_ORDER_$(1))
+endif
+	rm -rf $(FLAVOR_DIR_$(1))/build $$@
+	@echo "agent: configuring $(1)"
+	$$(PRE_CONFIGURE_$(1))
+	@$(FLAVOR_ENV_$(1)) meson setup $(FLAVOR_DIR_$(1))/build \
+	    $(call fsrc,$(1),$(2)) $(FLAVOR_OPTS_$(1)) \
+	    > $(FLAVOR_DIR_$(1))/setup.log 2>&1 || { echo "agent: meson" \
+	    "setup of $(1) failed: see $(FLAVOR_DIR_$(1))/setup.log" >&2; \
+	    exit 1; }
+	cp $(FLAVOR_DIR_$(1))/.want $$@
+$(FLAVOR_DIR_$(1))/.built: $(FLAVOR_DIR_$(1))/.configured \
+    $(FLAVOR_BUILD_DEPS_$(1))
+	rm -f $$@
+	@echo "agent: building $(1)"
+	@$(FLAVOR_MAKE_ENV_$(1)) ninja -C $(FLAVOR_DIR_$(1))/build \
+	    $(FLAVOR_TARGETS_$(1)) > $(FLAVOR_DIR_$(1))/build.log 2>&1 || \
+	    { echo "agent: build of $(1) failed: see" \
+	    "$(FLAVOR_DIR_$(1))/build.log" >&2; exit 1; }
+	$$(POST_BUILD_$(1))
+	cp $(FLAVOR_DIR_$(1))/.want $$@
+$(FLAVOR_DIR_$(1))/.stamp: $(FLAVOR_DIR_$(1))/.built \
+    $(FLAVOR_INSTALL_DEPS_$(1))
+	rm -f $$@
+	$(if $(value DO_INSTALL_$(1)),@echo "agent: installing $(1)")
+	$$(DO_INSTALL_$(1))
+	cp $(FLAVOR_DIR_$(1))/.want $$@
+$(1): $(FLAVOR_DIR_$(1))/.stamp
+endef
+FLAVOR_SUM := $(shell printf '%s' '$(subst ','\'',$(value flavor_rules) \
+	$(value fwant))' | sha256sum | cut -c1-16)
+$(foreach f,$(FLAVORS),$(eval $(call flavor_rules,$(f),$(FLAVOR_LIB_$(f)))))
 
 # --- virglrenderer again, for fuzz_vgfx_race ---------------------------------
 
