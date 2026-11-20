@@ -211,7 +211,7 @@ release_sign(int argc, char **argv)
 		return (1);
 	}
 	if (memcmp(pk, pinned, KEYS_SIGN_PK_LEN) != 0) {
-		warnx("%s is not %s key this swmtool pins (RELEASE_KEY)",
+		warnx("%s: not pinned %s key (RELEASE_KEY)",
 		    pub, kind != 'i' ? "release" : "installer");
 		return (1);
 	}

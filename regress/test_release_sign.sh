@@ -121,9 +121,9 @@ refused "the wrong passphrase" "the wrong passphrase" sh -c 'echo regres |
 refused "no passphrase" "no passphrase" sign -r \
     -s "$KEYS/test-release-pass.sec" -p "$KEYS/test-release.pub" \
     -v 1 -d 0 -o "$WORK/no" "$WORK/kernel" < /dev/null
-refused "-r with the installer key" "not the release key" \
+refused "-r with the installer key" "not pinned release key" \
     sign -r $I -v 1 -d 0 -o "$WORK/no" "$WORK/kernel"
-refused "-i with the release key" "not the installer key" \
+refused "-i with the release key" "not pinned installer key" \
     sign -i $R -v 1 -d 0 -o "$WORK/no" "$WORK/kernel"
 refused "the installer key's secret, the release key's public" \
     "not secret key" sign -r -s "$KEYS/test-installer.sec" \
