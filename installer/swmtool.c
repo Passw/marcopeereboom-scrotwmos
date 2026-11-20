@@ -815,7 +815,7 @@ cmd_tt(int argc, char **argv)
 		    "       swmtool tt mount|umount YYYYMMDDTHHZ\n"
 		    "       swmtool tt back YYYYMMDDTHHZ|undo\n"
 		    "       swmtool tt place DISK|nfs:IP:/EXPORT|"
-		    "smb://[USER@]IP/SHARE\n");
+		    "smb://ACCOUNT@IP/SHARE\n");
 		return (2);
 	}
 	/*

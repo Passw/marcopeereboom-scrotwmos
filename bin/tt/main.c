@@ -99,7 +99,7 @@ usage(void)
 	    "usage: tt status|on|off|take|delete|copy\n"
 	    "       tt mount|umount YYYYMMDDTHHZ\n"
 	    "       tt back YYYYMMDDTHHZ|undo\n"
-	    "       tt place DISK|nfs:IP:/EXPORT|smb://[USER@]IP/SHARE\n"
+	    "       tt place DISK|nfs:IP:/EXPORT|smb://ACCOUNT@IP/SHARE\n"
 	    "       tt restore [install option ...] ANSWER-FILE\n");
 	exit(2);
 }

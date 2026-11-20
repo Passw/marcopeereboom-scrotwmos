@@ -213,7 +213,7 @@ place_net_parse(const char *where, const char *path, uint32_t *kind,
 	char		 host[INET_ADDRSTRLEN];
 	int		 n;
 
-	*why = "not nfs:<IP>:/<export> or smb://[<user>@]<IP>/<share>";
+	*why = "not nfs:<IP>:/<export> or smb://<account>@<IP>/<share>";
 	user[0] = '\0';
 	if (strncmp(where, "nfs:", 4) == 0) {
 		*kind = KEYS_PLACE_NFS;
