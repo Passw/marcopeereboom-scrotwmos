@@ -860,11 +860,17 @@ if [ "${2:-}" = inner ]; then
 		res QPRJHOST "$(as "$Q" "$QT" prj \
 		    "$CU/ctq/roots/q3/root/etc" 0 2>&1)"
 		res QPRJKEPT "$("$QT" prj "$CU/ctq/roots/q3/root/etc")"
+		# XFS frees a removed file's blocks in the background
+		# (inodegc): a syncfs runs that first, so the count is whole.
 		as "$Q" "$SWMTOOL" ct rm q3 > "$W/q3rm.out" 2>&1
-		res QRM "$? $("$QT" quota "$CU" "$_qp")"
+		_rc=$?
+		sync -f "$CU"
+		res QRM "$_rc $("$QT" quota "$CU" "$_qp")"
 		"$SWMTOOL" ct deny ctq -f > "$W/qdeny.out" 2>&1
-		res QDENY "$? $("$QT" quota "$CU" "$_pp") $("$QT" quota "$CU" \
-		    "$_q5p")"
+		_rc=$?
+		sync -f "$CU"
+		res QDENY "$_rc $("$QT" quota "$CU" "$_pp") $("$QT" quota \
+		    "$CU" "$_q5p")"
 		umount -l "$CU"
 	else
 		res QSKIP "no XFS of a loop file here"
