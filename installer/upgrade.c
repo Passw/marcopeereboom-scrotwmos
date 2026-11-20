@@ -8718,8 +8718,8 @@ place_tap(const char *name)
  * What serves the place at: tt restore's place child on the metal
  * (at->child: it mounts the disk itself, *dfd closed); or ttvm booted
  * from tree, *dfd its disk, a network place through the user's tap or
- * byol's restore's vmnat0 (net_nat_tt_nic, the place in tt-place: the
- * caller takes it out).  0, or -1 said.
+ * byol's restore's vmnat0 (net_nat_tt_nic, the place in its kind's set:
+ * the caller takes it out).  0, or -1 said.
  */
 static int
 place_start(struct backup_vm *vm, const char *tree, const struct place_at *at,
@@ -8748,7 +8748,8 @@ place_start(struct backup_vm *vm, const char *tree, const struct place_at *at,
 		return (0);
 	}
 	if (at->kind != KEYS_PLACE_USB && at->tt != 0) {
-		nfd = net_nat_tt_nic(at->tt, ip, sizeof(ip));
+		nfd = net_nat_tt_nic(at->tt, at->kind == KEYS_PLACE_SMB, ip,
+		    sizeof(ip));
 		nip = ip;
 	} else if (at->kind != KEYS_PLACE_USB)
 		nfd = place_tap(at->tap);
@@ -10457,8 +10458,9 @@ store_root_pull(const char *mapping, const char *name, const char *mnt,
 		rc = provision_store_map(mapping, name, mnt, p.home,
 		    sizeof(p.home));
 out:
-	if (at.tt != 0 && net_nat_tt_place(at.tt, 0) != 0)
-		warn("restore: the place not out of tt-place");
+	if (at.tt != 0 && net_nat_tt_place(at.tt, at.kind == KEYS_PLACE_SMB,
+	    0) != 0)
+		warn("restore: the place not out of ttvm's set");
 	if (nat > 0) {
 		(void)kill(nat, SIGTERM);
 		(void)waitpid(nat, NULL, 0);

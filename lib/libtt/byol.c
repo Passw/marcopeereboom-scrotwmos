@@ -68,10 +68,13 @@ static int			 store_fd = -1;
 static int			 root_fd = -1;
 /*
  * The root image's key, the disk key, read from its live
- * mapping at the open (dmcrypt_key_read): locked with the rest of the
- * host (mlockall), never written anywhere.  No key, no time travel.
+ * mapping at the open (dmcrypt_key_read) into a page of its own: locked,
+ * in no core (MADV_DONTDUMP), and zeros in every child forked after
+ * (MADV_WIPEONFORK), as dom0's monitor keys are (monitor_keys.c).
+ * libtt reads it in the host alone.  No key, no time travel.
  */
-static uint8_t			 root_key[KEYS_HOME_KEY_LEN];
+static uint8_t			*root_key;
+#define ROOT_KEY_LEN		KEYS_HOME_KEY_LEN
 static struct dmcrypt		 root_dc;
 
 static uint64_t
@@ -157,7 +160,7 @@ byol_key_none(void *arg, const char *image, uint8_t *out, size_t len)
 static int
 byol_home_key(void *arg, const char *image, uint8_t *out, size_t len)
 {
-	if (len != sizeof(root_key))
+	if (len != ROOT_KEY_LEN)
 		return (-1);
 	memcpy(out, root_key, len);
 	return (0);
@@ -208,24 +211,28 @@ byol_label(void *arg, size_t i, const char **session)
 	return (SESSION_STORE_ROOT_IMG);
 }
 
-/* The box's own network: no switch to wait for, none busy. */
+/*
+ * A network place's way: the front's (net_up), none busy; with none, no
+ * job runs and libtt says so once.
+ */
 static int
 byol_vm_net(void *arg, uint32_t kind, int reach, int *busy, int *wait)
 {
 	*busy = *wait = 0;
-	return (tm_place_net(kind, 1, SESSION_REACH_FULL));
+	return (tm_place_net(kind, front->net_up == NULL || front->net_up(),
+	    SESSION_REACH_FULL));
 }
 
 static pid_t
-byol_vm_start(void *arg, int dfd, int pfd, int reach, uint32_t place,
-    int *bus)
+byol_vm_start(void *arg, int dfd, int pfd, int reach, uint32_t kind,
+    uint32_t place, int *bus)
 {
 	*bus = -1;
 	if (front->no_copy != NULL) {
 		warnx("place: %s: no copy", front->no_copy);
 		return (-1);
 	}
-	return (front->place_start(dfd, pfd, reach, place, bus));
+	return (front->place_start(dfd, pfd, reach, kind, place, bus));
 }
 
 static void
@@ -327,7 +334,18 @@ byol_root(struct dmcrypt *dc, struct tt_dev *d)
 		return (-1);
 	}
 	dc->dev = st.st_rdev;
-	if (dmcrypt_key_read(dc->name, root_key, sizeof(root_key)) != 0) {
+	if ((root_key = mmap(NULL, ROOT_KEY_LEN, PROT_READ | PROT_WRITE,
+	    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) == MAP_FAILED ||
+	    mlock(root_key, ROOT_KEY_LEN) != 0 ||
+	    madvise(root_key, ROOT_KEY_LEN, MADV_DONTDUMP) != 0 ||
+	    madvise(root_key, ROOT_KEY_LEN, MADV_WIPEONFORK) != 0) {
+		warn("the root's key: its page");
+		if (root_key != MAP_FAILED)
+			(void)munmap(root_key, ROOT_KEY_LEN);
+		root_key = NULL;
+		return (-1);
+	}
+	if (dmcrypt_key_read(dc->name, root_key, ROOT_KEY_LEN) != 0) {
 		warnx("the root's key is not in its mapping");
 		return (-1);
 	}
@@ -365,7 +383,8 @@ tt_byol_open(const struct tt_byol *b)
 	}
 	tt_off_none(t);
 	if (byol_root(&root_dc, &d) != 0 || tt_home_add(t, &d) != 0) {
-		explicit_bzero(root_key, sizeof(root_key));
+		if (root_key != NULL)
+			explicit_bzero(root_key, ROOT_KEY_LEN);
 		warnx("the root is not a store's image: no time travel");
 		return (NULL);
 	}
@@ -762,5 +781,6 @@ tt_byol_close(struct tt *t)
 		(void)poll(NULL, 0, 200);
 	}
 	tt_stop(t);
-	explicit_bzero(root_key, sizeof(root_key));
+	if (root_key != NULL)
+		explicit_bzero(root_key, ROOT_KEY_LEN);
 }

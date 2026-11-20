@@ -33,6 +33,8 @@
 #include <sys/time.h>
 #include <sys/un.h>
 
+#include <net/if.h>		/* if_nametoindex */
+
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -46,8 +48,7 @@
 
 #define TTD_READ_MS	2000	/* a client's message, whole */
 /* A message: its command, a place's password and an SMB account's. */
-#define TTD_MSG		(TTD_LINE + KEYS_WORLD_PASS_MAX + \
-			    KEYS_PLACE_PASS_MAX + 3)
+#define TTD_MSG		(TTD_LINE + 2 * KEYS_PLACE_PASS_MAX + 3)
 
 static volatile sig_atomic_t	quit;
 
@@ -56,17 +57,19 @@ static volatile sig_atomic_t	quit;
  * half, as dom0's monitor starts it, from the byol tree (its swm-vmm and
  * the signed index's ttvm blob).  /dev/kvm opened at ttd's start;
  * without it no copy runs, and none falls back to one on the box.
- * ttd_tt: the network place in vmnat's tt-place while a job runs, 0 none.
+ * ttd_tt: the network place in vmnat's set while a job runs (ttd_smb its
+ * kind's), 0 none.
  */
 #define TTD_TREE	"/" INSTALL_BYOL_TREE
 static uint32_t			ttd_tt;
+static int			ttd_smb;
 
-/* A place's address out of tt-place: ttvm reaches it no more. */
+/* A place's address out of its set: ttvm reaches it no more. */
 static void
 ttd_tt_out(void)
 {
-	if (ttd_tt != 0 && net_nat_tt_place(ttd_tt, 0) != 0)
-		warn("ttd: place: its address not out of tt-place");
+	if (ttd_tt != 0 && net_nat_tt_place(ttd_tt, ttd_smb, 0) != 0)
+		warn("ttd: place: its address not out of ttvm's set");
 	ttd_tt = 0;
 }
 
@@ -77,7 +80,8 @@ ttd_tt_out(void)
  * its pid, or -1 said.
  */
 static pid_t
-ttd_vm_start(int dfd, int pfd, int reach, uint32_t place, int *bus)
+ttd_vm_start(int dfd, int pfd, int reach, uint32_t kind, uint32_t place,
+    int *bus)
 {
 	struct backup_vm	vm;
 	char			err[256], ip[64];
@@ -85,7 +89,8 @@ ttd_vm_start(int dfd, int pfd, int reach, uint32_t place, int *bus)
 
 	*bus = -1;
 	if (place != 0) {
-		if ((nfd = net_nat_tt_nic(place, ip, sizeof(ip))) < 0)
+		ttd_smb = kind == KEYS_PLACE_SMB;
+		if ((nfd = net_nat_tt_nic(place, ttd_smb, ip, sizeof(ip))) < 0)
 			return (-1);
 		ttd_tt = place;
 	}
@@ -104,7 +109,15 @@ ttd_vm_start(int dfd, int pfd, int reach, uint32_t place, int *bus)
 	return (vm.pid);
 }
 
-/* ttvm's end, the job's: its place out of tt-place. */
+/* ttvm's way to a network place: vmnat0, its ttvm chains laid. */
+static int
+ttd_net_up(void)
+{
+	return (if_nametoindex(VMNAT_BR) != 0 &&
+	    net_nat_bridge_tt_laid() == 1);
+}
+
+/* ttvm's end, the job's: its place out of its set. */
 static void
 ttd_vm_end(void)
 {
@@ -215,6 +228,7 @@ main(int argc, char *argv[])
 	struct tt_byol		b = {
 		.place_start = ttd_vm_start,
 		.place_end = ttd_vm_end,
+		.net_up = ttd_net_up,
 		.quit = &quit,
 	};
 	struct sigaction	sa;
@@ -231,6 +245,9 @@ main(int argc, char *argv[])
 	/* One writer: a bare tt holds it while it runs (bin/tt). */
 	if (tt_byol_lock() != 0)
 		errx(1, "ttd: %s: a tt runs", TT_LOCK);
+	/* An earlier ttd's places out of ttvm's sets: none reached now. */
+	if (if_nametoindex(VMNAT_BR) != 0 && net_nat_tt_flush() != 0)
+		warn("ttd: ttvm's place sets not emptied");
 	/* No KVM: no copy to a place, ever; the points go on. */
 	if ((fd = open("/dev/kvm", O_RDWR | O_CLOEXEC)) >= 0)
 		(void)close(fd);

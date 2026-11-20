@@ -34,20 +34,12 @@
 struct tt_child {
 	pid_t	pid[TT_CHILD_JOBS];	/* -1: none, or its job given */
 	int	ctl[TT_CHILD_JOBS];	/* the job's way in, the host's end */
+	/*
+	 * Its pidfd, the end's: reaped by it, never by a pid another wait
+	 * (the host's waitpid(-1)) may have taken and the kernel given again.
+	 */
+	int	pfd[TT_CHILD_JOBS];
 };
-
-/*
- * A place's half readied before any job: memory locked, not dumpable,
- * dead with its caller.  0, or -1 said.
- */
-int	tt_place_harden(void);
-/*
- * The job served on bus in a mount namespace of its own: the place disk
- * disk ("" a network place's), the point point (-1 none), then the
- * place unmounted.  No return.
- */
-void	tt_place_serve(int bus, const char *disk, int point)
-	    __attribute__((__noreturn__));
 
 /* The children forked, each waiting for its job.  0, or -1 said. */
 int	tt_child_fork(struct tt_child *);

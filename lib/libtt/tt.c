@@ -395,7 +395,8 @@ struct tt {
 	struct tt_host		host;
 	int			points_conf;	/* dom0.conf's points line */
 	int			off_none;	/* tt_off_none: off: no points */
-	struct tt_home		homes[TT_IMAGES]; /* the share last */
+	/* The share last. */
+	struct tt_home		homes[TT_IMAGES];
 	struct tt_seen		seen[TT_SEEN];
 	size_t			seen_next;	/* the slot taken when full */
 	struct tt_place		place;
@@ -1671,8 +1672,8 @@ monitor_place_launch(struct tt *t, struct tt_home *h, struct place_job *j,
 	pid_t		pid;
 
 	(void)place_net_host(&j->rec, &place);
-	pid = t->host.vm_start(t->host.arg, *dfd, j->point_fd, reach, place,
-	    &bus);
+	pid = t->host.vm_start(t->host.arg, *dfd, j->point_fd, reach,
+	    j->rec.kind, place, &bus);
 	if (*dfd >= 0) {
 		(void)close(*dfd);
 		*dfd = -1;

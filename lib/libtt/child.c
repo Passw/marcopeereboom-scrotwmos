@@ -31,6 +31,7 @@
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 
 #include <err.h>
@@ -109,8 +110,12 @@ child_take(int ctl)
 	return (fds[0]);
 }
 
-int
-tt_place_harden(void)
+/*
+ * A place's half readied before any job: memory locked, not dumpable,
+ * dead with its caller.  0, or -1 said.
+ */
+static int
+child_harden(void)
 {
 	(void)signal(SIGTERM, SIG_DFL);
 	(void)signal(SIGINT, SIG_DFL);
@@ -145,18 +150,6 @@ child_serve(int bus)
 	_exit(0);
 }
 
-void
-tt_place_serve(int bus, const char *disk, int point)
-{
-	if ((size_t)snprintf(child_disk, sizeof(child_disk), "%s", disk) >=
-	    sizeof(child_disk)) {
-		warnx("place child: %s: not a disk's name", disk);
-		_exit(1);
-	}
-	child_point = point;
-	child_serve(bus);
-}
-
 /* The child's body: no return. */
 static void
 child_run(int ctl)
@@ -173,7 +166,7 @@ child_run(int ctl)
 	    dup2(nul, STDIN_FILENO) != STDIN_FILENO)
 		_exit(1);
 	(void)close(nul);
-	if (tt_place_harden() != 0)
+	if (child_harden() != 0)
 		_exit(1);
 	if ((bus = child_take(ctl)) < 0)
 		_exit(0);
@@ -190,6 +183,7 @@ tt_child_fork(struct tt_child *c)
 	for (i = 0; i < TT_CHILD_JOBS; i++) {
 		c->pid[i] = -1;
 		c->ctl[i] = -1;
+		c->pfd[i] = -1;
 	}
 	for (i = 0; i < TT_CHILD_JOBS; i++) {
 		if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0,
@@ -208,6 +202,10 @@ tt_child_fork(struct tt_child *c)
 			goto fail;
 		}
 		c->ctl[i] = sv[0];
+		if ((c->pfd[i] = (int)syscall(SYS_pidfd_open, c->pid[i], 0)) < 0) {
+			warn("place child: pidfd");
+			goto fail;
+		}
 	}
 	return (0);
 fail:
@@ -272,6 +270,9 @@ tt_child_job(struct tt_child *c, int dfd, int pfd, int *bus)
 	c->ctl[i] = -1;
 	pid = c->pid[i];
 	c->pid[i] = -1;
+	/* Its job's: the host reaps it (libtt's waitpid). */
+	(void)close(c->pfd[i]);
+	c->pfd[i] = -1;
 	/*
 	 * Not taken: the child is gone (EPIPE), or ends at the close; either
 	 * way tt_byol_reap's waitpid reaps it, so no kill of a pid reaped.
@@ -288,15 +289,20 @@ tt_child_job(struct tt_child *c, int dfd, int pfd, int *bus)
 void
 tt_child_end(struct tt_child *c)
 {
-	size_t	i;
+	siginfo_t	si;
+	size_t		i;
 
 	for (i = 0; i < TT_CHILD_JOBS; i++) {
 		if (c->ctl[i] >= 0)
 			(void)close(c->ctl[i]);
 		c->ctl[i] = -1;
-		/* Already reaped (tt_byol_reap): ECHILD, nothing to do. */
-		if (c->pid[i] > 0)
-			(void)waitpid(c->pid[i], NULL, 0);
+		/* Given no job: its ctl's end ends it; reaped by its pidfd. */
+		if (c->pfd[i] >= 0) {
+			(void)waitid((idtype_t)P_PIDFD, (id_t)c->pfd[i], &si,
+			    WEXITED);
+			(void)close(c->pfd[i]);
+		}
+		c->pfd[i] = -1;
 		c->pid[i] = -1;
 	}
 }

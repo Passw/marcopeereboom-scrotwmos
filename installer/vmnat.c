@@ -44,9 +44,9 @@
  * a container's from its own port -- so no guest takes another's
  * address, forward or the gateway's; a guest not pinned yet sends
  * nothing through.  ttvm, byol's time travel VM (vm.h VMNAT_TTVM), is
- * pinned always, and its own chains (net_nat_bridge_tt) let it reach a
- * place in tt-place on NFS's or SMB's port alone, ttd putting the place
- * in for a job's time.
+ * pinned always, and its own chains (net_nat_bridge_tt) let it reach an
+ * NFS place in tt-nfs on 2049 alone and an SMB place in tt-smb on 445
+ * alone, ttd putting the place in for a job's time.
  * No DHCP: swmtool vm create picks each guest's address and seeds it,
  * the gateway its resolver.  A VM's run step makes its taps, as root,
  * by their names (net_tap_vm_name), ports of VMNAT_BR or lan0, and hands

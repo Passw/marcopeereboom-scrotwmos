@@ -95,7 +95,8 @@
 #	      last forward reached
 #   ttvm      T on vmnat0 as ttd's ttvm (swmq5357bf0, 02:00:0a:53:57:bf,
 #	      .191): the LAN host's 2049 reached only once 192.0.2.2 is in
-#	      tt-place (nat_ensure -t), its 2050 not; the host, its 2049
+#	      tt-nfs (nat_ensure -t), its 2050 and 445 not, an SMB place's
+#	      445 in tt-smb; the host, its 2049
 #	      and a ping, none; H none; from .7, none; after the table's
 #	      flush and the heal, the set empty: the place not reached
 #   fail      a new vmnat whose lay fails (bridge-in another hook's):
@@ -1053,19 +1054,24 @@ if [ "${2:-}" = inner ]; then
 	    at "$T" ip link set lo up &&
 	    at "$T" ip addr add 10.83.87.191/24 dev tt0 &&
 	    at "$T" ip route add default via 10.83.87.1 || setup_no
-	for _p in 2049 2050; do
+	for _p in 2049 2050 445; do
 		at "$O" "$B/bulk_serve" 0.0.0.0 $_p 5 120 > "$W/tt$_p.out" 2>&1 &
 		PIDS="$PIDS $!"
 	done
 	"$B/bulk_serve" 0.0.0.0 2049 5 120 > "$W/tthost.out" 2>&1 &
 	PIDS="$PIDS $!"
-	# Its place not in the set: none reached; then put there, as ttd
-	# puts its place for a job: its NFS port reached, its other not.
+	# Its place not in the set: none reached; then put there as an NFS
+	# place, as ttd puts its place for a job: its NFS port reached, its
+	# SMB port and another not; then as an SMB place too: its 445.
 	echo "TT_NONE='$(tt_probe 2049)'" >> "$W/res"
-	"$B/nat_ensure" -t add 192.0.2.2
+	"$B/nat_ensure" -t add nfs 192.0.2.2
 	echo "TT_ADD=$?" >> "$W/res"
 	echo "TT_PLACE='$(tt_probe 2049)'" >> "$W/res"
 	echo "TT_PORT='$(tt_probe 2050)'" >> "$W/res"
+	echo "TT_KIND='$(tt_probe 445)'" >> "$W/res"
+	"$B/nat_ensure" -t add smb 192.0.2.2
+	echo "TT_SMB='$(tt_probe 445)'" >> "$W/res"
+	"$B/nat_ensure" -t del smb 192.0.2.2
 	# The host: nothing, its listener and a ping of the gateway neither;
 	# another guest on the bridge (H) neither: its port to no other.
 	echo "TT_HOST='$(tt_probe 2049 10.83.87.1)'" >> "$W/res"
@@ -1103,7 +1109,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=73
+PLAN=74
 
 [ "$(id -u)" = 0 ] || skip "not root"
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
@@ -1401,11 +1407,15 @@ _f=${FL_FLAGS:-0x1}
 _ok="NETPROBE n TCP-OK"
 [ -n "${TT_NONE:-}" ] && [ "${TT_NONE:-}" != "$_ok" ] &&
     [ "${TT_ADD:-}" = 0 ] && [ "${TT_PLACE:-}" = "$_ok" ] &&
-    pass "ttvm: its place's 2049 reached once in tt-place, not before" ||
+    pass "ttvm: its place's 2049 reached once in its set, not before" ||
     fail "ttvm: before ${TT_NONE:-?}, add ${TT_ADD:-?}, in ${TT_PLACE:-?}"
 [ -n "${TT_PORT:-}" ] && [ "${TT_PORT:-}" != "$_ok" ] &&
     pass "ttvm: another port of its place: dropped" ||
     fail "ttvm: its place's 2050 ${TT_PORT:-?}"
+[ -n "${TT_KIND:-}" ] && [ "${TT_KIND:-}" != "$_ok" ] &&
+    [ "${TT_SMB:-}" = "$_ok" ] &&
+    pass "ttvm: an NFS place's 445 dropped; an SMB place's reached" ||
+    fail "ttvm: an NFS place's 445 ${TT_KIND:-?}, an SMB's ${TT_SMB:-?}"
 [ -n "${TT_HOST:-}" ] && [ "${TT_HOST:-}" != "$_ok" ] &&
     [ "${TT_GW:-}" != yes ] &&
     pass "ttvm: the host: nothing, its 2049 and a ping neither" ||

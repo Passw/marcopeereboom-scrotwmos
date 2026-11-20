@@ -329,19 +329,22 @@ int	net_nat_bridge_tt(const char *br, uint32_t tt, const char *ttp);
 /* net_nat_bridge_tt's rules there, each of them: 1, 0, or -1. */
 int	net_nat_bridge_tt_laid(void);
 /*
- * A place's address addr (host order) put in tt-place (add 1) or taken
- * out of it (0; nothing when not there): ttvm reaches it while a job
- * runs.  0, or -1.
+ * A place's address addr (host order) put in ttvm's set for its kind
+ * (smb 1: tt-smb, on 445; 0: tt-nfs, on 2049), add 1, or taken out of
+ * it (0; nothing when not there): ttvm reaches it, on that port alone,
+ * while a job runs.  0, or -1.
  */
-int	net_nat_tt_place(uint32_t addr, int add);
+int	net_nat_tt_place(uint32_t addr, int smb, int add);
+/* Both sets emptied (ttd's start: an earlier ttd's places out).  0, -1. */
+int	net_nat_tt_flush(void);
 /*
- * ttvm's NIC for a network place, place (host order): its tap on
- * VMNAT_BR (its own address's, VMNAT_TTVM), the place put in tt-place,
- * so vmnat's chains let ttvm reach it on NFS's or SMB's port alone; the
- * kernel's ip= into ip.  The tap's fd, or -1 said (no VMNAT_BR: no
+ * ttvm's NIC for a network place, place (host order; smb its kind):
+ * its tap on VMNAT_BR (its own address's, VMNAT_TTVM), the place put in
+ * its kind's set (net_nat_tt_place), so vmnat's chains let ttvm reach
+ * it on that kind's port alone; the kernel's ip= into ip.  The tap's fd, or -1 said (no VMNAT_BR: no
  * network copy).  The caller takes the place out (net_nat_tt_place).
  */
-int	net_nat_tt_nic(uint32_t place, char *ip, size_t len);
+int	net_nat_tt_nic(uint32_t place, int smb, char *ip, size_t len);
 
 /*
  * The generation of sets the pins' rules name now, 0 or 1; -1 when none

@@ -129,14 +129,14 @@ struct tt_host {
 	/*
 	 * ttvm: its network for a place of kind (TM_NET_*), *busy
 	 * while its last port is held, *wait while the path is not ready;
-	 * started on dfd and pfd, a network place's address place (host
-	 * order; 0, a disk's), its bus in *bus (a pid, or -1 said); its end:
+	 * started on dfd and pfd, a network place's kind (KEYS_PLACE_*) and
+	 * address place (host order; 0, a disk's), its bus in *bus (a pid, or -1 said); its end:
 	 * reaped (child the copy child's still there), or the job's.
 	 */
 	int			(*vm_net)(void *, uint32_t kind, int reach,
 				    int *busy, int *wait);
 	pid_t			(*vm_start)(void *, int dfd, int pfd, int reach,
-				    uint32_t place, int *bus);
+				    uint32_t kind, uint32_t place, int *bus);
 	void			(*vm_reaped)(void *, int child);
 	void			(*vm_end)(void *);
 };
@@ -197,8 +197,8 @@ struct tt_dev {
  * A container session's root (doc/design-points-later.md, D), past the
  * share: slot TT_ROOT_SLOT(i) for the session in slot i.  Its points and
  * record are its label's ("root:" and the label, the directory's name,
- * which no session's can be), not a session's.  One session maps a root at a time: dmcrypt_open's
- * flock refuses a second.
+ * which no session's can be), not a session's.  One session maps a root
+ * at a time: dmcrypt_open's flock refuses a second.
  */
 #define TT_ROOT_SLOT(i)	(TT_HOMES + 1 + (i))
 #define TT_IMAGES	(2 * TT_HOMES + 1)

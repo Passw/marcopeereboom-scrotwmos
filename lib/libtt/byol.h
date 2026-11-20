@@ -39,8 +39,13 @@
 struct tt_byol {
 	/* libtt's vm_start and vm_end (tt.h): the place's half started. */
 	pid_t			(*place_start)(int dfd, int pfd, int reach,
-				    uint32_t place, int *bus);
+				    uint32_t kind, uint32_t place, int *bus);
 	void			(*place_end)(void);
+	/*
+	 * 1: a network place's way there is up (ttd's: vmnat0, its ttvm
+	 * chains laid); NULL: always (the bare tt's own network).
+	 */
+	int			(*net_up)(void);
 	/* NULL: copies run; else why none does, said in the status. */
 	const char		*no_copy;
 	/* 1: points and copies only when asked (tt_host on_demand). */

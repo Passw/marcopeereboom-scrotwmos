@@ -648,7 +648,7 @@ struct session_config {
 	/*
 	 * ttvm (doc/design-timemachine-place.md, D20): the
 	 * monitor's own VM, made by session_backup_config alone: the signed
-	 * "backup" image, -p, the place's disk (-b; 0 for a network place)
+	 * "ttvm" image, -p, the place's disk (-b; 0 for a network place)
 	 * and the point (-r; 0 for a scrub), both opened by the monitor and
 	 * still its own after the launch, and the idle I/O class.  No config
 	 * file, command line or bus message sets them.
@@ -960,7 +960,7 @@ int	session_gpufw_open(const char *root, struct session_config *cfg,
  * code as the trunk's: TTVM_NAME, a VM, uid and gid TTVM_UID,
  * TTVM_RAM, one vCPU, memory.max TTVM_RAM + TTVM_VMM_MEM,
  * cpu.weight TTVM_CPU_WEIGHT, the idle I/O class, no share, the
- * "backup" blob and -p, place its place's disk (0 none) and point its
+ * "ttvm" blob and -p, place its place's disk (0 none) and point its
  * point (0 none), and a bus that takes no descriptor either way.  reach
  * 0: no network (a USB place); else, an NFS or SMB place's, a
  * port on the net VM's switch, tag NET_TAG_BACKUP, of that reach (the

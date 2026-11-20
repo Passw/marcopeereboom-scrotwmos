@@ -535,7 +535,8 @@ net_args(const struct backup_mount *m, char *src, size_t slen,
 			return (BACKUP_BAD);
 		/* No comma in a field: it would be another option. */
 		if (strchr(m->user, ',') != NULL ||
-		    strchr(m->pass, ',') != NULL || strchr(m->addr, ',') != NULL)
+		    strchr(m->pass, ',') != NULL ||
+		    strchr(m->addr, ',') != NULL)
 			return (BACKUP_BAD);
 		rc = snprintf(opts, olen, "ip=%s,username=%s,password=%s,"
 		    "vers=3.1.1,cache=none,actimeo=0", ip, m->user, m->pass);

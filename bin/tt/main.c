@@ -82,7 +82,8 @@ tt_signal(int sig)
 }
 
 static pid_t
-tt_place_start(int dfd, int pfd, int reach, uint32_t place, int *bus)
+tt_place_start(int dfd, int pfd, int reach, uint32_t kind, uint32_t place,
+    int *bus)
 {
 	return (tt_child_job(&child, dfd, pfd, bus));
 }
@@ -114,7 +115,8 @@ usage(void)
 static void
 tt_restore(int argc, char *argv[])
 {
-	static char	  sw[] = TT_SWMTOOL, in[] = "install", om[] = "--on-metal";
+	static char	  sw[] = TT_SWMTOOL, in[] = "install";
+	static char	  om[] = "--on-metal";
 	char		**av;
 	int		  i;
 
@@ -301,6 +303,11 @@ tt_do(struct tt *t, const char *verb, char *cmd, int smb)
 	int	rc = 0;
 
 	tt_run(t);
+	/* A signal ends the run: no command after it. */
+	if (quit) {
+		printf("refused: stopped by a signal\n");
+		return (1);
+	}
 	if (strcmp(verb, "copy") != 0)
 		rc = tt_byol_do(t, stdout, cmd, pass, smb ? cred : NULL) != 0;
 	tt_run(t);
