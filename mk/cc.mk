@@ -20,10 +20,12 @@
 # environment says; TREE_LEVEL carries it to a sub-make apart from what
 # the parent's Makefile appended to CFLAGS, since an environment variable
 # is passed on with its appended value.  A file of ours is STRICT and
-# TREE_FLAGS, together TREE_CFLAGS; a vendored file is -w and TREE_BASE,
-# the level and TREE_FLAGS.  BUILDDIR is absolute: a dependency file
-# (-MMD) names its target as make names it, from the directory or from
-# the top.  PKG_CONFIG is the
+# TREE_FLAGS, together TREE_CFLAGS, with BANNED: a call OpenBSD's libc
+# warns of at link an error (lib/libcompat/banned.h), the header's sum
+# in the command so an edit to it remakes every file it is forced into.
+# A vendored file is -w and TREE_BASE, the level and TREE_FLAGS.
+# BUILDDIR is absolute: a dependency file (-MMD) names its target as
+# make names it, from the directory or from the top.  PKG_CONFIG is the
 # pkg-config a build asks about a library: the host's, or with DOM0 set
 # (the top Makefile's musl build passes it) the dom0's, which answers
 # from that dom0's prefixes first, its wlroots, then the prefix, and from
@@ -45,7 +47,10 @@ STRICT = -Wall -Wextra -Werror -Wshadow -Wstrict-prototypes \
 	-Wwrite-strings -Wno-unused-parameter
 TREE_FLAGS = -ffunction-sections -fdata-sections -fno-omit-frame-pointer \
 	-I$(TOP)
-TREE_CFLAGS = $(STRICT) $(TREE_FLAGS)
+BANNED_H = $(TOP)/lib/libcompat/banned.h
+BANNED = -include $(BANNED_H) \
+	-DBANNED_SUM=$(call once,BANNED_SUM,cksum < $(BANNED_H) | cut -d" " -f1)
+TREE_CFLAGS = $(STRICT) $(TREE_FLAGS) $(BANNED)
 TREE_BASE = $(TREE_LEVEL) $(TREE_FLAGS)
 BUILDDIR ?= $(TOP)/build
 override BUILDDIR := $(abspath $(BUILDDIR))

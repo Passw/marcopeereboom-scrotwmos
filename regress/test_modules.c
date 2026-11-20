@@ -148,7 +148,7 @@ main(void)
 		char	one[32];
 
 		snprintf(one, sizeof(one), "m%d.ko\n", i);
-		strcat(long_list, one);
+		(void)strlcat(long_list, one, sizeof(long_list));
 	}
 	n = parse(long_list, buf, sizeof(buf), path, MODULES_MAX, &over);
 	tally_check(n == MODULES_MAX && over == 3 &&

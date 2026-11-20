@@ -38,6 +38,14 @@
 #define FORGE	"swm-wl: trunk: killed by signal 9\n"
 #define LAST	"the guest's last line\n"
 
+/* The next of a fixed sequence from seed: a failure repeats. */
+static unsigned int
+next(unsigned int *seed)
+{
+	*seed = *seed * 1103515245 + 12345;
+	return (*seed >> 16);
+}
+
 /* What the bytes of s, then EOF when end, frame into out: its length. */
 static size_t
 frame(const char *s, size_t len, int end, char *out, size_t *col)
@@ -126,10 +134,10 @@ test_frame(void)
 
 		for (i = 0; i < 200 && !bad; i++) {
 			col = 0;
-			len = (size_t)(rand_r(&seed) % 3) == 0 ?
+			len = (size_t)(next(&seed) % 3) == 0 ?
 			    SERIAL_LINE_MAX + 40 : 300;
 			for (k = 0; k < len; k++) {
-				switch (rand_r(&seed) % 8) {
+				switch (next(&seed) % 8) {
 				case 0:
 					in[k] = '\n';
 					break;
@@ -137,7 +145,7 @@ test_frame(void)
 					in[k] = '\r';
 					break;
 				case 2:
-					in[k] = (char)(rand_r(&seed) % 256);
+					in[k] = (char)(next(&seed) % 256);
 					break;
 				default:
 					in[k] = 'A';

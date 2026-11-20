@@ -2247,7 +2247,8 @@ test_sleep_why(void)
 	check(w.n == 1 &&
 	    strcmp(w.line[0], "woken by irq 9 (acpi, gpe 6D) after 3 s") == 0,
 	    "sleep: woke after 3 s: the gpe alone");
-	(void)unlink(strcat(strcpy(buf, sysr), "/power/pm_wakeup_irq"));
+	(void)snprintf(buf, sizeof(buf), "%s/power/pm_wakeup_irq", sysr);
+	(void)unlink(buf);
 	mon_sleep_why(sysr, procr, &st, &af, 1, 0, 0, &w);
 	check(w.n == 1 && strcmp(w.line[0],
 	    "slept 0 s (gpe 6D: 0000:00:14.3)") == 0,

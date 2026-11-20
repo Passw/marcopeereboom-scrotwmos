@@ -63,7 +63,7 @@ main(int argc, char *argv[])
 		say(argv[1], "TIMEOUT\n");
 		return (1);
 	}
-	(void)strncpy(comm, "?", sizeof(comm));
+	(void)strlcpy(comm, "?", sizeof(comm));
 	(void)snprintf(path, sizeof(path), "/proc/%d/comm", (int)si.si_pid);
 	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) >= 0) {
 		if ((len = read(fd, comm, sizeof(comm) - 1)) > 0)

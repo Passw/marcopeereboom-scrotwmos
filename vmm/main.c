@@ -211,9 +211,8 @@ parse_slotdev(const char *s, int *rfd, int *ffd, int *efd)
 	char	 b[64], *f[4], *p;
 	int	 i, n;
 
-	if (strlen(s) >= sizeof(b))
+	if (strlcpy(b, s, sizeof(b)) >= sizeof(b))
 		errx(VMM_EXIT_FAILURE, "-Y %s: not n:rfd:ffd:efd", s);
-	strcpy(b, s);
 	for (i = 0, p = b; i < 4; i++) {
 		f[i] = p;
 		if ((p = strchr(p, ':')) != NULL)

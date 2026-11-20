@@ -1397,9 +1397,9 @@ $(B)/test_session_ns: test_session_ns.c root_store.h $(LIBSESSION) $(LIBBUS) $(L
 # A fuzzer is its own source, built with the sources it names on a line
 # of its own and FUZZ_CFLAGS, its own flags as a private variable there.
 # One with a link of its own keeps its own recipe.  On the tree's base,
-# then -O1, the sanitizers' level; not STRICT: LLVMFuzzerTestOneInput is
-# libFuzzer's, with no prototype.
-FUZZ_FLAGS = $(TREE_BASE) -O1 -fsanitize=fuzzer,address,undefined \
+# then -O1, the sanitizers' level, and BANNED; not STRICT:
+# LLVMFuzzerTestOneInput is libFuzzer's, with no prototype.
+FUZZ_FLAGS = $(TREE_BASE) $(BANNED) -O1 -fsanitize=fuzzer,address,undefined \
 	-fno-sanitize-recover=undefined -pthread
 $(B)/fuzz_%: private cmd_cc = clang $(FUZZ_FLAGS) $(FUZZ_CFLAGS) -o $@ $(filter %.c %.o,$^)
 $(B)/fuzz_%: fuzz_%.c FORCE | $(B)

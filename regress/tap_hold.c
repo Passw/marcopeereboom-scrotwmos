@@ -43,7 +43,9 @@ main(int argc, char **argv)
 	if ((fd = open("/dev/net/tun", O_RDWR | O_CLOEXEC)) == -1)
 		err(1, "/dev/net/tun");
 	memset(&ifr, 0, sizeof(ifr));
-	(void)strncpy(ifr.ifr_name, argv[1], sizeof(ifr.ifr_name) - 1);
+	if (strlcpy(ifr.ifr_name, argv[1], sizeof(ifr.ifr_name)) >=
+	    sizeof(ifr.ifr_name))
+		errx(2, "%s: name too long", argv[1]);
 	ifr.ifr_flags = IFF_TAP | IFF_NO_PI;
 	if (ioctl(fd, TUNSETIFF, &ifr) == -1)
 		err(1, "TUNSETIFF %s", argv[1]);
