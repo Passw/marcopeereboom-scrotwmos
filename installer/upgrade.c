@@ -1312,16 +1312,34 @@ as_root(const char *verb, const char *why)
 static int	esp_ask = 1;
 
 /*
+ * The install whose keys.wrap the ESP open at fd holds: byol's
+ * (KEYS_BYOL_DIR), dom0's (the root's), or neither.
+ */
+#define ESP_NONE	0
+#define ESP_DOM0	1
+#define ESP_BYOL	2
+static int
+esp_install(int fd)
+{
+	if (faccessat(fd, KEYS_BYOL_DIR "/" PROVISION_WRAP_NAME, F_OK,
+	    AT_SYMLINK_NOFOLLOW) == 0)
+		return (ESP_BYOL);
+	if (faccessat(fd, PROVISION_WRAP_NAME, F_OK, AT_SYMLINK_NOFOLLOW) ==
+	    0)
+		return (ESP_DOM0);
+	return (ESP_NONE);
+}
+
+/*
  * The kind of install on the ESP part, for esp_pick's list: its own
- * mount namespace in a child, the ESP read-only at UPGRADE_EFI, byol's
- * keys.wrap (KEYS_BYOL_DIR) or dom0's (the root's); "-" with neither or
- * unread.
+ * mount namespace in a child, the ESP read-only at UPGRADE_EFI,
+ * esp_install's; "-" with neither or unread.
  */
 static const char *
 esp_kind(const char *part, void *arg)
 {
 	pid_t	pid;
-	int	st, fd, k = 0;
+	int	st, fd, k = ESP_NONE;
 
 	(void)arg;
 	(void)fflush(NULL);
@@ -1335,12 +1353,7 @@ esp_kind(const char *part, void *arg)
 			_exit(0);
 		if ((fd = open(UPGRADE_EFI, O_RDONLY | O_DIRECTORY |
 		    O_CLOEXEC)) >= 0) {
-			if (faccessat(fd, KEYS_BYOL_DIR "/" PROVISION_WRAP_NAME,
-			    F_OK, AT_SYMLINK_NOFOLLOW) == 0)
-				k = 2;
-			else if (faccessat(fd, PROVISION_WRAP_NAME, F_OK,
-			    AT_SYMLINK_NOFOLLOW) == 0)
-				k = 1;
+			k = esp_install(fd);
 			(void)close(fd);
 		}
 		(void)umount2(UPGRADE_EFI, UMOUNT_NOFOLLOW);
@@ -1349,8 +1362,8 @@ esp_kind(const char *part, void *arg)
 	while (waitpid(pid, &st, 0) < 0)
 		if (errno != EINTR)
 			return ("-");
-	k = WIFEXITED(st) ? WEXITSTATUS(st) : 0;
-	return (k == 2 ? "byol" : k == 1 ? "dom0" : "-");
+	k = WIFEXITED(st) ? WEXITSTATUS(st) : ESP_NONE;
+	return (k == ESP_BYOL ? "byol" : k == ESP_DOM0 ? "dom0" : "-");
 }
 
 /*
@@ -3215,7 +3228,35 @@ totp_usage(void)
 {
 	fprintf(stderr, "usage: swmtool totp on | off "
 	    "[--passwords file] [--esp dev]\n"
-	    "                    [--stub path|url] [release]\n");
+	    "                    [--stub path|url] [release]\n"
+	    "       byol: swmtool totp on | off [--esp dir]\n");
+}
+
+/*
+ * Whose codes: byol's when its ESP is mounted at esp, a directory, or
+ * at PREBOOT_ESP with no --esp; dom0's for a device, or with no byol ESP
+ * mounted (the stick).  1 byol, 0 dom0, or -1 said.
+ */
+static int
+totp_byol(const char *esp)
+{
+	const char	*dir = esp != NULL ? esp : PREBOOT_ESP;
+	int		 fd, k;
+
+	if (esp != NULL && strchr(esp, '/') == NULL)
+		return (0);
+	if ((fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+		if ((esp == NULL && errno == ENOENT) || errno == ENOTDIR)
+			return (0);
+		warn("totp: %s", dir);
+		return (-1);
+	}
+	k = esp_install(fd);
+	(void)close(fd);
+	if (esp == NULL || k == ESP_BYOL)
+		return (k == ESP_BYOL);
+	warnx("totp: %s: no byol keys.wrap", esp);
+	return (-1);
 }
 
 /*
@@ -3264,9 +3305,12 @@ totp_with(int what, const char *esp, const char *rel, const char *sgiven,
 			goto out;
 		}
 	}
-	if (as_root("totp", "it mounts ESP") != 0 ||
-	    (esp = esp_of("totp", esp, dev, &efi)) == NULL)
+	if ((esp = esp_of("totp", esp, dev, &efi)) == NULL)
 		goto out;
+	if (strcmp(esp_kind(esp, NULL), "byol") == 0) {
+		warnx("totp: %s: byol disk; on byol: swmtool totp", esp);
+		goto out;
+	}
 	/* One credential: any world's, the decoy's and rescue's too. */
 	if ((in.nslot = creds("--passwords", passfile, 1, 1, user, ulen, pass,
 	    plen)) < 1)
@@ -3303,7 +3347,7 @@ int
 cmd_totp(int argc, char **argv)
 {
 	const char	*passfile = NULL, *esp = NULL, *sgiven = NULL;
-	int		 i, what;
+	int		 i, what, byol;
 
 	if (argc < 2 || (strcmp(argv[1], "on") != 0 &&
 	    strcmp(argv[1], "off") != 0)) {
@@ -3325,8 +3369,19 @@ cmd_totp(int argc, char **argv)
 		totp_usage();
 		return (2);
 	}
-	return (totp_with(what, esp, i < argc ? argv[i] : NULL, sgiven,
-	    passfile));
+	if (as_root("totp", "TPM, ESP, keys.wrap") != 0 ||
+	    (byol = totp_byol(esp)) == -1)
+		return (1);
+	if (!byol)
+		return (totp_with(what, esp, i < argc ? argv[i] : NULL, sgiven,
+		    passfile));
+	/* byol's codes are its TPM's and its root's: no release, no stub. */
+	if (passfile != NULL || sgiven != NULL || i < argc) {
+		totp_usage();
+		return (2);
+	}
+	return (preboot_tpm_totp(esp != NULL ? esp : PREBOOT_ESP,
+	    what == TOTP_ON) == 0 ? 0 : 1);
 }
 
 /*
@@ -10793,6 +10848,38 @@ out:
 	return (rc);
 }
 
+/* cmd_add's commands, each its own usage: said alone, on its misuse. */
+static const struct {
+	const char	*cmd;
+	const char	*usage;
+} add_usages[] = {
+	{ "add", "usage: swmtool add [--passwords <file>] [--esp <dev>] "
+	    "[--repo <url>] [--session <name>] <user> <pkg> ...\n" },
+	{ "update-root", "usage: swmtool update-root [--passwords <file>] "
+	    "[--esp <dev>] [--repo <url>] [--kernels <dir|url>] <user>\n" },
+	{ "open", "usage: swmtool open [--rw] [--point <n>] "
+	    "[--passwords <file>]\n"
+	    "                    [--esp <dev>] [--session <name>] <user>\n" },
+	{ "close", "usage: swmtool close <user>\n" },
+	{ "points", "usage: swmtool points [--share | --root] [--back <n>] "
+	    "[--passwords <file>] [--esp <dev>]\n"
+	    "                      [--session <name>] <user>\n" },
+	{ "unlock", "usage: swmtool unlock [--passwords <file>] "
+	    "[--esp <dev>] <user>\n" },
+	{ "share", "usage: swmtool share [--passwords <file>] [--esp <dev>] "
+	    "join|part <user> <session>\n" },
+};
+
+static void
+add_usage(const char *cmd)
+{
+	size_t	i;
+
+	for (i = 0; i < sizeof(add_usages) / sizeof(add_usages[0]); i++)
+		if (strcmp(add_usages[i].cmd, cmd) == 0)
+			fputs(add_usages[i].usage, stderr);
+}
+
 int
 cmd_add(int argc, char **argv)
 {
@@ -10879,23 +10966,7 @@ cmd_add(int argc, char **argv)
 	    ((in.open && in.ptn != 0) || shut || sh || in.unlock ||
 	    in.update || (in.points && in.share) ||
 	    !answer_valid_world_name(in.sess)))) {
-		fprintf(stderr, "usage: swmtool add [--passwords <file>] "
-		    "[--esp <dev>] [--repo <url>] [--session <name>] <user> "
-		    "<pkg> ...\n"
-		    "       swmtool update-root [--passwords <file>] "
-		    "[--esp <dev>] [--repo <url>] [--kernels <dir|url>] "
-		    "<user>\n"
-		    "       swmtool open [--rw] [--point <n>] "
-		    "[--passwords <file>]\n"
-		    "                    [--esp <dev>] [--session <name>] <user>\n"
-		    "       swmtool close <user>\n"
-		    "       swmtool points [--share | --root] [--back <n>] "
-		    "[--passwords <file>] [--esp <dev>]\n"
-		    "                    [--session <name>] <user>\n"
-		    "       swmtool unlock [--passwords <file>] [--esp <dev>] "
-		    "<user>\n"
-		    "       swmtool share [--passwords <file>] [--esp <dev>] "
-		    "join|part <user> <session>\n");
+		add_usage(argv[0]);
 		return (2);
 	}
 	(void)snprintf(top, sizeof(top), "/mnt/%s", in.open || shut ?

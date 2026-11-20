@@ -4866,7 +4866,8 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	av[9] = (char *)"htop";
 	av[10] = NULL;
 	ok = ok && run_log("lu1", NULL, NULL, av) == 2 &&
-	    logged("lu1", "usage: swmtool add");
+	    logged("lu1", "usage: swmtool update-root") &&
+	    !logged_quiet("lu1", "swmtool add");
 	/*
 	 * A root an empty file (place world's, no copy on the place): made
 	 * anew from the release by the fill, as the install makes one, under
@@ -8778,7 +8779,7 @@ add_session(char *espdev, const char *efi, const char *smnt,
 	av[10] = (char *)users[0];
 	av[11] = NULL;
 	ok = ok && run_log("las7", NULL, NULL, av) == 2 &&
-	    logged("las7", "usage: swmtool add") && no_mappers() &&
+	    logged("las7", "usage: swmtool open") && no_mappers() &&
 	    access("/mnt/marco", F_OK) != 0;
 	av[1] = w_add;
 	av[2] = w_esp;
@@ -8799,7 +8800,7 @@ add_session(char *espdev, const char *efi, const char *smnt,
 	av[7] = (char *)"vm1";
 	av[9] = NULL;
 	ok = ok && run_log("las2", NULL, NULL, av) == 2 &&
-	    logged("las2", "usage: swmtool add");
+	    logged("las2", "usage: swmtool update-root");
 	(void)unsetenv("SWM_EFI");
 	(void)unsetenv("SWM_STORE");
 	(void)unsetenv("SWM_XBPS");
@@ -13844,7 +13845,15 @@ swmtool_cli(struct built *b)
 				    2 && logged("ad6", "swmtool close <user>");
 				aw[1] = (char *)"open";
 				ok = ok && run_log("ad7", NULL, NULL, aw) ==
-				    2 && logged("ad7", "swmtool close <user>");
+				    2 && logged("ad7", "usage: swmtool open");
+				/* unlock with no user: its usage alone. */
+				aw[1] = (char *)"unlock";
+				aw[2] = NULL;
+				ok = ok && run_log("ad8", NULL, NULL, aw) ==
+				    2 && logged("ad8", "usage: swmtool "
+				    "unlock") && !logged_quiet("ad8",
+				    "swmtool add") &&
+				    !logged_quiet("ad8", "swmtool share");
 				aw[1] = w_add;
 				aw[2] = (char *)"marco";
 				aw[3] = (char *)"htop";

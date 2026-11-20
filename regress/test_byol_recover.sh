@@ -257,7 +257,7 @@ printf '%s\n' "$P" | "$SW" preboot make "$E" ttest "${L}p2" > "$W/a.log" 2>&1 &&
     { sed 's/^/    /' "$W"/a.log "$W"/b.log; fail "A to B"; tally_done; }
 PHRASE=
 drive "$W/d.log" ttest "$SW preboot tpm password --esp $E"
-drive "$W/totp.log" ttest "$SW preboot tpm totp --esp $E"
+drive "$W/totp.log" ttest "$SW totp on --esp $E"
 set -- $PHRASE
 [ $# -eq 12 ] && [ "$(types)" = "4 4 5" ] && [ -f "$SF" ] &&
     [ "$(stat -c %s "$KF")" = 72 ] && takes "$PHRASE" && ! takes "$P" &&

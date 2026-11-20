@@ -105,18 +105,23 @@ read_pass(char pass[KEYS_WORLD_PASS_MAX + 2])
 	return (0);
 }
 
-/* esp/KEYS_BYOL_DIR, made when mk, opened.  The fd, or -1 said. */
-static int
-byol_dir(const char *esp, int mk, char path[PATH_MAX])
+int
+preboot_byol_dir(const char *esp, int mk)
 {
+	char	path[PATH_MAX];
 	int	fd;
 
-	if ((size_t)snprintf(path, PATH_MAX, "%s/EFI", esp) >= PATH_MAX ||
-	    (mk && mkdir(path, 0700) != 0 && errno != EEXIST) ||
-	    (size_t)snprintf(path, PATH_MAX, "%s/" KEYS_BYOL_DIR, esp) >=
-	    PATH_MAX || (mk && mkdir(path, 0700) != 0 && errno != EEXIST) ||
+	errno = ENAMETOOLONG;	/* a truncated path's, else the call's */
+	if ((size_t)snprintf(path, sizeof(path), "%s/EFI", esp) >=
+	    sizeof(path) || (mk && mkdir(path, 0700) != 0 &&
+	    errno != EEXIST) ||
+	    (size_t)snprintf(path, sizeof(path), "%s/" KEYS_BYOL_DIR, esp) >=
+	    sizeof(path) || (mk && mkdir(path, 0700) != 0 && errno != EEXIST) ||
 	    (fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) == -1) {
-		warn("preboot: %s", path);
+		if (errno == ENOENT)
+			warnx("preboot: %s: no byol ESP; byol only", esp);
+		else
+			warn("preboot: %s", path);
 		return (-1);
 	}
 	return (fd);
@@ -129,7 +134,7 @@ preboot_make(const char *esp, const char *user, const char *dev)
 	struct keys_wrap kw;
 	struct secret	 dk = { -1, NULL, 0, "" }, pk = { -1, NULL, 0, "" };
 	char		 pass[KEYS_WORLD_PASS_MAX + 2];
-	char		 path[PATH_MAX], name[KEYS_BLOB_NAME_LEN + 1];
+	char		 name[KEYS_BLOB_NAME_LEN + 1];
 	uint8_t		 master[KEYS_MASTER_LEN], disk[KEYS_DISK_KEY_LEN];
 	uint8_t		 id[KEYS_ID_LEN];
 	uint8_t		 wrap[KEYS_WRAP_WIRE_LEN];
@@ -193,14 +198,14 @@ preboot_make(const char *esp, const char *user, const char *dev)
 	if (added != 0)
 		goto out;
 
-	if ((dirfd = byol_dir(esp, 1, path)) == -1 ||
+	if ((dirfd = preboot_byol_dir(esp, 1)) == -1 ||
 	    provision_replace_at(dirfd, name, blob, blen, NULL) != 0 ||
 	    provision_replace_at(dirfd, PROVISION_WRAP_NAME, wrap, wlen,
 	    NULL) != 0)
 		goto out;
-	printf("preboot: keys.wrap (%s, %s) and disk key in %s; "
-	    "disk key is keyslot of %s\n", user, KEYS_RESCUE_USER, path,
-	    dev);
+	printf("preboot: keys.wrap (%s, %s) and disk key in %s/"
+	    KEYS_BYOL_DIR "; disk key is keyslot of %s\n", user,
+	    KEYS_RESCUE_USER, esp, dev);
 	rc = 0;
 out:
 	secret_close(&dk);
@@ -446,7 +451,7 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 	struct keys_wrap kw;
 	struct secret	 ok = { -1, NULL, 0, "" }, nk = { -1, NULL, 0, "" };
 	struct secret	 dk = { -1, NULL, 0, "" };
-	char		 path[PATH_MAX], dev[PATH_MAX];
+	char		 dev[PATH_MAX];
 	char		*old = NULL, *n1 = NULL, *n2 = NULL;
 	uint8_t		 mu[KEYS_MASTER_LEN];
 	uint8_t		 kek[KEYS_KEK_LEN], *tpm = NULL;
@@ -472,7 +477,7 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 	keys_init(&kw);
 	if (mlock(mu, sizeof(mu)) != 0)
 		warn("preboot passwd: mlock");	/* on, as make */
-	if ((dirfd = byol_dir(esp, 0, path)) == -1 ||
+	if ((dirfd = preboot_byol_dir(esp, 0)) == -1 ||
 	    provision_wrap_read(dirfd, "preboot passwd", &kw) != 0)
 		goto out;
 
@@ -586,7 +591,7 @@ out:
 int
 cmd_preboot(int argc, char **argv)
 {
-	const char	*esp = "/boot/efi", *luks = NULL;
+	const char	*esp = PREBOOT_ESP, *luks = NULL;
 	int		 i;
 
 	/* No stdio buffer keeps the passphrase on stdin (read_pass). */
@@ -600,10 +605,6 @@ cmd_preboot(int argc, char **argv)
 		if (argc > 3 && strcmp(argv[3], "off") == 0 &&
 		    strcmp(what, "password") == 0) {
 			what = "password off";
-			a = 4;
-		} else if (argc > 3 && strcmp(argv[3], "off") == 0 &&
-		    strcmp(what, "totp") == 0) {
-			what = "totp off";
 			a = 4;
 		}
 		for (i = a; i + 1 < argc; i += 2) {

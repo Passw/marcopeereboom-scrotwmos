@@ -15,12 +15,15 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 #
-# test_byol_totp -- byol's TOTP code (swmtool preboot tpm totp), on a
+# test_byol_totp -- byol's TOTP code (swmtool totp), on a
 # loop disk in a mount namespace of its own, /etc and /usr/lib overlaid
 # on a tmpfs, with this box's TPM and its event log: A (keys.wrap's dom0
 # TOTP mark off, mkkeys -t), then the TPM (B), then the TPM and the
 # password (D), then:
 #
+#   refused  in B: totp with a dom0's option: a usage; preboot tpm totp:
+#	     a usage, gone; preboot tpm with no ESP, or a dom0's: byol
+#	     only.
 #   on       over a stub from before the codes: D's login asked, the
 #	     tree's laid; the loader's and the login's secrets shown, each
 #	     phone code (totp_code) typed back: the root's key file a new
@@ -50,7 +53,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=21
+PLAN=26
 
 BD=${1:?usage: test_byol_totp.sh <builddir> <byolstub.efi>}
 STUB=${2:?usage: test_byol_totp.sh <builddir> <byolstub.efi>}
@@ -202,11 +205,43 @@ printf '%s\n' "$P" | "$SW" preboot tpm on --esp "$E" > "$W/b.log" 2>&1 ||
     { sed 's/^/    /' "$W"/b.log; fail "A to B"; tally_done; }
 
 # B: no code without the password.
-"$SW" preboot tpm totp --esp "$E" < /dev/null > "$W/b2.log" 2>&1
+"$SW" totp on --esp "$E" < /dev/null > "$W/b2.log" 2>&1
 [ $? -ne 0 ] && grep -q "needs tpm password" "$W/b2.log" &&
     [ "$(size $KF)" = 32 ] &&
     pass "totp: refused in B (the TPM alone)" ||
     { sed 's/^/    /' "$W/b2.log"; fail "totp: not refused in B"; }
+
+# totp on byol takes --esp alone: a dom0's options are a usage.
+"$SW" totp on --esp "$E" --passwords /dev/null < /dev/null \
+    > "$W/opt.log" 2>&1
+[ $? -eq 2 ] && grep -q "byol: swmtool totp on | off \[--esp dir\]" \
+    "$W/opt.log" && [ "$(size $KF)" = 32 ] &&
+    pass "totp: byol, --passwords: a usage" ||
+    { sed 's/^/    /' "$W/opt.log"; fail "totp: byol took --passwords"; }
+
+# preboot tpm totp is gone; preboot tpm off a byol's ESP, none there or
+# a dom0's (keys.wrap at its top), says byol only.
+"$SW" preboot tpm totp --esp "$E" < /dev/null > "$W/old.log" 2>&1
+[ $? -eq 2 ] && grep -q "^usage: swmtool preboot" "$W/old.log" &&
+    pass "preboot tpm totp: gone, a usage" ||
+    { sed 's/^/    /' "$W/old.log"; fail "preboot tpm totp: taken"; }
+"$SW" preboot tpm phrase --esp "$W/none" < /dev/null > "$W/none.log" 2>&1
+[ $? -eq 1 ] && grep -qxF "swmtool: preboot: $W/none: no byol ESP; byol only" \
+    "$W/none.log" &&
+    pass "preboot tpm: no ESP: byol only" ||
+    { sed 's/^/    /' "$W/none.log"; fail "preboot tpm: no ESP"; }
+mkdir -p "$W/dom0"
+: > "$W/dom0/keys.wrap"
+"$SW" preboot tpm phrase --esp "$W/dom0" < /dev/null > "$W/dom0.log" 2>&1
+[ $? -eq 1 ] && grep -qxF "swmtool: preboot: $W/dom0: no byol ESP; byol only" \
+    "$W/dom0.log" &&
+    pass "preboot tpm: dom0's ESP: byol only" ||
+    { sed 's/^/    /' "$W/dom0.log"; fail "preboot tpm: dom0's ESP"; }
+"$SW" totp on --esp "$W/dom0" < /dev/null > "$W/tdom0.log" 2>&1
+[ $? -eq 1 ] && grep -qxF "swmtool: totp: $W/dom0: no byol keys.wrap" \
+    "$W/tdom0.log" &&
+    pass "totp: --esp dir without byol keys.wrap: refused" ||
+    { sed 's/^/    /' "$W/tdom0.log"; fail "totp: --esp dir not byol"; }
 
 KB=$(kek)
 drive "$W/d.log" ttest "$SW preboot tpm password --esp $E"
@@ -222,7 +257,7 @@ KD=$(kek)
 
 # A stub from before the codes: totp lays the tree's before it seals.
 printf 'an older stub\n' > "$E/EFI/BOOT/BOOTX64.EFI"
-drive "$W/on.log" ttest "$SW preboot tpm totp --esp $E"
+drive "$W/on.log" ttest "$SW totp on --esp $E"
 cmp -s "$STUB" "$E/EFI/BOOT/BOOTX64.EFI" &&
     pass "totp: the tree's stub laid before the seal" ||
     fail "totp: the ESP's stub left as it was"
@@ -256,7 +291,7 @@ drive "$W/new.log" ttest "$SW preboot tpm phrase --esp $E"
     pass "totp: on, a new KEK: D's slots rewrapped, the old KEK opens none" ||
     { sed 's/^/    /' "$W/old.log" "$W/new.log"; fail "totp: the old KEK"; }
 
-"$SW" preboot tpm totp --esp "$E" < /dev/null > "$W/again.log" 2>&1
+"$SW" totp on --esp "$E" < /dev/null > "$W/again.log" 2>&1
 [ $? -ne 0 ] && grep -q "on already" "$W/again.log" &&
     [ "$(size $KF)" = 72 ] &&
     pass "totp: on again: refused, the secrets kept" ||
@@ -268,12 +303,12 @@ drive "$W/new.log" ttest "$SW preboot tpm phrase --esp $E"
     { sed 's/^/    /' "$W/seal.log"; fail "totp: tpm seal dropped them"; }
 
 (P="not password"; drive "$W/offno.log" ttest \
-    "$SW preboot tpm totp off --esp $E")
+    "$SW totp off --esp $E")
 [ "$(size $KF)" = 72 ] && [ "$(size "$SF")" = $((S0 + 40)) ] &&
     pass "totp: off without the login's password: refused" ||
     { sed 's/^/    /' "$W/offno.log"; fail "totp: off with no password"; }
 
-drive "$W/off.log" ttest "$SW preboot tpm totp off --esp $E"
+drive "$W/off.log" ttest "$SW totp off --esp $E"
 [ "$(size $KF)" = 32 ] && [ "$(size "$SF")" = "$S0" ] &&
     grep -q "^totp: off" "$W/off.log" &&
     pass "totp: off, the login asked: the KEK alone, sealed and written" ||
@@ -282,7 +317,7 @@ K2=$(kek)
 [ "$K2" != "$K1" ] && [ "$K2" != "$KD" ] &&
     pass "totp: off, a new KEK" || fail "totp: off kept the KEK"
 
-"$SW" preboot tpm totp --esp "$E" < /dev/null > "$W/tty.log" 2>&1
+"$SW" totp on --esp "$E" < /dev/null > "$W/tty.log" 2>&1
 [ $? -ne 0 ] && grep -q "no tty" "$W/tty.log" && [ "$(kek)" = "$K2" ] &&
     pass "totp: no tty: refused, nothing shown" ||
     { sed 's/^/    /' "$W/tty.log"; fail "totp: no tty"; }
@@ -292,7 +327,7 @@ if [ -r /sys/class/rtc/rtc0/since_epoch ]; then
 	echo $(($(date +%s) + 3600)) > "$W/rtc"
 	RTC=$(readlink -f /sys/class/rtc/rtc0)/since_epoch
 	mount --bind "$W/rtc" "$RTC"
-	drive "$W/rtc.log" "" "$SW preboot tpm totp --esp $E"
+	drive "$W/rtc.log" "" "$SW totp on --esp $E"
 	umount "$RTC"
 	RTC=
 	grep -q "RTC off by 3[56][0-9][0-9] s" "$W/rtc.log" &&
@@ -312,7 +347,7 @@ printf '6.1-test\n6.2-gone\n' > "$E/EFI/scrotwmos/kernels"
 cp "$KF" "$W/kf.2"
 cp "$SF" "$W/sf.2"
 cp "$KW" "$W/kw.2"
-drive "$W/back.log" ttest "$SW preboot tpm totp --esp $E"
+drive "$W/back.log" ttest "$SW totp on --esp $E"
 cmp -s "$KF" "$W/kf.2" && cmp -s "$SF" "$W/sf.2" &&
     cmp -s "$KW" "$W/kw.2" &&
     cmp -s "$E/EFI/BOOT/BOOTX64.EFI" "$W/stub.old" &&
@@ -323,13 +358,13 @@ echo 6.1-test > "$E/EFI/scrotwmos/kernels"
 cp "$STUB" "$E/EFI/BOOT/BOOTX64.EFI"
 
 ANSWER="000 000" drive "$W/wrong.log" ttest \
-    "$SW preboot tpm totp --esp $E"
+    "$SW totp on --esp $E"
 grep -q "wrong code" "$W/wrong.log" && [ "$(size $KF)" = 32 ] &&
     [ "$(size "$SF")" = "$S0" ] &&
     pass "totp: codes not the phone's: refused, nothing changed" ||
     { sed 's/^/    /' "$W/wrong.log"; fail "totp: a wrong code"; }
 
-RETRY=1 drive "$W/on2.log" ttest "$SW preboot tpm totp --esp $E"
+RETRY=1 drive "$W/on2.log" ttest "$SW totp on --esp $E"
 [ "$(size $KF)" = 72 ] && grep -q "wrong code; again" "$W/on2.log" &&
     pass "totp: a wrong loader code asked again, then on" ||
     { sed 's/^/    /' "$W/on2.log"; fail "totp: no second try"; }

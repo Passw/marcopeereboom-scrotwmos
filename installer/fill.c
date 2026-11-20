@@ -143,7 +143,7 @@ static const char *const	rescue_base[] = { "base-container",
  * their disks and seeds (vm_image.c), qemu-firmware the OpenBSD image's
  * OVMF, cdrtools' mkisofs its install ISO (vm_image_openbsd.c), curl and
  * gnupg's gpgv the builds' fetches and checks: vm_deps.c's need lists;
- * qrencode the TOTP secret's QR code for a phone (tpm.c tpm_totp).
+ * qrencode the TOTP secret's QR code for a phone (tpm.c preboot_tpm_totp).
  */
 static const char *const	byol_base[] = {
 	"base-system", "linux7.3", "linux-base", "device-mapper", "dosfstools",

@@ -4054,14 +4054,14 @@ $(ROOT_OK)/test_byol_dhcp: $(B)/runbox test_byol_dhcp.sh tally.sh $(B)/dhcp_serv
 	@echo ""
 	@touch $@
 
-# byol's TOTP codes (swmtool preboot tpm totp) with this box's TPM; a
+# byol's TOTP codes (swmtool totp) with this box's TPM; a
 # skip (no TPM) fails, as every root suite's does: no stamp for a run
 # that proved nothing.
 $(ROOT_OK)/test_byol_totp: $(B)/runbox test_byol_totp.sh tally.sh \
     $(B)/totp_code $(B)/mkkeys $(BUILDDIR)/installer/swmtool \
     $(TEST_STUB)/byolstub.efi \
     | $(ROOT_OK)
-	@echo "=== Running byol's TOTP codes (tpm totp, this box's TPM) ==="
+	@echo "=== Running byol's TOTP codes (swmtool totp, this box's TPM) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_byol_totp.sh $(BUILDDIR) \
 	    $(TEST_STUB)/byolstub.efi
 	@echo ""

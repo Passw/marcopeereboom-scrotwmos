@@ -941,12 +941,19 @@ int	preboot_login_passwd(const char *root, const char *user,
  * stripped copy, or one with no password keyslot.  0, or -1.
  */
 int	preboot_disk_key(int dirfd, const uint8_t *master, struct secret *k);
+/* Where byol's ESP mounts: preboot's and totp's, but --esp. */
+#define PREBOOT_ESP	"/boot/efi"
+/*
+ * byol's directory on the ESP mounted at esp, esp/KEYS_BYOL_DIR, made
+ * when mk, opened: the fd, or -1 said ("no byol ESP" when not there).
+ */
+int	preboot_byol_dir(const char *esp, int mk);
 /*
  * swmtool preboot tpm (tpm.c): what "on", "off", "password", "password
- * off", "seal", "pending", "phrase", "totp" or "totp off", byol's ESP at
- * esp; or the install's, root its root: "ready", or "password" with
- * luks, its LUKS; or "seal" with root, a root under the stick (swmtool
- * update's), its key file sealed.  0, -1 said, or -2 for another what,
+ * off", "seal", "pending" or "phrase", byol's ESP at esp; or the
+ * install's, root its root: "ready", or "password" with luks, its LUKS;
+ * or "seal" with root, a root under the stick (swmtool update's), its
+ * key file sealed.  0, -1 said, or -2 for another what,
  * or root or luks where it takes none.
  */
 int	preboot_tpm(const char *what, const char *esp, const char *root,
@@ -962,6 +969,8 @@ int	preboot_tpm(const char *what, const char *esp, const char *root,
 int	preboot_tpm_mode(int dirfd);
 /* The KEK on the running root (TPM-and-password slots): 0, or -1 said. */
 int	preboot_tpm_kek(uint8_t *kek);	/* KEYS_KEK_LEN */
+/* swmtool totp on byol (tpm.c): D's TOTP codes on, or off.  0, or -1 said. */
+int	preboot_tpm_totp(const char *esp, int on);
 /*
  * The TOTP codes (tpm.c; keys.h, "The TOTP codes").  rtc_off: the RTC
  * against the system clock: the stub reads the RTC as UTC, so a clock

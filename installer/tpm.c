@@ -23,7 +23,6 @@
  *	swmtool preboot tpm password [--esp <dir>]	D: TPM and password
  *	swmtool preboot tpm password off [--esp <dir>]	D back to B
  *	swmtool preboot tpm phrase [--esp <dir>]	D's phrase again
- *	swmtool preboot tpm totp [off] [--esp <dir>]	D's TOTP codes
  *	swmtool preboot tpm seal [--esp <dir>]
  *	swmtool preboot tpm ready --esp <dir> --root <dir>	install's
  *
@@ -77,7 +76,7 @@
  * again by the phrase, off the install stick, when the TPM gives
  * nothing back: the boot asks the password once, then seals.
  * on and off refuse while D is on: from D, password off first.
- * totp: D's TOTP codes, tpm_totp's comment.
+ * swmtool totp (preboot_tpm_totp): D's TOTP codes, its comment.
  */
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -630,22 +629,6 @@ preboot_tpm_kek(uint8_t *kek)
 	return (kek_read(kek));
 }
 
-/* esp/KEYS_BYOL_DIR, opened.  The fd, or -1 said. */
-static int
-byol_open(const char *esp)
-{
-	char	path[PATH_MAX];
-	int	fd;
-
-	if ((size_t)snprintf(path, sizeof(path), "%s/" KEYS_BYOL_DIR, esp) >=
-	    sizeof(path) || (fd = open(path, O_RDONLY | O_DIRECTORY |
-	    O_CLOEXEC)) == -1) {
-		warn("%s/" KEYS_BYOL_DIR, esp);
-		return (-1);
-	}
-	return (fd);
-}
-
 /* Each kernel's sealed file as seal_kernels found it, for seals_back. */
 struct seals {
 	int	n;
@@ -695,7 +678,7 @@ seals_back(const char *esp, const struct seals *was)
 
 	if (was->n == 0)
 		return (0);
-	if ((dirfd = byol_open(esp)) == -1)
+	if ((dirfd = preboot_byol_dir(esp, 0)) == -1)
 		return (-1);
 	for (i = 0; i < was->n; i++) {
 		if ((vfd = openat(dirfd, was->ver[i], O_RDONLY | O_DIRECTORY |
@@ -837,7 +820,7 @@ seal_kernels(const char *esp, const char *root, const uint8_t *sec,
 	int			 dirfd = -1, tfd = -1, vfd, rc = -1, sealed = 0;
 	int			 bad;
 
-	if ((dirfd = byol_open(esp)) == -1 ||
+	if ((dirfd = preboot_byol_dir(esp, 0)) == -1 ||
 	    seal_start("preboot tpm", &t, &tfd, pre4, app, vals[7]) != 0 ||
 	    pcr4(esp, root, pre4, app, vals[4]) != 0)
 		goto out;
@@ -1013,7 +996,7 @@ tpm_on(const char *esp, const char *root, int seal)
 	char		*pass = NULL;
 	int		 dirfd = -1, rc = -1;
 
-	if ((dirfd = byol_open(esp)) == -1 ||
+	if ((dirfd = preboot_byol_dir(esp, 0)) == -1 ||
 	    provision_wrap_read(dirfd, "preboot tpm", &kw) != 0 ||
 	    d_refused(&kw, "on"))
 		goto out;
@@ -1109,7 +1092,7 @@ tpm_off(const char *esp)
 	char		*pass = NULL;
 	int		 dirfd = -1, i, rc = -1;
 
-	if ((dirfd = byol_open(esp)) == -1 ||
+	if ((dirfd = preboot_byol_dir(esp, 0)) == -1 ||
 	    provision_wrap_read(dirfd, "preboot tpm", &kw) != 0 ||
 	    d_refused(&kw, "off"))
 		goto out;
@@ -1272,7 +1255,7 @@ tpm_password(const char *esp, const char *root, const char *luks)
 	int		 dirfd = -1, made = 0, from_b = 0, rc = -1;
 
 	explicit_bzero(words, sizeof(words));
-	if ((dirfd = byol_open(esp)) == -1 ||
+	if ((dirfd = preboot_byol_dir(esp, 0)) == -1 ||
 	    provision_wrap_read(dirfd, "preboot tpm", &kw) != 0)
 		goto out;
 	if (slot_of(&kw, KEYS_SLOT_TPM_PASSWORD) >= 0) {
@@ -1408,7 +1391,7 @@ tpm_password_off(const char *esp)
 	    NULL };
 	int		 dirfd = -1, rc = -1;
 
-	if ((dirfd = byol_open(esp)) == -1 ||
+	if ((dirfd = preboot_byol_dir(esp, 0)) == -1 ||
 	    provision_wrap_read(dirfd, "preboot tpm", &kw) != 0)
 		goto out;
 	if (slot_of(&kw, KEYS_SLOT_TPM_PASSWORD) < 0) {
@@ -1486,7 +1469,7 @@ tpm_phrase(const char *esp)
 	char		*user = NULL, *pass = NULL;
 	int		 dirfd = -1, rc = -1;
 
-	if ((dirfd = byol_open(esp)) == -1 ||
+	if ((dirfd = preboot_byol_dir(esp, 0)) == -1 ||
 	    provision_wrap_read(dirfd, "preboot tpm", &kw) != 0)
 		goto out;
 	if (slot_of(&kw, KEYS_SLOT_RECOVERY_CODE) < 0) {
@@ -1789,15 +1772,15 @@ out:
 }
 
 /*
- * totp: D's TOTP codes (keys.h, "The TOTP codes").  on: refused off a
- * tty (the secrets are shown) or with the RTC off; D's login asked, then
- * a new KEK and the two secrets, both shown and typed back (totp_phone),
- * moved in (kek_move).  off: D's login asked, then a new KEK alone moved
- * in, whatever the key file held.  Each a new KEK, so an old sealed file
+ * D's TOTP codes (keys.h, "The TOTP codes").  on: refused off a tty (the
+ * secrets are shown) or with the RTC off; D's login asked, then a new
+ * KEK and the two secrets, both shown and typed back (totp_phone), moved
+ * in (kek_move).  off: D's login asked, then a new KEK alone moved in,
+ * whatever the key file held.  Each a new KEK, so an old sealed file
  * opens nothing.  D only.
  */
-static int
-tpm_totp(const char *esp, int on)
+int
+preboot_tpm_totp(const char *esp, int on)
 {
 	struct keys_wrap kw, both, now;
 	uint8_t		 old[TPM_SEALED_LEN], sec[TPM_SEALED_LEN];
@@ -1806,8 +1789,8 @@ tpm_totp(const char *esp, int on)
 	size_t		 olen, slen = on ? TPM_SEALED_LEN : KEYS_KEK_LEN;
 	int		 dirfd = -1, idx[2], rc = -1;
 
-	if ((dirfd = byol_open(esp)) == -1 ||
-	    provision_wrap_read(dirfd, "preboot tpm", &kw) != 0)
+	if ((dirfd = preboot_byol_dir(esp, 0)) == -1 ||
+	    provision_wrap_read(dirfd, "totp", &kw) != 0)
 		goto out;
 	if (slot_of(&kw, KEYS_SLOT_TPM_PASSWORD) < 0) {
 		warnx("totp: needs tpm password first");
@@ -1876,7 +1859,7 @@ tpm_pending(const char *esp)
 	char		 dev[PATH_MAX];
 	int		 dirfd = -1, had, rc = -1;
 
-	if ((dirfd = byol_open(esp)) == -1 ||
+	if ((dirfd = preboot_byol_dir(esp, 0)) == -1 ||
 	    provision_wrap_read(dirfd, "preboot tpm", &kw) != 0)
 		goto out;
 	if (slot_of(&kw, KEYS_SLOT_TPM_PASSWORD) < 0) {
@@ -2156,7 +2139,7 @@ preboot_tpm_recover(const char *esp, const char *dev,
 	int		 i, bad, rc = -1;
 
 	explicit_bzero(words, sizeof(words));
-	if ((p.dirfd = byol_open(esp)) == -1 ||
+	if ((p.dirfd = preboot_byol_dir(esp, 0)) == -1 ||
 	    provision_wrap_read(p.dirfd, "preboot tpm", &p.kw) != 0)
 		goto out;
 	if (slot_of(&p.kw, KEYS_SLOT_RECOVERY_CODE) < 0) {
@@ -2245,10 +2228,6 @@ preboot_tpm(const char *what, const char *esp, const char *root,
 		return (tpm_password_off(esp));
 	if (strcmp(what, "phrase") == 0)
 		return (tpm_phrase(esp));
-	if (strcmp(what, "totp") == 0)
-		return (tpm_totp(esp, 1));
-	if (strcmp(what, "totp off") == 0)
-		return (tpm_totp(esp, 0));
 	if (strcmp(what, "seal") == 0)
 		return (tpm_seal(esp, "") == 0 ? tpm_pending(esp) : -1);
 	if (strcmp(what, "pending") == 0)

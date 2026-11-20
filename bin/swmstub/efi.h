@@ -374,8 +374,8 @@ typedef EFI_STATUS (EFIAPI *EFI_GET_VARIABLE)(CHAR16 *VariableName,
 /*
  * The real-time clock (UEFI 2.x, 8.3): byol's TOTP code reads it as
  * UTC.  TimeZone is not read: firmwares and OSes set it with either
- * sign, or set it and keep the clock in UTC (macOS).  swmtool preboot
- * tpm totp says when the RTC is not the system clock.
+ * sign, or set it and keep the clock in UTC (macOS).  swmtool totp on
+ * says when the RTC is not the system clock.
  */
 typedef struct {
 	UINT16	Year;
