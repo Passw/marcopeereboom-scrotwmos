@@ -116,7 +116,7 @@ struct tt_home_place {
 	uint32_t	kind;		/* the record's KEYS_PLACE_*, 0 none */
 	char		newest[TT_HOUR_LEN]; /* its newest copy's hour */
 	char		addr[KEYS_PLACE_ADDR_MAX];	/* the record's */
-	int		nonet;		/* no network for the backup VM */
+	int		nonet;		/* no network for ttvm */
 	int		looked;		/* its record read this boot */
 };
 
@@ -1648,7 +1648,7 @@ monitor_place_kill(struct tt *t, const char *why)
 }
 
 /*
- * The backup VM launched on *dfd (the place's disk, -1 none) and j's
+ * ttvm launched on *dfd (the place's disk, -1 none) and j's
  * point, and the child forked on j: the job runs.  The host's VMM or
  * agent holds its own open of the disk (its O_EXCL), so this one is
  * closed, set -1, before the job's child forks: no MOUNT finds it held
@@ -1802,10 +1802,10 @@ monitor_place_record(struct tt *t, struct tt_home *h, int sfd,
 }
 
 /*
- * An NFS or SMB place: the backup VM's own port on the net
+ * An NFS or SMB place: ttvm's own port on the net
  * VM's switch, of the booted world's reach.  With no such path no job
  * runs, and F6 says so: never "absent", never dom0's tap.  The job waits
- * while the backup VM before it still holds its port (the net VM drops it
+ * while ttvm before it still holds its port (the net VM drops it
  * a moment after), or the net VM is not ready.  0 and *net go; else
  * monitor_place_start's answer: 1 waits, 2 the retry.
  */
@@ -1817,7 +1817,7 @@ monitor_place_net(struct tt *t, struct tt_home *ms, uint32_t kind, int *net)
 	*net = t->host.vm_net(t->host.arg, kind, ms->reach, &busy, &wait);
 	if (*net == TM_NET_NO) {
 		if (!ms->place.nonet)
-			warnx("monitor: %s: no network for the backup VM",
+			warnx("monitor: %s: no network for ttvm",
 			    tt_place_word(t));
 		ms->place.nonet = 1;
 		return (2);
@@ -4132,7 +4132,7 @@ monitor_place_make_net(struct tt *t, struct tt_home *h, const char *addr,
  * F11's make (doc/design-timemachine.md, "A USB disk made the place at
  * run time"): dev one of the USB disks the box admitted, opened O_EXCL
  * (the boot disk and a mounted one refuse it) and checked to be dev, that
- * open the backup VM's; or with dev 0 a network place, addr, the SMB
+ * open ttvm's; or with dev 0 a network place, addr, the SMB
  * account's password cred (monitor_place_make_net); the job a make.  The
  * password and the home key go to the key child alone, and pass is wiped
  * here before the bus child forks: the child that parses the disk's
@@ -4148,7 +4148,7 @@ monitor_place_make(struct tt *t, struct tt_home *h, dev_t dev,
 
 	memset(&j, 0, sizeof(j));
 	j.point_fd = j.anchor_fd = j.keys_fd = -1;
-	*why = "the backup VM did not start";
+	*why = "ttvm did not start";
 	if (dev != 0 ? (dfd = monitor_place_make_disk(h, dev, why)) < 0 :
 	    monitor_place_make_net(t, h, addr, cred, &j.rec, &net, why) != 0)
 		goto out;
@@ -4352,14 +4352,14 @@ monitor_tm_place(struct tt *t, struct tt_home *h, dev_t dev, const char *addr,
 	if (why == NULL && monitor_place_make(t, h, dev, addr, cred, pass,
 	    &why) != 0 &&
 	    why == NULL)
-		why = "the backup VM did not start";
+		why = "ttvm did not start";
 	return (why);
 }
 
 /*
  * Busy for mode on h's image img: a point, a mount, a re-wrap; a place
  * job of this image's (another's, the share's, is not this one's
- * records), or any for a place made (one backup VM).
+ * records), or any for a place made (one ttvm).
  */
 static int
 tt_busy(struct tt *t, struct tt_home *h, struct tt_home *img, uint32_t mode)

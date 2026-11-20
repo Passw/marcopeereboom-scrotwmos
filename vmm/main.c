@@ -43,12 +43,12 @@
  *
  * -b is a disk: an open, read-write regular file, presented to the
  * guest as virtio-blk.  The launcher opened it; we never see a path.
- * -p makes the guest the backup VM (doc/design-timemachine-place.md,
- * "The backup VM"): headless, its bus vmm/backup_wire.h's records and no
- * pixel window, standalone its flavor "backup"; it needs -f and takes no
+ * -p makes the guest ttvm (doc/design-timemachine-place.md,
+ * "ttvm"): headless, its bus vmm/backup_wire.h's records and no
+ * pixel window, standalone its flavor "ttvm"; it needs -f and takes no
  * -G, -T, -W, -X, -s, -V, -C, -A or -u.  -r, only with -p, is a second
  * disk, open read-only, its own device that offers VIRTIO_BLK_F_RO and
- * refuses every write: the point the backup VM copies from.
+ * refuses every write: the point ttvm copies from.
  *
  * -T makes the net device the trunk, the net VM's: <fd> is the control
  * socket the monitor sends the switch's ports on (virtio_net.c,
@@ -73,7 +73,7 @@
  * (doc/design-points-later.md, A1): <fd> the monitor's SOCK_SEQPACKET,
  * relayed to the guest's PID 1 and back (virtio_console.c).  It needs a
  * disk (-b), the one PID 1 freezes, and takes no -p, -T or -W: the
- * backup VM, the net VM and the gfx VM have no point to take.
+ * ttvm, the net VM and the gfx VM have no point to take.
  * -Y n:rfd:ffd:efd, once for each slot n, 1 to VGPU_DEVS, or not at
  * all, only with -W, gives slot n's GPU device (decisions 33 and 35):
  * the socket to its dom0 vmm-gfx, its frame channel and its end pipe.
@@ -713,7 +713,7 @@ main(int argc, char **argv)
 	int			 vfg[VFIO_GROUP_MAX];	/* -V: the groups */
 	int			 nvfg = 0;
 	int			 compute = 0;	/* -U: and for computing */
-	int			 place = 0;	/* -p: the backup VM */
+	int			 place = 0;	/* -p: ttvm */
 	const char		*vfa = NULL;	/* -A: its functions */
 	int			 vfd[VFIO_FN_MAX], nvfd = 0;
 	const char		*why;
@@ -984,16 +984,16 @@ main(int argc, char **argv)
 		    "-V takes no -G: a VM with a whole GPU has no virtio-gpu "
 		    "device");
 	/*
-	 * The backup VM (doc/design-timemachine-place.md, "The backup VM"):
+	 * ttvm (doc/design-timemachine-place.md, "ttvm"):
 	 * a bus, the place's disk or network, and the point read-only;
 	 * nothing of a screen, a share, a GPU or a user.  The read-only disk
 	 * is its alone.
 	 */
 	if (rodisk >= 0 && !place)
 		errx(VMM_EXIT_FAILURE,
-		    "-r needs -p: the read-only disk is the backup VM's");
+		    "-r needs -p: the read-only disk is ttvm's");
 	if (place && bus < 0)
-		errx(VMM_EXIT_FAILURE, "-p needs -f: the backup VM's bus");
+		errx(VMM_EXIT_FAILURE, "-p needs -f: ttvm's bus");
 	if (place && (gpath != NULL || ctl >= 0 || wct >= 0 || share >= 0 ||
 	    nvfg > 0 || vfc >= 0 || vfa != NULL || user != NULL))
 		errx(VMM_EXIT_FAILURE,
@@ -1044,7 +1044,7 @@ main(int argc, char **argv)
 		err(VMM_EXIT_FAILURE, "PR_SET_TIMERSLACK");
 	if (flavor == NULL)
 		flavor = ctl >= 0 ? "netvm" : wct >= 0 ? "gfxvm" :
-		    place ? "backup" : "guest-std";
+		    place ? "ttvm" : "guest-std";
 	as_is = kernel >= 0;
 
 	/* Every descriptor option, before anything is opened. */
@@ -1131,7 +1131,7 @@ main(int argc, char **argv)
 
 	/* A disk that is not a disk is refused before the guest exists. */
 	/*
-	 * The backup VM's place disk (-p -b) is read and written O_DIRECT:
+	 * ttvm's place disk (-p -b) is read and written O_DIRECT:
 	 * dom0 caches none of the place, so the read-back before a publish
 	 * and the scrub read the medium, never dom0's copy of what the guest
 	 * wrote (doc/design-timemachine-place.md, "The scrub").
@@ -1204,7 +1204,7 @@ main(int argc, char **argv)
 	 */
 	/*
 	 * The trunk's guest, the net VM, is headless: its bus carries the
-	 * port plan and no window.  So is the gfx VM, and the backup VM
+	 * port plan and no window.  So is the gfx VM, and ttvm
 	 * (-r), whose bus carries vmm/backup_wire.h's records.
 	 */
 	fb = 0;

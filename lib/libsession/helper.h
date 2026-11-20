@@ -458,7 +458,7 @@ struct helper_net_status {
 	/*
 	 * Each switch port's session, by tag - 1, while it has its port:
 	 * F5's network top names the net VM's counters by them; "(backup)"
-	 * the backup VM's, NET_TAG_BACKUP; "" none.
+	 * ttvm's, NET_TAG_BACKUP; "" none.
 	 */
 	char		port_name[HELPER_NET_PORTS][SESSION_NAME_MAX];
 	/*

@@ -18,11 +18,11 @@
 #define _BACKUP_VM_H_
 
 /*
- * backup_vm -- dom0's end of the backup VM's bus (vmm/backup_wire.h;
- * doc/design-timemachine-place.md, "The backup VM"): its commands, each
+ * backup_vm -- dom0's end of ttvm's bus (vmm/backup_wire.h;
+ * doc/design-timemachine-place.md, "ttvm"): its commands, each
  * one record out and one REPLY back, every byte of a reply held to what
  * the command allows; and, for rescue and the tests, the VM started by
- * swm-vmm in its backup VM mode (-p), standalone, from the tree's signed
+ * swm-vmm in its ttvm mode (-p), standalone, from the tree's signed
  * index.  The monitor launches its own as it launches any VM and drives
  * it with the same calls.
  *
@@ -54,7 +54,7 @@ struct backup_vm {
 };
 
 /*
- * swm-vmm as the backup VM from the tree at root: its swm-vmm (bin/, or
+ * swm-vmm as ttvm from the tree at root: its swm-vmm (bin/, or
  * a build's build/vmm/) booting the backup blob its signed index names
  * (kernel_blob.h), held to its digest (-k -B -K, as the monitor launches
  * a VM): place_fd its place disk (-1 none: a network place), point_fd
@@ -81,7 +81,7 @@ void	backup_vm_kill(struct backup_vm *vm);
 int	backup_vm_attach(struct backup_vm *vm, int bus);
 /*
  * byol's place agent (ttd-place, case
- * 9), run on the box where dom0 boots its backup VM: prog exec'd on the
+ * 9), run on the box where dom0 boots its ttvm: prog exec'd on the
  * place disk disk_fd's whole disk (-1 none), point_fd at fd 3 (-1 none),
  * its end of a socketpair's bus at fd 4, nothing else of the caller's,
  * its signals the default.  Its pid and *bus, or -1 (errno).  ttd's, for

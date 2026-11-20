@@ -68,14 +68,14 @@
  */
 #define NET_NICM_NAME		"net.nicm"
 /*
- * The backup VM: its name, outside
+ * ttvm (doc/design-timemachine-place.md, D20): its name, outside
  * the wire's grammar as the trunk's, its RAM, its VMM's own over it, and
  * its weight: a copy waits on the worlds.
  */
-#define BACKUP_NAME		"place.backup"
-#define BACKUP_RAM		(512ULL << 20)
-#define BACKUP_VMM_MEM		(64ULL << 20)
-#define BACKUP_CPU_WEIGHT	50
+#define TTVM_NAME		"tt.vm"
+#define TTVM_RAM		(512ULL << 20)
+#define TTVM_VMM_MEM		(64ULL << 20)
+#define TTVM_CPU_WEIGHT	50
 /*
  * The gfx VM's (doc/design-gfx-vm.md, "The monitor"): its VMM's name,
  * outside the wire's grammar as the trunk's; and its slots' vmm-gfx,
@@ -268,7 +268,7 @@ session_name_valid(const char *name)
 /*
  * Where a rescue session sees dom0's tree, read-only (setup_rescue): its
  * swm-vmm and the signed blobs, which swmtool's place commands boot the
- * backup VM from (doc/design-timemachine-place.md, "Reading back").
+ * ttvm from (doc/design-timemachine-place.md, "Reading back").
  */
 #define SESSION_TREE_ROOT	"/scrotwmos"
 #define SESSION_IMAGE_STORE	"images"
@@ -624,7 +624,7 @@ struct session_config {
 	int			 vfio_group[SESSION_VFIO_GROUPS];
 	const char		*vfio_fns;
 	/*
-	 * The backup VM: the
+	 * ttvm (doc/design-timemachine-place.md, D20): the
 	 * monitor's own VM, made by session_backup_config alone: the signed
 	 * "backup" image, -p, the place's disk (-b; 0 for a network place)
 	 * and the point (-r; 0 for a scrub), both opened by the monitor and
@@ -934,10 +934,10 @@ int	session_gpufw_open(const char *root, struct session_config *cfg,
 	    char *line, size_t len);
 
 /*
- * The backup VM's config, fixed in
- * code as the trunk's: BACKUP_NAME, a VM, uid and gid BACKUP_UID,
- * BACKUP_RAM, one vCPU, memory.max BACKUP_RAM + BACKUP_VMM_MEM,
- * cpu.weight BACKUP_CPU_WEIGHT, the idle I/O class, no share, the
+ * ttvm's config (doc/design-timemachine-place.md, D20), fixed in
+ * code as the trunk's: TTVM_NAME, a VM, uid and gid TTVM_UID,
+ * TTVM_RAM, one vCPU, memory.max TTVM_RAM + TTVM_VMM_MEM,
+ * cpu.weight TTVM_CPU_WEIGHT, the idle I/O class, no share, the
  * "backup" blob and -p, place its place's disk (0 none) and point its
  * point (0 none), and a bus that takes no descriptor either way.  reach
  * 0: no network (a USB place); else, an NFS or SMB place's, a
@@ -1023,7 +1023,7 @@ int	session_uid_own(uid_t uid, const char *who, char *errbuf,
 	    size_t errlen);
 /*
  * The config of a VM the monitor runs as its own -- the net, gfx,
- * screen and backup VMs --: name, the signed image daemon, the uid of
+ * screen and ttvms --: name, the signed image daemon, the uid of
  * the monitor's it runs as (session_uid_own, who for its refusal), ram
  * with vmm_mem over it for its cgroup; no network, no bus.  0, or -1
  * with why in errbuf.  The caller adds what its VM has besides, and

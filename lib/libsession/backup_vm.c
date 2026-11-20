@@ -15,7 +15,7 @@
  */
 
 /*
- * backup_vm.c -- dom0's end of the backup VM's bus (backup_vm.h).  The
+ * backup_vm.c -- dom0's end of ttvm's bus (backup_vm.h).  The
  * VM is untrusted: a reply is read whole, its header checked, its length
  * held to what the command allows, before a field of it is used; a VM
  * that answers otherwise, or not within vm->ms, is said to and killed.
@@ -47,7 +47,7 @@
 #include "lib/libsession/session_caps.h"
 #include "lib/libsession/kernel_blob.h"
 #include "lib/libsession/session.h"	/* SESSION_VM_FILE_MAX */
-#include "lib/libsession/session_uid.h"	/* BACKUP_UID */
+#include "lib/libsession/session_uid.h"	/* TTVM_UID */
 #include "lib/libcompat/closefrom.h"
 #include "lib/libdigest/sha256.h"
 
@@ -165,14 +165,14 @@ high_open(const char *path, int flags)
 }
 
 /*
- * The VMM's identity, as the monitor's launch gives the backup VM
- * (session_backup_config): BACKUP_UID and its group, no other group, no
+ * The VMM's identity, as the monitor's launch gives ttvm
+ * (session_backup_config): TTVM_UID and its group, no other group, no
  * new privileges.  A caller that is not root has none to drop.
  */
 static int
 drop(void)
 {
-	uid_t	u = BACKUP_UID;
+	uid_t	u = TTVM_UID;
 
 	if (geteuid() == 0 && session_caps_setid(u, u) != 0)
 		return (-1);
@@ -180,13 +180,13 @@ drop(void)
 }
 
 /*
- * swm-vmm (vmm) as the backup VM, booting kernel, the tree's signed blob
+ * swm-vmm (vmm) as ttvm, booting kernel, the tree's signed blob
  * held to hash (-k -B -K, as the monitor launches a VM): place_fd its
  * place disk (-b; -1 none: a network place), point_fd its point (-r; -1
  * none), log its console's file (-1 dom0's stderr), net_fd a NIC's tap
  * (-n, with the kernel's ip= as -N; -1 none).  The fds are the caller's,
  * still open after.  swm-vmm and /dev/kvm are opened as the caller (11,
- * run by its fd; 10, -M): BACKUP_UID (drop) may reach neither by its
+ * run by its fd; 10, -M): TTVM_UID (drop) may reach neither by its
  * path.  0, or -1.
  */
 static int
@@ -339,7 +339,7 @@ backup_vm_start_tree_net(struct backup_vm *vm, const char *root,
 		return (-1);
 	}
 	/* Opened as the launcher opens a VM's, the tree as hostile media. */
-	if ((kfd = kernel_blob_resolve(root, NULL, "backup",
+	if ((kfd = kernel_blob_resolve(root, NULL, "ttvm",
 	    (off_t)SESSION_VM_FILE_MAX, blob, sizeof(blob), hash, sizeof(hash),
 	    &size, err, errlen)) < 0)
 		return (-1);

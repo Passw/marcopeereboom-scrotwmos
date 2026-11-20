@@ -160,7 +160,7 @@ struct vblk_slot {
 };
 
 /*
- * One worker of a disk.  O_DIRECT (the backup VM's place disk): every
+ * One worker of a disk.  O_DIRECT (ttvm's place disk): every
  * request through the worker's bounce buffer of VBLK_REQ_MAX,
  * page-aligned, its offset and length whole blocks of blk bytes (the
  * disk's own alignment).
@@ -202,7 +202,7 @@ struct vblk {
 	 * every later flush and write IOERR, never an OK over the loss.
 	 */
 	atomic_int	lost;
-	/* O_DIRECT (the backup VM's place disk): see vblk_worker's bounce. */
+	/* O_DIRECT (ttvm's place disk): see vblk_worker's bounce. */
 	int		direct;
 	uint32_t	blk;
 

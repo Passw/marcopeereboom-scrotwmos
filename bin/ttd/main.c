@@ -219,7 +219,7 @@ ttd_label(void *arg, size_t i, const char **session)
 
 /*
  * The place agent, ttd-place beside ttd (bin/ttd/agent_host.c): libtt's
- * tt_host vm_*, where dom0 starts its backup VM.  Its path, at start.
+ * tt_host vm_*, where dom0 starts its ttvm.  Its path, at start.
  */
 static char			place_prog[PATH_MAX];
 

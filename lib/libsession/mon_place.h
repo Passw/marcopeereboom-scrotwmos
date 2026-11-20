@@ -20,8 +20,8 @@
 /*
  * mon_place -- the copy child's work (doc/design-timemachine-place.md,
  * "Copying", "The scrub"): one copy of a home's newest point to its
- * backup place, or one scrub of the place's newest copy, over a backup
- * VM's bus the caller started.  No master: the place's keys and the
+ * backup place, or one scrub of the place's newest copy, over ttvm's
+ * bus the caller started.  No master: the place's keys and the
  * anchor's fields come in the job, the new anchor's go back in the
  * result, which the monitor merges into the world's record after the
  * child is reaped (D21).  Every byte from the VM is untrusted: a copy

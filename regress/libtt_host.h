@@ -24,7 +24,7 @@ extern const char		*fh_store;
 /* Added to the monotonic clock the host gives: a test's time passed. */
 extern uint64_t			 fh_skew_ms;
 /*
- * The backup VM's network the host says (TM_NET_NO by default: no job
+ * ttvm's network the host says (TM_NET_NO by default: no job
  * starts); and each world's file sealed: how many, the last one's
  * generation and key.
  */

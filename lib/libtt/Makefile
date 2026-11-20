@@ -16,7 +16,7 @@
 
 # libtt -- time travel (doc/design-libtt.md, doc/design-byol-timetravel.md
 # "The tools"): its points and places (tt.c), and the place's own half
-# (agent.c, serve.c, place.c), which the backup VM's swm-backup links
+# (agent.c, serve.c, place.c), which ttvm's swm-tt links
 # alone.
 
 include ../../mk/cc.mk

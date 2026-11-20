@@ -650,7 +650,7 @@ fi
 
 # make kernel's flavors on x86_64: one line each of guest-std, netvm,
 # the gfx VM's gfxvm (doc/design-gfx-vm.md), the screen VM's screen
-# (doc/design-gfx-all-vm.md) and the backup VM's backup
+# (doc/design-gfx-all-vm.md) and ttvm's backup
 # (doc/design-timemachine-place.md) in the index.  The index holds
 # lines of others too: the Mesa overlay's (nctx-mesa), the GSP
 # firmware's (gpu-fw), each held by its own cases,
@@ -703,11 +703,11 @@ else
 	echo "    files: $_files"
 	fail "the screen initramfs is not the static swm-screen alone"
 fi
-# The backup VM's image (doc/design-timemachine-place.md): its config
-# with the place's file systems, NFS's and SMB's clients and what it
-# rests on, what backup.fragment turns off off; its initramfs /init alone,
-# the static swm-backup.
-_bcfg="$OUT/obj/backup/.config"
+# ttvm's image (doc/design-timemachine-place.md): its config with the
+# place's file systems, NFS's and SMB's clients and what it rests on,
+# what ttvm.fragment turns off off; its initramfs /init alone, the static
+# swm-tt.
+_bcfg="$OUT/obj/ttvm/.config"
 _on=0
 for _s in XFS_FS EXT4_FS BTRFS_FS VIRTIO_BLK VIRTIO_CONSOLE SYSFS \
     DEVTMPFS_MOUNT FILE_LOCKING NFS_FS NFS_V4_2 CIFS VIRTIO_NET IP_PNP; do
@@ -716,27 +716,27 @@ done
 _off=$(grep -E '^CONFIG_(DRM|USER_NS|FUSE_FS|VFAT_FS|EXFAT_FS)=' \
     "$_bcfg" 2> /dev/null)
 if [ "$_on" -eq 0 ] && [ -z "$_off" ]; then
-	pass "the backup config: its file systems on, what it drops off"
+	pass "the ttvm config: its file systems on, what it drops off"
 else
 	echo "$_off" | sed 's/^/    /'
-	fail "the backup config is not what kernel/backup.fragment states"
+	fail "the ttvm config is not what kernel/ttvm.fragment states"
 fi
-mkdir -p "$WORK/backuprd"
-_cpio=$OUT/obj/backup/usr/initramfs_data.cpio
+mkdir -p "$WORK/ttvmrd"
+_cpio=$OUT/obj/ttvm/usr/initramfs_data.cpio
 _files=$(cpio -it < "$_cpio" 2> /dev/null |
     while read -r _f; do
 	[ "$_f" = dev ] || [ "$_f" = proc ] || [ "$_f" = dev/console ] ||
 	    printf '%s ' "$_f"
 done)
-(cd "$WORK/backuprd" && cpio -id init < "$_cpio") 2> /dev/null
-if [ "$_files" = "init " ] && [ -f "$WORK/backuprd/init" ] &&
-    ! readelf -l "$WORK/backuprd/init" | grep -q INTERP &&
-    cmp -s "$WORK/backuprd/init" "$ROOT/build/bin/swm-backup/swm-backup"
+(cd "$WORK/ttvmrd" && cpio -id init < "$_cpio") 2> /dev/null
+if [ "$_files" = "init " ] && [ -f "$WORK/ttvmrd/init" ] &&
+    ! readelf -l "$WORK/ttvmrd/init" | grep -q INTERP &&
+    cmp -s "$WORK/ttvmrd/init" "$ROOT/build/bin/swm-tt/swm-tt"
 then
-	pass "the backup initramfs: /init alone, the static swm-backup"
+	pass "the ttvm initramfs: /init alone, the static swm-tt"
 else
 	echo "    files: $_files"
-	fail "the backup initramfs is not the static swm-backup alone"
+	fail "the ttvm initramfs is not the static swm-tt alone"
 fi
 _vf=$(mkvar VM_FLAVORS)
 if [ "$(printf '%s\n' $_vf | sort | tr '\n' ' ')" = \

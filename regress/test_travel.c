@@ -25,7 +25,7 @@
  * freeze a clean one), before the session writes; then MOD+Shift+F6 adds
  * that hour to ~/travel.log.  The place,
  * a USB disk with an XFS, is made the world's on the host first as rescue
- * makes one (swmtool place init, its backup VM booted from this tree).
+ * makes one (swmtool place init, its ttvm booted from this tree).
  *
  *   travel    boots 0-3, the place in from power-on: each point holds
  *             travel.log as its boot left it, its power-down point (the
@@ -51,7 +51,7 @@
  *             7's, copied then (its power-down point after the press),
  *             a delta, its base read back first (the cut left the
  *             record unclean), every copy before it still reads back
- *   decoy     boot 9, the decoy world, the place in: no backup VM, and
+ *   decoy     boot 9, the decoy world, the place in: no ttvm, and
  *             the place's bytes the same after as before
  *   f11 off   after the read back, boot 10: F11 (MOD+F11), o, the
  *             screen's password: points off, set in F11; boot 11: still
@@ -75,7 +75,7 @@
  *             off it with rescue's password alone
  *   f7        allow_hotplug dropped from the first world's sealed config
  *             (an install's default); boot 14 with the place out, plugged
- *             past the boot's window: no backup VM until F7's r (scan)
+ *             past the boot's window: no ttvm until F7's r (scan)
  *             and Enter (accept); then copied, read back, the press boot
  *             12 made in it
  *   quiesce   boot 27 a minute before its hour, the place out: the hour
@@ -96,8 +96,8 @@
  *             makes it the world's (--tap tap2); boot 15 presses; boots
  *             16-18 each copied through the net VM, 17 and 18 deltas,
  *             each read back by rescue, its point's travel.log
- *   nonet     boot 19 with no uplink: "no network for the backup VM",
- *             never "not there", no backup VM
+ *   nonet     boot 19 with no uplink: "no network for ttvm",
+ *             never "not there", no ttvm
  *   smb       the same rig and a disk of its own, the place SMB_ADDR,
  *             the share's account on rescue's line.  Boot 20 presses;
  *             21 copies whole through the net VM; 22, the same day, has
@@ -547,7 +547,7 @@ fail:
 /*
  * The place: an XFS image with a directory backups, made the world's
  * by swmtool place init on the disk's store (its ESP the disk's, its
- * store and ESP mounts the hooks'), its backup VM this tree's.
+ * store and ESP mounts the hooks'), its ttvm this tree's.
  */
 static int
 place_init(void)
@@ -698,7 +698,7 @@ struct place_run {
 };
 
 /*
- * The network place, rescue's way, its backup VM on tap2: verb init (made
+ * The network place, rescue's way, its ttvm on tap2: verb init (made
  * the world's), restore (hour h's copy taken back) or world (the dead
  * box's world made this disk's), r the run's (NULL: none).  0 when it
  * did as want says ("!..." a refusal saying ...), else -1, its output
@@ -1534,7 +1534,7 @@ out:
 }
 
 /*
- * f7's order and copy: no backup VM before F7's accept (the place waited),
+ * f7's order and copy: no ttvm before F7's accept (the place waited),
  * and hour 14's copy off the place holds boot 12's press.  Why not, or "".
  */
 static void
@@ -1549,7 +1549,7 @@ f7_why(char *why, size_t len)
 	a = strstr(t, ": accept: yes");
 	v = strstr(t, "session place.backup: kernel");
 	if (a == NULL || v == NULL || v < a)
-		(void)snprintf(why, len, "a backup VM before F7's accept: the "
+		(void)snprintf(why, len, "a ttvm before F7's accept: the "
 		    "place was let in without it");
 	free(t);
 	if (why[0] != '\0')
@@ -1580,7 +1580,7 @@ boot_why(int b)
 static void
 smb_why(char *why, size_t len)
 {
-	static const char *const never[] = { "no network for the backup VM",
+	static const char *const never[] = { "no network for ttvm",
 	    "not there", "the copy child died", NULL };
 	/* Each boot's steps end at the job's end it expects, not its start. */
 	const char *const	*steps = (const char *[]){ "--tap",
@@ -1675,7 +1675,7 @@ copy_boot_why(int k, const char *const *pre, int root,
 	steps[n++] = "--powerdown";
 	steps[n] = NULL;
 	boot(k, WORLD, pass1, "session ab: launched", 0, steps, want,
-	    (const char *[]){ "no network for the backup VM", "not there",
+	    (const char *[]){ "no network for ttvm", "not there",
 	    "the copy child died", NULL });
 	(void)snprintf(why, len, "%s", boot_why(k));
 	npts = 0;
@@ -2466,7 +2466,7 @@ main(int argc, char *argv[])
 	    "monitor: place: copied, its base read back whole first",
 	    NULL }, (const char *[]){ "monitor: points: unchanged: no point",
 	    "monitor: place: copied, whole", "the copy child died", NULL });
-	/* decoy: the place in, no backup VM, its bytes the same. */
+	/* decoy: the place in, no ttvm, its bytes the same. */
 	s0[0] = s1[0] = '\0';
 	if (place_sum(s0, sizeof(s0)) != 0)
 		say(&boots[9], "the place's sum before");
@@ -2579,7 +2579,7 @@ main(int argc, char *argv[])
 	/* decoy */
 	(void)snprintf(why, sizeof(why), "%s", boot_why(9));
 	tally_check(why[0] == '\0', "decoy: booted with the place in, no "
-	    "backup VM, the place's bytes the same%s%s",
+	    "ttvm, the place's bytes the same%s%s",
 	    why[0] != '\0' ? ": " : "", why);
 	/* f11 off: F11 turns points off; a boot keeps it; d. */
 	/*
@@ -2815,7 +2815,7 @@ nfs_leg:
 		    (const char *[]){ "--tap", NETPLACE_TAP1, "--until",
 		    "session vm3: launched", "--key", "meta_l shift f6",
 		    "--until", F6_SPAWNED, "--powerdown", NULL }, NULL,
-		    (const char *[]){ "no network for the backup VM",
+		    (const char *[]){ "no network for ttvm",
 		    "not there", NULL });
 		for (k = 16; k < 19; k++)
 			boot(k, WORLD, pass1, "session ab: launched", 0,
@@ -2826,9 +2826,9 @@ nfs_leg:
 			    "--powerdown", NULL }, (const char *[]){
 			    "monitor: points: a point taken",
 			    "monitor: place: copied", NULL }, k == 16 ?
-			    (const char *[]){ "no network for the backup VM",
+			    (const char *[]){ "no network for ttvm",
 			    "not there", "the copy child died", NULL } :
-			    (const char *[]){ "no network for the backup VM",
+			    (const char *[]){ "no network for ttvm",
 			    "not there", "the copy child died", "copied, whole",
 			    "its base read back whole first", NULL });
 		for (k = 15; k < 19 && why[0] == '\0'; k++)
@@ -2872,7 +2872,7 @@ nfs_leg:
 	    "VM: three boots each copied, the last two deltas, each read back "
 	    "by rescue, its point's travel.log%s%s", why[0] != '\0' ? ": " :
 	    "", why);
-	/* nonet: no uplink, so no path for the backup VM. */
+	/* nonet: no uplink, so no path for ttvm. */
 	if (dhcp_pid > 0)
 		/*
 		 * No NIC raises the uplink's band beside the screen VM's:
@@ -2883,17 +2883,17 @@ nfs_leg:
 		    (const char *[]){ "--no-nic", "--until",
 		    "session vm3: launched", "--key", "esc",
 		    "--key", "meta_l shift f6", "--until", F6_SPAWNED,
-		    "--until", "no network for the backup VM", "--powerdown",
+		    "--until", "no network for ttvm", "--powerdown",
 		    NULL },
 		    (const char *[]){ "monitor: points: a point taken",
-		    "monitor: place: no network for the backup VM", NULL },
+		    "monitor: place: no network for ttvm", NULL },
 		    (const char *[]){ "not there", "session place.backup:",
 		    "monitor: place: copied", NULL });
 	else
 		say(&boots[19], "not reached: the rig not up");
 	(void)snprintf(why, sizeof(why), "%s", boot_why(19));
 	tally_check(why[0] == '\0', "nonet: an NFS place and no uplink: no "
-	    "network for the backup VM, never absent, no VM%s%s",
+	    "network for ttvm, never absent, no VM%s%s",
 	    why[0] != '\0' ? ": " : "", why);
 	/* smb: the place over SMB through the net VM, the same rig. */
 	if (smbimg[0] == '\0')

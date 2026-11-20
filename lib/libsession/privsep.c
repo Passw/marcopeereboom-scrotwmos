@@ -123,7 +123,7 @@
 #define MONITOR_TIMEOUT_MAX_MS	30000
 
 /*
- * A port on the switch, a session's or the backup VM's: the pair's
+ * A port on the switch, a session's or ttvm's: the pair's
  * switch end, held for its owner's life so it outlives a restart of the
  * net VM's VMM; -1 none.  The client end is the VMM's alone.  The monitor
  * never polls it or looks at a frame: a frame the guest sends must never wake
@@ -257,7 +257,7 @@ static uid_t			monitor_compositor_uid;
 static gid_t			monitor_compositor_gid;
 
 static struct monitor_session	msessions[MONITOR_MAX_SESSIONS];
-/* The backup VM's port, NET_TAG_BACKUP's (tth_vm_net). */
+/* ttvm's port, NET_TAG_BACKUP's (tth_vm_net). */
 static struct monitor_port	monitor_backup = { .fd = -1 };
 /*
  * The sessions, a bit by their slot, whose sources the screen's last
@@ -504,7 +504,7 @@ monitor_slot_tag(const struct monitor_session *ms)
 	return ((uint32_t)(ms - msessions) + 1);
 }
 
-/* Tag's port: a slot's, or the backup VM's for NET_TAG_BACKUP. */
+/* Tag's port: a slot's, or ttvm's for NET_TAG_BACKUP. */
 static struct monitor_port *
 monitor_port_of(uint32_t tag)
 {
@@ -852,7 +852,7 @@ monitor_store_time_put(void)
 
 /*
  * Time travel's host (lib/libtt/tt.h, doc/design-libtt.md): what only the
- * monitor has, for libtt.  The backup VM is the monitor's own
+ * monitor has, for libtt.  ttvm is the monitor's own
  * (session_backup_config, D20): its output here, and an NFS or SMB
  * place's port on the switch monitor_backup.
  */
@@ -1135,7 +1135,7 @@ tth_label(void *arg, size_t i, const char **session)
 }
 
 /*
- * An NFS or SMB place's path for the backup VM: no NIC for the net VM
+ * An NFS or SMB place's path for ttvm: no NIC for the net VM
  * routes nothing; a net VM not ready, or its uplink with no lease yet,
  * waits.
  */
@@ -1145,12 +1145,12 @@ tth_vm_net(void *arg, uint32_t kind, int reach, int *busy, int *wait)
 	*busy = monitor_backup.fd != -1 || monitor_backup.held;
 	*wait = !monitor_trunk.ready || !monitor_trunk.lease;
 	return (tm_place_net(kind, net_trunk_nat_path(0,
-	    monitor_trunk_can_run(), monitor_nics_ok(), 0, 0, BACKUP_UID) ==
+	    monitor_trunk_can_run(), monitor_nics_ok(), 0, 0, TTVM_UID) ==
 	    SESSION_NET_SWITCH, reach));
 }
 
 /*
- * The backup VM launched on dfd (the place's disk, -1 none; the VMM's
+ * ttvm launched on dfd (the place's disk, -1 none; the VMM's
  * open is this one, so its O_EXCL holds) and pfd, the point; reach 0: no
  * NIC.  Its bus in *bus; its pid, or -1 said.
  */
@@ -1165,12 +1165,12 @@ tth_vm_start(void *arg, int dfd, int pfd, int reach, int *bus)
 	    session_backup_config(&cfg, monitor_trunk_vmm, dfd, pfd, reach,
 	    errbuf, sizeof(errbuf)) != 0 ||
 	    session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
-		warnx("monitor: place: no backup VM: %s", errbuf);
+		warnx("monitor: place: no ttvm: %s", errbuf);
 		return (-1);
 	}
 	if (reach != 0 && session_net_open(&cfg, errbuf, sizeof(errbuf)) !=
 	    0) {
-		warnx("monitor: place: no port for the backup VM: %s", errbuf);
+		warnx("monitor: place: no port for ttvm: %s", errbuf);
 		session_vm_files_close(&cfg);
 		return (-1);
 	}
@@ -1184,8 +1184,8 @@ tth_vm_start(void *arg, int dfd, int pfd, int reach, int *bus)
 	}
 	session_net_close(&cfg);
 	if (pid < 0) {
-		warnx("monitor: place: the backup VM did not start");
-		(void)session_cleanup(BACKUP_NAME);
+		warnx("monitor: place: ttvm did not start");
+		(void)session_cleanup(TTVM_NAME);
 		return (-1);
 	}
 	monitor_out_take(&monitor_place_out, &monitor_out_main, "place");
@@ -1193,15 +1193,15 @@ tth_vm_start(void *arg, int dfd, int pfd, int reach, int *bus)
 	return (pid);
 }
 
-/* The backup VM's end: its output closed, its files gone. */
+/* ttvm's end: its output closed, its files gone. */
 static void
 tth_vm_end(void *arg)
 {
 	monitor_out_close(&monitor_place_out);
-	(void)session_cleanup(BACKUP_NAME);
+	(void)session_cleanup(TTVM_NAME);
 }
 
-/* The backup VM reaped: its port released; a VM whose child never ran ends. */
+/* ttvm reaped: its port released; a VM whose child never ran ends. */
 static void
 tth_vm_reaped(void *arg, int child)
 {
@@ -7392,7 +7392,7 @@ monitor_gfxvm_client(struct monitor_session *ms, struct session_config *cfg,
 
 /*
  * A session VM's quiesce (doc/design-points-later.md, A1): its disk
- * the encrypted image the monitor mapped, not the backup VM, the net VM
+ * the encrypted image the monitor mapped, not ttvm, the net VM
  * or the gfx VM.  A SOCK_SEQPACKET pair: the VMM's end -Q, cfg's until
  * the launch; the monitor's on ms, libtt's to use.  None made, no
  * quiesce: its points are crash-consistent.
@@ -9096,7 +9096,7 @@ monitor_trunk_tick(void)
 		if (ports[i] >= 0)
 			live++;
 	}
-	/* The backup VM's, while its VM runs. */
+	/* ttvm's, while its VM runs. */
 	ports[NET_TAG_BACKUP - 1] = monitor_backup.held ? -1 :
 	    monitor_backup.fd;
 	reach[NET_TAG_BACKUP - 1] = monitor_backup.reach;
@@ -10460,7 +10460,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 			pfd[k + i].events = POLLIN;
 			pfd[k + i].revents = 0;
 		}
-		/* The backup VM's VMM's stderr. */
+		/* ttvm's VMM's stderr. */
 		k = MONITOR_PFD_PLACE;
 		pfd[k].fd = mon_log_wants(&monitor_place_out, lnow) ?
 		    monitor_place_out.fd : -1;

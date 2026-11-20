@@ -15,11 +15,11 @@
  */
 
 /*
- * backup_wire -- the records between dom0 and swm-backup, the backup
- * VM's /init (doc/design-timemachine-place.md, "The backup VM"), one
+ * backup_wire -- the records between dom0 and swm-tt, ttvm's
+ * /init (doc/design-timemachine-place.md, "ttvm"), one
  * header both sides include, as scrub_wire.h is for the scrub.
  *
- * The bus of the backup VM, a SOCK_STREAM socket pair whose other end
+ * The bus of ttvm, a SOCK_STREAM socket pair whose other end
  * dom0 keeps.  A record is a backup_hdr, then len bytes of payload, at
  * most BACKUP_PAYLOAD_MAX; little-endian, every field naturally aligned,
  * the offsets asserted below.  dom0 sends one command and reads one

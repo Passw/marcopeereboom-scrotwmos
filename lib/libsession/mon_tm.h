@@ -230,12 +230,12 @@ struct tm_round {
  * says copies keep timing out, until a copy is made.
  */
 /*
- * The backup VM's network for a place of kind KEYS_PLACE_*:
+ * ttvm's network for a place of kind KEYS_PLACE_*:
  * TM_NET_NONE, a USB place's, none needed; TM_NET_SWITCH, an NFS or SMB
  * place's port on the net VM's switch, when the trunk's path is the switch
  * (net_trunk_nat_path: the net VM can run, an uplink) and the booted world
  * reaches past itself (reach SESSION_REACH_GUEST..FULL); else TM_NET_NO:
- * the job does not start, F6 says "no network for the backup VM", never
+ * the job does not start, F6 says "no network for ttvm", never
  * "absent", and dom0's own tap is never used.
  */
 #define TM_NET_NONE	0

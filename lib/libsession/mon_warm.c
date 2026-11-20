@@ -32,7 +32,7 @@
 /* The launch's order; what the index has besides comes after, as listed. */
 static const char *const warm_first[] = {
 	"guest-std", "gpu-fw-ga10x", "gpu-fw-tu10x", "netvm", "nctx-mesa",
-	"backup",
+	"ttvm",
 };
 
 /* An index is this at most (kernel_blob.c's INDEX_MAX). */

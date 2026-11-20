@@ -1870,7 +1870,7 @@ test_ro(void)
 }
 
 /*
- * The backup VM's place disk (direct): the fd set O_DIRECT, the block
+ * ttvm's place disk (direct): the fd set O_DIRECT, the block
  * size offered, and data through the bounce buffer both ways, from
  * guest buffers at no alignment of their own.  The medium itself (a
  * write dropped under dom0's cache) is test_mon_place's lying leg.

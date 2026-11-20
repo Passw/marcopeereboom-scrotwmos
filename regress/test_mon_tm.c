@@ -229,7 +229,7 @@ round_tests(void)
 	tally_check(r.nlate == 0, "round: a copy made ends the streak");
 }
 
-/* The backup VM's network: kind x the switch path x reach. */
+/* ttvm's network: kind x the switch path x reach. */
 static void
 net_tests(void)
 {

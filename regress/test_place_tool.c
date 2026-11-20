@@ -20,7 +20,7 @@
  * place on an XFS image, its header and one copy of a real home image
  * (the LUKS magic, then XFS under the home key at the LUKS data offset,
  * a file in it) written as the copy child will write one, through the
- * backup VM; then swmtool, with the place and the password alone, in a
+ * ttvm; then swmtool, with the place and the password alone, in a
  * mount namespace of its own with /mnt its own:
  *
  *   list     the copy's hour listed
@@ -37,7 +37,7 @@
  *   tap      --tap of no tap refused, none made; an SMB password with a
  *            comma refused, said why
  *
- * Beside them: the VMM's identity (BACKUP_UID alone); --tree a TEST
+ * Beside them: the VMM's identity (TTVM_UID alone); --tree a TEST
  * build's, never the environment's; and a fake VM that beats forever,
  * which place list outlasts only to its job's end (PLACE_TOOL_SLOW=0
  * passes that one over: it takes minutes).
@@ -67,7 +67,7 @@
 #include "tally.h"
 #include "lib/libsession/mon_tm.h"	/* TM_PLACE_BASE_MS */
 #include "lib/libsession/session.h"	/* SESSION_TREE_ROOT */
-#include "lib/libsession/session_uid.h"	/* BACKUP_UID */
+#include "lib/libsession/session_uid.h"	/* TTVM_UID */
 #include "regress/e2e.h"
 #include "regress/netplace.h"
 #include "regress/place_fixture.h"
@@ -274,8 +274,8 @@ make_home(const char *text)
 }
 
 /*
- * 1 when the VMM pid runs as the monitor runs the backup VM's: uid and
- * gid BACKUP_UID (real, effective, saved, file system), no group, no new
+ * 1 when the VMM pid runs as the monitor runs ttvm's: uid and
+ * gid TTVM_UID (real, effective, saved, file system), no group, no new
  * privileges.
  */
 static int
@@ -288,8 +288,8 @@ vmm_jailed(pid_t pid)
 	(void)snprintf(p, sizeof(p), "/proc/%d/status", (int)pid);
 	if ((fp = fopen(p, "r")) == NULL)
 		return (0);
-	(void)snprintf(want, sizeof(want), "\t%u\t%u\t%u\t%u\n", BACKUP_UID,
-	    BACKUP_UID, BACKUP_UID, BACKUP_UID);
+	(void)snprintf(want, sizeof(want), "\t%u\t%u\t%u\t%u\n", TTVM_UID,
+	    TTVM_UID, TTVM_UID, TTVM_UID);
 	while (fgets(line, sizeof(line), fp) != NULL)
 		if (((strncmp(line, "Uid:", 4) == 0 ||
 		    strncmp(line, "Gid:", 4) == 0) &&
@@ -1007,7 +1007,7 @@ suite(int argc, char **argv)
 	    "header, its manifest");
 	if (tally_failed() > 0)
 		goto clean;
-	tally_check(jailed, "the VMM: BACKUP_UID, no group, no new privileges");
+	tally_check(jailed, "the VMM: TTVM_UID, no group, no new privileges");
 	tally_check(make_two() == 0,
 	    "rig: a disk of two file systems, the place's "
 	    "XFS the second");

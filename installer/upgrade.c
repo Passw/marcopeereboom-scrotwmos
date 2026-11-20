@@ -75,7 +75,7 @@
 #include "lib/libbus/bus_msg.h"	/* BUS_NET_BLOCK: the VM's address */
 #include "lib/libcompat/rw.h"
 #include "lib/libcompat/timingsafe.h"
-#include "lib/libsession/backup_vm.h"	/* swmtool place's backup VM */
+#include "lib/libsession/backup_vm.h"	/* swmtool place's ttvm */
 #include "lib/libsession/beneath.h"
 #include "lib/libsession/dmcrypt.h"	/* dmcrypt_open: open's mappings */
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_dev */
@@ -4805,7 +4805,7 @@ struct world_in {
 	struct timespec	 stamp;
 	int		 crash;			/* SWM_CRASH, a test's */
 	struct plan_held gpu;			/* the box's second GPU */
-	/* place world's: its action, its place, the backup VM's tree. */
+	/* place world's: its action, its place, ttvm's tree. */
 	const char	*act;			/* NULL: asked */
 	const struct place_at *at;
 	const char	*tree;
@@ -8607,7 +8607,7 @@ add_stack(const char *esp, const char *efi, const struct sess_in *si,
  * (no ESP: a box that has never seen the world), its copies listed and
  * one restored into the store, every chunk checked against its manifest,
  * and mounted read-only at /mnt/<user>/place.  The disk is read only by
- * the backup VM, booted from dom0's tree (rescue's SESSION_TREE_ROOT);
+ * ttvm, booted from dom0's tree (rescue's SESSION_TREE_ROOT);
  * dom0 parses nothing of it.
  */
 /*
@@ -8725,8 +8725,8 @@ place_by(struct backup_vm *vm, uint64_t alloc)
 
 /*
  * What serves the place at: byol's agent on the box (at->agent,
- * ttd-place, which mounts the disk itself: *dfd closed), or the backup
- * VM booted from tree, *dfd its disk, a network place through the user's
+ * ttd-place, which mounts the disk itself: *dfd closed), or ttvm
+ * booted from tree, *dfd its disk, a network place through the user's
  * tap.  0, or -1 said.
  */
 static int
@@ -8761,12 +8761,12 @@ place_start(struct backup_vm *vm, const char *tree, const struct place_at *at,
 	if (nfd >= 0)
 		(void)close(nfd);
 	if (rc != 0)
-		warnx("place: backup VM: %s", err);
+		warnx("place: ttvm: %s", err);
 	return (rc);
 }
 
 /*
- * The backup VM booted from tree on the place at: a USB disk (opened
+ * ttvm booted from tree on the place at: a USB disk (opened
  * O_EXCL, held in *dfd: swm-vmm's lease is the open file's), its file
  * system at->uuid ("" the disk's one) at its path, the UUID into out; or a
  * network target, through the user's tap, out "".  Mounted with MOUNT's
@@ -8818,7 +8818,7 @@ place_vm(struct backup_vm *vm, const char *tree, const struct place_at *at,
 		warnx("place: %s: not there, or no directory %s", at->addr,
 		    at->path != NULL ? at->path : "");
 	else if (rc < 0)
-		warnx("place: backup VM %s mount", vm->late ?
+		warnx("place: ttvm %s mount", vm->late ?
 		    "took too long for" : "gave no answer to");
 	else if (rc == BACKUP_REFUSED)
 		warnx("place: file system keeps no %s: refused (XFS, "
@@ -8829,7 +8829,7 @@ place_vm(struct backup_vm *vm, const char *tree, const struct place_at *at,
 		warnx("place: share's account, password or path has "
 		    "comma: SMB mount takes none");
 	else
-		warnx("place: backup VM answers %d to mount", rc);
+		warnx("place: ttvm answers %d to mount", rc);
 	backup_vm_kill(vm);
 fail:
 	if (*dfd >= 0)
@@ -8845,7 +8845,7 @@ place_vm_done(struct backup_vm *vm, int *dfd)
 	int	rc = 0;
 
 	if (vm->bus >= 0 && backup_vm_done(vm) != 0) {
-		warnx("place: backup VM did not end clean");
+		warnx("place: ttvm did not end clean");
 		rc = -1;
 	}
 	backup_vm_kill(vm);
@@ -8903,7 +8903,7 @@ place_hdr_opened(struct backup_vm *vm, const char *pass, struct keys_place *p,
 		warnx("place: header does not open with this password: "
 		    "another world's place, or another password");
 	else if (h == -2)
-		warnx("place: backup VM did not answer");
+		warnx("place: ttvm did not answer");
 	return (h < 0 ? -1 : h);
 }
 
@@ -8988,7 +8988,7 @@ place_phrase_opened(struct backup_vm *vm, struct keys_place *p,
 	if (phrase_ask(pp->pk) != 0)
 		goto out;
 	if (place_world_fetch(vm, &pp->ws) != 0) {
-		warnx("place: backup VM did not answer");
+		warnx("place: ttvm did not answer");
 		goto out;
 	}
 	if ((h = world_file_opened(&pp->ws, NULL, pp->pk, pp->m, &pp->st,
@@ -9578,9 +9578,9 @@ restore_open(struct world_in *in, struct world_rekey *r, const char *world)
 			    "slot's password: another world's place, or "
 			    "another password (--phrase)");
 		else if (h == -2)
-			warnx("place world: backup VM did not answer");
+			warnx("place world: ttvm did not answer");
 		if (h == 1 && place_world_fetch(&vm, &k->ws) != 0) {
-			warnx("place world: backup VM did not answer");
+			warnx("place world: ttvm did not answer");
 			h = -1;
 		}
 		if (place_vm_done(&vm, &dfd) != 0)

@@ -23,7 +23,7 @@
 # or not 0000:bb:dd.f; -V with any -G, none, nctx or venus
 # (doc/design-vfio-copyout.md, decision 4); a descriptor of
 # stdio, two options on one file, a container open read-only; -p, the
-# backup VM (doc/design-timemachine-place.md), without -f or with -G,
+# ttvm (doc/design-timemachine-place.md), without -f or with -G,
 # and -r, its read-only disk, without -p (with -W too) or open
 # read-write; -X, not an option; -Y, the gfx VM's slots' devices
 # (doc/design-gfx-vm.md, decision 33), without -W, not n:rfd:ffd:efd, a
@@ -97,9 +97,9 @@ refused "-X: not an option" "usage: swm-vmm" -X -C 7 -V 8 -A "$FN" -f 9
 refused "the usage names -S and -Q" \
     "[-s fd -g gid [-S peers]] [-n fd [-N ip]] [-Q fd] |" -X
 
-# The backup VM: a bus, nothing of a screen; its read-only disk its own,
+# ttvm: a bus, nothing of a screen; its read-only disk its own,
 # a descriptor open read-only.
-RNO="-r needs -p: the read-only disk is the backup VM's"
+RNO="-r needs -p: the read-only disk is ttvm's"
 refused "-p without -f" "-p needs -f" -p
 refused "-p with -G" "-p takes no -G" -p -f 9 -G none
 refused "-r open read-write" "-r 8: not read-only" -p -f 9 -r 8

@@ -699,7 +699,7 @@ main(void)
 	/*
 	 * v, a VM session's disk, its own place: its job's world's file
 	 * sealed under the disk's own key, the one its header holds, not a
-	 * home's; the backup VM before it holding its port a moment, the job
+	 * home's; ttvm before it holding its port a moment, the job
 	 * waits for it and goes on.
 	 */
 	{
@@ -729,7 +729,7 @@ main(void)
 		fh_image_on = 0;
 		tally_check(ok && fh_net_busy == 0 && fh_worlds > 0 &&
 		    memcmp(fh_world_key, fh_image, sizeof(fh_image)) == 0,
-		    "a VM's disk's job, past a port the backup VM before held: "
+		    "a VM's disk's job, past a port ttvm before held: "
 		    "the world's file under the disk's own key, its header's");
 		fh_net_busy = 0;
 		explicit_bzero(&rv, sizeof(rv));

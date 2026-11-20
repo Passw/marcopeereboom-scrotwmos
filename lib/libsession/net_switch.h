@@ -160,7 +160,7 @@
 
 /*
  * One a session, a tag its slot + 1; and one past them, NET_TAG_BACKUP,
- * the backup VM's when its place is NFS or SMB.
+ * ttvm's when its place is NFS or SMB.
  */
 #define NET_SWITCH_PORTS	(MONITOR_MAX_SESSIONS + 1)
 #define NET_TAG_BACKUP		NET_SWITCH_PORTS

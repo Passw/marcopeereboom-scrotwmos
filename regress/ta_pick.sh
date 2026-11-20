@@ -60,7 +60,7 @@ mk/*				all
 Makefile			all
 scripts/appliance/read-boot-log.sh	install
 kernel/*			byol cli install
-bin/swm-backup/*		install
+bin/swm-tt/*			install
 '
 
 # Of test_appliance's: the legs whose run reaches the path (coverage).

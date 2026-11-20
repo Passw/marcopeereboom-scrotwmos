@@ -781,7 +781,7 @@ test_gpufw_open(void)
 }
 
 /*
- * The backup VM's config: fixed
+ * ttvm's config (doc/design-timemachine-place.md, D20): fixed
  * in code, valid as it is; its argv the blob, -p, the place's disk on
  * -b and the point on -r, its RAM and one vCPU, no -u; the idle I/O
  * class; and the refusals: on another kind, with a NIC, a share, a
@@ -800,13 +800,13 @@ test_backup_config(void)
 	tests_run++;
 	ASSERT(session_backup_config(&cfg, "/usr/bin/swm-vmm", 11, 12, 0,
 	    errbuf, sizeof(errbuf)) == 0, "backup: the config");
-	ASSERT(strcmp(cfg.name, BACKUP_NAME) == 0 && cfg.backup &&
+	ASSERT(strcmp(cfg.name, TTVM_NAME) == 0 && cfg.backup &&
 	    cfg.kind == SESSION_KIND_VM && cfg.net == SESSION_NET_NONE &&
-	    cfg.session_uid == BACKUP_UID && cfg.run_uid == BACKUP_UID &&
-	    cfg.run_gid == BACKUP_UID && cfg.vm_ram == BACKUP_RAM &&
+	    cfg.session_uid == TTVM_UID && cfg.run_uid == TTVM_UID &&
+	    cfg.run_gid == TTVM_UID && cfg.vm_ram == TTVM_RAM &&
 	    cfg.vm_vcpus == 1 &&
-	    cfg.cg_mem_max == BACKUP_RAM + BACKUP_VMM_MEM &&
-	    cfg.cg_cpu_weight == BACKUP_CPU_WEIGHT && cfg.cg_io_idle &&
+	    cfg.cg_mem_max == TTVM_RAM + TTVM_VMM_MEM &&
+	    cfg.cg_cpu_weight == TTVM_CPU_WEIGHT && cfg.cg_io_idle &&
 	    cfg.bus_fd == -1 && cfg.backup_place == 11 &&
 	    cfg.backup_point == 12, "backup: its fields as fixed");
 	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,

@@ -15,10 +15,10 @@
  */
 
 /*
- * test_backup_vm -- the backup VM for real, and the corners that can
+ * test_backup_vm -- ttvm for real, and the corners that can
  * lose or corrupt a copy (make check-backup-vm;
  * doc/design-timemachine-place.md, "Tests"): swm-vmm booting the signed
- * backup image in its backup VM mode, a place on its disk (an XFS image
+ * backup image in its ttvm mode, a place on its disk (an XFS image
  * made here, with a file of the owner's on it), a point on its
  * read-only disk, and dom0's end of the bus driven as the copy child
  * will drive it.  Each copy is written, read back with nothing cached
@@ -267,7 +267,7 @@ no_part(void)
 	return (1);
 }
 
-/* The backup VM on the place disk pdisk and the point pt.  0, or -1. */
+/* ttvm on the place disk pdisk and the point pt.  0, or -1. */
 static int
 boot(const char *pdisk, const char *pt)
 {
@@ -705,7 +705,7 @@ suite(int argc, char **argv)
 	char		 self[PATH_MAX];
 	int		 fd;
 
-	printf("the backup VM, for real:\n");
+	printf("ttvm, for real:\n");
 	tally_unplanned();
 	(void)signal(SIGPIPE, SIG_IGN);	/* a VM gone is a failed check */
 	if (argc != 2) {

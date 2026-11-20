@@ -335,8 +335,8 @@ int	vm_stopping(void);
 #define VGPU_IRQ	11
 #define VGPU_QUEUE_MAX	256
 /*
- * The read-only disk (-r; doc/design-timemachine-place.md, "The backup
- * VM"): the page after the GPU devices' last, the line after theirs.
+ * The read-only disk (-r; doc/design-timemachine-place.md, "ttvm"): the
+ * page after the GPU devices' last, the line after theirs.
  * Present only when the launcher passes one.
  */
 #define VBRO_MMIO_BASE	VGPU_N_MMIO(VGPU_DEVS)

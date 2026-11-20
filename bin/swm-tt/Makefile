@@ -14,12 +14,12 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-# swm-backup -- the backup VM's /init (doc/design-timemachine-place.md,
-# "The backup VM"); static, for its initramfs
+# swm-tt -- ttvm's /init (doc/design-timemachine-place.md,
+# "ttvm"); static, for its initramfs
 
 include ../../mk/cc.mk
 
-B = $(BUILDDIR)/bin/swm-backup
+B = $(BUILDDIR)/bin/swm-tt
 
 CFLAGS += $(TREE_CFLAGS)
 CFLAGS += -D_GNU_SOURCE -pthread
@@ -38,7 +38,7 @@ OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 # so only what main.c reaches links.
 LIBS = $(BUILDDIR)/lib/libtt/libtt.a
 
-PROG = $(B)/swm-backup
+PROG = $(B)/swm-tt
 
 all: $(PROG)
 

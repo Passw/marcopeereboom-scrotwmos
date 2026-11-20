@@ -226,7 +226,7 @@ test_checks(void)
 	    "comp: ADD a tag past the ports");
 	r = rec(MON_SYNC_ADD, 1, NET_TAG_BACKUP, plan(NET_TAG_BACKUP));
 	tally_check(mon_sync_comp_valid(&r, -1),
-	    "comp: ADD the backup VM's tag, "
+	    "comp: ADD ttvm's tag, "
 	    "past the sessions'");
 	r = rec(MON_SYNC_ADD, 1, 3, plan(3));
 	r.reach = SESSION_REACH_LAN;

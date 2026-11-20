@@ -1,8 +1,8 @@
-# The backup VM (doc/design-timemachine-place.md, "The backup VM"):
+# ttvm (doc/design-timemachine-place.md, "ttvm"):
 # guest-std (guest-std.fragment, merged first) with the file systems a
 # backup place may have, less what the backup does not need.  A symbol
 # stated here wins over guest-std's (kconfig_check checks this line,
-# not guest-std's).  Its initramfs is one program, the static swm-backup
+# not guest-std's).  Its initramfs is one program, the static swm-tt
 # as /init: no agent, no shell.  It mounts the place, a file system
 # someone else made, so its parsers run here and never in dom0.
 
@@ -20,8 +20,8 @@ CONFIG_EFI_PARTITION=y
 # The disks: the place's (-b) and the point read-only (-r), virtio both.
 CONFIG_VIRTIO_BLK=y
 
-# An NFS or SMB target (doc/design-timemachine-place.md, "The backup
-# VM"): the kernel's own clients, mounted by mount(2), no helper.  NFS
+# An NFS or SMB target (doc/design-timemachine-place.md, "ttvm"): the
+# kernel's own clients, mounted by mount(2), no helper.  NFS
 # 4.2 has the probe's holes, punch, SEEK_DATA and clone; SMB 3.1.1 its
 # own.  The NIC is guest-std's virtio-net, its address the kernel's ip=.
 CONFIG_NETWORK_FILESYSTEMS=y
@@ -59,7 +59,7 @@ CONFIG_CIFS=y
 
 # What it rests on, stated so a base or guest-std change cannot drop it:
 # the virtio console for the bus and the kernel's console; sysfs, which
-# tells the disks apart; devtmpfs, which swm-backup mounts (the kernel's
+# tells the disks apart; devtmpfs, which swm-tt mounts (the kernel's
 # own mount skips an initramfs), for the port's and the disks' nodes;
 # flock, for the place's lock file; the network a network target needs.
 CONFIG_VIRTIO_CONSOLE=y

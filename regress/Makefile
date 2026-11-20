@@ -619,7 +619,7 @@ $(B)/test_mon_points: $(MON_POINTS_SRCS) \
     ../lib/libsession/mon_points.h
 $(B)/test_mon_points: private CFLAGS += $(UBSAN)
 
-# The backup VM's place work, on the host (lib/libtt/place.c).
+# ttvm's place work, on the host (lib/libtt/place.c).
 $(B)/test_backup_place: ../lib/libtt/place.c \
     $(MON_POINTS_SRCS) ../lib/libsession/dmcrypt.c \
     ../lib/libsession/beneath.c $(LIBCOMPAT) ../lib/libtt/place.h \
@@ -627,19 +627,19 @@ $(B)/test_backup_place: ../lib/libtt/place.c \
     ../lib/libsession/beneath.h
 $(B)/test_backup_place: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 
-# The backup VM's wire parsed at both ends, on the host: the agent's
+# ttvm's wire parsed at both ends, on the host: the agent's
 # command loop (lib/libtt/serve.c) and dom0's (backup_vm.c).
 $(B)/test_backup_wire: ../lib/libtt/serve.c ../lib/libtt/place.c \
     $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) ../lib/libtt/serve.h \
     ../lib/libtt/place.h ../vmm/backup_wire.h
 $(B)/test_backup_wire: private CFLAGS += -D_GNU_SOURCE -pthread
 
-# The backup VM booted (make check-backup-vm): dom0's end of its bus.
+# ttvm booted (make check-backup-vm): dom0's end of its bus.
 $(B)/test_backup_vm: $(RO)/e2e.o $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) \
     ../vmm/backup_wire.h
 $(B)/test_backup_vm: private CFLAGS += -D_GNU_SOURCE
 
-# swmtool place list and open on the backup VM (make check-backup-vm).
+# swmtool place list and open on ttvm (make check-backup-vm).
 $(B)/test_place_tool: netplace.c place_fixture.c $(RO)/e2e.o $(LIBSESSION) \
     $(LIBKEYS) $(LIBCOMPAT) netplace.h place_fixture.h
 $(B)/test_place_tool: private CFLAGS += -D_GNU_SOURCE
@@ -673,7 +673,7 @@ $(B)/netplace_run: netplace_run.c netplace.c netplace.h $(RO)/e2e.o \
     $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B)
 	$(call if_changed,cc)
 
-# The copy child's work on the backup VM (make check-backup-vm).
+# The copy child's work on ttvm (make check-backup-vm).
 $(B)/test_mon_place: netplace.c $(RO)/e2e.o $(LIBSESSION) $(LIBKEYS) \
     $(LIBCOMPAT) netplace.h
 $(B)/test_mon_place: private CFLAGS += -D_GNU_SOURCE
@@ -3630,11 +3630,11 @@ check-vm-switch-nics: $(BUILDDIR)/bin/scrotwmd/scrotwmd $(B)/dhcp_serve \
 	    $(MUSL_WL_TEST) $(MUSLTREE)/vmm/swm-vmm \
 	    $(ROOTFS)
 
-# The backup VM booted on its signed image, and the corners that can
+# ttvm booted on its signed image, and the corners that can
 # lose or corrupt a copy (doc/design-timemachine-place.md, "Tests"):
 # KVM, mkfs.xfs and device-mapper, as root (sudo -n: the place mounted
 # and put under dm-error).  The top Makefile's check-backup-vm builds the
-# VMM, swm-backup and the image.
+# VMM, swm-tt and the image.
 # The NFS and Samba server of the network place's test (netplace.user-data):
 # Alpine's cloud image, its digest pinned, made once with its packages on
 # qemu's own network into $(B)/netplace/base.qcow2, then booted offline on

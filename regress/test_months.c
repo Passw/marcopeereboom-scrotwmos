@@ -22,7 +22,7 @@
  * idle night now and then, the hour added to travel.log), then the point
  * child's work (points_run, in a child, the home's dm-crypt device
  * suspended), then, a point taken, the copy child's work (place_run, in a
- * child, over a backup VM booted from the tree's signed image) and the
+ * child, over a ttvm booted from the tree's signed image) and the
  * scrub when one is due.  What to take, what to thin, how a job marks and
  * merges the record and when a scrub is due are the monitor's own code
  * (mon_tm.h); the clock alone is this test's.  The store and the place
@@ -591,7 +591,7 @@ vm_up(struct backup_vm *vm, int pfd)
 	(void)close(dfd);
 	(void)close(lfd);
 	if (rc != 0)
-		say("the backup VM: %s", err);
+		say("ttvm: %s", err);
 	return (rc);
 }
 
@@ -1749,7 +1749,7 @@ suite(int argc, char **argv)
 		j.point_fd = j.anchor_fd = -1;
 		if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0,
 		    kv) != 0 || pipe(mo) != 0 || vm_up(&vm, -1) != 0) {
-			tally_check(0, "rig: the backup VM");
+			tally_check(0, "rig: ttvm");
 			goto clean;
 		}
 		/* The key child, as the monitor's: the password its own. */

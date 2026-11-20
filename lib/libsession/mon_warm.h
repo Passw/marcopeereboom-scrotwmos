@@ -28,7 +28,7 @@
  * each blob through instead, the launch's first: guest-std's kernel,
  * the GSP archive of each family (the box's store holds one of them,
  * decision 7 of doc/design-gpu-compute.md; the other is passed over),
- * the net VM's kernel, the Mesa overlay, the backup VM's, then the rest
+ * the net VM's kernel, the Mesa overlay, ttvm's, then the rest
  * of the index in its order.  Said once when done.
  */
 

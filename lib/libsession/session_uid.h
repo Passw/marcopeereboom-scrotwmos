@@ -124,15 +124,15 @@ _Static_assert(SCREEN_GFX_UID < SCREEN_UID && SCREEN_UID < GFXVM_VMM_UID &&
     "the screen's uids are their own");
 
 /*
- * The backup VM's (doc/design-timemachine-place.md, "The backup VM",
+ * ttvm's (doc/design-timemachine-place.md, "ttvm",
  * D20): its VMM's uid, the monitor's alone as the scrub's, so no
  * session's config names one and a VM a hostile place took over owns
  * nothing of any world's.
  */
-#define BACKUP_UID		(SESSION_UID_FLOOR - 7U)
-_Static_assert(BACKUP_UID < SCREEN_GFX_UID &&
-    BACKUP_UID > SESSION_GFX_UID_BASE + SESSION_GFX_UIDS,
-    "the backup VM's uid is its own");
+#define TTVM_UID		(SESSION_UID_FLOOR - 7U)
+_Static_assert(TTVM_UID < SCREEN_GFX_UID &&
+    TTVM_UID > SESSION_GFX_UID_BASE + SESSION_GFX_UIDS,
+    "ttvm's uid is its own");
 
 /*
  * The monitor's reader of the sensors and the batteries (privsep.c,
@@ -140,7 +140,7 @@ _Static_assert(BACKUP_UID < SCREEN_GFX_UID &&
  * owns nothing and no session's config can name it.
  */
 #define SENSE_UID		(SESSION_UID_FLOOR - 8U)
-_Static_assert(SENSE_UID < BACKUP_UID &&
+_Static_assert(SENSE_UID < TTVM_UID &&
     SENSE_UID > SESSION_GFX_UID_BASE + SESSION_GFX_UIDS,
     "the sensors' reader's uid is its own");
 

@@ -122,7 +122,7 @@ struct tt_host {
 	 */
 	const char		*(*label)(void *, size_t i, const char **session);
 	/*
-	 * The backup VM: its network for a place of kind (TM_NET_*), *busy
+	 * ttvm: its network for a place of kind (TM_NET_*), *busy
 	 * while its last port is held, *wait while the path is not ready;
 	 * started on dfd and pfd, its bus in *bus (a pid, or -1 said); its
 	 * end: reaped (child the copy child's still there), or the job's.

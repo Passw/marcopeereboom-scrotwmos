@@ -15,7 +15,7 @@
  */
 
 /*
- * test_backup_wire -- the backup VM's wire (vmm/backup_wire.h) parsed
+ * test_backup_wire -- ttvm's wire (vmm/backup_wire.h) parsed
  * at its guest end, on the host: the agent's own command loop
  * (lib/libtt/serve.c) in a child on a socket pair, its mount this
  * test's (a scratch directory beside this binary), fed records that are
@@ -1122,7 +1122,7 @@ tree_make(const char *scratch)
 
 		if (self_copy("bin/swm-vmm") != 0 ||
 		    tree_file("build/kernel/blob", "not a kernel", 0600) != 0 ||
-		    tree_file("build/kernel/index", "backup 1 "
+		    tree_file("build/kernel/index", "ttvm 1 "
 		    "0000000000000000000000000000000000000000000000000000000000000000"
 		    " blob\n", 0600) != 0 || run(gen) != 0 || run(sign) != 0)
 			return (-1);

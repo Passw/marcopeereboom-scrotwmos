@@ -15,7 +15,7 @@
  */
 
 /*
- * test_backup_place -- the backup VM's work in a place, on the host
+ * test_backup_place -- ttvm's work in a place, on the host
  * (lib/libtt/place.c, doc/design-timemachine-place.md, "Tests"): the
  * wire's names and headers; the probe; the lock; the sweep; a small file
  * put, got, listed and unlinked; the fit rule; a whole copy and then a
@@ -487,7 +487,7 @@ no_part(void)
 	return (1);
 }
 
-/* A copy written and published, as the backup VM's COPY and PUBLISH. */
+/* A copy written and published, as ttvm's COPY and PUBLISH. */
 static int
 copy(int pt, const struct backup_copy *c, const struct backup_range *r,
     const char *man, int linkpub, uint64_t *w)

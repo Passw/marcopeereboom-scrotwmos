@@ -230,7 +230,7 @@ struct prov_install {
 int	provision(const struct prov_install *in);
 /*
  * A world's backup place made as F11's p and swmtool place init make one
- * (doc/design-timemachine-place.md), with no backup VM: the install made
+ * (doc/design-timemachine-place.md), with no ttvm: the install made
  * its file system.  provision_place_make: new place keys for the home
  * (its key home, its image label), its header under pass (slot A's), into
  * r with the address usb:<uuid>/<session> and the screen hash of pass

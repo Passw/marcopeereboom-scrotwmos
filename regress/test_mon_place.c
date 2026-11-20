@@ -17,7 +17,7 @@
 /*
  * test_mon_place -- the copy child's work for real (make check-backup-vm;
  * doc/design-timemachine-place.md, "Copying", "The scrub", "Tests"):
- * mon_place's place_run over the backup VM booted from the tree's signed
+ * mon_place's place_run over ttvm booted from the tree's signed
  * image, a home image in a store beside this binary (XFS, reflink), its
  * points cloned off it hour by hour, a place on an XFS image (and one on
  * ext4, which cannot reflink).  Each copy is read back off the place,

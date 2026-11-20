@@ -325,7 +325,7 @@ setup_rescue(void)
 	/*
 	 * dom0's tree, its submounts with it: the world's kernel store is
 	 * mounted read-only over its build/, and swmtool place boots the
-	 * backup VM from there (backup_vm_start_tree).
+	 * ttvm from there (backup_vm_start_tree).
 	 */
 	(void)strlcpy(why, "the launcher's path too long", sizeof(why));
 	if ((n = readlink("/proc/self/exe", exe, sizeof(exe) - 1)) <= 0 ||
@@ -344,7 +344,7 @@ setup_rescue(void)
 		    "world's VM kernels in it");
 	else
 		warnx("rescue: dom0's tree at " SESSION_TREE_ROOT ", but no "
-		    "VM kernels in it: swmtool place cannot boot the backup VM");
+		    "VM kernels in it: swmtool place cannot boot ttvm");
 	return (0);
 }
 
@@ -2008,7 +2008,7 @@ session_config_validate(const struct session_config *cfg,
 	}
 
 	/*
-	 * The backup VM is the
+	 * ttvm (doc/design-timemachine-place.md, D20) is the
 	 * monitor's own, as the trunk is: a VM with its name and uid, the
 	 * tree's signed backup image, its place's disk or point (the
 	 * monitor's fds), and nothing else a guest could reach -- no
@@ -2026,15 +2026,15 @@ session_config_validate(const struct session_config *cfg,
 	    cfg->rescue || cfg->backup_place < 0 || cfg->backup_point < 0 ||
 	    (cfg->backup_place > 0 && cfg->backup_place <= STDERR_FILENO) ||
 	    (cfg->backup_point > 0 && cfg->backup_point <= STDERR_FILENO) ||
-	    strcmp(cfg->name, BACKUP_NAME) != 0 ||
-	    cfg->session_uid != BACKUP_UID || cfg->run_uid != BACKUP_UID ||
-	    cfg->run_gid != BACKUP_UID)) ||
-	    (!cfg->backup && (cfg->session_uid == BACKUP_UID ||
-	    strcmp(cfg->name, BACKUP_NAME) == 0 || cfg->backup_place != 0 ||
+	    strcmp(cfg->name, TTVM_NAME) != 0 ||
+	    cfg->session_uid != TTVM_UID || cfg->run_uid != TTVM_UID ||
+	    cfg->run_gid != TTVM_UID)) ||
+	    (!cfg->backup && (cfg->session_uid == TTVM_UID ||
+	    strcmp(cfg->name, TTVM_NAME) == 0 || cfg->backup_place != 0 ||
 	    cfg->backup_point != 0 || (cfg->net == SESSION_NET_SWITCH &&
 	    cfg->net_tag == NET_TAG_BACKUP)))) {
 		if (errbuf != NULL)
-			snprintf(errbuf, errlen, "the backup VM is the "
+			snprintf(errbuf, errlen, "ttvm is the "
 			    "monitor's: a VM with its own name and uid, the "
 			    "signed backup image, its place and point, and "
 			    "nothing else");
@@ -2544,11 +2544,11 @@ int
 session_backup_config(struct session_config *cfg, const char *daemon,
     int place, int point, int reach, char *errbuf, size_t errlen)
 {
-	if (session_monitor_vm_config(cfg, BACKUP_NAME, daemon, BACKUP_UID,
-	    "the backup VM", BACKUP_RAM, BACKUP_VMM_MEM, errbuf, errlen) != 0)
+	if (session_monitor_vm_config(cfg, TTVM_NAME, daemon, TTVM_UID,
+	    "ttvm", TTVM_RAM, TTVM_VMM_MEM, errbuf, errlen) != 0)
 		return (-1);
 	cfg->vm_vcpus = 1;
-	cfg->cg_cpu_weight = BACKUP_CPU_WEIGHT;
+	cfg->cg_cpu_weight = TTVM_CPU_WEIGHT;
 	cfg->cg_io_idle = 1;
 	cfg->backup = 1;
 	cfg->backup_place = place > 0 ? place : 0;
@@ -2594,7 +2594,7 @@ session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		 */
 		if (session_blob_open(cfg, name, cfg->net == SESSION_NET_TRUNK ?
 		    "netvm" : cfg->gfxvm ? "gfxvm" :
-		    cfg->screen ? "screen" : cfg->backup ? "backup" :
+		    cfg->screen ? "screen" : cfg->backup ? "ttvm" :
 		    "guest-std", errbuf, errlen) != 0)
 			return (-1);
 	}
@@ -3940,7 +3940,7 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 		if ((argv[ac++] = argnum(cfg->qz_fd, buf, len, &off)) == NULL)
 			return (-1);
 	}
-	/* The backup VM: headless, its place's disk, its point read-only. */
+	/* ttvm: headless, its place's disk, its point read-only. */
 	if (cfg->backup) {
 		argv[ac++] = (char *)"-p";
 		if (cfg->backup_place > 0) {
@@ -6218,7 +6218,7 @@ cgroup_setup(const struct session_config *cfg, pid_t child_pid)
 	}
 
 	/*
-	 * The idle I/O class (BLK_CGROUP_IOPRIO): the backup VM reads a
+	 * The idle I/O class (BLK_CGROUP_IOPRIO): ttvm reads a
 	 * whole home off the store and its I/O waits on every other's,
 	 * which mq-deadline honours (io.weight needs iocost, off here).
 	 */

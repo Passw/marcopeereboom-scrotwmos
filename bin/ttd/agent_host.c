@@ -16,7 +16,7 @@
 
 /*
  * ttd-place -- byol's place agent (doc/design-byol-timetravel.md,
- * decision 9): what a dom0 runs in its backup VM, libtt's serve.c,
+ * its design): what a dom0 runs in its ttvm, libtt's serve.c,
  * place.c and agent.c, run on the box.  ttd forks and execs it for libtt
  * (tt_host vm_start): a process of its own, nothing of ttd's memory in it
  * (the root's key, libtt's secrets).  Its mounts are in a namespace of its

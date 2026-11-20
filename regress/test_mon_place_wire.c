@@ -256,9 +256,9 @@ agent(int fd, int get, int how, int log)
 }
 
 /*
- * The place agent: the guest's own work in a place (bin/swm-backup/
- * place.c) on a directory of this test's, the point read from src, each
- * command as swm-backup's main.c takes it, the lock taken and the place
+ * The place agent: the guest's own work in a place (lib/libtt/place.c)
+ * on a directory of this test's, the point read from src, each command
+ * as swm-tt takes it, the lock taken and the place
  * swept at MOUNT.  A fault answers a command of its type, and name when
  * not "", with its code instead (once, when once); FAULT_FLIP leaves a
  * COPY written and its manifest's .part changed after, a dropped write;

@@ -20,7 +20,7 @@
 # kernel key named with no TEST build; a secret key that is not the
 # public half's signs nothing; an index and a blob signed by another key
 # are signed again, and a warm tree with no pin made whole; check-root
-# needs the backup VM's blob, and its stamps the index's signature; a
+# needs ttvm's blob, and its stamps the index's signature; a
 # goal that signs a kernel stops with no RELEASE_KEY, and a check goal
 # takes the TEST kernel key; make media and make install-media stop with
 # no RELEASE_KEY, and the appliance's proofs make TEST media unasked,
@@ -149,12 +149,12 @@ grep -q "cp $TPUB $W/w/pin" "$W/wh.log" &&
     pass "a warm tree: the pin made, the blob and the index signed again" ||
     { cat "$W/wh.log"; fail "a warm tree kept its pin, blob or index"; }
 
-# check-root boots the backup VM (test_appliance's place leg): its blob,
+# check-root boots ttvm (test_appliance's place leg): its blob,
 # signed and indexed under the kernel key, is one of its needs.
 tmake cr.log "--eval=kk-cr: ; @echo \$(check-root.needs)" kk-cr &&
-    grep -q "/.indexed-backup" "$W/cr.log" &&
-    pass "check-root needs the backup VM's signed, indexed blob" ||
-    { cat "$W/cr.log"; fail "check-root does not need the backup blob"; }
+    grep -q "/.indexed-ttvm" "$W/cr.log" &&
+    pass "check-root needs ttvm's signed, indexed blob" ||
+    { cat "$W/cr.log"; fail "check-root does not need ttvm's blob"; }
 # And its stamps hold to the index's signature: one signed again under
 # a new key runs the suites that resolve it again.
 mkdir -p "$W/bd/kernel"

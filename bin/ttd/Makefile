@@ -24,7 +24,7 @@ LIBS = $(BUILDDIR)/lib/libtt/libtt.a $(BUILDDIR)/lib/libsession/libsession.a \
     $(BUILDDIR)/lib/libkeys/libkeys.a $(BUILDDIR)/lib/libcompat/libcompat.a
 LDFLAGS += -pthread -Wl,--gc-sections
 
-# ttd, and ttd-place: the place agent a dom0 runs in its backup VM
+# ttd, and ttd-place: the place agent a dom0 runs in its ttvm
 # (libtt's agent.c, serve.c and place.c), exec'd here by ttd.
 TTD_OBJS = $(B)/main.o
 PLACE_OBJS = $(B)/agent_host.o

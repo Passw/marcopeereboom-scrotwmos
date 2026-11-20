@@ -1503,7 +1503,7 @@ place_make(struct backup_vm *vm, const char *pass,
 
 	why[0] = '\0';
 	if (place_hdr_fetch(vm, &s) != 0) {
-		(void)snprintf(why, whylen, "the backup VM did not answer");
+		(void)snprintf(why, whylen, "ttvm did not answer");
 		return (-1);
 	}
 	if ((rc = place_make_keys(&s, pass, home, label, &m)) == 0 &&
@@ -1534,7 +1534,7 @@ place_make_child(int fd, int out, const char *pass,
 	m->verdict = -1;
 	if (read(fd, &s, sizeof(s)) != (ssize_t)sizeof(s))
 		(void)snprintf(m->why, sizeof(m->why), "no headers from the "
-		    "backup VM's child");
+		    "ttvm's child");
 	else
 		(void)place_make_keys(&s, pass, home, label, m);
 	explicit_bzero(&s, sizeof(s));

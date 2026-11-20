@@ -4092,7 +4092,7 @@ point_legs(const char *espdev, const char *store, const char *pf,
 
 /*
  * swmtool place init and show (doc/design-timemachine-place.md), the
- * backup VM booted from this tree (--tree) on an XFS image standing
+ * ttvm booted from this tree (--tree) on an XFS image standing
  * for a USB disk, a backups directory on it: the session has none;
  * init makes it there and show says where; init again is refused, the
  * session has one; with its record gone from the session's directory (a
@@ -4412,7 +4412,7 @@ phrase_legs(const char *espdev, const char *pf, const char *store,
 	return (ok ? 0 : -1);
 }
 
-/* The end of the backup VM's console a failed place leg prints. */
+/* The end of ttvm's console a failed place leg prints. */
 #define PLACE_VM_TAIL	4096
 
 static int
@@ -4432,7 +4432,7 @@ place_legs(const char *espdev, const char *pf, const char *store,
 	if ((access(REGRESS_DIR "/../build/vmm/swm-vmm", X_OK) != 0 &&
 	    access(REGRESS_DIR "/../bin/swm-vmm", X_OK) != 0) ||
 	    access(REGRESS_DIR "/../build/kernel", F_OK) != 0) {
-		printf("\n    no backup VM in this tree: make check-backup-vm "
+		printf("\n    no ttvm in this tree: make check-backup-vm "
 		    "builds its parts\n");
 		return (1);
 	}
@@ -4467,7 +4467,7 @@ place_legs(const char *espdev, const char *pf, const char *store,
 	av[12] = img;
 	av[13] = (char *)"backups";
 	av[14] = NULL;
-	/* The first to boot the backup VM: why it did not, swmtool's. */
+	/* The first to boot ttvm: why it did not, swmtool's. */
 	if (ok && run_log("lp11", NULL, NULL, av) != 0) {
 		show_log("lp11");
 		ok = 0;
@@ -4628,7 +4628,7 @@ place_legs(const char *espdev, const char *pf, const char *store,
 		    open_run("lp17", espdev, pf, "close", users[0], "",
 		    0) == 0 && stat("/mnt/marco", &sb) != 0;
 	}
-	/* The backup VM's console, every boot's (--vmlog), its end. */
+	/* ttvm's console, every boot's (--vmlog), its end. */
 	if (!ok)
 		show_tail("place.vm", PLACE_VM_TAIL);
 	(void)unlink(img);
@@ -5216,7 +5216,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 		for (k = 0; k < OPEN_LEGS; k++) {
 			TEST(open_leg[k]);
 			if (r[1] & 1 << k)
-				SKIPM("no /dev/kvm, or no backup VM here");
+				SKIPM("no /dev/kvm, or no ttvm here");
 			else if (r[0] & 1 << k)
 				FAILM("see the lo* logs");
 			else
