@@ -1009,8 +1009,8 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		 */
 		step_cmd(p, "make the store, the root's image from its place",
 		    placepw, tool, "store", "restore", cryptdev, mapname,
-		    storemnt, ans->restore, ans->restore_hour, tree,
-		    (char *)NULL);
+		    storemnt, ans->restore, ans->restore_hour,
+		    ans->restore_metal ? "-" : tree, (char *)NULL);
 		step_mark_secret(p);
 	}
 	made = p->n;

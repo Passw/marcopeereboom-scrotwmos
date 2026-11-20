@@ -16,7 +16,7 @@
 
 /*
  * agent.c -- a place mounted for serve.c, whoever hosts it (agent.h): the
- * ttvm's /init or byol's ttd-place.  A USB place is the file system
+ * ttvm's /init or a place child on the metal.  A USB place is the file system
  * whose UUID MOUNT names on the host's place disk or one of its
  * partitions, mounted at the host's mnt nosuid, nodev, noexec; the place
  * is the directory below it MOUNT names, reached with no symlink and not

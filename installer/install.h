@@ -254,6 +254,9 @@ struct install_answer {
 				   NULL an install (doc/design-byol-
 				   timetravel.md, decision 10)	*/
 	char	*restore_hour;	/* its copy's hour, YYYYMMDDTHHZ	*/
+	int	 restore_metal;	/* not the file's: install --on-metal, tt
+				   restore's: the place read on the metal,
+				   not in ttvm				*/
 	char	*packages;	/* byol: package sets on top of the base;
 				   default "shell".  dom0: per world	*/
 	struct install_world	world[INSTALL_WORLDS_MAX];
@@ -597,7 +600,8 @@ int	byol_back_kernels(void);
  * byol's restore's store (doc/design-byol-timetravel.md, decision 10):
  * made on mapping and mounted at mnt (provision_store_fs), its root's
  * image the copy of hour on the place where, read in ttvm from tree (no
- * KVM: refused), and mapped as name's by the place header's key.  The
+ * KVM: refused), or with tree "-" on the metal (tt restore's, its place
+ * children), and mapped as name's by the place header's key.  The
  * place's password stdin's first line, an SMB account's its second.  0,
  * or -1 said.  swmtool store restore's.
  */

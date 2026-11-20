@@ -95,8 +95,36 @@ usage(void)
 	    "usage: tt status|on|off|take|delete|copy\n"
 	    "       tt mount|umount YYYYMMDDTHHZ\n"
 	    "       tt back YYYYMMDDTHHZ|undo\n"
-	    "       tt place DISK|nfs:IP:/EXPORT|smb://[USER@]IP/SHARE\n");
+	    "       tt place DISK|nfs:IP:/EXPORT|smb://[USER@]IP/SHARE\n"
+	    "       tt restore [install option ...] ANSWER-FILE\n");
 	exit(2);
+}
+
+/*
+ * tt restore: byol's install from a place, its place read
+ * on the metal, as every tt verb is: swmtool install --on-metal, whose
+ * restore step forks its place children before it reads a secret.  The
+ * one install, the one restore; ttvm's when the box has KVM (swmtool
+ * install alone).  No return.
+ */
+static void
+tt_restore(int argc, char *argv[])
+{
+	static char	  sw[] = "swmtool", in[] = "install", om[] = "--on-metal";
+	char		**av;
+	int		  i;
+
+	if (argc < 3)
+		usage();
+	if ((av = calloc((size_t)argc + 2, sizeof(*av))) == NULL)
+		err(1, "calloc");
+	av[0] = sw;
+	av[1] = in;
+	av[2] = om;
+	for (i = 2; i < argc; i++)
+		av[i + 1] = argv[i];
+	execvp(av[0], av);
+	err(1, "swmtool");
 }
 
 /* 1: ttd answers on its socket. */
@@ -307,6 +335,8 @@ main(int argc, char *argv[])
 	size_t			 i;
 	int			 rc, smb = 0;
 
+	if (argc >= 2 && strcmp(argv[1], "restore") == 0)
+		tt_restore(argc, argv);
 	for (i = 0; argc >= 2 && i < sizeof(cmds) / sizeof(cmds[0]); i++)
 		if (strcmp(argv[1], cmds[i].name) == 0)
 			break;

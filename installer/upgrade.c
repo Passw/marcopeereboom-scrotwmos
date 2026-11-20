@@ -85,6 +85,7 @@
 #include "lib/libsession/mon_points.h"	/* a home's points */
 #include "lib/libsession/mon_tm.h"	/* tm_place_by: a job's end */
 #include "lib/libsession/net_nat.h"	/* net_nat_tt_nic: a restore's ttvm */
+#include "lib/libtt/child.h"	/* tt restore's place child */
 #include "lib/libtt/restore.h"	/* a copy read back off a place */
 #include "lib/libsession/session.h"	/* session_store_stamp */
 #include "lib/libsession/session_caps.h"
@@ -5637,6 +5638,8 @@ struct place_at {
 	const char	*vmlog;		/* the VM's console: --vmlog, or none */
 	/* byol's restore: a network place through vmnat0, its address. */
 	uint32_t	 tt;
+	/* tt restore's: the place read on the metal, by a place child. */
+	struct tt_child	*child;
 };
 struct add_in {
 	const char	*store, *xbps, *repo;
@@ -8712,7 +8715,9 @@ place_tap(const char *name)
 }
 
 /*
- * ttvm booted from tree to serve the place at, *dfd its disk; a network
+ * What serves the place at: tt restore's place child on the metal
+ * (at->child: it mounts the disk itself, *dfd closed); or ttvm booted
+ * from tree, *dfd its disk; a network
  * place through the user's tap, or byol's restore's through vmnat0
  * (net_nat_tt_nic, the place in tt-place: the caller takes it out).  0,
  * or -1 said.
@@ -8723,8 +8728,26 @@ place_start(struct backup_vm *vm, const char *tree, const struct place_at *at,
 {
 	char		 err[256], ip[64];
 	const char	*nip = at->ip;
-	int		 rc, log, nfd = -1;
+	pid_t		 pid;
+	int		 rc, log, nfd = -1, bus;
 
+	/* On the metal: the child mounts the disk itself, by its name. */
+	if (at->child != NULL) {
+		pid = tt_child_job(at->child, *dfd, -1, &bus);
+		if (*dfd >= 0)
+			(void)close(*dfd);
+		*dfd = -1;
+		if (pid < 0)
+			return (-1);
+		if (backup_vm_attach(vm, bus) != 0) {
+			(void)close(bus);
+			(void)kill(pid, SIGKILL);
+			(void)waitpid(pid, NULL, 0);
+			return (-1);
+		}
+		vm->pid = pid;
+		return (0);
+	}
 	if (at->kind != KEYS_PLACE_USB && at->tt != 0) {
 		nfd = net_nat_tt_nic(at->tt, ip, sizeof(ip));
 		nip = ip;
@@ -10334,7 +10357,7 @@ restore_vmnat(void)
 static int
 store_root_pull(const char *mapping, const char *name, const char *mnt,
     int sfd, const char *where, const char *hour, const char *tree,
-    const char *pass, char *cred)
+    struct tt_child *child, const char *pass, char *cred)
 {
 	struct keys_place_rec	 rec;
 	pid_t			 nat = 0;
@@ -10354,8 +10377,9 @@ store_root_pull(const char *mapping, const char *name, const char *mnt,
 	memset(&rec, 0, sizeof(rec));
 	vm.pid = vm.bus = -1;
 	at.uuid = "";
-	/* The place is read in ttvm alone: none on the metal here. */
-	if (access("/dev/kvm", R_OK | W_OK) != 0) {
+	at.child = child;
+	/* The place is read in ttvm, or on the metal by tt restore alone. */
+	if (child == NULL && access("/dev/kvm", R_OK | W_OK) != 0) {
 		warnx("restore: " INSTALL_RESTORE_NO_KVM);
 		return (-1);
 	}
@@ -10376,11 +10400,11 @@ store_root_pull(const char *mapping, const char *name, const char *mnt,
 		at.pass = cred;
 		rec.kind = at.kind;
 		(void)strlcpy(rec.addr, at.addr, sizeof(rec.addr));
-		if (place_net_host(&rec, &at.tt) != 0) {
+		if (child == NULL && place_net_host(&rec, &at.tt) != 0) {
 			warnx("restore: %s: no IPv4 address", where);
 			return (-1);
 		}
-		if ((nat = restore_vmnat()) < 0)
+		if (child == NULL && (nat = restore_vmnat()) < 0)
 			return (-1);
 	}
 	if (place_vm(&vm, tree, &at, BACKUP_MOUNT_RO, uuid, &dfd) != 0) {
@@ -10425,10 +10449,17 @@ byol_store_restore(const char *mapping, const char *name, const char *mnt,
     const char *where, const char *hour, const char *tree)
 {
 	char		 pass[KEYS_PLACE_PASS_MAX + 2], cred[KEYS_PLACE_PASS_MAX + 2];
+	struct tt_child	 ch;
 	time_t		 t;
 	uint64_t	 bytes;
-	int		 sfd, rc = -1;
+	int		 sfd, rc = -1, metal = strcmp(tree, "-") == 0;
 
+	/*
+	 * tt restore's ("-" its tree): the place read on the metal by place
+	 * children forked first, before a secret or a key is in this process.
+	 */
+	if (metal && tt_child_fork(&ch) != 0)
+		return (-1);
 	explicit_bzero(pass, sizeof(pass));
 	explicit_bzero(cred, sizeof(cred));
 	if (mlock(pass, sizeof(pass)) != 0 || mlock(cred, sizeof(cred)) != 0)
@@ -10437,16 +10468,14 @@ byol_store_restore(const char *mapping, const char *name, const char *mnt,
 	(void)setvbuf(stdin, NULL, _IONBF, 0);
 	if (fgets(pass, sizeof(pass), stdin) == NULL) {
 		warnx("restore: no place password on stdin");
-		return (-1);
+		goto out;
 	}
 	/* A line longer than its room is refused, never cut. */
 	if ((strchr(pass, '\n') == NULL && !feof(stdin)) ||
 	    (fgets(cred, sizeof(cred), stdin) != NULL &&
 	    strchr(cred, '\n') == NULL && !feof(stdin))) {
 		warnx("restore: a place or account password too long");
-		explicit_bzero(pass, sizeof(pass));
-		explicit_bzero(cred, sizeof(cred));
-		return (-1);
+		goto out;
 	}
 	pass[strcspn(pass, "\n")] = '\0';
 	cred[strcspn(cred, "\n")] = '\0';
@@ -10454,11 +10483,15 @@ byol_store_restore(const char *mapping, const char *name, const char *mnt,
 		warnx("restore: %s: not an hour (YYYYMMDDTHHZ)", hour);
 	else if ((sfd = provision_store_fs(mapping, mnt, &bytes)) >= 0) {
 		rc = store_root_pull(mapping, name, mnt, sfd, where, hour,
-		    tree, pass, cred[0] != '\0' ? cred : NULL);
+		    tree, metal ? &ch : NULL, pass, cred[0] != '\0' ? cred :
+		    NULL);
 		(void)close(sfd);
 	}
+out:
 	explicit_bzero(pass, sizeof(pass));
 	explicit_bzero(cred, sizeof(cred));
+	if (metal)
+		tt_child_end(&ch);
 	return (rc);
 }
 

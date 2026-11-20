@@ -145,7 +145,7 @@ install_usage(void)
 	    "usage: swmtool install [--dry-run | --which-disk] [--force] "
 	    "[--allow-real-disk] [--batch]\n"
 	    "                       [--passphrase-file <file>] [--passwords <file>]\n"
-	    "                       [--place-passwords <file>]\n"
+	    "                       [--place-passwords <file>] [--on-metal]\n"
 	    "                       [--log <file>]\n"
 	    "                       [-S <block dir, fixture: never runs> "
 	    "[-D </dev>]]\n"
@@ -590,7 +590,7 @@ cmd_install(int argc, char **argv)
 	unsigned long		 swap_mib = 0;
 	char			*conf = NULL;
 	int			 dry = 0, force = 0, allow_real = 0, batch = 0, i = 1;
-	int			 which = 0;
+	int			 which = 0, metal = 0;
 	int			 byol, have_plan = 0, worlds, fwlater = 0;
 	int			 rc = INSTALL_EXIT_UNWRITTEN;
 	int			 diskfd = -1, logfd = -1, backupfd = -1;
@@ -619,6 +619,8 @@ cmd_install(int argc, char **argv)
 			allow_real = 1;
 		else if (strcmp(argv[i], "--batch") == 0)
 			batch = 1;	/* never ask: an unattended install */
+		else if (strcmp(argv[i], "--on-metal") == 0)
+			metal = 1;	/* tt restore's: no ttvm */
 		else if (strcmp(argv[i], "--passphrase-file") == 0) {
 			if (i + 1 >= argc) {
 				install_usage();
@@ -876,8 +878,13 @@ cmd_install(int argc, char **argv)
 		    (ans.password_hash = make_hash(passphrase)) == NULL)
 			goto out;
 	}
-	/* A restore reads its place in ttvm: KVM, before a disk. */
-	if (byol && ans.restore != NULL && !dry &&
+	/* A restore reads its place in ttvm (KVM, before a disk), or tt's. */
+	ans.restore_metal = metal;
+	if (metal && (!byol || ans.restore == NULL)) {
+		warnx("--on-metal: a byol restore's (tt restore) alone");
+		goto out;
+	}
+	if (byol && ans.restore != NULL && !dry && !metal &&
 	    access("/dev/kvm", R_OK | W_OK) != 0) {
 		warnx("restore: " INSTALL_RESTORE_NO_KVM);
 		goto out;

@@ -797,7 +797,7 @@ APPLIANCE_SIG = ../lib/libsignify/verify.c \
 	sc25519.o mod_ge25519.o mod_ed25519.o sha512.o) \
 	-Wl,-Bstatic -lzstd -Wl,-Bdynamic
 APPLIANCE_TEST_KEY = $(APPLIANCE_KEY) -DAPPLIANCE_RELEASE_PK_IS_TEST
-APPLIANCE_SRCS = ../installer/appliance.c ../installer/fill.c ../installer/vm_deps.c ../installer/kernels.c ../installer/upgrade.c ../lib/libtt/restore.c ../installer/provision.c ../installer/execute.c ../installer/answer.c ../installer/plan.c ../installer/plan_gen.c ../installer/disk.c ../installer/tpm.c ../lib/libtpm/tpm2.c ../lib/libdigest/sha256.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c
+APPLIANCE_SRCS = ../installer/appliance.c ../installer/fill.c ../installer/vm_deps.c ../installer/kernels.c ../installer/upgrade.c ../lib/libtt/restore.c ../lib/libtt/child.c ../lib/libtt/agent.c ../lib/libtt/serve.c ../lib/libtt/place.c ../installer/provision.c ../installer/execute.c ../installer/answer.c ../installer/plan.c ../installer/plan_gen.c ../installer/disk.c ../installer/tpm.c ../lib/libtpm/tpm2.c ../lib/libdigest/sha256.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c
 $(B)/test_appliance: private cmd_cc = $(CC) $(CFLAGS) $(TA_LEG_NAMES) $(APPLIANCE_TEST_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) $(TA_MAP) -o $@ test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(RO)/e2e.o $(RO)/uECC.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
 $(B)/test_appliance: test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(RO)/e2e.o $(RO)/uECC.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/ct.h ../installer/sv.h ../installer/vm.h ../installer/provision.h kernels_fixture.h mem_holds.h place_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B) $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin $(B)/keys_open_disk swmtool-test swmtool-nokey
 	$(call if_changed,cc)
@@ -3694,8 +3694,7 @@ check-backup-vm: $(B)/runbox $(B)/test_backup_vm $(B)/test_place_tool $(B)/test_
 check-ttd-net-nfs check-ttd-net-smb: check-ttd-net-%: $(B)/runbox \
     $(B)/netplace_run $(NP)/base.qcow2 test_ttd.sh tally.sh \
     $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/ttd/ttd \
-    $(BUILDDIR)/bin/ttd/ttd-place $(BUILDDIR)/bin/tt/tt \
-    $(BUILDDIR)/bin/swm-exchange/swm-exchange \
+    $(BUILDDIR)/bin/tt/tt $(BUILDDIR)/bin/swm-exchange/swm-exchange \
     $(BUILDDIR)/vmm/swm-vmm $(BUILDDIR)/kernel/index \
     | $(B)/ttdnet-%
 	@echo "=== Running byol's $* place (test_ttd.sh $*) ==="
@@ -4122,8 +4121,8 @@ $(ROOT_OK)/test_dom0_totp: $(B)/runbox test_dom0_totp.sh tally.sh \
 # tt beside it are made by the top make (check-root.needs).
 $(ROOT_OK)/test_ttd: $(B)/runbox test_ttd.sh tally.sh \
     $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/ttd/ttd \
-    $(BUILDDIR)/bin/ttd/ttd-place $(BUILDDIR)/bin/tt/tt \
-    $(BUILDDIR)/bin/swm-exchange/swm-exchange | $(ROOT_OK)
+    $(BUILDDIR)/bin/tt/tt $(BUILDDIR)/bin/swm-exchange/swm-exchange \
+    | $(ROOT_OK)
 	@echo "=== Running ttd, byol's time travel, on a store (root) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_ttd.sh $(BUILDDIR)
 	@echo ""

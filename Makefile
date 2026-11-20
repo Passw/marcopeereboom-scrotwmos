@@ -55,7 +55,6 @@ WEB_BIN = $(BUILDDIR)/bin/swm-web/swm-web
 SCROTWMD_BIN = $(BUILDDIR)/bin/scrotwmd/scrotwmd
 SCROTWMCTL_BIN = $(BUILDDIR)/bin/scrotwmctl/scrotwmctl
 TTD_BIN = $(BUILDDIR)/bin/ttd/ttd
-TTD_PLACE_BIN = $(BUILDDIR)/bin/ttd/ttd-place
 TT_BIN = $(BUILDDIR)/bin/tt/tt
 EXCHANGE_BIN = $(BUILDDIR)/bin/swm-exchange/swm-exchange
 NTP_BIN = $(BUILDDIR)/bin/swm-ntp/swm-ntp
@@ -143,11 +142,10 @@ $(SCROTWMCTL_BIN): $(LIBBUS_A) $(LIBCOMPAT_A) FORCE
 scrotwmctl: $(SCROTWMCTL_BIN)
 
 # byol's time travel (doc/design-byol-timetravel.md): libtt's second host.
-# ttd and ttd-place, its place agent: one sub-make makes both.
-$(TTD_BIN) $(TTD_PLACE_BIN) &: $(LIBTT_A) $(LIBSESSION_A) $(LIBKEYS_A) \
+$(TTD_BIN): $(LIBTT_A) $(LIBSESSION_A) $(LIBKEYS_A) \
     $(LIBCOMPAT_A) FORCE
 	cd bin/ttd && $(MAKE) BUILDDIR=$(BUILDDIR)
-ttd: $(TTD_BIN) $(TTD_PLACE_BIN)
+ttd: $(TTD_BIN)
 # tt, the same host bare: no daemon, no VM.
 $(TT_BIN): $(LIBTT_A) $(LIBSESSION_A) $(LIBKEYS_A) $(LIBCOMPAT_A) FORCE
 	cd bin/tt && $(MAKE) BUILDDIR=$(BUILDDIR)
@@ -2678,7 +2676,7 @@ RELEASE_FILES = $(REL)/swmstub.efi $(REL)/swmstub.signed $(REL)/keymaps/.made \
 # worlds' repo packs byol's scrotwmd and swmtool.
 REL_BINS = $(addprefix $(REL)/byol/build/,bin/swm-wl/swm-wl \
 	bin/scrotwmctl/scrotwmctl bin/scrotwmd/scrotwmd bin/ttd/ttd \
-	bin/ttd/ttd-place bin/tt/tt \
+	bin/tt/tt \
 	bin/swm-exchange/swm-exchange \
 	static/swmtool \
 	vmm/swm-vmm vmm-gfx/vmm-gfx) \

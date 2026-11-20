@@ -23,8 +23,8 @@
  * What agent.c's and serve.c's host gives them (serve): where a place
  * mounts; the place's disk, its name under /sys/block, into out (0, or
  * -1: none); and the job's point open into *src (-1 when it has none),
- * a BACKUP_* code.  ttvm's (bin/swm-tt/main.c) and byol's
- * ttd-place's (bin/ttd/agent_host.c).
+ * a BACKUP_* code.  ttvm's (bin/swm-tt/main.c) and the place child's
+ * on the metal (lib/libtt/child.c).
  */
 struct agent_host {
 	const char	*mnt;
