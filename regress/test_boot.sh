@@ -86,6 +86,14 @@ done
 [ -f "$ROOT/build/kernel/index" ] || skip "no guest blob (make kernel)"
 sudo -n true 2>/dev/null || skip "no passwordless sudo"
 [ -e /dev/kvm ] || skip "no /dev/kvm"
+# The booted byol's ttd copies in ttvm: KVM in its qemu, the host's
+# nested KVM.
+_nk=$(cat /sys/module/kvm_intel/parameters/nested \
+    /sys/module/kvm_amd/parameters/nested 2>/dev/null | head -n 1)
+case $_nk in
+Y|1) ;;
+*) skip "nested KVM off: the booted byol's ttvm cannot run" ;;
+esac
 command -v qemu-system-x86_64 > /dev/null 2>&1 || skip "no qemu"
 [ -x "$DRIVER" ] || skip "no qemu_console driver (make -C regress)"
 [ -x "$UNSEAL" ] || skip "no tpm_unseal (make -C regress)"
@@ -882,4 +890,8 @@ else
 	    { tpm_said b2; fail "d: after password off (rc=$TRC)"; }
 fi
 
+# Not handled (doc/design-byol-timetravel.md, "The tools"): the
+# disk key's rotation.  The restored box still opens by the old box's
+# key; no leg asserts a new one yet.
+echo "NOT TESTED: the disk key's rotation: the restored box keeps the old key"
 tally_done
