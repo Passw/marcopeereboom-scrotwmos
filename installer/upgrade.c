@@ -5637,6 +5637,7 @@ struct place_at {
 	const char	*vmlog;		/* the VM's console: --vmlog, or none */
 	/* byol's restore: its directory place read by a place child. */
 	struct tt_child	*child;
+	int		 store;		/* the new store, which it guards */
 };
 struct add_in {
 	const char	*store, *xbps, *repo;
@@ -8726,7 +8727,7 @@ place_start(struct backup_vm *vm, const char *tree, const struct place_at *at,
 
 	/* On the box: the child mounts its directory itself. */
 	if (at->child != NULL) {
-		pid = tt_child_job(at->child, -1, &bus);
+		pid = tt_child_job(at->child, at->store, -1, &bus);
 		if (pid < 0)
 			return (-1);
 		if (backup_vm_attach(vm, bus) != 0) {
@@ -10308,6 +10309,7 @@ store_root_pull(const char *mapping, const char *name, const char *mnt,
 	vm.pid = vm.bus = -1;
 	at.uuid = "";
 	at.child = child;
+	at.store = sfd;
 	/* The session's directory, where ttd's make put its header. */
 	if (place_sess_path("", SESSION_STORE_SESSION, sp, sizeof(sp)) != 0)
 		return (-1);

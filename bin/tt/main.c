@@ -79,9 +79,9 @@ tt_signal(int sig)
 }
 
 static pid_t
-tt_place_start(int pfd, int *bus)
+tt_place_start(int sfd, int pfd, int *bus)
 {
-	return (tt_child_job(&child, pfd, bus));
+	return (tt_child_job(&child, sfd, pfd, bus));
 }
 
 static void

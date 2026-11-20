@@ -247,7 +247,7 @@ byol_vm_start(void *arg, int dfd, int pfd, int reach, uint32_t kind,
 		warnx("place: a disk: byol's places are directories");
 		return (-1);
 	}
-	return (front->place_start(pfd, bus));
+	return (front->place_start(store_fd, pfd, bus));
 }
 
 /* Nothing of the place's half outlives its child. */

@@ -52,11 +52,12 @@ struct tt_child {
  */
 int	tt_child_fork(struct tt_child *, size_t n);
 /*
- * A job for the next child (tt_host vm_start): the point pfd (-1 none);
+ * A job for the next child (tt_host vm_start): sfd on the store the job
+ * keeps (its disks the place may not be on), the point pfd (-1 none);
  * its bus in *bus.  The child's pid, or -1 said: none left, or one that
  * did not take it.
  */
-pid_t	tt_child_job(struct tt_child *, int pfd, int *bus);
+pid_t	tt_child_job(struct tt_child *, int sfd, int pfd, int *bus);
 /* The children given no job: told to end, and reaped. */
 void	tt_child_end(struct tt_child *);
 

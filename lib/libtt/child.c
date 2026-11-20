@@ -53,6 +53,7 @@
 #define CHILD_DEPTH	64		/* a place path's directories, most */
 
 static int	child_point = -1;
+static int	child_store = -1;	/* the store the job keeps, its disks */
 
 /* The job's point, a copy's source, once; none: OK, no source. */
 static unsigned
@@ -150,8 +151,9 @@ child_walk(const char *path, int *fd)
 
 /*
  * Is the place's file system one a copy may go to: a disk's or a
- * network's, never RAM's, the kernel's or a user's FUSE; a disk's not the
- * root's, which holds the store and the ESP.  A BACKUP_* code, said.
+ * network's, never RAM's, the kernel's or a user's FUSE; a disk's none
+ * of the store's (child_store, the job's: the box's own, or a restore's
+ * new one on its target), which hold the ESP too.  A BACKUP_* code, said.
  */
 static unsigned
 child_fs_ok(const char *path, int fd)
@@ -160,7 +162,6 @@ child_fs_ok(const char *path, int fd)
 	char		 rd[SYS_DEV_DISKS][PATH_MAX];
 	struct statfs	 sf;
 	size_t		 nd, nr, i, j;
-	int		 rfd, r;
 
 	if (fstatfs(fd, &sf) != 0)
 		return (BACKUP_IO);
@@ -180,13 +181,10 @@ child_fs_ok(const char *path, int fd)
 		    path);
 		return (BACKUP_REFUSED);
 	}
-	/* A disk's: found, each of a btrfs's too, and none the root's. */
-	if ((rfd = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC)) < 0)
-		return (BACKUP_IO);
-	r = sys_fd_disks(fd, dd, SYS_DEV_DISKS, &nd) != 0 ||
-	    sys_fd_disks(rfd, rd, SYS_DEV_DISKS, &nr) != 0;
-	(void)close(rfd);
-	if (r || nd == 0 || nr == 0) {
+	/* A disk's: found, each of a btrfs's too, and none the store's. */
+	if (sys_fd_disks(fd, dd, SYS_DEV_DISKS, &nd) != 0 ||
+	    sys_fd_disks(child_store, rd, SYS_DEV_DISKS, &nr) != 0 ||
+	    nd == 0 || nr == 0) {
 		warnx("place: %s: its disk not found", path);
 		return (BACKUP_REFUSED);
 	}
@@ -246,19 +244,19 @@ static const struct agent_host	child_host = {
 	.point = child_point_fd,
 };
 
-/* The job off ctl: the bus, the point.  The bus, or -1. */
+/* The job off ctl: the bus, the store, the point.  The bus, or -1. */
 static int
 child_take(int ctl)
 {
 	union {
 		struct cmsghdr	h;
-		char		b[CMSG_SPACE(2 * sizeof(int))];
+		char		b[CMSG_SPACE(3 * sizeof(int))];
 	}		 c;
 	struct msghdr	 m;
 	struct iovec	 v;
 	struct cmsghdr	*h;
 	char		 b;
-	int		 fds[2] = { -1, -1 };
+	int		 fds[3] = { -1, -1, -1 };
 	ssize_t		 n;
 	size_t		 nfd;
 
@@ -277,8 +275,14 @@ child_take(int ctl)
 	    h->cmsg_type != SCM_RIGHTS || h->cmsg_len < CMSG_LEN(sizeof(int)))
 		return (-1);
 	nfd = (h->cmsg_len - CMSG_LEN(0)) / sizeof(int);
-	memcpy(fds, CMSG_DATA(h), (nfd > 2 ? 2 : nfd) * sizeof(int));
-	child_point = fds[1];
+	memcpy(fds, CMSG_DATA(h), (nfd > 3 ? 3 : nfd) * sizeof(int));
+	child_store = fds[1];
+	child_point = fds[2];
+	if (fds[1] < 0) {
+		if (fds[0] >= 0)
+			(void)close(fds[0]);
+		return (-1);
+	}
 	return (fds[0]);
 }
 
@@ -392,17 +396,17 @@ fail:
 }
 
 pid_t
-tt_child_job(struct tt_child *c, int pfd, int *bus)
+tt_child_job(struct tt_child *c, int sfd, int pfd, int *bus)
 {
 	union {
 		struct cmsghdr	h;
-		char		b[CMSG_SPACE(2 * sizeof(int))];
+		char		b[CMSG_SPACE(3 * sizeof(int))];
 	}		 cm;
 	struct msghdr	 m;
 	struct iovec	 v;
 	struct cmsghdr	*h;
 	char		 nl[] = "\n";
-	int		 sv[2], fds[2], nfd;
+	int		 sv[2], fds[3], nfd;
 	pid_t		 pid;
 	ssize_t		 n;
 	size_t		 i;
@@ -414,13 +418,18 @@ tt_child_job(struct tt_child *c, int pfd, int *bus)
 		warnx("place child: no child left for a job: run tt again");
 		return (-1);
 	}
+	if (sfd < 0) {
+		warnx("place child: no store for its job");
+		return (-1);
+	}
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
 		warn("place child: its bus");
 		return (-1);
 	}
 	fds[0] = sv[1];
-	fds[1] = pfd;
-	nfd = pfd >= 0 ? 2 : 1;
+	fds[1] = sfd;
+	fds[2] = pfd;
+	nfd = pfd >= 0 ? 3 : 2;
 	memset(&m, 0, sizeof(m));
 	memset(&cm, 0, sizeof(cm));
 	/* One byte: a job is not an EOF. */

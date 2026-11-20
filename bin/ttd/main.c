@@ -72,7 +72,7 @@ static struct ttd_client	clients[TTD_CLIENTS];
  * said.
  */
 static pid_t
-ttd_place_start(int pfd, int *bus)
+ttd_place_start(int sfd, int pfd, int *bus)
 {
 	struct tt_child	c;
 	pid_t		pid;
@@ -80,7 +80,7 @@ ttd_place_start(int pfd, int *bus)
 	*bus = -1;
 	if (tt_child_fork(&c, 1) != 0)
 		return (-1);
-	pid = tt_child_job(&c, pfd, bus);
+	pid = tt_child_job(&c, sfd, pfd, bus);
 	tt_child_end(&c);
 	return (pid);
 }

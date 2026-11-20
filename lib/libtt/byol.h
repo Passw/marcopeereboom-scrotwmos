@@ -39,10 +39,11 @@
 
 struct tt_byol {
 	/*
-	 * libtt's vm_start (tt.h): a place child given the job, the point
-	 * pfd (-1 none), its bus in *bus; its pid, or -1 said.
+	 * libtt's vm_start (tt.h): a place child given the job, sfd on the
+	 * store, the point pfd (-1 none), its bus in *bus; its pid, or -1
+	 * said.
 	 */
-	pid_t			(*place_start)(int pfd, int *bus);
+	pid_t			(*place_start)(int sfd, int pfd, int *bus);
 	/* 1: points and copies only when asked (tt_host on_demand). */
 	int			on_demand;
 	/*
