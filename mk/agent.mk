@@ -405,7 +405,8 @@ CLC_HOST := llvm=$(call clc_ver,llvm-config --version) \
 	    sed -n '1s/.*: //p') \
 	pkgs=$(CLC_PKGVER)
 SHADER_SUMS = $(dir $(PINS))mesa-shaders.sha256
-DEPS_mesa = $(CLC_STAMP) $(SHADER_SUMS)
+DEPS_mesa = $(CLC_STAMP)
+BUILD_DEPS_mesa = $(SHADER_SUMS)
 WANT_mesa = clc $(CLC_HOST) $(CLC_RECIPE_SUM)
 
 # The tools' versions and packages of the root this runs in, one line:
@@ -465,14 +466,10 @@ $(CLC_WANT): agent-want
 	    cmp -s - $@ 2>/dev/null || printf '%s\n' \
 	    '$(VER_mesa) $(SHA_mesa) $(CLC_OPTS) $(CLC_HOST) $(CLC_RECIPE_SUM)' > $@
 
-# The tools' stages: unpacked, configured, built; their source or their
-# build gone, the stage that makes it runs again.
-$(CLC)/.unpacked: $(CLC_WANT) \
-    $(if $(wildcard $(CLC)/src/meson.build),,agent-gone) \
-    | $(TAR_mesa) $(TOOLS_OK)
+# The tools' phases, a cookie each in their work directory, CLC.
+$(CLC)/.unpacked: $(CLC_WANT) | $(TAR_mesa) $(TOOLS_OK)
 	$(CLC_SRC)
-$(CLC)/.configured: $(CLC)/.unpacked \
-    $(if $(wildcard $(CLC)/build/build.ninja),,agent-gone)
+$(CLC)/.configured: $(CLC)/.unpacked
 	$(CLC_CONF)
 $(CLC_STAMP): $(CLC)/.configured
 	$(CLC_BUILD)
@@ -659,33 +656,30 @@ NCTX_RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value NCTX_SRC) \
 	$(value NCTX_SHADER_CHECK) $(value nctx_needed) \
 	$(value nctx_symvers))' | sha256sum | cut -c1-16)
 NCTX_WANT_LINE = $(VER_mesa) $(SHA_mesa) $(NCTX_OPTS) $(NCTX_LIBS) \
-	$(RECIPE_SUM) $(NCTX_RECIPE_SUM) $(PSUM_mesa) $(WANT_mesa) root \
+	$(RECIPE_SUM) $(call hook_sum,mesa) $(NCTX_RECIPE_SUM) $(PSUM_mesa) $(WANT_mesa) root \
 	$(shell sha256sum $(NCTX_ROOT) 2>/dev/null | cut -c1-64)
 
-$(NCTX_WANT): agent-want
+$(NCTX_WANT): agent-want $(OUT)/libdrm.want
 	@mkdir -p $(@D)
-	@printf '%s\n' '$(NCTX_WANT_LINE)' | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' '$(NCTX_WANT_LINE)' > $@
+	@{ printf '%s\n' '$(NCTX_WANT_LINE)'; cat $(OUT)/libdrm.want; } \
+	    > $@.new && { cmp -s $@.new $@ && rm -f $@.new || mv $@.new $@; }
 
-# The overlay's stages, as a library's: the unpack needs what the want
-# line does not hold, the configure its source, the build its setup, the
-# install and pack the lists it holds the libraries to.  Its source or
-# its build gone, the stage that makes it runs again.
+# The overlay's phases, as a library's, a cookie each in its work
+# directory, NCTX: the unpack needs its want, which holds libdrm's, and,
+# order alone, libdrm and the tools; the build what its check reads; the
+# install and pack the lists it holds the libraries to.
 $(NCTX)/.unpacked: private NAME = mesa
 $(NCTX)/.unpacked: private VER = $(VER_mesa)
 $(NCTX)/.unpacked: private SHA = $(SHA_mesa)
 $(NCTX)/.unpacked: private TAR = $(TAR_mesa)
 $(NCTX)/.unpacked: private PATCH = $(PATCH_mesa)
 $(NCTX)/.unpacked $(NCTX)/.configured: private SRC = $(NCTX)/src
-$(NCTX)/.unpacked: $(NCTX_WANT) $(PATCH_mesa) $(DEPS_mesa) \
-    $(OUT)/libdrm.stamp \
-    $(if $(wildcard $(NCTX)/src/mesa-$(VER_mesa)/.),,agent-gone) \
-    | $(TAR_mesa) $(TOOLS_OK)
+$(NCTX)/.unpacked: $(NCTX_WANT) | $(TAR_mesa) $(TOOLS_OK) $(DEPS_mesa) \
+    $(OUT)/libdrm.stamp
 	$(NCTX_SRC)
-$(NCTX)/.configured: $(NCTX)/.unpacked \
-    $(if $(wildcard $(NCTX)/build/build.ninja),,agent-gone)
+$(NCTX)/.configured: $(NCTX)/.unpacked
 	$(NCTX_CONF)
-$(NCTX)/.built: $(NCTX)/.configured $(NCTX_SHADERS)
+$(NCTX)/.built: $(NCTX)/.configured $(NCTX_SHADERS) $(BUILD_DEPS_mesa)
 	$(NCTX_MAKE)
 $(NCTX_STAMP): $(NCTX)/.built $(NCTX_NEEDED) $(NCTX_SYMVERS)
 	$(NCTX_INSTALL)
@@ -717,10 +711,38 @@ $(TAR_$(1)):
 	    chmod 0644 $$$$t && mv $$$$t $$@
 endef
 
-# A library's source, held to its pin, unpacked to one directory under
-# SRC (through its own .extract-<name>: libraries unpack at once),
-# patched, and each line the build depends on in it checked
-# (libinput's shared library made static here too).  <name>.unpacked
+# A library is built as a port is (OpenBSD's bsd.port.mk): its source
+# is its work directory, WRKSRC, unpacked from its tarball, patched and
+# checked; each phase that ends leaves a cookie in it (.unpacked,
+# .configured, .built), so a make after a failure goes on from the phase
+# that failed, and a source gone takes its cookies with it.  The phases
+# are the same for every library; STYLE_<name> names how it configures,
+# builds and installs (DO_CONFIGURE_<style>, DO_BUILD_<style>,
+# DO_INSTALL_<style>), and a library's own steps are its hooks
+# (POST_EXTRACT_<name>, POST_PATCH_<name>, POST_BUILD_<name>,
+# POST_INSTALL_<name>).  The install is the stamp beside the source: into
+# a stage of its own (DESTDIR), listed in $(OUT)/<name>.files and then
+# copied into the prefix, so two libraries installing at once each list
+# their own files alone.  The stamp stands only while all of its files
+# are there (mk/prefix.mk); gone, the install alone runs again.
+WRKSRC = $(SRC)/$(NAME)-$(VER)
+
+STYLE_mtdev = gnu
+STYLE_libressl = gnu
+STYLE_libnl = gnu
+STYLE_libudev-zero = make
+STYLE_wpa_supplicant = wpa
+$(foreach n,$(NAMES),$(if $(STYLE_$(n)),,$(eval STYLE_$(n) := meson)))
+$(foreach n,$(NAMES),$(if $(filter meson gnu make wpa,$(STYLE_$(n))),,\
+	$(error mk/agent.mk: STYLE_$(n): '$(STYLE_$(n))' is not meson, gnu, \
+	make or wpa)))
+# A plain Makefile's targets: what it builds, then what installs it.
+ALL_TARGET_libudev-zero = libudev.a libudev.pc
+INSTALL_TARGET_libudev-zero = install-static
+
+# The source: held to its pin, unpacked to one directory under SRC
+# (through its own .extract-<name>: libraries unpack at once), then its
+# POST_EXTRACT hook, its patch, its POST_PATCH hook.  <name>.unpacked
 # runs it; alone, it gives the host's tests a library's source, nothing
 # built ($(OUT)/<name>.src, below).
 define LIB_SRC
@@ -733,91 +755,21 @@ define LIB_SRC
 	[ -n "$$top" ] && [ $$(echo "$$top" | wc -l) -eq 1 ] || \
 	    { echo "agent: $(notdir $(TAR)) does not unpack to one directory" >&2; \
 	    exit 1; }; \
-	mv "$(SRC)/.extract-$(NAME)/$$top" $(SRC)/$(NAME)-$(VER) && \
+	mv "$(SRC)/.extract-$(NAME)/$$top" $(WRKSRC) && \
 	    rmdir $(SRC)/.extract-$(NAME)
-	if [ $(NAME) = libinput ]; then \
-		grep -q "shared_library('input'," $(SRC)/$(NAME)-$(VER)/meson.build || \
-		    { echo "agent: libinput: shared_library('input',) not found" \
-		    "to patch (upstream changed?)" >&2; exit 1; }; \
-		sed -i "s/shared_library('input',/library('input',/" \
-		    $(SRC)/$(NAME)-$(VER)/meson.build; \
-	fi
+	$(POST_EXTRACT_$(NAME))
 	if [ -n "$(PATCH)" ]; then \
 		patch -p1 -N -s -F0 --no-backup-if-mismatch \
-		    -d $(SRC)/$(NAME)-$(VER) < "$(PATCH)" || \
+		    -d $(WRKSRC) < "$(PATCH)" || \
 		    { echo "agent: $(notdir $(PATCH)) does not apply to" \
 		    "$(NAME)-$(VER)" >&2; exit 1; }; \
 	fi
-	if [ $(NAME) = mesa ]; then \
-		grep -q 'read_async && iris_bo_is_imported(bo) && !written' \
-		    $(SRC)/$(NAME)-$(VER)/$(IRIS_SUBMIT) || \
-		    { echo "agent: mesa: $(IRIS_SUBMIT) lacks the read-async" \
-		    "line (bin/swm-wl/mesa.patch lost it?)" >&2; exit 1; }; \
-		for f in $(ANV_PERSIST); do \
-			grep -q 'I915_CONTEXT_PARAM_PERSISTENCE' \
-			    $(SRC)/$(NAME)-$(VER)/$$f || \
-			    { echo "agent: mesa: $$f lacks anv's" \
-			    "non-persistent context (mesa.patch lost" \
-			    "it?)" >&2; exit 1; }; \
-		done; \
-		grep -q '\.addr = addr,' $(SRC)/$(NAME)-$(VER)/$(BUILD_ID) || \
-		    { echo "agent: mesa: $(BUILD_ID) lacks the build id by" \
-		    "address (mesa.patch lost it?)" >&2; exit 1; }; \
-		grep -qF "['125', []], ['200', isl_gfx20_files]," \
-		    $(SRC)/$(NAME)-$(VER)/$(ISL_ONCE) && \
-		grep -qF "['300', []], ['350', []]]" \
-		    $(SRC)/$(NAME)-$(VER)/$(ISL_ONCE) || \
-		    { echo "agent: mesa: $(ISL_ONCE) builds isl_gfx12.c or" \
-		    "isl_gfx20.c for more than one generation (mesa.patch" \
-		    "lost it?)" >&2; exit 1; }; \
-	fi
-	if [ $(NAME) = virglrenderer ]; then \
-		printf '%s\n' '$(VIRGL_LINES)' | tr ' ' '\n' | grep . | \
-		    while IFS=: read -r what f line; do \
-			line=$$(printf '%s' "$$line" | tr @ ' '); \
-			tr '\n' '^' < $(SRC)/$(NAME)-$(VER)/$$f | \
-			    grep -qF -- "$$line" || \
-			    { echo "agent: virglrenderer: $$f lacks" \
-			    "$$what's line (virglrenderer.patch" \
-			    "lost it?): $$line" >&2; exit 1; }; \
-		done || exit 1; \
-		( cd $(SRC)/$(NAME)-$(VER) && \
-		    grep -rnE '$(VIRGL_AUDIT_RE)' --include='*.[ch]' src ) | \
-		    grep -vE '$(VIRGL_AUDIT_SKIP)' | \
-		    sed -e 's/^\([^:]*:[0-9]*\):[[:space:]]*/\1	/' \
-		    -e 's/[[:space:]]*$$//' | \
-		    LC_ALL=C sort > $(SRC)/audit.got; \
-		grep -v '^#' $(VIRGL_AUDIT) | grep . | cut -f2- | \
-		    LC_ALL=C sort > $(SRC)/audit.want; \
-		diff $(SRC)/audit.want $(SRC)/audit.got > $(SRC)/audit.diff || \
-		    { echo "agent: virglrenderer: the lines that name memory" \
-		    "a guest maps are not $(notdir $(VIRGL_AUDIT))'s (<" \
-		    "the pin's, > the source's): read each and key it" >&2; \
-		    cat $(SRC)/audit.diff >&2; exit 1; }; \
-		grep -v '^#' $(VIRGL_AUDIT) | grep . | cut -f1 | sort -u | \
-		    grep -vxF $(addprefix -e ,$(VIRGL_AUDIT_KEYS)) \
-		    > $(SRC)/audit.keys; \
-		[ ! -s $(SRC)/audit.keys ] || { echo "agent: virglrenderer:" \
-		    "$(notdir $(VIRGL_AUDIT)) keys lines to no row of the" \
-		    "design's audit table (doc/design-vmm-gfx.md):" >&2; \
-		    cat $(SRC)/audit.keys >&2; exit 1; }; \
-		rm -f $(SRC)/audit.got $(SRC)/audit.want $(SRC)/audit.diff \
-		    $(SRC)/audit.keys; \
-	fi
+	$(POST_PATCH_$(NAME))
 endef
 
-# How one library is built and installed, a stage a target, so a make
-# after a failure goes on from the stage that failed: <name>.unpacked
-# (LIB_SRC), <name>.configured (its last install taken out of the
-# prefix, then meson setup, autotools' configure, or the supplicant's
-# wpa_supplicant.config), <name>.built (ninja, make; mesa's shader and
-# isl checks), <name>.stamp (installed into a stage of its own, DESTDIR,
-# listed in $(OUT)/<name>.files beside the stamp and then copied into
-# the prefix: two libraries installing at once each list their own files
-# alone).  A plain Makefile's library is built by its install.  The
-# stamp stands only while all of its files are there (mk/prefix.mk);
-# gone, the install alone runs again.  The text of these is part of
-# every stage: a change to it rebuilds the stack.
+# The configure takes the files of the library's last install out of the
+# prefix first, so no file of an older version is left for a neighbor to
+# find.
 define LIB_CONF
 	rm -f $@ $(OUT)/$(NAME).stamp
 	mkdir -p $(PREFIX)
@@ -827,95 +779,15 @@ define LIB_CONF
 	fi
 	rm -f $(OUT)/$(NAME).files
 	@echo "agent: configuring $(NAME)-$(VER)"
-	@d=$(SRC)/$(NAME)-$(VER); \
-	if [ $(NAME) = wpa_supplicant ]; then \
-		cp $(dir $(PINS))wpa_supplicant.config \
-		    $$d/wpa_supplicant/.config; \
-	elif [ -f $$d/meson.build ]; then \
-		rm -rf $$d/build-static; \
-		meson setup $$d/build-static $$d $(COMMON) $(OPTS) \
-		    > $(OUT)/$(NAME).setup.log 2>&1 || \
-		    { echo "agent: meson setup $(NAME) failed: see" \
-		    "$(OUT)/$(NAME).setup.log" >&2; exit 1; }; \
-	elif [ -x $$d/configure ] || [ -f $$d/autogen.sh ]; then \
-		( cd $$d && { [ -x ./configure ] || ./autogen.sh; } && \
-		  ./configure --prefix=$(PREFIX) --libdir=$(PREFIX)/lib \
-		      --enable-static --disable-shared $(OPTS) ) \
-		  > $(OUT)/$(NAME).setup.log 2>&1 || \
-		    { echo "agent: configure of $(NAME) failed: see" \
-		    "$(OUT)/$(NAME).setup.log" >&2; exit 1; }; \
-	elif [ ! -f $$d/Makefile ]; then \
-		echo "agent: $(NAME): no meson.build, configure or Makefile in" \
-		    "the source" >&2; exit 1; \
-	fi
+	$(DO_CONFIGURE_$(STYLE_$(NAME)))
 	cp $(WANT) $@
 endef
 
 define LIB_MAKE
 	rm -f $@
 	@echo "agent: building $(NAME)-$(VER)"
-	@d=$(SRC)/$(NAME)-$(VER); \
-	if [ $(NAME) = wpa_supplicant ]; then \
-		( cd $$d/wpa_supplicant && make -j$$(nproc) \
-		  EXTRA_CFLAGS="-fPIE -I$(PREFIX)/include" \
-		  LDFLAGS="-static-pie -L$(PREFIX)/lib" \
-		  PKG_CONFIG="pkg-config --static" wpa_supplicant ) \
-		  > $(OUT)/$(NAME).build.log 2>&1 || \
-		    { echo "agent: build of wpa_supplicant failed: see" \
-		    "$(OUT)/$(NAME).build.log" >&2; exit 1; }; \
-	elif [ -f $$d/meson.build ]; then \
-		ninja -C $$d/build-static > $(OUT)/$(NAME).build.log 2>&1 || \
-		    { echo "agent: build of $(NAME) failed: see" \
-		    "$(OUT)/$(NAME).build.log" >&2; exit 1; }; \
-		if [ $(NAME) = mesa ]; then \
-			got=$$(cd $$d/build-static && awk '/^build /{ b = $$0 } \
-			    /COMMAND = .*(mesa_clc|vtn_bindgen2|glslang)/{ \
-			    sub(/^build /, "", b); sub(/:.*/, "", b); print b }' \
-			    build.ninja | tr ' ' '\n' | grep . | LC_ALL=C sort | \
-			    xargs sha256sum); \
-			[ -n "$$got" ] && printf '%s\n' "$$got" | \
-			    cmp -s - $(dir $(PINS))mesa-shaders.sha256 || \
-			    { printf '%s\n' "$$got" > $(OUT)/mesa-shaders.got; \
-			    echo "agent: what mesa_clc, vtn_bindgen2 and" \
-			    "glslangValidator made differs from" \
-			    "mesa-shaders.sha256 (see" \
-			    "$(OUT)/mesa-shaders.got): not the LLVM or" \
-			    "glslang pinned, or a new shader" \
-			    >&2; exit 1; }; \
-			for t in $(ISL_SAME); do \
-				set -- $$(echo $$t | tr : ' '); \
-				o=src/intel/isl/libisl_per_hw_ver$$1.a.p/$$3.c.o; \
-				x=$(OUT)/$$3.gfx$$2.o; \
-				c=$$(ninja -C $$d/build-static -t commands $$o | \
-				    tail -n 1 | sed \
-				    -e "s| -DGFX_VERx10=$$1 | -DGFX_VERx10=$$2 |" \
-				    -e "s| -MD -MQ $$o -MF $$o.d | |" \
-				    -e "s| -o $$o -c | -o $$x -c |"); \
-				case "$$c" in \
-				*" -MF "*) c= ;; \
-				*" -DGFX_VERx10=$$2 "*"-o $$x -c "*) ;; \
-				*) c= ;; \
-				esac; \
-				[ -n "$$c" ] || \
-				    { echo "agent: mesa: ninja's command for" \
-				    "$$o is not one to build again for" \
-				    "gfx$$2 (ISL_SAME)" >&2; exit 1; }; \
-				rm -f $$x; \
-				( cd $$d/build-static && eval "$$c" ) && \
-				    cmp -s $$d/build-static/$$o $$x || \
-				    { echo "agent: mesa: $$3.c built for" \
-				    "gfx$$2 differs from its gfx$$1 build:" \
-				    "it depends on the generation, and" \
-				    "mesa.patch builds it for gfx$$1 alone" \
-				    "(ISL_SAME)" >&2; exit 1; }; \
-				rm -f $$x; \
-			done; \
-		fi; \
-	elif [ -f $$d/configure ]; then \
-		( cd $$d && make -j$$(nproc) ) > $(OUT)/$(NAME).build.log 2>&1 || \
-		    { echo "agent: autotools build of $(NAME) failed: see" \
-		    "$(OUT)/$(NAME).build.log" >&2; exit 1; }; \
-	fi
+	$(DO_BUILD_$(STYLE_$(NAME)))
+	$(POST_BUILD_$(NAME))
 	cp $(WANT) $@
 endef
 
@@ -926,33 +798,8 @@ define LIB_INSTALL
 	    "nothing removed" >&2; exit 1 ;; esac
 	rm -rf $(STAGE)
 	@echo "agent: installing $(NAME)-$(VER)"
-	@d=$(SRC)/$(NAME)-$(VER); \
-	if [ $(NAME) = wpa_supplicant ]; then \
-		install -D -m 0755 $$d/wpa_supplicant/wpa_supplicant \
-		    $(STAGE)$(PREFIX)/sbin/wpa_supplicant; \
-	elif [ -f $$d/meson.build ]; then \
-		DESTDIR=$(STAGE) ninja -C $$d/build-static install \
-		    > $(OUT)/$(NAME).install.log 2>&1 || \
-		    { echo "agent: install of $(NAME) failed: see" \
-		    "$(OUT)/$(NAME).install.log" >&2; exit 1; }; \
-	elif [ -f $$d/configure ]; then \
-		( cd $$d && make install DESTDIR=$(STAGE) ) \
-		    > $(OUT)/$(NAME).install.log 2>&1 || \
-		    { echo "agent: install of $(NAME) failed: see" \
-		    "$(OUT)/$(NAME).install.log" >&2; exit 1; }; \
-	else \
-		( cd $$d && make -j$$(nproc) install-static PREFIX=$(PREFIX) \
-		  LIBDIR=$(PREFIX)/lib DESTDIR=$(STAGE) ) \
-		  > $(OUT)/$(NAME).install.log 2>&1 || \
-		    { echo "agent: make build of $(NAME) failed: see" \
-		    "$(OUT)/$(NAME).install.log" >&2; exit 1; }; \
-	fi
-	@if [ $(NAME) = libudev-zero ]; then \
-		[ -f $(STAGE)$(PREFIX)/lib/libudev.a ] && \
-		    [ -f $(STAGE)$(PREFIX)/lib/pkgconfig/libudev.pc ] || \
-		    { echo "agent: libudev-zero: libudev.a or libudev.pc missing" \
-		    "from its install after install-static" >&2; exit 1; }; \
-	fi
+	$(DO_INSTALL_$(STYLE_$(NAME)))
+	$(POST_INSTALL_$(NAME))
 	@[ -d $(STAGE)$(PREFIX) ] && \
 	    [ -z "$$(find $(STAGE) ! -type d ! -path '$(STAGE)$(PREFIX)/*' | \
 	    head -n 1)" ] || { echo "agent: $(NAME): its install put files" \
@@ -975,45 +822,269 @@ RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value LIB_SRC) \
 	$(value LIB_CONF) $(value LIB_MAKE) $(value LIB_INSTALL))' | \
 	sha256sum | cut -c1-16)
 
-# What a library is built from, by content, the level among it: rewritten
-# only when it changes.
-define lib_want
-$(OUT)/$(1).want: agent-want
-	@mkdir -p $$(@D)
-	@printf '%s\n' '$(VER_$(1)) $(SHA_$(1)) $(OPT_$(1)) $(COMMON) $(CFLAGS) $(RECIPE_SUM) $(PSUM_$(1)) $(WANT_$(1))' | \
-	    cmp -s - $$@ 2>/dev/null || printf '%s\n' \
-	    '$(VER_$(1)) $(SHA_$(1)) $(OPT_$(1)) $(COMMON) $(CFLAGS) $(RECIPE_SUM) $(PSUM_$(1)) $(WANT_$(1))' > $$@
+# --- the styles ---------------------------------------------------------------
+
+define DO_CONFIGURE_meson
+	rm -rf $(WRKSRC)/build-static
+	@meson setup $(WRKSRC)/build-static $(WRKSRC) $(COMMON) $(OPTS) \
+	    > $(OUT)/$(NAME).setup.log 2>&1 || \
+	    { echo "agent: meson setup $(NAME) failed: see" \
+	    "$(OUT)/$(NAME).setup.log" >&2; exit 1; }
+endef
+define DO_BUILD_meson
+	@ninja -C $(WRKSRC)/build-static > $(OUT)/$(NAME).build.log 2>&1 || \
+	    { echo "agent: build of $(NAME) failed: see" \
+	    "$(OUT)/$(NAME).build.log" >&2; exit 1; }
+endef
+define DO_INSTALL_meson
+	@DESTDIR=$(STAGE) ninja -C $(WRKSRC)/build-static install \
+	    > $(OUT)/$(NAME).install.log 2>&1 || \
+	    { echo "agent: install of $(NAME) failed: see" \
+	    "$(OUT)/$(NAME).install.log" >&2; exit 1; }
 endef
 
-# The build's stages: the unpack needs the tarball, the want and the
-# stamps of the libraries it builds against, so a rebuild of one
-# rebuilds from its source those built against it, and no other; its
-# source gone, it unpacks again.  ONLY_PINS builds against what it
-# names.
+define DO_CONFIGURE_gnu
+	@( cd $(WRKSRC) && { [ -x ./configure ] || ./autogen.sh; } && \
+	  ./configure --prefix=$(PREFIX) --libdir=$(PREFIX)/lib \
+	      --enable-static --disable-shared $(OPTS) ) \
+	  > $(OUT)/$(NAME).setup.log 2>&1 || \
+	    { echo "agent: configure of $(NAME) failed: see" \
+	    "$(OUT)/$(NAME).setup.log" >&2; exit 1; }
+endef
+define DO_BUILD_gnu
+	@( cd $(WRKSRC) && make -j$$(nproc) ) > $(OUT)/$(NAME).build.log 2>&1 || \
+	    { echo "agent: autotools build of $(NAME) failed: see" \
+	    "$(OUT)/$(NAME).build.log" >&2; exit 1; }
+endef
+define DO_INSTALL_gnu
+	@( cd $(WRKSRC) && make install DESTDIR=$(STAGE) ) \
+	    > $(OUT)/$(NAME).install.log 2>&1 || \
+	    { echo "agent: install of $(NAME) failed: see" \
+	    "$(OUT)/$(NAME).install.log" >&2; exit 1; }
+endef
+
+# A plain Makefile: nothing to configure, ALL_TARGET_<name> built, then
+# INSTALL_TARGET_<name> run, each with the prefix.
+define DO_CONFIGURE_make
+	@[ -f $(WRKSRC)/Makefile ] || { echo "agent: $(NAME): no Makefile" \
+	    "in the source" >&2; exit 1; }
+endef
+define DO_BUILD_make
+	@( cd $(WRKSRC) && make -j$$(nproc) PREFIX=$(PREFIX) \
+	  LIBDIR=$(PREFIX)/lib $(ALL_TARGET_$(NAME)) ) \
+	  > $(OUT)/$(NAME).build.log 2>&1 || \
+	    { echo "agent: build of $(NAME) failed: see" \
+	    "$(OUT)/$(NAME).build.log" >&2; exit 1; }
+endef
+define DO_INSTALL_make
+	@( cd $(WRKSRC) && make PREFIX=$(PREFIX) LIBDIR=$(PREFIX)/lib \
+	  DESTDIR=$(STAGE) $(INSTALL_TARGET_$(NAME)) ) \
+	  > $(OUT)/$(NAME).install.log 2>&1 || \
+	    { echo "agent: install of $(NAME) failed: see" \
+	    "$(OUT)/$(NAME).install.log" >&2; exit 1; }
+endef
+
+# The supplicant: its own .config (wpa_supplicant.config beside the
+# pins), its own make, the one program installed.
+define DO_CONFIGURE_wpa
+	cp $(dir $(PINS))wpa_supplicant.config $(WRKSRC)/wpa_supplicant/.config
+endef
+define DO_BUILD_wpa
+	@( cd $(WRKSRC)/wpa_supplicant && make -j$$(nproc) \
+	  EXTRA_CFLAGS="-fPIE -I$(PREFIX)/include" \
+	  LDFLAGS="-static-pie -L$(PREFIX)/lib" \
+	  PKG_CONFIG="pkg-config --static" wpa_supplicant ) \
+	  > $(OUT)/$(NAME).build.log 2>&1 || \
+	    { echo "agent: build of wpa_supplicant failed: see" \
+	    "$(OUT)/$(NAME).build.log" >&2; exit 1; }
+endef
+define DO_INSTALL_wpa
+	install -D -m 0755 $(WRKSRC)/wpa_supplicant/wpa_supplicant \
+	    $(STAGE)$(PREFIX)/sbin/wpa_supplicant
+endef
+
+# A style's text is in the want of each library of that style: a change
+# to it builds those again, and no other.
+style_sum = $(shell printf '%s' '$(subst ','\'',$(value DO_CONFIGURE_$(1)) \
+	$(value DO_BUILD_$(1)) $(value DO_INSTALL_$(1)))' | sha256sum | \
+	cut -c1-16)
+$(foreach s,meson gnu make wpa,$(eval STYLE_SUM_$(s) := $(call style_sum,$(s))))
+
+# --- the hooks ----------------------------------------------------------------
+
+# libinput's shared library made static.
+define POST_EXTRACT_libinput
+	grep -q "shared_library('input'," $(WRKSRC)/meson.build || \
+	    { echo "agent: libinput: shared_library('input',) not found" \
+	    "to patch (upstream changed?)" >&2; exit 1; }
+	sed -i "s/shared_library('input',/library('input',/" \
+	    $(WRKSRC)/meson.build
+endef
+
+# Each line of mesa.patch the build depends on, in the patched source.
+define POST_PATCH_mesa
+	@grep -q 'read_async && iris_bo_is_imported(bo) && !written' \
+	    $(WRKSRC)/$(IRIS_SUBMIT) || \
+	    { echo "agent: mesa: $(IRIS_SUBMIT) lacks the read-async" \
+	    "line (bin/swm-wl/mesa.patch lost it?)" >&2; exit 1; }
+	@for f in $(ANV_PERSIST); do \
+		grep -q 'I915_CONTEXT_PARAM_PERSISTENCE' $(WRKSRC)/$$f || \
+		    { echo "agent: mesa: $$f lacks anv's" \
+		    "non-persistent context (mesa.patch lost" \
+		    "it?)" >&2; exit 1; }; \
+	done
+	@grep -q '\.addr = addr,' $(WRKSRC)/$(BUILD_ID) || \
+	    { echo "agent: mesa: $(BUILD_ID) lacks the build id by" \
+	    "address (mesa.patch lost it?)" >&2; exit 1; }
+	@grep -qF "['125', []], ['200', isl_gfx20_files]," \
+	    $(WRKSRC)/$(ISL_ONCE) && \
+	    grep -qF "['300', []], ['350', []]]" $(WRKSRC)/$(ISL_ONCE) || \
+	    { echo "agent: mesa: $(ISL_ONCE) builds isl_gfx12.c or" \
+	    "isl_gfx20.c for more than one generation (mesa.patch" \
+	    "lost it?)" >&2; exit 1; }
+endef
+
+# What mesa_clc, vtn_bindgen2 and glslangValidator made, held to
+# mesa-shaders.sha256; then isl's files that mesa.patch builds for one
+# generation, each built again for the others (ISL_SAME).
+define POST_BUILD_mesa
+	@got=$$(cd $(WRKSRC)/build-static && awk '/^build /{ b = $$0 } \
+	    /COMMAND = .*(mesa_clc|vtn_bindgen2|glslang)/{ \
+	    sub(/^build /, "", b); sub(/:.*/, "", b); print b }' \
+	    build.ninja | tr ' ' '\n' | grep . | LC_ALL=C sort | \
+	    xargs sha256sum); \
+	[ -n "$$got" ] && printf '%s\n' "$$got" | \
+	    cmp -s - $(SHADER_SUMS) || \
+	    { printf '%s\n' "$$got" > $(OUT)/mesa-shaders.got; \
+	    echo "agent: what mesa_clc, vtn_bindgen2 and" \
+	    "glslangValidator made differs from" \
+	    "mesa-shaders.sha256 (see" \
+	    "$(OUT)/mesa-shaders.got): not the LLVM or" \
+	    "glslang pinned, or a new shader" \
+	    >&2; exit 1; }
+	@d=$(WRKSRC); for t in $(ISL_SAME); do \
+		set -- $$(echo $$t | tr : ' '); \
+		o=src/intel/isl/libisl_per_hw_ver$$1.a.p/$$3.c.o; \
+		x=$(OUT)/$$3.gfx$$2.o; \
+		c=$$(ninja -C $$d/build-static -t commands $$o | \
+		    tail -n 1 | sed \
+		    -e "s| -DGFX_VERx10=$$1 | -DGFX_VERx10=$$2 |" \
+		    -e "s| -MD -MQ $$o -MF $$o.d | |" \
+		    -e "s| -o $$o -c | -o $$x -c |"); \
+		case "$$c" in \
+		*" -MF "*) c= ;; \
+		*" -DGFX_VERx10=$$2 "*"-o $$x -c "*) ;; \
+		*) c= ;; \
+		esac; \
+		[ -n "$$c" ] || \
+		    { echo "agent: mesa: ninja's command for" \
+		    "$$o is not one to build again for" \
+		    "gfx$$2 (ISL_SAME)" >&2; exit 1; }; \
+		rm -f $$x; \
+		( cd $$d/build-static && eval "$$c" ) && \
+		    cmp -s $$d/build-static/$$o $$x || \
+		    { echo "agent: mesa: $$3.c built for" \
+		    "gfx$$2 differs from its gfx$$1 build:" \
+		    "it depends on the generation, and" \
+		    "mesa.patch builds it for gfx$$1 alone" \
+		    "(ISL_SAME)" >&2; exit 1; }; \
+		rm -f $$x; \
+	done
+endef
+
+# Each backported commit's line and each change of virglrenderer.patch's
+# own, in the patched source; then the lines that name memory a guest
+# maps, held to virglrenderer.audit, each keyed to a row of the design's
+# audit table.
+define POST_PATCH_virglrenderer
+	@printf '%s\n' '$(VIRGL_LINES)' | tr ' ' '\n' | grep . | \
+	    while IFS=: read -r what f line; do \
+		line=$$(printf '%s' "$$line" | tr @ ' '); \
+		tr '\n' '^' < $(WRKSRC)/$$f | grep -qF -- "$$line" || \
+		    { echo "agent: virglrenderer: $$f lacks" \
+		    "$$what's line (virglrenderer.patch" \
+		    "lost it?): $$line" >&2; exit 1; }; \
+	done
+	@( cd $(WRKSRC) && \
+	    grep -rnE '$(VIRGL_AUDIT_RE)' --include='*.[ch]' src ) | \
+	    grep -vE '$(VIRGL_AUDIT_SKIP)' | \
+	    sed -e 's/^\([^:]*:[0-9]*\):[[:space:]]*/\1	/' \
+	    -e 's/[[:space:]]*$$//' | \
+	    LC_ALL=C sort > $(SRC)/audit.got
+	@grep -v '^#' $(VIRGL_AUDIT) | grep . | cut -f2- | \
+	    LC_ALL=C sort > $(SRC)/audit.want
+	@diff $(SRC)/audit.want $(SRC)/audit.got > $(SRC)/audit.diff || \
+	    { echo "agent: virglrenderer: the lines that name memory" \
+	    "a guest maps are not $(notdir $(VIRGL_AUDIT))'s (<" \
+	    "the pin's, > the source's): read each and key it" >&2; \
+	    cat $(SRC)/audit.diff >&2; exit 1; }
+	@grep -v '^#' $(VIRGL_AUDIT) | grep . | cut -f1 | sort -u | \
+	    grep -vxF $(addprefix -e ,$(VIRGL_AUDIT_KEYS)) \
+	    > $(SRC)/audit.keys || :
+	@[ ! -s $(SRC)/audit.keys ] || { echo "agent: virglrenderer:" \
+	    "$(notdir $(VIRGL_AUDIT)) keys lines to no row of the" \
+	    "design's audit table (doc/design-vmm-gfx.md):" >&2; \
+	    cat $(SRC)/audit.keys >&2; exit 1; }
+	rm -f $(SRC)/audit.got $(SRC)/audit.want $(SRC)/audit.diff \
+	    $(SRC)/audit.keys
+endef
+
+# libudev-zero's library and its .pc, held to be in its install.
+define POST_INSTALL_libudev-zero
+	@[ -f $(STAGE)$(PREFIX)/lib/libudev.a ] && \
+	    [ -f $(STAGE)$(PREFIX)/lib/pkgconfig/libudev.pc ] || \
+	    { echo "agent: libudev-zero: libudev.a or libudev.pc missing" \
+	    "from its install after install-static" >&2; exit 1; }
+endef
+
+# A library's hooks are in its want: a change to one builds that library
+# again, and the ones built against it.
+hook_text = $(foreach h,EXTRACT PATCH BUILD INSTALL,$(value POST_$(h)_$(1)))
+hook_sum = $(if $(strip $(call hook_text,$(1))),hooks $(shell printf '%s' \
+	'$(subst ','\'',$(call hook_text,$(1)))' | sha256sum | cut -c1-16))
+
+# What a library is built from, by content: its pin, its options, the
+# phases' text, its style's, its hooks', and the wants of the libraries
+# it builds against, a line each, as a port depends on a package's
+# version and not on when it was installed.  Rewritten only when it
+# changes, so a library built again from what it was built from builds
+# nothing against it again.
+define lib_want
+$(OUT)/$(1).want: agent-want \
+    $(patsubst %,$(OUT)/%.want,$(filter $(NAMES),$(LIBS_$(1))))
+	@mkdir -p $$(@D)
+	@{ printf '%s\n' '$(VER_$(1)) $(SHA_$(1)) $(OPT_$(1)) $(COMMON) $(CFLAGS) $(RECIPE_SUM) $(STYLE_$(1)) $(STYLE_SUM_$(STYLE_$(1))) $(call hook_sum,$(1)) $(PSUM_$(1)) $(WANT_$(1))'; \
+	    cat /dev/null $$(filter %.want,$$^); } > $$@.new && \
+	    { cmp -s $$@.new $$@ && rm -f $$@.new || mv $$@.new $$@; }
+endef
+
+# The phases: the unpack needs the want, its tarball, and, order alone,
+# the libraries it builds against installed (their wants are in its
+# own) and its DEPS_<name>; the build needs what its POST_BUILD hook
+# reads (BUILD_DEPS_<name>).  ONLY_PINS builds against what it names.
 define lib_stamp
-$(OUT)/$(1).unpacked $(OUT)/$(1).configured $(OUT)/$(1).built \
-    $(OUT)/$(1).stamp: NAME = $(1)
-$(OUT)/$(1).unpacked $(OUT)/$(1).configured $(OUT)/$(1).built \
-    $(OUT)/$(1).stamp: VER = $(VER_$(1))
-$(OUT)/$(1).unpacked $(OUT)/$(1).configured $(OUT)/$(1).built \
-    $(OUT)/$(1).stamp: WANT = $(OUT)/$(1).want
-$(OUT)/$(1).unpacked: SHA = $(SHA_$(1))
-$(OUT)/$(1).unpacked: TAR = $(TAR_$(1))
-$(OUT)/$(1).unpacked: PATCH = $(PATCH_$(1))
-$(OUT)/$(1).configured: OPTS = $(OPT_$(1))
+$(SRC)/$(1)-$(VER_$(1))/.unpacked $(SRC)/$(1)-$(VER_$(1))/.configured \
+    $(SRC)/$(1)-$(VER_$(1))/.built $(OUT)/$(1).stamp: NAME = $(1)
+$(SRC)/$(1)-$(VER_$(1))/.unpacked $(SRC)/$(1)-$(VER_$(1))/.configured \
+    $(SRC)/$(1)-$(VER_$(1))/.built $(OUT)/$(1).stamp: VER = $(VER_$(1))
+$(SRC)/$(1)-$(VER_$(1))/.unpacked $(SRC)/$(1)-$(VER_$(1))/.configured \
+    $(SRC)/$(1)-$(VER_$(1))/.built $(OUT)/$(1).stamp: WANT = $(OUT)/$(1).want
+$(SRC)/$(1)-$(VER_$(1))/.unpacked: SHA = $(SHA_$(1))
+$(SRC)/$(1)-$(VER_$(1))/.unpacked: TAR = $(TAR_$(1))
+$(SRC)/$(1)-$(VER_$(1))/.unpacked: PATCH = $(PATCH_$(1))
+$(SRC)/$(1)-$(VER_$(1))/.configured: OPTS = $(OPT_$(1))
 $(OUT)/$(1).stamp: STAGE = $(OUT)/stage/$(1)
-$(OUT)/$(1).unpacked: $(OUT)/$(1).want $(PATCH_$(1)) $(DEPS_$(1)) \
-    $(patsubst %,$(OUT)/%.stamp,$(filter $(NAMES),$(LIBS_$(1)))) \
-    $(if $(wildcard $(SRC)/$(1)-$(VER_$(1))/.),,agent-gone) \
-    | $(TAR_$(1)) $(TOOLS_OK)
-	rm -f $$@
+$(SRC)/$(1)-$(VER_$(1))/.unpacked: $(OUT)/$(1).want | $(TAR_$(1)) \
+    $(TOOLS_OK) $(DEPS_$(1)) \
+    $(patsubst %,$(OUT)/%.stamp,$(filter $(NAMES),$(LIBS_$(1))))
 	$$(LIB_SRC)
 	cp $$(WANT) $$@
-$(OUT)/$(1).configured: $(OUT)/$(1).unpacked
+$(SRC)/$(1)-$(VER_$(1))/.configured: $(SRC)/$(1)-$(VER_$(1))/.unpacked
 	$$(LIB_CONF)
-$(OUT)/$(1).built: $(OUT)/$(1).configured
+$(SRC)/$(1)-$(VER_$(1))/.built: $(SRC)/$(1)-$(VER_$(1))/.configured \
+    $(BUILD_DEPS_$(1))
 	$$(LIB_MAKE)
-$(OUT)/$(1).stamp: $(OUT)/$(1).built
+$(OUT)/$(1).stamp: $(SRC)/$(1)-$(VER_$(1))/.built
 	$$(LIB_INSTALL)
 endef
 

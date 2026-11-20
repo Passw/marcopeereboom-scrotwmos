@@ -1652,10 +1652,12 @@ else
 	else
 		fail "a second make nctx-mesa moved a stamp or the index"
 	fi
-	# The same root builds it again, from its source: the same bytes,
-	# so the index keeps its lines and is not signed again.
+	# The same root builds it again, from its source (its unpack's
+	# cookie gone with its stamp): the same bytes, so the index keeps
+	# its lines and is not signed again.
 	_d0=$(sha256sum < "$OUT/$NCPIO")
-	if sudo -n rm -f "$NSTAMP" && nmake nctx3.log &&
+	if sudo -n rm -f "$NSTAMP" "$GPFX/nctx-mesa/.unpacked" &&
+	    nmake nctx3.log &&
 	    grep -q 'agent: building nctx-mesa' "$WORK/nctx3.log" &&
 	    [ "$(sha256sum < "$OUT/$NCPIO")" = "$_d0" ] &&
 	    [ "$(mt "$OUT/index.sig")" = "$_g0" ]; then
