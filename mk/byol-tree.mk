@@ -49,10 +49,7 @@ byol_index = $(file <$(1)/kernel/index)
 byol_guest = $(call index_file,guest-std,$(call byol_index,$(1)))
 byol_nctx = $(call index_file,nctx-mesa,$(call byol_index,$(1)))
 byol_nman = $(call index_file,nctx-mesa-manifest,$(call byol_index,$(1)))
-# ttvm's, time travel's VM: ttd boots it for each copy to a place.
-byol_ttvm = $(call index_file,ttvm,$(call byol_index,$(1)))
 byol_kernel_files = $(call byol_guest,$(1)) $(call byol_guest,$(1)).sig \
-	$(call byol_ttvm,$(1)) $(call byol_ttvm,$(1)).sig \
 	$(call byol_nctx,$(1)) $(call byol_nman,$(1))
 BYOL_VM_SIZES = $(wildcard vm/recipes/sizes/*.yaml)
 BYOL_CT_SIZES = $(wildcard ct/recipes/sizes/*.yaml)
@@ -94,8 +91,6 @@ $(BYOL_SIZES_SET): FORCE
 
 define byol_tree
 @[ -n '$(call byol_guest,$(2))' ] || { echo "byol tree: no guest-std" \
-    "in $(2)/kernel/index (make kernel)" >&2; exit 1; }
-@[ -n '$(call byol_ttvm,$(2))' ] || { echo "byol tree: no ttvm" \
     "in $(2)/kernel/index (make kernel)" >&2; exit 1; }
 @[ -n '$(call byol_nctx,$(2))' ] && [ -n '$(call byol_nman,$(2))' ] || \
     { echo "byol tree: no nctx-mesa in $(2)/kernel/index" \

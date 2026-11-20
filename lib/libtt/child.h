@@ -20,7 +20,7 @@
  * console, for the bare tt.  Forked before the host reads any key, so
  * none is in its memory; each waits for one job, then serves it in a
  * mount namespace of its own, memory locked, not dumpable.  The kernel
- * that holds the key parses the place: its cost (tt(8)).  A run has
+ * that holds the key parses the place: its cost (tt(8)).  A tt run has
  * TT_CHILD_JOBS of them: tt place's make and its first copy.
  */
 
@@ -41,8 +41,13 @@ struct tt_child {
 	int	pfd[TT_CHILD_JOBS];
 };
 
-/* The children forked, each waiting for its job.  0, or -1 said. */
-int	tt_child_fork(struct tt_child *);
+/*
+ * n children (TT_CHILD_JOBS at most) forked, each waiting for its job: a
+ * host with a key in plain memory forks them before it reads it (tt's,
+ * a restore's); ttd, whose secrets are in WIPEONFORK pages, one a job.
+ * 0, or -1 said.
+ */
+int	tt_child_fork(struct tt_child *, size_t n);
 /*
  * A job for the next child (tt_host vm_start): the place's disk dfd
  * (-1: a network place), the point pfd (-1 none); its bus in *bus.  The

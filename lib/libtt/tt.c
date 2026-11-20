@@ -4241,6 +4241,11 @@ monitor_place_make_net(struct tt *t, struct tt_home *h, const char *addr,
 		*why = "the account's password is too long";
 		return (-1);
 	}
+	/* A directory the user mounted: no network of the place's own. */
+	if (rec->kind == KEYS_PLACE_DIR) {
+		*net = TM_NET_NONE;
+		return (0);
+	}
 	if (monitor_place_net(t, h, rec->kind, net) != 0 ||
 	    *net != TM_NET_SWITCH) {
 		*why = "no network for the place now: try again";
@@ -4468,6 +4473,15 @@ monitor_tm_place(struct tt *t, struct tt_home *h, dev_t dev, const char *addr,
 	explicit_bzero(&r, sizeof(r));
 	if (sfd >= 0)
 		(void)close(sfd);
+	/*
+	 * The host's kind of place: byol's a directory the user mounted
+	 * (dir_places), dom0's a disk or a share, never a path of its own.
+	 */
+	if (why == NULL && t->host.dir_places && (dev != 0 || addr[0] != '/'))
+		why = "a place is a directory you mounted: tt place /<dir>";
+	else if (why == NULL && !t->host.dir_places && addr[0] == '/')
+		why = "not a disk, nfs:<IP>:/<export> or "
+		    "smb://<account>@<IP>/<share>";
 	if (why == NULL)
 		why = tt_pass_why(t, pass);
 	if (why == NULL && monitor_place_make(t, h, dev, addr, cred, pass,

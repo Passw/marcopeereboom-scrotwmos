@@ -18,21 +18,19 @@
 /*
  * ttd -- byol's time travel (doc/design-byol-timetravel.md): libtt's
  * byol host (lib/libtt/byol.c) behind a socket for swmtool tt, its
- * hourly jobs, each place job in ttvm.  A runit service, root's.  What
- * time travel does is libtt's; ttd holds the socket, the loop and ttvm.
+ * hourly jobs, each place job in a place child on the box (its place a
+ * directory the user mounted).  A runit service, root's.  What time
+ * travel does is libtt's; ttd holds the socket and the loop.
  */
 
 #include "lib/libtt/byol.h"
-#include "lib/libsession/backup_vm.h"	/* backup_vm_start_tree_net */
-#include "lib/libsession/net_nat.h"	/* net_nat_tt_nic, _place */
-#include "installer/install.h"		/* INSTALL_BYOL_TREE */
+#include "lib/libtt/child.h"		/* a place job's child */
 #include "bin/ttd/ttd.h"
 
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 
-#include <net/if.h>		/* if_nametoindex */
 
 #include <err.h>
 #include <errno.h>
@@ -68,75 +66,29 @@ struct ttd_client {
 static struct ttd_client	clients[TTD_CLIENTS];
 
 /*
- * ttvm (doc/design-byol-timetravel.md, "The tools"): libtt's place
- * half, as dom0's monitor starts it, from the byol tree (its swm-vmm and
- * the signed index's ttvm blob).  /dev/kvm opened at ttd's start;
- * without it no copy runs, and none falls back to one on the box.
- * ttd_tt: the network place in vmnat's set while a job runs (ttd_smb its
- * kind's), 0 none.
- */
-#define TTD_TREE	"/" INSTALL_BYOL_TREE
-static uint32_t			ttd_tt;
-static int			ttd_smb;
-
-/* A place's address out of its set: ttvm reaches it no more. */
-static void
-ttd_tt_out(void)
-{
-	if (ttd_tt != 0 && net_nat_tt_place(ttd_tt, ttd_smb, 0) != 0)
-		warn("ttd: place: its address not out of ttvm's set");
-	ttd_tt = 0;
-}
-
-/*
- * ttvm on dfd (the place's disk, -1 none; the VMM's open is this one,
- * so its O_EXCL holds) and pfd (the point, -1 none), a network place's
- * NIC with place (net_nat_tt_nic), its console ttd's log.  Its bus in *bus;
- * its pid, or -1 said.
+ * A place job's child (lib/libtt/child.c), forked for the job: ttd's
+ * secrets (the disk key, the record, a client's message) are in
+ * WIPEONFORK pages, so none is in it.  Its bus in *bus; its pid, or -1
+ * said.
  */
 static pid_t
-ttd_vm_start(int dfd, int pfd, int reach, uint32_t kind, uint32_t place,
+ttd_place_start(int dfd, int pfd, int reach, uint32_t kind, uint32_t place,
     int *bus)
 {
-	struct backup_vm	vm;
-	char			err[256], ip[64];
-	int			nfd = -1, rc;
+	struct tt_child	c;
+	pid_t		pid;
 
 	*bus = -1;
-	if (place != 0) {
-		ttd_smb = kind == KEYS_PLACE_SMB;
-		if ((nfd = net_nat_tt_nic(place, ttd_smb, ip, sizeof(ip))) < 0)
-			return (-1);
-		ttd_tt = place;
-	}
-	rc = backup_vm_start_tree_net(&vm, TTD_TREE, dfd, pfd, -1, nfd,
-	    nfd >= 0 ? ip : NULL, err, sizeof(err));
-	if (nfd >= 0)
-		(void)close(nfd);
-	if (rc != 0) {
-		warnx("ttd: place: ttvm: %s", err);
-		ttd_tt_out();
+	if (tt_child_fork(&c, 1) != 0)
 		return (-1);
-	}
-	/* libtt drives its bus with its own; nothing of ours is kept. */
-	free(vm.buf);
-	*bus = vm.bus;
-	return (vm.pid);
+	pid = tt_child_job(&c, dfd, pfd, bus);
+	tt_child_end(&c);
+	return (pid);
 }
 
-/* ttvm's way to a network place: vmnat0, its ttvm chains laid. */
-static int
-ttd_net_up(void)
-{
-	return (if_nametoindex(VMNAT_BR) != 0 &&
-	    net_nat_bridge_tt_laid() == 1);
-}
-
-/* ttvm's end, the job's: its place out of its set. */
 static void
-ttd_vm_end(void)
+ttd_place_end(void)
 {
-	ttd_tt_out();
 }
 
 static void
@@ -164,22 +116,18 @@ ttd_listen(void)
 }
 
 /*
- * A whole message's lines split: the command, then a place's password and
- * an SMB account's (NULL none).  0, or -1 (none, or a command too long).
+ * A whole message's lines split: the command, then a place's password
+ * (NULL none).  0, or -1 (none, or a command too long).
  */
 static int
-ttd_split(char *msg, size_t got, char **pass, char **cred)
+ttd_split(char *msg, size_t got, char **pass)
 {
 	if (got == 0)
 		return (-1);
 	msg[got] = '\0';
-	*pass = *cred = NULL;
 	if ((*pass = strchr(msg, '\n')) != NULL) {
 		*(*pass)++ = '\0';
-		if ((*cred = strchr(*pass, '\n')) != NULL) {
-			*(*cred)++ = '\0';
-			(*cred)[strcspn(*cred, "\n")] = '\0';
-		}
+		(*pass)[strcspn(*pass, "\n")] = '\0';
 	}
 	return (strlen(msg) < TTD_LINE ? 0 : -1);
 }
@@ -237,7 +185,7 @@ ttd_end(struct ttd_client *c)
 static void
 ttd_answer(struct ttd_client *c, struct tt *t, int whole)
 {
-	char	*pass, *cred;
+	char	*pass;
 	FILE	*f;
 
 	if ((f = open_memstream(&c->ans, &c->len)) == NULL) {
@@ -245,10 +193,10 @@ ttd_answer(struct ttd_client *c, struct tt *t, int whole)
 		ttd_end(c);
 		return;
 	}
-	if (!whole || ttd_split(c->msg, c->got, &pass, &cred) != 0)
+	if (!whole || ttd_split(c->msg, c->got, &pass) != 0)
 		fprintf(f, "refused: command not whole\n");
 	else
-		(void)tt_byol_do(t, f, c->msg, pass, cred);
+		(void)tt_byol_do(t, f, c->msg, pass);
 	explicit_bzero(c->msg, TTD_MSG);
 	if (fclose(f) != 0) {
 		warn("ttd: an answer");
@@ -354,9 +302,8 @@ int
 main(int argc, char *argv[])
 {
 	struct tt_byol		b = {
-		.place_start = ttd_vm_start,
-		.place_end = ttd_vm_end,
-		.net_up = ttd_net_up,
+		.place_start = ttd_place_start,
+		.place_end = ttd_place_end,
 		.trim = 1,
 		.quit = &quit,
 	};
@@ -366,7 +313,7 @@ main(int argc, char *argv[])
 	char			*msgs;
 	uint64_t		by;
 	size_t			i;
-	int			s, fd;
+	int			s;
 
 	if (argc != 1) {
 		fprintf(stderr, "usage: ttd\n");
@@ -378,16 +325,6 @@ main(int argc, char *argv[])
 	if (tt_byol_lock() != 0)
 		errx(1, "ttd: %s held: a tt runs, or a job of an earlier ttd "
 		    "still ends", TT_LOCK);
-	/* An earlier ttd's places out of ttvm's sets: none reached now. */
-	if (if_nametoindex(VMNAT_BR) != 0 && net_nat_tt_flush() != 0)
-		warn("ttd: ttvm's place sets not emptied");
-	/* No KVM: no copy to a place, ever; the points go on. */
-	if ((fd = open("/dev/kvm", O_RDWR | O_CLOEXEC)) >= 0)
-		(void)close(fd);
-	else {
-		b.no_copy = "no KVM";
-		warnx("ttd: no KVM: no copy to a place; points go on");
-	}
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = ttd_signal;
 	sa.sa_flags = SA_RESTART;

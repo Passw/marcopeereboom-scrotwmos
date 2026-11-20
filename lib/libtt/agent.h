@@ -26,10 +26,17 @@
  * a BACKUP_* code.  ttvm's (bin/swm-tt/main.c) and the place child's
  * on the metal (lib/libtt/child.c).
  */
+struct backup_mount;
 struct agent_host {
 	const char	*mnt;
 	int		(*disk)(char *out, size_t len);
 	unsigned	(*point)(int *src);
+	/*
+	 * A directory place (BACKUP_DIR, byol's): its mount put at mnt with
+	 * the mount flags mf, a BACKUP_* code.  NULL: none taken (ttvm).
+	 */
+	unsigned	(*dir)(const struct agent_host *, const struct backup_mount *,
+			    unsigned long mf);
 };
 
 #endif /* _TT_AGENT_H_ */

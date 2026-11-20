@@ -159,9 +159,18 @@ place_kind_name(uint32_t kind)
 		return ("nfs");
 	case KEYS_PLACE_SMB:
 		return ("smb");
+	case KEYS_PLACE_DIR:
+		return ("dir");
 	default:
 		return ("?");
 	}
+}
+
+int
+place_backup_kind(uint32_t kind)
+{
+	return (kind == KEYS_PLACE_NFS ? BACKUP_NFS : kind == KEYS_PLACE_SMB ?
+	    BACKUP_SMB : kind == KEYS_PLACE_DIR ? BACKUP_DIR : BACKUP_USB);
 }
 
 int
@@ -215,6 +224,20 @@ place_net_parse(const char *where, const char *path, uint32_t *kind,
 
 	*why = "not nfs:<IP>:/<export> or smb://<account>@<IP>/<share>";
 	user[0] = '\0';
+	/* A directory the user mounted (byol's): its path, whole. */
+	if (where[0] == '/') {
+		*kind = KEYS_PLACE_DIR;
+		if (strstr(where, "/../") != NULL || strstr(where, "/./") !=
+		    NULL || strchr(where, '\n') != NULL ||
+		    (n = snprintf(addr, alen, "dir:%s%s%s", where,
+		    *path != '\0' && where[strlen(where) - 1] != '/' ? "/" : "",
+		    path)) < 0 || (size_t)n >= alen) {
+			*why = "not a directory's path, or too long";
+			return (-1);
+		}
+		*why = NULL;
+		return (0);
+	}
 	if (strncmp(where, "nfs:", 4) == 0) {
 		*kind = KEYS_PLACE_NFS;
 		h = where + 4;
@@ -267,6 +290,7 @@ place_failed(const struct helper_disk_place *p)
 	switch (p->code) {
 	case PLACE_ABSENT:
 		return (p->kind == KEYS_PLACE_USB ? "not plugged in" :
+		    p->kind == KEYS_PLACE_DIR ? "not mounted" :
 		    "not reachable");
 	case PLACE_UNREACHABLE:
 		return ("not reachable");
@@ -395,13 +419,17 @@ mount_place(struct work *w)
 	unsigned		 fl = w->j->leaf[0] != '\0' ? BACKUP_MOUNT_LEAF : 0;
 	int			 rc;
 
-	/* A network target: "nfs:<IP>:/<export>..." or "smb://<IP>/<share>...". */
+	/*
+	 * A network target: "nfs:<IP>:/<export>..." or "smb://<IP>/<share>...";
+	 * or a directory the user mounted, "dir:/<path>...".
+	 */
 	if ((w->j->rec.kind == KEYS_PLACE_NFS && strncmp(a, "nfs:", 4) == 0) ||
 	    (w->j->rec.kind == KEYS_PLACE_SMB && strncmp(a, "smb://", 6) ==
-	    0)) {
+	    0) || (w->j->rec.kind == KEYS_PLACE_DIR && strncmp(a, "dir:/",
+	    5) == 0)) {
 		w->stage = "MOUNT";
-		rc = backup_vm_mount_net_flags(w->vm, fl, w->j->rec.kind ==
-		    KEYS_PLACE_NFS ? BACKUP_NFS : BACKUP_SMB, a + 4,
+		rc = backup_vm_mount_net_flags(w->vm, fl,
+		    place_backup_kind(w->j->rec.kind), a + 4,
 		    w->j->leaf, w->j->rec.user,
 		    w->j->rec.pass, &r);
 		if (rc != BACKUP_OK)
@@ -1588,17 +1616,17 @@ make(struct work *w)
 	static struct place_seen	s;
 	static struct place_made	m;
 	struct backup_reply		r;
-	int				rc, net;
+	int				rc, net, dir;
 
 	w->stage = "MOUNT";
-	/* A network place: its address, the session's path made in it. */
+	/* A place by address: the session's path made in it. */
+	dir = w->j->rec.kind == KEYS_PLACE_DIR;
 	net = w->j->rec.kind == KEYS_PLACE_NFS ||
 	    w->j->rec.kind == KEYS_PLACE_SMB;
-	if (net)
+	if (net || dir)
 		rc = backup_vm_mount_net_flags(w->vm, BACKUP_MOUNT_MAKE,
-		    w->j->rec.kind == KEYS_PLACE_NFS ? BACKUP_NFS : BACKUP_SMB,
-		    w->j->rec.addr + 4, w->j->path, w->j->rec.user,
-		    w->j->rec.pass, &r);
+		    place_backup_kind(w->j->rec.kind), w->j->rec.addr + 4,
+		    w->j->path, w->j->rec.user, w->j->rec.pass, &r);
 	else
 		rc = backup_vm_mount_usb_flags(w->vm, BACKUP_MOUNT_MAKE, "",
 		    w->j->path, &r, w->o->uuid);

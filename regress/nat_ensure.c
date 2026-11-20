@@ -28,10 +28,6 @@
  * another hook, so vmnat's lay of it fails, as a host's own ruleset in
  * its way would make it.
  *
- * nat_ensure -t add|del nfs|smb <IP> -- a place's address in (or out of)
- * ttvm's set of its kind, as ttd puts its place there for a job
- * (net_nat_tt_place).
- *
  * Root, in the test's own net namespace.
  */
 
@@ -40,7 +36,6 @@
 
 #include <sys/socket.h>
 
-#include <arpa/inet.h>			/* inet_pton */
 #include <netinet/in.h>			/* htons */
 #include <linux/netfilter.h>		/* NFPROTO_IPV4, _IPV6 */
 #include <linux/netfilter/nfnetlink.h>
@@ -151,32 +146,13 @@ main(int argc, char **argv)
 		}
 		return (0);
 	}
-	if (argc == 5 && strcmp(argv[1], "-t") == 0) {
-		struct in_addr	a;
-
-		if ((strcmp(argv[2], "add") != 0 &&
-		    strcmp(argv[2], "del") != 0) ||
-		    (strcmp(argv[3], "nfs") != 0 &&
-		    strcmp(argv[3], "smb") != 0) ||
-		    inet_pton(AF_INET, argv[4], &a) != 1) {
-			fprintf(stderr, "nat_ensure -t add|del nfs|smb <IP>\n");
-			return (2);
-		}
-		if (net_nat_tt_place(ntohl(a.s_addr),
-		    strcmp(argv[3], "smb") == 0,
-		    strcmp(argv[2], "add") == 0) != 0) {
-			perror("ttvm's set");
-			return (1);
-		}
-		return (0);
-	}
 	if (argc == 2 && strcmp(argv[1], "-l") == 0) {
 		printf("%d\n", net_nat_pin_live());
 		return (0);
 	}
 	if (argc != 2) {
 		fprintf(stderr, "usage: nat_ensure <ports> | -d | -l | "
-		    "-b <chain> | -t add|del nfs|smb <IP>\n");
+		    "-b <chain>\n");
 		return (2);
 	}
 	if (net_nat_ensure(argv[1], NULL) != 0) {

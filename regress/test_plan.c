@@ -209,7 +209,7 @@ main(void)
 	int			 i_part, i_mkroot, i_xbps, i_rc;
 	int			 i_umount, i_user, i_fstab;
 
-	tally_plan(91);
+	tally_plan(89);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -770,7 +770,7 @@ main(void)
 	{
 		struct install_answer	*ar = answer_from(
 		    "base = byol\nkeyboard = us\ndisk = largest\nhostname = h\n"
-		    "user = u\nrestore = nfs:10.0.0.2:/b\n"
+		    "user = u\nrestore = /mnt/place\n"
 		    "restore_hour = 20261119T20Z\n"
 		    "password_hash = " HASH "\ntimezone = UTC\n");
 		struct plan		 rp;
@@ -779,7 +779,7 @@ main(void)
 		int			 id = -1, ct = 0, kek = 0;
 
 		tally_check(ar != NULL && plan_compute(ar, "/dev/vda", "/mnt",
-		    "t", "r", "c", "s3kr1t", "pp\n\n", UUID, RU, EI, 0, NULL,
+		    "t", "r", "c", "s3kr1t", "pp\n", UUID, RU, EI, 0, NULL,
 		    &rp) == 0, "restore: plan_compute succeeds");
 		for (k = 0; ar != NULL && k < rp.n; k++) {
 			if (rp.step[k].kind != STEP_CMD)
@@ -803,13 +803,13 @@ main(void)
 			    strcmp(rp.step[k].argv[2], "byol") == 0;
 		}
 		tally_check(ir >= 0 && strcmp(rp.step[ir].argv[6],
-		    "nfs:10.0.0.2:/b") == 0 && strcmp(rp.step[ir].argv[7],
-		    "20261119T20Z") == 0 && strcmp(rp.step[ir].argv[8],
-		    "r/byol") == 0 &&
+		    "/mnt/place") == 0 && strcmp(rp.step[ir].argv[7],
+		    "20261119T20Z") == 0 && rp.step[ir].argv[8] == NULL &&
 		    rp.step[ir].secret && strcmp(rp.step[ir].input,
-		    "pp\n\n") == 0 && fill == 0 &&
+		    "pp\n") == 0 && fill == 0 &&
 		    user == 0 && pw == 1 && keys >= 1,
-		    "restore: the root from the place in ttvm (the tree), its "
+		    "restore: the root from its place, a directory, read on the "
+		    "box, its "
 		    "secrets on stdin; no fill, no user made; its password, "
 		    "the boot's keys");
 		for (k = 0; ar != NULL && k < rp.n; k++)
@@ -819,24 +819,6 @@ main(void)
 		    "u") == 0 && ct == 1 && kek == 1,
 		    "restore: the user checked an account of the root, early; no "
 		    "swap, its crypttab line gone; no TPM, the old KEK gone");
-		if (ar != NULL)
-			plan_free(&rp);
-		/* tt restore's (install --on-metal): the step's TREE "-". */
-		ir = -1;
-		if (ar != NULL)
-			ar->restore_metal = 1;
-		tally_check(ar != NULL && plan_compute(ar, "/dev/vda", "/mnt",
-		    "t", "r", "c", "s3kr1t", "pp\n\n", UUID, RU, EI, 0, NULL,
-		    &rp) == 0, "restore on the metal: plan_compute succeeds");
-		for (k = 0; ar != NULL && k < rp.n; k++)
-			if (rp.step[k].kind == STEP_CMD &&
-			    strcmp(rp.step[k].argv[0], "t") == 0 &&
-			    strcmp(rp.step[k].argv[1], "store") == 0 &&
-			    strcmp(rp.step[k].argv[2], "restore") == 0)
-				ir = (int)k;
-		tally_check(ir >= 0 && strcmp(rp.step[ir].argv[8], "-") == 0 &&
-		    rp.step[ir].argv[9] == NULL,
-		    "restore on the metal: the step's tree \"-\", no ttvm");
 		if (ar != NULL)
 			plan_free(&rp);
 		answer_free(ar);

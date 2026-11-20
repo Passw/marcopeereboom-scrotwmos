@@ -26,8 +26,12 @@
 #include "lib/libtt/serve.h"
 #include "lib/libsession/backup_vm.h"	/* backup_disk_name */
 #include "lib/libcompat/closefrom.h"
+#include "lib/libcompat/mount_api.h"
+
+#include <linux/openat2.h>
 
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
@@ -67,8 +71,61 @@ child_point_fd(int *src)
 	return (BACKUP_OK);
 }
 
+/*
+ * A directory place (BACKUP_DIR): the directory m->addr names (the one
+ * the user mounted, or its session's below it), opened with no symlink
+ * taken, on a mount not the root's (the user's mount: not mounted, the
+ * place ABSENT, its points kept here), cloned by that fd and put at
+ * h->mnt with mf's flags: no path walked twice.  A BACKUP_* code.
+ */
+static unsigned
+child_dir(const struct agent_host *h, const struct backup_mount *m,
+    unsigned long mf)
+{
+	struct open_how		how;
+	struct mount_attr	attr;
+	struct statx		sx, rx;
+	int			fd, tfd;
+
+	if (m->addr[0] != '/')
+		return (BACKUP_BAD);
+	memset(&how, 0, sizeof(how));
+	how.flags = O_PATH | O_DIRECTORY | O_CLOEXEC;
+	how.resolve = RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS;
+	if ((fd = (int)syscall(SYS_openat2, AT_FDCWD, m->addr, &how,
+	    sizeof(how))) < 0)
+		return (BACKUP_ABSENT);
+	if (statx(fd, "", AT_EMPTY_PATH, STATX_MNT_ID, &sx) != 0 ||
+	    statx(AT_FDCWD, "/", 0, STATX_MNT_ID, &rx) != 0 ||
+	    (sx.stx_mask & rx.stx_mask & STATX_MNT_ID) == 0 ||
+	    sx.stx_mnt_id == rx.stx_mnt_id) {
+		(void)close(fd);
+		warnx("place: %s: not mounted", m->addr);
+		return (BACKUP_ABSENT);
+	}
+	tfd = open_tree(fd, "", OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC |
+	    AT_EMPTY_PATH);
+	(void)close(fd);
+	if (tfd < 0)
+		return (BACKUP_IO);
+	memset(&attr, 0, sizeof(attr));
+	attr.attr_set = MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV |
+	    MOUNT_ATTR_NOEXEC | ((mf & MS_RDONLY) ? MOUNT_ATTR_RDONLY : 0);
+	if (mount_setattr(tfd, "", AT_EMPTY_PATH, &attr, sizeof(attr)) != 0 ||
+	    (mkdir(h->mnt, 0700) != 0 && errno != EEXIST) ||
+	    move_mount(tfd, "", AT_FDCWD, h->mnt, MOVE_MOUNT_F_EMPTY_PATH) !=
+	    0) {
+		warn("place: %s", m->addr);
+		(void)close(tfd);
+		return (BACKUP_IO);
+	}
+	(void)close(tfd);
+	return (BACKUP_OK);
+}
+
 static const struct agent_host	child_host = {
 	.mnt = CHILD_MNT,
+	.dir = child_dir,
 	.disk = child_disk_name,
 	.point = child_point_fd,
 };
@@ -175,7 +232,7 @@ child_run(int ctl)
 }
 
 int
-tt_child_fork(struct tt_child *c)
+tt_child_fork(struct tt_child *c, size_t n)
 {
 	int	sv[2];
 	size_t	i;
@@ -185,7 +242,7 @@ tt_child_fork(struct tt_child *c)
 		c->ctl[i] = -1;
 		c->pfd[i] = -1;
 	}
-	for (i = 0; i < TT_CHILD_JOBS; i++) {
+	for (i = 0; i < n && i < TT_CHILD_JOBS; i++) {
 		if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0,
 		    sv) != 0) {
 			warn("place child: socketpair");

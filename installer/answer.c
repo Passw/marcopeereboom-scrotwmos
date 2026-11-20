@@ -124,14 +124,13 @@ v_hash(const char *s)
 }
 
 /*
- * A restore's place, its shape: a /dev/ disk, nfs: or smb:// (install.c
- * parses a network one whole, place_net_parse, before a disk is touched).
+ * A restore's place, its shape: a directory the user mounted, its path
+ * (install.c parses it whole, place_net_parse, before a disk is touched).
  */
 static int
 v_restore(const char *s)
 {
-	return ((strncmp(s, "/dev/", 5) == 0 || strncmp(s, "nfs:", 4) == 0 ||
-	    strncmp(s, "smb://", 6) == 0) && strlen(s) < KEYS_PLACE_ADDR_MAX &&
+	return (s[0] == '/' && strlen(s) < KEYS_PLACE_ADDR_MAX &&
 	    strpbrk(s, " \t") == NULL ? 0 : -1);
 }
 

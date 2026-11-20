@@ -145,7 +145,7 @@ install_usage(void)
 	    "usage: swmtool install [--dry-run | --which-disk] [--force] "
 	    "[--allow-real-disk] [--batch]\n"
 	    "                       [--passphrase-file <file>] [--passwords <file>]\n"
-	    "                       [--place-passwords <file>] [--on-metal]\n"
+	    "                       [--place-passwords <file>]\n"
 	    "                       [--log <file>]\n"
 	    "                       [-S <block dir, fixture: never runs> "
 	    "[-D </dev>]]\n"
@@ -269,12 +269,12 @@ read_passphrase(const char *file)
 }
 
 /*
- * A restore's place secrets (step
- * 10), the store restore step's stdin: the place's password, then an
- * SMB account's, a line each; from file (--place-passwords: its first
- * two lines), or asked at a terminal.  The place's address is parsed
- * whole first (place_net_parse), before a disk is touched.  The lines,
- * locked, the caller's to wipe; or NULL said.
+ * A restore's place secret (doc/design-byol-timetravel.md, decision
+ * 10), the store restore step's stdin: the place's password, a line;
+ * from file (--place-passwords: its first line), or asked at a terminal.
+ * The place, a directory, is parsed whole first (place_net_parse),
+ * before a disk is touched.  The line, locked, the caller's to wipe; or
+ * NULL said.
  */
 static char *
 restore_secrets(const struct install_answer *ans, const char *file,
@@ -282,48 +282,36 @@ restore_secrets(const struct install_answer *ans, const char *file,
 {
 	char		 addr[KEYS_PLACE_ADDR_MAX];
 	char		 user[KEYS_PLACE_USER_MAX];
-	char		*buf = NULL, *pass = NULL, *cred = NULL;
-	char		*out = NULL;
+	char		*buf = NULL, *pass = NULL, *out = NULL;
 	const char	*why;
-	uint32_t	 kind = KEYS_PLACE_USB;
-	size_t		 n;
+	uint32_t	 kind = 0;
 
-	if (strncmp(ans->restore, "/dev/", 5) != 0 &&
-	    place_net_parse(ans->restore, "", &kind, addr, sizeof(addr), user,
-	    sizeof(user), &why) != 0) {
-		warnx("restore: %s: %s", ans->restore, why);
+	if (place_net_parse(ans->restore, "", &kind, addr, sizeof(addr), user,
+	    sizeof(user), &why) != 0 || kind != KEYS_PLACE_DIR) {
+		warnx("restore: %s: a place is a directory you mounted",
+		    ans->restore);
 		return (NULL);
 	}
 	/* A dry run checks the place, and needs no secret. */
 	if (dry)
-		return (strdup("<place>\n\n"));
+		return (strdup("<place>\n"));
 	if (file != NULL) {
 		if ((buf = appliance_passfile("--place-passwords", file)) ==
 		    NULL)
 			return (NULL);
-		n = strcspn(buf, "\n");
-		if ((pass = strndup(buf, n)) == NULL || (buf[n] == '\n' &&
-		    (cred = strndup(buf + n + 1, strcspn(buf + n + 1, "\n"))) ==
-		    NULL))
+		if ((pass = strndup(buf, strcspn(buf, "\n"))) == NULL)
 			err(1, "strndup");
 		appliance_passfile_free(buf);
-	} else if (!batch && isatty(STDIN_FILENO)) {
-		if ((pass = ask_secret("The place's password")) != NULL &&
-		    kind == KEYS_PLACE_SMB)
-			cred = ask_secret("The account's password");
-	}
-	if (pass == NULL || pass[0] == '\0' || (kind == KEYS_PLACE_SMB &&
-	    (cred == NULL || cred[0] == '\0')))
-		warnx("restore: no place password%s (--place-passwords, or "
-		    "at terminal)", kind == KEYS_PLACE_SMB ? ", or account's" :
-		    "");
-	else if (asprintf(&out, "%s\n%s\n", pass, kind == KEYS_PLACE_SMB ?
-	    cred : "") < 0)
+	} else if (!batch && isatty(STDIN_FILENO))
+		pass = ask_secret("The place's password");
+	if (pass == NULL || pass[0] == '\0')
+		warnx("restore: no place password (--place-passwords, or at "
+		    "terminal)");
+	else if (asprintf(&out, "%s\n", pass) < 0)
 		out = NULL;
 	else if (mlock(out, strlen(out) + 1) != 0)
 		warn("mlock place password");
 	wipe_free(&pass);
-	wipe_free(&cred);
 	return (out);
 }
 
@@ -593,7 +581,7 @@ cmd_install(int argc, char **argv)
 	unsigned long		 swap_mib = 0;
 	char			*conf = NULL;
 	int			 dry = 0, force = 0, allow_real = 0, batch = 0, i = 1;
-	int			 which = 0, metal = 0;
+	int			 which = 0;
 	int			 byol, have_plan = 0, worlds, fwlater = 0;
 	int			 rc = INSTALL_EXIT_UNWRITTEN;
 	int			 diskfd = -1, logfd = -1, backupfd = -1;
@@ -622,8 +610,6 @@ cmd_install(int argc, char **argv)
 			allow_real = 1;
 		else if (strcmp(argv[i], "--batch") == 0)
 			batch = 1;	/* never ask: an unattended install */
-		else if (strcmp(argv[i], "--on-metal") == 0)
-			metal = 1;	/* tt restore's: no ttvm */
 		else if (strcmp(argv[i], "--passphrase-file") == 0) {
 			if (i + 1 >= argc) {
 				install_usage();
@@ -693,23 +679,6 @@ cmd_install(int argc, char **argv)
 	if (strcmp(ans.network, "static") == 0) {
 		warnx("%s: network = static: this install does not lay that "
 		    "down yet", argv[i]);
-		answer_free(&ans);
-		return (INSTALL_EXIT_UNWRITTEN);
-	}
-	/*
-	 * A restore reads its place in ttvm (KVM), or on the metal (tt
-	 * restore's --on-metal): refused before a prompt or a disk.  A
-	 * restore is byol's alone (answer_parse).
-	 */
-	ans.restore_metal = metal;
-	if (metal && ans.restore == NULL) {
-		warnx("--on-metal: a byol restore's (tt restore) alone");
-		answer_free(&ans);
-		return (INSTALL_EXIT_UNWRITTEN);
-	}
-	if (ans.restore != NULL && !dry && !metal &&
-	    access("/dev/kvm", R_OK | W_OK) != 0) {
-		warnx("restore: " INSTALL_RESTORE_NO_KVM);
 		answer_free(&ans);
 		return (INSTALL_EXIT_UNWRITTEN);
 	}

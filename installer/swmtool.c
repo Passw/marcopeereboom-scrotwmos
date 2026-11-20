@@ -794,11 +794,7 @@ cmd_tt(int argc, char **argv)
 	};
 	struct sockaddr_un		 sun;
 	char				 buf[8192], last[16] = "";
-	char				*pass = NULL, *cred = NULL;
-	char				 addr[KEYS_PLACE_ADDR_MAX];
-	char				 user[KEYS_PLACE_USER_MAX];
-	const char			*why;
-	uint32_t			 kind = 0;
+	char				*pass = NULL;
 	size_t				 i, len = 0;
 	ssize_t				 n;
 	int				 s, nl = 0, got = 0;
@@ -814,27 +810,22 @@ cmd_tt(int argc, char **argv)
 		    "usage: swmtool tt status|on|off|take|delete\n"
 		    "       swmtool tt mount|umount YYYYMMDDTHHZ\n"
 		    "       swmtool tt back YYYYMMDDTHHZ|undo\n"
-		    "       swmtool tt place DISK|nfs:IP:/EXPORT|"
-		    "smb://ACCOUNT@IP/SHARE\n");
+		    "       swmtool tt place DIR\n");
 		return (2);
 	}
 	/*
-	 * A place's password, a new one, asked twice (a restore asks it);
-	 * an SMB place's account's too.  stdin unbuffered: no stdio copy.
+	 * A place, a directory: its password, a new one, asked twice (a
+	 * restore asks it).  stdin unbuffered: no stdio copy.
 	 */
 	if (strcmp(argv[1], "place") == 0) {
 		(void)setvbuf(stdin, NULL, _IONBF, 0);
-		if (place_net_parse(argv[2], "", &kind, addr, sizeof(addr),
-		    user, sizeof(user), &why) < 0) {
-			warnx("tt place: %s: %s", argv[2], why);
+		if (argv[2][0] != '/') {
+			warnx("tt place: %s: a place is a directory you "
+			    "mounted", argv[2]);
 			return (2);
 		}
-		if ((pass = appliance_ask_password("the place")) == NULL ||
-		    (kind == KEYS_PLACE_SMB && (cred =
-		    ask_secret("The account's password")) == NULL)) {
-			secret_free(pass);
+		if ((pass = appliance_ask_password("the place")) == NULL)
 			return (2);
-		}
 	}
 	memset(&sun, 0, sizeof(sun));
 	sun.sun_family = AF_UNIX;
@@ -843,20 +834,16 @@ cmd_tt(int argc, char **argv)
 	    connect(s, (struct sockaddr *)&sun, sizeof(sun)) != 0) {
 		warn("tt: ttd (%s)", TTD_SOCKET);
 		secret_free(pass);
-		secret_free(cred);
 		return (3);
 	}
 	if (dprintf(s, "%s%s%s\n", argv[1], argc == 3 ? " " : "",
-	    argc == 3 ? argv[2] : "") < 0 || tt_line(s, pass) != 0 ||
-	    tt_line(s, cred) != 0) {
+	    argc == 3 ? argv[2] : "") < 0 || tt_line(s, pass) != 0) {
 		warn("tt: ttd");
 		secret_free(pass);
-		secret_free(cred);
 		(void)close(s);
 		return (3);
 	}
 	secret_free(pass);
-	secret_free(cred);
 	(void)shutdown(s, SHUT_WR);
 	/*
 	 * The answer copied out as it comes (a status of many points is
@@ -911,7 +898,7 @@ cmd_store(int argc, char **argv)
 	else if (strcmp(v, "cancel") == 0 || strcmp(v, "mount") == 0)
 		want = 5;
 	else if (strcmp(v, "restore") == 0)
-		want = 8;
+		want = 7;
 	else if (strcmp(v, "dev") == 0 || strcmp(v, "close") == 0)
 		want = 4;
 	else if (strcmp(v, "kernels") == 0)
@@ -921,8 +908,7 @@ cmd_store(int argc, char **argv)
 	if (argc != want) {
 		fprintf(stderr,
 		    "usage: swmtool store make MAP NAME MNT UUID\n"
-		    "       swmtool store restore MAP NAME MNT WHERE HOUR "
-		    "TREE|-\n"
+		    "       swmtool store restore MAP NAME MNT DIR HOUR\n"
 		    "       swmtool store open|attach MAP NAME MNT "
 		    "KEY|esp:DIR\n"
 		    "       swmtool store cancel - - MNT\n"
@@ -940,7 +926,7 @@ cmd_store(int argc, char **argv)
 		    argv[5]) != 0);
 	if (strcmp(v, "restore") == 0)
 		return (byol_store_restore(argv[2], argv[3], argv[4], argv[5],
-		    argv[6], argv[7]) != 0);
+		    argv[6]) != 0);
 	/*
 	 * esp:DIR: the root key from DIR's keys.wrap by the password or the
 	 * phrase on stdin, as the stick takes it (preboot_root_key), its
@@ -1004,8 +990,7 @@ help(void)
 	    "twin\n"
 	    "  store make MAP NAME MNT UUID  byol, install's: store on MAP, "
 	    "root in it\n"
-	    "  store restore MAP NAME MNT WHERE HOUR TREE|-  byol, restore's:"
-	    " "
+	    "  store restore MAP NAME MNT DIR HOUR  byol, restore's: "
 	    "store, root from place\n"
 	    "  store open MAP NAME MNT KEY  byol: store at MNT, root as "
 	    "NAME-root by KEY\n"
@@ -1021,8 +1006,8 @@ help(void)
 	    "more\n"
 	    "  tt back HOUR|undo         byol: next boot boots that point, or "
 	    "root before\n"
-	    "  tt place WHERE            byol: a USB disk, NFS or SMB share "
-	    "made its place\n"
+	    "  tt place DIR              byol: a directory you mounted made "
+	    "its place\n"
 	    "  passwd                    change world's password\n"
 	    "  preboot passwd USER       byol: change byol password, "
 	    "login's, boot's\n"

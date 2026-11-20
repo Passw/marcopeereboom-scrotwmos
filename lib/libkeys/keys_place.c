@@ -691,7 +691,7 @@ keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out)
 		}
 		return (0);
 	}
-	if (r->kind > KEYS_PLACE_SMB)
+	if (r->kind > KEYS_PLACE_DIR)
 		return (-1);
 	le_put32(out, KEYS_PLACE_REC_VERSION);
 	le_put32(out + 4, r->kind);
@@ -759,7 +759,7 @@ keys_place_rec_parse(const uint8_t *in, size_t len, struct keys_place_rec *r)
 	/* A slot that does not read is no record: the passwords in it. */
 	if (le_get32(in) != v || (v == 4 && wifi_parse(in + WIFI_OFF,
 	    r->wifi) != 0) ||
-	    (r->kind = le_get32(in + 4)) > KEYS_PLACE_SMB ||
+	    (r->kind = le_get32(in + 4)) > KEYS_PLACE_DIR ||
 	    ((r->flags = le_get32(in + 8)) & ~KEYS_PLACE_FLAGS) != 0 ||
 	    !tm_ok(r->flags) || le_get32(in + 12) != 0)
 		goto bad;

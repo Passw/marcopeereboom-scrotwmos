@@ -2783,8 +2783,7 @@ $(MEDIA_DIR)/media-key: media-stamps $(VERSION_FILE)
 	    { cmp -s $@.tmp $@ && rm -f $@.tmp || mv $@.tmp $@; }
 
 # swmtool and its manuals (man swmtool, man swmtool-answer: mandoc as
-# man), tt from byol's tree (tt restore, a box with no KVM's), the
-# release (byol's tree and the worlds' repo with it), and
+# man), the release (byol's tree and the worlds' repo with it), and
 # media-init as /init; poweroff, halt and reboot, as the media has no init
 # system to ask.
 $(LIVE)/.staged: $(LIVE)/.base $(SWMTOOL_STATIC) $(MEDIA_DIR)/media-key \
@@ -2795,8 +2794,6 @@ $(LIVE)/.staged: $(LIVE)/.base $(SWMTOOL_STATIC) $(MEDIA_DIR)/media-key \
 	    $(REL_BINS))
 	rm -f $@
 	install -D -m 0755 $(SWMTOOL_STATIC) $(LIVE)/opt/scrotwmos/bin/swmtool
-	install -D -m 0755 $(REL)/byol/build/bin/tt/tt \
-	    $(LIVE)/opt/scrotwmos/bin/tt
 	install -D -m 0644 installer/swmtool.8 \
 	    $(LIVE)/usr/share/man/man8/swmtool.8
 	install -D -m 0644 installer/swmtool-answer.5 \

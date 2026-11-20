@@ -155,6 +155,12 @@ struct tt_host {
 	 * next boot's sweep, monitor_store_time_init, comes before a point).
 	 */
 	int			lock_fd;
+	/*
+	 * 1: a place is a directory the user mounted, and only that
+	 * (KEYS_PLACE_DIR: byol's, read on the box); 0: a disk or a share,
+	 * read in ttvm (dom0's).
+	 */
+	int			dir_places;
 };
 
 /* A home the host mapped: its slot, session, label and device. */

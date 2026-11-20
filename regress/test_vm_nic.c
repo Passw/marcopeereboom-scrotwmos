@@ -19,8 +19,8 @@
  * alone: create's -n words; each NIC's netdev and device in the YAML,
  * lan0's first; the address on vmnat0 picked from every VM's YAML as
  * read (a quoted value too), past the highest, then the lowest free,
- * none when .2 to .190 are taken (.191 ttvm's, the rest podman's),
- * past the last one given (a removed highest one last too); the seed's words
+ * none when .2 to .191 are taken (the rest podman's), past the last one
+ * given (a removed highest one last too); the seed's words
  * for the NIC on vmnat0, its resolver the gateway, and the refusals; the
  * VMNAT_BR key the tool's, no word of qemu's.  The port forwards (fwds):
  * their words and refusals, list -v's join, every guest's in a pool of
@@ -292,8 +292,8 @@ main(void)
 {
 	static const unsigned	two[] = { 2, 3 };
 	static const unsigned	hole[] = { 2, 4, 9 };
-	static const unsigned	top[] = { 3, 190, 200 };
-	unsigned		all[189];
+	static const unsigned	top[] = { 3, 191, 200 };
+	unsigned		all[190];
 	struct vm_nat_seed	s;
 	struct vm_argv		a = { NULL, 0, 0 };
 	struct vm_map		m = { NULL, 0 };
@@ -400,14 +400,14 @@ main(void)
 	    "pick: .2 .4 .9 taken, .10 (a removed VM's .3 last)");
 	tally_check(pick_of(hole, 2, 0, NAT(9)) == NAT(10),
 	    "pick: .9 given last, now removed: .10, not .9 again");
-	tally_check(pick_of(two, 2, 0, NAT(190)) == NAT(4),
-	    "pick: .190 given last, none past it: the lowest free, .4");
+	tally_check(pick_of(two, 2, 0, NAT(191)) == NAT(4),
+	    "pick: .191 given last, none past it: the lowest free, .4");
 	tally_check(pick_of(top, 3, 0, 0) == NAT(2),
-	    "pick: .190 taken, the lowest free, .2; .200 a container's");
-	for (i = 0; i < 189; i++)
+	    "pick: .191 taken, the lowest free, .2; .200 a container's");
+	for (i = 0; i < 190; i++)
 		all[i] = (unsigned)i + 2;
-	tally_check(pick_of(all, 189, 0, 0) == 0,
-	    "pick: .2 to .190 taken, none: .191 ttvm's");
+	tally_check(pick_of(all, 190, 0, 0) == 0,
+	    "pick: .2 to .191 taken, none");
 
 	/* The key the tool's: no word of qemu's. */
 	rc = vm_conf_parse("f.yaml", "vmnat0: 10.83.87.5\nm: 1G\n", 25, &a,

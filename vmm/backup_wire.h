@@ -99,6 +99,8 @@
 #define BACKUP_USB		1
 #define BACKUP_NFS		2
 #define BACKUP_SMB		3
+/* byol's: a directory the user mounted, its path in addr (no VM). */
+#define BACKUP_DIR		4
 
 /* The probe's results, a REPLY's flags to MOUNT. */
 #define BACKUP_P_SPARSE		0x01

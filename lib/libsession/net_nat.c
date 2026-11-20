@@ -25,7 +25,6 @@
 #include <net/if.h>			/* IFF_LOOPBACK */
 
 #include <netinet/in.h>			/* htonl, htons */
-#include <arpa/inet.h>			/* inet_ntop */
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>		/* RTA_OK: an attribute walk */
 #include <linux/netfilter.h>		/* NF_INET_POST_ROUTING, NFPROTO_IPV4 */
@@ -39,7 +38,6 @@
 #include <linux/netfilter/nf_nat.h>	/* NF_NAT_RANGE_PROTO_RANDOM_FULLY */
 
 #include <endian.h>
-#include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
@@ -71,14 +69,6 @@
 #define NAT_BRIN_RULES	2		/* its drops of 53, UDP, TCP */
 #define NAT_CHAIN_BRFIN	"bridge-fwdin"	/* net_nat_bridge_fwd: prerouting */
 #define NAT_CHAIN_BRFOUT "bridge-fwdout" /* output: the host's own */
-/* net_nat_bridge_tt: forward; its drops: protocol, NFS, SMB, port. */
-#define NAT_CHAIN_BRTT	"bridge-tt"
-#define NAT_BRTT_RULES	4
-#define NAT_CHAIN_BRTTIN "bridge-ttin"	/* input: ttvm to the host */
-#define NAT_BRTTIN_RULES 1
-/* The bridge family's: ttvm's port's way. */
-#define NAT_CHAIN_PINTT	"pin-tt"
-#define NAT_PINTT_RULES	1
 #define NAT_CHAIN_PIN	"pin"		/* net_nat_bridge_pin, bridge family */
 #define NAT_CHAIN_PINIP	"pin-ip"
 #define NAT_CHAIN_PINARP "pin-arp"
@@ -118,14 +108,6 @@
 #define NAT_SET_LAN_ID	3
 #define NAT_SET_NOWAN	"nowan"		/* one that reaches nothing else */
 #define NAT_SET_NOWAN_ID 4
-/* The places ttvm may reach, each on its own port alone. */
-#define NAT_SET_TT_NFS	"tt-nfs"
-#define NAT_SET_TT_NFS_ID 5
-#define NAT_SET_TT_SMB	"tt-smb"
-#define NAT_SET_TT_SMB_ID 6
-/* The ports ttvm may reach its places on. */
-#define NAT_TT_NFS	2049
-#define NAT_TT_SMB	445
 #define NAT_CHAIN_NOWAN	"nowan"		/* net_nat_ensure: a nowan source */
 #define NAT_CHAIN_NOWANL "nowan-lease"	/* net_nat_lease: its lease's subnet */
 #define NAT_TYPE_NAT	"nat"
@@ -1796,149 +1778,6 @@ net_nat_bridge_laid(uint32_t dns, size_t nf)
 }
 
 /*
- * A drop of bridge-tt, from the bridge br (its whole name) and ttvm's
- * address tt (host order): what follows in b is what it drops.
- */
-static size_t
-tt_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *chain,
-    const char *br, uint32_t tt)
-{
-	size_t	exprs = rule_begin(b, req, seq, chain);
-
-	match_if(b, NFT_META_IIFNAME, br, (uint16_t)(strlen(br) + 1),
-	    NFT_CMP_EQ);
-	match_addr(b, 12, tt, 0xFFFFFFFFU, NFT_CMP_EQ);	/* ip saddr */
-	return (exprs);
-}
-
-/* bridge-tt's drop of TCP to port (network order) at no place of set. */
-static void
-tt_port_rule(struct nlbuf *b, uint16_t req, uint32_t seq, const char *br,
-    uint32_t tt, uint16_t port, const char *set, uint32_t id)
-{
-	size_t	exprs = tt_rule(b, req, seq, NAT_CHAIN_BRTT, br, tt);
-
-	expr_payload(b, NFT_REG_1, NFT_PAYLOAD_TRANSPORT_HEADER, 2,
-	    sizeof(port));				/* th dport */
-	expr_cmp(b, NFT_CMP_EQ, &port, sizeof(port));
-	expr_payload(b, NFT_REG_1, NFT_PAYLOAD_NETWORK_HEADER, 16,
-	    4);						/* ip daddr */
-	expr_lookup(b, set, id, NFT_LOOKUP_F_INV);
-	expr_drop(b);
-	rule_end(b, exprs);
-}
-
-int
-net_nat_bridge_tt(const char *br, uint32_t tt, const char *ttp)
-{
-	struct nlbuf	b;
-	uint32_t	seq = 1;
-	uint16_t	req = NLM_F_REQUEST | NLM_F_ACK;
-	uint16_t	nfs = htons(NAT_TT_NFS), smb = htons(NAT_TT_SMB);
-	uint8_t		tcp = IPPROTO_TCP;
-	size_t		exprs;
-
-	nat_begin(&b, seq++);
-	nat_table(&b, req, seq++);
-	/* The sets made if not there: a lay keeps the places a job added. */
-	nat_set(&b, req, seq++, NAT_SET_TT_NFS, NAT_SET_TT_NFS_ID, 0);
-	nat_set(&b, req, seq++, NAT_SET_TT_SMB, NAT_SET_TT_SMB_ID, 0);
-	nat_chain(&b, req, seq++, NAT_CHAIN_BRTT, NAT_TYPE_FILTER,
-	    NF_INET_FORWARD, FILTER_PRIO);
-	nat_flush(&b, req, seq++, NAT_CHAIN_BRTT);
-	/*
-	 * Not TCP; NFS's port to no NFS place, SMB's to no SMB place; any
-	 * other port.  A place is reached on its own kind's port alone.
-	 */
-	exprs = tt_rule(&b, req, seq++, NAT_CHAIN_BRTT, br, tt);
-	expr_meta(&b, NFT_META_L4PROTO);
-	expr_cmp(&b, NFT_CMP_NEQ, &tcp, sizeof(tcp));
-	expr_drop(&b);
-	rule_end(&b, exprs);
-	tt_port_rule(&b, req, seq++, br, tt, nfs, NAT_SET_TT_NFS,
-	    NAT_SET_TT_NFS_ID);
-	tt_port_rule(&b, req, seq++, br, tt, smb, NAT_SET_TT_SMB,
-	    NAT_SET_TT_SMB_ID);
-	exprs = tt_rule(&b, req, seq++, NAT_CHAIN_BRTT, br, tt);
-	expr_payload(&b, NFT_REG_1, NFT_PAYLOAD_TRANSPORT_HEADER, 2,
-	    sizeof(nfs));				/* th dport */
-	expr_cmp(&b, NFT_CMP_NEQ, &nfs, sizeof(nfs));
-	expr_cmp(&b, NFT_CMP_NEQ, &smb, sizeof(smb));
-	expr_drop(&b);
-	rule_end(&b, exprs);
-	/* The host: nothing of it, its resolver neither. */
-	nat_chain(&b, req, seq++, NAT_CHAIN_BRTTIN, NAT_TYPE_FILTER,
-	    NF_INET_LOCAL_IN, FILTER_PRIO);
-	nat_flush(&b, req, seq++, NAT_CHAIN_BRTTIN);
-	exprs = tt_rule(&b, req, seq++, NAT_CHAIN_BRTTIN, br, tt);
-	expr_drop(&b);
-	rule_end(&b, exprs);
-	/* Its port to another port of the bridge: none, routed alone. */
-	nat_table_af(&b, req, seq++, NFPROTO_BRIDGE);
-	nat_chain_af(&b, req, seq++, NFPROTO_BRIDGE, NAT_CHAIN_PINTT,
-	    NAT_TYPE_FILTER, NF_BR_FORWARD,
-	    (uint32_t)NF_BR_PRI_FILTER_BRIDGED);
-	nat_flush_af(&b, req, seq++, NFPROTO_BRIDGE, NAT_CHAIN_PINTT);
-	exprs = rule_begin_af(&b, req, seq++, NFPROTO_BRIDGE, NAT_CHAIN_PINTT);
-	match_if(&b, NFT_META_IIFNAME, ttp, (uint16_t)(strlen(ttp) + 1),
-	    NFT_CMP_EQ);
-	expr_drop(&b);
-	rule_end(&b, exprs);
-	/*
-	 * The table, the two sets, two chains and their flushes and rules;
-	 * the bridge family's table, its chain, its flush and its rule.
-	 */
-	return (nat_commit(&b, seq, 7 + NAT_BRTT_RULES + NAT_BRTTIN_RULES +
-	    3 + NAT_PINTT_RULES));
-}
-
-int
-net_nat_bridge_tt_laid(void)
-{
-	int	fwd, in, pin;
-
-	if ((fwd = nat_rules(NFPROTO_IPV4, NAT_CHAIN_BRTT)) == -1 ||
-	    (in = nat_rules(NFPROTO_IPV4, NAT_CHAIN_BRTTIN)) == -1 ||
-	    (pin = nat_rules(NFPROTO_BRIDGE, NAT_CHAIN_PINTT)) == -1)
-		return (-1);
-	return (fwd == NAT_BRTT_RULES && in == NAT_BRTTIN_RULES &&
-	    pin == NAT_PINTT_RULES);
-}
-
-int
-net_nat_tt_place(uint32_t addr, int smb, int add)
-{
-	struct nlbuf	b;
-	uint32_t	seq = 1;
-
-	nat_begin(&b, seq++);
-	nat_elem(&b, NLM_F_REQUEST | NLM_F_ACK, seq++, add ?
-	    NFT_MSG_NEWSETELEM : NFT_MSG_DESTROYSETELEM, smb ? NAT_SET_TT_SMB :
-	    NAT_SET_TT_NFS, addr);
-	return (nat_commit(&b, seq, 1));
-}
-
-int
-net_nat_tt_flush(void)
-{
-	struct nlbuf	b;
-	uint32_t	seq = 1;
-	uint16_t	req = NLM_F_REQUEST | NLM_F_ACK;
-	const char	*set[] = { NAT_SET_TT_NFS, NAT_SET_TT_SMB };
-	size_t		i;
-
-	nat_begin(&b, seq++);
-	for (i = 0; i < 2; i++) {
-		nat_msg(&b, (NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_DELSETELEM,
-		    req, seq++, NFPROTO_IPV4, 0);
-		nl_attr_str(&b, NFTA_SET_ELEM_LIST_TABLE, NAT_TABLE);
-		nl_attr_str(&b, NFTA_SET_ELEM_LIST_SET, set[i]);
-		nl_msg_end(&b);
-	}
-	return (nat_commit(&b, seq, 2));
-}
-
-/*
  * The pins' sets come in two generations, 0 and 1: a lay fills the one
  * the rules do not name, then lays the rules naming it in one
  * transaction, so the switch from the old pins to the new is atomic and
@@ -3178,41 +3017,4 @@ net_nat_lease_hook(const struct net_dhcp *nd, const struct net_dhcp_lease *l,
 
 	net_nat_lease_nets(nd, l, &net, &mask, &onet, &omask);
 	return (net_nat_lease(ports, nd->ifname, net, mask, onet, omask, NULL));
-}
-
-int
-net_nat_tt_nic(uint32_t place, int smb, char *ip, size_t len)
-{
-	static const uint8_t	mac[NL_LINK_MAC] = VMNAT_TTVM_MAC;
-	struct in_addr		a, g, m;
-	char			tap[IFNAMSIZ], as[INET_ADDRSTRLEN];
-	char			gs[INET_ADDRSTRLEN], ms[INET_ADDRSTRLEN];
-	int			rq, fd;
-
-	net_tap_vm_name(tap, sizeof(tap), mac, 0);
-	if ((rq = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
-	    NETLINK_ROUTE)) < 0) {
-		warn("place: rtnetlink");
-		return (-1);
-	}
-	fd = net_tap_bridged(rq, tap, VMNAT_BR);
-	(void)close(rq);
-	if (fd < 0) {
-		warnx("place: no %s (swmtool vmnat): no network copy",
-		    VMNAT_BR);
-		return (-1);
-	}
-	if (net_nat_tt_place(place, smb, 1) != 0) {
-		warn("place: the place not put in ttvm's set");
-		(void)close(fd);
-		return (-1);
-	}
-	a.s_addr = htonl(VMNAT_TTVM);
-	g.s_addr = htonl(VMNAT_GW);
-	m.s_addr = htonl(VMNAT_MASK);
-	(void)snprintf(ip, len, "%s::%s:%s:::off",
-	    inet_ntop(AF_INET, &a, as, sizeof(as)),
-	    inet_ntop(AF_INET, &g, gs, sizeof(gs)),
-	    inet_ntop(AF_INET, &m, ms, sizeof(ms)));
-	return (fd);
 }

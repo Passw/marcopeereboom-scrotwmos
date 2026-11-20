@@ -42,13 +42,6 @@ struct tt_byol {
 	pid_t			(*place_start)(int dfd, int pfd, int reach,
 				    uint32_t kind, uint32_t place, int *bus);
 	void			(*place_end)(void);
-	/*
-	 * 1: a network place's way there is up (ttd's: vmnat0, its ttvm
-	 * chains laid); NULL: always (the bare tt's own network).
-	 */
-	int			(*net_up)(void);
-	/* NULL: copies run; else why none does, said in the status. */
-	const char		*no_copy;
 	/* 1: points and copies only when asked (tt_host on_demand). */
 	int			on_demand;
 	/*
@@ -68,12 +61,11 @@ struct tt_byol {
 struct tt	*tt_byol_open(const struct tt_byol *b);
 /*
  * One command (bin/ttd/ttd.h): status, on, off, take, delete, mount
- * <hour>, umount <hour>, back <hour>, back undo, place <where> with pass
- * and cred (NULL none, both wiped).  Its answer on f, a refusal's last
- * line "refused: why".  0, or -1 refused.
+ * <hour>, umount <hour>, back <hour>, back undo, place <dir> with pass
+ * (NULL none, wiped).  Its answer on f, a refusal's last line "refused:
+ * why".  0, or -1 refused.
  */
-int		 tt_byol_do(struct tt *, FILE *f, char *cmd, char *pass,
-		    char *cred);
+int		 tt_byol_do(struct tt *, FILE *f, char *cmd, char *pass);
 /* TT_LOCK held, for the process's life.  0, or -1: another holds it. */
 int		 tt_byol_lock(void);
 /*

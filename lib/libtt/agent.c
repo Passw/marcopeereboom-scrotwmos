@@ -197,9 +197,12 @@ agent_mount(const struct agent_host *h, const struct backup_mount *m,
 	/* Read-only: the journal's replay is the kernel's, nothing else. */
 	if (m->flags & BACKUP_MOUNT_RO)
 		mf |= MS_RDONLY;
-	*net = m->kind != BACKUP_USB;
-	code = m->kind == BACKUP_USB ? mount_usb(h, m, mf, uuid) :
-	    mount_net(h, m, mf);
+	*net = m->kind == BACKUP_NFS || m->kind == BACKUP_SMB;
+	if (m->kind == BACKUP_DIR)
+		code = h->dir != NULL ? h->dir(h, m, mf) : BACKUP_BAD;
+	else
+		code = m->kind == BACKUP_USB ? mount_usb(h, m, mf, uuid) :
+		    mount_net(h, m, mf);
 	if (code == BACKUP_OK)
 		code = place_dir(h, m->path, place_make_mode(m->flags), dfd);
 	return (code);

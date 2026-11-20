@@ -84,8 +84,7 @@
 #include "lib/libsession/mon_place.h"	/* a place's header */
 #include "lib/libsession/mon_points.h"	/* a home's points */
 #include "lib/libsession/mon_tm.h"	/* tm_place_by: a job's end */
-#include "lib/libsession/net_nat.h"	/* a restore's ttvm's NIC */
-#include "lib/libtt/child.h"	/* tt restore's place child */
+#include "lib/libtt/child.h"	/* byol's restore's place child */
 #include "lib/libtt/restore.h"	/* a copy read back off a place */
 #include "lib/libsession/session.h"	/* session_store_stamp */
 #include "lib/libsession/session_caps.h"
@@ -5636,9 +5635,7 @@ struct place_at {
 	char		*user, *pass;	/* SMB's, cred_keep's */
 	size_t		 ulen, plen;
 	const char	*vmlog;		/* the VM's console: --vmlog, or none */
-	/* byol's restore: a network place through vmnat0, its address. */
-	uint32_t	 tt;
-	/* tt restore's: the place read on the metal, by a place child. */
+	/* byol's restore: its directory place read by a place child. */
 	struct tt_child	*child;
 };
 struct add_in {
@@ -8715,22 +8712,19 @@ place_tap(const char *name)
 }
 
 /*
- * What serves the place at: tt restore's place child on the metal
- * (at->child: it mounts the disk itself, *dfd closed); or ttvm booted
- * from tree, *dfd its disk, a network place through the user's tap or
- * byol's restore's vmnat0 (net_nat_tt_nic, the place in its kind's set:
- * the caller takes it out).  0, or -1 said.
+ * What serves the place at: byol's restore's place child on the box
+ * (at->child: its directory, *dfd none); or ttvm booted from tree, *dfd
+ * its disk, a network place through the user's tap.  0, or -1 said.
  */
 static int
 place_start(struct backup_vm *vm, const char *tree, const struct place_at *at,
     int *dfd)
 {
-	char		 err[256], ip[64];
-	const char	*nip = at->ip;
+	char		 err[256];
 	pid_t		 pid;
 	int		 rc, log, nfd = -1, bus;
 
-	/* On the metal: the child mounts the disk itself, by its name. */
+	/* On the box: the child mounts its directory itself. */
 	if (at->child != NULL) {
 		pid = tt_child_job(at->child, *dfd, -1, &bus);
 		if (*dfd >= 0)
@@ -8747,13 +8741,7 @@ place_start(struct backup_vm *vm, const char *tree, const struct place_at *at,
 		vm->pid = pid;
 		return (0);
 	}
-	if (at->kind != KEYS_PLACE_USB && at->tt != 0) {
-		nfd = net_nat_tt_nic(at->tt, at->kind == KEYS_PLACE_SMB, ip,
-		    sizeof(ip));
-		nip = ip;
-	} else if (at->kind != KEYS_PLACE_USB)
-		nfd = place_tap(at->tap);
-	if (at->kind != KEYS_PLACE_USB && nfd < 0)
+	if (at->kind != KEYS_PLACE_USB && (nfd = place_tap(at->tap)) < 0)
 		return (-1);
 	/*
 	 * The VM's console is its kernel's and its agent's, not the user's:
@@ -8763,7 +8751,7 @@ place_start(struct backup_vm *vm, const char *tree, const struct place_at *at,
 	    O_APPEND | O_CLOEXEC, 0600) : open("/dev/null", O_WRONLY |
 	    O_CLOEXEC);
 	rc = backup_vm_start_tree_net(vm, tree, *dfd, -1, log, nfd,
-	    nfd >= 0 ? nip : NULL, err, sizeof(err));
+	    nfd >= 0 ? at->ip : NULL, err, sizeof(err));
 	if (log >= 0)
 		(void)close(log);
 	if (nfd >= 0)
@@ -8777,8 +8765,8 @@ place_start(struct backup_vm *vm, const char *tree, const struct place_at *at,
  * ttvm booted from tree on the place at: a USB disk (opened
  * O_EXCL, held in *dfd: swm-vmm's lease is the open file's), its file
  * system at->uuid ("" the disk's one) at its path, the UUID into out; or a
- * network target, through the user's tap or byol's restore's vmnat0
- * (place_start), out "".  Mounted with MOUNT's
+ * network target, through the user's tap, or byol's directory by its
+ * place child (place_start), out "".  Mounted with MOUNT's
  * flags (BACKUP_MOUNT_RO for list and open, BACKUP_MOUNT_MAKE for init).
  * 0, or -1 said, nothing left running.
  */
@@ -8803,8 +8791,8 @@ place_vm(struct backup_vm *vm, const char *tree, const struct place_at *at,
 		rc = backup_vm_mount_usb_flags(vm, flags, at->uuid, at->path,
 		    &r, out);
 	else
-		rc = backup_vm_mount_net_flags(vm, flags, at->kind ==
-		    KEYS_PLACE_NFS ? BACKUP_NFS : BACKUP_SMB, at->addr + 4,
+		rc = backup_vm_mount_net_flags(vm, flags,
+		    place_backup_kind(at->kind), at->addr + 4,
 		    at->path != NULL ? at->path : "", at->user != NULL ?
 		    at->user : "", at->pass != NULL ? at->pass : "", &r);
 	if (rc == BACKUP_OK) {
@@ -10294,111 +10282,19 @@ home_remake(struct add_in *in, const uint8_t *master, int sfd,
 }
 
 /*
- * byol's NAT bridge for the restore's ttvm (net_nat_tt_nic): a vmnat0
- * with ttvm's chains, 0; one with none (an older vmnat's), -1 said; none,
- * this swmtool's vmnat run, dead with this process, its pid once it says
- * its chains are laid (--ready-fd) within RESTORE_NAT_MS, or -1 said.
- * What it lays stays: the media's, gone at its power-off.
- */
-#define RESTORE_NAT_MS	10000
-static pid_t
-restore_vmnat(void)
-{
-	struct pollfd	 pfd;
-	char		*self, fds[16], b;
-	pid_t		 pid;
-	int		 sv[2];
-
-	if (if_nametoindex(VMNAT_BR) != 0) {
-		if (net_nat_bridge_tt_laid() == 1)
-			return (0);
-		warnx("restore: %s has no ttvm chains: a vmnat older than "
-		    "this swmtool runs", VMNAT_BR);
-		return (-1);
-	}
-	if ((self = exe_near(NULL)) == NULL)
-		return (-1);
-	if (pipe2(sv, O_CLOEXEC) != 0) {
-		warn("restore: pipe");
-		free(self);
-		return (-1);
-	}
-	if ((pid = fork()) == 0) {
-		(void)prctl(PR_SET_PDEATHSIG, SIGTERM);
-		/* Its end at 3, open across the exec (dup2 drops CLOEXEC). */
-		if (sv[1] == 3 ? fcntl(3, F_SETFD, 0) != 0 :
-		    dup2(sv[1], 3) != 3)
-			_exit(127);
-		(void)snprintf(fds, sizeof(fds), "%d", 3);
-		execl(self, "swmtool", "vmnat", "--ready-fd", fds,
-		    (char *)NULL);
-		warn("restore: %s vmnat", self);
-		_exit(127);
-	}
-	free(self);
-	(void)close(sv[1]);
-	if (pid < 0) {
-		warn("restore: fork");
-		(void)close(sv[0]);
-		return (-1);
-	}
-	/* Its byte, or its end (EOF) and none: vmnat said why. */
-	pfd.fd = sv[0];
-	pfd.events = POLLIN;
-	if (poll(&pfd, 1, RESTORE_NAT_MS) == 1 && read(sv[0], &b, 1) == 1) {
-		(void)close(sv[0]);
-		return (pid);
-	}
-	(void)close(sv[0]);
-	warnx("restore: no %s: a network place is not reached", VMNAT_BR);
-	(void)kill(pid, SIGTERM);
-	(void)waitpid(pid, NULL, 0);
-	return (-1);
-}
-
-/*
- * What ttvm needs to read the place at (where, as given): KVM; for a
- * network place its address in at->tt and vmnat0 (restore_vmnat, the
- * pid it ran into *nat, else 0).  0, or -1 said.
- */
-static int
-restore_ttvm(struct place_at *at, const char *where, pid_t *nat)
-{
-	struct keys_place_rec	rec;
-
-	*nat = 0;
-	if (access("/dev/kvm", R_OK | W_OK) != 0) {
-		warnx("restore: " INSTALL_RESTORE_NO_KVM);
-		return (-1);
-	}
-	if (at->kind == KEYS_PLACE_USB)
-		return (0);
-	memset(&rec, 0, sizeof(rec));
-	rec.kind = at->kind;
-	(void)strlcpy(rec.addr, at->addr, sizeof(rec.addr));
-	if (place_net_host(&rec, &at->tt) != 0) {
-		warnx("restore: %s: no IPv4 address", where);
-		return (-1);
-	}
-	return ((*nat = restore_vmnat()) < 0 ? -1 : 0);
-}
-
-/*
  * byol's restore's root (doc/design-byol-timetravel.md, decision 10):
- * where (a disk, nfs:... or smb://<account>@...) opened in ttvm booted
- * from tree (place_vm; no KVM: refused) or by a place child on the metal
- * (child, tt restore's), its header by the place's password, the copy of
- * hour pulled into the images' directory sfd (place_copy_in,
+ * where, a directory the user mounted, read by a place child (child,
+ * forked before any secret), its header by the place's password, the
+ * copy of hour pulled into the images' directory sfd (place_copy_in,
  * home_opens: dom0's place restore's), named the root's image, and
  * mapped as name's by the header's key, the old box's disk key.  pass
- * and cred (an SMB account's) wiped by the caller.  0, or -1 said.
+ * wiped by the caller.  0, or -1 said.
  */
 static int
 store_root_pull(const char *mapping, const char *name, const char *mnt,
-    int sfd, const char *where, const char *hour, const char *tree,
-    struct tt_child *child, const char *pass, char *cred)
+    int sfd, const char *where, const char *hour, struct tt_child *child,
+    const char *pass)
 {
-	pid_t			 nat = 0;
 	struct backup_vm	 vm;
 	struct place_at		 at;
 	struct keys_place	 p;
@@ -10408,7 +10304,7 @@ store_root_pull(const char *mapping, const char *name, const char *mnt,
 	char			 user[KEYS_PLACE_USER_MAX];
 	char			 sp[KEYS_PLACE_ADDR_MAX];
 	const char		*why;
-	int			 dfd = -1, nfd = -1, rc = -1, r;
+	int			 dfd = -1, nfd = -1, rc = -1;
 
 	memset(&at, 0, sizeof(at));
 	memset(&p, 0, sizeof(p));
@@ -10420,25 +10316,13 @@ store_root_pull(const char *mapping, const char *name, const char *mnt,
 	if (place_sess_path("", SESSION_STORE_SESSION, sp, sizeof(sp)) != 0)
 		return (-1);
 	at.path = sp;
-	if ((r = place_net_parse(where, "", &at.kind, at.addr,
-	    sizeof(at.addr), user, sizeof(user), &why)) < 0) {
-		warnx("restore: %s: %s", where, why);
+	if (place_net_parse(where, "", &at.kind, at.addr, sizeof(at.addr),
+	    user, sizeof(user), &why) != 0 || at.kind != KEYS_PLACE_DIR) {
+		warnx("restore: %s: a place is a directory you mounted", where);
 		return (-1);
 	}
-	if (r == 1) {
-		at.kind = KEYS_PLACE_USB;
-		at.dev = where;
-	} else {
-		at.user = user;
-		at.pass = cred;
-	}
-	/* ttvm's, unless a place child reads it on the metal (tt restore). */
-	if (child == NULL && restore_ttvm(&at, where, &nat) != 0)
-		return (-1);
-	if (place_vm(&vm, tree, &at, BACKUP_MOUNT_RO, uuid, &dfd) != 0) {
-		rc = -1;
+	if (place_vm(&vm, NULL, &at, BACKUP_MOUNT_RO, uuid, &dfd) != 0)
 		goto out;
-	}
 	if (place_hdr_opened(&vm, pass, &p, hdr) <= 0)
 		warnx("restore: the place's password opens no header there");
 	else if ((nfd = place_copy_in(&vm, &p, hour, sfd, part, NULL)) < 0)
@@ -10460,13 +10344,6 @@ store_root_pull(const char *mapping, const char *name, const char *mnt,
 		rc = provision_store_map(mapping, name, mnt, p.home,
 		    sizeof(p.home));
 out:
-	if (at.tt != 0 && net_nat_tt_place(at.tt, at.kind == KEYS_PLACE_SMB,
-	    0) != 0)
-		warn("restore: the place not out of ttvm's set");
-	if (nat > 0) {
-		(void)kill(nat, SIGTERM);
-		(void)waitpid(nat, NULL, 0);
-	}
 	explicit_bzero(&p, sizeof(p));
 	explicit_bzero(hdr, sizeof(hdr));
 	explicit_bzero(&at, sizeof(at));
@@ -10475,53 +10352,42 @@ out:
 
 int
 byol_store_restore(const char *mapping, const char *name, const char *mnt,
-    const char *where, const char *hour, const char *tree)
+    const char *where, const char *hour)
 {
 	char		 pass[KEYS_PLACE_PASS_MAX + 2];
-	char		 cred[KEYS_PLACE_PASS_MAX + 2];
 	struct tt_child	 ch;
 	time_t		 t;
 	uint64_t	 bytes;
-	int		 sfd, rc = -1, metal = strcmp(tree, "-") == 0;
+	int		 sfd, rc = -1;
 
-	/*
-	 * tt restore's ("-" its tree): the place read on the metal by place
-	 * children forked first, before a secret or a key is in this process.
-	 */
-	if (metal && tt_child_fork(&ch) != 0)
+	/* The place child first, before a secret or a key is in here. */
+	if (tt_child_fork(&ch, 1) != 0)
 		return (-1);
 	explicit_bzero(pass, sizeof(pass));
-	explicit_bzero(cred, sizeof(cred));
-	if (mlock(pass, sizeof(pass)) != 0 || mlock(cred, sizeof(cred)) != 0)
+	if (mlock(pass, sizeof(pass)) != 0)
 		warn("restore: mlock");	/* on: the box may lack it */
-	/* The place's password, an SMB account's after it: stdin's lines. */
+	/* The place's password: stdin's line. */
 	(void)setvbuf(stdin, NULL, _IONBF, 0);
 	if (fgets(pass, sizeof(pass), stdin) == NULL) {
 		warnx("restore: no place password on stdin");
 		goto out;
 	}
 	/* A line longer than its room is refused, never cut. */
-	if ((strchr(pass, '\n') == NULL && !feof(stdin)) ||
-	    (fgets(cred, sizeof(cred), stdin) != NULL &&
-	    strchr(cred, '\n') == NULL && !feof(stdin))) {
-		warnx("restore: a place or account password too long");
+	if (strchr(pass, '\n') == NULL && !feof(stdin)) {
+		warnx("restore: the place's password too long");
 		goto out;
 	}
 	pass[strcspn(pass, "\n")] = '\0';
-	cred[strcspn(cred, "\n")] = '\0';
 	if (points_hour_parse(hour, &t) != 0)
 		warnx("restore: %s: not an hour (YYYYMMDDTHHZ)", hour);
 	else if ((sfd = provision_store_fs(mapping, mnt, &bytes)) >= 0) {
 		rc = store_root_pull(mapping, name, mnt, sfd, where, hour,
-		    tree, metal ? &ch : NULL, pass, cred[0] != '\0' ? cred :
-		    NULL);
+		    &ch, pass);
 		(void)close(sfd);
 	}
 out:
 	explicit_bzero(pass, sizeof(pass));
-	explicit_bzero(cred, sizeof(cred));
-	if (metal)
-		tt_child_end(&ch);
+	tt_child_end(&ch);
 	return (rc);
 }
 

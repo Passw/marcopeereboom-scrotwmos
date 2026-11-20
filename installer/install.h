@@ -254,9 +254,6 @@ struct install_answer {
 				   NULL an install (doc/design-byol-
 				   timetravel.md, decision 10)	*/
 	char	*restore_hour;	/* its copy's hour, YYYYMMDDTHHZ */
-	int	 restore_metal;	/* not the file's: install --on-metal,
-				   tt restore's: the place read on the
-				   metal, not in ttvm */
 	char	*packages;	/* byol: package sets on top of the base;
 				   default "shell".  dom0: per world	*/
 	struct install_world	world[INSTALL_WORLDS_MAX];
@@ -599,18 +596,13 @@ int	byol_back_kernels(void);
 /*
  * byol's restore's store (doc/design-byol-timetravel.md, decision 10):
  * made on mapping and mounted at mnt (provision_store_fs), its root's
- * image the copy of hour on the place where, read in ttvm from tree (no
- * KVM: refused), or with tree "-" on the metal (tt restore's, its place
- * children), and mapped as name's by the place header's key.  The
- * place's password stdin's first line, an SMB account's its second.  0,
- * or -1 said.  swmtool store restore's.
+ * image the copy of hour on the place where, a directory the user
+ * mounted, read by a place child, and mapped as name's by the place
+ * header's key.  The place's password stdin's line.  0, or -1 said.
+ * swmtool store restore's.
  */
-/* A restore with no /dev/kvm: refused, before a disk, and in the step. */
-#define INSTALL_RESTORE_NO_KVM	"no KVM: the place is read in ttvm " \
-				    "alone; tt restore reads it on the metal"
 int	byol_store_restore(const char *mapping, const char *name,
-	    const char *mnt, const char *where, const char *hour,
-	    const char *tree);
+	    const char *mnt, const char *where, const char *hour);
 /*
  * byol's store (doc/design-byol-timetravel.md): the LUKS2 mapping is an
  * XFS store as a dom0's swmdata, its images in SESSION_IMAGE_STORE, the

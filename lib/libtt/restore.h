@@ -17,9 +17,9 @@
 /*
  * restore.c -- a copy read back off a place (doc/design-byol-timetravel.md,
  * decision 10, "The tools"): its header opened by its password, a copy's
- * manifest and chunks pulled over the place's bus (ttvm's, or the bare
- * tt's place child), checked whole, into a store.  swmtool's place and
- * store restore, and tt restore.  libtt's archive has it; swmtool
+ * manifest and chunks pulled over the place's bus (ttvm's, or a place
+ * child's on byol), checked whole, into a store.  swmtool's place and
+ * store restore.  libtt's archive has it; swmtool
  * compiles it as a source, as it does libsession's.
  */
 

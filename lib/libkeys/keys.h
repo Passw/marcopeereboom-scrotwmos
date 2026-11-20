@@ -1423,6 +1423,8 @@ int	keys_settings_ok(const struct keys_settings *s);
 #define KEYS_PLACE_USB		1
 #define KEYS_PLACE_NFS		2
 #define KEYS_PLACE_SMB		3
+/* byol's: a directory the user mounted, "dir:/<path>" (no VM). */
+#define KEYS_PLACE_DIR		4
 #define KEYS_PLACE_ADDR_MAX	256
 #define KEYS_PLACE_USER_MAX	64
 #define KEYS_PLACE_PASS_MAX	128

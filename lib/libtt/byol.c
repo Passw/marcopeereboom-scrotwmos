@@ -229,16 +229,12 @@ byol_label(void *arg, size_t i, const char **session)
 	return (SESSION_STORE_ROOT_IMG);
 }
 
-/*
- * A network place's way: the front's (net_up), none busy; with none, no
- * job runs and libtt says so once.
- */
+/* A directory the user mounted: no network of the place's own. */
 static int
 byol_vm_net(void *arg, uint32_t kind, int reach, int *busy, int *wait)
 {
 	*busy = *wait = 0;
-	return (tm_place_net(kind, front->net_up == NULL || front->net_up(),
-	    SESSION_REACH_FULL));
+	return (tm_place_net(kind, 1, SESSION_REACH_FULL));
 }
 
 static pid_t
@@ -246,10 +242,6 @@ byol_vm_start(void *arg, int dfd, int pfd, int reach, uint32_t kind,
     uint32_t place, int *bus)
 {
 	*bus = -1;
-	if (front->no_copy != NULL) {
-		warnx("place: %s: no copy", front->no_copy);
-		return (-1);
-	}
 	return (front->place_start(dfd, pfd, reach, kind, place, bus));
 }
 
@@ -292,6 +284,7 @@ byol_holds(void *arg)
 
 static struct tt_host	byol_host = {
 	.locked = 1,
+	.dir_places = 1,
 	.now_ms = byol_now_ms,
 	.clock_synced = byol_clock_synced,
 	.quitting = byol_quitting,
@@ -547,8 +540,6 @@ byol_say_place(FILE *f, const struct helper_tm_status *st)
 	fprintf(f, "place: %s %s, newest copy %s\n", place_kind_name(p->kind),
 	    p->dev[0] != '\0' ? p->dev : p->addr,
 	    p->last[0] != '\0' ? p->last : "none");
-	if (front->no_copy != NULL)
-		fprintf(f, "  no copies: %s\n", front->no_copy);
 	byol_say_age(f, p->last);
 	fprintf(f, "  %s\n", place_state_word(p));
 	if (p->state == HELPER_PLACE_DONE)
@@ -625,63 +616,27 @@ byol_back(FILE *f, struct tt *t, time_t hour)
 }
 
 /*
- * arg a disk, its name (sdX) or a path to its node (/dev/sdX,
- * /dev/disk/by-id/...), its device number into *dev: libtt's make takes
- * it only when it is one the box admitted (a USB disk, its own O_EXCL
- * open).  0, or -1 said.
+ * tt place: a directory the user mounted (an NFS or SMB share, a USB
+ * disk, anything: the box's own mount), made the place by libtt's make,
+ * pass its password (wiped by tt_set).  A directory not mounted is an
+ * absent place: the points go on here.  0, or -1 said.
  */
 static int
-byol_disk(FILE *f, const char *arg, dev_t *dev)
+byol_place(FILE *f, struct tt *t, const char *where, char *pass)
 {
-	struct stat	 st;
-	char		 p[PATH_MAX];
-
-	if (strchr(arg, '/') != NULL ? realpath(arg, p) == NULL ||
-	    strncmp(p, "/dev/", 5) != 0 : arg[0] == '\0' ||
-	    strchr(arg, '.') != NULL || (size_t)snprintf(p, sizeof(p),
-	    "/dev/%s", arg) >= sizeof(p)) {
-		fprintf(f, "refused: %s: not a disk\n", arg);
-		return (-1);
-	}
-	if (stat(p, &st) != 0 || !S_ISBLK(st.st_mode)) {
-		fprintf(f, "refused: %s: not a disk\n", arg);
-		return (-1);
-	}
-	*dev = st.st_rdev;
-	return (0);
-}
-
-/*
- * tt place: a USB disk, or a network place (place_net_parse: nfs:...,
- * smb://...), made the place by libtt's make, pass its password, cred an
- * SMB account's (both wiped by tt_set).  0, or -1 said.
- */
-static int
-byol_place(FILE *f, struct tt *t, const char *where, char *pass, char *cred)
-{
-	const char	*why = NULL, *path = "";
-	char		 addr[KEYS_PLACE_ADDR_MAX], user[KEYS_PLACE_USER_MAX];
-	uint32_t	 kind;
-	dev_t		 dev = 0;
-	int		 r;
+	const char	*why = NULL;
 
 	if (pass == NULL || pass[0] == '\0') {
 		fprintf(f, "refused: no password\n");
 		return (-1);
 	}
-	/* Its kind alone: a disk is the host's to check, an address libtt's. */
-	r = place_net_parse(where, "", &kind, addr, sizeof(addr), user,
-	    sizeof(user), &why);
-	if (r < 0) {
-		fprintf(f, "refused: %s: %s\n", where, why);
+	if (where[0] != '/') {
+		fprintf(f, "refused: %s: a place is a directory you mounted: "
+		    "tt place /<dir>\n", where);
 		return (-1);
 	}
-	if (r == 0)
-		path = where;
-	else if (byol_disk(f, where, &dev) != 0)
-		return (-1);
-	if (tt_set(t, BYOL_SESSION, 0, HELPER_TM_PLACE, 0, (uint64_t)dev, 0,
-	    path, pass, cred, &why) != 0) {
+	if (tt_set(t, BYOL_SESSION, 0, HELPER_TM_PLACE, 0, 0, 0, where, pass,
+	    NULL, &why) != 0) {
 		fprintf(f, "refused: %s\n", why != NULL ? why : "?");
 		return (-1);
 	}
@@ -733,7 +688,7 @@ byol_hour(FILE *f, const char *arg, time_t *hour)
 }
 
 int
-tt_byol_do(struct tt *t, FILE *f, char *cmd, char *pass, char *cred)
+tt_byol_do(struct tt *t, FILE *f, char *cmd, char *pass)
 {
 	static struct helper_tm_status	st;
 	char				*arg;
@@ -777,7 +732,7 @@ tt_byol_do(struct tt *t, FILE *f, char *cmd, char *pass, char *cred)
 			    "root now kept as the one before (tt back undo)\n",
 			    arg);
 	} else if (arg != NULL && strcmp(cmd, "place") == 0) {
-		if ((rc = byol_place(f, t, arg, pass, cred)) == 0)
+		if ((rc = byol_place(f, t, arg, pass)) == 0)
 			fprintf(f, "ok: making the place at %s; tt status says "
 			    "when it is made\n", arg);
 	} else if (arg == NULL && strcmp(cmd, "take") == 0) {

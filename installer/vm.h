@@ -27,7 +27,6 @@
 
 #include "lib/libdigest/sha256.h"
 #include "lib/libsession/session_uid.h"	/* GFXVM_GFX_UID_BASE */
-#include "lib/libsession/net_nat.h"	/* VMNAT_*: byol's NAT bridge */
 
 /*
  * byol's VMs (swmtool vm): Void's qemu, one runit service each.  A VM is
@@ -54,6 +53,26 @@
  * off before a kill (vm.c's stop, its control/t; fill.c's 06-vm.sh).
  */
 #define VM_STOP_WAIT_S	60
+
+/*
+ * byol's NAT bridge for headless VMs (doc/design-byol-vms.md, "Network";
+ * swmtool vmnat lays it at each boot): the host VMNAT_GW on the subnet
+ * VMNAT_NET/VMNAT_BITS, the subnet masqueraded out any other device.  No
+ * DHCP: create picks each VM's address, VMNAT_FIRST to VMNAT_LAST
+ * (vm_nat_pick), and seeds it; .192 to .254 are left to podman's
+ * containers (--ip-range 10.83.87.192/26).  The bridge's MAC is 02:00
+ * and the gateway's address, a local one no NIC has.  10.83.87.0/24 is
+ * none of the session NAT's 100.64.0.0/10 (net_tap.h), podman's
+ * 10.88.0.0/16 and 10.89.0.0/16, Docker's 172.17.0.0/16 to
+ * 172.31.0.0/16, or a home router's 192.168.x.0/24 and 10.0.x.0/24.
+ */
+#define VMNAT_BR	"vmnat0"
+#define VMNAT_NET	0x0A535700U		/* 10.83.87.0, host order */
+#define VMNAT_BITS	24
+#define VMNAT_MASK	(~0U << (32 - VMNAT_BITS))
+#define VMNAT_GW	(VMNAT_NET | 1)
+#define VMNAT_FIRST	(VMNAT_NET | 2)
+#define VMNAT_LAST	(VMNAT_NET | 191)
 
 /*
  * The seed an image's first boot reads, its fragment's create key seed

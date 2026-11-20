@@ -130,7 +130,7 @@ static int
 mount_ok(const struct backup_mount *m)
 {
 	return ((m->kind == BACKUP_USB || m->kind == BACKUP_NFS ||
-	    m->kind == BACKUP_SMB) && (m->flags == 0 ||
+	    m->kind == BACKUP_SMB || m->kind == BACKUP_DIR) && (m->flags == 0 ||
 	    m->flags == BACKUP_MOUNT_RO || m->flags == BACKUP_MOUNT_MAKE ||
 	    m->flags == BACKUP_MOUNT_LEAF) &&
 	    memchr(m->uuid, '\0', sizeof(m->uuid)) != NULL &&

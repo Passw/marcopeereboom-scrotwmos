@@ -54,8 +54,7 @@
 
 /*
  * swmtool, by root's PATH: a byol's /usr/local/bin, the media's
- * /opt/scrotwmos/bin.  It lays a staged root's kernels on the ESP, and
- * runs the install tt restore is.
+ * /opt/scrotwmos/bin.  It lays a staged root's kernels on the ESP.
  */
 #define TT_SWMTOOL	"swmtool"
 #define TT_SECRET	(KEYS_PLACE_PASS_MAX + 1)
@@ -65,9 +64,8 @@ static struct tt_child		child;
 /* The terminal as it was, while a secret's echo is off. */
 static struct termios		tty_was;
 static volatile sig_atomic_t	tty_off;
-/* The place's password, again, and an SMB account's: wiped at the end. */
+/* The place's password, and again: wiped at the end. */
 static char			pass[TT_SECRET], again[TT_SECRET];
-static char			cred[TT_SECRET];
 
 static void
 tt_signal(int sig)
@@ -99,37 +97,8 @@ usage(void)
 	    "usage: tt status|on|off|take|delete|copy\n"
 	    "       tt mount|umount YYYYMMDDTHHZ\n"
 	    "       tt back YYYYMMDDTHHZ|undo\n"
-	    "       tt place DISK|nfs:IP:/EXPORT|smb://ACCOUNT@IP/SHARE\n"
-	    "       tt restore [install option ...] ANSWER-FILE\n");
+	    "       tt place DIR\n");
 	exit(2);
-}
-
-/*
- * tt restore: byol's install from a place, its place read
- * on the metal, as every tt verb is: swmtool install --on-metal, whose
- * restore step forks its place children before it reads a secret.  The
- * one install, the one restore; ttvm's when the box has KVM (swmtool
- * install alone).  No return.
- */
-static void
-tt_restore(int argc, char *argv[])
-{
-	static char	  sw[] = TT_SWMTOOL, in[] = "install";
-	static char	  om[] = "--on-metal";
-	char		**av;
-	int		  i;
-
-	if (argc < 3)
-		usage();
-	if ((av = calloc((size_t)argc + 2, sizeof(*av))) == NULL)
-		err(1, "calloc");
-	av[0] = sw;
-	av[1] = in;
-	av[2] = om;
-	for (i = 2; i < argc; i++)
-		av[i + 1] = argv[i];
-	execvp(av[0], av);
-	err(1, "%s", TT_SWMTOOL);
 }
 
 /* 1: ttd answers on its socket. */
@@ -209,27 +178,15 @@ tt_secret(const char *prompt, char *buf)
 }
 
 /*
- * tt place's secrets: the place's password, a new one, twice on a
- * terminal; an SMB place's account's.  *smb said.  0, or -1 said.
+ * tt place's secret: the place's password, a new one, twice on a
+ * terminal.  0, or -1 said.
  */
 static int
-tt_place_secrets(const char *where, int *smb)
+tt_place_secret(void)
 {
-	char		 addr[KEYS_PLACE_ADDR_MAX], user[KEYS_PLACE_USER_MAX];
-	const char	*why;
-	uint32_t	 kind = 0;
-	int		 tty = isatty(STDIN_FILENO);
-
-	if (place_net_parse(where, "", &kind, addr, sizeof(addr), user,
-	    sizeof(user), &why) < 0) {
-		warnx("place: %s: %s", where, why);
-		return (-1);
-	}
-	*smb = kind == KEYS_PLACE_SMB;
 	if (tt_secret("The place's password", pass) != 0 ||
-	    (tty && (tt_secret("Again", again) != 0 ||
-	    strcmp(pass, again) != 0)) ||
-	    (*smb && tt_secret("The account's password", cred) != 0)) {
+	    (isatty(STDIN_FILENO) && (tt_secret("Again", again) != 0 ||
+	    strcmp(pass, again) != 0))) {
 		warnx("place: no password, a bad one, or two that differ");
 		return (-1);
 	}
@@ -276,7 +233,7 @@ tt_back_kernels(void)
  * exit.
  */
 static int
-tt_do(struct tt *t, const char *verb, char *cmd, int smb)
+tt_do(struct tt *t, const char *verb, char *cmd)
 {
 	int	job = strcmp(verb, "copy") == 0 || strcmp(verb, "place") == 0;
 	int	rc = 0;
@@ -288,11 +245,11 @@ tt_do(struct tt *t, const char *verb, char *cmd, int smb)
 		return (1);
 	}
 	if (strcmp(verb, "copy") != 0)
-		rc = tt_byol_do(t, stdout, cmd, pass, smb ? cred : NULL) != 0;
+		rc = tt_byol_do(t, stdout, cmd, pass) != 0;
 	tt_run(t);
 	if (rc == 0 && job) {
 		(void)strlcpy(cmd, "status", TTD_LINE);
-		(void)tt_byol_do(t, stdout, cmd, NULL, NULL);
+		(void)tt_byol_do(t, stdout, cmd, NULL);
 		rc = tt_byol_place_ok(t) != 0;
 	}
 	if (rc == 0 && strcmp(verb, "take") == 0 && !tt_byol_hour_taken(t)) {
@@ -324,10 +281,8 @@ main(int argc, char *argv[])
 	struct tt		*t;
 	char			 cmd[TTD_LINE];
 	size_t			 i;
-	int			 rc, smb = 0;
+	int			 rc;
 
-	if (argc >= 2 && strcmp(argv[1], "restore") == 0)
-		tt_restore(argc, argv);
 	for (i = 0; argc >= 2 && i < sizeof(cmds) / sizeof(cmds[0]); i++)
 		if (strcmp(argv[1], cmds[i].name) == 0)
 			break;
@@ -348,7 +303,7 @@ main(int argc, char *argv[])
 	    signal(SIGPIPE, SIG_IGN) == SIG_ERR)
 		err(1, "sigaction");
 	/* The place children first: nothing of a key in their memory. */
-	if (tt_child_fork(&child) != 0)
+	if (tt_child_fork(&child, TT_CHILD_JOBS) != 0)
 		return (1);
 	b.on_demand = strcmp(argv[1], "copy") != 0 &&
 	    strcmp(argv[1], "place") != 0;
@@ -357,17 +312,15 @@ main(int argc, char *argv[])
 		errx(1, "no time travel");
 	}
 	(void)setvbuf(stdin, NULL, _IONBF, 0);	/* no stdio copy of a secret */
-	if (strcmp(argv[1], "place") == 0 && tt_place_secrets(argv[2],
-	    &smb) != 0)
+	if (strcmp(argv[1], "place") == 0 && tt_place_secret() != 0)
 		rc = 1;
 	else {
 		explicit_bzero(again, sizeof(again));
 		tt_byol_points(0);
-		rc = tt_do(t, argv[1], cmd, smb);
+		rc = tt_do(t, argv[1], cmd);
 	}
 	explicit_bzero(pass, sizeof(pass));
 	explicit_bzero(again, sizeof(again));
-	explicit_bzero(cred, sizeof(cred));
 	tt_byol_close(t);
 	tt_child_end(&child);
 	return (rc);

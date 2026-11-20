@@ -43,10 +43,7 @@
  * guest's port passes only as that guest's own -- its MAC, its address,
  * a container's from its own port -- so no guest takes another's
  * address, forward or the gateway's; a guest not pinned yet sends
- * nothing through.  ttvm, byol's time travel VM (vm.h VMNAT_TTVM), is
- * pinned always, and its own chains (net_nat_bridge_tt) let it reach an
- * NFS place in tt-nfs on 2049 alone and an SMB place in tt-smb on 445
- * alone, ttd putting the place in for a job's time.
+ * nothing through.
  * No DHCP: swmtool vm create picks each guest's address and seeds it,
  * the gateway its resolver.  A VM's run step makes its taps, as root,
  * by their names (net_tap_vm_name), ports of VMNAT_BR or lan0, and hands
@@ -296,20 +293,6 @@ fwd_in(const struct net_nat_fwd *f, const struct net_nat_fwd *g, size_t n)
 }
 
 /*
- * ttvm's pin (vm.h VMNAT_TTVM): its MAC, its address and its tap's name,
- * in every lay whatever the YAMLs hold.
- */
-static void
-ttvm_pin(struct net_nat_pin *p)
-{
-	static const uint8_t	mac[VM_MAC_LEN] = VMNAT_TTVM_MAC;
-
-	memcpy(p->mac, mac, sizeof(mac));
-	p->addr = VMNAT_TTVM;
-	net_tap_vm_name(p->port, sizeof(p->port), mac, 0);
-}
-
-/*
  * The guests' forwards read from every VM's and container's YAML into
  * fwd, said; the ones not in force before, and those no more, into chg.
  * A YAML not read or not parsed is skipped and said, its guest's
@@ -330,10 +313,8 @@ fwd_read(void)
 		warnx("%s: forwards and pins not read; none laid", VMNAT_BR);
 	else {
 		k = vm_fwds(&t, n, VM_FWD_MAX);
-		/* Every bound short of the last pin, ttvm's (below). */
-		npin = vm_pins(&t, pin, 2 * VMNAT_PINS - 1);
-		npin += nat_lan_pins(pin, npin, sizeof(pin) / sizeof(pin[0]) -
-		    1);
+		npin = vm_pins(&t, pin, 2 * VMNAT_PINS);
+		npin += nat_lan_pins(pin, npin, sizeof(pin) / sizeof(pin[0]));
 		vm_text_free(&t);
 		for (i = 0; i < k; i++)
 			if (vm_fwd_listened(n[i].proto, n[i].host) == 0)
@@ -343,8 +324,6 @@ fwd_read(void)
 				    "forward skipped", n[i].proto ==
 				    IPPROTO_TCP ? "tcp" : "udp", n[i].host);
 	}
-	/* ttvm's, whatever the YAMLs: it is no guest of theirs. */
-	ttvm_pin(&pin[npin++]);
 	nchg = 0;
 	for (i = 0; i < nfwd; i++)
 		if (!fwd_in(&fwd[i], n, nn))
@@ -404,20 +383,13 @@ fwd_ct(void)
 	return (0);
 }
 
-/* net_nat_bridge's rules, ttvm's, then the forwards'.  0, or -1 said. */
+/* net_nat_bridge's rules, then the forwards'.  0, or -1 said. */
 static int
 rules_lay(void)
 {
-	struct net_nat_pin	tt;
-
 	if (net_nat_bridge(VMNAT_BR, VMNAT_NET, VMNAT_MASK, VMNAT_GW,
 	    resolv_dns) != 0) {
 		warn("%s: NAT rules not laid", VMNAT_BR);
-		return (-1);
-	}
-	ttvm_pin(&tt);
-	if (net_nat_bridge_tt(VMNAT_BR, VMNAT_TTVM, tt.port) != 0) {
-		warn("%s: ttvm's rules not laid", VMNAT_BR);
 		return (-1);
 	}
 	if (net_nat_bridge_fwd(VMNAT_BR, VMNAT_NET, VMNAT_MASK, fwd,
@@ -570,14 +542,14 @@ static int
 vmnat_heal(void)
 {
 	static unsigned long	laid;
-	int			r, p, t;
+	int			r, p;
 
 	if ((r = net_nat_bridge_laid(resolv_dns, nfwd)) < 0 ||
-	    (t = net_nat_bridge_tt_laid()) < 0 || (p = pin_laid()) < 0) {
+	    (p = pin_laid()) < 0) {
 		warn("%s: rules not read", VMNAT_BR);
 		return (-1);
 	}
-	if (r == 1 && t == 1 && p == 1)
+	if (r == 1 && p == 1)
 		return (0);
 	if (rules_lay() != 0 || pin_lay() != 0)
 		return (-1);
