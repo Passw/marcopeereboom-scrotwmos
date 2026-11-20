@@ -376,7 +376,8 @@ main(int argc, char *argv[])
 		errx(1, "ttd: root's");
 	/* One writer: a bare tt holds it while it runs (bin/tt). */
 	if (tt_byol_lock() != 0)
-		errx(1, "ttd: %s: a tt runs", TT_LOCK);
+		errx(1, "ttd: %s held: a tt runs, or a job of an earlier ttd "
+		    "still ends", TT_LOCK);
 	/* An earlier ttd's places out of ttvm's sets: none reached now. */
 	if (if_nametoindex(VMNAT_BR) != 0 && net_nat_tt_flush() != 0)
 		warn("ttd: ttvm's place sets not emptied");

@@ -147,6 +147,14 @@ struct tt_host {
 	 * mount starts, tt_set's refused busy.  NULL: never.
 	 */
 	int			(*hold)(void *);
+	/*
+	 * The host's one-writer lock (byol's /run/tt.lock), an fd every job
+	 * child keeps open: no new host takes the lock while an orphan of
+	 * this one still writes the store.  0: none (dom0's: its monitor
+	 * dying ends the session, no second runs beside an orphan, and the
+	 * next boot's sweep, monitor_store_time_init, comes before a point).
+	 */
+	int			lock_fd;
 };
 
 /* A home the host mapped: its slot, session, label and device. */

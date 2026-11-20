@@ -800,13 +800,17 @@ tt_byol_lock(void)
 {
 	int	fd;
 
-	/* Never closed: the lock is the process's until it ends. */
+	/*
+	 * Never closed: the lock is the process's until it ends, and every
+	 * job child's (tt_host lock_fd) until it ends too.
+	 */
 	if ((fd = open(TT_LOCK, O_RDWR | O_CREAT | O_CLOEXEC, 0600)) < 0 ||
 	    flock(fd, LOCK_EX | LOCK_NB) != 0) {
 		if (fd >= 0)
 			(void)close(fd);
 		return (-1);
 	}
+	byol_host.lock_fd = fd;
 	return (0);
 }
 

@@ -597,10 +597,35 @@ tt_owner_set(const struct tt *t, struct tt_owner *o, const struct tt_home *h)
  * A child's fds: src's n, each dup'd past the monitor's first, then at
  * 3 to 3 + n - 1 in src's order, every other fd closed.  0, or -1.
  */
+/* The host's lock (tt_host lock_fd), each job child's: -1 none. */
+static int	tt_lock_fd = -1;
+
+/* A child's copy of the host's lock, out of the way of its dups: -1. */
+static int
+tt_lock_up(void)
+{
+	return (tt_lock_fd >= 0 ? fcntl(tt_lock_fd, F_DUPFD_CLOEXEC, 10) :
+	    -1);
+}
+
+/*
+ * A child's fds past low closed but the host's lock, which goes to low
+ * (lk: tt_lock_up's, -1 none): an orphan of a killed host holds it.
+ * 0, or -1: a host with a lock whose copy is not kept (the child ends).
+ */
+static int
+tt_closefrom(int low, int lk)
+{
+	if (tt_lock_fd >= 0 && (lk < 0 || dup3(lk, low, O_CLOEXEC) != low))
+		return (-1);
+	closefrom(lk >= 0 ? low + 1 : low);
+	return (0);
+}
+
 static int
 tt_fds_place(const int *src, int n)
 {
-	int	h[8], i;
+	int	h[8], i, lk = tt_lock_up();
 
 	for (i = 0; i < n; i++)
 		if ((h[i] = fcntl(src[i], F_DUPFD_CLOEXEC, 10)) < 0)
@@ -608,8 +633,7 @@ tt_fds_place(const int *src, int n)
 	for (i = 0; i < n; i++)
 		if (dup3(h[i], 3 + i, O_CLOEXEC) != 3 + i)
 			return (-1);
-	closefrom(3 + n);
-	return (0);
+	return (tt_closefrom(3 + n, lk));
 }
 
 /* A job's owner's home, while it is still that session's; NULL else. */
@@ -791,13 +815,14 @@ monitor_points_fork(struct tt *t)
 {
 	struct points_job	*j = &t->point_job;
 	pid_t			 pid;
-	int			 hs, hi = -1, hd = -1, hq = -1;
+	int			 hs, hi = -1, hd = -1, hq = -1, lk;
 
 	if ((pid = fork()) != 0)
 		return (pid < 0 ? -1 : (int)pid);
 	/* A locked host's child: it lives on the image it suspends too. */
 	if (t->host.locked)
 		(void)mlockall(MCL_CURRENT | MCL_FUTURE);
+	lk = tt_lock_up();
 	if ((hs = fcntl(j->store_fd, F_DUPFD_CLOEXEC, 10)) < 0 ||
 	    (j->img_fd >= 0 && (hi = fcntl(j->img_fd, F_DUPFD_CLOEXEC, 10)) <
 	    0) || (j->dev_fd >= 0 && (hd = fcntl(j->dev_fd, F_DUPFD_CLOEXEC,
@@ -808,7 +833,8 @@ monitor_points_fork(struct tt *t)
 	    F_DUPFD_CLOEXEC, 10)) < 0 || dup3(hq, POINT_FD_QZ, O_CLOEXEC) !=
 	    POINT_FD_QZ)))
 		_exit(POINTS_FAILED);
-	closefrom(POINT_FD_QZ + 1);
+	if (tt_closefrom(POINT_FD_QZ + 1, lk) != 0)
+		_exit(POINTS_FAILED);
 	j->store_fd = POINT_FD_STORE;
 	j->img_fd = hi >= 0 ? POINT_FD_IMG : -1;
 	j->dev_fd = hd >= 0 ? POINT_FD_DEV : -1;
@@ -1615,7 +1641,7 @@ monitor_place_fork(struct place_job *j, int ch, int bus, int locked)
 {
 	struct backup_vm	vm;
 	struct place_out	o;
-	int			src[PLACE_FDS], h[PLACE_FDS], i;
+	int			src[PLACE_FDS], h[PLACE_FDS], i, lk;
 	int			dst[PLACE_FDS] = { PLACE_FD_CH, PLACE_FD_BUS,
 				    PLACE_FD_POINT, PLACE_FD_ANCHOR,
 				    PLACE_FD_KEYS };
@@ -1624,6 +1650,7 @@ monitor_place_fork(struct place_job *j, int ch, int bus, int locked)
 	if ((pid = fork()) != 0)
 		return (pid);
 	o.code = PLACE_FAILED;
+	lk = tt_lock_up();
 	src[0] = ch;
 	src[1] = bus;
 	src[2] = j->point_fd;
@@ -1637,7 +1664,8 @@ monitor_place_fork(struct place_job *j, int ch, int bus, int locked)
 	for (i = 0; i < PLACE_FDS; i++)
 		if (h[i] >= 0 && dup3(h[i], dst[i], O_CLOEXEC) != dst[i])
 			goto out;
-	closefrom(PLACE_FD_KEYS + 1);
+	if (tt_closefrom(PLACE_FD_KEYS + 1, lk) != 0)
+		goto out;
 	for (i = 2; i < PLACE_FDS; i++)
 		if (h[i] < 0)
 			(void)close(dst[i]);
@@ -4606,6 +4634,7 @@ tt_new(const struct tt_host *host, int points)
 		return (NULL);
 	}
 	t->host = *host;
+	tt_lock_fd = host->lock_fd > 0 ? host->lock_fd : -1;
 	t->points_conf = points;
 	t->place.child = t->place.vmm = t->place.ch = -1;
 	t->place.point_fd = t->place.keys = t->place.keys_ch = -1;
