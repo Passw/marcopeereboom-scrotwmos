@@ -417,22 +417,34 @@ clc-host:
 
 # The tools are the host's, not the prefix's: they see no library of it,
 # so a fresh build and a rebuild configure alike.
-define CLC_BUILD
+define CLC_SRC
 	@for v in $(CLC_HOST); do case "$$v" in *=) echo "agent: mesa_clc:" \
 	    "$${v%=} missing from the root (CLC_PKGS)" >&2; exit 1 ;; \
 	    esac; done
 	@got=$$(sha256sum $(TAR_mesa) | cut -d' ' -f1); [ "$$got" = "$(SHA_mesa)" ] || \
 	    { echo "agent: $(notdir $(TAR_mesa)) hash mismatch: $$got" >&2; exit 1; }
-	rm -rf $(CLC)/src $(CLC)/build $(CLC)/bin $@
-	mkdir -p $(CLC)/src $(CLC)/bin
+	rm -rf $(CLC)/src $@
+	mkdir -p $(CLC)/src
 	tar -C $(CLC)/src --strip-components=1 -xf $(TAR_mesa)
-	@echo "agent: building mesa_clc and vtn_bindgen2 ($(CLC_HOST))"
+	cp $(CLC_WANT) $@
+endef
+
+define CLC_CONF
+	rm -rf $(CLC)/build $@
+	@echo "agent: configuring mesa_clc and vtn_bindgen2 ($(CLC_HOST))"
 	@env -u CFLAGS -u CXXFLAGS PKG_CONFIG_LIBDIR=$(HOST_PC_PATH) \
 	    meson setup $(CLC)/build $(CLC)/src \
 	    --buildtype=release --wrap-mode=nofallback -Dwerror=false \
 	    $(CLC_OPTS) > $(OUT)/clc.setup.log 2>&1 || \
 	    { echo "agent: meson setup mesa_clc failed: see" \
 	    "$(OUT)/clc.setup.log" >&2; exit 1; }
+	cp $(CLC_WANT) $@
+endef
+
+define CLC_BUILD
+	rm -rf $(CLC)/bin $@
+	mkdir -p $(CLC)/bin
+	@echo "agent: building mesa_clc and vtn_bindgen2"
 	@ninja -C $(CLC)/build src/compiler/clc/mesa_clc \
 	    src/compiler/spirv/vtn_bindgen2 > $(OUT)/clc.build.log 2>&1 || \
 	    { echo "agent: build of mesa_clc failed: see" \
@@ -443,7 +455,8 @@ define CLC_BUILD
 	    $(CLC)/bin/mesa_clc $(CLC)/bin/vtn_bindgen2 > $(CLC_NATIVE)
 	touch $@
 endef
-CLC_RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value CLC_BUILD))' | \
+CLC_RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value CLC_SRC) \
+	$(value CLC_CONF) $(value CLC_BUILD))' | \
 	sha256sum | cut -c1-16)
 
 $(CLC_WANT): agent-want
@@ -452,7 +465,16 @@ $(CLC_WANT): agent-want
 	    cmp -s - $@ 2>/dev/null || printf '%s\n' \
 	    '$(VER_mesa) $(SHA_mesa) $(CLC_OPTS) $(CLC_HOST) $(CLC_RECIPE_SUM)' > $@
 
-$(CLC_STAMP): $(CLC_WANT) | $(TAR_mesa) $(TOOLS_OK)
+# The tools' stages: unpacked, configured, built; their source or their
+# build gone, the stage that makes it runs again.
+$(CLC)/.unpacked: $(CLC_WANT) \
+    $(if $(wildcard $(CLC)/src/meson.build),,agent-gone) \
+    | $(TAR_mesa) $(TOOLS_OK)
+	$(CLC_SRC)
+$(CLC)/.configured: $(CLC)/.unpacked \
+    $(if $(wildcard $(CLC)/build/build.ninja),,agent-gone)
+	$(CLC_CONF)
+$(CLC_STAMP): $(CLC)/.configured
 	$(CLC_BUILD)
 
 # --- the overlay: the guest's own Mesa (doc/design-vm-guest-gpu.md) --------
@@ -542,27 +564,44 @@ define NCTX_SHADER_CHECK
 	    $(NCTX)/shaders.got >&2; exit 1; }
 endef
 
+define NCTX_SRC
+	@[ -s $(NCTX_ROOT) ] || { echo "agent: nctx-mesa: no $(NCTX_ROOT)," \
+	    "the glibc root's manifest" >&2; exit 1; }
+	rm -f $@
+	$(LIB_SRC)
+	printf '%s\n' '$(NCTX_VER)' > $(SRC)/mesa-$(VER_mesa)/VERSION
+	cp $(NCTX_WANT) $@
+endef
+
 # libdrm is the glibc prefix's archive, linked into more than one of the
 # libraries: its names are kept local to each (--exclude-libs), so no
 # library of the overlay gives a program's own libdrm another's code.
-define NCTX_BUILD
-	@[ -s $(NCTX_ROOT) ] || { echo "agent: nctx-mesa: no $(NCTX_ROOT)," \
-	    "the glibc root's manifest" >&2; exit 1; }
-	rm -rf $(NCTX)/build $(NCTX)/dest $(NCTX)/tree $@
-	$(LIB_SRC)
-	printf '%s\n' '$(NCTX_VER)' > $(SRC)/mesa-$(VER_mesa)/VERSION
-	@echo "agent: building nctx-mesa $(NCTX_VER)"
+define NCTX_CONF
+	rm -rf $(NCTX)/build $@
+	@echo "agent: configuring nctx-mesa $(NCTX_VER)"
 	@SOURCE_DATE_EPOCH=0 LDFLAGS='-Wl,-rpath,$(NCTX_RUN) \
 	    -Wl,--enable-new-dtags -Wl,--exclude-libs,libdrm.a' \
 	    meson setup $(NCTX)/build \
 	    $(SRC)/mesa-$(VER_mesa) $(NCTX_OPTS) > $(NCTX)/setup.log 2>&1 || \
 	    { echo "agent: meson setup nctx-mesa failed: see" \
 	    "$(NCTX)/setup.log" >&2; exit 1; }
+	cp $(NCTX_WANT) $@
+endef
+
+define NCTX_MAKE
+	rm -f $@
+	@echo "agent: building nctx-mesa $(NCTX_VER)"
 	@SOURCE_DATE_EPOCH=0 ninja -C $(NCTX)/build \
 	    > $(NCTX)/build.log 2>&1 || \
 	    { echo "agent: build of nctx-mesa failed: see $(NCTX)/build.log" \
 	    >&2; exit 1; }
 	$(NCTX_SHADER_CHECK)
+	cp $(NCTX_WANT) $@
+endef
+
+define NCTX_INSTALL
+	rm -rf $(NCTX)/dest $(NCTX)/tree $@
+	@echo "agent: installing nctx-mesa $(NCTX_VER)"
 	@DESTDIR=$(NCTX)/dest ninja -C $(NCTX)/build install \
 	    >> $(NCTX)/build.log 2>&1 || { echo "agent: install of nctx-mesa" \
 	    "failed: see $(NCTX)/build.log" >&2; exit 1; }
@@ -615,7 +654,8 @@ define NCTX_BUILD
 	    "$$(find $(NCTX)/tree -type f -exec cat {} + | wc -c) unpacked"
 	cp $(NCTX_WANT) $@
 endef
-NCTX_RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value NCTX_BUILD) \
+NCTX_RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value NCTX_SRC) \
+	$(value NCTX_CONF) $(value NCTX_MAKE) $(value NCTX_INSTALL) \
 	$(value NCTX_SHADER_CHECK) $(value nctx_needed) \
 	$(value nctx_symvers))' | sha256sum | cut -c1-16)
 NCTX_WANT_LINE = $(VER_mesa) $(SHA_mesa) $(NCTX_OPTS) $(NCTX_LIBS) \
@@ -627,16 +667,28 @@ $(NCTX_WANT): agent-want
 	@printf '%s\n' '$(NCTX_WANT_LINE)' | cmp -s - $@ 2>/dev/null || \
 	    printf '%s\n' '$(NCTX_WANT_LINE)' > $@
 
-$(NCTX_STAMP): NAME = mesa
-$(NCTX_STAMP): VER = $(VER_mesa)
-$(NCTX_STAMP): SHA = $(SHA_mesa)
-$(NCTX_STAMP): TAR = $(TAR_mesa)
-$(NCTX_STAMP): PATCH = $(PATCH_mesa)
-$(NCTX_STAMP): SRC = $(NCTX)/src
-$(NCTX_STAMP): $(NCTX_WANT) $(PATCH_mesa) $(DEPS_mesa) \
-    $(NCTX_NEEDED) $(NCTX_SYMVERS) $(NCTX_SHADERS) $(OUT)/libdrm.stamp \
+# The overlay's stages, as a library's: the unpack needs what the want
+# line does not hold, the configure its source, the build its setup, the
+# install and pack the lists it holds the libraries to.  Its source or
+# its build gone, the stage that makes it runs again.
+$(NCTX)/.unpacked: private NAME = mesa
+$(NCTX)/.unpacked: private VER = $(VER_mesa)
+$(NCTX)/.unpacked: private SHA = $(SHA_mesa)
+$(NCTX)/.unpacked: private TAR = $(TAR_mesa)
+$(NCTX)/.unpacked: private PATCH = $(PATCH_mesa)
+$(NCTX)/.unpacked $(NCTX)/.configured: private SRC = $(NCTX)/src
+$(NCTX)/.unpacked: $(NCTX_WANT) $(PATCH_mesa) $(DEPS_mesa) \
+    $(OUT)/libdrm.stamp \
+    $(if $(wildcard $(NCTX)/src/mesa-$(VER_mesa)/.),,agent-gone) \
     | $(TAR_mesa) $(TOOLS_OK)
-	$(NCTX_BUILD)
+	$(NCTX_SRC)
+$(NCTX)/.configured: $(NCTX)/.unpacked \
+    $(if $(wildcard $(NCTX)/build/build.ninja),,agent-gone)
+	$(NCTX_CONF)
+$(NCTX)/.built: $(NCTX)/.configured $(NCTX_SHADERS)
+	$(NCTX_MAKE)
+$(NCTX_STAMP): $(NCTX)/.built $(NCTX_NEEDED) $(NCTX_SYMVERS)
+	$(NCTX_INSTALL)
 
 nctx-mesa: $(NCTX_STAMP)
 
