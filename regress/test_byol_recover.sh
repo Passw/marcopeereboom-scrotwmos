@@ -304,8 +304,8 @@ lay() {
 	    "$W/r/proc" "$W/r/sys" &&
 	    for _l in bin lib lib64 sbin; do cp -a "/$_l" "$W/r/"; done &&
 	    ln -sf lib "$W/r/usr/lib64" &&
-	    give sh mkdir cp chpasswd mountpoint rm sort cmp sha256sum sync \
-	    mv tr &&
+	    give sh mkdir cp chpasswd mountpoint flock rm sort cmp sha256sum \
+	    sync mv tr &&
 	    cp "$KF" "$W/r/etc/swm/tpm.kek" &&
 	    cp "$STUB" "$W/r/usr/lib/scrotwmos/build/swmstub/byolstub.efi" &&
 	    echo kernel > "$W/r/boot/vmlinuz-6.1-test" &&

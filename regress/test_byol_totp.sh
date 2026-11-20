@@ -80,8 +80,8 @@ L=
 RTC=
 cleanup() {
 	umount "$W/esp" 2>/dev/null
-	"$SW" store close rtest "$W/st" 2>/dev/null
-	cryptsetup close rtest 2>/dev/null
+	"$SW" store close totp "$W/st" 2>/dev/null
+	cryptsetup close totp 2>/dev/null
 	[ -z "$RTC" ] || umount "$RTC" 2>/dev/null
 	[ -z "$L" ] || losetup -d "$L" 2>/dev/null
 	for d in usr/lib etc; do umount "/$d" 2>/dev/null; done
@@ -116,11 +116,11 @@ U=$(cat /proc/sys/kernel/random/uuid)
 printf '%s' "$P" | cryptsetup luksFormat -q --type luks2 --pbkdf pbkdf2 \
     --pbkdf-force-iterations 1000 --uuid "$U" "${L}p2" --key-file -
 # The root: byol's, an image in the store on p2's LUKS2 (swmtool store
-# make, the install's), mapped (rtest-root) for preboot make, which reads
+# make, the install's), mapped (totp-root) for preboot make, which reads
 # its key, the disk key, from that mapping.
 mkdir -p "$W/st"
-printf '%s' "$P" | cryptsetup open --key-file - "${L}p2" rtest &&
-    "$SW" store make /dev/mapper/rtest rtest "$W/st" \
+printf '%s' "$P" | cryptsetup open --key-file - "${L}p2" totp &&
+    "$SW" store make /dev/mapper/totp totp "$W/st" \
     "$(cat /proc/sys/kernel/random/uuid)" > "$W/make.log" 2>&1 ||
     { sed 's/^/    /' "$W/make.log"; skip "no store on the root"; }
 echo "root=/dev/mapper/x rd.luks.uuid=$U" > /etc/kernel/cmdline
@@ -206,7 +206,7 @@ drive() {
 
 printf '%s\n' "$P" | "$SW" preboot make "$E" ttest "${L}p2" > "$W/a.log" 2>&1 ||
     { sed 's/^/    /' "$W"/a.log; fail "A"; tally_done; }
-"$SW" store close rtest "$W/st" && cryptsetup close rtest ||
+"$SW" store close totp "$W/st" && cryptsetup close totp ||
     { fail "the root not closed after preboot make"; tally_done; }
 # byol's keys.wrap carries the dom0 TOTP mark too, off, under its own
 # disk key: as the dom0 stub would check it.
