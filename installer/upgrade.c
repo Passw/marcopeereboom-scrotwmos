@@ -2484,8 +2484,9 @@ out:
 		rc = 1;
 	/* An A/B world's update leaves rescue's and the decoy's roots. */
 	if (rc == 0 && roots && in.nslot == UPGRADE_SLOTS)
-		printf("NOTE: rescue and decoy not updated: run update for "
-		    "each, slot B empty\n");
+		printf("NOTE: rescue and decoy not updated\n"
+		    "NOTE: update each: swmtool update, its username as "
+		    "slot A, slot B empty\n");
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		cred_free(user[s], ulen[s]);
 		cred_free(pass[s], plen[s]);

@@ -8556,8 +8556,9 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	ok = ok && run_log("lunu", NULL, "fill", upv) == 0 &&
 	    logged("lunu", "[4/5] Updating VM kernels\n[5/5] Updating root") &&
 	    !logged_quiet("lunu", "swmdata: closed") &&
-	    logged("lunu", "NOTE: rescue and decoy not updated: "
-	    "run update for each, slot B empty\n") &&
+	    logged("lunu", "NOTE: rescue and decoy not updated\n"
+	    "NOTE: update each: swmtool update, its username as slot A, "
+	    "slot B empty\n") &&
 	    lstat(unode, &sb) != 0 && !mounted_under(top);
 	at("lunu", p, sizeof(p));
 	lg = slurp(p, &len);
