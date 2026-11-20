@@ -79,20 +79,35 @@ child_mnt_id(int fd)
 }
 
 /*
- * path walked from "/" a name at a time, no symlink taken, into *fd
- * (O_PATH): every directory on the way that is not on the place's own
- * mount root's and writable by root alone, so no user can put a mount or
+ * Is fd a mount's root: the directory the user mounted?  1, 0: a kernel
+ * before 5.8 (no STATX_ATTR_MOUNT_ROOT) says not, so not mounted; the
+ * pinned one has it.
+ */
+static int
+child_mount_root(int fd)
+{
+	struct statx	sx;
+
+	return (statx(fd, "", AT_EMPTY_PATH, STATX_MNT_ID, &sx) == 0 &&
+	    (sx.stx_attributes_mask & STATX_ATTR_MOUNT_ROOT) != 0 &&
+	    (sx.stx_attributes & STATX_ATTR_MOUNT_ROOT) != 0);
+}
+
+/*
+ * path, the directory the user mounted, walked from "/" a name at a
+ * time, no symlink taken, into *fd (O_PATH): every directory on the way
+ * root's and writable by root alone, so no user can put a mount or
  * another directory at path later (a FUSE mount of theirs would take
- * root's copies).  The place's mount is the last directory's; one the
- * root's own is the user's mount not there.  A BACKUP_* code; an unfit
- * one's (BACKUP_UNFIT) why in *why.
+ * root's copies).  path itself a mount's root, not the root's own: else
+ * the user's mount is not there.  A BACKUP_* code; an unfit one's
+ * (BACKUP_UNFIT) why in *why.
  */
 static unsigned
 child_walk(const char *path, int *fd, uint32_t *why)
 {
 	struct stat	 sb[CHILD_DEPTH], lb;
 	char		 p[PATH_MAX], *c, *next;
-	uint64_t	 root, mnt[CHILD_DEPTH + 1];
+	uint64_t	 root, mnt;
 	size_t		 n = 0, i;
 	int		 d, e;
 
@@ -107,7 +122,7 @@ child_walk(const char *path, int *fd, uint32_t *why)
 			(void)close(d);
 			return (BACKUP_BAD);
 		}
-		if (fstat(d, &sb[n]) != 0 || (mnt[n] = child_mnt_id(d)) == 0) {
+		if (fstat(d, &sb[n]) != 0) {
 			(void)close(d);
 			return (BACKUP_IO);
 		}
@@ -150,14 +165,15 @@ child_walk(const char *path, int *fd, uint32_t *why)
 		(void)close(d);
 		d = e;
 	}
-	if (root == 0 || (mnt[n] = child_mnt_id(d)) == 0 || mnt[n] == root) {
+	if (root == 0 || (mnt = child_mnt_id(d)) == 0 || mnt == root ||
+	    !child_mount_root(d)) {
 		(void)close(d);
 		warnx("place: %s: not mounted", path);
 		return (BACKUP_ABSENT);
 	}
 	for (i = 0; i < n; i++)
-		if (mnt[i] != mnt[n] && (sb[i].st_uid != 0 ||
-		    (sb[i].st_mode & (S_IWGRP | S_IWOTH)) != 0)) {
+		if (sb[i].st_uid != 0 ||
+		    (sb[i].st_mode & (S_IWGRP | S_IWOTH)) != 0) {
 			(void)close(d);
 			*why = BACKUP_U_OWNER;
 			return (BACKUP_UNFIT);

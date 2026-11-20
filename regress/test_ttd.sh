@@ -50,9 +50,10 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=80
+PLAN=82
 MODE=${2:-}	# nfs, btrfs: the place an NFS export, a btrfs
 [ -z "$MODE" ] || PLAN=15
+[ "$MODE" != nfs ] || PLAN=16
 AMIB=512	# the root's file: a copy and a restore long enough to stop
 PL=/ttdplace	# the place: a directory on /'s own mount, a mount on it
 
@@ -100,7 +101,7 @@ LB=0 LP= PLMADE=0 BRD=0
 TL=0
 [ -e /run/tt.lock ] || TL=1	# ttd's and tt's lock, made by this test
 # PC BP RP HP: cleared once reaped or killed
-L= TP= WP= PC= BP= RP= HP= L2= L4=
+L= TP= WP= PC= BP= RP= HP= L2= L4= LQ=
 boxed() {	# pid: a process of this test's box (runbox's cgroup: one
 		# outside it sees its own cgroup above the box's root), so a
 		# pid another process took since is never signalled
@@ -120,7 +121,8 @@ cleanup() {
 	[ $LB = 1 ] && umount /usr/local/bin
 	umount "$W/rest" 2>/dev/null
 	"$SW" store close swmrest "$W/rest.store" 2>/dev/null
-	for _l in $L2 $L4; do losetup -d "$_l" 2>/dev/null; done
+	umount /swmdata/ttdplace "$PL" 2>/dev/null
+	for _l in $L2 $L4 $LQ; do losetup -d "$_l" 2>/dev/null; done
 	while mountpoint -q "$PL" && umount -R "$PL"; do :; done 2>/dev/null
 	# brd, this test's (BRD), once no place child holds its disk: ttd's,
 	# tt's, a killed restore's (swmtool's).

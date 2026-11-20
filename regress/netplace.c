@@ -36,9 +36,12 @@
 #include <string.h>
 #include <unistd.h>
 
-/* The export's file system: its root, and n and s, each world-writable. */
+/*
+ * The export's file system: its root, and n, s and q (root_squash),
+ * each world-writable.
+ */
 #define EXPORT_PROTO	"/\n0 0\nd--777 0 0\nn d--777 0 0\n$\n" \
-			"s d--777 0 0\n$\n$\n"
+			"s d--777 0 0\n$\nq d--777 0 0\n$\n$\n"
 #define EXPORT_SIZE	(4096LL * 1024 * 1024)
 
 /* A bridge, the server's tap and two VMs'. */

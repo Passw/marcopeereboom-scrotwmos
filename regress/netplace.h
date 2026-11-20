@@ -36,6 +36,8 @@
 #define NETPLACE_TAP2		"tap2"
 #define NETPLACE_IP2		"100.127.250.4::100.127.250.1:255.255.255.0:::off"
 #define NETPLACE_NFS		"nfs:" NETPLACE_SRV ":/n"
+/* q, root_squash: byol's refused place */
+#define NETPLACE_NFS_SQUASH	"nfs:" NETPLACE_SRV ":/q"
 #define NETPLACE_SMB		"smb://" NETPLACE_SRV "/place/s"
 #define NETPLACE_SMB_USER	"backup"
 #define NETPLACE_SMB_PASS	"netplace12"

@@ -102,6 +102,8 @@
 #define BACKUP_U_FS		4	/* not a disk's or a network's */
 #define BACKUP_U_DISK		5	/* on the store's disk */
 #define BACKUP_U_NODISK		6	/* its disk not found */
+#define BACKUP_U_OPEN		7	/* others may read it */
+#define BACKUP_U_SQUASH		8	/* not root's: root squashed */
 
 /* A place's kind. */
 #define BACKUP_USB		1

@@ -210,11 +210,16 @@ dev_disks(dev_t dev, char out[][PATH_MAX], size_t max, size_t *n,
 	    line[0] != '\0')
 		return (stat(line, &sb) == 0 ? dev_disks(sb.st_dev, out, max,
 		    n, depth + 1) : -1);
+	/* A partition's is its device's: a loop's or a mapping's walked. */
 	(void)snprintf(p, sizeof(p), "%s/partition", dir);
 	if (access(p, F_OK) == 0) {
-		if (sys_disk_of("/sys/class/block", name, line) != 0)
+		if (sys_disk_of("/sys/class/block", name, line) != 0 ||
+		    sys_line(line, "dev", p, sizeof(p)) != 0 ||
+		    sscanf(p, "%u:%u", &maj, &min) != 2)
 			return (-1);
-	} else if (realpath(dir, line) == NULL)
+		return (dev_disks(makedev(maj, min), out, max, n, depth + 1));
+	}
+	if (realpath(dir, line) == NULL)
 		return (-1);
 	for (maj = 0; maj < *n; maj++)
 		if (strcmp(out[maj], line) == 0)

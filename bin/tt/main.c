@@ -64,8 +64,11 @@ static struct tt_child		child;
 /* The terminal as it was, while a secret's echo is off. */
 static struct termios		tty_was;
 static volatile sig_atomic_t	tty_off;
-/* The place's password, and again: wiped at the end. */
-static char			pass[TT_SECRET], again[TT_SECRET];
+/*
+ * The place's password, and again: on secrets' pages (tt_byol_secret,
+ * WIPEONFORK), so no child of a job holds them; wiped at the end.
+ */
+static char			*pass, *again;
 
 static void
 tt_signal(int sig)
@@ -305,15 +308,20 @@ main(int argc, char *argv[])
 		errx(1, "no time travel");
 	}
 	(void)setvbuf(stdin, NULL, _IONBF, 0);	/* no stdio copy of a secret */
-	if (strcmp(argv[1], "place") == 0 && tt_place_secret() != 0)
+	if ((pass = tt_byol_secret(TT_SECRET)) == NULL ||
+	    (again = tt_byol_secret(TT_SECRET)) == NULL)
+		rc = 1;
+	else if (strcmp(argv[1], "place") == 0 && tt_place_secret() != 0)
 		rc = 1;
 	else {
-		explicit_bzero(again, sizeof(again));
+		explicit_bzero(again, TT_SECRET);
 		tt_byol_points(0);
 		rc = tt_do(t, argv[1], cmd);
 	}
-	explicit_bzero(pass, sizeof(pass));
-	explicit_bzero(again, sizeof(again));
+	if (pass != NULL)
+		explicit_bzero(pass, TT_SECRET);
+	if (again != NULL)
+		explicit_bzero(again, TT_SECRET);
 	tt_byol_close(t);
 	tt_child_end(&child);
 	return (rc);

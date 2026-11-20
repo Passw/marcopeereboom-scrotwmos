@@ -46,6 +46,7 @@ main(int argc, char *argv[])
 	if ((rc = netplace_up(&np, argv[1], argv[2])) != 0)
 		return (rc > 0 ? 77 : 1);
 	if (setenv("NETPLACE_NFS", NETPLACE_NFS, 1) != 0 ||
+	    setenv("NETPLACE_NFS_SQUASH", NETPLACE_NFS_SQUASH, 1) != 0 ||
 	    setenv("NETPLACE_SMB", NETPLACE_SMB, 1) != 0 ||
 	    setenv("NETPLACE_SMB_USER", NETPLACE_SMB_USER, 1) != 0 ||
 	    setenv("NETPLACE_SMB_PASS", NETPLACE_SMB_PASS, 1) != 0)

@@ -165,6 +165,12 @@ place_unfit_why(uint32_t flags)
 		return ("on the disk the store is on");
 	case BACKUP_U_NODISK:
 		return ("its disk not found");
+	case BACKUP_U_SQUASH:
+		return ("not root's, root squashed: export it "
+		    "no_root_squash");
+	case BACKUP_U_OPEN:
+		return ("others may read it: mount it so root alone reads it "
+		    "(cifs: dir_mode=0700,file_mode=0600)");
 	default:
 		return ("refused");
 	}
@@ -462,17 +468,38 @@ mount_place(struct work *w)
 	const char		*a = w->j->rec.addr, *slash;
 	char			 uuid[BACKUP_UUID_TEXT], got[BACKUP_UUID_TEXT];
 	char			 path[sizeof(w->j->rec.addr)];
+	char			 dir[sizeof(w->j->rec.addr)];
 	unsigned		 fl = w->j->leaf[0] != '\0' ? BACKUP_MOUNT_LEAF : 0;
 	int			 rc;
 
 	/*
-	 * A network target: "nfs:<IP>:/<export>..." or "smb://<IP>/<share>...";
-	 * or a directory the user mounted, "dir:/<path>...".
+	 * A directory the user mounted, "dir:/<dir>/<session>": the child
+	 * walks to <dir>, the mount's root, and opens the session's below.
 	 */
+	if (w->j->rec.kind == KEYS_PLACE_DIR && strncmp(a, "dir:/", 5) == 0) {
+		if ((slash = strrchr(a + 4, '/')) == a + 4 ||
+		    (size_t)(slash - (a + 4)) >= sizeof(dir) ||
+		    snprintf(path, sizeof(path), "%s%s%s", slash + 1,
+		    w->j->leaf[0] != '\0' ? "/" : "", w->j->leaf) >=
+		    (int)sizeof(path))
+			return (end(w, PLACE_FAILED, "the record's address is "
+			    "not a place's"));
+		memcpy(dir, a + 4, (size_t)(slash - (a + 4)));
+		dir[slash - (a + 4)] = '\0';
+		w->stage = "MOUNT";
+		rc = backup_vm_mount_net_flags(w->vm, fl, BACKUP_DIR, dir, path,
+		    "", "", &r);
+		if (rc != BACKUP_OK)
+			return (end(w, code_of(rc), rc == BACKUP_UNFIT ?
+			    place_unfit_why(r.flags) : NULL));
+		w->o->noreflink = (r.flags & BACKUP_P_CLONE) == 0;
+		w->o->free = r.a;
+		return (PLACE_COPIED);
+	}
+	/* A network one: "nfs:<IP>:/<export>..." or "smb://<IP>/<share>...". */
 	if ((w->j->rec.kind == KEYS_PLACE_NFS && strncmp(a, "nfs:", 4) == 0) ||
 	    (w->j->rec.kind == KEYS_PLACE_SMB && strncmp(a, "smb://", 6) ==
-	    0) || (w->j->rec.kind == KEYS_PLACE_DIR && strncmp(a, "dir:/",
-	    5) == 0)) {
+	    0)) {
 		w->stage = "MOUNT";
 		rc = backup_vm_mount_net_flags(w->vm, fl,
 		    place_backup_kind(w->j->rec.kind), a + 4,

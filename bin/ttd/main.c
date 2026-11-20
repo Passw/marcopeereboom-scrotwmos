@@ -66,10 +66,11 @@ struct ttd_client {
 static struct ttd_client	clients[TTD_CLIENTS];
 
 /*
- * A place job's child (lib/libtt/child.c), forked for the job: ttd's
- * secrets (the disk key, the record, a client's message) are in
- * WIPEONFORK pages, so none is in it.  Its bus in *bus; its pid, or -1
- * said.
+ * A place job's child (lib/libtt/child.c), forked for the job: the disk
+ * key and a client's message are on WIPEONFORK pages, so it has neither;
+ * the job's record, its place keys, is on ttd's stack then, so it has
+ * those (child.h: it guards no secret from the place).  Its bus in
+ * *bus; its pid, or -1 said.
  */
 static pid_t
 ttd_place_start(int sfd, int pfd, int *bus)

@@ -197,6 +197,7 @@ agent_mount(const struct agent_host *h, const struct backup_mount *m,
     char uuid[BACKUP_UUID_TEXT], int *dfd, int *net, uint32_t *why)
 {
 	struct statfs	sf;
+	struct stat	st;
 	unsigned long	mf = MS_NOSUID | MS_NODEV | MS_NOEXEC;
 	unsigned	code;
 
@@ -219,6 +220,29 @@ agent_mount(const struct agent_host *h, const struct backup_mount *m,
 			*net = sf.f_type == NFS_SUPER_MAGIC ||
 			    sf.f_type == CIFS_SUPER_MAGIC ||
 			    sf.f_type == SMB2_SUPER_MAGIC;
+	}
+	/*
+	 * byol's directory, written: its session's directory root's alone
+	 * as made (0700), or the box's users read the header and copies.
+	 * A file system that shows its mount's modes (cifs's dir_mode)
+	 * fails it; an NFS export that squashes root makes it another
+	 * user's (nobody's), whose processes would read it.
+	 */
+	if (code == BACKUP_OK && m->kind == BACKUP_DIR &&
+	    (m->flags & BACKUP_MOUNT_RO) == 0) {
+		if (fstat(*dfd, &st) != 0)
+			code = BACKUP_IO;
+		else if (st.st_uid != 0) {
+			*why = BACKUP_U_SQUASH;
+			code = BACKUP_UNFIT;
+		} else if ((st.st_mode & (S_IRWXG | S_IRWXO)) != 0) {
+			*why = BACKUP_U_OPEN;
+			code = BACKUP_UNFIT;
+		}
+		if (code != BACKUP_OK) {
+			(void)close(*dfd);
+			*dfd = -1;
+		}
 	}
 	return (code);
 }

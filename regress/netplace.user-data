@@ -5,8 +5,9 @@
 # the test's private bridge: eth0 100.127.250.2/24 there.  Its export is the
 # second disk, an XFS the test makes (reflink, so NFS 4.2 clones), at
 # /srv/place, shared both ways: NFS 4.2 to the test's net, SMB 3.1.1 as
-# the share "place" for the user backup.  At each boot it says
-# "netplace: up" on its serial once both serve.
+# the share "place" for the user backup.  Its q, bound on itself so its
+# export is its own, is root_squash: byol's refused place.  At each boot it
+# says "netplace: up" on its serial once both serve.
 output:
   all: '>> /dev/ttyS0'
 bootcmd:
@@ -20,6 +21,7 @@ write_files:
   - path: /etc/exports
     content: |
       /srv/place 100.127.250.0/24(rw,sync,no_root_squash,no_subtree_check,fsid=0)
+      /srv/place/q 100.127.250.0/24(rw,sync,root_squash,no_subtree_check,nohide,fsid=1)
   - path: /etc/samba/smb.conf
     content: |
       [global]
@@ -52,6 +54,7 @@ write_files:
 runcmd:
   - 'mkdir -p /srv/place'
   - 'echo ''/dev/vdb /srv/place xfs defaults,nofail 0 0'' >> /etc/fstab'
+  - 'echo ''/srv/place/q /srv/place/q none bind,nofail 0 0'' >> /etc/fstab'
   - 'adduser -D -H backup'
   - 'printf ''netplace12\nnetplace12\n'' | smbpasswd -a -s backup'
   - 'rc-update add rpcbind default'

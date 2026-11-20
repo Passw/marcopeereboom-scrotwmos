@@ -66,12 +66,17 @@ place_ask() {	# dir: tt place dir, its password piped each try, asked again
 		sleep 1; _i=$((_i + 1))
 	done
 }
+ends_are() {	# why n: n makes ended with why in ttd's log
+	[ "$(grep -cF "monitor: place: F11: $1" "$W/ttd.log")" -ge "$2" ]
+}
 place_refused() {	# dir what why: tt place dir taken, its make refused by
 			# the place child (child_walk, child_fs_ok), its why
 			# the make's end in ttd's log; no place made
+	# This make's end: one more line with why than before it.
+	_n=$(( $(grep -cF "monitor: place: F11: $3" "$W/ttd.log") + 1 ))
 	place_ask "$1"
 	if grep -q "^ok: making the place at $1" "$W/out" &&
-	    until_line "monitor: place: F11: $3" "$W/ttd.log" 60 &&
+	    poll 600 ends_are "$3" "$_n" &&
 	    poll 100 place_is "^place: none"; then
 		pass "place $2: its make refused: $3"
 	else
@@ -102,10 +107,31 @@ if [ -z "$MODE" ]; then
 	    place_refused "$PL" "on a tmpfs" \
 	    "not a disk's or a network's file system"
 	umount "$PL"
-	mkdir -m 0755 /swmdata/ttdplace &&
-	    place_refused /swmdata/ttdplace "on the store's disk" \
-	    "on the disk the store is on"
-	rmdir /swmdata/ttdplace
+	# On the store's own disk: a directory of the store bound on itself
+	# (the root of a mount, as a place must be); a partition of an image
+	# in the store (its disk walked through the loop's backing file).
+	if mkdir -m 0755 /swmdata/ttdplace &&
+	    mount --bind /swmdata/ttdplace /swmdata/ttdplace; then
+		place_refused /swmdata/ttdplace "on the store's disk" \
+		    "on the disk the store is on"
+	else
+		fail "place: no directory of the store bound on itself"
+	fi
+	umount /swmdata/ttdplace; rmdir /swmdata/ttdplace
+	# XFS's least size is 300 MiB.
+	if truncate -s 512M /swmdata/part.img &&
+	    echo ',,L' | sfdisk -q /swmdata/part.img &&
+	    LQ=$(losetup --show -P -f /swmdata/part.img) &&
+	    poll 100 test -b "${LQ}p1" && mkfs.xfs -q "${LQ}p1" &&
+	    mount -o nosuid,nodev,noexec "${LQ}p1" "$PL" && chmod 0755 "$PL"
+	then
+		place_refused "$PL" "on a partition of an image in the store" \
+		    "on the disk the store is on"
+	else
+		fail "place: no partition of an image in the store"
+	fi
+	umount "$PL"; [ -z "$LQ" ] || losetup -d "$LQ"; LQ=
+	rm -f /swmdata/part.img
 	# On the place's own XFS: u another user's, bk below it a mount of
 	# its own (a directory of that XFS bound there); l a symlink to d.
 	mount -o nosuid,nodev,noexec "$LP" "$PL" && chmod 0755 "$PL" &&
@@ -116,6 +142,12 @@ if [ -z "$MODE" ]; then
 	umount "$PL/u/bk"
 	ln -s d "$PL/l" && place_refused "$PL/l/bk" "under a symlink" \
 	    "a symlink on its way"
+	# Its session's directory others may read (0755, made before): UNFIT.
+	_o="others may read it: mount it so root alone reads it"
+	_o="$_o (cifs: dir_mode=0700,file_mode=0600)"
+	mkdir -m 0755 "$PL/root" && place_refused "$PL" \
+	    "its session's directory others may read" "$_o"
+	rmdir "$PL/root"
 	# An empty name: refused by the parse (place_dir_parse), swmtool's.
 	"$SW" tt place "$PL//d" < /dev/null > "$W/out" 2>&1; _r=$?
 	[ $_r != 0 ] && grep -q "tt place: $PL//d: " "$W/out" &&
@@ -123,6 +155,18 @@ if [ -z "$MODE" ]; then
 	    pass "place with an empty name (//): refused" ||
 	    { sed 's/^/    /' "$W/out"; fail "place //: not refused (rc $_r)"; }
 	rm -rf "$PL/u" "$PL/d" "$PL/l"
+	umount "$PL"
+fi
+# nfs: a root_squash export (q): its session's directory would be
+# nobody's, so its make is refused.
+if [ "$MODE" = nfs ]; then
+	_q=${NETPLACE_NFS_SQUASH#nfs:}
+	_s="not root's, root squashed: export it no_root_squash"
+	if mount -i -t nfs4 -o "vers=4.2,addr=${_q%%:*}" "$_q" "$PL"; then
+		place_refused "$PL" "on a root-squashed NFS export" "$_s"
+	else
+		fail "place: the root_squash export not mounted"
+	fi
 	umount "$PL"
 fi
 place_mount || { fail "no place mounted at $PL"; tally_done; }
