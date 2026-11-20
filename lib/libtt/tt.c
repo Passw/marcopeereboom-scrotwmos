@@ -3191,6 +3191,31 @@ tt_points_rw(int rw)
 	    sizeof(attr)));
 }
 
+static int	tt_open_place(const struct tt *, int, int, const char *,
+		    const char *, const char *, const char **);
+
+int
+tt_point_evict(struct tt *t, const char *session, time_t hour)
+{
+	struct tt_home	*h;
+	const char	*step;
+	char		 name[POINTS_HOUR_LEN + 1];
+	pid_t		 pid;
+	int		 nsfd, st;
+
+	if (t == NULL || (h = tt_home_find(t, session)) == NULL ||
+	    points_hour(hour, name) != 0 ||
+	    (nsfd = t->host.session_ns(t->host.arg, h->session)) < 0)
+		return (-1);
+	/* The namespace at 3, nothing else of the host's. */
+	if ((pid = fork()) == 0)
+		_exit(tt_fds_place(&nsfd, 1) == 0 && tt_open_place(t, 3, -1,
+		    SESSION_POINTS_ROOT, "", name, &step) == 0 ? 0 : 1);
+	(void)close(nsfd);
+	return (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) &&
+	    WEXITSTATUS(st) == 0 ? 0 : -1);
+}
+
 /*
  * h's session's /points read-only again, in its namespace (a child: the
  * monitor never enters one), after a mount child died in its write.

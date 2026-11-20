@@ -244,31 +244,6 @@ tt_run(struct tt *t)
 }
 
 /*
- * A point mounted by an earlier run (its map's removal deferred, done at
- * the unmount, tt_open_drop): unmounted.  This run's libtt knows none.
- * 0, or 1 refused, said.
- */
-static int
-tt_umount(const char *arg)
-{
-	char	p[PATH_MAX];
-	time_t	hour;
-
-	if (points_hour_parse(arg, &hour) != 0) {
-		printf("refused: %s: not an hour (YYYYMMDDTHHZ)\n", arg);
-		return (1);
-	}
-	(void)snprintf(p, sizeof(p), SESSION_POINTS_ROOT "/%s", arg);
-	if (umount2(p, UMOUNT_NOFOLLOW) != 0) {
-		printf("refused: %s: %s\n", p, strerror(errno));
-		return (1);
-	}
-	(void)rmdir(p);
-	printf("ok: %s unmounted\n", p);
-	return (0);
-}
-
-/*
  * A rollback staged: the ESP its root's kernels, by swmtool (swmtool tt
  * back's, byol_back_kernels).  0, or 1: not laid (swmtool said why).
  */
@@ -360,8 +335,6 @@ main(int argc, char *argv[])
 		errx(1, "root's");
 	if ((rc = tt_alone()) != 0)
 		return (rc);
-	if (strcmp(argv[1], "umount") == 0)
-		return (tt_umount(argv[2]));
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = tt_signal;
 	sa.sa_flags = SA_RESTART;

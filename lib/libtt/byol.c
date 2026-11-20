@@ -618,6 +618,40 @@ byol_place(FILE *f, struct tt *t, const char *where, char *pass, char *cred)
 	return (0);
 }
 
+/*
+ * tt umount: a point this libtt mounted closed by it (HELPER_TM_CLOSE);
+ * one an earlier host mounted (the bare tt's last run, its map's removal
+ * deferred) evicted (tt_point_evict).  0, or -1 said.
+ */
+static int
+byol_umount(FILE *f, struct tt *t, const struct helper_tm_status *st,
+    const char *arg, time_t hour)
+{
+	struct stat	sb;
+	char		p[PATH_MAX];
+	uint32_t	i;
+
+	for (i = 0; i < st->npoints && i < HELPER_TM_POINTS; i++)
+		if ((time_t)st->hours[i] == hour && st->mounted[i]) {
+			if (byol_set(f, t, HELPER_TM_CLOSE, 0, hour) != 0)
+				return (-1);
+			fprintf(f, "ok: unmounting " SESSION_POINTS_ROOT
+			    "/%s\n", arg);
+			return (0);
+		}
+	(void)snprintf(p, sizeof(p), SESSION_POINTS_ROOT "/%s", arg);
+	if (stat(p, &sb) != 0) {
+		fprintf(f, "refused: %s: not mounted\n", p);
+		return (-1);
+	}
+	if (tt_point_evict(t, BYOL_SESSION, hour) != 0 || stat(p, &sb) == 0) {
+		fprintf(f, "refused: %s: not unmounted\n", p);
+		return (-1);
+	}
+	fprintf(f, "ok: %s unmounted\n", p);
+	return (0);
+}
+
 /* arg an hour (YYYYMMDDTHHZ) into *hour: 0, or -1 said. */
 static int
 byol_hour(FILE *f, const char *arg, time_t *hour)
@@ -659,10 +693,8 @@ tt_byol_do(struct tt *t, FILE *f, char *cmd, char *pass, char *cred)
 			fprintf(f, "ok: mounting it at " SESSION_POINTS_ROOT
 			    "/%s\n", arg);
 	} else if (arg != NULL && strcmp(cmd, "umount") == 0) {
-		if ((rc = byol_hour(f, arg, &hour)) == 0 &&
-		    (rc = byol_set(f, t, HELPER_TM_CLOSE, 0, hour)) == 0)
-			fprintf(f, "ok: unmounting " SESSION_POINTS_ROOT
-			    "/%s\n", arg);
+		if ((rc = byol_hour(f, arg, &hour)) == 0)
+			rc = byol_umount(f, t, &st, arg, hour);
 	} else if (arg != NULL && strcmp(cmd, "back") == 0 &&
 	    strcmp(arg, "undo") == 0) {
 		if ((rc = byol_back(f, t, 0)) == 0)

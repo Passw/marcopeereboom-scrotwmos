@@ -230,6 +230,14 @@ int		 tt_stage(int sdfd, const char *src, int dfd,
  * session's point of hour staged as name in dfd (tt_stage), when no
  * point or copy runs.  0, or -1 and why.
  */
+/*
+ * session's point of hour, mounted at /points/<hour> by an earlier host
+ * (its map's removal deferred: gone with the mount), unmounted in the
+ * session's namespace and its directory removed, /points read-only
+ * again: what this host's libtt never mounted (the bare tt's umount).
+ * 0, or -1.
+ */
+int		 tt_point_evict(struct tt *, const char *session, time_t hour);
 int		 tt_point_stage(struct tt *, const char *session,
 		    time_t hour, int dfd, const char *name, const char *mark,
 		    const char **why);

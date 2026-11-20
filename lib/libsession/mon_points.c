@@ -592,9 +592,21 @@ point_unchanged(const struct points_job *j)
  * It keeps dm's control open (dmcrypt_control_fd) and closes the rest by
  * close_range: no path is walked while the root may be held.  This
  * child ends it after its own resume (point_guard_end), so a guard
- * never wakes into a later suspend.  Its pid, or -1: no guard, and no
- * suspend.
+ * never wakes into a later suspend; left: a kill of this child between
+ * its resume and that end, with the guard stalled past a new suspend.
+ * The guard says it is armed, one byte on a pipe, before the suspend.
+ * Its pid, or -1 said: no guard, and no suspend.
  */
+/* The guard ended and reaped: the suspend it kept is resumed, or never begun. */
+static void
+point_guard_end(pid_t guard)
+{
+	if (guard <= 0)
+		return;
+	(void)kill(guard, SIGKILL);
+	(void)waitpid(guard, NULL, 0);
+}
+
 /*
  * Every descriptor past stdio closed but a and b, by close_range: no
  * path walked (closefrom reads /proc/self/fd).  0, or -1.
@@ -617,17 +629,25 @@ point_guard(const char *dm)
 {
 	struct pollfd	pfd;
 	pid_t		pid;
-	int		fd, cfd;
+	int		fd, cfd, sv[2];
+	char		b;
 
 	if ((cfd = dmcrypt_control_fd()) < 0 ||
 	    (fd = (int)syscall(SYS_pidfd_open, getpid(), 0)) < 0)
 		return (-1);
+	if (pipe2(sv, O_CLOEXEC) != 0) {
+		warn("points: the guard's pipe");
+		(void)close(fd);
+		return (-1);
+	}
 	if ((pid = fork()) == 0) {
 		/* Nothing of the point's but stdio, the pidfd and dm's. */
-		if (point_close_rest(fd, cfd) != 0)
+		(void)close(sv[0]);
+		if (setsid() < 0 || mlockall(MCL_CURRENT | MCL_FUTURE) != 0)
 			_exit(1);
-		(void)setsid();
-		(void)mlockall(MCL_CURRENT | MCL_FUTURE);
+		/* Armed: its byte, then its pipe's end gone with the rest. */
+		if (write(sv[1], "", 1) != 1 || point_close_rest(fd, cfd) != 0)
+			_exit(1);
 		pfd.fd = fd;
 		pfd.events = POLLIN;
 		while (poll(&pfd, 1, -1) < 0 && errno == EINTR)
@@ -637,17 +657,15 @@ point_guard(const char *dm)
 		_exit(0);
 	}
 	(void)close(fd);
+	(void)close(sv[1]);
+	if (pid < 0 || read(sv[0], &b, 1) != 1) {
+		warnx("points: %s: the suspend's guard did not arm", dm);
+		(void)close(sv[0]);
+		point_guard_end(pid);
+		return (-1);
+	}
+	(void)close(sv[0]);
 	return (pid);
-}
-
-/* The guard ended and reaped: the suspend it kept is resumed. */
-static void
-point_guard_end(pid_t guard)
-{
-	if (guard <= 0)
-		return;
-	(void)kill(guard, SIGKILL);
-	(void)waitpid(guard, NULL, 0);
 }
 
 /*

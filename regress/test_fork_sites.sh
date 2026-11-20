@@ -61,6 +61,7 @@ lib/libtt/tt.c|monitor_place_fork|1|the copy child|monitor_place_fork|closefrom|
 lib/libtt/tt.c|monitor_anchor_fork|1|the anchor child|tt_fds_place|closefrom|
 lib/libtt/tt.c|monitor_open_fork|1|the open child|tt_fds_place|closefrom|
 lib/libtt/tt.c|tt_points_ro_in|1|the /points read-only child|tt_fds_place|closefrom|
+lib/libtt/tt.c|tt_point_evict|1|an earlier host's point's unmount|tt_fds_place|closefrom|
 lib/libtt/tt.c|monitor_list_fork|1|the list child|tt_fds_place|closefrom|
 lib/libtt/tt.c|monitor_look_fork|1|the look child|tt_fds_place|closefrom|
 lib/libtt/tt.c|monitor_rewrap_fork|1|the re-wrap child|tt_fds_place|closefrom|

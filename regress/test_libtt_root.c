@@ -639,6 +639,14 @@ look_ended(struct tt *t, const void *arg)
  * (mode HELPER_TM_OPEN) or unmounted (HELPER_TM_CLOSE), and its end.  0,
  * or -1.
  */
+/* No point, copy or mount running: a host's ask is not refused busy. */
+static int
+idle(struct tt *t, const void *arg)
+{
+	(void)arg;
+	return (tt_idle(t));
+}
+
 static int
 image_mount(struct tt *t, const char *session, int share, uint32_t mode,
     time_t hour)
@@ -647,6 +655,9 @@ image_mount(struct tt *t, const char *session, int share, uint32_t mode,
 	const char			*why = NULL;
 	char				 pass[8] = "";
 
+	/* A point a step before still ending (its guard's end): its end. */
+	if (drive(t, idle, NULL) != 0)
+		printf("    %s: libtt never idle\n", session);
 	if (tt_set(t, session, share, mode, 0, 0, hour, "", pass,
 	    NULL, &why) != 0) {
 		printf("    %s: %s\n", session, why != NULL ? why : "?");

@@ -319,8 +319,8 @@ int	net_nat_bridge_pin(const char *br, const char *lan, const char *ctp,
  * pass a guest out to anywhere: bridge-tt (filter at forward) drops from
  * br and tt what is not TCP to an NFS place of the set tt-nfs on 2049
  * or an SMB place of tt-smb on 445; bridge-ttin (filter at input) drops
- * all of it to the host, its resolver too; pin-tt (the bridge family's forward) drops
- * every frame from ttp to another port.  The pins (net_nat_bridge_pin)
+ * all of it to the host, its resolver too; pin-tt (the bridge family's
+ * forward) drops every frame from ttp to another port.  The pins (net_nat_bridge_pin)
  * keep tt to ttp's frames alone.  The sets are made when not there and
  * kept: a lay keeps the places a job added, and a ruleset's flush leaves
  * the next lay empty ones.  Idempotent.  0, or -1.
