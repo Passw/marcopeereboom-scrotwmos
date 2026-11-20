@@ -6380,8 +6380,8 @@ byol_header_legs(void)
 	static const char	 old[] = "banana12", nw[] = "cherry12";
 	uint8_t			 m[KEYS_MASTER_LEN];
 	char			 dev[64], esp[600], kd[700], hdr[600];
-	char			 etc[600], lg[600], cmd[4096];
-	int			 ok, st = -1;
+	char			 etc[600], lg[600], st[600], cmd[8192];
+	int			 ok, ws = -1;
 
 	TEST("byol: a root's header back from its stripped copy; preboot "
 	    "passwd gives the password its keyslot again");
@@ -6395,13 +6395,26 @@ byol_header_legs(void)
 	(void)snprintf(kd, sizeof(kd), "%s/" KEYS_BYOL_DIR, esp);
 	ok = mkdir(esp, 0700) == 0 && etc_fake("bhetc", etc, sizeof(etc)) ==
 	    0;
-	/* The root; preboot make: the disk key a keyslot, and keys.wrap. */
-	(void)snprintf(cmd, sizeof(cmd), "{ printf %%s '%s' | cryptsetup "
-	    "luksFormat --type luks2 --batch-mode --pbkdf pbkdf2 "
-	    "--pbkdf-force-iterations 1000 --key-file - '%s' && "
-	    "printf '%%s\\n' '%s' | '%s' preboot make '%s' marco '%s'; } "
-	    ">/dev/null 2>&1", old, dev, old, swmtool, esp, dev);
-	ok = ok && system(cmd) == 0;
+	/*
+	 * The root, byol's: the store on the LUKS2 (swmtool store make, the
+	 * install's), its root image mapped; preboot make reads the disk key
+	 * from that mapping, a keyslot of the LUKS2 then, and keys.wrap.  The
+	 * store closed after, the LUKS2 too.
+	 */
+	at("bhst", st, sizeof(st));
+	(void)snprintf(cmd, sizeof(cmd), "{ mkdir -p '%s' && printf %%s '%s' | "
+	    "cryptsetup luksFormat --type luks2 --batch-mode --pbkdf pbkdf2 "
+	    "--pbkdf-force-iterations 1000 --key-file - '%s' && printf %%s "
+	    "'%s' | cryptsetup open --key-file - '%s' dbh && '%s' store make "
+	    "/dev/mapper/dbh dbh '%s' \"$(cat /proc/sys/kernel/random/uuid)\" "
+	    "&& printf '%%s\\n' '%s' | '%s' preboot make '%s' marco '%s'; "
+	    "r=$?; '%s' store close dbh '%s'; cryptsetup close dbh; "
+	    "exit $r; } >'%s' 2>&1", st, old, dev, old, dev, swmtool, st, old,
+	    swmtool, esp, dev, swmtool, st, lg);
+	if (ok && system(cmd) != 0) {
+		show_log("lbh");
+		ok = 0;
+	}
 	/* The recipe: the copy, the password's keyslot removed, one left. */
 	(void)snprintf(cmd, sizeof(cmd), "{ umask 077 && cryptsetup "
 	    "luksHeaderBackup '%s' --header-backup-file '%s' && "
@@ -6421,13 +6434,13 @@ byol_header_legs(void)
 	(void)snprintf(cmd, sizeof(cmd), "printf '%%s\\n' '%s' '%s' '%s' | "
 	    "'%s' preboot passwd --esp '%s' --luks '%s' marco >'%s' 2>&1",
 	    old, nw, nw, swmtool, esp, dev, lg);
-	ok = ok && (st = ns_sh(cmd, etc, "/etc", NULL, MS_BIND, NULL)) !=
-	    -1 && WIFEXITED(st) && WEXITSTATUS(st) == 0 &&
+	ok = ok && (ws = ns_sh(cmd, etc, "/etc", NULL, MS_BIND, NULL)) !=
+	    -1 && WIFEXITED(ws) && WEXITSTATUS(ws) == 0 &&
 	    logged("lbh", "disk takes new password again") &&
 	    logged("lbh", "login, disk and boot") &&
 	    !logged_quiet("lbh", old) && !logged_quiet("lbh", nw);
-	if (!ok && st != -1)
-		printf("\n    preboot passwd: wait status %#x\n", st);
+	if (!ok && ws != -1)
+		printf("\n    preboot passwd: wait status %#x\n", ws);
 	/* The disk, keys.wrap and the login take the new password. */
 	(void)snprintf(cmd, sizeof(cmd), "printf %%s '%s' | cryptsetup open "
 	    "--test-passphrase --key-file - '%s' >/dev/null 2>&1", nw, dev);
