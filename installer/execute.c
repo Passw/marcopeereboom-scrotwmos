@@ -331,6 +331,26 @@ step_fail(const char *fmt, ...)
 		    step_what, why);
 }
 
+/* A command's usage: install.h. */
+void
+usage_of(const char *cmd, const char *sub, const struct usage_line *t,
+    size_t n)
+{
+	size_t	i;
+
+	for (i = 0; sub != NULL && i < n; i++)
+		if (strcmp(sub, t[i].sub) == 0) {
+			fprintf(stderr, "usage: swmtool %s%s%s\n", cmd != NULL ?
+			    cmd : "", cmd != NULL ? " " : "", t[i].line);
+			return;
+		}
+	fprintf(stderr, "usage: swmtool %s%s", cmd != NULL ? cmd : "",
+	    cmd != NULL ? " " : "");
+	for (i = 0; i < n; i++)
+		fprintf(stderr, "%s%s", i > 0 ? "|" : "", t[i].sub);
+	fprintf(stderr, " ...\n");
+}
+
 /*
  * One step run: a write, a call, or a command, the command tried again
  * when it opts in (retries).  Its secret input wiped once consumed.  0,

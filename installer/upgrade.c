@@ -997,22 +997,18 @@ early:
 	return (rc == 0 || wrote ? rc : INSTALL_EXIT_UNWRITTEN);
 }
 
+/* update's usage (roots) or update-boot's: the one alone. */
 static void
-upgrade_usage(void)
+upgrade_usage(int roots)
 {
-	fprintf(stderr, "usage: swmtool update [--force] "
-	    "[--passwords <file>] [--esp <dev>] [--repo <url>]\n"
-	    "                      [--kernels <dir|url>] [--stub <path|url>] "
-	    "[<release>]\n"
-	    "       swmtool update-boot [--force] "
-	    "[--passwords <file>] [--esp <dev>]\n"
-	    "                           [--stub <path|url>] [<release>]\n"
-	    "release, none named: " UPGRADE_OWN_RELEASE " beside swmtool "
-	    "(on stick /opt/scrotwmos/release/" APPLIANCE_IMAGE "),\n"
-	    "and stub, " APPLIANCE_STUB_SIGNED " beside release, or "
-	    "what --stub names;\n"
-	    "on byol disk, update lays stick's scrotwmos (--force: "
-	    "an older one too)\n");
+	if (roots)
+		fprintf(stderr, "usage: swmtool update [--force] "
+		    "[--passwords <file>] [--esp <dev>] [--repo <url>] "
+		    "[--kernels <dir|url>] [--stub <path|url>] [<release>]\n");
+	else
+		fprintf(stderr, "usage: swmtool update-boot [--force] "
+		    "[--passwords <file>] [--esp <dev>] [--stub <path|url>] "
+		    "[<release>]\n");
 }
 
 /*
@@ -2413,7 +2409,7 @@ cmd_upgrade(int argc, char **argv)
 			break;
 	}
 	if (argc - i > 1 || (i < argc && argv[i][0] == '-')) {
-		upgrade_usage();
+		upgrade_usage(roots);
 		return (2);
 	}
 	/*
@@ -3049,12 +3045,17 @@ firmware_on(int espfd, void *arg)
 	return (rc);
 }
 
+static const struct usage_line	firmware_use[] = {
+	{ "scan", "scan [--repo url]" },
+	{ "refresh", "refresh [--repo url] [--passwords file] [--esp dev]" },
+};
+
+/* sub's usage line, or every sub's (usage_of). */
 static void
-firmware_usage(void)
+firmware_usage(const char *sub)
 {
-	fprintf(stderr, "usage: swmtool firmware scan [--repo url]\n"
-	    "       swmtool firmware refresh [--repo url] [--passwords file] "
-	    "[--esp dev]\n");
+	usage_of("firmware", sub, firmware_use, sizeof(firmware_use) /
+	    sizeof(firmware_use[0]));
 }
 
 /*
@@ -3129,7 +3130,7 @@ firmware_args(int argc, char **argv, struct fw_args *a)
 	}
 	return (0);
 usage:
-	firmware_usage();
+	firmware_usage(argc >= 2 ? argv[1] : NULL);
 	return (-1);
 }
 
@@ -3268,13 +3269,16 @@ totp_on(int espfd, void *arg)
 	return (rc);
 }
 
+/* totp's usage, one line: byol's (its --esp alone), or any box's. */
 static void
-totp_usage(void)
+totp_usage(int byol)
 {
-	fprintf(stderr, "usage: swmtool totp on | off "
-	    "[--passwords file] [--esp dev]\n"
-	    "                    [--stub path|url] [release]\n"
-	    "       byol: swmtool totp on | off [--esp dir]\n");
+	if (byol)
+		fprintf(stderr, "usage: swmtool totp on | off [--esp dir]\n");
+	else
+		fprintf(stderr, "usage: swmtool totp on | off "
+		    "[--passwords file] [--esp dev | dir] [--stub path|url] "
+		    "[release]\n");
 }
 
 /*
@@ -3396,7 +3400,7 @@ cmd_totp(int argc, char **argv)
 
 	if (argc < 2 || (strcmp(argv[1], "on") != 0 &&
 	    strcmp(argv[1], "off") != 0)) {
-		totp_usage();
+		totp_usage(0);
 		return (2);
 	}
 	what = strcmp(argv[1], "on") == 0 ? TOTP_ON : TOTP_OFF;
@@ -3411,7 +3415,7 @@ cmd_totp(int argc, char **argv)
 			break;
 	}
 	if (argc - i > 1 || (i < argc && argv[i][0] == '-')) {
-		totp_usage();
+		totp_usage(0);
 		return (2);
 	}
 	if (as_root("totp", "TPM, ESP, keys.wrap") != 0 ||
@@ -3422,7 +3426,7 @@ cmd_totp(int argc, char **argv)
 		    passfile));
 	/* byol's codes are its TPM's and its root's: no release, no stub. */
 	if (passfile != NULL || sgiven != NULL || i < argc) {
-		totp_usage();
+		totp_usage(1);
 		return (2);
 	}
 	return (preboot_tpm_totp(esp != NULL ? esp : PREBOOT_ESP,
@@ -10604,35 +10608,40 @@ place_at_parse(struct place_at *at, const char *where, const char *path,
 	return (0);
 }
 
+/*
+ * A place: disk, nfs:<IP>:/<export> or smb://<account>@<IP>/<share>; at
+ * it, a disk's --uuid, a network place's --tap and --ip, an SMB share's
+ * --account.
+ */
+#define PLACE_USE_AT	"[--uuid <uuid> | --tap <tap> --ip <kernel ip=> " \
+	"[--account <file>]]"
+#define PLACE_USE_PLACE	"disk|nfs:<IP>:/<export>|" \
+	"smb://<account>@<IP>/<share> <path>"
+
+static const struct usage_line	place_use[] = {
+	{ "init", "init [--passwords <file>] [--esp <dev>] [--session <name>] "
+	    PLACE_USE_AT " <user> " PLACE_USE_PLACE },
+	{ "show", "show [--passwords <file>] [--esp <dev>] <user>" },
+	{ "phrase", "phrase [--passwords <file>] [--esp <dev>] <user>" },
+	{ "list", "list [--passwords <file>] [--session <name>] "
+	    "[--share | --root] [--check] [--phrase] " PLACE_USE_AT " "
+	    PLACE_USE_PLACE " <user>" },
+	{ "open", "open [--passwords <file>] [--store <dir>] "
+	    "[--session <name>] [--share] [--damaged-ok] [--phrase] "
+	    PLACE_USE_AT " <hour> " PLACE_USE_PLACE " <user>" },
+	{ "restore", "restore [--passwords <file>] [--esp <dev>] "
+	    "[--session <name>] [--share | --root] [--remake-homes] [--phrase] "
+	    PLACE_USE_AT " <hour> " PLACE_USE_PLACE " <user>" },
+	{ "world", "world [--passwords <file>] [--esp <dev>] [--new <file>] "
+	    "[--phrase] " PLACE_USE_AT " " PLACE_USE_PLACE " <user>" },
+};
+
+/* sub's usage line, or every sub's (usage_of). */
 static void
-usage_place(void)
+usage_place(const char *sub)
 {
-	fprintf(stderr, "usage: swmtool place init [--passwords <file>] "
-	    "[--esp <dev>] [--session <name>]\n"
-	    "                          [<at>] <user> <place> <path>\n"
-	    "       swmtool place show [--passwords <file>] [--esp <dev>] "
-	    "<user>\n"
-	    "       swmtool place phrase [--passwords <file>] [--esp <dev>] "
-	    "<user>\n"
-	    "       swmtool place list [--passwords <file>] [--session <name>] "
-	    "[--share | --root] [--check] [--phrase]\n"
-	    "                          [<at>] <place> <path> <user>\n"
-	    "       swmtool place open [--passwords <file>] [--store <dir>] "
-	    "[--session <name>] [--share]\n"
-	    "                          [--damaged-ok] [--phrase] [<at>]\n"
-	    "                          <hour> <place> <path> <user>\n"
-	    "       swmtool place restore [--passwords <file>] [--esp <dev>] "
-	    "[--session <name>] [--share | --root]\n"
-	    "                          [--remake-homes] [--phrase] [<at>]\n"
-	    "                          <hour> <place> <path> <user>\n"
-	    "       swmtool place world [--passwords <file>] [--esp <dev>] "
-	    "[--new <file>] [--phrase]\n"
-	    "                          [<at>] <place> <path> <user>\n"
-	    "  <place>: disk, nfs:<IP>:/<export> or "
-	    "smb://<account>@<IP>/<share>\n"
-	    "  <at>: disk's: [--uuid <uuid>]; network place's: --tap <tap> "
-	    "--ip <kernel ip=>\n"
-	    "        [--account <file>]\n");
+	usage_of("place", sub, place_use, sizeof(place_use) /
+	    sizeof(place_use[0]));
 }
 
 /*
@@ -10722,7 +10731,7 @@ cmd_place(int argc, char **argv)
 	const char	*wfile = NULL;
 
 	if (argc < 2) {
-		usage_place();
+		usage_place(NULL);
 		return (2);
 	}
 	verb = argv[1];
@@ -10791,7 +10800,7 @@ cmd_place(int argc, char **argv)
 	    (root && (share || (strcmp(verb, "list") != 0 && !restore))) ||
 	    ((strcmp(verb, "show") == 0 || strcmp(verb, "phrase") == 0) &&
 	    (tap != NULL || ip != NULL || acct != NULL || uuid != NULL))) {
-		usage_place();
+		usage_place(verb);
 		return (2);
 	}
 	/*
@@ -10911,36 +10920,20 @@ out:
 }
 
 /* cmd_add's commands, each its own usage: said alone, on its misuse. */
-static const struct {
-	const char	*cmd;
-	const char	*usage;
-} add_usages[] = {
-	{ "add", "usage: swmtool add [--passwords <file>] [--esp <dev>] "
-	    "[--repo <url>] [--session <name>] <user> <pkg> ...\n" },
-	{ "update-root", "usage: swmtool update-root [--passwords <file>] "
-	    "[--esp <dev>] [--repo <url>] [--kernels <dir|url>] <user>\n" },
-	{ "open", "usage: swmtool open [--rw] [--point <n>] "
-	    "[--passwords <file>]\n"
-	    "                    [--esp <dev>] [--session <name>] <user>\n" },
-	{ "close", "usage: swmtool close <user>\n" },
-	{ "points", "usage: swmtool points [--share | --root] [--back <n>] "
-	    "[--passwords <file>] [--esp <dev>]\n"
-	    "                      [--session <name>] <user>\n" },
-	{ "unlock", "usage: swmtool unlock [--passwords <file>] "
-	    "[--esp <dev>] <user>\n" },
-	{ "share", "usage: swmtool share [--passwords <file>] [--esp <dev>] "
-	    "join|part <user> <session>\n" },
+static const struct usage_line	add_usages[] = {
+	{ "add", "add [--passwords <file>] [--esp <dev>] [--repo <url>] "
+	    "[--session <name>] <user> <pkg> ..." },
+	{ "update-root", "update-root [--passwords <file>] [--esp <dev>] "
+	    "[--repo <url>] [--kernels <dir|url>] <user>" },
+	{ "open", "open [--rw] [--point <n>] [--passwords <file>] "
+	    "[--esp <dev>] [--session <name>] <user>" },
+	{ "close", "close <user>" },
+	{ "points", "points [--share | --root] [--back <n>] "
+	    "[--passwords <file>] [--esp <dev>] [--session <name>] <user>" },
+	{ "unlock", "unlock [--passwords <file>] [--esp <dev>] <user>" },
+	{ "share", "share [--passwords <file>] [--esp <dev>] "
+	    "join|part <user> <session>" },
 };
-
-static void
-add_usage(const char *cmd)
-{
-	size_t	i;
-
-	for (i = 0; i < sizeof(add_usages) / sizeof(add_usages[0]); i++)
-		if (strcmp(add_usages[i].cmd, cmd) == 0)
-			fputs(add_usages[i].usage, stderr);
-}
 
 int
 cmd_add(int argc, char **argv)
@@ -10955,6 +10948,7 @@ cmd_add(int argc, char **argv)
 	char		 part[NAME_MAX + 1];
 	const char	*passfile = NULL, *esp = NULL, *efi, *kgiven = NULL;
 	const char	*swpart = NULL, *store, *mnt = NULL;
+	const char	*cmd = argv[0];	/* argv shifts past --rw and the like */
 	size_t		 ulen = 0, plen = 0;
 	int		 i, n, rc = 1, shut = strcmp(argv[0], "close") == 0;
 	int		 sh = strcmp(argv[0], "share") == 0, roots, opens;
@@ -11032,7 +11026,8 @@ cmd_add(int argc, char **argv)
 	    ((in.open && in.ptn != 0) || shut || sh || in.unlock ||
 	    in.update || (in.points && in.share) ||
 	    !answer_valid_world_name(in.sess)))) {
-		add_usage(argv[0]);
+		usage_of(NULL, cmd, add_usages, sizeof(add_usages) /
+		    sizeof(add_usages[0]));
 		return (2);
 	}
 	(void)snprintf(top, sizeof(top), "/mnt/%s", in.open || shut ?

@@ -214,7 +214,7 @@ printf '%s\n' "$P" | "$SW" preboot tpm on --esp "$E" > "$W/b.log" 2>&1 ||
 # totp on byol takes --esp alone: a dom0's options are a usage.
 "$SW" totp on --esp "$E" --passwords /dev/null < /dev/null \
     > "$W/opt.log" 2>&1
-[ $? -eq 2 ] && grep -q "byol: swmtool totp on | off \[--esp dir\]" \
+[ $? -eq 2 ] && grep -qx "usage: swmtool totp on | off \[--esp dir\]" \
     "$W/opt.log" && [ "$(size $KF)" = 32 ] &&
     pass "totp: byol, --passwords: a usage" ||
     { sed 's/^/    /' "$W/opt.log"; fail "totp: byol took --passwords"; }

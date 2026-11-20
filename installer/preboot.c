@@ -60,22 +60,19 @@
 #include "lib/libcompat/timingsafe.h"
 #include "lib/libkeys/keys.h"
 
+static const struct usage_line	preboot_use[] = {
+	{ "make", "make <esp> <user> <luks-device>" },
+	{ "passwd", "passwd [--esp <dir>] [--luks <dev>] <user>" },
+	{ "tpm", "tpm on | off | password [off] | phrase | seal | pending | "
+	    "ready [--esp <dir>] [--root <dir>] [--luks <dev>]" },
+};
+
+/* sub's usage line, or every sub's (usage_of). */
 static void
-preboot_usage(void)
+preboot_usage(const char *sub)
 {
-	fprintf(stderr, "usage: swmtool preboot make <esp> <user> "
-	    "<luks-device>\n"
-	    "       (disk's passphrase on stdin)\n"
-	    "       swmtool preboot passwd [--esp <dir>] [--luks <dev>] "
-	    "<user>\n"
-	    "       swmtool preboot tpm on|off|password|password off|seal|"
-	    "pending|\n"
-	    "                           phrase [--esp <dir>]\n"
-	    "       swmtool preboot tpm ready --esp <dir> --root <dir>\n"
-	    "       swmtool preboot tpm seal --esp <dir> --root <dir>\n"
-	    "       swmtool preboot tpm password --esp <dir> --root <dir> "
-	    "--luks <dev>\n"
-	    "       (password on stdin)\n");
+	usage_of("preboot", sub, preboot_use, sizeof(preboot_use) /
+	    sizeof(preboot_use[0]));
 }
 
 /* The passphrase: stdin's first line, without its newline. */
@@ -635,6 +632,6 @@ cmd_preboot(int argc, char **argv)
 			return (preboot_passwd(esp, luks, argv[i]) == 0 ?
 			    0 : 1);
 	}
-	preboot_usage();
+	preboot_usage(argc >= 2 ? argv[1] : NULL);
 	return (2);
 }

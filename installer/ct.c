@@ -40,6 +40,7 @@
  * service runs `swmtool ct run <name>`; runsv's TERM is its stop.
  */
 
+#include "installer/install.h"	/* usage_of */
 #include "installer/ct.h"
 #include "lib/libsession/beneath.h"
 #include "lib/libsession/sysfs.h"
@@ -90,27 +91,34 @@ static char	ct_pkg_sh[] =
     "\tdone\n"
     "done\n";
 
+static const struct usage_line	ct_use[] = {
+	{ "start", "start [--temp] <name>" },
+	{ "stop", "stop <name>" },
+	{ "restart", "restart <name>" },
+	{ "console", "console <name>" },
+	{ "enable", "enable <name>" },
+	{ "disable", "disable <name>" },
+	{ "list", "list [-v] [-a]" },
+	{ "top", "top [-a]" },
+	{ "exec", "exec <name> [command ...]" },
+	{ "create", "create <name> <image> <size> [-n net] "
+	    "[-a 'addr/bits via gw [dns addr]'] [-d disk] [-P pkg,...] [-p]" },
+	{ "clone", "clone <src> <dst>" },
+	{ "rm", "rm <name> [-k]" },
+	{ "pass", "pass <name>" },
+	{ "port", "port <name> add | rm <proto:host:guest>" },
+	{ "image", "image list | check <image> | rm <image> | "
+	    "build void [--repo URL]" },
+	{ "allow", "allow <user> [-m size] [-p pids] [-d disk] [-f ports] "
+	    "[-l lan0]" },
+	{ "deny", "deny <user> [-f] [-k]" },
+};
+
+/* sub's usage line, or every sub's (usage_of). */
 static void
-ct_usage(void)
+ct_usage(const char *sub)
 {
-	fprintf(stderr, "usage: swmtool ct start [--temp] <name>\n"
-	    "       swmtool ct stop | restart | console <name>\n"
-	    "       swmtool ct enable | disable <name>\n"
-	    "       swmtool ct list [-v] [-a]\n"
-	    "       swmtool ct top [-a]\n"
-	    "       swmtool ct exec <name> [command ...]\n"
-	    "       swmtool ct create <name> <image> <size> [-n net] "
-	    "[-a 'addr/bits via gw [dns addr]'] [-d disk] "
-	    "[-P pkg,...] [-p]\n"
-	    "       swmtool ct clone <src> <dst>\n"
-	    "       swmtool ct rm <name> [-k]\n"
-	    "       swmtool ct pass <name>\n"
-	    "       swmtool ct port <name> add | rm <proto:host:guest>\n"
-	    "       swmtool ct image list | check <image> | rm <image>\n"
-	    "       swmtool ct image build void [--repo URL]\n"
-	    "       swmtool ct allow <user> [-m size] [-p pids] [-d disk] "
-	    "[-f ports] [-l lan0]\n"
-	    "       swmtool ct deny <user> [-f] [-k]\n");
+	usage_of("ct", sub, ct_use, sizeof(ct_use) / sizeof(ct_use[0]));
 }
 
 int
@@ -1368,7 +1376,7 @@ ct_create_args(int argc, char **argv)
 		return (rc);
 	return (ct_packages(argv[0], av));
 usage:
-	ct_usage();
+	ct_usage("create");
 	return (2);
 }
 
@@ -1395,7 +1403,7 @@ ct_image(int argc, char **argv)
 	    strcmp(argv[1], "void") == 0)
 		return (vm_root("ct") != 0 ? 1 :
 		    ct_image_build_void(argc - 2, argv + 2));
-	ct_usage();
+	ct_usage("image");
 	return (2);
 }
 
@@ -1428,7 +1436,7 @@ ct_list_args(int top, int argc, char **argv)
 		else if (strcmp(argv[i], "-a") == 0)
 			all = 1;
 		else {
-			ct_usage();
+			ct_usage(top ? "top" : "list");
 			return (2);
 		}
 	if (all && vm_root("ct") != 0)
@@ -1448,7 +1456,7 @@ cmd_ct(int argc, char **argv)
 	int		 temp = 0, keep = 0;
 
 	if (argc < 2) {
-		ct_usage();
+		ct_usage(NULL);
 		return (2);
 	}
 	cmd = argv[1];
@@ -1512,7 +1520,7 @@ cmd_ct(int argc, char **argv)
 		argv++;
 	}
 	if (argc != 1) {
-		ct_usage();
+		ct_usage(cmd);
 		return (2);
 	}
 	if (!vm_name_ok(argv[0])) {
@@ -1553,7 +1561,7 @@ cmd_ct(int argc, char **argv)
 		    ct_rm(argv[0], keep));
 	if (strcmp(cmd, "pass") == 0)
 		return (ct_who() != 0 ? 1 : ct_pass(argv[0]));
-	ct_usage();
+	ct_usage(cmd);
 	return (2);
 }
 

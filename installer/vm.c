@@ -50,6 +50,7 @@
  * its writes are discarded; its service is sv.c's temporary one.
  */
 
+#include "installer/install.h"	/* usage_of */
 #include "installer/sv.h"
 #include "lib/libsession/beneath.h"
 #include "lib/libsession/net_nl.h"
@@ -86,23 +87,29 @@
 const struct sv_kind	vm_kind = { "vm", VM_DIR, VM_RUN, "/etc/sv",
     "/var/service", "/var/log", "/usr/local/bin/swmtool", 1, 0, vm_sock_ids };
 
+static const struct usage_line	vm_use[] = {
+	{ "start", "start [--temp] <name>" },
+	{ "stop", "stop <name>" },
+	{ "restart", "restart <name>" },
+	{ "console", "console <name>" },
+	{ "enable", "enable <name>" },
+	{ "disable", "disable <name>" },
+	{ "list", "list [-v]" },
+	{ "top", "top" },
+	{ "create", "create <name> <image> <size> [-s disk] "
+	    "[-n lan0 | vmnat0 | both] [-p]" },
+	{ "clone", "clone <src> <dst>" },
+	{ "rm", "rm <name> [-k]" },
+	{ "pass", "pass <name>" },
+	{ "port", "port <name> add | rm <proto:host:guest>" },
+	{ "image", "image list | rm <image> | build <image> ..." },
+};
+
+/* sub's usage line, or every sub's (usage_of). */
 static void
-vm_usage(void)
+vm_usage(const char *sub)
 {
-	fprintf(stderr, "usage: swmtool vm start [--temp] <name>\n"
-	    "       swmtool vm stop | restart | console <name>\n"
-	    "       swmtool vm enable | disable <name>\n"
-	    "       swmtool vm list [-v] | top\n"
-	    "       swmtool vm create <name> <image> <size> [-s disk]\n"
-	    "                         [-n lan0 | vmnat0 | both] [-p]\n"
-	    "       swmtool vm clone <src> <dst>\n"
-	    "       swmtool vm rm <name> [-k]\n"
-	    "       swmtool vm pass <name>\n"
-	    "       swmtool vm port <name> add | rm <proto:host:guest>\n"
-	    "       swmtool vm image list | rm <image>\n"
-	    "       swmtool vm image build void [--repo URL] [--dir DIR]\n"
-	    "       swmtool vm image build fedora-45 [--dir DIR]\n"
-	    "       swmtool vm image build openbsd-8.0 [--dir DIR]\n");
+	usage_of("vm", sub, vm_use, sizeof(vm_use) / sizeof(vm_use[0]));
 }
 
 /* qemu for this machine: qemu-system-<uname -m>. */
@@ -681,7 +688,7 @@ vm_create_args(int argc, char **argv)
 		else if (strcmp(argv[i], "-p") == 0 && !ask)
 			ask = 1;
 		else {
-			vm_usage();
+			vm_usage("create");
 			return (2);
 		}
 	}
@@ -729,7 +736,7 @@ cmd_vm(int argc, char **argv)
 	int		 temp = 0, keep = 0;
 
 	if (argc < 2) {
-		vm_usage();
+		vm_usage(NULL);
 		return (2);
 	}
 	cmd = argv[1];
@@ -801,7 +808,7 @@ cmd_vm(int argc, char **argv)
 	if (strcmp(cmd, "rm") == 0)
 		keep = vm_keep_arg(&argc, &argv);
 	if (argc != 1) {
-		vm_usage();
+		vm_usage(cmd);
 		return (2);
 	}
 	if (!vm_name_ok(argv[0])) {
@@ -826,6 +833,6 @@ cmd_vm(int argc, char **argv)
 		return (vm_rm(argv[0], keep));
 	if (strcmp(cmd, "pass") == 0)
 		return (vm_pass(argv[0]));
-	vm_usage();
+	vm_usage(cmd);
 	return (2);
 }

@@ -668,6 +668,19 @@ void	step_end(void);
 int	step_on(void);
 void	step_next(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void	step_fail(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+/*
+ * A command's usage, one line: of its subcommand sub, the line of t
+ * whose sub it is ("usage: swmtool <cmd> <line>"; cmd NULL, a top-level
+ * command's table, "usage: swmtool <line>"); sub NULL or none of
+ * t's, every sub of t, "usage: swmtool <cmd> <a|b|...> ...".  To stderr.
+ */
+struct usage_line {
+	const char	*sub;
+	const char	*line;	/* sub and its words */
+};
+void	usage_of(const char *cmd, const char *sub,
+	    const struct usage_line *t, size_t n);
 size_t	plan_steps(const struct plan *plan);
 
 /*

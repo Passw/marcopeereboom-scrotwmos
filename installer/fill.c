@@ -161,26 +161,30 @@ static int	copy_tree(const char *, const char *, uid_t);
 /* The most words xbps-install takes here: the base, every set, the apps. */
 #define FILL_ARGS_MAX		256
 
+static const struct usage_line	fill_use[] = {
+	{ "root", "root <repo> <own> <kernels> <session> <sets> <apps> "
+	    "<home|nohome> <lang> <mnt> [dark|light]" },
+	{ "byol", "byol <repo> <sets> <user> <keyboard> <tree> <mnt> "
+	    "[serial]" },
+	{ "check", "check <repo> <own> <root> <byol|root> <sets> <apps>" },
+	{ "byol-update", "byol-update <tree> <mnt>" },
+	{ "byol-generated", "byol-generated <mnt>" },
+	{ "byol-lan0", "byol-lan0 <mnt>" },
+	{ "byol-vmnat", "byol-vmnat <mnt>" },
+	{ "byol-vm-range", "byol-vm-range <mnt>" },
+	{ "byol-ct-user", "byol-ct-user <mnt>" },
+	{ "host", "host <dark|light>" },
+	{ "home", "home <uid> <mnt>" },
+	{ "share", "share <gid> <mnt>" },
+	{ "kernels", "kernels <kernels> <mnt>" },
+};
+
+/* sub's usage line, or every sub's (usage_of). */
 static void
-fill_usage(void)
+fill_usage(const char *sub)
 {
-	fprintf(stderr, "usage: swmtool fill root <repo> <own> <kernels> "
-	    "<session> <sets> <apps> <home|nohome> <lang> <mnt> "
-	    "[dark|light]\n"
-	    "       swmtool fill byol <repo> <sets> <user> <keyboard> <tree> "
-	    "<mnt> [serial]\n"
-	    "       swmtool fill check <repo> <own> <root> <byol|root> <sets> "
-	    "<apps>\n"
-	    "       swmtool fill byol-update <tree> <mnt>\n"
-	    "       swmtool fill byol-generated <mnt>\n"
-	    "       swmtool fill byol-lan0 <mnt>\n"
-	    "       swmtool fill byol-vmnat <mnt>\n"
-	    "       swmtool fill byol-vm-range <mnt>\n"
-	    "       swmtool fill byol-ct-user <mnt>\n"
-	    "       swmtool fill host <dark|light>\n"
-	    "       swmtool fill home <uid> <mnt>\n"
-	    "       swmtool fill share <gid> <mnt>\n"
-	    "       swmtool fill kernels <kernels> <mnt>\n");
+	usage_of("fill", sub, fill_use, sizeof(fill_use) /
+	    sizeof(fill_use[0]));
 }
 
 /* <mnt>/<rel> into buf; 0, or -1 when it does not fit. */
@@ -1003,7 +1007,7 @@ fill_root(int argc, char **argv)
 		dark = 0;
 	else if (argc != 10 && (argc != 11 || strcmp(argv[10], "dark") !=
 	    0)) {
-		fill_usage();
+		fill_usage(argv[0]);
 		return (2);
 	}
 	repo = argv[1];
@@ -1912,7 +1916,7 @@ fill_byol_generated(int argc, char **argv)
 	int	rootfd, rc = 1;
 
 	if (argc != 2 || argv[1][0] != '/') {
-		fill_usage();
+		fill_usage(argv[0]);
 		return (2);
 	}
 	if ((rootfd = open(argv[1], O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
@@ -2389,7 +2393,7 @@ fill_byol_update(int argc, char **argv)
 	int	 rootfd, d, rc = 1;
 
 	if (argc != 3 || argv[1][0] != '/' || argv[2][0] != '/') {
-		fill_usage();
+		fill_usage(argv[0]);
 		return (2);
 	}
 	if ((rootfd = open(argv[2], O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
@@ -2689,7 +2693,7 @@ fill_byol_lan0(int argc, char **argv)
 	int	rootfd, d, w, rc = 1, had = 0;
 
 	if (argc != 2 || argv[1][0] != '/') {
-		fill_usage();
+		fill_usage(argv[0]);
 		return (2);
 	}
 	if ((rootfd = open(argv[1], O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
@@ -2768,7 +2772,7 @@ fill_byol_vmnat(int argc, char **argv)
 	int				rootfd, d, rc = 0;
 
 	if (argc != 2 || argv[1][0] != '/') {
-		fill_usage();
+		fill_usage(argv[0]);
 		return (2);
 	}
 	if ((rootfd = open(argv[1], O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
@@ -2806,7 +2810,7 @@ fill_byol_vm_range(int argc, char **argv)
 	int	rootfd;
 
 	if (argc != 2 || argv[1][0] != '/') {
-		fill_usage();
+		fill_usage(argv[0]);
 		return (2);
 	}
 	if ((rootfd = open(argv[1], O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
@@ -2833,7 +2837,7 @@ fill_byol_ct_user(int argc, char **argv)
 	int		 rootfd, rc = 1;
 
 	if (argc != 2 || argv[1][0] != '/') {
-		fill_usage();
+		fill_usage(argv[0]);
 		return (2);
 	}
 	if ((rootfd = open(argv[1], O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
@@ -2884,7 +2888,7 @@ fill_check(int argc, char **argv)
 	int		 byol, rc;
 
 	if (argc != 7) {
-		fill_usage();
+		fill_usage(argv[0]);
 		return (2);
 	}
 	repo = argv[1];
@@ -2923,7 +2927,7 @@ fill_byol(int argc, char **argv)
 	int		 rootfd, rc = 1;
 
 	if (argc != 7 && argc != 8) {
-		fill_usage();
+		fill_usage(argv[0]);
 		return (2);
 	}
 	repo = argv[1];
@@ -3101,7 +3105,7 @@ fill_home(int argc, char **argv, int share)
 	int		 bad;
 
 	if (argc != 3) {
-		fill_usage();
+		fill_usage(argv[0]);
 		return (2);
 	}
 	errno = 0;
@@ -3142,7 +3146,7 @@ fill_host(const char *mode)
 	int	rootfd, px, rc;
 
 	if (strcmp(mode, "dark") != 0 && strcmp(mode, "light") != 0) {
-		fill_usage();
+		fill_usage("host");
 		return (2);
 	}
 	if ((rootfd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
@@ -3201,6 +3205,6 @@ cmd_fill(int argc, char **argv)
 	    strcmp(argv[1], "share") == 0))
 		return (fill_home(argc - 1, argv + 1,
 		    strcmp(argv[1], "share") == 0));
-	fill_usage();
+	fill_usage(argc >= 2 ? argv[1] : NULL);
 	return (2);
 }

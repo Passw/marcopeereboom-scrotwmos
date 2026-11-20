@@ -2044,9 +2044,7 @@ static void
 build_usage(void)
 {
 	fprintf(stderr, "usage: swmtool vm image build void [--repo URL] "
-	    "[--dir DIR]\n"
-	    "       swmtool vm image build fedora-45 [--dir DIR]\n"
-	    "       swmtool vm image build openbsd-8.0 [--dir DIR]\n");
+	    "[--dir DIR] | fedora-45 [--dir DIR] | openbsd-8.0 [--dir DIR]\n");
 }
 
 int

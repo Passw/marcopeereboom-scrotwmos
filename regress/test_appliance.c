@@ -1687,6 +1687,33 @@ logged_quiet(const char *log, const char *what)
 	return (log_holds(log, what, 0));
 }
 
+/*
+ * Is dir/<log>'s usage one line, from its "usage:" to its end, starting
+ * want, with no parentheses?  Said when not.
+ */
+static int
+usage_one(const char *log, const char *want)
+{
+	char		 p[600];
+	const char	*u, *nl;
+	uint8_t		*b;
+	size_t		 n;
+	int		 ok;
+
+	at(log, p, sizeof(p));
+	if ((b = slurp(p, &n)) == NULL)
+		return (0);
+	ok = (u = strstr((char *)b, "usage:")) != NULL &&
+	    strncmp(u, want, strlen(want)) == 0 &&
+	    (nl = strchr(u, '\n')) != NULL && nl[1] == '\0' &&
+	    strchr(u, '(') == NULL;
+	if (!ok)
+		printf("    %s: want one line '%s...', got: %s", log, want,
+		    (char *)b);
+	free(b);
+	return (ok);
+}
+
 /* Is dir/<log> free of every password?  A log never holds one. */
 static int
 log_secret_free(const char *log)
@@ -4866,7 +4893,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	av[9] = (char *)"htop";
 	av[10] = NULL;
 	ok = ok && run_log("lu1", NULL, NULL, av) == 2 &&
-	    logged("lu1", "usage: swmtool update-root") &&
+	    logged("lu1", "usage: swmtool update-root ") &&
 	    !logged_quiet("lu1", "swmtool add");
 	/*
 	 * A root an empty file (place world's, no copy on the place): made
@@ -8895,7 +8922,8 @@ add_session(char *espdev, const char *efi, const char *smnt,
 	av[10] = (char *)users[0];
 	av[11] = NULL;
 	ok = ok && run_log("las7", NULL, NULL, av) == 2 &&
-	    logged("las7", "usage: swmtool open") && no_mappers() &&
+	    logged("las7", "usage: swmtool open ") &&
+	    !logged_quiet("las7", "swmtool add") && no_mappers() &&
 	    access("/mnt/marco", F_OK) != 0;
 	av[1] = w_add;
 	av[2] = w_esp;
@@ -8916,7 +8944,8 @@ add_session(char *espdev, const char *efi, const char *smnt,
 	av[7] = (char *)"vm1";
 	av[9] = NULL;
 	ok = ok && run_log("las2", NULL, NULL, av) == 2 &&
-	    logged("las2", "usage: swmtool update-root");
+	    logged("las2", "usage: swmtool update-root ") &&
+	    !logged_quiet("las2", "swmtool add");
 	(void)unsetenv("SWM_EFI");
 	(void)unsetenv("SWM_STORE");
 	(void)unsetenv("SWM_XBPS");
@@ -13639,6 +13668,7 @@ swmtool_cli(struct built *b)
 		 */
 		{
 			char	nopw[600], rel[600], *uv[8], *dv[10];
+			char	*xv[5];
 			size_t	k;
 			int	left;
 
@@ -13686,9 +13716,15 @@ swmtool_cli(struct built *b)
 			TEST("swmtool update-boot: "
 			    "one release at most, or a "
 			    "usage");
+			xv[0] = uv[0];
+			xv[1] = (char *)"update";
+			xv[2] = (char *)"a";
+			xv[3] = (char *)"b";
+			xv[4] = NULL;
 			if (run_log("ulu", NULL, NULL, uv) == 2 &&
-			    logged("ulu", "usage: swmtool update") &&
-			    logged("ulu", "/opt/scrotwmos/release/dom0.signed"))
+			    usage_one("ulu", "usage: swmtool update-boot ") &&
+			    run_log("ulx", NULL, NULL, xv) == 2 &&
+			    usage_one("ulx", "usage: swmtool update ["))
 				PASS();
 			else
 				FAILM("taken");
@@ -13944,24 +13980,44 @@ swmtool_cli(struct built *b)
 			{
 				static const char *const	bad[] = { "-f",
 				    "a,b", "", "x;y" };
-				char	*aw[10], pf[600];
+				static const char *const	one[] = { "add",
+				    "update-root", "open", "close", "points",
+				    "unlock", "share" };
+				char	*aw[10], pf[600], uw[64];
 				size_t	 w;
 				int	 fd0, nul;
 
 				aw[0] = mine;
+				/*
+				 * Each command of add's, no word: its own
+				 * usage line alone, none of the others'.
+				 */
+				for (w = 0, ok = 1; ok && w < sizeof(one) /
+				    sizeof(one[0]); w++) {
+					aw[1] = (char *)one[w];
+					aw[2] = NULL;
+					(void)snprintf(uw, sizeof(uw),
+					    "usage: swmtool %s ", one[w]);
+					ok = run_log("ad8", NULL, NULL, aw) ==
+					    2 && usage_one("ad8", uw);
+				}
 				aw[1] = w_add;
 				aw[2] = (char *)"marco";
 				aw[3] = NULL;
-				ok = run_log("ad0", NULL, NULL, aw) == 2 &&
-				    logged("ad0", "usage: swmtool add");
+				ok = ok && run_log("ad0", NULL, NULL, aw) ==
+				    2 && logged("ad0", "usage: swmtool add ") &&
+				    !logged_quiet("ad0", "swmtool open");
 				/* open's and close's user: empty, refused. */
 				aw[2] = (char *)"";
 				aw[1] = (char *)"close";
 				ok = ok && run_log("ad6", NULL, NULL, aw) ==
-				    2 && logged("ad6", "swmtool close <user>");
+				    2 && logged("ad6",
+				    "usage: swmtool close <user>\n");
 				aw[1] = (char *)"open";
 				ok = ok && run_log("ad7", NULL, NULL, aw) ==
-				    2 && logged("ad7", "usage: swmtool open");
+				    2 && logged("ad7",
+				    "usage: swmtool open ") &&
+				    !logged_quiet("ad7", "swmtool close");
 				/* unlock with no user: its usage alone. */
 				aw[1] = (char *)"unlock";
 				aw[2] = NULL;
@@ -13970,6 +14026,16 @@ swmtool_cli(struct built *b)
 				    "unlock") && !logged_quiet("ad8",
 				    "swmtool add") &&
 				    !logged_quiet("ad8", "swmtool share");
+				/* Past --point's shift: still open's line. */
+				aw[1] = (char *)"open";
+				aw[2] = w_point;
+				aw[3] = (char *)"1";
+				aw[4] = (char *)"--session";
+				aw[5] = (char *)"vm1";
+				aw[6] = (char *)"marco";
+				aw[7] = NULL;
+				ok = ok && run_log("ad9", NULL, NULL, aw) ==
+				    2 && logged("ad9", "usage: swmtool open ");
 				aw[1] = w_add;
 				aw[2] = (char *)"marco";
 				aw[3] = (char *)"htop";
@@ -14067,6 +14133,70 @@ swmtool_cli(struct built *b)
 				PASS();
 			else
 				FAILM("LUKS or password before byol's ESP");
+
+			/*
+			 * A dispatcher with no subcommand, or a bad one: one
+			 * line of its subcommands; a bad word of a known one:
+			 * that one's line alone.  No parentheses.
+			 */
+			TEST("swmtool vm, ct, preboot, fill, place, firmware, "
+			    "totp: one usage line");
+			{
+				static const char *const	uw[][4] = {
+				    { "preboot", NULL, NULL,
+				    "usage: swmtool preboot "
+				    "make|passwd|tpm ..." },
+				    { "preboot", "bogus", NULL,
+				    "usage: swmtool preboot "
+				    "make|passwd|tpm ..." },
+				    { "preboot", "tpm", NULL,
+				    "usage: swmtool preboot tpm on " },
+				    { "preboot", "tpm", "bogus",
+				    "usage: swmtool preboot tpm on " },
+				    { "vm", NULL, NULL,
+				    "usage: swmtool vm start|stop|" },
+				    { "vm", "image", "bogus",
+				    "usage: swmtool vm image list " },
+				    { "ct", NULL, NULL,
+				    "usage: swmtool ct start|stop|" },
+				    { "ct", "list", "-x",
+				    "usage: swmtool ct list [-v] [-a]" },
+				    { "fill", NULL, NULL,
+				    "usage: swmtool fill root|byol|" },
+				    { "fill", "byol-lan0", NULL,
+				    "usage: swmtool fill byol-lan0 <mnt>" },
+				    { "place", NULL, NULL,
+				    "usage: swmtool place init|show|" },
+				    { "place", "show", NULL,
+				    "usage: swmtool place show " },
+				    { "firmware", "bogus", NULL,
+				    "usage: swmtool firmware "
+				    "scan|refresh ..." },
+				    { "totp", NULL, NULL,
+				    "usage: swmtool totp on | off " } };
+				char	*uv2[5];
+				size_t	 w;
+
+				uv2[0] = mine;
+				for (w = 0, ok = 1; ok && w < sizeof(uw) /
+				    sizeof(uw[0]); w++) {
+					uv2[1] = (char *)uw[w][0];
+					uv2[2] = (char *)uw[w][1];
+					uv2[3] = uw[w][1] != NULL ?
+					    (char *)uw[w][2] : NULL;
+					uv2[4] = NULL;
+					/* tpm's words past its root check. */
+					if (strcmp(uw[w][0], "preboot") == 0 &&
+					    uv2[3] != NULL && geteuid() != 0)
+						continue;
+					ok = run_log("us0", NULL, NULL, uv2) ==
+					    2 && usage_one("us0", uw[w][3]);
+				}
+			}
+			if (ok)
+				PASS();
+			else
+				FAILM("several lines, or not the subcommand's");
 		}
 	}
 }
