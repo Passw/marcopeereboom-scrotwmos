@@ -4733,8 +4733,9 @@ tt_free(struct tt *t)
 int
 tt_home_add(struct tt *t, const struct tt_dev *d)
 {
-	struct tt_home	*h;
-	int		 n;
+	struct keys_place_rec	*r;
+	struct tt_home		*h;
+	int			 n;
 
 	if (t == NULL || d->slot < 0 || d->slot >= TT_IMAGES)
 		return (-1);
@@ -4765,6 +4766,15 @@ tt_home_add(struct tt *t, const struct tt_dev *d)
 	tt_seen_drop(t, h->dir);	/* running: its record moves */
 	if (t->host.adopt(t->host.arg, h->dfd, h->dir, h->label) != 0)
 		warnx("monitor: points: a home's old points not all moved");
+	/*
+	 * Its place from its record, for a status before any job: a host
+	 * that runs one only when asked (on_demand) may never run one.
+	 */
+	if ((r = tt_record_scratch(t)) != NULL) {
+		if (monitor_place_record(t, h, h->dfd, r) != 0)
+			h->place.kind = 0;	/* none, or not opening */
+		explicit_bzero(r, sizeof(*r));
+	}
 	/* Its directory made, its old points moved: the one time back. */
 	tt_store_put(t);
 	h->dc = *d->dc;
