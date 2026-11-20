@@ -2523,24 +2523,44 @@ monitor_place_finish(struct tt *t)
 	monitor_place_merge(t, &o);
 }
 
+/* The re-wrap's copy holds any world password: the two bounds agree. */
+_Static_assert(KEYS_WORLD_PASS_MAX <= KEYS_PLACE_PASS_MAX,
+    "a world's password does not fit the re-wrap's copy");
+
 /*
  * The re-wrap child: the job's keys, home key, label and password, its
  * answer at 3, nothing else of the monitor's.  Its one exit wipes them,
  * and the password and the screen hash sh: its copies of the monitor's.
+ * A locked host's (locked) locks its own memory.
  */
 static pid_t
-monitor_rewrap_fork(struct keys_place *p, char *pass, uint8_t *sh, int ch)
+monitor_rewrap_fork(struct keys_place *p, char *pass, uint8_t *sh, int ch,
+    int locked)
 {
 	struct monitor_rewrap_out	o;
+	char				pw[KEYS_PLACE_PASS_MAX + 1];
 	pid_t				pid;
 	int				rc = 1;
 
-	if ((pid = fork()) != 0)
+	/*
+	 * The password on this stack, which the child has: pass may be on a
+	 * secret's page (byol's ttd: WIPEONFORK), which it has zeroed.
+	 */
+	if (strlcpy(pw, pass, sizeof(pw)) >= sizeof(pw)) {
+		explicit_bzero(pw, sizeof(pw));
+		return (-1);			/* never a password cut short */
+	}
+	if ((pid = fork()) != 0) {
+		explicit_bzero(pw, sizeof(pw));
 		return (pid);
+	}
+	/* A fork holds no lock: a locked host's child locks its own. */
+	if (locked)
+		(void)mlockall(MCL_CURRENT | MCL_FUTURE);
 	memset(&o, 0, sizeof(o));
 	/* D19 overturned: the old password's manifests revoked. */
 	if (tt_fds_place(&ch, 1) == 0 && keys_place_rotate(p) == 0 &&
-	    keys_place_header(p, pass, o.hdr, sizeof(o.hdr)) == sizeof(o.hdr)) {
+	    keys_place_header(p, pw, o.hdr, sizeof(o.hdr)) == sizeof(o.hdr)) {
 		memcpy(o.master, p->master, sizeof(o.master));
 		memcpy(o.manifest, p->manifest, sizeof(o.manifest));
 		memcpy(o.names, p->names, sizeof(o.names));
@@ -2548,7 +2568,8 @@ monitor_rewrap_fork(struct keys_place *p, char *pass, uint8_t *sh, int ch)
 		rc = write_exact(PLACE_FD_CH, &o, sizeof(o), NULL) == 0 ? 0 : 1;
 	}
 	explicit_bzero(p, sizeof(*p));
-	explicit_bzero(pass, strlen(pass));
+	explicit_bzero(pass, strlen(pass));	/* its copy of the caller's */
+	explicit_bzero(pw, sizeof(pw));
 	explicit_bzero(sh, KEYS_SCREEN_HASH_LEN);
 	explicit_bzero(&o, sizeof(o));
 	_exit(rc);
@@ -2584,7 +2605,7 @@ monitor_rewrap_home(struct tt *t, struct tt_home *ms, struct tt_rewrap *w,
 	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cv) != 0 ||
 	    fcntl(cv[0], F_SETFL, O_NONBLOCK) != 0)
 		goto out;
-	if ((pid = monitor_rewrap_fork(&p, pass, sh, cv[1])) < 0) {
+	if ((pid = monitor_rewrap_fork(&p, pass, sh, cv[1], t->host.locked)) < 0) {
 		warn("monitor: place: the re-wrap's fork");
 		goto out;
 	}
@@ -4124,21 +4145,32 @@ monitor_tm_write(struct tt *t, struct tt_home *h, uint32_t tm)
  */
 static pid_t
 monitor_place_keys_fork(char *pass, uint8_t *home, const char *label,
-    int kfd, int ch)
+    int kfd, int ch, int locked)
 {
 	struct place_made	m;
+	char			pw[KEYS_PLACE_PASS_MAX + 1];
 	pid_t			pid;
 	int			src[2] = { ch, kfd }, rc = 1;
 
-	if ((pid = fork()) != 0)
+	/* The password on this stack, as the re-wrap's (WIPEONFORK). */
+	if (strlcpy(pw, pass, sizeof(pw)) >= sizeof(pw)) {
+		explicit_bzero(pw, sizeof(pw));
+		return (-1);
+	}
+	if ((pid = fork()) != 0) {
+		explicit_bzero(pw, sizeof(pw));
 		return (pid);
+	}
+	if (locked)
+		(void)mlockall(MCL_CURRENT | MCL_FUTURE);
 	memset(&m, 0, sizeof(m));
 	if (tt_fds_place(src, 2) == 0) {
-		(void)place_make_child(PLACE_FD_BUS, PLACE_FD_CH, pass, home,
+		(void)place_make_child(PLACE_FD_BUS, PLACE_FD_CH, pw, home,
 		    label, &m);
 		rc = 0;
 	}
-	explicit_bzero(pass, strlen(pass));
+	explicit_bzero(pass, strlen(pass));	/* its copy of the caller's */
+	explicit_bzero(pw, sizeof(pw));
 	explicit_bzero(home, KEYS_HOME_KEY_LEN);
 	explicit_bzero(&m, sizeof(m));
 	_exit(rc);
@@ -4197,7 +4229,7 @@ monitor_place_keys_start(struct tt *t, const struct tt_home *h, char *pass,
 	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cm) != 0 ||
 	    fcntl(cm[0], F_SETFL, O_NONBLOCK) != 0 ||
 	    (pid = monitor_place_keys_fork(pass, home, h->label, kv[1],
-	    cm[1])) < 0)
+	    cm[1], t->host.locked)) < 0)
 		*why = "no key child for it";
 	explicit_bzero(home, sizeof(home));
 	if (pid >= 0) {

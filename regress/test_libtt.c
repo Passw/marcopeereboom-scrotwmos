@@ -39,6 +39,7 @@
 #include "lib/libsession/mon_points.h"
 #include "lib/libsession/mon_tm.h"	/* TM_NET_* */
 
+#include <sys/mman.h>
 #include <sys/ptrace.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -228,7 +229,7 @@ pw(const char *s)
 static int
 rewrap_traced(struct tt *t, const char *want, const char *master, int *wst)
 {
-	char	pass[64];
+	char	*pass;
 	pid_t	w, pid;
 	int	st, sig, n, seen = -1;
 
@@ -239,9 +240,18 @@ rewrap_traced(struct tt *t, const char *want, const char *master, int *wst)
 		if (ptrace(PTRACE_TRACEME, 0, NULL, NULL) != 0 ||
 		    raise(SIGSTOP) != 0)
 			_exit(2);
-		(void)strlcpy(pass, want, sizeof(pass));
+		/*
+		 * The password on a page no child has (MADV_WIPEONFORK), as
+		 * byol's ttd keeps a client's (tt_byol_secret): the re-wrap
+		 * child takes its own copy, or wraps under an empty one.
+		 */
+		if ((pass = mmap(NULL, 64, PROT_READ | PROT_WRITE,
+		    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) == MAP_FAILED ||
+		    madvise(pass, 64, MADV_WIPEONFORK) != 0)
+			_exit(2);
+		(void)strlcpy(pass, want, 64);
 		tt_unlock(t, pass);
-		explicit_bzero(pass, sizeof(pass));
+		explicit_bzero(pass, 64);
 		for (n = 0; child_end(t) == 0; n++)
 			;
 		_exit(n > 0 ? 0 : 1);
@@ -292,7 +302,7 @@ main(void)
 	int				 n;
 	char				 pass[8] = "";
 
-	tally_plan(75);
+	tally_plan(76);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	fh_store = store;
 	if (mkdtemp(store) == NULL || (t = tt_new(&fh, 1)) == NULL) {
@@ -747,12 +757,15 @@ main(void)
 	 * v's place's record, its own here, its master known, its header
 	 * under another password than an unlock gives: the re-wrap child,
 	 * followed to its exit, holds neither the password nor that master;
-	 * the record pending, the old master kept, the next generation.
+	 * the record pending, the old master kept, the next generation; its
+	 * new header opens by the password, the caller's on a WIPEONFORK
+	 * page.
 	 */
 	{
 		static struct keys_place_rec	rw;
 		static const char		mk[] =
 		    "re-wrap's place master, 32 bytes";
+		struct keys_place		q;
 		uint64_t			gen;
 		int				ok, seen, wst = -1;
 
@@ -780,6 +793,11 @@ main(void)
 		    sizeof(rw.old)) == 0;
 		tally_check(ok, "its record pending: the old master kept, the "
 		    "next generation");
+		tally_check(ok && keys_place_open(rw.hdr, sizeof(rw.hdr),
+		    "a new unlock pass", NULL, &q) == 0,
+		    "its new header opens by the password, which the caller "
+		    "held on a WIPEONFORK page");
+		explicit_bzero(&q, sizeof(q));
 		fh_screen_on = 0;
 		fh_image_on = 0;
 		explicit_bzero(&rw, sizeof(rw));
