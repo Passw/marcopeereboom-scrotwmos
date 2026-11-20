@@ -155,6 +155,7 @@
 #endif
 
 #include "lib/libkeys/keys.h"	/* KEYS_PHRASE_WORDS */
+#include "lib/libsession/session.h"	/* TTVM_NAME */
 #include "regress/e2e.h"
 #include "regress/netplace.h"
 #include "regress/tally.h"
@@ -1547,7 +1548,7 @@ f7_why(char *why, size_t len)
 		return;
 	}
 	a = strstr(t, ": accept: yes");
-	v = strstr(t, "session place.backup: kernel");
+	v = strstr(t, "session " TTVM_NAME ": kernel");
 	if (a == NULL || v == NULL || v < a)
 		(void)snprintf(why, len, "a ttvm before F7's accept: the "
 		    "place was let in without it");
@@ -2473,7 +2474,7 @@ main(int argc, char *argv[])
 	else {
 		boot(9, DECOY, pass3, "session decoy: handshake ok", 0,
 		    (const char *[]){ "--wait", "30", "--powerdown", NULL },
-		    NULL, (const char *[]){ "session place.backup",
+		    NULL, (const char *[]){ "session " TTVM_NAME,
 		    "monitor: place:", NULL });
 		if (place_sum(s1, sizeof(s1)) != 0 || strcmp(s0, s1) != 0)
 			say(&boots[9], "the place's bytes changed under the "
@@ -2887,7 +2888,7 @@ nfs_leg:
 		    NULL },
 		    (const char *[]){ "monitor: points: a point taken",
 		    "monitor: place: no network for ttvm", NULL },
-		    (const char *[]){ "not there", "session place.backup:",
+		    (const char *[]){ "not there", "session " TTVM_NAME ":",
 		    "monitor: place: copied", NULL });
 	else
 		say(&boots[19], "not reached: the rig not up");

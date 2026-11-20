@@ -3829,7 +3829,8 @@ appliance-tools: $(B)/qemu_console $(B)/qmp $(B)/handoff_scan \
 # place (doc/design-timemachine-place.md, "Tests"): ten boots of a copy
 # of the disk the install proof laid down, run by mk/proof.mk
 # (make check-appliance) as root.
-$(B)/test_travel: netplace.c $(RO)/e2e.o $(LIBCOMPAT) netplace.h
+$(B)/test_travel: netplace.c $(RO)/e2e.o $(LIBCOMPAT) netplace.h \
+    ../lib/libsession/session.h
 $(B)/test_travel: private CFLAGS += -DREGRESS_DIR=\"$(CURDIR)\"
 $(B)/test_travel: | $(B)/qemu_console $(B)/keys_open_disk $(B)/dhcp_serve $(B)/swmtool-proof
 
