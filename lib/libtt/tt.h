@@ -43,6 +43,11 @@ struct tt_host {
 	 * fork does not carry.
 	 */
 	int			locked;
+	/*
+	 * 1: no point on the hour and no copy unasked: the bare tt, whose
+	 * run asks for them (tt take, tt copy); a daemon's 0.
+	 */
+	int			on_demand;
 	uint64_t		(*now_ms)(void *);
 	int			(*clock_synced)(void *);
 	int			(*quitting)(void *);

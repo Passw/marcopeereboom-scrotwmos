@@ -79,6 +79,8 @@ int	backup_vm_done(struct backup_vm *vm);
 void	backup_vm_kill(struct backup_vm *vm);
 /* The bus of a VM the caller launched: for the monitor's. */
 int	backup_vm_attach(struct backup_vm *vm, int bus);
+/* The whole disk fd is, its name under /sys/block, into out.  0, or -1. */
+int	backup_disk_name(int fd, char *out, size_t len);
 /*
  * byol's place agent (ttd-place, case
  * 9), run on the box where dom0 boots its ttvm: prog exec'd on the

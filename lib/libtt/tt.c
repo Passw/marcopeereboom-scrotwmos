@@ -1376,6 +1376,9 @@ monitor_points_home(struct tt *t, struct tt_home *ms, time_t hour)
 		monitor_points_drop(t, ms, "points = 0", 0);
 		return (1);
 	}
+	/* A host whose points are asked (tt_host on_demand): none hourly. */
+	if (t->host.on_demand)
+		return (0);
 	/* A VM's disk is mapped, never mounted in dom0: due while mapped. */
 	if (t->points_noreflink || !tt_point_due(ms, ms->pt_hour, hour))
 		return (0);
@@ -2639,7 +2642,7 @@ monitor_place_tick(struct tt *t)
 		return;
 	}
 	if (tt_quitting(t) || !tt_store_timed(t) || t->point.pid != -1 ||
-	    t->place.vmm != -1 || t->opener.pid != -1)
+	    t->place.vmm != -1 || t->opener.pid != -1 || t->host.on_demand)
 		return;
 	/*
 	 * The sessions' in turn, then the share's, only when none of theirs

@@ -1441,7 +1441,8 @@ static const char	byol_sudoers[] = "%wheel ALL=(ALL:ALL) ALL\n";
 static const char *const	byol_links[][2] = {
 	{ "swm-wl", "build/bin/swm-wl/swm-wl" },
 	{ "scrotwmctl", "build/bin/scrotwmctl/scrotwmctl" },
-	{ "swmtool", "build/static/swmtool" }
+	{ "swmtool", "build/static/swmtool" },
+	{ "tt", "build/bin/tt/tt" }
 };
 
 /* A link name -> to in rel under rootfd, replacing one there.  0, or -1. */

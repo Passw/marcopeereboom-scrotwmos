@@ -1,0 +1,245 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * child.c -- the place child (child.h).  Its job comes on ctl, one
+ * message: the place disk's name under /sys/block ("" a network place's)
+ * and its rights, the bus and the point (none: no source).  An end of
+ * ctl with no job ends it.
+ */
+
+#include "lib/libtt/child.h"
+#include "lib/libtt/agent.h"
+#include "lib/libtt/serve.h"
+#include "lib/libsession/backup_vm.h"	/* backup_disk_name */
+#include "lib/libcompat/closefrom.h"
+
+#include <sys/mman.h>
+#include <sys/mount.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#define CHILD_MNT	"/run/swm-place"
+#define CHILD_DISK	32
+
+static char	child_disk[CHILD_DISK];
+static int	child_point = -1;
+
+static int
+child_disk_name(char *out, size_t len)
+{
+	if (child_disk[0] == '\0' ||
+	    (size_t)snprintf(out, len, "%s", child_disk) >= len)
+		return (-1);
+	return (0);
+}
+
+/* The job's point, a copy's source, once; none: OK, no source. */
+static unsigned
+child_point_fd(int *src)
+{
+	*src = child_point;
+	child_point = -1;
+	return (BACKUP_OK);
+}
+
+static const struct agent_host	child_host = {
+	.mnt = CHILD_MNT,
+	.disk = child_disk_name,
+	.point = child_point_fd,
+};
+
+/* The job off ctl: the disk's name, the bus, the point.  The bus, or -1. */
+static int
+child_take(int ctl)
+{
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(2 * sizeof(int))];
+	}		 c;
+	struct msghdr	 m;
+	struct iovec	 v;
+	struct cmsghdr	*h;
+	int		 fds[2] = { -1, -1 };
+	ssize_t		 n;
+	size_t		 nfd;
+
+	memset(&m, 0, sizeof(m));
+	memset(&c, 0, sizeof(c));
+	v.iov_base = child_disk;
+	v.iov_len = sizeof(child_disk) - 1;
+	m.msg_iov = &v;
+	m.msg_iovlen = 1;
+	m.msg_control = c.b;
+	m.msg_controllen = sizeof(c.b);
+	while ((n = recvmsg(ctl, &m, MSG_CMSG_CLOEXEC)) < 0 && errno == EINTR)
+		;
+	if (n <= 0 || (m.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) ||
+	    (h = CMSG_FIRSTHDR(&m)) == NULL || h->cmsg_level != SOL_SOCKET ||
+	    h->cmsg_type != SCM_RIGHTS || h->cmsg_len < CMSG_LEN(sizeof(int)))
+		return (-1);
+	nfd = (h->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+	memcpy(fds, CMSG_DATA(h), (nfd > 2 ? 2 : nfd) * sizeof(int));
+	child_disk[n] = '\0';
+	child_disk[strcspn(child_disk, "\n")] = '\0';
+	child_point = fds[1];
+	return (fds[0]);
+}
+
+/* The child's body: no return. */
+static void
+child_run(int ctl)
+{
+	int	bus;
+
+	/* Nothing of the host's but its job's way in, at 3. */
+	if (ctl != 3 && dup2(ctl, 3) != 3)
+		_exit(1);
+	ctl = 3;
+	closefrom(4);
+	(void)signal(SIGTERM, SIG_DFL);
+	(void)signal(SIGINT, SIG_DFL);
+	(void)signal(SIGPIPE, SIG_DFL);
+	/* An SMB account's password passes by: no swap, no core of it. */
+	if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0 ||
+	    prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 ||
+	    prctl(PR_SET_PDEATHSIG, SIGKILL) != 0) {
+		warn("place child: its memory");
+		_exit(1);
+	}
+	if ((bus = child_take(ctl)) < 0)
+		_exit(0);
+	(void)close(ctl);
+	if (unshare(CLONE_NEWNS) != 0 ||
+	    mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) {
+		warn("place child: a mount namespace");
+		_exit(1);
+	}
+	serve(bus, &child_host);
+	/* The unmount writes the place's file system out. */
+	agent_unmount(&child_host);
+	_exit(0);
+}
+
+int
+tt_child_fork(struct tt_child *c)
+{
+	int	sv[2];
+
+	c->pid = -1;
+	c->ctl = -1;
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
+		warn("place child: socketpair");
+		return (-1);
+	}
+	if ((c->pid = fork()) == 0) {
+		(void)close(sv[0]);
+		child_run(sv[1]);
+	}
+	(void)close(sv[1]);
+	if (c->pid == -1) {
+		warn("place child: fork");
+		(void)close(sv[0]);
+		return (-1);
+	}
+	c->ctl = sv[0];
+	return (0);
+}
+
+pid_t
+tt_child_job(struct tt_child *c, int dfd, int pfd, int *bus)
+{
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(2 * sizeof(int))];
+	}		 cm;
+	struct msghdr	 m;
+	struct iovec	 v;
+	struct cmsghdr	*h;
+	char		 disk[CHILD_DISK] = "";
+	char		 nl[] = "\n";
+	int		 sv[2], fds[2], nfd;
+	pid_t		 pid;
+	ssize_t		 n;
+
+	*bus = -1;
+	if (c->ctl < 0) {
+		warnx("place child: one job a run: run tt again");
+		return (-1);
+	}
+	if (dfd >= 0 && backup_disk_name(dfd, disk, sizeof(disk)) != 0) {
+		warnx("place child: the place's disk not named");
+		return (-1);
+	}
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
+		warn("place child: its bus");
+		return (-1);
+	}
+	fds[0] = sv[1];
+	fds[1] = pfd;
+	nfd = pfd >= 0 ? 2 : 1;
+	memset(&m, 0, sizeof(m));
+	memset(&cm, 0, sizeof(cm));
+	/* One byte at least: a job with no disk is not an EOF. */
+	v.iov_base = disk[0] != '\0' ? disk : nl;
+	v.iov_len = disk[0] != '\0' ? strlen(disk) : 1;
+	m.msg_iov = &v;
+	m.msg_iovlen = 1;
+	m.msg_control = cm.b;
+	m.msg_controllen = CMSG_SPACE(nfd * sizeof(int));
+	h = CMSG_FIRSTHDR(&m);
+	h->cmsg_level = SOL_SOCKET;
+	h->cmsg_type = SCM_RIGHTS;
+	h->cmsg_len = CMSG_LEN(nfd * sizeof(int));
+	memcpy(CMSG_DATA(h), fds, nfd * sizeof(int));
+	while ((n = sendmsg(c->ctl, &m, MSG_NOSIGNAL)) < 0 && errno == EINTR)
+		;
+	(void)close(sv[1]);
+	(void)close(c->ctl);
+	c->ctl = -1;
+	pid = c->pid;
+	c->pid = -1;
+	if (n < 0) {
+		warn("place child: its job");
+		(void)close(sv[0]);
+		(void)kill(pid, SIGKILL);
+		(void)waitpid(pid, NULL, 0);
+		return (-1);
+	}
+	*bus = sv[0];
+	return (pid);
+}
+
+void
+tt_child_end(struct tt_child *c)
+{
+	if (c->ctl >= 0)
+		(void)close(c->ctl);
+	c->ctl = -1;
+	if (c->pid > 0)
+		(void)waitpid(c->pid, NULL, 0);
+	c->pid = -1;
+}

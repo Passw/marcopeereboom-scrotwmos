@@ -3694,7 +3694,8 @@ check-backup-vm: $(B)/runbox $(B)/test_backup_vm $(B)/test_place_tool $(B)/test_
 check-ttd-net-nfs check-ttd-net-smb: check-ttd-net-%: $(B)/runbox \
     $(B)/netplace_run $(NP)/base.qcow2 test_ttd.sh tally.sh \
     $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/ttd/ttd \
-    $(BUILDDIR)/bin/ttd/ttd-place $(BUILDDIR)/bin/swm-exchange/swm-exchange \
+    $(BUILDDIR)/bin/ttd/ttd-place $(BUILDDIR)/bin/tt/tt \
+    $(BUILDDIR)/bin/swm-exchange/swm-exchange \
     $(BUILDDIR)/vmm/swm-vmm $(BUILDDIR)/kernel/index \
     | $(B)/ttdnet-%
 	@echo "=== Running byol's $* place (test_ttd.sh $*) ==="
@@ -4117,11 +4118,11 @@ $(ROOT_OK)/test_dom0_totp: $(B)/runbox test_dom0_totp.sh tally.sh \
 	@touch $@
 
 # ttd, byol's time travel, on a store swmtool store make makes, its root
-# mapped as a byol's (doc/design-byol-timetravel.md); ttd is made by the
-# top make (check-root.needs).
+# mapped as a byol's (doc/design-byol-timetravel.md); ttd and the bare
+# tt beside it are made by the top make (check-root.needs).
 $(ROOT_OK)/test_ttd: $(B)/runbox test_ttd.sh tally.sh \
     $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/ttd/ttd \
-    $(BUILDDIR)/bin/ttd/ttd-place \
+    $(BUILDDIR)/bin/ttd/ttd-place $(BUILDDIR)/bin/tt/tt \
     $(BUILDDIR)/bin/swm-exchange/swm-exchange | $(ROOT_OK)
 	@echo "=== Running ttd, byol's time travel, on a store (root) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_ttd.sh $(BUILDDIR)

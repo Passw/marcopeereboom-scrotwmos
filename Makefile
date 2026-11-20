@@ -22,7 +22,7 @@ include $(CURDIR)/mk/cc.mk
 # Rootfs for the container/ns suites; override for a nonstandard path.
 ROOTFS ?= $(HOME)/scrotwmos-root
 
-all: libcompat libswm libbus libsession libtt libkeys swm-x11 swm-wl swm-web scrotwmd scrotwmctl swmtool ttd swm-exchange
+all: libcompat libswm libbus libsession libtt libkeys swm-x11 swm-wl swm-web scrotwmd scrotwmctl swmtool ttd tt swm-exchange
 
 # The build's version, $(VERSION_FILE).
 include $(CURDIR)/mk/version.mk
@@ -56,6 +56,7 @@ SCROTWMD_BIN = $(BUILDDIR)/bin/scrotwmd/scrotwmd
 SCROTWMCTL_BIN = $(BUILDDIR)/bin/scrotwmctl/scrotwmctl
 TTD_BIN = $(BUILDDIR)/bin/ttd/ttd
 TTD_PLACE_BIN = $(BUILDDIR)/bin/ttd/ttd-place
+TT_BIN = $(BUILDDIR)/bin/tt/tt
 EXCHANGE_BIN = $(BUILDDIR)/bin/swm-exchange/swm-exchange
 NTP_BIN = $(BUILDDIR)/bin/swm-ntp/swm-ntp
 SWMTT_BIN = $(BUILDDIR)/bin/swm-tt/swm-tt
@@ -147,6 +148,10 @@ $(TTD_BIN) $(TTD_PLACE_BIN) &: $(LIBTT_A) $(LIBSESSION_A) $(LIBKEYS_A) \
     $(LIBCOMPAT_A) FORCE
 	cd bin/ttd && $(MAKE) BUILDDIR=$(BUILDDIR)
 ttd: $(TTD_BIN) $(TTD_PLACE_BIN)
+# tt, the same host bare: no daemon, no VM.
+$(TT_BIN): $(LIBTT_A) $(LIBSESSION_A) $(LIBKEYS_A) $(LIBCOMPAT_A) FORCE
+	cd bin/tt && $(MAKE) BUILDDIR=$(BUILDDIR)
+tt: $(TT_BIN)
 
 # byol's rollback at boot, in the initramfs (bin/swm-exchange).
 $(EXCHANGE_BIN): FORCE
@@ -257,7 +262,7 @@ check-seat.needs = swm-wl libsession libcompat
 # pin, made again when the key changes.  The byol legs (test_byol_totp
 # and the rest) lay the stubs on the TEST key (TEST_STUBS).
 check-root.needs = libswm libbus libsession libcompat libkeys agent \
-    swm-ntp swm-wl scrotwmd swmtool ttd swm-exchange musl-dom0 $(TTVM) \
+    swm-ntp swm-wl scrotwmd swmtool ttd tt swm-exchange musl-dom0 $(TTVM) \
     $(TEST_STUBS)
 
 # The guest agent: scrotwmd, static, linked in the musl root against
@@ -972,8 +977,8 @@ vmm: $(VMM_BIN)
 # ttvm on its signed image: a place's copies over its bus
 # (regress/test_backup_vm.c).  KVM, as the build user.
 TTVM = vmm swm-tt $(call KDONE,ttvm)
-check-backup-vm.needs = libcompat libsession libkeys swmtool ttd swm-exchange \
-    $(TTVM)
+check-backup-vm.needs = libcompat libsession libkeys swmtool ttd tt \
+    swm-exchange $(TTVM)
 
 # Time travel over 92 simulated days (regress/test_months.c): some
 # six hours unpaced, so not in check-all; a test box's nightly, named in
@@ -2673,7 +2678,7 @@ RELEASE_FILES = $(REL)/swmstub.efi $(REL)/swmstub.signed $(REL)/keymaps/.made \
 # worlds' repo packs byol's scrotwmd and swmtool.
 REL_BINS = $(addprefix $(REL)/byol/build/,bin/swm-wl/swm-wl \
 	bin/scrotwmctl/scrotwmctl bin/scrotwmd/scrotwmd bin/ttd/ttd \
-	bin/ttd/ttd-place \
+	bin/ttd/ttd-place bin/tt/tt \
 	bin/swm-exchange/swm-exchange \
 	static/swmtool \
 	vmm/swm-vmm vmm-gfx/vmm-gfx) \
@@ -3261,4 +3266,4 @@ guestrd: $(if $(GUESTRD_AGENT),,$(BUILDDIR)/agent/scrotwmd)
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-vm-switch-nics check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libtt libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool ttd swm-exchange clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files media-stamps release-files release-stamps pkg-font-stamp swm-tt
+.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-vm-switch-nics check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libtt libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool ttd tt swm-exchange clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files media-stamps release-files release-stamps pkg-font-stamp swm-tt

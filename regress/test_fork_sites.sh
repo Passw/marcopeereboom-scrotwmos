@@ -65,6 +65,7 @@ lib/libtt/tt.c|monitor_list_fork|1|the list child|tt_fds_place|closefrom|
 lib/libtt/tt.c|monitor_look_fork|1|the look child|tt_fds_place|closefrom|
 lib/libtt/tt.c|monitor_rewrap_fork|1|the re-wrap child|tt_fds_place|closefrom|
 lib/libtt/tt.c|monitor_place_keys_fork|1|the make's key child|tt_fds_place|closefrom|
+lib/libtt/child.c|tt_child_fork|1|the bare tt's place child|child_run|closefrom|
 lib/libsession/backup_vm.c|start|1|ttvm's swm-vmm|start|closefrom|
 lib/libsession/backup_vm.c|backup_agent_spawn|1|byol's place agent, ttd-place|backup_agent_spawn|closefrom|"
 

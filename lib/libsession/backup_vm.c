@@ -625,8 +625,7 @@ backup_vm_publish(struct backup_vm *vm, const char *name, const char *part)
 	    &extra, 0));
 }
 
-/* The whole disk fd is, its name under /sys/block, into out.  0, or -1. */
-static int
+int
 backup_disk_name(int fd, char *out, size_t len)
 {
 	struct stat	 st;

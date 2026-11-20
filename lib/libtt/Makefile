@@ -15,19 +15,21 @@
 #
 
 # libtt -- time travel (doc/design-libtt.md, doc/design-byol-timetravel.md
-# "The tools"): its points and places (tt.c), and the place's own half
-# (agent.c, serve.c, place.c), which ttvm's swm-tt links
-# alone.
+# "The tools"): its points and places (tt.c), the place's own half
+# (agent.c, serve.c, place.c), which ttvm's swm-tt links alone, byol's
+# host of it (byol.c), ttd's and tt's, and tt's place child (child.c).
 
 include ../../mk/cc.mk
 AR ?= ar
 CFLAGS += $(TREE_CFLAGS)
 
 B = $(BUILDDIR)/lib/libtt
-SRCS = tt.c agent.c serve.c place.c
+SRCS = tt.c agent.c serve.c place.c byol.c child.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 # The place half: GNU's calls, and serve.c's beat thread.
-$(addprefix $(B)/, agent.o serve.o place.o): CFLAGS += -D_GNU_SOURCE -pthread
+$(addprefix $(B)/, agent.o serve.o place.o child.o): CFLAGS += \
+    -D_GNU_SOURCE -pthread
+$(B)/byol.o: CFLAGS += -D_GNU_SOURCE
 DEPS = $(OBJS:.o=.d)
 LIB = $(B)/libtt.a
 

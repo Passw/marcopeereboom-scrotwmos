@@ -883,7 +883,7 @@ cmd_tt(int argc, char **argv)
 /*
  * swmtool store: byol's store made (the install's step,
  * provision_store_make), or opened, its root named or mounted, a staged
- * rollback cancelled, closed,
+ * rollback cancelled or its kernels laid (the bare tt back's), closed,
  * by the script the stick and the initramfs run (plan_store_script,
  * install.h), for the install, rescue and the tests.
  */
@@ -905,6 +905,8 @@ cmd_store(int argc, char **argv)
 		want = 8;
 	else if (strcmp(v, "dev") == 0 || strcmp(v, "close") == 0)
 		want = 4;
+	else if (strcmp(v, "kernels") == 0)
+		want = 2;
 	else
 		want = -1;
 	if (argc != want) {
@@ -916,9 +918,13 @@ cmd_store(int argc, char **argv)
 		    "       swmtool store cancel - - MNT\n"
 		    "       swmtool store mount MAP NAME TARGET\n"
 		    "       swmtool store dev MAP NAME\n"
-		    "       swmtool store close NAME MNT|-\n");
+		    "       swmtool store close NAME MNT|-\n"
+		    "       swmtool store kernels\n");
 		return (2);
 	}
+	/* A rollback staged (the bare tt back's): the ESP its kernels. */
+	if (strcmp(v, "kernels") == 0)
+		return (byol_back_kernels());
 	if (strcmp(v, "make") == 0)
 		return (provision_store_make(argv[2], argv[3], argv[4],
 		    argv[5]) != 0);

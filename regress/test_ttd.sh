@@ -23,25 +23,30 @@
 #   on        on, a take makes a point, the root's image cloned beside it
 #   kept      the switch kept across ttd's restart (its record)
 #   off       off deletes every point, a take refused again
+#   bare      tt, no daemon: refused beside ttd or another tt, ttd beside
+#             it; status, on, take, mount, umount, back, delete; its
+#             record ttd's
 #   end       SIGTERM: ttd ends, the root not left suspended
 # usage: sh test_ttd.sh <builddir>  (root)
 
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=34
+PLAN=45
 MODE=${2:-}	# nfs|smb: the place legs, under netplace_run (check-backup-vm)
 [ -z "$MODE" ] || PLAN=8
 
 BD=${1:?usage: test_ttd.sh <builddir> [nfs|smb]}
 SW=$BD/installer/swmtool
 TTD=$BD/bin/ttd/ttd
+TT=$BD/bin/tt/tt
 EX=$BD/bin/swm-exchange/swm-exchange
 
 [ "$(id -u)" = 0 ] || skip "not root"
 own_mounts "$@"
-[ -x "$SW" ] && [ -x "$TTD" ] && [ -x "$EX" ] || skip "not built"
-for t in losetup dmsetup mkfs.xfs mountpoint; do
+[ -x "$SW" ] && [ -x "$TTD" ] && [ -x "$TT" ] && [ -x "$EX" ] ||
+    skip "not built"
+for t in losetup dmsetup mkfs.xfs mountpoint flock; do
 	command -v $t > /dev/null 2>&1 || skip "no $t"
 done
 ! dmsetup info swmstore-root > /dev/null 2>&1 ||
@@ -54,7 +59,9 @@ MADE=0
 [ -d /swmdata ] || { mkdir /swmdata && MADE=1; }
 PMADE=0
 [ -d /points ] || { mkdir /points && PMADE=1; }
-TMADE=0 VP=
+TMADE=0 VP= LB=0
+TL=0
+[ -e /run/tt.lock ] || TL=1	# ttd's and tt's lock, made by this test
 L= TP= WP=
 cleanup() {
 	[ -n "$TP" ] && kill "$TP" 2>/dev/null && wait "$TP" 2>/dev/null
@@ -62,6 +69,7 @@ cleanup() {
 	[ -n "$VP" ] && { kill -KILL $(pgrep -P "$VP") 2>/dev/null
 	    wait "$VP" 2>/dev/null; }
 	umount /usr/lib/scrotwmos 2>/dev/null
+	[ $LB = 1 ] && umount /usr/local/bin
 	[ $TMADE = 1 ] && rmdir /usr/lib/scrotwmos
 	[ -n "$WP" ] && { touch "$W/stop"; wait "$WP"; }
 	umount "$W/root/boot/efi" 2>/dev/null
@@ -71,6 +79,7 @@ cleanup() {
 	[ -n "$L" ] && losetup -d "$L"
 	# A ttd that died left its socket: none was there before this test.
 	rm -f /run/ttd.sock
+	[ $TL = 1 ] && rm -f /run/tt.lock
 	umount /points/* 2>/dev/null
 	umount /points 2>/dev/null
 	[ $PMADE = 1 ] && rmdir /points
@@ -248,23 +257,36 @@ if [ -n "$MODE" ]; then
 	nfs)	_w=$NETPLACE_NFS ;;
 	*)	_w="smb://$NETPLACE_SMB_USER@${NETPLACE_SMB#smb://}" ;;
 	esac
-	# The hour's point may be running: busy, asked again.
-	_i=0
-	while { printf 'place-pw-1234\nplace-pw-1234\n'
-	    [ "$MODE" = nfs ] || printf '%s\n' "$NETPLACE_SMB_PASS"; } |
-	    "$SW" tt place "$_w" > "$W/out" 2>&1; [ $? = 1 ] &&
-	    grep -q "^refused: busy" "$W/out" && [ $_i -lt 60 ]; do
-		sleep 1; _i=$((_i + 1))
-	done
-	grep -q "^ok: making the place at" "$W/out" &&
-	    pass "$MODE: tt place took the share" ||
-	    { sed 's/^/    /' "$W/out" "$W/ttd.log"; fail "$MODE: tt place"; }
-	_i=0
-	while ! "$SW" tt status 2>&1 |
-	    grep -q "^place: $MODE .*, newest copy [0-9]" && [ $_i -lt 300 ]; do
-		sleep 1; _i=$((_i + 1))
-	done
-	"$SW" tt status > "$W/st" 2>&1
+	if [ "$MODE" = nfs ]; then
+		# ttd's, in ttvm.  The hour's point may be running: busy,
+		# asked again.
+		_i=0
+		while printf 'place-pw-1234\nplace-pw-1234\n' |
+		    "$SW" tt place "$_w" > "$W/out" 2>&1; [ $? = 1 ] &&
+		    grep -q "^refused: busy" "$W/out" && [ $_i -lt 60 ]; do
+			sleep 1; _i=$((_i + 1))
+		done
+		grep -q "^ok: making the place at" "$W/out" &&
+		    pass "$MODE: tt place took the share" ||
+		    { sed 's/^/    /' "$W/out" "$W/ttd.log"
+		    fail "$MODE: tt place"; }
+		_i=0
+		while ! "$SW" tt status 2>&1 | grep -q \
+		    "^place: $MODE .*, newest copy [0-9]" && [ $_i -lt 300 ]
+		do
+			sleep 1; _i=$((_i + 1))
+		done
+		"$SW" tt status > "$W/st" 2>&1
+	else
+		# The bare tt's, in its place child: ttd stopped, one run
+		# makes the place and its first copy, then says the status.
+		stop
+		printf 'place-pw-1234\n%s\n' "$NETPLACE_SMB_PASS" |
+		    "$TT" place "$_w" > "$W/st" 2>&1 &&
+		    grep -q "^ok: making the place at" "$W/st" &&
+		    pass "$MODE: the bare tt place took the share" ||
+		    { sed 's/^/    /' "$W/st"; fail "$MODE: bare tt place"; }
+	fi
 	grep -q "^place: $MODE .*, newest copy [0-9]" "$W/st" &&
 	    pass "$MODE: the place made, its first copy on it" ||
 	    { sed 's/^/    /' "$W/st" "$W/ttd.log"; fail "$MODE: no copy"; }
@@ -470,6 +492,67 @@ _a=$(df --output=avail -B1 /swmdata | tail -n 1)
     pass "full: the root before the rollback deleted, the root kept" ||
     { sed 's/^/    /' "$W/ttd.log"; fail "full: root.prev.img kept"; }
 rm -f /swmdata/fill
+
+# --- bare: tt, no daemon, no VM (doc/design-byol-timetravel.md, "The
+# tools"): one writer, its verbs, its record ttd's ---
+"$TT" status > "$W/out" 2>&1; rc=$?
+[ $rc = 3 ] && grep -q "ttd runs: swmtool tt is its way in" "$W/out" &&
+    pass "bare tt beside ttd: refused, 3" ||
+    { sed 's/^/    /' "$W/out"; fail "bare tt beside ttd (rc $rc)"; }
+stop
+flock /run/tt.lock "$TT" status > "$W/out" 2>&1; rc=$?
+[ $rc = 3 ] && grep -q "ttd or another tt runs" "$W/out" &&
+    pass "bare tt beside another: refused, 3" ||
+    { sed 's/^/    /' "$W/out"; fail "bare tt beside another (rc $rc)"; }
+flock /run/tt.lock "$TTD" > "$W/out" 2>&1; rc=$?
+[ $rc = 1 ] && grep -q "a tt runs" "$W/out" && [ ! -S /run/ttd.sock ] &&
+    pass "ttd beside a bare tt: refused" ||
+    { sed 's/^/    /' "$W/out"; fail "ttd beside a bare tt (rc $rc)"; }
+"$TT" status > "$W/st" 2>&1 && grep -qx "time travel: off" "$W/st" &&
+    grep -qx "points: 0" "$W/st" && pass "bare tt status: ttd's record, off" ||
+    { sed 's/^/    /' "$W/st"; fail "bare tt status"; }
+"$TT" on > "$W/out" 2>&1 && grep -q "^ok: time travel on" "$W/out" &&
+    [ "$(points)" = 0 ] && pass "bare tt on: on, no point unasked" ||
+    { sed 's/^/    /' "$W/out"; fail "bare tt on"; }
+echo bare > "$W/root/bare" && echo kernel-point > \
+    "$W/root/boot/vmlinuz-6.1.2_1" && sync
+"$TT" take > "$W/out" 2>&1 && grep -q "^ok: a point is being taken" \
+    "$W/out" && [ "$(points)" = 1 ] &&
+    dmsetup info swmstore-root | grep -q "^State: *ACTIVE" &&
+    pass "bare tt take: the point made by the run's end, the root active" ||
+    { sed 's/^/    /' "$W/out"; fail "bare tt take"; }
+_h=$(ls /swmdata/images/tt/*/ | grep '^[0-9]\{8\}T[0-9][0-9]Z$' | head -n 1)
+"$TT" mount "$_h" > "$W/out" 2>&1 &&
+    grep -q "^ok: mounting it at /points/$_h" "$W/out" &&
+    cmp -s "/points/$_h/bare" "$W/root/bare" &&
+    pass "bare tt mount: the point at /points/$_h after the run" ||
+    { sed 's/^/    /' "$W/out"; fail "bare tt mount"; }
+"$TT" umount "$_h" > "$W/out" 2>&1 && grep -q "^ok: /points/$_h unmounted" \
+    "$W/out" && [ ! -e "/points/$_h" ] &&
+    ! dmsetup ls | grep -q "^swp-" &&
+    pass "bare tt umount: the point and its map gone" ||
+    { sed 's/^/    /' "$W/out"; dmsetup ls | sed 's/^/    /'
+    fail "bare tt umount"; }
+# tt back's kernels: swmtool's (swmtool store kernels), as a byol has it.
+mount -t tmpfs -o size=64m tmpfs /usr/local/bin && LB=1 && cp "$SW" \
+    /usr/local/bin/swmtool && echo kernel-bare > \
+    "$W/root/boot/vmlinuz-6.1.2_1" && sync &&
+    "$TT" back "$_h" > "$W/out" 2>&1 &&
+    grep -q "^ok: the next boot boots the point $_h" "$W/out" &&
+    [ -f /swmdata/images/root.next.img ] &&
+    [ "$(cat "$ESPV" 2>/dev/null)" = kernel-point ] &&
+    pass "bare tt back: the point staged, its kernels on the ESP" ||
+    { sed 's/^/    /' "$W/out"; fail "bare tt back"; }
+"$SW" store cancel "$L" swmstore /swmdata
+umount /usr/local/bin && LB=0
+"$TT" delete > "$W/out" 2>&1 && grep -q "^ok: 1 points deleted" "$W/out" &&
+    [ "$(points)" = 0 ] && pass "bare tt delete: no point, none retaken" ||
+    { sed 's/^/    /' "$W/out"; fail "bare tt delete"; }
+"$TT" take > /dev/null 2>&1
+start && "$SW" tt status > "$W/st" 2>&1 &&
+    grep -qx "time travel: on" "$W/st" && grep -qx "points: 1" "$W/st" &&
+    pass "ttd again: the bare tt's switch and point are its" ||
+    { sed 's/^/    /' "$W/st"; fail "ttd after the bare tt"; }
 
 # --- end: SIGTERM, the root not left suspended ---
 "$SW" tt on > /dev/null 2>&1
