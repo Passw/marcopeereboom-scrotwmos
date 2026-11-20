@@ -136,8 +136,15 @@ child_walk(const char *path, int *fd, uint32_t *why)
 		}
 		if ((e = openat(d, c, O_PATH | O_DIRECTORY | O_NOFOLLOW |
 		    O_CLOEXEC)) < 0) {
-			warn("place: %s: %s", path, c);
+			e = errno;
 			(void)close(d);
+			/* Gone since the look: unmounted, as above. */
+			if (e == ENOENT) {
+				warnx("place: %s: not mounted", path);
+				return (BACKUP_ABSENT);
+			}
+			errno = e;
+			warn("place: %s: %s", path, c);
 			return (BACKUP_IO);
 		}
 		(void)close(d);
