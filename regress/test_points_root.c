@@ -67,29 +67,16 @@ static uint8_t	key[64];
 static int
 loop_on(const char *path, char *dev, size_t len)
 {
-	struct loop_config	lc;
-	int			cfd, nr, lfd, ffd;
+	int	ffd, nr, lfd = -1;
 
-	if ((cfd = open("/dev/loop-control", O_RDWR | O_CLOEXEC)) < 0)
+	/* libsession's, which takes again a loop another took (EBUSY). */
+	if ((ffd = open(path, O_RDWR | O_CLOEXEC)) < 0)
 		return (-1);
-	nr = ioctl(cfd, LOOP_CTL_GET_FREE);
-	(void)close(cfd);
-	(void)snprintf(dev, len, "/dev/loop%d", nr);
-	if (nr < 0 || (lfd = open(dev, O_RDWR | O_CLOEXEC)) < 0)
-		return (-1);
-	if ((ffd = open(path, O_RDWR | O_CLOEXEC)) < 0) {
-		(void)close(lfd);
-		return (-1);
-	}
-	memset(&lc, 0, sizeof(lc));
-	lc.fd = (unsigned int)ffd;
-	lc.info.lo_flags = LO_FLAGS_AUTOCLEAR;
-	if (ioctl(lfd, LOOP_CONFIGURE, &lc) != 0) {
-		(void)close(ffd);
-		(void)close(lfd);
-		return (-1);
-	}
+	if (dmcrypt_loop_attach(ffd, 0, &nr, &lfd) != 0)
+		lfd = -1;
 	(void)close(ffd);
+	if (lfd >= 0)
+		(void)snprintf(dev, len, "/dev/loop%d", nr);
 	return (lfd);
 }
 

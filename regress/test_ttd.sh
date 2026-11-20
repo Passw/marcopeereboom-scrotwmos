@@ -34,8 +34,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
 PLAN=46
 MODE=${2:-}	# nfs|smb: the place legs, under netplace_run (check-backup-vm)
-[ -z "$MODE" ] || PLAN=8
-[ "$MODE" != smb ] || PLAN=9
+[ -z "$MODE" ] || PLAN=9
+[ "$MODE" != smb ] || PLAN=10
 
 BD=${1:?usage: test_ttd.sh <builddir> [nfs|smb]}
 SW=$BD/installer/swmtool
@@ -314,6 +314,21 @@ if [ -n "$MODE" ]; then
 	umount "$W/rest" 2>/dev/null
 	"$SW" store close swmrest "$W/rest.store" 2>/dev/null
 	[ -z "$L2" ] || losetup -d "$L2"
+	# --- restore on the metal (tt restore's step, TREE "-"): the same
+	# copy, read by a place child of the step's, no ttvm ---
+	truncate -s 3G "$W/disk3.img"
+	L3=$(losetup --show -f "$W/disk3.img") &&
+	    { printf 'place-pw-1234\n'
+	    [ "$MODE" = nfs ] || printf '%s\n' "$NETPLACE_SMB_PASS"; } |
+	    "$SW" store restore "$L3" swmrest "$W/rest.store" "$_w" "$_c" - \
+	    > "$W/out" 2>&1 && mkdir -p "$W/rest" &&
+	    mount -o ro,nouuid /dev/mapper/swmrest-root "$W/rest" &&
+	    cmp -s "$W/rest/a" "$W/root/a" &&
+	    pass "$MODE: restore on the metal: its copy, the file kept" ||
+	    { sed 's/^/    /' "$W/out"; fail "$MODE: restore on the metal"; }
+	umount "$W/rest" 2>/dev/null
+	"$SW" store close swmrest "$W/rest.store" 2>/dev/null
+	[ -z "${L3:-}" ] || losetup -d "$L3"
 	tally_done
 	exit
 fi

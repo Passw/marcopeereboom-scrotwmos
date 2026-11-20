@@ -180,29 +180,16 @@ points_ro(const struct home *h)
 static int
 loop_on(const char *path, char *dev, size_t len)
 {
-	struct loop_config	lc;
-	int			cfd, nr, lfd, ffd;
+	int	ffd, nr, lfd = -1;
 
-	if ((cfd = open("/dev/loop-control", O_RDWR | O_CLOEXEC)) < 0)
+	/* libsession's, which takes again a loop another took (EBUSY). */
+	if ((ffd = open(path, O_RDWR | O_CLOEXEC)) < 0)
 		return (-1);
-	nr = ioctl(cfd, LOOP_CTL_GET_FREE);
-	(void)close(cfd);
-	(void)snprintf(dev, len, "/dev/loop%d", nr);
-	if (nr < 0 || (lfd = open(dev, O_RDWR | O_CLOEXEC)) < 0)
-		return (-1);
-	if ((ffd = open(path, O_RDWR | O_CLOEXEC)) < 0) {
-		(void)close(lfd);
-		return (-1);
-	}
-	memset(&lc, 0, sizeof(lc));
-	lc.fd = (unsigned int)ffd;
-	lc.info.lo_flags = LO_FLAGS_AUTOCLEAR;
-	if (ioctl(lfd, LOOP_CONFIGURE, &lc) != 0) {
-		(void)close(ffd);
-		(void)close(lfd);
-		return (-1);
-	}
+	if (dmcrypt_loop_attach(ffd, 0, &nr, &lfd) != 0)
+		lfd = -1;
 	(void)close(ffd);
+	if (lfd >= 0)
+		(void)snprintf(dev, len, "/dev/loop%d", nr);
 	return (lfd);
 }
 
@@ -879,7 +866,7 @@ suite(int argc, char **argv)
 	char				 mark[16];
 	struct tt			*t = NULL;
 	struct stat			st;
-	const char			*why = NULL;
+	const char			*why = NULL, *step;
 	const char			*mk[] = { "mkfs.xfs", "-q", "-f", "-m",
 					    "reflink=1", simg, NULL };
 	char				self[3 * PATH_MAX], ldev[64];
@@ -919,10 +906,21 @@ suite(int argc, char **argv)
 		perror("the rig");
 		return (1);
 	}
-	if (e2e_run(mk) != 0 || (lfd = loop_on(simg, ldev, sizeof(ldev))) < 0 ||
-	    mount(ldev, store, "xfs", 0, NULL) != 0) {
+	/* Each step's failure its own, the call's errno with it. */
+	step = NULL;
+	if (e2e_run(mk) != 0) {
+		step = "mkfs.xfs -m reflink=1";
+		why = "failed";
+	} else if ((lfd = loop_on(simg, ldev, sizeof(ldev))) < 0) {
+		step = "the store's loop";
+		why = strerror(errno);
+	} else if (mount(ldev, store, "xfs", 0, NULL) != 0) {
+		step = "the store's mount";
+		why = strerror(errno);
+	}
+	if (step != NULL) {
 		tally_skip_note(RIG_ASSERTS, "no XFS with reflink on a loop "
-		    "here");
+		    "here: %s: %s", step, why);
 		goto clean;
 	}
 	store_on = 1;
