@@ -665,7 +665,8 @@ $(B)/test_months: ../lib/libdigest/sha256.c $(RO)/e2e.o $(LIBSESSION) \
     $(LIBKEYS) $(LIBCOMPAT)
 $(B)/test_months: private CFLAGS += -D_GNU_SOURCE
 
-# byol's NFS and SMB places' legs beside the server (test_ttd.sh nfs|smb).
+# byol's NFS and SMB places' legs beside the server (test_ttd.sh
+# nfs|smb|nfs-tt).
 $(B)/netplace_run: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) \
     -o $@ netplace_run.c netplace.c $(RO)/e2e.o $(LIBSESSION) $(LIBKEYS) \
     $(LIBCOMPAT)
@@ -1324,6 +1325,12 @@ BOX = sudo -n --preserve-env $(B)/runbox
 BOXU = $(BOX) -u
 $(B)/runbox: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) $(TA_MAP) -o $@ runbox.c $(COMPAT)
 $(B)/runbox: runbox.c $(LIBCOMPAT) FORCE | $(B)
+	$(call if_changed,cc)
+
+# test_ttd.sh's point held in its suspend (point_hold.c).
+$(B)/point_hold: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) \
+    -o $@ point_hold.c
+$(B)/point_hold: point_hold.c FORCE | $(B)
 	$(call if_changed,cc)
 
 $(B)/netprobe: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ netprobe.c
@@ -3677,7 +3684,7 @@ check-months: $(B)/runbox $(B)/test_months swmtool-test
 
 check-backup-vm: $(B)/runbox $(B)/test_backup_vm $(B)/test_place_tool $(B)/test_mon_place \
     $(NP)/base.qcow2 swmtool-test swmtool-nokey \
-    check-ttd-net-nfs check-ttd-net-smb
+    check-ttd-net-nfs check-ttd-net-smb check-ttd-net-nfs-tt
 	@echo "=== Running test_backup_vm ==="
 	@unset LD_PRELOAD; $(BOX) env FAIL_ON_SKIP=1 $(B)/test_backup_vm \
 	    $(abspath ..)
@@ -3688,23 +3695,33 @@ check-backup-vm: $(B)/runbox $(B)/test_backup_vm $(B)/test_place_tool $(B)/test_
 	@unset LD_PRELOAD; $(BOX) env FAIL_ON_SKIP=1 $(B)/test_mon_place \
 	    $(abspath ..)
 
-# byol's NFS and SMB places (test_ttd.sh nfs|smb), each beside a server
-# of its own in a network namespace of its own (netplace_run), each copy
-# in ttvm (swm-vmm, the tree's signed index), vmnat0 its network.
-check-ttd-net-nfs check-ttd-net-smb: check-ttd-net-%: $(B)/runbox \
+# test_ttd's and its place legs' outer bound, in seconds: a hung step
+# ends the run (its trap cleans up), the box's end kills what is left.
+# One run at a time, any checkout's or user's (TTD_LOCK, root's, in the
+# host's /run: not a sticky directory): each holds /swmdata, the root's
+# mapping (swmstore-root) and /points.
+TTD_TIMEOUT = 1800
+TTD_NET_TIMEOUT = 2400
+TTD_LOCK = sudo -n --preserve-env flock /run/scrotwmos-ttd.lock
+# byol's NFS and SMB places (test_ttd.sh nfs|smb|nfs-tt), each beside a
+# server of its own in a network namespace of its own (netplace_run): ttd's
+# copies in ttvm (swm-vmm, the tree's signed index), vmnat0 its network
+# (nfs); the bare tt's on the metal (smb, nfs-tt).
+TTD_NET = check-ttd-net-nfs check-ttd-net-smb check-ttd-net-nfs-tt
+$(TTD_NET): check-ttd-net-%: $(B)/runbox \
     $(B)/netplace_run $(NP)/base.qcow2 test_ttd.sh tally.sh \
     $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/ttd/ttd \
     $(BUILDDIR)/bin/tt/tt $(BUILDDIR)/bin/swm-exchange/swm-exchange \
     $(BUILDDIR)/vmm/swm-vmm $(BUILDDIR)/kernel/index \
+    $(B)/point_hold \
     | $(B)/ttdnet-%
 	@echo "=== Running byol's $* place (test_ttd.sh $*) ==="
-	@unset LD_PRELOAD; $(BOX) env FAIL_ON_SKIP=1 $(B)/netplace_run \
-	    $(B)/ttdnet-$* $(abspath ..) sh test_ttd.sh $(BUILDDIR) $*
-$(B)/ttdnet-nfs $(B)/ttdnet-smb:
+	@unset LD_PRELOAD; $(TTD_LOCK) $(BOX) timeout -k 30 $(TTD_NET_TIMEOUT) \
+	    env FAIL_ON_SKIP=1 $(B)/netplace_run $(B)/ttdnet-$* \
+	    $(abspath ..) sh test_ttd.sh $(BUILDDIR) $*
+$(B)/ttdnet-nfs $(B)/ttdnet-smb $(B)/ttdnet-nfs-tt:
 	mkdir -p $@
-# One at a time: each holds /swmdata, the store's mapping and ttd's socket.
-check-ttd-net-smb: check-ttd-net-nfs
-.PHONY: check-ttd-net-nfs check-ttd-net-smb
+.PHONY: $(TTD_NET)
 
 check-vm: $(B)/runbox $(BUILDDIR)/bin/swm-wl/swm-wl $(B)/ppm_region $(B)/dhcp_serve \
     $(B)/dns_serve $(BUILDDIR)/bin/scrotwmd/scrotwmd \
@@ -4122,9 +4139,10 @@ $(ROOT_OK)/test_dom0_totp: $(B)/runbox test_dom0_totp.sh tally.sh \
 $(ROOT_OK)/test_ttd: $(B)/runbox test_ttd.sh tally.sh \
     $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/ttd/ttd \
     $(BUILDDIR)/bin/tt/tt $(BUILDDIR)/bin/swm-exchange/swm-exchange \
-    | $(ROOT_OK)
+    $(B)/point_hold | $(ROOT_OK)
 	@echo "=== Running ttd, byol's time travel, on a store (root) ==="
-	@$(BOX) env FAIL_ON_SKIP=1 sh test_ttd.sh $(BUILDDIR)
+	@$(TTD_LOCK) $(BOX) timeout -k 30 $(TTD_TIMEOUT) env FAIL_ON_SKIP=1 \
+	    sh test_ttd.sh $(BUILDDIR)
 	@echo ""
 	@touch $@
 
