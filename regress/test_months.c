@@ -189,6 +189,13 @@ static struct hour	 hrs[HOURS_MAX + 64];
 
 /* Blocks of the place's disk made bad (their byte offsets in it). */
 static uint64_t		 bad[BAD_MAX];
+/*
+ * Each bad block's 4 KiB, hashed as spoiled: a block freed with a thinned
+ * copy and given to a later one holds that copy's bytes, not these, and
+ * is no bad one of it (bad_still).  The test never sees which copies the
+ * thinning frees; the block's own bytes say it.
+ */
+static uint8_t			 bad_hash[BAD_MAX][SHA256_LEN];
 static int		 nbad;
 
 static char		 viol[VIOL_MAX][200];
@@ -778,6 +785,33 @@ phys_of(int dfd, const char *name, uint64_t off)
 	return (p & ~(uint64_t)4095);
 }
 
+/* The place disk's 4 KiB block at p, hashed into h.  0, or -1. */
+static int
+bad_block_hash(uint64_t p, uint8_t h[SHA256_LEN])
+{
+	uint8_t	b[4096];
+	int	fd, rc = -1;
+
+	if ((fd = open(place, O_RDONLY | O_CLOEXEC)) >= 0) {
+		if (pread(fd, b, sizeof(b), (off_t)p) == (ssize_t)sizeof(b)) {
+			sha256(b, sizeof(b), h);
+			rc = 0;
+		}
+		(void)close(fd);
+	}
+	return (rc);
+}
+
+/* 1: bad block b still the one spoiled, all its bytes as they were left. */
+static int
+bad_still(int b)
+{
+	uint8_t	h[SHA256_LEN];
+
+	return (bad_block_hash(bad[b], h) == 0 &&
+	    memcmp(h, bad_hash[b], SHA256_LEN) == 0);
+}
+
 /* The newest copy's name on the place: the record's anchor's. */
 static int
 newest_copy(char name[KEYS_COPY_NAME_LEN + 1])
@@ -803,8 +837,10 @@ spoil_newest(void)
 		    1, 100) == 1) && fsync(fd) == 0;
 		(void)close(fd);
 	}
-	if (ok && nbad < BAD_MAX)
-		bad[nbad++] = phys_of(dfd, name, 100);
+	if (ok && nbad < BAD_MAX &&
+	    (bad[nbad] = phys_of(dfd, name, 100)) != 0 &&
+	    bad_block_hash(bad[nbad], bad_hash[nbad]) == 0)
+		nbad++;
 	place_umount(dfd);
 	return (ok ? 0 : -1);
 }
@@ -827,7 +863,7 @@ rot_newest(void)
 	ok = pread(fd, &c, 1, (off_t)(p + 100)) == 1 && (c ^= 0xa5,
 	    pwrite(fd, &c, 1, (off_t)(p + 100)) == 1) && fsync(fd) == 0;
 	(void)close(fd);
-	if (ok && nbad < BAD_MAX)
+	if (ok && nbad < BAD_MAX && bad_block_hash(p, bad_hash[nbad]) == 0)
 		bad[nbad++] = p;
 	return (ok ? 0 : -1);
 }
@@ -1402,7 +1438,7 @@ restores(int last)
 		    keys_copy_name(era_names, hours[i], name) == 0)
 			p = phys_of(dfd, name, 100);
 		for (b = 0; b < nbad; b++)
-			if (p != 0 && p == bad[b])
+			if (p != 0 && p == bad[b] && bad_still(b))
 				phys_bad[i] = 1;
 	}
 	place_umount(dfd);
