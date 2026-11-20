@@ -330,8 +330,10 @@ fwd_read(void)
 		warnx("%s: forwards and pins not read; none laid", VMNAT_BR);
 	else {
 		k = vm_fwds(&t, n, VM_FWD_MAX);
+		/* Every bound short of the last pin, ttvm's (below). */
 		npin = vm_pins(&t, pin, 2 * VMNAT_PINS - 1);
-		npin += nat_lan_pins(pin, npin, sizeof(pin) / sizeof(pin[0]));
+		npin += nat_lan_pins(pin, npin, sizeof(pin) / sizeof(pin[0]) -
+		    1);
 		vm_text_free(&t);
 		for (i = 0; i < k; i++)
 			if (vm_fwd_listened(n[i].proto, n[i].host) == 0)

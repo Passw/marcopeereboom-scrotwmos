@@ -264,8 +264,9 @@ main(void)
 	}
 	/*
 	 * A failed install leaves nothing mounted or open: the target's
-	 * unmount undoes its mount, the store's close its make, the
-	 * mapper's close its open.
+	 * unmount undoes its mount, the store's close the open before its
+	 * make (a make that fails part way is closed too), the mapper's
+	 * close its open.
 	 */
 	{
 		size_t	k, u;
@@ -279,8 +280,9 @@ main(void)
 				    "mount root") == 0;
 			else if (strcmp(p.step[k].desc, "close the store") == 0)
 				sc = strcmp(p.step[u - 1].desc,
-				    "make the store and the root's image in it "
-				    "(xfs)") == 0;
+				    "open encrypted root") == 0 &&
+				    strcmp(p.step[u].desc, "make the store and "
+				    "the root's image in it (xfs)") == 0;
 			else if (strcmp(p.step[k].desc,
 			    "close encrypted root") == 0)
 				cl = strcmp(p.step[u - 1].desc,
