@@ -20,7 +20,8 @@
 # mount namespace of its own, /etc and /usr/lib overlaid on a tmpfs,
 # with this box's TPM and its event log.  A, then B, then D by swmtool
 # preboot tpm (the phrase captured from tpm password's screen), its TOTP
-# codes on; the LUKS root given its own key file and the tree's stub; a
+# codes on; the root an image in the store on the LUKS2 (swmtool store
+# make), given its own key file and the tree's stub; a
 # stale password in keyslot 0 (an install's D before its first seal);
 # the ESP a stub not the tree's.  Then:
 #
@@ -93,8 +94,8 @@ EVLOG=/sys/kernel/security/tpm0/binary_bios_measurements
 # A box's /sys may be a namespace's, with no securityfs on it.
 [ -r $EVLOG ] || mount -t securityfs none /sys/kernel/security 2>/dev/null
 [ -r $EVLOG ] || skip "no TPM event log"
-for t in cryptsetup sfdisk mkfs.vfat mkfs.ext4 script losetup chpasswd \
-    chattr; do
+for t in cryptsetup sfdisk mkfs.vfat mkfs.xfs dmsetup script losetup \
+    chpasswd chattr; do
 	command -v $t > /dev/null 2>&1 || skip "no $t"
 done
 
@@ -103,6 +104,7 @@ L=
 cleanup() {
 	umount "$W/esp" 2>/dev/null
 	umount "$W/r" 2>/dev/null
+	"$SW" store close rtest "$W/st" 2>/dev/null
 	cryptsetup close rtest 2>/dev/null
 	[ -z "$L" ] || losetup -d "$L" 2>/dev/null
 	for d in usr/lib etc; do umount "/$d" 2>/dev/null; done
@@ -128,7 +130,8 @@ cp "$STUB" /usr/lib/scrotwmos/build/swmstub/byolstub.efi
 echo 'ttest:x:4242:4242::/:/bin/false' >> /etc/passwd
 echo 'ttest:!:20000::::::' >> /etc/shadow
 
-truncate -s 160M "$W/disk.img"
+# p2 the store's LUKS2 (an XFS 300 MiB at least, its root image's too).
+truncate -s 400M "$W/disk.img"
 L=$(losetup -fP --show "$W/disk.img") || skip "no loop device"
 printf 'label: gpt\n,32M,U\n,,L\n' | sfdisk -q "$L"
 partx -u "$L" 2>/dev/null
@@ -136,11 +139,20 @@ mkfs.vfat -n ESP "${L}p1" > /dev/null
 U=$(cat /proc/sys/kernel/random/uuid)
 printf '%s' "$P" | cryptsetup luksFormat -q --type luks2 --pbkdf pbkdf2 \
     --pbkdf-force-iterations 1000 --uuid "$U" "${L}p2" --key-file -
-# The root: a file system of its own, for its /etc/swm.
-mkdir -p "$W/r"
+# The root: byol's, an image in the store on p2's LUKS2 (swmtool store
+# make, the install's), mapped (rtest-root) for preboot make below, which
+# reads its key, the disk key, from that mapping; kept in root.key for
+# in_root.
+mkdir -p "$W/r" "$W/st"
 printf '%s' "$P" | cryptsetup open --key-file - "${L}p2" rtest &&
-    mkfs.ext4 -q /dev/mapper/rtest && cryptsetup close rtest ||
-    skip "no file system on the root"
+    "$SW" store make /dev/mapper/rtest rtest "$W/st" \
+    "$(cat /proc/sys/kernel/random/uuid)" > "$W/make.log" 2>&1 &&
+    dmsetup table --showkeys rtest-root | LC_ALL=C awk '{
+    h = "0123456789abcdef"; for (i = 1; i < length($5); i += 2)
+    printf "%c", (index(h, substr($5, i, 1)) - 1) * 16 +
+    index(h, substr($5, i + 1, 1)) - 1 }' > "$W/root.key" &&
+    [ "$(wc -c < "$W/root.key")" -eq 64 ] ||
+    { sed 's/^/    /' "$W/make.log"; skip "no store on the root"; }
 echo "root=/dev/mapper/x rd.luks.uuid=$U" > /etc/kernel/cmdline
 mkdir -p "$W/esp" "$W/efi"
 mount "${L}p1" "$W/esp"
@@ -188,10 +200,14 @@ takes() {
 in_root() {
 	printf '%s' "$PHRASE" | cryptsetup open --key-file - "${L}p2" rtest ||
 	    return 2
-	mount /dev/mapper/rtest "$W/r"
+	"$SW" store open /dev/mapper/rtest rtest "$W/st" "$W/root.key" &&
+	    "$SW" store mount /dev/mapper/rtest rtest "$W/r" ||
+	    { "$SW" store close rtest "$W/st"; cryptsetup close rtest
+	    return 2; }
 	"$@"
 	_rc=$?
 	umount "$W/r"
+	"$SW" store close rtest "$W/st"
 	cryptsetup close rtest
 	return $_rc
 }
@@ -255,6 +271,8 @@ recover() {
 printf '%s\n' "$P" | "$SW" preboot make "$E" ttest "${L}p2" > "$W/a.log" 2>&1 &&
     printf '%s\n' "$P" | "$SW" preboot tpm on --esp "$E" > "$W/b.log" 2>&1 ||
     { sed 's/^/    /' "$W"/a.log "$W"/b.log; fail "A to B"; tally_done; }
+"$SW" store close rtest "$W/st" && cryptsetup close rtest ||
+    { fail "the root not closed after preboot make"; tally_done; }
 PHRASE=
 drive "$W/d.log" ttest "$SW preboot tpm password --esp $E"
 drive "$W/totp.log" ttest "$SW totp on --esp $E"
