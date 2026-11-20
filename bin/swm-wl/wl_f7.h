@@ -136,8 +136,8 @@ struct f7_ask {
 
 /*
  * a's words for removing (accept false) or accepting port, as sysroot has
- * it, the id id drawn: what it is, what happens, what is kept, what it
- * stops and a CAUTION, a disk's or a keyboard's.  Its answer the caller's.
+ * it, the id id drawn: what it is, what it says, what it stops in use,
+ * and a CAUTION, a disk's or a keyboard's.  Its answer the caller's.
  * 0, or -1 for no such port.
  */
 int	f7_ask_fill(struct f7_ask *, const char *, const char *, uint32_t,

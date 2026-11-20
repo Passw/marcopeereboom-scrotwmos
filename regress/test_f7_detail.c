@@ -436,22 +436,29 @@ main(void)
 	    strcmp(a.p.ask, "Remove USB device 2-1?") == 0 &&
 	    strcmp(a.p.body[0], "0781:5583  mass storage") == 0 &&
 	    strcmp(a.p.body[1], "says: SanDisk Ultra Fit") == 0 &&
-	    strcmp(a.p.body[5], "Stops: sda") == 0 && a.p.caution != NULL &&
-	    strncmp(a.p.caution, "Unmount", 7) == 0 &&
+	    strcmp(a.p.body[2], "Stops: sda") == 0 && a.p.body[3] == NULL &&
+	    a.p.caution != NULL &&
+	    strcmp(a.p.caution, "unmount its disk first") == 0 &&
 	    strcmp(a.p.key, "y") == 0 && strcmp(a.p.label, "remove") == 0;
 	ok = f7_ask_fill(&a, root, "1-4", 0x12345678, takes, 3, true) == 0 &&
 	    a.accept && strcmp(a.p.ask, "Accept USB device 1-4?") == 0 &&
 	    strcmp(a.p.body[0], "1234:5678  mass storage, human interface, "
 	    "vendor's own") == 0 && strcmp(a.p.body[1], "says: Disk") == 0 &&
 	    a.p.caution != NULL &&
-	    strcmp(a.p.caution, "Accept only a device you know: a false "
-	    "keyboard types commands.") == 0 && a.p.body[4] == NULL &&
+	    strcmp(a.p.caution, "a false keyboard can type commands") == 0 &&
+	    a.p.body[2] == NULL &&
 	    strcmp(a.p.label, "accept") == 0 && ok;
+	/* Nothing of it in use: no Stops line. */
+	ok = f7_ask_fill(&a, root, "1-3", 0x12345678, NULL, 0, false) == 0 &&
+	    a.p.body[0] != NULL && (a.p.body[1] == NULL ||
+	    strncmp(a.p.body[1], "says: ", 6) == 0) && a.p.body[2] == NULL &&
+	    ok;
 	ok = f7_ask_fill(&a, root, "1-9", 1, NULL, 0, false) == -1 && ok;
 	for (i = 0; ok && i < PANEL_POPUP_BODY && a.p.body[i] != NULL; i++)
 		ok = strchr(a.p.body[i], '(') == NULL &&
 		    strstr(a.p.body[i], " r scan") == NULL;
-	tally_check(ok, "popups: remove a disk, accept a keyboard, one gone");
+	tally_check(ok, "popups: remove a disk, accept a keyboard, remove one "
+	    "not in use, one gone");
 
 	f7_input_port(root, "event5", raw, sizeof(raw));
 	ok = strcmp(raw, "1-2") == 0;

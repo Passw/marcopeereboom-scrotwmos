@@ -149,14 +149,11 @@ struct f5_pop {
 
 /* Enter on "Other network": a hidden network's name, typed in clear. */
 void	f5_name_box(struct f5_pop *e, const char *typed);
-/*
- * A passphrase for network name, ntyped stars of it, at most max
- * characters; WPA3's when sae; saved, one it replaces.
- */
+/* A passphrase for network name, ntyped stars of it; WPA3's when sae. */
 void	f5_pass_box(struct f5_pop *e, const char *name, bool sae,
-	    bool saved, size_t ntyped, size_t max);
-/* d on saved network name, nsaved saved now. */
-void	f5_delete_box(struct f5_pop *e, const char *name, size_t nsaved);
+	    size_t ntyped);
+/* d on saved network name. */
+void	f5_delete_box(struct f5_pop *e, const char *name);
 /*
  * Whether mode, a BUS_NET_MODE_*, or F5_RADIO_OFF stops the link that
  * carries the Internet now; f5_stop_box asks first when it does.

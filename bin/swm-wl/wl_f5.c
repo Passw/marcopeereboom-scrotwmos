@@ -440,17 +440,15 @@ void
 f5_name_box(struct f5_pop *e, const char *typed)
 {
 	f5_pop_new(e);
-	(void)snprintf(e->ask, sizeof(e->ask), "Join a hidden network?");
-	e->p.body[0] = "Type the network name. Then type the passphrase.";
-	e->p.body[1] = "This box is for WPA2 networks only.";
+	(void)snprintf(e->ask, sizeof(e->ask), "Join hidden network?");
+	e->p.body[0] = "Security: WPA2 only";
 	(void)snprintf(e->field, sizeof(e->field), "Name        %s_", typed);
 	e->p.field = e->field;
 	e->p.label = "next";
 }
 
 void
-f5_pass_box(struct f5_pop *e, const char *name, bool sae, bool saved,
-    size_t ntyped, size_t max)
+f5_pass_box(struct f5_pop *e, const char *name, bool sae, size_t ntyped)
 {
 	char	stars[F5_STARS + 1];
 
@@ -461,32 +459,22 @@ f5_pass_box(struct f5_pop *e, const char *name, bool sae, bool saved,
 
 	f5_pop_new(e);
 	(void)snprintf(e->ask, sizeof(e->ask), "Join \"%s\"?", name);
-	(void)snprintf(e->body[0], sizeof(e->body[0]), "Type the passphrase: "
-	    "%s, %d to %zu characters.", sae ? "WPA3" : "WPA2", F5_PASS_MIN,
-	    max);
-	e->p.body[0] = e->body[0];
-	e->p.body[1] = saved ? "F5 replaces the saved passphrase." :
-	    "F5 adds the network to the saved networks.";
-	e->p.body[2] = "F5 does not show the passphrase.";
-	if (ntyped < F5_PASS_MIN)
-		e->p.body[3] = "Enter joins at 8 characters or more.";
+	e->p.body[0] = sae ? "Security: WPA3" : "Security: WPA2";
+	if (ntyped < F5_PASS_MIN) {
+		(void)snprintf(e->body[0], sizeof(e->body[0]), "Minimum: %d "
+		    "characters", F5_PASS_MIN);
+		e->p.body[1] = e->body[0];
+	}
 	(void)snprintf(e->field, sizeof(e->field), "Passphrase  %s_", stars);
 	e->p.field = e->field;
 	e->p.label = "join";
 }
 
 void
-f5_delete_box(struct f5_pop *e, const char *name, size_t nsaved)
+f5_delete_box(struct f5_pop *e, const char *name)
 {
 	f5_pop_new(e);
 	(void)snprintf(e->ask, sizeof(e->ask), "Delete \"%s\"?", name);
-	e->p.body[0] = "F5 deletes the network and its passphrase from the "
-	    "saved networks.";
-	e->p.body[1] = "Kept: the other saved networks.";
-	(void)snprintf(e->body[2], sizeof(e->body[2]), "Saved networks: %zu "
-	    "now, %zu after.", nsaved, nsaved > 0 ? nsaved - 1 : 0);
-	e->p.body[2] = e->body[2];
-	e->p.caution = "Make sure that you know the passphrase. F5 deletes it.";
 	e->p.key = "y";
 	e->p.label = "delete";
 }
@@ -510,48 +498,30 @@ void
 f5_stop_box(struct f5_pop *e, const struct f5_view *v, int mode)
 {
 	const bool	 wifi = v->r->uplink.kind == BUS_NET_UPLINK_WIFI;
-	const char	*on = wifi ? "Wi-Fi" : "wired";
-	const char	*other = wifi ? "Wired" : "Wi-Fi";
-	char		 s[BUS_WIFI_SSID_MAX + 1];
+	const unsigned	 n = v->s->on_switch + v->s->on_tap;
 	bool		 takes;
 
 	f5_pop_new(e);
 	e->p.key = "y";
-	f5_ssid(s, sizeof(s), &v->r->wifi_link.net);
-	if (wifi)
-		(void)snprintf(e->body[0], sizeof(e->body[0]), "Wi-Fi carries "
-		    "the Internet now: %s.", s);
-	else
-		(void)snprintf(e->body[0], sizeof(e->body[0]), "Wired carries "
-		    "the Internet now.");
 	if (mode == F5_RADIO_OFF) {
 		(void)snprintf(e->ask, sizeof(e->ask), "Turn Wi-Fi off?");
-		(void)snprintf(e->body[1], sizeof(e->body[1]), "Wi-Fi stays "
-		    "off until you turn it on again, or the next boot.");
 		takes = v->mode != BUS_NET_MODE_WIFI_ONLY;
 		e->p.label = "Wi-Fi off";
 	} else {
 		(void)snprintf(e->ask, sizeof(e->ask), "Change uplink to %s?",
 		    bus_net_mode_name((uint64_t)mode));
-		(void)snprintf(e->body[1], sizeof(e->body[1]), "In %s, the net "
-		    "VM does not use %s.", bus_net_mode_name((uint64_t)mode),
-		    on);
 		takes = true;
 		e->p.label = bus_net_mode_name((uint64_t)mode);
 	}
-	if (takes)
-		(void)snprintf(e->body[2], sizeof(e->body[2]), "%s takes over "
-		    "only if it gets an address.", other);
-	else
-		(void)snprintf(e->body[2], sizeof(e->body[2]), "No other link "
-		    "takes over.");
-	(void)snprintf(e->body[3], sizeof(e->body[3]), "Sessions that can "
-	    "lose the Internet: %u.", v->s->on_switch + v->s->on_tap);
-	e->p.body[0] = e->body[0];
-	e->p.body[1] = e->body[1];
-	e->p.body[2] = "Kept: the saved networks and their passphrases.";
-	e->p.body[3] = e->body[2];
-	e->p.body[4] = e->body[3];
+	e->p.body[0] = wifi ? "Unused: Wi-Fi" : "Unused: wired";
+	e->p.body[1] = !takes ? "Fallback: none" : wifi ?
+	    "Fallback: wired, if it gets an address" :
+	    "Fallback: Wi-Fi, if it gets an address";
+	if (n > 0) {
+		(void)snprintf(e->body[0], sizeof(e->body[0]), "No network: %u "
+		    "session%s", n, n == 1 ? "" : "s");
+		e->p.body[2] = e->body[0];
+	}
 }
 
 int

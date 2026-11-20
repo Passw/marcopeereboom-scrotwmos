@@ -1691,11 +1691,24 @@ test_popup(void)
 	int			 body, field;
 
 	f2_end_confirm(&e, "work", 42, 2048);
+	tally_check(strcmp(e.p.body[0], "Stops: 42 tasks") == 0 &&
+	    strcmp(e.p.body[1], "Frees: 2048 MiB") == 0 &&
+	    e.p.body[2] == NULL && e.p.caution == NULL,
+	    "F2 d: Stops and Frees alone, no Kept, no CAUTION");
+	f2_end_confirm(&e, "work", 1, 0);
+	tally_check(strcmp(e.p.body[0], "Stops: 1 task") == 0 &&
+	    e.p.body[1] == NULL, "F2 d: one task; 0 MiB, no Frees line");
+	f2_end_confirm(&e, "work", -1, -1);
+	tally_check(e.p.body[0] == NULL, "F2 d: counts not known, no lines");
+
+	/* The box's own rules on F2's words, a CAUTION added. */
+	f2_end_confirm(&e, "work", 42, 2048);
+	e.p.caution = "unmount its disk first";
 	panel_popup_box(&b, &e.p, COLS - 4, BODY);
 	for (i = 0; i < b.n; i++) {
 		if ((int)strlen(b.line[i]) != b.w)
 			same = 0;
-		if (strstr(b.line[i], "CAUTION: Save work first") != NULL)
+		if (strstr(b.line[i], "CAUTION: unmount its disk") != NULL)
 			caution = i;
 	}
 	tally_check(same && b.line[0][0] == '+' && b.line[b.n - 1][0] == '+' &&
@@ -1712,14 +1725,14 @@ test_popup(void)
 		if ((int)strlen(b.line[i]) > 30)
 			same = 0;
 	tally_check(same && b.w <= 30, "popup: wrapped to its width");
-	panel_popup_box(&b, &e.p, COLS - 4, 7);
+	panel_popup_box(&b, &e.p, COLS - 4, 5);
 	for (ask = key = caution = body = 0, i = 0; i < b.n; i++) {
 		ask |= strstr(b.line[i], "Stop session") != NULL;
 		key |= strstr(b.line[i], "y stop") != NULL;
 		caution |= strstr(b.line[i], "CAUTION") != NULL;
 		body |= strstr(b.line[i], "Stops:") != NULL;
 	}
-	tally_check(b.n == 7 && ask && key && caution && !body,
+	tally_check(b.n == 5 && ask && key && caution && !body,
 	    "popup: short of rows, its body goes, never ask, CAUTION, keys");
 	for (same = 1, j = 0; j < 2; j++) {
 		f2_end_confirm(&e, odd[j], 1, 1);
@@ -2710,7 +2723,7 @@ f5_render(void)
 	show("help page, h on a saved network");
 
 	f5_body(&v, 5, 0, NULL);
-	f5_pass_box(&e, "Neighbour5G", false, false, 9, 63);
+	f5_pass_box(&e, "Neighbour5G", false, 9);
 	f5_popup(&e.p);
 	show("Enter on Neighbour5G, nine characters typed");
 
@@ -2730,7 +2743,7 @@ f5_render(void)
 	show("Enter on Other network, Attic typed");
 
 	f5_body(&v, 5, 3, NULL);
-	f5_delete_box(&e, "Office", 2);
+	f5_delete_box(&e, "Office");
 	f5_popup(&e.p);
 	show("d on Office");
 
@@ -2785,9 +2798,8 @@ test_f5(void)
 	struct f5_view	v;
 	struct f5_layout l, l2;
 	struct f5_pop	e;
-	struct panel_box b;
 	char		raw[RAW];
-	int		first = 0, i, caution = 0;
+	int		first = 0;
 
 	f5_world(&v);
 	tally_check(strcmp(keys(&f5_keys, f5_state_of(&v, 1) | PANEL_S_SCROLLS,
@@ -2846,19 +2858,46 @@ test_f5(void)
 	tally_check(strcmp(raw, "y Wi-Fi off    Esc cancel") == 0 &&
 	    strcmp(e.p.ask, "Turn Wi-Fi off?") == 0,
 	    "f5: w's box: its question, y in the keys line's words");
-	f5_delete_box(&e, "Office", 2);
-	panel_popup_box(&b, &e.p, COLS - 4, BODY);
-	for (i = 0; i < b.n; i++)
-		if (strstr(b.line[i], "CAUTION: Make sure") != NULL)
-			caution = i;
+	tally_check(strcmp(e.p.body[0], "Unused: Wi-Fi") == 0 &&
+	    strcmp(e.p.body[1], "Fallback: wired, if it gets an address") ==
+	    0 && strcmp(e.p.body[2], "No network: 3 sessions") == 0 &&
+	    e.p.body[3] == NULL && e.p.caution == NULL,
+	    "f5: w's box: Unused, Fallback, No network; no Kept");
+	v.mode = BUS_NET_MODE_WIFI_ONLY;
+	f5s.on_switch = 0;
+	f5_stop_box(&e, &v, F5_RADIO_OFF);
+	tally_check(strcmp(e.p.body[1], "Fallback: none") == 0 &&
+	    e.p.body[2] == NULL,
+	    "f5: w in Wi-Fi only, no session on it: no fallback, no count");
+	f5r.uplink.kind = BUS_NET_UPLINK_WIRED;
+	f5_stop_box(&e, &v, BUS_NET_MODE_WIFI_ONLY);
+	tally_check(strcmp(e.p.body[0], "Unused: wired") == 0 &&
+	    strcmp(e.p.body[1], "Fallback: Wi-Fi, if it gets an address") ==
+	    0 && e.p.body[2] == NULL,
+	    "f5: u to Wi-Fi only: wired unused, Wi-Fi the fallback");
+	f5r.uplink.kind = BUS_NET_UPLINK_WIFI;
+	f5s.on_switch = 3;
+	v.mode = BUS_NET_MODE_WIRED;
+	f5_delete_box(&e, "Office");
 	panel_popup_keys(raw, sizeof(raw), &e.p, WIDTH);
-	tally_check(caution > 0 && strcmp(raw, "y delete    Esc cancel") ==
-	    0 && strstr(b.line[caution - 2], "2 now, 1 after") !=
-	    NULL, "f5: d's box: the count, CAUTION, y delete");
-	f5_pass_box(&e, "x", false, false, 3, 63);
+	tally_check(strcmp(raw, "y delete    Esc cancel") == 0 &&
+	    strcmp(e.p.ask, "Delete \"Office\"?") == 0 &&
+	    e.p.body[0] == NULL && e.p.caution == NULL,
+	    "f5: d's box: the question alone, y delete");
+	f5_pass_box(&e, "x", false, 3);
 	tally_check(strcmp(e.p.field, "Passphrase  ***_") == 0 &&
-	    e.p.body[3] != NULL &&
-	    strcmp(e.p.key, "Enter") == 0, "f5: passphrase box: stars alone");
+	    strcmp(e.p.body[0], "Security: WPA2") == 0 &&
+	    strcmp(e.p.body[1], "Minimum: 8 characters") == 0 &&
+	    e.p.body[2] == NULL &&
+	    strcmp(e.p.key, "Enter") == 0, "f5: passphrase box: stars alone, "
+	    "security, minimum while short");
+	f5_pass_box(&e, "x", true, 8);
+	tally_check(strcmp(e.p.body[0], "Security: WPA3") == 0 &&
+	    e.p.body[1] == NULL, "f5: passphrase box: at 8, no minimum");
+	f5_name_box(&e, "Attic");
+	tally_check(strcmp(e.p.ask, "Join hidden network?") == 0 &&
+	    strcmp(e.p.body[0], "Security: WPA2 only") == 0 &&
+	    e.p.body[1] == NULL, "f5: hidden network box: question, security");
 
 	f5_layout(&l, 7, true, 5, true);
 	f5_layout(&l2, 4, false, 0, false);
@@ -3385,19 +3424,23 @@ test_f10(void)
 	f10_end_confirm(&e, true, 3);
 	panel_popup_box(&b, &e.p, COLS - 4, BODY);
 	for (caution = 0, i = 0; i < b.n; i++)
-		if (strstr(b.line[i], "CAUTION: Save work first") != NULL)
+		if (strstr(b.line[i], "CAUTION") != NULL ||
+		    strstr(b.line[i], "Kept") != NULL ||
+		    strstr(b.line[i], "starts again") != NULL)
 			caution = i;
 	tally_check(strstr(b.line[2], "Reboot machine?") != NULL &&
-	    strstr(b.line[6], "Stops: 3 sessions") != NULL && caution > 6 &&
-	    strstr(b.line[b.n - 3], "y reboot    Esc cancel") !=
-	    NULL, "F10 r: the box, the sessions that stop, CAUTION, y");
+	    strstr(b.line[4], "Stops: 3 sessions") != NULL && caution == 0 &&
+	    b.n == 9 && strstr(b.line[b.n - 3], "y reboot    Esc cancel") !=
+	    NULL, "F10 r: the question, the sessions that stop, y; no Kept, "
+	    "no CAUTION");
 	f10_end_confirm(&e, false, 1);
 	tally_check(strcmp(e.cost, "Stops: 1 session") == 0 &&
-	    strcmp(e.p.label, "power off") == 0 && e.p.caution != NULL &&
+	    e.p.body[0] == e.cost && e.p.body[1] == NULL &&
+	    strcmp(e.p.label, "power off") == 0 && e.p.caution == NULL &&
 	    !e.reboot, "F10 p: one session, power off");
 	f10_end_confirm(&e, true, 0);
-	tally_check(e.p.body[2] == NULL &&
-	    e.p.caution == NULL, "F10 r, no sessions: no cost, no CAUTION");
+	tally_check(e.p.body[0] == NULL &&
+	    e.p.caution == NULL, "F10 r, no sessions: the question alone");
 }
 
 /* F10's frame: F2's, its title and tab. */
@@ -3465,7 +3508,7 @@ main(int argc, char *argv[])
 	while ((ch = getopt(argc, argv, "r")) != -1)
 		if (ch == 'r')
 			print = true;
-	tally_plan(152);
+	tally_plan(160);
 	test_keys();
 	test_help();
 	test_popup();

@@ -1288,15 +1288,8 @@ f9_pop_ask(struct f9_pop *p, const struct f9_detail *d,
 		(void)snprintf(p->ask, sizeof(p->ask), "Trust the ROM of %s "
 		    "%s?", card, d->addr);
 		if (h != NULL && h->rom_src != GPU_ROM_SRC_NONE)
-			f9_pop_line(p, k++, "A ROM record goes into your "
-			    "world: %u KiB, from %s.", h->rom_kib,
-			    gpu_rom_src_words(h->rom_src));
-		else
-			f9_pop_line(p, k++, "A ROM record goes into your "
-			    "world.");
-		f9_pop_line(p, k++, "The monitor examines the card again. Then "
-		    "a VM can get it.");
-		f9_pop_line(p, k++, "Other records stay.");
+			f9_pop_line(p, k++, "ROM record: %u KiB, from %s",
+			    h->rom_kib, gpu_rom_src_words(h->rom_src));
 		/* The world's screen password: the monitor checks it. */
 		ans_pass_line(&d->pw, line, sizeof(line));
 		(void)snprintf(p->field, sizeof(p->field), "World password:%s",
@@ -1306,62 +1299,31 @@ f9_pop_ask(struct f9_pop *p, const struct f9_detail *d,
 		f9_pop_start(p, "y", "measure");
 		(void)snprintf(p->ask, sizeof(p->ask), "Measure %s %s?", card,
 		    d->addr);
-		f9_pop_line(p, k++, "A measure VM gets the card 2 times. Then "
-		    "the monitor examines the card.");
-		f9_pop_line(p, k++, "Your network stays up.");
-		f9_pop_line(p, k++, "The machine cannot sleep until the "
-		    "measure ends.");
-		f9_pop_line(p, k++, "Time: %d s at most.",
+		f9_pop_line(p, k++, "Time: up to %d s",
 		    MON_NICM_DEADLINE_MS / 1000);
+		f9_pop_line(p, k++, "Sleep: blocked until done");
 	} else {
 		f9_pop_start(p, "y", "approve");
 		(void)snprintf(p->ask, sizeof(p->ask), "Approve %s %s?", card,
 		    d->addr);
-		f9_pop_line(p, k++, "The net VM stops and starts again with "
-		    "this card.");
-		f9_pop_line(p, k++, "A NIC record goes into your world. Other "
-		    "records stay.");
-		if (ends > 0) {
-			f9_pop_line(p, k++, "%u session%s no network.", ends,
-			    ends == 1 ? " has" : "s have");
-			f9_pop_line(p, k++, "The approval stops %s %u "
-			    "session%s.", ends == 1 ? "this" : "these", ends,
+		f9_pop_line(p, k++, "Net VM: restarts");
+		if (ends > 0)
+			f9_pop_line(p, k++, "Stops: %u session%s", ends,
 			    ends == 1 ? "" : "s");
-			f9_pop_line(p, k++, "Each session starts again with "
-			    "its next program.");
-			(void)snprintf(p->caution, sizeof(p->caution), "Save "
-			    "your work in %s %u session%s first.",
-			    ends == 1 ? "this" : "these", ends,
-			    ends == 1 ? "" : "s");
-			p->p.caution = p->caution;
-		}
 	}
 }
 
 void
 f9_pop_delete(struct f9_pop *p, const struct helper_gpu_rom *r)
 {
-	int	k = 0;
-
 	f9_pop_start(p, "y", "delete");
 	if (r->kind == HELPER_ROM_KIND_NIC) {
 		(void)snprintf(p->ask, sizeof(p->ask), "Delete the NIC record "
 		    "of %s?", r->addr);
-		f9_pop_line(p, k++, "The net VM stops and starts again without "
-		    "this card.");
-		f9_pop_line(p, k++, "Sessions keep running. If this card is "
-		    "your uplink, the network stops.");
-		p->p.caution = "To use the card again, measure it and "
-		    "approve it.";
-	} else {
+		f9_pop_line(p, 0, "Net VM: restarts");
+	} else
 		(void)snprintf(p->ask, sizeof(p->ask), "Delete the ROM record "
 		    "of %s?", r->addr);
-		p->p.caution = "Approve the ROM again before a VM can get "
-		    "the card.";
-		f9_pop_line(p, k++, "A session that uses the card now keeps it "
-		    "until that session ends.");
-	}
-	f9_pop_line(p, k++, "Other records stay.");
 }
 
 int

@@ -311,6 +311,58 @@ rec_open(int k)
 }
 
 /*
+ * p's body is want, NULL ended, nothing after it, and no CAUTION: the
+ * facts as "Label: value", no prose.
+ */
+static bool
+pop_is(const struct f9_pop *p, const char *const *want)
+{
+	int	i;
+
+	for (i = 0; want[i] != NULL; i++)
+		if (i >= PANEL_POPUP_BODY || p->p.body[i] == NULL ||
+		    strcmp(p->p.body[i], want[i]) != 0)
+			return (false);
+	return ((i >= PANEL_POPUP_BODY || p->p.body[i] == NULL) &&
+	    p->p.caution == NULL);
+}
+
+/* d's question's popup (d.ask_act) is ask, its body want. */
+static bool
+ask_pop_is(const char *ask, const char *const *want)
+{
+	struct f9_pop	p;
+
+	f9_pop_ask(&p, &d, &t, &gs);
+	return (strcmp(p.p.ask, ask) == 0 && pop_is(&p, want));
+}
+
+/*
+ * d's popups on a NIC record and a ROM record: the NIC's says the net
+ * VM restarts, the ROM's the question alone.
+ */
+static bool
+delete_pops_ok(void)
+{
+	struct helper_gpu_rom	r;
+	struct f9_pop		p;
+	bool			ok;
+
+	memset(&r, 0, sizeof(r));
+	(void)snprintf(r.addr, sizeof(r.addr), "0000:00:14.3");
+	r.kind = HELPER_ROM_KIND_NIC;
+	f9_pop_delete(&p, &r);
+	ok = strcmp(p.p.ask, "Delete the NIC record of 0000:00:14.3?") == 0 &&
+	    strcmp(p.p.label, "delete") == 0 &&
+	    pop_is(&p, (const char *[]){ "Net VM: restarts", NULL });
+	r.kind = HELPER_ROM_KIND_ROM;
+	f9_pop_delete(&p, &r);
+	return (ok &&
+	    strcmp(p.p.ask, "Delete the ROM record of 0000:00:14.3?") == 0 &&
+	    pop_is(&p, (const char *[]){ NULL }));
+}
+
+/*
  * d's foot at rows: its question while one is asked, the popup's words
  * (its field after them), else the keys line F9 draws under it.
  */
@@ -714,7 +766,9 @@ detail_tests(void)
 	d.ask = true;
 	d.ask_act = F9_ACT_ROM;
 	ok = ok && dline_is(20, -1, "Trust the ROM of GPU 0000:01:00.0?   "
-	    "World password: _");
+	    "World password: _") &&
+	    ask_pop_is("Trust the ROM of GPU 0000:01:00.0?",
+	    (const char *[]){ "ROM record: 62 KiB, from card", NULL });
 	/* Approved: the answer under the device, its ask gone. */
 	gs.g[0].hand = GPU_HAND_READY;
 	f9_detail_fill(&d, &t, &gs, &roms, NULL, gpu_approve_words(
@@ -1217,8 +1271,8 @@ nic_recs_ok(void)
 	return (ok);
 }
 /*
- * The open row's NIC approval in its popup: what the net VM does, the
- * record, the 3 sessions it stops, a CAUTION for their work.
+ * The open row's NIC approval in its popup: the net VM restarts, the 3
+ * sessions it stops; no CAUTION.
  */
 static bool
 nic_pop_ok(void)
@@ -1228,13 +1282,8 @@ nic_pop_ok(void)
 	f9_pop_ask(&p, &d, &t, &gs);
 	return (strcmp(p.p.key, "y") == 0 &&
 	    strcmp(p.p.label, "approve") == 0 && p.p.field == NULL &&
-	    strcmp(p.p.body[0], "The net VM stops and starts again with this "
-	    "card.") == 0 &&
-	    strcmp(p.p.body[2], "3 sessions have no network.") == 0 &&
-	    strcmp(p.p.body[3], "The approval stops these 3 sessions.") == 0 &&
-	    p.p.caution != NULL &&
-	    strcmp(p.p.caution, "Save your work in these 3 sessions "
-	    "first.") == 0);
+	    pop_is(&p, (const char *[]){ "Net VM: restarts",
+	    "Stops: 3 sessions", NULL }));
 }
 
 /*
@@ -1287,7 +1336,10 @@ measure_tests(void)
 	    f9_detail_press(&d, F9_YES, NULL, 0, true, WIDTH, 20) ==
 	    F9_DK_APPROVE;
 	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
-	ok = ok && f9_detail_confirm(&d) && d.ask_act == F9_ACT_MEASURE;
+	ok = ok && f9_detail_confirm(&d) && d.ask_act == F9_ACT_MEASURE &&
+	    ask_pop_is("Measure network card 0000:00:14.3?",
+	    (const char *[]){ "Time: up to 120 s", "Sleep: blocked until done",
+	    NULL });
 	tally_check(ok, "measure: Wi-Fi waits beside a running net "
 	    "VM, Enter asks, y confirms");
 
@@ -1335,6 +1387,7 @@ measure_tests(void)
 	    F9_DK_DRAW &&
 	    dline_is(20, -1, "Approve network card 0000:00:14.3?") &&
 	    nic_pop_ok() &&
+	    delete_pops_ok() &&
 	    f9_detail_press(&d, F9_OTHER, NULL, 0, true, WIDTH, 20) == F9_DK_NO;
 
 	/* The scratch VM by its own name: the measure VM, not the net VM. */

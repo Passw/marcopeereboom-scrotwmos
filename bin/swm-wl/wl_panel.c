@@ -3004,33 +3004,8 @@ f5_wifi_told(int rc, const char *err, void *arg)
 		panel_draw();
 }
 
-/* The saved networks: d's popup counts them. */
-static size_t
-f5_saved(void)
-{
-	size_t	i, n = 0;
-
-	for (i = 0; i < f5_nnet; i++)
-		n += f5_net[i].known;
-	return (n);
-}
-
 static void	f5_answer(enum panel_answer, const char *, size_t,
 		    enum key_trust, void *);
-
-/* Whether f5_for is saved: its passphrase typed replaces the saved one. */
-static bool
-f5_known(void)
-{
-	size_t	i;
-
-	for (i = 0; i < f5_nnet; i++)
-		if (f5_net[i].known && f5_for.ssid_len > 0 &&
-		    bus_wifi_ssid_cmp(f5_net[i].net.ssid, f5_net[i].net.ssid_len,
-		    f5_for.ssid, f5_for.ssid_len) == 0)
-			return (true);
-	return (false);
-}
 
 /* The popup for what f5_typing asks, its words now; panel_pop's. */
 static void
@@ -3046,11 +3021,10 @@ f5_ask(void)
 		f5_name_box(&f5_pop, f5_for.ssid_len > 0 ? s : "");
 		break;
 	case F5_ASK_PASS:
-		f5_pass_box(&f5_pop, s, f5_sae(), f5_known(), strlen(f5_pass),
-		    f5_sae() ? KEYS_WIFI_PASS_MAX : KEYS_WIFI_PSK_MAX);
+		f5_pass_box(&f5_pop, s, f5_sae(), strlen(f5_pass));
 		break;
 	case F5_ASK_DELETE:
-		f5_delete_box(&f5_pop, s, f5_saved());
+		f5_delete_box(&f5_pop, s);
 		break;
 	case F5_ASK_RADIO:
 		f5_stop_box(&f5_pop, &v, F5_RADIO_OFF);

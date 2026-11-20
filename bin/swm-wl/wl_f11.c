@@ -1042,73 +1042,44 @@ f11_popup(struct f11 *f, struct panel_popup *p)
 	switch (f->ask) {
 	case HELPER_TM_ON:
 		p->ask = "Start hourly points?";
-		f11_pop_add(f, p, &n, "Every hour, your home is saved as a "
-		    "point on this computer's disk.");
-		f11_pop_add(f, p, &n, "Points can use up to %s, until only "
-		    "%d%% of the disk is free.", f11_gib(a, sizeof(a),
-		    s->store_free > low ? s->store_free - low : 0),
-		    POINTS_LOW_PCT);
-		if (s->nfree < 2)
-			f11_pop_add(f, p, &n, "F11 cannot yet tell how fast "
-			    "your disk fills.");
-		else if (s->frees[0] >= s->frees[s->nfree - 1])
-			f11_pop_add(f, p, &n, "In the last %u hours, free disk "
-			    "space went down by %s.", s->nfree - 1,
+		f11_pop_add(f, p, &n, "Saves: home, to this disk");
+		f11_pop_add(f, p, &n, "Space: up to %s", f11_gib(a, sizeof(a),
+		    s->store_free > low ? s->store_free - low : 0));
+		if (s->nfree >= 2 && s->frees[0] >= s->frees[s->nfree - 1])
+			f11_pop_add(f, p, &n, "Free space: down %s in %u h",
 			    f11_gib(a, sizeof(a), s->frees[0] -
-			    s->frees[s->nfree - 1]));
-		else
-			f11_pop_add(f, p, &n, "In the last %u hours, free disk "
-			    "space went up by %s.", s->nfree - 1,
+			    s->frees[s->nfree - 1]), s->nfree - 1);
+		else if (s->nfree >= 2)
+			f11_pop_add(f, p, &n, "Free space: up %s in %u h",
 			    f11_gib(a, sizeof(a), s->frees[s->nfree - 1] -
-			    s->frees[0]));
-		(void)snprintf(c, cl, "Keep %d%% of the disk free. Below %d%%, "
-		    "this computer deletes all points to make room.",
-		    POINTS_FULL_PCT, POINTS_FULL_PCT);
+			    s->frees[0]), s->nfree - 1);
+		(void)snprintf(c, cl, "below %d%% free disk, all points are "
+		    "deleted", POINTS_FULL_PCT);
 		p->caution = c;
 		p->key = "y";
 		p->label = "start points";
 		break;
 	case HELPER_TM_OFF:
 		p->ask = "Stop hourly points?";
-		f11_pop_add(f, p, &n, "No new points are taken.");
 		if (s->place.kind != 0)
-			f11_pop_add(f, p, &n, "Nothing new goes to the backup "
-			    "place.");
-		if (s->npoints == 1)
-			f11_pop_add(f, p, &n, "Your one point stays.");
-		else if (s->npoints > 1)
-			f11_pop_add(f, p, &n, "Your %u points stay. As "
-			    "they age, this computer keeps one a day, then one "
-			    "a week, and deletes the others.", s->npoints);
+			f11_pop_add(f, p, &n, "Backup: stops");
+		if (s->npoints > 1)
+			f11_pop_add(f, p, &n, "Old points: deleted as they "
+			    "age");
 		p->key = "Enter";
 		p->label = "stop points";
 		break;
 	case F11_ASK_DELETE:
 		p->ask = "Delete points?";
 		old = f11_old_points(f, time(NULL));
-		if (old == 0)
-			f11_pop_add(f, p, &n, "Old points: none now.");
-		else if (old == 1)
-			f11_pop_add(f, p, &n, "Old points: the 1 point that "
-			    "this computer deletes at the next hour.");
-		else
-			f11_pop_add(f, p, &n, "Old points: the %u points "
-			    "that this computer deletes at the next hour.",
-			    old);
+		if (old > 0)
+			f11_pop_add(f, p, &n, "Old points: %u, deleted at next "
+			    "hour", old);
 		if (f11_any_mounted(s))
-			f11_pop_add(f, p, &n, "All points: unmount the point "
-			    "first.");
-		else if (f->count == 1)
-			f11_pop_add(f, p, &n, "All points: your one point, "
-			    "after you type your password.");
+			f11_pop_add(f, p, &n, "All points: unmount first");
 		else
-			f11_pop_add(f, p, &n, "All points: all %u points, "
-			    "after you type your password.", f->count);
-		if (s->place.kind != 0)
-			f11_pop_add(f, p, &n, "The backups on the backup place "
-			    "stay.");
-		p->caution = "Make sure you do not need them. Deleted points "
-		    "cannot come back.";
+			f11_pop_add(f, p, &n, "All points: %u, with password",
+			    f->count);
 		/* The answers there are: o with old points, a unmounted. */
 		k = 0;
 		if (old > 0) {
@@ -1127,11 +1098,6 @@ f11_popup(struct f11 *f, struct panel_popup *p)
 			(void)snprintf(q, ql, "Delete all %u points?",
 			    f->count);
 		p->ask = q;
-		if (s->place.kind != 0)
-			f11_pop_add(f, p, &n, "The backups on the backup place "
-			    "stay.");
-		p->caution = "Make sure you do not need them. Deleted points "
-		    "cannot come back.";
 		p->key = "Enter";
 		p->label = "delete points";
 		break;
@@ -1139,8 +1105,6 @@ f11_popup(struct f11 *f, struct panel_popup *p)
 		(void)snprintf(q, ql, "Set %s as the backup place?",
 		    f->disk[0] != '\0' ? f->disk : "this disk");
 		p->ask = q;
-		f11_pop_add(f, p, &n, "Your points are backed up to it. "
-		    "Nothing on it is erased.");
 		p->key = "Enter";
 		p->label = "set";
 		break;

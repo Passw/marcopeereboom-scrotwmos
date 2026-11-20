@@ -161,14 +161,14 @@ int	panel_status_in(char *raw, size_t len, int indent, const char *label,
 /*
  * A popup: every confirm and every typed-input box.  A box centred across
  * and down over the body, what is behind it dimmed: the question first,
- * then the body lines (what happens, what is kept, the cost in numbers),
- * a CAUTION line before any data loss, a text field when it takes typed
- * input, read after the CAUTION, and the keys in the keys line's words:
- * "y <label>    Esc cancel", "Enter <label>    Esc cancel"; with no
- * Enter any other key cancels too.  A question with more than one answer
- * adds picks, one letter each: "o old points    a all points    Esc
- * cancel".  A popup with a field is Enter's, whatever its key: the field
- * takes the letters.
+ * then the body lines, "Label: value" facts a user cannot guess, a
+ * CAUTION line for a hazard that is not obvious, a text field when it
+ * takes typed input, read after the CAUTION, and the keys in the keys
+ * line's words: "y <label>    Esc cancel", "Enter <label>    Esc
+ * cancel"; with no Enter any other key cancels too.  A question with
+ * more than one answer adds picks, one letter each: "o old points    a
+ * all points    Esc cancel".  A popup with a field is Enter's, whatever
+ * its key: the field takes the letters.
  * Its keys come back to the screen through answer alone (panel_popup_key).
  */
 enum panel_answer {

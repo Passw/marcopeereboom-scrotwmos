@@ -213,36 +213,27 @@ const struct panel_keys	f2_keys_session = { NULL, 0, NULL, 0,
 const struct panel_keys	f2_keys_engine = { NULL, 0, NULL, 0,
 			    PANEL_S_BACK | PANEL_S_SCROLLS };
 
-/* A count, or "-" when not known. */
-static const char *
-count(char *buf, size_t len, long long v)
-{
-	if (v < 0)
-		return ("-");
-	(void)snprintf(buf, len, "%lld", v);
-	return (buf);
-}
-
 void
 f2_end_confirm(struct f2_end *e, const char *name, long long tasks,
     long long mib)
 {
-	char	t[24], m[24];
+	int	n = 0;
 
 	(void)strlcpy(e->name, name, sizeof(e->name));
 	(void)snprintf(e->ask, sizeof(e->ask), "Stop session \"%s\"?",
 	    e->name);
-	(void)snprintf(e->cost, sizeof(e->cost), "Stops: %s tasks",
-	    count(t, sizeof(t), tasks));
-	(void)snprintf(e->frees, sizeof(e->frees), "Frees: %s MiB",
-	    count(m, sizeof(m), mib));
 	memset(&e->p, 0, sizeof(e->p));
 	e->p.ask = e->ask;
-	e->p.body[0] = "Shutdown first, then stop.";
-	e->p.body[1] = "Kept: disk images, files";
-	e->p.body[2] = e->cost;
-	e->p.body[3] = e->frees;
-	e->p.caution = "Save work first. Unsaved work is lost.";
+	if (tasks > 0) {
+		(void)snprintf(e->cost, sizeof(e->cost), "Stops: %lld task%s",
+		    tasks, tasks == 1 ? "" : "s");
+		e->p.body[n++] = e->cost;
+	}
+	if (mib > 0) {
+		(void)snprintf(e->frees, sizeof(e->frees), "Frees: %lld MiB",
+		    mib);
+		e->p.body[n++] = e->frees;
+	}
 	e->p.key = "y";
 	e->p.label = "stop";
 }

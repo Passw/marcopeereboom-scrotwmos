@@ -481,6 +481,9 @@ main(void)
 	world(true, 40, true, 0);
 	ok = press(XKB_KEY_o) == F11_DRAW && f.ask == HELPER_TM_OFF &&
 	    any_line("Stop hourly points?") && any_line("Password: _") &&
+	    any_line("Backup: stops") &&
+	    any_line("Old points: deleted as they age") &&
+	    !any_line("No new points") && !any_line("stay") &&
 	    keys_say("Enter stop points    Esc cancel");
 	ok = ok && press(XKB_KEY_Return) == F11_DRAW && f.ask == 0 &&
 	    !any_line("Stop hourly points?");
@@ -492,10 +495,13 @@ main(void)
 	ok = ok && f.pw.len == 0 && f.pw.pass[0] == '\0';
 	ok = ok && press(XKB_KEY_d) == F11_DRAW && f.ask == F11_ASK_DELETE &&
 	    any_line("Delete points?") &&
-	    any_line("All points: all 40 points") &&
+	    any_line("All points: 40, with password") &&
+	    any_line("Old points: ") && !any_line("CAUTION") &&
+	    !any_line("backup place stay") &&
 	    keys_say("o old points") && press(XKB_KEY_a) == F11_DRAW &&
 	    f.ask == HELPER_TM_DELETE &&
 	    f.count == 40 && any_line("Delete all 40 points?") &&
+	    !any_line("CAUTION") && !any_line("stay") &&
 	    keys_say("Enter delete");
 	ok = ok && press(XKB_KEY_y) == F11_NONE && f.ask == HELPER_TM_DELETE;
 	(void)type("p");
@@ -508,7 +514,11 @@ main(void)
 	world(false, 0, false, 0);
 	ok = ok && press(XKB_KEY_o) == F11_DRAW && f.ask == HELPER_TM_ON &&
 	    any_line("Start hourly points?") &&
-	    any_line("Points can use up to") &&
+	    any_line("Saves: home, to this disk") &&
+	    any_line("Space: up to 31.0 GiB") &&
+	    any_line("Free space: down 1.0 GiB in 2 h") &&
+	    any_line("CAUTION: below 1% free disk, all points are deleted") &&
+	    !any_line("Every hour") && !any_line("Keep 1%") &&
 	    keys_say("y start points");
 	tally_check(ok, "cursor: o asks in a box; off and d ask the password, "
 	    "d with the count, Enter with one does it, with none keeps them, "
@@ -701,7 +711,8 @@ main(void)
 	(void)press(XKB_KEY_Down);
 	(void)press(XKB_KEY_Return);
 	ok = f.ask == HELPER_TM_PLACE && f.dev == 0x811 &&
-	    any_line("Set sdc1 as the backup place?");
+	    any_line("Set sdc1 as the backup place?") &&
+	    !any_line("Nothing on it");
 	(void)type("p");
 	(void)type("\xc3\xa9");
 	(void)type("w");
@@ -757,7 +768,7 @@ main(void)
 	    press(XKB_KEY_m) == F11_NONE;
 	/* A point mounted: d's a says not now, u first; o still works. */
 	ok = ok && keys_say("d delete points") && press(XKB_KEY_d) == F11_DRAW &&
-	    any_line("All points: unmount the point first") &&
+	    any_line("All points: unmount first") &&
 	    !keys_say("a all points") && press(XKB_KEY_a) == F11_DRAW &&
 	    f.ask == 0;
 	/* No limit: every point mounted, every row says so. */
@@ -1249,7 +1260,7 @@ main(void)
 	for (i = 0; i < 3; i++)	/* within the day, by the clock d counts by */
 		f.st.hours[i] = time(NULL) / 3600 * 3600 - (time_t)i * 3600;
 	ok = ok && press(XKB_KEY_d) == F11_DRAW && f.ask == F11_ASK_DELETE &&
-	    any_line("Old points: none now.") && !keys_say("o old points") &&
+	    !any_line("Old points") && !keys_say("o old points") &&
 	    keys_say("a all points") && press(XKB_KEY_o) == F11_DRAW &&
 	    f.now == 0 && f.ask == 0;
 	world(true, 40, true, 0);

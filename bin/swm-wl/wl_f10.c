@@ -131,14 +131,10 @@ f10_end_confirm(struct f10_end *e, bool reboot, int n)
 	(void)snprintf(e->ask, sizeof(e->ask), "%s machine?",
 	    reboot ? "Reboot" : "Power off");
 	e->p.ask = e->ask;
-	e->p.body[0] = reboot ? "Machine starts again." :
-	    "Machine stays off; power button starts it.";
-	e->p.body[1] = "Kept: files on disk";
 	if (n > 0) {
 		(void)snprintf(e->cost, sizeof(e->cost), "Stops: %d session%s",
 		    n, n == 1 ? "" : "s");
-		e->p.body[2] = e->cost;
-		e->p.caution = "Save work first. Unsaved work is lost.";
+		e->p.body[0] = e->cost;
 	}
 	e->p.key = "y";
 	e->p.label = reboot ? "reboot" : "power off";

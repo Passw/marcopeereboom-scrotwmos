@@ -104,8 +104,8 @@ struct f2_end {
 };
 
 /*
- * e's words for ending session name, now tasks tasks and mib MiB (-1:
- * "-"); its answer the caller's.
+ * e's words for ending session name, now tasks tasks and mib MiB (a
+ * line each, left out at 0 or -1: not known); its answer the caller's.
  */
 void		 f2_end_confirm(struct f2_end *e, const char *name,
 		    long long tasks, long long mib);

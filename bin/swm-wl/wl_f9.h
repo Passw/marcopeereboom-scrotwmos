@@ -282,7 +282,6 @@ struct f9_pop {
 	char			ask[96];
 	char			body[F9_POP_BODY][128];
 	char			field[sizeof("World ") + ANS_PASS_LINE];
-	char			caution[96];
 	struct panel_popup	p;
 };
 

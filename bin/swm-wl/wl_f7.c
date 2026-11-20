@@ -708,11 +708,8 @@ f7_ask_fill(struct f7_ask *a, const char *sysroot, const char *port,
 		a->p.body[n++] = a->says;
 	a->p.key = "y";
 	if (accept) {
-		a->p.body[n++] = "Device gets its driver now.";
-		a->p.body[n] =
-		    "scrotwmos remembers it: next plug needs no scan.";
-		a->p.caution = hid ? "Accept only a device you know: a false "
-		    "keyboard types commands." : NULL;
+		a->p.caution = hid ? "a false keyboard can type commands" :
+		    NULL;
 		a->p.label = "accept";
 		return (0);
 	}
@@ -720,14 +717,11 @@ f7_ask_fill(struct f7_ask *a, const char *sysroot, const char *port,
 	tmp.n = 0;
 	(void)strlcpy(tmp.port, port, sizeof(tmp.port));
 	(void)f7_ifaces(&tmp, dev, take, ntake, hold, sizeof(hold));
-	(void)snprintf(a->cost, sizeof(a->cost), "Stops: %s", hold[0] != '\0' ?
-	    hold : "nothing in use");
-	a->p.body[n++] = "Device stops now. scrotwmos forgets it.";
-	a->p.body[n++] = "Kept: device stays plugged in.";
-	a->p.body[n++] = "To use it again: scan and accept it.";
-	a->p.body[n] = a->cost;
-	a->p.caution = disk ? "Unmount its disk first. Unwritten data is "
-	    "lost." : NULL;
+	if (hold[0] != '\0') {
+		(void)snprintf(a->cost, sizeof(a->cost), "Stops: %s", hold);
+		a->p.body[n] = a->cost;
+	}
+	a->p.caution = disk ? "unmount its disk first" : NULL;
 	a->p.label = "remove";
 	return (0);
 }
