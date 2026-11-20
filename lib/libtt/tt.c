@@ -161,7 +161,7 @@ _Static_assert(POINTS_DIR_MAX <= KEYS_DATA_ID_MAX &&
     "a directory's name is keys_tt_dir's, and keys its record");
 struct tt_home {
 	int			active;
-	int			off_said;	/* tt_off_none: a mount said */
+	int			off_said;	/* off_none's: a mount said */
 	int			vm;		/* a VM session's disk (tt_dev) */
 	int			root;		/* a container's root (tt_dev) */
 	int			last;		/* a last point due (quitting) */
@@ -394,7 +394,7 @@ struct tt_seen {
 struct tt {
 	struct tt_host		host;
 	int			points_conf;	/* dom0.conf's points line */
-	int			off_none;	/* tt_off_none: off: no points */
+	int			off_none;	/* tt_off_none's rule */
 	/* The share last. */
 	struct tt_home		homes[TT_IMAGES];
 	struct tt_seen		seen[TT_SEEN];

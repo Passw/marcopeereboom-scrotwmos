@@ -2233,12 +2233,12 @@ provision_store_make(const char *mapping, const char *name, const char *mnt,
 	 * it back from the mapping and seals it.
 	 */
 	if (mlock(disk, sizeof(disk)) != 0)
-		warn("store: mlock");	/* on: the box may lack the limit */
+		warn("store: mlock");	/* on: the box may lack it */
 	if (alloc_image(sfd, SESSION_STORE_ROOT_IMG, bytes) != 0 ||
 	    keys_random(disk, sizeof(disk)) != 0)
 		goto out;
 	rc = luks_format(disk, sizeof(disk), img, NULL, slot);
-	explicit_bzero(slot, sizeof(slot));	/* the throwaway slot, done */
+	explicit_bzero(slot, sizeof(slot));	/* the throwaway slot's */
 	if (rc != 0 ||
 	    provision_store_map(mapping, name, mnt, disk, sizeof(disk)) != 0) {
 		rc = -1;
@@ -2247,9 +2247,9 @@ provision_store_make(const char *mapping, const char *name, const char *mnt,
 	explicit_bzero(disk, sizeof(disk));
 	{
 		char		 ss[16], root[PATH_MAX];
-		const char	*mkroot[] = { "mkfs.xfs", "-q", "-f", "-s", ss,
-				    "-m", u, "-L", INSTALL_LABEL_ROOT, root,
-				    NULL };
+		const char	*mkroot[] = { "mkfs.xfs", "-q", "-f", "-s",
+				    ss, "-m", u, "-L", INSTALL_LABEL_ROOT,
+				    root, NULL };
 
 		(void)snprintf(ss, sizeof(ss), "size=%d",
 		    PROVISION_SECTOR_BYTES);

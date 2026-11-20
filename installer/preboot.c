@@ -486,7 +486,8 @@ preboot_root_key(int dirfd, const char *secret, struct secret *k)
 int
 preboot_root_key_stdin(const char *esp, struct secret *k)
 {
-	_Static_assert(KEYS_PHRASE_MAX <= KEYS_WORLD_PASS_MAX, "the phrase fits");
+	_Static_assert(KEYS_PHRASE_MAX <= KEYS_WORLD_PASS_MAX,
+	    "the phrase fits");
 	/* A password, or the phrase, which is shorter. */
 	char	line[KEYS_WORLD_PASS_MAX + 2];
 	int	dfd, rc = -1;

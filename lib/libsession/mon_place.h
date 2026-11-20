@@ -281,7 +281,8 @@ int		 place_net_parse(const char *where, const char *path,
  * rec's network place's address (its record's, place_net_parse's) into
  * *ip, host order: 0; -1, a disk's, or no address in it.
  */
-int		 place_net_host(const struct keys_place_rec *rec, uint32_t *ip);
+int		 place_net_host(const struct keys_place_rec *rec,
+		    uint32_t *ip);
 
 /*
  * The copy child's filter, after its fds are set and before

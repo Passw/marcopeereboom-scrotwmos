@@ -154,8 +154,10 @@ main(int argc, char **argv)
 	if (argc == 5 && strcmp(argv[1], "-t") == 0) {
 		struct in_addr	a;
 
-		if ((strcmp(argv[2], "add") != 0 && strcmp(argv[2], "del") != 0) ||
-		    (strcmp(argv[3], "nfs") != 0 && strcmp(argv[3], "smb") != 0) ||
+		if ((strcmp(argv[2], "add") != 0 &&
+		    strcmp(argv[2], "del") != 0) ||
+		    (strcmp(argv[3], "nfs") != 0 &&
+		    strcmp(argv[3], "smb") != 0) ||
 		    inet_pton(AF_INET, argv[4], &a) != 1) {
 			fprintf(stderr, "nat_ensure -t add|del nfs|smb <IP>\n");
 			return (2);

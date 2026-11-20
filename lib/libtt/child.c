@@ -202,8 +202,14 @@ tt_child_fork(struct tt_child *c)
 			goto fail;
 		}
 		c->ctl[i] = sv[0];
-		if ((c->pfd[i] = (int)syscall(SYS_pidfd_open, c->pid[i], 0)) < 0) {
+		c->pfd[i] = (int)syscall(SYS_pidfd_open, c->pid[i], 0);
+		if (c->pfd[i] < 0) {
+			/* Not reaped yet: its pid is still its own. */
 			warn("place child: pidfd");
+			(void)close(c->ctl[i]);
+			c->ctl[i] = -1;
+			(void)waitpid(c->pid[i], NULL, 0);
+			c->pid[i] = -1;
 			goto fail;
 		}
 	}

@@ -71,11 +71,13 @@
 #define NAT_BRIN_RULES	2		/* its drops of 53, UDP, TCP */
 #define NAT_CHAIN_BRFIN	"bridge-fwdin"	/* net_nat_bridge_fwd: prerouting */
 #define NAT_CHAIN_BRFOUT "bridge-fwdout" /* output: the host's own */
-#define NAT_CHAIN_BRTT	"bridge-tt"	/* net_nat_bridge_tt: forward */
-#define NAT_BRTT_RULES	4		/* its drops: protocol, NFS, SMB, port */
+/* net_nat_bridge_tt: forward; its drops: protocol, NFS, SMB, port. */
+#define NAT_CHAIN_BRTT	"bridge-tt"
+#define NAT_BRTT_RULES	4
 #define NAT_CHAIN_BRTTIN "bridge-ttin"	/* input: ttvm to the host */
 #define NAT_BRTTIN_RULES 1
-#define NAT_CHAIN_PINTT	"pin-tt"	/* bridge family: ttvm's port's way */
+/* The bridge family's: ttvm's port's way. */
+#define NAT_CHAIN_PINTT	"pin-tt"
 #define NAT_PINTT_RULES	1
 #define NAT_CHAIN_PIN	"pin"		/* net_nat_bridge_pin, bridge family */
 #define NAT_CHAIN_PINIP	"pin-ip"
@@ -121,7 +123,8 @@
 #define NAT_SET_TT_NFS_ID 5
 #define NAT_SET_TT_SMB	"tt-smb"
 #define NAT_SET_TT_SMB_ID 6
-#define NAT_TT_NFS	2049		/* the ports it may reach them on */
+/* The ports ttvm may reach its places on. */
+#define NAT_TT_NFS	2049
 #define NAT_TT_SMB	445
 #define NAT_CHAIN_NOWAN	"nowan"		/* net_nat_ensure: a nowan source */
 #define NAT_CHAIN_NOWANL "nowan-lease"	/* net_nat_lease: its lease's subnet */

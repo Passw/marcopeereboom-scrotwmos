@@ -280,8 +280,10 @@ static char *
 restore_secrets(const struct install_answer *ans, const char *file,
     int batch, int dry)
 {
-	char		 addr[KEYS_PLACE_ADDR_MAX], user[KEYS_PLACE_USER_MAX];
-	char		*buf = NULL, *pass = NULL, *cred = NULL, *out = NULL;
+	char		 addr[KEYS_PLACE_ADDR_MAX];
+	char		 user[KEYS_PLACE_USER_MAX];
+	char		*buf = NULL, *pass = NULL, *cred = NULL;
+	char		*out = NULL;
 	const char	*why;
 	uint32_t	 kind = KEYS_PLACE_USB;
 	size_t		 n;
@@ -312,8 +314,9 @@ restore_secrets(const struct install_answer *ans, const char *file,
 	}
 	if (pass == NULL || pass[0] == '\0' || (kind == KEYS_PLACE_SMB &&
 	    (cred == NULL || cred[0] == '\0')))
-		warnx("restore: no place password%s (--place-passwords, or at "
-		    "terminal)", kind == KEYS_PLACE_SMB ? ", or account's" : "");
+		warnx("restore: no place password%s (--place-passwords, or "
+		    "at terminal)", kind == KEYS_PLACE_SMB ? ", or account's" :
+		    "");
 	else if (asprintf(&out, "%s\n%s\n", pass, kind == KEYS_PLACE_SMB ?
 	    cred : "") < 0)
 		out = NULL;

@@ -30,7 +30,7 @@
 #include <time.h>
 #include "lib/libkeys/keys.h"	/* KEYS_TT_DIR_LEN */
 #include "lib/libsession/dmcrypt.h"	/* DMCRYPT_NAME_MAX */
-#include "lib/libsession/points_hour.h"	/* POINTS_HOUR_LEN, points_hour */
+#include "lib/libsession/points_hour.h"	/* POINTS_HOUR_LEN */
 
 /*
  * The store's room, from statvfs's f_bavail and f_blocks: under 5% free

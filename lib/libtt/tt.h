@@ -130,8 +130,9 @@ struct tt_host {
 	 * ttvm: its network for a place of kind (TM_NET_*), *busy
 	 * while its last port is held, *wait while the path is not ready;
 	 * started on dfd and pfd, a network place's kind (KEYS_PLACE_*) and
-	 * address place (host order; 0, a disk's), its bus in *bus (a pid, or -1 said); its end:
-	 * reaped (child the copy child's still there), or the job's.
+	 * address place (host order; 0, a disk's), its bus in *bus (a
+	 * pid, or -1 said); its end: reaped (child the copy child's still
+	 * there), or the job's.
 	 */
 	int			(*vm_net)(void *, uint32_t kind, int reach,
 				    int *busy, int *wait);
@@ -223,14 +224,14 @@ int		 tt_idle(const struct tt *);
  * xattr mark, synced, then renamed to name, which must not be there.  A
  * rollback's staging (byol's tt back).  0, or -1 and why.
  */
-int		 tt_stage(int sdfd, const char *src, int dfd, const char *name,
-		    const char *mark, const char **why);
+int		 tt_stage(int sdfd, const char *src, int dfd,
+		    const char *name, const char *mark, const char **why);
 /*
  * session's point of hour staged as name in dfd (tt_stage), when no
  * point or copy runs.  0, or -1 and why.
  */
-int		 tt_point_stage(struct tt *, const char *session, time_t hour,
-		    int dfd, const char *name, const char *mark,
+int		 tt_point_stage(struct tt *, const char *session,
+		    time_t hour, int dfd, const char *name, const char *mark,
 		    const char **why);
 
 /*

@@ -33,7 +33,7 @@
 
 struct tt_child {
 	pid_t	pid[TT_CHILD_JOBS];	/* -1: none, or its job given */
-	int	ctl[TT_CHILD_JOBS];	/* the job's way in, the host's end */
+	int	ctl[TT_CHILD_JOBS];	/* its job's way in, the host's */
 	/*
 	 * Its pidfd, the end's: reaped by it, never by a pid another wait
 	 * (the host's waitpid(-1)) may have taken and the kernel given again.

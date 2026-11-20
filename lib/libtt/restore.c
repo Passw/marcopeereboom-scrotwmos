@@ -20,7 +20,7 @@
 
 #include "lib/libtt/restore.h"
 #include "lib/libsession/dmcrypt.h"
-#include "lib/libsession/mon_points.h"	/* points_room, points_open_part */
+#include "lib/libsession/mon_points.h"	/* points_room, _open_part */
 #include "lib/libsession/mon_tm.h"	/* tm_place_by */
 
 #include <sys/statvfs.h>

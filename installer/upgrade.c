@@ -84,7 +84,7 @@
 #include "lib/libsession/mon_place.h"	/* a place's header */
 #include "lib/libsession/mon_points.h"	/* a home's points */
 #include "lib/libsession/mon_tm.h"	/* tm_place_by: a job's end */
-#include "lib/libsession/net_nat.h"	/* net_nat_tt_nic: a restore's ttvm */
+#include "lib/libsession/net_nat.h"	/* a restore's ttvm's NIC */
 #include "lib/libtt/child.h"	/* tt restore's place child */
 #include "lib/libtt/restore.h"	/* a copy read back off a place */
 #include "lib/libsession/session.h"	/* session_store_stamp */
@@ -2142,7 +2142,7 @@ back_map(const char *dir, char root[PATH_MAX], struct dmcrypt *dc)
 		return (-1);
 	}
 	if (mlock(key, sizeof(key)) != 0)
-		warn("tt back: mlock");	/* on: the box may lack the limit */
+		warn("tt back: mlock");	/* on: the box may lack it */
 	if (dmcrypt_key_read(SESSION_STORE_NAME SESSION_STORE_ROOT_SUFFIX, key,
 	    sizeof(key)) != 0)
 		warnx("tt back: the root's key is not in its mapping");
@@ -10386,8 +10386,9 @@ restore_ttvm(struct place_at *at, const char *where, pid_t *nat)
 /*
  * byol's restore's root (doc/design-byol-timetravel.md, decision 10):
  * where (a disk, nfs:... or smb://<account>@...) opened in ttvm booted
- * from tree (place_vm; no KVM: refused), its header by the place's password, the
- * copy of hour pulled into the images' directory sfd (place_copy_in,
+ * from tree (place_vm; no KVM: refused) or by a place child on the metal
+ * (child, tt restore's), its header by the place's password, the copy of
+ * hour pulled into the images' directory sfd (place_copy_in,
  * home_opens: dom0's place restore's), named the root's image, and
  * mapped as name's by the header's key, the old box's disk key.  pass
  * and cred (an SMB account's) wiped by the caller.  0, or -1 said.
@@ -10402,7 +10403,8 @@ store_root_pull(const char *mapping, const char *name, const char *mnt,
 	struct place_at		 at;
 	struct keys_place	 p;
 	uint8_t			 hdr[KEYS_PLACE_HDR_LEN];
-	char			 uuid[BACKUP_UUID_TEXT], part[PLACE_PART_LEN];
+	char			 uuid[BACKUP_UUID_TEXT];
+	char			 part[PLACE_PART_LEN];
 	char			 user[KEYS_PLACE_USER_MAX];
 	char			 sp[KEYS_PLACE_ADDR_MAX];
 	const char		*why;
@@ -10475,7 +10477,8 @@ int
 byol_store_restore(const char *mapping, const char *name, const char *mnt,
     const char *where, const char *hour, const char *tree)
 {
-	char		 pass[KEYS_PLACE_PASS_MAX + 2], cred[KEYS_PLACE_PASS_MAX + 2];
+	char		 pass[KEYS_PLACE_PASS_MAX + 2];
+	char		 cred[KEYS_PLACE_PASS_MAX + 2];
 	struct tt_child	 ch;
 	time_t		 t;
 	uint64_t	 bytes;
@@ -10490,7 +10493,7 @@ byol_store_restore(const char *mapping, const char *name, const char *mnt,
 	explicit_bzero(pass, sizeof(pass));
 	explicit_bzero(cred, sizeof(cred));
 	if (mlock(pass, sizeof(pass)) != 0 || mlock(cred, sizeof(cred)) != 0)
-		warn("restore: mlock");	/* on: the box may lack the limit */
+		warn("restore: mlock");	/* on: the box may lack it */
 	/* The place's password, an SMB account's after it: stdin's lines. */
 	(void)setvbuf(stdin, NULL, _IONBF, 0);
 	if (fgets(pass, sizeof(pass), stdin) == NULL) {

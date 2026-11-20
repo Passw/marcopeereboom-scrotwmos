@@ -253,10 +253,10 @@ struct install_answer {
 				   from: /dev/... a disk, nfs:... or smb://...;
 				   NULL an install (doc/design-byol-
 				   timetravel.md, decision 10)	*/
-	char	*restore_hour;	/* its copy's hour, YYYYMMDDTHHZ	*/
-	int	 restore_metal;	/* not the file's: install --on-metal, tt
-				   restore's: the place read on the metal,
-				   not in ttvm				*/
+	char	*restore_hour;	/* its copy's hour, YYYYMMDDTHHZ */
+	int	 restore_metal;	/* not the file's: install --on-metal,
+				   tt restore's: the place read on the
+				   metal, not in ttvm */
 	char	*packages;	/* byol: package sets on top of the base;
 				   default "shell".  dom0: per world	*/
 	struct install_world	world[INSTALL_WORLDS_MAX];
@@ -606,8 +606,8 @@ int	byol_back_kernels(void);
  * or -1 said.  swmtool store restore's.
  */
 /* A restore with no /dev/kvm: refused, before a disk, and in the step. */
-#define INSTALL_RESTORE_NO_KVM	"no KVM: the place is read in ttvm alone; " \
-				    "tt restore reads it on the metal"
+#define INSTALL_RESTORE_NO_KVM	"no KVM: the place is read in ttvm " \
+				    "alone; tt restore reads it on the metal"
 int	byol_store_restore(const char *mapping, const char *name,
 	    const char *mnt, const char *where, const char *hour,
 	    const char *tree);

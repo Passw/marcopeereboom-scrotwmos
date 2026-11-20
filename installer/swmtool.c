@@ -921,7 +921,8 @@ cmd_store(int argc, char **argv)
 	if (argc != want) {
 		fprintf(stderr,
 		    "usage: swmtool store make MAP NAME MNT UUID\n"
-		    "       swmtool store restore MAP NAME MNT WHERE HOUR TREE|-\n"
+		    "       swmtool store restore MAP NAME MNT WHERE HOUR "
+		    "TREE|-\n"
 		    "       swmtool store open|attach MAP NAME MNT "
 		    "KEY|esp:DIR\n"
 		    "       swmtool store cancel - - MNT\n"
@@ -1003,7 +1004,8 @@ help(void)
 	    "twin\n"
 	    "  store make MAP NAME MNT UUID  byol, install's: store on MAP, "
 	    "root in it\n"
-	    "  store restore MAP NAME MNT WHERE HOUR TREE|-  byol, restore's: "
+	    "  store restore MAP NAME MNT WHERE HOUR TREE|-  byol, restore's:"
+	    " "
 	    "store, root from place\n"
 	    "  store open MAP NAME MNT KEY  byol: store at MNT, root as "
 	    "NAME-root by KEY\n"
