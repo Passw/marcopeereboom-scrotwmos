@@ -488,7 +488,7 @@ preboot_root_key_stdin(const char *esp, struct secret *k)
 {
 	_Static_assert(KEYS_PHRASE_MAX <= KEYS_WORLD_PASS_MAX, "the phrase fits");
 	/* A password, or the phrase, which is shorter. */
-	char	line[KEYS_WORLD_PASS_MAX + 2], path[PATH_MAX];
+	char	line[KEYS_WORLD_PASS_MAX + 2];
 	int	dfd, rc = -1;
 
 	explicit_bzero(line, sizeof(line));
@@ -500,7 +500,7 @@ preboot_root_key_stdin(const char *esp, struct secret *k)
 		warnx("root key: no password or phrase on stdin");
 	else if (strchr(line, '\n') == NULL && !feof(stdin))
 		warnx("root key: the password too long");
-	else if ((dfd = byol_dir(esp, 0, path)) != -1) {
+	else if ((dfd = preboot_byol_dir(esp, 0)) != -1) {
 		line[strcspn(line, "\n")] = '\0';
 		rc = preboot_root_key(dfd, line, k);
 		(void)close(dfd);
