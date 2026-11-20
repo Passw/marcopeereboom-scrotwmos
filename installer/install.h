@@ -596,14 +596,17 @@ int	byol_back_kernels(void);
 /*
  * byol's restore's store (doc/design-byol-timetravel.md, decision 10):
  * made on mapping and mounted at mnt (provision_store_fs), its root's
- * image the copy of hour on the place where, pulled through agent
- * (ttd-place), and mapped as name's by the place header's key.  The
+ * image the copy of hour on the place where, read in ttvm from tree (no
+ * KVM: refused), and mapped as name's by the place header's key.  The
  * place's password stdin's first line, an SMB account's its second.  0,
  * or -1 said.  swmtool store restore's.
  */
+/* A restore with no /dev/kvm: refused, before a disk, and in the step. */
+#define INSTALL_RESTORE_NO_KVM	"no KVM: the place is read in ttvm alone; " \
+				    "tt restore reads it on the metal"
 int	byol_store_restore(const char *mapping, const char *name,
 	    const char *mnt, const char *where, const char *hour,
-	    const char *agent);
+	    const char *tree);
 /*
  * byol's store (doc/design-byol-timetravel.md): the LUKS2 mapping is an
  * XFS store as a dom0's swmdata, its images in SESSION_IMAGE_STORE, the

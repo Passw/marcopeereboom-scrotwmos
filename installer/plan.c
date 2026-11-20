@@ -841,7 +841,6 @@ plan_compute(const struct install_answer *ans, const char *disk,
 	/* A restore's root comes from its place, filled (decision 10). */
 	int		 fresh = ans->restore == NULL;
 	char		*tree = xasprintf("%s/" APPLIANCE_BYOL_NAME, rel);
-	char		*agent;
 	char		*own = xasprintf("%s/" APPLIANCE_REPO_NAME, rel);
 	char		*kernels = xasprintf("%s/" APPLIANCE_KERNELS_NAME, rel);
 	char		*esp = part_name(disk, 1);
@@ -1008,13 +1007,11 @@ plan_compute(const struct install_answer *ans, const char *disk,
 		 * of the hour, mapped by its header's key; the place's
 		 * password and an SMB account's on stdin.
 		 */
-		agent = xasprintf("%s/build/bin/ttd/ttd-place", tree);
 		step_cmd(p, "make the store, the root's image from its place",
 		    placepw, tool, "store", "restore", cryptdev, mapname,
-		    storemnt, ans->restore, ans->restore_hour, agent,
+		    storemnt, ans->restore, ans->restore_hour, tree,
 		    (char *)NULL);
 		step_mark_secret(p);
-		free(agent);
 	}
 	made = p->n;
 

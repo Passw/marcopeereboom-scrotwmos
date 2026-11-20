@@ -78,7 +78,7 @@ PLAN=31
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 # byol's tree, the one list (mk/byol-tree.mk): its binaries built.
 for _b in bin/swm-wl/swm-wl bin/scrotwmctl/scrotwmctl agent/scrotwmd \
-    static/swmtool vmm/swm-vmm bin/ttd/ttd bin/ttd/ttd-place \
+    static/swmtool vmm/swm-vmm bin/ttd/ttd bin/ttd/ttd-place bin/tt/tt \
     bin/swm-exchange/swm-exchange; do
 	[ -x "$ROOT/build/$_b" ] ||
 	    skip "no built $_b (make && make vmm && make swmtool-static)"
@@ -403,8 +403,8 @@ mkdir -p "$PMNT" && sudo -n mount -o ro,nouuid "$PIMG" "$PMNT" &&
     fail "place: no copy on the disk, or not the root's LUKS2 image"
 sudo -n umount "$PMNT" 2>/dev/null
 
-# Restore (decision 10): a new disk, its root the place's copy, pulled
-# by ttd-place (restore = the place's disk), booted through the stub: its
+# Restore (decision 10): a new disk, its root the place's copy, read in
+# ttvm (restore = the place's disk), booted through the stub: its
 # root the first one's, by the UUID the first one's check says.
 _rh=$(sed -n \
     's/.*PLACECHECK place: usb sd[a-z]*, newest copy \([0-9TZ]*\).*/\1/p' \

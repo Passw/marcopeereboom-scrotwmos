@@ -797,11 +797,11 @@ main(void)
 		tally_check(ir >= 0 && strcmp(rp.step[ir].argv[6],
 		    "nfs:10.0.0.2:/b") == 0 && strcmp(rp.step[ir].argv[7],
 		    "20261119T20Z") == 0 && strcmp(rp.step[ir].argv[8],
-		    "r/byol/build/bin/ttd/ttd-place") == 0 &&
+		    "r/byol") == 0 &&
 		    rp.step[ir].secret && strcmp(rp.step[ir].input,
 		    "pp\n\n") == 0 && fill == 0 &&
 		    user == 0 && pw == 1 && keys >= 1,
-		    "restore: the root from the place by ttd-place, its "
+		    "restore: the root from the place in ttvm (the tree), its "
 		    "secrets on stdin; no fill, no user made; its password, "
 		    "the boot's keys");
 		for (k = 0; ar != NULL && k < rp.n; k++)

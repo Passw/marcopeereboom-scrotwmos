@@ -84,6 +84,8 @@
 #include "lib/libsession/mon_place.h"	/* a place's header */
 #include "lib/libsession/mon_points.h"	/* a home's points */
 #include "lib/libsession/mon_tm.h"	/* tm_place_by: a job's end */
+#include "lib/libsession/net_nat.h"	/* net_nat_tt_nic: a restore's ttvm */
+#include "lib/libtt/restore.h"	/* a copy read back off a place */
 #include "lib/libsession/session.h"	/* session_store_stamp */
 #include "lib/libsession/session_caps.h"
 #include "lib/libsession/sysfs.h"	/* sys_uevent: the ESP's PARTUUID */
@@ -108,6 +110,7 @@
 #include <net/if.h>
 
 #include <arpa/inet.h>
+#include <poll.h>
 
 #include <dirent.h>
 #include <ftw.h>
@@ -136,7 +139,6 @@
 #define UPGRADE_BLOCK		"/sys/class/block"
 /* unlock's swmdata node, in the root-only /dev. */
 #define UNLOCK_NODE		"/dev/.swo-swmdata"
-#define RESTORE_NODE		"/dev/.swo-restore"	/* probed */
 /* No RELEASE named: the one beside swmtool, the stick's or a build box's. */
 #define UPGRADE_OWN_RELEASE	"../release/" APPLIANCE_IMAGE
 
@@ -5224,7 +5226,6 @@ struct world_imgs {
 /* Image i of wi a root: its copies in its session's PLACE_ROOT_DIR. */
 #define WORLD_IMG_ROOT(wi, i)	(!(wi)->home[i] && !(wi)->vm[i])
 
-
 /*
  * conf's session_image[] and session_home[] lines' images added to wi:
  * each one's label, its session, its uid, and whether it is a home and
@@ -5634,7 +5635,8 @@ struct place_at {
 	char		*user, *pass;	/* SMB's, cred_keep's */
 	size_t		 ulen, plen;
 	const char	*vmlog;		/* the VM's console: --vmlog, or none */
-	const char	*agent;		/* byol's ttd-place in place of the VM */
+	/* byol's restore: a network place through vmnat0, its address. */
+	uint32_t	 tt;
 };
 struct add_in {
 	const char	*store, *xbps, *repo;
@@ -8710,42 +8712,25 @@ place_tap(const char *name)
 }
 
 /*
- * vm's job's end, alloc bytes to move, as the monitor sets a copy's
- * (tm_place_by): past it every call fails, a VM that beats forever too.
- */
-static void
-place_by(struct backup_vm *vm, uint64_t alloc)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	vm->by_ms = tm_place_by((uint64_t)ts.tv_sec * 1000 +
-	    (uint64_t)ts.tv_nsec / 1000000, alloc);
-}
-
-/*
- * What serves the place at: byol's agent on the box (at->agent,
- * ttd-place, which mounts the disk itself: *dfd closed), or ttvm
- * booted from tree, *dfd its disk, a network place through the user's
- * tap.  0, or -1 said.
+ * ttvm booted from tree to serve the place at, *dfd its disk; a network
+ * place through the user's tap, or byol's restore's through vmnat0
+ * (net_nat_tt_nic, the place in tt-place: the caller takes it out).  0,
+ * or -1 said.
  */
 static int
 place_start(struct backup_vm *vm, const char *tree, const struct place_at *at,
     int *dfd)
 {
-	char	err[256];
-	int	rc, log, nfd = -1;
+	char		 err[256], ip[64];
+	const char	*nip = at->ip;
+	int		 rc, log, nfd = -1;
 
-	if (at->agent != NULL) {
-		rc = backup_agent_start(vm, at->agent, *dfd, err, sizeof(err));
-		if (*dfd >= 0)
-			(void)close(*dfd);
-		*dfd = -1;
-		if (rc != 0)
-			warnx("place: ttd-place: %s", err);
-		return (rc);
-	}
-	if (at->kind != KEYS_PLACE_USB && (nfd = place_tap(at->tap)) < 0)
+	if (at->kind != KEYS_PLACE_USB && at->tt != 0) {
+		nfd = net_nat_tt_nic(at->tt, ip, sizeof(ip));
+		nip = ip;
+	} else if (at->kind != KEYS_PLACE_USB)
+		nfd = place_tap(at->tap);
+	if (at->kind != KEYS_PLACE_USB && nfd < 0)
 		return (-1);
 	/*
 	 * The VM's console is its kernel's and its agent's, not the user's:
@@ -8755,7 +8740,7 @@ place_start(struct backup_vm *vm, const char *tree, const struct place_at *at,
 	    O_APPEND | O_CLOEXEC, 0600) : open("/dev/null", O_WRONLY |
 	    O_CLOEXEC);
 	rc = backup_vm_start_tree_net(vm, tree, *dfd, -1, log, nfd,
-	    nfd >= 0 ? at->ip : NULL, err, sizeof(err));
+	    nfd >= 0 ? nip : NULL, err, sizeof(err));
 	if (log >= 0)
 		(void)close(log);
 	if (nfd >= 0)
@@ -8769,7 +8754,8 @@ place_start(struct backup_vm *vm, const char *tree, const struct place_at *at,
  * ttvm booted from tree on the place at: a USB disk (opened
  * O_EXCL, held in *dfd: swm-vmm's lease is the open file's), its file
  * system at->uuid ("" the disk's one) at its path, the UUID into out; or a
- * network target, through the user's tap, out "".  Mounted with MOUNT's
+ * network target, through the user's tap or byol's restore's vmnat0
+ * (place_start), out "".  Mounted with MOUNT's
  * flags (BACKUP_MOUNT_RO for list and open, BACKUP_MOUNT_MAKE for init).
  * 0, or -1 said, nothing left running.
  */
@@ -8887,24 +8873,6 @@ place_has_copy(struct backup_vm *vm, const char *tree,
 			has = backup_copy_name_ok(vm->buf + i);
 	(void)place_vm_done(vm, &dfd);
 	return (has);
-}
-
-/*
- * The place's header that pass opens, into p (mon_place.h's) and, when
- * asked, its bytes into hdr: 1, or 0 none there, or -1 said.
- */
-static int
-place_hdr_opened(struct backup_vm *vm, const char *pass, struct keys_place *p,
-    uint8_t hdr[KEYS_PLACE_HDR_LEN])
-{
-	int	h;
-
-	if ((h = place_hdr_open(vm, pass, p, hdr)) == -1)
-		warnx("place: header does not open with this password: "
-		    "another world's place, or another password");
-	else if (h == -2)
-		warnx("place: ttvm did not answer");
-	return (h < 0 ? -1 : h);
 }
 
 /*
@@ -9985,117 +9953,6 @@ out:
 	return (rc);
 }
 
-/* A copy on the place, as its manifest says. */
-/* A copy's bad chunks, as place_chunks finds them: the first few kept. */
-#define PLACE_BAD_KEPT	64
-struct place_bad {
-	uint64_t	c[PLACE_BAD_KEPT];	/* their indexes */
-	uint64_t	n;			/* how many, all told */
-	uint64_t	chunk;			/* their size */
-};
-
-/*
- * The copy name's chunks off the place, each read whole (its runs' bytes,
- * the holes between zeros) and held to its manifest hash; with fd >= 0,
- * the runs' bytes written there at their offsets, holes left holes.  A
- * chunk not its hash: with bad NULL, said, and -1; else counted into
- * bad, and with fd left a hole, its bytes never written.  0, or -1 said.
- */
-static int
-place_chunks(struct backup_vm *vm, const char *name, int fd,
-    const struct keys_manifest *m, const uint8_t *runs, const uint8_t *chunks,
-    struct place_bad *bad)
-{
-	struct keys_chunk_walk	 cw;
-	uint8_t			 h[KEYS_CHUNK_HASH_LEN], *b;
-	uint64_t		 ch = 1ULL << m->shift, c, k, cs, ce, off, end;
-	uint64_t		 s, e, done = 0, said = 0;
-	uint32_t		 ri = 0, j, n, got;
-	int			 rc = -1;
-
-	if (bad != NULL) {
-		memset(bad, 0, sizeof(*bad));
-		bad->chunk = ch;
-	}
-	if ((b = malloc(ch)) == NULL)
-		return (-1);
-#define RUN(i, o, l) do {						\
-	memcpy(&(o), runs + 16 * (size_t)(i), 8);			\
-	memcpy(&(l), runs + 16 * (size_t)(i) + 8, 8);			\
-	(o) = le64toh(o);						\
-	(l) = (o) + le64toh(l);						\
-} while (0)
-	keys_chunk_walk_init(&cw, runs, m->nruns, m->shift);
-	while (keys_chunk_walk_next(&cw, &c, &k)) {
-		cs = c * ch;
-		ce = cs + ch < m->size ? cs + ch : m->size;
-		memset(b, 0, (size_t)(ce - cs));
-		/* Every run's bytes inside the chunk; ri the first not past. */
-		for (j = ri; j < m->nruns; j++) {
-			RUN(j, off, end);
-			if (off >= ce)
-				break;
-			if (end <= cs) {
-				ri = j + 1;
-				continue;
-			}
-			for (s = off > cs ? off : cs, e = end < ce ? end : ce;
-			    s < e; s += n) {
-				n = e - s < BACKUP_READ_MAX ? (uint32_t)(e - s) :
-				    BACKUP_READ_MAX;
-				if (backup_vm_read(vm, name, s, n, b + (s - cs),
-				    &got) != BACKUP_OK || got != n) {
-					warnx("place: copy does not read "
-					    "back whole");
-					goto out;
-				}
-				done += n;
-			}
-		}
-		keys_chunk_hash(b, (size_t)(ce - cs), h);
-		if (memcmp(h, chunks + k * KEYS_CHUNK_HASH_LEN,
-		    sizeof(h)) != 0) {
-			if (bad == NULL) {
-				warnx("place: copy is damaged: chunk "
-				    "%llu (byte %llu) is not manifest's",
-				    (unsigned long long)c,
-				    (unsigned long long)cs);
-				goto out;
-			}
-			if (bad->n < PLACE_BAD_KEPT)
-				bad->c[bad->n] = c;
-			bad->n++;
-			continue;	/* a hole: never its bytes */
-		}
-		for (j = ri; fd >= 0 && j < m->nruns; j++) {
-			RUN(j, off, end);
-			if (off >= ce)
-				break;
-			s = off > cs ? off : cs;
-			e = end < ce ? end : ce;
-			if (s < e && pwrite(fd, b + (s - cs), (size_t)(e - s),
-			    (off_t)s) != (ssize_t)(e - s)) {
-				warn("place: copy's write");
-				goto out;
-			}
-		}
-		if (done >= said + (1ULL << 30)) {
-			said = done;
-			printf("place: %llu GiB\n",
-			    (unsigned long long)(done >> 30));
-			(void)fflush(stdout);
-		}
-	}
-#undef RUN
-	if (fd >= 0 && fsync(fd) != 0)
-		warn("place: copy's fsync");
-	else
-		rc = 0;
-out:
-	free(b);
-	return (rc);
-}
-
 struct place_copy {
 	char		name[KEYS_COPY_NAME_LEN + 1];
 	char		hour[16];
@@ -10103,56 +9960,6 @@ struct place_copy {
 	uint64_t	nbad, badat;	/* --check's: bad chunks, the first's byte */
 	int		damaged;
 };
-
-/*
- * The open place's pins (keys_pins: the copies of an era before a
- * password change) under p's manifest key: pins, or NULL (none there, or
- * none that open: the copies of an era before do not open then).
- */
-static const struct keys_pins *
-place_pins(struct backup_vm *vm, const struct keys_place *p)
-{
-	static struct keys_pins	pins;
-	static uint8_t		b[KEYS_PINS_PT_MAX + KEYS_BLOB_OVERHEAD];
-	size_t			len;
-
-	if (backup_vm_get(vm, KEYS_PINS_NAME, b, sizeof(b), &len) !=
-	    BACKUP_OK || keys_pins_open(p->manifest, b, len, &pins) != 0)
-		return (NULL);
-	return (&pins);
-}
-
-/*
- * name's manifest from the place, opened under p's manifest key, or a
- * pinned copy's under its era's (pins, not NULL: place_pins): its
- * plaintext into *pt (in the caller's buffer man), m parsed.  0; 1 the
- * place has no manifest of name (an orphan's data, or no copy); -1.
- */
-static int
-place_manifest(struct backup_vm *vm, const struct keys_place *p,
-    const struct keys_pins *pins, const char *name, uint8_t *man,
-    size_t max, struct keys_manifest *m, uint8_t **pt, size_t *ptlen,
-    const uint8_t **runs, const uint8_t **chunks)
-{
-	const struct keys_pins_era	*e = NULL;
-	uint8_t				 h[KEYS_PLACE_MAN_HASH_LEN];
-	char				 mn[BACKUP_NAME_MAX];
-	size_t				 len;
-	int				 rc;
-
-	(void)snprintf(mn, sizeof(mn), "%s.m", name);
-	if ((rc = backup_vm_get(vm, mn, man, max, &len)) == BACKUP_ENOENT)
-		return (1);
-	if (rc == BACKUP_OK && pins != NULL) {
-		keys_place_man_hash(man, len, h);
-		e = keys_pins_key(pins, name, h);
-	}
-	if (rc != BACKUP_OK || keys_blob_open(e != NULL ? e->manifest :
-	    p->manifest, name, man, len, pt, ptlen) != 0 ||
-	    keys_manifest_parse(*pt, *ptlen, m, runs, chunks) != 0)
-		return (-1);
-	return (0);
-}
 
 static int
 place_seq_cmp(const void *a, const void *b)
@@ -10264,9 +10071,6 @@ out:
 	return (rc);
 }
 
-/* A copy's restore in the store: <its name>.open.part. */
-#define PLACE_PART_LEN	(KEYS_COPY_NAME_LEN + 16)
-
 /* place open --damaged-ok: the bad chunks said, each a hole now. */
 static void
 place_bad_say(const struct place_bad *bad)
@@ -10349,72 +10153,6 @@ place_bad_files(const struct place_bad *bad, const char *d)
 	if (bad_hit == 0)
 		printf("place: no file holds damaged chunk: file "
 		    "system's own blocks, or free space\n");
-}
-
-/*
- * The copy of hour off the open place into the store sfd, as part, a .part
- * as points_clone's clone is, so a boot's sweep takes what a crash left:
- * checked whole against its manifest.  Its fd, or -1 said, no part left.
- */
-static int
-place_copy_in(struct backup_vm *vm, const struct keys_place *p,
-    const char *hour, int sfd, char part[PLACE_PART_LEN],
-    struct place_bad *bad)
-{
-	struct keys_manifest	 m;
-	struct statvfs		 sv;
-	const uint8_t		*runs, *chunks;
-	uint8_t			*man, *pt;
-	uint64_t		 need = 0, l;
-	char			 name[KEYS_COPY_NAME_LEN + 1];
-	const struct keys_pins	*pins;
-	size_t			 ptlen;
-	uint32_t		 i, e;
-	int			 fd = -1, rc;
-
-	if (keys_copy_name(p->names, hour, name) != 0 ||
-	    (man = malloc(BACKUP_PAYLOAD_MAX)) == NULL)
-		return (-1);
-	/* A copy of an era before a password change: named by its names. */
-	pins = place_pins(vm, p);
-	for (e = 0; pins != NULL && e < pins->neras && (rc = place_manifest(vm,
-	    p, pins, name, man, BACKUP_PAYLOAD_MAX, &m, &pt, &ptlen, &runs,
-	    &chunks)) == 1; e++)
-		(void)keys_copy_name(pins->era[e].names, hour, name);
-	if (place_manifest(vm, p, pins, name, man, BACKUP_PAYLOAD_MAX, &m,
-	    &pt, &ptlen, &runs, &chunks) != 0 || strcmp(m.hour, hour) != 0) {
-		warnx("place: no copy of %s whose manifest opens", hour);
-		goto out;
-	}
-	for (i = 0; i < m.nruns; i++) {
-		memcpy(&l, runs + 16 * (size_t)i + 8, 8);
-		need += le64toh(l);
-	}
-	/* Its data, and the store not full after it (points_room). */
-	if (fstatvfs(sfd, &sv) != 0 || need / sv.f_frsize > sv.f_bavail ||
-	    points_room(sv.f_bavail - need / sv.f_frsize, sv.f_blocks) ==
-	    POINTS_ROOM_FULL) {
-		warnx("place: store has no room for copy's %llu MiB",
-		    (unsigned long long)(need >> 20));
-		goto out;
-	}
-	/* The restore's end, from the bytes it reads. */
-	place_by(vm, need);
-	if (points_open_part(name, part, PLACE_PART_LEN) != 0)
-		goto out;
-	(void)unlinkat(sfd, part, 0);
-	if ((fd = openat(sfd, part, O_CREAT | O_EXCL | O_RDWR | O_NOFOLLOW |
-	    O_CLOEXEC, 0600)) < 0 || ftruncate(fd, (off_t)m.size) != 0 ||
-	    place_chunks(vm, name, fd, &m, runs, chunks, bad) != 0) {
-		warnx("place: copy of %s is not restored", hour);
-		if (fd >= 0)
-			(void)close(fd);
-		fd = -1;
-		(void)unlinkat(sfd, part, 0);
-	}
-out:
-	free(man);
-	return (fd);
 }
 
 /*
@@ -10533,38 +10271,61 @@ home_remake(struct add_in *in, const uint8_t *master, int sfd,
 }
 
 /*
- * 1 when the image fd, mapped under key as the home is, holds an XFS
- * superblock, so it opens as a home: a copy whose data is under another
- * key (a place adopted before its key was compared) maps to
- * noise, and a home replaced by it opens for no one.  The mapping is
- * the probe's alone, gone before it answers.
+ * byol's NAT bridge for the restore's ttvm (net_nat_tt_nic): a vmnat0
+ * with ttvm's chains, 0; one with none (an older vmnat's), -1 said; none,
+ * this swmtool's vmnat run, dead with this process, its pid once its
+ * chains are laid (RESTORE_NAT_MS), or -1 said.  What it lays stays: the
+ * media's, gone at its power-off.
  */
-static int
-home_opens(int fd, const uint8_t *key)
+#define RESTORE_NAT_MS		10000
+#define RESTORE_NAT_POLL_MS	100
+static pid_t
+restore_vmnat(void)
 {
-	struct dmcrypt	dc;
-	char		sb[512];
-	int		d, nfd, ok = 0;
+	char	*self;
+	pid_t	 pid;
+	int	 i;
 
-	if ((d = fcntl(fd, F_DUPFD_CLOEXEC, 0)) < 0)
-		return (0);
-	if (dmcrypt_open(d, key, KEYS_HOME_KEY_LEN,
-	    DMCRYPT_LUKS2_OFFSET_SECTORS, RESTORE_NODE, DMCRYPT_OPEN_PREFIX,
-	    &dc) != 0)
-		return (0);	/* d closed by it */
-	if ((nfd = open(dc.node, O_RDONLY | O_CLOEXEC)) >= 0) {
-		ok = read(nfd, sb, sizeof(sb)) == (ssize_t)sizeof(sb) &&
-		    memcmp(sb, "XFSB", 4) == 0;
-		(void)close(nfd);
+	if (if_nametoindex(VMNAT_BR) != 0) {
+		if (net_nat_bridge_tt_laid() == 1)
+			return (0);
+		warnx("restore: %s has no ttvm chains: a vmnat older than "
+		    "this swmtool runs", VMNAT_BR);
+		return (-1);
 	}
-	(void)dmcrypt_close(&dc);
-	return (ok);
+	if ((self = exe_near(NULL)) == NULL)
+		return (-1);
+	if ((pid = fork()) == 0) {
+		(void)prctl(PR_SET_PDEATHSIG, SIGTERM);
+		execl(self, "swmtool", "vmnat", (char *)NULL);
+		warn("restore: %s vmnat", self);
+		_exit(127);
+	}
+	free(self);
+	if (pid < 0) {
+		warn("restore: fork");
+		return (-1);
+	}
+	for (i = 0; i < RESTORE_NAT_MS / RESTORE_NAT_POLL_MS; i++) {
+		if (if_nametoindex(VMNAT_BR) != 0 &&
+		    net_nat_bridge_tt_laid() == 1)
+			return (pid);
+		if (waitpid(pid, NULL, WNOHANG) == pid) {
+			warnx("restore: swmtool vmnat ended: no %s", VMNAT_BR);
+			return (-1);
+		}
+		(void)poll(NULL, 0, RESTORE_NAT_POLL_MS);
+	}
+	warnx("restore: no %s: a network place is not reached", VMNAT_BR);
+	(void)kill(pid, SIGTERM);
+	(void)waitpid(pid, NULL, 0);
+	return (-1);
 }
 
 /*
  * byol's restore's root (doc/design-byol-timetravel.md, decision 10):
- * where (a disk, nfs:... or smb://<account>@...) opened through agent,
- * byol's ttd-place (place_vm), its header by the place's password, the
+ * where (a disk, nfs:... or smb://<account>@...) opened in ttvm booted
+ * from tree (place_vm; no KVM: refused), its header by the place's password, the
  * copy of hour pulled into the images' directory sfd (place_copy_in,
  * home_opens: dom0's place restore's), named the root's image, and
  * mapped as name's by the header's key, the old box's disk key.  pass
@@ -10572,9 +10333,11 @@ home_opens(int fd, const uint8_t *key)
  */
 static int
 store_root_pull(const char *mapping, const char *name, const char *mnt,
-    int sfd, const char *where, const char *hour, const char *agent,
+    int sfd, const char *where, const char *hour, const char *tree,
     const char *pass, char *cred)
 {
+	struct keys_place_rec	 rec;
+	pid_t			 nat = 0;
 	struct backup_vm	 vm;
 	struct place_at		 at;
 	struct keys_place	 p;
@@ -10588,9 +10351,14 @@ store_root_pull(const char *mapping, const char *name, const char *mnt,
 	memset(&at, 0, sizeof(at));
 	memset(&p, 0, sizeof(p));
 	memset(&vm, 0, sizeof(vm));
+	memset(&rec, 0, sizeof(rec));
 	vm.pid = vm.bus = -1;
-	at.agent = agent;
 	at.uuid = "";
+	/* The place is read in ttvm alone: none on the metal here. */
+	if (access("/dev/kvm", R_OK | W_OK) != 0) {
+		warnx("restore: " INSTALL_RESTORE_NO_KVM);
+		return (-1);
+	}
 	/* The session's directory, where ttd's make put its header. */
 	if (place_sess_path("", SESSION_STORE_SESSION, sp, sizeof(sp)) != 0)
 		return (-1);
@@ -10606,9 +10374,19 @@ store_root_pull(const char *mapping, const char *name, const char *mnt,
 	} else {
 		at.user = user;
 		at.pass = cred;
+		rec.kind = at.kind;
+		(void)strlcpy(rec.addr, at.addr, sizeof(rec.addr));
+		if (place_net_host(&rec, &at.tt) != 0) {
+			warnx("restore: %s: no IPv4 address", where);
+			return (-1);
+		}
+		if ((nat = restore_vmnat()) < 0)
+			return (-1);
 	}
-	if (place_vm(&vm, NULL, &at, BACKUP_MOUNT_RO, uuid, &dfd) != 0)
-		return (-1);
+	if (place_vm(&vm, tree, &at, BACKUP_MOUNT_RO, uuid, &dfd) != 0) {
+		rc = -1;
+		goto out;
+	}
 	if (place_hdr_opened(&vm, pass, &p, hdr) <= 0)
 		warnx("restore: the place's password opens no header there");
 	else if ((nfd = place_copy_in(&vm, &p, hour, sfd, part, NULL)) < 0)
@@ -10629,6 +10407,13 @@ store_root_pull(const char *mapping, const char *name, const char *mnt,
 	if (rc == 0)
 		rc = provision_store_map(mapping, name, mnt, p.home,
 		    sizeof(p.home));
+out:
+	if (at.tt != 0 && net_nat_tt_place(at.tt, 0) != 0)
+		warn("restore: the place not out of tt-place");
+	if (nat > 0) {
+		(void)kill(nat, SIGTERM);
+		(void)waitpid(nat, NULL, 0);
+	}
 	explicit_bzero(&p, sizeof(p));
 	explicit_bzero(hdr, sizeof(hdr));
 	explicit_bzero(&at, sizeof(at));
@@ -10637,7 +10422,7 @@ store_root_pull(const char *mapping, const char *name, const char *mnt,
 
 int
 byol_store_restore(const char *mapping, const char *name, const char *mnt,
-    const char *where, const char *hour, const char *agent)
+    const char *where, const char *hour, const char *tree)
 {
 	char		 pass[KEYS_PLACE_PASS_MAX + 2], cred[KEYS_PLACE_PASS_MAX + 2];
 	time_t		 t;
@@ -10669,7 +10454,7 @@ byol_store_restore(const char *mapping, const char *name, const char *mnt,
 		warnx("restore: %s: not an hour (YYYYMMDDTHHZ)", hour);
 	else if ((sfd = provision_store_fs(mapping, mnt, &bytes)) >= 0) {
 		rc = store_root_pull(mapping, name, mnt, sfd, where, hour,
-		    agent, pass, cred[0] != '\0' ? cred : NULL);
+		    tree, pass, cred[0] != '\0' ? cred : NULL);
 		(void)close(sfd);
 	}
 	explicit_bzero(pass, sizeof(pass));

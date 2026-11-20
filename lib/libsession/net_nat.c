@@ -25,6 +25,7 @@
 #include <net/if.h>			/* IFF_LOOPBACK */
 
 #include <netinet/in.h>			/* htonl, htons */
+#include <arpa/inet.h>			/* inet_ntop */
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>		/* RTA_OK: an attribute walk */
 #include <linux/netfilter.h>		/* NF_INET_POST_ROUTING, NFPROTO_IPV4 */
@@ -38,6 +39,7 @@
 #include <linux/netfilter/nf_nat.h>	/* NF_NAT_RANGE_PROTO_RANDOM_FULLY */
 
 #include <endian.h>
+#include <err.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
@@ -3130,4 +3132,41 @@ net_nat_lease_hook(const struct net_dhcp *nd, const struct net_dhcp_lease *l,
 
 	net_nat_lease_nets(nd, l, &net, &mask, &onet, &omask);
 	return (net_nat_lease(ports, nd->ifname, net, mask, onet, omask, NULL));
+}
+
+int
+net_nat_tt_nic(uint32_t place, char *ip, size_t len)
+{
+	static const uint8_t	mac[NL_LINK_MAC] = VMNAT_TTVM_MAC;
+	struct in_addr		a, g, m;
+	char			tap[IFNAMSIZ], as[INET_ADDRSTRLEN];
+	char			gs[INET_ADDRSTRLEN], ms[INET_ADDRSTRLEN];
+	int			rq, fd;
+
+	net_tap_vm_name(tap, sizeof(tap), mac, 0);
+	if ((rq = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_ROUTE)) < 0) {
+		warn("place: rtnetlink");
+		return (-1);
+	}
+	fd = net_tap_bridged(rq, tap, VMNAT_BR);
+	(void)close(rq);
+	if (fd < 0) {
+		warnx("place: no %s (swmtool vmnat): no network copy",
+		    VMNAT_BR);
+		return (-1);
+	}
+	if (net_nat_tt_place(place, 1) != 0) {
+		warn("place: the place not put in tt-place");
+		(void)close(fd);
+		return (-1);
+	}
+	a.s_addr = htonl(VMNAT_TTVM);
+	g.s_addr = htonl(VMNAT_GW);
+	m.s_addr = htonl(VMNAT_MASK);
+	(void)snprintf(ip, len, "%s::%s:%s:::off",
+	    inet_ntop(AF_INET, &a, as, sizeof(as)),
+	    inet_ntop(AF_INET, &g, gs, sizeof(gs)),
+	    inet_ntop(AF_INET, &m, ms, sizeof(ms)));
+	return (fd);
 }

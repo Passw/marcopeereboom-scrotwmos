@@ -24,21 +24,14 @@
 
 #include "lib/libtt/byol.h"
 #include "lib/libsession/backup_vm.h"	/* backup_vm_start_tree_net */
-#include "lib/libsession/net_nat.h"	/* net_nat_tt_place */
-#include "lib/libsession/net_tap.h"	/* net_tap_bridged */
+#include "lib/libsession/net_nat.h"	/* net_nat_tt_nic, _place */
 #include "installer/install.h"		/* INSTALL_BYOL_TREE */
-#include "installer/vm.h"		/* VMNAT_* */
 #include "bin/ttd/ttd.h"
-
-#include <linux/netlink.h>	/* NETLINK_ROUTE */
 
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
-
-#include <arpa/inet.h>
-#include <net/if.h>		/* IFNAMSIZ */
 
 #include <err.h>
 #include <errno.h>
@@ -78,53 +71,9 @@ ttd_tt_out(void)
 }
 
 /*
- * ttvm's NIC for a network place, place (host order): its tap on
- * VMNAT_BR, ttvm's own (vm.h VMNAT_TTVM), the place put in tt-place, so
- * vmnat's chains let ttvm reach it on NFS's or SMB's port alone; the
- * kernel's ip= into ip.  The tap's fd, or -1 said.
- */
-static int
-ttd_vm_nic(uint32_t place, char *ip, size_t len)
-{
-	static const uint8_t	mac[VM_MAC_LEN] = VMNAT_TTVM_MAC;
-	struct in_addr		a, g, m;
-	char			tap[IFNAMSIZ], as[INET_ADDRSTRLEN];
-	char			gs[INET_ADDRSTRLEN], ms[INET_ADDRSTRLEN];
-	int			rq, fd;
-
-	net_tap_vm_name(tap, sizeof(tap), mac, 0);
-	if ((rq = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
-	    NETLINK_ROUTE)) < 0) {
-		warn("ttd: place: rtnetlink");
-		return (-1);
-	}
-	fd = net_tap_bridged(rq, tap, VMNAT_BR);
-	(void)close(rq);
-	if (fd < 0) {
-		warnx("ttd: place: no %s (swmtool vmnat): no network copy",
-		    VMNAT_BR);
-		return (-1);
-	}
-	if (net_nat_tt_place(place, 1) != 0) {
-		warn("ttd: place: the place not put in tt-place");
-		(void)close(fd);
-		return (-1);
-	}
-	ttd_tt = place;
-	a.s_addr = htonl(VMNAT_TTVM);
-	g.s_addr = htonl(VMNAT_GW);
-	m.s_addr = htonl(VMNAT_MASK);
-	(void)snprintf(ip, len, "%s::%s:%s:::off",
-	    inet_ntop(AF_INET, &a, as, sizeof(as)),
-	    inet_ntop(AF_INET, &g, gs, sizeof(gs)),
-	    inet_ntop(AF_INET, &m, ms, sizeof(ms)));
-	return (fd);
-}
-
-/*
  * ttvm on dfd (the place's disk, -1 none; the VMM's open is this one,
  * so its O_EXCL holds) and pfd (the point, -1 none), a network place's
- * NIC with place (ttd_vm_nic), its console ttd's log.  Its bus in *bus;
+ * NIC with place (net_nat_tt_nic), its console ttd's log.  Its bus in *bus;
  * its pid, or -1 said.
  */
 static pid_t
@@ -135,8 +84,11 @@ ttd_vm_start(int dfd, int pfd, int reach, uint32_t place, int *bus)
 	int			nfd = -1, rc;
 
 	*bus = -1;
-	if (place != 0 && (nfd = ttd_vm_nic(place, ip, sizeof(ip))) < 0)
-		return (-1);
+	if (place != 0) {
+		if ((nfd = net_nat_tt_nic(place, ip, sizeof(ip))) < 0)
+			return (-1);
+		ttd_tt = place;
+	}
 	rc = backup_vm_start_tree_net(&vm, TTD_TREE, dfd, pfd, -1, nfd,
 	    nfd >= 0 ? ip : NULL, err, sizeof(err));
 	if (nfd >= 0)

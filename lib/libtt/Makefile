@@ -24,12 +24,12 @@ AR ?= ar
 CFLAGS += $(TREE_CFLAGS)
 
 B = $(BUILDDIR)/lib/libtt
-SRCS = tt.c agent.c serve.c place.c byol.c child.c
+SRCS = tt.c agent.c serve.c place.c byol.c child.c restore.c
 OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 # The place half: GNU's calls, and serve.c's beat thread.
 $(addprefix $(B)/, agent.o serve.o place.o child.o): CFLAGS += \
     -D_GNU_SOURCE -pthread
-$(B)/byol.o: CFLAGS += -D_GNU_SOURCE
+$(B)/byol.o $(B)/restore.o: CFLAGS += -D_GNU_SOURCE
 DEPS = $(OBJS:.o=.d)
 LIB = $(B)/libtt.a
 

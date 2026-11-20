@@ -63,6 +63,38 @@
 #include <stdint.h>
 
 /*
+ * byol's NAT bridge for headless VMs (doc/design-byol-vms.md, "Network";
+ * swmtool vmnat lays it at each boot): the host VMNAT_GW on the subnet
+ * VMNAT_NET/VMNAT_BITS, the subnet masqueraded out any other device.  No
+ * DHCP: create picks each VM's address, VMNAT_FIRST to VMNAT_LAST
+ * (vm_nat_pick), and seeds it; .192 to .254 are left to podman's
+ * containers (--ip-range 10.83.87.192/26).  The bridge's MAC is 02:00
+ * and the gateway's address, a local one no NIC has.  10.83.87.0/24 is
+ * none of the session NAT's 100.64.0.0/10 (net_tap.h), podman's
+ * 10.88.0.0/16 and 10.89.0.0/16, Docker's 172.17.0.0/16 to
+ * 172.31.0.0/16, or a home router's 192.168.x.0/24 and 10.0.x.0/24.
+ */
+#define VMNAT_BR	"vmnat0"
+#define VMNAT_NET	0x0A535700U		/* 10.83.87.0, host order */
+#define VMNAT_BITS	24
+#define VMNAT_MASK	(~0U << (32 - VMNAT_BITS))
+#define VMNAT_GW	(VMNAT_NET | 1)
+#define VMNAT_FIRST	(VMNAT_NET | 2)
+#define VMNAT_LAST	(VMNAT_NET | 190)
+/*
+ * ttvm's, byol's time travel VM (doc/design-byol-timetravel.md, "The
+ * tools"): one address of its own, out of create's pool, its MAC the one
+ * swm-vmm makes from it (VMNAT_TTVM_MAC: 02:00 and the address,
+ * vnet_mac_plan), its tap that MAC's name (net_tap_vm_name, NIC 0).  vmnat
+ * pins it always and lets its tap
+ * reach only a place in its set (net_nat_bridge's tt), on NFS's or
+ * SMB's port.
+ */
+#define VMNAT_TTVM	(VMNAT_NET | 191)
+#define VMNAT_TTVM_MAC	{ 0x02, 0x00, VMNAT_TTVM >> 24 & 0xff, \
+	    VMNAT_TTVM >> 16 & 0xff, VMNAT_TTVM >> 8 & 0xff, VMNAT_TTVM & 0xff }
+
+/*
  * One conntrack table for every client, and a cap and a rate a source:
  * a client's new flows past NET_NAT_CAP live
  * ones are dropped (Firefox opens up to 900 connections, Chrome 256),
@@ -302,6 +334,14 @@ int	net_nat_bridge_tt_laid(void);
  * runs.  0, or -1.
  */
 int	net_nat_tt_place(uint32_t addr, int add);
+/*
+ * ttvm's NIC for a network place, place (host order): its tap on
+ * VMNAT_BR (its own address's, VMNAT_TTVM), the place put in tt-place,
+ * so vmnat's chains let ttvm reach it on NFS's or SMB's port alone; the
+ * kernel's ip= into ip.  The tap's fd, or -1 said (no VMNAT_BR: no
+ * network copy).  The caller takes the place out (net_nat_tt_place).
+ */
+int	net_nat_tt_nic(uint32_t place, char *ip, size_t len);
 
 /*
  * The generation of sets the pins' rules name now, 0 or 1; -1 when none

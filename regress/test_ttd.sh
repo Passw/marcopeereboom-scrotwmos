@@ -305,7 +305,7 @@ if [ -n "$MODE" ]; then
 	    { printf 'place-pw-1234\n'
 	    [ "$MODE" = nfs ] || printf '%s\n' "$NETPLACE_SMB_PASS"; } |
 	    "$SW" store restore "$L2" swmrest "$W/rest.store" "$_w" "$_c" \
-	    "$BD/bin/ttd/ttd-place" > "$W/out" 2>&1 &&
+	    /usr/lib/scrotwmos > "$W/out" 2>&1 &&
 	    mkdir -p "$W/rest" &&
 	    mount -o ro,nouuid /dev/mapper/swmrest-root "$W/rest" &&
 	    cmp -s "$W/rest/a" "$W/root/a" &&

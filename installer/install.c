@@ -876,6 +876,12 @@ cmd_install(int argc, char **argv)
 		    (ans.password_hash = make_hash(passphrase)) == NULL)
 			goto out;
 	}
+	/* A restore reads its place in ttvm: KVM, before a disk. */
+	if (byol && ans.restore != NULL && !dry &&
+	    access("/dev/kvm", R_OK | W_OK) != 0) {
+		warnx("restore: " INSTALL_RESTORE_NO_KVM);
+		goto out;
+	}
 	/* A restore's place secrets: its address checked, before a disk. */
 	if (byol && ans.restore != NULL && (placepw = restore_secrets(&ans,
 	    placefile, batch, dry)) == NULL)
