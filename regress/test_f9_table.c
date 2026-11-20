@@ -402,7 +402,7 @@ main(void)
 	bool		 ok, above, below;
 	int		 i, k, rows;
 
-	tally_plan(37);
+	tally_plan(38);
 	nuc_fill();
 	nuc_status();
 	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
