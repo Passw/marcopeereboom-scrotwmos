@@ -760,6 +760,12 @@ RECIPE_SUM := $(shell printf '%s' '$(subst ','\'',$(value LIB_EXTRACT) $(value L
 
 # --- the styles ---------------------------------------------------------------
 
+# A library's own make, and ninja, take their jobs from this make's
+# jobserver, so libraries built at once share its -j and do not each
+# start one of their own.  Our command line is not theirs: its variables
+# would override their makefiles' own.
+MAKEOVERRIDES =
+
 define DO_CONFIGURE_meson
 	rm -rf $(WRKSRC)/build-static
 	@meson setup $(WRKSRC)/build-static $(WRKSRC) $(COMMON) $(OPTS) \
@@ -788,12 +794,12 @@ define DO_CONFIGURE_gnu
 	    "$(OUT)/$(NAME).setup.log" >&2; exit 1; }
 endef
 define DO_BUILD_gnu
-	@( cd $(WRKSRC) && make -j$$(nproc) ) > $(OUT)/$(NAME).build.log 2>&1 || \
+	@( cd $(WRKSRC) && $(MAKE) ) > $(OUT)/$(NAME).build.log 2>&1 || \
 	    { echo "agent: autotools build of $(NAME) failed: see" \
 	    "$(OUT)/$(NAME).build.log" >&2; exit 1; }
 endef
 define DO_INSTALL_gnu
-	@( cd $(WRKSRC) && make install DESTDIR=$(STAGE) ) \
+	@( cd $(WRKSRC) && $(MAKE) install DESTDIR=$(STAGE) ) \
 	    > $(OUT)/$(NAME).install.log 2>&1 || \
 	    { echo "agent: install of $(NAME) failed: see" \
 	    "$(OUT)/$(NAME).install.log" >&2; exit 1; }
@@ -806,14 +812,14 @@ define DO_CONFIGURE_make
 	    "in the source" >&2; exit 1; }
 endef
 define DO_BUILD_make
-	@( cd $(WRKSRC) && make -j$$(nproc) PREFIX=$(PREFIX) \
+	@( cd $(WRKSRC) && $(MAKE) PREFIX=$(PREFIX) \
 	  LIBDIR=$(PREFIX)/lib $(ALL_TARGET_$(NAME)) ) \
 	  > $(OUT)/$(NAME).build.log 2>&1 || \
 	    { echo "agent: build of $(NAME) failed: see" \
 	    "$(OUT)/$(NAME).build.log" >&2; exit 1; }
 endef
 define DO_INSTALL_make
-	@( cd $(WRKSRC) && make PREFIX=$(PREFIX) LIBDIR=$(PREFIX)/lib \
+	@( cd $(WRKSRC) && $(MAKE) PREFIX=$(PREFIX) LIBDIR=$(PREFIX)/lib \
 	  DESTDIR=$(STAGE) $(INSTALL_TARGET_$(NAME)) ) \
 	  > $(OUT)/$(NAME).install.log 2>&1 || \
 	    { echo "agent: install of $(NAME) failed: see" \
@@ -826,7 +832,7 @@ define DO_CONFIGURE_wpa
 	cp $(dir $(PINS))wpa_supplicant.config $(WRKSRC)/wpa_supplicant/.config
 endef
 define DO_BUILD_wpa
-	@( cd $(WRKSRC)/wpa_supplicant && make -j$$(nproc) \
+	@( cd $(WRKSRC)/wpa_supplicant && $(MAKE) \
 	  EXTRA_CFLAGS="-fPIE -I$(PREFIX)/include" \
 	  LDFLAGS="-static-pie -L$(PREFIX)/lib" \
 	  PKG_CONFIG="pkg-config --static" wpa_supplicant ) \
