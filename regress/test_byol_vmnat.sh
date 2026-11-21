@@ -180,14 +180,26 @@ if [ "${2:-}" = inner ]; then
 	vmnat_kill() {
 		kill -KILL $(pgrep -P "$1") 2> /dev/null
 		wait "$1" 2> /dev/null
+		[ "$1" != "${U:-}" ] || UGONE=1
 	}
 	# gone: every process of the test's ended.
 	gone() {
 		vmnat_kill "$U"
 		kill $PIDS 2> /dev/null
 	}
-	setup_no() {
-		echo "SETUP=no" >> "$W/res"
+	setup_no() {	# a step failed: said, with vmnat's state then (its
+			# run up, or its exit: unshare's, its child's)
+		if [ -n "${UGONE:-}" ]; then
+			_vs="stopped by the test"
+		elif [ -n "${V:-}" ] && kill -0 "$V" 2> /dev/null; then
+			_vs=up
+		elif [ -n "${U:-}" ]; then
+			wait "$U"
+			_vs="exited $?"
+		else
+			_vs="not started"
+		fi
+		echo "SETUP=no SETUP_VMNAT='$_vs'" >> "$W/res"
 		gone
 		exit 0
 	}
@@ -1077,7 +1089,12 @@ grep -qx 'vmnat0: 10.83.87.1/24, NAT' "$W/vmnat.out" &&
     pass "again: a second laid, 10.83.87.1/24 its one address" ||
     fail "again: exit ${AGAIN:-?}, addresses '${ADDRS:-}'" \
     "$(cat "$W/again.out")"
-grep -q '^SETUP=no' "$W/res" && skip "no veth across the namespaces"
+# A setup step failed: a fail, vmnat's log and state said, not a skip.
+if grep -q '^SETUP=no' "$W/res"; then
+	sed 's/^/    /' "$W/vmnat.out"
+	fail "setup: a step failed, vmnat ${SETUP_VMNAT:-?}"
+	tally_done
+fi
 [ "${OUT:-}" = yes ] &&
     pass "out: the guest reaches a LAN host with no route back" ||
     fail "out: no reply"

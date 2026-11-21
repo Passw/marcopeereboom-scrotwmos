@@ -50,10 +50,10 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=82
+PLAN=83
 MODE=${2:-}	# nfs, btrfs: the place an NFS export, a btrfs
-[ -z "$MODE" ] || PLAN=15
-[ "$MODE" != nfs ] || PLAN=16
+[ -z "$MODE" ] || PLAN=16
+[ "$MODE" != nfs ] || PLAN=17
 AMIB=512	# the root's file: a copy and a restore long enough to stop
 PL=/ttdplace	# the place: a directory on /'s own mount, a mount on it
 
@@ -291,6 +291,56 @@ state_is() {	# ACTIVE|SUSPENDED: the root's map in it
 until_state() {	# ACTIVE|SUSPENDED: wait up to 30 s for the root in it
 	poll 300 state_is "$1"
 }
+built_on() {	# loop...: what is built on them, a line each, sorted: "map
+		# NAME" for a map whose deps name one of them or of those
+		# maps, "loop NAME" for a loop backed by a file on one of
+		# those maps (a store's image, an unlinked point clone)
+	_on=" $* " _mm=" " _out= _ch=1
+	while [ $_ch = 1 ]; do
+		_ch=0
+		set -- $(dmsetup ls 2>/dev/null | tr -d '()')
+		while [ $# -ge 2 ]; do
+			_n=$1 _d=$2
+			shift 2
+			case $_on in *" $_n "*) continue ;; esac
+			for _x in $(dmsetup deps -o devname "$_n" 2>/dev/null |
+			    sed 's/^[^:]*://; s/[()]//g'); do
+				case $_on in *" $_x "*)
+					_on="$_on$_n " _mm="$_mm$_d "
+					_out="$_out map:$_n" _ch=1
+					break ;;
+				esac
+			done
+		done
+		# A line each (an empty field shifts no other loop's), read
+		# in this shell: a here-document, not a pipe.
+		while read -r _n _d; do
+			_n=${_n#/dev/}
+			case $_on in *" $_n "*) continue ;; esac
+			case $_mm in *" ${_d:-none} "*)
+				_on="$_on$_n " _out="$_out loop:$_n" _ch=1 ;;
+			esac
+		done <<EOF
+$(losetup -nO NAME,BACK-MAJ:MIN)
+EOF
+	done
+	[ -z "$_out" ] || printf '%s\n' $_out | tr : ' ' | sort
+}
+own_loops() {	# this test's own loops, their names: each one backed by a
+		# file of $D (matched by its device and inode, as losetup
+		# holds them, not by a path another namespace may share)
+	_k=$(find "$D" -xdev -type f 2>/dev/null | while read -r _f; do
+		stat -c '%Hd:%Ld %i' "$_f"
+	    done)
+	losetup -nO NAME,BACK-MAJ:MIN,BACK-INO | while read -r _n _m _i; do
+		printf '%s\n' "$_k" | grep -qx "$_m $_i" && echo "${_n#/dev/}"
+	done
+}
+maps() {	# this test's maps and loops built on its own loops (dm names
+		# and loops are the kernel's: another run's are never this
+		# test's)
+	built_on $(own_loops)
+}
 procs() {	# name: its processes in this test's box
 	for _p in $(pgrep -x "$1"); do
 		! boxed "$_p" || echo "$_p"
@@ -328,6 +378,12 @@ held() {	# the hold's end: PC its stopped child, the root suspended
 	[ $_r = 0 ] && PC=$(cat "$W/held") && [ -n "$PC" ] &&
 	    poll 50 stopped "$PC" && state_is SUSPENDED
 }
+
+# The scoped checks' base: the store's loop is one of this test's own
+# (own_loops), or every "nothing left" check below checks nothing.
+own_loops | grep -qx "${L#/dev/}" ||
+    { losetup -nO NAME,BACK-MAJ:MIN,BACK-INO | sed 's/^/    /'
+    fail "own_loops: the store's loop ${L#/dev/} not found"; tally_done; }
 
 # --- off: a fresh store ---
 start && pass "ttd up on the store's root" ||
@@ -677,9 +733,9 @@ _h=$(ls /swmdata/images/tt/*/ | grep '^[0-9]\{8\}T[0-9][0-9]Z$' | head -n 1)
     { sed 's/^/    /' "$W/out"; fail "bare tt mount"; }
 "$TT" umount "$_h" > "$W/out" 2>&1 && grep -q "^ok: /points/$_h unmounted" \
     "$W/out" && [ ! -e "/points/$_h" ] &&
-    ! dmsetup ls | grep -q "^swp-" &&
+    ! maps | grep -q "^map swp-" &&
     pass "bare tt umount: the point and its map gone" ||
-    { sed 's/^/    /' "$W/out"; dmsetup ls | sed 's/^/    /'
+    { sed 's/^/    /' "$W/out"; maps | sed 's/^/    /'
     fail "bare tt umount"; }
 # tt back's kernels: swmtool's (swmtool store kernels), as a byol has it.
 mount -t tmpfs -o size=64m tmpfs /usr/local/bin && LB=1 && cp "$SW" \
@@ -715,7 +771,7 @@ kill -KILL "$BP" ${PC:-}; PC=
 wait "$BP"; BP=
 until_state ACTIVE &&
     until_line "resumed by the suspend's guard" "$W/bare.out" &&
-    until_procs tt 0 && ! dmsetup ls | grep -q "^swp-" &&
+    until_procs tt 0 && ! maps | grep -q "^map swp-" &&
     pass "bare tt and its point child killed: the root resumed, none left" ||
     { sed 's/^/    /' "$W/bare.out"; procs tt | sed 's/^/    /'
     fail "bare tt killed: the root suspended or a process left"

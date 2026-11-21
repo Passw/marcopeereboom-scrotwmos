@@ -27,9 +27,6 @@ has_part() {	# dir: a .part under it
 place_is() {	# pattern: tt status's place lines hold it (ttd's)
 	"$SW" tt status 2>/dev/null | grep -q -- "$1"
 }
-maps() {	# this test's maps: the store's, the points', a restore's
-	dmsetup ls | cut -f1 | grep '^sw\(mstore\|p-\|mrest\)' | sort
-}
 pw() {	# a restore's secret: the place's password
 	printf 'place-pw-1234\n'
 }
@@ -233,13 +230,15 @@ poll 600 restoring ||
 kill -KILL "$RP"; wait "$RP"; RP=
 # Its place child dies with it (PDEATHSIG) before the store is closed.
 if until_procs swmtool 0 && "$SW" store close swmrest "$W/rest.store" &&
-    maps | cmp -s - "$W/maps" && ! mountpoint -q "$W/rest.store" &&
-    ! losetup -a | grep -qF "$W/rest.store" && losetup -d "$L4"; then
+    [ -z "$(built_on "${L4#/dev/}")" ] && maps | cmp -s - "$W/maps" &&
+    ! mountpoint -q "$W/rest.store" &&
+    losetup -d "$L4"; then
 	pass "restore killed mid-copy, its store closed: none left"
 else
-	{ cat "$W/rk"; maps; mountpoint "$W/rest.store"; losetup -a; } |
+	{ cat "$W/rk"; built_on "${L4#/dev/}"; maps
+	    mountpoint "$W/rest.store"; } |
 	    sed 's/^/    /'
-	fail "restore killed mid-copy: a map, mount or loop left"
+	fail "restore killed mid-copy: a map, mount or loop on L4 left"
 	umount "$W/rest.store" 2>/dev/null
 	"$SW" store close swmrest "$W/rest.store" 2>/dev/null
 	losetup -d "$L4" 2>/dev/null
@@ -262,6 +261,12 @@ umount "$W/rest" 2>/dev/null
 # by name and time; in a new hour its job copies ("last job: copied"), a
 # new copy file there.  0 either way: 1 is for a place job that failed ---
 stop
+# A bare tt status, no job run: the place read from its record, its
+# newest copy said, not "place: none".
+"$TT" status > "$W/bs" 2>&1 &&
+    grep -q "^place: dir .*$PL.*, newest copy [0-9]" "$W/bs" &&
+    pass "place: bare tt status, no job: the place, its newest copy" ||
+    { sed 's/^/    /' "$W/bs"; fail "place: bare tt status: no place"; }
 copy_stamps() {	# each copy file and its time, sorted
 	copy_files | sort | while read -r _p; do
 		echo "$_p $(stat -c %Y "$_p")"
