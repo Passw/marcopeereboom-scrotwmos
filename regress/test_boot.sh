@@ -73,7 +73,7 @@ CRYPT_PASS="correct horse battery staple"
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/swtpm.sh"
 . "$ROOT/regress/repo_check.sh"
-PLAN=31
+PLAN=35
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 # byol's tree, the one list (mk/byol-tree.mk): its binaries built.
@@ -95,6 +95,10 @@ for t in losetup sfdisk mkfs.vfat mkfs.xfs xbps-install chroot cryptsetup \
 	command -v "$t" > /dev/null 2>&1 || skip "no $t"
 done
 repo_reachable || skip "no reachable xbps repo"
+# The restore's place on a disk of its own (brd's RAM disk): one already
+# here is another's, never this test's to take or remove.
+{ [ -e /dev/ram0 ] || [ -e /sys/module/brd ]; } &&
+    skip "brd is loaded here: the restore's place RAM disk is this test's"
 
 # byol's one password: the login's hash in the answer, the password itself
 # by env to the install, which checks the one is the other's.
@@ -104,13 +108,14 @@ CRYPT_HASH=$(printf '%s\n' "$CRYPT_PASS" |
     openssl passwd -6 -salt "$_salt" -stdin) ||
     skip "openssl passwd -6 failed"
 
-# On a disk, not a tmpfs: the restore's place child finds the place's
-# disk and the new store's by their loops' backing files.
+# On a disk, not a tmpfs: the restore's place child finds the new
+# store's disk by its loop's backing file.
 WORK=$(mktemp -d "$ROOT/build/boot.XXXXXX")
 LOOP=""
 QPID=""
 TPID=""
 PDIR=""
+BRD=""
 
 cleanup() {
 	# A second signal ends what cleanup runs, never cleanup: the signal
@@ -120,8 +125,10 @@ cleanup() {
 	[ -n "$QPID" ] && kill "$QPID" 2>/dev/null || true
 	[ -n "$TPID" ] && kill "$TPID" 2>/dev/null || true
 	sudo -n umount "$WORK/tesp" 2>/dev/null || true
+	sudo -n umount "$WORK/place.mnt" 2>/dev/null || true
 	[ -z "$PDIR" ] || { sudo -n umount "$PDIR"; sudo -n rmdir "$PDIR"; } \
 	    2>/dev/null || true
+	[ -z "$BRD" ] || sudo -n rmmod brd 2>/dev/null || true
 	sudo -n umount -R "$WORK"/target-* 2>/dev/null || true
 	sudo -n umount "$WORK/troot" "$WORK/troot.store" \
 	    "$WORK"/target-*.store 2>/dev/null || true
@@ -259,7 +266,7 @@ if build_image crypt "$EIMG" qcryptbox; then
 	pass "encrypted: swmtool install produced the LUKS image"
 else
 	fail "encrypted: swmtool install failed"
-	skip_note "no encrypted image to boot" 15
+	skip_note "no encrypted image to boot" 34
 	tally_done
 fi
 
@@ -412,10 +419,14 @@ mkdir -p "$PMNT" && sudo -n mount -o ro,nouuid "$PIMG" "$PMNT" &&
 sudo -n umount "$PMNT" 2>/dev/null
 
 # Restore (decision 10): a new disk, its root the place's copy, read on
-# the host by its place child (restore = the directory the place disk is
+# the host by its place child (restore = the directory the place is
 # mounted at, root's, in /run: a path no other user owns or writes),
 # booted through the stub: its root the first one's, by the UUID the
-# first one's check says.
+# first one's check says.  The place a disk not the new store's: the
+# place disk's files copied to an XFS on a brd RAM disk.  Its image is a
+# file on the disk the new store's image is on, which the place child
+# refuses ("on the disk the store is on"), as it would a real place
+# there.
 _rh=$(sed -n \
     's/.*PLACECHECK place: dir .*, newest copy \([0-9TZ]*\).*/\1/p' \
     "$PLOG" | tail -n 1)
@@ -423,13 +434,19 @@ RIMG="$WORK/restored.img"
 printf 'place-pw-1234\n' |
     sudo -n install -m 0600 /dev/stdin "$WORK/place-pw"
 PDIR=/run/swmboot-place.$$
-sudo -n mkdir -m 0755 "$PDIR" && sudo -n mount -o nouuid "$PIMG" "$PDIR" &&
+sudo -n mkdir -m 0755 "$PDIR" &&
+    sudo -n modprobe brd rd_nr=1 rd_size=8388608 max_part=0 && BRD=1 &&
+    sudo -n mkfs.xfs -q -f /dev/ram0 && sudo -n mount /dev/ram0 "$PDIR" &&
+    sudo -n mount -o ro,nouuid "$PIMG" "$PMNT" &&
+    sudo -n cp -a "$PMNT"/. "$PDIR"/ && sudo -n umount "$PMNT" &&
     build_image restored "$RIMG" qrestored "restore = $PDIR
 restore_hour = $_rh" "$WORK/place-pw" &&
     pass "restore: a new disk installed, its root from the place" ||
     fail "restore: no install from the place (hour '$_rh')"
+sudo -n umount "$PMNT" 2>/dev/null
 sudo -n umount "$PDIR" 2>/dev/null
 sudo -n rmdir "$PDIR" 2>/dev/null && PDIR=
+[ -z "$BRD" ] || { sudo -n rmmod brd && BRD=; }
 RVARS2="$WORK/crypt-restored-vars.fd"; RLOG2="$WORK/crypt-restored.log"
 cp "$OVMF_VARS" "$RVARS2"
 SWM_TEST_PASS="$CRYPT_PASS" timeout $((CBOOT + 60)) "$DRIVER" \
@@ -547,7 +564,8 @@ CHECK
 _sum=$(sed -n 's/.*PLACECHECK sum=\([0-9a-f]\{64\}\).*/\1/p' "$PLOG" |
     head -n 1)
 RROOT=$LAY_ROOT
-check_lay "$RIMG" drcheck "$WORK/drcheck" ||
+check_lay "$RIMG" drcheck "$WORK/drcheck" &&
+    pass "dr: the check laid on the restored disk" ||
     fail "dr: the check not laid on the restored disk"
 DVARS="$WORK/crypt-dr-vars.fd"; DLOG="$WORK/crypt-dr.log"
 cp "$OVMF_VARS" "$DVARS"
@@ -683,10 +701,10 @@ CHECK
 
 TIMG="$WORK/tpm.img"
 if ! command -v swtpm > /dev/null 2>&1; then
-	skip_note "no swtpm: the TPM's boots" 7
+	skip_note "no swtpm: the TPM's boots" 8
 elif ! build_image tpm "$TIMG" qtpmbox "tpm = yes"; then
 	fail "tpm: swmtool install (tpm = yes) failed"
-	skip_note "no TPM image to boot" 6
+	skip_note "no TPM image to boot" 7
 else
 	pass "tpm: swmtool install (tpm = yes) produced the image"
 	cp "$OVMF_VARS" "$TVARS"
@@ -704,7 +722,8 @@ else
 
 	# Then the TPM opens the disk: no prompt; the session locked, and
 	# the booted system cannot unseal.
-	check_lay "$TIMG" tpmcheck "$WORK/tpmcheck" "$UNSEAL" ||
+	check_lay "$TIMG" tpmcheck "$WORK/tpmcheck" "$UNSEAL" &&
+	    pass "tpm: the check service laid" ||
 	    fail "tpm: the check service not laid"
 	tpm_boot second --nogo "USERNAME: " --nogo "TPM ERROR" \
 	    --done "TPMCHECK end"
@@ -816,10 +835,11 @@ root_takes() {
 }
 
 if [ ! -f "$TVARS" ]; then
-	skip_note "no TPM box: D's boots" 8
+	skip_note "no TPM box: D's boots" 10
 else
 	dpw dpw password
-	check_lay "$TIMG" dpw "$WORK/dpw" ||
+	check_lay "$TIMG" dpw "$WORK/dpw" &&
+	    pass "d: the tpm password service laid" ||
 	    fail "d: the tpm password service not laid"
 	tpm_boot dpw --nogo "USERNAME: " --done "DPW end"
 	PHRASE=$(sed -n 's/.*DPW phrase=\([a-z ]*\) rc=0.*/\1/p' \
@@ -885,7 +905,8 @@ else
 	    { tpm_said d2; fail "d: the boot after the seal (rc=$TRC)"; }
 
 	dpw dpwoff "password off"
-	LAY_KEY="$PHRASE" check_lay "$TIMG" dpwoff "$WORK/dpwoff" ||
+	LAY_KEY="$PHRASE" check_lay "$TIMG" dpwoff "$WORK/dpwoff" &&
+	    pass "d: the password off service laid" ||
 	    fail "d: the password off service not laid"
 	tpm_boot doff --expect "USERNAME: " --send marco \
 	    --expect "PASSWORD: " --send-env SWM_TEST_PASS --done "DPW end"
