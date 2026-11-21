@@ -10757,7 +10757,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	monitor_swap_close();
 	monitor_kernels_close();
 	monitor_share_close();
-	/* Each image closed: its last point, before the store goes. */
+	/* The share closed, and the ones killed: theirs, before the store goes. */
 	tt_last_points(monitor_tt);
 	while (monitor_ndisks > 0) {
 		monitor_ndisks--;

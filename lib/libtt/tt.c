@@ -4855,7 +4855,8 @@ tt_ending(struct tt *t)
 /*
  * Power-down (doc/design-points-later.md, E): each image that went while
  * the box was quitting, closed by now, its last point: the image cloned
- * into this hour's, unless it is as its newest.  Nothing to suspend.
+ * into this hour's, unless it is as its newest.  Nothing to suspend.  One
+ * its point child holds is not closed yet: its turn comes after the reap.
  */
 void
 tt_last_points(struct tt *t)
@@ -4864,13 +4865,16 @@ tt_last_points(struct tt *t)
 					    "unchanged: no last point" };
 	struct tt_home			*h;
 	size_t				 i;
-	int				 sfd, dfd, fd, rc;
+	int				 sfd = -1, dfd, fd, rc;
 
-	if (t == NULL || (sfd = t->host.store_open(t->host.arg)) < 0)
+	if (t == NULL)
 		return;
 	for (i = 0; i < TT_IMAGES; i++) {
-		if (!(h = &t->homes[i])->last)
+		if (!(h = &t->homes[i])->last ||
+		    (t->point.have_held && t->point.slot == (int)i))
 			continue;
+		if (sfd < 0 && (sfd = t->host.store_open(t->host.arg)) < 0)
+			return;
 		h->last = 0;
 		if ((dfd = tt_dir_open(t, h->dir, 0)) < 0)
 			continue;
@@ -4885,6 +4889,8 @@ tt_last_points(struct tt *t)
 		}
 		(void)close(dfd);
 	}
+	if (sfd < 0)
+		return;
 	(void)close(sfd);
 	tt_store_put(t);
 }
@@ -4918,6 +4924,7 @@ tt_tick(struct tt *t)
 	(void)monitor_open_tick(t);	/* a point mounted in its session */
 	monitor_list_tick(t);	/* a page of a mounted point */
 	monitor_points_tick(t);	/* a home's points */
+	tt_last_points(t);	/* each closed while the box goes down */
 	tt_gate_tick(t);	/* the sessions held for them */
 	monitor_place_tick(t);	/* their copies to its place */
 }

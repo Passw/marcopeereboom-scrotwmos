@@ -1316,9 +1316,10 @@ suite(int argc, char **argv)
 	 * (the share by the host's quitting, SIGTERM; b by tt_ending, the
 	 * compositor's END), b and the share written after their hour's
 	 * point, then closed as a session's end and the share's close close
-	 * them; the last points: each hour's point replaced by the image as
-	 * it was closed, the late file in it.  (The unchanged case is
-	 * test_mon_points's, on plain files.)
+	 * them; the last points, at the next tick, while a's session runs on
+	 * past the end's wait: each hour's point replaced by the image as it
+	 * was closed, the late file in it; a's open image none.  (The
+	 * unchanged case is test_mon_points's, on plain files.)
 	 */
 	{
 		uint64_t	bs;
@@ -1344,11 +1345,14 @@ suite(int argc, char **argv)
 		    "END: no new place, so no new copy");
 		home_down(t, b, slots[1]);
 		b->added = b->mounted = b->mapped = 0;
-		tt_last_points(t);
+		tt_tick(t);
 		tally_check(late && bs != 0 && file_sum(p) != bs &&
 		    file_sum(p) == file_sum(b->img),
 		    "power-down: b, changed, its last point the image as "
-		    "closed");
+		    "closed, a's session not down");
+		tally_check(a->added && !point_there(a, hour),
+		    "power-down: a, its session up past the end's wait, no "
+		    "point of its open image");
 		point_path(sh, hour, q, sizeof(q));
 		tally_check(sh_late && file_sum(q) != 0 &&
 		    file_sum(q) == file_sum(sh->img),

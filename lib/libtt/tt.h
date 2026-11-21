@@ -290,8 +290,10 @@ int		 tt_home_gone(struct tt *, int slot);
  */
 void		 tt_ending(struct tt *);
 /*
- * At power-down, every image closed: each that went while quitting given
- * its last point.
+ * Each image that went while quitting, closed, given its last point
+ * (doc/design-points-later.md, E): tt_tick's as each closes, so a slow
+ * session's end costs no other its point; the host's once more at
+ * power-down, the share's and the ones its end killed.
  */
 void		 tt_last_points(struct tt *);
 
