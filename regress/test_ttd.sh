@@ -50,10 +50,10 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=83
+PLAN=90
 MODE=${2:-}	# nfs, btrfs: the place an NFS export, a btrfs
-[ -z "$MODE" ] || PLAN=16
-[ "$MODE" != nfs ] || PLAN=17
+[ -z "$MODE" ] || PLAN=20
+[ "$MODE" != nfs ] || PLAN=21
 AMIB=512	# the root's file: a copy and a restore long enough to stop
 PL=/ttdplace	# the place: a directory on /'s own mount, a mount on it
 
@@ -68,7 +68,7 @@ PH=$BD/regress/point_hold	# a point held in its suspend
 own_mounts "$@"
 [ -x "$SW" ] && [ -x "$TTD" ] && [ -x "$TT" ] && [ -x "$EX" ] && [ -x "$PH" ] ||
     skip "not built"
-for t in losetup dmsetup mkfs.xfs mountpoint flock modprobe; do
+for t in losetup dmsetup mkfs.xfs mountpoint flock modprobe udevadm; do
 	command -v $t > /dev/null 2>&1 || skip "no $t"
 done
 ! dmsetup info swmstore-root > /dev/null 2>&1 ||
@@ -109,25 +109,47 @@ boxed() {	# pid: a process of this test's box (runbox's cgroup: one
 	""|0::/..*)	return 1 ;;
 	esac
 }
+procs() {	# name: its processes in this test's box
+	for _p in $(pgrep -x "$1"); do
+		! boxed "$_p" || echo "$_p"
+	done
+}
+procs_are() {	# name n: n of its processes
+	[ "$(procs "$1" | wc -l)" = "$2" ]
+}
+gone() {	# pid: ended (no process, or a zombie its parent has not reaped)
+	[ ! -e "/proc/$1" ] ||
+	    grep -q "^State:[[:space:]]*Z" "/proc/$1/status" 2>/dev/null
+}
 cleanup() {
 	# A hold, a held point child, a bare tt or a restore of a leg that
 	# failed: killed, and the root resumed, or each umount below waits.
-	for _k in $HP $PC $BP $RP; do
+	# A tt the test lost (a point child no hold caught) killed too: it
+	# holds the lock and the store open, and the store's close fails.
+	# ttd's point child (a fork, "ttd", no PDEATHSIG) the same; TP's own
+	# end is its SIGTERM's, below.
+	for _k in $HP $PC $BP $RP $(procs tt) $(procs ttd); do
+		[ "$_k" != "$TP" ] || continue
 		! boxed "$_k" || kill -KILL "$_k" 2>/dev/null
 	done
 	dmsetup info swmstore-root 2>/dev/null | grep -q "^State: *SUSPENDED" &&
 	    dmsetup resume swmstore-root
-	[ -n "$TP" ] && kill "$TP" 2>/dev/null && wait "$TP" 2>/dev/null
+	# TP's end bounded: its SIGTERM, then SIGKILL past 30 s.
+	if [ -n "$TP" ]; then
+		kill "$TP" 2>/dev/null
+		poll 300 gone "$TP" || kill -KILL "$TP" 2>/dev/null
+		wait "$TP" 2>/dev/null
+	fi
+	poll 300 procs_are tt 0 && poll 300 procs_are ttd 0
 	[ $LB = 1 ] && umount /usr/local/bin
 	umount "$W/rest" 2>/dev/null
 	"$SW" store close swmrest "$W/rest.store" 2>/dev/null
 	umount /swmdata/ttdplace "$PL" 2>/dev/null
 	for _l in $L2 $L4 $LQ; do losetup -d "$_l" 2>/dev/null; done
 	while mountpoint -q "$PL" && umount -R "$PL"; do :; done 2>/dev/null
-	# brd, this test's (BRD), once no place child holds its disk: ttd's,
-	# tt's, a killed restore's (swmtool's).
-	[ $BRD = 1 ] && poll 300 procs_are ttd 0 && poll 300 procs_are tt 0 &&
-	    poll 300 procs_are swmtool 0
+	# brd, this test's (BRD), once no place child holds its disk: ttd's
+	# and tt's ended above, a killed restore's (swmtool's) here.
+	[ $BRD = 1 ] && poll 300 procs_are swmtool 0
 	[ $BRD = 1 ] && rmmod brd
 	[ $PLMADE = 1 ] && rmdir "$PL"
 	[ -n "$WP" ] && { touch "$W/stop"; wait "$WP"; }
@@ -150,7 +172,7 @@ trap 'exit 1' INT TERM HUP
 mkdir "$PL" && PLMADE=1 || exit 1
 mkdir -p "$W/root"
 truncate -s 3G "$D/disk.img"
-L=$(losetup --show -f "$D/disk.img") || fail "no loop"
+L=$(losetup --show -f "$D/disk.img") || { fail "no loop"; tally_done; }
 "$SW" store make "$L" swmstore /swmdata 01234567-89ab-cdef-0123-456789abcdef \
     > "$W/make.log" 2>&1 && "$SW" store mount "$L" swmstore "$W/root" &&
     dd if=/dev/urandom of="$W/root/a" bs=1M count=$AMIB conv=fsync \
@@ -227,6 +249,12 @@ end_legs() {	# --- end: SIGTERM, the root not left suspended ---
 	    { sed 's/^/    /' "$W/ttd.log"
 	    fail "SIGTERM: ttd (rc $rc) or the root"; }
 	cat "$W/ttd.log" >> "$W/ttd.all" 2>/dev/null
+	# A last point (tt_last_points, power-down's) is a VM host's: no
+	# run of ttd, on at its end too, took one or tried.
+	! grep -q "last point" "$W/ttd.all" &&
+	    pass "end: no ttd run took a last point" ||
+	    { grep "last point" "$W/ttd.all" | sed 's/^/    /'
+	    fail "end: a ttd run took a last point"; }
 	echo "--- ttd's log, all its runs:"
 	sed 's/^/    /' "$W/ttd.all"
 }
@@ -341,14 +369,6 @@ maps() {	# this test's maps and loops built on its own loops (dm names
 		# test's)
 	built_on $(own_loops)
 }
-procs() {	# name: its processes in this test's box
-	for _p in $(pgrep -x "$1"); do
-		! boxed "$_p" || echo "$_p"
-	done
-}
-procs_are() {	# name n: n of its processes
-	[ "$(procs "$1" | wc -l)" = "$2" ]
-}
 until_procs() {	# name n: wait up to 30 s for n of its processes
 	poll 300 procs_are "$1" "$2"
 }
@@ -358,10 +378,6 @@ traced() {	# pid tracer: pid traced by tracer, the tracer alive
 }
 stopped() {	# pid: stopped (SIGSTOP)
 	grep -q "^State:[[:space:]]*T" "/proc/$1/status" 2>/dev/null
-}
-gone() {	# pid: ended (no process, or a zombie its parent has not reaped)
-	[ ! -e "/proc/$1" ] ||
-	    grep -q "^State:[[:space:]]*Z" "/proc/$1/status" 2>/dev/null
 }
 # A point held in its suspend: point_hold traces pid (ttd, or a bare tt
 # stopped before its run) and stops the point child at the return of
@@ -461,7 +477,7 @@ writes_are() {	# n: at least n writes through
 until_writes() {	# n: wait up to 30 s for n writes through
 	poll 300 writes_are "$1"
 }
-until_writes 1 || fail "the writer wrote nothing"
+until_writes 1 && pass "the writer writes" || fail "the writer wrote nothing"
 _a=$(date +%s)
 tt_take && until_points 1 &&
     pass "tt take: a point, $(( $(date +%s) - _a )) s, under a writer" ||
@@ -520,7 +536,8 @@ start && [ "$(points)" = 1 ] && ! ls /swmdata/images/tt/*/*.part \
     pass "orphan: ttd again, no .part, the point whole (its file the root's)" ||
     { sed 's/^/    /' "$W/out" "$W/ttd.log"; ls /swmdata/images/tt/*/ |
     sed 's/^/    /'; fail "orphan: ttd again, or the point not whole"; }
-"$SW" tt umount "$_o" > /dev/null 2>&1 && until_gone "/points/$_o" ||
+"$SW" tt umount "$_o" > /dev/null 2>&1 && until_gone "/points/$_o" &&
+    pass "orphan: the point unmounted" ||
     fail "orphan: the point not unmounted"
 
 # --- back: the next boot boots a point; undo; each boot as the initramfs ---
@@ -694,7 +711,8 @@ fill_to 300 && until_room 200 && tt_ask take; rc=$?
     pass "under 5% free: a take refused, said, no point" ||
     { sed 's/^/    /' "$W/out"; fail "under 5% free: a take (rc $rc)"; }
 rm -f /swmdata/fill
-"$SW" tt off > /dev/null 2>&1 && until_points 0 ||
+"$SW" tt off > /dev/null 2>&1 && until_points 0 &&
+    pass "full: off, no point left" ||
     fail "full: off, a point left"
 
 # --- bare: tt, no daemon, no VM (doc/design-byol-timetravel.md, "The
@@ -716,7 +734,8 @@ flock /run/tt.lock "$TTD" > "$W/out" 2>&1; rc=$?
     grep -qx "points: 0" "$W/st" && pass "bare tt status: ttd's record, off" ||
     { sed 's/^/    /' "$W/st"; fail "bare tt status"; }
 "$TT" on > "$W/out" 2>&1 && grep -q "^ok: time travel on" "$W/out" &&
-    [ "$(points)" = 0 ] && pass "bare tt on: on, no point unasked" ||
+    [ "$(points)" = 0 ] && ! grep -q "last point" "$W/out" &&
+    pass "bare tt on: on, no point unasked" ||
     { sed 's/^/    /' "$W/out"; fail "bare tt on"; }
 echo bare > "$W/root/bare" && echo kernel-point > \
     "$W/root/boot/vmlinuz-6.1.2_1" && sync

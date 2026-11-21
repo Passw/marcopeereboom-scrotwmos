@@ -24,6 +24,9 @@
  * child's own child (the suspend's guard) is let go at once: it is what
  * the test proves.
  *
+ * A host stopped by its caller (SIGSTOP) stays stopped until the
+ * caller's SIGCONT.
+ *
  * usage: point_hold pid seconds
  *
  * 0 and the pid on stdout; 1 when no suspend came in seconds.  At its
@@ -239,7 +242,18 @@ main(int argc, char *argv[])
 		}
 		sig = WSTOPSIG(st);
 		if (pid == host) {
-			/* Its forks alone: a signal it got passed on. */
+			/*
+			 * Its group-stop (the caller's SIGSTOP, at the seize
+			 * or after it): kept, listened in (PTRACE_LISTEN).  It
+			 * runs at the caller's SIGCONT, once the caller sees it
+			 * traced: a host let run at its attach can end its
+			 * point and this hold before then, and is left
+			 * stopped.  Its forks alone: a signal it got passed on.
+			 */
+			if (st >> 16 == PTRACE_EVENT_STOP && sig != SIGTRAP) {
+				(void)ptrace(PTRACE_LISTEN, pid, NULL, NULL);
+				continue;
+			}
 			if (st >> 16 != 0 || sig == SIGTRAP)
 				sig = 0;
 			(void)ptrace(PTRACE_CONT, pid, NULL, (void *)(long)sig);

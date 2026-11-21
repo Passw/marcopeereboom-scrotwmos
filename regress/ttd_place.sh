@@ -100,9 +100,12 @@ esac || { fail "no place file system"; tally_done; }
 if [ -z "$MODE" ]; then
 	# Not a mount: a directory on /'s own mount, ABSENT.
 	place_refused "$PL" "not mounted" "not mounted: mount it first"
-	mount -t tmpfs -o size=8m,mode=0755 tmpfs "$PL" &&
-	    place_refused "$PL" "on a tmpfs" \
-	    "not a disk's or a network's file system"
+	if mount -t tmpfs -o size=8m,mode=0755 tmpfs "$PL"; then
+		place_refused "$PL" "on a tmpfs" \
+		    "not a disk's or a network's file system"
+	else
+		fail "place: no tmpfs"
+	fi
 	umount "$PL"
 	# On the store's own disk: a directory of the store bound on itself
 	# (the root of a mount, as a place must be); a partition of an image
@@ -115,11 +118,15 @@ if [ -z "$MODE" ]; then
 		fail "place: no directory of the store bound on itself"
 	fi
 	umount /swmdata/ttdplace; rmdir /swmdata/ttdplace
-	# XFS's least size is 300 MiB.
+	# XFS's least size is 300 MiB.  After losetup -P the kernel scans
+	# the partitions twice: p1 added, removed, then added again, its
+	# events all within 2 ms.  After udev settled, p1 is the last scan's
+	# node (devtmpfs makes it with the add).
 	if truncate -s 512M /swmdata/part.img &&
 	    echo ',,L' | sfdisk -q /swmdata/part.img &&
 	    LQ=$(losetup --show -P -f /swmdata/part.img) &&
-	    poll 100 test -b "${LQ}p1" && mkfs.xfs -q "${LQ}p1" &&
+	    udevadm settle --timeout=30 && test -b "${LQ}p1" &&
+	    mkfs.xfs -q "${LQ}p1" &&
 	    mount -o nosuid,nodev,noexec "${LQ}p1" "$PL" && chmod 0755 "$PL"
 	then
 		place_refused "$PL" "on a partition of an image in the store" \
@@ -131,19 +138,30 @@ if [ -z "$MODE" ]; then
 	rm -f /swmdata/part.img
 	# On the place's own XFS: u another user's, bk below it a mount of
 	# its own (a directory of that XFS bound there); l a symlink to d.
-	mount -o nosuid,nodev,noexec "$LP" "$PL" && chmod 0755 "$PL" &&
+	if mount -o nosuid,nodev,noexec "$LP" "$PL" && chmod 0755 "$PL" &&
 	    mkdir -m 0755 "$PL/u" "$PL/u/bk" "$PL/d" "$PL/d/bk" &&
-	    chown 65534:65534 "$PL/u" && mount --bind "$PL/d" "$PL/u/bk" &&
-	    place_refused "$PL/u/bk" "under another user's directory" \
-	    "a directory on its way is not root's alone"
+	    chown 65534:65534 "$PL/u" && mount --bind "$PL/d" "$PL/u/bk"; then
+		place_refused "$PL/u/bk" "under another user's directory" \
+		    "a directory on its way is not root's alone"
+	else
+		fail "place: no directory under another user's"
+	fi
 	umount "$PL/u/bk"
-	ln -s d "$PL/l" && place_refused "$PL/l/bk" "under a symlink" \
-	    "a symlink on its way"
+	if ln -s d "$PL/l"; then
+		place_refused "$PL/l/bk" "under a symlink" \
+		    "a symlink on its way"
+	else
+		fail "place: no symlink"
+	fi
 	# Its session's directory others may read (0755, made before): UNFIT.
 	_o="others may read it: mount it so root alone reads it"
 	_o="$_o (cifs: dir_mode=0700,file_mode=0600)"
-	mkdir -m 0755 "$PL/root" && place_refused "$PL" \
-	    "its session's directory others may read" "$_o"
+	if mkdir -m 0755 "$PL/root"; then
+		place_refused "$PL" "its session's directory others may read" \
+		    "$_o"
+	else
+		fail "place: no session's directory others may read"
+	fi
 	rmdir "$PL/root"
 	# An empty name: refused by the parse (place_dir_parse), swmtool's.
 	"$SW" tt place "$PL//d" < /dev/null > "$W/out" 2>&1; _r=$?
@@ -176,7 +194,8 @@ grep -q "^ok: making the place at $PL" "$W/out" &&
 # make's probe.part), ttd killed: its place child dies with it
 # (PDEATHSIG), its mount with its namespace.
 until_line "monitor: place: the copy is being written" "$W/ttd.log" 300 &&
-    poll 600 copy_part && ! place_is "newest copy [0-9]" ||
+    poll 600 copy_part && ! place_is "newest copy [0-9]" &&
+    pass "place: the copy begun, its .part on the place" ||
     { sed 's/^/    /' "$W/ttd.log"; fail "place: no copy begun"; }
 kill -KILL "$TP"; wait "$TP"; TP=
 until_procs ttd 0 && state_is ACTIVE && maps | cmp -s - "$W/maps" &&
@@ -225,18 +244,36 @@ RP=$!
 restoring() {	# its copy begun (a .part in the new store), it running
 	has_part "$W/rest.store/images" && kill -0 "$RP" 2>/dev/null
 }
-poll 600 restoring ||
+poll 600 restoring &&
+    pass "restore: the copy begun, its .part in the new store" ||
     { sed 's/^/    /' "$W/rk"; fail "restore: no copy begun"; }
 kill -KILL "$RP"; wait "$RP"; RP=
+# A loop detached: unbound, not only asked to be (a detach while it is
+# open ends at its last close).  Said when not: its flags, its holders,
+# each process with it open, each mount of it in any namespace.
+unbound() {
+	! losetup "$1" > /dev/null 2>&1
+}
+loop_said() {
+	losetup -nO NAME,AUTOCLEAR,BACK-FILE "$1"
+	ls "/sys/block/${1#/dev/}/holders"
+	_d=$(cat "/sys/block/${1#/dev/}/dev" 2>/dev/null)
+	[ -z "$_d" ] || grep -l " $_d " /proc/[0-9]*/mountinfo 2>/dev/null |
+	    sed "s/^/mounted in /"
+	for _f in /proc/[0-9]*/fd/*; do
+		[ "$(readlink "$_f" 2>/dev/null)" = "$1" ] &&
+		    echo "open in ${_f%/fd/*}: $(cat "${_f%/fd/*}/comm")"
+	done 2>/dev/null
+}
 # Its place child dies with it (PDEATHSIG) before the store is closed.
 if until_procs swmtool 0 && "$SW" store close swmrest "$W/rest.store" &&
     [ -z "$(built_on "${L4#/dev/}")" ] && maps | cmp -s - "$W/maps" &&
     ! mountpoint -q "$W/rest.store" &&
-    losetup -d "$L4"; then
+    losetup -d "$L4" && poll 300 unbound "$L4"; then
 	pass "restore killed mid-copy, its store closed: none left"
 else
 	{ cat "$W/rk"; built_on "${L4#/dev/}"; maps
-	    mountpoint "$W/rest.store"; } |
+	    mountpoint "$W/rest.store"; loop_said "$L4"; } |
 	    sed 's/^/    /'
 	fail "restore killed mid-copy: a map, mount or loop on L4 left"
 	umount "$W/rest.store" 2>/dev/null
@@ -283,4 +320,5 @@ else
 	sed 's/^/    /' "$W/cp" "$W/c0" "$W/c1"
 	fail "place: bare tt copy (rc $rc)"
 fi
-start || { sed 's/^/    /' "$W/ttd.log"; fail "place: ttd again"; }
+start && pass "place: ttd again" ||
+    { sed 's/^/    /' "$W/ttd.log"; fail "place: ttd again"; }
