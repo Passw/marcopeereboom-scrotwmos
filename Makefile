@@ -395,10 +395,11 @@ NVSHA = $(word 2,$(NVUPSTREAM))
 NVTAR = $(KCACHE)/dl/open-gpu-kernel-modules-$(NVVER).tar.gz
 NVPATCHES := $(sort $(wildcard kernel/nvidia/patches/*.patch))
 NVGRAFT = $(filter x86_64,$(KHOSTARCH))
-# The patch loop's and the graft's own text (patches_apply, nv_graft,
-# below), by digest: a change to either is a new source, as a patch's.
+# The patch loop's and the phases' own text (patches_apply, ksrc_patch,
+# nv_unpack, nv_build, nv_graft, below), by digest: a change to one is a
+# new source, as a patch's.
 KRECIPE_SUM := $(shell sed -n -e '/^patches_apply = /,/^done$$/p' \
-	-e '/^define nv_graft$$/,/^endef$$/p' Makefile | sha256sum | \
+	-e '/^define \(ksrc_patch\|nv_unpack\|nv_build\|nv_graft\)$$/,/^endef$$/p' Makefile | sha256sum | \
 	cut -c1-64)
 
 # A patch by what it changes: its diff from the first file line on, so
@@ -443,8 +444,11 @@ KSRCKEY := $(shell printf '%s\n' '$(KPIN_LINE)' | sha256sum | cut -c1-16)
 
 # Extracted once its digest is the pin's (a cached tarball is checked as
 # a fetched one is), then patched and each patch's line checked, in a
-# directory of its own that takes the source's name only when whole: a
-# build cut short leaves no tree for the next make to trust.  The files
+# directory of its own, its work directory, that takes the source's name
+# only when whole: a build cut short leaves no tree for the next make to
+# trust, and its finished phases' cookies, which the next make goes on
+# from (the directory is the pin's, by its digest, so they are this
+# pin's).  The files
 # take the time of extraction (tar -m), not the tarball's: kbuild goes by
 # mtime, and a file a removed patch had changed would otherwise go back
 # to an old time and keep its patched object.  One checkout extracts at a
@@ -471,38 +475,67 @@ done
 
 # NVIDIA's driver grafted into the extracted source, before it takes
 # its name (kernel/patches/0011's DRM_NVIDIA_OPEN), in a directory of its
-# own: its patches, its version.mk held to the pin; its two core objects
-# built by NVIDIA's own makefiles, stamped as the kernel is (no user,
-# host or clock), so two grafts are byte for byte one; kernel-open copied
-# to drivers/gpu/nvidia-open with every link resolved, without its module
-# makefile, dkms.conf or nvidia-peermem (InfiniBand); nvidia-uvm
-# (CUDA's unified memory) stays, a module for a kernel that inserts it
-# on the session's word (doc/design-gpu-compute.md).  In
-# nv-modeset-kernel.o the globals it
+# own in the source's work directory: its patches, its version.mk held to
+# the pin; its two core objects built by NVIDIA's own makefiles, stamped
+# as the kernel is (no user, host or clock), so two grafts are byte for
+# byte one; kernel-open copied to drivers/gpu/nvidia-open with every link
+# resolved, without its module makefile, dkms.conf or nvidia-peermem
+# (InfiniBand); nvidia-uvm (CUDA's unified memory) stays, a module for a
+# kernel that inserts it on the session's word
+# (doc/design-gpu-compute.md).  In nv-modeset-kernel.o the globals it
 # shares with nv-kernel.o, and its own xz decoder (lib/xz's names), are
 # made local: linked once into vmlinux they would be defined twice.
 # Module.symvers beside it: every EXPORT_SYMBOL* of the source, for
 # conftest.sh's export checks, as there is none without modules
-# (kernel/nvidia/patches/0002).
-NVG = $(KOUT)/src/.nvgraft
+# (kernel/nvidia/patches/0002).  NVIDIA's make takes its jobs from this
+# make's jobserver, and nothing else of our command line.
+NVG = $(KTMP)/nvgraft
 NVSRC = $(NVG)/open-gpu-kernel-modules-$(NVVER)
 NVKSRC = $(KTMP)/linux-$(KVER)
 NVDST = $(NVKSRC)/drivers/gpu/nvidia-open
 NVSTAMPS = NV_BUILD_USER=swm NV_BUILD_HOST=scrotwmos \
 	DATE='echo Thu Jan  1 00:00:00 UTC 1970'
 nv_defined = LC_ALL=C awk '$$2 ~ /^[TDRB]$$/ { print $$3 }' | LC_ALL=C sort -u
-define nv_graft
-	rm -rf $(NVG) && mkdir -p $(NVG)
+
+# The kernel's source, extracted and patched: one phase, as a patch that
+# fails leaves a tree no other patch can be applied to.
+define ksrc_patch
+	@got=$$(sha256sum $(KTAR) | cut -d' ' -f1); [ "$$got" = "$(KSHA)" ] || \
+	    { rm -f $(KTAR); echo "kernel: linux-$(KVER).tar.xz hash" \
+	    "mismatch: $$got" >&2; exit 1; }
+	rm -rf $(KTMP)/linux-$(KVER) $@ && mkdir -p $(KTMP)
+	tar -C $(KTMP) -xmf $(KTAR)
+	$(call patches_apply,$(KPATCHES),$(KTMP)/linux-$(KVER),linux-$(KVER))
+	touch $@
+endef
+
+define nv_unpack
+	@got=$$(sha256sum $(NVTAR) | cut -d' ' -f1); [ "$$got" = "$(NVSHA)" ] \
+	    || { rm -f $(NVTAR); echo "kernel: open-gpu-kernel-modules" \
+	    "$(NVVER) hash mismatch: $$got" >&2; exit 1; }
+	$(nvidia_pin_said)
+	rm -rf $(NVSRC) $@ && mkdir -p $(NVG)
 	tar -C $(NVG) -xmzf $(NVTAR)
 	$(call patches_apply,$(NVPATCHES),$(NVSRC),open-gpu-kernel-modules-$(NVVER))
 	@v=$$(sed -n 's/^NVIDIA_VERSION = //p' $(NVSRC)/version.mk); \
 	    [ "$$v" = "$(NVVER)" ] || { echo "kernel: NVIDIA's version.mk" \
 	    "says '$$v', the pin $(NVVER)" >&2; exit 1; }
-	env -u MAKEFLAGS -u MAKELEVEL make -C $(NVSRC) -j$$(nproc) \
+	touch $@
+endef
+
+define nv_build
+	rm -f $@
+	env -u MAKELEVEL MAKEFLAGS='$(filter -j% \
+	    --jobserver-auth=fifo:%,$(MAKEFLAGS))' make -C $(NVSRC) \
 	    $(NVSTAMPS) kernel-open/nvidia/nv-kernel.o_binary \
 	    kernel-open/nvidia-modeset/nv-modeset-kernel.o_binary \
 	    > $(NVG)/core.log 2>&1 || { tail -20 $(NVG)/core.log >&2; \
 	    echo "kernel: NVIDIA's core objects did not build" >&2; exit 1; }
+	touch $@
+endef
+
+define nv_graft
+	rm -rf $(NVDST) $@
 	cp -RL $(NVSRC)/kernel-open $(NVDST)
 	rm -rf $(addprefix $(NVDST)/,Makefile dkms.conf nvidia-peermem)
 	nm $(NVDST)/nvidia/nv-kernel.o_binary | $(nv_defined) > $(NVG)/k.syms
@@ -526,31 +559,33 @@ define nv_graft
 	echo $(NVVER) > $(NVDST)/VERSION
 	@echo "kernel: NVIDIA's $(NVVER) at drivers/gpu/nvidia-open" \
 	    "($$(wc -l < $(NVDST)/Module.symvers) exported symbols listed)"
-	rm -rf $(NVG)
+	touch $@
 endef
+
+# The phases, a cookie each in the work directory: the kernel's source,
+# NVIDIA's, its core objects, the graft.  NVIDIA's are made beside the
+# kernel's, at once; the graft needs both: its own, and the patched
+# source's cookie beside the tree it grafts into.
+$(KTMP)/.patched: | $(KTAR)
+	$(ksrc_patch)
+$(NVG)/.unpacked: | $(NVTAR)
+	$(nv_unpack)
+$(NVG)/.built: $(NVG)/.unpacked
+	$(nv_build)
+$(NVG)/.grafted: $(NVG)/.built $(dir $(NVKSRC)).patched
+	$(nv_graft)
+
 ifeq ($(KSRC_LOCKED),)
 $(KSRC)/Makefile: | $(KTAR) $(if $(NVGRAFT),$(NVTAR))
 	@mkdir -p $(KCACHE)/src
 	@flock $(KCACHE)/src/.lock $(MAKE) --no-print-directory KSRC_LOCKED=1 $@
 else
-$(KSRC)/Makefile: | $(KTAR) $(if $(NVGRAFT),$(NVTAR))
-	@got=$$(sha256sum $(KTAR) | cut -d' ' -f1); [ "$$got" = "$(KSHA)" ] || \
-	    { rm -f $(KTAR); echo "kernel: linux-$(KVER).tar.xz hash" \
-	    "mismatch: $$got" >&2; exit 1; }
-ifneq ($(NVGRAFT),)
-	@got=$$(sha256sum $(NVTAR) | cut -d' ' -f1); [ "$$got" = "$(NVSHA)" ] \
-	    || { rm -f $(NVTAR); echo "kernel: open-gpu-kernel-modules" \
-	    "$(NVVER) hash mismatch: $$got" >&2; exit 1; }
-	$(nvidia_pin_said)
-endif
-	rm -rf $(KTMP) && mkdir -p $(KTMP)
-	tar -C $(KTMP) -xmf $(KTAR)
-	$(call patches_apply,$(KPATCHES),$(KTMP)/linux-$(KVER),linux-$(KVER))
-ifneq ($(NVGRAFT),)
-	$(nv_graft)
-endif
+# Under the lock, the phases are the tree's only while it is not there:
+# another checkout may have made it while this one waited.
+$(KSRC)/Makefile: $(if $(wildcard $(KSRC)/Makefile),,$(KTMP)/.patched \
+    $(if $(NVGRAFT),$(NVG)/.grafted))
 	mkdir -p $(dir $(KSRC)) && mv -T $(KTMP)/linux-$(KVER) $(KSRC) && \
-	    rmdir $(KTMP)
+	    rm -rf $(KTMP)
 	touch $@
 	@ls -dt $(KCACHE)/src/???????????????? 2>/dev/null | tail -n +3 | \
 	    while read -r d; do [ -z "$$(find "$$d" -maxdepth 0 -mtime +0)" ] \
@@ -1043,9 +1078,10 @@ nest_config = mkdir -p $(1) && \
 	make -C $(KSRC) O=$(1) ARCH=x86_64 olddefconfig > /dev/null && \
 	{ $(call kconfig_check,$(1)/.config,$(4),$(2)) || \
 	    { rm -f $(1)/.config; exit 1; }; }
-# nest_image <obj>: kbuild, which finds nothing to do when nothing changed.
+# nest_image <obj>: kbuild, which finds nothing to do when nothing changed,
+# its jobs from this make's jobserver as the other kernels'.
 nest_image = env $(KBUILD_ENV) make -C $(KSRC) O=$(1) ARCH=x86_64 \
-	$(KBUILD_ARGS) -j$$(nproc) bzImage > $(1)/build.log 2>&1 || \
+	$(KBUILD_ARGS) bzImage > $(1)/build.log 2>&1 || \
 	{ tail -20 $(1)/build.log >&2; echo "nested: build failed (full" \
 	"log: $(1)/build.log)" >&2; exit 1; }
 $(NEST)/l1/.config: $(NEST_BASE) $(NEST_L1_FRAGS) regress/nested-l1.fragment \
@@ -1116,6 +1152,7 @@ check-graft: $(KSRC)/Makefile
 		mkdir -p $(CHECK_GRAFT)/$$i && \
 		cp -a $(KSRC) $(CHECK_GRAFT)/$$i/linux && \
 		rm -rf $(CHECK_GRAFT)/$$i/linux/drivers/gpu/nvidia-open && \
+		touch $(CHECK_GRAFT)/$$i/.patched && \
 		$(MAKE) --no-print-directory nv-graft \
 		    NVG=$(CHECK_GRAFT)/$$i/nvg \
 		    NVKSRC=$(CHECK_GRAFT)/$$i/linux || exit 1; \
@@ -1128,8 +1165,7 @@ check-graft: $(KSRC)/Makefile
 	    $(KSRC)/drivers/gpu/nvidia-open
 	@echo "check-graft: two grafts and the source's are byte for byte one"
 	rm -rf $(CHECK_GRAFT)
-nv-graft: $(if $(NVGRAFT),$(NVTAR))
-	$(nv_graft)
+nv-graft: $(NVG)/.grafted
 .PHONY: check-graft nv-graft
 
 check-kernel.goal = kvm-tests
