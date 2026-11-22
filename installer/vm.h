@@ -222,7 +222,8 @@ enum qmp_kind	qmp_next(struct qmp *q, long long end, char *desc,
 /*
  * cmd executed: its return, events skipped, VM_QMP_REPLY_MS at most in
  * all (a qemu sending events without end holds no one).  0, or -1 (its
- * error said).
+ * error said): a qemu gone before the command is a -1 too, never a
+ * SIGPIPE.
  */
 int	qmp_exec(struct qmp *q, const char *cmd);
 

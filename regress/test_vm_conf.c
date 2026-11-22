@@ -243,7 +243,7 @@ main(void)
 	int		snap, rc;
 
 	tally_plan((int)(sizeof(conf) / sizeof(conf[0]) +
-	    sizeof(qmp) / sizeof(qmp[0])) + 18);
+	    sizeof(qmp) / sizeof(qmp[0])) + 19);
 
 	for (i = 0; i < sizeof(conf) / sizeof(conf[0]); i++) {
 		memset(&a, 0, sizeof(a));
@@ -415,6 +415,21 @@ main(void)
 	    "qmp_exec: events, then its return");
 	tally_check(exec_against("{\"error\": {\"desc\": \"no\"}}\n", NULL, 0,
 	    &ms) == -1, "qmp_exec: its error");
+	/* Its qemu gone before the command: a -1, this process alive. */
+	{
+		struct qmp	*g;
+		int		 gfd[2];
+
+		if ((g = calloc(1, sizeof(*g))) == NULL ||
+		    socketpair(AF_UNIX, SOCK_STREAM, 0, gfd) != 0)
+			err(1, "gone");
+		(void)close(gfd[1]);
+		g->fd = gfd[0];
+		tally_check(qmp_exec(g, "system_powerdown") == -1,
+		    "qmp_exec: a qemu gone before the command: -1, no SIGPIPE");
+		(void)close(gfd[0]);
+		free(g);
+	}
 	rc = exec_against("", "{\"event\": \"X\"}\n", 10000, &ms);
 	tally_check(rc == -1 &&
 	    ms >= VM_QMP_REPLY_MS - 100 && ms < VM_QMP_REPLY_MS + 2000,

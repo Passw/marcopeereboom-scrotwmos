@@ -30,6 +30,8 @@
 
 #include "installer/vm.h"
 
+#include <sys/socket.h>
+
 #include <err.h>
 #include <poll.h>
 #include <stdint.h>
@@ -579,7 +581,12 @@ qmp_exec(struct qmp *q, const char *cmd)
 	int		n;
 
 	n = snprintf(line, sizeof(line), "{\"execute\":\"%s\"}\n", cmd);
-	if (write(q->fd, line, (size_t)n) != n)
+	/*
+	 * A qemu that is gone (it quit, or it died) is a -1 for the caller,
+	 * not a SIGPIPE that kills swmtool unsaid: MSG_NOSIGNAL, the QMP
+	 * socket a stream socket.
+	 */
+	if (send(q->fd, line, (size_t)n, MSG_NOSIGNAL) != n)
 		return (-1);
 	while ((k = qmp_next(q, end, desc, sizeof(desc))) == QMP_EVENT)
 		;
