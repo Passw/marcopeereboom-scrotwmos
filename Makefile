@@ -1574,7 +1574,7 @@ MESA_SHADERS_HOST = [ -s bin/swm-wl/mesa-shaders.sha256 ] && \
 	exit 1; }
 $(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk mk/cc.mk mk/jobs.mk \
     bin/swm-wl/upstream bin/swm-wl/wpa_supplicant.config \
-    $(if $(MUSL_PREFIX_GONE),musl-prefix-gone) \
+    $(if $(MUSL_PREFIX_GONE),root-prefix-gone) \
     $(wildcard bin/swm-wl/*.patch) bin/swm-wl/virglrenderer.audit \
     bin/swm-wl/mesa-shaders.sha256 \
     $(wildcard $(MUSLROOT)/var/db/xbps/pkgdb-*.plist) | $(MUSL_MANIFEST) \
@@ -1587,7 +1587,7 @@ $(MUSL_PREFIX_DONE): $(MUSL_ROOT_DONE) mk/agent.mk mk/cc.mk mk/jobs.mk \
 	sudo -n touch $@
 
 musl-root: $(MUSL_PREFIX_DONE)
-musl-prefix-gone:
+root-prefix-gone:
 
 # --- the glibc build root (doc/design-vm-guest-gpu.md) ----------------------
 #
@@ -1620,7 +1620,9 @@ GLIBC_PBD = $(GLIBC_TBD)/prefix
 GLIBCPREFIX = $(GLIBCROOT)$(GLIBC_PBD)/dom0
 GLIBC_ROOT_DONE = $(GLIBCROOT)/.root-done
 GLIBC_PKGS_STAMP = $(GLIBCROOT)/.root-pkgs
-GLIBC_DRM = $(GLIBCPREFIX)/libdrm.stamp
+# The glibc root's one library of the pins, built for the overlay.
+GLIBC_LIB = libdrm
+GLIBC_DRM = $(GLIBCPREFIX)/$(GLIBC_LIB).stamp
 GLIBC_MANIFEST = $(GLIBCROOT).manifest
 GLIBC_CACHE = $(GLIBCROOT).cache
 GLIBC_PIN = glibc-2.41_1
@@ -1809,12 +1811,15 @@ $(CLC_SAME): clc-same-stamp | $(MUSL_ROOT_DONE) $(GLIBC_ROOT_DONE) \
 clc-same-stamp:
 
 # libdrm's stamp is removed first: mk/agent.mk keeps it while its pin and
-# options hold, and a changed root must build it again.
+# options hold, and a changed root must build it again.  Its files gone
+# from the prefix, its stamp is made again, as the musl root's is.
 GLIBC_AGENT = make -f mk/agent.mk BUILDDIR=$(GLIBC_PBD) DL=/dl \
-	ONLY_PINS=libdrm \
-	$(GLIBC_PBD)/dom0/libdrm.stamp
+	ONLY_PINS=$(GLIBC_LIB) \
+	$(GLIBC_PBD)/dom0/$(GLIBC_LIB).stamp
+GLIBC_PREFIX_GONE := $(call prefix_gone,$(GLIBCPREFIX),$(GLIBC_LIB))
 $(GLIBC_DRM): $(GLIBC_ROOT_DONE) $(GLIBC_MANIFEST) mk/agent.mk \
-    bin/swm-wl/upstream | $(CLC_SAME)
+    bin/swm-wl/upstream $(if $(GLIBC_PREFIX_GONE),root-prefix-gone) \
+    | $(CLC_SAME)
 	sudo -n rm -f $@
 	$(dl_fetch)
 	$(call root_chroot,$(GLIBCROOT),$(GLIBC_AGENT),$(GLIBC_TBD))
@@ -1838,7 +1843,7 @@ NCTX_DONE = $(NCTX_OUT)/.stamp
 NCTX_CPIO = nctx-mesa-$(NCTX_VER).cpio.zst
 NCTX_MAN = nctx-mesa-$(NCTX_VER).manifest
 NCTX_AGENT = make -f mk/agent.mk BUILDDIR=$(GLIBC_PBD) DL=/dl \
-	ONLY_PINS="libdrm mesa" \
+	ONLY_PINS="$(GLIBC_LIB) mesa" \
 	CLC_PKGVER=$(call clc_pkgver,$(GLIBCROOT)) nctx-mesa
 $(NCTX_DONE): $(GLIBC_DRM) $(GLIBC_MANIFEST) $(CLC_SAME) mk/agent.mk \
     bin/swm-wl/upstream bin/swm-wl/mesa.patch bin/swm-wl/mesa-shaders.sha256 \
@@ -3383,4 +3388,4 @@ guestrd: $(if $(GUESTRD_AGENT),,$(BUILDDIR)/agent/scrotwmd)
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root musl-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-vm-switch-nics check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libtt libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool ttd tt swm-exchange clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files media-stamps release-files release-stamps pkg-font-stamp swm-tt
+.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root root-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-vm-switch-nics check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libtt libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool ttd tt swm-exchange clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files media-stamps release-files release-stamps pkg-font-stamp swm-tt
