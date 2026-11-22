@@ -27,7 +27,6 @@
 # libswm — platform-agnostic tiling library
 
 include ../../mk/cc.mk
-AR ?= ar
 CFLAGS += $(TREE_CFLAGS)
 # asprintf(3) behind ALLOCSTR in swm_internal.h: glibc declares it only
 # under _GNU_SOURCE (2.34 refuses without; 2.41 happens to allow).
@@ -35,29 +34,9 @@ CFLAGS += -D_GNU_SOURCE
 # keysym.c: the key names are xkbcommon's -- the dom0's, in its build.
 XKB_CFLAGS = $(call once,XKB_CFLAGS,$(PKG_CONFIG) --cflags xkbcommon)
 CFLAGS += $(XKB_CFLAGS)
-
-B = $(BUILDDIR)/lib/libswm
-
+LIB = swm
 SRCS = swm.c win.c layout.c rules.c keybind.c focus.c workspace.c config.c conflex.c bar_fmt.c session_cfg.c safe_text.c color.c keysym.c bar_script.c
-OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
-LIB = $(B)/libswm.a
-
-all: $(LIB)
-
-cmd_ar = rm -f $@ && $(AR) rcs $@ $(OBJS)
-$(LIB): $(OBJS) FORCE
-	$(call if_changed,ar)
-
-DEPS = $(OBJS:.o=.d)
-
-cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-$(B)/%.o: %.c FORCE | $(B)
-	$(call if_changed,cc)
-
--include $(DEPS)
-
-$(B):
-	mkdir -p $@
+include ../../mk/bsd.lib.mk
 
 check-headers:
 	@echo "Checking swm.h compiles standalone..."
@@ -65,11 +44,4 @@ check-headers:
 	@echo "Checking swm_internal.h compiles standalone..."
 	@echo '#include "lib/libswm/swm_internal.h"' | $(CC) $(CFLAGS) -fsyntax-only -xc -
 	@echo "Headers OK."
-
-clean:
-	rm -f $(OBJS) $(DEPS) $(LIB) $(OBJS:=.cmd) $(LIB).cmd
-
-.PHONY: all clean check-headers
-
-# A recipe that fails leaves no target behind for the next make to trust.
-.DELETE_ON_ERROR:
+.PHONY: check-headers

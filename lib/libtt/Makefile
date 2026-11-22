@@ -20,38 +20,12 @@
 # host of it (byol.c), ttd's and tt's, and tt's place child (child.c).
 
 include ../../mk/cc.mk
-AR ?= ar
 CFLAGS += $(TREE_CFLAGS)
-
-B = $(BUILDDIR)/lib/libtt
+LIB = tt
 SRCS = tt.c agent.c serve.c place.c byol.c child.c restore.c
-OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
+include ../../mk/bsd.lib.mk
+
 # The place half: GNU's calls, and serve.c's beat thread.
 $(addprefix $(B)/, agent.o serve.o place.o child.o): CFLAGS += \
     -D_GNU_SOURCE -pthread
 $(B)/byol.o $(B)/restore.o: CFLAGS += -D_GNU_SOURCE
-DEPS = $(OBJS:.o=.d)
-LIB = $(B)/libtt.a
-
-all: $(LIB)
-
-cmd_ar = rm -f $@ && $(AR) rcs $@ $(OBJS)
-$(LIB): $(OBJS) FORCE
-	$(call if_changed,ar)
-
-cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-$(B)/%.o: %.c FORCE | $(B)
-	$(call if_changed,cc)
-
--include $(DEPS)
-
-$(B):
-	mkdir -p $@
-
-clean:
-	rm -f $(OBJS) $(DEPS) $(LIB) $(OBJS:=.cmd) $(LIB).cmd
-
-.PHONY: all clean
-
-# A recipe that fails leaves no target behind for the next make to trust.
-.DELETE_ON_ERROR:

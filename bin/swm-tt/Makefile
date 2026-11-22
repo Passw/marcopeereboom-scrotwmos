@@ -18,47 +18,17 @@
 # "ttvm"); static, for its initramfs
 
 include ../../mk/cc.mk
-
-B = $(BUILDDIR)/bin/swm-tt
-
 CFLAGS += $(TREE_CFLAGS)
 CFLAGS += -D_GNU_SOURCE -pthread
-CFLAGS += -MMD -MP
 LDFLAGS += -static -pthread -Wl,--gc-sections
-
 # The bus's port, the agent's scan (lib/libbus/bus_port.c), the one
 # beneath rule (lib/libsession) and the whole read and write
 # (lib/libcompat).
-vpath bus_port.c ../../lib/libbus
-vpath beneath.c ../../lib/libsession
-vpath rw.c ../../lib/libcompat
-SRCS = main.c bus_port.c beneath.c rw.c
-OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
+SRCS = main.c ../../lib/libbus/bus_port.c ../../lib/libsession/beneath.c \
+    ../../lib/libcompat/rw.c
+PROG = swm-tt
 # The place's own half of libtt (agent.c, serve.c, place.c): an archive,
 # so only what main.c reaches links.
-LIBS = $(BUILDDIR)/lib/libtt/libtt.a
-
-PROG = $(B)/swm-tt
-
-all: $(PROG)
-
-$(B):
-	mkdir -p $(B)
-
-cmd_cc = $(CC) $(CFLAGS) -c -o $@ $<
-$(B)/%.o: %.c FORCE | $(B)
-	$(call if_changed,cc)
-
-cmd_ld = $(CC) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
-$(PROG): $(OBJS) $(LIBS) FORCE
-	$(call if_changed,ld)
-
--include $(wildcard $(B)/*.d)
-
-clean:
-	rm -rf $(B)
-
-.PHONY: all clean
-
-# A recipe that fails leaves no target behind for the next make to trust.
-.DELETE_ON_ERROR:
+LDADD = $(BUILDDIR)/lib/libtt/libtt.a
+DPADD = $(LDADD)
+include ../../mk/bsd.prog.mk

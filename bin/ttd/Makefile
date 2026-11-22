@@ -17,37 +17,12 @@
 # ttd -- byol's time travel, libtt's second host (doc/design-byol-timetravel.md)
 
 include ../../mk/cc.mk
-CFLAGS += $(TREE_CFLAGS) -D_GNU_SOURCE -pthread -MMD -MP
-
-B = $(BUILDDIR)/bin/ttd
-LIBS = $(BUILDDIR)/lib/libtt/libtt.a $(BUILDDIR)/lib/libsession/libsession.a \
-    $(BUILDDIR)/lib/libkeys/libkeys.a $(BUILDDIR)/lib/libcompat/libcompat.a
+CFLAGS += $(TREE_CFLAGS) -D_GNU_SOURCE -pthread
 # Bound at load: nothing resolved later, under a point's suspend.
 LDFLAGS += -pthread -Wl,--gc-sections -Wl,-z,now
-
-TTD_OBJS = $(B)/main.o
-
-PROG = $(B)/ttd
-
-all: $(PROG)
-
-$(PROG): private cmd_ld = $(CC) $(LDFLAGS) -o $@ $(TTD_OBJS) $(LIBS)
-$(PROG): $(TTD_OBJS) $(LIBS) FORCE | $(B)
-	$(call if_changed,ld)
-
-cmd_cc = $(CC) $(CFLAGS) -c -o $@ $<
-$(B)/%.o: %.c FORCE | $(B)
-	$(call if_changed,cc)
-
--include $(wildcard $(B)/*.d)
-
-$(B):
-	mkdir -p $@
-
-clean:
-	rm -rf $(B)
-
-.PHONY: all clean
-
-# A recipe that fails leaves no target behind for the next make to trust.
-.DELETE_ON_ERROR:
+PROG = ttd
+SRCS = main.c
+LDADD = $(BUILDDIR)/lib/libtt/libtt.a $(BUILDDIR)/lib/libsession/libsession.a \
+    $(BUILDDIR)/lib/libkeys/libkeys.a $(BUILDDIR)/lib/libcompat/libcompat.a
+DPADD = $(LDADD)
+include ../../mk/bsd.prog.mk

@@ -18,13 +18,10 @@
 
 include ../../mk/cc.mk
 
-B = $(BUILDDIR)/bin/swm-ntp
-
 # Ours: the project's warnings.  ntpd.h is read by ours too, so the shim
 # is forced into every file.
 CFLAGS += $(TREE_CFLAGS)
 CFLAGS += -D_GNU_SOURCE -Icompat -IVENDOR -include compat/compat.h
-CFLAGS += -MMD -MP
 
 # The vendored files, byte-identical to upstream (VENDOR/CREDITS), are
 # compiled as they are -- upstream's warnings, not ours -- with the shim
@@ -39,41 +36,20 @@ VCFLAGS += -MMD -MP
 WRAP = -Wl,--wrap=getpwnam,--wrap=getservbyname,--wrap=endservent \
 	-Wl,--wrap=settimeofday,--wrap=imsg_compose
 LDFLAGS += -static -Wl,--gc-sections -L$(BUILDDIR)/lib/libsession \
-	-L$(BUILDDIR)/lib/libcompat
-LDLIBS += -lsession -lcompat -lm
-
+	-L$(BUILDDIR)/lib/libcompat $(WRAP)
+PROG = swm-ntp
+# The vendored objects first, then ours: the link's order.
 OBJS = $(addprefix $(B)/v_, $(addsuffix .o, $(VENDOR))) \
 	$(addprefix $(B)/, $(addsuffix .o, $(OURS)))
+LDADD = -lsession -lcompat -lm
+DPADD = $(BUILDDIR)/lib/libsession/libsession.a \
+	$(BUILDDIR)/lib/libcompat/libcompat.a
+include ../../mk/bsd.prog.mk
+
 HDRS = swm_ntp.h compat/compat.h $(wildcard VENDOR/*.h)
-
-PROG = $(B)/swm-ntp
-
-all: $(PROG)
-
-$(B):
-	mkdir -p $(B)
-
+$(OBJS): $(HDRS)
 cmd_cc_vendor = $(CC) $(VCFLAGS) -c -o $@ $<
 $(B)/v_ntpd.o: cmd_cc_vendor = $(CC) $(VCFLAGS) -Dmain=ntpd_main -c -o $@ \
 	VENDOR/ntpd.c
-$(B)/v_%.o: VENDOR/%.c $(HDRS) FORCE | $(B)
+$(B)/v_%.o: VENDOR/%.c FORCE | $(B)
 	$(call if_changed,cc_vendor)
-
-cmd_cc = $(CC) $(CFLAGS) -c -o $@ $<
-$(B)/%.o: %.c $(HDRS) FORCE | $(B)
-	$(call if_changed,cc)
-
-cmd_ld = $(CC) $(LDFLAGS) $(WRAP) -o $@ $(OBJS) $(LDLIBS)
-$(PROG): $(OBJS) $(BUILDDIR)/lib/libsession/libsession.a $(BUILDDIR)/lib/libcompat/libcompat.a FORCE
-	$(call if_changed,ld)
-
-clean:
-	rm -rf $(B)
-
-.PHONY: all clean
-
-# A recipe that fails leaves no target behind for the next make to trust.
-.DELETE_ON_ERROR:
-
-# Each object's headers, as the compiler saw them (-MMD).
--include $(wildcard $(B)/*.d)

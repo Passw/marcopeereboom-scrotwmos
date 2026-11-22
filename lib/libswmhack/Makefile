@@ -30,24 +30,13 @@ include ../../mk/cc.mk
 CFLAGS = -w $(TREE_BASE) -std=c99 -D_GNU_SOURCE -fPIC
 X_CFLAGS = $(call once,X_CFLAGS,pkg-config --cflags x11 xt xcb)
 CFLAGS += $(X_CFLAGS)
+include ../../mk/bsd.own.mk
 
-B = $(BUILDDIR)/lib/libswmhack
+# A preload, not an archive: compiled and linked in one.
 LIB = $(B)/libswmhack.so
-
+CLEANFILES = $(LIB)
 all: $(LIB)
-
 cmd_ld = $(CC) $(CFLAGS) -shared -Wl,-soname,libswmhack.so -o $@ \
 	swm_hack.c -ldl
 $(LIB): swm_hack.c VENDOR FORCE | $(B)
 	$(call if_changed,ld)
-
-$(B):
-	mkdir -p $@
-
-clean:
-	rm -f $(LIB) $(LIB).cmd
-
-.PHONY: all clean
-
-# A recipe that fails leaves no target behind for the next make to trust.
-.DELETE_ON_ERROR:

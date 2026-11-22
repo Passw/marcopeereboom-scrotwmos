@@ -18,32 +18,9 @@
 
 include ../../mk/cc.mk
 CFLAGS += $(TREE_CFLAGS)
-
-B = $(BUILDDIR)/bin/scrotwmctl
 LDFLAGS += -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
-LDLIBS += -lbus -lcompat
-
-PROG = $(B)/scrotwmctl
-
-all: $(PROG)
-
-cmd_ld = $(CC) $(LDFLAGS) -o $@ $(B)/main.o $(LDLIBS)
-$(PROG): $(B)/main.o $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a FORCE | $(B)
-	$(call if_changed,ld)
-
-cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ main.c
-$(B)/main.o: main.c FORCE | $(B)
-	$(call if_changed,cc)
-
--include $(B)/main.d
-
-$(B):
-	mkdir -p $@
-
-clean:
-	rm -f $(B)/main.o $(B)/main.d $(PROG) $(B)/main.o.cmd $(PROG).cmd
-
-.PHONY: all clean
-
-# A recipe that fails leaves no target behind for the next make to trust.
-.DELETE_ON_ERROR:
+PROG = scrotwmctl
+SRCS = main.c
+LDADD = -lbus -lcompat
+DPADD = $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a
+include ../../mk/bsd.prog.mk

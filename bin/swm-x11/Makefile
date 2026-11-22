@@ -53,14 +53,13 @@ PC_CFLAGS =	$(call once,PC_CFLAGS,pkg-config --cflags xcb xcb-icccm xcb-randr xc
 		    xcb-event xcb-xtest x11 x11-xcb xcursor xft fontconfig)
 CFLAGS +=	$(PC_CFLAGS)
 
-B =		$(BUILDDIR)/bin/swm-x11
 LDFLAGS +=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
-LDLIBS +=	-lswm -lcompat
+LDADD +=	-lswm -lcompat
 PC_LIBS =	$(call once,PC_LIBS,pkg-config --libs xkbcommon xcb xcb-icccm xcb-randr xcb-keysyms \
 		    xcb-event xcb-xtest x11 x11-xcb xcursor xft fontconfig)
-LDLIBS +=	$(PC_LIBS)
+LDADD +=	$(PC_LIBS)
 
-PROG =		$(B)/swm-x11
+PROG =		swm-x11
 
 SRCS =		main.c \
 		x11_action.c \
@@ -72,32 +71,10 @@ SRCS =		main.c \
 		x11_randr.c \
 		x11_stacking.c
 
-OBJS =		$(addprefix $(B)/, $(SRCS:.c=.o))
-
-all: $(PROG)
-
-cmd_ld = $(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
-$(PROG): $(OBJS) $(BUILDDIR)/lib/libswm/libswm.a \
-    $(BUILDDIR)/lib/libcompat/libcompat.a FORCE
-	$(call if_changed,ld)
-
-DEPS =		$(OBJS:.o=.d)
+DPADD =		$(BUILDDIR)/lib/libswm/libswm.a \
+		$(BUILDDIR)/lib/libcompat/libcompat.a
+include ../../mk/bsd.prog.mk
 
 $(B)/main.o: CFLAGS += $(MAIN_FLAGS)
 $(B)/x11_action.o: CFLAGS += $(VERSION_FLAGS)
-cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-$(B)/%.o: %.c FORCE | $(B)
-	$(call if_changed,cc)
 
--include $(DEPS)
-
-$(B):
-	mkdir -p $@
-
-clean:
-	rm -f $(OBJS) $(DEPS) $(PROG) $(OBJS:=.cmd) $(PROG).cmd
-
-.PHONY: all clean
-
-# A recipe that fails leaves no target behind for the next make to trust.
-.DELETE_ON_ERROR:

@@ -18,32 +18,7 @@
 
 include ../../mk/cc.mk
 CFLAGS += $(TREE_CFLAGS) -D_GNU_SOURCE
-
-B = $(BUILDDIR)/bin/swm-exchange
-
 LDFLAGS += -Wl,--gc-sections
-
-PROG = $(B)/swm-exchange
-
-all: $(PROG)
-
-cmd_ld = $(CC) $(LDFLAGS) -o $@ $(B)/main.o
-$(PROG): $(B)/main.o FORCE | $(B)
-	$(call if_changed,ld)
-
-cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ main.c
-$(B)/main.o: main.c FORCE | $(B)
-	$(call if_changed,cc)
-
--include $(B)/main.d
-
-$(B):
-	mkdir -p $@
-
-clean:
-	rm -f $(B)/main.o $(B)/main.d $(PROG) $(B)/main.o.cmd $(PROG).cmd
-
-.PHONY: all clean
-
-# A recipe that fails leaves no target behind for the next make to trust.
-.DELETE_ON_ERROR:
+PROG = swm-exchange
+SRCS = main.c
+include ../../mk/bsd.prog.mk

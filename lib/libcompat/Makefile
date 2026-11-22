@@ -17,37 +17,8 @@
 # libcompat — what a libc may lack, and the few helpers every program links
 
 include ../../mk/cc.mk
-AR ?= ar
 CFLAGS += $(TREE_CFLAGS)
-
-B = $(BUILDDIR)/lib/libcompat
-
+LIB = compat
 SRCS = strl.c timingsafe.c closefrom.c mount_api.c fparseln.c rw.c \
     humanize_number.c
-OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
-LIB = $(B)/libcompat.a
-
-all: $(LIB)
-
-cmd_ar = rm -f $@ && $(AR) rcs $@ $(OBJS)
-$(LIB): $(OBJS) FORCE
-	$(call if_changed,ar)
-
-DEPS = $(OBJS:.o=.d)
-
-cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-$(B)/%.o: %.c FORCE | $(B)
-	$(call if_changed,cc)
-
--include $(DEPS)
-
-$(B):
-	mkdir -p $@
-
-clean:
-	rm -f $(OBJS) $(DEPS) $(LIB) $(OBJS:=.cmd) $(LIB).cmd
-
-.PHONY: all clean
-
-# A recipe that fails leaves no target behind for the next make to trust.
-.DELETE_ON_ERROR:
+include ../../mk/bsd.lib.mk

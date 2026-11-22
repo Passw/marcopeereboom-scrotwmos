@@ -17,7 +17,6 @@
 # session — namespace-based session isolation (Linux only)
 
 include ../../mk/cc.mk
-AR ?= ar
 CFLAGS += $(TREE_CFLAGS)
 
 # The dom0 DHCP client (net_dhcp.c) is compiled in only with DOM0_DHCP=1,
@@ -49,15 +48,10 @@ TEST_NIC ?= 0
 NET_TIME_EPOCH ?= $(or $(SOURCE_DATE_EPOCH),$(shell git log -1 --format=%ct 2>/dev/null))
 EPOCH_FLAGS := $(if $(NET_TIME_EPOCH),-DNET_TIME_FLOOR_MIN=$(NET_TIME_EPOCH)LL)
 
-B = $(BUILDDIR)/lib/libsession
-$(addprefix $(B)/,net_time.o privsep.o mon_sync.o net_relay.o): \
-    CFLAGS += $(EPOCH_FLAGS)
-
-
+LIB = session
 SRCS = alert.c beneath.c session.c session_rw.c session_uid.c session_caps.c seccomp.c seccomp_app.c seccomp_dom0.c dbus.c driver.c driver_none.c driver_container.c driver_privsep.c helper_wire.c seat.c kernel_blob.c net_tap.c net_nat.c net_nl.c net_switch.c net_rec.c net_trunk.c net_agent.c gfxvm_agent.c gfxvm_jail.c mon_async.c mon_sync.c world_mark.c mon_gfx.c mon_gfxvm.c mon_screen.c mon_hang.c gpu_rom.c mon_probe.c mon_scrub.c mon_nicm.c mon_warm.c mon_netfw.c mon_wifi.c mon_log.c net_relay.c net_wifi.c dmcrypt.c monitor_keys.c dom0_fstab.c gpu.c gpu_top.c swap_part.c sysfs.c vfio_place.c net_dhcp.c net_dns.c net_ntp.c net_time.c mon_points.c points_hour.c backup_vm.c mon_place.c mon_tm.c qz.c stop_order.c seccomp_relay.c
-OBJS = $(addprefix $(B)/, $(SRCS:.c=.o))
 # The digest, shared with the VMM as source (lib/libdigest).
-OBJS += $(B)/sha256.o
+SRCS += ../libdigest/sha256.c
 # The in-process signify verifier kernel_blob.c uses: our glue (verify.c
 # and file.c, the format it reads, built with our warnings) over the
 # vendored OpenBSD ed25519 + sha512,
@@ -67,52 +61,35 @@ OBJS += $(B)/sha256.o
 # libc-internal macros it and sha2.h use.
 SIGDIR = ../libsignify
 SIGVENDOR = crypto_api fe25519 sc25519 mod_ge25519 mod_ed25519 sha512
-OBJS += $(B)/verify.o $(B)/sigfile.o
-OBJS += $(addprefix $(B)/sig_, $(addsuffix .o, $(SIGVENDOR)))
+SRCS += $(SIGDIR)/verify.c
+OBJS = $(B)/sigfile.o $(addprefix $(B)/sig_, $(addsuffix .o, $(SIGVENDOR)))
 # -DVERIFYONLY drops the vendored sign/keypair code (and its arc4random_buf
 # dependency) at the preprocessor, so the verifier carries verify only.
 SIGVCFLAGS = -w $(TREE_BASE) -I$(SIGDIR) -include $(SIGDIR)/compat.h \
     -DSHA512_SMALL -DVERIFYONLY
-LIB = $(B)/libsession.a
+include ../../mk/bsd.lib.mk
+
+$(addprefix $(B)/,net_time.o privsep.o mon_sync.o net_relay.o): \
+    CFLAGS += $(EPOCH_FLAGS)
+
 # dom0's monitor, libtt's first host, an archive of its own above libtt
 # (lib/libtt), which is above this one: monitor, libtt, session, in that
 # order, and no archive needs one before it.
 MONITOR = $(B)/libmonitor.a
 MONITOR_OBJS = $(B)/privsep.o
-
-all: $(LIB) $(MONITOR)
-
-cmd_ar = rm -f $@ && $(AR) rcs $@ $(OBJS)
-$(LIB): $(OBJS) FORCE
-	$(call if_changed,ar)
-
+CLEANFILES += $(MONITOR) $(MONITOR_OBJS) $(MONITOR_OBJS:.o=.d)
+all: $(MONITOR)
 $(MONITOR): private cmd_ar = rm -f $@ && $(AR) rcs $@ $(MONITOR_OBJS)
 $(MONITOR): $(MONITOR_OBJS) FORCE
 	$(call if_changed,ar)
 
-DEPS = $(OBJS:.o=.d) $(MONITOR_OBJS:.o=.d)
-
-cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-
-$(B)/sha256.o: ../libdigest/sha256.c FORCE | $(B)
-	$(call if_changed,cc)
-
 $(B)/verify.o $(B)/sigfile.o: CFLAGS += -I$(SIGDIR)
-$(B)/verify.o: $(SIGDIR)/verify.c FORCE | $(B)
-	$(call if_changed,cc)
-
 $(B)/sigfile.o: $(SIGDIR)/file.c FORCE | $(B)
 	$(call if_changed,cc)
 
 cmd_cc_sig = $(CC) $(SIGVCFLAGS) -MMD -MP -c -o $@ $<
 $(B)/sig_%.o: $(SIGDIR)/%.c FORCE | $(B)
 	$(call if_changed,cc_sig)
-
-$(B)/%.o: %.c FORCE | $(B)
-	$(call if_changed,cc)
-
--include $(DEPS)
-
 # DOM0_DHCP is a flag too: net_dhcp.o is remade when it changes.
 DHCP_STAMP = $(B)/.dom0-dhcp
 $(DHCP_STAMP): dhcp-stamp | $(B)
@@ -126,16 +103,4 @@ $(B)/net_dhcp.o: $(DHCP_STAMP)
 ifeq ($(TEST_NIC),1)
 $(B)/gpu.o: CFLAGS += -DGPU_TEST_NIC -DSWM_TEST_BUILD
 endif
-
-
-$(B):
-	mkdir -p $@
-
-clean:
-	rm -f $(OBJS) $(MONITOR_OBJS) $(DEPS) $(LIB) $(MONITOR) $(OBJS:=.cmd) \
-	    $(MONITOR_OBJS:=.cmd) $(LIB).cmd $(MONITOR).cmd
-
-.PHONY: all clean dhcp-stamp
-
-# A recipe that fails leaves no target behind for the next make to trust.
-.DELETE_ON_ERROR:
+.PHONY: dhcp-stamp

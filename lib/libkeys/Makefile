@@ -20,7 +20,6 @@
 # (bcrypt_pbkdf).
 
 include ../../mk/cc.mk
-AR ?= ar
 
 # Our own code: the strict scrotwmos warning set.
 OWN_CFLAGS = $(TREE_LEVEL) $(TREE_CFLAGS) -IVENDOR -I../libsignify -D_GNU_SOURCE
@@ -36,8 +35,7 @@ VEND_CFLAGS = -w $(TREE_BASE) -IVENDOR -I../libsignify -D_GNU_SOURCE
 VEND_CFLAGS += -include ../libsignify/compat.h
 VEND_CFLAGS += -MMD -MP
 
-B = $(BUILDDIR)/lib/libkeys
-LIB = $(B)/libkeys.a
+LIB = keys
 
 # Our code + vendored crypto.  The boot blob's secretbox is secretbox.c
 # and every SHA-512 but Ed25519's is keys_hash (keys.c, OpenBSD's sha512.c
@@ -50,14 +48,8 @@ OWN_OBJS = $(B)/keys.o $(B)/keys_admin.o $(B)/keys_place.o $(B)/keys_phrase.o \
 VEND_OBJS = $(B)/bcrypt_pbkdf.o $(B)/blowfish.o $(B)/tweetnacl.o \
 	$(B)/sha512.o $(B)/sha1.o $(B)/pkcs5_pbkdf2.o
 OBJS = $(OWN_OBJS) $(VEND_OBJS)
-
-all: $(LIB)
-
-# Made afresh: ar only adds and replaces, so an object no longer in OBJS
-# (compat_rng.o, once) would stay in the archive and still be linked.
-cmd_ar = rm -f $@ && $(AR) rcs $@ $(OBJS)
-$(LIB): $(OBJS) FORCE
-	$(call if_changed,ar)
+CLEANFILES = $(B)/bip39_english.h
+include ../../mk/bsd.lib.mk
 
 # Each object's command is set for it below (cmd_cc): a change to it
 # rebuilds that object (if_changed, mk/cc.mk).
@@ -132,18 +124,3 @@ SHA512_OWN = -DSHA512Init=keys_sha512_init -DSHA512Update=keys_sha512_update \
 $(B)/sha512.o: cmd_cc = $(CC) $(VEND_CFLAGS) -DSHA512_SMALL $(SHA512_OWN) \
 	-c -o $@ ../libsignify/sha512.c
 $(B)/sha512.o: ../libsignify/sha512.c ../libsignify/sha2.h | $(B)
-
-$(B):
-	mkdir -p $@
-
-clean:
-	rm -f $(OBJS) $(LIB) $(OBJS:=.cmd) $(LIB).cmd \
-	    $(B)/bip39_english.h $(B)/bip39_english.h.cmd
-
-.PHONY: all clean
-
-# A recipe that fails leaves no target behind for the next make to trust.
-.DELETE_ON_ERROR:
-
-# Each object's headers, as the compiler saw them (-MMD).
--include $(wildcard $(B)/*.d)
