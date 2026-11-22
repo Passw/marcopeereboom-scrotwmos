@@ -1309,64 +1309,15 @@ MUSL_GFXVM = $(MUSLTREE)/bin/vmm-gfx/gfxvm/vmm-gfx
 # The net VM's supplicant, the prefix's own (mk/agent.mk).
 MUSL_WPA = $(MUSLPREFIX)/prefix/sbin/wpa_supplicant
 
-# $(2), run in the build root $(1) (the musl root, or the glibc root
-# below), this tree at /scrotwmos and the kernel's /dev, /proc and /sys
-# bound in, as the build has always had them.  Each bind is made
-# private, so nothing mounted under it reaches the host.  The trap is
-# armed before the first bind and each bind noted as it is made, so a
-# failure part way unbinds them all.  A bind already there is another
-# build's, running in the same root, or a crashed run's: refused, never
-# built against.  One build in a root at a time.
-# The build is upstream's code, every pin's build files and tools, so it
-# runs as BUILD_UID, a uid of no one's on the host, never root, and the
-# tree is bound read-only: one hostile package or tarball cannot rewrite
-# the pins, the checks or the checkout.  It writes only $(3), the tree's
-# own directory in the root, made its own first.
-# LD_PRELOAD off: spectrwm's libswmhack must not ride into the build.
-# The make in the root takes its jobs from this make's jobserver, not
-# its own -j(nproc) beside the kernels': its fifo is bound in at its own
-# path, and the build's group may read and write it.  The fifo is this
-# make's, gone when it ends; a build in another root may still use it,
-# so its group is not put back.  At worst a build there takes or adds
-# tokens: this make's job count, never a file.
-BUILD_UID = 400000
-root_chroot = mkdir -p $(DLCACHE) && \
-	sudo -n env TREE_LEVEL='$(TREE_LEVEL)' MAKEFLAGS='$(filter -j% \
-	--jobserver-auth=fifo:%,$(MAKEFLAGS))' sh -euc ' \
-	mounted=; fifo=; root=$$1; \
-	cleanup() { for m in $$mounted; do umount "$$m" 2>/dev/null || \
-	    umount -l "$$m" 2>/dev/null || :; done; \
-	    [ -z "$$fifo" ] || rm -f "$$root$$fifo"; }; \
-	trap cleanup EXIT INT TERM; \
-	exec 9> "$$1.build-lock"; \
-	flock -n 9 || { echo "$$1: another build is in this root:" \
-	    "waiting for it" >&2; flock 9; }; \
-	for p in "$$2:/scrotwmos" "$$5:/dl" /dev:/dev /proc:/proc /sys:/sys; do \
-		d="$$1$${p\#*:}"; \
-		mkdir -p "$$d"; \
-		! mountpoint -q "$$d" || { echo "$$d is mounted, and" \
-		    "no build holds the root: a killed build left it:" \
-		    "unmount it" >&2; exit 1; }; \
-		mount --bind "$${p%:*}" "$$d"; \
-		mounted="$$d $$mounted"; \
-		mount --make-private "$$d"; \
-	done; \
-	mount -o remount,bind,ro "$$1/scrotwmos"; \
-	mount -o remount,bind,ro "$$1/dl"; \
-	case "$${MAKEFLAGS:-}" in (*--jobserver-auth=fifo:*) \
-		fifo=$${MAKEFLAGS\#\#*--jobserver-auth=fifo:}; \
-		fifo=$${fifo%% *}; \
-		chgrp $(BUILD_UID) "$$fifo"; chmod 0660 "$$fifo"; \
-		: > "$$1$$fifo"; \
-		mount --bind "$$fifo" "$$1$$fifo"; \
-		mounted="$$1$$fifo $$mounted" ;; esac; \
-	install -d "$$1$$4"; \
-	chown -R -h $(BUILD_UID):$(BUILD_UID) "$$1$$4"; \
-	chroot --userspec=$(BUILD_UID):$(BUILD_UID) \
-	    --groups=$(BUILD_UID) "$$1" /bin/sh -euc "unset LD_PRELOAD; \
-	    export HOME=/tmp; cd /scrotwmos; $$3"' \
-	sh $(1) $(CURDIR) '$(2)' $(3) $(DLCACHE)
-musl_chroot = $(call root_chroot,$(MUSLROOT),$(1),$(MUSL_TBD))
+# A build in a build root (mk/chroot.mk): root_chroot, and root_build, a
+# make of its own that runs it, so this make shows its output as it comes
+# and a make -n prints it alone.  The command's $ doubled, as a make
+# variable holds it there.
+include $(CURDIR)/mk/chroot.mk
+root_build = +$(MAKE) --no-print-directory -Onone -f mk/chroot.mk root-build \
+	ROOT_DIR=$(1) ROOT_CMD='$(subst $$,$$$$,$(2))' ROOT_TBD=$(3) \
+	DLCACHE=$(DLCACHE) TREE_LEVEL='$(TREE_LEVEL)'
+musl_chroot = $(call root_build,$(MUSLROOT),$(1),$(MUSL_TBD))
 
 # The root: the toolchain, and the build deps of mk/agent.mk's musl stack (the
 # stack itself is built from source into the prefix).  base-files lays the
@@ -1822,7 +1773,7 @@ $(GLIBC_DRM): $(GLIBC_ROOT_DONE) $(GLIBC_MANIFEST) mk/agent.mk \
     | $(CLC_SAME)
 	sudo -n rm -f $@
 	$(dl_fetch)
-	$(call root_chroot,$(GLIBCROOT),$(GLIBC_AGENT),$(GLIBC_TBD))
+	$(call root_build,$(GLIBCROOT),$(GLIBC_AGENT),$(GLIBC_TBD))
 	test -s $(GLIBCPREFIX)/prefix/lib/libdrm.a
 
 glibc-root: $(GLIBC_DRM)
@@ -1852,7 +1803,7 @@ $(NCTX_DONE): $(GLIBC_DRM) $(GLIBC_MANIFEST) $(CLC_SAME) mk/agent.mk \
 	$(dl_fetch)
 	sudo -n install -m 0644 $(GLIBC_MANIFEST) \
 	    $(GLIBCPREFIX)/glibc-root.manifest
-	$(call root_chroot,$(GLIBCROOT),$(NCTX_AGENT),$(GLIBC_TBD))
+	$(call root_build,$(GLIBCROOT),$(NCTX_AGENT),$(GLIBC_TBD))
 	test -s $(NCTX_OUT)/$(NCTX_CPIO)
 	cmp -s $(GLIBC_MANIFEST) $(NCTX_OUT)/$(NCTX_MAN)
 	sudo -n touch $@
@@ -1938,7 +1889,7 @@ GPUCOMP_BD = $(GLIBC_TBD)/compositor
 GPUCOMP = $(GLIBCROOT)$(GPUCOMP_BD)/bin/scrotwmd/scrotwmd
 GPUPROBE = $(GLIBCROOT)$(GPUCOMP_BD)/bin/gpu-probe/gpu-probe
 gpu-compositor: $(GLIBC_ROOT_DONE)
-	$(call root_chroot,$(GLIBCROOT),make BUILDDIR=$(GPUCOMP_BD) \
+	$(call root_build,$(GLIBCROOT),make BUILDDIR=$(GPUCOMP_BD) \
 	    scrotwmd gpu-probe,$(GLIBC_TBD))
 	test -x $(GPUCOMP) && test -x $(GPUPROBE)
 	mkdir -p $(GPUFW_DIR)
@@ -2375,26 +2326,27 @@ dom0_vmm_checks = $(call dom0_static,$(1),swm-vmm) && \
 # loader).  The VMM's filter kills it on mmap: its heap is the brk heap,
 # and musl's allocator, which maps, is not in it at all.  Built as
 # BUILD_UID in the chroot; check-vm-switch runs swm-vmm as the user.
-# dom0_make <build> <checks> <swm-wl, then what else it built>.
-define dom0_make
-$(call musl_chroot,$(1))
-@( $(2) ) || { sudo -n rm -f $(3); exit 1; }
-sudo -n chmod 0755 $(3)
-sudo -n touch $(3)
-@size $(firstword $(3)) | sed 1d | { read t d b rest; echo "swm-wl:" \
-    "$$(wc -c < $(firstword $(3))) bytes, text $$t data $$d bss $$b"; }
+# dom0_done <checks> <swm-wl, then what else it built>: a line after the
+# build in the root (musl_chroot), which is a line of its own: a make -n
+# runs that line's make, and so would every line of a define it began.
+define dom0_done
+@( $(1) ) || { sudo -n rm -f $(2); exit 1; }
+sudo -n chmod 0755 $(2)
+sudo -n touch $(2)
+@size $(firstword $(2)) | sed 1d | { read t d b rest; echo "swm-wl:" \
+    "$$(wc -c < $(firstword $(2))) bytes, text $$t data $$d bss $$b"; }
 endef
 $(MUSL_WL) $(MUSL_VMM) &: $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
     $(VERSION_FILE)
-	$(call dom0_make,$(dom0_libs); $(call dom0_wl,$(MUSL_TBD),0); \
-	    make -C vmm BUILDDIR=$(MUSL_TBD), \
-	    $(call dom0_wl_checks,$(MUSL_WL),0) && \
+	$(call musl_chroot,$(dom0_libs); $(call dom0_wl,$(MUSL_TBD),0); \
+	    make -C vmm BUILDDIR=$(MUSL_TBD))
+	$(call dom0_done,$(call dom0_wl_checks,$(MUSL_WL),0) && \
 	    $(call dom0_vmm_checks,$(MUSL_VMM)),$(MUSL_WL) $(MUSL_VMM))
 $(MUSL_WL_TEST): $(MUSL_PREFIX_DONE) $(DOM0_SRCS) $(DOM0_STAMP) \
     $(VERSION_FILE)
-	$(call dom0_make,$(dom0_libs); $(dom0_test_libs); \
-	    $(call dom0_wl,$(MUSL_TEST_TBD),1), \
-	    $(call dom0_wl_checks,$(MUSL_WL_TEST),1),$(MUSL_WL_TEST))
+	$(call musl_chroot,$(dom0_libs); $(dom0_test_libs); \
+	    $(call dom0_wl,$(MUSL_TEST_TBD),1))
+	$(call dom0_done,$(call dom0_wl_checks,$(MUSL_WL_TEST),1),$(MUSL_WL_TEST))
 
 # vmm-gfx (doc/design-vmm-gfx.md), static in the same root against the
 # same prefix: virglrenderer for native context alone, no Venus, no

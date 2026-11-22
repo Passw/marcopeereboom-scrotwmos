@@ -48,6 +48,9 @@
 AGENT_MK := $(lastword $(MAKEFILE_LIST))
 TOP := $(abspath $(dir $(AGENT_MK))..)
 BUILDDIR ?= $(TOP)/build
+# Each line's output as the line ends (mk/jobs.mk): a stage says what it
+# does as it starts, not when it is done, as -Otarget would.
+OUTPUT_SYNC = line
 include $(TOP)/mk/cc.mk
 # After mk/cc.mk, which clears the default goal: set before it, the goal
 # was the first rule after, $(TOOLS_OK), and no library was built.
