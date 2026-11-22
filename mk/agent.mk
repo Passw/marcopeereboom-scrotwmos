@@ -1147,14 +1147,15 @@ endif
 # the work directory.  Configured with meson (FLAVOR_ENV_<f>,
 # FLAVOR_OPTS_<f>), built with ninja (FLAVOR_MAKE_ENV_<f>,
 # FLAVOR_TARGETS_<f>), then installed by its DO_INSTALL hook, if it has
-# one; its other hooks are PRE_CONFIGURE and POST_BUILD.  Its want: the
+# one; its other hooks are POST_UNPACK (its own source unpacked),
+# PRE_CONFIGURE and POST_BUILD.  Its want: the
 # library's pin, the flavor's options, environment and targets, these
 # phases' text, its hooks' (and FLAVOR_TEXT_<f>, what they call),
 # FLAVOR_WANT_<f>, then the wants of its library, or, its own source,
 # what that source is made from, and of FLAVOR_WANT_DEPS_<f>, a line
 # each.  FLAVOR_ORDER_<f> is made first, by order alone.
 fsrc = $(if $(FLAVOR_OWN_$(1)),$(FLAVOR_DIR_$(1))/src,$(SRC))/$(2)-$(VER_$(2))
-fhook_text = $(foreach h,PRE_CONFIGURE POST_BUILD DO_INSTALL,\
+fhook_text = $(foreach h,POST_UNPACK PRE_CONFIGURE POST_BUILD DO_INSTALL,\
 	$(value $(h)_$(1))) $(FLAVOR_TEXT_$(1))
 fhook_sum = $(shell printf '%s' '$(subst ','\'',$(call fhook_text,$(1)))' | \
 	sha256sum | cut -c1-16)
@@ -1183,6 +1184,7 @@ $(FLAVOR_DIR_$(1))/.unpacked: $(FLAVOR_DIR_$(1))/.want | $(TAR_$(2)) \
     $(TOOLS_OK) $(FLAVOR_ORDER_$(1))
 	rm -f $$@
 	$(if $(filter patched,$(FLAVOR_OWN_$(1))),$$(LIB_SRC),$$(LIB_EXTRACT))
+	$$(POST_UNPACK_$(1))
 	cp $$< $$@
 $(FLAVOR_DIR_$(1))/.configured: $(FLAVOR_DIR_$(1))/.unpacked
 else
@@ -1218,14 +1220,14 @@ $(1): $(FLAVOR_DIR_$(1))/.stamp
 endef
 FLAVOR_SUM := $(shell printf '%s' '$(subst ','\'',$(value flavor_rules) \
 	$(value fwant))' | sha256sum | cut -c1-16)
-$(foreach f,$(FLAVORS),$(eval $(call flavor_rules,$(f),$(FLAVOR_LIB_$(f)))))
 
 # --- virglrenderer again, for fuzz_vgfx_race ---------------------------------
 
-# The patched source as the stack built it, built again with clang under
-# ASan, UBSan and libFuzzer's coverage, the same options, not installed:
-# bin/vmm-gfx/Makefile links it into fuzz_vgfx_race (doc/design-vmm-gfx.md,
-# "The fuzzers").  And once more for each line of FUZZ_UNDO, that line
+# Flavors of virglrenderer (above): the patched source as the stack built
+# it, built again with clang under ASan, UBSan and libFuzzer's coverage,
+# the same options, not installed: bin/vmm-gfx/Makefile links it into
+# fuzz_vgfx_race (doc/design-vmm-gfx.md, "The fuzzers").  And once more
+# for each line of FUZZ_UNDO, from a source of its own with that line
 # alone undone, for the leg that proves the fuzzer finds what it fixed:
 # unmap, the shared page's unmap sized as 1.3.0 sizes it, from a field of
 # the page (9368c896); dupid, vkr_context_remove_object_locked freeing
@@ -1233,12 +1235,9 @@ $(foreach f,$(FLAVORS),$(eval $(call flavor_rules,$(f),$(FLAVOR_LIB_$(f)))))
 # removed is a duplicate the table refused (the patch's own).  Each is a
 # file, its line, and what the line becomes.  And gfxvm, as the gfx VM's
 # vmm-gfx has it (GFXVM_V's options and SWM_GFXVM, nothing undone), for
-# the gfx VM's fuzz_vgfx_race (doc/design-gfx-vm.md).  The recipe,
-# those lines and CFLAGS are the fuzz builds' want: a change to any
-# builds them again.
+# the gfx VM's fuzz_vgfx_race (doc/design-gfx-vm.md).
 FUZZ_V = $(OUT)/fuzz
-FUZZ_SRC = $(SRC)/virglrenderer-$(VER_virglrenderer)
-FUZZ_WANT = $(FUZZ_V)/.want
+FUZZ_BUILDS = asan unmap dupid gfxvm
 FUZZ_UNDO = unmap dupid
 FUZZ_FILE_unmap = src/drm/drm_context.c
 FUZZ_FROM_unmap = munmap(dctx->shmem, dctx->blob_size);
@@ -1249,57 +1248,44 @@ FUZZ_FROM_dupid = if (likely(entry && entry->data == obj)) {
 FUZZ_TO_dupid = if (likely(entry)) {
 FUZZ_CFLAGS_gfxvm = -DSWM_GFXVM
 FUZZ_OPT_gfxvm = $(OPT_virglrenderer_gfxvm)
-define FUZZ_BUILD
-	rm -rf $(FUZZ_V)/$(1) $@
-	mkdir -p $(FUZZ_V)
-	if [ -n "$(FUZZ_FILE_$(1))" ]; then \
-		f=$(FUZZ_V)/src-$(1)/$(FUZZ_FILE_$(1)); \
-		rm -rf $(FUZZ_V)/src-$(1) && \
-		cp -a $(FUZZ_SRC) $(FUZZ_V)/src-$(1) && \
-		rm -rf $(FUZZ_V)/src-$(1)/build-static && \
-		grep -qF '$(FUZZ_FROM_$(1))' $$f && \
-		sed -i 's/$(FUZZ_FROM_$(1))/$(FUZZ_TO_$(1))/' $$f && \
-		! grep -qF '$(FUZZ_FROM_$(1))' $$f || \
-		    { echo "agent: fuzz: $(1): its line not found to undo" \
-		    >&2; exit 1; }; \
-	fi
-	@echo "agent: building virglrenderer for fuzz_vgfx_race ($(1))"
-	@CC=clang CFLAGS='$(CFLAGS) $(FUZZ_CFLAGS_$(1)) \
-	    -fsanitize=fuzzer-no-link -fno-sanitize-recover=undefined' \
-	    meson setup $(FUZZ_V)/$(1) $(if $(FUZZ_FILE_$(1)), \
-	    $(FUZZ_V)/src-$(1),$(FUZZ_SRC)) --default-library=static \
-	    --buildtype=release --wrap-mode=nofallback -Dwerror=false \
-	    -Db_sanitize=address,undefined -Db_lundef=false \
-	    $(or $(FUZZ_OPT_$(1)),$(OPT_virglrenderer)) \
-	    > $(OUT)/fuzz-$(1).setup.log 2>&1 || \
-	    { echo "agent: meson setup of the fuzz build failed: see" \
-	    "$(OUT)/fuzz-$(1).setup.log" >&2; exit 1; }
-	@ninja -C $(FUZZ_V)/$(1) src/libvirglrenderer.a \
-	    > $(OUT)/fuzz-$(1).build.log 2>&1 || \
-	    { echo "agent: the fuzz build failed: see" \
-	    "$(OUT)/fuzz-$(1).build.log" >&2; exit 1; }
-	touch $@
+# The line of FUZZ_UNDO's $(1) undone in its own source, once unpacked.
+define fuzz_undo
+	@f=$(FUZZ_V)/$(1)/src/virglrenderer-$(VER_virglrenderer)/$(FUZZ_FILE_$(1)); \
+	    grep -qF '$(FUZZ_FROM_$(1))' $$f && \
+	    sed -i 's/$(FUZZ_FROM_$(1))/$(FUZZ_TO_$(1))/' $$f && \
+	    ! grep -qF '$(FUZZ_FROM_$(1))' $$f || \
+	    { echo "agent: fuzz: $(1): its line not found to undo" >&2; \
+	    exit 1; }
 endef
-FUZZ_SUM := $(shell printf '%s' '$(subst ','\'',$(value FUZZ_BUILD) \
-	$(foreach u,$(FUZZ_UNDO),$(FUZZ_FILE_$(u)) $(FUZZ_FROM_$(u)) \
-	$(FUZZ_TO_$(u))) $(FUZZ_CFLAGS_gfxvm) $(FUZZ_OPT_gfxvm) $(CFLAGS))' | \
-	sha256sum | cut -c1-16)
+define fuzz_flavor
+FLAVORS += fuzz-$(1)
+FLAVOR_DIR_fuzz-$(1) = $(FUZZ_V)/$(1)
+FLAVOR_LIB_fuzz-$(1) = virglrenderer
+FLAVOR_ENV_fuzz-$(1) = CC=clang CFLAGS='$(CFLAGS) $(FUZZ_CFLAGS_$(1)) \
+	-fsanitize=fuzzer-no-link -fno-sanitize-recover=undefined'
+FLAVOR_OPTS_fuzz-$(1) = --default-library=static --buildtype=release \
+	--wrap-mode=nofallback -Dwerror=false \
+	-Db_sanitize=address,undefined -Db_lundef=false \
+	$(or $(FUZZ_OPT_$(1)),$(OPT_virglrenderer))
+FLAVOR_TARGETS_fuzz-$(1) = src/libvirglrenderer.a
+endef
+# An undone line's build: its own source, the stack's patched one
+# unpacked again, built against the stack's libraries as virglrenderer.
+define fuzz_own
+FLAVOR_OWN_fuzz-$(1) = patched
+FLAVOR_ORDER_fuzz-$(1) = $(OUT)/virglrenderer.stamp
+FLAVOR_WANT_DEPS_fuzz-$(1) = $(OUT)/virglrenderer.want
+POST_UNPACK_fuzz-$(1) = $$(call fuzz_undo,$(1))
+FLAVOR_TEXT_fuzz-$(1) = $$(value fuzz_undo) $(FUZZ_FILE_$(1)) \
+	$(FUZZ_FROM_$(1)) $(FUZZ_TO_$(1))
+endef
+ifneq ($(filter virglrenderer,$(NAMES)),)
+$(foreach b,$(FUZZ_BUILDS),$(eval $(call fuzz_flavor,$(b))))
+$(foreach b,$(FUZZ_UNDO),$(eval $(call fuzz_own,$(b))))
+endif
+fuzz-virgl: $(foreach b,$(FUZZ_BUILDS),$(FUZZ_V)/$(b)/.stamp)
 
-$(FUZZ_WANT): agent-want
-	@mkdir -p $(@D)
-	@printf '%s\n' '$(FUZZ_SUM)' | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' '$(FUZZ_SUM)' > $@
-
-$(FUZZ_V)/asan.stamp: $(OUT)/virglrenderer.stamp $(FUZZ_WANT)
-	$(call FUZZ_BUILD,asan)
-$(FUZZ_V)/unmap.stamp: $(OUT)/virglrenderer.stamp $(FUZZ_WANT)
-	$(call FUZZ_BUILD,unmap)
-$(FUZZ_V)/dupid.stamp: $(OUT)/virglrenderer.stamp $(FUZZ_WANT)
-	$(call FUZZ_BUILD,dupid)
-$(FUZZ_V)/gfxvm.stamp: $(OUT)/virglrenderer.stamp $(FUZZ_WANT)
-	$(call FUZZ_BUILD,gfxvm)
-fuzz-virgl: $(FUZZ_V)/asan.stamp $(FUZZ_V)/unmap.stamp $(FUZZ_V)/dupid.stamp \
-    $(FUZZ_V)/gfxvm.stamp
+$(foreach f,$(FLAVORS),$(eval $(call flavor_rules,$(f),$(FLAVOR_LIB_$(f)))))
 
 .PHONY: all agent-tools agent-want agent-gone fuzz-virgl gfxvm-virgl wlr-pixman nctx-mesa \
     nctx-shaders clc-host fetch

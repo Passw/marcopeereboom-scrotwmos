@@ -187,7 +187,7 @@ $(FB)/%.o: ../../lib/libsession/%.c FORCE | $(FB)
 $(FB)/%.o: ../../regress/%.c FORCE | $(FB)
 	$(call if_changed,cc_fuzz)
 
-$(B)/virgl-%.o: $(FUZZ_V)/%/src/libvirglrenderer.a ../../mk/part.mk | $(B)
+$(B)/virgl-%.o: $(FUZZ_V)/%/build/src/libvirglrenderer.a ../../mk/part.mk | $(B)
 	$(PART)
 
 # A harness's link: $(1) its objects, $(2) its virglrenderer part.
