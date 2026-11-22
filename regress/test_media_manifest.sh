@@ -1,0 +1,192 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+# The media's manifest and its signature (doc/building.md, "Manifest"),
+# the top Makefile's rules made on a scratch directory: an image, a
+# release, the two roots' manifests and a version stand in for the build's
+# (make -o: held, not made), the live system is the build host's own
+# package database, the key the TEST release key.  The manifest holds each
+# section; the signature checks the image and the manifest at once
+# (signify -C), and fails for each when it changes; the same inputs give
+# the same manifest, and a second make makes nothing.  Refused, nothing
+# left: a root's manifest with no packages, a secret key that is not the
+# release key's.
+#
+# usage: sh test_media_manifest.sh
+
+set -u
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+KEYS="$ROOT/regress/signify"
+
+. "$ROOT/regress/tally.sh"
+PLAN=14
+
+command -v signify >/dev/null || skip "no signify"
+command -v xbps-query >/dev/null && xbps-query -l >/dev/null 2>&1 ||
+    skip "no xbps package database: not a Void build host"
+
+W=$(mktemp -d "${TMPDIR:-/tmp}/manifest.XXXXXX")
+[ -n "$W" ] && [ -d "$W" ] || exit 1
+trap 'rm -rf "$W"' EXIT
+trap 'exit 1' INT TERM HUP
+
+REL=$W/rel
+IMG=$W/img/install-media.img
+SIG=$IMG.SHA256.sig
+MAN=$IMG.manifest
+mkdir -p $REL/kernels $REL/repo $REL/keymaps $REL/byol $W/img $W/build
+for f in swmstub.efi swmstub.signed dom0.signed kernels/index \
+    kernels/index.sig repo/x86_64-repodata keymaps/.made byol/.made; do
+	echo "$f" > "$REL/$f"
+done
+echo image > "$IMG"
+echo '0.0.1+gtest 1700000000' > $W/build/version
+h=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+printf 'base-files-0.1_1 %s\nmusl-1.2_1 %s\n' $h $h > $W/musl.manifest
+mkdir -p $W/musl
+printf 'glibc-2.41_1 %s\n' $h > $W/musl/glibc-root.manifest
+
+# make the signature, the stand-ins held; extra arguments after.
+mk() {
+	make -s -C "$ROOT" RELEASE_KEY=test BUILDDIR=$W/build \
+	    MUSLROOT=$W/musl RELEASE_OUT=$REL MEDIA_OUT=$IMG LIVE=/ \
+	    -o $IMG -o $W/build/version -o $W/musl.manifest \
+	    -o $W/musl/glibc-root.manifest -o //.base \
+	    -o $REL/swmstub.efi -o $REL/swmstub.signed -o $REL/dom0.signed \
+	    -o $REL/keymaps/.made -o $REL/byol/.made \
+	    -o $REL/repo/x86_64-repodata -o $REL/kernels/index.sig \
+	    "$@" $SIG
+}
+# signify -C in the image's directory.
+check() {
+	(cd $W/img && signify -Cq -p $KEYS/test-release.pub -x $SIG) \
+	    >/dev/null 2>&1
+}
+section() {
+	grep -qxF "[$1]" $MAN
+}
+
+out=$(mk 2>&1)
+if [ $? -eq 0 ] && [ -s $SIG ] && [ -s $MAN ]; then
+	pass "the manifest and its signature made"
+else
+	fail "the manifest and its signature made: $out"
+fi
+k=$(sha256sum < $KEYS/test-release.pub | cut -c1-64)
+if grep -qx 'version 0.0.1+gtest' $MAN &&
+    grep -qxE 'commit [0-9a-f]{40}' $MAN &&
+    grep -qxE 'tree (clean|dirty)' $MAN &&
+    grep -qE '^mirror https?://' $MAN &&
+    grep -qx "key release $k" $MAN &&
+    grep -qE '^key installer [0-9a-f]{64}$' $MAN &&
+    grep -qE '^key kernel [0-9a-f]{64}$' $MAN; then
+	pass "manifest: version, commit, tree, mirror, the three keys"
+else
+	fail "manifest: version, commit, tree, mirror, the three keys"
+fi
+if section 'pins kernel/upstream' && section 'pins kernel/nvidia/upstream' &&
+    section 'pins bin/swm-wl/upstream'; then
+	pass "manifest: the upstream pins"
+else
+	fail "manifest: the upstream pins"
+fi
+if section 'packages host' && grep -qx "musl-1.2_1 $h" $MAN &&
+    grep -qx "glibc-2.41_1 $h" $MAN && section 'packages live'; then
+	pass "manifest: the host's, the roots' and the live system's packages"
+else
+	fail "manifest: the host's, the roots' and the live system's packages"
+fi
+n=$(awk '$0 == "[packages host]" { on = 1; next } /^\[/ { on = 0 }
+    on && /^[^ ]+ [0-9a-f]{64}$/ { n++ } END { print n + 0 }' $MAN)
+if [ "$n" -eq "$(xbps-query -l | wc -l)" ]; then
+	pass "manifest: each host package with its digest ($n)"
+else
+	fail "manifest: each host package with its digest ($n)"
+fi
+if section 'files release' &&
+    grep -qE '^[0-9a-f]{64}  dom0.signed$' $MAN &&
+    grep -qE '^[0-9a-f]{64}  kernels/index$' $MAN; then
+	pass "manifest: the release's files by sha256"
+else
+	fail "manifest: the release's files by sha256"
+fi
+if grep -qE '^SHA256 \(install-media.img\) = [0-9a-f]{64}$' $SIG &&
+    grep -qE '^SHA256 \(install-media.img.manifest\) = [0-9a-f]{64}$' $SIG &&
+    check; then
+	pass "signify -C: the signature, the image and the manifest"
+else
+	fail "signify -C: the signature, the image and the manifest"
+fi
+if mk -q 2>/dev/null; then
+	pass "a second make makes nothing"
+else
+	fail "a second make makes nothing"
+fi
+cp $MAN $W/man.1
+rm -f $MAN $SIG
+mk >/dev/null 2>&1
+if cmp -s $MAN $W/man.1; then
+	pass "the same inputs: the same manifest"
+else
+	fail "the same inputs: the same manifest"
+fi
+
+cp $IMG $W/img.keep
+echo changed >> $IMG
+if check; then
+	fail "a changed image: signify -C fails"
+else
+	pass "a changed image: signify -C fails"
+fi
+cp $W/img.keep $IMG
+cp $MAN $W/man.keep
+echo '# changed' >> $MAN
+if check; then
+	fail "a changed manifest: signify -C fails"
+else
+	pass "a changed manifest: signify -C fails"
+fi
+cp $W/man.keep $MAN
+
+: > $W/musl/glibc-root.manifest
+rm -f $MAN $SIG
+out=$(mk 2>&1)
+if [ $? -ne 0 ] && [ ! -e $MAN ] && [ ! -e $MAN.tmp ] &&
+    printf '%s' "$out" | grep -q 'no glibc-root packages'; then
+	pass "a root's manifest with no packages: refused, nothing left"
+else
+	fail "a root's manifest with no packages: refused, nothing left: $out"
+fi
+printf 'glibc-2.41_1 %s\n' $h > $W/musl/glibc-root.manifest
+
+rm -f $MAN $SIG
+out=$(mk MANIFEST_SEC=$KEYS/test-installer.sec 2>&1)
+if [ $? -ne 0 ] && [ ! -e $SIG ] && [ ! -e $SIG.tmp ] &&
+    [ ! -e $SIG.list ] &&
+    printf '%s' "$out" | grep -q 'is not the secret half'; then
+	pass "another key's secret: refused, no signature"
+else
+	fail "another key's secret: refused, no signature: $out"
+fi
+out=$(mk 2>&1)
+if [ $? -eq 0 ] && check; then
+	pass "the release key's secret again: signed"
+else
+	fail "the release key's secret again: signed: $out"
+fi
+
+tally_done

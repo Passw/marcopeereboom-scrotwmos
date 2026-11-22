@@ -2273,6 +2273,7 @@ SUITES = test_tally \
 	test_vm_image_void \
 	test_install_guard \
 	test_release_sign \
+	test_media_manifest \
 	test_world_repo \
 	test_xbps_order \
 	test_media_done \
@@ -2751,6 +2752,13 @@ $(OK)/test_release_sign: test_release_sign.sh $(BUILD_TREE) $(SRC_TREE) | $(OK) 
     swmtool-test
 	@echo "=== Running release sign test (through the binary) ==="
 	@sh test_release_sign.sh $(B)/swmtool-test
+	@echo ""
+	@touch $@
+
+$(OK)/test_media_manifest: test_media_manifest.sh ../Makefile \
+    ../lib/libkeys/release.mk $(SRC_TREE) | $(OK)
+	@echo "=== Running the media manifest test (its make rules, the TEST key) ==="
+	@sh test_media_manifest.sh
 	@echo ""
 	@touch $@
 

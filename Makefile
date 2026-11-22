@@ -2731,6 +2731,10 @@ MEDIA_DIR = $(BUILDDIR)/media
 LIVE = $(MEDIA_DIR)/live
 INSTALLER_ROOT ?= $(LIVE)
 MEDIA_OUT ?= $(BUILDDIR)/install-media.img
+# Beside it: its manifest, and the release key's signature over the
+# image's and the manifest's sha256 (below, after the image).
+MEDIA_MANIFEST = $(MEDIA_OUT).manifest
+MEDIA_SIG = $(MEDIA_OUT).SHA256.sig
 MEDIA_NAME = $(notdir $(abspath $(RELEASE_KEY)))
 MEDIA_PKGS = base-files glibc libxcrypt bash coreutils sed grep util-linux \
 	kbd ncurses dosfstools xfsprogs cryptsetup xbps eudev iproute2 dhcpcd \
@@ -2756,8 +2760,8 @@ LIVE_TOOLS = sh setsid chvt stty sed tee dmesg udevd udevadm ip dhcpcd \
 # mirror, the glibc root from the musl root's, their CLC tools the same,
 # each refusal naming the command that mends it (CLC_SAME).  The package
 # needs both, and a stale or mixed pair failed only after the kernels.
-media: $(CLC_SAME) .WAIT $(MEDIA_OUT).sha256
-install-media media-files: $(MEDIA_OUT).sha256
+media: $(CLC_SAME) .WAIT $(MEDIA_OUT).sha256 $(MEDIA_SIG)
+install-media media-files: $(MEDIA_OUT).sha256 $(MEDIA_SIG)
 # A key directory's media: its installer key, the secret half to sign
 # with, and a directory not named test.  Refused before anything builds;
 # no RELEASE_KEY at all, by the release's refusal (below).
@@ -2948,6 +2952,76 @@ $(MEDIA_OUT): $(MEDIA_DIR)/installer.signed $(BUILDDIR)/swmstub/swminstall.efi
 # checks a copy fetched elsewhere.
 $(MEDIA_OUT).sha256: $(MEDIA_OUT)
 	cd $(dir $<) && sha256sum $(notdir $<) > $(notdir $@)
+
+# The media's manifest (doc/building.md, "Manifest"): what the image was
+# built from that the commit does not hold, so that a build is known
+# and can be made again.  The version, the commit and whether the tree
+# was clean; the Void mirror; the three public keys by sha256; the
+# upstream pins; each package of the build host, the musl root, the
+# glibc root and the live system, by pkgver and its .xbps's sha256 (the
+# mirror's signed index gave it: manifest_of); the release's files by
+# sha256.  Each [section] in one order, each list sorted, so two builds
+# from the same inputs give the same manifest.
+MEDIA_PINS =kernel/upstream kernel/nvidia/upstream bin/swm-wl/upstream
+MEDIA_REL_SUMS = swmstub.efi swmstub.signed dom0.signed kernels/index \
+	kernels/index.sig repo/$(WORLD_ARCH)-repodata
+ifeq ($(RELEASE_KEY),test)
+MANIFEST_PUBS = regress/signify/test-release.pub \
+	regress/signify/test-installer.pub $(KERNEL_PUB)
+MANIFEST_SEC = regress/signify/test-release.sec
+else
+MANIFEST_PUBS = $(RELEASE_KEY)/release.pub $(RELEASE_KEY)/installer.pub \
+	$(KERNEL_PUB)
+MANIFEST_SEC = $(RELEASE_SEC)
+endif
+MANIFEST_PUB = $(firstword $(MANIFEST_PUBS))
+$(MEDIA_MANIFEST): $(MEDIA_OUT) $(VERSION_FILE) $(MEDIA_PINS) \
+    $(MUSL_MANIFEST) $(GLIBC_MANIFEST) $(LIVE)/.base $(MANIFEST_PUBS) \
+    $(RELEASE_FILES) $(wildcard /var/db/xbps/pkgdb-*.plist)
+	rm -f $@.tmp
+	{ printf 'version %s\n' '$(word 1,$(file <$(VERSION_FILE)))'; \
+	    printf 'commit %s\n' "$$(git rev-parse HEAD)"; \
+	    if [ -n "$$(git status --porcelain)" ]; then echo 'tree dirty'; \
+	    else echo 'tree clean'; fi; \
+	    printf 'mirror %s\n' '$(MIRROR)'; \
+	    set -- release installer kernel; for k in $(MANIFEST_PUBS); do \
+	    printf 'key %s %s\n' "$$1" "$$(sha256sum < $$k | cut -c1-64)"; \
+	    shift; done; \
+	    for p in $(MEDIA_PINS); do echo "[pins $$p]"; \
+	    grep -v '^#' $$p; done; \
+	    echo '[packages host]'; $(call manifest_of,/); \
+	    echo '[packages musl-root]'; cat $(MUSL_MANIFEST); \
+	    echo '[packages glibc-root]'; cat $(GLIBC_MANIFEST); \
+	    echo '[packages live]'; $(call manifest_of,$(LIVE)); \
+	    echo '[files release]'; \
+	    (cd $(REL) && sha256sum $(MEDIA_REL_SUMS)); } > $@.tmp
+	@for s in host musl-root glibc-root live; do \
+	    n=$$(awk -v s="[packages $$s]" '$$0 == s { on = 1; next } \
+	    /^\[/ { on = 0 } on && /^[^ ]+ [0-9a-f]{64}$$/ { n++ } \
+	    END { print n + 0 }' $@.tmp); [ "$$n" -gt 0 ] || { echo \
+	    "media: the manifest has no $$s packages" >&2; rm -f $@.tmp; \
+	    exit 1; }; done
+	mv $@.tmp $@
+
+# Its signature: one signify signature, the release key's, over the
+# image's and the manifest's sha256, as BSD lines in the signed file
+# (signify -e).  In the image's directory,
+#     signify -C -p release.pub -x install-media.img.SHA256.sig
+# checks the signature, the image and the manifest at once.  Taken only
+# when it checks under the release key's public half: a secret key not
+# its half signs nothing.  TEST media signs with the TEST release key,
+# whose secret is in the tree.
+$(MEDIA_SIG):$(MEDIA_OUT) $(MEDIA_MANIFEST) $(MANIFEST_PUB)
+	rm -f $@.list $@.tmp
+	cd $(dir $(MEDIA_OUT)) && sha256sum --tag $(notdir $(MEDIA_OUT)) \
+	    $(notdir $(MEDIA_MANIFEST)) > $(abspath $@.list)
+	signify -S -e -s $(MANIFEST_SEC) -m $@.list -x $@.tmp
+	cd $(dir $(MEDIA_OUT)) && signify -Cq -p $(abspath $(MANIFEST_PUB)) \
+	    -x $(abspath $@.tmp) || { echo "media: $(MANIFEST_SEC) is not" \
+	    "the secret half of $(MANIFEST_PUB)" >&2; rm -f $@.list $@.tmp; \
+	    false; }
+	rm -f $@.list
+	mv $@.tmp $@
 media-stamps:
 
 # The release directory the installer lays an appliance down from
