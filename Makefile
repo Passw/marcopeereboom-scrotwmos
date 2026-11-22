@@ -525,8 +525,7 @@ endef
 
 define nv_build
 	rm -f $@
-	env -u MAKELEVEL MAKEFLAGS='$(filter -j% \
-	    --jobserver-auth=fifo:%,$(MAKEFLAGS))' make -C $(NVSRC) \
+	env $(SUB_ENV) make -C $(NVSRC) \
 	    $(NVSTAMPS) kernel-open/nvidia/nv-kernel.o_binary \
 	    kernel-open/nvidia-modeset/nv-modeset-kernel.o_binary \
 	    > $(NVG)/core.log 2>&1 || { tail -20 $(NVG)/core.log >&2; \
@@ -590,13 +589,16 @@ $(KSRC)/Makefile: $(if $(wildcard $(KSRC)/Makefile),,$(KTMP)/.patched \
 	@ls -dt $(KCACHE)/src/???????????????? 2>/dev/null | tail -n +3 | \
 	    while read -r d; do [ -z "$$(find "$$d" -maxdepth 0 -mtime +0)" ] \
 	    || rm -rf -- "$$d"; done
+	@for d in $(KCACHE)/src/????????????????.extract; do \
+	    [ -d "$$d" ] && [ -n "$$(find "$$d" -maxdepth 0 -mtime +0)" ] \
+	    && rm -rf -- "$$d"; done; :
 endif
 
 # The base: on an arch with none, the kernel's defconfig, kept in the tree
 # so later builds are deterministic.
 $(KBASE): | $(KSRC)/Makefile
 	rm -rf $(KOBJ)/defconfig
-	make -C $(KSRC) O=$(KOBJ)/defconfig ARCH=$(KARCH) defconfig >/dev/null
+	$(KMAKE) -C $(KSRC) O=$(KOBJ)/defconfig ARCH=$(KARCH) defconfig >/dev/null
 	cp $(KOBJ)/defconfig/.config $@
 
 # A program into the kernel's tree, a guest's /init or the net VM's
@@ -675,10 +677,10 @@ $(KMODDIR)/modules.gpu: $(KMODDIR)/.built ;
 $(KMODDIR)/.built: $(KOBJ)/guest-std/.config $(KSRC)/Makefile | $(KOUT)/init
 	@[ -s $(KOUT)/initramfs.list ] || printf '$(KLIST)' > $(KOUT)/initramfs.list
 	@echo "kernel: building guest-std's modules: $(KMODS)"
-	@env $(KBUILD_ENV) make -C $(KSRC) O=$(KOBJ)/guest-std ARCH=$(KARCH) \
+	@$(KMAKE) -C $(KSRC) O=$(KOBJ)/guest-std ARCH=$(KARCH) \
 	    $(KBUILD_ARGS) $(KIMAGE) \
 	    > $(KOBJ)/guest-std/modules.log 2>&1 && \
-	    env $(KBUILD_ENV) make -C $(KSRC) O=$(KOBJ)/guest-std ARCH=$(KARCH) \
+	    $(KMAKE) -C $(KSRC) O=$(KOBJ)/guest-std ARCH=$(KARCH) \
 	    $(KBUILD_ARGS) modules \
 	    >> $(KOBJ)/guest-std/modules.log 2>&1 || \
 	    { tail -20 $(KOBJ)/guest-std/modules.log >&2; echo "kernel:" \
@@ -791,13 +793,13 @@ $(KOBJ)/%/.config: $(KOBJ)/%/inputs $(KSRC)/Makefile | $(KBASE)
 	cd $(KSRC) && ./scripts/kconfig/merge_config.sh -m -O $(@D) $@ \
 	    $(abspath $(call kfrag,$*) $(call karch,$*) $(call kover,$*)) \
 	    $(@D)/local.fragment >/dev/null
-	make -C $(KSRC) O=$(@D) ARCH=$(KARCH) olddefconfig >/dev/null
+	$(KMAKE) -C $(KSRC) O=$(@D) ARCH=$(KARCH) olddefconfig >/dev/null
 	@if grep -q '^CONFIG_MODULES=y' $@; then \
-	    make -C $(KSRC) O=$(@D) ARCH=$(KARCH) mod2yesconfig >/dev/null && \
+	    $(KMAKE) -C $(KSRC) O=$(@D) ARCH=$(KARCH) mod2yesconfig >/dev/null && \
 	    for s in $$(cat $(call kfrag,$*) $(call karch,$*) $(call kover,$*) | \
 	    sed -n 's/^CONFIG_\([A-Z0-9_]*\)=m$$/\1/p'); do \
 	        $(KSRC)/scripts/config --file $@ --module $$s || exit 1; done && \
-	    make -C $(KSRC) O=$(@D) ARCH=$(KARCH) olddefconfig >/dev/null; fi
+	    $(KMAKE) -C $(KSRC) O=$(@D) ARCH=$(KARCH) olddefconfig >/dev/null; fi
 	$(call kconfig_check,$@,$(call kfrag,$*) $(call karch,$*), \
 	    $(call kover,$*)) || { rm -f $@; exit 1; }
 
@@ -824,13 +826,20 @@ KBUILD_ARGS = ZSTD='zstd -9 -T0'
 # at once share the cores, and make -n does not run it.
 KBUILD_ENV = KBUILD_BUILD_TIMESTAMP='Thu, 1 Jan 1970 00:00:00 +0000' \
 	KBUILD_BUILD_USER=swm KBUILD_BUILD_HOST=scrotwmos KBUILD_BUILD_VERSION=1
+# A make of a tree not ours, kbuild's or NVIDIA's, run by env with
+# SUB_ENV first: its jobs from this make's jobserver, and nothing else of
+# our command line or flags (a RELEASE_KEY= or a -s of ours is not the
+# kernel's).  KMAKE, kbuild's, with the kernel's stamps.
+SUB_ENV = -u MAKELEVEL MAKEFLAGS='$(filter -j% \
+	--jobserver-auth=fifo:%,$(MAKEFLAGS))'
+KMAKE = env $(SUB_ENV) $(KBUILD_ENV) make
 $(KOBJ)/%/arch/$(KARCH)/boot/$(KIMAGE): $(KOBJ)/%/.config kernel-image
 	@h=$$({ cat $(KOBJ)/$*/.config; $(call kimage_inputs,$*); } | \
 	    sha256sum); [ -f $@ ] && \
 	    [ "$$h" = "$$(cat $(KOBJ)/$*/image.inputs 2>/dev/null)" ] || { \
 	    echo "kernel: building $* $(KVER) ($(KHOSTARCH))"; \
 	    rm -f $(KOBJ)/$*/image.inputs; \
-	    env $(KBUILD_ENV) make -C $(KSRC) O=$(KOBJ)/$* ARCH=$(KARCH) \
+	    $(KMAKE) -C $(KSRC) O=$(KOBJ)/$* ARCH=$(KARCH) \
 	    $(KBUILD_ARGS) $(KIMAGE) > $(KOBJ)/$*/build.log \
 	    2>&1 || \
 	    { tail -20 $(KOBJ)/$*/build.log >&2; echo "kernel: build failed" \
@@ -1075,12 +1084,12 @@ nest_config = mkdir -p $(1) && \
 	cp $(NEST_BASE) $(1)/.config && \
 	(cd $(KSRC) && ./scripts/kconfig/merge_config.sh -m -O $(1) \
 	    $(1)/.config $(abspath $(4)) $(1)/local.fragment > /dev/null) && \
-	make -C $(KSRC) O=$(1) ARCH=x86_64 olddefconfig > /dev/null && \
+	$(KMAKE) -C $(KSRC) O=$(1) ARCH=x86_64 olddefconfig > /dev/null && \
 	{ $(call kconfig_check,$(1)/.config,$(4),$(2)) || \
 	    { rm -f $(1)/.config; exit 1; }; }
 # nest_image <obj>: kbuild, which finds nothing to do when nothing changed,
 # its jobs from this make's jobserver as the other kernels'.
-nest_image = env $(KBUILD_ENV) make -C $(KSRC) O=$(1) ARCH=x86_64 \
+nest_image = $(KMAKE) -C $(KSRC) O=$(1) ARCH=x86_64 \
 	$(KBUILD_ARGS) bzImage > $(1)/build.log 2>&1 || \
 	{ tail -20 $(1)/build.log >&2; echo "nested: build failed (full" \
 	"log: $(1)/build.log)" >&2; exit 1; }
