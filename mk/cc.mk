@@ -59,14 +59,18 @@ dom0_pkg = PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(1)/wlr-pixman/prefix/lib/pkgconf
 PKG_CONFIG = $(if $(DOM0),$(call dom0_pkg,$(DOM0)),pkg-config)
 include $(TOP)/mk/jobs.mk
 
-# A target made again only when a prerequisite is newer or the command
-# that makes it changed: its rule names FORCE among its prerequisites,
+# A target made again only when the command that makes it changed or a
+# prerequisite's bytes did: its rule names FORCE among its prerequisites,
 # its recipe is $(call if_changed,NAME) with the command in cmd_NAME, and
-# the command that made it is kept beside it in $@.cmd.  An edit to a
-# Makefile remakes nothing unless it changes a target's command; a flag
-# changed remakes exactly the targets it is passed to.  When neither
-# changed the recipe is empty: no shell runs, and the target, untouched,
-# remakes nothing after it.  FORCE is never the default goal; a goal set
+# the command that made it is kept beside it in $@.cmd, the digests of
+# its prerequisites in $@.sum.  An edit to a Makefile remakes nothing
+# unless it changes a target's command; a flag changed remakes exactly
+# the targets it is passed to.  A prerequisite newer with the same bytes
+# (a source touched, or made again as it was) remakes nothing: the
+# target is left as it was, with its time, so nothing after it is made
+# again; the next make reads the digests again, a few files'.  When
+# neither changed the recipe is empty: no shell runs, and the target,
+# untouched, remakes nothing after it.  FORCE is never the default goal; a goal set
 # before this file (mk/agent.mk's) stays.
 .PHONY: FORCE
 FORCE:
@@ -82,6 +86,17 @@ cmd_now = $(strip $(cmd_$(1)))
 cmd_changed = $(subst $(cmd_kept),,$(call cmd_now,$(1)))$(subst \
 	$(call cmd_now,$(1)),,$(cmd_kept))
 cmd_quote = '$(subst ','\'',$(1))'
-if_changed = $(if $(strip $(filter-out FORCE,$?) \
-	$(call cmd_changed,$(1))),@printf '%s\n' $(call cmd_quote,$(cmd_$(1))); \
-	{ $(cmd_$(1)); } && printf '%s\n' $(call cmd_quote,$(cmd_$(1))) > $@.cmd)
+# The prerequisites' digests, by path: none read no input.
+if_sums = $(if $(filter-out FORCE,$^),sha256sum $(filter-out FORCE,$^),:)
+if_run = printf '%s\n' $(call cmd_quote,$(cmd_$(1))); \
+	{ $(cmd_$(1)); } && printf '%s\n' $(call cmd_quote,$(cmd_$(1))) > $@.cmd \
+	&& { $(if_sums); } > $@.sum
+# The files the digests were taken of, each its bytes still, and each
+# prerequisite newer one of them: one not, as a header the last make did
+# not know of, makes the target again.
+if_same = [ -f $@ ] && sha256sum -c --status $@.sum 2>/dev/null && \
+	( for f in $(filter-out FORCE,$?); do awk -v f="$$f" \
+	'$$2 == f { k = 1 } END { exit !k }' $@.sum || exit 1; done )
+if_changed = $(if $(strip $(call cmd_changed,$(1))),@$(call if_run,$(1)),$(if \
+	$(strip $(filter-out FORCE,$?)),@if $(if_same); then :; else \
+	$(call if_run,$(1)); fi))
