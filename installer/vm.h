@@ -184,7 +184,7 @@ enum qmp_kind	qmp_msg(const char *buf, size_t len, char *desc, size_t cap);
  * query-blockstats' return, buf (len bytes): each device's stats'
  * rd_bytes and wr_bytes, summed into *rd and *wr (its parent, the
  * file under it, not counted again).  0, or -1 when it is not such a
- * return.
+ * return, *rd and *wr then 0: no part of a return that fails is summed.
  */
 int	qmp_blockstats(const char *buf, size_t len, uint64_t *rd,
 	    uint64_t *wr);

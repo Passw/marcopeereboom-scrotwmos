@@ -444,6 +444,7 @@ qmp_blockstats(const char *buf, size_t len, uint64_t *rd, uint64_t *wr)
 {
 	struct rd	r = { buf, buf + len, 1 };
 	char		key[16];
+	uint64_t	srd = 0, swr = 0;	/* the sums: out on success */
 	int		got = 0;
 
 	*rd = *wr = 0;
@@ -470,7 +471,7 @@ qmp_blockstats(const char *buf, size_t len, uint64_t *rd, uint64_t *wr)
 				r.p++;
 			else for (;;) {
 				ws(&r);
-				if (blockdev(&r, rd, wr) != 0)
+				if (blockdev(&r, &srd, &swr) != 0)
 					return (-1);
 				ws(&r);
 				if (r.p >= r.end)
@@ -492,7 +493,11 @@ qmp_blockstats(const char *buf, size_t len, uint64_t *rd, uint64_t *wr)
 			break;
 		r.p++;				/* its ',' */
 	}
-	return (got ? 0 : -1);
+	if (!got)
+		return (-1);
+	*rd = srd;
+	*wr = swr;
+	return (0);
 }
 
 ssize_t
