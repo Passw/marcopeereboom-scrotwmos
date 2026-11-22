@@ -13706,8 +13706,9 @@ swmtool_cli(struct built *b)
 			dv[2] = NULL;
 			if (run_log("uhelp", NULL, NULL, dv) == 0 &&
 			    logged("uhelp", "\n  unlock USER  ") &&
-			    logged("uhelp", "first, once: for add, "
-			    "open, session, world\n  update [RELEASE] ") &&
+			    logged("uhelp", "first, once: for open, "
+			    "points, share, place,\n                       "
+			    "     totp, world\n  update [RELEASE] ") &&
 			    logged("uhelp", "\n  update-root USER ") &&
 			    logged("uhelp", "\n  place show USER ") &&
 			    logged("uhelp", "\n  place restore HOUR ") &&

@@ -969,8 +969,9 @@ help(void)
 {
 	printf("swmtool: appliance's tool, as root, from stick or "
 	    "in rescue\n"
-	    "  unlock USER               first, once: for add, open, "
-	    "session, world\n"
+	    "  unlock USER               first, once: for open, points, "
+	    "share, place,\n"
+	    "                            totp, world\n"
 	    "  update [RELEASE]          new build: boot image, then "
 	    "every package\n"
 	    "  add USER PKG...           install packages into USER's world\n"

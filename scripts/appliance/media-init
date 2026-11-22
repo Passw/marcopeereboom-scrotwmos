@@ -463,11 +463,11 @@ step() {
 	SWM_STEP=$1 SWM_MIRROR=$MIRROR setsid -c "$0" < "$TTY" > "$TTY" 2>&1
 }
 
-# <what>: a success, to the serial console and the log; then asked:
+# <what>: a success, said (serial, screen, log); then asked:
 # reboot (Enter; the media out), shell (asked again at its exit) or
 # shutdown.  Any other answer asks again.
 done_ask() {
-	tell "$1"
+	say "$1"
 	while :; do
 		tell "done: reboot/shell/shutdown"
 		printf '\033[0;32m    %s ' \

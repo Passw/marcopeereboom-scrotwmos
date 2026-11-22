@@ -38,7 +38,8 @@
  * And update_now(), the task update, with this binary as swmtool (run
  * by that name): a password prompt as ask_secret's, Ctrl-C caught,
  * "banana12" taken, any other "wrong password" and asked again.
- *   again     a wrong password, then the right one: UPDATE OK, Done.
+ *   again     a wrong password, then the right one: UPDATE OK on the
+ *	       screen, Done.
  *   ctrl-c    Ctrl-C at the password: STOPPED, a shell, then back to
  *	       the wizard; swmtool's exit 3, nothing written.
  */
@@ -71,6 +72,7 @@ static const char	done_script[] =
     "eval \"$(sed -n '/^line() {/,/^}/p; /^done_ask() {/,/^}/p' \"$1\")\"\n"
     "exec 9>&1\n"
     "tell() { :; }\n"
+    "say() { printf '%s\\n' \"$*\" > \"$TTY\"; }\n"
     "reboot_now() { echo reboot >&9; exit 0; }\n"
     "off() { echo shutdown >&9; exit 0; }\n"
     "setsid() { echo shell >&9; }\n"
@@ -396,8 +398,10 @@ main(int argc, char **argv)
 		err(1, "setenv");
 	rc = run_done(update_script, "", again, out, sizeof(out), &asked,
 	    &sane);
-	tally_check(rc == 0 && strcmp(out, "reboot") == 0,
-	    "wrong password, then right: UPDATE OK, Done (ran \"%s\")", out);
+	tally_check(rc == 0 && strcmp(out, "reboot") == 0 &&
+	    strstr(last, "UPDATE OK") != NULL,
+	    "wrong password, then right: UPDATE OK on screen, Done "
+	    "(ran \"%s\")", out);
 	tally_check(rc == 0 && strstr(last, "swmtool: wrong password") !=
 	    NULL && pw_prompts(last) == 2,
 	    "wrong password said, asked again");
