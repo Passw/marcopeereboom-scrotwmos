@@ -105,3 +105,29 @@ home $_home"
 		fi
 	done
 }
+
+# decoy_ram_why <scan tool> <dump> <espdir> <user>: a decoy's RAM, scanned
+# with another world's credential (SWM_WPASS, <user>'s): none of that
+# world's secrets -- not its master, its screen hash or its home key --
+# and the one disk key dm-crypt holds for swmdata (D1: the same in every
+# world).  Why not, or nothing.  The dump is deleted.
+decoy_ram_why() {
+	_tool=$1; _dump=$2; _esp=$3; _user=$4
+	if [ ! -s "$_dump" ]; then
+		echo "no RAM dump"
+		return
+	fi
+	_c=$("$_tool" "$_esp" "$_user" "$_dump" 2>&1)
+	_rc=$?
+	rm -f "$_dump"
+	if [ "$_rc" != 0 ]; then
+		echo "handoff_scan failed: $(echo "$_c" | tail -1)"
+		return
+	fi
+	echo "$_c" | sed 's/^/    decoy ram: /' >&2
+	for _w in "payload 0" "master 0" "master+screen 0" "screen 0" \
+	    "disk 1" "home 0" "disk+home 0"; do
+		echo "$_c" | grep -qx "$_w" ||
+		    { echo "the decoy's RAM: want '$_w'"; return; }
+	done
+}

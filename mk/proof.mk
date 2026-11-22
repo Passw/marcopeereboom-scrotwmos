@@ -295,8 +295,15 @@ PROOF_LEG_IN = $(PROOF_DISK) $(PROOF_IN) $(PROOF_SCRIPTS)
 # world booted, a name with another's password.  A stage boots its own
 # copy, <leg>.<stage>.img, of the disk the stage before it left, so a
 # rerun boots the world that failed on the disk it first saw; the copy
-# before it goes when it passes.  Its stamp, <leg>.<stage>.ok, holds its
-# seconds; its output is <leg>.<stage>.log.  The worlds are the script's
+# before it goes when it passes, but in the legs that keep them
+# (VERIFY_KEEP).  Its stamp, <leg>.<stage>.ok, holds its
+# seconds; its output is <leg>.<stage>.log.  A world's stage is two: its
+# boot, <leg>.<world>.booted (PHASE=boot, its output <leg>.<world>.boot.log),
+# which keeps what its checks read, and its checks, <leg>.<world>.ok
+# (PHASE=check), so a check made again reads that boot again and does not
+# boot it.  The boot goes again when what boots it changes: the disk, the
+# media, this file, the script's boot (VERIFY_BOOT, by its digest), or its
+# kept disk or boot record gone.  The worlds are the script's
 # SLOTS, by their names.  The Wi-Fi's legs on the host's card are a leg
 # of stages too, wifi (make check-appliance-wifi, below).
 VERIFY_SCRIPT = scripts/appliance/verify-appliance-usb.sh
@@ -304,24 +311,58 @@ VERIFY_WORLDS := $(foreach s,$(shell sed -n \
     's/^SLOTS=$${SLOTS:-\(.*\)}$$/\1/p' $(VERIFY_SCRIPT)), \
     $(firstword $(subst :, ,$(s))))
 $(if $(VERIFY_WORLDS),,$(error proof: no SLOTS in $(VERIFY_SCRIPT)))
+# The script's boot, by digest: its head to its checks' mark, and
+# world_boot; rewritten only when it changes.
+VERIFY_BOOT = $(PW)/verify-boot.want
+$(VERIFY_BOOT): FORCE | $(PW)
+	@sed -n -e '1,/^# --- the checks ---$$/p' \
+	    -e '/^# --- the boot ---$$/,/^# --- the boot ends ---$$/p' \
+	    $(VERIFY_SCRIPT) | sha256sum > $@.new && \
+	    { cmp -s $@.new $@ && rm -f $@.new || mv $@.new $@; }
 VERIFY_STAGES = disk $(VERIFY_WORLDS) crossed
 VERIFY_STAGES.disk = $(VERIFY_STAGES)
 VERIFY_STAGES.stick = $(VERIFY_STAGES)
 VERIFY_STAGES.wifi = $(WIFI_STAGES)
+VERIFY_STAGES.update = $(VERIFY_STAGES)
 # Each leg's name in what it says: wifi is no part of the install proof.
 VERIFY_SAY.disk = phase 2 disk
 VERIFY_SAY.stick = phase 2 stick
 VERIFY_SAY.wifi = wifi
-VERIFY_LEGS = disk stick wifi
+VERIFY_SAY.update = phase 4 update
+VERIFY_LEGS = disk stick wifi update
+# The disk each leg's first stage starts from: the installed disk, or,
+# the update leg's (phase 4), the updated one.
+VERIFY_BASE.disk = $(PROOF_DISK)
+VERIFY_BASE.stick = $(PROOF_DISK)
+VERIFY_BASE.wifi = $(PROOF_DISK)
+VERIFY_BASE.update = $(PW)/update.img
 VERIFY_STAMPS = $(foreach l,$(VERIFY_LEGS),$(foreach s, \
     $(VERIFY_STAGES.$(l)),$(PW)/$(l).$(s).ok))
-$(PW)/disk.%.ok: L = disk
-$(PW)/disk.%.ok: VERIFY_BUS = nvme
-$(PW)/disk.%.ok: VERIFY_OUT = $(PROOF_OUT)
-$(PW)/stick.%.ok: L = stick
-$(PW)/stick.%.ok: VERIFY_BUS = usb
-$(PW)/stick.%.ok: VERIFY_EXTRA = OTHER_DISK=$(PW)/other.img
-$(PW)/stick.%.ok: VERIFY_OUT = $(PROOF_OUT)/stick
+VERIFY_DIR.disk = $(PROOF_OUT)
+VERIFY_DIR.stick = $(PROOF_OUT)/stick
+VERIFY_DIR.update = $(PROOF_OUT)/after-update
+# The disk, stick and update legs keep each stage's disk, and each world's
+# boot record and RAM verdict (the RAM itself is scanned and deleted in
+# its boot), a pass of the leg too: a check made again reads them, and a
+# stage's boot again replaces its own.  The disks are reflinked copies of
+# one, so they hold little more than what each boot wrote.
+VERIFY_KEEP.disk = 1
+VERIFY_KEEP.stick = 1
+VERIFY_KEEP.update = 1
+$(PW)/disk.%.ok $(PW)/disk.%.booted: L = disk
+$(PW)/disk.%.ok $(PW)/disk.%.booted: VERIFY_BUS = nvme
+$(PW)/disk.%.ok $(PW)/disk.%.booted: VERIFY_OUT = $(VERIFY_DIR.disk)
+$(PW)/stick.%.ok $(PW)/stick.%.booted: L = stick
+$(PW)/stick.%.ok $(PW)/stick.%.booted: VERIFY_BUS = usb
+$(PW)/stick.%.ok $(PW)/stick.%.booted: VERIFY_EXTRA = \
+    OTHER_DISK=$(PW)/other.img
+$(PW)/stick.%.ok $(PW)/stick.%.booted: VERIFY_OUT = $(VERIFY_DIR.stick)
+$(PW)/update.%.ok $(PW)/update.%.booted: L = update
+$(PW)/update.%.ok $(PW)/update.%.booted: VERIFY_BUS = nvme
+$(PW)/update.%.ok $(PW)/update.%.booted: VERIFY_OUT = $(VERIFY_DIR.update)
+# The updated disk is at revision 2: its kernel stores are that release's.
+$(PW)/update.%.ok $(PW)/update.%.booted: VERIFY_EXTRA = \
+    RELEASE_OUT=$(PROOF_REL2)
 verify_cmd = $(call proof_verify,$(VERIFY_BUS),$(VERIFY_EXTRA), \
     $(VERIFY_OUT),$(PW)/$(L).$*.img) $*
 # The wifi leg, verify-appliance-wifi.sh's legs in the order each needs
@@ -350,22 +391,68 @@ define verify_stage
 	    if [ $$rc -ne 0 ]; then \
 	    $(call proof_say,$(VERIFY_SAY.$(L)) $* FAILED in $$t s (see \
 	    $(PROOF_OUT)/$(L).$*.log)); exit 1; fi; \
-	    $(if $(filter-out $(PROOF_DISK),$(VERIFY_FROM)),rm -f $(VERIFY_FROM);) \
+	    $(if $(VERIFY_KEEP.$(L)),,$(if $(filter-out $(PROOF_DISK),$(VERIFY_FROM)),rm -f $(VERIFY_FROM);)) \
 	    echo $$t > $@
+endef
+# A world's boot, then its checks: the boot's seconds in its stamp, the
+# check's added in the world's.
+define verify_boot
+	@mkdir -p $(VERIFY_OUT)
+	cp --reflink=auto --sparse=always $(VERIFY_FROM) $(PW)/$(L).$*.img
+	@s=$$(date +%s); ( $(call proof_slot,PHASE=boot $(verify_cmd)) ) \
+	    > $(PROOF_OUT)/$(L).$*.boot.log 2>&1; rc=$$?; \
+	    cat $(PROOF_OUT)/$(L).$*.boot.log; t=$$(( $$(date +%s) - s )); \
+	    if [ $$rc -ne 0 ]; then \
+	    $(call proof_say,$(VERIFY_SAY.$(L)) $* boot FAILED in $$t s (see \
+	    $(PROOF_OUT)/$(L).$*.boot.log)); exit 1; fi; \
+	    echo $$t > $@
+endef
+define verify_check
+	@s=$$(date +%s); ( PHASE=check $(verify_cmd) ) \
+	    > $(PROOF_OUT)/$(L).$*.log 2>&1; rc=$$?; \
+	    cat $(PROOF_OUT)/$(L).$*.log; t=$$(( $$(date +%s) - s )); \
+	    if [ $$rc -ne 0 ]; then \
+	    $(call proof_say,$(VERIFY_SAY.$(L)) $* FAILED in $$t s (see \
+	    $(PROOF_OUT)/$(L).$*.log)); exit 1; fi; \
+	    echo $$(( t + $$(cat $<) )) > $@
 endef
 $(PW)/disk.%.ok:
 	$(verify_stage)
 $(PW)/stick.%.ok:
 	$(verify_stage)
+$(PW)/disk.%.booted:
+	$(verify_boot)
+$(PW)/stick.%.booted:
+	$(verify_boot)
+$(PW)/update.%.ok:
+	$(verify_stage)
+$(PW)/update.%.booted:
+	$(verify_boot)
 $(PW)/wifi.%.ok: $(WIFI_IN) $(WIFI)/%.set
 	$(verify_stage)
 # Leg $(1)'s stage $(2) after stage $(3): from the disk $(3) left, or,
-# the first, from the installed disk; the leg's stamp after each, as it
-# reads each one's log and time.
+# the first, from the leg's base disk; the leg's stamp after each, as it
+# reads each one's log and time.  In a leg that keeps its stages' disks,
+# a stage whose disk is gone runs again: the stage after it boots from
+# that disk.
 define verify_link
-$(PW)/$(1).$(2).ok: VERIFY_FROM = $(if $(3),$(PW)/$(1).$(3).img,$(PROOF_DISK))
-$(PW)/$(1).$(2).ok: $(if $(3),$(PW)/$(1).$(3).ok,$(PROOF_LEG_IN))
+$(PW)/$(1).$(2).ok: VERIFY_FROM = $(if $(3),$(PW)/$(1).$(3).img,$(VERIFY_BASE.$(1)))
+$(if $(filter $(2),$(VERIFY_WORLDS)),$(call verify_world,$(1),$(2),$(3)),\
+$(PW)/$(1).$(2).ok: $(if $(3),$(PW)/$(1).$(3).ok,$(VERIFY_BASE.$(1)) \
+    $(PROOF_IN) $(PROOF_SCRIPTS)) \
+    $(if $(VERIFY_KEEP.$(1)),$(if $(wildcard $(PW)/$(1).$(2).img),,FORCE)))
 $(PROOF_OUT)/$(1).ok: $(PW)/$(1).$(2).ok
+endef
+# A world's two, after stage $(3), which is never none: the disk's.  Its
+# checks a static pattern rule, as its boot is a pattern's: $* the world.
+define verify_world
+$(PW)/$(1).$(2).booted: VERIFY_FROM = $(PW)/$(1).$(3).img
+$(PW)/$(1).$(2).booted: $(VERIFY_BASE.$(1)) $(PROOF_IN) $(VERIFY_BOOT) \
+    regress/handoff_check.sh $(BUILDDIR)/regress/handoff_scan \
+    $(if $(and $(wildcard $(PW)/$(1).$(2).img), \
+    $(wildcard $(VERIFY_DIR.$(1))/$(2).boot)),,FORCE) | $(PW)/$(1).$(3).ok
+$(PW)/$(1).$(2).ok: $(PW)/$(1).%.ok: $(PW)/$(1).%.booted $(PROOF_SCRIPTS)
+	$$(verify_check)
 endef
 $(foreach l,$(VERIFY_LEGS),$(eval verify_last :=)$(foreach s, \
     $(VERIFY_STAGES.$(l)), \
@@ -374,9 +461,10 @@ $(foreach l,$(VERIFY_LEGS),$(eval verify_last :=)$(foreach s, \
 $(PW)/stick.$(firstword $(VERIFY_STAGES)).ok: $(PW)/other.img
 $(addprefix $(PROOF_OUT)/,$(addsuffix .ok,$(VERIFY_LEGS))): \
     $(PROOF_OUT)/%.ok:
-	@cat $(addprefix $(PROOF_OUT)/$*.,$(addsuffix .log, \
-	    $(VERIFY_STAGES.$*))) > $(PROOF_OUT)/$*.log
-	@rm -f $(PW)/$*.$(lastword $(VERIFY_STAGES.$*)).img
+	@cat $(foreach s,$(VERIFY_STAGES.$*),$(if $(filter $(s),$(VERIFY_WORLDS)), \
+	    $(PROOF_OUT)/$*.$(s).boot.log) $(PROOF_OUT)/$*.$(s).log) \
+	    > $(PROOF_OUT)/$*.log
+	$(if $(VERIFY_KEEP.$*),,@rm -f $(PW)/$*.$(lastword $(VERIFY_STAGES.$*)).img)
 	@t=$$(cat $(addprefix $(PW)/$*.,$(addsuffix .ok, \
 	    $(VERIFY_STAGES.$*))) | awk '{ s += $$1 } END { print s }'); \
 	    $(call proof_say,$(VERIFY_SAY.$*) PASS in $$t s)
@@ -540,16 +628,9 @@ $(PW)/update.img: $(PROOF_DISK) $(PW)/media-r2.ok $(PROOF_IN)
 	@$(call proof_say,phase 3 PASS -- every root has every essential at install and after update-root; each world at revision 2; each boot one slot alone)
 	mv $@.tmp $@
 
-# Phase 4: the full verifier on a copy of the updated disk.
-$(PROOF_OUT)/update.ok: $(PW)/update.img $(PROOF_IN) $(PROOF_SCRIPTS)
-	@cp --reflink=auto --sparse=always $(PW)/update.img $(PW)/after.img
-	@mkdir -p $(PROOF_OUT)/after-update
-	@$(call proof_say,phase 4 -- the full verifier on the updated disk)
-	@$(call proof_slot,$(call proof_verify,nvme,,$(PROOF_OUT)/after-update,$(PW)/after.img)) || \
-	    { rm -f $(PW)/after.img; $(call proof_die,phase 4: the verifier \
-	    failed after the update (see $(PROOF_OUT)/after-update)); }
-	@rm -f $(PW)/after.img
-	touch $@
+# Phase 4: the full verifier on the updated disk, the update leg of the
+# verifier's (VERIFY_LEGS): its stages from update.img, $(PROOF_OUT)/update.ok
+# when they pass.
 
 # --- the installs that must fail -----------------------------------------
 

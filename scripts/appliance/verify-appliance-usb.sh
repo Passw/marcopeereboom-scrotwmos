@@ -138,6 +138,14 @@ case " all disk crossed $(for _s in $SLOTS; do printf "%s " "${_s%%:*}"; done)" 
 *" $STAGE "*) ;;
 *)	echo "verify-appliance-usb: no stage $STAGE" >&2; exit 2 ;;
 esac
+# A world's stage in two: PHASE=boot boots it and keeps what the checks
+# read (its log, its shots, its RAM, the disk it left, the boot's code and
+# start in <world>.boot); PHASE=check reads them.  all, both.
+case ${PHASE:=all} in
+all | boot | check) ;;
+*)	echo "verify-appliance-usb: PHASE '$PHASE': all, boot or check" >&2
+	exit 2 ;;
+esac
 # qemu's NIC (qemu_console --net --nic e1000e): no ROM image, behind a
 # root port of its own at the slot the install saw it in
 # (the install proof), so the install's record of it holds; the TEST
@@ -182,6 +190,11 @@ W=$(mktemp -d /var/tmp/swm-usb-verify.XXXXXX)
 trap 'rm -rf "$W"' EXIT INT TERM HUP
 
 fails=0
+
+# --- the checks ---
+# What is above, and the boot in boot_world, is what a world's boot
+# runs (mk/proof.mk boots a world again when it changes); the rest is
+# its checks, read again alone.
 shot_differs() { cmp -s "$1" "$2"; [ $? -eq 1 ]; }
 # handoff_why, ram_why: the boot handoff checks, and iommu_why, the IOMMU
 # check, shared with the host boot test.
@@ -311,23 +324,6 @@ kernels_why() {
 	echo "$_n" > "$W/kern.n"
 }
 
-# <dump>: the decoy's RAM, scanned with the A/B credential: none of the A/B
-# world's secrets -- not its master, its screen hash or its home key -- and
-# the one disk key dm-crypt holds for swmdata (the same in every world).
-# Why not, or nothing.  The dump is deleted.
-decoy_ram_why() {
-	_c=$(SWM_WPASS="$SWM_WPASS1" "$SCAN" "$W/esp" marco "$1" 2>&1)
-	_rc=$?
-	rm -f "$1"
-	[ "$_rc" = 0 ] || { echo "handoff_scan failed: $(echo "$_c" | tail -1)"
-		return; }
-	echo "$_c" | sed 's/^/    decoy ram: /' >&2
-	for _w in "payload 0" "master 0" "master+screen 0" "screen 0" \
-	    "disk 1" "home 0" "disk+home 0"; do
-		echo "$_c" | grep -qx "$_w" ||
-		    { echo "the decoy's RAM: want '$_w'"; return; }
-	done
-}
 
 # <boot log>: the machine's firmware, fetched at the install and served by
 # the stub first in the initrd: every world's config names it, so the stub
@@ -585,17 +581,8 @@ end_frame_why() {
 	    echo "the end's shot has no eye at its centre"
 }
 
-# The end's frames, F.1, F.2, ... (qemu_console --powershot), gone.
-end_frames_gone() {
-	_ej=1
-	while [ -e "${1:?}.$_ej" ]; do
-		rm -f -- "$1.$_ej"
-		_ej=$(( _ej + 1 ))
-	done
-}
-
 # The end among its frames: the first that shows it kept as F, or the
-# last, to be looked at, and the frames gone.
+# last, to be looked at; the frames kept for a check again.
 end_why() {
 	_ew="no shot of the end"
 	_ei=1
@@ -606,7 +593,6 @@ end_why() {
 	done
 	[ -s "$1.$_ei" ] || _ei=$(( _ei - 1 ))
 	[ "$_ei" -lt 1 ] || cp -- "$1.$_ei" "$1"
-	end_frames_gone "$1"
 	[ -z "$_ew" ] || echo "$_ew"
 }
 
@@ -716,68 +702,26 @@ gpu_f9_why() {
 	fi
 	rm -f "$1.gpu"
 }
+# --- the boot ---
+# The end's frames, F.1, F.2, ... (qemu_console --powershot), gone.
+end_frames_gone() {
+	_ej=1
+	while [ -e "${1:?}.$_ej" ]; do
+		rm -f -- "$1.$_ej"
+		_ej=$(( _ej + 1 ))
+	done
+}
 
-# <user> <session> <isolation> <root> <password-env> [powerdown]: boot,
-# unlock, launch, lock leg.  With powerdown, dump and scan all guest RAM
-# after the lock leg, then end with the power button instead of a kill
-# (its screen shot a second in: end_why), and prove boot_log left the
-# kernel log on swmdata.  A vm session is done when
-# its guest answers the bus handshake, not when its VMM is forked, so the
-# keys reach a guest that is up.
-boot_world() {
-	_u=$1; _ss=$2; _iso=$3; _root=$4; _pv=$5; _pd=${6:-}
-	_done="session $_ss: launched"
-	[ "$_iso" = vm ] && _done="session $_ss: handshake ok"
-	# ab and the decoy: the net VM takes qemu's NIC whole and routes the
-	# session (net_why); its lease before the keys.  rescue: no network.
-	_net="no network: the stick's"
-	set --
-	if [ "$_ss" != rescue ]; then
-		_net="the NIC whole in the net VM, by the TEST row it says at boot, its lease, the session on the switch"
-		set -- --want "gpu: a TEST release: qemu's e1000e is given whole" \
-		    --want "trunk: $NICADDR given whole" \
-		    --want "session $_ss: guest, on the switch: the net VM routes it" \
-		    --nogo "trunk: no NIC can go to the net VM" \
-		    --until "net: dhcp: "
-	fi
-	if [ "$_ss" = ab ]; then
-		set -- "$@" --until "session vm3: launched"
-		# The compositor launches ab, vm1, vm2, vm3 in turn, each VM
-		# to its handshake, before its event loop runs: no key before.
-	fi
-	_ram="$W/ram.elf"
-	rm -f "$_ram"
-	if [ -n "$_pd" ]; then
-		_end="--memdump $_ram --keyshot $OUTDIR/$_u.ppm"
-		# The dom0 powers itself off, qemu exit 0, or the boot fails:
-		# a cut power leaves the store's logs and times as no box
-		# would after a power-off.
-		_end="$_end --powershot $OUTDIR/$_u-end.ppm --off"
-	elif [ "$_iso" = vm ]; then
-		# The decoy's RAM too: scanned for the A/B world's secrets.
-		_end="--memdump $_ram --shot $OUTDIR/$_u.ppm"
-	else
-		_end="--shot $OUTDIR/$_u.ppm"
-	fi
-	_log="$OUTDIR/$_u-boot.log"
-	_desk="$OUTDIR/$_u-desktop.ppm"; _lock="$OUTDIR/$_u-locked.ppm"
-	_deny="$OUTDIR/$_u-denied.ppm"; _shot="$OUTDIR/$_u.ppm"
-	_endshot="$OUTDIR/$_u-end.ppm"
-	_f8="$OUTDIR/$_u-f8.ppm"; _f7="$OUTDIR/$_u-f7.ppm"
-	_f1="$OUTDIR/$_u-f1.ppm"
-	_f9="$OUTDIR/$_u-f9.ppm"
-	_icon="$OUTDIR/$_u-iconify.ppm"; _unic="$OUTDIR/$_u-uniconify.ppm"
-	# F12: the first slot's before and after its change; the world's
-	# other slot (ab's B), after the first's power off, its own.
-	_f12a="$OUTDIR/$_u-f12a.ppm"; _f12b="$OUTDIR/$_u-f12b.ppm"
-	_f12c=
-	[ "$_ss" != ab ] || [ -n "$_pd" ] || _f12c="$OUTDIR/$_u-f12.ppm"
+# world_boot: boot_world's boot, its words set by boot_world and the
+# driver's own in "$@": the world booted, its log, shots and RAM kept,
+# and the boot's code and start in <world>.boot for its checks.
+world_boot() {
 	end_frames_gone "$_endshot"
 	rm -f "$_desk" "$_lock" "$_deny" "$_shot" "$_endshot" "$_f8" "$_f7" \
-	    "$_f1" "$_f9" "$_icon" "$_unic" "$_f12a" "$_f12b" ${_f12c:+"$_f12c"}
+	    "$_f1" "$_f9" "$_icon" "$_unic" "$_f12a" "$_f12b" ${_f12c:+"$_f12c"} \
+	    "$OUTDIR/$_u.boot" "$OUTDIR/$_u.ram.why" "$OUTDIR/$_u.ram.out"
 	cp "$OVMF_VARS" "$W/vars.fd"
 	echo "verify-appliance-usb[$_u]: booting"
-	eval "SWM_TEST_PASS=\$$_pv"
 	# This boot's start: a boot log or a probe older is another boot's.
 	_t0=$(date +%s)
 	SWM_TEST_PASS="$SWM_TEST_PASS" SWM_TEST_WRONG="wrong${SWM_TEST_PASS}x" \
@@ -845,6 +789,100 @@ boot_world() {
 	    --type-env SWM_TEST_PASS --until "lock: the screen is unlocked" \
 	    --wait 2 $_end > "$_log" 2>&1
 	_rc=$?
+	# The RAM scanned here, at once, and the dump deleted: it holds the
+	# world's keys.  What the checks read is the verdict and its counts.
+	_rw=
+	if [ "$_iso" = vm ]; then
+		_rw=$(SWM_WPASS="$SWM_WPASS1" decoy_ram_why "$SCAN" "$_ram" \
+		    "$W/esp" marco 2>"$OUTDIR/$_u.ram.out")
+	elif [ -n "$_pd" ]; then
+		# The home key: the monitor's, and dm-crypt's for each home
+		# it mapped (one world, one key; a VM's home is in its image).
+		_hk=$(tr -d '\r' < "$_log" |
+		    grep -acE 'monitor: session [^ ]+: root image [0-9a-f]+, home ')
+		_rw=$(SWM_WPASS="$SWM_TEST_PASS" ram_why "$SCAN" "$_ram" \
+		    "$W/esp" "$_u" 1 $(( _hk + 1 )) 2>"$OUTDIR/$_u.ram.out")
+	fi
+	rm -f "$_ram"
+	printf '%s\n' "$_rw" > "$OUTDIR/$_u.ram.why"
+	echo "$_rc $_t0" > "$OUTDIR/$_u.boot"
+}
+# --- the boot ends ---
+
+
+# <user> <session> <isolation> <root> <password-env> [powerdown]: boot,
+# unlock, launch, lock leg.  With powerdown, dump and scan all guest RAM
+# after the lock leg, then end with the power button instead of a kill
+# (its screen shot a second in: end_why), and prove boot_log left the
+# kernel log on swmdata.  A vm session is done when
+# its guest answers the bus handshake, not when its VMM is forked, so the
+# keys reach a guest that is up.
+boot_world() {
+	_u=$1; _ss=$2; _iso=$3; _root=$4; _pv=$5; _pd=${6:-}
+	_done="session $_ss: launched"
+	[ "$_iso" = vm ] && _done="session $_ss: handshake ok"
+	# ab and the decoy: the net VM takes qemu's NIC whole and routes the
+	# session (net_why); its lease before the keys.  rescue: no network.
+	_net="no network: the stick's"
+	set --
+	if [ "$_ss" != rescue ]; then
+		_net="the NIC whole in the net VM, by the TEST row it says at boot, its lease, the session on the switch"
+		set -- --want "gpu: a TEST release: qemu's e1000e is given whole" \
+		    --want "trunk: $NICADDR given whole" \
+		    --want "session $_ss: guest, on the switch: the net VM routes it" \
+		    --nogo "trunk: no NIC can go to the net VM" \
+		    --until "net: dhcp: "
+	fi
+	if [ "$_ss" = ab ]; then
+		set -- "$@" --until "session vm3: launched"
+		# The compositor launches ab, vm1, vm2, vm3 in turn, each VM
+		# to its handshake, before its event loop runs: no key before.
+	fi
+	_ram="$W/ram.elf"
+	if [ -n "$_pd" ]; then
+		_end="--memdump $_ram --keyshot $OUTDIR/$_u.ppm"
+		# The dom0 powers itself off, qemu exit 0, or the boot fails:
+		# a cut power leaves the store's logs and times as no box
+		# would after a power-off.
+		_end="$_end --powershot $OUTDIR/$_u-end.ppm --off"
+	elif [ "$_iso" = vm ]; then
+		# The decoy's RAM too: scanned for the A/B world's secrets.
+		_end="--memdump $_ram --shot $OUTDIR/$_u.ppm"
+	else
+		_end="--shot $OUTDIR/$_u.ppm"
+	fi
+	_log="$OUTDIR/$_u-boot.log"
+	_desk="$OUTDIR/$_u-desktop.ppm"; _lock="$OUTDIR/$_u-locked.ppm"
+	_deny="$OUTDIR/$_u-denied.ppm"; _shot="$OUTDIR/$_u.ppm"
+	_endshot="$OUTDIR/$_u-end.ppm"
+	_f8="$OUTDIR/$_u-f8.ppm"; _f7="$OUTDIR/$_u-f7.ppm"
+	_f1="$OUTDIR/$_u-f1.ppm"
+	_f9="$OUTDIR/$_u-f9.ppm"
+	_icon="$OUTDIR/$_u-iconify.ppm"; _unic="$OUTDIR/$_u-uniconify.ppm"
+	# F12: the first slot's before and after its change; the world's
+	# other slot (ab's B), after the first's power off, its own.
+	_f12a="$OUTDIR/$_u-f12a.ppm"; _f12b="$OUTDIR/$_u-f12b.ppm"
+	_f12c=
+	[ "$_ss" != ab ] || [ -n "$_pd" ] || _f12c="$OUTDIR/$_u-f12.ppm"
+	eval "SWM_TEST_PASS=\$$_pv"
+	if [ "$PHASE" = check ]; then
+		read -r _rc _t0 < "$OUTDIR/$_u.boot" 2>/dev/null || {
+			echo "verify-appliance-usb[$_u]: FAIL (not booted: no $OUTDIR/$_u.boot)"
+			fails=$(( fails + 1 ))
+			return
+		}
+	else
+		world_boot "$@"
+	fi
+	if [ "$PHASE" = boot ]; then
+		if [ "$_rc" != 0 ]; then
+			echo "verify-appliance-usb[$_u]: FAIL (boot rc=$_rc); log $_log"
+			fails=$(( fails + 1 ))
+		else
+			echo "verify-appliance-usb[$_u]: booted; log $_log"
+		fi
+		return
+	fi
 	_why=""
 	[ "$_rc" = 0 ] || _why="boot rc=$_rc"
 	! grep -aq "qemu_console: the guest did not power off" "$_log" ||
@@ -963,20 +1001,12 @@ boot_world() {
 			_why="a session not rescue was given rescue's power"
 		fi
 	fi
-	if [ -z "$_why" ] && [ "$_iso" = vm ]; then
-		_why=$(decoy_ram_why "$_ram" 2>"$W/ram.out")
-		sed 's/^    //' "$W/ram.out"
+	# The RAM's verdict, from the boot's scan (world_boot).
+	if [ -z "$_why" ] && { [ "$_iso" = vm ] || [ -n "$_pd" ]; }; then
+		_why=$(cat "$OUTDIR/$_u.ram.why" 2>/dev/null) ||
+		    _why="no verdict of the boot's RAM scan"
+		sed 's/^    //' "$OUTDIR/$_u.ram.out" 2>/dev/null
 	fi
-	if [ -z "$_why" ] && [ -n "$_pd" ]; then
-		# The home key: the monitor's, and dm-crypt's for each home
-		# it mapped (one world, one key; a VM's home is in its image).
-		_hk=$(tr -d '\r' < "$_log" |
-		    grep -acE 'monitor: session [^ ]+: root image [0-9a-f]+, home ')
-		_why=$(SWM_WPASS="$SWM_TEST_PASS" ram_why "$SCAN" "$_ram" \
-		    "$W/esp" "$_u" 1 $(( _hk + 1 )) 2>"$W/ram.out")
-		sed 's/^    //' "$W/ram.out"
-	fi
-	rm -f "$_ram"
 	if [ -z "$_why" ] && [ -n "$_pd" ]; then
 		rm -rf "$W/bootlog"
 		# The password rides the environment through sudo, never
@@ -1120,6 +1150,13 @@ if stage crossed; then
 	fi
 fi
 
+# A run of both phases keeps nothing for a check again: mk/proof.mk's
+# legs, which do, take a world's record and RAM verdict when the leg
+# passes.
+[ "$PHASE" != all ] || for _sl in $SLOTS; do
+	! stage "${_sl%%:*}" || rm -f "$OUTDIR/${_sl%%:*}.boot" \
+	    "$OUTDIR/${_sl%%:*}.ram.why" "$OUTDIR/${_sl%%:*}.ram.out"
+done
 [ "$fails" -eq 0 ] || { echo "verify-appliance-usb: $fails FAILED"; exit 1; }
 if [ "$STAGE" = all ]; then
 	echo "verify-appliance-usb: ALL PASS; shots in $OUTDIR"
