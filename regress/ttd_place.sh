@@ -249,8 +249,10 @@ poll 600 restoring &&
     { sed 's/^/    /' "$W/rk"; fail "restore: no copy begun"; }
 kill -KILL "$RP"; wait "$RP"; RP=
 # A loop detached: unbound, not only asked to be (a detach while it is
-# open ends at its last close).  Said when not: its flags, its holders,
-# each process with it open, each mount of it in any namespace.
+# open ends at its last close).  udevd's probe of the device holds it
+# open a while: udevadm settle waits for it, then one look.  Said when
+# not: its flags, its holders, each process with it open, each mount of
+# it in any namespace.
 unbound() {
 	! losetup "$1" > /dev/null 2>&1
 }
@@ -269,7 +271,7 @@ loop_said() {
 if until_procs swmtool 0 && "$SW" store close swmrest "$W/rest.store" &&
     [ -z "$(built_on "${L4#/dev/}")" ] && maps | cmp -s - "$W/maps" &&
     ! mountpoint -q "$W/rest.store" &&
-    losetup -d "$L4" && poll 300 unbound "$L4"; then
+    losetup -d "$L4" && udevadm settle --timeout=30 && unbound "$L4"; then
 	pass "restore killed mid-copy, its store closed: none left"
 else
 	{ cat "$W/rk"; built_on "${L4#/dev/}"; maps

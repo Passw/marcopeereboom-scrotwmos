@@ -420,7 +420,35 @@ nothing_left(void)
 	return (nothing_left_of(getpid()));
 }
 
-/* No loop device is backed by a file under dir or a provision mount. */
+/*
+ * udevadm settle: each uevent udevd has queued, handled.  udevd's probe
+ * of a loop device just bound holds it open; a LOOP_CLR_FD then (ours,
+ * or a mount's autoclear) only marks it, and the kernel unbinds it at
+ * the probe's last close.  A box with no udevadm has no udevd and no
+ * probe.  0, or -1: settle failed or timed out.
+ */
+static int
+settle(void)
+{
+	pid_t	pid;
+	int	st;
+
+	if ((pid = fork()) < 0)
+		return (-1);
+	if (pid == 0) {
+		execlp("udevadm", "udevadm", "settle", "--timeout=30",
+		    (char *)NULL);
+		_exit(errno == ENOENT ? 0 : 127);
+	}
+	if (waitpid(pid, &st, 0) != pid)
+		return (-1);
+	return (WIFEXITED(st) && WEXITSTATUS(st) == 0 ? 0 : -1);
+}
+
+/*
+ * No loop device is backed by a file under dir or a provision mount,
+ * once udevd's probes have closed them (settle).
+ */
 static int
 no_loops(void)
 {
@@ -430,6 +458,8 @@ no_loops(void)
 	struct dirent	*de;
 	int		 left = 0;
 
+	if (settle() != 0)
+		return (0);
 	if ((d = opendir("/sys/block")) == NULL)
 		return (0);
 	while ((de = readdir(d)) != NULL) {
