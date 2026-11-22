@@ -2688,10 +2688,12 @@ MEDIA_DIR = $(BUILDDIR)/media
 LIVE = $(MEDIA_DIR)/live
 INSTALLER_ROOT ?= $(LIVE)
 MEDIA_OUT ?= $(BUILDDIR)/install-media.img
-# Beside it: its manifest, and the release key's signature over the
-# image's and the manifest's sha256 (below, after the image).
+# Beside it: its manifest, and the installer key's signature over the
+# image's and the manifest's sha256; the build host's packages, an input
+# of the image (below, after the image).
 MEDIA_MANIFEST = $(MEDIA_OUT).manifest
 MEDIA_SIG = $(MEDIA_OUT).SHA256.sig
+HOST_MANIFEST = $(MEDIA_DIR)/host.manifest
 MEDIA_NAME = $(notdir $(abspath $(RELEASE_KEY)))
 MEDIA_PKGS = base-files glibc libxcrypt bash coreutils sed grep util-linux \
 	kbd ncurses dosfstools xfsprogs cryptsetup xbps eudev iproute2 dhcpcd \
@@ -2882,7 +2884,8 @@ $(MEDIA_DIR)/installer.signed: $(call KDONE,installer) $(MEDIA_DIR)/media-sign \
 
 # The image.  The partition is filled as root, through a loop device; the
 # signed PE is read as the user and written by root.
-$(MEDIA_OUT): $(MEDIA_DIR)/installer.signed $(BUILDDIR)/swmstub/swminstall.efi
+$(MEDIA_OUT): $(MEDIA_DIR)/installer.signed $(BUILDDIR)/swmstub/swminstall.efi \
+    $(HOST_MANIFEST)
 	@mib=$$(( $$(stat -c %s $<) / 1048576 + 64 )); [ $$mib -ge 256 ] || \
 	    mib=256; echo "install-media: $@ (ESP $$mib MiB)"; \
 	rm -f $@ $@.tmp && truncate -s "$$(( mib + 2 ))M" $@.tmp && \
@@ -2910,32 +2913,83 @@ $(MEDIA_OUT): $(MEDIA_DIR)/installer.signed $(BUILDDIR)/swmstub/swminstall.efi
 $(MEDIA_OUT).sha256: $(MEDIA_OUT)
 	cd $(dir $<) && sha256sum $(notdir $<) > $(notdir $@)
 
+# The build host's packages (manifest_of /), written only when they
+# change: an input of the image, so an image and its manifest name the
+# host they were made on.  A make started on objects of another host
+# keeps them; an official build starts from an empty BUILDDIR
+# (doc/building.md, "Manifest").  Read again only when the host's package
+# database is (a query a package, a thousand on a build host, is seconds
+# a make): its stamp the database's time, the manifest its bytes.
+# The manifest gone, its stamp is made again too.  A host with no
+# database has no input for the stamp, and no xbps-query to make the
+# manifest with: its first make stops there.
+HOST_MANIFEST_STAMP = $(HOST_MANIFEST).stamp
+$(HOST_MANIFEST_STAMP): $(wildcard /var/db/xbps/pkgdb-*.plist) \
+    $(if $(wildcard $(HOST_MANIFEST)),,FORCE)
+	@mkdir -p $(@D)
+	@$(call manifest_of,/) > $(HOST_MANIFEST).new
+	@$(call manifest_whole,$(HOST_MANIFEST).new,xbps-query -l | wc -l,the \
+	    build host) || { rm -f $(HOST_MANIFEST).new; exit 1; }
+	@if cmp -s $(HOST_MANIFEST).new $(HOST_MANIFEST); then \
+	    rm -f $(HOST_MANIFEST).new; else \
+	    mv $(HOST_MANIFEST).new $(HOST_MANIFEST); fi
+	@touch $@
+$(HOST_MANIFEST): $(HOST_MANIFEST_STAMP) ;
+
+# $(call manifest_whole,file,count command,name): the file holds one
+# "pkgver sha256" line for each package the count command counts, and
+# no other line; false when it does not.
+manifest_whole = n=$$($(2)); [ "$$n" -gt 0 ] && \
+	[ "$$(wc -l < $(1))" -eq "$$n" ] && \
+	[ "$$(grep -cE '^[^ ]+ [0-9a-f]{64}$$' $(1))" -eq "$$n" ] || \
+	{ echo "media: $(strip $(3)): not each of its packages with" \
+	"a digest" >&2; false; }
+
 # The media's manifest (doc/building.md, "Manifest"): what the image was
 # built from that the commit does not hold, so that a build is known
 # and can be made again.  The version, the commit and whether the tree
 # was clean; the Void mirror; the three public keys by sha256; the
 # upstream pins; each package of the build host, the musl root, the
 # glibc root and the live system, by pkgver and its .xbps's sha256 (the
-# mirror's signed index gave it: manifest_of); the release's files by
-# sha256.  Each [section] in one order, each list sorted, so two builds
-# from the same inputs give the same manifest.
-MEDIA_PINS =kernel/upstream kernel/nvidia/upstream bin/swm-wl/upstream
+# mirror's signed index gave it: manifest_of), each list whole; the
+# release's files by sha256.  Each [section] in one order, each list
+# sorted, so two builds from the same inputs give the same manifest.
+# A key directory that is a release's (no not-a-release) signs no media
+# of a dirty tree: what it ships must be a commit's.  The key lines name
+# the keys; they are no reason to trust them.
+MEDIA_PINS = kernel/upstream kernel/nvidia/upstream bin/swm-wl/upstream
 MEDIA_REL_SUMS = swmstub.efi swmstub.signed dom0.signed kernels/index \
 	kernels/index.sig repo/$(WORLD_ARCH)-repodata
 ifeq ($(RELEASE_KEY),test)
 MANIFEST_PUBS = regress/signify/test-release.pub \
 	regress/signify/test-installer.pub $(KERNEL_PUB)
-MANIFEST_SEC = regress/signify/test-release.sec
+MANIFEST_SEC = regress/signify/test-installer.sec
 else
 MANIFEST_PUBS = $(RELEASE_KEY)/release.pub $(RELEASE_KEY)/installer.pub \
 	$(KERNEL_PUB)
-MANIFEST_SEC = $(RELEASE_SEC)
+MANIFEST_SEC = $(INSTALLER_SEC)
 endif
-MANIFEST_PUB = $(firstword $(MANIFEST_PUBS))
+MANIFEST_PUB = $(word 2,$(MANIFEST_PUBS))
+MANIFEST_REAL = $(if $(filter-out test,$(RELEASE_KEY)),$(if \
+	$(RELEASE_PK_NOTREL),,1))
 $(MEDIA_MANIFEST): $(MEDIA_OUT) $(VERSION_FILE) $(MEDIA_PINS) \
-    $(MUSL_MANIFEST) $(GLIBC_MANIFEST) $(LIVE)/.base $(MANIFEST_PUBS) \
-    $(RELEASE_FILES) $(wildcard /var/db/xbps/pkgdb-*.plist)
-	rm -f $@.tmp
+    $(MUSL_MANIFEST) $(GLIBC_MANIFEST) $(LIVE)/.base $(HOST_MANIFEST) \
+    $(MANIFEST_PUBS) $(RELEASE_FILES)
+	rm -f $@.tmp $@.live
+	@c=$$(git rev-parse HEAD) && printf '%s\n' "$$c" | \
+	    grep -qxE '[0-9a-f]{40}' || { echo "media: no commit: git" \
+	    "rev-parse HEAD said '$$c'" >&2; exit 1; }
+	@s=$$(git status --porcelain) || { echo "media: git status" \
+	    "failed" >&2; exit 1; }; [ -z "$$s" ] || [ -z '$(MANIFEST_REAL)' ] \
+	    || { echo "media: a release key signs no dirty tree's media:" \
+	    "commit, or build with a not-a-release key" >&2; exit 1; }
+	@$(call manifest_whole,$(MUSL_MANIFEST),wc -l < $(MUSL_MANIFEST), \
+	    the musl root)
+	@$(call manifest_whole,$(GLIBC_MANIFEST),wc -l < $(GLIBC_MANIFEST), \
+	    the glibc root)
+	@$(call manifest_of,$(LIVE)) > $@.live
+	@$(call manifest_whole,$@.live,xbps-query -r $(LIVE) -l | wc -l, \
+	    the live system) || { rm -f $@.live; exit 1; }
 	{ printf 'version %s\n' '$(word 1,$(file <$(VERSION_FILE)))'; \
 	    printf 'commit %s\n' "$$(git rev-parse HEAD)"; \
 	    if [ -n "$$(git status --porcelain)" ]; then echo 'tree dirty'; \
@@ -2946,32 +3000,34 @@ $(MEDIA_MANIFEST): $(MEDIA_OUT) $(VERSION_FILE) $(MEDIA_PINS) \
 	    shift; done; \
 	    for p in $(MEDIA_PINS); do echo "[pins $$p]"; \
 	    grep -v '^#' $$p; done; \
-	    echo '[packages host]'; $(call manifest_of,/); \
+	    echo '[packages host]'; cat $(HOST_MANIFEST); \
 	    echo '[packages musl-root]'; cat $(MUSL_MANIFEST); \
 	    echo '[packages glibc-root]'; cat $(GLIBC_MANIFEST); \
-	    echo '[packages live]'; $(call manifest_of,$(LIVE)); \
+	    echo '[packages live]'; cat $@.live; \
 	    echo '[files release]'; \
-	    (cd $(REL) && sha256sum $(MEDIA_REL_SUMS)); } > $@.tmp
-	@for s in host musl-root glibc-root live; do \
-	    n=$$(awk -v s="[packages $$s]" '$$0 == s { on = 1; next } \
-	    /^\[/ { on = 0 } on && /^[^ ]+ [0-9a-f]{64}$$/ { n++ } \
-	    END { print n + 0 }' $@.tmp); [ "$$n" -gt 0 ] || { echo \
-	    "media: the manifest has no $$s packages" >&2; rm -f $@.tmp; \
-	    exit 1; }; done
+	    (cd $(REL) && sha256sum $(MEDIA_REL_SUMS)); } > $@.tmp || \
+	    { rm -f $@.tmp $@.live; exit 1; }
+	rm -f $@.live
 	mv $@.tmp $@
 
-# Its signature: one signify signature, the release key's, over the
-# image's and the manifest's sha256, as BSD lines in the signed file
-# (signify -e).  In the image's directory,
-#     signify -C -p release.pub -x install-media.img.SHA256.sig
-# checks the signature, the image and the manifest at once.  Taken only
-# when it checks under the release key's public half: a secret key not
-# its half signs nothing.  TEST media signs with the TEST release key,
-# whose secret is in the tree.
-$(MEDIA_SIG):$(MEDIA_OUT) $(MEDIA_MANIFEST) $(MANIFEST_PUB)
+# Its signature: one signify signature, the installer key's (the stick's
+# own key: the one swminstall pins, whose new pair costs a new stick and
+# no reinstall), over the image's and the manifest's sha256, as BSD lines
+# in the signed file (signify -e).  In the image's directory,
+#     signify -C -p installer.pub -x install-media.img.SHA256.sig
+# checks the signature, the image and the manifest at once.  The key
+# signs two kinds of message: swmtool release sign -i signs SHA-512 of an
+# SWMR header, 64 bytes (lib/libkeys/keys.c), and this a text of two BSD
+# lines.  The list is longer than 64 bytes, checked, so neither signature
+# is ever the other's.  Taken only when it checks under the installer
+# key's public half: a secret key not its half signs nothing.  TEST media
+# signs with the TEST installer key, whose secret is in the tree.
+$(MEDIA_SIG): $(MEDIA_OUT) $(MEDIA_MANIFEST) $(MANIFEST_PUB)
 	rm -f $@.list $@.tmp
 	cd $(dir $(MEDIA_OUT)) && sha256sum --tag $(notdir $(MEDIA_OUT)) \
 	    $(notdir $(MEDIA_MANIFEST)) > $(abspath $@.list)
+	@[ "$$(wc -c < $@.list)" -gt 64 ] || { echo "media: the signed list" \
+	    "is not longer than an SWMR digest" >&2; rm -f $@.list; exit 1; }
 	signify -S -e -s $(MANIFEST_SEC) -m $@.list -x $@.tmp
 	cd $(dir $(MEDIA_OUT)) && signify -Cq -p $(abspath $(MANIFEST_PUB)) \
 	    -x $(abspath $@.tmp) || { echo "media: $(MANIFEST_SEC) is not" \

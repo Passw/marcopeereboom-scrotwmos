@@ -17,13 +17,15 @@
 # The media's manifest and its signature (doc/building.md, "Manifest"),
 # the top Makefile's rules made on a scratch directory: an image, a
 # release, the two roots' manifests and a version stand in for the build's
-# (make -o: held, not made), the live system is the build host's own
-# package database, the key the TEST release key.  The manifest holds each
-# section; the signature checks the image and the manifest at once
-# (signify -C), and fails for each when it changes; the same inputs give
-# the same manifest, and a second make makes nothing.  Refused, nothing
-# left: a root's manifest with no packages, a secret key that is not the
-# release key's.
+# (make -o: held, not made); the build host and the live system are this
+# host's package database; the key the TEST installer key.  The manifest
+# holds each section, each list whole; the signature checks the image and
+# the manifest at once (signify -C), fails for each when it changes, and
+# signs a message longer than an SWMR digest; the same inputs give the
+# same manifest, and a second make makes nothing.  Refused, nothing left:
+# a root's manifest with no packages or a line with no digest, no commit,
+# a secret key that is not the installer key's, a release key directory
+# on a dirty tree; a not-a-release key directory signs one.
 #
 # usage: sh test_media_manifest.sh
 
@@ -33,7 +35,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 KEYS="$ROOT/regress/signify"
 
 . "$ROOT/regress/tally.sh"
-PLAN=14
+PLAN=19
 
 command -v signify >/dev/null || skip "no signify"
 command -v xbps-query >/dev/null && xbps-query -l >/dev/null 2>&1 ||
@@ -58,26 +60,47 @@ echo '0.0.1+gtest 1700000000' > $W/build/version
 h=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 printf 'base-files-0.1_1 %s\nmusl-1.2_1 %s\n' $h $h > $W/musl.manifest
 mkdir -p $W/musl
-printf 'glibc-2.41_1 %s\n' $h > $W/musl/glibc-root.manifest
+GLIBC=$W/musl/glibc-root.manifest
+printf 'glibc-2.41_1 %s\n' $h > $GLIBC
 
-# make the signature, the stand-ins held; extra arguments after.
+# make the signature, the stand-ins held; make's arguments after (a
+# later VAR=value wins).
 mk() {
 	make -s -C "$ROOT" RELEASE_KEY=test BUILDDIR=$W/build \
 	    MUSLROOT=$W/musl RELEASE_OUT=$REL MEDIA_OUT=$IMG LIVE=/ \
-	    -o $IMG -o $W/build/version -o $W/musl.manifest \
-	    -o $W/musl/glibc-root.manifest -o //.base \
-	    -o $REL/swmstub.efi -o $REL/swmstub.signed -o $REL/dom0.signed \
-	    -o $REL/keymaps/.made -o $REL/byol/.made \
+	    -o $IMG -o $W/build/version -o $W/musl.manifest -o $GLIBC \
+	    -o //.base -o $REL/swmstub.efi -o $REL/swmstub.signed \
+	    -o $REL/dom0.signed -o $REL/keymaps/.made -o $REL/byol/.made \
 	    -o $REL/repo/x86_64-repodata -o $REL/kernels/index.sig \
 	    "$@" $SIG
 }
-# signify -C in the image's directory.
+# signify -C in the image's directory, under the public key $1.
 check() {
-	(cd $W/img && signify -Cq -p $KEYS/test-release.pub -x $SIG) \
-	    >/dev/null 2>&1
+	(cd $W/img && signify -Cq -p "${1:-$KEYS/test-installer.pub}" \
+	    -x $SIG) >/dev/null 2>&1
 }
 section() {
 	grep -qxF "[$1]" $MAN
+}
+# Nothing of a refused make left: no signature and no part of one or
+# of the manifest; and no manifest, when the manifest was refused ($1).
+none_left() {
+	[ "$1" != manifest ] || [ ! -e $MAN ] || return 1
+	[ ! -e $MAN.tmp ] && [ ! -e $MAN.live ] &&
+	    [ ! -e $SIG ] && [ ! -e $SIG.tmp ] && [ ! -e $SIG.list ]
+}
+# make $2 refused, saying $3, nothing left of the step $1 (manifest or
+# signature); the rest make's arguments.
+refused() {
+	_k=$1 _w=$2 _s=$3; shift 3
+	rm -f $MAN $SIG
+	_o=$(mk "$@" 2>&1)
+	if [ $? -ne 0 ] && none_left $_k && printf '%s' "$_o" | grep -q "$_s"
+	then
+		pass "$_w: refused, nothing left"
+	else
+		fail "$_w: refused, nothing left: $_o"
+	fi
 }
 
 out=$(mk 2>&1)
@@ -87,12 +110,12 @@ else
 	fail "the manifest and its signature made: $out"
 fi
 k=$(sha256sum < $KEYS/test-release.pub | cut -c1-64)
+i=$(sha256sum < $KEYS/test-installer.pub | cut -c1-64)
 if grep -qx 'version 0.0.1+gtest' $MAN &&
     grep -qxE 'commit [0-9a-f]{40}' $MAN &&
     grep -qxE 'tree (clean|dirty)' $MAN &&
     grep -qE '^mirror https?://' $MAN &&
-    grep -qx "key release $k" $MAN &&
-    grep -qE '^key installer [0-9a-f]{64}$' $MAN &&
+    grep -qx "key release $k" $MAN && grep -qx "key installer $i" $MAN &&
     grep -qE '^key kernel [0-9a-f]{64}$' $MAN; then
 	pass "manifest: version, commit, tree, mirror, the three keys"
 else
@@ -127,11 +150,21 @@ fi
 if grep -qE '^SHA256 \(install-media.img\) = [0-9a-f]{64}$' $SIG &&
     grep -qE '^SHA256 \(install-media.img.manifest\) = [0-9a-f]{64}$' $SIG &&
     check; then
-	pass "signify -C: the signature, the image and the manifest"
+	pass "signify -C under the installer key: the image and the manifest"
 else
-	fail "signify -C: the signature, the image and the manifest"
+	fail "signify -C under the installer key: the image and the manifest"
 fi
-if mk -q 2>/dev/null; then
+# The signed message (signify -e: after the comment and the signature)
+# is never an SWMR header's 64-byte digest.
+if [ "$(tail -n +3 $SIG | wc -c)" -gt 64 ]; then
+	pass "the signed message longer than an SWMR digest"
+else
+	fail "the signed message longer than an SWMR digest"
+fi
+m1=$(stat -c %Y.%N $MAN $SIG 2>/dev/null; ls -l --time-style=+%s.%N $MAN $SIG)
+mk >/dev/null 2>&1
+m2=$(stat -c %Y.%N $MAN $SIG 2>/dev/null; ls -l --time-style=+%s.%N $MAN $SIG)
+if [ "$m1" = "$m2" ]; then
 	pass "a second make makes nothing"
 else
 	fail "a second make makes nothing"
@@ -162,31 +195,42 @@ else
 fi
 cp $W/man.keep $MAN
 
-: > $W/musl/glibc-root.manifest
-rm -f $MAN $SIG
-out=$(mk 2>&1)
-if [ $? -ne 0 ] && [ ! -e $MAN ] && [ ! -e $MAN.tmp ] &&
-    printf '%s' "$out" | grep -q 'no glibc-root packages'; then
-	pass "a root's manifest with no packages: refused, nothing left"
-else
-	fail "a root's manifest with no packages: refused, nothing left: $out"
-fi
-printf 'glibc-2.41_1 %s\n' $h > $W/musl/glibc-root.manifest
-
-rm -f $MAN $SIG
-out=$(mk MANIFEST_SEC=$KEYS/test-installer.sec 2>&1)
-if [ $? -ne 0 ] && [ ! -e $SIG ] && [ ! -e $SIG.tmp ] &&
-    [ ! -e $SIG.list ] &&
-    printf '%s' "$out" | grep -q 'is not the secret half'; then
-	pass "another key's secret: refused, no signature"
-else
-	fail "another key's secret: refused, no signature: $out"
-fi
+: > $GLIBC
+refused manifest "a root's manifest with no packages" \
+    "the glibc root: not each"
+printf 'glibc-2.41_1 %s\nlibc-dev-1_1\n' $h > $GLIBC
+refused manifest "a root's manifest, a line with no digest" \
+    "the glibc root: not each"
+printf 'glibc-2.41_1 %s\n' $h > $GLIBC
+refused manifest "no commit (git fails)" "media: no commit" GIT_DIR=$W/no-git
+refused signature "another key's secret" "is not the secret half" \
+    MANIFEST_SEC=$KEYS/test-release.sec
 out=$(mk 2>&1)
 if [ $? -eq 0 ] && check; then
-	pass "the release key's secret again: signed"
+	pass "the installer key's secret again: signed"
 else
-	fail "the release key's secret again: signed: $out"
+	fail "the installer key's secret again: signed: $out"
+fi
+
+# A key directory of its own, its keys made here; an index of none makes
+# the tree dirty.
+D=$W/keys
+mkdir -p $D
+for n in release installer kernel; do
+	signify -G -n -p $D/$n.pub -s $D/$n.sec || exit 1
+done
+refused manifest "a release key directory, a dirty tree" "signs no dirty tree" \
+    RELEASE_KEY=$D INSTALLER_SEC=$D/installer.sec \
+    GIT_INDEX_FILE=$W/no-index
+echo "made for this test" > $D/not-a-release
+rm -f $MAN $SIG
+out=$(mk RELEASE_KEY=$D INSTALLER_SEC=$D/installer.sec \
+    GIT_INDEX_FILE=$W/no-index 2>&1)
+if [ $? -eq 0 ] && grep -qx 'tree dirty' $MAN && check $D/installer.pub
+then
+	pass "a not-a-release key directory, a dirty tree: signed"
+else
+	fail "a not-a-release key directory, a dirty tree: signed: $out"
 fi
 
 tally_done
