@@ -1267,7 +1267,7 @@ appliance_totp(struct appliance *a, int batch)
 		warnx("totp: no tty; codes not offered");
 		return (0);
 	}
-	if (!asked_yes("totp: codes at loader, for phone"))
+	if (!asked_yes("totp: codes at loader, for phone", "no"))
 		return (0);
 	if (rtc_off()) {
 		printf("totp: codes off; swmtool totp on from install stick\n");

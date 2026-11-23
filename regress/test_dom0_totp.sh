@@ -32,8 +32,8 @@
 #   again    on while on, the decoy's password: refused, nothing changed.
 #   same     update-boot, the loader the release's: nothing asked, the
 #	     seal and the mark kept.
-#   yes      update-boot, the loader changed, new codes taken: a new
-#	     seal, the mark on.
+#   yes      update-boot, the loader changed, Enter (yes, the default):
+#	     new codes, a new seal, the mark on.
 #   no       the same, declined: the seal out, the mark off.
 #   notty    the same with no tty: the seal out, the mark off.
 #   wrong    off with a wrong password: refused, the codes kept.
@@ -166,7 +166,7 @@ loader_new() {
 }
 
 # drive <log> <command...>: the command on a pty, the answer ANSWER
-# typed first when it is set, and the phone's code for each secret
+# typed first when it is set (empty: Enter), and the phone's code for each secret
 # typed when that secret is shown (WRONG set: the loader's three tries
 # a code not the phone's).
 drive() {
@@ -177,7 +177,7 @@ drive() {
 	script -qec "$*" /dev/null < "$W/in" > "$W/out" 2>&1 &
 	_pid=$!
 	exec 3> "$W/in"
-	[ -z "${ANSWER:-}" ] || printf '%s\n' "$ANSWER" >&3
+	[ -z "${ANSWER+set}" ] || printf '%s\n' "$ANSWER" >&3
 	while IFS= read -r _l || [ -n "$_l" ]; do
 		_l=$(printf '%s' "$_l" | tr -d '\r')
 		printf '%s\n' "$_l" >> "$_log"
@@ -253,7 +253,7 @@ look
 loader_new
 # As the stick runs it: stdout a pipe to its log (tee), the codes asked
 # and the secrets shown on the terminal alone.
-ANSWER=y drive "$W/yes.log" \
+ANSWER= drive "$W/yes.log" \
     "$SW update-boot --esp $DEV --passwords $W/pw.m $REL | tee $W/yes.tee"
 look
 S2=$SEALED

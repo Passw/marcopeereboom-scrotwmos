@@ -767,9 +767,9 @@ totp_make(int espfd, const struct upgrade_blob *disk, const uint8_t *stub,
 /*
  * update-boot's, after a loader that changed: the codes, when on, are
  * sealed to the old one, so they go first (totp_drop: the mark off, then
- * the seal); then asked, new ones (totp_make).  No tty, a no, or new
- * ones that fail: off, and said.  A stop anywhere leaves a mark and a
- * seal that agree.  0, or -1 said.
+ * the seal); then asked, new ones (totp_make), yes the default.  No
+ * tty, a no, or new ones that fail: off, and said.  A stop anywhere
+ * leaves a mark and a seal that agree.  0, or -1 said.
  */
 static int
 totp_again(int espfd, const struct upgrade_blob *disk, const uint8_t *stub,
@@ -781,8 +781,8 @@ totp_again(int espfd, const struct upgrade_blob *disk, const uint8_t *stub,
 		return (-1);
 	if (!tty)
 		warnx("totp: no tty; codes not offered");
-	else if (asked_yes("totp: loader changed; codes for phone "
-	    "again") && totp_make(espfd, disk, stub, stublen) == 0) {
+	else if (asked_yes("Update will destroy totp codes, recreate",
+	    "yes") && totp_make(espfd, disk, stub, stublen) == 0) {
 		printf("totp: on\n");
 		return (0);
 	}

@@ -316,8 +316,8 @@ char	*ask_valid(const char *prompt, const char *def, const char *key,
 	    int empty_ok, const char *hint);
 /* A line asked, def on an empty one, NULL at EOF; the caller frees. */
 char	*ask_line(const char *prompt, const char *def);
-/* q answered y at the terminal (ask, no by default): 1, else 0. */
-int	asked_yes(const char *q);
+/* q answered y at the terminal (ask, def on an empty line): 1, else 0. */
+int	asked_yes(const char *q, const char *def);
 /* Ask until one of a NULL-terminated choice list; the caller frees. */
 char	*ask_choice(const char *prompt, const char *const *choices,
 	    const char *def);

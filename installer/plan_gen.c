@@ -222,12 +222,12 @@ ask_line(const char *prompt, const char *def)
 }
 
 int
-asked_yes(const char *q)
+asked_yes(const char *q, const char *def)
 {
 	char	*a;
 	int	 y;
 
-	if ((a = ask(q, "no")) == NULL)
+	if ((a = ask(q, def)) == NULL)
 		return (0);
 	y = a[0] == 'y' || a[0] == 'Y';
 	free(a);
