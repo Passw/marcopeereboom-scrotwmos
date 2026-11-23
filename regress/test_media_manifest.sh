@@ -35,7 +35,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 KEYS="$ROOT/regress/signify"
 
 . "$ROOT/regress/tally.sh"
-PLAN=19
+PLAN=21
 
 command -v signify >/dev/null || skip "no signify"
 command -v xbps-query >/dev/null && xbps-query -l >/dev/null 2>&1 ||
@@ -66,7 +66,8 @@ printf 'glibc-2.41_1 %s\n' $h > $GLIBC
 # make the signature, the stand-ins held; make's arguments after (a
 # later VAR=value wins).
 mk() {
-	make -s -C "$ROOT" RELEASE_KEY=test BUILDDIR=$W/build \
+	env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make -s -C "$ROOT" \
+	    RELEASE_KEY=test BUILDDIR=$W/build \
 	    MUSLROOT=$W/musl RELEASE_OUT=$REL MEDIA_OUT=$IMG LIVE=/ \
 	    -o $IMG -o $W/build/version -o $W/musl.manifest -o $GLIBC \
 	    -o //.base -o $REL/swmstub.efi -o $REL/swmstub.signed \
@@ -231,6 +232,38 @@ then
 	pass "a not-a-release key directory, a dirty tree: signed"
 else
 	fail "a not-a-release key directory, a dirty tree: signed: $out"
+fi
+
+# The signature by a signer (SCROTWMOS_SIGNER): release/signer.sh with
+# the key directory's secrets; then one that signs a list of its own,
+# the manifest alone, with the right key.
+dk() {
+	mk RELEASE_KEY=$D GIT_INDEX_FILE=$W/no-index \
+	    SCROTWMOS_SIGNER="$1" "SIGNER_KEYS=$D" SIGNER_SWMTOOL=/bin/false
+}
+rm -f $MAN $SIG
+out=$(dk "sh $ROOT/release/signer.sh" 2>&1)
+if [ $? -eq 0 ] && check $D/installer.pub; then
+	pass "signed by the signer: signify -C under its installer key"
+else
+	fail "signed by the signer: signify -C under its installer key: $out"
+fi
+cat > $W/list.sh <<EOF
+#!/bin/sh
+# Signs a list of its own: the manifest's line alone (100 bytes).
+cat > /dev/null
+cd $W/img && sha256sum --tag install-media.img.manifest > $W/own.list
+signify -S -e -s $D/installer.sec -m $W/own.list -x $W/own.sig &&
+    cat $W/own.sig
+EOF
+rm -f $SIG
+out=$(dk "sh $W/list.sh" 2>&1)
+if [ $? -ne 0 ] && [ ! -e $SIG ] && [ ! -e $SIG.tmp ] &&
+    [ ! -e $SIG.got ] && printf '%s' "$out" | grep -q "not the one sent"
+then
+	pass "a signer's list not the one sent: refused, nothing left"
+else
+	fail "a signer's list not the one sent: refused, nothing left: $out"
 fi
 
 tally_done

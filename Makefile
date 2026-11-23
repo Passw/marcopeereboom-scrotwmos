@@ -895,12 +895,40 @@ $(KPIN): kernel-pin
 kernel-pin:
 .PHONY: kernel-pin
 
+# The signer (doc/building.md, "A signer").  SCROTWMOS_SIGNER empty:
+# the build signs here, with KERNEL_SEC, RELEASE_SEC and INSTALLER_SEC.
+# Else it is a command that signs elsewhere, run as
+#     $(SCROTWMOS_SIGNER) signify kernel|installer [-e] < message > sig
+#     $(SCROTWMOS_SIGNER) image r|b|i VERSION DATE < kernel > signed
+# and no secret key is here.  What comes back is checked as a local
+# signing is, then taken.  A key directory's alone (the TEST keys'
+# secrets are in the tree), checked when a signing runs.
+SCROTWMOS_SIGNER ?=
+sign_dir = $(if $(filter-out test,$(RELEASE_KEY)),,{ echo \
+	"SCROTWMOS_SIGNER: RELEASE_KEY=<key directory>, not the TEST keys" \
+	>&2; false; } &&)
+# $(call sign_signify,key,secret,message,signature[,-e]): signature made,
+# by the signer as key (kernel or installer), or here with secret.
+sign_signify = $(if $(SCROTWMOS_SIGNER),$(sign_dir) $(SCROTWMOS_SIGNER) \
+	signify $(1) $(5) < $(3) > $(4) || { rm -f $(4); false; },signify \
+	-S$(if $(5), $(5)) -s $(2) -m $(3) -x $(4))
+# $(call sign_image,kind,version,date,kernel,out,secret,pub,swmtool): out,
+# the kernel signed as kind (release sign's r, b or i).  The signer's
+# held to the kernel sent (release verify), linked to out, which it
+# never replaces, as a local release sign never does.
+sign_image = $(if $(SCROTWMOS_SIGNER),$(sign_dir) $(SCROTWMOS_SIGNER) \
+	image $(1) $(2) $(3) < $(4) > $(5).signer && $(8) release verify \
+	-$(1) -v $(2) -d $(3) -m $(4) $(5).signer && ln $(5).signer $(5) && \
+	rm -f $(5).signer || { rm -f $(5).signer; false; },$(8) release sign \
+	-$(1) -s $(6) -p $(7) -v $(2) -d $(3) -o $(5) $(4))
+
 # $(2), the signature of $(1) by the kernel key, made beside and taken
 # only when it verifies under KERNEL_PUB: a secret key that is not the
 # pin's signs nothing.
-ksign = signify -S -s $(KERNEL_SEC) -m $(1) -x $(2).new && \
+ksign = $(call sign_signify,kernel,$(KERNEL_SEC),$(1),$(2).new) && \
 	{ signify -Vq -p $(KERNEL_PUB) -m $(1) -x $(2).new || { echo \
-	"kernel: $(KERNEL_SEC) is not the secret half of $(KERNEL_PUB)" >&2; \
+	"kernel: $(if $(SCROTWMOS_SIGNER),the signer's kernel key,$(KERNEL_SEC))" \
+	"is not the secret half of $(KERNEL_PUB)" >&2; \
 	rm -f $(2).new; false; }; } && mv $(2).new $(2)
 
 # Its signature.
@@ -2731,7 +2759,7 @@ ifneq ($(filter-out test,$(RELEASE_KEY)),)
 ifeq ($(wildcard $(RELEASE_KEY)/installer.pub),)
 $(error install-media: RELEASE_KEY=$(RELEASE_KEY): no installer.pub)
 endif
-ifeq ($(wildcard $(INSTALLER_SEC)),)
+ifeq ($(SCROTWMOS_SIGNER)$(wildcard $(INSTALLER_SEC)),)
 $(error install-media: RELEASE_KEY=$(RELEASE_KEY): INSTALLER_SEC, its secret)
 endif
 ifeq ($(MEDIA_NAME),test)
@@ -2878,9 +2906,9 @@ $(MEDIA_DIR)/installer.signed: $(call KDONE,installer) $(MEDIA_DIR)/media-sign \
 		    $(BUILDDIR)/regress/mkkeys -i $@.d $(call KBLOB,installer) && \
 		mv $@.d/installer.signed $@ && rm -rf $@.d; \
 	else \
-		$(SWMTOOL_STATIC) release sign -i -s $(INSTALLER_SEC) \
-		    -p $(RELEASE_KEY)/installer.pub -v $$v -d $$d -o $@ \
-		    $(call KBLOB,installer); \
+		$(call sign_image,i,$$v,$$d,$(call KBLOB,installer),$@, \
+		    $(INSTALLER_SEC),$(RELEASE_KEY)/installer.pub, \
+		    $(SWMTOOL_STATIC)); \
 	fi
 
 # The image.  The partition is filled as root, through a loop device; the
@@ -3021,20 +3049,25 @@ $(MEDIA_MANIFEST): $(MEDIA_OUT) $(VERSION_FILE) $(MEDIA_PINS) \
 # SWMR header, 64 bytes (lib/libkeys/keys.c), and this a text of two BSD
 # lines.  The list is longer than 64 bytes, checked, so neither signature
 # is ever the other's.  Taken only when it checks under the installer
-# key's public half: a secret key not its half signs nothing.  TEST media
+# key's public half, and only when what it signed is the list sent:
+# a secret key not its half signs nothing.  TEST media
 # signs with the TEST installer key, whose secret is in the tree.
 $(MEDIA_SIG): $(MEDIA_OUT) $(MEDIA_MANIFEST) $(MANIFEST_PUB)
-	rm -f $@.list $@.tmp
+	rm -f $@.list $@.got $@.tmp
 	cd $(dir $(MEDIA_OUT)) && sha256sum --tag $(notdir $(MEDIA_OUT)) \
 	    $(notdir $(MEDIA_MANIFEST)) > $(abspath $@.list)
 	@[ "$$(wc -c < $@.list)" -gt 64 ] || { echo "media: the signed list" \
 	    "is not longer than an SWMR digest" >&2; rm -f $@.list; exit 1; }
-	signify -S -e -s $(MANIFEST_SEC) -m $@.list -x $@.tmp
+	$(call sign_signify,installer,$(MANIFEST_SEC),$@.list,$@.tmp,-e) || \
+	    { rm -f $@.list; exit 1; }
 	cd $(dir $(MEDIA_OUT)) && signify -Cq -p $(abspath $(MANIFEST_PUB)) \
-	    -x $(abspath $@.tmp) || { echo "media: $(MANIFEST_SEC) is not" \
-	    "the secret half of $(MANIFEST_PUB)" >&2; rm -f $@.list $@.tmp; \
-	    false; }
-	rm -f $@.list
+	    -x $(abspath $@.tmp) || { echo "media: $(if $(SCROTWMOS_SIGNER),the" \
+	    "signer's installer key,$(MANIFEST_SEC)) is not the secret half" \
+	    "of $(MANIFEST_PUB)" >&2; rm -f $@.list $@.tmp; false; }
+	@signify -Vq -e -p $(MANIFEST_PUB) -m $@.got -x $@.tmp && \
+	    cmp -s $@.got $@.list || { echo "media: the signed list is not" \
+	    "the one sent" >&2; rm -f $@.list $@.got $@.tmp; exit 1; }
+	rm -f $@.list $@.got
 	mv $@.tmp $@
 media-stamps:
 
@@ -3077,7 +3110,7 @@ $(error $(firstword $(RELEASE_GOALS)): no RELEASE_KEY: RELEASE_KEY=test \
     for the TEST keys, or RELEASE_KEY=<key directory>)
 endif
 ifneq ($(RELEASE_KEY),test)
-ifeq ($(wildcard $(RELEASE_SEC)),)
+ifeq ($(SCROTWMOS_SIGNER)$(wildcard $(RELEASE_SEC)),)
 $(error release: RELEASE_SEC, the secret key of $(RELEASE_KEY)/release.pub)
 endif
 endif
@@ -3101,9 +3134,8 @@ release_sign = env -u SWM_IMAGE_ARCH -u SWM_IMAGE_HANDOFF -u MKKEYS_OTHERKEY \
     $(MKKEYS_BIN) -$(4) $(RELEASE_OUT) $(3)
 else
 RELEASE_SIGNER = $(SWMTOOL_BIN)
-release_sign = $(SWMTOOL_BIN) release sign -$(4) \
-    -s $(RELEASE_SEC) -p $(RELEASE_KEY)/release.pub -v $(1) -d $(2) \
-    -o $(RELEASE_OUT)/$(5) $(3)
+release_sign = $(call sign_image,$(4),$(1),$(2),$(3),$(RELEASE_OUT)/$(5), \
+    $(RELEASE_SEC),$(RELEASE_KEY)/release.pub,$(SWMTOOL_BIN))
 endif
 release: export SWM_KEYMAP_LAYOUT := $(SWM_KEYMAP_LAYOUT)
 release: release-files

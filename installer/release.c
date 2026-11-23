@@ -64,6 +64,8 @@ release_usage(void)
 	fprintf(stderr, "usage: swmtool release sign {-r | -b | -i} -s key.sec "
 	    "-p key.pub\n"
 	    "                            -v version -d date -o out kernel\n"
+	    "       swmtool release verify {-r | -b | -i} -v version -d date "
+	    "-m kernel signed\n"
 	    "       -d is date in UTC seconds; out must not exist\n");
 }
 
@@ -142,134 +144,229 @@ release_write(const char *path, const uint8_t *buf, size_t len)
 	return (rc);
 }
 
-static int
-release_sign(int argc, char **argv)
-{
-	struct keys_image_hdr	 m, h;
-	unsigned long long	 date;
+/* One release sign or release verify, as its options give it. */
+struct release_req {
+	int			 kind;		/* r, b or i */
+	const char		*sec, *pub, *dst, *kernel, *v, *d;
+	const char		*arg;		/* the operand */
 	uint32_t		 ver;
-	uint8_t			 sk[KEYS_SIGN_SK_LEN];
-	uint8_t			 pk[KEYS_SIGN_PK_LEN];
-	const uint8_t		*pinned;
-	uint8_t			*img = NULL, *out = NULL;
-	size_t			 imglen, outlen;
-	const char		*sec = NULL, *pub = NULL, *dst = NULL;
-	const char		*v = NULL, *d = NULL, **slot;
-	char			 why[RELEASE_WHY_MAX];
-	int			 ch, kind = 0, test, rc = 1;
+	unsigned long long	 date;
+	uint32_t		 handoff;	/* the kind's */
+	const uint8_t		*pinned;	/* the kind's key, as pinned */
+};
 
-	memset(sk, 0, sizeof(sk));
+/*
+ * argv into r: a kind (-r, -b or -i) and each option of opts once, every
+ * one of them given, and one operand; the version and the date read, the
+ * kind's handoff and the key this swmtool pins for it.  0; 2 a misuse,
+ * said; 1 no key pinned.
+ */
+static int
+release_req(int argc, char **argv, const char *opts, struct release_req *r)
+{
+	const char	**slot;
+	const char	 *o;
+	int		  ch, test;
+
+	memset(r, 0, sizeof(*r));
 	optind = 1;
-	while ((ch = getopt(argc, argv, "rbis:p:v:d:o:")) != -1) {
+	while ((ch = getopt(argc, argv, opts)) != -1) {
 		switch (ch) {
 		case 'r':
 		case 'b':
 		case 'i':
-			if (kind != 0)
+			if (r->kind != 0)
 				goto usage;
-			kind = ch;
+			r->kind = ch;
 			continue;
 		case 's':
-			slot = &sec;
+			slot = &r->sec;
 			break;
 		case 'p':
-			slot = &pub;
-			break;
-		case 'v':
-			slot = &v;
-			break;
-		case 'd':
-			slot = &d;
+			slot = &r->pub;
 			break;
 		case 'o':
-			slot = &dst;
+			slot = &r->dst;
+			break;
+		case 'm':
+			slot = &r->kernel;
+			break;
+		case 'v':
+			slot = &r->v;
+			break;
+		case 'd':
+			slot = &r->d;
 			break;
 		default:
 			goto usage;
 		}
-		/* Each option once. */
 		if (*slot != NULL)
 			goto usage;
 		*slot = optarg;
 	}
-	if (optind != argc - 1 || kind == 0 || sec == NULL || pub == NULL ||
-	    v == NULL || d == NULL || dst == NULL)
+	if (optind != argc - 1 || r->kind == 0)
 		goto usage;
-	if (keys_image_version(v, &ver) != 0 ||
-	    release_num(d, UINT64_MAX, &date) != 0) {
+	for (o = opts; *o != '\0'; o++)
+		if (o[1] == ':' && ((*o == 's' && r->sec == NULL) ||
+		    (*o == 'p' && r->pub == NULL) ||
+		    (*o == 'o' && r->dst == NULL) ||
+		    (*o == 'm' && r->kernel == NULL) ||
+		    (*o == 'v' && r->v == NULL) || (*o == 'd' && r->d == NULL)))
+			goto usage;
+	r->arg = argv[optind];
+	if (keys_image_version(r->v, &r->ver) != 0 ||
+	    release_num(r->d, UINT64_MAX, &r->date) != 0) {
 		warnx("-v: whole number or.b.c (release/VERSION); -d: "
 		    "whole number, date in UTC seconds");
 		return (2);
 	}
-
-	pinned = kind != 'i' ? appliance_release_key(&test) :
+	r->handoff = r->kind == 'r' ? KEYS_HANDOFF_VERSION :
+	    KEYS_IMAGE_NO_HANDOFF;
+	r->pinned = r->kind != 'i' ? appliance_release_key(&test) :
 	    appliance_installer_key();
-	if (pinned == NULL)
-		return (1);
-	if (keys_signify_pubkey(pub, pk, why, sizeof(why)) != 0) {
+	return (r->pinned != NULL ? 0 : 1);
+usage:
+	release_usage();
+	return (2);
+}
+
+/* A stub (-b) trusting another key would boot none of the release's. */
+static int
+release_pins(const struct release_req *r, const uint8_t *img, size_t len,
+    const char *what)
+{
+	if (r->kind == 'b' &&
+	    memmem(img, len, r->pinned, KEYS_SIGN_PK_LEN) == NULL) {
+		warnx("%s does not pin the release key", what);
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * The signed image (len bytes) as the loader holds it: the pinned key's
+ * signature, the kind's handoff, the version and the date asked for.
+ * 0, or -1 said.
+ */
+static int
+release_accept(const struct release_req *r, const uint8_t *img, size_t len,
+    const char *what)
+{
+	struct keys_image_hdr	h;
+
+	if (keys_image_accept(r->pinned, img, len, r->handoff, &h) != 0 ||
+	    h.version != r->ver || h.date != r->date) {
+		warnx("%s: does not verify under the pinned %s key, version "
+		    "%s, date %s", what, r->kind != 'i' ? "release" :
+		    "installer", r->v, r->d);
+		return (-1);
+	}
+	return (0);
+}
+
+static int
+release_sign(int argc, char **argv)
+{
+	struct release_req	 r;
+	struct keys_image_hdr	 m;
+	uint8_t			 sk[KEYS_SIGN_SK_LEN];
+	uint8_t			 pk[KEYS_SIGN_PK_LEN];
+	uint8_t			*img = NULL, *out = NULL;
+	size_t			 imglen, outlen;
+	char			 why[RELEASE_WHY_MAX];
+	int			 rc;
+
+	if ((rc = release_req(argc, argv, "rbis:p:v:d:o:", &r)) != 0)
+		return (rc);
+	rc = 1;
+	memset(sk, 0, sizeof(sk));
+	if (keys_signify_pubkey(r.pub, pk, why, sizeof(why)) != 0) {
 		warnx("%s", why);
 		return (1);
 	}
-	if (memcmp(pk, pinned, KEYS_SIGN_PK_LEN) != 0) {
+	if (memcmp(pk, r.pinned, KEYS_SIGN_PK_LEN) != 0) {
 		warnx("%s: not pinned %s key (RELEASE_KEY)",
-		    pub, kind != 'i' ? "release" : "installer");
+		    r.pub, r.kind != 'i' ? "release" : "installer");
 		return (1);
 	}
-	if (release_seckey(sec, sk) != 0)
+	if (release_seckey(r.sec, sk) != 0)
 		goto out;
 	if (memcmp(sk + KEYS_SIGN_SK_LEN - KEYS_SIGN_PK_LEN, pk,
 	    KEYS_SIGN_PK_LEN) != 0) {
-		warnx("%s is not secret key of %s", sec, pub);
+		warnx("%s is not secret key of %s", r.sec, r.pub);
 		goto out;
 	}
-	if ((img = provision_read(AT_FDCWD, argv[optind], argv[optind],
-	    1, RELEASE_PAYLOAD_MAX, &imglen)) == NULL)
+	if ((img = provision_read(AT_FDCWD, r.arg, r.arg, 1,
+	    RELEASE_PAYLOAD_MAX, &imglen)) == NULL ||
+	    release_pins(&r, img, imglen, r.arg) != 0)
 		goto out;
-	/* A stub trusting another key would boot none of this release's. */
-	if (kind == 'b' &&
-	    memmem(img, imglen, pinned, KEYS_SIGN_PK_LEN) == NULL) {
-		warnx("%s does not pin %s", argv[optind], pub);
-		goto out;
-	}
 	if ((out = malloc(imglen + KEYS_IMAGE_PREFIX_LEN)) == NULL) {
 		warn("malloc");
 		goto out;
 	}
 	memset(&m, 0, sizeof(m));
 	m.arch = KEYS_IMAGE_ARCH;
-	m.handoff = kind == 'r' ? KEYS_HANDOFF_VERSION : KEYS_IMAGE_NO_HANDOFF;
-	m.version = ver;
-	m.date = date;
+	m.handoff = r.handoff;
+	m.version = r.ver;
+	m.date = r.date;
 	if ((outlen = keys_image_sign(sk, &m, img, imglen, out,
 	    imglen + KEYS_IMAGE_PREFIX_LEN)) == 0) {
-		warnx("%s: could not sign", argv[optind]);
+		warnx("%s: could not sign", r.arg);
 		goto out;
 	}
 	/* What the loader will hold it to, before anything is written. */
-	if (keys_image_accept(pinned, out, outlen, m.handoff, &h) != 0 ||
-	    h.version != m.version || h.date != m.date) {
-		warnx("%s: signed image does not verify under pinned "
-		    "key", argv[optind]);
-		goto out;
-	}
-	if (release_write(dst, out, outlen) != 0)
+	if (release_accept(&r, out, outlen, r.arg) != 0 ||
+	    release_write(r.dst, out, outlen) != 0)
 		goto out;
 	printf("%s: %s, version " KEYS_IMAGE_VERSION_FMT ", signed by %s\n",
-	    dst, kind == 'r' ? "dom0 kernel" : kind == 'b' ? "boot stub" :
-	    "installer kernel",
-	    KEYS_IMAGE_VERSION_ARGS(ver), pub);
+	    r.dst, r.kind == 'r' ? "dom0 kernel" : r.kind == 'b' ?
+	    "boot stub" : "installer kernel", KEYS_IMAGE_VERSION_ARGS(r.ver),
+	    r.pub);
 	if (appliance_not_release())
-		printf("%s: key is not release's (not-a-release)\n",
-		    dst);
+		printf("%s: key is not release's (not-a-release)\n", r.dst);
 	rc = 0;
 out:
 	explicit_bzero(sk, sizeof(sk));
 	free(img);
 	free(out);
 	return (rc);
-usage:
-	release_usage();
-	return (2);
+}
+
+/*
+ * swmtool release verify: the image a signer sent back, held to what
+ * release sign makes of the kernel (-m): the kernel after the header byte
+ * for byte, then release sign's own checks.  0, or 1 said.
+ */
+static int
+release_verify(int argc, char **argv)
+{
+	struct release_req	 r;
+	uint8_t			*img = NULL, *sig = NULL;
+	size_t			 imglen, siglen;
+	int			 rc;
+
+	if ((rc = release_req(argc, argv, "rbiv:d:m:", &r)) != 0)
+		return (rc);
+	rc = 1;
+	if ((img = provision_read(AT_FDCWD, r.kernel, r.kernel, 1,
+	    RELEASE_PAYLOAD_MAX, &imglen)) == NULL ||
+	    (sig = provision_read(AT_FDCWD, r.arg, r.arg,
+	    KEYS_IMAGE_PREFIX_LEN + 1, RELEASE_PAYLOAD_MAX +
+	    KEYS_IMAGE_PREFIX_LEN, &siglen)) == NULL)
+		goto out;
+	if (siglen != imglen + KEYS_IMAGE_PREFIX_LEN ||
+	    memcmp(sig + KEYS_IMAGE_PREFIX_LEN, img, imglen) != 0) {
+		warnx("%s: not %s signed: another image", r.arg, r.kernel);
+		goto out;
+	}
+	if (release_pins(&r, img, imglen, r.kernel) != 0 ||
+	    release_accept(&r, sig, siglen, r.arg) != 0)
+		goto out;
+	rc = 0;
+out:
+	free(img);
+	free(sig);
+	return (rc);
 }
 
 int
@@ -277,6 +374,8 @@ cmd_release(int argc, char **argv)
 {
 	if (argc >= 2 && strcmp(argv[1], "sign") == 0)
 		return (release_sign(argc - 1, argv + 1));
+	if (argc >= 2 && strcmp(argv[1], "verify") == 0)
+		return (release_verify(argc - 1, argv + 1));
 	release_usage();
 	return (2);
 }

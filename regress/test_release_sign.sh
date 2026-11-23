@@ -22,7 +22,10 @@
 # Refused, exit 1, nothing written: the wrong passphrase, none given, a
 # public key that is not the one pinned for the kind, a secret key that is
 # not the public key's, a damaged key, a file that is not a key, a kernel
-# empty or too big, an output already there.  A misuse exits 2.
+# empty or too big, an output already there.  A misuse exits 2.  swmtool
+# release verify: the image signed, held to the kernel sent, the version
+# and date asked for, the kind's pinned key; another kernel, version or
+# date, the other kind's image and a changed signature refused.
 #
 # usage: sh test_release_sign.sh [swmtool-test]
 
@@ -33,7 +36,7 @@ SWMTOOL="${1:-$ROOT/build/regress/swmtool-test}"
 KEYS="$ROOT/regress/signify"
 
 . "$ROOT/regress/tally.sh"
-PLAN=33
+PLAN=41
 
 [ -x "$SWMTOOL" ] || skip "no swmtool-test (make -C regress swmtool-test)"
 
@@ -184,5 +187,44 @@ misuse "an option twice" -r $R -v 1 -v 2 -d 0 -o "$WORK/no" \
 misuse "no kernel" -r $R -v 1 -d 0 -o "$WORK/no"
 misuse "two kernels" -r $R -v 1 -d 0 -o "$WORK/no" "$WORK/kernel" \
     "$WORK/kernel"
+
+# swmtool release verify: what a signer sent back, held to the kernel
+# sent, the version and date asked for, and the pinned key of the kind.
+ver() {
+	"$SWMTOOL" release verify "$@" 2>&1
+}
+out=$(ver -r -v 7 -d 1700000000 -m "$WORK/kernel" "$WORK/dom0")
+[ $? -eq 0 ] && pass "verify: the dom0 kernel (exit 0)" ||
+    fail "verify: the dom0 kernel" "$out"
+out=$(ver -i -v 1 -d 0 -m "$WORK/kernel" "$WORK/inst")
+[ $? -eq 0 ] && pass "verify: the installer kernel (exit 0)" ||
+    fail "verify: the installer kernel" "$out"
+printf x >> "$WORK/kernel2" && cat "$WORK/kernel" >> "$WORK/kernel2"
+vrefused() {
+	_what=$1 _why=$2
+	shift 2
+	out=$(ver "$@")
+	_rc=$?
+	if [ $_rc -eq 1 ] && echo "$out" | grep -q "$_why"; then
+		pass "verify: $_what: refused (exit 1)"
+	else
+		fail "verify: $_what: exit $_rc" "$out"
+	fi
+}
+vrefused "another kernel than the one sent" "another image" \
+    -r -v 7 -d 1700000000 -m "$WORK/kernel2" "$WORK/dom0"
+vrefused "another version" "does not verify" \
+    -r -v 8 -d 1700000000 -m "$WORK/kernel" "$WORK/dom0"
+vrefused "another date" "does not verify" \
+    -r -v 7 -d 1700000001 -m "$WORK/kernel" "$WORK/dom0"
+vrefused "the installer's image as a dom0 kernel" "does not verify" \
+    -r -v 1 -d 0 -m "$WORK/kernel" "$WORK/inst"
+cp "$WORK/dom0" "$WORK/bad"
+printf '\377' | dd of="$WORK/bad" bs=1 seek=3 conv=notrunc 2>/dev/null
+vrefused "a signature changed" "does not verify" \
+    -r -v 7 -d 1700000000 -m "$WORK/kernel" "$WORK/bad"
+out=$(ver -r -v 7 -d 1700000000 "$WORK/dom0")
+[ $? -eq 2 ] && pass "verify: no -m: a misuse (exit 2)" ||
+    fail "verify: no -m" "$out"
 
 tally_done
