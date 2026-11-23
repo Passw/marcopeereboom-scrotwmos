@@ -37,10 +37,15 @@
 # LD_PRELOAD off: spectrwm's libswmhack must not ride into the build.
 # The make in the root takes its jobs from this make's jobserver, not
 # its own -j(nproc) beside the kernels': its fifo is bound in at its own
-# path, and the build's group may read and write it.  The fifo is this
-# make's, gone when it ends; a build in another root may still use it,
-# so its group is not put back.  At worst a build there takes or adds
-# tokens: this make's job count, never a file.
+# path, and the build's group may read and write it.  This shell holds
+# it open, both ends, until the build ends: the make in the root opens
+# it at its start, and a fifo's open waits for its other end, which a
+# make that died no longer holds -- the build would wait there forever,
+# the root's lock held.  So a build whose make died still runs to its
+# end, on its own job, and frees the lock.  The fifo is this make's,
+# gone when it ends; a build in another root may still use it, so its
+# group is not put back.  At worst a build there takes or adds tokens:
+# this make's job count, never a file.
 BUILD_UID = 400000
 root_chroot = mkdir -p $(DLCACHE) && \
 	sudo -n env TREE_LEVEL='$(TREE_LEVEL)' MAKEFLAGS='$(filter -j% \
@@ -71,12 +76,13 @@ root_chroot = mkdir -p $(DLCACHE) && \
 		chgrp $(BUILD_UID) "$$fifo"; chmod 0660 "$$fifo"; \
 		: > "$$1$$fifo"; \
 		mount --bind "$$fifo" "$$1$$fifo"; \
-		mounted="$$1$$fifo $$mounted" ;; esac; \
+		mounted="$$1$$fifo $$mounted"; \
+		exec 8<> "$$fifo" ;; esac; \
 	install -d "$$1$$4"; \
 	chown -R -h $(BUILD_UID):$(BUILD_UID) "$$1$$4"; \
 	chroot --userspec=$(BUILD_UID):$(BUILD_UID) \
 	    --groups=$(BUILD_UID) "$$1" /bin/sh -euc "unset LD_PRELOAD; \
-	    export HOME=/tmp; cd /scrotwmos; $$3"' \
+	    export HOME=/tmp; cd /scrotwmos; $$3" 8>&-' \
 	sh $(1) $(CURDIR) '$(2)' $(3) $(DLCACHE)
 
 # The Makefile's root_build runs this, ROOT_DIR, ROOT_CMD and ROOT_TBD
