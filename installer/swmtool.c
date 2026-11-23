@@ -680,18 +680,16 @@ survey_sys_ok(void)
 }
 
 /*
- * swmtool keyboard LAYOUT | -p PLAN | -b: the console's keys in a layout
- * the boot reads, by kbd's map for it (answer_console): LAYOUT, PLAN's
- * keyboard (the answer parse's, as install reads it), or the installed
- * box's, the layout its keys.wrap names (upgrade_layout).  The stick
- * asks it first, the box's for an update: every later answer, a
- * password too, is typed in it.
+ * swmtool keyboard LAYOUT | -p PLAN: the console's keys in a layout the
+ * boot reads, by kbd's map for it (answer_console): LAYOUT, or PLAN's
+ * keyboard (the answer parse's, as install reads it).  The stick asks it
+ * first: every later answer, a password too, is typed in it.  An update
+ * puts the box's on the console itself (console_on).
  */
 static int
 cmd_keyboard(int argc, char **argv)
 {
 	struct install_answer	 ans;
-	char			 mine[KEYS_LAYOUT_NAME_MAX + 1];
 	const char		*m = NULL;
 
 	if (argc == 3 && strcmp(argv[1], "-p") == 0) {
@@ -699,16 +697,11 @@ cmd_keyboard(int argc, char **argv)
 			return (1);
 		m = answer_console(ans.keyboard);
 		answer_free(&ans);
-	} else if (argc == 2 && strcmp(argv[1], "-b") == 0) {
-		if (upgrade_layout(mine) != 0)
-			return (1);
-		printf("keyboard: %s, the box's\n", mine);
-		m = answer_console(mine);
 	} else if (argc == 2)
 		m = answer_console(argv[1]);
 	if (m == NULL) {
-		fprintf(stderr, "usage: swmtool keyboard LAYOUT | -p PLAN | "
-		    "-b (a layout the boot reads)\n");
+		fprintf(stderr, "usage: swmtool keyboard LAYOUT | -p PLAN "
+		    "(a layout the boot reads)\n");
 		return (2);
 	}
 	execlp("loadkeys", "loadkeys", "-q", m, (char *)NULL);
@@ -1069,7 +1062,7 @@ help(void)
 	    "  firmware scan|refresh     firmware this machine needs; "
 	    "fetch it\n"
 	    "  survey [--json]           what this machine has\n"
-	    "  keyboard LAYOUT|-p|-b     console's keys: LAYOUT, plan's, box's\n"
+	    "  keyboard LAYOUT|-p PLAN   console's keys: LAYOUT or the plan's\n"
 	    "  plan [-B base] [-K kbd]   install's questions, answers "
 	    "plan\n"
 	    "  install PLAN              lay down what PLAN describes\n"

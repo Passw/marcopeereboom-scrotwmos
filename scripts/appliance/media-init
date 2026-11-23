@@ -1017,10 +1017,7 @@ while :; do
 		esac
 	fi
 	if [ "$_rc" = 0 ] && [ "$TASK" = update ]; then
-		# The box's passwords as its keys.wrap holds them: its layout
-		# (none: US), whatever the stick was asked.
-		swmtool keyboard -b < "$TTY" > "$TTY" 2>> "$LOG" ||
-		    say "KEYBOARD: box's not read: as asked"
+		# swmtool update asks the box's passwords in its layout.
 		update_now
 		chvt 1 2>/dev/null
 		banner short

@@ -444,12 +444,6 @@ struct upgrade_passwd_in {
 int	upgrade_passwd(int espfd, const struct upgrade_passwd_in *in);
 /* `swmtool passwd ...': a world password changed, run in rescue. */
 int	cmd_passwd(int argc, char **argv);
-/*
- * The layout the installed box's keys.wrap names, its credentials typed
- * in (none: "us"), into name: its ESP found and mounted as every command
- * of the box finds it.  0, or -1 said.
- */
-int	upgrade_layout(char name[KEYS_LAYOUT_NAME_MAX + 1]);
 /* swmtool firmware: the machine's firmware scanned, or a world refreshed. */
 int	cmd_firmware(int argc, char **argv);
 /* swmtool totp: dom0's TOTP codes on or off, from the install stick. */

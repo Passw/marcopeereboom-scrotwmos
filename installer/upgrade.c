@@ -107,6 +107,7 @@
 #include <linux/fs.h>		/* FICLONE: a point's clone */
 #include <linux/fiemap.h>
 #include <linux/if_tun.h>	/* swmtool place's tap */
+#include <linux/kd.h>		/* KDGKBTYPE: a VT's keys */
 #include <net/if.h>
 
 #include <arpa/inet.h>
@@ -1788,6 +1789,53 @@ upgrade_creds(int espfd, const char *file, struct upgrade_in *in,
 	}
 }
 
+/*
+ * upgrade_mounted's fn: the console's keys in the layout the box's
+ * keys.wrap names (US for none), dom0's, or byol's when arg points to a
+ * non-zero int, before the box's passwords are asked on it: the stick's
+ * console may be in another.  A terminal that is not a VT has keys of its
+ * own.  0, or -1 said: a password typed in another layout would not open.
+ */
+static int
+console_on(int espfd, void *arg)
+{
+	struct keys_wrap	 kw;
+	struct step		 s;
+	char			 layout[KEYS_LAYOUT_NAME_MAX + 1], type;
+	char			 lk[] = "loadkeys", q[] = "-q", map[64];
+	char			*argv[] = { lk, q, map, NULL };
+	const char		*m;
+	int			 d = espfd, r;
+
+	if (ioctl(STDIN_FILENO, KDGKBTYPE, &type) != 0)
+		return (0);
+	if (*(int *)arg && (d = openat(espfd, KEYS_BYOL_DIR, O_RDONLY |
+	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		warn(KEYS_BYOL_DIR);
+		return (-1);
+	}
+	r = provision_wrap_read(d, "keyboard", &kw);
+	if (d != espfd)
+		(void)close(d);
+	if (r != 0)
+		return (-1);
+	(void)strlcpy(layout, kw.layout[0] != '\0' ? kw.layout : "us",
+	    sizeof(layout));
+	explicit_bzero(&kw, sizeof(kw));
+	if ((m = answer_console(layout)) == NULL ||
+	    strlcpy(map, m, sizeof(map)) >= sizeof(map)) {
+		warnx("keyboard: %s: not a layout the boot reads", layout);
+		return (-1);
+	}
+	memset(&s, 0, sizeof(s));
+	s.argv = argv;
+	if (run_cmd(&s, NULL) != 0) {
+		warnx("keyboard: %s: not loaded; nothing asked", layout);
+		return (-1);
+	}
+	return (0);
+}
+
 /* upgrade_creds, upgrade_mounted's fn: its exit into rc. */
 struct creds_ask {
 	const char		*file;
@@ -2276,6 +2324,7 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	char			 espat[PATH_MAX];
 	int			 rc = INSTALL_EXIT_UNWRITTEN, closed = 1;
 	int			 refused = 0, sealed = 0;
+	int			 byol = 1;
 
 	memset(&b, 0, sizeof(b));
 	memset(&open, 0, sizeof(open));
@@ -2298,6 +2347,9 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	if (byol_root_of(esp, b.luks, root, sizeof(root)) != 0)
 		goto out;
 	(void)fflush(stdout);
+	if (passfile == NULL && upgrade_mounted(esp, efi, console_on,
+	    &byol) != 0)
+		goto out;
 	/* Asked: a wrong one asked again, before anything opens. */
 	if ((rc = byol_pass(passfile, root, b.tpm, &pass, &plen)) != 0)
 		goto out;
@@ -2584,6 +2636,7 @@ cmd_upgrade(int argc, char **argv)
 	size_t			 plen[UPGRADE_SLOTS] = { 0, 0 };
 	size_t			 len;
 	int			 i, s, r, rc = INSTALL_EXIT_UNWRITTEN, test;
+	int			 byol = 0;
 	/* swmtool update: update-boot's, then update-root's, asked once. */
 	int			 roots = strcmp(argv[0], "update") == 0;
 
@@ -2673,6 +2726,9 @@ cmd_upgrade(int argc, char **argv)
 			goto out;
 		repo = asked;
 	}
+	if (passfile == NULL && upgrade_mounted(esp, efi, console_on,
+	    &byol) != 0)
+		goto out;
 	/*
 	 * B's username left empty: A alone (the decoy, rescue, or A).
 	 * update's: both slots' checked before swmdata opens, a wrong one
@@ -3004,33 +3060,6 @@ static int
 passwd_on(int espfd, void *arg)
 {
 	return (upgrade_passwd(espfd, arg));
-}
-
-/* keys.wrap's layout at espfd into arg, "us" for none.  0, or -1. */
-static int
-layout_on(int espfd, void *arg)
-{
-	struct keys_wrap	kw;
-	char		*name = arg;
-
-	if (provision_wrap_read(espfd, "keyboard", &kw) != 0)
-		return (-1);
-	(void)strlcpy(name, kw.layout[0] != '\0' ? kw.layout : "us",
-	    KEYS_LAYOUT_NAME_MAX + 1);
-	explicit_bzero(&kw, sizeof(kw));
-	return (0);
-}
-
-int
-upgrade_layout(char name[KEYS_LAYOUT_NAME_MAX + 1])
-{
-	char		 dev[UPGRADE_DEV_MAX];
-	const char	*esp, *efi;
-
-	if (as_root("keyboard", "it mounts ESP") != 0 ||
-	    (esp = esp_of("keyboard", NULL, dev, &efi)) == NULL)
-		return (-1);
-	return (upgrade_mounted(esp, efi, layout_on, name));
 }
 
 int
@@ -8494,7 +8523,7 @@ byol_session(const char *esp, const char *efi, const char *passfile,
 	char			*map = NULL, *dm = NULL, *pass = NULL;
 	size_t			 plen = 0;
 	struct byol_look	 lk;
-	int			 rc = 1;
+	int			 rc = 1, byol = 1;
 
 	memset(&lk, 0, sizeof(lk));
 	memset(&b, 0, sizeof(b));
@@ -8535,6 +8564,9 @@ byol_session(const char *esp, const char *efi, const char *passfile,
 	if (byol_root_of(esp, lk.luks, root, sizeof(root)) != 0)
 		goto out;
 	(void)fflush(stdout);
+	if (passfile == NULL && upgrade_mounted(esp, efi, console_on,
+	    &byol) != 0)
+		goto out;
 	/* Asked: a wrong one asked again, before anything opens. */
 	if ((rc = byol_pass(passfile, root, lk.tpm, &pass, &plen)) != 0)
 		goto out;
