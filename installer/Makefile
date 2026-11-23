@@ -136,7 +136,8 @@ include ../mk/bsd.prog.mk
 $(PROG_FILE): | $(PROGDIR)
 $(B)/net_dhcp.o: CFLAGS += -DSWM_DOM0_DHCP
 $(APP_OBJ): CFLAGS += $(KEY_CFLAGS)
-$(APP_OBJ): appliance.c $(PROG_FILE).release $(MKDEPS) | $(PROGDIR)
+$(APP_OBJ): appliance.c $(call value_file,$(PROG_FILE).release,RELEASE_STAMP) \
+    $(MKDEPS) | $(PROGDIR)
 	$(cmd_cc)
 cmd_cc_sig = $(CC) $(SIGVCFLAGS) -MMD -MP -c -o $@ $<
 $(B)/sig_%.o: $(SIGDIR)/%.c $(MKDEPS) | $(B)
@@ -237,13 +238,6 @@ $(FWMAP_OBJ): $(FWMAP_C) firmware.h $(MKDEPS) | $(PROGDIR)
 # (regress's swmtool-test and swmtool-nokey under -j) each making it again
 # raced on its objects.
 
-# The key built in: the stamp holds the keys themselves (release.mk), so a
-# change of RELEASE_KEY, or of a key under the same name, rebuilds swmtool.
-$(PROG_FILE).release: release-stamp | $(PROGDIR)
-	@$(RELEASE_STAMP_CMD)
-release-stamp:
-
 $(PROGDIR):
 	mkdir -p $@
 
-.PHONY: release-stamp

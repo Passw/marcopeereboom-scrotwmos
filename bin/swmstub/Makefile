@@ -189,7 +189,8 @@ $(WATCHDOG): $(B)/watchdog.o $(B)/esp.o $(B)/rt.o $(MKDEPS) | $(B)
 # with its loader's key, made again when the key does (release.key).
 $(B)/key-release.o: CFLAGS += $(STUB_KEY)
 $(B)/key-installer.o: CFLAGS += $(INSTALL_KEY)
-$(B)/key-release.o $(B)/key-installer.o: key.c $(B)/release.key $(MKDEPS) | $(B)
+$(B)/key-release.o $(B)/key-installer.o: key.c \
+    $(call value_file,$(B)/release.key,RELEASE_STAMP) $(MKDEPS) | $(B)
 	$(cmd_cc)
 
 # libkeys' own code.  secretbox.o: the boot blob's secretbox and the
@@ -239,11 +240,4 @@ $(B)/bcrypt_pbkdf.o: VEND_CFLAGS += \
 $(VEND_OBJS): $(B)/%.o: $(TOP)/lib/libkeys/VENDOR/%.c $(MKDEPS) | $(B)
 	$(cmd_cc)
 
-# The keys built in: the stamp holds the keys themselves (release.mk), so a
-# change of RELEASE_KEY, or of a key under the same name, rebuilds the key
-# objects.
-$(B)/release.key: release-stamp | $(B)
-	@$(RELEASE_STAMP_CMD)
-release-stamp:
-
-.PHONY: payload release-stamp
+.PHONY: payload

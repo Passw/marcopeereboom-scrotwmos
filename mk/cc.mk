@@ -68,13 +68,21 @@ MKDEPS = $(firstword $(MAKEFILE_LIST)) $(TOP)/mk/cc.mk \
 	$(call value_file,$(or $(B),$(BUILDDIR))/.cc,CC_LEVEL)
 CC_LEVEL = $(CC) $(TREE_LEVEL)
 # A value a build takes from a variable, not a file (a flag on the
-# command line, the commit): $(call value_file,FILE,VAR) is FILE, written
-# as make reads the Makefiles when it does not hold VAR's value, so a
-# target that names it is made again when the value changes, and only
-# then.  make -n sees it so.
+# command line, the commit): $(call value_file,FILE,VAR) is FILE, a target
+# of its own, written when a goal needs it and it does not hold VAR's
+# value, so a target that names it is made again when the value changes,
+# and only then.  A make that needs no FILE does not write it: a make of
+# other flags leaves it as the last make that needed it.  Its recipe is a
+# make function, no shell; make -n writes it too.  The rule is made once
+# for each FILE, and is never the default goal.
 value_eq = $(and $(findstring x$(1)x,x$(2)x),$(findstring x$(2)x,x$(1)x))
-value_file = $(if $(and $(wildcard $(1)),$(call value_eq,$(file <$(1)),$($(2)))),,$(shell \
-	mkdir -p $(dir $(1)))$(file >$(1),$($(2))))$(1)
+define value_rule
+$(1): FORCE
+	@$$(if $$(and $$(wildcard $$@),$$(call value_eq,$$(file <$$@),$$($(2)))),,$$(shell mkdir -p $$(@D))$$(file >$$@,$$($(2))))
+endef
+value_file = $(if $(value_of_$(1)),,$(eval value_of_$(1) := $(2))$(eval \
+	value_dg := $$(.DEFAULT_GOAL))$(eval $(call value_rule,$(1),$(2)))$(eval \
+	.DEFAULT_GOAL := $$(value_dg)))$(1)
 .PHONY: FORCE
 FORCE:
 .DEFAULT_GOAL := $(filter-out FORCE,$(.DEFAULT_GOAL))

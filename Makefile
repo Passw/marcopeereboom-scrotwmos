@@ -744,14 +744,6 @@ cmd_mkkeymap = mkdir -p $(@D) && $(CC) $(TREE_LEVEL) $(TREE_CFLAGS) -o $@ $< \
 	"needed)" >&2; exit 1; }
 $(KOUT)/mkkeymap: regress/mkkeymap.c lib/libkeys/keys_layout.h $(MKDEPS)
 	$(cmd_mkkeymap)
-$(KOUT)/keymap-layout: kernel-layout
-	@case '$(SWM_KEYMAP_LAYOUT)' in '' | *[!a-z0-9_-]*) echo "kernel:" \
-	    "SWM_KEYMAP_LAYOUT '$(SWM_KEYMAP_LAYOUT)' is not a layout" >&2; \
-	    exit 1 ;; esac
-	@mkdir -p $(@D)
-	@printf '%s\n' '$(SWM_KEYMAP_LAYOUT)' | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' '$(SWM_KEYMAP_LAYOUT)' > $@
-kernel-layout:
 
 # A flavor's config, by its inputs' times: the base, its fragments, the
 # check, and a value file (mk/cc.mk) of the fragments' names and the
@@ -1870,12 +1862,8 @@ GPUFW_XBPS = $(GPUFW_DIR)/nvidia-firmware-$(NVVER).xbps
 GPUFW_FAMS = ga10x tu10x
 gpufw_cpio = gpu-fw-$(1)-$(NVVER).cpio.zst
 GPUFW_CPIO = $(call gpufw_cpio,ga10x)
-$(GPUFW_DIR)/mirror: gpu-fw-stamp
-	@mkdir -p $(@D)
-	@printf '%s\n' '$(MIRROR)' | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' '$(MIRROR)' > $@
-gpu-fw-stamp:
-$(GPUFW_XBPS): $(GPUFW_DIR)/mirror kernel/nvidia/upstream
+$(GPUFW_XBPS): $(call value_file,$(GPUFW_DIR)/mirror,MIRROR) \
+    kernel/nvidia/upstream
 	rm -rf $(GPUFW_DIR)/root $(GPUFW_DIR)/pkgs
 	install -d $(GPUFW_DIR)/root/var/db/xbps/keys
 	cp /var/db/xbps/keys/*.plist $(GPUFW_DIR)/root/var/db/xbps/keys/
@@ -1957,7 +1945,7 @@ $(KOUT)/.indexed-gpu-fw: $(GPUFW_XBPS) $(GPUFW_DIR)/scrotwmd \
 	touch $@
 
 gpu-fw: $(KOUT)/.indexed-gpu-fw
-.PHONY: gpu-fw gpu-fw-stamp
+.PHONY: gpu-fw
 
 # The rendering-only archive of the measure (doc/design-vfio-copyout.md,
 # "The measure"): the gpu-fw archive with the compositor's test build that
@@ -2175,7 +2163,10 @@ MUSL_MALLOC = __libc_malloc_impl|__libc_malloc|__simple_malloc|__malloc_context
 DOM0_SRCS := Makefile mk/cc.mk $(shell find bin/swm-wl lib vmm -type f \( \
 	-name '*.[ch]' -o -name Makefile -o -name '*.xml' -o -name '*.data' \
 	-o -name '*.mk' \))
-DOM0_STAMP = $(BUILDDIR)/dom0-flags
+ifneq ($(filter-out 0 1,$(DOM0_DHCP))$(filter-out 1,$(words $(DOM0_DHCP))),)
+$(error DOM0_DHCP is 0 or 1)
+endif
+DOM0_STAMP = $(call value_file,$(BUILDDIR)/dom0-flags,DOM0_DHCP)
 # In the chroot: dom0_libs, the tree's libraries but libsession (its
 # monitor archive too); dom0_wl <tree> <1 for the TEST build>, libsession
 # and swm-wl in <tree>.  The TEST tree's other libraries, libtt among
@@ -2209,14 +2200,6 @@ dom0_static = f=$(1); \
 	    "static (INTERP $$i, DT_NEEDED $$n)" >&2; exit 1; }; \
 	! readelf -lW $$f | grep -E 'LOAD|GNU_STACK' | grep -q RWE || \
 	    { echo "$(2) has a W+X segment" >&2; exit 1; }
-
-$(DOM0_STAMP): dom0-stamp
-	@case '$(DOM0_DHCP)' in 0|1) ;; *) \
-	    echo "DOM0_DHCP is 0 or 1" >&2; exit 1 ;; esac
-	@mkdir -p $(BUILDDIR)
-	@printf '%s\n' '$(DOM0_DHCP)' | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' '$(DOM0_DHCP)' > $@
-dom0-stamp:
 
 # B1 (doc/design-gfx-all-vm.md, "The measure"): a dom0 binary, $(1), named
 # $(2), holds none of Mesa's: iris, GBM, EGL, a Vulkan driver, the shader
@@ -2550,12 +2533,7 @@ PKG_KT = $(PKG_STAGE)/usr/local
 # named, not the host's) and kept; fetched again when the mirror changes.
 FONT_DIR = $(BUILDDIR)/pkg-font
 FONT_XBPS = $(FONT_DIR)/terminus-font.xbps
-$(FONT_DIR)/mirror: pkg-font-stamp
-	@mkdir -p $(@D)
-	@printf '%s\n' '$(MIRROR)' | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' '$(MIRROR)' > $@
-pkg-font-stamp:
-$(FONT_XBPS): $(FONT_DIR)/mirror
+$(FONT_XBPS): $(call value_file,$(FONT_DIR)/mirror,MIRROR)
 	rm -rf $(FONT_DIR)/root $(FONT_DIR)/pkgs
 	install -d $(FONT_DIR)/root/var/db/xbps/keys
 	cp /var/db/xbps/keys/*.plist $(FONT_DIR)/root/var/db/xbps/keys/
@@ -2573,11 +2551,7 @@ PKG_DESC = scrotwmos dom0 (fully-static swm-wl, swm-vmm and vmm-gfx, \
 # one taken, so a change of key to or from test packs, and reads the
 # package for a test build (no_test_build), again.
 PKG_WL = $(if $(filter test,$(RELEASE_KEY)),$(MUSL_WL_TEST),$(MUSL_WL))
-PKG_DOM0_STAMP = $(BUILDDIR)/pkg-dom0
-$(PKG_DOM0_STAMP): dom0-stamp
-	@mkdir -p $(BUILDDIR)
-	@printf '%s\n' '$(PKG_WL)' | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' '$(PKG_WL)' > $@
+PKG_DOM0_STAMP = $(call value_file,$(BUILDDIR)/pkg-dom0,PKG_WL)
 
 $(PKG_STAMP): $(PKG_WL) $(MUSL_VMM) $(PKG_DOM0_STAMP) $(MUSL_GFX) \
     $(FONT_XBPS) kernel/TREE $(KPIN) \
@@ -2630,8 +2604,11 @@ pkg: $(PKG_STAMP)
 # The archive has no entry for an empty directory (xbps names one in
 # files.plist's dirs), so the mount points are made here, the kernel
 # store's usr/local/build/ among them.
-$(KOUT)/dom0root.done: $(PKG_STAMP) $(KOUT)/mkkeymap $(KOUT)/keymap-layout \
-    mk/dom0-payload.mk
+$(KOUT)/dom0root.done: $(PKG_STAMP) $(KOUT)/mkkeymap mk/dom0-payload.mk \
+    $(call value_file,$(KOUT)/keymap-layout,SWM_KEYMAP_LAYOUT)
+	@case '$(SWM_KEYMAP_LAYOUT)' in '' | *[!a-z0-9_-]*) echo "kernel:" \
+	    "SWM_KEYMAP_LAYOUT '$(SWM_KEYMAP_LAYOUT)' is not a layout" >&2; \
+	    exit 1 ;; esac
 	rm -f $@
 	r=$(KOUT)/dom0root; rm -rf $$r && mkdir -p $$r && \
 	pkg=$$(ls $(PKGREPO)/scrotwmos-*.$(MUSL_ARCH).xbps | head -1) && \
@@ -2744,16 +2721,13 @@ endif
 endif
 endif
 
-$(MEDIA_DIR)/live-pkgs: media-stamps
-	@mkdir -p $(@D)
-	@printf '%s\n' '$(MIRROR) $(MEDIA_PKGS)' | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' '$(MIRROR) $(MEDIA_PKGS)' > $@
+LIVE_PKGS = $(MIRROR) $(MEDIA_PKGS)
 # The net VM's built-in drivers, the firmware pick's input: its config's,
 # so a relink for a new agent does not make the live system again.
 $(MEDIA_DIR)/netvm-modinfo: $(KOBJ)/netvm/.config | $(call KDONE,netvm)
 	@mkdir -p $(@D)
 	@cp $(KOBJ)/netvm/modules.builtin.modinfo $@
-$(LIVE)/.base: $(MEDIA_DIR)/live-pkgs $(MEDIA_DIR)/netvm-modinfo \
+$(LIVE)/.base: $(call value_file,$(MEDIA_DIR)/live-pkgs,LIVE_PKGS) $(MEDIA_DIR)/netvm-modinfo \
     mk/live-firmware.mk
 	@echo "install-media: the live system, from $(MIRROR)"
 	sudo -n rm -rf $(LIVE)
@@ -2784,14 +2758,17 @@ $(LIVE)/.base: $(MEDIA_DIR)/live-pkgs $(MEDIA_DIR)/netvm-modinfo \
 # What the media is, and its key: by it swmtool plan knows it runs on the
 # media, and media-init says TEST on its screen for the TEST keys, and NOT
 # A RELEASE for a key directory marked not-a-release (the nightly's).
-$(MEDIA_DIR)/media-key: media-stamps $(VERSION_FILE)
+MEDIA_NOTREL = $(if $(filter test,$(RELEASE_KEY)),,$(wildcard \
+	$(RELEASE_KEY)/not-a-release))
+MEDIA_KEY_LINE = $(MEDIA_NAME) $(MEDIA_NOTREL)
+$(MEDIA_DIR)/media-key: $(VERSION_FILE) \
+    $(call value_file,$(MEDIA_DIR)/.media-key,MEDIA_KEY_LINE)
 	@mkdir -p $(@D)
-	@{ printf 'key=%s\n' '$(MEDIA_NAME)'; [ "$(RELEASE_KEY)" = test ] || \
-	    [ ! -e "$(RELEASE_KEY)/not-a-release" ] || printf 'release=no\n'; \
+	@{ printf 'key=%s\n' '$(MEDIA_NAME)'; \
+	    $(if $(MEDIA_NOTREL),printf 'release=no\n';) \
 	    printf 'version=%s\nbuilt=%s\n' \
 	    '$(word 1,$(file <$(VERSION_FILE)))' \
-	    '$(word 2,$(file <$(VERSION_FILE)))'; } > $@.tmp && \
-	    { cmp -s $@.tmp $@ && rm -f $@.tmp || mv $@.tmp $@; }
+	    '$(word 2,$(file <$(VERSION_FILE)))'; } > $@
 
 # swmtool and its manuals (man swmtool, man swmtool-answer: mandoc as
 # man), the release (byol's tree and the worlds' repo with it), and
@@ -2867,13 +2844,12 @@ else
 $(KOBJ)/installer/arch/$(KARCH)/boot/$(KIMAGE): FORCE
 endif
 
-# Its header as the release's: release/VERSION and the commit's date.
-$(MEDIA_DIR)/media-sign: media-stamps
-	@mkdir -p $(@D)
-	@v="$$(cat release/VERSION) $$(git log -1 --format=%ct) $(abspath \
-	    $(RELEASE_KEY))"; printf '%s\n' "$$v" | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' "$$v" > $@
-$(MEDIA_DIR)/installer.signed: $(call KDONE,installer) $(MEDIA_DIR)/media-sign \
+# What a signing says besides the image: the version, the commit's date,
+# the key; the media's header as the release's.
+SIGN_LINE := $(file <release/VERSION) $(shell git log -1 --format=%ct) \
+	$(abspath $(RELEASE_KEY))
+$(MEDIA_DIR)/installer.signed: $(call KDONE,installer) \
+    $(call value_file,$(MEDIA_DIR)/media-sign,SIGN_LINE) \
     | $(if $(filter test,$(RELEASE_KEY)),$(MKKEYS_BIN),$(SWMTOOL_STATIC))
 	rm -f $@
 	v=$$(cut -d' ' -f1 $(MEDIA_DIR)/media-sign); \
@@ -3048,7 +3024,6 @@ $(MEDIA_SIG): $(MEDIA_OUT) $(MEDIA_MANIFEST) $(MANIFEST_PUB)
 	    "the one sent" >&2; rm -f $@.list $@.got $@.tmp; exit 1; }
 	rm -f $@.list $@.got
 	mv $@.tmp $@
-media-stamps:
 
 # The release directory the installer lays an appliance down from
 # (installer/appliance.h), in RELEASE_OUT:
@@ -3146,11 +3121,9 @@ $(REL)/swmstub.efi: $(STUB_EFI)
 # The stub's table of them (lib/libkeys/keys_layout_tab.h, committed: the
 # stub and libkeys build with no xkb) must be this compile's, or a
 # password is read at the boot as these keymaps do not type it.
-# Made each run, kept when the files are the same: the stamp moves only
-# when a layout does, so the media is not made again for nothing.
 SWM_KEYMAPS ?= us gb de fr es it nl pt se no dk fi be ch br
 $(REL)/keymaps/.made: $(KOUT)/mkkeymap lib/libkeys/keys_layout_tab.h \
-    release-stamps
+    $(call value_file,$(REL)/.keymaps,SWM_KEYMAPS)
 	@for l in $(SWM_KEYMAPS); do \
 	    case $$l in '' | *[!a-z0-9_-]*) echo "release: '$$l' is not" \
 	    "a layout" >&2; exit 1 ;; esac; done
@@ -3165,23 +3138,17 @@ $(REL)/keymaps/.made: $(KOUT)/mkkeymap lib/libkeys/keys_layout_tab.h \
 	    $(KOUT)/mkkeymap $$l > $(@D).tmp/$$l.xkb && \
 	    [ -s $(@D).tmp/$$l.xkb ] || \
 	    { echo "release: mkkeymap $$l failed" >&2; exit 1; }; done
-	@if [ -e $@ ] && diff -r -x .made $(@D) $(@D).tmp > /dev/null; then \
-	    rm -rf $(@D).tmp; else rm -rf $(@D) && mv $(@D).tmp $(@D) && \
-	    touch $@; fi
-# What a signing says besides the image: the version, the commit's date,
-# the key.
-$(REL)/.sign: release-stamps
-	@mkdir -p $(@D)
-	@v="$$(cat release/VERSION) $$(git log -1 --format=%ct) $(abspath \
-	    $(RELEASE_KEY))"; printf '%s\n' "$$v" | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' "$$v" > $@
-$(REL)/dom0.signed: $(call KBLOB,host) $(REL)/.sign | $(RELEASE_SIGNER)
+	rm -rf $(@D) && mv $(@D).tmp $(@D) && touch $@
+# What a signing says besides the image (SIGN_LINE, above).
+$(REL)/dom0.signed: $(call KBLOB,host) \
+    $(call value_file,$(REL)/.sign,SIGN_LINE) | $(RELEASE_SIGNER)
 	rm -f $@
 	$(call release_sign,$$(cut -d' ' -f1 $(REL)/.sign),$$(cut -d' ' -f2 \
 	    $(REL)/.sign),$<,r,dom0.signed)
 # The stub signed as the release's: the same version and date as
 # dom0.signed, which swmtool update-boot holds the two to.
-$(REL)/swmstub.signed: $(STUB_EFI) $(REL)/.sign | $(RELEASE_SIGNER)
+$(REL)/swmstub.signed: $(STUB_EFI) $(call value_file,$(REL)/.sign,SIGN_LINE) \
+    | $(RELEASE_SIGNER)
 	rm -f $@
 	$(call release_sign,$$(cut -d' ' -f1 $(REL)/.sign),$$(cut -d' ' -f2 \
 	    $(REL)/.sign),$<,b,swmstub.signed)
@@ -3231,17 +3198,14 @@ $(REL)/kernels/index.sig: $(VM_KDONE) $(KVERIFY_SRCS) $(KPIN) | \
 	mv $(REL)/kernels.new $(REL)/kernels
 # The worlds' repo: the agent and the static swmtool, versioned by the
 # commit count and SWM_PKG_REV.
-$(REL)/.repo: release-stamps
-	@mkdir -p $(@D)
-	@c=$$(git rev-list --count HEAD) && [ -n "$$c" ] || { echo "release:" \
-	    "no commit count from git: no version for the worlds' repo" >&2; \
-	    exit 1; }; v="$$c $(or $(SWM_PKG_REV),1)"; \
-	    printf '%s\n' "$$v" | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' "$$v" > $@
+REPO_LINE := $(shell git rev-list --count HEAD 2>/dev/null) \
+	$(or $(SWM_PKG_REV),1)
 $(REL)/repo/$(WORLD_ARCH)-repodata: mk/world-repo.mk \
-    $(BUILDDIR)/agent/scrotwmd $(SWMTOOL_STATIC) $(REL)/.repo
+    $(BUILDDIR)/agent/scrotwmd $(SWMTOOL_STATIC) \
+    $(call value_file,$(REL)/.repo,REPO_LINE)
+	@[ $(words $(REPO_LINE)) -eq 2 ] || { echo "release: no commit" \
+	    "count from git: no version for the worlds' repo" >&2; exit 1; }
 	$(call world_repo,$(@D),$(word 2,$^),$(word 3,$^),$(word 4,$^))
-release-stamps:
 
 # A machine slot: $(1) run holding one of the box's PROOF_SLOTS, a lock
 # file each, by default as many as its memory holds machines of 6 GiB
@@ -3417,4 +3381,4 @@ guestrd: $(if $(GUESTRD_AGENT),,$(BUILDDIR)/agent/scrotwmd)
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout vmm stub musl-root root-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-vm-switch-nics check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libtt libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool ttd tt swm-exchange clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files media-stamps release-files release-stamps pkg-font-stamp swm-tt
+.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists vmm stub musl-root root-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-vm-switch-nics check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libtt libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool ttd tt swm-exchange clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files release-files swm-tt

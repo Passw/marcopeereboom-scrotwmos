@@ -131,14 +131,8 @@ endif
 endif
 
 # A build rebuilds what bakes a key in when a key changes, and only then:
-# its stamp file, beside the product, holds RELEASE_KEY and both keys as
-# given, and is rewritten only when they differ -- a key rotated under the
-# same name rebuilds too.  An includer gives the stamp a rule of its own, forced
-# every run (a phony prerequisite), with this recipe, and makes what bakes
-# the key in depend on it:
-#   $(STAMP): release-stamp
-#   	@$(RELEASE_STAMP_CMD)
-#   release-stamp:         (and .PHONY: release-stamp)
+# what bakes it in names a value file (mk/cc.mk) of RELEASE_KEY and both
+# keys as given, so a key rotated under the same name rebuilds too:
+#   $(OBJ): $(call value_file,$(STAMP),RELEASE_STAMP)
 RELEASE_STAMP = $(RELEASE_KEY) $(RELEASE_PK) $(INSTALLER_PK) \
     $(RELEASE_PK_NOTREL)
-RELEASE_STAMP_CMD = printf '%s\n' '$(RELEASE_STAMP)' | cmp -s - $@ 2>/dev/null || printf '%s\n' '$(RELEASE_STAMP)' > $@
