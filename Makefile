@@ -754,24 +754,16 @@ $(KOUT)/keymap-layout: kernel-layout
 	    printf '%s\n' '$(SWM_KEYMAP_LAYOUT)' > $@
 kernel-layout:
 
-# A flavor's config inputs, by content: the base, its fragments, the
-# check and the initramfs lines, so a fragment put back with its old mtime
-# still remakes the config, and a checkout's new mtimes on unchanged files
-# do not (a cached build tree stays built).
-$(KOBJ)/%/inputs: kernel-inputs
-	@[ -e $(@D) ] || [ ! -d $(call kcache_obj,$*) ] || \
-	    { mkdir -p $(KOBJ) && \
-	    cp -a --reflink=auto $(call kcache_obj,$*) $(@D).seed && \
-	    mv -T $(@D).seed $(@D) && \
-	    echo "kernel: $* from $(call kcache_obj,$*)"; }
-	@mkdir -p $(@D)
-	@{ cat $(KBASE) $(call kfrag,$*) $(call karch,$*) $(call kover,$*) \
-	    mk/kconfig.mk; printf 'CONFIG_INITRAMFS_SOURCE="$(call kisrc,$*)"\nCONFIG_INITRAMFS_ROOT_UID=$(call kiuid,$*)\nCONFIG_INITRAMFS_ROOT_GID=$(call kigid,$*)\n'; \
-	    } | sha256sum | cmp -s - $@ 2>/dev/null || \
-	    { cat $(KBASE) $(call kfrag,$*) $(call karch,$*) $(call kover,$*) \
-	    mk/kconfig.mk; printf 'CONFIG_INITRAMFS_SOURCE="$(call kisrc,$*)"\nCONFIG_INITRAMFS_ROOT_UID=$(call kiuid,$*)\nCONFIG_INITRAMFS_ROOT_GID=$(call kigid,$*)\n'; \
-	    } | sha256sum > $@
-kernel-inputs:
+# A flavor's config, by its inputs' times: the base, its fragments, the
+# check, and a value file (mk/cc.mk) of the fragments' names and the
+# initramfs lines, so a KERNEL_FRAGMENT given or gone is a new config.
+KFLAVORS = guest-std netvm gfxvm screen ttvm host installer
+kilines = CONFIG_INITRAMFS_SOURCE="$(call kisrc,$(1))"\nCONFIG_INITRAMFS_ROOT_UID=$(call kiuid,$(1))\nCONFIG_INITRAMFS_ROOT_GID=$(call kigid,$(1))\n
+kfrags = $(call kfrag,$(1)) $(call karch,$(1)) $(call kover,$(1))
+$(foreach f,$(KFLAVORS),$(eval kcfg_$(f) = $(KBASE) $(call kfrags,$(f)) \
+	$(call kilines,$(f)))$(eval $(KOBJ)/$(f)/.config: $(KBASE) \
+	$(call kfrags,$(f)) mk/kconfig.mk \
+	$(call value_file,$(KOUT)/.config-$(f),kcfg_$(f))))
 
 # The config: the base, the fragments merged over it, the initramfs lines
 # last, olddefconfig, and every line the fragments state read back.  A
@@ -782,38 +774,39 @@ kernel-inputs:
 # with no modules takes it: a module not in the initramfs would be a
 # driver absent at boot.  What a stated module alone selects is a module
 # with it, carried beside it (guest-std's KMODS_DRM, above).
-$(KOBJ)/%/.config: $(KOBJ)/%/inputs $(KSRC)/Makefile | $(KBASE)
-	@[ -f $(call kfrag,$*) ] || { echo "kernel: no fragment at" \
-	    "$(call kfrag,$*)" >&2; exit 1; }
-	@[ -z "$(call kover,$*)" ] || [ -f "$(call kover,$*)" ] || \
-	    { echo "kernel: no overlay at $(call kover,$*)" >&2; exit 1; }
-	printf 'CONFIG_INITRAMFS_SOURCE="$(call kisrc,$*)"\nCONFIG_INITRAMFS_ROOT_UID=$(call kiuid,$*)\nCONFIG_INITRAMFS_ROOT_GID=$(call kigid,$*)\n' > $(@D)/local.fragment
+$(KOBJ)/%/.config: $(KSRC)/Makefile
+	@[ -e $(@D) ] || [ ! -d $(call kcache_obj,$*) ] || \
+	    { mkdir -p $(KOBJ) && \
+	    cp -a --reflink=auto $(call kcache_obj,$*) $(@D).seed && \
+	    mv -T $(@D).seed $(@D) && \
+	    echo "kernel: $* from $(call kcache_obj,$*)"; }
+	@mkdir -p $(@D)
+	printf '$(call kilines,$*)' > $(@D)/local.fragment
 	cp $(KBASE) $@
 	cd $(KSRC) && ./scripts/kconfig/merge_config.sh -m -O $(@D) $@ \
-	    $(abspath $(call kfrag,$*) $(call karch,$*) $(call kover,$*)) \
+	    $(abspath $(call kfrags,$*)) \
 	    $(@D)/local.fragment >/dev/null
 	$(KMAKE) -C $(KSRC) O=$(@D) ARCH=$(KARCH) olddefconfig >/dev/null
 	@if grep -q '^CONFIG_MODULES=y' $@; then \
 	    $(KMAKE) -C $(KSRC) O=$(@D) ARCH=$(KARCH) mod2yesconfig >/dev/null && \
-	    for s in $$(cat $(call kfrag,$*) $(call karch,$*) $(call kover,$*) | \
+	    for s in $$(cat $(call kfrags,$*) | \
 	    sed -n 's/^CONFIG_\([A-Z0-9_]*\)=m$$/\1/p'); do \
 	        $(KSRC)/scripts/config --file $@ --module $$s || exit 1; done && \
 	    $(KMAKE) -C $(KSRC) O=$(@D) ARCH=$(KARCH) olddefconfig >/dev/null; fi
 	$(call kconfig_check,$@,$(call kfrag,$*) $(call karch,$*), \
 	    $(call kover,$*)) || { rm -f $@; exit 1; }
 
-# The image: kbuild when its config or its initramfs changed, the only
-# inputs that can, as the source is KCACHE's tree by its pin and never
-# changes; the initramfs by its list and each file it names, or each entry
-# of its trees, by name, size, mode, owner and mtime.  kbuild finds no work
-# in an unchanged tree too, but each pass over one costs seconds, and a
-# make media asks for each flavor three or four times.  Identical inputs
+# The image: kbuild when its config or its initramfs is newer, the
+# source being KCACHE's tree by its pin, which never changes; the
+# initramfs by its list and the files it names, or its tree's stamp.
+# kbuild finds no work in an unchanged tree too, but each pass over one
+# costs seconds.  The image is touched after kbuild: a config made again
+# as it was changes nothing kbuild reads, and no relink.  Identical inputs
 # give identical bytes (the blob is signed and its digest is the
 # index's): no clock, user, host or link count in UTS_VERSION.
-kimage_inputs = for s in $(call kisrc,$(1)); do if [ -d $$s ]; then \
-	find $$s -printf '%p %s %m %U %G %T@ %l\n' | LC_ALL=C sort; else \
-	cat $$s; awk '$$1 == "file" { print $$3 }' $$s | \
-	xargs -r stat -c '%n %s %a %u %g %Y'; fi; done
+kifiles = $(if $(wildcard $(1)),$(shell awk '$$1 == "file" { print $$3 }' $(1)))
+$(foreach f,guest-std netvm gfxvm screen ttvm,$(eval \
+	$(KOBJ)/$(f)/arch/$(KARCH)/boot/$(KIMAGE): $(call kifiles,$(call kisrc,$(f)))))
 # zstd -9 on every core, for the initramfs and the image
 # (kernel/patches/0014): the installer's 632 MB initramfs in 2.8 s where
 # -19 took 40, 4% larger, as fast to unpack; the same bytes whatever the
@@ -832,20 +825,14 @@ KBUILD_ENV = KBUILD_BUILD_TIMESTAMP='Thu, 1 Jan 1970 00:00:00 +0000' \
 SUB_ENV = -u MAKELEVEL MAKEFLAGS='$(filter -j% \
 	--jobserver-auth=fifo:%,$(MAKEFLAGS))'
 KMAKE = env $(SUB_ENV) $(KBUILD_ENV) make
-$(KOBJ)/%/arch/$(KARCH)/boot/$(KIMAGE): $(KOBJ)/%/.config kernel-image
-	@h=$$({ cat $(KOBJ)/$*/.config; $(call kimage_inputs,$*); } | \
-	    sha256sum); [ -f $@ ] && \
-	    [ "$$h" = "$$(cat $(KOBJ)/$*/image.inputs 2>/dev/null)" ] || { \
-	    echo "kernel: building $* $(KVER) ($(KHOSTARCH))"; \
-	    rm -f $(KOBJ)/$*/image.inputs; \
-	    $(KMAKE) -C $(KSRC) O=$(KOBJ)/$* ARCH=$(KARCH) \
-	    $(KBUILD_ARGS) $(KIMAGE) > $(KOBJ)/$*/build.log \
-	    2>&1 || \
+$(KOBJ)/%/arch/$(KARCH)/boot/$(KIMAGE): $(KOBJ)/%/.config
+	@echo "kernel: building $* $(KVER) ($(KHOSTARCH))"
+	@$(KMAKE) -C $(KSRC) O=$(KOBJ)/$* ARCH=$(KARCH) $(KBUILD_ARGS) \
+	    $(KIMAGE) > $(KOBJ)/$*/build.log 2>&1 || \
 	    { tail -20 $(KOBJ)/$*/build.log >&2; echo "kernel: build failed" \
-	    "(full log: $(KOBJ)/$*/build.log)" >&2; exit 1; }; \
-	    printf '%s\n' "$$h" > $(KOBJ)/$*/image.inputs; }
+	    "(full log: $(KOBJ)/$*/build.log)" >&2; exit 1; }
+	@touch $@
 	$(if $(KERNEL_FRAGMENT),,$(call kcache_keep,$*))
-kernel-image:
 
 # A flavor's tree into KCACHE when it has none by its key, taking its name
 # only when whole, without what its link made (the images, vmlinux and
@@ -1012,7 +999,7 @@ $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
 
 # Each step's file is kept: they are what the next make reads, not
 # intermediates to remove.
-.PRECIOUS: $(KOBJ)/%/inputs $(KOBJ)/%/.config \
+.PRECIOUS: $(KOBJ)/%/.config \
     $(KOBJ)/%/arch/$(KARCH)/boot/$(KIMAGE) $(KOUT)/Image-%-$(KVER) \
     $(KOUT)/Image-%-$(KVER).sig $(KOUT)/.indexed-%
 
@@ -1123,9 +1110,10 @@ nest_image = $(KMAKE) -C $(KSRC) O=$(1) ARCH=x86_64 \
 $(NEST)/l1/.config: $(NEST_BASE) $(NEST_L1_FRAGS) regress/nested-l1.fragment \
     mk/kconfig.mk $(KSRC)/Makefile
 	$(call nest_config,$(@D),regress/nested-l1.fragment,,$(NEST_L1_FRAGS))
-$(NEST_L1): $(NEST)/l1/.config kernel-image
+$(NEST_L1): $(NEST)/l1/.config
 	@echo "nested: L1's kernel"
 	@$(call nest_image,$(NEST)/l1)
+	@touch $@
 L2_IDLE = $(BUILDDIR)/regress/nested/l2_idle
 $(NEST)/l2.list: kernel-lists
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $(L2_IDLE)
@@ -2883,8 +2871,13 @@ $(KOUT)/installer.list: FORCE
 	    $$5 == "l" { print "slink", n, $$6, $$2, o, p }' > $@.tmp && \
 	    { cmp -s $@.tmp $@ && rm -f $@.tmp || mv $@.tmp $@; }
 $(KOBJ)/installer/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/installer.list
+# The live tree by its stamp; a tree of the caller's has none, and kbuild,
+# which follows each file of the list, is asked each make.
 ifeq ($(INSTALLER_ROOT),$(LIVE))
-$(KOUT)/installer.list: $(LIVE)/.staged
+$(KOUT)/installer.list $(KOBJ)/installer/arch/$(KARCH)/boot/$(KIMAGE): \
+    $(LIVE)/.staged
+else
+$(KOBJ)/installer/arch/$(KARCH)/boot/$(KIMAGE): FORCE
 endif
 
 # Its header as the release's: release/VERSION and the commit's date.
@@ -3437,4 +3430,4 @@ guestrd: $(if $(GUESTRD_AGENT),,$(BUILDDIR)/agent/scrotwmd)
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout kernel-inputs kernel-image vmm stub musl-root root-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-vm-switch-nics check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libtt libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool ttd tt swm-exchange clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files media-stamps release-files release-stamps pkg-font-stamp swm-tt
+.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists kernel-layout vmm stub musl-root root-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm dom0-stamp pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-vm-switch-nics check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libtt libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool ttd tt swm-exchange clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files media-stamps release-files release-stamps pkg-font-stamp swm-tt

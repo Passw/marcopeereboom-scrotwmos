@@ -142,12 +142,12 @@ fi
 # without KBUILD_BUILD_TIMESTAMP and KBUILD_BUILD_VERSION the kernel
 # stamps the wall clock and an incrementing link counter into
 # UTS_VERSION, so no two builds of one commit ever agree.  The relink is
-# forced in this tree's own objects: init/version.o gone, and the image's
-# recorded inputs with it, so make kernel runs kbuild, which builds it
-# again and links.  The source is KCACHE's, every checkout's: not touched.
+# forced in this tree's own objects: init/version.o gone, and the image
+# with it, so make kernel runs kbuild, which builds it again and links.  The source is KCACHE's, every checkout's: not touched.
 relink() {
 	[ -f "${OBJ:?}/init/version.o" ] &&
-	    rm -f -- "${OBJ:?}/init/version.o" "${OBJ:?}/image.inputs"
+	    rm -f -- "${OBJ:?}/init/version.o" \
+	    "${OBJ:?}/arch/x86/boot/bzImage"
 }
 _touched=0
 relink && _touched=1
@@ -192,7 +192,7 @@ else
 	tail -3 "$WORK/drift.log" | sed 's/^/    /'
 	fail "the build failed for some other reason"
 fi
-cp -p "$WORK/fragment.orig" "$FRAG"
+cp "$WORK/fragment.orig" "$FRAG"
 
 # An absent symbol is as off as one written off: kconfig writes no
 # line at all for a symbol whose dependencies are unmet, and the
@@ -204,7 +204,7 @@ else
 	grep 'did not take' "$WORK/absent.log" | sed 's/^/    /'
 	fail "an absent symbol was read as drift"
 fi
-cp -p "$WORK/fragment.orig" "$FRAG"
+cp "$WORK/fragment.orig" "$FRAG"
 
 # The two the fragment names that kconfig used to ignore: io_uring had
 # no prompt without EXPERT, and debugfs was selected back in by the
