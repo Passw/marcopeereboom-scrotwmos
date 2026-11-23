@@ -20,19 +20,15 @@
 # object built there carried rules the top's make never read, so a header
 # changed after it did not build it again (regress's virtqueue.o and
 # vmm/vmm.h).  Each Makefile that writes dependency files makes BUILDDIR
-# absolute, so the name is one from either place; and each object keeps
-# the command that made it (if_changed, mk/cc.mk), so one built before
-# that, whose dependency file may still name it the old way, has none and
-# is built again once, and then not again.  regress's virtqueue.o, into a
-# build tree of its own, is the case.  Each make is run and what it
-# compiled read: a target that names FORCE is always out of date to
-# make -q.
+# absolute, so the name is one from either place.  regress's
+# virtqueue.o, into a build tree of its own, is the case.  Each make is
+# run and what it compiled read.
 #
 # usage: test_dep_names.sh
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 . "$ROOT/regress/tally.sh"
-PLAN=5
+PLAN=4
 unset MAKEFLAGS MFLAGS
 
 W=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/depnames.XXXXXX")" && pwd -P)
@@ -94,20 +90,10 @@ else
 	fail "vmm.h changed, the top's make leaves the object"
 fi
 
-# An object from before command tracking: its dependency file naming it
-# the old, relative way, so that no rule of it is read, and no command
-# kept.  Built again once; then, nothing changed, not again.
-if [ -s "$OBJ" ] &&
-    sed "1s|^$OBJ:|$REL/regress/obj/virtqueue.o:|" "${OBJ%.o}.d" > "$W/d" &&
-    cat "$W/d" > "${OBJ%.o}.d" && rm -f "$OBJ.cmd" && touch "$OBJ" &&
-    made "$OBJ"; then
-	pass "an old object, its command not kept, is built again"
-else
-	fail "an old object, its command not kept, is left as it was"
-fi
+# Nothing changed: the next make leaves it.
 made "$OBJ"
 if [ $? -eq 1 ]; then
-	pass "and then, nothing changed, the next make leaves it"
+	pass "nothing changed, the next make leaves it"
 else
 	fail "nothing changed, the next make builds it again"
 fi

@@ -22,7 +22,8 @@
 include ../../mk/cc.mk
 
 # Our own code: the strict scrotwmos warning set.
-OWN_CFLAGS = $(TREE_LEVEL) $(TREE_CFLAGS) -IVENDOR -I../libsignify -D_GNU_SOURCE
+OWN_CFLAGS = $(TREE_LEVEL) $(TREE_CFLAGS) -IVENDOR -I../libsignify -D_GNU_SOURCE \
+	-MMD -MP
 # compat.h shims the OpenBSD __bounded__/DEF_WEAK attributes the vendored
 # blowfish header (blf.h) carries.
 OWN_CFLAGS += -include ../libsignify/compat.h
@@ -52,10 +53,9 @@ OBJS = $(OWN_OBJS) $(VEND_OBJS)
 CLEANFILES = $(B)/bip39_english.h
 include ../../mk/bsd.lib.mk
 
-# Each object's command is set for it below (cmd_cc): a change to it
-# rebuilds that object (if_changed, mk/cc.mk).
-$(OBJS): FORCE
-	$(call if_changed,cc)
+# Each object's command is set for it below (cmd_cc).
+$(OBJS): $(MKDEPS)
+	$(cmd_cc)
 
 $(B)/keys.o: cmd_cc = $(CC) $(OWN_CFLAGS) $(SHA512_OWN) -c -o $@ keys.c
 $(B)/keys.o: keys.c keys.h keys_internal.h aead.h secretbox.h \
@@ -71,8 +71,8 @@ $(B)/keys_phrase.o: cmd_cc = $(CC) $(OWN_CFLAGS) -I$(B) -c -o $@ keys_phrase.c
 $(B)/keys_phrase.o: keys_phrase.c keys.h keys_internal.h \
     ../libdigest/sha256.h $(B)/bip39_english.h | $(B)
 cmd_words = sed 's/.*/"&",/' $< > $@.tmp && mv $@.tmp $@
-$(B)/bip39_english.h: VENDOR/bip39-english.txt FORCE | $(B)
-	$(call if_changed,words)
+$(B)/bip39_english.h: VENDOR/bip39-english.txt $(MKDEPS) | $(B)
+	$(cmd_words)
 # byol's TOTP code: HMAC over OpenBSD's SHA-1, sha1.o's.
 $(B)/keys_totp.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ keys_totp.c
 $(B)/keys_totp.o: keys_totp.c keys.h VENDOR/sha1.h | $(B)

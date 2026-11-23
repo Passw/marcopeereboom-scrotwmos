@@ -21,8 +21,8 @@
 # the parent's Makefile appended to CFLAGS, since an environment variable
 # is passed on with its appended value.  A file of ours is STRICT and
 # TREE_FLAGS, together TREE_CFLAGS, with BANNED: a call OpenBSD's libc
-# warns of at link an error (lib/libcompat/banned.h), the header's sum
-# in the command so an edit to it remakes every file it is forced into.
+# warns of at link an error (lib/libcompat/banned.h), which -MMD names among
+# the headers of every file it is forced into.
 # A vendored file is -w and TREE_BASE, the level and TREE_FLAGS.
 # BUILDDIR is absolute: a dependency file (-MMD) names its target as
 # make names it, from the directory or from the top.  PKG_CONFIG is the
@@ -48,8 +48,7 @@ STRICT = -Wall -Wextra -Werror -Wshadow -Wstrict-prototypes \
 TREE_FLAGS = -ffunction-sections -fdata-sections -fno-omit-frame-pointer \
 	-I$(TOP)
 BANNED_H = $(TOP)/lib/libcompat/banned.h
-BANNED = -include $(BANNED_H) \
-	-DBANNED_SUM=$(call once,BANNED_SUM,cksum < $(BANNED_H) | cut -d" " -f1)
+BANNED = -include $(BANNED_H)
 TREE_CFLAGS = $(STRICT) $(TREE_FLAGS) $(BANNED)
 TREE_BASE = $(TREE_LEVEL) $(TREE_FLAGS)
 BUILDDIR ?= $(TOP)/build
@@ -59,44 +58,30 @@ dom0_pkg = PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(1)/wlr-pixman/prefix/lib/pkgconf
 PKG_CONFIG = $(if $(DOM0),$(call dom0_pkg,$(DOM0)),pkg-config)
 include $(TOP)/mk/jobs.mk
 
-# A target made again only when the command that makes it changed or a
-# prerequisite's bytes did: its rule names FORCE among its prerequisites,
-# its recipe is $(call if_changed,NAME) with the command in cmd_NAME, and
-# the command that made it is kept beside it in $@.cmd, the digests of
-# its prerequisites in $@.sum.  An edit to a Makefile remakes nothing
-# unless it changes a target's command; a flag changed remakes exactly
-# the targets it is passed to.  A prerequisite newer with the same bytes
-# (a source touched, or made again as it was) remakes nothing: the
-# target is left as it was, with its time, so nothing after it is made
-# again; the next make reads the digests again, a few files'.  When
-# neither changed the recipe is empty: no shell runs, and the target,
-# untouched, remakes nothing after it.  FORCE is never the default goal; a goal set
-# before this file (mk/agent.mk's) stays.
+# A target is made again when a prerequisite is newer, as make does.  A
+# compile or a link also names MKDEPS: the Makefile that sets its flags,
+# this file, and the compiler and level (CC_LEVEL), so a flag changed
+# makes it again.  FORCE is a prerequisite that is never a file, for a
+# rule that must run at every make; it is never the default goal, and a
+# goal set before this file (mk/agent.mk's) stays.
+MKDEPS = $(firstword $(MAKEFILE_LIST)) $(TOP)/mk/cc.mk \
+	$(call value_file,$(or $(B),$(BUILDDIR))/.cc,CC_LEVEL)
+CC_LEVEL = $(CC) $(TREE_LEVEL)
+# A value a build takes from a variable, not a file (a flag on the
+# command line, the commit): $(call value_file,FILE,VAR) is FILE, written
+# as make reads the Makefiles when it does not hold VAR's value, so a
+# target that names it is made again when the value changes, and only
+# then.  make -n sees it so.
+value_eq = $(and $(findstring x$(1)x,x$(2)x),$(findstring x$(2)x,x$(1)x))
+value_file = $(if $(and $(wildcard $(1)),$(call value_eq,$(file <$(1)),$($(2)))),,$(shell \
+	mkdir -p $(dir $(1)))$(file >$(1),$($(2))))$(1)
 .PHONY: FORCE
 FORCE:
 .DEFAULT_GOAL := $(filter-out FORCE,$(.DEFAULT_GOAL))
+# The command that made $@, kept beside it in $@.cmd for what asks how a
+# binary was built (regress/ta_deps.sh): $(call keep_cmd,$(cmd_ld)).
+keep_cmd = printf '%s\n' '$(subst ','\'',$(1))' > $@.cmd
 # A variable that is a command's output (pkg-config's), run the first time
 # it is used and kept: VAR = $(call once,VAR,command).  Not at each
 # command's expansion, and not in a make that never uses it.
 once = $(eval $(1) := $$(shell $(2)))$($(1))
-# The two commands compared whole, as strings: an argument moved or said
-# twice is a change.
-cmd_kept = $(strip $(file <$@.cmd))
-cmd_now = $(strip $(cmd_$(1)))
-cmd_changed = $(subst $(cmd_kept),,$(call cmd_now,$(1)))$(subst \
-	$(call cmd_now,$(1)),,$(cmd_kept))
-cmd_quote = '$(subst ','\'',$(1))'
-# The prerequisites' digests, by path: none read no input.
-if_sums = $(if $(filter-out FORCE,$^),sha256sum $(filter-out FORCE,$^),:)
-if_run = printf '%s\n' $(call cmd_quote,$(cmd_$(1))); \
-	{ $(cmd_$(1)); } && printf '%s\n' $(call cmd_quote,$(cmd_$(1))) > $@.cmd \
-	&& { $(if_sums); } > $@.sum
-# The files the digests were taken of, each its bytes still, and each
-# prerequisite newer one of them: one not, as a header the last make did
-# not know of, makes the target again.
-if_same = [ -f $@ ] && sha256sum -c --status $@.sum 2>/dev/null && \
-	( for f in $(filter-out FORCE,$?); do awk -v f="$$f" \
-	'$$2 == f { k = 1 } END { exit !k }' $@.sum || exit 1; done )
-if_changed = $(if $(strip $(call cmd_changed,$(1))),@$(call if_run,$(1)),$(if \
-	$(strip $(filter-out FORCE,$?)),@if $(if_same); then :; else \
-	$(call if_run,$(1)); fi))

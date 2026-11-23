@@ -43,7 +43,7 @@ CFLAGS	+= $(TREE_CFLAGS) -D_GNU_SOURCE -DWLR_USE_UNSTABLE $(PC_CFLAGS)
 CFLAGS +=	-DSWM_HOST_ROOTFS
 # The version and the build where they are said, main.c (F9, the log) and
 # wl_panel.c (the build's date), on those objects alone: a new commit
-# compiles them and nothing else (if_changed, mk/cc.mk).
+# compiles them and nothing else (value_file, mk/cc.mk).
 VERSION_FLAGS =	-DSWM_VERSION=\"$(SWM_VERSION)\" -DSWM_BUILDSTR=\"$(BUILDVERSION)\"
 DATE_FLAGS =	-DSWM_BUILDDATE=\"$(BUILDDATE)\"
 
@@ -84,6 +84,8 @@ $(B)/wlr-output-power-management-unstable-v1-protocol.h: \
 $(OBJS): $(PROTO_HDR)
 $(B)/main.o: CFLAGS += $(VERSION_FLAGS)
 $(B)/wl_panel.o: CFLAGS += $(DATE_FLAGS)
+$(B)/main.o: $(call value_file,$(B)/.version,VERSION_FLAGS)
+$(B)/wl_panel.o: $(call value_file,$(B)/.date,DATE_FLAGS)
 
 # --- the dom0 compositor: static, minimal wlroots --------------------------
 # mk/agent.mk FLAVOR=dom0 builds the static stack (drm+libinput backends,
@@ -137,16 +139,19 @@ $(DOM0_OBJS): $(PROTO_HDR) $(PREFIX_DONE)
 $(D)/main.o: DOM0_CFLAGS += $(VERSION_FLAGS) \
     $(if $(filter 1,$(TEST_CRASH)),-DSWM_TEST_CRASH -DSWM_TEST_BUILD)
 $(D)/wl_panel.o: DOM0_CFLAGS += $(DATE_FLAGS)
+$(D)/main.o: $(call value_file,$(D)/.version,VERSION_FLAGS) \
+    $(call value_file,$(D)/.test-crash,TEST_CRASH)
+$(D)/wl_panel.o: $(call value_file,$(D)/.date,DATE_FLAGS)
 
 cmd_cc_dom0 = $(CC) $(DOM0_CFLAGS) -MMD -MP -c -o $@ $<
-$(D)/%.o: %.c FORCE | $(D)
-	$(call if_changed,cc_dom0)
+$(D)/%.o: %.c $(MKDEPS) | $(D)
+	$(cmd_cc_dom0)
 
 -include $(wildcard $(D)/*.d)
 
 # Relinked when the prefix is built again (a new pin), not only ours.
-$(D)/swm-wl: $(DOM0_OBJS) $(DPADD) $(PREFIX_DONE) FORCE | $(D)
-	$(call if_changed,ld_dom0)
+$(D)/swm-wl: $(DOM0_OBJS) $(DPADD) $(PREFIX_DONE) $(MKDEPS) | $(D)
+	$(cmd_ld_dom0)
 cmd_ld_dom0 = $(CC) $(LDFLAGS) -static-pie -o $@ $(DOM0_OBJS) $(DOM0_LDLIBS) \
 	$(ld_quiet)
 

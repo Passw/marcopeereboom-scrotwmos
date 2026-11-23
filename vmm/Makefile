@@ -92,17 +92,19 @@ all:
 endif
 
 # The seccomp census build (seccomp_vmm.c): make vmm VMM_CENSUS=1.  The
-# flag is on the object that reads it, in its command, so toggling
-# VMM_CENSUS rebuilds seccomp_vmm.o instead of silently keeping the last
-# build's flavor (if_changed, mk/cc.mk) — a census binary must never
-# ship as the enforcing one.
+# flag is on the object that reads it, and its value in a file the object
+# names (value_file, mk/cc.mk), so toggling VMM_CENSUS rebuilds
+# seccomp_vmm.o instead of silently keeping the last build's flavor — a
+# census binary must never ship as the enforcing one.
 $(B)/seccomp_vmm.o: CFLAGS += $(if $(VMM_CENSUS),-DSWM_VMM_CENSUS -DSWM_TEST_BUILD)
+$(B)/seccomp_vmm.o: $(call value_file,$(B)/.census,VMM_CENSUS)
 # The PCI bus's test build (doc/design-vm-pci.md): make vmm VMM_PCI_TEST=1
 # registers the entropy device at 00:01.0, the one function that proves
 # the bus; the shipped VMM's bus 0 is empty.  On main.o, the object that
 # reads it, as the census is, so a flip rebuilds main.o and a test
 # binary never ships as the shipped one.
 $(B)/main.o: CFLAGS += $(if $(VMM_PCI_TEST),-DSWM_VMM_PCI_TEST -DSWM_TEST_BUILD)
+$(B)/main.o: $(call value_file,$(B)/.pci-test,VMM_PCI_TEST)
 
 ifneq ($(MUSL),)
 $(B)/virtio_fs.o $(B)/virtio_gpu.o: CFLAGS += -include brk_malloc.h
@@ -119,15 +121,15 @@ cmd_ld = $(CC) $(LDFLAGS) -o $@.tmp $(OBJS) || { rm -f $@.tmp; exit 1; }; \
 	mv $@.tmp $@
 
 $(B)/verify.o $(B)/sigfile.o: CFLAGS += -I$(SIGDIR)
-$(B)/sigfile.o: $(SIGDIR)/file.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/sigfile.o: $(SIGDIR)/file.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 cmd_cc_sig = $(CC) $(SIGVCFLAGS) -MMD -MP -c -o $@ $<
-$(B)/sig_%.o: $(SIGDIR)/%.c FORCE | $(B)
-	$(call if_changed,cc_sig)
+$(B)/sig_%.o: $(SIGDIR)/%.c $(MKDEPS) | $(B)
+	$(cmd_cc_sig)
 
-$(B)/timingsafe.o: ../lib/libcompat/timingsafe.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/timingsafe.o: ../lib/libcompat/timingsafe.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The footer check value is ours, never time()'s (brk_malloc.h).
 NM ?= nm
@@ -138,5 +140,5 @@ cmd_cc_brk = $(CC) $(BRKVCFLAGS) -c -o $@.tmp VENDOR/malloc-2.8.6.c || exit 1; \
 	echo "brk_dlmalloc.o does not seed from brk_malloc_seed" >&2; \
 	rm -f $@.tmp; exit 1; }; \
 	mv $@.tmp $@
-$(B)/brk_dlmalloc.o: VENDOR/malloc-2.8.6.c brk_malloc.h FORCE | $(B)
-	$(call if_changed,cc_brk)
+$(B)/brk_dlmalloc.o: VENDOR/malloc-2.8.6.c brk_malloc.h $(MKDEPS) | $(B)
+	$(cmd_cc_brk)

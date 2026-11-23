@@ -20,8 +20,7 @@ include ../../mk/cc.mk
 CFLAGS += $(TREE_CFLAGS)
 CFLAGS += -D_GNU_SOURCE -DWLR_USE_UNSTABLE
 CFLAGS += -I$(B)
-# pkg-config asked once, not at each expansion of CFLAGS and LDADD: an
-# object's command is expanded at every make (if_changed, mk/cc.mk).
+# pkg-config asked once, not at each expansion of CFLAGS and LDADD.
 WLR_PKGS = wlroots-0.20 xkbcommon wayland-server libdrm pixman-1 egl
 WLR_CFLAGS := $(shell pkg-config --cflags $(WLR_PKGS))
 WLR_LIBS := $(shell pkg-config --libs $(WLR_PKGS))
@@ -108,8 +107,8 @@ all: $(GLSYNC) $(NOREAD) $(XSAT) $(SCREEN)
 
 # The test builds and the screen: each links its objects.
 cmd_ld_objs = $(CC) $(LDFLAGS) -o $@ $(filter %.o,$^) $(LDADD)
-$(GLSYNC) $(NOREAD) $(XSAT) $(SCREEN): $(DPADD) FORCE | $(B)
-	$(call if_changed,ld_objs)
+$(GLSYNC) $(NOREAD) $(XSAT) $(SCREEN): $(DPADD) $(MKDEPS) | $(B)
+	$(cmd_ld_objs)
 $(GLSYNC): $(GLSYNC_OBJS)
 $(NOREAD): $(NOREAD_OBJS)
 $(XSAT): $(XSAT_OBJS)
@@ -129,8 +128,8 @@ $(B)/main-noread.o: CFLAGS += -DSWD_COPY_NO_READ
 $(B)/main-xsat.o: CFLAGS += \
 	-DXWL_SATELLITE='"$(abspath ../../regress/xsat_double.sh)"'
 $(B)/main-glsync.o $(B)/main-noread.o $(B)/main-xsat.o: main.c $(PROTO_HDR) \
-    FORCE | $(B)
-	$(call if_changed,cc)
+    $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # --- the guest agent: the same sources, linked static -----------------------
 #
@@ -211,40 +210,40 @@ $(A)/swm-screen.full: cmd_ld = $(CC) -static-pie \
 	! nm $@ | grep -qE ' [TtWw] _*dlopen$$' && \
 	! strings -a $@ | grep -qE '_gbm\.so|_dri\.so|libgallium[^ ]*\.so' || \
 	{ rm -f $@; echo "swm-screen can load a library" >&2; exit 1; }
-$(A)/swm-screen.full: $(SCREEN_AGENT_OBJS) $(PREFIX_DONE) $(DPADD) FORCE
-	$(call if_changed,ld)
+$(A)/swm-screen.full: $(SCREEN_AGENT_OBJS) $(PREFIX_DONE) $(DPADD) $(MKDEPS)
+	$(cmd_ld)
 
 # test_vdrm (regress/), static beside the agent and linked with the same
 # Mesa archive, libvdrm's: given no device file, no device and no vtest
 # socket (top Makefile's check-build, test_build.sh).
 cmd_cc_agent = $(CC) $(AGENT_CFLAGS) -MMD -MP -c -o $@ $<
-$(A)/obj/test_vdrm.o: ../../regress/test_vdrm.c FORCE | $(A)/obj
-	$(call if_changed,cc_agent)
+$(A)/obj/test_vdrm.o: ../../regress/test_vdrm.c $(MKDEPS) | $(A)/obj
+	$(cmd_cc_agent)
 
 $(A)/test_vdrm: cmd_ld = $(CC) -static-pie -Wl,--gc-sections -o $@ \
 	$(A)/obj/test_vdrm.o \
 	-L$(AGENT_PREFIX)/lib -lgallium-$(MESA_VER) -ldrm -lm -lpthread
-$(A)/test_vdrm: $(A)/obj/test_vdrm.o $(PREFIX_DONE) FORCE
-	$(call if_changed,ld)
+$(A)/test_vdrm: $(A)/obj/test_vdrm.o $(PREFIX_DONE) $(MKDEPS)
+	$(cmd_ld)
 
 # test_egl_name (regress/), static beside the agent and linked with
 # swm-screen's EGL, its ioctl wrapped to count the driver's: EGL's driver
 # name asked makes no screen (mesa.patch; test_build.sh runs it).
-$(A)/obj/test_egl_name.o: ../../regress/test_egl_name.c FORCE | $(A)/obj
-	$(call if_changed,cc_agent)
+$(A)/obj/test_egl_name.o: ../../regress/test_egl_name.c $(MKDEPS) | $(A)/obj
+	$(cmd_cc_agent)
 
 $(A)/test_egl_name: cmd_ld = $(CC) -static-pie -Wl,--gc-sections \
 	-Wl,--wrap=ioctl -o $@ $(A)/obj/test_egl_name.o \
 	$(shell $(AGENT_PKG) --static --libs egl gbm libdrm) \
 	-lstdc++ -lm -Wl,-z,stack-size=$(AGENT_THREAD_STACK)
-$(A)/test_egl_name: $(A)/obj/test_egl_name.o $(PREFIX_DONE) FORCE
-	$(call if_changed,ld)
+$(A)/test_egl_name: $(A)/obj/test_egl_name.o $(PREFIX_DONE) $(MKDEPS)
+	$(cmd_ld)
 
 $(A)/scrotwmd.full: cmd_ld = $(CC) -static-pie \
 	-Wl,--gc-sections -Wl,-Map=$@.map -o $@ $(AGENT_OBJS) $(VENUS) \
 	$(AGENT_LDLIBS) $(ld_quiet)
-$(A)/scrotwmd.full: $(AGENT_OBJS) $(VENUS) $(PREFIX_DONE) $(DPADD) FORCE
-	$(call if_changed,ld)
+$(A)/scrotwmd.full: $(AGENT_OBJS) $(VENUS) $(PREFIX_DONE) $(DPADD) $(MKDEPS)
+	$(cmd_ld)
 
 # The hostile agent of test_vm_gfxvm.sh's leg 9 (doc/design-gfx-vm.md, PR
 # 3c-2): the same objects, gfxvm_agent.c built again with GFXVM_SWAP, so
@@ -257,14 +256,14 @@ static-swap: $(A)/scrotwmd-swap.full
 
 $(A)/obj/gfxvm_agent_swap.o: AGENT_CFLAGS += -DGFXVM_SWAP
 $(A)/obj/gfxvm_agent_swap.o: ../../lib/libsession/gfxvm_agent.c \
-    $(PREFIX_DONE) FORCE | $(A)/obj
-	$(call if_changed,cc_agent)
+    $(PREFIX_DONE) $(MKDEPS) | $(A)/obj
+	$(cmd_cc_agent)
 
 $(A)/scrotwmd-swap.full: cmd_ld = $(CC) -static-pie \
 	-Wl,--gc-sections -o $@ $(SWAP_OBJS) $(VENUS) $(AGENT_LDLIBS) \
 	$(ld_quiet)
-$(A)/scrotwmd-swap.full: $(SWAP_OBJS) $(VENUS) $(PREFIX_DONE) $(DPADD) FORCE
-	$(call if_changed,ld)
+$(A)/scrotwmd-swap.full: $(SWAP_OBJS) $(VENUS) $(PREFIX_DONE) $(DPADD) $(MKDEPS)
+	$(cmd_ld)
 
 include ../../mk/part.mk
 
@@ -278,8 +277,8 @@ $(AGENT_PROTO_HDR): ../swm-wl/wlr-layer-shell-unstable-v1.xml | $(A)/obj
 	$(AGENT_SCANNER) server-header $< $@.tmp && mv $@.tmp $@
 
 # Each source where SRCS's vpath finds it (mk/bsd.own.mk).
-$(A)/obj/%.o: %.c FORCE | $(A)/obj
-	$(call if_changed,cc_agent)
+$(A)/obj/%.o: %.c $(MKDEPS) | $(A)/obj
+	$(cmd_cc_agent)
 $(A)/obj/main.o: $(AGENT_PROTO_HDR)
 
 $(A)/obj/guest_vk.o: AGENT_CFLAGS += -I$(MESA_INC)

@@ -51,18 +51,9 @@ dfile() {
 	echo "$deps" | sed "s|^\([^/]\)|$TOP/$dir/\1|"
 }
 
-# An object: its dependency file, or its compiler's source when it has
-# none (the vendored signify objects, from their own command).
+# An object: its dependency file.
 obj() {
-	if [ -f "${1%.o}.d" ]; then
-		dfile "${1%.o}.d"
-	elif [ -f "$1.cmd" ]; then
-		s=$(tr ' ' '\n' < "$1.cmd" | grep '\.c$' | tail -1)
-		case $s in
-		/*)	echo "$s" ;;
-		*)	echo "$TOP/installer/$s" ;;
-		esac
-	fi
+	[ ! -f "${1%.o}.d" ] || dfile "${1%.o}.d"
 }
 
 {

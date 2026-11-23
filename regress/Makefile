@@ -110,9 +110,9 @@ all: $(TESTS) $(BUS_TESTS) $(SESSION_TESTS) $(SCROTWMD_TESTS) $(ISOLATION_TESTS)
 # Makefile's: a suite made alone (make -C regress test_x) links the
 # library as its sources are now, not as the last make of the tree left
 # it.  The library's make decides what is out of date and writes the
-# archive only when it changes (if_changed, mk/cc.mk), so one with
-# nothing to do relinks no suite, and says nothing (-s): its compiles
-# say their commands (if_changed) and its errors show.  After all: the
+# archive only when it is out of date, so one with nothing to do relinks
+# no suite, and says nothing (-s): its compiles say their commands and
+# its errors show.  After all: the
 # first rule is the default goal.
 $(LIBSWM) $(LIBBUS) $(LIBSESSION) $(LIBCOMPAT) $(LIBKEYS): FORCE
 	@$(MAKE) -s --no-print-directory -C ../lib/$(basename $(@F)) \
@@ -122,13 +122,13 @@ $(LIBSWM) $(LIBBUS) $(LIBSESSION) $(LIBCOMPAT) $(LIBKEYS): FORCE
 # it compiles, the objects and archives it links and what it waits for,
 # each on a line of its own; a flag of its own is a private variable
 # there, kept from its prerequisites.  A suite with a link of its own
-# keeps its own recipe.  Each is made again when its command changes, a
-# flag among it (if_changed, mk/cc.mk), not when this Makefile does.
+# keeps its own recipe.  Each is made again when a prerequisite is newer,
+# this Makefile among them (MKDEPS, mk/cc.mk).
 UBSAN = -fsanitize=undefined -fsanitize-trap=undefined
 $(B)/test_%: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c %.o,$^) $(filter %.a,$^) \
 	    $(LDLIBS)
-$(B)/test_%: test_%.c $(RO)/tally.o FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/test_%: test_%.c $(RO)/tally.o $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # -D_GNU_SOURCE: asprintf(3) behind ALLOCSTR in swm_internal.h, which
 # these include; see lib/libswm/Makefile.  A key name resolves through
@@ -269,13 +269,14 @@ $(B)/test_guru_set: ../bin/swm-wl/guru_set.c ../lib/libsession/alert.c \
 $(B)/test_guru_set: private CFLAGS += $(UBSAN)
 
 $(B)/test_libswm: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ test_libswm.c $(RO)/tally.o stubs.c $(LIBSWM) $(COMPAT) $(KEYSYM)
-$(B)/test_libswm: test_libswm.c $(RO)/tally.o stubs.c $(LIBSWM) $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/test_libswm: test_libswm.c $(RO)/tally.o stubs.c $(LIBSWM) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # Loads a configuration the way the compositor does (test_appliance).
 $(B)/conf_check: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) $(TA_MAP) -o $@ conf_check.c stubs.c $(LIBSWM) $(COMPAT) $(KEYSYM)
-$(B)/conf_check: conf_check.c stubs.c $(LIBSWM) $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/conf_check: conf_check.c stubs.c $(LIBSWM) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
+	@$(call keep_cmd,$(cmd_cc))
 
 # The config-idiom lexer, linked against conflex.c alone — no libswm, no
 # compositor.  The short link line is the standing proof of the split.
@@ -498,8 +499,8 @@ $(B)/test_wl_log: private LDLIBS += $(WLR_LIBS)
 $(B)/test_bus_conn: $(LIBBUS) $(LIBCOMPAT)
 
 $(B)/test_session: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_session.c -L$(BUILDDIR)/lib/libsession -L$(BUILDDIR)/lib/libtt -lmonitor -ltt -lsession $(LIBKEYS) $(LIBBUS) $(COMPAT)
-$(B)/test_session: test_session.c fail_on.h $(B)/ignore_term $(B)/vmjail_probe $(B)/gfxjail_probe $(LIBMONITOR) $(LIBTT) $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) $(LIBBUS) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/test_session: test_session.c fail_on.h $(B)/ignore_term $(B)/vmjail_probe $(B)/gfxjail_probe $(LIBMONITOR) $(LIBTT) $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) $(LIBBUS) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 $(B)/test_driver: $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) $(B)/ignore_term
 
@@ -602,13 +603,13 @@ $(B)/tpm_unseal: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE -static \
     $(RO)/uECC.o $(LIBKEYS)
 $(B)/tpm_unseal: tpm_unseal.c ../lib/libtpm/tpm2.c ../lib/libdigest/sha256.c \
     ../lib/libtpm/tpm2.h ../lib/libdigest/sha256.h $(RO)/uECC.o $(LIBKEYS) \
-    FORCE | $(B)
-	$(call if_changed,cc)
+    $(MKDEPS) | $(B)
+	$(cmd_cc)
 # libtpm's P-256 (lib/libtpm/libtpm.mk).
 $(RO)/uECC.o: private cmd_cc = $(CC) $(TREE_BASE) $(UECC_CFLAGS) -MMD -MP \
     -c -o $@ $<
-$(RO)/uECC.o: $(UECC_SRC) FORCE | $(RO)
-	$(call if_changed,cc)
+$(RO)/uECC.o: $(UECC_SRC) $(MKDEPS) | $(RO)
+	$(cmd_cc)
 
 # The trunk's firmware archive: a tree's files as the stub lays them.
 $(B)/test_mon_netfw: ../lib/libsession/mon_netfw.c ../lib/libdigest/sha256.c \
@@ -680,8 +681,8 @@ $(B)/netplace_run: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) \
     -o $@ netplace_run.c netplace.c $(RO)/e2e.o $(LIBSESSION) $(LIBKEYS) \
     $(LIBCOMPAT)
 $(B)/netplace_run: netplace_run.c netplace.c netplace.h $(RO)/e2e.o \
-    $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+    $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The copy child's work on ttvm (make check-backup-vm).
 $(B)/test_mon_place: netplace.c $(RO)/e2e.o $(LIBSESSION) $(LIBKEYS) \
@@ -718,8 +719,8 @@ $(B)/test_net_dhcp: private LDLIBS += \
     -Wl,--wrap=net_if_cands,--wrap=net_if_up_nov6,--wrap=nl_link_get,--wrap=clock_gettime
 
 $(B)/test_dmcrypt: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_dmcrypt.c $(RO)/tally.o -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
-$(B)/test_dmcrypt: test_dmcrypt.c $(RO)/tally.o $(LIBSESSION) $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/test_dmcrypt: test_dmcrypt.c $(RO)/tally.o $(LIBSESSION) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # libsession (mon_points): a home's point on a loop XFS (root).
 $(B)/test_points_root: $(RO)/e2e.o $(LIBSESSION) $(LIBCOMPAT)
@@ -727,20 +728,21 @@ $(B)/test_points_root: $(RO)/e2e.o $(LIBSESSION) $(LIBCOMPAT)
 # LUKS2 interop probe: opens a cryptsetup-formatted image the dom0 way (ioctl-
 # only, at the pinned offset with the volume key); test_luks_interop's.
 $(B)/dmcrypt_luks_probe: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ dmcrypt_luks_probe.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
-$(B)/dmcrypt_luks_probe: dmcrypt_luks_probe.c $(LIBSESSION) $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/dmcrypt_luks_probe: dmcrypt_luks_probe.c $(LIBSESSION) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # Derives keys_data_key(master, id) to a keyfile -- the production layer-2 key
 # the installer feeds cryptsetup --volume-key-file and the compositor derives at
 # launch; test_luks_interop's, to prove the whole chain.
 $(B)/keys_data_key_file: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ keys_data_key_file.c $(LIBKEYS)
-$(B)/keys_data_key_file: keys_data_key_file.c $(LIBKEYS) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/keys_data_key_file: keys_data_key_file.c $(LIBKEYS) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # Recovers a test stick's swmdata disk key the stub's way (read-boot-log.sh).
 $(B)/keys_open_disk: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) $(TA_MAP) -o $@ keys_open_disk.c $(MON_POINTS_SRCS) ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c $(LIBKEYS) $(COMPAT)
-$(B)/keys_open_disk: keys_open_disk.c $(MON_POINTS_SRCS) ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/keys_open_disk: keys_open_disk.c $(MON_POINTS_SRCS) ../lib/libsession/mon_points.h ../lib/libsession/dmcrypt.c ../lib/libsession/beneath.c $(LIBKEYS) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
+	@$(call keep_cmd,$(cmd_cc))
 
 # Counts the boot handoff's secrets in a qemu dump of guest RAM (the host
 # boot test and verify-appliance-usb.sh).
@@ -756,25 +758,25 @@ NESTED_LIBS = $(LIBMONITOR) $(LIBTT) $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT)
 $(NB):
 	mkdir -p $@
 $(NB)/l2_idle: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ l2_idle.c
-$(NB)/l2_idle: l2_idle.c FORCE | $(NB)
-	$(call if_changed,cc)
+$(NB)/l2_idle: l2_idle.c $(MKDEPS) | $(NB)
+	$(cmd_cc)
 $(NB)/vmsw_l1: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ vmsw_l1.c
-$(NB)/vmsw_l1: vmsw_l1.c FORCE | $(NB)
-	$(call if_changed,cc)
+$(NB)/vmsw_l1: vmsw_l1.c $(MKDEPS) | $(NB)
+	$(cmd_cc)
 $(NB)/handoff_drive: private cmd_cc = $(CC) $(CFLAGS) -DGPU_TEST_ROWS -DSWM_TEST_BUILD $(LDFLAGS) \
 	    -static -o $@ handoff_drive.c ../lib/libsession/gpu.c \
 	    $(NESTED_LIBS)
 $(NB)/handoff_drive: handoff_drive.c ../lib/libsession/gpu.c $(NESTED_LIBS) \
-    FORCE | $(NB)
-	$(call if_changed,cc)
+    $(MKDEPS) | $(NB)
+	$(cmd_cc)
 $(NB)/mkrom: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ mkrom.c
-$(NB)/mkrom: mkrom.c FORCE | $(NB)
-	$(call if_changed,cc)
+$(NB)/mkrom: mkrom.c $(MKDEPS) | $(NB)
+	$(cmd_cc)
 nested-handoff: $(NB)/handoff_drive $(NB)/mkrom
 
 $(B)/handoff_scan: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ handoff_scan.c $(LIBKEYS)
-$(B)/handoff_scan: handoff_scan.c $(LIBKEYS) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/handoff_scan: handoff_scan.c $(LIBKEYS) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The dom0's path rules (fstab mount points, image labels): libsession.
 $(B)/test_dom0_paths: $(LIBSESSION) $(LIBCOMPAT) \
@@ -787,8 +789,8 @@ $(B)/test_monitor_keys: $(LIBMONITOR) $(LIBTT) $(LIBSESSION) $(LIBKEYS) $(LIBCOM
 # installer's provision.c (and execute.c, its run_cmd) with libkeys +
 # libsession (dmcrypt).
 $(B)/test_provision: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE -DSWMTOOL_TEST='"$(abspath $(B))/swmtool-test"' $(LDFLAGS) -o $@ test_provision.c $(RO)/tally.o ../installer/provision.c ../installer/execute.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
-$(B)/test_provision: test_provision.c $(RO)/tally.o ../installer/provision.c ../installer/execute.c ../installer/install.h ../installer/provision.h ../lib/libkeys/keys.h ../lib/libsession/session.h kernels_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B) swmtool-test
-	$(call if_changed,cc)
+$(B)/test_provision: test_provision.c $(RO)/tally.o ../installer/provision.c ../installer/execute.c ../installer/install.h ../installer/provision.h ../lib/libkeys/keys.h ../lib/libsession/session.h kernels_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) $(MKDEPS) | $(B) swmtool-test
+	$(cmd_cc)
 
 # The appliance lay-down: appliance.c over provision, the answer parser, the
 # plan and the disk gates, built with the TEST release key (as the swmtool
@@ -809,13 +811,14 @@ APPLIANCE_SIG = ../lib/libsignify/verify.c \
 APPLIANCE_TEST_KEY = $(APPLIANCE_KEY) -DAPPLIANCE_RELEASE_PK_IS_TEST
 APPLIANCE_SRCS = ../installer/appliance.c ../installer/fill.c ../installer/vm_deps.c ../installer/kernels.c ../installer/upgrade.c ../lib/libtt/restore.c ../lib/libtt/child.c ../lib/libtt/agent.c ../lib/libtt/serve.c ../lib/libtt/place.c ../installer/provision.c ../installer/execute.c ../installer/answer.c ../installer/plan.c ../installer/plan_gen.c ../installer/disk.c ../installer/tpm.c ../lib/libtpm/tpm2.c ../lib/libdigest/sha256.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c
 $(B)/test_appliance: private cmd_cc = $(CC) $(CFLAGS) $(TA_LEG_NAMES) $(APPLIANCE_TEST_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) $(TA_MAP) -o $@ test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(RO)/e2e.o $(RO)/uECC.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
-$(B)/test_appliance: test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(RO)/e2e.o $(RO)/uECC.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/ct.h ../installer/sv.h ../installer/vm.h ../installer/provision.h kernels_fixture.h mem_holds.h place_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B) $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin $(B)/keys_open_disk swmtool-test swmtool-nokey
-	$(call if_changed,cc)
+$(B)/test_appliance: test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(RO)/e2e.o $(RO)/uECC.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/ct.h ../installer/sv.h ../installer/vm.h ../installer/provision.h kernels_fixture.h mem_holds.h place_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) $(MKDEPS) | $(B) $(B)/mkkeys $(B)/conf_check $(B)/xbps_standin $(B)/keys_open_disk swmtool-test swmtool-nokey
+	$(cmd_cc)
+	@$(call keep_cmd,$(cmd_cc))
 
 # test_prompts' prompt, asked as swmtool asks it (plan_gen.c).
 $(B)/prompt_drive: private cmd_cc = $(CC) $(CFLAGS) $(APPLIANCE_TEST_KEY) -D_GNU_SOURCE $(LDFLAGS) -o $@ prompt_drive.c $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
-$(B)/prompt_drive: prompt_drive.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/ct.h ../installer/sv.h ../installer/vm.h ../installer/provision.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/prompt_drive: prompt_drive.c $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/ct.h ../installer/sv.h ../installer/vm.h ../installer/provision.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 $(B)/test_firmware: ../installer/firmware.c ../lib/libsession/beneath.c \
     ../installer/execute.c $(LIBKEYS) \
@@ -825,60 +828,61 @@ $(B)/test_firmware: private CFLAGS += -D_GNU_SOURCE
 # The root's own xbps-install for swmtool add's legs: static, as a test
 # world root has no libc of its own.
 $(B)/xbps_standin: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ xbps_standin.c
-$(B)/xbps_standin: xbps_standin.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/xbps_standin: xbps_standin.c $(MKDEPS) | $(B)
+	$(cmd_cc)
+	@$(call keep_cmd,$(cmd_cc))
 
 # test_vm_boot.sh's guest's /init, static: its archive has no libc.
 $(B)/vm_guest_init: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ \
 		vm_guest_init.c
-$(B)/vm_guest_init: vm_guest_init.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/vm_guest_init: vm_guest_init.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # test_vm_boot.sh's console peer: the relay's read to EOF after a hang up.
 $(B)/vm_con_drain: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ vm_con_drain.c
-$(B)/vm_con_drain: vm_con_drain.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/vm_con_drain: vm_con_drain.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The same file built with the TEST key's value and without its flag, as a
 # release swmtool is: the slot configs a release lays down (no verifier
 # probes, and they still parse), and no leg past them.
 $(B)/test_appliance_release: private cmd_cc = $(CC) $(CFLAGS) $(TA_LEG_NAMES) $(APPLIANCE_KEY) -DREGRESS_DIR=\"$(CURDIR)\" -D_GNU_SOURCE $(LDFLAGS) -o $@ test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(RO)/e2e.o $(RO)/uECC.o $(APPLIANCE_SRCS) $(APPLIANCE_SIG) -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT) -lcrypt
-$(B)/test_appliance_release: test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(RO)/e2e.o $(RO)/uECC.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h mem_holds.h place_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B) $(B)/mkkeys $(B)/conf_check swmtool-test
-	$(call if_changed,cc)
+$(B)/test_appliance_release: test_appliance.c mem_holds.c place_fixture.c $(RO)/tally.o $(RO)/e2e.o $(RO)/uECC.o $(APPLIANCE_SRCS) ../installer/appliance.h ../installer/install.h ../installer/provision.h kernels_fixture.h mem_holds.h place_fixture.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) $(MKDEPS) | $(B) $(B)/mkkeys $(B)/conf_check swmtool-test
+	$(cmd_cc)
 
 # Helpers for the dom0 DHCP wire test (test_net_dhcp_wire, root): the
 # monitor side built in (SWM_DOM0_DHCP), and a scripted server.
 $(B)/net_dhcp_run: private cmd_cc = $(CC) $(CFLAGS) -DSWM_DOM0_DHCP $(LDFLAGS) -o $@ net_dhcp_run.c ../lib/libsession/net_dhcp.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
-$(B)/net_dhcp_run: net_dhcp_run.c ../lib/libsession/net_dhcp.c ../lib/libsession/net_dhcp.h $(LIBSESSION) $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/net_dhcp_run: net_dhcp_run.c ../lib/libsession/net_dhcp.c ../lib/libsession/net_dhcp.h $(LIBSESSION) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # A VM's tap with its fd held open, as qemu's (test_byol_lan0).
 $(B)/tap_hold: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ tap_hold.c
-$(B)/tap_hold: tap_hold.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/tap_hold: tap_hold.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The session NAT's ruleset for a test's ports, or its table gone, a flush
 # with no nft (test_byol_vmnat, root).
 $(B)/nat_ensure: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ nat_ensure.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
-$(B)/nat_ensure: nat_ensure.c ../lib/libsession/net_nat.h ../lib/libsession/net_nl.h $(LIBSESSION) $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/nat_ensure: nat_ensure.c ../lib/libsession/net_nat.h ../lib/libsession/net_nl.h $(LIBSESSION) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # A running qemu's VGA text screen, by QMP (test_vmnat_live, root).
 $(B)/vga_text: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ vga_text.c
-$(B)/vga_text: vga_text.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/vga_text: vga_text.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # test_vm_image's seed reader, no mount (no mtools on the host), and its
 # bcrypt check; test_vm_image_void's bcrypt hashes.
 $(B)/vm_seed: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ vm_seed.c -lcrypt
-$(B)/vm_seed: vm_seed.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/vm_seed: vm_seed.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The ACPI power button over QMP, as swmtool vm stop presses it
 # (vm-image-void-live).
 $(B)/qmp: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ ../scripts/appliance/qmp.c
-$(B)/qmp: ../scripts/appliance/qmp.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/qmp: ../scripts/appliance/qmp.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # test_byol_hook's hook: byol's kernel hook as swmtool update writes it.
 $(B)/byol_hook: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) \
@@ -891,18 +895,18 @@ $(B)/byol_hook: byol_hook.c ../installer/plan.c ../installer/answer.c \
     ../lib/libkeys/keys.h ../lib/libsession/session.h \
     ../lib/libsession/session_uid.h ../lib/libsession/gpu_rom.h \
     ../lib/libcompat/rw.h ../lib/libswm/conflex.h \
-    ../lib/libcompat/fparseln.h FORCE | $(B)
-	$(call if_changed,cc)
+    ../lib/libcompat/fparseln.h $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # test_byol_totp's phone: the TOTP code of a base32 secret, now.
 $(B)/totp_code: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ \
 	totp_code.c $(LIBKEYS)
-$(B)/totp_code: totp_code.c ../lib/libkeys/keys.h $(LIBKEYS) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/totp_code: totp_code.c ../lib/libkeys/keys.h $(LIBKEYS) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 $(B)/dhcp_serve: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ dhcp_serve.c
-$(B)/dhcp_serve: dhcp_serve.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/dhcp_serve: dhcp_serve.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The dom0 DHCP wire test (root): the two helpers above on a veth.  Named
 # apart from test_net_dhcp, the parse and lease check (no root).
@@ -913,14 +917,14 @@ $(B)/test_net_dhcp_wire: $(RO)/e2e.o $(LIBSESSION) $(LIBCOMPAT)
 # CLOCK_BOOTTIME wrapped: the engine reads it near boot, as in the net VM.
 # NET_DHCP_TRACE: the engine says in each packet what it decided it on.
 $(B)/test_dhcp_link: private cmd_cc = $(CC) $(CFLAGS) -DSWM_DOM0_DHCP -DNET_DHCP_TRACE $(LDFLAGS) -Wl,--wrap=clock_gettime -o $@ test_dhcp_link.c e2e.c ../lib/libsession/net_dhcp.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
-$(B)/test_dhcp_link: test_dhcp_link.c e2e.c e2e.h ../lib/libsession/net_dhcp.c ../lib/libsession/net_dhcp.h $(LIBSESSION) $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/test_dhcp_link: test_dhcp_link.c e2e.c e2e.h ../lib/libsession/net_dhcp.c ../lib/libsession/net_dhcp.h $(LIBSESSION) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # swm-ntp's own code, against swm-ntp's objects; the kernel's calls
 # stubbed by --wrap (test_swm_ntp.c says which).  The objects are
 # swm-ntp's own make, as an archive is its library's: made on a tree
 # that never made swm-ntp, and again as its sources are now.  Its make
-# writes an object only when it changes (if_changed).
+# writes an object only when it is out of date.
 NTP_OBJ = $(BUILDDIR)/bin/swm-ntp
 NTP_OBJS = $(NTP_OBJ)/swm_ntp.o $(NTP_OBJ)/compat.o $(NTP_OBJ)/pledge.o \
 	$(NTP_OBJ)/v_config.o $(NTP_OBJ)/v_log.o $(NTP_OBJ)/v_imsg.o \
@@ -939,23 +943,23 @@ $(B)/test_swm_ntp: private LDFLAGS += $(NTP_WRAP)
 
 # The time server past the net VM's uplink: its clock and an offset.
 $(B)/ntp_serve: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ ntp_serve.c
-$(B)/ntp_serve: ntp_serve.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/ntp_serve: ntp_serve.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # swm-ntp started as the net VM's PID 1 starts it (test_swm_ntp_live.sh).
 $(B)/ntp_launch: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ ntp_launch.c \
 		-L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
-$(B)/ntp_launch: ntp_launch.c $(LIBSESSION) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/ntp_launch: ntp_launch.c $(LIBSESSION) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # A host past the net VM's uplink for test_vm_switch: bytes to count.
 $(B)/dns_serve: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ dns_serve.c
-$(B)/dns_serve: dns_serve.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/dns_serve: dns_serve.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 $(B)/bulk_serve: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ bulk_serve.c
-$(B)/bulk_serve: bulk_serve.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/bulk_serve: bulk_serve.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # A template's own end clears its mark, as root.
 $(B)/test_template_end: $(RO)/e2e.o $(LIBSESSION) $(LIBCOMPAT)
@@ -989,8 +993,8 @@ VGFX_DEPS = $(VGFX_SRCS) vgfx_virgl.h virgl/virglrenderer.h \
 	../vmm/virtio_mmio.h ../lib/libsession/seccomp.h
 $(B)/test_vgfx: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE -Ivirgl $(LDFLAGS) -pthread -o $@ \
 		$(VGFX_SRCS)
-$(B)/test_vgfx: $(VGFX_DEPS) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/test_vgfx: $(VGFX_DEPS) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 $(B)/test_virtqueue: $(RO)/virtqueue.o ../vmm/vmm.h ../vmm/virtio_mmio.h \
     ../vmm/virtqueue.h
@@ -1039,21 +1043,21 @@ $(B)/test_gfxvm_jail: ../lib/libsession/gfxvm_jail.c \
 $(B)/test_gfxvm_jail: private CFLAGS += -D_GNU_SOURCE
 
 $(B)/jail_probe: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ jail_probe.c
-$(B)/jail_probe: jail_probe.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/jail_probe: jail_probe.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The gfx VM's /init for check-gfx-fuzz's gfx VM leg (test_gfxvm_fuzz.sh;
 # doc/design-gfx-vm.md), static: alone in an initramfs with the
 # fuzzer, its loader and libraries.
 $(B)/gfxvm_fuzz: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ gfxvm_fuzz.c
-$(B)/gfxvm_fuzz: gfxvm_fuzz.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/gfxvm_fuzz: gfxvm_fuzz.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The gfx VM's /init for check-vm's leg 13 (test_vm_gfxvm.sh), static:
 # the shipped agent beside it as /agent, a slot's vmm-gfx killed by its pid.
 $(B)/gfxvm_kill: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ gfxvm_kill.c
-$(B)/gfxvm_kill: gfxvm_kill.c ../lib/libsession/gfxvm_jail.h tally.h FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/gfxvm_kill: gfxvm_kill.c ../lib/libsession/gfxvm_jail.h tally.h $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 $(B)/test_vfs_fuse: ../vmm/fuse_srv.c ../vmm/fuse_srv.h
 
@@ -1067,8 +1071,8 @@ $(B)/test_vmm_halt: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -pthread -Wl,--w
 		../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/vgfx_trunk.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o \
 		../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/seccomp_vmm.c \
 		../lib/libsession/seccomp.c
-$(B)/test_vmm_halt: test_vmm_halt.c $(RO)/tally.o ../vmm/seccomp_vmm.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/vgfx_trunk.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/vmm.h ../vmm/pci.h ../lib/libsession/net_switch.h ../lib/libdigest/sha256.h FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/test_vmm_halt: test_vmm_halt.c $(RO)/tally.o ../vmm/seccomp_vmm.c ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c ../vmm/virtio_console.c ../vmm/vgfx_trunk.c ../vmm/virtio_blk.c ../vmm/virtio_fs.c ../vmm/virtio_balloon.c ../vmm/virtio_gpu.c ../vmm/virtio_net.c ../vmm/fuse_srv.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/vmm.h ../vmm/pci.h ../lib/libsession/net_switch.h ../lib/libdigest/sha256.h $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The in-process signify verifier over the real signed index; links the
 # vendored crypto in via libsession, so it needs no vmm backend and runs
@@ -1107,11 +1111,11 @@ $(B)/test_osrelease: ../kernel/osrelease.c ../kernel/osrelease.h
 $(RO):
 	mkdir -p $@
 $(RO)/tally.o: private cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-$(RO)/tally.o: tally.c FORCE | $(RO)
-	$(call if_changed,cc)
+$(RO)/tally.o: tally.c $(MKDEPS) | $(RO)
+	$(cmd_cc)
 $(RO)/e2e.o: private cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-$(RO)/e2e.o: e2e.c FORCE | $(RO)
-	$(call if_changed,cc)
+$(RO)/e2e.o: e2e.c $(MKDEPS) | $(RO)
+	$(cmd_cc)
 # The device models under clang's ThreadSanitizer: two vcpus at a register
 # block at once (test_two_vcpus) is a race reported if a device's mutex is
 # missing, which a plain build of the same test cannot see.  clang, since gcc
@@ -1181,8 +1185,8 @@ tsan-run: $(TS)/test_vblk $(TS)/test_vballoon $(TS)/test_virtio_fs $(TS)/test_vg
 	done
 
 $(RO)/virtqueue.o: private cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-$(RO)/virtqueue.o: ../vmm/virtqueue.c FORCE | $(RO)
-	$(call if_changed,cc)
+$(RO)/virtqueue.o: ../vmm/virtqueue.c $(MKDEPS) | $(RO)
+	$(cmd_cc)
 -include $(wildcard $(RO)/*.d)
 
 # The brk heap: the test, the glue, the VMM's real filter and the FUSE
@@ -1198,8 +1202,8 @@ $(VMM_BRK): vmm-brk
 vmm-brk:
 
 $(B)/test_vmm_brk: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(BRK_SRCS) $(VMM_BRK)
-$(B)/test_vmm_brk: $(BRK_SRCS) $(VMM_BRK) ../vmm/brk_malloc.h ../vmm/fuse_srv.h ../vmm/vmm.h ../lib/libsession/seccomp.h ../lib/libsession/net_switch.h FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/test_vmm_brk: $(BRK_SRCS) $(VMM_BRK) ../vmm/brk_malloc.h ../vmm/fuse_srv.h ../vmm/vmm.h ../lib/libsession/seccomp.h ../lib/libsession/net_switch.h $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The keyboard F2's and F11's asked acts take (bin/swm-wl/wl_gate.h).
 $(B)/test_panel_gate: ../bin/swm-wl/wl_gate.h
@@ -1269,16 +1273,16 @@ $(B)/test_acpi: ../vmm/acpi.c ../vmm/acpi.h ../vmm/vmm.h
 # VMM's filter for its route rule.
 $(B)/test_pci: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(PCI_SRCS)
 $(B)/test_pci: $(PCI_SRCS) ../vmm/pci.h ../vmm/vmm.h \
-    ../lib/libsession/seccomp.h FORCE | $(B)
-	$(call if_changed,cc)
+    ../lib/libsession/seccomp.h $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The entropy device on virtio-pci, on the bus, a fake KVM and a fake
 # getrandom (test_vrng.c's), the test playing the guest's driver.
 VRNG_SRCS = test_vrng.c ../vmm/virtio_rng.c ../vmm/virtio_pci.c ../vmm/pci.c tally.c
 $(B)/test_vrng: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(VRNG_SRCS) $(RO)/virtqueue.o
 $(B)/test_vrng: $(VRNG_SRCS) $(RO)/virtqueue.o ../vmm/virtio_pci.h \
-    ../vmm/pci.h ../vmm/vmm.h ../vmm/virtqueue.h ../vmm/virtio_mmio.h FORCE | $(B)
-	$(call if_changed,cc)
+    ../vmm/pci.h ../vmm/vmm.h ../vmm/virtqueue.h ../vmm/virtio_mmio.h $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # A whole GPU's setup and its function on the bus (vfio.c, pci.c) on a fake
 # VFIO and a fake KVM (test_vfio.c's ioctl, pwritev, preadv, ppoll and
@@ -1286,8 +1290,8 @@ $(B)/test_vrng: $(VRNG_SRCS) $(RO)/virtqueue.o ../vmm/virtio_pci.h \
 # EFAULT's, and the VMM's filter for its rules with -V.
 $(B)/test_vfio: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(VFIO_SRCS)
 $(B)/test_vfio: $(VFIO_SRCS) ../vmm/vmm.h ../vmm/vmm_exit.h ../vmm/pci.h \
-    ../lib/libsession/seccomp.h FORCE | $(B)
-	$(call if_changed,cc)
+    ../lib/libsession/seccomp.h $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 $(B)/test_vmm_load: ../vmm/kvm.c ../vmm/serial.c ../vmm/arch_x86_64.c \
     ../vmm/pci.c ../vmm/acpi.c ../lib/libdigest/sha256.c \
@@ -1313,8 +1317,8 @@ $(B)/test_seat: $(LIBSESSION) $(LIBCOMPAT)
 $(B)/test_ns_security: $(LIBSESSION) $(LIBCOMPAT) root_store.h
 
 $(B)/ns_verifier: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ ns_verifier.c
-$(B)/ns_verifier: ns_verifier.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/ns_verifier: ns_verifier.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # Network truth probe — static so it runs on any distro root.
 # A root suite's own box: its cgroup, network, /run and /tmp (runbox.c).
@@ -1334,99 +1338,100 @@ HOST = flock /tmp/scrotwmos-host.lock
 BOX = sudo -n --preserve-env $(B)/runbox
 BOXU = $(BOX) -u
 $(B)/runbox: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) $(TA_MAP) -o $@ runbox.c $(COMPAT)
-$(B)/runbox: runbox.c $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/runbox: runbox.c $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
+	@$(call keep_cmd,$(cmd_cc))
 
 # test_ttd.sh's point held in its suspend (point_hold.c).
 $(B)/point_hold: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) \
     -o $@ point_hold.c
-$(B)/point_hold: point_hold.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/point_hold: point_hold.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 $(B)/netprobe: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ netprobe.c
-$(B)/netprobe: netprobe.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/netprobe: netprobe.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # A hostile client of swmtool ct's place helper (test_ct_rootless's).
 $(B)/place_poke: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ place_poke.c
 $(B)/place_poke: place_poke.c ../installer/ct.h ../installer/sv.h \
-    ../installer/vm.h FORCE | $(B)
-	$(call if_changed,cc)
+    ../installer/vm.h $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # A raw Ethernet frame sent, or frames holding a mark counted
 # (test_byol_vmnat's pins) -- static, run in the test's namespaces.
 $(B)/frame_send: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ frame_send.c
-$(B)/frame_send: frame_send.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/frame_send: frame_send.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # Seccomp truth probe — static, same reason.
 $(B)/secprobe: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ secprobe.c
-$(B)/secprobe: secprobe.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/secprobe: secprobe.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # A daemon that ignores TERM: the KILL escalation's only real target.
 # Static: test_session's vm_pdeathsig runs it as a VMM, in a VMM's empty
 # root, where there is no loader (and remade when this rule changes: a
 # dynamic copy fails there only at exec).
 $(B)/ignore_term: private cmd_cc = $(CC) $(CFLAGS) -fPIE $(LDFLAGS) -static-pie -o $@ ignore_term.c
-$(B)/ignore_term: ignore_term.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/ignore_term: ignore_term.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # An X11 Chromium's browser, its SIGHUP's sender logged
 # (test_compositor_e2e 9x).
 $(B)/hup_probe: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ hup_probe.c
-$(B)/hup_probe: hup_probe.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/hup_probe: hup_probe.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # A VMM's jail seen from inside (test_session's vm_jail): run as a VMM, in
 # a VMM's empty root, so static too.
 $(B)/vmjail_probe: private cmd_cc = $(CC) $(CFLAGS) -fPIE $(LDFLAGS) -static-pie -o $@ vmjail_probe.c
-$(B)/vmjail_probe: vmjail_probe.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/vmjail_probe: vmjail_probe.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # A vmm-gfx's jail seen from inside (test_session's gfx_jail), the same.
 $(B)/gfxjail_probe: private cmd_cc = $(CC) $(CFLAGS) -fPIE $(LDFLAGS) -static-pie -o $@ gfxjail_probe.c
-$(B)/gfxjail_probe: gfxjail_probe.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/gfxjail_probe: gfxjail_probe.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # A daemon that handshakes then writes junk: drives the compositor's
 # recv-error funnel, the path a clean crash (HANGUP) never takes.
 $(B)/garbage_session: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ garbage_session.c \
 		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
-$(B)/garbage_session: garbage_session.c $(LIBBUS) $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/garbage_session: garbage_session.c $(LIBBUS) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # A session of a bus minor of its own that sends frame buffers dom0
 # must refuse (test_dom0_globals.sh).
 $(B)/buf_session: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ buf_session.c \
 		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
-$(B)/buf_session: buf_session.c $(LIBBUS) $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/buf_session: buf_session.c $(LIBBUS) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # A session of a bus minor of its own with a menu open, that says each
 # POINTER it gets (test_compositor_e2e 9w).
 $(B)/menu_session: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ menu_session.c \
 		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
-$(B)/menu_session: menu_session.c $(LIBBUS) $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/menu_session: menu_session.c $(LIBBUS) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # A session whose pid dies while a child keeps the bus open: SIGCHLD
 # with no hangup — the only deterministic driver of the sweep's
 # reaped-pid stamp.
 $(B)/linger_session: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ linger_session.c \
 		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
-$(B)/linger_session: linger_session.c $(LIBBUS) $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/linger_session: linger_session.c $(LIBBUS) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 $(B)/test_launch_app: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_launch_app.c -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
-$(B)/test_launch_app: test_launch_app.c root_store.h $(LIBSESSION) $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/test_launch_app: test_launch_app.c root_store.h $(LIBSESSION) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 $(B)/test_session_ns: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_session_ns.c \
 		-L$(BUILDDIR)/lib/libsession -lsession \
 		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT)
-$(B)/test_session_ns: test_session_ns.c root_store.h $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/test_session_ns: test_session_ns.c root_store.h $(LIBSESSION) $(LIBBUS) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # A fuzzer is its own source, built with the sources it names on a line
 # of its own and FUZZ_CFLAGS, its own flags as a private variable there.
@@ -1436,8 +1441,8 @@ $(B)/test_session_ns: test_session_ns.c root_store.h $(LIBSESSION) $(LIBBUS) $(L
 FUZZ_FLAGS = $(TREE_BASE) $(BANNED) -O1 -fsanitize=fuzzer,address,undefined \
 	-fno-sanitize-recover=undefined -pthread
 $(B)/fuzz_%: private cmd_cc = clang $(FUZZ_FLAGS) $(FUZZ_CFLAGS) -o $@ $(filter %.c %.o,$^)
-$(B)/fuzz_%: fuzz_%.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/fuzz_%: fuzz_%.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # libFuzzer harness, needs clang.
 # bus_msg.c built in from source, so the fuzzer sees the validators'
@@ -1600,14 +1605,14 @@ $(B)/fuzz_vkr_cs_stubs.h: $(VKR_STAMP) | $(B)
 $(B)/vkr_%.o: private cmd_cc = clang $(subst =fuzzer,=fuzzer-no-link,$(FUZZ_FLAGS)) -std=gnu11 -w \
 		-D_GNU_SOURCE -DNDEBUG $(VKR_INC) -c -o $@ \
 		$(VKR_SRC)/venus/vkr_$*.c
-$(B)/vkr_%.o: $(VKR_STAMP) vkr/config.h vkr/virgl-version.h FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/vkr_%.o: $(VKR_STAMP) vkr/config.h vkr/virgl-version.h $(MKDEPS) | $(B)
+	$(cmd_cc)
 $(B)/fuzz_vkr_cs: private cmd_cc = clang $(FUZZ_FLAGS) -std=gnu11 -Wall -Wextra -Werror -D_GNU_SOURCE \
 		-DNDEBUG -I$(B) $(VKR_INC) -o $@ fuzz_vkr_cs.c \
 		$(B)/vkr_cs.o $(B)/vkr_transport.o
 $(B)/fuzz_vkr_cs: fuzz_vkr_cs.c $(B)/fuzz_vkr_cs_stubs.h $(B)/vkr_cs.o \
-    $(B)/vkr_transport.o FORCE | $(B)
-	$(call if_changed,cc)
+    $(B)/vkr_transport.o $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # virglrenderer's i915 backend, i915_ccmd.c from the same patched host
 # source, on a fake drmIoctl and stubs of the drm context's calls
@@ -1621,8 +1626,8 @@ I915_INC = -Ivkr -isystem $(VKR_SRC) -isystem $(VKR_SRC)/drm \
 $(B)/i915_ccmd.o: private cmd_cc = $(CC) -w $(TREE_BASE) -std=gnu11 -D_GNU_SOURCE -DENABLE_DRM \
 	    -DENABLE_DRM_I915 \
 		$(I915_INC) -c -o $@ $(VKR_SRC)/drm/i915/i915_ccmd.c
-$(B)/i915_ccmd.o: $(VKR_STAMP) vkr/config.h vkr/virgl-version.h FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/i915_ccmd.o: $(VKR_STAMP) vkr/config.h vkr/virgl-version.h $(MKDEPS) | $(B)
+	$(cmd_cc)
 $(B)/test_vgfx_i915: $(B)/i915_ccmd.o
 $(B)/test_vgfx_i915: private CFLAGS += -std=gnu11 -D_GNU_SOURCE \
     -DENABLE_DRM -DENABLE_DRM_I915 $(I915_INC)
@@ -1634,8 +1639,8 @@ VKRC_OBJS = $(B)/vkrc_instance.o $(B)/vkrc_device.o \
 	$(B)/vkrc_physical_device.o
 $(B)/vkrc_%.o: private cmd_cc = $(CC) -w $(TREE_BASE) -std=gnu11 -D_GNU_SOURCE $(VKR_INC) -c -o $@ \
 		$(VKR_SRC)/venus/vkr_$*.c
-$(B)/vkrc_%.o: $(VKR_STAMP) vkr/config.h vkr/virgl-version.h FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/vkrc_%.o: $(VKR_STAMP) vkr/config.h vkr/virgl-version.h $(MKDEPS) | $(B)
+	$(cmd_cc)
 $(B)/test_vgfx_vkr: $(VKRC_OBJS)
 $(B)/test_vgfx_vkr: private CFLAGS += -std=gnu11 -D_GNU_SOURCE $(VKR_INC)
 $(B)/test_vgfx_vkr: private LDLIBS += -pthread
@@ -1644,12 +1649,12 @@ VKRG_OBJS = $(VKRC_OBJS:$(B)/vkrc_%=$(B)/vkrg_%)
 $(B)/vkrg_%.o: private cmd_cc = $(CC) -w $(TREE_BASE) -std=gnu11 -D_GNU_SOURCE -DSWM_GFXVM $(VKR_INC) \
 	    -c -o $@ \
 		$(VKR_SRC)/venus/vkr_$*.c
-$(B)/vkrg_%.o: $(VKR_STAMP) vkr/config.h vkr/virgl-version.h FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/vkrg_%.o: $(VKR_STAMP) vkr/config.h vkr/virgl-version.h $(MKDEPS) | $(B)
+	$(cmd_cc)
 $(B)/test_vgfx_vkr_gfxvm: private cmd_cc = $(CC) $(CFLAGS) -std=gnu11 -D_GNU_SOURCE -DSWM_GFXVM $(VKR_INC) \
 		$(LDFLAGS) -o $@ test_vgfx_vkr.c $(RO)/tally.o $(VKRG_OBJS) -pthread
-$(B)/test_vgfx_vkr_gfxvm: test_vgfx_vkr.c $(RO)/tally.o $(VKRG_OBJS) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/test_vgfx_vkr_gfxvm: test_vgfx_vkr.c $(RO)/tally.o $(VKRG_OBJS) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 fuzz: $(B)/fuzz_bus_msg $(B)/fuzz_vgpu $(B)/fuzz_vgfx $(B)/fuzz_vgfx_wire \
     $(B)/fuzz_vgfx_frame $(B)/fuzz_vgfx_import $(B)/fuzz_vkr_cs $(B)/fuzz_pci $(B)/fuzz_mon_hang $(B)/fuzz_vgfx_trunk $(B)/fuzz_gfxvm_agent \
@@ -1800,8 +1805,8 @@ bench-trunk: $(B)/vm_wire_test
 
 $(B)/bench_vnet: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ bench_vnet.c \
 		../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c
-$(B)/bench_vnet: bench_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/vmm.h ../lib/libsession/net_switch.h FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/bench_vnet: bench_vnet.c ../vmm/virtio_net.c $(RO)/virtqueue.o ../lib/libsession/net_switch.c ../lib/libsession/net_rec.c ../vmm/vmm.h ../lib/libsession/net_switch.h $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # One measured run: $(2), the suite, with the tally and $(3), the sources
 # measured, built with coverage as $(COVER)/$(1) -- $(6) its own flags,
@@ -1853,33 +1858,33 @@ cover: | $(B)
 	    $(NTP_OBJ)/v_config.o $(NTP_OBJ)/v_log.o $(NTP_OBJ)/v_imsg.o \
 	    $(NTP_OBJ)/v_imsg-buffer.o $(SESSION) $(COMPAT),,$(COVER_NTP_FLAGS))
 $(B)/vgpu_client: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ vgpu_client.c
-$(B)/vgpu_client: vgpu_client.c vn_cs.h FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/vgpu_client: vgpu_client.c vn_cs.h $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The gfx VM's trunk under KVM (test_vm_trunk.sh; doc/design-gfx-vm.md,
 # decision 19): trunk_echo the test gfx VM's static /init, trunk_bench
 # its monitor and its clients.
 $(B)/trunk_echo: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ trunk_echo.c
-$(B)/trunk_echo: trunk_echo.c trunk_answer.h ../vmm/vgpu_trunk.h ../vmm/vgpu_wire.h FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/trunk_echo: trunk_echo.c trunk_answer.h ../vmm/vgpu_trunk.h ../vmm/vgpu_wire.h $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 $(B)/trunk_bench: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ trunk_bench.c ../vmm/vgfx_trunk.c \
 		-L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
-$(B)/trunk_bench: trunk_bench.c trunk_answer.h ../vmm/vgfx_trunk.c ../vmm/vgpu_trunk.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/trunk_bench: trunk_bench.c trunk_answer.h ../vmm/vgfx_trunk.c ../vmm/vgpu_trunk.h $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The guest's client in test_vm_gpu.sh's legs 11 and 12, at /bin/sh in
 # their initramfs: static, as the guest has no library to load.
 $(B)/vm_color_client: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ vm_color_client.c
-$(B)/vm_color_client: vm_color_client.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/vm_color_client: vm_color_client.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The window's copy against RAM's, as /init in test_vm_gpu.sh (a VM with
 # no GPU device maps the window through /dev/mem as fb_open does).
 $(B)/win_copy: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ win_copy.c \
 		../kernel/fb_cmdline.c
-$(B)/win_copy: win_copy.c ../kernel/fb_cmdline.c ../kernel/fb_cmdline.h FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/win_copy: win_copy.c ../kernel/fb_cmdline.c ../kernel/fb_cmdline.h $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The probe in a VM's root (doc/design-vm-guest-gpu.md): dynamic,
 # glibc, so it draws with the Mesa the root's loader finds.  Built on
@@ -1887,35 +1892,35 @@ $(B)/win_copy: win_copy.c ../kernel/fb_cmdline.c ../kernel/fb_cmdline.h FORCE | 
 $(B)/gl_probe: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ gl_probe.c \
 	    $$(pkg-config --cflags --libs wayland-client wayland-egl egl \
 	    glesv2) -ldl
-$(B)/gl_probe: gl_probe.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/gl_probe: gl_probe.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # Hang blame's guest program (doc/design-gpu-blame.md): dynamic,
 # against the root's glibc, so it draws with the Mesa the root's loader
 # finds.  Built on demand, not by all: it needs the host's EGL headers.
 $(B)/gpu_hang: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ gpu_hang.c \
 	    $$(pkg-config --cflags --libs egl glesv2)
-$(B)/gpu_hang: gpu_hang.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/gpu_hang: gpu_hang.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The guest's half of test_vm_pci.sh, its /init: static, alone in its
 # initramfs.
 $(B)/pci_client: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ pci_client.c
-$(B)/pci_client: pci_client.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/pci_client: pci_client.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # M6 of VFIO on a Meteor Lake laptop's Ada: swm-vmm's start with a whole
 # GPU, as root on the host (regress/vfio_start.sh).
 $(B)/vfio_start: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ vfio_start.c
-$(B)/vfio_start: vfio_start.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/vfio_start: vfio_start.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # M0 of the GPU hand-off on a Meteor Lake laptop's Ada: the probe's steps
 # 3 to 11 as root on the host (regress/gpu_rom_probe.sh).
 $(B)/gpu_rom_probe: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ gpu_rom_probe.c ../lib/libdigest/sha256.c
 $(B)/gpu_rom_probe: gpu_rom_probe.c ../lib/libdigest/sha256.c \
-    ../lib/libdigest/sha256.h FORCE | $(B)
-	$(call if_changed,cc)
+    ../lib/libdigest/sha256.h $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The stand-in for dom0 in the measure (doc/design-vfio-copyout.md,
 # "The measure", decision 11): vm_wire_test's hold mode with vm_d0.c,
@@ -1927,8 +1932,8 @@ $(B)/vm_d0: private cmd_cc = $(CC) $(CFLAGS) -DVM_D0 $(LDFLAGS) -o $@ vm_wire_te
 		-L$(BUILDDIR)/lib/libbus -lbus $(COMPAT) \
 		$$(pkg-config --cflags --libs egl glesv2 gbm)
 $(B)/vm_d0: vm_wire_test.c vm_d0.c vm_d0_strip.c vm_d0.h $(LIBBUS) \
-    $(LIBSESSION) $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+    $(LIBSESSION) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The gfx VM's rows (doc/design-gfx-vm.md, decision 56), one client:
 # vfio_start.sh's gfxvm and ref modes in turn, each cell three times,
@@ -1990,8 +1995,8 @@ ada-probes: $(B)/vfio_start \
 
 # test_vm_panic.sh's /init: static, alone in its initramfs.
 $(B)/panic_client: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -o $@ panic_client.c
-$(B)/panic_client: panic_client.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/panic_client: panic_client.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The PCI bus's test build and its census (test_vm_pci.sh): the VMM made
 # again with VMM_PCI_TEST=1, and with VMM_CENSUS=1 as well, each in a
@@ -2006,15 +2011,15 @@ vmm-pcitest:
 # The fake vmm-gfx as a host process (test_vm_gpu.sh, -G nctx): the VMM's
 # -R peer, its capset queued, every message read and answered.
 $(B)/vgfx_fake: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -DVGFX_FAKE_MAIN -o $@ vgfx_fake.c
-$(B)/vgfx_fake: vgfx_fake.c vgfx_fake.h ../vmm/vgpu_wire.h ../vmm/virtio_mmio.h FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/vgfx_fake: vgfx_fake.c vgfx_fake.h ../vmm/vgpu_wire.h ../vmm/virtio_mmio.h $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The same, static: the gfx VM's test /vmm-gfx (test_vm_gfxvm.sh,
 # doc/design-gfx-vm.md, decision 29), alone in an initramfs appended to the
 # gfxvm blob.
 $(B)/vgfx_fake_static: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -static -DVGFX_FAKE_MAIN -o $@ vgfx_fake.c
-$(B)/vgfx_fake_static: vgfx_fake.c vgfx_fake.h ../vmm/vgpu_wire.h ../vmm/virtio_mmio.h FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/vgfx_fake_static: vgfx_fake.c vgfx_fake.h ../vmm/vgpu_wire.h ../vmm/virtio_mmio.h $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # Host end of the wire: connects to qemu's chardev, or launches
 # swm-vmm as a session through the none driver.
@@ -2028,8 +2033,8 @@ $(B)/vm_wire_test: private cmd_cc = $(CC) $(CFLAGS) -DSCREEN_D0 $$(pkg-config --
 		$$(pkg-config --libs gbm libdrm)
 $(B)/vm_wire_test: vm_wire_test.c screen_d0.c screen_d0.h \
     ../bin/swm-wl/wl_import.c ../bin/swm-wl/wl_fchan.c $(LIBBUS) \
-    $(LIBSESSION) $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+    $(LIBSESSION) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # GBM: the test plays a dom0 that gives its buffers (dmabuf_given).
 $(B)/test_e2e: $(LIBBUS) $(LIBCOMPAT) $(BUILDDIR)/bin/scrotwmd/scrotwmd \
@@ -2039,8 +2044,8 @@ $(B)/test_e2e: private LDLIBS += $$(pkg-config --libs gbm)
 
 # The copy leg preloads it into scrotwmd to count its GL context releases.
 $(B)/egl_release.so: private cmd_cc = $(CC) $(CFLAGS) -fPIC -shared $(LDFLAGS) -o $@ egl_release.c -ldl
-$(B)/egl_release.so: egl_release.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/egl_release.so: egl_release.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # Wayland test client — requires wayland-client and wayland-scanner.
 WP_DIR := $(shell pkg-config --variable=pkgdatadir wayland-protocols 2>/dev/null)
@@ -2085,8 +2090,8 @@ $(B)/ext-session-lock-v1-protocol.c: $(LOCK_PROTO_XML) | $(B)
 	wayland-scanner private-code $< $@.tmp && mv $@.tmp $@
 
 $(B)/wl_lock_client: private cmd_cc = $(CC) $(CFLAGS) -I$(B) -o $@ wl_lock_client.c 		$(B)/ext-session-lock-v1-protocol.c -lwayland-client
-$(B)/wl_lock_client: wl_lock_client.c $(B)/ext-session-lock-v1-client.h     $(B)/ext-session-lock-v1-protocol.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/wl_lock_client: wl_lock_client.c $(B)/ext-session-lock-v1-client.h     $(B)/ext-session-lock-v1-protocol.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 $(B)/wlr-layer-shell-unstable-v1-client.h: $(LAYER_PROTO_XML) | $(B)
 	wayland-scanner client-header $< $@.tmp && mv $@.tmp $@
@@ -2113,18 +2118,18 @@ $(B)/wl_test_client: private cmd_cc = $(CC) -Wall -Wextra -Werror $(WL_CFLAGS) -
 $(B)/wl_test_client: wl_test_client.c $(B)/xdg-shell-protocol.h $(B)/xdg-shell-protocol.c \
     $(B)/wlr-layer-shell-unstable-v1-client.h $(B)/wlr-layer-shell-unstable-v1-protocol.c \
     $(B)/xdg-activation-v1-client.h $(B)/xdg-activation-v1-protocol.c \
-    $(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c FORCE | $(B)
-	$(call if_changed,cc)
+    $(B)/xdg-decoration-unstable-v1-client.h $(B)/xdg-decoration-unstable-v1-protocol.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 $(B)/wl_globals: private cmd_cc = $(CC) -Wall -Wextra -Werror $(WL_CFLAGS) -o $@ wl_globals.c $(WL_LIBS)
-$(B)/wl_globals: wl_globals.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/wl_globals: wl_globals.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # X11 twin of wl_test_client, for swm-x11 e2e tests.
 $(B)/x11_test_client: private cmd_cc = $(CC) -Wall -Wextra -Werror -o $@ x11_test_client.c \
 		$(shell pkg-config --cflags --libs xcb)
-$(B)/x11_test_client: x11_test_client.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/x11_test_client: x11_test_client.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # Scriptable Wayland test instrument: checkerboard rendering with
 # corner markers, keystroke echo, size reporting, command-driven
@@ -2139,8 +2144,8 @@ $(B)/wl_testapp: wl_testapp.c $(B)/xdg-shell-protocol.h \
     $(B)/xdg-shell-protocol.c $(B)/primary-selection-protocol.h \
     $(B)/primary-selection-protocol.c $(B)/cursor-shape-v1-protocol.h \
     $(B)/cursor-shape-v1-protocol.c $(B)/tablet-v2-protocol.c \
-    $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+    $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # A keyboard a test holds and types on when it says so.
 VKBD_PROTO_XML = virtual-keyboard-unstable-v1.xml
@@ -2156,8 +2161,8 @@ $(B)/wl_vkbd: private cmd_cc = $(CC) $(CFLAGS) $(WL_CFLAGS) $(shell pkg-config -
 		$(B)/virtual-keyboard-unstable-v1-protocol.c \
 		$(WL_LIBS) $(shell pkg-config --libs xkbcommon)
 $(B)/wl_vkbd: wl_vkbd.c $(B)/virtual-keyboard-unstable-v1-client.h \
-    $(B)/virtual-keyboard-unstable-v1-protocol.c FORCE | $(B)
-	$(call if_changed,cc)
+    $(B)/virtual-keyboard-unstable-v1-protocol.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # A pointer button a test holds down while it says so.
 VPTR_PROTO_XML = wlr-virtual-pointer-unstable-v1.xml
@@ -2172,18 +2177,18 @@ $(B)/wl_vptr: private cmd_cc = $(CC) $(CFLAGS) $(WL_CFLAGS) \
 		-I$(B) -o $@ wl_vptr.c \
 		$(B)/wlr-virtual-pointer-unstable-v1-protocol.c $(WL_LIBS)
 $(B)/wl_vptr: wl_vptr.c $(B)/wlr-virtual-pointer-unstable-v1-client.h \
-    $(B)/wlr-virtual-pointer-unstable-v1-protocol.c FORCE | $(B)
-	$(call if_changed,cc)
+    $(B)/wlr-virtual-pointer-unstable-v1-protocol.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # Screenshot region analyzer for compositor rendering tests.
 $(B)/ppm_region: private cmd_cc = $(CC) $(CFLAGS) -o $@ ppm_region.c
-$(B)/ppm_region: ppm_region.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/ppm_region: ppm_region.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The guru's band, drawn by the real swm-wl, read back by ppm_region.
 $(B)/test_guru_band: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_guru_band.c $(COMPAT)
-$(B)/test_guru_band: test_guru_band.c $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/test_guru_band: test_guru_band.c $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 $(B):
 	mkdir -p $@
@@ -3830,8 +3835,8 @@ check-install: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl
 # interpreter.
 $(B)/qemu_console: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ qemu_console.c ../lib/libcompat/rw.c ../lib/libkeys/keys_layout.c
 $(B)/qemu_console: qemu_console.c ../lib/libcompat/rw.c ../lib/libkeys/keys_layout.c \
-    ../lib/libkeys/keys_layout.h ../lib/libkeys/keys_layout_tab.h FORCE | $(B)
-	$(call if_changed,cc)
+    ../lib/libkeys/keys_layout.h ../lib/libkeys/keys_layout_tab.h $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # Boots the installed image under qemu/OVMF and reads the serial console.
 # Test box only (root, kvm, edk2, a repo); skips cleanly otherwise.
@@ -3844,8 +3849,9 @@ check-boot: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/scrotwmd/scrotwmd \
 # and reads back what a harness needs the way the stub does: the stub
 # unwraps what the installer writes, and the round trip is the test.
 $(B)/mkkeys: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) $(TA_MAP) -o $@ mkkeys.c ../installer/provision.c ../installer/execute.c -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
-$(B)/mkkeys: mkkeys.c ../installer/provision.c ../installer/execute.c $(LIBSESSION) ../installer/install.h ../installer/provision.h ../lib/libkeys/keys.h ../lib/libsession/session.h $(LIBKEYS) $(LIBCOMPAT) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/mkkeys: mkkeys.c ../installer/provision.c ../installer/execute.c $(LIBSESSION) ../installer/install.h ../installer/provision.h ../lib/libkeys/keys.h ../lib/libsession/session.h $(LIBKEYS) $(LIBCOMPAT) $(MKDEPS) | $(B)
+	$(cmd_cc)
+	@$(call keep_cmd,$(cmd_cc))
 
 # The host tools the appliance proof drives (make check-appliance): the
 # serial console driver, the RAM scan, the stub-way key reader, and the

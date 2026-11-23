@@ -26,12 +26,13 @@
 include $(dir $(lastword $(MAKEFILE_LIST)))bsd.own.mk
 
 PROG_FILE ?= $(B)/$(PROG)
-CLEANFILES += $(PROG_FILE)
+CLEANFILES += $(PROG_FILE) $(PROG_FILE).cmd
 all: $(PROG_FILE)
 
 cmd_ld = $(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDADD)
-$(PROG_FILE): $(OBJS) $(DPADD) FORCE | $(B)
-	$(call if_changed,ld)
+$(PROG_FILE): $(OBJS) $(DPADD) $(MKDEPS) | $(B)
+	$(cmd_ld)
+	@$(call keep_cmd,$(cmd_ld))
 
 # The end of a static link's command: its messages kept in $@.link, and
 # the link failed, shown, when it warns (a static libc's stubs say so).

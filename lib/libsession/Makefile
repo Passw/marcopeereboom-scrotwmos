@@ -44,7 +44,7 @@ TEST_NIC ?= 0
 # year.  SOURCE_DATE_EPOCH first, as a reproducible build sets it, else
 # the commit's; a tree with no history keeps the header's.  On the
 # objects that include net_time.h alone: a new commit compiles them and
-# nothing else (if_changed, mk/cc.mk).
+# nothing else (value_file, mk/cc.mk).
 NET_TIME_EPOCH ?= $(or $(SOURCE_DATE_EPOCH),$(shell git log -1 --format=%ct 2>/dev/null))
 EPOCH_FLAGS := $(if $(NET_TIME_EPOCH),-DNET_TIME_FLOOR_MIN=$(NET_TIME_EPOCH)LL)
 
@@ -71,6 +71,8 @@ include ../../mk/bsd.lib.mk
 
 $(addprefix $(B)/,net_time.o privsep.o mon_sync.o net_relay.o): \
     CFLAGS += $(EPOCH_FLAGS)
+$(addprefix $(B)/,net_time.o privsep.o mon_sync.o net_relay.o): \
+    $(call value_file,$(B)/.epoch,EPOCH_FLAGS)
 
 # dom0's monitor, libtt's first host, an archive of its own above libtt
 # (lib/libtt), which is above this one: monitor, libtt, session, in that
@@ -79,28 +81,25 @@ MONITOR = $(B)/libmonitor.a
 MONITOR_OBJS = $(B)/privsep.o
 CLEANFILES += $(MONITOR) $(MONITOR_OBJS) $(MONITOR_OBJS:.o=.d)
 all: $(MONITOR)
+# HOST_ROOTFS is read by session.h and privsep.h: every object.
+$(OBJS) $(MONITOR_OBJS): $(call value_file,$(B)/.host-rootfs,HOST_ROOTFS)
 $(MONITOR): private cmd_ar = rm -f $@ && $(AR) rcs $@ $(MONITOR_OBJS)
-$(MONITOR): $(MONITOR_OBJS) FORCE
-	$(call if_changed,ar)
+$(MONITOR): $(MONITOR_OBJS) $(MKDEPS)
+	$(cmd_ar)
 
 $(B)/verify.o $(B)/sigfile.o: CFLAGS += -I$(SIGDIR)
-$(B)/sigfile.o: $(SIGDIR)/file.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/sigfile.o: $(SIGDIR)/file.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 cmd_cc_sig = $(CC) $(SIGVCFLAGS) -MMD -MP -c -o $@ $<
-$(B)/sig_%.o: $(SIGDIR)/%.c FORCE | $(B)
-	$(call if_changed,cc_sig)
+$(B)/sig_%.o: $(SIGDIR)/%.c $(MKDEPS) | $(B)
+	$(cmd_cc_sig)
 # DOM0_DHCP is a flag too: net_dhcp.o is remade when it changes.
-DHCP_STAMP = $(B)/.dom0-dhcp
-$(DHCP_STAMP): dhcp-stamp | $(B)
-	@printf '%s\n' '$(DOM0_DHCP)' | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' '$(DOM0_DHCP)' > $@
-dhcp-stamp:
-$(B)/net_dhcp.o: $(DHCP_STAMP)
+$(B)/net_dhcp.o: $(call value_file,$(B)/.dom0-dhcp,DOM0_DHCP)
 
-# TEST_NIC, qemu's e1000e row (gpu.c): its flag on gpu.o's command, which
-# if_changed remakes it for.
+# TEST_NIC, qemu's e1000e row (gpu.c): its flag on gpu.o, made again when
+# it changes.
+$(B)/gpu.o: $(call value_file,$(B)/.test-nic,TEST_NIC)
 ifeq ($(TEST_NIC),1)
 $(B)/gpu.o: CFLAGS += -DGPU_TEST_NIC -DSWM_TEST_BUILD
 endif
-.PHONY: dhcp-stamp

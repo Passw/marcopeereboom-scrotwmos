@@ -59,6 +59,7 @@ $(B)/www/.synced: $(shell find www -type f) | $(B)
 	touch $@
 
 $(B)/main.o: CFLAGS += $(VERSION_FLAGS)
+$(B)/main.o: $(call value_file,$(B)/.version,VERSION_FLAGS)
 
 # A vendored file: fetched to a temporary, kept only if its digest is
 # the pin's.

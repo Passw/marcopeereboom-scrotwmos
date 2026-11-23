@@ -41,8 +41,7 @@ MESA_VER :=	$(shell awk '$$1 == "mesa" { print $$2 }' ../swm-wl/upstream)
 MESA_INC =	$(DOM0)/src/mesa-$(MESA_VER)/include
 DOM0_PKG =	PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(L)/pkgconfig:$(DOM0_PREFIX)/share/pkgconfig:$(HOST_PC_PATH) pkg-config
 
-# Asked once: CFLAGS is expanded in each object's command, again to see
-# whether it changed (if_changed, mk/cc.mk).
+# Asked once, not at each expansion of CFLAGS.
 VIRGL_CFLAGS :=	$(shell $(DOM0_PKG) --cflags virglrenderer)
 CFLAGS +=	$(TREE_CFLAGS) -fPIE -D_GNU_SOURCE $(VIRGL_CFLAGS) -I$(MESA_INC)
 
@@ -131,16 +130,16 @@ gfxvm: $(GBIN)
 TEST =		$(B)/test_vgfx_hw
 test: $(TEST)
 
-$(B)/%.o: ../../regress/%.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/%.o: ../../regress/%.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 TEST_OBJS =	$(B)/test_vgfx_hw.o $(B)/gfx_hw.o $(B)/gfx_node.o \
 		$(B)/seccomp_gfx.o $(B)/seccomp.o $(B)/sysfs.o $(B)/beneath.o
 cmd_ld_test =	$(CC) -static-pie -Wl,--gc-sections -o $@ $(TEST_OBJS) \
 		$(PARTS) $(GFX_ARCHIVES) -lstdc++ \
 		-lm -lpthread -Wl,-z,stack-size=$(GFX_THREAD_STACK)
-$(TEST): $(TEST_OBJS) $(PARTS) $(GFX_ARCHIVES) FORCE | $(B)
-	$(call if_changed,ld_test)
+$(TEST): $(TEST_OBJS) $(PARTS) $(GFX_ARCHIVES) $(MKDEPS) | $(B)
+	$(cmd_ld_test)
 
 # fuzz_vgfx_race (regress/), the whole server under libFuzzer, ASan and
 # UBSan on the real render node (doc/design-vmm-gfx.md, "The fuzzers"):
@@ -177,16 +176,16 @@ $(FB):
 	mkdir -p $@
 
 cmd_cc_fuzz =	$(FUZZ_CC) $(FUZZ_CFLAGS) -MMD -MP -c -o $@ $<
-$(FB)/%.o: %.c FORCE | $(FB)
-	$(call if_changed,cc_fuzz)
+$(FB)/%.o: %.c $(MKDEPS) | $(FB)
+	$(cmd_cc_fuzz)
 
 cmd_cc_fuzz_ses = $(FUZZ_CC) $(filter-out -D_GNU_SOURCE,$(FUZZ_CFLAGS)) \
 		-MMD -MP -c -o $@ $<
-$(FB)/%.o: ../../lib/libsession/%.c FORCE | $(FB)
-	$(call if_changed,cc_fuzz_ses)
+$(FB)/%.o: ../../lib/libsession/%.c $(MKDEPS) | $(FB)
+	$(cmd_cc_fuzz_ses)
 
-$(FB)/%.o: ../../regress/%.c FORCE | $(FB)
-	$(call if_changed,cc_fuzz)
+$(FB)/%.o: ../../regress/%.c $(MKDEPS) | $(FB)
+	$(cmd_cc_fuzz)
 
 $(B)/virgl-%.o: $(FUZZ_V)/%/build/src/libvirglrenderer.a ../../mk/part.mk | $(B)
 	$(PART)
@@ -198,13 +197,13 @@ fuzz_ld =	$(call PARTS_CHECK,$(2) $(B)/anv.o); \
 
 cmd_ld_fuzz =	$(call fuzz_ld,$(FUZZ_OBJS),$(B)/virgl-asan.o)
 $(B)/fuzz_vgfx_race: $(FUZZ_OBJS) $(B)/virgl-asan.o $(B)/anv.o \
-    $(GFX_ARCHIVES) FORCE
-	$(call if_changed,ld_fuzz)
+    $(GFX_ARCHIVES) $(MKDEPS)
+	$(cmd_ld_fuzz)
 
 cmd_ld_fuzz_undo = $(call fuzz_ld,$(FUZZ_OBJS),$(B)/virgl-$*.o)
 $(FUZZ_UNDO:%=$(B)/fuzz_vgfx_race_%): $(B)/fuzz_vgfx_race_%: \
-    $(FUZZ_OBJS) $(B)/virgl-%.o $(B)/anv.o $(GFX_ARCHIVES) FORCE
-	$(call if_changed,ld_fuzz_undo)
+    $(FUZZ_OBJS) $(B)/virgl-%.o $(B)/anv.o $(GFX_ARCHIVES) $(MKDEPS)
+	$(cmd_ld_fuzz_undo)
 
 # The gfx VM's (doc/design-gfx-vm.md): the same harness and
 # server built with GFXVM, against fuzz-virgl's gfxvm, as the gfx VM's
@@ -220,19 +219,19 @@ $(GFB):
 	mkdir -p $@
 
 cmd_cc_gfuzz =	$(FUZZ_CC) $(FUZZ_CFLAGS) -DGFXVM -MMD -MP -c -o $@ $<
-$(GFB)/%.o: %.c FORCE | $(GFB)
-	$(call if_changed,cc_gfuzz)
+$(GFB)/%.o: %.c $(MKDEPS) | $(GFB)
+	$(cmd_cc_gfuzz)
 
-$(GFB)/%.o: ../../lib/libsession/%.c FORCE | $(GFB)
-	$(call if_changed,cc_fuzz_ses)
+$(GFB)/%.o: ../../lib/libsession/%.c $(MKDEPS) | $(GFB)
+	$(cmd_cc_fuzz_ses)
 
-$(GFB)/%.o: ../../regress/%.c FORCE | $(GFB)
-	$(call if_changed,cc_gfuzz)
+$(GFB)/%.o: ../../regress/%.c $(MKDEPS) | $(GFB)
+	$(cmd_cc_gfuzz)
 
 cmd_ld_gfuzz =	$(call fuzz_ld,$(GFUZZ_OBJS),$(B)/virgl-gfxvm.o)
 $(GFUZZ): $(GFUZZ_OBJS) $(B)/virgl-gfxvm.o $(B)/anv.o $(GFX_ARCHIVES) \
-    FORCE
-	$(call if_changed,ld_gfuzz)
+    $(MKDEPS)
+	$(cmd_ld_gfuzz)
 
 -include $(wildcard $(FB)/*.d) $(wildcard $(GFB)/*.d)
 
@@ -240,8 +239,8 @@ $(GB):
 	mkdir -p $@
 
 cmd_cc_gfxvm =	$(CC) $(CFLAGS) -DGFXVM -MMD -MP -c -o $@ $<
-$(GB)/%.o: %.c FORCE | $(GB)
-	$(call if_changed,cc_gfxvm)
+$(GB)/%.o: %.c $(MKDEPS) | $(GB)
+	$(cmd_cc_gfxvm)
 
 -include $(wildcard $(GB)/*.d)
 
@@ -249,8 +248,8 @@ $(GB)/%.o: %.c FORCE | $(GB)
 # net_switch.c defines its own.
 cmd_cc_ses =	$(CC) $(filter-out -D_GNU_SOURCE,$(CFLAGS)) -MMD -MP -c \
 		-o $@ $<
-$(B)/%.o: ../../lib/libsession/%.c FORCE | $(B)
-	$(call if_changed,cc_ses)
+$(B)/%.o: ../../lib/libsession/%.c $(MKDEPS) | $(B)
+	$(cmd_cc_ses)
 
 $(CENSUS_STAMP): | $(B)
 	rm -f $(B)/.census.on $(B)/.census.off
@@ -295,7 +294,7 @@ cmd_ld =	$(call PARTS_CHECK,$(PARTS)); \
 cmd_ld_gfxvm =	$(call PARTS_CHECK,$(GPARTS)); \
 		$(CC) $(GFXVM_LDFLAGS) -o $@ $(GOBJS) $(GPARTS) $(GFX_LIBS) \
 		$(ld_quiet)
-$(GBIN): $(GOBJS) $(GPARTS) $(GFX_ARCHIVES) FORCE | $(GB)
-	$(call if_changed,ld_gfxvm)
+$(GBIN): $(GOBJS) $(GPARTS) $(GFX_ARCHIVES) $(MKDEPS) | $(GB)
+	$(cmd_ld_gfxvm)
 
 .PHONY: fuzz fuzz-gfxvm gfxvm static test

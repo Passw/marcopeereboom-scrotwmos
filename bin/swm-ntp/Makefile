@@ -51,5 +51,5 @@ $(OBJS): $(HDRS)
 cmd_cc_vendor = $(CC) $(VCFLAGS) -c -o $@ $<
 $(B)/v_ntpd.o: cmd_cc_vendor = $(CC) $(VCFLAGS) -Dmain=ntpd_main -c -o $@ \
 	VENDOR/ntpd.c
-$(B)/v_%.o: VENDOR/%.c FORCE | $(B)
-	$(call if_changed,cc_vendor)
+$(B)/v_%.o: VENDOR/%.c $(MKDEPS) | $(B)
+	$(cmd_cc_vendor)

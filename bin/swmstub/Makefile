@@ -149,8 +149,8 @@ all: $(INSTALL) $(BYOL)
 # i386pep has no GOT: a GOT-relative load of a datum in another object
 # links as a load of its bytes (the address is lost, no error).  Every
 # EFI image refuses any GOT or TLS relocation, and an objdump that fails.
-# An image links its objects: its prerequisites but FORCE.
-EFI_OBJS = $(filter-out FORCE,$^)
+# An image links its objects: its prerequisites that are objects.
+EFI_OBJS = $(filter %.o,$^)
 NOGOT = r=$$(objdump -r $(EFI_OBJS)) || exit 1; printf '%s\n' "$$r" | \
 	grep -E 'R_X86_64_[A-Z0-9_]*(GOT|TLS|TPOFF)'; case $$? in 1) ;; *) \
 	echo "$@: a GOT/TLS relocation: i386pep has none" >&2; exit 1 ;; esac
@@ -158,13 +158,13 @@ cmd_ld = $(NOGOT); $(LD) $(LDFLAGS) $(EFI_OBJS) -o $@
 
 INSTALL_OBJS = $(B)/swminstall.o $(B)/key-installer.o $(SHARED_OBJS) \
     $(KEYS_OBJS) $(VEND_OBJS)
-$(INSTALL): $(INSTALL_OBJS) FORCE | $(B)
-	$(call if_changed,ld)
+$(INSTALL): $(INSTALL_OBJS) $(MKDEPS) | $(B)
+	$(cmd_ld)
 
 BYOL_OBJS = $(B)/byolstub.o $(SHARED_OBJS) $(UNLOCK_OBJS) $(B)/measure.o \
     $(TPM_OBJS) $(TOTP_OBJS) $(KEYS_OBJS) $(VEND_OBJS)
-$(BYOL): $(BYOL_OBJS) FORCE | $(B)
-	$(call if_changed,ld)
+$(BYOL): $(BYOL_OBJS) $(MKDEPS) | $(B)
+	$(cmd_ld)
 
 # Chainload test payload: a standalone EFI app the boot test loads via the
 # stub's LoadImage/StartImage; it reads PCR 8 through tpm.c.
@@ -178,20 +178,19 @@ ROGUE = $(B)/rogue_initrd.efi
 WATCHDOG = $(B)/watchdog.efi
 payload: $(PAYLOAD) $(ROGUE) $(WATCHDOG)
 $(PAYLOAD): $(B)/chainload_test.o $(B)/rt.o $(B)/measure.o $(TPM_OBJS) \
-    $(KEYS_OBJS) $(VEND_OBJS) FORCE | $(B)
-	$(call if_changed,ld)
-$(ROGUE): $(B)/rogue_initrd.o $(B)/esp.o $(B)/rt.o FORCE | $(B)
-	$(call if_changed,ld)
-$(WATCHDOG): $(B)/watchdog.o $(B)/esp.o $(B)/rt.o FORCE | $(B)
-	$(call if_changed,ld)
+    $(KEYS_OBJS) $(VEND_OBJS) $(MKDEPS) | $(B)
+	$(cmd_ld)
+$(ROGUE): $(B)/rogue_initrd.o $(B)/esp.o $(B)/rt.o $(MKDEPS) | $(B)
+	$(cmd_ld)
+$(WATCHDOG): $(B)/watchdog.o $(B)/esp.o $(B)/rt.o $(MKDEPS) | $(B)
+	$(cmd_ld)
 
 # Our stub sources, the payloads' among them; key.c twice, each object
-# with its loader's key.  An object is remade when its command, cmd_cc,
-# changes (if_changed, mk/cc.mk).
+# with its loader's key, made again when the key does (release.key).
 $(B)/key-release.o: CFLAGS += $(STUB_KEY)
 $(B)/key-installer.o: CFLAGS += $(INSTALL_KEY)
-$(B)/key-release.o $(B)/key-installer.o: key.c $(B)/release.key FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/key-release.o $(B)/key-installer.o: key.c $(B)/release.key $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # libkeys' own code.  secretbox.o: the boot blob's secretbox and the
 # image's SHA-512 (keys_hash), in words: TweetNaCl's bytes took seconds of
@@ -199,37 +198,37 @@ $(B)/key-release.o $(B)/key-installer.o: key.c $(B)/release.key FORCE | $(B)
 # keys, US, read in the layout the install chose.
 OWN_OBJS = $(B)/keys.o $(B)/aead.o $(B)/secretbox.o $(B)/keys_layout.o
 $(OWN_OBJS): CFLAGS = $(OWN_CFLAGS)
-$(OWN_OBJS): $(B)/%.o: $(TOP)/lib/libkeys/%.c FORCE | $(B)
-	$(call if_changed,cc)
+$(OWN_OBJS): $(B)/%.o: $(TOP)/lib/libkeys/%.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 # explicit_bzero: string.h declares it with _GNU_SOURCE (rt.c has it).
 $(B)/tpm2.o: CFLAGS += -D_GNU_SOURCE
-$(B)/tpm2.o: $(TOP)/lib/libtpm/tpm2.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/tpm2.o: $(TOP)/lib/libtpm/tpm2.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 $(B)/uECC.o: CFLAGS = $(VEND_CFLAGS) $(UECC_CFLAGS)
-$(B)/uECC.o: $(UECC_SRC) FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/uECC.o: $(UECC_SRC) $(MKDEPS) | $(B)
+	$(cmd_cc)
 # The recovery phrase (phrase_show writes it; keys.o reads a recovery
 # slot's words with it) and its checksum's SHA-256; the words, the
 # vendored list, each a C string.
-$(B)/sha256.o: $(TOP)/lib/libdigest/sha256.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/sha256.o: $(TOP)/lib/libdigest/sha256.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 $(B)/keys_phrase.o: CFLAGS = $(OWN_CFLAGS) -I$(B)
 $(B)/keys_phrase.o: $(TOP)/lib/libkeys/keys_phrase.c $(B)/bip39_english.h \
-    FORCE | $(B)
-	$(call if_changed,cc)
+    $(MKDEPS) | $(B)
+	$(cmd_cc)
 cmd_words = sed 's/.*/"&",/' $< > $@.tmp && mv $@.tmp $@
-$(B)/bip39_english.h: $(TOP)/lib/libkeys/VENDOR/bip39-english.txt FORCE | $(B)
-	$(call if_changed,words)
+$(B)/bip39_english.h: $(TOP)/lib/libkeys/VENDOR/bip39-english.txt $(MKDEPS) | $(B)
+	$(cmd_words)
 $(B)/keys_totp.o: CFLAGS = $(OWN_CFLAGS)
-$(B)/keys_totp.o: $(TOP)/lib/libkeys/keys_totp.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/keys_totp.o: $(TOP)/lib/libkeys/keys_totp.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 $(B)/sha1.o: CFLAGS = $(VEND_CFLAGS) -DSHA1_SMALL \
 	-include $(TOP)/lib/libkeys/VENDOR/openbsd_shim.h
-$(B)/sha1.o: $(TOP)/lib/libkeys/VENDOR/sha1.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/sha1.o: $(TOP)/lib/libkeys/VENDOR/sha1.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 $(B)/sha512.o: CFLAGS = $(VEND_CFLAGS) -DSHA512_SMALL
-$(B)/sha512.o: $(TOP)/lib/libsignify/sha512.c FORCE | $(B)
-	$(call if_changed,cc)
+$(B)/sha512.o: $(TOP)/lib/libsignify/sha512.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # Vendored crypto: OpenBSD bcrypt_pbkdf + blowfish (the password KDF) and
 # TweetNaCl (Ed25519, and bcrypt's SHA-512).  bcrypt calls
@@ -237,8 +236,8 @@ $(B)/sha512.o: $(TOP)/lib/libsignify/sha512.c FORCE | $(B)
 $(VEND_OBJS): CFLAGS = $(VEND_CFLAGS)
 $(B)/bcrypt_pbkdf.o: VEND_CFLAGS += \
 	-Dcrypto_hash_sha512=crypto_hash_sha512_tweet
-$(VEND_OBJS): $(B)/%.o: $(TOP)/lib/libkeys/VENDOR/%.c FORCE | $(B)
-	$(call if_changed,cc)
+$(VEND_OBJS): $(B)/%.o: $(TOP)/lib/libkeys/VENDOR/%.c $(MKDEPS) | $(B)
+	$(cmd_cc)
 
 # The keys built in: the stamp holds the keys themselves (release.mk), so a
 # change of RELEASE_KEY, or of a key under the same name, rebuilds the key

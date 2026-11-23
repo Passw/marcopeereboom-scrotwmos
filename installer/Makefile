@@ -136,15 +136,15 @@ include ../mk/bsd.prog.mk
 $(PROG_FILE): | $(PROGDIR)
 $(B)/net_dhcp.o: CFLAGS += -DSWM_DOM0_DHCP
 $(APP_OBJ): CFLAGS += $(KEY_CFLAGS)
-$(APP_OBJ): appliance.c $(PROG_FILE).release FORCE | $(PROGDIR)
-	$(call if_changed,cc)
-cmd_cc_sig = $(CC) $(SIGVCFLAGS) -c -o $@ $<
-$(B)/sig_%.o: $(SIGDIR)/%.c FORCE | $(B)
-	$(call if_changed,cc_sig)
+$(APP_OBJ): appliance.c $(PROG_FILE).release $(MKDEPS) | $(PROGDIR)
+	$(cmd_cc)
+cmd_cc_sig = $(CC) $(SIGVCFLAGS) -MMD -MP -c -o $@ $<
+$(B)/sig_%.o: $(SIGDIR)/%.c $(MKDEPS) | $(B)
+	$(cmd_cc_sig)
 # tpm2.c's P-256 (lib/libtpm/libtpm.mk).
 cmd_cc_uecc = $(CC) $(TREE_BASE) $(UECC_CFLAGS) -MMD -MP -c -o $@ $<
-$(B)/uECC.o: $(UECC_SRC) FORCE | $(B)
-	$(call if_changed,cc_uecc)
+$(B)/uECC.o: $(UECC_SRC) $(MKDEPS) | $(B)
+	$(cmd_cc_uecc)
 -include $(wildcard $(PROG_FILE).appliance.d)
 
 # vm_image_fedora/'s files as C arrays, vmi_<name> and vmi_<name>_len (vm.h):
@@ -164,8 +164,8 @@ $(B)/vm_files.c: $(VM_FILES) | $(B)
 		echo "};"; \
 		echo "const size_t vmi_$${n}_len = sizeof(vmi_$$n);"; \
 	done; } > $$t && mv -f $$t $@
-$(B)/vm_files.o: $(B)/vm_files.c FORCE
-	$(call if_changed,cc)
+$(B)/vm_files.o: $(B)/vm_files.c $(MKDEPS)
+	$(cmd_cc)
 
 # The device table firmware.c picks by (firmware.h), as C, from the host
 # kernel's build and the net VM kernel's the caller names (FWMAP_KOBJ,
@@ -231,8 +231,8 @@ $(FWMAP_C): $(PROG_FILE).fwmap-want $(FWMAP_MODINFO) $(FWMAP_REL) Makefile \
 	echo "const struct fwmap firmware_map = { \"$$r\", fwmap_alias," \
 	    "fwmap_fw };"; } > $$t && { cmp -s $$t $@ || mv $$t $@; }
 $(FWMAP_OBJ): cmd_cc = $(CC) $(CFLAGS) -c -o $@ $(FWMAP_C)
-$(FWMAP_OBJ): $(FWMAP_C) firmware.h FORCE | $(PROGDIR)
-	$(call if_changed,cc)
+$(FWMAP_OBJ): $(FWMAP_C) firmware.h $(MKDEPS) | $(PROGDIR)
+	$(cmd_cc)
 
 # libkeys is the caller's to build (the top Makefile's libkeys, which
 # swmtool, release and install-media need): two swmtool builds at once

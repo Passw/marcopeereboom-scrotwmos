@@ -38,5 +38,5 @@ CLEANFILES = $(LIB)
 all: $(LIB)
 cmd_ld = $(CC) $(CFLAGS) -shared -Wl,-soname,libswmhack.so -o $@ \
 	swm_hack.c -ldl
-$(LIB): swm_hack.c VENDOR FORCE | $(B)
-	$(call if_changed,ld)
+$(LIB): swm_hack.c VENDOR $(MKDEPS) | $(B)
+	$(cmd_ld)

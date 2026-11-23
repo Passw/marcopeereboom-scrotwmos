@@ -43,7 +43,7 @@ CFLAGS +=	-DHAVE_XCB_UTIL -DHAVE_XFT
 # The version where it is said (main.c, x11_action.c), the commit and the
 # preload spawn() puts in a program's LD_PRELOAD (lib/libswmhack) in
 # main.c, on those objects alone: a new commit or a moved tree compiles
-# them and nothing else (if_changed, mk/cc.mk).
+# them and nothing else (value_file, mk/cc.mk).
 VERSION_FLAGS =	-DSWM_VERSION=\"$(SWM_VERSION)\"
 MAIN_FLAGS =	$(VERSION_FLAGS) -DSWM_BUILDSTR=\"$(BUILDVERSION)\" \
 		-DSWM_LIB=\"$(abspath $(BUILDDIR))/lib/libswmhack/libswmhack.so\"
@@ -77,4 +77,6 @@ include ../../mk/bsd.prog.mk
 
 $(B)/main.o: CFLAGS += $(MAIN_FLAGS)
 $(B)/x11_action.o: CFLAGS += $(VERSION_FLAGS)
+$(B)/main.o: $(call value_file,$(B)/.main-flags,MAIN_FLAGS)
+$(B)/x11_action.o: $(call value_file,$(B)/.version,VERSION_FLAGS)
 

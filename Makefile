@@ -37,10 +37,9 @@ include $(CURDIR)/mk/world-repo.mk
 include $(CURDIR)/mk/live-firmware.mk
 
 # Each directory's own make, as the file it makes: the sub-make decides
-# what in its directory is out of date and writes the file only when its
-# bytes change (if_changed, mk/cc.mk), so the file is the edge the rest
-# of the build depends on, and a sub-make with nothing to do remakes
-# nothing after it.  Each name is its file.
+# what in its directory is out of date and writes the file only when it
+# is, so the file is the edge the rest of the build depends on, and a
+# sub-make with nothing to do remakes nothing after it.  Each name is its file.
 LIBCOMPAT_A = $(BUILDDIR)/lib/libcompat/libcompat.a
 LIBSWM_A = $(BUILDDIR)/lib/libswm/libswm.a
 LIBBUS_A = $(BUILDDIR)/lib/libbus/libbus.a
@@ -744,8 +743,8 @@ cmd_mkkeymap = mkdir -p $(@D) && $(CC) $(TREE_LEVEL) $(TREE_CFLAGS) -o $@ $< \
 	$$(pkg-config --cflags --libs xkbcommon) || \
 	{ echo "kernel: cannot build mkkeymap (host libxkbcommon" \
 	"needed)" >&2; exit 1; }
-$(KOUT)/mkkeymap: regress/mkkeymap.c lib/libkeys/keys_layout.h FORCE
-	$(call if_changed,mkkeymap)
+$(KOUT)/mkkeymap: regress/mkkeymap.c lib/libkeys/keys_layout.h $(MKDEPS)
+	$(cmd_mkkeymap)
 $(KOUT)/keymap-layout: kernel-layout
 	@case '$(SWM_KEYMAP_LAYOUT)' in '' | *[!a-z0-9_-]*) echo "kernel:" \
 	    "SWM_KEYMAP_LAYOUT '$(SWM_KEYMAP_LAYOUT)' is not a layout" >&2; \

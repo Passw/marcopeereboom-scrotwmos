@@ -28,5 +28,5 @@ CLEANFILES += $(LIB_A)
 all: $(LIB_A)
 
 cmd_ar = rm -f $@ && $(AR) rcs $@ $(OBJS)
-$(LIB_A): $(OBJS) FORCE
-	$(call if_changed,ar)
+$(LIB_A): $(OBJS) $(MKDEPS)
+	$(cmd_ar)
