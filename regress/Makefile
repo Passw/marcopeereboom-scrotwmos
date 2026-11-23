@@ -3960,13 +3960,13 @@ check-musl-vmm:
 # the installer's own build, its binary named apart, so it is never the one
 # a release ships.
 swmtool-test: $(LIBKEYS)
-	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY=test KERNEL_PUB=$(TEST_KERNEL_PUB) PROG=$(abspath $(B))/swmtool-test
+	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY=test KERNEL_PUB=$(TEST_KERNEL_PUB) PROG_FILE=$(abspath $(B))/swmtool-test
 
 # swmtool built with no release key, which must lay no appliance down: its
 # own name, so the test never depends on how the tree's swmtool was built.
 # After swmtool-test: the two share the installer's objects.
 swmtool-nokey: $(LIBKEYS) swmtool-test
-	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY= PROG=$(abspath $(B))/swmtool-nokey
+	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY= PROG_FILE=$(abspath $(B))/swmtool-nokey
 
 # swmtool as the media's rescue has it: the TEST release key (its test
 # hooks, --tree and --vmlog) and the kernel key the release's VM kernels
@@ -3974,7 +3974,7 @@ swmtool-nokey: $(LIBKEYS) swmtool-test
 # so it lays them beside it (test_travel's dr leg).  After swmtool-nokey:
 # the three share the installer's objects.
 swmtool-proof: $(LIBKEYS) swmtool-nokey
-	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY=test KERNEL_PUB=$(or $(KERNEL_PUB),$(TEST_KERNEL_PUB)) PROG=$(abspath $(B))/swmtool-proof
+	cd ../installer && $(MAKE) BUILDDIR=$(abspath $(BUILDDIR)) RELEASE_KEY=test KERNEL_PUB=$(or $(KERNEL_PUB),$(TEST_KERNEL_PUB)) PROG_FILE=$(abspath $(B))/swmtool-proof
 
 # The root suites (check-root), each in its box (runbox) and each a
 # stamp in ROOT_OK, as make check's are in OK: make -j runs them at once,

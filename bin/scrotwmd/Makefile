@@ -20,63 +20,20 @@ include ../../mk/cc.mk
 CFLAGS += $(TREE_CFLAGS)
 CFLAGS += -D_GNU_SOURCE -DWLR_USE_UNSTABLE
 CFLAGS += -I$(B)
-# pkg-config asked once, not at each expansion of CFLAGS and LDLIBS: an
+# pkg-config asked once, not at each expansion of CFLAGS and LDADD: an
 # object's command is expanded at every make (if_changed, mk/cc.mk).
 WLR_PKGS = wlroots-0.20 xkbcommon wayland-server libdrm pixman-1 egl
 WLR_CFLAGS := $(shell pkg-config --cflags $(WLR_PKGS))
 WLR_LIBS := $(shell pkg-config --libs $(WLR_PKGS))
 CFLAGS += $(WLR_CFLAGS)
 
-B = $(BUILDDIR)/bin/scrotwmd
-LDFLAGS += -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections
-LDLIBS += -lbus -lcompat
-LDLIBS += $(WLR_LIBS)
-
+LDFLAGS += -Wl,--gc-sections
 SCANNER = wayland-scanner
 
 # wlroots' wlr_layer_shell_v1.h includes this generated header.
 PROTO_HDR = $(B)/wlr-layer-shell-unstable-v1-protocol.h
 
-PROG = $(B)/scrotwmd
-
-# A test build whose reads take the GL sync object even where EGL makes
-# native fences (main.c SWD_COPY_GL_SYNC), for test_e2e's GL sync leg
-# on a GPU that has them.  Never shipped.
-GLSYNC = $(B)/scrotwmd-glsync
-GLSYNC_OBJS = $(B)/main-glsync.o $(filter-out $(B)/main.o,$(OBJS))
-
-# A test build that reads no frame (main.c SWD_COPY_NO_READ), for the
-# rendering-only runs of the browser measure.  Never shipped.
-NOREAD = $(B)/scrotwmd-noread
-NOREAD_OBJS = $(B)/main-noread.o $(filter-out $(B)/main.o,$(OBJS))
-
-# A test build whose xwayland-satellite is a stand-in in regress
-# (xsat_double.sh), for test_compositor_e2e's 9x.  Never shipped.
-XSAT = $(B)/scrotwmd-xsat
-XSAT_OBJS = $(B)/main-xsat.o $(filter-out $(B)/main.o,$(OBJS))
-
-# The screen: scrotwmd's screen role, a link of
-# its own with no input code, the scene executor on GLES2.
-SCREEN = $(B)/swm-screen
-SCREEN_OBJS = $(B)/screen.o $(B)/screen_draw.o $(B)/bufs.o
-
-all: $(PROG) $(GLSYNC) $(NOREAD) $(XSAT) $(SCREEN)
-
-cmd_ld = $(CC) $(LDFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS)
-
-$(SCREEN): LDLIBS = -lbus -lcompat $$(pkg-config --libs \
-	wlroots-0.20 wayland-server egl gbm libdrm pixman-1)
-$(SCREEN): $(SCREEN_OBJS) $(BUILDDIR)/lib/libbus/libbus.a \
-    $(BUILDDIR)/lib/libcompat/libcompat.a FORCE | $(B)
-	$(call if_changed,ld)
-
-$(B)/screen.o: private CFLAGS += $$(pkg-config --cflags gbm)
-
--include $(SCREEN_OBJS:.o=.d)
-
-$(PROTO_HDR): ../swm-wl/wlr-layer-shell-unstable-v1.xml | $(B)
-	$(SCANNER) server-header $< $@.tmp && mv $@.tmp $@
-
+PROG = scrotwmd
 # The init role (guest.c) and the guest's own parsers, compiled from
 # where their host tests find them: the command line and the boot
 # count the guest reads, the modules list, os-release, and the fold
@@ -109,23 +66,61 @@ GUEST_SRCS = ../../kernel/fb_cmdline.c ../../kernel/count.c \
 # the stop's close (wl_close.h), an open menu and the pointer (wl_menu.h).
 CLIP_SRCS = ../swm-wl/wl_clip.c ../swm-wl/wl_log.c ../swm-wl/wl_close.c \
 	../swm-wl/wl_menu.c
-OBJS = $(B)/main.o $(B)/bufs.o $(B)/frame_copy.o $(B)/frame_give.o \
-	$(B)/chromium_flags.o $(B)/spawn_cmd.o \
-	$(B)/guest.o \
-	$(B)/guest_frame.o \
-	$(B)/guest_gpu.o \
-	$(B)/guest_kms.o $(B)/guest_mesa.o $(B)/guest_nv.o $(B)/guest_wifi.o \
-	$(B)/guest_qz.o \
-	$(addprefix $(B)/, $(notdir $(GUEST_SRCS:.c=.o))) \
-	$(addprefix $(B)/, $(notdir $(CLIP_SRCS:.c=.o)))
+OWN_SRCS = main.c bufs.c frame_copy.c frame_give.c chromium_flags.c \
+	spawn_cmd.c guest.c guest_frame.c guest_gpu.c guest_kms.c \
+	guest_mesa.c guest_nv.c guest_wifi.c guest_qz.c
+SRCS = $(OWN_SRCS) $(GUEST_SRCS) $(CLIP_SRCS)
+DPADD = $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a
+LDADD = $(DPADD) $(WLR_LIBS)
 
-$(PROG) $(GLSYNC) $(NOREAD) $(XSAT): $(BUILDDIR)/lib/libbus/libbus.a \
-    $(BUILDDIR)/lib/libcompat/libcompat.a FORCE | $(B)
-	$(call if_changed,ld)
-$(PROG): $(OBJS)
+# A test build whose reads take the GL sync object even where EGL makes
+# native fences (main.c SWD_COPY_GL_SYNC), for test_e2e's GL sync leg
+# on a GPU that has them.  Never shipped.
+GLSYNC = $(B)/scrotwmd-glsync
+GLSYNC_OBJS = $(B)/main-glsync.o $(filter-out $(B)/main.o,$(OBJS))
+
+# A test build that reads no frame (main.c SWD_COPY_NO_READ), for the
+# rendering-only runs of the browser measure.  Never shipped.
+NOREAD = $(B)/scrotwmd-noread
+NOREAD_OBJS = $(B)/main-noread.o $(filter-out $(B)/main.o,$(OBJS))
+
+# A test build whose xwayland-satellite is a stand-in in regress
+# (xsat_double.sh), for test_compositor_e2e's 9x.  Never shipped.
+XSAT = $(B)/scrotwmd-xsat
+XSAT_OBJS = $(B)/main-xsat.o $(filter-out $(B)/main.o,$(OBJS))
+
+# The screen: scrotwmd's screen role, a link of
+# its own with no input code, the scene executor on GLES2.
+SCREEN = $(B)/swm-screen
+SCREEN_OBJS = $(B)/screen.o $(B)/screen_draw.o $(B)/bufs.o
+
+# The agent's (static, below) are apart, in build/agent.
+CLEANFILES = $(PROTO_HDR) $(PROTO_HDR).tmp \
+	$(A)/scrotwmd $(A)/scrotwmd.full $(A)/scrotwmd.debug \
+	$(A)/scrotwmd.full.map $(A)/scrotwmd.full.link $(A)/test_vdrm \
+	$(A)/test_egl_name $(VENUS) $(A)/scrotwmd-swap.full \
+	$(A)/scrotwmd-swap.full.link $(A)/swm-screen.full \
+	$(A)/swm-screen.full.link
+CLEANDIRS = $(B) $(A)/obj
+include ../../mk/bsd.prog.mk
+
+all: $(GLSYNC) $(NOREAD) $(XSAT) $(SCREEN)
+
+# The test builds and the screen: each links its objects.
+cmd_ld_objs = $(CC) $(LDFLAGS) -o $@ $(filter %.o,$^) $(LDADD)
+$(GLSYNC) $(NOREAD) $(XSAT) $(SCREEN): $(DPADD) FORCE | $(B)
+	$(call if_changed,ld_objs)
 $(GLSYNC): $(GLSYNC_OBJS)
 $(NOREAD): $(NOREAD_OBJS)
 $(XSAT): $(XSAT_OBJS)
+$(SCREEN): $(SCREEN_OBJS)
+$(SCREEN): LDADD = $(DPADD) $$(pkg-config --libs \
+	wlroots-0.20 wayland-server egl gbm libdrm pixman-1)
+
+$(B)/screen.o: private CFLAGS += $$(pkg-config --cflags gbm)
+
+$(PROTO_HDR): ../swm-wl/wlr-layer-shell-unstable-v1.xml | $(B)
+	$(SCANNER) server-header $< $@.tmp && mv $@.tmp $@
 
 $(B)/main.o: $(PROTO_HDR)
 
@@ -136,26 +131,6 @@ $(B)/main-xsat.o: CFLAGS += \
 $(B)/main-glsync.o $(B)/main-noread.o $(B)/main-xsat.o: main.c $(PROTO_HDR) \
     FORCE | $(B)
 	$(call if_changed,cc)
-
-cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-
-$(B)/%.o: %.c FORCE | $(B)
-	$(call if_changed,cc)
-
-$(B)/%.o: ../../kernel/%.c FORCE | $(B)
-	$(call if_changed,cc)
-
-$(B)/%.o: ../swm-wl/%.c FORCE | $(B)
-	$(call if_changed,cc)
-
-$(B)/%.o: ../../lib/libsession/%.c FORCE | $(B)
-	$(call if_changed,cc)
-
--include $(OBJS:.o=.d) $(B)/main-glsync.d $(B)/main-noread.d \
-	$(B)/main-xsat.d
-
-$(B):
-	mkdir -p $@
 
 # --- the guest agent: the same sources, linked static -----------------------
 #
@@ -197,7 +172,7 @@ AGENT_THREAD_STACK = 2097152
 # entry points, as vmm-gfx links anv.  Linked as an archive, it lost
 # every function its entry point tables alone name, by weak reference:
 # its vkCreateDevice was NULL.  No other binary links either.
-AGENT_LDLIBS = -lbus -lcompat -Wl,--require-defined=swm_zink \
+AGENT_LDLIBS = $(DPADD) -Wl,--require-defined=swm_zink \
 	$(shell $(AGENT_PKG) --static --libs $(AGENT_LIBS)) \
 	-lstdc++ -lm -Wl,-z,stack-size=$(AGENT_THREAD_STACK)
 VENUS = $(A)/venus.o
@@ -205,15 +180,9 @@ VENUS = $(A)/venus.o
 # guest_vk.c: Mesa installs none (as bin/vmm-gfx/Makefile's MESA_INC).
 MESA_VER := $(shell awk '$$1 == "mesa" { print $$2 }' ../swm-wl/upstream)
 MESA_INC = $(DOM0)/src/mesa-$(MESA_VER)/include
-AGENT_OBJS = $(A)/obj/main.o $(A)/obj/bufs.o $(A)/obj/frame_copy.o \
-	$(A)/obj/frame_give.o $(A)/obj/chromium_flags.o $(A)/obj/spawn_cmd.o \
-	$(A)/obj/guest.o \
-	$(A)/obj/guest_frame.o \
-	$(A)/obj/guest_gpu.o $(A)/obj/guest_kms.o $(A)/obj/guest_mesa.o \
-	$(A)/obj/guest_nv.o $(A)/obj/guest_wifi.o $(A)/obj/guest_qz.o \
-	$(A)/obj/guest_vk.o \
-	$(addprefix $(A)/obj/, $(notdir $(GUEST_SRCS:.c=.o))) \
-	$(addprefix $(A)/obj/, $(notdir $(CLIP_SRCS:.c=.o)))
+# scrotwmd's sources and guest_vk.c, the agent's alone.
+AGENT_SRCS = $(OWN_SRCS) guest_vk.c $(GUEST_SRCS) $(CLIP_SRCS)
+AGENT_OBJS = $(addprefix $(A)/obj/, $(notdir $(AGENT_SRCS:.c=.o)))
 AGENT_PROTO_HDR = $(A)/obj/wlr-layer-shell-unstable-v1-protocol.h
 AGENT_SCANNER = $(AGENT_PREFIX)/bin/wayland-scanner
 
@@ -228,13 +197,9 @@ static: $(A)/scrotwmd.full $(A)/test_vdrm $(A)/test_egl_name \
 # load.
 SCREEN_AGENT_OBJS = $(A)/obj/screen.o $(A)/obj/screen_draw.o $(A)/obj/bufs.o
 $(A)/swm-screen.full: cmd_ld = $(CC) -static-pie \
-	-L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat \
-	-Wl,--gc-sections -o $@ $(SCREEN_AGENT_OBJS) -lbus -lcompat \
+	-Wl,--gc-sections -o $@ $(SCREEN_AGENT_OBJS) $(DPADD) \
 	$(shell $(AGENT_PKG) --static --libs wlroots-0.20 egl gbm libdrm) \
-	-lstdc++ -lm -Wl,-z,stack-size=$(AGENT_THREAD_STACK) \
-	2> $@.link || { cat $@.link >&2; exit 1; }; \
-	! grep -qi warning $@.link || { cat $@.link >&2; rm -f $@; \
-	echo "swm-screen: the static link warns" >&2; exit 1; }; \
+	-lstdc++ -lm -Wl,-z,stack-size=$(AGENT_THREAD_STACK) $(ld_quiet); \
 	nm $@ | grep -qE ' [Tt] iris_screen_create$$' || { rm -f $@; \
 	echo "swm-screen has not Mesa's iris built in" >&2; exit 1; }; \
 	nm $@ | grep -qE ' [RrDd] swm_iris_read_async$$' || { rm -f $@; \
@@ -246,9 +211,7 @@ $(A)/swm-screen.full: cmd_ld = $(CC) -static-pie \
 	! nm $@ | grep -qE ' [TtWw] _*dlopen$$' && \
 	! strings -a $@ | grep -qE '_gbm\.so|_dri\.so|libgallium[^ ]*\.so' || \
 	{ rm -f $@; echo "swm-screen can load a library" >&2; exit 1; }
-$(A)/swm-screen.full: $(SCREEN_AGENT_OBJS) $(PREFIX_DONE) \
-    $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a \
-    FORCE
+$(A)/swm-screen.full: $(SCREEN_AGENT_OBJS) $(PREFIX_DONE) $(DPADD) FORCE
 	$(call if_changed,ld)
 
 # test_vdrm (regress/), static beside the agent and linked with the same
@@ -278,14 +241,9 @@ $(A)/test_egl_name: $(A)/obj/test_egl_name.o $(PREFIX_DONE) FORCE
 	$(call if_changed,ld)
 
 $(A)/scrotwmd.full: cmd_ld = $(CC) -static-pie \
-	-L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat \
 	-Wl,--gc-sections -Wl,-Map=$@.map -o $@ $(AGENT_OBJS) $(VENUS) \
-	$(AGENT_LDLIBS) 2> $@.link || { cat $@.link >&2; exit 1; }; \
-	! grep -qi warning $@.link || { cat $@.link >&2; rm -f $@; \
-	echo "scrotwmd: the static link warns" >&2; exit 1; }
-$(A)/scrotwmd.full: $(AGENT_OBJS) $(VENUS) $(PREFIX_DONE) \
-    $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a \
-    FORCE
+	$(AGENT_LDLIBS) $(ld_quiet)
+$(A)/scrotwmd.full: $(AGENT_OBJS) $(VENUS) $(PREFIX_DONE) $(DPADD) FORCE
 	$(call if_changed,ld)
 
 # The hostile agent of test_vm_gfxvm.sh's leg 9 (doc/design-gfx-vm.md, PR
@@ -303,14 +261,9 @@ $(A)/obj/gfxvm_agent_swap.o: ../../lib/libsession/gfxvm_agent.c \
 	$(call if_changed,cc_agent)
 
 $(A)/scrotwmd-swap.full: cmd_ld = $(CC) -static-pie \
-	-L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libcompat \
 	-Wl,--gc-sections -o $@ $(SWAP_OBJS) $(VENUS) $(AGENT_LDLIBS) \
-	2> $@.link || { cat $@.link >&2; exit 1; }; \
-	! grep -qi warning $@.link || { cat $@.link >&2; rm -f $@; \
-	echo "scrotwmd (swap): the static link warns" >&2; exit 1; }
-$(A)/scrotwmd-swap.full: $(SWAP_OBJS) $(VENUS) $(PREFIX_DONE) \
-    $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libcompat/libcompat.a \
-    FORCE
+	$(ld_quiet)
+$(A)/scrotwmd-swap.full: $(SWAP_OBJS) $(VENUS) $(PREFIX_DONE) $(DPADD) FORCE
 	$(call if_changed,ld)
 
 include ../../mk/part.mk
@@ -324,44 +277,16 @@ $(AGENT_OBJS) $(SCREEN_AGENT_OBJS) $(A)/obj/test_vdrm.o: $(PREFIX_DONE)
 $(AGENT_PROTO_HDR): ../swm-wl/wlr-layer-shell-unstable-v1.xml | $(A)/obj
 	$(AGENT_SCANNER) server-header $< $@.tmp && mv $@.tmp $@
 
-$(A)/obj/%.o: %.c $(AGENT_PROTO_HDR) FORCE | $(A)/obj
+# Each source where SRCS's vpath finds it (mk/bsd.own.mk).
+$(A)/obj/%.o: %.c FORCE | $(A)/obj
 	$(call if_changed,cc_agent)
+$(A)/obj/main.o: $(AGENT_PROTO_HDR)
 
 $(A)/obj/guest_vk.o: AGENT_CFLAGS += -I$(MESA_INC)
 
-$(A)/obj/%.o: ../swm-wl/%.c FORCE | $(A)/obj
-	$(call if_changed,cc_agent)
-
-$(A)/obj/%.o: ../../kernel/%.c FORCE | $(A)/obj
-	$(call if_changed,cc_agent)
-
-$(A)/obj/%.o: ../../lib/libsession/%.c FORCE | $(A)/obj
-	$(call if_changed,cc_agent)
-
--include $(AGENT_OBJS:.o=.d) $(SCREEN_AGENT_OBJS:.o=.d) $(A)/obj/test_vdrm.d \
-	$(A)/obj/gfxvm_agent_swap.d
+-include $(wildcard $(A)/obj/*.d)
 
 $(A)/obj:
 	mkdir -p $@
 
-# The agent's own objects and binaries go; the dom0 prefix it links,
-# in the musl root, is mk/agent.mk's, rebuilt only when a pin changes,
-# and stays.
-clean:
-	rm -f $(OBJS) $(OBJS:.o=.d) $(PROTO_HDR) $(PROTO_HDR).tmp $(PROG)
-	rm -f $(SCREEN) $(SCREEN_OBJS) $(SCREEN_OBJS:.o=.d)
-	rm -f $(GLSYNC) $(NOREAD) $(XSAT) $(B)/main-glsync.o \
-	    $(B)/main-noread.o $(B)/main-xsat.o $(B)/main-glsync.d \
-	    $(B)/main-noread.d $(B)/main-xsat.d
-	rm -f $(B)/*.o.cmd $(PROG).cmd $(GLSYNC).cmd $(NOREAD).cmd $(XSAT).cmd \
-	    $(SCREEN).cmd $(A)/scrotwmd.full.cmd $(A)/scrotwmd-swap.full.cmd \
-	    $(A)/swm-screen.full.cmd $(A)/test_vdrm.cmd
-	rm -rf $(A)/obj $(A)/scrotwmd $(A)/scrotwmd.full $(A)/scrotwmd.debug \
-	    $(A)/scrotwmd.full.map $(A)/test_vdrm $(VENUS) \
-	    $(A)/scrotwmd-swap.full $(A)/scrotwmd-swap.full.link \
-	    $(A)/swm-screen.full $(A)/swm-screen.full.link
-
-.PHONY: all clean static static-swap
-
-# A recipe that fails leaves no target behind for the next make to trust.
-.DELETE_ON_ERROR:
+.PHONY: static static-swap

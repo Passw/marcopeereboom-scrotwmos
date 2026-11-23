@@ -14,6 +14,9 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
+# swm-wl -- the Wayland compositor: the tree's, dynamic, and the dom0's,
+# static (static, below).
+
 include ../../mk/cc.mk
 SCANNER	= wayland-scanner
 # The build's version and the commit's date, from the VERSION_FILE the
@@ -44,19 +47,32 @@ CFLAGS +=	-DSWM_HOST_ROOTFS
 VERSION_FLAGS =	-DSWM_VERSION=\"$(SWM_VERSION)\" -DSWM_BUILDSTR=\"$(BUILDVERSION)\"
 DATE_FLAGS =	-DSWM_BUILDDATE=\"$(BUILDDATE)\"
 
-B =		$(BUILDDIR)/bin/swm-wl
 CFLAGS +=	-I$(B)
-LDFLAGS	=	-L$(BUILDDIR)/lib/libswm -L$(BUILDDIR)/lib/libbus -L$(BUILDDIR)/lib/libsession -L$(BUILDDIR)/lib/libtt -L$(BUILDDIR)/lib/libkeys -L$(BUILDDIR)/lib/libcompat -Wl,--gc-sections -Wl,-z,now
-LIBS	=	-lswm -lbus -lmonitor -ltt -lsession -lkeys -lcompat $(PC_LIBS) -lxcb -lm
 
-SRCS	= main.c stubs.c guru_set.c wl_answer.c wl_bar.c wl_clip.c wl_close.c wl_cursor.c wl_dmabuf.c wl_fbuf.c wl_fchan.c wl_f2.c wl_f3.c wl_f4.c wl_f5.c wl_f6.c wl_f7.c wl_f8.c wl_f9.c wl_f10.c wl_f11.c wl_f12.c wl_f1.c wl_fscreen.c wl_guru.c wl_import.c wl_layer.c wl_log.c wl_lock.c wl_menu.c wl_panel.c wl_scene.c wl_screen.c wl_session.c wl_xwayland.c
-OBJS	= $(addprefix $(B)/, $(SRCS:.c=.o))
-BIN	= $(B)/swm-wl
+PROG =		swm-wl
+SRCS =		main.c stubs.c guru_set.c wl_answer.c \
+		wl_bar.c wl_clip.c wl_close.c wl_cursor.c wl_dmabuf.c \
+		wl_guru.c wl_fbuf.c \
+		wl_f1.c wl_f2.c wl_f3.c wl_f4.c wl_f5.c wl_f6.c \
+		wl_f7.c wl_f8.c wl_f9.c wl_f10.c wl_f11.c wl_f12.c \
+		wl_fchan.c wl_fscreen.c \
+		wl_import.c wl_layer.c wl_scene.c wl_screen.c \
+		wl_log.c wl_lock.c wl_menu.c wl_panel.c wl_session.c wl_xwayland.c
+# The tree's archives, which the dom0's links too.
+DPADD =		$(BUILDDIR)/lib/libswm/libswm.a $(BUILDDIR)/lib/libbus/libbus.a \
+		$(BUILDDIR)/lib/libsession/libmonitor.a \
+		$(BUILDDIR)/lib/libtt/libtt.a \
+		$(BUILDDIR)/lib/libsession/libsession.a \
+		$(BUILDDIR)/lib/libkeys/libkeys.a \
+		$(BUILDDIR)/lib/libcompat/libcompat.a
+LDFLAGS	=	-Wl,--gc-sections -Wl,-z,now
+LDADD =		$(DPADD) $(PC_LIBS) -lxcb -lm
 
-PROTO_HDR = $(B)/wlr-layer-shell-unstable-v1-protocol.h \
-	    $(B)/wlr-output-power-management-unstable-v1-protocol.h
-
-all: $(BIN)
+PROTO_HDR =	$(B)/wlr-layer-shell-unstable-v1-protocol.h \
+		$(B)/wlr-output-power-management-unstable-v1-protocol.h
+CLEANFILES =	$(PROTO_HDR) $(B)/*.tmp
+CLEANDIRS =	$(D)
+include ../../mk/bsd.prog.mk
 
 $(B)/wlr-layer-shell-unstable-v1-protocol.h: wlr-layer-shell-unstable-v1.xml | $(B)
 	$(SCANNER) server-header $< $@.tmp && mv $@.tmp $@
@@ -65,32 +81,9 @@ $(B)/wlr-output-power-management-unstable-v1-protocol.h: \
     wlr-output-power-management-unstable-v1.xml | $(B)
 	$(SCANNER) server-header $< $@.tmp && mv $@.tmp $@
 
-cmd_ld = $(CC) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
-$(BIN): $(OBJS) $(BUILDDIR)/lib/libswm/libswm.a $(BUILDDIR)/lib/libbus/libbus.a \
-    $(BUILDDIR)/lib/libsession/libmonitor.a $(BUILDDIR)/lib/libtt/libtt.a \
-    $(BUILDDIR)/lib/libsession/libsession.a $(BUILDDIR)/lib/libkeys/libkeys.a \
-    $(BUILDDIR)/lib/libcompat/libcompat.a FORCE
-	$(call if_changed,ld)
-
 $(OBJS): $(PROTO_HDR)
-
-DEPS	= $(OBJS:.o=.d)
-
 $(B)/main.o: CFLAGS += $(VERSION_FLAGS)
 $(B)/wl_panel.o: CFLAGS += $(DATE_FLAGS)
-cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-$(B)/%.o: %.c FORCE | $(B)
-	$(call if_changed,cc)
-
--include $(DEPS)
-
-$(B):
-	mkdir -p $@
-
-clean:
-	rm -f $(OBJS) $(DEPS) $(BIN) $(PROTO_HDR) $(B)/*.tmp $(OBJS:=.cmd) \
-	    $(BIN).cmd
-	rm -rf $(D)
 
 # --- the dom0 compositor: static, minimal wlroots --------------------------
 # mk/agent.mk FLAVOR=dom0 builds the static stack (drm+libinput backends,
@@ -127,18 +120,11 @@ DOM0_CFLAGS =	$(TREE_LEVEL) $(TREE_CFLAGS) -D_GNU_SOURCE -DWLR_USE_UNSTABLE \
 # A TEST release's swm-wl (the top Makefile's TEST dom0): its crash key,
 # main.c's.
 TEST_CRASH ?=	0
-DOM0_SRCS =	main.c stubs.c guru_set.c wl_answer.c \
-		wl_bar.c wl_clip.c wl_close.c wl_cursor.c wl_dmabuf.c \
-		wl_guru.c wl_fbuf.c \
-		wl_f1.c wl_f2.c wl_f3.c wl_f4.c wl_f5.c wl_f6.c \
-		wl_f7.c wl_f8.c wl_f9.c wl_f10.c wl_f11.c wl_f12.c \
-		wl_fchan.c wl_fscreen.c \
-		wl_import.c wl_layer.c wl_scene.c wl_screen.c \
-		wl_log.c wl_lock.c wl_menu.c wl_panel.c wl_session.c wl_xwayland_stub.c
+# The tree's sources, with the XWayland stub for XWayland.
+DOM0_SRCS =	$(filter-out wl_xwayland.c,$(SRCS)) wl_xwayland_stub.c
 DOM0_OBJS =	$(addprefix $(D)/, $(DOM0_SRCS:.c=.o))
 # wlroots' private requires come in link order; none is Mesa's.
-DOM0_LDLIBS =	-lswm -lbus -lmonitor -ltt -lsession -lkeys -lcompat \
-		$(DOM0_PC_LIBS) -lm
+DOM0_LDLIBS =	$(DPADD) $(DOM0_PC_LIBS) -lm
 
 static: $(D)/swm-wl
 
@@ -159,18 +145,9 @@ $(D)/%.o: %.c FORCE | $(D)
 -include $(wildcard $(D)/*.d)
 
 # Relinked when the prefix is built again (a new pin), not only ours.
-$(D)/swm-wl: $(DOM0_OBJS) $(BUILDDIR)/lib/libswm/libswm.a \
-    $(BUILDDIR)/lib/libbus/libbus.a $(BUILDDIR)/lib/libsession/libmonitor.a \
-    $(BUILDDIR)/lib/libtt/libtt.a $(BUILDDIR)/lib/libsession/libsession.a \
-    $(BUILDDIR)/lib/libkeys/libkeys.a $(BUILDDIR)/lib/libcompat/libcompat.a \
-    $(PREFIX_DONE) FORCE | $(D)
+$(D)/swm-wl: $(DOM0_OBJS) $(DPADD) $(PREFIX_DONE) FORCE | $(D)
 	$(call if_changed,ld_dom0)
 cmd_ld_dom0 = $(CC) $(LDFLAGS) -static-pie -o $@ $(DOM0_OBJS) $(DOM0_LDLIBS) \
-	2> $@.link || { cat $@.link >&2; exit 1; }; \
-	! grep -qi warning $@.link || { cat $@.link >&2; rm -f $@; \
-	echo "swm-wl: the static link warns" >&2; exit 1; }
+	$(ld_quiet)
 
-.PHONY: all clean static
-
-# A recipe that fails leaves no target behind for the next make to trust.
-.DELETE_ON_ERROR:
+.PHONY: static

@@ -20,14 +20,21 @@
 #	PROG	the program's name
 #	LDADD	what it links: -l and -L, or archives by path
 #	DPADD	the archives it links, whose change links it again
+#	PROG_FILE	where it is made: $(B)/$(PROG), unless named
 #
 
 include $(dir $(lastword $(MAKEFILE_LIST)))bsd.own.mk
 
-PROG_FILE = $(B)/$(PROG)
+PROG_FILE ?= $(B)/$(PROG)
 CLEANFILES += $(PROG_FILE)
 all: $(PROG_FILE)
 
 cmd_ld = $(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDADD)
 $(PROG_FILE): $(OBJS) $(DPADD) FORCE | $(B)
 	$(call if_changed,ld)
+
+# The end of a static link's command: its messages kept in $@.link, and
+# the link failed, shown, when it warns (a static libc's stubs say so).
+ld_quiet = 2> $@.link || { cat $@.link >&2; exit 1; }; \
+	! grep -qi warning $@.link || { cat $@.link >&2; \
+	echo "$(@F): the static link warns" >&2; exit 1; }

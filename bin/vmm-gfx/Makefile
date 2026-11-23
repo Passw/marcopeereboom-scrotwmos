@@ -26,7 +26,6 @@ LD ?=		ld
 OBJCOPY ?=	objcopy
 NM ?=		nm
 
-B =		$(BUILDDIR)/bin/vmm-gfx
 # The prefix is DOM0's, the root's, every tree's (the top Makefile
 # passes DOM0).  Its stamp, written last by each build of it, is a
 # prerequisite of each object and part: not the times of the prefix's
@@ -47,12 +46,12 @@ DOM0_PKG =	PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR=$(L)/pkgconfig:$(DOM0_PREFIX)/shar
 VIRGL_CFLAGS :=	$(shell $(DOM0_PKG) --cflags virglrenderer)
 CFLAGS +=	$(TREE_CFLAGS) -fPIE -D_GNU_SOURCE $(VIRGL_CFLAGS) -I$(MESA_INC)
 
+PROG =		vmm-gfx
 SRCS =		vmm-gfx.c gfx.c gfx_node.c seccomp_gfx.c
-OBJS =		$(addprefix $(B)/, $(SRCS:.c=.o))
 # The seccomp builder, the socket check and the descriptor pass, from
 # lib/libsession, as the VMM compiles them: vmm-gfx links no archive of
 # the tree's.
-OBJS +=		$(B)/seccomp.o $(B)/net_switch.o $(B)/net_rec.o
+OBJS =		$(B)/seccomp.o $(B)/net_switch.o $(B)/net_rec.o
 
 # The seccomp census build (seccomp_gfx.c): make VMM_GFX_CENSUS=1, on the
 # list's object alone.  A stamp whose name holds the flag makes a flip
@@ -60,7 +59,6 @@ OBJS +=		$(B)/seccomp.o $(B)/net_switch.o $(B)/net_rec.o
 # one.
 CENSUS_FLAGS =	$(if $(VMM_GFX_CENSUS),-DSWM_GFX_CENSUS -DSWM_TEST_BUILD)
 CENSUS_STAMP =	$(B)/.census.$(if $(VMM_GFX_CENSUS),on,off)
-BIN =		$(B)/vmm-gfx
 
 # Each library linked whole into one object that keeps global only what
 # its own build marks visible: virglrenderer's API and vkr's
@@ -107,8 +105,11 @@ GFXVM_API =	vkr_get_capset vkr_renderer_init \
 GFXVM_LDFLAGS =	-static-pie -Wl,--gc-sections \
 		$(foreach s,$(GFXVM_API),-Wl,--require-defined=$(s))
 
-all: static
-static: $(BIN)
+DPADD =		$(PARTS) $(GFX_ARCHIVES)
+CLEANDIRS =	$(B)
+include ../../mk/bsd.prog.mk
+
+static: $(PROG_FILE)
 
 # The gfx VM's vmm-gfx (doc/design-gfx-vm.md, decisions 38 and 47): the
 # same sources built with GFXVM -- its probe of its slot's virtio-gpu
@@ -235,13 +236,6 @@ $(GFUZZ): $(GFUZZ_OBJS) $(B)/virgl-gfxvm.o $(B)/anv.o $(GFX_ARCHIVES) \
 
 -include $(wildcard $(FB)/*.d) $(wildcard $(GFB)/*.d)
 
-$(B):
-	mkdir -p $@
-
-cmd_cc =	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-$(B)/%.o: %.c FORCE | $(B)
-	$(call if_changed,cc)
-
 $(GB):
 	mkdir -p $@
 
@@ -264,8 +258,6 @@ $(CENSUS_STAMP): | $(B)
 $(B)/seccomp_gfx.o $(GB)/seccomp_gfx.o: $(CENSUS_STAMP)
 $(B)/seccomp_gfx.o $(GB)/seccomp_gfx.o: CFLAGS += $(CENSUS_FLAGS)
 $(OBJS) $(GOBJS) $(TEST_OBJS) $(FUZZ_OBJS) $(GFUZZ_OBJS): $(PREFIX_DONE)
-
--include $(wildcard $(B)/*.d)
 
 # A part: every member of the archive, linked into one object
 # (mk/part.mk).
@@ -298,25 +290,12 @@ PARTS_CHECK =	x=$$($(call PARTS_APART,$(1))); [ -z "$$x" ] || \
 
 # Relinked when the prefix's archives change (a new pin), not only ours.
 cmd_ld =	$(call PARTS_CHECK,$(PARTS)); \
-		$(CC) $(GFX_LDFLAGS) -o $@ $(OBJS) $(GFX_LDLIBS) 2> $@.link || \
-		{ cat $@.link >&2; exit 1; }; \
-		! grep -qi warning $@.link || { cat $@.link >&2; \
-		echo "vmm-gfx: the static link warns" >&2; exit 1; }
-$(BIN): $(OBJS) $(PARTS) $(GFX_ARCHIVES) FORCE | $(B)
-	$(call if_changed,ld)
+		$(CC) $(GFX_LDFLAGS) -o $@ $(OBJS) $(GFX_LDLIBS) $(ld_quiet)
 
 cmd_ld_gfxvm =	$(call PARTS_CHECK,$(GPARTS)); \
 		$(CC) $(GFXVM_LDFLAGS) -o $@ $(GOBJS) $(GPARTS) $(GFX_LIBS) \
-		2> $@.link || { cat $@.link >&2; exit 1; }; \
-		! grep -qi warning $@.link || { cat $@.link >&2; \
-		echo "vmm-gfx (gfx VM): the static link warns" >&2; exit 1; }
+		$(ld_quiet)
 $(GBIN): $(GOBJS) $(GPARTS) $(GFX_ARCHIVES) FORCE | $(GB)
 	$(call if_changed,ld_gfxvm)
 
-clean:
-	rm -rf $(B)
-
-.PHONY: all clean fuzz fuzz-gfxvm gfxvm static test
-
-# A recipe that fails leaves no target behind for the next make to trust.
-.DELETE_ON_ERROR:
+.PHONY: fuzz fuzz-gfxvm gfxvm static test

@@ -71,7 +71,7 @@ build() {
 	_k=$1 _l=$2
 	shift 2
 	make -C "$ROOT/installer" BUILDDIR="$W/b" RELEASE_KEY="$_k" \
-	    PROG="$W/swmtool" "$@" > "$_l" 2>&1
+	    PROG_FILE="$W/swmtool" "$@" > "$_l" 2>&1
 }
 # libkeys is the caller's to build (installer/Makefile): once, into the
 # scratch tree, before any swmtool.
@@ -183,9 +183,9 @@ make -C "$ROOT/bin/swmstub" BUILDDIR="$W/r" RELEASE_KEY=test \
     "$W/r/swmstub/key-installer.o" > "$W/s6" 2>&1 &&
     make -C "$ROOT/bin/swmstub" BUILDDIR="$W/r" RELEASE_KEY=test \
     INSTALLER_PK="$OTHER_PK" "$W/r/swmstub/key-installer.o" > "$W/s7" 2>&1 &&
-    grep -q -- "-c key\.c -o .*/key-installer\.o" "$W/s7" &&
+    grep -q -- "-c -o .*/key-installer\.o key\.c" "$W/s7" &&
     pass "a key changed under the same name rebuilds" ||
-    { tail -5 "$W/s6" "$W/s7"
+    { tail -n 5 "$W/s6" "$W/s7"
       fail "a key changed under the same name did not rebuild"; }
 
 tally_done

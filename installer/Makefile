@@ -52,11 +52,13 @@ KEY_CFLAGS += -DAPPLIANCE_KERNEL_PK='$(KERNEL_PK)'
 endif
 RELEASE_STAMP += $(KERNEL_PK)
 
-B = $(BUILDDIR)/installer
-PROG = $(B)/swmtool
-# The product's directory: $(B), or wherever PROG names (regress builds
-# swmtool-test and swmtool-nokey into its own).
-PROGDIR = $(patsubst %/,%,$(dir $(PROG)))
+PROG = swmtool
+# The objects every swmtool shares in obj/, B; the program where
+# PROG_FILE names it, build/installer, or a caller's own directory
+# (regress builds swmtool-test and swmtool-nokey into its own).
+B = $(BUILDDIR)/installer/obj
+PROG_FILE = $(BUILDDIR)/installer/swmtool
+PROGDIR = $(patsubst %/,%,$(dir $(PROG_FILE)))
 
 # swmtool stays standalone: survey plus the install engine and the shared
 # config lexer, no libswm archive, no compositor.  provision.c (the M7
@@ -82,7 +84,7 @@ PROGDIR = $(patsubst %/,%,$(dir $(PROG)))
 # as source (empty where libc has them) rather than linking the
 # libcompat archive, as are dom0_fstab.c, session_caps.c
 # and dmcrypt.c rather than the libsession archive.
-SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c preboot.c tpm.c provision.c appliance.c fill.c kernels.c firmware.c upgrade.c release.c vm.c vm_conf.c vm_image.c vm_image_void.c vm_image_fedora.c vm_recipe.c vm_image_openbsd.c vm_recipe_openbsd.c vm_qmp.c vm_top.c vm_fmt.c vm_net.c vm_deps.c vm_range.c sv.c ct.c ct_run.c ct_user.c ct_image.c ct_sum.c ct_quota.c vm_nic.c vm_fwd.c lan0_link.c vmnat.c ../lib/libdigest/sha256.c ../lib/libtpm/tpm2.c ../lib/libsignify/verify.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c ../lib/libcompat/humanize_number.c ../lib/libcompat/closefrom.c ../lib/libcompat/mount_api.c ../lib/libcompat/timingsafe.c ../lib/libcompat/rw.c ../lib/libsession/beneath.c ../lib/libsession/session_rw.c ../lib/libsession/kernel_blob.c ../lib/libsession/dmcrypt.c ../lib/libsession/dom0_fstab.c ../lib/libsession/session_caps.c ../lib/libsession/gpu.c ../lib/libsession/vfio_place.c ../lib/libsession/gpu_rom.c ../lib/libsession/sysfs.c ../lib/libsession/mon_points.c ../lib/libsession/points_hour.c ../lib/libsession/backup_vm.c ../lib/libsession/mon_place.c ../lib/libsession/seccomp.c ../lib/libsession/mon_tm.c ../lib/libsession/net_nl.c ../lib/libsession/net_nat.c ../lib/libsession/net_tap.c ../lib/libsession/net_dns.c
+SRCS = swmtool.c install.c answer.c plan.c plan_gen.c disk.c execute.c preboot.c tpm.c provision.c fill.c kernels.c firmware.c upgrade.c release.c vm.c vm_conf.c vm_image.c vm_image_void.c vm_image_fedora.c vm_recipe.c vm_image_openbsd.c vm_recipe_openbsd.c vm_qmp.c vm_top.c vm_fmt.c vm_net.c vm_deps.c vm_range.c sv.c ct.c ct_run.c ct_user.c ct_image.c ct_sum.c ct_quota.c vm_nic.c vm_fwd.c lan0_link.c vmnat.c ../lib/libdigest/sha256.c ../lib/libtpm/tpm2.c ../lib/libsignify/verify.c ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c ../lib/libcompat/humanize_number.c ../lib/libcompat/closefrom.c ../lib/libcompat/mount_api.c ../lib/libcompat/timingsafe.c ../lib/libcompat/rw.c ../lib/libsession/beneath.c ../lib/libsession/session_rw.c ../lib/libsession/kernel_blob.c ../lib/libsession/dmcrypt.c ../lib/libsession/dom0_fstab.c ../lib/libsession/session_caps.c ../lib/libsession/gpu.c ../lib/libsession/vfio_place.c ../lib/libsession/gpu_rom.c ../lib/libsession/sysfs.c ../lib/libsession/mon_points.c ../lib/libsession/points_hour.c ../lib/libsession/backup_vm.c ../lib/libsession/mon_place.c ../lib/libsession/seccomp.c ../lib/libsession/mon_tm.c ../lib/libsession/net_nl.c ../lib/libsession/net_nat.c ../lib/libsession/net_tap.c ../lib/libsession/net_dns.c
 SRCS += ../lib/libsession/net_dhcp.c
 # A copy read back off a place, and byol's restore's place child on the box
 # (its half of the wire: agent.c, serve.c, place.c): libtt's, compiled in
@@ -95,7 +97,8 @@ LDFLAGS += -pthread
 # libkeys: the keys.wrap / keys_data_key hierarchy provision.c derives the
 # world master and image volume keys from.  Its own Makefile builds the
 # archive into the shared BUILDDIR.
-KEYSLIB = $(BUILDDIR)/lib/libkeys/libkeys.a
+DPADD = $(BUILDDIR)/lib/libkeys/libkeys.a
+LDADD = $(DPADD)
 
 # kernels.c: the index checked by libsignify's verifier, compiled in as
 # source over the vendored ed25519 and sha512 (upstream's warnings off,
@@ -104,68 +107,55 @@ KEYSLIB = $(BUILDDIR)/lib/libkeys/libkeys.a
 # static, so swmtool runs wherever it is copied.
 SIGDIR = ../lib/libsignify
 SIGVENDOR = crypto_api fe25519 sc25519 mod_ge25519 mod_ed25519 sha512
-SIG_OBJS = $(addprefix $(OBJDIR)/sig_, $(addsuffix .o, $(SIGVENDOR)))
+SIG_OBJS = $(addprefix $(B)/sig_, $(addsuffix .o, $(SIGVENDOR)))
 SIGVCFLAGS = -w $(TREE_BASE) -I$(SIGDIR) -include $(SIGDIR)/compat.h \
     -DSHA512_SMALL -DVERIFYONLY
-LDLIBS += -l:libzstd.a
+LDADD += -l:libzstd.a
 
 # swmtool vm reads a VM's YAML with libyaml's event parser (vm_conf.c),
 # linked static as libzstd is.
-LDLIBS += -l:libyaml.a
+LDADD += -l:libyaml.a
 
 # crypt(3) for `swmtool plan`'s byol password hash: libcrypt on glibc, in
 # libc on musl (empty there).  The swmtool the build ships is static, made in
 # the musl root with LDFLAGS=-static-pie (the top Makefile's swmtool-static).
-LDLIBS += -lcrypt
-
-all: $(PROG)
+LDADD += -lcrypt
 
 # Every source but appliance.c compiled once, into objects every swmtool
 # shares (swmtool, swmtool-test, swmtool-nokey, the release's and the
 # media's); appliance.c, the one that reads the key, compiled per binary
 # beside it with that binary's key, as is its device table (fwmap.c).
-OBJDIR = $(B)/obj
-COMMON_SRCS = $(filter-out appliance.c,$(SRCS))
-COMMON_OBJS = $(addprefix $(OBJDIR)/,$(notdir $(COMMON_SRCS:.c=.o))) \
-	$(SIG_OBJS) $(OBJDIR)/vm_files.o $(OBJDIR)/uECC.o
-APP_OBJ = $(PROG).appliance.o
-FWMAP_OBJ = $(PROG).fwmap.o
-vpath %.c ../lib/libswm ../lib/libcompat ../lib/libsession ../lib/libdigest \
-	../lib/libtpm ../lib/libtt \
-	../lib/libsignify
+APP_OBJ = $(PROG_FILE).appliance.o
+FWMAP_OBJ = $(PROG_FILE).fwmap.o
+OBJS = $(SIG_OBJS) $(B)/vm_files.o $(B)/uECC.o $(APP_OBJ) $(FWMAP_OBJ)
+FWMAP_C = $(PROG_FILE).fwmap.c
+CLEANFILES = $(PROG_FILE).release $(FWMAP_C) $(PROG_FILE).fwmap-want
+CLEANDIRS = $(B)
+include ../mk/bsd.prog.mk
 
-cmd_cc = $(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
-$(OBJDIR)/%.o: %.c FORCE | $(OBJDIR)
-	$(call if_changed,cc)
-$(OBJDIR)/net_dhcp.o: CFLAGS += -DSWM_DOM0_DHCP
+$(PROG_FILE): | $(PROGDIR)
+$(B)/net_dhcp.o: CFLAGS += -DSWM_DOM0_DHCP
 $(APP_OBJ): CFLAGS += $(KEY_CFLAGS)
-$(APP_OBJ): appliance.c $(PROG).release FORCE | $(PROGDIR)
+$(APP_OBJ): appliance.c $(PROG_FILE).release FORCE | $(PROGDIR)
 	$(call if_changed,cc)
-cmd_ld = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(COMMON_OBJS) $(APP_OBJ) \
-	$(FWMAP_OBJ) $(KEYSLIB) $(LDLIBS)
-$(PROG): $(COMMON_OBJS) $(APP_OBJ) $(FWMAP_OBJ) $(KEYSLIB) FORCE | $(PROGDIR)
-	$(call if_changed,ld)
 cmd_cc_sig = $(CC) $(SIGVCFLAGS) -c -o $@ $<
-$(OBJDIR)/sig_%.o: $(SIGDIR)/%.c FORCE | $(OBJDIR)
+$(B)/sig_%.o: $(SIGDIR)/%.c FORCE | $(B)
 	$(call if_changed,cc_sig)
 # tpm2.c's P-256 (lib/libtpm/libtpm.mk).
 cmd_cc_uecc = $(CC) $(TREE_BASE) $(UECC_CFLAGS) -MMD -MP -c -o $@ $<
-$(OBJDIR)/uECC.o: $(UECC_SRC) FORCE | $(OBJDIR)
+$(B)/uECC.o: $(UECC_SRC) FORCE | $(B)
 	$(call if_changed,cc_uecc)
--include $(wildcard $(OBJDIR)/*.d $(PROG).appliance.d)
-
-$(OBJDIR):
-	mkdir -p $@
+-include $(wildcard $(PROG_FILE).appliance.d)
 
 # vm_image_fedora/'s files as C arrays, vmi_<name> and vmi_<name>_len (vm.h):
 # the seed script and units the kickstart lays, the key gpgv checks a
 # release's CHECKSUM with and rpm checks its packages with.  Written
-# under a name of its own, then moved: regress's makes share OBJDIR.
+# under a name of its own, then moved: regress's makes share obj/.
 VM_FILES = vm_image_fedora/swmseed.sh vm_image_fedora/swmseed.service \
 	vm_image_fedora/swmseed-update.service vm_image_fedora/fedora-45.gpg \
 	vm_image_fedora/fedora-45.asc \
 	vm_image_openbsd/openbsd-80-base.pub vm_image_openbsd/swmseed-openbsd.sh
-$(OBJDIR)/vm_files.c: $(VM_FILES) | $(OBJDIR)
+$(B)/vm_files.c: $(VM_FILES) | $(B)
 	@t=$@.$$$$; trap "rm -f $$t" EXIT; \
 	{ echo '#include "installer/vm.h"'; for f in $(VM_FILES); do \
 		n=$$(basename $$f | tr -c 'A-Za-z0-9\n' _); \
@@ -174,7 +164,7 @@ $(OBJDIR)/vm_files.c: $(VM_FILES) | $(OBJDIR)
 		echo "};"; \
 		echo "const size_t vmi_$${n}_len = sizeof(vmi_$$n);"; \
 	done; } > $$t && mv -f $$t $@
-$(OBJDIR)/vm_files.o: $(OBJDIR)/vm_files.c FORCE
+$(B)/vm_files.o: $(B)/vm_files.c FORCE
 	$(call if_changed,cc)
 
 # The device table firmware.c picks by (firmware.h), as C, from the host
@@ -193,7 +183,6 @@ $(OBJDIR)/vm_files.o: $(OBJDIR)/vm_files.c FORCE
 # has, so theirs is never that of the kernels a run builds while they
 # are made.  Each make's written under a name of its own: regress's
 # makes, at once, make swmtool-test.
-FWMAP_C = $(PROG).fwmap.c
 FWMAP_MODINFO = $(if $(FWMAP_KOBJ),$(FWMAP_KOBJ)/modules.builtin.modinfo \
 	$(FWMAP_NETVM)/modules.builtin.modinfo)
 FWMAP_REL = $(if $(FWMAP_KOBJ),$(FWMAP_KOBJ)/include/config/kernel.release)
@@ -212,10 +201,10 @@ fwmap_emit = awk '$$1 == "$(1)" \
 	{ printf "\t{ \"%s\", \"%s\" },\n", $$2, $$3 }' $$t.l
 
 # Which builds were named, written only when that changes.
-$(PROG).fwmap-want: FORCE | $(PROGDIR)
+$(PROG_FILE).fwmap-want: FORCE | $(PROGDIR)
 	@t=$@.$$$$; printf '%s\n' '$(FWMAP_KOBJ)' '$(FWMAP_NETVM)' > $$t && \
 	    { cmp -s $$t $@ && rm -f $$t || mv $$t $@; }
-$(FWMAP_C): $(PROG).fwmap-want $(FWMAP_MODINFO) $(FWMAP_REL) Makefile \
+$(FWMAP_C): $(PROG_FILE).fwmap-want $(FWMAP_MODINFO) $(FWMAP_REL) Makefile \
     | $(PROGDIR)
 	@t=$@.$$$$; trap 'rm -f $$t $$t.n $$t.l' EXIT; : > $$t.l; r=; \
 	if [ -n '$(FWMAP_KOBJ)' ]; then \
@@ -252,20 +241,11 @@ $(FWMAP_OBJ): $(FWMAP_C) firmware.h FORCE | $(PROGDIR)
 
 # The key built in: the stamp holds the keys themselves (release.mk), so a
 # change of RELEASE_KEY, or of a key under the same name, rebuilds swmtool.
-$(PROG).release: release-stamp | $(PROGDIR)
+$(PROG_FILE).release: release-stamp | $(PROGDIR)
 	@$(RELEASE_STAMP_CMD)
 release-stamp:
 
 $(PROGDIR):
 	mkdir -p $@
 
-clean:
-	rm -f $(PROG) $(PROG).release $(APP_OBJ) $(PROG).appliance.d \
-	    $(PROG).cmd $(APP_OBJ).cmd $(FWMAP_C) $(FWMAP_OBJ) \
-	    $(FWMAP_OBJ).cmd $(PROG).fwmap-want
-	rm -rf $(OBJDIR)
-
-.PHONY: all clean release-stamp
-
-# A recipe that fails leaves no target behind for the next make to trust.
-.DELETE_ON_ERROR:
+.PHONY: release-stamp
