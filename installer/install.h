@@ -386,6 +386,11 @@ const struct world_menu	*world_menu(size_t i);
 extern const char *const	answer_langs[];
 /* The language keyboard gives (its first layout's, no variant). */
 const char	*answer_lang(const char *keyboard);
+/*
+ * The console map (kbd's) of a layout the boot reads (keys_layout.h), or
+ * NULL: the test a new keys.wrap's layout passes.
+ */
+const char	*answer_console(const char *keyboard);
 /* Is gateway another host on the subnet of address (a CIDR)? */
 int	answer_valid_gateway(const char *address, const char *gateway);
 /* Is s a world's name (the world keys' selector)? */

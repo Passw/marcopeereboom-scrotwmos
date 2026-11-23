@@ -679,6 +679,42 @@ survey_sys_ok(void)
 	return (test);
 }
 
+/*
+ * swmtool keyboard LAYOUT | -p PLAN | -b: the console's keys in a layout
+ * the boot reads, by kbd's map for it (answer_console): LAYOUT, PLAN's
+ * keyboard (the answer parse's, as install reads it), or the installed
+ * box's, the layout its keys.wrap names (upgrade_layout).  The stick
+ * asks it first, the box's for an update: every later answer, a
+ * password too, is typed in it.
+ */
+static int
+cmd_keyboard(int argc, char **argv)
+{
+	struct install_answer	 ans;
+	char			 mine[KEYS_LAYOUT_NAME_MAX + 1];
+	const char		*m = NULL;
+
+	if (argc == 3 && strcmp(argv[1], "-p") == 0) {
+		if (answer_parse(argv[2], &ans) != 0)
+			return (1);
+		m = answer_console(ans.keyboard);
+		answer_free(&ans);
+	} else if (argc == 2 && strcmp(argv[1], "-b") == 0) {
+		if (upgrade_layout(mine) != 0)
+			return (1);
+		printf("keyboard: %s, the box's\n", mine);
+		m = answer_console(mine);
+	} else if (argc == 2)
+		m = answer_console(argv[1]);
+	if (m == NULL) {
+		fprintf(stderr, "usage: swmtool keyboard LAYOUT | -p PLAN | "
+		    "-b (a layout the boot reads)\n");
+		return (2);
+	}
+	execlp("loadkeys", "loadkeys", "-q", m, (char *)NULL);
+	err(1, "loadkeys");
+}
+
 static int
 cmd_survey(void)
 {
@@ -826,7 +862,7 @@ cmd_tt(int argc, char **argv)
 			warnx("tt place: %s: %s", argv[2], why);
 			return (2);
 		}
-		if ((pass = appliance_ask_password("the place")) == NULL)
+		if ((pass = appliance_ask_password("the place", NULL)) == NULL)
 			return (2);
 	}
 	memset(&sun, 0, sizeof(sun));
@@ -1015,7 +1051,8 @@ help(void)
 	    "  preboot passwd USER       byol: change byol password, "
 	    "login's, boot's\n"
 	    "                            and disk's\n"
-	    "  preboot make ESP USER DEV byol's boot keys (installer's)\n"
+	    "  preboot make ESP USER DEV KBD\n"
+	    "                            byol's boot keys (installer's)\n"
 	    "  preboot tpm on|off|seal   byol: TPM opens disk, or "
 	    "not; seal each kernel\n"
 	    "  preboot tpm password [off]\n"
@@ -1032,7 +1069,8 @@ help(void)
 	    "  firmware scan|refresh     firmware this machine needs; "
 	    "fetch it\n"
 	    "  survey [--json]           what this machine has\n"
-	    "  plan [-B dom0|byol]       install's questions, answers "
+	    "  keyboard LAYOUT|-p|-b     console's keys: LAYOUT, plan's, box's\n"
+	    "  plan [-B base] [-K kbd]   install's questions, answers "
 	    "plan\n"
 	    "  install PLAN              lay down what PLAN describes\n"
 	    "  fill root|byol|home|...   install's step: root, home, "
@@ -1142,6 +1180,8 @@ main(int argc, char **argv)
 		return (cmd_install(argc - 1, argv + 1));
 	if (strcmp(argv[1], "plan") == 0)
 		return (cmd_plan(argc - 1, argv + 1));
+	if (strcmp(argv[1], "keyboard") == 0)
+		return (cmd_keyboard(argc - 1, argv + 1));
 	if (strcmp(argv[1], "fill") == 0)
 		return (cmd_fill(argc - 1, argv + 1));
 	if (strcmp(argv[1], "store") == 0)

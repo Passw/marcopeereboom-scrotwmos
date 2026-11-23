@@ -125,22 +125,28 @@ config_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
  * at that name.  Install always writes it; no file (an install from
  * before), or one out of bounds: nothing laid, the image's.  It is
  * never parsed here: a changed one is another layout, or US where it
- * does not load (swm-wl); passwords are typed as US, so no other unlock.
+ * does not load (swm-wl).  The prompt reads its keys in the layout
+ * keys.wrap names (con_layout), laid beside it (KEYS_LAYOUT_FILE): the
+ * dom0 reads its passwords as this prompt read them.
  */
 static void
-keymap_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
+keymap_build(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const char *layout)
 {
-	void	*km;
-	UINTN	 len;
+	void	*km = NULL;
+	UINTN	 len = 0;
 	size_t	 n;
 
+	/* No keymap: the layout laid alone, the dom0 still told. */
 	if (esp_read(image, st, u"" KEYS_KEYMAP_ESP, KEYS_KEYMAP_MAX, &km,
-	    &len) != EFI_SUCCESS)
-		return;
-	n = keys_keymap_cpio(km, len, handoff.buf + handoff.len,
+	    &len) != EFI_SUCCESS) {
+		km = NULL;
+		len = 0;
+	}
+	n = keys_keymap_cpio(km, len, layout, handoff.buf + handoff.len,
 	    sizeof(handoff.buf) - handoff.len);
 	handoff.len += n;
-	st->BootServices->FreePool(km);
+	if (km != NULL)
+		st->BootServices->FreePool(km);
 }
 
 /*
@@ -400,6 +406,8 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		unlock_halt();
 	}
 	st->BootServices->FreePool(keys);
+	/* Its credentials read in the layout keys.wrap names. */
+	con_layout(kw.layout);
 
 	/*
 	 * The unlock (unlock.c).  Design A boot handoff: at the one
@@ -438,7 +446,7 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		stack_wipe();
 		unlock_halt();
 	}
-	keymap_build(image, st);
+	keymap_build(image, st, kw.layout);
 	if ((disk_key = disk_take(image, st, master, &kw, with != NULL ? seal :
 	    NULL, &dblob, &dblob_len)) == NULL) {
 		explicit_bzero(master, sizeof(master));

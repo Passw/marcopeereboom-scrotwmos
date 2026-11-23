@@ -47,6 +47,7 @@
 #include <linux/input-event-codes.h>
 #include <arpa/inet.h>			/* net_dns */
 
+#include "lib/libkeys/keys.h"		/* KEYS_LAYOUT_FILE */
 #include "lib/libsession/alert.h"
 #include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/net_dhcp.h"
@@ -5222,13 +5223,29 @@ wlr_mods_to_swm(uint32_t wlr_mods)
 }
 
 /*
- * A password's character, as US:
- * the stub reads the world's password through the firmware, which keys
- * it as US, so the lock and F11 read it so too, whatever layout the
- * desktop has.  The image's US keymap (keymap-us.xkb), loaded once, under
- * the keyboard's real modifiers (Shift, Lock, Mod1..Mod5: the eight every
- * keymap numbers alike), group 0.  With no such file (a host build), the
- * keyboard's own keymap.
+ * Whether passwords are read in the keyboard's own layout: the boot's
+ * keys.wrap names one, which the stub lays beside the keymap (and byol's
+ * install on its root), KEYS_LAYOUT_FILE.  None (a wrap from before):
+ * as US, as the boot reads them.  Asked once.
+ */
+static bool
+passwords_own(void)
+{
+	static int	own = -1;
+
+	if (own == -1)
+		own = access("/" KEYS_LAYOUT_FILE, F_OK) == 0;
+	return (own == 1);
+}
+
+/*
+ * A password's character, as the boot reads it (doc/design-settings.md,
+ * decision 3): in the keyboard's own layout (passwords_own), else as US,
+ * the stub of a wrap from before reading the firmware's keys as US: the
+ * lock and F11 read it so too.  US: the image's US keymap
+ * (keymap-us.xkb), loaded once, under the keyboard's real modifiers
+ * (Shift, Lock, Mod1..Mod5: the eight every keymap numbers alike), group
+ * 0.  With no such file (a host build), the keyboard's own keymap.
  */
 static int
 password_utf8(struct wlr_keyboard *kb, uint32_t keycode, char *buf,
@@ -5240,6 +5257,9 @@ password_utf8(struct wlr_keyboard *kb, uint32_t keycode, char *buf,
 	struct xkb_keymap	*km = NULL;
 	FILE			*kf;
 
+	if (passwords_own())
+		return (xkb_state_key_get_utf8(kb->xkb_state, keycode, buf,
+		    len));
 	if (!tried) {
 		tried = true;
 		if ((kf = fopen("/etc/scrotwmos/keymap-us.xkb", "r")) != NULL &&
@@ -6445,10 +6465,11 @@ keymap_us(void)
 
 /*
  * An outside lock client (byol's swaylock) reads its password through the
- * keymap the seat gives it.  The stub reads the same password through the
- * firmware, as US: while the client holds the lock, every keyboard is
- * US; its own layout comes back at the unlock.  The dom0's own lock reads
- * its password as US already (password_utf8).
+ * keymap the seat gives it.  The stub reads the same password in the
+ * layout keys.wrap names, its own (passwords_own), or else as US: then,
+ * while the client holds the lock, every keyboard is US; its own layout
+ * comes back at the unlock.  The dom0's own lock reads its password as
+ * the stub does already (password_utf8).
  */
 void
 keyboards_lock_keymap(bool us)
@@ -6456,7 +6477,7 @@ keyboards_lock_keymap(bool us)
 	struct wl_keyboard	*wlkb;
 	struct xkb_keymap	*km = us ? keymap_us() : NULL;
 
-	if (us && km == NULL)
+	if (us && (passwords_own() || km == NULL))
 		return;
 	keyboards_us = us;
 	wl_list_for_each(wlkb, &keyboards, link)

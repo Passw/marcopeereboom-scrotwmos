@@ -204,7 +204,7 @@ drive() {
 	wait $_pid
 }
 
-printf '%s\n' "$P" | "$SW" preboot make "$E" ttest "${L}p2" > "$W/a.log" 2>&1 ||
+printf '%s\n' "$P" | "$SW" preboot make "$E" ttest "${L}p2" us > "$W/a.log" 2>&1 ||
     { sed 's/^/    /' "$W"/a.log; fail "A"; tally_done; }
 "$SW" store close totp "$W/st" && cryptsetup close totp ||
     { fail "the root not closed after preboot make"; tally_done; }

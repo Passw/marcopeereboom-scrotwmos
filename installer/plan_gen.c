@@ -1495,6 +1495,7 @@ cmd_plan(int argc, char **argv)
 	const char	*ids = GPU_PCI_IDS;
 	const char	*mark = WIZARD_MEDIA_MARK, *fetch = "xbps-fetch";
 	const char	*query = "xbps-query", *given = NULL;
+	const char	*given_kbd = NULL;
 	char		*base, *kbd, *disk, *tz, *host, *pk, *plan = NULL;
 	char		*kp = NULL;
 	char		*rel, *repo;
@@ -1525,9 +1526,11 @@ cmd_plan(int argc, char **argv)
 		    (strcmp(argv[ai + 1], "dom0") == 0 ||
 		    strcmp(argv[ai + 1], "byol") == 0))
 			given = argv[++ai];	/* the base, the stick's */
+		else if (strcmp(argv[ai], "-K") == 0 && ai + 1 < argc)
+			given_kbd = argv[++ai];	/* the stick's, asked first */
 		else {
 			fprintf(stderr, "usage: swmtool plan [-o <file>] "
-			    "[-B dom0|byol] "
+			    "[-B dom0|byol] [-K <layout>] "
 			    "[-S <sysfs block dir>] [-D <dev dir>] "
 			    "[-G <sysfs>] [-I <pci.ids>] "
 			    "[-R <release dir>] [-M <media mark>] "
@@ -1574,25 +1577,36 @@ cmd_plan(int argc, char **argv)
 		base = wizard(ask_choice("Install", bases, "dom0"));
 	dom0 = strcmp(base, "dom0") == 0;
 	/*
-	 * The keyboard, a dom0's as a byol's, here.  A dom0's is one the
-	 * release compiled (its keymaps/): the stub serves it, and its
-	 * passwords are typed as US.
-	 * A release with none, not even US's, lays no appliance down.
+	 * The keyboard, a dom0's as a byol's, here: one the boot reads its
+	 * passwords in (answer_console), and a dom0's one the release
+	 * compiled (its keymaps/), which the stub serves
+	 * (doc/design-settings.md, decision 3).  A release with none, not
+	 * even US's, lays no appliance down.  The stick asks it first and
+	 * gives it (-K), its console in it from then on: one not valid is
+	 * refused, not asked again.
 	 */
 	if (dom0 && (rel == NULL || (kp = appliance_keymap_path(rel,
 	    "us")) == NULL))
 		errx(1, "release: no keymaps");
 	free(kp);
 	kp = NULL;
-	for (;;) {
-		kbd = wizard(ask_valid("Keyboard layout", "us", "keyboard", 0,
-		    "unknown layout"));
-		if (!dom0 || (rel != NULL && (kp = appliance_keymap_path(rel,
-		    kbd)) != NULL))
-			break;
-		say("'%s': unknown layout", kbd);
-		free(kbd);
-	}
+	if (given_kbd != NULL) {
+		if (answer_console(given_kbd) == NULL || (dom0 &&
+		    (kp = appliance_keymap_path(rel, given_kbd)) == NULL))
+			errx(1, "-K %s: unknown layout", given_kbd);
+		if ((kbd = strdup(given_kbd)) == NULL)
+			err(1, "strdup");
+	} else
+		for (;;) {
+			kbd = wizard(ask_valid("Keyboard layout", "us",
+			    "keyboard", 0, "unknown layout"));
+			if (answer_console(kbd) != NULL && (!dom0 ||
+			    (rel != NULL && (kp = appliance_keymap_path(rel,
+			    kbd)) != NULL)))
+				break;
+			say("'%s': unknown layout", kbd);
+			free(kbd);
+		}
 	free(kp);
 	disk = ask_disk(sysroot, devroot);
 	host = wizard(ask_valid("Hostname", "scrotwmos", "hostname", 0,

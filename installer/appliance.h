@@ -129,6 +129,7 @@ struct appliance {
 	struct appliance_media	 media;
 	struct appliance_disk	 layout;
 	char			*keymap;	/* the layout's keymap file */
+	char			*kbd;		/* its name: keys.wrap's */
 	struct prov_install	 in;
 	struct prov_world	 world[PROV_WORLDS_MAX];
 	struct prov_image	 image[PROVISION_IMAGES_MAX];
@@ -190,10 +191,17 @@ char	*appliance_keymap_path(const char *dir, const char *layout);
 /*
  * A password at the terminal, a dom0's world's or byol's: "Password for
  * <user>", then "Again, for <user>", until the two agree and the boot
- * prompt can type it (provision_pass_ok).  NULL when the terminal ends.
- * stdin unbuffered first, by the caller.  Caller wipes and frees.
+ * prompt can type it in layout kbd (provision_pass_bad).  NULL when the
+ * terminal ends.  stdin unbuffered first, by the caller.  Caller wipes
+ * and frees.
  */
-char	*appliance_ask_password(const char *user);
+char	*appliance_ask_password(const char *user, const char *kbd);
+
+/*
+ * Before a boot password is asked in layout kbd: a layout not US is told
+ * that AltGr is not allowed, as the boot's firmware may not pass it.
+ */
+void	 appliance_altgr_note(const char *kbd);
 
 /*
  * Build a's provision input from ans (a dom0 with worlds) and a->media for
@@ -251,7 +259,8 @@ int	appliance_room(const char *disk, unsigned long long disk_bytes,
  * unless batch and when stdin is a terminal, asked twice with echo off.
  * Each is kept in locked memory; provision wipes it once keys.wrap is
  * built, appliance_free again.  Errors name a line or a slot by number,
- * never a username.  0, or -1.
+ * never a username.  Each held to a's layout (provision_pass_bad); asked,
+ * its note first (appliance_altgr_note).  0, or -1.
  */
 int	appliance_passwords(struct appliance *a, const char *file, int batch);
 /*
@@ -419,7 +428,7 @@ int	cmd_upgrade(int argc, char **argv);
  * under it unchanged, nothing re-encrypted, the slot's rounds kept); the
  * new keys.wrap written as FAT allows atomically; then every ESP file one
  * time again (stamp), written or not.  newpass must be one the stub can
- * type (provision_pass_ok).  Both passwords are wiped at their last use.
+ * type (provision_pass_bad).  Both passwords are wiped at their last use.
  * Refused, nothing is written; a write that fails says whether the old
  * password still opens keys.wrap (before the rename) or the new one may
  * (after it).  No message names the username.  0, or -1.
@@ -435,6 +444,12 @@ struct upgrade_passwd_in {
 int	upgrade_passwd(int espfd, const struct upgrade_passwd_in *in);
 /* `swmtool passwd ...': a world password changed, run in rescue. */
 int	cmd_passwd(int argc, char **argv);
+/*
+ * The layout the installed box's keys.wrap names, its credentials typed
+ * in (none: "us"), into name: its ESP found and mounted as every command
+ * of the box finds it.  0, or -1 said.
+ */
+int	upgrade_layout(char name[KEYS_LAYOUT_NAME_MAX + 1]);
 /* swmtool firmware: the machine's firmware scanned, or a world refreshed. */
 int	cmd_firmware(int argc, char **argv);
 /* swmtool totp: dom0's TOTP codes on or off, from the install stick. */

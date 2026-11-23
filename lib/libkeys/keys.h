@@ -90,6 +90,7 @@
 #define KEYS_DEFAULT_ROUNDS	16	/* bcrypt_pbkdf rounds			*/
 #define KEYS_MIN_ROUNDS		8	/* floor; refuse weaker			*/
 #define KEYS_MAX_ROUNDS		64	/* ceiling; refuse a from-disk DoS	*/
+#define KEYS_LAYOUT_NAME_MAX	15	/* a keyboard layout's name		*/
 
 #define KEYS_VERSION		3	/* 3: NaCl AEAD + 24-byte XSalsa20 nonce */
 #define KEYS_MAGIC		"SWMKEYS"	/* 8 bytes incl. NUL */
@@ -149,19 +150,31 @@ struct keys_wrap {
 	uint8_t			id[KEYS_ID_LEN];	/* blob-binding id */
 	struct keys_slot	slot[KEYS_MAX_SLOTS];
 	struct keys_totp_mark	totp;
+	/*
+	 * The layout its credentials are typed in, the stub reading the
+	 * firmware's keys in it (keys_layout.h): clear, read before any
+	 * unwrap.  "": US, written so (a US install's, a wrap from before).
+	 */
+	char			layout[KEYS_LAYOUT_NAME_MAX + 1];
 };
 
 /*
  * On-disk serialized size of a container: the slots (KEYS_WRAP_BASE_LEN,
  * all a place's header holds), then the TOTP mark: its magic, on, the
- * seal's digest, the MAC.
+ * seal's digest, the MAC (KEYS_WRAP_MARKED_LEN); then, with a layout,
+ * its magic and its name, NUL-padded.  A wrap with no layout is written
+ * without it, as before, so a stub from before reads every wrap a box
+ * from before has.
  */
 #define KEYS_WRAP_BASE_LEN \
 	(8 + 4 + 4 + KEYS_ID_LEN + KEYS_MAX_SLOTS * (1 + 4 + KEYS_SALT_LEN + \
 	 KEYS_NONCE_LEN + KEYS_MASTER_LEN + KEYS_TAG_LEN))
 #define KEYS_TOTP_MARK_MAGIC	"SWMTOTP"	/* 8 bytes incl. NUL */
 #define KEYS_WRAP_MARK_LEN	(8 + 1 + KEYS_HASH_LEN + KEYS_TOTP_MARK_MAC_LEN)
-#define KEYS_WRAP_WIRE_LEN	(KEYS_WRAP_BASE_LEN + KEYS_WRAP_MARK_LEN)
+#define KEYS_WRAP_MARKED_LEN	(KEYS_WRAP_BASE_LEN + KEYS_WRAP_MARK_LEN)
+#define KEYS_LAYOUT_MAGIC	"SWMKBD"	/* 8 bytes incl. NUL, padded */
+#define KEYS_WRAP_LAYOUT_LEN	(8 + KEYS_LAYOUT_NAME_MAX + 1)
+#define KEYS_WRAP_WIRE_LEN	(KEYS_WRAP_MARKED_LEN + KEYS_WRAP_LAYOUT_LEN)
 
 /* Fill buf with len cryptographically random bytes.  0 ok, -1 fail. */
 int	keys_random(void *buf, size_t len);
@@ -282,8 +295,9 @@ int	keys_rewrap_tpm_password(struct keys_wrap *kw, unsigned int slot,
 
 /*
  * Serialize kw to buf (little-endian, fixed layout).  Returns the number
- * of bytes written (KEYS_WRAP_WIRE_LEN), or 0 if buflen is too small or
- * kw has no TOTP mark (keys_totp_mark).
+ * of bytes written: KEYS_WRAP_WIRE_LEN with a layout, KEYS_WRAP_MARKED_LEN
+ * without; 0 if buflen is too small or kw has no TOTP mark
+ * (keys_totp_mark).
  */
 size_t	keys_serialize(const struct keys_wrap *kw, uint8_t *buf,
 	    size_t buflen);
@@ -296,10 +310,11 @@ size_t	keys_serialize(const struct keys_wrap *kw, uint8_t *buf,
 	"keys.wrap: no TOTP mark: older install, or cut; reinstall"
 
 /*
- * Parse a serialized container, KEYS_WRAP_WIRE_LEN bytes, its TOTP mark
- * with it (the MAC not checked: keys_totp_mark_check).  0 ok; -2 slots
- * alone, KEYS_WRAP_BASE_LEN bytes that parse (KEYS_WRAP_OLDER: not
- * read); -1 any other bad magic, version, size or mark.
+ * Parse a serialized container, KEYS_WRAP_WIRE_LEN bytes with its layout
+ * or KEYS_WRAP_MARKED_LEN without (layout ""), its TOTP mark with it (the
+ * MAC not checked: keys_totp_mark_check).  0 ok; -2 slots alone,
+ * KEYS_WRAP_BASE_LEN bytes that parse (KEYS_WRAP_OLDER: not read); -1 any
+ * other bad magic, version, size, mark or layout.
  */
 int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
 	    size_t buflen);
@@ -839,25 +854,35 @@ int	keys_firmware_rec(uint8_t *out, size_t cap, size_t *len,
  * stub serves unread as KEYS_KEYMAP_FILE, over the image's own keymap at
  * that name.  Install always writes it, US too; with none (an install
  * from before), the image's.  Bounded, never parsed: a changed one that
- * loads is another layout, one that does not is US (swm-wl); passwords
- * are typed as US, so the unlock is not hit.
+ * loads is another layout, one that does not is US (swm-wl).  Passwords
+ * are read in the layout keys.wrap names (KEYS_LAYOUT_FILE).
  */
 #define KEYS_KEYMAP_ESP		"keymap.xkb"
 #define KEYS_KEYMAP_FILE	"etc/scrotwmos/keymap.xkb"
 #define KEYS_KEYMAP_MAX		(256U << 10)
+/*
+ * The layout keys.wrap names, a line, beside the keymap: the dom0 reads
+ * its passwords in the keymap's layout when it is there, as the stub
+ * read them, and as US when not (a wrap from before).
+ */
+#define KEYS_LAYOUT_FILE	"etc/scrotwmos/password-layout"
 #define KEYS_KEYMAP_CPIO_MAX \
 	(KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_ETC_DIR)) + \
 	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_CONF_DIR)) + \
 	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_KEYMAP_FILE)) + \
 	 KEYS_CPIO_ALIGN((size_t)KEYS_KEYMAP_MAX) + \
+	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_LAYOUT_FILE)) + \
+	 KEYS_CPIO_ALIGN(KEYS_LAYOUT_NAME_MAX + 1) + \
 	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CPIO_TRAILER)))
 /*
- * The keymap km (1 to KEYS_KEYMAP_MAX bytes) as one newc archive: its
- * two directories and KEYS_KEYMAP_FILE, 0644.  Its length; with out NULL
- * the length it needs; 0 for a keymap out of bounds or outcap short.
+ * The keymap km (0 to KEYS_KEYMAP_MAX bytes) as one newc archive: its
+ * two directories and KEYS_KEYMAP_FILE, 0644, and with a layout (not
+ * "") KEYS_LAYOUT_FILE, its name and a newline; no keymap, the layout
+ * alone.  Its length; with out NULL the length it needs; 0 for a keymap
+ * out of bounds, neither keymap nor layout, or outcap short.
  */
-size_t	keys_keymap_cpio(const uint8_t *km, size_t len, uint8_t *out,
-	    size_t outcap);
+size_t	keys_keymap_cpio(const uint8_t *km, size_t len, const char *layout,
+	    uint8_t *out, size_t outcap);
 size_t	keys_firmware_cpio(const uint8_t *pt, size_t len, uint8_t *out,
 	    size_t outcap);
 void	keys_firmware_digest(const uint8_t *pt, size_t len,

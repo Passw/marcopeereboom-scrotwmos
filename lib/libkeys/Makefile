@@ -44,7 +44,8 @@ LIB = keys
 # blowfish -- NaCl has no bcrypt), its crypto_hash_sha512 routed to
 # TweetNaCl's crypto_hash_sha512_tweet.
 OWN_OBJS = $(B)/keys.o $(B)/keys_admin.o $(B)/keys_place.o $(B)/keys_phrase.o \
-	$(B)/keys_totp.o $(B)/aead.o $(B)/secretbox.o $(B)/sigfile.o $(B)/sha256.o
+	$(B)/keys_totp.o $(B)/aead.o $(B)/secretbox.o $(B)/sigfile.o $(B)/sha256.o \
+	$(B)/keys_layout.o
 VEND_OBJS = $(B)/bcrypt_pbkdf.o $(B)/blowfish.o $(B)/tweetnacl.o \
 	$(B)/sha512.o $(B)/sha1.o $(B)/pkcs5_pbkdf2.o
 OBJS = $(OWN_OBJS) $(VEND_OBJS)
@@ -75,6 +76,9 @@ $(B)/bip39_english.h: VENDOR/bip39-english.txt FORCE | $(B)
 # byol's TOTP code: HMAC over OpenBSD's SHA-1, sha1.o's.
 $(B)/keys_totp.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ keys_totp.c
 $(B)/keys_totp.o: keys_totp.c keys.h VENDOR/sha1.h | $(B)
+# A password's layouts, the boot's and the console's (keys_layout.h).
+$(B)/keys_layout.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ keys_layout.c
+$(B)/keys_layout.o: keys_layout.c keys_layout.h keys_layout_tab.h | $(B)
 $(B)/aead.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ aead.c
 $(B)/aead.o: aead.c aead.h VENDOR/tweetnacl.h | $(B)
 $(B)/secretbox.o: cmd_cc = $(CC) $(OWN_CFLAGS) -c -o $@ secretbox.c

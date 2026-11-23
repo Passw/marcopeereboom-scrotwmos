@@ -169,6 +169,8 @@ struct prov_install {
 	 * provision_now.  None refuses the install.
 	 */
 	struct timespec		 stamp;
+	/* The layout keys.wrap names, its credentials typed in (NULL: US). */
+	const char		*kbd;
 	/*
 	 * A world added to an install (swmtool world): its keys.wrap, its
 	 * disk key and its store, open, in place of a swmdata.  The worlds'
@@ -315,12 +317,13 @@ int	provision_world_names(const uint8_t master[KEYS_MASTER_LEN],
  * written whole into the store: made, the files about to be made, which
  * provision_reclaim removes if keys.wrap is not written after; gone (NULL
  * none), the files the change leaves behind, which it removes once keys.wrap
- * is next (KEYS_WRAP_WIRE_LEN bytes), the one the change writes: any other
- * keys.wrap, and it removes nothing.  0, or -1 said.
+ * is next (nextlen bytes, keys_serialize's), the one the change writes:
+ * any other keys.wrap, and it removes nothing.  0, or -1 said.
  */
 int	provision_adding(int espfd, int storefd,
 	    const struct provision_names *made,
-	    const struct provision_names *gone, const uint8_t *next);
+	    const struct provision_names *gone, const uint8_t *next,
+	    size_t nextlen);
 /* gpufd: swmdata's SESSION_GPU_DIR, or -1 (its records stay, said). */
 int	provision_reclaim(int espfd, int storefd, int gpufd);
 /* Now, as an install stamp: whole seconds, rounded down to even. */
@@ -333,12 +336,13 @@ int	provision_now(struct timespec *ts);
  */
 int	provision_check(const struct prov_install *in);
 /*
- * Whether pass is a world password provision takes: one the boot stub can
- * type, INSTALL_PASSPHRASE_MIN to KEYS_WORLD_PASS_MAX printable ASCII.
- * provision_check holds every slot to this; an installer asking for a
- * password asks again at once.  1 or 0.
+ * Why pass is not a world password provision takes, or NULL: one the
+ * boot stub can type, INSTALL_PASSPHRASE_MIN to KEYS_WORLD_PASS_MAX
+ * printable ASCII, each typed plain or with Shift in layout kbd (NULL:
+ * US): the boot may not read AltGr.  provision_check holds every slot
+ * to this; an installer asking for a password asks again at once.
  */
-int	provision_pass_ok(const char *pass);
+const char	*provision_pass_bad(const char *pass, const char *kbd);
 /* Says WEAK PASSWORD when pass is under INSTALL_PASSPHRASE_ADVISE. */
 void	provision_pass_weak(const char *pass);
 

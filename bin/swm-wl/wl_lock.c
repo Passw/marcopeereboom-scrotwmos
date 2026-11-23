@@ -776,7 +776,7 @@ new_lock_handler(struct wl_listener *listener, void *data)
 
 	current_lock = lock;
 	locked = true;
-	/* Its password typed as US, as the stub reads it. */
+	/* Its password typed as the stub reads it (keyboards_lock_keymap). */
 	keyboards_lock_keymap(true);
 
 	lock_hide_normal();

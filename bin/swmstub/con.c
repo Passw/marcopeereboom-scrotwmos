@@ -20,6 +20,7 @@
  */
 #include "efi.h"
 #include "lib/libkeys/keys.h"
+#include "lib/libkeys/keys_layout.h"
 
 #define CHAR_CR		((CHAR16)0x000d)	/* Enter */
 #define CHAR_BS		((CHAR16)0x0008)	/* Backspace */
@@ -110,6 +111,19 @@ welcome(EFI_SYSTEM_TABLE *st, const struct con_look *look,
 	}
 }
 
+/* The layout keys.wrap names (con_layout); NULL, US. */
+static const struct keys_layout	*layout;
+
+void
+con_layout(const char *name)
+{
+	UINTN	n;
+
+	for (n = 0; n < KEYS_LAYOUT_NAME_MAX && name[n] != '\0'; n++)
+		;
+	layout = n == 0 ? NULL : keys_layout_find(name, n);
+}
+
 /*
  * Read one line from the console into buf (NUL-terminated, at most
  * cap-1 bytes).  Enter ends the line; Backspace erases; keys with no
@@ -129,6 +143,7 @@ con_read_line(EFI_SYSTEM_TABLE *st, char *buf, UINTN cap, int echo)
 	EFI_STATUS			 s;
 	UINTN				 len = 0, polls = 0;
 	UINT8				 on = 1;
+	int				 c;
 
 	(void)co->EnableCursor(co, on);
 	for (;;) {
@@ -165,13 +180,16 @@ con_read_line(EFI_SYSTEM_TABLE *st, char *buf, UINTN cap, int echo)
 		 * Printable ASCII only (see the file header): reject control
 		 * characters and anything above 0x7e rather than mask a UTF-16
 		 * unit down to a wrong byte.  CR/BS/DEL were handled above.
+		 * The firmware keys as US: the key read in the layout, one it
+		 * types as no printable ASCII dropped.
 		 */
-		if (!keys_typeable(key.UnicodeChar))
+		if (!keys_typeable(key.UnicodeChar) ||
+		    (c = keys_layout_char(layout, key.UnicodeChar)) == 0)
 			continue;
 		if (len + 1 < cap) {
-			buf[len++] = (char)key.UnicodeChar;
+			buf[len++] = (char)c;
 			if (echo)
-				putc16(st, key.UnicodeChar);
+				putc16(st, (CHAR16)c);
 		}
 		/* buffer full: drop extra characters silently */
 	}
@@ -183,6 +201,7 @@ con_read_line(EFI_SYSTEM_TABLE *st, char *buf, UINTN cap, int echo)
 	 * survives a future change to the exit condition.
 	 */
 	explicit_bzero(&key, sizeof(key));
+	explicit_bzero(&c, sizeof(c));	/* the last character read */
 	return (len);
 }
 

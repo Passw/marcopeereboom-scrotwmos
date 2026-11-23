@@ -3182,14 +3182,14 @@ passwd_legs(struct built *b)
 	TEST("passwd refused: an empty new password");
 	cw.old = "a-new-one-42";
 	cw.new = "";
-	if (chpw_refused(&cw, "new password must be 1-", buf,
+	if (chpw_refused(&cw, "new password: 1-", buf,
 	    sizeof(buf)))
 		PASS();
 	else
 		FAILM("taken");
 	TEST("passwd refused: a new password the stub cannot type");
 	cw.new = "caf\xc3\xa9-cafe";
-	if (chpw_refused(&cw, "new password must be 1-", buf,
+	if (chpw_refused(&cw, "new password: 1-", buf,
 	    sizeof(buf)))
 		PASS();
 	else
@@ -3375,7 +3375,7 @@ passwd_on_install(char *espdev, const char *efi, const char *mnt)
 	    passes[0], users[0]);
 	puts_to(pf, lines, 0600);
 	rc = run_log("lpw1", NULL, NULL, pv);
-	ok = ok && rc != 0 && logged("lpw1", "new password must be 1-") &&
+	ok = ok && rc != 0 && logged("lpw1", "new password: 1-") &&
 	    !logged_quiet("lpw1", "WEAK PASSWORD");
 	(void)snprintf(lines, sizeof(lines), "%s %s\n%s a-new-one-42\n",
 	    users[0], passes[0], users[0]);
@@ -10800,9 +10800,9 @@ lay_down(struct built *b)
 	(void)caught(build, b, buf, sizeof(buf));
 	passwords_at("pwbad", 0600, 1);
 	pw.file = "pwbad";
-	if (caught(pw_read, &pw, buf, sizeof(buf)) == 0 &&
-	    caught(check_in, &b->app.in, buf, sizeof(buf)) != 0 &&
-	    strstr(buf, "password must be 1-") != NULL)
+	/* Refused as the file is read, a slot's number and no more said. */
+	if (caught(pw_read, &pw, buf, sizeof(buf)) != 0 &&
+	    strstr(buf, "PASSWORD: slot 4: 1-") != NULL)
 		PASS();
 	else
 		FAILM(buf);
@@ -13715,7 +13715,7 @@ swmtool_cli(struct built *b)
 			    logged("uhelp", "\n  place phrase USER ") &&
 			    logged("uhelp", "\n  place world PLACE ") &&
 			    logged("uhelp", "\n  esp restore ") &&
-			    logged("uhelp", "\n  plan [-B dom0|byol] ") &&
+			    logged("uhelp", "\n  plan [-B base] [-K kbd] ") &&
 			    logged("uhelp", "\n  install PLAN ") &&
 			    logged("uhelp", "\n  release sign ") &&
 			    logged("uhelp", "\n  kernel-verify FLAVOR ") &&

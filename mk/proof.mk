@@ -131,16 +131,22 @@ proof_machine = $(call proof_slot,$(QC) --ovmf $(OVMF) --vars $(1) \
 # The proof's settings, written when one changes: a new base, mirror,
 # stick, disk size or firmware makes the installs again.
 PROOF_REPO = $(or $(MIRROR),https://repo-fastly.voidlinux.org/current)
-PROOF_SET = $(BASE) $(PROOF_REPO) $(STICK) $(DISK_GB) $(OVMF) $(OVMF_VARS)
+# PROOF_KBD: the install's keyboard; every key the legs type, at the
+# stub and at the lock, is what its user types (qemu_console, SWM_LAYOUT).
+PROOF_KBD ?= us
+PROOF_SET = $(BASE) $(PROOF_REPO) $(STICK) $(DISK_GB) $(OVMF) $(OVMF_VARS) \
+    $(PROOF_KBD)
 $(PW)/proof.set: FORCE | $(PW)
 	@printf '%s\n' '$(PROOF_SET)' | cmp -s - $@ 2> /dev/null || \
 	    printf '%s\n' '$(PROOF_SET)' > $@
 
 # The plan.
-proof_plan_dom0 = 'base = dom0' 'keyboard = us' 'disk = $(proof_disk)' \
+proof_plan_dom0 = 'base = dom0' 'keyboard = $(PROOF_KBD)' \
+    'disk = $(proof_disk)' \
     'timezone = UTC' 'hostname = orchard' 'repo = $(PROOF_REPO)' \
     'allow_hotplug = yes' 'world[ab] = ab' 'world_users[ab] = marco,marcob' \
     'world_packages[ab] = shell,firefox' 'world_share[ab] = yes' \
+    'world_lang[ab] = C.UTF-8' \
     'world_session[vm1] = ab' 'world_session_kind[vm1] = vm' \
     'world_session_ws[vm1] = 2' 'world_session_packages[vm1] = shell' \
     'world_session_share[vm1] = yes' \
@@ -153,7 +159,8 @@ proof_plan_dom0 = 'base = dom0' 'keyboard = us' 'disk = $(proof_disk)' \
     'world_session_ws[box] = 5' 'world_session_packages[box] = shell' \
     'world[decoy] = decoy' 'world_users[decoy] = decoy' \
     'world[rescue] = rescue' 'world_users[rescue] = rescue'
-proof_plan_byol = 'base = byol' 'keyboard = us' 'disk = $(proof_disk)' \
+proof_plan_byol = 'base = byol' 'keyboard = $(PROOF_KBD)' \
+    'disk = $(proof_disk)' \
     'timezone = UTC' 'hostname = orchard' 'user = marco' \
     "password_hash = $$h" 'packages = shell' \
     'serial_console = ttyS0,115200' 'repo = $(PROOF_REPO)'
@@ -221,7 +228,7 @@ $(PROOF_DISK) $(PW)/newbox.img: $(PROOF_IN) $(PW)/plan $(PROOF_CRED) \
 	@$(call proof_machine,$@.vars,$(PROOF_BOOT),$@.tmp,$(PROOF_CFG) \
 	    --done 'swm-install: INSTALL OK' \
 	    --nogo 'swm-install: INSTALL FAILED' \
-	    --nogo 'swm-install: install: dom0/byol/update' \
+	    --nogo 'swm-install: keyboards: ' \
 	    --nogo 'PLAN: refused' --want 'reboot: Power down',$@.serial,$@.driver) || \
 	    { tail -30 $@.serial; cat $@.driver; rm -f $@.tmp; \
 	    $(call proof_die,phase 1: $(@F) not installed (see $@.serial)); }
@@ -840,12 +847,14 @@ PROOF_TARGETS = $(PW)/pw $(PW)/passphrase $(PW)/plan $(PW)/stick.img \
     $(PROOF_DISK) $(PW)/newbox.img $(PW)/update.img \
     $(addprefix $(PROOF_OUT)/,$(addsuffix .ok,$(PROOF_LEGS) byol update)) \
     $(VERIFY_STAMPS) $(NEG_STAMPS) $(WEB_STAMPS) $(WIFI)/stick.ok
-$(PROOF_TARGETS): export SWM_WPASS1 = banana12
+# marco's holds z and y: a QWERTZ keyboard types them on each other's key.
+$(PROOF_TARGETS): export SWM_WPASS1 = zyklop12
 $(PROOF_TARGETS): export SWM_WPASS2 = cherry12
 $(PROOF_TARGETS): export SWM_WPASS3 = decoy123
 $(PROOF_TARGETS): export SWM_WPASS4 = rescue12
 # No preload (spectrwm's libswmhack) and no X display rides into qemu.
 $(PROOF_TARGETS): export LD_PRELOAD =
 $(PROOF_TARGETS): export DISPLAY =
+$(PROOF_TARGETS): export SWM_LAYOUT = $(filter-out us,$(PROOF_KBD))
 $(foreach l,$(filter-out $(VERIFY_LEGS),$(PROOF_LEGS)),$(eval \
     $(PROOF_OUT)/$(l).ok: L = $(l)))

@@ -59,6 +59,9 @@
  * SWM_TOTP_SEAL names a file laid as the install's TOTP seal (prov_install
  * totp), keys.wrap's mark on.
  *
+ * SWM_LAYOUT names the layout keys.wrap names, the stub reading the
+ * credentials in it (keys_layout.h); unset, US.
+ *
  * TEST-ONLY dumps, each 0600 and announced: SWM_DISK_OUT the disk key,
  * SWM_MASTER_OUT<n> username <n>'s world master (a harness formats images
  * with it), SWM_HOME_OUT<w> world <w>'s home key -- set, it gives world
@@ -913,7 +916,8 @@ main(int argc, char *argv[])
 		struct stat	sb;
 
 		if (stat(argv[2], &sb) != 0 ||
-		    sb.st_size != (off_t)KEYS_WRAP_WIRE_LEN ||
+		    (sb.st_size != (off_t)KEYS_WRAP_MARKED_LEN &&
+		    sb.st_size != (off_t)KEYS_WRAP_WIRE_LEN) ||
 		    truncate(argv[2], (off_t)KEYS_WRAP_BASE_LEN) != 0)
 			errx(1, "%s: not a keys.wrap to cut", argv[2]);
 		return (0);
@@ -986,6 +990,8 @@ main(int argc, char *argv[])
 	in.esp = dir;
 	if (provision_now(&in.stamp) != 0)
 		errx(1, "no install time");
+	/* SWM_LAYOUT: the layout keys.wrap names (none: US). */
+	in.kbd = getenv("SWM_LAYOUT");
 	in.worlds = worlds;
 	in.nworld = nworld;
 	if ((out = getenv("MKKEYS_FIRMWARE")) != NULL) {

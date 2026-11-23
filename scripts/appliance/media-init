@@ -24,11 +24,13 @@
 #   on metal, a plan on the stick (swm/plan): with unattended = yes,
 #   swmtool install --batch, nothing asked, and a power-off; without it,
 #   the network asked, and its disk confirmed by typing its name;
-#   on metal, nothing on the stick: the task asked first (dom0, byol or
-#   update), then the network (none for none); update runs swmtool update,
-#   no wizard; an install needs the mirror: the wizard (swmtool plan -B)
-#   runs on the first console, the disk it names is confirmed by typing
-#   its name, and swmtool install asks each world's password twice.
+#   on metal, nothing on the stick: the keyboard asked first, the console
+#   in it from then on, so every later answer, a password's too, is typed
+#   in it; then the task (update, dom0 or byol), then the network (none
+#   for none); update runs swmtool update, no wizard; an install needs the
+#   mirror: the wizard (swmtool plan -B -K) runs on the first console,
+#   the disk it names is confirmed by typing its name, and swmtool
+#   install asks each world's password twice.
 #
 # What refuses before anything is written comes back to the wizard;
 # Ctrl-C at any question before then leaves a shell, and the wizard again
@@ -437,16 +439,43 @@ net_ask() {
 	done
 }
 
-# The step "task", the wizard's first question: dom0, byol or update,
+# <layout>: the console's keyboard in it from now on (swmtool keyboard),
+# every later answer typed in it.  Exit 1 for a layout the release has
+# no keymap of, or one swmtool does not load.
+console_keyboard() {
+	[ -f "/opt/scrotwmos/release/keymaps/$1.xkb" ] || return 1
+	swmtool keyboard "$1" < "$TTY" >> "$LOG" 2>&1 || return 1
+	tell "keyboard: $1"
+}
+
+# The step "keyboard", the wizard's first question: a layout the release
+# has, the console in it at once, into /run/keyboard.  Exit 0, or
+# $WIZARD at the end of input.
+ask_keyboard() {
+	_l=$(cd /opt/scrotwmos/release/keymaps 2>/dev/null &&
+	    ls -- *.xkb 2>/dev/null | sed 's/\.xkb$//' | tr '\n' '/')
+	_l=${_l%/}
+	while :; do
+		tell "keyboards: ${_l:-none}"
+		printf '\033[0;32m    %s ' "Keyboard ($_l) [us]:" > "$TTY"
+		read -r _k < "$TTY" || exit "$WIZARD"
+		[ -n "$_k" ] || _k=us
+		console_keyboard "$_k" || continue
+		echo "$_k" > /run/keyboard
+		exit 0
+	done
+}
+
+# The step "task", the wizard's second question: update, dom0 or byol,
 # into /run/task.  Exit 0, or $WIZARD at the end of input.
 ask_task() {
 	while :; do
-		tell "install: dom0/byol/update"
+		tell "install: update/dom0/byol"
 		printf '\033[0;32m    %s ' \
-		    "Install (dom0/byol/update) [dom0]:" > "$TTY"
+		    "Install (update/dom0/byol) [update]:" > "$TTY"
 		read -r _t < "$TTY" || exit "$WIZARD"
 		case $_t in
-		'') _t=dom0 ;;
+		'') _t=update ;;
 		dom0 | byol | update) ;;
 		*) continue ;;
 		esac
@@ -456,9 +485,9 @@ ask_task() {
 	done
 }
 
-# <step>: this script again as the step (task, net), a session of its own
-# on the first console: Ctrl-C ends it, as it ends the wizard (PID 1 takes
-# no signal it does not catch).  Its exit.
+# <step>: this script again as the step (keyboard, task, net), a session
+# of its own on the first console: Ctrl-C ends it, as it ends the wizard
+# (PID 1 takes no signal it does not catch).  Its exit.
 step() {
 	SWM_STEP=$1 SWM_MIRROR=$MIRROR setsid -c "$0" < "$TTY" > "$TTY" 2>&1
 }
@@ -626,6 +655,7 @@ if [ "$$" != 1 ] && [ -n "${SWM_STEP:-}" ]; then
 	MIRROR=${SWM_MIRROR:-$MIRROR}
 	STATIC=
 	case $SWM_STEP in
+	keyboard) ask_keyboard ;;
 	task)	ask_task ;;
 	net)	net_ask ;;
 	esac
@@ -955,13 +985,27 @@ fi
 # Each outcome is said to the serial console too.
 chvt 1 2>/dev/null
 while :; do
-	rm -f /run/rc /run/task
+	rm -f /run/rc /run/task /run/keyboard
 	ctrlc
 	TASK=
+	KBD=
 	_rc=0
-	if [ -z "$STICK" ]; then
-		step task
+	# The stick's plan's keyboard, as install reads it (swmtool keyboard
+	# -p): its passwords typed in it.  Not loaded: the plan is not used.
+	if [ -n "$STICK" ] && ! swmtool keyboard -p /run/plan < "$TTY" \
+	    >> "$LOG" 2>&1; then
+		say "KEYBOARD: plan's not loaded: stick's plan not used"
+		STICK=
+		STICKARGS=
+		rm -f /run/passwords /run/passphrase
+	fi
+	if [ -n "$STICK" ]; then
+		tell "keyboard: plan's"
+	else
+		step keyboard
 		_rc=$?
+		[ "$_rc" != 0 ] || KBD=$(cat /run/keyboard)
+		[ "$_rc" != 0 ] || { step task; _rc=$?; }
 		[ "$_rc" != 0 ] || TASK=$(cat /run/task)
 	fi
 	if [ "$_rc" = 0 ] && [ "$NET" != up ]; then
@@ -973,6 +1017,10 @@ while :; do
 		esac
 	fi
 	if [ "$_rc" = 0 ] && [ "$TASK" = update ]; then
+		# The box's passwords as its keys.wrap holds them: its layout
+		# (none: US), whatever the stick was asked.
+		swmtool keyboard -b < "$TTY" > "$TTY" 2>> "$LOG" ||
+		    say "KEYBOARD: box's not read: as asked"
 		update_now
 		chvt 1 2>/dev/null
 		banner short
@@ -986,13 +1034,14 @@ while :; do
 		tell "wizard: started"
 		LOG=$LOG NOTCONFIRMED=$NOTCONFIRMED WIZARD=$WIZARD \
 		    VERSION=${VERSION:-?} BUILT=${BUILT:-?} STICK=$STICK \
-		    STICKARGS=$STICKARGS BASE=$TASK setsid -c sh -c '
+		    STICKARGS=$STICKARGS BASE=$TASK KBD=$KBD setsid -c sh -c '
 			if [ -n "$STICK" ]; then
 				printf "\n%s\n\n" "STICK PLAN (swm/plan):"
 				sed "/^[[:space:]]*password_hash/d
 				    s/^/    /" /run/plan
 			else
-				swmtool plan -B "$BASE" -o /run/plan ||
+				swmtool plan -B "$BASE" -K "$KBD" \
+				    -o /run/plan ||
 				    exit "$WIZARD"
 			fi
 			# The disk, then the backup disk if any, as the

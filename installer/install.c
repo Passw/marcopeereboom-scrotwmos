@@ -186,12 +186,12 @@ pass_is_hash(const char *pass, const char *hash)
  * ask_secret's, wiped.  Caller wipes and frees.
  */
 static char *
-ask_passphrase(const char *user, const char *hash)
+ask_passphrase(const char *user, const char *hash, const char *kbd)
 {
 	char	 prompt[KEYS_WORLD_USER_MAX + 32], *p;
 
 	if (hash == NULL)
-		return (appliance_ask_password(user));
+		return (appliance_ask_password(user, kbd));
 	for (;;) {
 		(void)snprintf(prompt, sizeof(prompt), "Password for %s", user);
 		if ((p = ask_secret(prompt)) == NULL)
@@ -566,7 +566,7 @@ cmd_install(int argc, char **argv)
 	char			 what[160];
 	const char		*target, *passfile = NULL, *sysroot = NULL;
 	const char		*wpassfile = NULL, *logpath = NULL;
-	const char		*placefile = NULL;
+	const char		*placefile = NULL, *why;
 	char			*placepw = NULL;
 	const char		*devroot = NULL;
 	char			*disk = NULL, *passphrase = NULL;
@@ -675,6 +675,13 @@ cmd_install(int argc, char **argv)
 	if (strcmp(ans.network, "static") == 0) {
 		warnx("%s: network = static: this install does not lay that "
 		    "down yet", argv[i]);
+		answer_free(&ans);
+		return (INSTALL_EXIT_UNWRITTEN);
+	}
+	/* A keys.wrap names its layout: one the boot reads passwords in. */
+	if (answer_console(ans.keyboard) == NULL) {
+		warnx("%s: keyboard = %s: not a layout the boot reads", argv[i],
+		    ans.keyboard);
 		answer_free(&ans);
 		return (INSTALL_EXIT_UNWRITTEN);
 	}
@@ -833,8 +840,9 @@ cmd_install(int argc, char **argv)
 		/* None handed in: asked at the terminal (the media's). */
 		if (passphrase == NULL && passfile == NULL && !batch &&
 		    isatty(STDIN_FILENO)) {
+			appliance_altgr_note(ans.keyboard);
 			if ((passphrase = ask_passphrase(ans.user,
-			    ans.password_hash)) == NULL) {
+			    ans.password_hash, ans.keyboard)) == NULL) {
 				warnx("byol: no password given");
 				goto out;
 			}
@@ -849,10 +857,10 @@ cmd_install(int argc, char **argv)
 			warnx("byol: password: not password_hash's");
 			goto out;
 		}
-		if (!provision_pass_ok(passphrase)) {
+		if ((why = provision_pass_bad(passphrase, ans.keyboard)) !=
+		    NULL) {
 			/* byol's boot stub types it (swmtool preboot make). */
-			warnx("PASSWORD: %d-%d printable ASCII",
-			    INSTALL_PASSPHRASE_MIN, KEYS_WORLD_PASS_MAX);
+			warnx("PASSWORD: %s", why);
 			goto out;
 		}
 		provision_pass_weak(passphrase);

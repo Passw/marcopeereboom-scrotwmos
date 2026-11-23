@@ -616,6 +616,11 @@ struct con_look {
 #define CON_LOOK_BYOL { EFI_BROWN | EFI_BACKGROUND_BLACK, \
 	u"                   * * *  BYOL -- BRING YOUR OWN LINUX  * * *" }
 void	welcome(EFI_SYSTEM_TABLE *, const struct con_look *, const CHAR16 *);
+/*
+ * The layout con_read_line reads in: keys.wrap's (struct keys_wrap
+ * layout); "", or one no table has: US.
+ */
+void	con_layout(const char *name);
 UINTN	con_read_line(EFI_SYSTEM_TABLE *, char *, UINTN, int);
 void	con_drain(EFI_SYSTEM_TABLE *);
 void	con_halt(void) __attribute__((noreturn));

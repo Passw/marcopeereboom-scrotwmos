@@ -1206,7 +1206,8 @@ adding_journal(void)
 	    made.nesp == 6 && made.nstore == 2 &&
 	    file_of(efd, PROVISION_WRAP_NAME, 'w', KEYS_WRAP_WIRE_LEN) &&
 	    names_are(efd, sfd, gfd, &gone, 1) &&
-	    provision_adding(efd, sfd, &made, &gone, next) == 0 &&
+	    provision_adding(efd, sfd, &made, &gone, next,
+	    sizeof(next)) == 0 &&
 	    names_are(efd, sfd, gfd, &made, 1) &&
 	    provision_reclaim(efd, sfd, gfd) == 1 &&
 	    names_are(efd, sfd, gfd, &made, 0) &&
@@ -1222,7 +1223,8 @@ adding_journal(void)
 	TEST("a restore's journal: keys.wrap neither before nor after the "
 	    "change, nothing removed, the journal kept");
 	ok = efd >= 0 && sfd >= 0 &&
-	    provision_adding(efd, sfd, &made, &gone, next) == 0 &&
+	    provision_adding(efd, sfd, &made, &gone, next,
+	    sizeof(next)) == 0 &&
 	    names_are(efd, sfd, gfd, &made, 1) &&
 	    names_are(efd, sfd, gfd, &gone, 1) &&
 	    file_of(efd, PROVISION_WRAP_NAME, 'x', KEYS_WRAP_WIRE_LEN) &&
@@ -1397,7 +1399,7 @@ main(void)
 	char			 kdir[600], kbad[600], ksha[2][SHA256_HEX];
 
 	/* Every assert planned: root runs the disk legs too. */
-	tally_plan(geteuid() != 0 ? 84 : 120);
+	tally_plan(geteuid() != 0 ? 85 : 121);
 	/*
 	 * The report unbuffered: a child the test forks, or provision_out
 	 * flushing before it catches stdout, must not write it out again.
@@ -1548,20 +1550,38 @@ main(void)
 	REFUSE("a password with DEL is refused",
 	    "world 1 slot 0: password");
 	/* The rule an installer asks again by is the one it refuses by. */
-	TEST("provision_pass_ok is the password rule provision holds to");
+	TEST("provision_pass_bad is the password rule provision holds to");
 	memset(longpass, 'p', KEYS_WORLD_PASS_MAX + 1);
 	longpass[KEYS_WORLD_PASS_MAX + 1] = '\0';
-	ok = !provision_pass_ok(NULL) && !provision_pass_ok("") &&
-	    provision_pass_ok("s") && provision_pass_ok("seven77") &&
-	    !provision_pass_ok("caf\xc3\xa9-cafe") &&
-	    !provision_pass_ok("tab\there-too") &&
-	    !provision_pass_ok("del\x7f-delete") &&
-	    !provision_pass_ok(longpass);
+	ok = provision_pass_bad(NULL, NULL) != NULL &&
+	    provision_pass_bad("", NULL) != NULL &&
+	    provision_pass_bad("s", NULL) == NULL &&
+	    provision_pass_bad("seven77", NULL) == NULL &&
+	    provision_pass_bad("caf\xc3\xa9-cafe", NULL) != NULL &&
+	    provision_pass_bad("tab\there-too", NULL) != NULL &&
+	    provision_pass_bad("del\x7f-delete", NULL) != NULL &&
+	    provision_pass_bad(longpass, NULL) != NULL;
 	longpass[KEYS_WORLD_PASS_MAX] = '\0';
-	if (ok && provision_pass_ok(longpass))
+	if (ok && provision_pass_bad(longpass, NULL) == NULL)
 		PASS();
 	else
 		FAILM("it takes what provision refuses, or the reverse");
+	/*
+	 * The boot may not read AltGr: a character a layout types only with
+	 * it is refused there, said so; US and an unknown layout take it.
+	 */
+	TEST("provision_pass_bad: AltGr's characters refused in the layout");
+	if (provision_pass_bad("mail@home", "de") != NULL &&
+	    strcmp(provision_pass_bad("mail@home", "de"),
+	    "a character needs AltGr or a dead key") == 0 &&
+	    provision_pass_bad("zy-Az_!", "de") == NULL &&
+	    provision_pass_bad("mail@home", "us") == NULL &&
+	    provision_pass_bad("mail@home", "gb") == NULL &&
+	    provision_pass_bad("a{b}", "fr") != NULL &&
+	    provision_pass_bad("mail@home", "xx") == NULL)
+		PASS();
+	else
+		FAILM("an AltGr character taken, or a plain one refused");
 	stick(w);
 	memset(longu, 'u', KEYS_WORLD_USER_MAX + 1);
 	longu[KEYS_WORLD_USER_MAX + 1] = '\0';

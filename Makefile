@@ -744,7 +744,7 @@ cmd_mkkeymap = mkdir -p $(@D) && $(CC) $(TREE_LEVEL) $(TREE_CFLAGS) -o $@ $< \
 	$$(pkg-config --cflags --libs xkbcommon) || \
 	{ echo "kernel: cannot build mkkeymap (host libxkbcommon" \
 	"needed)" >&2; exit 1; }
-$(KOUT)/mkkeymap: regress/mkkeymap.c FORCE
+$(KOUT)/mkkeymap: regress/mkkeymap.c lib/libkeys/keys_layout.h FORCE
 	$(call if_changed,mkkeymap)
 $(KOUT)/keymap-layout: kernel-layout
 	@case '$(SWM_KEYMAP_LAYOUT)' in '' | *[!a-z0-9_-]*) echo "kernel:" \
@@ -2699,15 +2699,16 @@ MEDIA_PKGS = base-files glibc libxcrypt bash coreutils sed grep util-linux \
 	kbd ncurses dosfstools xfsprogs cryptsetup xbps eudev iproute2 dhcpcd \
 	ca-certificates tzdata vim binutils openssh less file procps-ng \
 	pciutils usbutils iputils psmisc lsof strace mdocml \
-	wpa_supplicant wireless-regdb linux-firmware-network qrencode
+	wpa_supplicant wireless-regdb linux-firmware-network qrencode gzip
 # What swmtool and media-init run, and the mirror's TLS roots: all there,
 # or the media fails on metal only, after the erase.  qrencode: swmtool
-# totp's QR codes for a phone (installer/tpm.c totp_enroll).
+# totp's QR codes for a phone (installer/tpm.c totp_enroll).  loadkeys
+# and gzip: swmtool keyboard's console maps, each a .map.gz.
 LIVE_TOOLS = sh setsid chvt stty sed tee dmesg udevd udevadm ip dhcpcd \
 	sfdisk blockdev blkdiscard wipefs mkfs.vfat mkfs.xfs cryptsetup \
 	xbps-install xbps-reconfigure chroot vim scp ssh strings readelf less \
 	lspci mandoc wpa_supplicant wpa_cli pgrep pkill nl readlink \
-	mount umount mkdir qrencode
+	mount umount mkdir qrencode loadkeys gzip
 
 # The appliance from this tree (doc/building.md), one graph: the install
 # media, from the live tree, the release and swmtool it stages; the
@@ -3131,13 +3132,22 @@ $(REL)/swmstub.efi: $(STUB_EFI)
 # each compiled once by mkkeymap: the installer asks one, and puts its
 # file on the ESP for the stub to serve over the image's own keymap (US
 # too: an image built with another layout is never an install's desktop).
+# The stub's table of them (lib/libkeys/keys_layout_tab.h, committed: the
+# stub and libkeys build with no xkb) must be this compile's, or a
+# password is read at the boot as these keymaps do not type it.
 # Made each run, kept when the files are the same: the stamp moves only
 # when a layout does, so the media is not made again for nothing.
 SWM_KEYMAPS ?= us gb de fr es it nl pt se no dk fi be ch br
-$(REL)/keymaps/.made: $(KOUT)/mkkeymap release-stamps
+$(REL)/keymaps/.made: $(KOUT)/mkkeymap lib/libkeys/keys_layout_tab.h \
+    release-stamps
 	@for l in $(SWM_KEYMAPS); do \
 	    case $$l in '' | *[!a-z0-9_-]*) echo "release: '$$l' is not" \
 	    "a layout" >&2; exit 1 ;; esac; done
+	@$(KOUT)/mkkeymap -t $(SWM_KEYMAPS) | \
+	    cmp -s - lib/libkeys/keys_layout_tab.h || \
+	    { echo "release: lib/libkeys/keys_layout_tab.h is not these" \
+	    "layouts' (mkkeymap -t $(SWM_KEYMAPS)): make it again" >&2; \
+	    exit 1; }
 	rm -rf $(@D).tmp
 	mkdir -p $(@D).tmp
 	for l in $(SWM_KEYMAPS); do \

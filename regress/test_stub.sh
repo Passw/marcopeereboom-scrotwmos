@@ -63,11 +63,16 @@ TEST_USER=marco
 TEST_PASS='correct horse battery staple'	# never echoed; must not leak
 WRONG_PASS='zzz nine nine nine nope'		# disjoint from TEST_PASS
 WRONG_USER=mallory				# not a slot in the container
+# A QWERTZ password: de types each of its characters on another key than
+# US.  The serial gives the stub US characters, as the firmware does; the
+# keys a de user presses for DE_PASS are these, as US names them.
+DE_PASS='zY-#+(_:'
+DE_KEYS='yZ/\]*?>'
 WD_WAIT=25		# watching a halt, past watchdog.efi's 10 s
 
 . "$ROOT/regress/tally.sh"
 . "$ROOT/regress/swtpm.sh"
-PLAN=73
+PLAN=76
 
 [ -f "$STUB" ] || skip "no swmstub.efi (make check-stub)"
 [ -f "$INSTALL" ] || skip "no swminstall.efi (make check-stub)"
@@ -420,6 +425,48 @@ retry_leg badpass "$TEST_USER" "$WRONG_PASS" "a wrong password"
 
 # ---- retry 2: a wrong username (it selects the world), then the right one ----
 retry_leg baduser "$WRONG_USER" "$TEST_PASS" "an unknown username"
+
+# ---- a de keys.wrap: the stub reads the firmware's keys in de ----
+# keys.wrap names de (mkkeys, SWM_LAYOUT).  DE_PASS sent as it is, US
+# characters, is not the password: the stub reads it in de, as other
+# characters.  DE_KEYS, the keys a de user types for DE_PASS, unlocks.
+mkdir -p "$WORK/esp-de/EFI/BOOT"
+cp "$STUB" "$WORK/esp-de/EFI/BOOT/BOOTX64.EFI"
+SWM_LAYOUT=de "$MKKEYS" "$WORK/esp-de/keys.wrap" "$TEST_USER" "$DE_PASS" \
+    "$PAYLOAD" > "$WORK/mkkeys-de.log" ||
+	{ fail "mkkeys could not write the de keys.wrap fixture"; tally_done; }
+cp "$OVMF_VARS" "$WORK/vars-de.fd"
+SWM_CRED1="$(printf '%s\r%s' "$TEST_USER" "$DE_PASS")" \
+SWM_CRED2="$(printf '%s\r%s' "$TEST_USER" "$DE_KEYS")" \
+    timeout $((2 * BOOT_SECS + 30)) "$DRIVER" \
+    --esp "$WORK/esp-de" --ovmf "$OVMF" --vars "$WORK/vars-de.fd" $KVM \
+    --expect "READY." --send-env SWM_CRED1 \
+    --expect "TRY AGAIN." --send-env SWM_CRED2 \
+    --done "chainload_test: payload OK" --nogo "ERROR" \
+    --timeout $((2 * BOOT_SECS)) \
+    > "$WORK/de.log" 2>"$WORK/de-drv.log"
+_rc=$?
+tr -d '\r' < "$WORK/de.log" > "$WORK/de.txt"
+if [ "$(grep -acF "unlock failed" "$WORK/de.txt")" = 1 ]; then
+	pass "swmstub: de: the QWERTZ password typed on US keys does NOT unlock"
+else
+	tail -20 "$WORK/de.txt" | sed 's/^/    /'
+	fail "swmstub: de: the password's US characters unlocked, or no refusal"
+fi
+if [ $_rc -eq 0 ] && grep -aqF "ACCESS GRANTED" "$WORK/de.txt" &&
+    grep -aqF "chainload_test: payload OK" "$WORK/de.txt"; then
+	pass "swmstub: de: the keys a de user types for it unlock and boot"
+else
+	tail -20 "$WORK/de.txt" | sed 's/^/    /'
+	sed 's/^/    /' "$WORK/de-drv.log" 2>/dev/null | tail -3
+	fail "swmstub: de: the de keys did not unlock and boot (rc=$_rc)"
+fi
+if grep -aqF "$DE_PASS" "$WORK/de.log" ||
+    grep -aqF "$DE_KEYS" "$WORK/de.log"; then
+	fail "swmstub: de: a password was echoed -- LEAK"
+else
+	pass "swmstub: de: no password echoed"
+fi
 
 # ---- control: Ctrl-Alt-Del at the prompt resets the box ----
 # The firmware's keyboard driver acts on Ctrl-Alt-Del while interrupts

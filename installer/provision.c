@@ -63,6 +63,7 @@
 
 #include "installer/install.h"
 #include "installer/provision.h"
+#include "lib/libkeys/keys_layout.h"
 #include "lib/libsession/beneath.h"	/* remove_beneath */
 #include "lib/libsession/mon_place.h"	/* place_rec_store, _sess_path */
 #include "lib/libsession/mon_points.h"	/* POINTS_STORE_DIR */
@@ -381,11 +382,22 @@ _Static_assert(KEYS_PLACE_PASS_MIN == INSTALL_PASSPHRASE_MIN &&
     KEYS_PLACE_PASS_MAX == KEYS_WORLD_PASS_MAX,
     "a place's password held as the installer holds its own");
 /* The floor the installer holds every secret to, as the stub types it. */
-int
-provision_pass_ok(const char *pass)
+const char *
+provision_pass_bad(const char *pass, const char *kbd)
 {
-	return (pass != NULL && keys_pass_typeable(pass, INSTALL_PASSPHRASE_MIN,
-	    KEYS_WORLD_PASS_MAX));
+	static char			 range[64];
+	const struct keys_layout	*l;
+
+	if (pass == NULL || !keys_pass_typeable(pass, INSTALL_PASSPHRASE_MIN,
+	    KEYS_WORLD_PASS_MAX)) {
+		(void)snprintf(range, sizeof(range), "%d-%d printable ASCII",
+		    INSTALL_PASSPHRASE_MIN, KEYS_WORLD_PASS_MAX);
+		return (range);
+	}
+	if (kbd != NULL && (l = keys_layout_find(kbd, strlen(kbd))) != NULL &&
+	    !keys_layout_typeable(l, pass))
+		return ("a character needs AltGr or a dead key");
+	return (NULL);
 }
 
 /* A password taken, said weak under INSTALL_PASSPHRASE_ADVISE. */
@@ -1166,11 +1178,12 @@ provision_image_bad(const uint8_t *release_pk, const uint8_t *img,
 /*
  * One slot, checked before any key exists.  Name the world and slot by
  * index, never the username: it is untrusted and could carry escapes.  pt
- * is KEYS_CONFIG_MAX of scratch the config is built into, to check it.
+ * is KEYS_CONFIG_MAX of scratch the config is built into, to check it;
+ * kbd, the layout its password is typed in (provision_pass_bad).
  */
 static int
 slot_ok(const struct prov_slot *s, size_t w, size_t i,
-    const uint8_t *release_pk, uint8_t *pt)
+    const uint8_t *release_pk, const char *kbd, uint8_t *pt)
 {
 	struct keys_image_hdr	h;
 	struct keys_config	cf;
@@ -1183,10 +1196,8 @@ slot_ok(const struct prov_slot *s, size_t w, size_t i,
 		    "most %d printable ASCII chars", w, i, KEYS_WORLD_USER_MAX);
 		return (0);
 	}
-	if (!provision_pass_ok(s->pass)) {
-		warnx("provision: world %zu slot %zu: password must be "
-		    "%d-%d printable ASCII chars", w, i, INSTALL_PASSPHRASE_MIN,
-		    KEYS_WORLD_PASS_MAX);
+	if ((why = provision_pass_bad(s->pass, kbd)) != NULL) {
+		warnx("provision: world %zu slot %zu: password: %s", w, i, why);
 		return (0);
 	}
 	if ((why = provision_image_bad(release_pk, s->image, s->imagelen,
@@ -1331,7 +1342,8 @@ install_ok(const struct prov_install *in, uint8_t *pt)
 				return (0);
 			}
 			if (!slot_ok(&in->worlds[w].slot[i], w, i,
-			    in->release_pk, pt))
+			    in->release_pk, in->wrap != NULL ?
+			    in->wrap->layout : in->kbd, pt))
 				return (0);
 			user[nslot++] = in->worlds[w].slot[i].user;
 		}
@@ -1618,7 +1630,7 @@ provision_world_names(const uint8_t master[KEYS_MASTER_LEN],
 
 int
 provision_adding(int espfd, int storefd, const struct provision_names *made,
-    const struct provision_names *gone, const uint8_t *next)
+    const struct provision_names *gone, const uint8_t *next, size_t nextlen)
 {
 	static const char	*kind[2][3] = { { "esp", "store", "gpu" },
 	    { "gone-esp", "gone-store", "gone-gpu" } };
@@ -1639,7 +1651,8 @@ provision_adding(int espfd, int storefd, const struct provision_names *made,
 			return (-1);
 		memcpy(buf + n, ADDING_NEXT, sizeof(ADDING_NEXT) - 1);
 		n += sizeof(ADDING_NEXT) - 1;
-		if (adding_hex(next, KEYS_WRAP_WIRE_LEN, buf, &n) != 0)
+		if (nextlen > KEYS_WRAP_WIRE_LEN ||
+		    adding_hex(next, nextlen, buf, &n) != 0)
 			return (-1);
 	}
 	for (g = 0; g < 2; g++) {
@@ -1690,7 +1703,7 @@ adding_write(struct prov_keys *k, const struct prov_install *in)
 			return (-1);
 		made.store[made.nstore++] = image_name(k, in, i);
 	}
-	return (provision_adding(k->espfd, in->storefd, &made, NULL, NULL));
+	return (provision_adding(k->espfd, in->storefd, &made, NULL, NULL, 0));
 }
 
 /* A name the journal may hold: hex, as blob names and labels are. */
@@ -2452,6 +2465,10 @@ provision(const struct prov_install *in)
 		goto out;
 	} else {
 		keys_init(&k->kw);
+		/* US is none: the wire as before, any stub reads it. */
+		if (in->kbd != NULL && strcmp(in->kbd, "us") != 0)
+			(void)strlcpy(k->kw.layout, in->kbd,
+			    sizeof(k->kw.layout));
 		if (keys_random(id, sizeof(id)) != 0 ||
 		    keys_set_id(&k->kw, id, sizeof(id)) != 0) {
 			warnx("keys.wrap id");

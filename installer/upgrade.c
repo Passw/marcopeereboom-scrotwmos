@@ -2759,14 +2759,18 @@ out:
 	return (rc);
 }
 
-/* A new password the stub cannot type (provision_pass_ok): 1, said. */
+/*
+ * A new password the stub cannot type in layout kbd, keys.wrap's (NULL
+ * before it is read: the floor alone; provision_pass_bad): 1, said.
+ */
 static int
-newpass_bad(const char *pass)
+newpass_bad(const char *pass, const char *kbd)
 {
-	if (provision_pass_ok(pass))
+	const char	*why;
+
+	if ((why = provision_pass_bad(pass, kbd)) == NULL)
 		return (0);
-	warnx("passwd: new password must be %d-%d printable ASCII chars",
-	    INSTALL_PASSPHRASE_MIN, KEYS_WORLD_PASS_MAX);
+	warnx("passwd: new password: %s", why);
 	return (1);
 }
 
@@ -2860,7 +2864,7 @@ upgrade_passwd(int espfd, const struct upgrade_passwd_in *in)
 	int			 slot, renamed = 0, wrote = 0, rc = -1, r;
 
 	memset(&kw, 0, sizeof(kw));
-	if (newpass_bad(in->newpass) || stamp_bad(&in->stamp) ||
+	if (newpass_bad(in->newpass, NULL) || stamp_bad(&in->stamp) ||
 	    update_lock(espfd) != 0 || provision_hold(&sig) != 0)
 		goto early;
 	if ((r = wrap_reclaim(espfd, in->store, "passwd")) < 0)
@@ -2876,6 +2880,9 @@ upgrade_passwd(int espfd, const struct upgrade_passwd_in *in)
 		    "password");
 		goto out;
 	}
+	/* Typed in the layout the wrap names, as the stub reads it. */
+	if (newpass_bad(in->newpass, kw.layout))
+		goto out;
 	/* The master kept, and every key under it: only the wrap is new. */
 	if (keys_rewrap(&kw, (unsigned int)slot, master, in->user,
 	    in->newpass, kw.slot[slot].rounds) != 0) {
@@ -2987,7 +2994,7 @@ passwd_creds(const char *file, char **user, char **old, char **new,
 			return (-1);
 		}
 	}
-	if (newpass_bad(*new))
+	if (newpass_bad(*new, NULL))
 		return (-1);
 	provision_pass_weak(*new);
 	return (0);
@@ -2997,6 +3004,33 @@ static int
 passwd_on(int espfd, void *arg)
 {
 	return (upgrade_passwd(espfd, arg));
+}
+
+/* keys.wrap's layout at espfd into arg, "us" for none.  0, or -1. */
+static int
+layout_on(int espfd, void *arg)
+{
+	struct keys_wrap	kw;
+	char		*name = arg;
+
+	if (provision_wrap_read(espfd, "keyboard", &kw) != 0)
+		return (-1);
+	(void)strlcpy(name, kw.layout[0] != '\0' ? kw.layout : "us",
+	    KEYS_LAYOUT_NAME_MAX + 1);
+	explicit_bzero(&kw, sizeof(kw));
+	return (0);
+}
+
+int
+upgrade_layout(char name[KEYS_LAYOUT_NAME_MAX + 1])
+{
+	char		 dev[UPGRADE_DEV_MAX];
+	const char	*esp, *efi;
+
+	if (as_root("keyboard", "it mounts ESP") != 0 ||
+	    (esp = esp_of("keyboard", NULL, dev, &efi)) == NULL)
+		return (-1);
+	return (upgrade_mounted(esp, efi, layout_on, name));
 }
 
 int
@@ -4821,6 +4855,7 @@ struct world_keys {
 	uint8_t			master[1 + UPGRADE_SLOTS][KEYS_MASTER_LEN];
 	uint8_t			disk[KEYS_DISK_KEY_LEN];
 	uint8_t			wrap[KEYS_WRAP_WIRE_LEN];
+	size_t			wraplen;	/* keys_serialize's */
 	/* place world's: the world's file, its state, the keys it gives. */
 	struct place_world_seen	ws;
 	struct keys_world_state	st;
@@ -5388,9 +5423,10 @@ world_del(struct world_in *in, int espfd, int sfd, struct world_keys *k,
 	}
 	for (s = 0; s < n; s++)
 		(void)keys_slot_del(&k->kw, (unsigned int)idx[s]);
-	if (keys_serialize(&k->kw, k->wrap, sizeof(k->wrap)) == 0 ||
+	if ((k->wraplen = keys_serialize(&k->kw, k->wrap,
+	    sizeof(k->wrap))) == 0 ||
 	    provision_replace_at(espfd, PROVISION_WRAP_NAME, k->wrap,
-	    KEYS_WRAP_WIRE_LEN, &renamed) != 0) {
+	    k->wraplen, &renamed) != 0) {
 		/* Past the rename the slots are gone: so do its files. */
 		warnx("world: %s %s", PROVISION_WRAP_NAME, renamed ? "may not "
 		    "be on disk yet; files go" : "is not written; "
@@ -9175,7 +9211,8 @@ rekey_journal(struct world_rekey *r, int espfd, int sfd)
 		explicit_bzero(r->pass[s], strlen(r->pass[s]));
 	memset(&r->made, 0, sizeof(r->made));
 	memset(&r->gone, 0, sizeof(r->gone));
-	if (keys_serialize(&k->kw, k->wrap, sizeof(k->wrap)) == 0 ||
+	if ((k->wraplen = keys_serialize(&k->kw, k->wrap,
+	    sizeof(k->wrap))) == 0 ||
 	    provision_world_names(k->master[1], (const char *const *)r->user,
 	    (size_t)r->n, REKEY_W, mn, &nm, &r->made) != 0 ||
 	    provision_world_names(k->master[0], (const char *const *)r->user,
@@ -9211,7 +9248,8 @@ rekey_journal(struct world_rekey *r, int espfd, int sfd)
 		r->made.store[r->made.nstore++] = r->ow.lab[i];
 	for (i = 0; i < r->nw.n; i++)
 		r->gone.store[r->gone.nstore++] = r->nw.lab[i];
-	return (provision_adding(espfd, sfd, &r->made, &r->gone, k->wrap));
+	return (provision_adding(espfd, sfd, &r->made, &r->gone, k->wrap,
+	    k->wraplen));
 names:
 	warnx("place world: journal's names");
 	return (-1);
@@ -9396,7 +9434,7 @@ world_rekey(struct world_rekey *r, int espfd, int sfd, int *wrote)
 	if (r->crash == PROVISION_CRASH_BEFORE)
 		_exit(9);	/* a test's crash: the reclaim's to find */
 	if (provision_replace_at(espfd, PROVISION_WRAP_NAME, r->k->wrap,
-	    KEYS_WRAP_WIRE_LEN, &renamed) != 0) {
+	    r->k->wraplen, &renamed) != 0) {
 		warnx("place world: %s %s", PROVISION_WRAP_NAME, renamed ?
 		    "may not be on disk: run this again, which goes on "
 		    "from one there" : "is not written; world is "

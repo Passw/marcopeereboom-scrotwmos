@@ -207,8 +207,8 @@ cp "$OVMF_VARS" "$W/vars.fd"
 _log="$OUTDIR/$LEG-boot.log"
 
 # The stick: the media booted with the card and no wired NIC; its first
-# question, the task: dom0 by Enter; its network step asks wired, wifi
-# or none: wifi, the network's number WIFI_NUM, the
+# question, the keyboard: us by Enter; then the task: dom0; its network
+# step asks wired, wifi or none: wifi, the network's number WIFI_NUM, the
 # passphrase typed from WIFI_PASS, on the screen's keyboard; DHCP at the
 # address question; then the media's lease on the radio.  The list is on
 # the screen alone ($OUTDIR/stick-list.ppm): no log names a network.
@@ -224,8 +224,10 @@ if [ "$LEG" = stick ]; then
 	echo "verify-appliance-wifi[stick]: booting the media with $WIFI_HOST"
 	timeout --foreground 900 "$DRIVER" --img "$W/media.img" --usb-disk \
 	    --no-nic --hostdev "$WIFI_HOST" --ovmf "$OVMF" --vars "$W/vars.fd" \
-	    --mem 4096 --done "swm-install: install: dom0/byol/update" \
+	    --mem 4096 --done "swm-install: keyboards: " \
 	    --timeout 300 --wait 2 --key ret \
+	    --until-next "swm-install: install: update/dom0/byol" \
+	    --wait 2 --key d --key o --key m --key 0 --key ret \
 	    --until-next "swm-install: network: wired/wifi/none" \
 	    --wait 2 --key w --key i --key f --key i --key ret \
 	    --until "swm-install: Wi-Fi: " --until-next " networks" --wait 2 \

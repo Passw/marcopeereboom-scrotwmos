@@ -27,6 +27,7 @@
 #include "lib/libsession/session_uid.h"	/* SESSION_SHARE_GROUP */
 #include "lib/libsession/points_hour.h"	/* points_hour_parse */
 #include "lib/libkeys/keys.h"		/* KEYS_PLACE_ADDR_MAX */
+#include "lib/libkeys/keys_layout.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -553,18 +554,24 @@ const char *const	answer_langs[] = { "C.UTF-8", "en_US.UTF-8",
     "nb_NO.UTF-8", "da_DK.UTF-8", "fi_FI.UTF-8", "fr_BE.UTF-8",
     "de_CH.UTF-8", "pt_BR.UTF-8", NULL };
 /*
- * The language a keyboard layout gives, one question for both: each
- * compiled layout's (SWM_KEYMAPS) own UTF-8 locale, be's fr_BE; us's,
- * and any other, C.UTF-8.  Each on answer_langs, which fill generates.
+ * What a keyboard layout gives, one question for all: each compiled
+ * layout's (SWM_KEYMAPS) own UTF-8 locale, be's fr_BE; us's, and any
+ * other, C.UTF-8, each on answer_langs, which fill generates; and its
+ * console's map, kbd's, which test_keys_layout holds to the layout's
+ * keys (lib/libkeys/keys_layout.h).
  */
-static const char *const	kbd_langs[][2] = {
-	{ "gb", "en_GB.UTF-8" }, { "de", "de_DE.UTF-8" },
-	{ "fr", "fr_FR.UTF-8" }, { "es", "es_ES.UTF-8" },
-	{ "it", "it_IT.UTF-8" }, { "nl", "nl_NL.UTF-8" },
-	{ "pt", "pt_PT.UTF-8" }, { "se", "sv_SE.UTF-8" },
-	{ "no", "nb_NO.UTF-8" }, { "dk", "da_DK.UTF-8" },
-	{ "fi", "fi_FI.UTF-8" }, { "be", "fr_BE.UTF-8" },
-	{ "ch", "de_CH.UTF-8" }, { "br", "pt_BR.UTF-8" },
+static const char *const	kbd_langs[][3] = {
+	{ "us", "C.UTF-8", "us" },
+	{ "gb", "en_GB.UTF-8", "uk" }, { "de", "de_DE.UTF-8", "de-latin1" },
+	{ "fr", "fr_FR.UTF-8", "fr-latin1" }, { "es", "es_ES.UTF-8", "es" },
+	{ "it", "it_IT.UTF-8", "it" }, { "nl", "nl_NL.UTF-8", "nl" },
+	{ "pt", "pt_PT.UTF-8", "pt-latin1" },
+	{ "se", "sv_SE.UTF-8", "sv-latin1" },
+	{ "no", "nb_NO.UTF-8", "no-latin1" },
+	{ "dk", "da_DK.UTF-8", "dk-latin1" }, { "fi", "fi_FI.UTF-8", "fi" },
+	{ "be", "fr_BE.UTF-8", "be-latin1" },
+	{ "ch", "de_CH.UTF-8", "de_CH-latin1" },
+	{ "br", "pt_BR.UTF-8", "br-abnt2" },
 };
 static const char *const	net_menu[] = { "guest", "lan", "full", "none",
     NULL };
@@ -595,6 +602,20 @@ answer_lang(const char *keyboard)
 		    strncmp(keyboard, kbd_langs[i][0], n) == 0)
 			return (kbd_langs[i][1]);
 	return ("C.UTF-8");
+}
+
+const char *
+answer_console(const char *keyboard)
+{
+	size_t	i;
+
+	/* Only one the boot reads: an entry the table has not is none. */
+	if (keys_layout_find(keyboard, strlen(keyboard)) == NULL)
+		return (NULL);
+	for (i = 0; i < sizeof(kbd_langs) / sizeof(kbd_langs[0]); i++)
+		if (strcmp(keyboard, kbd_langs[i][0]) == 0)
+			return (kbd_langs[i][2]);
+	return (NULL);
 }
 
 const struct world_menu *

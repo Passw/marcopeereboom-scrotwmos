@@ -70,7 +70,7 @@ TESTS = $(B)/test_libswm $(B)/test_e2elib $(B)/test_safe_text $(B)/test_panel_ga
 	$(B)/test_guru_set \
 	$(B)/test_conflex $(B)/test_answer \
 	$(B)/test_plan \
-	$(B)/test_disk $(B)/test_execute $(B)/test_vm_conf $(B)/test_vm_nic $(B)/test_vm_addr $(B)/test_vm_top $(B)/test_vm_deps $(B)/test_vm_image_fedora $(B)/test_vm_build $(B)/test_vm_range $(B)/test_ct $(B)/test_vm_ns $(B)/test_vm_image_openbsd $(B)/test_keys $(B)/test_keys_place $(B)/test_firmware \
+	$(B)/test_disk $(B)/test_execute $(B)/test_vm_conf $(B)/test_vm_nic $(B)/test_vm_addr $(B)/test_vm_top $(B)/test_vm_deps $(B)/test_vm_image_fedora $(B)/test_vm_build $(B)/test_vm_range $(B)/test_ct $(B)/test_vm_ns $(B)/test_vm_image_openbsd $(B)/test_keys $(B)/test_keys_layout $(B)/test_keys_place $(B)/test_firmware \
 	$(B)/test_media_done $(B)/test_tpm2
 BUS_TESTS = $(B)/test_bus_msg $(B)/test_bus_conn
 SESSION_TESTS = $(B)/test_session $(B)/test_dom0_paths $(B)/test_driver $(B)/test_helper_wire $(B)/test_seat $(B)/test_net_tap $(B)/test_net_nat $(B)/test_net_router $(B)/test_net_isolation $(B)/test_byol_ctr_net $(B)/test_net_dns $(B)/test_net_time $(B)/test_swap_part $(B)/test_swm_ntp $(B)/test_net_switch $(B)/test_net_trunk $(B)/test_mon_sync $(B)/test_mon_async $(B)/test_mon_gfx $(B)/test_dom0_floor $(B)/test_mon_gfxvm $(B)/test_mon_screen $(B)/test_mon_log $(B)/test_mon_netfw $(B)/test_net_wifi $(B)/test_mon_wifi $(B)/test_gpu_top $(B)/test_mon_points $(B)/test_mon_tm $(B)/test_qz $(B)/test_libtt $(B)/test_mon_place_wire $(B)/test_backup_place $(B)/test_backup_wire $(B)/test_points_root $(B)/test_libtt_root $(B)/test_net_dhcp $(B)/test_dmcrypt $(B)/test_monitor_keys $(B)/test_provision $(B)/test_appliance $(B)/test_appliance_release
@@ -287,6 +287,7 @@ $(B)/test_conflex: private CFLAGS += -D_GNU_SOURCE
 # no compositor, no libswm archive.
 $(B)/test_answer: ../installer/answer.c ../lib/libswm/conflex.c \
     ../lib/libcompat/fparseln.c ../lib/libsession/points_hour.c \
+    ../lib/libkeys/keys_layout.c \
     ../installer/install.h \
     ../lib/libswm/conflex.h ../lib/libcompat/fparseln.h
 $(B)/test_answer: private CFLAGS += -D_GNU_SOURCE
@@ -296,6 +297,7 @@ $(B)/test_answer: private CFLAGS += -D_GNU_SOURCE
 $(B)/test_plan: ../installer/plan.c ../installer/answer.c \
     ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c \
     ../lib/libsession/points_hour.c \
+    ../lib/libkeys/keys_layout.c \
     ../installer/install.h ../lib/libswm/conflex.h ../lib/libcompat/fparseln.h
 $(B)/test_plan: private CFLAGS += -D_GNU_SOURCE
 
@@ -434,6 +436,14 @@ $(B)/test_vm_ns: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 # The keys.wrap boot-crypto core, against libkeys (OpenBSD crypto).
 $(B)/test_keys: $(LIBKEYS)
 $(B)/test_keys: private CFLAGS += -D_GNU_SOURCE
+
+# The layouts a password is read in: the table, the installer's answers
+# and kbd's console maps (lib/libkeys/keys_layout.h).
+$(B)/test_keys_layout: ../lib/libkeys/keys_layout.c ../installer/answer.c \
+    ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c \
+    ../lib/libsession/points_hour.c ../lib/libkeys/keys_layout.h \
+    ../lib/libkeys/keys_layout_tab.h ../installer/install.h
+$(B)/test_keys_layout: private CFLAGS += -D_GNU_SOURCE
 
 $(B)/test_keys_place: $(LIBKEYS)
 $(B)/test_keys_place: private CFLAGS += -D_GNU_SOURCE
@@ -876,6 +886,7 @@ $(B)/byol_hook: private cmd_cc = $(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) \
 $(B)/byol_hook: byol_hook.c ../installer/plan.c ../installer/answer.c \
     ../lib/libswm/conflex.c ../lib/libcompat/fparseln.c \
     ../lib/libsession/points_hour.c \
+    ../lib/libkeys/keys_layout.c \
     ../installer/install.h ../installer/appliance.h ../installer/provision.h \
     ../lib/libkeys/keys.h ../lib/libsession/session.h \
     ../lib/libsession/session_uid.h ../lib/libsession/gpu_rom.h \
@@ -2377,6 +2388,7 @@ SUITES = test_tally \
 	test_count \
 	test_modules \
 	test_osrelease \
+	test_keys_layout \
 	test_guestrd \
 	test_rootfs
 OKS = $(addprefix $(OK)/,$(SUITES)) $(X86_OKS) $(OK)/cover
@@ -2852,6 +2864,13 @@ $(OK)/test_tpm2: $(B)/test_tpm2 tpm2_swtpm.sh | $(OK)
 $(OK)/test_keys: $(B)/test_keys $(wildcard signify/*) | $(OK)
 	@echo "=== Running keys.wrap boot-crypto tests ==="
 	@$(B)/test_keys
+	@echo ""
+	@touch $@
+
+# The table against the keymaps' compile: make release (the Makefile).
+$(OK)/test_keys_layout: $(B)/test_keys_layout | $(OK)
+	@echo "=== Running the password layouts' tests ==="
+	@$(B)/test_keys_layout
 	@echo ""
 	@touch $@
 
@@ -3801,8 +3820,9 @@ check-install: $(BUILDDIR)/installer/swmtool $(BUILDDIR)/bin/swm-wl/swm-wl
 # encrypted-boot test (username/password at byol's stub) and the swmstub
 # test (username/password at the appliance's stub).  C, so the regress tree needs no
 # interpreter.
-$(B)/qemu_console: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ qemu_console.c ../lib/libcompat/rw.c
-$(B)/qemu_console: qemu_console.c ../lib/libcompat/rw.c FORCE | $(B)
+$(B)/qemu_console: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ qemu_console.c ../lib/libcompat/rw.c ../lib/libkeys/keys_layout.c
+$(B)/qemu_console: qemu_console.c ../lib/libcompat/rw.c ../lib/libkeys/keys_layout.c \
+    ../lib/libkeys/keys_layout.h ../lib/libkeys/keys_layout_tab.h FORCE | $(B)
 	$(call if_changed,cc)
 
 # Boots the installed image under qemu/OVMF and reads the serial console.

@@ -17,7 +17,7 @@
 /*
  * swmtool preboot: the keys of byol's boot stub (bin/swmstub/byolstub.c).
  *
- *	swmtool preboot make <esp> <user> <luks-device>
+ *	swmtool preboot make <esp> <user> <luks-device> <layout>
  *	swmtool preboot passwd [--esp <dir>] [--luks <dev>] <user>
  *
  * The disk's passphrase on stdin, its first line.  A new master; the
@@ -28,8 +28,9 @@
  * cryptsetup, the key in a locked memfd, never in a file); then on the
  * ESP, in <esp>/KEYS_BYOL_DIR: keys.wrap, two slots of the master, (user,
  * passphrase) and (rescue, passphrase), and the disk key sealed under
- * the master (KEYS_BLOB_DISK).  The keyslot first: a failed one leaves
- * the ESP as it was.  The passphrase's own keyslot stays: dracut asks
+ * the master (KEYS_BLOB_DISK); keys.wrap names <layout>, which the stub
+ * reads the passphrase in.  The keyslot first: a failed one leaves the
+ * ESP as it was.  The passphrase's own keyslot stays: dracut asks
  * for it when the stub's key does not open the root.
  *
  * passwd changes byol's one password, on the box, as root: the login's
@@ -67,7 +68,7 @@
 #include "lib/libsession/dmcrypt.h"	/* dmcrypt_key_read */
 
 static const struct usage_line	preboot_use[] = {
-	{ "make", "make <esp> <user> <luks-device>" },
+	{ "make", "make <esp> <user> <luks-device> <layout>" },
 	{ "passwd", "passwd [--esp <dir>] [--luks <dev>] <user>" },
 	{ "tpm", "tpm on | off | password [off] | phrase | seal | pending | "
 	    "ready [--esp <dir>] [--root <dir>] [--luks <dev>]" },
@@ -81,11 +82,15 @@ preboot_usage(const char *sub)
 	    sizeof(preboot_use[0]));
 }
 
-/* The passphrase: stdin's first line, without its newline. */
+/*
+ * The passphrase: stdin's first line, without its newline, one the boot
+ * reads in the layout kbd (NULL: US).
+ */
 static int
-read_pass(char pass[KEYS_WORLD_PASS_MAX + 2])
+read_pass(char pass[KEYS_WORLD_PASS_MAX + 2], const char *kbd)
 {
-	size_t	n;
+	const char	*why;
+	size_t		 n;
 
 	if (fgets(pass, KEYS_WORLD_PASS_MAX + 2, stdin) == NULL) {
 		warnx("preboot: no passphrase on stdin");
@@ -98,11 +103,9 @@ read_pass(char pass[KEYS_WORLD_PASS_MAX + 2])
 		return (-1);
 	}
 	pass[n] = '\0';
-	if (!provision_pass_ok(pass)) {
-		/* The stub types printable ASCII only: keys.wrap must open. */
-		warnx("preboot: passphrase is not %d to %d bytes of "
-		    "printable ASCII, all boot prompt can type",
-		    INSTALL_PASSPHRASE_MIN, KEYS_WORLD_PASS_MAX);
+	if ((why = provision_pass_bad(pass, kbd)) != NULL) {
+		/* The stub types it: keys.wrap must open. */
+		warnx("preboot: passphrase: %s", why);
 		return (-1);
 	}
 	return (0);
@@ -174,7 +177,8 @@ preboot_byol_dir(const char *esp, int mk)
 }
 
 static int
-preboot_make(const char *esp, const char *user, const char *dev)
+preboot_make(const char *esp, const char *user, const char *dev,
+    const char *layout)
 {
 	struct prov_sig	 sig;
 	struct keys_wrap kw;
@@ -195,13 +199,19 @@ preboot_make(const char *esp, const char *user, const char *dev)
 		    user);
 		return (-1);
 	}
+	if (answer_console(layout) == NULL) {
+		warnx("preboot: %s: not a layout the boot reads", layout);
+		return (-1);
+	}
 	if (provision_hold(&sig) != 0)
 		return (-1);
 	keys_init(&kw);
+	if (strcmp(layout, "us") != 0)	/* US is none: the wire as before */
+		(void)strlcpy(kw.layout, layout, sizeof(kw.layout));
 	if (mlock(pass, sizeof(pass)) != 0 || mlock(master,
 	    sizeof(master)) != 0 || mlock(disk, sizeof(disk)) != 0)
 		warn("preboot: mlock");	/* on: the box may lack the limit */
-	if (read_pass(pass) != 0)
+	if (read_pass(pass, layout) != 0)
 		goto out;
 	if (keys_gen_master(master) != 0 ||
 	    keys_random(id, sizeof(id)) != 0) {
@@ -556,6 +566,7 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 	struct secret	 dk = { -1, NULL, 0, "" };
 	char		 dev[PATH_MAX];
 	char		*old = NULL, *n1 = NULL, *n2 = NULL;
+	const char	*why;
 	uint8_t		 mu[KEYS_MASTER_LEN];
 	uint8_t		 kek[KEYS_KEK_LEN], *tpm = NULL;
 	uint8_t		 wrap[KEYS_WRAP_WIRE_LEN];
@@ -604,10 +615,8 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 		warnx("preboot passwd: two differ; nothing changed");
 		goto out;
 	}
-	if (!provision_pass_ok(n1)) {
-		warnx("preboot passwd: %d to %d bytes of printable ASCII, all "
-		    "boot prompt can type; nothing changed",
-		    INSTALL_PASSPHRASE_MIN, KEYS_WORLD_PASS_MAX);
+	if ((why = provision_pass_bad(n1, kw.layout)) != NULL) {
+		warnx("preboot passwd: %s; nothing changed", why);
 		goto out;
 	}
 	if (rewrap(&kw, idx[0], mu, tpm, user, n1) != 0 ||
@@ -700,8 +709,9 @@ cmd_preboot(int argc, char **argv)
 
 	/* No stdio buffer keeps the passphrase on stdin (read_pass). */
 	(void)setvbuf(stdin, NULL, _IONBF, 0);
-	if (argc == 5 && strcmp(argv[1], "make") == 0)
-		return (preboot_make(argv[2], argv[3], argv[4]) == 0 ? 0 : 1);
+	if (argc == 6 && strcmp(argv[1], "make") == 0)
+		return (preboot_make(argv[2], argv[3], argv[4], argv[5]) == 0 ?
+		    0 : 1);
 	if (argc >= 3 && strcmp(argv[1], "tpm") == 0) {
 		const char	*root = NULL, *what = argv[2];
 		int		 a = 3;

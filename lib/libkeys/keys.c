@@ -1174,18 +1174,24 @@ keys_firmware_rec(uint8_t *out, size_t cap, size_t *len, const char *name,
 }
 
 size_t
-keys_keymap_cpio(const uint8_t *km, size_t len, uint8_t *out, size_t outcap)
+keys_keymap_cpio(const uint8_t *km, size_t len, const char *layout,
+    uint8_t *out, size_t outcap)
 {
-	size_t	 need;
+	size_t	 need, ll = 0;
 	uint8_t	*p = out;
 
-	if (len == 0 || len > KEYS_KEYMAP_MAX)
+	while (layout != NULL && ll < KEYS_LAYOUT_NAME_MAX &&
+	    layout[ll] != '\0')
+		ll++;
+	if (len > KEYS_KEYMAP_MAX || (len == 0 && ll == 0))
 		return (0);
 	need =
 	    KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_ETC_DIR)) +
 	    KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_CONF_DIR)) +
-	    KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_KEYMAP_FILE)) +
-	    KEYS_CPIO_ALIGN(len) +
+	    (len == 0 ? 0 : KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN +
+	    sizeof(KEYS_KEYMAP_FILE)) + KEYS_CPIO_ALIGN(len)) +
+	    (ll == 0 ? 0 : KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN +
+	    sizeof(KEYS_LAYOUT_FILE)) + KEYS_CPIO_ALIGN(ll + 1)) +
 	    KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CPIO_TRAILER));
 	if (out == NULL)
 		return (need);
@@ -1195,10 +1201,19 @@ keys_keymap_cpio(const uint8_t *km, size_t len, uint8_t *out, size_t outcap)
 	    sizeof(KEYS_CONFIG_ETC_DIR));
 	p = cpio_entry(p, 3, 040755, 0, KEYS_CONFIG_CONF_DIR,
 	    sizeof(KEYS_CONFIG_CONF_DIR));
-	p = cpio_entry(p, 4, 0100644, (uint32_t)len, KEYS_KEYMAP_FILE,
-	    sizeof(KEYS_KEYMAP_FILE));
-	memcpy(p, km, len);
-	p = cpio_pad(p, len);
+	if (len > 0) {
+		p = cpio_entry(p, 4, 0100644, (uint32_t)len, KEYS_KEYMAP_FILE,
+		    sizeof(KEYS_KEYMAP_FILE));
+		memcpy(p, km, len);
+		p = cpio_pad(p, len);
+	}
+	if (ll > 0) {
+		p = cpio_entry(p, 5, 0100644, (uint32_t)(ll + 1),
+		    KEYS_LAYOUT_FILE, sizeof(KEYS_LAYOUT_FILE));
+		memcpy(p, layout, ll);
+		p[ll] = '\n';
+		p = cpio_pad(p, ll + 1);
+	}
 	(void)cpio_entry(p, 0, 0, 0, KEYS_CPIO_TRAILER,
 	    sizeof(KEYS_CPIO_TRAILER));
 	return (need);
@@ -1646,14 +1661,38 @@ keys_unwrap_tpm(const struct keys_wrap *kw, const uint8_t kek[KEYS_KEK_LEN],
 int
 keys_deserialize(struct keys_wrap *kw, const uint8_t *buf, size_t buflen)
 {
-	const uint8_t	*p = buf + KEYS_WRAP_BASE_LEN;
+	const uint8_t	*p = buf + KEYS_WRAP_BASE_LEN, *l;
+	size_t		 i;
 
 	if (buflen == KEYS_WRAP_BASE_LEN && keys_wrap_get(kw, buf) == 0) {
 		explicit_bzero(kw, sizeof(*kw));
 		return (-2);
 	}
-	if (buflen != KEYS_WRAP_WIRE_LEN || keys_wrap_get(kw, buf) != 0)
+	if ((buflen != KEYS_WRAP_MARKED_LEN && buflen != KEYS_WRAP_WIRE_LEN) ||
+	    keys_wrap_get(kw, buf) != 0)
 		return (-1);
+	/*
+	 * The layout, when there: its magic, then a name of a-z, NUL-padded;
+	 * none, "" (US).
+	 */
+	if (buflen == KEYS_WRAP_WIRE_LEN) {
+		l = buf + KEYS_WRAP_MARKED_LEN;
+		if (memcmp(l, KEYS_LAYOUT_MAGIC "\0", 8) != 0 || l[8] == 0) {
+			explicit_bzero(kw, sizeof(*kw));
+			return (-1);
+		}
+		for (i = 0; i < KEYS_LAYOUT_NAME_MAX && l[8 + i] != 0; i++)
+			if (l[8 + i] < 'a' || l[8 + i] > 'z') {
+				explicit_bzero(kw, sizeof(*kw));
+				return (-1);
+			}
+		for (; i <= KEYS_LAYOUT_NAME_MAX; i++)
+			if (l[8 + i] != 0) {
+				explicit_bzero(kw, sizeof(*kw));
+				return (-1);
+			}
+		memcpy(kw->layout, l + 8, KEYS_LAYOUT_NAME_MAX + 1);
+	}
 	/* The TOTP mark: a container without one is refused. */
 	if (memcmp(p, KEYS_TOTP_MARK_MAGIC, 8) != 0 || p[8] > 1) {
 		explicit_bzero(kw, sizeof(*kw));

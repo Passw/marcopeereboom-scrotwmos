@@ -799,6 +799,10 @@ appliance_compute(const struct install_answer *ans,
 		    ans->keyboard);
 		return (-1);
 	}
+	if ((a->kbd = strdup(ans->keyboard)) == NULL) {
+		warn("strdup");
+		return (-1);
+	}
 	if (strcmp(ans->timezone, "UTC") != 0) {
 		warnx("timezone %s: dom0 with worlds runs UTC (zone of "
 		    "its own is not laid down yet)", ans->timezone);
@@ -814,6 +818,7 @@ appliance_compute(const struct install_answer *ans,
 		return (-1);
 	a->in.release_pk = release_pk;
 	a->in.esp = a->esp;
+	a->in.kbd = a->kbd;
 	/* The one time every file of the install is given. */
 	return (provision_now(&a->in.stamp));
 }
@@ -990,13 +995,20 @@ slot_of(const struct appliance *a, const char *user)
 
 /*
  * Keep s as slot n's password, in locked memory; s is wiped either way.  A
- * short one is taken, and said to be a bad idea (INSTALL_PASSPHRASE_ADVISE).
+ * short one is taken, and said to be a bad idea (INSTALL_PASSPHRASE_ADVISE);
+ * one provision refuses in a's layout is refused (provision_pass_bad).
  */
 static int
 keep_pass(struct appliance *a, size_t n, char *s)
 {
-	size_t	len = strlen(s);
+	const char	*why;
+	size_t		 len = strlen(s);
 
+	if ((why = provision_pass_bad(s, a->kbd)) != NULL) {
+		warnx("PASSWORD: slot %zu: %s", n + 1, why);
+		explicit_bzero(s, len);
+		return (-1);
+	}
 	provision_pass_weak(s);
 	if ((a->pass[n] = malloc(len + 1)) == NULL) {
 		warn("malloc");
@@ -1155,7 +1167,7 @@ out:
 
 /*
  * The passwords from the terminal: each asked twice, echo off.  One that
- * provision would refuse (provision_pass_ok) is asked again at once, not
+ * provision would refuse (provision_pass_bad) is asked again at once, not
  * after every slot; the refusal names the slot by number, never what was
  * typed.
  */
@@ -1165,8 +1177,9 @@ passwords_tty(struct appliance *a)
 	char	*p1;
 	size_t	 n;
 
+	appliance_altgr_note(a->kbd);
 	for (n = 0; n < a->nslot; n++) {
-		if ((p1 = appliance_ask_password(a->user[n])) == NULL)
+		if ((p1 = appliance_ask_password(a->user[n], a->kbd)) == NULL)
 			return (-1);
 		if (keep_pass(a, n, p1) != 0) {
 			free(p1);
@@ -1177,22 +1190,30 @@ passwords_tty(struct appliance *a)
 	return (0);
 }
 
-char *
-appliance_ask_password(const char *user)
+void
+appliance_altgr_note(const char *kbd)
 {
-	char	 prompt[KEYS_WORLD_USER_MAX + 32], *p1, *p2;
-	int	 same;
+	if (kbd != NULL && strcmp(kbd, "us") != 0)
+		fprintf(stderr, "NOTE: During preboot AltGr may not work and "
+		    "thus is disallowed for passwords.\n");
+}
+
+char *
+appliance_ask_password(const char *user, const char *kbd)
+{
+	char		 prompt[KEYS_WORLD_USER_MAX + 32], *p1, *p2;
+	const char	*why;
+	int		 same;
 
 	for (;;) {
 		(void)snprintf(prompt, sizeof(prompt), "Password for %s", user);
 		if ((p1 = ask_secret(prompt)) == NULL)
 			return (NULL);
-		if (!provision_pass_ok(p1)) {
+		if ((why = provision_pass_bad(p1, kbd)) != NULL) {
 			explicit_bzero(p1, strlen(p1));
 			free(p1);
 			/* Never the username: a dom0's picks a world. */
-			fprintf(stderr, "PASSWORD: %d-%d printable ASCII\n",
-			    INSTALL_PASSPHRASE_MIN, KEYS_WORLD_PASS_MAX);
+			fprintf(stderr, "PASSWORD: %s\n", why);
 			continue;
 		}
 		(void)snprintf(prompt, sizeof(prompt), "Again, for %s", user);
@@ -1759,6 +1780,7 @@ appliance_free(struct appliance *a)
 	free(a->media.image);
 	free(a->media.keymaps);
 	free(a->keymap);
+	free(a->kbd);
 	free(a->fw);
 	memset(a, 0, sizeof(*a));
 }

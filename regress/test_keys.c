@@ -1745,9 +1745,9 @@ test_keymap_cpio(void)
 
 	for (i = 0; i < sizeof(km); i++)
 		km[i] = (uint8_t)('a' + i % 26);
-	need = keys_keymap_cpio(km, sizeof(km) - 1, NULL, 0);
+	need = keys_keymap_cpio(km, sizeof(km) - 1, NULL, NULL, 0);
 	memset(arc, 0xee, sizeof(arc));
-	alen = keys_keymap_cpio(km, sizeof(km) - 1, arc, sizeof(arc));
+	alen = keys_keymap_cpio(km, sizeof(km) - 1, NULL, arc, sizeof(arc));
 	tally_check(need > 0 && alen == need && alen % 4 == 0 &&
 	    arc[alen] == 0xee,
 	    "keymap cpio: the length it said, 4-aligned, nothing past it");
@@ -1771,10 +1771,13 @@ test_keymap_cpio(void)
 	tally_check(ok && off == alen,
 	    "keymap cpio: etc, etc/scrotwmos, the keymap whole, 0644; "
 	    "the trailer");
-	tally_check(keys_keymap_cpio(km, sizeof(km) - 1, arc, alen - 1) == 0 &&
-	    keys_keymap_cpio(km, 0, NULL, 0) == 0 &&
-	    keys_keymap_cpio(km, (size_t)KEYS_KEYMAP_MAX + 1, NULL, 0) == 0 &&
-	    keys_keymap_cpio(km, (size_t)KEYS_KEYMAP_MAX, NULL, 0) <=
+	tally_check(keys_keymap_cpio(km, sizeof(km) - 1, NULL, arc,
+	    alen - 1) == 0 &&
+	    keys_keymap_cpio(km, 0, NULL, NULL, 0) == 0 &&
+	    keys_keymap_cpio(NULL, 0, "de", NULL, 0) > 0 &&
+	    keys_keymap_cpio(km, (size_t)KEYS_KEYMAP_MAX + 1, NULL, NULL,
+	    0) == 0 &&
+	    keys_keymap_cpio(km, (size_t)KEYS_KEYMAP_MAX, NULL, NULL, 0) <=
 	    KEYS_KEYMAP_CPIO_MAX,
 	    "keymap cpio: a short out, an empty or oversized keymap refused; "
 	    "the largest within KEYS_KEYMAP_CPIO_MAX");
@@ -2409,7 +2412,7 @@ main(void)
 	uint8_t			buf[KEYS_WRAP_WIRE_LEN];
 	uint8_t			id1[KEYS_ID_LEN], id2[KEYS_ID_LEN];
 
-	tally_plan(386);
+	tally_plan(389);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -2605,15 +2608,31 @@ main(void)
 	    "serialize writes no container without the TOTP mark");
 	memset(disk, 0x5d, sizeof(disk));
 	keys_totp_mark(&kw, disk, 0, NULL);
-	tally_check(keys_serialize(&kw, buf, sizeof(buf)) == KEYS_WRAP_WIRE_LEN,
-	    "serialize writes the fixed wire length");
-	tally_check(keys_deserialize(&kw2, buf, sizeof(buf)) == 0,
-	    "deserialize accepts it");
+	tally_check(keys_serialize(&kw, buf, sizeof(buf)) ==
+	    KEYS_WRAP_MARKED_LEN, "serialize, no layout: the wire as before");
+	tally_check(keys_deserialize(&kw2, buf, KEYS_WRAP_MARKED_LEN) == 0 &&
+	    kw2.layout[0] == '\0', "deserialize accepts it: no layout, US");
 	tally_check(eq(kw2.id, id1, KEYS_ID_LEN),
 	    "the id survives the round-trip");
 	tally_check(keys_unwrap(&kw2, "marco", "new passphrase", out) == 0 &&
 	    eq(out, master, KEYS_MASTER_LEN),
 	    "the deserialized container still unwraps");
+	/* The layout, in clear after the mark: written, read, and kept. */
+	(void)strlcpy(kw.layout, "de", sizeof(kw.layout));
+	tally_check(keys_serialize(&kw, buf, sizeof(buf)) == KEYS_WRAP_WIRE_LEN &&
+	    keys_deserialize(&kw2, buf, sizeof(buf)) == 0 &&
+	    strcmp(kw2.layout, "de") == 0, "a layout: the longer wire, read back");
+	buf[KEYS_WRAP_MARKED_LEN + 8] = 'D';
+	tally_check(keys_deserialize(&kw2, buf, sizeof(buf)) == -1,
+	    "a layout not a-z refused");
+	buf[KEYS_WRAP_MARKED_LEN + 8] = 'd';
+	buf[KEYS_WRAP_WIRE_LEN - 1] = 'x';
+	tally_check(keys_deserialize(&kw2, buf, sizeof(buf)) == -1 &&
+	    keys_deserialize(&kw2, buf, KEYS_WRAP_MARKED_LEN + 1) == -1,
+	    "a layout not NUL-padded, or a wire cut in it, refused");
+	buf[KEYS_WRAP_WIRE_LEN - 1] = '\0';
+	kw.layout[0] = '\0';
+	(void)keys_serialize(&kw, buf, sizeof(buf));
 
 	/* --- the TOTP mark: off, on, a seal taken off, a MAC broken --- */
 	{
@@ -2624,14 +2643,14 @@ main(void)
 
 		memset(seal, 0x7e, sizeof(seal));
 		memset(other, 0x5e, sizeof(other));
-		tally_check(keys_deserialize(&m, buf, sizeof(buf)) == 0 &&
+		tally_check(keys_deserialize(&m, buf, KEYS_WRAP_MARKED_LEN) == 0 &&
 		    keys_totp_mark_check(&m, disk, NULL) == 0 &&
 		    keys_totp_mark_check(&m, disk, seal) == -1,
 		    "totp mark: off: no seal checks off, a seal refused");
 		keys_totp_mark(&m, disk, 1, seal);
 		tally_check(keys_serialize(&m, sb, sizeof(sb)) ==
-		    KEYS_WRAP_WIRE_LEN && keys_deserialize(&m, sb,
-		    sizeof(sb)) == 0 && keys_totp_mark_check(&m, disk,
+		    KEYS_WRAP_MARKED_LEN && keys_deserialize(&m, sb,
+		    KEYS_WRAP_MARKED_LEN) == 0 && keys_totp_mark_check(&m, disk,
 		    seal) == 1, "totp mark: on, the seal it names: on");
 		tally_check(keys_totp_mark_check(&m, disk, NULL) == -1,
 		    "totp mark: on, the seal taken off: refused");
@@ -2643,18 +2662,18 @@ main(void)
 		    "totp mark: another disk key's MAC: refused");
 		/* Off written over on without the disk key: the MAC fails. */
 		sb[KEYS_WRAP_BASE_LEN + 8] = 0;
-		tally_check(keys_deserialize(&m, sb, sizeof(sb)) == 0 &&
+		tally_check(keys_deserialize(&m, sb, KEYS_WRAP_MARKED_LEN) == 0 &&
 		    keys_totp_mark_check(&m, disk, NULL) == -1,
 		    "totp mark: on turned off by hand: the MAC refuses it");
 		sb[KEYS_WRAP_BASE_LEN + 8] = 1;
-		sb[sizeof(sb) - 1] ^= 1;
-		tally_check(keys_deserialize(&m, sb, sizeof(sb)) == 0 &&
+		sb[KEYS_WRAP_MARKED_LEN - 1] ^= 1;
+		tally_check(keys_deserialize(&m, sb, KEYS_WRAP_MARKED_LEN) == 0 &&
 		    keys_totp_mark_check(&m, disk, seal) == -1,
 		    "totp mark: a MAC byte changed: refused");
-		sb[sizeof(sb) - 1] ^= 1;
+		sb[KEYS_WRAP_MARKED_LEN - 1] ^= 1;
 		/* The id is in the MAC: the mark moved to another container. */
 		sb[16] ^= 1;
-		tally_check(keys_deserialize(&m, sb, sizeof(sb)) == 0 &&
+		tally_check(keys_deserialize(&m, sb, KEYS_WRAP_MARKED_LEN) == 0 &&
 		    keys_totp_mark_check(&m, disk, seal) == -1,
 		    "totp mark: under another container id: refused");
 		sb[16] ^= 1;
@@ -2665,11 +2684,11 @@ main(void)
 		    -1, "totp mark: slots alone, bad magic: not a keys.wrap");
 		sb[0] ^= 1;
 		sb[KEYS_WRAP_BASE_LEN] ^= 1;
-		tally_check(keys_deserialize(&m, sb, sizeof(sb)) == -1,
+		tally_check(keys_deserialize(&m, sb, KEYS_WRAP_MARKED_LEN) == -1,
 		    "totp mark: its magic changed: refused");
 		sb[KEYS_WRAP_BASE_LEN] ^= 1;
 		sb[KEYS_WRAP_BASE_LEN + 8] = 2;
-		tally_check(keys_deserialize(&m, sb, sizeof(sb)) == -1,
+		tally_check(keys_deserialize(&m, sb, KEYS_WRAP_MARKED_LEN) == -1,
 		    "totp mark: on neither 0 nor 1: refused");
 	}
 
@@ -2735,8 +2754,8 @@ main(void)
 		    -1, "tpm: no password wraps a TPM slot");
 		keys_totp_mark(&t, disk, 0, NULL);
 		tally_check(keys_serialize(&t, tb, sizeof(tb)) ==
-		    KEYS_WRAP_WIRE_LEN && keys_deserialize(&t2, tb,
-		    sizeof(tb)) == 0 && keys_unwrap_tpm(&t2, kek,
+		    KEYS_WRAP_MARKED_LEN && keys_deserialize(&t2, tb,
+		    KEYS_WRAP_MARKED_LEN) == 0 && keys_unwrap_tpm(&t2, kek,
 		    out) == 1 && eq(out, master, KEYS_MASTER_LEN),
 		    "tpm: it opens after a round trip");
 		tb[slot1 + 1] = KEYS_MIN_ROUNDS;
@@ -2826,8 +2845,8 @@ main(void)
 		    "d: D's slots made again: a mark from before shows nothing");
 		keys_totp_mark(&d, disk, 0, NULL);
 		tally_check(keys_serialize(&d, db, sizeof(db)) ==
-		    KEYS_WRAP_WIRE_LEN && keys_deserialize(&d2, db,
-		    sizeof(db)) == 0 && keys_unwrap_tpm_password(&d2, kek,
+		    KEYS_WRAP_MARKED_LEN && keys_deserialize(&d2, db,
+		    KEYS_WRAP_MARKED_LEN) == 0 && keys_unwrap_tpm_password(&d2, kek,
 		    "u", "n", out) == 0 && keys_unwrap(&d2,
 		    KEYS_RECOVERY_USER, phr, out) == 2,
 		    "d: it opens after a round trip");

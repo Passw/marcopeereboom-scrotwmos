@@ -2134,6 +2134,7 @@ preboot_tpm_recover(const char *esp, const char *dev,
 			    .dev = dev, .dirfd = -1 };
 	char		 words[KEYS_PHRASE_MAX];
 	char		*phrase = NULL, *again = NULL;
+	const char	*why;
 	int		 i, bad, rc = -1;
 
 	explicit_bzero(words, sizeof(words));
@@ -2167,10 +2168,8 @@ preboot_tpm_recover(const char *esp, const char *dev,
 		warnx("recover: passwords differ; nothing changed");
 		goto out;
 	}
-	if (!provision_pass_ok(p.pass)) {
-		warnx("recover: password: %d to %d bytes of printable ASCII; "
-		    "nothing changed", INSTALL_PASSPHRASE_MIN,
-		    KEYS_WORLD_PASS_MAX);
+	if ((why = provision_pass_bad(p.pass, p.kw.layout)) != NULL) {
+		warnx("recover: password: %s; nothing changed", why);
 		goto out;
 	}
 	if (preboot_disk_key(p.dirfd, p.master, &p.dk) != 0) {

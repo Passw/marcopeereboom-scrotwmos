@@ -655,8 +655,8 @@ extern uint64_t	next_handle;	/* shared with wl_session.c */
 
 /*
  * Every keyboard's keymap US (an outside lock client's, us) or its own
- * again (main.c): passwords are typed as US (doc/design-settings.md,
- * its keyboard part).
+ * again (main.c), when the stub reads passwords as US: a keys.wrap that
+ * names no layout (doc/design-settings.md, decision 3).
  */
 void	keyboards_lock_keymap(bool us);
 /* Whether a real keyboard holds a key down (main.c). */

@@ -120,7 +120,7 @@ BYOL = $(B)/byolstub.efi
 
 HDRS = efi.h unlock.h
 
-SHARED_OBJS = $(B)/rt.o $(B)/esp.o $(B)/con.o $(B)/initrd.o
+SHARED_OBJS = $(B)/rt.o $(B)/esp.o $(B)/con.o $(B)/initrd.o $(B)/keys_layout.o
 # The unlock, the stubs' that open keys.wrap; swminstall opens none.
 UNLOCK_OBJS = $(B)/unlock.o
 # The TPM boot: the firmware's TCG2 protocol (tpm.c), lib/libtpm's
@@ -202,8 +202,9 @@ $(B)/key-release.o $(B)/key-installer.o: key.c $(HDRS) $(B)/release.key \
 
 # libkeys' own code.  secretbox.o: the boot blob's secretbox and the
 # image's SHA-512 (keys_hash), in words: TweetNaCl's bytes took seconds of
-# every boot (lib/libkeys/secretbox.h).
-OWN_OBJS = $(B)/keys.o $(B)/aead.o $(B)/secretbox.o
+# every boot (lib/libkeys/secretbox.h).  keys_layout.o: the firmware's
+# keys, US, read in the layout the install chose.
+OWN_OBJS = $(B)/keys.o $(B)/aead.o $(B)/secretbox.o $(B)/keys_layout.o
 $(OWN_OBJS): cmd_cc = $(CC) $(OWN_CFLAGS) -c $< -o $@
 $(OWN_OBJS): $(B)/%.o: $(TOP)/lib/libkeys/%.c FORCE | $(B)
 	$(call if_changed,cc)

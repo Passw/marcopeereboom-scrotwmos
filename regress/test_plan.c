@@ -337,11 +337,15 @@ main(void)
 	    "no package is installed but by the fill");
 	{
 		int	ic = find_write(&p, "/mnt/etc/scrotwmos/swm-wl.conf");
+		int	il = find_write(&p,
+		    "/mnt/etc/scrotwmos/password-layout");
 
-		tally_check(ic == i_xbps + 1 &&
+		tally_check(il == i_xbps + 1 && ic == i_xbps + 2 &&
+		    strcmp(p.step[il].content, "us\n") == 0 &&
 		    strcmp(p.step[ic].content, "# the config\n") == 0 &&
 		    p.step[ic].mode == 0644,
-		    "the compositor's config, the caller's, after the fill");
+		    "the passwords' layout, then the compositor's config, the "
+		    "caller's, after the fill");
 		tally_check(find_cmd(&p, "truncate") < 0 && ic + 2 < (int)p.n &&
 		    p.step[ic + 1].kind == STEP_CMD &&
 		    cmd_has(&p.step[ic + 1], "byol-generated") &&

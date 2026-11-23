@@ -418,6 +418,8 @@ efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 		unlock_halt();
 	}
 	bs->FreePool(buf);
+	/* Its credentials read in the layout keys.wrap names. */
+	con_layout(kw.layout);
 
 	/* The kernels, the newest first, and the command line. */
 	must_read(image, st, "kernels", NULL, TEXT_MAX, &buf, &len);

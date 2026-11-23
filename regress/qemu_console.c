@@ -42,12 +42,17 @@
  * waited for, WANT_SECS for them all): one missing turns a reached marker
  * into exit 4.
  *
+ * --layout L (or SWM_LAYOUT L): every reply and every key typed is what a
+ * user of layout L types for it, as US names the keys (keys_layout.h):
+ * the boot stub and the guest's keyboard read it back in L.
+ *
  * A settle delay separates a matched prompt from the reply: a reader
  * (dracut, the EFI console) may print the prompt and only then switch
  * the tty to raw/no-echo, and typing into that window races the switch.
  *
  * usage: qemu_console --ovmf F --vars F (--img F | --esp DIR)
  *                     [--expect PAT (--send V | --send-env VAR)]...
+ *                     [--layout L, before the replies and keys]
  *                     --done MARKER [--nogo MARKER]... [--want PAT]...
  *                     [--timeout N] [--settle N] [--mem N] [--no-kvm]
  *                     [--max-answers N] [--viommu] [--rtc BASE]
@@ -220,6 +225,51 @@
 #include <unistd.h>
 
 #include "lib/libcompat/rw.h"
+#include "lib/libkeys/keys_layout.h"
+
+/* --layout's: what is sent and typed, as its user types it; NULL, US. */
+static const struct keys_layout	*layout;
+
+/* The US key a user of layout types for c; c as it is when not printable. */
+static int
+as_layout(int c)
+{
+	int	u;
+
+	if (layout == NULL || c < 0x20 || c > 0x7e)
+		return (c);
+	for (u = 0x20; u <= 0x7e; u++)
+		if (keys_layout_char(layout, u) == c)
+			return (u);
+	return (-1);
+}
+
+/*
+ * A rule's reply to fd, each byte as layout's user types it, then Enter;
+ * one no key types, nothing.  The bytes may be a secret: wiped.  0, or -1.
+ */
+static int
+send_reply(int fd, const char *reply)
+{
+	char	buf[512];
+	size_t	n, i;
+	int	c, rc;
+
+	if ((n = strlen(reply)) >= sizeof(buf) - 1)
+		return (-1);
+	for (i = 0; i < n; i++) {
+		if ((c = as_layout((unsigned char)reply[i])) < 0) {
+			explicit_bzero(buf, sizeof(buf));
+			warnx("a reply's byte no key of the layout types");
+			return (-1);
+		}
+		buf[i] = (char)c;
+	}
+	buf[n++] = '\r';
+	rc = write_exact(fd, buf, n, NULL);
+	explicit_bzero(buf, sizeof(buf));
+	return (rc);
+}
 
 #define READ_CHUNK	4096
 #define END_LOOK_MS	250	/* --powershot: a frame of the end this often */
@@ -910,7 +960,9 @@ run_step(const char *qmpsock, const struct step *s, int serial_fd,
 			break;
 		/* A failure is said without the key: it is part of a secret. */
 		for (c = v; *c != '\0'; c++) {
-			if ((q = type_qcode(*c, k)) == NULL ||
+			if (as_layout((unsigned char)*c) < 0 ||
+			    (q = type_qcode((char)as_layout((unsigned char)*c),
+			    k)) == NULL ||
 			    qmp_sendkey(qmpsock, q) != 0)
 				fprintf(stderr, "qemu_console: send-key of "
 				    "%s failed\n", s->arg);
@@ -1091,6 +1143,7 @@ main(int argc, char **argv)
 	int		 inpipe[2], outpipe[2];
 	int		 i, d, qn, answers = 0, rc = 1, child_exited = 0;
 	int		 closed = 0, s3 = 0, failed = 0;
+	const char	*l0;
 	time_t		 wend;
 	pid_t		 pid;
 	time_t		 deadline;
@@ -1098,6 +1151,10 @@ main(int argc, char **argv)
 
 	if (argc == 3 && strcmp(argv[1], "--serve") == 0)
 		return (serve(argv[2]));
+	/* SWM_LAYOUT: --layout's, for every run a harness makes. */
+	if ((l0 = getenv("SWM_LAYOUT")) != NULL && *l0 != '\0' &&
+	    (layout = keys_layout_find(l0, strlen(l0))) == NULL)
+		errx(2, "SWM_LAYOUT %s: no such layout", l0);
 	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--ovmf") == 0)
 			ovmf = arg_after(argc, argv, &i, "--ovmf");
@@ -1158,6 +1215,13 @@ main(int argc, char **argv)
 		}
 		else if (strcmp(argv[i], "--s3") == 0)
 			s3 = 1;
+		else if (strcmp(argv[i], "--layout") == 0) {
+			const char	*l = arg_after(argc, argv, &i, "--layout");
+
+			/* First: the steps after it are checked in it. */
+			if ((layout = keys_layout_find(l, strlen(l))) == NULL)
+				errx(2, "--layout %s: no such layout", l);
+		}
 		else if (strcmp(argv[i], "--key") == 0 ||
 		    strcmp(argv[i], "--keyshot") == 0 ||
 		    strcmp(argv[i], "--type-env") == 0 ||
@@ -1766,10 +1830,7 @@ main(int argc, char **argv)
 					    rules[r].val : getenv(rules[r].env);
 					if (reply == NULL)
 						reply = "";
-					if (write_exact(inpipe[1], reply,
-					    strlen(reply), NULL) != 0 ||
-					    write_exact(inpipe[1], "\r", 1,
-					    NULL) != 0)
+					if (send_reply(inpipe[1], reply) != 0)
 						break;
 					answers++;
 				}

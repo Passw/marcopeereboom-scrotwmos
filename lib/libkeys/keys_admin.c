@@ -330,9 +330,12 @@ size_t
 keys_serialize(const struct keys_wrap *kw, uint8_t *buf, size_t buflen)
 {
 	uint8_t	*p = buf + KEYS_WRAP_BASE_LEN;
+	size_t	 len = kw->layout[0] != '\0' ? KEYS_WRAP_WIRE_LEN :
+	    KEYS_WRAP_MARKED_LEN;
 
 	/* No mark: a writer that made none, refused, not written without. */
-	if (buflen < KEYS_WRAP_WIRE_LEN || !kw->totp.present)
+	if (buflen < len || !kw->totp.present ||
+	    kw->layout[KEYS_LAYOUT_NAME_MAX] != '\0')
 		return (0);
 	keys_wrap_put(kw, buf);
 	memcpy(p, KEYS_TOTP_MARK_MAGIC, 8);
@@ -341,7 +344,14 @@ keys_serialize(const struct keys_wrap *kw, uint8_t *buf, size_t buflen)
 	memcpy(p, kw->totp.seal, KEYS_HASH_LEN);
 	p += KEYS_HASH_LEN;
 	memcpy(p, kw->totp.mac, KEYS_TOTP_MARK_MAC_LEN);
-	return (KEYS_WRAP_WIRE_LEN);
+	p += KEYS_TOTP_MARK_MAC_LEN;
+	/* The layout, when there is one; none, the wrap as before. */
+	if (len == KEYS_WRAP_WIRE_LEN) {
+		memcpy(p, KEYS_LAYOUT_MAGIC "\0", 8);
+		memset(p + 8, 0, KEYS_LAYOUT_NAME_MAX + 1);
+		memcpy(p + 8, kw->layout, strlen(kw->layout));
+	}
+	return (len);
 }
 
 void

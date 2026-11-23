@@ -269,7 +269,7 @@ recover() {
 	return $_rc
 }
 
-printf '%s\n' "$P" | "$SW" preboot make "$E" ttest "${L}p2" > "$W/a.log" 2>&1 &&
+printf '%s\n' "$P" | "$SW" preboot make "$E" ttest "${L}p2" us > "$W/a.log" 2>&1 &&
     printf '%s\n' "$P" | "$SW" preboot tpm on --esp "$E" > "$W/b.log" 2>&1 ||
     { sed 's/^/    /' "$W"/a.log "$W"/b.log; fail "A to B"; tally_done; }
 "$SW" store close rtest "$W/st" && cryptsetup close rtest ||

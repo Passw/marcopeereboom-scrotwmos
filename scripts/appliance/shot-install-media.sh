@@ -21,12 +21,12 @@
 # media-init draws on the first console (the boot is quiet), and the
 # wizard under the page and the glossary once the network is up (nothing
 # cleared), still running then: its start is the last word on the serial.
-# The first question is the task (Install, dom0 by Enter), then the
-# network (wired by Enter), then the address.
-# Then Ctrl-C at the wizard: stopped, nothing written, and Enter asks
-# the task again; Ctrl-C there, a shell, and man swmtool paged by Space
-# and ended by q; the shell's exit asks the task again, and the network,
-# up, is not.
+# The first question is the keyboard (us by Enter), then the task
+# (dom0 typed; Enter is update), then the network (wired by Enter), then
+# the address.  Then Ctrl-C at the wizard: stopped, nothing written, and
+# Enter asks the keyboard and the task again; Ctrl-C at the task, a
+# shell, and man swmtool paged by Space and ended by q; the shell's exit
+# asks the keyboard and the task again, and the network, up, is not.
 # Then the power button (ACPI, by QMP), which must power it off.  Each
 # shot must be green on black: green pixels, and no white one (the
 # palette took).  The splash must come before media-init said a word, the
@@ -34,12 +34,13 @@
 #
 # Then the network's retry, a second boot: the NIC's link is down from
 # the first instruction (the guest started paused, the link cut, then
-# run).  Ctrl-C at the network question: a shell, as at the wizard's; its
-# exit asks the task again.  Then media-init must say it has no address
-# and ask the network again, none offered: none, and the install is not
-# started (NO NETWORK) but the task asked again; with the link up, wired,
-# it must take an address, reach the mirror and start the wizard.  Each
-# boot takes DHCP at the address question, by Enter.
+# run).  Ctrl-C at the network question: a shell, as at the wizard's;
+# its exit asks the keyboard and the task again.  Then media-init must
+# say it has no address and ask the network again, none offered: none,
+# and the install is not started (NO NETWORK) but the keyboard and the
+# task asked again; with the link up, wired, it must take an address,
+# reach the mirror and start the wizard.  Each boot takes DHCP at the
+# address question, by Enter.
 #
 # Then an address typed in, a third boot: one with no prefix refused and
 # asked again; the address, its route and a name server not there, the
@@ -47,10 +48,12 @@
 # then the address again with a name server that answers; no lease asked
 # for, the wizard started.
 #
-# Then update with no network, a fourth boot: update, none; swmtool
-# update runs (no wizard) and, on a blank disk, finds no partition
-# labelled ESP (the stick's FAT is SWMINSTALL): it exits 3, nothing
-# written, before any question (upgrade.c esp_of), STOPPED, a shell.
+# Then update with no network, a fourth boot: the keyboard de, loaded
+# at once (byol typed by its US keys gives bzol, refused), Enter at
+# the task asked again (update), none; swmtool update runs (no wizard)
+# and, on a blank disk, finds no partition labelled ESP (the stick's
+# FAT is SWMINSTALL): it exits 3, nothing written, before any question
+# (upgrade.c esp_of), STOPPED, a shell.
 #
 # usage: sh scripts/appliance/shot-install-media.sh [outdir] [boot]
 #   boot: one boot alone, as make check-appliance-media runs each, a
@@ -127,8 +130,10 @@ enter_at() {
 	"$QMP" "$W/qmp.sock" key ret >/dev/null || die "qmp key ret failed"
 }
 
-# The task and the network questions, as the serial names them.
-TASK='swm-install: install: dom0/byol/update'
+# The keyboard, the task and the network questions, as the serial names
+# them.
+KBDQ='swm-install: keyboards: '
+TASK='swm-install: install: update/dom0/byol'
 NETQ='swm-install: network: wired/'
 
 # <marker> <seconds>: wait for the serial to say it, looking every 0.1 s
@@ -204,6 +209,12 @@ answer() {
 	"$QMP" "$W/qmp.sock" type "$3" >/dev/null || die "qmp type failed"
 }
 
+# <n>: the nth keyboard (Enter: us) and task questions, dom0 the task.
+dom0_at() {
+	enter_at "$KBDQ" "$1"
+	answer "$TASK" "$1" dom0
+}
+
 fails=0
 leg_shots() {
 	SER="$OUTDIR/serial"
@@ -226,9 +237,9 @@ leg_shots() {
 	verdict splash "swminstall's splash, green on black"
 
 	# The boot is quiet: the first screen is the page media-init draws, up
-	# while it asks the task, the network and the address; nothing clears it
-	# after.  dom0, wired and DHCP: Enter at each.
-	enter_at "$TASK" 1
+	# while it asks the keyboard, the task, the network and the address;
+	# nothing clears it after.  us, dom0, wired and DHCP.
+	dom0_at 1
 	enter_at "$NETQ" 1
 	enter_at 'swm-install: network: address or dhcp' 1
 	until_serial 'swm-install: acquiring address' 30
@@ -244,13 +255,15 @@ leg_shots() {
 	verdict wizard "the banner and the wizard, green, the wizard up"
 
 	# Ctrl-C at the wizard's first question: stopped, nothing written, and
-	# Enter asks the task again.  Ctrl-C at the task: a shell.  man
+	# Enter asks the keyboard and the task again.  Ctrl-C at the task: a
+	# shell.  man
 	# swmtool's pager (more) takes its keys: Space turns the page (the screen
 	# changes), q ends it, and the shell's exit starts the wizard again.
 	"$QMP" "$W/qmp.sock" key ctrl c >/dev/null || die "qmp key ctrl c failed"
 	until_serial 'swm-install: STOPPED: nothing written' 30
 	sleep 1
 	"$QMP" "$W/qmp.sock" key ret >/dev/null || die "qmp key ret failed"
+	enter_at "$KBDQ" 2
 	until_count "$TASK" 2 30
 	sleep 0.5
 	"$QMP" "$W/qmp.sock" key ctrl c >/dev/null || die "qmp key ctrl c failed"
@@ -267,7 +280,7 @@ leg_shots() {
 	"$QMP" "$W/qmp.sock" key q >/dev/null || die "qmp key q failed"
 	sleep 1
 	"$QMP" "$W/qmp.sock" type "exit" >/dev/null || die "qmp type failed"
-	enter_at "$TASK" 3
+	dom0_at 3
 	_t=0
 	until [ "$(grep -ac 'swm-install: wizard: started' "$SER")" = 2 ] ||
 	    [ "$_t" -ge 300 ]; do
@@ -310,16 +323,17 @@ leg_retry() {
 	"$QMP" "$W/qmp.sock" set_link nic0 off >/dev/null ||
 	    die "qmp set_link off failed"
 	"$QMP" "$W/qmp.sock" cont >/dev/null || die "qmp cont failed"
-	# dom0; Ctrl-C at the network question: a shell; its exit, the task again.
+	# dom0; Ctrl-C at the network question: a shell; its exit, the keyboard and
+	# the task again.
 	_why=
-	enter_at "$TASK" 1
+	dom0_at 1
 	until_count "$NETQ" 1 120
 	sleep 0.5
 	"$QMP" "$W/qmp.sock" key ctrl c >/dev/null || die "qmp key ctrl c failed"
 	until_serial 'swm-install: STOPPED: nothing written' 30
 	sleep 1
 	"$QMP" "$W/qmp.sock" type "exit" >/dev/null || die "qmp type failed"
-	enter_at "$TASK" 2
+	dom0_at 2
 	# Wired, DHCP, then dhcpcd waits 12 s for a lease (DHCP_WAIT).
 	enter_at "$NETQ" 2
 	enter_at 'swm-install: network: address or dhcp' 1
@@ -334,7 +348,7 @@ leg_retry() {
 	# The cable plugged; dom0, wired, DHCP again.
 	"$QMP" "$W/qmp.sock" set_link nic0 on >/dev/null ||
 	    die "qmp set_link on failed"
-	enter_at "$TASK" 3
+	dom0_at 3
 	enter_at "$NETQ" 4
 	enter_at 'swm-install: network: address or dhcp' 2
 	until_serial 'swm-install: network: [^;]* on [[:alnum:]]*[[:cntrl:]]*$' 180
@@ -359,7 +373,7 @@ leg_static() {
 	SER="$OUTDIR/serial-static"
 	rm -f "$SER"
 	boot
-	enter_at "$TASK" 1
+	dom0_at 1
 	enter_at "$NETQ" 1
 	answer 'swm-install: network: address or dhcp' 1 10.0.2.15
 	answer 'swm-install: network: address or dhcp' 2 10.0.2.15/24
@@ -390,23 +404,32 @@ leg_static() {
 	stop
 }
 
-# update, no network: swmtool update runs, no wizard; a blank disk has
-# no ESP: exit 3, nothing written, before any question; STOPPED, a shell.
+# The keyboard de, the console in it at once: the keys US names byol
+# give bzol there (y and z change places), refused, the task asked again;
+# Enter there is update, the default.  Then no network: swmtool update
+# runs, no wizard; a blank disk has no ESP: exit 3, nothing written,
+# before any question; STOPPED, a shell.
 leg_update() {
 	SER="$OUTDIR/serial-update"
 	rm -f "$SER"
 	boot
-	answer "$TASK" 1 update
+	answer "$KBDQ" 1 de
+	answer "$TASK" 1 byol
+	enter_at "$TASK" 2
 	answer "$NETQ" 1 none
 	until_serial 'swm-install: STOPPED: nothing written (exit 3)' 60
 	_why=
+	grep -aq 'swm-install: keyboard: de' "$SER" ||
+	    _why="the keyboard de was not loaded"
+	! grep -aq 'swm-install: install: byol' "$SER" ||
+	    _why="${_why:+$_why; }byol taken: the console not in de"
 	grep -aq 'swm-install: install: update' "$SER" ||
-	    _why="the task was not update"
+	    _why="${_why:+$_why; }the task was not update"
 	grep -aq 'swm-install: update: started' "$SER" ||
 	    _why="${_why:+$_why; }swmtool update did not start"
 	! grep -aq 'swm-install: acquiring address\|swm-install: wizard: started' \
 	    "$SER" || _why="${_why:+$_why; }an address or the wizard was asked"
-	verdict update "update with network none: swmtool update, no wizard"
+	verdict update "keyboard de at once; Enter is update; network none: no wizard"
 	stop
 }
 
