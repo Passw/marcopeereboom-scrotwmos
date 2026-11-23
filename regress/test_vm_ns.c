@@ -100,13 +100,29 @@ static int	sealed;
 static struct sockaddr_un	abs_sa;	/* the test's abstract socket */
 static socklen_t	abs_len;
 
-/* The piece vmb_build calls that is neither its file's nor ours. */
+/* The pieces vmb_build calls that are neither its file's nor ours. */
 int
 vm_image_seal(const char *d, const char *image, const char *disk,
     const char *yaml)
 {
 	sealed = 1;
 	return (0);
+}
+
+/* The screen's steps (execute.c): none said here. */
+void
+step_begin(size_t n)
+{
+}
+
+void
+step_end(int ok)
+{
+}
+
+void
+step_next(const char *fmt, ...)
+{
 }
 
 /* path's first n bytes, NUL ended, into b; "" when unread. */

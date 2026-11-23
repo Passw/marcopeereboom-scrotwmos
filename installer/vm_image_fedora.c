@@ -39,6 +39,7 @@
  * BIOS boot: SeaBIOS, qemu's own; no OVMF on the host.
  */
 
+#include "installer/install.h"	/* step_next */
 #include "installer/vm.h"
 #include "lib/libcompat/rw.h"
 #include "lib/libsession/beneath.h"
@@ -85,16 +86,9 @@ vmb_sig(int sig)
 }
 
 void
-vmb_step(int n, int steps, const char *what)
+vmb_step(const char *what)
 {
-	printf("[%d/%d] %s\n", n, steps, what);
-	(void)fflush(stdout);
-}
-
-static void
-step(int n, const char *what)
-{
-	vmb_step(n, VMB_STEPS, what);
+	step_next("%s", what);
 }
 
 pid_t
@@ -388,7 +382,7 @@ work(const void *arg, const char *w, const char *self)
 	char	p[VMB_PATH], q[VMB_PATH], url[512], sum[VMB_PATH];
 	char	hex[SHA256_HEX], why[512];
 
-	step(1, "Fetching CHECKSUM");
+	vmb_step("Fetching CHECKSUM");
 	(void)snprintf(url, sizeof(url), "%s/%s", r->tree, r->checksum);
 	vmb_at(q, sizeof(q), w, "gnupg");
 	if (vmb_fetch(url, vmb_at(sum, sizeof(sum), w, "CHECKSUM")) != 0 ||
@@ -406,20 +400,20 @@ work(const void *arg, const char *w, const char *self)
 		    r->iso_sha256);
 		return (1);
 	}
-	step(2, "Fetching vmlinuz");
+	vmb_step("Fetching vmlinuz");
 	(void)snprintf(url, sizeof(url), "%s/os/images/pxeboot/vmlinuz",
 	    r->tree);
 	if (vmb_fetch(url, vmb_at(p, sizeof(p), w, "vmlinuz")) != 0 ||
 	    vmb_sum_is(p, r->kernel_sha256) != 0)
 		return (1);
-	step(3, "Fetching initrd.img");
+	vmb_step("Fetching initrd.img");
 	(void)snprintf(url, sizeof(url), "%s/os/images/pxeboot/initrd.img",
 	    r->tree);
 	if (vmb_fetch(url, vmb_at(p, sizeof(p), w, "initrd.img")) != 0 ||
 	    vmb_sum_is(p, r->initrd_sha256) != 0)
 		return (1);
 	/* anaconda's stage2: guestfwd serves it from w (VMB_SERVED). */
-	step(4, "Fetching install.img");
+	vmb_step("Fetching install.img");
 	(void)snprintf(url, sizeof(url), "%s/os/" VMB_STAGE2, r->tree);
 	if (mkdir(vmb_at(q, sizeof(q), w, "images"), 0755) != 0) {
 		warn("%s", q);
@@ -429,7 +423,7 @@ work(const void *arg, const char *w, const char *self)
 	    vmb_sum_is(p, r->stage2_sha256) != 0)
 		return (1);
 	(void)snprintf(why, sizeof(why), "Installing %s", r->name);
-	step(5, why);
+	vmb_step(why);
 	return (install(r, w, self) != 0);
 }
 
@@ -603,17 +597,24 @@ vmb_go(const char *name, const char *dir_arg, int steps, int kvm,
 	(void)sigaction(SIGTERM, &sa, NULL);
 	(void)sigaction(SIGHUP, &sa, NULL);
 
+	/* The steps, the work's and the writing's: one screen. */
+	step_begin((size_t)steps);
 	(void)fflush(stdout);
 	if ((pid = fork()) < 0) {
 		warn("fork");
 		goto out;
 	}
-	/* The work in a session of its own: no controlling tty. */
+	/*
+	 * The work in a session of its own: no controlling tty.  Its last
+	 * step's line ended there, its own.
+	 */
 	if (pid == 0) {
 		if (setsid() < 0 || (root && vm_become_range(uid, gid,
 		    kvm ? &kg : NULL, w) != 0))
 			_exit(1);
-		_exit(fn(arg, w, self));
+		st = fn(arg, w, self);
+		step_end(st == 0);
+		_exit(st);
 	}
 	/* A signal to this one alone goes on to the work. */
 	if (vmb_reap(pid, NULL, 0, SIGTERM, 0, &st) < 0)
@@ -642,7 +643,7 @@ vmb_go(const char *name, const char *dir_arg, int steps, int kvm,
 	}
 	(void)snprintf(why, sizeof(why), "Writing %s%s", name, take != NULL ?
 	    "" : ".qcow2");
-	vmb_step(steps, steps, why);
+	vmb_step(why);
 	if (take != NULL) {
 		rc = take(wfd, dir, name, uid, gid) != 0;
 		goto out;
@@ -665,6 +666,7 @@ vmb_go(const char *name, const char *dir_arg, int steps, int kvm,
 	rc = vm_image_seal(dir, name, vmb_at(p, sizeof(p), w, "disk.qcow2"),
 	    yaml) != 0;
 out:
+	step_end(rc == 0);
 	if (dfd >= 0)
 		(void)close(dfd);
 	if (wfd >= 0)

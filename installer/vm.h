@@ -1017,8 +1017,8 @@ int	vm_image_serve(const char *dir, const char *const *paths, int npaths);
 #define VMB_KILL_S	5			/* SIGTERM to SIGKILL */
 extern volatile sig_atomic_t	vmb_quit;
 
-/* "[n/steps] what", a line of its own on stdout. */
-void	vmb_step(int n, int steps, const char *what);
+/* what, the build's next step (step_next): "What... done." */
+void	vmb_step(const char *what);
 
 /*
  * argv started, its own process group, stdin in (-1: /dev/null), stdout

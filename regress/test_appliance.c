@@ -4887,7 +4887,8 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	puts_to(pf, "marco banana12\n", 0600);
 	rc = run_log("lu0", NULL, NULL, av);
 	ok = rc == 0 &&
-	    logged("lu0", "[1/2] Updating VM kernels\n[2/2] Updating root") &&
+	    logged("lu0", "Updating VM kernels... done.\n"
+	    "Updating the packages") &&
 	    !logged_quiet("lu0", "xbps: done") &&
 	    no_mappers() && store_one_time(store) && dev_hash(espdev) == h0 &&
 	    root_holds(smnt, master, roots[0], "added", got, sizeof(got)) &&
@@ -4977,7 +4978,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	puts_to(pf, "rescue rescue12\n", 0600);
 	av[8] = (char *)users[2];
 	ok = ok && run_log("lu2", NULL, NULL, av) == 0 &&
-	    logged("lu2", "[2/2] Updating root") &&
+	    logged("lu2", "Updating the packages... ") &&
 	    !logged_quiet("lu2", "xbps: done") &&
 	    !logged_quiet("lu2", "rescue repo and kernels") &&
 	    !logged_quiet("lu2", "The rescue and decoy worlds") &&
@@ -4997,7 +4998,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	av[8] = (char *)users[3];
 	/* The store's times before this test's own reads move them. */
 	ok = ok && run_log("lu3", NULL, NULL, av) == 0 &&
-	    logged("lu3", "[2/2] Updating root") &&
+	    logged("lu3", "Updating the packages... ") &&
 	    !logged_quiet("lu3", "xbps: done") &&
 	    !logged_quiet("lu3", "rescue repo") &&
 	    no_mappers() && store_one_time(store) && dev_hash(espdev) == h0 &&
@@ -6407,7 +6408,7 @@ byol_header_legs(void)
 	    "--pbkdf-force-iterations 1000 --key-file - '%s' && printf %%s "
 	    "'%s' | cryptsetup open --key-file - '%s' dbh && '%s' store make "
 	    "/dev/mapper/dbh dbh '%s' \"$(cat /proc/sys/kernel/random/uuid)\" "
-	    "&& printf '%%s\\n' '%s' | '%s' preboot make '%s' marco '%s'; "
+	    "&& printf '%%s\\n' '%s' | '%s' preboot make '%s' marco '%s' us; "
 	    "r=$?; '%s' store close dbh '%s'; cryptsetup close dbh; "
 	    "exit $r; } >'%s' 2>&1", st, old, dev, old, dev, swmtool, st, old,
 	    swmtool, esp, dev, swmtool, st, lg);
@@ -6859,7 +6860,7 @@ share_wizard_legs(void)
 	    "wrong username or password") &&
 	    sw_refused("lsw9", p, esp, store, &s4, "ann apple123\n"
 	    "marcob cherry12\n", "part", "marco", "ab",
-	    "no \"username password\" line of slot A") &&
+	    "no \"username password\" line of the first login") &&
 	    sw_run("lsw10", p, "", "join", "marco", NULL) == 2 &&
 	    sw_run("lsw11", p, "", "new", "marco", NULL) == 2 &&
 	    sw_run("lsw12", p, "", "leave", "marco", NULL) == 2 &&
@@ -7522,7 +7523,7 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		uv[7] = NULL;
 		(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
 		ok = ok && run_log("lu4", NULL, NULL, uv) == 0 &&
-		    logged("lu4", "[2/2] Updating roots: 3\n") &&
+		    logged("lu4", "Updating the packages of 3 roots... ") &&
 		    !logged_quiet("lu4", "xbps: done") &&
 		    root_holds(smnt, m, own, "added", got, sizeof(got)) &&
 		    strcmp(got, UPDATED) == 0 &&
@@ -7565,12 +7566,12 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		    in_store(store, c[0], "session_image", "vm2", vm2,
 		    sizeof(vm2));
 		ok = ok && session_run("lsg0", "vm2\nno\nguest\ndone\n", sv) ==
-		    0 && !logged_quiet("lsg0", "Held GPU") &&
+		    0 && !logged_quiet("lsg0", "for this VM?") &&
 		    logged("lsg0", "nothing changed");
 		gpu_sys("nvbox", "0x10de\n");
 		(void)setenv("SWM_XBPS", ADD_STANDIN, 1);
 		ok = ok && session_run("lsg", "vm2\nno\nguest\n\ndone\n", sv) ==
-		    0 && logged("lsg", "Held GPU 0000:01:00.0 10de:1234 ") &&
+		    0 && logged("lsg", "GPU 0000:01:00.0 10de:1234 for this VM? ") &&
 		    logged("lsg", "session vm2: root gets GPU's packages") &&
 		    root_holds(smnt, m, vm2, "etc/xbps.d/" ROOT_NVIDIA_FILE, got,
 		    sizeof(got)) && strcmp(got, ROOT_NVIDIA_IGNORE) == 0 &&
@@ -8321,7 +8322,7 @@ session_change(char *espdev, const char *efi, const char *store,
 	at("nogpu", p, sizeof(p));
 	(void)setenv("SWM_SYS", p, 1);
 	ok = ok && rc == 0 && logged("lss", "session: written") &&
-	    logged("lss", "'host': not guest/lan/full/none");
+	    logged("lss", "'host': not guest, lan, full or none");
 	for (s = 0; ok && s < 2; s++) {
 		ok = conf_of(espdev, efi, s, c1[s], sizeof(c1[s]), b1[s]) ==
 		    0 && memcmp(b0[s], b1[s], sizeof(b0[s])) == 0 &&
@@ -8600,7 +8601,8 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	    lstat(unode, &sb) != 0 && !mounted_under(top);
 	puts_to(pf, "marco banana12\nmarcob cherry12\n", 0600);
 	ok = ok && run_log("lunu", NULL, "fill", upv) == 0 &&
-	    logged("lunu", "[4/5] Updating VM kernels\n[5/5] Updating root") &&
+	    logged("lunu", "Updating VM kernels... done.\n"
+	    "Updating the packages") &&
 	    !logged_quiet("lunu", "swmdata: closed") &&
 	    logged("lunu", "The rescue and decoy worlds are not updated.\n"
 	    "To update each, run the update again with its username, and "
@@ -8609,13 +8611,13 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	at("lunu", p, sizeof(p));
 	lg = slurp(p, &len);
 	ok = ok && lg != NULL && (o = strstr((char *)lg,
-	    "[1/5] Unlocking swmdata\n")) != NULL &&
-	    strstr(o, "[3/5] Writing slot A ") != NULL;
+	    "Opening the data disk... ")) != NULL &&
+	    strstr(o, "Writing the boot files... ") != NULL;
 	free(lg);
 	/* Slot B empty, slot A alone: no NOTE. */
 	puts_to(pf, "marco banana12\n", 0600);
 	ok = ok && run_log("lun1", NULL, "fill", upv) == 0 &&
-	    logged("lun1", "[4/4] Updating root") &&
+	    logged("lun1", "Updating the packages") &&
 	    !logged_quiet("lun1", "The rescue and decoy worlds") &&
 	    lstat(unode, &sb) != 0 && !mounted_under(top);
 	puts_to(pf, "marco banana12\nmarcob cherry12\n", 0600);
@@ -8673,15 +8675,16 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	rv[7] = (char *)"htop";
 	rv[8] = NULL;
 	ok = run_log("luad", NULL, "fill", rv) == 0 &&
-	    logged("luad", "[1/1] Unlocking swmdata\n") &&
+	    logged("luad", "Opening the data disk... ") &&
 	    logged("luad", "htop: ok\n") &&
 	    !logged_quiet("luad", "swmtool: swmdata") &&
 	    lstat(unode, &sb) != 0 && !mounted_under(top);
 	rv[1] = w_update;
 	rv[7] = NULL;
 	ok = ok && run_log("luar", NULL, "fill", rv) == 0 &&
-	    logged("luar", "[1/3] Unlocking swmdata\n") &&
-	    logged("luar", "[2/3] Updating VM kernels\n[3/3] Updating roots") &&
+	    logged("luar", "Opening the data disk... ") &&
+	    logged("luar", "Updating VM kernels... done.\n"
+	    "Updating the packages of ") &&
 	    lstat(unode, &sb) != 0 && !mounted_under(top);
 	/* A wrong password: refused, swmdata not left open. */
 	puts_to(pf, "marco banana13\n", 0600);
@@ -10687,11 +10690,11 @@ lay_down(struct built *b)
 			{ "marco banana12\nmarcob cherry12\nrescue rescue12\n"
 			    "decoy decoy123\n", 0644, "mode 0600" },
 			{ "marco banana12\nmarcob cherry12\nrescue rescue12\n",
-			    0600, "no password for slot 4" },
+			    0600, "no password for login 4" },
 			{ "marco banana12\nmallory x12345678\n", 0600,
 			    "line 2: no world has that username" },
 			{ "marco banana12\nmarco banana12\n", 0600,
-			    "line 2: slot 1 named again" },
+			    "line 2: login 1 named again" },
 			{ "marcobanana12\n", 0600, "line 1: not" },
 		};
 
@@ -10807,7 +10810,7 @@ lay_down(struct built *b)
 	pw.file = "pwbad";
 	/* Refused as the file is read, a slot's number and no more said. */
 	if (caught(pw_read, &pw, buf, sizeof(buf)) != 0 &&
-	    strstr(buf, "PASSWORD: slot 4: 1-") != NULL)
+	    strstr(buf, "password 4 refused: 1-") != NULL)
 		PASS();
 	else
 		FAILM(buf);
@@ -12764,7 +12767,7 @@ update_boot(struct built *b)
 			errx(1, "esp_at up2hash");
 		esp_conf_extra = NULL;
 		u.rel = "r6";
-		if (up_refused(&u, "slot A config: session color #rrggbb",
+		if (up_refused(&u, "the boot's config: session color #rrggbb",
 		    buf, sizeof(buf)))
 			PASS();
 		else
@@ -12778,7 +12781,8 @@ update_boot(struct built *b)
 			errx(1, "esp_at up2hashb");
 		esp_conf_extra = NULL;
 		esp_conf_slot = 0;
-		if (up_refused(&u, "slot B config: session color #rrggbb",
+		if (up_refused(&u,
+		    "the fallback's config: session color #rrggbb",
 		    buf, sizeof(buf)))
 			PASS();
 		else
@@ -12786,13 +12790,13 @@ update_boot(struct built *b)
 		u.esp = "up2";
 		TEST("update-boot refused: an older version than A's");
 		u.rel = "r4";
-		if (up_refused(&u, "older than slot A ", buf, sizeof(buf)))
+		if (up_refused(&u, "older than the boot's ", buf, sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
 		TEST("update-boot refused: A's version, an older date");
 		u.rel = "r5old";
-		if (up_refused(&u, "older than slot A ", buf, sizeof(buf)))
+		if (up_refused(&u, "older than the boot's ", buf, sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
@@ -12968,7 +12972,7 @@ update_boot(struct built *b)
 		    "A's boot image not the release key's");
 		u.esp = "up4";
 		if (esp_at("up4", UP_VERSION, UP_DATE, 0,
-		    "MKKEYS_OTHERKEY=1") == 0 && up_refused(&u, "slot A: boot "
+		    "MKKEYS_OTHERKEY=1") == 0 && up_refused(&u, "the boot: boot "
 		    "image: not signed by release key", buf, sizeof(buf)))
 			PASS();
 		else
@@ -13006,7 +13010,7 @@ update_boot(struct built *b)
 		    up_blob_name("up6", KEYS_BLOB_BOOT, 0, bn) == 0;
 		(void)snprintf(q, sizeof(q), "up6/%s", bn);
 		at(q, p, sizeof(p));
-		if (ok && unlink(p) == 0 && up_refused(&u, "slot A boot blob: "
+		if (ok && unlink(p) == 0 && up_refused(&u, "the boot's files: "
 		    "missing or unreadable", buf, sizeof(buf)))
 			PASS();
 		else
@@ -13018,7 +13022,8 @@ update_boot(struct built *b)
 		    up_blob_name("up13", KEYS_BLOB_CONFIG, 1, bn) == 0;
 		(void)snprintf(q, sizeof(q), "up13/%s", bn);
 		at(q, p, sizeof(p));
-		if (ok && unlink(p) == 0 && up_refused(&u, "slot B config: "
+		if (ok && unlink(p) == 0 && up_refused(&u,
+		    "the fallback's config: "
 		    "missing or unreadable", buf, sizeof(buf)))
 			PASS();
 		else
@@ -13042,7 +13047,7 @@ update_boot(struct built *b)
 			put(p, keep, klen, 0600);
 		free(keep);
 		u.rel = "r7";
-		if (ok && up_refused(&u, "not one pair", buf, sizeof(buf)))
+		if (ok && up_refused(&u, "do not match", buf, sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
@@ -13079,9 +13084,10 @@ update_boot(struct built *b)
 			ok = ok && caught(up_run, &u, buf, sizeof(buf)) != 0 &&
 			    u.wiped && strstr(buf, "remove stale blob") !=
 			    NULL && strstr(buf, "marco") == NULL &&
-			    strstr(buf, k < 2 ? "slot B not written whole; "
-			    "slot A unchanged" : "slot A not written whole; "
-			    "slot B boots old image") != NULL &&
+			    strstr(buf, k < 2 ?
+			    "not written whole; the boot is "
+			    "unchanged" : "not written whole; log in with the "
+			    "fallback username") != NULL &&
 			    up_state_of(esps[k], &is) == 0 &&
 			    is.bootlen[1] == was.bootlen[bw] &&
 			    memcmp(is.boot[1], was.boot[bw],
@@ -13223,7 +13229,7 @@ update_boot(struct built *b)
 			u.esp = "up1decoyo";
 			u.rel = "r4";
 			if (esp_at("up1decoyo", UP_VERSION, UP_DATE, 1, "") == 0 &&
-			    up_refused(&u, "older than slot A ", buf,
+			    up_refused(&u, "older than the boot's ", buf,
 			    sizeof(buf)))
 				PASS();
 			else
@@ -13268,8 +13274,9 @@ update_boot(struct built *b)
 			(void)gmtime_r(&ut, &tm);
 			(void)strftime(d, sizeof(d), "%Y-%m-%d %H:%M UTC",
 			    &tm);
-			(void)snprintf(q, sizeof(q), "slot A "
-			    KEYS_IMAGE_VERSION_FMT " %s older than slot B "
+			(void)snprintf(q, sizeof(q), "the boot "
+			    KEYS_IMAGE_VERSION_FMT " %s is older than "
+			    "the fallback's "
 			    KEYS_IMAGE_VERSION_FMT,
 			    KEYS_IMAGE_VERSION_ARGS(UP_VERSION), d,
 			    KEYS_IMAGE_VERSION_ARGS(UP_VERSION + 1));
@@ -14966,7 +14973,7 @@ install_loop(struct built *b)
 			ok = install("i.conf", "pwbad", "rel", "fill",
 			    "l0", 0) == INSTALL_EXIT_UNWRITTEN &&
 			    untouched(dev) &&
-			    logged("l0", "password must be 1-") &&
+			    logged("l0", "password 4 refused: 1-") &&
 			    install("i.conf", "pw644", "rel", "fill",
 			    "l1", 0) == INSTALL_EXIT_UNWRITTEN &&
 			    untouched(dev) && logged("l1", "mode 0600") &&
@@ -15055,8 +15062,8 @@ install_loop(struct built *b)
 			(void)snprintf(q, sizeof(q), "%sp2", dev);
 			ok = ok && install("nfr.conf", "pw", "rel", "fill-bad",
 			    "l4n", 0) == 1 &&
-			    logged("l4n", "[4/5] Formatting: boot, 512 MiB "
-			    "swap\n") &&
+			    logged("l4n", "Formatting: boot, 512 MiB "
+			    "swap... done.\n") &&
 			    logged("l4n", "fill (image 0) failed") &&
 			    part_bytes(q, &bytes) == 0 && bytes == 512 * MIB &&
 			    (fd = open(q, O_RDONLY | O_CLOEXEC)) >= 0;
@@ -15119,9 +15126,9 @@ install_loop(struct built *b)
 		    logged("t5", "fill-warned-this\n") &&
 		    !logged_quiet("l5", "fill-said-this") &&
 		    !logged_quiet("l5", "fill-warned-this") &&
-		    logged("l5", "[4/5] Formatting: boot, 512 MiB swap, "
+		    logged("l5", "Formatting: boot, 512 MiB swap, "
 		    "random fill") &&
-		    logged("l5", "[1/8] Installing image");
+		    logged("l5", "Installing image 1 of 8... ");
 		if (ok)
 			PASS();
 		else
@@ -15632,7 +15639,8 @@ install_loop(struct built *b)
 			rc = run_log("lu", NULL, NULL, uv);
 			(void)unsetenv("SWM_EFI");
 			ok = ok && rc == 0 && logged("lu", "SWM_EFI: test "
-			    "hook") && logged("lu", "[2/2] Writing slot A ") &&
+			    "hook") &&
+			    logged("lu", "Writing the boot files... ") &&
 			    !mounted_under(dir);
 			/* Unmounted: the device is no one's. */
 			fd = open(espdev, O_RDONLY | O_EXCL | O_CLOEXEC);
@@ -15694,13 +15702,13 @@ install_loop(struct built *b)
 			(void)setenv("SWM_EFI", efi, 1);
 			ok = ok && run_log("lud", NULL, NULL, uv) ==
 			    INSTALL_EXIT_UNWRITTEN &&
-			    logged("lud", "older than slot A ") &&
+			    logged("lud", "older than the boot's ") &&
 			    mount(espdev, mnt, "vfat", MS_RDONLY, NULL) == 0;
 			ok = ok && up_state_of("esp", &ui) == 0 &&
 			    memcmp(&uw, &ui, sizeof(uw)) == 0;
 			(void)umount(mnt);
 			ok = ok && run_log("lud2", NULL, NULL, dv) == 0 &&
-			    logged("lud2", "[2/2] Writing slot A ") &&
+			    logged("lud2", "Writing the boot files... ") &&
 			    mount(espdev, mnt, "vfat", MS_RDONLY, NULL) == 0;
 			(void)unsetenv("SWM_EFI");
 			ok = ok && up_state_of("esp", &uw) == 0 &&

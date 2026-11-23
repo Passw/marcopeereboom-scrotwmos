@@ -450,16 +450,16 @@ sigdone:
 		tally_check(caught_run(&p, NULL, scr) == 0 &&
 		    file_has(logp, "tool-out\n") &&
 		    file_has(logp, "tool-err\n") &&
-		    file_has(scr, "[1/1] a tool that talks\n") &&
+		    file_has(scr, "a tool that talks... done.\n") &&
 		    !file_has(scr, "tool-out") && !file_has(scr, "tool-err"),
 		    "with the log, a tool's stdout and stderr go to it, not "
 		    "the screen");
 		plan_free(&p);
 
 		/*
-		 * byol's update's screen: two plans' headings, one count
+		 * byol's update's screen: two plans' headings, one screen
 		 * (step_begin), the last a call that fails: its heading's
-		 * line again, its label why.
+		 * line ended, its label why.
 		 */
 		{
 			struct plan	 q;
@@ -477,30 +477,29 @@ sigdone:
 			q.step[3].heading = xstrdup("Updating session packages");
 			step_begin(plan_steps(&p) + plan_steps(&q));
 			tally_check(caught_run(&p, NULL, scr) == 0 &&
-			    file_has(scr, "[1/4] Unlocking root vda3\n") &&
+			    file_has(scr, "Unlocking root vda3... ") &&
 			    caught_run(&q, NULL, scr) == -1 &&
-			    file_has(scr, "[2/4] Installing scrotwmos 2\n"
-			    "[3/4] Installing boot stub\n"
-			    "[4/4] Updating session packages\n"
-			    "[4/4] Updating session packages: failed: "
-			    "session roots\n") &&
+			    file_has(scr, "done.\nInstalling scrotwmos 2... "
+			    "done.\n"
+			    "Installing boot stub... done.\n"
+			    "Updating session packages... failed: "
+			    "session roots.\n") &&
 			    !file_has(scr, "fill") && !file_has(scr, "stopped"),
-			    "one screen across two plans, a failure on its "
+			    "one screen across two plans, a failure ending its "
 			    "heading's line");
-			step_end();
+			step_end(0);
 			plan_free(&p);
 			plan_free(&q);
 		}
 
-		/* With no headings, the failed step's own line again. */
+		/* With no headings, each step; a failed one ends its line. */
 		memset(&p, 0, sizeof(p));
 		add_cmd(&p, "first", NULL, "true", (char *)NULL);
 		add_cmd(&p, "second", NULL, "false", (char *)NULL);
 		tally_check(caught_run(&p, NULL, scr) == -1 &&
-		    file_has(scr, "[1/2] first\n[2/2] second\n") &&
-		    file_has(scr, "[2/2] second: failed\n") &&
+		    file_has(scr, "first... done.\nsecond... failed.\n") &&
 		    !file_has(scr, "stopped") && !step_on(),
-		    "no headings: each step, a failure on its line again");
+		    "no headings: each step, a failure ends its line");
 		plan_free(&p);
 
 		memset(&p, 0, sizeof(p));

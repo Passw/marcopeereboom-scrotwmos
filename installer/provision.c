@@ -962,8 +962,8 @@ fill_image(const struct prov_install *in, size_t idx, const char *mnt)
 	av[n++] = mnt;
 	av[n] = NULL;
 	/* Not its name: it would tie a store name to its place in the list. */
-	printf("[%zu/%zu] Installing image\n", idx + 1, in->nimage);
-	(void)fflush(stdout);	/* before the fill's words, on a pipe */
+	step_next("Installing image %zu of %zu", idx + 1, in->nimage);
+	(void)fflush(stderr);	/* before the fill's words, on a pipe */
 	(void)snprintf(desc, sizeof(desc), "fill (image %zu)", idx);
 	return (run_tool(desc, av, NULL));
 }

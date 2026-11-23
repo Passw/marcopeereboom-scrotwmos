@@ -556,7 +556,7 @@ done_ask() {
 update_failed() {
 	stty sane < "$TTY" 2>/dev/null
 	say "UPDATE FAILED: exit $1 (see $LOG)" \
-	    "Update failed (exit $1). The log is $LOG."
+	    "Update failed (exit $1). Alt-F2 shows the log."
 	say "SHELL: swmtool update, poweroff, reboot" \
 	    "Type swmtool update to try again, or poweroff or reboot."
 	while :; do
@@ -608,11 +608,9 @@ failed() {
 	stty sane < "$TTY" 2>/dev/null
 	say "INSTALL FAILED: $*" "Install failed: $*."
 	say "DISK: does not boot; LOG: $LOG" \
-	    "The disk does not boot. The log is $LOG."
-	_a="swmtool install --allow-real-disk --force --log $LOG /run/plan"
-	say "AGAIN: $_a" "To try again, type: $_a"
-	say "OR: poweroff, halt, reboot, power button" \
-	    "Or type poweroff, halt or reboot."
+	    "The disk does not boot. Alt-F2 shows the log."
+	say "AGAIN: reboot, the stick's install from the start" \
+	    "To install again, type reboot and boot the stick; or poweroff."
 	while :; do
 		setsid -c sh -i <> "$TTY" >&0 2>&0
 	done
@@ -918,8 +916,8 @@ if [ -n "$PROOF" ] && [ -r "$FW/swmupdate/raw" ]; then
 		    { rm -f /run/upw; cat /run/upb >> "$LOG"
 		    tail -20 "$LOG" > /dev/console; failed "update-boot $_u"; }
 		cat /run/upb >> "$LOG"
-		# Its steps' slots, each "slot A <new> (was <old>)", "; " between.
-		_s=$(sed -n 's/^\[[0-9/]*\] Writing \(loader, \)\{0,1\}//p' \
+		# Each boot's "Boot release <new> (was <old>)", "; " apart.
+		_s=$(sed -n 's/^\(\(Fallback\|Boot\) release .*\)\.$/\1/p' \
 		    /run/upb | tr '\n' ';' | sed 's/;$//; s/;/; /g')
 		say "update-boot: $_u: $_s"
 		rm -f /run/upb

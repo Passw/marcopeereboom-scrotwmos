@@ -168,9 +168,9 @@ _rc=$?
 IMG=$(ls "$I"/void-*.qcow2 2>/dev/null)
 N=$(basename "${IMG%.qcow2}" 2>/dev/null)
 [ $_rc = 0 ] && [ -n "$IMG" ] && [ -f "$I/$N.log" ] &&
-    grep -q "^\[7/8\] Converting disk" "$W/build.out" &&
-    grep -q "^\[8/8\] Writing $N.qcow2" "$W/build.out" &&
-    pass "build: done, its steps counted" ||
+    grep -q "^Converting disk... done." "$W/build.out" &&
+    grep -q "^Writing $N.qcow2... " "$W/build.out" &&
+    pass "build: done, its steps said" ||
     fail "build: $_rc" "$(tail -5 "$W/build.out"; tail -5 "$I"/*.log)"
 case $N in void-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9])
 	[ "$(stat -c %a "$IMG")" = 444 ] &&

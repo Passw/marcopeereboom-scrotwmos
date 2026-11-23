@@ -597,10 +597,10 @@ proof_upd = { $(if $(MIRROR),echo 'repo $(MIRROR)';) \
     '$(PROOF_SESS)' "$$SWM_WPASS4" "$$SWM_WPASS3"; }
 # What the update's serial must say: every root's essentials at
 # install, the one dropped, every one after update-root; each world's
-# scrotwmd at revision 2 and its boot updated one slot alone ($$u).
+# scrotwmd at revision 2 and its boot updated alone, no fallback ($$u).
 PROOF_ROOTS = marco $(addprefix marco/,$(PROOF_SESS)) rescue decoy
 proof_rev_re = swm-install: update: $$u: scrotwmd-0\.[0-9]+_2$$
-proof_boot_re = swm-install: update-boot: $$u: slot A [0-9.]+ [0-9-]+ [0-9:]+ UTC \(was [0-9.]+ [0-9-]+ [0-9:]+ UTC\)$$
+proof_boot_re = swm-install: update-boot: $$u: Boot release [0-9.]+ [0-9-]+ [0-9:]+ UTC \(was [0-9.]+ [0-9-]+ [0-9:]+ UTC\)$$
 
 # Phase 3: the update on a copy of the installed disk, the copy kept as
 # the updated disk once every line is there; nothing is $@ before.

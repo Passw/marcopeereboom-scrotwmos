@@ -30,6 +30,7 @@
  * ones.
  */
 
+#include "installer/install.h"	/* step_begin */
 #include "installer/vm.h"
 #include "lib/libsession/beneath.h"
 #include "tally.h"
@@ -125,6 +126,22 @@ vm_image_seal(const char *d, const char *image, const char *disk,
 {
 	sealed = 1;
 	return (0);
+}
+
+/* The screen's steps (execute.c): none said here. */
+void
+step_begin(size_t n)
+{
+}
+
+void
+step_end(int ok)
+{
+}
+
+void
+step_next(const char *fmt, ...)
+{
 }
 
 static int

@@ -1005,7 +1005,7 @@ keep_pass(struct appliance *a, size_t n, char *s)
 	size_t		 len = strlen(s);
 
 	if ((why = provision_pass_bad(s, a->kbd)) != NULL) {
-		warnx("PASSWORD: slot %zu: %s", n + 1, why);
+		warnx("password %zu refused: %s", n + 1, why);
 		explicit_bzero(s, len);
 		return (-1);
 	}
@@ -1147,7 +1147,7 @@ passwords_file(struct appliance *a, const char *file)
 			goto out;
 		}
 		if (a->pass[i] != NULL) {
-			warnx("--passwords: line %zu: slot %d named again", n,
+			warnx("--passwords: line %zu: login %d named again", n,
 			    i + 1);
 			goto out;
 		}
@@ -1156,7 +1156,7 @@ passwords_file(struct appliance *a, const char *file)
 	}
 	for (n = 0; n < a->nslot; n++)
 		if (a->pass[n] == NULL) {
-			warnx("--passwords: no password for slot %zu", n + 1);
+			warnx("--passwords: no password for login %zu", n + 1);
 			goto out;
 		}
 	rc = 0;

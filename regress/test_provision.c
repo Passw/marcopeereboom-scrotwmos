@@ -876,12 +876,36 @@ caught_to(int (*f)(const struct prov_install *),
 	return (rc);
 }
 
-/* provision(in), its stdout caught whole in progress. */
+/*
+ * provision(in) as the install runs it, its steps on a screen
+ * (step_begin), the steps' lines on stderr sent with stdout: one stream,
+ * the order they were said in.
+ */
+static int
+provision_steps(const struct prov_install *in)
+{
+	int	saved, rc;
+
+	(void)fflush(stderr);
+	if ((saved = dup(STDERR_FILENO)) < 0 ||
+	    dup2(STDOUT_FILENO, STDERR_FILENO) < 0)
+		err(1, "dup: stderr to stdout");
+	step_begin(1);
+	rc = provision(in);
+	step_end(rc == 0);
+	(void)fflush(stderr);
+	if (dup2(saved, STDERR_FILENO) < 0)
+		err(1, "dup2: the test's own stderr back");
+	(void)close(saved);
+	return (rc);
+}
+
+/* provision(in), its stdout and steps caught whole in progress. */
 static int
 provision_out(const struct prov_install *in)
 {
-	return (caught_to(provision, in, STDOUT_FILENO, stdout, progress,
-	    sizeof(progress)));
+	return (caught_to(provision_steps, in, STDOUT_FILENO, stdout,
+	    progress, sizeof(progress)));
 }
 
 /*
@@ -899,9 +923,9 @@ filling_of(char *out, size_t cap)
 		if ((e = strchr(l, '\n')) == NULL)
 			e = l + strlen(l);
 		len = (size_t)(e - l);
-		if ((!(l[0] == '[' && len > 18 &&
-		    memcmp(e - 18, "] Installing image", 18) == 0) &&
-		    strncmp(l, FILL_RAN, strlen(FILL_RAN)) != 0) ||
+		if ((strncmp(l, "Installing image ", 17) != 0 &&
+		    strncmp(l, FILL_RAN, strlen(FILL_RAN)) != 0 &&
+		    strncmp(l, "done.", 5) != 0) ||
 		    off + len + 2 > cap)
 			continue;
 		memcpy(out + off, l, len);
@@ -912,23 +936,25 @@ filling_of(char *out, size_t cap)
 }
 
 /*
- * provision(in) run with stderr caught: -1, the reason on stderr names
+ * provision(in) run, its words caught (provision_out): -1, the reason names
  * want, nothing new in dir (count files, as before), and the signals as
  * they were.  want is one or more '|'-separated phrases, each of which
- * stderr must hold; one led by '!' it must not.  1 if all of that holds.
+ * they must hold; one led by '!' they must not.  1 if all of that holds.
  */
 static int
 refused_for(const struct prov_install *in, const char *dirpath, int count,
     const char *want)
 {
-	char		 buf[8192], tok[256];
+	char		 tok[256];
 	const char	*w, *e;
 	size_t		 len;
 	int		 rc, said = 1;
 
-	/* A stream not caught, or not whole, is -2: never a refusal. */
-	rc = caught_to(provision_out, in, STDERR_FILENO, stderr, buf,
-	    sizeof(buf));
+	/*
+	 * Its words, stderr with stdout (provision_out); a stream not
+	 * caught, or not whole, is -2: never a refusal.
+	 */
+	rc = provision_out(in);
 	for (w = want; *w != '\0'; w = *e == '|' ? e + 1 : e) {
 		e = strchr(w, '|');
 		if (e == NULL)
@@ -937,12 +963,12 @@ refused_for(const struct prov_install *in, const char *dirpath, int count,
 		    sizeof(tok) - 1;
 		memcpy(tok, w, len);
 		tok[len] = '\0';
-		if (tok[0] == '!' ? strstr(buf, tok + 1) != NULL :
-		    strstr(buf, tok) == NULL)
+		if (tok[0] == '!' ? strstr(progress, tok + 1) != NULL :
+		    strstr(progress, tok) == NULL)
 			said = 0;
 	}
 	if (!said)
-		fprintf(stderr, "    want '%s', got: %s", want, buf);
+		fprintf(stderr, "    want '%s', got: %s", want, progress);
 	return (rc == -1 && said &&
 	    (dirpath == NULL || count_prefix(dirpath, "") == count) &&
 	    signals_default());
@@ -2487,22 +2513,23 @@ main(void)
 	PASS();
 
 	/*
-	 * One line before each fill, counted, never named (a name tied to its
-	 * place in the list names its world), before the fill says a word;
-	 * rescue's home has none.
+	 * One step before each fill, counted, never named (a name tied to its
+	 * place in the list names its world), before the fill says a word,
+	 * done when the next starts; rescue's home has none.
 	 */
-	TEST("each image filled is counted first, never named, one line each");
+	TEST("each image filled is counted first, never named, one step each");
 	{
 		char	got[2048], want[2048];
 
 		filling_of(got, sizeof(got));
-		(void)snprintf(want, sizeof(want), "[1/8] Installing image\n"
-		    FILL_RAN "mark\n"
-		    "[2/8] Installing image\n" FILL_RAN "flags\n"
-		    "[3/8] Installing image\n" FILL_RAN "home\n"
-		    "[5/8] Installing image\n" FILL_RAN "argv\n"
-		    "[6/8] Installing image\n[7/8] Installing image\n"
-		    "[8/8] Installing image\n");
+		(void)snprintf(want, sizeof(want),
+		    "Installing image 1 of 8... " FILL_RAN "mark\ndone.\n"
+		    "Installing image 2 of 8... " FILL_RAN "flags\ndone.\n"
+		    "Installing image 3 of 8... " FILL_RAN "home\ndone.\n"
+		    "Installing image 5 of 8... " FILL_RAN "argv\ndone.\n"
+		    "Installing image 6 of 8... done.\n"
+		    "Installing image 7 of 8... done.\n"
+		    "Installing image 8 of 8... done.\n");
 		if (strcmp(got, want) == 0)
 			PASS();
 		else {

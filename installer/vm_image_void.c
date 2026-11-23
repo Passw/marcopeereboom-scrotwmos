@@ -880,7 +880,6 @@ work(const void *arg, const char *w, const char *self)
 	log_only("%s: from %s, root UUID %s\n", from->name, from->repo,
 	    im.uuid);
 
-	step_begin(IMG_STEPS);
 	step_next("Installing Void");
 	if ((rootfd = open(im.root, O_RDONLY | O_DIRECTORY |
 	    O_CLOEXEC)) < 0) {
@@ -919,7 +918,6 @@ work(const void *arg, const char *w, const char *self)
 fail:
 	if (rc != 0)
 		step_fail(NULL);
-	step_end();
 	exec_log(-1);
 	(void)close(logfd);
 	return (rc);
@@ -973,7 +971,6 @@ ct_work(const void *arg, const char *w, const char *self)
 	}
 	exec_log(logfd);
 	log_only("%s: from %s\n", from->name, from->repo);
-	step_begin(CT_STEPS);
 	step_next("Installing Void");
 	if (img_install(&im, from->repo, im.root, ct_pkgs) != 0)
 		goto fail;
@@ -988,7 +985,6 @@ ct_work(const void *arg, const char *w, const char *self)
 fail:
 	if (rc != 0)
 		step_fail(NULL);
-	step_end();
 	exec_log(-1);
 	(void)close(logfd);
 	return (rc);

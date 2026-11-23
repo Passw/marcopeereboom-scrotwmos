@@ -201,11 +201,11 @@ static int
 blob_open(int espfd, const uint8_t master[KEYS_MASTER_LEN], int kind,
     const char *user, int s, size_t max, struct upgrade_blob *b)
 {
-	static const char *const	whose[] = { "slot A ", "slot B ",
-	    "" };	/* s UPGRADE_SLOTS: no slot */
+	static const char *const	whose[] = { "", "fallback ",
+	    "" };	/* A the boot, B the fallback; s UPGRADE_SLOTS: none */
 	char				what[32];
 
-	(void)snprintf(what, sizeof(what), "%s%s blob", whose[s],
+	(void)snprintf(what, sizeof(what), "%s%s file", whose[s],
 	    kind == KEYS_BLOB_BOOT ? "boot" : kind == KEYS_BLOB_SHARE ?
 	    "share" : kind == KEYS_BLOB_DISK ? "disk" : kind ==
 	    KEYS_BLOB_FIRMWARE ? "firmware" : kind == KEYS_BLOB_PLACE ?
@@ -298,8 +298,8 @@ older_said(const char *a, const struct keys_image_hdr *ha, const char *b,
 {
 	char	da[40], db[40];
 
-	warnx("update-boot: %s " KEYS_IMAGE_VERSION_FMT " %s older than "
-	    "slot %s " KEYS_IMAGE_VERSION_FMT " %s: refused without --force",
+	warnx("update-boot: %s " KEYS_IMAGE_VERSION_FMT " %s is older than "
+	    "%s's " KEYS_IMAGE_VERSION_FMT " %s: refused without --force",
 	    a,
 	    KEYS_IMAGE_VERSION_ARGS(ha->version), hdr_date(ha, da, sizeof(da)),
 	    b, KEYS_IMAGE_VERSION_ARGS(hb->version),
@@ -445,8 +445,8 @@ configs_open(int espfd, const uint8_t master[KEYS_MASTER_LEN],
 		if (blob_open(espfd, master, KEYS_BLOB_CONFIG, user[s], s,
 		    KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD, &cfg[s]) != 0 ||
 		    keys_config_parse(cfg[s].pt, cfg[s].ptlen, &c[s]) != 0) {
-			warnx("slot %s config: missing or unreadable",
-			    slot_name[s]);
+			warnx("update-boot: the %s's config: missing or "
+			    "unreadable", s == 0 ? "boot" : "fallback");
 			return (-1);
 		}
 	return (0);
@@ -477,7 +477,7 @@ config_hash_color(const struct keys_config *c, const char *slot)
 		for (v++; v < nl && (*v == ' ' || *v == '\t'); v++)
 			;
 		if (v < nl && *v == '#') {
-			warnx("update-boot: slot %s config: session color "
+			warnx("update-boot: the %s's config: session color "
 			    "#rrggbb, now a comment: reinstall world; nothing "
 			    "done", slot);
 			return (1);
@@ -555,7 +555,8 @@ stub_write(int espfd, const struct upgrade_in *in)
 		return (-1);
 	if (provision_replace_at(bfd, APPLIANCE_ESP_LOADER, in->stub,
 	    in->stublen, NULL) != 0) {
-		step_fail("loader not written whole; slots unchanged");
+		step_fail("not written whole; the old boot is kept: run the "
+		    "update again");
 		rc = -1;
 	}
 	(void)close(bfd);
@@ -829,13 +830,13 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	/* A's boot image now, as the stub runs it: B's to be. */
 	if (blob_open(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
 	    in->user[UPGRADE_A], UPGRADE_A, KEYS_BOOT_BLOB_MAX, &aboot) != 0) {
-		warnx("update-boot: slot A boot blob: missing or "
+		warnx("update-boot: the boot's files: missing or "
 		    "unreadable");
 		goto out;
 	}
 	if ((why = provision_image_bad(in->release_pk, aboot.pt, aboot.ptlen,
 	    &hold, KEYS_HANDOFF_VERSION)) != NULL) {
-		warnx("update-boot: slot A: %s", why);
+		warnx("update-boot: the boot: %s", why);
 		goto out;
 	}
 	/*
@@ -852,7 +853,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 		    bboot.ptlen, &hb, KEYS_HANDOFF_VERSION);
 	bruns = in->nslot == UPGRADE_SLOTS && why == NULL;
 	if (older(&hnew, &hold) && !in->downgrade) {
-		older_said("release", &hnew, "A", &hold);
+		older_said("the release", &hnew, "the boot", &hold);
 		goto out;
 	}
 	/*
@@ -860,7 +861,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	 * one B runs is A and B named the other way round.
 	 */
 	if (bruns && older(&hold, &hb) && !in->downgrade) {
-		older_said("slot A", &hold, "B", &hb);
+		older_said("the boot", &hold, "the fallback", &hb);
 		goto out;
 	}
 	blob_free(&bboot);
@@ -877,13 +878,13 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	if (keys_image_hdr_digest(aboot.pt, aboot.ptlen, dg) != 0 ||
 	    timingsafe_bcmp(c[UPGRADE_A].f[KEYS_CONFIG_BOOT], dg,
 	    sizeof(dg)) != 0) {
-		warnx("update-boot: slot A: boot image, config not one pair "
-		    "(crash in update): mend by hand; nothing done");
+		warnx("update-boot: the boot's image and config do not match "
+		    "(an update stopped): mend by hand; nothing done");
 		goto out;
 	}
-	if (config_hash_color(&c[UPGRADE_A], "A") ||
+	if (config_hash_color(&c[UPGRADE_A], "boot") ||
 	    (in->nslot == UPGRADE_SLOTS &&
-	    config_hash_color(&c[UPGRADE_B], "B")))
+	    config_hash_color(&c[UPGRADE_B], "fallback")))
 		goto out;
 	if ((in->nslot == UPGRADE_SLOTS &&
 	    (n[UPGRADE_B] = provision_config(&c[UPGRADE_B], aboot.pt,
@@ -933,12 +934,18 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	else
 		(void)strlcpy(b_was, why != NULL ? why : "none",
 		    sizeof(b_was));
+	/*
+	 * What each boot gets, said first: slot B is the fallback, slot A
+	 * the boot.  The loader, when it changed, goes with the first
+	 * written.
+	 */
 	if (in->nslot == UPGRADE_SLOTS)
-		step_next("Writing %sslot B %s (was %s)", cur ? "" :
-		    "loader, ", a_was, b_was);
+		printf("Fallback release %s (was %s).\n", a_was, b_was);
+	printf("Boot release %s (was %s).\n", a_new, a_was);
+	if (in->nslot == UPGRADE_SLOTS)
+		step_next("Writing the fallback");
 	else
-		step_next("Writing %sslot A %s (was %s)", cur ? "" :
-		    "loader, ", a_new, a_was);
+		step_next("Writing the boot files");
 	if (!cur && stub_write(espfd, in) != 0)
 		goto out;
 	if (in->nslot == UPGRADE_SLOTS) {
@@ -947,22 +954,21 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 		    blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_CONFIG,
 		    in->user[UPGRADE_B], k->cfg[UPGRADE_B],
 		    n[UPGRADE_B]) != 0) {
-			step_fail("slot B not written whole; slot A "
-			    "unchanged");
+			step_fail("not written whole; the boot is unchanged: "
+			    "run the update again");
 			goto out;
 		}
-		step_next("Writing slot A %s (was %s)", a_new, a_was);
+		step_next("Writing the boot files");
 	}
 	if (blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
 	    in->user[UPGRADE_A], in->image, in->imagelen) != 0 ||
 	    blob_write(espfd, k->master[UPGRADE_A], KEYS_BLOB_CONFIG,
 	    in->user[UPGRADE_A], k->cfg[UPGRADE_A], n[UPGRADE_A]) != 0) {
 		if (in->nslot == UPGRADE_SLOTS)
-			step_fail("slot A not written whole; slot B boots "
-			    "old image");
+			step_fail("not written whole; log in with the "
+			    "fallback username, then run the update again");
 		else
-			step_fail("slot A not written whole; run update "
-			    "again");
+			step_fail("not written whole: run the update again");
 		goto out;
 	}
 	/*
@@ -972,8 +978,8 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	 */
 	if (totp != 0 && (wrap_reclaim(espfd, in->store, "update-boot") < 0 ||
 	    totp_again(espfd, &disk, in->stub, in->stublen) != 0)) {
-		warnx("update-boot: TOTP codes: not changed; next boot halts; "
-		    "swmtool totp off");
+		warnx("update-boot: phone codes not changed; the next boot "
+		    "halts: swmtool totp off");
 		goto out;
 	}
 	rc = 0;
@@ -2168,7 +2174,7 @@ back_run(struct plan *p)
 
 	step_begin(plan_steps(p));
 	rc = plan_execute(p);
-	step_end();
+	step_end(rc == 0);
 	plan_free(p);
 	return (rc == 0 ? 0 : -1);
 }
@@ -2400,7 +2406,7 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 				rc = 0;
 		}
 	}
-	step_end();
+	step_end(rc == 0);
 	/*
 	 * The TPM on: each kernel the hook made again lost its old seal
 	 * (its lay()), and the hook seals nothing here (plan_byol_hook);
@@ -2436,19 +2442,18 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	 * hook took the old one out), so B's seal missing, D's no key.
 	 */
 	if (bs.host && b.tpm == PREBOOT_TPM_B)
-		printf(sealed ? "NOTE: TPM sealed from stick; if next boot "
-		    "says tampering suspected, firmware measured stick "
-		    "otherwise: password once, then reseals\n" :
-		    "NOTE: TPM not sealed; next boot says TPM seal missing: "
-		    "password once, then reseals\n");
+		printf(sealed ? "The TPM opens the next boot.  If it says "
+		    "tampering suspected, type the password once.\n" :
+		    "The TPM does not open the next boot: type the password "
+		    "once.\n");
 	else if (bs.host && b.tpm == PREBOOT_TPM_D)
-		printf(sealed ? "NOTE: TPM sealed from stick; if next boot "
-		    "halts, tampering suspected, firmware measured stick "
-		    "otherwise: swmtool recover\n" :
-		    "NOTE: TPM not sealed; next boot halts, TPM gave no key: "
-		    "swmtool recover\n");
+		printf(sealed ? "The TPM opens the next boot.  If it halts, "
+		    "tampering suspected, run swmtool recover from the "
+		    "stick.\n" :
+		    "The TPM does not open the next boot: it halts.  Run "
+		    "swmtool recover from the stick.\n");
 	if (rc != 0 && !bs.host && !refused && closed)
-		warnx("STOPPED: box still boots; swmtool update again");
+		warnx("stopped: the box still boots; run the update again");
 out:
 	secret_close(&rk);
 	cred_free(pass, plen);
@@ -2704,7 +2709,7 @@ cmd_upgrade(int argc, char **argv)
 	in.image = img;
 	in.imagelen = len;
 	if (stub == NULL)
-		warnx("stub: none beside release, loader kept "
+		warnx("stub: none beside release, the box's own kept "
 		    "(--stub names one)");
 	if (as_root("update-boot", "it mounts ESP") != 0 ||
 	    (esp = esp_of("update-boot", esp, dev, &efi)) == NULL)
@@ -2794,7 +2799,7 @@ cmd_upgrade(int argc, char **argv)
 		goto out;
 	rc = 0;
 out:
-	step_end();
+	step_end(rc == 0);
 	if (swmdata_shut(mnt, &dc) != 0)
 		rc = 1;
 	/* An A/B world's update leaves rescue's and the decoy's roots. */
@@ -3214,8 +3219,8 @@ fw_reseal(int espfd, const struct fw_in *in, struct upgrade_keys *k,
 		if ((n = keys_config_build(&nc, k->cfg[s], sizeof(k->cfg[s]))) ==
 		    0 || blob_write(espfd, k->master[UPGRADE_A],
 		    KEYS_BLOB_CONFIG, in->user[s], k->cfg[s], n) != 0) {
-			warnx("firmware: slot %s's config is not written",
-			    slot_name[s]);
+			warnx("firmware: the %s's config is not written",
+			    s == 0 ? "boot" : "fallback");
 			return (-1);
 		}
 	}
@@ -7128,7 +7133,7 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 	if ((in->keys = provision_pages(KEYS_DISK_KEY_LEN, "disk key")) ==
 	    NULL)
 		return (1);
-	step_next("Unlocking swmdata");
+	step_next("Opening the data disk");
 	if ((ns = open("/proc/self/ns/mnt", O_RDONLY | O_CLOEXEC)) < 0) {
 		provision_pages_free(in->keys, KEYS_DISK_KEY_LEN);
 		return (1);
@@ -7419,11 +7424,11 @@ share_run(char *const *av, const char *passfile, const char *esp,
 		if (buf != NULL && (appliance_passline(&cur, &u, &p) <= 0 ||
 		    (s == 0 && strcmp(u, av[1]) != 0))) {
 			warnx("--passwords: no \"username password\" line of "
-			    "slot %s", slot_name[s]);
+			    "the %s login", s == 0 ? "first" : "fallback");
 			goto out;
 		}
 		if (buf == NULL)
-			printf("Slot %s\n", slot_name[s]);
+			printf("%s login:\n", s == 0 ? "First" : "Fallback");
 		if ((in.user[s] = s == 0 ? cred_keep(av[1], &in.ulen[s]) :
 		    buf != NULL ? cred_keep(u, &in.ulen[s]) :
 		    ask_keep(ask_secret, "Username? (will not echo)",
@@ -7567,9 +7572,9 @@ add_roots(struct add_in *in, const char *esp, const char *efi)
 		in->gfd = -1;
 	}
 	if (rc == 0 && in->update && in->nr > 1)
-		step_next("Updating roots: %zu", in->nr);
+		step_next("Updating the packages of %zu roots", in->nr);
 	else if (rc == 0 && in->update)
-		step_next("Updating root");
+		step_next("Updating the packages");
 	for (n = 0; rc == 0 && n < in->nr; n++) {
 		rc = add_xbps(in, in->r[n].mnt) != 0 ||
 		    (in->update && add_repo_refresh(in, in->r[n].mnt) != 0);
@@ -9245,8 +9250,8 @@ rekey_journal(struct world_rekey *r, int espfd, int sfd)
 	for (s = 0; s < r->n; s++)
 		if (keys_rewrap(&k->kw, (unsigned int)r->idx[s], k->master[1],
 		    r->user[s], r->pass[s], 0) != 0) {
-			warnx("place world: slot %s is not wrapped again",
-			    slot_name[s]);
+			warnx("place world: the %s login is not written again",
+			    s == 0 ? "boot" : "fallback");
 			return (-1);
 		}
 	for (s = 0; s < r->n; s++)
@@ -9335,8 +9340,8 @@ rekey_blobs(struct world_rekey *r, int espfd, int sfd)
 		    (len = keys_config_build(&cc, k->cfg, sizeof(k->cfg))) ==
 		    0 || blob_write(espfd, mold, KEYS_BLOB_CONFIG, r->user[s],
 		    k->cfg, len) != 0) {
-			warnx("place world: slot %s's boot image or config is "
-			    "not written", slot_name[s]);
+			warnx("place world: the %s's boot image or config is "
+			    "not written", s == 0 ? "boot" : "fallback");
 			goto out;
 		}
 		blob_free(&b);
@@ -9534,17 +9539,18 @@ restore_install(struct world_rekey *r, const char *newfile, int espfd,
 	    keys_config_parse(cfg[0].pt, cfg[0].ptlen, &r->c[0]) != 0 ||
 	    (conf = strndup((const char *)r->c[0].f[KEYS_CONFIG_CONF],
 	    r->c[0].len[KEYS_CONFIG_CONF])) == NULL) {
-		warnx("place world: slot A's config does not open");
+		warnx("place world: the world's config does not open");
 		goto out;
 	}
 	if (conf_get(conf, "session_default", NULL, "", NULL, world,
 	    SESSION_NAME_MAX) == NULL) {
-		warnx("place world: slot A's config names no session_default");
+		warnx("place world: the world's config names no "
+		    "session_default");
 		goto out;
 	}
 	if ((r->n = conf_slots(conf)) == 0) {
-		warnx("place world: slot A's config says no count of "
-		    "slots");
+		warnx("place world: the world's config says no count of "
+		    "logins");
 		goto out;
 	}
 	if (world_images(conf, &r->nw) != 0)
@@ -9557,13 +9563,15 @@ restore_install(struct world_rekey *r, const char *newfile, int espfd,
 		    k->master[2])) < 0 || r->idx[1] == r->idx[0] ||
 		    timingsafe_bcmp(k->master[0], k->master[2],
 		    KEYS_MASTER_LEN) != 0) {
-			warnx("place world: slot B does not open this world");
+			warnx("place world: the fallback login does not open "
+			    "this world");
 			goto out;
 		}
 		if (blob_open(espfd, k->master[0], KEYS_BLOB_CONFIG, r->user[1],
 		    1, KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD, &cfg[1]) != 0 ||
 		    keys_config_parse(cfg[1].pt, cfg[1].ptlen, &r->c[1]) != 0) {
-			warnx("place world: slot B's config does not open");
+			warnx("place world: the fallback's config does not "
+			    "open");
 			goto out;
 		}
 	}
@@ -11223,7 +11231,7 @@ cmd_add(int argc, char **argv)
 		if (!opens || (in.store = store_opened(esp, efi, in.user,
 		    in.pass, &dc, &mnt)) != NULL)
 			rc = add_roots(&in, esp, efi);
-		step_end();
+		step_end(rc == 0);
 	}
 	if (rc == 0 && !in.update && !in.open && !in.unlock && !in.points)
 		for (i = 0; in.pkg[i] != NULL; i++)

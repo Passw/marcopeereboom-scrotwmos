@@ -199,7 +199,7 @@ fetch_all(const char *w, const char *sets)
 	char	pub[VMB_PATH], why[512];
 	size_t	i;
 
-	vmb_step(1, VMO_STEPS, "Fetching SHA256.sig");
+	vmb_step("Fetching SHA256.sig");
 	if (vmb_fetch(VMO_MIRROR "/SHA256.sig", vmb_at(p, sizeof(p), sets,
 	    "SHA256.sig")) != 0 || vmb_put(vmb_at(pub, sizeof(pub), w,
 	    "openbsd-80-base.pub"), vmi_openbsd_80_base_pub,
@@ -211,7 +211,7 @@ fetch_all(const char *w, const char *sets)
 	}
 	for (i = 0; i < VMO_NFILES; i++) {
 		(void)snprintf(why, sizeof(why), "Fetching %s", vmo_files[i]);
-		vmb_step(2 + (int)i, VMO_STEPS, why);
+		vmb_step(why);
 		(void)snprintf(url, sizeof(url), VMO_MIRROR "/%s",
 		    vmo_files[i]);
 		if (vmb_fetch(url, vmb_at(p, sizeof(p), sets,
@@ -631,7 +631,7 @@ work(const void *arg, const char *w, const char *self)
 	if (mkdirs(vmb_at(sets, sizeof(sets), w, "www/" VMO_SETS)) != 0 ||
 	    fetch_all(w, sets) != 0 || www(w, sets) != 0)
 		return (1);
-	vmb_step(2 + VMO_NFILES, VMO_STEPS, "Making install.iso");
+	vmb_step("Making install.iso");
 	if (iso(w, sets) != 0)
 		return (1);
 	vmb_at(p, sizeof(p), w, "disk.qcow2");
@@ -641,11 +641,11 @@ work(const void *arg, const char *w, const char *self)
 	if (tool("cp (vars)", cp) != 0 || chmod(p, 0600) != 0)
 		return (1);
 	(void)snprintf(why, sizeof(why), "Installing %s", VMO_NAME);
-	vmb_step(3 + VMO_NFILES, VMO_STEPS, why);
+	vmb_step(why);
 	if (install(fw, w, self) != 0)
 		return (1);
 	(void)snprintf(why, sizeof(why), "Preparing %s", VMO_NAME);
-	vmb_step(4 + VMO_NFILES, VMO_STEPS, why);
+	vmb_step(why);
 	return (prep(fw, w) != 0);
 }
 

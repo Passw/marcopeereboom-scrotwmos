@@ -232,14 +232,26 @@ run_cmd(const struct step *s, char *const envp[])
 			return (-1);
 		}
 	}
+	/*
+	 * How it ended, to the log with a step's line open on the screen
+	 * (the step's "failed" says it there), else said.
+	 */
 	if (WIFEXITED(status)) {
 		cmd_exit = WEXITSTATUS(status);
 		if (WEXITSTATUS(status) == 0)
 			rc = 0;
+		else if (!s->ignore_fail && step_on() && tool_log >= 0)
+			log_file("%s exited %d\n", s->argv[0],
+			    WEXITSTATUS(status));
 		else if (!s->ignore_fail)	/* plan_execute says that one */
 			warnx("%s exited %d", s->argv[0], WEXITSTATUS(status));
 	} else if (WIFSIGNALED(status)) {
-		warnx("%s killed by signal %d", s->argv[0], WTERMSIG(status));
+		if (step_on() && tool_log >= 0)
+			log_file("%s killed by signal %d\n", s->argv[0],
+			    WTERMSIG(status));
+		else
+			warnx("%s killed by signal %d", s->argv[0],
+			    WTERMSIG(status));
 	}
 	return (rc);
 }
@@ -270,23 +282,42 @@ write_file(const struct step *s)
 }
 
 /*
- * The screen's steps: the one open now, k of n, its words; n 0: none
- * open.  One counter for a plan's headings and a command's own steps.
+ * The screen's steps, as OpenBSD's installer says them: "Doing X..."
+ * left open while X runs, then "done." or "failed: why." on its line.
+ * n 0: no screen open; the one step open now, if any.  One screen for a
+ * plan's headings and a command's own steps.
  */
-static size_t	step_k, step_n;
-static char	step_what[256];
+static size_t	step_n;
+static int	step_open;
+
+/* The open step's line ended: "done.", or "failed" and why. */
+static void
+step_close(int ok, const char *why)
+{
+	if (!step_open)
+		return;
+	step_open = 0;
+	(void)fflush(stdout);
+	if (ok)
+		fprintf(stderr, "done.\n");
+	else if (why == NULL || why[0] == '\0')
+		fprintf(stderr, "failed.\n");
+	else
+		fprintf(stderr, "failed: %s.\n", why);
+}
 
 void
 step_begin(size_t n)
 {
-	step_k = 0;
 	step_n = n;
+	step_open = 0;
 }
 
 void
-step_end(void)
+step_end(int ok)
 {
-	step_k = step_n = 0;
+	step_close(ok, NULL);
+	step_n = 0;
 }
 
 int
@@ -302,11 +333,13 @@ step_next(const char *fmt, ...)
 
 	if (step_n == 0)
 		return;
-	va_start(ap, fmt);
-	(void)vsnprintf(step_what, sizeof(step_what), fmt, ap);
-	va_end(ap);
+	step_close(1, NULL);
 	(void)fflush(stdout);
-	fprintf(stderr, "[%zu/%zu] %s\n", ++step_k, step_n, step_what);
+	va_start(ap, fmt);
+	(void)vfprintf(stderr, fmt, ap);
+	va_end(ap);
+	fprintf(stderr, "... ");
+	step_open = 1;
 }
 
 void
@@ -321,14 +354,10 @@ step_fail(const char *fmt, ...)
 		va_end(ap);
 	}
 	(void)fflush(stdout);
-	if (step_k == 0)
-		warnx("%s", why[0] != '\0' ? why : "failed");
-	else if (why[0] == '\0')
-		fprintf(stderr, "[%zu/%zu] %s: failed\n", step_k, step_n,
-		    step_what);
+	if (step_open)
+		step_close(0, why);
 	else
-		fprintf(stderr, "[%zu/%zu] %s: failed: %s\n", step_k, step_n,
-		    step_what, why);
+		warnx("%s", why[0] != '\0' ? why : "failed");
 }
 
 /* A command's usage: install.h. */
@@ -439,8 +468,8 @@ plan_execute(struct plan *p)
 
 	/*
 	 * A plan whose steps carry headings shows those alone, each on the
-	 * step that starts it, "[k/N]", and a failure on its heading's line
-	 * again; every step's own label goes to the log.  One with none
+	 * step that starts it, "Heading...", and a failure ends its line;
+	 * every step's own label goes to the log.  One with none
 	 * shows each step.  Its steps are a screen of their own, or the
 	 * next of one the caller opened (step_begin: one screen's steps
 	 * across plans).
@@ -495,7 +524,7 @@ plan_execute(struct plan *p)
 	}
 	rc = failed ? -1 : 0;
 	if (own)
-		step_end();
+		step_end(rc == 0);
 	return (rc);
 }
 

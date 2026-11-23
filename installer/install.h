@@ -730,16 +730,18 @@ void	plan_render(const struct plan *plan, FILE *out);
 int	plan_execute(struct plan *plan);
 /*
  * A long command's steps on the screen (stderr, stdout flushed first),
- * one counter: plan_execute's headings and a command's own steps.
- * step_begin opens a screen of n steps, step_end closes it; step_on
- * says whether one is open.  step_next says the next, "[k/n] what",
- * what a verb and its object (nothing with none open); step_fail says
- * the open one again, "[k/n] what: failed: why" (fmt NULL: "failed"
- * alone), or why alone as warnx(3) with none said.  plan_steps: the
- * steps a plan says, its headings or with none every step.
+ * one screen: plan_execute's headings and a command's own steps.
+ * step_begin opens a screen of n steps (0: none); step_end closes it,
+ * its open step's line ended "done." when ok, else "failed."; step_on
+ * says whether one is open.  step_next ends the open step's line
+ * "done." and starts the next, "What... ", what a verb and its object
+ * (nothing with none open); step_fail ends the open step's line
+ * "failed: why." (fmt NULL: "failed." alone), or says why alone as
+ * warnx(3) with none open.  plan_steps: the steps a plan says, its
+ * headings or with none every step.
  */
 void	step_begin(size_t n);
-void	step_end(void);
+void	step_end(int ok);
 int	step_on(void);
 void	step_next(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void	step_fail(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
