@@ -27,7 +27,7 @@
 #	       (a fixed 5 s scan sleep and 2 s polls take 7 s).
 #   no join    never COMPLETED: not joined, after 19 to 24 s -- the
 #	       join's bound, 20 s, as before.
-#   no scan    no results: "networks: none", after 4.5 to 7 s -- the
+#   no scan    no results: "No Wi-Fi network found.", after 4.5 to 7 s -- the
 #	       scan's bound, 5 s, as before.
 #
 # usage: sh test_media_wifi.sh
@@ -105,7 +105,8 @@ leg() {
 	    s|> \"\$TTY\"|>> \"\$OUT\"|g")"
 	LOG=$RUN/log
 	tell() { echo "$*" >> "$OUT"; }
-	say() { echo "$*" >> "$OUT"; }
+	say() { echo "${2-$1}" >> "$OUT"; }
+	show() { echo "$*" >> "$OUT"; }
 	wifi_if() { echo wlan0; }
 	wifi_join' sh "$MEDIA_INIT" > /dev/null 2>&1
 	RC=$?
@@ -122,7 +123,7 @@ else
 fi
 leg 300 never
 if [ "$RC" = 1 ] && [ "$MS" -ge 19000 ] && [ "$MS" -le 24000 ] &&
-    grep -q 'NOT JOINED' "$W/out"; then
+    grep -q 'Not joined: a wrong passphrase' "$W/out"; then
 	pass "no join: not joined after $MS ms, 19 to 24 s"
 else
 	sed 's/^/    /' "$W/out" 2>/dev/null
@@ -130,7 +131,7 @@ else
 fi
 leg never 300
 if [ "$RC" = 1 ] && [ "$MS" -ge 4500 ] && [ "$MS" -le 7000 ] &&
-    grep -q 'networks: none' "$W/out"; then
+    grep -q 'No Wi-Fi network found' "$W/out"; then
 	pass "no scan: no networks after $MS ms, 4.5 to 7 s"
 else
 	sed 's/^/    /' "$W/out" 2>/dev/null

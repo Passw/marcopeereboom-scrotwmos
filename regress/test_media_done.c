@@ -17,19 +17,21 @@
 
 /*
  * test_media_done -- media-init's done_ask(), the question at INSTALL OK
- * and UPDATE OK on metal: Done (reboot/shell/shutdown) [reboot], on a
- * pty.  The functions are taken from the script itself, not copied; the
- * reboot, the power off and the shell are stand-ins that say which ran.
- * Each leg types some bytes before the question (as in a long install)
- * and one answer each time line() waits for its line, then reads what
- * ran.
+ * and UPDATE OK on metal: "Exit to (S)hell, (H)alt or (R)eboot?
+ * [reboot]", on a pty.  The functions are taken from the script itself,
+ * not copied; the reboot, the power off and the shell are stand-ins that
+ * say which ran.  Each leg types some bytes before the question (as in a
+ * long install) and one answer each time line() waits for its line, then
+ * reads what ran.
  *
  * line() leaves the tty sane (echo on) when it waits; the pty starts with
  * the echo off, and the harness turns it off again before each answer, so
  * echo on means line() threw away what came before and waits.
  *
- *   answers   Enter and reboot reboot; shutdown powers off.
- *   shell     shell runs the shell, and the question is asked again.
+ *   answers   Enter, r and reboot reboot; h, halt and shutdown power
+ *	       off.
+ *   shell     s and shell run the shell, and the question is asked
+ *	       again.
  *   again     any other answer asks again.
  *   stale     an Enter or a line typed before the question is thrown
  *	       away: the answer after it counts.
@@ -38,9 +40,9 @@
  * And update_now(), the task update, with this binary as swmtool (run
  * by that name): a password prompt as ask_secret's, Ctrl-C caught,
  * "banana12" taken, any other "wrong password" and asked again.
- *   again     a wrong password, then the right one: UPDATE OK on the
- *	       screen, Done.
- *   ctrl-c    Ctrl-C at the password: STOPPED, a shell, then back to
+ *   again     a wrong password, then the right one: "Update complete."
+ *	       on the screen, and the question.
+ *   ctrl-c    Ctrl-C at the password: "Stopped.", a shell, then back to
  *	       the wizard; swmtool's exit 3, nothing written.
  */
 
@@ -63,7 +65,8 @@
 #include "tally.h"
 
 #define MEDIA_INIT	"../scripts/appliance/media-init"
-#define PROMPT		"Done (reboot/shell/shutdown) [reboot]: "
+#define PROMPT		"Exit to (S)hell, (H)alt or (R)eboot? [reboot] "
+#define PW_PROMPT	"Password? (will not echo) "
 #define WAIT_MS		5000
 #define POLL_NS		5000000L	/* 5 ms */
 #define ANSWERS_MAX	3
@@ -72,7 +75,7 @@ static const char	done_script[] =
     "eval \"$(sed -n '/^line() {/,/^}/p; /^done_ask() {/,/^}/p' \"$1\")\"\n"
     "exec 9>&1\n"
     "tell() { :; }\n"
-    "say() { printf '%s\\n' \"$*\" > \"$TTY\"; }\n"
+    "say() { printf '%s\\n' \"${2-$1}\" > \"$TTY\"; }\n"
     "reboot_now() { echo reboot >&9; exit 0; }\n"
     "off() { echo shutdown >&9; exit 0; }\n"
     "setsid() { echo shell >&9; }\n"
@@ -90,7 +93,7 @@ static const char	update_script[] =
     "NOTHING=3\n"
     "LOG=$RUN/log\n"
     "tell() { :; }\n"
-    "say() { printf '%s\\n' \"$*\" > \"$TTY\"; }\n"
+    "say() { printf '%s\\n' \"${2-$1}\" > \"$TTY\"; }\n"
     "reboot_now() { echo reboot >&9; exit 0; }\n"
     "off() { echo shutdown >&9; exit 0; }\n"
     "setsid() { echo shell >&9; }\n"
@@ -124,7 +127,7 @@ swmtool(void)
 	for (;;) {
 		if (tty)
 			(void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &off);
-		printf("Password: ");
+		printf(PW_PROMPT);
 		(void)fflush(stdout);
 		n = 0;
 		while (!got_int && (c = getchar()) != EOF && c != '\n')
@@ -167,7 +170,7 @@ pw_prompts(const char *scr)
 	const char	*p;
 	size_t		 n = 0;
 
-	for (p = scr; (p = strstr(p, "Password: ")) != NULL; p++)
+	for (p = scr; (p = strstr(p, PW_PROMPT)) != NULL; p++)
 		n++;
 	return (n);
 }
@@ -347,6 +350,11 @@ main(int argc, char **argv)
 		    "shutdown powers off", 1 },
 		{ "", { "shell\r", "\r", NULL }, "shell,reboot",
 		    "shell runs a shell, then asks again", 2 },
+		{ "", { "r\r", NULL }, "reboot", "r reboots", 1 },
+		{ "", { "h\r", NULL }, "shutdown", "h powers off", 1 },
+		{ "", { "halt\r", NULL }, "shutdown", "halt powers off", 1 },
+		{ "", { "s\r", "\r", NULL }, "shell,reboot",
+		    "s runs a shell, then asks again", 2 },
 		{ "", { "bogus\r", "shutdown\r", NULL }, "shutdown",
 		    "any other answer asks again", 2 },
 		{ "\r", { "shutdown\r", NULL }, "shutdown",
@@ -363,7 +371,7 @@ main(int argc, char **argv)
 
 	if (argc > 0 && strcmp(basename(argv[0]), "swmtool") == 0)
 		return (swmtool());
-	tally_plan(26);
+	tally_plan(38);
 	if (access(MEDIA_INIT, R_OK) != 0)
 		err(1, "%s", MEDIA_INIT);
 	printf("=== media-init done_ask(): reboot, shell, shutdown ===\n");
@@ -399,8 +407,8 @@ main(int argc, char **argv)
 	rc = run_done(update_script, "", again, out, sizeof(out), &asked,
 	    &sane);
 	tally_check(rc == 0 && strcmp(out, "reboot") == 0 &&
-	    strstr(last, "UPDATE OK") != NULL,
-	    "wrong password, then right: UPDATE OK on screen, Done "
+	    strstr(last, "Update complete.") != NULL,
+	    "wrong password, then right: Update complete., the exit asked "
 	    "(ran \"%s\")", out);
 	tally_check(rc == 0 && strstr(last, "swmtool: wrong password") !=
 	    NULL && pw_prompts(last) == 2,
@@ -410,9 +418,9 @@ main(int argc, char **argv)
 	tally_check(rc == 0 && strcmp(out, "shell,wizard") == 0,
 	    "Ctrl-C at password: shell, then wizard (ran \"%s\")", out);
 	tally_check(rc == 0 && strstr(last,
-	    "STOPPED: nothing written (exit 3)") != NULL &&
-	    strstr(last, "UPDATE FAILED") == NULL,
-	    "Ctrl-C at password: STOPPED, nothing written");
+	    "Stopped. Nothing was written.") != NULL &&
+	    strstr(last, "Update failed") == NULL,
+	    "Ctrl-C at password: stopped, nothing written");
 	(void)unlink(p);
 	(void)snprintf(p, sizeof(p), "%s/log", dir);
 	(void)unlink(p);
