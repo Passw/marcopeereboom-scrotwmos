@@ -164,7 +164,7 @@ printf '%s\n' \
     "" "" \
     "" \
     "" root marco marco marcob "" host none 16384 "shell,emacs" \
-    "shell,firefox,c-development" "htop mpv" nosuch htop mpv htop "" yes yes \
+    "shell,firefox,c-development" "htop mpv" nosuch htop mpv htop "" y yes \
     ab host vm1 11 3-5 "" "" "" "" "" \
     vm1 vm2 4,6 1-2,6-10 6-7 container none shell mpv "" yes "" \
     "" "" rescue "" "" \
@@ -176,7 +176,7 @@ wizard "$W/dom0.in" "$W/dom0.out" "$W/dom0.plan"
     ! grep -q "The plan is valid\|Not done yet" "$W/dom0.out" &&
     pass "dom0: the wizard writes a plan that validates, says nothing more" ||
     { show "$W/dom0.out"; fail "dom0: the wizard failed (rc $_rc)"; }
-! grep -q "Held GPU" "$W/dom0.out" && ! grep -q "_gpu\[" "$W/dom0.plan" &&
+! grep -q "for this VM?" "$W/dom0.out" && ! grep -q "_gpu\[" "$W/dom0.plan" &&
     pass "dom0: no GPU past the display GPU: no question, no line" ||
     fail "dom0: a held GPU asked of a box with none"
 # <dir> <vendor>: a box of an Intel display GPU and a second GPU.
@@ -204,8 +204,8 @@ printf '%s\n' \
     "" > "$W/gpu.in"
 gpu_box "$W/nv" 0x10de
 GPUS="$W/nv" wizard "$W/gpu.in" "$W/nv.out" "$W/nv.plan"
-[ "$_rc" = 0 ] && [ "$(grep -o 'Held GPU' "$W/nv.out" | wc -l)" = 2 ] &&
-    grep -q "Held GPU 0000:01:00.0 10de:1234 (none/graphics/compute) \[graphics\]: " \
+[ "$_rc" = 0 ] && [ "$(grep -o 'for this VM?' "$W/nv.out" | wc -l)" = 2 ] &&
+    grep -q "GPU 0000:01:00.0 10de:1234 for this VM? (none, graphics or compute) \[graphics\] " \
     "$W/nv.out" &&
     grep -qx "world_session_gpu\[vm1\]	= graphics" "$W/nv.plan" &&
     grep -qx "world_session_packages\[vm1\]	= shell,firefox,nvidia" \
@@ -248,7 +248,7 @@ dev_fn() {	# <dir> <addr> <class> <vendor> <device> <group>
 dev_fn "$W/disp" 0000:00:02.0 0x030000 0x8086 0x7d55 1
 echo 1 > "$W/disp/bus/pci/devices/0000:00:02.0/boot_vga"
 GPUS="$W/disp" wizard "$W/noheld.in" "$W/disp.out" "$W/disp.plan"
-[ "$_rc" = 0 ] && ! grep -q "Held" "$W/disp.out" &&
+[ "$_rc" = 0 ] && ! grep -q "for this VM" "$W/disp.out" &&
     ! grep -q "_gpu\[" "$W/disp.plan" &&
     pass "a display GPU alone: no held GPU asked, no line" ||
     { show "$W/disp.out"; fail "a display GPU alone: a held GPU asked"; }
@@ -258,7 +258,7 @@ cp -R "$W/disp" "$W/nuc"
 dev_fn "$W/nuc" 0000:00:0b.0 0x120000 0x8086 0x7d1d 2
 dev_fn "$W/nuc" 0000:57:00.0 0x020000 0x8086 0x125c 3
 GPUS="$W/nuc" wizard "$W/noheld.in" "$W/nuc.out" "$W/nuc.plan"
-[ "$_rc" = 0 ] && ! grep -q "Held" "$W/nuc.out" &&
+[ "$_rc" = 0 ] && ! grep -q "for this VM" "$W/nuc.out" &&
     ! grep -q "_gpu\[" "$W/nuc.plan" &&
     pass "a NUC: an NPU and a NIC are no held GPU, none asked" ||
     { show "$W/nuc.out"; fail "a NUC: a held GPU asked"; }
@@ -298,8 +298,8 @@ _sha=$(cat "$W/devs.sha")
 { cat "$W/noheld.in"; printf '%s\n' "" "" "" "" "" ""; } > "$W/devs.in"
 GPUS="$W/devs" wizard "$W/devs.in" "$W/devs.out" "$W/devs.plan"
 [ "$_rc" = 0 ] &&
-    [ "$(grep -c 'Network card ' "$W/devs.out")" = 1 ] &&
-    grep -q "Network card 0000:59:00.0 Intel Corporation Ethernet Controller I225-V: allow (yes/no) \[yes\]: " \
+    [ "$(grep -c 'Allow network card ' "$W/devs.out")" = 1 ] &&
+    grep -q "Allow network card 0000:59:00.0 Intel Corporation Ethernet Controller I225-V? \[yes\] " \
     "$W/devs.out" &&
     grep -qx "nic_allow\[0000:59:00.0\]	= 8086:15f3:8086:0000" \
     "$W/devs.plan" &&
@@ -308,9 +308,9 @@ GPUS="$W/devs" wizard "$W/devs.in" "$W/devs.out" "$W/devs.plan"
     { show "$W/devs.out"; cat "$W/devs.plan"; fail "install: the cards asked wrong"; }
 [ "$_rc" = 0 ] &&
     [ "$(grep -o 'ROM 0000:' "$W/devs.out" | wc -l)" = 2 ] &&
-    grep -q "ROM 0000:59:00.0 $(echo "$_sha" | cut -c1-8) Intel Corporation Ethernet Controller I225-V: approve (yes/no) \[yes\]: " \
+    grep -q "Approve ROM 0000:59:00.0 $(echo "$_sha" | cut -c1-8) Intel Corporation Ethernet Controller I225-V? \[yes\] " \
     "$W/devs.out" &&
-    grep -q "ROM 0000:02:00.0 [0-9a-f]\{8\} 10ec:8168: approve " "$W/devs.out" &&
+    grep -q "Approve ROM 0000:02:00.0 [0-9a-f]\{8\} 10ec:8168? " "$W/devs.out" &&
     ! grep -q "ROM 0000:5a:00.0" "$W/devs.out" &&
     grep -qx "rom_approve\[0000:59:00.0\]	= $_sha" "$W/devs.plan" &&
     grep -q "^rom_approve\[0000:02:00.0\]	= [0-9a-f]\{64\}$" \
@@ -329,25 +329,25 @@ GPUS="$W/devs" wizard "$W/devno.in" "$W/devno.out" "$W/devno.plan"
 printf '8086  Intel\033[2J Corp\n\t15f3  I225-V\n' > "$W/esc.ids"
 IDS="$W/esc.ids" GPUS="$W/devs" wizard "$W/devs.in" "$W/devesc.out" "$W/devesc.plan"
 [ "$_rc" = 0 ] && ! grep -q "$(printf '\033')" "$W/devesc.out" &&
-    grep -q "Network card 0000:59:00.0 Intel?\[2J Corp I225-V: allow " \
+    grep -q "Allow network card 0000:59:00.0 Intel?\[2J Corp I225-V? " \
     "$W/devesc.out" &&
     pass "install: a control byte in a name shown as ?" ||
     { show "$W/devesc.out"; fail "install: a name's control byte on the screen"; }
 IDS="$W/none.ids" GPUS="$W/devs" wizard "$W/devs.in" "$W/devnone.out" "$W/devnone.plan"
 [ "$_rc" = 0 ] &&
-    grep -q "Network card 0000:59:00.0 8086:15f3: allow " "$W/devnone.out" &&
-    grep -q "ROM 0000:59:00.0 [0-9a-f]\{8\} 8086:15f3: approve " \
+    grep -q "Allow network card 0000:59:00.0 8086:15f3? " "$W/devnone.out" &&
+    grep -q "Approve ROM 0000:59:00.0 [0-9a-f]\{8\} 8086:15f3? " \
     "$W/devnone.out" &&
     pass "install: no pci.ids: each card by its ids" ||
     { show "$W/devnone.out"; fail "install: no pci.ids, no ids shown"; }
 # No identity: no card asked (no record binds it); off the media, none.
 rm "$W/devs/class/dmi/id/product_uuid"
 GPUS="$W/devs" wizard "$W/devs.in" "$W/devid.out" "$W/devid.plan"
-[ "$_rc" = 0 ] && ! grep -q "Network card" "$W/devid.out" &&
+[ "$_rc" = 0 ] && ! grep -q "network card" "$W/devid.out" &&
     ! grep -q "^nic_allow" "$W/devid.plan" &&
     pass "install: a box with no identity is asked no card" ||
     { show "$W/devid.out"; fail "install: a card asked with no identity"; }
-! grep -q "Network (none\|Network: \|static" "$W/dom0.out" &&
+! grep -q "Network? (none\|Network: \|static" "$W/dom0.out" &&
     ! grep -q "^network\|^address\|^gateway\|^dns" "$W/dom0.plan" &&
     pass "dom0: no network asked or said: the install type gives it" ||
     { show "$W/dom0.out"; fail "dom0: a network was asked or written"; }
@@ -384,7 +384,7 @@ grep -q "'htop mpv': given, past 32, or not letters" "$W/dom0.out" &&
     "$W/dom0.out" &&
     grep -qx "world\[orchid\]	= decoy" "$W/dom0.plan" &&
     grep -qx "world_isolation\[orchid\]	= vm" "$W/dom0.plan" &&
-    grep -qx "DECOY: keep plan private" "$W/dom0.out" &&
+    grep -qx "These answers name the decoy: keep them private." "$W/dom0.out" &&
     pass "dom0: a decoy has no default name, is a VM, and the plan is marked private" ||
     fail "dom0: the decoy is wrong"
 grep -qx "world\[ab\]	= ab" "$W/dom0.plan" &&
@@ -400,9 +400,9 @@ grep -qx "world\[ab\]	= ab" "$W/dom0.plan" &&
 # decoy VM nothing, nothing said; rescue none.
 _say="guest: the internet only; lan: the LAN only; full: both; none: no"
 _say="$_say network."
-grep -q "Network (guest/lan/full/none) \[guest\]" "$W/dom0.out" &&
+grep -q "Network? (guest, lan, full or none) \[guest\]" "$W/dom0.out" &&
     ! grep -qF "$_say" "$W/dom0.out" &&
-    grep -q "'host': not guest/lan/full/none$" "$W/dom0.out" &&
+    grep -q "'host': not guest, lan, full or none$" "$W/dom0.out" &&
     grep -qx "world_net\[ab\]	= none" "$W/dom0.plan" &&
     ! grep -q "^Language\|^world_lang" "$W/dom0.out" "$W/dom0.plan" &&
     grep -qx "world_pids_max\[ab\]	= 16384" "$W/dom0.plan" &&
@@ -416,11 +416,11 @@ grep -q "Network (guest/lan/full/none) \[guest\]" "$W/dom0.out" &&
 # An A/B world's VM sessions: a world's name, host or a session's name asked
 # again, bad or taken workspaces, or the world's last, asked again, the
 # network a VM's.
-grep -q "Session for ab \[none\]: " "$W/dom0.out" &&
+grep -q "Another session in ab? (name, empty when done) " "$W/dom0.out" &&
     grep -q "'ab': taken, host" "$W/dom0.out" &&
     grep -q "'host': taken, host" "$W/dom0.out" &&
     grep -q "'vm1': taken, host" "$W/dom0.out" &&
-    grep -q "Workspaces (3-5, 4,6): '11': not 1-10, each once" \
+    grep -q "Workspaces? (e.g. 3-5 or 4,6) '11': not 1-10, each once" \
     "$W/dom0.out" &&
     grep -q "'4,6': taken, or none left for ab" "$W/dom0.out" &&
     grep -q "'1-2,6-10': taken, or none left for ab" "$W/dom0.out" &&
@@ -440,9 +440,9 @@ grep -q "Session for ab \[none\]: " "$W/dom0.out" &&
     [ "$(grep -c '^world_session' "$W/dom0.plan")" = 14 ] &&
     pass "dom0: an A/B world takes sessions, workspaces, net and packages" ||
     { show "$W/dom0.out"; fail "dom0: the VM sessions are wrong"; }
-[ "$(grep -o "Session for ab" "$W/dom0.out" | wc -l)" = 6 ] &&
-    [ "$(grep -o "Session for" "$W/dom0.out" | wc -l)" = 6 ] &&
-    ! grep -q "Session for \(rescue\|orchid\)" "$W/dom0.out" &&
+[ "$(grep -o "Another session in ab" "$W/dom0.out" | wc -l)" = 6 ] &&
+    [ "$(grep -o "Another session in" "$W/dom0.out" | wc -l)" = 6 ] &&
+    ! grep -q "Another session in \(rescue\|orchid\)" "$W/dom0.out" &&
     pass "dom0: VM sessions are asked of an A/B world, not decoy or rescue" ||
     { show "$W/dom0.out"; fail "dom0: VM sessions asked of the wrong worlds"; }
 ! grep -q "^encrypt\|^packages\|^user\|^password" "$W/dom0.plan" &&
@@ -450,7 +450,7 @@ grep -q "Session for ab \[none\]: " "$W/dom0.out" &&
     fail "dom0: the plan carries byol keys"
 [ "$(stat -c %a "$W/dom0.plan")" = 600 ] &&
     pass "dom0: the plan is 0600" || fail "dom0: the plan is not 0600"
-! grep -q "Install (" "$W/dom0.out" &&
+! grep -q "Install? (" "$W/dom0.out" &&
     grep -qx "base           = dom0" "$W/dom0.plan" &&
     pass "the install media: the base given (-B), not asked again" ||
     { show "$W/dom0.out"; fail "the media asked the base, or laid another"; }
@@ -463,7 +463,7 @@ _rc=$?
     { show "$W/badb.out"; fail "-B took a base that is none (rc $_rc)"; }
 grep -qx "keyboard       = de" "$W/dom0.plan" &&
     grep -qx "timezone       = UTC" "$W/dom0.plan" &&
-    ! grep -q "Keyboard layout\|Timezone" "$W/dom0.out" &&
+    ! grep -q "Keyboard layout\|timezone are you in" "$W/dom0.out" &&
     pass "dom0: the keyboard and the base given, not asked; timezone UTC" ||
     { show "$W/dom0.out"; fail "dom0: the keyboard or timezone is wrong"; }
 MEDIA_KBD=xx
@@ -571,8 +571,10 @@ awk '{ print } $0 == "no" && ++n == 2 { print "yes" }' "$W/byol.in" \
     > "$W/tbyol.in"
 GPUS="$W/tpmsys" wizard "$W/tbyol.in" "$W/tbyol.out" "$W/tbyol.plan"
 [ "$_rc" = 0 ] && grep -qx "tpm            = yes" "$W/tbyol.plan" &&
-    grep -q "TPM boot; yes: TPM alone, password: TPM and password \
-(no/yes/password) \[no\]: " "$W/tbyol.out" &&
+    grep -q "yes: the TPM alone; password: the TPM and the password." \
+    "$W/tbyol.out" &&
+    grep -q "Unlock by the TPM at boot? (no, yes or password) \[no\] " \
+    "$W/tbyol.out" &&
     ! grep -q "This box has a TPM" "$W/tbyol.out" &&
     pass "byol: a box with a TPM is asked, yes written" ||
     { show "$W/tbyol.out"; fail "byol: the TPM question is wrong"; }
@@ -671,7 +673,7 @@ wizard "$W/dom0r.in" "$W/dom0r.out" "$W/dom0r.plan"
     "$W/dom0r.plan" &&
     pass "dom0: the advanced repo defaults to the glibc mirror (worlds)" ||
     { show "$W/dom0r.plan"; fail "dom0: the advanced repo default is wrong"; }
-grep -q "Swap random fill (no/yes) \[yes\]: " "$W/dom0r.out" &&
+grep -q "Fill the swap with random data? \[yes\] " "$W/dom0r.out" &&
     ! grep -q "earlier system" "$W/dom0r.out" &&
     grep -qx "swap_fill      = no" "$W/dom0r.plan" &&
     pass "dom0: advanced asks the fill, no prose, writes it" ||
@@ -696,16 +698,16 @@ printf '%s\n' "" "" yes "" 7 none "" "" a b "" "" "" "" "" "" "" done \
     > "$W/dom0n.in"
 wizard "$W/dom0n.in" "$W/dom0n.out" "$W/dom0n.plan"
 [ "$_rc" = 0 ] && grep -qx "swap           = none" "$W/dom0n.plan" &&
-    [ "$(grep -o "Swap (auto" "$W/dom0n.out" | wc -l)" -ge 2 ] &&
+    [ "$(grep -o "Swap size? (auto" "$W/dom0n.out" | wc -l)" -ge 2 ] &&
     pass "dom0: a bad swap size is asked again" ||
     { show "$W/dom0n.out"; fail "dom0: a bad swap size was taken"; }
-! grep -q "Swap random fill" "$W/dom0n.out" &&
+! grep -q "Fill the swap with random data" "$W/dom0n.out" &&
     ! grep -q swap_fill "$W/dom0n.plan" &&
     pass "dom0: swap none asks no fill" ||
     { show "$W/dom0n.out"; fail "dom0: swap none still asked the fill"; }
-! grep -q "Swap random fill" "$W/dom0.out" "$W/bs.out" &&
+! grep -q "Fill the swap with random data" "$W/dom0.out" "$W/bs.out" &&
     ! grep -q swap_fill "$W/dom0.plan" "$W/bs.plan" &&
-    grep -q "Swap random fill (no/yes) \[yes\]: " \
+    grep -q "Fill the swap with random data? \[yes\] " \
     "$W/byol.out" &&
     pass "swap_fill is not asked without advanced; a byol's is, as a dom0's" ||
     fail "swap_fill asked without advanced, or not of a byol"
@@ -750,10 +752,10 @@ ln -s ../../sdz "$W/dev1/disk/by-id/ata-Fixture_Disk_SZ"
 printf '%s\n' "" "" yes "" "" "" "" "" a b "" "" "" "" "" "" "" done \
     sdz sdx sdm sdv sdu > "$W/bk.in"
 SYS="$W/bsys" DEVROOT="$W/dev" wizard "$W/bk.in" "$W/bk.out" "$W/bk.plan"
-[ "$_rc" = 0 ] && grep -q "Backup disk (none/sdu) \[none\]: " "$W/bk.out" &&
+[ "$_rc" = 0 ] && grep -q "Backup disk? (sdu or none) \[none\] " "$W/bk.out" &&
     grep -q "'sdz': install disk" "$W/bk.out" &&
     grep -q "'sdx': not USB" "$W/bk.out" &&
-    grep -q "'sdm': THIS STICK" "$W/bk.out" &&
+    grep -q "'sdm': the install stick" "$W/bk.out" &&
     grep -q "'sdv': no by-id name" "$W/bk.out" &&
     grep -qx "backup_disk    = /dev/disk/by-id/usb-WD_Elements_SU-0:0" \
     "$W/bk.plan" &&
@@ -764,7 +766,7 @@ SYS="$W/bsys" DEVROOT="$W/dev" wizard "$W/bk.in" "$W/bk.out" "$W/bk.plan"
 printf '%s\n' "" "" yes "" "" "" "" "" a b "" "" "" "" "" "" "" done "" \
     > "$W/bkn.in"
 SYS="$W/bsys" DEVROOT="$W/dev" wizard "$W/bkn.in" "$W/bkn.out" "$W/bkn.plan"
-[ "$_rc" = 0 ] && grep -q "Backup disk (none/" "$W/bkn.out" &&
+[ "$_rc" = 0 ] && grep -q "Backup disk? (" "$W/bkn.out" &&
     ! grep -q backup_disk "$W/bkn.plan" &&
     pass "dom0: backup disk none by default, no key" ||
     { show "$W/bkn.out"; fail "dom0: backup disk none wrote a key"; }
@@ -785,7 +787,7 @@ MEDIA_BASE=byol
 SYS="$W/bsys" DEVROOT="$W/dev" wizard "$W/mbyol.in" "$W/bkb.out" \
     "$W/bkb.plan"
 MEDIA_BASE=
-[ "$_rc" = 0 ] && grep -q "Swap (auto" "$W/bkb.out" &&
+[ "$_rc" = 0 ] && grep -q "Swap size? (auto" "$W/bkb.out" &&
     ! grep -q "Backup disk" "$W/bkb.out" &&
     ! grep -q backup_disk "$W/bkb.plan" &&
     pass "byol: advanced asks no backup disk" ||
@@ -819,12 +821,12 @@ sed '3s/^$/sdx/' "$W/byol.in" > "$W/sdx.in"
 off_media
 wizard "$W/sdx.in" "$W/sdx.out" "$W/sdx.plan"
 on_media
-[ "$_rc" = 0 ] && grep -q "sdx .*\[has data\]" "$W/sdx.out" &&
+[ "$_rc" = 0 ] && grep -q "sdx .*has data" "$W/sdx.out" &&
     ! grep -q "holds data\|--force" "$W/sdx.out" &&
     grep -qx "disk           = /dev/sdx" "$W/sdx.plan" &&
     pass "a disk with data, typed, is taken; the list says it, no more" ||
     { show "$W/sdx.out"; fail "a disk with data: wrong words or not taken"; }
-grep -q "^Disk to wipe \[sdz\]: " "$W/byol.out" &&
+grep -q "^Which disk to install on? (all its data is erased) \[sdz\] " "$W/byol.out" &&
     pass "the disk prompt says it is wiped, the blank disk the default" ||
     { show "$W/byol.out"; fail "the disk prompt is wrong"; }
 # On the media, which runs the install itself: taken, no more said.
@@ -845,7 +847,7 @@ wizard "$W/box.in" "$W/box.out" "$W/box.plan"
 on_media
 _head="swmtool plan: $W/box.plan"
 [ "$_rc" = 0 ] && [ "$(sed -n 1p "$W/box.out")" = "$_head" ] &&
-    grep -q "^Install (dom0" "$W/box.out" &&
+    grep -q "^Install? (dom0" "$W/box.out" &&
     grep -qx "base           = dom0" "$W/box.plan" &&
     grep -q "'xx': unknown layout" "$W/box.out" &&
     grep -qx "keyboard       = de" "$W/box.plan" &&
@@ -892,7 +894,7 @@ printf '%s\n' sdy "" "" "" a b "" "" "" "" "" "" "" done > "$W/std.in"
 wizard "$W/std.in" "$W/std.out"
 sed -n '/^# ---- plan ----$/,$p' "$W/std.out" > "$W/std.plan"
 [ "$_rc" = 0 ] && grep -qx "world_users\[ab\]	= a,b" "$W/std.plan" &&
-    ! sed -n '/^# ---- plan ----$/,$p' "$W/std.out" | grep -q '\]: ' &&
+    ! sed -n '/^# ---- plan ----$/,$p' "$W/std.out" | grep -q '? ' &&
     ! sed -n '1,/^# ---- plan ----$/p' "$W/std.out" |
     grep -q '^world' &&
     pass "stdout: the plan comes whole, after every question" ||
@@ -914,11 +916,11 @@ grep -qx "disk           = /dev/sdy" "$W/std.plan" &&
 } > "$W/cap.in"
 wizard "$W/cap.in" "$W/cap.out" "$W/cap.plan"
 [ "$_rc" = 0 ] && [ "$(grep -c '^world\[' "$W/cap.plan")" = 8 ] &&
-    [ "$(grep -o 'Next world' "$W/cap.out" | wc -l)" = 7 ] &&
+    [ "$(grep -o 'Add a world?' "$W/cap.out" | wc -l)" = 7 ] &&
     grep -q "'ab': taken, host" "$W/cap.out" &&
     pass "the worlds stop at eight; a name given twice is asked again" ||
     { tail -5 "$W/cap.out"; fail "the world cap does not hold"; }
-[ "$(grep -o 'Session for w1' "$W/cap.out" | wc -l)" = 4 ] &&
+[ "$(grep -o 'Another session in w1' "$W/cap.out" | wc -l)" = 4 ] &&
     [ "$(grep -c '^world_session\[' "$W/cap.plan")" = 4 ] &&
     grep -qx "world_session_ws\[s4\]	= 4" "$W/cap.plan" &&
     pass "a world's VM sessions stop at four" ||
@@ -926,11 +928,11 @@ wizard "$W/cap.in" "$W/cap.out" "$W/cap.plan"
 # Each A/B world's share its own: enabled or not, then each session asked
 # to join, its own first, no by default; not enabled, none asked to join;
 # no share between worlds asked.
-[ "$(grep -o 'Share between sessions (no/yes) \[no\]' \
+[ "$(grep -o 'Share /share between sessions? \[no\]' \
     "$W/cap.out" | wc -l)" = 8 ] &&
-    [ "$(grep -o '\(ab\|w1\) in share (no/yes) \[no\]' \
+    [ "$(grep -o 'Put \(ab\|w1\) in the share? \[no\]' \
     "$W/cap.out" | wc -l)" = 2 ] &&
-    [ "$(grep -o 's[1-4] in share (no/yes) \[no\]' \
+    [ "$(grep -o 'Put s[1-4] in the share? \[no\]' \
     "$W/cap.out" | wc -l)" = 4 ] &&
     grep -qx "world_share\[ab\]	= yes" "$W/cap.plan" &&
     grep -qx "world_share\[w1\]	= no" "$W/cap.plan" &&
@@ -942,7 +944,7 @@ wizard "$W/cap.in" "$W/cap.out" "$W/cap.plan"
     grep -qx "world_session_share\[vm2\]	= yes" "$W/dom0.plan" &&
     ! grep -q "^world_share\[\(rescue\|orchid\)\]" "$W/dom0.plan" &&
     ! grep -q "Worlds that share\|^share" "$W/cap.out" "$W/cap.plan" &&
-    pass "share: each session asked, its world's own first, no by default" ||
+    pass "share: each session asked, its world's own first, no by default, y for yes" ||
     { tail -8 "$W/cap.out"; fail "share: asked wrong, or not written"; }
 
 tally_done

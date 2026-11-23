@@ -193,12 +193,13 @@ ask_passphrase(const char *user, const char *hash, const char *kbd)
 	if (hash == NULL)
 		return (appliance_ask_password(user, kbd));
 	for (;;) {
-		(void)snprintf(prompt, sizeof(prompt), "Password for %s", user);
+		(void)snprintf(prompt, sizeof(prompt),
+		    "Password for %s? (will not echo)", user);
 		if ((p = ask_secret(prompt)) == NULL)
 			return (NULL);
 		if (pass_is_hash(p, hash))
 			return (p);
-		fprintf(stderr, "PASSWORD: not plan's\n");
+		fprintf(stderr, "Not the password the answers hold.\n");
 		explicit_bzero(p, strlen(p));
 		free(p);
 	}
@@ -299,7 +300,8 @@ restore_secrets(const struct install_answer *ans, const char *file,
 			err(1, "strndup");
 		appliance_passfile_free(buf);
 	} else if (!batch && isatty(STDIN_FILENO))
-		pass = ask_secret("The place's password");
+		pass = ask_secret("Password of the backup place? (will not "
+		    "echo)");
 	if (pass == NULL || pass[0] == '\0')
 		warnx("restore: no place password (--place-passwords, or at "
 		    "terminal)");
@@ -833,8 +835,9 @@ cmd_install(int argc, char **argv)
 				warnx("byol: no user");
 				goto out;
 			}
-			if ((ans.user = ask_valid("Login user", "swm", "user",
-			    0, "reserved, or not [a-z][a-z0-9_-]")) == NULL)
+			if ((ans.user = ask_valid("Login username?", "swm",
+			    "user", 0, "reserved, or not [a-z][a-z0-9_-]")) ==
+			    NULL)
 				goto out;
 		}
 		/* None handed in: asked at the terminal (the media's). */

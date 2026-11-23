@@ -1072,15 +1072,15 @@ ns_sh(const char *cmd, const char *src, const char *on, const char *type,
 }
 
 /*
- * Line i of tty_leg arg asked for in out: its prompt seen, a ": " each, a
- * "(empty: " hint none; a Ctrl-C's once intr_at is out intr_n times.
+ * Line i of tty_leg arg asked for in out: its prompt seen, a "? " each
+ * (the question's mark); a Ctrl-C's once intr_at is out intr_n times.
  */
 static int
 tty_asked(const char *out, size_t i, void *arg)
 {
 	const struct tty_leg	*t = arg;
 
-	if (count_of(out, ": ") - count_of(out, "(empty: ") < i + 1)
+	if (count_of(out, "? ") < i + 1)
 		return (0);
 	return (strcmp(t->typed[i], E2E_TTY_INTR) != 0 || t->intr_at == NULL ||
 	    count_of(out, t->intr_at) >= t->intr_n);
@@ -1206,8 +1206,8 @@ tty_pass_until(void *arg)
 	size_t	 len;
 	int	 r;
 
-	r = upgrade_pass_until(ask_secret, "Password", pass_is, arg, &pass,
-	    &len);
+	r = upgrade_pass_until(ask_secret, "Password? (will not echo)",
+	    pass_is, arg, &pass, &len);
 	if (r == 0 && strcmp(pass, arg) != 0)
 		r = 4;
 	return (r < 0 ? 1 : r);
@@ -3376,7 +3376,7 @@ passwd_on_install(char *espdev, const char *efi, const char *mnt)
 	puts_to(pf, lines, 0600);
 	rc = run_log("lpw1", NULL, NULL, pv);
 	ok = ok && rc != 0 && logged("lpw1", "new password: 1-") &&
-	    !logged_quiet("lpw1", "WEAK PASSWORD");
+	    !logged_quiet("lpw1", "Weak password");
 	(void)snprintf(lines, sizeof(lines), "%s %s\n%s a-new-one-42\n",
 	    users[0], passes[0], users[0]);
 	puts_to(pf, lines, 0600);
@@ -4980,7 +4980,7 @@ add_on_install(const char *espdev, const char *efi, const char *dev,
 	    logged("lu2", "[2/2] Updating root") &&
 	    !logged_quiet("lu2", "xbps: done") &&
 	    !logged_quiet("lu2", "rescue repo and kernels") &&
-	    !logged_quiet("lu2", "NOTE: rescue") &&
+	    !logged_quiet("lu2", "The rescue and decoy worlds") &&
 	    root_holds(smnt, wm[1], roots[2], APPLIANCE_REPO_DIR "/"
 	    APPLIANCE_REPO_NAME "/x86_64-repodata", got, sizeof(got)) &&
 	    strcmp(got, "the test repo\n") == 0 &&
@@ -6841,10 +6841,10 @@ share_wizard_legs(void)
 	TEST("swmtool share refused: decoy, rescue, in, out, none, wrong");
 	ok = ok && sw_refused("lsw3", p, esp, store, &s4, "decoy decoy123\n"
 	    "rescue rescue12\n", "join", "decoy", "decoy",
-	    "slots A, B: not one world") &&
+	    "the two usernames open different worlds") &&
 	    sw_refused("lsw4", p, esp, store, &s4, "rescue rescue12\n"
 	    "decoy decoy123\n", "join", "rescue", "rescue",
-	    "slots A, B: not one world") &&
+	    "the two usernames open different worlds") &&
 	    sw_refused("lsw5", p, esp, store, &s4, "ann apple123\n"
 	    "annb grape123\n", "join", "ann", "work",
 	    "share: work: in share already") &&
@@ -6853,10 +6853,10 @@ share_wizard_legs(void)
 	    "share: ab: not in share") &&
 	    sw_refused("lsw7", p, esp, store, &s4, "lee melon123\n"
 	    "marcob cherry12\n", "join", "lee", "lab",
-	    "slots A, B: not one world") &&
+	    "the two usernames open different worlds") &&
 	    sw_refused("lsw8", p, esp, store, &s4, "marco banana13\n"
 	    "marcob cherry12\n", "join", "marco", "ab",
-	    "slot A: wrong username or password") &&
+	    "wrong username or password") &&
 	    sw_refused("lsw9", p, esp, store, &s4, "ann apple123\n"
 	    "marcob cherry12\n", "part", "marco", "ab",
 	    "no \"username password\" line of slot A") &&
@@ -7614,8 +7614,8 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		uv[4] = (char *)users[0];
 		uv[5] = NULL;
 		ok = script_run("lu5", "ftp://nope\n\n", NULL, uv) == 1 &&
-		    logged("lu5", "Package repository [" INSTALL_REPO_DEFAULT
-		    "]: ") && logged("lu5", "'ftp://nope': not https URL") &&
+		    logged("lu5", "Package repository? [" INSTALL_REPO_DEFAULT
+		    "] ") && logged("lu5", "'ftp://nope': not https URL") &&
 		    !logged_quiet("lu5", "swmtool: repo:") &&
 		    logged("lu5", "no terminal to ask on");
 		ok = ok && script_run("lu6", "https://mirror.lan/current\n",
@@ -7721,7 +7721,8 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		ok = ok && run_log("lu9", NULL, NULL, uv) != 0 &&
 		    logged("lu9", "update: swmdata open already") &&
 		    !logged_quiet("lu9", "] Writing ") &&
-		    !logged_quiet("lu9", "NOTE: rescue") && no_mappers();
+		    !logged_quiet("lu9", "The rescue and decoy worlds") &&
+		    no_mappers();
 		(void)unsetenv("SWM_SWMDATA");
 	}
 	if (ok && !mounted_under(efi))
@@ -8593,17 +8594,17 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	upv[8] = rel;
 	upv[9] = NULL;
 	ok = run_log("lunb", NULL, "fill", upv) != 0 &&
-	    logged("lunb", "slot B: wrong username or password") &&
+	    logged("lunb", "wrong fallback username or password") &&
 	    !logged_quiet("lunb", "Unlocking swmdata") &&
-	    !logged_quiet("lunb", "NOTE: rescue") &&
+	    !logged_quiet("lunb", "The rescue and decoy worlds") &&
 	    lstat(unode, &sb) != 0 && !mounted_under(top);
 	puts_to(pf, "marco banana12\nmarcob cherry12\n", 0600);
 	ok = ok && run_log("lunu", NULL, "fill", upv) == 0 &&
 	    logged("lunu", "[4/5] Updating VM kernels\n[5/5] Updating root") &&
 	    !logged_quiet("lunu", "swmdata: closed") &&
-	    logged("lunu", "NOTE: rescue and decoy not updated\n"
-	    "NOTE: update each: swmtool update, its username as slot A, "
-	    "slot B empty\n") &&
+	    logged("lunu", "The rescue and decoy worlds are not updated.\n"
+	    "To update each, run the update again with its username, and "
+	    "no fallback username.\n") &&
 	    lstat(unode, &sb) != 0 && !mounted_under(top);
 	at("lunu", p, sizeof(p));
 	lg = slurp(p, &len);
@@ -8615,7 +8616,7 @@ unlock_leg(char *espdev, const char *efi, const char *dev)
 	puts_to(pf, "marco banana12\n", 0600);
 	ok = ok && run_log("lun1", NULL, "fill", upv) == 0 &&
 	    logged("lun1", "[4/4] Updating root") &&
-	    !logged_quiet("lun1", "NOTE: rescue") &&
+	    !logged_quiet("lun1", "The rescue and decoy worlds") &&
 	    lstat(unode, &sb) != 0 && !mounted_under(top);
 	puts_to(pf, "marco banana12\nmarcob cherry12\n", 0600);
 	/* session, as after an update on the stick: no unlock first. */
@@ -10666,7 +10667,7 @@ lay_down(struct built *b)
 	pw.file = "pwshort";
 	ok = caught(pw_read, &pw, buf, sizeof(buf)) == 0 &&
 	    strcmp(b->app.world[0].slot[0].pass, "b") == 0 &&
-	    count_of(buf, "WEAK PASSWORD: under 12 characters\n") == 3 &&
+	    count_of(buf, "Weak password: under 12 characters.\n") == 3 &&
 	    strstr(buf, "marco") == NULL && strstr(buf, "rescue") == NULL &&
 	    strstr(buf, "decoy") == NULL;
 	if (ok)
@@ -10736,11 +10737,15 @@ lay_down(struct built *b)
 		    "banana12", "banana12", "cherry12", "cherry12",
 		    "rescue12", "rescue12", "decoy123", "decoy123" };
 		static const char		want[] =
-		    "Password for marco: \nPassword for marco: \n"
-		    "Again, for marco: \n"
-		    "Password for marcob: \nAgain, for marcob: \n"
-		    "Password for rescue: \nAgain, for rescue: \n"
-		    "Password for decoy: \nAgain, for decoy: \n";
+		    "Password for marco? (will not echo) \n"
+		    "Password for marco? (will not echo) \n"
+		    "Password for marco? (again) \n"
+		    "Password for marcob? (will not echo) \n"
+		    "Password for marcob? (again) \n"
+		    "Password for rescue? (will not echo) \n"
+		    "Password for rescue? (again) \n"
+		    "Password for decoy? (will not echo) \n"
+		    "Password for decoy? (again) \n";
 		static struct tty_leg		tl;
 		int				rc;
 
@@ -10749,7 +10754,7 @@ lay_down(struct built *b)
 		tl.ntyped = sizeof(typed) / sizeof(typed[0]);
 		rc = tty_passwords(&tl);
 		ok = rc == 0 && strcmp(tl.out, want) == 0 &&
-		    count_of(tl.err, "PASSWORD: 1-") == 1 &&
+		    count_of(tl.err, "Password refused: 1-") == 1 &&
 		    secrets_none(tl.err);
 		/* The empty entry is in every string: the rest are not. */
 		for (i = 1; ok && i < tl.ntyped; i++)
@@ -12813,7 +12818,7 @@ update_boot(struct built *b)
 		TEST("update-boot refused: A and B one username");
 		u.user[1] = users[0];
 		u.pass[1] = passes[0];
-		if (up_refused(&u, "slot B username: same as slot A", buf,
+		if (up_refused(&u, "fallback username: the first one's", buf,
 		    sizeof(buf)))
 			PASS();
 		else
@@ -12823,7 +12828,7 @@ update_boot(struct built *b)
 		    "a wrong password for A, no name said");
 		u.pass[0] = "wrong-one";
 		u.pass[1] = passes[1];
-		if (up_refused(&u, "slot A: wrong username or password", buf,
+		if (up_refused(&u, "wrong username or password", buf,
 		    sizeof(buf)))
 			PASS();
 		else
@@ -12832,7 +12837,7 @@ update_boot(struct built *b)
 		    "a wrong password for B, no name said");
 		u.pass[0] = passes[0];
 		u.pass[1] = "wrong-one";
-		if (up_refused(&u, "slot B: wrong username or password", buf,
+		if (up_refused(&u, "wrong fallback username or password", buf,
 		    sizeof(buf)))
 			PASS();
 		else
@@ -12865,8 +12870,9 @@ update_boot(struct built *b)
 			s1 = snap("up2", &n1);
 			/* The username not shown: it picks the world. */
 			ok = rc == 0 && count_of(tl.err,
-			    "slot A: wrong username or password") == 1 &&
-			    count_of(tl.out, "Slot A password: ") == 2 &&
+			    "wrong username or password") == 1 &&
+			    count_of(tl.out, "Password? (will not echo) ") ==
+			    2 &&
 			    strstr(tl.echo, "marco") == NULL &&
 			    secrets_none(tl.err) && n0 == n1 &&
 			    memcmp(s0, s1, n0) == 0;
@@ -12924,8 +12930,9 @@ update_boot(struct built *b)
 			tl.typed = typed;
 			tl.ntyped = sizeof(typed) / sizeof(typed[0]);
 			rc = tty_passwords(&tl);
-			ok = rc == 0 && count_of(tl.err, "Password: wrong") ==
-			    2 && count_of(tl.out, "Password: ") == 3;
+			ok = rc == 0 &&
+			    count_of(tl.err, "wrong; asked again") == 2 &&
+			    count_of(tl.out, "Password? (will not echo) ") == 3;
 			if (!ok)
 				printf("\n    exit %d; stderr:\n%s\n", rc,
 				    tl.err);
@@ -12949,8 +12956,8 @@ update_boot(struct built *b)
 		u.user[1] = users[3];
 		u.pass[1] = passes[3];
 		if (esp_at("up3", UP_VERSION, UP_DATE, 1, "") == 0 &&
-		    up_refused(&u, "slots A, B: not one world", buf,
-		    sizeof(buf)))
+		    up_refused(&u, "the two usernames open different worlds",
+		    buf, sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
@@ -13225,7 +13232,7 @@ update_boot(struct built *b)
 			    "password");
 			u.rel = "r6";
 			u.pass[0] = passes[0];
-			if (up_refused(&u, "slot A: wrong username", buf,
+			if (up_refused(&u, "wrong username or", buf,
 			    sizeof(buf)))
 				PASS();
 			else

@@ -401,7 +401,8 @@ world_open(int espfd, const char *const user[UPGRADE_SLOTS],
 	/* One username is one slot: A and B would be one pair of blobs. */
 	if (ns == UPGRADE_SLOTS &&
 	    strcmp(user[UPGRADE_A], user[UPGRADE_B]) == 0) {
-		warnx("slot B username: same as slot A (empty: none)");
+		warnx("fallback username: the first one's; type another, or "
+		    "none");
 		return (-1);
 	}
 	if (provision_wrap_read(espfd, "update-boot", &kw) != 0)
@@ -414,15 +415,15 @@ world_open(int espfd, const char *const user[UPGRADE_SLOTS],
 
 		explicit_bzero(pass[s], strlen(pass[s]));
 		if (slot < 0) {
-			warnx("slot %s: wrong username or password",
-			    slot_name[s]);
+			warnx("wrong %susername or password", s == 0 ? "" :
+			    "fallback ");
 			rc = 1;
 			goto out;
 		}
 	}
 	if (ns == UPGRADE_SLOTS && timingsafe_bcmp(k->master[UPGRADE_A],
 	    k->master[UPGRADE_B], KEYS_MASTER_LEN) != 0) {
-		warnx("slots A, B: not one world");
+		warnx("the two usernames open different worlds");
 		goto out;
 	}
 	rc = 0;
@@ -782,12 +783,13 @@ totp_again(int espfd, const struct upgrade_blob *disk, const uint8_t *stub,
 		return (-1);
 	if (!tty)
 		warnx("totp: no tty; codes not offered");
-	else if (asked_yes("Update will destroy totp codes, recreate",
-	    "yes") && totp_make(espfd, disk, stub, stublen) == 0) {
-		printf("totp: on\n");
+	else if (asked_yes("The update ends the phone codes: set them up "
+	    "again?", "yes") && totp_make(espfd, disk, stub, stublen) == 0) {
+		printf("Phone codes on.\n");
 		return (0);
 	}
-	printf("totp: off; next boot: username and password\n");
+	printf("Phone codes off: the next boot asks the username and "
+	    "password.\n");
 	return (0);
 }
 
@@ -1067,7 +1069,7 @@ pass_read(const char *flag, const char *passfile, const char *user,
 	if (passfile == NULL && !isatty(STDIN_FILENO))
 		warnx("no %s file, and no terminal to ask on", flag);
 	else if (passfile == NULL)
-		pass = ask_keep(ask_secret, "Password", lenp);
+		pass = ask_keep(ask_secret, "Password? (will not echo)", lenp);
 	else if ((buf = cur = appliance_passfile(flag, passfile)) != NULL) {
 		if (appliance_passline(&cur, &u, &p) <= 0 ||
 		    strcmp(u, user) != 0 || (pass = cred_keep(p,
@@ -1152,25 +1154,26 @@ creds(const char *flag, const char *file, int lo, int hi,
 	for (s = 0; s < hi; s++) {
 		if (user[s] != NULL)
 			continue;
-		(void)snprintf(prompt, sizeof(prompt), "Slot %s username%s",
-		    slot_name[s], s < lo ? "" : " (empty: none)");
+		/* Slot B's username the fallback's: the last release's. */
+		(void)snprintf(prompt, sizeof(prompt), "%s? (will not echo%s)",
+		    s == 0 ? "Username" : "Fallback username", s < lo ? "" :
+		    ", empty for none");
 		if ((user[s] = ask_keep(ask_secret, prompt, &ulen[s])) == NULL)
 			return (CREDS_UNASKED);
 		if (s >= lo && user[s][0] == '\0')
 			break;
 		/* Each slot has its own username: asked again at once. */
 		if (s > 0 && strcmp(user[s], user[0]) == 0) {
-			warnx("slot %s username: same as slot %s (empty: "
-			    "none)", slot_name[s], slot_name[0]);
+			warnx("fallback username: the first one's; type "
+			    "another, or none");
 			cred_free(user[s], ulen[s]);
 			user[s] = NULL;
 			ulen[s] = 0;
 			s--;
 			continue;
 		}
-		(void)snprintf(prompt, sizeof(prompt), "Slot %s password",
-		    slot_name[s]);
-		if ((pass[s] = ask_keep(ask_secret, prompt, &plen[s])) == NULL)
+		if ((pass[s] = ask_keep(ask_secret, "Password? (will not echo)",
+		    &plen[s])) == NULL)
 			return (CREDS_UNASKED);
 	}
 	return (s);
@@ -1179,7 +1182,7 @@ creds(const char *flag, const char *file, int lo, int hi,
 /*
  * A password asked on the terminal under prompt by asker (ask_keep) until
  * take(pass, arg) takes it (0): into *passp, kept as cred_keep keeps it,
- * its length in *lenp.  A miss (take 1) said, "<prompt>: wrong", and
+ * its length in *lenp.  A miss (take 1) said, "wrong; asked again", and
  * asked again, no limit.  0; INSTALL_EXIT_UNWRITTEN, the prompt gave
  * nothing (Ctrl-C, Ctrl-D); or -1, take failed (said).
  */
@@ -1203,7 +1206,7 @@ upgrade_pass_until(char *(*asker)(const char *), const char *prompt,
 		*lenp = 0;
 		if (r != 1)
 			return (-1);
-		warnx("%s: wrong; asked again", prompt);
+		warnx("wrong; asked again");
 	}
 }
 
@@ -1426,12 +1429,12 @@ esp_at(const char *verb, const char *esp, const char *part,
 	return (esp);
 }
 
-/* esp_at's for a dom0 command: "Update" asked, dom0's the default. */
+/* esp_at's for a dom0 command: "Which install?" asked, dom0's the default. */
 static const char *
 esp_of(const char *verb, const char *esp, char dev[UPGRADE_DEV_MAX],
     const char **efi)
 {
-	return (esp_at(verb, esp, NULL, "Update", "dom0", dev, efi));
+	return (esp_at(verb, esp, NULL, "Which install?", "dom0", dev, efi));
 }
 
 /* A device's name under /dev: /dev/sdc1 and sdc1 are sdc1. */
@@ -1699,7 +1702,7 @@ repo_ask(void)
 {
 	char	*asked;
 
-	while ((asked = ask_line("Package repository",
+	while ((asked = ask_line("Package repository?",
 	    INSTALL_REPO_DEFAULT)) != NULL) {
 		if (answer_valid("repo", asked))
 			return (asked);
@@ -2000,9 +2003,10 @@ byol_pass(const char *passfile, const char *root, int tpm, char **passp,
 			return (INSTALL_EXIT_UNWRITTEN);
 		}
 		r = tpm == PREBOOT_TPM_D ?
-		    upgrade_pass_until(ask_shown, "Recovery phrase",
+		    upgrade_pass_until(ask_shown, "Recovery phrase?",
 		    byol_takes_phrase, (void *)root, passp, lenp) :
-		    upgrade_pass_until(ask_secret, "Password", byol_takes,
+		    upgrade_pass_until(ask_secret, "Password? (will not echo)",
+		    byol_takes,
 		    (void *)root, passp, lenp);
 		if (r != 0)
 			return (r < 0 ? INSTALL_EXIT_UNWRITTEN : r);
@@ -2600,7 +2604,7 @@ cmd_recover(int argc, char **argv)
 		return (1);
 	}
 	/* recover is byol's: byol's ESP the default. */
-	if ((r.esp = esp_at("recover", esp, NULL, "ESP", "byol", dev,
+	if ((r.esp = esp_at("recover", esp, NULL, "Which install?", "byol", dev,
 	    &r.efi)) == NULL)
 		return (1);
 	r.target = hook(r.esp, "SWM_TARGET", INSTALL_TARGET,
@@ -2795,9 +2799,9 @@ out:
 		rc = 1;
 	/* An A/B world's update leaves rescue's and the decoy's roots. */
 	if (rc == 0 && roots && in.nslot == UPGRADE_SLOTS)
-		printf("NOTE: rescue and decoy not updated\n"
-		    "NOTE: update each: swmtool update, its username as "
-		    "slot A, slot B empty\n");
+		printf("The rescue and decoy worlds are not updated.\n"
+		    "To update each, run the update again with its "
+		    "username, and no fallback username.\n");
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		cred_free(user[s], ulen[s]);
 		cred_free(pass[s], plen[s]);
@@ -3034,13 +3038,13 @@ passwd_creds(const char *file, char **user, char **old, char **new,
 			warnx("no --passwords file, and no terminal to ask on");
 			return (-1);
 		}
-		if ((*user = ask_keep(ask_secret, "Username",
+		if ((*user = ask_keep(ask_secret, "Username? (will not echo)",
 		    &len[0])) == NULL ||
-		    (*old = ask_keep(ask_secret, "Password now",
-		    &len[1])) == NULL ||
-		    (*new = ask_keep(ask_secret, "New password",
-		    &len[2])) == NULL ||
-		    (again = ask_secret("Again")) == NULL)
+		    (*old = ask_keep(ask_secret,
+		    "Current password? (will not echo)", &len[1])) == NULL ||
+		    (*new = ask_keep(ask_secret,
+		    "New password? (will not echo)", &len[2])) == NULL ||
+		    (again = ask_secret("New password? (again)")) == NULL)
 			return (-1);
 		same = strcmp(again, *new) == 0;
 		explicit_bzero(again, strlen(again));
@@ -4312,7 +4316,7 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 		return (1);
 	}
 	for (;;) {
-		if ((nm = ask_line("Session name", NULL)) == NULL)
+		if ((nm = ask_line("Session name?", NULL)) == NULL)
 			goto none;
 		(void)snprintf(probe, sizeof(probe), "session_isolation[%s]",
 		    nm);
@@ -4323,11 +4327,12 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 		warnx("'%s': taken, host, or not [a-z0-9]", nm);
 		free(nm);
 	}
-	if ((iso = ask_choice("Isolation", isos, "vm")) == NULL)
+	if ((iso = ask_choice("Isolation?", isos, "vm")) == NULL)
 		goto none;
 	vm = strcmp(iso, "vm") == 0;
 	for (;;) {
-		if ((ws = ask_line("Workspaces (3-5, 4,6)", NULL)) == NULL)
+		if ((ws = ask_line("Workspaces? (e.g. 3-5 or 4,6)", NULL)) ==
+		    NULL)
 			goto none;
 		mask = answer_ws(ws);
 		if (mask != 0 && (mask & used) == 0 && (mask | used) !=
@@ -4366,7 +4371,8 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 	share = conf_get(conf[UPGRADE_A], "share_dir", NULL, "", NULL, probe,
 	    sizeof(probe)) != NULL;
 	if (share) {
-		(void)snprintf(probe, sizeof(probe), "%s in share", nm);
+		(void)snprintf(probe, sizeof(probe), "Put %s in the share?",
+		    nm);
 		if ((sh = ask_choice(probe, yesno, "no")) == NULL)
 			goto none;
 		share = strcmp(sh, "yes") == 0;
@@ -4560,7 +4566,7 @@ session_on(int espfd, void *arg)
 		name[n] = "add";
 		name[n + 1] = "done";
 		name[n + 2] = NULL;
-		if ((pick = ask_choice("Session to change, or add", name,
+		if ((pick = ask_choice("Session to change, or add?", name,
 		    "done")) == NULL) {
 			rc = INSTALL_EXIT_UNWRITTEN;
 			goto out;
@@ -4589,7 +4595,7 @@ session_on(int espfd, void *arg)
 		vm = strcmp(iso[i], "vm") == 0;
 		y = NULL;
 		if (strcmp(nm[i], own_b) != 0 && ngone < INSTALL_SESSIONS_MAX &&
-		    (y = ask_choice("Remove this session", yesno,
+		    (y = ask_choice("Remove this session?", yesno,
 		    "no")) == NULL) {
 			rc = INSTALL_EXIT_UNWRITTEN;
 			goto out;
@@ -5509,7 +5515,7 @@ world_on(int espfd, void *arg)
 	memset(&disk, 0, sizeof(disk));
 	/* Asked before a key is held. */
 	if ((act = in->act) == NULL &&
-	    (act = asked = ask_choice("World: add one, or remove one", acts,
+	    (act = asked = ask_choice("Add a world, or remove one?", acts,
 	    "add")) == NULL) {
 		rc = INSTALL_EXIT_UNWRITTEN;
 		goto early;
@@ -7420,9 +7426,11 @@ share_run(char *const *av, const char *passfile, const char *esp,
 			printf("Slot %s\n", slot_name[s]);
 		if ((in.user[s] = s == 0 ? cred_keep(av[1], &in.ulen[s]) :
 		    buf != NULL ? cred_keep(u, &in.ulen[s]) :
-		    ask_keep(ask_secret, "Username", &in.ulen[s])) == NULL ||
+		    ask_keep(ask_secret, "Username? (will not echo)",
+		    &in.ulen[s])) == NULL ||
 		    (in.pass[s] = buf != NULL ? cred_keep(p, &in.plen[s]) :
-		    ask_keep(ask_secret, "Password", &in.plen[s])) == NULL)
+		    ask_keep(ask_secret, "Password? (will not echo)",
+		    &in.plen[s])) == NULL)
 			goto out;
 	}
 	if (buf != NULL && appliance_passline(&cur, &u, &p) != 0)
@@ -8131,7 +8139,7 @@ byol_add(struct byol_sess *b)
 	if (byol_no_own(b))
 		return (1);
 	for (;;) {
-		if ((nm = ask_line("Session name", NULL)) == NULL)
+		if ((nm = ask_line("Session name?", NULL)) == NULL)
 			goto none;
 		/* A root, disk or home a removed one kept: not built over. */
 		if ((why = byol_session_bad(b->conf, nm, 0)) == NULL &&
@@ -8144,10 +8152,11 @@ byol_add(struct byol_sess *b)
 			warnx("'%s': %s", nm, why);
 		free(nm);
 	}
-	if ((iso = ask_choice("Isolation", isos, "container")) == NULL)
+	if ((iso = ask_choice("Isolation?", isos, "container")) == NULL)
 		goto none;
 	for (;;) {
-		if ((ws = ask_line("Workspaces (3-5, 4,6)", NULL)) == NULL)
+		if ((ws = ask_line("Workspaces? (e.g. 3-5 or 4,6)", NULL)) ==
+		    NULL)
 			goto none;
 		why = answer_ws(ws) == 0 ? "not 1-10, each once" :
 		    byol_session_bad(b->conf, NULL, answer_ws(ws));
@@ -8163,7 +8172,7 @@ byol_add(struct byol_sess *b)
 	if ((net = ask_choice(m->ask, m->v, m->def)) == NULL ||
 	    plan_pkgs("shell", b->repo, &sets, &apps) != 0)
 		goto none;
-	(void)snprintf(q, sizeof(q), "%s in share", nm);
+	(void)snprintf(q, sizeof(q), "Put %s in the share?", nm);
 	if ((sh = ask_choice(q, yesno, "no")) == NULL)
 		goto none;
 	memset(&s, 0, sizeof(s));
@@ -8255,7 +8264,7 @@ byol_change(struct byol_sess *b, const char *nm, const char *iso)
 	size_t				 i, n;
 	int				 vm = strcmp(iso, "vm") == 0, rc = 0;
 
-	if ((pick = ask_choice("Change", what, "done")) == NULL)
+	if ((pick = ask_choice("Change what?", what, "done")) == NULL)
 		return (INSTALL_EXIT_UNWRITTEN);
 	/*
 	 * Its root in use: a container's files under it, a VM's xfs live
@@ -8278,7 +8287,7 @@ byol_change(struct byol_sess *b, const char *nm, const char *iso)
 			goto out;
 		}
 	} else if (strcmp(pick, "share") == 0) {
-		(void)snprintf(q, sizeof(q), "%s in share", nm);
+		(void)snprintf(q, sizeof(q), "Put %s in the share?", nm);
 		if ((v = ask_choice(q, yesno, conf_get(b->conf,
 		    "session_share", nm, "", NULL, b2, sizeof(b2)) != NULL ?
 		    "yes" : "no")) == NULL) {
@@ -8340,7 +8349,7 @@ byol_change(struct byol_sess *b, const char *nm, const char *iso)
 		printf("SESSION %s: removed\n", nm);
 		if (!i)
 			goto out;
-		(void)snprintf(q, sizeof(q), "Remove root %s",
+		(void)snprintf(q, sizeof(q), "Remove root %s?",
 		    at + strlen(b->root));
 		v = ask_choice(q, yesno, "no");
 		if (v == NULL || strcmp(v, "yes") != 0)
@@ -8428,7 +8437,8 @@ byol_edit(struct byol_sess *b, int mode)
 		name[n] = "add";
 		name[n + 1] = "done";
 		name[n + 2] = NULL;
-		if ((pick = ask_choice("Session", name, "done")) == NULL) {
+		if ((pick = ask_choice("Which session?", name, "done")) ==
+		    NULL) {
 			r = INSTALL_EXIT_UNWRITTEN;
 			break;
 		}
@@ -8965,7 +8975,7 @@ phrase_ask(uint8_t pk[KEYS_PHRASE_KEY_LEN])
 	size_t	 len = 0;
 	int	 bad, rc;
 
-	if ((phrase = ask_keep(ask_shown, "Recovery phrase, 12 words",
+	if ((phrase = ask_keep(ask_shown, "Recovery phrase? (12 words)",
 	    &len)) == NULL)
 		return (-1);
 	rc = keys_phrase_parse(phrase, pk, &bad);
@@ -9652,8 +9662,8 @@ restore_open(struct world_in *in, struct world_rekey *r, const char *world)
 	if (!in->phrase) {
 		if (upgrade_phrase_say(k->master[1], 4,
 		    "World's recovery phrase begins:\n") == 0)
-			ans = ask_line("Is that phrase on your paper "
-			    "(yes, no)", "no");
+			ans = ask_line("Is that phrase on your paper?",
+			    "no");
 		screen_clear();		/* the phrase's first words */
 		if (ans == NULL || strcmp(ans, "yes") != 0) {
 			warnx("place world: not world's phrase: refused, "
@@ -10940,7 +10950,8 @@ cmd_place(int argc, char **argv)
 		}
 		if (at.kind == KEYS_PLACE_SMB && ((at.pass = acct != NULL ?
 		    pass_read("--account", acct, at.user, &at.plen) :
-		    ask_keep(ask_secret, "Share's password",
+		    ask_keep(ask_secret, "Password of the share? (will "
+		    "not echo)",
 		    &at.plen)) == NULL ||
 		    at.plen >= KEYS_PLACE_PASS_MAX)) {
 			if (at.pass != NULL)
@@ -11169,8 +11180,8 @@ cmd_add(int argc, char **argv)
 		warnx("%s: swmdata not open: swmtool unlock first", store);
 		return (1);
 	}
-	if ((esp = esp_at(argv[0], esp, swpart, "ESP", "dom0", dev,
-	    &efi)) == NULL)
+	if ((esp = esp_at(argv[0], esp, swpart, "Which install?", "dom0",
+	    dev, &efi)) == NULL)
 		return (1);
 	in.esp = esp;		/* its test hooks, as place's */
 	/* unlock's store is not there yet: the others', on the ESP's disk. */

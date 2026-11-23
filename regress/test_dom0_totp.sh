@@ -227,7 +227,7 @@ drive "$W/on.log" "$SW totp on --esp $DEV --passwords $W/pw.m $REL"
 look
 S1=$SEALED
 # The loader's code asked before the login's secret is shown.
-a=$(grep -n "Loader code" "$W/on.log" | head -1 | cut -d: -f1)
+a=$(grep -n "Boot code from the phone?" "$W/on.log" | head -1 | cut -d: -f1)
 b=$(grep -n "dom0-login uri: " "$W/on.log" | head -1 | cut -d: -f1)
 grep -q "totp: on$" "$W/on.log" && [ -n "$S1" ] &&
     [ "$FILES" -eq $((F0 + 1)) ] && [ "$MARK" = "totp: on" ] &&
@@ -257,9 +257,9 @@ ANSWER= drive "$W/yes.log" \
     "$SW update-boot --esp $DEV --passwords $W/pw.m $REL | tee $W/yes.tee"
 look
 S2=$SEALED
-grep -q "totp: on$" "$W/yes.log" && [ -n "$S2" ] && [ "$S2" != "$S1" ] &&
+grep -q "Phone codes on.$" "$W/yes.log" && [ -n "$S2" ] && [ "$S2" != "$S1" ] &&
     [ "$MARK" = "totp: on" ] && grep -q "dom0-login uri: " "$W/yes.log" &&
-    grep -q "totp: on$" "$W/yes.tee" && ! grep -q "secret" "$W/yes.tee" &&
+    grep -q "Phone codes on.$" "$W/yes.tee" && ! grep -q "secret" "$W/yes.tee" &&
     pass "yes: a new loader, new codes, a new seal; no secret in the log" ||
     { sed 's/^/    /' "$W/yes.log"; fail "yes: $MARK"; }
 
@@ -267,7 +267,7 @@ loader_new
 ANSWER=n drive "$W/no.log" \
     "$SW update-boot --esp $DEV --passwords $W/pw.m $REL"
 look
-grep -q "totp: off; next boot: username and password" "$W/no.log" &&
+grep -q "Phone codes off: the next boot asks" "$W/no.log" &&
     [ -z "$SEALED" ] && [ "$MARK" = "totp: off" ] &&
     [ "$FILES" -eq "$F0" ] &&
     pass "no: declined: the seal out, the mark off" ||
@@ -353,7 +353,7 @@ loader_new
 WRONG=1 ANSWER=y drive "$W/bad.log" \
     "$SW update-boot --esp $DEV --passwords $W/pw.m $REL"
 look
-[ -n "$S4" ] && grep -q "totp: off; next boot: username and password" \
+[ -n "$S4" ] && grep -q "Phone codes off: the next boot asks" \
     "$W/bad.log" && [ -z "$SEALED" ] && [ "$MARK" = "totp: off" ] &&
     [ "$FILES" -eq "$F0" ] &&
     pass "badcode: new codes not typed back: the seal out, the mark off" ||
@@ -388,7 +388,7 @@ ANSWER=n drive "$W/tamper.log" \
 look
 a=$(grep -n "codes gone; tampering suspected" "$W/tamper.log" | head -1 |
     cut -d: -f1)
-b=$(grep -n "totp: off; next boot" "$W/tamper.log" | head -1 | cut -d: -f1)
+b=$(grep -n "Phone codes off: the next boot" "$W/tamper.log" | head -1 | cut -d: -f1)
 [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] && [ -z "$SEALED" ] &&
     [ "$MARK" = "totp: off" ] &&
     pass "tamper: a mark not the ESP's said before the codes go off" ||
@@ -409,7 +409,7 @@ look
 mount -o ro "$DEV" "$E" && { [ -e "$E/$GONE" ] && G=1 || G=0; } && umount "$E"
 grep -q "reclaim: change of worlds cut off before keys.wrap: 1 of" \
     "$W/reclaim.log" && [ "$G" = 0 ] && [ ! -e "$W/store/.adding" ] &&
-    grep -q "totp: off; next boot: username and password" "$W/reclaim.log" &&
+    grep -q "Phone codes off: the next boot asks" "$W/reclaim.log" &&
     [ "$MARK" = "totp: off" ] && [ -z "$SEALED" ] &&
     pass "reclaim: update-boot takes a cut-off change back first" ||
     { sed 's/^/    /' "$W/on5.log" "$W/reclaim.log";

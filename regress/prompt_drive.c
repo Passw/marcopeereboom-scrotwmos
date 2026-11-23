@@ -54,11 +54,11 @@ main(int argc, char *argv[])
 	else if (held && provision_hold(&sig) != 0)
 		return (1);
 	if (strcmp(argv[1], "line") == 0)
-		s = ask_line("Line", NULL);
+		s = ask_line("Line?", NULL);
 	else if (strcmp(argv[1], "secret") == 0)
-		s = ask_secret("Password");
+		s = ask_secret("Password? (will not echo)");
 	else if (strcmp(argv[1], "phrase") == 0)
-		s = ask_shown("Recovery phrase");
+		s = ask_shown("Recovery phrase?");
 	else
 		errx(2, "%s: not line, secret or phrase", argv[1]);
 	if (held)

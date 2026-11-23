@@ -1194,8 +1194,8 @@ void
 appliance_altgr_note(const char *kbd)
 {
 	if (kbd != NULL && strcmp(kbd, "us") != 0)
-		fprintf(stderr, "NOTE: During preboot AltGr may not work and "
-		    "thus is disallowed for passwords.\n");
+		fprintf(stderr, "At the boot, AltGr does not work: a "
+		    "password must not need it.\n");
 }
 
 char *
@@ -1206,17 +1206,19 @@ appliance_ask_password(const char *user, const char *kbd)
 	int		 same;
 
 	for (;;) {
-		(void)snprintf(prompt, sizeof(prompt), "Password for %s", user);
+		(void)snprintf(prompt, sizeof(prompt),
+		    "Password for %s? (will not echo)", user);
 		if ((p1 = ask_secret(prompt)) == NULL)
 			return (NULL);
 		if ((why = provision_pass_bad(p1, kbd)) != NULL) {
 			explicit_bzero(p1, strlen(p1));
 			free(p1);
 			/* Never the username: a dom0's picks a world. */
-			fprintf(stderr, "PASSWORD: %s\n", why);
+			fprintf(stderr, "Password refused: %s.\n", why);
 			continue;
 		}
-		(void)snprintf(prompt, sizeof(prompt), "Again, for %s", user);
+		(void)snprintf(prompt, sizeof(prompt),
+		    "Password for %s? (again)", user);
 		if ((p2 = ask_secret(prompt)) == NULL) {
 			explicit_bzero(p1, strlen(p1));
 			free(p1);
@@ -1229,7 +1231,7 @@ appliance_ask_password(const char *user, const char *kbd)
 			return (p1);
 		explicit_bzero(p1, strlen(p1));
 		free(p1);
-		fprintf(stderr, "PASSWORDS DIFFER\n");
+		fprintf(stderr, "Passwords do not match.\n");
 	}
 }
 
@@ -1267,10 +1269,11 @@ appliance_totp(struct appliance *a, int batch)
 		warnx("totp: no tty; codes not offered");
 		return (0);
 	}
-	if (!asked_yes("totp: codes at loader, for phone", "no"))
+	if (!asked_yes("Set up phone codes for the boot?", "no"))
 		return (0);
 	if (rtc_off()) {
-		printf("totp: codes off; swmtool totp on from install stick\n");
+		printf("Phone codes off. To turn them on later: swmtool totp "
+		    "on, from the stick.\n");
 		return (0);
 	}
 	if ((a->totp = malloc(TPM2_SEALED_MAX)) == NULL) {
@@ -1288,14 +1291,15 @@ appliance_totp(struct appliance *a, int batch)
 	provision_pages_free(sec, KEYS_TOTP_BOX_LEN);
 	free(stub);
 	if (!ok) {
-		printf("totp: codes off; swmtool totp on from install stick\n");
+		printf("Phone codes off. To turn them on later: swmtool totp "
+		    "on, from the stick.\n");
 		free(a->totp);
 		a->totp = NULL;
 		return (0);
 	}
 	a->in.totp = a->totp;
 	a->in.totp_len = flen;
-	printf("totp: codes sealed; install lays them\n");
+	printf("Phone codes on.\n");
 	return (0);
 }
 

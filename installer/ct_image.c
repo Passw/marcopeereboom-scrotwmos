@@ -1365,7 +1365,8 @@ ct_create(const char *name, const char *image, const char *size,
 	made[0] = '\0';
 	if (vm_who_read(&w) != 0)
 		rc = 1;
-	else if (ask && ((pass = ask_secret("password")) == NULL ||
+	else if (ask && ((pass = ask_secret("Password? (will not "
+	    "echo)")) == NULL ||
 	    pass[0] == '\0' || strlen(pass) > VM_PASS_MAX))
 		warnx("%s: no password", name);
 	else if ((ask || vm_pass_new(made) == 0) &&

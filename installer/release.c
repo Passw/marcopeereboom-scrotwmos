@@ -92,7 +92,8 @@ release_seckey(const char *path, uint8_t sk[KEYS_SIGN_SK_LEN])
 
 	rv = keys_signify_seckey(path, NULL, sk, why, sizeof(why));
 	if (rv == -2) {
-		if (asprintf(&prompt, "passphrase for %s", path) < 0) {
+		if (asprintf(&prompt, "Passphrase for %s? (will not echo)",
+		    path) < 0) {
 			warn("asprintf");
 			return (-1);
 		}

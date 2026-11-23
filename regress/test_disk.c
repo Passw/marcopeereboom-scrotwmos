@@ -424,7 +424,7 @@ pick_ask(const char *prompt, const char *def)
 	size_t	 n;
 	char	*s;
 
-	fprintf(pick_out, "%s [%s]: ", prompt, def);
+	fprintf(pick_out, "%s [%s] ", prompt, def);
 	if (*pick_in == '\0')
 		return (NULL);
 	n = strcspn(pick_in, "\n");
@@ -435,7 +435,7 @@ pick_ask(const char *prompt, const char *def)
 }
 
 /* esp_pick's disk, label and want, the tests' own: update's by default. */
-static const char	*pick_disk, *pick_label = "Update", *pick_want;
+static const char	*pick_disk, *pick_label = "Which install?", *pick_want;
 
 /* <in>: esp_pick on fx with a second ESP; its rc, dev, out. */
 static int
@@ -505,7 +505,8 @@ esp_tests(const char *fx, const char *dv)
 	    strstr(out, " dom0\n") != NULL &&
 	    strstr(out, "sdy1       sdy") != NULL &&
 	    strstr(out, "WD Blue") != NULL && strstr(out, " byol\n") != NULL &&
-	    strstr(out, "Update [sdv1]: 'bogus': not listed\n") != NULL,
+	    strstr(out, "Which install? [sdv1] 'bogus': not listed\n") !=
+	    NULL,
 	    "two ESPs on a terminal: listed, kind each; one not listed "
 	    "asked again, /dev/sdy1 taken"))
 		printf("%s", out);
@@ -516,14 +517,14 @@ esp_tests(const char *fx, const char *dv)
 	rc = pick(fx, dv, "", dev, sizeof(dev), out, sizeof(out));
 	tally_check(rc == -2, "two ESPs: the end of input takes none");
 	/* add's: its label, dom0's the default (here byol's, sdy1). */
-	pick_label = "ESP";
+	pick_label = "Which install to add to?";
 	pick_want = "byol";
 	rc = pick(fx, dv, "\n", dev, sizeof(dev), out, sizeof(out));
 	(void)snprintf(want, sizeof(want), "%s/sdy1", dv);
 	if (!tally_check(rc == 0 && strcmp(dev, want) == 0 &&
-	    strstr(out, "ESP [sdy1]: ") != NULL &&
-	    strstr(out, "Update") == NULL,
-	    "two ESPs, want byol: asked as ESP, Enter takes byol's"))
+	    strstr(out, "Which install to add to? [sdy1] ") != NULL &&
+	    strstr(out, "Which install?") == NULL,
+	    "two ESPs, want byol: asked as add asks, Enter takes byol's"))
 		printf("%s", out);
 	/* swmdata open on sdy: its disk's ESP alone, nothing asked. */
 	pick_disk = "sdy";
@@ -535,7 +536,7 @@ esp_tests(const char *fx, const char *dv)
 	tally_check(rc == -1 && out[0] == '\0',
 	    "two ESPs, a disk with none: none, nothing asked");
 	pick_disk = pick_want = NULL;
-	pick_label = "Update";
+	pick_label = "Which install?";
 	/*
 	 * A byol's ESP first by name (sda1, before dom0's sdv1): a dom0
 	 * command's default dom0's, a byol command's byol's; taken out after.
@@ -558,14 +559,14 @@ esp_tests(const char *fx, const char *dv)
 	rc = pick(fx, dv, "\n", dev, sizeof(dev), out, sizeof(out));
 	(void)snprintf(want, sizeof(want), "%s/sdv1", dv);
 	if (!tally_check(rc == 0 && strcmp(dev, want) == 0 &&
-	    strstr(out, "Update [sdv1]: ") != NULL,
+	    strstr(out, "Which install? [sdv1] ") != NULL,
 	    "byol's ESP first by name: a dom0 command's Enter takes dom0's"))
 		printf("%s", out);
 	pick_want = "byol";
 	rc = pick(fx, dv, "\n", dev, sizeof(dev), out, sizeof(out));
 	(void)snprintf(want, sizeof(want), "%s/sda1", dv);
 	tally_check(rc == 0 && strcmp(dev, want) == 0 &&
-	    strstr(out, "Update [sda1]: ") != NULL,
+	    strstr(out, "Which install? [sda1] ") != NULL,
 	    "byol's ESP first by name: a byol command's Enter takes byol's");
 	pick_want = NULL;
 	(void)snprintf(q, sizeof(q), "rm -rf '%s/devices/pci0/ata3' '%s/sda' "

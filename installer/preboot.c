@@ -601,15 +601,15 @@ preboot_passwd(const char *esp, const char *luks, const char *user)
 			goto out;
 		tpm = kek;
 	}
-	if ((old = ask_secret("Password now")) == NULL)
+	if ((old = ask_secret("Current password? (will not echo)")) == NULL)
 		goto out;
 	if (preboot_login(&kw, tpm, user, old, mu, idx) != 0) {
 		warnx("preboot passwd: that is not %s's password on this box",
 		    user);
 		goto out;
 	}
-	if ((n1 = ask_secret("New password")) == NULL ||
-	    (n2 = ask_secret("Again")) == NULL)
+	if ((n1 = ask_secret("New password? (will not echo)")) == NULL ||
+	    (n2 = ask_secret("New password? (again)")) == NULL)
 		goto out;
 	if (strcmp(n1, n2) != 0) {
 		warnx("preboot passwd: two differ; nothing changed");

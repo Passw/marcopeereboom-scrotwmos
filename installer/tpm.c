@@ -1009,7 +1009,7 @@ tpm_on(const char *esp, const char *root, int seal)
 		goto out;
 	}
 	/* The rescue slot has the one password, whoever the login is. */
-	if ((pass = ask_secret("Password")) == NULL)
+	if ((pass = ask_secret("Password? (will not echo)")) == NULL)
 		goto out;
 	if (keys_unwrap(&kw, KEYS_RESCUE_USER, pass, master) < 0) {
 		warnx("preboot tpm: that is not this box's password");
@@ -1095,7 +1095,7 @@ tpm_off(const char *esp)
 	    d_refused(&kw, "off"))
 		goto out;
 	/* The password, as on asks it: nothing turns off without it. */
-	if ((pass = ask_secret("Password")) == NULL)
+	if ((pass = ask_secret("Password? (will not echo)")) == NULL)
 		goto out;
 	if (keys_unwrap(&kw, KEYS_RESCUE_USER, pass, master) < 0) {
 		warnx("tpm off: wrong password; nothing changed");
@@ -1142,7 +1142,7 @@ phrase_of(const uint8_t master[KEYS_MASTER_LEN], int show,
 	printf("\nnote: write it down; swmtool preboot tpm phrase shows it "
 	    "again\nnote: TPM refuses: boot halts; swmtool recover on install "
 	    "stick takes phrase\n\n");
-	if ((got = ask_shown("Recovery phrase, again")) == NULL)
+	if ((got = ask_shown("Recovery phrase? (again)")) == NULL)
 		;
 	else if (keys_phrase_canon(got, back, &bad) != 0 ||
 	    strcmp(back, words) != 0)
@@ -1222,8 +1222,8 @@ ask_login(const struct keys_wrap *kw, const uint8_t *tpm, char **user,
 
 	if (idx == NULL)
 		idx = own;
-	if ((*user = ask_line("Username", NULL)) == NULL ||
-	    (*pass = ask_secret("Password")) == NULL)
+	if ((*user = ask_line("Username?", NULL)) == NULL ||
+	    (*pass = ask_secret("Password? (will not echo)")) == NULL)
 		return (-1);
 	if (preboot_login(kw, tpm, *user, *pass, master, idx) != 0) {
 		warnx("preboot tpm: that is not login and password on "
@@ -1676,7 +1676,8 @@ int
 totp_phone(const char *loader, const char *login, const uint8_t *sec)
 {
 	const char	*what[] = { loader, login };
-	static const char *const ask[] = { "Loader code", "Login code" };
+	static const char *const ask[] = { "Boot code from the phone?",
+	    "Login code from the phone?" };
 	char	host[HOST_NAME_MAX + 1];
 	int	ok, shown, i;
 
@@ -2091,16 +2092,16 @@ recover_in(const char *root, void *arg)
 		    "codes off");
 		slen = KEYS_KEK_LEN;
 	} else if (sealed_read(root, sec, &slen) != 0) {
-		if ((drop = ask_line("TPM key file bad; make new one, TOTP "
-		    "codes off", "no")) == NULL || (drop[0] != 'y' &&
+		if ((drop = ask_line("The TPM key file is bad: make a new one, "
+		    "phone codes off?", "no")) == NULL || (drop[0] != 'y' &&
 		    drop[0] != 'Y')) {
 			warnx("recover: TPM key file bad; nothing changed");
 			goto out;
 		}
 		slen = KEYS_KEK_LEN;
 	} else if (slen == TPM_SEALED_LEN) {
-		if ((drop = ask_line("Drop TOTP codes (lost phone)", "no")) ==
-		    NULL)
+		if ((drop = ask_line("Turn the phone codes off (a lost phone)?",
+		    "no")) == NULL)
 			goto out;
 		p->drop = drop[0] == 'y' || drop[0] == 'Y';
 	}
@@ -2145,7 +2146,7 @@ preboot_tpm_recover(const char *esp, const char *dev,
 		warnx("recover: no recovery phrase on disk; nothing changed");
 		goto out;
 	}
-	if ((phrase = ask_shown("Recovery phrase")) == NULL)
+	if ((phrase = ask_shown("Recovery phrase?")) == NULL)
 		goto out;
 	if (keys_phrase_canon(phrase, words, &bad) != 0 ||
 	    (i = keys_unwrap(&p.kw, KEYS_RECOVERY_USER, words, p.master)) <
@@ -2153,7 +2154,7 @@ preboot_tpm_recover(const char *esp, const char *dev,
 		warnx("recover: wrong phrase; nothing changed");
 		goto out;
 	}
-	if ((p.user = ask_line("Username", NULL)) == NULL)
+	if ((p.user = ask_line("Username?", NULL)) == NULL)
 		goto out;
 	if (!keys_pass_typeable(p.user, 1, KEYS_WORLD_USER_MAX) ||
 	    strcmp(p.user, KEYS_RESCUE_USER) == 0 ||
@@ -2161,8 +2162,8 @@ preboot_tpm_recover(const char *esp, const char *dev,
 		warnx("recover: bad username; nothing changed");
 		goto out;
 	}
-	if ((p.pass = ask_secret("New password")) == NULL ||
-	    (again = ask_secret("Again")) == NULL)
+	if ((p.pass = ask_secret("New password? (will not echo)")) == NULL ||
+	    (again = ask_secret("New password? (again)")) == NULL)
 		goto out;
 	if (strcmp(p.pass, again) != 0) {
 		warnx("recover: passwords differ; nothing changed");

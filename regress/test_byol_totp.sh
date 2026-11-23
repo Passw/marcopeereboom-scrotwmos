@@ -282,7 +282,7 @@ cmp -s "$STUB" "$E/EFI/BOOT/BOOTX64.EFI" &&
 # screen cleared: its line starts with the clear, and nothing else.
 ESC=$(printf '\033')
 CLR="\(${ESC}\[[0-9]*[HJ]\)*"
-a=$(grep -n "Loader code" "$W/on.log" | head -1 | cut -d: -f1)
+a=$(grep -n "Boot code from the phone?" "$W/on.log" | head -1 | cut -d: -f1)
 b=$(grep -n "^${CLR}login secret: " "$W/on.log" | head -1 | cut -d: -f1)
 grep -q "^loader secret: \(.... \)\{7\}....$" "$W/on.log" &&
     grep -q "^${CLR}login secret: \(.... \)\{7\}....$" "$W/on.log" &&

@@ -435,7 +435,7 @@ rc=$?
 answer short "$WORK/enc"
 out=$(pw short -S "$WORK/sys" "$WORK/enc" 2>&1)
 rc=$?
-[ $rc -eq 3 ] && echo "$out" | grep -qx "WEAK PASSWORD: under 12 characters" &&
+[ $rc -eq 3 ] && echo "$out" | grep -qx "Weak password: under 12 characters." &&
     echo "$out" | grep -q "not loop device" \
 	&& pass "a short passphrase is taken with a warning, then the disk refused (exit 3)" \
 	|| fail "a short passphrase was not taken with a warning" "$out"
@@ -445,13 +445,13 @@ rc=$?
 answer abcdefghijk "$WORK/enc"
 out=$(pw abcdefghijk -S "$WORK/sys" "$WORK/enc" 2>&1)
 rc=$?
-[ $rc -eq 3 ] && echo "$out" | grep -q "WEAK PASSWORD" \
+[ $rc -eq 3 ] && echo "$out" | grep -q "Weak password" \
 	&& pass "eleven characters: advised against, taken (exit 3)" \
 	|| fail "eleven characters not advised against" "$out"
 answer abcdefghijkl "$WORK/enc"
 out=$(pw abcdefghijkl -S "$WORK/sys" "$WORK/enc" 2>&1)
 rc=$?
-[ $rc -eq 3 ] && ! echo "$out" | grep -q "WEAK PASSWORD" \
+[ $rc -eq 3 ] && ! echo "$out" | grep -q "Weak password" \
 	&& echo "$out" | grep -q "not loop device" \
 	&& pass "twelve characters: taken, no advice (exit 3, the guard)" \
 	|| fail "twelve characters advised against" "$out"
