@@ -46,6 +46,11 @@
 # gone when it ends; a build in another root may still use it, so its
 # group is not put back.  At worst a build there takes or adds tokens:
 # this make's job count, never a file.
+# This shell opens the fifo at $(1).build-jobs, bound there, not at its
+# own path: a shell's <> opens with O_CREAT, and fs.protected_fifos
+# (Ubuntu's default 1) refuses root that open of a fifo it does not own
+# in a sticky directory, /tmp, where make makes it.  The root's parent
+# is the build user's, not sticky.
 BUILD_UID = 400000
 root_chroot = mkdir -p $(DLCACHE) && \
 	sudo -n env TREE_LEVEL='$(TREE_LEVEL)' MAKEFLAGS='$(filter -j% \
@@ -53,7 +58,7 @@ root_chroot = mkdir -p $(DLCACHE) && \
 	mounted=; fifo=; root=$$1; \
 	cleanup() { for m in $$mounted; do umount "$$m" 2>/dev/null || \
 	    umount -l "$$m" 2>/dev/null || :; done; \
-	    [ -z "$$fifo" ] || rm -f "$$root$$fifo"; }; \
+	    [ -z "$$fifo" ] || rm -f "$$root$$fifo" "$$root.build-jobs"; }; \
 	trap cleanup EXIT INT TERM; \
 	exec 9> "$$1.build-lock"; \
 	flock -n 9 || { echo "$$1: another build is in this root:" \
@@ -77,7 +82,10 @@ root_chroot = mkdir -p $(DLCACHE) && \
 		: > "$$1$$fifo"; \
 		mount --bind "$$fifo" "$$1$$fifo"; \
 		mounted="$$1$$fifo $$mounted"; \
-		exec 8<> "$$fifo" ;; esac; \
+		: > "$$1.build-jobs"; \
+		mount --bind "$$fifo" "$$1.build-jobs"; \
+		mounted="$$1.build-jobs $$mounted"; \
+		exec 8<> "$$1.build-jobs" ;; esac; \
 	install -d "$$1$$4"; \
 	chown -R -h $(BUILD_UID):$(BUILD_UID) "$$1$$4"; \
 	chroot --userspec=$(BUILD_UID):$(BUILD_UID) \
