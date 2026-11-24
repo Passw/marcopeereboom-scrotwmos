@@ -857,19 +857,12 @@ $(KOUT)/Image-%-$(KVER): $(KOBJ)/%/arch/$(KARCH)/boot/$(KIMAGE)
 
 # The kernel key's public half where the launcher pins it, the tree's
 # kernel/keys/kernel.pub (kernel_blob.c, swmtool kernel-verify), as the
-# package and byol's tree carry it: KERNEL_PUB, copied when its bytes
-# change.  With no kernel key nothing is signed; the TEST kernel key
-# says so on every make.
+# package and byol's tree carry it: KERNEL_PUB's, its rule after
+# lib/libkeys/release.mk.
 KPIN = kernel/keys/kernel.pub
 KPIN_TEST = kernel: the TEST kernel key, whose secret is public: for testing
 KERNEL_NOKEY = kernel: no kernel key: RELEASE_KEY=test for the TEST keys, \
     or RELEASE_KEY=<key directory>
-$(KPIN): kernel-pin
-	@[ -n '$(KERNEL_PUB)' ] || { echo "$(KERNEL_NOKEY)" >&2; exit 1; }
-	@$(if $(KERNEL_PK_TEST),echo "$(KPIN_TEST)" >&2;) \
-	mkdir -p $(@D) && { cmp -s $(KERNEL_PUB) $@ || cp $(KERNEL_PUB) $@; }
-kernel-pin:
-.PHONY: kernel-pin
 
 # The signer (doc/building.md, "A signer").  SCROTWMOS_SIGNER empty:
 # the build signs here, with KERNEL_SEC, RELEASE_SEC and INSTALLER_SEC.
@@ -1735,13 +1728,13 @@ CLC_WHICH = ms= gs= n=; mp=$${m\#\#*pkgs=}; mp=$${mp%% *}; \
 	echo "glibc-root: mesa-shaders.sha256 is the static build's, never" \
 	    "moved for the overlay" >&2
 CLC_CHECK = $(CLC_CMP) || { $(CLC_WHICH); exit 1; }
-# The glibc root's line, written only when it changes, after each check:
-# the check runs on every make, so a musl root made again is held to
-# the glibc root's at once.  libdrm uses no CLC tool, and only waits
-# for the check; the overlay is built again when the line moves.
+# The glibc root's line, written after the check when either root's
+# manifest is newer: a root made again, or its package database changed,
+# is held to the other at once.  libdrm uses no CLC tool, and only waits
+# for the check; the overlay is built again after it.
 CLC_SAME = $(GLIBCROOT).clc-host
-$(CLC_SAME): clc-same-stamp | $(MUSL_ROOT_DONE) $(GLIBC_ROOT_DONE) \
-    glibc-root-mirror
+$(CLC_SAME): $(MUSL_MANIFEST) $(GLIBC_MANIFEST) mk/agent.mk \
+    | $(MUSL_ROOT_DONE) $(GLIBC_ROOT_DONE) glibc-root-mirror
 	@m=$$($(call clc_host,$(MUSLROOT),$(MUSL_PBD),$(MUSL_TBD))) || { echo \
 	    "glibc-root: the musl root gave no CLC tools' line" >&2; \
 	    exit 1; }; \
@@ -1749,9 +1742,7 @@ $(CLC_SAME): clc-same-stamp | $(MUSL_ROOT_DONE) $(GLIBC_ROOT_DONE) \
 	    "glibc-root: the glibc root gave no CLC tools' line" >&2; \
 	    exit 1; }; \
 	$(CLC_CHECK); \
-	printf '%s\n' "$$g" | cmp -s - $@ 2>/dev/null || \
-	    printf '%s\n' "$$g" | sudo -n tee $@ >/dev/null
-clc-same-stamp:
+	printf '%s\n' "$$g" | sudo -n tee $@ >/dev/null
 
 # libdrm's stamp is removed first: mk/agent.mk keeps it while its pin and
 # options hold, and a changed root must build it again.  Its files gone
@@ -2107,6 +2098,15 @@ ifeq ($(KERNEL_KEY),)
 $(error $(KERNEL_NOKEY))
 endif
 endif
+# The pin, copied when KERNEL_PUB is newer or names another file; the
+# TEST kernel key says so then.  With no kernel key nothing is signed:
+# each make that asks for the pin fails.
+$(KPIN): $(if $(KERNEL_PUB),$(KERNEL_PUB) \
+    $(call value_file,$(BUILDDIR)/kernel-pin,KERNEL_PUB),FORCE)
+	@[ -n '$(KERNEL_PUB)' ] || { echo "$(KERNEL_NOKEY)" >&2; exit 1; }
+	@$(if $(KERNEL_PK_TEST),echo "$(KPIN_TEST)" >&2;) \
+	mkdir -p $(@D) && cp $(KERNEL_PUB) $@
+
 SWMTOOL_STATIC = $(BUILDDIR)/static/swmtool
 MUSL_SWMTOOL = $(MUSLTREE)/installer/swmtool
 SWMTOOL_BUILD = make -C lib/libkeys BUILDDIR=$(MUSL_TBD); \
