@@ -1055,11 +1055,44 @@ items(void)
 }
 
 /*
+ * The budget's clock in test_budget and test_debt: the monotonic clock
+ * the test's, each read a microsecond past the last, a sleep to a time
+ * there at once, so the seconds the budget counts are the test's, not
+ * those of a busy host.  Otherwise the kernel's.
+ */
+static int		fake;
+static struct timespec	fake_now;
+
+static void
+fake_on(int on)
+{
+	fake = 0;
+	if (on)
+		(void)clock_gettime(CLOCK_MONOTONIC, &fake_now);
+	fake = on;
+}
+
+int
+clock_gettime(clockid_t clock, struct timespec *t)
+{
+	if (!fake || clock != CLOCK_MONOTONIC)
+		return ((int)syscall(SYS_clock_gettime, clock, t));
+	fake_now.tv_nsec += 1000;
+	if (fake_now.tv_nsec >= 1000000000L) {
+		fake_now.tv_sec++;
+		fake_now.tv_nsec -= 1000000000L;
+	}
+	*t = fake_now;
+	return (0);
+}
+
+/*
  * The budget's sleep, recorded: its clock, flags and time, the changes
  * KVM was asked for before it (routes sent, irqfds put on and taken
  * off), and whether the bus could be reached meanwhile, which it cannot
  * while the sleeper holds the bus lock or a vector lock.  Then slept, as
- * the exit that found the budget spent checks it again after.
+ * the exit that found the budget spent checks it again after; on the
+ * test's clock, to its time at once.
  */
 int
 clock_nanosleep(clockid_t clock, int flags, const struct timespec *t,
@@ -1079,6 +1112,12 @@ clock_nanosleep(clockid_t clock, int flags, const struct timespec *t,
 	ts.tv_sec += 5;
 	if (pthread_timedjoin_np(th, NULL, &ts) != 0)
 		fk.sleep_held++;	/* the probe is left stuck */
+	if (fake && clock == CLOCK_MONOTONIC && (flags & TIMER_ABSTIME)) {
+		if (t->tv_sec > fake_now.tv_sec || (t->tv_sec ==
+		    fake_now.tv_sec && t->tv_nsec > fake_now.tv_nsec))
+			fake_now = *t;
+		return (0);
+	}
 	if (syscall(SYS_clock_nanosleep, clock, flags, t, rem) != 0)
 		return (errno);
 	return (0);
@@ -2181,6 +2220,11 @@ second(int k)
 {
 	struct timespec	t, d;
 
+	if (fake) {
+		fake_now.tv_sec += k;
+		fake_now.tv_nsec = 20000000L;
+		return;
+	}
 	(void)clock_gettime(CLOCK_MONOTONIC, &t);
 	d.tv_sec = k - 1;
 	d.tv_nsec = 1000000000L - t.tv_nsec + 20000000L;
@@ -2778,8 +2822,10 @@ main(void)
 	test_intx();
 	test_msi();
 	test_msix();
+	fake_on(1);
 	test_budget();
 	test_debt();
+	fake_on(0);
 	test_threads();
 	test_efault();
 	test_signals();
