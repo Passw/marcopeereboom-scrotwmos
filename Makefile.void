@@ -1,0 +1,48 @@
+# Makefile.void: the build host's packages on Void Linux (x86_64, glibc).
+# The tree's Makefiles install nothing: the host supplies the tools and
+# libraries doc/building.md lists.  On Void, as root:
+#
+#	make -f Makefile.void deps
+#
+# xbps first, then the whole system, then the lists: a partial upgrade
+# can put libgbm out of step with Mesa.  deps-test is what make and make
+# test need (ci.yml), deps-media what make media needs (nightly.yml),
+# deps all of them, with the proofs' and the test legs'.
+
+XBPS_INSTALL = xbps-install
+
+# make, make test.
+VOID_TREE = git base-devel pkgconf clang mdocml libxkbcommon-devel \
+	libseat-devel libinput-devel pixman-devel wayland-devel libdrm-devel \
+	wlroots0.20-devel libwebsockets-devel libzstd-devel libyaml-devel \
+	Vulkan-Headers iproute2 curl tar bzip2 zstd cpio signify \
+	e2fsprogs qemu-img
+# swm-x11.
+VOID_X11 = libxcb-devel libX11-devel xcb-util-wm-devel \
+	xcb-util-keysyms-devel xcb-util-devel libXft-devel libXt-devel \
+	libXcursor-devel fontconfig-devel freetype-devel
+# make media: the kernels, the roots, the disks.
+VOID_MEDIA = sudo meson ninja bison flex bc perl openssl-devel \
+	elfutils-devel wayland-protocols python3 xz binutils glibc-devel \
+	libffi-devel expat-devel cryptsetup xfsprogs dosfstools util-linux \
+	bash
+# The proofs (qemu) and the test legs.
+VOID_PROOFS = qemu edk2-ovmf ImageMagick
+VOID_LEGS = wlrctl wtype grim xorg-server-xwayland xorg-server-xvfb \
+	xdotool xterm xdpyinfo strace foot gvim
+
+all: deps
+
+deps: .update
+	$(XBPS_INSTALL) -y $(VOID_TREE) $(VOID_X11) $(VOID_MEDIA) \
+	    $(VOID_PROOFS) $(VOID_LEGS)
+deps-test: .update
+	$(XBPS_INSTALL) -y $(VOID_TREE) $(VOID_X11)
+deps-media: .update
+	$(XBPS_INSTALL) -y $(VOID_TREE) $(VOID_X11) $(VOID_MEDIA)
+
+.update:
+	$(XBPS_INSTALL) -Syu xbps
+	$(XBPS_INSTALL) -Syu
+
+.PHONY: all deps deps-test deps-media .update

@@ -17,15 +17,16 @@
 # The media's manifest and its signature (doc/building.md, "Manifest"),
 # the top Makefile's rules made on a scratch directory: an image, a
 # release, the two roots' manifests and a version stand in for the build's
-# (make -o: held, not made); the build host and the live system are this
-# host's package database; the key the TEST installer key.  The manifest
-# holds each section, each list whole; the signature checks the image and
-# the manifest at once (signify -C), fails for each when it changes, and
-# signs a message longer than an SWMR digest; the same inputs give the
-# same manifest, and a second make makes nothing.  Refused, nothing left:
-# a root's manifest with no packages or a line with no digest, no commit,
-# a secret key that is not the installer key's, a release key directory
-# on a dirty tree; a not-a-release key directory signs one.
+# (make -o: held, not made); the build host's tools this host's, the
+# live system this host's package database; the key the TEST installer
+# key.  The manifest holds each section, each list whole; the signature
+# checks the image and the manifest at once (signify -C), fails for
+# each when it changes, and signs a message longer than an SWMR digest;
+# the same inputs give the same manifest, and a second make makes
+# nothing.  Refused, nothing left: a root's manifest with no packages or
+# a line with no digest, no commit, a secret key that is not the
+# installer key's, a release key directory on a dirty tree; a
+# not-a-release key directory signs one.
 #
 # usage: sh test_media_manifest.sh
 
@@ -35,11 +36,11 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 KEYS="$ROOT/regress/signify"
 
 . "$ROOT/regress/tally.sh"
-PLAN=21
+PLAN=22
 
 command -v signify >/dev/null || skip "no signify"
 command -v xbps-query >/dev/null && xbps-query -l >/dev/null 2>&1 ||
-    skip "no xbps package database: not a Void build host"
+    skip "no xbps package database: no live system to stand in"
 
 W=$(mktemp -d "${TMPDIR:-/tmp}/manifest.XXXXXX")
 [ -n "$W" ] && [ -d "$W" ] || exit 1
@@ -64,10 +65,11 @@ GLIBC=$W/musl/glibc-root.manifest
 printf 'glibc-2.41_1 %s\n' $h > $GLIBC
 
 # make the signature, the stand-ins held; make's arguments after (a
-# later VAR=value wins).
+# later VAR=value wins).  The host's tools two that any host has: a
+# test host need not have the media's.
 mk() {
 	env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make -s -C "$ROOT" \
-	    RELEASE_KEY=test BUILDDIR=$W/build \
+	    RELEASE_KEY=test BUILDDIR=$W/build HOST_TOOLS="make sha256sum" \
 	    MUSLROOT=$W/musl RELEASE_OUT=$REL MEDIA_OUT=$IMG LIVE=/ \
 	    -o $IMG -o $W/build/version -o $W/musl.manifest -o $GLIBC \
 	    -o //.base -o $REL/swmstub.efi -o $REL/swmstub.signed \
@@ -128,18 +130,19 @@ if section 'pins kernel/upstream' && section 'pins kernel/nvidia/upstream' &&
 else
 	fail "manifest: the upstream pins"
 fi
-if section 'packages host' && grep -qx "musl-1.2_1 $h" $MAN &&
+if section 'tools host' && grep -qx "musl-1.2_1 $h" $MAN &&
     grep -qx "glibc-2.41_1 $h" $MAN && section 'packages live'; then
-	pass "manifest: the host's, the roots' and the live system's packages"
+	pass "manifest: the host's tools, the roots' and the live packages"
 else
-	fail "manifest: the host's, the roots' and the live system's packages"
+	fail "manifest: the host's tools, the roots' and the live packages"
 fi
-n=$(awk '$0 == "[packages host]" { on = 1; next } /^\[/ { on = 0 }
+m=$(sha256sum < "$(readlink -f "$(command -v make)")" | cut -c1-64)
+n=$(awk '$0 == "[tools host]" { on = 1; next } /^\[/ { on = 0 }
     on && /^[^ ]+ [0-9a-f]{64}$/ { n++ } END { print n + 0 }' $MAN)
-if [ "$n" -eq "$(xbps-query -l | wc -l)" ]; then
-	pass "manifest: each host package with its digest ($n)"
+if [ "$n" -gt 0 ] && grep -qx "make $m" $MAN; then
+	pass "manifest: each host tool with its digest ($n)"
 else
-	fail "manifest: each host package with its digest ($n)"
+	fail "manifest: each host tool with its digest ($n)"
 fi
 if section 'files release' &&
     grep -qE '^[0-9a-f]{64}  dom0.signed$' $MAN &&
@@ -204,6 +207,8 @@ refused manifest "a root's manifest, a line with no digest" \
     "the glibc root: not each"
 printf 'glibc-2.41_1 %s\n' $h > $GLIBC
 refused manifest "no commit (git fails)" "media: no commit" GIT_DIR=$W/no-git
+refused manifest "a host tool not on PATH" \
+    "no-such-tool: not on the build host" HOST_TOOLS="make no-such-tool"
 refused signature "another key's secret" "is not the secret half" \
     MANIFEST_SEC=$KEYS/test-release.sec
 out=$(mk 2>&1)

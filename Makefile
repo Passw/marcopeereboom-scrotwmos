@@ -2654,7 +2654,7 @@ LIVE = $(MEDIA_DIR)/live
 INSTALLER_ROOT ?= $(LIVE)
 MEDIA_OUT ?= $(BUILDDIR)/install-media.img
 # Beside it: its manifest, and the installer key's signature over the
-# image's and the manifest's sha256; the build host's packages, an input
+# image's and the manifest's sha256; the build host's tools, an input
 # of the image (below, after the image).
 MEDIA_MANIFEST = $(MEDIA_OUT).manifest
 MEDIA_SIG = $(MEDIA_OUT).SHA256.sig
@@ -2881,28 +2881,29 @@ $(MEDIA_OUT): $(MEDIA_DIR)/installer.signed $(BUILDDIR)/swmstub/swminstall.efi \
 $(MEDIA_OUT).sha256: $(MEDIA_OUT)
 	cd $(dir $<) && sha256sum $(notdir $<) > $(notdir $@)
 
-# The build host's packages (manifest_of /), written only when they
-# change: an input of the image, so an image and its manifest name the
-# host they were made on.  A make started on objects of another host
-# keeps them; an official build starts from an empty BUILDDIR
-# (doc/building.md, "Manifest").  Read again only when the host's package
-# database is (a query a package, a thousand on a build host, is seconds
-# a make): its stamp the database's time, the manifest its bytes.
-# The manifest gone, its stamp is made again too.  A host with no
-# database has no input for the stamp, and no xbps-query to make the
-# manifest with: its first make stops there.
-HOST_MANIFEST_STAMP = $(HOST_MANIFEST).stamp
-$(HOST_MANIFEST_STAMP): $(wildcard /var/db/xbps/pkgdb-*.plist) \
-    $(if $(wildcard $(HOST_MANIFEST)),,FORCE)
+# The build host's tools, each by the sha256 of its file: an input of
+# the image, so an image and its manifest name the tools it was made
+# with, on any distribution.  The host supplies them (doc/building.md;
+# on Void, Makefile.void); a tool not on PATH stops the first make.
+# Made again when a tool's file is newer, or when one is missing.  A
+# make started on objects of another host keeps them; an official build
+# starts from an empty BUILDDIR (doc/building.md, "Manifest").
+HOST_TOOLS = make cc clang gcc ld objcopy objdump strip bison flex bc \
+	perl openssl curl signify xbps-install xbps-query xbps-rindex \
+	xbps-create cryptsetup mkfs.vfat mkfs.xfs sfdisk losetup cpio zstd \
+	xz gzip sha256sum
+HOST_TOOL_FILES = $(foreach t,$(HOST_TOOLS),$(realpath $(firstword \
+	$(wildcard $(addsuffix /$(t),$(subst :, ,$(PATH)))))))
+$(HOST_MANIFEST): $(HOST_TOOL_FILES) $(if $(filter $(words \
+    $(HOST_TOOLS)),$(words $(HOST_TOOL_FILES))),,FORCE)
 	@mkdir -p $(@D)
-	@$(call manifest_of,/) > $(HOST_MANIFEST).new
-	@$(call manifest_whole,$(HOST_MANIFEST).new,xbps-query -l | wc -l,the \
-	    build host) || { rm -f $(HOST_MANIFEST).new; exit 1; }
-	@if cmp -s $(HOST_MANIFEST).new $(HOST_MANIFEST); then \
-	    rm -f $(HOST_MANIFEST).new; else \
-	    mv $(HOST_MANIFEST).new $(HOST_MANIFEST); fi
-	@touch $@
-$(HOST_MANIFEST): $(HOST_MANIFEST_STAMP) ;
+	@for t in $(HOST_TOOLS); do \
+		p=$$(command -v $$t) && f=$$(readlink -f "$$p") || { \
+		    echo "media: $$t: not on the build host" \
+		    "(doc/building.md)" >&2; exit 1; }; \
+		printf '%s %s\n' $$t "$$(sha256sum < "$$f" | cut -c1-64)"; \
+	done > $@.new || { rm -f $@.new; exit 1; }
+	@mv $@.new $@
 
 # $(call manifest_whole,file,count command,name): the file holds one
 # "pkgver sha256" line for each package the count command counts, and
@@ -2968,7 +2969,7 @@ $(MEDIA_MANIFEST): $(MEDIA_OUT) $(VERSION_FILE) $(MEDIA_PINS) \
 	    shift; done; \
 	    for p in $(MEDIA_PINS); do echo "[pins $$p]"; \
 	    grep -v '^#' $$p; done; \
-	    echo '[packages host]'; cat $(HOST_MANIFEST); \
+	    echo '[tools host]'; cat $(HOST_MANIFEST); \
 	    echo '[packages musl-root]'; cat $(MUSL_MANIFEST); \
 	    echo '[packages glibc-root]'; cat $(GLIBC_MANIFEST); \
 	    echo '[packages live]'; cat $@.live; \
