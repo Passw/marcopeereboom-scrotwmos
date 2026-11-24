@@ -2350,8 +2350,8 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	if (byol_root_of(esp, b.luks, root, sizeof(root)) != 0)
 		goto out;
 	(void)fflush(stdout);
-	if (passfile == NULL && upgrade_mounted(esp, efi, console_on,
-	    &byol) != 0)
+	if (passfile == NULL && isatty(STDIN_FILENO) &&
+	    upgrade_mounted(esp, efi, console_on, &byol) != 0)
 		goto out;
 	/* Asked: a wrong one asked again, before anything opens. */
 	if ((rc = byol_pass(passfile, root, b.tpm, &pass, &plen)) != 0)
@@ -2728,8 +2728,8 @@ cmd_upgrade(int argc, char **argv)
 			goto out;
 		repo = asked;
 	}
-	if (passfile == NULL && upgrade_mounted(esp, efi, console_on,
-	    &byol) != 0)
+	if (passfile == NULL && isatty(STDIN_FILENO) &&
+	    upgrade_mounted(esp, efi, console_on, &byol) != 0)
 		goto out;
 	/*
 	 * B's username left empty: A alone (the decoy, rescue, or A).
@@ -8562,8 +8562,8 @@ byol_session(const char *esp, const char *efi, const char *passfile,
 	if (byol_root_of(esp, lk.luks, root, sizeof(root)) != 0)
 		goto out;
 	(void)fflush(stdout);
-	if (passfile == NULL && upgrade_mounted(esp, efi, console_on,
-	    &byol) != 0)
+	if (passfile == NULL && isatty(STDIN_FILENO) &&
+	    upgrade_mounted(esp, efi, console_on, &byol) != 0)
 		goto out;
 	/* Asked: a wrong one asked again, before anything opens. */
 	if ((rc = byol_pass(passfile, root, lk.tpm, &pass, &plen)) != 0)
