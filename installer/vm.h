@@ -416,11 +416,12 @@ int	vm_fd_read(int fd, const char *path, size_t max, char **buf,
 int	vm_image_list(void);
 int	vm_image_rm(const char *image);
 /*
- * The base image a VM was made over, from its YAML's first line (the
- * line vm_create and vm_clone write), into s: "-" when the line names
- * none.
+ * The base image a VM was made over, its YAML's VM_IMAGE_KEY, the
+ * tool's (no qemu option): vm create writes it, vm clone carries src's,
+ * vm list -v says it.  A YAML from before it has none till the update's
+ * fill (fill byol-vmnat) writes it.
  */
-void	vm_image_of(const char *yaml, size_t len, char *s, size_t n);
+#define VM_IMAGE_KEY	"image"
 /*
  * name's drives in m, its YAML's map (NULL: not read, each "?"), as vm
  * list -v says them: each disk's file, format, size, used and backing

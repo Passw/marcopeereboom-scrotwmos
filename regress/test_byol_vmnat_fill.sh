@@ -30,9 +30,11 @@
 # (vmnat0x, vmnat0 alone) kept, its mode kept; a user's ct a symbolic
 # link, and a YAML of more than one link, said and left, the fill's
 # exit 0; .nat_top vmfull0's top; a guest's service's supervise,
-# runsv's 0700, 0755, its ok 0602, one made when none.  A second run:
-# the same files, only the left said.  A box with no bridge.conf: none
-# made.
+# runsv's 0700, 0755, its ok 0602, one made when none.  A box from
+# before the image key: a VM's YAML whose first line is create's or
+# clone's comment gets image, said; one whose line names none, or that
+# has none, gets none.  A second run: the same files, only the left
+# said.  A box with no bridge.conf: none made.
 
 set -u
 
@@ -40,7 +42,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="$ROOT/build/installer/swmtool"
 
 . "$ROOT/regress/tally.sh"
-PLAN=14
+PLAN=15
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 
@@ -71,6 +73,9 @@ printf '%s\n' '# swmtool vm create old base small -n vmnat0' \
     'vmnat0: 10.83.87.5' > "$R/$VM/old.yaml"
 chmod 640 "$R/$VM/old.yaml"
 printf '10.83.87.5\n' > "$R/$VM/.nat_top"
+printf '%s\n' '# swmtool vm clone old c2 base' 'm: 1G' > "$R/$VM/c2.yaml"
+printf '%s\n' '# swmtool vm clone a c3' 'm: 1G' > "$R/$VM/c3.yaml"
+cp -p "$R/$VM/c3.yaml" "$W/c3.yaml"
 printf 'net: [lan0, vmnat0]\nvmnat0: 10.83.87.6\n' > "$R/$CT/c1.yaml"
 printf 'net:\n  - vmnat0\nvmnat0: 10.83.87.7\n' > "$R/$NAT/u1.yaml"
 printf 'net: vmnat0\n' > "$R/$UCT/u1.yaml"
@@ -79,6 +84,8 @@ printf 'net: vmnat0\n' > "$W/elsewhere/b1.yaml"
 ln -s "$W/elsewhere" "$R/$BCT/ct"
 printf 'net: vmnat0\n' > "$W/other.yaml"
 ln "$W/other.yaml" "$R/$UCT/u2.yaml"
+# A name of no guest's, an escape in it: not read, not said.
+printf 'net: vmnat0\n' > "$R/$UCT/$(printf 'e\033[2J').yaml"
 
 fill() {
 	"$SWMTOOL" fill byol-vmnat "$1" > "$W/out" 2>&1
@@ -93,12 +100,14 @@ RC=$?
 [ "$RC" = 0 ] && [ "$(grep -c 'vmnat0 is vmfull0 now$' "$W/out")" = 4 ] &&
     [ "$(grep -c "ct-users/bob/ct in image: left" "$W/out")" = 1 ] &&
     [ "$(grep -c "alice/ct/u2.yaml: links 2, owner [0-9]*: left" \
-    "$W/out")" = 1 ] && [ "$(wc -l < "$W/out")" = 6 ] &&
+    "$W/out")" = 1 ] &&
+    [ "$(grep -c ': image base, from its first line$' "$W/out")" = 2 ] &&
+    [ "$(wc -l < "$W/out")" = 8 ] &&
     pass "run: exit 0, each YAML renamed said, bob's link, the linked YAML said and left" ||
     fail "run: exit $RC" "$(cat "$W/out")"
 printf '%s\n' '# swmtool vm create old base small -n vmnat0' \
     'netdev: bridge,id=n0,br=vmfull0' 'x: vmnat0x' 'y: vmnat0' \
-    'vmfull0: 10.83.87.5' > "$W/old.want"
+    'vmfull0: 10.83.87.5' 'image: base' > "$W/old.want"
 printf '%s\n' 'net:' '  - lan0' '  - vmfull0' 'vmfull0: 10.83.87.6' \
     > "$W/c1.want"
 cmp -s "$W/old.want" "$R/$VM/old.yaml" &&
@@ -109,9 +118,17 @@ cmp -s "$W/old.want" "$R/$VM/old.yaml" &&
     grep -qx 'net: vmfull0' "$R/$UCT/u1.yaml" &&
     pass "vmnat0: each YAML's network keys vmfull0's; its first line, vmnat0x, y's vmnat0 kept" ||
     fail "vmnat0: not renamed" "$(cat "$R/$VM/old.yaml" "$R/$CT/c1.yaml")"
+printf '%s\n' '# swmtool vm clone old c2 base' 'm: 1G' 'image: base' \
+    > "$W/c2.want"
+cmp -s "$W/c2.want" "$R/$VM/c2.yaml" && cmp -s "$W/c3.yaml" "$R/$VM/c3.yaml" &&
+    ! grep -q '^image:' "$R/$CT/c1.yaml" &&
+    pass "image: create's and clone's first line its key, once; a line naming none, a container: none" ||
+    fail "image: not the key" "$(cat "$R/$VM/c2.yaml" "$R/$VM/c3.yaml")"
 grep -qx 'net: vmnat0' "$W/elsewhere/b1.yaml" &&
     grep -qx 'net: vmnat0' "$W/other.yaml" &&
-    pass "vmnat0: nothing through bob's link or alice's linked YAML" ||
+    grep -qx 'net: vmnat0' "$R/$UCT/$(printf 'e\033[2J').yaml" &&
+    ! grep -q "$(printf '\033')" "$W/out" &&
+    pass "vmnat0: nothing through bob's link, alice's linked YAML, or a name of no guest's, its escape unsaid" ||
     fail "vmnat0: a link followed" "$(cat "$W/elsewhere/b1.yaml" \
     "$W/other.yaml")"
 [ ! -e "$R/$VM/.nat_top" ] &&

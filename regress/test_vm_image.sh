@@ -80,7 +80,7 @@ VMUID=64124
 AUID=64125
 
 . "$(dirname "$0")/tally.sh"
-PLAN=73
+PLAN=74
 
 # t <what> <shell test>: one assert.
 t() {
@@ -294,6 +294,13 @@ if [ "${2:-}" = inner ]; then
 	t "clone: the rest as src's" '[ "$(opt s2 m)" = 1G ] && [ "$(opt s2 update)" = boot ] && [ "$(opt s2 device | head -1)" = virtio-rng-pci ]'
 	"$SWMTOOL" vm list -v > "$W/lv.out" 2>&1; RC=$?
 	"$SWMTOOL" vm list > "$W/l.out" 2>&1
+	# image: create's key, clone's carried, the first line a note: s1's
+	# taken out, the key says it still; a YAML with none, "-".
+	sed -i 1d "$VD/s1.yaml"
+	printf 'm: 1G\n' > "$VD/nk.yaml"
+	"$SWMTOOL" vm list -v > "$W/lk.out" 2>&1
+	rm -f "$VD/nk.yaml"
+	t "image: create writes its key, clone carries src's, neither read from the first line; none: -" '[ "$(opt s1 image)" = base-1 ] && [ "$(opt m1 image)" = base-2 ] && [ "$(opt s2 image)" = base-1 ] && head -1 "$VD/s2.yaml" | grep -qx "# swmtool vm clone s1 s2" && ! head -1 "$VD/s1.yaml" | grep -q "^#" && [ "$(list_key "$W/lk.out" s1 image)" = base-1 ] && [ "$(list_key "$W/lk.out" nk image)" = - ]'
 	t "list -v: the image each was made over, a clone its src's; list alone none" '[ $RC = 0 ] && ! grep -q "^name " "$W/lv.out" && [ "$(list_key "$W/lv.out" s1 image)" = base-1 ] && [ "$(list_key "$W/lv.out" s2 image)" = base-1 ] && [ "$(list_key "$W/lv.out" m1 image)" = base-2 ] && head -1 "$W/l.out" | grep -q " ip$" && ! grep -q base- "$W/l.out"'
 	t "list -v: its disk, size, backing file or none; its seed, uid, MAC" 'list_key "$W/lv.out" s1 disk | grep -qx "$VD/s1.qcow2, qcow2, 20G, [0-9.]*[BKMG] used, backing $IM/base-1.qcow2" && list_key "$W/lv.out" s2 disk | grep -qx "$VD/s2.qcow2, qcow2, 20G, [0-9.]*[BKMG] used, backing -" && [ "$(list_key "$W/lv.out" s2 seed)" = "$VD/s2.seed.img" ] && [ "$(list_key "$W/lv.out" s2 uid)" = "$(ids s2)" ] && [ "$(list_key "$W/lv.out" s1 m)" = "$(opt s1 m)" ] && [ "$(list_key "$W/lv.out" s1 nic)" = "user, $(mac_of s1), -" ]'
 	# raw: a drive of format=raw, its file a qcow2 whose header names a

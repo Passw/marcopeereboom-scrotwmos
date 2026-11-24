@@ -81,11 +81,12 @@ static const char *const	vm_reserved[] = {
 /*
  * The tool's own keys, none of qemu's: update, the seed's (vm_image.c);
  * console, its console's kind (vm_argv_make); VM_FWD_KEY, its port
- * forwards (vm_fwd.c), vmnat's; and each bridge's of vm_brs, the VM's
- * address there (vm_nic.c), the seed's.
+ * forwards (vm_fwd.c), vmnat's; VM_IMAGE_KEY, the image it was made
+ * over (vm_image.c); and each bridge's of vm_brs, the VM's address
+ * there (vm_nic.c), the seed's.
  */
 static const char *const	vm_tool_keys[] = { "update", "console",
-    VM_FWD_KEY, NULL };
+    VM_FWD_KEY, VM_IMAGE_KEY, NULL };
 
 /* A forward's value, a VM's or a container's: NULL, or why not one. */
 static const char *

@@ -363,14 +363,12 @@ struct vm_row {
 	int		hasmac;
 	uint8_t		mac[VM_MAC_LEN];
 	char		ms[VM_MAC_STR];
-	char		img[VM_IMAGE_MAX + 1];
 	char		nat[INET_ADDRSTRLEN];
 };
 
 /*
  * name's YAML into r: its map; its MAC (vm_mac), as list says it, "-"
- * when it has none, "?" when its YAML is not read or no VM's; the image
- * it was made over (vm_image_of), "?" when its YAML is not read; its
+ * when it has none, "?" when its YAML is not read or no VM's; its
  * address on its first bridge of vm_brs (vm_nat_addr), "-" when it has
  * none.
  */
@@ -384,10 +382,8 @@ vm_row_read(const char *name, struct vm_row *r)
 
 	memset(r, 0, sizeof(*r));
 	memset(&a, 0, sizeof(a));
-	(void)strlcpy(r->img, "?", sizeof(r->img));
 	(void)strlcpy(r->nat, "-", sizeof(r->nat));
 	if (sv_yaml_read(&vm_kind, name, &buf, &len, file, sizeof(file)) == 0) {
-		vm_image_of(buf, len, r->img, sizeof(r->img));
 		if (vm_conf_parse(file, buf, len, &a, &r->temp, why,
 		    sizeof(why)) == 0)
 			rc = vm_mac(&a, r->mac);
@@ -525,9 +521,10 @@ vm_show(const char *name, enum vm_state st, const char *pid, const char *up,
 	else
 		printf("%s: %s\n", name, st == VM_DOWN ? "down" : "?");
 	vm_killed_path(name, kp, sizeof(kp));
-	printf("  boot: %s\n  stop: %s\n  temp: %s\n  image: %s\n",
+	printf("  boot: %s\n  stop: %s\n  temp: %s\n",
 	    sv_boot(&vm_kind, name), sv_killed(kp), !r->read ? "?" :
-	    r->temp ? "yes" : "no", r->img);
+	    r->temp ? "yes" : "no");
+	vm_row_say(r, VM_IMAGE_KEY);
 	if ((k = vm_ids(VM_IDS, name, &uid, &gid)) == 0)
 		printf("  uid: %lu\n", (unsigned long)uid);
 	else

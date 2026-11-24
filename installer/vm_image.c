@@ -687,6 +687,9 @@ static const char *const	seed_names[] = {
 };
 #define NSEED		(sizeof(seed_names) / sizeof(seed_names[0]))
 #define NSEED_OWN	6	/* the files before the nat ones */
+#define NSEED_NAT	4	/* a NIC's: mac, addr, gw, dns */
+_Static_assert(NSEED == NSEED_OWN + NSEED_NAT * VM_BRS,
+    "seed_names: a NIC's files for each bridge of vm_brs");
 
 int
 vm_seed_put(int dfd, const char *name, const struct vm_who *w, int boot,
@@ -716,10 +719,10 @@ vm_seed_put(int dfd, const char *name, const struct vm_who *w, int boot,
 	for (i = NSEED_OWN; i < NSEED; i++)
 		v[i] = NULL;
 	for (k = 0; k < nns && k < VM_BRS; k++) {
-		v[NSEED_OWN + 4 * k] = ns[k].mac;
-		v[NSEED_OWN + 4 * k + 1] = ns[k].addr;
-		v[NSEED_OWN + 4 * k + 2] = ns[k].gw;
-		v[NSEED_OWN + 4 * k + 3] = ns[k].dns;
+		v[NSEED_OWN + NSEED_NAT * k] = ns[k].mac;
+		v[NSEED_OWN + NSEED_NAT * k + 1] = ns[k].addr;
+		v[NSEED_OWN + NSEED_NAT * k + 2] = ns[k].gw;
+		v[NSEED_OWN + NSEED_NAT * k + 3] = ns[k].dns;
 	}
 	for (i = 0; i < NSEED; i++) {
 		/* One not given now: none, not a seed before's. */
@@ -1323,8 +1326,7 @@ create_locked(const char *name, const char *image, const char *size,
 	const char	*argv[] = { "qemu-img", "create", "-q", "-f", "qcow2",
 	    "-F", "qcow2", "-b", img, qcow, dsize, NULL };
 	const char	*br[1 + VM_BRS];
-	size_t		 j;
-	int		 given = nics, nb = 0, brs, iso, i, boot, seed, rc = 1;
+	int		 given = nics, nb = 0, brs, many, i, boot, seed, rc = 1;
 
 	if (disk != NULL && !disk_ok(disk)) {
 		warnx("%s: not disk size", disk);
@@ -1347,8 +1349,14 @@ create_locked(const char *name, const char *image, const char *size,
 	if (merge_file(&m, frag) < 0 ||
 	    vm_size_merge(&m, size, VM_RECIPES_ETC, VM_RECIPES) != 0)
 		goto out;
-	/* A fragment's forwards are no new VM's: vm port gives its own. */
+	/*
+	 * A fragment's forwards are no new VM's: vm port gives its own.
+	 * Its image, the one it is made over.
+	 */
 	vm_map_del(&m, VM_FWD_KEY);
+	vm_map_del(&m, VM_IMAGE_KEY);
+	if (vm_map_add(&m, VM_IMAGE_KEY, image) != 0)
+		goto nomem;
 	o = vm_map_get(&m, "disk");
 	if (disk == NULL && (o == NULL || o->n != 1 || o->v[0] == NULL ||
 	    !disk_ok(o->v[0]))) {
@@ -1389,12 +1397,10 @@ create_locked(const char *name, const char *image, const char *size,
 	 */
 	o = vm_map_get(&m, "seed");
 	seed = o != NULL && o->n == 1 && o->v[0] != NULL ? atoi(o->v[0]) : 0;
-	for (j = 0, iso = 0; j < VM_BRS; j++)
-		if (vm_brs[j].reach == NET_NAT_BR_ISOLATED)
-			iso |= VM_NIC_BR(j);
 	brs = nics & VM_NIC_BRS;
+	many = (brs & (brs - 1)) != 0;		/* more than one bridge */
 	if (brs != 0 && seed < VM_SEED_BRS && (seed < VM_SEED_NAT ||
-	    (brs & iso) != 0 || (brs & (brs - 1)) != 0)) {
+	    (brs & ~vm_nics_fwd()) != 0 || many)) {
 		vm_nics_str(brs, nw, sizeof(nw));
 		warnx("%s: built before %s, first boot sets no address on "
 		    "it: build image again", image, nw);
@@ -1546,33 +1552,6 @@ clone_value(const char *v, const char *src, const char *dst,
 }
 
 /*
- * The first line: "# swmtool vm create <name> <image> ..." or "# swmtool
- * vm clone <src> <dst> <image>"; a VM cloned before clone carried it has
- * none.
- */
-void
-vm_image_of(const char *yaml, size_t len, char *s, size_t n)
-{
-	char		 cmd[8], a[VM_IMAGE_MAX + 1], b[VM_IMAGE_MAX + 1];
-	char		 c[VM_IMAGE_MAX + 1], line[256];
-	const char	*e;
-	size_t		 l;
-	int		 k;
-
-	(void)strlcpy(s, "-", n);
-	l = (e = memchr(yaml, '\n', len)) != NULL ? (size_t)(e - yaml) : len;
-	if (l >= sizeof(line))
-		return;
-	memcpy(line, yaml, l);
-	line[l] = '\0';
-	k = sscanf(line, "# swmtool vm %7s %64s %64s %64s", cmd, a, b, c);
-	if (k >= 3 && strcmp(cmd, "create") == 0 && vm_image_name_ok(b))
-		(void)strlcpy(s, b, n);
-	else if (k == 4 && strcmp(cmd, "clone") == 0 && vm_image_name_ok(c))
-		(void)strlcpy(s, c, n);
-}
-
-/*
  * image's UEFI vars template's size, its fragment's vars (create's
  * copy), into *max.  0, or -1 said: no fragment, no vars, no template.
  */
@@ -1604,21 +1583,21 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
 {
 	struct vm_map	 m = { NULL, 0 };
 	struct vm_text	 t = { NULL, 0, NULL, 0, 0 };
+	struct vm_opt	*o;
 	struct stat	 sb;
 	enum vm_state	 st;
 	char		 from[PATH_MAX], qcow[PATH_MAX], yaml[PATH_MAX];
-	char		 drv[PATH_MAX], head[160], mac[VM_MAC_STR], *nv, *b;
-	char		 vars[PATH_MAX], img[VM_IMAGE_MAX + 1];
-	char		 addrs[VM_BRS * (INET_ADDRSTRLEN + 2)];
-	const char	*argv[] = { "qemu-img", "convert", "-q", "-O", "qcow2",
-	    from, qcow, NULL };
+	char		 drv[PATH_MAX], head[160], mac[VM_MAC_STR], *nv;
+	char		 vars[PATH_MAX], addrs[VM_BRS * (INET_ADDRSTRLEN + 2)];
+	const char	*img, *argv[] = { "qemu-img", "convert", "-q", "-O",
+	    "qcow2", from, qcow, NULL };
 	pid_t		 pid;
 	time_t		 since;
 	off_t		 vmax = -1;
 	uid_t		 suid;
 	gid_t		 sgid;
-	size_t		 i, j, len;
-	int		 has[3] = { 0, 0, 0 }, fd, boot, bits, rc = 1;
+	size_t		 i, j;
+	int		 has[3] = { 0, 0, 0 }, fd, boot, rc = 1;
 
 	p_vm(yaml, sizeof(yaml), src, ".yaml");
 	p_vm(from, sizeof(from), src, ".qcow2");
@@ -1686,24 +1665,24 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
 		goto out;
 	}
 	/* Each address on a bridge of vm_brs a new one: src's are taken. */
-	for (j = 0, bits = 0; j < VM_BRS; j++)
-		if (vm_map_get(&m, vm_brs[j].name) != NULL)
-			bits |= VM_NIC_BR(j);
-	if (vm_brs_take(&m, bits, &t, addrs, sizeof(addrs)) != 0)
+	if (vm_brs_take(&m, vm_br_keys(&m), &t, addrs, sizeof(addrs)) != 0)
 		goto out;
-	/* The image src was made over, carried for vm list -v. */
-	if (vm_file_read(yaml, VM_CONF_MAX, &b, &len) != 0)
-		goto out;
-	vm_image_of(b, len, img, sizeof(img));
-	free(b);
-	(void)snprintf(head, sizeof(head), "# swmtool vm clone %s %s %s\n",
-	    src, dst, img);
+	/* src's image key, the image it was made over, carried as it is. */
+	img = (o = vm_map_get(&m, VM_IMAGE_KEY)) != NULL && o->n == 1 ?
+	    o->v[0] : NULL;
+	(void)snprintf(head, sizeof(head), "# swmtool vm clone %s %s\n", src,
+	    dst);
 	/*
 	 * Its vars, src's copied: its boot entries kept.  No larger than
 	 * the image's template, as qemu's pflash keeps them: src's guest
 	 * writes them.
 	 */
 	p_vm(vars, sizeof(vars), src, ".vars.fd");
+	if (has[2] && (img == NULL || !vm_image_name_ok(img))) {
+		warnx("%s: no " VM_IMAGE_KEY " key of an image's name: its "
+		    "UEFI vars' bound, its image's template, not known", src);
+		goto out;
+	}
 	if (has[2] && vars_max(img, &vmax) != 0)
 		goto out;
 	if (vm_make(dst, argv, sgid, has[2] ? vars : NULL, vmax, &m, head,
@@ -1889,27 +1868,28 @@ struct vm_disk {
 /*
  * The disk at path into d: its blocks; with qcow2 (its drive's format,
  * so qemu reads its header, never its guest), its virtual size and
- * backing file, the header's, one not absolute in VM_DIR, each byte not
- * printable ASCII a '?': it goes to a terminal; else, raw, its length,
- * no backing file, whatever its first bytes are.  0, or -1: no file
- * read, or a backing file past d's.
+ * backing file, the header's, one not absolute in VM_DIR, as written;
+ * else, raw, its length, no backing file, whatever its first bytes
+ * are.  0, or -1: no file read, or a backing file past d's.
  */
 static int
-disk_of(const char *path, int qcow2, struct vm_disk *d)
+drive_read(const char *path, int qcow2, struct vm_disk *d)
 {
 	struct stat	sb;
-	char		name[PATH_MAX], *p;
+	char		name[PATH_MAX];
 	uint64_t	size;
 	int		fd, data, rc = 0;
 
 	d->size = d->used = -1;
 	d->backing[0] = '\0';
-	if (lstat(path, &sb) != 0 || !S_ISREG(sb.st_mode))
-		return (-1);
-	d->used = (int64_t)sb.st_blocks * 512;
 	if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
 	    O_CLOEXEC)) < 0)
 		return (-1);
+	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode)) {
+		(void)close(fd);
+		return (-1);
+	}
+	d->used = (int64_t)sb.st_blocks * 512;
 	if (!qcow2 || vm_qcow2_head(fd, name, sizeof(name), &data,
 	    &size) != 0)
 		d->size = sb.st_size;
@@ -1919,9 +1899,6 @@ disk_of(const char *path, int qcow2, struct vm_disk *d)
 		    sizeof(d->backing), "%s%s", name[0] == '/' ? "" :
 		    VM_DIR "/", name) >= sizeof(d->backing))
 			rc = -1;
-		for (p = d->backing; *p != '\0'; p++)
-			if (*p < 0x20 || *p > 0x7e)
-				*p = '?';
 	}
 	(void)close(fd);
 	return (rc);
@@ -1933,7 +1910,7 @@ vm_drives_show(const char *name, const struct vm_map *m)
 	struct vm_disk	 d;
 	struct vm_opt	*o;
 	char		 seed[PATH_MAX], vars[PATH_MAX], f[PATH_MAX], fmt[16];
-	char		 w[16], vs[16], us[16];
+	char		 w[16], vs[16], us[16], *p;
 	const char	*sp = "-", *vp = "-";
 	size_t		 i;
 	int		 nd = 0;
@@ -1958,7 +1935,11 @@ vm_drives_show(const char *name, const struct vm_map *m)
 		    strcmp(w, "pflash") != 0) {
 			if (!vm_part(o->v[i], "format=", fmt, sizeof(fmt)))
 				(void)strlcpy(fmt, "-", sizeof(fmt));
-			(void)disk_of(f, strcmp(fmt, "qcow2") == 0, &d);
+			(void)drive_read(f, strcmp(fmt, "qcow2") == 0, &d);
+			/* A header's name to a terminal: its guest's bytes. */
+			for (p = d.backing; *p != '\0'; p++)
+				if (*p < 0x20 || *p > 0x7e)
+					*p = '?';
 			vt_size_str(vs, sizeof(vs), d.size);
 			vt_size_str(us, sizeof(us), d.used);
 			printf("  disk: %s, %s, %s, %s used, backing %s\n", f,
@@ -2014,7 +1995,7 @@ vm_image_rm(const char *image)
 	}
 	for (k = 0; k < n; k++) {
 		(void)snprintf(p, sizeof(p), VM_DIR "/%s", d[k]->d_name);
-		if (disk_of(p, 1, &dk) == 0 &&
+		if (drive_read(p, 1, &dk) == 0 &&
 		    strcmp(dk.backing, img) == 0 && text_add(&t, d[k]->d_name,
 		    strlen(d[k]->d_name) - 6) != 0)
 			goto out;

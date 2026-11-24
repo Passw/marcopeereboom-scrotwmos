@@ -71,10 +71,10 @@
  *	boot, its log svlogd's), on; /etc/qemu/bridge.conf's allow lan0
  *	and allow vmnat0 taken out, the file's other lines kept: a VM's
  *	run step makes its taps itself, and no user gets one by
- *	qemu-bridge-helper; and the guests' YAMLs of a box from before the
- *	three, which name vmnat0, made to name vmfull0 (vmnat0_rename);
- *	the guests' services' supervise 0755, their ok 0602
- *	(sv_supervise_old).
+ *	qemu-bridge-helper; the guests' YAMLs of a box from before the
+ *	three, which name vmnat0, made to name vmfull0, and a VM's from
+ *	before its image key given it (guests_old); the guests'
+ *	services' supervise 0755, their ok 0602 (sv_supervise_old).
  *	Install's and every update's, the same words: a second run
  *	changes nothing.
  *
@@ -2643,6 +2643,9 @@ line_add(int d, const char *name, const char *buf, size_t len,
 	return (rc);
 }
 
+/* The one bridge of a box from before vm_brs: vmfull0's reach, its name now. */
+#define VMNAT0		"vmnat0"
+
 /*
  * /etc/qemu/bridge.conf in the root rootfd with no line allow lan0 or
  * allow vmnat0, which an install before wrote: they let every user of
@@ -2654,7 +2657,7 @@ static int
 bridge_unallow(int rootfd)
 {
 	static const char *const	ours[] = { "allow lan0",
-	    "allow vmnat0" };
+	    "allow " VMNAT0 };
 	const char			*s, *e;
 	char				*bc, *out;
 	size_t				 len, n = 0, l, i;
@@ -2806,8 +2809,6 @@ static const char	byol_vmnat_log[] = "#!/bin/sh\n"
     "mkdir -p /var/log/vmnat\n"
     "exec svlogd -tt /var/log/vmnat\n";
 
-/* The one bridge of a box from before vm_brs: vmfull0's reach, its name now. */
-#define VMNAT0		"vmnat0"
 
 /*
  * v's comma part key, with its '=', made br=VM_BR_FULL when it is
@@ -2879,62 +2880,145 @@ vmnat0_keys(struct vm_map *m)
 }
 
 /*
- * name, a YAML in d (rel, said by it), read by the YAML's parser, its
- * network keys made vmfull0's (vmnat0_keys) and written again in place,
- * its owner and mode kept, its first line's note kept (vm_yaml_head),
- * said.  A file with more than one link, or (owner not -1) not owner's,
- * is left: the write would reach another's.  One not read is said and
- * left.  0, or -1 said (not written).
+ * A VM's YAML m from before VM_IMAGE_KEY: the key, the image its first
+ * line head names as vm create and vm clone wrote it then, "# swmtool
+ * vm create <name> <image> ..." or "# swmtool vm clone <src> <dst>
+ * <image>", into img (VM_IMAGE_MAX + 1 bytes) and m.  The one reader of
+ * that comment, a box's once: after it the key is the image's, the line
+ * a note nothing reads.  m with the key, or a line that names none: no
+ * key.  1 when added, 0 none, -1 no memory.
+ */
+_Static_assert(VM_IMAGE_MAX == 64, "image_key_old's %64s");
+static int
+image_key_old(struct vm_map *m, const char *head, char *img)
+{
+	char	cmd[sizeof("create")], a[VM_IMAGE_MAX + 1];
+	char	b[VM_IMAGE_MAX + 1];
+	int	k;
+
+	if (vm_map_get(m, VM_IMAGE_KEY) != NULL)
+		return (0);
+	k = sscanf(head, "# swmtool vm %6s %64s %64s %64s", cmd, a, b, img);
+	if (k >= 3 && strcmp(cmd, "create") == 0)
+		(void)strlcpy(img, b, VM_IMAGE_MAX + 1);
+	else if (k != 4 || strcmp(cmd, "clone") != 0)
+		return (0);
+	if (!vm_image_name_ok(img))
+		return (0);
+	return (vm_map_add(m, VM_IMAGE_KEY, img) != 0 ? -1 : 1);
+}
+
+/* A YAML's head line kept as a rewrite's note: create's and port's room. */
+#define FILL_HEAD_MAX	512
+
+/*
+ * The YAML of fd (its bytes in b, len), its network keys made vmfull0's
+ * (vmnat0_keys) and, with vm, a VM's, its image key added
+ * (image_key_old, the image into img), then written again through fd,
+ * its first line's note kept (vm_yaml_head); *net and *ri 1 for each
+ * change made.  2 when written, 1 not read (said into why, n bytes), 0
+ * nothing to change, -1 errno.
  */
 static int
-vmnat0_yaml(int d, const char *rel, const char *name, uid_t owner)
+yaml_rewrite(int fd, const char *b, size_t len, int vm, char *img,
+    int *net, int *ri, char *why, size_t n)
 {
 	struct vm_map	 m = { NULL, 0 };
-	struct stat	 sb;
-	char		 why[256], head[256], *b, *y = NULL;
-	size_t		 len;
-	int		 r, rc = 0;
+	char		 head[FILL_HEAD_MAX], *y = NULL;
+	size_t		 yn;
+	int		 rc = -1;
 
-	if (fstatat(d, name, &sb, AT_SYMLINK_NOFOLLOW) != 0 ||
-	    !S_ISREG(sb.st_mode))
-		return (0);
-	if (sb.st_nlink != 1 || (owner != (uid_t)-1 && sb.st_uid != owner)) {
-		warnx("%s/%s: links %lu, owner %lu: left", rel, name,
-		    (unsigned long)sb.st_nlink, (unsigned long)sb.st_uid);
-		return (0);
-	}
-	if ((b = read_at(d, name, &len)) == NULL)
-		return (-1);
-	if (vm_map_merge(&m, name, b, len, why, sizeof(why)) != 0) {
-		warnx("%s/%s: not read, left", rel, why);
-		goto out;
+	*net = *ri = 0;
+	if (vm_map_merge(&m, "", b, len, why, n) != 0) {
+		vm_map_free(&m);
+		return (1);
 	}
 	vm_yaml_head(b, len, head, sizeof(head));
-	if ((r = vmnat0_keys(&m)) < 0 || (r == 1 && (y = vm_map_yaml(&m,
-	    head)) == NULL)) {
-		warn("%s/%s", rel, name);
-		rc = -1;
-	} else if (r == 1 && fill_file_at(d, name, y, strlen(y),
-	    sb.st_mode & 07777) != 0)
-		rc = -1;
-	else if (r == 1)
-		printf("%s/%s: " VMNAT0 " is " VM_BR_FULL " now\n", rel, name);
+	if ((*net = vmnat0_keys(&m)) < 0 ||
+	    (vm && (*ri = image_key_old(&m, head, img)) < 0))
+		goto out;
+	if (*net == 0 && *ri == 0) {
+		rc = 0;
+		goto out;
+	}
+	if ((y = vm_map_yaml(&m, head)) == NULL)
+		goto out;
+	yn = strlen(y);
+	if (ftruncate(fd, 0) == 0 && pwrite(fd, y, yn, 0) == (ssize_t)yn)
+		rc = 2;
 out:
 	free(y);
 	vm_map_free(&m);
-	free(b);
 	return (rc);
 }
 
 /*
- * Each <name>.yaml in rel, rootfd's (vmnat0_yaml), with user each one
- * its directory's owner's.  None there: 0.  A user's directory (theirs
- * to make) that is none (a link, ELOOP), or any of its YAMLs not
- * written, is said and left: one user's files stop no update.  0, or -1
- * said.
+ * name, a guest's YAML in d (rel, said by it; a name of no guest's is
+ * none, its bytes not said), opened once, no link followed, and read
+ * and written through that one fd (yaml_rewrite), its owner and mode
+ * kept, each change said.  One with more than one link, or (owner not
+ * -1) not owner's, is left: the write would reach another's.  One not
+ * read is said and left.  0, or -1 said (not written).
  */
 static int
-vmnat0_dir(int rootfd, const char *rel, int user)
+yaml_old(int d, const char *rel, const char *name, uid_t owner, int vm)
+{
+	struct stat	 sb;
+	char		 why[256], img[VM_IMAGE_MAX + 1], stem[VM_NAME_MAX + 1];
+	char		*b;
+	size_t		 len, l = strlen(name) - (sizeof(".yaml") - 1);
+	int		 fd, r, net, ri;
+
+	if (l > VM_NAME_MAX)
+		return (0);
+	memcpy(stem, name, l);
+	stem[l] = '\0';
+	if (!vm_name_ok(stem) || (fd = openat(d, name, O_RDWR | O_NOFOLLOW |
+	    O_NONBLOCK | O_CLOEXEC)) < 0)
+		return (0);
+	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode)) {
+		(void)close(fd);
+		return (0);
+	}
+	if (sb.st_nlink != 1 || (owner != (uid_t)-1 && sb.st_uid != owner)) {
+		warnx("%s/%s: links %lu, owner %lu: left", rel, name,
+		    (unsigned long)sb.st_nlink, (unsigned long)sb.st_uid);
+		(void)close(fd);
+		return (0);
+	}
+	if ((r = dup(fd)) < 0 || vm_fd_read(r, name, VM_CONF_MAX, &b,
+	    &len) != 0) {
+		warn("%s/%s", rel, name);
+		(void)close(fd);
+		return (-1);
+	}
+	r = yaml_rewrite(fd, b, len, vm, img, &net, &ri, why, sizeof(why));
+	free(b);
+	if (r < 0)
+		warn("%s/%s", rel, name);
+	else if (r == 1)
+		warnx("%s/%s: not read, left: %s", rel, name, why);
+	if (r == 2 && net)
+		printf("%s/%s: " VMNAT0 " is " VM_BR_FULL " now\n", rel, name);
+	if (r == 2 && ri)
+		printf("%s/%s: " VM_IMAGE_KEY " %s, from its first line\n", rel,
+		    name, img);
+	if (close(fd) != 0 && r == 2) {
+		warn("%s/%s", rel, name);
+		r = -1;
+	}
+	return (r < 0 ? -1 : 0);
+}
+
+/*
+ * Each <name>.yaml in rel, rootfd's (yaml_old; vm, VM_DIR's, VMs'),
+ * with user each one its directory's owner's.  None there: 0.  A
+ * user's directory (theirs to make) that is none (a link, ELOOP), or
+ * any of its YAMLs not written, is said and left: one user's files stop
+ * no update.  0, or -1 said.
+ */
+static int
+yamls_old(int rootfd, const char *rel, int user, int vm)
 {
 	struct dirent	*de;
 	struct stat	 sb;
@@ -2955,9 +3039,10 @@ vmnat0_dir(int rootfd, const char *rel, int user)
 	}
 	while ((de = readdir(dp)) != NULL) {
 		l = strlen(de->d_name);
-		if (l > 5 && strcmp(de->d_name + l - 5, ".yaml") == 0 &&
-		    vmnat0_yaml(d, rel, de->d_name, user ? sb.st_uid :
-		    (uid_t)-1) != 0 && !user)
+		if (l > sizeof(".yaml") - 1 && strcmp(de->d_name + l -
+		    (sizeof(".yaml") - 1), ".yaml") == 0 &&
+		    yaml_old(d, rel, de->d_name, user ? sb.st_uid :
+		    (uid_t)-1, vm) != 0 && !user)
 			rc = -1;
 	}
 	(void)closedir(dp);
@@ -2965,17 +3050,18 @@ vmnat0_dir(int rootfd, const char *rel, int user)
 }
 
 /*
- * A box from before vm_brs, whose one bridge VMNAT0 is vmfull0 now, its
- * reach the same: the YAMLs of root's VMs and containers, vmnat's
- * records of each user's containers and each user's own made to name
- * vmfull0 (vmnat0_dir), and VM_DIR's .nat_top vmfull0's top
- * (VM_BR_TOP).  A user's directory: each name of top's that is a
- * directory (fstatat, no link followed: d_type may be DT_UNKNOWN).  No
- * alias of VMNAT0 is kept: a YAML that names it after
- * this, vm start and ct start refuse.  0, or -1 said.
+ * A box's guests from before vm_brs, whose one bridge VMNAT0 is vmfull0
+ * now, its reach the same, and from before VM_IMAGE_KEY: the YAMLs of
+ * root's VMs and containers, vmnat's records of each user's containers
+ * and each user's own made to name vmfull0, a VM's given its image key
+ * (yamls_old), and VM_DIR's .nat_top vmfull0's top (VM_BR_TOP).  A
+ * user's directory: each name of top's that is a directory (fstatat,
+ * no link followed: d_type may be DT_UNKNOWN).  No alias of VMNAT0 is
+ * kept: a YAML that names it after this, vm start and ct start refuse.
+ * 0, or -1 said.
  */
 static int
-vmnat0_rename(int rootfd)
+guests_old(int rootfd)
 {
 	static const char *const	 top[] = { CT_NAT_DIR + 1,
 	    CT_USERS + 1 };
@@ -2987,12 +3073,13 @@ vmnat0_rename(int rootfd)
 	size_t				 i;
 	int				 d, rc = 0;
 
-	rc |= vmnat0_dir(rootfd, VM_DIR + 1, 0);
-	rc |= vmnat0_dir(rootfd, CT_DIR + 1, 0);
+	rc |= yamls_old(rootfd, VM_DIR + 1, 0, 1);
+	rc |= yamls_old(rootfd, CT_DIR + 1, 0, 0);
 	for (i = 0; i < sizeof(top) / sizeof(top[0]); i++) {
 		if ((d = dir_in(rootfd, top[i])) < 0)
 			continue;
 		if ((dp = fdopendir(d)) == NULL) {
+			warn("%s in image", top[i]);
 			(void)close(d);
 			rc = -1;
 			continue;
@@ -3004,7 +3091,7 @@ vmnat0_rename(int rootfd)
 				continue;
 			(void)snprintf(rel, sizeof(rel), "%s/%s%s", top[i],
 			    de->d_name, sub[i]);
-			rc |= vmnat0_dir(rootfd, rel, 1);
+			rc |= yamls_old(rootfd, rel, 1, 0);
 		}
 		(void)closedir(dp);
 	}
@@ -3035,9 +3122,14 @@ sv_supervise_old(int rootfd)
 	DIR		*dp;
 	int		 d, s, rc = 0;
 
-	if ((d = dir_in(rootfd, "etc/sv")) < 0)
-		return (errno == ENOENT ? 0 : -1);
+	if ((d = dir_in(rootfd, "etc/sv")) < 0) {
+		if (errno == ENOENT)
+			return (0);
+		warn("etc/sv in image");
+		return (-1);
+	}
 	if ((dp = fdopendir(d)) == NULL) {
+		warn("etc/sv in image");
 		(void)close(d);
 		return (-1);
 	}
@@ -3062,8 +3154,9 @@ sv_supervise_old(int rootfd)
 /*
  * swmtool fill byol-vmnat <mnt>: byol's bridges, vm_brs, on any uplink:
  * their service and its log, on; qemu-bridge-helper allowed no bridge
- * (bridge_unallow); a box's vmnat0 vmfull0 (vmnat0_rename), its guests'
- * services' status every user's to read (sv_supervise_old).  The same
+ * (bridge_unallow); a box's vmnat0 vmfull0, its VMs' image key
+ * (guests_old), its guests' services' status every user's to read
+ * (sv_supervise_old).  The same
  * words each run: install's, and an update's on a box from before it.
  * lan0 and its dhcpcd are not touched.
  */
@@ -3098,7 +3191,7 @@ fill_byol_vmnat(int argc, char **argv)
 		(void)close(d);
 	}
 	if (rc == 0 && (bridge_unallow(rootfd) != 0 ||
-	    vmnat0_rename(rootfd) != 0 || sv_supervise_old(rootfd) != 0 ||
+	    guests_old(rootfd) != 0 || sv_supervise_old(rootfd) != 0 ||
 	    link_in(rootfd, "etc/runit/runsvdir/default", "vmnat",
 	    "/etc/sv/vmnat") != 0))
 		rc = 1;
