@@ -1302,7 +1302,6 @@ MUSL_DOM0 = BUILDDIR=$(MUSL_TBD) DOM0=$(MUSL_PBD)/dom0
 # Each step's stamp is its last act: a step that fails part way leaves
 # none, and is made again.
 MUSL_ROOT_DONE = $(MUSLROOT)/.root-done
-MUSL_PKGS_STAMP = $(MUSLROOT)/.root-pkgs
 MUSL_PREFIX_DONE = $(MUSLPREFIX)/.prefix-done
 MUSL_WL = $(MUSLTREE)/bin/swm-wl/dom0/swm-wl
 MUSL_VMM = $(MUSLTREE)/vmm/swm-vmm
@@ -1348,13 +1347,6 @@ MUSL_PKGS = base-files base-devel bash bison coreutils curl dash diffutils \
 CLC_PKGS = llvm22-devel clang22-devel SPIRV-LLVM-Translator22-devel \
 	SPIRV-Tools-devel mesa-libclc glslang
 MUSL_ROOT_PKGS = $(MUSL_PKGS) $(CLC_PKGS)
-# A build root's package list, $(2), as its stamp in the root $(1): written
-# only when the list changes, so void_root runs again then.
-define root_pkgs
-	@printf '%s\n' '$(2)' | cmp -s - $@ 2>/dev/null || \
-	    { sudo -n install -d $(1) && \
-	    printf '%s\n' '$(2)' | sudo -n tee $@ >/dev/null; }
-endef
 # A Void build root $(1) of XBPS_ARCH $(2): the packages $(4) from the
 # repositories $(3), the host's repo keys the only ones trusted, each
 # .xbps the install fetches kept with its .sig2 in the cache $(5); then
@@ -1466,11 +1458,12 @@ endef
 # target removes; its manifest is beside it.
 MUSL_CACHE = $(MUSLROOT)/var/cache/xbps
 MUSL_MANIFEST = $(MUSLROOT).manifest
-$(MUSL_PKGS_STAMP): musl-pkgs-stamp
-	$(call root_pkgs,$(MUSLROOT),$(MUSL_ROOT_PKGS))
-musl-pkgs-stamp:
-
-$(MUSL_ROOT_DONE): $(MUSL_PKGS_STAMP)
+# A root's package list is a value file beside the roots, as their
+# manifests are, not in a root: make clean leaves it, and a root made
+# again does not take it away.
+MUSL_PKGS_LIST = $(MUSLROOT).pkgs
+GLIBC_PKGS_LIST = $(MUSLROOT).glibc-pkgs
+$(MUSL_ROOT_DONE): $(call value_file,$(MUSL_PKGS_LIST),MUSL_ROOT_PKGS)
 	$(call void_root,$(MUSLROOT),$(MUSL_ARCH),$(MUSL_REPOS), \
 	    $(MUSL_ROOT_PKGS),$(MUSL_CACHE),$(MUSL_MANIFEST))
 	sudo -n touch $@
@@ -1575,7 +1568,6 @@ GLIBC_TBD = $(GLIBC_BD)/tree$(CURDIR)
 GLIBC_PBD = $(GLIBC_TBD)/prefix
 GLIBCPREFIX = $(GLIBCROOT)$(GLIBC_PBD)/dom0
 GLIBC_ROOT_DONE = $(GLIBCROOT)/.root-done
-GLIBC_PKGS_STAMP = $(GLIBCROOT)/.root-pkgs
 # The glibc root's one library of the pins, built for the overlay.
 GLIBC_LIB = libdrm
 GLIBC_DRM = $(GLIBCPREFIX)/$(GLIBC_LIB).stamp
@@ -1608,17 +1600,13 @@ no_mounts = @r=$$(realpath -m -- '$(1)') && awk -v r="$$r" \
 	    " it; with none running, a killed build left it: unmount it" \
 	    > "/dev/stderr"; bad = 1 } END { exit bad }' \
 	/proc/self/mountinfo
-$(GLIBC_PKGS_STAMP): glibc-pkgs-stamp
-	$(call root_pkgs,$(GLIBCROOT),$(GLIBC_PKGS))
-glibc-pkgs-stamp:
-
 # The root is made in GLIBC_NEW and put in GLIBCROOT's place only when it
 # is whole, so a pin the mirror does not serve leaves the old root as it
 # was, without its stamp.  The pin is held to the mirror's signed index
 # before anything is installed.  void_root writes the manifest of the
 # root it made; a root refused after its install takes that manifest
 # with it, and its copy in the kept manifests stays.
-$(GLIBC_ROOT_DONE): $(GLIBC_PKGS_STAMP)
+$(GLIBC_ROOT_DONE): $(call value_file,$(GLIBC_PKGS_LIST),GLIBC_PKGS)
 	sudo -n rm -f $@
 	$(call no_mounts,$(GLIBCROOT))
 	$(call no_mounts,$(GLIBC_NEW))
@@ -1641,7 +1629,6 @@ $(GLIBC_ROOT_DONE): $(GLIBC_PKGS_STAMP)
 	    [ "$$v" = '$(GLIBC_PIN)' ] || { echo "glibc-root: its glibc is" \
 	    "not the pin, $(GLIBC_PIN)" >&2; sudo -n rm -f $(GLIBC_MANIFEST); \
 	    sudo -n rm -rf --one-file-system $(GLIBC_NEW); exit 1; }
-	sudo -n cp $(GLIBC_PKGS_STAMP) $(GLIBC_NEW)/.root-pkgs
 	$(call no_mounts,$(GLIBCROOT))
 	sudo -n rm -rf --one-file-system $(GLIBCROOT)
 	sudo -n mv $(GLIBC_NEW) $(GLIBCROOT)
@@ -3381,4 +3368,4 @@ guestrd: $(if $(GUESTRD_AGENT),,$(BUILDDIR)/agent/scrotwmd)
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists vmm stub musl-root root-prefix-gone musl-pkgs-stamp musl-root-again glibc-root glibc-pkgs-stamp glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-vm-switch-nics check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libtt libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool ttd tt swm-exchange clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files release-files swm-tt
+.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists vmm stub musl-root root-prefix-gone musl-root-again glibc-root glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-vm-switch-nics check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libtt libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool ttd tt swm-exchange clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files release-files swm-tt

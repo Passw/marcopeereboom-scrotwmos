@@ -770,7 +770,7 @@ fi
 # be a mirror's current, not MIRROR: the root keeps what it was made
 # from.
 GROOT=$MROOT/glibc-root
-GPKGS=$GROOT/.root-pkgs
+GPKGS=$MROOT.glibc-pkgs
 GDONE=$GROOT/.root-done
 GDRM=$(mkvar GLIBC_DRM)
 GPFX=$(mkvar GLIBCPREFIX)
@@ -1160,12 +1160,12 @@ rmake() {
 	(cd "$ROOT" && env -u MAKEFLAGS -u MFLAGS -u MIRROR make \
 	    MUSLROOT="$_r" "$@") > "$WORK/rm.log" 2>&1
 }
-# A copy of the root $1's stamps and package database in $2, made
-# here, whose stamps are newer than its list, so no make installs.
+# A copy of the root $1's package database in $2, and of its list $3
+# in $4, made here, its stamp newer than its list, so no make installs.
 rcopy() {
 	mkdir -p "$2/var/db/xbps" &&
 	    cp "$1"/var/db/xbps/pkgdb-*.plist "$2/var/db/xbps/" &&
-	    cp "$1/.root-pkgs" "$2/.root-pkgs" && touch "$2/.root-done"
+	    cp "$3" "$4" && touch "$2/.root-done"
 }
 if [ ! -e "$MROOT/.root-done" ] || [ ! -e "$GROOT/.root-done" ]; then
 	skip_note "no musl and glibc roots made at $MROOT" 6
@@ -1196,7 +1196,8 @@ else
 	# The copies: $F the musl root's, its glibc root's in it.
 	F=$WORK/froot
 	_x=https://example.invalid/current
-	if ! rcopy "$MROOT" "$F" || ! rcopy "$GROOT" "$F/glibc-root"; then
+	if ! rcopy "$MROOT" "$F" "$MROOT.pkgs" "$F.pkgs" ||
+	    ! rcopy "$GROOT" "$F/glibc-root" "$GPKGS" "$F.glibc-pkgs"; then
 		fail "no copy of the roots' package databases"
 		skip_note "no copy of the roots for the refusals" 1
 	else
@@ -1279,7 +1280,7 @@ else
 	# The list as it was makes the root again.
 	if (cd "$ROOT" && make musl-root MUSLROOT="$MROOT") \
 	    > "$WORK/decoy2.log" 2>&1 && rmake "$MROOT" musl-root-mirror &&
-	    [ "$(cat "$MROOT/.root-pkgs")" = "$(mkvar MUSL_ROOT_PKGS)" ]; then
+	    [ "$(cat "$MROOT.pkgs")" = "$(mkvar MUSL_ROOT_PKGS)" ]; then
 		pass "the musl root, the decoy gone, is one mirror's again"
 	else
 		tail -4 "$WORK/decoy2.log" "$WORK/rm.log" | sed 's/^/    /'
