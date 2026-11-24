@@ -661,16 +661,19 @@ KMODS = $(KMODS_GPU) $(KMODS_COMPUTE)
 KMODDIR = $(KOUT)/modules
 KMODREL = $(KOBJ)/guest-std/include/config/kernel.release
 kmod_rel = $(shell cat $(KMODREL) 2>/dev/null)
-kmod_lines = $(if $(shell test -s $(KMODDIR)/modules.gpu && echo y),dir /lib 0755 0 0\ndir /lib/modules 0755 0 0\ndir /lib/modules/$(kmod_rel) 0755 0 0\n$(foreach m,$(KMODS),file /lib/modules/$(kmod_rel)/$(m).ko $(KMODDIR)/$(m).ko 0644 0 0\n)file /modules.gpu $(KMODDIR)/modules.gpu 0644 0 0\nfile /modules.compute $(KMODDIR)/modules.compute 0644 0 0\nfile /modules.kernel $(KMODDIR)/modules.kernel 0644 0 0\n)
+kmod_lines = dir /lib 0755 0 0\ndir /lib/modules 0755 0 0\ndir /lib/modules/$(kmod_rel) 0755 0 0\n$(foreach m,$(KMODS),file /lib/modules/$(kmod_rel)/$(m).ko $(KMODDIR)/$(m).ko 0644 0 0\n)file /modules.gpu $(KMODDIR)/modules.gpu 0644 0 0\nfile /modules.compute $(KMODDIR)/modules.compute 0644 0 0\nfile /modules.kernel $(KMODDIR)/modules.kernel 0644 0 0\n
 KLIST_STD = $(KLIST)$(subst \n file,\nfile,$(kmod_lines))
-$(KOUT)/initramfs.list: $(KOUT)/init $(KMODDIR)/modules.gpu kernel-lists
-	@printf '$(KLIST_STD)' | cmp -s - $@ 2>/dev/null || \
-	    printf '$(KLIST_STD)' > $@
+# A list is made again when a file it names, or the value file of its
+# lines, is newer.  guest-std's lines with the modules are known only
+# once they are built: its value file holds what names them, its list
+# the lines, after the modules' lists.
+KLIST_MODS = $(KLIST) $(KMODS)
+$(KOUT)/initramfs.list: $(KOUT)/init $(KMODDIR)/modules.gpu \
+    $(call value_file,$(KOUT)/.list-std,KLIST_MODS)
+	@printf '$(KLIST_STD)' > $@
 # Made again from its inputs alone, the config and the source (the graft
 # in it): init only has to be there for the image the modules link
-# against, its initramfs naming it.  The lists are written only when they
-# change, so nothing after them is made again for nothing; the build's
-# stamp (.built) is what is newer than its inputs.
+# against, its initramfs naming it.
 $(KMODDIR)/modules.gpu: $(KMODDIR)/.built ;
 $(KMODDIR)/.built: $(KOBJ)/guest-std/.config $(KSRC)/Makefile | $(KOUT)/init
 	@[ -s $(KOUT)/initramfs.list ] || printf '$(KLIST)' > $(KOUT)/initramfs.list
@@ -691,42 +694,35 @@ $(KMODDIR)/.built: $(KOBJ)/guest-std/.config $(KSRC)/Makefile | $(KOUT)/init
 	    for m in $(KMODS); do s=$$(grep "/$$m\.o$$" $$o); \
 	    f=$(KOBJ)/guest-std/$${s%.o}.ko; \
 	    [ -n "$$s" ] && [ -s $$f ] || { echo "kernel: guest-std built" \
-	    "no $$m.ko" >&2; exit 1; }; cmp -s $$f $(KMODDIR)/$$m.ko || \
-	    cp -p $$f $(KMODDIR)/$$m.ko; done
+	    "no $$m.ko" >&2; exit 1; }; cp $$f $(KMODDIR)/$$m.ko; done
 	@r=$$(cat $(KMODREL)); [ -n "$$r" ] || { echo "kernel: guest-std" \
 	    "has no release" >&2; exit 1; }; \
-	    printf '%s\n' "$$r" | cmp -s - $(KMODDIR)/modules.kernel \
-	    2>/dev/null || printf '%s\n' "$$r" > $(KMODDIR)/modules.kernel; \
-	    for m in $(KMODS_COMPUTE); do echo /lib/modules/$$r/$$m.ko; done | \
-	    cmp -s - $(KMODDIR)/modules.compute 2>/dev/null || \
-	    for m in $(KMODS_COMPUTE); do echo /lib/modules/$$r/$$m.ko; done > \
-	    $(KMODDIR)/modules.compute; \
-	    g=$(KMODDIR)/modules.gpu; \
+	    printf '%s\n' "$$r" > $(KMODDIR)/modules.kernel; \
+	    for m in $(KMODS_COMPUTE); do echo /lib/modules/$$r/$$m.ko; done \
+	    > $(KMODDIR)/modules.compute; \
 	    for m in $(KMODS_GPU); do echo /lib/modules/$$r/$$m.ko; done \
-	    > $$g.new; \
-	    if cmp -s $$g.new $$g 2>/dev/null; then rm -f $$g.new; \
-	    else mv $$g.new $$g; fi
+	    > $(KMODDIR)/modules.gpu
 	@touch $@
 NETVM_LIST = $(KLIST)file /swm-ntp $(KOUT)/swm-ntp 0755 0 0\nfile \
 	/wpa_supplicant $(KOUT)/wpa_supplicant 0755 0 0\n
+GFXVM_LIST = $(KLIST)file /vmm-gfx $(KOUT)/vmm-gfx 0755 0 0\n
+SCREEN_LIST = $(call klist,$(KOUT)/swm-screen)
+TTVM_LIST = $(call klist,$(KOUT)/swm-tt)
 $(KOUT)/initramfs-netvm.list: $(KOUT)/init $(KOUT)/swm-ntp \
-    $(KOUT)/wpa_supplicant kernel-lists
-	@printf '$(NETVM_LIST)' | cmp -s - $@ 2>/dev/null || \
-	    printf '$(NETVM_LIST)' > $@
-$(KOUT)/initramfs-gfxvm.list: $(KOUT)/init $(KOUT)/vmm-gfx kernel-lists
-	@printf '$(KLIST)file /vmm-gfx $(KOUT)/vmm-gfx 0755 0 0\n' | \
-	    cmp -s - $@ 2>/dev/null || \
-	    printf '$(KLIST)file /vmm-gfx $(KOUT)/vmm-gfx 0755 0 0\n' > $@
-$(KOUT)/initramfs-screen.list: $(KOUT)/swm-screen kernel-lists
-	@printf '$(call klist,$(KOUT)/swm-screen)' | cmp -s - $@ 2>/dev/null || \
-	    printf '$(call klist,$(KOUT)/swm-screen)' > $@
-$(KOUT)/initramfs-ttvm.list: $(KOUT)/swm-tt kernel-lists
-	@printf '$(call klist,$(KOUT)/swm-tt)' | cmp -s - $@ 2>/dev/null || \
-	    printf '$(call klist,$(KOUT)/swm-tt)' > $@
+    $(KOUT)/wpa_supplicant $(call value_file,$(KOUT)/.list-netvm,NETVM_LIST)
+	@printf '$(NETVM_LIST)' > $@
+$(KOUT)/initramfs-gfxvm.list: $(KOUT)/init $(KOUT)/vmm-gfx \
+    $(call value_file,$(KOUT)/.list-gfxvm,GFXVM_LIST)
+	@printf '$(GFXVM_LIST)' > $@
+$(KOUT)/initramfs-screen.list: $(KOUT)/swm-screen \
+    $(call value_file,$(KOUT)/.list-screen,SCREEN_LIST)
+	@printf '$(SCREEN_LIST)' > $@
+$(KOUT)/initramfs-ttvm.list: $(KOUT)/swm-tt \
+    $(call value_file,$(KOUT)/.list-ttvm,TTVM_LIST)
+	@printf '$(TTVM_LIST)' > $@
 $(KOUT)/%.devnodes:
 	mkdir -p $(@D)
 	printf 'nod /dev/console 0600 0 0 c 5 1\n' > $@
-kernel-lists:
 
 # The dom0's root, from the scrotwmos package (a zstd tar; its file tree,
 # not the xbps plists), with no world baked in: one image serves every
@@ -1098,11 +1094,12 @@ $(NEST_L1): $(NEST)/l1/.config
 	@$(call nest_image,$(NEST)/l1)
 	@touch $@
 L2_IDLE = $(BUILDDIR)/regress/nested/l2_idle
-$(NEST)/l2.list: kernel-lists
+L2_LIST = $(call klist,$(L2_IDLE))
+$(L2_IDLE): FORCE
 	cd regress && $(MAKE) BUILDDIR=$(BUILDDIR) $(L2_IDLE)
+$(NEST)/l2.list: $(L2_IDLE) $(call value_file,$(NEST)/.l2-list,L2_LIST)
 	@mkdir -p $(@D)
-	@printf '$(call klist,$(L2_IDLE))' | cmp -s - $@ 2>/dev/null || \
-	    printf '$(call klist,$(L2_IDLE))' > $@
+	@printf '$(L2_LIST)' > $@
 $(NEST)/l2/.config: $(NEST_BASE) $(NEST_L2_FRAGS) mk/kconfig.mk \
     $(KSRC)/Makefile
 	$(call nest_config,$(@D),,$(NEST)/l2.list,$(NEST_L2_FRAGS))
@@ -3368,4 +3365,4 @@ guestrd: $(if $(GUESTRD_AGENT),,$(BUILDDIR)/agent/scrotwmd)
 # A recipe that fails leaves no target behind to pass for made.
 .DELETE_ON_ERROR:
 
-.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer kernel-lists vmm stub musl-root root-prefix-gone musl-root-again glibc-root glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-vm-switch-nics check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libtt libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool ttd tt swm-exchange clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files release-files swm-tt
+.PHONY: check-appliance-tools $(CHECK_APPLIANCE_PARTS) $(CHECK_APPLIANCE_APART) rootfs volume guestrd regress-tools cflags agent-swap swmtool-static check-fuzz check-tsan check-gpu-hold check-vfio check-handoff nest-l2 check-gpu-ids check-gfx-fuzz libswmhack lint-man swm-ntp agent kernel kernel-host kernel-installer vmm stub musl-root root-prefix-gone musl-root-again glibc-root glibc-root-again musl-root-mirror glibc-root-mirror musl-dom0 musl-gfxvm pkg release media install-media check-appliance install-proof check-sleep-resume check-power-off check-keys check-session check-installer check-ta check-kernel check-hostboot check-vm check-vm-dmabuf check-vm-switch check-vm-switch-nics check-install check-boot check-stub check-backup-vm check-months check-all check-seat check-root all libcompat libswm libbus libsession libtt libkeys swm-x11 swm-web swm-wl scrotwmd scrotwmctl swmtool ttd tt swm-exchange clean test check-x11 check-wl check-e2e check-compositor-e2e check-x11-e2e check-container check-ns regress check-build media-files release-files swm-tt
