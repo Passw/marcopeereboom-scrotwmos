@@ -34,7 +34,7 @@
  * vm_image_fedora.c; openbsd-8.0: vm_image_openbsd.c); each ends in
  * vm_image_seal, which lays the sum, the fragment and the disk, the log
  * made 0444.  A VM made from it has its own ids (vm_ids); a sparse
- * qcow2 disk over it, VM_DIR/<name>.qcow2, theirs; its seed,
+ * qcow2 copy of it its disk, VM_DIR/<name>.qcow2, theirs; its seed,
  * VM_DIR/<name>.seed.img, theirs and 0400; and its YAML:
  * the base options, the image's fragment, the size's (VM_RECIPES_ETC's,
  * else VM_RECIPES's sizes/<size>.yaml), each key of a later one
@@ -1083,16 +1083,17 @@ vm_ids_take(const char *name, uid_t *uid, gid_t *gid)
  * to the end: vm rm, vm start and another create or clone of name refuse
  * while it is (vm_building).  Its own ids made under VM_DIR's lock too
  * (vm_ids_new).  Then its disk, VM_DIR/<name>.qcow2, its ids' (made by
- * argv, run as its uid and tgid: a clone's src's group, which reads src's
- * disk; -1 its own), its UEFI vars (a copy of vars, vmax bytes at most;
- * NULL: none), its password (pass; NULL a new one) and its seed: what
- * was made gone again on a failure, its ids spent, the YAML last.  0, or
- * -1.
+ * argv, then grown by grow, NULL none, each run as its uid and tgid: a
+ * clone's src's group, which reads src's disk; -1 its own), its UEFI
+ * vars (a copy of vars, vmax bytes at most; NULL: none), its password
+ * (pass; NULL a new one) and its seed: what was made gone again on a
+ * failure, its ids spent, the YAML last.  0, or -1.
  */
 static int
-vm_make(const char *name, const char *const argv[], gid_t tgid,
-    const char *vars, off_t vmax, const struct vm_map *m, const char *head,
-    int boot, const char *pass, const struct vm_who *w, int *lk)
+vm_make(const char *name, const char *const argv[],
+    const char *const grow[], gid_t tgid, const char *vars, off_t vmax,
+    const struct vm_map *m, const char *head, int boot, const char *pass,
+    const struct vm_who *w, int *lk)
 {
 	char	yaml[PATH_MAX], seed[PATH_MAX], pf[PATH_MAX], vf[PATH_MAX];
 	char	made[VM_PASS_LEN + 1], rel[NAME_MAX + 1], bp[PATH_MAX];
@@ -1131,6 +1132,8 @@ vm_make(const char *name, const char *const argv[], gid_t tgid,
 	 * follow (a backing file of /etc/shadow: EACCES), nor another VM's
 	 * disk.  Its group tgid's while it runs, then the VM's own.
 	 */
+	if (tgid == (gid_t)-1)
+		tgid = gid;
 	(void)snprintf(rel, sizeof(rel), "%s.qcow2", name);
 	if ((dfd = open(VM_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0) {
@@ -1138,9 +1141,14 @@ vm_make(const char *name, const char *const argv[], gid_t tgid,
 		goto unyaml;
 	}
 	if (run_tool_into(argv[0], argv, dfd, rel, 0600, vm_become, uid,
-	    tgid == (gid_t)-1 ? gid : tgid) != 0) {
+	    tgid) != 0) {
 		(void)close(dfd);
 		goto unyaml;
+	}
+	if (grow != NULL && run_tool_as(grow[0], grow, vm_become, uid,
+	    tgid) != 0) {
+		(void)close(dfd);
+		goto fail;
 	}
 	if (fchownat(dfd, rel, uid, gid, AT_SYMLINK_NOFOLLOW) != 0) {
 		warn("%s", disk);
@@ -1323,8 +1331,15 @@ create_locked(const char *name, const char *image, const char *size,
 	char		 addrs[VM_BRS * (INET_ADDRSTRLEN + 2)];
 	char		 dsize[VM_DISK_MAX + 1];
 	char		 vars[PATH_MAX], vf[128], nw[VM_NICS_STR];
-	const char	*argv[] = { "qemu-img", "create", "-q", "-f", "qcow2",
-	    "-F", "qcow2", "-b", img, qcow, dsize, NULL };
+	/*
+	 * The disk the image copied whole, sparse, at the image's size,
+	 * which convert keeps: resize grows it to dsize, and refuses one
+	 * smaller.  No backing file: the VM is its own files.
+	 */
+	const char	*copy[] = { "qemu-img", "convert", "-q", "-f", "qcow2",
+	    "-O", "qcow2", img, qcow, NULL };
+	const char	*grow[] = { "qemu-img", "resize", "-q", "-f", "qcow2",
+	    qcow, dsize, NULL };
 	const char	*br[1 + VM_BRS];
 	int		 given = nics, nb = 0, brs, many, i, boot, seed, rc = 1;
 
@@ -1351,7 +1366,7 @@ create_locked(const char *name, const char *image, const char *size,
 		goto out;
 	/*
 	 * A fragment's forwards are no new VM's: vm port gives its own.
-	 * Its image, the one it is made over.
+	 * Its image, the one it is made from.
 	 */
 	vm_map_del(&m, VM_FWD_KEY);
 	vm_map_del(&m, VM_IMAGE_KEY);
@@ -1437,8 +1452,8 @@ create_locked(const char *name, const char *image, const char *size,
 		warnx("%s: YAML's head line too long", name);
 		goto out;
 	}
-	if (vm_make(name, argv, (gid_t)-1, vars[0] != '\0' ? vars : NULL, -1,
-	    &m, head, boot, pass, w, lk) != 0)
+	if (vm_make(name, copy, grow, (gid_t)-1, vars[0] != '\0' ? vars : NULL,
+	    -1, &m, head, boot, pass, w, lk) != 0)
 		goto out;
 	printf("%s: created, %s, %s, %s%s%s\n", name, image, size, dsize,
 	    macs, addrs);
@@ -1668,7 +1683,7 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
 	/* Each address on a bridge of vm_brs a new one: src's are taken. */
 	if (vm_brs_take(&m, vm_br_keys(&m), &t, addrs, sizeof(addrs)) != 0)
 		goto out;
-	/* src's image key, the image it was made over, carried as it is. */
+	/* src's image key, the image it was made from, carried as it is. */
 	img = (o = vm_map_get(&m, VM_IMAGE_KEY)) != NULL && o->n == 1 ?
 	    o->v[0] : NULL;
 	(void)snprintf(head, sizeof(head), "# swmtool vm clone %s %s\n", src,
@@ -1686,8 +1701,8 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
 	}
 	if (has[2] && vars_max(img, &vmax) != 0)
 		goto out;
-	if (vm_make(dst, argv, sgid, has[2] ? vars : NULL, vmax, &m, head,
-	    boot, NULL, w, lk) != 0)
+	if (vm_make(dst, argv, NULL, sgid, has[2] ? vars : NULL, vmax, &m,
+	    head, boot, NULL, w, lk) != 0)
 		goto out;
 	printf("%s: cloned, %s, %s%s\n", dst, src, mac[0] != '\0' ? mac :
 	    "no MAC", addrs);

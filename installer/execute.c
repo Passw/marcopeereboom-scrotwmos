@@ -761,12 +761,30 @@ run_tool_exit(const char *const argv[], char *input)
 }
 
 int
+run_tool_as(const char *desc, const char *const argv[],
+    int (*become)(uid_t, gid_t), uid_t uid, gid_t gid)
+{
+	struct step	s;
+
+	memset(&s, 0, sizeof(s));
+	s.kind = STEP_CMD;
+	s.desc = (char *)desc;
+	s.argv = (char **)argv;
+	s.become = become;
+	s.uid = uid;
+	s.gid = gid;
+	if (run_cmd(&s, tool_envp) == 0)
+		return (0);
+	warnx("%s failed", desc);
+	return (-1);
+}
+
+int
 run_tool_into(const char *desc, const char *const argv[], int dirfd,
     const char *rel, mode_t mode, int (*become)(uid_t, gid_t), uid_t uid,
     gid_t gid)
 {
-	struct step	s;
-	int		fd;
+	int	fd;
 
 	if ((fd = openat_beneath(dirfd, rel, O_WRONLY | O_CREAT | O_EXCL |
 	    O_NOFOLLOW, mode, 0)) < 0) {
@@ -782,16 +800,8 @@ run_tool_into(const char *desc, const char *const argv[], int dirfd,
 		warn("%s", rel);
 		goto fail;
 	}
-	memset(&s, 0, sizeof(s));
-	s.kind = STEP_CMD;
-	s.desc = (char *)desc;
-	s.argv = (char **)argv;
-	s.become = become;
-	s.uid = uid;
-	s.gid = gid;
-	if (run_cmd(&s, tool_envp) == 0)
+	if (run_tool_as(desc, argv, become, uid, gid) == 0)
 		return (0);
-	warnx("%s failed", desc);
 fail:
 	(void)unlinkat(dirfd, rel, 0);
 	return (-1);

@@ -28,7 +28,7 @@
  *   swmtool vm run [--temp] <name>	runit's: qemu, as the VM's own ids
  *   swmtool vm term <name>		runit's control/t: the power button
  *   swmtool vm create <name> <image> <size> [-s disk] [-n nics] [-p]
- *					a VM over a base image (vm_image.c)
+ *					a VM, a base image copied (vm_image.c)
  *   swmtool vm clone <src> <dst>	a stopped VM copied whole
  *   swmtool vm rm <name> [-k]		its YAML, service, seed, disk (-k kept)
  *   swmtool vm pass <name>		its password

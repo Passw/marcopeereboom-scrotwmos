@@ -783,6 +783,12 @@ int	run_tool_out(const char *desc, const char *const argv[], char *input,
  */
 int	run_tool_exit(const char *const argv[], char *input);
 /*
+ * run_tool, the tool another user's: argv's child become(uid, gid)'s
+ * before its exec.  0, or -1 said.
+ */
+int	run_tool_as(const char *desc, const char *const argv[],
+	    int (*become)(uid_t, gid_t), uid_t uid, gid_t gid);
+/*
  * run_tool into rel, a new file beneath dirfd, the tool another user's:
  * rel made here first (O_EXCL, never through a link), uid's and gid's,
  * mode; then argv's child become(uid, gid)'s before its exec and writes

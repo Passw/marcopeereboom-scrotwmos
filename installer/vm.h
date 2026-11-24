@@ -307,8 +307,8 @@ int	vm_sock_ids(const char *name, uid_t *uid, gid_t *gid);
 
 /*
  * Base images and the VMs cloned from them (vm_image.c): VM_IMAGES's
- * <image>.qcow2, each VM's disk VM_DIR/<name>.qcow2 over one, its seed
- * VM_DIR/<name>.seed.img.  An image's name: [A-Za-z0-9][A-Za-z0-9._-]*,
+ * <image>.qcow2, each VM's disk VM_DIR/<name>.qcow2 a copy of one, its
+ * seed VM_DIR/<name>.seed.img.  An image's name: [A-Za-z0-9][A-Za-z0-9._-]*,
  * VM_IMAGE_MAX at most.  1 or 0.
  */
 int	vm_image_name_ok(const char *image);
