@@ -158,6 +158,7 @@ main(void)
 	char			 p[PATH_MAX], q[PATH_MAX], b[1024];
 	char			 cmd[3 * PATH_MAX], out[1024];
 	mode_t			 m;
+	uint64_t		 size;
 	size_t			 i;
 	int			 rc, ok, fd, data;
 
@@ -234,33 +235,33 @@ main(void)
 
 	/* qcow2: the header the seal and image rm read */
 	fd = qcow2("plain", 3, NULL, 0);
-	rc = vm_qcow2_head(fd, b, sizeof(b), &data);
+	rc = vm_qcow2_head(fd, b, sizeof(b), &data, &size);
 	tally_check(rc == 0 && b[0] == '\0' && data == 0, "qcow2: a plain v3, "
 	    "no backing file, no data file (%d)", rc);
 	(void)close(fd);
 	fd = qcow2("back", 3, "/etc/shadow", 0);
-	rc = vm_qcow2_head(fd, b, sizeof(b), &data);
+	rc = vm_qcow2_head(fd, b, sizeof(b), &data, &size);
 	tally_check(rc == 0 && strcmp(b, "/etc/shadow") == 0 && data == 0,
 	    "qcow2: v3, its backing file read (%d, \"%s\")", rc, b);
 	(void)close(fd);
 	fd = qcow2("data", 3, NULL, QCOW2_DATA_FILE);
-	rc = vm_qcow2_head(fd, b, sizeof(b), &data);
+	rc = vm_qcow2_head(fd, b, sizeof(b), &data, &size);
 	tally_check(rc == 0 && b[0] == '\0' && data == 1, "qcow2: v3, an "
 	    "external data file's bit (%d)", rc);
 	(void)close(fd);
 	fd = qcow2("v2", 2, "base.qcow2", QCOW2_DATA_FILE);
-	rc = vm_qcow2_head(fd, b, sizeof(b), &data);
+	rc = vm_qcow2_head(fd, b, sizeof(b), &data, &size);
 	tally_check(rc == 0 && strcmp(b, "base.qcow2") == 0 && data == 0,
 	    "qcow2: v2, its backing file; no feature bits before v3 (%d)",
 	    rc);
-	rc = vm_qcow2_head(fd, b, 4, &data);
+	rc = vm_qcow2_head(fd, b, 4, &data, &size);
 	tally_check(rc == -1, "qcow2: a backing file's name past the buffer "
 	    "refused");
 	(void)close(fd);
 	(void)put("bin/notq", 0644);
 	(void)snprintf(p, sizeof(p), "%s/bin/notq", W);
 	fd = open(p, O_RDONLY);
-	rc = vm_qcow2_head(fd, b, sizeof(b), &data);
+	rc = vm_qcow2_head(fd, b, sizeof(b), &data, &size);
 	tally_check(rc == -1, "qcow2: not one refused");
 	(void)close(fd);
 	(void)snprintf(cmd, sizeof(cmd), "cd %s && qemu-img create -q -f qcow2 "
@@ -271,14 +272,16 @@ main(void)
 	else {
 		(void)snprintf(p, sizeof(p), "%s/realb.qcow2", W);
 		fd = open(p, O_RDONLY);
-		rc = vm_qcow2_head(fd, b, sizeof(b), &data);
-		ok = rc == 0 && strcmp(b, "/nonexistent") == 0 && data == 0;
+		rc = vm_qcow2_head(fd, b, sizeof(b), &data, &size);
+		ok = rc == 0 && strcmp(b, "/nonexistent") == 0 && data == 0 &&
+		    size == 1024 * 1024;
 		(void)close(fd);
 		(void)snprintf(p, sizeof(p), "%s/reald.qcow2", W);
 		fd = open(p, O_RDONLY);
-		rc = vm_qcow2_head(fd, b, sizeof(b), &data);
+		rc = vm_qcow2_head(fd, b, sizeof(b), &data, &size);
 		tally_check(ok && rc == 0 && b[0] == '\0' && data == 1,
-		    "qcow2: qemu-img's own, -b and data_file, read so");
+		    "qcow2: qemu-img's own, -b and data_file, its size, read "
+		    "so");
 		(void)close(fd);
 	}
 

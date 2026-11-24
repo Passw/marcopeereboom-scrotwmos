@@ -257,12 +257,8 @@ vm_br_pick(const struct net_nat_br *b, const struct vm_map *m, size_t n,
 	return (0);
 }
 
-/*
- * The value of v's comma part key (with its '='), into b (n bytes): 1,
- * or 0 when v has none or it does not fit.
- */
-static int
-part(const char *v, const char *key, char *b, size_t n)
+int
+vm_part(const char *v, const char *key, char *b, size_t n)
 {
 	size_t	k = strlen(key), len;
 
@@ -282,16 +278,31 @@ part(const char *v, const char *key, char *b, size_t n)
 }
 
 int
+vm_nic_mac(const struct vm_map *m, const char *id, char *mac, size_t n)
+{
+	const struct vm_opt	*dev;
+	char			 w[NIC_ID_MAX];
+	size_t			 j;
+
+	if ((dev = vm_map_get(m, "device")) == NULL)
+		return (0);
+	for (j = 0; j < dev->n; j++)
+		if (dev->v[j] != NULL &&
+		    vm_part(dev->v[j], "netdev=", w, sizeof(w)) &&
+		    strcmp(w, id) == 0 && vm_part(dev->v[j], "mac=", mac, n))
+			return (1);
+	return (0);
+}
+
+int
 vm_taps(const struct vm_map *m, struct vm_tap *t, size_t max, char *why,
     size_t len)
 {
-	const struct vm_opt	*nd, *dev;
-	char			 id[NIC_ID_MAX];
-	size_t			 i, j, n = 0;
+	const struct vm_opt	*nd;
+	size_t			 i, n = 0;
 
 	if ((nd = vm_map_get(m, "netdev")) == NULL)
 		return (0);
-	dev = vm_map_get(m, "device");
 	for (i = 0; i < nd->n; i++) {
 		if (nd->v[i] == NULL || strncmp(nd->v[i], "bridge,", 7) != 0)
 			continue;
@@ -302,8 +313,8 @@ vm_taps(const struct vm_map *m, struct vm_tap *t, size_t max, char *why,
 		}
 		memset(&t[n], 0, sizeof(t[n]));
 		t[n].netdev = nd->v[i];
-		if (!part(nd->v[i], "id=", t[n].id, sizeof(t[n].id)) ||
-		    !part(nd->v[i], "br=", t[n].br, sizeof(t[n].br))) {
+		if (!vm_part(nd->v[i], "id=", t[n].id, sizeof(t[n].id)) ||
+		    !vm_part(nd->v[i], "br=", t[n].br, sizeof(t[n].br))) {
 			(void)snprintf(why, len, "%s: no id or br", nd->v[i]);
 			return (-1);
 		}
@@ -313,13 +324,7 @@ vm_taps(const struct vm_map *m, struct vm_tap *t, size_t max, char *why,
 			    "lan0," VM_BR_NAMES, nd->v[i]);
 			return (-1);
 		}
-		for (j = 0; dev != NULL && j < dev->n; j++)
-			if (dev->v[j] != NULL &&
-			    part(dev->v[j], "netdev=", id, sizeof(id)) &&
-			    strcmp(id, t[n].id) == 0 &&
-			    part(dev->v[j], "mac=", t[n].mac, sizeof(t[n].mac)))
-				break;
-		if (dev == NULL || j == dev->n ||
+		if (!vm_nic_mac(m, t[n].id, t[n].mac, sizeof(t[n].mac)) ||
 		    vm_mac_parse(t[n].mac, t[n].addr) != 0) {
 			(void)snprintf(why, len, "%s: no device with MAC",
 			    nd->v[i]);

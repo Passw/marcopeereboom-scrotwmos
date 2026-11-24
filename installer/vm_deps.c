@@ -679,11 +679,11 @@ be_of(const unsigned char *p, int n)
 
 /*
  * The fields read, qcow2's spec: magic at 0, version at 4, the backing
- * file's offset at 8 and length at 16; from version 3 the incompatible
- * features at 72, QCOW2_DATA_FILE among them.
+ * file's offset at 8 and length at 16, the virtual size at 24; from
+ * version 3 the incompatible features at 72, QCOW2_DATA_FILE among them.
  */
 int
-vm_qcow2_head(int fd, char *backing, size_t n, int *data)
+vm_qcow2_head(int fd, char *backing, size_t n, int *data, uint64_t *size)
 {
 	unsigned char	h[QCOW2_HEAD];
 	uint64_t	off, inc = 0;
@@ -705,6 +705,7 @@ vm_qcow2_head(int fd, char *backing, size_t n, int *data)
 		return (-1);
 	backing[len] = '\0';
 	*data = (inc & QCOW2_DATA_FILE) != 0;
+	*size = be_of(h + 24, 8);
 	return (0);
 }
 

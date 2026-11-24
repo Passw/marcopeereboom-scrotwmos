@@ -421,6 +421,12 @@ int	vm_image_rm(const char *image);
  * none.
  */
 void	vm_image_of(const char *yaml, size_t len, char *s, size_t n);
+/*
+ * name's drives in m, its YAML's map (NULL: not read, each "?"), as vm
+ * list -v says them: each disk's file, format, size, used and backing
+ * file; its seed; its UEFI vars.
+ */
+void	vm_drives_show(const char *name, const struct vm_map *m);
 
 /*
  * A VM's NICs (vm_nic.c).  create's -n: a comma list of lan0 and
@@ -482,6 +488,14 @@ struct vm_tap {
  */
 int	vm_taps(const struct vm_map *m, struct vm_tap *t, size_t max,
 	    char *why, size_t len);
+/*
+ * The value of v's comma part key (with its '='), a YAML word of qemu's,
+ * into b (n bytes): 1, or 0 when v has none or it does not fit.
+ */
+int	vm_part(const char *v, const char *key, char *b, size_t n);
+/* m's device on netdev id: its mac= into mac (n bytes).  1, or 0: none. */
+int	vm_nic_mac(const struct vm_map *m, const char *id, char *mac,
+	    size_t n);
 /*
  * A free address on the bridge b, m every VM's YAML as read (n of them,
  * each its key of b's name the address), top the last one given (0:
@@ -699,13 +713,15 @@ int	vm_image_seal(const char *dir, const char *image, const char *disk,
 /*
  * A qcow2's header at fd (vm_deps.c): its backing file's name into
  * backing (n bytes), "" when none; *data 1 when its data is in an
- * external file.  0, or -1: not a qcow2, or a name past n.
+ * external file; its virtual size, bytes, into *size.  0, or -1: not a
+ * qcow2, or a name past n.
  */
 #define QCOW2_MAGIC	"QFI\xfb"
 #define QCOW2_HEAD_V2	72		/* version 2's header, its bytes */
 #define QCOW2_HEAD	80		/* to version 3's features */
 #define QCOW2_DATA_FILE	(1ULL << 2)	/* an incompatible feature */
-int	vm_qcow2_head(int fd, char *backing, size_t n, int *data);
+int	vm_qcow2_head(int fd, char *backing, size_t n, int *data,
+	    uint64_t *size);
 
 /* secs as its two largest units: 45s, 12m, 3h4m, 2d5h (vm_fmt.c). */
 void	vm_uptime_str(char *b, size_t n, time_t secs);

@@ -916,8 +916,8 @@ t_killed(void)
 	    "2>&1", SWMTOOL, SWMTOOL);
 	rc = run(cmd, out, sizeof(out));
 	tally_check(rc == 0 &&
-	    strstr(out, " stop forward         image\n") != NULL &&
-	    has_row(out, "v1", 8, "kill") && has_row(out, "v2", 8, "-") &&
+	    strstr(out, "v1: down\n  boot: -\n  stop: kill\n") != NULL &&
+	    strstr(out, "v2: down\n  boot: -\n  stop: -\n") != NULL &&
 	    strstr(out, " net    lan0               range  stop ip ") !=
 	    NULL && has_row(out, "c1", 8, "kill") && has_row(out, "c2", 8,
 	    "-"),

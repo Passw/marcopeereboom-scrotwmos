@@ -215,6 +215,14 @@ list_col() {
 	    $1 == n { print $h[c] }' "$1"
 }
 
+# list_key <file> <name> <key>: swmtool vm list -v's block of name, its
+# key's values, a line each; with key state, the block's first line's.
+list_key() {
+	awk -v n="$2:" -v k="  $3: " '/^[^ ]/ { b = $1 == n }
+	    b && k == "  state: " && $1 == n { print substr($0, length(n) + 2) }
+	    b && index($0, k) == 1 { print substr($0, length(k) + 1) }' "$1"
+}
+
 # wl_socket <log> <runtime dir> <tenths> [pid]: the Wayland socket a
 # compositor's log names, once it is there to connect to -- its name,
 # or nothing after tenths of a second, or once pid is gone.

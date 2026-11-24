@@ -225,18 +225,23 @@ else
 	cat "$W/list.out"
 	fail "both: ip $(list_col "$W/list.out" both ip)"
 fi
-if head -1 "$W/listv.out" | grep -q \
-    '^name  *state  *pid  *uptime  *boot  *mac  *ip  *vmfull0  *stop  *forward  *image$' &&
-    [ "$(list_col "$W/listv.out" nat ip)" = 10.83.87.2 ] &&
-    [ "$(list_col "$W/listv.out" nat vmfull0)" = 10.83.87.2 ] &&
-    [ "$(list_col "$W/listv.out" both ip)" = 10.83.87.4 ] &&
-    [ "$(list_col "$W/listv.out" both vmfull0)" = 10.83.87.4 ] &&
-    [ "$(list_col "$W/listv.out" natd vmfull0)" = 10.83.87.3 ] &&
-    [ "$(list_col "$W/listv.out" en vmfull0)" = - ]; then
-	pass "-v: vmfull0's address, up or down; - with no NIC there"
+if list_key "$W/listv.out" nat state | grep -q "^up, pid 1, [0-9]" &&
+    [ "$(list_key "$W/listv.out" nat nic)" = \
+    "vmfull0, 52:54:00:5a:00:02, 10.83.87.2" ] &&
+    [ "$(list_key "$W/listv.out" both nic | tr '\n' ' ')" = \
+    "lan0, 52:54:00:5a:00:04, - vmfull0, 52:54:00:5a:00:05, 10.83.87.4 " ] &&
+    [ "$(list_key "$W/listv.out" natd state)" = down ] &&
+    [ "$(list_key "$W/listv.out" natd nic)" = \
+    "vmfull0, 52:54:00:5a:00:03, 10.83.87.3" ] &&
+    [ "$(list_key "$W/listv.out" en nic)" = - ] &&
+    [ "$(list_key "$W/listv.out" en m)" = 256 ] &&
+    [ "$(list_key "$W/listv.out" en boot)" = on ] &&
+    [ "$(list_key "$W/listv.out" en disk)" = - ] &&
+    ! grep -q '^name ' "$W/listv.out"; then
+	pass "-v: a block each; each NIC's bridge, MAC and address"
 else
 	cat "$W/listv.out"
-	fail "-v: vmfull0 column not as its YAMLs say"
+	fail "-v: blocks not as their YAMLs say"
 fi
 
 tally_done

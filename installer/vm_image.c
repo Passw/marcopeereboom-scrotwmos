@@ -1879,29 +1879,97 @@ vm_image_list(void)
 	    NULL));
 }
 
+/* A disk as vm list -v says it: -1 a size not read. */
+struct vm_disk {
+	int64_t	size;			/* its guest's, bytes */
+	int64_t	used;			/* the host's blocks, bytes */
+	char	backing[PATH_MAX];	/* a qcow2's, "" none */
+};
+
 /*
- * A qcow2's backing file, its header's, into b (n bytes), "" when none;
- * one not absolute is in VM_DIR.  0, or -1: not a qcow2 read.
+ * The disk at path into d: its blocks; with qcow2 (its drive's format,
+ * so qemu reads its header, never its guest), its virtual size and
+ * backing file, the header's, one not absolute in VM_DIR, each byte not
+ * printable ASCII a '?': it goes to a terminal; else, raw, its length,
+ * no backing file, whatever its first bytes are.  0, or -1: no file
+ * read, or a backing file past d's.
  */
 static int
-qcow2_backing(const char *path, char *b, size_t n)
+disk_of(const char *path, int qcow2, struct vm_disk *d)
 {
-	char	name[PATH_MAX];
-	int	fd, data, rc;
+	struct stat	sb;
+	char		name[PATH_MAX], *p;
+	uint64_t	size;
+	int		fd, data, rc = 0;
 
+	d->size = d->used = -1;
+	d->backing[0] = '\0';
+	if (lstat(path, &sb) != 0 || !S_ISREG(sb.st_mode))
+		return (-1);
+	d->used = (int64_t)sb.st_blocks * 512;
 	if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
 	    O_CLOEXEC)) < 0)
 		return (-1);
-	rc = vm_qcow2_head(fd, name, sizeof(name), &data);
+	if (!qcow2 || vm_qcow2_head(fd, name, sizeof(name), &data,
+	    &size) != 0)
+		d->size = sb.st_size;
+	else {
+		d->size = (int64_t)size;
+		if (name[0] != '\0' && (size_t)snprintf(d->backing,
+		    sizeof(d->backing), "%s%s", name[0] == '/' ? "" :
+		    VM_DIR "/", name) >= sizeof(d->backing))
+			rc = -1;
+		for (p = d->backing; *p != '\0'; p++)
+			if (*p < 0x20 || *p > 0x7e)
+				*p = '?';
+	}
 	(void)close(fd);
-	if (rc != 0)
-		return (-1);
-	if (name[0] == '\0')
-		b[0] = '\0';
-	else if ((size_t)snprintf(b, n, "%s%s", name[0] == '/' ? "" :
-	    VM_DIR "/", name) >= n)
-		return (-1);
-	return (0);
+	return (rc);
+}
+
+void
+vm_drives_show(const char *name, const struct vm_map *m)
+{
+	struct vm_disk	 d;
+	struct vm_opt	*o;
+	char		 seed[PATH_MAX], vars[PATH_MAX], f[PATH_MAX], fmt[16];
+	char		 w[16], vs[16], us[16];
+	const char	*sp = "-", *vp = "-";
+	size_t		 i;
+	int		 nd = 0;
+
+	if (m == NULL) {
+		printf("  disk: ?\n  seed: ?\n  vars: ?\n");
+		return;
+	}
+	p_vm(seed, sizeof(seed), name, ".seed.img");
+	p_vm(vars, sizeof(vars), name, ".vars.fd");
+	o = vm_map_get(m, "drive");
+	for (i = 0; o != NULL && i < o->n; i++) {
+		if (o->v[i] == NULL || !vm_part(o->v[i], "file=", f,
+		    sizeof(f)))
+			continue;
+		if (strcmp(f, seed) == 0)
+			sp = seed;
+		else if (strcmp(f, vars) == 0)
+			vp = vars;
+		/* The firmware's code, the image's: no VM's own. */
+		else if (!vm_part(o->v[i], "if=", w, sizeof(w)) ||
+		    strcmp(w, "pflash") != 0) {
+			if (!vm_part(o->v[i], "format=", fmt, sizeof(fmt)))
+				(void)strlcpy(fmt, "-", sizeof(fmt));
+			(void)disk_of(f, strcmp(fmt, "qcow2") == 0, &d);
+			vt_size_str(vs, sizeof(vs), d.size);
+			vt_size_str(us, sizeof(us), d.used);
+			printf("  disk: %s, %s, %s, %s used, backing %s\n", f,
+			    fmt, d.size < 0 ? "?" : vs, d.used < 0 ? "?" : us,
+			    d.size < 0 ? "?" : d.backing[0] != '\0' ?
+			    d.backing : "-");
+			nd++;
+		}
+	}
+	printf("%s  seed: %s\n  vars: %s\n", nd == 0 ? "  disk: -\n" : "",
+	    sp, vp);
 }
 
 /* A VM's disk's file name, VM_DIR's <name>.qcow2. */
@@ -1926,8 +1994,8 @@ vm_image_rm(const char *image)
 	    ".yaml" };
 	struct dirent			**d = NULL;
 	struct vm_text			  t = { NULL, 0, NULL, 0, 0 };
+	struct vm_disk			  dk;
 	char				  img[PATH_MAX], p[PATH_MAX];
-	char				  b[PATH_MAX];
 	size_t				  i;
 	int				  n = 0, k, lk, rc = 1;
 
@@ -1946,8 +2014,8 @@ vm_image_rm(const char *image)
 	}
 	for (k = 0; k < n; k++) {
 		(void)snprintf(p, sizeof(p), VM_DIR "/%s", d[k]->d_name);
-		if (qcow2_backing(p, b, sizeof(b)) == 0 &&
-		    strcmp(b, img) == 0 && text_add(&t, d[k]->d_name,
+		if (disk_of(p, 1, &dk) == 0 &&
+		    strcmp(dk.backing, img) == 0 && text_add(&t, d[k]->d_name,
 		    strlen(d[k]->d_name) - 6) != 0)
 			goto out;
 	}
@@ -2047,9 +2115,10 @@ int
 vm_image_seal(const char *dir, const char *image, const char *disk,
     const char *yaml)
 {
-	char	hex[SHA256_HEX], line[SHA256_HEX + VM_IMAGE_MAX + 16];
-	char	p[PATH_MAX], past[PATH_MAX], *frag;
-	int	fd, data, rc;
+	char		hex[SHA256_HEX], line[SHA256_HEX + VM_IMAGE_MAX + 16];
+	char		p[PATH_MAX], past[PATH_MAX], *frag;
+	uint64_t	size;
+	int		fd, data, rc;
 
 	/* An image there keeps its sum and fragment: none written over. */
 	(void)snprintf(p, sizeof(p), "%s/%s.qcow2", dir, image);
@@ -2062,7 +2131,7 @@ vm_image_seal(const char *dir, const char *image, const char *disk,
 		warn("%s", disk);
 		return (-1);
 	}
-	rc = vm_qcow2_head(fd, past, sizeof(past), &data);
+	rc = vm_qcow2_head(fd, past, sizeof(past), &data, &size);
 	(void)close(fd);
 	if (rc != 0 || past[0] != '\0' || data) {
 		warnx("%s: %s", disk, rc != 0 ? "not qcow2" : data ?
