@@ -800,8 +800,9 @@ include ../lib/libkeys/release.mk
 # The TEST kernel key (release.mk's TEST_KERNEL_PUB, TEST_KERNEL_PK):
 # swmtool-test's and these tests', which lay the kernels
 # kernels_fixture.h makes and signs with it.
-APPLIANCE_KEY = -DAPPLIANCE_RELEASE_PK='$(TEST_RELEASE_PK)' \
-	-DAPPLIANCE_KERNEL_PK='$(TEST_KERNEL_PK)'
+TA_RELEASE_PK := $(call signify_pk,$(TEST_KEYS)/test-release.pub)
+APPLIANCE_KEY = -DAPPLIANCE_RELEASE_PK='$(call pk_c,$(TA_RELEASE_PK))' \
+	-DAPPLIANCE_KERNEL_PK='$(call pk_c,$(TEST_KERNEL_PK),0)'
 # kernels.c's verifier and zstd, as swmtool links them: the vendored
 # signify objects swmtool-test built, libzstd static.
 APPLIANCE_SIG = ../lib/libsignify/verify.c \

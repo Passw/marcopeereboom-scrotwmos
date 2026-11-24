@@ -30,7 +30,7 @@ RELEASE_KEY ?=
 include ../lib/libkeys/release.mk
 include ../lib/libtpm/libtpm.mk
 ifdef RELEASE_PK
-KEY_CFLAGS += -DAPPLIANCE_RELEASE_PK='$(RELEASE_PK)'
+KEY_CFLAGS += -DAPPLIANCE_RELEASE_PK='$(call pk_c,$(RELEASE_PK))'
 endif
 ifdef RELEASE_PK_TEST
 KEY_CFLAGS += -DAPPLIANCE_RELEASE_PK_IS_TEST
@@ -38,7 +38,7 @@ endif
 # The installer key, which swmtool release sign -i holds an installer
 # kernel to; and the not-a-release mark (lib/libkeys/release.mk).
 ifdef INSTALLER_PK
-KEY_CFLAGS += -DAPPLIANCE_INSTALLER_PK='$(INSTALLER_PK)'
+KEY_CFLAGS += -DAPPLIANCE_INSTALLER_PK='$(call pk_c,$(INSTALLER_PK))'
 endif
 ifdef RELEASE_PK_NOTREL
 KEY_CFLAGS += -DAPPLIANCE_RELEASE_PK_NOT_RELEASE
@@ -48,7 +48,7 @@ endif
 # and swmtool lays no kernels.  regress builds swmtool-test with its TEST
 # kernel key (KERNEL_PUB).
 ifdef KERNEL_PK
-KEY_CFLAGS += -DAPPLIANCE_KERNEL_PK='$(KERNEL_PK)'
+KEY_CFLAGS += -DAPPLIANCE_KERNEL_PK='$(call pk_c,$(KERNEL_PK),0)'
 endif
 RELEASE_STAMP += $(KERNEL_PK)
 

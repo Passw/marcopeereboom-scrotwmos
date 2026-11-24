@@ -78,13 +78,13 @@ CFLAGS = $(STRICT) $(EFI_BASE) -I$(TOP)
 include $(TOP)/lib/libkeys/release.mk
 include $(TOP)/lib/libtpm/libtpm.mk
 ifdef RELEASE_PK
-STUB_KEY = -DSWM_PINNED_PK='$(RELEASE_PK)'
+STUB_KEY = -DSWM_PINNED_PK='$(call pk_c,$(RELEASE_PK))'
 endif
 ifdef RELEASE_PK_TEST
 STUB_KEY += -DSWM_PINNED_PK_IS_TEST
 endif
 ifdef INSTALLER_PK
-INSTALL_KEY = -DSWM_PINNED_PK='$(INSTALLER_PK)'
+INSTALL_KEY = -DSWM_PINNED_PK='$(call pk_c,$(INSTALLER_PK))'
 endif
 ifdef INSTALLER_PK_TEST
 INSTALL_KEY += -DSWM_PINNED_PK_IS_TEST

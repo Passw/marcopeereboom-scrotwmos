@@ -30,29 +30,29 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=19
+PLAN=18
 # The rows read the compile lines: a caller's make -s must not hide them.
 unset MAKEFLAGS MFLAGS
 
-# The test keys as release.mk has them, and two keys that are no test key.
-TEST_RELEASE_PK=$(sed -n 's/^TEST_RELEASE_PK = //p' "$ROOT/lib/libkeys/release.mk")
-TEST_INSTALLER_PK=$(sed -n 's/^TEST_INSTALLER_PK = //p' \
-    "$ROOT/lib/libkeys/release.mk")
-# <byte>: a key of 32 of it.
-key_of() {
-	printf '{%s' "$1"
-	i=1
-	while [ $i -lt 32 ]; do printf ',%s' "$1"; i=$((i + 1)); done
-	printf '}'
+# The test keys as their .pub files have them (a key is passed on as its
+# base64 line), and two keys that are no test key.
+TEST_RELEASE_PK=$(sed -n 2p "$ROOT/regress/signify/test-release.pub")
+TEST_INSTALLER_PK=$(sed -n 2p "$ROOT/regress/signify/test-installer.pub")
+# <octal byte> <octal keynum byte>: the base64 line of a signify key whose
+# keynum is 8 of the second and whose key is 32 of the first.
+line_of() {
+	{ printf Ed
+	  i=0; while [ $i -lt 8 ]; do printf "\\$2"; i=$((i + 1)); done
+	  i=0; while [ $i -lt 32 ]; do printf "\\$1"; i=$((i + 1)); done
+	} | base64 -w0
 }
-OTHER_PK=$(key_of 0x11)
-OTHER2_PK=$(key_of 0x22)
-# <printf format>: the test release key, each byte written with it.
-respell() {
-	printf '{%s}' "$(printf '%s\n' "$TEST_RELEASE_PK" | tr -d '{}' |
-	    tr , '\n' | while read -r n; do printf "$1," "$n"; done |
-	    sed 's/,$//')"
-}
+OTHER_PK=$(line_of 021 001)
+OTHER2_PK=$(line_of 042 001)
+# The test release key's 32 bytes under another keynum: the same key.
+RENUMBERED=$(printf '%s\n' "$TEST_RELEASE_PK" | base64 -d | {
+	dd bs=1 count=2 2>/dev/null
+	printf '\001\002\003\004\005\006\007\010'
+	dd bs=1 count=8 of=/dev/null 2>/dev/null; cat; } | base64 -w0)
 
 W=$(mktemp -d "${TMPDIR:-/tmp}/relstamp.XXXXXX")
 trap 'rm -rf "$W"' EXIT
@@ -139,13 +139,10 @@ make -C "$ROOT/bin/swmstub" BUILDDIR="$W/s" RELEASE_KEY= \
 grep -q "SWM_PINNED_PK undefined" "$W/s3" &&
     pass "swminstall with no key refuses to build" ||
     { tail -5 "$W/s3"; fail "swminstall built with no key"; }
-# The keys are compared as bytes, each constant read as C reads it: the
-# release key written with 0X and blanks and a trailing comma, in short hex
-# (0x7), in decimal and in octal is still the release key, and the build
-# refuses it as the installer key.
-UPPER=$(printf '%s' "$TEST_RELEASE_PK" | tr a-fx A-FX |
-    sed 's/,/, /g; s/}$/,}/')
-# <what> <spelling>: the release key so spelled as the installer key.
+# The keys are compared as their 32 bytes: the release key's line, and the
+# release key under another keynum, is still the release key, and the build
+# refuses it as the installer key; a line that is no signify key refuses.
+# <what> <line>: the release key so spelled as the installer key.
 one_key() {
 	if make -C "$ROOT/bin/swmstub" BUILDDIR="$W/s" RELEASE_KEY=test \
 	    INSTALLER_PK="$2" > "$W/one" 2>&1; then
@@ -157,10 +154,16 @@ one_key() {
 		fail "one key as both, $1, failed for another reason"
 	fi
 }
-one_key "with 0X and blanks" "$UPPER"
-one_key "in short hex" "$(respell '0x%x')"
-one_key "in decimal" "$(respell '%d')"
-one_key "in octal" "$(respell '0%o')"
+one_key "its own line" "$TEST_RELEASE_PK"
+one_key "under another keynum" "$RENUMBERED"
+if make -C "$ROOT/bin/swmstub" BUILDDIR="$W/s" RELEASE_KEY=test \
+    INSTALLER_PK=RWQBAQ > "$W/bad" 2>&1; then
+	fail "a line that is no signify key was taken"
+else
+	grep -q "not a signify public key" "$W/bad" &&
+	    pass "a line that is no signify key refuses to build" ||
+	    { tail -5 "$W/bad"; fail "a bad line failed for another reason"; }
+fi
 # A test key is one by its bytes, however it was named: passed by value,
 # no RELEASE_KEY, it still says TEST at compile time -- the release key, the
 # installer key, and the release key in the installer's role.
@@ -172,7 +175,7 @@ by_value() {
 	    pass "$1 by value still says TEST" ||
 	    { tail -5 "$W/$2.log"; fail "$1 by value built as a real one"; }
 }
-by_value "the test release key" v1 key-release.o RELEASE_PK="$UPPER"
+by_value "the test release key" v1 key-release.o RELEASE_PK="$RENUMBERED"
 by_value "the test installer key" v2 key-installer.o \
     INSTALLER_PK="$TEST_INSTALLER_PK"
 by_value "the test release key as the installer key" v3 key-installer.o \
