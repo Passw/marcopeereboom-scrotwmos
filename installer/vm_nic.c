@@ -316,8 +316,8 @@ vm_nic_words(const struct vm_nic *n, char *nd, size_t ndn, char *dev,
 		(void)snprintf(nd, ndn, "bridge,id=n%d,br=%s", n->i, n->net);
 	else
 		(void)snprintf(nd, ndn, "user,id=n%d", n->i);
-	(void)snprintf(dev, devn, "virtio-net-pci,netdev=n%d%s%s", n->i,
-	    n->mac[0] != '\0' ? ",mac=" : "", n->mac);
+	(void)snprintf(dev, devn, "virtio-net-pci,netdev=n%d,romfile=%s%s",
+	    n->i, n->mac[0] != '\0' ? ",mac=" : "", n->mac);
 }
 
 int
@@ -413,6 +413,8 @@ vm_part(const char *v, const char *key, char *b, size_t n)
 	for (;;) {
 		len = strcspn(v, ",");
 		if (len > k && strncmp(v, key, k) == 0) {
+			if (b == NULL)
+				return (1);
 			if (len - k >= n)
 				return (0);
 			memcpy(b, v + k, len - k);

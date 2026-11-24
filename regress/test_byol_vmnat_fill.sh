@@ -38,9 +38,10 @@
 # qemu's own nic key) one nic line, lan0's and user net's dhcp said,
 # its key gone, said, its mode kept; one first among the devices before
 # them, last after them, between them said; two on lan0 two lines; one
-# no line says (a hostfwd, an e1000, a romfile=, a second on vmfull0, a
-# netdev of no device, qemu's nic of no model) kept as qemu words, its
-# id off the tool's n<i>, said; a VM's YAML a symbolic link said and
+# no line says (a hostfwd, an e1000, a ROM by romfile=, a second on
+# vmfull0, a netdev of no device, qemu's nic of no model) kept as qemu
+# words, its id off the tool's n<i>, said; an empty romfile= a line; a
+# YAML of nine NICs said and left; a VM's YAML a symbolic link said and
 # left, nothing through it; no temporary file left.  A second run: the
 # same files, only the left and the kept said.  A box with no
 # bridge.conf: none made.
@@ -97,9 +98,9 @@ printf '%s\n' 'netdev: user,id=n0' 'device: virtio-net-pci,netdev=n0' \
     'image: base' > "$R/$VM/usr.yaml"
 printf '%s\n' 'netdev: user,id=n0,hostfwd=tcp:127.0.0.1:2222-:22' \
     'device: virtio-net-pci,netdev=n0' 'image: base' > "$R/$VM/fwd.yaml"
-# NIC by NIC: a bridge NIC and a hostfwd one; an e1000; a romfile=; qemu's
-# own nic key; a NIC before another device, one between two; two on
-# lan0; two on vmfull0.
+# NIC by NIC: a bridge NIC and a hostfwd one; an e1000; an empty
+# romfile= and a ROM by it; qemu's own nic key; nine NICs; a NIC before
+# another device, one between two; two on lan0; two on vmfull0.
 printf '%s\n' 'device:' '  - virtio-net-pci,netdev=n0,mac=52:54:00:00:01:01' \
     '  - virtio-net-pci,netdev=n1' 'netdev:' '  - bridge,id=n0,br=vmguest0' \
     '  - user,id=n1,hostfwd=tcp:127.0.0.1:2222-:22' 'vmguest0: 10.83.86.7' \
@@ -109,6 +110,20 @@ printf '%s\n' 'netdev: bridge,id=n0,br=lan0' \
 printf '%s\n' 'netdev: user,id=n0' \
     'device: virtio-net-pci,netdev=n0,mac=52:54:00:00:02:02,romfile=' \
     > "$R/$VM/rom.yaml"
+printf '%s\n' 'netdev: user,id=n0' \
+    'device: virtio-net-pci,netdev=n0,mac=52:54:00:00:02:03,romfile=/x.rom' \
+    > "$R/$VM/romx.yaml"
+{
+	echo device:
+	for _i in 0 1 2 3 4 5 6 7 8; do
+		echo "  - virtio-net-pci,netdev=n$_i"
+	done
+	echo netdev:
+	for _i in 0 1 2 3 4 5 6 7 8; do
+		echo "  - user,id=n$_i"
+	done
+} > "$R/$VM/nine.yaml"
+cp -p "$R/$VM/nine.yaml" "$W/nine.yaml"
 printf '%s\n' 'machine: q35,accel=kvm' 'nic:' \
     '  - user,model=virtio-net-pci,mac=52:54:00:00:03:01' \
     '  - bridge,br=lan0,model=virtio,mac=52:54:00:00:03:02' \
@@ -157,7 +172,7 @@ RC=$?
     [ "$(grep -c "alice/ct/u2.yaml: links 2, owner [0-9]*: left" \
     "$W/out")" = 1 ] &&
     [ "$(grep -c ': image base, from its first line$' "$W/out")" = 2 ] &&
-    [ "$(grep -c ': NICs now nic$' "$W/out")" = 9 ] &&
+    [ "$(grep -c ': NICs now nic$' "$W/out")" = 10 ] &&
     [ "$(grep -c ': NIC q0 kept as qemu words: ' "$W/out")" = 7 ] &&
     [ "$(grep -c "$VM/ln.yaml: a link: left$" "$W/out")" = 1 ] &&
     pass "run: exit 0, each YAML renamed said, bob's link, the linked YAML said and left" ||
@@ -184,22 +199,28 @@ printf '%s\n' 'nic:' '  - vmguest0,mac=52:54:00:00:01:01,addr=10.83.86.7' \
     '  - user,id=q0,hostfwd=tcp:127.0.0.1:2222-:22' > "$W/mix.want"
 printf '%s\n' 'netdev: bridge,id=q0,br=lan0' \
     'device: e1000,netdev=q0,mac=52:54:00:00:02:01' > "$W/e1k.want"
+printf '%s\n' 'nic:' '  - user,mac=52:54:00:00:02:02,dhcp' > "$W/rom.want"
 printf '%s\n' 'netdev: user,id=q0' \
-    'device: virtio-net-pci,netdev=q0,mac=52:54:00:00:02:02,romfile=' \
-    > "$W/rom.want"
-_why="its device not virtio-net-pci,netdev=,mac="
+    'device: virtio-net-pci,netdev=q0,mac=52:54:00:00:02:03,romfile=/x.rom' \
+    > "$W/romx.want"
+_why="its device not virtio-net-pci,netdev=,mac=,romfile="
 cmp -s "$W/fwd.want" "$R/$VM/fwd.yaml" && cmp -s "$W/mix.want" \
     "$R/$VM/mix.yaml" && cmp -s "$W/e1k.want" "$R/$VM/e1k.yaml" &&
     cmp -s "$W/rom.want" "$R/$VM/rom.yaml" &&
+    cmp -s "$W/romx.want" "$R/$VM/romx.yaml" &&
+    cmp -s "$W/nine.yaml" "$R/$VM/nine.yaml" &&
     grep -q "$VM/fwd.yaml: NIC q0 kept as qemu words: its netdev not bridge,id=,br= or user,id=$" "$W/out" &&
     grep -q "$VM/mix.yaml: NIC q0 kept as qemu words: its netdev not" "$W/out" &&
     grep -q "$VM/e1k.yaml: NIC q0 kept as qemu words: $_why$" "$W/out" &&
-    grep -q "$VM/rom.yaml: NIC q0 kept as qemu words: $_why$" "$W/out" &&
+    grep -q "$VM/rom.yaml: NICs now nic$" "$W/out" &&
+    grep -q "$VM/romx.yaml: NIC q0 kept as qemu words: its device a ROM, romfile=$" "$W/out" &&
+    grep -q "$VM/nine.yaml: left: past 8 NICs$" "$W/out" &&
     grep -q "$VM/web.yaml: NIC q0 kept as qemu words: a netdev of no device$" "$W/out" &&
     [ "$(cat "$R/$VM/web.yaml")" = "netdev: bridge,id=q0,br=lan0" ] &&
-    pass "nic: NIC by NIC: a bridge NIC a line, its key gone, a hostfwd, an e1000, a romfile= and a netdev of no device kept as qemu words off the tool's ids, each said" ||
+    pass "nic: NIC by NIC: a bridge NIC a line, its key gone, a hostfwd, an e1000, a ROM by romfile= and a netdev of no device kept as qemu words off the tool's ids, each said; an empty romfile= a line; nine NICs left, said" ||
     fail "nic: not NIC by NIC" "$(cat "$R/$VM/fwd.yaml" "$R/$VM/mix.yaml" \
-    "$R/$VM/e1k.yaml" "$R/$VM/rom.yaml" "$W/out")"
+    "$R/$VM/e1k.yaml" "$R/$VM/rom.yaml" "$R/$VM/romx.yaml" \
+    "$R/$VM/nine.yaml" "$W/out")"
 printf '%s\n' 'machine: q35,accel=kvm' 'nic:' \
     '  - user,mac=52:54:00:00:03:01,dhcp' \
     '  - lan0,mac=52:54:00:00:03:02,dhcp' 'm: 1G' \

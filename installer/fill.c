@@ -2995,7 +2995,8 @@ nic_line_old(const struct vm_map *m, struct nic_old *o, struct vm_nic *n)
 {
 	static const char *const	bridge[] = { "id=", "br=", NULL };
 	static const char *const	user[] = { "id=", NULL };
-	static const char *const	dev[] = { "netdev=", "mac=", NULL };
+	static const char *const	dev[] = { "netdev=", "mac=", "romfile=",
+	    NULL };
 	const struct vm_opt		*a;
 	char				 mac[VM_NIC_STR];
 	const char			*why = NULL;
@@ -3006,7 +3007,9 @@ nic_line_old(const struct vm_map *m, struct nic_old *o, struct vm_nic *n)
 	else if (o->dev == NULL)
 		why = "a netdev of no device";
 	else if (!nic_parts_old(o->dev, "virtio-net-pci", dev))
-		why = "its device not virtio-net-pci,netdev=,mac=";
+		why = "its device not virtio-net-pci,netdev=,mac=,romfile=";
+	else if (vm_part(o->dev, "romfile=", NULL, 0))
+		why = "its device a ROM, romfile=";
 	else if (nic_parts_old(o->nd, "user", user))
 		(void)strlcpy(n->net, "user", sizeof(n->net));
 	else if (!nic_parts_old(o->nd, "bridge", bridge) ||
@@ -3169,7 +3172,8 @@ nics_place(struct vm_map *m, const struct nic_old *nics, size_t nn,
  * item of qemu's own nic key (one no nic line), as netdev and device
  * words (qnic_words), its place there qi; each device with a netdev=,
  * with its netdev (nd NULL: none), its place at; each netdev of no
- * device (dev NULL).  How many; -1, no memory.
+ * device (dev NULL).  How many; -1, no memory; -2, with its nic lines
+ * past VM_NICS_MAX, as a VM's start refuses them (vm_nics).
  */
 static int
 nics_gather(const struct vm_map *m, struct nic_old *nics)
@@ -3177,28 +3181,35 @@ nics_gather(const struct vm_map *m, struct nic_old *nics)
 	const struct vm_opt	*nk, *nd, *dev;
 	struct vm_nic		 c;
 	char			 id[VM_NIC_STR], w[VM_NIC_STR];
-	size_t			 i, j, nn = 0;
+	size_t			 i, j, nn = 0, lines = 0;
 	int			 used[VM_NICS_MAX];
 
 	memset(used, 0, sizeof(used));
 	nk = vm_map_get(m, VM_NIC_KEY);
-	for (i = 0; nk != NULL && i < nk->n && nn < VM_NICS_MAX; i++) {
+	nd = vm_map_get(m, "netdev");
+	dev = vm_map_get(m, "device");
+	if ((nk != NULL && nk->n > VM_NICS_MAX) ||
+	    (nd != NULL && nd->n > VM_NICS_MAX))
+		return (-2);
+	for (i = 0; nk != NULL && i < nk->n; i++) {
 		if (nk->v[i] == NULL || vm_nic_parse(nk->v[i], &c, w,
-		    sizeof(w)) == 0)
+		    sizeof(w)) == 0) {
+			lines++;
 			continue;
+		}
 		(void)snprintf(id, sizeof(id), "q%zu", VM_NICS_MAX + i);
 		nics[nn].at = -1;
 		nics[nn].qi = (int)i;
 		if (qnic_words(m, nk->v[i], id, &nics[nn++]) != 0)
 			return (-1);
 	}
-	nd = vm_map_get(m, "netdev");
-	dev = vm_map_get(m, "device");
-	for (i = 0; dev != NULL && i < dev->n && nn < VM_NICS_MAX; i++) {
+	for (i = 0; dev != NULL && i < dev->n; i++) {
 		if (dev->v[i] == NULL || !vm_part(dev->v[i], "netdev=", id,
 		    sizeof(id)))
 			continue;
-		for (j = 0; nd != NULL && j < nd->n && j < VM_NICS_MAX; j++)
+		if (lines + nn == VM_NICS_MAX)
+			return (-2);
+		for (j = 0; nd != NULL && j < nd->n; j++)
 			if (nd->v[j] != NULL && !used[j] && vm_part(nd->v[j],
 			    "id=", w, sizeof(w)) && strcmp(w, id) == 0)
 				break;
@@ -3206,16 +3217,17 @@ nics_gather(const struct vm_map *m, struct nic_old *nics)
 		nics[nn].qi = -1;
 		if ((nics[nn].dev = strdup(dev->v[i])) == NULL)
 			return (-1);
-		if (nd != NULL && j < nd->n && j < VM_NICS_MAX) {
+		if (nd != NULL && j < nd->n) {
 			used[j] = 1;
 			if ((nics[nn].nd = strdup(nd->v[j])) == NULL)
 				return (-1);
 		}
 		nn++;
 	}
-	for (j = 0; nd != NULL && j < nd->n && j < VM_NICS_MAX &&
-	    nn < VM_NICS_MAX; j++)
+	for (j = 0; nd != NULL && j < nd->n; j++)
 		if (!used[j] && nd->v[j] != NULL) {
+			if (lines + nn == VM_NICS_MAX)
+				return (-2);
 			nics[nn].at = nics[nn].qi = -1;
 			if ((nics[nn++].nd = strdup(nd->v[j])) == NULL)
 				return (-1);
@@ -3342,7 +3354,8 @@ nic_take_old(struct vm_map *m, const char *path, struct nic_old *o,
  * own nic key, NIC by NIC (nic_take_old): a pair's lines in its
  * devices' place (nics_place), their netdev words gone; a nic item
  * kept, gone from nic; the bridges' keys gone, one of no NIC line said.
- * NIC_OLD_LINE, NIC_OLD_CHANGE, both, or 0; -1, no memory.
+ * NIC_OLD_LINE, NIC_OLD_CHANGE, both, or 0; -1, no memory; -2, past
+ * VM_NICS_MAX NICs (nics_gather), m not changed.
  */
 static int
 nics_old(struct vm_map *m, const char *path)
@@ -3355,8 +3368,10 @@ nics_old(struct vm_map *m, const char *path)
 
 	memset(nics, 0, sizeof(nics));
 	k = nics_br_had(m, c);
-	if ((nn = nics_gather(m, nics)) < 0)
+	if ((nn = nics_gather(m, nics)) < 0) {
+		rc = nn;
 		goto out;
+	}
 	for (i = 0, rc = 0; i < (size_t)nn; i++) {
 		if ((r = nic_take_old(m, path, &nics[i], c, &k)) < 0)
 			goto fail;
@@ -3408,8 +3423,8 @@ out:
  * (nics_old) and its image key added (image_key_old, the image into
  * img), as text, its first line's note kept (vm_yaml_head), into *y
  * (malloc'd); *net, *nic and *ri 1 for each change made.  2 when *y is
- * made, 1 not read (why into why, n bytes), 0 nothing to change, -1 no
- * memory.
+ * made, 1 not read or past VM_NICS_MAX NICs (why into why, n bytes), 0
+ * nothing to change, -1 no memory.
  */
 static int
 yaml_rewrite(const char *path, const char *b, size_t len, int vm,
@@ -3427,10 +3442,13 @@ yaml_rewrite(const char *path, const char *b, size_t len, int vm,
 	}
 	vm_yaml_head(b, len, head, sizeof(head));
 	if ((*net = vmnat0_keys(&m)) < 0 ||
-	    (vm && (*nic = nics_old(&m, path)) < 0) ||
+	    (vm && (*nic = nics_old(&m, path)) == -1) ||
 	    (vm && (*ri = image_key_old(&m, head, img)) < 0))
 		goto out;
-	if (*net == 0 && *nic == 0 && *ri == 0)
+	if (*nic == -2) {
+		(void)snprintf(why, n, "past %d NICs", VM_NICS_MAX);
+		rc = 1;
+	} else if (*net == 0 && *nic == 0 && *ri == 0)
 		rc = 0;
 	else if ((*y = vm_map_yaml(&m, head)) != NULL)
 		rc = 2;
@@ -3528,7 +3546,7 @@ yaml_old(int d, const char *rel, const char *name, uid_t owner, int vm)
 	if (r < 0)
 		warn("%s", path);
 	else if (r == 1)
-		warnx("%s: not read, left: %s", path, why);
+		warnx("%s: left: %s", path, why);
 	if (r == 2 && net)
 		printf("%s: " VMNAT0 " is " VM_BR_FULL " now\n", path);
 	if (r == 2 && (nic & NIC_OLD_LINE))

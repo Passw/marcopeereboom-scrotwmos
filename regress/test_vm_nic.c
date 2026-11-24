@@ -247,9 +247,9 @@ yaml_words(void)
 	}
 	tally_check(rc == 0 && strcmp(got, "-device|virtio-rng-pci|"
 	    "-netdev|bridge,id=n0,br=lan0|"
-	    "-device|virtio-net-pci,netdev=n0,mac=52:54:00:1c:3e:72|"
+	    "-device|virtio-net-pci,netdev=n0,romfile=,mac=52:54:00:1c:3e:72|"
 	    "-netdev|bridge,id=n1,br=vmguest0|"
-	    "-device|virtio-net-pci,netdev=n1,mac=52:54:00:6c:cc:e4|"
+	    "-device|virtio-net-pci,netdev=n1,romfile=,mac=52:54:00:6c:cc:e4|"
 	    "-drive|file=a.img,if=virtio|") == 0,
 	    "words: each NIC's netdev and device, in nic's place: %s",
 	    rc == 0 ? got : why);
@@ -257,7 +257,7 @@ yaml_words(void)
 	rc = vm_conf_parse("f.yaml", user, sizeof(user) - 1, &a, &snap, why,
 	    sizeof(why));
 	tally_check(rc == 0 && a.n == 6 && strcmp(a.v[1], "user,id=n0") == 0 &&
-	    strcmp(a.v[3], "virtio-net-pci,netdev=n0") == 0,
+	    strcmp(a.v[3], "virtio-net-pci,netdev=n0,romfile=") == 0,
 	    "words: user net, qemu's MAC: user,id=n0 and no mac=");
 	vm_argv_free(&a);
 	rc = vm_conf_parse("f.yaml", bad, sizeof(bad) - 1, &a, &snap, why,
@@ -299,7 +299,8 @@ nics(void)
 	    "vmfull0's swmq4445461 (%d)", k);
 	vm_nic_words(&n[2], nd, sizeof(nd), dev, sizeof(dev));
 	tally_check(strcmp(nd, "bridge,id=n2,br=vmfull0") == 0 &&
-	    strcmp(dev, "virtio-net-pci,netdev=n2,mac=52:54:00:44:45:46") == 0,
+	    strcmp(dev, "virtio-net-pci,netdev=n2,romfile=,"
+	    "mac=52:54:00:44:45:46") == 0,
 	    "nics: the third's words n2's: %s %s", nd, dev);
 	tally_check(vm_nic_id("user,id=n0") && vm_nic_id("e1000,netdev=n12,"
 	    "mac=52:54:00:00:00:01") && vm_nic_id("bridge,br=lan0,id=n3") &&

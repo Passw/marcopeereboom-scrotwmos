@@ -513,7 +513,8 @@ void	vm_nic_words(const struct vm_nic *n, char *nd, size_t ndn, char *dev,
 int	vm_nic_id(const char *v);
 /*
  * The value of v's comma part key (with its '='), a YAML word of qemu's,
- * into b (n bytes): 1, or 0 when v has none or it does not fit.
+ * into b (n bytes): 1, or 0 when v has none or it does not fit; b NULL,
+ * 1 when v has one, of any length.
  */
 int	vm_part(const char *v, const char *key, char *b, size_t n);
 /*
