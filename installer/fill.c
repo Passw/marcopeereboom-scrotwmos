@@ -66,12 +66,17 @@
  *	update's).
  *
  *   swmtool fill byol-vmnat <mnt>
- *	byol's NAT bridge for its VMs, vmnat0, on any uplink: its service,
- *	/etc/sv/vmnat (swmtool vmnat once a boot, its log svlogd's), on; and
- *	/etc/qemu/bridge.conf's allow lan0 and allow vmnat0 taken out, the
- *	file's other lines kept: a VM's run step makes its taps itself, and
- *	no user gets one by qemu-bridge-helper.  Install's and every
- *	update's, the same words: a second run changes nothing.
+ *	byol's bridges for its guests, vmfull0, vmguest0 and vmisolated0,
+ *	on any uplink: their service, /etc/sv/vmnat (swmtool vmnat once a
+ *	boot, its log svlogd's), on; /etc/qemu/bridge.conf's allow lan0
+ *	and allow vmnat0 taken out, the file's other lines kept: a VM's
+ *	run step makes its taps itself, and no user gets one by
+ *	qemu-bridge-helper; and the guests' YAMLs of a box from before the
+ *	three, which name vmnat0, made to name vmfull0 (vmnat0_rename);
+ *	the guests' services' supervise 0755, their ok 0602
+ *	(sv_supervise_old).
+ *	Install's and every update's, the same words: a second run
+ *	changes nothing.
  *
  *   swmtool fill byol-vm-range <mnt>
  *	The build range, scrotwmos-build: 65536 ids at the lowest free
@@ -1348,31 +1353,31 @@ byol_ttd(int rootfd)
  * start, so no user's bridge, tun or wg link gets dhcpcd.  -Z
  * (denyinterfaces), lan0 or none, keeps the VMs' taps (swmq, vm.h's
  * NET_VM_TAP_PREFIX; any tapN, a user's own), the containers' veths (swmc,
- * ct.h's CT_VETH_PREFIX; a user's, swmu, CT_VETH_USER), the NAT bridge vmnat0
- * and the sessions' links (swmt, swmv) out, and the NIC in lan0: a
- * guest's DHCP server would give the box a lease, a route and a
- * resolver.  Void's run expands OPTS unquoted in the service's
- * directory, so the conf turns globbing off (set -f) for tap*.  A NIC
- * that comes after the start (a USB Wi-Fi) is on the list at dhcpcd's
- * next start.  A bridge has
- * carrier while any port has: a VM's tap would keep lan0's lease and
- * route with the cable out, so lan0 follows its NIC's carrier
- * (byol_lan0_link) and dhcpcd drops lan0's lease when the NIC has none;
- * Wi-Fi's route wins.  The list is made only when lan0 is a bridge with
- * the NIC in it, up or held down for no carrier; else (no NIC of that
- * MAC, a bridge that cannot be made) the NIC leaves it and dhcpcd runs
- * on every link but the denied: the box keeps its network, its VMs have
- * no lan0.
+ * ct.h's CT_VETH_PREFIX; a user's, swmu, CT_VETH_USER), the guests' bridges
+ * vmfull0, vmguest0 and vmisolated0 and the sessions' links (swmt, swmv)
+ * out, and the NIC in lan0: a guest's DHCP server would give the box a
+ * lease, a route and a resolver.  Void's run expands OPTS unquoted in the
+ * service's directory, so the conf turns globbing off (set -f) for tap*.  A
+ * NIC that comes after the start (a USB Wi-Fi) is on the list at dhcpcd's
+ * next start.  A bridge has carrier while any port has: a VM's tap would
+ * keep lan0's lease and route with the cable out, so lan0 follows its NIC's
+ * carrier (byol_lan0_link) and dhcpcd drops lan0's lease when the NIC has
+ * none; Wi-Fi's route wins.  The list is made only when lan0 is a bridge
+ * with the NIC in it, up or held down for no carrier; else (no NIC of that
+ * MAC, a bridge that cannot be made) the NIC leaves it and dhcpcd runs on
+ * every link but the denied: the box keeps its network, its VMs have no
+ * lan0.
  */
 static const char	byol_dhcpcd_conf[] = "# scrotwmos: no ARP probe, "
     "no start delay.\n"
     "OPTS='-M -q -A --nodelay'\n"
     "# Never on the VMs' taps (swmq, tap), the containers' veths (swmc,\n"
-    "# swmu), the NAT bridge vmnat0 or the sessions' links (swmt, swmv): a\n"
+    "# swmu), the guests' bridges (" VM_BR_NAMES ") or the\n"
+    "# sessions' links (swmt, swmv): a\n"
     "# guest's DHCP server would give the box a lease, a route and a\n"
     "# resolver.\n"
     "deny='" NET_VM_TAP_PREFIX "*,tap*," CT_VETH_PREFIX "*," CT_VETH_USER
-    "*,vmnat0,swmt*,swmv*'\n"
+    "*," VM_BR_NAMES ",swmt*,swmv*'\n"
     "# The wired uplink the install found (its MAC in lan0), in the bridge\n"
     "# lan0 for the VMs (swmtool vm run).  dhcpcd on every other\n"
     "# link; with the NIC in lan0, on lan0 and the real NICs, not that NIC.\n"
@@ -2640,7 +2645,7 @@ line_add(int d, const char *name, const char *buf, size_t len,
 
 /*
  * /etc/qemu/bridge.conf in the root rootfd with no line allow lan0 or
- * allow VMNAT_BR, which an install before wrote: they let every user of
+ * allow vmnat0, which an install before wrote: they let every user of
  * the box put a tap in either bridge by the setuid qemu-bridge-helper.
  * The file's other lines kept; none, or none of them, nothing written.
  * 0, or -1 said.
@@ -2649,7 +2654,7 @@ static int
 bridge_unallow(int rootfd)
 {
 	static const char *const	ours[] = { "allow lan0",
-	    "allow " VMNAT_BR };
+	    "allow vmnat0" };
 	const char			*s, *e;
 	char				*bc, *out;
 	size_t				 len, n = 0, l, i;
@@ -2779,7 +2784,7 @@ out:
 }
 
 /*
- * byol's NAT bridge for its VMs (swmtool vmnat, vmnat.c): made, its
+ * byol's bridges for its guests (swmtool vmnat, vmnat.c): made, their
  * rules laid, then laid again on each flush it hears of, nftables'
  * events, no timer.  Void's nftables service, when on, flushes and
  * loads its ruleset after vmnat at boot as at each restart: heard, and
@@ -2801,13 +2806,266 @@ static const char	byol_vmnat_log[] = "#!/bin/sh\n"
     "mkdir -p /var/log/vmnat\n"
     "exec svlogd -tt /var/log/vmnat\n";
 
+/* The one bridge of a box from before vm_brs: vmfull0's reach, its name now. */
+#define VMNAT0		"vmnat0"
+
 /*
- * swmtool fill byol-vmnat <mnt>: byol's NAT bridge, VMNAT_BR, on any
- * uplink: its service and its log, on; and qemu-bridge-helper allowed
- * neither bridge (bridge_unallow).  The same words each run: install's,
- * and an
- * update's on a box from before it.  lan0, its dhcpcd and the VMs' YAML
- * are not touched.
+ * v's comma part key, with its '=', made br=VM_BR_FULL when it is
+ * br=VMNAT0: a VM's netdev's.  *v replaced, malloc'd.  1 when it was,
+ * 0 not, -1 no memory.
+ */
+static int
+vmnat0_part(char **v)
+{
+	static const char	old[] = ",br=" VMNAT0;
+	const char		*at;
+	size_t			 k = sizeof(old) - 1;
+	char			*nv;
+
+	for (at = strstr(*v, old); at != NULL; at = strstr(at + 1, old))
+		if (at[k] == ',' || at[k] == '\0')
+			break;
+	if (at == NULL)
+		return (0);
+	if (asprintf(&nv, "%.*s,br=" VM_BR_FULL "%s", (int)(at - *v), *v,
+	    at + k) == -1)
+		return (-1);
+	free(*v);
+	*v = nv;
+	return (1);
+}
+
+/*
+ * m's network keys made to name VM_BR_FULL in place of VMNAT0: the key
+ * VMNAT0, a guest's address there (none when m has VM_BR_FULL's
+ * already); each value VMNAT0 of net, a container's NIC; each netdev's
+ * br= part, a VM's NIC.  No other key or value is touched.  1 when one
+ * changed, 0 none, -1 no memory.
+ */
+static int
+vmnat0_keys(struct vm_map *m)
+{
+	struct vm_opt	*o;
+	char		*k;
+	size_t		 i, j;
+	int		 r, hit = 0;
+
+	if ((o = vm_map_get(m, VMNAT0)) != NULL &&
+	    vm_map_get(m, VM_BR_FULL) == NULL) {
+		if ((k = strdup(VM_BR_FULL)) == NULL)
+			return (-1);
+		free(o->key);
+		o->key = k;
+		hit = 1;
+	}
+	for (i = 0; i < m->n; i++)
+		for (j = 0; j < m->o[i].n; j++) {
+			if (m->o[i].v[j] == NULL)
+				continue;
+			if (strcmp(m->o[i].key, "net") == 0 &&
+			    strcmp(m->o[i].v[j], VMNAT0) == 0) {
+				if ((k = strdup(VM_BR_FULL)) == NULL)
+					return (-1);
+				free(m->o[i].v[j]);
+				m->o[i].v[j] = k;
+				hit = 1;
+			} else if (strcmp(m->o[i].key, "netdev") == 0) {
+				if ((r = vmnat0_part(&m->o[i].v[j])) < 0)
+					return (-1);
+				hit |= r;
+			}
+		}
+	return (hit);
+}
+
+/*
+ * name, a YAML in d (rel, said by it), read by the YAML's parser, its
+ * network keys made vmfull0's (vmnat0_keys) and written again in place,
+ * its owner and mode kept, its first line's note kept (vm_yaml_head),
+ * said.  A file with more than one link, or (owner not -1) not owner's,
+ * is left: the write would reach another's.  One not read is said and
+ * left.  0, or -1 said (not written).
+ */
+static int
+vmnat0_yaml(int d, const char *rel, const char *name, uid_t owner)
+{
+	struct vm_map	 m = { NULL, 0 };
+	struct stat	 sb;
+	char		 why[256], head[256], *b, *y = NULL;
+	size_t		 len;
+	int		 r, rc = 0;
+
+	if (fstatat(d, name, &sb, AT_SYMLINK_NOFOLLOW) != 0 ||
+	    !S_ISREG(sb.st_mode))
+		return (0);
+	if (sb.st_nlink != 1 || (owner != (uid_t)-1 && sb.st_uid != owner)) {
+		warnx("%s/%s: links %lu, owner %lu: left", rel, name,
+		    (unsigned long)sb.st_nlink, (unsigned long)sb.st_uid);
+		return (0);
+	}
+	if ((b = read_at(d, name, &len)) == NULL)
+		return (-1);
+	if (vm_map_merge(&m, name, b, len, why, sizeof(why)) != 0) {
+		warnx("%s/%s: not read, left", rel, why);
+		goto out;
+	}
+	vm_yaml_head(b, len, head, sizeof(head));
+	if ((r = vmnat0_keys(&m)) < 0 || (r == 1 && (y = vm_map_yaml(&m,
+	    head)) == NULL)) {
+		warn("%s/%s", rel, name);
+		rc = -1;
+	} else if (r == 1 && fill_file_at(d, name, y, strlen(y),
+	    sb.st_mode & 07777) != 0)
+		rc = -1;
+	else if (r == 1)
+		printf("%s/%s: " VMNAT0 " is " VM_BR_FULL " now\n", rel, name);
+out:
+	free(y);
+	vm_map_free(&m);
+	free(b);
+	return (rc);
+}
+
+/*
+ * Each <name>.yaml in rel, rootfd's (vmnat0_yaml), with user each one
+ * its directory's owner's.  None there: 0.  A user's directory (theirs
+ * to make) that is none (a link, ELOOP), or any of its YAMLs not
+ * written, is said and left: one user's files stop no update.  0, or -1
+ * said.
+ */
+static int
+vmnat0_dir(int rootfd, const char *rel, int user)
+{
+	struct dirent	*de;
+	struct stat	 sb;
+	DIR		*dp;
+	size_t		 l;
+	int		 d, rc = 0;
+
+	if ((d = dir_in(rootfd, rel)) < 0) {
+		if (errno == ENOENT)
+			return (0);
+		warn("%s in image%s", rel, user ? ": left" : "");
+		return (user ? 0 : -1);
+	}
+	if (fstat(d, &sb) != 0 || (dp = fdopendir(d)) == NULL) {
+		warn("%s in image", rel);
+		(void)close(d);
+		return (user ? 0 : -1);
+	}
+	while ((de = readdir(dp)) != NULL) {
+		l = strlen(de->d_name);
+		if (l > 5 && strcmp(de->d_name + l - 5, ".yaml") == 0 &&
+		    vmnat0_yaml(d, rel, de->d_name, user ? sb.st_uid :
+		    (uid_t)-1) != 0 && !user)
+			rc = -1;
+	}
+	(void)closedir(dp);
+	return (rc);
+}
+
+/*
+ * A box from before vm_brs, whose one bridge VMNAT0 is vmfull0 now, its
+ * reach the same: the YAMLs of root's VMs and containers, vmnat's
+ * records of each user's containers and each user's own made to name
+ * vmfull0 (vmnat0_dir), and VM_DIR's .nat_top vmfull0's top
+ * (VM_BR_TOP).  A user's directory: each name of top's that is a
+ * directory (fstatat, no link followed: d_type may be DT_UNKNOWN).  No
+ * alias of VMNAT0 is kept: a YAML that names it after
+ * this, vm start and ct start refuse.  0, or -1 said.
+ */
+static int
+vmnat0_rename(int rootfd)
+{
+	static const char *const	 top[] = { CT_NAT_DIR + 1,
+	    CT_USERS + 1 };
+	static const char *const	 sub[] = { "", "/ct" };
+	struct dirent			*de;
+	struct stat			 sb;
+	DIR				*dp;
+	char				 rel[PATH_MAX], to[PATH_MAX];
+	size_t				 i;
+	int				 d, rc = 0;
+
+	rc |= vmnat0_dir(rootfd, VM_DIR + 1, 0);
+	rc |= vmnat0_dir(rootfd, CT_DIR + 1, 0);
+	for (i = 0; i < sizeof(top) / sizeof(top[0]); i++) {
+		if ((d = dir_in(rootfd, top[i])) < 0)
+			continue;
+		if ((dp = fdopendir(d)) == NULL) {
+			(void)close(d);
+			rc = -1;
+			continue;
+		}
+		while ((de = readdir(dp)) != NULL) {
+			if (de->d_name[0] == '.' || fstatat(d, de->d_name,
+			    &sb, AT_SYMLINK_NOFOLLOW) != 0 ||
+			    !S_ISDIR(sb.st_mode))
+				continue;
+			(void)snprintf(rel, sizeof(rel), "%s/%s%s", top[i],
+			    de->d_name, sub[i]);
+			rc |= vmnat0_dir(rootfd, rel, 1);
+		}
+		(void)closedir(dp);
+	}
+	if ((d = dir_in(rootfd, VM_DIR + 1)) >= 0) {
+		(void)snprintf(to, sizeof(to), VM_BR_TOP, VM_BR_FULL);
+		if (renameat(d, ".nat_top", d, strrchr(to, '/') + 1) != 0 &&
+		    errno != ENOENT) {
+			warn("%s/.nat_top in image", VM_DIR + 1);
+			rc = -1;
+		}
+		(void)close(d);
+	}
+	return (rc);
+}
+
+/*
+ * The guests' services of a box from before sv_supervise_open, etc/sv's
+ * vm-* and ct-* in rootfd: each one's supervise, runsv's 0700, made
+ * 0755, and its ok 0602 (sv_supervise_open), so a user's vm list and ct
+ * list read its status as root's do.  runsv keeps them so.  0, or -1
+ * said.
+ */
+static int
+sv_supervise_old(int rootfd)
+{
+	struct dirent	*de;
+	struct stat	 sb;
+	DIR		*dp;
+	int		 d, s, rc = 0;
+
+	if ((d = dir_in(rootfd, "etc/sv")) < 0)
+		return (errno == ENOENT ? 0 : -1);
+	if ((dp = fdopendir(d)) == NULL) {
+		(void)close(d);
+		return (-1);
+	}
+	while ((de = readdir(dp)) != NULL) {
+		if (strncmp(de->d_name, "vm-", 3) != 0 &&
+		    strncmp(de->d_name, "ct-", 3) != 0)
+			continue;
+		if ((s = openat(d, de->d_name, O_RDONLY | O_DIRECTORY |
+		    O_NOFOLLOW | O_CLOEXEC)) < 0)
+			continue;
+		if (fstatat(s, "supervise", &sb, AT_SYMLINK_NOFOLLOW) == 0 &&
+		    S_ISDIR(sb.st_mode) && sv_supervise_open(s) != 0) {
+			warn("etc/sv/%s/supervise in image", de->d_name);
+			rc = -1;
+		}
+		(void)close(s);
+	}
+	(void)closedir(dp);
+	return (rc);
+}
+
+/*
+ * swmtool fill byol-vmnat <mnt>: byol's bridges, vm_brs, on any uplink:
+ * their service and its log, on; qemu-bridge-helper allowed no bridge
+ * (bridge_unallow); a box's vmnat0 vmfull0 (vmnat0_rename), its guests'
+ * services' status every user's to read (sv_supervise_old).  The same
+ * words each run: install's, and an update's on a box from before it.
+ * lan0 and its dhcpcd are not touched.
  */
 static int
 fill_byol_vmnat(int argc, char **argv)
@@ -2840,6 +3098,7 @@ fill_byol_vmnat(int argc, char **argv)
 		(void)close(d);
 	}
 	if (rc == 0 && (bridge_unallow(rootfd) != 0 ||
+	    vmnat0_rename(rootfd) != 0 || sv_supervise_old(rootfd) != 0 ||
 	    link_in(rootfd, "etc/runit/runsvdir/default", "vmnat",
 	    "/etc/sv/vmnat") != 0))
 		rc = 1;

@@ -97,7 +97,7 @@ static const struct usage_line	vm_use[] = {
 	{ "list", "list [-v]" },
 	{ "top", "top" },
 	{ "create", "create <name> <image> <size> [-s disk] "
-	    "[-n lan0 | vmnat0 | both] [-p]" },
+	    "[-n lan0," VM_BR_NAMES "] [-p]" },
 	{ "clone", "clone <src> <dst>" },
 	{ "rm", "rm <name> [-k]" },
 	{ "pass", "pass <name>" },
@@ -366,7 +366,8 @@ struct vm_row {
  * name's MAC (vm_mac, its YAML's) into mac, and as list says it into s:
  * "-" when it has none, "?" when its YAML is not read or no VM's; into
  * r, the image it was made over (vm_image_of), "?" when its YAML is not
- * read, its address on VMNAT_BR (vm_nat_addr), "-" when it has none,
+ * read, its address on its first bridge of vm_brs (vm_nat_addr), "-"
+ * when it has none,
  * and its forwards
  * (vm_join), "-" none.  1 when it has a MAC, else 0.
  */
@@ -412,10 +413,10 @@ vm_mac_of(const char *name, uint8_t mac[VM_MAC_LEN], char *s, size_t n,
  * A VM's addresses, up: on lan0, its first NIC's MAC's in lan0's
  * neighbour table, read once, no packet sent: the guest's own ARP put it
  * there (lan0_link.c's arp_accept), or the box's talk with it; no lan0:
- * none read.  On VMNAT_BR, its YAML's, the address create picked and
- * seeded, first NIC or not.  Both: lan0's, then VMNAT_BR's.  -v adds
- * each VM's address on VMNAT_BR, down or up, its last stop's kill, its
- * port forwards and the image it was made over.
+ * none read.  On a bridge of vm_brs, its YAML's, the address create
+ * picked and seeded, first NIC or not: its first bridge's.  Both:
+ * lan0's, then that one.  -v adds that address, down or up, its last stop's
+ * kill, its port forwards and the image it was made over.
  */
 static int
 vm_list(int verbose)
@@ -442,7 +443,7 @@ vm_list(int verbose)
 	printf("%-*s %-5s %-8s %-7s %-4s %-17s %-*s%-*s%s\n", VM_NAME_MAX / 2,
 	    "name", "state", "pid", "uptime", "boot", "mac",
 	    verbose ? (int)sizeof(ip) : 0, "ip",
-	    verbose ? INET_ADDRSTRLEN : 0, verbose ? VMNAT_BR : "",
+	    verbose ? INET_ADDRSTRLEN : 0, verbose ? vm_brs[0].name : "",
 	    verbose ? " stop forward         image" : "");
 	for (i = 0; i < n; i++) {
 		if ((st = sv_state(&vm_kind, names[i].s, &p, &since)) == VM_UP ||

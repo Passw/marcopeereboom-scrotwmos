@@ -16,7 +16,7 @@
 #
 
 #
-# test_byol_vmnat -- byol's NAT bridge vmnat0 (swmtool vmnat, its
+# test_byol_vmnat -- byol's NAT bridge vmfull0 (swmtool vmnat, its
 # service's run), in a net and mount namespace of its own, the host's;
 # a guest's namespace on the bridge by a veth (swmq0a0b0c0 here, its
 # port, named as swmtool vm run names a VM's tap; gg0 there,
@@ -26,7 +26,7 @@
 # 100.64.0.6/30), the session NAT's rules laid by nat_ensure.  The
 # host's network, ruleset and /etc are not touched.
 #
-#   made      swmtool vmnat, the service's, laid and watching: vmnat0 a
+#   made      swmtool vmnat, the service's, laid and watching: vmfull0 a
 #	      bridge, its MAC 02:00:0a:53:57:01, 10.83.87.1/24, up; IPv6
 #	      off on it; IPv4 forwarding on
 #   again     a second one beside it: laid, the same address alone
@@ -36,7 +36,7 @@
 #	      host's gateway address reached by it; the guest not
 #   spoof     the guest's packet from 10.9.9.9, routed back to it: no
 #	      reply
-#   ipv6      IPv6 on vmnat0 by hand, routed: none from the guest's
+#   ipv6      IPv6 on vmfull0 by hand, routed: none from the guest's
 #	      port, the gateway's either (the pins)
 #   pin       the guests' YAMLs, G's and H's (52:54:00:0a:0b:0c at .5,
 #	      0d:0e:0f at .6), read at the start, both pinned, said; G's
@@ -93,8 +93,16 @@
 #   fwdn      8, 11 and 64 forwards in H's YAML: laid on the HUP, laid
 #	      again by the heal after the table's flush, the run up, the
 #	      last forward reached
+#   guest     a VM's guest on vmguest0 and a carrier's subnet of the
+#	      host's (100.72.5.0/24): neither it nor the LAN reached,
+#	      vmfull0's G reaches it; its DNS to the resolver on the LAN
+#	      answered; a forward into it from the LAN and from vmfull0
+#	      answered, the replies through
+#   old       vmnat0, a bridge of vmnat's mark no vm_brs names, deleted at
+#	      a new vmnat's start, said; a bridge of another MAC left
 #   fail      a new vmnat whose lay fails (bridge-in another hook's):
-#	      said, vmnat0 down#
+#	      said, vmfull0 down
+#
 # The watch runs in a PID namespace of its own (unshare --kill-child):
 # the test gone, it is.  Each wait blocks on the write it waits for
 # (tail -f into a FIFO), never a timer's poll.
@@ -221,12 +229,12 @@ if [ "${2:-}" = inner ]; then
 		_c=$(grep -c ' type 1$' "$W/dnsgw.out")
 		echo "$1_Q='$_a $_b $_c'" >> "$W/res"
 	}
-	# vm_yaml NAME MAC3 HOST: NAME's YAML, its NIC on vmnat0 MAC
+	# vm_yaml NAME MAC3 HOST: NAME's YAML, its NIC on vmfull0 MAC
 	# 52:54:00:MAC3 at 10.83.87.HOST.
 	vm_yaml() {
-		printf '%s\n' "netdev: bridge,id=n1,br=vmnat0" \
+		printf '%s\n' "netdev: bridge,id=n1,br=vmfull0" \
 		    "device: virtio-net-pci,netdev=n1,mac=52:54:00:$2" \
-		    "vmnat0: 10.83.87.$3" > "/var/lib/scrotwmos/vm/$1.yaml"
+		    "vmfull0: 10.83.87.$3" > "/var/lib/scrotwmos/vm/$1.yaml"
 	}
 	# hexs WORDS: WORDS' bytes as frame_send takes them, a MAC's colons
 	# gone.
@@ -294,7 +302,7 @@ if [ "${2:-}" = inner ]; then
 	fi
 
 	# The guests pinned (net_nat_bridge_pin): G a VM's YAML, its NIC on
-	# vmnat0 52:54:00:0a:0b:0c at 10.83.87.5, H another's, 0d:0e:0f at
+	# vmfull0 52:54:00:0a:0b:0c at 10.83.87.5, H another's, 0d:0e:0f at
 	# .6, read at vmnat's start.
 	mkdir -p /var/lib/scrotwmos/vm || setup_no
 	vm_yaml g 0a:0b:0c 5
@@ -306,26 +314,31 @@ if [ "${2:-}" = inner ]; then
 	PIDS=
 	unshare --pid --kill-child "$SWMTOOL" vmnat > "$W/vmnat.out" 2>&1 &
 	U=$!
-	waitline "$W/vmnat.out" 10 NAT
+	waitline "$W/vmnat.out" 10 "host alone"
 	echo "RUN=$?" > "$W/res"
 	V=$(pgrep -P "$U")
 	{
-		echo "MAC=$(cat /sys/class/net/vmnat0/address 2>/dev/null)"
-		[ -d /sys/class/net/vmnat0/bridge ] && echo "BRIDGE=yes"
-		echo "FLAGS=$(cat /sys/class/net/vmnat0/flags 2>/dev/null)"
-		echo "V6OFF=$(cat /proc/sys/net/ipv6/conf/vmnat0/disable_ipv6 \
+		echo "MAC=$(cat /sys/class/net/vmfull0/address 2>/dev/null)"
+		[ -d /sys/class/net/vmfull0/bridge ] && echo "BRIDGE=yes"
+		echo "FLAGS=$(cat /sys/class/net/vmfull0/flags 2>/dev/null)"
+		echo "V6OFF=$(cat /proc/sys/net/ipv6/conf/vmfull0/disable_ipv6 \
 		    2>/dev/null)"
 		echo "FWD=$(cat /proc/sys/net/ipv4/ip_forward)"
+		echo "OTHERS='$(for _b in vmguest0 vmisolated0; do
+		    printf '%s %s %s ' "$_b" \
+		    "$(cat /sys/class/net/$_b/address 2>/dev/null)" \
+		    "$(ip -4 -o addr show dev $_b | awk '{ print $4 }')"
+		    done)'"
 	} >> "$W/res"
 	echo "GEN0=$("$B/nat_ensure" -l)" >> "$W/res"
 	unshare --pid --kill-child "$SWMTOOL" vmnat > "$W/again.out" 2>&1 &
 	_v=$!
-	waitline "$W/again.out" 10 NAT
+	waitline "$W/again.out" 10 "host alone"
 	echo "AGAIN=$?" >> "$W/res"
 	# Its first lay filled the generation the live rules did not name.
 	echo "GEN1=$("$B/nat_ensure" -l)" >> "$W/res"
 	vmnat_kill "$_v"
-	echo "ADDRS='$(ip -4 -o addr show dev vmnat0 | awk '{ print $4 }' |
+	echo "ADDRS='$(ip -4 -o addr show dev vmfull0 | awk '{ print $4 }' |
 	    tr '\n' ' ')'" >> "$W/res"
 
 	peer swmq0a0b0c0 gg0 || setup_no
@@ -333,14 +346,14 @@ if [ "${2:-}" = inner ]; then
 	at "$G" ip link set gg0 address 52:54:00:0a:0b:0c || setup_no
 	peer swmq0d0e0f0 hg0 || setup_no
 	H=$P PIDS="$PIDS $P"
-	ip link set swmq0d0e0f0 master vmnat0 &&
+	ip link set swmq0d0e0f0 master vmfull0 &&
 	    at "$H" ip link set hg0 address 52:54:00:0d:0e:0f &&
 	    at "$H" ip addr add 10.83.87.6/24 dev hg0 || setup_no
 	peer oh0 oo0 || setup_no
 	O=$P PIDS="$PIDS $P"
 	peer swmt0 cc0 || setup_no
 	C=$P PIDS="$PIDS $P"
-	ip link set swmq0a0b0c0 master vmnat0 &&
+	ip link set swmq0a0b0c0 master vmfull0 &&
 	    at "$G" ip link set lo up &&
 	    at "$G" ip addr add 10.83.87.5/24 dev gg0 &&
 	    at "$G" ip route add default via 10.83.87.1 &&
@@ -360,14 +373,14 @@ if [ "${2:-}" = inner ]; then
 	said IN 'reach "$O" 10.83.87.5'
 	# spoof: a source not the subnet's, its reply routed back to it.
 	at "$G" ip addr add 10.9.9.9/32 dev gg0 &&
-	    ip route add 10.9.9.9/32 via 10.83.87.5 dev vmnat0 &&
+	    ip route add 10.9.9.9/32 via 10.83.87.5 dev vmfull0 &&
 	    at "$O" ip route add 10.9.9.0/24 via 192.0.2.1 &&
 	    echo "SPOOFSET=yes" >> "$W/res"
 	said SPOOF 'reach "$G" 192.0.2.2 -I 10.9.9.9'
-	# ipv6: on vmnat0 by hand, each side routed.
-	echo 0 > /proc/sys/net/ipv6/conf/vmnat0/disable_ipv6 &&
+	# ipv6: on vmfull0 by hand, each side routed.
+	echo 0 > /proc/sys/net/ipv6/conf/vmfull0/disable_ipv6 &&
 	    echo 1 > /proc/sys/net/ipv6/conf/all/forwarding &&
-	    ip -6 addr add fd00:1::1/64 dev vmnat0 nodad &&
+	    ip -6 addr add fd00:1::1/64 dev vmfull0 nodad &&
 	    ip -6 addr add fd00:2::1/64 dev oh0 nodad &&
 	    at "$G" ip -6 addr add fd00:1::5/64 dev gg0 nodad &&
 	    at "$G" ip -6 route add default via fd00:1::1 &&
@@ -378,7 +391,7 @@ if [ "${2:-}" = inner ]; then
 	said V6 'reach "$G" fd00:2::2 -6'
 
 	# pin: G and H said pinned at the start; H reaches the gateway.
-	said PIN_SAID 'grep -qx "vmnat0: 2 guests pinned" "$W/vmnat.out"'
+	said PIN_SAID 'grep -qx "vmnat: 2 guests pinned" "$W/vmnat.out"'
 	said PIN_H 'reach "$H" 10.83.87.1'
 	# A source not its own address: G's from 10.83.87.9, H's.
 	at "$G" ip addr add 10.83.87.9/32 dev gg0
@@ -389,7 +402,7 @@ if [ "${2:-}" = inner ]; then
 	# the bridge's MAC.
 	ip link set swmq0d0e0f0 down
 	at "$G" ip addr add 10.83.87.6/32 dev gg0
-	ip neigh flush dev vmnat0 2> /dev/null
+	ip neigh flush dev vmfull0 2> /dev/null
 	said PIN_ARP 'ping -c 1 -W 2 10.83.87.6 > /dev/null 2>&1'
 	at "$G" ip addr del 10.83.87.6/32 dev gg0
 	ip link set swmq0d0e0f0 up
@@ -457,9 +470,9 @@ if [ "${2:-}" = inner ]; then
 		at "$G" "$B/frame_send" gg0 "$_bc$_f""0806$_arp$_f""00000000000000000000""0a535705" \
 		    2> /dev/null
 	done
-	echo "FR_FLOOD=$(bridge fdb show br vmnat0 2> /dev/null |
+	echo "FR_FLOOD=$(bridge fdb show br vmfull0 2> /dev/null |
 	    grep -c '^02:aa:bb:cc:00:0')" >> "$W/res"
-	echo "FR_FDB='$(bridge fdb show br vmnat0 2> /dev/null |
+	echo "FR_FDB='$(bridge fdb show br vmfull0 2> /dev/null |
 	    awk '$1 == "52:54:00:0d:0e:0f" { print $3 }' | tr '\n' ' ')'" \
 	    >> "$W/res"
 	# client: the echo requests the client takes in, one way: its reply
@@ -501,7 +514,7 @@ if [ "${2:-}" = inner ]; then
 		waitline "$W/$_f.out" 10 "up on" || setup_no
 	done
 	# A link-local destination's frame up to the host as from G's port,
-	# past vmnat0's rules: a query from a forged 10.83.87.77 to the
+	# past vmfull0's rules: a query from a forged 10.83.87.77 to the
 	# gateway's 53 -- the host's dns_serve there takes none.
 	_q="12340100000100000000000005$(txt probe)04$(txt test)0000010001"
 	_ud="15b3003500240000$_q"
@@ -531,7 +544,7 @@ if [ "${2:-}" = inner ]; then
 	said MOVED_SAID 'nth "guests. resolver 192\\.0\\.2\\.3" 1'
 	ask MOVED "$G"
 	queries MOVED
-	# lan: the LAN host's query to the gateway, not the vmnat0 subnet's:
+	# lan: the LAN host's query to the gateway, not the vmfull0 subnet's:
 	# the host's own dns_serve's, never sent on.
 	ask LAN "$O"
 	queries LAN
@@ -566,7 +579,7 @@ if [ "${2:-}" = inner ]; then
 	grep -qx '  - tcp:8080:80' /var/lib/scrotwmos/vm/g.yaml &&
 	    echo "PORTYAML=yes" >> "$W/res"
 	kill -HUP "$V"
-	said FWD_SAID 'nth "vmnat0: 1 forward$" 1'
+	said FWD_SAID 'nth "vmnat: 1 forward$" 1'
 	at "$G" "$B/bulk_serve" 0.0.0.0 80 5 120 > "$W/bulk.out" 2>&1 &
 	PIDS="$PIDS $!"
 	echo "FWDLAN='$(fwd_probe "$O")'" >> "$W/res"
@@ -588,7 +601,7 @@ if [ "${2:-}" = inner ]; then
 	at "$O" ip route del 192.0.2.1/32
 	at "$O" ip addr del 10.83.87.9/32 dev oo0
 	# hairpin: the guest's connect to the host's 8080: no forward from
-	# vmnat0, so the host's own 8080, none: refused, none in its log.
+	# vmfull0, so the host's own 8080, none: refused, none in its log.
 	_b=$(wc -l < "$W/bulk.out")
 	echo "HAIRPIN='$(at "$G" "$B/netprobe" n tcp 192.0.2.1 8080 2>&1)'" \
 	    >> "$W/res"
@@ -629,7 +642,7 @@ if [ "${2:-}" = inner ]; then
 	echo "PORTUDP=$?" >> "$W/res"
 	_l=$(wc -l < "$W/vmnat.out")
 	kill -HUP "$V"
-	said UDP_SAID 'nth "vmnat0: 2 forwards$" 1'
+	said UDP_SAID 'nth "vmnat: 2 forwards$" 1'
 	said FWD_ADD_CT "waitfor '$W/vmnat.out' 10 'NR > $_l &&
 	    /flows? of the forwards flushed/ { f = 1; exit } END { exit !f }'"
 	hostq
@@ -637,7 +650,7 @@ if [ "${2:-}" = inner ]; then
 	echo "UDPQ=$(grep -c ' type 1$' "$W/dnsg.out")" >> "$W/res"
 	"$SWMTOOL" vm port g rm udp:5353:53 > /dev/null 2>&1
 	kill -HUP "$V"
-	said UDP_RM_SAID 'nth "vmnat0: 1 forward$" 2'
+	said UDP_RM_SAID 'nth "vmnat: 1 forward$" 2'
 
 	# healed: the watch stopped, the table swm-nat gone (nat_ensure -d,
 	# a flush with no nft); then the watch on again: it lays the rules
@@ -695,7 +708,7 @@ if [ "${2:-}" = inner ]; then
 	echo "PORTRM=$?" >> "$W/res"
 	_l=$(wc -l < "$W/vmnat.out")
 	kill -HUP "$V"
-	said FWD_RM_SAID 'nth "vmnat0: 0 forwards$" 2'
+	said FWD_RM_SAID 'nth "vmnat: 0 forwards$" 2'
 	said FWD_RM_CT "waitfor '$W/vmnat.out' 10 'NR > $_l &&
 	    /flows? of the forwards flushed/ { f = 1; exit } END { exit !f }'"
 	echo "FWD_RM='$(at "$O" "$B/netprobe" n tcp 192.0.2.1 8080 2>&1)'" \
@@ -704,7 +717,7 @@ if [ "${2:-}" = inner ]; then
 	# list -v saying it; the VM's YAML gone, so the address is one's.
 	rm -f /var/lib/scrotwmos/vm/g.yaml
 	mkdir -p /var/lib/scrotwmos/ct &&
-	    printf 'net: vmnat0\nmac: %s\nvmnat0: 10.83.87.5\n' \
+	    printf 'net: vmfull0\nmac: %s\nvmfull0: 10.83.87.5\n' \
 	    52:54:00:0a:0b:0c > /var/lib/scrotwmos/ct/c.yaml
 	# G's port its container's own name (CT_VETH_HOST).
 	ip link set swmq0a0b0c0 down &&
@@ -713,14 +726,14 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" ct port c add tcp:8080:80 > "$W/ctport.out" 2>&1
 	echo "CTPORT=$?" >> "$W/res"
 	kill -HUP "$V"
-	said CT_SAID 'nth "vmnat0: 1 forward$" 3'
+	said CT_SAID 'nth "vmnat: 1 forward$" 3'
 	echo "CTFWD='$(fwd_probe "$O")'" >> "$W/res"
 	# The container's port sending another guest's (H's) MAC and
 	# address, H off: cut off.
 	ip link set swmq0d0e0f0 down
 	at "$G" ip link set gg0 address 52:54:00:0d:0e:0f
 	at "$G" ip addr add 10.83.87.6/32 dev gg0
-	ip neigh flush dev vmnat0 2> /dev/null
+	ip neigh flush dev vmfull0 2> /dev/null
 	said PIN_CTOTHER 'reach "$G" 10.83.87.1 -I 10.83.87.6'
 	at "$G" ip addr del 10.83.87.6/32 dev gg0
 	at "$G" ip link set gg0 address 52:54:00:0a:0b:0c
@@ -730,7 +743,7 @@ if [ "${2:-}" = inner ]; then
 	at "$H" ip addr del 10.83.87.6/24 dev hg0
 	at "$H" ip link set hg0 address 52:54:00:0a:0b:0c
 	at "$H" ip addr add 10.83.87.5/24 dev hg0
-	ip neigh flush dev vmnat0 2> /dev/null
+	ip neigh flush dev vmfull0 2> /dev/null
 	said PIN_CTPORT 'reach "$H" 10.83.87.1'
 	at "$H" ip addr del 10.83.87.5/24 dev hg0
 	at "$H" ip link set hg0 address 52:54:00:0d:0e:0f
@@ -744,12 +757,12 @@ if [ "${2:-}" = inner ]; then
 	# the HUP: its forward gone, none kept.
 	printf 'x: [\n' > /var/lib/scrotwmos/vm/b.yaml
 	kill -HUP "$V"
-	said BROKEN_SAID 'nth "vmnat0: 1 forward$" 4 &&
+	said BROKEN_SAID 'nth "vmnat: 1 forward$" 4 &&
 	    grep -q "b.yaml: skipped" "$W/vmnat.out"'
 	echo "BROKENFWD='$(fwd_probe "$O")'" >> "$W/res"
 	rm -f /var/lib/scrotwmos/ct/c.yaml
 	kill -HUP "$V"
-	said GONE_SAID 'nth "vmnat0: 0 forwards$" 3'
+	said GONE_SAID 'nth "vmnat: 0 forwards$" 3'
 	echo "GONEFWD='$(at "$O" "$B/netprobe" n tcp 192.0.2.1 8080 2>&1)'" \
 	    >> "$W/res"
 
@@ -791,9 +804,9 @@ if [ "${2:-}" = inner ]; then
 	# hup: vmnat's lay again, its "laid" line, the pins in force, the
 	# next one.
 	hup() {
-		_c=$(grep -c '^vmnat0: laid$' "$W/vmnat.out")
+		_c=$(grep -c '^vmnat: laid$' "$W/vmnat.out")
 		kill -HUP "$V"
-		nth '^vmnat0: laid$' $((_c + 1))
+		nth '^vmnat: laid$' $((_c + 1))
 	}
 	_pb=$(grep 'guests\{0,1\} pinned' "$W/vmnat.out" | tail -1 |
 	    awk '{ print $2 }')
@@ -848,12 +861,12 @@ if [ "${2:-}" = inner ]; then
 	# acked SENDER LINK FRAME: FRAME sent; the lay after it waited for
 	# when vmnat says KEY (empty: a HUP's lay, nothing to say).
 	acked() {
-		_c=$(grep -c '^vmnat0: laid$' "$W/vmnat.out")
+		_c=$(grep -c '^vmnat: laid$' "$W/vmnat.out")
 		at "$1" "$B/frame_send" "$2" "$3" 2> /dev/null
 		[ -n "$4" ] && waitfor "$W/vmnat.out" 10 "/$4/ { f = 1;
 		    exit } END { exit !f }"
 		[ -n "$4" ] || kill -HUP "$V"
-		nth '^vmnat0: laid$' $((_c + 1))
+		nth '^vmnat: laid$' $((_c + 1))
 	}
 	ip6() {		# ip6 SRC NH L4: IPv6 to ff02::fb, its payload L4
 		printf '60000000%04x%s40%sff0200000000000000000000000000fb%s' \
@@ -985,10 +998,10 @@ if [ "${2:-}" = inner ]; then
 	# SWMTM: a broadcast of another guest's in the meantime is none.
 	peer swmq0e0e0e0 xg0 || setup_no
 	X=$P PIDS="$PIDS $P"
-	ip link set swmq0e0e0e0 master vmnat0 || setup_no
+	ip link set swmq0e0e0e0 master vmfull0 || setup_no
 	said TM_H0 'ping -c 1 -W 2 10.83.87.6 > /dev/null 2>&1'
 	kill -STOP "$V"
-	ip neigh replace 10.83.87.6 lladdr 52:54:00:0d:0e:0f dev vmnat0 \
+	ip neigh replace 10.83.87.6 lladdr 52:54:00:0d:0e:0f dev vmfull0 \
 	    nud permanent
 	ip link set swmq0e0e0e0 address 52:54:00:0d:0e:0f
 	at "$X" "$B/frame_send" -r xg0 SWMTM 3 > "$W/tm.out" 2>&1 &
@@ -1001,8 +1014,51 @@ if [ "${2:-}" = inner ]; then
 	said TM_SAID 'waitline "$W/vmnat.out" 10 \
 	    "swmq0e0e0e0: its MAC set since it was made: deleted"'
 	[ -e /sys/class/net/swmq0e0e0e0 ] || echo "TM_GONE=yes" >> "$W/res"
-	ip neigh del 10.83.87.6 dev vmnat0 2> /dev/null
+	ip neigh del 10.83.87.6 dev vmfull0 2> /dev/null
 	said TM_BACK 'ping -c 1 -W 2 10.83.87.6 > /dev/null 2>&1'
+
+	# guest: G a VM's again, its port's name and YAML (its pin), and K
+	# a VM's YAML on vmguest0 (52:54:00:0a:0b:0d at 10.83.86.5, a
+	# forward tcp:8090:80), laid on the HUP; a carrier's 100.72.5.0/24
+	# a subnet of the host's (oc0 here, .2 in Q), heard: the rules laid
+	# again, said.  K reaches neither O's 192.0.2.2 (the host's
+	# 192.0.2.0/24) nor Q's .2; G on vmfull0 reaches Q.  K's query to
+	# its gateway sent on to the resolver, O's, on the LAN: answered.  A
+	# connect to the host's 8090 from O, on the LAN, and from G, on
+	# vmfull0: K's listener answers, its replies through.
+	ip link set swmc0a0b0c0 down &&
+	    ip link set swmc0a0b0c0 name swmq0a0b0c0 &&
+	    ip link set swmq0a0b0c0 up || setup_no
+	vm_yaml g 0a:0b:0c 5
+	printf '%s\n' "netdev: bridge,id=n1,br=vmguest0" \
+	    "device: virtio-net-pci,netdev=n1,mac=52:54:00:0a:0b:0d" \
+	    "vmguest0: 10.83.86.5" "forward: tcp:8090:80" \
+	    > /var/lib/scrotwmos/vm/k.yaml
+	hup || setup_no
+	peer swmq0a0b0d0 kg0 || setup_no
+	K=$P PIDS="$PIDS $P"
+	ip link set swmq0a0b0d0 master vmguest0 &&
+	    at "$K" ip link set kg0 address 52:54:00:0a:0b:0d &&
+	    at "$K" ip link set lo up &&
+	    at "$K" ip addr add 10.83.86.5/24 dev kg0 &&
+	    at "$K" ip route add default via 10.83.86.1 || setup_no
+	_c=$(grep -c "subnets changed: rules laid" "$W/vmnat.out")
+	peer oc0 qq0 || setup_no
+	Q=$P PIDS="$PIDS $P"
+	ip addr add 100.72.5.1/24 dev oc0 &&
+	    at "$Q" ip addr add 100.72.5.2/24 dev qq0 || setup_no
+	said GU_HEARD 'nth "subnets changed: rules laid" $((_c + 1))'
+	said GU_NOLAN '! reach "$K" 192.0.2.2'
+	said GU_NOCG '! reach "$K" 100.72.5.2'
+	said GU_CGFULL 'reach "$G" 100.72.5.2'
+	echo "nameserver 10.83.86.1" > "$W/gw.resolv"
+	ask GU_DNS "$K"
+	at "$K" "$B/bulk_serve" 0.0.0.0 80 5 120 > "$W/kbulk.out" 2>&1 &
+	PIDS="$PIDS $!"
+	echo "GU_FWDLAN='$(fwd_probe "$O" 8090)'" >> "$W/res"
+	echo "GU_FWDFULL='$(fwd_probe "$G" 8090)'" >> "$W/res"
+	# K's forward gone with its YAML: fwdn's 64 are the box's most.
+	rm -f /var/lib/scrotwmos/vm/k.yaml
 
 	# fwdn: H's YAML with N forwards, tcp 20001 on to its 80, N 8, 11
 	# and VM_FWD_MAX's 64: laid on the HUP, said; then the table gone
@@ -1014,9 +1070,9 @@ if [ "${2:-}" = inner ]; then
 	at "$H" ip route replace default via 10.83.87.1
 	for _n in 8 11 64; do
 		{
-			printf '%s\n' "netdev: bridge,id=n1,br=vmnat0" \
+			printf '%s\n' "netdev: bridge,id=n1,br=vmfull0" \
 			    "device: virtio-net-pci,netdev=n1,mac=52:54:00:0d:0e:0f" \
-			    "vmnat0: 10.83.87.6" "forward:"
+			    "vmfull0: 10.83.87.6" "forward:"
 			_i=1
 			while [ $_i -le $_n ]; do
 				printf '  - tcp:%d:80\n' $((20000 + _i))
@@ -1024,7 +1080,7 @@ if [ "${2:-}" = inner ]; then
 			done
 		} > /var/lib/scrotwmos/vm/h.yaml
 		hup || setup_no
-		grep -qx "vmnat0: $_n forwards" "$W/vmnat.out" &&
+		grep -qx "vmnat: $_n forwards" "$W/vmnat.out" &&
 		    echo "FN_SAID_$_n=yes" >> "$W/res"
 		echo "FN_LAID_$_n='$(fwd_probe "$O" $((20000 + _n)))'" \
 		    >> "$W/res"
@@ -1036,23 +1092,38 @@ if [ "${2:-}" = inner ]; then
 		kill -0 "$V" 2> /dev/null && echo "FN_UP_$_n=yes" >> "$W/res"
 	done
 
-	# fail: the watch gone, vmnat0 up; the table gone, bridge-in another
+	# old: a bridge of vmnat's mark (02:00 and an address of
+	# 10.83.84.0/22) no vm_brs names, vmnat0 as an update leaves it up
+	# till the reboot, and a bridge of another MAC: at a new vmnat's
+	# start the first deleted, said, the second left.
+	ip link add vmnat0 address 02:00:0a:53:57:01 type bridge &&
+	    ip link set vmnat0 up &&
+	    ip link add br9 address 02:00:c0:00:02:09 type bridge || setup_no
+	unshare --pid --kill-child "$SWMTOOL" vmnat > "$W/old.out" 2>&1 &
+	_v=$!
+	waitline "$W/old.out" 10 "host alone"
+	grep -qx "vmnat0: vmnat's, none of its bridges now: deleted, its guests off it" \
+	    "$W/old.out" && [ ! -e /sys/class/net/vmnat0 ] &&
+	    [ -e /sys/class/net/br9 ] && echo "OLD_GONE=yes" >> "$W/res"
+	vmnat_kill "$_v"
+
+	# fail: the watch gone, vmfull0 up; the table gone, bridge-in another
 	# hook's (nat_ensure -b): a new vmnat's lay fails, said, and
-	# vmnat0 taken down.
+	# vmfull0 taken down.
 	vmnat_kill "$U"
 	"$B/nat_ensure" -d && "$B/nat_ensure" -b bridge-in || setup_no
-	echo "FL_FLAGS0=$(cat /sys/class/net/vmnat0/flags)" >> "$W/res"
+	echo "FL_FLAGS0=$(cat /sys/class/net/vmfull0/flags)" >> "$W/res"
 	unshare --pid --kill-child "$SWMTOOL" vmnat > "$W/fail.out" 2>&1 &
 	_f=$!
 	said FL_SAID 'waitline "$W/fail.out" 10 "down till the rules are laid"'
-	echo "FL_FLAGS=$(cat /sys/class/net/vmnat0/flags)" >> "$W/res"
+	echo "FL_FLAGS=$(cat /sys/class/net/vmfull0/flags)" >> "$W/res"
 	vmnat_kill "$_f"
 	gone
 	exit 0
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=67
+PLAN=73
 
 [ "$(id -u)" = 0 ] || skip "not root"
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
@@ -1075,16 +1146,24 @@ timeout "$RUN_S" unshare --net --mount --fork sh "$0" "$B" inner "$W"
 _f=${FLAGS:-0x0}
 if [ "${RUN:-}" = 0 ] && [ "${BRIDGE:-}" = yes ] &&
     [ "${MAC:-}" = 02:00:0a:53:57:01 ] && [ "${_f%[13579bdf]}" != "$_f" ]; then
-	pass "made: vmnat0 a bridge, its MAC 02:00 and the gateway's, up"
+	pass "made: vmfull0 a bridge, its MAC 02:00 and the gateway's, up"
 else
 	cat "$W/vmnat.out"
 	fail "made: run ${RUN:-?}, bridge ${BRIDGE:-no}, MAC ${MAC:-none}, flags $_f"
 fi
 [ "${V6OFF:-}" = 1 ] && [ "${FWD:-}" = 1 ] &&
-    pass "made: IPv6 off on vmnat0, IPv4 forwarding on" ||
+    pass "made: IPv6 off on vmfull0, IPv4 forwarding on" ||
     fail "made: disable_ipv6 ${V6OFF:-?}, ip_forward ${FWD:-?}"
-grep -qx 'vmnat0: 10.83.87.1/24, NAT' "$W/vmnat.out" &&
-    pass "made: one status line" || fail "made: said" "$(cat "$W/vmnat.out")"
+grep -qx 'vmfull0: 10.83.87.1/24, internet and LAN' "$W/vmnat.out" &&
+    grep -qx 'vmguest0: 10.83.86.1/24, internet, no LAN' "$W/vmnat.out" &&
+    grep -qx 'vmisolated0: 10.83.85.1/24, host alone' "$W/vmnat.out" &&
+    pass "made: a status line each bridge" ||
+    fail "made: said" "$(cat "$W/vmnat.out")"
+_o="vmguest0 02:00:0a:53:56:01 10.83.86.1/24 "
+_o="${_o}vmisolated0 02:00:0a:53:55:01 10.83.85.1/24 "
+[ "${OTHERS:-}" = "$_o" ] &&
+    pass "made: vmguest0 and vmisolated0, each its MAC and gateway" ||
+    fail "made: the other bridges '${OTHERS:-}'"
 [ "${AGAIN:-}" = 0 ] && [ "${ADDRS:-}" = "10.83.87.1/24 " ] &&
     pass "again: a second laid, 10.83.87.1/24 its one address" ||
     fail "again: exit ${AGAIN:-?}, addresses '${ADDRS:-}'" \
@@ -1137,7 +1216,7 @@ fi
 [ "${GEN0:-}" = 0 ] && [ "${GEN1:-}" = 1 ] &&
     pass "pin: a second vmnat's first lay fills the generation the rules do not name" ||
     fail "pin: generation ${GEN0:-?} before, ${GEN1:-?} after"
-[ "${SW_PINNED:-}" = "vmnat0: $((${SW_BASE:-0} + 2)) guests pinned" ] &&
+[ "${SW_PINNED:-}" = "vmnat: $((${SW_BASE:-0} + 2)) guests pinned" ] &&
     [ "${SW_OWN:-0}" -ge 1 ] && [ "${SW_ADDR:-}" = 0 ] &&
     [ "${SW_MAC:-}" = 0 ] && [ "${SW_NOPIN:-}" = 0 ] &&
     [ "${SW_VLAN:-}" = 0 ] &&
@@ -1162,7 +1241,7 @@ fi
     fail "swmu: forged: port's ${SW_F61:-?}, own namespace's ${SW_F62:-?}, said ${SW_FSAID:-?}"
 [ "${SW_HLEASE:-}" = 0 ] && [ "${SW_HREF:-}" = 1 ] &&
     [ "${SW_REVOKED:-}" = 0 ] &&
-    [ "${SW_PINNED2:-}" = "vmnat0: $((${SW_BASE:-0} + 1)) guests pinned" ] &&
+    [ "${SW_PINNED2:-}" = "vmnat: $((${SW_BASE:-0} + 1)) guests pinned" ] &&
     pass "swmu: a lease of a static's address not k2's; a revoked grant's port sends nothing" ||
     fail "swmu: hostile lease ${SW_HLEASE:-?} (said ${SW_HREF:-?}), revoked ${SW_REVOKED:-?}, pinned '${SW_PINNED2:-}'"
 [ "${FR_FLOOD:-}" = 0 ] &&
@@ -1347,9 +1426,25 @@ done
 [ "$_ok" = 1 ] &&
     pass "fwdn: 8, 11 and 64 forwards laid and healed, the last reached" ||
     fail "fwdn:$_why" "$(grep -E 'laid|forward' "$W/vmnat.out" | tail -10)"
+[ "${GU_HEARD:-}" = yes ] && [ "${GU_NOLAN:-}" = yes ] &&
+    [ "${GU_NOCG:-}" = yes ] && [ "${GU_CGFULL:-}" = yes ] &&
+    pass "guest: a carrier's 100.72.5.0/24 heard; vmguest0's K reaches neither it nor the host's 192.0.2.0/24, vmfull0's G does" ||
+    fail "guest: heard ${GU_HEARD:-no}, LAN dropped ${GU_NOLAN:-no}, CGNAT dropped ${GU_NOCG:-no}, vmfull0 through ${GU_CGFULL:-no}"
+[ "${GU_DNS:-}" = yes ] &&
+    pass "guest: K's query sent on to the resolver on the LAN, answered" ||
+    fail "guest: K's query" "$(cat "$W/ask.out" 2>/dev/null)"
+[ "${GU_FWDLAN:-}" = "NETPROBE n TCP-OK" ] &&
+    pass "guest: a forward into K, the LAN host's connect answered, its replies through" ||
+    fail "guest: LAN host's connect ${GU_FWDLAN:-?}"
+[ "${GU_FWDFULL:-}" = "NETPROBE n TCP-OK" ] &&
+    pass "guest: a forward into K, vmfull0's G's connect answered, its replies through" ||
+    fail "guest: G's connect ${GU_FWDFULL:-?}"
+[ "${OLD_GONE:-}" = yes ] &&
+    pass "old: vmnat0, vmnat's mark and none of vm_brs, deleted at the start, said; br9 left" ||
+    fail "old: vmnat0 not deleted" "$(cat "$W/old.out" 2>/dev/null)"
 _f=${FL_FLAGS:-0x1}
 [ "${FL_SAID:-}" = yes ] && [ "${_f%[13579bdf]}" = "$_f" ] &&
-    pass "fail: a lay that fails takes vmnat0 down, said" ||
+    pass "fail: a lay that fails takes vmfull0 down, said" ||
     fail "fail: said ${FL_SAID:-no}, flags ${FL_FLAGS0:-?} to $_f" \
     "$(cat "$W/fail.out" 2>/dev/null)"
 tally_done

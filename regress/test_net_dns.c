@@ -27,7 +27,7 @@
  * where its change shows, for the watch (net_dns_host_watch); and, in a
  * user and mount namespace of its own over a tmpfs /etc, the watch
  * (net_dns_hostw) following a link into directories not made yet, and
- * the pick skipping vmnat0's subnet (net_dns_host_pick).
+ * the pick skipping vmfull0's subnet (net_dns_host_pick).
  */
 
 #define _GNU_SOURCE	/* O_PATH */
@@ -730,7 +730,7 @@ hostw_ns(void)
 /*
  * The child's rows, each a byte '1' or '0' on fd: a link into
  * directories not there yet, each one made heard and the resolver read
- * (no restart, no timer); vmnat0's subnet skipped, the next server
+ * (no restart, no timer); vmfull0's subnet skipped, the next server
  * taken; it alone, refused; the sessions' pick (mask 0) as it was.
  */
 static void
@@ -793,9 +793,9 @@ test_hostw(void)
 	}
 	tally_check(r[0] == '1', "hostw: a link into directories not there "
 	    "yet: each one made heard, then the file, its resolver read");
-	tally_check(r[1] == '1', "hostw: vmnat0's subnet skipped, the next "
+	tally_check(r[1] == '1', "hostw: vmfull0's subnet skipped, the next "
 	    "server taken");
-	tally_check(r[2] == '1', "hostw: vmnat0's subnet alone: none, it "
+	tally_check(r[2] == '1', "hostw: vmfull0's subnet alone: none, it "
 	    "refused");
 	tally_check(r[3] == '1', "hostw: no subnet (the sessions'): the "
 	    "first server, as before");

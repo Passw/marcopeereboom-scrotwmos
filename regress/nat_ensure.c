@@ -17,7 +17,7 @@
 /*
  * nat_ensure <ports> -- the session NAT's ruleset (net_nat_ensure) for
  * the clients whose links begin with ports, no uplink, as a byol
- * monitor lays it: test_byol_vmnat's client beside vmnat0.
+ * monitor lays it: test_byol_vmnat's client beside vmfull0.
  *
  * nat_ensure -d -- the table swm-nat gone, ip and ip6, with every chain
  * of it: a flush as nft's or Void's nftables service's finish would make

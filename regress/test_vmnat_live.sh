@@ -16,10 +16,10 @@
 #
 
 #
-# test_vmnat_live -- vmnat0 with real guests: a void, a fedora-45 and an
-# openbsd-8.0 VM made by swmtool vm create -n vmnat0 over images this
+# test_vmnat_live -- vmfull0 with real guests: a void, a fedora-45 and an
+# openbsd-8.0 VM made by swmtool vm create -n vmfull0 over images this
 # tree's builders made, booted under KVM by swmtool vm run, as the
-# service's run lays vmnat0 and watches it.  Opt-in: SWM_VM_IMAGE_LIVE=1,
+# service's run lays vmfull0 and watches it.  Opt-in: SWM_VM_IMAGE_LIVE=1,
 # root, KVM, and, to build the images, the network: about 3 GB of
 # downloads and up to two hours (fedora's).
 # SWM_VMNAT_IMAGES names a directory the three builds already wrote
@@ -33,19 +33,19 @@
 # swm-wl's run, a resolver 192.0.2.53, nftables' conf), its
 # own /run, /var/service and /usr/local/bin (this tree's swmtool), and
 # VM_DIR bound from the test's directory under /var/tmp; its own
-# vmnat0, an uplink oh0 (192.0.2.1/24) to a peer O (192.0.2.2: the
+# vmfull0, an uplink oh0 (192.0.2.1/24) to a peer O (192.0.2.2: the
 # internet and the LAN host, with no route to the subnet unless the test
-# gives it one), and lan0 for the -n both VM, its DHCP dhcp_serve's.  The
+# gives it one), and lan0 for the -n lan0,vmfull0 VM, its DHCP dhcp_serve's.  The
 # host's network, /etc and services are not touched.  Every qemu dies
 # with the PID namespace; the test's directory goes on every exit, the
 # images too unless SWM_KEEP=1.
 #
 #   build     each image built, 0444, its fragment's seed: 2
 #   service   the service's run (fill byol-vmnat's) as runit runs it:
-#	      vmnat0 laid, said
+#	      vmfull0 laid, said
 #   boot      each VM's login prompt on its console (each VM's own,
 #	      $W/<vm>.con, from before its kernel), all four in BOOT_S;
-#	      then its sshd on its seeded vmnat0 address, alice's key.
+#	      then its sshd on its seeded vmfull0 address, alice's key.
 #	      No prompt: its console's last lines and its VGA text
 #	      (vga_text, QMP), no ssh tried
 #   address   its address on its NIC, the seed's, /24
@@ -60,9 +60,9 @@
 #	      (ping, or on Void, base-minimal, ssh's connect: refused or
 #	      denied is an answer; its address and route from /proc)
 #   in        O, its route to the subnet via the host, reaches it not
-#   both      a void VM on lan0 and vmnat0: its vmnat0 address, and the
+#   both      a void VM on lan0 and vmfull0: its vmfull0 address, and the
 #	      default route lan0's DHCP router's, 10.9.0.1
-#   update    the void VM on vmnat0, its seed update=boot (size upd,
+#   update    the void VM on vmfull0, its seed update=boot (size upd,
 #	      small and update: boot): its log says dhcpcd's exit hook
 #	      started the update on its STATIC address
 #   healed    the table swm-nat gone (nat_ensure -d): the watch lays the
@@ -113,7 +113,7 @@ if [ "${2:-}" = inner ]; then
 	said() {
 		eval "$2" > /dev/null 2>&1 && echo "$1=yes" >> "$R"
 	}
-	# g NAME CMD: CMD in the guest NAME, as alice, by ssh on vmnat0;
+	# g NAME CMD: CMD in the guest NAME, as alice, by ssh on vmfull0;
 	# SSH_TRIES connects at most, one by default.
 	g() {
 		eval "_a=\$A_$1"
@@ -225,7 +225,7 @@ if [ "${2:-}" = inner ]; then
 	printf "#!/bin/sh\nSWM_USER='alice'\nSWM_KEYBOARD='us'\n" \
 	    > /etc/sv/swm-wl/run
 	cp "$ROOT"/vm/recipes/sizes/*.yaml /etc/scrotwmos/vm/recipes/sizes/
-	# small with update: boot, the void VM on vmnat0's: its seed's
+	# small with update: boot, the void VM on vmfull0's: its seed's
 	# update, by dhcpcd's exit hook on its STATIC address.
 	{ cat /etc/scrotwmos/vm/recipes/sizes/small.yaml
 	  echo "update: boot"; } > /etc/scrotwmos/vm/recipes/sizes/upd.yaml
@@ -257,23 +257,23 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" fill byol-vmnat / > "$W/fill.out" 2>&1
 	sh /etc/sv/vmnat/run > "$W/vmnat.log" 2>&1 &
 	waitline "$W/vmnat.log" 30 ', NAT$' &&
-	    [ -d /sys/class/net/vmnat0/bridge ] && echo "SERVICE=yes" >> "$R"
+	    [ -d /sys/class/net/vmfull0/bridge ] && echo "SERVICE=yes" >> "$R"
 	# The links' changes, from here: a VM's tap in a bridge says its
 	# console's socket is there (qemu makes its chardevs before its
 	# netdevs).
 	ip monitor link > "$W/link.mon" 2>&1 &
 	PIDS="$PIDS $!"
 
-	# The VMs: one of each image on vmnat0, a void one on both.
+	# The VMs: one of each image on vmfull0, a void one on both.
 	VOID=$(cd "$VD/images" && ls void-*.qcow2 | sed -n 's/\.qcow2$//p' |
 	    tail -1)
 	for _v in "v $VOID upd" "f fedora-45" "o openbsd-8.0" "b $VOID"; do
 		set -- $_v
-		_n=vmnat0
+		_n=vmfull0
 		[ "$1" = b ] && _n=both
 		"$SWMTOOL" vm create "$1" "$2" "${3:-small}" -n "$_n" \
 		    > "$W/$1.create" 2>&1 && echo "CREATE_$1=yes" >> "$R"
-		eval "A_$1=\$(opt $1 vmnat0)"
+		eval "A_$1=\$(opt $1 vmfull0)"
 		eval "echo \"A_$1=\$A_$1\"" >> "$R"
 	done
 	df -h /var/tmp > "$W/df.out"
@@ -283,7 +283,7 @@ if [ "${2:-}" = inner ]; then
 		"$SWMTOOL" vm run "$_n" > "$W/$_n.qemu" 2>&1 &
 		_k=$((_k + 1))
 		waitfor "$W/link.mon" 30 "!/^Deleted/ &&
-		    / master (vmnat0|lan0) / && !(\$2 in s) { s[\$2]
+		    / master (vmfull0|lan0) / && !(\$2 in s) { s[\$2]
 		    if (++c == $_k) { f = 1; exit } } END { exit !f }"
 		sleep 100000 | "$SWMTOOL" vm console "$_n" > "$W/$_n.con" \
 		    2>&1 &
@@ -354,7 +354,7 @@ if [ "${2:-}" = inner ]; then
 		    echo "UPDATE_v=yes" >> "$R"
 	fi
 
-	# both: its vmnat0 address, lan0's default route the first.
+	# both: its vmfull0 address, lan0's default route the first.
 	if [ "${UP_b:-}" = yes ]; then
 		gp b addr "$ADDR_CMD"
 		addr_ok "$W/b.addr" "$A_b" && echo "ADDR_b=yes" >> "$R"
@@ -461,7 +461,7 @@ con() {
 }
 
 [ "${SERVICE:-}" = yes ] &&
-    pass "service: the run laid vmnat0 and said so" ||
+    pass "service: the run laid vmfull0 and said so" ||
     fail "service" "$(cat "$W/vmnat.log" "$W/fill.out" 2>/dev/null)"
 for _n in v f o; do
 	case $_n in
@@ -472,7 +472,7 @@ for _n in v f o; do
 	eval "_a=\${A_$_n:-none} _b=\${BOOT_$_n:-} _c=\${CREATE_$_n:-}"
 	eval "_p=\${PROMPT_$_n:-yes}"
 	[ "$_c" = yes ] && [ "$_b" = yes ] &&
-	    pass "$_os: created on vmnat0, $_a, sshd there, alice's key" ||
+	    pass "$_os: created on vmfull0, $_a, sshd there, alice's key" ||
 	    fail "$_os: create ${_c:-no}, login prompt $_p, ssh ${_b:-no}" \
 	    "$(cat "$W/$_n.create" "$W/$_n.qemu" 2>/dev/null; con "$_n")"
 	eval "_x=\${ADDR_$_n:-}"
@@ -502,11 +502,11 @@ for _n in v f o; do
 	    fail "$_os: in: route ${INROUTE:-?}, reached ${_x:-no}"
 done
 [ "${UPDATE_v:-}" = yes ] &&
-    pass "void: update=boot, started by dhcpcd's hook on vmnat0" ||
+    pass "void: update=boot, started by dhcpcd's hook on vmfull0" ||
     fail "void: update" "$(cat "$W/v.update" 2>/dev/null)"
 [ "${CREATE_b:-}" = yes ] && [ "${BOOT_b:-}" = yes ] &&
     [ "${ADDR_b:-}" = yes ] &&
-    pass "both: a void VM on lan0 and vmnat0, its vmnat0 address" ||
+    pass "both: a void VM on lan0 and vmfull0, its vmfull0 address" ||
     fail "both: create ${CREATE_b:-no}, login prompt ${PROMPT_b:-yes}, ssh \
     ${BOOT_b:-no}, addr ${ADDR_b:-no}" \
     "$(cat "$W/b.create" "$W/b.qemu" "$W/b.addr" 2>/dev/null; con b)"

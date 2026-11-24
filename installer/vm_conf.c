@@ -80,12 +80,12 @@ static const char *const	vm_reserved[] = {
 
 /*
  * The tool's own keys, none of qemu's: update, the seed's (vm_image.c);
- * console, its console's kind (vm_argv_make); VMNAT_BR, the VM's address
- * on that bridge (vm_nic.c), the seed's; VM_FWD_KEY, its port forwards
- * (vm_fwd.c), vmnat's.
+ * console, its console's kind (vm_argv_make); VM_FWD_KEY, its port
+ * forwards (vm_fwd.c), vmnat's; and each bridge's of vm_brs, the VM's
+ * address there (vm_nic.c), the seed's.
  */
 static const char *const	vm_tool_keys[] = { "update", "console",
-    VMNAT_BR, VM_FWD_KEY, NULL };
+    VM_FWD_KEY, NULL };
 
 /* A forward's value, a VM's or a container's: NULL, or why not one. */
 static const char *
@@ -193,8 +193,8 @@ ct_user_refuse(const struct ct_conf *c)
 	size_t	i;
 
 	if (c->net == CT_NET_BRIDGE && !c->asked)
-		return ("a user's YAML asks for its NICs: no mac, " VMNAT_BR
-		    " or lan0 address of its own, vmnat's");
+		return ("a user's YAML asks for its NICs: no mac, bridge or "
+		    "lan0 address of its own, vmnat's");
 	for (i = 0; i < c->nbind; i++)
 		if (c->bind[i].dev)
 			return ("a device bind: a user's mounts are nodev");
@@ -302,7 +302,7 @@ const char *
 ct_nat_req_ok(const struct ct_nat_req *q)
 {
 	size_t	i;
-	int	lan = 0, nat = 0;
+	int	any = 0, fwd = 0;
 
 	if (q->magic != CT_NAT_MAGIC)
 		return ("not a request");
@@ -311,21 +311,23 @@ ct_nat_req_ok(const struct ct_nat_req *q)
 	if (memchr(q->name, '\0', sizeof(q->name)) == NULL ||
 	    !vm_name_ok(q->name))
 		return ("not a container's name");
-	/* lan0, then VMNAT_BR, each once, none after a none. */
+	/* lan0, then vm_brs' in their order, each once, none after a none. */
 	for (i = 0; i < CT_NICS_MAX; i++) {
 		if (q->nic[i] == CT_NAT_NONE)
 			continue;
 		if ((i > 0 && q->nic[i - 1] == CT_NAT_NONE) ||
-		    (q->nic[i] == CT_NAT_LAN && (lan || nat)) ||
-		    (q->nic[i] == CT_NAT_VMNAT && nat) ||
-		    (q->nic[i] != CT_NAT_LAN && q->nic[i] != CT_NAT_VMNAT))
-			return ("its NICs: lan0, then " VMNAT_BR ", each once");
-		lan |= q->nic[i] == CT_NAT_LAN;
-		nat |= q->nic[i] == CT_NAT_VMNAT;
+		    q->nic[i] >= CT_NAT_BR + VM_BRS ||
+		    (i > 0 && q->nic[i] <= q->nic[i - 1]))
+			return ("its NICs: lan0, then " VM_BR_NAMES ", each "
+			    "once");
+		any = 1;
+		fwd |= q->nic[i] >= CT_NAT_BR &&
+		    NET_NAT_BR_OUT(&vm_brs[q->nic[i] - CT_NAT_BR]);
 	}
-	if (q->op == CT_NAT_NICS && !lan && !nat)
+	if (q->op == CT_NAT_NICS && !any)
 		return ("no NIC");
-	if (q->dhcp > 1 || (q->dhcp && !lan && q->op == CT_NAT_NICS))
+	if (q->dhcp > 1 || (q->dhcp && q->nic[0] != CT_NAT_LAN &&
+	    q->op == CT_NAT_NICS))
 		return ("dhcp: lan0's alone");
 	if (q->nfwd > CT_FWD_MAX)
 		return ("past " CT_FWD_MAX_S " forwards");
@@ -334,8 +336,8 @@ ct_nat_req_ok(const struct ct_nat_req *q)
 		    q->fwd[i].proto != IPPROTO_UDP) || q->fwd[i].host == 0 ||
 		    q->fwd[i].guest == 0)
 			return ("not a forward");
-	if (q->nfwd > 0 && q->op == CT_NAT_NICS && !nat)
-		return ("a forward: " VMNAT_BR "'s alone");
+	if (q->nfwd > 0 && q->op == CT_NAT_NICS && !fwd)
+		return (VM_FWD_WHY);
 	return (NULL);
 }
 
@@ -512,6 +514,8 @@ argv_take(void *arg, const char *key, const char *v, size_t n, int item)
 	for (i = 0; vm_tool_keys[i] != NULL; i++)
 		if (strcmp(key, vm_tool_keys[i]) == 0)
 			return (NULL);
+	if (vm_br_named(key) != NULL)
+		return (NULL);
 	/* A chardev's mon: muxes the monitor, HMP, onto it. */
 	if (v != NULL && strncmp(v, "mon:", 4) == 0)
 		return ("mon:, a monitor, the tool's");
@@ -920,6 +924,19 @@ vm_map_yaml(const struct vm_map *m, const char *head)
 	return (b);
 }
 
+void
+vm_yaml_head(const char *buf, size_t len, char *head, size_t n)
+{
+	size_t	hn;
+
+	head[0] = '\0';
+	if (len > 0 && buf[0] == '#' && (hn = strcspn(buf, "\n")) < len &&
+	    hn + 2 <= n) {
+		memcpy(head, buf, hn + 1);
+		head[hn + 1] = '\0';
+	}
+}
+
 int
 vm_argv_make(const char *qemu, const char *name, int temp, const char *file,
     const void *buf, size_t len, struct vm_argv *a, int *snapshot,
@@ -1050,8 +1067,8 @@ vm_mac(const struct vm_argv *a, uint8_t mac[VM_MAC_LEN])
  * NICs, their macs); no qemu option.
  */
 static const char *const	ct_keys[] = {
-	"init", "memory", "cpus", "pids", "net", "mac", VMNAT_BR, "lan0",
-	"bind", VM_FWD_KEY, NULL
+	"init", "memory", "cpus", "pids", "net", "mac", "lan0", "bind",
+	VM_FWD_KEY, NULL
 };
 
 /* No key is ct's own past its keys: none reserved but by name. */
@@ -1314,10 +1331,11 @@ ct_lan_ok(const struct ct_lan *l)
 	    (l->gw & ~mask) == 0 || (l->gw & ~mask) == ~mask ||
 	    (l->gw & mask) != (l->addr & mask) || l->gw == l->addr)
 		return ("an address of its subnet, the gateway on it");
-	/* The LAN's, never vmnat0's: that subnet is the NAT's. */
-	if ((l->addr & VMNAT_MASK) == VMNAT_NET ||
-	    (l->gw & VMNAT_MASK) == VMNAT_NET)
-		return ("an address of the LAN's, not " VMNAT_BR "'s subnet");
+	/* The LAN's, never the bridges' block: those subnets are byol's. */
+	if ((l->addr & VM_BR_BLOCK_MASK) == VM_BR_BLOCK ||
+	    (l->gw & VM_BR_BLOCK_MASK) == VM_BR_BLOCK)
+		return ("an address of the LAN's, not the bridges' block, "
+		    VM_BR_BLOCK_STR);
 	return (NULL);
 }
 
@@ -1353,14 +1371,26 @@ struct ct_take {
 	uint8_t		 mac[CT_NICS_MAX][VM_MAC_LEN];
 };
 
+/* A NIC's place: lan0 0, vm_brs[i] 1 + i; -1 no bridge's. */
+static int
+ct_nic_rank(const char *br)
+{
+	const struct net_nat_br	*b;
+
+	if (strcmp(br, "lan0") == 0)
+		return (0);
+	return ((b = vm_br_named(br)) != NULL ? 1 + (int)(b - vm_brs) : -1);
+}
+
 /* net's value v (item: a list's): none, host, or a bridge's NIC. */
 static const char *
 ct_net_take(struct ct_take *t, const char *v, int item)
 {
 	struct ct_conf	*c = t->c;
+	int		 r;
 
 	if (t->net_scalar || (t->net > 0 && !item))
-		return ("one value, or a list of lan0 and " VMNAT_BR);
+		return ("one value, or a list of lan0," VM_BR_NAMES);
 	t->net++;
 	t->net_scalar = !item;
 	if (strcmp(v, "none") == 0 || strcmp(v, "host") == 0) {
@@ -1369,12 +1399,12 @@ ct_net_take(struct ct_take *t, const char *v, int item)
 		c->net = strcmp(v, "none") == 0 ? CT_NET_NONE : CT_NET_HOST;
 		return (NULL);
 	}
-	if (strcmp(v, "lan0") != 0 && strcmp(v, VMNAT_BR) != 0)
-		return ("none, host, lan0 or " VMNAT_BR);
-	/* lan0's first: eth0, as a VM's n0. */
-	if (c->nnic == CT_NICS_MAX || (c->nnic == 1 &&
-	    (strcmp(c->nic[0].br, "lan0") != 0 || strcmp(v, VMNAT_BR) != 0)))
-		return ("lan0, then " VMNAT_BR ", each once");
+	if ((r = ct_nic_rank(v)) < 0)
+		return ("none, host, or one of lan0," VM_BR_NAMES);
+	/* lan0's first, eth0, as a VM's n0; the bridges in their order. */
+	if (c->nnic == CT_NICS_MAX || (c->nnic > 0 &&
+	    ct_nic_rank(c->nic[c->nnic - 1].br) >= r))
+		return ("lan0, then " VM_BR_NAMES ", each once");
 	c->net = CT_NET_BRIDGE;
 	(void)strlcpy(c->nic[c->nnic++].br, v, sizeof(c->nic[0].br));
 	return (NULL);
@@ -1383,18 +1413,19 @@ ct_net_take(struct ct_take *t, const char *v, int item)
 static const char *
 ct_take(void *arg, const char *key, const char *v, size_t n, int item)
 {
-	struct ct_take	*t = arg;
-	struct ct_conf	*c = t->c;
-	const char	*why;
-	long long	 x;
-	uint8_t		*m;
-	size_t		 i;
+	struct ct_take			*t = arg;
+	struct ct_conf			*c = t->c;
+	const struct net_nat_br		*b = NULL;
+	const char			*why;
+	long long			 x;
+	uint8_t				*m;
+	size_t				 i;
 
 	(void)n;
 	for (i = 0; ct_keys[i] != NULL; i++)
 		if (strcmp(key, ct_keys[i]) == 0)
 			break;
-	if (ct_keys[i] == NULL)
+	if (ct_keys[i] == NULL && (b = vm_br_named(key)) == NULL)
 		return ("not a container's key");
 	if (v == NULL)
 		return ("a value");
@@ -1438,10 +1469,12 @@ ct_take(void *arg, const char *key, const char *v, size_t n, int item)
 		    m[2] != 0 ?
 		    "a MAC of the pool's, 52:54:00:xx:xx:xx" : NULL);
 	}
-	if (strcmp(key, VMNAT_BR) == 0)
-		return (c->nat != 0 ? "one value" : !vm_nat_addr_of(v,
-		    strlen(v), &c->nat) ? "an address of its subnet a guest "
-		    "may have" : NULL);
+	if (ct_keys[i] == NULL) {
+		i = (size_t)(b - vm_brs);
+		return (c->nat[i] != 0 ? "one value" : !vm_br_addr_of(b, v,
+		    strlen(v), &c->nat[i]) ? "an address of its subnet a "
+		    "guest may have" : NULL);
+	}
 	if (strcmp(key, "lan0") == 0)
 		return (CT_LAN_SET(&c->lan) ? "one value" :
 		    ct_lan_parse(v, &c->lan));
@@ -1449,18 +1482,21 @@ ct_take(void *arg, const char *key, const char *v, size_t n, int item)
 }
 
 /*
- * The NICs' macs and VMNAT_BR's address, matched: a mac each NIC, the
- * address with a NIC there, none with none.  NULL, or why.
+ * The NICs' macs and each bridge's address, matched: a mac each NIC,
+ * an address of a bridge of vm_brs with a NIC there, none with none.
+ * NULL, or why (a bridge's, made in b, n bytes).
  */
 static const char *
-ct_nics_ok(struct ct_take *t)
+ct_nics_ok(struct ct_take *t, char *b, size_t n)
 {
 	struct ct_conf	*c = t->c;
-	size_t		 i;
-	int		 nat = 0, lan = 0;
+	size_t		 i, j;
+	int		 nat, any = 0, lan = 0;
 
+	for (j = 0; j < VM_BRS; j++)
+		any |= c->nat[j] != 0;
 	/* A user's YAML asks: no mac, no address; vmnat names them. */
-	if (c->nnic > 0 && c->nmac == 0 && c->nat == 0 && c->lan.addr == 0) {
+	if (c->nnic > 0 && c->nmac == 0 && !any && c->lan.addr == 0) {
 		c->asked = 1;
 		return (NULL);
 	}
@@ -1468,12 +1504,18 @@ ct_nics_ok(struct ct_take *t)
 		return ("mac: one each NIC on a bridge, in net's order");
 	for (i = 0; i < c->nnic; i++) {
 		memcpy(c->nic[i].mac, t->mac[i], VM_MAC_LEN);
-		nat |= strcmp(c->nic[i].br, VMNAT_BR) == 0;
 		lan |= strcmp(c->nic[i].br, "lan0") == 0;
 	}
-	if (nat != (c->nat != 0))
-		return (nat ? VMNAT_BR ": its address, with a NIC there" :
-		    VMNAT_BR ": an address, no NIC there");
+	for (j = 0; j < VM_BRS; j++) {
+		for (i = 0, nat = 0; i < c->nnic; i++)
+			nat |= strcmp(c->nic[i].br, vm_brs[j].name) == 0;
+		if (nat == (c->nat[j] != 0))
+			continue;
+		(void)snprintf(b, n, "%s: %s", vm_brs[j].name, nat ?
+		    "its address, with a NIC there" : "an address, no NIC "
+		    "there");
+		return (b);
+	}
 	if (lan != CT_LAN_SET(&c->lan))
 		return (lan ? "lan0: its address, with a NIC there: the host "
 		    "sets it now; add lan0: dhcp, or <addr>/<bits> via "
@@ -1522,6 +1564,7 @@ ct_conf_parse(const char *file, const void *buf, size_t len,
 	    NULL };
 	struct ct_take			 t;
 	const char			*why;
+	char				 bw[64];
 	size_t				 i;
 
 	memset(c, 0, sizeof(*c));
@@ -1533,7 +1576,7 @@ ct_conf_parse(const char *file, const void *buf, size_t len,
 		ct_conf_free(c);
 		return (-1);
 	}
-	if ((why = ct_nics_ok(&t)) != NULL) {
+	if ((why = ct_nics_ok(&t, bw, sizeof(bw))) != NULL) {
 		(void)snprintf(err, errlen, "%s: %s", file, why);
 		ct_conf_free(c);
 		return (-1);

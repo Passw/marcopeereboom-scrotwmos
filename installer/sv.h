@@ -70,10 +70,24 @@ void	sv_nap_ms(long ms);
 long long	sv_now_ms(void);
 
 /*
- * The service at link's state.  0, -1 when no runsv holds it, or -2
- * (errno) when this user cannot know: runsv's supervise is root's.
+ * The service at link's state, root's and every user's alike, by one
+ * proof: a runsv holds its supervise/ok (sv_supervise_open), and its
+ * status, every user's to read, is that runsv's.  0, -1 when no runsv
+ * holds it, or -2 (errno) when this user cannot know: a service laid
+ * before sv_supervise_open, its ok root's alone.
  */
 int	sv_status(const char *link, struct sv *s);
+
+/*
+ * The service directory dfd's supervise made, 0755, and its ok, a FIFO
+ * 0602, before runsv makes them 0700 and 0600 (runsv keeps both there),
+ * and ones there from before set so: its status and pid, runsv's 0644,
+ * every user's to read, and its ok every user's to open to write, never
+ * to read, so a user's list says what root's does and no user's process
+ * holds ok (sv_status); its control and lock, runsv's 0600, root's
+ * alone, so no user controls the service.  0, or -1 (errno).
+ */
+int	sv_supervise_open(int dfd);
 
 /* One control character to the runsv at link.  0, or -1 said. */
 int	sv_ctl(const char *link, char c);

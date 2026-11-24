@@ -17,7 +17,7 @@
 
 #
 # test_vm_autostart -- swmtool vm list's boot column, and its ip and
-# vmnat0 columns for a VM on vmnat0, no runit, no qemu:
+# vmfull0 columns for a VM on vmfull0, no runit, no qemu:
 # the services laid by hand as swmtool vm lays them, in a user, mount and
 # net namespace of the test's own (no lan0 of the host's): a tmpfs
 # over the real target of /run, /etc/sv, /var/lib and /var/service, each
@@ -30,9 +30,9 @@
 #   new    never linked: "-"
 #   ?      its service dir unreadable, no capabilities: "?"; the others
 #          as before
-#   nat    up, its one NIC on vmnat0: ip its YAML's address
-#   both   up, lan0's NIC first, not heard: ip vmnat0's, its second
-#   -v     the vmnat0 column: nat's and both's address, natd's down
+#   nat    up, its one NIC on vmfull0: ip its YAML's address
+#   both   up, lan0's NIC first, not heard: ip vmfull0's, its second
+#   -v     the vmfull0 column: nat's and both's address, natd's down
 #          too, "-" for a VM with no NIC there
 #
 # A VM up is runsv's files as runsv lays them: supervise/ok a FIFO held
@@ -78,11 +78,11 @@ tmpfs_on() {
 	DEVS="$DEVS $(stat -c %d "$_t")"
 }
 
-# nat <n>: a VM's YAML, its one NIC on vmnat0: MAC ...:0<n>, address .<n>.
+# nat <n>: a VM's YAML, its one NIC on vmfull0: MAC ...:0<n>, address .<n>.
 nat() {
-	printf 'm: 256\nnetdev: bridge,id=n0,br=vmnat0\n'
+	printf 'm: 256\nnetdev: bridge,id=n0,br=vmfull0\n'
 	printf 'device: virtio-net-pci,netdev=n0,mac=52:54:00:5a:00:0%s\n' "$1"
-	printf 'vmnat0: 10.83.87.%s\n' "$1"
+	printf 'vmfull0: 10.83.87.%s\n' "$1"
 }
 
 # In the namespace: the services laid, then list, root and not.
@@ -107,18 +107,18 @@ inner() {
 	mkdir -p /run/vm/tmp.sv/control
 	: > /run/vm/tmp.sv/down
 	ln -s /run/vm/tmp.sv /var/service/vm-tmp.temp
-	# On vmnat0: nat and natd its NIC alone, both lan0's NIC first.
+	# On vmfull0: nat and natd its NIC alone, both lan0's NIC first.
 	nat 2 > "$VD/nat.yaml"
 	nat 3 > "$VD/natd.yaml"
 	cat > "$VD/both.yaml" <<-EOF
 	m: 256
 	netdev:
 	  - bridge,id=n0,br=lan0
-	  - bridge,id=n1,br=vmnat0
+	  - bridge,id=n1,br=vmfull0
 	device:
 	  - virtio-net-pci,netdev=n0,mac=52:54:00:5a:00:04
 	  - virtio-net-pci,netdev=n1,mac=52:54:00:5a:00:05
-	vmnat0: 10.83.87.4
+	vmfull0: 10.83.87.4
 	EOF
 	for v in nat both; do
 		mkdir -p "/etc/sv/vm-$v/supervise"
@@ -212,7 +212,7 @@ if [ "$(list_col "$W/list.out" nat state)" = up ] &&
     [ "$(list_col "$W/list.out" nat mac)" = 52:54:00:5a:00:02 ] &&
     [ "$(list_col "$W/list.out" nat ip)" = 10.83.87.2 ] &&
     [ "$(list_col "$W/list.out" natd ip)" = - ]; then
-	pass "nat: up, ip its YAML's vmnat0 address; natd down, -"
+	pass "nat: up, ip its YAML's vmfull0 address; natd down, -"
 else
 	cat "$W/list.out"
 	fail "nat: ip $(list_col "$W/list.out" nat ip)"
@@ -220,23 +220,23 @@ fi
 if [ "$(list_col "$W/list.out" both state)" = up ] &&
     [ "$(list_col "$W/list.out" both mac)" = 52:54:00:5a:00:04 ] &&
     [ "$(list_col "$W/list.out" both ip)" = 10.83.87.4 ]; then
-	pass "both: lan0's NIC first, not heard: ip vmnat0's, its second"
+	pass "both: lan0's NIC first, not heard: ip vmfull0's, its second"
 else
 	cat "$W/list.out"
 	fail "both: ip $(list_col "$W/list.out" both ip)"
 fi
 if head -1 "$W/listv.out" | grep -q \
-    '^name  *state  *pid  *uptime  *boot  *mac  *ip  *vmnat0  *stop  *forward  *image$' &&
+    '^name  *state  *pid  *uptime  *boot  *mac  *ip  *vmfull0  *stop  *forward  *image$' &&
     [ "$(list_col "$W/listv.out" nat ip)" = 10.83.87.2 ] &&
-    [ "$(list_col "$W/listv.out" nat vmnat0)" = 10.83.87.2 ] &&
+    [ "$(list_col "$W/listv.out" nat vmfull0)" = 10.83.87.2 ] &&
     [ "$(list_col "$W/listv.out" both ip)" = 10.83.87.4 ] &&
-    [ "$(list_col "$W/listv.out" both vmnat0)" = 10.83.87.4 ] &&
-    [ "$(list_col "$W/listv.out" natd vmnat0)" = 10.83.87.3 ] &&
-    [ "$(list_col "$W/listv.out" en vmnat0)" = - ]; then
-	pass "-v: vmnat0's address, up or down; - with no NIC there"
+    [ "$(list_col "$W/listv.out" both vmfull0)" = 10.83.87.4 ] &&
+    [ "$(list_col "$W/listv.out" natd vmfull0)" = 10.83.87.3 ] &&
+    [ "$(list_col "$W/listv.out" en vmfull0)" = - ]; then
+	pass "-v: vmfull0's address, up or down; - with no NIC there"
 else
 	cat "$W/listv.out"
-	fail "-v: vmnat0 column not as its YAMLs say"
+	fail "-v: vmfull0 column not as its YAMLs say"
 fi
 
 tally_done

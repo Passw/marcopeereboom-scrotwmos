@@ -43,7 +43,7 @@ SWMTOOL="${1:?usage: test_vm_image_void.sh <swmtool> <vm_seed>}"
 VM_SEED="${2:?usage: test_vm_image_void.sh <swmtool> <vm_seed>}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=27
+PLAN=28
 GRUB=/usr/lib/grub/i386-pc
 KVER=9.9.9_1
 
@@ -381,7 +381,7 @@ seed_run "$W/seed"
     fail "new id" "$(cat "$W/xbps.args" 2>/dev/null; field alice shadow 2)"
 
 # update=boot: the exit hook's, once, on the first static address
-# with a router (a vmnat0 NIC alone: dhcpcd's STATIC, its
+# with a router (a bridge NIC alone: dhcpcd's STATIC, its
 # new_routers the static routers), or the first lease with one; not
 # on one with none, nor on an expiry.
 hook_run EXPIRE 10.0.2.2
@@ -415,7 +415,7 @@ cmp -s "$W/shadow1" "$S/etc/shadow" &&
     pass "refused: root, a bad hostname; no update" ||
     fail "refused" "$(tail -5 "$S/var/log/swmseed.log")"
 
-# The NIC on vmnat0, eth1 by its MAC: dhcpcd's conf, the image's lines,
+# A NIC on a bridge, eth1 by its MAC: dhcpcd's conf, the image's lines,
 # then its static ones; there before runsvdir starts dhcpcd.
 mkdir -p "$W/net/eth0" "$W/net/eth1"
 echo 52:54:00:aa:bb:01 > "$W/net/eth0/address"
@@ -439,6 +439,23 @@ seed_run "$W/seed"
     grep -q "swmseed: nat: refused" "$S/var/log/swmseed.log" &&
     pass "nat: a short MAC refused, no conf" ||
     fail "nat: short MAC" "$(tail -3 "$S/var/log/swmseed.log")"
+printf 52:54:00:aa:bb:02 > "$W/seed/nat_mac"
+printf 10.83.86.5/24 > "$W/seed/nat_addr"
+printf 10.83.86.1 > "$W/seed/nat_gw"
+printf 10.83.86.1 > "$W/seed/nat_dns"
+printf 52:54:00:aa:bb:01 > "$W/seed/nat1_mac"
+printf 10.83.85.5/24 > "$W/seed/nat1_addr"
+printf 'hostname\n\ninterface eth1\nmetric 2000\nstatic ip_address=10.83.86.5/24\nstatic routers=10.83.86.1\nstatic domain_name_servers=10.83.86.1\n\ninterface eth0\nmetric 2000\nstatic ip_address=10.83.85.5/24\nnogateway\n' \
+    > "$W/dhcpcd.want"
+seed_run "$W/seed"
+cmp -s "$W/dhcpcd.want" "$S/run/dhcpcd.conf" &&
+    pass "nat: two NICs, vmguest0's route, vmisolated0's none" ||
+    fail "nat: two NICs" "$(cat "$S/run/dhcpcd.conf" "$S/var/log/swmseed.log")"
+rm -f "$W/seed/nat1_mac" "$W/seed/nat1_addr"
+printf 52:54:00:aa:bb > "$W/seed/nat_mac"
+printf 10.83.87.5/24 > "$W/seed/nat_addr"
+printf 10.83.87.1 > "$W/seed/nat_gw"
+printf 192.168.1.1 > "$W/seed/nat_dns"
 
 # A seed disk that hangs: blkid, then mount, each read of it cut by its
 # bound (a FIFO no one writes); no seed, said, and runsvdir after.

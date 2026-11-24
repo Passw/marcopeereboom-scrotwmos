@@ -504,22 +504,26 @@ ct_lease_word(const char *p, char *lan, size_t ln)
 
 /*
  * -v's ip word of a container up, c's: its NICs' addresses in their
- * order, comma joined.  VMNAT_BR's, c's; lan0's, c's or its lease's
+ * order, comma joined.  A bridge's of vm_brs, c's; lan0's, c's or its lease's
  * (lease, its path, ct_lease_word's).  "?" one not known (a lease not
  * held).  "-" no NIC.
  */
 static void
 ct_ip_word(const struct ct_conf *c, const char *lease, char *ip, size_t n)
 {
-	struct in_addr	 in;
-	char		 a[CT_NICS_MAX][CT_LAN_STR], *w[CT_NICS_MAX], *s;
-	size_t		 i;
-	int		 lan;
+	const struct net_nat_br	*b;
+	struct in_addr		 in;
+	char			 a[CT_NICS_MAX][CT_LAN_STR], *w[CT_NICS_MAX];
+	char			*s;
+	size_t			 i;
+	int			 lan;
 
 	for (i = 0; i < c->nnic; i++) {
 		w[i] = a[i];
 		lan = strcmp(c->nic[i].br, "lan0") == 0;
-		in.s_addr = htonl(lan ? c->lan.addr : c->nat);
+		b = vm_br_named(c->nic[i].br);
+		in.s_addr = htonl(lan ? c->lan.addr : b != NULL ?
+		    c->nat[b - vm_brs] : 0);
 		if (in.s_addr != 0)
 			(void)inet_ntop(AF_INET, &in, a[i], sizeof(a[i]));
 		else if (lan && c->lan.dhcp) {
@@ -597,7 +601,8 @@ ct_more(const char *name, int up, char *net, size_t nn, char *lan,
     size_t fn, char *disk, size_t dn)
 {
 	struct ct_conf	c;
-	char		w[CT_LAN_STR], p[PATH_MAX];
+	char		w[CT_LAN_STR], p[PATH_MAX], *nw[CT_NICS_MAX];
+	size_t		i;
 	uid_t		s;
 
 	(void)strlcpy(net, "?", nn);
@@ -612,9 +617,13 @@ ct_more(const char *name, int up, char *net, size_t nn, char *lan,
 		(void)snprintf(p, sizeof(p), "%s/%s/" CT_LEASE, ct_at.run,
 		    name);
 	if (ct_conf_of(&ct_kind, name, &c, 0) == 0) {
-		(void)strlcpy(net, c.net == CT_NET_HOST ? "host" :
-		    c.net == CT_NET_NONE ? "none" : c.nnic == 2 ? "both" :
-		    c.nic[0].br, nn);
+		for (i = 0; i < c.nnic; i++)
+			nw[i] = c.nic[i].br;
+		if (c.net == CT_NET_BRIDGE)
+			vm_join(nw, c.nnic, net, nn);
+		else
+			(void)strlcpy(net, c.net == CT_NET_HOST ? "host" :
+			    "none", nn);
 		/* lan0's address: the YAML's, or dhcp's lease. */
 		(void)strlcpy(lan, "-", ln);
 		if (c.lan.addr != 0) {
@@ -1304,10 +1313,10 @@ ct_who(void)
 /*
  * create's arguments: <name> <image> <size>, then -n net, -a lan0's
  * address, -d disk (the size's disk limit replaced: ct_size), -P pkgs,
- * -p, in any order.  -n lan0, vmnat0 or both (vm
- * create -n's), none or host; none given: lan0 when -a is and the box has
- * it, else VMNAT_BR (ct_create).  -a's one word: "<addr>/<bits> via
- * <gw> [dns <addr>]" (ct_lan_parse).
+ * -p, in any order.  -n a comma list of lan0, vmfull0, vmguest0 and
+ * vmisolated0 (vm create -n's), none or host; none given: lan0 when -a
+ * is and the box has it, else vmfull0 (ct_create).  -a's one word:
+ * "<addr>/<bits> via <gw> [dns <addr>]" (ct_lan_parse).
  */
 static int
 ct_create_args(int argc, char **argv)
@@ -1350,7 +1359,8 @@ ct_create_args(int argc, char **argv)
 	else if (net != NULL && strcmp(net, "host") == 0)
 		cn = CT_NET_HOST;
 	else if (net != NULL && (nics = vm_nics_parse(net)) < 0) {
-		warnx("-n %s: lan0, " VMNAT_BR ", both, none or host", net);
+		warnx("-n %s: of lan0," VM_BR_NAMES " (a comma list), none "
+		    "or host", net);
 		return (2);
 	}
 	if (lan != NULL && (why = ct_lan_parse(lan, &l)) != NULL) {

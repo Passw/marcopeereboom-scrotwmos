@@ -59,6 +59,7 @@
 #define SV_CONSOLE_ESC	0x1d	/* Ctrl-] */
 #define SV_CON_TTY	256	/* bytes a terminal's POLLOUT takes (n_tty) */
 #define SV_DOWN		"down"	/* a service's down file */
+#define SV_OK_MODE	0602	/* supervise/ok: root reads, all may write */
 
 /* runit's status file (runsv.c update_status): 20 bytes. */
 #define SV_STATUS_LEN	20
@@ -178,9 +179,13 @@ sv_nap_ms(long ms)
 }
 
 /*
- * Does a runsv hold the service at link (its supervise/ok open)?  1 or
- * 0, or -1 (errno) when this user cannot know: runsv makes supervise
- * 0700 root, so not root, a service once run is no proof of down.
+ * Does a runsv hold the service at link?  Its supervise/ok, a FIFO, is
+ * open for reading while runsv runs (runsv keeps one there), so an open
+ * to write it does not fail with ENXIO; a status left by a runsv gone (a
+ * boot since) has no reader.  ok is SV_OK_MODE (sv_supervise_open):
+ * every user may open it to write, none but root to read, so no user's
+ * process holds it.  1 or 0, or -1 (errno) when this user cannot know:
+ * an ok from before sv_supervise_open, root's alone.
  */
 static int
 sv_held(const char *link)
@@ -307,9 +312,38 @@ sv_down(const char *dir)
 	return (sv_file(dir, SV_DOWN, "", 0644));
 }
 
+int
+sv_supervise_open(int dfd)
+{
+	struct stat	sb;
+	int		fd;
+
+	if (mkdirat(dfd, "supervise", 0755) != 0 && errno != EEXIST)
+		return (-1);
+	if ((fd = openat(dfd, "supervise", O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0)
+		return (-1);
+	if (fchmod(fd, 0755) != 0 || (mkfifoat(fd, "ok", SV_OK_MODE) != 0 &&
+	    errno != EEXIST) || fstatat(fd, "ok", &sb,
+	    AT_SYMLINK_NOFOLLOW) != 0)
+		goto fail;
+	if (!S_ISFIFO(sb.st_mode)) {
+		errno = EEXIST;
+		goto fail;
+	}
+	/* supervise is root's: no one swaps ok between the check and this. */
+	if (fchmodat(fd, "ok", SV_OK_MODE, 0) != 0)
+		goto fail;
+	return (close(fd));
+fail:
+	(void)close(fd);
+	return (-1);
+}
+
 /*
  * The installed swmtool (k->swmtool, root's own), never the path of the
- * one running now: a build tree's, or one replaced since.
+ * one running now: a build tree's, or one replaced since.  Its
+ * supervise made before runsv's (sv_supervise_open).
  */
 int
 sv_lay(const struct sv_kind *k, const char *name, int temp)
@@ -317,7 +351,7 @@ sv_lay(const struct sv_kind *k, const char *name, int temp)
 	char	dir[SV_PATH], link[SV_PATH], ctl[PATH_MAX], logd[PATH_MAX];
 	char	*run = NULL, *fin = NULL, *term = NULL, *log = NULL;
 	char	*done = NULL;
-	int	rc = -1;
+	int	dfd, rc = -1;
 
 	sv_dir(k, dir, sizeof(dir), name, temp);
 	sv_link_path(k, link, sizeof(link), name, temp);
@@ -333,6 +367,17 @@ sv_lay(const struct sv_kind *k, const char *name, int temp)
 		warn("%s", dir);
 		return (-1);
 	}
+	if ((dfd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC)) < 0) {
+		warn("%s", dir);
+		return (-1);
+	}
+	if (sv_supervise_open(dfd) != 0) {
+		warn("%s/supervise", dir);
+		(void)close(dfd);
+		return (-1);
+	}
+	(void)close(dfd);
 	/* With k->finish, `swmtool <kind> finish <name>` when it stops. */
 	if (k->finish && asprintf(&done, "%s %s finish %s\n", k->swmtool,
 	    k->kind, name) < 0) {

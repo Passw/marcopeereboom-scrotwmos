@@ -15,16 +15,24 @@
 # OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #
 
-# test_byol_vmnat_fill.sh -- byol's NAT bridge's files, install's and
-# update's step (swmtool fill byol-vmnat): on a plain directory as the
-# user.  A box from before it, with lan0: the service vmnat, its run
+# test_byol_vmnat_fill.sh -- byol's guests' bridges' files, install's
+# and update's step (swmtool fill byol-vmnat): on a plain directory as
+# the user.  A box from before it, with lan0: the service vmnat, its run
 # swmtool vmnat (it watches nftables' events), its log svlogd's; on.
 # Its run on a sandbox, no wait in it: no nftables service, nftables on
 # with no conf (said), nftables with its conf, each at once.
-# bridge.conf an install before wrote: its allow lan0 and allow
-# vmnat0 taken out, a user's own lines kept (allow br1, a comment,
-# "allow lan0x"); lan0's files and a VM's YAML left.  A second run: the
-# same files.  A box with no bridge.conf: none made.
+# bridge.conf an install before wrote: its allow lan0 and allow vmnat0
+# taken out, a user's own lines kept (allow br1, a comment, "allow
+# lan0x"); lan0's files and a VM's YAML of lan0 left.  A box from before
+# the three bridges: a VM's, a container's, vmnat's record's and a
+# user's own YAML's network keys made vmfull0's by the YAML's parser,
+# each said, its first line's comment and another key's value
+# (vmnat0x, vmnat0 alone) kept, its mode kept; a user's ct a symbolic
+# link, and a YAML of more than one link, said and left, the fill's
+# exit 0; .nat_top vmfull0's top; a guest's service's supervise,
+# runsv's 0700, 0755, its ok 0602, one made when none.  A second run:
+# the same files, only the left said.  A box with no bridge.conf: none
+# made.
 
 set -u
 
@@ -32,7 +40,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="$ROOT/build/installer/swmtool"
 
 . "$ROOT/regress/tally.sh"
-PLAN=11
+PLAN=14
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 
@@ -41,13 +49,36 @@ trap 'rm -rf "${W:?}"' EXIT
 R="$W/root"
 VM=var/lib/scrotwmos/vm
 
-# A byol root from before vmnat0: lan0's files, a VM.
-mkdir -p "$R/etc/qemu" "$R/etc/sv/dhcpcd" "$R/$VM"
+CT=var/lib/scrotwmos/ct
+NAT=var/lib/scrotwmos/ct-users-net/alice
+UCT=var/lib/scrotwmos/ct-users/alice/ct
+BCT=var/lib/scrotwmos/ct-users/bob
+
+# A byol root from before vmnat0's rename: lan0's files, VMs on lan0
+# and vmnat0, a container, a user's, a guest's service.
+mkdir -p "$R/etc/qemu" "$R/etc/sv/dhcpcd" "$R/$VM" "$R/$CT" "$R/$NAT" \
+    "$R/$UCT" "$R/etc/sv/vm-old/supervise" "$R/etc/sv/ct-old/supervise" \
+    "$R/$BCT" "$W/elsewhere"
+mkfifo -m 600 "$R/etc/sv/vm-old/supervise/ok"
+chmod 700 "$R/etc/sv/vm-old/supervise" "$R/etc/sv/ct-old/supervise"
 printf '# mine\nallow lan0\nallow br1\nallow vmnat0\nallow lan0x' > \
     "$R/etc/qemu/bridge.conf"
 printf '52:54:00:12:34:56\n' > "$R/etc/sv/dhcpcd/lan0"
 printf 'netdev: bridge,id=n0,br=lan0\n' > "$R/$VM/web.yaml"
 cp -p "$R/etc/sv/dhcpcd/lan0" "$R/$VM/web.yaml" "$W/"
+printf '%s\n' '# swmtool vm create old base small -n vmnat0' \
+    'netdev: bridge,id=n0,br=vmnat0' '# a note' 'x: vmnat0x' 'y: vmnat0' \
+    'vmnat0: 10.83.87.5' > "$R/$VM/old.yaml"
+chmod 640 "$R/$VM/old.yaml"
+printf '10.83.87.5\n' > "$R/$VM/.nat_top"
+printf 'net: [lan0, vmnat0]\nvmnat0: 10.83.87.6\n' > "$R/$CT/c1.yaml"
+printf 'net:\n  - vmnat0\nvmnat0: 10.83.87.7\n' > "$R/$NAT/u1.yaml"
+printf 'net: vmnat0\n' > "$R/$UCT/u1.yaml"
+# bob's ct a link out of his place; alice's YAML a link of another's.
+printf 'net: vmnat0\n' > "$W/elsewhere/b1.yaml"
+ln -s "$W/elsewhere" "$R/$BCT/ct"
+printf 'net: vmnat0\n' > "$W/other.yaml"
+ln "$W/other.yaml" "$R/$UCT/u2.yaml"
 
 fill() {
 	"$SWMTOOL" fill byol-vmnat "$1" > "$W/out" 2>&1
@@ -59,8 +90,41 @@ sums() {
 
 fill "$R"
 RC=$?
-[ "$RC" = 0 ] && [ ! -s "$W/out" ] && pass "run: exit 0, nothing said" ||
+[ "$RC" = 0 ] && [ "$(grep -c 'vmnat0 is vmfull0 now$' "$W/out")" = 4 ] &&
+    [ "$(grep -c "ct-users/bob/ct in image: left" "$W/out")" = 1 ] &&
+    [ "$(grep -c "alice/ct/u2.yaml: links 2, owner [0-9]*: left" \
+    "$W/out")" = 1 ] && [ "$(wc -l < "$W/out")" = 6 ] &&
+    pass "run: exit 0, each YAML renamed said, bob's link, the linked YAML said and left" ||
     fail "run: exit $RC" "$(cat "$W/out")"
+printf '%s\n' '# swmtool vm create old base small -n vmnat0' \
+    'netdev: bridge,id=n0,br=vmfull0' 'x: vmnat0x' 'y: vmnat0' \
+    'vmfull0: 10.83.87.5' > "$W/old.want"
+printf '%s\n' 'net:' '  - lan0' '  - vmfull0' 'vmfull0: 10.83.87.6' \
+    > "$W/c1.want"
+cmp -s "$W/old.want" "$R/$VM/old.yaml" &&
+    [ "$(stat -c %a "$R/$VM/old.yaml")" = 640 ] &&
+    cmp -s "$W/c1.want" "$R/$CT/c1.yaml" &&
+    grep -qx '  - vmfull0' "$R/$NAT/u1.yaml" &&
+    grep -qx 'vmfull0: 10.83.87.7' "$R/$NAT/u1.yaml" &&
+    grep -qx 'net: vmfull0' "$R/$UCT/u1.yaml" &&
+    pass "vmnat0: each YAML's network keys vmfull0's; its first line, vmnat0x, y's vmnat0 kept" ||
+    fail "vmnat0: not renamed" "$(cat "$R/$VM/old.yaml" "$R/$CT/c1.yaml")"
+grep -qx 'net: vmnat0' "$W/elsewhere/b1.yaml" &&
+    grep -qx 'net: vmnat0' "$W/other.yaml" &&
+    pass "vmnat0: nothing through bob's link or alice's linked YAML" ||
+    fail "vmnat0: a link followed" "$(cat "$W/elsewhere/b1.yaml" \
+    "$W/other.yaml")"
+[ ! -e "$R/$VM/.nat_top" ] &&
+    [ "$(cat "$R/$VM/.top-vmfull0")" = 10.83.87.5 ] &&
+    [ "$(stat -c %a "$R/etc/sv/vm-old/supervise")" = 755 ] &&
+    [ "$(stat -c %a "$R/etc/sv/ct-old/supervise")" = 755 ] &&
+    [ -p "$R/etc/sv/vm-old/supervise/ok" ] &&
+    [ "$(stat -c %a "$R/etc/sv/vm-old/supervise/ok")" = 602 ] &&
+    [ -p "$R/etc/sv/ct-old/supervise/ok" ] &&
+    [ "$(stat -c %a "$R/etc/sv/ct-old/supervise/ok")" = 602 ] &&
+    pass "vmnat0: its top vmfull0's; a guest's supervise 0755, its ok 0602, made when none" ||
+    fail "vmnat0: top or supervise" "$(ls -la "$R/$VM" \
+    "$R/etc/sv/vm-old/supervise" "$R/etc/sv/ct-old/supervise")"
 _r=$R/etc/sv/vmnat/run
 tail -1 "$_r" | grep -qx 'exec /usr/local/bin/swmtool vmnat' &&
     ! grep -q sleep "$_r" && [ "$(stat -c %a "$_r")" = 755 ] &&
@@ -110,9 +174,12 @@ cmp -s "$W/lan0" "$R/etc/sv/dhcpcd/lan0" && cmp -s "$W/web.yaml" \
 
 sums > "$W/sums1"
 fill "$R"
+RC=$?
 sums > "$W/sums2"
-cmp -s "$W/sums1" "$W/sums2" && pass "again: the same files" ||
-    fail "again: changed" "$(diff "$W/sums1" "$W/sums2")"
+cmp -s "$W/sums1" "$W/sums2" && [ "$RC" = 0 ] &&
+    [ "$(grep -vc ': left' "$W/out")" = 0 ] &&
+    pass "again: the same files, only the left said" ||
+    fail "again: changed" "$(diff "$W/sums1" "$W/sums2"; cat "$W/out")"
 
 mkdir -p "$W/bare"
 fill "$W/bare"

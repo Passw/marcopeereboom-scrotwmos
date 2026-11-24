@@ -31,10 +31,11 @@
 #   again     the same id: keys kept, no user made again
 #   new id    host keys and random.seed made again, sshd's restart
 #   bad       each field not well formed: skipped, said, nothing changed
-#   nat       the NIC on vmnat0 by its lladdr (a fake ifconfig): its
+#   nat       a NIC on a bridge by its lladdr (a fake ifconfig): its
 #             hostname.if static, DHCP off, its route after DHCP's; the
 #             resolver one line ours, again, the NIC's resolvd line
-#             dropped and another NIC's kept; a MAC no NIC has said
+#             dropped and another NIC's kept; a MAC no NIC has said; a
+#             second, nat1, with no gateway (vmisolated0's): no route
 #   no seed   no 2880-sector sd with no DUID: nothing, exit 0
 #   grow      grow in a sandbox: nothing run, exit 0
 #
@@ -45,7 +46,7 @@ set -u
 
 SEED_SH="${1:?usage: test_vm_seed_openbsd.sh <swmseed-openbsd.sh>}"
 . "$(dirname "$0")/tally.sh"
-PLAN=21
+PLAN=22
 
 command -v ssh-keygen >/dev/null || skip "no ssh-keygen"
 W=$(mktemp -d "${TMPDIR:-/tmp}/test_vm_seed_openbsd.XXXXXX") || skip "mktemp"
@@ -241,7 +242,7 @@ grep -q 'user daemon: a system user' "$W/err" && ! logged '^pwd_mkdb' &&
     pass "bad: a system user, no keys, no password" ||
     fail "bad system" "$(cat "$W/err")"
 
-# nat: the NIC on vmnat0, vio1 by its lladdr: static, its route after
+# nat: a NIC on a bridge, vio1 by its lladdr: static, its route after
 # DHCP's, DHCP off; the resolver our line, the file's others kept
 printf 'nameserver 192.168.1.1 # resolvd: vio0\nlookup file bind\n' \
     > "$R/etc/resolv.conf"
@@ -274,6 +275,17 @@ grep -q 'nat 52:54:00:aa:bb:09: no NIC' "$W/err" &&
     grep -qx 'inet 10.83.87.6/24' "$R/etc/hostname.vio1" &&
     pass "nat: a MAC no NIC has, said, nothing written" ||
     fail "nat: no NIC" "$(cat "$W/err")"
+seed nat_mac 52:54:00:aa:bb:01 nat_addr 10.83.86.5/24 nat_gw 10.83.86.1 \
+    nat_dns 10.83.86.1 nat1_mac 52:54:00:aa:bb:02 nat1_addr 10.83.85.5/24
+run
+printf '!ifconfig vio1 inet -autoconf\ninet 10.83.85.5/24\n' > "$W/hn.want"
+cmp -s "$R/etc/hostname.vio1" "$W/hn.want" &&
+    grep -qx '!route -qn add -priority 60 default 10.83.86.1' \
+    "$R/etc/hostname.vio0" &&
+    grep -qx 'nameserver 10.83.86.1 # swmseed' "$R/etc/resolv.conf" &&
+    grep -q 'nat1 vio1: 10.83.85.5/24' "$W/err" &&
+    pass "nat: two NICs, the second's no gateway: no route, no resolver" ||
+    fail "nat: two NICs" "$(cat "$R/etc/hostname.vio1" "$W/err")"
 
 # no seed
 rm -f "$R/dev/sd1c"

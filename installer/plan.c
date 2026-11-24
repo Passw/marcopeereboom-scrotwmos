@@ -363,9 +363,9 @@ static const char	plan_preboot_hook[] =
  * uplink, when wired, the bridge lan0 for the VMs (swmtool fill
  * byol-lan0), then the build range (fill byol-vm-range), and swmtool
  * ct's user ct (fill byol-ct-user).  No vm user: each VM's qemu runs as
- * its own ids.  Then the NAT bridge vmnat0 on any uplink (fill
- * byol-vmnat), the same words each run, lan0 and the VMs left as they
- * are.
+ * its own ids.  Then the guests' bridges, vmfull0, vmguest0 and
+ * vmisolated0 (fill byol-vmnat), the same words each run, lan0 left as
+ * it is, a VM's vmnat0 its vmfull0.
  */
 static void
 plan_byol_vm(const char *target, const char *tool, struct plan *p)
@@ -376,7 +376,7 @@ plan_byol_vm(const char *target, const char *tool, struct plan *p)
 	    tool, "fill", "byol-vm-range", target, (char *)NULL);
 	step_cmd(p, "Creating ct user", NULL,
 	    tool, "fill", "byol-ct-user", target, (char *)NULL);
-	step_cmd(p, "Laying NAT bridge vmnat0", NULL,
+	step_cmd(p, "Laying guest bridges", NULL,
 	    tool, "fill", "byol-vmnat", target, (char *)NULL);
 }
 
@@ -1425,7 +1425,7 @@ plan_byol_update(const char *esp, const char *target, const char *tool,
 	/* What install laid from the release, laid again (fill byol). */
 	step_cmd(p, "tree, scripts, config (swmtool fill byol-update)", NULL,
 	    tool, "fill", "byol-update", tree, target, (char *)NULL);
-	/* As install's: lan0 and vm on a box from before them; vmnat0. */
+	/* As install's: lan0 and vm on a box from before them; the bridges. */
 	plan_byol_vm(target, tool, p);
 	plan_byol_hook(NULL, target, xstrdup(""), p);	/* plan_byol_name's */
 	s = plan_push(p);

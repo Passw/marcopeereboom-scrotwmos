@@ -136,9 +136,10 @@ vm_nat_had(const struct sv_kind *k, const char *name)
 
 	if (sv_yaml_read(k, name, &buf, &len, file, sizeof(file)) != 0)
 		return (0);
-	if (vm_map_merge(&m, file, buf, len, why, sizeof(why)) == 0)
+	if (vm_map_merge(&m, file, buf, len, why, sizeof(why)) == 0) {
 		had = vm_map_get(&m, VM_FWD_KEY) != NULL ||
-		    vm_map_get(&m, VMNAT_BR) != NULL;
+		    vm_br_keys(&m) != 0;
+	}
 	vm_map_free(&m);
 	free(buf);
 	return (had);
@@ -155,6 +156,7 @@ fwd_edit(struct vm_map *m, const char *name, const char *s, int add,
 {
 	struct net_nat_fwd	 x;
 	struct vm_opt		*o;
+	char			 nw[VM_NICS_STR];
 	uint32_t		 a;
 	size_t			 j;
 
@@ -178,9 +180,9 @@ fwd_edit(struct vm_map *m, const char *name, const char *s, int add,
 		warnx("%s: has %s already", name, s);
 		return (-1);
 	}
-	if (check && vm_nat_addr_get(m, &a) != 1) {
-		warnx("%s: no %s address: a forward needs one", name,
-		    VMNAT_BR);
+	if (check && vm_fwd_addr_get(m, &a) != 1) {
+		vm_nics_str(vm_nics_fwd(), nw, sizeof(nw));
+		warnx("%s: no address on %s: a forward needs one", name, nw);
 		return (-1);
 	}
 	if (vm_fwd_parse(s, &x) != 0 || (check && fwd_free(&x, s) != 0))
@@ -200,7 +202,7 @@ vm_port(const struct sv_kind *k, const char *name, int add, const char *s,
 	struct net_nat_fwd	 x;
 	struct vm_map		 m = { NULL, 0 };
 	char			 file[PATH_MAX], why[512], head[512], *buf;
-	size_t			 len, hn;
+	size_t			 len;
 	int			 lk, klk = -1, rc = 1;
 
 	if (vm_fwd_parse(s, &x) != 0) {
@@ -223,13 +225,7 @@ vm_port(const struct sv_kind *k, const char *name, int add, const char *s,
 	}
 	if (sv_yaml_read(k, name, &buf, &len, file, sizeof(file)) != 0)
 		goto out;
-	/* The YAML's first line, create's word for it, kept. */
-	head[0] = '\0';
-	if (len > 0 && buf[0] == '#' && (hn = strcspn(buf, "\n")) + 2 <
-	    sizeof(head) && hn < len) {
-		memcpy(head, buf, hn + 1);
-		head[hn + 1] = '\0';
-	}
+	vm_yaml_head(buf, len, head, sizeof(head));
 	if (vm_map_merge(&m, file, buf, len, why, sizeof(why)) != 0)
 		warnx("%s", why);
 	else if (fwd_edit(&m, name, s, add, ask == NULL) == 0 &&

@@ -37,12 +37,16 @@
 #                    one: a base image booted to update it has keys.
 #                    The rest of the seed is laid each boot.
 #   nat_mac, nat_addr, nat_gw, nat_dns
-#                    the NIC on vmnat0, by its lladdr: its hostname.if
-#                    static, the address and the default route, that
-#                    route after a DHCP NIC's (-priority 60, dhcpleased's
-#                    58); netstart on it; the resolver a line of
-#                    resolv.conf ending "# swmseed", resolvd's lines of
-#                    that NIC dropped.  No DHCP there
+#                    a NIC on a bridge of the box's (vmfull0, vmguest0,
+#                    vmisolated0), by its lladdr: its hostname.if
+#                    static, the address and, with a gateway, the
+#                    default route, that route after a DHCP NIC's
+#                    (-priority 60, dhcpleased's 58); netstart on it;
+#                    the resolver a line of resolv.conf ending
+#                    "# swmseed", resolvd's lines of that NIC dropped.
+#                    No DHCP there
+#   nat1_*, nat2_*   a second and a third such NIC, the same, a
+#                    resolver's line ending "# swmseed nat1" ("nat2")
 #
 # A field that is not well formed is skipped and said; no seed is no
 # work.  SWMSEED_ROOT is the root it works on: unset at boot, a sandbox
@@ -165,44 +169,54 @@ nat_if() {
 	    $1 == "lladdr" && $2 == m { print i; exit }'
 }
 
-# nat: the NIC on vmnat0 static (above); its resolver line ours alone,
+# nat_one <p>: the seed's NIC <p> (nat, nat1, nat2) static (above); its
+# resolver line ours alone, "# swmseed" (nat's) or "# swmseed <p>",
 # resolvd's lines of that NIC dropped -- a lease's it took before, the
 # image build's user net's among them: it takes none now, and resolvd
 # would keep them ahead of ours -- the file's other lines kept, a lan0
 # NIC's resolvd's among them.
-nat() {
-	_m=$(field nat_mac) _a=$(field nat_addr) _g=$(field nat_gw)
-	_d=$(field nat_dns)
+nat_one() {
+	_m=$(field "$1"_mac) _a=$(field "$1"_addr) _g=$(field "$1"_gw)
+	_d=$(field "$1"_dns) _t="# swmseed"
+	[ "$1" = nat ] || _t="# swmseed $1"
 	[ -n "$_m" ] || return 0
 	case $_m$_a$_g$_d in
 	*[!0-9a-f:./]*) _m= ;;
 	esac
-	if [ ${#_m} -ne 17 ] || [ -z "$_a" ] || [ -z "$_g" ]; then
-		say "nat: not well formed"
+	if [ ${#_m} -ne 17 ] || [ -z "$_a" ]; then
+		say "$1: not well formed"
 		return 0
 	fi
 	_i=$(nat_if "$_m")
 	if [ -z "$_i" ]; then
-		say "nat $_m: no NIC"
+		say "$1 $_m: no NIC"
 		return 0
 	fi
 	# DHCP off on it first: the image's hostname.vio0 had it on.
-	printf '!ifconfig %s inet -autoconf\ninet %s\n' "$_i" "$_a" \
-	    > "$R/etc/hostname.$_i.new" &&
-	    printf '!route -qn add -priority 60 default %s\n' "$_g" \
-	    >> "$R/etc/hostname.$_i.new" &&
+	{ printf '!ifconfig %s inet -autoconf\ninet %s\n' "$_i" "$_a" &&
+	  if [ -n "$_g" ]; then
+		printf '!route -qn add -priority 60 default %s\n' "$_g"
+	  fi
+	} > "$R/etc/hostname.$_i.new" &&
 	    chmod 0640 "$R/etc/hostname.$_i.new" &&
 	    mv -f "$R/etc/hostname.$_i.new" "$R/etc/hostname.$_i" ||
 	    { say "hostname.$_i: not written"; return 0; }
-	{ grep -v -e '# swmseed$' -e "# resolvd: $_i\$" \
+	{ grep -v -e "$_t\$" -e "# resolvd: $_i\$" \
 	    "$R/etc/resolv.conf" 2>/dev/null
-	  [ -z "$_d" ] || printf 'nameserver %s # swmseed\n' "$_d"
+	  [ -z "$_d" ] || printf 'nameserver %s %s\n' "$_d" "$_t"
 	} > "$R/etc/resolv.conf.new" &&
 	    mv -f "$R/etc/resolv.conf.new" "$R/etc/resolv.conf" ||
 	    say "resolv.conf: not written"
 	[ -n "$R" ] || sh /etc/netstart "$_i" ||
 	    say "netstart $_i: failed"
-	say "nat $_i: $_a"
+	say "$1 $_i: $_a"
+}
+
+# nat: each NIC the seed names on a bridge of the box's (nat_one).
+nat() {
+	for _p in nat nat1 nat2; do
+		nat_one "$_p"
+	done
 }
 
 # user_home <user>: its home, when in passwd with a uid 1000 or more.

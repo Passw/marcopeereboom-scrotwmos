@@ -322,7 +322,7 @@ $(B)/test_vm_conf: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 $(B)/test_vm_conf: private LDLIBS += -lyaml
 
 # A VM's NICs (vm_nic.c): -n's words, the YAML's lines, the address on
-# vmnat0 picked, the seed's words, the forwards; on vm_nic.c and vm_conf.c
+# a bridge picked, the seed's words, the forwards; on vm_nic.c and vm_conf.c
 # alone.
 $(B)/test_vm_nic: ../installer/vm_nic.c ../installer/vm_conf.c \
     ../installer/vm.h ../installer/ct.h ../installer/sv.h \
@@ -2633,7 +2633,7 @@ $(OK)/test_vm_conf: $(B)/test_vm_conf | $(OK)
 	@touch $@
 
 $(OK)/test_vm_nic: $(B)/test_vm_nic | $(OK)
-	@echo "=== Running a VM's NICs (-n, the YAML, vmnat0's address, the seed) ==="
+	@echo "=== Running a VM's NICs (-n, the YAML, a bridge's address, the seed) ==="
 	@$(B)/test_vm_nic
 	@echo ""
 	@touch $@
@@ -2679,7 +2679,7 @@ check-vm-image-openbsd-live: $(BUILDDIR)/installer/swmtool
 	@sh test_vm_image_openbsd_live.sh $(BUILDDIR)/installer/swmtool
 .PHONY: check-vm-image-openbsd-live
 
-# vmnat0 with real guests, a void, a fedora-45 and an openbsd-8.0 VM
+# vmfull0 with real guests, a void, a fedora-45 and an openbsd-8.0 VM
 # on it and a void one on lan0 too, in namespaces of its own: opt-in,
 # SWM_VM_IMAGE_LIVE=1, root (the network for its builds, KVM;
 # SWM_VMNAT_IMAGES: built images, no build); in no suite.
@@ -2734,11 +2734,11 @@ $(OK)/test_vm_top: $(B)/test_vm_top test_vm_top.blockstats test_vm_top.screen | 
 	@echo ""
 	@touch $@
 
-# swmtool vm list's boot column and a vmnat0 VM's address: services laid
+# swmtool vm list's boot column and a vmfull0 VM's address: services laid
 # by hand, list read, in a user, mount and net namespace of its own.
 $(OK)/test_vm_autostart: test_vm_autostart.sh tally.sh \
     $(BUILDDIR)/installer/swmtool | $(OK)
-	@echo "=== Running swmtool vm list's boot column and vmnat0 address ==="
+	@echo "=== Running swmtool vm list's boot column and vmfull0 address ==="
 	@sh test_vm_autostart.sh $(BUILDDIR)/installer/swmtool
 	@echo ""
 	@touch $@
@@ -4225,7 +4225,7 @@ $(ROOT_OK)/test_byol_vmnat: $(B)/runbox test_byol_vmnat.sh tally.sh wait.sh \
     $(B)/nat_ensure $(B)/dns_serve $(B)/netprobe $(B)/bulk_serve \
     $(B)/frame_send \
     $(BUILDDIR)/installer/swmtool | $(ROOT_OK)
-	@echo "=== Running byol's NAT bridge vmnat0 (swmtool vmnat, its rules) ==="
+	@echo "=== Running byol's bridges vmfull0, vmguest0, vmisolated0 (swmtool vmnat, their rules) ==="
 	@$(BOX) env FAIL_ON_SKIP=1 sh test_byol_vmnat.sh $(B)
 	@echo ""
 	@touch $@

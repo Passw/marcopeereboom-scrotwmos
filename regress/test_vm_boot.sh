@@ -33,10 +33,11 @@
 #   ids        t1's disk, the vm user's (a VM from before its ids), its
 #	       own ids' from its start; t2 up beside it, its own: t1's uid
 #	       reads neither t2's disk nor its run directory
-#   list       name, state up, that pid, an uptime; not root: "?", no pid
+#   list       name, state up, that pid, an uptime; not root the same:
+#	       runsv's ok every user's to open, its status to read
 #   top        t1's row: up, its CPU%, RSS, disk rates (QMP), net "-" (user
 #	       net, no tap), uptime; the VMs down a row of "-"; q leaves,
-#	       the terminal as it was; not root: t1 "?"
+#	       the terminal as it was; not root: t1 up
 #   console    a line to the guest and its answer back; Ctrl-] leaves
 #	       on a terminal (script): raw, the terminal as it was after;
 #	       closed by the VM's stop: said, the terminal as it was
@@ -176,7 +177,7 @@ if [ "${2:-}" = inner ]; then
 	echo "T1ID=$(ids t1)" >> "$R"
 	echo "T1IMG=$(stat -c %u:%g "$VD/t1.img")" >> "$R"
 	"$SWMTOOL" vm list > "$W/list1.out" 2>&1
-	# not root: runsv's supervise is 0700 root, so "?", not down
+	# not root: the same as root, by runsv's ok (sv_supervise_open)
 	setpriv --reuid=65534 --regid=65534 --clear-groups "$SWMTOOL" vm list \
 	    > "$W/listnr.out" 2>&1
 	ready 1 && echo "READY1=yes" >> "$R"
@@ -203,7 +204,7 @@ if [ "${2:-}" = inner ]; then
 	    timeout 30 script -qec "stty -g > $W/tty4; $SWMTOOL vm top;
 	    echo \$? > $W/toprc; stty -g > $W/tty5" /dev/null \
 	    > "$W/top.out" 2>&1
-	# not root: t1 "?", as list says it, not down
+	# not root: t1 up, as list says it
 	{ sleep 3; printf q; sleep 0.5; } |
 	    timeout 30 setpriv --reuid=65534 --regid=65534 --clear-groups \
 	    script -qec "$SWMTOOL vm top" /dev/null > "$W/topnr.out" 2>&1
@@ -526,13 +527,13 @@ else
 	cat "$W/list1.out"
 	fail "list: t1 not up with its pid"
 fi
-if awk '$1 == "t1" && $2 == "?" && $3 == "-" { a = 1 }
+if awk -v p="${PID:-x}" '$1 == "t1" && $2 == "up" && $3 == p { a = 1 }
     $1 == "t2" && $2 == "down" { b = 1 } END { exit !(a && b) }' \
     "$W/listnr.out"; then
-	pass "list, not root: t1 '?' (supervise is root's), t2 never run down"
+	pass "list, not root: t1 up, its pid, as root's; t2 never run down"
 else
 	cat "$W/listnr.out"
-	fail "list, not root: t1 not '?', or t2 not down"
+	fail "list, not root: t1 not up with its pid, or t2 not down"
 fi
 # top
 E=$(printf '\033')
@@ -560,13 +561,13 @@ else
 	fail "top: q: exit $(cat "$W/toprc" 2>/dev/null), or the terminal changed"
 fi
 sed "s/$E\[[0-9;?]*[A-Za-z]//g" "$W/topnr.out" | tr -d '\r' > "$W/topnr.txt"
-if awk '$1 == "t1" && $2 == "?" { ok = 1 }
-    $1 == "t1" && $2 == "down" { ok = 0; exit } END { exit !ok }' \
+if awk '$1 == "t1" && $2 == "up" { ok = 1 }
+    $1 == "t1" && $2 != "up" { ok = 0; exit } END { exit !ok }' \
     "$W/topnr.txt"; then
-	pass "top, not root: t1 '?', not down"
+	pass "top, not root: t1 up, as root's"
 else
 	tail -12 "$W/topnr.txt"
-	fail "top, not root: t1 not '?'"
+	fail "top, not root: t1 not up"
 fi
 # ids: t1, from before them (its disk the vm user's), takes them at its
 # start; t2 its own

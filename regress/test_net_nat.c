@@ -27,7 +27,7 @@
  * transaction, and the DNS rules' bytes are read back from the batch,
  * not sent (nl_talk wrapped).  As root it also makes conntrack
  * entries of two tags' addresses and flushes one by its tag
- * (net_nat_ct_flush), and the DNS flows to vmnat0's gateway alone
+ * (net_nat_ct_flush), and the DNS flows to vmfull0's gateway alone
  * (net_nat_ct_flush_dns); a kernel with no ctnetlink fails those rows.
  * Root or not, a child with a user namespace and a net namespace of its
  * own is refused the transaction too, on a kernel with patch 0018.
@@ -65,6 +65,16 @@
 #include <string.h>
 #include <unistd.h>
 
+/* One full bridge, vmfull0's words; and byol's three (vm_brs'). */
+static const struct net_nat_br	br1 = { "vmfull0", 0x0A535700U, 0xFFFFFF00U,
+    0x0A535701U, NET_NAT_BR_FULL };
+static const struct net_nat_br	br3[3] = {
+	{ "vmfull0", 0x0A535700U, 0xFFFFFF00U, 0x0A535701U, NET_NAT_BR_FULL },
+	{ "vmguest0", 0x0A535600U, 0xFFFFFF00U, 0x0A535601U,
+	    NET_NAT_BR_GUEST },
+	{ "vmisolated0", 0x0A535500U, 0xFFFFFF00U, 0x0A535501U,
+	    NET_NAT_BR_ISOLATED }
+};
 
 /*
  * Ask the kernel whether table ip swm-nat exists: 1 present, 0 absent or
@@ -154,7 +164,7 @@ nla_find(uint8_t *p, int len, uint16_t type)
  * expression and whether it loads the ct state; the masquerade's flags;
  * the name a meta OIFNAME's cmp matches in postrouting.
  */
-#define SEEN_RULES	16
+#define SEEN_RULES	32
 struct seen {
 	char		first[SEEN_RULES + 1][16];
 	int		ct[SEEN_RULES + 1];
@@ -530,6 +540,7 @@ static struct {
 	int		want;		/* the acks asked for */
 	struct nlbuf	b;
 	int		batches;	/* since cleared, each kept in b */
+	int		keep;		/* 0, or the one batch kept, from 1 */
 	int		acked;		/* every batch's acks agreed */
 	int		fin, fout;	/* the forwards' rules, every batch */
 } cap;
@@ -575,10 +586,12 @@ __wrap_nl_talk(int fd, const struct nlbuf *b, int want)
 		errno = EMSGSIZE;
 		return (-1);
 	}
-	cap.b = *b;
-	cap.want = want;
 	cap.batches++;
 	cap_count(b, want);
+	if (cap.keep == 0 || cap.keep == cap.batches) {
+		cap.b = *b;
+		cap.want = want;
+	}
 	return (0);
 }
 
@@ -665,7 +678,7 @@ dns_seen(const struct seen *s, int n, const char *iif, int len,
 }
 
 /*
- * The DNS rules' bytes, caught, no root: vmnat0's bridge-dns, from the
+ * The DNS rules' bytes, caught, no root: vmfull0's bridge-dns, from the
  * bridge by its whole name, from the subnet, to the gateway's 53, UDP
  * then TCP, DNAT'd to the resolver -- rebuilt alone; none for no
  * resolver; net_nat_bridge's bridge-in dropping the gateway's 53 at
@@ -681,38 +694,56 @@ test_dns_bytes(void)
 
 	cap.on = 1;
 	memset(&s, 0, sizeof(s));
-	rc = net_nat_bridge_dns("vmnat0", net, 0xFFFFFF00U, gw, r);
+	rc = net_nat_bridge_dns(&br1, 1, r);
 	n = cap_walk("bridge-dns", &s, &acks, &others, &hook, &prio);
-	tally_check(rc == 0 && n == 2 && others == 0 && acks == cap.want &&
+	tally_check(rc == 0 && n == 2 && others == 2 && acks == cap.want &&
 	    hook == NF_INET_PRE_ROUTING && prio == (uint32_t)NF_IP_PRI_NAT_DST,
 	    "bytes: bridge-dns alone, at prerouting's dstnat, two rules, "
-	    "each message acked");
-	tally_check(dns_seen(&s, 1, "vmnat0", sizeof("vmnat0"), net, gw,
-	    0xFFFFFFFFU, IPPROTO_UDP, r) && dns_seen(&s, 2, "vmnat0",
-	    sizeof("vmnat0"), net, gw, 0xFFFFFFFFU, IPPROTO_TCP, r),
-	    "bytes: from vmnat0 by its whole name, from 10.83.87.0/24, to "
+	    "bridge-dnsfwd's two, each message acked");
+	tally_check(dns_seen(&s, 1, "vmfull0", sizeof("vmfull0"), net, gw,
+	    0xFFFFFFFFU, IPPROTO_UDP, r) && dns_seen(&s, 2, "vmfull0",
+	    sizeof("vmfull0"), net, gw, 0xFFFFFFFFU, IPPROTO_TCP, r),
+	    "bytes: from vmfull0 by its whole name, from 10.83.87.0/24, to "
 	    "10.83.87.1's 53, UDP then TCP, DNAT'd to the resolver");
 	memset(&s, 0, sizeof(s));
-	rc = net_nat_bridge_dns("vmnat0", net, 0xFFFFFF00U, gw, 0);
+	n = cap_walk("bridge-dnsfwd", &s, &acks, &others, &hook, &prio);
+	tally_check(n == 2 && hook == UINT32_MAX && s.ct[1] && s.ct[2] &&
+	    s.daddr[1] == r && s.daddr[2] == r &&
+	    s.proto[1] == IPPROTO_UDP && s.proto[2] == IPPROTO_TCP &&
+	    s.dport[1] == 53 && s.dport[2] == 53 &&
+	    s.verdict[1] == NF_ACCEPT && s.verdict[2] == NF_ACCEPT,
+	    "bytes: bridge-dnsfwd, no hook, accepts a flow DNAT'd to the "
+	    "resolver's 53, UDP then TCP, out any device");
+	memset(&s, 0, sizeof(s));
+	rc = net_nat_bridge_dns(&br1, 1, 0);
 	tally_check(rc == 0 && cap_walk("bridge-dns", &s, &acks, &others,
 	    &hook, &prio) == 0 && others == 0 && acks == cap.want &&
 	    hook == NF_INET_PRE_ROUTING,
-	    "bytes: no resolver, bridge-dns made and emptied");
+	    "bytes: no resolver, bridge-dns and bridge-dnsfwd made and "
+	    "emptied");
 	memset(&s, 0, sizeof(s));
-	rc = net_nat_bridge("vmnat0", net, 0xFFFFFF00U, gw, r);
+	cap_clear();
+	rc = net_nat_bridge(br3, 3, r);
+	tally_check(rc == 0 && cap.batches == 3 && cap.acked,
+	    "bytes: the three bridges' rules, three transactions, each in "
+	    "its buffer, each message acked");
+	cap_clear();
+	cap.keep = 3;
+	rc = net_nat_bridge(&br1, 1, r);
+	cap.keep = 0;
 	n = cap_walk("bridge-in", &s, &acks, &others, &hook, &prio);
 	tally_check(rc == 0 && n == 2 && acks == cap.want &&
 	    hook == NF_INET_LOCAL_IN && prio == 0 &&
-	    dns_seen(&s, 1, "vmnat0", sizeof("vmnat0"), 0, gw, 0xFFFFFFFFU,
-	    IPPROTO_UDP, 0) && dns_seen(&s, 2, "vmnat0", sizeof("vmnat0"), 0,
+	    dns_seen(&s, 1, "vmfull0", sizeof("vmfull0"), 0, gw, 0xFFFFFFFFU,
+	    IPPROTO_UDP, 0) && dns_seen(&s, 2, "vmfull0", sizeof("vmfull0"), 0,
 	    gw, 0xFFFFFFFFU, IPPROTO_TCP, 0),
-	    "bytes: the bridge's bridge-in, at input, drops vmnat0's UDP and "
+	    "bytes: the bridge's bridge-in, at input, drops vmfull0's UDP and "
 	    "TCP to 10.83.87.1's 53, any source");
 	memset(&s, 0, sizeof(s));
 	tally_check(cap_walk("bridge-dns", &s, &acks, &others, &hook,
-	    &prio) == 2 && dns_seen(&s, 1, "vmnat0", sizeof("vmnat0"), net,
-	    gw, 0xFFFFFFFFU, IPPROTO_UDP, r) && dns_seen(&s, 2, "vmnat0",
-	    sizeof("vmnat0"), net, gw, 0xFFFFFFFFU, IPPROTO_TCP, r),
+	    &prio) == 2 && dns_seen(&s, 1, "vmfull0", sizeof("vmfull0"), net,
+	    gw, 0xFFFFFFFFU, IPPROTO_UDP, r) && dns_seen(&s, 2, "vmfull0",
+	    sizeof("vmfull0"), net, gw, 0xFFFFFFFFU, IPPROTO_TCP, r),
 	    "bytes: the bridge lays bridge-dns with its other chains");
 	memset(&s, 0, sizeof(s));
 	rc = net_nat_dns("tr0.", "up0", r);
@@ -749,8 +780,7 @@ test_fwd_bytes(void)
 	cap.on = 1;
 	for (k = 0; k < sizeof(ns) / sizeof(ns[0]); k++) {
 		cap_clear();
-		rc = net_nat_bridge_fwd("vmnat0", 0x0A535700U, 0xFFFFFF00U, f,
-		    ns[k]);
+		rc = net_nat_bridge_fwd(&br1, 1, f, ns[k]);
 		tally_check(rc == 0 && cap.acked && cap.fin == (int)ns[k] &&
 		    cap.fout == (int)ns[k] && cap.batches == (ns[k] == 0 ? 1 :
 		    (int)((ns[k] + 7) / 8)),
@@ -1154,7 +1184,7 @@ chain_flush(uint8_t family, const char *chain)
 
 /*
  * The forwards: one, tcp 8080 to 10.83.87.5's 80, laid with the rest;
- * bridge-fwdin's DNAT from any device but vmnat0 and a session's port, a
+ * bridge-fwdin's DNAT from any device but vmfull0 and a session's port, a
  * source off the subnet (one on it from outside spoofed), bridge-fwdout's
  * for the host's own but to loopback, each to this host's own address
  * (fib daddr type local); laid counts them; net_nat_bridge_fwd alone
@@ -1166,8 +1196,8 @@ test_bridge_fwd(uint32_t net, uint32_t gw, uint32_t r)
 	struct net_nat_fwd	f = { IPPROTO_TCP, 8080, 80, 0x0A535705U };
 	struct seen		s;
 
-	tally_check(net_nat_bridge("vmnat0", net, 0xFFFFFF00U, gw, r) == 0 &&
-	    net_nat_bridge_fwd("vmnat0", net, 0xFFFFFF00U, &f, 1) == 0 &&
+	tally_check(net_nat_bridge(&br1, 1, r) == 0 &&
+	    net_nat_bridge_fwd(&br1, 1, &f, 1) == 0 &&
 	    net_nat_bridge_laid(r, 1) == 1 &&
 	    net_nat_bridge_laid(r, 0) == 0,
 	    "bridge: a forward laid with the rest, laid counts it");
@@ -1178,20 +1208,19 @@ test_bridge_fwd(uint32_t net, uint32_t gw, uint32_t r)
 	    s.fib[1] == NFTA_FIB_F_DADDR &&
 	    s.fib_result[1] == NFT_FIB_RESULT_ADDRTYPE &&
 	    s.iifm[1].op == NFT_CMP_NEQ &&
-	    strcmp(s.iifm[1].name, "vmnat0") == 0 && s.iifn[1] == 3 &&
+	    strcmp(s.iifm[1].name, "vmfull0") == 0 && s.iifn[1] == 3 &&
 	    s.iiff[1].op == NFT_CMP_NEQ && s.iiff[1].len == 4 &&
 	    memcmp(s.iiff[1].name, "swmt", 4) == 0 && s.saddr[1] == net &&
 	    s.saddr_op[1] == NFT_CMP_NEQ,
 	    "bridge: bridge-fwdin, tcp 8080 to this host DNAT'd to "
-	    "10.83.87.5:80, from any device but vmnat0 and a session's "
+	    "10.83.87.5:80, from any device but vmfull0 and a session's "
 	    "port, from a source off the subnet");
 	memset(&s, 0, sizeof(s));
 	tally_check(rule_walk("bridge-fwdout", &s) == 1 && s.dnat[1] &&
 	    s.natport[1] && s.imm2[1] == htons(80) && s.dport[1] == 8080 &&
 	    s.daddr[1] == 0x7F000000U && s.iifm[1].len == 0,
 	    "bridge: bridge-fwdout, the host's own, but to 127/8");
-	tally_check(net_nat_bridge_fwd("vmnat0", net, 0xFFFFFF00U, NULL,
-	    0) == 0 &&
+	tally_check(net_nat_bridge_fwd(&br1, 1, NULL, 0) == 0 &&
 	    rule_count("bridge-fwdin") == 0 &&
 	    rule_count("bridge-fwdout") == 0 &&
 	    net_nat_bridge_laid(r, 0) == 1,
@@ -1222,7 +1251,7 @@ test_bridge_pin(void)
 			(void)snprintf(p[i].port, sizeof(p[i].port),
 			    "swmc00%02x%02x0", p[i].mac[4], p[i].mac[5]);
 	}
-	tally_check(net_nat_bridge_pin("vmnat0", NULL, "swmc", NULL, "swmq", p,
+	tally_check(net_nat_bridge_pin(&br1, 1, NULL, "swmc", NULL, "swmq", p,
 	    2) == 0 &&
 	    net_nat_pin_laid(2, 1) == 1 && net_nat_pin_laid(3, 1) == 0 &&
 	    net_nat_pin_laid(2, 0) == 0,
@@ -1231,29 +1260,189 @@ test_bridge_pin(void)
 	tally_check(chain_flush(NFPROTO_BRIDGE, "pin-in") == 0 &&
 	    net_nat_pin_laid(2, 1) == 0,
 	    "pin: pin-in emptied: not laid");
-	tally_check(net_nat_bridge_pin("vmnat0", NULL, "swmc", NULL, "swmq", p,
+	tally_check(net_nat_bridge_pin(&br1, 1, NULL, "swmc", NULL, "swmq", p,
 	    2) == 0 && net_nat_pin_laid(2, 1) == 1 &&
 	    chain_flush(NFPROTO_BRIDGE, "pin-fwd") == 0 &&
 	    net_nat_pin_laid(2, 1) == 0 &&
-	    net_nat_bridge_pin("vmnat0", NULL, "swmc", NULL, "swmq", p,
+	    net_nat_bridge_pin(&br1, 1, NULL, "swmc", NULL, "swmq", p,
 	    2) == 0 && chain_flush(NFPROTO_BRIDGE, "pin-out") == 0 &&
 	    net_nat_pin_laid(2, 1) == 0,
 	    "pin: the way out, pin-fwd or pin-out, emptied: not laid");
-	tally_check(net_nat_bridge_pin("vmnat0", NULL, "swmc", NULL, "swmq", p,
+	tally_check(net_nat_bridge_pin(&br1, 1, NULL, "swmc", NULL, "swmq", p,
 	    200) == 0 &&
 	    net_nat_pin_laid(200, 100) == 1,
 	    "pin: 200 guests, past one transaction's elements: laid");
-	tally_check(net_nat_bridge_pin("vmnat0", NULL, "swmc", NULL, "swmq",
+	tally_check(net_nat_bridge_pin(&br1, 1, NULL, "swmc", NULL, "swmq",
 	    NULL, 0) == 0 &&
 	    net_nat_pin_laid(0, 0) == 1,
 	    "pin: none: the rules alone, laid");
-	tally_check(net_nat_bridge_pin("vmnat0", "lan0", "swmc", "swmu",
+	tally_check(net_nat_bridge_pin(&br1, 1, "lan0", "swmc", "swmu",
 	    "swmq", p, 2) == 0 &&
 	    net_nat_pin_laid(2, 1) == 1 &&
 	    chain_flush(NFPROTO_BRIDGE, "pin-ip") == 0 &&
 	    net_nat_pin_laid(2, 1) == 0,
 	    "pin: with lan0, its rules counted too: laid; pin-ip emptied: "
 	    "not laid");
+}
+
+/*
+ * bridge-fwd's rules in s (n of them): *own the bridges' guest to guest
+ * accepts, rules 1 to 3; *iso vmisolated0's drops of every packet in
+ * and out; *dns
+ * vmguest0's jump to bridge-dnsfwd, and after it *lan its jump to
+ * bridge-lan of a flow it opens (CT_UNSOLICITED) alone.
+ */
+static void
+bridges_seen(const struct seen *s, int n, int *own, int *iso, int *dns,
+    int *lan)
+{
+	int	i;
+
+	*own = *iso = *dns = *lan = 0;
+	for (i = 1; i <= n && i <= SEEN_RULES; i++) {
+		if (i <= 3)
+			*own += s->verdict[i] == NF_ACCEPT && !s->ct[i] &&
+			    strcmp(s->iifm[i].name, s->oifm[i].name) == 0 &&
+			    s->iifm[i].op == NFT_CMP_EQ &&
+			    s->oifm[i].op == NFT_CMP_EQ;
+		*iso += (strcmp(s->iifm[i].name, "vmisolated0") == 0 ||
+		    strcmp(s->oifm[i].name, "vmisolated0") == 0) &&
+		    s->verdict[i] == NF_DROP && !s->ct[i] && s->saddr[i] == 0;
+		if (strcmp(s->iifm[i].name, "vmguest0") != 0 ||
+		    s->verdict[i] != NFT_JUMP)
+			continue;
+		if (strcmp(s->chain[i], "bridge-dnsfwd") == 0 && !s->ct[i])
+			*dns = 1;
+		else if (strcmp(s->chain[i], "bridge-lan") == 0 && *dns &&
+		    s->ct[i] && s->mask[i] == (NF_CT_STATE_BIT(IP_CT_NEW) |
+		    NF_CT_STATE_INVALID_BIT | NF_CT_STATE_UNTRACKED_BIT))
+			*lan = 1;
+	}
+}
+
+/* bridge-lan's drop to dnet/24 in s (n of them): 1 or 0. */
+static int
+lan_seen(const struct seen *s, int n, uint32_t dnet, uint32_t dmask)
+{
+	int	i;
+
+	for (i = 1; i <= n && i <= SEEN_RULES; i++)
+		if (s->daddr[i] == dnet && s->mask[i] == htonl(dmask) &&
+		    s->verdict[i] == NF_DROP && s->iifm[i].name[0] == '\0')
+			return (1);
+	return (0);
+}
+
+/*
+ * byol's three bridges (net_nat_bridge's br): the masquerade vmfull0's
+ * and vmguest0's, none vmisolated0's; bridge-fwd each bridge's guest to
+ * guest accepted first (br_netfilter's), then every bridge's drops --
+ * vmguest0's jump to bridge-dnsfwd, then of a flow it opens its jump to
+ * bridge-lan, vmisolated0's every packet in and out -- then a forward's
+ * accept and the drop of what is no reply into vmfull0 and vmguest0,
+ * none into vmisolated0; bridge-lan the LAN's ranges; bridge-dns
+ * vmfull0's and vmguest0's, bridge-dnsfwd its two accepts, bridge-in's
+ * 53 drop all three's.  The host's own subnets, none in this namespace
+ * past lo: none more; one in 100.64.0.0/10 (a carrier's NAT) dropped
+ * too; 48 laid, the room; past it, bridge-lan's every packet dropped,
+ * 1, the rest laid; fewer again, as before.  A forward to vmguest0
+ * laid; one into vmisolated0 refused, EINVAL.  The pins of all three
+ * laid, each's pin-in rule.
+ */
+static void
+test_bridges(void)
+{
+	struct net_nat_fwd	f = { IPPROTO_TCP, 8081, 80, 0x0A535605U };
+	struct net_nat_fwd	g = { IPPROTO_TCP, 8082, 80, 0x0A535505U };
+	struct nl_link		l;
+	struct seen		s;
+	uint32_t		r = 0xC0000235U;
+	uint8_t			mac[6] = { 0x02, 0x00, 0xc0, 0x00, 0x02, 0x01 };
+	int			i, n, own, iso, dns, lan, rq, rc;
+
+	tally_check(net_nat_bridge(br3, 3, r) == 0 &&
+	    rule_count("bridge-post") == 2 && rule_count("bridge-fwd") == 18 &&
+	    rule_count("bridge-lan") == 4 && rule_count("bridge-dns") == 4 &&
+	    rule_count("bridge-dnsfwd") == 2 && rule_count("bridge-in") == 6 &&
+	    net_nat_bridge_laid(r, 0) == 1,
+	    "bridges: two masquerades, eighteen forward rules, the LAN's four "
+	    "ranges, two bridges' DNS and its accepts, three bridges' 53 "
+	    "dropped: laid");
+	memset(&s, 0, sizeof(s));
+	n = rule_walk("bridge-fwd", &s);
+	bridges_seen(&s, 14, &own, &iso, &dns, &lan);
+	tally_check(n == 18 && own == 3 && iso == 2 && dns && lan &&
+	    strcmp(s.iifm[8].name, "vmguest0") == 0 && s.ct[8] &&
+	    s.verdict[8] == NF_DROP && s.verdict[15] == NF_ACCEPT &&
+	    strcmp(s.oifm[15].name, "vmfull0") == 0 &&
+	    s.verdict[17] == NF_ACCEPT &&
+	    strcmp(s.oifm[17].name, "vmguest0") == 0,
+	    "bridges: guest to guest accepted, vmguest0's forged quote "
+	    "dropped, its DNS to bridge-dnsfwd, then its new flows to "
+	    "bridge-lan, vmisolated0's in and out dropped, all before a "
+	    "forward's accept");
+	memset(&s, 0, sizeof(s));
+	n = rule_walk("bridge-lan", &s);
+	tally_check(lan_seen(&s, n, 0x0A000000U, 0xFF000000U) &&
+	    lan_seen(&s, n, 0xAC100000U, 0xFFF00000U) &&
+	    lan_seen(&s, n, 0xC0A80000U, 0xFFFF0000U) &&
+	    lan_seen(&s, n, 0xA9FE0000U, 0xFFFF0000U),
+	    "bridges: bridge-lan drops 10/8, 172.16/12, 192.168/16 and "
+	    "169.254/16");
+	tally_check(chain_flush(NFPROTO_IPV4, "bridge-dnsfwd") == 0 &&
+	    net_nat_bridge_laid(r, 0) == 0 && net_nat_bridge(br3, 3, r) == 0 &&
+	    chain_flush(NFPROTO_IPV4, "bridge-lan") == 0 &&
+	    net_nat_bridge_laid(r, 0) == 0,
+	    "bridges: bridge-dnsfwd emptied, bridge-lan emptied: not laid");
+
+	/* The host on a carrier's NAT, then past bridge-lan's room. */
+	if ((rq = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_ROUTE)) == -1 || nl_link_bridge(rq, "hostlan0", mac) != 0 ||
+	    nl_link_get("hostlan0", 0, &l) != 0 ||
+	    nl_addr_set(rq, l.index, 0x64480501U, 24) != 0) {	/* 100.72.5.1 */
+		tally_check(0, "bridges: hostlan0 not made");
+		if (rq != -1)
+			(void)close(rq);
+		return;
+	}
+	memset(&s, 0, sizeof(s));
+	tally_check(net_nat_bridge(br3, 3, r) == 0 &&
+	    (n = rule_walk("bridge-lan", &s)) == 5 &&
+	    lan_seen(&s, n, 0x64480500U, 0xFFFFFF00U),
+	    "bridges: the host's 100.72.5.0/24, the CGNAT block's, a LAN: in "
+	    "bridge-lan");
+	for (i = 0, rc = 0; i < 47 && rc == 0; i++)	/* 198.18.<i>.1/24 */
+		rc = nl_addr_set(rq, l.index, 0xC6120001U | (uint32_t)i << 8,
+		    24);
+	tally_check(rc == 0 && net_nat_bridge(br3, 3, r) == 0 &&
+	    rule_count("bridge-lan") == 52 && net_nat_bridge_laid(r, 0) == 1,
+	    "bridges: 48 host subnets, the room: bridge-lan's 52 drops laid");
+	memset(&s, 0, sizeof(s));
+	tally_check(nl_addr_set(rq, l.index, 0xC6123001U, 24) == 0 &&
+	    net_nat_bridge(br3, 3, r) == 1 &&
+	    rule_walk("bridge-lan", &s) == 1 && s.verdict[1] == NF_DROP &&
+	    s.daddr[1] == 0 && rule_count("bridge-fwd") == 18 &&
+	    rule_count("bridge-post") == 2 && net_nat_bridge_laid(r, 0) == 1,
+	    "bridges: 49 host subnets, past the room: 1, bridge-lan drops "
+	    "every new flow of vmguest0's, the rest laid");
+	tally_check(nl_link_del(rq, "hostlan0") == 0 &&
+	    net_nat_bridge(br3, 3, r) == 0 &&
+	    rule_count("bridge-lan") == 4 && net_nat_bridge_laid(r, 0) == 1,
+	    "bridges: hostlan0 gone, the subnets fewer: as before");
+	(void)close(rq);
+
+	tally_check(net_nat_bridge_fwd(br3, 3, &f, 1) == 0 &&
+	    net_nat_bridge_laid(r, 1) == 1,
+	    "bridges: a forward to vmguest0's guest laid");
+	errno = 0;
+	tally_check(net_nat_bridge_fwd(br3, 3, &g, 1) == -1 &&
+	    errno == EINVAL && net_nat_bridge_laid(r, 1) == 1,
+	    "bridges: a forward into vmisolated0 refused, the one before "
+	    "kept");
+	tally_check(net_nat_bridge_pin(br3, 3, "lan0", "swmc", "swmu", "swmq",
+	    NULL, 0) == 0 && net_nat_pin_laid(0, 0) == 1,
+	    "bridges: the pins of all three laid, each's pin-in rule counted");
+	(void)net_nat_bridge_fwd(br3, 3, NULL, 0);
 }
 
 /*
@@ -1274,43 +1463,52 @@ test_bridge(void)
 	int		i;
 
 	for (i = 0; i < 2; i++) {
-		tally_check(net_nat_bridge("vmnat0", net, 0xFFFFFF00U, gw,
-		    r) == 0, "bridge: committed, call %d", i + 1);
+		tally_check(net_nat_bridge(&br1, 1, r) == 0,
+		    "bridge: committed, call %d", i + 1);
 		memset(&s, 0, sizeof(s));
 		tally_check(rule_walk("bridge-post", &s) == 1 && s.masq &&
-		    strcmp(s.oif, "vmnat0") == 0 &&
-		    s.oif_len == (int)sizeof("vmnat0") &&
+		    strcmp(s.oif, "vmfull0") == 0 &&
+		    s.oif_len == (int)sizeof("vmfull0") &&
 		    s.masq_flags == NF_NAT_RANGE_PROTO_RANDOM_FULLY &&
 		    s.oifm[1].op == NFT_CMP_NEQ && s.saddr[1] == 0x0A535700U &&
 		    s.saddr_op[1] == NFT_CMP_EQ,
-		    "bridge: one masquerade, out any device but vmnat0 by its "
+		    "bridge: one masquerade, out any device but vmfull0 by its "
 		    "whole name, call %d", i + 1);
 		memset(&s, 0, sizeof(s));
-		tally_check(rule_walk("bridge-fwd", &s) == 4 && s.ct[1] &&
-		    s.mask[1] == (NF_CT_STATE_INVALID_BIT |
-		    NF_CT_STATE_UNTRACKED_BIT) && s.verdict[1] == NF_DROP &&
-		    !s.ct[2] && s.mask[2] == htonl(0xFFFFFF00U) &&
-		    s.verdict[2] == NF_DROP && s.iifm[2].op == NFT_CMP_EQ &&
-		    s.iifm[2].len == (int)sizeof("vmnat0") &&
-		    strcmp(s.iifm[2].name, "vmnat0") == 0 &&
-		    s.saddr[2] == 0x0A535700U && s.saddr_op[2] == NFT_CMP_NEQ &&
-		    s.ct[3] && s.mask[3] == IPS_DST_NAT &&
-		    s.verdict[3] == NF_ACCEPT && s.oifm[3].op == NFT_CMP_EQ &&
-		    strcmp(s.oifm[3].name, "vmnat0") == 0 &&
-		    s.ct[4] &&
-		    s.mask[4] == (NF_CT_STATE_BIT(IP_CT_NEW) |
+		tally_check(rule_walk("bridge-fwd", &s) == 5 && !s.ct[1] &&
+		    s.verdict[1] == NF_ACCEPT && s.iifm[1].op == NFT_CMP_EQ &&
+		    s.oifm[1].op == NFT_CMP_EQ &&
+		    s.iifm[1].len == (int)sizeof("vmfull0") &&
+		    s.oifm[1].len == (int)sizeof("vmfull0") &&
+		    strcmp(s.iifm[1].name, "vmfull0") == 0 &&
+		    strcmp(s.oifm[1].name, "vmfull0") == 0,
+		    "bridge: forward first accepts in and out vmfull0 itself, "
+		    "guest to guest (br_netfilter's), call %d", i + 1);
+		tally_check(s.ct[2] &&
+		    s.mask[2] == (NF_CT_STATE_INVALID_BIT |
+		    NF_CT_STATE_UNTRACKED_BIT) && s.verdict[2] == NF_DROP &&
+		    !s.ct[3] && s.mask[3] == htonl(0xFFFFFF00U) &&
+		    s.verdict[3] == NF_DROP && s.iifm[3].op == NFT_CMP_EQ &&
+		    s.iifm[3].len == (int)sizeof("vmfull0") &&
+		    strcmp(s.iifm[3].name, "vmfull0") == 0 &&
+		    s.saddr[3] == 0x0A535700U && s.saddr_op[3] == NFT_CMP_NEQ &&
+		    s.ct[4] && s.mask[4] == IPS_DST_NAT &&
+		    s.verdict[4] == NF_ACCEPT && s.oifm[4].op == NFT_CMP_EQ &&
+		    strcmp(s.oifm[4].name, "vmfull0") == 0 &&
+		    s.ct[5] &&
+		    s.mask[5] == (NF_CT_STATE_BIT(IP_CT_NEW) |
 		    NF_CT_STATE_INVALID_BIT | NF_CT_STATE_UNTRACKED_BIT) &&
-		    s.verdict[4] == NF_DROP && s.iifm[1].op == NFT_CMP_EQ &&
-		    s.iifm[1].len == (int)sizeof("vmnat0") &&
-		    s.oifm[4].op == NFT_CMP_EQ && s.iifm[4].op == NFT_CMP_NEQ &&
-		    s.oifm[4].len == (int)sizeof("vmnat0") &&
-		    s.iifm[4].len == (int)sizeof("vmnat0") &&
-		    strcmp(s.oifm[4].name, "vmnat0") == 0 &&
-		    strcmp(s.iifm[1].name, "vmnat0") == 0 &&
-		    strcmp(s.iifm[4].name, "vmnat0") == 0,
+		    s.verdict[5] == NF_DROP && s.iifm[2].op == NFT_CMP_EQ &&
+		    s.iifm[2].len == (int)sizeof("vmfull0") &&
+		    s.oifm[5].op == NFT_CMP_EQ && s.iifm[5].op == NFT_CMP_NEQ &&
+		    s.oifm[5].len == (int)sizeof("vmfull0") &&
+		    s.iifm[5].len == (int)sizeof("vmfull0") &&
+		    strcmp(s.oifm[5].name, "vmfull0") == 0 &&
+		    strcmp(s.iifm[2].name, "vmfull0") == 0 &&
+		    strcmp(s.iifm[5].name, "vmfull0") == 0,
 		    "bridge: forward drops invalid or untracked, a source off "
 		    "the subnet, accepts a forward's DNAT, drops a flow into "
-		    "vmnat0 from outside, call %d", i + 1);
+		    "vmfull0 from outside, call %d", i + 1);
 	}
 	memset(&s, 0, sizeof(s));
 	tally_check(rule_walk("bridge-dns", &s) == 2 && s.dnat[1] && s.dnat[2] &&
@@ -1321,22 +1519,22 @@ test_bridge(void)
 	tally_check(net_nat_bridge_laid(r, 0) == 1 &&
 	    net_nat_bridge_laid(0, 0) == 0,
 	    "bridge: laid, each chain's rules, the resolver's DNATs");
-	tally_check(net_nat_bridge_dns("vmnat0", net, 0xFFFFFF00U, gw, 0) == 0 &&
+	tally_check(net_nat_bridge_dns(&br1, 1, 0) == 0 &&
 	    rule_count("bridge-dns") == 0 && net_nat_bridge_laid(0, 0) == 1 &&
 	    rule_count("bridge-in") == 2,
 	    "bridge: no resolver, bridge-dns emptied alone: laid for none");
 	tally_check(chain_flush(NFPROTO_IPV4, "bridge-in") == 0 &&
 	    net_nat_bridge_laid(0, 0) == 0,
 	    "bridge: bridge-in emptied: not laid");
-	tally_check(net_nat_bridge("vmnat0", net, 0xFFFFFF00U, gw, r) == 0 &&
+	tally_check(net_nat_bridge(&br1, 1, r) == 0 &&
 	    chain_flush(NFPROTO_IPV4, "bridge-dns") == 0 &&
 	    net_nat_bridge_laid(r, 0) == 0,
 	    "bridge: bridge-dns emptied: not laid");
-	tally_check(net_nat_bridge("vmnat0", net, 0xFFFFFF00U, gw, r) == 0 &&
+	tally_check(net_nat_bridge(&br1, 1, r) == 0 &&
 	    chain_flush(NFPROTO_IPV4, "bridge-post") == 0 &&
 	    net_nat_bridge_laid(r, 0) == 0,
 	    "bridge: bridge-post emptied, the rest there: not laid");
-	tally_check(net_nat_bridge("vmnat0", net, 0xFFFFFF00U, gw, r) == 0 &&
+	tally_check(net_nat_bridge(&br1, 1, r) == 0 &&
 	    net_nat_bridge_laid(r, 0) == 1, "bridge: laid again, laid");
 	if (net_ip6() == 1)
 		tally_check(chain_flush(NFPROTO_IPV6, "bridge-fwd") == 0 &&
@@ -1344,7 +1542,9 @@ test_bridge(void)
 		    "bridge: the ip6 table's bridge-fwd emptied: not laid");
 	test_bridge_fwd(net, gw, r);
 	test_bridge_pin();
+	test_bridges();
 }
+
 
 /*
  * The flows a source off the subnet opened into it flushed
@@ -1371,6 +1571,33 @@ test_ct_flush_in(void)
 	    ct_msg_to(IPCTNL_MSG_CT_GET, gw, g) == 0 &&
 	    ct_msg_to(IPCTNL_MSG_CT_GET, lan, off) == 0,
 	    "flush in: the guest's out, the gateway's in, one off it, kept");
+}
+
+/*
+ * The flows a guest bridge's guest opened to the LAN flushed
+ * (net_nat_ct_flush_lan), as after a lay: vmguest0's 10.83.86.5 to
+ * 192.168.7.5 goes; its to 198.51.100.7 (the internet here), to its own
+ * subnet's .9, and the LAN host's into it stay.
+ */
+static void
+test_ct_flush_lan(void)
+{
+	uint32_t	g = 0x0A535605U, lan = 0xC0A80705U, net = 0xC6336407U;
+	uint32_t	own = 0x0A535609U;
+
+	tally_check(ct_msg_to(IPCTNL_MSG_CT_NEW, g, lan) == 0 &&
+	    ct_msg_to(IPCTNL_MSG_CT_NEW, g, net) == 0 &&
+	    ct_msg_to(IPCTNL_MSG_CT_NEW, g, own) == 0 &&
+	    ct_msg_to(IPCTNL_MSG_CT_NEW, lan, g) == 0,
+	    "flush lan: four entries made");
+	tally_check(net_nat_ct_flush_lan(0x0A535600U, 0xFFFFFF00U) == 1 &&
+	    ct_msg_to(IPCTNL_MSG_CT_GET, g, lan) == -1 && errno == ENOENT,
+	    "flush lan: the guest's flow to 192.168/16, alone, gone");
+	tally_check(ct_msg_to(IPCTNL_MSG_CT_GET, g, net) == 0 &&
+	    ct_msg_to(IPCTNL_MSG_CT_GET, g, own) == 0 &&
+	    ct_msg_to(IPCTNL_MSG_CT_GET, lan, g) == 0,
+	    "flush lan: to the internet, its own subnet, and the LAN's in, "
+	    "kept");
 }
 
 /*
@@ -1603,6 +1830,7 @@ main(void)
 	test_bridge();
 	test_ct_flush_in();
 	test_ct_flush_dns();
+	test_ct_flush_lan();
 	test_ct_flush_fwd();
 
 done:

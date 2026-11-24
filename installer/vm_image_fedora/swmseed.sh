@@ -33,10 +33,13 @@
 #                    a new /etc/machine-id, then is kept in
 #                    /var/lib/swmseed/id
 #   nat_mac, nat_addr, nat_gw, nat_dns
-#                    the NIC on vmnat0, by its MAC: its address, gateway
-#                    and resolver, static, a NetworkManager profile of
-#                    its own (swmseed runs before NetworkManager); no DHCP
-#                    there.  None: that profile gone
+#                    a NIC on a bridge of the box's (vmfull0, vmguest0,
+#                    vmisolated0), by its MAC: its address, gateway and
+#                    resolver, static, a NetworkManager profile of its
+#                    own (swmseed runs before NetworkManager); no DHCP
+#                    there.  No gateway (an isolated bridge's, a second
+#                    bridge's): no route.  None: that profile gone
+#   nat1_*, nat2_*   a second and a third such NIC, the same
 #
 # A field that is not well formed is skipped and said; no seed is no
 # work.  Before the seed, each boot, the root grows to its disk's end
@@ -51,7 +54,7 @@ RUN=$R/run/swmseed
 MNT=$RUN/mnt
 STATE=$R/var/lib/swmseed
 KEYS_MAX=65536
-NMC=$R/etc/NetworkManager/system-connections/swmseed-vmnat0.nmconnection
+NMD=$R/etc/NetworkManager/system-connections
 
 say() {
 	printf 'swmseed: %s\n' "$*" >&2
@@ -110,34 +113,52 @@ pass() {
 	fi
 }
 
-# nat: the NIC on vmnat0 static, a profile bound to its MAC, ahead of
-# any other for that NIC (autoconnect-priority); its default route after
-# a DHCP NIC's (route-metric); no IPv6.  No nat_mac: the profile gone.
-nat() {
-	_m=$(field nat_mac) _a=$(field nat_addr) _g=$(field nat_gw)
-	_d=$(field nat_dns)
+# nat_one <p>: the seed's NIC <p> (nat, nat1, nat2) static, a profile
+# swmseed-<p> bound to its MAC, ahead of any other for that NIC
+# (autoconnect-priority); with a gateway, its default route after a DHCP
+# NIC's (route-metric), else none (never-default); no IPv6.  No <p>_mac:
+# the profile gone.
+nat_one() {
+	_c=$NMD/swmseed-$1.nmconnection
+	_m=$(field "$1"_mac) _a=$(field "$1"_addr) _g=$(field "$1"_gw)
+	_d=$(field "$1"_dns)
 	if [ -z "$_m" ]; then
-		rm -f "$NMC"
+		rm -f "$_c"
 		return 0
 	fi
 	case $_m$_a$_g$_d in
 	*[!0-9a-f:./]*) _m= ;;
 	esac
-	if [ ${#_m} -ne 17 ] || [ -z "$_a" ] || [ -z "$_g" ]; then
-		say "nat: not well formed"
+	if [ ${#_m} -ne 17 ] || [ -z "$_a" ]; then
+		say "$1: not well formed"
 		return 0
 	fi
-	mkdir -p "${NMC%/*}" && {
-		printf '[connection]\nid=vmnat0\ntype=ethernet\n'
+	mkdir -p "$NMD" && {
+		printf '[connection]\nid=swmseed-%s\ntype=ethernet\n' "$1"
 		printf 'autoconnect-priority=100\n\n'
 		printf '[ethernet]\nmac-address=%s\n\n' "$_m"
-		printf '[ipv4]\nmethod=manual\naddress1=%s,%s\n' "$_a" "$_g"
-		printf 'route-metric=200\n'
+		if [ -n "$_g" ]; then
+			printf '[ipv4]\nmethod=manual\naddress1=%s,%s\n' \
+			    "$_a" "$_g"
+			printf 'route-metric=200\n'
+		else
+			printf '[ipv4]\nmethod=manual\naddress1=%s\n' "$_a"
+			printf 'never-default=true\n'
+		fi
 		[ -z "$_d" ] || printf 'dns=%s;\nignore-auto-dns=true\n' "$_d"
 		printf '\n[ipv6]\nmethod=disabled\n'
-	} > "$NMC.new" && chmod 0600 "$NMC.new" && mv -f "$NMC.new" "$NMC" ||
-	    say "nat: not laid"
-	relabel "$NMC"
+	} > "$_c.new" && chmod 0600 "$_c.new" && mv -f "$_c.new" "$_c" ||
+	    say "$1: not laid"
+	relabel "$_c"
+}
+
+# nat: each NIC the seed names on a bridge of the box's (nat_one); the
+# profile of an image before them, swmseed-vmnat0, gone.
+nat() {
+	rm -f "$NMD/swmseed-vmnat0.nmconnection"
+	for _p in nat nat1 nat2; do
+		nat_one "$_p"
+	done
 }
 
 # grow: the root partition to its disk's end, then its ext4, online:

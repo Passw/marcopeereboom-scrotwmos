@@ -1108,8 +1108,8 @@ help(void)
 	    "  ct image build void       byol: image, Void root\n"
 	    "  lan0-link                 byol's service: lan0 follows "
 	    "NIC's carrier\n"
-	    "  vmnat                     byol's service: VMs' NAT bridge, "
-	    "vmnat0\n"
+	    "  vmnat                     byol's service: guests' bridges, "
+	    VM_BR_FULL " ...\n"
 	    "Most take --passwords FILE, --esp DEV and --repo URL; "
 	    "man swmtool: examples.\n");
 }

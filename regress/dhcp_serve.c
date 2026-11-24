@@ -24,7 +24,7 @@
  *	nak		a REQUEST gets a NAK
  *	badrouter	the ACK names a router off the subnet
  *	natnet		the address 10.83.87.50/24, router 10.83.87.1:
- *			byol's vmnat0 subnet, refused by a container's
+ *			byol's vmfull0 subnet, refused by a container's
  *			keeper (test_ct_boot)
  *	change		the second ACK and on hand out 10.9.0.60
  *	silent2		two ACKs, then no answer at all

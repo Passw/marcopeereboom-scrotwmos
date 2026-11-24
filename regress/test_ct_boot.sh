@@ -39,8 +39,8 @@
 #	       refused
 #   console    the console relays the service's lines; Ctrl-] leaves
 #   top        ct top: the header, t1's row up with its cgroup's cpu%,
-#	       memory and disk rates, "-" for no link; not root, "?" and
-#	       the status line's why
+#	       memory and disk rates, "-" for no link; not root, t1 up as
+#	       root reads it (its supervise 0755), no "states unread"
 #   stop       ct stop: down in runit's own way, the service's finish
 #	       run (its file on the bind), ct/ removed, list down
 #   temp       --temp: a write inside, gone from the root after it stops;
@@ -87,18 +87,18 @@
 #	       the range, the name made again
 #   lock       shadow's lock on /etc/subuid a live pid's: create waits it
 #	       out; held past the wait, refused; its pid dead, removed
-#   nics       lan0 and vmnat0 bridges of the test's own net: create -n
-#	       both -a, its vmnat0 address the one past a VM's (one pool),
+#   nics       lan0 and vmfull0 bridges of the test's own net: create -n
+#	       both -a, its vmfull0 address the one past a VM's (one pool),
 #	       lan0's words and resolver in its YAML and root, no DHCP
 #	       client; start: eth0 and eth1 the YAML's MACs, the host ends
-#	       ports of lan0 and vmnat0, both NICs' addresses, routes and
+#	       ports of lan0 and vmfull0, both NICs' addresses, routes and
 #	       IPv6 set before init; init and exec without CAP_NET_ADMIN and
 #	       CAP_NET_RAW, ip addr add and tc refused; a listener on :80
 #	       inside reached from the host on both, its mDNS multicast
 #	       heard on lan0, ct top reading its links' rates; stop: the
 #	       host ends gone; a run's pairs left whole deleted by the
 #	       finish and replaced by a start; clone: refused on lan0, on
-#	       vmnat0 new MACs and the next address; a VM made after, named
+#	       vmfull0 new MACs and the next address; a VM made after, named
 #	       as a container, skips their MACs and addresses
 #   disk       CT_DIR on an XFS of a loop file in $W: without prjquota,
 #	       create says quota is off and goes on, the root its id; the
@@ -187,7 +187,7 @@ have_xbps() {
 	done
 }
 
-# n1's NICs the host's words: eth0 lan0's, eth1 vmnat0's.  0, or 1.
+# n1's NICs the host's words: eth0 lan0's, eth1 vmfull0's.  0, or 1.
 n1_addr() {
 	"$SWMTOOL" ct exec n1 ip -4 -o addr show 2> /dev/null > "$W/n1addr" &&
 	    grep -q "eth0 *inet 192\.0\.2\.10/24 " "$W/n1addr" &&
@@ -228,13 +228,13 @@ no_swmc() {
 
 # Both ends of each NIC's pair here, as a run gone before its move
 # leaves them, named from the MACs in $1 (ct_run.c's names); a port of
-# vmnat0 each.  Says the host ends.
+# vmfull0 each.  Says the host ends.
 stale_pairs() {
 	_i=0
 	for _m in $1; do
 		_x=$(echo "$_m" | cut -d: -f4-6 | tr -d :)
 		ip link add "swmc$_x$_i" type veth peer name "swmc${_x}p$_i" &&
-		    ip link set "swmc$_x$_i" master vmnat0 &&
+		    ip link set "swmc$_x$_i" master vmfull0 &&
 		    echo "swmc$_x$_i"
 		_i=$((_i + 1))
 	done
@@ -423,7 +423,7 @@ if [ "${2:-}" = inner ]; then
 	    > "$W/con.out" 2> "$W/con.err"
 	res CON "$?"
 
-	# top: t1's row, its cgroup's numbers; q leaves.  Not root: "?".
+	# top: t1's row, its cgroup's numbers; q leaves.  Not root: up.
 	"$SWMTOOL" ct exec t1 sh -c 'cat /etc/* > /dev/null 2>&1;
 	    dd if=/dev/zero of=/tmp/w bs=64k count=64 2> /dev/null' \
 	    > /dev/null 2>&1
@@ -757,17 +757,17 @@ if [ "${2:-}" = inner ]; then
 	[ -e /etc/subuid.lock ] && res LKLEFT "yes"
 	"$SWMTOOL" ct rm c4 > /dev/null 2>&1
 
-	# NICs: lan0 and vmnat0 of this net namespace's own, a VM's address
-	# on vmnat0 taken: the container's the next, one pool.
+	# NICs: lan0 and vmfull0 of this net namespace's own, a VM's address
+	# on vmfull0 taken: the container's the next, one pool.
 	ip link add lan0 type bridge && ip link set lan0 up &&
 	    ip addr add 192.0.2.1/24 dev lan0
-	ip link add vmnat0 type bridge && ip link set vmnat0 up &&
-	    ip addr add 10.83.87.1/24 dev vmnat0
+	ip link add vmfull0 type bridge && ip link set vmfull0 up &&
+	    ip addr add 10.83.87.1/24 dev vmfull0
 	mkdir -p /var/lib/scrotwmos/vm
-	printf 'vmnat0: 10.83.87.2\n' > /var/lib/scrotwmos/vm/v1.yaml
+	printf 'vmfull0: 10.83.87.2\n' > /var/lib/scrotwmos/vm/v1.yaml
 	nic_image_make "$CD/images/img-2" || res NICIMG "no"
 	"$B/test_ct" seal "$CD/images" img-2 || res SEAL2 "no"
-	# create and clone of a guest on vmnat0 send vmnat its HUP (its
+	# create and clone of a guest on vmfull0 send vmnat its HUP (its
 	# service's control, 'h'), so it pins the new guest: in a mount
 	# namespace of their own, a FIFO there the service's control.
 	hupped() {
@@ -778,12 +778,12 @@ if [ "${2:-}" = inner ]; then
 		    /var/service/vmnat/supervise/control > "$1" & } &&
 		    sleep 0.2 && shift && "$@"; _r=$?; wait; exit $_r' sh "$@"
 	}
-	hupped "$W/hup1" "$SWMTOOL" ct create n1 img-2 tiny -n both \
+	hupped "$W/hup1" "$SWMTOOL" ct create n1 img-2 tiny -n lan0,vmfull0 \
 	    -a "192.0.2.10/24 via 192.0.2.1 dns 192.0.2.53" \
 	    > "$W/n1create.out" 2>&1
 	res N1CREATE "$?"
 	res N1HUP "$(cat "$W/hup1" 2> /dev/null)"
-	res N1NAT "$(sed -n 's/^vmnat0: //p' "$CD/n1.yaml" 2>&1)"
+	res N1NAT "$(sed -n 's/^vmfull0: //p' "$CD/n1.yaml" 2>&1)"
 	res N1LANKEY "$(sed -n 's/^lan0: "*\([^"]*\)"*$/\1/p' "$CD/n1.yaml" \
 	    2>&1)"
 	_n1macs=$(sed -n 's/^  - \(52:54:00:.*\)/\1/p' "$CD/n1.yaml" |
@@ -797,7 +797,7 @@ if [ "${2:-}" = inner ]; then
 	res N1START "$?"
 	# The host's words on both NICs, set before init: no wait for them.
 	n1_addr && res N1ADDR "yes"
-	# lan0's default route first, vmnat0's after it (metric 2000).
+	# lan0's default route first, vmfull0's after it (metric 2000).
 	"$SWMTOOL" ct exec n1 ip -4 route show default > "$W/n1route" 2>&1
 	grep -q '^default via 192\.0\.2\.1 dev eth0 *$' "$W/n1route" &&
 	    grep -q '^default via 10\.83\.87\.1 dev eth1 metric 2000 *$' \
@@ -834,7 +834,7 @@ if [ "${2:-}" = inner ]; then
 	res N1ETH "$("$SWMTOOL" ct exec n1 cat /sys/class/net/eth0/address \
 	    /sys/class/net/eth1/address 2>&1 | tr '\n' ' ')"
 	_pl=$(ip -o link show master lan0 | grep -c ' swmc')
-	_pv=$(ip -o link show master vmnat0 | grep -c ' swmc')
+	_pv=$(ip -o link show master vmfull0 | grep -c ' swmc')
 	res N1PORTS "$_pl $_pv"
 	"$SWMTOOL" ct exec n1 sh -c 'bulk_serve 0.0.0.0 80 5 30 \
 	    > /dev/null 2>&1 &' > "$W/n1serve.out" 2>&1
@@ -858,7 +858,7 @@ if [ "${2:-}" = inner ]; then
 	top_txt n1 "$W/topn1.txt"
 	kill "$_tp" 2> /dev/null
 	wait "$_tp" 2> /dev/null
-	_h=$(ip -o link show master vmnat0 |
+	_h=$(ip -o link show master vmfull0 |
 	    sed -n 's/^[0-9]*: \(swmc[^@:]*\).*/\1/p')
 	"$SWMTOOL" ct stop n1 > "$W/n1stop.out" 2>&1
 	res N1STOP "$?"
@@ -876,11 +876,11 @@ if [ "${2:-}" = inner ]; then
 	res N1RESTART "$?"
 	"$SWMTOOL" ct stop n1 > /dev/null 2>&1
 	until_ok 5 no_swmc && res N1RESTOP "gone"
-	# n1 on lan0: no clone, its address n1's.  A clone of n4, on vmnat0
-	# alone: its NICs its own, new MACs, vmnat0's next address.
+	# n1 on lan0: no clone, its address n1's.  A clone of n4, on vmfull0
+	# alone: its NICs its own, new MACs, vmfull0's next address.
 	"$SWMTOOL" ct clone n1 n9 > "$W/n9clone.out" 2>&1
 	res N9CLONE "$?"
-	"$SWMTOOL" ct create n4 img-2 tiny -n vmnat0 > "$W/n4create.out" 2>&1
+	"$SWMTOOL" ct create n4 img-2 tiny -n vmfull0 > "$W/n4create.out" 2>&1
 	res N4CREATE "$?"
 	# A new one is born with its mark.  A root made before: no mark,
 	# dhcpcd linked on in its runsvdir.  Its first start takes the link
@@ -908,11 +908,11 @@ if [ "${2:-}" = inner ]; then
 	hupped "$W/hup2" "$SWMTOOL" ct clone n4 n2 > "$W/n2clone.out" 2>&1
 	res N2CLONE "$?"
 	res N2HUP "$(cat "$W/hup2" 2> /dev/null)"
-	res N2NAT "$(sed -n 's/^vmnat0: //p' "$CD/n2.yaml" 2>&1)"
+	res N2NAT "$(sed -n 's/^vmfull0: //p' "$CD/n2.yaml" 2>&1)"
 	res N2MACS "$(sed -n 's/^\(mac: \|  - \)\(52:54:00:.*\)/\2/p' \
 	    "$CD/n2.yaml" | tr '\n' ' ')"
 	# A VM made after, named as a container: the containers' MACs and
-	# vmnat0 addresses skipped, one pool.  No vm user: the VM's ids its
+	# vmfull0 addresses skipped, one pool.  No vm user: the VM's ids its
 	# own.
 	mkdir -p /var/lib/scrotwmos/vm/images \
 	    /etc/scrotwmos/vm/recipes/sizes
@@ -921,15 +921,15 @@ if [ "${2:-}" = inner ]; then
 	printf 'seed: 2\n' > /var/lib/scrotwmos/vm/images/vimg.yaml
 	printf 'smp: 1\nm: 64M\ndisk: 1G\n' > \
 	    /etc/scrotwmos/vm/recipes/sizes/tiny.yaml
-	"$SWMTOOL" vm create n1 vimg tiny -n vmnat0 > "$W/v2.out" 2>&1
+	"$SWMTOOL" vm create n1 vimg tiny -n vmfull0 > "$W/v2.out" 2>&1
 	res V2CREATE "$?"
-	res V2NAT "$(sed -n 's/^vmnat0: //p' /var/lib/scrotwmos/vm/n1.yaml)"
+	res V2NAT "$(sed -n 's/^vmfull0: //p' /var/lib/scrotwmos/vm/n1.yaml)"
 	res V2MAC "$(sed -n 's/.*mac=\(52:54:00:[0-9a-f:]*\).*/\1/p' \
 	    /var/lib/scrotwmos/vm/n1.yaml)"
 
 	# lan0: dhcp: the host's DHCP client (its keeper, the run's ids' with
 	# CAP_NET_ADMIN alone; its engine its own uid) on the container's
-	# eth0 in its net namespace, -n both: eth1 vmnat0's.  A server on
+	# eth0 in its net namespace, -n lan0,vmfull0: eth1 vmfull0's.  A server on
 	# lan0 (dhcp_serve, a 6 s lease, gone after 14 s): the lease's
 	# address, route and resolver (bound over the root's, read-only, the
 	# root not written), a renewal, then the lease lost: its address
@@ -937,7 +937,7 @@ if [ "${2:-}" = inner ]; then
 	# or CAP_NET_RAW.  Stopped: no keeper, no engine.  Again: a lease
 	# again.  A hostile server: no address, the keeper whole.  A clone.
 	ip addr add 10.9.0.1/24 dev lan0
-	"$SWMTOOL" ct create d1 img-2 tiny -n both -a dhcp \
+	"$SWMTOOL" ct create d1 img-2 tiny -n lan0,vmfull0 -a dhcp \
 	    > "$W/d1create.out" 2>&1
 	res D1CREATE "$?"
 	res D1KEY "$(sed -n 's/^lan0: //p' "$CD/d1.yaml" 2>&1)"
@@ -1057,13 +1057,13 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" ct stop d1 > /dev/null 2>&1
 	kill "$_ds" 2> /dev/null
 	wait "$_ds" 2> /dev/null
-	# A lease in vmnat0's subnet: the keeper's rule refuses it, as
+	# A lease in vmfull0's subnet: the keeper's rule refuses it, as
 	# lan0's static key's.
 	"$B/dhcp_serve" lan0 natnet 6 20 > "$W/dserve4.out" 2>&1 &
 	_ds=$!
 	"$SWMTOOL" ct start d1 > "$W/d1start4.out" 2>&1
 	d1_natnet() {
-		grep -q "not vmnat0's subnet" /var/log/ct-d1/current \
+		grep -q "not the bridges' block" /var/log/ct-d1/current \
 		    2> /dev/null
 	}
 	until_ok 15 d1_natnet && sleep 2 &&
@@ -1086,7 +1086,7 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" ct rm d1 > /dev/null 2>&1
 	ip addr del 10.9.0.1/24 dev lan0
 
-	# -P on vmnat0, offline: the package from the image's own repo, its
+	# -P on vmfull0, offline: the package from the image's own repo, its
 	# service on; the run -P started stopped (its log's down, its pid
 	# gone); no mark left.  Then a start: pid 1 in a net namespace of
 	# its own, eth0 there, the gateway its resolver.  A stale mark, a
@@ -1103,7 +1103,7 @@ if [ "${2:-}" = inner ]; then
 	mkdir -p /run/systemd/resolve
 	echo "nameserver 192.0.2.53" > /run/systemd/resolve/stub-resolv.conf
 	ln -s ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
-	"$SWMTOOL" ct create p3 img-3 tiny -n vmnat0 -P hellop \
+	"$SWMTOOL" ct create p3 img-3 tiny -n vmfull0 -P hellop \
 	    > "$W/p3create.out" 2>&1
 	res P3CREATE "$?"
 	rm -f /etc/resolv.conf
@@ -1393,13 +1393,12 @@ else
 	grep -v '^$' "$W/top.txt" | tail -6
 	fail "top: ${TOPRC:-?}, no row of t1's numbers"
 fi
-if awk '$1 == "t1" && $2 == "?" { a = 1 } $1 == "t1" && $2 == "down" {
-    a = 0; exit } /^not root: states unread/ { b = 1 }
-    END { exit !(a && b) }' "$W/topnr.txt"; then
-	pass "top, not root: t1 '?', the status line says why"
+if awk '$1 == "t1" && $2 == "up" { a = 1 } /states unread/ { b = 1 }
+    END { exit !(a && !b) }' "$W/topnr.txt"; then
+	pass "top, not root: t1 up, as root reads it"
 else
 	grep -v '^$' "$W/topnr.txt" | tail -4
-	fail "top, not root: t1 not '?', or no status"
+	fail "top, not root: t1 not up"
 fi
 # stop
 if [ "${STOP:-}" = 0 ] && grep -qx "t1: down" "$W/stop.out" &&
@@ -1677,7 +1676,7 @@ else
 fi
 # nics: vmnat told
 [ "${N1HUP:-}" = h ] && [ "${N2HUP:-}" = h ] &&
-    pass "nics: create and clone on vmnat0 send vmnat its HUP" ||
+    pass "nics: create and clone on vmfull0 send vmnat its HUP" ||
     fail "nics: HUP create '${N1HUP:-}', clone '${N2HUP:-}'"
 # nics: create
 set -- ${N1MACS:-}
@@ -1686,7 +1685,7 @@ if [ "${N1CREATE:-}" = 0 ] && [ "${N1NAT:-}" = 10.83.87.3 ] && [ $# = 2 ] &&
     [ "${N1LANKEY:-}" = "192.0.2.10/24 via 192.0.2.1 dns 192.0.2.53" ] &&
     [ "${N1RESOLV:-}" = "nameserver 192.0.2.53" ] &&
     [ "${N1NODHCP:-}" = yes ]; then
-	pass "nics: create -n both -a, a MAC each, vmnat0's next address" \
+	pass "nics: create -n lan0,vmfull0 -a, a MAC each, vmfull0's next address" \
 	    "past a VM's, lan0's words and resolver, no DHCP client"
 else
 	cat "$W/n1create.out"
@@ -1706,7 +1705,7 @@ if [ "${NICIMG:-}" != no ] && [ "${N1START:-}" = 0 ] &&
     [ "${N1ROUTE:-}" = yes ] &&
     [ "${N1V6:-}" = "1 0 1 " ]; then
 	pass "nics: eth0 and eth1 the YAML's MACs, the host ends ports of" \
-	    "lan0 and vmnat0; their addresses, routes and IPv6 the host's"
+	    "lan0 and vmfull0; their addresses, routes and IPv6 the host's"
 else
 	cat "$W/n1start.out" "$W/n1addr" "$W/n1route" 2> /dev/null
 	fail "nics: image ${NICIMG:-made}, start ${N1START:-?}, eth" \
@@ -1741,10 +1740,10 @@ fi
 if [ "${N1REACH:-}" = "NETPROBE n TCP-OK" ] &&
     [ "${N1REACHLAN:-}" = "NETPROBE n TCP-OK" ]; then
 	pass "nics: its root's listener on :80 reached from the host on" \
-	    "vmnat0 and lan0"
+	    "vmfull0 and lan0"
 else
 	cat "$W/n1serve.out"
-	fail "nics: vmnat0 ${N1REACH:-?}, lan0 ${N1REACHLAN:-?}"
+	fail "nics: vmfull0 ${N1REACH:-?}, lan0 ${N1REACHLAN:-?}"
 fi
 if [ "${N1MDNS:-}" = "MSEND-OK MRECV-OK " ]; then
 	pass "nics: mDNS, its multicast to 224.0.0.251:5353 heard on lan0"
@@ -1792,7 +1791,7 @@ if [ "${D1CREATE:-}" = 0 ] && [ "${D1KEY:-}" = dhcp ] &&
     [ "${D1RESOLV:-}" = "nameserver 10.9.0.53" ] &&
     [ "${D1ROOTRES:-}" = kept ] && [ "${D1RESRO:-}" = refused ] &&
     [ "${D1LIST:-}" = 10.9.0.50/24 ]; then
-	pass "lan0 dhcp: -n both, the host's client leases eth0 its address," \
+	pass "lan0 dhcp: -n lan0,vmfull0, the host's client leases eth0 its address," \
 	    "route and resolver, read-only, the root not written; list -v"
 else
 	cat "$W/d1create.out" "$W/d1start.out" "$W/d1route" 2> /dev/null
@@ -1841,7 +1840,7 @@ else
 	tail -5 /var/log/ct-d1/current 2> /dev/null
 	cat "$W/dserve4.out" 2> /dev/null
 	fail "lan0 dhcp: hostile: refused ${D1REFUSED:-no}, keeper" \
-	    "${D1HOSTILE:-gone}, junk ${D1JUNK:-shown}, vmnat0's subnet" \
+	    "${D1HOSTILE:-gone}, junk ${D1JUNK:-shown}, vmfull0's subnet" \
 	    "${D1NATNET:-taken}"
 fi
 if [ "${D2CLONE:-}" = 0 ] && [ "${D2KEY:-}" = dhcp ] &&
@@ -1869,7 +1868,7 @@ if [ "${N9CLONE:-}" = 1 ] && grep -q "on lan0" "$W/n9clone.out" &&
     [ "${N4CREATE:-}" = 0 ] && [ "${N2CLONE:-}" = 0 ] &&
     [ "${N2NAT:-}" = 10.83.87.5 ] && [ -n "${N2MACS:-}" ] &&
     [ "${N2MACS:-}" != "${N4MACS:-}" ]; then
-	pass "nics: a clone on lan0 refused; one on vmnat0 its own MAC and" \
+	pass "nics: a clone on lan0 refused; one on vmfull0 its own MAC and" \
 	    "address"
 else
 	cat "$W/n9clone.out" "$W/n4create.out" "$W/n2clone.out"

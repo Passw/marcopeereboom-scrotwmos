@@ -449,7 +449,7 @@ main(void)
 		    "the password hash is set via chpasswd stdin (secret, off argv)");
 		tally_check(!cmd_has(&p.step[ip], HASH),
 		    "the password hash is never in argv");
-		/* Then the VMs': lan0; the build range; ct's user; vmnat0. */
+		/* The VMs': lan0; the build range; ct's user; the bridges. */
 		tally_check(ip + 4 < (int)p.n &&
 		    strcmp(p.step[ip + 1].argv[0], "/opt/swmtool") == 0 &&
 		    cmd_has(&p.step[ip + 1], "byol-lan0") &&
@@ -461,7 +461,7 @@ main(void)
 		    fill_step(&p.step[ip + 4], "/opt/swmtool", "byol-vmnat",
 		    "/mnt"),
 		    "then lan0 (byol-lan0), the build range, the ct user, the "
-		    "bridge vmnat0");
+		    "guests' bridges");
 	}
 
 	/* --- order: a real install could run it front to back --- */
@@ -1129,7 +1129,7 @@ main(void)
 	}
 
 	/*
-	 * byol's update: the ESP, the fill, lan0, vm, ct and vmnat0, the
+	 * byol's update: the ESP, the fill, lan0, vm, ct and the bridges, the
 	 * kernel hook, then the sessions' call; its steps named once the
 	 * root is open.
 	 */
@@ -1170,8 +1170,8 @@ main(void)
 		    fill_step(&up.step[3], "t", "byol-vm-range", "/mnt") &&
 		    fill_step(&up.step[4], "t", "byol-ct-user", "/mnt") &&
 		    fill_step(&up.step[5], "t", "byol-vmnat", "/mnt"),
-		    "update: then lan0, the build range, the ct user, vmnat0, "
-		    "as install's");
+		    "update: then lan0, the build range, the ct user, the "
+		    "bridges, as install's");
 		tally_check(i_hook == 6 && up.n == 12 &&
 		    cmd_has(&up.step[i_bind], "--rbind") &&
 		    cmd_has(&up.step[i_bind + 1], "--rbind") &&

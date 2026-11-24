@@ -29,7 +29,7 @@
  *			  the helper to answer and close
  *   flood <n>            n connections held open, silent, then one
  *			  more's answer
- *   nat <name> <ns|->    to vmnat's socket: name's NICs asked, vmnat0,
+ *   nat <name> <ns|->    to vmnat's socket: name's NICs asked, vmfull0,
  *			  the fd of the net namespace file ns sent (-:
  *			  none)
  *   nat2 <name> <ns>     the same, ns's fd sent twice
@@ -228,7 +228,7 @@ main(int argc, char **argv)
 		nq.magic = CT_NAT_MAGIC;
 		if (strcmp(argv[1], "lease") != 0) {
 			nq.op = CT_NAT_NICS;
-			nq.nic[0] = CT_NAT_VMNAT;
+			nq.nic[0] = CT_NAT_BR;
 			(void)strlcpy(nq.name, argv[2], sizeof(nq.name));
 			if (strcmp(argv[1], "natfd") == 0)
 				fd = atoi(argv[3]);

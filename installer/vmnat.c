@@ -15,13 +15,15 @@
  */
 
 /*
- * swmtool vmnat -- byol's NAT bridge for its headless VMs, VMNAT_BR
- * (vm.h), the runit service of its own (byol_vmnat, fill.c): the bridge
- * made when missing, its MAC 02:00 and the gateway's address; IPv6 off
- * on it; VMNAT_GW/VMNAT_BITS its address; up; IPv4 forwarding on; then
- * the rules, net_nat_bridge's: the subnet masqueraded out any other
- * device, nothing from outside opening a flow in, no IPv6 through it,
- * the guests' DNS to the gateway sent on to the host's resolver.
+ * swmtool vmnat -- byol's bridges for its headless guests, vm_brs
+ * (vm.h: vmfull0, vmguest0, vmisolated0), the runit service of its own
+ * (byol_vmnat, fill.c): each bridge made when missing, its MAC 02:00
+ * and the gateway's address; IPv6 off on it; its gw/VM_BR_BITS its
+ * address; up; IPv4 forwarding on; then the rules, net_nat_bridge's:
+ * a full or guest subnet masqueraded out any other device, a guest
+ * one's never to the LAN, an isolated one's never forwarded at all,
+ * nothing from outside opening a flow in, no IPv6 through any, a full
+ * or guest bridge's DNS to its gateway sent on to the host's resolver.
  * Every step sets what it sets whatever was there, so a run again is a
  * no-op.  A failure is said, and the run ends VMNAT_RETRY_S on: runit
  * runs it again.
@@ -46,7 +48,7 @@
  * nothing through.
  * No DHCP: swmtool vm create picks each guest's address and seeds it,
  * the gateway its resolver.  A VM's run step makes its taps, as root,
- * by their names (net_tap_vm_name), ports of VMNAT_BR or lan0, and hands
+ * by their names (net_tap_vm_name), ports of vm_brs' or lan0, and hands
  * qemu their fds: each pinned by its name.  The fd's holder may set its
  * tap's MAC (SIOCSIFHWADDR on the fd): the bridge would then send it
  * the frames for that MAC, another guest's or the router's.  vmnat
@@ -57,21 +59,21 @@
  * network"): vmnat lays their NICs, on CT_NAT_SOCK, the place helper's
  * socket rules (ct_helper_take: the peer's uid against the records, a
  * child per connection, its deadline, the per-uid limits).  A request
- * asks; vmnat names: the MACs and the VMNAT_BR address from the pool
+ * asks; vmnat names: the MACs and the bridges' addresses from the pool
  * root's guests share (vm_text_read's third directory, the records in
  * CT_NAT_DIR), lan0 from root's grant (ct allow -l), the forwards on
  * the granted ports alone, never a port a root guest's YAML holds (read
  * first).  The pairs into the namespace whose fd the user's run sends
  * (nat_ns_ok), the ports CT_VETH_USER's, each pinned to its record on
- * both bridges; lan0: dhcp's keeper, ct_run.c's, in its own cgroup.
+ * every bridge; lan0: dhcp's keeper, ct_run.c's, in its own cgroup.
  * Its lease is learned here, on the host's side (nat_snoop): a DHCPACK
  * the bridge sends out the container's port, never what the user's own
  * namespace hears; pinned while it holds.
  * The snoop's socket is open only while such a port is pinned, and
  * reads VMNAT_SNOOP_MAX frames a wake.
  * A change re-lays the forwards and pins at most once a second.
- * A lay that fails takes VMNAT_BR down before the run ends: no guest's
- * frame crosses it without its rules.
+ * A lay that fails takes the bridges down before the run ends: no
+ * guest's frame crosses one without its rules.
  */
 
 #include <sys/ioctl.h>
@@ -120,7 +122,7 @@
 #include "vm.h"
 #include "sv.h"
 
-#define VMNAT_SYS	"/sys/class/net/" VMNAT_BR "/bridge"
+#define VMNAT_LOG	"vmnat"	/* its lines' word, every bridge's */
 #define VMNAT_RETRY_S	60	/* a failed lay, the run ended this late */
 #define VMNAT_FWD_MASK	"0x4000"	/* 01:80:c2:00:00:0e, LLDP, forwarded */
 #define VMNAT_SNOOP_MAX	64	/* the snoop's frames a wake */
@@ -132,7 +134,7 @@
  * reach, as a byol monitor picks its nat clients' (net_dns_host_pick),
  * read again NET_DNS_HOSTW_SETTLE_MS after the file's last change
  * (net_dns_hostw, inotify), so a new lease or network's resolver serves
- * the running guests; one on vmnat0 is refused.  None -- no file, a
+ * the running guests; one in the bridges' block is refused.  None -- no file, a
  * loopback stub alone -- and 53 to the gateway is dropped, said once with
  * why.
  */
@@ -152,12 +154,12 @@ static struct net_nat_fwd	chg[2 * VM_FWD_MAX];
 static size_t			nchg;
 
 /*
- * The guests pinned (vm_pins): a VM's NICs, on VMNAT_BR at most one each
- * of its addresses, on lan0 as many, and root's containers', twice
- * VMNAT_PINS; a user's containers' lan0 NICs (nat_lan_pins) after them,
- * VMNAT_PINS more.
+ * The guests pinned (vm_pins): a VM's NICs, on each bridge of vm_brs at
+ * most one each of its addresses, on lan0 as many, and root's
+ * containers', twice VMNAT_PINS; a user's containers' lan0 NICs
+ * (nat_lan_pins) after them, VMNAT_PINS more.
  */
-#define VMNAT_PINS	(~VMNAT_MASK + 1)
+#define VMNAT_PINS	(VM_BRS * (~VM_BR_MASK + 1))
 static struct net_nat_pin	pin[3 * VMNAT_PINS];
 static size_t			npin;
 
@@ -202,8 +204,8 @@ resolv_refused_why(uint32_t a)
 {
 	const char	*why;
 
-	if ((a & VMNAT_MASK) == VMNAT_NET)
-		return ("on " VMNAT_BR ", its replies not sent back");
+	if ((a & VM_BR_BLOCK_MASK) == VM_BR_BLOCK)
+		return ("on a guests' bridge, its replies not sent back");
 	return ((why = net_dns_why(a)) != NULL ? why : "refused");
 }
 
@@ -217,16 +219,16 @@ resolv_say(void)
 
 	if (resolv_dns != 0)
 		(void)snprintf(line, sizeof(line), "%s: guests' resolver "
-		    "%u.%u.%u.%u, the host's", VMNAT_BR, a >> 24,
+		    "%u.%u.%u.%u, the host's", VMNAT_LOG, a >> 24,
 		    (a >> 16) & 0xff, (a >> 8) & 0xff, a & 0xff);
 	else if (resolv_refused != 0)
 		(void)snprintf(line, sizeof(line), "%s: no DNS: the host has "
 		    "no resolver a guest can use: refused %u.%u.%u.%u, %s",
-		    VMNAT_BR, a >> 24, (a >> 16) & 0xff, (a >> 8) & 0xff,
+		    VMNAT_LOG, a >> 24, (a >> 16) & 0xff, (a >> 8) & 0xff,
 		    a & 0xff, resolv_refused_why(a));
 	else
 		(void)snprintf(line, sizeof(line), "%s: no DNS: the host has "
-		    "no resolver a guest can use: %s", VMNAT_BR, resolv_why);
+		    "no resolver a guest can use: %s", VMNAT_LOG, resolv_why);
 	if (strcmp(line, said) == 0)
 		return;
 	(void)strlcpy(said, line, sizeof(said));
@@ -235,35 +237,40 @@ resolv_say(void)
 }
 
 /*
- * The host's resolver now, one on vmnat0 refused; 0, none, and
+ * The host's resolver now, one in the bridges' block refused; 0, none, and
  * resolv_refused and resolv_why say why.
  */
 static uint32_t
 resolv_pick(void)
 {
 	net_dns_hostw_follow(&resolv);
-	return (net_dns_host_pick(VMNAT_NET, VMNAT_MASK, &resolv_refused,
-	    resolv_why, sizeof(resolv_why)));
+	return (net_dns_host_pick(VM_BR_BLOCK, VM_BR_BLOCK_MASK,
+	    &resolv_refused, resolv_why, sizeof(resolv_why)));
 }
 
 /*
- * net_dns_serve's apply: bridge-dns alone, for dns; then the DNS flows
- * to the gateway flushed, so a guest's next query, from a port it used,
- * is the new resolver's.  0, -1 said.
+ * net_dns_serve's apply: bridge-dns alone, for dns; then each full or
+ * guest bridge's DNS flows to its gateway flushed, so a guest's next
+ * query, from a port it used, is the new resolver's.  0, -1 said.
  */
 static int
 resolv_apply(uint32_t dns, void *arg)
 {
+	size_t	i;
+
 	(void)arg;
-	if (net_nat_bridge_dns(VMNAT_BR, VMNAT_NET, VMNAT_MASK, VMNAT_GW,
-	    dns) != 0) {
-		warn("%s: the guests' resolver not written", VMNAT_BR);
+	if (net_nat_bridge_dns(vm_brs, VM_BRS, dns) != 0) {
+		warn("%s: the guests' resolver not written", VMNAT_LOG);
 		return (-1);
 	}
-	if (net_nat_ct_flush_dns(VMNAT_NET, VMNAT_MASK, VMNAT_GW) < 0) {
-		warn("%s: the guests' DNS flows not flushed", VMNAT_BR);
-		return (-1);
-	}
+	for (i = 0; i < VM_BRS; i++)
+		if (NET_NAT_BR_OUT(&vm_brs[i]) &&
+		    net_nat_ct_flush_dns(vm_brs[i].net, vm_brs[i].mask,
+		    vm_brs[i].gw) < 0) {
+			warn("%s: the guests' DNS flows not flushed",
+			    vm_brs[i].name);
+			return (-1);
+		}
 	return (0);
 }
 
@@ -310,7 +317,7 @@ fwd_read(void)
 	npin = 0;
 	nat_prune();
 	if (vm_text_read(&t, 1) != 0)
-		warnx("%s: forwards and pins not read; none laid", VMNAT_BR);
+		warnx("%s: forwards and pins not read; none laid", VMNAT_LOG);
 	else {
 		k = vm_fwds(&t, n, VM_FWD_MAX);
 		npin = vm_pins(&t, pin, 2 * VMNAT_PINS);
@@ -333,8 +340,8 @@ fwd_read(void)
 			chg[nchg++] = n[i];
 	memcpy(fwd, n, nn * sizeof(*n));
 	nfwd = nn;
-	printf("%s: %zu forward%s\n", VMNAT_BR, nfwd, nfwd == 1 ? "" : "s");
-	printf("%s: %zu guest%s pinned\n", VMNAT_BR, npin, npin == 1 ? "" :
+	printf("%s: %zu forward%s\n", VMNAT_LOG, nfwd, nfwd == 1 ? "" : "s");
+	printf("%s: %zu guest%s pinned\n", VMNAT_LOG, npin, npin == 1 ? "" :
 	    "s");
 	(void)fflush(stdout);
 }
@@ -343,10 +350,10 @@ fwd_read(void)
 static int
 pin_lay(void)
 {
-	if (net_nat_bridge_pin(VMNAT_BR, "lan0", CT_VETH_PREFIX, CT_VETH_USER,
-	    NET_VM_TAP_PREFIX, pin, npin) == 0)
+	if (net_nat_bridge_pin(vm_brs, VM_BRS, "lan0", CT_VETH_PREFIX,
+	    CT_VETH_USER, NET_VM_TAP_PREFIX, pin, npin) == 0)
 		return (0);
-	warn("%s: pins not laid", VMNAT_BR);
+	warn("%s: pins not laid", VMNAT_LOG);
 	return (-1);
 }
 
@@ -372,108 +379,232 @@ fwd_ct(void)
 	int	n;
 
 	if ((n = net_nat_ct_flush_fwd(chg, nchg)) < 0) {
-		warn("%s: the forwards' flows not flushed", VMNAT_BR);
+		warn("%s: the forwards' flows not flushed", VMNAT_LOG);
 		return (-1);
 	}
 	if (n > 0) {
-		printf("%s: %d flow%s of the forwards flushed\n", VMNAT_BR, n,
+		printf("%s: %d flow%s of the forwards flushed\n", VMNAT_LOG, n,
 		    n == 1 ? "" : "s");
 		(void)fflush(stdout);
 	}
 	return (0);
 }
 
-/* net_nat_bridge's rules, then the forwards'.  0, or -1 said. */
+/*
+ * net_nat_bridge's rules, then the forwards'; a guest bridge shut, the
+ * host's subnets past the rules' room, said.  0, or -1 said.
+ */
 static int
 rules_lay(void)
 {
-	if (net_nat_bridge(VMNAT_BR, VMNAT_NET, VMNAT_MASK, VMNAT_GW,
-	    resolv_dns) != 0) {
-		warn("%s: NAT rules not laid", VMNAT_BR);
+	size_t	i;
+	int	r;
+
+	if ((r = net_nat_bridge(vm_brs, VM_BRS, resolv_dns)) < 0) {
+		warn("%s: NAT rules not laid", VMNAT_LOG);
 		return (-1);
 	}
-	if (net_nat_bridge_fwd(VMNAT_BR, VMNAT_NET, VMNAT_MASK, fwd,
-	    nfwd) != 0) {
-		warn("%s: forwards not laid", VMNAT_BR);
+	for (i = 0; r == 1 && i < VM_BRS; i++)
+		if (vm_brs[i].reach == NET_NAT_BR_GUEST)
+			printf("%s: the host on past %d subnets outside the "
+			    "private ranges: its guests reach nothing but "
+			    "their resolver till fewer\n", vm_brs[i].name,
+			    NET_NAT_BR_LANS);
+	(void)fflush(stdout);
+	if (net_nat_bridge_fwd(vm_brs, VM_BRS, fwd, nfwd) != 0) {
+		warn("%s: forwards not laid", VMNAT_LOG);
 		return (-1);
 	}
 	return (0);
 }
 
 /*
- * A lay failed: VMNAT_BR down, so nothing crosses it without its rules,
- * then the run's end VMNAT_RETRY_S on (runit's again, which lays them
- * and brings it up).  1.
+ * Every bridge of vm_brs up, or down so nothing crosses one without its
+ * rules, with say each said; one not made, nothing crosses.  0, or -1
+ * said.
  */
 static int
-vmnat_fail(void)
+brs_up(int up, int say)
 {
 	struct nl_link	l;
-	int		rq = -1;
-
-	if (nl_link_get(VMNAT_BR, 0, &l) != 0)
-		;	/* none made: nothing crosses it */
-	else if ((rq = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
-	    NETLINK_ROUTE)) == -1 || nl_link_up(rq, l.index, 0) != 0)
-		warn("%s: not down", VMNAT_BR);
-	else
-		printf("%s: down till the rules are laid\n", VMNAT_BR);
-	if (rq != -1)
-		(void)close(rq);
-	(void)fflush(stdout);
-	(void)sleep(VMNAT_RETRY_S);
-	return (1);
-}
-
-/* The bridge, its address, forwarding and the rules (above).  0, -1 said. */
-static int
-vmnat_lay(void)
-{
-	struct nl_link	l;
-	struct stat	sb;
-	uint8_t		mac[NL_LINK_MAC] = { 0x02, 0x00,
-	    (VMNAT_GW >> 24) & 0xff, (VMNAT_GW >> 16) & 0xff,
-	    (VMNAT_GW >> 8) & 0xff, VMNAT_GW & 0xff };
-	int		rq, rc = -1;
+	size_t		i;
+	int		rq, rc = 0;
 
 	if ((rq = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
 	    NETLINK_ROUTE)) == -1) {
 		warn("rtnetlink");
 		return (-1);
 	}
-	if (nl_link_get(VMNAT_BR, 0, &l) != 0 &&
-	    (nl_link_bridge(rq, VMNAT_BR, mac) != 0 ||
-	    nl_link_get(VMNAT_BR, 0, &l) != 0))
-		warn("%s: not made", VMNAT_BR);
-	else if (stat(VMNAT_SYS, &sb) != 0)
-		warnx("%s: not a bridge", VMNAT_BR);
-	else if (net_if_sysctl("ipv6", VMNAT_BR, "disable_ipv6", "1\n",
-	    1) != 0)
-		warn("%s: IPv6 not off", VMNAT_BR);
+	for (i = 0; i < VM_BRS; i++) {
+		if (nl_link_get(vm_brs[i].name, 0, &l) != 0)
+			continue;
+		if (nl_link_up(rq, l.index, up) != 0) {
+			warn("%s: not %s", vm_brs[i].name, up ? "up" : "down");
+			rc = -1;
+		} else if (!up && say)
+			printf("%s: down till the rules are laid\n",
+			    vm_brs[i].name);
+	}
+	(void)close(rq);
+	(void)fflush(stdout);
+	return (rc);
+}
+
+/*
+ * A lay failed: every bridge down (brs_up), then the run's end
+ * VMNAT_RETRY_S on (runit's again, which lays them and brings them
+ * up).  1.
+ */
+static int
+vmnat_fail(void)
+{
+	(void)brs_up(0, 1);
+	(void)sleep(VMNAT_RETRY_S);
+	return (1);
+}
+
+/*
+ * The bridge b over rq, made when missing, as vmnat_lay says, but up:
+ * its index into *index.  0, or -1 said.
+ */
+static int
+br_lay(int rq, const struct net_nat_br *b, int *index)
+{
+	struct nl_link	l;
+	struct stat	sb;
+	char		sys[PATH_MAX], p[PATH_MAX + 32];
+	uint8_t		mac[NL_LINK_MAC] = { 0x02, 0x00,
+	    (b->gw >> 24) & 0xff, (b->gw >> 16) & 0xff,
+	    (b->gw >> 8) & 0xff, b->gw & 0xff };
+
+	(void)snprintf(sys, sizeof(sys), "/sys/class/net/%s/bridge", b->name);
+	if (nl_link_get(b->name, 0, &l) != 0 &&
+	    (nl_link_bridge(rq, b->name, mac) != 0 ||
+	    nl_link_get(b->name, 0, &l) != 0)) {
+		warn("%s: not made", b->name);
+		return (-1);
+	}
+	if (stat(sys, &sb) != 0) {
+		warnx("%s: not a bridge", b->name);
+		return (-1);
+	}
+	if (net_if_sysctl("ipv6", b->name, "disable_ipv6", "1\n", 1) != 0) {
+		warn("%s: IPv6 not off", b->name);
+		return (-1);
+	}
 	/*
 	 * No MAC learned from a link-local destination's frame (a guest's
 	 * forged source would take another's traffic), and LLDP's sent on
 	 * through prerouting, the pins', not up to the host.
 	 */
-	else if (sys_put(VMNAT_SYS "/no_linklocal_learn", "1") != 0 ||
-	    sys_put(VMNAT_SYS "/group_fwd_mask", VMNAT_FWD_MASK) != 0)
-		warn("%s: link-local learning not off", VMNAT_BR);
+	(void)snprintf(p, sizeof(p), "%s/no_linklocal_learn", sys);
+	if (sys_put(p, "1") != 0) {
+		warn("%s: link-local learning not off", b->name);
+		return (-1);
+	}
+	(void)snprintf(p, sizeof(p), "%s/group_fwd_mask", sys);
+	if (sys_put(p, VMNAT_FWD_MASK) != 0) {
+		warn("%s: group_fwd_mask not " VMNAT_FWD_MASK, b->name);
+		return (-1);
+	}
+	*index = l.index;
+	return (0);
+}
+
+/*
+ * The bridges vmnat made that vm_brs names no more (a box's vmnat0 from
+ * before them, up till the reboot that follows an update): each bridge
+ * whose own MAC is br_lay's mark, 02:00 and an address of VM_BR_BLOCK,
+ * and whose name is none of vm_brs', deleted over rq, else down; its
+ * ports, the guests' taps and veths, off it till they start again.  No
+ * guest is left on a bridge with no pins and no rules.  0, or -1 said.
+ */
+static int
+br_old_gone(int rq)
+{
+	struct dirent	*e;
+	struct nl_link	 l;
+	struct stat	 sb;
+	DIR		*d;
+	char		 sys[PATH_MAX];
+	uint32_t	 a;
+	int		 rc = 0;
+
+	if ((d = opendir("/sys/class/net")) == NULL) {
+		warn("/sys/class/net");
+		return (-1);
+	}
+	while ((e = readdir(d)) != NULL) {
+		(void)snprintf(sys, sizeof(sys), "/sys/class/net/%s/bridge",
+		    e->d_name);
+		if (e->d_name[0] == '.' || vm_br_named(e->d_name) != NULL ||
+		    stat(sys, &sb) != 0 || nl_link_get(e->d_name, 0, &l) != 0)
+			continue;
+		a = (uint32_t)l.own[2] << 24 | (uint32_t)l.own[3] << 16 |
+		    (uint32_t)l.own[4] << 8 | l.own[5];
+		if (l.own[0] != 0x02 || l.own[1] != 0x00 ||
+		    (a & VM_BR_BLOCK_MASK) != VM_BR_BLOCK)
+			continue;
+		if (nl_link_del(rq, l.name) == 0)
+			printf("%s: vmnat's, none of its bridges now: deleted, "
+			    "its guests off it\n", l.name);
+		else if (nl_link_up(rq, l.index, 0) == 0)
+			printf("%s: vmnat's, none of its bridges now: down\n",
+			    l.name);
+		else {
+			warn("%s: vmnat's, none of its bridges now: up still",
+			    l.name);
+			rc = -1;
+		}
+	}
+	(void)closedir(d);
+	(void)fflush(stdout);
+	return (rc);
+}
+
+/*
+ * The bridges vmnat no longer names gone (br_old_gone), then vm_brs,
+ * their addresses, forwarding and the rules (above).  0, -1 said.
+ */
+static int
+vmnat_lay(void)
+{
+	int	idx[VM_BRS], rq, i, rc = -1;
+
+	if ((rq = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
+	    NETLINK_ROUTE)) == -1) {
+		warn("rtnetlink");
+		return (-1);
+	}
+	if (br_old_gone(rq) != 0)
+		goto out;
+	for (i = 0; i < VM_BRS; i++)
+		if (br_lay(rq, &vm_brs[i], &idx[i]) != 0)
+			goto out;
 	/*
-	 * The pins and the rules before the bridge is up, and forwarding
-	 * after them: no frame meets it bare.
+	 * The pins and the rules before a bridge is up, and forwarding
+	 * after them: no frame meets one bare.
 	 */
-	else if (pin_lay() != 0)
-		rc = -1;
-	else if (nl_addr_set(rq, l.index, VMNAT_GW, VMNAT_BITS) != 0)
-		warn("%s: no address", VMNAT_BR);
-	else if (rules_lay() != 0)
-		rc = -1;
-	else if (net_ip_forward(1) != 0)
+	if (pin_lay() != 0)
+		goto out;
+	for (i = 0; i < VM_BRS; i++)
+		if (nl_addr_set(rq, idx[i], vm_brs[i].gw, VM_BR_BITS) != 0) {
+			warn("%s: no address", vm_brs[i].name);
+			goto out;
+		}
+	if (rules_lay() != 0)
+		goto out;
+	if (net_ip_forward(1) != 0) {
 		warn("IPv4 forwarding not on");
-	else if (nl_link_up(rq, l.index, 1) != 0)
-		warn("%s: not up", VMNAT_BR);
-	else
-		rc = 0;
+		goto out;
+	}
+	for (i = 0; i < VM_BRS; i++)
+		if (nl_link_up(rq, idx[i], 1) != 0) {
+			warn("%s: not up", vm_brs[i].name);
+			goto out;
+		}
+	rc = 0;
+out:
 	(void)close(rq);
 	return (rc);
 }
@@ -518,21 +649,34 @@ nft_watch(void)
 }
 
 /*
- * The conntrack entries opened from outside into the subnet while the
- * rules were gone, flushed: the drop holds a new flow only.  0, -1 said.
+ * The conntrack entries opened from outside into each bridge's subnet,
+ * and from a guest bridge's to its LAN (net_nat_ct_flush_lan), while the
+ * rules were gone or before a subnet was the host's, flushed: the drops
+ * hold a new flow only.  0, -1 said.
  */
 static int
 vmnat_ct(void)
 {
-	if (net_nat_ct_flush_in(VMNAT_NET, VMNAT_MASK) >= 0)
-		return (0);
-	warn("%s: flows in not flushed", VMNAT_BR);
-	return (-1);
+	size_t	i;
+
+	for (i = 0; i < VM_BRS; i++) {
+		if (net_nat_ct_flush_in(vm_brs[i].net, vm_brs[i].mask) < 0) {
+			warn("%s: flows in not flushed", vm_brs[i].name);
+			return (-1);
+		}
+		if (vm_brs[i].reach == NET_NAT_BR_GUEST &&
+		    net_nat_ct_flush_lan(vm_brs[i].net, vm_brs[i].mask) < 0) {
+			warn("%s: flows to the LAN not flushed",
+			    vm_brs[i].name);
+			return (-1);
+		}
+	}
+	return (0);
 }
 
 /*
  * After a deletion heard, or events lost: the rules looked for once, and
- * laid again when not all there.  Our own lay's flushes are events too,
+ * laid again when not all there, the bridges down meanwhile.  Our own lay's flushes are events too,
  * and find the rules there.  Said the first time, then at the 2nd, 4th,
  * 8th ... time with the count: Void's nftables on with no conf flushes
  * the ruleset each second, and the log is not to fill.  0; -1 said when
@@ -546,20 +690,20 @@ vmnat_heal(void)
 
 	if ((r = net_nat_bridge_laid(resolv_dns, nfwd)) < 0 ||
 	    (p = pin_laid()) < 0) {
-		warn("%s: rules not read", VMNAT_BR);
+		warn("%s: rules not read", VMNAT_LOG);
 		return (-1);
 	}
 	if (r == 1 && p == 1)
 		return (0);
-	if (rules_lay() != 0 || pin_lay() != 0)
-		return (-1);
-	if (vmnat_ct() != 0)
+	/* Down while the rules are laid again: none crosses a bare one. */
+	if (brs_up(0, 0) != 0 || rules_lay() != 0 || pin_lay() != 0 ||
+	    vmnat_ct() != 0 || brs_up(1, 0) != 0)
 		return (-1);
 	if (++laid == 1)
-		printf("%s: rules flushed, laid again\n", VMNAT_BR);
+		printf("%s: rules flushed, laid again\n", VMNAT_LOG);
 	else if ((laid & (laid - 1)) == 0)
 		printf("%s: rules flushed, laid again: %lu times\n",
-		    VMNAT_BR, laid);
+		    VMNAT_LOG, laid);
 	(void)fflush(stdout);
 	return (0);
 }
@@ -778,7 +922,7 @@ nat_lan_held(const char *user, const char *name, uint32_t a)
 /*
  * q's forwards onto m (VM_FWD_KEY's, none: the key gone): each on a port
  * rec grants, none on a host port a guest of t holds but this record
- * (its VMNAT_BR address self), the box's VM_FWD_MAX at most.  NULL, or
+ * (its forwards' address self), the box's VM_FWD_MAX at most.  NULL, or
  * why.
  */
 static const char *
@@ -815,10 +959,17 @@ nat_fwds(const struct ct_nat_req *q, const struct ct_record *rec,
 	return (NULL);
 }
 
+/* A request's NIC code c's bridge (ct_nat_req_ok's: one of them). */
+static const char *
+nat_br(uint8_t c)
+{
+	return (c == CT_NAT_LAN ? "lan0" : vm_brs[c - CT_NAT_BR].name);
+}
+
 /*
  * The NICs q asks for into m, a record new or as it was (old: m's own
- * net, mac and VMNAT_BR kept when its NICs are q's): the MACs
- * (vm_mac_new) and the VMNAT_BR address (vm_nat_take) from t's pool,
+ * net, mac and bridge addresses kept when its NICs are q's): the MACs
+ * (vm_mac_new) and each bridge's address (vm_br_take) from t's pool,
  * every guest's and record's; lan0 a grant of rec's, dhcp, or a static
  * address no other record of user's holds, the one m had first.  NULL,
  * or why.
@@ -827,7 +978,6 @@ static const char *
 nat_nics_of(const struct ct_nat_req *q, const struct ct_record *rec,
     const char *user, struct vm_text *t, struct vm_map *m)
 {
-	static const char *const	 br[] = { NULL, "lan0", VMNAT_BR };
 	const struct vm_opt		*o;
 	struct ct_lan			 l;
 	char				 mac[VM_MAC_STR], seed[VM_NAME_MAX +
@@ -841,26 +991,28 @@ nat_nics_of(const struct ct_nat_req *q, const struct ct_record *rec,
 	o = vm_map_get(m, "net");
 	same = o != NULL && o->n == nn;
 	for (i = 0; same && i < nn; i++)
-		same = o->v[i] != NULL && strcmp(o->v[i], br[q->nic[i]]) == 0;
+		same = o->v[i] != NULL && strcmp(o->v[i], nat_br(q->nic[i])) ==
+		    0;
 	if ((o = vm_map_get(m, "lan0")) != NULL && o->n == 1 &&
 	    o->v[0] != NULL && ct_lan_parse(o->v[0], &l) == NULL && !l.dhcp)
 		had = l.addr;
 	if (!same) {
 		vm_map_del(m, "net");
 		vm_map_del(m, "mac");
-		vm_map_del(m, VMNAT_BR);
+		vm_br_keys_del(m);
 		(void)snprintf(seed, sizeof(seed), "%s.%s", user, q->name);
 		for (i = 0; i < nn; i++) {
 			if (vm_mac_new(t, seed, mac) != 0)
 				return ("no MAC free");
-			if (vm_map_add(m, "net", br[q->nic[i]]) != 0 ||
+			if (vm_map_add(m, "net", nat_br(q->nic[i])) != 0 ||
 			    vm_map_add(m, "mac", mac) != 0)
 				return ("no memory");
 			vm_map_get(m, "net")->list = 1;
 			vm_map_get(m, "mac")->list = 1;
-			if (q->nic[i] == CT_NAT_VMNAT &&
-			    vm_nat_take(m, t, a, sizeof(a)) != 0)
-				return (VMNAT_BR ": no address free");
+			if (q->nic[i] >= CT_NAT_BR &&
+			    vm_br_take(m, &vm_brs[q->nic[i] - CT_NAT_BR], t, a,
+			    sizeof(a)) != 0)
+				return ("a bridge's address: none free");
 		}
 	}
 	vm_map_del(m, "lan0");
@@ -924,8 +1076,8 @@ nat_lay(const struct ct_nat_req *q, const struct ct_record *rec,
 		rc = *why == NULL ? 1 : -1;
 	} else if (nics && (*why = nat_nics_of(q, rec, user, &t, &m)) != NULL)
 		;
-	else if (q->nfwd > 0 && vm_nat_addr_get(&m, &self) != 1)
-		*why = "a forward: " VMNAT_BR "'s alone";
+	else if (q->nfwd > 0 && vm_fwd_addr_get(&m, &self) != 1)
+		*why = VM_FWD_WHY;
 	else if ((*why = nat_fwds(q, rec, &t, self, &m)) != NULL)
 		;
 	else {
@@ -1217,7 +1369,7 @@ nat_lan_granted(uint32_t a)
 /*
  * lan0: dhcp's lease for user's name, learned (nat_snoop): l, till exp
  * (time(3)'s; 0 l a NAK's, taken away).  Its record lan0: dhcp's and
- * root's grant dhcp still; one on VMNAT_BR's subnet, not lan0's rule
+ * root's grant dhcp still; one in the bridges' block, not lan0's rule
  * (ct_lan_ok), a static address root granted, the host's lan0 address
  * or its gateway refused.  Written root's in CT_NAT_RUN, 0644, its
  * directory the user's to read alone (nat_user_dir).  NULL, or why.
@@ -1250,8 +1402,8 @@ nat_leased(const char *user, const char *name, const struct ct_lan *l,
 	if (l->addr == 0)
 		return (unlink(p) != 0 && errno != ENOENT ? "not taken away" :
 		    NULL);
-	if ((l->addr & VMNAT_MASK) == VMNAT_NET)
-		return ("a lease on " VMNAT_BR "'s subnet");
+	if ((l->addr & VM_BR_BLOCK_MASK) == VM_BR_BLOCK)
+		return ("a lease in the guests' bridges' block");
 	if ((why = ct_lan_ok(l)) != NULL)
 		return (why);
 	if (nat_lan_granted(l->addr))
@@ -1329,13 +1481,13 @@ nat_serve(int fd, uid_t uid)
 		goto refuse;
 	(void)kill(nat_main, SIGHUP);
 	why = q.op == CT_NAT_NICS ? "NICs laid" : "forwards";
-	printf("%s: %s's %s: %s\n", VMNAT_BR, user, q.name, why);
+	printf("%s: %s's %s: %s\n", VMNAT_LOG, user, q.name, why);
 	(void)fflush(stdout);
 	ct_ans_send(fd, 0, 0, NULL);
 	return (0);
 refuse:
 	ct_conf_free(&c);
-	printf("%s: uid %lu refused: %s\n", VMNAT_BR, (unsigned long)uid,
+	printf("%s: uid %lu refused: %s\n", VMNAT_LOG, (unsigned long)uid,
 	    why);
 	(void)fflush(stdout);
 	ct_ans_send(fd, -1, 0, why);
@@ -1393,7 +1545,7 @@ nat_regrant(const char *user, const char *name, const struct ct_record *rec)
 	    user, name);
 	if (cut > 0 && vm_yaml_write(p, &m, head) == 0)
 		printf("%s: %s's %s: %d forward%s no more granted, taken "
-		    "out\n", VMNAT_BR, user, name, cut, cut == 1 ? "" : "s");
+		    "out\n", VMNAT_LOG, user, name, cut, cut == 1 ? "" : "s");
 	if (!nat_lan_ok(&m, rec))
 		nat_keep_gone(user, name);
 	vm_map_free(&m);
@@ -1432,7 +1584,7 @@ nat_prune(void)
 		(void)unlink(p);
 		nat_keep_gone(r[i].user, r[i].name);
 		printf("%s: %s's %s: its container gone, its record removed\n",
-		    VMNAT_BR, r[i].user, r[i].name);
+		    VMNAT_LOG, r[i].user, r[i].name);
 	}
 	free(r);
 	/*
@@ -1746,9 +1898,9 @@ nat_snoop(int fd)
 		if ((why = nat_leased(nat_lans[i].user, nat_lans[i].name, &l,
 		    time(NULL) + (secs == 0 ? 1 : (time_t)secs))) != NULL)
 			printf("%s: lan0: %s's %s: a lease refused: %s\n",
-			    VMNAT_BR, nat_lans[i].user, nat_lans[i].name, why);
+			    VMNAT_LOG, nat_lans[i].user, nat_lans[i].name, why);
 		else
-			printf("%s: lan0: %s's %s: %s\n", VMNAT_BR,
+			printf("%s: lan0: %s's %s: %s\n", VMNAT_LOG,
 			    nat_lans[i].user, nat_lans[i].name, type == 5 ?
 			    "leased" : "its lease taken back");
 		(void)fflush(stdout);
@@ -1758,8 +1910,10 @@ nat_snoop(int fd)
 }
 
 /*
- * rtnetlink's link group joined: its fd, nonblocking, or -1 said.
- * Joined before the first sweep, so no MAC set after it goes unheard.
+ * rtnetlink's link group and IPv4 address group joined: its fd,
+ * nonblocking, or -1 said.  Joined before the first lay and sweep, so no
+ * MAC set and no subnet of the host's after them goes unheard: with none,
+ * vmnat does not run (a guest bridge's LAN would stay the old one).
  */
 static int
 link_watch(void)
@@ -1769,7 +1923,7 @@ link_watch(void)
 
 	memset(&sa, 0, sizeof(sa));
 	sa.nl_family = AF_NETLINK;
-	sa.nl_groups = RTMGRP_LINK;
+	sa.nl_groups = RTMGRP_LINK | RTMGRP_IPV4_IFADDR;
 	if ((fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK,
 	    NETLINK_ROUTE)) == -1 || bind(fd, (struct sockaddr *)&sa,
 	    sizeof(sa)) != 0) {
@@ -1817,30 +1971,47 @@ tap_sweep_br(int rq, const char *br)
 }
 
 /*
- * The link group's messages on ev read and dropped (a lost one, ENOBUFS,
- * the same), then both bridges swept (tap_sweep_br).  Exits on a socket
- * closed or broken.
+ * The groups' messages on ev (link_watch's) read and dropped.  1 when
+ * one was an IPv4 address's, or some were lost (ENOBUFS): the host's
+ * subnets, a guest bridge's LAN, may have changed; else 0.  Exits on a
+ * socket closed or broken.
  */
-static void
-tap_sweep(int ev)
+static int
+link_read(int ev)
 {
-	static uint8_t	buf[32768];
-	ssize_t		n;
-	int		rq;
+	static uint8_t	 buf[32768];
+	struct nlmsghdr	*h;
+	ssize_t		 n;
+	int		 len, addr = 0;
 
-	if (ev >= 0) {
-		while ((n = recv(ev, buf, sizeof(buf), MSG_DONTWAIT)) > 0)
-			continue;
-		if (n == 0 || (n == -1 && errno != EAGAIN && errno != EINTR &&
-		    errno != ENOBUFS))
-			err(1, "rtnetlink's links");
+	while ((n = recv(ev, buf, sizeof(buf), MSG_DONTWAIT)) > 0) {
+		len = (int)n;
+		for (h = (struct nlmsghdr *)buf; NLMSG_OK(h, len);
+		    h = NLMSG_NEXT(h, len))
+			addr |= h->nlmsg_type == RTM_NEWADDR ||
+			    h->nlmsg_type == RTM_DELADDR;
 	}
+	if (n == -1 && errno == ENOBUFS)
+		addr = 1;
+	else if (n == 0 || (n == -1 && errno != EAGAIN && errno != EINTR))
+		err(1, "rtnetlink's links");
+	return (addr);
+}
+
+/* Every bridge's VMs' taps swept (tap_sweep_br): vm_brs' and lan0. */
+static void
+tap_sweep(void)
+{
+	size_t	i;
+	int	rq;
+
 	if ((rq = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC,
 	    NETLINK_ROUTE)) == -1) {
 		warn("rtnetlink");
 		return;
 	}
-	tap_sweep_br(rq, VMNAT_BR);
+	for (i = 0; i < VM_BRS; i++)
+		tap_sweep_br(rq, vm_brs[i].name);
 	tap_sweep_br(rq, "lan0");
 	(void)close(rq);
 }
@@ -1913,15 +2084,14 @@ fwd_lay(void)
 	lay_due = 0;
 	lay_last = sv_now_ms();
 	fwd_read();
-	if (net_nat_bridge_fwd(VMNAT_BR, VMNAT_NET, VMNAT_MASK, fwd,
-	    nfwd) != 0) {
-		warn("%s: forwards not laid", VMNAT_BR);
+	if (net_nat_bridge_fwd(vm_brs, VM_BRS, fwd, nfwd) != 0) {
+		warn("%s: forwards not laid", VMNAT_LOG);
 		return (-1);
 	}
 	if (pin_lay() != 0 || fwd_ct() != 0)
 		return (-1);
 	/* Said once in force: a waiter's frames meet the new pins. */
-	printf("%s: laid\n", VMNAT_BR);
+	printf("%s: laid\n", VMNAT_LOG);
 	(void)fflush(stdout);
 	return (0);
 }
@@ -1935,7 +2105,8 @@ cmd_vmnat(int argc, char **argv)
 	long long	 now, due;
 	const char	*e = NULL;
 	long		 rfd = -1;
-	int		 fd, hup, lfd, sfd = -1, ev, shut[6];
+	size_t		 i;
+	int		 fd, hup, lfd, sfd = -1, ev, addr, shut[6];
 
 	/* --ready-fd N: one byte there once the bridge is laid, then shut. */
 	if (argc == 3 && strcmp(argv[1], "--ready-fd") == 0) {
@@ -1967,15 +2138,17 @@ cmd_vmnat(int argc, char **argv)
 		nat_ct_gid = pw->pw_gid;
 	}
 	fwd_read();
-	if ((fd = nft_watch()) < 0 || vmnat_lay() != 0 || vmnat_ct() != 0 ||
-	    fwd_ct() != 0)
+	if ((ev = link_watch()) < 0 || (fd = nft_watch()) < 0 ||
+	    vmnat_lay() != 0 || vmnat_ct() != 0 || fwd_ct() != 0)
 		return (vmnat_fail());
-	/* None: a tap's MAC set goes unheard; the pins' way out holds. */
-	ev = link_watch();
-	tap_sweep(-1);
-	printf("%s: %u.%u.%u.%u/%d, NAT\n", VMNAT_BR, VMNAT_GW >> 24,
-	    (VMNAT_GW >> 16) & 0xff, (VMNAT_GW >> 8) & 0xff, VMNAT_GW & 0xff,
-	    VMNAT_BITS);
+	tap_sweep();
+	for (i = 0; i < VM_BRS; i++)
+		printf("%s: %u.%u.%u.%u/%d, %s\n", vm_brs[i].name,
+		    vm_brs[i].gw >> 24, (vm_brs[i].gw >> 16) & 0xff,
+		    (vm_brs[i].gw >> 8) & 0xff, vm_brs[i].gw & 0xff, VM_BR_BITS,
+		    vm_brs[i].reach == NET_NAT_BR_FULL ? "internet and LAN" :
+		    vm_brs[i].reach == NET_NAT_BR_GUEST ? "internet, no LAN" :
+		    "host alone");
 	if (rfd >= 0) {
 		(void)write((int)rfd, "", 1);
 		(void)close((int)rfd);
@@ -1983,7 +2156,7 @@ cmd_vmnat(int argc, char **argv)
 	resolv_say();
 	/* A user's containers' socket; none, said: root's guests alone. */
 	if ((lfd = ct_helper_listen(CT_NAT_SOCK)) >= 0)
-		printf("%s: a user's NICs on %s\n", VMNAT_BR, CT_NAT_SOCK);
+		printf("%s: a user's NICs on %s\n", VMNAT_LOG, CT_NAT_SOCK);
 	(void)fflush(stdout);
 	nat_snoop_follow(&sfd);
 	shut[0] = fd;
@@ -2031,8 +2204,18 @@ cmd_vmnat(int argc, char **argv)
 			nat_take(lfd, shut, 6);
 		if (pfd[4].revents != 0)
 			nat_snoop(sfd);
-		if (pfd[5].revents != 0)
-			tap_sweep(ev);
+		/* A subnet of the host's new or gone: a guest bridge's LAN. */
+		if (pfd[5].revents != 0) {
+			addr = link_read(ev);
+			tap_sweep();
+			if (addr) {
+				if (rules_lay() != 0 || vmnat_ct() != 0)
+					return (vmnat_fail());
+				printf("%s: the host's subnets changed: rules "
+				    "laid\n", VMNAT_LOG);
+				(void)fflush(stdout);
+			}
+		}
 		if (lease_due != 0 && sv_now_ms() >= lease_due &&
 		    lay_due == 0)
 			lay_due = sv_now_ms();

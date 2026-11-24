@@ -19,9 +19,9 @@
  * PID 1 decides; net_nat_dns writes the decision into the kernel.  The
  * operator's net_dns first, else the lease's first DNS server that one check
  * accepts, else none.  A dom0 that holds the lease decides the same for its
- * nat clients; a byol monitor, and swmtool vmnat for vmnat0's guests, take
- * the host's resolver file's servers as the lease's (net_dns_host).  No DNS
- * is parsed here or anywhere in the net VM.
+ * nat clients; a byol monitor, and swmtool vmnat for its bridges' guests,
+ * take the host's resolver file's servers as the lease's (net_dns_host).
+ * No DNS is parsed here or anywhere in the net VM.
  */
 
 #ifndef _NET_DNS_H_
@@ -134,8 +134,8 @@ int	net_dns_host_watch(const char *link, char *dir, size_t dlen,
 
 /*
  * The host's /etc/resolv.conf watched by inotify, a byol monitor's for
- * its nat clients and swmtool vmnat's for vmnat0's guests: /etc, and the
- * directory its link's text names (net_dns_host_watch) -- its nearest
+ * its nat clients and swmtool vmnat's for its bridges' guests: /etc, and
+ * the directory its link's text names (net_dns_host_watch) -- its nearest
  * ancestor while it is not made, for the name below, so each directory
  * made down the path is heard -- so a file written in place, one
  * replaced by rename and a link turned to another target are all heard.
@@ -171,9 +171,9 @@ int	net_dns_hostw_event(struct net_dns_hostw *w);
 /*
  * The host's resolver now (host order): the first server of /etc/
  * resolv.conf net_dns_pick takes (net_dns_host), one in net/mask (host
- * order; mask 0: none) skipped -- vmnat0's subnet, whose replies never
- * pass its DNAT back.  0 when none: *refused the first refused (0:
- * none), why what else, for the log ("" none).
+ * order; mask 0: none) skipped -- the guests' bridges' block, whose
+ * replies never pass its DNAT back.  0 when none: *refused the first
+ * refused (0: none), why what else, for the log ("" none).
  */
 uint32_t	net_dns_host_pick(uint32_t net, uint32_t mask,
 		    uint32_t *refused, char *why, size_t len);

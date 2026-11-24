@@ -31,8 +31,11 @@
 #   new id    host keys and machine-id made again
 #   bad       each field not well formed: skipped, said, nothing changed
 #   system    a system user's name: no keys laid, no password
-#   nat       the NIC on vmnat0: a static profile by its MAC, 0600; a
-#             bad MAC said, nothing laid; none in the seed, gone
+#   nat       a NIC on a bridge (vmfull0): a static profile by its MAC,
+#             0600, an image before's swmseed-vmnat0 gone; a bad MAC
+#             said, nothing laid; a second, nat1, with no gateway (a
+#             vmisolated0 NIC): its address, never the default route;
+#             none in the seed, gone
 #   no seed   nothing done, exit 0; grow skipped in a sandbox
 #
 # usage: sh test_vm_seed_fedora.sh <swmseed.sh>
@@ -42,7 +45,7 @@ set -u
 
 SEED_SH="${1:?usage: test_vm_seed_fedora.sh <swmseed.sh>}"
 . "$(dirname "$0")/tally.sh"
-PLAN=26
+PLAN=27
 
 command -v ssh-keygen >/dev/null || skip "no ssh-keygen"
 W=$(mktemp -d "${TMPDIR:-/tmp}/test_vm_seed_fedora.XXXXXX") || skip "mktemp"
@@ -247,8 +250,10 @@ said "user bin: a system user" && [ ! -e "$R/bin/.ssh" ] &&
     ! grep -q '^chpasswd' "$LOG" &&
     pass "system: no keys, no password" || fail "system"
 
-# nat: the NIC on vmnat0, its own profile by its MAC; none, gone
-NMC=$R/etc/NetworkManager/system-connections/swmseed-vmnat0.nmconnection
+# nat: a NIC on a bridge, its own profile by its MAC; none, gone
+NMD=$R/etc/NetworkManager/system-connections
+NMC=$NMD/swmseed-nat.nmconnection
+mkdir -p "$NMD" && : > "$NMD/swmseed-vmnat0.nmconnection"
 seed nat_mac 52:54:00:aa:bb:cc nat_addr 10.83.87.5/24 nat_gw 10.83.87.1 \
     nat_dns 192.168.1.1
 run
@@ -258,15 +263,27 @@ run
     grep -qx 'address1=10.83.87.5/24,10.83.87.1' "$NMC" &&
     grep -qx 'dns=192.168.1.1;' "$NMC" && grep -qx 'method=disabled' "$NMC" &&
     grep -qx 'route-metric=200' "$NMC" && ! grep -q nat "$W/err" &&
-    pass "nat: a static profile by MAC, 0600, its gateway and resolver" ||
+    [ ! -e "$NMD/swmseed-vmnat0.nmconnection" ] &&
+    pass "nat: a static profile by MAC, 0600, gateway, resolver; vmnat0's gone" ||
     fail "nat: profile" "$(cat "$NMC" "$W/err")"
 seed nat_mac 52:54:00:aa:bb nat_addr 10.83.87.5/24 nat_gw 10.83.87.1
 run
 said "nat: not well formed" && grep -q 52:54:00:aa:bb:cc "$NMC" &&
     pass "nat: a short MAC said, the profile kept" || fail "nat: bad MAC"
+seed nat_mac 52:54:00:aa:bb:cc nat_addr 10.83.86.5/24 nat_gw 10.83.86.1 \
+    nat_dns 10.83.86.1 nat1_mac 52:54:00:aa:bb:cd nat1_addr 10.83.85.5/24
+run
+[ "$RC" = 0 ] && grep -qx 'address1=10.83.86.5/24,10.83.86.1' "$NMC" &&
+    grep -qx 'mac-address=52:54:00:aa:bb:cd' "$NMD/swmseed-nat1.nmconnection" &&
+    grep -qx 'address1=10.83.85.5/24' "$NMD/swmseed-nat1.nmconnection" &&
+    grep -qx 'never-default=true' "$NMD/swmseed-nat1.nmconnection" &&
+    ! grep -q '^dns=' "$NMD/swmseed-nat1.nmconnection" &&
+    pass "nat: a second NIC with no gateway, its address, no route" ||
+    fail "nat: two NICs" "$(cat "$NMD/swmseed-nat1.nmconnection" "$W/err")"
 seed hostname h2
 run
-[ ! -e "$NMC" ] && pass "nat: none in the seed, the profile gone" ||
+[ ! -e "$NMC" ] && [ ! -e "$NMD/swmseed-nat1.nmconnection" ] &&
+    pass "nat: none in the seed, the profiles gone" ||
     fail "nat: profile kept"
 
 # no seed

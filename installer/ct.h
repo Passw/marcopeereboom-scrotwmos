@@ -175,19 +175,19 @@ const char	*ct_place_req_ok(const struct ct_place_req *q);
 enum ct_net {
 	CT_NET_NONE = 0,	/* its own namespace: a loopback alone */
 	CT_NET_HOST,		/* the host's */
-	CT_NET_BRIDGE		/* its own, NICs on lan0, VMNAT_BR or both */
+	CT_NET_BRIDGE		/* its own, NICs on lan0 and vm_brs' */
 };
 
 /*
  * A container's NICs on bridges, as a VM's (vm create -n): lan0's first,
- * eth0, then VMNAT_BR's.  Each a veth pair: the host end CT_VETH_PREFIX,
- * the MAC's last three bytes, the NIC's number (swmc1a2b3c0), a port of
- * the bridge; its peer, named so (swmc1a2b3cp0) until it is moved into
- * the container's net namespace as eth<n>, its MAC the YAML's.  The
- * byol dhcpcd's deny list has the prefix: no lease from a guest's DHCP
- * server for the box.
+ * eth0, then vm_brs' in their order.  Each a veth pair: the host end
+ * CT_VETH_PREFIX, the MAC's last three bytes, the NIC's number
+ * (swmc1a2b3c0), a port of the bridge; its peer, named so (swmc1a2b3cp0)
+ * until it is moved into the container's net namespace as eth<n>, its MAC
+ * the YAML's.  The byol dhcpcd's deny list has the prefix: no lease from a
+ * guest's DHCP server for the box.
  */
-#define CT_NICS_MAX	2
+#define CT_NICS_MAX	(1 + VM_BRS)
 #define CT_VETH_PREFIX	"swmc"
 /* A NIC's host end's name: the prefix, its MAC's last three bytes, its index. */
 #define CT_VETH_HOST	CT_VETH_PREFIX "%02x%02x%02x%d"
@@ -198,7 +198,7 @@ enum ct_net {
 #define CT_VETH_USER	"swmu"
 #define CT_VETH_UHOST	CT_VETH_USER "%02x%02x%02x%d"
 struct ct_nic {
-	char	br[8];				/* lan0 or VMNAT_BR */
+	char	br[16];				/* lan0 or vm_brs' */
 	uint8_t	mac[VM_MAC_LEN];
 	int	user;				/* a user's: CT_VETH_USER */
 };
@@ -219,7 +219,7 @@ enum ct_nat_op {
 	CT_NAT_NICS = 1,
 	CT_NAT_PORTS
 };
-enum ct_nat_br { CT_NAT_NONE, CT_NAT_LAN, CT_NAT_VMNAT };
+enum ct_nat_br { CT_NAT_NONE, CT_NAT_LAN, CT_NAT_BR };	/* + vm_brs' index */
 struct ct_nat_fwd {
 	uint8_t		proto;			/* IPPROTO_TCP, _UDP */
 	uint8_t		pad;
@@ -244,10 +244,10 @@ const char	*ct_nat_req_ok(const struct ct_nat_req *q);
  * 0711, a directory each user, <user>/ (root's, 0750, the user's own
  * group's to read: their ct list -v; vmnat.c nat_user_dir), a YAML each
  * container with NICs, <name>.yaml, ct's network keys (net, mac,
- * VMNAT_BR, lan0, forward) as root's YAMLs have them: vm_text_read's
- * third place, so root's pools and a user's are one.  A lease of lan0:
- * dhcp's, CT_NAT_RUN/<user>/<name>.lease, "addr/bits", its directory
- * as CT_NAT_DIR's: gone at a boot.  The keepers' cgroups
+ * a bridge's of vm_brs, lan0, forward) as root's YAMLs have them:
+ * vm_text_read's third place, so root's pools and a user's are one.  A
+ * lease of lan0: dhcp's, CT_NAT_RUN/<user>/<name>.lease, "addr/bits", its
+ * directory as CT_NAT_DIR's: gone at a boot.  The keepers' cgroups
  * CT_NAT_KEEP_CG/<user>.<name>/, root's.
  */
 #define CT_NAT_DIR	"/var/lib/scrotwmos/ct-users-net"
@@ -305,7 +305,8 @@ enum { CT_DEV_CONSOLE, CT_DEV_PTS, CT_DEV_SHM, CT_DEV_MQUEUE };	/* its index */
 
 /*
  * l's address and gateway as lan0 takes them: on one subnet, neither
- * its network nor its broadcast, not each other, never vmnat0's subnet.
+ * its network nor its broadcast, not each other, never the bridges'
+ * block (VM_BR_BLOCK).
  * A static address's (ct_lan_parse) and a lease's (lan0: dhcp's keeper).
  * NULL, or why.
  */
@@ -332,7 +333,7 @@ struct ct_bind {
  *	pids: 4096
  *	net: none
  *	mac: 52:54:00:1a:2b:3c
- *	vmnat0: 10.83.87.5
+ *	vmfull0: 10.83.87.5
  *	lan0: 192.168.1.50/24 via 192.168.1.1 dns 192.168.1.1
  *	bind:
  *	  - /srv/data:/data
@@ -340,10 +341,11 @@ struct ct_bind {
  *
  * init's words split at blanks, or a list, a word an item; its first
  * absolute.  memory, cpus and pids are the cgroup's memory.max, cpu.max
- * and pids.max; none of them: no limit.  net none, host, lan0, vmnat0,
- * or a list of lan0 and vmnat0, lan0 first: the NICs, a mac each, in
- * their order (create's, a VM's pool); with vmnat0, its address there
- * (vmnat0, the VMs' key); with lan0, its address, gateway and resolver
+ * and pids.max; none of them: no limit.  net none, host, lan0, vmfull0,
+ * vmguest0, vmisolated0, or a list of them, lan0 first, the bridges in
+ * that order: the NICs, a mac each, in their order (create's, a VM's
+ * pool); with a bridge of vm_brs, its address there (its name's key,
+ * the VMs'); with lan0, its address, gateway and resolver
  * (lan0, struct ct_lan).  The host sets both before init: no container
  * keeps CAP_NET_ADMIN.  bind a host path, absolute, and a path in the
  * root, absolute, no "..", then :ro for read-only.
@@ -357,7 +359,7 @@ struct ct_conf {
 	struct ct_nic	 nic[CT_NICS_MAX];
 	size_t		 nnic;
 	size_t		 nmac;			/* mac's values, parsed */
-	uint32_t	 nat;			/* VMNAT_BR's, host order; 0 */
+	uint32_t	 nat[VM_BRS];		/* vm_brs', host order; 0 */
 	struct ct_lan	 lan;		/* lan0's; addr 0 none */
 	struct ct_bind	 bind[CT_BINDS_MAX];
 	size_t		 nbind;
@@ -688,7 +690,7 @@ extern struct sv_kind	ct_kind;
  * The images and the containers made of them (ct_image.c).  create:
  * name from image, its size's limits, net (CT_NET_*), with a bridge's
  * its NICs (VM_NIC_* bits: 0, lan0 when lan is given and the box has
- * it, else VMNAT_BR), lan0's address lan (NULL: none, and no NIC on
+ * it, else vmfull0), lan0's address lan (NULL: none, and no NIC on
  * lan0; one another container holds refused), its disk limit disk (0:
  * its size's), its password asked (ask) or new; clone: src stopped, a
  * copy with a range, seed, password and NICs of its own, refused for a

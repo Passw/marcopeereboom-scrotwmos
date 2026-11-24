@@ -23,7 +23,7 @@
 # and the line it lacks said, to add by hand), a deleted one stays
 # deleted, a record of an update cut between its writes (two hashes for
 # a file) takes either, and sudoers' wheel is 0440 whatever wrote it.
-# dhcpcd's conf, sourced with no lan0: never on the taps, vmnat0 or the
+# dhcpcd's conf, sourced with no lan0: never on the taps, the guests' bridges or the
 # session links.  A line of a key the release took away (byol) removed,
 # an edited file's too, said, a continued line whole.  The kernel's
 # command line: rootflags=prjquota added once, said, to a rootflags
@@ -99,9 +99,9 @@ grep -qx "OPTS='-M -q -A --nodelay'" "$R/etc/sv/dhcpcd/conf" 2>/dev/null &&
     fail "no dhcpcd flags on an update"
 _o=$(cd "$R/etc/sv/dhcpcd" && OPTS= && . ./conf 2> /dev/null &&
     printf '%s' "$OPTS")
-_w='-M -q -A --nodelay -Z swmq*,tap*,swmc*,swmu*,vmnat0,swmt*,swmv*'
+_w='-M -q -A --nodelay -Z swmq*,tap*,swmc*,swmu*,vmfull0,vmguest0,vmisolated0,swmt*,swmv*'
 [ "$_o" = "$_w" ] &&
-    pass "dhcpcd with no lan0: never on taps, vmnat0, swmt or swmv" ||
+    pass "dhcpcd with no lan0: never on taps, the guests' bridges, swmt or swmv" ||
     fail "dhcpcd with no lan0: '$_o'"
 L=/var/log/swm-wl.log
 grep -qxF "[ -s $L ] && mv -f $L $L.0" "$R/etc/sv/swm-wl/run" &&

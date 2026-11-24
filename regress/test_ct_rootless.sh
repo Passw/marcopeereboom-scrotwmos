@@ -480,11 +480,11 @@ if [ "${2:-}" = inner ]; then
 	grep -q '^r1 ' "$W/ulist.out" && res ULISTR1 "seen"
 	# A bridge asks: the YAML names no MAC or address; one edited to
 	# name its MAC refused at the start.
-	as "$U" "$SWMTOOL" ct create z1 img-1 tiny -n vmnat0 \
+	as "$U" "$SWMTOOL" ct create z1 img-1 tiny -n vmfull0 \
 	    > "$W/ubr.out" 2>&1
 	res UBRIDGE "$?"
-	res ZYAML "$(grep -cE '^(mac|vmnat0):' "$CU/ctu/ct/z1.yaml" 2>&1)"
-	as "$U" sh -c "printf 'mac: 52:54:00:00:00:09\nvmnat0: 10.83.87.9\n' \
+	res ZYAML "$(grep -cE '^(mac|vmfull0):' "$CU/ctu/ct/z1.yaml" 2>&1)"
+	as "$U" sh -c "printf 'mac: 52:54:00:00:00:09\nvmfull0: 10.83.87.9\n' \
 	    >> $CU/ctu/ct/z1.yaml"
 	as "$U" "$SWMTOOL" ct start z1 > "$W/zmac.out" 2>&1
 	res ZMAC "$?"
@@ -500,7 +500,7 @@ if [ "${2:-}" = inner ]; then
 	res URM "$? $( [ -e "$CU/ctu/roots/u2" ] && echo left)"
 	res URMRET "$(spent "${S2:-x}")"
 
-	# net: vmnat's socket, this namespace's lan0 and vmnat0.
+	# net: vmnat's socket, this namespace's lan0 and vmfull0.
 	ip link add lan0 type bridge && ip addr add 192.0.2.1/24 dev lan0 &&
 	    ip addr add 10.9.0.1/24 dev lan0 && ip link set lan0 up ||
 	    res LAN0 "no"
@@ -511,7 +511,7 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" vmnat > "$W/vmnat.out" 2>&1 &
 	_vn=$!
 	until_ok 20 test -S /run/ct-nat.sock || res NATSOCK "none"
-	as "$U" "$SWMTOOL" ct create n1 img-1 tiny -n both > "$W/n1.out" 2>&1
+	as "$U" "$SWMTOOL" ct create n1 img-1 tiny -n lan0,vmfull0 > "$W/n1.out" 2>&1
 	res N1CREATE "$?"
 	as "$U" "$SWMTOOL" ct port n1 add tcp:18080:80 > "$W/n1p.out" 2>&1
 	res N1PORT "$?"
@@ -554,13 +554,13 @@ if [ "${2:-}" = inner ]; then
 	res N1NOGROUP "$(nat_dir_after '0 700')"
 	cp "$W/group.keep" /etc/group
 	res N1BACK2 "$(nat_dir_after "$U 750")"
-	res N1KEYS "$(sed -n 's/^\(vmnat0\|lan0\): //p; s/^  - tcp/tcp/p' \
+	res N1KEYS "$(sed -n 's/^\(vmfull0\|lan0\): //p; s/^  - tcp/tcp/p' \
 	    "$_nr/ctu/n1.yaml" 2>&1 | tr -d '"')"
 	res N1NICS "$(as "$U" "$SWMTOOL" ct exec n1 ls /sys/class/net 2>&1)"
 	res N1ADDR "$(as "$U" "$SWMTOOL" ct exec n1 cat /proc/net/fib_trie \
 	    2>&1 | grep -cE '192\.0\.2\.50|10\.83\.87\.')"
 	_lp=$(ip -o link show master lan0 | grep -c ' swmu')
-	_np=$(ip -o link show master vmnat0 | grep -c ' swmu')
+	_np=$(ip -o link show master vmfull0 | grep -c ' swmu')
 	res N1PORTS "$_lp $_np"
 	sleep 2
 	res N1LAID "$(grep -E 'forward|pinned' "$W/vmnat.out" | tail -2)"
@@ -1120,7 +1120,7 @@ if [ "${UBRIDGE:-}" = 0 ] && [ "${ZYAML:-}" = 0 ] &&
 	    "bind and --temp refused"
 else
 	cat "$W/ubr.out" "$W/zmac.out" "$W/udev.out" "$W/utemp.out"
-	fail "apart: bridge ${UBRIDGE:-?} (mac/vmnat0 ${ZYAML:-?}), named" \
+	fail "apart: bridge ${UBRIDGE:-?} (mac/vmfull0 ${ZYAML:-?}), named" \
 	    "MAC ${ZMAC:-?}, dev ${UDEV:-?}, temp ${UTEMP:-?}"
 fi
 if [ "${URM:-}" = "0 " ] &&

@@ -33,7 +33,7 @@
 #	       disk nor its seed; a VM from before them (no line, its files
 #	       the vm user's): a clone takes them for it first
 #   net        no lan0: user net; lan0: bridge,br=lan0
-#   nat        -n vmnat0 with no bridge refused; -n vmnat0, -n both: the
+#   nat        -n vmfull0 with no bridge refused; -n vmfull0, -n lan0,vmfull0: the
 #	       NICs, lan0's first, the address picked past the highest,
 #	       seeded (nat_mac, nat_addr, nat_gw); a clone's a new one; an
 #	       image with no seed key refused; the lock held, a create
@@ -80,7 +80,7 @@ VMUID=64124
 AUID=64125
 
 . "$(dirname "$0")/tally.sh"
-PLAN=69
+PLAN=71
 
 # t <what> <shell test>: one assert.
 t() {
@@ -246,6 +246,46 @@ if [ "${2:-}" = inner ]; then
 	kill "$HOLD"
 	wait "$HOLD" 2> /dev/null
 
+	# held: one proof, root's and a user's (m1's uid): supervise/ok as
+	# sv_supervise_open leaves it, 0602, and a reader on it, runsv's.
+	# Held: up to both.  Its reader gone, the status left (a runsv
+	# gone, a boot since): down to both.  The user's own process named
+	# "runsv vm-s1" in /proc, the status naming its child: down still;
+	# the user opens ok to write, never to read.
+	chmod 0602 /etc/sv/vm-s1/supervise/ok
+	sleep 300 <> /etc/sv/vm-s1/supervise/ok &
+	HOLD=$!
+	asm1() {
+		setpriv --reuid="$M1" --regid="$M1" --clear-groups "$@"
+	}
+	"$SWMTOOL" vm list > "$W/hr.out" 2>&1
+	asm1 "$SWMTOOL" vm list > "$W/hu.out" 2>&1
+	kill "$HOLD"
+	wait "$HOLD" 2> /dev/null
+	"$SWMTOOL" vm list > "$W/sr.out" 2>&1
+	asm1 "$SWMTOOL" vm list > "$W/su.out" 2>&1
+	t "held: up to root and a user while runsv's reader holds ok; its status left, down to both" '[ "$(list_col "$W/hr.out" s1 state)" = up ] && [ "$(list_col "$W/hu.out" s1 state)" = up ] && [ "$(list_col "$W/sr.out" s1 state)" = down ] && [ "$(list_col "$W/su.out" s1 state)" = down ]'
+	mkdir -p "$W/fake" && printf 'sleep 300 &\necho $! > kid\nwait\n' \
+	    > "$W/fake/vm-s1" && chmod -R a+rwX "$W/fake"
+	(cd "$W/fake" && asm1 bash -c 'exec -a runsv bash vm-s1') &
+	FAKE=$!
+	_i=0
+	while [ ! -s "$W/fake/kid" ] && [ $_i -lt 50 ]; do
+		sleep 0.1
+		_i=$((_i + 1))
+	done
+	KID=$(cat "$W/fake/kid" 2> /dev/null)
+	_p=$(printf '\\%03o\\%03o\\%03o\\%03o' $((KID & 255)) \
+	    $((KID >> 8 & 255)) $((KID >> 16 & 255)) $((KID >> 24 & 255)))
+	printf "\000\000\000\000\000\000\000\000\000\000\000\000$_p\000\000\000\001" \
+	    > /etc/sv/vm-s1/supervise/status
+	asm1 "$SWMTOOL" vm list > "$W/fu.out" 2>&1
+	t "held: a user's process named runsv vm-s1, its child the status's pid: down still; ok not the user's to read" '[ -n "$KID" ] && [ "$(tr "\\000" " " < /proc/$(ps -o ppid= -p "$KID" | tr -d " ")/cmdline)" = "runsv vm-s1 " ] && [ "$(list_col "$W/fu.out" s1 state)" = down ] && ! asm1 sh -c "exec 3< /etc/sv/vm-s1/supervise/ok" 2> /dev/null'
+	kill "$KID" "$FAKE" 2> /dev/null
+	wait "$FAKE" 2> /dev/null
+	printf '\000\000\000\000\000\000\000\000\000\000\000\000\001\000\000\000\000\000\000\001' \
+	    > /etc/sv/vm-s1/supervise/status
+
 	# clone
 	"$SWMTOOL" vm clone s1 s2 > "$W/s2.out" 2>&1; RC=$?
 	t "clone: one status line" '[ $RC = 0 ] && [ "$(wc -l < "$W/s2.out")" = 1 ] && grep -q "^s2: cloned, s1, 52:54:00:" "$W/s2.out"'
@@ -254,45 +294,45 @@ if [ "${2:-}" = inner ]; then
 	t "clone: the rest as src's" '[ "$(opt s2 m)" = 1G ] && [ "$(opt s2 update)" = boot ] && [ "$(opt s2 device | head -1)" = virtio-rng-pci ]'
 	"$SWMTOOL" vm list -v > "$W/lv.out" 2>&1; RC=$?
 	"$SWMTOOL" vm list > "$W/l.out" 2>&1
-	t "list -v: the image each was made over, a clone its src's; list alone none" '[ $RC = 0 ] && head -1 "$W/lv.out" | grep -q " ip  *vmnat0  *stop  *forward  *image$" && [ "$(list_col "$W/lv.out" s1 image)" = base-1 ] && [ "$(list_col "$W/lv.out" s2 image)" = base-1 ] && [ "$(list_col "$W/lv.out" m1 image)" = base-2 ] && head -1 "$W/l.out" | grep -q " ip$" && ! grep -q base- "$W/l.out"'
+	t "list -v: the image each was made over, a clone its src's; list alone none" '[ $RC = 0 ] && head -1 "$W/lv.out" | grep -q " ip  *vmfull0  *stop  *forward  *image$" && [ "$(list_col "$W/lv.out" s1 image)" = base-1 ] && [ "$(list_col "$W/lv.out" s2 image)" = base-1 ] && [ "$(list_col "$W/lv.out" m1 image)" = base-2 ] && head -1 "$W/l.out" | grep -q " ip$" && ! grep -q base- "$W/l.out"'
 
-	# nat: -n vmnat0, -n both; the address picked and seeded; a clone's
+	# nat: -n vmfull0, -n lan0,vmfull0; the address picked and seeded; a clone's
 	# a new one
-	"$SWMTOOL" vm create n1 base-2 small -n vmnat0 > "$W/n1.out" 2>&1; RC=$?
-	t "nat: no vmnat0 bridge, refused; nothing left" '[ $RC = 1 ] && grep -q "vmnat0: no bridge" "$W/n1.out" && [ -z "$(ls $VD | grep "^n1\.")" ]'
-	ip link add vmnat0 type bridge
+	"$SWMTOOL" vm create n1 base-2 small -n vmfull0 > "$W/n1.out" 2>&1; RC=$?
+	t "nat: no vmfull0 bridge, refused; nothing left" '[ $RC = 1 ] && grep -q "vmfull0: no bridge" "$W/n1.out" && [ -z "$(ls $VD | grep "^n1\.")" ]'
+	ip link add vmfull0 type bridge
 	ip link add lan0 type bridge
-	# vmnat's control a FIFO: create and clone on vmnat0 send its HUP.
+	# vmnat's control a FIFO: create and clone on vmfull0 send its HUP.
 	mkdir -p /var/service/vmnat/supervise &&
 	    mkfifo /var/service/vmnat/supervise/control
 	timeout 20 head -c 1 /var/service/vmnat/supervise/control > "$W/hup1" &
 	_hp=$!
 	sleep 0.2
-	"$SWMTOOL" vm create n1 base-2 small -n vmnat0 > "$W/n1.out" 2>&1; RC=$?
+	"$SWMTOOL" vm create n1 base-2 small -n vmfull0 > "$W/n1.out" 2>&1; RC=$?
 	wait "$_hp"
-	t "nat: create on vmnat0 sends vmnat its HUP" '[ "$(cat "$W/hup1")" = h ]'
-	t "nat: -n vmnat0, n0 on vmnat0, 10.83.87.2, said" '[ $RC = 0 ] && [ "$(opt n1 netdev)" = bridge,id=n0,br=vmnat0 ] && [ "$(opt n1 vmnat0)" = 10.83.87.2 ] && grep -q "^n1: created, base-2, small, 20G, 52:54:00:[0-9a-f:]*, 10.83.87.2$" "$W/n1.out"'
+	t "nat: create on vmfull0 sends vmnat its HUP" '[ "$(cat "$W/hup1")" = h ]'
+	t "nat: -n vmfull0, n0 on vmfull0, 10.83.87.2, said" '[ $RC = 0 ] && [ "$(opt n1 netdev)" = bridge,id=n0,br=vmfull0 ] && [ "$(opt n1 vmfull0)" = 10.83.87.2 ] && grep -q "^n1: created, base-2, small, 20G, 52:54:00:[0-9a-f:]*, 10.83.87.2$" "$W/n1.out"'
 	t "nat: the seed, the NIC's MAC, its address, the gateway" '[ "$(seed n1 nat_mac)" = "$(mac_of n1)" ] && [ "$(seed n1 nat_addr)" = 10.83.87.2/24 ] && [ "$(seed n1 nat_gw)" = 10.83.87.1 ]'
-	"$SWMTOOL" vm create n2 base-2 small -n both > "$W/n2.out" 2>&1; RC=$?
-	t "nat: -n both, lan0 n0, vmnat0 n1, 10.83.87.3, n1's MAC seeded" '[ $RC = 0 ] && [ "$(opt n2 netdev | tr "\n" " ")" = "bridge,id=n0,br=lan0 bridge,id=n1,br=vmnat0 " ] && [ "$(opt n2 vmnat0)" = 10.83.87.3 ] && [ "$(seed n2 nat_mac)" = "$(opt n2 device | sed -n "2s/.*mac=//p")" ]'
+	"$SWMTOOL" vm create n2 base-2 small -n lan0,vmfull0 > "$W/n2.out" 2>&1; RC=$?
+	t "nat: -n lan0,vmfull0, lan0 n0, vmfull0 n1, 10.83.87.3, n1's MAC seeded" '[ $RC = 0 ] && [ "$(opt n2 netdev | tr "\n" " ")" = "bridge,id=n0,br=lan0 bridge,id=n1,br=vmfull0 " ] && [ "$(opt n2 vmfull0)" = 10.83.87.3 ] && [ "$(seed n2 nat_mac)" = "$(opt n2 device | sed -n "2s/.*mac=//p")" ]'
 	timeout 20 head -c 1 /var/service/vmnat/supervise/control > "$W/hup2" &
 	_hp=$!
 	sleep 0.2
 	"$SWMTOOL" vm clone n2 n3 > "$W/n3.out" 2>&1; RC=$?
 	wait "$_hp"
-	t "nat: clone on vmnat0 sends vmnat its HUP" '[ "$(cat "$W/hup2")" = h ]'
+	t "nat: clone on vmfull0 sends vmnat its HUP" '[ "$(cat "$W/hup2")" = h ]'
 	rm -rf /var/service/vmnat
-	t "nat: a clone, a new address, its seed's" '[ $RC = 0 ] && [ "$(opt n3 vmnat0)" = 10.83.87.4 ] && [ "$(seed n3 nat_addr)" = 10.83.87.4/24 ] && grep -q ", 10.83.87.4$" "$W/n3.out"'
-	t "nat: a VM on no vmnat0, no nat_ files" '[ -z "$("$SEED" ls $VD/s2.seed.img | grep "^nat_")" ]'
-	"$SWMTOOL" vm create n4 base-1 small -n vmnat0 > "$W/n4.out" 2>&1; RC=$?
-	t "nat: an image from before vmnat0 (no seed key), refused" '[ $RC = 1 ] && grep -q "base-1: built before vmnat0" "$W/n4.out" && [ -z "$(ls $VD | grep "^n4\.")" ]'
+	t "nat: a clone, a new address, its seed's" '[ $RC = 0 ] && [ "$(opt n3 vmfull0)" = 10.83.87.4 ] && [ "$(seed n3 nat_addr)" = 10.83.87.4/24 ] && grep -q ", 10.83.87.4$" "$W/n3.out"'
+	t "nat: a VM on no vmfull0, no nat_ files" '[ -z "$("$SEED" ls $VD/s2.seed.img | grep "^nat_")" ]'
+	"$SWMTOOL" vm create n4 base-1 small -n vmfull0 > "$W/n4.out" 2>&1; RC=$?
+	t "nat: an image from before vmfull0 (no seed key), refused" '[ $RC = 1 ] && grep -q "base-1: built before vmfull0" "$W/n4.out" && [ -z "$(ls $VD | grep "^n4\.")" ]'
 	t "nat: the image's seed key create's, not the VM's" '[ -z "$(opt n1 seed)" ]'
 	# The lock held here: a create waits, says so once, writes
 	# nothing; let go, it goes on, and one after it takes another
 	# address.
 	exec 9> "$VD/.lock"
 	flock 9
-	"$SWMTOOL" vm create c5 base-2 small -n vmnat0 > "$W/c5.out" 2>&1 &
+	"$SWMTOOL" vm create c5 base-2 small -n vmfull0 > "$W/c5.out" 2>&1 &
 	_p=$!
 	_n=0
 	while ! grep -q "waiting for another vm create or clone" "$W/c5.out" &&
@@ -305,8 +345,8 @@ if [ "${2:-}" = inner ]; then
 	flock -u 9
 	exec 9>&-
 	wait $_p; R5=$?
-	"$SWMTOOL" vm create c6 base-2 small -n vmnat0 > "$W/c6.out" 2>&1; RC=$?
-	t "nat: let go, it goes on; the next create another address" '[ $RC = 0 ] && [ $R5 = 0 ] && [ -n "$(opt c5 vmnat0)" ] && [ "$(opt c5 vmnat0)" != "$(opt c6 vmnat0)" ] && [ "$(mac_of c5)" != "$(mac_of c6)" ]'
+	"$SWMTOOL" vm create c6 base-2 small -n vmfull0 > "$W/c6.out" 2>&1; RC=$?
+	t "nat: let go, it goes on; the next create another address" '[ $RC = 0 ] && [ $R5 = 0 ] && [ -n "$(opt c5 vmfull0)" ] && [ "$(opt c5 vmfull0)" != "$(opt c6 vmfull0)" ] && [ "$(mac_of c5)" != "$(mac_of c6)" ]'
 	# The build lock, held here on n1's build file as a build holds
 	# it: rm, start and create of n1 refused; let go, as a cut build
 	# leaves it, rm takes n1 and its build file.
@@ -333,7 +373,7 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" vm rm x9 > "$W/x9.out" 2>&1; RC=$?
 	t "a lone build file, held by none: rm takes it" '[ $RC = 0 ] && grep -qx "x9: removed, cut build'"'"'s file" "$W/x9.out" && [ ! -e $VD/x9.build ]'
 	for _v in n1 n2 n3 c5 c6; do "$SWMTOOL" vm rm $_v > /dev/null 2>&1; done
-	ip link del vmnat0
+	ip link del vmfull0
 	ip link del lan0
 
 	# clone, the vm user's qemu-img: a disk whose header (the guest's
@@ -406,7 +446,7 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" vm image rm base-1 > "$W/ir4.out" 2>&1; RC=$?
 	t "image rm: no image refused" '[ $RC = 1 ] && grep -q "base-1: no image" "$W/ir4.out"'
 	"$SWMTOOL" vm rm s2 > /dev/null 2>&1
-	t "rm: the clone's password shredded; left the images, the lock, vmnat0's top address" '[ ! -e $VD/s2.pass ] && [ -z "$(ls -A $VD | grep -v "^images$\|^\.lock$\|^\.nat_top$")" ]'
+	t "rm: the clone's password shredded; left the images, the lock, vmfull0's top address" '[ ! -e $VD/s2.pass ] && [ -z "$(ls -A $VD | grep -v "^images$\|^\.lock$\|^\.top-vmfull0$")" ]'
 	tally_done
 fi
 

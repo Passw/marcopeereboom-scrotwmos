@@ -746,8 +746,6 @@ vt_top(const struct vt_kind *kind)
 	ssize_t			 r;
 	size_t			 np;
 	struct vt_esc		 esc = { VT_ESC_NONE, 0 };
-	uid_t			 su;
-	gid_t			 sg;
 	int			 sv[2], i, k, dirty = 1, rc = 0, st;
 	static const int	 sigs[] = { SIGINT, SIGTERM, SIGHUP, SIGQUIT,
 	    SIGWINCH, SIGCHLD };
@@ -761,14 +759,6 @@ vt_top(const struct vt_kind *kind)
 	t.k = kind;
 	t.hz = sysconf(_SC_CLK_TCK);
 	t.cpu_hz = kind->cpu_hz == VT_HZ_TICKS ? t.hz : kind->cpu_hz;
-	/*
-	 * Not root, nor the services' own user (an allowed user's own
-	 * containers): runit's supervise unread, each state "?".
-	 */
-	if (geteuid() != 0 && (kind->sv->user == NULL ||
-	    kind->sv->user(NULL, &su, &sg) != 0 || su != geteuid()))
-		(void)strlcpy(t.status, "not root: states unread  q quit",
-		    sizeof(t.status));
 	/* The signals blocked but in ppoll and sigsuspend: none lost. */
 	(void)sigemptyset(&block);
 	for (i = 0; i < (int)(sizeof(sigs) / sizeof(sigs[0])); i++)

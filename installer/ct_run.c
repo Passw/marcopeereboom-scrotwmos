@@ -1072,10 +1072,10 @@ caps_net_off(void)
 
 /*
  * NIC i (eth<i>, the mover's name) its address, addr/bits, and a
- * default route via gw at metric, over the AF_INET socket s (addr 0:
- * up alone, lan0: dhcp's, its keeper leasing one); IPv6 as
+ * default route via gw at metric (gw 0: none), over the AF_INET socket
+ * s (addr 0: up alone, lan0: dhcp's, its keeper leasing one); IPv6 as
  * v6: on with the router's advertisements taken (lan0's: its link's,
- * mDNS and HomeKit), or off (VMNAT_BR's: IPv4 alone, as its pins).  0,
+ * mDNS and HomeKit), or off (vm_brs': IPv4 alone, as their pins).  0,
  * or -1 said.
  */
 static int
@@ -1095,7 +1095,8 @@ eth_lay(int s, int i, uint32_t addr, int bits, uint32_t gw, int metric,
 	    "1\n", no6) != 0 || net_if_sysctl("ipv6", eth, "autoconf", "1\n",
 	    no6) != 0)) || (addr == 0 ? net_if_up(s, eth) : net_if_addr_up(s,
 	    eth, addr, ~0U << (32 - bits))) != 0 ||
-	    (addr != 0 && net_route_default(s, eth, gw, metric) != 0)) {
+	    (addr != 0 && gw != 0 && net_route_default(s, eth, gw,
+	    metric) != 0)) {
 		warn("%s", eth);
 		return (-1);
 	}
@@ -1104,15 +1105,17 @@ eth_lay(int s, int i, uint32_t addr, int bits, uint32_t gw, int metric,
 
 /*
  * The NICs, the YAML's words (eth_lay): lan0's eth0 its address and the
- * default route; VMNAT_BR's its address and a route via its gateway,
- * after lan0's (CT_NAT_METRIC), as a VM's seed has it.  0, or -1.
+ * default route; each of vm_brs' its address, the first full or guest
+ * one's a route via its gateway too (vm_br_route), after lan0's
+ * (CT_NAT_METRIC), as a VM's seed has it.  0, or -1.
  */
 #define CT_NAT_METRIC	2000
 static int
 nics_addr(const struct ct_conf *c)
 {
-	size_t	i;
-	int	s, rc = 0;
+	const struct net_nat_br	*b;
+	size_t			 i;
+	int			 s, rc = 0, route = 1;
 
 	if ((s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)) < 0) {
 		warn("socket");
@@ -1122,9 +1125,10 @@ nics_addr(const struct ct_conf *c)
 		if (strcmp(c->nic[i].br, "lan0") == 0)
 			rc = eth_lay(s, (int)i, c->lan.addr, c->lan.bits,
 			    c->lan.gw, 0, 1);
-		else
-			rc = eth_lay(s, (int)i, c->nat, VMNAT_BITS, VMNAT_GW,
-			    CT_NAT_METRIC, 0);
+		else if ((b = vm_br_named(c->nic[i].br)) != NULL)
+			rc = eth_lay(s, (int)i, c->nat[b - vm_brs], VM_BR_BITS,
+			    vm_br_route(b, &route) ? b->gw : 0, CT_NAT_METRIC,
+			    0);
 	(void)close(s);
 	return (rc);
 }
@@ -2079,7 +2083,7 @@ lease_note(const struct ct_keep *k, const struct net_dhcp *nd)
 /*
  * The keeper's rule for a lease before its address goes on (nd's apply):
  * lan0's, as a static address's (ct_lan_ok): on its subnet, its router
- * there, never vmnat0's subnet.  A lease with no router is no lan0's.
+ * there, never the bridges' block.  A lease with no router is no lan0's.
  * 0, or -1 said: refused.
  */
 static int
@@ -2399,7 +2403,8 @@ nics_ask(const struct ct_run *r, pid_t p1)
 	(void)strlcpy(q.name, r->name, sizeof(q.name));
 	for (i = 0; i < r->conf->nnic; i++)
 		q.nic[i] = strcmp(r->conf->nic[i].br, "lan0") == 0 ?
-		    CT_NAT_LAN : CT_NAT_VMNAT;
+		    CT_NAT_LAN : CT_NAT_BR + (vm_br_named(r->conf->nic[i].br) -
+		    vm_brs);
 	q.dhcp = r->conf->lan.dhcp != 0;
 	for (i = 0; i < r->conf->nfwd; i++)
 		if (ct_nat_fwd_put(&q, r->conf->fwd[i]) != 0)
