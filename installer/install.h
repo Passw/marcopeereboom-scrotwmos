@@ -25,6 +25,7 @@
 #include <stdio.h>	/* FILE */
 #include <string.h>	/* xstrdup */
 
+#include "installer/step.h"	/* the steps on the screen */
 #include "lib/libsession/session.h"	/* SESSION_STORE_* */
 
 /*
@@ -316,8 +317,8 @@ char	*ask_valid(const char *prompt, const char *def, const char *key,
 	    int empty_ok, const char *hint);
 /* A line asked, def on an empty one, NULL at EOF; the caller frees. */
 char	*ask_line(const char *prompt, const char *def);
-/* q answered y at the terminal (ask, def on an empty line): 1, else 0. */
-int	asked_yes(const char *q, const char *def);
+/* q answered yes (y, yes) or no (n, no), def on Enter: 1, 0; -1 nothing. */
+int	ask_yes(const char *q, int def);
 /* Ask until one of a NULL-terminated choice list; the caller frees. */
 char	*ask_choice(const char *prompt, const char *const *choices,
 	    const char *def);
@@ -728,23 +729,6 @@ void	plan_render(const struct plan *plan, FILE *out);
  * completes, so a passphrase never outlives its single use.
  */
 int	plan_execute(struct plan *plan);
-/*
- * A long command's steps on the screen (stderr, stdout flushed first),
- * one screen: plan_execute's headings and a command's own steps.
- * step_begin opens a screen of n steps (0: none); step_end closes it,
- * its open step's line ended "done." when ok, else "failed."; step_on
- * says whether one is open.  step_next ends the open step's line
- * "done." and starts the next, "What... ", what a verb and its object
- * (nothing with none open); step_fail ends the open step's line
- * "failed: why." (fmt NULL: "failed." alone), or says why alone as
- * warnx(3) with none open.  plan_steps: the steps a plan says, its
- * headings or with none every step.
- */
-void	step_begin(size_t n);
-void	step_end(int ok);
-int	step_on(void);
-void	step_next(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-void	step_fail(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 /*
  * A command's usage, one line: of its subcommand sub, the line of t
@@ -758,7 +742,6 @@ struct usage_line {
 };
 void	usage_of(const char *cmd, const char *sub,
 	    const struct usage_line *t, size_t n);
-size_t	plan_steps(const struct plan *plan);
 
 /*
  * Run one STEP_CMD step: fork, exec argv with envp, and reap.  argv[0] is

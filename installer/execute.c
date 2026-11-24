@@ -36,9 +36,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdio_ext.h>	/* __fpending */
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -128,15 +130,27 @@ static int	cmd_exit = -1;
 int
 run_cmd(const struct step *s, char *const envp[])
 {
-	int	pfd[2] = { -1, -1 };
-	pid_t	pid;
-	int	status, rc = -1;
+	int	pfd[2] = { -1, -1 }, ofd[2] = { -1, -1 };
+	char	buf[4096];
+	ssize_t	n;
+	pid_t	pid, r;
+	int	status, rc = -1, reaped = 0;
 
 	cmd_exit = -1;
 	if (s->input != NULL && pipe(pfd) != 0) {
 		warn("pipe");
 		return (-1);
 	}
+	/*
+	 * With a step open and no log, the tool's words come through here
+	 * to the screen: a word from it ends the step's line first.
+	 */
+	if (tool_log < 0 && step_on() && !s->ignore_fail && pipe(ofd) != 0) {
+		warn("pipe");
+		ofd[0] = ofd[1] = -1;
+	}
+	/* What was said before it, out first, and in its place. */
+	step_flush();
 
 	pid = fork();
 	if (pid < 0) {
@@ -144,6 +158,10 @@ run_cmd(const struct step *s, char *const envp[])
 		if (s->input != NULL) {
 			(void)close(pfd[0]);
 			(void)close(pfd[1]);
+		}
+		if (ofd[0] >= 0) {
+			(void)close(ofd[0]);
+			(void)close(ofd[1]);
 		}
 		return (-1);
 	}
@@ -187,6 +205,11 @@ run_cmd(const struct step *s, char *const envp[])
 				warn("%s: stderr to log", s->argv[0]);
 				_exit(126);
 			}
+		} else if (ofd[1] >= 0) {
+			if ((s->outpath == NULL &&
+			    dup2(ofd[1], STDOUT_FILENO) < 0) ||
+			    dup2(ofd[1], STDERR_FILENO) < 0)
+				_exit(126);
 		} else if (s->ignore_fail) {
 			/* No log: a step allowed to fail says nothing. */
 			int	nul = open("/dev/null", O_WRONLY);
@@ -218,7 +241,7 @@ run_cmd(const struct step *s, char *const envp[])
 		_exit(127);
 	}
 
-	/* Parent: feed input, then reap. */
+	/* Parent: feed input, pass its words on, then reap. */
 	if (s->input != NULL) {
 		(void)close(pfd[0]);
 		if (write_exact(pfd[1], s->input, strlen(s->input),
@@ -226,7 +249,34 @@ run_cmd(const struct step *s, char *const envp[])
 			warn("write to %s", s->argv[0]);
 		(void)close(pfd[1]);
 	}
-	while (waitpid(pid, &status, 0) < 0) {
+	/*
+	 * Its words passed on until it ends, and what it left after: not
+	 * until the pipe's end, which a process it left behind may hold.
+	 */
+	if (ofd[0] >= 0) {
+		(void)close(ofd[1]);
+		(void)fcntl(ofd[0], F_SETFL, O_NONBLOCK);
+		for (;;) {
+			struct pollfd	pf = { ofd[0], POLLIN, 0 };
+
+			(void)poll(&pf, 1, 200);
+			while ((n = read(ofd[0], buf, sizeof(buf))) > 0) {
+				step_break();
+				(void)write_exact(STDERR_FILENO, buf, (size_t)n,
+				    NULL);
+			}
+			if (n == 0 || reaped)
+				break;
+			if ((r = waitpid(pid, &status, WNOHANG)) == pid)
+				reaped = 1;	/* one more look, then done */
+			else if (r < 0 && errno != EINTR) {
+				warn("waitpid %s", s->argv[0]);
+				break;
+			}
+		}
+		(void)close(ofd[0]);
+	}
+	while (!reaped && waitpid(pid, &status, 0) < 0) {
 		if (errno != EINTR) {
 			warn("waitpid %s", s->argv[0]);
 			return (-1);
@@ -282,48 +332,108 @@ write_file(const struct step *s)
 }
 
 /*
- * The screen's steps, as OpenBSD's installer says them: "Doing X..."
+ * The screen's steps, as OpenBSD's installer says them: "Doing X... "
  * left open while X runs, then "done." or "failed: why." on its line.
- * n 0: no screen open; the one step open now, if any.  One screen for a
- * plan's headings and a command's own steps.
+ * While a screen is open, stdout is held in its buffer (step_begin) and
+ * the steps' own words go straight to the descriptor: a line of the
+ * command's is found there before a step's word goes out (step_flush),
+ * and it ends the open line first; a warning (warn(3), below), a
+ * prompt, a tool's words and a write to the terminal itself end it the
+ * same way (step_break: ask, run_cmd, tty_write).  A step so broken is
+ * said again whole at its end, "Doing X... done.", so no word lands on
+ * its line.  One screen for a plan's headings and a command's own
+ * steps.
  */
-static size_t	step_n;
-static int	step_open;
+static int	 step_on_now, step_open, step_broke;
+static char	 step_what[256];
 
-/* The open step's line ended: "done.", or "failed" and why. */
+/* The steps' own words, straight to the screen's descriptor. */
+static void
+step_say(const char *s)
+{
+	(void)write_exact(STDERR_FILENO, s, strlen(s), NULL);
+}
+
+/*
+ * What else was said while a step's line was open, held in stdout's
+ * buffer: the line ended first, then it said.
+ */
+void
+step_flush(void)
+{
+	if (step_open && __fpending(stdout) > 0) {
+		step_say("\n");
+		step_open = 0;
+		step_broke = 1;
+	}
+	(void)fflush(stdout);
+	(void)fflush(stderr);
+}
+
+/* The open step's line ended, for what is said next; said again whole. */
+void
+step_break(void)
+{
+	step_flush();
+	if (step_open) {
+		step_say("\n");
+		step_open = 0;
+		step_broke = 1;
+	}
+}
+
+/* The open step's end: "done.", or "failed" and why; said again whole. */
 static void
 step_close(int ok, const char *why)
 {
-	if (!step_open)
+	step_flush();
+	if (!step_open && !step_broke)
 		return;
-	step_open = 0;
-	(void)fflush(stdout);
+	if (step_broke) {
+		step_say(step_what);
+		step_say("... ");
+	}
 	if (ok)
-		fprintf(stderr, "done.\n");
+		step_say("done.\n");
 	else if (why == NULL || why[0] == '\0')
-		fprintf(stderr, "failed.\n");
-	else
-		fprintf(stderr, "failed: %s.\n", why);
+		step_say("failed.\n");
+	else {
+		step_say("failed: ");
+		step_say(why);
+		step_say(".\n");
+	}
+	step_open = step_broke = 0;
 }
 
 void
-step_begin(size_t n)
+step_begin(void)
 {
-	step_n = n;
-	step_open = 0;
+	if (step_on_now)
+		return;
+	(void)fflush(stdout);
+	(void)fflush(stderr);
+	(void)setvbuf(stdout, NULL, _IOFBF, BUFSIZ);
+	step_on_now = 1;
+	step_open = step_broke = 0;
 }
 
 void
 step_end(int ok)
 {
+	if (!step_on_now)
+		return;
 	step_close(ok, NULL);
-	step_n = 0;
+	(void)fflush(stdout);
+	(void)fflush(stderr);
+	(void)setvbuf(stdout, NULL, isatty(STDOUT_FILENO) ? _IOLBF : _IOFBF,
+	    BUFSIZ);
+	step_on_now = 0;
 }
 
 int
 step_on(void)
 {
-	return (step_n != 0);
+	return (step_on_now);
 }
 
 void
@@ -331,14 +441,14 @@ step_next(const char *fmt, ...)
 {
 	va_list	ap;
 
-	if (step_n == 0)
+	if (!step_on_now)
 		return;
 	step_close(1, NULL);
-	(void)fflush(stdout);
 	va_start(ap, fmt);
-	(void)vfprintf(stderr, fmt, ap);
+	(void)vsnprintf(step_what, sizeof(step_what) - 4, fmt, ap);
 	va_end(ap);
-	fprintf(stderr, "... ");
+	step_say(step_what);
+	step_say("... ");
 	step_open = 1;
 }
 
@@ -353,11 +463,93 @@ step_fail(const char *fmt, ...)
 		(void)vsnprintf(why, sizeof(why), fmt, ap);
 		va_end(ap);
 	}
-	(void)fflush(stdout);
-	if (step_open)
+	if (step_open || step_broke)
 		step_close(0, why);
-	else
+	else {
+		step_flush();
 		warnx("%s", why[0] != '\0' ? why : "failed");
+	}
+}
+
+/*
+ * warn(3) and err(3), swmtool's own, as libc's say them, each first
+ * ending a step's open line (step_break): the one place every warning
+ * passes.  All eight, so no libc copy is linked beside them.
+ */
+void
+vwarnx(const char *fmt, va_list ap)
+{
+	step_break();
+	fprintf(stderr, "%s: ", program_invocation_short_name);
+	if (fmt != NULL)
+		(void)vfprintf(stderr, fmt, ap);
+	(void)fputc('\n', stderr);
+}
+
+void
+vwarn(const char *fmt, va_list ap)
+{
+	int	e = errno;
+
+	step_break();
+	fprintf(stderr, "%s: ", program_invocation_short_name);
+	if (fmt != NULL) {
+		(void)vfprintf(stderr, fmt, ap);
+		fprintf(stderr, ": ");
+	}
+	fprintf(stderr, "%s\n", strerror(e));
+}
+
+void
+warnx(const char *fmt, ...)
+{
+	va_list	ap;
+
+	va_start(ap, fmt);
+	vwarnx(fmt, ap);
+	va_end(ap);
+}
+
+void
+warn(const char *fmt, ...)
+{
+	va_list	ap;
+
+	va_start(ap, fmt);
+	vwarn(fmt, ap);
+	va_end(ap);
+}
+
+void
+verrx(int eval, const char *fmt, va_list ap)
+{
+	vwarnx(fmt, ap);
+	exit(eval);
+}
+
+void
+verr(int eval, const char *fmt, va_list ap)
+{
+	vwarn(fmt, ap);
+	exit(eval);
+}
+
+void
+errx(int eval, const char *fmt, ...)
+{
+	va_list	ap;
+
+	va_start(ap, fmt);
+	verrx(eval, fmt, ap);
+}
+
+void
+err(int eval, const char *fmt, ...)
+{
+	va_list	ap;
+
+	va_start(ap, fmt);
+	verr(eval, fmt, ap);
 }
 
 /* A command's usage: install.h. */
@@ -477,7 +669,7 @@ plan_execute(struct plan *p)
 	for (i = 0, nhead = 0; i < p->n && !nhead; i++)
 		nhead = p->step[i].heading != NULL;
 	if (own)
-		step_begin(plan_steps(p));
+		step_begin();
 	for (i = 0, failed = 0; i < p->n; i++) {
 		struct step	*s = &p->step[i];
 

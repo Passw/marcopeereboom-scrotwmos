@@ -52,6 +52,17 @@ fatal_handler(int sig)
 	(void)raise(sig);
 }
 
+/* The steps p says on the screen: its headings. */
+static size_t
+headings(const struct plan *p)
+{
+	size_t	i, n;
+
+	for (i = 0, n = 0; i < p->n; i++)
+		n += p->step[i].heading != NULL;
+	return (n);
+}
+
 /* First command step whose argv[0] is prog, or -1. */
 static int
 find_cmd(const struct plan *p, const char *prog)
@@ -1143,7 +1154,7 @@ main(void)
 
 		tally_check(plan_byol_update("/dev/vda1", "/mnt", "t", "r",
 		    sessions_none, &up, &up) == 0 && up.n > 0 &&
-		    plan_steps(&up) == 3, "update: planned, three steps");
+		    headings(&up) == 3, "update: planned, three steps");
 		/* The ESP, the fill (the open cancels a stage: plan_byol_open). */
 		for (k = 0; same && k < sizeof(want) / sizeof(want[0]); k++) {
 			at = k;
@@ -1192,7 +1203,7 @@ main(void)
 		    "0.0.2+g7ae172b (was 0.0.1+g83367b5)") == 0 &&
 		    strcmp(up.step[i_hook].heading, "Installing kernels "
 		    "6.12.9, 6.12.8, initrds, boot stub") == 0 &&
-		    plan_steps(&up) == 3,
+		    headings(&up) == 3,
 		    "update: its steps name the versions and kernels");
 		plan_byol_name(&up, "0.0.1", "0.0.1", "6.12.9");
 		tally_check(strcmp(up.step[0].heading,

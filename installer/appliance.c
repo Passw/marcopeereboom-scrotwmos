@@ -1269,7 +1269,7 @@ appliance_totp(struct appliance *a, int batch)
 		warnx("totp: no tty; codes not offered");
 		return (0);
 	}
-	if (!asked_yes("Set up phone codes for the boot?", "no"))
+	if (ask_yes("Set up phone codes for the boot?", 0) != 1)
 		return (0);
 	if (rtc_off()) {
 		printf("Phone codes off. To turn them on later: swmtool totp "
@@ -1286,7 +1286,7 @@ appliance_totp(struct appliance *a, int batch)
 	stub = provision_read(AT_FDCWD, a->media.stub, "stub", 1,
 	    a->media.stubsize, &n);
 	ok = stub != NULL && keys_random(sec, KEYS_TOTP_BOX_LEN) == 0 &&
-	    totp_phone("dom0-loader", "dom0-login", sec) == 0 &&
+	    totp_phone("dom0-boot", "dom0-login", sec) == 0 &&
 	    tpm_totp_sealed(stub, n, sec, a->totp, &flen) == 0;
 	provision_pages_free(sec, KEYS_TOTP_BOX_LEN);
 	free(stub);

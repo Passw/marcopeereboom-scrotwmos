@@ -104,6 +104,15 @@ fail_call(void *arg)
 	return (arg == NULL ? -1 : 0);
 }
 
+/* A STEP_CALL that says a line and a warning, as the update does. */
+static int
+say_call(void *arg)
+{
+	printf("Boot release 2.\n");
+	warnx("a warning");
+	return (0);
+}
+
 static void
 add_write(struct plan *p, const char *desc, const char *path,
     const char *content, unsigned int mode)
@@ -174,6 +183,20 @@ caught_run(struct plan *p, const char *const argv[], const char *path)
 	return (rc);
 }
 
+/* The file at path, on stdout, each line indented. */
+static void
+show_file(const char *path)
+{
+	char	line[256];
+	FILE	*f;
+
+	if ((f = fopen(path, "r")) == NULL)
+		return;
+	while (fgets(line, sizeof(line), f) != NULL)
+		printf("    %s", line);
+	(void)fclose(f);
+}
+
 /* Does the file at path hold want? */
 static int
 file_has(const char *path, const char *want)
@@ -215,7 +238,7 @@ main(void)
 	char			sink[64];
 	struct stat		st;
 
-	tally_plan(41);
+	tally_plan(43);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -475,7 +498,7 @@ sigdone:
 			q.step[2].heading = xstrdup("Installing boot stub");
 			add_call(&q, "session roots", fail_call);
 			q.step[3].heading = xstrdup("Updating session packages");
-			step_begin(plan_steps(&p) + plan_steps(&q));
+			step_begin();
 			tally_check(caught_run(&p, NULL, scr) == 0 &&
 			    file_has(scr, "Unlocking root vda3... ") &&
 			    caught_run(&q, NULL, scr) == -1 &&
@@ -530,6 +553,46 @@ sigdone:
 		    "with no log, a tool writes to the caller's stdout and "
 		    "stderr");
 		plan_free(&p);
+
+		/*
+		 * The screen as the stick's update has it, no log: what is
+		 * said while a step's line is open -- a line of the command's,
+		 * a warning, a tool's words -- ends that line first, and the
+		 * step is said again whole at its end; a step that says
+		 * nothing keeps its one line.
+		 */
+		memset(&p, 0, sizeof(p));
+		add_call(&p, "Writing", say_call);
+		add_cmd(&p, "Asking a tool", NULL, "sh", "-c",
+		    "echo tool-said", (char *)NULL);
+		add_cmd(&p, "Quiet", NULL, "true", (char *)NULL);
+		if (!tally_check(caught_run(&p, NULL, scr) == 0 &&
+		    file_has(scr, "Writing... \nBoot release 2.\n"
+		    "test_execute: a warning\nWriting... done.\n"
+		    "Asking a tool... \ntool-said\nAsking a tool... done.\n"
+		    "Quiet... done.\n"),
+		    "an open step's line ends before anything else is said"))
+			show_file(scr);
+		plan_free(&p);
+
+		/*
+		 * A tool that leaves a process holding its output behind: its
+		 * words passed on, the step done when the tool ends, not when
+		 * the process left behind does.
+		 */
+		{
+			time_t	t0 = time(NULL);
+
+			memset(&p, 0, sizeof(p));
+			add_cmd(&p, "Leaving one behind", NULL, "sh", "-c",
+			    "sleep 6 & echo left-said", (char *)NULL);
+			tally_check(caught_run(&p, NULL, scr) == 0 &&
+			    time(NULL) - t0 < 4 && file_has(scr, "left-said\n"
+			    "Leaving one behind... done.\n"),
+			    "a tool's words passed on until it ends, not until "
+			    "what it left behind does");
+			plan_free(&p);
+		}
 
 		/*
 		 * A failed best-effort step's note is for the log alone:

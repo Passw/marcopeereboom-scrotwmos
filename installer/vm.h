@@ -1017,9 +1017,6 @@ int	vm_image_serve(const char *dir, const char *const *paths, int npaths);
 #define VMB_KILL_S	5			/* SIGTERM to SIGKILL */
 extern volatile sig_atomic_t	vmb_quit;
 
-/* what, the build's next step (step_next): "What... done." */
-void	vmb_step(const char *what);
-
 /*
  * argv started, its own process group, stdin in (-1: /dev/null), stdout
  * out (-1: /dev/null).  Its pid, or -1 said.
@@ -1066,10 +1063,10 @@ char	*vmb_at(char *b, size_t n, const char *w, const char *file);
  * the build range's root when root runs it (vm_become_range; kvm: with
  * /dev/kvm and vm_kvm's group, either missing refused before anything
  * is made), dir root's still, self swmtool's path; then w/console.log
- * as dir/<name>.log and, the work done, step steps, "Writing", and
+ * as dir/<name>.log and, the work done, the step "Writing", and
  * vm_image_seal of w/disk.qcow2 with yaml.  0, or 1 said.
  */
-int	vmb_build(const char *name, const char *dir_arg, int steps, int kvm,
+int	vmb_build(const char *name, const char *dir_arg, int kvm,
 	    int (*work)(const void *, const char *, const char *),
 	    const void *arg, const char *yaml);
 
@@ -1079,7 +1076,7 @@ int	vmb_build(const char *name, const char *dir_arg, int steps, int kvm,
  * the build range's first) in place of the disk's seal: swmtool ct's
  * images (ct_image.c), built by root alone.  0, or 1 said.
  */
-int	vmb_build_root(const char *name, const char *dir_arg, int steps,
+int	vmb_build_root(const char *name, const char *dir_arg,
 	    int (*work)(const void *, const char *, const char *),
 	    const void *arg, int (*take)(int, const char *, const char *,
 	    uid_t, gid_t));

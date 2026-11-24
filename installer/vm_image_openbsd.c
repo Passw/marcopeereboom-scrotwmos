@@ -38,6 +38,7 @@
  *	(the console, both boots) and .yaml.
  */
 
+#include "installer/step.h"
 #include "installer/vm.h"
 #include "lib/libcompat/rw.h"
 
@@ -59,7 +60,6 @@
 #include <unistd.h>
 
 #define VMO_QEMU	"qemu-system-x86_64"
-#define VMO_STEPS	(1 + VMO_NFILES + 4)
 #define VMO_PROMPT_S	300		/* the CD's boot to its prompt */
 #define VMO_INSTALL_S	3600		/* the install's */
 #define VMO_SSH_S	600		/* the prep boot to sshd */
@@ -199,7 +199,7 @@ fetch_all(const char *w, const char *sets)
 	char	pub[VMB_PATH], why[512];
 	size_t	i;
 
-	vmb_step("Fetching SHA256.sig");
+	step_next("Fetching SHA256.sig");
 	if (vmb_fetch(VMO_MIRROR "/SHA256.sig", vmb_at(p, sizeof(p), sets,
 	    "SHA256.sig")) != 0 || vmb_put(vmb_at(pub, sizeof(pub), w,
 	    "openbsd-80-base.pub"), vmi_openbsd_80_base_pub,
@@ -211,7 +211,7 @@ fetch_all(const char *w, const char *sets)
 	}
 	for (i = 0; i < VMO_NFILES; i++) {
 		(void)snprintf(why, sizeof(why), "Fetching %s", vmo_files[i]);
-		vmb_step(why);
+		step_next("%s", why);
 		(void)snprintf(url, sizeof(url), VMO_MIRROR "/%s",
 		    vmo_files[i]);
 		if (vmb_fetch(url, vmb_at(p, sizeof(p), sets,
@@ -631,7 +631,7 @@ work(const void *arg, const char *w, const char *self)
 	if (mkdirs(vmb_at(sets, sizeof(sets), w, "www/" VMO_SETS)) != 0 ||
 	    fetch_all(w, sets) != 0 || www(w, sets) != 0)
 		return (1);
-	vmb_step("Making install.iso");
+	step_next("Making install.iso");
 	if (iso(w, sets) != 0)
 		return (1);
 	vmb_at(p, sizeof(p), w, "disk.qcow2");
@@ -641,11 +641,11 @@ work(const void *arg, const char *w, const char *self)
 	if (tool("cp (vars)", cp) != 0 || chmod(p, 0600) != 0)
 		return (1);
 	(void)snprintf(why, sizeof(why), "Installing %s", VMO_NAME);
-	vmb_step(why);
+	step_next("%s", why);
 	if (install(fw, w, self) != 0)
 		return (1);
 	(void)snprintf(why, sizeof(why), "Preparing %s", VMO_NAME);
-	vmb_step(why);
+	step_next("%s", why);
 	return (prep(fw, w) != 0);
 }
 
@@ -678,7 +678,7 @@ vm_image_build_openbsd(int argc, char **argv)
 		warnx("yaml: no memory");
 		return (1);
 	}
-	rc = vmb_build(VMO_NAME, dir, VMO_STEPS, 1, work, &fw, y);
+	rc = vmb_build(VMO_NAME, dir, 1, work, &fw, y);
 	free(y);
 	return (rc);
 }

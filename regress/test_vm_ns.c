@@ -111,7 +111,7 @@ vm_image_seal(const char *d, const char *image, const char *disk,
 
 /* The screen's steps (execute.c): none said here. */
 void
-step_begin(size_t n)
+step_begin(void)
 {
 }
 
@@ -122,6 +122,11 @@ step_end(int ok)
 
 void
 step_next(const char *fmt, ...)
+{
+}
+
+void
+step_flush(void)
 {
 }
 
@@ -611,7 +616,7 @@ gate_check(const char *dir)
 	(void)close(gate_res[1]);
 	(void)close(gate_done[1]);
 	sealed = 0;
-	rc = pid < 0 ? -1 : vmb_build("gate", dir, 2, 0, work_gate, NULL,
+	rc = pid < 0 ? -1 : vmb_build("gate", dir, 0, work_gate, NULL,
 	    NULL);
 	/* The probe gone, the work not left waiting either way. */
 	(void)close(gate_ready[1]);
@@ -644,7 +649,7 @@ gate_check(const char *dir)
 		return;
 	}
 	sealed = 0;
-	rc = vmb_build("noacl", rd, 2, 0, work_ids, NULL, NULL);
+	rc = vmb_build("noacl", rd, 0, work_ids, NULL, NULL);
 	tally_check(rc == 1 && !sealed && !made(rd, "noacl"), "a dir with no "
 	    "POSIX ACL (ramfs): refused, the work never run, nothing left "
 	    "(%d)", rc);
@@ -663,7 +668,7 @@ pass_ids(int abi, int dev)
 
 	/* ids */
 	(void)setenv("SSH_AUTH_SOCK", "/x", 1);
-	rc = vmb_build("ids", dir, 2, 0, work_ids, NULL, NULL);
+	rc = vmb_build("ids", dir, 0, work_ids, NULL, NULL);
 	(void)snprintf(p, sizeof(p), "%s/ids.log", dir);
 	slurp(p, b, sizeof(b));
 	tally_check(rc == 0 && sealed, "the work's build: done, sealed (%d)",
@@ -700,7 +705,7 @@ pass_ids(int abi, int dev)
 
 	/* escape */
 	sealed = 0;
-	rc = vmb_build("escape", dir, 2, 0, work_escape, NULL, NULL);
+	rc = vmb_build("escape", dir, 0, work_escape, NULL, NULL);
 	(void)snprintf(p, sizeof(p), "%s/escape", open_dir);
 	tally_check(rc != 0 && !sealed && access(p, F_OK) != 0,
 	    "a work that must write outside w: the build fails, nothing "
@@ -740,12 +745,12 @@ pass_ids(int abi, int dev)
 	(void)snprintf(b, sizeof(b), "%s/group", tmp);
 	sealed = 0;
 	rc = put(b, "root:x:0:\nkvm:x:0:\n") != 0 ? -1 :
-	    vmb_build("kvm0", dir, 2, 1, work_ids, NULL, NULL);
+	    vmb_build("kvm0", dir, 1, work_ids, NULL, NULL);
 	tally_check(rc == 1 && !sealed && !made(dir, "kvm0"), "a KVM build "
 	    "whose group kvm is gid 0, root's: refused before anything is "
 	    "made, the work never run (%d)", rc);
 	rc = put(b, "root:x:0:\n") != 0 ? -1 :
-	    vmb_build("nokvm", dir, 2, 1, work_ids, NULL, NULL);
+	    vmb_build("nokvm", dir, 1, work_ids, NULL, NULL);
 	tally_check(rc == 1 && !sealed && !made(dir, "nokvm"), "a KVM build "
 	    "with no group kvm: refused before anything is made, the work "
 	    "never run (%d)", rc);

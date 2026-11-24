@@ -3207,7 +3207,7 @@ passwd_legs(struct built *b)
 		FAILM("taken");
 	TEST("passwd refused: an ESP time not whole, even seconds");
 	cw.stamp = UP_STAMP + 1;
-	if (chpw_refused(&cw, "ESP time: not whole even seconds", buf,
+	if (chpw_refused(&cw, "time is not whole even seconds", buf,
 	    sizeof(buf)))
 		PASS();
 	else
@@ -12767,7 +12767,8 @@ update_boot(struct built *b)
 			errx(1, "esp_at up2hash");
 		esp_conf_extra = NULL;
 		u.rel = "r6";
-		if (up_refused(&u, "the boot's config: session color #rrggbb",
+		if (up_refused(&u,
+		    "the boot's settings hold a session color as #rrggbb",
 		    buf, sizeof(buf)))
 			PASS();
 		else
@@ -12782,7 +12783,7 @@ update_boot(struct built *b)
 		esp_conf_extra = NULL;
 		esp_conf_slot = 0;
 		if (up_refused(&u,
-		    "the fallback's config: session color #rrggbb",
+		    "the fallback's settings hold a session color",
 		    buf, sizeof(buf)))
 			PASS();
 		else
@@ -12804,7 +12805,8 @@ update_boot(struct built *b)
 		    "an ESP time not whole, even seconds");
 		u.rel = "r6";
 		u.stamp = UP_STAMP + 1;
-		if (up_refused(&u, "ESP time: not whole even seconds", buf, sizeof(buf)))
+		if (up_refused(&u, "time is not whole even seconds", buf,
+		    sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
@@ -12812,8 +12814,8 @@ update_boot(struct built *b)
 		/* One update at a time: another's lock, nothing read. */
 		TEST("update-boot refused: another update holds the ESP");
 		held = esp_held("up2");
-		if (held >= 0 && up_refused(&u, "ESP held by another update",
-		    buf, sizeof(buf)))
+		if (held >= 0 && up_refused(&u, "another update holds the boot "
+		    "partition", buf, sizeof(buf)))
 			PASS();
 		else
 			FAILM("taken");
@@ -13023,7 +13025,7 @@ update_boot(struct built *b)
 		(void)snprintf(q, sizeof(q), "up13/%s", bn);
 		at(q, p, sizeof(p));
 		if (ok && unlink(p) == 0 && up_refused(&u,
-		    "the fallback's config: "
+		    "the fallback's settings: "
 		    "missing or unreadable", buf, sizeof(buf)))
 			PASS();
 		else

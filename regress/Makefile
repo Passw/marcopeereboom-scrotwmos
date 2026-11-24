@@ -2295,6 +2295,7 @@ SUITES = test_tally \
 	test_xbps_order \
 	test_media_done \
 	test_media_wifi \
+	test_media_ask \
 	test_plan_gen \
 	test_prompts \
 	test_byol_conf \
@@ -2816,6 +2817,13 @@ $(OK)/test_media_wifi: test_media_wifi.sh tally.sh \
     ../scripts/appliance/media-init | $(OK)
 	@echo "=== Running media-init Wi-Fi join test (scan, join, timed) ==="
 	@sh test_media_wifi.sh
+	@echo ""
+	@touch $@
+
+$(OK)/test_media_ask: test_media_ask.sh tally.sh \
+    ../scripts/appliance/media-init | $(OK)
+	@echo "=== Running media-init questions test (menus, erase, layout) ==="
+	@sh test_media_ask.sh
 	@echo ""
 	@touch $@
 
@@ -3931,6 +3939,8 @@ check-installer: $(B)/test_answer $(B)/test_appliance $(B)/test_appliance_releas
 	@$(B)/test_media_done
 	@echo "=== Running media-init Wi-Fi join test (scan, join, timed) ==="
 	@sh test_media_wifi.sh
+	@echo "=== Running media-init questions test (menus, erase, layout) ==="
+	@sh test_media_ask.sh
 
 # Boots the M6 EFI stub under qemu/OVMF and drives its console.
 # Needs only qemu + edk2 (no disk, no root, no kvm); skips otherwise.

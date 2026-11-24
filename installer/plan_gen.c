@@ -46,6 +46,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -188,6 +189,7 @@ ask(const char *prompt, const char *def)
 
 	/* Caught before the prompt is up: a Ctrl-C at it is the prompt's. */
 	prompt_catch(&ps);
+	step_break();		/* a step's open line ends first */
 	if (def != NULL && *def != '\0')
 		printf("%s [%s] ", prompt, def);
 	else
@@ -221,17 +223,30 @@ ask_line(const char *prompt, const char *def)
 	return (ask(prompt, def));
 }
 
+/*
+ * A yes-or-no question, its default shown alone ("Question? [no] "): y,
+ * yes, n or no, in any case, Enter the default (def 1 yes, 0 no); any
+ * other answer asked again.  1 yes, 0 no; -1 when the question gave
+ * nothing (Ctrl-C, Ctrl-D).
+ */
 int
-asked_yes(const char *q, const char *def)
+ask_yes(const char *q, int def)
 {
 	char	*a;
 	int	 y;
 
-	if ((a = ask(q, def)) == NULL)
-		return (0);
-	y = a[0] == 'y' || a[0] == 'Y';
-	free(a);
-	return (y);
+	for (;;) {
+		if ((a = ask(q, def ? "yes" : "no")) == NULL)
+			return (-1);
+		y = strcasecmp(a, "y") == 0 || strcasecmp(a, "yes") == 0 ? 1 :
+		    strcasecmp(a, "n") == 0 || strcasecmp(a, "no") == 0 ? 0 :
+		    -1;
+		if (y < 0)
+			say("'%s': yes or no", a);
+		free(a);
+		if (y >= 0)
+			return (y);
+	}
 }
 
 /*
@@ -253,17 +268,27 @@ wizard(char *ans)
 	return (ans);
 }
 
+/* The wizard's yes or no (ask_yes): 1 or 0, or its end. */
+static int
+wizard_yes(const char *q, int def)
+{
+	int	y;
+
+	if ((y = ask_yes(q, def)) < 0)
+		wizard_end();
+	return (y);
+}
+
 /*
  * Ask until the answer is one of a NULL-terminated choice list, shown as
- * "(a, b or c)" after the question.  A yes-or-no question shows only its
- * default, and takes y and n for yes and no.  NULL when the question gave
- * nothing (Ctrl-C, Ctrl-D).
+ * "(a, b or c)" after the question (a yes or no is ask_yes's).  NULL when
+ * the question gave nothing (Ctrl-C, Ctrl-D).
  */
 char *
 ask_choice(const char *prompt, const char *const *choices, const char *def)
 {
-	char		*ans, c;
-	int		 i, ok, yn;
+	char		*ans;
+	int		 i, ok;
 	size_t		 off = 0;
 	char		 buf[256];
 
@@ -277,22 +302,12 @@ ask_choice(const char *prompt, const char *const *choices, const char *def)
 			break;			/* truncate, never overflow */
 		off += (size_t)w;
 	}
-	yn = strcmp(buf, "yes or no") == 0 || strcmp(buf, "no or yes") == 0;
 	for (;;) {
 		char	 p[300];
 
-		if (yn)
-			(void)snprintf(p, sizeof(p), "%s", prompt);
-		else
-			(void)snprintf(p, sizeof(p), "%s (%s)", prompt, buf);
+		(void)snprintf(p, sizeof(p), "%s (%s)", prompt, buf);
 		if ((ans = ask(p, def)) == NULL)
 			return (NULL);
-		if (yn && (strcmp(ans, "y") == 0 || strcmp(ans, "n") == 0)) {
-			c = ans[0];
-			free(ans);
-			if ((ans = strdup(c == 'y' ? "yes" : "no")) == NULL)
-				err(1, "strdup");
-		}
 		for (i = 0, ok = 0; choices[i] != NULL; i++)
 			if (strcmp(ans, choices[i]) == 0) { ok = 1; break; }
 		if (ok)
@@ -413,6 +428,7 @@ ask_typed(const char *prompt, int hidden)
 		err(1, "malloc");
 	/* Caught before the prompt is up: a Ctrl-C at it is the prompt's. */
 	prompt_catch(&ps);
+	step_break();		/* a step's open line ends first */
 	/* The echo off before the prompt: a key typed at it is not shown. */
 	if (hidden && isatty(STDIN_FILENO) &&
 	    tcgetattr(STDIN_FILENO, &secret_tio) == 0) {
@@ -524,6 +540,7 @@ tty_write(const char *s, size_t n)
 	int	fd, rc;
 
 	(void)fflush(stdout);
+	step_break();		/* a step's open line ends first */
 	if ((fd = tty_open()) < 0)
 		return (-1);
 	rc = write_exact(fd, s, n, NULL);
@@ -839,17 +856,16 @@ ask_sessions(FILE *f, const char *world, int share, const char *pdef,
     int onit, const char *fetch, const char *query, const char *repo)
 {
 	const char *const	 isos[] = { "container", "vm", NULL };
-	const char *const	 yesno[] = { "no", "yes", NULL };
 	const struct world_menu	*m, *vn = NULL, *cn = NULL;
 	const char		*k = world != NULL ? "world_session" :
 				    "session";
 	char			*vs, *v = NULL, *sk = NULL, *cp = NULL;
-	char			*spk = NULL, *sap = NULL, *sh, *g;
+	char			*spk = NULL, *sap = NULL, *g;
 	char			 q[80], sq[80];
 	unsigned int		 used;
 	size_t			 i, max = world != NULL ? INSTALL_SESSIONS_MAX :
 				    INSTALL_BYOL_SESSIONS_MAX;
-	int			 rc = -1;
+	int			 sh, rc = -1;
 
 	for (i = 0; (m = world_menu(i)) != NULL; i++) {
 		vn = m->vm && strcmp(m->key, "world_net") == 0 ? m : vn;
@@ -894,8 +910,7 @@ ask_sessions(FILE *f, const char *world, int share, const char *pdef,
 			free(g);
 		}
 		(void)snprintf(sq, sizeof(sq), "Put %s in the share?", vs);
-		if ((sh = share ? ask_choice(sq, yesno, "no") :
-		    strdup("no")) == NULL)
+		if ((sh = share ? ask_yes(sq, 0) : 0) < 0)
 			goto out;
 		if (world != NULL)
 			fprintf(f, "world_session[%s]\t= %s\n"
@@ -908,8 +923,7 @@ ask_sessions(FILE *f, const char *world, int share, const char *pdef,
 		    "%s_packages[%s]\t= %s\n"
 		    "%s_apps[%s]\t= %s\n"
 		    "%s_share[%s]\t= %s\n", k, vs, v, k, vs, cp, k, vs, spk,
-		    k, vs, sap, k, vs, sh);
-		free(sh);
+		    k, vs, sap, k, vs, sh ? "yes" : "no");
 		free(sk);
 		free(cp);
 		free(spk);
@@ -938,7 +952,6 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
     const char *repo)
 {
 	const char *const	 isos[] = { "container", "vm", NULL };
-	const char *const	 yesno[] = { "no", "yes", NULL };
 	const struct world_menu	*m;
 	char			*name, *u1 = NULL, *u2 = NULL, *iso = NULL;
 	char			*pk = NULL, *apps = NULL, *v, *g, sq[80];
@@ -946,7 +959,7 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	int			 ab = strcmp(kind, "ab") == 0;
 	int			 decoy = strcmp(kind, "decoy") == 0;
 	int			 rescue = strcmp(kind, "rescue") == 0;
-	int			 share = 0, onit = 0, rc = -1;
+	int			 share = 0, onit = 0, y, rc = -1;
 
 	printf("\n-- %s world --\n", ab ? "A/B" : kind);
 	if (ask_world_name("World name?", decoy ? NULL : kind, 0,
@@ -1002,17 +1015,13 @@ ask_world(FILE *f, const char *kind, const char *fetch, const char *query,
 	 * name) first, none in it by default; no other world's ever sees it.
 	 */
 	if (ab) {
-		if ((v = ask_choice("Share /share between sessions?", yesno,
-		    "no")) == NULL)
+		if ((share = ask_yes("Share /share between sessions?", 0)) <
+		    0)
 			goto out;
-		share = strcmp(v, "yes") == 0;
-		free(v);
 		(void)snprintf(sq, sizeof(sq), "Put %s in the share?", name);
-		if ((v = share ? ask_choice(sq, yesno, "no") :
-		    strdup("no")) == NULL)
+		if ((y = share ? ask_yes(sq, 0) : 0) < 0)
 			goto out;
-		fprintf(f, "world_share[%s]\t= %s\n", name, v);
-		free(v);
+		fprintf(f, "world_share[%s]\t= %s\n", name, y ? "yes" : "no");
 		if (ask_sessions(f, name, share, pk, onit, fetch, query,
 		    repo) != 0)
 			goto out;
@@ -1312,13 +1321,12 @@ ask_backup(FILE *f, const char *sysroot, const char *devroot,
 static void
 ask_devices(FILE *f, const char *sys, const char *ids)
 {
-	const char *const	 yesno[] = { "yes", "no", NULL };
 	struct dev_box		 b;
 	struct gpu_rom_id	 id;
 	struct gpu_rom_rec	 rom;
 	uint8_t			 boxid[GPU_ROM_SHA];
 	char			 p[ASK_PROMPT_MAX];
-	char			 hex[2 * GPU_ROM_SHA + 1], *a;
+	char			 hex[2 * GPU_ROM_SHA + 1];
 	char			 name[GPU_ROM_NAME_LEN];
 	const char		*addr;
 	int			 allow[DEV_MAX], ident;
@@ -1336,12 +1344,10 @@ ask_devices(FILE *f, const char *sys, const char *ids)
 		(void)gpu_rom_id_name(ids, &id, name, sizeof(name));
 		(void)snprintf(p, sizeof(p), "Allow network card %s %s?", addr,
 		    name);
-		a = wizard(ask_choice(p, yesno, "yes"));
-		if ((allow[g] = strcmp(a, "yes") == 0))
+		if ((allow[g] = wizard_yes(p, 1)))
 			fprintf(f, "nic_allow[%s]\t= %04x:%04x:%04x:%04x\n",
 			    addr, id.vendor, id.device, id.subvendor,
 			    id.subdevice);
-		free(a);
 	}
 	for (g = 0; g < b.ng; g++) {
 		addr = b.fn[b.g[g].fi].addr;
@@ -1353,10 +1359,8 @@ ask_devices(FILE *f, const char *sys, const char *ids)
 		(void)gpu_rom_id_name(ids, &rom.id, name, sizeof(name));
 		(void)snprintf(p, sizeof(p), "Approve ROM %s %.8s %s?", addr,
 		    hex, name);
-		a = wizard(ask_choice(p, yesno, "yes"));
-		if (strcmp(a, "yes") == 0)
+		if (wizard_yes(p, 1))
 			fprintf(f, "rom_approve[%s]\t= %s\n", addr, hex);
-		free(a);
 	}
 	dev_box_free(&b);
 }
@@ -1368,13 +1372,10 @@ ask_devices(FILE *f, const char *sys, const char *ids)
 static char *
 ask_advanced(FILE *f, int dom0, const char *fetch, int *advp)
 {
-	const char *const	 yesno[] = { "no", "yes", NULL };
-	char			*adv, *s = NULL, *bad, arch[64];
+	char			*s = NULL, *bad, arch[64];
 	int			 fill;
 
-	adv = wizard(ask_choice("\nAsk the advanced questions?", yesno,
-	    "no"));
-	*advp = strcmp(adv, "yes") == 0;
+	*advp = wizard_yes("\nAsk the advanced questions?", 0);
 	if (*advp) {
 		/* byol's alone: a dom0 has no use for it. */
 		if (!dom0) {
@@ -1387,12 +1388,10 @@ ask_advanced(FILE *f, int dom0, const char *fetch, int *advp)
 			free(s);
 		}
 		/* A dom0's policy; byol's is its own OS's. */
-		if (dom0) {
-			s = wizard(ask_choice("Allow devices plugged in after "
-			    "boot?", yesno, "no"));
-			fprintf(f, "allow_hotplug  = %s\n", s);
-			free(s);
-		}
+		if (dom0)
+			fprintf(f, "allow_hotplug  = %s\n", wizard_yes("Allow "
+			    "devices plugged in after boot?", 0) ? "yes" :
+			    "no");
 		/*
 		 * The swap, a dom0's or a byol's, auto by default (the RAM
 		 * and a tenth: room for a dump of all of RAM); install
@@ -1405,18 +1404,13 @@ ask_advanced(FILE *f, int dom0, const char *fetch, int *advp)
 		/* none: nothing to fill. */
 		fill = strcmp(s, "none") != 0;
 		free(s);
-		if (fill) {
-			s = wizard(ask_choice("Fill the swap with random data?",
-			    yesno, "yes"));
-			fprintf(f, "swap_fill      = %s\n", s);
-			free(s);
-		}
+		if (fill)
+			fprintf(f, "swap_fill      = %s\n", wizard_yes("Fill "
+			    "the swap with random data?", 1) ? "yes" : "no");
 		/* byol's desktop, its user's choice. */
-		if (!dom0) {
-			s = wizard(ask_choice("Dark mode?", yesno, "yes"));
-			fprintf(f, "dark           = %s\n", s);
-			free(s);
-		}
+		if (!dom0)
+			fprintf(f, "dark           = %s\n",
+			    wizard_yes("Dark mode?", 1) ? "yes" : "no");
 		/*
 		 * byol's boot by the TPM, asked only when the box has one
 		 * (its ACPI table: the installer's kernel has no TPM
@@ -1448,7 +1442,6 @@ ask_advanced(FILE *f, int dom0, const char *fetch, int *advp)
 		}
 		fprintf(f, "repo           = %s\n", s);
 	}
-	free(adv);
 	/* Not asked: the default mirror. */
 	if (s == NULL && (s = strdup(INSTALL_REPO_DEFAULT)) == NULL)
 		err(1, "strdup");

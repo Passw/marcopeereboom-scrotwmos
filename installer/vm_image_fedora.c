@@ -39,7 +39,7 @@
  * BIOS boot: SeaBIOS, qemu's own; no OVMF on the host.
  */
 
-#include "installer/install.h"	/* step_next */
+#include "installer/step.h"
 #include "installer/vm.h"
 #include "lib/libcompat/rw.h"
 #include "lib/libsession/beneath.h"
@@ -75,7 +75,6 @@
 #define VMB_FETCH_TRIES	4			/* curl runs, a cut-off resumed */
 #define VMB_CURL_PARTIAL 18			/* curl: a download cut off */
 #define VMB_INSTALL_S	(3 * 3600)		/* the install's */
-#define VMB_STEPS	6
 
 volatile sig_atomic_t	vmb_quit;
 
@@ -85,11 +84,6 @@ vmb_sig(int sig)
 	vmb_quit = 1;
 }
 
-void
-vmb_step(const char *what)
-{
-	step_next("%s", what);
-}
 
 pid_t
 vmb_spawn(const char *const argv[], int in, int out)
@@ -382,7 +376,7 @@ work(const void *arg, const char *w, const char *self)
 	char	p[VMB_PATH], q[VMB_PATH], url[512], sum[VMB_PATH];
 	char	hex[SHA256_HEX], why[512];
 
-	vmb_step("Fetching CHECKSUM");
+	step_next("Fetching CHECKSUM");
 	(void)snprintf(url, sizeof(url), "%s/%s", r->tree, r->checksum);
 	vmb_at(q, sizeof(q), w, "gnupg");
 	if (vmb_fetch(url, vmb_at(sum, sizeof(sum), w, "CHECKSUM")) != 0 ||
@@ -400,20 +394,20 @@ work(const void *arg, const char *w, const char *self)
 		    r->iso_sha256);
 		return (1);
 	}
-	vmb_step("Fetching vmlinuz");
+	step_next("Fetching vmlinuz");
 	(void)snprintf(url, sizeof(url), "%s/os/images/pxeboot/vmlinuz",
 	    r->tree);
 	if (vmb_fetch(url, vmb_at(p, sizeof(p), w, "vmlinuz")) != 0 ||
 	    vmb_sum_is(p, r->kernel_sha256) != 0)
 		return (1);
-	vmb_step("Fetching initrd.img");
+	step_next("Fetching initrd.img");
 	(void)snprintf(url, sizeof(url), "%s/os/images/pxeboot/initrd.img",
 	    r->tree);
 	if (vmb_fetch(url, vmb_at(p, sizeof(p), w, "initrd.img")) != 0 ||
 	    vmb_sum_is(p, r->initrd_sha256) != 0)
 		return (1);
 	/* anaconda's stage2: guestfwd serves it from w (VMB_SERVED). */
-	vmb_step("Fetching install.img");
+	step_next("Fetching install.img");
 	(void)snprintf(url, sizeof(url), "%s/os/" VMB_STAGE2, r->tree);
 	if (mkdir(vmb_at(q, sizeof(q), w, "images"), 0755) != 0) {
 		warn("%s", q);
@@ -423,7 +417,7 @@ work(const void *arg, const char *w, const char *self)
 	    vmb_sum_is(p, r->stage2_sha256) != 0)
 		return (1);
 	(void)snprintf(why, sizeof(why), "Installing %s", r->name);
-	vmb_step(why);
+	step_next("%s", why);
 	return (install(r, w, self) != 0);
 }
 
@@ -509,7 +503,7 @@ vmb_gate(int gfd, const char *gate, uid_t uid)
  * take(wfd, dir, name, uid, gid) in place of the disk's seal.
  */
 static int
-vmb_go(const char *name, const char *dir_arg, int steps, int kvm,
+vmb_go(const char *name, const char *dir_arg, int kvm,
     int (*fn)(const void *, const char *, const char *), const void *arg,
     const char *yaml, int (*take)(int, const char *, const char *, uid_t,
     gid_t))
@@ -598,8 +592,8 @@ vmb_go(const char *name, const char *dir_arg, int steps, int kvm,
 	(void)sigaction(SIGHUP, &sa, NULL);
 
 	/* The steps, the work's and the writing's: one screen. */
-	step_begin((size_t)steps);
-	(void)fflush(stdout);
+	step_begin();
+	step_flush();
 	if ((pid = fork()) < 0) {
 		warn("fork");
 		goto out;
@@ -643,7 +637,7 @@ vmb_go(const char *name, const char *dir_arg, int steps, int kvm,
 	}
 	(void)snprintf(why, sizeof(why), "Writing %s%s", name, take != NULL ?
 	    "" : ".qcow2");
-	vmb_step(why);
+	step_next("%s", why);
 	if (take != NULL) {
 		rc = take(wfd, dir, name, uid, gid) != 0;
 		goto out;
@@ -682,19 +676,19 @@ out:
 }
 
 int
-vmb_build(const char *name, const char *dir_arg, int steps, int kvm,
+vmb_build(const char *name, const char *dir_arg, int kvm,
     int (*fn)(const void *, const char *, const char *), const void *arg,
     const char *yaml)
 {
-	return (vmb_go(name, dir_arg, steps, kvm, fn, arg, yaml, NULL));
+	return (vmb_go(name, dir_arg, kvm, fn, arg, yaml, NULL));
 }
 
 int
-vmb_build_root(const char *name, const char *dir_arg, int steps,
+vmb_build_root(const char *name, const char *dir_arg,
     int (*fn)(const void *, const char *, const char *), const void *arg,
     int (*take)(int, const char *, const char *, uid_t, gid_t))
 {
-	return (vmb_go(name, dir_arg, steps, 0, fn, arg, NULL, take));
+	return (vmb_go(name, dir_arg, 0, fn, arg, NULL, take));
 }
 
 /* swmtool vm image build <recipe> [--dir DIR]: argv the recipe, then. */
@@ -721,7 +715,7 @@ vm_image_build_fedora(int argc, char **argv)
 		warnx("yaml: no memory");
 		return (1);
 	}
-	rc = vmb_build(r->name, dir, VMB_STEPS, 1, work, r, y);
+	rc = vmb_build(r->name, dir, 1, work, r, y);
 	free(y);
 	return (rc);
 }

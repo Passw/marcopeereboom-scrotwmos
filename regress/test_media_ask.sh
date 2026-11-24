@@ -1,0 +1,180 @@
+#!/bin/sh
+#
+# Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#
+
+#
+# test_media_ask -- media-init's questions, answered: the functions taken
+# from the script itself, not copied, the tty a file of answers read in
+# order, the screen a file, the rest stand-ins.  No root.
+#
+#   task      u, d, b and s, and the words, each its task or the shell;
+#             another answer asked again; Enter update.
+#   network   w, f and n, and the words: wired's address, Wi-Fi joined
+#             first, none; f with no radio asked again.
+#   erase     the disk erased only by its name (sda, /dev/sda): y, yes,
+#             Enter and another name are no; the end of input stops.
+#   keyboard  the layouts said once; a wrong one said, '?' the list again.
+#   shell     the shell asked for says no "Stopped"; a stop does.
+#
+# usage: sh test_media_ask.sh
+
+set -u
+
+MEDIA_INIT="$(cd "$(dirname "$0")" && pwd)/../scripts/appliance/media-init"
+
+. "$(dirname "$0")/tally.sh"
+PLAN=30
+
+[ -r "$MEDIA_INIT" ] || skip "no media-init"
+
+W=$(mktemp -d "${TMPDIR:-/tmp}/mediaask.XXXXXX")
+cleanup() {
+	trap : INT TERM HUP
+	rm -rf "$W"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+
+mkdir -p "$W/run" "$W/block/sda/device" "$W/keymaps"
+echo "QEMU HARDDISK" > "$W/block/sda/device/model"
+echo 33554432 > "$W/block/sda/size"	# 16 GiB
+for _k in de fr us; do : > "$W/keymaps/$_k.xkb"; done
+
+# The functions, their tty the answers on fd 5 and the screen $OUT.
+cat > "$W/h.sh" <<'EOF'
+eval "$(sed -n '/^show() {/,/^}/p; /^show_wrapped() {/,/^}/p;
+    /^ask_task() {/,/^}/p; /^net_ask() {/,/^}/p; /^erase_ask() {/,/^}/p;
+    /^ask_keyboard() {/,/^}/p; /^stopped() {/,/^}/p' "$MEDIA_INIT" |
+    sed "s|/run/|$RUN/|g; s|/sys/block|$BLOCK|g;
+    s|/opt/scrotwmos/release/keymaps|$KEYMAPS|g;
+    s|<> \"\$TTY\"|<> \"\$OUT\"|g; s|< \"\$TTY\"|<\&5|g;
+    s|> \"\$TTY\"|>> \"\$OUT\"|g")"
+NOTCONFIRMED=10 WIZARD=11 NONET=12 TOSHELL=13
+tell() { echo "tell: $*" >> "$OUT"; }
+say() { echo "${2-$1}" >> "$OUT"; }
+stty() { :; }
+setsid() { echo "a shell" >> "$OUT"; }
+pkill() { :; }
+links_up() { :; }
+addr_off() { :; }
+wifi_dev() { :; }
+wired_if() { echo eth0; }
+wifi_if() { [ -z "$RADIO" ] || echo wlan0; }
+wifi_join() { echo "joined" >> "$OUT"; }
+ask_address() { echo "address on $1" >> "$OUT"; }
+net_try() { echo "tried" >> "$OUT"; }
+console_keyboard() { [ -f "$KEYMAPS/$1.xkb" ]; }
+EOF
+
+# ask <answers> <function> [radio]: the function run, its answers typed;
+# its exit in RC, its screen in $W/out.
+ask() {
+	printf '%b' "$1" > "$W/in"
+	: > "$W/out"
+	rm -f "$W/run/"*
+	MEDIA_INIT=$MEDIA_INIT RUN=$W/run BLOCK=$W/block KEYMAPS=$W/keymaps \
+	    OUT=$W/out RADIO=${3:-} sh -c '. "$1"; exec 5< "$2"; '"$2" \
+	    sh "$W/h.sh" "$W/in" > /dev/null 2>&1
+	RC=$?
+}
+
+# task <answers> <want task> <what>
+task() {
+	ask "$1" ask_task
+	[ "$RC" = 0 ] && [ "$(cat "$W/run/task" 2>/dev/null)" = "$2" ] &&
+	    pass "task: $3" || fail "task: $3 (exit $RC)"
+}
+task 'd\n' dom0 "d is dom0"
+task 'D\n' dom0 "D is dom0"
+task 'b\n' byol "b is byol"
+task 'u\n' update "u is update"
+task '\n' update "Enter is update"
+task 'dom0\n' dom0 "the word dom0"
+task 'byol\n' byol "the word byol"
+task 'x\nbzol\nb\n' byol "another answer asked again"
+ask 's\n' ask_task
+[ "$RC" = 13 ] && [ ! -e "$W/run/task" ] && pass "task: s is the shell" ||
+    fail "task: s (exit $RC)"
+ask 'shell\n' ask_task
+[ "$RC" = 13 ] && pass "task: the word shell" || fail "task: shell (exit $RC)"
+grep -q '(U)pdate, (D)om0 install, (B)yol install or (S)hell? \[u\] ' \
+    "$W/out" && pass "task: asked as one menu line" ||
+    fail "task: $(cat "$W/out")"
+
+ask 'n\n' net_ask
+[ "$RC" = 12 ] && pass "network: n is none" || fail "network: n (exit $RC)"
+ask 'none\n' net_ask
+[ "$RC" = 12 ] && pass "network: the word none" ||
+    fail "network: none (exit $RC)"
+ask 'w\n' net_ask
+[ "$RC" = 0 ] && grep -q "address on eth0" "$W/out" &&
+    pass "network: w is wired" || fail "network: w (exit $RC)"
+ask '\n' net_ask
+[ "$RC" = 0 ] && grep -q "address on eth0" "$W/out" &&
+    pass "network: Enter is wired" || fail "network: Enter (exit $RC)"
+ask 'f\n' net_ask radio
+[ "$RC" = 0 ] && grep -q joined "$W/out" &&
+    grep -q "address on wlan0" "$W/out" && pass "network: f is Wi-Fi" ||
+    fail "network: f (exit $RC)"
+ask 'wifi\n' net_ask radio
+[ "$RC" = 0 ] && grep -q joined "$W/out" &&
+    pass "network: the word wifi" || fail "network: wifi (exit $RC)"
+ask 'f\n' net_ask
+[ "$RC" = 11 ] && ! grep -q joined "$W/out" &&
+    [ "$(grep -c 'tell: network: wired/none' "$W/out")" = 2 ] &&
+    pass "network: f with no radio asked again" ||
+    fail "network: f, no radio (exit $RC)"
+ask 'n\n' net_ask radio
+grep -q '(W)ired, Wi-(F)i or (N)o network? \[w\] ' "$W/out" &&
+    pass "network: Wi-Fi in the menu with a radio" ||
+    fail "network: $(cat "$W/out")"
+
+# erase <answers> <want exit> <what>
+erase() {
+	printf '%b' "$1" > "$W/in"
+	: > "$W/out"
+	MEDIA_INIT=$MEDIA_INIT RUN=$W/run BLOCK=$W/block KEYMAPS=$W/keymaps \
+	    OUT=$W/out RADIO= sh -c '. "$1"; exec 5< "$2";
+	    erase_ask /dev/sda <&5 >> "$OUT"' sh "$W/h.sh" "$W/in" \
+	    > /dev/null 2>&1
+	RC=$?
+	[ "$RC" = "$2" ] && pass "erase: $3" || fail "erase: $3 (exit $RC)"
+}
+erase 'sda\n' 0 "its name erases it"
+erase '/dev/sda\n' 0 "its path erases it"
+erase 'y\n' 10 "y is refused"
+erase 'yes\n' 10 "yes is refused"
+erase '\n' 10 "Enter is no"
+erase 'sdb\n' 10 "another name is no"
+erase '' 11 "the end of input stops the wizard"
+grep -q '^Erase all of sda (QEMU HARDDISK, 16 GiB)? (type sda to erase) \[no\] ' \
+    "$W/out" && pass "erase: asked by its name, model and size" ||
+    fail "erase: $(cat "$W/out")"
+
+ask 'xx\n?\nde\n' ask_keyboard
+[ "$RC" = 0 ] && [ "$(cat "$W/run/keyboard" 2>/dev/null)" = de ] &&
+    [ "$(grep -c 'Keyboard layouts: de fr us' "$W/out")" = 2 ] &&
+    grep -q "No layout xx. ('?' for the list)" "$W/out" &&
+    pass "keyboard: the list once, '?' again; a wrong one said" ||
+    fail "keyboard: $(cat "$W/out")"
+
+ask '' 'stopped 13'
+! grep -q Stopped "$W/out" && grep -q "a shell" "$W/out" &&
+    pass "shell: the one asked for is no stop" || fail "shell: $(cat "$W/out")"
+ask '' 'stopped 3'
+grep -q "Stopped. Nothing was written." "$W/out" &&
+    pass "shell: a stop says so" || fail "stop: $(cat "$W/out")"
+tally_done

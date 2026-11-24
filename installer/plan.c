@@ -1619,16 +1619,6 @@ plan_appliance(const char *disk, const struct appliance_disk *d,
 	return (0);
 }
 
-size_t
-plan_steps(const struct plan *p)
-{
-	size_t	i, n;
-
-	for (i = 0, n = 0; i < p->n; i++)
-		n += p->step[i].heading != NULL;
-	return (n != 0 ? n : p->n);
-}
-
 void
 plan_render(const struct plan *p, FILE *out)
 {

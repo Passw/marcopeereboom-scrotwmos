@@ -145,14 +145,6 @@
 
 static const char *const	slot_name[UPGRADE_SLOTS] = { "A", "B" };
 
-/*
- * The steps each part of swmtool update says (step_next), from which
- * its screen's count: add_unlock's, swmdata; add_roots' on an update,
- * the VM kernels and the roots; upgrade_boot's, one a slot.
- */
-#define UNLOCK_STEPS		1
-#define ADD_ROOTS_STEPS		2
-
 /* A phase of a long command, said as it starts: it is not hung. */
 static void
 phase(const char *what)
@@ -298,7 +290,7 @@ older_said(const char *a, const struct keys_image_hdr *ha, const char *b,
 {
 	char	da[40], db[40];
 
-	warnx("update-boot: %s " KEYS_IMAGE_VERSION_FMT " %s is older than "
+	warnx("%s " KEYS_IMAGE_VERSION_FMT " %s is older than "
 	    "%s's " KEYS_IMAGE_VERSION_FMT " %s: refused without --force",
 	    a,
 	    KEYS_IMAGE_VERSION_ARGS(ha->version), hdr_date(ha, da, sizeof(da)),
@@ -354,7 +346,7 @@ static int
 stamp_bad(const struct timespec *t)
 {
 	if (t->tv_sec <= 0 || t->tv_nsec != 0 || t->tv_sec % 2 != 0) {
-		warnx("update-boot: ESP time: not whole even seconds");
+		warnx("the boot partition's time is not whole even seconds");
 		return (1);
 	}
 	return (0);
@@ -371,7 +363,7 @@ static int
 update_lock(int espfd)
 {
 	if (flock(espfd, LOCK_EX | LOCK_NB) != 0) {
-		warn("update-boot: ESP held by another update: refused");
+		warn("another update holds the boot partition: refused");
 		return (-1);
 	}
 	return (0);
@@ -445,7 +437,7 @@ configs_open(int espfd, const uint8_t master[KEYS_MASTER_LEN],
 		if (blob_open(espfd, master, KEYS_BLOB_CONFIG, user[s], s,
 		    KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD, &cfg[s]) != 0 ||
 		    keys_config_parse(cfg[s].pt, cfg[s].ptlen, &c[s]) != 0) {
-			warnx("update-boot: the %s's config: missing or "
+			warnx("the %s's settings: missing or "
 			    "unreadable", s == 0 ? "boot" : "fallback");
 			return (-1);
 		}
@@ -477,9 +469,9 @@ config_hash_color(const struct keys_config *c, const char *slot)
 		for (v++; v < nl && (*v == ' ' || *v == '\t'); v++)
 			;
 		if (v < nl && *v == '#') {
-			warnx("update-boot: the %s's config: session color "
-			    "#rrggbb, now a comment: reinstall world; nothing "
-			    "done", slot);
+			warnx("the %s's settings hold a session color as "
+			    "#rrggbb, now read as a comment: reinstall the "
+			    "world; nothing done", slot);
 			return (1);
 		}
 	}
@@ -662,7 +654,7 @@ totp_state(int espfd, const uint8_t master[KEYS_MASTER_LEN],
 		return (-2);
 	if ((rc = keys_totp_mark_check(&kw, disk->pt, sealed ? dg : NULL)) <
 	    0)
-		warnx("totp: codes gone; tampering suspected");
+		warnx("phone codes gone; tampering suspected");
 	explicit_bzero(&kw, sizeof(kw));
 	return (rc);
 }
@@ -750,7 +742,7 @@ totp_make(int espfd, const struct upgrade_blob *disk, const uint8_t *stub,
 		return (-1);
 	if (keys_random(sec, sizeof(sec)) != 0)
 		warnx("totp: no random bytes");
-	else if (totp_phone("dom0-loader", "dom0-login", sec) == 0 &&
+	else if (totp_phone("dom0-boot", "dom0-login", sec) == 0 &&
 	    tpm_totp_sealed(stub, stublen, sec, file, &flen) == 0) {
 		if (provision_replace_at(espfd, KEYS_TOTP_ESP_FILE, file, flen,
 		    &renamed) != 0) {
@@ -783,9 +775,10 @@ totp_again(int espfd, const struct upgrade_blob *disk, const uint8_t *stub,
 	if (totp_drop(espfd, disk) != 0)
 		return (-1);
 	if (!tty)
-		warnx("totp: no tty; codes not offered");
-	else if (asked_yes("The update ends the phone codes: set them up "
-	    "again?", "yes") && totp_make(espfd, disk, stub, stublen) == 0) {
+		warnx("no terminal: phone codes not offered");
+	else if (ask_yes("The update ends the phone codes: set them up "
+	    "again?", 1) == 1 && totp_make(espfd, disk, stub, stublen) ==
+	    0) {
 		printf("Phone codes on.\n");
 		return (0);
 	}
@@ -817,7 +810,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	/* The release, as the stub would run it: before anything else. */
 	if ((why = provision_image_bad(in->release_pk, in->image,
 	    in->imagelen, &hnew, KEYS_HANDOFF_VERSION)) != NULL) {
-		warnx("update-boot: release: %s", why);
+		warnx("the release: %s", why);
 		goto early;
 	}
 	if (stamp_bad(&in->stamp) || update_lock(espfd) != 0 ||
@@ -830,13 +823,13 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	/* A's boot image now, as the stub runs it: B's to be. */
 	if (blob_open(espfd, k->master[UPGRADE_A], KEYS_BLOB_BOOT,
 	    in->user[UPGRADE_A], UPGRADE_A, KEYS_BOOT_BLOB_MAX, &aboot) != 0) {
-		warnx("update-boot: the boot's files: missing or "
+		warnx("the boot's files: missing or "
 		    "unreadable");
 		goto out;
 	}
 	if ((why = provision_image_bad(in->release_pk, aboot.pt, aboot.ptlen,
 	    &hold, KEYS_HANDOFF_VERSION)) != NULL) {
-		warnx("update-boot: the boot: %s", why);
+		warnx("the boot: %s", why);
 		goto out;
 	}
 	/*
@@ -878,7 +871,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	if (keys_image_hdr_digest(aboot.pt, aboot.ptlen, dg) != 0 ||
 	    timingsafe_bcmp(c[UPGRADE_A].f[KEYS_CONFIG_BOOT], dg,
 	    sizeof(dg)) != 0) {
-		warnx("update-boot: the boot's image and config do not match "
+		warnx("the boot's image and settings do not match "
 		    "(an update stopped): mend by hand; nothing done");
 		goto out;
 	}
@@ -891,7 +884,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	    aboot.ptlen, k->cfg[UPGRADE_B])) == 0) ||
 	    (n[UPGRADE_A] = provision_config(&c[UPGRADE_A], in->image,
 	    in->imagelen, k->cfg[UPGRADE_A])) == 0) {
-		warnx("update-boot: config: stub would refuse");
+		warnx("the new settings would not boot; nothing done");
 		goto out;
 	}
 
@@ -913,7 +906,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 		if (totp == -2)
 			goto out;
 		if (in->store == NULL) {
-			warnx("update-boot: TOTP codes on: swmdata not open: "
+			warnx("phone codes on: the data disk not open: "
 			    "swmtool unlock first; nothing written");
 			goto out;
 		}
@@ -978,7 +971,7 @@ upgrade_boot(int espfd, const struct upgrade_in *in)
 	 */
 	if (totp != 0 && (wrap_reclaim(espfd, in->store, "update-boot") < 0 ||
 	    totp_again(espfd, &disk, in->stub, in->stublen) != 0)) {
-		warnx("update-boot: phone codes not changed; the next boot "
+		warnx("phone codes not changed; the next boot "
 		    "halts: swmtool totp off");
 		goto out;
 	}
@@ -989,7 +982,7 @@ out:
 	 * whole or not: none says which world changed.
 	 */
 	if (wrote && appliance_esp_close(espfd, ts, 0) != 0) {
-		warnx("update-boot: ESP's times or twin: not done");
+		warnx("the boot partition's times or copy: not done");
 		rc = -1;
 	}
 	blob_free(&aboot);
@@ -2172,7 +2165,7 @@ back_run(struct plan *p)
 {
 	int	rc;
 
-	step_begin(plan_steps(p));
+	step_begin();
 	rc = plan_execute(p);
 	step_end(rc == 0);
 	plan_free(p);
@@ -2392,7 +2385,7 @@ byol_update(const char *esp, const char *efi, const char *passfile,
 	(void)plan_byol_update(esp, target, self, rel, byol_sessions_call,
 	    &bs, &up);
 	rc = 1;		/* from here a step may write */
-	step_begin(plan_steps(&open) + plan_steps(&up));
+	step_begin();
 	opened = plan_execute(&open);
 	secret_close(&rk);		/* the root key's last use */
 	if (opened == 0) {
@@ -2757,12 +2750,8 @@ cmd_upgrade(int argc, char **argv)
 		in.user[s] = user[s];
 		in.pass[s] = pass[s];
 	}
-	/*
-	 * The steps: update's swmdata (UNLOCK_STEPS), each slot's
-	 * (upgrade_boot), update's VM kernels and roots (ADD_ROOTS_STEPS).
-	 */
-	step_begin((size_t)in.nslot + (roots ? UNLOCK_STEPS +
-	    ADD_ROOTS_STEPS : 0));
+	/* The steps: update's swmdata, each slot's, its VM kernels, roots. */
+	step_begin();
 	/*
 	 * The roots' credentials, slot A's, kept apart: the boot update
 	 * wipes its own at their last use; rk[0..1] open swmdata, rk[2..3]
@@ -4284,13 +4273,12 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
     char *conf[UPGRADE_SLOTS], char **made, size_t *nmade)
 {
 	static const char *const	 isos[] = { "container", "vm", NULL };
-	static const char *const	 yesno[] = { "no", "yes", NULL };
 	const struct world_menu		*m;
 	struct upgrade_blob		 hb;
 	struct statvfs			 sv;
 	const char			*fill[12];
 	char				*nm = NULL, *iso = NULL, *ws = NULL;
-	char				*pk = NULL, *ap = NULL, *out, *l, *sh;
+	char				*pk = NULL, *ap = NULL, *out, *l;
 	char				*gpu = NULL;
 	const char			*def;
 	const char *const		*menu;
@@ -4378,10 +4366,8 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 	if (share) {
 		(void)snprintf(probe, sizeof(probe), "Put %s in the share?",
 		    nm);
-		if ((sh = ask_choice(probe, yesno, "no")) == NULL)
+		if ((share = ask_yes(probe, 0)) < 0)
 			goto none;
-		share = strcmp(sh, "yes") == 0;
-		free(sh);
 	}
 	if (fstatvfs(sfd, &sv) != 0)
 		goto out;
@@ -4497,7 +4483,6 @@ sess_show(char *conf[UPGRADE_SLOTS], int mode)
 static int
 session_on(int espfd, void *arg)
 {
-	const char *const	 yesno[] = { "no", "yes", NULL };
 	struct sess_in		*in = arg;
 	struct upgrade_keys	*k = NULL;
 	struct upgrade_blob	 cfg[UPGRADE_SLOTS];
@@ -4510,9 +4495,9 @@ session_on(int espfd, void *arg)
 	/* A root and a home a session. */
 	char			*made[INSTALL_SESSIONS_MAX * 2];
 	char			 iso[SESSION_MAX][16], nm[SESSION_MAX][64];
-	char			 own_b[64], img[PATH_MAX], *pick, *y, *l;
+	char			 own_b[64], img[PATH_MAX], *pick, *l;
 	size_t			 n, ngone = 0, nmade = 0, i, len[UPGRADE_SLOTS];
-	int			 s, vm, ns, wrote = 0, rc = -1, sfd = -1, r;
+	int			 s, vm, ns, wrote = 0, rc = -1, sfd = -1, r, y;
 
 	memset(cfg, 0, sizeof(cfg));
 	memset(gone, 0, sizeof(gone));
@@ -4598,14 +4583,13 @@ session_on(int espfd, void *arg)
 			continue;
 		}
 		vm = strcmp(iso[i], "vm") == 0;
-		y = NULL;
+		y = 0;
 		if (strcmp(nm[i], own_b) != 0 && ngone < INSTALL_SESSIONS_MAX &&
-		    (y = ask_choice("Remove this session?", yesno,
-		    "no")) == NULL) {
+		    (y = ask_yes("Remove this session?", 0)) < 0) {
 			rc = INSTALL_EXIT_UNWRITTEN;
 			goto out;
 		}
-		if (y != NULL && strcmp(y, "yes") == 0) {
+		if (y == 1) {
 			/*
 			 * Its images, its root (both slots') and a container's
 			 * home, go once both are written.
@@ -4630,10 +4614,8 @@ session_on(int espfd, void *arg)
 			sess_stack(in, nm[i], 0);
 		} else if ((r = sess_ask(in, conf, nm[i], vm)) != 0) {
 			rc = r;		/* -1, or 3: a question gave nothing */
-			free(y);
 			goto out;
 		}
-		free(y);
 	}
 	for (s = 0, i = 1; s < in->nslot; s++) {
 		len[s] = strlen(conf[s]);
@@ -7548,9 +7530,8 @@ add_roots(struct add_in *in, const char *esp, const char *efi)
 	if (provision_hold(&sig) != 0)
 		return (1);
 	/*
-	 * update's VM kernels before its packages, each its step
-	 * (ADD_ROOTS_STEPS): the world opened, its kernel store made when
-	 * it has none, under the first.
+	 * update's VM kernels before its packages, each its step: the world
+	 * opened, its kernel store made when it has none, under the first.
 	 */
 	if (in->update)
 		step_next("Updating VM kernels");
@@ -8124,7 +8105,6 @@ static int
 byol_add(struct byol_sess *b)
 {
 	static const char *const	 isos[] = { "container", "vm", NULL };
-	static const char *const	 yesno[] = { "no", "yes", NULL };
 	struct install_session		 s;
 	struct install_answer		 ans;
 	const struct world_menu		*m;
@@ -8135,7 +8115,7 @@ byol_add(struct byol_sess *b)
 	char				 q[96], dark[4];
 	const char			*why;
 	size_t				 i;
-	int				 u, rc = -1;
+	int				 u, y, rc = -1;
 
 	if ((why = byol_session_bad(b->conf, NULL, 0)) != NULL) {
 		warnx("SESSIONS: %s", why);
@@ -8178,8 +8158,10 @@ byol_add(struct byol_sess *b)
 	    plan_pkgs("shell", b->repo, &sets, &apps) != 0)
 		goto none;
 	(void)snprintf(q, sizeof(q), "Put %s in the share?", nm);
-	if ((sh = ask_choice(q, yesno, "no")) == NULL)
+	if ((y = ask_yes(q, 0)) < 0)
 		goto none;
+	if ((sh = strdup(y ? "yes" : "no")) == NULL)
+		goto out;
 	memset(&s, 0, sizeof(s));
 	s.name = nm;
 	s.ws = ws;
@@ -8261,13 +8243,12 @@ byol_change(struct byol_sess *b, const char *nm, const char *iso)
 {
 	static const char *const	 what[] = { "network", "packages",
 	    "share", "remove", "done", NULL };
-	static const char *const	 yesno[] = { "no", "yes", NULL };
 	const struct world_menu		*m;
 	char				*pick, *v = NULL, *words = NULL;
 	char				*conf, *pkg[65];
 	char				 b2[64], q[PATH_MAX + 32], at[PATH_MAX];
 	size_t				 i, n;
-	int				 vm = strcmp(iso, "vm") == 0, rc = 0;
+	int				 vm = strcmp(iso, "vm") == 0, y, rc = 0;
 
 	if ((pick = ask_choice("Change what?", what, "done")) == NULL)
 		return (INSTALL_EXIT_UNWRITTEN);
@@ -8293,10 +8274,13 @@ byol_change(struct byol_sess *b, const char *nm, const char *iso)
 		}
 	} else if (strcmp(pick, "share") == 0) {
 		(void)snprintf(q, sizeof(q), "Put %s in the share?", nm);
-		if ((v = ask_choice(q, yesno, conf_get(b->conf,
-		    "session_share", nm, "", NULL, b2, sizeof(b2)) != NULL ?
-		    "yes" : "no")) == NULL) {
+		if ((y = ask_yes(q, conf_get(b->conf, "session_share", nm,
+		    "", NULL, b2, sizeof(b2)) != NULL)) < 0) {
 			rc = INSTALL_EXIT_UNWRITTEN;
+			goto out;
+		}
+		if ((v = strdup(y ? "yes" : "no")) == NULL) {
+			rc = -1;
 			goto out;
 		}
 	}
@@ -8356,8 +8340,7 @@ byol_change(struct byol_sess *b, const char *nm, const char *iso)
 			goto out;
 		(void)snprintf(q, sizeof(q), "Remove root %s?",
 		    at + strlen(b->root));
-		v = ask_choice(q, yesno, "no");
-		if (v == NULL || strcmp(v, "yes") != 0)
+		if (ask_yes(q, 0) != 1)
 			printf("ROOT %s: kept\n", at + strlen(b->root));
 		else if (vm ? unlink(at) != 0 : fill_dir_gone(at) != 0) {
 			warn("ROOT %s: not removed", at + strlen(b->root));
@@ -9340,7 +9323,7 @@ rekey_blobs(struct world_rekey *r, int espfd, int sfd)
 		    (len = keys_config_build(&cc, k->cfg, sizeof(k->cfg))) ==
 		    0 || blob_write(espfd, mold, KEYS_BLOB_CONFIG, r->user[s],
 		    k->cfg, len) != 0) {
-			warnx("place world: the %s's boot image or config is "
+			warnx("place world: the %s's boot image or settings are "
 			    "not written", s == 0 ? "boot" : "fallback");
 			goto out;
 		}
@@ -9539,17 +9522,17 @@ restore_install(struct world_rekey *r, const char *newfile, int espfd,
 	    keys_config_parse(cfg[0].pt, cfg[0].ptlen, &r->c[0]) != 0 ||
 	    (conf = strndup((const char *)r->c[0].f[KEYS_CONFIG_CONF],
 	    r->c[0].len[KEYS_CONFIG_CONF])) == NULL) {
-		warnx("place world: the world's config does not open");
+		warnx("place world: the world's settings do not open");
 		goto out;
 	}
 	if (conf_get(conf, "session_default", NULL, "", NULL, world,
 	    SESSION_NAME_MAX) == NULL) {
-		warnx("place world: the world's config names no "
-		    "session_default");
+		warnx("place world: the world's settings name no "
+		    "default session");
 		goto out;
 	}
 	if ((r->n = conf_slots(conf)) == 0) {
-		warnx("place world: the world's config says no count of "
+		warnx("place world: the world's settings say no count of "
 		    "logins");
 		goto out;
 	}
@@ -9570,7 +9553,7 @@ restore_install(struct world_rekey *r, const char *newfile, int espfd,
 		if (blob_open(espfd, k->master[0], KEYS_BLOB_CONFIG, r->user[1],
 		    1, KEYS_CONFIG_MAX + KEYS_BLOB_OVERHEAD, &cfg[1]) != 0 ||
 		    keys_config_parse(cfg[1].pt, cfg[1].ptlen, &r->c[1]) != 0) {
-			warnx("place world: the fallback's config does not "
+			warnx("place world: the fallback's settings do not "
 			    "open");
 			goto out;
 		}
@@ -9598,11 +9581,11 @@ restore_open(struct world_in *in, struct world_rekey *r, const char *world)
 	struct keys_place	 p;
 	struct backup_vm	 vm;
 	struct place_at		 at;
-	char			*ans = NULL, *conf = NULL;
+	char			*conf = NULL;
 	size_t			 i;
 	char			 uuid[BACKUP_UUID_TEXT];
 	char			 sp[KEYS_PLACE_ADDR_MAX];
-	int			 h = 0, s, dfd = -1, fd, rc = 1;
+	int			 h = 0, s, dfd = -1, fd, ok = 0, rc = 1;
 
 	memset(&p, 0, sizeof(p));
 	memset(&vm, 0, sizeof(vm));
@@ -9670,10 +9653,9 @@ restore_open(struct world_in *in, struct world_rekey *r, const char *world)
 	if (!in->phrase) {
 		if (upgrade_phrase_say(k->master[1], 4,
 		    "World's recovery phrase begins:\n") == 0)
-			ans = ask_line("Is that phrase on your paper?",
-			    "no");
+			ok = ask_yes("Is that phrase on your paper?", 0);
 		screen_clear();		/* the phrase's first words */
-		if (ans == NULL || strcmp(ans, "yes") != 0) {
+		if (ok != 1) {
 			warnx("place world: not world's phrase: refused, "
 			    "nothing written");
 			goto out;
@@ -9696,7 +9678,6 @@ out:
 	free(conf);
 	if (dfd >= 0 || vm.pid >= 0)
 		(void)place_vm_done(&vm, &dfd);
-	free(ans);
 	explicit_bzero(&p, sizeof(p));
 	return (rc);
 }
@@ -11226,8 +11207,7 @@ cmd_add(int argc, char **argv)
 		provision_release(&sig);
 	} else if (in.pass != NULL) {
 		/* swmdata shut: opened before the roots, closed at the end. */
-		step_begin((opens ? UNLOCK_STEPS : 0) + (in.update ?
-		    ADD_ROOTS_STEPS : 0));
+		step_begin();
 		if (!opens || (in.store = store_opened(esp, efi, in.user,
 		    in.pass, &dc, &mnt)) != NULL)
 			rc = add_roots(&in, esp, efi);

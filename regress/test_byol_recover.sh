@@ -244,7 +244,7 @@ drive() {
 			    '{ for (i = 2; i <= NF; i += 2) printf " %s", $i }')" ;;
 		*"stick takes phrase")
 			sleep 1; set -- $_words; printf '%s\n' "$*" >&3 ;;
-		"loader uri: "*|"login uri: "*)
+		"boot uri: "*|"login uri: "*)
 			_s=${_l#*secret=}; _s=${_s%%&*}
 			sleep 1
 			"$CODE" "$_s" >&3 ;;
@@ -601,7 +601,7 @@ rmkf() { rm -rf "$W/r/etc/swm"; }
 in_root rmkf
 kek32b() { [ "$(stat -c %s "$W/r/etc/swm/tpm.kek")" = 32 ]; }
 recover "$W/nokf.log" "$PHRASE" "$N" "$N"
-[ $? -eq 0 ] && grep -q "recover: no TPM key file on disk; new one made; TOTP codes off" \
+[ $? -eq 0 ] && grep -q "recover: no TPM key file on disk; new one made; phone codes off" \
     "$W/nokf.log" && grep -q "recover: done;" "$W/nokf.log" &&
     in_root kek32b &&
     pass "no key file on the root: a new KEK, no codes" ||

@@ -477,20 +477,39 @@ console_keyboard() {
 	tell "keyboard: $1"
 }
 
+# <words>: on the screen, each line folded at its width, as show says
+# them.
+show_wrapped() {
+	_w=$(stty size < "$TTY" 2>/dev/null | cut -d' ' -f2)
+	case $_w in
+	'' | *[!0-9]* | ?) _w=80 ;;
+	esac
+	printf '%s\n' "$*" | fold -s -w $((_w - 5)) | while IFS= read -r _s; do
+		show "$_s"
+	done
+}
+
 # The step "keyboard", the wizard's first question: a layout the release
-# has, the console in it at once, into /run/keyboard.  Exit 0, or
-# $WIZARD at the end of input.
+# has, the console in it at once, into /run/keyboard.  The layouts said
+# once, and again for '?'.  Exit 0, or $WIZARD at the end of input.
 ask_keyboard() {
 	_l=$(cd /opt/scrotwmos/release/keymaps 2>/dev/null &&
 	    ls -- *.xkb 2>/dev/null | sed 's/\.xkb$//' | tr '\n' '/')
 	_l=${_l%/}
+	_list=1
 	while :; do
 		tell "keyboards: ${_l:-none}"
-		show "Keyboard layouts: $(echo "${_l:-none}" | tr '/' ' ')"
+		[ -z "$_list" ] || show_wrapped "Keyboard layouts:" \
+		    "$(echo "${_l:-none}" | tr '/' ' ')"
+		_list=
 		printf '\033[0;32m    %s ' "Keyboard layout? [us]" > "$TTY"
 		read -r _k < "$TTY" || exit "$WIZARD"
-		[ -n "$_k" ] || _k=us
-		console_keyboard "$_k" || { show "No layout $_k."; continue; }
+		case $_k in
+		'')	_k=us ;;
+		'?')	_list=1; continue ;;
+		esac
+		console_keyboard "$_k" ||
+		    { show "No layout $_k. ('?' for the list)"; continue; }
 		echo "$_k" > /run/keyboard
 		exit 0
 	done
@@ -516,6 +535,23 @@ ask_task() {
 		echo "$_t" > /run/task
 		exit 0
 	done
+}
+
+# The step "erase", <disk>: its erase asked, the disk named by its
+# model and size, and taken only when its name is typed (sda or
+# /dev/sda); Enter, or anything else, is no.  Exit 0 to erase it,
+# $NOTCONFIRMED not, $WIZARD at the end of input.
+erase_ask() {
+	_n=${1#/dev/}
+	_m=$(cat "/sys/block/$_n/device/model" 2>/dev/null)
+	_s=$(cat "/sys/block/$_n/size" 2>/dev/null || echo 0)
+	printf '\nErase all of %s (%s, %s GiB)? (type %s to erase) [no] ' \
+	    "$_n" "${_m:-no model}" "$(( _s / 2097152 ))" "$_n"
+	read -r _a || exit "$WIZARD"
+	case $_a in
+	"$_n" | "$1") exit 0 ;;
+	esac
+	exit "$NOTCONFIRMED"
 }
 
 # <step>: this script again as the step (keyboard, task, net), a session
@@ -592,12 +628,14 @@ update_now() {
 	esac
 }
 
-# Stopped before anything was written: said, and a shell; the wizard
-# starts again when it exits.  Each shell has its tty read and write on
-# all three: more (man's pager) reads its keys from stderr.
+# <exit>: stopped before anything was written, said (the shell asked for,
+# $TOSHELL, is no stop), and a shell; the wizard starts again when it
+# exits.  Each shell has its tty read and write on all three: more
+# (man's pager) reads its keys from stderr.
 stopped() {
 	stty sane < "$TTY" 2>/dev/null
-	say "STOPPED: nothing written (exit $1)" "Stopped. Nothing was written."
+	[ "$1" = "$TOSHELL" ] || say "STOPPED: nothing written (exit $1)" \
+	    "Stopped. Nothing was written."
 	say "SHELL: exit to restart wizard" "Type exit to start again."
 	setsid -c sh -i <> "$TTY" >&0 2>&0
 }
@@ -689,7 +727,8 @@ consoles() {
 	( while :; do setsid -c sh -i <> /dev/tty4 >&0 2>&0; done ) &
 }
 
-# A step, this script run again by step(): its questions, and its exit.
+# A step, this script run again by step() or the wizard (erase): its
+# questions, and its exit.
 if [ "$$" != 1 ] && [ -n "${SWM_STEP:-}" ]; then
 	MIRROR=${SWM_MIRROR:-$MIRROR}
 	STATIC=
@@ -697,6 +736,7 @@ if [ "$$" != 1 ] && [ -n "${SWM_STEP:-}" ]; then
 	keyboard) ask_keyboard ;;
 	task)	ask_task ;;
 	net)	net_ask ;;
+	erase)	erase_ask "${SWM_DISK:-}" ;;
 	esac
 	exit 2
 fi
@@ -1080,7 +1120,7 @@ while :; do
 	fi
 	if [ "$_rc" = 0 ]; then
 		tell "wizard: started"
-		LOG=$LOG NOTCONFIRMED=$NOTCONFIRMED WIZARD=$WIZARD \
+		INIT=$0 LOG=$LOG WIZARD=$WIZARD \
 		    VERSION=${VERSION:-?} BUILT=${BUILT:-?} STICK=$STICK \
 		    STICKARGS=$STICKARGS BASE=$TASK KBD=$KBD setsid -c sh -c '
 			if [ -n "$STICK" ]; then
@@ -1100,25 +1140,10 @@ while :; do
 				    "Nothing was written."
 				exit "$WIZARD"
 			}
-			# Each disk the install erases, confirmed: yes, or its name.
-			confirm() {
-				name=${1#/dev/}
-				model=$(cat "/sys/block/$name/device/model" \
-				    2>/dev/null)
-				sz=$(cat "/sys/block/$name/size" 2>/dev/null ||
-				    echo 0)
-				printf "\n%s %s (%s, %s GiB) %s " \
-				    "Erase all of" \
-				    "$name" "${model:-no model}" \
-				    "$(( sz / 2097152 ))" "and install? [no]"
-				read -r ans || exit "$WIZARD"
-				case $ans in
-				[yY] | [yY][eE][sS] | "$name" | "$1") ;;
-				*) exit "$NOTCONFIRMED" ;;
-				esac
-			}
+			# Each disk the install erases, typed by its name.
 			for d in $disks; do
-				confirm "$d"
+				SWM_STEP=erase SWM_DISK=$d "$INIT" ||
+				    exit $?
 			done
 			trap "" INT QUIT
 			: > /run/rc

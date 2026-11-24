@@ -30,7 +30,7 @@
  * ones.
  */
 
-#include "installer/install.h"	/* step_begin */
+#include "installer/step.h"
 #include "installer/vm.h"
 #include "lib/libsession/beneath.h"
 #include "tally.h"
@@ -130,7 +130,7 @@ vm_image_seal(const char *d, const char *image, const char *disk,
 
 /* The screen's steps (execute.c): none said here. */
 void
-step_begin(size_t n)
+step_begin(void)
 {
 }
 
@@ -141,6 +141,11 @@ step_end(int ok)
 
 void
 step_next(const char *fmt, ...)
+{
+}
+
+void
+step_flush(void)
 {
 }
 
@@ -453,7 +458,7 @@ main(void)
 	(void)put(p, 0644);
 
 	fresh("a");
-	rc = vmb_build("a", dir, 2, 1, work_log_link, NULL, NULL);
+	rc = vmb_build("a", dir, 1, work_log_link, NULL, NULL);
 	tally_check(mode_of(target) == 0600 && !there("a", ".log"),
 	    "a log linked to another file: that file's mode kept, no log "
 	    "beside the image");
@@ -461,20 +466,20 @@ main(void)
 	    "the disk, a file of its own, sealed; w gone");
 
 	fresh("b");
-	rc = vmb_build("b", dir, 2, 1, work_disk_link, NULL, NULL);
+	rc = vmb_build("b", dir, 1, work_disk_link, NULL, NULL);
 	tally_check(rc != 0 && !sealed && mode_of(target) == 0600 && no_w(),
 	    "a disk linked to another file: refused, nothing sealed, that "
 	    "file's mode kept");
 
 	fresh("c");
 	(void)chmod(target, 0666);	/* world-writable: the work may link */
-	rc = vmb_build("c", dir, 2, 1, work_disk_hard, NULL, NULL);
+	rc = vmb_build("c", dir, 1, work_disk_hard, NULL, NULL);
 	tally_check(rc != 0 && !sealed && mode_of(target) == 0666 && no_w(),
 	    "a disk hard linked to a world-writable file: refused before its "
 	    "mode or owner is touched, nothing sealed");
 
 	fresh("e");
-	rc = vmb_build("e", dir, 2, 1, work_writer, NULL, NULL);
+	rc = vmb_build("e", dir, 1, work_writer, NULL, NULL);
 	if ((f = fopen(pidf, "r")) != NULL) {
 		if (fscanf(f, "%d", &pid) != 1)
 			pid = 0;
@@ -488,13 +493,13 @@ main(void)
 	tally_check(no_w(), "w gone though a writer held its disk");
 
 	fresh("g");
-	rc = vmb_build("g", dir, 2, 1, work_dir_link, NULL, NULL);
+	rc = vmb_build("g", dir, 1, work_dir_link, NULL, NULL);
 	(void)snprintf(p, sizeof(p), "%s/file", keep);
 	tally_check(rc == 0 && sealed && mode_of(p) == 0644 && no_w(),
 	    "a directory of w linking out: removed, what it pointed at kept");
 
 	fresh("d");
-	rc = vmb_build("d", dir, 2, 1, work_plain, NULL, NULL);
+	rc = vmb_build("d", dir, 1, work_plain, NULL, NULL);
 	tally_check(rc == 0 && sealed && there("d", ".log") && no_w(),
 	    "a plain log and disk: the log beside the image, the disk sealed");
 	(void)snprintf(p, sizeof(p), "%s/d.log", dir);
@@ -503,14 +508,14 @@ main(void)
 	    "with vm_kvm's gid");
 
 	fresh("r");
-	rc = vmb_build("r", dir, 2, 0, work_plain, NULL, NULL);
+	rc = vmb_build("r", dir, 0, work_plain, NULL, NULL);
 	tally_check(rc == 0 && sealed && became() == 'r' &&
 	    there("r", ".log") && no_w(), "any other build: the work the "
 	    "range's root, no kvm, its disk sealed");
 
 	fresh("q");
 	kvmed = -1;
-	rc = vmb_build("q", dir, 2, 1, work_plain, NULL, NULL);
+	rc = vmb_build("q", dir, 1, work_plain, NULL, NULL);
 	tally_check(rc != 0 && !sealed && became() == 0 &&
 	    !there("q", ".log") && no_w(), "a KVM build with no kvm group: "
 	    "refused before the work, nothing made");
@@ -518,14 +523,14 @@ main(void)
 	fresh("k");
 	kvmed = 0;
 	(void)unlink("/dev/kvm");
-	rc = vmb_build("k", dir, 2, 1, work_plain, NULL, NULL);
+	rc = vmb_build("k", dir, 1, work_plain, NULL, NULL);
 	tally_check(rc != 0 && !sealed && became() == 0 &&
 	    !there("k", ".log") && no_w(), "a KVM build with no /dev/kvm: "
 	    "refused before the work, nothing made");
 
 	fresh("n");
 	ranged = -1;
-	rc = vmb_build("n", dir, 2, 0, work_plain, NULL, NULL);
+	rc = vmb_build("n", dir, 0, work_plain, NULL, NULL);
 	tally_check(rc != 0 && !sealed && became() == 0 &&
 	    !there("n", ".log") && no_w(), "no range: refused before the work, "
 	    "nothing made");

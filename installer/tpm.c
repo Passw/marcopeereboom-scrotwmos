@@ -1607,12 +1607,12 @@ totp_enroll(const char *what, const char *host,
 	int		 i, m, rc = -1, tty;
 
 	if ((tty = tty_open()) < 0) {
-		warnx("totp: %s: no terminal; secret not shown", what);
+		warnx("phone code %s: no terminal; its secret not shown", what);
 		return (-1);
 	}
 	(void)keys_totp_b32(sec, b32);
 	if (uri_of(uri, sizeof(uri), what, host, b32) != 0) {
-		warnx("totp: %s: name too long", what);
+		warnx("phone code %s: name too long", what);
 		goto out;
 	}
 	/* The letters in fours, a space before each. */
@@ -1626,12 +1626,12 @@ totp_enroll(const char *what, const char *host,
 	fflush(stdout);
 	if (m < 0 || (size_t)m >= sizeof(out) ||
 	    write_exact(tty, out, (size_t)m, NULL) != 0) {
-		warnx("totp: %s: secret not shown", what);
+		warnx("phone code %s: its secret not shown", what);
 		goto out;
 	}
 	(void)sigaction(SIGPIPE, &ign, &pipe_was);
 	if (qr_show(tty, uri) != 0)
-		warnx("totp: no QR: xbps-install qrencode");
+		warnx("no QR code: xbps-install qrencode");
 	(void)sigaction(SIGPIPE, &pipe_was, NULL);
 	rc = 0;
 out:
@@ -1660,7 +1660,7 @@ totp_asked(const char *prompt, const uint8_t sec[KEYS_TOTP_LEN])
 		ok = keys_totp_check(sec, code, (uint64_t)time(NULL));
 		free(code);
 		if (!ok && i + 1 < TOTP_TRIES)
-			warnx("totp: wrong code; again");
+			warnx("wrong code; type the phone's code again");
 	}
 	return (ok);
 }
@@ -1693,7 +1693,8 @@ totp_phone(const char *loader, const char *login, const uint8_t *sec)
 	}
 	if (!ok) {
 		/* totp_enroll said why it showed nothing. */
-		warnx("totp: %snothing changed", shown ? "wrong code; " : "");
+		warnx("phone codes: %snothing changed", shown ? "wrong code; " :
+		    "");
 		return (-1);
 	}
 	return (0);
@@ -1812,7 +1813,7 @@ preboot_tpm_totp(const char *esp, int on)
 		warnx("totp: no random bytes");
 		goto out;
 	}
-	if (on && totp_phone("loader", "login", sec + KEYS_KEK_LEN) != 0)
+	if (on && totp_phone("boot", "login", sec + KEYS_KEK_LEN) != 0)
 		goto out;
 	/* Slots a stopped run left out; the new KEK's beside the old's. */
 	d_slots_keep(&kw, idx[0], idx[1]);
@@ -2080,7 +2081,7 @@ recover_in(const char *root, void *arg)
 	struct pend	*p = arg;
 	struct stat	 sb;
 	uint8_t		 sec[TPM_SEALED_LEN];
-	char		 path[PATH_MAX], *drop = NULL;
+	char		 path[PATH_MAX];
 	size_t		 slen;
 	int		 rc = -1;
 
@@ -2088,26 +2089,23 @@ recover_in(const char *root, void *arg)
 	    TPM_KEK_NAME, root) >= sizeof(path))
 		goto out;
 	if (lstat(path, &sb) != 0 && errno == ENOENT) {
-		warnx("recover: no TPM key file on disk; new one made; TOTP "
+		warnx("recover: no TPM key file on disk; new one made; phone "
 		    "codes off");
 		slen = KEYS_KEK_LEN;
 	} else if (sealed_read(root, sec, &slen) != 0) {
-		if ((drop = ask_line("The TPM key file is bad: make a new one, "
-		    "phone codes off?", "no")) == NULL || (drop[0] != 'y' &&
-		    drop[0] != 'Y')) {
+		if (ask_yes("The TPM key file is bad: make a new one, phone "
+		    "codes off?", 0) != 1) {
 			warnx("recover: TPM key file bad; nothing changed");
 			goto out;
 		}
 		slen = KEYS_KEK_LEN;
 	} else if (slen == TPM_SEALED_LEN) {
-		if ((drop = ask_line("Turn the phone codes off (a lost phone)?",
-		    "no")) == NULL)
+		if ((p->drop = ask_yes("Turn the phone codes off (a lost "
+		    "phone)?", 0)) < 0)
 			goto out;
-		p->drop = drop[0] == 'y' || drop[0] == 'Y';
 	}
 	rc = pend_d(p, root, sec, slen);
 out:
-	secret_free(drop);
 	explicit_bzero(sec, sizeof(sec));
 	return (rc);
 }

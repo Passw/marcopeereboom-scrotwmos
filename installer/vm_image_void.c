@@ -82,7 +82,6 @@
 #define IMG_SECTOR	512
 #define IMG_START	2048		/* its partition from 1 MiB */
 #define IMG_MBR_CODE	440		/* boot.img's code, the MBR's */
-#define IMG_STEPS	8		/* the last vmb_build's: Writing */
 #define IMG_REPO_CONF	"/etc/xbps.d/00-repository-main.conf"
 #define IMG_GRUB	"usr/lib/grub/i386-pc"	/* in the tools root */
 #define IMG_UUID	37
@@ -128,7 +127,6 @@ static const char	ct_console_conf[] =
     "GETTY_ARGS=\"-L\"\n"
     "BAUD_RATE=38400\n"
     "TERM_NAME=xterm-256color\n";
-#define CT_STEPS	4		/* the last vmb_build_root's: Writing */
 
 static const char	img_ignore[] =
     "# scrotwmos: a VM has no such hardware (swmtool vm image build).\n"
@@ -1050,7 +1048,7 @@ ct_image_build_void(int argc, char **argv)
 	    sizeof(from.name)) != 0)
 		return (2);
 	from.repo = repo;
-	rc = vmb_build_root(from.name, dir, CT_STEPS, ct_work, &from,
+	rc = vmb_build_root(from.name, dir, ct_work, &from,
 	    ct_image_take);
 	free(repo);
 	return (rc);
@@ -1069,7 +1067,7 @@ vm_image_build_void(int argc, char **argv)
 	    sizeof(from.name)) != 0)
 		return (2);
 	from.repo = repo;
-	rc = vmb_build(from.name, dir, IMG_STEPS, 0, work, &from,
+	rc = vmb_build(from.name, dir, 0, work, &from,
 	    img_yaml);
 	free(repo);
 	return (rc);

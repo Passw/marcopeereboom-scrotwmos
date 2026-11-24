@@ -890,7 +890,7 @@ provision_steps(const struct prov_install *in)
 	if ((saved = dup(STDERR_FILENO)) < 0 ||
 	    dup2(STDOUT_FILENO, STDERR_FILENO) < 0)
 		err(1, "dup: stderr to stdout");
-	step_begin(1);
+	step_begin();
 	rc = provision(in);
 	step_end(rc == 0);
 	(void)fflush(stderr);
@@ -2514,8 +2514,9 @@ main(void)
 
 	/*
 	 * One step before each fill, counted, never named (a name tied to its
-	 * place in the list names its world), before the fill says a word,
-	 * done when the next starts; rescue's home has none.
+	 * place in the list names its world), before the fill says a word;
+	 * a fill that speaks ends the line, and the step is said again with
+	 * its done.  Rescue's home has none.
 	 */
 	TEST("each image filled is counted first, never named, one step each");
 	{
@@ -2523,10 +2524,14 @@ main(void)
 
 		filling_of(got, sizeof(got));
 		(void)snprintf(want, sizeof(want),
-		    "Installing image 1 of 8... " FILL_RAN "mark\ndone.\n"
-		    "Installing image 2 of 8... " FILL_RAN "flags\ndone.\n"
-		    "Installing image 3 of 8... " FILL_RAN "home\ndone.\n"
-		    "Installing image 5 of 8... " FILL_RAN "argv\ndone.\n"
+		    "Installing image 1 of 8... \n" FILL_RAN "mark\n"
+		    "Installing image 1 of 8... done.\n"
+		    "Installing image 2 of 8... \n" FILL_RAN "flags\n"
+		    "Installing image 2 of 8... done.\n"
+		    "Installing image 3 of 8... \n" FILL_RAN "home\n"
+		    "Installing image 3 of 8... done.\n"
+		    "Installing image 5 of 8... \n" FILL_RAN "argv\n"
+		    "Installing image 5 of 8... done.\n"
 		    "Installing image 6 of 8... done.\n"
 		    "Installing image 7 of 8... done.\n"
 		    "Installing image 8 of 8... done.\n");

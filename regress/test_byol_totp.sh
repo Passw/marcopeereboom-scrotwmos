@@ -183,7 +183,7 @@ drive() {
 			    '{ for (i = 2; i <= NF; i += 2) printf " %s", $i }')" ;;
 		*"stick takes phrase")
 			sleep 1; set -- $_words; printf '%s\n' "$*" >&3 ;;
-		"loader uri: "*)
+		"boot uri: "*)
 			_s=${_l#*secret=}; _s=${_s%%&*}
 			sleep 1
 			if [ -n "${ANSWER:-}" ]; then
@@ -284,12 +284,12 @@ ESC=$(printf '\033')
 CLR="\(${ESC}\[[0-9]*[HJ]\)*"
 a=$(grep -n "Boot code from the phone?" "$W/on.log" | head -1 | cut -d: -f1)
 b=$(grep -n "^${CLR}login secret: " "$W/on.log" | head -1 | cut -d: -f1)
-grep -q "^loader secret: \(.... \)\{7\}....$" "$W/on.log" &&
+grep -q "^boot secret: \(.... \)\{7\}....$" "$W/on.log" &&
     grep -q "^${CLR}login secret: \(.... \)\{7\}....$" "$W/on.log" &&
-    grep -q "^loader uri: otpauth://totp/scrotwmos:loader-" "$W/on.log" &&
+    grep -q "^boot uri: otpauth://totp/scrotwmos:boot-" "$W/on.log" &&
     grep -q "^login uri: otpauth://totp/scrotwmos:login-" "$W/on.log" &&
     [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] &&
-    pass "totp: each secret in fours, its URI; the loader's code first" ||
+    pass "totp: each secret in fours, its URI; the boot's code first" ||
     fail "totp: a secret or a URI not shown, or the login's first"
 K1=$(kek)
 
@@ -378,7 +378,7 @@ grep -q "wrong code" "$W/wrong.log" && [ "$(size $KF)" = 32 ] &&
     { sed 's/^/    /' "$W/wrong.log"; fail "totp: a wrong code"; }
 
 RETRY=1 drive "$W/on2.log" ttest "$SW totp on --esp $E"
-[ "$(size $KF)" = 72 ] && grep -q "wrong code; again" "$W/on2.log" &&
+[ "$(size $KF)" = 72 ] && grep -q "wrong code; type the phone.s code again" "$W/on2.log" &&
     pass "totp: a wrong loader code asked again, then on" ||
     { sed 's/^/    /' "$W/on2.log"; fail "totp: no second try"; }
 K3=$(kek)

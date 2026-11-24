@@ -182,7 +182,7 @@ drive() {
 		_l=$(printf '%s' "$_l" | tr -d '\r')
 		printf '%s\n' "$_l" >> "$_log"
 		case $_l in
-		*"dom0-loader uri: "*|*"dom0-login uri: "*)
+		*"dom0-boot uri: "*|*"dom0-login uri: "*)
 			_s=${_l#*secret=}; _s=${_s%%&*}
 			sleep 1
 			if [ -n "${WRONG:-}" ]; then
@@ -279,7 +279,7 @@ loader_new
     < /dev/null > "$W/notty.log" 2>&1
 U=$?
 look
-[ $U -eq 0 ] && grep -q "no tty; codes not offered" "$W/notty.log" &&
+[ $U -eq 0 ] && grep -q "no terminal: phone codes not offered" "$W/notty.log" &&
     [ -z "$SEALED" ] && [ "$MARK" = "totp: off" ] &&
     pass "notty: no tty: the seal out, the mark off" ||
     { sed 's/^/    /' "$W/on2.log" "$W/notty.log"; fail "notty: $MARK"; }
@@ -375,7 +375,7 @@ export SWM_STORE="$W/store"
 look
 mount -o ro "$DEV" "$E" && LD1=$(sha256sum < "$E/EFI/BOOT/BOOTX64.EFI") &&
     umount "$E"
-[ $U -ne 0 ] && grep -q "swmdata not open: swmtool unlock first; nothing" \
+[ $U -ne 0 ] && grep -q "the data disk not open: swmtool unlock first; nothing" \
     "$W/shut.log" && [ -n "$S6" ] && [ "$SEALED" = "$S6" ] &&
     [ "$MARK" = "totp: on" ] && [ "$LD0" = "$LD1" ] &&
     pass "shut: codes on, swmdata shut: update-boot writes nothing" ||
