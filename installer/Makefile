@@ -200,12 +200,10 @@ FWMAP_OK = ^[af] [A-Za-z0-9_]+ [][A-Za-z0-9_.*?:/+,-]+$$
 fwmap_emit = awk '$$1 == "$(1)" \
 	{ printf "\t{ \"%s\", \"%s\" },\n", $$2, $$3 }' $$t.l
 
-# Which builds were named, written only when that changes.
-$(PROG_FILE).fwmap-want: FORCE | $(PROGDIR)
-	@t=$@.$$$$; printf '%s\n' '$(FWMAP_KOBJ)' '$(FWMAP_NETVM)' > $$t && \
-	    { cmp -s $$t $@ && rm -f $$t || mv $$t $@; }
-$(FWMAP_C): $(PROG_FILE).fwmap-want $(FWMAP_MODINFO) $(FWMAP_REL) Makefile \
-    | $(PROGDIR)
+# Which builds were named, a value file (mk/cc.mk).
+FWMAP_WANT = $(FWMAP_KOBJ) $(FWMAP_NETVM)
+$(FWMAP_C): $(call value_file,$(PROG_FILE).fwmap-want,FWMAP_WANT) \
+    $(FWMAP_MODINFO) $(FWMAP_REL) Makefile | $(PROGDIR)
 	@t=$@.$$$$; trap 'rm -f $$t $$t.n $$t.l' EXIT; : > $$t.l; r=; \
 	if [ -n '$(FWMAP_KOBJ)' ]; then \
 		r=$$(cat $(FWMAP_REL)) || exit 1; \
@@ -229,7 +227,7 @@ $(FWMAP_C): $(PROG_FILE).fwmap-want $(FWMAP_MODINFO) $(FWMAP_REL) Makefile \
 	echo 'static const struct fwmap_ent fwmap_fw[] = {' && \
 	$(call fwmap_emit,f) && echo '	{ NULL, NULL }' && echo '};' && \
 	echo "const struct fwmap firmware_map = { \"$$r\", fwmap_alias," \
-	    "fwmap_fw };"; } > $$t && { cmp -s $$t $@ || mv $$t $@; }
+	    "fwmap_fw };"; } > $$t && mv $$t $@
 $(FWMAP_OBJ): cmd_cc = $(CC) $(CFLAGS) -c -o $@ $(FWMAP_C)
 $(FWMAP_OBJ): $(FWMAP_C) firmware.h $(MKDEPS) | $(PROGDIR)
 	$(cmd_cc)

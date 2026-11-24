@@ -601,33 +601,32 @@ $(KBASE): | $(KSRC)/Makefile
 	cp $(KOBJ)/defconfig/.config $@
 
 # A program into the kernel's tree, a guest's /init or the net VM's
-# swm-ntp: static, and copied only when it changes (mtime kept), so an
-# unchanged agent is an unchanged initramfs.  The lists are written only
-# when their lines change: kbuild names them as the cpio's prerequisites.
+# swm-ntp: static, and copied.  The lists are written only when their
+# lines change: kbuild names them as the cpio's prerequisites.
 define static_check
 @! readelf -l $< | grep -q INTERP || \
     { echo "kernel: $< is not static" >&2; exit 1; }
 endef
-define copy_changed
+define kcopy
 mkdir -p $(@D)
-cmp -s $< $@ || cp -p $< $@
+cp $< $@
 endef
 $(KOUT)/init: $(BUILDDIR)/agent/scrotwmd
 	$(static_check)
-	$(copy_changed)
+	$(kcopy)
 $(KOUT)/swm-ntp: $(BUILDDIR)/bin/swm-ntp/swm-ntp
 	$(static_check)
 	@$(call b1_no_mesa,$<,swm-ntp)
-	$(copy_changed)
+	$(kcopy)
 # The screen VM's /init: the agent build's swm-screen, its checks passed
 # there (bin/scrotwmd/Makefile).
 $(KOUT)/swm-screen: $(BUILDDIR)/agent/swm-screen
 	$(static_check)
-	$(copy_changed)
+	$(kcopy)
 $(KOUT)/swm-tt: $(BUILDDIR)/bin/swm-tt/swm-tt
 	$(static_check)
 	@$(call tt_no_key,$<)
-	$(copy_changed)
+	$(kcopy)
 # A guest's list, with $(1) as its /init after /dev, its console and /proc.
 kdevs = dir /dev 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\ndir /proc 0755 0 0\n
 klist = $(kdevs)file /init $(1) 0755 0 0\n
@@ -860,10 +859,9 @@ $(KOBJ)/screen/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-screen.list
 $(KOBJ)/ttvm/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-ttvm.list
 $(KOBJ)/installer/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/installer.devnodes
 
-# The blob, only when its bytes change, so what carries it (the package)
-# is not made stale by a rebuild of the same bytes.
+# The blob.
 $(KOUT)/Image-%-$(KVER): $(KOBJ)/%/arch/$(KARCH)/boot/$(KIMAGE)
-	cmp -s $< $@ || cp $< $@
+	cp $< $@
 
 # The kernel key's public half where the launcher pins it, the tree's
 # kernel/keys/kernel.pub (kernel_blob.c, swmtool kernel-verify), as the
@@ -1907,12 +1905,13 @@ gpu-compositor: $(GLIBC_ROOT_DONE)
 	$(call root_build,$(GLIBCROOT),make BUILDDIR=$(GPUCOMP_BD) \
 	    scrotwmd gpu-probe,$(GLIBC_TBD))
 	test -x $(GPUCOMP) && test -x $(GPUPROBE)
-	mkdir -p $(GPUFW_DIR)
-	cmp -s $(GPUCOMP) $(GPUFW_DIR)/scrotwmd || \
-	    cp $(GPUCOMP) $(GPUFW_DIR)/scrotwmd
-	cmp -s $(GPUPROBE) $(GPUFW_DIR)/gpu-probe || \
-	    cp $(GPUPROBE) $(GPUFW_DIR)/gpu-probe
-$(GPUFW_DIR)/scrotwmd $(GPUFW_DIR)/gpu-probe: gpu-compositor ;
+$(GPUCOMP) $(GPUPROBE): gpu-compositor ;
+$(GPUFW_DIR)/scrotwmd: $(GPUCOMP)
+	mkdir -p $(@D)
+	cp $< $@
+$(GPUFW_DIR)/gpu-probe: $(GPUPROBE)
+	mkdir -p $(@D)
+	cp $< $@
 .PHONY: gpu-compositor
 
 $(KOUT)/.indexed-gpu-fw: $(GPUFW_XBPS) $(GPUFW_DIR)/scrotwmd \
@@ -1949,8 +1948,7 @@ $(KOUT)/.indexed-gpu-fw: $(GPUFW_XBPS) $(GPUFW_DIR)/scrotwmd \
 	    cpio -o -H newc -R 0:0 --reproducible --quiet | zstd -19 -q -T1 \
 	    > $(GPUFW_DIR)/$$c) && \
 	    $(KVERIFY) -c $(GPUFW_DIR)/$$c gpu-fw && \
-	    { cmp -s $(GPUFW_DIR)/$$c $(KOUT)/$$c || \
-	    cp $(GPUFW_DIR)/$$c $(KOUT)/$$c; } && \
+	    cp $(GPUFW_DIR)/$$c $(KOUT)/$$c && \
 	    $(call index_line,gpu-fw-$$f,$(NVVER),$(KOUT)/$$c) && \
 	    $(KVERIFY) gpu-fw-$$f $(KOUT) && \
 	    echo "gpu-fw-$$f: $$c $$(wc -c < $(KOUT)/$$c) bytes, sha256" \
@@ -2080,21 +2078,16 @@ $(MUSL_AGENT_FULL): $(MUSL_PREFIX_DONE) $(AGENT_SRCS) mk/mesa-links.mk
 	sudo -n touch $@
 	@size $@ | sed 1d | { read t d b rest; echo "scrotwmd: $$(wc -c \
 	    < $@) bytes, text $$t data $$d bss $$b"; }
-$(MUSL_SCREEN_FULL): $(MUSL_AGENT_FULL)
-	@[ -s $@ ] || { echo "agent: no $@ beside the agent" >&2; exit 1; }
+$(MUSL_SCREEN_FULL): $(MUSL_AGENT_FULL) ;
 # swm-screen stripped, as the agent is: the screen image's /init.
 $(BUILDDIR)/agent/swm-screen: $(MUSL_SCREEN_FULL)
+	@[ -s $< ] || { echo "agent: no $< beside the agent" >&2; exit 1; }
 	mkdir -p $(@D)
-	objcopy --strip-all $< $@.tmp
-	if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; fi
+	objcopy --strip-all $< $@
 $(BUILDDIR)/agent/scrotwmd: $(MUSL_AGENT_FULL)
 	mkdir -p $(@D)
-	objcopy --only-keep-debug $< $@.debug.tmp
-	objcopy --strip-all $< $@.tmp
-	for f in $@.debug $@; do \
-		if cmp -s $$f.tmp $$f; then rm -f $$f.tmp; \
-		else mv $$f.tmp $$f; fi; \
-	done
+	objcopy --only-keep-debug $< $@.debug
+	objcopy --strip-all $< $@
 	@[ -s $@ ] && [ -s $@.debug ] || \
 	    { echo "agent: the agent or its symbols did not survive the split" \
 	    >&2; exit 1; }
@@ -2148,19 +2141,17 @@ SWMTOOL_BUILD = make -C lib/libkeys BUILDDIR=$(MUSL_TBD); \
 	    RELEASE_KEY=$(RELEASE_KEY) RELEASE_PK="$(RELEASE_PK)" \
 	    INSTALLER_PK="$(INSTALLER_PK)" KERNEL_PK="$(KERNEL_PK)" \
 	    RELEASE_PK_NOTREL=$(RELEASE_PK_NOTREL)
-$(SWMTOOL_STATIC): FORCE | musl-root-mirror \
+$(MUSL_SWMTOOL): FORCE | musl-root-mirror \
     $(KOBJ)/host/arch/$(KARCH)/boot/$(KIMAGE) \
     $(KOBJ)/netvm/arch/$(KARCH)/boot/$(KIMAGE)
 	@case '$(KOBJ)' in $(CURDIR)/*) ;; *) echo "swmtool-static: the" \
 	    "root sees no $(KOBJ), not in this tree" >&2; exit 1 ;; esac
 	$(call musl_chroot,$(SWMTOOL_BUILD))
-	@( $(call dom0_static,$(MUSL_SWMTOOL),swmtool) ) || \
-	    { sudo -n rm -f $(MUSL_SWMTOOL); exit 1; }
-	mkdir -p $(dir $(SWMTOOL_STATIC))
-	cp $(MUSL_SWMTOOL) $(SWMTOOL_STATIC).tmp
-	if cmp -s $(SWMTOOL_STATIC).tmp $(SWMTOOL_STATIC); then \
-		rm -f $(SWMTOOL_STATIC).tmp; \
-	else mv $(SWMTOOL_STATIC).tmp $(SWMTOOL_STATIC); fi
+$(SWMTOOL_STATIC): $(MUSL_SWMTOOL)
+	@( $(call dom0_static,$<,swmtool) ) || \
+	    { sudo -n rm -f $<; exit 1; }
+	mkdir -p $(@D)
+	cp $< $@
 swmtool-static: $(SWMTOOL_STATIC)
 
 # The static swm-wl and swm-vmm, from the sources the host kernel holds the
@@ -2468,22 +2459,20 @@ $(MUSL_GFXVM): $(MUSL_PREFIX_DONE) $(GFX_SRCS) Makefile \
 
 musl-gfxvm: $(MUSL_GFXVM)
 
-# The gfx VM's image takes it (kernel's initramfs-gfxvm.list), stripped and
-# written only when it changes, as the agent is: its libraries are built
+# The gfx VM's image takes it (kernel's initramfs-gfxvm.list), stripped,
+# as the agent is: its libraries are built
 # with the tree's -g, and 139 MB of debug info is no part of the image.
 $(KOUT)/vmm-gfx: $(MUSL_GFXVM)
 	$(static_check)
 	mkdir -p $(@D)
-	objcopy --strip-all $< $@.tmp
-	if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; fi
+	objcopy --strip-all $< $@
 # The net VM's supplicant, from the prefix the musl root builds.
-$(MUSL_WPA): $(MUSL_PREFIX_DONE)
-	test -x $@
+$(MUSL_WPA): $(MUSL_PREFIX_DONE) ;
 $(KOUT)/wpa_supplicant: $(MUSL_WPA)
+	test -x $<
 	$(static_check)
 	mkdir -p $(@D)
-	objcopy --strip-all $< $@.tmp
-	if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; fi
+	objcopy --strip-all $< $@
 
 # vmm-gfx on this box's Intel display GPU, on i915 (regress/test_vgfx_hw.c,
 # built beside it): the real binary in a root of the render node alone,
@@ -2759,13 +2748,11 @@ $(MEDIA_DIR)/live-pkgs: media-stamps
 	@mkdir -p $(@D)
 	@printf '%s\n' '$(MIRROR) $(MEDIA_PKGS)' | cmp -s - $@ 2>/dev/null || \
 	    printf '%s\n' '$(MIRROR) $(MEDIA_PKGS)' > $@
-# The net VM's built-in drivers, the firmware pick's input: copied when
-# its bytes change, so a netvm relink that changed no driver keeps the
-# live system.
-$(MEDIA_DIR)/netvm-modinfo: $(call KDONE,netvm)
+# The net VM's built-in drivers, the firmware pick's input: its config's,
+# so a relink for a new agent does not make the live system again.
+$(MEDIA_DIR)/netvm-modinfo: $(KOBJ)/netvm/.config | $(call KDONE,netvm)
 	@mkdir -p $(@D)
-	@cmp -s $(KOBJ)/netvm/modules.builtin.modinfo $@ 2>/dev/null || \
-	    cp $(KOBJ)/netvm/modules.builtin.modinfo $@
+	@cp $(KOBJ)/netvm/modules.builtin.modinfo $@
 $(LIVE)/.base: $(MEDIA_DIR)/live-pkgs $(MEDIA_DIR)/netvm-modinfo \
     mk/live-firmware.mk
 	@echo "install-media: the live system, from $(MIRROR)"
