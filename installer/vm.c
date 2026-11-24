@@ -405,8 +405,8 @@ vm_row_read(const char *name, struct vm_row *r)
 }
 
 /*
- * key's values in r's YAML, a line each, key: value; "-" none, "?" its
- * YAML not read.
+ * key's values in r's YAML, a line each, key: value; "none" for no
+ * value, "?" its YAML not read.
  */
 static void
 vm_row_say(const struct vm_row *r, const char *key)
@@ -415,15 +415,15 @@ vm_row_say(const struct vm_row *r, const char *key)
 	size_t			 i;
 
 	if (!r->read || (o = vm_map_get(&r->m, key)) == NULL || o->n == 0) {
-		printf("  %s: %s\n", key, r->read ? "-" : "?");
+		printf("  %s: %s\n", key, r->read ? "none" : "?");
 		return;
 	}
 	for (i = 0; i < o->n; i++)
 		printf("  %s: %s\n", key, o->v[i] != NULL ? o->v[i] : "?");
 }
 
-/* mac's address in lan0's neighbour table nb (nn of them) into b, or "-". */
-static void
+/* mac's address in lan0's neighbour table nb (nn of them) into b: 0, or -1. */
+static int
 vm_lan_addr(const struct nl_neigh *nb, int nn, const uint8_t *mac, char *b,
     size_t n)
 {
@@ -431,14 +431,15 @@ vm_lan_addr(const struct nl_neigh *nb, int nn, const uint8_t *mac, char *b,
 
 	if ((at = nl_neigh_by_mac(nb, nn, mac)) < 0 ||
 	    inet_ntop(AF_INET, &nb[at].addr, b, n) == NULL)
-		(void)strlcpy(b, "-", n);
+		return (-1);
+	return (0);
 }
 
 /*
  * The NIC t's address on its bridge into b (n bytes): on a bridge of
  * vm_brs, r's YAML's key of that bridge's name, "?" a key not one such
  * address; on lan0, up, its MAC's in lan0's neighbour table (nb, nn);
- * else "-".
+ * else "none".
  */
 static void
 vm_tap_addr(const struct vm_row *r, const struct vm_tap *t, int up,
@@ -454,11 +455,9 @@ vm_tap_addr(const struct vm_row *r, const struct vm_tap *t, int up,
 			in.s_addr = htonl(a);
 			(void)inet_ntop(AF_INET, &in, b, n);
 		} else
-			(void)strlcpy(b, k == 0 ? "-" : "?", n);
-	} else if (up)
-		vm_lan_addr(nb, nn, t->addr, b, n);
-	else
-		(void)strlcpy(b, "-", n);
+			(void)strlcpy(b, k == 0 ? "none" : "?", n);
+	} else if (!up || vm_lan_addr(nb, nn, t->addr, b, n) != 0)
+		(void)strlcpy(b, "none", n);
 }
 
 /*
@@ -484,7 +483,8 @@ vm_show_nics(const struct vm_row *r, int up, const struct nl_neigh *nb,
 	}
 	for (k = 0; k < n; k++) {
 		vm_tap_addr(r, &t[k], up, nb, nn, lan, sizeof(lan));
-		printf("  nic: %s, %s, %s\n", t[k].br, t[k].mac, lan);
+		printf("  nic: bridge %s, mac %s, ip %s\n", t[k].br, t[k].mac,
+		    lan);
 	}
 	o = vm_map_get(&r->m, "netdev");
 	for (i = 0; o != NULL && i < o->n; i++) {
@@ -493,13 +493,13 @@ vm_show_nics(const struct vm_row *r, int up, const struct nl_neigh *nb,
 			continue;
 		if (!vm_part(o->v[i], "id=", id, sizeof(id)) ||
 		    !vm_nic_mac(&r->m, id, mac, sizeof(mac)))
-			(void)strlcpy(mac, "-", sizeof(mac));
-		printf("  nic: %.*s, %s, -\n", (int)strcspn(o->v[i], ","),
+			(void)strlcpy(mac, "none", sizeof(mac));
+		printf("  nic: %.*s, mac %s\n", (int)strcspn(o->v[i], ","),
 		    o->v[i], mac);
 		n++;
 	}
 	if (n == 0)
-		printf("  nic: -\n");
+		printf("  nic: none\n");
 }
 
 /*
@@ -528,7 +528,7 @@ vm_show(const char *name, enum vm_state st, const char *pid, const char *up,
 	if ((k = vm_ids(VM_IDS, name, &uid, &gid)) == 0)
 		printf("  uid: %lu\n", (unsigned long)uid);
 	else
-		printf("  uid: %s\n", k == 1 ? "-" : "?");
+		printf("  uid: %s\n", k == 1 ? "none" : "?");
 	vm_row_say(r, "smp");
 	vm_row_say(r, "m");
 	vm_drives_show(name, r->read ? &r->m : NULL);
@@ -586,8 +586,7 @@ vm_list(int verbose)
 		}
 		nw = 0;
 		if (r.hasmac && st != VM_DOWN) {
-			vm_lan_addr(nb, nn, r.mac, lan, sizeof(lan));
-			if (strcmp(lan, "-") != 0)
+			if (vm_lan_addr(nb, nn, r.mac, lan, sizeof(lan)) == 0)
 				w[nw++] = lan;
 			if (strcmp(r.nat, "-") != 0)
 				w[nw++] = r.nat;

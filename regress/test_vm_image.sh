@@ -80,7 +80,7 @@ VMUID=64124
 AUID=64125
 
 . "$(dirname "$0")/tally.sh"
-PLAN=74
+PLAN=75
 
 # t <what> <shell test>: one assert.
 t() {
@@ -293,16 +293,19 @@ if [ "${2:-}" = inner ]; then
 	t "clone: its own disk and seed, no backing file, its own new ids'" '[ "$(opt s2 drive | head -1)" = "file=$VD/s2.qcow2,format=qcow2,if=virtio" ] && [ "$(opt s2 drive | sed -n 2p)" = "file=$VD/s2.seed.img,format=raw,if=virtio,readonly=on" ] && ! qemu-img info $VD/s2.qcow2 | grep -q "backing file" && [ "$(vsize $VD/s2.qcow2)" = $((20 << 30)) ] && [ "$(stat -c %u:%a $VD/s2.qcow2)" = "$(ids s2):600" ] && [ -n "$(ids s2)" ] && [ "$(ids s2)" != "$(ids s1)" ]'
 	t "clone: the rest as src's" '[ "$(opt s2 m)" = 1G ] && [ "$(opt s2 update)" = boot ] && [ "$(opt s2 device | head -1)" = virtio-rng-pci ]'
 	"$SWMTOOL" vm list -v > "$W/lv.out" 2>&1; RC=$?
+	# m1's uid: s1's disk, 0600 its own, not read: root alone reads it.
+	asm1 "$SWMTOOL" vm list -v > "$W/lu.out" 2>&1
 	"$SWMTOOL" vm list > "$W/l.out" 2>&1
 	# image: create's key, clone's carried, the first line a note: s1's
-	# taken out, the key says it still; a YAML with none, "-".
+	# taken out, the key says it still; a YAML with none, "none".
 	sed -i 1d "$VD/s1.yaml"
 	printf 'm: 1G\n' > "$VD/nk.yaml"
 	"$SWMTOOL" vm list -v > "$W/lk.out" 2>&1
 	rm -f "$VD/nk.yaml"
-	t "image: create writes its key, clone carries src's, neither read from the first line; none: -" '[ "$(opt s1 image)" = base-1 ] && [ "$(opt m1 image)" = base-2 ] && [ "$(opt s2 image)" = base-1 ] && head -1 "$VD/s2.yaml" | grep -qx "# swmtool vm clone s1 s2" && ! head -1 "$VD/s1.yaml" | grep -q "^#" && [ "$(list_key "$W/lk.out" s1 image)" = base-1 ] && [ "$(list_key "$W/lk.out" nk image)" = - ]'
+	t "image: create writes its key, clone carries src's, neither read from the first line; no image: none" '[ "$(opt s1 image)" = base-1 ] && [ "$(opt m1 image)" = base-2 ] && [ "$(opt s2 image)" = base-1 ] && head -1 "$VD/s2.yaml" | grep -qx "# swmtool vm clone s1 s2" && ! head -1 "$VD/s1.yaml" | grep -q "^#" && [ "$(list_key "$W/lk.out" s1 image)" = base-1 ] && [ "$(list_key "$W/lk.out" nk image)" = none ]'
 	t "list -v: the image each was made over, a clone its src's; list alone none" '[ $RC = 0 ] && ! grep -q "^name " "$W/lv.out" && [ "$(list_key "$W/lv.out" s1 image)" = base-1 ] && [ "$(list_key "$W/lv.out" s2 image)" = base-1 ] && [ "$(list_key "$W/lv.out" m1 image)" = base-2 ] && head -1 "$W/l.out" | grep -q " ip$" && ! grep -q base- "$W/l.out"'
-	t "list -v: its disk, size, backing file or none; its seed, uid, MAC" 'list_key "$W/lv.out" s1 disk | grep -qx "$VD/s1.qcow2, qcow2, 20G, [0-9.]*[BKMG] used, backing $IM/base-1.qcow2" && list_key "$W/lv.out" s2 disk | grep -qx "$VD/s2.qcow2, qcow2, 20G, [0-9.]*[BKMG] used, backing -" && [ "$(list_key "$W/lv.out" s2 seed)" = "$VD/s2.seed.img" ] && [ "$(list_key "$W/lv.out" s2 uid)" = "$(ids s2)" ] && [ "$(list_key "$W/lv.out" s1 m)" = "$(opt s1 m)" ] && [ "$(list_key "$W/lv.out" s1 nic)" = "user, $(mac_of s1), -" ]'
+	t "list -v: its disk, size, backing file or none; its seed, uid, MAC" 'list_key "$W/lv.out" s1 disk | grep -qx "$VD/s1.qcow2, qcow2, size 20G, used [0-9.]*[BKMG], backing $IM/base-1.qcow2" && list_key "$W/lv.out" s2 disk | grep -qx "$VD/s2.qcow2, qcow2, size 20G, used [0-9.]*[BKMG], backing none" && [ "$(list_key "$W/lv.out" s2 seed)" = "$VD/s2.seed.img" ] && [ "$(list_key "$W/lv.out" s2 uid)" = "$(ids s2)" ] && [ "$(list_key "$W/lv.out" s1 m)" = "$(opt s1 m)" ] && [ "$(list_key "$W/lv.out" s1 nic)" = "user, mac $(mac_of s1)" ]'
+	t "list -v: a disk the user cannot read: its size, use and backing ?, root only" 'list_key "$W/lu.out" s1 disk | grep -qx "$VD/s1.qcow2, qcow2, size ?, used ?, backing ? (root only)"'
 	# raw: a drive of format=raw, its file a qcow2 whose header names a
 	# backing file with an escape (as its guest may write one): its
 	# length, no backing file read; the same file as qcow2: the name,
@@ -315,7 +318,7 @@ if [ "${2:-}" = inner ]; then
 	done
 	"$SWMTOOL" vm list -v > "$W/lr.out" 2>&1
 	rm -f "$VD/rraw.yaml" "$VD/rqcow2.yaml" "$VD/r1.qcow2"
-	t "list -v: a raw drive its file's length, no backing read; a qcow2's backing name, its escape a ?" 'list_key "$W/lr.out" rraw disk | grep -qx "$VD/r1.qcow2, raw, [0-9.]*K, [0-9.]*[BK] used, backing -" && list_key "$W/lr.out" rqcow2 disk | grep -qx "$VD/r1.qcow2, qcow2, 1[.0]*M, [0-9.]*[BK] used, backing /x?\[2Jy" && ! grep -q "$(printf "\033")" "$W/lr.out"'
+	t "list -v: a raw drive its file's length, no backing read; a qcow2's backing name, its escape a ?" 'list_key "$W/lr.out" rraw disk | grep -qx "$VD/r1.qcow2, raw, size [0-9.]*K, used [0-9.]*[BK], backing none" && list_key "$W/lr.out" rqcow2 disk | grep -qx "$VD/r1.qcow2, qcow2, size 1[.0]*M, used [0-9.]*[BK], backing /x?\[2Jy" && ! grep -q "$(printf "\033")" "$W/lr.out"'
 
 	# nat: -n vmfull0, -n lan0,vmfull0; the address picked and seeded; a clone's
 	# a new one

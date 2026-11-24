@@ -1871,7 +1871,8 @@ struct vm_disk {
  * so qemu reads its header, never its guest), its virtual size and
  * backing file, the header's, one not absolute in VM_DIR, as written;
  * else, raw, its length, no backing file, whatever its first bytes
- * are.  0, or -1: no file read, or a backing file past d's.
+ * are.  0, or -1 and errno: no file read (EINVAL, not a regular file),
+ * or a backing file past d's (ENAMETOOLONG).
  */
 static int
 drive_read(const char *path, int qcow2, struct vm_disk *d)
@@ -1888,6 +1889,7 @@ drive_read(const char *path, int qcow2, struct vm_disk *d)
 		return (-1);
 	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode)) {
 		(void)close(fd);
+		errno = EINVAL;
 		return (-1);
 	}
 	d->used = (int64_t)sb.st_blocks * 512;
@@ -1902,6 +1904,8 @@ drive_read(const char *path, int qcow2, struct vm_disk *d)
 			rc = -1;
 	}
 	(void)close(fd);
+	if (rc != 0)
+		errno = ENAMETOOLONG;
 	return (rc);
 }
 
@@ -1912,9 +1916,9 @@ vm_drives_show(const char *name, const struct vm_map *m)
 	struct vm_opt	*o;
 	char		 seed[PATH_MAX], vars[PATH_MAX], f[PATH_MAX], fmt[16];
 	char		 w[16], vs[16], us[16], *p;
-	const char	*sp = "-", *vp = "-";
+	const char	*sp = "none", *vp = "none";
 	size_t		 i;
-	int		 nd = 0;
+	int		 nd = 0, ro;
 
 	if (m == NULL) {
 		printf("  disk: ?\n  seed: ?\n  vars: ?\n");
@@ -1935,22 +1939,25 @@ vm_drives_show(const char *name, const struct vm_map *m)
 		else if (!vm_part(o->v[i], "if=", w, sizeof(w)) ||
 		    strcmp(w, "pflash") != 0) {
 			if (!vm_part(o->v[i], "format=", fmt, sizeof(fmt)))
-				(void)strlcpy(fmt, "-", sizeof(fmt));
-			(void)drive_read(f, strcmp(fmt, "qcow2") == 0, &d);
+				(void)strlcpy(fmt, "none", sizeof(fmt));
+			/* A file of the VM's uid, 0600: root reads it. */
+			ro = drive_read(f, strcmp(fmt, "qcow2") == 0,
+			    &d) != 0 && errno == EACCES;
 			/* A header's name to a terminal: its guest's bytes. */
 			for (p = d.backing; *p != '\0'; p++)
 				if (*p < 0x20 || *p > 0x7e)
 					*p = '?';
 			vt_size_str(vs, sizeof(vs), d.size);
 			vt_size_str(us, sizeof(us), d.used);
-			printf("  disk: %s, %s, %s, %s used, backing %s\n", f,
-			    fmt, d.size < 0 ? "?" : vs, d.used < 0 ? "?" : us,
-			    d.size < 0 ? "?" : d.backing[0] != '\0' ?
-			    d.backing : "-");
+			printf("  disk: %s, %s, size %s, used %s, "
+			    "backing %s%s\n", f, fmt, d.size < 0 ? "?" : vs,
+			    d.used < 0 ? "?" : us, d.size < 0 ? "?" :
+			    d.backing[0] != '\0' ? d.backing : "none",
+			    ro ? " (root only)" : "");
 			nd++;
 		}
 	}
-	printf("%s  seed: %s\n  vars: %s\n", nd == 0 ? "  disk: -\n" : "",
+	printf("%s  seed: %s\n  vars: %s\n", nd == 0 ? "  disk: none\n" : "",
 	    sp, vp);
 }
 

@@ -227,16 +227,16 @@ else
 fi
 if list_key "$W/listv.out" nat state | grep -q "^up, pid 1, [0-9]" &&
     [ "$(list_key "$W/listv.out" nat nic)" = \
-    "vmfull0, 52:54:00:5a:00:02, 10.83.87.2" ] &&
+    "bridge vmfull0, mac 52:54:00:5a:00:02, ip 10.83.87.2" ] &&
     [ "$(list_key "$W/listv.out" both nic | tr '\n' ' ')" = \
-    "lan0, 52:54:00:5a:00:04, - vmfull0, 52:54:00:5a:00:05, 10.83.87.4 " ] &&
+    "bridge lan0, mac 52:54:00:5a:00:04, ip none bridge vmfull0, mac 52:54:00:5a:00:05, ip 10.83.87.4 " ] &&
     [ "$(list_key "$W/listv.out" natd state)" = down ] &&
     [ "$(list_key "$W/listv.out" natd nic)" = \
-    "vmfull0, 52:54:00:5a:00:03, 10.83.87.3" ] &&
-    [ "$(list_key "$W/listv.out" en nic)" = - ] &&
+    "bridge vmfull0, mac 52:54:00:5a:00:03, ip 10.83.87.3" ] &&
+    [ "$(list_key "$W/listv.out" en nic)" = none ] &&
     [ "$(list_key "$W/listv.out" en m)" = 256 ] &&
     [ "$(list_key "$W/listv.out" en boot)" = on ] &&
-    [ "$(list_key "$W/listv.out" en disk)" = - ] &&
+    [ "$(list_key "$W/listv.out" en disk)" = none ] &&
     ! grep -q '^name ' "$W/listv.out"; then
 	pass "-v: a block each; each NIC's bridge, MAC and address"
 else
