@@ -764,7 +764,8 @@ if [ "${2:-}" = inner ]; then
 	ip link add vmfull0 type bridge && ip link set vmfull0 up &&
 	    ip addr add 10.83.87.1/24 dev vmfull0
 	mkdir -p /var/lib/scrotwmos/vm
-	printf 'vmfull0: 10.83.87.2\n' > /var/lib/scrotwmos/vm/v1.yaml
+	printf 'nic: vmfull0,mac=52:54:00:ff:00:02,addr=10.83.87.2\n' \
+	    > /var/lib/scrotwmos/vm/v1.yaml
 	nic_image_make "$CD/images/img-2" || res NICIMG "no"
 	"$B/test_ct" seal "$CD/images" img-2 || res SEAL2 "no"
 	# create and clone of a guest on vmfull0 send vmnat its HUP (its
@@ -923,7 +924,8 @@ if [ "${2:-}" = inner ]; then
 	    /etc/scrotwmos/vm/recipes/sizes/tiny.yaml
 	"$SWMTOOL" vm create n1 vimg tiny -n vmfull0 > "$W/v2.out" 2>&1
 	res V2CREATE "$?"
-	res V2NAT "$(sed -n 's/^vmfull0: //p' /var/lib/scrotwmos/vm/n1.yaml)"
+	res V2NAT "$(sed -n 's/^  - vmfull0,.*,addr=//p' \
+	    /var/lib/scrotwmos/vm/n1.yaml)"
 	res V2MAC "$(sed -n 's/.*mac=\(52:54:00:[0-9a-f:]*\).*/\1/p' \
 	    /var/lib/scrotwmos/vm/n1.yaml)"
 

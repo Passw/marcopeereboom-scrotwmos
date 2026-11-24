@@ -33,7 +33,8 @@
  * or a list under a key's list, a key twice) is refused at its line.
  * The options the tool sets itself, and the ids it gives, are refused;
  * its own keys (update; console, serial or virtio: the tool's console a
- * serial port or a virtconsole) are no options of qemu's.  create's keys
+ * serial port or a virtconsole) are no options of qemu's; nic, its
+ * NICs, gives qemu the words the tool makes of it.  create's keys
  * (disk, vars) are a size's and a fragment's, refused in a VM's own.
  * vm_map_merge reads a fragment into a map, each of its keys replacing
  * the map's, and vm_map_yaml writes the map back (vm_image.c's create
@@ -82,8 +83,8 @@ static const char *const	vm_reserved[] = {
  * The tool's own keys, none of qemu's: update, the seed's (vm_image.c);
  * console, its console's kind (vm_argv_make); VM_FWD_KEY, its port
  * forwards (vm_fwd.c), vmnat's; VM_IMAGE_KEY, the image it was made
- * over (vm_image.c); and each bridge's of vm_brs, the VM's address
- * there (vm_nic.c), the seed's.
+ * over (vm_image.c).  VM_NIC_KEY, its NICs (vm_nic.c), is the tool's
+ * too: argv_take makes qemu's words of it.
  */
 static const char *const	vm_tool_keys[] = { "update", "console",
     VM_FWD_KEY, VM_IMAGE_KEY, NULL };
@@ -484,14 +485,40 @@ option(conf_fn fn, void *arg, const char *key, const yaml_event_t *ev,
 	return (0);
 }
 
-/* qemu's words: the argv, snapshot seen, the console's kind. */
+/* qemu's words: the argv, snapshot seen, the console's kind, NICs. */
 struct argv_take {
 	struct vm_argv	*a;
 	int		*snapshot;
 	int		 serial;
+	int		 nics;
+	char		 why[128];
 };
 
-/* -key and its value, the tool's own keys (vm_tool_keys) none of qemu's. */
+/* A NIC, VM_NIC_KEY's item v: its -netdev and -device (vm_nic_words). */
+static const char *
+nic_take(struct argv_take *t, const char *v)
+{
+	struct vm_nic	n;
+	char		nd[VM_NIC_STR], dev[VM_NIC_STR];
+
+	if (v == NULL)
+		return ("empty");
+	if (t->nics == VM_NICS_MAX)
+		return ("too many NICs");
+	if (vm_nic_parse(v, &n, t->why, sizeof(t->why)) != 0)
+		return (t->why);
+	n.i = t->nics++;
+	vm_nic_words(&n, nd, sizeof(nd), dev, sizeof(dev));
+	if (argv_word(t->a, "-netdev") != 0 || argv_word(t->a, nd) != 0 ||
+	    argv_word(t->a, "-device") != 0 || argv_word(t->a, dev) != 0)
+		return ("too many words");
+	return (NULL);
+}
+
+/*
+ * -key and its value, the tool's own keys (vm_tool_keys) none of
+ * qemu's, a NIC qemu's words of it (nic_take).
+ */
 static const char *
 argv_take(void *arg, const char *key, const char *v, size_t n, int item)
 {
@@ -512,11 +539,13 @@ argv_take(void *arg, const char *key, const char *v, size_t n, int item)
 	}
 	if (strcmp(key, VM_FWD_KEY) == 0)
 		return (fwd_take(v));
+	if (strcmp(key, VM_NIC_KEY) == 0)
+		return (nic_take(t, v));
 	for (i = 0; vm_tool_keys[i] != NULL; i++)
 		if (strcmp(key, vm_tool_keys[i]) == 0)
 			return (NULL);
-	if (vm_br_named(key) != NULL)
-		return (NULL);
+	if (v != NULL && vm_nic_id(v))
+		return ("ids n<digits> are the tool's NICs'");
 	/* A chardev's mon: muxes the monitor, HMP, onto it. */
 	if (v != NULL && strncmp(v, "mon:", 4) == 0)
 		return ("mon:, a monitor, the tool's");
@@ -712,7 +741,7 @@ int
 vm_conf_parse(const char *file, const void *buf, size_t len,
     struct vm_argv *a, int *snapshot, char *err, size_t errlen)
 {
-	struct argv_take	t = { a, snapshot, 0 };
+	struct argv_take	t = { a, snapshot, 0, 0, "" };
 
 	*snapshot = 0;
 	return (conf_walk(file, buf, len, vm_reserved, argv_take, &t, err,
@@ -944,7 +973,7 @@ vm_argv_make(const char *qemu, const char *name, int temp, const char *file,
     char *err, size_t errlen)
 {
 	struct vm_argv		y = { NULL, 0, 0 };
-	struct argv_take	t = { &y, snapshot, 0 };
+	struct argv_take	t = { &y, snapshot, 0, 0, "" };
 	char			w[3][160];
 	size_t			i;
 	int			rc = -1;
@@ -1032,34 +1061,6 @@ vm_mac_parse(const char *s, uint8_t mac[VM_MAC_LEN])
 		if (hex2(s, &mac[i]) != 0 || (i < VM_MAC_LEN - 1 ?
 		    s[2] != ':' && s[2] != '-' : s[2] != ',' && s[2] != '\0'))
 			return (-1);
-	return (0);
-}
-
-/*
- * Each -device's and -nic's value, its key=value parts: a ',' ends one,
- * ",," is a comma in a value (qemu's).
- */
-int
-vm_mac(const struct vm_argv *a, uint8_t mac[VM_MAC_LEN])
-{
-	const char	*w;
-	size_t		 i, j;
-	int		 at;
-
-	for (i = 0; i + 1 < a->n; i++) {
-		if (strcmp(a->v[i], "-device") != 0 &&
-		    strcmp(a->v[i], "-nic") != 0)
-			continue;
-		w = a->v[i + 1];
-		for (j = 0, at = 1; w[j] != '\0'; j++) {
-			if (at && strncmp(w + j, "mac=", 4) == 0)
-				return (vm_mac_parse(w + j + 4, mac) == 0 ? 1 :
-				    -1);
-			at = w[j] == ',' && w[j + 1] != ',';
-			if (w[j] == ',' && !at)
-				j++;
-		}
-	}
 	return (0);
 }
 

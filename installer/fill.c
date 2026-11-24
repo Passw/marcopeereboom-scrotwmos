@@ -73,7 +73,8 @@
  *	run step makes its taps itself, and no user gets one by
  *	qemu-bridge-helper; the guests' YAMLs of a box from before the
  *	three, which name vmnat0, made to name vmfull0, and a VM's from
- *	before its image key given it (guests_old); the guests'
+ *	before its image key given it, a VM's from before nic its NICs
+ *	its nic lines (guests_old); the guests'
  *	services' supervise 0755, their ok 0602 (sv_supervise_old).
  *	Install's and every update's, the same words: a second run
  *	changes nothing.
@@ -2908,123 +2909,658 @@ image_key_old(struct vm_map *m, const char *head, char *img)
 	return (vm_map_add(m, VM_IMAGE_KEY, img) != 0 ? -1 : 1);
 }
 
+/*
+ * Is w, an old VM NIC's netdev or device word, kind then key= parts of
+ * ok's alone?  1 or 0.
+ */
+static int
+nic_parts_old(const char *w, const char *kind, const char *const ok[])
+{
+	size_t	k = strlen(kind), l, i;
+
+	if (strncmp(w, kind, k) != 0 || (w[k] != ',' && w[k] != '\0'))
+		return (0);
+	for (w += k; *w == ','; w += l) {
+		l = strcspn(++w, ",");
+		for (i = 0; ok[i] != NULL; i++)
+			if (strncmp(w, ok[i], strlen(ok[i])) == 0)
+				break;
+		if (ok[i] == NULL)
+			return (0);
+	}
+	return (1);
+}
+
+/*
+ * w, qemu's comma parts, with its part key (with its '=') set to val:
+ * the first such part's value replaced, else the part added last; val
+ * NULL, every such part taken out.  Malloc'd; NULL, no memory.
+ */
+static char *
+part_set(const char *w, const char *key, const char *val)
+{
+	FILE	*f;
+	char	*b = NULL;
+	size_t	 k = strlen(key), l, len;
+	int	 set = 0, first = 1;
+
+	if ((f = open_memstream(&b, &len)) == NULL)
+		return (NULL);
+	for (;; w += l + 1) {
+		l = strcspn(w, ",");
+		if (l >= k && strncmp(w, key, k) == 0) {
+			if (val != NULL && !set)
+				(void)fprintf(f, "%s%s%s", first ? "" : ",",
+				    key, val);
+			first &= val == NULL || set;
+			set = 1;
+		} else {
+			(void)fprintf(f, "%s%.*s", first ? "" : ",", (int)l, w);
+			first = 0;
+		}
+		if (w[l] == '\0')
+			break;
+	}
+	if (val != NULL && !set)
+		(void)fprintf(f, ",%s%s", key, val);
+	if (fclose(f) != 0) {
+		free(b);
+		return (NULL);
+	}
+	return (b);
+}
+
+/*
+ * An old NIC of a VM's YAML: its qemu words, a netdev's and a device's;
+ * its device's place in m's device key, at (-1: none), or its place in
+ * qemu's own nic key, qi (-1: none), whose item made these words; its
+ * nic line, or why it has none.
+ */
+struct nic_old {
+	char	*nd;
+	char	*dev;
+	int	 at;
+	int	 qi;
+	char	 line[VM_NIC_STR];	/* "" none: kept as qemu words */
+	char	 why[128];
+};
+
+/*
+ * o's nic line, of its words nd and dev, its address its bridge's key in
+ * m, checked as a VM's start reads it (vm_nic_parse), into o->line, its
+ * net into n; or why it has none, o->line "".
+ */
+static void
+nic_line_old(const struct vm_map *m, struct nic_old *o, struct vm_nic *n)
+{
+	static const char *const	bridge[] = { "id=", "br=", NULL };
+	static const char *const	user[] = { "id=", NULL };
+	static const char *const	dev[] = { "netdev=", "mac=", NULL };
+	const struct vm_opt		*a;
+	char				 mac[VM_NIC_STR];
+	const char			*why = NULL;
+
+	memset(n, 0, sizeof(*n));
+	if (o->nd == NULL)
+		why = "a device of no netdev";
+	else if (o->dev == NULL)
+		why = "a netdev of no device";
+	else if (!nic_parts_old(o->dev, "virtio-net-pci", dev))
+		why = "its device not virtio-net-pci,netdev=,mac=";
+	else if (nic_parts_old(o->nd, "user", user))
+		(void)strlcpy(n->net, "user", sizeof(n->net));
+	else if (!nic_parts_old(o->nd, "bridge", bridge) ||
+	    !vm_part(o->nd, "br=", n->net, sizeof(n->net)))
+		why = "its netdev not bridge,id=,br= or user,id=";
+	if (why == NULL && vm_part(o->dev, "mac=", mac, sizeof(mac)) &&
+	    strlcpy(n->mac, mac, sizeof(n->mac)) >= sizeof(n->mac))
+		why = "a MAC not one";
+	if (why == NULL && (n->br = vm_br_named(n->net)) != NULL &&
+	    ((a = vm_map_get(m, n->br->name)) == NULL || a->n != 1 ||
+	    a->v[0] == NULL || !vm_br_addr_of(n->br, a->v[0], strlen(a->v[0]),
+	    &n->addr)))
+		why = "no address of its bridge's";
+	o->line[0] = '\0';
+	if (why != NULL) {
+		(void)strlcpy(o->why, why, sizeof(o->why));
+		return;
+	}
+	vm_nic_str(n, o->line, sizeof(o->line));
+	if (vm_nic_parse(o->line, n, o->why, sizeof(o->why)) != 0)
+		o->line[0] = '\0';
+}
+
+/*
+ * Item v of qemu's own nic key as a netdev and a device word, its
+ * netdev id id: model= the device's (virtio, virtio-net-pci; none,
+ * qemu's default for m's machine, e1000e on q35, else e1000), mac= the
+ * device's, the rest the netdev's.  0, or -1 no memory.
+ */
+static int
+qnic_words(const struct vm_map *m, const char *v, const char *id,
+    struct nic_old *o)
+{
+	const struct vm_opt	*mo;
+	char			 model[VM_NIC_STR], mac[VM_NIC_STR], *w;
+
+	if (!vm_part(v, "model=", model, sizeof(model))) {
+		mo = vm_map_get(m, "machine");
+		(void)strlcpy(model, mo != NULL && mo->n == 1 &&
+		    mo->v[0] != NULL && strncmp(mo->v[0], "q35", 3) == 0 ?
+		    "e1000e" : "e1000", sizeof(model));
+	} else if (strcmp(model, "virtio") == 0)
+		(void)strlcpy(model, "virtio-net-pci", sizeof(model));
+	if (!vm_part(v, "mac=", mac, sizeof(mac)))
+		mac[0] = '\0';
+	if ((w = part_set(v, "model=", NULL)) == NULL)
+		return (-1);
+	o->nd = part_set(w, "mac=", NULL);
+	free(w);
+	if (o->nd == NULL || (w = part_set(o->nd, "id=", id)) == NULL)
+		return (-1);
+	free(o->nd);
+	o->nd = w;
+	if (asprintf(&o->dev, "%s,netdev=%s%s%s", model, id, mac[0] != '\0' ?
+	    ",mac=" : "", mac) == -1) {
+		o->dev = NULL;
+		return (-1);
+	}
+	return (0);
+}
+
+/* A netdev id q<k> no netdev word of m's has, into id (n bytes). */
+static void
+nic_id_new(const struct vm_map *m, char *id, size_t n)
+{
+	const struct vm_opt	*nd = vm_map_get(m, "netdev");
+	char			 w[VM_NIC_STR];
+	size_t			 j;
+	int			 k;
+
+	for (k = 0;; k++) {
+		(void)snprintf(id, n, "q%d", k);
+		for (j = 0; nd != NULL && j < nd->n; j++)
+			if (nd->v[j] != NULL && vm_part(nd->v[j], "id=", w,
+			    sizeof(w)) && strcmp(w, id) == 0)
+				break;
+		if (nd == NULL || j == nd->n)
+			return;
+	}
+}
+
+/* The value i of m's key gone, the key too when none is left. */
+static void
+value_del(struct vm_map *m, const char *key, size_t i)
+{
+	struct vm_opt	*o = vm_map_get(m, key);
+
+	free(o->v[i]);
+	memmove(&o->v[i], &o->v[i + 1], (o->n - i - 1) * sizeof(*o->v));
+	if (--o->n == 0)
+		vm_map_del(m, key);
+}
+
+/*
+ * The lines of nics (nn of them) of a netdev and device pair (at, its
+ * device's place) put in m where their devices were, those device words
+ * gone.  m with a VM_NIC_KEY: after its own, *moved set.  Else a new
+ * one: in dev's place when it had those NICs alone; before it when they
+ * were its first, after it when its last, so qemu lays the PCI slots as
+ * before; between other devices, before it when the first was one, else
+ * after, *moved set.  0, or -1 no memory.
+ */
+static int
+nics_place(struct vm_map *m, const struct nic_old *nics, size_t nn,
+    int *moved)
+{
+	struct vm_opt	*dev, *o;
+	size_t		 i, j, at, first = SIZE_MAX, last = 0, lines = 0;
+	int		 had;
+
+	for (i = 0; i < nn; i++)
+		if (nics[i].line[0] != '\0' && nics[i].at >= 0) {
+			if ((size_t)nics[i].at < first)
+				first = (size_t)nics[i].at;
+			if ((size_t)nics[i].at > last)
+				last = (size_t)nics[i].at;
+			lines++;
+		}
+	if (lines == 0)
+		return (0);
+	dev = vm_map_get(m, "device");
+	had = vm_map_get(m, VM_NIC_KEY) != NULL;
+	if (had || last - first + 1 != lines || (first != 0 &&
+	    last != dev->n - 1))
+		*moved = 1;
+	for (i = j = 0; i < dev->n; i++) {
+		for (at = 0; at < nn && (nics[at].at != (int)i ||
+		    nics[at].line[0] == '\0'); at++)
+			continue;
+		if (at < nn)
+			free(dev->v[i]);
+		else
+			dev->v[j++] = dev->v[i];
+	}
+	dev->n = j;
+	at = (size_t)(dev - m->o);
+	if (dev->n == 0)
+		vm_map_del(m, "device");
+	else if (first != 0)
+		at++;
+	if (!had) {
+		if ((o = reallocarray(m->o, m->n + 1, sizeof(*o))) == NULL)
+			return (-1);
+		m->o = o;
+		memmove(&o[at + 1], &o[at], (m->n - at) * sizeof(*o));
+		memset(&o[at], 0, sizeof(*o));
+		m->n++;
+		if ((o[at].key = strdup(VM_NIC_KEY)) == NULL)
+			return (-1);
+	}
+	for (i = 0; i < nn; i++)
+		if (nics[i].line[0] != '\0' && nics[i].at >= 0 &&
+		    vm_map_add(m, VM_NIC_KEY, nics[i].line) != 0)
+			return (-1);
+	return (0);
+}
+
+/*
+ * The old NICs of m, a VM's YAML, into nics (VM_NICS_MAX of them): each
+ * item of qemu's own nic key (one no nic line), as netdev and device
+ * words (qnic_words), its place there qi; each device with a netdev=,
+ * with its netdev (nd NULL: none), its place at; each netdev of no
+ * device (dev NULL).  How many; -1, no memory.
+ */
+static int
+nics_gather(const struct vm_map *m, struct nic_old *nics)
+{
+	const struct vm_opt	*nk, *nd, *dev;
+	struct vm_nic		 c;
+	char			 id[VM_NIC_STR], w[VM_NIC_STR];
+	size_t			 i, j, nn = 0;
+	int			 used[VM_NICS_MAX];
+
+	memset(used, 0, sizeof(used));
+	nk = vm_map_get(m, VM_NIC_KEY);
+	for (i = 0; nk != NULL && i < nk->n && nn < VM_NICS_MAX; i++) {
+		if (nk->v[i] == NULL || vm_nic_parse(nk->v[i], &c, w,
+		    sizeof(w)) == 0)
+			continue;
+		(void)snprintf(id, sizeof(id), "q%zu", VM_NICS_MAX + i);
+		nics[nn].at = -1;
+		nics[nn].qi = (int)i;
+		if (qnic_words(m, nk->v[i], id, &nics[nn++]) != 0)
+			return (-1);
+	}
+	nd = vm_map_get(m, "netdev");
+	dev = vm_map_get(m, "device");
+	for (i = 0; dev != NULL && i < dev->n && nn < VM_NICS_MAX; i++) {
+		if (dev->v[i] == NULL || !vm_part(dev->v[i], "netdev=", id,
+		    sizeof(id)))
+			continue;
+		for (j = 0; nd != NULL && j < nd->n && j < VM_NICS_MAX; j++)
+			if (nd->v[j] != NULL && !used[j] && vm_part(nd->v[j],
+			    "id=", w, sizeof(w)) && strcmp(w, id) == 0)
+				break;
+		nics[nn].at = (int)i;
+		nics[nn].qi = -1;
+		if ((nics[nn].dev = strdup(dev->v[i])) == NULL)
+			return (-1);
+		if (nd != NULL && j < nd->n && j < VM_NICS_MAX) {
+			used[j] = 1;
+			if ((nics[nn].nd = strdup(nd->v[j])) == NULL)
+				return (-1);
+		}
+		nn++;
+	}
+	for (j = 0; nd != NULL && j < nd->n && j < VM_NICS_MAX &&
+	    nn < VM_NICS_MAX; j++)
+		if (!used[j] && nd->v[j] != NULL) {
+			nics[nn].at = nics[nn].qi = -1;
+			if ((nics[nn++].nd = strdup(nd->v[j])) == NULL)
+				return (-1);
+		}
+	return ((int)nn);
+}
+
+/*
+ * o kept as qemu words in m, its id into id (n bytes): a nic item's
+ * words, a netdev id of its own (nic_id_new), added to m's netdev and
+ * device; a netdev's and device's, an id of the tool's (n<i>) made one
+ * of its own in each.  1 when m changed, 0 not, -1 no memory.
+ */
+static int
+nic_keep(struct vm_map *m, struct nic_old *o, char *id, size_t n)
+{
+	struct vm_opt	*nd, *dev;
+	char		*w = NULL, *x = NULL;
+	size_t		 j;
+	int		 tool;
+
+	tool = vm_nic_id(o->nd != NULL ? o->nd : o->dev);
+	if (!(o->nd != NULL ? vm_part(o->nd, "id=", id, n) :
+	    vm_part(o->dev, "netdev=", id, n)))
+		(void)strlcpy(id, "?", n);
+	if (o->qi < 0 && !tool)
+		return (0);
+	nic_id_new(m, id, n);
+	if ((o->nd != NULL && (w = part_set(o->nd, "id=", id)) == NULL) ||
+	    (o->dev != NULL && (x = part_set(o->dev, "netdev=", id)) ==
+	    NULL)) {
+		free(w);
+		return (-1);
+	}
+	if (o->qi >= 0) {
+		free(o->nd);
+		free(o->dev);
+		o->nd = w;
+		o->dev = x;
+		return (vm_map_add(m, "netdev", w) != 0 ||
+		    vm_map_add(m, "device", x) != 0 ? -1 : 1);
+	}
+	if (o->nd != NULL) {
+		nd = vm_map_get(m, "netdev");
+		for (j = 0; strcmp(nd->v[j], o->nd) != 0; j++)
+			continue;
+		free(nd->v[j]);
+		nd->v[j] = w;
+	}
+	if (o->dev != NULL) {
+		dev = vm_map_get(m, "device");
+		free(dev->v[o->at]);
+		dev->v[o->at] = x;
+	}
+	return (1);
+}
+
+/*
+ * m's own nic lines on a bridge of vm_brs, the NICs a new line on the
+ * same bridge would make twice, into c (VM_NICS_MAX): how many.
+ */
+static int
+nics_br_had(const struct vm_map *m, struct vm_nic *c)
+{
+	const struct vm_opt	*nk = vm_map_get(m, VM_NIC_KEY);
+	char			 why[128];
+	size_t			 i;
+	int			 k = 0;
+
+	for (i = 0; nk != NULL && i < nk->n && k < VM_NICS_MAX; i++)
+		if (nk->v[i] != NULL && vm_nic_parse(nk->v[i], &c[k], why,
+		    sizeof(why)) == 0 && c[k].br != NULL)
+			k++;
+	return (k);
+}
+
+/*
+ * The old NIC o of m (path its file): its nic line (nic_line_old), a nic
+ * item's in its place, unless a NIC on its bridge of vm_brs is in c
+ * already (*k of them, its own added); else kept as qemu words
+ * (nic_keep), said.  NIC_OLD_* bits, or -1 no memory.
+ */
+#define NIC_OLD_LINE	0x1		/* a line made */
+#define NIC_OLD_CHANGE	0x2		/* m changed but by a line */
+#define NIC_OLD_MOVED	0x4		/* a device's place changed */
+static int
+nic_take_old(struct vm_map *m, const char *path, struct nic_old *o,
+    struct vm_nic *c, int *k)
+{
+	struct vm_opt	*nk;
+	struct vm_nic	 n;
+	char		 id[VM_NIC_STR], *w;
+	int		 j, r;
+
+	nic_line_old(m, o, &n);
+	for (j = 0; o->line[0] != '\0' && n.br != NULL && j < *k; j++)
+		if (c[j].br == n.br) {
+			(void)snprintf(o->why, sizeof(o->why), "%s twice",
+			    n.net);
+			o->line[0] = '\0';
+		}
+	if (o->line[0] != '\0') {
+		if (n.br != NULL && *k < VM_NICS_MAX)
+			c[(*k)++] = n;
+		if (o->qi >= 0) {
+			if ((w = strdup(o->line)) == NULL)
+				return (-1);
+			nk = vm_map_get(m, VM_NIC_KEY);
+			free(nk->v[o->qi]);
+			nk->v[o->qi] = w;
+		}
+		return (NIC_OLD_LINE);
+	}
+	if ((r = nic_keep(m, o, id, sizeof(id))) < 0)
+		return (-1);
+	warnx("%s: NIC %s kept as qemu words: %s", path, id, o->why);
+	return ((r ? NIC_OLD_CHANGE : 0) | (o->qi >= 0 ? NIC_OLD_MOVED : 0));
+}
+
+/*
+ * A VM's YAML m from before VM_NIC_KEY (path its file), each NIC in
+ * three places, its netdev, its device (its MAC) and its address on a
+ * bridge of vm_brs, the key of the bridge's name, or an item of qemu's
+ * own nic key, NIC by NIC (nic_take_old): a pair's lines in its
+ * devices' place (nics_place), their netdev words gone; a nic item
+ * kept, gone from nic; the bridges' keys gone, one of no NIC line said.
+ * NIC_OLD_LINE, NIC_OLD_CHANGE, both, or 0; -1, no memory.
+ */
+static int
+nics_old(struct vm_map *m, const char *path)
+{
+	struct nic_old	 nics[VM_NICS_MAX];
+	struct vm_nic	 c[VM_NICS_MAX];
+	struct vm_opt	*o;
+	size_t		 i, j;
+	int		 k, r, nn, moved = 0, rc = -1;
+
+	memset(nics, 0, sizeof(nics));
+	k = nics_br_had(m, c);
+	if ((nn = nics_gather(m, nics)) < 0)
+		goto out;
+	for (i = 0, rc = 0; i < (size_t)nn; i++) {
+		if ((r = nic_take_old(m, path, &nics[i], c, &k)) < 0)
+			goto fail;
+		rc |= r & ~NIC_OLD_MOVED;
+		moved |= r & NIC_OLD_MOVED;
+	}
+	for (i = (size_t)nn; i-- > 0;) {
+		if (nics[i].qi >= 0 && nics[i].line[0] == '\0')
+			value_del(m, VM_NIC_KEY, (size_t)nics[i].qi);
+		if (nics[i].at < 0 || nics[i].line[0] == '\0')
+			continue;
+		o = vm_map_get(m, "netdev");
+		for (j = 0; strcmp(o->v[j], nics[i].nd) != 0; j++)
+			continue;
+		value_del(m, "netdev", j);
+	}
+	if (nics_place(m, nics, (size_t)nn, &moved) != 0)
+		goto fail;
+	if (moved)
+		warnx("%s: NIC order among devices changed", path);
+	for (i = 0; i < VM_BRS; i++) {
+		if (vm_map_get(m, vm_brs[i].name) == NULL)
+			continue;
+		if (!(vm_br_on(m) & VM_NIC_BR(i)))
+			warnx("%s: %s address of no NIC line dropped", path,
+			    vm_brs[i].name);
+		vm_map_del(m, vm_brs[i].name);
+		rc |= NIC_OLD_CHANGE;
+	}
+	if ((o = vm_map_get(m, VM_NIC_KEY)) != NULL)
+		o->list = 1;
+	goto out;
+fail:
+	rc = -1;
+out:
+	for (i = 0; i < VM_NICS_MAX; i++) {
+		free(nics[i].nd);
+		free(nics[i].dev);
+	}
+	return (rc);
+}
+
 /* A YAML's head line kept as a rewrite's note: create's and port's room. */
 #define FILL_HEAD_MAX	512
 
 /*
- * The YAML of fd (its bytes in b, len), its network keys made vmfull0's
- * (vmnat0_keys) and, with vm, a VM's, its image key added
- * (image_key_old, the image into img), then written again through fd,
- * its first line's note kept (vm_yaml_head); *net and *ri 1 for each
- * change made.  2 when written, 1 not read (said into why, n bytes), 0
- * nothing to change, -1 errno.
+ * The YAML b (len bytes) of path, its network keys made vmfull0's
+ * (vmnat0_keys) and, with vm, a VM's, its NICs made VM_NIC_KEY's
+ * (nics_old) and its image key added (image_key_old, the image into
+ * img), as text, its first line's note kept (vm_yaml_head), into *y
+ * (malloc'd); *net, *nic and *ri 1 for each change made.  2 when *y is
+ * made, 1 not read (why into why, n bytes), 0 nothing to change, -1 no
+ * memory.
  */
 static int
-yaml_rewrite(int fd, const char *b, size_t len, int vm, char *img,
-    int *net, int *ri, char *why, size_t n)
+yaml_rewrite(const char *path, const char *b, size_t len, int vm,
+    char *img, int *net, int *nic, int *ri, char **y, char *why, size_t n)
 {
 	struct vm_map	 m = { NULL, 0 };
-	char		 head[FILL_HEAD_MAX], *y = NULL;
-	size_t		 yn;
+	char		 head[FILL_HEAD_MAX];
 	int		 rc = -1;
 
-	*net = *ri = 0;
+	*net = *nic = *ri = 0;
+	*y = NULL;
 	if (vm_map_merge(&m, "", b, len, why, n) != 0) {
 		vm_map_free(&m);
 		return (1);
 	}
 	vm_yaml_head(b, len, head, sizeof(head));
 	if ((*net = vmnat0_keys(&m)) < 0 ||
+	    (vm && (*nic = nics_old(&m, path)) < 0) ||
 	    (vm && (*ri = image_key_old(&m, head, img)) < 0))
 		goto out;
-	if (*net == 0 && *ri == 0) {
+	if (*net == 0 && *nic == 0 && *ri == 0)
 		rc = 0;
-		goto out;
-	}
-	if ((y = vm_map_yaml(&m, head)) == NULL)
-		goto out;
-	yn = strlen(y);
-	if (ftruncate(fd, 0) == 0 && pwrite(fd, y, yn, 0) == (ssize_t)yn)
+	else if ((*y = vm_map_yaml(&m, head)) != NULL)
 		rc = 2;
 out:
-	free(y);
 	vm_map_free(&m);
 	return (rc);
 }
 
 /*
+ * y as name in d, in place of the file there, sb's: written whole to
+ * .<name>.new beside it, its owner and mode sb's, synced, renamed over
+ * name, d synced; a cut write leaves name as it was.  0, or -1 errno.
+ */
+static int
+yaml_put(int d, const char *name, const char *y, const struct stat *sb)
+{
+	char	tmp[NAME_MAX + 1];
+	size_t	n = strlen(y);
+	int	fd, e, rc = -1;
+
+	if ((size_t)snprintf(tmp, sizeof(tmp), ".%s.new", name) >=
+	    sizeof(tmp)) {
+		errno = ENAMETOOLONG;
+		return (-1);
+	}
+	if ((unlinkat(d, tmp, 0) != 0 && errno != ENOENT) || (fd = openat(d,
+	    tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+	    0600)) < 0)
+		return (-1);
+	if (write(fd, y, n) == (ssize_t)n && fchown(fd, sb->st_uid,
+	    sb->st_gid) == 0 && fchmod(fd, sb->st_mode & 07777) == 0 &&
+	    fsync(fd) == 0)
+		rc = 0;
+	if (close(fd) != 0)
+		rc = -1;
+	if (rc == 0 && renameat(d, tmp, d, name) == 0)
+		return (fsync(d));
+	e = errno;
+	(void)unlinkat(d, tmp, 0);
+	errno = e;
+	return (-1);
+}
+
+/*
  * name, a guest's YAML in d (rel, said by it; a name of no guest's is
  * none, its bytes not said), opened once, no link followed, and read
- * and written through that one fd (yaml_rewrite), its owner and mode
- * kept, each change said.  One with more than one link, or (owner not
- * -1) not owner's, is left: the write would reach another's.  One not
- * read is said and left.  0, or -1 said (not written).
+ * through that fd; a change written whole in its place (yaml_put), its
+ * owner and mode kept, each change said.  A symbolic link, one with
+ * more than one link, or (owner not -1) one not owner's, is said and
+ * left: the write would reach another's.  One not read is said and
+ * left.  0, or -1 said (not written).
  */
 static int
 yaml_old(int d, const char *rel, const char *name, uid_t owner, int vm)
 {
 	struct stat	 sb;
 	char		 why[256], img[VM_IMAGE_MAX + 1], stem[VM_NAME_MAX + 1];
-	char		*b;
+	char		 path[PATH_MAX], *b, *y;
 	size_t		 len, l = strlen(name) - (sizeof(".yaml") - 1);
-	int		 fd, r, net, ri;
+	int		 fd, r, net, nic, ri;
 
 	if (l > VM_NAME_MAX)
 		return (0);
 	memcpy(stem, name, l);
 	stem[l] = '\0';
-	if (!vm_name_ok(stem) || (fd = openat(d, name, O_RDWR | O_NOFOLLOW |
-	    O_NONBLOCK | O_CLOEXEC)) < 0)
+	if (!vm_name_ok(stem))
 		return (0);
+	(void)snprintf(path, sizeof(path), "%s/%s", rel, name);
+	if ((fd = openat(d, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+	    O_CLOEXEC)) < 0) {
+		if (errno == ELOOP)
+			warnx("%s: a link: left", path);
+		return (0);
+	}
 	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode)) {
 		(void)close(fd);
 		return (0);
 	}
 	if (sb.st_nlink != 1 || (owner != (uid_t)-1 && sb.st_uid != owner)) {
-		warnx("%s/%s: links %lu, owner %lu: left", rel, name,
+		warnx("%s: links %lu, owner %lu: left", path,
 		    (unsigned long)sb.st_nlink, (unsigned long)sb.st_uid);
 		(void)close(fd);
 		return (0);
 	}
-	if ((r = dup(fd)) < 0 || vm_fd_read(r, name, VM_CONF_MAX, &b,
-	    &len) != 0) {
-		warn("%s/%s", rel, name);
-		(void)close(fd);
+	if (vm_fd_read(fd, name, VM_CONF_MAX, &b, &len) != 0) {
+		warn("%s", path);
 		return (-1);
 	}
-	r = yaml_rewrite(fd, b, len, vm, img, &net, &ri, why, sizeof(why));
+	r = yaml_rewrite(path, b, len, vm, img, &net, &nic, &ri, &y, why,
+	    sizeof(why));
 	free(b);
-	if (r < 0)
-		warn("%s/%s", rel, name);
-	else if (r == 1)
-		warnx("%s/%s: not read, left: %s", rel, name, why);
-	if (r == 2 && net)
-		printf("%s/%s: " VMNAT0 " is " VM_BR_FULL " now\n", rel, name);
-	if (r == 2 && ri)
-		printf("%s/%s: " VM_IMAGE_KEY " %s, from its first line\n", rel,
-		    name, img);
-	if (close(fd) != 0 && r == 2) {
-		warn("%s/%s", rel, name);
+	if (r == 2 && yaml_put(d, name, y, &sb) != 0)
 		r = -1;
-	}
+	free(y);
+	if (r < 0)
+		warn("%s", path);
+	else if (r == 1)
+		warnx("%s: not read, left: %s", path, why);
+	if (r == 2 && net)
+		printf("%s: " VMNAT0 " is " VM_BR_FULL " now\n", path);
+	if (r == 2 && (nic & NIC_OLD_LINE))
+		printf("%s: NICs now " VM_NIC_KEY "\n", path);
+	if (r == 2 && ri)
+		printf("%s: " VM_IMAGE_KEY " %s, from its first line\n", path,
+		    img);
 	return (r < 0 ? -1 : 0);
 }
+
+/* A guest's YAML's name, <name>.yaml. */
+struct yaml_name {
+	char	s[VM_NAME_MAX + sizeof(".yaml")];
+};
 
 /*
  * Each <name>.yaml in rel, rootfd's (yaml_old; vm, VM_DIR's, VMs'),
  * with user each one its directory's owner's.  None there: 0.  A
  * user's directory (theirs to make) that is none (a link, ELOOP), or
  * any of its YAMLs not written, is said and left: one user's files stop
- * no update.  0, or -1 said.
+ * no update.  The names are read whole first: a YAML renamed into
+ * place is no new entry to read again.  0, or -1 said.
  */
 static int
 yamls_old(int rootfd, const char *rel, int user, int vm)
 {
-	struct dirent	*de;
-	struct stat	 sb;
-	DIR		*dp;
-	size_t		 l;
-	int		 d, rc = 0;
+	struct dirent		*de;
+	struct stat		 sb;
+	struct yaml_name	*names = NULL, *nv;
+	DIR			*dp;
+	size_t			 l, i, nn = 0;
+	int			 d, dd, rc = 0;
 
 	if ((d = dir_in(rootfd, rel)) < 0) {
 		if (errno == ENOENT)
@@ -3032,21 +3568,39 @@ yamls_old(int rootfd, const char *rel, int user, int vm)
 		warn("%s in image%s", rel, user ? ": left" : "");
 		return (user ? 0 : -1);
 	}
-	if (fstat(d, &sb) != 0 || (dp = fdopendir(d)) == NULL) {
+	if (fstat(d, &sb) != 0 || (dd = dup(d)) < 0) {
 		warn("%s in image", rel);
+		(void)close(d);
+		return (user ? 0 : -1);
+	}
+	if ((dp = fdopendir(dd)) == NULL) {
+		warn("%s in image", rel);
+		(void)close(dd);
 		(void)close(d);
 		return (user ? 0 : -1);
 	}
 	while ((de = readdir(dp)) != NULL) {
 		l = strlen(de->d_name);
-		if (l > sizeof(".yaml") - 1 && strcmp(de->d_name + l -
-		    (sizeof(".yaml") - 1), ".yaml") == 0 &&
-		    yaml_old(d, rel, de->d_name, user ? sb.st_uid :
-		    (uid_t)-1, vm) != 0 && !user)
+		if (l <= sizeof(".yaml") - 1 || l >= sizeof(names->s) || strcmp(
+		    de->d_name + l - (sizeof(".yaml") - 1), ".yaml") != 0)
+			continue;
+		if ((nv = reallocarray(names, nn + 1, sizeof(*names))) ==
+		    NULL) {
+			warn("%s in image", rel);
 			rc = -1;
+			break;
+		}
+		names = nv;
+		(void)strlcpy(names[nn++].s, de->d_name, sizeof(names->s));
 	}
 	(void)closedir(dp);
-	return (rc);
+	for (i = 0; i < nn; i++)
+		if (yaml_old(d, rel, names[i].s, user ? sb.st_uid : (uid_t)-1,
+		    vm) != 0 && !user)
+			rc = -1;
+	free(names);
+	(void)close(d);
+	return (user ? 0 : rc);
 }
 
 /*
@@ -3054,7 +3608,8 @@ yamls_old(int rootfd, const char *rel, int user, int vm)
  * now, its reach the same, and from before VM_IMAGE_KEY: the YAMLs of
  * root's VMs and containers, vmnat's records of each user's containers
  * and each user's own made to name vmfull0, a VM's given its image key
- * (yamls_old), and VM_DIR's .nat_top vmfull0's top (VM_BR_TOP).  A
+ * and its NICs made VM_NIC_KEY's (yamls_old), and VM_DIR's .nat_top
+ * vmfull0's top (VM_BR_TOP).  A
  * user's directory: each name of top's that is a directory (fstatat,
  * no link followed: d_type may be DT_UNKNOWN).  No alias of VMNAT0 is
  * kept: a YAML that names it after this, vm start and ct start refuse.

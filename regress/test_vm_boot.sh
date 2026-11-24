@@ -52,8 +52,8 @@
 #   temp       --temp: up as temp, the guest writes, the disk after it as
 #	       before, its service gone after it stops
 #   refused    a YAML with a map under a key: file:line, nothing started
-#   lan0       a bridge in the test's net namespace, t3 with a bridge
-#	       netdev and its own MAC: its tap swmq1234030 made by the run
+#   lan0       a bridge in the test's net namespace, t3 with a nic line
+#	       on lan0 and its own MAC: its tap swmq1234030 made by the run
 #	       step, as root, a port of lan0, qemu given its fd (tap,id=n0,
 #	       fd=N, no bridge word), the tap no user's (owner -1, not
 #	       persistent), the guest's DHCP lease from dhcp_serve on
@@ -150,8 +150,8 @@ if [ "${2:-}" = inner ]; then
 	display: none
 	serial: file:/run/vm/t1/serial.log
 	drive: file=t1.img,format=raw,if=virtio
-	netdev: user,id=n0
-	device: virtio-net-pci,netdev=n0,romfile=
+	nic: user,dhcp
+	global: virtio-net-pci.romfile=
 	no-reboot:
 	EOF
 	printf 'm: 256\ndrive:\n  file: t1.img\n' > "$VD/bad.yaml"
@@ -159,7 +159,7 @@ if [ "${2:-}" = inner ]; then
 	sed 's/t1/t2/g' "$VD/t1.yaml" > "$VD/t2.yaml"
 	cp "$VD/t1.img" "$VD/t2.img"
 	chown "$VMUID:$VMUID" "$VD/t2.img"
-	sed 's/t1/t3/g; s/^append: .*/& dhcp/; s/^netdev: .*/netdev: bridge,id=n0,br=lan0/; s/^device: .*/device: virtio-net-pci,netdev=n0,mac=52:54:00:12:34:03,romfile=/' \
+	sed 's/t1/t3/g; s/^append: .*/& dhcp/; s/^nic: .*/nic: lan0,mac=52:54:00:12:34:03,dhcp/' \
 	    "$VD/t1.yaml" > "$VD/t3.yaml"
 	cp "$VD/t1.img" "$VD/t3.img"
 	chown "$VMUID:$VMUID" "$VD/t3.img"

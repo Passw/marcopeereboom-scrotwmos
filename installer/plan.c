@@ -365,7 +365,7 @@ static const char	plan_preboot_hook[] =
  * ct's user ct (fill byol-ct-user).  No vm user: each VM's qemu runs as
  * its own ids.  Then the guests' bridges, vmfull0, vmguest0 and
  * vmisolated0 (fill byol-vmnat), the same words each run, lan0 left as
- * it is, a VM's vmnat0 its vmfull0.
+ * it is, a VM's vmnat0 its vmfull0, its NICs its nic lines.
  */
 static void
 plan_byol_vm(const char *target, const char *tool, struct plan *p)

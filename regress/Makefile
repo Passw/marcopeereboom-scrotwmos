@@ -321,9 +321,9 @@ $(B)/test_vm_conf: ../installer/vm_conf.c ../installer/vm_qmp.c ../installer/vm.
 $(B)/test_vm_conf: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
 $(B)/test_vm_conf: private LDLIBS += -lyaml
 
-# A VM's NICs (vm_nic.c): -n's words, the YAML's lines, the address on
-# a bridge picked, the seed's words, the forwards; on vm_nic.c and vm_conf.c
-# alone.
+# A VM's NICs (vm_nic.c): -n's words, the YAML's nic lines and qemu's
+# words of them, the address on a bridge picked, the seed's words, the
+# forwards; on vm_nic.c and vm_conf.c alone.
 $(B)/test_vm_nic: ../installer/vm_nic.c ../installer/vm_conf.c \
     ../installer/vm.h ../installer/ct.h ../installer/sv.h \
     ../lib/libsession/net_nat.h
@@ -370,13 +370,11 @@ $(B)/test_vm_image_openbsd: ../installer/vm_recipe_openbsd.c \
     test_vm_image_openbsd.uefi test_vm_image_openbsd.bios
 $(B)/test_vm_image_openbsd: private CFLAGS += -D_GNU_SOURCE $(UBSAN) -DTEST_DIR=\"$(CURDIR)\"
 
-# swmtool vm list's MAC and address: a YAML's MAC (vm_conf.c), the
-# kernel's neighbour messages (net_nl.c) made here, a MAC's newest.
-$(B)/test_vm_addr: ../installer/vm_conf.c ../lib/libsession/net_nl.c \
-    ../installer/vm_nic.c ../installer/vm.h ../installer/ct.h \
-    ../installer/sv.h ../lib/libsession/net_nl.h ../lib/libsession/net_nat.h
+# swmtool vm list's lan0 address: the kernel's neighbour messages
+# (net_nl.c) made here, a MAC's newest.
+$(B)/test_vm_addr: ../lib/libsession/net_nl.c ../installer/vm.h \
+    ../lib/libsession/net_nl.h ../lib/libsession/net_nat.h
 $(B)/test_vm_addr: private CFLAGS += -D_GNU_SOURCE $(UBSAN)
-$(B)/test_vm_addr: private LDLIBS += -lyaml
 
 # swmtool vm top's numbers and screen (vm_fmt.c) on fake /proc lines and
 # recorded query-blockstats replies (vm_qmp.c), its taps (vm_net.c) on a

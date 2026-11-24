@@ -34,7 +34,8 @@
 #	       /etc/subgid from 2^30; one VM's uid reads neither another's
 #	       disk nor its seed; a VM from before them (no line, its files
 #	       the vm user's): a clone takes them for it first
-#   net        no lan0: user net; lan0: bridge,br=lan0
+#   net        no lan0: user,mac=...,dhcp; lan0: lan0,mac=...,dhcp; each
+#	       NIC its nic line alone, no netdev or device of it
 #   nat        -n vmfull0 with no bridge refused; -n vmfull0, -n lan0,vmfull0: the
 #	       NICs, lan0's first, the address picked past the highest,
 #	       seeded (nat_mac, nat_addr, nat_gw); a clone's a new one; an
@@ -103,8 +104,12 @@ opt() {
 	    { on = 0 }' "$VD/$1.yaml"
 }
 
+# A VM's first NIC's MAC; its NIC on net <2>'s address.
 mac_of() {
-	opt "$1" device | sed -n 's/.*mac=\([0-9a-f:]*\).*/\1/p'
+	opt "$1" nic | sed -n '1s/.*mac=\([0-9a-f:]*\).*/\1/p'
+}
+addr_of() {
+	opt "$1" nic | sed -n "s/^$2,.*,addr=//p"
 }
 
 # The seed's file
@@ -182,16 +187,16 @@ if [ "${2:-}" = inner ]; then
 	t "small: smp 1, m 1G, 20G, the image copied, no backing file" '[ "$(opt s1 smp)" = 1 ] && [ "$(opt s1 m)" = 1G ] && [ "$(vsize $VD/s1.qcow2)" = $((20 << 30)) ] && ! qemu-img info $VD/s1.qcow2 | grep -q "backing file" && head -1 $VD/s1.yaml | grep -qx "# swmtool vm create s1 base-1 small"'
 	old s1 base-1 20G
 	t "small: q35 kvm, cpu host, no display, no disk key, update kept" '[ "$(opt s1 machine)" = q35,accel=kvm ] && [ "$(opt s1 cpu)" = host ] && [ "$(opt s1 display)" = none ] && [ -z "$(opt s1 disk)" ] && [ "$(opt s1 update)" = boot ]'
-	t "small: the fragment's device, then the NIC; disk, then seed read-only" '[ "$(opt s1 device | head -1)" = virtio-rng-pci ] && opt s1 device | sed -n 2p | grep -q "^virtio-net-pci,netdev=n0,mac=52:54:00:" && [ "$(opt s1 drive | head -1)" = "file=$VD/s1.qcow2,format=qcow2,if=virtio" ] && [ "$(opt s1 drive | sed -n 2p)" = "file=$VD/s1.seed.img,format=raw,if=virtio,readonly=on" ]'
+	t "small: the fragment's device, the NIC its nic line alone; disk, then seed read-only" '[ "$(opt s1 device)" = virtio-rng-pci ] && opt s1 nic | grep -qx "user,mac=52:54:00:[0-9a-f:]*,dhcp" && [ -z "$(opt s1 netdev)" ] && [ "$(opt s1 drive | head -1)" = "file=$VD/s1.qcow2,format=qcow2,if=virtio" ] && [ "$(opt s1 drive | sed -n 2p)" = "file=$VD/s1.seed.img,format=raw,if=virtio,readonly=on" ]'
 	t "small: disk its own ids' 0600, sparse" '[ "$(stat -c %u:%g:%a $VD/s1.qcow2)" = "$(ids s1):$(ids s1):600" ] && [ "$(du -k $VD/s1.qcow2 | cut -f1)" -lt 4096 ]'
 	"$SWMTOOL" vm create m1 base-2 medium > "$W/m1.out" 2>&1; RC=$?
 	t "medium: smp 2, m 4G, 40G" '[ $RC = 0 ] && [ "$(opt m1 smp)" = 2 ] && [ "$(opt m1 m)" = 4G ] && [ "$(vsize $VD/m1.qcow2)" = $((40 << 30)) ]'
 	t "medium: the image copied whole, no backing file, sparse, its own ids' 0600" '! qemu-img info $VD/m1.qcow2 | grep -q "backing file" && qemu-img compare -q $IM/base-2.qcow2 $VD/m1.qcow2 && [ "$(du -k $VD/m1.qcow2 | cut -f1)" -lt 4096 ] && [ "$(stat -c %u:%g:%a $VD/m1.qcow2)" = "$(ids m1):$(ids m1):600" ]'
-	t "no lan0: user net" '[ "$(opt m1 netdev)" = user,id=n0 ] && [ "$(opt s1 netdev)" = user,id=n0 ]'
+	t "no lan0: user net" '[ "$(opt m1 nic)" = "user,mac=$(mac_of m1),dhcp" ] && [ "$(opt s1 nic)" = "user,mac=$(mac_of s1),dhcp" ]'
 	ip link add lan0 type bridge
 	"$SWMTOOL" vm create l1 base-2 large > "$W/l1.out" 2>&1; RC=$?
 	t "large: smp 4, m 8G, 100G" '[ $RC = 0 ] && [ "$(opt l1 smp)" = 4 ] && [ "$(opt l1 m)" = 8G ] && [ "$(vsize $VD/l1.qcow2)" = $((100 << 30)) ]'
-	t "lan0: bridge,br=lan0" '[ "$(opt l1 netdev)" = bridge,id=n0,br=lan0 ]'
+	t "lan0: its DHCP said" '[ "$(opt l1 nic)" = "lan0,mac=$(mac_of l1),dhcp" ]'
 	ip link del lan0
 	"$SWMTOOL" vm create c1 base-2 small -s 7G > "$W/c1.out" 2>&1; RC=$?
 	t "-s 7G: the disk 7G, no backing file" '[ $RC = 0 ] && [ "$(vsize $VD/c1.qcow2)" = $((7 << 30)) ] && ! qemu-img info $VD/c1.qcow2 | grep -q "backing file"'
@@ -208,7 +213,7 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" vm create u1 base-2 small > /dev/null 2>&1
 	M=$(mac_of u1)
 	"$SWMTOOL" vm rm u1 > /dev/null 2>&1
-	printf 'device: virtio-net-pci,netdev=n0,mac=%s\n' "$M" > "$VD/other.yaml"
+	printf 'nic: lan0,mac=%s,dhcp\n' "$M" > "$VD/other.yaml"
 	"$SWMTOOL" vm create u1 base-2 small > "$W/u1.out" 2>&1; RC=$?
 	t "a MAC another YAML has: another" '[ $RC = 0 ] && [ -n "$M" ] && [ "$(mac_of u1)" != "$M" ] && mac_of u1 | grep -q "^52:54:00:"'
 	rm -f "$VD/other.yaml"
@@ -359,10 +364,10 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" vm create n1 base-2 small -n vmfull0 > "$W/n1.out" 2>&1; RC=$?
 	wait "$_hp"
 	t "nat: create on vmfull0 sends vmnat its HUP" '[ "$(cat "$W/hup1")" = h ]'
-	t "nat: -n vmfull0, n0 on vmfull0, 10.83.87.2, said" '[ $RC = 0 ] && [ "$(opt n1 netdev)" = bridge,id=n0,br=vmfull0 ] && [ "$(opt n1 vmfull0)" = 10.83.87.2 ] && grep -q "^n1: created, base-2, small, 20G, 52:54:00:[0-9a-f:]*, 10.83.87.2$" "$W/n1.out"'
+	t "nat: -n vmfull0, its one nic line, 10.83.87.2, said" '[ $RC = 0 ] && [ "$(opt n1 nic)" = "vmfull0,mac=$(mac_of n1),addr=10.83.87.2" ] && [ -z "$(opt n1 netdev)$(opt n1 vmfull0)" ] && grep -q "^n1: created, base-2, small, 20G, 52:54:00:[0-9a-f:]*, 10.83.87.2$" "$W/n1.out"'
 	t "nat: the seed, the NIC's MAC, its address, the gateway" '[ "$(seed n1 nat_mac)" = "$(mac_of n1)" ] && [ "$(seed n1 nat_addr)" = 10.83.87.2/24 ] && [ "$(seed n1 nat_gw)" = 10.83.87.1 ]'
 	"$SWMTOOL" vm create n2 base-2 small -n lan0,vmfull0 > "$W/n2.out" 2>&1; RC=$?
-	t "nat: -n lan0,vmfull0, lan0 n0, vmfull0 n1, 10.83.87.3, n1's MAC seeded" '[ $RC = 0 ] && [ "$(opt n2 netdev | tr "\n" " ")" = "bridge,id=n0,br=lan0 bridge,id=n1,br=vmfull0 " ] && [ "$(opt n2 vmfull0)" = 10.83.87.3 ] && [ "$(seed n2 nat_mac)" = "$(opt n2 device | sed -n "2s/.*mac=//p")" ]'
+	t "nat: -n lan0,vmfull0, lan0 first, its DHCP said, vmfull0 10.83.87.3, its MAC seeded" '[ $RC = 0 ] && opt n2 nic | sed -n 1p | grep -qx "lan0,mac=52:54:00:[0-9a-f:]*,dhcp" && opt n2 nic | sed -n 2p | grep -qx "vmfull0,mac=52:54:00:[0-9a-f:]*,addr=10.83.87.3" && [ "$(seed n2 nat_mac)" = "$(opt n2 nic | sed -n "2s/.*mac=\([0-9a-f:]*\),.*/\1/p")" ]'
 	timeout 20 head -c 1 /var/service/vmnat/supervise/control > "$W/hup2" &
 	_hp=$!
 	sleep 0.2
@@ -370,7 +375,7 @@ if [ "${2:-}" = inner ]; then
 	wait "$_hp"
 	t "nat: clone on vmfull0 sends vmnat its HUP" '[ "$(cat "$W/hup2")" = h ]'
 	rm -rf /var/service/vmnat
-	t "nat: a clone, a new address, its seed's" '[ $RC = 0 ] && [ "$(opt n3 vmfull0)" = 10.83.87.4 ] && [ "$(seed n3 nat_addr)" = 10.83.87.4/24 ] && grep -q ", 10.83.87.4$" "$W/n3.out"'
+	t "nat: a clone, its nic lines new MACs and a new address, its seed's" '[ $RC = 0 ] && [ "$(addr_of n3 vmfull0)" = 10.83.87.4 ] && [ "$(opt n3 nic | wc -l)" = 2 ] && [ "$(mac_of n3)" != "$(mac_of n2)" ] && [ "$(opt n3 nic | sed -n 2p | cut -d, -f2)" != "$(opt n2 nic | sed -n 2p | cut -d, -f2)" ] && [ -z "$(opt n3 netdev)$(opt n3 vmfull0)" ] && [ "$(seed n3 nat_addr)" = 10.83.87.4/24 ] && grep -q ", 10.83.87.4$" "$W/n3.out"'
 	t "nat: a VM on no vmfull0, no nat_ files" '[ -z "$("$SEED" ls $VD/s2.seed.img | grep "^nat_")" ]'
 	"$SWMTOOL" vm create n4 base-1 small -n vmfull0 > "$W/n4.out" 2>&1; RC=$?
 	t "nat: an image from before vmfull0 (no seed key), refused" '[ $RC = 1 ] && grep -q "base-1: built before vmfull0" "$W/n4.out" && [ -z "$(ls $VD | grep "^n4\.")" ]'
@@ -394,7 +399,7 @@ if [ "${2:-}" = inner ]; then
 	exec 9>&-
 	wait $_p; R5=$?
 	"$SWMTOOL" vm create c6 base-2 small -n vmfull0 > "$W/c6.out" 2>&1; RC=$?
-	t "nat: let go, it goes on; the next create another address" '[ $RC = 0 ] && [ $R5 = 0 ] && [ -n "$(opt c5 vmfull0)" ] && [ "$(opt c5 vmfull0)" != "$(opt c6 vmfull0)" ] && [ "$(mac_of c5)" != "$(mac_of c6)" ]'
+	t "nat: let go, it goes on; the next create another address" '[ $RC = 0 ] && [ $R5 = 0 ] && [ -n "$(addr_of c5 vmfull0)" ] && [ "$(addr_of c5 vmfull0)" != "$(addr_of c6 vmfull0)" ] && [ "$(mac_of c5)" != "$(mac_of c6)" ]'
 	# The build lock, held here on n1's build file as a build holds
 	# it: rm, start and create of n1 refused; let go, as a cut build
 	# leaves it, rm takes n1 and its build file.

@@ -33,7 +33,10 @@
 #   nat    up, its one NIC on vmfull0: ip its YAML's address
 #   both   up, lan0's NIC first, not heard: ip vmfull0's, its second
 #   -v     the vmfull0 column: nat's and both's address, natd's down
-#          too, "-" for a VM with no NIC there
+#          too, "none" for a VM with no NIC there; each NIC its nic line's
+#          net, MAC and address; user net no MAC ("mac none"); a netdev and
+#          device "qemu words" and the device's MAC, a bridge key not
+#          read; a nic line refused "?"
 #
 # A VM up is runsv's files as runsv lays them: supervise/ok a FIFO held
 # open, supervise/status a pid and its run byte.
@@ -80,9 +83,8 @@ tmpfs_on() {
 
 # nat <n>: a VM's YAML, its one NIC on vmfull0: MAC ...:0<n>, address .<n>.
 nat() {
-	printf 'm: 256\nnetdev: bridge,id=n0,br=vmfull0\n'
-	printf 'device: virtio-net-pci,netdev=n0,mac=52:54:00:5a:00:0%s\n' "$1"
-	printf 'vmfull0: 10.83.87.%s\n' "$1"
+	printf 'm: 256\nnic: vmfull0,mac=52:54:00:5a:00:0%s,addr=10.83.87.%s\n' \
+	    "$1" "$1"
 }
 
 # In the namespace: the services laid, then list, root and not.
@@ -112,14 +114,17 @@ inner() {
 	nat 3 > "$VD/natd.yaml"
 	cat > "$VD/both.yaml" <<-EOF
 	m: 256
-	netdev:
-	  - bridge,id=n0,br=lan0
-	  - bridge,id=n1,br=vmfull0
-	device:
-	  - virtio-net-pci,netdev=n0,mac=52:54:00:5a:00:04
-	  - virtio-net-pci,netdev=n1,mac=52:54:00:5a:00:05
-	vmfull0: 10.83.87.4
+	nic:
+	  - lan0,mac=52:54:00:5a:00:04,dhcp
+	  - vmfull0,mac=52:54:00:5a:00:05,addr=10.83.87.4
 	EOF
+	# user: qemu's user net, its MAC qemu's; old: the keys from before
+	# nic, none read; bad: a nic line refused.
+	printf 'm: 256\nnic: user,dhcp\n' > "$VD/user.yaml"
+	printf '%s\n' 'netdev: bridge,id=n0,br=vmfull0' \
+	    'device: virtio-net-pci,netdev=n0,mac=52:54:00:5a:00:06' \
+	    'vmfull0: 10.83.87.6' > "$VD/old.yaml"
+	printf 'nic: vmfull0,mac=52:54:00:5a:00:07,dhcp\n' > "$VD/bad.yaml"
 	for v in nat both; do
 		mkdir -p "/etc/sv/vm-$v/supervise"
 		mkfifo "/etc/sv/vm-$v/supervise/ok"
@@ -144,7 +149,7 @@ if [ "${2:-}" = inner ]; then
 fi
 
 . "$(dirname "$0")/tally.sh"
-PLAN=9
+PLAN=10
 
 case "$SWMTOOL" in /*) ;; *) SWMTOOL="$PWD/$SWMTOOL" ;; esac
 [ -x "$SWMTOOL" ] || skip "no $SWMTOOL"
@@ -242,6 +247,18 @@ if list_key "$W/listv.out" nat state | grep -q "^up, pid 1, [0-9]" &&
 else
 	cat "$W/listv.out"
 	fail "-v: blocks not as their YAMLs say"
+fi
+if [ "$(list_key "$W/listv.out" user nic)" = "user, mac none" ] &&
+    [ "$(list_col "$W/list.out" user mac)" = - ] &&
+    [ "$(list_key "$W/listv.out" old nic)" = "qemu words, mac 52:54:00:5a:00:06" ] &&
+    [ "$(list_col "$W/list.out" old mac)" = - ] &&
+    [ "$(list_col "$W/list.out" old ip)" = - ] &&
+    [ "$(list_key "$W/listv.out" bad nic)" = "?" ] &&
+    [ "$(list_col "$W/list.out" bad mac)" = "?" ]; then
+	pass "-v: user net, qemu's MAC; netdev and device qemu's words, a bridge key not read; a nic line refused: ?"
+else
+	cat "$W/list.out" "$W/listv.out"
+	fail "-v: user, old or bad not as their YAMLs say"
 fi
 
 tally_done

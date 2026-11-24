@@ -138,7 +138,7 @@ vm_nat_had(const struct sv_kind *k, const char *name)
 		return (0);
 	if (vm_map_merge(&m, file, buf, len, why, sizeof(why)) == 0) {
 		had = vm_map_get(&m, VM_FWD_KEY) != NULL ||
-		    vm_br_keys(&m) != 0;
+		    vm_br_on(&m) != 0;
 	}
 	vm_map_free(&m);
 	free(buf);

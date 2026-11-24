@@ -15,10 +15,10 @@
  */
 
 /*
- * test_vm_addr -- swmtool vm list's MAC and address columns: a VM's MAC
- * from its YAML's words (vm_conf.c), the kernel's neighbour messages
- * read (net_nl.c) on messages made here as the kernel lays them, and the
- * newest neighbour of a MAC picked.  No socket.
+ * test_vm_addr -- swmtool vm list's lan0 address: the kernel's neighbour
+ * messages read (net_nl.c) on messages made here as the kernel lays
+ * them, and the newest neighbour of a MAC picked.  No socket.  A VM's
+ * MAC is its nic line's (test_vm_nic).
  */
 
 #include "installer/vm.h"
@@ -34,45 +34,6 @@
 
 #include <stdio.h>
 #include <string.h>
-
-/* A YAML, and vm_mac's answer: 1 and the MAC, 0 none, -1 no MAC. */
-static const struct {
-	const char	*yaml;
-	int		 rc;
-	const char	*mac;
-} macs[] = {
-	{ "netdev: bridge,id=n0,br=lan0\n"
-	  "device: virtio-net-pci,netdev=n0,mac=52:54:00:12:34:01\n",
-	  1, "52:54:00:12:34:01" },
-	{ "device: virtio-net-pci,netdev=n0,mac=52:54:00:AB:cd:Ef\n",
-	  1, "52:54:00:ab:cd:ef" },
-	{ "device: e1000,mac=52-54-00-12-34-02,netdev=n0\n",
-	  1, "52:54:00:12:34:02" },
-	{ "nic: bridge,br=lan0,model=virtio,mac=52:54:00:12:34:03\n",
-	  1, "52:54:00:12:34:03" },
-	/* Two NICs: the first's. */
-	{ "device:\n  - virtio-rng-pci\n"
-	  "  - virtio-net-pci,netdev=n0,mac=52:54:00:12:34:04\n"
-	  "  - virtio-net-pci,netdev=n1,mac=52:54:00:12:34:05\n",
-	  1, "52:54:00:12:34:04" },
-	{ "m: 1G\nnic:\n  - user,mac=52:54:00:12:34:06\n"
-	  "device: e1000,mac=52:54:00:12:34:07\n", 1, "52:54:00:12:34:06" },
-	/* None: user net, qemu's own MAC; a mac= not a NIC's. */
-	{ "netdev: user,id=n0\ndevice: virtio-net-pci,netdev=n0\n", 0, NULL },
-	{ "m: 1G\n", 0, NULL },
-	{ "netdev: bridge,id=n0,br=lan0,mac=52:54:00:12:34:08\n", 0, NULL },
-	{ "drive: file=mac=52:54:00:12:34:09\n", 0, NULL },
-	{ "device: virtio-net-pci,romfile=a,,mac=52:54:00:12:34:0a\n",
-	  0, NULL },
-	{ "device: virtio-net-pci,mymac=52:54:00:12:34:0b\n", 0, NULL },
-	/* No MAC. */
-	{ "device: e1000,mac=52:54:00:12:34\n", -1, NULL },
-	{ "device: e1000,mac=52:54:00:12:34:0g\n", -1, NULL },
-	{ "device: e1000,mac=52:54:00:12:34:011\n", -1, NULL },
-	{ "device: e1000,mac=52:54:00:12:34:01x,netdev=n0\n", -1, NULL },
-	{ "device: e1000,mac=52:54:00.12:34:01\n", -1, NULL },
-	{ "device: e1000,mac=\n", -1, NULL },
-};
 
 /*
  * One neighbour message into b as the kernel lays it (neigh_fill_info):
@@ -134,30 +95,13 @@ main(void)
 	static const uint8_t	 m2[6] = { 0x52, 0x54, 0, 0x12, 0x34, 0x02 };
 	static const uint8_t	 ib[20] = { 1 };
 	struct nl_neigh		 n, v[4];
-	struct vm_argv		 a;
 	struct nlmsghdr		*h;
 	uint8_t			 b[256], mac[VM_MAC_LEN];
-	char			 why[256], got[18], ip[INET_ADDRSTRLEN];
-	size_t			 i, len;
-	int			 snap, rc;
+	char			 ip[INET_ADDRSTRLEN];
+	size_t			 len;
+	int			 rc;
 
-	tally_plan((int)(sizeof(macs) / sizeof(macs[0])) + 12);
-
-	for (i = 0; i < sizeof(macs) / sizeof(macs[0]); i++) {
-		memset(&a, 0, sizeof(a));
-		memset(mac, 0, sizeof(mac));
-		rc = vm_conf_parse("f.yaml", macs[i].yaml,
-		    strlen(macs[i].yaml), &a, &snap, why, sizeof(why)) == 0 ?
-		    vm_mac(&a, mac) : -2;
-		(void)snprintf(got, sizeof(got),
-		    "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2],
-		    mac[3], mac[4], mac[5]);
-		tally_check(rc == macs[i].rc && (rc != 1 ||
-		    strcmp(got, macs[i].mac) == 0),
-		    "mac %zu: %d %s (got %d %s)", i, macs[i].rc, macs[i].mac != NULL ? macs[i].mac : "",
-		    rc, got);
-		vm_argv_free(&a);
-	}
+	tally_plan(12);
 
 	/* A neighbour: its link, address, MAC, age. */
 	h = (struct nlmsghdr *)b;

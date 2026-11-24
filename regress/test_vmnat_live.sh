@@ -189,9 +189,9 @@ if [ "${2:-}" = inner ]; then
 		    { grep -q "^nameserver 127\.0\.0\.53" "$1" &&
 		    grep -q "^Link .*10\.83\.87\.1\( \|$\)" "$1"; }
 	}
-	# opt NAME KEY: the VM's YAML's one value of KEY.
-	opt() {
-		sed -n "s/^$2: //p" "$VD/$1.yaml"
+	# addr NAME NET: the VM's address on NET, its nic line's.
+	addr() {
+		sed -n "s/^  - $2,.*,addr=//p" "$VD/$1.yaml"
 	}
 
 	mount --make-rprivate /
@@ -273,7 +273,7 @@ if [ "${2:-}" = inner ]; then
 		[ "$1" = b ] && _n=both
 		"$SWMTOOL" vm create "$1" "$2" "${3:-small}" -n "$_n" \
 		    > "$W/$1.create" 2>&1 && echo "CREATE_$1=yes" >> "$R"
-		eval "A_$1=\$(opt $1 vmfull0)"
+		eval "A_$1=\$(addr $1 vmfull0)"
 		eval "echo \"A_$1=\$A_$1\"" >> "$R"
 	done
 	df -h /var/tmp > "$W/df.out"

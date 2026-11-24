@@ -68,8 +68,9 @@
  * x.x.x.192/26).  10.83.84.0/22 is none of the session NAT's
  * 100.64.0.0/10 (net_tap.h), podman's 10.88.0.0/16 and 10.89.0.0/16,
  * Docker's 172.17.0.0/16 to 172.31.0.0/16, or a home router's
- * 192.168.x.0/24 and 10.0.x.0/24.  A guest's address on a bridge is its
- * YAML's key of the bridge's name.
+ * 192.168.x.0/24 and 10.0.x.0/24.  A VM's address on a bridge is its NIC's
+ * addr= there (VM_NIC_KEY), a container's its YAML's key of the
+ * bridge's name.
  */
 #define VM_BRS		3
 #define VM_BR_FULL	"vmfull0"
@@ -186,12 +187,7 @@ char		*vm_map_yaml(const struct vm_map *m, const char *head);
 void		 vm_yaml_head(const char *buf, size_t len, char *head,
 		    size_t n);
 
-/*
- * A VM's MAC: the first mac= of a -device or -nic in a, the YAML's words
- * (vm_conf_parse), into mac.  1; 0, none; -1, not a MAC.
- */
 #define VM_MAC_LEN	6
-int	vm_mac(const struct vm_argv *a, uint8_t mac[VM_MAC_LEN]);
 /* A MAC at s, qemu's words, into mac (vm_conf.c).  0, or -1. */
 int	vm_mac_parse(const char *s, uint8_t mac[VM_MAC_LEN]);
 
@@ -447,9 +443,9 @@ void	vm_nics_str(int bits, char *b, size_t n);
 int	vm_nics_names(int bits, const char *br[1 + VM_BRS]);
 /* The bits of vm_brs' bridges a forward reaches: all but the isolated. */
 int	vm_nics_fwd(void);
-/* The bits of vm_brs' bridges whose key (a guest's address there) m has. */
-int	vm_br_keys(const struct vm_map *m);
-/* Each bridge's key of vm_brs gone from m. */
+/* The bits of vm_brs' bridges m, a guest's YAML, has an address on. */
+int	vm_br_on(const struct vm_map *m);
+/* Each bridge's key of vm_brs, a container's address there, gone from m. */
 void	vm_br_keys_del(struct vm_map *m);
 /*
  * The bridge br on this box (its /sys/class/net/<br>/bridge): 1; or 0,
@@ -457,52 +453,75 @@ void	vm_br_keys_del(struct vm_map *m);
  */
 int	vm_bridge_there(const char *br, int say);
 /*
- * NIC i in m: its netdev, bridge,id=n<i>,br=<br> (br NULL: user,id=n<i>),
- * and its device, virtio-net-pci,netdev=n<i>,mac=<mac>.  0, or -1
- * (memory).
+ * A VM's NICs, its YAML's VM_NIC_KEY, the tool's key, no qemu option: a
+ * list, each NIC an item, all of it on one line.  Its net first: lan0,
+ * a bridge of vm_brs, or user (qemu's user net).  Then mac=, its MAC, a
+ * bridge NIC's always; then how the guest gets its address: dhcp, lan0's
+ * (the LAN's router) and user's (qemu's), or addr=, its address on its
+ * bridge of vm_brs (create's pick, the seed's, its pin's).  Each bridge
+ * of vm_brs once in a VM; lan0 and user any number.
+ *
+ *	nic:
+ *	  - lan0,mac=52:54:00:1c:3e:72,dhcp
+ *	  - vmguest0,mac=52:54:00:6c:cc:e4,addr=10.83.86.2
+ *
+ * qemu's words are the tool's (vm_nic_words).  A NIC on a bridge: the
+ * run step makes its tap itself, as root, a port of the bridge, and
+ * hands qemu its fd (tap,id=n<i>,fd=<n>); qemu-bridge-helper is not
+ * used.  The tap's name, net_tap_vm_name's (NET_VM_TAP_PREFIX, the MAC's
+ * last three bytes, the NIC's number among the VM's bridge NICs:
+ * swmq0a0b0c0): vmnat pins it by its name (net_nat_bridge_pin), and
+ * byol's dhcpcd denies it (fill.c).
  */
-int	vm_nic_add(struct vm_map *m, int i, const char *br, const char *mac);
-/*
- * A VM's NIC on a bridge, its netdev bridge,id=<id>,br=<br> in the YAML,
- * the user's words: the run step makes its tap itself, as root, a port
- * of br (lan0 or a bridge of vm_brs alone), and hands qemu its fd in place
- * of the word (tap,id=<id>,fd=<n>); qemu-bridge-helper is not used.  The
- * tap's name, net_tap_vm_name's (NET_VM_TAP_PREFIX, the MAC's last three
- * bytes, the NIC's number among the VM's bridge NICs: swmq0a0b0c0): vmnat
- * pins it by its name (net_nat_bridge_pin), and byol's dhcpcd denies it
- * (fill.c).
- */
-#define VM_TAPS_MAX	8
-struct vm_tap {
-	char		 name[16];		/* IFNAMSIZ */
-	char		 br[16];
-	char		 id[16];
-	char		 mac[VM_MAC_STR];	/* its device's, as written */
-	uint8_t		 addr[VM_MAC_LEN];
-	const char	*netdev;		/* m's word */
+#define VM_NIC_KEY	"nic"
+#define VM_NICS_MAX	8
+#define VM_NIC_STR	64		/* an item's bytes */
+struct vm_nic {
+	char			 net[16];	/* lan0, vm_brs', user */
+	const struct net_nat_br	*br;		/* vm_brs', or NULL */
+	char			 mac[VM_MAC_STR]; /* as written; "" none */
+	uint8_t			 macb[VM_MAC_LEN];
+	uint32_t		 addr;		/* host order; 0, dhcp */
+	int			 i;		/* its place: n<i> */
+	char			 tap[16];	/* IFNAMSIZ; "" user net */
 };
+/* The item s as a NIC into n (its i and tap unset).  0, or -1 with why. */
+int	vm_nic_parse(const char *s, struct vm_nic *n, char *why, size_t len);
+/* n as an item, into b (VM_NIC_STR bytes). */
+void	vm_nic_str(const struct vm_nic *n, char *b, size_t len);
+/* n added last to m's VM_NIC_KEY, a list.  0, or -1 (memory). */
+int	vm_nic_add(struct vm_map *m, const struct vm_nic *n);
 /*
- * m's NICs on a bridge, in the YAML's order, into t (max of them): each
- * netdev of the bridge kind, its id, br and its device's MAC.  How many;
- * -1 with why: one with no id or br, one on a bridge but lan0 and
- * vm_brs', one whose device has no MAC, or past max.
+ * m's NICs, in their order, into n (max of them), each its place and a
+ * bridge NIC its tap's name.  How many; -1 with why: an item not a NIC,
+ * a bridge of vm_brs twice, or past max.
  */
-int	vm_taps(const struct vm_map *m, struct vm_tap *t, size_t max,
+int	vm_nics(const struct vm_map *m, struct vm_nic *n, size_t max,
 	    char *why, size_t len);
+/*
+ * qemu's words for n: its -netdev, bridge,id=n<i>,br=<net> (the run
+ * step's tap in its place) or user,id=n<i>, into nd; its -device,
+ * virtio-net-pci,netdev=n<i>[,mac=<mac>], into dev (VM_NIC_STR each).
+ */
+void	vm_nic_words(const struct vm_nic *n, char *nd, size_t ndn, char *dev,
+	    size_t devn);
+/*
+ * Does v, qemu's comma parts, name an id of the tool's NICs', an id= or
+ * netdev= part n<digits>?  1 or 0.  A start refuses one in a word of
+ * the user's (vm_conf.c); the update's fill renames an old YAML's.
+ */
+int	vm_nic_id(const char *v);
 /*
  * The value of v's comma part key (with its '='), a YAML word of qemu's,
  * into b (n bytes): 1, or 0 when v has none or it does not fit.
  */
 int	vm_part(const char *v, const char *key, char *b, size_t n);
-/* m's device on netdev id: its mac= into mac (n bytes).  1, or 0: none. */
-int	vm_nic_mac(const struct vm_map *m, const char *id, char *mac,
-	    size_t n);
 /*
- * A free address on the bridge b, m every VM's YAML as read (n of them,
- * each its key of b's name the address), top the last one given (0:
- * none): the first free past the highest taken and top, else the lowest
- * free, so a removed VM's address comes back last.  Host order; 0, none
- * free.
+ * A free address on the bridge b, m every guest's YAML as read (n of
+ * them, each its address there, vm_br_addr_get), top the last one given
+ * (0: none): the first free past the highest taken and top, else the
+ * lowest free, so a removed VM's address comes back last.  Host order;
+ * 0, none free.
  */
 uint32_t	vm_br_pick(const struct net_nat_br *b, const struct vm_map *m,
 		    size_t n, uint32_t top);
@@ -540,28 +559,26 @@ void	vm_text_free(struct vm_text *t);
  */
 int	vm_mac_new(struct vm_text *t, const char *name, char mac[VM_MAC_STR]);
 /*
- * m's address on the bridge b, a free one (vm_br_pick of t's maps and
- * VM_BR_TOP's), in place of any it had, kept in VM_BR_TOP; as text in
- * addr (n bytes).  The caller holds vm_lock.  0, or -1 said.
+ * A free address on the bridge b (vm_br_pick of t's maps and
+ * VM_BR_TOP's) into *a, as text in addr (n bytes), kept in VM_BR_TOP.
+ * The caller holds vm_lock.  0, or -1 said.
+ */
+int	vm_br_next(const struct net_nat_br *b, struct vm_text *t,
+	    uint32_t *a, char *addr, size_t n);
+/*
+ * A container's m, its address on the bridge b, its key of b's name, a
+ * free one (vm_br_next), in place of any it had; as text in addr (n
+ * bytes).  0, or -1 said.
  */
 int	vm_br_take(struct vm_map *m, const struct net_nat_br *b,
 	    struct vm_text *t, char *addr, size_t n);
 /*
- * m's address on each bridge of bits, VM_NIC_BR's, taken (vm_br_take),
- * as create and clone say them, ", a.b.c.d" each, into addrs (n bytes).
- * 0, or -1 said.
- */
-int	vm_brs_take(struct vm_map *m, int bits, struct vm_text *t,
-	    char *addrs, size_t n);
-/*
- * The seed's words for m's NICs on vm_brs, in their order, into s
- * (VM_BRS of them): each its MAC (the device whose netdev is the
- * bridge's), its address (m's key of the bridge's name) with the
- * subnet's bits; the first on a full or guest bridge its gateway (the
- * bridge's) and that again its resolver (swmtool vmnat sends its 53 on
- * to the host's); the rest neither, an isolated bridge's never.  How
- * many; -1 with why, a NIC without its address or one without its NIC,
- * or not well formed.
+ * The seed's words for m's NICs on vm_brs, in vm_brs' order, into s
+ * (VM_BRS of them): each its MAC and its address with the subnet's
+ * bits; the first on a full or guest bridge its gateway (the bridge's)
+ * and that again its resolver (swmtool vmnat sends its 53 on to the
+ * host's); the rest neither, an isolated bridge's never.  How many; -1
+ * with why, m's NICs refused (vm_nics).
  */
 struct vm_nat_seed {
 	char	mac[VM_MAC_STR];
@@ -617,13 +634,13 @@ void	vm_join(char *const *v, size_t n, char *b, size_t len);
 size_t	vm_fwds(const struct vm_text *t, struct net_nat_fwd *f, size_t max);
 /*
  * Each guest's pins (net_nat_bridge_pin) from the YAMLs t holds, into p
- * (max of them): a VM's, one a NIC on a bridge (vm_taps), its MAC and
+ * (max of them): a VM's, one a NIC on a bridge (vm_nics), its MAC and
  * its tap's name, on a bridge of vm_brs its address there too, on lan0
  * none; a container's NIC on a bridge of vm_brs, its MAC, its address
- * and its port's name (CT_VETH_HOST of its NIC's number).  A NIC on a
- * bridge of vm_brs with no address there has none; a guest not well
- * formed, at an address or with a MAC a pin before has, is skipped and
- * said.  How many.
+ * and its port's name (CT_VETH_HOST of its NIC's number).  A container's
+ * NIC on a bridge of vm_brs with no address there has none; a guest not
+ * well formed, at an address or with a MAC a pin before has, is skipped
+ * and said.  How many.
  */
 struct net_nat_pin;
 size_t	vm_pins(const struct vm_text *t, struct net_nat_pin *p, size_t max);
@@ -668,8 +685,10 @@ int	vm_port(const struct sv_kind *k, const char *name, int add,
 int	vm_br_addr_of(const struct net_nat_br *b, const char *s, size_t n,
 	    uint32_t *a);
 /*
- * m's key of the bridge b's name, one address of its subnet a guest may
- * have, into *a: 1; 0, no key; -1, a key not one such address.
+ * m's address on the bridge b, one of its subnet a guest may have, into
+ * *a: a VM's, its NIC's there (VM_NIC_KEY); a container's (its net a
+ * bridge of vm_brs), its key of b's name.  1; 0, none; -1, that NIC or
+ * key not one such address.
  */
 int	vm_br_addr_get(const struct vm_map *m, const struct net_nat_br *b,
 	    uint32_t *a);

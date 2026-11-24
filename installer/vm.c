@@ -360,17 +360,18 @@ struct vm_row {
 	struct vm_map	m;
 	int		read;		/* m its YAML's */
 	int		temp;		/* its YAML's snapshot */
-	int		hasmac;
-	uint8_t		mac[VM_MAC_LEN];
+	int		nn;		/* its NICs; -1, refused */
+	struct vm_nic	nic[VM_NICS_MAX];
+	const uint8_t	*mac;		/* its first NIC's with one, or NULL */
 	char		ms[VM_MAC_STR];
 	char		nat[INET_ADDRSTRLEN];
 };
 
 /*
- * name's YAML into r: its map; its MAC (vm_mac), as list says it, "-"
- * when it has none, "?" when its YAML is not read or no VM's; its
- * address on its first bridge of vm_brs (vm_nat_addr), "-" when it has
- * none.
+ * name's YAML into r: its map and its NICs (vm_nics); its first NIC's
+ * MAC, as list says it, "-" when none has one, "?" when its YAML is not
+ * read, no VM's, or its NICs refused; its address on its first bridge
+ * of vm_brs (vm_nat_addr), "-" when it has none.
  */
 static void
 vm_row_read(const char *name, struct vm_row *r)
@@ -378,30 +379,32 @@ vm_row_read(const char *name, struct vm_row *r)
 	struct vm_argv	 a;
 	char		 file[PATH_MAX], why[512], *buf;
 	size_t		 len;
-	int		 rc = -1;
+	int		 i;
 
 	memset(r, 0, sizeof(*r));
 	memset(&a, 0, sizeof(a));
+	r->nn = -1;
 	(void)strlcpy(r->nat, "-", sizeof(r->nat));
-	if (sv_yaml_read(&vm_kind, name, &buf, &len, file, sizeof(file)) == 0) {
-		if (vm_conf_parse(file, buf, len, &a, &r->temp, why,
-		    sizeof(why)) == 0)
-			rc = vm_mac(&a, r->mac);
-		if (vm_map_merge(&r->m, file, buf, len, why, sizeof(why)) ==
-		    0) {
-			r->read = 1;
-			(void)vm_nat_addr(&r->m, r->nat, sizeof(r->nat));
-		}
-		free(buf);
-		vm_argv_free(&a);
+	(void)strlcpy(r->ms, "?", sizeof(r->ms));
+	if (sv_yaml_read(&vm_kind, name, &buf, &len, file, sizeof(file)) != 0)
+		return;
+	(void)vm_conf_parse(file, buf, len, &a, &r->temp, why, sizeof(why));
+	if (vm_map_merge(&r->m, file, buf, len, why, sizeof(why)) == 0) {
+		r->read = 1;
+		r->nn = vm_nics(&r->m, r->nic, VM_NICS_MAX, why, sizeof(why));
+		(void)vm_nat_addr(&r->m, r->nat, sizeof(r->nat));
 	}
-	r->hasmac = rc == 1;
-	if (r->hasmac)
+	free(buf);
+	vm_argv_free(&a);
+	for (i = 0; i < r->nn && r->mac == NULL; i++)
+		if (r->nic[i].mac[0] != '\0')
+			r->mac = r->nic[i].macb;
+	if (r->mac != NULL)
 		(void)snprintf(r->ms, sizeof(r->ms),
 		    "%02x:%02x:%02x:%02x:%02x:%02x", r->mac[0], r->mac[1],
 		    r->mac[2], r->mac[3], r->mac[4], r->mac[5]);
-	else
-		(void)strlcpy(r->ms, rc == 0 ? "-" : "?", sizeof(r->ms));
+	else if (r->nn >= 0)
+		(void)strlcpy(r->ms, "-", sizeof(r->ms));
 }
 
 /*
@@ -436,69 +439,61 @@ vm_lan_addr(const struct nl_neigh *nb, int nn, const uint8_t *mac, char *b,
 }
 
 /*
- * The NIC t's address on its bridge into b (n bytes): on a bridge of
- * vm_brs, r's YAML's key of that bridge's name, "?" a key not one such
- * address; on lan0, up, its MAC's in lan0's neighbour table (nb, nn);
+ * The NIC c's address into b (n bytes): on a bridge of vm_brs, its
+ * addr=; on lan0, up, its MAC's in lan0's neighbour table (nb, nn);
  * else "none".
  */
 static void
-vm_tap_addr(const struct vm_row *r, const struct vm_tap *t, int up,
-    const struct nl_neigh *nb, int nn, char *b, size_t n)
+vm_nic_addr(const struct vm_nic *c, int up, const struct nl_neigh *nb,
+    int nn, char *b, size_t n)
 {
-	const struct net_nat_br	*br;
-	struct in_addr		 in;
-	uint32_t		 a;
-	int			 k;
+	struct in_addr	in;
 
-	if ((br = vm_br_named(t->br)) != NULL) {
-		if ((k = vm_br_addr_get(&r->m, br, &a)) == 1) {
-			in.s_addr = htonl(a);
-			(void)inet_ntop(AF_INET, &in, b, n);
-		} else
-			(void)strlcpy(b, k == 0 ? "none" : "?", n);
-	} else if (!up || vm_lan_addr(nb, nn, t->addr, b, n) != 0)
+	if (c->br != NULL) {
+		in.s_addr = htonl(c->addr);
+		(void)inet_ntop(AF_INET, &in, b, n);
+	} else if (!up || vm_lan_addr(nb, nn, c->macb, b, n) != 0)
 		(void)strlcpy(b, "none", n);
 }
 
 /*
- * list -v's nic lines of r: each NIC on a bridge its bridge, MAC and
- * address (vm_tap_addr); a NIC of another kind, its kind and MAC
- * (user).
+ * list -v's nic lines of r: a bridge NIC's bridge, mac and ip; a user
+ * NIC's mac; each of qemu's own words, a netdev, its device's mac=.
  */
 static void
 vm_show_nics(const struct vm_row *r, int up, const struct nl_neigh *nb,
     int nn)
 {
-	struct vm_tap		 t[VM_TAPS_MAX];
-	const struct vm_opt	*o;
-	char			 why[128], id[16], mac[VM_MAC_STR];
-	char			 lan[INET_ADDRSTRLEN];
-	size_t			 i;
-	int			 k, n;
+	const struct vm_opt	*nd, *dev;
+	char			 addr[INET_ADDRSTRLEN], id[VM_NIC_STR];
+	char			 w[VM_NIC_STR], mac[VM_NIC_STR];
+	size_t			 i, j;
 
-	if (!r->read || (n = vm_taps(&r->m, t, VM_TAPS_MAX, why,
-	    sizeof(why))) < 0) {
+	if (r->nn < 0)
 		printf("  nic: ?\n");
-		return;
-	}
-	for (k = 0; k < n; k++) {
-		vm_tap_addr(r, &t[k], up, nb, nn, lan, sizeof(lan));
-		printf("  nic: bridge %s, mac %s, ip %s\n", t[k].br, t[k].mac,
-		    lan);
-	}
-	o = vm_map_get(&r->m, "netdev");
-	for (i = 0; o != NULL && i < o->n; i++) {
-		if (o->v[i] == NULL || strncmp(o->v[i], "bridge,",
-		    sizeof("bridge,") - 1) == 0)
+	for (i = 0; r->nn > 0 && i < (size_t)r->nn; i++) {
+		if (r->nic[i].tap[0] == '\0') {
+			printf("  nic: user, mac %s\n", r->nic[i].mac[0] !=
+			    '\0' ? r->nic[i].mac : "none");
 			continue;
-		if (!vm_part(o->v[i], "id=", id, sizeof(id)) ||
-		    !vm_nic_mac(&r->m, id, mac, sizeof(mac)))
-			(void)strlcpy(mac, "none", sizeof(mac));
-		printf("  nic: %.*s, mac %s\n", (int)strcspn(o->v[i], ","),
-		    o->v[i], mac);
-		n++;
+		}
+		vm_nic_addr(&r->nic[i], up, nb, nn, addr, sizeof(addr));
+		printf("  nic: bridge %s, mac %s, ip %s\n", r->nic[i].net,
+		    r->nic[i].mac, addr);
 	}
-	if (n == 0)
+	nd = r->read ? vm_map_get(&r->m, "netdev") : NULL;
+	dev = r->read ? vm_map_get(&r->m, "device") : NULL;
+	for (i = 0; nd != NULL && i < nd->n; i++) {
+		(void)strlcpy(mac, "none", sizeof(mac));
+		for (j = 0; dev != NULL && nd->v[i] != NULL && vm_part(nd->v[i],
+		    "id=", id, sizeof(id)) && j < dev->n; j++)
+			if (dev->v[j] != NULL && vm_part(dev->v[j], "netdev=",
+			    w, sizeof(w)) && strcmp(w, id) == 0 &&
+			    !vm_part(dev->v[j], "mac=", mac, sizeof(mac)))
+				(void)strlcpy(mac, "none", sizeof(mac));
+		printf("  nic: qemu words, mac %s\n", mac);
+	}
+	if (r->nn == 0 && nd == NULL)
 		printf("  nic: none\n");
 }
 
@@ -585,7 +580,7 @@ vm_list(int verbose)
 			continue;
 		}
 		nw = 0;
-		if (r.hasmac && st != VM_DOWN) {
+		if (r.mac != NULL && st != VM_DOWN) {
 			if (vm_lan_addr(nb, nn, r.mac, lan, sizeof(lan)) == 0)
 				w[nw++] = lan;
 			if (strcmp(r.nat, "-") != 0)
@@ -633,26 +628,27 @@ vm_become(uid_t uid, gid_t gid)
 }
 
 /*
- * name's NICs on a bridge (vm_taps of its YAML): each one's tap made
- * (net_tap_bridged) and its netdev word in a, the YAML's, replaced by
- * tap,id=<id>,fd=<n>; then vmnat told, which pins each tap by its name.
- * 0, or -1 said.
+ * name's NICs on a bridge (vm_nics of its YAML): each one's tap made
+ * (net_tap_bridged) and its -netdev word in a (vm_nic_words') replaced
+ * by tap,id=n<i>,fd=<n>; then vmnat told, which pins each tap by its
+ * name.  0, or -1 said.
  */
 static int
 vm_taps_make(const char *name, struct vm_argv *a)
 {
-	struct vm_tap	 t[VM_TAPS_MAX];
+	struct vm_nic	 nic[VM_NICS_MAX];
 	struct vm_map	 m = { NULL, 0 };
 	char		 file[PATH_MAX], why[512], *buf, *w;
+	char		 nd[VM_NIC_STR], dev[VM_NIC_STR];
 	size_t		 len, j;
-	int		 rq, fd, i, n, rc = -1;
+	int		 rq, fd, i, n, taps = 0, rc = -1;
 
 	if (sv_yaml_read(&vm_kind, name, &buf, &len, file, sizeof(file)) != 0) {
 		warn("%s", file);
 		return (-1);
 	}
 	if (vm_map_merge(&m, file, buf, len, why, sizeof(why)) != 0 ||
-	    (n = vm_taps(&m, t, VM_TAPS_MAX, why, sizeof(why))) < 0) {
+	    (n = vm_nics(&m, nic, VM_NICS_MAX, why, sizeof(why))) < 0) {
 		warnx("%s: %s", file, why);
 		goto out;
 	}
@@ -662,26 +658,30 @@ vm_taps_make(const char *name, struct vm_argv *a)
 		goto out;
 	}
 	for (i = 0; i < n; i++) {
+		if (nic[i].tap[0] == '\0')
+			continue;
+		vm_nic_words(&nic[i], nd, sizeof(nd), dev, sizeof(dev));
 		for (j = 0; j + 1 < a->n; j++)
 			if (strcmp(a->v[j], "-netdev") == 0 &&
-			    strcmp(a->v[j + 1], t[i].netdev) == 0)
+			    strcmp(a->v[j + 1], nd) == 0)
 				break;
 		if (j + 1 >= a->n) {
-			warnx("%s: %s not in words", name, t[i].netdev);
+			warnx("%s: %s not in words", name, nd);
 			break;
 		}
-		if ((fd = net_tap_bridged(rq, t[i].name, t[i].br)) == -1)
+		if ((fd = net_tap_bridged(rq, nic[i].tap, nic[i].net)) == -1)
 			break;
-		if (asprintf(&w, "tap,id=%s,fd=%d", t[i].id, fd) == -1) {
-			warn("%s", t[i].name);
+		if (asprintf(&w, "tap,id=n%d,fd=%d", nic[i].i, fd) == -1) {
+			warn("%s", nic[i].tap);
 			break;
 		}
 		free(a->v[j + 1]);
 		a->v[j + 1] = w;
+		taps++;
 	}
 	(void)close(rq);
 	if (i == n) {
-		if (n > 0)
+		if (taps > 0)
 			(void)vm_nat_hup();
 		rc = 0;
 	}

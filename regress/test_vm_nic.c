@@ -16,22 +16,28 @@
 
 /*
  * test_vm_nic -- a VM's NICs (vm_nic.c), on vm_nic.c and vm_conf.c
- * alone: create's -n words, a list in vm_brs' order; each NIC's netdev
- * and device in the YAML, lan0's first; the address on vmfull0 picked
- * from every VM's YAML as read (a quoted value too), past the highest,
- * then the lowest free, none when .2 to .191 are taken (the rest
- * podman's), past the last one given (a removed highest one last too);
- * the seed's words for the NIC on vmfull0, its resolver the gateway,
- * for vmguest0 and vmisolated0 together, vmisolated0's no gateway, and
- * the refusals; the bridges' keys the tool's, no word of qemu's.  The
+ * alone: create's -n words, a list in vm_brs' order; a nic line read
+ * (its net, MAC, dhcp or addr=, any order, a MAC with '-' or capitals)
+ * and the lines refused (no net, another net, no MAC on a bridge, no
+ * dhcp, dhcp on a bridge of vm_brs, an address off its bridge's pool,
+ * a part twice or of qemu's); create's lines written back as read, a
+ * list of one kept a list; qemu's words of the lines, in the key's
+ * place, user net with no MAC; a line refused at its line; the NICs of
+ * a VM, each its place and a bridge NIC its tap, lan0 twice taken, a
+ * bridge of vm_brs twice and past max refused; the address on vmfull0
+ * picked from every guest's YAML as read (a VM's nic line, a
+ * container's key, a quoted value too), past
+ * the highest, then the lowest free, none when .2 to .191 are taken
+ * (the rest podman's), past the last one given (a removed highest one
+ * last too); a VM's address key from before nic none of its; the
+ * seed's words for the NIC on vmfull0, its resolver the gateway, for
+ * vmguest0 and vmisolated0 together, vmisolated0's no gateway.  The
  * port forwards (fwds): their words and refusals, list -v's join, every
  * guest's in a pool of YAMLs (one with no address and a host port again
  * skipped), to vmguest0's address, never vmisolated0's, a YAML's list
  * kept a list, the key the tool's and refused when not a forward, the
- * box's own ports refused.  A VM's NICs on a bridge (taps): their tap
- * names, ids, bridges and MACs; one off lan0 and vm_brs', or with no
- * MAC, refused.  The pins: every VM NIC's by its tap, a second MAC
- * refused.
+ * box's own ports refused.  The pins: every VM NIC's by its tap, a
+ * second MAC refused.
  */
 
 #include "installer/vm.h"
@@ -48,27 +54,35 @@
 #define NAT(h)	(vm_brs[0].net | (h))
 /* vmguest0's, vmisolated0's. */
 #define GUEST(h) (vm_brs[1].net | (h))
+#define ISO(h)	(vm_brs[2].net | (h))
 #define FULL	(vm_brs[0].name)
 
 /*
- * The pick of n VMs' YAML as vm reads it (vm_map_merge), the hs[i]'th
- * "vmfull0: 10.83.87.<h>" each, quoted when quoted.  UINT32_MAX when a
- * YAML is not read.
+ * The pick of n guests' YAML as vm reads it (vm_map_merge), the hs[i]'th
+ * address on vmfull0 each: a VM's nic line, every third a container's
+ * key, quoted when quoted.  UINT32_MAX when a YAML is not read.
  */
 static uint32_t
 pick_of(const unsigned *hs, size_t n, int quoted, uint32_t top)
 {
 	struct vm_map	*ms;
-	char		 y[64], why[128];
+	char		 y[96], why[128];
 	uint32_t	 a = 0;
 	size_t		 i;
 
 	if ((ms = calloc(n + 1, sizeof(*ms))) == NULL)
 		return (UINT32_MAX);
 	for (i = 0; i < n && a == 0; i++) {
-		(void)snprintf(y, sizeof(y), quoted ?
-		    "m: 1G\nvmfull0: \"10.83.87.%u\"\n" :
-		    "m: 1G\nvmfull0: 10.83.87.%u\n", hs[i]);
+		if (i % 3 == 2)
+			(void)snprintf(y, sizeof(y), quoted ?
+			    "net: vmfull0\nvmfull0: \"10.83.87.%u\"\n" :
+			    "net: vmfull0\nvmfull0: 10.83.87.%u\n", hs[i]);
+		else
+			(void)snprintf(y, sizeof(y), quoted ?
+			    "m: 1G\nnic: \"vmfull0,mac=52:54:00:00:01:%02x,"
+			    "addr=10.83.87.%u\"\n" : "m: 1G\nnic: vmfull0,"
+			    "mac=52:54:00:00:01:%02x,addr=10.83.87.%u\n",
+			    (unsigned)i & 0xff, hs[i]);
 		if (vm_map_merge(&ms[i], "f.yaml", y, strlen(y), why,
 		    sizeof(why)) != 0)
 			a = UINT32_MAX;
@@ -80,11 +94,241 @@ pick_of(const unsigned *hs, size_t n, int quoted, uint32_t top)
 	free(ms);
 	return (a);
 }
-/* The YAML m makes, past its head; malloc'd. */
-static char *
-yaml_of(const struct vm_map *m)
+
+/* s's NICs as a YAML's nic list, into m.  0, or -1. */
+static int
+nics_of(struct vm_map *m, const char *const *s, size_t n)
 {
-	return (vm_map_yaml(m, NULL));
+	size_t	i;
+	int	rc = 0;
+
+	for (i = 0; i < n; i++)
+		rc |= vm_map_add(m, VM_NIC_KEY, s[i]);
+	return (rc);
+}
+
+/* A nic line read, and the lines refused. */
+static void
+parse(void)
+{
+	static const char *const	bad[] = {
+		"", ",mac=52:54:00:00:00:01,dhcp",
+		"lan1,mac=52:54:00:00:00:01,dhcp",
+		"vmnat0,mac=52:54:00:00:00:01,addr=10.83.87.5",
+		"lan0,dhcp", "vmfull0,addr=10.83.87.5",
+		"lan0,mac=52:54:00:00:00:01",
+		"user,mac=52:54:00:00:00:01",
+		"lan0,mac=52:54:00:00:00:01,addr=10.83.87.5",
+		"user,addr=10.83.87.5",
+		"vmfull0,mac=52:54:00:00:00:01,dhcp",
+		"vmfull0,mac=52:54:00:00:00:01,addr=10.83.87.5,dhcp",
+		"vmfull0,mac=52:54:00:00:00:01,addr=10.83.86.5",
+		"vmfull0,mac=52:54:00:00:00:01,addr=10.83.87.1",
+		"vmfull0,mac=52:54:00:00:00:01,addr=10.83.87.200",
+		"vmfull0,mac=52:54:00:00:00:01,addr=10.83.87",
+		"lan0,mac=52:54:00:00:00,dhcp",
+		"lan0,mac=52:54:00:00:00:0g,dhcp",
+		"lan0,mac=52:54:00:00:00:011,dhcp",
+		"lan0,mac=,dhcp",
+		"lan0,mac=52:54:00:00:00:01,mac=52:54:00:00:00:02,dhcp",
+		"lan0,mac=52:54:00:00:00:01,dhcp,dhcp",
+		"lan0,mac=52:54:00:00:00:01,dhcp,",
+		"lan0,mac=52:54:00:00:00:01,dhcp,model=e1000",
+		"user,dhcp,hostfwd=tcp:127.0.0.1:2222-:22",
+		"LAN0,mac=52:54:00:00:00:01,dhcp",
+		NULL };
+	struct vm_nic			n;
+	char				why[256], b[VM_NIC_STR];
+	size_t				i;
+	int				ok = 1;
+
+	tally_check(vm_nic_parse("lan0,mac=52:54:00:1c:3e:72,dhcp", &n, why,
+	    sizeof(why)) == 0 && strcmp(n.net, "lan0") == 0 &&
+	    n.br == NULL && strcmp(n.mac, "52:54:00:1c:3e:72") == 0 &&
+	    n.macb[3] == 0x1c && n.macb[5] == 0x72 && n.addr == 0,
+	    "parse: lan0, its MAC, dhcp (%s)", why);
+	tally_check(vm_nic_parse("vmguest0,mac=52:54:00:6c:cc:e4,"
+	    "addr=10.83.86.2", &n, why, sizeof(why)) == 0 &&
+	    n.br == &vm_brs[1] && n.addr == GUEST(2) && n.macb[4] == 0xcc,
+	    "parse: vmguest0, its MAC, its address (%s)", why);
+	tally_check(vm_nic_parse("vmisolated0,addr=10.83.85.191,"
+	    "mac=52-54-00-AB-cd-Ef", &n, why, sizeof(why)) == 0 &&
+	    n.br == &vm_brs[2] && n.addr == ISO(191) && n.macb[3] == 0xab &&
+	    n.macb[5] == 0xef && strcmp(n.mac, "52-54-00-AB-cd-Ef") == 0,
+	    "parse: any order, a MAC with '-' and capitals kept as written, "
+	    ".191 (%s)", why);
+	tally_check(vm_nic_parse("user,dhcp", &n, why, sizeof(why)) == 0 &&
+	    n.mac[0] == '\0' && vm_nic_parse("user,mac=52:54:00:00:00:09,dhcp",
+	    &n, why, sizeof(why)) == 0 && n.macb[5] == 9,
+	    "parse: user, its MAC or qemu's (%s)", why);
+	for (i = 0; bad[i] != NULL; i++) {
+		why[0] = '\0';
+		if (vm_nic_parse(bad[i], &n, why, sizeof(why)) != -1 ||
+		    why[0] == '\0') {
+			tally_detail("not refused: %s", bad[i]);
+			ok = 0;
+		}
+	}
+	tally_check(ok, "parse: no net, another net, no MAC on a bridge, no "
+	    "dhcp, an address off lan0's and user's or off its pool, dhcp "
+	    "on a bridge, a MAC not one, a part twice, empty or qemu's: "
+	    "refused");
+	(void)vm_nic_parse("lan0,dhcp", &n, why, sizeof(why));
+	tally_check(strcmp(why, "lan0,dhcp: no mac=") == 0, "parse: why says "
+	    "the line: %s", why);
+
+	/* Written back as read. */
+	ok = 1;
+	for (i = 0; i < 3; i++) {
+		static const char *const	good[] = {
+			"lan0,mac=52:54:00:1c:3e:72,dhcp",
+			"vmguest0,mac=52:54:00:6c:cc:e4,addr=10.83.86.2",
+			"user,dhcp" };
+
+		ok &= vm_nic_parse(good[i], &n, why, sizeof(why)) == 0;
+		vm_nic_str(&n, b, sizeof(b));
+		ok &= strcmp(b, good[i]) == 0;
+	}
+	tally_check(ok, "str: each line written as read");
+}
+
+/*
+ * create's lines (vm_nic_add): a list, one or many; qemu's words of
+ * them, in the key's place; a line refused at its line.
+ */
+static void
+yaml_words(void)
+{
+	static const char	two[] = "device: virtio-rng-pci\nnic:\n"
+	    "  - lan0,mac=52:54:00:1c:3e:72,dhcp\n"
+	    "  - vmguest0,mac=52:54:00:6c:cc:e4,addr=10.83.86.2\n"
+	    "drive: file=a.img,if=virtio\n";
+	static const char	user[] = "nic: user,dhcp\nm: 1G\n";
+	static const char	bad[] = "m: 1G\nnic:\n"
+	    "  - lan0,mac=52:54:00:1c:3e:72,dhcp\n"
+	    "  - vmfull0,mac=52:54:00:1c:3e:73,dhcp\n";
+	struct vm_argv		a = { NULL, 0, 0 };
+	struct vm_map		m = { NULL, 0 };
+	struct vm_nic		n;
+	char			why[256], got[1024], *y;
+	size_t			i;
+	int			rc, snap;
+
+	memset(&n, 0, sizeof(n));
+	(void)strlcpy(n.net, "lan0", sizeof(n.net));
+	(void)strlcpy(n.mac, "52:54:00:00:00:01", sizeof(n.mac));
+	rc = vm_nic_add(&m, &n);
+	y = rc == 0 ? vm_map_yaml(&m, NULL) : NULL;
+	tally_check(y != NULL && strcmp(y, "nic:\n"
+	    "  - lan0,mac=52:54:00:00:00:01,dhcp\n") == 0,
+	    "yaml: one NIC, a list of one, lan0's dhcp said");
+	free(y);
+	(void)strlcpy(n.net, FULL, sizeof(n.net));
+	(void)strlcpy(n.mac, "52:54:00:00:00:02", sizeof(n.mac));
+	n.br = &vm_brs[0];
+	n.addr = NAT(2);
+	rc = vm_nic_add(&m, &n);
+	y = rc == 0 ? vm_map_yaml(&m, NULL) : NULL;
+	tally_check(y != NULL && strcmp(y, "nic:\n"
+	    "  - lan0,mac=52:54:00:00:00:01,dhcp\n"
+	    "  - vmfull0,mac=52:54:00:00:00:02,addr=10.83.87.2\n") == 0,
+	    "yaml: two, each all of it on one line, no netdev, device or "
+	    "bridge key");
+	free(y);
+	vm_map_free(&m);
+
+	snap = 0;
+	rc = vm_conf_parse("f.yaml", two, sizeof(two) - 1, &a, &snap, why,
+	    sizeof(why));
+	got[0] = '\0';
+	for (i = 0; rc == 0 && i < a.n; i++) {
+		(void)strlcat(got, a.v[i], sizeof(got));
+		(void)strlcat(got, "|", sizeof(got));
+	}
+	tally_check(rc == 0 && strcmp(got, "-device|virtio-rng-pci|"
+	    "-netdev|bridge,id=n0,br=lan0|"
+	    "-device|virtio-net-pci,netdev=n0,mac=52:54:00:1c:3e:72|"
+	    "-netdev|bridge,id=n1,br=vmguest0|"
+	    "-device|virtio-net-pci,netdev=n1,mac=52:54:00:6c:cc:e4|"
+	    "-drive|file=a.img,if=virtio|") == 0,
+	    "words: each NIC's netdev and device, in nic's place: %s",
+	    rc == 0 ? got : why);
+	vm_argv_free(&a);
+	rc = vm_conf_parse("f.yaml", user, sizeof(user) - 1, &a, &snap, why,
+	    sizeof(why));
+	tally_check(rc == 0 && a.n == 6 && strcmp(a.v[1], "user,id=n0") == 0 &&
+	    strcmp(a.v[3], "virtio-net-pci,netdev=n0") == 0,
+	    "words: user net, qemu's MAC: user,id=n0 and no mac=");
+	vm_argv_free(&a);
+	rc = vm_conf_parse("f.yaml", bad, sizeof(bad) - 1, &a, &snap, why,
+	    sizeof(why));
+	tally_check(rc != 0 && strncmp(why, "f.yaml:4: nic: vmfull0,", 23) ==
+	    0, "words: a line refused at its line: %s", why);
+	vm_argv_free(&a);
+}
+
+/*
+ * A VM's NICs (vm_nics): each its place, n<i>, a bridge NIC its tap's
+ * name of its MAC and its number among them; user net none; lan0 and
+ * user twice taken; a bridge of vm_brs twice, a line refused, past max
+ * refused.
+ */
+static void
+nics(void)
+{
+	static const char *const	three[] = {
+	    "lan0,mac=52:54:00:41:42:43,dhcp", "user,dhcp",
+	    "vmfull0,mac=52:54:00:44:45:46,addr=10.83.87.9" };
+	static const char *const	twice[] = {
+	    "lan0,mac=52:54:00:41:42:43,dhcp",
+	    "lan0,mac=52:54:00:41:42:44,dhcp", "user,dhcp", "user,dhcp",
+	    "vmguest0,mac=52:54:00:41:42:45,addr=10.83.86.3",
+	    "vmguest0,mac=52:54:00:41:42:46,addr=10.83.86.4" };
+	struct vm_nic			n[VM_NICS_MAX];
+	struct vm_map			m = { NULL, 0 };
+	char				why[256], nd[VM_NIC_STR];
+	char				dev[VM_NIC_STR];
+	int				k;
+
+	(void)nics_of(&m, three, 3);
+	k = vm_nics(&m, n, VM_NICS_MAX, why, sizeof(why));
+	tally_check(k == 3 && n[0].i == 0 && strcmp(n[0].tap,
+	    "swmq4142430") == 0 && n[1].i == 1 && n[1].tap[0] == '\0' &&
+	    n[2].i == 2 && strcmp(n[2].tap, "swmq4445461") == 0 &&
+	    n[2].addr == NAT(9), "nics: lan0's swmq4142430, user's none, "
+	    "vmfull0's swmq4445461 (%d)", k);
+	vm_nic_words(&n[2], nd, sizeof(nd), dev, sizeof(dev));
+	tally_check(strcmp(nd, "bridge,id=n2,br=vmfull0") == 0 &&
+	    strcmp(dev, "virtio-net-pci,netdev=n2,mac=52:54:00:44:45:46") == 0,
+	    "nics: the third's words n2's: %s %s", nd, dev);
+	tally_check(vm_nic_id("user,id=n0") && vm_nic_id("e1000,netdev=n12,"
+	    "mac=52:54:00:00:00:01") && vm_nic_id("bridge,br=lan0,id=n3") &&
+	    !vm_nic_id("user,id=n0x") && !vm_nic_id("user,id=hf0") &&
+	    !vm_nic_id("user,id=n") && !vm_nic_id("x,myid=n0"),
+	    "nics: ids n<digits> the tool's, in id= or netdev=; n0x, hf0, n "
+	    "not");
+	tally_check(vm_nics(&m, n, 2, why, sizeof(why)) == -1 &&
+	    strstr(why, "past 2") != NULL, "nics: past max refused: %s", why);
+	vm_map_free(&m);
+	(void)nics_of(&m, twice, 4);
+	tally_check(vm_nics(&m, n, VM_NICS_MAX, why, sizeof(why)) == 4 &&
+	    strcmp(n[0].tap, "swmq4142430") == 0 &&
+	    strcmp(n[1].tap, "swmq4142441") == 0,
+	    "nics: lan0 twice, user twice, each its own tap or none");
+	vm_map_free(&m);
+	(void)nics_of(&m, &twice[4], 2);
+	tally_check(vm_nics(&m, n, VM_NICS_MAX, why, sizeof(why)) == -1 &&
+	    strcmp(why, "vmguest0: twice") == 0,
+	    "nics: a bridge of vm_brs twice refused: %s", why);
+	vm_map_free(&m);
+	(void)vm_map_add(&m, VM_NIC_KEY, "lan0,dhcp");
+	tally_check(vm_nics(&m, n, VM_NICS_MAX, why, sizeof(why)) == -1,
+	    "nics: a line refused: %s", why);
+	vm_map_free(&m);
+	(void)vm_map_add(&m, "m", "1G");
+	tally_check(vm_nics(&m, n, VM_NICS_MAX, why, sizeof(why)) == 0,
+	    "nics: no nic key, none");
+	vm_map_free(&m);
 }
 
 /* The forwards' words, join, every guest's, a list kept, the key. */
@@ -98,9 +342,10 @@ fwds(void)
 	    "udp:53:53", "udp:67:67", "udp:68:68", "udp:123:123",
 	    "udp:546:1", "udp:547:1", NULL };
 	static const char *const	ys[] = {
-	    "vmfull0: 10.83.87.5\nforward:\n  - tcp:8080:80\n  - udp:53:53\n",
-	    "vmfull0: 10.83.87.6\nforward:\n  - tcp:8080:81\n  - tcp:2222:22\n"
-	    "  - tcp:22:22\n",
+	    "nic: vmfull0,mac=52:54:00:00:00:05,addr=10.83.87.5\n"
+	    "forward:\n  - tcp:8080:80\n  - udp:53:53\n",
+	    "net: vmfull0\nvmfull0: 10.83.87.6\nforward:\n  - tcp:8080:81\n"
+	    "  - tcp:2222:22\n  - tcp:22:22\n",
 	    "m: 1G\nforward:\n  - tcp:9:9\n" };
 	static char			t1[] = "tcp:1:2", t2[] = "udp:3:4";
 	static char *const		two[] = { t1, t2 };
@@ -136,7 +381,10 @@ fwds(void)
 	tally_check(strcmp(b, "tcp:1:2,udp:3:4") == 0, "fwd: two joined, %s",
 	    b);
 
-	/* A pool: .5's two; .6's 8080 again skipped, its 22 kept; none's. */
+	/*
+	 * A pool: a VM's .5, two; a container's .6, 8080 again skipped, its
+	 * 22 kept; none's.
+	 */
 	memset(&t, 0, sizeof(t));
 	t.m = calloc(3, sizeof(*t.m));
 	for (i = 0; t.m != NULL && i < 3; i++)
@@ -147,8 +395,9 @@ fwds(void)
 	tally_check(n == 2 && g[0].host == 8080 && g[0].guest == 80 &&
 	    g[0].addr == NAT(5) && g[1].host == 2222 && g[1].addr == NAT(6) &&
 	    vm_fwd_same(&g[0], &g[0]) && !vm_fwd_same(&g[0], &g[1]),
-	    "fwds: every guest's, a host port again, the box's own (udp 53, "
-	    "tcp 22) and one of no address skipped (%zu)", n);
+	    "fwds: every guest's, a VM's and a container's, a host port "
+	    "again, the box's own (udp 53, tcp 22) and one of no address "
+	    "skipped (%zu)", n);
 	n = t.nm == 3 ? vm_fwds(&t, g, 1) : 0;
 	tally_check(n == 1, "fwds: max of them, the rest said");
 	for (i = 0; i < t.nm; i++)
@@ -180,86 +429,28 @@ fwds(void)
 }
 
 /*
- * A VM's NICs on a bridge (vm_taps): both, lan0's n0 then vmfull0's n1,
- * each its tap's name of its MAC and number, its id, bridge and MAC as
- * written; user net none; a bridge but lan0 and vmfull0, a NIC whose
- * device has no MAC, and one with no br refused.
- */
-static void
-taps(void)
-{
-	static const char	*bad[] = {
-		"netdev: bridge,id=n0,br=docker0\n"
-		"device: virtio-net-pci,netdev=n0,mac=52:54:00:01:02:03\n",
-		"netdev: bridge,id=n0,br=lan0\n"
-		"device: virtio-net-pci,netdev=n1,mac=52:54:00:01:02:03\n",
-		"netdev: bridge,id=n0\n"
-		"device: virtio-net-pci,netdev=n0,mac=52:54:00:01:02:03\n",
-		NULL };
-	struct vm_tap		t[VM_TAPS_MAX];
-	struct vm_map		m = { NULL, 0 };
-	char			why[128];
-	size_t			i;
-	int			n, ok = 1;
-
-	(void)vm_nic_add(&m, 0, "lan0", "52:54:00:41:42:43");
-	(void)vm_nic_add(&m, 1, FULL, "52:54:00:44:45:46");
-	(void)vm_nic_add(&m, 2, NULL, "52:54:00:47:48:49");
-	n = vm_taps(&m, t, VM_TAPS_MAX, why, sizeof(why));
-	tally_check(n == 2 && strcmp(t[0].name, "swmq4142430") == 0 &&
-	    strcmp(t[0].br, "lan0") == 0 && strcmp(t[0].id, "n0") == 0 &&
-	    strcmp(t[0].mac, "52:54:00:41:42:43") == 0 &&
-	    strcmp(t[0].netdev, "bridge,id=n0,br=lan0") == 0 &&
-	    strcmp(t[1].name, "swmq4445461") == 0 &&
-	    strcmp(t[1].br, FULL) == 0 && t[1].addr[5] == 0x46,
-	    "taps: lan0's swmq4142430 (n0), vmfull0's swmq4445461 (n1), user "
-	    "net none (%d)", n);
-	tally_check(vm_taps(&m, t, 1, why, sizeof(why)) == -1 &&
-	    strstr(why, "past 1") != NULL, "taps: past max refused: %s", why);
-	vm_map_free(&m);
-	for (i = 0; bad[i] != NULL; i++) {
-		memset(&m, 0, sizeof(m));
-		why[0] = '\0';
-		ok &= vm_map_merge(&m, "t.yaml", bad[i], strlen(bad[i]), why,
-		    sizeof(why)) == 0 && vm_taps(&m, t, VM_TAPS_MAX, why,
-		    sizeof(why)) == -1;
-		vm_map_free(&m);
-	}
-	tally_check(ok, "taps: a bridge but lan0 and vmfull0, no MAC, no br: "
-	    "refused");
-}
-
-/*
  * The pins (vm_pins): a VM's NICs, each by its tap's name, vmfull0's with
  * its address, lan0's with none; a container's MAC of its net list's
  * vmfull0 place and its port's name; one with no address, and one on
- * lan0 alone, none; a VM's MAC not read, or on another bridge, skipped;
- * a second guest at an address taken, or with a MAC taken, refused.
+ * lan0 alone, none; a VM whose nic line is refused, or with a user NIC
+ * alone, skipped; a second guest at an address taken, or with a MAC
+ * taken, refused.
  */
 static void
 pins(void)
 {
 	static const char	*ys[] = {
-		"netdev: bridge,id=n1,br=vmfull0\n"
-		"device: virtio-net-pci,netdev=n1,mac=52:54:00:0a:0b:0c\n"
-		"vmfull0: 10.83.87.5\n",
+		"nic: vmfull0,mac=52:54:00:0a:0b:0c,addr=10.83.87.5\n",
 		"net: [lan0, vmfull0]\nmac: [52:54:00:01:02:03, "
 		"52:54:00:0d:0e:0f]\nvmfull0: 10.83.87.6\n",
 		"net: vmfull0\nmac: 52:54:00:11:12:13\n",
 		"net: lan0\nmac: 52:54:00:21:22:23\n",
-		"netdev: bridge,id=n1,br=vmfull0\n"
-		"device: virtio-net-pci,netdev=n1,mac=zz\n"
-		"vmfull0: 10.83.87.7\n",
+		"nic: vmfull0,mac=zz,addr=10.83.87.7\n",
 		"net: vmfull0\nmac: 52:54:00:31:32:33\nvmfull0: 10.83.87.5\n",
-		"netdev: [\"bridge,id=n0,br=lan0\", "
-		"\"bridge,id=n1,br=vmfull0\"]\n"
-		"device: [\"virtio-net-pci,netdev=n0,mac=52:54:00:41:42:43\", "
-		"\"virtio-net-pci,netdev=n1,mac=52:54:00:44:45:46\"]\n"
-		"vmfull0: 10.83.87.8\n",
-		"netdev: bridge,id=n0,br=lan0\n"
-		"device: virtio-net-pci,netdev=n0,mac=52:54:00:0a:0b:0c\n",
-		"netdev: bridge,id=n0,br=docker0\n"
-		"device: virtio-net-pci,netdev=n0,mac=52:54:00:51:52:53\n",
+		"nic: [\"lan0,mac=52:54:00:41:42:43,dhcp\", "
+		"\"vmfull0,mac=52:54:00:44:45:46,addr=10.83.87.8\"]\n",
+		"nic: lan0,mac=52:54:00:0a:0b:0c,dhcp\n",
+		"nic: user,mac=52:54:00:51:52:53,dhcp\n",
 	};
 	struct net_nat_pin	p[16];
 	struct vm_text		t;
@@ -281,8 +472,8 @@ pins(void)
 	    p[3].addr == NAT(8) && strcmp(p[3].port, "swmq4445461") == 0,
 	    "pins: a VM's by its tap swmq0a0b0c0, its address; a "
 	    "container's, its port swmc0d0e0f1; both NICs of a VM, lan0's "
-	    "with no address; none with no address or off vmfull0, nor a "
-	    "second at .5, a second MAC, docker0's (%zu)", n);
+	    "with no address; none with no address or a line refused, nor a "
+	    "second at .5, a second MAC, a user NIC (%zu)", n);
 	tally_check(vm_pin_mac_taken(p, n, p[2].mac) &&
 	    vm_pin_taken(p, n, NAT(8)) && !vm_pin_taken(p, n, NAT(9)),
 	    "pins: a MAC and an address taken said");
@@ -299,18 +490,24 @@ main(void)
 	static const unsigned	two[] = { 2, 3 };
 	static const unsigned	hole[] = { 2, 4, 9 };
 	static const unsigned	top[] = { 3, 191, 200 };
-	static const char	keys[] = "vmfull0: 10.83.87.5\n"
-	    "vmguest0: 10.83.86.5\nm: 1G\n";
+	static const char *const both[] = {
+	    "lan0,mac=52:54:00:00:00:01,dhcp",
+	    "vmfull0,mac=52:54:00:00:00:02,addr=10.83.87.2" };
+	static const char *const pair[] = {
+	    "vmguest0,mac=52:54:00:00:00:0a,addr=10.83.86.2",
+	    "vmisolated0,mac=52:54:00:00:00:0b,addr=10.83.85.2" };
+	static const char	old[] = "netdev: bridge,id=n0,br=vmfull0\n"
+	    "device: virtio-net-pci,netdev=n0,mac=52:54:00:00:00:02\n"
+	    "vmfull0: 10.83.87.5\n";
 	unsigned		all[190];
 	struct vm_nat_seed	s[VM_BRS];
-	struct vm_argv		a = { NULL, 0, 0 };
 	struct vm_map		m = { NULL, 0 };
-	char			why[128], ip[16], *y;
+	char			why[128], ip[16];
 	uint32_t		ga;
 	size_t			i;
-	int			rc, snap = 0;
+	int			rc;
 
-	tally_plan(45);
+	tally_plan(57);
 
 	/* -n's words. */
 	tally_check(vm_nics_parse("lan0") == VM_NIC_LAN0 &&
@@ -328,26 +525,29 @@ main(void)
 	tally_check(strcmp(why, "lan0,vmguest0,vmisolated0") == 0,
 	    "-n: said back in vm_brs' order: %s", why);
 
-	/* The YAML's lines: both, lan0's NIC first. */
-	rc = vm_nic_add(&m, 0, "lan0", "52:54:00:00:00:01") |
-	    vm_nic_add(&m, 1, FULL, "52:54:00:00:00:02") |
-	    vm_map_add(&m, FULL, "10.83.87.2");
-	y = yaml_of(&m);
-	tally_check(rc == 0 && y != NULL && strcmp(y, "netdev:\n"
-	    "  - bridge,id=n0,br=lan0\n  - bridge,id=n1,br=vmfull0\n"
-	    "device:\n  - virtio-net-pci,netdev=n0,mac=52:54:00:00:00:01\n"
-	    "  - virtio-net-pci,netdev=n1,mac=52:54:00:00:00:02\n"
-	    "vmfull0: 10.83.87.2\n") == 0, "yaml: both, n0 lan0, n1 vmfull0");
-	free(y);
+	parse();
+	yaml_words();
+	nics();
 
 	/* The seed's words: the NIC on vmfull0's MAC, not lan0's. */
-	tally_check(vm_nat_seed(&m, s, why, sizeof(why)) == 1 &&
+	rc = nics_of(&m, both, 2);
+	tally_check(rc == 0 && vm_nat_seed(&m, s, why, sizeof(why)) == 1 &&
 	    strcmp(s[0].mac, "52:54:00:00:00:02") == 0 &&
 	    strcmp(s[0].addr, "10.83.87.2/24") == 0 &&
 	    strcmp(s[0].gw, "10.83.87.1") == 0,
 	    "seed: vmfull0's MAC, its address/24, the gateway");
 	tally_check(strcmp(s[0].dns, "10.83.87.1") == 0,
 	    "seed: the resolver the gateway, never the host's");
+
+	/* list's address on vmfull0: its NIC's, lan0's first or not. */
+	ip[0] = '\0';
+	tally_check(vm_nat_addr(&m, ip, sizeof(ip)) == 1 &&
+	    strcmp(ip, "10.83.87.2") == 0, "list: both, vmfull0's address");
+	ip[0] = '\0';
+	tally_check(vm_nat_addr(&m, ip, 10) == 0 && ip[0] == '\0',
+	    "list: no room, none");
+	tally_check(vm_br_on(&m) == VM_NIC_BR(0), "on: vmfull0 alone");
+	vm_map_free(&m);
 
 	/* A container's words, from its YAML's MAC and address alone. */
 	memset(s, 0, sizeof(s));
@@ -357,16 +557,12 @@ main(void)
 	    strcmp(s[0].gw, "10.83.87.1") == 0 &&
 	    strcmp(s[0].dns, s[0].gw) == 0,
 	    "seed: a container's, its MAC and address, the gateway twice");
-	vm_map_free(&m);
 
 	/*
 	 * Two bridges, vmguest0 and vmisolated0: each its words, vmguest0's
 	 * the gateway and resolver, vmisolated0's neither: no route there.
 	 */
-	rc = vm_nic_add(&m, 0, "vmguest0", "52:54:00:00:00:0a") |
-	    vm_nic_add(&m, 1, "vmisolated0", "52:54:00:00:00:0b") |
-	    vm_map_add(&m, "vmguest0", "10.83.86.2") |
-	    vm_map_add(&m, "vmisolated0", "10.83.85.2");
+	rc = nics_of(&m, pair, 2);
 	tally_check(rc == 0 && vm_nat_seed(&m, s, why, sizeof(why)) == 2 &&
 	    strcmp(s[0].mac, "52:54:00:00:00:0a") == 0 &&
 	    strcmp(s[0].addr, "10.83.86.2/24") == 0 &&
@@ -378,67 +574,38 @@ main(void)
 	    "none (%s)", why);
 	tally_check(vm_fwd_addr_get(&m, &ga) == 1 && ga == GUEST(2),
 	    "fwd: a guest's forwards to its vmguest0 address");
-	vm_map_del(&m, "vmguest0");
+	vm_map_free(&m);
+	(void)nics_of(&m, &pair[1], 1);
 	tally_check(vm_fwd_addr_get(&m, &ga) == 0,
 	    "fwd: vmisolated0's alone, none: no forward into it");
 	vm_map_free(&m);
-	(void)vm_nic_add(&m, 0, "vmisolated0", "52:54:00:00:00:0c");
-	(void)vm_map_add(&m, "vmisolated0", "10.83.87.2");
-	tally_check(vm_nat_seed(&m, s, why, sizeof(why)) == -1,
-	    "seed: vmfull0's address on vmisolated0 refused");
-	vm_map_free(&m);
-	rc = vm_nic_add(&m, 0, "lan0", "52:54:00:00:00:01") |
-	    vm_nic_add(&m, 1, FULL, "52:54:00:00:00:02") |
-	    vm_map_add(&m, FULL, "10.83.87.2");
-
-	/* list's address on vmfull0: its NIC's, lan0's first or not. */
-	ip[0] = '\0';
-	tally_check(vm_nat_addr(&m, ip, sizeof(ip)) == 1 &&
-	    strcmp(ip, "10.83.87.2") == 0, "list: both, vmfull0's address");
-	ip[0] = '\0';
-	tally_check(vm_nat_addr(&m, ip, 10) == 0 && ip[0] == '\0',
-	    "list: no room, none");
-	vm_map_free(&m);
-	(void)vm_nic_add(&m, 0, FULL, "52-54-00-00-00-02");
-	(void)vm_map_add(&m, FULL, "10.83.87.9");
-	tally_check(vm_nat_addr(&m, ip, sizeof(ip)) == 1 &&
-	    strcmp(ip, "10.83.87.9") == 0,
-	    "list: vmfull0 alone, its MAC with '-', its address");
-	vm_map_free(&m);
 
 	/* user net alone, lan0 alone: no NIC on vmfull0, no words. */
-	rc = vm_nic_add(&m, 0, NULL, "52:54:00:00:00:03");
-	y = yaml_of(&m);
-	tally_check(rc == 0 && y != NULL && strcmp(y, "netdev: user,id=n0\n"
-	    "device: virtio-net-pci,netdev=n0,mac=52:54:00:00:00:03\n") == 0 &&
-	    vm_nat_seed(&m, s, why, sizeof(why)) == 0,
-	    "yaml: user net, n0; seed: no vmfull0 words");
-	free(y);
+	(void)vm_map_add(&m, VM_NIC_KEY, "user,mac=52:54:00:00:00:03,dhcp");
+	tally_check(vm_nat_seed(&m, s, why, sizeof(why)) == 0 &&
+	    vm_br_on(&m) == 0, "seed: user net alone, no words");
 	vm_map_free(&m);
-	rc = vm_nic_add(&m, 0, "lan0", "52:54:00:00:00:04");
-	tally_check(rc == 0 && vm_nat_seed(&m, s, why, sizeof(why)) == 0,
+	(void)nics_of(&m, both, 1);
+	tally_check(vm_nat_seed(&m, s, why, sizeof(why)) == 0,
 	    "seed: lan0 alone, no vmfull0 words");
 	vm_map_free(&m);
 
-	/* Refused: a NIC with no address, an address with no NIC, one off. */
-	(void)vm_nic_add(&m, 0, FULL, "52:54:00:00:00:05");
+	/* Refused: a line not a NIC; its address -1, its seed none. */
+	(void)vm_map_add(&m, VM_NIC_KEY, "vmfull0,mac=52:54:00:00:00:05,"
+	    "addr=10.83.88.5");
 	tally_check(vm_nat_seed(&m, s, why, sizeof(why)) == -1 &&
-	    strstr(why, "no address") != NULL, "seed: NIC, no address: %s",
-	    why);
-	(void)vm_map_add(&m, FULL, "10.83.88.5");
-	tally_check(vm_nat_seed(&m, s, why, sizeof(why)) == -1 &&
-	    strstr(why, "not address") != NULL,
+	    strstr(why, "addr=10.83.88.5") != NULL &&
+	    vm_br_addr_get(&m, &vm_brs[0], &ga) == -1 &&
+	    vm_br_addr_get(&m, &vm_brs[1], &ga) == -1,
 	    "seed: an address off the subnet: %s", why);
-	vm_map_del(&m, FULL);
-	(void)vm_map_add(&m, FULL, "10.83.87.1");
-	tally_check(vm_nat_seed(&m, s, why, sizeof(why)) == -1,
-	    "seed: the gateway's address refused");
 	vm_map_free(&m);
-	(void)vm_nic_add(&m, 0, "lan0", "52:54:00:00:00:06");
-	(void)vm_map_add(&m, FULL, "10.83.87.7");
-	tally_check(vm_nat_seed(&m, s, why, sizeof(why)) == -1 &&
-	    strstr(why, "no NIC") != NULL, "seed: an address, no NIC: %s",
-	    why);
+
+	/* A VM's keys from before nic: none of its NICs or addresses. */
+	rc = vm_map_merge(&m, "o.yaml", old, sizeof(old) - 1, why,
+	    sizeof(why));
+	tally_check(rc == 0 && vm_br_addr_get(&m, &vm_brs[0], &ga) == 0 &&
+	    vm_nat_seed(&m, s, why, sizeof(why)) == 0 && vm_br_on(&m) == 0,
+	    "old: netdev, device, a vmfull0 key: no NIC, no address read");
 	vm_map_free(&m);
 
 	/* The pick: none taken, .2; past the highest; then the lowest. */
@@ -447,7 +614,8 @@ main(void)
 	tally_check(pick_of(two, 2, 1, 0) == NAT(4),
 	    "pick: .2 .3 taken, quoted (the YAML as read), .4");
 	tally_check(pick_of(hole, 3, 0, 0) == NAT(10),
-	    "pick: .2 .4 .9 taken, .10 (a removed VM's .3 last)");
+	    "pick: .2 .4 .9 taken, .9 a container's, .10 (a removed VM's "
+	    ".3 last)");
 	tally_check(pick_of(hole, 2, 0, NAT(9)) == NAT(10),
 	    "pick: .9 given last, now removed: .10, not .9 again");
 	tally_check(pick_of(two, 2, 0, NAT(191)) == NAT(4),
@@ -459,15 +627,7 @@ main(void)
 	tally_check(pick_of(all, 190, 0, 0) == 0,
 	    "pick: .2 to .191 taken, none");
 
-	/* The key the tool's: no word of qemu's. */
-	rc = vm_conf_parse("f.yaml", keys, strlen(keys), &a, &snap, why,
-	    sizeof(why));
-	tally_check(rc == 0 && a.n == 2 && strcmp(a.v[0], "-m") == 0,
-	    "vmfull0, vmguest0: the tool's keys, no qemu word");
-	vm_argv_free(&a);
-
 	fwds();
-	taps();
 	pins();
 	return (tally_done());
 }

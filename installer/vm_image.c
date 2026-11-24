@@ -38,8 +38,8 @@
  * VM_DIR/<name>.seed.img, theirs and 0400; and its YAML:
  * the base options, the image's fragment, the size's (VM_RECIPES_ETC's,
  * else VM_RECIPES's sizes/<size>.yaml), each key of a later one
- * replacing an earlier's, then the disk, the seed, and each NIC's net and
- * device appended (vm_nic.c: -n's lan0, vmfull0, vmguest0, vmisolated0,
+ * replacing an earlier's, then the disk, the seed, and each NIC an item
+ * of nic appended (vm_nic.c: -n's lan0, vmfull0, vmguest0, vmisolated0,
  * a comma list; on each but lan0 an address picked).  A size's disk key is
  * the disk's size, no option of qemu's: taken out.  A fragment's vars, a
  * UEFI image's, is its vars template: copied to VM_DIR/<name>.vars.fd, the
@@ -1254,25 +1254,19 @@ br_top_read(const struct net_nat_br *b)
 }
 
 int
-vm_br_take(struct vm_map *m, const struct net_nat_br *b, struct vm_text *t,
+vm_br_next(const struct net_nat_br *b, struct vm_text *t, uint32_t *a,
     char *addr, size_t n)
 {
 	struct in_addr	in;
 	char		p[PATH_MAX];
-	uint32_t	a;
 	int		fd;
 
-	if ((a = vm_br_pick(b, t->m, t->nm, br_top_read(b))) == 0) {
+	if ((*a = vm_br_pick(b, t->m, t->nm, br_top_read(b))) == 0) {
 		warnx("%s: no address free", b->name);
 		return (-1);
 	}
-	in.s_addr = htonl(a);
+	in.s_addr = htonl(*a);
 	(void)inet_ntop(AF_INET, &in, addr, (socklen_t)n);
-	vm_map_del(m, b->name);
-	if (vm_map_add(m, b->name, addr) != 0) {
-		warn("%s", b->name);
-		return (-1);
-	}
 	/* Not kept: the next pick is the YAMLs' alone, said. */
 	br_top_path(p, sizeof(p), b);
 	if ((fd = open(p, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW |
@@ -1284,21 +1278,37 @@ vm_br_take(struct vm_map *m, const struct net_nat_br *b, struct vm_text *t,
 }
 
 int
-vm_brs_take(struct vm_map *m, int bits, struct vm_text *t, char *addrs,
-    size_t n)
+vm_br_take(struct vm_map *m, const struct net_nat_br *b, struct vm_text *t,
+    char *addr, size_t n)
 {
-	char	addr[INET_ADDRSTRLEN];
-	size_t	i;
+	uint32_t	a;
 
-	addrs[0] = '\0';
-	for (i = 0; i < VM_BRS; i++) {
-		if (!(bits & VM_NIC_BR(i)))
-			continue;
-		if (vm_br_take(m, &vm_brs[i], t, addr, sizeof(addr)) != 0)
-			return (-1);
-		(void)snprintf(addrs + strlen(addrs), n - strlen(addrs),
-		    ", %s", addr);
+	if (vm_br_next(b, t, &a, addr, n) != 0)
+		return (-1);
+	vm_map_del(m, b->name);
+	if (vm_map_add(m, b->name, addr) != 0) {
+		warn("%s", b->name);
+		return (-1);
 	}
+	return (0);
+}
+
+/*
+ * n's address on its bridge of vm_brs, when it is on one, a free one
+ * (vm_br_next), as create and clone say it, ", a.b.c.d", after addrs
+ * (len bytes).  0, or -1 said.
+ */
+static int
+nic_addr_take(struct vm_nic *n, struct vm_text *t, char *addrs, size_t len)
+{
+	char	as[INET_ADDRSTRLEN];
+	size_t	l = strlen(addrs);
+
+	if (n->br == NULL)
+		return (0);
+	if (vm_br_next(n->br, t, &n->addr, as, sizeof(as)) != 0)
+		return (-1);
+	(void)snprintf(addrs + l, len - l, ", %s", as);
 	return (0);
 }
 
@@ -1324,10 +1334,11 @@ create_locked(const char *name, const char *image, const char *size,
 	struct vm_map	 m = { NULL, 0 };
 	struct vm_text	 t = { NULL, 0, NULL, 0, 0 };
 	struct vm_opt	*o;
+	struct vm_nic	 nic;
 	struct stat	 sb;
 	char		 img[PATH_MAX], frag[PATH_MAX], qcow[PATH_MAX];
 	char		 drv[PATH_MAX], head[VM_HEAD_MAX], why[512];
-	char		 mac[VM_MAC_STR], macs[(1 + VM_BRS) * (VM_MAC_STR + 2)];
+	char		 macs[(1 + VM_BRS) * (VM_MAC_STR + 2)];
 	char		 addrs[VM_BRS * (INET_ADDRSTRLEN + 2)];
 	char		 dsize[VM_DISK_MAX + 1];
 	char		 vars[PATH_MAX], vf[128], nw[VM_NICS_STR];
@@ -1433,17 +1444,20 @@ create_locked(const char *name, const char *image, const char *size,
 	seed_drive(drv, sizeof(drv), name);
 	if (vm_map_add(&m, "drive", drv) != 0)
 		goto nomem;
-	macs[0] = '\0';
+	macs[0] = addrs[0] = '\0';
 	for (i = 0; i < (nb > 0 ? nb : 1); i++) {
-		if (vm_mac_new(&t, name, mac) != 0)
+		memset(&nic, 0, sizeof(nic));
+		(void)strlcpy(nic.net, nb > 0 ? br[i] : "user",
+		    sizeof(nic.net));
+		nic.br = vm_br_named(nic.net);
+		if (vm_mac_new(&t, name, nic.mac) != 0 ||
+		    nic_addr_take(&nic, &t, addrs, sizeof(addrs)) != 0)
 			goto out;
-		if (vm_nic_add(&m, i, nb > 0 ? br[i] : NULL, mac) != 0)
+		if (vm_nic_add(&m, &nic) != 0)
 			goto nomem;
 		(void)snprintf(macs + strlen(macs), sizeof(macs) - strlen(macs),
-		    ", %s", mac);
+		    ", %s", nic.mac);
 	}
-	if (vm_brs_take(&m, nics & VM_NIC_BRS, &t, addrs, sizeof(addrs)) != 0)
-		goto out;
 	vm_nics_str(given, nw, sizeof(nw));
 	if ((size_t)snprintf(head, sizeof(head),
 	    "# swmtool vm create %s %s %s%s%s%s%s\n", name, image, size,
@@ -1600,11 +1614,13 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
 	struct vm_map	 m = { NULL, 0 };
 	struct vm_text	 t = { NULL, 0, NULL, 0, 0 };
 	struct vm_opt	*o;
+	struct vm_nic	 nic[VM_NICS_MAX];
 	struct stat	 sb;
 	enum vm_state	 st;
 	char		 from[PATH_MAX], qcow[PATH_MAX], yaml[PATH_MAX];
 	char		 drv[PATH_MAX], head[160], mac[VM_MAC_STR], *nv;
 	char		 vars[PATH_MAX], addrs[VM_BRS * (INET_ADDRSTRLEN + 2)];
+	char		 why[128], ns[VM_NIC_STR];
 	const char	*img, *argv[] = { "qemu-img", "convert", "-q", "-O",
 	    "qcow2", from, qcow, NULL };
 	pid_t		 pid;
@@ -1613,7 +1629,7 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
 	uid_t		 suid;
 	gid_t		 sgid;
 	size_t		 i, j;
-	int		 has[3] = { 0, 0, 0 }, fd, boot, rc = 1;
+	int		 has[3] = { 0, 0, 0 }, fd, boot, k, rc = 1;
 
 	p_vm(yaml, sizeof(yaml), src, ".yaml");
 	p_vm(from, sizeof(from), src, ".qcow2");
@@ -1680,9 +1696,24 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
 		warn("%s", dst);
 		goto out;
 	}
-	/* Each address on a bridge of vm_brs a new one: src's are taken. */
-	if (vm_brs_take(&m, vm_br_keys(&m), &t, addrs, sizeof(addrs)) != 0)
+	/* Each NIC's address on a bridge of vm_brs a new one: src's taken. */
+	addrs[0] = '\0';
+	if ((k = vm_nics(&m, nic, VM_NICS_MAX, why, sizeof(why))) < 0) {
+		warnx("%s: %s", src, why);
 		goto out;
+	}
+	o = vm_map_get(&m, VM_NIC_KEY);
+	for (i = 0; i < (size_t)k; i++) {
+		if (nic_addr_take(&nic[i], &t, addrs, sizeof(addrs)) != 0)
+			goto out;
+		vm_nic_str(&nic[i], ns, sizeof(ns));
+		if ((nv = strdup(ns)) == NULL) {
+			warn("%s", dst);
+			goto out;
+		}
+		free(o->v[i]);
+		o->v[i] = nv;
+	}
 	/* src's image key, the image it was made from, carried as it is. */
 	img = (o = vm_map_get(&m, VM_IMAGE_KEY)) != NULL && o->n == 1 ?
 	    o->v[0] : NULL;

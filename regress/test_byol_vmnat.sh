@@ -232,9 +232,8 @@ if [ "${2:-}" = inner ]; then
 	# vm_yaml NAME MAC3 HOST: NAME's YAML, its NIC on vmfull0 MAC
 	# 52:54:00:MAC3 at 10.83.87.HOST.
 	vm_yaml() {
-		printf '%s\n' "netdev: bridge,id=n1,br=vmfull0" \
-		    "device: virtio-net-pci,netdev=n1,mac=52:54:00:$2" \
-		    "vmfull0: 10.83.87.$3" > "/var/lib/scrotwmos/vm/$1.yaml"
+		printf 'nic: vmfull0,mac=52:54:00:%s,addr=10.83.87.%s\n' \
+		    "$2" "$3" > "/var/lib/scrotwmos/vm/$1.yaml"
 	}
 	# hexs WORDS: WORDS' bytes as frame_send takes them, a MAC's colons
 	# gone.
@@ -964,8 +963,7 @@ if [ "${2:-}" = inner ]; then
 	# by its MAC alone, its own frames through; another MAC's, a DHCP
 	# server's offer (UDP 67 to 68), a router's advertisement and a
 	# DHCPv6 server's none -- the host's dhcpcd on lan0 takes none.
-	printf '%s\n' "netdev: bridge,id=n0,br=lan0" \
-	    "device: virtio-net-pci,netdev=n0,mac=52:54:00:44:55:aa" \
+	printf 'nic: lan0,mac=52:54:00:44:55:aa,dhcp\n' \
 	    > /var/lib/scrotwmos/vm/v.yaml
 	peer swmq4455aa0 v1 || setup_no
 	V1=$P PIDS="$PIDS $P"
@@ -1030,10 +1028,8 @@ if [ "${2:-}" = inner ]; then
 	    ip link set swmc0a0b0c0 name swmq0a0b0c0 &&
 	    ip link set swmq0a0b0c0 up || setup_no
 	vm_yaml g 0a:0b:0c 5
-	printf '%s\n' "netdev: bridge,id=n1,br=vmguest0" \
-	    "device: virtio-net-pci,netdev=n1,mac=52:54:00:0a:0b:0d" \
-	    "vmguest0: 10.83.86.5" "forward: tcp:8090:80" \
-	    > /var/lib/scrotwmos/vm/k.yaml
+	printf '%s\n' "nic: vmguest0,mac=52:54:00:0a:0b:0d,addr=10.83.86.5" \
+	    "forward: tcp:8090:80" > /var/lib/scrotwmos/vm/k.yaml
 	hup || setup_no
 	peer swmq0a0b0d0 kg0 || setup_no
 	K=$P PIDS="$PIDS $P"
@@ -1070,9 +1066,9 @@ if [ "${2:-}" = inner ]; then
 	at "$H" ip route replace default via 10.83.87.1
 	for _n in 8 11 64; do
 		{
-			printf '%s\n' "netdev: bridge,id=n1,br=vmfull0" \
-			    "device: virtio-net-pci,netdev=n1,mac=52:54:00:0d:0e:0f" \
-			    "vmfull0: 10.83.87.6" "forward:"
+			printf '%s\n' \
+			    "nic: vmfull0,mac=52:54:00:0d:0e:0f,addr=10.83.87.6" \
+			    "forward:"
 			_i=1
 			while [ $_i -le $_n ]; do
 				printf '  - tcp:%d:80\n' $((20000 + _i))

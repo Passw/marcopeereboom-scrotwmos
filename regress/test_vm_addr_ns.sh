@@ -89,14 +89,12 @@ if [ "${2:-}" = inner ]; then
 	for _v in t1 t2; do
 		cat > "$VD/$_v.yaml" <<-YAML
 		m: 256
-		netdev: bridge,id=n0,br=lan0
-		device: virtio-net-pci,netdev=n0,mac=52:54:00:12:34:0${_v#t}
+		nic: lan0,mac=52:54:00:12:34:0${_v#t},dhcp
 		YAML
 	done
 	cat > "$VD/t3.yaml" <<-YAML
 	m: 256
-	netdev: user,id=n0
-	device: virtio-net-pci,netdev=n0
+	nic: user,dhcp
 	YAML
 	SV=
 	for _v in t1 t2 t3; do
