@@ -44,7 +44,9 @@
 # YAML of nine NICs said and left; a VM's YAML a symbolic link said and
 # left, nothing through it; no temporary file left.  A box from before
 # version: each VM's YAML so made given version 1, said; one of version
-# 1 this tool's, left as it is, unsaid; one of version 2 said and left.
+# 1 this tool's, left as it is, unsaid; one of version 2 said and left;
+# a container's, vmnat's record's and a user's own given version 1; a
+# container's of version 2 said and left.
 # A second run: the same files, only the left said.  A box with no
 # bridge.conf: none made.
 
@@ -153,6 +155,8 @@ printf '%s\n' 'version: 1' 'netdev: user,id=n0' \
     'device: virtio-net-pci,netdev=n0' > "$R/$VM/v1.yaml"
 printf '%s\n' 'version: 2' 'nic:' '  - user,dhcp' > "$R/$VM/v2.yaml"
 cp -p "$R/$VM/v1.yaml" "$R/$VM/v2.yaml" "$W/"
+printf '%s\n' 'version: 2' 'net: none' > "$R/$CT/cv2.yaml"
+cp -p "$R/$CT/cv2.yaml" "$W/"
 printf 'net: [lan0, vmnat0]\nvmnat0: 10.83.87.6\n' > "$R/$CT/c1.yaml"
 printf 'net:\n  - vmnat0\nvmnat0: 10.83.87.7\n' > "$R/$NAT/u1.yaml"
 printf 'net: vmnat0\n' > "$R/$UCT/u1.yaml"
@@ -182,8 +186,8 @@ RC=$?
     [ "$(grep -c ': NICs now nic$' "$W/out")" = 10 ] &&
     [ "$(grep -c ': NIC q0 kept as qemu words: ' "$W/out")" = 7 ] &&
     [ "$(grep -c "$VM/ln.yaml: a link: left$" "$W/out")" = 1 ] &&
-    [ "$(grep -c ': version 1$' "$W/out")" = 16 ] &&
-    pass "run: exit 0, each YAML renamed said, each VM's version 1 said, bob's link, the linked YAML said and left" ||
+    [ "$(grep -c ': version 1$' "$W/out")" = 19 ] &&
+    pass "run: exit 0, each YAML renamed said, each guest's version 1 said, bob's link, the linked YAML said and left" ||
     fail "run: exit $RC" "$(cat "$W/out")"
 printf '%s\n' '# swmtool vm create old base small -n vmnat0' 'nic:' \
     '  - vmfull0,mac=52:54:00:00:00:05,addr=10.83.87.5' 'x: vmnat0x' \
@@ -263,7 +267,7 @@ cmp -s "$W/pre.want" "$R/$VM/pre.yaml" &&
     pass "nic: nothing through a link; no temporary file left" ||
     fail "nic: a link followed" "$(cat "$W/ln.yaml"; ls -A "$R/$VM")"
 printf '%s\n' 'net:' '  - lan0' '  - vmfull0' 'vmfull0: 10.83.87.6' \
-    > "$W/c1.want"
+    'version: 1' > "$W/c1.want"
 cmp -s "$W/old.want" "$R/$VM/old.yaml" &&
     [ "$(stat -c %a "$R/$VM/old.yaml")" = 640 ] &&
     cmp -s "$W/c1.want" "$R/$CT/c1.yaml" &&
@@ -281,8 +285,11 @@ cmp -s "$W/c2.want" "$R/$VM/c2.yaml" && cmp -s "$W/c3.want" "$R/$VM/c3.yaml" &&
 cmp -s "$W/v1.yaml" "$R/$VM/v1.yaml" && cmp -s "$W/v2.yaml" "$R/$VM/v2.yaml" &&
     ! grep -q "$VM/v1.yaml" "$W/out" &&
     grep -q "$VM/v2.yaml: left: .*version: a newer swmtool's format; this one reads 0 to 1$" "$W/out" &&
-    pass "version: a VM's YAML of version 1 this tool's, left, unsaid; one of version 2 left, said" ||
-    fail "version" "$(cat "$R/$VM/v1.yaml" "$R/$VM/v2.yaml" "$W/out")"
+    cmp -s "$W/cv2.yaml" "$R/$CT/cv2.yaml" &&
+    grep -q "$CT/cv2.yaml: left: .*version: a newer swmtool's format; this one reads 0 to 1$" "$W/out" &&
+    grep -qx 'version: 1' "$R/$NAT/u1.yaml" && grep -qx 'version: 1' "$R/$UCT/u1.yaml" &&
+    pass "version: a VM's YAML of version 1 this tool's, left, unsaid; one of version 2 left, said; a container's, a record's and a user's version 1; a container's of version 2 left, said" ||
+    fail "version" "$(cat "$R/$VM/v1.yaml" "$R/$VM/v2.yaml" "$R/$CT/cv2.yaml" "$W/out")"
 grep -qx 'net: vmnat0' "$W/elsewhere/b1.yaml" &&
     grep -qx 'net: vmnat0' "$W/other.yaml" &&
     grep -qx 'net: vmnat0' "$R/$UCT/$(printf 'e\033[2J').yaml" &&

@@ -561,7 +561,7 @@ if [ "${2:-}" = inner ]; then
 	res C1SUB "$(grep -c "^-ct:$_r1:65536$" /etc/subuid /etc/subgid |
 	    tr '\n' ' ')"
 	res C1PASS "$(stat -c '%u %a %s' "$CD/c1.pass" 2>&1)"
-	res C1YAML "$(grep -c '^memory: 256M$\|^pids: 64$\|^net: none$' \
+	res C1YAML "$(grep -c '^memory: 256M$\|^pids: 64$\|^net: none$\|^version: 1$' \
 	    "$CD/c1.yaml" 2>&1)"
 	# A link runsvdir saw dangling, a scan past: start takes it again.
 	ln -s /etc/sv/ct-c1 /var/service/ct-c1
@@ -1518,8 +1518,8 @@ if [ "${CREATE:-}" = 0 ] && [ -n "$_s" ] && [ "$_s" != 0 ] &&
     [ "${C1OWN:-}" = "$_s $_s" ] && [ "$_s" != "$RANGE" ] &&
     [ "${C1SUB:-}" = "/etc/subuid:1 /etc/subgid:1 " ] &&
     [ "${C1PASS:-}" = "0 600 20" ] &&
-    [ "${C1YAML:-}" = 3 ]; then
-	pass "create: its range's root, lines, YAML, password"
+    [ "${C1YAML:-}" = 4 ]; then
+	pass "create: its range's root, lines, YAML (version 1), password"
 else
 	cat "$W/create.out"
 	fail "create: ${CREATE:-?}, owner ${C1OWN:-?}, lines ${C1SUB:-?}," \

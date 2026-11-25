@@ -454,27 +454,25 @@ id_reserved(const char *v, size_t n)
 }
 
 /*
- * A VM_VERSION_KEY's value v (n bytes): NULL, a version this tool reads,
- * 0 to VM_VERSION; or why not.
+ * A VM_VERSION_KEY's value v (n bytes, item 1 a list's): 0, a version of
+ * 0 to vmax, its kind's newest (sv_kind's version); 1 not a number; 2 a
+ * newer one.
  */
-static const char *
-version_bad(const char *v, size_t n, int item)
+static int
+version_bad(const char *v, size_t n, int item, int vmax)
 {
 	size_t	i;
 	int	ver = 0;
 
 	if (item || n == 0)
-		return ("not a number");
+		return (1);
 	for (i = 0; i < n; i++) {
 		if (v[i] < '0' || v[i] > '9')
-			return ("not a number");
-		if (ver <= VM_VERSION)
+			return (1);
+		if (ver <= vmax)
 			ver = ver * 10 + (v[i] - '0');
 	}
-	if (ver > VM_VERSION)
-		return ("a newer swmtool's format; this one reads 0 to "
-		    CT_STR(VM_VERSION));
-	return (NULL);
+	return (ver > vmax ? 2 : 0);
 }
 
 /*
@@ -486,15 +484,16 @@ typedef const char	*(*conf_fn)(void *arg, const char *key, const char *v,
 			    size_t n, int item);
 
 /*
- * One value: a scalar's, NULL for a plain empty one (a bare flag), to fn.
- * 0, or -1 said.
+ * One value: a scalar's, NULL for a plain empty one (a bare flag), to fn;
+ * a version past vmax refused.  0, or -1 said.
  */
 static int
 option(conf_fn fn, void *arg, const char *key, const yaml_event_t *ev,
-    int item, const char *file, char *err, size_t errlen)
+    int item, int vmax, const char *file, char *err, size_t errlen)
 {
 	const char	*v = (const char *)ev->data.scalar.value, *why;
 	size_t		 n = ev->data.scalar.length;
+	int		 vb;
 
 	if (memchr(v, '\0', n) != NULL)
 		return (bad(err, errlen, file, ev->start_mark.line,
@@ -502,10 +501,11 @@ option(conf_fn fn, void *arg, const char *key, const yaml_event_t *ev,
 	if (id_reserved(v, n))
 		return (bad(err, errlen, file, ev->start_mark.line,
 		    "%s: ids swm* are the tool's", key));
-	if (strcmp(key, VM_VERSION_KEY) == 0 && (why = version_bad(v, n,
-	    item)) != NULL)
-		return (bad(err, errlen, file, ev->start_mark.line, "%s: %s",
-		    key, why));
+	if (strcmp(key, VM_VERSION_KEY) == 0 && (vb = version_bad(v, n, item,
+	    vmax)) != 0)
+		return (bad(err, errlen, file, ev->start_mark.line, vb == 1 ?
+		    "%s: not a number" : "%s: a newer swmtool's format; this "
+		    "one reads 0 to %d", key, vmax));
 	if (n == 0 && ev->data.scalar.style == YAML_PLAIN_SCALAR_STYLE)
 		v = NULL;
 	if ((why = fn(arg, key, v, n, item)) != NULL)
@@ -589,10 +589,11 @@ argv_take(void *arg, const char *key, const char *v, size_t n, int item)
 
 /*
  * The YAML in buf, each value to fn with its key, in order; a key of
- * reserved's refused.  0, or -1 with "file:line: why" in err.
+ * reserved's refused, a version past vmax too.  0, or -1 with
+ * "file:line: why" in err.
  */
 static int
-conf_walk(const char *file, const void *buf, size_t len,
+conf_walk(const char *file, const void *buf, size_t len, int vmax,
     const char *const *reserved, conf_fn fn, void *arg, char *err,
     size_t errlen)
 {
@@ -698,7 +699,7 @@ conf_walk(const char *file, const void *buf, size_t len,
 			break;
 		case AT_VALUE:
 			if (ev.type == YAML_SCALAR_EVENT) {
-				if (option(fn, arg, key, &ev, 0, file, err,
+				if (option(fn, arg, key, &ev, 0, vmax, file, err,
 				    errlen) != 0)
 					goto next_out;
 				at = AT_KEY;
@@ -722,7 +723,7 @@ conf_walk(const char *file, const void *buf, size_t len,
 				}
 				at = AT_KEY;
 			} else if (ev.type == YAML_SCALAR_EVENT) {
-				if (option(fn, arg, key, &ev, 1, file, err,
+				if (option(fn, arg, key, &ev, 1, vmax, file, err,
 				    errlen) != 0)
 					goto next_out;
 				items++;
@@ -773,8 +774,8 @@ vm_conf_parse(const char *file, const void *buf, size_t len,
 	struct argv_take	t = { a, snapshot, 0, 0, "" };
 
 	*snapshot = 0;
-	return (conf_walk(file, buf, len, vm_reserved, argv_take, &t, err,
-	    errlen));
+	return (conf_walk(file, buf, len, VM_VERSION, vm_reserved, argv_take,
+	    &t, err, errlen));
 }
 
 void
@@ -878,6 +879,16 @@ struct map_take {
 	char		 key[VM_KEY_MAX + 1];
 };
 
+int
+vm_version_set(struct vm_map *m, int v)
+{
+	char	s[16];
+
+	(void)snprintf(s, sizeof(s), "%d", v);
+	vm_map_del(m, VM_VERSION_KEY);
+	return (vm_map_add(m, VM_VERSION_KEY, s));
+}
+
 static const char *
 map_take(void *arg, const char *key, const char *v, size_t n, int item)
 {
@@ -897,14 +908,14 @@ map_take(void *arg, const char *key, const char *v, size_t n, int item)
 
 int
 vm_map_merge(struct vm_map *m, const char *file, const void *buf,
-    size_t len, char *err, size_t errlen)
+    size_t len, int vmax, char *err, size_t errlen)
 {
 	struct map_take	t;
 
 	t.m = m;
 	t.key[0] = '\0';
-	return (conf_walk(file, buf, len, vm_reserved, map_take, &t, err,
-	    errlen));
+	return (conf_walk(file, buf, len, vmax, vm_reserved, map_take, &t,
+	    err, errlen));
 }
 
 /*
@@ -1013,8 +1024,8 @@ vm_argv_make(const char *qemu, const char *name, int temp, const char *file,
 	}
 	/* The YAML first: its console key picks the tool's console. */
 	*snapshot = 0;
-	if (conf_walk(file, buf, len, vm_reserved, argv_take, &t, err,
-	    errlen) != 0)
+	if (conf_walk(file, buf, len, VM_VERSION, vm_reserved, argv_take, &t,
+	    err, errlen) != 0)
 		goto out;
 	(void)snprintf(w[0], sizeof(w[0]), "%s,process=vm-%s,debug-threads=on",
 	    name, name);
@@ -1099,7 +1110,7 @@ vm_mac_parse(const char *s, uint8_t mac[VM_MAC_LEN])
  */
 static const char *const	ct_keys[] = {
 	"init", "memory", "cpus", "pids", "net", "mac", "lan0", "bind",
-	VM_FWD_KEY, NULL
+	VM_FWD_KEY, VM_VERSION_KEY, NULL
 };
 
 /* No key is ct's own past its keys: none reserved but by name. */
@@ -1458,6 +1469,9 @@ ct_take(void *arg, const char *key, const char *v, size_t n, int item)
 			break;
 	if (ct_keys[i] == NULL && (b = vm_br_named(key)) == NULL)
 		return ("not a container's key");
+	/* Its format: option checked it. */
+	if (strcmp(key, VM_VERSION_KEY) == 0)
+		return (NULL);
 	if (v == NULL)
 		return ("a value");
 	if (strcmp(key, "init") == 0)
@@ -1602,8 +1616,8 @@ ct_conf_parse(const char *file, const void *buf, size_t len,
 	memset(&t, 0, sizeof(t));
 	t.c = c;
 	c->memory = c->pids = -1;
-	if (conf_walk(file, buf, len, ct_reserved, ct_take, &t, err,
-	    errlen) != 0) {
+	if (conf_walk(file, buf, len, CT_VERSION, ct_reserved, ct_take, &t,
+	    err, errlen) != 0) {
 		ct_conf_free(c);
 		return (-1);
 	}

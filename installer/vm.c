@@ -85,7 +85,8 @@
 
 /* fill.c's byol_links put the installed swmtool there. */
 const struct sv_kind	vm_kind = { "vm", VM_DIR, VM_RUN, "/etc/sv",
-    "/var/service", "/var/log", "/usr/local/bin/swmtool", 1, 0, vm_sock_ids };
+    "/var/service", "/var/log", "/usr/local/bin/swmtool", 1, 0, vm_sock_ids,
+    VM_VERSION };
 
 static const struct usage_line	vm_use[] = {
 	{ "start", "start [--temp] <name>" },
@@ -389,7 +390,8 @@ vm_row_read(const char *name, struct vm_row *r)
 	if (sv_yaml_read(&vm_kind, name, &buf, &len, file, sizeof(file)) != 0)
 		return;
 	(void)vm_conf_parse(file, buf, len, &a, &r->temp, why, sizeof(why));
-	if (vm_map_merge(&r->m, file, buf, len, why, sizeof(why)) == 0) {
+	if (vm_map_merge(&r->m, file, buf, len, VM_VERSION, why,
+	    sizeof(why)) == 0) {
 		r->read = 1;
 		r->nn = vm_nics(&r->m, r->nic, VM_NICS_MAX, why, sizeof(why));
 		(void)vm_nat_addr(&r->m, r->nat, sizeof(r->nat));
@@ -647,7 +649,8 @@ vm_taps_make(const char *name, struct vm_argv *a)
 		warn("%s", file);
 		return (-1);
 	}
-	if (vm_map_merge(&m, file, buf, len, why, sizeof(why)) != 0 ||
+	if (vm_map_merge(&m, file, buf, len, VM_VERSION, why,
+	    sizeof(why)) != 0 ||
 	    (n = vm_nics(&m, nic, VM_NICS_MAX, why, sizeof(why))) < 0) {
 		warnx("%s: %s", file, why);
 		goto out;

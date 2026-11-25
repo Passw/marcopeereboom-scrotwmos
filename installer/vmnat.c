@@ -859,7 +859,7 @@ nat_map_read(const char *path, struct vm_map *m)
 
 	if ((rc = vm_file_read(path, VM_CONF_MAX, &b, &n)) != 0)
 		return (rc == 1 ? 0 : -1);
-	rc = vm_map_merge(m, path, b, n, why, sizeof(why));
+	rc = vm_map_merge(m, path, b, n, CT_VERSION, why, sizeof(why));
 	if (rc != 0)
 		warnx("%s", why);
 	free(b);
@@ -1084,6 +1084,7 @@ nat_lay(const struct ct_nat_req *q, const struct ct_record *rec,
 		(void)snprintf(head, sizeof(head), "# swmtool vmnat: %s's %s\n",
 		    user, q->name);
 		if (nat_user_dir(CT_NAT_DIR, user) != 0 ||
+		    vm_version_set(&m, CT_VERSION) != 0 ||
 		    vm_yaml_write(p, &m, head) != 0)
 			*why = "its record not written";
 		else if (nics && nat_conf(p, &m, c) != 0)

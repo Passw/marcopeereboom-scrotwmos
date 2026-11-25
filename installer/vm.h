@@ -168,14 +168,19 @@ void		 vm_map_del(struct vm_map *m, const char *key);
 /* v (NULL: a bare flag) after key's values, key last when new.  0 or -1. */
 int		 vm_map_add(struct vm_map *m, const char *key, const char *v);
 
+/* m's VM_VERSION_KEY made v, the key last.  0, or -1 (memory). */
+int		 vm_version_set(struct vm_map *m, int v);
+
 /*
  * A fragment's YAML (buf, len bytes, read from file) into m: each key it
  * has replaces m's values, a new key last.  vm_conf_parse's refusals,
- * but for create's keys (disk, vars), which a fragment and a size have.
- * 0, or -1 with "file:line: why" in err.
+ * but for create's keys (disk, vars), which a fragment and a size have;
+ * a version past vmax (its kind's, sv_kind's version) refused.  0, or -1
+ * with "file:line: why" in err.
  */
 int		 vm_map_merge(struct vm_map *m, const char *file,
-		    const void *buf, size_t len, char *err, size_t errlen);
+		    const void *buf, size_t len, int vmax, char *err,
+		    size_t errlen);
 
 /* m as YAML, head (NULL: none) first: malloc'd, NUL ended; NULL: memory. */
 char		*vm_map_yaml(const struct vm_map *m, const char *head);
@@ -424,7 +429,8 @@ int	vm_image_rm(const char *image);
  * No key: version 0, the format from before it, which the update's fill
  * makes VM_VERSION's.  A version past VM_VERSION, a newer swmtool's, is
  * refused wherever a YAML is read (vm_conf.c).  Version 1: a VM's NICs
- * VM_NIC_KEY's lines.
+ * VM_NIC_KEY's lines.  A container's YAML has the key too, by its own
+ * number (CT_VERSION, ct.h).
  */
 #define VM_VERSION_KEY	"version"
 #define VM_VERSION	1

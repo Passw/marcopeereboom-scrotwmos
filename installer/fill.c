@@ -3414,29 +3414,30 @@ out:
 	return (rc);
 }
 
-/* A VM's YAML m of this tool's format, VM_VERSION: 1, or 0. */
+/* A guest's YAML m of its kind's newest format, version vs: 1, or 0. */
 static int
-version_now(const struct vm_map *m)
+version_now(const struct vm_map *m, const char *vs)
 {
 	const struct vm_opt	*o = vm_map_get(m, VM_VERSION_KEY);
 
 	return (o != NULL && o->n == 1 && o->v[0] != NULL &&
-	    strcmp(o->v[0], CT_STR(VM_VERSION)) == 0);
+	    strcmp(o->v[0], vs) == 0);
 }
 
 /* A YAML's head line kept as a rewrite's note: create's and port's room. */
 #define FILL_HEAD_MAX	512
 
 /*
- * The YAML b (len bytes) of path, its network keys made vmfull0's
- * (vmnat0_keys) and, with vm, a VM's of version 0, its NICs made
- * VM_NIC_KEY's (nics_old), its image key added (image_key_old, the image
- * into img) and its version made VM_VERSION, as text, its first line's
- * note kept (vm_yaml_head), into *y (malloc'd); *net, *nic, *ri and *ver
- * 1 for each change made.  A VM's of VM_VERSION is this tool's: nothing
- * to change.  2 when *y is made, 1 not read (a newer version too) or
- * past VM_NICS_MAX NICs (why into why, n bytes), 0 nothing to change, -1
- * no memory.
+ * The YAML b (len bytes) of path, a guest's of version 0 (vm: a VM's,
+ * else a container's): its network keys made vmfull0's (vmnat0_keys);
+ * a VM's NICs made VM_NIC_KEY's (nics_old) and its image key added
+ * (image_key_old, the image into img); its version made its kind's,
+ * VM_VERSION or CT_VERSION; as text, its first line's note kept
+ * (vm_yaml_head), into *y (malloc'd); *net, *nic and *ri 1 for each
+ * change made, *ver the version.  One of its kind's version is this
+ * tool's: nothing to change.  2 when *y is made, 1 not read (a newer
+ * version too) or past VM_NICS_MAX NICs (why into why, n bytes), 0
+ * nothing to change, -1 no memory.
  */
 static int
 yaml_rewrite(const char *path, const char *b, size_t len, int vm,
@@ -3444,16 +3445,17 @@ yaml_rewrite(const char *path, const char *b, size_t len, int vm,
     size_t n)
 {
 	struct vm_map	 m = { NULL, 0 };
-	char		 head[FILL_HEAD_MAX];
-	int		 rc = -1;
+	char		 head[FILL_HEAD_MAX], vs[16];
+	int		 vmax = vm ? VM_VERSION : CT_VERSION, rc = -1;
 
 	*net = *nic = *ri = *ver = 0;
 	*y = NULL;
-	if (vm_map_merge(&m, "", b, len, why, n) != 0) {
+	if (vm_map_merge(&m, "", b, len, vmax, why, n) != 0) {
 		vm_map_free(&m);
 		return (1);
 	}
-	if (vm && version_now(&m)) {
+	(void)snprintf(vs, sizeof(vs), "%d", vmax);
+	if (version_now(&m, vs)) {
 		rc = 0;
 		goto out;
 	}
@@ -3467,15 +3469,10 @@ yaml_rewrite(const char *path, const char *b, size_t len, int vm,
 		rc = 1;
 		goto out;
 	}
-	if (vm) {
-		vm_map_del(&m, VM_VERSION_KEY);
-		if (vm_map_add(&m, VM_VERSION_KEY, CT_STR(VM_VERSION)) != 0)
-			goto out;
-		*ver = 1;
-	}
-	if (*net == 0 && *nic == 0 && *ri == 0 && *ver == 0)
-		rc = 0;
-	else if ((*y = vm_map_yaml(&m, head)) != NULL)
+	if (vm_version_set(&m, vmax) != 0)
+		goto out;
+	*ver = vmax;
+	if ((*y = vm_map_yaml(&m, head)) != NULL)
 		rc = 2;
 out:
 	vm_map_free(&m);
@@ -3579,8 +3576,8 @@ yaml_old(int d, const char *rel, const char *name, uid_t owner, int vm)
 	if (r == 2 && ri)
 		printf("%s: " VM_IMAGE_KEY " %s, from its first line\n", path,
 		    img);
-	if (r == 2 && ver)
-		printf("%s: " VM_VERSION_KEY " " CT_STR(VM_VERSION) "\n", path);
+	if (r == 2)
+		printf("%s: " VM_VERSION_KEY " %d\n", path, ver);
 	return (r < 0 ? -1 : 0);
 }
 

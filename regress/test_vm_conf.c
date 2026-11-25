@@ -366,9 +366,9 @@ main(void)
 		struct vm_map		m = { NULL, 0 };
 		char			*y;
 
-		rc = vm_map_merge(&m, "f1", f1, sizeof(f1) - 1, why,
+		rc = vm_map_merge(&m, "f1", f1, sizeof(f1) - 1, VM_VERSION, why,
 		    sizeof(why)) | vm_map_merge(&m, "f2", f2, sizeof(f2) - 1,
-		    why, sizeof(why)) | vm_map_add(&m, "device", "d,mac=1") |
+		    VM_VERSION, why, sizeof(why)) | vm_map_add(&m, "device", "d,mac=1") |
 		    vm_map_add(&m, "drive", "file=/v/a.qcow2,if=virtio");
 		vm_map_del(&m, "k");
 		y = vm_map_yaml(&m, "# head\n");

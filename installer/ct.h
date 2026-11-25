@@ -324,9 +324,19 @@ struct ct_bind {
 };
 
 /*
+ * A container's YAML's format, its VM_VERSION_KEY as a VM's (vm.h): ct
+ * create writes CT_VERSION, ct clone and ct port carry it, vmnat writes
+ * it in each record it writes.  No key: version 0, which the update's
+ * fill makes CT_VERSION's.  A version past CT_VERSION is refused at every
+ * read.  Version 1: the format of version 0, the key added.
+ */
+#define CT_VERSION	1
+
+/*
  * A container's YAML (CT_DIR/<name>.yaml), as ct_conf_parse reads it.
  * The keys:
  *
+ *	version: 1
  *	init: /usr/bin/runsvdir -P /etc/runit/runsvdir/default
  *	memory: 1G
  *	cpus: 2

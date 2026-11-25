@@ -23,7 +23,8 @@
  *	       split at blanks, or a list; each refusal at its line: an
  *	       unknown key, a bad size, number, net or bind, a value twice,
  *	       a box's init (/sbin/init, runit, runit-init, /etc/runit/2),
- *	       a relative init, and vm's YAML rules (an anchor)
+ *	       a relative init, and vm's YAML rules (an anchor); version 1
+ *	       taken, a newer one or one not a number refused
  *   range     ct_range_scan (vm_deps.c): a container's line found, two
  *	       containers' each; refused: no line, short, out of the
  *	       window, meeting another line (the build range); start 0:
@@ -284,6 +285,15 @@ t_conf(void)
 	if (rc == 0)
 		ct_conf_free(&c);
 
+	rc = conf("version: 1\nnet: none\n", &c, why, sizeof(why));
+	tally_check(rc == 0 && c.net == CT_NET_NONE,
+	    "conf: version 1 taken (%s)", why);
+	if (rc == 0)
+		ct_conf_free(&c);
+	refused("version: 2\nnet: none\n", "t.yaml:1: version: a newer "
+	    "swmtool's format; this one reads 0 to 1", "a newer version");
+	refused("version: x\n", "t.yaml:1: version: not a number",
+	    "a version not a number");
 	refused("drive: x\n", "t.yaml:1: drive: not a container's key",
 	    "an unknown key");
 	refused("memory: 1X\n", "t.yaml:1: memory: a size", "a bad size");
@@ -487,9 +497,11 @@ t_service(void)
 	char			 sv[PATH_MAX], svc[PATH_MAX], run[PATH_MAX];
 	char			 b[1024];
 	struct sv_kind		 ct = { "ct", "/nonexistent", NULL, NULL,
-	    NULL, "/var/log", "/usr/local/bin/swmtool", 0, 1, no_user };
+	    NULL, "/var/log", "/usr/local/bin/swmtool", 0, 1, no_user,
+	    CT_VERSION };
 	struct sv_kind		 vm = { "vm", "/nonexistent", NULL, NULL,
-	    NULL, "/var/log", "/usr/local/bin/swmtool", 1, 0, no_user };
+	    NULL, "/var/log", "/usr/local/bin/swmtool", 1, 0, no_user,
+	    VM_VERSION };
 
 	(void)snprintf(sv, sizeof(sv), "%s/sv", W);
 	(void)snprintf(svc, sizeof(svc), "%s/service", W);
@@ -2215,7 +2227,8 @@ t_net(void)
 	rc = vm_map_merge(&m, "u.yaml", "uid: 1000\nports:\n  - 8080\n"
 	    "lan0:\n  - dhcp\n  - \"192.168.1.51/24 via 192.168.1.1\"\n",
 	    strlen("uid: 1000\nports:\n  - 8080\nlan0:\n  - dhcp\n  - "
-	    "\"192.168.1.51/24 via 192.168.1.1\"\n"), why, sizeof(why));
+	    "\"192.168.1.51/24 via 192.168.1.1\"\n"), CT_VERSION,
+	    why, sizeof(why));
 	memset(&r, 0, sizeof(r));
 	tally_check(rc == 0 && ct_grants_read(&m, &r, why, sizeof(why)) ==
 	    0 && r.nport == 1 && r.port[0] == 8080 && r.nlan == 2 &&
@@ -2223,7 +2236,8 @@ t_net(void)
 	    "grants read (%s)", why);
 	vm_map_free(&m);
 	rc = vm_map_merge(&m, "u.yaml", "ports:\n  - 8080\n  - 8080\n",
-	    strlen("ports:\n  - 8080\n  - 8080\n"), why, sizeof(why));
+	    strlen("ports:\n  - 8080\n  - 8080\n"), CT_VERSION, why,
+	    sizeof(why));
 	tally_check(rc == 0 && ct_grants_read(&m, &r, why, sizeof(why)) ==
 	    -1 && strstr(why, "twice") != NULL, "record: a port twice "
 	    "refused (%s)", why);
@@ -2234,7 +2248,8 @@ t_net(void)
 	t.m = &m;
 	t.nm = 1;
 	t.nuser = 1;
-	rc = vm_map_merge(&m, "r.yaml", rec, strlen(rec), why, sizeof(why));
+	rc = vm_map_merge(&m, "r.yaml", rec, strlen(rec), CT_VERSION,
+	    why, sizeof(why));
 	n = rc == 0 ? vm_pins(&t, p, 4) : 0;
 	tally_check(n == 1 && strcmp(p[0].port, "swmuaabbcd1") == 0 &&
 	    p[0].addr == 0x0A535709U, "record: its vmfull0 port a user's, "
@@ -2272,7 +2287,7 @@ main(int argc, char **argv)
 	 * is not root's record, and list -a showed none of its rows.
 	 */
 	(void)umask(022);
-	tally_plan(253);
+	tally_plan(256);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());

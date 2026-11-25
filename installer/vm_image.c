@@ -135,7 +135,8 @@ merge_file(struct vm_map *m, const char *path)
 
 	if ((rc = vm_file_read(path, VM_CONF_MAX, &b, &n)) != 0)
 		return (rc);
-	if ((rc = vm_map_merge(m, path, b, n, why, sizeof(why))) != 0)
+	if ((rc = vm_map_merge(m, path, b, n, VM_VERSION, why,
+	    sizeof(why))) != 0)
 		warnx("%s", why);
 	free(b);
 	return (rc);
@@ -299,7 +300,8 @@ text_kind(struct vm_text *t, const struct sv_kind *kind, int skip)
 		if ((rc = vm_file_read(p, VM_CONF_MAX, &b, &n)) == 0) {
 			m = &t->m[t->nm++];
 			memset(m, 0, sizeof(*m));
-			if (vm_map_merge(m, p, b, n, why, sizeof(why)) != 0) {
+			if (vm_map_merge(m, p, b, n, kind->version, why,
+			    sizeof(why)) != 0) {
 				warnx("%s", why);
 				vm_map_free(m);
 				t->nm--;
@@ -358,6 +360,7 @@ ct_nat_kind(struct sv_kind *k, char *dir, size_t n, const char *user)
 	(void)snprintf(dir, n, CT_NAT_DIR "/%s", user);
 	memset(k, 0, sizeof(*k));
 	k->kind = "ct";
+	k->version = CT_VERSION;
 	k->dir = dir;
 }
 
@@ -1367,8 +1370,8 @@ create_locked(const char *name, const char *image, const char *size,
 		warnx("%s: no image", image);
 		return (1);
 	}
-	if (vm_map_merge(&m, "base", vm_base, sizeof(vm_base) - 1, why,
-	    sizeof(why)) != 0) {
+	if (vm_map_merge(&m, "base", vm_base, sizeof(vm_base) - 1, VM_VERSION,
+	    why, sizeof(why)) != 0) {
 		warnx("%s", why);
 		goto out;
 	}
@@ -1381,8 +1384,7 @@ create_locked(const char *name, const char *image, const char *size,
 	 */
 	vm_map_del(&m, VM_FWD_KEY);
 	vm_map_del(&m, VM_IMAGE_KEY);
-	vm_map_del(&m, VM_VERSION_KEY);
-	if (vm_map_add(&m, VM_VERSION_KEY, CT_STR(VM_VERSION)) != 0 ||
+	if (vm_version_set(&m, VM_VERSION) != 0 ||
 	    vm_map_add(&m, VM_IMAGE_KEY, image) != 0)
 		goto nomem;
 	o = vm_map_get(&m, "disk");

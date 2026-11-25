@@ -136,7 +136,8 @@ vm_nat_had(const struct sv_kind *k, const char *name)
 
 	if (sv_yaml_read(k, name, &buf, &len, file, sizeof(file)) != 0)
 		return (0);
-	if (vm_map_merge(&m, file, buf, len, why, sizeof(why)) == 0) {
+	if (vm_map_merge(&m, file, buf, len, k->version, why,
+	    sizeof(why)) == 0) {
 		had = vm_map_get(&m, VM_FWD_KEY) != NULL ||
 		    vm_br_on(&m) != 0;
 	}
@@ -226,7 +227,8 @@ vm_port(const struct sv_kind *k, const char *name, int add, const char *s,
 	if (sv_yaml_read(k, name, &buf, &len, file, sizeof(file)) != 0)
 		goto out;
 	vm_yaml_head(buf, len, head, sizeof(head));
-	if (vm_map_merge(&m, file, buf, len, why, sizeof(why)) != 0)
+	if (vm_map_merge(&m, file, buf, len, k->version, why,
+	    sizeof(why)) != 0)
 		warnx("%s", why);
 	else if (fwd_edit(&m, name, s, add, ask == NULL) == 0 &&
 	    (ask == NULL || ask(name, &m) == 0) &&

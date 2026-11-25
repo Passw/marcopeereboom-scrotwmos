@@ -98,7 +98,7 @@ rec_read_of(const char *user, struct ct_record *r, int deny)
 	}
 	if (vm_file_read(p, CT_REC_MAX, &b, &n) != 0)
 		return (-1);
-	if (vm_map_merge(&m, p, b, n, why, sizeof(why)) != 0) {
+	if (vm_map_merge(&m, p, b, n, CT_VERSION, why, sizeof(why)) != 0) {
 		warnx("%s", why);
 		goto out;
 	}

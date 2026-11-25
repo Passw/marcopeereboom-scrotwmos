@@ -610,6 +610,11 @@ yaml_new(struct vm_map *m, const char *name, const char *size,
 			return (-1);
 		}
 	}
+	/* Its format, this tool's. */
+	if (vm_version_set(m, CT_VERSION) != 0) {
+		warn("%s", name);
+		return (-1);
+	}
 	return (yaml_check(m, name));
 }
 
@@ -1485,7 +1490,7 @@ clone_locked(const char *src, const char *dst, const char *pass,
 	    (disk = disk_of(src)) < 0 ||
 	    vm_file_read(sp, VM_CONF_MAX, &b, &n) != 0)
 		return (1);
-	rc = vm_map_merge(&m, sp, b, n, why, sizeof(why));
+	rc = vm_map_merge(&m, sp, b, n, CT_VERSION, why, sizeof(why));
 	free(b);
 	if (rc != 0) {
 		warnx("%s", why);
@@ -2415,7 +2420,7 @@ ct_user_clone(const char *src, const char *dst)
 	if (user_taken(dst) || ct_down_root(src, &from) != 0 ||
 	    vm_file_read(sp, VM_CONF_MAX, &b, &n) != 0)
 		goto out;
-	bad = vm_map_merge(&m, sp, b, n, why, sizeof(why));
+	bad = vm_map_merge(&m, sp, b, n, CT_VERSION, why, sizeof(why));
 	free(b);
 	if (bad != 0) {
 		warnx("%s", why);

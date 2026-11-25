@@ -68,7 +68,8 @@
 
 /* fill.c's byol_links put the installed swmtool there. */
 struct sv_kind	ct_kind = { "ct", ct_at.dir, ct_at.run, ct_at.sv,
-    ct_at.service, ct_at.log, "/usr/local/bin/swmtool", 0, 1, ct_user };
+    ct_at.service, ct_at.log, "/usr/local/bin/swmtool", 0, 1, ct_user,
+    CT_VERSION };
 
 /*
  * What a user's ct start needs of the host: the maps' writers (Void's

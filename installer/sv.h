@@ -42,6 +42,7 @@ struct sv_kind {
 	 * NULL, the user every one's run step is (vm top's), if any
 	 */
 	int		(*user)(const char *, uid_t *, gid_t *);
+	int		 version;	/* its YAML's format: the newest read */
 };
 
 /* A service's state, from supervise/status. */

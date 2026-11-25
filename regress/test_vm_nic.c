@@ -83,7 +83,7 @@ pick_of(const unsigned *hs, size_t n, int quoted, uint32_t top)
 			    "addr=10.83.87.%u\"\n" : "m: 1G\nnic: vmfull0,"
 			    "mac=52:54:00:00:01:%02x,addr=10.83.87.%u\n",
 			    (unsigned)i & 0xff, hs[i]);
-		if (vm_map_merge(&ms[i], "f.yaml", y, strlen(y), why,
+		if (vm_map_merge(&ms[i], "f.yaml", y, strlen(y), VM_VERSION, why,
 		    sizeof(why)) != 0)
 			a = UINT32_MAX;
 	}
@@ -389,7 +389,8 @@ fwds(void)
 	memset(&t, 0, sizeof(t));
 	t.m = calloc(3, sizeof(*t.m));
 	for (i = 0; t.m != NULL && i < 3; i++)
-		if (vm_map_merge(&t.m[i], "f.yaml", ys[i], strlen(ys[i]), why,
+		if (vm_map_merge(&t.m[i], "f.yaml", ys[i], strlen(ys[i]),
+		    VM_VERSION, why,
 		    sizeof(why)) == 0)
 			t.nm++;
 	n = t.nm == 3 ? vm_fwds(&t, g, 8) : 0;
@@ -407,7 +408,8 @@ fwds(void)
 
 	/* A one-item list written as a list; a scalar as a scalar. */
 	y = "forward:\n  - tcp:1:2\ninit: a b\n";
-	rc = vm_map_merge(&m, "f.yaml", y, strlen(y), why, sizeof(why));
+	rc = vm_map_merge(&m, "f.yaml", y, strlen(y), VM_VERSION, why,
+	    sizeof(why));
 	out = rc == 0 ? vm_map_yaml(&m, NULL) : NULL;
 	tally_check(out != NULL && strcmp(out, "forward:\n  - tcp:1:2\n"
 	    "init: \"a b\"\n") == 0, "map: a list of one kept a list: %s",
@@ -461,7 +463,8 @@ pins(void)
 	memset(&t, 0, sizeof(t));
 	t.m = calloc(ny, sizeof(*t.m));
 	for (i = 0; t.m != NULL && i < ny; i++)
-		if (vm_map_merge(&t.m[i], "p.yaml", ys[i], strlen(ys[i]), why,
+		if (vm_map_merge(&t.m[i], "p.yaml", ys[i], strlen(ys[i]),
+		    VM_VERSION, why,
 		    sizeof(why)) == 0)
 			t.nm++;
 	n = t.nm == ny ? vm_pins(&t, p, 16) : 0;
@@ -602,7 +605,7 @@ main(void)
 	vm_map_free(&m);
 
 	/* A VM's keys from before nic: none of its NICs or addresses. */
-	rc = vm_map_merge(&m, "o.yaml", old, sizeof(old) - 1, why,
+	rc = vm_map_merge(&m, "o.yaml", old, sizeof(old) - 1, VM_VERSION, why,
 	    sizeof(why));
 	tally_check(rc == 0 && vm_br_addr_get(&m, &vm_brs[0], &ga) == 0 &&
 	    vm_nat_seed(&m, s, why, sizeof(why)) == 0 && vm_br_on(&m) == 0,
