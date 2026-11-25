@@ -208,10 +208,11 @@ _log="$OUTDIR/$LEG-boot.log"
 
 # The stick: the media booted with the card and no wired NIC; its first
 # question, the keyboard: us by Enter; then the task: dom0; its network
-# step asks wired, wifi or none: wifi, the network's number WIFI_NUM, the
-# passphrase typed from WIFI_PASS, on the screen's keyboard; DHCP at the
-# address question; then the media's lease on the radio.  The list is on
-# the screen alone ($OUTDIR/stick-list.ppm): no log names a network.
+# step, the radio its one card, asks no network question: the
+# network's number WIFI_NUM, the passphrase typed from WIFI_PASS, on
+# the screen's keyboard; DHCP at the address question; then the
+# media's lease on the radio.  The list is on the screen alone
+# ($OUTDIR/stick-list.ppm): no log names a network.
 if [ "$LEG" = stick ]; then
 	cp --reflink=auto --sparse=always "$IMG" "$W/media.img" ||
 	    die "stick: no copy of $IMG"
@@ -228,8 +229,7 @@ if [ "$LEG" = stick ]; then
 	    --timeout 300 --wait 2 --key ret \
 	    --until-next "swm-install: install: update/dom0/byol" \
 	    --wait 2 --key d --key o --key m --key 0 --key ret \
-	    --until-next "swm-install: network: wired/wifi/none" \
-	    --wait 2 --key w --key i --key f --key i --key ret \
+	    --until-next "swm-install: network: wifi" \
 	    --until "swm-install: Wi-Fi: " --until-next " networks" --wait 2 \
 	    --keyshot "$OUTDIR/stick-list.ppm" "$@" --key ret --wait 2 \
 	    --type-file "$WIFI_PASS" --key ret \

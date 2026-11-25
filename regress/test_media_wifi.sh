@@ -31,7 +31,8 @@
 #   no scan    no results: "No Wi-Fi network found.", after 4.5 to 7 s --
 #	       the scan's bound, 5 s, as before.
 #   number     a wrong number said, with the answers, and the number
-#	       alone asked again; '?' scans again; Enter goes back.
+#	       alone asked again; '?' scans again; Enter goes back, or,
+#	       with no network question to go back to, is said.
 #   back       Enter at the passphrase: the list again, no new scan.
 #   secret     the passphrase never on the screen or in the log; the
 #	       end of input at it stops the wizard.
@@ -43,7 +44,7 @@ set -u
 MEDIA_INIT="$(cd "$(dirname "$0")" && pwd)/../scripts/appliance/media-init"
 
 . "$(dirname "$0")/tally.sh"
-PLAN=9
+PLAN=10
 
 [ -r "$MEDIA_INIT" ] || skip "no media-init"
 date +%s%N | grep -q '^[0-9]*$' || skip "no date +%N"
@@ -106,13 +107,14 @@ printf '#!/bin/sh\nexit 1\n' > "$W/bin/pgrep"
 chmod 755 "$W/bin/"*
 
 # leg <answers> <scan ms> <join ms> [good passphrase]: wifi_join's exit
-# and ms in $RC and $MS, its screen and serial lines in $W/out.
+# and ms in $RC and $MS, its screen and serial lines in $W/out; with
+# back (a network question before it) unless BACK is set empty.
 leg() {
 	printf '%b' "$1" > "$W/in"
 	rm -f "$W/st/"* "$W/out" "$W/run/log"
 	_s=$(date +%s%N)
 	PATH="$W/bin:$PATH" ST=$W/st SCAN_MS=$2 JOIN_MS=$3 GOOD=${4:-} \
-	    RUN=$W/run IN=$W/in OUT=$W/out sh -c '
+	    BACK=${BACK-back} RUN=$W/run IN=$W/in OUT=$W/out sh -c '
 	eval "$(sed -n "/^show() {/,/^}/p; /^no_answer() {/,/^}/p;
 	    /^wait_until() {/,/^}/p; /^wifi_scanned() {/,/^}/p;
 	    /^wifi_joined() {/,/^}/p; /^wifi_join() {/,/^}/p" "$1" |
@@ -123,7 +125,7 @@ leg() {
 	say() { echo "${2-$1}" >> "$OUT"; }
 	wifi_if() { echo wlan0; }
 	exec 5< "$IN"
-	wifi_join' sh "$MEDIA_INIT" > /dev/null 2>&1
+	wifi_join $BACK' sh "$MEDIA_INIT" > /dev/null 2>&1
 	RC=$?
 	MS=$(( ($(date +%s%N) - _s) / 1000000 ))
 }
@@ -174,6 +176,13 @@ leg '\n' 300 300
     [ ! -e "$W/run/wpa/seen" ] &&
     pass "number: Enter goes back to the network question" ||
     failed "number: Enter"
+BACK=
+leg '\n1\nsecret12\n' 300 300
+unset BACK
+[ "$RC" = 0 ] && grep -q "Type 1 or '?'\.$" "$W/out" &&
+    grep -q "Wi-Fi network? (1, '?' to scan again) " "$W/out" &&
+    pass "number: no way back with no network question: Enter said" ||
+    failed "number: no way back"
 leg '1\n\n1\nsecret12\n' 300 300
 [ "$RC" = 0 ] && [ "$(count 'Wi-Fi networks:')" = 2 ] &&
     [ "$(count 'Wi-Fi: scanning')" = 1 ] &&

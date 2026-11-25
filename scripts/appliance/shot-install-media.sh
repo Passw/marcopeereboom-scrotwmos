@@ -34,13 +34,12 @@
 #
 # Then the network's retry, a second boot: the NIC's link is down from
 # the first instruction (the guest started paused, the link cut, then
-# run).  Ctrl-C at the network question: a shell, as at the wizard's;
-# its exit asks the keyboard and the task again.  Then media-init must
-# say it has no address and ask the network again, none offered: none,
-# and the install is not started (NO NETWORK) but the network asked
-# again; with the link up, wired, it must take an address, reach the
-# mirror and start the wizard.  Each boot takes DHCP at the address
-# question, by Enter.
+# run).  One wired card and an install: no network question, none never
+# offered.  Ctrl-C at the address question: a shell, as at the
+# wizard's; its exit asks the keyboard and the task again.  Then
+# media-init must say it has no address and ask the address again; with
+# the link up it must take an address, reach the mirror and start the
+# wizard.  Each boot takes DHCP at the address question, by Enter.
 #
 # Then an address typed in, a third boot: one with no prefix refused and
 # asked again; the address, its route and a name server not there, the
@@ -237,10 +236,9 @@ leg_shots() {
 	verdict splash "swminstall's splash, green on black"
 
 	# The boot is quiet: the first screen is the page media-init draws, up
-	# while it asks the keyboard, the task, the network and the address;
-	# nothing clears it after.  us, dom0, wired and DHCP.
+	# while it asks the keyboard, the task and the address (one wired card:
+	# no network question); nothing clears it after.  us, dom0 and DHCP.
 	dom0_at 1
-	enter_at "$NETQ" 1
 	enter_at 'swm-install: network: address or dhcp' 1
 	until_serial 'swm-install: acquiring address' 30
 	shot page
@@ -323,41 +321,36 @@ leg_retry() {
 	"$QMP" "$W/qmp.sock" set_link nic0 off >/dev/null ||
 	    die "qmp set_link off failed"
 	"$QMP" "$W/qmp.sock" cont >/dev/null || die "qmp cont failed"
-	# dom0; Ctrl-C at the network question: a shell; its exit, the keyboard and
-	# the task again.
+	# dom0; one wired card: no network question.  Ctrl-C at the address
+	# question: a shell; its exit, the keyboard and the task again.
 	_why=
 	dom0_at 1
-	until_count "$NETQ" 1 120
+	until_count 'swm-install: network: address or dhcp' 1 120
 	sleep 0.5
 	"$QMP" "$W/qmp.sock" key ctrl c >/dev/null || die "qmp key ctrl c failed"
 	until_serial 'swm-install: STOPPED: nothing written' 30
 	sleep 1
 	"$QMP" "$W/qmp.sock" type "exit" >/dev/null || die "qmp type failed"
 	dom0_at 2
-	# Wired, DHCP, then dhcpcd waits 12 s for a lease (DHCP_WAIT).
-	enter_at "$NETQ" 2
-	enter_at 'swm-install: network: address or dhcp' 1
+	# DHCP, then dhcpcd waits 12 s for a lease (DHCP_WAIT).
+	enter_at 'swm-install: network: address or dhcp' 2
 	until_serial 'swm-install: no address' 180
-	# The network asked again: none; an install needs it: the network again.
-	until_count "$NETQ" 3 30
-	grep -a "$NETQ" "$SER" | tail -1 | grep -aq '/none' ||
-	    _why="none not offered after no address"
-	sleep 0.5
-	"$QMP" "$W/qmp.sock" type "none" >/dev/null || die "qmp type failed"
-	until_serial 'swm-install: NO NETWORK: MIRROR NEEDED' 30
-	# The cable plugged; wired, DHCP again.
+	# The address asked again; an install is offered no none.  The cable
+	# plugged; DHCP again.
+	until_count 'swm-install: network: address or dhcp' 3 30
 	"$QMP" "$W/qmp.sock" set_link nic0 on >/dev/null ||
 	    die "qmp set_link on failed"
-	enter_at "$NETQ" 4
-	enter_at 'swm-install: network: address or dhcp' 2
+	enter_at 'swm-install: network: address or dhcp' 3
 	until_serial 'swm-install: network: [^;]* on [[:alnum:]]*[[:cntrl:]]*$' 180
 	sleep 4
 	[ "$(grep -ac 'swm-install: acquiring address' "$SER")" = 2 ] ||
 	    _why="${_why:+$_why; }the network was not asked for twice"
 	[ "$(grep -ac 'swm-install: STOPPED: nothing written' "$SER")" = 1 ] ||
-	    _why="${_why:+$_why; }Ctrl-C at the network gave no shell"
+	    _why="${_why:+$_why; }Ctrl-C at the address gave no shell"
+	! grep -aq "$NETQ" "$SER" ||
+	    _why="${_why:+$_why; }a network question with one card"
 	wizard_up
-	verdict retry "Ctrl-C at the network, a shell; no address, none; the mirror"
+	verdict retry "Ctrl-C at the address, a shell; no address, again; the mirror"
 	stop
 }
 
@@ -365,7 +358,7 @@ leg_retry() {
 # refused and asked again.  Then 10.0.2.15/24, the route 10.0.2.2 and a
 # name server that is not there, 10.0.2.99: the mirror's name is not
 # found, so the typed name server is the one asked; the address is taken
-# off, and Enter asks again.  Then the same address -- put on again, so
+# off, and asked again.  Then the same address -- put on again, so
 # the first was taken off -- with qemu's name server, 10.0.2.3: the
 # mirror answers and the wizard starts.  No lease is asked for.
 leg_static() {
@@ -373,13 +366,11 @@ leg_static() {
 	rm -f "$SER"
 	boot
 	dom0_at 1
-	enter_at "$NETQ" 1
 	answer 'swm-install: network: address or dhcp' 1 10.0.2.15
 	answer 'swm-install: network: address or dhcp' 2 10.0.2.15/24
 	answer 'swm-install: network: route' 1 10.0.2.2
 	answer 'swm-install: network: dns' 1 10.0.2.99
 	until_serial 'swm-install: MIRROR: no answer' 180
-	enter_at "$NETQ" 2
 	answer 'swm-install: network: address or dhcp' 3 10.0.2.15/24
 	answer 'swm-install: network: route' 2 10.0.2.2
 	answer 'swm-install: network: dns' 2 10.0.2.3

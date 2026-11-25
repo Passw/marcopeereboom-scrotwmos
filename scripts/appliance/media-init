@@ -296,21 +296,22 @@ wifi_joined() {
 	$_c status 2>/dev/null | grep -q '^wpa_state=COMPLETED'
 }
 
-# Wi-Fi, in place of the wired cable: the supplicant on the radio, a
-# scan, a network picked by its number and its passphrase typed, not
-# echoed, sent to the supplicant on its stdin -- never an argument, a
-# file or the log -- then wiped from the shell; WPA2 or WPA3, as the
-# network takes.  The echo is off on one open of the tty, held for the
-# read: a virtual console's settings go back to cooked at its last close
-# (line()), so a stty in its own open would be undone before the read.
-# A wrong number is said and the number asked again; '?' scans again;
-# Enter goes back to the network question.  A passphrase that does not
-# join is said and asked again for the same network; Enter there goes
-# back to the list.  Nothing of the network is logged but how many were
-# seen and that one was joined, or not.  The scan and the join are
-# waited for, each 0.2 s, no longer than 5 s and 20 s: the scan's
-# results, flushed before it, there; the supplicant COMPLETED.  0
-# joined, else 1; exit $WIZARD at the end of input.
+# [back]: Wi-Fi, in place of the wired cable: the supplicant on the
+# radio, a scan, a network picked by its number and its passphrase
+# typed, not echoed, sent to the supplicant on its stdin -- never an
+# argument, a file or the log -- then wiped from the shell; WPA2 or
+# WPA3, as the network takes.  The echo is off on one open of the tty,
+# held for the read: a virtual console's settings go back to cooked at
+# its last close (line()), so a stty in its own open would be undone
+# before the read.  A wrong number is said and the number asked again;
+# '?' scans again; with back, Enter goes back to the network question.
+# A passphrase that does not join is said and asked again for the same
+# network; Enter there goes back to the list.  Nothing of the network
+# is logged but how many were seen and that one was joined, or not.
+# The scan and the join are waited for, each 0.2 s, no longer than 5 s
+# and 20 s: the scan's results, flushed before it, there; the
+# supplicant COMPLETED.  0 joined, else 1; exit $WIZARD at the end of
+# input.
 wifi_join() {
 	_if=$(wifi_if)
 	_c="wpa_cli -p /run/wpa -i $_if"
@@ -320,7 +321,8 @@ wifi_join() {
 	pgrep -x wpa_supplicant > /dev/null 2>&1 ||
 	    wpa_supplicant -B -q -i "$_if" -c /run/wpa/base.conf \
 	    > /dev/null 2>&1 || { say "WI-FI: supplicant not started" \
-	    "Wi-Fi does not start. Pick wired, or none."; return 1; }
+	    "Wi-Fi does not start."; return 1; }
+	_back=${1:+, Enter to go back}
 	_ssid=
 	_list=scan
 	while :; do
@@ -340,6 +342,8 @@ wifi_join() {
 			fi
 			_r="1 to $_cnt"
 			[ "$_cnt" != 1 ] || _r=1
+			_a="$_r or '?'"
+			[ -z "$1" ] || _a="$_r, '?' or Enter"
 		fi
 		if [ -n "$_list" ]; then
 			show "Wi-Fi networks:"
@@ -348,20 +352,25 @@ wifi_join() {
 		fi
 		if [ -z "$_ssid" ]; then
 			printf '\033[0;32m    %s ' "Wi-Fi network? ($_r,\
- '?' to scan again, Enter to go back)" > "$TTY"
+ '?' to scan again$_back)" > "$TTY"
 			read -r _k < "$TTY" || exit "$WIZARD"
 			case $_k in
-			'')	rm -f /run/wpa/seen; return 1 ;;
+			'')	[ -z "$1" ] ||
+				    { rm -f /run/wpa/seen; return 1; } ;;
 			'?')	_list=scan; continue ;;
 			*[!0-9]*) ;;
 			*)	_ssid=$(sed -n "${_k}p" /run/wpa/seen \
 				    2>/dev/null) ;;
 			esac
-			[ -n "$_ssid" ] || no_answer "$_k" "$_r, '?' or Enter"
+			if [ -n "$_k" ] && [ -z "$_ssid" ]; then
+				no_answer "$_k" "$_a"
+			elif [ -z "$_k" ]; then
+				show "Type $_a."
+			fi
 			continue
 		fi
 		printf '\033[0;32m    %s ' \
-		    "Passphrase? (will not echo, Enter for the list)" > "$TTY"
+		    "Passphrase? (will not echo, Enter to go back)" > "$TTY"
 		exec 4< "$TTY"
 		stty -echo <&4
 		_e=
@@ -483,15 +492,25 @@ net_try() {
 	return 1
 }
 
-# The step "net": wired, Wi-Fi (on a box with a radio) or none, then the
-# address, DHCP or typed in; asked again after each failure, none still
-# offered.  What an earlier step left (Ctrl-C) taken off first: a
+# <a, b, c>: the list with its last comma an or: a, b or c.
+or_last() {
+	case $1 in
+	*', '*) echo "${1%, *} or ${1##*, }" ;;
+	*) echo "$1" ;;
+	esac
+}
+
+# The step "net": the links there are -- wired (an Ethernet card), Wi-Fi
+# (a radio) and, for an update (TASK), none: an install needs the
+# mirror -- asked, the first the default; then the address, DHCP or
+# typed in; asked again after each failure.  One alone is not asked but
+# taken (none, for an update with no card); an install with no card
+# waits for one.  What an earlier step left (Ctrl-C) taken off first: a
 # dhcpcd -- none runs while the network is not up, so one is a stray,
 # started just before the Ctrl-C -- and the links' addresses.  A Wi-Fi
 # card the installed dom0 cannot use (swmtool survey --nic, F5's words)
-# said above the question: works now, none after install.  Exit 0
-# with the mirror answering, $NONET for none, $WIZARD at the end of
-# input.
+# said above the question: works now, none after install.  Exit 0 with
+# the mirror answering, $NONET for none, $WIZARD at the end of input.
 net_ask() {
 	pkill -x dhcpcd 2>/dev/null
 	for _l in $(wired_if) $(wifi_if); do
@@ -504,27 +523,51 @@ net_ask() {
 	while :; do
 		links_up
 		_link=$(wired_if)
-		_c=wired/none
-		_a="w or n"
-		_q="(W)ired or (N)o network? [w]"
-		if [ -n "$(wifi_if)" ]; then
-			_c=wired/wifi/none
-			_a="w, i or n"
-			_q="(W)ired, W(i)-Fi or (N)o network? [w]"
+		_a= _c= _q=
+		if [ -n "$_link" ]; then
+			_a="$_a, w" _c=$_c/wired _q="$_q, (W)ired"
 		fi
-		tell "network: $_c"
-		printf '\033[0;32m    %s ' "$_q" > "$TTY"
-		read -r _k < "$TTY" || exit "$WIZARD"
+		if [ -n "$(wifi_if)" ]; then
+			_a="$_a, i" _c=$_c/wifi _q="$_q, W(i)-Fi"
+		fi
+		if [ "$TASK" = update ]; then
+			_a="$_a, n" _c=$_c/none _q="$_q, (N)o network"
+		fi
+		set -- $(echo "$_a" | tr -d ,)
+		_back=
+		case $# in
+		0)	tell "network: no card"
+			enter "No network card. Plug one in, then press\
+ Enter." || exit "$WIZARD"
+			continue ;;
+		1)	_k=$1
+			tell "network: ${_c#/}" ;;
+		*)	_back=1
+			tell "network: ${_c#/}"
+			printf '\033[0;32m    %s ' \
+			    "$(or_last "${_q#, }")? [$1]" > "$TTY"
+			read -r _k < "$TTY" || exit "$WIZARD" ;;
+		esac
 		case $_k in
-		'' | [wW] | wired) ;;
-		[iI] | wifi)
-			[ -n "$(wifi_if)" ] ||
-			    { no_answer "$_k" "$_a"; continue; }
-			wifi_join || continue
+		'')	_x=$1 ;;
+		[wW] | wired) _x=w ;;
+		[iI] | wifi | [wW]i-[fF]i) _x=i ;;
+		[nN] | none) _x=n ;;
+		*)	_x=- ;;
+		esac
+		case "$_a, " in
+		*", $_x, "*) ;;
+		*)	no_answer "$_k" "$(or_last "${_a#, }")"; continue ;;
+		esac
+		case $_x in
+		i)	if ! wifi_join $_back; then
+				[ -n "$_back" ] ||
+				    enter "Press Enter to scan again." ||
+				    exit "$WIZARD"
+				continue
+			fi
 			_link=$(wifi_if) ;;
-		[nN] | none)
-			tell "network: none"; exit "$NONET" ;;
-		*)	no_answer "$_k" "$_a"; continue ;;
+		n)	tell "network: none"; exit "$NONET" ;;
 		esac
 		until ask_address "$_link"; do :; done
 		net_try && exit 0
@@ -603,9 +646,9 @@ ask_task() {
 
 # The step "erase", <disk>: its erase asked, the disk named by its
 # model and size, and taken only when its name is typed (sda or
-# /dev/sda); Enter, or no, is no; any other answer said, and asked
-# again.  Exit 0 to erase it, $NOTCONFIRMED not, $WIZARD at the end of
-# input.
+# /dev/sda); Enter, n or no in any case, is no; any other answer
+# said, and asked again.  Exit 0 to erase it, $NOTCONFIRMED not,
+# $WIZARD at the end of input.
 erase_ask() {
 	_n=${1#/dev/}
 	_m=$(cat "/sys/block/$_n/device/model" 2>/dev/null)
@@ -617,7 +660,7 @@ erase_ask() {
 		read -r _a || exit "$WIZARD"
 		case $_a in
 		"$_n" | "$1") exit 0 ;;
-		'' | no) exit "$NOTCONFIRMED" ;;
+		'' | [nN] | [nN][oO]) exit "$NOTCONFIRMED" ;;
 		esac
 		no_answer "$_a" "$_n to erase, or no"
 	done
@@ -625,9 +668,11 @@ erase_ask() {
 
 # <step>: this script again as the step (keyboard, task, net), a session
 # of its own on the first console: Ctrl-C ends it, as it ends the wizard
-# (PID 1 takes no signal it does not catch).  Its exit.
+# (PID 1 takes no signal it does not catch); given the mirror and the
+# task.  Its exit.
 step() {
-	SWM_STEP=$1 SWM_MIRROR=$MIRROR setsid -c "$0" < "$TTY" > "$TTY" 2>&1
+	SWM_STEP=$1 SWM_MIRROR=$MIRROR SWM_TASK=$TASK \
+	    setsid -c "$0" < "$TTY" > "$TTY" 2>&1
 }
 
 # <line> <screen>: a success, said (serial and log, the screen in its
@@ -805,7 +850,7 @@ if [ "$$" != 1 ] && [ -n "${SWM_STEP:-}" ]; then
 	case $SWM_STEP in
 	keyboard) ask_keyboard ;;
 	task)	ask_task ;;
-	net)	net_ask ;;
+	net)	TASK=${SWM_TASK:-}; net_ask ;;
 	erase)	erase_ask "${SWM_DISK:-}" ;;
 	esac
 	exit 2
@@ -1171,21 +1216,15 @@ while :; do
 		[ "$_rc" != 0 ] || { step task; _rc=$?; }
 		[ "$_rc" != 0 ] || TASK=$(cat /run/task)
 	fi
-	# An install needs the network: none said, and the network alone
-	# asked again.
-	while [ "$_rc" = 0 ] && [ "$NET" != up ]; do
+	# none is offered to an update alone: an install needs the mirror.
+	if [ "$_rc" = 0 ] && [ "$NET" != up ]; then
 		step net
 		_rc=$?
 		case $_rc in
 		0)	NET=up ;;
-		"$NONET")
-			NET=none
-			_rc=0
-			[ "$TASK" != update ] || break
-			say "NO NETWORK: MIRROR NEEDED" "An install needs\
- the network: pick wired or Wi-Fi." ;;
+		"$NONET") NET=none; _rc=0 ;;
 		esac
-	done
+	fi
 	if [ "$_rc" = 0 ] && [ "$TASK" = update ]; then
 		# swmtool update asks the box's passwords in its layout.
 		update_now

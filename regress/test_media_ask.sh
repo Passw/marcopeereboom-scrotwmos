@@ -24,12 +24,13 @@
 #             another answer said, with the letters, and asked again;
 #             Enter update.
 #   network   w, i and n, and the words: wired's address, Wi-Fi joined
-#             first, none; i with no radio said and asked again.
+#             first, none (an update's alone); i with no radio said and
+#             asked again; one choice alone not asked; no card, a wait.
 #   address   a typed address: a wrong route or name server said and
 #             asked again alone; no /n, the address asked again.
-#   erase     the disk erased only by its name (sda, /dev/sda); Enter and
-#             no are no; y, yes and another name said and asked again;
-#             the end of input stops.
+#   erase     the disk erased only by its name (sda, /dev/sda); Enter, n
+#             and no in any case are no; y, yes and another name said
+#             and asked again; the end of input stops.
 #   keyboard  the layouts said once; a wrong one said, '?' the list again.
 #   shell     the shell asked for says no "Stopped"; a stop does.
 #   console   the serial lines (tell) to /dev/console only when the kernel
@@ -43,7 +44,7 @@ set -u
 MEDIA_INIT="$(cd "$(dirname "$0")" && pwd)/../scripts/appliance/media-init"
 
 . "$(dirname "$0")/tally.sh"
-PLAN=44
+PLAN=52
 
 [ -r "$MEDIA_INIT" ] || skip "no media-init"
 
@@ -66,6 +67,7 @@ eval "$(sed -n '/^show() {/,/^}/p; /^no_answer() {/,/^}/p;
     /^show_wrapped() {/,/^}/p;
     /^ask_task() {/,/^}/p; /^net_ask() {/,/^}/p; /^erase_ask() {/,/^}/p;
     /^ask_keyboard() {/,/^}/p; /^stopped() {/,/^}/p;
+    /^or_last() {/,/^}/p; /^enter() {/,/^}/p;
     /^ipv4() {/,/^}/p; /^ask_ipv4() {/,/^}/p; /^ask_address() {/,/^}/p' \
     "$MEDIA_INIT" |
     sed "s|/run/|$RUN/|g; s|/etc/resolv.conf|$RUN/resolv.conf|g;
@@ -82,9 +84,9 @@ pkill() { :; }
 links_up() { :; }
 addr_off() { :; }
 wifi_dev() { :; }
-wired_if() { echo eth0; }
+wired_if() { [ -n "$NOWIRED" ] || echo eth0; }
 wifi_if() { [ -z "$RADIO" ] || echo wlan0; }
-wifi_join() { echo "joined" >> "$OUT"; }
+wifi_join() { echo "joined${1:+, back}" >> "$OUT"; }
 [ -n "$ADDR" ] || ask_address() { echo "address on $1" >> "$OUT"; }
 ip() { echo "ip $*" >> "$OUT"; }
 net_try() { echo "tried" >> "$OUT"; }
@@ -93,13 +95,14 @@ EOF
 
 # ask <answers> <function> [radio] [address]: the function run, its
 # answers typed (address: the real ask_address); its exit in RC, its
-# screen in $W/out.
+# screen in $W/out.  T is the task, NOW set for no wired card.
+T= NOW=
 ask() {
 	printf '%b' "$1" > "$W/in"
 	: > "$W/out"
 	rm -f "$W/run/"*
 	MEDIA_INIT=$MEDIA_INIT RUN=$W/run BLOCK=$W/block KEYMAPS=$W/keymaps \
-	    OUT=$W/out RADIO=${3:-} ADDR=${4:-} \
+	    OUT=$W/out RADIO=${3:-} ADDR=${4:-} TASK=$T NOWIRED=$NOW \
 	    sh -c '. "$1"; exec 5< "$2"; '"$2" sh "$W/h.sh" "$W/in" \
 	    > /dev/null 2>&1
 	RC=$?
@@ -131,8 +134,12 @@ grep -q '(U)pdate, (D)om0 install, (B)yol install or (S)hell? \[u\] ' \
     "$W/out" && pass "task: asked as one menu line" ||
     fail "task: $(cat "$W/out")"
 
+# The network: an update is offered none; an install is not (it needs
+# the mirror).
+T=update NOW=
 ask 'n\n' net_ask
-[ "$RC" = 12 ] && pass "network: n is none" || fail "network: n (exit $RC)"
+[ "$RC" = 12 ] && pass "network: n is none, for an update" ||
+    fail "network: n (exit $RC)"
 ask 'none\n' net_ask
 [ "$RC" = 12 ] && pass "network: the word none" ||
     fail "network: none (exit $RC)"
@@ -143,7 +150,7 @@ ask '\n' net_ask
 [ "$RC" = 0 ] && grep -q "address on eth0" "$W/out" &&
     pass "network: Enter is wired" || fail "network: Enter (exit $RC)"
 ask 'i\n' net_ask radio
-[ "$RC" = 0 ] && grep -q joined "$W/out" &&
+[ "$RC" = 0 ] && grep -q "joined, back" "$W/out" &&
     grep -q "address on wlan0" "$W/out" && pass "network: i is Wi-Fi" ||
     fail "network: i (exit $RC)"
 ask 'wifi\n' net_ask radio
@@ -165,6 +172,36 @@ ask 'n\n' net_ask radio
 grep -q '(W)ired, W(i)-Fi or (N)o network? \[w\] ' "$W/out" &&
     pass "network: Wi-Fi in the menu with a radio" ||
     fail "network: $(cat "$W/out")"
+NOW=1
+ask '' net_ask
+[ "$RC" = 12 ] && ! grep -q '? \[' "$W/out" &&
+    pass "network: an update with no card: none, not asked" ||
+    fail "network: update, no card (exit $RC): $(cat "$W/out")"
+T=dom0 NOW=
+ask 'n\nw\n' net_ask radio
+[ "$RC" = 0 ] && grep -q '(W)ired or W(i)-Fi? \[w\] ' "$W/out" &&
+    ! grep -q 'tell: network: .*none' "$W/out" &&
+    grep -q "'n' is not an answer. Type w or i." "$W/out" &&
+    grep -q "address on eth0" "$W/out" &&
+    pass "network: an install is not offered none" ||
+    fail "network: install, none (exit $RC): $(cat "$W/out")"
+ask '' net_ask
+[ "$RC" = 0 ] && ! grep -q '? \[' "$W/out" &&
+    grep -q 'tell: network: wired$' "$W/out" &&
+    grep -q "address on eth0" "$W/out" &&
+    pass "network: an install with a wired card alone: not asked" ||
+    fail "network: install, wired alone (exit $RC): $(cat "$W/out")"
+NOW=1
+ask '' net_ask radio
+[ "$RC" = 0 ] && ! grep -q '? \[' "$W/out" &&
+    grep -qx "joined" "$W/out" && grep -q "address on wlan0" "$W/out" &&
+    pass "network: an install with a radio alone: Wi-Fi, no way back" ||
+    fail "network: install, radio alone (exit $RC): $(cat "$W/out")"
+ask '' net_ask
+[ "$RC" = 11 ] && grep -q "No network card. Plug one in, then press Enter." \
+    "$W/out" && pass "network: an install with no card waits for one" ||
+    fail "network: install, no card (exit $RC): $(cat "$W/out")"
+T= NOW=
 
 # The address typed in: a wrong route or name server said, and that
 # question alone asked again; the address kept.
@@ -206,6 +243,9 @@ erase 'sda\n' 0 "its name erases it"
 erase '/dev/sda\n' 0 "its path erases it"
 erase '\n' 10 "Enter is no"
 erase 'no\n' 10 "no is no"
+erase 'n\n' 10 "n is no"
+erase 'N\n' 10 "N is no"
+erase 'No\n' 10 "No is no"
 erase 'y\n' 11 "y is no answer: asked again, not no"
 erase 'yes\nno\n' 10 "yes asked again, then no"
 [ "$(grep -c '^Erase all of sda' "$W/out")" = 2 ] &&
