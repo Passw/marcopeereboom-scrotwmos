@@ -274,7 +274,8 @@ phrase_show(EFI_SYSTEM_TABLE *st, const uint8_t master[KEYS_MASTER_LEN])
 	keys_phrase_words(key, w);
 	explicit_bzero(key, sizeof(key));
 	(void)st->ConOut->ClearScreen(st->ConOut);
-	teletype(st, u"RECOVERY PHRASE:\r\n\r\n", TTY_TEXT_US);
+	teletype(st, u"Recovery phrase.  Write it on paper and keep it "
+	    u"safe.\r\n\r\n", TTY_TEXT_US);
 	for (i = 1, p = w; *p != '\0'; i++) {
 		puts16(st, u"  ");
 		putc16(st, i >= 10 ? (CHAR16)(u'0' + i / 10) : u' ');
@@ -291,9 +292,10 @@ phrase_show(EFI_SYSTEM_TABLE *st, const uint8_t master[KEYS_MASTER_LEN])
 			for (; n < 10; n++)
 				putc16(st, u' ');
 	}
-	puts16(st, u"\r\nNOTE: write it down. TPM refuses: swmtool "
-	    u"recover on install stick.\r\n"
-	    u"PRESS RETURN ");
+	puts16(st, u"\r\nIf the box will not start, start it from the install "
+	    u"stick\r\nand type swmtool recover: it asks for this phrase.\r\n"
+	    u"To see it again: swmtool preboot tpm phrase\r\n\r\n"
+	    u"Press Return to go on. ");
 	(void)con_read_line(st, line, sizeof(line), 0);
 	explicit_bzero(w, sizeof(w));
 	stack_wipe();

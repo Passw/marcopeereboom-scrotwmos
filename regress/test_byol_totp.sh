@@ -381,7 +381,7 @@ grep -q "wrong code" "$W/wrong.log" && [ "$(size $KF)" = 32 ] &&
     { sed 's/^/    /' "$W/wrong.log"; fail "totp: a wrong code"; }
 
 RETRY=1 drive "$W/on2.log" ttest "$SW totp on --esp $E"
-[ "$(size $KF)" = 72 ] && grep -q "wrong code; type the phone.s code again" "$W/on2.log" &&
+[ "$(size $KF)" = 72 ] && grep -q "Wrong code, try again." "$W/on2.log" &&
     pass "totp: a wrong loader code asked again, then on" ||
     { sed 's/^/    /' "$W/on2.log"; fail "totp: no second try"; }
 K3=$(kek)

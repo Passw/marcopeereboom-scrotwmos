@@ -999,9 +999,9 @@ ask_rescue(const struct keys_wrap *kw, uint8_t master[KEYS_MASTER_LEN])
 {
 	struct rescue	r = { kw, master };
 
-	return (upgrade_pass_until(ask_secret, "Password? (will not echo, empty "
-	    "to stop)", "Wrong password, try again.", rescue_takes, &r, NULL,
-	    NULL) == 0 ? 0 : -1);
+	return (upgrade_pass_until(ask_secret, "Password? (will not echo, "
+	    "Enter to stop)", "Wrong password, try again.", rescue_takes, &r,
+	    NULL, NULL) == 0 ? 0 : -1);
 }
 
 /* D's refusal of on and off: 1 said when D is on, else 0. */
@@ -1159,8 +1159,8 @@ struct phrase {
 };
 
 /*
- * upgrade_pass_until's take: got the phrase's words; a miss shows the phrase
- * again, as ask_shown cleared the screen when it read got.
+ * upgrade_pass_until's take: got the phrase's words; a miss shows the
+ * phrase again, as ask_shown cleared the screen when it read got.
  */
 static int
 phrase_back(const char *got, void *arg)
@@ -1195,9 +1195,9 @@ phrase_of(const uint8_t master[KEYS_MASTER_LEN], int show,
 		return (0);
 	if (phrase_show(master, 1) != 0)
 		return (-1);
-	return (upgrade_pass_until(ask_shown, "Recovery phrase? (again, empty to "
-	    "stop)", "Wrong phrase, try again.", phrase_back, &ph, NULL, NULL) ==
-	    0 ? 0 : -1);
+	return (upgrade_pass_until(ask_shown, "Recovery phrase? (again, Enter "
+	    "to stop)", "Wrong phrase, try again.", phrase_back, &ph, NULL,
+	    NULL) == 0 ? 0 : -1);
 }
 
 /*
@@ -1270,7 +1270,7 @@ ask_login(const struct keys_wrap *kw, const uint8_t *tpm, char **user,
 	if (idx == NULL)
 		idx = own;
 	for (;;) {
-		if ((*user = ask_line("Username? (empty to stop)", NULL)) ==
+		if ((*user = ask_line("Username? (Enter to stop)", NULL)) ==
 		    NULL || **user == '\0' ||
 		    (*pass = ask_secret("Password? (will not echo)")) == NULL)
 			return (-1);
@@ -1279,7 +1279,7 @@ ask_login(const struct keys_wrap *kw, const uint8_t *tpm, char **user,
 		secret_free(*user);
 		secret_free(*pass);
 		*user = *pass = NULL;
-		fprintf(stderr, "Wrong username or password, try again.\n");
+		say("Wrong username or password, try again.");
 	}
 }
 
@@ -1709,7 +1709,7 @@ totp_asked(const char *prompt, const uint8_t sec[KEYS_TOTP_LEN])
 		ok = keys_totp_check(sec, code, (uint64_t)time(NULL));
 		free(code);
 		if (!ok && i + 1 < TOTP_TRIES)
-			warnx("wrong code; type the phone's code again");
+			say("Wrong code, try again.");
 	}
 	return (ok);
 }
@@ -2161,8 +2161,8 @@ out:
 }
 
 /*
- * upgrade_pass_until's take: phrase opens keys.wrap's recovery slot (struct pend),
- * the master into p's, its words in p's.
+ * upgrade_pass_until's take: phrase opens keys.wrap's recovery slot
+ * (struct pend), the master into p's, its words in p's.
  */
 static int
 recover_takes(const char *phrase, void *arg)
@@ -2210,16 +2210,20 @@ preboot_tpm_recover(const char *esp, const char *dev,
 		warnx("recover: no recovery phrase on disk; nothing changed");
 		goto out;
 	}
-	if (upgrade_pass_until(ask_shown, "Recovery phrase? (empty to stop)",
+	if (upgrade_pass_until(ask_shown, "Recovery phrase? (Enter to stop)",
 	    "Wrong phrase, try again.", recover_takes, &p, NULL, NULL) != 0)
 		goto out;
-	if ((p.user = ask_line("Username?", NULL)) == NULL)
-		goto out;
-	if (!keys_pass_typeable(p.user, 1, KEYS_WORLD_USER_MAX) ||
-	    strcmp(p.user, KEYS_RESCUE_USER) == 0 ||
-	    strcmp(p.user, KEYS_RECOVERY_USER) == 0) {
-		warnx("recover: bad username; nothing changed");
-		goto out;
+	for (;;) {
+		if ((p.user = ask_line("Username? (Enter to stop)", NULL)) ==
+		    NULL || *p.user == '\0')
+			goto out;
+		if (keys_pass_typeable(p.user, 1, KEYS_WORLD_USER_MAX) &&
+		    strcmp(p.user, KEYS_RESCUE_USER) != 0 &&
+		    strcmp(p.user, KEYS_RECOVERY_USER) != 0)
+			break;
+		say("Not a username, try again.");
+		secret_free(p.user);
+		p.user = NULL;
 	}
 	if ((p.pass = appliance_ask_password(p.user, p.kw.layout)) == NULL)
 		goto out;
