@@ -397,7 +397,7 @@ printf 'ttest\n%s\n' "$P" | "$SW" preboot tpm password off --esp "$E" \
 # B to A: tpm off asks the password as tpm on does.
 printf 'not password\n' | "$SW" preboot tpm off --esp "$E" \
     > "$W/aoffno.log" 2>&1
-[ -f "$KF" ] && grep -q "wrong password" "$W/aoffno.log" &&
+[ -f "$KF" ] && grep -q "Wrong password, try again." "$W/aoffno.log" &&
     pass "tpm off without the password: refused" ||
     { sed 's/^/    /' "$W/aoffno.log"; fail "tpm off with no password"; }
 printf '%s\n' "$P" | "$SW" preboot tpm off --esp "$E" > "$W/aoff.log" 2>&1
