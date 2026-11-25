@@ -895,6 +895,14 @@ char	*disk_resolve(const char *rule, int force, const char *sysroot,
 /* Is the disk /dev/<name> under sysroot (NULL: /sys/block) on USB?  1/0. */
 int	disk_usb(const char *sysroot, const char *path);
 /*
+ * Item i of a list of n onto buf at *off, fmt's words after ", " or,
+ * before the last, last: "a, b or c" (last " or "), or a comma list
+ * (last ", ").  0; -1 when it does not fit: buf stays as it was, a string.
+ */
+int	list_add(char *buf, size_t cap, size_t *off, size_t i, size_t n,
+	    const char *last, const char *fmt, ...)
+	    __attribute__((format(printf, 7, 8)));
+/*
  * The ESP to update: the partitions labelled ESP that block_scan finds
  * under sysroot, their nodes under devroot; with disk ("sdb"), those on
  * that disk alone.  One is taken.  Two or more are refused with ask NULL
@@ -906,14 +914,6 @@ int	disk_usb(const char *sysroot, const char *path);
  * kind want, else the first.  The path (devroot/<part>) into dev.  0; -1
  * none found (nothing said); -2 refused or ended, said.
  */
-/*
- * Item i of a list of n onto buf at *off, fmt's words after ", " or,
- * before the last, last: "a, b or c" (last " or "), or a comma list
- * (last ", ").  0; -1 when it does not fit: buf stays as it was, a string.
- */
-int	list_add(char *buf, size_t cap, size_t *off, size_t i, size_t n,
-	    const char *last, const char *fmt, ...)
-	    __attribute__((format(printf, 7, 8)));
 int	esp_pick(const char *sysroot, const char *devroot, const char *disk,
 	    char *(*ask)(const char *, const char *), const char *label,
 	    FILE *out, const char *(*kind)(const char *, void *), void *arg,

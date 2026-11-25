@@ -295,7 +295,7 @@ phrase_show(EFI_SYSTEM_TABLE *st, const uint8_t master[KEYS_MASTER_LEN])
 	puts16(st, u"\r\nIf the box will not start, start it from the install "
 	    u"stick\r\nand type swmtool recover: it asks for this phrase.\r\n"
 	    u"To see it again: swmtool preboot tpm phrase\r\n\r\n"
-	    u"Press Return to go on. ");
+	    u"Press Enter to go on. ");
 	(void)con_read_line(st, line, sizeof(line), 0);
 	explicit_bzero(w, sizeof(w));
 	stack_wipe();
