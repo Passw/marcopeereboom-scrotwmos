@@ -7616,7 +7616,8 @@ session_add_legs(char *espdev, const char *efi, const char *store,
 		uv[5] = NULL;
 		ok = script_run("lu5", "ftp://nope\n\n", NULL, uv) == 1 &&
 		    logged("lu5", "Package repository? [" INSTALL_REPO_DEFAULT
-		    "] ") && logged("lu5", "'ftp://nope': not https URL") &&
+		    "] ") && logged("lu5",
+		    "'ftp://nope': not a URL or a path from /.") &&
 		    !logged_quiet("lu5", "swmtool: repo:") &&
 		    logged("lu5", "no terminal to ask on");
 		ok = ok && script_run("lu6", "https://mirror.lan/current\n",
@@ -8322,7 +8323,7 @@ session_change(char *espdev, const char *efi, const char *store,
 	at("nogpu", p, sizeof(p));
 	(void)setenv("SWM_SYS", p, 1);
 	ok = ok && rc == 0 && logged("lss", "session: written") &&
-	    logged("lss", "'host': not guest, lan, full or none");
+	    logged("lss", "'host' is not an answer. Type g, l, f or n.");
 	for (s = 0; ok && s < 2; s++) {
 		ok = conf_of(espdev, efi, s, c1[s], sizeof(c1[s]), b1[s]) ==
 		    0 && memcmp(b0[s], b1[s], sizeof(b0[s])) == 0 &&
@@ -12220,7 +12221,7 @@ byol_fill(struct built *b)
 		    answer_ws("4"))) != NULL && strcmp(w, "taken") == 0 &&
 		    (w = byol_session_bad(bconf, NULL,
 		    answer_ws("1-2,6-10"))) != NULL &&
-		    strcmp(w, "none left for host") == 0 &&
+		    strcmp(w, "leaves no workspace for host") == 0 &&
 		    byol_session_bad(bconf, NULL, answer_ws("6-9")) == NULL &&
 		    byol_session_bad(bconf, NULL, 0) == NULL;
 		memset(&x, 0, sizeof(x));
@@ -12937,7 +12938,7 @@ update_boot(struct built *b)
 			tl.ntyped = sizeof(typed) / sizeof(typed[0]);
 			rc = tty_passwords(&tl);
 			ok = rc == 0 &&
-			    count_of(tl.err, "wrong; asked again") == 2 &&
+			    count_of(tl.err, "Wrong; asked again.") == 2 &&
 			    count_of(tl.out, "Password? (will not echo) ") == 3;
 			if (!ok)
 				printf("\n    exit %d; stderr:\n%s\n", rc,

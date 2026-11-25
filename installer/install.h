@@ -276,6 +276,12 @@ struct install_answer {
  */
 /* Does value pass key's check?  key is any answer key, world keys too. */
 int	answer_valid(const char *key, const char *value);
+/*
+ * Why value fails key's check: the one cause, in words for whoever typed
+ * it ("must start with a lowercase letter"), good until the next call;
+ * NULL when it passes.
+ */
+const char	*answer_why(const char *key, const char *value);
 /* serial_console split: its port and speed. */
 struct serial_console {
 	char	port[32];
@@ -310,17 +316,29 @@ int	tty_write(const char *s, size_t n);
 /* An asked string wiped and freed; NULL is none (preboot.c). */
 void	secret_free(char *p);
 /*
+ * A line to whoever answers the questions, on stderr, with no program
+ * name before it: a refusal of an answer, a note (plan_gen.c).
+ */
+void	say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+/*
  * Ask until the answer passes the parser's own check for key (empty_ok:
- * or is empty), saying hint when it does not (plan_gen.c).  Caller frees.
+ * or is empty), saying why it does not (answer_why).  Caller frees.
  */
 char	*ask_valid(const char *prompt, const char *def, const char *key,
-	    int empty_ok, const char *hint);
+	    int empty_ok);
 /* A line asked, def on an empty one, NULL at EOF; the caller frees. */
 char	*ask_line(const char *prompt, const char *def);
 /* q answered yes (y, yes) or no (n, no), def on Enter: 1, 0; -1 nothing. */
 int	ask_yes(const char *q, int def);
-/* Ask until one of a NULL-terminated choice list; the caller frees. */
+/*
+ * Ask until one of a NULL-terminated choice list, each shown by its
+ * letter, "(C)ontainer or (V)M [c]", the letter or the word taken in any
+ * case; the word, for the caller to free.  ask_name: a list of names
+ * the owner gave, shown as the words alone.
+ */
 char	*ask_choice(const char *prompt, const char *const *choices,
+	    const char *def);
+char	*ask_name(const char *prompt, const char *const *choices,
 	    const char *def);
 /* The box's second GPU, plan_gpu's. */
 #define PLAN_GPU_NONE	0

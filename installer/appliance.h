@@ -464,7 +464,7 @@ int	cmd_session(int argc, char **argv);
  *
  * byol_session_bad: with name, why it cannot name a new session (not a
  * world name, host, taken, a menu word); else with ws, why those
- * workspaces cannot be its (another's, or none left for host); else why
+ * workspaces cannot be its (another's, or they leave host none); else why
  * no session can be added (full, uids spent).  NULL: none.
  * byol_session_add: session s's lines (appliance_byol_session) at the
  * next uid ever given, its place in *u, the first free color, lang a

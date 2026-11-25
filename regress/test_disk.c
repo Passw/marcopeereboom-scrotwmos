@@ -505,8 +505,8 @@ esp_tests(const char *fx, const char *dv)
 	    strstr(out, " dom0\n") != NULL &&
 	    strstr(out, "sdy1       sdy") != NULL &&
 	    strstr(out, "WD Blue") != NULL && strstr(out, " byol\n") != NULL &&
-	    strstr(out, "Which install? [sdv1] 'bogus': not listed\n") !=
-	    NULL,
+	    strstr(out, "Which install? [sdv1] 'bogus' is not an answer. "
+	    "Type sdv1 or sdy1.\n") != NULL,
 	    "two ESPs on a terminal: listed, kind each; one not listed "
 	    "asked again, /dev/sdy1 taken"))
 		printf("%s", out);

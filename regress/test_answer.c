@@ -188,7 +188,7 @@ test_worlds(void)
 	    refused_with(D W4 "swap = 1T\n", "swap: not auto, none, or 1-6 "
 	    "digits and M or G, at least 256M") &&
 	    refused_with(D W4 "serial_console = x\n",
-	    "serial_console: invalid value"),
+	    "serial_console: not a serial port such as ttyS0,115200"),
 	    "a refusal: password_hash's and swap's own words, else invalid "
 	    "value");
 	tally_check(parse(D W4, &ans) == 0 && streq(ans.swap_fill, "yes"),

@@ -36,6 +36,7 @@
 #include <sys/utsname.h>	/* the repodata's arch */
 #include <sys/wait.h>
 
+#include <ctype.h>
 #include <dirent.h>		/* suggest zones in a region */
 #include <limits.h>		/* PATH_MAX */
 #include <err.h>
@@ -64,9 +65,10 @@
 
 /*
  * A line to whoever answers, on stderr: the wizard's refusals and notes,
- * with no program name before them -- the media's text names no tool.
+ * the update's too, with no program name before them -- the media's text
+ * names no tool.
  */
-static void __attribute__((format(printf, 1, 2)))
+void
 say(const char *fmt, ...)
 {
 	va_list	ap;
@@ -242,7 +244,7 @@ ask_yes(const char *q, int def)
 		    strcasecmp(a, "n") == 0 || strcasecmp(a, "no") == 0 ? 0 :
 		    -1;
 		if (y < 0)
-			say("'%s': yes or no", a);
+			say("'%s' is not an answer. Type yes or no.", a);
 		free(a);
 		if (y >= 0)
 			return (y);
@@ -279,42 +281,173 @@ wizard_yes(const char *q, int def)
 	return (y);
 }
 
+/* The most choices a menu shows by their letters: one each. */
+#define MENU_LETTERS	26
+
+/* The words a menu shows in capitals, as they are written. */
+static const char *const	menu_caps[][2] = {
+	{ "ab", "A/B" }, { "lan", "LAN" }, { "vm", "VM" },
+};
+
+/* A choice as a menu shows it: its capitals, or the word. */
+static const char *
+menu_word(const char *c)
+{
+	size_t	i;
+
+	for (i = 0; i < sizeof(menu_caps) / sizeof(menu_caps[0]); i++)
+		if (strcmp(c, menu_caps[i][0]) == 0)
+			return (menu_caps[i][1]);
+	return (c);
+}
+
+/* c, lowercase, when it is a letter; else 0. */
+static int
+menu_letter(char c)
+{
+	c = (char)tolower((unsigned char)c);
+	return (c >= 'a' && c <= 'z' ? c : 0);
+}
+
 /*
- * Ask until the answer is one of a NULL-terminated choice list, shown as
- * "(a, b or c)" after the question (a yes or no is ask_yes's).  NULL when
- * the question gave nothing (Ctrl-C, Ctrl-D).
+ * Each choice's letter, its place in the word shown, into at: its first,
+ * or, an earlier choice holding that, the first of its others no choice
+ * holds or starts with, as the stick's W(i)-Fi.  0; -1 when a choice has
+ * none, or past MENU_LETTERS: the words alone are shown.
  */
+static int
+menu_letters(const char *const *choices, int n, size_t *at)
+{
+	const char	*w;
+	char		 held[MENU_LETTERS];
+	int		 i, j, l;
+
+	if (n > MENU_LETTERS)
+		return (-1);
+	memset(held, 0, sizeof(held));
+	for (i = 0; i < n; i++) {
+		w = menu_word(choices[i]);
+		for (at[i] = 0; w[at[i]] != '\0'; at[i]++) {
+			if ((l = menu_letter(w[at[i]])) == 0 || held[l - 'a'])
+				continue;
+			for (j = 0; at[i] > 0 && j < n; j++)
+				if (menu_letter(menu_word(choices[j])[0]) == l)
+					break;
+			if (at[i] == 0 || j == n)
+				break;
+		}
+		if (w[at[i]] == '\0')
+			return (-1);
+		held[menu_letter(w[at[i]]) - 'a'] = 1;
+	}
+	return (0);
+}
+
+/*
+ * The question with its choices, "Isolation? (C)ontainer or (V)M [c] "
+ * by their letters (at), or "Language? (C.UTF-8 or ...)" as the words
+ * (at NULL), into p; what is typed, "c or v", or the words, into typed.
+ * A menu past cap is cut short, never overflowed.
+ */
+static void
+menu_show(const char *prompt, const char *const *choices, int n,
+    const size_t *at, char *p, size_t cap, char *typed, size_t tcap)
+{
+	const char	*w, *sep;
+	size_t		 off, toff = 0;
+	int		 i, r, u;
+
+	r = snprintf(p, cap, "%s %s", prompt, at != NULL ? "" : "(");
+	off = r < 0 ? 0 : (size_t)r < cap ? (size_t)r : cap - 1;
+	typed[0] = '\0';
+	for (i = 0; i < n; i++) {
+		sep = i == 0 ? "" : i + 1 < n ? ", " : " or ";
+		w = at != NULL ? menu_word(choices[i]) : choices[i];
+		u = toupper((unsigned char)w[0]);
+		if (at == NULL)
+			r = snprintf(p + off, cap - off, "%s%s", sep, w);
+		else if (at[i] == 0)
+			r = snprintf(p + off, cap - off, "%s(%c)%s", sep, u,
+			    w + 1);
+		else
+			r = snprintf(p + off, cap - off, "%s%c%.*s(%c)%s", sep,
+			    u, (int)at[i] - 1, w + 1, w[at[i]], w + at[i] + 1);
+		if (r < 0 || (size_t)r >= cap - off)
+			break;
+		off += (size_t)r;
+		if (at == NULL)
+			r = snprintf(typed + toff, tcap - toff, "%s%s", sep, w);
+		else
+			r = snprintf(typed + toff, tcap - toff, "%s%c", sep,
+			    menu_letter(w[at[i]]));
+		if (r < 0 || (size_t)r >= tcap - toff)
+			break;
+		toff += (size_t)r;
+	}
+	if (at == NULL)
+		(void)snprintf(p + off, cap - off, ")");
+}
+
+/*
+ * Ask until the answer is one of a NULL-terminated choice list (a yes or
+ * no is ask_yes's): by letters when letters, and when each choice has
+ * one; its letter or its word, in any case; Enter def, shown as its
+ * letter.  The word, or NULL when the question gave nothing (Ctrl-C,
+ * Ctrl-D).
+ */
+static char *
+ask_menu(const char *prompt, const char *const *choices, const char *def,
+    int letters)
+{
+	char	 p[ASK_PROMPT_MAX], typed[ASK_PROMPT_MAX], d[2], *ans;
+	size_t	 at[MENU_LETTERS];
+	int	 i, n, by;
+
+	for (n = 0; choices[n] != NULL; n++)
+		;
+	by = letters && menu_letters(choices, n, at) == 0;
+	menu_show(prompt, choices, n, by ? at : NULL, p, sizeof(p), typed,
+	    sizeof(typed));
+	for (i = 0; by && def != NULL && i < n; i++)
+		if (strcmp(def, choices[i]) == 0) {
+			d[0] = (char)menu_letter(menu_word(choices[i])[at[i]]);
+			d[1] = '\0';
+			def = d;
+		}
+	for (;;) {
+		if ((ans = ask(p, def)) == NULL)
+			return (NULL);
+		for (i = 0; i < n; i++)
+			if (strcasecmp(ans, choices[i]) == 0 ||
+			    strcasecmp(ans, menu_word(choices[i])) == 0 ||
+			    (by && ans[0] != '\0' && ans[1] == '\0' &&
+			    menu_letter(ans[0]) ==
+			    menu_letter(menu_word(choices[i])[at[i]])))
+				break;
+		if (i < n) {
+			free(ans);
+			if ((ans = strdup(choices[i])) == NULL)
+				err(1, "strdup");
+			return (ans);
+		}
+		if (ans[0] == '\0')
+			say("Type %s.", typed);
+		else
+			say("'%s' is not an answer. Type %s.", ans, typed);
+		free(ans);
+	}
+}
+
 char *
 ask_choice(const char *prompt, const char *const *choices, const char *def)
 {
-	char		*ans;
-	int		 i, ok;
-	size_t		 off = 0;
-	char		 buf[256];
+	return (ask_menu(prompt, choices, def, 1));
+}
 
-	buf[0] = '\0';
-	for (i = 0; choices[i] != NULL; i++) {
-		int	w = snprintf(buf + off, sizeof(buf) - off, "%s%s",
-		    i == 0 ? "" : choices[i + 1] != NULL ? ", " : " or ",
-		    choices[i]);
-
-		if (w < 0 || (size_t)w >= sizeof(buf) - off)
-			break;			/* truncate, never overflow */
-		off += (size_t)w;
-	}
-	for (;;) {
-		char	 p[300];
-
-		(void)snprintf(p, sizeof(p), "%s (%s)", prompt, buf);
-		if ((ans = ask(p, def)) == NULL)
-			return (NULL);
-		for (i = 0, ok = 0; choices[i] != NULL; i++)
-			if (strcmp(ans, choices[i]) == 0) { ok = 1; break; }
-		if (ok)
-			return (ans);
-		say("'%s': not %s", ans, buf);
-		free(ans);
-	}
+char *
+ask_name(const char *prompt, const char *const *choices, const char *def)
+{
+	return (ask_menu(prompt, choices, def, 0));
 }
 
 /* The disk step: always show every disk, default the biggest blank one,
@@ -368,6 +501,10 @@ ask_disk(const char *sysroot, const char *devroot)
 		if (pick == NULL)
 			wizard_end();
 		if (*pick == '\0') {		/* empty with no default */
+			for (i = 0; i + 1 < n && devs[i].media; i++)
+				;
+			say("Type the name of a disk, such as %s.",
+			    devs[i].name);
 			free(pick);
 			continue;
 		}
@@ -377,9 +514,9 @@ ask_disk(const char *sysroot, const char *devroot)
 			if (strcmp(name, devs[i].name) == 0)
 				break;
 		if (i == n)
-			say("'%s': no such disk", pick);
+			say("'%s': no such disk.", pick);
 		else if (devs[i].media)
-			say("%s: the install stick", devs[i].name);
+			say("'%s': the install stick.", pick);
 		else {
 			if (asprintf(&path, "/dev/%s", devs[i].name) < 0)
 				err(1, "asprintf");
@@ -600,21 +737,28 @@ suggest_timezones(const char *bad)
 
 /*
  * Ask until the answer passes the parser's own check for key, or, when
- * empty_ok, is empty.  Caller frees.  NULL when the question gave
+ * empty_ok, is empty; one it refuses said with its cause, "'x': why.",
+ * an empty one asked for.  Caller frees.  NULL when the question gave
  * nothing (Ctrl-C, Ctrl-D).
  */
 char *
 ask_valid(const char *prompt, const char *def, const char *key,
-    int empty_ok, const char *hint)
+    int empty_ok)
 {
-	char	*ans;
+	const char	*why;
+	char		*ans;
 
 	for (;;) {
 		if ((ans = ask(prompt, def)) == NULL)
 			return (NULL);
-		if ((empty_ok && ans[0] == '\0') || answer_valid(key, ans))
+		if (empty_ok && ans[0] == '\0')
 			return (ans);
-		say("'%s': %s", ans, hint);
+		if ((why = answer_why(key, ans)) == NULL)
+			return (ans);
+		if (ans[0] == '\0')
+			say("Type an answer.");
+		else
+			say("'%s': %s.", ans, why);
 		free(ans);
 	}
 }
@@ -641,12 +785,11 @@ ask_user(const char *prompt)
 	char	*u;
 
 	for (;;) {
-		if ((u = ask_valid(prompt, NULL, "user", 0,
-		    "reserved, or not [a-z][a-z0-9_-]")) == NULL)
+		if ((u = ask_valid(prompt, NULL, "user", 0)) == NULL)
 			return (NULL);
 		if (!user_taken(u))
 			break;
-		say("'%s': taken", u);
+		say("'%s': taken.", u);
 		free(u);
 	}
 	if ((taken[ntaken++] = strdup(u)) == NULL)
@@ -689,16 +832,16 @@ ask_world_name(const char *prompt, const char *def, int vm, char **namep)
 	if (def != NULL && name_taken(def))
 		def = NULL;
 	for (;;) {
-		if ((name = ask(prompt, def)) == NULL)
+		if ((name = ask_valid(prompt, def, "world_session", vm)) ==
+		    NULL)
 			return (-1);
 		if (vm && name[0] == '\0') {
 			free(name);
 			return (0);
 		}
-		if (answer_valid_world_name(name) && !name_taken(name))
+		if (!name_taken(name))
 			break;
-		say("'%s': taken, host, or not [a-z][a-z0-9-] up to 16",
-		    name);
+		say("'%s': taken.", name);
 		free(name);
 	}
 	if (vm)
@@ -730,7 +873,7 @@ ask_sets(const char *def, const char *key)
 			errx(1, "package sets: past prompt");
 		off += (size_t)w - 1;	/* the ")" is the next one's */
 	}
-	return (ask_valid(p, def, key, 0, "unknown or repeated set"));
+	return (ask_valid(p, def, key, 0));
 }
 
 static int	repo_has(const char *, const char *, const char *, char *,
@@ -749,7 +892,8 @@ static int
 ask_pkgs(const char *pdef, const char *fetch, const char *query,
     const char *repo, char **pk, char **apps)
 {
-	char	*a, *next, *bad, arch[64];
+	const char	*why;
+	char		*a, *next, *bad, arch[64];
 
 	*apps = NULL;
 	if ((*pk = ask_sets(pdef, "world_packages")) == NULL)
@@ -773,7 +917,7 @@ ask_pkgs(const char *pdef, const char *fetch, const char *query,
 			if (asprintf(&next, "%s,%s", *pk, a) < 0)
 				err(1, "asprintf");
 			if (!answer_valid("world_packages", next))
-				say("'%s': a set given", a);
+				say("'%s': a set given already.", a);
 			else {
 				free(*pk);
 				*pk = next;
@@ -782,17 +926,17 @@ ask_pkgs(const char *pdef, const char *fetch, const char *query,
 		} else if (asprintf(&next, "%s%s%s", *apps, (*apps)[0] !=
 		    '\0' ? "," : "", a) < 0)
 			err(1, "asprintf");
-		else if (strchr(a, ',') != NULL || !answer_valid("world_apps",
-		    next))
-			say("'%s': given, past 32, or not letters, digits, "
-			    "._+-", a);
+		else if (strchr(a, ',') != NULL)
+			say("'%s': one package a line.", a);
+		else if ((why = answer_why("world_apps", next)) != NULL)
+			say("'%s': %s.", a, why);
 		else if (!repo_has(fetch, query, repo, arch, sizeof(arch), a,
 		    &bad)) {
 			/* No name asked: the index itself was not read. */
 			if (bad == NULL)
-				say("%s/%s: unreadable", repo, arch);
+				say("%s/%s: unreadable.", repo, arch);
 			else
-				say("'%s': not in %s", bad, repo);
+				say("'%s': not in %s.", bad, repo);
 		} else {
 			free(*apps);
 			*apps = next;
@@ -896,12 +1040,14 @@ ask_sessions(FILE *f, const char *world, int share, const char *pdef,
 			break;
 		for (v = NULL; v == NULL || (answer_ws(v) & used) != 0 ||
 		    (answer_ws(v) | used) == (1U << INSTALL_WS_MAX) - 1;) {
-			if (v != NULL)
-				say("'%s': taken, or none left for %s", v,
+			if (v != NULL && (answer_ws(v) & used) != 0)
+				say("'%s': taken.", v);
+			else if (v != NULL)
+				say("'%s': leaves no workspace for %s.", v,
 				    world != NULL ? world : "host");
 			free(v);
 			if ((v = ask_valid("Workspaces? (e.g. 3-5 or 4,6)",
-			    NULL, "session_ws", 0, "not 1-10, each once")) == NULL)
+			    NULL, "session_ws", 0)) == NULL)
 				goto out;
 		}
 		used |= answer_ws(v);
@@ -1339,15 +1485,15 @@ ask_backup(FILE *f, const char *sysroot, const char *devroot,
 		if (m < n && offer[m])
 			break;
 		if (m == n)
-			say("'%s': not %s", s, list);
+			say("'%s' is not an answer. Type %s.", s, list);
 		else if (devs[m].media)
-			say("'%s': the install stick", s);
+			say("'%s': the install stick.", s);
 		else if (strcmp(disk + 5, devs[m].name) == 0)
-			say("'%s': install disk", s);
+			say("'%s': the install disk.", s);
 		else if (strcmp(devs[m].bus, "usb") != 0)
-			say("'%s': not USB", s);
+			say("'%s': not USB.", s);
 		else
-			say("'%s': no by-id name", s);
+			say("'%s': no by-id name.", s);
 		free(s);
 	}
 	fprintf(f, "backup_disk    = %s\n", byid[m]);
@@ -1428,8 +1574,7 @@ ask_advanced(FILE *f, int dom0, const char *fetch, int *advp)
 		if (!dom0) {
 			s = wizard(ask_valid("Serial console? (e.g. "
 			    "ttyS0,115200, empty for none)", NULL,
-			    "serial_console", 1,
-			    "not tty<name>[,speed], or VT"));
+			    "serial_console", 1));
 			if (s[0] != '\0')
 				fprintf(f, "serial_console = %s\n", s);
 			free(s);
@@ -1446,7 +1591,7 @@ ask_advanced(FILE *f, int dom0, const char *fetch, int *advp)
 		 * a smaller swap; none asks no fill.
 		 */
 		s = wizard(ask_valid("Swap size? (auto, none, 8G or 4096M)",
-		    "auto", "swap", 0, "not auto, none, <n>M or <n>G"));
+		    "auto", "swap", 0));
 		fprintf(f, "swap           = %s\n", s);
 		/* none: nothing to fill. */
 		fill = strcmp(s, "none") != 0;
@@ -1479,12 +1624,11 @@ ask_advanced(FILE *f, int dom0, const char *fetch, int *advp)
 		/* Asked again until it holds the packages: never at the end. */
 		for (;;) {
 			s = wizard(ask_valid("Package repository?",
-			    INSTALL_REPO_DEFAULT, "repo", 0,
-			    "not https URL or absolute path"));
+			    INSTALL_REPO_DEFAULT, "repo", 0));
 			if (repo_has(fetch, NULL, s, arch, sizeof(arch),
 			    NULL, &bad))
 				break;
-			say("'%s': no %s", s, arch);
+			say("'%s': has no %s.", s, arch);
 			free(s);
 		}
 		fprintf(f, "repo           = %s\n", s);
@@ -1665,18 +1809,18 @@ cmd_plan(int argc, char **argv)
 	} else
 		for (;;) {
 			kbd = wizard(ask_valid("Keyboard layout?", "us",
-			    "keyboard", 0, "unknown layout"));
+			    "keyboard", 0));
 			if (answer_console(kbd) != NULL && (!dom0 ||
 			    (rel != NULL && (kp = appliance_keymap_path(rel,
 			    kbd)) != NULL)))
 				break;
-			say("'%s': unknown layout", kbd);
+			say("'%s': unknown layout.", kbd);
 			free(kbd);
 		}
 	free(kp);
 	disk = ask_disk(sysroot, devroot);
 	host = wizard(ask_valid("System hostname?", "scrotwmos", "hostname",
-	    0, "not letters, digits, dots, hyphens"));
+	    0));
 	if (dom0) {
 		if ((tz = strdup("UTC")) == NULL)
 			err(1, "strdup");
@@ -1687,7 +1831,7 @@ cmd_plan(int argc, char **argv)
 				wizard_end();
 			if (answer_valid("timezone", tz))
 				break;
-			say("'%s': unknown timezone", tz);
+			say("'%s': unknown timezone.", tz);
 			suggest_timezones(tz);
 			free(tz);
 		}

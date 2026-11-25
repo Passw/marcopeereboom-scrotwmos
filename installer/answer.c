@@ -79,26 +79,67 @@ v_keyboard(const char *s)
 }
 
 /*
+ * The words of a refusal that holds a number or a name, made for the
+ * caller that says them next: good until the next refusal is made.
+ */
+static char	why_buf[128];
+
+/*
+ * Why s is no name of at most max bytes of ok, its first one of first:
+ * the one cause, in words for whoever typed it (badfirst, badset), or
+ * NULL when it is one.
+ */
+static const char *
+name_why(const char *s, const char *first, const char *badfirst,
+    const char *ok, const char *badset, size_t max)
+{
+	if (*s == '\0')
+		return ("empty");
+	if (strchr(first, (unsigned char)s[0]) == NULL)
+		return (badfirst);
+	if (s[strspn(s, ok)] != '\0')
+		return (badset);
+	if (strlen(s) > max) {
+		(void)snprintf(why_buf, sizeof(why_buf), "longer than %zu "
+		    "characters", max);
+		return (why_buf);
+	}
+	return (NULL);
+}
+
+/*
  * A login name: a lowercase letter, then the usual set.  Not root, not
  * nobody, and never a leading _ -- the system accounts' mark (the dom0
  * compositor is _swm): an install never makes or names one.
  */
+static const char *
+user_why(const char *s)
+{
+	if (strcmp(s, "root") == 0 || strcmp(s, "nobody") == 0)
+		return ("a system name");
+	return (name_why(s, LOWER, "must start with a lowercase letter",
+	    LOWER DIGIT "_-", "lowercase letters, digits, _ and - only", 32));
+}
+
 static int
 v_user(const char *s)
 {
-	if (strchr(LOWER, (unsigned char)s[0]) == NULL ||
-	    strcmp(s, "root") == 0 || strcmp(s, "nobody") == 0)
-		return (-1);
-	return (charset(s, LOWER DIGIT "_-", 32));
+	return (user_why(s) == NULL ? 0 : -1);
 }
 
 /* A hostname label set: alnum, dot, hyphen; must start alnum. */
+static const char *
+hostname_why(const char *s)
+{
+	return (name_why(s, LOWER UPPER DIGIT, "must start with a letter or "
+	    "a digit", LOWER UPPER DIGIT ".-", "letters, digits, dots and "
+	    "hyphens only", 63));
+}
+
 static int
 v_hostname(const char *s)
 {
-	if (strchr(LOWER UPPER DIGIT, (unsigned char)s[0]) == NULL)
-		return (-1);
-	return (charset(s, LOWER UPPER DIGIT ".-", 63));
+	return (hostname_why(s) == NULL ? 0 : -1);
 }
 
 /*
@@ -328,26 +369,40 @@ list_split(char *buf, char **out, size_t max)
 }
 
 /*
- * A comma list of at most max items, each passing item(), none twice.
+ * Why s is no comma list of at most max items, each one item takes (its
+ * why NULL), none twice: the one cause, or NULL when it is one.
  */
-static int
-v_list(const char *s, size_t max, int (*item)(const char *))
+static const char *
+list_why(const char *s, size_t max, const char *(*item)(const char *))
 {
-	char	 buf[2048], *it[LIST_MAX];
-	int	 n, i, j;
+	char		 buf[2048], *it[LIST_MAX];
+	const char	*w;
+	size_t		 k;
+	int		 n, i, j;
 
-	if (max > LIST_MAX ||
-	    (size_t)snprintf(buf, sizeof(buf), "%s", s) >= sizeof(buf) ||
-	    (n = list_split(buf, it, max)) < 0)
-		return (-1);
-	for (i = 0; i < n; i++) {
-		if (item(it[i]) != 0)
-			return (-1);
-		for (j = 0; j < i; j++)
-			if (strcmp(it[i], it[j]) == 0)
-				return (-1);
+	for (k = 1, w = s; (w = strchr(w, ',')) != NULL; w++)
+		k++;
+	if (k > max) {
+		(void)snprintf(why_buf, sizeof(why_buf), "more than %zu given",
+		    max);
+		return (why_buf);
 	}
-	return (0);
+	if (max > LIST_MAX ||
+	    (size_t)snprintf(buf, sizeof(buf), "%s", s) >= sizeof(buf))
+		return ("too long");
+	if ((n = list_split(buf, it, max)) < 0)
+		return (s[0] == '\0' ? "empty" : "an empty item");
+	for (i = 0; i < n; i++) {
+		if ((w = item(it[i])) != NULL)
+			return (w);
+		for (j = 0; j < i; j++)
+			if (strcmp(it[i], it[j]) == 0) {
+				(void)snprintf(why_buf, sizeof(why_buf),
+				    "%s given twice", it[i]);
+				return (why_buf);
+			}
+	}
+	return (NULL);
 }
 
 /* network: "dhcp" or "static". */
@@ -383,6 +438,12 @@ v_host(const char *s)
 	uint32_t	h;
 
 	return (ipv4_parse(s, &h) == 0 && unicast(h) ? 0 : -1);
+}
+
+static const char *
+host_why(const char *s)
+{
+	return (v_host(s) == 0 ? NULL : "not a host's address");
 }
 
 /*
@@ -424,18 +485,24 @@ v_cidr(const char *s)
 static int
 v_dns(const char *s)
 {
-	return (v_list(s, 3, v_host));
+	return (list_why(s, 3, host_why) == NULL ? 0 : -1);
 }
 
 /* A world's name: its images are named for it, so a short, plain word. */
+static const char *
+world_name_why(const char *s)
+{
+	/* Nor the share's group's name, which a session's would shadow. */
+	if (strcmp(s, "host") == 0 || strcmp(s, SESSION_SHARE_GROUP) == 0)
+		return ("reserved");
+	return (name_why(s, LOWER, "must start with a lowercase letter",
+	    LOWER DIGIT "-", "lowercase letters, digits and - only", 16));
+}
+
 static int
 v_world_name(const char *s)
 {
-	/* Nor the share's group's name, which a session's would shadow. */
-	if (strchr(LOWER, (unsigned char)s[0]) == NULL ||
-	    strcmp(s, "host") == 0 || strcmp(s, SESSION_SHARE_GROUP) == 0)
-		return (-1);
-	return (charset(s, LOWER DIGIT "-", 16));
+	return (world_name_why(s) == NULL ? 0 : -1);
 }
 
 /* A world's kind. */
@@ -450,7 +517,7 @@ v_kind(const char *s)
 static int
 v_users(const char *s)
 {
-	return (v_list(s, 2, v_user));
+	return (list_why(s, 2, user_why) == NULL ? 0 : -1);
 }
 
 /* A world's isolation. */
@@ -519,22 +586,30 @@ const char *const	answer_essentials[] = {
 	NULL
 };
 
-static int
-v_pkgset(const char *s)
+static const char *
+pkgset_why(const char *s)
 {
 	size_t	i;
 
 	for (i = 0; i < sizeof(pkgsets) / sizeof(pkgsets[0]); i++)
 		if (strcmp(s, pkgsets[i].name) == 0)
-			return (0);
-	return (-1);
+			return (NULL);
+	(void)snprintf(why_buf, sizeof(why_buf), "no set named %s", s);
+	return (why_buf);
 }
 
 /* Package sets: a comma list of set names, each once. */
+static const char *
+pkgsets_why(const char *s)
+{
+	return (list_why(s, sizeof(pkgsets) / sizeof(pkgsets[0]),
+	    pkgset_why));
+}
+
 static int
 v_pkgsets(const char *s)
 {
-	return (v_list(s, sizeof(pkgsets) / sizeof(pkgsets[0]), v_pkgset));
+	return (pkgsets_why(s) == NULL ? 0 : -1);
 }
 
 /*
@@ -652,32 +727,67 @@ v_menu(const char *s)
 	return (-1);
 }
 
-unsigned int
-answer_ws(const char *s)
+/*
+ * The workspaces s names, a mask; 0 when it names none, *why the one
+ * cause.
+ */
+static unsigned int
+ws_parse(const char *s, const char **why)
 {
 	char		 buf[64], *it[INSTALL_WS_MAX], *ep;
 	unsigned long	 lo, hi;
 	unsigned int	 m = 0, b = 0;
 	int		 n, i;
 
+	*why = "not like 3-5 or 4,6";
 	if ((size_t)snprintf(buf, sizeof(buf), "%s", s) >= sizeof(buf) ||
 	    (n = list_split(buf, it, INSTALL_WS_MAX)) < 0)
 		return (0);
 	for (i = 0; i < n; i++, m |= b) {
 		lo = strtoul(it[i], &ep, 10);
 		hi = *ep == '-' ? strtoul(ep + 1, &ep, 10) : lo;
-		if (charset(it[i], DIGIT "-", 5) != 0 || *ep != '\0' ||
-		    lo < 1 || hi < lo || hi > INSTALL_WS_MAX ||
-		    (m & (b = (2U << (hi - 1)) - (1U << (lo - 1)))) != 0)
+		if (charset(it[i], DIGIT "-", 5) != 0 || *ep != '\0')
 			return (0);
+		if (lo < 1 || hi > INSTALL_WS_MAX) {
+			(void)snprintf(why_buf, sizeof(why_buf), "workspaces "
+			    "are 1 to %d", INSTALL_WS_MAX);
+			*why = why_buf;
+			return (0);
+		}
+		if (hi < lo) {
+			*why = "a range goes from low to high";
+			return (0);
+		}
+		if ((m & (b = (2U << (hi - 1)) - (1U << (lo - 1)))) != 0) {
+			*why = "a workspace given twice";
+			return (0);
+		}
 	}
+	*why = NULL;
 	return (m);
+}
+
+unsigned int
+answer_ws(const char *s)
+{
+	const char	*why;
+
+	return (ws_parse(s, &why));
+}
+
+static const char *
+ws_why(const char *s)
+{
+	const char	*why;
+
+	(void)ws_parse(s, &why);
+	return (why);
 }
 
 static int
 v_ws(const char *s)
 {
-	return (answer_ws(s) != 0 ? 0 : -1);
+	return (ws_why(s) == NULL ? 0 : -1);
 }
 
 const char *
@@ -700,21 +810,27 @@ answer_pkgset_packages(const char *name)
 
 /*
  * A Void package name, xbps's rule: letters, digits and ._+-, starting
- * with a letter or digit; 32 of them fit v_list's buffer.
+ * with a letter or digit; 32 of them fit list_why's buffer.
  */
-static int
-v_pkgname(const char *s)
+static const char *
+pkgname_why(const char *s)
 {
-	if (strchr(LOWER UPPER DIGIT, (unsigned char)s[0]) == NULL)
-		return (-1);
-	return (charset(s, LOWER UPPER DIGIT "._+-", 63));
+	return (name_why(s, LOWER UPPER DIGIT, "must start with a letter or "
+	    "a digit", LOWER UPPER DIGIT "._+-", "letters, digits and . _ + - "
+	    "only", 63));
 }
 
 /* A world's own packages: none (empty), or a comma list, each once. */
+static const char *
+apps_why(const char *s)
+{
+	return (s[0] == '\0' ? NULL : list_why(s, LIST_MAX, pkgname_why));
+}
+
 static int
 v_apps(const char *s)
 {
-	return (s[0] == '\0' ? 0 : v_list(s, LIST_MAX, v_pkgname));
+	return (apps_why(s) == NULL ? 0 : -1);
 }
 
 int
@@ -850,6 +966,9 @@ static const struct {
 	{ "swap", "not auto, none, or 1-6 digits and M or G, at least "
 	    INSTALL_SWAP_MIN_MIB_S "M" },
 	{ "backup_disk", "not " INSTALL_DISK_BYID "<name>" },
+	{ "keyboard", "unknown layout" },
+	{ "repo", "not a URL or a path from /" },
+	{ "serial_console", "not a serial port such as ttyS0,115200" },
 };
 
 static const char *
@@ -927,6 +1046,51 @@ field_in(const struct field *tab, size_t n, const char *name)
 	return (NULL);
 }
 
+/* The field of name, in whichever table has it; NULL none does. */
+static const struct field *
+field_any(const char *name)
+{
+	const struct field	*f;
+
+	if ((f = field_in(fields, NFIELDS, name)) == NULL &&
+	    (f = field_in(world_fields, NWORLD_FIELDS, name)) == NULL &&
+	    (f = field_in(session_fields, NSESSION_FIELDS, name)) == NULL)
+		f = field_in(byol_session_fields, NBYOL_SESSION_FIELDS, name);
+	return (f);
+}
+
+/* The validators that say why they refuse, and how. */
+static const struct {
+	validate_fn	  v;
+	const char	*(*why)(const char *);
+} whys[] = {
+	{ v_user, user_why }, { v_hostname, hostname_why },
+	{ v_world_name, world_name_why }, { v_pkgsets, pkgsets_why },
+	{ v_apps, apps_why }, { v_ws, ws_why },
+};
+
+/* Why f refuses value: the one cause, or NULL when it takes it. */
+static const char *
+field_why(const struct field *f, const char *value)
+{
+	size_t	i;
+
+	for (i = 0; i < sizeof(whys) / sizeof(whys[0]); i++)
+		if (whys[i].v == f->validate)
+			return (whys[i].why(value));
+	return (f->validate(value) == 0 ? NULL : field_hint(f->name));
+}
+
+const char *
+answer_why(const char *key, const char *value)
+{
+	const struct field	*f;
+
+	if ((f = field_any(key)) == NULL)
+		return ("unknown key");
+	return (field_why(f, value));
+}
+
 static char **
 field_slot(void *base, const struct field *f)
 {
@@ -962,11 +1126,7 @@ answer_valid(const char *key, const char *value)
 		return (v_nicids(value) == 0);
 	if (strcmp(key, "rom_approve") == 0)
 		return (v_sha256(value) == 0);
-	if ((f = field_in(fields, NFIELDS, key)) == NULL &&
-	    (f = field_in(world_fields, NWORLD_FIELDS, key)) == NULL &&
-	    (f = field_in(session_fields, NSESSION_FIELDS, key)) == NULL &&
-	    (f = field_in(byol_session_fields, NBYOL_SESSION_FIELDS,
-	    key)) == NULL)
+	if ((f = field_any(key)) == NULL)
 		return (0);
 	return (f->validate(value) == 0);
 }
@@ -996,11 +1156,7 @@ answer_known(const char *name, void *arg, char **emsg)
 			*emsg = NULL;
 		return (-1);
 	}
-	if (field_in(fields, NFIELDS, name) == NULL &&
-	    field_in(world_fields, NWORLD_FIELDS, name) == NULL &&
-	    field_in(session_fields, NSESSION_FIELDS, name) == NULL &&
-	    field_in(byol_session_fields, NBYOL_SESSION_FIELDS,
-	    name) == NULL && strcmp(name, "nic_allow") != 0 &&
+	if (field_any(name) == NULL && strcmp(name, "nic_allow") != 0 &&
 	    strcmp(name, "rom_approve") != 0) {
 		if (asprintf(emsg, "unknown key: %s", name) == -1)
 			*emsg = NULL;
@@ -1125,7 +1281,7 @@ answer_apply(const char *name, const char *selector, enum conf_asop op,
 	if (f->validate(value) != 0) {
 		int	r;
 
-		r = asprintf(emsg, "%s: %s", name, field_hint(f->name));
+		r = asprintf(emsg, "%s: %s", name, field_why(f, value));
 		if (r == -1)
 			*emsg = NULL;
 		return (-1);

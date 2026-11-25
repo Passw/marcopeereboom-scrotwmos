@@ -821,10 +821,10 @@ esp_pick(const char *sysroot, const char *devroot, const char *disk,
     char *dev, size_t cap)
 {
 	struct blockdev	 devs[INSTALL_DISKS_MAX];
-	char		*line = NULL, *a;
+	char		*line = NULL, *a, typed[256];
 	const char	*k;
 	int		 n, i, e[INSTALL_DISKS_MAX], ne = 0, pick = -1, d;
-	size_t		 len, dl = strlen(devroot);
+	size_t		 len, dl = strlen(devroot), toff = 0;
 
 	n = block_scan(sysroot, devroot, devs, INSTALL_DISKS_MAX);
 	for (i = 0; i < n; i++) {
@@ -861,6 +861,12 @@ esp_pick(const char *sysroot, const char *devroot, const char *disk,
 			    (double)b->size / (1024.0 * 1024.0 * 1024.0),
 			    b->bus[0] != '\0' ? b->bus : "-",
 			    b->model[0] != '\0' ? b->model : "-", k);
+			/* What is typed, "sda1 or sdb1", cut short past it. */
+			len = (size_t)snprintf(typed + toff, sizeof(typed) -
+			    toff, "%s%s", i == 0 ? "" : i + 1 < ne ? ", " :
+			    " or ", b->esp);
+			if (len < sizeof(typed) - toff)
+				toff += len;
 		}
 		if (d < 0)
 			d = e[0];
@@ -883,7 +889,8 @@ esp_pick(const char *sysroot, const char *devroot, const char *disk,
 				if (strcmp(a, devs[e[i]].esp) == 0)
 					pick = e[i];
 			if (pick < 0)
-				fprintf(out, "'%s': not listed\n", line);
+				fprintf(out, "'%s' is not an answer. "
+				    "Type %s.\n", line, typed);
 		}
 		free(line);
 	}

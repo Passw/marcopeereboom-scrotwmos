@@ -1214,7 +1214,7 @@ appliance_ask_password(const char *user, const char *kbd)
 			explicit_bzero(p1, strlen(p1));
 			free(p1);
 			/* Never the username: a dom0's picks a world. */
-			fprintf(stderr, "Password refused: %s.\n", why);
+			say("Password refused: %s.", why);
 			continue;
 		}
 		(void)snprintf(prompt, sizeof(prompt),
@@ -1231,7 +1231,7 @@ appliance_ask_password(const char *user, const char *kbd)
 			return (p1);
 		explicit_bzero(p1, strlen(p1));
 		free(p1);
-		fprintf(stderr, "Passwords do not match.\n");
+		say("Passwords do not match.");
 	}
 }
 

@@ -1181,7 +1181,7 @@ creds(const char *flag, const char *file, int lo, int hi,
 /*
  * A password asked on the terminal under prompt by asker (ask_keep) until
  * take(pass, arg) takes it (0): into *passp, kept as cred_keep keeps it,
- * its length in *lenp.  A miss (take 1) said, "wrong; asked again", and
+ * its length in *lenp.  A miss (take 1) said, "Wrong; asked again.", and
  * asked again, no limit.  0; INSTALL_EXIT_UNWRITTEN, the prompt gave
  * nothing (Ctrl-C, Ctrl-D); or -1, take failed (said).
  */
@@ -1205,7 +1205,7 @@ upgrade_pass_until(char *(*asker)(const char *), const char *prompt,
 		*lenp = 0;
 		if (r != 1)
 			return (-1);
-		warnx("wrong; asked again");
+		say("Wrong; asked again.");
 	}
 }
 
@@ -1699,16 +1699,8 @@ run_exit(int r)
 static char *
 repo_ask(void)
 {
-	char	*asked;
-
-	while ((asked = ask_line("Package repository?",
-	    INSTALL_REPO_DEFAULT)) != NULL) {
-		if (answer_valid("repo", asked))
-			return (asked);
-		warnx("'%s': not https URL or absolute path", asked);
-		free(asked);
-	}
-	return (NULL);
+	return (ask_valid("Package repository?", INSTALL_REPO_DEFAULT, "repo",
+	    0));
 }
 
 static int	byol_roots(const char *, const char *, const char *);
@@ -4309,30 +4301,29 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 		return (1);
 	}
 	for (;;) {
-		if ((nm = ask_line("Session name?", NULL)) == NULL)
+		if ((nm = ask_valid("Session name?", NULL, "world_session",
+		    0)) == NULL)
 			goto none;
 		(void)snprintf(probe, sizeof(probe), "session_isolation[%s]",
 		    nm);
-		if (answer_valid("world_session", nm) && strcmp(nm, "host") !=
-		    0 && strlen(nm) < 64 && strstr(conf[UPGRADE_A], probe) ==
-		    NULL)
+		if (strstr(conf[UPGRADE_A], probe) == NULL)
 			break;
-		warnx("'%s': taken, host, or not [a-z0-9]", nm);
+		say("'%s': taken.", nm);
 		free(nm);
 	}
 	if ((iso = ask_choice("Isolation?", isos, "vm")) == NULL)
 		goto none;
 	vm = strcmp(iso, "vm") == 0;
 	for (;;) {
-		if ((ws = ask_line("Workspaces? (e.g. 3-5 or 4,6)", NULL)) ==
-		    NULL)
+		if ((ws = ask_valid("Workspaces? (e.g. 3-5 or 4,6)", NULL,
+		    "session_ws", 0)) == NULL)
 			goto none;
 		mask = answer_ws(ws);
-		if (mask != 0 && (mask & used) == 0 && (mask | used) !=
+		if ((mask & used) == 0 && (mask | used) !=
 		    (1U << INSTALL_WS_MAX) - 1)
 			break;
-		warnx("'%s': not 1-%d, taken, or none left", ws,
-		    INSTALL_WS_MAX);
+		say("'%s': %s.", ws, (mask & used) != 0 ? "taken" :
+		    "leaves no workspace for the world");
 		free(ws);
 	}
 	for (j = 0; (m = world_menu(j)) != NULL; j++) {
@@ -4556,7 +4547,7 @@ session_on(int espfd, void *arg)
 		name[n] = "add";
 		name[n + 1] = "done";
 		name[n + 2] = NULL;
-		if ((pick = ask_choice("Session to change, or add?", name,
+		if ((pick = ask_name("Session to change, or add?", name,
 		    "done")) == NULL) {
 			rc = INSTALL_EXIT_UNWRITTEN;
 			goto out;
@@ -7788,8 +7779,8 @@ byol_session_bad(const char *conf, const char *name, unsigned int ws)
 	int		 n;
 
 	if (name != NULL) {
-		if (!answer_valid_world_name(name))
-			return ("host, or not [a-z][a-z0-9-] up to 16");
+		if ((l = answer_why("world_session", name)) != NULL)
+			return (l);
 		(void)snprintf(probe, sizeof(probe), "session_isolation[%s]",
 		    name);
 		for (i = 0; byol_words[i] != NULL; i++)
@@ -7808,7 +7799,7 @@ byol_session_bad(const char *conf, const char *name, unsigned int ws)
 		if ((ws & used) != 0)
 			return ("taken");
 		if ((ws | used) == (1U << INSTALL_WS_MAX) - 1)
-			return ("none left for host");
+			return ("leaves no workspace for host");
 		return (NULL);
 	}
 	(void)uid_top(conf, &n);
@@ -8124,7 +8115,8 @@ byol_add(struct byol_sess *b)
 	if (byol_no_own(b))
 		return (1);
 	for (;;) {
-		if ((nm = ask_line("Session name?", NULL)) == NULL)
+		if ((nm = ask_valid("Session name?", NULL, "world_session",
+		    0)) == NULL)
 			goto none;
 		/* A root, disk or home a removed one kept: not built over. */
 		if ((why = byol_session_bad(b->conf, nm, 0)) == NULL &&
@@ -8132,22 +8124,21 @@ byol_add(struct byol_sess *b)
 		    NULL)
 			break;
 		if (why == at + strlen(b->root))
-			warnx("'%s': %s kept; remove it first", nm, why);
+			say("'%s': %s kept; remove it first.", nm, why);
 		else
-			warnx("'%s': %s", nm, why);
+			say("'%s': %s.", nm, why);
 		free(nm);
 	}
 	if ((iso = ask_choice("Isolation?", isos, "container")) == NULL)
 		goto none;
 	for (;;) {
-		if ((ws = ask_line("Workspaces? (e.g. 3-5 or 4,6)", NULL)) ==
-		    NULL)
+		if ((ws = ask_valid("Workspaces? (e.g. 3-5 or 4,6)", NULL,
+		    "session_ws", 0)) == NULL)
 			goto none;
-		why = answer_ws(ws) == 0 ? "not 1-10, each once" :
-		    byol_session_bad(b->conf, NULL, answer_ws(ws));
-		if (why == NULL)
+		if ((why = byol_session_bad(b->conf, NULL, answer_ws(ws))) ==
+		    NULL)
 			break;
-		warnx("'%s': %s", ws, why);
+		say("'%s': %s.", ws, why);
 		free(ws);
 	}
 	for (i = 0; (m = world_menu(i)) != NULL; i++)
@@ -8425,7 +8416,7 @@ byol_edit(struct byol_sess *b, int mode)
 		name[n] = "add";
 		name[n + 1] = "done";
 		name[n + 2] = NULL;
-		if ((pick = ask_choice("Which session?", name, "done")) ==
+		if ((pick = ask_name("Which session?", name, "done")) ==
 		    NULL) {
 			r = INSTALL_EXIT_UNWRITTEN;
 			break;

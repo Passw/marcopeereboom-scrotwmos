@@ -199,7 +199,7 @@ ask_passphrase(const char *user, const char *hash, const char *kbd)
 			return (NULL);
 		if (pass_is_hash(p, hash))
 			return (p);
-		fprintf(stderr, "Not the password the answers hold.\n");
+		say("Not the password the answers hold.");
 		explicit_bzero(p, strlen(p));
 		free(p);
 	}
@@ -836,8 +836,7 @@ cmd_install(int argc, char **argv)
 				goto out;
 			}
 			if ((ans.user = ask_valid("Login username?", "swm",
-			    "user", 0, "reserved, or not [a-z][a-z0-9_-]")) ==
-			    NULL)
+			    "user", 0)) == NULL)
 				goto out;
 		}
 		/* None handed in: asked at the terminal (the media's). */
