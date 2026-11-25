@@ -275,6 +275,13 @@ if [ "${2:-}" = inner ]; then
 		waitfor "$W/vmnat.out" 10 "/$1/ && ++c == $2 { f = 1; exit }
 		    END { exit !f }"
 	}
+	# hup: vmnat's lay again, its "laid" line, the pins in force, the
+	# next one.
+	hup() {
+		_c=$(grep -c '^vmnat: laid$' "$W/vmnat.out")
+		kill -HUP "$V"
+		nth '^vmnat: laid$' $((_c + 1))
+	}
 
 	# The host's resolv.conf the test's, on an overlay of /etc: its
 	# resolver O's dns_serve on 192.0.2.2.  None of the host's touched.
@@ -577,8 +584,7 @@ if [ "${2:-}" = inner ]; then
 	echo "PORT=$?" >> "$W/res"
 	grep -qx '  - tcp:8080:80' /var/lib/scrotwmos/vm/g.yaml &&
 	    echo "PORTYAML=yes" >> "$W/res"
-	kill -HUP "$V"
-	said FWD_SAID 'nth "vmnat: 1 forward$" 1'
+	hup && said FWD_SAID 'nth "vmnat: 1 forward$" 1'
 	at "$G" "$B/bulk_serve" 0.0.0.0 80 5 120 > "$W/bulk.out" 2>&1 &
 	PIDS="$PIDS $!"
 	echo "FWDLAN='$(fwd_probe "$O")'" >> "$W/res"
@@ -640,16 +646,14 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" vm port g add udp:5353:53 > "$W/portudp.out" 2>&1
 	echo "PORTUDP=$?" >> "$W/res"
 	_l=$(wc -l < "$W/vmnat.out")
-	kill -HUP "$V"
-	said UDP_SAID 'nth "vmnat: 2 forwards$" 1'
+	hup && said UDP_SAID 'nth "vmnat: 2 forwards$" 1'
 	said FWD_ADD_CT "waitfor '$W/vmnat.out' 10 'NR > $_l &&
 	    /flows? of the forwards flushed/ { f = 1; exit } END { exit !f }'"
 	hostq
 	grep -q 'DNS-OK' "$W/udp.out" && echo "UDPFWD=yes" >> "$W/res"
 	echo "UDPQ=$(grep -c ' type 1$' "$W/dnsg.out")" >> "$W/res"
 	"$SWMTOOL" vm port g rm udp:5353:53 > /dev/null 2>&1
-	kill -HUP "$V"
-	said UDP_RM_SAID 'nth "vmnat: 1 forward$" 2'
+	hup && said UDP_RM_SAID 'nth "vmnat: 1 forward$" 2'
 
 	# healed: the watch stopped, the table swm-nat gone (nat_ensure -d,
 	# a flush with no nft); then the watch on again: it lays the rules
@@ -706,8 +710,7 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" vm port g rm tcp:8080:80 > "$W/portrm.out" 2>&1
 	echo "PORTRM=$?" >> "$W/res"
 	_l=$(wc -l < "$W/vmnat.out")
-	kill -HUP "$V"
-	said FWD_RM_SAID 'nth "vmnat: 0 forwards$" 2'
+	hup && said FWD_RM_SAID 'nth "vmnat: 0 forwards$" 2'
 	said FWD_RM_CT "waitfor '$W/vmnat.out' 10 'NR > $_l &&
 	    /flows? of the forwards flushed/ { f = 1; exit } END { exit !f }'"
 	echo "FWD_RM='$(at "$O" "$B/netprobe" n tcp 192.0.2.1 8080 2>&1)'" \
@@ -724,8 +727,7 @@ if [ "${2:-}" = inner ]; then
 	    ip link set swmc0a0b0c0 up || setup_no
 	"$SWMTOOL" ct port c add tcp:8080:80 > "$W/ctport.out" 2>&1
 	echo "CTPORT=$?" >> "$W/res"
-	kill -HUP "$V"
-	said CT_SAID 'nth "vmnat: 1 forward$" 3'
+	hup && said CT_SAID 'nth "vmnat: 1 forward$" 3'
 	echo "CTFWD='$(fwd_probe "$O")'" >> "$W/res"
 	# The container's port sending another guest's (H's) MAC and
 	# address, H off: cut off.
@@ -755,13 +757,11 @@ if [ "${2:-}" = inner ]; then
 	# container's forward laid still; then the container's YAML gone and
 	# the HUP: its forward gone, none kept.
 	printf 'x: [\n' > /var/lib/scrotwmos/vm/b.yaml
-	kill -HUP "$V"
-	said BROKEN_SAID 'nth "vmnat: 1 forward$" 4 &&
+	hup && said BROKEN_SAID 'nth "vmnat: 1 forward$" 4 &&
 	    grep -q "b.yaml: skipped" "$W/vmnat.out"'
 	echo "BROKENFWD='$(fwd_probe "$O")'" >> "$W/res"
 	rm -f /var/lib/scrotwmos/ct/c.yaml
-	kill -HUP "$V"
-	said GONE_SAID 'nth "vmnat: 0 forwards$" 3'
+	hup && said GONE_SAID 'nth "vmnat: 0 forwards$" 3'
 	echo "GONEFWD='$(at "$O" "$B/netprobe" n tcp 192.0.2.1 8080 2>&1)'" \
 	    >> "$W/res"
 
@@ -800,13 +800,6 @@ if [ "${2:-}" = inner ]; then
 	at "$U1" ip link set u1 address 52:54:00:44:55:66 &&
 	    at "$U2" ip link set u2 address 52:54:00:44:55:77 &&
 	    at "$U3" ip link set u3 address 52:54:00:44:55:88 || setup_no
-	# hup: vmnat's lay again, its "laid" line, the pins in force, the
-	# next one.
-	hup() {
-		_c=$(grep -c '^vmnat: laid$' "$W/vmnat.out")
-		kill -HUP "$V"
-		nth '^vmnat: laid$' $((_c + 1))
-	}
 	_pb=$(grep 'guests\{0,1\} pinned' "$W/vmnat.out" | tail -1 |
 	    awk '{ print $2 }')
 	echo "SW_BASE=$_pb" >> "$W/res"
