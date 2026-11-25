@@ -18,7 +18,7 @@
 /*
  * test_media_done -- media-init's done_ask(), the question at INSTALL OK
  * and UPDATE OK on metal: "Exit to (S)hell, (H)alt or (R)eboot?
- * [reboot]", on a pty.  The functions are taken from the script itself,
+ * [r]", on a pty.  The functions are taken from the script itself,
  * not copied; the reboot, the power off and the shell are stand-ins that
  * say which ran.  Each leg types some bytes before the question (as in a
  * long install) and one answer each time line() waits for its line, then
@@ -65,7 +65,7 @@
 #include "tally.h"
 
 #define MEDIA_INIT	"../scripts/appliance/media-init"
-#define PROMPT		"Exit to (S)hell, (H)alt or (R)eboot? [reboot] "
+#define PROMPT		"Exit to (S)hell, (H)alt or (R)eboot? [r] "
 #define PW_PROMPT	"Password? (will not echo) "
 #define WAIT_MS		5000
 #define POLL_NS		5000000L	/* 5 ms */

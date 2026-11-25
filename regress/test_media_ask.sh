@@ -28,6 +28,9 @@
 #             Enter and another name are no; the end of input stops.
 #   keyboard  the layouts said once; a wrong one said, '?' the list again.
 #   shell     the shell asked for says no "Stopped"; a stop does.
+#   console   the serial lines (tell) to /dev/console only when the kernel
+#             brought up a serial console: on a box with none it is the
+#             screen, which has its own words.
 #
 # usage: sh test_media_ask.sh
 
@@ -36,7 +39,7 @@ set -u
 MEDIA_INIT="$(cd "$(dirname "$0")" && pwd)/../scripts/appliance/media-init"
 
 . "$(dirname "$0")/tally.sh"
-PLAN=30
+PLAN=35
 
 [ -r "$MEDIA_INIT" ] || skip "no media-init"
 
@@ -177,4 +180,48 @@ ask '' 'stopped 13'
 ask '' 'stopped 3'
 grep -q "Stopped. Nothing was written." "$W/out" &&
     pass "shell: a stop says so" || fail "stop: $(cat "$W/out")"
+
+# The serial console: the kernel's active consoles, as
+# /sys/class/tty/console/active lists them.  A box with no serial port
+# has the screen's alone, and /dev/console is the screen: the serial
+# lines go nowhere, the screen keeps its own.
+eval "$(sed -n '/^serial_of() {/,/^}/p; /^tell() {/,/^}/p;
+    /^show() {/,/^}/p; /^say() {/,/^}/p' "$MEDIA_INIT")"
+# <active> <want>: what serial_of gives for that list.
+serial() {
+	printf '%s\n' "$1" > "$W/active"
+	[ "$(serial_of "$W/active")" = "$2" ]
+}
+serial tty0 /dev/null && serial "tty0 tty1" /dev/null &&
+    [ "$(serial_of "$W/none")" = /dev/null ] &&
+    pass "console: the screen's alone, or no list: no serial" ||
+    fail "console: a box with no serial port writes to /dev/console"
+serial "tty0 ttyS0" /dev/console && serial "ttyS0 tty0" /dev/console &&
+    serial ttyS0 /dev/console && serial "hvc0 tty0" /dev/console &&
+    pass "console: a serial port up: its lines to /dev/console" ||
+    fail "console: a serial port's lines go nowhere"
+# The NUC: /dev/console is the screen, so SERIAL is the screen's file
+# only when serial_of says so.  Then a done line and its screen words.
+printf 'tty0\n' > "$W/active"
+: > "$W/screen"
+: > "$W/log"
+TTY=$W/screen LOG=$W/log
+SERIAL=$(serial_of "$W/active")
+[ "$SERIAL" = /dev/null ] || SERIAL=$W/screen
+say "done: reboot/shell/shutdown" "Install complete."
+! grep -q "swm-install:\|done: reboot" "$W/screen" &&
+    grep -q "Install complete." "$W/screen" &&
+    grep -qx "done: reboot/shell/shutdown" "$W/log" &&
+    pass "console: no serial port: the screen has its words alone" ||
+    fail "console: the screen: $(cat "$W/screen")"
+SERIAL=$W/serial
+say "done: reboot" "Rebooting."
+grep -qx "swm-install: done: reboot" "$W/serial" &&
+    ! grep -q "swm-install:" "$W/screen" &&
+    pass "console: a serial port: the line there and in the log" ||
+    fail "console: the serial line: $(cat "$W/serial")"
+# Every serial line goes by SERIAL: no other write to /dev/console.
+! grep -n '> */dev/console' "$MEDIA_INIT" &&
+    pass "console: nothing else writes to /dev/console" ||
+    fail "console: a write to /dev/console past SERIAL"
 tally_done

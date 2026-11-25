@@ -63,9 +63,24 @@ NONET=12
 # The task step's answer shell: a shell, nothing written.
 TOSHELL=13
 
+# <active>: where the serial console's lines go: /dev/console when the
+# kernel brought up a console that is not the screen's (its cmdline
+# names tty0, then ttyS0: /dev/console is the last that came up), else
+# nowhere -- on a box with no serial port /dev/console is the screen,
+# which has its own lines (show).  active is the kernel's list of them.
+serial_of() {
+	for _c in $(cat "$1" 2>/dev/null); do
+		case $_c in
+		tty[0-9]*) ;;
+		*) echo /dev/console; return ;;
+		esac
+	done
+	echo /dev/null
+}
+
 # To the serial console (the tests read it) and the log, not the screen.
 tell() {
-	printf 'swm-install: %s\n' "$*" > /dev/console 2>/dev/null
+	printf 'swm-install: %s\n' "$*" > "$SERIAL" 2>/dev/null
 	printf '%s\n' "$*" >> "$LOG" 2>/dev/null
 }
 
@@ -570,7 +585,7 @@ done_ask() {
 	while :; do
 		tell "done: reboot/shell/shutdown"
 		printf '\033[0;32m    %s ' \
-		    "Exit to (S)hell, (H)alt or (R)eboot? [reboot]" > "$TTY" \
+		    "Exit to (S)hell, (H)alt or (R)eboot? [r]" > "$TTY" \
 		    2>/dev/null
 		_d=$(line) || { printf '\n' > "$TTY" 2>/dev/null; sleep 1
 		    continue; }
@@ -743,6 +758,9 @@ fi
 
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
+# The serial console's lines' place, once: each step (step()) is given it.
+SERIAL=$(serial_of /sys/class/tty/console/active)
+export SERIAL
 # The TPM's event log (tpm0/binary_bios_measurements): swmtool update
 # seals a byol's kernels by it.  A kernel without securityfs has none.
 [ -d /sys/kernel/security ] &&
@@ -945,7 +963,7 @@ if [ -n "$PROOF" ] && [ -r "$FW/swmupdate/raw" ]; then
 		"$SWMTOOL" update-root --passwords /run/upw \
 		    ${_repo:+--repo "$_repo"} "$_u" >> "$LOG" 2>&1 ||
 		    { rm -f /run/upw
-		    tail -20 "$LOG" > /dev/console; failed "update $_u"; }
+		    tail -20 "$LOG" > "$SERIAL"; failed "update $_u"; }
 		for _r in "" $_ss; do
 			ess "$_u" "$_r" "after update-root"
 		done
@@ -954,7 +972,7 @@ if [ -n "$PROOF" ] && [ -r "$FW/swmupdate/raw" ]; then
 		"$SWMTOOL" update-boot --passwords /run/upw \
 		    > /run/upb 2>&1 ||
 		    { rm -f /run/upw; cat /run/upb >> "$LOG"
-		    tail -20 "$LOG" > /dev/console; failed "update-boot $_u"; }
+		    tail -20 "$LOG" > "$SERIAL"; failed "update-boot $_u"; }
 		cat /run/upb >> "$LOG"
 		# Each boot's "Boot release <new> (was <old>)", "; " apart.
 		_s=$(sed -n 's/^\(\(Fallback\|Boot\) release .*\)\.$/\1/p' \
@@ -996,7 +1014,7 @@ if [ -n "$PROOF" ]; then
 	    /run/plan >> "$LOG" 2>&1
 	_rc=$?
 	if [ "$_rc" -ne 0 ]; then
-		tail -20 "$LOG" > /dev/console
+		tail -20 "$LOG" > "$SERIAL"
 		failed "swmtool install exited $_rc"
 	fi
 	say "INSTALL OK" "Install complete."
