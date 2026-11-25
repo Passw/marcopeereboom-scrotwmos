@@ -42,8 +42,10 @@
 # vmfull0, a netdev of no device, qemu's nic of no model) kept as qemu
 # words, its id off the tool's n<i>, said; an empty romfile= a line; a
 # YAML of nine NICs said and left; a VM's YAML a symbolic link said and
-# left, nothing through it; no temporary file left.  A second run: the
-# same files, only the left and the kept said.  A box with no
+# left, nothing through it; no temporary file left.  A box from before
+# version: each VM's YAML so made given version 1, said; one of version
+# 1 this tool's, left as it is, unsaid; one of version 2 said and left.
+# A second run: the same files, only the left said.  A box with no
 # bridge.conf: none made.
 
 set -u
@@ -52,7 +54,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="$ROOT/build/installer/swmtool"
 
 . "$ROOT/regress/tally.sh"
-PLAN=20
+PLAN=21
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 
@@ -145,7 +147,12 @@ ln -s "$W/ln.yaml" "$R/$VM/ln.yaml"
 printf '10.83.87.5\n' > "$R/$VM/.nat_top"
 printf '%s\n' '# swmtool vm clone old c2 base' 'm: 1G' > "$R/$VM/c2.yaml"
 printf '%s\n' '# swmtool vm clone a c3' 'm: 1G' > "$R/$VM/c3.yaml"
-cp -p "$R/$VM/c3.yaml" "$W/c3.yaml"
+printf '%s\n' '# swmtool vm clone a c3' 'm: 1G' 'version: 1' > "$W/c3.want"
+# A VM's YAML of this format, its old words kept; one of a newer.
+printf '%s\n' 'version: 1' 'netdev: user,id=n0' \
+    'device: virtio-net-pci,netdev=n0' > "$R/$VM/v1.yaml"
+printf '%s\n' 'version: 2' 'nic:' '  - user,dhcp' > "$R/$VM/v2.yaml"
+cp -p "$R/$VM/v1.yaml" "$R/$VM/v2.yaml" "$W/"
 printf 'net: [lan0, vmnat0]\nvmnat0: 10.83.87.6\n' > "$R/$CT/c1.yaml"
 printf 'net:\n  - vmnat0\nvmnat0: 10.83.87.7\n' > "$R/$NAT/u1.yaml"
 printf 'net: vmnat0\n' > "$R/$UCT/u1.yaml"
@@ -175,17 +182,18 @@ RC=$?
     [ "$(grep -c ': NICs now nic$' "$W/out")" = 10 ] &&
     [ "$(grep -c ': NIC q0 kept as qemu words: ' "$W/out")" = 7 ] &&
     [ "$(grep -c "$VM/ln.yaml: a link: left$" "$W/out")" = 1 ] &&
-    pass "run: exit 0, each YAML renamed said, bob's link, the linked YAML said and left" ||
+    [ "$(grep -c ': version 1$' "$W/out")" = 16 ] &&
+    pass "run: exit 0, each YAML renamed said, each VM's version 1 said, bob's link, the linked YAML said and left" ||
     fail "run: exit $RC" "$(cat "$W/out")"
 printf '%s\n' '# swmtool vm create old base small -n vmnat0' 'nic:' \
     '  - vmfull0,mac=52:54:00:00:00:05,addr=10.83.87.5' 'x: vmnat0x' \
-    'y: vmnat0' 'image: base' > "$W/old.want"
+    'y: vmnat0' 'image: base' 'version: 1' > "$W/old.want"
 printf '%s\n' '# swmtool vm create two base small -n lan0,vmguest0' \
     'machine: q35,accel=kvm' 'device:' '  - virtio-rng-pci' 'nic:' \
     '  - lan0,mac=52:54:00:1c:3e:72,dhcp' \
     '  - vmguest0,mac=52:54:00:6c:cc:e4,addr=10.83.86.2' \
-    'drive: file=two.qcow2,if=virtio' 'image: base' > "$W/two.want"
-printf '%s\n' 'nic:' '  - user,dhcp' 'image: base' > "$W/usr.want"
+    'drive: file=two.qcow2,if=virtio' 'image: base' 'version: 1' > "$W/two.want"
+printf '%s\n' 'nic:' '  - user,dhcp' 'image: base' 'version: 1' > "$W/usr.want"
 cmp -s "$W/two.want" "$R/$VM/two.yaml" &&
     [ "$(stat -c %a "$R/$VM/two.yaml")" = 640 ] &&
     cmp -s "$W/usr.want" "$R/$VM/usr.yaml" &&
@@ -193,16 +201,16 @@ cmp -s "$W/two.want" "$R/$VM/two.yaml" &&
     pass "nic: each NIC one line, lan0's dhcp said, its address in it; in the devices' place, the device not a NIC kept; user net; its mode kept" ||
     fail "nic: not made" "$(cat "$R/$VM/two.yaml" "$R/$VM/usr.yaml")"
 printf '%s\n' 'netdev: user,id=q0,hostfwd=tcp:127.0.0.1:2222-:22' \
-    'device: virtio-net-pci,netdev=q0' 'image: base' > "$W/fwd.want"
+    'device: virtio-net-pci,netdev=q0' 'image: base' 'version: 1' > "$W/fwd.want"
 printf '%s\n' 'nic:' '  - vmguest0,mac=52:54:00:00:01:01,addr=10.83.86.7' \
     'device:' '  - virtio-net-pci,netdev=q0' 'netdev:' \
-    '  - user,id=q0,hostfwd=tcp:127.0.0.1:2222-:22' > "$W/mix.want"
+    '  - user,id=q0,hostfwd=tcp:127.0.0.1:2222-:22' 'version: 1' > "$W/mix.want"
 printf '%s\n' 'netdev: bridge,id=q0,br=lan0' \
-    'device: e1000,netdev=q0,mac=52:54:00:00:02:01' > "$W/e1k.want"
-printf '%s\n' 'nic:' '  - user,mac=52:54:00:00:02:02,dhcp' > "$W/rom.want"
+    'device: e1000,netdev=q0,mac=52:54:00:00:02:01' 'version: 1' > "$W/e1k.want"
+printf '%s\n' 'nic:' '  - user,mac=52:54:00:00:02:02,dhcp' 'version: 1' > "$W/rom.want"
 printf '%s\n' 'netdev: user,id=q0' \
     'device: virtio-net-pci,netdev=q0,mac=52:54:00:00:02:03,romfile=/x.rom' \
-    > "$W/romx.want"
+    'version: 1' > "$W/romx.want"
 _why="its device not virtio-net-pci,netdev=,mac=,romfile="
 cmp -s "$W/fwd.want" "$R/$VM/fwd.yaml" && cmp -s "$W/mix.want" \
     "$R/$VM/mix.yaml" && cmp -s "$W/e1k.want" "$R/$VM/e1k.yaml" &&
@@ -216,7 +224,7 @@ cmp -s "$W/fwd.want" "$R/$VM/fwd.yaml" && cmp -s "$W/mix.want" \
     grep -q "$VM/romx.yaml: NIC q0 kept as qemu words: its device a ROM, romfile=$" "$W/out" &&
     grep -q "$VM/nine.yaml: left: past 8 NICs$" "$W/out" &&
     grep -q "$VM/web.yaml: NIC q0 kept as qemu words: a netdev of no device$" "$W/out" &&
-    [ "$(cat "$R/$VM/web.yaml")" = "netdev: bridge,id=q0,br=lan0" ] &&
+    [ "$(cat "$R/$VM/web.yaml")" = "$(printf 'netdev: bridge,id=q0,br=lan0\nversion: 1')" ] &&
     pass "nic: NIC by NIC: a bridge NIC a line, its key gone, a hostfwd, an e1000, a ROM by romfile= and a netdev of no device kept as qemu words off the tool's ids, each said; an empty romfile= a line; nine NICs left, said" ||
     fail "nic: not NIC by NIC" "$(cat "$R/$VM/fwd.yaml" "$R/$VM/mix.yaml" \
     "$R/$VM/e1k.yaml" "$R/$VM/rom.yaml" "$R/$VM/romx.yaml" \
@@ -225,21 +233,21 @@ printf '%s\n' 'machine: q35,accel=kvm' 'nic:' \
     '  - user,mac=52:54:00:00:03:01,dhcp' \
     '  - lan0,mac=52:54:00:00:03:02,dhcp' 'm: 1G' \
     'netdev: user,hostfwd=tcp::2223-:22,id=q0' 'device: e1000e,netdev=q0' \
-    > "$W/qn.want"
+    'version: 1' > "$W/qn.want"
 cmp -s "$W/qn.want" "$R/$VM/qn.yaml" &&
     grep -q "$VM/qn.yaml: NIC q0 kept as qemu words: $_why$" "$W/out" &&
     grep -q "$VM/qn.yaml: NIC order among devices changed$" "$W/out" &&
     pass "nic: qemu's own nic key: a virtio item a line in its place, one of no model (q35's e1000e) a netdev and a device, said" ||
     fail "nic: qemu's nic key" "$(cat "$R/$VM/qn.yaml")"
 printf '%s\n' 'nic:' '  - lan0,mac=52:54:00:00:04:01,dhcp' 'device:' \
-    '  - virtio-rng-pci' > "$W/pre.want"
+    '  - virtio-rng-pci' 'version: 1' > "$W/pre.want"
 printf '%s\n' 'device:' '  - virtio-rng-pci' '  - virtio-balloon-pci' 'nic:' \
-    '  - user,mac=52:54:00:00:05:01,dhcp' > "$W/mid.want"
+    '  - user,mac=52:54:00:00:05:01,dhcp' 'version: 1' > "$W/mid.want"
 printf '%s\n' 'nic:' '  - lan0,mac=52:54:00:00:06:01,dhcp' \
-    '  - lan0,mac=52:54:00:00:06:02,dhcp' > "$W/lan2.want"
+    '  - lan0,mac=52:54:00:00:06:02,dhcp' 'version: 1' > "$W/lan2.want"
 printf '%s\n' 'nic:' '  - vmfull0,mac=52:54:00:00:07:01,addr=10.83.87.9' \
     'device:' '  - virtio-net-pci,netdev=q0,mac=52:54:00:00:07:02' 'netdev:' \
-    '  - bridge,id=q0,br=vmfull0' > "$W/dup.want"
+    '  - bridge,id=q0,br=vmfull0' 'version: 1' > "$W/dup.want"
 cmp -s "$W/pre.want" "$R/$VM/pre.yaml" &&
     cmp -s "$W/mid.want" "$R/$VM/mid.yaml" &&
     cmp -s "$W/lan2.want" "$R/$VM/lan2.yaml" &&
@@ -265,11 +273,16 @@ cmp -s "$W/old.want" "$R/$VM/old.yaml" &&
     pass "vmnat0: each YAML's network keys vmfull0's; its first line, vmnat0x, y's vmnat0 kept" ||
     fail "vmnat0: not renamed" "$(cat "$R/$VM/old.yaml" "$R/$CT/c1.yaml")"
 printf '%s\n' '# swmtool vm clone old c2 base' 'm: 1G' 'image: base' \
-    > "$W/c2.want"
-cmp -s "$W/c2.want" "$R/$VM/c2.yaml" && cmp -s "$W/c3.yaml" "$R/$VM/c3.yaml" &&
+    'version: 1' > "$W/c2.want"
+cmp -s "$W/c2.want" "$R/$VM/c2.yaml" && cmp -s "$W/c3.want" "$R/$VM/c3.yaml" &&
     ! grep -q '^image:' "$R/$CT/c1.yaml" &&
     pass "image: create's and clone's first line its key, once; a line naming none, a container: none" ||
     fail "image: not the key" "$(cat "$R/$VM/c2.yaml" "$R/$VM/c3.yaml")"
+cmp -s "$W/v1.yaml" "$R/$VM/v1.yaml" && cmp -s "$W/v2.yaml" "$R/$VM/v2.yaml" &&
+    ! grep -q "$VM/v1.yaml" "$W/out" &&
+    grep -q "$VM/v2.yaml: left: .*version: a newer swmtool's format; this one reads 0 to 1$" "$W/out" &&
+    pass "version: a VM's YAML of version 1 this tool's, left, unsaid; one of version 2 left, said" ||
+    fail "version" "$(cat "$R/$VM/v1.yaml" "$R/$VM/v2.yaml" "$W/out")"
 grep -qx 'net: vmnat0' "$W/elsewhere/b1.yaml" &&
     grep -qx 'net: vmnat0' "$W/other.yaml" &&
     grep -qx 'net: vmnat0' "$R/$UCT/$(printf 'e\033[2J').yaml" &&
@@ -339,10 +352,8 @@ fill "$R"
 RC=$?
 sums > "$W/sums2"
 cmp -s "$W/sums1" "$W/sums2" && [ "$RC" = 0 ] &&
-    [ "$(grep -v ': left' "$W/out" |
-    grep -vc ': NIC q0 kept as qemu words: ')" = 0 ] &&
-    [ "$(grep -c ': NIC q0 kept as qemu words: ' "$W/out")" = 7 ] &&
-    pass "again: the same files, only the left and the kept said" ||
+    [ "$(grep -vc ': left' "$W/out")" = 0 ] &&
+    pass "again: the same files, only the left said: each VM's version 1, its NICs as they are" ||
     fail "again: changed" "$(diff "$W/sums1" "$W/sums2"; cat "$W/out")"
 
 mkdir -p "$W/bare"

@@ -83,11 +83,12 @@ static const char *const	vm_reserved[] = {
  * The tool's own keys, none of qemu's: update, the seed's (vm_image.c);
  * console, its console's kind (vm_argv_make); VM_FWD_KEY, its port
  * forwards (vm_fwd.c), vmnat's; VM_IMAGE_KEY, the image it was made
- * over (vm_image.c).  VM_NIC_KEY, its NICs (vm_nic.c), is the tool's
- * too: argv_take makes qemu's words of it.
+ * from (vm_image.c); VM_VERSION_KEY, its format (option checks it).
+ * VM_NIC_KEY, its NICs (vm_nic.c), is the tool's too: argv_take makes
+ * qemu's words of it.
  */
 static const char *const	vm_tool_keys[] = { "update", "console",
-    VM_FWD_KEY, VM_IMAGE_KEY, NULL };
+    VM_FWD_KEY, VM_IMAGE_KEY, VM_VERSION_KEY, NULL };
 
 /* A forward's value, a VM's or a container's: NULL, or why not one. */
 static const char *
@@ -453,6 +454,30 @@ id_reserved(const char *v, size_t n)
 }
 
 /*
+ * A VM_VERSION_KEY's value v (n bytes): NULL, a version this tool reads,
+ * 0 to VM_VERSION; or why not.
+ */
+static const char *
+version_bad(const char *v, size_t n, int item)
+{
+	size_t	i;
+	int	ver = 0;
+
+	if (item || n == 0)
+		return ("not a number");
+	for (i = 0; i < n; i++) {
+		if (v[i] < '0' || v[i] > '9')
+			return ("not a number");
+		if (ver <= VM_VERSION)
+			ver = ver * 10 + (v[i] - '0');
+	}
+	if (ver > VM_VERSION)
+		return ("a newer swmtool's format; this one reads 0 to "
+		    CT_STR(VM_VERSION));
+	return (NULL);
+}
+
+/*
  * A value's taker: key's value v, n bytes and NUL ended, NULL for a bare
  * flag; item 1 for a list's item, 0 for a scalar.  NULL, or why it is
  * not taken.
@@ -477,6 +502,10 @@ option(conf_fn fn, void *arg, const char *key, const yaml_event_t *ev,
 	if (id_reserved(v, n))
 		return (bad(err, errlen, file, ev->start_mark.line,
 		    "%s: ids swm* are the tool's", key));
+	if (strcmp(key, VM_VERSION_KEY) == 0 && (why = version_bad(v, n,
+	    item)) != NULL)
+		return (bad(err, errlen, file, ev->start_mark.line, "%s: %s",
+		    key, why));
 	if (n == 0 && ev->data.scalar.style == YAML_PLAIN_SCALAR_STYLE)
 		v = NULL;
 	if ((why = fn(arg, key, v, n, item)) != NULL)

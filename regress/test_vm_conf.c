@@ -74,6 +74,16 @@ static const struct {
 	  "f.yaml:1: device: ids n<digits> are the tool's NICs'" },
 	{ "netdev: user,id=n0x\n", "-netdev|user,id=n0x", NULL },
 	{ "L: /usr/share/qemu\n", "-L|/usr/share/qemu", NULL },
+	/* version: the tool's, 0 to VM_VERSION, no word of qemu's. */
+	{ "version: 1\nm: 1G\n", "-m|1G", NULL },
+	{ "m: 1G\nversion: 0\n", "-m|1G", NULL },
+	{ "version: 2\n", NULL, "f.yaml:1: version: a newer swmtool's "
+	  "format; this one reads 0 to 1" },
+	{ "m: 1G\nversion: 99999999999999999999\n", NULL, "f.yaml:2: "
+	  "version: a newer swmtool's format; this one reads 0 to 1" },
+	{ "version: 1x\n", NULL, "f.yaml:1: version: not a number" },
+	{ "version:\n", NULL, "f.yaml:1: version: not a number" },
+	{ "version: [1]\n", NULL, "f.yaml:1: version: not a number" },
 	/* Refused, at its line. */
 	{ "", NULL, "f.yaml:1: empty" },
 	{ "m\n", NULL, "f.yaml:1: not a map" },

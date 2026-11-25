@@ -419,6 +419,16 @@ int	vm_image_rm(const char *image);
  */
 #define VM_IMAGE_KEY	"image"
 /*
+ * A VM's YAML's format, its VM_VERSION_KEY, the tool's (no qemu
+ * option): vm create writes VM_VERSION, vm clone and vm port carry it.
+ * No key: version 0, the format from before it, which the update's fill
+ * makes VM_VERSION's.  A version past VM_VERSION, a newer swmtool's, is
+ * refused wherever a YAML is read (vm_conf.c).  Version 1: a VM's NICs
+ * VM_NIC_KEY's lines.
+ */
+#define VM_VERSION_KEY	"version"
+#define VM_VERSION	1
+/*
  * name's drives in m, its YAML's map (NULL: not read, each "?"), as vm
  * list -v says them: each disk's file, format, size, used and backing
  * file; its seed; its UEFI vars.

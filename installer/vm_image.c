@@ -1377,11 +1377,13 @@ create_locked(const char *name, const char *image, const char *size,
 		goto out;
 	/*
 	 * A fragment's forwards are no new VM's: vm port gives its own.
-	 * Its image, the one it is made from.
+	 * Its image, the one it is made from; its format, this tool's.
 	 */
 	vm_map_del(&m, VM_FWD_KEY);
 	vm_map_del(&m, VM_IMAGE_KEY);
-	if (vm_map_add(&m, VM_IMAGE_KEY, image) != 0)
+	vm_map_del(&m, VM_VERSION_KEY);
+	if (vm_map_add(&m, VM_VERSION_KEY, CT_STR(VM_VERSION)) != 0 ||
+	    vm_map_add(&m, VM_IMAGE_KEY, image) != 0)
 		goto nomem;
 	o = vm_map_get(&m, "disk");
 	if (disk == NULL && (o == NULL || o->n != 1 || o->v[0] == NULL ||
