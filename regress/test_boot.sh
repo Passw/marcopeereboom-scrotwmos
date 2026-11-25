@@ -808,7 +808,7 @@ while IFS= read -r l; do
 	" "[" "1][0-9]" "[a-z]*)
 		phrase="\$phrase\$(printf '%s\n' "\$l" | awk '{
 		    for (i = 2; i <= NF; i += 2) printf " %s", \$i }')" ;;
-	*"stick takes phrase")
+	"To see it again: "*)
 		sleep 1
 		set -- \$phrase
 		printf '%s\n' "\$*" >&3 ;;

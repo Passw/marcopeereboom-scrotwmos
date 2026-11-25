@@ -178,10 +178,13 @@ drive() {
 		case $_l in
 		*ttest)
 			sleep 1; printf '%s\n' "$P" >&3 ;;
+		"Wrong username or password, try again.")
+			# A login no slot opens: stopped.
+			sleep 1; printf "\n" >&3 ;;
 		" "[" "1][0-9]" "[a-z]*)
 			_words="$_words$(printf '%s\n' "$_l" | awk \
 			    '{ for (i = 2; i <= NF; i += 2) printf " %s", $i }')" ;;
-		*"stick takes phrase")
+		"To see it again: "*)
 			sleep 1; set -- $_words; printf '%s\n' "$*" >&3 ;;
 		"boot uri: "*)
 			_s=${_l#*secret=}; _s=${_s%%&*}
@@ -299,8 +302,8 @@ cp "$W/kf.d" "$KF"
 drive "$W/old.log" ttest "$SW preboot tpm phrase --esp $E"
 cp "$W/kf.1" "$KF"
 drive "$W/new.log" ttest "$SW preboot tpm phrase --esp $E"
-[ "$K1" != "$KD" ] && grep -q "not login" "$W/old.log" &&
-    grep -q "RECOVERY PHRASE" "$W/new.log" &&
+[ "$K1" != "$KD" ] && grep -q "Wrong username or password" "$W/old.log" &&
+    grep -q "Recovery phrase\." "$W/new.log" &&
     pass "totp: on, a new KEK: D's slots rewrapped, the old KEK opens none" ||
     { sed 's/^/    /' "$W/old.log" "$W/new.log"; fail "totp: the old KEK"; }
 

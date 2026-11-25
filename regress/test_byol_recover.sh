@@ -242,7 +242,7 @@ drive() {
 		" "[" "1][0-9]" "[a-z]*)
 			_words="$_words$(printf '%s\n' "$_l" | awk \
 			    '{ for (i = 2; i <= NF; i += 2) printf " %s", $i }')" ;;
-		*"stick takes phrase")
+		"To see it again: "*)
 			sleep 1; set -- $_words; printf '%s\n' "$*" >&3 ;;
 		"boot uri: "*|"login uri: "*)
 			_s=${_l#*secret=}; _s=${_s%%&*}
@@ -339,15 +339,15 @@ cp "$KF" "$W/kf.d"
 same() { cmp -s "$KW" "$W/kw.d" && ! takes "$N" && slot0 "$P" && [ -f "$SF" ]; }
 
 recover "$W/wrong.log" "$WRONG" "$N" "$N"
-[ $? -ne 0 ] && grep -q "recover: wrong phrase; nothing changed" \
+[ $? -ne 0 ] && grep -q "Wrong phrase, try again." \
     "$W/wrong.log" && same &&
-    pass "wrong phrase: refused, nothing changed" ||
+    pass "wrong phrase: asked again, stopped, nothing changed" ||
     { sed 's/^/    /' "$W/wrong.log"; fail "recover: a wrong phrase"; }
 
 recover "$W/differ.log" "$PHRASE" "$N" "not $N"
-[ $? -ne 0 ] && grep -q "recover: passwords differ; nothing changed" \
+[ $? -ne 0 ] && grep -q "Passwords do not match." \
     "$W/differ.log" && same &&
-    pass "new passwords differ: refused, nothing changed" ||
+    pass "new passwords differ: asked again, nothing changed" ||
     { sed 's/^/    /' "$W/differ.log"; fail "recover: passwords differ"; }
 
 RUSER=root recover "$W/uid.log" "$PHRASE" "$N" "$N"
@@ -514,7 +514,7 @@ in_root shadow &&
 cp "$W/kf.r" "$KF"
 "$SW" preboot tpm seal --esp "$E" > "$W/seal.log" 2>&1
 (P=$N; drive "$W/ph.log" ttest "$SW preboot tpm phrase --esp $E")
-[ -f "$SF" ] && grep -q "RECOVERY PHRASE" "$W/ph.log" &&
+[ -f "$SF" ] && grep -q "Recovery phrase\." "$W/ph.log" &&
     pass "seal; D opens by the new KEK and the new password" ||
     { sed 's/^/    /' "$W/seal.log" "$W/ph.log"; fail "D: KEK and password"; }
 

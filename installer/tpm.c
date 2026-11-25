@@ -975,6 +975,62 @@ preboot_tpm_mode(int dirfd)
 	return (mode);
 }
 
+/*
+ * A secret asked as prompt by asker (ask_secret; ask_shown, a recovery
+ * phrase, shown) until take(secret, arg) takes it (0), the secret wiped
+ * after each: a miss (1) said as wrong and asked again.  An empty answer
+ * stops.  0, or -1: stopped (empty, Ctrl-C, Ctrl-D) or take failed
+ * (said).
+ */
+static int
+ask_until(char *(*asker)(const char *), const char *prompt,
+    const char *wrong, int (*take)(const char *, void *), void *arg)
+{
+	char	*s;
+	int	 r;
+
+	for (;;) {
+		if ((s = asker(prompt)) == NULL || *s == '\0') {
+			secret_free(s);
+			return (-1);
+		}
+		r = take(s, arg);
+		secret_free(s);
+		if (r != 1)
+			return (r == 0 ? 0 : -1);
+		fflush(stdout);
+		fprintf(stderr, "%s\n", wrong);
+	}
+}
+
+/* What rescue_takes opens with a password: kw's master into master. */
+struct rescue {
+	const struct keys_wrap	*kw;
+	uint8_t			*master;
+};
+
+/* ask_until's take: pass opens the rescue slot (struct rescue). */
+static int
+rescue_takes(const char *pass, void *arg)
+{
+	struct rescue	*r = arg;
+
+	return (keys_unwrap(r->kw, KEYS_RESCUE_USER, pass, r->master) < 0);
+}
+
+/*
+ * The box's password asked until it opens kw's rescue slot, the one
+ * password whoever the login is, the master into master.  0, or -1.
+ */
+static int
+ask_rescue(const struct keys_wrap *kw, uint8_t master[KEYS_MASTER_LEN])
+{
+	struct rescue	r = { kw, master };
+
+	return (ask_until(ask_secret, "Password? (will not echo, empty to "
+	    "stop)", "Wrong password, try again.", rescue_takes, &r));
+}
+
 /* D's refusal of on and off: 1 said when D is on, else 0. */
 static int
 d_refused(const struct keys_wrap *kw, const char *what)
@@ -991,7 +1047,6 @@ tpm_on(const char *esp, const char *root, int seal)
 {
 	struct keys_wrap kw;
 	uint8_t		 master[KEYS_MASTER_LEN], kek[KEYS_KEK_LEN];
-	char		*pass = NULL;
 	int		 dirfd = -1, rc = -1;
 
 	if ((dirfd = preboot_byol_dir(esp, 0)) == -1 ||
@@ -1008,13 +1063,8 @@ tpm_on(const char *esp, const char *root, int seal)
 		warn("preboot tpm: %s", TPM_DEV);
 		goto out;
 	}
-	/* The rescue slot has the one password, whoever the login is. */
-	if ((pass = ask_secret("Password? (will not echo)")) == NULL)
+	if (ask_rescue(&kw, master) != 0)
 		goto out;
-	if (keys_unwrap(&kw, KEYS_RESCUE_USER, pass, master) < 0) {
-		warnx("preboot tpm: that is not this box's password");
-		goto out;
-	}
 	if (keys_random(kek, sizeof(kek)) != 0 ||
 	    keys_slot_add_tpm(&kw, master, kek) < 0) {
 		warnx("preboot tpm: TPM slot not made");
@@ -1029,7 +1079,6 @@ tpm_on(const char *esp, const char *root, int seal)
 	    "slots stay\n");
 	rc = seal ? tpm_seal(esp, "") : 0;
 out:
-	secret_free(pass);
 	explicit_bzero(master, sizeof(master));
 	explicit_bzero(kek, sizeof(kek));
 	explicit_bzero(&kw, sizeof(kw));
@@ -1087,7 +1136,6 @@ tpm_off(const char *esp)
 {
 	struct keys_wrap kw;
 	uint8_t		 master[KEYS_MASTER_LEN];
-	char		*pass = NULL;
 	int		 dirfd = -1, i, rc = -1;
 
 	if ((dirfd = preboot_byol_dir(esp, 0)) == -1 ||
@@ -1095,12 +1143,8 @@ tpm_off(const char *esp)
 	    d_refused(&kw, "off"))
 		goto out;
 	/* The password, as on asks it: nothing turns off without it. */
-	if ((pass = ask_secret("Password? (will not echo)")) == NULL)
+	if (ask_rescue(&kw, master) != 0)
 		goto out;
-	if (keys_unwrap(&kw, KEYS_RESCUE_USER, pass, master) < 0) {
-		warnx("tpm off: wrong password; nothing changed");
-		goto out;
-	}
 	/* The slot first: after it the TPM opens nothing. */
 	if ((i = slot_of(&kw, KEYS_SLOT_TPM)) >= 0 &&
 	    (keys_slot_del(&kw, (unsigned)i) !=
@@ -1111,12 +1155,53 @@ tpm_off(const char *esp)
 	printf("preboot tpm: off; boot password required\n");
 	rc = 0;
 out:
-	secret_free(pass);
 	explicit_bzero(master, sizeof(master));
 	explicit_bzero(&kw, sizeof(kw));
 	if (dirfd != -1)
 		close(dirfd);
 	return (rc);
+}
+
+/*
+ * D's recovery phrase of master shown, what it is for after it, and
+ * with again how to see it again.  0, or -1 said.
+ */
+static int
+phrase_show(const uint8_t master[KEYS_MASTER_LEN], int again)
+{
+	if (upgrade_phrase_say(master, KEYS_PHRASE_WORDS, "\nRecovery "
+	    "phrase.  Write it on paper and keep it safe.\n") != 0)
+		return (-1);
+	printf("\nIf the box will not start, start it from the install "
+	    "stick\nand type swmtool recover: it asks for this phrase.\n%s\n",
+	    again ? "To see it again: swmtool preboot tpm phrase\n" : "");
+	fflush(stdout);
+	return (0);
+}
+
+/* The phrase shown and typed back (phrase_back): its master and words. */
+struct phrase {
+	const uint8_t	*master;
+	const char	*words;
+};
+
+/*
+ * ask_until's take: got the phrase's words; a miss shows the phrase
+ * again, as ask_shown cleared the screen when it read got.
+ */
+static int
+phrase_back(const char *got, void *arg)
+{
+	const struct phrase	*ph = arg;
+	char			 back[KEYS_PHRASE_MAX];
+	int			 bad, r;
+
+	r = keys_phrase_canon(got, back, &bad) == 0 &&
+	    strcmp(back, ph->words) == 0 ? 0 : 1;
+	explicit_bzero(back, sizeof(back));
+	if (r == 1 && phrase_show(ph->master, 1) != 0)
+		return (-1);
+	return (r);
 }
 
 /*
@@ -1127,31 +1212,18 @@ static int
 phrase_of(const uint8_t master[KEYS_MASTER_LEN], int show,
     char words[KEYS_PHRASE_MAX])
 {
-	uint8_t	key[KEYS_PHRASE_KEY_LEN];
-	char	back[KEYS_PHRASE_MAX], *got;
-	int	bad, rc = -1;
+	struct phrase	ph = { master, words };
+	uint8_t		key[KEYS_PHRASE_KEY_LEN];
 
 	keys_phrase_key(master, key);
 	keys_phrase_words(key, words);
 	explicit_bzero(key, sizeof(key));
 	if (!show)
 		return (0);
-	if (upgrade_phrase_say(master, KEYS_PHRASE_WORDS, "\nRECOVERY "
-	    "PHRASE (swmtool preboot tpm phrase shows it again):\n") != 0)
+	if (phrase_show(master, 1) != 0)
 		return (-1);
-	printf("\nnote: write it down; swmtool preboot tpm phrase shows it "
-	    "again\nnote: TPM refuses: boot halts; swmtool recover on install "
-	    "stick takes phrase\n\n");
-	if ((got = ask_shown("Recovery phrase? (again)")) == NULL)
-		;
-	else if (keys_phrase_canon(got, back, &bad) != 0 ||
-	    strcmp(back, words) != 0)
-		warnx("recovery phrase: wrong phrase; nothing changed");
-	else
-		rc = 0;
-	secret_free(got);
-	explicit_bzero(back, sizeof(back));
-	return (rc);
+	return (ask_until(ask_shown, "Recovery phrase? (again, empty to stop)",
+	    "Wrong phrase, try again.", phrase_back, &ph));
 }
 
 /*
@@ -1210,9 +1282,10 @@ password_keyslot_out(const char *dev, const char *who)
 }
 
 /*
- * The username and the password, asked, and the master into master as
- * preboot_login opens it (tpm, the KEK: D's slots), the slots it opened
- * in idx when not NULL.  0, or -1 said.
+ * The username and the password, asked until preboot_login opens the
+ * master with them into master (tpm, the KEK: D's slots), the slots it
+ * opened in idx when not NULL: a miss said and both asked again, an
+ * empty username stops.  0; or -1, stopped (empty, Ctrl-C, Ctrl-D).
  */
 static int
 ask_login(const struct keys_wrap *kw, const uint8_t *tpm, char **user,
@@ -1222,15 +1295,18 @@ ask_login(const struct keys_wrap *kw, const uint8_t *tpm, char **user,
 
 	if (idx == NULL)
 		idx = own;
-	if ((*user = ask_line("Username?", NULL)) == NULL ||
-	    (*pass = ask_secret("Password? (will not echo)")) == NULL)
-		return (-1);
-	if (preboot_login(kw, tpm, *user, *pass, master, idx) != 0) {
-		warnx("preboot tpm: that is not login and password on "
-		    "this box");
-		return (-1);
+	for (;;) {
+		if ((*user = ask_line("Username? (empty to stop)", NULL)) ==
+		    NULL || **user == '\0' ||
+		    (*pass = ask_secret("Password? (will not echo)")) == NULL)
+			return (-1);
+		if (preboot_login(kw, tpm, *user, *pass, master, idx) == 0)
+			return (0);
+		secret_free(*user);
+		secret_free(*pass);
+		*user = *pass = NULL;
+		fprintf(stderr, "Wrong username or password, try again.\n");
 	}
-	return (0);
 }
 
 /*
@@ -1478,8 +1554,7 @@ tpm_phrase(const char *esp)
 	if (kek_read(kek) != 0 || ask_login(&kw, kek, &user, &pass,
 	    master, NULL) != 0)
 		goto out;
-	rc = upgrade_phrase_say(master, KEYS_PHRASE_WORDS,
-	    "\nRECOVERY PHRASE:\n");
+	rc = phrase_show(master, 0);
 out:
 	secret_free(user);
 	secret_free(pass);
@@ -1947,6 +2022,7 @@ struct pend {
 	struct keys_wrap kw;
 	struct secret	 dk;		/* the disk key */
 	struct secret	 ck;		/* the phrase's words */
+	char		 words[KEYS_PHRASE_MAX];	/* ck's, typed */
 	uint8_t		 master[KEYS_MASTER_LEN];
 	const char	*esp;		/* the ESP's mount point */
 	const char	*dev;		/* the root's LUKS */
@@ -2093,8 +2169,8 @@ recover_in(const char *root, void *arg)
 		    "codes off");
 		slen = KEYS_KEK_LEN;
 	} else if (sealed_read(root, sec, &slen) != 0) {
-		if (ask_yes("The TPM key file is bad: make a new one, phone "
-		    "codes off?", 0) != 1) {
+		if (ask_yes("The unlock key on the disk is damaged.  Make a "
+		    "new one and turn the phone codes off?", 0) != 1) {
 			warnx("recover: TPM key file bad; nothing changed");
 			goto out;
 		}
@@ -2111,17 +2187,37 @@ out:
 }
 
 /*
+ * ask_until's take: phrase opens keys.wrap's recovery slot (struct pend),
+ * the master into p's, its words in p's.
+ */
+static int
+recover_takes(const char *phrase, void *arg)
+{
+	struct pend	*p = arg;
+	int		 i, bad;
+
+	if (keys_phrase_canon(phrase, p->words, &bad) != 0 ||
+	    (i = keys_unwrap(&p->kw, KEYS_RECOVERY_USER, p->words,
+	    p->master)) < 0 || p->kw.slot[i].type != KEYS_SLOT_RECOVERY_CODE) {
+		explicit_bzero(p->words, sizeof(p->words));
+		explicit_bzero(p->master, sizeof(p->master));
+		return (1);
+	}
+	return (0);
+}
+
+/*
  * swmtool recover: D's way in when the TPM gives nothing back, off the
  * install stick or any Linux the disk is on (upgrade.c finds it); the
  * stub never asks the phrase.  esp the ESP's mount point, dev the
- * root's LUKS.  The phrase (echoed, as from paper) opens keys.wrap's
- * recovery slot, or nothing changes; the screen and its scrollback are
- * cleared the moment it is read.  Then the login (keys.wrap keeps no
- * names) and a new password, twice.  with_root opens the root by the
- * disk key the master opens (a header with no phrase keyslot opens too)
- * and runs recover_in on it, pend_d's order; it returns 1 when that
- * finished and the root did not close: done, said after.  0, or -1
- * said.
+ * root's LUKS.  The phrase (echoed, as from paper) asked until it opens
+ * keys.wrap's recovery slot, or nothing changes; the screen and its
+ * scrollback are cleared the moment it is read.  Then the login
+ * (keys.wrap keeps no names) and a new password, twice.  with_root
+ * opens the root by the disk key the master opens (a header with no
+ * phrase keyslot opens too) and runs recover_in on it, pend_d's order;
+ * it returns 1 when that finished and the root did not close: done,
+ * said after.  0, or -1 said.
  */
 int
 preboot_tpm_recover(const char *esp, const char *dev,
@@ -2131,12 +2227,8 @@ preboot_tpm_recover(const char *esp, const char *dev,
 	struct pend	 p = { .dk = { -1, NULL, 0, "" },
 			    .ck = { -1, NULL, 0, "" }, .esp = esp,
 			    .dev = dev, .dirfd = -1 };
-	char		 words[KEYS_PHRASE_MAX];
-	char		*phrase = NULL, *again = NULL;
-	const char	*why;
-	int		 i, bad, rc = -1;
+	int		 i, rc = -1;
 
-	explicit_bzero(words, sizeof(words));
 	if ((p.dirfd = preboot_byol_dir(esp, 0)) == -1 ||
 	    provision_wrap_read(p.dirfd, "preboot tpm", &p.kw) != 0)
 		goto out;
@@ -2144,14 +2236,9 @@ preboot_tpm_recover(const char *esp, const char *dev,
 		warnx("recover: no recovery phrase on disk; nothing changed");
 		goto out;
 	}
-	if ((phrase = ask_shown("Recovery phrase?")) == NULL)
+	if (ask_until(ask_shown, "Recovery phrase? (empty to stop)",
+	    "Wrong phrase, try again.", recover_takes, &p) != 0)
 		goto out;
-	if (keys_phrase_canon(phrase, words, &bad) != 0 ||
-	    (i = keys_unwrap(&p.kw, KEYS_RECOVERY_USER, words, p.master)) <
-	    0 || p.kw.slot[i].type != KEYS_SLOT_RECOVERY_CODE) {
-		warnx("recover: wrong phrase; nothing changed");
-		goto out;
-	}
 	if ((p.user = ask_line("Username?", NULL)) == NULL)
 		goto out;
 	if (!keys_pass_typeable(p.user, 1, KEYS_WORLD_USER_MAX) ||
@@ -2160,22 +2247,14 @@ preboot_tpm_recover(const char *esp, const char *dev,
 		warnx("recover: bad username; nothing changed");
 		goto out;
 	}
-	if ((p.pass = ask_secret("New password? (will not echo)")) == NULL ||
-	    (again = ask_secret("New password? (again)")) == NULL)
+	if ((p.pass = appliance_ask_password(p.user, p.kw.layout)) == NULL)
 		goto out;
-	if (strcmp(p.pass, again) != 0) {
-		warnx("recover: passwords differ; nothing changed");
-		goto out;
-	}
-	if ((why = provision_pass_bad(p.pass, p.kw.layout)) != NULL) {
-		warnx("recover: password: %s; nothing changed", why);
-		goto out;
-	}
 	if (preboot_disk_key(p.dirfd, p.master, &p.dk) != 0) {
 		warnx("recover: disk key not opened; nothing changed");
 		goto out;
 	}
-	if (secret_open(&p.ck, (const uint8_t *)words, strlen(words)) != 0 ||
+	if (secret_open(&p.ck, (const uint8_t *)p.words,
+	    strlen(p.words)) != 0 ||
 	    (i = with_root(p.dk.path, recover_in, &p, arg)) < 0)
 		goto out;
 	printf("recover: done; next boot asks password once, then seals if "
@@ -2191,9 +2270,6 @@ out:
 	if (p.dirfd != -1)
 		close(p.dirfd);
 	explicit_bzero(&p, sizeof(p));
-	secret_free(phrase);
-	secret_free(again);
-	explicit_bzero(words, sizeof(words));
 	return (rc);
 }
 
