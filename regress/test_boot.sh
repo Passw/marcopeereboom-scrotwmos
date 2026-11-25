@@ -116,6 +116,25 @@ QPID=""
 TPID=""
 PDIR=""
 BRD=""
+STORE=""
+
+# loop_close: what is open on LOOP's partitions closed, then LOOP
+# detached.  An install that died, or a laying, can leave a root mapper
+# open with its store mounted at STORE: the store's root, a loop on a
+# file in it, closed first, or the store is busy and its mapper too.
+# Every partition's, not one number: the root is p3, after the swap.
+loop_close() {
+	for _m in /dev/mapper/swmroot-"${LOOP#/dev/}"p*; do
+		case $_m in *-root) continue ;; esac
+		[ -e "$_m" ] || continue
+		sudo -n "$SWMTOOL" store close "${_m#/dev/mapper/}" \
+		    "${STORE:--}" 2>/dev/null
+		sudo -n cryptsetup close "${_m#/dev/mapper/}" 2>/dev/null
+	done
+	sudo -n losetup -d "$LOOP" 2>/dev/null
+	LOOP=""
+	STORE=""
+}
 
 cleanup() {
 	# A second signal ends what cleanup runs, never cleanup: the signal
@@ -130,21 +149,8 @@ cleanup() {
 	    2>/dev/null || true
 	[ -z "$BRD" ] || sudo -n rmmod brd 2>/dev/null || true
 	sudo -n umount -R "$WORK"/target-* 2>/dev/null || true
-	sudo -n umount "$WORK/troot" "$WORK/troot.store" \
-	    "$WORK"/target-*.store 2>/dev/null || true
-	# A crypt install that died mid-way can leave the mapper open, holding
-	# the loop device; close it (named by its partition) before detaching.
-	# Every partition's, not one number: the root is p3, after the swap.
-	if [ -n "$LOOP" ]; then
-		for _m in /dev/mapper/swmroot-"${LOOP#/dev/}"p*; do
-			case $_m in *-root) continue ;; esac
-			[ -e "$_m" ] && sudo -n "$SWMTOOL" store close \
-			    "${_m#/dev/mapper/}" - 2>/dev/null
-			[ -e "$_m" ] && sudo -n cryptsetup close \
-			    "${_m#/dev/mapper/}" 2>/dev/null
-		done
-	fi
-	[ -n "$LOOP" ] && sudo -n losetup -d "$LOOP" 2>/dev/null || true
+	sudo -n umount "$WORK/troot" 2>/dev/null || true
+	[ -z "$LOOP" ] || loop_close
 	# The install rbinds host /dev,/proc,/sys under a target; never rm
 	# while a mount remains, or rm -rf would recurse into real /dev.
 	if grep -q " $WORK" /proc/mounts 2>/dev/null; then
@@ -178,6 +184,7 @@ build_image() {
 
 	truncate -s 8G "$_img"
 	LOOP=$(sudo -n losetup -fP --show "$_img") || return 1
+	STORE="$_target.store"
 
 	{
 		printf 'base = byol\n'
@@ -202,8 +209,8 @@ build_image() {
 		sed 's/^/    /' "$_ilog" | tail -30
 		_rc=1
 	fi
-	sudo -n losetup -d "$LOOP" 2>/dev/null || true
-	LOOP=""
+	sudo -n umount -R "$_target" 2>/dev/null
+	loop_close
 	return $_rc
 }
 
@@ -216,6 +223,7 @@ check_lay() {
 	LOOP=$(sudo -n losetup -fP --show "$1") || return 1
 	_m="swmroot-${LOOP#/dev/}p3"
 	_r="$WORK/troot"
+	STORE="$_r.store"
 	mkdir -p "$_r"
 	LAY_ESP=$(sudo -n blkid -s UUID -o value "${LOOP}p1")
 	printf '%s' "${LAY_KEY:-$CRYPT_PASS}" | sudo -n cryptsetup open \
@@ -236,10 +244,7 @@ check_lay() {
 	    "$_r/etc/runit/runsvdir/default/$2"
 	_rc=$?
 	sudo -n umount "$_r" 2>/dev/null
-	sudo -n "$SWMTOOL" store close "$_m" "$_r.store" 2>/dev/null
-	sudo -n cryptsetup close "$_m" 2>/dev/null
-	sudo -n losetup -d "$LOOP" 2>/dev/null
-	LOOP=""
+	loop_close
 	return $_rc
 }
 
