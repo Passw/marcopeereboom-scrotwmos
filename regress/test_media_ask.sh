@@ -21,9 +21,10 @@
 # order, the screen a file, the rest stand-ins.  No root.
 #
 #   task      u, d, b and s, and the words, each its task or the shell;
-#             another answer asked again; Enter update.
-#   network   w, f and n, and the words: wired's address, Wi-Fi joined
-#             first, none; f with no radio asked again.
+#             another answer said, with the letters, and asked again;
+#             Enter update.
+#   network   w, i and n, and the words: wired's address, Wi-Fi joined
+#             first, none; i with no radio said and asked again.
 #   erase     the disk erased only by its name (sda, /dev/sda): y, yes,
 #             Enter and another name are no; the end of input stops.
 #   keyboard  the layouts said once; a wrong one said, '?' the list again.
@@ -39,7 +40,7 @@ set -u
 MEDIA_INIT="$(cd "$(dirname "$0")" && pwd)/../scripts/appliance/media-init"
 
 . "$(dirname "$0")/tally.sh"
-PLAN=35
+PLAN=38
 
 [ -r "$MEDIA_INIT" ] || skip "no media-init"
 
@@ -58,7 +59,8 @@ for _k in de fr us; do : > "$W/keymaps/$_k.xkb"; done
 
 # The functions, their tty the answers on fd 5 and the screen $OUT.
 cat > "$W/h.sh" <<'EOF'
-eval "$(sed -n '/^show() {/,/^}/p; /^show_wrapped() {/,/^}/p;
+eval "$(sed -n '/^show() {/,/^}/p; /^no_answer() {/,/^}/p;
+    /^show_wrapped() {/,/^}/p;
     /^ask_task() {/,/^}/p; /^net_ask() {/,/^}/p; /^erase_ask() {/,/^}/p;
     /^ask_keyboard() {/,/^}/p; /^stopped() {/,/^}/p' "$MEDIA_INIT" |
     sed "s|/run/|$RUN/|g; s|/sys/block|$BLOCK|g;
@@ -108,6 +110,9 @@ task '\n' update "Enter is update"
 task 'dom0\n' dom0 "the word dom0"
 task 'byol\n' byol "the word byol"
 task 'x\nbzol\nb\n' byol "another answer asked again"
+grep -q 'No answer bzol. Type u, d, b or s.' "$W/out" &&
+    pass "task: another answer said, with the letters" ||
+    fail "task: $(cat "$W/out")"
 ask 's\n' ask_task
 [ "$RC" = 13 ] && [ ! -e "$W/run/task" ] && pass "task: s is the shell" ||
     fail "task: s (exit $RC)"
@@ -128,20 +133,27 @@ ask 'w\n' net_ask
 ask '\n' net_ask
 [ "$RC" = 0 ] && grep -q "address on eth0" "$W/out" &&
     pass "network: Enter is wired" || fail "network: Enter (exit $RC)"
-ask 'f\n' net_ask radio
+ask 'i\n' net_ask radio
 [ "$RC" = 0 ] && grep -q joined "$W/out" &&
-    grep -q "address on wlan0" "$W/out" && pass "network: f is Wi-Fi" ||
-    fail "network: f (exit $RC)"
+    grep -q "address on wlan0" "$W/out" && pass "network: i is Wi-Fi" ||
+    fail "network: i (exit $RC)"
 ask 'wifi\n' net_ask radio
 [ "$RC" = 0 ] && grep -q joined "$W/out" &&
     pass "network: the word wifi" || fail "network: wifi (exit $RC)"
-ask 'f\n' net_ask
+ask 'i\n' net_ask
 [ "$RC" = 11 ] && ! grep -q joined "$W/out" &&
     [ "$(grep -c 'tell: network: wired/none' "$W/out")" = 2 ] &&
-    pass "network: f with no radio asked again" ||
-    fail "network: f, no radio (exit $RC)"
+    pass "network: i with no radio asked again" ||
+    fail "network: i, no radio (exit $RC)"
+grep -q 'No answer i. Type w or n.' "$W/out" &&
+    pass "network: i with no radio said, with the letters" ||
+    fail "network: $(cat "$W/out")"
+ask 'f\n' net_ask radio
+grep -q 'No answer f. Type w, i or n.' "$W/out" &&
+    pass "network: another answer said, with the letters" ||
+    fail "network: $(cat "$W/out")"
 ask 'n\n' net_ask radio
-grep -q '(W)ired, Wi-(F)i or (N)o network? \[w\] ' "$W/out" &&
+grep -q '(W)ired, W(i)-Fi or (N)o network? \[w\] ' "$W/out" &&
     pass "network: Wi-Fi in the menu with a radio" ||
     fail "network: $(cat "$W/out")"
 

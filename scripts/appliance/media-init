@@ -96,6 +96,12 @@ say() {
 	show "${2-$1}"
 }
 
+# <answer> <answers>: an answer no question takes said, with the ones
+# it takes.
+no_answer() {
+	show "No answer $1. Type $2."
+}
+
 # say, with the screen's line left open for what comes in (say_end).
 say_open() {
 	tell "$1"
@@ -460,23 +466,26 @@ net_ask() {
 		links_up
 		_link=$(wired_if)
 		_c=wired/none
+		_a="w or n"
 		_q="(W)ired or (N)o network? [w]"
 		if [ -n "$(wifi_if)" ]; then
 			_c=wired/wifi/none
-			_q="(W)ired, Wi-(F)i or (N)o network? [w]"
+			_a="w, i or n"
+			_q="(W)ired, W(i)-Fi or (N)o network? [w]"
 		fi
 		tell "network: $_c"
 		printf '\033[0;32m    %s ' "$_q" > "$TTY"
 		read -r _k < "$TTY" || exit "$WIZARD"
 		case $_k in
 		'' | [wW] | wired) ;;
-		[fF] | wifi)
-			[ -n "$(wifi_if)" ] || continue
+		[iI] | wifi)
+			[ -n "$(wifi_if)" ] ||
+			    { no_answer "$_k" "$_a"; continue; }
 			wifi_join || continue
 			_link=$(wifi_if) ;;
 		[nN] | none)
 			tell "network: none"; exit "$NONET" ;;
-		*)	continue ;;
+		*)	no_answer "$_k" "$_a"; continue ;;
 		esac
 		until ask_address "$_link"; do :; done
 		net_try && exit 0
@@ -544,7 +553,7 @@ ask_task() {
 		[dD] | dom0) _t=dom0 ;;
 		[bB] | byol) _t=byol ;;
 		[sS] | shell) tell "install: shell"; exit "$TOSHELL" ;;
-		*) continue ;;
+		*) no_answer "$_t" "u, d, b or s"; continue ;;
 		esac
 		tell "install: $_t"
 		echo "$_t" > /run/task
@@ -579,7 +588,7 @@ step() {
 # <line> <screen>: a success, said (serial and log, the screen in its
 # words); then asked: reboot (Enter; the media out), shell (asked again
 # at its exit) or halt, the power off.  Each by its letter or its word,
-# shutdown too.  Any other answer asks again.
+# shutdown too.  Any other answer said, and asked again.
 done_ask() {
 	say "$1" "$2"
 	while :; do
@@ -599,6 +608,7 @@ done_ask() {
 		[sS] | shell)
 			tell "done: shell"
 			setsid -c sh -i <> "$TTY" >&0 2>&0 ;;
+		*)	no_answer "$_d" "s, h or r" ;;
 		esac
 	done
 }

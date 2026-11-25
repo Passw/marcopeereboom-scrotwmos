@@ -72,7 +72,8 @@
 #define ANSWERS_MAX	3
 
 static const char	done_script[] =
-    "eval \"$(sed -n '/^line() {/,/^}/p; /^done_ask() {/,/^}/p' \"$1\")\"\n"
+    "eval \"$(sed -n '/^line() {/,/^}/p; /^show() {/,/^}/p;"
+    " /^no_answer() {/,/^}/p; /^done_ask() {/,/^}/p' \"$1\")\"\n"
     "exec 9>&1\n"
     "tell() { :; }\n"
     "say() { printf '%s\\n' \"${2-$1}\" > \"$TTY\"; }\n"
@@ -86,7 +87,8 @@ static const char	done_script[] =
  * the test's ($RUN), swmtool this binary on PATH.  What ran to fd 9.
  */
 static const char	update_script[] =
-    "eval \"$(sed -n '/^line() {/,/^}/p; /^done_ask() {/,/^}/p;"
+    "eval \"$(sed -n '/^line() {/,/^}/p; /^show() {/,/^}/p;"
+    " /^no_answer() {/,/^}/p; /^done_ask() {/,/^}/p;"
     " /^stopped() {/,/^}/p; /^update_failed() {/,/^}/p;"
     " /^update_now() {/,/^}/p' \"$1\" | sed \"s|/run/|$RUN/|g\")\"\n"
     "exec 9>&1\n"
@@ -356,12 +358,13 @@ main(int argc, char **argv)
 		{ "", { "s\r", "\r", NULL }, "shell,reboot",
 		    "s runs a shell, then asks again", 2 },
 		{ "", { "bogus\r", "shutdown\r", NULL }, "shutdown",
-		    "any other answer asks again", 2 },
+		    "any other answer said, asked again", 2 },
 		{ "\r", { "shutdown\r", NULL }, "shutdown",
 		    "an Enter typed before the question is thrown away", 1 },
 		{ "x\033[Ay\r", { "shutdown\r", NULL }, "shutdown",
 		    "a line typed before the question is thrown away", 1 },
 	};
+	static const char *const	bogus[] = { "bogus\r", "r\r", NULL };
 	static const char *const	again[] = { "P:wrong-one\n",
 	    "P:banana12\n", "\r", NULL }, *intr[] = { "P:\003", NULL };
 	char	out[64], what[256], dir[] = "/var/tmp/media-done.XXXXXX";
@@ -371,7 +374,7 @@ main(int argc, char **argv)
 
 	if (argc > 0 && strcmp(basename(argv[0]), "swmtool") == 0)
 		return (swmtool());
-	tally_plan(38);
+	tally_plan(39);
 	if (access(MEDIA_INIT, R_OK) != 0)
 		err(1, "%s", MEDIA_INIT);
 	printf("=== media-init done_ask(): reboot, shell, shutdown ===\n");
@@ -392,6 +395,10 @@ main(int argc, char **argv)
 		    "%s", legs[i].what);
 		tally_check(rc == 0 && sane, "%s", what);
 	}
+	rc = run_done(done_script, "", bogus, out, sizeof(out), &asked, &sane);
+	tally_check(rc == 0 && strcmp(out, "reboot") == 0 && strstr(last,
+	    "No answer bogus. Type s, h or r.") != NULL,
+	    "another answer said, with the answers taken");
 
 	/* update_now(): this binary as swmtool, /run/ a directory. */
 	printf("=== media-init update_now(): wrong password, Ctrl-C ===\n");
