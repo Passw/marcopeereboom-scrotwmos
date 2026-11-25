@@ -220,7 +220,10 @@ vrefused "another date" "does not verify" \
 vrefused "the installer's image as a dom0 kernel" "does not verify" \
     -r -v 1 -d 0 -m "$WORK/kernel" "$WORK/inst"
 cp "$WORK/dom0" "$WORK/bad"
-printf '\377' | dd of="$WORK/bad" bs=1 seek=3 conv=notrunc 2>/dev/null
+# The signature's fourth byte flipped, not set: a signature is random,
+# and one in 256 has that byte already at any value set.
+printf "\\$(printf %o $(($(be "$WORK/bad" 3 1) ^ 1)))" |
+    dd of="$WORK/bad" bs=1 seek=3 conv=notrunc 2>/dev/null
 vrefused "a signature changed" "does not verify" \
     -r -v 7 -d 1700000000 -m "$WORK/kernel" "$WORK/bad"
 out=$(ver -r -v 7 -d 1700000000 "$WORK/dom0")
