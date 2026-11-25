@@ -697,17 +697,20 @@ fi
 
 # A TOTP seal no TPM opens (no TPM here): the stub halts before the
 # prompt, as a seal for another loader does; the prompt with no codes
-# would take the password alone.
+# would take the password alone.  No command was sent: command and rc 0;
+# the way back on its own line.
 cp -R "$WORK/esp" "$WORK/esp-totp"
 printf 'not a seal\n' > "$WORK/esp-totp/totp"
 cp "$OVMF_VARS" "$WORK/vars-totp.fd"
 timeout $((BOOT_SECS + 30)) "$DRIVER" \
     --esp "$WORK/esp-totp" --ovmf "$OVMF" --vars "$WORK/vars-totp.fd" $KVM \
-    --done "swmtool totp off, then on" --timeout "$BOOT_SECS" \
+    --done "swmtool unlock, then totp off" --timeout "$BOOT_SECS" \
     > "$WORK/totp.log" 2>/dev/null
 tr -d '\r' < "$WORK/totp.log" > "$WORK/totp.txt"
-_h="totp: TPM gave no code; power off; from the stick:"
-grep -aqF "$_h swmtool totp off, then on" "$WORK/totp.txt" &&
+_h="totp: TPM gave no code: command 0x00000000, rc 0x00000000; power off"
+grep -aqF "$_h" "$WORK/totp.txt" &&
+    grep -aqF "from the stick: swmtool unlock, then totp off" \
+    "$WORK/totp.txt" &&
     ! grep -aqF "username:" "$WORK/totp.txt" \
 	&& pass "swmstub: a TOTP seal no TPM opens halts before the prompt" \
 	|| { grep -aE 'totp|username' "$WORK/totp.txt" | sed 's/^/    /'; \

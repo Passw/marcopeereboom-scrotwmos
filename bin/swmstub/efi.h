@@ -256,8 +256,11 @@ typedef EFI_STATUS (EFIAPI *EFI_LOCATE_PROTOCOL)(EFI_GUID *Protocol,
 /*
  * EFI_TCG2_PROTOCOL (TCG EFI Protocol Specification, 6): the firmware's
  * TPM 2.0.  HashLogExtendEvent hashes a buffer into a PCR in every active
- * bank and logs the event; SubmitCommand passes a TPM command through.
- * byolstub's TPM boot (tpm.c) uses those two.
+ * bank and logs the event; SubmitCommand passes a TPM command through,
+ * refused (EFI_INVALID_PARAMETER) when its response buffer is larger than
+ * the TPM's MaxResponseSize, which GetCapability says: 4096 on Intel's
+ * PTT, 1936 on an ST discrete TPM.  The stubs' TPM boot (tpm.c) uses
+ * those three.
  */
 #define EFI_TCG2_PROTOCOL_GUID \
 	{ 0x607f766c, 0x7455, 0x42be, \
@@ -278,9 +281,24 @@ typedef struct __attribute__((packed)) {
 	UINT8			Event[];
 } EFI_TCG2_EVENT;
 
+typedef struct {
+	UINT8	Size;			/* the caller's, sizeof */
+	UINT8	StructureVersion[2];
+	UINT8	ProtocolVersion[2];
+	UINT32	HashAlgorithmBitmap;
+	UINT32	SupportedEventLogs;
+	UINT8	TPMPresentFlag;		/* a BOOLEAN */
+	UINT16	MaxCommandSize;
+	UINT16	MaxResponseSize;
+	UINT32	ManufacturerID;
+	UINT32	NumberOfPCRBanks;
+	UINT32	ActivePcrBanks;
+} EFI_TCG2_BOOT_SERVICE_CAPABILITY;
+
 typedef struct _EFI_TCG2_PROTOCOL EFI_TCG2_PROTOCOL;
 struct _EFI_TCG2_PROTOCOL {
-	VOID	*GetCapability;
+	EFI_STATUS (EFIAPI *GetCapability)(EFI_TCG2_PROTOCOL *This,
+	    EFI_TCG2_BOOT_SERVICE_CAPABILITY *ProtocolCapability);
 	VOID	*GetEventLog;
 	EFI_STATUS (EFIAPI *HashLogExtendEvent)(EFI_TCG2_PROTOCOL *This,
 	    UINT64 Flags, UINT64 DataToHash, UINT64 DataToHashLen,
@@ -529,6 +547,8 @@ _Static_assert(sizeof(EFI_TCG2_EVENT_HEADER) == 14, "TCG2 event header");
 _Static_assert(offsetof(EFI_TCG2_EVENT, Event) == 18, "TCG2 event data");
 _Static_assert(offsetof(EFI_TCG2_PROTOCOL, SubmitCommand) == 24,
     "SubmitCommand offset");
+_Static_assert(offsetof(EFI_TCG2_BOOT_SERVICE_CAPABILITY, MaxResponseSize) ==
+    20 && sizeof(EFI_TCG2_BOOT_SERVICE_CAPABILITY) == 36, "TCG2 capability");
 _Static_assert(offsetof(EFI_LOAD_FILE2_PROTOCOL, LoadFile) == 0,
     "LoadFile offset");
 _Static_assert(sizeof(EFI_DEVICE_PATH_PROTOCOL) == 4, "device path node");
@@ -640,11 +660,12 @@ int	tpm_cap(EFI_BOOT_SERVICES *);
  * dom0's TOTP codes (doc/design-dom0-tpm.md).  tpm_unseal: the
  * sealed file's secret into out (cap bytes at most), its length in *got,
  * 0; -2 with out zero when the PCRs are not the sealed values; -1 with
- * out zero otherwise.  tpm_pcr_read: PCR pcr's SHA-256 value into out
- * (32 bytes), 0, or -1.
+ * out zero otherwise.  Not 0: why, the last command sent and the TPM's
+ * response code (struct tpm2's cc and rc), 0 when none.  tpm_pcr_read:
+ * PCR pcr's SHA-256 value into out (32 bytes), 0, or -1.
  */
 int	tpm_unseal(EFI_BOOT_SERVICES *, const void *file, UINTN len,
-	    UINT8 *out, UINTN cap, UINTN *got);
+	    UINT8 *out, UINTN cap, UINTN *got, UINT32 why[2]);
 int	tpm_pcr_read(EFI_BOOT_SERVICES *, UINTN pcr, UINT8 *out);
 /*
  * The salt's random bytes (rng.c): rng_init names the boot services

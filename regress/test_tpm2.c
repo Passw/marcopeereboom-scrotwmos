@@ -331,8 +331,9 @@ with_tpm(const char *dev)
 	v1.srk[TPM2_NAME_LEN - 1] ^= 1;
 	memset(out, 0xa5, sizeof(out));
 	rc = tpm2_unseal(&t, &v1, out, sizeof(out), &len);
-	tally_check(rc != 0 && t.rc == 0 && len == 0 && out[0] == 0,
-	    "unseal: another storage key than the pinned, refused");
+	tally_check(rc != 0 && t.rc == 0 && t.cc == 0x131 && len == 0 &&
+	    out[0] == 0, "unseal: another storage key than the pinned, "
+	    "refused after CreatePrimary");
 	none_left(fd, "a refused key");
 
 	/* A response not the TPM's: its HMAC does not hold, refused. */
@@ -340,8 +341,9 @@ with_tpm(const char *dev)
 	memset(out, 0xa5, sizeof(out));
 	rc = tpm2_unseal(&t, &d, out, sizeof(out), &len);
 	tamper = 0;
-	tally_check(rc != 0 && t.rc == 0 && len == 0 && out[0] == 0,
-	    "unseal: a response byte changed, its HMAC refused");
+	tally_check(rc != 0 && t.rc == 0 && t.cc == 0x15e && len == 0 &&
+	    out[0] == 0, "unseal: a response byte changed, its HMAC refused "
+	    "after Unseal");
 	none_left(fd, "a refused response");
 
 	/* No random bytes: no salt, nothing sealed or unsealed. */
@@ -361,16 +363,16 @@ with_tpm(const char *dev)
 	    t.rc);
 	memset(out, 0xa5, sizeof(out));
 	rc = tpm2_unseal(&t, &s, out, sizeof(out), &len);
-	tally_check(rc != 0 && TPM2_RC_POLICY_FAIL(t.rc) && len == 0 &&
-	    out[0] == 0, "unseal: another PCR 8, refused, a policy fail, "
-	    "rc 0x%x", t.rc);
+	tally_check(rc != 0 && TPM2_RC_POLICY_FAIL(t.rc) && t.cc == 0x15e &&
+	    len == 0 && out[0] == 0, "unseal: another PCR 8, refused, a "
+	    "policy fail at Unseal, rc 0x%x", t.rc);
 	none_left(fd, "a refused unseal");
 
 	d.priv[d.privlen - 1] ^= 1;
 	rc = tpm2_unseal(&t, &d, out, sizeof(out), &len);
-	tally_check(rc != 0 && t.rc != 0 && !TPM2_RC_POLICY_FAIL(t.rc),
-	    "unseal: a changed object, refused, no policy fail, rc 0x%x",
-	    t.rc);
+	tally_check(rc != 0 && t.rc != 0 && !TPM2_RC_POLICY_FAIL(t.rc) &&
+	    t.cc == 0x157, "unseal: a changed object, refused at Load, no "
+	    "policy fail, rc 0x%x", t.rc);
 	none_left(fd, "a refused load");
 
 	explicit_bzero(out, sizeof(out));

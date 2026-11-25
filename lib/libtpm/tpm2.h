@@ -87,6 +87,7 @@ struct tpm2 {
 	void		*arg;
 	tpm2_rng	 rng;
 	uint32_t	 rc;		/* the last response code; 0 */
+	uint32_t	 cc;		/* the last command's code; 0 none */
 	uint8_t		 cmd[TPM2_BUF_MAX];
 	uint8_t		 rsp[TPM2_BUF_MAX];
 };
@@ -117,7 +118,8 @@ int	tpm2_seal(struct tpm2 *, uint32_t mask,
 /*
  * Unseal it, its PCRs as they are now: the secret in out (cap bytes at
  * most), its length in *len.  0, or -1 with out wiped (t->rc 0 when it
- * was ours: a storage key not the pinned one, a response not the TPM's).
+ * was ours: a storage key not the pinned one, a response not the TPM's),
+ * t->cc the last command sent (0: none).
  * Every handle it made is flushed, on every path.
  */
 int	tpm2_unseal(struct tpm2 *, const struct tpm2_sealed *, uint8_t *out,

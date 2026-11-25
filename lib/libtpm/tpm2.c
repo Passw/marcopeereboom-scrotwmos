@@ -450,6 +450,8 @@ run(struct tpm2 *t, struct wbuf *w, struct rbuf *r, int handles)
 	patch32(w, 2, (uint32_t)w->len);
 	if (w->err)
 		return (-1);
+	t->cc = (uint32_t)t->cmd[6] << 24 | (uint32_t)t->cmd[7] << 16 |
+	    (uint32_t)t->cmd[8] << 8 | t->cmd[9];
 	if (t->xfer(t->arg, t->cmd, w->len, t->rsp, &rlen) != 0 ||
 	    rlen > sizeof(t->rsp))
 		return (-1);
@@ -508,12 +510,13 @@ flush(struct tpm2 *t, uint32_t h)
 {
 	struct wbuf	w;
 	struct rbuf	r;
-	uint32_t	rc = t->rc;
+	uint32_t	rc = t->rc, cc = t->cc;
 
 	cmd_begin(t, &w, ST_NO_SESSIONS, CC_FLUSH_CONTEXT);
 	put32(&w, h);
 	(void)run(t, &w, &r, 0);
 	t->rc = rc;			/* the caller's failure, not this */
+	t->cc = cc;
 }
 
 /*
@@ -951,6 +954,7 @@ tpm2_unseal(struct tpm2 *t, const struct tpm2_sealed *s, uint8_t *out,
 	explicit_bzero(out, cap);
 	*len = 0;
 	t->rc = 0;
+	t->cc = 0;
 	if (s->publen == 0 || s->publen > sizeof(s->pub) ||
 	    s->privlen == 0 || s->privlen > sizeof(s->priv))
 		return (-1);

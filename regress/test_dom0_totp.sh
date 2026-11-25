@@ -213,14 +213,17 @@ F0=$FILES
     pass "install: keys.wrap's mark off, no seal" ||
     fail "install: the mark $MARK"
 
+# swmdata shut: refused before a credential is asked (none to ask on here:
+# asked, it would say so).
 unset SWM_STORE
-drive "$W/nostore.log" "$SW totp on --esp $DEV --passwords $W/pw.m $REL"
+"$SW" totp on --esp "$DEV" "$REL" < /dev/null > "$W/nostore.log" 2>&1
 export SWM_STORE="$W/store"
 look
 grep -q "swmdata not open: swmtool unlock first" "$W/nostore.log" &&
     grep -q "totp: nothing changed" "$W/nostore.log" &&
+    ! grep -q "no terminal to ask on" "$W/nostore.log" &&
     [ -z "$SEALED" ] && [ "$MARK" = "totp: off" ] &&
-    pass "nostore: swmdata shut: on refused, nothing changed" ||
+    pass "nostore: swmdata shut: on refused before the credential" ||
     { sed 's/^/    /' "$W/nostore.log"; fail "nostore: $MARK"; }
 
 drive "$W/on.log" "$SW totp on --esp $DEV --passwords $W/pw.m $REL"

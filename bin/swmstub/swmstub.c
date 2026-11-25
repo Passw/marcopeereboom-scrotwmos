@@ -294,11 +294,27 @@ screen_live(const uint8_t *master, const char *pass, void *arg)
  * file's digest in seal, for keys.wrap's mark after the unlock
  * (disk_take).  No file: NULL, and the mark says whether one was taken
  * off.  A file not read, one the TPM does not open, or a cap that fails
- * halts: the prompt without the codes is the password alone.  The way
- * back is the install stick's swmtool totp off, then on.
+ * halts: the prompt without the codes is the password alone, and a TPM
+ * that gave none says its last command and response code.  The way back
+ * is the install stick's swmtool unlock, then totp off.
  */
-#define TOTP_BACK	u"; power off; from the stick: swmtool totp off, " \
-			    u"then on\r\n"
+#define TOTP_BACK	u"; power off\r\nfrom the stick: swmtool unlock, " \
+			    u"then totp off\r\n"
+#define TOTP_NOCODE	u"totp: TPM gave no code: command 0x"
+#define TOTP_RC		u", rc 0x"
+#define TOTP_HEX	u"00000000"
+#define LEN16(s)	(sizeof(s) / sizeof(CHAR16) - 1)
+
+/* v as TOTP_HEX's 8 hex digits at b. */
+static void
+hex16(CHAR16 *b, UINT32 v)
+{
+	int	i;
+
+	for (i = 7; i >= 0; i--, v >>= 4)
+		b[i] = u"0123456789abcdef"[v & 0xf];
+}
+
 static struct unlock_codes *
 codes_take(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
     struct unlock_codes *codes, uint8_t seal[KEYS_HASH_LEN])
@@ -309,13 +325,16 @@ codes_take(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 	UINTN		 len, got = 0;
 	EFI_STATUS	 s;
 	const CHAR16	*why;
+	CHAR16		 nocode[] = TOTP_NOCODE TOTP_HEX TOTP_RC TOTP_HEX
+			    TOTP_BACK;
+	UINT32		 tw[2] = { 0, 0 };
 	int		 u = -1, cap;
 
 	s = esp_read(image, st, u"" KEYS_TOTP_ESP_FILE, TPM2_SEALED_MAX, &buf,
 	    &len);
 	if (s == EFI_SUCCESS) {
 		keys_hash(seal, buf, len);
-		u = tpm_unseal(bs, buf, len, sec, sizeof(sec), &got);
+		u = tpm_unseal(bs, buf, len, sec, sizeof(sec), &got, tw);
 		bs->FreePool(buf);
 		if (u == 0 && got == sizeof(sec)) {
 			memcpy(codes->loader, sec, KEYS_TOTP_LEN);
@@ -335,9 +354,12 @@ codes_take(EFI_HANDLE image, EFI_SYSTEM_TABLE *st,
 	else if (u == -2)
 		why = u"totp: boot changed since seal; tampering "
 		    u"suspected" TOTP_BACK;
-	else if (u != 0 || got != sizeof(sec))
-		why = u"totp: TPM gave no code" TOTP_BACK;
-	else if (!cap)
+	else if (u != 0 || got != sizeof(sec)) {
+		hex16(nocode + LEN16(TOTP_NOCODE), tw[0]);
+		hex16(nocode + LEN16(TOTP_NOCODE) + LEN16(TOTP_HEX) +
+		    LEN16(TOTP_RC), tw[1]);
+		why = nocode;
+	} else if (!cap)
 		why = u"totp: PCR 8 cap failed; power off\r\n";
 	else
 		return (codes);

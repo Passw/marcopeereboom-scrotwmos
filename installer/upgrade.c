@@ -3622,6 +3622,15 @@ totp_with(int what, const char *esp, const char *rel, const char *sgiven,
 		warnx("totp: %s: byol disk; on byol: swmtool totp", esp);
 		goto out;
 	}
+	/*
+	 * keys.wrap is written: swmdata open, so a change of worlds cut off
+	 * is taken back first (wrap_reclaim), as every rescue command that
+	 * writes the store asks; before the credential is asked.
+	 */
+	if ((in.store = store_on(esp)) == NULL) {
+		warnx("totp: nothing changed");
+		goto out;
+	}
 	/* One credential: any world's, the decoy's and rescue's too. */
 	if ((in.nslot = creds("--passwords", passfile, 1, 1, user, ulen, pass,
 	    plen)) < 1)
@@ -3629,15 +3638,6 @@ totp_with(int what, const char *esp, const char *rel, const char *sgiven,
 	for (s = 0; s < UPGRADE_SLOTS; s++) {
 		in.user[s] = user[s];
 		in.pass[s] = pass[s];
-	}
-	/*
-	 * keys.wrap is written: swmdata open, so a change of worlds cut off
-	 * is taken back first (wrap_reclaim), as every rescue command that
-	 * writes the store asks.
-	 */
-	if ((in.store = store_on(esp)) == NULL) {
-		warnx("totp: nothing changed");
-		goto out;
 	}
 	if (provision_now(&in.stamp) != 0 ||
 	    upgrade_mounted(esp, efi, totp_on, &in) != 0)

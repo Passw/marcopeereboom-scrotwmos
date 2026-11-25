@@ -337,6 +337,7 @@ tpm_try(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const char *ver,
 	uint8_t	sec[KEYS_TOTP_SEALED_LEN];
 	void	*buf;
 	UINTN	len, got;
+	UINT32	why[2];
 	int	u;
 
 	*has_totp = 0;
@@ -345,7 +346,8 @@ tpm_try(EFI_HANDLE image, EFI_SYSTEM_TABLE *st, const char *ver,
 	if (esp_read(image, st, path, TPM2_SEALED_MAX, &buf, &len) !=
 	    EFI_SUCCESS)
 		return (1);
-	u = tpm_unseal(st->BootServices, buf, len, sec, sizeof(sec), &got);
+	u = tpm_unseal(st->BootServices, buf, len, sec, sizeof(sec), &got,
+	    why);
 	st->BootServices->FreePool(buf);
 	if (u == 0 && got != KEYS_KEK_LEN && got != sizeof(sec))
 		u = -1;
