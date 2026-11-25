@@ -243,8 +243,8 @@ const char	*ct_nat_req_ok(const struct ct_nat_req *q);
  * Root's for a user's containers, vmnat's to write: CT_NAT_DIR, root's,
  * 0711, a directory each user, <user>/ (root's, 0750, the user's own
  * group's to read: their ct list -v; vmnat.c nat_user_dir), a YAML each
- * container with NICs, <name>.yaml, ct's network keys (net, mac,
- * a bridge's of vm_brs, lan0, forward) as root's YAMLs have them:
+ * container with NICs, <name>.yaml, its NICs' whole lines and its
+ * forwards (nic, forward) as root's YAMLs have them:
  * vm_text_read's third place, so root's pools and a user's are one.  A
  * lease of lan0: dhcp's, CT_NAT_RUN/<user>/<name>.lease, "addr/bits", its
  * directory as CT_NAT_DIR's: gone at a boot.  The keepers' cgroups
@@ -272,26 +272,19 @@ int	ct_nat_users(const char *top, struct vm_name **users);
 void	ct_nat_kind(struct sv_kind *k, char *dir, size_t n, const char *user);
 
 /*
- * lan0's address, the YAML's lan0 key: "<addr>/<bits> via <gw>", then
- * "dns <addr>" if it names its resolver, all host order.  The host sets
- * it on eth0 before init (ct_run.c): no container sets its own.  addr 0:
- * none.
- */
-struct ct_lan {
-	uint32_t	addr;
-	int		bits;
-	uint32_t	gw;
-	uint32_t	dns;			/* 0: none */
-	int		dhcp;		/* "dhcp": none of the above */
-};
-/* lan0 given its words: an address, or dhcp. */
-#define CT_LAN_SET(l)	((l)->addr != 0 || (l)->dhcp)
-
-/*
- * v, lan0's words, into l: "<addr>/<bits> via <gateway> [dns <addr>]",
- * or "dhcp", the host its DHCP client (ct_run.c).  NULL, or why.
+ * v, lan0's words (struct ct_lan, vm.h), a grant's and ct create -a's,
+ * into l: "<addr>/<bits> via <gateway> [dns <addr>]", or "dhcp", the
+ * host its DHCP client (ct_run.c).  NULL, or why.
  */
 const char	*ct_lan_parse(const char *v, struct ct_lan *l);
+/*
+ * lan0's static address into l (vm_conf.c): addr "<addr>/<bits>", its
+ * gateway gw and its resolver dns (NULL: none), each a unicast address,
+ * held to ct_lan_ok; ct_lan_parse's words and a NIC line's addr=, via=
+ * and dns=.  NULL, or why: how when a word is not one.
+ */
+const char	*ct_lan_set(struct ct_lan *l, const char *addr, const char *gw,
+		    const char *dns, const char *how);
 
 /*
  * What pid 1 lays in a container's /dev (dev_lay): the host's harmless
@@ -328,37 +321,40 @@ struct ct_bind {
  * create writes CT_VERSION, ct clone and ct port carry it, vmnat writes
  * it in each record it writes.  No key: version 0, which the update's
  * fill makes CT_VERSION's.  A version past CT_VERSION is refused at every
- * read.  Version 1: the format of version 0, the key added.
+ * read.  Version 1: the format of version 0, the key added.  Version 2:
+ * its NICs VM_NIC_KEY's lines (vm.h), the keys mac, lan0 and each
+ * bridge's of vm_brs gone, net none or host alone; the fill makes a
+ * version 1's so.
  */
-#define CT_VERSION	1
+#define CT_VERSION	2
 
 /*
  * A container's YAML (CT_DIR/<name>.yaml), as ct_conf_parse reads it.
  * The keys:
  *
- *	version: 1
+ *	version: 2
  *	init: /usr/bin/runsvdir -P /etc/runit/runsvdir/default
  *	memory: 1G
  *	cpus: 2
  *	pids: 4096
- *	net: none
- *	mac: 52:54:00:1a:2b:3c
- *	vmfull0: 10.83.87.5
- *	lan0: 192.168.1.50/24 via 192.168.1.1 dns 192.168.1.1
+ *	nic:
+ *	  - lan0,mac=52:54:00:1a:2b:3c,addr=192.168.1.50/24,via=192.168.1.1
+ *	  - vmfull0,mac=52:54:00:1a:2b:3d,addr=10.83.87.5
  *	bind:
  *	  - /srv/data:/data
  *	  - /srv/ro:/ro:ro
  *
  * init's words split at blanks, or a list, a word an item; its first
  * absolute.  memory, cpus and pids are the cgroup's memory.max, cpu.max
- * and pids.max; none of them: no limit.  net none, host, lan0, vmfull0,
- * vmguest0, vmisolated0, or a list of them, lan0 first, the bridges in
- * that order: the NICs, a mac each, in their order (create's, a VM's
- * pool); with a bridge of vm_brs, its address there (its name's key,
- * the VMs'); with lan0, its address, gateway and resolver
- * (lan0, struct ct_lan).  The host sets both before init: no container
- * keeps CAP_NET_ADMIN.  bind a host path, absolute, and a path in the
- * root, absolute, no "..", then :ro for read-only.
+ * and pids.max; none of them: no limit.  nic the NICs, VM_NIC_KEY's
+ * lines (vm.h; vm_nic_parse's, ct): lan0 first, then the bridges of
+ * vm_brs in their order, each once, no user net; each its MAC (create's,
+ * a VM's pool), a bridge's its address there, lan0's dhcp or its
+ * address, gateway and resolver (struct ct_lan).  The host sets them
+ * before init: no container keeps CAP_NET_ADMIN.  net none or host, no
+ * nic: none and no nic, its own net namespace, a loopback alone.  bind a
+ * host path, absolute, and a path in the root, absolute, no "..", then
+ * :ro for read-only.
  */
 struct ct_conf {
 	char		*init[CT_ARGS_MAX + 1];	/* NULL ended */
@@ -368,7 +364,6 @@ struct ct_conf {
 	enum ct_net	 net;
 	struct ct_nic	 nic[CT_NICS_MAX];
 	size_t		 nnic;
-	size_t		 nmac;			/* mac's values, parsed */
 	uint32_t	 nat[VM_BRS];		/* vm_brs', host order; 0 */
 	struct ct_lan	 lan;		/* lan0's; addr 0 none */
 	struct ct_bind	 bind[CT_BINDS_MAX];
@@ -376,8 +371,9 @@ struct ct_conf {
 	char		*fwd[CT_FWD_MAX];	/* VM_FWD_KEY's, vm_fwd.c */
 	size_t		 nfwd;
 	/*
-	 * NICs with no mac and no address: a user's YAML's, which asks;
-	 * vmnat names them (CT_NAT_NICS), root's start refuses it.
+	 * NICs of their nets alone (each line asked): a user's YAML's,
+	 * which asks; vmnat names them (CT_NAT_NICS), root's start
+	 * refuses it.
 	 */
 	int		 asked;
 };

@@ -510,52 +510,36 @@ seed_addrs(const struct vm_nat_seed *ns, int n, char *b, size_t len)
 }
 
 /*
- * m's NICs, its net's bridges (net's words, in order): a MAC each from
- * t's pool (name's, vm_mac_new); on lan0, lan's words (ct_lan_str's);
- * on a bridge of vm_brs, a free address there, its words into ns[*nat]
- * (the address; the first full or guest one's gateway its resolver too,
- * vm_nat_seed's), *nat counting.  Any net, mac, lan0 and bridge address
- * it had replaced.  0, or -1 said.
+ * m's NICs on the bridges br (nb, in order), VM_NIC_KEY's lines
+ * (vm_nic_new): a MAC each from t's pool (name's); on lan0, lan's way
+ * (NULL: dhcp); on a bridge of vm_brs, a free address there, its words
+ * into ns[*nat] (the address; the first full or guest one's gateway its
+ * resolver too, vm_nat_seed's), *nat counting.  Any net and NICs it had
+ * replaced.  0, or -1 said.
  */
 static int
 nics_new(struct vm_map *m, const char *name, const char *const br[],
     int nb, const struct ct_lan *lan, struct vm_text *t,
     struct vm_nat_seed ns[VM_BRS], int *nat)
 {
-	const struct net_nat_br	*b;
-	struct in_addr		 in;
-	char			 mac[VM_MAC_STR], addr[INET_ADDRSTRLEN];
-	char			 lw[CT_LAN_STR];
-	int			 i, route = 1;
-
-	if (lan != NULL)
-		ct_lan_str(lan, lw, sizeof(lw));
+	struct vm_nic	n;
+	int		i, route = 1;
 
 	*nat = 0;
 	vm_map_del(m, "net");
-	vm_map_del(m, "mac");
-	vm_map_del(m, "lan0");
-	vm_br_keys_del(m);
+	vm_map_del(m, VM_NIC_KEY);
 	for (i = 0; i < nb; i++) {
-		if (vm_mac_new(t, name, mac) != 0)
+		if (vm_nic_new(t, name, br[i], lan, &n) != 0)
 			return (-1);
-		if (vm_map_add(m, "net", br[i]) != 0 ||
-		    vm_map_add(m, "mac", mac) != 0 || (strcmp(br[i], "lan0") ==
-		    0 && vm_map_add(m, "lan0", lw) != 0)) {
+		if (vm_nic_add(m, &n) != 0) {
 			warn("%s", name);
 			return (-1);
 		}
-		if ((b = vm_br_named(br[i])) == NULL)
+		if (n.br == NULL)
 			continue;
-		if (vm_br_take(m, b, t, addr, sizeof(addr)) != 0)
-			return (-1);
-		if (inet_pton(AF_INET, addr, &in) != 1) {
-			warnx("%s: %s", b->name, addr);
-			return (-1);
-		}
 		memset(&ns[*nat], 0, sizeof(ns[*nat]));
-		vm_nat_seed_set(&ns[(*nat)++], b, mac, ntohl(in.s_addr),
-		    vm_br_route(b, &route));
+		vm_nat_seed_set(&ns[(*nat)++], n.br, n.mac, n.addr,
+		    vm_br_route(n.br, &route));
 	}
 	return (0);
 }
@@ -563,9 +547,9 @@ nics_new(struct vm_map *m, const char *name, const char *const br[],
 /*
  * The YAML of a new container into m: its size's keys (the user's size
  * file before the shipped one), its net: none, host, or its NICs on the
- * bridges br (nb, nics_new's, lan0's words lan); with no pool t, a
- * user's, the bridges alone, lan0: dhcp with lan (vmnat names the MACs,
- * the addresses).  Its disk limit into *disk, -d's or the size's
+ * bridges br (nb, nics_new's, lan0's way lan); with no pool t, a user's,
+ * a line of each NIC's net alone, lan0,dhcp with lan (vmnat names the
+ * MACs, the addresses).  Its disk limit into *disk, -d's or the size's
  * (disk_take).  Checked as start reads it.  0, or -1 said.
  */
 static int
@@ -574,7 +558,8 @@ yaml_new(struct vm_map *m, const char *name, const char *size,
     const struct ct_lan *lan, struct vm_text *t,
     struct vm_nat_seed ns[VM_BRS], int *nat, int64_t *disk)
 {
-	int	i;
+	struct vm_nic	n;
+	int		i;
 
 	*nat = 0;
 	if (vm_size_merge(m, size, CT_RECIPES_ETC, CT_RECIPES) != 0 ||
@@ -583,21 +568,15 @@ yaml_new(struct vm_map *m, const char *name, const char *size,
 	/* A size's forwards are no new container's: ct port gives its own. */
 	vm_map_del(m, VM_FWD_KEY);
 	if (net == CT_NET_BRIDGE && t == NULL) {
-		/* A user's: its bridges asked, vmnat names the rest. */
+		/* A user's: its nets asked, vmnat names the rest. */
 		vm_map_del(m, "net");
-		vm_map_del(m, "mac");
-		vm_map_del(m, "lan0");
-		vm_br_keys_del(m);
+		vm_map_del(m, VM_NIC_KEY);
 		for (i = 0; i < nb; i++) {
-			if (vm_map_add(m, "net", br[i]) != 0) {
+			vm_nic_asked(br[i], lan != NULL, &n);
+			if (vm_nic_add(m, &n) != 0) {
 				warn("%s", name);
 				return (-1);
 			}
-			vm_map_get(m, "net")->list = 1;
-		}
-		if (lan != NULL && vm_map_add(m, "lan0", "dhcp") != 0) {
-			warn("%s", name);
-			return (-1);
 		}
 	} else if (net == CT_NET_BRIDGE) {
 		if (nics_new(m, name, br, nb, lan, t, ns, nat) != 0)
@@ -1170,15 +1149,12 @@ bridges_of(enum ct_net *net, int *nics, const struct ct_lan *lan,
 static int
 lan_taken(const struct vm_text *t, uint32_t addr)
 {
-	const struct vm_opt	*o;
-	struct ct_lan		 l;
-	char			 a[CT_LAN_STR];
-	size_t			 i;
+	struct ct_lan	l;
+	char		a[CT_LAN_STR];
+	size_t		i;
 
 	for (i = 0; addr != 0 && i < t->nm; i++)
-		if ((o = vm_map_get(&t->m[i], "lan0")) != NULL && o->n > 0 &&
-		    o->v[0] != NULL && ct_lan_parse(o->v[0], &l) == NULL &&
-		    l.addr == addr) {
+		if (vm_lan_get(&t->m[i], &l) == 1 && l.addr == addr) {
 			ct_lan_str(&l, a, sizeof(a));
 			warnx("lan0: %s: another container's address", a);
 			return (1);
@@ -1263,7 +1239,7 @@ create_locked(const char *name, const char *image, const char *size,
     const char *pass, const struct vm_who *w)
 {
 	struct vm_map		 m = { NULL, 0 };
-	struct vm_text		 t = { NULL, 0, NULL, 0, 0 };
+	struct vm_text		 t = { NULL, 0, NULL, 0, 0, 0 };
 	struct vm_nat_seed	 ns[VM_BRS];
 	struct in_addr		 in;
 	struct stat		 sb;
@@ -1419,52 +1395,45 @@ ct_down_root(const char *name, unsigned long *start)
 }
 
 /*
- * src's NICs (m, its YAML) dst's own: each bridge of its net a new MAC,
- * each of vm_brs a new address (nics_new); *nb their count.  One on lan0
- * refused: its address is src's.  0, or -1 said.
+ * src's NICs (m, its YAML; vm_nics) dst's own: each a new MAC, each on
+ * a bridge of vm_brs a new address (nics_new); *nb their count.  One on
+ * lan0's static address refused: it is src's.  0, or -1 said.
  */
 static int
 nics_renew(struct vm_map *m, const char *dst, struct vm_text *t,
     struct vm_nat_seed ns[VM_BRS], int *nat, int *nb)
 {
-	const struct net_nat_br	*b;
-	const struct vm_opt	*o, *lo;
-	const char		*br[CT_NICS_MAX];
-	struct ct_lan		 lan;
-	size_t			 i;
+	struct vm_nic	 nic[VM_NICS_MAX];
+	const char	*br[CT_NICS_MAX];
+	char		 why[512];
+	int		 i, k;
 
 	*nat = *nb = 0;
-	memset(&lan, 0, sizeof(lan));
-	if ((o = vm_map_get(m, "net")) == NULL)
-		return (0);
-	for (i = 0; i < o->n && o->v[i] != NULL; i++) {
-		if (*nb == CT_NICS_MAX)
-			return (-1);
-		if ((b = vm_br_named(o->v[i])) != NULL) {
-			br[(*nb)++] = b->name;
-			continue;
-		}
-		if (strcmp(o->v[i], "lan0") != 0)
-			continue;
+	if ((k = vm_nics(m, 1, nic, VM_NICS_MAX, why, sizeof(why))) < 0) {
+		warnx("%s: %s", dst, why);
+		return (-1);
+	}
+	if (k > CT_NICS_MAX) {
+		warnx("%s: past %d NICs", dst, CT_NICS_MAX);
+		return (-1);
+	}
+	for (i = 0; i < k; i++) {
 		/*
 		 * lan0's static address is src's: no two boxes of the LAN on
 		 * one.  dhcp's: a new MAC, its own lease.
 		 */
-		if ((lo = vm_map_get(m, "lan0")) == NULL || lo->n == 0 ||
-		    lo->v[0] == NULL || ct_lan_parse(lo->v[0], &lan) != NULL ||
-		    !lan.dhcp) {
+		if (nic[i].br == NULL && !nic[i].lan.dhcp) {
 			warnx("%s: on lan0, address src's: clone takes "
 			    "none", dst);
 			return (-1);
 		}
-		br[(*nb)++] = "lan0";
+		br[(*nb)++] = nic[i].br != NULL ? nic[i].br->name : "lan0";
 	}
 	if (*nb == 0)
 		return (0);
 	if (vm_text_load(t) != 0)
 		return (-1);
-	return (nics_new(m, dst, br, *nb, lan.dhcp ? &lan : NULL, t, ns,
-	    nat));
+	return (nics_new(m, dst, br, *nb, NULL, t, ns, nat));
 }
 
 static int
@@ -1472,7 +1441,7 @@ clone_locked(const char *src, const char *dst, const char *pass,
     const struct vm_who *w)
 {
 	struct vm_map		 m = { NULL, 0 };
-	struct vm_text		 t = { NULL, 0, NULL, 0, 0 };
+	struct vm_text		 t = { NULL, 0, NULL, 0, 0, 0 };
 	struct vm_nat_seed	 ns[VM_BRS];
 	int64_t			 disk;
 	unsigned long		 from, start;
@@ -2428,10 +2397,9 @@ ct_user_clone(const char *src, const char *dst)
 	}
 	/*
 	 * src's forwards are src's: a host port forwards to one guest.  Its
-	 * NICs' names vmnat's, at each start: none of src's kept.
+	 * NICs, each its net alone, vmnat's to name at each start.
 	 */
 	vm_map_del(&m, VM_FWD_KEY);
-	vm_map_del(&m, "mac");
 	(void)snprintf(head, sizeof(head), "# swmtool ct clone %s %s\n", src,
 	    dst);
 	if (user_make(dst, &m, head, CT_PLACE_CLONE, src, 0, &start) != 0)

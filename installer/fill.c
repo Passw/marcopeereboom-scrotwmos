@@ -3028,8 +3028,9 @@ nic_line_old(const struct vm_map *m, struct nic_old *o, struct vm_nic *n)
 		(void)strlcpy(o->why, why, sizeof(o->why));
 		return;
 	}
+	n->lan.dhcp = n->br == NULL;
 	vm_nic_str(n, o->line, sizeof(o->line));
-	if (vm_nic_parse(o->line, n, o->why, sizeof(o->why)) != 0)
+	if (vm_nic_parse(o->line, 0, n, o->why, sizeof(o->why)) != 0)
 		o->line[0] = '\0';
 }
 
@@ -3192,7 +3193,7 @@ nics_gather(const struct vm_map *m, struct nic_old *nics)
 	    (nd != NULL && nd->n > VM_NICS_MAX))
 		return (-2);
 	for (i = 0; nk != NULL && i < nk->n; i++) {
-		if (nk->v[i] == NULL || vm_nic_parse(nk->v[i], &c, w,
+		if (nk->v[i] == NULL || vm_nic_parse(nk->v[i], 0, &c, w,
 		    sizeof(w)) == 0) {
 			lines++;
 			continue;
@@ -3298,7 +3299,7 @@ nics_br_had(const struct vm_map *m, struct vm_nic *c)
 	int			 k = 0;
 
 	for (i = 0; nk != NULL && i < nk->n && k < VM_NICS_MAX; i++)
-		if (nk->v[i] != NULL && vm_nic_parse(nk->v[i], &c[k], why,
+		if (nk->v[i] != NULL && vm_nic_parse(nk->v[i], 0, &c[k], why,
 		    sizeof(why)) == 0 && c[k].br != NULL)
 			k++;
 	return (k);
@@ -3414,30 +3415,110 @@ out:
 	return (rc);
 }
 
-/* A guest's YAML m of its kind's newest format, version vs: 1, or 0. */
-static int
-version_now(const struct vm_map *m, const char *vs)
+/*
+ * A container's NIC of version 0 or 1, net's value v, the i'th, into c
+ * (vm_nic_of): its mac's i'th value; on a bridge of vm_brs that key's
+ * address, on lan0 the lan0 key's words (ct_lan_parse); asked, a user's
+ * own YAML's, its net alone, lan0's dhcp with lan0: dhcp
+ * (vm_nic_asked).  NULL, or why.
+ */
+static const char *
+ct_nic_old(const struct vm_map *m, const char *v, size_t i, int asked,
+    struct vm_nic *c)
 {
-	const struct vm_opt	*o = vm_map_get(m, VM_VERSION_KEY);
+	const struct vm_opt	*mac = vm_map_get(m, "mac"), *a;
 
-	return (o != NULL && o->n == 1 && o->v[0] != NULL &&
-	    strcmp(o->v[0], vs) == 0);
+	if (v == NULL || strlen(v) >= sizeof(c->net))
+		return ("net: a value not a NIC's");
+	vm_nic_of(v, c);
+	a = vm_map_get(m, c->br != NULL ? c->br->name : "lan0");
+	if (asked) {
+		vm_nic_asked(v, a != NULL, c);
+		return (NULL);
+	}
+	if (mac == NULL || i >= mac->n || mac->v[i] == NULL ||
+	    strlcpy(c->mac, mac->v[i], sizeof(c->mac)) >= sizeof(c->mac))
+		return ("mac: not one each NIC");
+	if (c->br != NULL)
+		return (a == NULL || a->n != 1 || a->v[0] == NULL ||
+		    !vm_br_addr_of(c->br, a->v[0], strlen(a->v[0]), &c->addr) ?
+		    "a bridge's NIC with no address there" : NULL);
+	if (a == NULL || a->n != 1 || a->v[0] == NULL ||
+	    ct_lan_parse(a->v[0], &c->lan) != NULL)
+		return ("lan0: its NIC's address none: give its lan0 key one, "
+		    "dhcp or <addr>/<bits> via <gateway>, then run the fill "
+		    "again");
+	return (NULL);
+}
+
+/*
+ * A container's YAML m of version 0 or 1: its NICs, net's lan0 and
+ * bridges of vm_brs, their macs in net's order, each bridge's key its
+ * address there and lan0's key its words, made VM_NIC_KEY's lines
+ * (ct_nic_old); net and those keys gone.  A user's own YAML's, no mac
+ * and no address (but lan0: dhcp), asked: each line its net alone.  net
+ * none or host, or none: as it is.  The lines are checked by the start's
+ * own parse after (yaml_rewrite).  NIC_OLD_LINE, 0 none; -1, no memory;
+ * -2, m not changed, why into why (n bytes): left, as its start refuses
+ * it.
+ */
+static int
+ct_nics_old(struct vm_map *m, char *why, size_t n)
+{
+	const struct vm_opt	*net = vm_map_get(m, "net"), *lan;
+	struct vm_nic		 c[CT_NICS_MAX];
+	struct ct_lan		 l;
+	const char		*bad;
+	size_t			 i, k;
+	int			 asked;
+
+	if (net == NULL || (net->n == 1 && net->v[0] != NULL &&
+	    (strcmp(net->v[0], "none") == 0 ||
+	    strcmp(net->v[0], "host") == 0)))
+		return (0);
+	lan = vm_map_get(m, "lan0");
+	asked = vm_map_get(m, "mac") == NULL && (lan == NULL || (lan->n == 1 &&
+	    lan->v[0] != NULL && ct_lan_parse(lan->v[0], &l) == NULL &&
+	    l.dhcp));
+	for (k = 0; k < VM_BRS; k++)
+		asked &= vm_map_get(m, vm_brs[k].name) == NULL;
+	if (net->n > CT_NICS_MAX) {
+		(void)snprintf(why, n, "past %d NICs", CT_NICS_MAX);
+		return (-2);
+	}
+	for (i = 0; i < net->n; i++)
+		if ((bad = ct_nic_old(m, net->v[i], i, asked, &c[i])) != NULL) {
+			(void)snprintf(why, n, "%s", bad);
+			return (-2);
+		}
+	vm_map_del(m, "net");
+	vm_map_del(m, "mac");
+	vm_map_del(m, "lan0");
+	for (k = 0; k < VM_BRS; k++)
+		vm_map_del(m, vm_brs[k].name);
+	vm_map_del(m, VM_NIC_KEY);
+	for (k = 0; k < i; k++)
+		if (vm_nic_add(m, &c[k]) != 0)
+			return (-1);
+	return (NIC_OLD_LINE);
 }
 
 /* A YAML's head line kept as a rewrite's note: create's and port's room. */
 #define FILL_HEAD_MAX	512
 
 /*
- * The YAML b (len bytes) of path, a guest's of version 0 (vm: a VM's,
- * else a container's): its network keys made vmfull0's (vmnat0_keys);
- * a VM's NICs made VM_NIC_KEY's (nics_old) and its image key added
- * (image_key_old, the image into img); its version made its kind's,
- * VM_VERSION or CT_VERSION; as text, its first line's note kept
- * (vm_yaml_head), into *y (malloc'd); *net, *nic and *ri 1 for each
- * change made, *ver the version.  One of its kind's version is this
- * tool's: nothing to change.  2 when *y is made, 1 not read (a newer
- * version too) or past VM_NICS_MAX NICs (why into why, n bytes), 0
- * nothing to change, -1 no memory.
+ * The YAML b (len bytes) of path, a guest's of a version before its
+ * kind's (vm: a VM's, else a container's): its network keys made
+ * vmfull0's (vmnat0_keys); a VM's NICs made VM_NIC_KEY's (nics_old) and
+ * its image key added (image_key_old, the image into img); a
+ * container's NICs made VM_NIC_KEY's (ct_nics_old), the YAML then read
+ * as its start reads it (ct_conf_parse); its version made
+ * its kind's, VM_VERSION or CT_VERSION; as text, its first line's note
+ * kept (vm_yaml_head), into *y (malloc'd); *net, *nic and *ri 1 for
+ * each change made, *ver the version.  One of its kind's version is
+ * this tool's: nothing to change.  2 when *y is made, 1 not read (a
+ * newer version too), past VM_NICS_MAX NICs or a container's NICs not
+ * made (why into why, n bytes), 0 nothing to change, -1 no memory.
  */
 static int
 yaml_rewrite(const char *path, const char *b, size_t len, int vm,
@@ -3445,7 +3526,8 @@ yaml_rewrite(const char *path, const char *b, size_t len, int vm,
     size_t n)
 {
 	struct vm_map	 m = { NULL, 0 };
-	char		 head[FILL_HEAD_MAX], vs[16];
+	struct ct_conf	 c;
+	char		 head[FILL_HEAD_MAX];
 	int		 vmax = vm ? VM_VERSION : CT_VERSION, rc = -1;
 
 	*net = *nic = *ri = *ver = 0;
@@ -3454,26 +3536,38 @@ yaml_rewrite(const char *path, const char *b, size_t len, int vm,
 		vm_map_free(&m);
 		return (1);
 	}
-	(void)snprintf(vs, sizeof(vs), "%d", vmax);
-	if (version_now(&m, vs)) {
+	/* One of its kind's newest format: nothing to change. */
+	if (vm_version_of(&m) == vmax) {
 		rc = 0;
 		goto out;
 	}
 	vm_yaml_head(b, len, head, sizeof(head));
 	if ((*net = vmnat0_keys(&m)) < 0 ||
-	    (vm && (*nic = nics_old(&m, path)) == -1) ||
-	    (vm && (*ri = image_key_old(&m, head, img)) < 0))
+	    (*nic = vm ? nics_old(&m, path) : ct_nics_old(&m, why, n)) ==
+	    -1 || (vm && (*ri = image_key_old(&m, head, img)) < 0))
 		goto out;
 	if (*nic == -2) {
-		(void)snprintf(why, n, "past %d NICs", VM_NICS_MAX);
+		if (vm)
+			(void)snprintf(why, n, "past %d NICs", VM_NICS_MAX);
 		rc = 1;
 		goto out;
 	}
 	if (vm_version_set(&m, vmax) != 0)
 		goto out;
 	*ver = vmax;
-	if ((*y = vm_map_yaml(&m, head)) != NULL)
-		rc = 2;
+	if ((*y = vm_map_yaml(&m, head)) == NULL)
+		goto out;
+	rc = 2;
+	/* A container's NICs made: its YAML as its start reads it. */
+	if (!vm && *nic != 0) {
+		if (ct_conf_parse(path, *y, strlen(*y), &c, why, n) == 0)
+			ct_conf_free(&c);
+		else {
+			free(*y);
+			*y = NULL;
+			rc = 1;
+		}
+	}
 out:
 	vm_map_free(&m);
 	return (rc);

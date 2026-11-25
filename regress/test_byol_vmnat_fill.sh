@@ -44,9 +44,13 @@
 # YAML of nine NICs said and left; a VM's YAML a symbolic link said and
 # left, nothing through it; no temporary file left.  A box from before
 # version: each VM's YAML so made given version 1, said; one of version
-# 1 this tool's, left as it is, unsaid; one of version 2 said and left;
-# a container's, vmnat's record's and a user's own given version 1; a
-# container's of version 2 said and left.
+# 1 this tool's, left as it is, unsaid; one of version 2 said and left.
+# A container's of version 0 or 1, vmnat's record's and a user's own:
+# their NICs (net, mac, a bridge's address key, lan0's key) made nic
+# lines, lan0's static address and dhcp, a user's each its net alone,
+# said, given version 2; one whose lan0 NIC has no address, and one
+# whose lines the start's own read refuses, said and left; one of
+# version 2 left as it is, unsaid; one of version 3 said and left.
 # A second run: the same files, only the left said.  A box with no
 # bridge.conf: none made.
 
@@ -56,7 +60,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="$ROOT/build/installer/swmtool"
 
 . "$ROOT/regress/tally.sh"
-PLAN=21
+PLAN=22
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 
@@ -156,10 +160,25 @@ printf '%s\n' 'version: 1' 'netdev: user,id=n0' \
 printf '%s\n' 'version: 2' 'nic:' '  - user,dhcp' > "$R/$VM/v2.yaml"
 cp -p "$R/$VM/v1.yaml" "$R/$VM/v2.yaml" "$W/"
 printf '%s\n' 'version: 2' 'net: none' > "$R/$CT/cv2.yaml"
-cp -p "$R/$CT/cv2.yaml" "$W/"
-printf 'net: [lan0, vmnat0]\nvmnat0: 10.83.87.6\n' > "$R/$CT/c1.yaml"
-printf 'net:\n  - vmnat0\nvmnat0: 10.83.87.7\n' > "$R/$NAT/u1.yaml"
-printf 'net: vmnat0\n' > "$R/$UCT/u1.yaml"
+printf '%s\n' 'version: 3' 'net: none' > "$R/$CT/cv3.yaml"
+# A container's of version 0 and 1; one whose lan0 NIC has no address.
+printf '%s\n' 'net: [lan0, vmnat0]' \
+    'mac: [52:54:00:00:07:01, 52:54:00:00:07:02]' \
+    'lan0: 192.168.1.50/24 via 192.168.1.1 dns 192.168.1.53' \
+    'vmnat0: 10.83.87.6' > "$R/$CT/c1.yaml"
+printf '%s\n' 'version: 1' 'net: vmguest0' 'mac: 52:54:00:00:07:04' \
+    'vmguest0: 10.83.86.5' > "$R/$CT/c3.yaml"
+printf '%s\n' 'version: 1' 'net: lan0' 'mac: 52:54:00:00:07:05' \
+    > "$R/$CT/c4.yaml"
+# One whose lines the start's own read refuses: a MAC not the pool's.
+printf '%s\n' 'version: 1' 'net: vmguest0' 'mac: 02:00:00:00:00:01' \
+    'vmguest0: 10.83.86.6' > "$R/$CT/c5.yaml"
+cp -p "$R/$CT/cv2.yaml" "$R/$CT/cv3.yaml" "$R/$CT/c4.yaml" \
+    "$R/$CT/c5.yaml" "$W/"
+printf '%s\n' 'net:' '  - lan0' '  - vmnat0' 'mac:' \
+    '  - 52:54:00:00:07:03' '  - 52:54:00:00:07:06' 'lan0: dhcp' \
+    'vmnat0: 10.83.87.7' > "$R/$NAT/u1.yaml"
+printf '%s\n' 'net: [lan0, vmnat0]' 'lan0: dhcp' > "$R/$UCT/u1.yaml"
 # bob's ct a link out of his place; alice's YAML a link of another's.
 printf 'net: vmnat0\n' > "$W/elsewhere/b1.yaml"
 ln -s "$W/elsewhere" "$R/$BCT/ct"
@@ -183,11 +202,13 @@ RC=$?
     [ "$(grep -c "alice/ct/u2.yaml: links 2, owner [0-9]*: left" \
     "$W/out")" = 1 ] &&
     [ "$(grep -c ': image base, from its first line$' "$W/out")" = 2 ] &&
-    [ "$(grep -c ': NICs now nic$' "$W/out")" = 10 ] &&
+    [ "$(grep -c ': NICs now nic$' "$W/out")" = 14 ] &&
     [ "$(grep -c ': NIC q0 kept as qemu words: ' "$W/out")" = 7 ] &&
     [ "$(grep -c "$VM/ln.yaml: a link: left$" "$W/out")" = 1 ] &&
-    [ "$(grep -c ': version 1$' "$W/out")" = 19 ] &&
-    pass "run: exit 0, each YAML renamed said, each guest's version 1 said, bob's link, the linked YAML said and left" ||
+    [ "$(grep -c "$VM/.*: version 1$" "$W/out")" = 16 ] &&
+    [ "$(grep -c "/ct.*: version 2$" "$W/out")" = 4 ] &&
+    [ "$(grep -c ': version ' "$W/out")" = 20 ] &&
+    pass "run: exit 0, each YAML renamed said, each VM's version 1 and container's version 2 said, bob's link, the linked YAML said and left" ||
     fail "run: exit $RC" "$(cat "$W/out")"
 printf '%s\n' '# swmtool vm create old base small -n vmnat0' 'nic:' \
     '  - vmfull0,mac=52:54:00:00:00:05,addr=10.83.87.5' 'x: vmnat0x' \
@@ -266,16 +287,33 @@ cmp -s "$W/pre.want" "$R/$VM/pre.yaml" &&
     [ -z "$(ls -A "$R/$VM" | grep '\.new$')" ] &&
     pass "nic: nothing through a link; no temporary file left" ||
     fail "nic: a link followed" "$(cat "$W/ln.yaml"; ls -A "$R/$VM")"
-printf '%s\n' 'net:' '  - lan0' '  - vmfull0' 'vmfull0: 10.83.87.6' \
-    'version: 1' > "$W/c1.want"
+printf '%s\n' 'nic:' '  - lan0,mac=52:54:00:00:07:01,addr=192.168.1.50/24,via=192.168.1.1,dns=192.168.1.53' \
+    '  - vmfull0,mac=52:54:00:00:07:02,addr=10.83.87.6' 'version: 2' \
+    > "$W/c1.want"
+printf '%s\n' 'nic:' '  - vmguest0,mac=52:54:00:00:07:04,addr=10.83.86.5' \
+    'version: 2' > "$W/ct3.want"
+printf '%s\n' 'nic:' '  - lan0,mac=52:54:00:00:07:03,dhcp' \
+    '  - vmfull0,mac=52:54:00:00:07:06,addr=10.83.87.7' 'version: 2' \
+    > "$W/u1.want"
+printf '%s\n' 'nic:' '  - lan0,dhcp' '  - vmfull0' 'version: 2' \
+    > "$W/uu1.want"
 cmp -s "$W/old.want" "$R/$VM/old.yaml" &&
     [ "$(stat -c %a "$R/$VM/old.yaml")" = 640 ] &&
     cmp -s "$W/c1.want" "$R/$CT/c1.yaml" &&
-    grep -qx '  - vmfull0' "$R/$NAT/u1.yaml" &&
-    grep -qx 'vmfull0: 10.83.87.7' "$R/$NAT/u1.yaml" &&
-    grep -qx 'net: vmfull0' "$R/$UCT/u1.yaml" &&
+    cmp -s "$W/u1.want" "$R/$NAT/u1.yaml" &&
+    cmp -s "$W/uu1.want" "$R/$UCT/u1.yaml" &&
     pass "vmnat0: each YAML's network keys vmfull0's; its first line, vmnat0x, y's vmnat0 kept" ||
     fail "vmnat0: not renamed" "$(cat "$R/$VM/old.yaml" "$R/$CT/c1.yaml")"
+cmp -s "$W/ct3.want" "$R/$CT/c3.yaml" &&
+    cmp -s "$W/c4.yaml" "$R/$CT/c4.yaml" &&
+    grep -q "$CT/c1.yaml: NICs now nic$" "$W/out" &&
+    grep -q "$NAT/u1.yaml: NICs now nic$" "$W/out" &&
+    grep -q "$UCT/u1.yaml: NICs now nic$" "$W/out" &&
+    grep -q "$CT/c4.yaml: left: lan0: its NIC's address none: give its lan0 key one" "$W/out" &&
+    cmp -s "$W/c5.yaml" "$R/$CT/c5.yaml" &&
+    grep -q "$CT/c5.yaml: left: .*mac=: a MAC of the pool's" "$W/out" &&
+    pass "ct nic: a container's NICs nic lines, lan0's static address and dhcp, a record's whole, a user's each its net alone, said, version 2; version 1's too; a lan0 NIC of no address, and lines the start's read refuses (a MAC not the pool's), said and left" ||
+    fail "ct nic" "$(cat "$R/$CT/c1.yaml" "$R/$CT/c3.yaml" "$R/$NAT/u1.yaml" "$R/$UCT/u1.yaml" "$W/out")"
 printf '%s\n' '# swmtool vm clone old c2 base' 'm: 1G' 'image: base' \
     'version: 1' > "$W/c2.want"
 cmp -s "$W/c2.want" "$R/$VM/c2.yaml" && cmp -s "$W/c3.want" "$R/$VM/c3.yaml" &&
@@ -285,11 +323,11 @@ cmp -s "$W/c2.want" "$R/$VM/c2.yaml" && cmp -s "$W/c3.want" "$R/$VM/c3.yaml" &&
 cmp -s "$W/v1.yaml" "$R/$VM/v1.yaml" && cmp -s "$W/v2.yaml" "$R/$VM/v2.yaml" &&
     ! grep -q "$VM/v1.yaml" "$W/out" &&
     grep -q "$VM/v2.yaml: left: .*version: a newer swmtool's format; this one reads 0 to 1$" "$W/out" &&
-    cmp -s "$W/cv2.yaml" "$R/$CT/cv2.yaml" &&
-    grep -q "$CT/cv2.yaml: left: .*version: a newer swmtool's format; this one reads 0 to 1$" "$W/out" &&
-    grep -qx 'version: 1' "$R/$NAT/u1.yaml" && grep -qx 'version: 1' "$R/$UCT/u1.yaml" &&
-    pass "version: a VM's YAML of version 1 this tool's, left, unsaid; one of version 2 left, said; a container's, a record's and a user's version 1; a container's of version 2 left, said" ||
-    fail "version" "$(cat "$R/$VM/v1.yaml" "$R/$VM/v2.yaml" "$R/$CT/cv2.yaml" "$W/out")"
+    cmp -s "$W/cv2.yaml" "$R/$CT/cv2.yaml" && ! grep -q "$CT/cv2.yaml" "$W/out" &&
+    cmp -s "$W/cv3.yaml" "$R/$CT/cv3.yaml" &&
+    grep -q "$CT/cv3.yaml: left: .*version: a newer swmtool's format; this one reads 0 to 2$" "$W/out" &&
+    pass "version: a VM's YAML of version 1 this tool's, left, unsaid; one of version 2 left, said; a container's of version 2 left, unsaid; one of version 3 left, said" ||
+    fail "version" "$(cat "$R/$VM/v1.yaml" "$R/$VM/v2.yaml" "$R/$CT/cv3.yaml" "$W/out")"
 grep -qx 'net: vmnat0' "$W/elsewhere/b1.yaml" &&
     grep -qx 'net: vmnat0' "$W/other.yaml" &&
     grep -qx 'net: vmnat0' "$R/$UCT/$(printf 'e\033[2J').yaml" &&
@@ -360,7 +398,7 @@ RC=$?
 sums > "$W/sums2"
 cmp -s "$W/sums1" "$W/sums2" && [ "$RC" = 0 ] &&
     [ "$(grep -vc ': left' "$W/out")" = 0 ] &&
-    pass "again: the same files, only the left said: each VM's version 1, its NICs as they are" ||
+    pass "again: the same files, only the left said: each VM's version 1 and container's version 2, its NICs as they are" ||
     fail "again: changed" "$(diff "$W/sums1" "$W/sums2"; cat "$W/out")"
 
 mkdir -p "$W/bare"

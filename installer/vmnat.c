@@ -849,21 +849,32 @@ nat_recs(struct nat_rec **r)
 	return (got);
 }
 
-/* The record at path into m (merged, 1), none there (0), or -1 said. */
+/*
+ * The record at path into m (merged, 1), none there (0), or -1 said.
+ * One of a format before CT_VERSION's is refused, the update's fill to
+ * make it whole: this tool writes no version it did not make.
+ */
 static int
 nat_map_read(const char *path, struct vm_map *m)
 {
 	char	why[512], *b;
 	size_t	n;
-	int	rc;
+	int	rc, v;
 
 	if ((rc = vm_file_read(path, VM_CONF_MAX, &b, &n)) != 0)
 		return (rc == 1 ? 0 : -1);
 	rc = vm_map_merge(m, path, b, n, CT_VERSION, why, sizeof(why));
-	if (rc != 0)
-		warnx("%s", why);
 	free(b);
-	return (rc == 0 ? 1 : -1);
+	if (rc != 0) {
+		warnx("%s", why);
+		return (-1);
+	}
+	if ((v = vm_version_of(m)) != CT_VERSION) {
+		warnx("%s: version %d, not %d: the update's fill makes it "
+		    "so", path, v, CT_VERSION);
+		return (-1);
+	}
+	return (1);
 }
 
 /* m (path's) parsed as ct's YAML into c, its NICs a user's.  0, -1 said. */
@@ -896,7 +907,6 @@ nat_lan_held(const char *user, const char *name, uint32_t a)
 	struct nat_rec	*r;
 	struct vm_map	 m;
 	struct ct_lan	 l;
-	struct vm_opt	*o;
 	char		 p[PATH_MAX];
 	int		 k, i, held = 0;
 
@@ -908,9 +918,7 @@ nat_lan_held(const char *user, const char *name, uint32_t a)
 			continue;
 		memset(&m, 0, sizeof(m));
 		nat_path(p, sizeof(p), r[i].user, r[i].name, ".yaml");
-		if (nat_map_read(p, &m) == 1 &&
-		    (o = vm_map_get(&m, "lan0")) != NULL && o->n == 1 &&
-		    o->v[0] != NULL && ct_lan_parse(o->v[0], &l) == NULL &&
+		if (nat_map_read(p, &m) == 1 && vm_lan_get(&m, &l) == 1 &&
 		    !l.dhcp && l.addr == a)
 			held = 1;
 		vm_map_free(&m);
@@ -967,74 +975,62 @@ nat_br(uint8_t c)
 }
 
 /*
- * The NICs q asks for into m, a record new or as it was (old: m's own
- * net, mac and bridge addresses kept when its NICs are q's): the MACs
- * (vm_mac_new) and each bridge's address (vm_br_take) from t's pool,
- * every guest's and record's; lan0 a grant of rec's, dhcp, or a static
- * address no other record of user's holds, the one m had first.  NULL,
- * or why.
+ * The NICs q asks for into m, VM_NIC_KEY's whole lines, a record new or
+ * as it was (old: m's own MACs and bridge addresses kept when its NICs'
+ * nets are q's): the MACs and each bridge's address from t's pool, every
+ * guest's and record's (vm_nic_new); lan0's a grant of rec's, dhcp, or a
+ * static address no other record of user's holds, the one m had first.
+ * NULL, or why.
  */
 static const char *
 nat_nics_of(const struct ct_nat_req *q, const struct ct_record *rec,
     const char *user, struct vm_text *t, struct vm_map *m)
 {
-	const struct vm_opt		*o;
-	struct ct_lan			 l;
-	char				 mac[VM_MAC_STR], seed[VM_NAME_MAX +
-	    VM_USER_MAX + 2], a[INET_ADDRSTRLEN], ls[CT_LAN_STR];
-	uint32_t			 had = 0;
-	size_t				 i, k, nn = 0;
-	int				 same;
+	struct vm_nic	 nic[VM_NICS_MAX];
+	char		 seed[VM_NAME_MAX + VM_USER_MAX + 2];
+	char		 why[VM_NIC_STR + 64];
+	uint32_t	 had = 0;
+	size_t		 i, k = 0, nn, lan = CT_NICS_MAX;
+	int		 old, same;
 
-	for (i = 0; i < CT_NICS_MAX && q->nic[i] != CT_NAT_NONE; i++)
-		nn++;
-	o = vm_map_get(m, "net");
-	same = o != NULL && o->n == nn;
+	for (nn = 0; nn < CT_NICS_MAX && q->nic[nn] != CT_NAT_NONE; nn++)
+		if (q->nic[nn] == CT_NAT_LAN)
+			lan = nn;
+	if ((old = vm_nics(m, 1, nic, VM_NICS_MAX, why, sizeof(why))) < 0)
+		old = 0;
+	for (i = 0; i < (size_t)old; i++)
+		if (nic[i].br == NULL && !nic[i].lan.dhcp)
+			had = nic[i].lan.addr;
+	same = (size_t)old == nn;
 	for (i = 0; same && i < nn; i++)
-		same = o->v[i] != NULL && strcmp(o->v[i], nat_br(q->nic[i])) ==
-		    0;
-	if ((o = vm_map_get(m, "lan0")) != NULL && o->n == 1 &&
-	    o->v[0] != NULL && ct_lan_parse(o->v[0], &l) == NULL && !l.dhcp)
-		had = l.addr;
-	if (!same) {
-		vm_map_del(m, "net");
-		vm_map_del(m, "mac");
-		vm_br_keys_del(m);
-		(void)snprintf(seed, sizeof(seed), "%s.%s", user, q->name);
-		for (i = 0; i < nn; i++) {
-			if (vm_mac_new(t, seed, mac) != 0)
-				return ("no MAC free");
-			if (vm_map_add(m, "net", nat_br(q->nic[i])) != 0 ||
-			    vm_map_add(m, "mac", mac) != 0)
-				return ("no memory");
-			vm_map_get(m, "net")->list = 1;
-			vm_map_get(m, "mac")->list = 1;
-			if (q->nic[i] >= CT_NAT_BR &&
-			    vm_br_take(m, &vm_brs[q->nic[i] - CT_NAT_BR], t, a,
-			    sizeof(a)) != 0)
-				return ("a bridge's address: none free");
-		}
-	}
-	vm_map_del(m, "lan0");
-	for (i = 0; i < nn && q->nic[i] != CT_NAT_LAN; i++)
-		continue;
-	if (i == nn)
-		return (NULL);
+		same = !nic[i].asked && strcmp(nic[i].net,
+		    nat_br(q->nic[i])) == 0;
 	/* lan0: dhcp asked; else a static grant, m's own first. */
-	for (k = 0; k < rec->nlan; k++)
+	for (k = 0; lan < nn && k < rec->nlan; k++)
 		if (q->dhcp ? rec->lan[k].dhcp : !rec->lan[k].dhcp &&
 		    rec->lan[k].addr == had)
 			break;
-	for (i = 0; !q->dhcp && k == rec->nlan && i < rec->nlan; i++)
+	for (i = 0; lan < nn && !q->dhcp && k == rec->nlan && i < rec->nlan;
+	    i++)
 		if (!rec->lan[i].dhcp &&
 		    !nat_lan_held(user, q->name, rec->lan[i].addr))
 			k = i;
-	if (k == rec->nlan)
+	if (lan < nn && k == rec->nlan)
 		return (q->dhcp ? "lan0: dhcp: root did not grant it (ct "
 		    "allow -l dhcp)" : "lan0: no static address of root's "
 		    "grants free (ct allow -l)");
-	ct_lan_str(&rec->lan[k], ls, sizeof(ls));
-	return (vm_map_add(m, "lan0", ls) != 0 ? "no memory" : NULL);
+	(void)snprintf(seed, sizeof(seed), "%s.%s", user, q->name);
+	for (i = 0; !same && i < nn; i++)
+		if (vm_nic_new(t, seed, nat_br(q->nic[i]), NULL, &nic[i]) != 0)
+			return ("no MAC or bridge address free");
+	if (lan < nn)
+		nic[lan].lan = rec->lan[k];
+	vm_map_del(m, "net");
+	vm_map_del(m, VM_NIC_KEY);
+	for (i = 0; i < nn; i++)
+		if (vm_nic_add(m, &nic[i]) != 0)
+			return ("no memory");
+	return (NULL);
 }
 
 /*
@@ -1628,13 +1624,12 @@ nat_prune(void)
 static int
 nat_lan_ok(const struct vm_map *m, const struct ct_record *rec)
 {
-	const struct vm_opt	*o;
-	struct ct_lan		 l;
-	size_t			 i;
+	struct ct_lan	l;
+	size_t		i;
+	int		r;
 
-	if ((o = vm_map_get(m, "lan0")) == NULL || o->n != 1 ||
-	    o->v[0] == NULL || ct_lan_parse(o->v[0], &l) != NULL)
-		return (o == NULL);
+	if ((r = vm_lan_get(m, &l)) != 1)
+		return (r == 0);
 	for (i = 0; i < rec->nlan; i++)
 		if (l.dhcp ? rec->lan[i].dhcp : !rec->lan[i].dhcp &&
 		    rec->lan[i].addr == l.addr)

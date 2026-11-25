@@ -121,9 +121,12 @@ CTUID=64124
 RANGE=1073741824
 CD=/var/lib/scrotwmos/ct
 CG=/sys/fs/cgroup/scrotwmos-ct
+# A container YAML's NICs' MACs, a nic line's mac=, in their order.
+NICMAC='s/^  - [a-z0-9]*,mac=\(52:54:00:[^,]*\),.*/\1/p'
 
 # root_make, image_make, prog_put: the roots and images made here.
 . "$(dirname "$0")/ct_root.sh"
+. "$(dirname "$0")/tally.sh"
 
 # The NICs' image: img-1's, with ip and tc (each refused: no container
 # keeps CAP_NET_ADMIN), a listener and netprobe; no DHCP client, no
@@ -490,9 +493,9 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" ct stop t1 > "$W/kstop.out" 2>&1
 	res KSTOP "$?"
 	# The run's own deadline kills the cgroup first; list -v says so.
+	"$SWMTOOL" ct list -v > "$W/klist.out" 2>&1
 	grep -qx "t1: down" "$W/kstop.out" &&
-	    [ "$("$SWMTOOL" ct list -v | awk 'NR == 1 { for (i = 1; i <= NF;
-	    i++) if ($i == "stop") c = i } $1 == "t1" { print $c }')" = kill ] &&
+	    [ "$(list_key "$W/klist.out" t1 stop)" = kill ] &&
 	    res KSAID "yes"
 	# Gone, or its pid another's, out of t1's cgroup.
 	[ -n "$_kp1" ] && { ! kill -0 "$_kp1" 2>/dev/null ||
@@ -561,7 +564,7 @@ if [ "${2:-}" = inner ]; then
 	res C1SUB "$(grep -c "^-ct:$_r1:65536$" /etc/subuid /etc/subgid |
 	    tr '\n' ' ')"
 	res C1PASS "$(stat -c '%u %a %s' "$CD/c1.pass" 2>&1)"
-	res C1YAML "$(grep -c '^memory: 256M$\|^pids: 64$\|^net: none$\|^version: 1$' \
+	res C1YAML "$(grep -c '^memory: 256M$\|^pids: 64$\|^net: none$\|^version: 2$' \
 	    "$CD/c1.yaml" 2>&1)"
 	# A link runsvdir saw dangling, a scan past: start takes it again.
 	ln -s /etc/sv/ct-c1 /var/service/ct-c1
@@ -784,11 +787,10 @@ if [ "${2:-}" = inner ]; then
 	    > "$W/n1create.out" 2>&1
 	res N1CREATE "$?"
 	res N1HUP "$(cat "$W/hup1" 2> /dev/null)"
-	res N1NAT "$(sed -n 's/^vmfull0: //p' "$CD/n1.yaml" 2>&1)"
-	res N1LANKEY "$(sed -n 's/^lan0: "*\([^"]*\)"*$/\1/p' "$CD/n1.yaml" \
+	res N1NAT "$(sed -n 's/^  - vmfull0,mac=[^,]*,addr=//p' "$CD/n1.yaml" \
 	    2>&1)"
-	_n1macs=$(sed -n 's/^  - \(52:54:00:.*\)/\1/p' "$CD/n1.yaml" |
-	    tr '\n' ' ')
+	res N1LANKEY "$(sed -n 's/^  - lan0,mac=[^,]*,//p' "$CD/n1.yaml" 2>&1)"
+	_n1macs=$(sed -n "$NICMAC" "$CD/n1.yaml" | tr '\n' ' ')
 	res N1MACS "$_n1macs"
 	res N1RESOLV "$(cat "$CD/n1/root/etc/resolv.conf" 2>&1)"
 	# No DHCP client on, no NIC words in its seed: the host's.
@@ -904,14 +906,13 @@ if [ "${2:-}" = inner ]; then
 	    ! grep -q "dhcpcd off" "$W/n4start2.out" && res N4KEEP "kept"
 	"$SWMTOOL" ct stop n4 > /dev/null 2>&1
 	rm -f "$CD/n4/root/etc/runit/runsvdir/default/dhcpcd"
-	res N4MACS "$(sed -n 's/^\(mac: \|  - \)\(52:54:00:.*\)/\2/p' \
-	    "$CD/n4.yaml" | tr '\n' ' ')"
+	res N4MACS "$(sed -n "$NICMAC" "$CD/n4.yaml" | tr '\n' ' ')"
 	hupped "$W/hup2" "$SWMTOOL" ct clone n4 n2 > "$W/n2clone.out" 2>&1
 	res N2CLONE "$?"
 	res N2HUP "$(cat "$W/hup2" 2> /dev/null)"
-	res N2NAT "$(sed -n 's/^vmfull0: //p' "$CD/n2.yaml" 2>&1)"
-	res N2MACS "$(sed -n 's/^\(mac: \|  - \)\(52:54:00:.*\)/\2/p' \
-	    "$CD/n2.yaml" | tr '\n' ' ')"
+	res N2NAT "$(sed -n 's/^  - vmfull0,mac=[^,]*,addr=//p' "$CD/n2.yaml" \
+	    2>&1)"
+	res N2MACS "$(sed -n "$NICMAC" "$CD/n2.yaml" | tr '\n' ' ')"
 	# A VM made after, named as a container: the containers' MACs and
 	# vmfull0 addresses skipped, one pool.  No vm user: the VM's ids its
 	# own.
@@ -942,16 +943,17 @@ if [ "${2:-}" = inner ]; then
 	"$SWMTOOL" ct create d1 img-2 tiny -n lan0,vmfull0 -a dhcp \
 	    > "$W/d1create.out" 2>&1
 	res D1CREATE "$?"
-	res D1KEY "$(sed -n 's/^lan0: //p' "$CD/d1.yaml" 2>&1)"
+	res D1KEY "$(sed -n 's/^  - lan0,mac=[^,]*,//p' "$CD/d1.yaml" 2>&1)"
 	_dres=$(cat "$CD/d1/root/etc/resolv.conf" 2>&1)
 	"$B/dhcp_serve" lan0 ok 6 14 > "$W/dserve.out" 2>&1 &
 	_ds=$!
 	"$SWMTOOL" ct start d1 > "$W/d1start.out" 2>&1
 	res D1START "$?"
-	# d1's lan0 column in ct list -v, read by its header.
+	# d1's lan0 NIC's ip in its ct list -v block.
 	d1_lan0() {
-		"$SWMTOOL" ct list -v | awk 'NR == 1 { for (i = 1; i <= NF;
-		    i++) h[$i] = i } $1 == "d1" { print $h["lan0"] }'
+		"$SWMTOOL" ct list -v > "$W/d1list.out" 2>&1
+		list_key "$W/d1list.out" d1 nic |
+		    sed -n 's/^bridge lan0, mac [^,]*, ip //p'
 	}
 	d1_leased() {
 		"$SWMTOOL" ct exec d1 ip -4 -o addr show eth0 2>/dev/null |
@@ -1051,11 +1053,11 @@ if [ "${2:-}" = inner ]; then
 		[ "$_c" = "$_p1" ] || _kp=$_c
 	done
 	[ -n "$_kp" ] && kill -0 "$_kp" 2> /dev/null && ! d1_leased &&
-	    [ "$(d1_lan0)" = - ] &&
+	    [ "$(d1_lan0)" = none ] &&
 	    res D1HOSTILE "whole"
-	# A lease file that does not parse as addr/bits: list says -.
+	# A lease file that does not parse as addr/bits: list says none.
 	echo '10.9.0.99/99 x' > /run/ct/d1/lease
-	[ "$(d1_lan0)" = - ] && res D1JUNK "-"
+	[ "$(d1_lan0)" = none ] && res D1JUNK "none"
 	"$SWMTOOL" ct stop d1 > /dev/null 2>&1
 	kill "$_ds" 2> /dev/null
 	wait "$_ds" 2> /dev/null
@@ -1079,8 +1081,8 @@ if [ "${2:-}" = inner ]; then
 	# A clone: lan0: dhcp too, a MAC of its own.
 	"$SWMTOOL" ct clone d1 d2 > "$W/d2clone.out" 2>&1
 	res D2CLONE "$?"
-	res D2KEY "$(sed -n 's/^lan0: //p' "$CD/d2.yaml" 2>&1)"
-	_m='s/^  - \(52:54:00:.*\)/\1/p'
+	res D2KEY "$(sed -n 's/^  - lan0,mac=[^,]*,//p' "$CD/d2.yaml" 2>&1)"
+	_m=$NICMAC
 	[ "$(sed -n "$_m" "$CD/d1.yaml" | head -1)" != \
 	    "$(sed -n "$_m" "$CD/d2.yaml" | head -1)" ] &&
 	    res D2MAC "own"
@@ -1224,9 +1226,8 @@ if [ "${2:-}" = inner ]; then
 		res QDD "$? $(grep -c 'No space left on device' "$W/qdd.out") \
 		    $(stat -c %s "$CD/q1/root/big" 2>&1)"
 		rm -f "$CD/q1/root/big"
-		res QLIST "$("$SWMTOOL" ct list -v | awk 'NR == 1 {
-		    for (i = 1; i <= NF; i++) h[$i] = i }
-		    $1 == "q1" { print $h["disk"] }')"
+		"$SWMTOOL" ct list -v > "$W/qlist.out" 2>&1
+		res QLIST "$(list_key "$W/qlist.out" q1 disk)"
 		"$SWMTOOL" ct clone q1 q2 > "$W/q2.out" 2>&1
 		_s2=$(stat -c %u "$CD/q2/root" 2>/dev/null)
 		_p2=$((${_s2:-0} / 65536))
@@ -1262,7 +1263,6 @@ if [ "${2:-}" = inner ]; then
 	exit 0
 fi
 
-. "$(dirname "$0")/tally.sh"
 PLAN=82
 
 [ "$(id -u)" = 0 ] || skip "needs root for the namespaces"
@@ -1303,10 +1303,9 @@ timeout 600 unshare --mount --pid --net --fork --mount-proc \
 if [ "${START:-}" = 0 ] && grep -q "^t1: up, pid " "$W/start.out" &&
     [ "${P1UID:-}" = "$RANGE" ] && [ "${P1SECCOMP:-}" = 2 ] &&
     [ "${P1CG:-}" = "0::/scrotwmos-ct/t1/ct" ] &&
-    awk 'NR == 1 { for (i = 1; i <= NF; i++) h[$i] = i }
-    $1 == "t1" && $2 == "up" && $h["net"] == "none" &&
-    $h["range"] == "'"$RANGE"'" { ok = 1 } END { exit !ok }' \
-    "$W/list1.out"; then
+    list_key "$W/list1.out" t1 state | grep -q '^up, pid ' &&
+    [ "$(list_key "$W/list1.out" t1 net)" = none ] &&
+    [ "$(list_key "$W/list1.out" t1 range)" = "$RANGE" ]; then
 	pass "start: up, pid 1 the range's root, seccomp, its cgroup"
 else
 	cat "$W/start.out" "$W/list1.out" "$W/ctlog1" 2>/dev/null
@@ -1684,7 +1683,7 @@ fi
 set -- ${N1MACS:-}
 if [ "${N1CREATE:-}" = 0 ] && [ "${N1NAT:-}" = 10.83.87.3 ] && [ $# = 2 ] &&
     [ "$1" != "$2" ] &&
-    [ "${N1LANKEY:-}" = "192.0.2.10/24 via 192.0.2.1 dns 192.0.2.53" ] &&
+    [ "${N1LANKEY:-}" = "addr=192.0.2.10/24,via=192.0.2.1,dns=192.0.2.53" ] &&
     [ "${N1RESOLV:-}" = "nameserver 192.0.2.53" ] &&
     [ "${N1NODHCP:-}" = yes ]; then
 	pass "nics: create -n lan0,vmfull0 -a, a MAC each, vmfull0's next address" \
@@ -1792,7 +1791,7 @@ if [ "${D1CREATE:-}" = 0 ] && [ "${D1KEY:-}" = dhcp ] &&
     [ "${D1ROUTE:-}" = yes ] && [ "${D1NAT:-}" = yes ] &&
     [ "${D1RESOLV:-}" = "nameserver 10.9.0.53" ] &&
     [ "${D1ROOTRES:-}" = kept ] && [ "${D1RESRO:-}" = refused ] &&
-    [ "${D1LIST:-}" = 10.9.0.50/24 ]; then
+    [ "${D1LIST:-}" = 10.9.0.50 ]; then
 	pass "lan0 dhcp: -n lan0,vmfull0, the host's client leases eth0 its address," \
 	    "route and resolver, read-only, the root not written; list -v"
 else
@@ -1817,7 +1816,7 @@ else
 	    "cgroups ${D1KCG:-?}, init ${D1INITCAPS:-?}"
 fi
 if [ "${D1RENEW:-}" = yes ] && [ "${D1LOST:-}" = yes ] &&
-    [ "${D1LISTLOST:-}" = - ]; then
+    [ "${D1LISTLOST:-}" = none ]; then
 	pass "lan0 dhcp: the lease renewed; lost, its address and resolver" \
 	    "taken off"
 else
@@ -1835,7 +1834,7 @@ else
 	    "${D1DEAD:-no}"
 fi
 if [ "${D1REFUSED:-}" = yes ] && [ "${D1HOSTILE:-}" = whole ] &&
-    [ "${D1JUNK:-}" = - ] && [ "${D1NATNET:-}" = refused ]; then
+    [ "${D1JUNK:-}" = none ] && [ "${D1NATNET:-}" = refused ]; then
 	pass "lan0 dhcp: a hostile server's lease refused, the keeper whole"
 else
 	cat "$W/dserve3.out" 2> /dev/null

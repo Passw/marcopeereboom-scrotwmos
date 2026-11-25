@@ -371,14 +371,19 @@ vm_text_read(struct vm_text *t, int skip)
 	struct vm_name	*u = NULL;
 	char		 dir[PATH_MAX];
 	size_t		 n;
-	int		 nu = -1, i, rc = -1;
+	int		 nu = 0, i, rc = -1;
 
 	memset(t, 0, sizeof(*t));
-	if (text_add(t, "", 0) == 0 && text_kind(t, &vm_kind, skip) == 0 &&
-	    text_kind(t, &ct_kind, skip) == 0 &&
-	    (nu = ct_nat_users(CT_NAT_DIR, &u)) >= 0) {
+	if (text_add(t, "", 0) == 0 && text_kind(t, &vm_kind, skip) == 0) {
 		n = t->nm;
-		for (i = 0, rc = 0; i < nu && rc == 0; i++) {
+		rc = text_kind(t, &ct_kind, skip);
+		t->nct = t->nm - n;
+	}
+	if (rc == 0 && (nu = ct_nat_users(CT_NAT_DIR, &u)) < 0)
+		rc = -1;
+	if (rc == 0) {
+		n = t->nm;
+		for (i = 0; i < nu && rc == 0; i++) {
 			ct_nat_kind(&k, dir, sizeof(dir), u[i].s);
 			rc = text_kind(t, &k, skip);
 		}
@@ -1281,38 +1286,37 @@ vm_br_next(const struct net_nat_br *b, struct vm_text *t, uint32_t *a,
 }
 
 int
-vm_br_take(struct vm_map *m, const struct net_nat_br *b, struct vm_text *t,
-    char *addr, size_t n)
+vm_nic_new(struct vm_text *t, const char *seed, const char *net,
+    const struct ct_lan *lan, struct vm_nic *n)
 {
-	uint32_t	a;
+	char	as[INET_ADDRSTRLEN];
 
-	if (vm_br_next(b, t, &a, addr, n) != 0)
+	vm_nic_of(net, n);
+	if (vm_mac_new(t, seed, n->mac) != 0)
 		return (-1);
-	vm_map_del(m, b->name);
-	if (vm_map_add(m, b->name, addr) != 0) {
-		warn("%s", b->name);
-		return (-1);
-	}
+	(void)vm_mac_parse(n->mac, n->macb);
+	if (n->br != NULL)
+		return (vm_br_next(n->br, t, &n->addr, as, sizeof(as)));
+	if (lan != NULL)
+		n->lan = *lan;
+	else
+		n->lan.dhcp = 1;
 	return (0);
 }
 
 /*
- * n's address on its bridge of vm_brs, when it is on one, a free one
- * (vm_br_next), as create and clone say it, ", a.b.c.d", after addrs
- * (len bytes).  0, or -1 said.
+ * n's address on its bridge of vm_brs, when it is on one, as create and
+ * clone say it, ", a.b.c.d", after addrs (len bytes).
  */
-static int
-nic_addr_take(struct vm_nic *n, struct vm_text *t, char *addrs, size_t len)
+static void
+nic_addr_say(const struct vm_nic *n, char *addrs, size_t len)
 {
 	char	as[INET_ADDRSTRLEN];
 	size_t	l = strlen(addrs);
 
-	if (n->br == NULL)
-		return (0);
-	if (vm_br_next(n->br, t, &n->addr, as, sizeof(as)) != 0)
-		return (-1);
-	(void)snprintf(addrs + l, len - l, ", %s", as);
-	return (0);
+	if (n->br != NULL)
+		(void)snprintf(addrs + l, len - l, ", %s",
+		    vm_ip_str(n->addr, as));
 }
 
 int
@@ -1335,7 +1339,7 @@ create_locked(const char *name, const char *image, const char *size,
     int *lk)
 {
 	struct vm_map	 m = { NULL, 0 };
-	struct vm_text	 t = { NULL, 0, NULL, 0, 0 };
+	struct vm_text	 t = { NULL, 0, NULL, 0, 0, 0 };
 	struct vm_opt	*o;
 	struct vm_nic	 nic;
 	struct stat	 sb;
@@ -1450,13 +1454,10 @@ create_locked(const char *name, const char *image, const char *size,
 		goto nomem;
 	macs[0] = addrs[0] = '\0';
 	for (i = 0; i < (nb > 0 ? nb : 1); i++) {
-		memset(&nic, 0, sizeof(nic));
-		(void)strlcpy(nic.net, nb > 0 ? br[i] : "user",
-		    sizeof(nic.net));
-		nic.br = vm_br_named(nic.net);
-		if (vm_mac_new(&t, name, nic.mac) != 0 ||
-		    nic_addr_take(&nic, &t, addrs, sizeof(addrs)) != 0)
+		if (vm_nic_new(&t, name, nb > 0 ? br[i] : "user", NULL,
+		    &nic) != 0)
 			goto out;
+		nic_addr_say(&nic, addrs, sizeof(addrs));
 		if (vm_nic_add(&m, &nic) != 0)
 			goto nomem;
 		(void)snprintf(macs + strlen(macs), sizeof(macs) - strlen(macs),
@@ -1616,7 +1617,7 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
     int *lk)
 {
 	struct vm_map	 m = { NULL, 0 };
-	struct vm_text	 t = { NULL, 0, NULL, 0, 0 };
+	struct vm_text	 t = { NULL, 0, NULL, 0, 0, 0 };
 	struct vm_opt	*o;
 	struct vm_nic	 nic[VM_NICS_MAX];
 	struct stat	 sb;
@@ -1624,7 +1625,7 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
 	char		 from[PATH_MAX], qcow[PATH_MAX], yaml[PATH_MAX];
 	char		 drv[PATH_MAX], head[160], mac[VM_MAC_STR], *nv;
 	char		 vars[PATH_MAX], addrs[VM_BRS * (INET_ADDRSTRLEN + 2)];
-	char		 why[128], ns[VM_NIC_STR];
+	char		 why[128], ns[VM_NIC_STR], as[INET_ADDRSTRLEN];
 	const char	*img, *argv[] = { "qemu-img", "convert", "-q", "-O",
 	    "qcow2", from, qcow, NULL };
 	pid_t		 pid;
@@ -1702,14 +1703,16 @@ clone_locked(const char *src, const char *dst, const struct vm_who *w,
 	}
 	/* Each NIC's address on a bridge of vm_brs a new one: src's taken. */
 	addrs[0] = '\0';
-	if ((k = vm_nics(&m, nic, VM_NICS_MAX, why, sizeof(why))) < 0) {
+	if ((k = vm_nics(&m, 0, nic, VM_NICS_MAX, why, sizeof(why))) < 0) {
 		warnx("%s: %s", src, why);
 		goto out;
 	}
 	o = vm_map_get(&m, VM_NIC_KEY);
 	for (i = 0; i < (size_t)k; i++) {
-		if (nic_addr_take(&nic[i], &t, addrs, sizeof(addrs)) != 0)
+		if (nic[i].br != NULL && vm_br_next(nic[i].br, &t,
+		    &nic[i].addr, as, sizeof(as)) != 0)
 			goto out;
+		nic_addr_say(&nic[i], addrs, sizeof(addrs));
 		vm_nic_str(&nic[i], ns, sizeof(ns));
 		if ((nv = strdup(ns)) == NULL) {
 			warn("%s", dst);
@@ -2032,7 +2035,7 @@ vm_image_rm(const char *image)
 	static const char *const	  ext[] = { ".qcow2", ".sha256", ".log",
 	    ".yaml" };
 	struct dirent			**d = NULL;
-	struct vm_text			  t = { NULL, 0, NULL, 0, 0 };
+	struct vm_text			  t = { NULL, 0, NULL, 0, 0, 0 };
 	struct vm_disk			  dk;
 	char				  img[PATH_MAX], p[PATH_MAX];
 	size_t				  i;

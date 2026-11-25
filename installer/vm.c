@@ -393,7 +393,8 @@ vm_row_read(const char *name, struct vm_row *r)
 	if (vm_map_merge(&r->m, file, buf, len, VM_VERSION, why,
 	    sizeof(why)) == 0) {
 		r->read = 1;
-		r->nn = vm_nics(&r->m, r->nic, VM_NICS_MAX, why, sizeof(why));
+		r->nn = vm_nics(&r->m, 0, r->nic, VM_NICS_MAX, why,
+		    sizeof(why));
 		(void)vm_nat_addr(&r->m, r->nat, sizeof(r->nat));
 	}
 	free(buf);
@@ -440,50 +441,41 @@ vm_lan_addr(const struct nl_neigh *nb, int nn, const uint8_t *mac, char *b,
 	return (0);
 }
 
+/* What a VM's NIC's address is read from: lan0's neighbour table. */
+struct vm_lan_seen {
+	int			 up;
+	const struct nl_neigh	*nb;
+	int			 nn;
+};
+
 /*
- * The NIC c's address into b (n bytes): on a bridge of vm_brs, its
- * addr=; on lan0, up, its MAC's in lan0's neighbour table (nb, nn);
- * else "none".
+ * The lan0 NIC c's address into b (n bytes; vm_nics_show's ip): up, its
+ * MAC's in lan0's neighbour table (arg's).  None, b as it was.
  */
 static void
-vm_nic_addr(const struct vm_nic *c, int up, const struct nl_neigh *nb,
-    int nn, char *b, size_t n)
+vm_nic_addr(const struct vm_nic *c, void *arg, char *b, size_t n)
 {
-	struct in_addr	in;
+	const struct vm_lan_seen	*s = arg;
 
-	if (c->br != NULL) {
-		in.s_addr = htonl(c->addr);
-		(void)inet_ntop(AF_INET, &in, b, n);
-	} else if (!up || vm_lan_addr(nb, nn, c->macb, b, n) != 0)
-		(void)strlcpy(b, "none", n);
+	if (s->up)
+		(void)vm_lan_addr(s->nb, s->nn, c->macb, b, n);
 }
 
 /*
- * list -v's nic lines of r: a bridge NIC's bridge, mac and ip; a user
- * NIC's mac; each of qemu's own words, a netdev, its device's mac=.
+ * list -v's nic lines of r: its NICs' (vm_nics_show), then each of
+ * qemu's own words, a netdev, its device's mac=.
  */
 static void
 vm_show_nics(const struct vm_row *r, int up, const struct nl_neigh *nb,
     int nn)
 {
 	const struct vm_opt	*nd, *dev;
-	char			 addr[INET_ADDRSTRLEN], id[VM_NIC_STR];
-	char			 w[VM_NIC_STR], mac[VM_NIC_STR];
+	struct vm_lan_seen	 s = { up, nb, nn };
+	char			 id[VM_NIC_STR], w[VM_NIC_STR], mac[VM_NIC_STR];
 	size_t			 i, j;
 
-	if (r->nn < 0)
-		printf("  nic: ?\n");
-	for (i = 0; r->nn > 0 && i < (size_t)r->nn; i++) {
-		if (r->nic[i].tap[0] == '\0') {
-			printf("  nic: user, mac %s\n", r->nic[i].mac[0] !=
-			    '\0' ? r->nic[i].mac : "none");
-			continue;
-		}
-		vm_nic_addr(&r->nic[i], up, nb, nn, addr, sizeof(addr));
-		printf("  nic: bridge %s, mac %s, ip %s\n", r->nic[i].net,
-		    r->nic[i].mac, addr);
-	}
 	nd = r->read ? vm_map_get(&r->m, "netdev") : NULL;
+	vm_nics_show(r->nic, r->nn, nd != NULL, vm_nic_addr, &s);
 	dev = r->read ? vm_map_get(&r->m, "device") : NULL;
 	for (i = 0; nd != NULL && i < nd->n; i++) {
 		(void)strlcpy(mac, "none", sizeof(mac));
@@ -495,8 +487,6 @@ vm_show_nics(const struct vm_row *r, int up, const struct nl_neigh *nb,
 				(void)strlcpy(mac, "none", sizeof(mac));
 		printf("  nic: qemu words, mac %s\n", mac);
 	}
-	if (r->nn == 0 && nd == NULL)
-		printf("  nic: none\n");
 }
 
 /*
@@ -651,7 +641,7 @@ vm_taps_make(const char *name, struct vm_argv *a)
 	}
 	if (vm_map_merge(&m, file, buf, len, VM_VERSION, why,
 	    sizeof(why)) != 0 ||
-	    (n = vm_nics(&m, nic, VM_NICS_MAX, why, sizeof(why))) < 0) {
+	    (n = vm_nics(&m, 0, nic, VM_NICS_MAX, why, sizeof(why))) < 0) {
 		warnx("%s: %s", file, why);
 		goto out;
 	}

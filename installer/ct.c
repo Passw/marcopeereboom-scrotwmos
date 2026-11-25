@@ -63,8 +63,6 @@
 
 #define CT_UP_WAIT_S	15	/* the run's start to its pid file */
 #define CT_PID_LEN	16
-/* list -v's ip: every NIC's address, comma joined. */
-#define CT_IP_STR	(CT_NICS_MAX * INET_ADDRSTRLEN)
 
 /* fill.c's byol_links put the installed swmtool there. */
 struct sv_kind	ct_kind = { "ct", ct_at.dir, ct_at.run, ct_at.sv,
@@ -275,8 +273,8 @@ ct_check(const char *name, struct ct_conf *c, uid_t *uid, gid_t *gid)
 		return (-1);
 	}
 	if (ct_at.user == NULL && c->asked) {
-		warnx("%s: NIC with no mac: root's YAML names them (ct "
-		    "create's)", name);
+		warnx("%s: a NIC of its net alone: root's YAML has each "
+		    VM_NIC_KEY " line whole (ct create's)", name);
 		ct_conf_free(c);
 		return (-1);
 	}
@@ -503,63 +501,95 @@ ct_lease_word(const char *p, char *lan, size_t ln)
 	(void)strlcpy(lan, w, ln);
 }
 
+/* What list -v reads a container's NIC's address from: up, lan0's lease. */
+struct ct_seen {
+	int		 up;
+	const char	*lease;
+};
+
 /*
- * -v's ip word of a container up, c's: its NICs' addresses in their
- * order, comma joined.  A bridge's of vm_brs, c's; lan0's, c's or its lease's
- * (lease, its path, ct_lease_word's).  "?" one not known (a lease not
- * held).  "-" no NIC.
+ * The lan0 NIC c's address into b (n bytes; vm_nics_show's ip): its
+ * static one, or up, dhcp's lease's (arg's, ct_lease_word's),
+ * CT_LEASE_DEAD for a keeper that ended.  None, or a line of its net
+ * alone: b as it was.
  */
 static void
-ct_ip_word(const struct ct_conf *c, const char *lease, char *ip, size_t n)
+ct_nic_ip(const struct vm_nic *c, void *arg, char *b, size_t n)
 {
-	const struct net_nat_br	*b;
-	struct in_addr		 in;
-	char			 a[CT_NICS_MAX][CT_LAN_STR], *w[CT_NICS_MAX];
-	char			*s;
-	size_t			 i;
-	int			 lan;
+	const struct ct_seen	*s = arg;
+	char			 w[CT_LAN_STR];
 
-	for (i = 0; i < c->nnic; i++) {
-		w[i] = a[i];
-		lan = strcmp(c->nic[i].br, "lan0") == 0;
-		b = vm_br_named(c->nic[i].br);
-		in.s_addr = htonl(lan ? c->lan.addr : b != NULL ?
-		    c->nat[b - vm_brs] : 0);
-		if (in.s_addr != 0)
-			(void)inet_ntop(AF_INET, &in, a[i], sizeof(a[i]));
-		else if (lan && c->lan.dhcp) {
-			ct_lease_word(lease, a[i], sizeof(a[i]));
-			if ((s = strchr(a[i], '/')) != NULL)
-				*s = '\0';
-			else
-				(void)strlcpy(a[i], "?", sizeof(a[i]));
-		} else
-			(void)strlcpy(a[i], "?", sizeof(a[i]));
+	if (c->asked)
+		return;
+	if (c->lan.addr != 0 && n >= INET_ADDRSTRLEN)
+		(void)vm_ip_str(c->lan.addr, b);
+	else if (c->lan.dhcp && s->up) {
+		ct_lease_word(s->lease, w, sizeof(w));
+		w[strcspn(w, "/")] = '\0';
+		if (strcmp(w, "-") != 0)
+			(void)strlcpy(b, w, n);
 	}
-	vm_join(w, c->nnic, ip, n);
 }
 
 /*
- * -v's ip word of user's container name, up: vmnat's record and lease
- * (CT_NAT_DIR, CT_NAT_RUN), root's, the user's own group's to read
- * (vmnat.c, nat_user_dir).  "-" no record: no NIC; "?" unread.
+ * k's YAML of name (ct_kind's; vmnat's record, ct_nat_kind's), its NICs
+ * into nic (vm_nics, ct): how many; CT_NICS_NONE, no such YAML; -1 not
+ * read or refused.
+ */
+#define CT_NICS_NONE	(-2)
+static int
+ct_nics_read(const struct sv_kind *k, const char *name, struct vm_nic *nic)
+{
+	struct vm_map	m = { NULL, 0 };
+	char		file[PATH_MAX], why[512], *buf;
+	size_t		len;
+	int		n = -1;
+
+	if (sv_yaml_read(k, name, &buf, &len, file, sizeof(file)) != 0)
+		return (errno == ENOENT ? CT_NICS_NONE : -1);
+	if (vm_map_merge(&m, file, buf, len, CT_VERSION, why,
+	    sizeof(why)) == 0)
+		n = vm_nics(&m, 1, nic, VM_NICS_MAX, why, sizeof(why));
+	free(buf);
+	vm_map_free(&m);
+	return (n);
+}
+
+/*
+ * -v's nic lines of name, up (vm_nics_show, ct_nic_ip): its YAML's
+ * NICs, its lease its run's; a user's container's (user, root's -a or
+ * the user's own list) vmnat's record's and lease, root's, the user's
+ * own group's to read (vmnat.c, nat_user_dir), else, no record, its
+ * own YAML's (k), each its net alone; no record and no k (root's -a,
+ * who reads no user's own YAML): "net: ?", none, host or asked not
+ * known.
  */
 static void
-ct_user_ip(const char *user, const char *name, char *ip, size_t n)
+ct_show_nics(const struct sv_kind *k, const char *user, const char *name,
+    int up)
 {
-	struct sv_kind	k;
-	struct ct_conf	c;
+	struct sv_kind	rk;
+	struct vm_nic	nic[VM_NICS_MAX];
 	char		dir[PATH_MAX], p[PATH_MAX];
+	struct ct_seen	s = { up, p };
+	int		n;
 
-	(void)strlcpy(ip, "-", n);
-	ct_nat_kind(&k, dir, sizeof(dir), user);
-	ct_nat_lease_path(p, sizeof(p), user, name);
-	errno = 0;
-	if (ct_conf_of(&k, name, &c, 0) == 0) {
-		ct_ip_word(&c, p, ip, n);
-		ct_conf_free(&c);
-	} else if (errno != ENOENT)
-		(void)strlcpy(ip, "?", n);
+	if (user != NULL) {
+		ct_nat_kind(&rk, dir, sizeof(dir), user);
+		ct_nat_lease_path(p, sizeof(p), user, name);
+		if ((n = ct_nics_read(&rk, name, nic)) == CT_NICS_NONE &&
+		    k == NULL) {
+			printf("  net: ?\n");
+			return;
+		}
+		if (n == CT_NICS_NONE)
+			n = ct_nics_read(k, name, nic);
+	} else {
+		(void)snprintf(p, sizeof(p), "%s/%s/" CT_LEASE, ct_at.run,
+		    name);
+		n = ct_nics_read(k, name, nic);
+	}
+	vm_nics_show(nic, n < 0 ? -1 : n, 0, ct_nic_ip, &s);
 }
 
 /*
@@ -590,63 +620,6 @@ ct_disk_word(const char *root, unsigned long start, char *b, size_t n)
 	}
 }
 
-/*
- * -v's words: the YAML's net, lan0's address (its words', or, up, dhcp's
- * lease; "-" none), up, every NIC's address (ct_ip_word; a user's place,
- * ct_user_ip; "-" down) and forwards, the root's range ("?" unread) and
- * its disk (ct_disk_word).  A user's lease is vmnat's (ct_nat_lease_path).
- */
-static void
-ct_more(const char *name, int up, char *net, size_t nn, char *lan,
-    size_t ln, char *ip, size_t ipn, char *range, size_t rn, char *fwd,
-    size_t fn, char *disk, size_t dn)
-{
-	struct ct_conf	c;
-	char		w[CT_LAN_STR], p[PATH_MAX], *nw[CT_NICS_MAX];
-	size_t		i;
-	uid_t		s;
-
-	(void)strlcpy(net, "?", nn);
-	(void)strlcpy(lan, "?", ln);
-	(void)strlcpy(ip, up ? "?" : "-", ipn);
-	(void)strlcpy(range, "?", rn);
-	(void)strlcpy(fwd, "?", fn);
-	(void)strlcpy(disk, "?", dn);
-	if (ct_at.user != NULL)
-		ct_nat_lease_path(p, sizeof(p), ct_at.user, name);
-	else
-		(void)snprintf(p, sizeof(p), "%s/%s/" CT_LEASE, ct_at.run,
-		    name);
-	if (ct_conf_of(&ct_kind, name, &c, 0) == 0) {
-		for (i = 0; i < c.nnic; i++)
-			nw[i] = c.nic[i].br;
-		if (c.net == CT_NET_BRIDGE)
-			vm_join(nw, c.nnic, net, nn);
-		else
-			(void)strlcpy(net, c.net == CT_NET_HOST ? "host" :
-			    "none", nn);
-		/* lan0's address: the YAML's, or dhcp's lease. */
-		(void)strlcpy(lan, "-", ln);
-		if (c.lan.addr != 0) {
-			ct_lan_str(&c.lan, w, sizeof(w));
-			w[strcspn(w, " ")] = '\0';
-			(void)strlcpy(lan, w, ln);
-		} else if (c.lan.dhcp && up)
-			ct_lease_word(p, lan, ln);
-		if (up && ct_at.user != NULL)
-			ct_user_ip(ct_at.user, name, ip, ipn);
-		else if (up)
-			ct_ip_word(&c, p, ip, ipn);
-		vm_join(c.fwd, c.nfwd, fwd, fn);
-		ct_conf_free(&c);
-	}
-	if (ct_range_of(name, &s) != 0)
-		return;
-	(void)snprintf(range, rn, "%lu", (unsigned long)s);
-	ct_root_path(p, sizeof(p), name);
-	ct_disk_word(p, s, disk, dn);
-}
-
 /* A row's state word, pid and uptime: "-" each when down. */
 static const char *
 ct_state_words(enum vm_state st, pid_t p, time_t since, char *pid,
@@ -664,9 +637,78 @@ ct_state_words(enum vm_state st, pid_t p, time_t since, char *pid,
 	    st == VM_UNKNOWN ? "?" : "up");
 }
 
+/* -v's block's first line: name, its state, up its pid and uptime. */
+static void
+ct_show_head(const char *name, enum vm_state st, pid_t p, time_t since)
+{
+	char		 up[32], pid[16];
+	const char	*w;
+
+	w = ct_state_words(st, p, since, pid, sizeof(pid), up, sizeof(up));
+	if (st == VM_UP || st == VM_TEMP)
+		printf("%s: %s, pid %s, %s\n", name, w, pid, up);
+	else
+		printf("%s: %s\n", name, w);
+}
+
 /*
- * -a's row of a user's container, root's (ct_users_each's fn): -v's ip,
- * up, vmnat's record's and lease's, root's ("-" no record: no NIC).
+ * -v's block of root's container name (vm list -v's): its owner with
+ * -a; its boot and stop; its YAML's net none or host, or its NICs
+ * (ct_show_nics); its root's range ("?" unread) and disk
+ * (ct_disk_word); its forwards ("none"), a line each.  A user's own list:
+ * their place's.
+ */
+static void
+ct_show(const char *name, int all)
+{
+	struct ct_conf	 c;
+	enum vm_state	 st;
+	char		 kp[SV_PATH], p[PATH_MAX], disk[CT_DISK_STR];
+	pid_t		 pp;
+	time_t		 since;
+	size_t		 i;
+	uid_t		 s;
+	int		 read, up;
+
+	st = sv_state(&ct_kind, name, &pp, &since);
+	up = st == VM_UP || st == VM_TEMP;
+	ct_show_head(name, st, pp, since);
+	if (all)
+		printf("  owner: root\n");
+	ct_killed_path(name, kp, sizeof(kp));
+	printf("  boot: %s\n  stop: %s\n", sv_boot(&ct_kind, name),
+	    sv_killed(kp));
+	read = ct_conf_of(&ct_kind, name, &c, 0) == 0;
+	if (!read)
+		printf("  net: ?\n");
+	else if (c.net != CT_NET_BRIDGE)
+		printf("  net: %s\n", c.net == CT_NET_HOST ? "host" : "none");
+	else
+		ct_show_nics(&ct_kind, ct_at.user, name, up);
+	(void)strlcpy(disk, "?", sizeof(disk));
+	if (ct_range_of(name, &s) == 0) {
+		printf("  range: %lu\n", (unsigned long)s);
+		ct_root_path(p, sizeof(p), name);
+		ct_disk_word(p, s, disk, sizeof(disk));
+	} else
+		printf("  range: ?\n");
+	printf("  disk: %s\n", disk);
+	if (!read)
+		printf("  forward: ?\n");
+	else if (c.nfwd == 0)
+		printf("  forward: none\n");
+	for (i = 0; read && i < c.nfwd; i++)
+		printf("  forward: %s\n", c.fwd[i]);
+	if (read)
+		ct_conf_free(&c);
+}
+
+/*
+ * -a's row of a user's container, root's (ct_users_each's fn), by what
+ * is root's alone: its state and pid its cgroup's; -v's block, its
+ * range its root's owner, its disk, its NICs vmnat's record's and
+ * lease's (ct_show_nics; none: no NIC), its boot, stop and forwards
+ * "?".
  */
 static int
 ct_list_user(const char *user, uid_t uid, const char *name, void *arg)
@@ -674,52 +716,47 @@ ct_list_user(const char *user, uid_t uid, const char *name, void *arg)
 	const int	*verbose = arg;
 	enum vm_state	 st;
 	struct stat	 sb;
-	char		 up[32], pid[16], range[16], p[PATH_MAX];
-	char		 ip[CT_IP_STR];
-	char		 disk[CT_DISK_STR];
+	char		 up[32], pid[16], p[PATH_MAX], disk[CT_DISK_STR];
 	const char	*w;
 	pid_t		 pp;
 	time_t		 since;
 
 	st = ct_user_state(uid, name, &pp, &since);
-	w = ct_state_words(st, pp, since, pid, sizeof(pid), up, sizeof(up));
-	printf("%-*s %-*s %-5s %-8s %-7s %-4s", VM_NAME_MAX / 2, name,
-	    VM_USER_MAX / 2, user, w, pid, up, "?");
-	if (*verbose) {
-		/* The range, its wrapper's group; the rest the YAML's. */
-		(void)strlcpy(disk, "?", sizeof(disk));
-		(void)strlcpy(range, "?", sizeof(range));
-		(void)snprintf(p, sizeof(p), CT_USERS "/%s/roots/%s", user,
-		    name);
-		if (lstat(p, &sb) == 0 && S_ISDIR(sb.st_mode)) {
-			(void)snprintf(range, sizeof(range), "%lu",
-			    (unsigned long)sb.st_gid);
-			(void)strlcat(p, "/" CT_ROOT, sizeof(p));
-			ct_disk_word(p, sb.st_gid, disk, sizeof(disk));
-		}
-		(void)strlcpy(ip, "-", sizeof(ip));
-		if (st == VM_UP || st == VM_TEMP)
-			ct_user_ip(user, name, ip, sizeof(ip));
-		printf(" %-6s %-18s %-6s %-4s %-*s %-10s %s", "?", "?", range,
-		    "?", CT_IP_STR - 1, ip, "?", disk);
+	if (!*verbose) {
+		w = ct_state_words(st, pp, since, pid, sizeof(pid), up,
+		    sizeof(up));
+		printf("%-*s %-*s %-5s %-8s %-7s %-4s\n", VM_NAME_MAX / 2,
+		    name, VM_USER_MAX / 2, user, w, pid, up, "?");
+		return (0);
 	}
-	printf("\n");
+	ct_show_head(name, st, pp, since);
+	printf("  owner: %s\n  boot: ?\n  stop: ?\n", user);
+	ct_show_nics(NULL, user, name, st == VM_UP || st == VM_TEMP);
+	/* The range, its wrapper's group. */
+	(void)strlcpy(disk, "?", sizeof(disk));
+	(void)snprintf(p, sizeof(p), CT_USERS "/%s/roots/%s", user, name);
+	if (lstat(p, &sb) == 0 && S_ISDIR(sb.st_mode)) {
+		printf("  range: %lu\n", (unsigned long)sb.st_gid);
+		(void)strlcat(p, "/" CT_ROOT, sizeof(p));
+		ct_disk_word(p, sb.st_gid, disk, sizeof(disk));
+	} else
+		printf("  range: ?\n");
+	printf("  disk: %s\n  forward: ?\n", disk);
 	return (0);
 }
 
 /*
- * ct list [-v] [-a]: the place's containers; -a, root's, every allowed
- * user's too, an owner column after the name, a user's row by what is
- * root's alone (ct_users_each): its boot and -v's YAML words "?".
+ * ct list [-v] [-a]: the place's containers, a row each; -v a block each
+ * (ct_show) in place of the row.  -a, root's, every allowed user's too,
+ * an owner column after the name (-v: an owner line), a user's by what
+ * is root's alone (ct_users_each): its boot and its YAML's words "?".
  */
 static int
 ct_list(int verbose, int all)
 {
 	struct vm_name	*names;
 	enum vm_state	 st;
-	char		 up[32], pid[16], net[8], range[16], kp[SV_PATH];
-	char		 fwd[128], lan[CT_LAN_STR], ip[CT_IP_STR];
-	char		 disk[CT_DISK_STR];
+	char		 up[32], pid[16];
 	const char	*w;
 	pid_t		 p;
 	time_t		 since;
@@ -727,31 +764,23 @@ ct_list(int verbose, int all)
 
 	if ((n = sv_scan(&ct_kind, &names)) < 0)
 		return (1);
-	printf("%-*s %s%-5s %-8s %-7s %-4s", VM_NAME_MAX / 2, "name",
-	    all ? "owner            " : "", "state", "pid", "uptime", "boot");
-	if (verbose)
-		printf(" net    lan0               range  stop %-*s forward    "
-		    "disk", CT_IP_STR - 1, "ip");
-	printf("\n");
+	if (!verbose)
+		printf("%-*s %s%-5s %-8s %-7s %-4s\n", VM_NAME_MAX / 2, "name",
+		    all ? "owner            " : "", "state", "pid", "uptime",
+		    "boot");
 	for (i = 0; i < n; i++) {
+		if (verbose) {
+			ct_show(names[i].s, all);
+			continue;
+		}
 		st = sv_state(&ct_kind, names[i].s, &p, &since);
 		w = ct_state_words(st, p, since, pid, sizeof(pid), up,
 		    sizeof(up));
 		printf("%-*s ", VM_NAME_MAX / 2, names[i].s);
 		if (all)
 			printf("%-*s ", VM_USER_MAX / 2, "root");
-		printf("%-5s %-8s %-7s %-4s", w, pid, up,
+		printf("%-5s %-8s %-7s %-4s\n", w, pid, up,
 		    sv_boot(&ct_kind, names[i].s));
-		if (verbose) {
-			ct_more(names[i].s, st == VM_UP || st == VM_TEMP, net,
-			    sizeof(net), lan, sizeof(lan), ip, sizeof(ip),
-			    range, sizeof(range), fwd, sizeof(fwd), disk,
-			    sizeof(disk));
-			ct_killed_path(names[i].s, kp, sizeof(kp));
-			printf(" %-6s %-18s %-6s %-4s %-*s %-10s %s", net, lan,
-			    range, sv_killed(kp), CT_IP_STR - 1, ip, fwd, disk);
-		}
-		printf("\n");
 	}
 	free(names);
 	if (all && ct_users_each(ct_list_user, &verbose) != 0)

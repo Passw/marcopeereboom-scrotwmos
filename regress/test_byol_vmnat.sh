@@ -117,6 +117,7 @@ set -u
 B="${1:-../build/regress}"
 case "$B" in /*) ;; *) B="$PWD/$B" ;; esac
 SWMTOOL="$(cd "$(dirname "$0")/.." && pwd)/build/installer/swmtool"
+. "$(dirname "$0")/tally.sh"
 # The inner run's most, and its namespaces' holders' life: they outlive it.
 RUN_S=300
 
@@ -719,7 +720,7 @@ if [ "${2:-}" = inner ]; then
 	# list -v saying it; the VM's YAML gone, so the address is one's.
 	rm -f /var/lib/scrotwmos/vm/g.yaml
 	mkdir -p /var/lib/scrotwmos/ct &&
-	    printf 'net: vmfull0\nmac: %s\nvmfull0: 10.83.87.5\n' \
+	    printf 'nic: vmfull0,mac=%s,addr=10.83.87.5\n' \
 	    52:54:00:0a:0b:0c > /var/lib/scrotwmos/ct/c.yaml
 	# G's port its container's own name (CT_VETH_HOST).
 	ip link set swmq0a0b0c0 down &&
@@ -750,8 +751,8 @@ if [ "${2:-}" = inner ]; then
 	at "$H" ip link set hg0 address 52:54:00:0d:0e:0f
 	at "$H" ip addr add 10.83.87.6/24 dev hg0
 	ip link set swmc0a0b0c0 up
-	"$SWMTOOL" ct list -v | awk 'NR == 1 { for (i = 1; i <= NF; i++) h[$i] = i }
-	    $1 == "c" { print $h["forward"] }' > "$W/ctlist.out"
+	"$SWMTOOL" ct list -v > "$W/ctlistv.out" 2>&1
+	list_key "$W/ctlistv.out" c forward > "$W/ctlist.out"
 	echo "CTLIST='$(cat "$W/ctlist.out")'" >> "$W/res"
 	# closed: a VM's YAML not YAML, its HUP: skipped and said, the
 	# container's forward laid still; then the container's YAML gone and
@@ -781,9 +782,9 @@ if [ "${2:-}" = inner ]; then
 		chmod 644 "$_cu/tu.yaml"
 	}
 	grant "192.168.77.50/24 via 192.168.77.1" dhcp
-	printf 'net:\n  - lan0\nmac:\n  - 52:54:00:44:55:66\nlan0: %s\n' \
-	    "192.168.77.50/24 via 192.168.77.1" > "$_cn/tu/k1.yaml"
-	printf 'net:\n  - lan0\nmac:\n  - 52:54:00:44:55:77\nlan0: dhcp\n' \
+	printf 'version: 2\nnic:\n  - lan0,mac=52:54:00:44:55:66,addr=%s\n' \
+	    "192.168.77.50/24,via=192.168.77.1" > "$_cn/tu/k1.yaml"
+	printf 'version: 2\nnic:\n  - lan0,mac=52:54:00:44:55:77,dhcp\n' \
 	    > "$_cn/tu/k2.yaml"
 	ip link add lan0 type bridge && ip link set lan0 up || setup_no
 	peer lh0 ll0 || setup_no
@@ -1111,7 +1112,6 @@ if [ "${2:-}" = inner ]; then
 	exit 0
 fi
 
-. "$(dirname "$0")/tally.sh"
 PLAN=73
 
 [ "$(id -u)" = 0 ] || skip "not root"

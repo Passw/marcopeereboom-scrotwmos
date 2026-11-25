@@ -478,14 +478,16 @@ if [ "${2:-}" = inner ]; then
 	res UR1 "$?"
 	as "$U" "$SWMTOOL" ct list > "$W/ulist.out" 2>&1
 	grep -q '^r1 ' "$W/ulist.out" && res ULISTR1 "seen"
-	# A bridge asks: the YAML names no MAC or address; one edited to
-	# name its MAC refused at the start.
+	# A bridge asks: the YAML's nic line its net alone, no MAC or
+	# address; one edited to name its MAC and address refused at the
+	# start.
 	as "$U" "$SWMTOOL" ct create z1 img-1 tiny -n vmfull0 \
 	    > "$W/ubr.out" 2>&1
 	res UBRIDGE "$?"
-	res ZYAML "$(grep -cE '^(mac|vmfull0):' "$CU/ctu/ct/z1.yaml" 2>&1)"
-	as "$U" sh -c "printf 'mac: 52:54:00:00:00:09\nvmfull0: 10.83.87.9\n' \
-	    >> $CU/ctu/ct/z1.yaml"
+	res ZYAML "$(grep -cE 'mac=|addr=' "$CU/ctu/ct/z1.yaml" 2>&1)"
+	res ZLINE "$(grep -cx '  - vmfull0' "$CU/ctu/ct/z1.yaml" 2>&1)"
+	as "$U" sh -c "printf 'nic: vmfull0,mac=52:54:00:00:00:09,addr=10.83.87.9\n' \
+	    > $CU/ctu/ct/z1.yaml"
 	as "$U" "$SWMTOOL" ct start z1 > "$W/zmac.out" 2>&1
 	res ZMAC "$?"
 	# The YAML is the user's to edit: a device bind there refused at
@@ -554,7 +556,8 @@ if [ "${2:-}" = inner ]; then
 	res N1NOGROUP "$(nat_dir_after '0 700')"
 	cp "$W/group.keep" /etc/group
 	res N1BACK2 "$(nat_dir_after "$U 750")"
-	res N1KEYS "$(sed -n 's/^\(vmfull0\|lan0\): //p; s/^  - tcp/tcp/p' \
+	res N1KEYS "$(sed -n 's/^  - lan0,mac=[^,]*,//p
+	    s/^  - vmfull0,mac=[^,]*,addr=//p; s/^  - tcp/tcp/p' \
 	    "$_nr/ctu/n1.yaml" 2>&1 | tr -d '"')"
 	res N1NICS "$(as "$U" "$SWMTOOL" ct exec n1 ls /sys/class/net 2>&1)"
 	res N1ADDR "$(as "$U" "$SWMTOOL" ct exec n1 cat /proc/net/fib_trie \
@@ -1024,9 +1027,8 @@ else
 	fail "list -a '${LISTA:-}', ctu's -a ${ULISTA:-?}, top" \
 	    "'${UTOP:-}', top -a '${ATOP:-}'"
 fi
-if awk 'NR == 1 { for (i = 1; i <= NF; i++) h[$i] = i }
-    $1 == "u1" && $2 == "up" && $h["net"] == "none" { ok = 1 }
-    END { exit !ok }' "$W/list1.out" &&
+if list_key "$W/list1.out" u1 state | grep -q '^up, pid ' &&
+    [ "$(list_key "$W/list1.out" u1 net)" = none ] &&
     [ "${LIM:-}" = "268435456 64" ]; then
 	pass "run: list as ctu, u1 up; the YAML's limits in its cgroup"
 else
@@ -1111,8 +1113,8 @@ else
 	cat "$W/ur1.out" "$W/ulist.out"
 	fail "apart: start r1 ${UR1:-?}, list ${ULISTR1:-}"
 fi
-if [ "${UBRIDGE:-}" = 0 ] && [ "${ZYAML:-}" = 0 ] &&
-    [ "${ZMAC:-}" = 1 ] && grep -q "asks for its NICs" "$W/zmac.out" &&
+if [ "${UBRIDGE:-}" = 0 ] && [ "${ZYAML:-}" = 0 ] && [ "${ZLINE:-}" = 1 ] &&
+    [ "${ZMAC:-}" = 1 ] && grep -q "names its NICs. nets alone" "$W/zmac.out" &&
     [ "${UDEV:-}" = 1 ] && grep -q "a device bind: a user's mounts are nodev" \
     "$W/udev.out" &&
     [ "${UTEMP:-}" = 2 ]; then
@@ -1191,7 +1193,7 @@ if [ "${N1CREATE:-}" = 0 ] && [ "${N1PORT:-}" = 0 ] &&
     [ "${N1PORT2:-}" = 1 ] && grep -q "did not grant" "$W/n1p2.out" &&
     [ "${N1START:-}" = 0 ] &&
     [ "${N1REC:-}" = "0 711 0 750 0 644" ] &&
-    echo "${N1KEYS:-}" | grep -qE '^10\.83\.87\.[0-9]+ 192\.0\.2\.50/24 via 192\.0\.2\.1 tcp:18080:80$' &&
+    echo "${N1KEYS:-}" | grep -qE '^addr=192\.0\.2\.50/24,via=192\.0\.2\.1 10\.83\.87\.[0-9]+ tcp:18080:80$' &&
     [ "${N1NICS:-}" = "eth0 eth1 lo" ] && [ "${N1ADDR:-0}" -ge 2 ] &&
     [ "${N1PORTS:-}" = "1 1" ]; then
 	pass "net: n1 on both bridges by vmnat: root's record, its NICs," \
@@ -1228,8 +1230,12 @@ else
 	    "'${NSTRANGE:-}', ctv '${NOTHERS:-}', lease '${NLEASE:-}'," \
 	    "file '${NFILE:-}', two '${NTWO:-}', ctv's ns '${NVNS:-}'"
 fi
-N1UIP=$(list_col "$W/n1list.out" n1 ip)
-N3UIP=$(list_col "$W/n3list.out" n3 ip)
+# The addresses of a block's nic lines, comma joined.
+nic_ips() {
+	list_key "$1" "$2" nic | sed 's/.*, ip //' | paste -s -d, -
+}
+N1UIP=$(nic_ips "$W/n1list.out" n1)
+N3UIP=$(nic_ips "$W/n3list.out" n3)
 if echo "${N1UIP:-}" | grep -qE '^192\.0\.2\.50,10\.83\.87\.[0-9]+$' &&
     [ "${N1VREC:-}" = no ] && [ "${N3UIP:-}" = 10.9.0.50 ] &&
     [ "${N3VLEASE:-}" = no ]; then

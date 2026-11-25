@@ -112,6 +112,35 @@ refused(const char *y, const char *want, const char *what)
 	    "conf: %s refused (\"%s\")", what, why);
 }
 
+/* y's version as a map reads it (vm_version_of); -1 not read. */
+static int
+version_of(const char *y)
+{
+	struct vm_map	m = { NULL, 0 };
+	char		why[256];
+	int		v = -1;
+
+	if (vm_map_merge(&m, "t.yaml", y, strlen(y), CT_VERSION, why,
+	    sizeof(why)) == 0)
+		v = vm_version_of(&m);
+	vm_map_free(&m);
+	return (v);
+}
+
+/* A container's lan0 line's first words, its MAC. */
+#define L	"lan0,mac=52:54:00:1a:2b:3c,"
+
+/* A container's nic line l refused, its why "t.yaml:1: nic: <l>: want...". */
+static void
+refused_nic(const char *l, const char *want, const char *what)
+{
+	char	y[256], w[512];
+
+	(void)snprintf(y, sizeof(y), "nic: \"%s\"\n", l);
+	(void)snprintf(w, sizeof(w), "t.yaml:1: nic: %s: %s", l, want);
+	refused(y, w, what);
+}
+
 /* W/rel's words, n bytes at most; "" when unread. */
 static void
 slurp(const char *rel, char *b, size_t n)
@@ -231,50 +260,55 @@ t_conf(void)
 	    why);
 	if (rc == 0)
 		ct_conf_free(&c);
-	rc = conf("net: lan0\nmac: 52:54:00:1a:2b:3c\n"
-	    "lan0: 192.168.1.50/24 via 192.168.1.1\n", &c, why, sizeof(why));
-	tally_check(rc == 0 && c.net == CT_NET_BRIDGE && c.nnic == 1 &&
-	    strcmp(c.nic[0].br, "lan0") == 0 && c.nic[0].mac[3] == 0x1a &&
-	    c.nic[0].mac[5] == 0x3c && c.nat[0] == 0 &&
-	    c.lan.addr == 0xC0A80132 && c.lan.bits == 24 &&
-	    c.lan.gw == 0xC0A80101 && c.lan.dns == 0,
-	    "conf: net lan0, its mac, its address and gateway (%s)", why);
-	if (rc == 0)
-		ct_conf_free(&c);
-	rc = conf("net: lan0\nmac: 52:54:00:1a:2b:3c\nlan0: dhcp\n", &c, why,
+	rc = conf("nic: " L "addr=192.168.1.50/24,via=192.168.1.1\n", &c, why,
 	    sizeof(why));
 	tally_check(rc == 0 && c.net == CT_NET_BRIDGE && c.nnic == 1 &&
+	    strcmp(c.nic[0].br, "lan0") == 0 && c.nic[0].mac[3] == 0x1a &&
+	    c.nic[0].mac[5] == 0x3c && c.nat[0] == 0 && !c.asked &&
+	    c.lan.addr == 0xC0A80132 && c.lan.bits == 24 &&
+	    c.lan.gw == 0xC0A80101 && c.lan.dns == 0,
+	    "conf: a lan0 nic line, its mac, its address and gateway (%s)",
+	    why);
+	if (rc == 0)
+		ct_conf_free(&c);
+	rc = conf("nic: " L "dhcp\n", &c, why, sizeof(why));
+	tally_check(rc == 0 && c.net == CT_NET_BRIDGE && c.nnic == 1 &&
 	    c.lan.dhcp && c.lan.addr == 0 && c.lan.gw == 0,
-	    "conf: lan0: dhcp, no address of its own (%s)", why);
+	    "conf: lan0's dhcp, no address of its own (%s)", why);
 	if (rc == 0) {
 		ct_lan_str(&c.lan, lw, sizeof(lw));
 		tally_check(strcmp(lw, "dhcp") == 0,
-		    "conf: lan0: dhcp said back as dhcp (%s)", lw);
+		    "conf: lan0's dhcp said back as dhcp (%s)", lw);
 		ct_conf_free(&c);
 	} else
-		tally_check(0, "conf: lan0: dhcp said back: no conf");
-	rc = conf("vmfull0: 10.83.87.7\nmac:\n  - 52:54:00:00:00:01\n"
-	    "  - 52:54:00:00:00:02\nnet: [lan0, vmfull0]\n"
-	    "lan0: 10.0.0.9/8 via 10.0.0.1 dns 10.0.0.53\n", &c, why,
-	    sizeof(why));
+		tally_check(0, "conf: lan0's dhcp said back: no conf");
+	rc = conf("nic:\n  - lan0,mac=52:54:00:00:00:01,addr=10.0.0.9/8,"
+	    "via=10.0.0.1,dns=10.0.0.53\n  - vmfull0,mac=52:54:00:00:00:02,"
+	    "addr=10.83.87.7\n", &c, why, sizeof(why));
 	tally_check(rc == 0 && c.net == CT_NET_BRIDGE && c.nnic == 2 &&
 	    strcmp(c.nic[0].br, "lan0") == 0 &&
 	    strcmp(c.nic[1].br, "vmfull0") == 0 && c.nic[0].mac[5] == 1 &&
 	    c.nic[1].mac[5] == 2 && c.nat[0] == (vm_brs[0].net | 7) &&
 	    c.lan.addr == 0x0A000009 && c.lan.bits == 8 &&
 	    c.lan.dns == 0x0A000035,
-	    "conf: lan0 and vmfull0, each its mac in net's order, vmfull0's "
-	    "address, any key order (%s)", why);
+	    "conf: lan0 and vmfull0, each its line, its mac, vmfull0's "
+	    "address, lan0's resolver (%s)", why);
 	if (rc == 0)
 		ct_conf_free(&c);
-	rc = conf("net: [vmguest0, vmisolated0]\nmac: [52:54:00:00:00:03, "
-	    "52:54:00:00:00:04]\nvmguest0: 10.83.86.7\n"
-	    "vmisolated0: 10.83.85.7\n", &c, why, sizeof(why));
+	rc = conf("nic:\n  - vmguest0,mac=52:54:00:00:00:03,addr=10.83.86.7\n"
+	    "  - vmisolated0,mac=52:54:00:00:00:04,addr=10.83.85.7\n", &c,
+	    why, sizeof(why));
 	tally_check(rc == 0 && c.nnic == 2 && strcmp(c.nic[0].br,
 	    "vmguest0") == 0 && strcmp(c.nic[1].br, "vmisolated0") == 0 &&
 	    c.nat[0] == 0 && c.nat[1] == (vm_brs[1].net | 7) &&
 	    c.nat[2] == (vm_brs[2].net | 7),
 	    "conf: vmguest0 and vmisolated0, each its address (%s)", why);
+	if (rc == 0)
+		ct_conf_free(&c);
+	rc = conf("nic:\n  - lan0,dhcp\n  - vmfull0\n", &c, why, sizeof(why));
+	tally_check(rc == 0 && c.asked && c.nnic == 2 && c.lan.dhcp &&
+	    c.nat[0] == 0, "conf: a user's, each line its net alone, lan0's "
+	    "dhcp asked (%s)", why);
 	if (rc == 0)
 		ct_conf_free(&c);
 	rc = conf("init: [/bin/sh, -c, \"trap '' TERM; while :; do sleep 1; "
@@ -290,8 +324,18 @@ t_conf(void)
 	    "conf: version 1 taken (%s)", why);
 	if (rc == 0)
 		ct_conf_free(&c);
-	refused("version: 2\nnet: none\n", "t.yaml:1: version: a newer "
-	    "swmtool's format; this one reads 0 to 1", "a newer version");
+	rc = conf("version: 2\nnet: none\n", &c, why, sizeof(why));
+	tally_check(rc == 0 && c.net == CT_NET_NONE,
+	    "conf: version 2 taken (%s)", why);
+	if (rc == 0)
+		ct_conf_free(&c);
+	tally_check(version_of("version: 2\nnet: none\n") == 2 &&
+	    version_of("version: 1\nnet: lan0\n") == 1 &&
+	    version_of("version: 02\n") == 2 && version_of("net: none\n") ==
+	    0, "version: a map's read, 2, 1, 02 as 2, none 0 (vmnat's "
+	    "record refused but at CT_VERSION's)");
+	refused("version: 3\nnet: none\n", "t.yaml:1: version: a newer "
+	    "swmtool's format; this one reads 0 to 2", "a newer version");
 	refused("version: x\n", "t.yaml:1: version: not a number",
 	    "a version not a number");
 	refused("drive: x\n", "t.yaml:1: drive: not a container's key",
@@ -303,55 +347,78 @@ t_conf(void)
 	refused("cpus: 0\n", "t.yaml:1: cpus: one number", "0 CPUs");
 	refused("cpus: 1025\n", "t.yaml:1: cpus: one number", "1025 CPUs");
 	refused("pids: 2x\n", "t.yaml:1: pids: one number", "a bad pids");
-	refused("net: wifi\n", "t.yaml:1: net: none, host, or one of "
-	    "lan0,vmfull0,vmguest0,vmisolated0", "a bad net");
-	refused("net: vmnat0\n", "t.yaml:1: net: none, host, or one of "
-	    "lan0,vmfull0,vmguest0,vmisolated0", "vmnat0, no alias of vmfull0");
-	refused("net: [vmisolated0, vmguest0]\n", "t.yaml:1: net: lan0, then "
-	    "vmfull0,vmguest0,vmisolated0", "the bridges out of order");
-	refused("net: vmisolated0\nmac: 52:54:00:00:00:01\n"
-	    "vmisolated0: 10.83.87.5\n", "t.yaml:3: vmisolated0: an address "
-	    "of its subnet", "vmfull0's address on vmisolated0");
-	refused("net: [none, host]\n", "t.yaml:1: net: none and host: not "
-	    "in a list", "none in a list");
-	refused("net: [lan0, lan0]\nmac: [52:54:00:00:00:01, "
-	    "52:54:00:00:00:02]\n", "t.yaml:1: net: lan0, then vmfull0,"
-	    "vmguest0,vmisolated0, each once", "lan0 twice");
-	refused("net: [vmfull0, lan0]\n", "t.yaml:1: net: lan0, then vmfull0",
-	    "vmfull0 before lan0");
-	refused("net: [lan0, vmfull0]\nmac: 52:54:00:00:00:01\n",
-	    "t.yaml: mac: one each NIC", "two NICs, one mac");
-	refused("net: none\nmac: 52:54:00:00:00:01\n", "t.yaml: mac: one "
-	    "each NIC", "a mac, no NIC");
-	refused("net: lan0\nmac: 53:54:00:00:00:01\n", "t.yaml:2: mac: a "
-	    "MAC of the pool's", "a group's MAC");
-	refused("net: lan0\nmac: 02:00:00:00:00:01\n", "t.yaml:2: mac: a "
-	    "MAC of the pool's", "a MAC not the pool's");
-	refused("net: lan0\nmac: 52:54:00:00:00:01,x\n", "t.yaml:2: mac: a "
-	    "MAC", "a MAC and more");
-	refused("net: vmfull0\nmac: 52:54:00:00:00:01\n", "t.yaml: vmfull0: "
-	    "its address, with a NIC there", "vmfull0, no address");
-	refused("net: lan0\nmac: 52:54:00:00:00:01\nvmfull0: 10.83.87.5\n",
-	    "t.yaml: vmfull0: an address, no NIC there", "an address, no NIC");
-	refused("net: lan0\nmac: 52:54:00:00:00:01\n", "t.yaml: lan0: its "
-	    "address, with a NIC there: the host sets it now; add lan0:",
-	    "an old lan0 YAML, no address: how to fix it said");
-	refused("lan0: 224.0.0.5/24 via 224.0.0.1\n", "t.yaml:1: lan0: "
-	    "<addr>/<bits>", "a multicast address");
-	refused("lan0: 127.0.0.5/8 via 127.0.0.1\n", "t.yaml:1: lan0: "
-	    "<addr>/<bits>", "a loopback address");
-	refused("lan0: 192.168.1.5/24 via 192.168.1.255\n", "t.yaml:1: "
-	    "lan0: an address of its subnet, the gateway on it",
-	    "the broadcast as the gateway");
-	refused("lan0: 192.168.1.5/24 via 192.168.1.0\n", "t.yaml:1: "
-	    "lan0: an address of its subnet, the gateway on it",
-	    "the network as the gateway");
-	refused("lan0: 10.83.87.50/24 via 10.83.87.1\n", "t.yaml:1: lan0: "
-	    "an address of the LAN's, not the bridges' block",
-	    "vmfull0's subnet");
-	refused("lan0: 10.83.85.50/24 via 10.83.85.1\n", "t.yaml:1: lan0: "
-	    "an address of the LAN's, not the bridges' block",
-	    "vmisolated0's subnet");
+	refused("net: wifi\n", "t.yaml:1: net: none or host: a NIC is a nic "
+	    "line", "a bad net");
+	refused("net: vmfull0\n", "t.yaml:1: net: none or host: a NIC is a "
+	    "nic line", "version 1's net of a bridge");
+	refused("net: [none, host]\n", "t.yaml:1: net: one value, none or "
+	    "host", "none in a list");
+	refused("net: none\nnic: " L "dhcp\n", "t.yaml: net: none or host, "
+	    "with no nic", "net none with a NIC");
+	refused("mac: 52:54:00:00:00:01\n", "t.yaml:1: mac: not a "
+	    "container's key", "version 1's mac");
+	refused("lan0: dhcp\n", "t.yaml:1: lan0: not a container's key",
+	    "version 1's lan0");
+	refused("vmfull0: 10.83.87.5\n", "t.yaml:1: vmfull0: not a "
+	    "container's key", "version 1's bridge address");
+	refused("nic: vmnat0,mac=52:54:00:00:00:01,addr=10.83.87.5\n",
+	    "t.yaml:1: nic: vmnat0,mac=52:54:00:00:00:01,addr=10.83.87.5: net "
+	    "not one of", "vmnat0, no alias of vmfull0");
+	refused("nic:\n  - vmisolated0,mac=52:54:00:00:00:01,addr=10.83.85.5\n"
+	    "  - vmguest0,mac=52:54:00:00:00:02,addr=10.83.86.5\n",
+	    "t.yaml:3: nic: lan0, then vmfull0,vmguest0,vmisolated0, each "
+	    "once", "the bridges out of order");
+	refused("nic:\n  - " L "dhcp\n  - lan0,mac=52:54:00:00:00:02,dhcp\n",
+	    "t.yaml:3: nic: lan0, then vmfull0,vmguest0,vmisolated0, each "
+	    "once", "lan0 twice");
+	refused("nic:\n  - vmfull0,mac=52:54:00:00:00:01,addr=10.83.87.5\n"
+	    "  - lan0,mac=52:54:00:00:00:02,dhcp\n", "t.yaml:3: nic: lan0, "
+	    "then vmfull0", "vmfull0 before lan0");
+	refused("nic: user,dhcp\n", "t.yaml:1: nic: lan0 or one of vmfull0,"
+	    "vmguest0,vmisolated0: a container has no user net", "a user net");
+	refused("nic:\n  - lan0,dhcp\n  - vmfull0,mac=52:54:00:00:00:01,"
+	    "addr=10.83.87.5\n", "t.yaml: nic: each line whole, or each its "
+	    "net alone (a user's)", "a line whole beside one asked");
+	refused("nic: lan0,mac=53:54:00:00:00:01,dhcp\n", "t.yaml:1: nic: "
+	    "mac=: a MAC of the pool's", "a group's MAC");
+	refused("nic: lan0,mac=02:00:00:00:00:01,dhcp\n", "t.yaml:1: nic: "
+	    "mac=: a MAC of the pool's", "a MAC not the pool's");
+	refused_nic("lan0,mac=52:54:00:00:00:01x,dhcp", "mac=", "a MAC and "
+	    "more");
+	refused_nic("vmfull0,mac=52:54:00:00:00:01", "addr= alone, its "
+	    "bridge's", "vmfull0, no address");
+	refused_nic("vmisolated0,mac=52:54:00:00:00:01,addr=10.83.87.5",
+	    "addr= alone, its bridge's", "vmfull0's address on vmisolated0");
+	refused_nic("vmfull0,mac=52:54:00:00:00:01,addr=10.83.87.200",
+	    "addr= alone, its bridge's", "an address past the pool");
+	refused_nic("lan0,mac=52:54:00:00:00:01", "no dhcp",
+	    "lan0 of no way");
+	refused_nic(L "addr=224.0.0.5/24,via=224.0.0.1", "addr=<addr>/<bits>",
+	    "a multicast address");
+	refused_nic(L "addr=127.0.0.5/8,via=127.0.0.1", "addr=<addr>/<bits>",
+	    "a loopback address");
+	refused_nic(L "addr=192.168.1.5/24,via=192.168.1.255", "an address "
+	    "of its subnet, the gateway on it", "the broadcast as the gateway");
+	refused_nic(L "addr=192.168.1.5/24,via=192.168.1.0", "an address of "
+	    "its subnet, the gateway on it", "the network as the gateway");
+	refused_nic(L "addr=10.83.87.50/24,via=10.83.87.1", "an address of "
+	    "the LAN's, not the bridges' block", "vmfull0's subnet");
+	refused_nic(L "addr=10.83.85.50/24,via=10.83.85.1", "an address of "
+	    "the LAN's, not the bridges' block", "vmisolated0's subnet");
+	refused_nic(L "addr=192.168.1.5/24", "addr=<addr>/<bits>,via=",
+	    "lan0 with no gateway");
+	refused_nic(L "addr=192.168.1.5,via=192.168.1.1", "addr=<addr>/<bits>",
+	    "lan0 with no bits");
+	refused_nic(L "addr=192.168.1.5/33,via=192.168.1.1",
+	    "addr=<addr>/<bits>", "33 bits");
+	refused_nic(L "addr=192.168.1.5/24,via=192.168.2.1", "an address of "
+	    "its subnet, the gateway on it", "a gateway off its subnet");
+	refused_nic(L "addr=192.168.1.0/24,via=192.168.1.1", "an address of "
+	    "its subnet", "the subnet's own address");
+	refused_nic(L "addr=192.168.1.5/24,via=192.168.1.1,dns=",
+	    "dns=: not mac=", "dns= with no address");
+	refused_nic(L "addr=192.168.1.5/24,via=192.168.1.1,dhcp",
+	    "addr=<addr>/<bits>", "a static address and dhcp");
 	refused("bind: /srv:/proc/x\n", "t.yaml:1: bind: /dev, or a path "
 	    "under /proc or /sys", "a bind under /proc");
 	refused("bind: /srv:/sys\n", "t.yaml:1: bind: /dev, or a path under "
@@ -366,31 +433,6 @@ t_conf(void)
 	    "pid 1 lays in /dev itself", "a bind over a node pid 1 binds");
 	refused("bind: /dev/zero:/dev/stdin\n", "t.yaml:1: bind: a node "
 	    "pid 1 lays in /dev itself", "a bind over a link pid 1 makes");
-	refused("net: vmfull0\nmac: 52:54:00:00:00:01\nvmfull0: 10.83.87.2\n"
-	    "lan0: 192.168.1.5/24 via 192.168.1.1\n", "t.yaml: lan0: an "
-	    "address, no NIC there", "a lan0 address, no NIC");
-	refused("lan0: dhcp\n", "t.yaml: lan0: an address, no NIC there",
-	    "lan0 dhcp, no NIC");
-	refused("net: lan0\nmac: 52:54:00:00:00:01\nlan0: dhcp\n"
-	    "lan0: dhcp\n", "t.yaml:4: lan0: twice", "lan0: dhcp twice");
-	refused("lan0: 192.168.1.5/24\n", "t.yaml:1: lan0: <addr>/<bits> "
-	    "via <gateway>", "lan0 with no gateway");
-	refused("lan0: 192.168.1.5 via 192.168.1.1\n", "t.yaml:1: lan0: "
-	    "<addr>/<bits>", "lan0 with no bits");
-	refused("lan0: 192.168.1.5/33 via 192.168.1.1\n", "t.yaml:1: lan0: "
-	    "<addr>/<bits>", "33 bits");
-	refused("lan0: 192.168.1.5/24 via 192.168.2.1\n", "t.yaml:1: lan0: "
-	    "an address of its subnet, the gateway on it", "a gateway off its "
-	    "subnet");
-	refused("lan0: 192.168.1.0/24 via 192.168.1.1\n", "t.yaml:1: lan0: "
-	    "an address of its subnet", "the subnet's own address");
-	refused("lan0: 192.168.1.5/24 via 192.168.1.1 dns\n", "t.yaml:1: "
-	    "lan0: <addr>/<bits>", "dns with no address");
-	refused("lan0: 192.168.1.5/24 via 192.168.1.1 dns x y\n", "t.yaml:1: "
-	    "lan0: <addr>/<bits>", "words past dns's");
-	refused("net: vmfull0\nmac: 52:54:00:00:00:01\nvmfull0: 10.83.87.200"
-	    "\n", "t.yaml:3: vmfull0: an address of its subnet",
-	    "an address past the pool");
 	refused("bind: srv:/d\n", "t.yaml:1: bind: host:path", "a relative "
 	    "host");
 	refused("bind: /srv:/a/../etc\n", "t.yaml:1: bind: host:path",
@@ -866,9 +908,10 @@ t_list_all(void)
 	    "&& printf \"populated 1\\nfrozen 0\\n\" > "
 	    "$g/box1/ct/cgroup.events && echo $$ > $g/box1/run/cgroup.procs "
 	    "&& n=/var/lib/scrotwmos/ct-users-net/u1 && mkdir -p $n "
-	    "/run/ct-users-net/u1 && printf \"net:\\n  - lan0\\n  - vmfull0\\n"
-	    "mac:\\n  - 52:54:00:0a:0b:0c\\n  - 52:54:00:0a:0b:0d\\n"
-	    "lan0: dhcp\\nvmfull0: 10.83.87.9\\n\" > $n/box1.yaml && "
+	    "/run/ct-users-net/u1 && printf \"nic:\\n"
+	    "  - lan0,mac=52:54:00:0a:0b:0c,dhcp\\n"
+	    "  - vmfull0,mac=52:54:00:0a:0b:0d,addr=10.83.87.9\\n\" > "
+	    "$n/box1.yaml && "
 	    "echo \"10.9.0.50/24 99\" > /run/ct-users-net/u1/box1.lease "
 	    "&& %s ct list -a && %s ct list -v -a' 2>&1", SWMTOOL, SWMTOOL);
 	rc = run(cmd, out, sizeof(out));
@@ -879,16 +922,20 @@ t_list_all(void)
 	    "down") && strstr(out, ".new.") == NULL,
 	    "list -a: root's and a user's, owner and state by cgroup (%d)\n%s",
 	    rc, out);
-	tally_check(rc == 0 && strstr(out, " net    lan0               range  "
-	    "stop ip ") != NULL && has_row(out, "name", 11, "forward") &&
-	    has_row(out, "box1", 8, "0") && has_row(out, "box1", 6, "?"),
-	    "list -v -a: a user's range by its root, its YAML's words \"?\" "
-	    "(%d)\n%s", rc, out);
-	tally_check(has_row(out, "name", 10, "ip") && has_row(out, "box1", 10,
-	    "10.9.0.50,10.83.87.9") && has_row(out, "box2", 10, "-") &&
-	    has_row(out, "c1", 10, "-"),
-	    "list -v -a: ip, up, vmnat's record's and lease's; down, -\n%s",
-	    out);
+	tally_check(rc == 0 && strstr(out, "\n  owner: u1\n  boot: ?\n"
+	    "  stop: ?\n") != NULL && strstr(out, "\n  range: 0\n  disk: ?\n"
+	    "  forward: ?\n") != NULL && strstr(out, "c1: down\n"
+	    "  owner: root\n") != NULL,
+	    "list -v -a: a block each, a user's range by its root, its "
+	    "YAML's words \"?\" (%d)\n%s", rc, out);
+	tally_check(strstr(out, "\n  nic: bridge lan0, mac 52:54:00:0a:0b:0c, "
+	    "ip 10.9.0.50\n  nic: bridge vmfull0, mac 52:54:00:0a:0b:0d, ip "
+	    "10.83.87.9\n") != NULL && strstr(out, "box2: down\n  owner: u1\n"
+	    "  boot: ?\n  stop: ?\n  net: ?\n") != NULL &&
+	    strstr(out, "c1: down\n  owner: root\n  boot: -\n  stop: -\n"
+	    "  net: none\n") != NULL,
+	    "list -v -a: vm list -v's nic lines, up, vmnat's record's and "
+	    "lease's; no record, net ?; root's net none\n%s", out);
 	(void)snprintf(cmd, sizeof(cmd), "%s ct top -v 2>&1; %s ct list -x "
 	    "-a 2>&1", SWMTOOL, SWMTOOL);
 	rc = run(cmd, out, sizeof(out));
@@ -930,9 +977,8 @@ t_killed(void)
 	tally_check(rc == 0 &&
 	    strstr(out, "v1: down\n  boot: -\n  stop: kill\n") != NULL &&
 	    strstr(out, "v2: down\n  boot: -\n  stop: -\n") != NULL &&
-	    strstr(out, " net    lan0               range  stop ip ") !=
-	    NULL && has_row(out, "c1", 8, "kill") && has_row(out, "c2", 8,
-	    "-"),
+	    strstr(out, "c1: down\n  boot: -\n  stop: kill\n  net: none\n") !=
+	    NULL && strstr(out, "c2: down\n  boot: -\n  stop: -\n") != NULL,
 	    "killed: list -v says kill for the marked, - else (%d)\n%s", rc,
 	    out);
 }
@@ -953,8 +999,8 @@ t_port(void)
 	(void)snprintf(cmd, sizeof(cmd), "unshare --map-root-user --mount "
 	    "--net sh -c 'mount -t tmpfs t /var/lib && mount -t tmpfs t /run "
 	    "&& mkdir -p /var/lib/scrotwmos/vm /var/lib/scrotwmos/ct && "
-	    "cd /var/lib/scrotwmos && printf \"net: vmfull0\\nmac: "
-	    "52:54:00:0a:0b:0c\\nvmfull0: 10.83.87.9\\n\" > ct/c1.yaml && "
+	    "cd /var/lib/scrotwmos && printf \"nic: vmfull0,"
+	    "mac=52:54:00:0a:0b:0c,addr=10.83.87.9\\n\" > ct/c1.yaml && "
 	    "echo \"net: none\" > ct/c2.yaml && printf \"nic: vmfull0,"
 	    "mac=52:54:00:0a:0b:0e,addr=10.83.87.10\\nforward:\\n"
 	    "  - tcp:18081:81\\n\" > vm/v1.yaml; "
@@ -964,9 +1010,7 @@ t_port(void)
 	    "$t ct port c2 add tcp:18082:80; echo R3=$?; "
 	    "$t ct port c1 add tcp:18081:80; echo R4=$?; "
 	    "$t ct port c1 add tcp:1:2:3; echo R5=$?; "
-	    "$t ct list -v | awk \"NR == 1 { for (i = 1; i <= NF; i++) "
-	    "h[\\$i] = i } \\$1 == \\\"c1\\\" { print \\\"L=\\\" "
-	    "\\$h[\\\"forward\\\"] }\"; "
+	    "$t ct list -v | sed -n \"/^c1:/,/^[^ ]/s/^  forward: /L=/p\"; "
 	    "$t ct port c1 rm tcp:18080:80; echo R6=$?; "
 	    "$t ct port c1 rm tcp:18080:80; echo R7=$?; "
 	    "grep -c forward ct/c1.yaml' 2>&1", SWMTOOL);
@@ -2056,11 +2100,11 @@ static void
 t_net(void)
 {
 	static const char *const	bad[][2] = {
-		{ "net: vmfull0\nmac: 52:54:00:00:00:01\nvmfull0: 10.83.87.5\n",
+		{ "nic: vmfull0,mac=52:54:00:00:00:01,addr=10.83.87.5\n",
 		    "user: a MAC and a vmfull0 address named" },
-		{ "net: lan0\nmac: 52:54:00:00:00:02\n"
-		    "lan0: 192.168.1.50/24 via 192.168.1.1\n",
-		    "user: a MAC and a lan0 address named" },
+		{ "nic: lan0,mac=52:54:00:00:00:02,addr=192.168.1.50/24,"
+		    "via=192.168.1.1\n", "user: a MAC and a lan0 address "
+		    "named" },
 	};
 	struct ct_nat_req		 g, q;
 	struct ct_record		 r;
@@ -2070,9 +2114,9 @@ t_net(void)
 	struct net_nat_pin		 p[4];
 	const char			*w;
 	char				 why[256];
-	const char			*rec = "net:\n  - lan0\n  - vmfull0\n"
-	    "mac:\n  - 52:54:00:aa:bb:cc\n  - 52:54:00:aa:bb:cd\n"
-	    "vmfull0: 10.83.87.9\nlan0: dhcp\nforward:\n"
+	const char			*rec = "nic:\n"
+	    "  - lan0,mac=52:54:00:aa:bb:cc,dhcp\n"
+	    "  - vmfull0,mac=52:54:00:aa:bb:cd,addr=10.83.87.9\nforward:\n"
 	    "  - tcp:8080:80\n";
 	size_t				 i, n;
 	int				 rc;
@@ -2181,14 +2225,14 @@ t_net(void)
 
 	/* A user's YAML asks; root's start refuses it (ct.c's check). */
 	memset(&c, 0, sizeof(c));
-	rc = conf("net:\n  - lan0\n  - vmfull0\nlan0: dhcp\nforward:\n"
+	rc = conf("nic:\n  - lan0,dhcp\n  - vmfull0\nforward:\n"
 	    "  - tcp:8080:80\n", &c, why, sizeof(why));
 	tally_check(rc == 0 && c.asked && c.nnic == 2 && c.lan.dhcp &&
 	    c.nfwd == 1 && ct_user_refuse(&c) == NULL, "user: lan0 and "
 	    "vmfull0 asked, dhcp, a forward: taken (%s)", why);
 	ct_conf_free(&c);
-	rc = conf("net: lan0\n", &c, why, sizeof(why));
-	tally_check(rc == 0 && c.asked && !CT_LAN_SET(&c.lan),
+	rc = conf("nic: lan0\n", &c, why, sizeof(why));
+	tally_check(rc == 0 && c.asked && c.lan.addr == 0 && !c.lan.dhcp,
 	    "user: lan0 asked, its address root's grant (%s)", why);
 	ct_conf_free(&c);
 	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
@@ -2199,8 +2243,9 @@ t_net(void)
 	}
 	/* Root's record: ct's keys, its NICs named. */
 	rc = conf(rec, &c, why, sizeof(why));
-	tally_check(rc == 0 && !c.asked && c.nnic == 2 && c.nmac == 2 &&
-	    c.nat[0] == 0x0A535709U && c.lan.dhcp && c.nfwd == 1 &&
+	tally_check(rc == 0 && !c.asked && c.nnic == 2 &&
+	    c.nic[1].mac[5] == 0xcd && c.nat[0] == 0x0A535709U &&
+	    c.lan.dhcp && c.nfwd == 1 &&
 	    strcmp(c.nic[0].br, "lan0") == 0, "record: lan0 and vmfull0, "
 	    "their MACs, the address, dhcp, a forward (%s)", why);
 	ct_conf_free(&c);
@@ -2255,6 +2300,7 @@ t_net(void)
 	    p[0].addr == 0x0A535709U, "record: its vmfull0 port a user's, "
 	    "swmuaabbcd1 (%s)", n == 1 ? p[0].port : why);
 	t.nuser = 0;
+	t.nct = 1;
 	n = rc == 0 ? vm_pins(&t, p, 4) : 0;
 	tally_check(n == 1 && strcmp(p[0].port, "swmcaabbcd1") == 0,
 	    "root's YAML: its port root's, swmcaabbcd1 (%s)", n == 1 ?
@@ -2287,7 +2333,7 @@ main(int argc, char **argv)
 	 * is not root's record, and list -a showed none of its rows.
 	 */
 	(void)umask(022);
-	tally_plan(256);
+	tally_plan(260);
 	if (mkdtemp(W) == NULL) {
 		tally_fail("mkdtemp");
 		return (tally_done());
