@@ -45,6 +45,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -813,6 +814,31 @@ disk_resolve(const char *rule, int force, const char *sysroot,
 	return (xstrdup(path));
 }
 
+/* One item of a list onto buf: install.h. */
+int
+list_add(char *buf, size_t cap, size_t *off, size_t i, size_t n,
+    const char *last, const char *fmt, ...)
+{
+	va_list	ap;
+	int	r, w;
+
+	if (*off >= cap)
+		return (-1);
+	r = snprintf(buf + *off, cap - *off, "%s", i == 0 ? "" : i + 1 < n ?
+	    ", " : last);
+	if (r >= 0 && (size_t)r < cap - *off) {
+		va_start(ap, fmt);
+		w = vsnprintf(buf + *off + r, cap - *off - r, fmt, ap);
+		va_end(ap);
+		if (w >= 0 && (size_t)w < cap - *off - r) {
+			*off += (size_t)r + (size_t)w;
+			return (0);
+		}
+	}
+	buf[*off] = '\0';		/* cut short at the item before */
+	return (-1);
+}
+
 /* The ESP to update, picked: install.h. */
 int
 esp_pick(const char *sysroot, const char *devroot, const char *disk,
@@ -861,12 +887,9 @@ esp_pick(const char *sysroot, const char *devroot, const char *disk,
 			    (double)b->size / (1024.0 * 1024.0 * 1024.0),
 			    b->bus[0] != '\0' ? b->bus : "-",
 			    b->model[0] != '\0' ? b->model : "-", k);
-			/* What is typed, "sda1 or sdb1", cut short past it. */
-			len = (size_t)snprintf(typed + toff, sizeof(typed) -
-			    toff, "%s%s", i == 0 ? "" : i + 1 < ne ? ", " :
-			    " or ", b->esp);
-			if (len < sizeof(typed) - toff)
-				toff += len;
+			/* What is typed, "sda1 or sdb1". */
+			(void)list_add(typed, sizeof(typed), &toff, (size_t)i,
+			    (size_t)ne, " or ", "%s", b->esp);
 		}
 		if (d < 0)
 			d = e[0];

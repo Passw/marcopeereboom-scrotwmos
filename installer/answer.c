@@ -44,39 +44,13 @@
  * Value validators.  Every answer value flows into a root command or a
  * generated root-owned script, so nothing is trusted: each field is
  * checked against a strict allowlist at parse time.  A validator returns
- * 0 for an acceptable value, -1 otherwise.  This is the wall in front of
- * argument injection into useradd/mkfs/chroot and shell injection into
- * the bits-generated service script.
+ * NULL for an acceptable value, else the one cause, in words for whoever
+ * typed it (the wizard asks again with them, a plan's line is refused
+ * with them).  This is the wall in front of argument injection into
+ * useradd/mkfs/chroot and shell injection into the bits-generated
+ * service script.
  */
-typedef int (*validate_fn)(const char *value);
-
-/* Non-empty, at most max bytes, every byte in the allowed set. */
-static int
-charset(const char *s, const char *ok, size_t max)
-{
-	size_t	n = 0;
-
-	if (*s == '\0')
-		return (-1);
-	for (; *s != '\0'; s++, n++) {
-		if (n >= max)
-			return (-1);
-		if (strchr(ok, (unsigned char)*s) == NULL)
-			return (-1);
-	}
-	return (0);
-}
-
-#define LOWER	"abcdefghijklmnopqrstuvwxyz"
-#define UPPER	"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-#define DIGIT	"0123456789"
-
-/* An xkb layout: "us", "de", "us,de", "fr-latin1". */
-static int
-v_keyboard(const char *s)
-{
-	return (charset(s, LOWER DIGIT ",_-+", 32));
-}
+typedef const char *(*validate_fn)(const char *value);
 
 /*
  * The words of a refusal that holds a number or a name, made for the
@@ -85,20 +59,16 @@ v_keyboard(const char *s)
 static char	why_buf[128];
 
 /*
- * Why s is no name of at most max bytes of ok, its first one of first:
- * the one cause, in words for whoever typed it (badfirst, badset), or
- * NULL when it is one.
+ * Why s is not at most max bytes, every one in ok: empty, notok (the
+ * words for a byte not in ok), or too long; NULL when it is.
  */
 static const char *
-name_why(const char *s, const char *first, const char *badfirst,
-    const char *ok, const char *badset, size_t max)
+charset(const char *s, const char *ok, const char *notok, size_t max)
 {
 	if (*s == '\0')
 		return ("empty");
-	if (strchr(first, (unsigned char)s[0]) == NULL)
-		return (badfirst);
 	if (s[strspn(s, ok)] != '\0')
-		return (badset);
+		return (notok);
 	if (strlen(s) > max) {
 		(void)snprintf(why_buf, sizeof(why_buf), "longer than %zu "
 		    "characters", max);
@@ -107,39 +77,43 @@ name_why(const char *s, const char *first, const char *badfirst,
 	return (NULL);
 }
 
+#define LOWER	"abcdefghijklmnopqrstuvwxyz"
+#define UPPER	"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+#define DIGIT	"0123456789"
+
+/* An xkb layout: "us", "de", "us,de", "fr-latin1". */
+static const char *
+v_keyboard(const char *s)
+{
+	return (charset(s, LOWER DIGIT ",_-+", "x", 32) == NULL ? NULL :
+	    "unknown layout");
+}
+
 /*
  * A login name: a lowercase letter, then the usual set.  Not root, not
  * nobody, and never a leading _ -- the system accounts' mark (the dom0
  * compositor is _swm): an install never makes or names one.
  */
 static const char *
-user_why(const char *s)
+v_user(const char *s)
 {
 	if (strcmp(s, "root") == 0 || strcmp(s, "nobody") == 0)
 		return ("a system name");
-	return (name_why(s, LOWER, "must start with a lowercase letter",
-	    LOWER DIGIT "_-", "lowercase letters, digits, _ and - only", 32));
-}
-
-static int
-v_user(const char *s)
-{
-	return (user_why(s) == NULL ? 0 : -1);
+	if (s[0] != '\0' && strchr(LOWER, (unsigned char)s[0]) == NULL)
+		return ("must start with a lowercase letter");
+	return (charset(s, LOWER DIGIT "_-", "lowercase letters, digits, _ "
+	    "and - only", 32));
 }
 
 /* A hostname label set: alnum, dot, hyphen; must start alnum. */
 static const char *
-hostname_why(const char *s)
-{
-	return (name_why(s, LOWER UPPER DIGIT, "must start with a letter or "
-	    "a digit", LOWER UPPER DIGIT ".-", "letters, digits, dots and "
-	    "hyphens only", 63));
-}
-
-static int
 v_hostname(const char *s)
 {
-	return (hostname_why(s) == NULL ? 0 : -1);
+	if (s[0] != '\0' && strchr(LOWER UPPER DIGIT, (unsigned char)s[0]) ==
+	    NULL)
+		return ("must start with a letter or a digit");
+	return (charset(s, LOWER UPPER DIGIT ".-", "letters, digits, dots "
+	    "and hyphens only", 63));
 }
 
 /*
@@ -147,42 +121,46 @@ v_hostname(const char *s)
  * INSTALL_HASH_ROUNDS, in the crypt charset: it is of the disk's password
  * too, so a cheaper one is refused (install.h).
  */
-static int
+static const char *
 v_hash(const char *s)
 {
 	static const char	 pre[] = "$6$rounds=";
 	unsigned long		 n = 0;
 	const char		*d;
 
-	if (charset(s, LOWER UPPER DIGIT "./$=", 256) != 0 ||
+	if (charset(s, LOWER UPPER DIGIT "./$=", "x", 256) != NULL ||
 	    strncmp(s, pre, sizeof(pre) - 1) != 0)
-		return (-1);
+		return ("not a $6$rounds= hash");
 	for (d = s + sizeof(pre) - 1; *d >= '0' && *d <= '9' &&
 	    n < INSTALL_HASH_ROUNDS; d++)
 		n = n * 10 + (unsigned long)(*d - '0');
 	while (*d >= '0' && *d <= '9')
 		d++;
-	return (n >= INSTALL_HASH_ROUNDS && *d == '$' ? 0 : -1);
+	if (*d != '$')
+		return ("not a $6$rounds= hash");
+	return (n >= INSTALL_HASH_ROUNDS ? NULL : "fewer than "
+	    INSTALL_HASH_ROUNDS_S " rounds (it is of disk's password too)");
 }
 
 /*
  * A restore's place, its shape: a directory the user mounted, its path
  * (install.c parses it whole, place_dir_parse, before a disk is touched).
  */
-static int
+static const char *
 v_restore(const char *s)
 {
 	return (s[0] == '/' && strlen(s) < KEYS_PLACE_ADDR_MAX &&
-	    strpbrk(s, " \t") == NULL ? 0 : -1);
+	    strpbrk(s, " \t") == NULL ? NULL : "not a path from /");
 }
 
 /* An hour, YYYYMMDDTHHZ, a real one: a copy's name (points_hour). */
-static int
+static const char *
 v_hour(const char *s)
 {
 	time_t	t;
 
-	return (points_hour_parse(s, &t));
+	return (points_hour_parse(s, &t) == 0 ? NULL : "not an hour such as "
+	    "20261125T1400Z");
 }
 
 /*
@@ -194,26 +172,25 @@ v_hour(const char *s)
  * alone (the charset above already forbids '..' and shell metachars, so the
  * stat path is safe to build).
  */
-static int
+static const char *
 v_timezone(const char *s)
 {
 	struct stat	st;
 	char		path[512];
 
-	if (strstr(s, "..") != NULL)
-		return (-1);
-	if (strchr(LOWER UPPER DIGIT, (unsigned char)s[0]) == NULL)
-		return (-1);
-	if (charset(s, LOWER UPPER DIGIT "/_+-", 64) != 0)
-		return (-1);
+	if (strstr(s, "..") != NULL ||
+	    strchr(LOWER UPPER DIGIT, (unsigned char)s[0]) == NULL ||
+	    charset(s, LOWER UPPER DIGIT "/_+-", "x", 64) != NULL)
+		return ("unknown timezone");
 	if (stat("/usr/share/zoneinfo", &st) == 0 && S_ISDIR(st.st_mode)) {
 		if (snprintf(path, sizeof(path), "/usr/share/zoneinfo/%s", s) >=
 		    (int)sizeof(path))
-			return (-1);
+			return ("unknown timezone");
+		/* not a real zone (or a directory) */
 		if (stat(path, &st) != 0 || !S_ISREG(st.st_mode))
-			return (-1);	/* not a real zone (or a directory) */
+			return ("unknown timezone");
 	}
-	return (0);
+	return (NULL);
 }
 
 /*
@@ -221,28 +198,30 @@ v_timezone(const char *s)
  * /dev/disk/by-id (INSTALL_DISK_BYID), one component: the serial's dots
  * and colons too.  The backup disk by that name alone: sdX moves.
  */
-static int
+static const char *
 v_byid(const char *s)
 {
 	const size_t	n = sizeof(INSTALL_DISK_BYID) - 1;
 
 	if (strncmp(s, INSTALL_DISK_BYID, n) != 0 || strcmp(s + n, ".") == 0 ||
-	    strcmp(s + n, "..") == 0)
-		return (-1);
-	return (charset(s + n, LOWER UPPER DIGIT "_-.:", 128));
+	    strcmp(s + n, "..") == 0 ||
+	    charset(s + n, LOWER UPPER DIGIT "_-.:", "x", 128) != NULL)
+		return ("not a disk named by its serial");
+	return (NULL);
 }
 
-static int
+static const char *
 v_disk(const char *s)
 {
 	if (strcmp(s, "largest") == 0 || strcmp(s, "largest-nvme") == 0 ||
 	    strcmp(s, "only") == 0)
-		return (0);
+		return (NULL);
 	if (strncmp(s, INSTALL_DISK_BYID, sizeof(INSTALL_DISK_BYID) - 1) == 0)
 		return (v_byid(s));
-	if (strncmp(s, "/dev/", 5) != 0)
-		return (-1);
-	return (charset(s, LOWER UPPER DIGIT "/_-", 128));
+	if (strncmp(s, "/dev/", 5) != 0 ||
+	    charset(s, LOWER UPPER DIGIT "/_-", "x", 128) != NULL)
+		return ("not a disk");
+	return (NULL);
 }
 
 /*
@@ -250,13 +229,14 @@ v_disk(const char *s)
  * No '#': a plan's line is read as spectrwm read it, and a '#' starts
  * its comment (conf_lex); a repo has no fragment.
  */
-static int
+static const char *
 v_repo(const char *s)
 {
 	if (s[0] != '/' && strncmp(s, "http://", 7) != 0 &&
 	    strncmp(s, "https://", 8) != 0)
-		return (-1);
-	return (charset(s, LOWER UPPER DIGIT "/._~:?@!$&'()*+,;=%-", 256));
+		return ("not a URL or a path from /");
+	return (charset(s, LOWER UPPER DIGIT "/._~:?@!$&'()*+,;=%-",
+	    "a character a URL does not take", 256));
 }
 
 /*
@@ -274,7 +254,7 @@ answer_serial(const char *s, struct serial_console *c)
 
 	if (strncmp(s, "tty", 3) != 0 || s[3] == '\0' ||
 	    strchr(LOWER UPPER, s[3]) == NULL ||
-	    charset(s, LOWER UPPER DIGIT ",", sizeof(c->port)) != 0)
+	    charset(s, LOWER UPPER DIGIT ",", "x", sizeof(c->port)) != NULL)
 		return (-1);
 	port = strcspn(s, ",");
 	speed = s[port] == ',' ? s + port + 1 : "9600";
@@ -294,26 +274,29 @@ answer_serial(const char *s, struct serial_console *c)
 	return (*speed == '\0' ? 0 : -1);
 }
 
-static int
+static const char *
 v_serial(const char *s)
 {
 	struct serial_console	c;
 
-	return (answer_serial(s, &c));
+	return (answer_serial(s, &c) == 0 ? NULL : "not a serial port such "
+	    "as ttyS0,115200");
 }
 
 /* A flag: strictly "yes" or "no". */
-static int
+static const char *
 v_yesno(const char *s)
 {
-	return (strcmp(s, "yes") == 0 || strcmp(s, "no") == 0 ? 0 : -1);
+	return (strcmp(s, "yes") == 0 || strcmp(s, "no") == 0 ? NULL :
+	    "not yes or no");
 }
 
 /* tpm: "no", "yes" (the TPM alone), or "password" (the TPM and it). */
-static int
+static const char *
 v_tpm(const char *s)
 {
-	return (v_yesno(s) == 0 || strcmp(s, "password") == 0 ? 0 : -1);
+	return (v_yesno(s) == NULL || strcmp(s, "password") == 0 ? NULL :
+	    "not no, yes or password");
 }
 
 /*
@@ -322,27 +305,28 @@ v_tpm(const char *s)
  * "none", or a size: digits and M or G, 1 to 6 digits, at least
  * INSTALL_SWAP_MIN_MIB.
  */
-static int
+static const char *
 v_swap(const char *s)
 {
 	size_t	n;
 
 	if (strcmp(s, "auto") == 0 || strcmp(s, "none") == 0)
-		return (0);
+		return (NULL);
 	for (n = 0; s[n] >= '0' && s[n] <= '9'; n++)
 		;
 	if (n < 1 || n > 6 || s[0] == '0' || (s[n] != 'M' && s[n] != 'G') ||
 	    s[n + 1] != '\0')
-		return (-1);
+		return ("not auto, none or a size such as 8G");
 	return (s[n] == 'M' && strtoul(s, NULL, 10) < INSTALL_SWAP_MIN_MIB ?
-	    -1 : 0);
+	    "less than " INSTALL_SWAP_MIN_MIB_S "M" : NULL);
 }
 
 /* base: "dom0" (the appliance) or "byol" (Void base-system + a userland). */
-static int
+static const char *
 v_base(const char *s)
 {
-	return (strcmp(s, "dom0") == 0 || strcmp(s, "byol") == 0 ? 0 : -1);
+	return (strcmp(s, "dom0") == 0 || strcmp(s, "byol") == 0 ? NULL :
+	    "not dom0 or byol");
 }
 
 /* At most this many items in a comma list: a world's own packages. */
@@ -369,11 +353,11 @@ list_split(char *buf, char **out, size_t max)
 }
 
 /*
- * Why s is no comma list of at most max items, each one item takes (its
- * why NULL), none twice: the one cause, or NULL when it is one.
+ * Why s is no comma list of at most max items, each one item takes, none
+ * twice: the one cause, or NULL when it is one.
  */
 static const char *
-list_why(const char *s, size_t max, const char *(*item)(const char *))
+list_why(const char *s, size_t max, validate_fn item)
 {
 	char		 buf[2048], *it[LIST_MAX];
 	const char	*w;
@@ -406,10 +390,11 @@ list_why(const char *s, size_t max, const char *(*item)(const char *))
 }
 
 /* network: "dhcp" or "static". */
-static int
+static const char *
 v_network(const char *s)
 {
-	return (strcmp(s, "dhcp") == 0 || strcmp(s, "static") == 0 ? 0 : -1);
+	return (strcmp(s, "dhcp") == 0 || strcmp(s, "static") == 0 ? NULL :
+	    "not dhcp or static");
 }
 
 /* A dotted-quad IPv4 address, digits and dots only, into *h (host order). */
@@ -418,7 +403,8 @@ ipv4_parse(const char *s, uint32_t *h)
 {
 	struct in_addr	a;
 
-	if (charset(s, DIGIT ".", 15) != 0 || inet_pton(AF_INET, s, &a) != 1)
+	if (charset(s, DIGIT ".", "x", 15) != NULL ||
+	    inet_pton(AF_INET, s, &a) != 1)
 		return (-1);
 	*h = ntohl(a.s_addr);
 	return (0);
@@ -431,19 +417,18 @@ unicast(uint32_t h)
 	return ((h >> 24) != 0 && (h >> 24) != 127 && (h >> 28) < 14);
 }
 
-/* An address a host on the network can be: gateway, name server. */
-static int
+/*
+ * An address a host on the network can be: gateway, name server.  The
+ * stick's words for one not an address.
+ */
+static const char *
 v_host(const char *s)
 {
 	uint32_t	h;
 
-	return (ipv4_parse(s, &h) == 0 && unicast(h) ? 0 : -1);
-}
-
-static const char *
-host_why(const char *s)
-{
-	return (v_host(s) == 0 ? NULL : "not a host's address");
+	if (ipv4_parse(s, &h) != 0)
+		return ("not an address. Type a.b.c.d");
+	return (unicast(h) ? NULL : "not a host's address");
 }
 
 /*
@@ -462,7 +447,7 @@ cidr_parse(const char *s, uint32_t *addr, uint32_t *mask)
 		return (-1);
 	*slash++ = '\0';
 	if (ipv4_parse(buf, addr) != 0 || !unicast(*addr) ||
-	    charset(slash, DIGIT, 2) != 0 || slash[0] == '0')
+	    charset(slash, DIGIT, "x", 2) != NULL || slash[0] == '0')
 		return (-1);
 	n = strtoul(slash, &ep, 10);
 	if (*ep != '\0' || n < 8 || n > 30)
@@ -473,58 +458,56 @@ cidr_parse(const char *s, uint32_t *addr, uint32_t *mask)
 	return (0);
 }
 
-static int
+static const char *
 v_cidr(const char *s)
 {
 	uint32_t	a, m;
 
-	return (cidr_parse(s, &a, &m));
+	return (cidr_parse(s, &a, &m) == 0 ? NULL : "not an address such as "
+	    "192.0.2.20/24");
 }
 
 /* dns: one to three name servers. */
-static int
+static const char *
 v_dns(const char *s)
 {
-	return (list_why(s, 3, host_why) == NULL ? 0 : -1);
+	return (list_why(s, 3, v_host));
 }
 
 /* A world's name: its images are named for it, so a short, plain word. */
 static const char *
-world_name_why(const char *s)
+v_world_name(const char *s)
 {
 	/* Nor the share's group's name, which a session's would shadow. */
 	if (strcmp(s, "host") == 0 || strcmp(s, SESSION_SHARE_GROUP) == 0)
 		return ("reserved");
-	return (name_why(s, LOWER, "must start with a lowercase letter",
-	    LOWER DIGIT "-", "lowercase letters, digits and - only", 16));
-}
-
-static int
-v_world_name(const char *s)
-{
-	return (world_name_why(s) == NULL ? 0 : -1);
+	if (s[0] != '\0' && strchr(LOWER, (unsigned char)s[0]) == NULL)
+		return ("must start with a lowercase letter");
+	return (charset(s, LOWER DIGIT "-", "lowercase letters, digits and - "
+	    "only", 16));
 }
 
 /* A world's kind. */
-static int
+static const char *
 v_kind(const char *s)
 {
 	return (strcmp(s, "ab") == 0 || strcmp(s, "rescue") == 0 ||
-	    strcmp(s, "decoy") == 0 ? 0 : -1);
+	    strcmp(s, "decoy") == 0 ? NULL : "not ab, rescue or decoy");
 }
 
 /* A world's usernames: one, or the A and B slots' two. */
-static int
+static const char *
 v_users(const char *s)
 {
-	return (list_why(s, 2, user_why) == NULL ? 0 : -1);
+	return (list_why(s, 2, v_user));
 }
 
 /* A world's isolation. */
-static int
+static const char *
 v_isolation(const char *s)
 {
-	return (strcmp(s, "container") == 0 || strcmp(s, "vm") == 0 ? 0 : -1);
+	return (strcmp(s, "container") == 0 || strcmp(s, "vm") == 0 ? NULL :
+	    "not container or vm");
 }
 
 /*
@@ -587,7 +570,7 @@ const char *const	answer_essentials[] = {
 };
 
 static const char *
-pkgset_why(const char *s)
+v_pkgset(const char *s)
 {
 	size_t	i;
 
@@ -600,16 +583,9 @@ pkgset_why(const char *s)
 
 /* Package sets: a comma list of set names, each once. */
 static const char *
-pkgsets_why(const char *s)
-{
-	return (list_why(s, sizeof(pkgsets) / sizeof(pkgsets[0]),
-	    pkgset_why));
-}
-
-static int
 v_pkgsets(const char *s)
 {
-	return (pkgsets_why(s) == NULL ? 0 : -1);
+	return (list_why(s, sizeof(pkgsets) / sizeof(pkgsets[0]), v_pkgset));
 }
 
 /*
@@ -693,6 +669,13 @@ answer_console(const char *keyboard)
 	return (NULL);
 }
 
+const char *
+answer_layout(size_t i)
+{
+	return (i < sizeof(kbd_langs) / sizeof(kbd_langs[0]) ? kbd_langs[i][0] :
+	    NULL);
+}
+
 const struct world_menu *
 world_menu(size_t i)
 {
@@ -709,22 +692,23 @@ on_menu(const char *const *m, const char *s)
 }
 
 /* A held GPU's ask, world_gpu's and world_session_gpu's. */
-static int
+static const char *
 v_gpu(const char *s)
 {
-	return (on_menu(answer_gpu_menu, s) ? 0 : -1);
+	return (on_menu(answer_gpu_menu, s) ? NULL :
+	    "not none, graphics or compute");
 }
 
 /* A session field: a word on a menu; on its kind's, world_shape. */
-static int
+static const char *
 v_menu(const char *s)
 {
 	size_t	i;
 
 	for (i = 0; i < NMENUS; i++)
 		if (on_menu(menus[i].v, s))
-			return (0);
-	return (-1);
+			return (NULL);
+	return ("on no menu");
 }
 
 /*
@@ -744,9 +728,17 @@ ws_parse(const char *s, const char **why)
 	    (n = list_split(buf, it, INSTALL_WS_MAX)) < 0)
 		return (0);
 	for (i = 0; i < n; i++, m |= b) {
+		/* Digits, or digits, '-' and digits: "3-" is none. */
+		if (it[i][0] < '0' || it[i][0] > '9')
+			return (0);
 		lo = strtoul(it[i], &ep, 10);
-		hi = *ep == '-' ? strtoul(ep + 1, &ep, 10) : lo;
-		if (charset(it[i], DIGIT "-", 5) != 0 || *ep != '\0')
+		hi = lo;
+		if (*ep == '-') {
+			if (ep[1] < '0' || ep[1] > '9')
+				return (0);
+			hi = strtoul(ep + 1, &ep, 10);
+		}
+		if (charset(it[i], DIGIT "-", "x", 5) != NULL || *ep != '\0')
 			return (0);
 		if (lo < 1 || hi > INSTALL_WS_MAX) {
 			(void)snprintf(why_buf, sizeof(why_buf), "workspaces "
@@ -775,19 +767,26 @@ answer_ws(const char *s)
 	return (ws_parse(s, &why));
 }
 
+const char *
+answer_ws_room(unsigned int ws, unsigned int used, const char *owner)
+{
+	if ((ws & used) != 0)
+		return ("taken");
+	if ((ws | used) == (1U << INSTALL_WS_MAX) - 1) {
+		(void)snprintf(why_buf, sizeof(why_buf), "leaves no workspace "
+		    "for %s", owner);
+		return (why_buf);
+	}
+	return (NULL);
+}
+
 static const char *
-ws_why(const char *s)
+v_ws(const char *s)
 {
 	const char	*why;
 
 	(void)ws_parse(s, &why);
 	return (why);
-}
-
-static int
-v_ws(const char *s)
-{
-	return (ws_why(s) == NULL ? 0 : -1);
 }
 
 const char *
@@ -813,24 +812,20 @@ answer_pkgset_packages(const char *name)
  * with a letter or digit; 32 of them fit list_why's buffer.
  */
 static const char *
-pkgname_why(const char *s)
+v_pkgname(const char *s)
 {
-	return (name_why(s, LOWER UPPER DIGIT, "must start with a letter or "
-	    "a digit", LOWER UPPER DIGIT "._+-", "letters, digits and . _ + - "
-	    "only", 63));
+	if (s[0] != '\0' && strchr(LOWER UPPER DIGIT, (unsigned char)s[0]) ==
+	    NULL)
+		return ("must start with a letter or a digit");
+	return (charset(s, LOWER UPPER DIGIT "._+-", "letters, digits and "
+	    ". _ + - only", 63));
 }
 
 /* A world's own packages: none (empty), or a comma list, each once. */
 static const char *
-apps_why(const char *s)
-{
-	return (s[0] == '\0' ? NULL : list_why(s, LIST_MAX, pkgname_why));
-}
-
-static int
 v_apps(const char *s)
 {
-	return (apps_why(s) == NULL ? 0 : -1);
+	return (s[0] == '\0' ? NULL : list_why(s, LIST_MAX, v_pkgname));
 }
 
 int
@@ -883,28 +878,28 @@ hexn(const char *s, size_t n)
 }
 
 /* A PCI address as sysfs names one, lowercase: dddd:bb:dd.f, f 0-7. */
-static int
+static const char *
 v_pciaddr(const char *s)
 {
 	return (strlen(s) == 12 && hexn(s, 4) && s[4] == ':' &&
 	    hexn(s + 5, 2) && s[7] == ':' && hexn(s + 8, 2) && s[10] == '.' &&
-	    s[11] >= '0' && s[11] <= '7' ? 0 : -1);
+	    s[11] >= '0' && s[11] <= '7' ? NULL : "not a PCI address");
 }
 
 /* nic_allow's: vendor:device:subvendor:subdevice, four hex each. */
-static int
+static const char *
 v_nicids(const char *s)
 {
 	return (strlen(s) == 19 && hexn(s, 4) && s[4] == ':' &&
 	    hexn(s + 5, 4) && s[9] == ':' && hexn(s + 10, 4) &&
-	    s[14] == ':' && hexn(s + 15, 4) ? 0 : -1);
+	    s[14] == ':' && hexn(s + 15, 4) ? NULL : "not vvvv:dddd:ssss:ssss");
 }
 
 /* rom_approve's: the ROM's sha256, 64 lowercase hex. */
-static int
+static const char *
 v_sha256(const char *s)
 {
-	return (strlen(s) == 64 && hexn(s, 64) ? 0 : -1);
+	return (strlen(s) == 64 && hexn(s, 64) ? NULL : "not sha256 (64 hex)");
 }
 
 /*
@@ -954,33 +949,6 @@ static const struct field fields[] = {
 };
 
 #define NFIELDS	(sizeof(fields) / sizeof(fields[0]))
-
-/* A refusal's words, where "invalid value" says too little. */
-static const struct {
-	const char	*name;
-	const char	*hint;
-} hints[] = {
-	{ "password_hash", "not $6$rounds=<n>$... with n at least "
-	    INSTALL_HASH_ROUNDS_S " (it is of disk's password too)" },
-	/* plan_gen's question: "Swap (auto/none/8G/4096M)". */
-	{ "swap", "not auto, none, or 1-6 digits and M or G, at least "
-	    INSTALL_SWAP_MIN_MIB_S "M" },
-	{ "backup_disk", "not " INSTALL_DISK_BYID "<name>" },
-	{ "keyboard", "unknown layout" },
-	{ "repo", "not a URL or a path from /" },
-	{ "serial_console", "not a serial port such as ttyS0,115200" },
-};
-
-static const char *
-field_hint(const char *name)
-{
-	size_t	i;
-
-	for (i = 0; i < sizeof(hints) / sizeof(hints[0]); i++)
-		if (strcmp(hints[i].name, name) == 0)
-			return (hints[i].hint);
-	return ("invalid value");
-}
 
 /*
  * The world keys: each takes the world's name as its selector, and fills
@@ -1059,36 +1027,18 @@ field_any(const char *name)
 	return (f);
 }
 
-/* The validators that say why they refuse, and how. */
-static const struct {
-	validate_fn	  v;
-	const char	*(*why)(const char *);
-} whys[] = {
-	{ v_user, user_why }, { v_hostname, hostname_why },
-	{ v_world_name, world_name_why }, { v_pkgsets, pkgsets_why },
-	{ v_apps, apps_why }, { v_ws, ws_why },
-};
-
-/* Why f refuses value: the one cause, or NULL when it takes it. */
-static const char *
-field_why(const struct field *f, const char *value)
-{
-	size_t	i;
-
-	for (i = 0; i < sizeof(whys) / sizeof(whys[0]); i++)
-		if (whys[i].v == f->validate)
-			return (whys[i].why(value));
-	return (f->validate(value) == 0 ? NULL : field_hint(f->name));
-}
-
 const char *
 answer_why(const char *key, const char *value)
 {
 	const struct field	*f;
 
+	if (strcmp(key, "nic_allow") == 0)
+		return (v_nicids(value));
+	if (strcmp(key, "rom_approve") == 0)
+		return (v_sha256(value));
 	if ((f = field_any(key)) == NULL)
 		return ("unknown key");
-	return (field_why(f, value));
+	return (f->validate(value));
 }
 
 static char **
@@ -1120,15 +1070,7 @@ named_get(void *v, size_t sz, size_t *n, size_t max, const char *name)
 int
 answer_valid(const char *key, const char *value)
 {
-	const struct field	*f;
-
-	if (strcmp(key, "nic_allow") == 0)
-		return (v_nicids(value) == 0);
-	if (strcmp(key, "rom_approve") == 0)
-		return (v_sha256(value) == 0);
-	if ((f = field_any(key)) == NULL)
-		return (0);
-	return (f->validate(value) == 0);
+	return (answer_why(key, value) == NULL);
 }
 
 /*
@@ -1174,17 +1116,17 @@ answer_dev(struct install_answer *ans, const char *name, const char *selector,
     const char *value, char **emsg)
 {
 	struct install_dev	*d;
+	const char		*why;
 	size_t			*n, i;
 	int			 nic = strcmp(name, "nic_allow") == 0, r;
 
 	d = nic ? ans->nic_allow : ans->rom_approve;
 	n = nic ? &ans->nnic_allow : &ans->nrom_approve;
-	if (selector == NULL || v_pciaddr(selector) != 0)
+	if (selector == NULL || v_pciaddr(selector) != NULL)
 		r = asprintf(emsg, "%s: needs PCI address, %s[dddd:bb:dd.f]",
 		    name, name);
-	else if ((nic ? v_nicids(value) : v_sha256(value)) != 0)
-		r = asprintf(emsg, "%s[%s]: %s", name, selector, nic ?
-		    "not vvvv:dddd:ssss:ssss" : "not sha256 (64 hex)");
+	else if ((why = answer_why(name, value)) != NULL)
+		r = asprintf(emsg, "%s[%s]: %s", name, selector, why);
 	else {
 		for (i = 0; i < *n && strcmp(d[i].addr, selector) != 0; i++)
 			;
@@ -1213,6 +1155,7 @@ answer_apply(const char *name, const char *selector, enum conf_asop op,
 {
 	struct install_answer	*ans = arg;
 	const struct field	*f;
+	const char		*why;
 	char			**slot;
 	void			*w;
 
@@ -1238,7 +1181,7 @@ answer_apply(const char *name, const char *selector, enum conf_asop op,
 		 * A world's key, a world session's or a byol session's: the
 		 * selector is its name (answer_known passed the key).
 		 */
-		if (selector == NULL || v_world_name(selector) != 0) {
+		if (selector == NULL || v_world_name(selector) != NULL) {
 			if (asprintf(emsg, "%s: needs name, "
 			    "%s[name]", name, name) == -1)
 				*emsg = NULL;
@@ -1278,10 +1221,10 @@ answer_apply(const char *name, const char *selector, enum conf_asop op,
 	}
 
 	/* The wall: an out-of-allowlist value never reaches a root command. */
-	if (f->validate(value) != 0) {
+	if ((why = f->validate(value)) != NULL) {
 		int	r;
 
-		r = asprintf(emsg, "%s: %s", name, field_why(f, value));
+		r = asprintf(emsg, "%s: %s", name, why);
 		if (r == -1)
 			*emsg = NULL;
 		return (-1);
@@ -1550,7 +1493,7 @@ gateway_ok(const char *address, const char *gateway)
 {
 	uint32_t	a, m, g;
 
-	return (cidr_parse(address, &a, &m) == 0 && v_host(gateway) == 0 &&
+	return (cidr_parse(address, &a, &m) == 0 && v_host(gateway) == NULL &&
 	    ipv4_parse(gateway, &g) == 0 && (a & m) == (g & m) && a != g &&
 	    (g & ~m) != 0 && (g & ~m) != ~m);
 }
@@ -1564,7 +1507,7 @@ answer_valid_gateway(const char *address, const char *gateway)
 int
 answer_valid_world_name(const char *s)
 {
-	return (v_world_name(s) == 0);
+	return (v_world_name(s) == NULL);
 }
 
 /*

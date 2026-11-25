@@ -432,7 +432,7 @@ grep -q "Network? (G)uest, (L)AN, (F)ull or (N)one \[g\]" "$W/dom0.out" &&
 # An A/B world's VM sessions: a world's name, host or a session's name asked
 # again, bad or taken workspaces, or the world's last, asked again, the
 # network a VM's.
-grep -q "Another session in ab? (name, empty when done) " "$W/dom0.out" &&
+grep -q "Another session in ab? (name, Enter when done) " "$W/dom0.out" &&
     grep -q "'ab': taken\.$" "$W/dom0.out" &&
     grep -q "'host': reserved\.$" "$W/dom0.out" &&
     grep -q "'vm1': taken\.$" "$W/dom0.out" &&
@@ -856,8 +856,8 @@ wizard "$W/sdxm.in" "$W/sdxm.out" "$W/sdxm.plan"
     { show "$W/sdxm.out"; fail "the media's disk with data is wrong"; }
 # A build box: the release beside the wizard, no mark.  Off the media: the
 # base asked, the tool's words, a dom0's keyboard asked, one the release
-# has: xx, which it has not, asked again.
-printf '%s\n' "" xx de sdx "" "" "" a b "" "" "" "" "" "" "" done \
+# has: the layouts listed, again for '?'; xx, which it has not, asked again.
+printf '%s\n' "" "?" xx de sdx "" "" "" a b "" "" "" "" "" "" "" done \
     > "$W/box.in"
 REL="$W/rel"
 MARK="$W/nomedia"
@@ -867,7 +867,11 @@ _head="swmtool plan: $W/box.plan"
 [ "$_rc" = 0 ] && [ "$(sed -n 1p "$W/box.out")" = "$_head" ] &&
     grep -q "^Install? (D)om0 or (B)yol \[d\] " "$W/box.out" &&
     grep -qx "base           = dom0" "$W/box.plan" &&
-    grep -q "'xx': unknown layout\.$" "$W/box.out" &&
+    grep -q "'xx' is not an answer\. Type a layout's name, or '?'\.$" \
+    "$W/box.out" &&
+    [ "$(grep -o "Keyboard layouts: us de$" "$W/box.out" | wc -l)" = 2 ] &&
+    grep -q "Keyboard layout? (name, or '?' for the list) \[us\] " \
+    "$W/box.out" &&
     grep -qx "keyboard       = de" "$W/box.plan" &&
     grep -qx "INSTALL: swmtool install $W/box.plan" "$W/box.out" &&
     ! grep -q "The install questions\|The plan is valid\|install media)" \

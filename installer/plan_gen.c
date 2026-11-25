@@ -310,32 +310,45 @@ menu_letter(char c)
 }
 
 /*
+ * May the letter at k of a choice's word, w[k], be its letter: a letter
+ * no choice holds yet (held), and, past the word's first, none of the
+ * choices' first letters, which each first letter keeps for its own.
+ */
+static int
+menu_free(const char *const *choices, int n, const char *held,
+    const char *w, size_t k)
+{
+	int	j, l;
+
+	if ((l = menu_letter(w[k])) == 0 || held[l - 'a'])
+		return (0);
+	for (j = 0; k > 0 && j < n; j++)
+		if (menu_letter(menu_word(choices[j])[0]) == l)
+			return (0);
+	return (1);
+}
+
+/*
  * Each choice's letter, its place in the word shown, into at: its first,
- * or, an earlier choice holding that, the first of its others no choice
- * holds or starts with, as the stick's W(i)-Fi.  0; -1 when a choice has
- * none, or past MENU_LETTERS: the words alone are shown.
+ * or, an earlier choice holding that, the first of its others free
+ * (menu_free), as the stick's W(i)-Fi.  0; -1 when a choice has none, or
+ * past MENU_LETTERS: the words alone are shown.
  */
 static int
 menu_letters(const char *const *choices, int n, size_t *at)
 {
 	const char	*w;
 	char		 held[MENU_LETTERS];
-	int		 i, j, l;
+	int		 i;
 
 	if (n > MENU_LETTERS)
 		return (-1);
 	memset(held, 0, sizeof(held));
 	for (i = 0; i < n; i++) {
 		w = menu_word(choices[i]);
-		for (at[i] = 0; w[at[i]] != '\0'; at[i]++) {
-			if ((l = menu_letter(w[at[i]])) == 0 || held[l - 'a'])
-				continue;
-			for (j = 0; at[i] > 0 && j < n; j++)
-				if (menu_letter(menu_word(choices[j])[0]) == l)
-					break;
-			if (at[i] == 0 || j == n)
-				break;
-		}
+		for (at[i] = 0; w[at[i]] != '\0' &&
+		    !menu_free(choices, n, held, w, at[i]); at[i]++)
+			;
 		if (w[at[i]] == '\0')
 			return (-1);
 		held[menu_letter(w[at[i]]) - 'a'] = 1;
@@ -353,39 +366,34 @@ static void
 menu_show(const char *prompt, const char *const *choices, int n,
     const size_t *at, char *p, size_t cap, char *typed, size_t tcap)
 {
-	const char	*w, *sep;
-	size_t		 off, toff = 0;
-	int		 i, r, u;
+	const char	*w;
+	size_t		 off = 0, toff = 0;
+	int		 i, u;
 
-	r = snprintf(p, cap, "%s %s", prompt, at != NULL ? "" : "(");
-	off = r < 0 ? 0 : (size_t)r < cap ? (size_t)r : cap - 1;
-	typed[0] = '\0';
+	p[0] = typed[0] = '\0';
+	(void)list_add(p, cap, &off, 0, 1, "", "%s %s", prompt, at != NULL ?
+	    "" : "(");
 	for (i = 0; i < n; i++) {
-		sep = i == 0 ? "" : i + 1 < n ? ", " : " or ";
 		w = at != NULL ? menu_word(choices[i]) : choices[i];
 		u = toupper((unsigned char)w[0]);
 		if (at == NULL)
-			r = snprintf(p + off, cap - off, "%s%s", sep, w);
+			(void)list_add(p, cap, &off, i, n, " or ", "%s", w);
 		else if (at[i] == 0)
-			r = snprintf(p + off, cap - off, "%s(%c)%s", sep, u,
+			(void)list_add(p, cap, &off, i, n, " or ", "(%c)%s", u,
 			    w + 1);
 		else
-			r = snprintf(p + off, cap - off, "%s%c%.*s(%c)%s", sep,
-			    u, (int)at[i] - 1, w + 1, w[at[i]], w + at[i] + 1);
-		if (r < 0 || (size_t)r >= cap - off)
-			break;
-		off += (size_t)r;
+			(void)list_add(p, cap, &off, i, n, " or ",
+			    "%c%.*s(%c)%s", u, (int)at[i] - 1, w + 1, w[at[i]],
+			    w + at[i] + 1);
 		if (at == NULL)
-			r = snprintf(typed + toff, tcap - toff, "%s%s", sep, w);
+			(void)list_add(typed, tcap, &toff, i, n, " or ", "%s",
+			    w);
 		else
-			r = snprintf(typed + toff, tcap - toff, "%s%c", sep,
+			(void)list_add(typed, tcap, &toff, i, n, " or ", "%c",
 			    menu_letter(w[at[i]]));
-		if (r < 0 || (size_t)r >= tcap - toff)
-			break;
-		toff += (size_t)r;
 	}
 	if (at == NULL)
-		(void)snprintf(p + off, cap - off, ")");
+		(void)list_add(p, cap, &off, 0, 1, "", ")");
 }
 
 /*
@@ -413,6 +421,7 @@ ask_menu(const char *prompt, const char *const *choices, const char *def,
 			d[0] = (char)menu_letter(menu_word(choices[i])[at[i]]);
 			d[1] = '\0';
 			def = d;
+			break;
 		}
 	for (;;) {
 		if ((ans = ask(p, def)) == NULL)
@@ -456,7 +465,7 @@ static char *
 ask_disk(const char *sysroot, const char *devroot)
 {
 	struct blockdev	 devs[INSTALL_DISKS_MAX];
-	int		 n, i, big = -1;
+	int		 n, i, big = -1, one = -1;
 	char		*path;
 
 	n = block_scan(sysroot, devroot, devs, sizeof(devs) / sizeof(devs[0]));
@@ -491,7 +500,12 @@ ask_disk(const char *sysroot, const char *devroot)
 		if (!devs[i].has_parts && !devs[i].removable &&
 		    (big < 0 || devs[i].size > devs[big].size))
 			big = i;
+		/* A disk that can be picked, for the hint: never the stick. */
+		if (one < 0 && !devs[i].media)
+			one = i;
 	}
+	if (one < 0)
+		errx(1, "no disk to install on but the install stick");
 	for (;;) {
 		char	*pick = ask("\nWhich disk to install on? "
 		    "(all its data is erased)",
@@ -501,10 +515,8 @@ ask_disk(const char *sysroot, const char *devroot)
 		if (pick == NULL)
 			wizard_end();
 		if (*pick == '\0') {		/* empty with no default */
-			for (i = 0; i + 1 < n && devs[i].media; i++)
-				;
 			say("Type the name of a disk, such as %s.",
-			    devs[i].name);
+			    devs[one].name);
 			free(pick);
 			continue;
 		}
@@ -861,18 +873,19 @@ static char *
 ask_sets(const char *def, const char *key)
 {
 	char		 p[ASK_PROMPT_MAX];
-	const char	*s;
-	size_t		 i, off;
-	int		 w;
+	size_t		 i, n, off = 0;
+	int		 r;
 
-	(void)snprintf(p, sizeof(p), "Package sets? (comma list of ");
-	for (i = 0, off = strlen(p); (s = answer_pkgset(i)) != NULL; i++) {
-		w = snprintf(p + off, sizeof(p) - off, "%s%s)", i > 0 ? ", " :
-		    "", s);
-		if (w < 0 || (size_t)w >= sizeof(p) - off)
-			errx(1, "package sets: past prompt");
-		off += (size_t)w - 1;	/* the ")" is the next one's */
-	}
+	for (n = 0; answer_pkgset(n) != NULL; n++)
+		;
+	p[0] = '\0';
+	r = list_add(p, sizeof(p), &off, 0, 1, "", "Package sets? (comma "
+	    "list of ");
+	for (i = 0; i < n; i++)
+		r |= list_add(p, sizeof(p), &off, i, n, ", ", "%s",
+		    answer_pkgset(i));
+	if ((r | list_add(p, sizeof(p), &off, 0, 1, "", ")")) != 0)
+		errx(1, "package sets: past prompt");
 	return (ask_valid(p, def, key, 0));
 }
 
@@ -901,7 +914,7 @@ ask_pkgs(const char *pdef, const char *fetch, const char *query,
 	if ((*apps = strdup("")) == NULL)
 		err(1, "strdup");
 	for (;;) {
-		if ((a = ask("Package to add? (empty when done)", NULL)) ==
+		if ((a = ask("Package to add? (Enter when done)", NULL)) ==
 		    NULL) {
 			free(*pk);
 			free(*apps);
@@ -1013,6 +1026,7 @@ ask_sessions(FILE *f, const char *world, int share, const char *pdef,
 {
 	const char *const	 isos[] = { "container", "vm", NULL };
 	const struct world_menu	*m, *vn = NULL, *cn = NULL;
+	const char		*why;
 	const char		*k = world != NULL ? "world_session" :
 				    "session";
 	char			*vs, *v = NULL, *sk = NULL, *cp = NULL;
@@ -1029,26 +1043,24 @@ ask_sessions(FILE *f, const char *world, int share, const char *pdef,
 	}
 	if (world != NULL)
 		(void)snprintf(q, sizeof(q), "Another session in %s? (name, "
-		    "empty when done)", world);
+		    "Enter when done)", world);
 	else
-		(void)snprintf(q, sizeof(q), "\nAnother session? (name, empty "
+		(void)snprintf(q, sizeof(q), "\nAnother session? (name, Enter "
 		    "when done)");
 	for (i = 0, used = 0; i < max; i++, free(v), v = NULL) {
 		if (ask_world_name(q, NULL, 1, &vs) != 0)
 			goto out;
 		if (vs == NULL)
 			break;
-		for (v = NULL; v == NULL || (answer_ws(v) & used) != 0 ||
-		    (answer_ws(v) | used) == (1U << INSTALL_WS_MAX) - 1;) {
-			if (v != NULL && (answer_ws(v) & used) != 0)
-				say("'%s': taken.", v);
-			else if (v != NULL)
-				say("'%s': leaves no workspace for %s.", v,
-				    world != NULL ? world : "host");
-			free(v);
+		for (;;) {
 			if ((v = ask_valid("Workspaces? (e.g. 3-5 or 4,6)",
 			    NULL, "session_ws", 0)) == NULL)
 				goto out;
+			if ((why = answer_ws_room(answer_ws(v), used,
+			    world != NULL ? world : "host")) == NULL)
+				break;
+			say("'%s': %s.", v, why);
+			free(v);
 		}
 		used |= answer_ws(v);
 		if ((sk = ask_choice("Isolation?", isos, world != NULL ? "vm" :
@@ -1468,9 +1480,10 @@ ask_backup(FILE *f, const char *sysroot, const char *devroot,
 	/* The disks offered as "sdb, sdc or none". */
 	for (i = 0, m = 0, off = 0, list[0] = '\0'; i < n; i++)
 		if (offer[i])
-			off += (size_t)snprintf(list + off, sizeof(list) - off,
-			    "%s%s", m++ > 0 ? ", " : "", devs[i].name);
-	(void)snprintf(list + off, sizeof(list) - off, " or none");
+			(void)list_add(list, sizeof(list), &off, (size_t)m++,
+			    (size_t)k + 1, " or ", "%s", devs[i].name);
+	(void)list_add(list, sizeof(list), &off, (size_t)k, (size_t)k + 1,
+	    " or ", "none");
 	(void)snprintf(p, sizeof(p), "\nBackup disk? (%s)", list);
 	for (;;) {
 		if ((s = ask(p, "none")) == NULL)
@@ -1573,7 +1586,7 @@ ask_advanced(FILE *f, int dom0, const char *fetch, int *advp)
 		/* byol's alone: a dom0 has no use for it. */
 		if (!dom0) {
 			s = wizard(ask_valid("Serial console? (e.g. "
-			    "ttyS0,115200, empty for none)", NULL,
+			    "ttyS0,115200, Enter for none)", NULL,
 			    "serial_console", 1));
 			if (s[0] != '\0')
 				fprintf(f, "serial_console = %s\n", s);
@@ -1637,6 +1650,57 @@ ask_advanced(FILE *f, int dom0, const char *fetch, int *advp)
 	if (s == NULL && (s = strdup(INSTALL_REPO_DEFAULT)) == NULL)
 		err(1, "strdup");
 	return (s);
+}
+
+/*
+ * Is kbd a layout the boot reads (answer_console) and, a dom0's, one the
+ * release rel compiled (its keymaps/)?  1 or 0.
+ */
+static int
+layout_ok(const char *kbd, int dom0, const char *rel)
+{
+	char	*kp;
+
+	if (answer_console(kbd) == NULL)
+		return (0);
+	if (!dom0)
+		return (1);
+	if (rel == NULL || (kp = appliance_keymap_path(rel, kbd)) == NULL)
+		return (0);
+	free(kp);
+	return (1);
+}
+
+/*
+ * The keyboard, asked as the stick asks it: the layouts it takes listed
+ * first, and again for '?'.  Caller frees.
+ */
+static char *
+ask_layout(int dom0, const char *rel)
+{
+	const char	*l;
+	char		*kbd;
+	size_t		 i;
+	int		 show = 1;
+
+	for (;;) {
+		if (show) {
+			printf("Keyboard layouts:");
+			for (i = 0; (l = answer_layout(i)) != NULL; i++)
+				if (layout_ok(l, dom0, rel))
+					printf(" %s", l);
+			printf("\n");
+		}
+		kbd = wizard(ask("Keyboard layout? (name, or '?' for the list)",
+		    "us"));
+		show = strcmp(kbd, "?") == 0;
+		if (!show && layout_ok(kbd, dom0, rel))
+			return (kbd);
+		if (!show)
+			say("'%s' is not an answer. Type a layout's name, or "
+			    "'?'.", kbd);
+		free(kbd);
+	}
 }
 
 /*
@@ -1801,23 +1865,12 @@ cmd_plan(int argc, char **argv)
 	free(kp);
 	kp = NULL;
 	if (given_kbd != NULL) {
-		if (answer_console(given_kbd) == NULL || (dom0 &&
-		    (kp = appliance_keymap_path(rel, given_kbd)) == NULL))
+		if (!layout_ok(given_kbd, dom0, rel))
 			errx(1, "-K %s: unknown layout", given_kbd);
 		if ((kbd = strdup(given_kbd)) == NULL)
 			err(1, "strdup");
 	} else
-		for (;;) {
-			kbd = wizard(ask_valid("Keyboard layout?", "us",
-			    "keyboard", 0));
-			if (answer_console(kbd) != NULL && (!dom0 ||
-			    (rel != NULL && (kp = appliance_keymap_path(rel,
-			    kbd)) != NULL)))
-				break;
-			say("'%s': unknown layout.", kbd);
-			free(kbd);
-		}
-	free(kp);
+		kbd = ask_layout(dom0, rel);
 	disk = ask_disk(sysroot, devroot);
 	host = wizard(ask_valid("System hostname?", "scrotwmos", "hostname",
 	    0));

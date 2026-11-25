@@ -183,14 +183,26 @@ test_worlds(void)
 	    "allow_hotplug refused (a dom0's)");
 	tally_check(refused_with("base = byol\n" D "user = u\n"
 	    "password_hash = $6$rounds=5000$salt$x\n",
-	    "password_hash: not $6$rounds=<n>$... with n at least "
-	    INSTALL_HASH_ROUNDS_S) &&
-	    refused_with(D W4 "swap = 1T\n", "swap: not auto, none, or 1-6 "
-	    "digits and M or G, at least 256M") &&
+	    "password_hash: fewer than " INSTALL_HASH_ROUNDS_S " rounds") &&
+	    refused_with(D W4 "swap = 1T\n", "swap: not auto, none or a size "
+	    "such as 8G") &&
+	    refused_with(D W4 "swap = 255M\n", "swap: less than 256M") &&
 	    refused_with(D W4 "serial_console = x\n",
-	    "serial_console: not a serial port such as ttyS0,115200"),
-	    "a refusal: password_hash's and swap's own words, else invalid "
-	    "value");
+	    "serial_console: not a serial port such as ttyS0,115200") &&
+	    refused_with(D W4 "world_users[w2] = a,root\n",
+	    "world_users: a system name") &&
+	    refused_with(D W4 "dns = 1.2.3\n", "dns: not an address. Type "
+	    "a.b.c.d") &&
+	    refused_with(D W4 "gateway = 127.0.0.1\n",
+	    "gateway: not a host's address") &&
+	    streq(answer_why("session_ws", "3-"), "not like 3-5 or 4,6") &&
+	    streq(answer_why("session_ws", "-3"), "not like 3-5 or 4,6") &&
+	    streq(answer_why("session_ws", "5-3"),
+	    "a range goes from low to high") &&
+	    answer_why("nic_allow", "8086:15f3:8086:0000") == NULL &&
+	    streq(answer_why("rom_approve", "x"), "not sha256 (64 hex)"),
+	    "a refusal: each validator's own one cause; answer_why the keys "
+	    "answer_valid takes");
 	tally_check(parse(D W4, &ans) == 0 && streq(ans.swap_fill, "yes"),
 	    "worlds: swap_fill defaults to yes");
 	answer_free(&ans);
@@ -260,7 +272,7 @@ test_worlds(void)
 	    !parses(D W4 "backup_disk = /dev/disk/by-id/a/b\n") &&
 	    !parses(D W4 "backup_disk = /dev/disk/by-id/a;b\n") &&
 	    refused_with(D W4 "backup_disk = /dev/sdb\n",
-	    "not /dev/disk/by-id/<name>"),
+	    "not a disk named by its serial"),
 	    "backup_disk: sdX, none, a path or a metachar refused");
 	tally_check(refused_with("keyboard = us\ndisk = "
 	    "/dev/disk/by-id/usb-WD_Elements_25A3:0\ntimezone = UTC\n" W4 BK,

@@ -1206,8 +1206,12 @@ appliance_ask_password(const char *user, const char *kbd)
 	int		 same;
 
 	for (;;) {
-		(void)snprintf(prompt, sizeof(prompt),
-		    "Password for %s? (will not echo)", user);
+		if (user == NULL)
+			(void)snprintf(prompt, sizeof(prompt),
+			    "New password? (will not echo)");
+		else
+			(void)snprintf(prompt, sizeof(prompt),
+			    "Password for %s? (will not echo)", user);
 		if ((p1 = ask_secret(prompt)) == NULL)
 			return (NULL);
 		if ((why = provision_pass_bad(p1, kbd)) != NULL) {
@@ -1217,8 +1221,12 @@ appliance_ask_password(const char *user, const char *kbd)
 			say("Password refused: %s.", why);
 			continue;
 		}
-		(void)snprintf(prompt, sizeof(prompt),
-		    "Password for %s? (again)", user);
+		if (user == NULL)
+			(void)snprintf(prompt, sizeof(prompt),
+			    "New password? (again)");
+		else
+			(void)snprintf(prompt, sizeof(prompt),
+			    "Password for %s? (again)", user);
 		if ((p2 = ask_secret(prompt)) == NULL) {
 			explicit_bzero(p1, strlen(p1));
 			free(p1);

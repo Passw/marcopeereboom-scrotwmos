@@ -1206,7 +1206,7 @@ tty_pass_until(void *arg)
 	size_t	 len;
 	int	 r;
 
-	r = upgrade_pass_until(ask_secret, "Password? (will not echo, empty to "
+	r = upgrade_pass_until(ask_secret, "Password? (will not echo, Enter to "
 	    "stop)", "Wrong password, try again.", pass_is, arg, &pass, &len);
 	if (r == 0 && strcmp(pass, arg) != 0)
 		r = 4;
@@ -10886,8 +10886,7 @@ layout(struct built *b)
 			const char		*swap, *want;
 		} bad[] = {
 			/* The answer's rule holds the floor. */
-			{ 64 * GIB, "255M", "swap: not auto, none, or 1-6 "
-			    "digits and M or G, at least 256M" },
+			{ 64 * GIB, "255M", "swap: less than 256M" },
 			{ 1 * GIB, "none", "no room for swmdata" },
 			{ ROOM - MIB, "none", "no room for swmdata" },
 			{ 64 * GIB, "63G", "no room for swmdata" },
@@ -12940,7 +12939,7 @@ update_boot(struct built *b)
 			rc = tty_passwords(&tl);
 			ok = rc == 0 &&
 			    count_of(tl.err, "Wrong password, try again.") == 2 &&
-			    count_of(tl.out, "Password? (will not echo, empty to "
+			    count_of(tl.out, "Password? (will not echo, Enter to "
 			    "stop) ") == 3;
 			if (!ok)
 				printf("\n    exit %d; stderr:\n%s\n", rc,

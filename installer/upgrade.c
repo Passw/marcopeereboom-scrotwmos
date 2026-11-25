@@ -1156,7 +1156,7 @@ creds(const char *flag, const char *file, int lo, int hi,
 		/* Slot B's username the fallback's: the last release's. */
 		(void)snprintf(prompt, sizeof(prompt), "%s? (will not echo%s)",
 		    s == 0 ? "Username" : "Fallback username", s < lo ? "" :
-		    ", empty for none");
+		    ", Enter for none");
 		if ((user[s] = ask_keep(ask_secret, prompt, &ulen[s])) == NULL)
 			return (CREDS_UNASKED);
 		if (s >= lo && user[s][0] == '\0')
@@ -2005,11 +2005,12 @@ byol_pass(const char *passfile, const char *root, int tpm, char **passp,
 			return (INSTALL_EXIT_UNWRITTEN);
 		}
 		r = tpm == PREBOOT_TPM_D ?
-		    upgrade_pass_until(ask_shown, "Recovery phrase? (empty to stop)",
+		    upgrade_pass_until(ask_shown,
+		    "Recovery phrase? (Enter to stop)",
 		    "Wrong phrase, try again.", byol_takes_phrase, (void *)root,
 		    passp, lenp) :
 		    upgrade_pass_until(ask_secret, "Password? (will not echo, "
-		    "empty to stop)", "Wrong password, try again.", byol_takes,
+		    "Enter to stop)", "Wrong password, try again.", byol_takes,
 		    (void *)root, passp, lenp);
 		if (r != 0)
 			return (r < 0 ? INSTALL_EXIT_UNWRITTEN : r);
@@ -2996,7 +2997,8 @@ passwd_usage(void)
 /*
  * The username, its password now and its new one: from file (two lines,
  * "username password", the one now then the new, one username), or asked
- * on the terminal, the new one twice.  Into user, old and new,
+ * on the terminal, the new one twice (appliance_ask_password, until the
+ * two agree).  Into user, old and new,
  * cred_keep's, their lengths in len[].  A new password the stub cannot
  * type is refused here, before the ESP is mounted; one under
  * INSTALL_PASSPHRASE_ADVISE is taken and said to be a bad idea.  No
@@ -3006,8 +3008,8 @@ static int
 passwd_creds(const char *file, char **user, char **old, char **new,
     size_t len[3])
 {
-	char	*buf, *cur, *u, *p, *u2, *again;
-	int	 same, got;
+	char	*buf, *cur, *u, *p, *u2;
+	int	 got;
 
 	if (file != NULL) {
 		if ((buf = appliance_passfile("--passwords", file)) == NULL)
@@ -3036,21 +3038,17 @@ passwd_creds(const char *file, char **user, char **old, char **new,
 			warnx("no --passwords file, and no terminal to ask on");
 			return (-1);
 		}
+		/* The new one twice, asked again until the two agree. */
 		if ((*user = ask_keep(ask_secret, "Username? (will not echo)",
 		    &len[0])) == NULL ||
 		    (*old = ask_keep(ask_secret,
 		    "Current password? (will not echo)", &len[1])) == NULL ||
-		    (*new = ask_keep(ask_secret,
-		    "New password? (will not echo)", &len[2])) == NULL ||
-		    (again = ask_secret("New password? (again)")) == NULL)
+		    (p = appliance_ask_password(NULL, NULL)) == NULL)
 			return (-1);
-		same = strcmp(again, *new) == 0;
-		explicit_bzero(again, strlen(again));
-		free(again);
-		if (!same) {
-			fprintf(stderr, "PASSWORDS DIFFER\n");
+		*new = cred_keep(p, &len[2]);
+		free(p);
+		if (*new == NULL)
 			return (-1);
-		}
 	}
 	if (newpass_bad(*new, NULL))
 		return (-1);
@@ -4284,11 +4282,12 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 	char				*nm = NULL, *iso = NULL, *ws = NULL;
 	char				*pk = NULL, *ap = NULL, *out, *l;
 	char				*gpu = NULL;
-	const char			*def;
+	const char			*def, *why;
 	const char *const		*menu;
 	char				*v[3] = { NULL, NULL, NULL };
 	char				*lab[UPGRADE_SLOTS + 1] = { NULL };
 	char				 probe[96], uid[16], lb[64];
+	char				 own[64];
 	unsigned int			 used = 0, mask, w;
 	size_t				 olen, j;
 	int				 x, t, u, n, vm, share, rc = -1;
@@ -4331,11 +4330,11 @@ sess_add(struct sess_in *in, int espfd, int sfd, const uint8_t *master,
 		    "session_ws", 0)) == NULL)
 			goto none;
 		mask = answer_ws(ws);
-		if ((mask & used) == 0 && (mask | used) !=
-		    (1U << INSTALL_WS_MAX) - 1)
+		if ((why = answer_ws_room(mask, used, conf_get(conf[UPGRADE_A],
+		    "session_default", NULL, "", "the world", own,
+		    sizeof(own)))) == NULL)
 			break;
-		say("'%s': %s.", ws, (mask & used) != 0 ? "taken" :
-		    "leaves no workspace for the world");
+		say("'%s': %s.", ws, why);
 		free(ws);
 	}
 	for (j = 0; (m = world_menu(j)) != NULL; j++) {
@@ -7808,11 +7807,7 @@ byol_session_bad(const char *conf, const char *name, unsigned int ws)
 			if (sscanf(l, "workspace_session[%u]", &w) == 1 &&
 			    w >= 1 && w <= INSTALL_WS_MAX)
 				used |= 1U << (w - 1);
-		if ((ws & used) != 0)
-			return ("taken");
-		if ((ws | used) == (1U << INSTALL_WS_MAX) - 1)
-			return ("leaves no workspace for host");
-		return (NULL);
+		return (answer_ws_room(ws, used, "host"));
 	}
 	(void)uid_top(conf, &n);
 	if (n >= INSTALL_BYOL_SESSIONS_MAX)

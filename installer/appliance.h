@@ -190,7 +190,8 @@ char	*appliance_keymap_path(const char *dir, const char *layout);
 
 /*
  * A password at the terminal, a dom0's world's or byol's: "Password for
- * <user>", then "Again, for <user>", until the two agree and the boot
+ * <user>?", then "Password for <user>? (again)" (user NULL: "New
+ * password?", its owner not shown), until the two agree and the boot
  * prompt can type it in layout kbd (provision_pass_bad).  NULL when the
  * terminal ends.  stdin unbuffered first, by the caller.  Caller wipes
  * and frees.

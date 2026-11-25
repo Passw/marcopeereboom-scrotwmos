@@ -410,12 +410,20 @@ const char	*answer_lang(const char *keyboard);
  * NULL: the test a new keys.wrap's layout passes.
  */
 const char	*answer_console(const char *keyboard);
+/* The i'th layout a keyboard question may take, NULL past the last. */
+const char	*answer_layout(size_t i);
 /* Is gateway another host on the subnet of address (a CIDR)? */
 int	answer_valid_gateway(const char *address, const char *gateway);
 /* Is s a world's name (the world keys' selector)? */
 int	answer_valid_world_name(const char *s);
 /* A workspace list, "3-5" or "4,6", none twice: bit n - 1 for n; 0: bad. */
 unsigned int	answer_ws(const char *s);
+/*
+ * Why workspaces ws cannot be a new session's beside used, owner's the
+ * rest: another has one (taken), or owner would keep none; NULL: they can.
+ */
+const char	*answer_ws_room(unsigned int ws, unsigned int used,
+	    const char *owner);
 /* The i'th package set name, or NULL past the last (the one list). */
 const char	*answer_pkgset(size_t i);
 /* A package set's packages, space-separated, or NULL for no such set. */
@@ -898,6 +906,14 @@ int	disk_usb(const char *sysroot, const char *path);
  * kind want, else the first.  The path (devroot/<part>) into dev.  0; -1
  * none found (nothing said); -2 refused or ended, said.
  */
+/*
+ * Item i of a list of n onto buf at *off, fmt's words after ", " or,
+ * before the last, last: "a, b or c" (last " or "), or a comma list
+ * (last ", ").  0; -1 when it does not fit: buf stays as it was, a string.
+ */
+int	list_add(char *buf, size_t cap, size_t *off, size_t i, size_t n,
+	    const char *last, const char *fmt, ...)
+	    __attribute__((format(printf, 7, 8)));
 int	esp_pick(const char *sysroot, const char *devroot, const char *disk,
 	    char *(*ask)(const char *, const char *), const char *label,
 	    FILE *out, const char *(*kind)(const char *, void *), void *arg,
