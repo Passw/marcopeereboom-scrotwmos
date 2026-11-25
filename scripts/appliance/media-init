@@ -99,7 +99,7 @@ say() {
 # <answer> <answers>: an answer no question takes said, with the ones
 # it takes.
 no_answer() {
-	show "No answer $1. Type $2."
+	show "'$1' is not an answer. Type $2."
 }
 
 # say, with the screen's line left open for what comes in (say_end).
@@ -218,23 +218,37 @@ addr_off() {
 	: > /etc/resolv.conf
 }
 
+# <what> <question>: an IPv4 address (a.b.c.d) asked, into _v; a wrong
+# one said, and this question alone asked again.  Exit $WIZARD at the
+# end of input.
+ask_ipv4() {
+	while :; do
+		tell "network: $1"
+		printf '\033[0;32m    %s ' "$2" > "$TTY"
+		read -r _v < "$TTY" || exit "$WIZARD"
+		ipv4 "$_v" && return 0
+		say "$1: $_v: a.b.c.d" "'$_v' is not an address. Type a.b.c.d."
+	done
+}
+
 # The address asked for, after wired or Wi-Fi: Enter, or dhcp, takes a
 # lease as before; an address with its prefix (a.b.c.d/n, n 8 to 30) asks
-# for the route and the name server, and is put on the link ($1) by hand.
-# STATIC is the link it went on, empty for DHCP; false on a wrong answer,
-# asked again.
+# for the route and the name server, each asked again alone on a wrong
+# answer, and is put on the link ($1) by hand.  STATIC is the link it
+# went on, empty for DHCP; false on a wrong address, or one the link
+# refuses: asked again.  Exit $WIZARD at the end of input.
 STATIC=
 ask_address() {
 	STATIC=
 	tell "network: address or dhcp"
 	printf '\033[0;32m    %s ' \
 	    "IPv4 address${1:+ for $1}? (a.b.c.d/n or dhcp) [dhcp]" > "$TTY"
-	read -r _a < "$TTY"
+	read -r _a < "$TTY" || exit "$WIZARD"
 	case $_a in
 	'' | dhcp) return 0 ;;
 	*/*) ;;
 	*) say "address: $_a: a.b.c.d/n, or dhcp" \
-	    "$_a: no /n. Type a.b.c.d/n, or dhcp."; return 1 ;;
+	    "'$_a' has no /n. Type a.b.c.d/n, or dhcp."; return 1 ;;
 	esac
 	_n=${_a#*/}
 	case $_n in
@@ -242,21 +256,16 @@ ask_address() {
 	esac
 	if ! ipv4 "${_a%/*}" || [ "$_n" -lt 8 ] || [ "$_n" -gt 30 ]; then
 		say "address: $_a: a.b.c.d/n, n 8 to 30, or dhcp" \
-		    "$_a: not an address. Type a.b.c.d/n (n 8 to 30), or dhcp."
+		    "'$_a' is not an address. Type a.b.c.d/n (n 8 to 30),\
+ or dhcp."
 		return 1
 	fi
 	[ -n "$1" ] || { say "NO LINK" \
 	    "No wired network card. Type dhcp, or plug one in."; return 1; }
-	tell "network: route"
-	printf '\033[0;32m    %s ' "Default IPv4 route? (a.b.c.d)" > "$TTY"
-	read -r _g < "$TTY"
-	ipv4 "$_g" || { say "route: $_g: a.b.c.d" \
-	    "$_g: not an address. Type a.b.c.d."; return 1; }
-	tell "network: dns"
-	printf '\033[0;32m    %s ' "DNS nameserver? (a.b.c.d)" > "$TTY"
-	read -r _d < "$TTY"
-	ipv4 "$_d" || { say "dns: $_d: a.b.c.d" \
-	    "$_d: not an address. Type a.b.c.d."; return 1; }
+	ask_ipv4 route "Default IPv4 route? (a.b.c.d)"
+	_g=$_v
+	ask_ipv4 dns "DNS nameserver? (a.b.c.d)"
+	_d=$_v
 	ip link set "$1" up &&
 	    ip addr add "$_a" dev "$1" &&
 	    ip route replace default via "$_g" dev "$1" ||
@@ -294,10 +303,14 @@ wifi_joined() {
 # network takes.  The echo is off on one open of the tty, held for the
 # read: a virtual console's settings go back to cooked at its last close
 # (line()), so a stty in its own open would be undone before the read.
-# Nothing of the network is logged but how many were seen and that one
-# was joined, or not.  The scan and the join are waited for, each
-# 0.2 s, no longer than 5 s and 20 s: the scan's results, flushed
-# before it, there; the supplicant COMPLETED.  0 joined, else 1.
+# A wrong number is said and the number asked again; '?' scans again;
+# Enter goes back to the network question.  A passphrase that does not
+# join is said and asked again for the same network; Enter there goes
+# back to the list.  Nothing of the network is logged but how many were
+# seen and that one was joined, or not.  The scan and the join are
+# waited for, each 0.2 s, no longer than 5 s and 20 s: the scan's
+# results, flushed before it, there; the supplicant COMPLETED.  0
+# joined, else 1; exit $WIZARD at the end of input.
 wifi_join() {
 	_if=$(wifi_if)
 	_c="wpa_cli -p /run/wpa -i $_if"
@@ -308,59 +321,85 @@ wifi_join() {
 	    wpa_supplicant -B -q -i "$_if" -c /run/wpa/base.conf \
 	    > /dev/null 2>&1 || { say "WI-FI: supplicant not started" \
 	    "Wi-Fi does not start. Pick wired, or none."; return 1; }
-	tell "Wi-Fi: scanning"
-	$_c bss_flush 0 > /dev/null 2>&1
-	$_c scan > /dev/null 2>&1
-	wait_until 25 wifi_scanned
-	$_c scan_results 2>/dev/null | sed 1d | cut -f5 | grep . |
-	    sort -u | head -20 > /run/wpa/seen
-	_n=$(wc -l < /run/wpa/seen | tr -d ' ')
-	tell "Wi-Fi: $_n networks"
-	if [ ! -s /run/wpa/seen ]; then
-		show "No Wi-Fi network found."
-		return 1
-	fi
-	show "Wi-Fi networks:"
-	nl -w6 -s'  ' /run/wpa/seen > "$TTY"
-	printf '\033[0;32m    %s ' "Wi-Fi network? (number)" > "$TTY"
-	read -r _n < "$TTY"
-	case $_n in
-	'' | *[!0-9]*) _ssid= ;;
-	*) _ssid=$(sed -n "${_n}p" /run/wpa/seen 2>/dev/null) ;;
-	esac
-	rm -f /run/wpa/seen
-	if [ -z "$_ssid" ]; then
-		show "No network ${_n:-picked}."
-		return 1
-	fi
-	printf '\033[0;32m    %s ' "Passphrase? (will not echo)" > "$TTY"
-	exec 4< "$TTY"
-	stty -echo <&4
-	read -r _p <&4
-	stty echo <&4
-	exec 4<&-
-	printf '\n' > "$TTY"
-	_id=$($_c add_network 2>/dev/null | tail -1)
-	{
-		# scan_results says an SSID escaped (printf_encode): P"" reads
-		# it back so, byte for byte.
-		printf 'set_network %s ssid P"%s"\n' "$_id" "$_ssid"
-		printf 'set_network %s key_mgmt WPA-PSK SAE\n' "$_id"
-		printf 'set_network %s psk "%s"\n' "$_id" "$_p"
-		printf 'set_network %s sae_password "%s"\n' "$_id" "$_p"
-		printf 'set_network %s ieee80211w 1\n' "$_id"
-		printf 'select_network %s\n' "$_id"
-	} | $_c > /dev/null 2>&1
-	_p=
-	unset _p
-	if wait_until 100 wifi_joined; then
-		tell "Wi-Fi: joined"
-		return 0
-	fi
-	$_c remove_network all > /dev/null 2>&1
-	tell "Wi-Fi: not joined"
-	show "Not joined: a wrong passphrase, or the network is out of reach."
-	return 1
+	_ssid=
+	_list=scan
+	while :; do
+		if [ "$_list" = scan ]; then
+			tell "Wi-Fi: scanning"
+			$_c bss_flush 0 > /dev/null 2>&1
+			$_c scan > /dev/null 2>&1
+			wait_until 25 wifi_scanned
+			$_c scan_results 2>/dev/null | sed 1d | cut -f5 |
+			    grep . | sort -u | head -20 > /run/wpa/seen
+			_cnt=$(wc -l < /run/wpa/seen | tr -d ' ')
+			tell "Wi-Fi: $_cnt networks"
+			if [ "$_cnt" = 0 ]; then
+				rm -f /run/wpa/seen
+				show "No Wi-Fi network found."
+				return 1
+			fi
+			_r="1 to $_cnt"
+			[ "$_cnt" != 1 ] || _r=1
+		fi
+		if [ -n "$_list" ]; then
+			show "Wi-Fi networks:"
+			nl -w6 -s'  ' /run/wpa/seen > "$TTY"
+			_list=
+		fi
+		if [ -z "$_ssid" ]; then
+			printf '\033[0;32m    %s ' "Wi-Fi network? ($_r,\
+ '?' to scan again, Enter to go back)" > "$TTY"
+			read -r _k < "$TTY" || exit "$WIZARD"
+			case $_k in
+			'')	rm -f /run/wpa/seen; return 1 ;;
+			'?')	_list=scan; continue ;;
+			*[!0-9]*) ;;
+			*)	_ssid=$(sed -n "${_k}p" /run/wpa/seen \
+				    2>/dev/null) ;;
+			esac
+			[ -n "$_ssid" ] || no_answer "$_k" "$_r, '?' or Enter"
+			continue
+		fi
+		printf '\033[0;32m    %s ' \
+		    "Passphrase? (will not echo, Enter for the list)" > "$TTY"
+		exec 4< "$TTY"
+		stty -echo <&4
+		_e=
+		read -r _p <&4 || _e=1
+		stty echo <&4
+		exec 4<&-
+		printf '\n' > "$TTY"
+		if [ -n "$_e" ] || [ -z "$_p" ]; then
+			_p=
+			unset _p
+			[ -z "$_e" ] || exit "$WIZARD"
+			_ssid=
+			_list=show
+			continue
+		fi
+		_id=$($_c add_network 2>/dev/null | tail -1)
+		{
+			# scan_results says an SSID escaped (printf_encode):
+			# P"" reads it back so, byte for byte.
+			printf 'set_network %s ssid P"%s"\n' "$_id" "$_ssid"
+			printf 'set_network %s key_mgmt WPA-PSK SAE\n' "$_id"
+			printf 'set_network %s psk "%s"\n' "$_id" "$_p"
+			printf 'set_network %s sae_password "%s"\n' "$_id" "$_p"
+			printf 'set_network %s ieee80211w 1\n' "$_id"
+			printf 'select_network %s\n' "$_id"
+		} | $_c > /dev/null 2>&1
+		_p=
+		unset _p
+		if wait_until 100 wifi_joined; then
+			rm -f /run/wpa/seen
+			tell "Wi-Fi: joined"
+			return 0
+		fi
+		$_c remove_network all > /dev/null 2>&1
+		tell "Wi-Fi: not joined"
+		show "Not joined: a wrong passphrase, or the network is out of\
+ reach."
+	done
 }
 
 # The wired links up, no address on them (IPv6 is off): at boot, so a
@@ -526,14 +565,15 @@ ask_keyboard() {
 		[ -z "$_list" ] || show_wrapped "Keyboard layouts:" \
 		    "$(echo "${_l:-none}" | tr '/' ' ')"
 		_list=
-		printf '\033[0;32m    %s ' "Keyboard layout? [us]" > "$TTY"
+		printf '\033[0;32m    %s ' \
+		    "Keyboard layout? (name, or '?' for the list) [us]" > "$TTY"
 		read -r _k < "$TTY" || exit "$WIZARD"
 		case $_k in
 		'')	_k=us ;;
 		'?')	_list=1; continue ;;
 		esac
 		console_keyboard "$_k" ||
-		    { show "No layout $_k. ('?' for the list)"; continue; }
+		    { no_answer "$_k" "a layout's name, or '?'"; continue; }
 		echo "$_k" > /run/keyboard
 		exit 0
 	done
@@ -563,19 +603,24 @@ ask_task() {
 
 # The step "erase", <disk>: its erase asked, the disk named by its
 # model and size, and taken only when its name is typed (sda or
-# /dev/sda); Enter, or anything else, is no.  Exit 0 to erase it,
-# $NOTCONFIRMED not, $WIZARD at the end of input.
+# /dev/sda); Enter, or no, is no; any other answer said, and asked
+# again.  Exit 0 to erase it, $NOTCONFIRMED not, $WIZARD at the end of
+# input.
 erase_ask() {
 	_n=${1#/dev/}
 	_m=$(cat "/sys/block/$_n/device/model" 2>/dev/null)
 	_s=$(cat "/sys/block/$_n/size" 2>/dev/null || echo 0)
-	printf '\nErase all of %s (%s, %s GiB)? (type %s to erase) [no] ' \
-	    "$_n" "${_m:-no model}" "$(( _s / 2097152 ))" "$_n"
-	read -r _a || exit "$WIZARD"
-	case $_a in
-	"$_n" | "$1") exit 0 ;;
-	esac
-	exit "$NOTCONFIRMED"
+	while :; do
+		printf '\nErase all of %s (%s, %s GiB)? %s [no] ' "$_n" \
+		    "${_m:-no model}" "$(( _s / 2097152 ))" \
+		    "(type $_n to erase)"
+		read -r _a || exit "$WIZARD"
+		case $_a in
+		"$_n" | "$1") exit 0 ;;
+		'' | no) exit "$NOTCONFIRMED" ;;
+		esac
+		no_answer "$_a" "$_n to erase, or no"
+	done
 }
 
 # <step>: this script again as the step (keyboard, task, net), a session
@@ -1126,24 +1171,26 @@ while :; do
 		[ "$_rc" != 0 ] || { step task; _rc=$?; }
 		[ "$_rc" != 0 ] || TASK=$(cat /run/task)
 	fi
-	if [ "$_rc" = 0 ] && [ "$NET" != up ]; then
+	# An install needs the network: none said, and the network alone
+	# asked again.
+	while [ "$_rc" = 0 ] && [ "$NET" != up ]; do
 		step net
 		_rc=$?
 		case $_rc in
 		0)	NET=up ;;
-		"$NONET") NET=none; _rc=0 ;;
+		"$NONET")
+			NET=none
+			_rc=0
+			[ "$TASK" != update ] || break
+			say "NO NETWORK: MIRROR NEEDED" "An install needs\
+ the network: pick wired or Wi-Fi." ;;
 		esac
-	fi
+	done
 	if [ "$_rc" = 0 ] && [ "$TASK" = update ]; then
 		# swmtool update asks the box's passwords in its layout.
 		update_now
 		chvt 1 2>/dev/null
 		banner short
-		continue
-	fi
-	if [ "$_rc" = 0 ] && [ "$NET" != up ]; then
-		say "NO NETWORK: MIRROR NEEDED" \
-		    "An install needs the network: pick wired or Wi-Fi."
 		continue
 	fi
 	if [ "$_rc" = 0 ]; then

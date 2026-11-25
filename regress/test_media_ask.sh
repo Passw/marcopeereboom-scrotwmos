@@ -25,8 +25,11 @@
 #             Enter update.
 #   network   w, i and n, and the words: wired's address, Wi-Fi joined
 #             first, none; i with no radio said and asked again.
-#   erase     the disk erased only by its name (sda, /dev/sda): y, yes,
-#             Enter and another name are no; the end of input stops.
+#   address   a typed address: a wrong route or name server said and
+#             asked again alone; no /n, the address asked again.
+#   erase     the disk erased only by its name (sda, /dev/sda); Enter and
+#             no are no; y, yes and another name said and asked again;
+#             the end of input stops.
 #   keyboard  the layouts said once; a wrong one said, '?' the list again.
 #   shell     the shell asked for says no "Stopped"; a stop does.
 #   console   the serial lines (tell) to /dev/console only when the kernel
@@ -40,7 +43,7 @@ set -u
 MEDIA_INIT="$(cd "$(dirname "$0")" && pwd)/../scripts/appliance/media-init"
 
 . "$(dirname "$0")/tally.sh"
-PLAN=38
+PLAN=44
 
 [ -r "$MEDIA_INIT" ] || skip "no media-init"
 
@@ -62,8 +65,11 @@ cat > "$W/h.sh" <<'EOF'
 eval "$(sed -n '/^show() {/,/^}/p; /^no_answer() {/,/^}/p;
     /^show_wrapped() {/,/^}/p;
     /^ask_task() {/,/^}/p; /^net_ask() {/,/^}/p; /^erase_ask() {/,/^}/p;
-    /^ask_keyboard() {/,/^}/p; /^stopped() {/,/^}/p' "$MEDIA_INIT" |
-    sed "s|/run/|$RUN/|g; s|/sys/block|$BLOCK|g;
+    /^ask_keyboard() {/,/^}/p; /^stopped() {/,/^}/p;
+    /^ipv4() {/,/^}/p; /^ask_ipv4() {/,/^}/p; /^ask_address() {/,/^}/p' \
+    "$MEDIA_INIT" |
+    sed "s|/run/|$RUN/|g; s|/etc/resolv.conf|$RUN/resolv.conf|g;
+    s|/sys/block|$BLOCK|g;
     s|/opt/scrotwmos/release/keymaps|$KEYMAPS|g;
     s|<> \"\$TTY\"|<> \"\$OUT\"|g; s|< \"\$TTY\"|<\&5|g;
     s|> \"\$TTY\"|>> \"\$OUT\"|g")"
@@ -79,20 +85,23 @@ wifi_dev() { :; }
 wired_if() { echo eth0; }
 wifi_if() { [ -z "$RADIO" ] || echo wlan0; }
 wifi_join() { echo "joined" >> "$OUT"; }
-ask_address() { echo "address on $1" >> "$OUT"; }
+[ -n "$ADDR" ] || ask_address() { echo "address on $1" >> "$OUT"; }
+ip() { echo "ip $*" >> "$OUT"; }
 net_try() { echo "tried" >> "$OUT"; }
 console_keyboard() { [ -f "$KEYMAPS/$1.xkb" ]; }
 EOF
 
-# ask <answers> <function> [radio]: the function run, its answers typed;
-# its exit in RC, its screen in $W/out.
+# ask <answers> <function> [radio] [address]: the function run, its
+# answers typed (address: the real ask_address); its exit in RC, its
+# screen in $W/out.
 ask() {
 	printf '%b' "$1" > "$W/in"
 	: > "$W/out"
 	rm -f "$W/run/"*
 	MEDIA_INIT=$MEDIA_INIT RUN=$W/run BLOCK=$W/block KEYMAPS=$W/keymaps \
-	    OUT=$W/out RADIO=${3:-} sh -c '. "$1"; exec 5< "$2"; '"$2" \
-	    sh "$W/h.sh" "$W/in" > /dev/null 2>&1
+	    OUT=$W/out RADIO=${3:-} ADDR=${4:-} \
+	    sh -c '. "$1"; exec 5< "$2"; '"$2" sh "$W/h.sh" "$W/in" \
+	    > /dev/null 2>&1
 	RC=$?
 }
 
@@ -110,7 +119,7 @@ task '\n' update "Enter is update"
 task 'dom0\n' dom0 "the word dom0"
 task 'byol\n' byol "the word byol"
 task 'x\nbzol\nb\n' byol "another answer asked again"
-grep -q 'No answer bzol. Type u, d, b or s.' "$W/out" &&
+grep -q "'bzol' is not an answer. Type u, d, b or s." "$W/out" &&
     pass "task: another answer said, with the letters" ||
     fail "task: $(cat "$W/out")"
 ask 's\n' ask_task
@@ -145,17 +154,42 @@ ask 'i\n' net_ask
     [ "$(grep -c 'tell: network: wired/none' "$W/out")" = 2 ] &&
     pass "network: i with no radio asked again" ||
     fail "network: i, no radio (exit $RC)"
-grep -q 'No answer i. Type w or n.' "$W/out" &&
+grep -q "'i' is not an answer. Type w or n." "$W/out" &&
     pass "network: i with no radio said, with the letters" ||
     fail "network: $(cat "$W/out")"
 ask 'f\n' net_ask radio
-grep -q 'No answer f. Type w, i or n.' "$W/out" &&
+grep -q "'f' is not an answer. Type w, i or n." "$W/out" &&
     pass "network: another answer said, with the letters" ||
     fail "network: $(cat "$W/out")"
 ask 'n\n' net_ask radio
 grep -q '(W)ired, W(i)-Fi or (N)o network? \[w\] ' "$W/out" &&
     pass "network: Wi-Fi in the menu with a radio" ||
     fail "network: $(cat "$W/out")"
+
+# The address typed in: a wrong route or name server said, and that
+# question alone asked again; the address kept.
+ask '10.0.2.15/24\n10.0.2\n10.0.2.2\nx\n10.0.2.3\n' 'ask_address eth0' '' real
+[ "$RC" = 0 ] &&
+    [ "$(grep -c 'tell: network: address or dhcp' "$W/out")" = 1 ] &&
+    [ "$(grep -c 'tell: network: route' "$W/out")" = 2 ] &&
+    [ "$(grep -c 'tell: network: dns' "$W/out")" = 2 ] &&
+    grep -q "ip addr add 10.0.2.15/24 dev eth0" "$W/out" &&
+    grep -q "ip route replace default via 10.0.2.2 dev eth0" "$W/out" &&
+    grep -qx "nameserver 10.0.2.3" "$W/run/resolv.conf" &&
+    pass "address: a wrong route, a wrong dns: each alone asked again" ||
+    fail "address: $(cat "$W/out")"
+grep -q "'10.0.2' is not an address. Type a.b.c.d." "$W/out" &&
+    grep -q "'x' is not an address. Type a.b.c.d." "$W/out" &&
+    pass "address: a wrong route or dns said" || fail "address: $(cat "$W/out")"
+ask '10.0.2.15\n' 'ask_address eth0' '' real
+[ "$RC" = 1 ] && grep -q "'10.0.2.15' has no /n. Type a.b.c.d/n, or dhcp." \
+    "$W/out" && ! grep -q 'tell: network: route' "$W/out" &&
+    pass "address: one with no /n said, the address asked again" ||
+    fail "address: $(cat "$W/out")"
+ask '10.0.2.15/24\n' 'ask_address eth0' '' real
+[ "$RC" = 11 ] && ! grep -q "^ip " "$W/out" &&
+    pass "address: the end of input at the route stops the wizard" ||
+    fail "address: the end of input (exit $RC)"
 
 # erase <answers> <want exit> <what>
 erase() {
@@ -170,10 +204,15 @@ erase() {
 }
 erase 'sda\n' 0 "its name erases it"
 erase '/dev/sda\n' 0 "its path erases it"
-erase 'y\n' 10 "y is refused"
-erase 'yes\n' 10 "yes is refused"
 erase '\n' 10 "Enter is no"
-erase 'sdb\n' 10 "another name is no"
+erase 'no\n' 10 "no is no"
+erase 'y\n' 11 "y is no answer: asked again, not no"
+erase 'yes\nno\n' 10 "yes asked again, then no"
+[ "$(grep -c '^Erase all of sda' "$W/out")" = 2 ] &&
+    grep -q "'yes' is not an answer. Type sda to erase, or no." "$W/out" &&
+    pass "erase: another answer said, with the answers, and asked again" ||
+    fail "erase: $(cat "$W/out")"
+erase 'sdb\nsda\n' 0 "another name asked again, then its name erases it"
 erase '' 11 "the end of input stops the wizard"
 grep -q '^Erase all of sda (QEMU HARDDISK, 16 GiB)? (type sda to erase) \[no\] ' \
     "$W/out" && pass "erase: asked by its name, model and size" ||
@@ -182,7 +221,9 @@ grep -q '^Erase all of sda (QEMU HARDDISK, 16 GiB)? (type sda to erase) \[no\] '
 ask 'xx\n?\nde\n' ask_keyboard
 [ "$RC" = 0 ] && [ "$(cat "$W/run/keyboard" 2>/dev/null)" = de ] &&
     [ "$(grep -c 'Keyboard layouts: de fr us' "$W/out")" = 2 ] &&
-    grep -q "No layout xx. ('?' for the list)" "$W/out" &&
+    grep -q "'xx' is not an answer. Type a layout's name, or '?'." \
+    "$W/out" &&
+    grep -q "Keyboard layout? (name, or '?' for the list) \[us\] " "$W/out" &&
     pass "keyboard: the list once, '?' again; a wrong one said" ||
     fail "keyboard: $(cat "$W/out")"
 

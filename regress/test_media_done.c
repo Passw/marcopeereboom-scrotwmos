@@ -397,7 +397,7 @@ main(int argc, char **argv)
 	}
 	rc = run_done(done_script, "", bogus, out, sizeof(out), &asked, &sane);
 	tally_check(rc == 0 && strcmp(out, "reboot") == 0 && strstr(last,
-	    "No answer bogus. Type s, h or r.") != NULL,
+	    "'bogus' is not an answer. Type s, h or r.") != NULL,
 	    "another answer said, with the answers taken");
 
 	/* update_now(): this binary as swmtool, /run/ a directory. */
