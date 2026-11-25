@@ -820,6 +820,9 @@ rc=\$?
 set -- \$phrase
 echo "DPW phrase=\$* rc=\$rc"
 rm -f /etc/runit/runsvdir/default/$1
+# On the disk before the end: the boot is stopped at DPW end, and a
+# service still laid runs again in each boot after, beside the next.
+sync
 echo "DPW end"
 exec sv down $1
 CHECK
