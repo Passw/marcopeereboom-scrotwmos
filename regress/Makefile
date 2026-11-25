@@ -2679,6 +2679,19 @@ check-vm-image-openbsd-live: $(BUILDDIR)/installer/swmtool
 	@sh test_vm_image_openbsd_live.sh $(BUILDDIR)/installer/swmtool
 .PHONY: check-vm-image-openbsd-live
 
+# Each package set against the mirror, as the install resolves it: the
+# network, nothing installed; CI's, in no suite.
+$(B)/pkgsets: pkgsets.c ../installer/answer.c ../lib/libswm/conflex.c \
+    ../lib/libcompat/fparseln.c ../lib/libsession/points_hour.c \
+    ../lib/libkeys/keys_layout.c \
+    ../installer/install.h \
+    ../lib/libswm/conflex.h ../lib/libcompat/fparseln.h $(MKDEPS) | $(B)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) -o $@ $(filter %.c,$^) $(LDLIBS)
+check-pkgsets-live: test_pkgsets_live.sh tally.sh $(B)/pkgsets \
+    $(BUILDDIR)/installer/swmtool
+	@sh test_pkgsets_live.sh $(BUILDDIR)/installer/swmtool $(B)/pkgsets
+.PHONY: check-pkgsets-live
+
 # vmfull0 with real guests, a void, a fedora-45 and an openbsd-8.0 VM
 # on it and a void one on lan0 too, in namespaces of its own: opt-in,
 # SWM_VM_IMAGE_LIVE=1, root (the network for its builds, KVM;

@@ -741,7 +741,8 @@ static void	repo_done(void);
  * The package sets and other packages of a world or a session, pdef the
  * sets' default.  The other packages one a line until an empty one, each
  * asked again until the list takes it (world_apps: a name, once, 32 at
- * most) and the repo has it (repo_has): never at the end.  Caller frees.
+ * most) and the repo has it (repo_has): never at the end.  A set's name
+ * is that set, added to the sets once (world_packages).  Caller frees.
  * 0; -1 when a question gave nothing (Ctrl-C, Ctrl-D), both NULL.
  */
 static int
@@ -767,10 +768,21 @@ ask_pkgs(const char *pdef, const char *fetch, const char *query,
 			free(a);
 			return (0);
 		}
-		if (asprintf(&next, "%s%s%s", *apps, (*apps)[0] != '\0' ?
-		    "," : "", a) < 0)
+		/* A set's name is that set: one more of the sets. */
+		if (answer_pkgset_packages(a) != NULL) {
+			if (asprintf(&next, "%s,%s", *pk, a) < 0)
+				err(1, "asprintf");
+			if (!answer_valid("world_packages", next))
+				say("'%s': a set given", a);
+			else {
+				free(*pk);
+				*pk = next;
+				next = NULL;
+			}
+		} else if (asprintf(&next, "%s%s%s", *apps, (*apps)[0] !=
+		    '\0' ? "," : "", a) < 0)
 			err(1, "asprintf");
-		if (strchr(a, ',') != NULL || !answer_valid("world_apps",
+		else if (strchr(a, ',') != NULL || !answer_valid("world_apps",
 		    next))
 			say("'%s': given, past 32, or not letters, digits, "
 			    "._+-", a);
@@ -1159,6 +1171,21 @@ tmp_path(char *tmp, size_t cap, const char *name)
 #define RH_TEMPLATE	"swmrepo.XXXXXX"
 static char	 rh_dir[PATH_MAX], *rh_repo;
 
+/* The nonfree index fetched into dir, and its directory, removed. */
+static void
+repo_nonfree_done(const char *dir)
+{
+	char		out[PATH_MAX + 96];
+	struct utsname	u;
+
+	if (uname(&u) == 0 && (size_t)snprintf(out, sizeof(out),
+	    "%s/nonfree/%s-repodata", dir, u.machine) < sizeof(out))
+		(void)unlink(out);
+	if ((size_t)snprintf(out, sizeof(out), "%s/nonfree", dir) <
+	    sizeof(out))
+		(void)rmdir(out);
+}
+
 static void
 repo_done(void)
 {
@@ -1170,6 +1197,7 @@ repo_done(void)
 	if (uname(&u) == 0 && (size_t)snprintf(out, sizeof(out),
 	    "%s/%s-repodata", rh_dir, u.machine) < sizeof(out))
 		(void)unlink(out);
+	repo_nonfree_done(rh_dir);
 	(void)rmdir(rh_dir);
 	free(rh_repo);
 	rh_repo = NULL;
@@ -1180,9 +1208,10 @@ repo_done(void)
  * reads it?  A path is looked at; a URL is fetched by fetch (xbps-fetch,
  * or a test's stand-in) into a directory of our own, once a run
  * (repo_done).  And each of pkgs (a comma list, cut up; NULL: none),
- * asked of query (xbps-query, or a stand-in) rooted there: no repo of
- * this host's is asked.  arch is the index's name, *bad the package not
- * there, for the caller to say.
+ * asked of query (xbps-query, or a stand-in) rooted there, then of its
+ * nonfree, as the install takes from both: no repo of this host's is
+ * asked.  arch is the index's name, *bad the package not there, for the
+ * caller to say.
  */
 static int
 repo_has(const char *fetch, const char *query, const char *repo, char *arch,
@@ -1192,9 +1221,13 @@ repo_has(const char *fetch, const char *query, const char *repo, char *arch,
 	struct stat	 sb;
 	char		 dir[PATH_MAX], out[PATH_MAX + 64];
 	char		 url[PATH_MAX], at[PATH_MAX + 32];
+	char		 nfdir[PATH_MAX + 16], nfout[PATH_MAX + 96];
+	char		 nfurl[PATH_MAX + 96], nfat[PATH_MAX + 32];
 	const char	*fv[] = { fetch, "-o", out, url, NULL };
+	const char	*nfv[] = { fetch, "-o", nfout, nfurl, NULL };
 	const char	*qv[] = { query, "-r", dir, at, "-R", NULL, NULL };
-	int		 ok, fetched = 0;
+	const char	*nqv[] = { query, "-r", dir, nfat, "-R", NULL, NULL };
+	int		 ok, nf, fetched = 0;
 
 	*bad = NULL;
 	if (uname(&u) != 0 || (size_t)snprintf(arch, alen, "%s-repodata",
@@ -1227,10 +1260,24 @@ repo_has(const char *fetch, const char *query, const char *repo, char *arch,
 		(void)snprintf(rh_dir, sizeof(rh_dir), "%s", dir);
 		fetched = 1;
 	}
-	while (ok && (qv[5] = *bad = strsep(&pkgs, ",")) != NULL)
-		ok = quiet(qv);
+	/*
+	 * Its nonfree, which the install takes from too (fill.c): the
+	 * path's own, or fetched beside the index once.  None is no fault:
+	 * a name only there is not found.
+	 */
+	(void)snprintf(nfdir, sizeof(nfdir), "%s/nonfree", repo[0] == '/' ?
+	    repo : dir);
+	(void)snprintf(nfout, sizeof(nfout), "%s/%s", nfdir, arch);
+	(void)snprintf(nfat, sizeof(nfat), "--repository=%s", nfdir);
+	(void)snprintf(nfurl, sizeof(nfurl), "%s/nonfree/%s", repo, arch);
+	if (ok && repo[0] != '/' && mkdir(nfdir, 0700) == 0 && !quiet(nfv))
+		(void)unlink(nfout);
+	nf = stat(nfout, &sb) == 0 && S_ISREG(sb.st_mode);
+	while (ok && (qv[5] = nqv[5] = *bad = strsep(&pkgs, ",")) != NULL)
+		ok = quiet(qv) || (nf && quiet(nqv));
 	if (!fetched) {
 		(void)unlink(out);
+		repo_nonfree_done(dir);
 		(void)rmdir(dir);
 	}
 	return (ok);

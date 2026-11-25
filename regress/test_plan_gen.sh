@@ -71,7 +71,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=77
+PLAN=79
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -108,6 +108,7 @@ printf '%s\n' '#!/bin/sh' \
     'echo repodata > "$2"' > "$W/fetch"
 chmod +x "$W/fetch"
 printf '%s\n' "https://repo-fastly.voidlinux.org/current/$_arch" \
+    "https://repo-fastly.voidlinux.org/current/nonfree/$_arch" \
     "http://mirror.test/current/$_arch" > "$W/fetch.ok"
 # xbps-query's stand-in: -r <dir> --repository=<repo> -R <name>; the
 # repo's index must be there (fetched, or the path's own) and <name> in
@@ -115,9 +116,11 @@ printf '%s\n' "https://repo-fastly.voidlinux.org/current/$_arch" \
 printf '%s\n' '#!/bin/sh' \
     "[ \"\$1\" = -r ] && [ \"\$4\" = -R ] &&" \
     "    [ -f \"\${3#--repository=}/$_arch\" ] &&" \
-    "    grep -qxF \"\$5\" '$W/query.ok'" > "$W/query"
+    "    case \$3 in */nonfree) grep -qxF \"\$5\" '$W/query-nf.ok' ;;" \
+    "    *) grep -qxF \"\$5\" '$W/query.ok' ;; esac" > "$W/query"
 chmod +x "$W/query"
 printf '%s\n' htop mpv > "$W/query.ok"
+echo nvidia-libs > "$W/query-nf.ok"
 # The cards' names, pci.ids as hwids lays it: Intel's 15f3 named;
 # Realtek's 8168 not there, its ids shown.
 printf '%s\n' '# pci.ids' '10ec  Realtek Semiconductor Co., Ltd.' \
@@ -164,7 +167,8 @@ printf '%s\n' \
     "" "" \
     "" \
     "" root marco marco marcob "" host none 16384 "shell,emacs" \
-    "shell,firefox,c-development" "htop mpv" nosuch htop mpv htop "" y yes \
+    "shell,firefox,c-development" "htop mpv" nosuch htop mpv htop \
+    nvidia-libs go-development c-development "" y yes \
     ab host vm1 11 3-5 "" "" "" "" "" \
     vm1 vm2 4,6 1-2,6-10 6-7 container none shell mpv "" yes "" \
     "" "" rescue "" "" \
@@ -362,10 +366,18 @@ grep -q "'root': reserved, or not \[a-z\]\[a-z0-9_-\]" "$W/dom0.out" &&
     pass "dom0: a reserved username and a taken one are asked again" ||
     fail "dom0: the A/B users are wrong"
 grep -q "'shell,emacs': unknown or repeated set$" "$W/dom0.out" &&
-    grep -qx "world_packages\[ab\]	= shell,firefox,c-development" \
+    grep -qx \
+    "world_packages\[ab\]	= shell,firefox,c-development,go-development" \
     "$W/dom0.plan" &&
     pass "dom0: an unknown package set is asked again" ||
     fail "dom0: the A/B package sets are wrong"
+# A set's name given as a package is that set, once: added to the sets,
+# not to the packages; a set given already is said and asked again.
+grep -q "'c-development': a set given$" "$W/dom0.out" &&
+    ! grep -q "'go-development': not in" "$W/dom0.out" &&
+    grep -qx "world_apps\[ab\]	= htop,mpv,nvidia-libs" "$W/dom0.plan" &&
+    pass "dom0: a set named as a package is the set, once" ||
+    fail "dom0: a set named as a package is wrong"
 # Other packages: one a line, each asked of the repo at the question, so
 # a name not there, not a name or given already is said and asked again;
 # empty ends them; any kind of world.
@@ -373,12 +385,17 @@ grep -q "'htop mpv': given, past 32, or not letters" "$W/dom0.out" &&
     grep -q "'htop': given, past 32" "$W/dom0.out" &&
     grep -q "'nosuch': not in https://repo-fastly.voidlinux.org/current" \
     "$W/dom0.out" &&
-    grep -qx "world_apps\[ab\]	= htop,mpv" "$W/dom0.plan" &&
+    grep -qx "world_apps\[ab\]	= htop,mpv,nvidia-libs" "$W/dom0.plan" &&
     grep -qx "world_apps\[rescue\]	= " "$W/dom0.plan" &&
     grep -qx "world_apps\[orchid\]	= mpv" "$W/dom0.plan" &&
     [ "$(ls -d "$W"/swmrepo.* 2>/dev/null)" = "$_ls0" ] &&
     pass "dom0: a package not in the repo is asked again; empty is none" ||
     { show "$W/dom0.out"; fail "dom0: the other packages are wrong"; }
+# A package in the mirror's nonfree alone is taken: the install takes
+# from both (fill.c).
+! grep -q "'nvidia-libs': not in" "$W/dom0.out" &&
+    pass "dom0: a package in the mirror's nonfree alone is taken" ||
+    { show "$W/dom0.out"; fail "dom0: a nonfree package was refused"; }
 ! grep -q "does not say what it is" "$W/dom0.out" &&
     grep -q "'': taken, host, or not \[a-z\]\[a-z0-9-\] up to 16" \
     "$W/dom0.out" &&
@@ -432,7 +449,8 @@ grep -q "Another session in ab? (name, empty when done) " "$W/dom0.out" &&
     grep -qx "world_session_kind\[vm1\]	= vm" "$W/dom0.plan" &&
     grep -qx "world_session_kind\[vm2\]	= container" "$W/dom0.plan" &&
     grep -qx "world_session_net\[vm2\]	= none" "$W/dom0.plan" &&
-    grep -qx "world_session_packages\[vm1\]	= shell,firefox,c-development" \
+    grep -qx \
+    "world_session_packages\[vm1\]	= shell,firefox,c-development,go-development" \
     "$W/dom0.plan" &&
     grep -qx "world_session_apps\[vm1\]	= " "$W/dom0.plan" &&
     grep -qx "world_session_packages\[vm2\]	= shell" "$W/dom0.plan" &&
@@ -795,10 +813,12 @@ MEDIA_BASE=
 
 # --- other packages: a repo on a path; no network --------------------------
 # A path's own index is asked (nothing fetched); a name not there, again.
+# A path with no nonfree is no fault: a name only there is not found.
 printf '%s\n' "" "" yes "" "" "" "$W/repo-dir" "" a b "" "" "" \
-    "" nosuch htop "" "" "" done > "$W/appdir.in"
+    "" nosuch nvidia-libs htop "" "" "" done > "$W/appdir.in"
 wizard "$W/appdir.in" "$W/appdir.out" "$W/appdir.plan"
 [ "$_rc" = 0 ] && grep -q "'nosuch': not in $W/repo-dir" "$W/appdir.out" &&
+    grep -q "'nvidia-libs': not in $W/repo-dir" "$W/appdir.out" &&
     grep -qx "world_apps\[ab\]	= htop" "$W/appdir.plan" &&
     pass "other packages are asked of a repo on a path, its own index" ||
     { show "$W/appdir.out"; fail "other packages from a path repo are wrong"; }
