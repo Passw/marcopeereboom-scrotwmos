@@ -975,41 +975,13 @@ preboot_tpm_mode(int dirfd)
 	return (mode);
 }
 
-/*
- * A secret asked as prompt by asker (ask_secret; ask_shown, a recovery
- * phrase, shown) until take(secret, arg) takes it (0), the secret wiped
- * after each: a miss (1) said as wrong and asked again.  An empty answer
- * stops.  0, or -1: stopped (empty, Ctrl-C, Ctrl-D) or take failed
- * (said).
- */
-static int
-ask_until(char *(*asker)(const char *), const char *prompt,
-    const char *wrong, int (*take)(const char *, void *), void *arg)
-{
-	char	*s;
-	int	 r;
-
-	for (;;) {
-		if ((s = asker(prompt)) == NULL || *s == '\0') {
-			secret_free(s);
-			return (-1);
-		}
-		r = take(s, arg);
-		secret_free(s);
-		if (r != 1)
-			return (r == 0 ? 0 : -1);
-		fflush(stdout);
-		fprintf(stderr, "%s\n", wrong);
-	}
-}
-
 /* What rescue_takes opens with a password: kw's master into master. */
 struct rescue {
 	const struct keys_wrap	*kw;
 	uint8_t			*master;
 };
 
-/* ask_until's take: pass opens the rescue slot (struct rescue). */
+/* upgrade_pass_until's take: pass opens the rescue slot (struct rescue). */
 static int
 rescue_takes(const char *pass, void *arg)
 {
@@ -1027,8 +999,9 @@ ask_rescue(const struct keys_wrap *kw, uint8_t master[KEYS_MASTER_LEN])
 {
 	struct rescue	r = { kw, master };
 
-	return (ask_until(ask_secret, "Password? (will not echo, empty to "
-	    "stop)", "Wrong password, try again.", rescue_takes, &r));
+	return (upgrade_pass_until(ask_secret, "Password? (will not echo, empty "
+	    "to stop)", "Wrong password, try again.", rescue_takes, &r, NULL,
+	    NULL) == 0 ? 0 : -1);
 }
 
 /* D's refusal of on and off: 1 said when D is on, else 0. */
@@ -1186,7 +1159,7 @@ struct phrase {
 };
 
 /*
- * ask_until's take: got the phrase's words; a miss shows the phrase
+ * upgrade_pass_until's take: got the phrase's words; a miss shows the phrase
  * again, as ask_shown cleared the screen when it read got.
  */
 static int
@@ -1222,8 +1195,9 @@ phrase_of(const uint8_t master[KEYS_MASTER_LEN], int show,
 		return (0);
 	if (phrase_show(master, 1) != 0)
 		return (-1);
-	return (ask_until(ask_shown, "Recovery phrase? (again, empty to stop)",
-	    "Wrong phrase, try again.", phrase_back, &ph));
+	return (upgrade_pass_until(ask_shown, "Recovery phrase? (again, empty to "
+	    "stop)", "Wrong phrase, try again.", phrase_back, &ph, NULL, NULL) ==
+	    0 ? 0 : -1);
 }
 
 /*
@@ -2187,7 +2161,7 @@ out:
 }
 
 /*
- * ask_until's take: phrase opens keys.wrap's recovery slot (struct pend),
+ * upgrade_pass_until's take: phrase opens keys.wrap's recovery slot (struct pend),
  * the master into p's, its words in p's.
  */
 static int
@@ -2236,8 +2210,8 @@ preboot_tpm_recover(const char *esp, const char *dev,
 		warnx("recover: no recovery phrase on disk; nothing changed");
 		goto out;
 	}
-	if (ask_until(ask_shown, "Recovery phrase? (empty to stop)",
-	    "Wrong phrase, try again.", recover_takes, &p) != 0)
+	if (upgrade_pass_until(ask_shown, "Recovery phrase? (empty to stop)",
+	    "Wrong phrase, try again.", recover_takes, &p, NULL, NULL) != 0)
 		goto out;
 	if ((p.user = ask_line("Username?", NULL)) == NULL)
 		goto out;

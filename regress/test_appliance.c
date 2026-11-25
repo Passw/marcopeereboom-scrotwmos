@@ -1206,8 +1206,8 @@ tty_pass_until(void *arg)
 	size_t	 len;
 	int	 r;
 
-	r = upgrade_pass_until(ask_secret, "Password? (will not echo)",
-	    pass_is, arg, &pass, &len);
+	r = upgrade_pass_until(ask_secret, "Password? (will not echo, empty to "
+	    "stop)", "Wrong password, try again.", pass_is, arg, &pass, &len);
 	if (r == 0 && strcmp(pass, arg) != 0)
 		r = 4;
 	return (r < 0 ? 1 : r);
@@ -12923,11 +12923,12 @@ update_boot(struct built *b)
 			PASS();
 		else
 			FAILM("Ctrl-C at a password not exit 3");
-		TEST("byol update: a wrong password asked again; Ctrl-C, exit 3");
+		TEST("byol update: a wrong password asked again; Ctrl-C or empty, "
+		    "exit 3");
 		{
 			static const char *const	typed[] = { "wrong-one",
 			    "wrong-two", "banana12" },
-			    *intr[] = { E2E_TTY_INTR };
+			    *intr[] = { E2E_TTY_INTR }, *empty[] = { "" };
 			static struct tty_leg		tl;
 			int				rc, rc2;
 
@@ -12938,8 +12939,9 @@ update_boot(struct built *b)
 			tl.ntyped = sizeof(typed) / sizeof(typed[0]);
 			rc = tty_passwords(&tl);
 			ok = rc == 0 &&
-			    count_of(tl.err, "Wrong; asked again.") == 2 &&
-			    count_of(tl.out, "Password? (will not echo) ") == 3;
+			    count_of(tl.err, "Wrong password, try again.") == 2 &&
+			    count_of(tl.out, "Password? (will not echo, empty to "
+			    "stop) ") == 3;
 			if (!ok)
 				printf("\n    exit %d; stderr:\n%s\n", rc,
 				    tl.err);
@@ -12951,12 +12953,17 @@ update_boot(struct built *b)
 			    "interrupted: nothing taken") != NULL;
 			if (rc2 != INSTALL_EXIT_UNWRITTEN)
 				printf("\n    Ctrl-C: exit %d\n", rc2);
+			tl.typed = empty;
+			rc2 = tty_passwords(&tl);
+			ok = ok && rc2 == INSTALL_EXIT_UNWRITTEN;
+			if (rc2 != INSTALL_EXIT_UNWRITTEN)
+				printf("\n    empty: exit %d\n", rc2);
 		}
 		if (ok)
 			PASS();
 		else
-			FAILM("byol's password not asked again, or Ctrl-C not "
-			    "exit 3");
+			FAILM("byol's password not asked again, or Ctrl-C or "
+			    "empty not exit 3");
 
 		TEST("update-boot refused: A and B of two worlds");
 		u.esp = "up3";

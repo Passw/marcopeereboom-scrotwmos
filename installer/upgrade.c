@@ -1179,33 +1179,44 @@ creds(const char *flag, const char *file, int lo, int hi,
 }
 
 /*
- * A password asked on the terminal under prompt by asker (ask_keep) until
- * take(pass, arg) takes it (0): into *passp, kept as cred_keep keeps it,
- * its length in *lenp.  A miss (take 1) said, "Wrong; asked again.", and
- * asked again, no limit.  0; INSTALL_EXIT_UNWRITTEN, the prompt gave
- * nothing (Ctrl-C, Ctrl-D); or -1, take failed (said).
+ * A secret asked on the terminal under prompt by asker (ask_secret;
+ * ask_shown, a recovery phrase, shown) until take(secret, arg) takes it
+ * (0); a miss (take 1) said as wrong and asked again, no limit; an empty
+ * answer stops.  The secret taken into *passp, kept as cred_keep keeps
+ * it, its length in *lenp; with passp NULL wiped, as each miss is.  0;
+ * INSTALL_EXIT_UNWRITTEN, the prompt gave nothing (empty, Ctrl-C,
+ * Ctrl-D); or -1, take failed (said).
  */
 int
 upgrade_pass_until(char *(*asker)(const char *), const char *prompt,
-    int (*take)(const char *, void *), void *arg, char **passp, size_t *lenp)
+    const char *wrong, int (*take)(const char *, void *), void *arg,
+    char **passp, size_t *lenp)
 {
 	char	*pass;
+	size_t	 len;
 	int	 r;
 
-	*passp = NULL;
+	if (passp != NULL)
+		*passp = NULL;
 	for (;;) {
-		*lenp = 0;
-		if ((pass = ask_keep(asker, prompt, lenp)) == NULL)
+		len = 0;
+		if ((pass = ask_keep(asker, prompt, &len)) == NULL)
 			return (INSTALL_EXIT_UNWRITTEN);
-		if ((r = take(pass, arg)) == 0) {
+		if (len == 0) {
+			cred_free(pass, len);
+			return (INSTALL_EXIT_UNWRITTEN);
+		}
+		if ((r = take(pass, arg)) == 0 && passp != NULL) {
 			*passp = pass;
+			*lenp = len;
 			return (0);
 		}
-		cred_free(pass, *lenp);
-		*lenp = 0;
+		cred_free(pass, len);
+		if (r == 0)
+			return (0);
 		if (r != 1)
 			return (-1);
-		say("Wrong; asked again.");
+		say("%s", wrong);
 	}
 }
 
@@ -1994,10 +2005,11 @@ byol_pass(const char *passfile, const char *root, int tpm, char **passp,
 			return (INSTALL_EXIT_UNWRITTEN);
 		}
 		r = tpm == PREBOOT_TPM_D ?
-		    upgrade_pass_until(ask_shown, "Recovery phrase?",
-		    byol_takes_phrase, (void *)root, passp, lenp) :
-		    upgrade_pass_until(ask_secret, "Password? (will not echo)",
-		    byol_takes,
+		    upgrade_pass_until(ask_shown, "Recovery phrase? (empty to stop)",
+		    "Wrong phrase, try again.", byol_takes_phrase, (void *)root,
+		    passp, lenp) :
+		    upgrade_pass_until(ask_secret, "Password? (will not echo, "
+		    "empty to stop)", "Wrong password, try again.", byol_takes,
 		    (void *)root, passp, lenp);
 		if (r != 0)
 			return (r < 0 ? INSTALL_EXIT_UNWRITTEN : r);

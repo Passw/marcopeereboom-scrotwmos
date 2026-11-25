@@ -406,15 +406,16 @@ int	upgrade_creds(int espfd, const char *file, struct upgrade_in *in,
 int	upgrade_phrase_say(const uint8_t *master, int nwords,
 	    const char *head);
 /*
- * A password asked on the terminal under prompt by asker (ask_secret;
- * ask_shown, a recovery phrase, shown) until take(pass, arg) takes it
- * (0), a miss (1) said "<prompt>: wrong" and asked again, no limit: into
- * *passp (cred_free's), its length in *lenp.  0; INSTALL_EXIT_UNWRITTEN,
- * the prompt gave nothing; or -1, take failed.
+ * A secret asked on the terminal under prompt by asker (ask_secret;
+ * ask_shown, a recovery phrase, shown) until take(secret, arg) takes it
+ * (0), a miss (1) said as wrong and asked again, no limit, an empty
+ * answer the stop: into *passp (cred_free's), its length in *lenp, or
+ * wiped with passp NULL.  0; INSTALL_EXIT_UNWRITTEN, the prompt gave
+ * nothing; or -1, take failed.
  */
 int	upgrade_pass_until(char *(*asker)(const char *), const char *prompt,
-	    int (*take)(const char *, void *), void *arg, char **passp,
-	    size_t *lenp);
+	    const char *wrong, int (*take)(const char *, void *), void *arg,
+	    char **passp, size_t *lenp);
 const char *upgrade_stub_bad(const uint8_t *release_pk,
 	    const struct keys_image_hdr *h, const uint8_t *stub, size_t len,
 	    struct keys_image_hdr *hs);
