@@ -703,9 +703,11 @@ done_ask() {
 	done
 }
 
-# <exit>: an update that failed: said, and a shell -- never a reboot.
+# <exit>: an update that failed: the log's end to the serial console,
+# said, and a shell -- never a reboot.
 update_failed() {
 	stty sane < "$TTY" 2>/dev/null
+	tail -20 "$LOG" > "$SERIAL" 2>/dev/null
 	say "UPDATE FAILED: exit $1 (see $LOG)" \
 	    "Update failed (exit $1). Alt-F2 shows the log."
 	say "SHELL: swmtool update, poweroff, reboot" \
@@ -755,10 +757,12 @@ stopped() {
 	setsid -c sh -i <> "$TTY" >&0 2>&0
 }
 
-# A failure after the disk was touched: said, and a shell -- never a
-# reboot.  What to do from there, said too.
+# A failure after the disk was touched: the log's end (its cause) to the
+# serial console first, then said, and a shell -- never a reboot.  What to
+# do from there, said too.
 failed() {
 	stty sane < "$TTY" 2>/dev/null
+	tail -20 "$LOG" > "$SERIAL" 2>/dev/null
 	say "INSTALL FAILED: $*" "Install failed: $*."
 	say "DISK: does not boot; LOG: $LOG" \
 	    "The disk does not boot. Alt-F2 shows the log."
@@ -1062,8 +1066,7 @@ if [ -n "$PROOF" ] && [ -r "$FW/swmupdate/raw" ]; then
 		done
 		"$SWMTOOL" update-root --passwords /run/upw \
 		    ${_repo:+--repo "$_repo"} "$_u" >> "$LOG" 2>&1 ||
-		    { rm -f /run/upw
-		    tail -20 "$LOG" > "$SERIAL"; failed "update $_u"; }
+		    { rm -f /run/upw; failed "update $_u"; }
 		for _r in "" $_ss; do
 			ess "$_u" "$_r" "after update-root"
 		done
@@ -1072,7 +1075,7 @@ if [ -n "$PROOF" ] && [ -r "$FW/swmupdate/raw" ]; then
 		"$SWMTOOL" update-boot --passwords /run/upw \
 		    > /run/upb 2>&1 ||
 		    { rm -f /run/upw; cat /run/upb >> "$LOG"
-		    tail -20 "$LOG" > "$SERIAL"; failed "update-boot $_u"; }
+		    failed "update-boot $_u"; }
 		cat /run/upb >> "$LOG"
 		# Each boot's "Boot release <new> (was <old>)", "; " apart.
 		_s=$(sed -n 's/^\(\(Fallback\|Boot\) release .*\)\.$/\1/p' \
@@ -1113,10 +1116,7 @@ if [ -n "$PROOF" ]; then
 	"$SWMTOOL" install --batch --allow-real-disk --log "$LOG" "$@" \
 	    /run/plan >> "$LOG" 2>&1
 	_rc=$?
-	if [ "$_rc" -ne 0 ]; then
-		tail -20 "$LOG" > "$SERIAL"
-		failed "swmtool install exited $_rc"
-	fi
+	[ "$_rc" -eq 0 ] || failed "swmtool install exited $_rc"
 	say "INSTALL OK" "Install complete."
 	off
 fi

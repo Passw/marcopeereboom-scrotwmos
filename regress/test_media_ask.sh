@@ -36,6 +36,8 @@
 #   console   the serial lines (tell) to /dev/console only when the kernel
 #             brought up a serial console: on a box with none it is the
 #             screen, which has its own words.
+#   failure   a failed install or update: the log's end (its cause) to the
+#             serial console before its failed line.
 #
 # usage: sh test_media_ask.sh
 
@@ -44,7 +46,7 @@ set -u
 MEDIA_INIT="$(cd "$(dirname "$0")" && pwd)/../scripts/appliance/media-init"
 
 . "$(dirname "$0")/tally.sh"
-PLAN=52
+PLAN=54
 
 [ -r "$MEDIA_INIT" ] || skip "no media-init"
 
@@ -313,6 +315,24 @@ grep -qx "swm-install: done: reboot" "$W/serial" &&
     ! grep -q "swm-install:" "$W/screen" &&
     pass "console: a serial port: the line there and in the log" ||
     fail "console: the serial line: $(cat "$W/serial")"
+# A failure: the log's end on the serial console before the failed line
+# (a proof stops at that line), then the shell -- here none.
+eval "$(sed -n '/^failed() {/,/^}/p; /^update_failed() {/,/^}/p' "$MEDIA_INIT")"
+# <function> <want line>: the function run on a log with its cause, the
+# serial console a pipe (each line opens it again).
+failure() {
+	printf 'step one\nmkfs: no space left\n' > "$W/log"
+	( SERIAL=/dev/stdout; stty() { :; }; setsid() { exit 0; }
+	    "$1" 7 ) | cat > "$W/serial"
+	sed -n 2p "$W/serial" | grep -qx 'mkfs: no space left' &&
+	    sed -n 3p "$W/serial" | grep -q "^swm-install: $2"
+}
+failure failed "INSTALL FAILED: 7" &&
+    pass "failure: an install's cause on the serial before its line" ||
+    fail "failure: install: $(cat "$W/serial")"
+failure update_failed "UPDATE FAILED: exit 7" &&
+    pass "failure: an update's cause on the serial before its line" ||
+    fail "failure: update: $(cat "$W/serial")"
 # Every serial line goes by SERIAL: no other write to /dev/console.
 ! grep -n '> */dev/console' "$MEDIA_INIT" &&
     pass "console: nothing else writes to /dev/console" ||
