@@ -161,6 +161,7 @@ static const char *const	byol_base[] = {
 };
 
 static int	copy_tree(const char *, const char *, uid_t);
+static int	root_shells(int);
 
 /* The locale a world's image names its default. */
 #define FILL_LOCALE		"en_US.UTF-8"
@@ -2469,6 +2470,7 @@ fill_byol_update(int argc, char **argv)
 	    byol_scripts(rootfd, user, keyboard) == 0 &&
 	    byol_conf_update(rootfd) == 0 &&
 	    byol_cmdline(rootfd) == 0 &&
+	    root_shells(rootfd) == 0 &&
 	    byol_tree(rootfd, argv[2], argv[1]) == 0)
 		rc = 0;
 	free(run);
@@ -4050,6 +4052,7 @@ fill_byol(int argc, char **argv)
 	/* The locale enabled: the plan's xbps-reconfigure generates it. */
 	if (root_locale(rootfd, answer_lang(keyboard)) == 0 &&
 	    root_desktop(rootfd, fill_font_px("/sys")) == 0 &&
+	    root_shells(rootfd) == 0 &&
 	    fill_byol_files(rootfd, mnt, user, keyboard, tree, serial) == 0)
 		rc = 0;
 	(void)close(rootfd);
@@ -4084,6 +4087,65 @@ root_prompt(int rootfd, const char *session)
 	return (rc);
 }
 
+/*
+ * /etc/shells names loksh by both its paths when the root has it: Void's
+ * package registers /bin/loksh alone, and pam_shells (login's stack,
+ * which swaylock includes) refuses a user whose shell is the other,
+ * /usr/bin/loksh, so the lock takes no password.  The file's lines are
+ * kept, each path added once.  No loksh, nothing written.
+ */
+static int
+root_shells(int rootfd)
+{
+	static const char *const	want[] = { "/bin/loksh",
+	    "/usr/bin/loksh" };
+	const size_t	 nwant = sizeof(want) / sizeof(want[0]);
+	char		*in, *out = NULL, *line, *next;
+	size_t		 inlen, outlen = 0, i;
+	unsigned int	 found = 0;
+	FILE		*f;
+	int		 d, rc = -1;
+
+	if (faccessat(rootfd, "usr/bin/loksh", F_OK, 0) != 0)
+		return (0);
+	if ((d = dir_in(rootfd, "etc")) < 0) {
+		warn("etc in image");
+		return (-1);
+	}
+	if ((in = read_at(d, "shells", &inlen)) == NULL) {
+		(void)close(d);
+		return (-1);
+	}
+	if ((f = open_memstream(&out, &outlen)) == NULL) {
+		warn("open_memstream");
+		goto done;
+	}
+	for (line = in; *line != '\0'; line = next) {
+		if ((next = strchr(line, '\n')) != NULL)
+			*next++ = '\0';
+		else
+			next = line + strlen(line);
+		for (i = 0; i < nwant; i++)
+			if (strcmp(line, want[i]) == 0)
+				found |= 1U << i;
+		fprintf(f, "%s\n", line);
+	}
+	for (i = 0; i < nwant; i++)
+		if ((found & 1U << i) == 0)
+			fprintf(f, "%s\n", want[i]);
+	if (fclose(f) != 0) {
+		warn("fclose");
+		goto done;
+	}
+	rc = found == (1U << nwant) - 1 ? 0 :
+	    fill_file_at(d, "shells", out, outlen, 0644);
+done:
+	(void)close(d);
+	free(out);
+	free(in);
+	return (rc);
+}
+
 int
 fill_root_files(int rootfd, const char *mnt, const char *own,
     const char *kernels, const char *session, const char *lang, int home,
@@ -4096,6 +4158,7 @@ fill_root_files(int rootfd, const char *mnt, const char *own,
 	    root_desktop(rootfd, px) != 0 ||
 	    root_dark(rootfd, dark, px) != 0 ||
 	    root_prompt(rootfd, session) != 0 ||
+	    root_shells(rootfd) != 0 ||
 	    root_session(rootfd, mnt, own, kernels, session, home,
 	    rescue) != 0)
 		return (-1);

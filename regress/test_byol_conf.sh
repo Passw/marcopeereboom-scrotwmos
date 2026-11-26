@@ -27,7 +27,9 @@
 # session links.  A line of a key the release took away (byol) removed,
 # an edited file's too, said, a continued line whole.  The kernel's
 # command line: rootflags=prjquota added once, said, to a rootflags
-# word's options; one with a project quota left.  Nothing else is said.
+# word's options; one with a project quota left.  /etc/shells: loksh by
+# both its paths when the root has it, the lines kept.  Nothing else is
+# said.
 
 set -u
 
@@ -35,7 +37,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="$ROOT/build/installer/swmtool"
 
 . "$ROOT/regress/tally.sh"
-PLAN=32
+PLAN=36
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 
@@ -279,5 +281,31 @@ for _o in pquota pqnoenforce; do
 	    pass "cmdline: $_o there already: left, unsaid" ||
 	    { cat "$W/out" "$CL"; fail "cmdline: $_o changed"; }
 done
+
+# /etc/shells: loksh by both its paths, as pam_shells reads it (the
+# lock's stack): each added once, the file's lines kept, unsaid; none
+# written with no loksh.
+S="$R/etc/shells"
+root_new
+mkdir -p "$R/usr/bin"
+: > "$R/usr/bin/loksh"
+printf '/bin/sh\n/bin/loksh\n' > "$S"
+update && [ ! -s "$W/out" ] &&
+    [ "$(cat "$S")" = "$(printf '/bin/sh\n/bin/loksh\n/usr/bin/loksh')" ] &&
+    pass "shells: /usr/bin/loksh added, the lines kept, unsaid" ||
+    { cat "$W/out" "$S"; fail "shells: /usr/bin/loksh"; }
+_s=$(sha "$S")
+update && [ ! -s "$W/out" ] && [ "$(sha "$S")" = "$_s" ] &&
+    pass "shells: a second update leaves it" ||
+    { cat "$W/out" "$S"; fail "shells: changed again"; }
+printf '/bin/sh' > "$S"
+update && [ "$(cat "$S")" = \
+    "$(printf '/bin/sh\n/bin/loksh\n/usr/bin/loksh')" ] &&
+    pass "shells: no newline at the end, no loksh: both added" ||
+    { cat "$W/out" "$S"; fail "shells: no newline at the end"; }
+root_new
+update && [ ! -e "$S" ] &&
+    pass "shells: no loksh, none written" ||
+    { cat "$W/out"; fail "shells: written with no loksh"; }
 
 tally_done
