@@ -286,8 +286,10 @@ define proof_leg
 	    rm -f $(PROOF_LEG_IMG) $(PW)/$(L).newbox.img;)
 endef
 # The full verifier on the disk $(4) as bus $(1), $(2) beside it, its
-# output in $(3).
-proof_verify = DISK_BUS=$(1) $(2) \
+# output in $(3); the disk installed from VERIFY_MEDIA, whose manifest
+# names its kernel stores' index.
+VERIFY_MEDIA = $(MEDIA_OUT)
+proof_verify = DISK_BUS=$(1) MEDIA=$(VERIFY_MEDIA) $(2) \
     sh scripts/appliance/verify-appliance-usb.sh $(4) $(3)
 # test_travel's half, local or nfs, on the leg's copy, as root.
 # FAIL_ON_SKIP: a leg that cannot run fails the proof, never passes it.
@@ -367,9 +369,8 @@ $(PW)/stick.%.ok $(PW)/stick.%.booted: VERIFY_OUT = $(VERIFY_DIR.stick)
 $(PW)/update.%.ok $(PW)/update.%.booted: L = update
 $(PW)/update.%.ok $(PW)/update.%.booted: VERIFY_BUS = nvme
 $(PW)/update.%.ok $(PW)/update.%.booted: VERIFY_OUT = $(VERIFY_DIR.update)
-# The updated disk is at revision 2: its kernel stores are that release's.
-$(PW)/update.%.ok $(PW)/update.%.booted: VERIFY_EXTRA = \
-    RELEASE_OUT=$(PROOF_REL2)
+# The updated disk is at revision 2: its kernel stores are that media's.
+$(PW)/update.%.ok $(PW)/update.%.booted: VERIFY_MEDIA = $(PROOF_MEDIA2)
 verify_cmd = $(call proof_verify,$(VERIFY_BUS),$(VERIFY_EXTRA), \
     $(VERIFY_OUT),$(PW)/$(L).$*.img) $*
 # The wifi leg, verify-appliance-wifi.sh's legs in the order each needs

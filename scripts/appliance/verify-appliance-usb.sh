@@ -80,8 +80,9 @@
 #     and the net VM: the dom0 has 6 GiB.
 # Before the boots, each world's kernel store (one a world, named by its
 # master, KEYS_BLOB_KERNELS), opened off swmdata with keys_data_key of that
-# name (read-boot-log.sh READ_KERNELS=1), holds the release's kernel index
-# byte for byte ($RELEASE_OUT/kernels/index).
+# name (read-boot-log.sh READ_KERNELS=1), holds the kernel index and its
+# signature of the media the disk was installed from: each the sha256 its
+# signed manifest names (MEDIA.manifest), TEST keys or real.
 # Then one negative boot: a world's username with another world's password
 # must fail at the stub ("unlock failed").
 #
@@ -106,6 +107,9 @@
 #                       [a-z0-9] only (the lock leg types them), 1+ chars
 #        DISK_BUS       usb (default: the stick) or nvme (a disk the
 #                       installer laid down, booted as it is on metal)
+#        MEDIA          the media the disk was installed from (default
+#                       build/install-media.img): its manifest names the
+#                       kernel index every world's store holds
 #        OTHER_DISK     another install's disk, attached from power-on
 #                       beside the stick (a virtio disk, there before
 #                       USB is): each boot must take the stick's
@@ -152,8 +156,8 @@ esac
 # release gives it whole (gpu.c's test row).
 NICADDR=0000:01:00.0
 OPEN="$BUILD/regress/keys_open_disk"
-# The release's kernel index, the one every world's store holds.
-KINDEX=${RELEASE_OUT:-$BUILD/release}/kernels/index
+# The media's manifest: the kernel index every world's store holds.
+KMAN=${MEDIA:-$BUILD/install-media.img}.manifest
 export LD_PRELOAD=
 
 [ "$(id -u)" -ne 0 ] || { echo "verify-appliance-usb: run as the user" >&2; exit 1; }
@@ -162,7 +166,7 @@ usb | nvme) ;;
 *)	echo "verify-appliance-usb: DISK_BUS '$DISK_BUS': usb or nvme" >&2
 	exit 1 ;;
 esac
-for f in "$IMG" "$DRIVER" "$SCAN" "$PPM" "$OPEN" "$KINDEX" "$OVMF" "$OVMF_VARS"; do
+for f in "$IMG" "$DRIVER" "$SCAN" "$PPM" "$OPEN" "$KMAN" "$OVMF" "$OVMF_VARS"; do
 	[ -e "$f" ] || { echo "verify-appliance-usb: missing $f" >&2; exit 1; }
 done
 OTHER_DISK=${OTHER_DISK:-}
@@ -299,9 +303,10 @@ roots_why() {
 
 # Each world's kernel store, as the install laid it: the image its master
 # names (keys_open_disk -k), opened read-only with its key off swmdata
-# (read-boot-log.sh READ_KERNELS=1, via sudo -n), holds the release's
-# kernel index byte for byte.  One world a slot's first: marco, decoy,
-# rescue.  The worlds checked into $W/kern.n.  Why not, or nothing.
+# (read-boot-log.sh READ_KERNELS=1, via sudo -n), holds the media's
+# kernel index and its signature, each by the sha256 the media's manifest
+# names (KMAN).  One world a slot's first: marco, decoy, rescue.  The
+# worlds checked into $W/kern.n.  Why not, or nothing.
 kernels_why() {
 	_i=1; _n=0
 	for _s in $SLOTS; do
@@ -316,8 +321,11 @@ kernels_why() {
 		    "$W/kern" > "$W/kern.out" 2>&1 ||
 		    { sed 's/^/    kernels: /' "$W/kern.out"
 		      echo "$_u's kernel store does not open"; return; }
-		cmp -s "$W/kern/kernels.index" "$KINDEX" ||
-		    { echo "$_u's kernel store is not the release's"; return; }
+		for _f in index index.sig; do
+			_h=$(sha256sum < "$W/kern/kernels.$_f" | cut -c1-64)
+			grep -qx "$_h  kernels/$_f" "$KMAN" ||
+			    { echo "$_u's kernel $_f is not the media's"; return; }
+		done
 		_n=$(( _n + 1 ))
 	done
 	rm -rf "$W/kern"
@@ -1111,7 +1119,7 @@ if stage disk; then
 		echo "verify-appliance-usb[kernels]: FAIL ($_why)"
 		fails=$(( fails + 1 ))
 	else
-		echo "verify-appliance-usb[kernels]: PASS -- $(cat "$W/kern.n") worlds' kernel stores, each at its master's name, open by its key, the release's index"
+		echo "verify-appliance-usb[kernels]: PASS -- $(cat "$W/kern.n") worlds' kernel stores, each at its master's name, open by its key, the media's index and its signature"
 	fi
 fi
 # The roots: the disk's check, and each world's boot reads its own.

@@ -38,8 +38,9 @@
 #        <outdir>/point.ls.
 #   env: READ_KERNELS=1  also open the world's kernel store -- the image
 #        its master names (keys_open_disk -k) -- read-only with its key,
-#        and copy its kernel/index to <outdir>/kernels.index and its
-#        listing to <outdir>/kernels.ls.
+#        and copy its kernel/index to <outdir>/kernels.index, its
+#        index.sig to <outdir>/kernels.index.sig and its listing to
+#        <outdir>/kernels.ls.
 #   env: BUILDDIR  where regress/keys_open_disk is (default <repo>/build)
 set -eu
 umask 077
@@ -270,10 +271,12 @@ if [ -n "${READ_KERNELS:-}" ]; then
 	shred -u "$W/kern.key" 2>/dev/null || rm -f "$W/kern.key"
 	ov_mount "$KMAP" "$W/kern"
 	cp "$W/kern/kernel/index" "$OUTDIR/kernels.index"
+	cp "$W/kern/kernel/index.sig" "$OUTDIR/kernels.index.sig"
 	(cd "$W/kern" && find . -printf '%U %G %m %s %p\n' | sort) > \
 	    "$OUTDIR/kernels.ls"
 	chown "${SUDO_USER:-root}" "$OUTDIR/kernels.index" \
-	    "$OUTDIR/kernels.ls" 2>/dev/null || true
-	chmod 0644 "$OUTDIR/kernels.index" "$OUTDIR/kernels.ls"
+	    "$OUTDIR/kernels.index.sig" "$OUTDIR/kernels.ls" 2>/dev/null || true
+	chmod 0644 "$OUTDIR/kernels.index" "$OUTDIR/kernels.index.sig" \
+	    "$OUTDIR/kernels.ls"
 	echo "read-boot-log: the kernel store ($_k) in $OUTDIR/kernels.index"
 fi
