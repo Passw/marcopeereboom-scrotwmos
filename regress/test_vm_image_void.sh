@@ -43,7 +43,7 @@ SWMTOOL="${1:?usage: test_vm_image_void.sh <swmtool> <vm_seed>}"
 VM_SEED="${2:?usage: test_vm_image_void.sh <swmtool> <vm_seed>}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=28
+PLAN=29
 GRUB=/usr/lib/grub/i386-pc
 KVER=9.9.9_1
 
@@ -138,7 +138,7 @@ mkdir -p "$W/d/linux/boot"
 echo kernel > "$W/d/linux/boot/vmlinuz-$KVER"
 echo initrd > "$W/d/linux/boot/initramfs-$KVER.img"
 for _p in base-minimal linux openssh dhcpcd opendoas openntpd \
-    e2fsprogs acpid; do
+    e2fsprogs acpid iproute2; do
 	pkg "$_p"
 done
 # The tools': grub-mkimage and its modules; base-files its libraries
@@ -240,6 +240,10 @@ dbg "stat /etc/runit/runsvdir/default/acpid" |
     grep -q "<string>acpid-" &&
     pass "acpid: installed, its service linked (the power button)" ||
     fail "acpid" "$(dbg 'stat /etc/runit/runsvdir/default/acpid')"
+dbg "ls /var/db/xbps" | tr -s ' \t' '\n' | grep '^pkgdb' |
+    while read -r _db; do dbg "cat /var/db/xbps/$_db"; done |
+    grep -q "<string>iproute2-" &&
+    pass "iproute2: installed (runit-void's lo up)" || fail "iproute2"
 ! dbg "ls /etc/ssh" | grep -q ssh_host_ &&
     ! dbg "ls /etc" | grep -q machine-id &&
     dbg "cat /etc/shadow" | grep -q '^root:!:' &&

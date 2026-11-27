@@ -30,7 +30,7 @@
  * checked against the keys this box trusts.  base-minimal, linux (its
  * firmware ignored: a VM has no such hardware), openssh, dhcpcd,
  * opendoas, openntpd (byol's clock), e2fsprogs (resize2fs: swmseed grows
- * the root to a larger disk), xbps; dracut and eudev come with linux.
+ * the root to a larger disk), iproute2 (lo up at boot), xbps; dracut and eudev come with linux.
  * Then the disk: one MBR partition at 1 MiB (sfdisk on the
  * file), the root's ext4 made from the directory at that offset (mke2fs
  * -d -E offset), and GRUB for BIOS: SeaBIOS is qemu's default, so the
@@ -94,11 +94,13 @@
  * The VM's packages; linux's firmware ignored (img_ignore).  e2fsprogs
  * for resize2fs (swmseed's grow); sfdisk and partx are util-linux's.
  * acpid for the power button (QMP system_powerdown, swmtool vm stop):
- * its handler.sh runs shutdown -P on button/power.
+ * its handler.sh runs shutdown -P on button/power.  iproute2 for lo:
+ * runit-void's core-services/05-misc.sh sets it up with ip, and
+ * base-minimal has no ip (lo down: no ssh -R, nothing on 127.0.0.1).
  */
 static const char *const	img_pkgs[] = { "base-minimal", "linux",
     "openssh", "dhcpcd", "opendoas", "openntpd", "e2fsprogs", "acpid",
-    NULL };
+    "iproute2", NULL };
 /* The tools root's: its /lib links, GRUB. */
 static const char *const	img_tools[] = { "base-files", "grub", NULL };
 /* GRUB's core: the BIOS disk, the MBR, ext4, its config, a kernel. */
