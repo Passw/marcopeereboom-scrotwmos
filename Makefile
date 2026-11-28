@@ -2568,6 +2568,7 @@ $(PKG_STAMP): $(PKG_WL) $(MUSL_VMM) $(PKG_DOM0_STAMP) $(MUSL_GFX) \
 # The builder's umask is not the dom0's: no one but the owner writes.
 	chmod -R go-w $(PKG_STAGE)
 	$(call dom0_payload_check,$(PKG_STAGE),package)
+	find $(PKG_STAGE) -exec touch -h -d @$(COMMIT_TIME) {} +
 	cd $(PKG_STAGE) && xbps-create -A $(MUSL_ARCH) -n $(PKGVER) \
 	    -m "Marco Peereboom <marco@peereboom.us>" \
 	    -s "$(PKG_DESC)" \
@@ -2830,7 +2831,7 @@ endif
 
 # What a signing says besides the image: the version, the commit's date,
 # the key; the media's header as the release's.
-SIGN_LINE := $(file <release/VERSION) $(shell git log -1 --format=%ct) \
+SIGN_LINE := $(file <release/VERSION) $(COMMIT_TIME) \
 	$(abspath $(RELEASE_KEY))
 $(MEDIA_DIR)/installer.signed: $(call KDONE,installer) \
     $(call value_file,$(MEDIA_DIR)/media-sign,SIGN_LINE) \
@@ -3182,14 +3183,15 @@ $(REL)/kernels/index.sig: $(VM_KDONE) $(KVERIFY_SRCS) $(KPIN) | \
 	rm -rf $(REL)/kernels.check $(REL)/kernels
 	mv $(REL)/kernels.new $(REL)/kernels
 # The worlds' repo: the agent and the static swmtool, versioned by the
-# commit count and SWM_PKG_REV.
+# commit count and SWM_PKG_REV, their files' time the commit's.
 REPO_LINE := $(shell git rev-list --count HEAD 2>/dev/null) \
-	$(or $(SWM_PKG_REV),1)
+	$(or $(SWM_PKG_REV),1) $(COMMIT_TIME)
 $(REL)/repo/$(WORLD_ARCH)-repodata: mk/world-repo.mk \
     $(BUILDDIR)/agent/scrotwmd $(SWMTOOL_STATIC) \
     $(call value_file,$(REL)/.repo,REPO_LINE)
-	@[ $(words $(REPO_LINE)) -eq 2 ] || { echo "release: no commit" \
-	    "count from git: no version for the worlds' repo" >&2; exit 1; }
+	@[ $(words $(REPO_LINE)) -eq 3 ] || { echo "release: no commit" \
+	    "count or time from git: no version for the worlds' repo" >&2; \
+	    exit 1; }
 	$(call world_repo,$(@D),$(word 2,$^),$(word 3,$^),$(word 4,$^))
 
 # A machine slot: $(1) run holding one of the box's PROOF_SLOTS, a lock

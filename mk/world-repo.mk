@@ -31,10 +31,13 @@
 #
 # $(call world_repo,<dir>,<agent>,<swmtool>,<version file>) is the
 # recipe: the repo made again in <dir>.  The version file holds
-# "<commits> <rev>" (the top make's $(REL)/.repo; a test's second build
-# takes rev 2, to be the update).  A word of it that is not a number, a
-# tool missing, or an agent that is not static stops it before <dir> is
-# touched.  The packages are made in <dir>.work, gone at the end.
+# "<commits> <rev> <time>" (the top make's $(REL)/.repo; a test's second
+# build takes rev 2, to be the update): <time>, the commit's in seconds,
+# is the time of each file in the packages, so that two builds of one
+# commit make one package (xbps-create keeps each file's time).  A word
+# of it that is not a number, a tool missing, or an agent that is not
+# static stops it before <dir> is touched.  The packages are made in
+# <dir>.work, gone at the end.
 #
 #     make -f mk/world-repo.mk world-repo OUT= AGENT= TOOL= VER=
 #
@@ -45,12 +48,14 @@
 WORLD_ARCH = x86_64
 world_repo_no = { echo "world repo: $(1)" >&2; exit 1; }
 world_repo_ver = 0.$(word 1,$(file <$(1)))_$(word 2,$(file <$(1)))
-# <dir>, <name>, <summary>, <from>, <to, under the root>, <version>
+# <dir>, <name>, <summary>, <from>, <to, under the root>, <version file>
 define world_repo_pkg
 install -D -m 0755 $(4) $(1).work/$(2)/$(5)
-cd $(1).work/$(2) && xbps-create -A $(WORLD_ARCH) -n $(2)-$(6) \
+find $(1).work/$(2) -exec touch -h -d @$(word 3,$(file <$(6))) {} +
+cd $(1).work/$(2) && xbps-create -A $(WORLD_ARCH) \
+    -n $(2)-$(call world_repo_ver,$(6)) \
     -m "Marco Peereboom <marco@peereboom.us>" -s "$(3)" . > /dev/null
-mv $(1).work/$(2)/$(2)-$(6).$(WORLD_ARCH).xbps $(1)/
+mv $(1).work/$(2)/$(2)-$(call world_repo_ver,$(6)).$(WORLD_ARCH).xbps $(1)/
 endef
 
 define world_repo
@@ -64,12 +69,14 @@ define world_repo
     $(call world_repo_no,the commit count in $(4) is not a number) ;; esac
 @case '$(word 2,$(file <$(4)))' in '' | *[!0-9]*) \
     $(call world_repo_no,the revision in $(4) is not a number) ;; esac
+@case '$(word 3,$(file <$(4)))' in '' | *[!0-9]*) \
+    $(call world_repo_no,the time in $(4) is not a number) ;; esac
 rm -rf $(1) $(1).work
 mkdir -p $(1)
 $(call world_repo_pkg,$(1),scrotwmd,scrotwmos session \
-    agent (static),$(2),opt/scrotwmd/scrotwmd,$(call world_repo_ver,$(4)))
+    agent (static),$(2),opt/scrotwmd/scrotwmd,$(4))
 $(call world_repo_pkg,$(1),swmtool,scrotwmos install and \
-    rescue tool,$(3),usr/local/bin/swmtool,$(call world_repo_ver,$(4)))
+    rescue tool,$(3),usr/local/bin/swmtool,$(4))
 XBPS_ARCH=$(WORLD_ARCH) xbps-rindex -a $(1)/*.xbps > /dev/null
 @[ -s $(1)/$(WORLD_ARCH)-repodata ] || \
     $(call world_repo_no,no $(WORLD_ARCH)-repodata in $(1))

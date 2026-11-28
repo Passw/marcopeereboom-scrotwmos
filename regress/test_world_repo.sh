@@ -18,14 +18,15 @@
 # real xbps into a root of its own: scrotwmd and swmtool install from it
 # at revision 1, the agent at /opt/scrotwmd/scrotwmd and the tool at
 # /usr/local/bin/swmtool, byte for byte; a build at revision 2 is an
-# update, and xbps-install -Syu takes it; a dynamic agent and a revision
-# that is not a number are refused, and no repo is made.
+# update, and xbps-install -Syu takes it; a second build of revision 1
+# makes the same packages and index, byte for byte; a dynamic agent and
+# a revision that is not a number are refused, and no repo is made.
 #
 # usage: sh test_world_repo.sh
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=5
+PLAN=6
 AGENT="$ROOT/build/agent/scrotwmd"
 TOOL="$ROOT/build/installer/swmtool"
 
@@ -40,9 +41,9 @@ trap 'rm -rf "$W"' EXIT
 trap 'exit 1' INT TERM HUP
 ver() { xbps-query -r "$W/root" "$1" 2>/dev/null | sed -n 's/^pkgver: //p'; }
 # repo <dir> <agent> <revision>: the repo made as make release makes it,
-# its version file "<commits> <revision>".
+# its version file "<commits> <revision> <time>".
 repo() {
-	printf '7 %s\n' "$3" > "$1.ver"
+	printf '7 %s 1700000000\n' "$3" > "$1.ver"
 	make -s --no-print-directory -f "$ROOT/mk/world-repo.mk" world-repo \
 	    OUT="$1" AGENT="$2" TOOL="$TOOL" VER="$1.ver"
 }
@@ -55,6 +56,15 @@ repo "$W/r1" "$AGENT" 1 > "$W/r1.log" 2>&1 &&
     cmp -s "$TOOL" "$W/root/usr/local/bin/swmtool" &&
     pass "revision 1: the agent and the tool install, byte for byte" ||
     { cat "$W/r1.log" "$W/i1.log"; fail "revision 1 does not install"; }
+
+# A second later: each file's time the version file's, not the build's.
+sleep 1
+repo "$W/r1b" "$AGENT" 1 > "$W/r1b.log" 2>&1 &&
+    (for _p in "$W"/r1/*.xbps "$W"/r1/x86_64-repodata; do
+	cmp -s "$_p" "$W/r1b/${_p##*/}" || exit 1
+    done) &&
+    pass "revision 1 built again: the same packages and index" ||
+    { cat "$W/r1b.log"; fail "revision 1 built again differs"; }
 
 repo "$W/r2" "$AGENT" 2 > "$W/r2.log" 2>&1 &&
     xbps-install -Syu -y -r "$W/root" -R "$W/r2" > "$W/u2.log" 2>&1 &&

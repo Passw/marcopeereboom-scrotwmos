@@ -37,6 +37,11 @@
 
 VERSION_FILE = $(BUILDDIR)/version
 
+# The commit's time, in seconds: what a signing says (SIGN_LINE), and the
+# time of each file a package holds, so that two builds of one commit
+# make one package (xbps-create keeps each file's time).
+COMMIT_TIME := $(shell git log -1 --format=%ct 2>/dev/null)
+
 $(VERSION_FILE): release/VERSION FORCE
 	@mkdir -p $(@D)
 	@v=$$(cat release/VERSION); \
