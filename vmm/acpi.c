@@ -651,6 +651,9 @@ dsdt_body(uint8_t *p, size_t cap, unsigned devs, uint64_t mem64_end,
 	if (devs & ACPI_DEV_NET)
 		device(&a, 4, (uint32_t)VNET_MMIO_BASE,
 		    (uint32_t)VNET_MMIO_SIZE, VNET_IRQ);
+	if (devs & ACPI_DEV_HOTDISK)
+		device(&a, 5, (uint32_t)VBHP_MMIO_BASE,
+		    (uint32_t)VBLK_MMIO_SIZE, VBHP_IRQ);
 	/* One GPU device, a client's; or the gfx VM's slots', VR06 on. */
 	for (n = 0; n < ((devs & ACPI_DEV_GPU_SLOTS) ? VGPU_DEVS :
 	    (devs & ACPI_DEV_GPU) ? 1 : 0); n++)

@@ -32,7 +32,8 @@
  * requests, on any descriptor -- but on a 3D GPU path its device serves
  * (gfx_rules), where it takes a descriptor on -R alone, maps a
  * descriptor it holds read-write where nothing is mapped, and makes a
- * memslot of it.  It can open by name: the share's calls
+ * memslot of it; and with a hot-plug slot (-H) it takes a descriptor on
+ * that socket too (HOT_RULE).  It can open by name: the share's calls
  * (share_rules) take any path, and the filter cannot see one, so it
  * reaches every path the session's user reaches.  The trunk (-T, the
  * net VM's) runs without the share's calls, so it opens nothing by
@@ -304,11 +305,23 @@ static const struct seccomp_rule gfxvm_rules[] = {
 };
 
 /*
+ * The hot-plug slot's socket (-H; virtio_blk.c, hot_ctl): recvmsg takes
+ * the disk the monitor gives on that socket alone, its number put in at
+ * install, its thread's flags.  The disk is then checked as -b's is,
+ * by fstat, fcntl and lseek, the share's tail's; its lease is the
+ * share's fcntl.  The slot is a session VM's, never the trunk's or the
+ * gfx VM's (main.c: -H needs -Q).
+ */
+#define HOT_RULE	SECCOMP_ALLOW_ARG2(SYS_recvmsg, 0, 0, 2, \
+			    MSG_CMSG_CLOEXEC)
+
+/*
  * The GPU's tail: a client VMM whose device serves a 3D path when the
  * filter goes in, and no other, maps the host blobs vmm-gfx sends it.  In
  * a client's VMM recvmsg is held to -R's number and the io thread's flags,
- * both: no other socket's descriptor is ever taken, and every other socket
- * of the VMM takes none (main.c).  In the gfx VM's, gfxvm_rules already
+ * both: no other socket's descriptor is ever taken but the hot-plug
+ * slot's (HOT_RULE), and every other socket of the VMM takes none
+ * (main.c).  In the gfx VM's, gfxvm_rules already
  * let recvmsg through on any socket with those flags, and the -R rules add
  * nothing there.  mmap is held to read-write, shared, MAP_FIXED_NOREPLACE,
  * both: never executable, never anonymous, never over a mapping the VMM
@@ -418,14 +431,15 @@ _Static_assert(sizeof(vmm_rules) / sizeof(vmm_rules[0]) +
  * code swallows.
  */
 int
-vmm_seccomp_install(int trunk, int gctl, const int *gfx, int ngfx, int msix,
-    const int *vfio, int nvfio)
+vmm_seccomp_install(int trunk, int gctl, int hot, const int *gfx, int ngfx,
+    int msix, const int *vfio, int nvfio)
 {
 	struct seccomp_rule	rules[NVMM_RULES + NSHARE_RULES + NTRUNK_RULES +
 				    NGFXVM_RULES + NGFX_RULES + NMSIX_RULES +
 				    NBALLOON_RULES + NVFIO_RULES + VFIO_FN_MAX +
-				    VGPU_DEVS - 1];
+				    VGPU_DEVS - 1 + 1];
 	const struct seccomp_rule set_irqs = VFIO_RULE;
+	const struct seccomp_rule hot_recv = HOT_RULE;
 	uint32_t		deny = SECCOMP_RET_KILL_PROCESS;
 	int			n = NVMM_RULES, i;
 
@@ -465,6 +479,10 @@ vmm_seccomp_install(int trunk, int gctl, const int *gfx, int ngfx, int msix,
 			rules[n] = gfx_rules[GFX_RECVMSG];
 			rules[n++].value = (uint64_t)gfx[i];
 		}
+	}
+	if (hot >= 0) {
+		rules[n] = hot_recv;
+		rules[n++].value = (uint64_t)hot;
 	}
 	if (msix) {
 		/*

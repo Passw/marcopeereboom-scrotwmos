@@ -931,7 +931,7 @@ test_filter_latency(void)
 	if ((pid = fork()) == -1)
 		err(1, "fork");
 	if (pid == 0) {
-		if (vmm_seccomp_install(0, ctl, NULL, 0, 0, NULL, 0) != 0)
+		if (vmm_seccomp_install(0, ctl, -1, NULL, 0, 0, NULL, 0) != 0)
 			_exit(3);
 		/* The child is the VMM: its turn waits for the reply. */
 		map(c, 1, 0, SIZE);

@@ -72,6 +72,10 @@
  * (virtio_console.c).  It needs a disk (-b), the one PID 1 freezes, and
  * takes no -p, -T or -W: the ttvm, the net VM and the gfx VM have no point
  * to take.
+ * -H is a session VM's hot-plug slot: <fd> the
+ * monitor's SOCK_SEQPACKET that gives and empties it (virtio_blk.c,
+ * vmm/hot_wire.h), the one socket but -R that takes a descriptor.  It
+ * needs -Q: the guest's PID 1 lets a disk go before an empty.
  * -Y n:rfd:ffd:efd, once for each slot n, 1 to VGPU_DEVS, or not at
  * all, only with -W, gives slot n's GPU device: the socket to its dom0
  * vmm-gfx, its frame channel and its end pipe.
@@ -676,8 +680,8 @@ main(int argc, char **argv)
 	struct vm		 vm;
 	char			 root[PATH_MAX], blob[PATH_MAX];
 	char			 cmdline[CMDLINE_MAX];
-	/* fbkiMRE, sn, TL or W, Q, C, -V's, and -Y's three a slot */
-	struct fdopt		 fds[12 + VFIO_GROUP_MAX + 3 * VGPU_DEVS];
+	/* fbkiMRE, sn, TL or W, Q, H, C, -V's, and -Y's three a slot */
+	struct fdopt		 fds[13 + VFIO_GROUP_MAX + 3 * VGPU_DEVS];
 	char			 hash[SHA256_HEX];
 	const char		*flavor = NULL, *dopt = NULL, *expect;
 	struct guest_user	 guser, *user = NULL;
@@ -694,6 +698,7 @@ main(int argc, char **argv)
 	int			 net = -1, ctl = -1;
 	int			 wct = -1;	/* -W: the gfx VM's control */
 	int			 qz = -1;	/* -Q: the quiesce's socket */
+	int			 hot = -1;	/* -H: the hot-plug slot's */
 	const char		*netip = NULL;
 	const char		*gpath = NULL;	/* -G: the GPU device's path */
 	int			 gfx = -1;	/* -R: its socket to vmm-gfx */
@@ -761,7 +766,7 @@ main(int argc, char **argv)
 	for (i = 0; i < VGPU_DEVS; i++)
 		yrfd[i] = yffd[i] = yefd[i] = -1;
 	while ((ch = getopt(argc, argv,
-	    "A:Bb:C:c:D:d:E:F:f:G:g:I:i:K:k:M:m:N:n:P:pQ:R:r:S:s:T:t:Uu:V:W:Y:"))
+	    "A:Bb:C:c:D:d:E:F:f:G:g:H:I:i:K:k:M:m:N:n:P:pQ:R:r:S:s:T:t:Uu:V:W:Y:"))
 	    != -1) {
 		switch (ch) {
 		case 'A':
@@ -884,6 +889,9 @@ main(int argc, char **argv)
 		case 'Q':
 			qz = parse_num(optarg, 0, "Q");
 			break;
+		case 'H':
+			hot = parse_num(optarg, 0, "H");
+			break;
 		case 'Y':
 			parse_slotdev(optarg, yrfd, yffd, yefd);
 			ny++;
@@ -905,7 +913,7 @@ main(int argc, char **argv)
 			    " [-u name:uid:gid]"
 			    " [-C fd -V fd [-V fd ...] -A addr[,addr...] [-U]]"
 			    " [[-f fd] [-s fd -g gid [-S peers]] [-n fd [-N ip]]"
-			    " [-Q fd] |"
+			    " [-Q fd [-H fd]] |"
 			    " -T fd [-D resolver] [-P servers] |"
 			    " -W fd [-Y n:fd:fd:fd ...]]");
 		}
@@ -997,6 +1005,9 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE,
 		    "-Q needs -b and takes no -p, -T or -W: a session VM's "
 		    "disk alone is quiesced");
+	if (hot >= 0 && qz < 0)
+		errx(VMM_EXIT_FAILURE,
+		    "-H needs -Q: a hot-plug disk is let go through PID 1");
 	/* The gfx VM's: one refusal a group, each with its line. */
 	if (wct >= 0 && ctl >= 0)
 		errx(VMM_EXIT_FAILURE,
@@ -1059,6 +1070,8 @@ main(int argc, char **argv)
 		fd_option(&fds[nfd++], net, "n", -1);
 	if (ctl >= 0)
 		fd_option(&fds[nfd++], ctl, "T", -1);
+	if (hot >= 0)
+		fd_option(&fds[nfd++], hot, "H", -1);
 	if (wct >= 0)
 		fd_option(&fds[nfd++], wct, "W", -1);
 	if (gfx >= 0)
@@ -1134,6 +1147,8 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE, "disk setup failed");
 	if (rodisk >= 0 && vblk_start(&vm, rodisk, 1, 0) != 0)
 		errx(VMM_EXIT_FAILURE, "read-only disk setup failed");
+	if (hot >= 0 && vblk_hot_start(&vm, hot) != 0)
+		errx(VMM_EXIT_FAILURE, "hot-plug slot setup failed");
 
 	/* A share that is not a directory is refused the same way. */
 	if (share >= 0 && viofs_start(&vm, share, share_gid) != 0)
@@ -1236,6 +1251,8 @@ main(int argc, char **argv)
 		devs |= ACPI_DEV_DISK;
 	if (rodisk >= 0)
 		devs |= ACPI_DEV_RODISK;
+	if (hot >= 0)
+		devs |= ACPI_DEV_HOTDISK;
 	if (share >= 0)
 		devs |= ACPI_DEV_FS;
 	if (nvfg == 0)
@@ -1297,7 +1314,8 @@ main(int argc, char **argv)
 		errx(VMM_EXIT_FAILURE, "vcpu threads failed");
 	/*
 	 * A 3D path the device serves: the region's address space, last
-	 * before the filter, and no socket but -R that takes a descriptor.
+	 * before the filter, and no socket but -R and -H that takes a
+	 * descriptor.
 	 * Then the filter, with the map's tail on that path alone, the
 	 * route table's with a PCI function that has MSI or MSI-X, and a
 	 * GPU's with its device descriptors.
@@ -1308,7 +1326,7 @@ main(int argc, char **argv)
 		sockets_take_none(bus, net);
 	if (nvfg > 0)
 		nvfd = vfio_fds(vfd, VFIO_FN_MAX);
-	if (vmm_seccomp_install(ctl >= 0, wct, gs, ng, pci_msix(), vfd,
+	if (vmm_seccomp_install(ctl >= 0, wct, hot, gs, ng, pci_msix(), vfd,
 	    nvfd) != 0)
 		errx(VMM_EXIT_FAILURE, "seccomp setup failed");
 	rv = vm_run(&vm);

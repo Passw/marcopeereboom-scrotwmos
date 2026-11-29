@@ -34,7 +34,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=31
+PLAN=32
 
 [ $# -eq 1 ] || { echo "usage: test_vmm_args.sh swm-vmm" >&2; exit 1; }
 VMM=$1
@@ -90,8 +90,8 @@ refused "-C and -V one descriptor" "-C 7 and -V 7 name the same file" \
 # -X, a mode of a VMM with a whole GPU and no DMA map, is gone: a usage
 # error, as any option the VMM does not take.
 refused "-X: not an option" "usage: swm-vmm" -X -C 7 -V 8 -A "$FN" -f 9
-refused "the usage names -S and -Q" \
-    "[-s fd -g gid [-S peers]] [-n fd [-N ip]] [-Q fd] |" -X
+refused "the usage names -S, -Q and -H" \
+    "[-s fd -g gid [-S peers]] [-n fd [-N ip]] [-Q fd [-H fd]] |" -X
 
 # ttvm: a bus, nothing of a screen; its read-only disk its own,
 # a descriptor open read-only.
@@ -104,6 +104,8 @@ refused "-W with -r" "$RNO" -W 9 -r 8
 QNO="-Q needs -b and takes no -p, -T or -W"
 refused "-Q without -b" "$QNO" -Q 9
 refused "-Q with -W" "$QNO" -Q 9 -W 7 -b 8
+# The hot-plug slot: let go through PID 1, so -Q too.
+refused "-H without -Q" "-H needs -Q" -H 9 -b 8
 
 # A container open for reading alone is not one the VMM can use.
 timeout 30 "$VMM" -C 6 -V 8 -A "$FN" -t 1 6< /dev/null 8<> "$WORK/b" \

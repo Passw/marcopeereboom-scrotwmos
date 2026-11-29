@@ -461,8 +461,10 @@ vmmio_read(const struct vmmio *t, uint64_t off)
 		return (t->isr);
 	case R_STATUS:
 		return (t->status | (t->dead ? VIRTIO_S_NEEDS_RESET : 0));
+	case R_CONFIG_GEN:
+		return (t->gen);
 	default:
-		return (0);	/* the generation, config: the device's */
+		return (0);	/* config: the device's */
 	}
 }
 
@@ -562,6 +564,15 @@ vmmio_fire(struct vm *vm, struct vmmio *t, uint32_t bits)
 {
 	t->isr |= bits;
 	vq_irq(vm, t->irq, 1);
+}
+
+void
+vmmio_config_changed(struct vm *vm, struct vmmio *t)
+{
+	t->gen++;
+	/* A driver not up reads the config whole when it comes up. */
+	if ((t->status & VIRTIO_S_DRIVER_OK) != 0)
+		vmmio_fire(vm, t, INT_CONFIG);
 }
 
 int

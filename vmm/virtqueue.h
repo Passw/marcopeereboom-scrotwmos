@@ -122,6 +122,7 @@ struct vmmio {
 	uint32_t		 drv_feat_sel;
 	uint32_t		 drv_feat[VMMIO_FEAT_WORDS];
 	uint32_t		 queue_sel;
+	uint32_t		 gen;		/* the config's generation */
 };
 
 /* The selected queue, or NULL past the device's. */
@@ -138,6 +139,13 @@ void		 vmmio_write(struct vm *vm, struct vmmio *t, uint64_t off,
 void		 vmmio_reset(struct vmmio *t);
 /* bits (INT_VRING, INT_CONFIG) into the interrupt status, the line up. */
 void		 vmmio_fire(struct vm *vm, struct vmmio *t, uint32_t bits);
+/*
+ * The device's config changed (a disk's capacity): its generation up,
+ * so a driver reading it across the change reads it again, and
+ * INT_CONFIG fired once the driver is up (DRIVER_OK).  The device's
+ * mutex held.
+ */
+void		 vmmio_config_changed(struct vm *vm, struct vmmio *t);
 /*
  * One access of the window at off, len bytes of data, under the
  * device's mutex: 32-bit registers, config space as the device says,

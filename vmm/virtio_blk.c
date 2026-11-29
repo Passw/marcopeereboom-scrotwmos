@@ -25,7 +25,10 @@
  * host's disk when the request comes back, and a guest that is killed
  * loses only what it had not synced, exactly as on real hardware.
  * The file is leased for the VMM's lifetime: a second VMM handed the
- * same file is refused before its guest exists.
+ * same file is refused before its guest exists.  The hot-plug slot (-H)
+ * is a third device, empty until the monitor gives it a disk on its own
+ * socket (hot_wire.h), and empty again at its word or its hang-up: the
+ * guest sees its size change.
  *
  * Threading: QEMU's shape, its iothread and its pool (hw/block/virtio-blk.c,
  * util/thread-pool.c; GPL2, the design taken and no
@@ -84,14 +87,17 @@
 #include "vmm/vmm.h"
 #include "vmm/virtio_mmio.h"
 #include "vmm/virtqueue.h"
+#include "vmm/hot_wire.h"
 
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
 
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -100,9 +106,14 @@
 
 #define VBLK_VENDOR	0x006d7773	/* "swm" */
 #define VBLK_NQUEUES	1
-#define VBLK_NDEVS	2		/* -b, -r */
-#define VBLK_ID		"swm-vblk"	/* what GET_ID answers */
-#define VBLK_ID_LEN	20		/* the buffer the spec sizes for it */
+#define VBLK_NDEVS	3		/* -b, -r, -H */
+#define VB_DISK		0
+#define VB_RO		1
+#define VB_HOT		2
+#define VBLK_ID		"swm-vblk"	/* what GET_ID answers; the slot's, */
+#define VBLK_ID_LEN	20		/* HOT_SLOT_ID; the spec sizes it */
+_Static_assert(sizeof(VBLK_ID) <= VBLK_ID_LEN &&
+    sizeof(HOT_SLOT_ID) <= VBLK_ID_LEN, "GET_ID's answer fits");
 #define VBLK_NSEGS	VBLK_QUEUE_MAX	/* a chain fills the ring at most */
 
 /*
@@ -190,6 +201,11 @@ struct vblk {
 	int		quit;
 	uint64_t	base;		/* its window */
 	int		ro;		/* -r: no write reaches the file */
+	int		hot;		/* -H: the slot, its fd -1 when empty */
+	int		ctl;		/* -H: the monitor's socket */
+	int		hot_wake[2];	/* -H: vblk_stop -> its thread */
+	pthread_t	hot_t;
+	int		have_hot_t;
 	int		enabled;
 	int		fd;
 	uint64_t	capacity;	/* sectors */
@@ -219,7 +235,7 @@ _Static_assert(VBLK_QUEUE_MAX <= VQ_TAKE_MAX, "the ring's chains, all taken");
  */
 static struct vblk_slot	vblk_slots[VBLK_NDEVS][VBLK_QUEUE_MAX];
 
-/* The disk (-b), and the read-only one (-r) beside it. */
+/* The disk (-b), the read-only one (-r) and the hot-plug slot (-H). */
 static struct vblk vbs[VBLK_NDEVS] = {
 	{ .mtx = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER,
 	  .wcv = PTHREAD_COND_INITIALIZER, .fd = -1, .base = VBLK_MMIO_BASE,
@@ -227,6 +243,9 @@ static struct vblk vbs[VBLK_NDEVS] = {
 	{ .mtx = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER,
 	  .wcv = PTHREAD_COND_INITIALIZER, .fd = -1, .base = VBRO_MMIO_BASE,
 	  .t.irq = VBRO_IRQ, .ro = 1 },
+	{ .mtx = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER,
+	  .wcv = PTHREAD_COND_INITIALIZER, .fd = -1, .base = VBHP_MMIO_BASE,
+	  .t.irq = VBHP_IRQ, .hot = 1, .ctl = -1, .hot_wake = { -1, -1 } },
 };
 
 /* The ring lied; vq_wedge() says what that means.  Ours is the disk. */
@@ -376,7 +395,10 @@ execute(struct vblk *vb, struct vblk_slot *r, uint8_t *bounce,
 		if (r->readable != 0)
 			return (VIRTIO_BLK_S_IOERR);
 		memset(id, 0, sizeof(id));
-		memcpy(id, VBLK_ID, sizeof(VBLK_ID));
+		if (vb->hot)
+			memcpy(id, HOT_SLOT_ID, sizeof(HOT_SLOT_ID));
+		else
+			memcpy(id, VBLK_ID, sizeof(VBLK_ID));
 		off = 0;
 		for (i = 0; i < r->niov && off < sizeof(id); i++) {
 			len = (uint32_t)r->iov[i].iov_len;
@@ -917,25 +939,24 @@ vblk_check_fd(int fd, int ro)
 }
 
 /*
- * Take the disk, and lease it: an open-file-description lock over the
- * whole file, so the launcher's own descriptor for it does not
+ * Take the disk fd into vb, and lease it: an open-file-description lock
+ * over the whole file, so the launcher's own descriptor for it does not
  * conflict and any other VMM's does.  Two guests on one image would
  * each corrupt the other's filesystem and nothing on the host would
  * notice; this is what notices.  The read-only disk takes a read lease:
  * a write lease needs a descriptor open for writing, and readers do not
- * corrupt one another.
+ * corrupt one another.  Before the threads, or with none in flight.
  */
-int
-vblk_start(struct vm *vm, int fd, int ro, int direct)
+static int
+take(struct vblk *vb, int fd, int direct)
 {
-	struct vblk	*vb = &vbs[ro ? 1 : 0];
 	struct flock	 fl;
 	off_t		 size;
 	uint32_t	 blk = VBLK_SECTOR;
-	int		 rv, i;
+	int		 i;
 	int		 f;
 
-	if (disk_check(fd, ro, &size) != 0)
+	if (disk_check(fd, vb->ro, &size) != 0)
 		return (-1);
 	/*
 	 * direct: O_DIRECT set here, or the disk refused -- never a
@@ -969,12 +990,30 @@ vblk_start(struct vm *vm, int fd, int ro, int direct)
 		}
 	}
 	memset(&fl, 0, sizeof(fl));
-	fl.l_type = ro ? F_RDLCK : F_WRLCK;
+	fl.l_type = vb->ro ? F_RDLCK : F_WRLCK;
 	fl.l_whence = SEEK_SET;
 	if (fcntl(fd, F_OFD_SETLK, &fl) != 0) {
 		warnx("disk fd %d is in use by another VMM", fd);
 		return (-1);
 	}
+	vb->fd = fd;
+	vb->capacity = (uint64_t)size / VBLK_SECTOR;
+	/* What the launcher wrote and did not sync, a FLUSH, if any, does. */
+	atomic_store(&vb->written, 1);
+	atomic_store(&vb->synced, 0);
+	atomic_store(&vb->refused, 0);
+	atomic_store(&vb->lost, 0);
+	vb->direct = direct;
+	vb->blk = blk;
+	return (0);
+}
+
+/* vb's transport and threads, its disk taken or its slot empty. */
+static int
+dev_start(struct vm *vm, struct vblk *vb, size_t k)
+{
+	int	rv, i;
+
 	vb->t.ops = &mmio_ops;
 	vb->t.dev = vb;
 	vb->t.name = "virtio-blk";
@@ -985,17 +1024,8 @@ vblk_start(struct vm *vm, int fd, int ro, int direct)
 	vb->t.q = vb->q;
 	vb->t.mtx = &vb->mtx;
 	vmmio_reset(&vb->t);
-	vb->fd = fd;
-	vb->capacity = (uint64_t)size / VBLK_SECTOR;
-	/* What the launcher wrote and did not sync, a FLUSH, if any, does. */
-	atomic_store(&vb->written, 1);
-	atomic_store(&vb->synced, 0);
-	atomic_store(&vb->refused, 0);
-	atomic_store(&vb->lost, 0);
-	vb->direct = direct;
-	vb->blk = blk;
-	vb->t.features = ro ? VBRO_FEATURES : VBLK_FEATURES |
-	    (direct ? VBLK_F_BLK_SIZE : 0);
+	vb->t.features = vb->ro ? VBRO_FEATURES : VBLK_FEATURES |
+	    (vb->direct ? VBLK_F_BLK_SIZE : 0);
 	vb->t.must = vb->t.features & ~VF_INDIRECT_DESC;
 	vb->vm = vm;
 	vb->kick = vb->hold = vb->quit = 0;
@@ -1003,7 +1033,7 @@ vblk_start(struct vm *vm, int fd, int ro, int direct)
 	vb->seq = 0;
 	atomic_store(&vb->queued, 0);
 	atomic_store(&vb->writing, 0);
-	vb->slot = vblk_slots[ro ? 1 : 0];
+	vb->slot = vblk_slots[k];
 	for (i = 0; i < VBLK_QUEUE_MAX; i++)
 		atomic_store(&vb->slot[i].state, SLOT_FREE);
 	/* Before the filter, which the threads then share (TSYNC). */
@@ -1026,6 +1056,205 @@ vblk_start(struct vm *vm, int fd, int ro, int direct)
 	return (0);
 }
 
+int
+vblk_start(struct vm *vm, int fd, int ro, int direct)
+{
+	size_t	k = ro ? VB_RO : VB_DISK;
+
+	if (take(&vbs[k], fd, direct) != 0)
+		return (-1);
+	return (dev_start(vm, &vbs[k], k));
+}
+
+/*
+ * The slot's disk changed (vblk_idle: nothing in flight, the mutex held
+ * throughout, so no worker reads vb->fd or vb->capacity meanwhile): a new
+ * generation, the guest told once its driver is up, the dispatcher woken
+ * for what was posted.  The mutex held.
+ */
+static void
+hot_changed(struct vblk *vb)
+{
+	vmmio_config_changed(vb->vm, &vb->t);
+	(void)pthread_cond_broadcast(&vb->cv);
+}
+
+/*
+ * HOT_GIVE: fd into the empty slot, open read-write and O_DSYNC, so a
+ * write is on the disk when the guest hears it is (write-through, no
+ * FLUSH offered) and a pull loses nothing the guest was told is written.
+ * 0, or an errno.
+ */
+static int
+hot_give(struct vblk *vb, int fd)
+{
+	int	fl, rc = 0;
+
+	if ((fl = fcntl(fd, F_GETFL)) == -1 || (fl & O_DSYNC) != O_DSYNC)
+		return (EINVAL);
+	(void)pthread_mutex_lock(&vb->mtx);
+	if (vb->quit)
+		rc = ESHUTDOWN;
+	else if (vb->fd >= 0)
+		rc = EBUSY;
+	else {
+		vblk_idle(vb);
+		if (take(vb, fd, 0) != 0)
+			rc = EINVAL;
+		else
+			hot_changed(vb);
+	}
+	(void)pthread_mutex_unlock(&vb->mtx);
+	return (rc);
+}
+
+/*
+ * HOT_EMPTY, and the peer gone or the stop: the slot's disk out, then
+ * synced and closed with the mutex free, so a disk that stalls stalls no
+ * vcpu.  A request after reads a disk of no size, and a FLUSH has nothing
+ * to sync.  0, or the sync's errno (writes not on the disk).
+ */
+static int
+hot_empty(struct vblk *vb)
+{
+	int	fd, rc = 0;
+
+	(void)pthread_mutex_lock(&vb->mtx);
+	if ((fd = vb->fd) >= 0) {
+		vblk_idle(vb);
+		vb->fd = -1;
+		vb->capacity = 0;
+		atomic_store(&vb->written, 0);
+		atomic_store(&vb->synced, 0);
+		hot_changed(vb);
+	}
+	(void)pthread_mutex_unlock(&vb->mtx);
+	if (fd >= 0) {
+		if (fdatasync(fd) != 0)
+			rc = errno;
+		(void)close(fd);
+	}
+	return (rc);
+}
+
+/*
+ * One record off the monitor's socket, and its descriptor: 1 (*fd -1
+ * when none came), 0 at the hang-up, -1 on a record not HOT_*'s size or
+ * more than one descriptor, every one taken closed.
+ */
+static int
+hot_recv(int s, struct hot_msg *m, int *fd)
+{
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(2 * sizeof(int))];
+	}		 c;
+	struct msghdr	 mh;
+	struct cmsghdr	*cm;
+	struct iovec	 iov;
+	ssize_t		 n;
+	size_t		 i, nfd = 0;
+	int		 got[2];
+
+	*fd = -1;
+	memset(&mh, 0, sizeof(mh));
+	iov.iov_base = m;
+	iov.iov_len = sizeof(*m);
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	mh.msg_control = c.b;
+	mh.msg_controllen = sizeof(c.b);
+	while ((n = recvmsg(s, &mh, MSG_CMSG_CLOEXEC)) < 0 && errno == EINTR)
+		;
+	if (n <= 0)
+		return (n == 0 ? 0 : -1);
+	for (cm = CMSG_FIRSTHDR(&mh); cm != NULL; cm = CMSG_NXTHDR(&mh, cm)) {
+		if (cm->cmsg_level != SOL_SOCKET ||
+		    cm->cmsg_type != SCM_RIGHTS || cm->cmsg_len < CMSG_LEN(0))
+			continue;
+		for (i = 0; i < (cm->cmsg_len - CMSG_LEN(0)) / sizeof(int) &&
+		    nfd < 2; i++)
+			memcpy(&got[nfd++], CMSG_DATA(cm) + i * sizeof(int),
+			    sizeof(int));
+	}
+	if ((size_t)n != sizeof(*m) || nfd > 1 || (mh.msg_flags &
+	    (MSG_TRUNC | MSG_CTRUNC)) != 0) {
+		for (i = 0; i < nfd; i++)
+			(void)close(got[i]);
+		return (-1);
+	}
+	if (nfd == 1)
+		*fd = got[0];
+	return (1);
+}
+
+/*
+ * The slot's thread: the monitor's records served and answered until it
+ * hangs up or vblk_stop wakes it, then the slot emptied.
+ */
+static void *
+hot_ctl(void *arg)
+{
+	struct vblk	*vb = arg;
+	struct pollfd	 p[2];
+	struct hot_msg	 m, r;
+	int		 fd, rv;
+
+	p[0].fd = vb->ctl;
+	p[1].fd = vb->hot_wake[0];
+	p[0].events = p[1].events = POLLIN;
+	for (;;) {
+		if (poll(p, 2, -1) < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		if (p[1].revents != 0 || (rv = hot_recv(vb->ctl, &m,
+		    &fd)) == 0)
+			break;
+		memset(&r, 0, sizeof(r));
+		r.op = HOT_DONE;
+		r.nonce = rv > 0 ? m.nonce : 0;
+		if (rv < 0)
+			r.rc = EPROTO;
+		else if (m.op == HOT_GIVE && fd >= 0)
+			r.rc = (uint32_t)hot_give(vb, fd);
+		else if (m.op == HOT_EMPTY && fd < 0)
+			r.rc = (uint32_t)hot_empty(vb);
+		else
+			r.rc = EPROTO;
+		if (fd >= 0 && r.rc != 0)
+			(void)close(fd);
+		if (send(vb->ctl, &r, sizeof(r), 0) != (ssize_t)sizeof(r))
+			break;
+	}
+	(void)hot_empty(vb);
+	return (NULL);
+}
+
+int
+vblk_hot_start(struct vm *vm, int ctl)
+{
+	struct vblk	*vb = &vbs[VB_HOT];
+	int		 rv;
+
+	vb->fd = -1;
+	vb->capacity = 0;
+	if (pipe2(vb->hot_wake, O_CLOEXEC) != 0) {
+		warn("virtio-blk: the slot's wake pipe");
+		return (-1);
+	}
+	if (dev_start(vm, vb, VB_HOT) != 0)
+		return (-1);
+	vb->ctl = ctl;
+	if ((rv = vm_io_thread(&vb->hot_t, hot_ctl, vb)) != 0) {
+		warnx("virtio-blk: the slot's thread: %s", strerror(rv));
+		return (-1);
+	}
+	vb->have_hot_t = 1;
+	return (0);
+}
+
 void
 vblk_settle(void)
 {
@@ -1040,19 +1269,36 @@ vblk_settle(void)
 	}
 }
 
-/* Both disks.  Closing a descriptor releases its lease with it. */
+/*
+ * Every disk.  Closing a descriptor releases its lease with it.  The
+ * slot's thread first, woken and joined: it empties the slot, synced,
+ * while the workers still serve what is in flight.
+ */
 void
 vblk_stop(void)
 {
-	size_t	k;
+	struct vblk	*hv = &vbs[VB_HOT];
+	size_t		 k;
+	char		 b = 1;
 
+	if (hv->have_hot_t) {
+		(void)write(hv->hot_wake[1], &b, sizeof(b));
+		(void)pthread_join(hv->hot_t, NULL);
+		hv->have_hot_t = 0;
+	}
+	for (k = 0; k < 2; k++)
+		if (hv->hot_wake[k] >= 0) {
+			(void)close(hv->hot_wake[k]);
+			hv->hot_wake[k] = -1;
+		}
 	for (k = 0; k < VBLK_NDEVS; k++) {
 		if (!vbs[k].enabled)
 			continue;
 		/* The requests in flight end, the rest stays unconsumed. */
 		vblk_threads_end(&vbs[k]);
 		vbs[k].enabled = 0;
-		(void)close(vbs[k].fd);
+		if (vbs[k].fd >= 0)
+			(void)close(vbs[k].fd);
 		vbs[k].fd = -1;
 	}
 }

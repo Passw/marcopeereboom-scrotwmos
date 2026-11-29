@@ -1593,7 +1593,7 @@ filter_routes(int msix)
 		err(1, "fork");
 	if (pid == 0) {
 		(void)close(p[0]);
-		if (vmm_seccomp_install(0, -1, NULL, 0, msix, NULL, 0) != 0)
+		if (vmm_seccomp_install(0, -1, -1, NULL, 0, msix, NULL, 0) != 0)
 			_exit(2);
 		if (syscall(SYS_ioctl, -1, KVM_SET_GSI_ROUTING, NULL) == -1 &&
 		    errno == EBADF)

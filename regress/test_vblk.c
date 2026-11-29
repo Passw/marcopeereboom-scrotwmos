@@ -41,6 +41,7 @@
 #include "vmm/vmm.h"
 #include "vmm/virtio_mmio.h"
 #include "vmm/virtqueue.h"
+#include "vmm/hot_wire.h"
 #include "tally.h"
 
 #include <sys/ioctl.h>
@@ -65,6 +66,7 @@
 #define WATCHDOG_S	60
 #define FILE_SECTORS	256ULL		/* the disk: 128 KiB of pattern */
 #define NOT_SERVED	0xffffffffU
+#define ID_LEN		20		/* GET_ID's answer, as the spec sizes it */
 
 /* Guest layout: the rings in one page, buffers above. */
 #define Q_DESC		0x10000ULL
@@ -139,7 +141,8 @@ ioctl(int fd, unsigned long req, ...)
 	va_start(ap, req);
 	il = va_arg(ap, struct kvm_irq_level *);
 	va_end(ap);
-	if (il->irq != (dev_base == VBLK_MMIO_BASE ? VBLK_IRQ : VBRO_IRQ))
+	if (il->irq != (dev_base == VBLK_MMIO_BASE ? VBLK_IRQ :
+	    dev_base == VBHP_MMIO_BASE ? VBHP_IRQ : VBRO_IRQ))
 		errx(1, "unexpected irq %u", il->irq);
 	line = (int)il->level;
 	line_sets++;
@@ -1932,6 +1935,154 @@ test_direct(void)
 	close(disk);
 }
 
+/*
+ * One record to the hot-plug slot's socket, fd with it when not -1
+ * (and fd2 too, when not -1):
+ * the slot's answer's rc, or -1 when none came.
+ */
+static int
+hot_ask(int s, uint32_t op, int fd, int fd2)
+{
+	union {
+		struct cmsghdr	h;
+		char		b[CMSG_SPACE(2 * sizeof(int))];
+	}		 c;
+	struct hot_msg	 m;
+	int		 fds[2] = { fd, fd2 };
+	size_t		 nfd = fd2 >= 0 ? 2 : 1;
+	struct msghdr	 mh;
+	struct cmsghdr	*cm;
+	struct iovec	 iov;
+
+	memset(&m, 0, sizeof(m));
+	m.op = op;
+	m.nonce = 0x5157ULL + op;
+	memset(&mh, 0, sizeof(mh));
+	iov.iov_base = &m;
+	iov.iov_len = sizeof(m);
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	if (fd >= 0) {
+		memset(&c, 0, sizeof(c));
+		mh.msg_control = c.b;
+		mh.msg_controllen = CMSG_SPACE(nfd * sizeof(int));
+		cm = CMSG_FIRSTHDR(&mh);
+		cm->cmsg_level = SOL_SOCKET;
+		cm->cmsg_type = SCM_RIGHTS;
+		cm->cmsg_len = CMSG_LEN(nfd * sizeof(int));
+		memcpy(CMSG_DATA(cm), fds, nfd * sizeof(int));
+	}
+	if (sendmsg(s, &mh, 0) != (ssize_t)sizeof(m) ||
+	    recv(s, &m, sizeof(m), 0) != (ssize_t)sizeof(m) ||
+	    m.op != HOT_DONE || (m.rc != EPROTO && m.nonce != 0x5157ULL + op))
+		return (-1);
+	return ((int)m.rc);
+}
+
+static uint64_t
+capacity(void)
+{
+	return ((uint64_t)reg_read(R_CONFIG + VBLK_CFG_CAPACITY) |
+	    (uint64_t)reg_read(R_CONFIG + VBLK_CFG_CAPACITY + 4) << 32);
+}
+
+/* The config interrupt raised since the last look, and acked. */
+static int
+config_fired(void)
+{
+	int	on = (reg_read(R_INT_STATUS) & INT_CONFIG) != 0;
+
+	reg_write(R_INT_ACK, INT_CONFIG);
+	return (on);
+}
+
+/*
+ * The hot-plug slot (-H): empty at the start, a disk of no size whose
+ * GET_ID says HOT_SLOT_ID; a give takes the disk, the size and the
+ * generation change and the config interrupt fires; a second give is
+ * refused while it holds one; an empty syncs and lets go; a record of
+ * no op, a give of two disks, of a read-only disk or of one not O_DSYNC
+ * is refused; the monitor's
+ * hang-up empties it.
+ */
+static void
+test_hot(void)
+{
+	char		path[] = "/tmp/vblk-hot-XXXXXX";
+	char		path2[] = "/tmp/vblk-hot2-XXXXXX";
+	char		id[ID_LEN + 1];
+	uint32_t	ul, gen;
+	uint64_t	cap = 1;
+	int		sv[2], ro, hd, i;
+
+	disk = scratch(path, (off_t)(FILE_SECTORS * VBLK_SECTOR));
+	fill_file();
+	ro = open(path, O_RDONLY | O_DSYNC);
+	hd = open(path, O_RDWR | O_DSYNC);
+	unlink(path);
+	if (ro < 0 || hd < 0 || socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) != 0)
+		err(1, "the slot's files");
+	tally_check(vblk_hot_start(&vm, sv[1]) == 0, "hot: the slot starts");
+	dev_base = VBHP_MMIO_BASE;
+	driver_up();
+	gen = reg_read(R_CONFIG_GEN);
+	memset(gpa(DATA_BUF), 0, ID_LEN);
+	tally_check(capacity() == 0 && submit(VIRTIO_BLK_T_GET_ID, 0, 1,
+	    ID_LEN, DESC_F_WRITE, &ul) == VIRTIO_BLK_S_OK &&
+	    memcpy(id, gpa(DATA_BUF), ID_LEN) != NULL &&
+	    (id[ID_LEN] = '\0') == '\0' && strcmp(id, HOT_SLOT_ID) == 0,
+	    "hot: empty, a disk of no size, its id the slot's");
+	tally_check(submit(VIRTIO_BLK_T_IN, 0, 1, VBLK_SECTOR, DESC_F_WRITE,
+	    &ul) == VIRTIO_BLK_S_IOERR && submit(VIRTIO_BLK_T_FLUSH, 0, 0, 0,
+	    0, &ul) == VIRTIO_BLK_S_OK,
+	    "hot: empty, a read is IOERR, a flush has nothing to sync");
+	tally_check(hot_ask(sv[0], HOT_GIVE, ro, -1) == EINVAL &&
+	    hot_ask(sv[0], HOT_GIVE, disk, -1) == EINVAL && capacity() == 0,
+	    "hot: a read-only disk, or one not O_DSYNC, is refused");
+	(void)config_fired();
+	tally_check(hot_ask(sv[0], HOT_GIVE, hd, -1) == 0 &&
+	    capacity() == FILE_SECTORS && reg_read(R_CONFIG_GEN) != gen &&
+	    config_fired(), "hot: a give takes the disk: its size, a new "
+	    "generation, the config interrupt");
+	tally_check(submit(VIRTIO_BLK_T_IN, 3, 1, VBLK_SECTOR, DESC_F_WRITE,
+	    &ul) == VIRTIO_BLK_S_OK && data_is(0, VBLK_SECTOR, 3),
+	    "hot: the disk is read");
+	tally_check(hot_ask(sv[0], HOT_GIVE, ro, -1) == EBUSY &&
+	    capacity() == FILE_SECTORS, "hot: a second give is refused");
+	memset(gpa(DATA_BUF), 0xee, VBLK_SECTOR);
+	i = syncs;
+	tally_check(submit(VIRTIO_BLK_T_OUT, 5, 1, VBLK_SECTOR, 0, &ul) ==
+	    VIRTIO_BLK_S_OK && hot_ask(sv[0], HOT_EMPTY, -1, -1) == 0 &&
+	    syncs == i + 1 && capacity() == 0 && config_fired() &&
+	    file_is(5, 0xee), "hot: an empty syncs the write and lets go");
+	tally_check(submit(VIRTIO_BLK_T_OUT, 5, 1, VBLK_SECTOR, 0, &ul) ==
+	    VIRTIO_BLK_S_IOERR && hot_ask(sv[0], HOT_EMPTY, -1, -1) == 0 &&
+	    hot_ask(sv[0], 9, -1, -1) == EPROTO && hot_ask(sv[0], HOT_EMPTY,
+	    ro, -1) == EPROTO && hot_ask(sv[0], HOT_GIVE, hd, ro) == EPROTO &&
+	    capacity() == 0, "hot: then a write is IOERR; an empty slot "
+	    "empties; a record of no op, an empty with a disk, a give of two "
+	    "refused");
+	/* The device closed its copy: the monitor gives another disk. */
+	close(disk);
+	close(hd);
+	disk = scratch(path2, (off_t)(FILE_SECTORS * VBLK_SECTOR));
+	hd = open(path2, O_RDWR | O_DSYNC);
+	unlink(path2);
+	tally_check(hd >= 0 && hot_ask(sv[0], HOT_GIVE, hd, -1) == 0 &&
+	    capacity() == FILE_SECTORS, "hot: a disk given again");
+	(void)close(sv[0]);
+	for (i = 0; i < 5000 && (cap = capacity()) != 0; i++)
+		(void)usleep(1000);
+	tally_check(cap == 0, "hot: the monitor's hang-up empties the slot");
+	vblk_stop();
+	close(ro);
+	close(hd);
+	close(disk);
+	dev_base = VBLK_MMIO_BASE;
+	disk = -1;
+}
+
+
 int
 main(void)
 {
@@ -1940,7 +2091,7 @@ main(void)
 	uint8_t	*map;
 	int	d2;
 
-	tally_plan(156);
+	tally_plan(167);
 	signal(SIGSEGV, fatal_handler);
 	signal(SIGBUS, fatal_handler);
 	signal(SIGALRM, fatal_handler);
@@ -2020,6 +2171,7 @@ main(void)
 	disk = -1;
 	test_ro();
 	test_direct();
+	test_hot();
 
 	return (tally_done());
 }

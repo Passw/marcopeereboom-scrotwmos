@@ -836,7 +836,7 @@ test_filter(void)
 	if ((pid = fork()) == -1)
 		err(1, "fork");
 	if (pid == 0) {
-		if (vmm_seccomp_install(0, ctl, NULL, 0, 0, NULL, 0) != 0)
+		if (vmm_seccomp_install(0, ctl, -1, NULL, 0, 0, NULL, 0) != 0)
 			_exit(3);
 		len = sizeof(ck);
 		if (getsockopt(sv[0], SOL_SOCKET, SO_COOKIE, &ck, &len) != 0)
@@ -873,7 +873,7 @@ test_filter_end(void)
 	if ((pid = fork()) == -1)
 		err(1, "fork");
 	if (pid == 0) {
-		if (vmm_seccomp_install(0, ctl, NULL, 0, 0, NULL, 0) != 0)
+		if (vmm_seccomp_install(0, ctl, -1, NULL, 0, 0, NULL, 0) != 0)
 			_exit(3);
 		_exit(vgt_ctl(&t, ctl, now, &slot) == -1 ? 0 : 5);
 	}

@@ -324,8 +324,16 @@ int	vm_stopping(void);
 #define VNET_IRQ	9
 #define VNET_QUEUE_MAX	256
 /*
+ * The hot-plug slot (-H): a
+ * virtio-blk device in the page and on the line after the net device's,
+ * empty until the monitor gives it a disk.  Present only with -H.
+ */
+#define VBHP_MMIO_BASE	0xd0005000ULL
+#define VBHP_IRQ	10
+/*
  * virtio-mmio GPU: two pages after the net
- * device's, the line after next (the page and line between unused).
+ * device's, the line after next (the page and line between, the
+ * hot-plug slot's).
  * Present only when the monitor names a path (-G); the no-GPU path serves
  * 2D here and copies each flush into the pixel window.  Two queues, control
  * then cursor.
@@ -443,6 +451,10 @@ _Static_assert(VFS_MMIO_BASE + VFS_MMIO_SIZE <= VBAL_MMIO_BASE,
     "the share window overlaps the balloon's");
 _Static_assert(VBAL_MMIO_BASE + VBAL_MMIO_SIZE <= VNET_MMIO_BASE,
     "the balloon window overlaps the net device");
+_Static_assert(VNET_MMIO_BASE + VNET_MMIO_SIZE <= VBHP_MMIO_BASE &&
+    VBHP_MMIO_BASE + VBLK_MMIO_SIZE <= VGPU_MMIO_BASE &&
+    VNET_IRQ < VBHP_IRQ && VBHP_IRQ < VGPU_IRQ,
+    "the hot-plug slot sits between the net and GPU devices");
 _Static_assert(VNET_MMIO_BASE + VNET_MMIO_SIZE <= VGPU_MMIO_BASE,
     "the net window overlaps the GPU's");
 _Static_assert(VBRO_MMIO_BASE + VBLK_MMIO_SIZE <= VMM_FB_BASE,
@@ -526,6 +538,7 @@ int	arch_handle_exit(struct vcpu *v);
  * seccomp_vmm.c — the VMM's own filter, installed once setup is done
  * and before the guest runs; trunk adds the switch's calls (-T); gctl,
  * the gfx VM's control socket (-W), else -1, its trunk's (gfxvm_rules);
+ * hot, the hot-plug slot's socket (-H), else -1, recvmsg on it alone;
  * gfx, ngfx of them, the -R numbers of the 3D paths the devices serve
  * (vgpu_region), the map's; msix, a PCI function has MSI-X
  * (pci_msix), the route table's; vfio, nvfio of them, the device
@@ -535,8 +548,8 @@ int	arch_handle_exit(struct vcpu *v);
  * (pci.c); with none, any advice, the balloon's.  -1 with the reason
  * said.
  */
-int	vmm_seccomp_install(int trunk, int gctl, const int *gfx, int ngfx,
-	    int msix, const int *vfio, int nvfio);
+int	vmm_seccomp_install(int trunk, int gctl, int hot, const int *gfx,
+	    int ngfx, int msix, const int *vfio, int nvfio);
 
 /*
  * serial.c — the guest's console, as lines on our stdout.  Each begins
@@ -591,6 +604,11 @@ int	vcon_mmio(struct vm *vm, uint64_t addr, uint32_t len, uint8_t *data,
  * read-write (ro: read-only). */
 int	vblk_check_fd(int fd, int ro);
 int	vblk_start(struct vm *vm, int fd, int ro, int direct);
+/*
+ * The hot-plug slot, empty, and its thread on ctl, the monitor's -H
+ * socket (vmm/hot_wire.h).  Before the filter.
+ */
+int	vblk_hot_start(struct vm *vm, int ctl);
 void	vblk_stop(void);
 /* Every request a QueueNotify kicked so far served: a test's barrier. */
 void	vblk_settle(void);
