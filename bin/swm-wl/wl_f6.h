@@ -23,7 +23,8 @@
 #ifndef SWM_WL_F6_H
 #define SWM_WL_F6_H
 
-#include "bin/swm-wl/wl_fscreen.h"	/* struct panel_keys */
+#include "bin/swm-wl/wl_answer.h"	/* ans_pass */
+#include "bin/swm-wl/wl_fscreen.h"	/* panel_keys, panel_popup */
 #include "lib/libsession/helper.h"	/* HELPER_DISK_* */
 #include "lib/libsession/session.h"	/* SESSION_NAME_MAX */
 
@@ -71,12 +72,12 @@ struct f6_mount {
 
 /*
  * F6's list: the disks' header; a disk's row, PANEL_DRILL first, its
- * reads and writes a second (F2_NONE "-"); the mounts' header and a
- * mount's row.
+ * reads and writes a second (F2_NONE "-"), its use last (f6_use); the
+ * mounts' header and a mount's row.
  */
 void		 f6_disk_head(char *, size_t);
 void		 f6_disk_line(char *, size_t, const char *, long long, int, int,
-		    bool);
+		    bool, const char *);
 void		 f6_mount_head(char *, size_t);
 void		 f6_mount_line(char *, size_t, const struct f6_mount *);
 
@@ -95,9 +96,82 @@ void		 f6_part_line(char *, size_t, const char *, long long,
 void		 f6_more_line(char *, size_t, int);
 
 /*
+ * F6's add, as the list's
+ * first line shows it: st the add shown, NONE none; old while the
+ * monitor's ended add (DISK_STATUS's add) is one from before this F6
+ * opened, not shown.  An add asked shows as running until the monitor
+ * answers; refused there, why.
+ */
+struct f6_add {
+	struct helper_disk_add_state	st;
+	bool				old;
+};
+
+void		 f6_add_open(struct f6_add *);
+void		 f6_add_status(struct f6_add *,
+		    const struct helper_disk_add_state *);
+void		 f6_add_sent(struct f6_add *, const char *);
+void		 f6_add_answer(struct f6_add *, int, const char *);
+/* The list's add line: mib the disk's size, F2_NONE not known. */
+void		 f6_add_line(char *, size_t, const struct f6_add *, long long);
+
+/*
+ * A disk's row in DISK_STATUS's devs, NULL none; its use word on the
+ * list: "adding" while its add runs, "system", "new", else "".
+ */
+const struct helper_disk_dev *f6_dev_of(const struct helper_disk_status *,
+		    const char *);
+const char	*f6_use(const struct helper_disk_status *,
+		    const struct f6_add *, const char *);
+
+/*
+ * F6's question as the F screens' popup (wl_fscreen.h), F11's way: ADD
+ * the erase and add, with the screen's password; NOT why a disk may not
+ * be added, Esc's alone.  Its words in pop, the password in pw until
+ * the request holds it (f6_ask_end).
+ */
+#define F6_ASK_ADD	1
+#define F6_ASK_NOT	2
+#define F6_POP_W	96
+#define F6_POP_ASK	0
+#define F6_POP_BODY	1
+#define F6_POP_CAUTION	2
+#define F6_POP_FIELD	3
+struct f6_ask {
+	int		ask;		/* F6_ASK_*, 0 none */
+	char		disk[HELPER_DEV_NAME];
+	uint64_t	seq;		/* its row's diskseq, as shown */
+	char		pop[F6_POP_FIELD + 1][F6_POP_W];
+	struct ans_pass	pw;
+};
+
+/* What a popup's answer leaves wl_panel.c to do. */
+enum f6_do {
+	F6_NONE,
+	F6_DRAW,
+	F6_ADD		/* privsep_async_disk_add(disk, seq, pw), f6_ask_end */
+};
+
+/*
+ * a on disk name: the erase and add asked when DISK_STATUS says it may
+ * be added and no add runs, else why not.  f6_not: the why box, its
+ * words the caller's.  f6_ask_end: no question, the password wiped.
+ */
+void		 f6_ask_add(struct f6_ask *, const struct helper_disk_status *,
+		    const struct f6_add *, const char *);
+void		 f6_not(struct f6_ask *, const char *, ...)
+		    __attribute__((format(printf, 2, 3)));
+void		 f6_ask_end(struct f6_ask *);
+/* The question's popup, its answer and arg the caller's; false none. */
+bool		 f6_popup(struct f6_ask *, struct panel_popup *);
+enum f6_do	 f6_pop_answered(struct f6_ask *, enum panel_answer,
+		    const char *, size_t);
+
+/*
  * What F6's list holds now, and its groups by their first lines: the
- * backup line and a blank (-1: none), the disks, the mounts, the
- * images, one blank line apart; n its lines, line 0 the keys line.
+ * add's line and a blank, the backup line and a blank (-1: none), the
+ * disks, the mounts, the images, one blank line apart; n its lines,
+ * line 0 the keys line.
  */
 struct f6_have {
 	bool	place;			/* a backup line */
@@ -105,10 +179,11 @@ struct f6_have {
 	int	mounts, mounts_more;
 	bool	images_ok;		/* the monitor answered */
 	int	images, images_more;
+	bool	add;			/* an add's line */
 };
 
 struct f6_at {
-	int	place, disks, mounts, images, n;
+	int	add, place, disks, mounts, images, n;
 };
 
 void		 f6_layout(struct f6_at *, const struct f6_have *);
@@ -142,9 +217,11 @@ bool		 f6_nav_shown(const struct f6_nav *, int, const struct f6_at *,
 		    int);
 
 /*
- * F6's own keys (wl_fscreen.h): Enter opens a disk on the list; a disk
- * opened, none but the common ones.
+ * F6's own keys (wl_fscreen.h): Enter opens a disk on the list, a adds
+ * the selected one while it is new (F6_S_ADD); a disk opened, none but
+ * the common ones.
  */
+#define F6_S_ADD	PANEL_S_OWN(0)
 extern const struct panel_keys	f6_keys_list, f6_keys_open;
 
 #endif

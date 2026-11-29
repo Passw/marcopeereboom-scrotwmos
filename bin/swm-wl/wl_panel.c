@@ -759,7 +759,7 @@ f2_detail_line(char *raw, size_t len, int idx)
 #define F6_PARTS	8
 #define F6_IMAGES	10
 #define F6_DLINES	(6 + F6_PARTS + 1)
-#define F6_GRAPH_COL	63	/* the list's graph: col 3, 58 of words, 2 */
+#define F6_GRAPH_COL	71	/* the list's graph: col 3, 66 of words, 2 */
 /* An opened disk's two: col 3, a status line with an 11-cell rate, 2. */
 #define F6_DGRAPH_COL	(3 + PANEL_STATUS_COL + 11 + 2)
 #define F6_RATE_MIN	1024	/* KiB/s: a graph's least full height */
@@ -804,6 +804,18 @@ static int			 f6i_n, f6i_more;
 static int			 f6i_runs;	/* the sessions running */
 static bool			 f6i_ok;	/* the monitor answered */
 static uint64_t			 f6i_ms;	/* the last asked */
+
+/*
+ * F6's add, F11's place's
+ * way: a on a new disk asks in a popup, with the screen's password, and
+ * DISK_ADD sends it; its state on the list's first line, from
+ * DISK_STATUS's add, asked once a second as the images.  It erases a
+ * disk: a kept keyboard's alone, as F11's place (f11_act_needs).
+ */
+static struct f6_add		 f6a;
+static struct f6_ask		 f6q;
+static struct panel_popup	 f6_pop;
+static bool			 f6_pinned;
 
 /* A number read from /sys/class/block/name/file, or F2_NONE. */
 static long long
@@ -1010,6 +1022,8 @@ f6_images_done(int rc, const char *err, void *arg)
 	f6ds = f6ds_in;
 	if (!f6i_ok)
 		memset(&f6ds, 0, sizeof(f6ds));
+	else
+		f6_add_status(&f6a, &f6ds.add);
 	for (i = 0; i < f6ds.n; i++) {
 		s = &f6ds.s[i];
 		if (s->stopped)		/* F11's disaster recovery's alone */
@@ -1171,6 +1185,7 @@ f6_at_now(struct f6_at *a)
 	h.images_ok = f6i_ok;
 	h.images = f6i_n;
 	h.images_more = f6i_more;
+	h.add = f6a.st.state != HELPER_ADD_NONE;
 	f6_layout(a, &h);
 }
 
@@ -1204,6 +1219,18 @@ f6_lines(void)
 	return (a.n);
 }
 
+/* The disk name's row, NULL none. */
+static const struct f6_row *
+f6_row_of(const char *name)
+{
+	int	i;
+
+	for (i = 0; i < f6_n; i++)
+		if (strcmp(f6[i].name, name) == 0)
+			return (&f6[i]);
+	return (NULL);
+}
+
 /* Line idx of F6's list into raw (f6_layout). */
 static void
 f6_line(char *raw, size_t len, int idx)
@@ -1216,7 +1243,10 @@ f6_line(char *raw, size_t len, int idx)
 	int			 i;
 
 	f6_at_now(&a);
-	if (idx == a.place) {
+	if (idx == a.add) {
+		r = f6_row_of(f6a.st.name);
+		f6_add_line(raw, len, &f6a, r != NULL ? r->mib : F2_NONE);
+	} else if (idx == a.place) {
 		v = f6_place(name, sizeof(name));
 		(void)snprintf(label, sizeof(label), "Backup of %s", name);
 		(void)panel_status(raw, len, label, v);
@@ -1230,7 +1260,8 @@ f6_line(char *raw, size_t len, int idx)
 			r = &f6[i];
 			f6_disk_line(raw, len, r->name, r->mib,
 			    F6_LAST(r->rd_hist, r->nhist),
-			    F6_LAST(r->wr_hist, r->nhist), r->removable);
+			    F6_LAST(r->wr_hist, r->nhist), r->removable,
+			    f6_use(&f6ds, &f6a, r->name));
 		} else
 			f6_more_line(raw, len, f6_more);
 	} else if (idx >= a.mounts && idx < a.images - 1) {
@@ -1268,15 +1299,12 @@ f6_line(char *raw, size_t len, int idx)
 static void
 f6_detail_line(char *raw, size_t len, int idx)
 {
-	const struct f6_row	*r = NULL;
+	const struct f6_row	*r;
 	const struct f6_mount	*m;
 	const struct f6_part	*p;
 	int			 i;
 
-	for (i = 0; i < f6_n; i++)
-		if (strcmp(f6[i].name, f6_open) == 0)
-			r = &f6[i];
-	if (r == NULL) {
+	if ((r = f6_row_of(f6_open)) == NULL) {
 		if (idx == 1)
 			(void)panel_status(raw, len, f6_open, "removed");
 		return;
@@ -1302,9 +1330,9 @@ f6_detail_line(char *raw, size_t len, int idx)
 }
 
 /*
- * F6's own keys and *state (wl_fscreen.h): on the list, Enter on a disk
- * and PgUp/PgDn while its lines are more than the body; a disk opened,
- * Esc back alone.
+ * F6's own keys and *state (wl_fscreen.h): on the list, Enter on a disk,
+ * a on a new one while no add runs, and PgUp/PgDn while its lines are
+ * more than the body; a disk opened, Esc back alone.
  */
 static const struct panel_keys *
 f6_keys_now(int *state)
@@ -1315,6 +1343,9 @@ f6_keys_now(int *state)
 	}
 	*state = (f6_n > 0 ? PANEL_S_ROWS : 0) |
 	    (f6_lines() - 1 > panel_body ? PANEL_S_SCROLLS : 0);
+	if (f6_n > 0 && f6a.st.state != HELPER_ADD_RUNNING &&
+	    strcmp(f6_use(&f6ds, &f6a, f6[f6v.sel].name), "new") == 0)
+		*state |= F6_S_ADD;
 	return (&f6_keys_list);
 }
 /*
@@ -5943,17 +5974,100 @@ f2_key(xkb_keysym_t sym, enum key_trust key)
 	panel_draw();
 }
 
+static void	f6_pop_answer(enum panel_answer, const char *, size_t,
+	    enum key_trust, void *);
+
+/*
+ * F6's question up or gone: the F screens' popup its words now, the
+ * password's stars too, or none.
+ */
+static void
+f6_pop_sync(void)
+{
+	if (f6_popup(&f6q, &f6_pop)) {
+		f6_pop.answer = f6_pop_answer;
+		panel_pop = &f6_pop;
+	} else if (panel_pop == &f6_pop)
+		panel_pop = NULL;
+}
+
+/* DISK_ADD's answer: the add started, or refused and why. */
+static void
+f6_add_done(int rc, const char *err, void *arg)
+{
+	(void)arg;
+	f6_add_answer(&f6a, rc, err);
+	if (rc != 0)
+		warnx("panel 6: disk %s not added: %s", f6a.st.name, err);
+	else
+		warnx("panel 6: disk %s being added", f6a.st.name);
+	f6_images();
+	if (panel_open == 6)
+		panel_draw();
+}
+
+/*
+ * F6's popup answered (panel_popup_key): a cancel at once; the rest
+ * only from a keyboard the add needs, on an F6 a real keyboard opened
+ * and drew.  The password sent is wiped at once, as F11's.
+ */
+static void
+f6_pop_answer(enum panel_answer a, const char *utf8, size_t len,
+    enum key_trust trust, void *arg)
+{
+	(void)arg;
+	if (a != PANEL_CANCEL &&
+	    !panel_may_act(trust, KEY_KEPT, panel_real, panel_drawn)) {
+		warnx("panel 6: this keyboard cannot add a disk");
+		return;
+	}
+	if (f6_pop_answered(&f6q, a, utf8, len) == F6_ADD) {
+		warnx("panel 6: adding disk %s", f6q.disk);
+		f6_add_sent(&f6a, f6q.disk);
+		privsep_async_disk_add(f6q.disk, f6q.seq, f6q.pw.pass,
+		    f6_add_done, NULL);
+		f6_ask_end(&f6q);	/* the request has the password */
+	}
+	f6_pop_sync();
+	panel_draw();
+}
+
+/*
+ * a on F6's list: the selected disk's add asked, or why not, from a
+ * keyboard the add needs; a keyboard plugged in after boot is told.
+ */
+static void
+f6_add_key(enum key_trust key)
+{
+	const char	*name = f6[f6v.sel].name;
+
+	if (panel_may_act(key, KEY_KEPT, panel_real, panel_drawn))
+		f6_ask_add(&f6q, &f6ds, &f6a, name);
+	else if (key != KEY_PROGRAM && panel_real && panel_drawn)
+		f6_not(&f6q, "This keyboard cannot add a disk: it was not "
+		    "there at boot or accepted on the USB screen");
+	else {
+		warnx("panel 6: a client's keyboard cannot add a disk");
+		return;
+	}
+	warnx("panel 6: %s %s", f6q.ask == F6_ASK_ADD ? "asking to add" :
+	    "cannot add", name);
+	f6_pop_sync();
+}
+
 /*
  * A key on F6: Up and Down select a disk, the list scrolled to show it
  * when drawn (f6_nav_view), and Enter opens it while it is shown and
- * still a disk; PgUp and PgDn scroll the list a body at a time; no
- * disk, Up and Down scroll (wl_f6.c).  A real keyboard's only on an F6
- * a real keyboard opened, as F2's.  Opened, no key but Esc (panel_key).
+ * still a disk; a asks to add it (f6_add_key); PgUp and PgDn scroll the
+ * list a body at a time; no disk, Up and Down scroll (wl_f6.c).  A real
+ * keyboard's only on an F6 a real keyboard opened, as F2's.  Opened, no
+ * key but Esc (panel_key).
  */
 static void
-f6_key(xkb_keysym_t sym, bool real)
+f6_key(xkb_keysym_t sym, enum key_trust key)
 {
 	struct f6_at	a;
+	bool		real = key != KEY_PROGRAM;
 
 	if (panel_real && !real) {
 		warnx("panel 6: a client's keyboard cannot move the "
@@ -5975,6 +6089,11 @@ f6_key(xkb_keysym_t sym, bool real)
 		(void)strlcpy(f6_open, f6[f6v.sel].name, sizeof(f6_open));
 		warnx("panel 6: opening disk %s", f6_open);
 		f6_parts(f6_open);
+		break;
+	case XKB_KEY_a:
+		if (f6_n == 0 || !f6_nav_shown(&f6v, f6_n, &a, panel_body))
+			return;
+		f6_add_key(key);
 		break;
 	case XKB_KEY_Up:
 	case XKB_KEY_Down:
@@ -6344,6 +6463,7 @@ panel_drop(void)
 	f2e_open[0] = '\0';	/* an engine opened too */
 	f8v.opened = false;	/* a sensor too */
 	f6_open[0] = '\0';	/* a disk too */
+	f6_ask_end(&f6q);	/* and F6's question, its password */
 	f11_reset(&f11);	/* and F11's question, its password */
 	f5_type_end();		/* and a Wi-Fi passphrase half typed */
 	f7_scan_end();		/* and a scan, the monitor's window with it */
@@ -6557,6 +6677,8 @@ panel_toggle(int n, bool real)
 		if (n == 6 && real && !panel_real) {
 			memset(&f6v, 0, sizeof(f6v));
 			f6_open[0] = '\0';
+			f6_ask_end(&f6q);
+			f6_pop_sync();
 		}
 		/* And F11's: a client's question never meets a real y. */
 		if (n == 11 && real && !panel_real) {
@@ -6603,8 +6725,16 @@ panel_toggle(int n, bool real)
 		f2_gpu_sample(true);
 		break;
 	case 6:
+		/* Its password's buffer pinned once, as F11's. */
+		if (!f6_pinned) {
+			if (mlock(f6q.pw.pass, sizeof(f6q.pw.pass)) != 0)
+				warn("panel 6: mlock the password's buffer");
+			f6_pinned = true;
+		}
 		memset(&f6v, 0, sizeof(f6v));
 		f6_open[0] = '\0';
+		f6_ask_end(&f6q);
+		f6_add_open(&f6a);
 		f6_sample();
 		f6_mounts();
 		f6_images();
@@ -6860,7 +6990,7 @@ panel_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 		return;
 	}
 	if (panel_open == 6) {
-		f6_key(sym, real);
+		f6_key(sym, key);
 		return;
 	}
 	if (panel_open == 1) {

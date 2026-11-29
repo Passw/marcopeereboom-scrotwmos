@@ -226,7 +226,7 @@ claim_legs(void)
 	seq = disk_seq(NULL, claim_loop);
 	tally_check(seq != 0, "a disk has a sequence number (diskseq)");
 
-	c = disk_claim(claim_loop, seq, 1);
+	c = disk_claim(claim_loop, seq, DISK_CLAIM_LOCK);
 	tally_check(c >= 0 && fstat(c, &h) == 0 && stat(claim_loop, &d) == 0 &&
 	    h.st_rdev == d.st_rdev, "a free loop device is claimed: its fd");
 	if ((hold = open(claim_loop, O_RDONLY | O_CLOEXEC)) < 0)
@@ -234,7 +234,7 @@ claim_legs(void)
 	tally_check(flock(hold, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK,
 	    "the claim holds the disk locked");
 	(void)close(hold);
-	tally_check(disk_claim(claim_loop, seq, 1) == -1,
+	tally_check(disk_claim(claim_loop, seq, DISK_CLAIM_LOCK) == -1,
 	    "a disk another claim holds locked is refused");
 	c2 = disk_claim(claim_loop, seq, 0);
 	tally_check(c2 >= 0, "unlocked, the claim does not wait on the lock");
@@ -283,26 +283,26 @@ claim_legs(void)
 	    "the disk's size, from /sys/block");
 	(void)close(c);
 
-	c = disk_claim(claim_loop, seq, 1);
+	c = disk_claim(claim_loop, seq, DISK_CLAIM_LOCK);
 	tally_check(c >= 0, "released, it can be claimed again");
 	if (c >= 0)
 		(void)close(c);
 	oseq = disk_seq(NULL, other_loop);
 	tally_check(oseq != 0 && oseq != seq &&
-	    disk_claim(claim_loop, oseq, 1) == -1 &&
-	    disk_claim(claim_loop, 0, 1) == -1,
+	    disk_claim(claim_loop, oseq, DISK_CLAIM_LOCK) == -1 &&
+	    disk_claim(claim_loop, 0, DISK_CLAIM_LOCK) == -1,
 	    "not the disk chosen (another's diskseq, or none): refused");
 	if ((hold = open(claim_loop, O_RDONLY | O_EXCL)) < 0)
 		err(1, "hold %s", claim_loop);
-	tally_check(disk_claim(claim_loop, seq, 1) == -1,
+	tally_check(disk_claim(claim_loop, seq, DISK_CLAIM_LOCK) == -1,
 	    "a disk the kernel holds (an exclusive claim) is refused");
 	(void)close(hold);
 	if ((hold = open(part, O_RDONLY | O_EXCL)) < 0)
 		err(1, "hold %s", part);
-	tally_check(disk_claim(claim_loop, seq, 1) == -1,
+	tally_check(disk_claim(claim_loop, seq, DISK_CLAIM_LOCK) == -1,
 	    "a disk whose partition the kernel holds is refused");
 	(void)close(hold);
-	c2 = disk_claim(other_loop, oseq, 1);
+	c2 = disk_claim(other_loop, oseq, DISK_CLAIM_LOCK);
 	tally_check(c2 >= 0,
 	    "the second loop device on the image is its own disk");
 	if (c2 >= 0)
@@ -313,7 +313,7 @@ claim_legs(void)
 		errx(1, "losetup -d");
 	loop_on(claim_loop, sizeof(claim_loop));
 	tally_check(disk_seq(NULL, claim_loop) > oseq &&
-	    disk_claim(claim_loop, seq, 1) == -1,
+	    disk_claim(claim_loop, seq, DISK_CLAIM_LOCK) == -1,
 	    "a loop device attached again is not the disk that was chosen");
 	claim_cleanup();
 }
@@ -1022,7 +1022,7 @@ main(void)
 		tally_skip_note(21, "disk_claim needs root (loop devices)");
 	else
 		claim_legs();
-	tally_check(disk_claim("/dev/swm-no-such-disk", 1, 1) == -1,
+	tally_check(disk_claim("/dev/swm-no-such-disk", 1, DISK_CLAIM_LOCK) == -1,
 	    "a disk that is not there cannot be claimed");
 
 	return (tally_done());

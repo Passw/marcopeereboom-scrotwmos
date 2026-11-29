@@ -2007,7 +2007,7 @@ privsep_async_tm_place(const char *session, int share, uint64_t dev,
 }
 
 void
-privsep_async_disk_add(const char *name, const char *pass,
+privsep_async_disk_add(const char *name, uint64_t seq, const char *pass,
     privsep_done_fn done, void *arg)
 {
 	struct helper_disk_add	b;
@@ -2020,6 +2020,7 @@ privsep_async_disk_add(const char *name, const char *pass,
 		explicit_bzero(&b, sizeof(b));
 		PRIVSEP_REFUSE("a name or a password too long");
 	}
+	b.seq = seq;
 	b.passlen = (uint32_t)len;
 	memcpy(b.pass, pass, len);
 	privsep_async_call(HELPER_OP_DISK_ADD, &b, sizeof(b), NULL, 0, 0, NULL,

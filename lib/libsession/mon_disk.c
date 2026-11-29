@@ -17,11 +17,13 @@
 /* mon_disk.c -- F6's disks for the monitor: see mon_disk.h. */
 
 #ifndef _GNU_SOURCE
-#define _GNU_SOURCE	/* pipe2 */
+#define _GNU_SOURCE	/* pipe2, closefrom on glibc */
 #endif
 
 #include "lib/libsession/mon_disk.h"
+#include "lib/libsession/blkdisk.h"
 #include "lib/libsession/sysfs.h"
+#include "lib/libcompat/closefrom.h"
 #include "lib/libcompat/strl.h"
 
 #include <sys/wait.h>
@@ -33,25 +35,37 @@
 #include <string.h>
 #include <unistd.h>
 
+_Static_assert(SWMDATA_DEV_SYSTEM == HELPER_DEV_SYSTEM &&
+    SWMDATA_DEV_NEW == HELPER_DEV_NEW && SWMDATA_DEV_NOT == HELPER_DEV_NOT,
+    "a disk's use is the wire's");
+
+/* The child's own: the disk and its words' pipe, at these. */
+#define CHILD_DISK	3
+#define CHILD_WORDS	4
+
 void
 mon_disk_init(struct mon_disk *md)
 {
 	memset(md, 0, sizeof(*md));
 	md->pid = -1;
 	md->fd = -1;
+	md->disk = -1;
 }
 
-/* One disk's row: its name, its use and, may not, why. */
+/* One disk's row: its name, diskseq, use and, may not, why. */
 static void
 mon_disk_row(const struct swmdata *sd, const char *name,
     struct helper_disk_status *s)
 {
 	struct helper_disk_dev	*d;
+	char			 dir[sizeof("/sys/block/") + NAME_MAX];
 
 	if (s->ndevs >= HELPER_DEVS)
 		return;
 	d = &s->devs[s->ndevs++];
 	(void)strlcpy(d->name, name, sizeof(d->name));
+	(void)snprintf(dir, sizeof(dir), "/sys/block/%s", name);
+	d->seq = sys_num(dir, "diskseq", 0);
 	d->use = (uint32_t)swmdata_may_add(sd, name, d->why, sizeof(d->why));
 }
 
@@ -76,47 +90,62 @@ mon_disk_status(const struct mon_disk *md, const struct swmdata *sd,
 }
 
 const char *
-mon_disk_add(struct mon_disk *md, const struct swmdata *sd, const char *name)
+mon_disk_add(struct mon_disk *md, const struct swmdata *sd, const char *name,
+    uint64_t seq)
 {
-	static char	 why[HELPER_DEV_WHY];
+	static char	 why[HELPER_ADD_WHY];
 	char		 dev[sizeof("/dev/") + HELPER_DEV_NAME], dir[PATH_MAX];
 	char		 model[KEYS_MEMBER_MODEL_LEN];
 	char		 serial[KEYS_MEMBER_SERIAL_LEN];
 	char		 words[HELPER_ADD_WHY];
-	int		 pp[2], rc;
+	uint8_t		 tag[KEYS_MEMBER_TAG_LEN];
+	int		 pp[2], fd, rc;
 	pid_t		 pid;
 
 	if (md->pid != -1)
 		return ("an add is under way");
 	if (swmdata_may_add(sd, name, why, sizeof(why)) != SWMDATA_DEV_NEW)
-		return (why[0] != '\0' ? why : "swmdata's own disk");
+		return (why[0] != '\0' ? why : "this machine's own disk");
+	/* The disk F6 showed, by its diskseq, and held from here. */
 	(void)snprintf(dev, sizeof(dev), "/dev/%s", name);
+	if ((fd = disk_claim(dev, seq, DISK_CLAIM_RW)) < 0)
+		return ("not the disk shown, or in use: look again");
 	(void)snprintf(dir, sizeof(dir), "/sys/block/%s/device", name);
 	if (sys_line(dir, "model", model, sizeof(model)) != 0)
 		(void)strlcpy(model, name, sizeof(model));
 	if (sys_line(dir, "serial", serial, sizeof(serial)) != 0)
 		serial[0] = '\0';
-	if (pipe2(pp, O_CLOEXEC) != 0)
-		return ("no pipe for the add");
-	if ((pid = fork()) == -1) {
-		(void)close(pp[0]);
-		(void)close(pp[1]);
+	/* The tag sealed here: the child holds no key. */
+	if (swmdata_add_seal(sd, fd, model, serial, tag, why,
+	    sizeof(why)) != 0) {
+		(void)close(fd);
+		return (why);
+	}
+	if (pipe2(pp, O_CLOEXEC) != 0 || (pid = fork()) == -1) {
+		explicit_bzero(tag, sizeof(tag));
+		(void)close(fd);
 		return ("the add did not start");
 	}
 	if (pid == 0) {
-		(void)close(pp[0]);
-		rc = swmdata_add_tag(sd, dev, model, serial, words,
-		    sizeof(words));
-		(void)write(pp[1], words, strlen(words));
+		/* Nothing of the monitor's but the disk and the pipe. */
+		if (dup2(fd, CHILD_DISK) != CHILD_DISK ||
+		    dup2(pp[1], CHILD_WORDS) != CHILD_WORDS)
+			_exit(1);
+		closefrom(CHILD_WORDS + 1);
+		rc = swmdata_add_erase(CHILD_DISK, tag, words, sizeof(words));
+		explicit_bzero(tag, sizeof(tag));
+		(void)write(CHILD_WORDS, words, strlen(words));
 		_exit(rc == 0 ? 0 : 1);
 	}
+	explicit_bzero(tag, sizeof(tag));
 	(void)close(pp[1]);
 	md->pid = pid;
 	md->fd = pp[0];
+	md->disk = fd;
 	memset(&md->st, 0, sizeof(md->st));
 	md->st.state = HELPER_ADD_RUNNING;
 	(void)strlcpy(md->st.name, name, sizeof(md->st.name));
-	warnx("monitor: disk %s: being added to swmdata (%s)", name, model);
+	warnx("monitor: disk %s: being added (%s)", name, model);
 	return (NULL);
 }
 
@@ -124,29 +153,32 @@ int
 mon_disk_reaped(struct mon_disk *md, struct swmdata *sd, const char *mnt,
     pid_t pid, int status)
 {
-	char	dev[sizeof("/dev/") + HELPER_DEV_NAME];
 	ssize_t	n;
+	int	rc;
 
 	if (pid != md->pid || pid == -1)
 		return (0);
 	md->pid = -1;
+	/* The child ended: its words, all it wrote, are in the pipe. */
 	n = read(md->fd, md->st.why, sizeof(md->st.why) - 1);
 	md->st.why[n > 0 ? n : 0] = '\0';
 	(void)close(md->fd);
 	md->fd = -1;
-	(void)snprintf(dev, sizeof(dev), "/dev/%s", md->st.name);
 	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
 		if (md->st.why[0] == '\0')
-			(void)strlcpy(md->st.why, "the add's child failed",
+			(void)strlcpy(md->st.why, "it was not written",
 			    sizeof(md->st.why));
-		md->st.state = HELPER_ADD_REFUSED;
-	} else if (swmdata_add_join(sd, mnt, dev, md->st.why,
-	    sizeof(md->st.why)) != 0)
-		md->st.state = HELPER_ADD_REFUSED;
-	else
-		md->st.state = HELPER_ADD_DONE;
-	warnx("monitor: disk %s: %s%s%s", md->st.name,
-	    md->st.state == HELPER_ADD_DONE ? "added to swmdata" : "not added",
-	    md->st.why[0] != '\0' ? ": " : "", md->st.why);
+		swmdata_add_undo(md->disk);	/* a child cut off after it */
+		rc = -1;
+	} else
+		rc = swmdata_add_join(sd, mnt, md->disk, md->st.why,
+		    sizeof(md->st.why));
+	/* Joined, swmdata holds the disk; refused, it is let go. */
+	if (rc < 0)
+		(void)close(md->disk);
+	md->disk = -1;
+	md->st.state = rc < 0 ? HELPER_ADD_REFUSED : HELPER_ADD_DONE;
+	warnx("monitor: disk %s: %s%s%s", md->st.name, rc < 0 ? "not added" :
+	    "added", md->st.why[0] != '\0' ? ": " : "", md->st.why);
 	return (1);
 }

@@ -26,6 +26,7 @@
 #include <string.h>	/* xstrdup */
 
 #include "installer/step.h"	/* the steps on the screen */
+#include "lib/libsession/blkdisk.h"	/* disk_claim, disk_state */
 #include "lib/libsession/session.h"	/* SESSION_STORE_* */
 
 /*
@@ -952,17 +953,7 @@ int	disk_is_loop(const char *path);
 /* True if path is a block device (stat + S_ISBLK): a real install target. */
 int	disk_is_block(const char *path);
 
-/*
- * The kernel's word on a real disk: it is still the disk the gates passed
- * (its diskseq is seq, read by disk_seq when it was chosen), an exclusive
- * open must succeed -- EBUSY while anything holds the disk or a partition
- * of it -- and then the disk is held, plain, until the caller closes the
- * fd: it cannot go and its name be given to another.  With lock it is
- * flock()ed too, and udev skips its events meanwhile.  The fd, or -1 with
- * the reason on stderr.  The install gate asks it last, just before it
- * writes.
- */
-int	disk_claim(const char *path, unsigned long long seq, int lock);
+/* disk_claim, disk_state: lib/libsession/blkdisk.h. */
 /*
  * Is part partition n of the disk held open as diskfd, by the kernel
  * (sysfs: its number, and its parent's device number), starting at start

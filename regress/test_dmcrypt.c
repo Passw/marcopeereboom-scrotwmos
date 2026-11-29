@@ -39,10 +39,13 @@
 #include "lib/libkeys/keys.h"
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/swmdata.h"
+#include "lib/libsession/blkdisk.h"
+#include "lib/libsession/sysfs.h"
 #include "tally.h"
 
 #include <sys/file.h>		/* flock */
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/statfs.h>
 #include <sys/syscall.h>
@@ -60,6 +63,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 static const char	*tcase;		/* the case under test */
@@ -348,6 +352,57 @@ join_tag(const char *dev, const uint8_t *key, const struct keys_member *m)
 	return (rc);
 }
 
+
+/*
+ * A writer through an add: on, a child writes and fdatasyncs a file
+ * beside path without pause, its longest wait in a page both share; off,
+ * the child stopped and its longest wait, in ms, into *stall.
+ */
+#define JOIN_STALL_MS	2000
+
+static void
+join_writer(const char *path, int on, unsigned long long *stall)
+{
+	static pid_t			 pid = -1;
+	static volatile uint64_t	*worst;
+	struct timespec			 a, b;
+	unsigned char			 buf[PAT_LEN];
+	char				 w[256];
+	uint64_t			 ms;
+	int				 fd, st;
+
+	if (!on) {
+		if (pid > 0) {
+			(void)kill(pid, SIGKILL);
+			(void)waitpid(pid, &st, 0);
+		}
+		pid = -1;
+		*stall = worst != NULL ? *worst : ~0ULL;
+		return;
+	}
+	if (worst == NULL && (worst = mmap(NULL, sizeof(*worst), PROT_READ |
+	    PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0)) == MAP_FAILED)
+		worst = NULL;
+	if (worst == NULL)
+		return;
+	*worst = 0;
+	(void)snprintf(w, sizeof(w), "%s.w", path);
+	if ((pid = fork()) != 0)
+		return;
+	memset(buf, 0x77, sizeof(buf));
+	if ((fd = open(w, O_RDWR | O_CREAT | O_CLOEXEC, 0600)) < 0)
+		_exit(1);
+	for (;;) {
+		(void)clock_gettime(CLOCK_MONOTONIC, &a);
+		(void)pwrite(fd, buf, sizeof(buf), 0);
+		(void)fdatasync(fd);
+		(void)clock_gettime(CLOCK_MONOTONIC, &b);
+		ms = (uint64_t)(b.tv_sec - a.tv_sec) * 1000 +
+		    (uint64_t)((b.tv_nsec - a.tv_nsec) / 1000000);
+		if (ms > *worst)
+			*worst = ms;
+	}
+}
 static int
 join_open(const char *pdev, char cand[][NAME_MAX + 1], size_t n,
     const char *jn, struct swmdata *sd)
@@ -464,30 +519,47 @@ swmdata_join(int ok[6])
 		(void)swmdata_close(&sd);
 	}
 	/*
-	 * [5] C added to P and D while mounted and written to: grown, every
-	 * file there, one written after it; then opened again, the three
-	 * as one, by their tags.
+	 * [5] C added to P and D while mounted and written to, the monitor's
+	 * three steps: claimed by its diskseq, its tag sealed, erased and
+	 * tagged, joined; a writer runs through all of it, its longest
+	 * fdatasync said and held under JOIN_STALL_MS; grown, every file
+	 * there, one written after it; then opened again, the three as one.
 	 */
 	if (join_open(pdev, cand, 1, jn, &sd) == 0) {
-		char	why[128], g[200];
+		char			why[128], g[200], cdir[64];
+		uint8_t			tag[KEYS_MEMBER_TAG_LEN];
+		unsigned long long	stall = 0;
+		int			cfd = -1, r = -1;
 
 		(void)snprintf(g, sizeof(g), "%s/g", mnt);
+		(void)snprintf(cdir, sizeof(cdir), "/sys/block/%s", cdev + 5);
 		if (swmdata_mount(&e, &sd, "test") == 0) {
 			ok[5] = statfs(mnt, &st) == 0;
 			before = (unsigned long long)st.f_blocks * st.f_bsize;
-			ok[5] = ok[5] && swmdata_add(&sd, mnt, cdev, "TEST TWO",
-			    "T2", why, sizeof(why)) == 0 && sd.ndisks == 3 &&
-			    statfs(mnt, &st) == 0 &&
+			join_writer(g, 1, &stall);
+			ok[5] = ok[5] && (cfd = disk_claim(cdev,
+			    sys_num(cdir, "diskseq", 0), DISK_CLAIM_RW)) >= 0 &&
+			    swmdata_add_seal(&sd, cfd, "TEST TWO", "T2", tag,
+			    why, sizeof(why)) == 0 && swmdata_add_erase(cfd,
+			    tag, why, sizeof(why)) == 0 &&
+			    (r = swmdata_add_join(&sd, mnt, cfd, why,
+			    sizeof(why))) == 0;
+			join_writer(g, 0, &stall);
+			if (r < 0 && cfd >= 0)
+				(void)close(cfd);
+			ok[5] = ok[5] && sd.ndisks == 3 &&
+			    stall < JOIN_STALL_MS && statfs(mnt, &st) == 0 &&
 			    (unsigned long long)st.f_blocks * st.f_bsize >
 			    before + (JOIN_D_BYTES >> 1) &&
 			    read_head(f, buf) == 0 && all_val(buf, 0x3c) &&
 			    (fd = open(g, O_RDWR | O_CREAT | O_CLOEXEC,
 			    0600)) >= 0 && pwrite(fd, buf, sizeof(buf), 0) ==
 			    (ssize_t)sizeof(buf) && close(fd) == 0;
-			if (!ok[5])
-				printf("    the add: %s\n", why);
+			printf("    the add: %s; the writer's longest wait "
+			    "%llu ms\n", why[0] != '\0' ? why : "done", stall);
 			(void)umount(mnt);
 		}
+		explicit_bzero(tag, sizeof(tag));
 		(void)swmdata_close(&sd);
 		ok[5] = ok[5] && join_open(pdev, cand, 2, jn, &sd) == 0 &&
 		    sd.ndisks == 3 && sd.fs.bytes <= sd.sectors * 512;

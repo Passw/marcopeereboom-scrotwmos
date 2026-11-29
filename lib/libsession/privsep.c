@@ -443,7 +443,7 @@ static int			monitor_swmdata_dir = -1;
 static struct swmdata	monitor_swmdata;
 static int		monitor_swm_at = -1;
 /* F6's add of a disk to it (mon_disk.h). */
-static struct mon_disk	monitor_disk = { .pid = -1, .fd = -1 };
+static struct mon_disk	monitor_disk;	/* mon_disk_init, the boot's */
 /* swmdata's partition, /dev/..., once open: the swap is on its disk. */
 static char		monitor_swm_dev[300];
 static struct net_time		monitor_time;
@@ -4801,6 +4801,37 @@ handle_tm_list(int ctl_fd)
 }
 
 /*
+ * A request's fields, as the compositor must lay them: every byte of buf
+ * from off to cap zero (zeros_from); a string, not empty, NUL-terminated,
+ * zeros after (str_field_ok); a password, passlen 1 to
+ * KEYS_SCREEN_PASS_MAX bytes with no NUL, zeros after (pass_field_ok).
+ */
+static int
+zeros_from(const char *buf, size_t cap, size_t off)
+{
+	for (; off < cap; off++)
+		if (buf[off] != '\0')
+			return (0);
+	return (1);
+}
+
+static int
+str_field_ok(const char *s, size_t cap)
+{
+	const char	*e = memchr(s, '\0', cap);
+
+	return (e != NULL && e != s && zeros_from(s, cap, (size_t)(e - s)));
+}
+
+static int
+pass_field_ok(const char *pass, size_t cap, uint32_t passlen)
+{
+	return (passlen > 0 && passlen <= KEYS_SCREEN_PASS_MAX &&
+	    passlen <= cap && memchr(pass, '\0', passlen) == NULL &&
+	    zeros_from(pass, cap, passlen));
+}
+
+/*
  * TM_SET: the body checked whole (its session as TM_STATUS's, every
  * field the mode does not use zero, a password's bytes past its length
  * zero, none NUL within it, a look's path NUL-terminated and zeros after
@@ -4810,38 +4841,26 @@ static int
 handle_tm_set(int ctl_fd)
 {
 	static struct helper_tm_set	 b;
-	const char			*why = NULL, *e;
-	size_t				 i;
-	int				 zeros = 1;
+	const char			*why = NULL;
+	int				 ok;
 
 	if (readn(ctl_fd, &b, sizeof(b)) != 0) {
 		explicit_bzero(&b, sizeof(b));
 		return (-1);	/* the stream is dead */
 	}
-	for (i = HELPER_TM_ASKS(b.mode) && b.passlen < sizeof(b.pass) ?
-	    b.passlen : 0; i < sizeof(b.pass); i++)
-		zeros = zeros && b.pass[i] == '\0';
-	/* LOOK's path, NUL-terminated; every other mode's all zeros. */
-	e = b.mode == HELPER_TM_LOOK ? memchr(b.path, '\0', sizeof(b.path)) :
-	    b.path;
-	if (b.mode == HELPER_TM_LOOK && e == b.path)
-		e = NULL;	/* a look names a path */
-	if (e == NULL)
-		zeros = 0;
-	else if (b.mode == HELPER_TM_LOOK)
-		e++;
-	for (; e != NULL && e < b.path + sizeof(b.path); e++)
-		zeros = zeros && *e == '\0';
+	/* The screen's password for the modes that ask it, none else. */
+	ok = HELPER_TM_ASKS(b.mode) ? pass_field_ok(b.pass, sizeof(b.pass),
+	    b.passlen) : b.passlen == 0 && zeros_from(b.pass, sizeof(b.pass), 0);
+	/* LOOK's path; every other mode's all zeros. */
+	ok = ok && (b.mode == HELPER_TM_LOOK ? str_field_ok(b.path,
+	    sizeof(b.path)) : zeros_from(b.path, sizeof(b.path), 0));
 	if (!tm_session_ok(b.session) ||
 	    b.mode < HELPER_TM_ON || b.mode > HELPER_TM_CONSOLIDATE ||
-	    b.share > 1 || !zeros ||
+	    b.share > 1 || !ok ||
 	    ((b.mode == HELPER_TM_OPEN || b.mode == HELPER_TM_CLOSE) !=
 	    (b.hour > 0)) || b.hour < 0 ||
 	    (b.mode != HELPER_TM_DELETE && b.count != 0) ||
-	    (b.mode != HELPER_TM_PLACE && b.dev != 0) ||
-	    (!HELPER_TM_ASKS(b.mode) && b.passlen != 0) ||
-	    (HELPER_TM_ASKS(b.mode) && (b.passlen == 0 || b.passlen >
-	    KEYS_SCREEN_PASS_MAX || memchr(b.pass, '\0', b.passlen) != NULL))) {
+	    (b.mode != HELPER_TM_PLACE && b.dev != 0)) {
 		why = "a request F11 does not make";
 		warnx("monitor: points: F11 refused: %s", why);
 	} else
@@ -4864,35 +4883,30 @@ static int
 handle_disk_add(int ctl_fd)
 {
 	struct helper_disk_add	 b;
-	const char		*why = NULL, *e;
-	size_t			 i;
-	int			 throttled, zeros = 1;
+	const char		*why = NULL;
+	int			 throttled, ok;
 
 	if (readn(ctl_fd, &b, sizeof(b)) != 0) {
 		explicit_bzero(&b, sizeof(b));	/* its password */
 		return (-1);	/* the stream is dead */
 	}
-	for (i = b.passlen <= sizeof(b.pass) ? b.passlen : 0;
-	    i < sizeof(b.pass); i++)
-		zeros = zeros && b.pass[i] == '\0';
-	e = memchr(b.name, '\0', sizeof(b.name));
-	for (; e != NULL && e < b.name + sizeof(b.name); e++)
-		zeros = zeros && *e == '\0';
-	if (e == NULL || b.name[0] == '\0' || !zeros || b.pad != 0 ||
-	    b.passlen == 0 || b.passlen > KEYS_SCREEN_PASS_MAX ||
-	    memchr(b.pass, '\0', b.passlen) != NULL)
+	if (!str_field_ok(b.name, sizeof(b.name)) || b.pad != 0 ||
+	    !pass_field_ok(b.pass, sizeof(b.pass), b.passlen))
 		why = "a request F6 does not make";
 	else if (monitor_swm_at < 0)
-		why = "swmdata is not open";
-	else if (!monitor_pass_check(b.pass, &throttled))
-		why = throttled ? "wait a moment, then try again" :
-		    "the password is wrong";
-	else
-		why = mon_disk_add(&monitor_disk, &monitor_swmdata, b.name);
+		why = "this machine's disk is not open";
+	else {
+		ok = monitor_pass_check(b.pass, &throttled);
+		/* Wiped before the add's child: it holds no password. */
+		explicit_bzero(b.pass, sizeof(b.pass));
+		why = !ok ? (throttled ? "wait a moment, then try again" :
+		    "the password is wrong") : mon_disk_add(&monitor_disk,
+		    &monitor_swmdata, b.name, b.seq);
+	}
 	explicit_bzero(b.pass, sizeof(b.pass));	/* held the password */
 	if (why != NULL) {
-		warnx("monitor: disk %s: not added: %s", e != NULL ? b.name :
-		    "?", why);
+		warnx("monitor: disk %s: not added: %s", str_field_ok(b.name,
+		    sizeof(b.name)) ? b.name : "?", why);
 		send_error(ctl_fd, why);
 		return (0);
 	}
@@ -10258,6 +10272,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	mon_log_init(&monitor_trunk_out);
 	/* The hand-off, on the box's held GPUs. */
 	mon_scrub_init(&monitor_scrub, &monitor_scrub_ops, "/sys", "/dev");
+	mon_disk_init(&monitor_disk);
 	mon_nicm_init(&monitor_nicm, &monitor_nicm_ops);
 	mon_log_init(&monitor_nicm_out);
 	mon_log_init(&monitor_place_out);

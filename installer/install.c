@@ -1028,7 +1028,8 @@ cmd_install(int argc, char **argv)
 		 * phone takes them and the TPM seals them now, so provision
 		 * lays them with keys.wrap.
 		 */
-	} else if ((diskfd = disk_claim(disk, diskseq, worlds)) < 0 ||
+	} else if ((diskfd = disk_claim(disk, diskseq, worlds ?
+	    DISK_CLAIM_LOCK : 0)) < 0 ||
 	    (backup != NULL && (backupfd = disk_claim(backup, backupseq,
 	    0)) < 0)) {
 		/*

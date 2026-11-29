@@ -34,6 +34,7 @@
 struct mon_disk {
 	pid_t				pid;	/* the add's child, -1 none */
 	int				fd;	/* its words' pipe, -1 */
+	int				disk;	/* the disk, claimed and held, -1 */
 	struct helper_disk_add_state	st;
 };
 void	mon_disk_init(struct mon_disk *md);
@@ -47,12 +48,15 @@ void	mon_disk_status(const struct mon_disk *md, const struct swmdata *sd,
 	    const char *part, struct helper_disk_status *s);
 
 /*
- * The whole disk name added to sd: refused (NULL not) when an add runs,
- * or name is not a disk that may be added; else its child started, its
- * model and serial the disk's own sysfs words.  NULL, or why.
+ * The whole disk name, of diskseq seq (DISK_STATUS's), added to sd:
+ * refused when an add runs, name is not a disk that may be added, or it
+ * is not the disk of seq or is in use (disk_claim); else claimed and held,
+ * its tag sealed here, and its child started, which erases it and writes
+ * the tag holding nothing of the monitor's but the disk and a pipe.  NULL,
+ * or why.
  */
 const char	*mon_disk_add(struct mon_disk *md, const struct swmdata *sd,
-		    const char *name);
+		    const char *name, uint64_t seq);
 
 /*
  * The reaper's: 1 when pid was the add's child, its end taken: tagged,

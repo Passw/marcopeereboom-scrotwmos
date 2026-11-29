@@ -1657,13 +1657,14 @@ iommu_rows(int len[], int max, int *bridges)
  * F6, one row apart, its groups one blank row apart: with no backup
  * line (no monitor, or no session in focus), its first disk is line 2,
  * row 6, selected and drawn inverse, its graph black on the green from
- * column 63 (x 630) for 60 cells on a base at y 137, the box x
- * 640..1220, y 122..138.  Then the mounts and the images, where the
- * disks' count puts them (f6_groups).  Opened: the reads' graph, row 6,
- * from column 34 for 60 cells, its newest a tick even idle, the box x
- * 350..940, y 122..138; the first partition, line 6, row 10: y 202..218.
+ * column 71 (x 710) for 53 cells, to the border, on a base at y 137,
+ * the box x 720..1230, y 122..138.  Then the mounts and the images,
+ * where the disks' count puts them (f6_groups).  Opened: the reads'
+ * graph, row 6, from column 34 for 60 cells, its newest a tick even
+ * idle, the box x 350..940, y 122..138; the first partition, line 6,
+ * row 10: y 202..218.
  */
-#define F6_LIST_GRAPH	640, 122, 1220, 138
+#define F6_LIST_GRAPH	720, 122, 1230, 138
 #define F6_READS	350, 122, 940, 138
 #define F6_PART		202, 218
 #define F6_GROUPS	8	/* the most f6_groups counts */

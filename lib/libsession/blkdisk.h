@@ -1,0 +1,71 @@
+/*
+ * Copyright (c) 2026 Marco Peereboom <marco@peereboom.us>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef _SESSION_BLKDISK_H_
+#define _SESSION_BLKDISK_H_
+
+/*
+ * blkdisk -- a whole disk, before it is written whole: what it is, as
+ * sysfs and the mounts file show it, and the kernel's word that it is
+ * free and still the disk chosen.  The installer's (installer/disk.c)
+ * and the monitor's F6 add, one way.
+ */
+
+#include <stddef.h>
+
+/*
+ * The bus a disk is on, from its sysfs entry devdir: a link into the
+ * device tree, through "usbN" on a USB bus (first: a USB enclosure holds
+ * any disk), an NVMe controller, an MMC host, an ATA port or a virtio
+ * device; "" when none of these.  The kernel's removable flag alone
+ * misses the USB SSDs and disks that report 0.
+ */
+void	disk_bus(const char *devdir, char *bus, size_t cap);
+
+/*
+ * Whether the device at devdir, named name, has partitions (a child
+ * directory named name and more); with heldp, the walk goes on and says
+ * whether a partition has another device built on it.
+ */
+int	disk_parts(const char *devdir, const char *name, int *heldp);
+
+/*
+ * What a disk is, as sysfs (sysroot, /sys/block or a fixture) and the
+ * mounts file show it: DISK_BUSY when something of it is mounted or
+ * another device (a mapper, a RAID) is built on it or on a partition --
+ * it may be what this runs from, and it is never overwritten, forced or
+ * not; DISK_DATA when it has partitions; else DISK_BLANK.  On anything
+ * but blank *why names why.
+ */
+enum disk_kind { DISK_BLANK, DISK_DATA, DISK_BUSY };
+enum disk_kind	disk_state(const char *name, const char *sysroot,
+		    const char *mounts, const char **why);
+
+/*
+ * The kernel's word on a real disk: it is still the disk the gates passed
+ * (its diskseq is seq, read when it was chosen), an exclusive open must
+ * succeed -- EBUSY while anything holds the disk or a partition of it --
+ * and then the disk is held, plain, until the caller closes the fd: it
+ * cannot go and its name be given to another; read-only, or with
+ * DISK_CLAIM_RW read-write (an erase).  With DISK_CLAIM_LOCK it is
+ * flock()ed too, and udev skips its events meanwhile.  The fd, or -1 with
+ * the reason on stderr.
+ */
+#define DISK_CLAIM_LOCK		0x1
+#define DISK_CLAIM_RW		0x2
+int	disk_claim(const char *path, unsigned long long seq, int flags);
+
+#endif /* _SESSION_BLKDISK_H_ */

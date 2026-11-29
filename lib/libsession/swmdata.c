@@ -22,6 +22,8 @@
 
 #include "lib/libsession/swmdata.h"
 #include "lib/libsession/sysfs.h"
+#include "lib/libsession/blkdisk.h"
+#include "lib/libsession/session.h"
 #include "lib/libcompat/strl.h"
 
 #include <sys/ioctl.h>
@@ -94,6 +96,38 @@ swmdata_disks(const char *part, char out[][NAME_MAX + 1], size_t max)
 	return (n);
 }
 
+/* 1 when two tags name their first k disks alike. */
+static int
+swmdata_agree(const struct keys_member *a, const struct keys_member *b,
+    int k)
+{
+	int	i;
+
+	for (i = 0; i < k; i++)
+		if (memcmp(&a->d[i], &b->d[i], sizeof(a->d[i])) != 0)
+			return (0);
+	return (1);
+}
+
+/*
+ * The join's n segments into seg, each fds[i] at its place: the
+ * partition past its header, each disk past its tag, each as long as
+ * list says (list NULL: the partition alone, to its end).
+ */
+static void
+swmdata_segs(const int *fds, const struct keys_member *list, int n,
+    struct dmcrypt_seg *seg)
+{
+	int	i;
+
+	for (i = 0; i < n; i++) {
+		seg[i].fd = fds[i];
+		seg[i].off = i == 0 ? DMCRYPT_LUKS2_OFFSET_SECTORS : MEMBER_OFF;
+		seg[i].len = list != NULL ? list->d[i].sectors : 0;
+		seg[i].luks = i == 0;
+	}
+}
+
 /*
  * The tags on disks: each one that opens under key, its fd in sd->fd at
  * its place and its tag in tag[] there, *list the one naming the longest
@@ -109,7 +143,7 @@ swmdata_tags(char disks[][NAME_MAX + 1], size_t ndisks, const uint8_t *key,
 	uint8_t			 buf[KEYS_MEMBER_TAG_LEN];
 	char			 dev[sizeof("/dev/") + NAME_MAX];
 	size_t			 i;
-	int			 f, j, k, rc = 0;
+	int			 f, j, rc = 0;
 
 	*list = NULL;
 	for (i = 0; i < ndisks && rc == 0; i++) {
@@ -137,14 +171,12 @@ swmdata_tags(char disks[][NAME_MAX + 1], size_t ndisks, const uint8_t *key,
 	}
 	/* Every tag names the disks before it as the longest one does. */
 	for (j = 1; rc == 0 && *list != NULL && j < KEYS_MEMBERS_MAX; j++)
-		for (k = 0; sd->fd[j] >= 0 && k < tag[j].count; k++)
-			if (memcmp(&tag[j].d[k], &(*list)->d[k],
-			    sizeof(tag[j].d[k])) != 0) {
-				(void)snprintf(why, whylen, "the disks of "
-				    "swmdata disagree on its disk %d", k);
-				rc = -3;
-				break;
-			}
+		if (sd->fd[j] >= 0 && !swmdata_agree(&tag[j], *list,
+		    tag[j].count)) {
+			(void)snprintf(why, whylen, "the disks of swmdata "
+			    "disagree on its disks before %d", j);
+			rc = -3;
+		}
 	explicit_bzero(&m, sizeof(m));
 	explicit_bzero(buf, sizeof(buf));
 	return (rc);
@@ -175,16 +207,9 @@ swmdata_open(int pfd, char disks[][NAME_MAX + 1], size_t ndisks,
 		goto out;
 	rc = -1;
 	/* The partition, then each disk at its place up to the first gap. */
-	seg[0].fd = pfd;
-	seg[0].off = DMCRYPT_LUKS2_OFFSET_SECTORS;
-	seg[0].len = list != NULL ? list->d[0].sectors : 0;
-	seg[0].luks = 1;
-	for (n = 1; list != NULL && n < list->count && sd->fd[n] >= 0; n++) {
-		seg[n].fd = sd->fd[n];
-		seg[n].off = MEMBER_OFF;
-		seg[n].len = list->d[n].sectors;
-		seg[n].luks = 0;
-	}
+	for (n = 1; list != NULL && n < list->count && sd->fd[n] >= 0; n++)
+		continue;
+	swmdata_segs(sd->fd, list, n, seg);
 	if (dmcrypt_join(seg, (size_t)n, jnode, prefix, &sd->join) != 0)
 		goto out;
 	if ((jfd = open(jnode, O_RDWR | O_CLOEXEC | O_NOFOLLOW)) < 0) {
@@ -289,9 +314,8 @@ swmdata_mount(const struct dom0_fstab_ent *e, struct swmdata *sd,
 /* The smallest disk added: a gigabyte past its tag. */
 #define MEMBER_MIN	(1ULL << 21)
 
-/* A zeroed tag at the head of fd: the disk no disk of swmdata again. */
-static void
-swmdata_untag(int fd)
+void
+swmdata_add_undo(int fd)
 {
 	uint8_t	zero[KEYS_MEMBER_TAG_LEN];
 
@@ -312,13 +336,36 @@ swmdata_fd_name(int fd, char out[NAME_MAX + 1])
 	    NAME_MAX + 1) == 0 ? 0 : -1);
 }
 
+/* 1 when a partition of the disk at dir, name, is another swmdata. */
+static int
+swmdata_other(const char *dir, const char *name)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 dev[sizeof("/dev/") + NAME_MAX], fn[DOM0_LABEL_MAX];
+	int		 found = 0;
+
+	if ((d = opendir(dir)) == NULL)
+		return (0);
+	while (!found && (de = readdir(d)) != NULL) {
+		if (strncmp(de->d_name, name, strlen(name)) != 0 ||
+		    de->d_name[strlen(name)] == '\0')
+			continue;
+		(void)snprintf(dev, sizeof(dev), "/dev/%s", de->d_name);
+		found = dom0_label_of(dev, DOM0_LABEL_LUKS2, fn) == 0 &&
+		    strcmp(fn, SESSION_SWMDATA_LABEL) == 0;
+	}
+	(void)closedir(d);
+	return (found);
+}
+
 int
 swmdata_may_add(const struct swmdata *sd, const char *name, char *why,
     size_t whylen)
 {
 	char			 p[PATH_MAX + 8], dir[PATH_MAX], own[PATH_MAX];
-	char			 q[PATH_MAX + 8], bn[NAME_MAX + 1];
-	unsigned long long	 size;
+	char			 q[PATH_MAX + 8], bn[PATH_MAX], bus[16];
+	const char		*busy;
 	int			 i;
 
 	why[0] = '\0';
@@ -340,14 +387,20 @@ swmdata_may_add(const struct swmdata *sd, const char *name, char *why,
 	}
 	(void)snprintf(q, sizeof(q), "%s/queue", dir);
 	(void)snprintf(p, sizeof(p), "%s/queue", own);
-	size = sys_num(dir, "size", 0);
-	if (sd->fd[0] < 0)
-		(void)snprintf(why, whylen, "swmdata is not open");
+	(void)snprintf(bn, sizeof(bn), "/sys/block/%s", name);
+	disk_bus(bn, bus, sizeof(bus));
+	if (sd->fd[0] < 0 || own[0] == '\0')
+		(void)snprintf(why, whylen, "this machine's disk is not read");
 	else if (sd->ndisks >= KEYS_MEMBERS_MAX)
-		(void)snprintf(why, whylen, "swmdata has the most disks");
+		(void)snprintf(why, whylen, "this machine has the most disks");
 	/* A cable bumped would stop every world. */
-	else if (strstr(dir, "/usb") != NULL)
+	else if (strcmp(bus, "usb") == 0)
 		(void)snprintf(why, whylen, "a USB disk: plug in and out");
+	else if (disk_state(name, "/sys/block", "/proc/self/mounts",
+	    &busy) == DISK_BUSY)
+		(void)snprintf(why, whylen, "in use: %s", busy);
+	else if (swmdata_other(dir, name))
+		(void)snprintf(why, whylen, "another machine's disk");
 	else if (sys_num(q, "rotational", 2) != sys_num(p, "rotational", 3))
 		(void)snprintf(why, whylen, "%s, this machine's is %s",
 		    sys_num(q, "rotational", 0) ? "a spinning disk" :
@@ -357,47 +410,33 @@ swmdata_may_add(const struct swmdata *sd, const char *name, char *why,
 		(void)snprintf(why, whylen, "its blocks are over 4096 bytes");
 	else if (sys_num(q, "discard_max_bytes", 0) == 0)
 		(void)snprintf(why, whylen, "it cannot discard (TRIM)");
-	else if (size < MEMBER_OFF + MEMBER_MIN)
+	else if (sys_num(dir, "size", 0) < MEMBER_OFF + MEMBER_MIN)
 		(void)snprintf(why, whylen, "smaller than a gigabyte");
 	return (why[0] != '\0' ? SWMDATA_DEV_NOT : SWMDATA_DEV_NEW);
 }
 
 int
-swmdata_add_tag(const struct swmdata *sd, const char *dev, const char *model,
-    const char *serial, char *why, size_t whylen)
+swmdata_add_seal(const struct swmdata *sd, int fd, const char *model,
+    const char *serial, uint8_t tag[KEYS_MEMBER_TAG_LEN], char *why,
+    size_t whylen)
 {
 	struct keys_member	m;
 	uint8_t			key[KEYS_DISK_KEY_LEN];
-	uint8_t			tag[KEYS_MEMBER_TAG_LEN];
-	uint64_t		bytes, range[2], len;
-	int			fd, n = sd->ndisks, rc = -1;
+	uint64_t		bytes, len;
+	int			n = sd->ndisks, rc = -1;
 
 	why[0] = '\0';
 	if (n >= KEYS_MEMBERS_MAX) {
-		(void)snprintf(why, whylen, "swmdata has %d disks, the most",
-		    n);
-		return (-1);
-	}
-	/* Held exclusive: a disk mounted, mapped or in use is refused. */
-	if ((fd = open(dev, O_RDWR | O_EXCL | O_CLOEXEC | O_NOFOLLOW)) < 0) {
-		(void)snprintf(why, whylen, "%s is in use", dev);
+		(void)snprintf(why, whylen, "this machine has the most disks");
 		return (-1);
 	}
 	if (ioctl(fd, BLKGETSIZE64, &bytes) != 0 ||
 	    (len = bytes / 512) < MEMBER_OFF + MEMBER_MIN) {
-		(void)snprintf(why, whylen, "%s is smaller than a gigabyte",
-		    dev);
-		goto out;
+		(void)snprintf(why, whylen, "smaller than a gigabyte");
+		return (-1);
 	}
 	len -= MEMBER_OFF;
 	len -= len % (KEYS_MEMBER_TAG_LEN / 512);
-	/* Erased whole by its discard: a disk that cannot is refused. */
-	range[0] = 0;
-	range[1] = bytes;
-	if (ioctl(fd, BLKDISCARD, range) != 0) {
-		(void)snprintf(why, whylen, "%s does not discard", dev);
-		goto out;
-	}
 	m = sd->join_list;
 	m.index = (uint8_t)n;
 	m.count = (uint8_t)(n + 1);
@@ -405,95 +444,97 @@ swmdata_add_tag(const struct swmdata *sd, const char *dev, const char *model,
 	(void)strlcpy(m.d[n].model, model, sizeof(m.d[n].model));
 	(void)strlcpy(m.d[n].serial, serial, sizeof(m.d[n].serial));
 	if (dmcrypt_key_read(sd->crypt.name, key, sizeof(key)) != 0 ||
-	    keys_member_seal(key, &m, tag) != 0 ||
-	    pwrite(fd, tag, sizeof(tag), 0) != (ssize_t)sizeof(tag) ||
-	    fsync(fd) != 0) {
-		(void)snprintf(why, whylen, "%s: its tag not written", dev);
-		swmdata_untag(fd);
-		goto out;
-	}
-	rc = 0;
-out:
+	    keys_member_seal(key, &m, tag) != 0)
+		(void)snprintf(why, whylen, "its mark not made");
+	else
+		rc = 0;
 	explicit_bzero(key, sizeof(key));
-	explicit_bzero(tag, sizeof(tag));
-	(void)close(fd);
+	explicit_bzero(&m, sizeof(m));
 	return (rc);
 }
 
 int
-swmdata_add_join(struct swmdata *sd, const char *mnt, const char *dev,
-    char *why, size_t whylen)
+swmdata_add_erase(int fd, const uint8_t tag[KEYS_MEMBER_TAG_LEN], char *why,
+    size_t whylen)
+{
+	uint64_t	range[2];
+
+	why[0] = '\0';
+	range[0] = 0;
+	if (ioctl(fd, BLKGETSIZE64, &range[1]) != 0 ||
+	    ioctl(fd, BLKDISCARD, range) != 0) {
+		(void)snprintf(why, whylen, "it did not discard (TRIM)");
+		return (-1);
+	}
+	if (pwrite(fd, tag, KEYS_MEMBER_TAG_LEN, 0) !=
+	    (ssize_t)KEYS_MEMBER_TAG_LEN || fsync(fd) != 0) {
+		(void)snprintf(why, whylen, "it was not written");
+		swmdata_add_undo(fd);
+		return (-1);
+	}
+	/* Its partitions gone from the kernel too: no node writes past it. */
+	(void)ioctl(fd, BLKRRPART, 0);
+	return (0);
+}
+
+int
+swmdata_add_join(struct swmdata *sd, const char *mnt, int fd, char *why,
+    size_t whylen)
 {
 	struct dmcrypt_seg	seg[KEYS_MEMBERS_MAX];
 	struct keys_member	m;
 	uint8_t			key[KEYS_DISK_KEY_LEN];
 	uint8_t			tag[KEYS_MEMBER_TAG_LEN];
 	uint64_t		old;
-	int			fd, i, n = sd->ndisks, ok, rc = -1;
+	int			fds[KEYS_MEMBERS_MAX], i, n = sd->ndisks, ok;
 
 	why[0] = '\0';
-	if (n >= KEYS_MEMBERS_MAX ||
-	    (fd = open(dev, O_RDWR | O_CLOEXEC | O_NOFOLLOW)) < 0) {
-		(void)snprintf(why, whylen, "%s is not there", dev);
-		return (-1);
-	}
 	/* Its tag, read back: this swmdata's next place, the disks before. */
-	ok = pread(fd, tag, sizeof(tag), 0) == (ssize_t)sizeof(tag) &&
+	ok = n < KEYS_MEMBERS_MAX &&
+	    pread(fd, tag, sizeof(tag), 0) == (ssize_t)sizeof(tag) &&
 	    dmcrypt_key_read(sd->crypt.name, key, sizeof(key)) == 0 &&
 	    keys_member_open(key, tag, &m) == 0 && m.index == n &&
-	    m.count == n + 1;
-	for (i = 0; ok && i < n; i++)
-		ok = memcmp(&m.d[i], &sd->join_list.d[i], sizeof(m.d[i])) == 0;
-	explicit_bzero(key, sizeof(key));
+	    m.count == n + 1 && swmdata_agree(&m, &sd->join_list, n);
 	explicit_bzero(tag, sizeof(tag));
 	if (!ok) {
-		(void)snprintf(why, whylen, "%s: its tag is not this add's",
-		    dev);
-		(void)close(fd);
-		return (-1);
+		(void)snprintf(why, whylen, "not the disk the add began with");
+		goto undo;
 	}
-	for (i = 0; i <= n; i++) {
-		seg[i].fd = i < n ? sd->fd[i] : fd;
-		seg[i].off = i == 0 ? DMCRYPT_LUKS2_OFFSET_SECTORS :
-		    MEMBER_OFF;
-		seg[i].len = m.d[i].sectors;
-		seg[i].luks = i == 0;
-	}
+	for (i = 0; i < n; i++)
+		fds[i] = sd->fd[i];
+	fds[n] = fd;
+	swmdata_segs(fds, &m, n + 1, seg);
 	old = sd->sectors;
 	if (dmcrypt_join_grow(&sd->join, seg, (size_t)n + 1) != 0) {
-		(void)snprintf(why, whylen, "the join did not take %s", dev);
-		swmdata_untag(fd);
-		(void)close(fd);
-		return (-1);
+		(void)snprintf(why, whylen, "this machine did not take it");
+		goto undo;
 	}
-	if (dmcrypt_grow(&sd->crypt, sd->join.dev, old +
-	    m.d[n].sectors) != 0) {
-		(void)snprintf(why, whylen, "swmdata did not take %s", dev);
-		(void)dmcrypt_join_grow(&sd->join, seg, (size_t)n);
-		swmdata_untag(fd);
-		(void)close(fd);
-		return (-1);
+	if (dmcrypt_grow(&sd->crypt, sd->join.dev, old + m.d[n].sectors, key,
+	    sizeof(key)) != 0) {
+		(void)snprintf(why, whylen, "this machine did not take it");
+		if (dmcrypt_join_grow(&sd->join, seg, (size_t)n) != 0)
+			(void)snprintf(why, whylen, "this machine did not take "
+			    "it; it stays held until a restart");
+		goto undo;
 	}
+	explicit_bzero(key, sizeof(key));
 	sd->fd[n] = fd;
 	sd->ndisks = n + 1;
 	sd->sectors = old + m.d[n].sectors;
 	sd->join_list = m;
 	sd->join_list.index = 0;
-	/* The commit: XFS grown into it.  Cut off, the next mount grows. */
-	if ((rc = swmdata_grow(mnt, sd)) != 0)
-		(void)snprintf(why, whylen, "%s added; XFS grows at the next "
-		    "start", dev);
 	explicit_bzero(&m, sizeof(m));
-	return (rc);
-}
-
-int
-swmdata_add(struct swmdata *sd, const char *mnt, const char *dev,
-    const char *model, const char *serial, char *why, size_t whylen)
-{
-	if (swmdata_add_tag(sd, dev, model, serial, why, whylen) != 0)
-		return (-1);
-	return (swmdata_add_join(sd, mnt, dev, why, whylen));
+	/* The commit: XFS grown into it.  Cut off, the next mount grows. */
+	if (swmdata_grow(mnt, sd) != 0) {
+		(void)snprintf(why, whylen, "its space comes at the next start");
+		return (1);
+	}
+	return (0);
+undo:
+	explicit_bzero(key, sizeof(key));
+	explicit_bzero(&m, sizeof(m));
+	swmdata_add_undo(fd);
+	return (-1);
 }
 
 int

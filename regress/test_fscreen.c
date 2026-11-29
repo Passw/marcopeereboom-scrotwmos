@@ -2934,22 +2934,68 @@ static const struct f6_mount	boot = { "nvme0n1p1", "/boot", "vfat", 512, 61,
 static const struct f6_mount	data = { "nvme0n1p2", "/swmdata", "ext4",
 				    471142, 83251, 363929 };
 
-/* F6's list, wl_f6.c's rows, as wl_panel.c's f6_layout lays them out. */
+/*
+ * F6's disks as DISK_STATUS says them: nvme0n1 this machine's, sdb one
+ * that may be added, sda on USB.
+ */
+static struct helper_disk_status	f6ds;
+
 static void
-f6_list(bool answers)
+f6_devs(void)
+{
+	static const struct {
+		const char	*name;
+		uint32_t	 use;
+		const char	*why;
+	} d[] = {
+		{ "nvme0n1", HELPER_DEV_SYSTEM, "" },
+		{ "sdb", HELPER_DEV_NEW, "" },
+		{ "sda", HELPER_DEV_NOT, "a USB disk: plug in and out" },
+	};
+	size_t	i;
+
+	memset(&f6ds, 0, sizeof(f6ds));
+	for (i = 0; i < NITEMS(d); i++) {
+		(void)snprintf(f6ds.devs[i].name, sizeof(f6ds.devs[i].name),
+		    "%s", d[i].name);
+		(void)snprintf(f6ds.devs[i].why, sizeof(f6ds.devs[i].why),
+		    "%s", d[i].why);
+		f6ds.devs[i].use = d[i].use;
+		f6ds.devs[i].seq = i + 1;
+	}
+	f6ds.ndevs = NITEMS(d);
+}
+
+/*
+ * F6's list, wl_f6.c's rows, as wl_panel.c's f6_layout lays them out: a's
+ * line first while it has one; at the disk selected.
+ */
+static void
+f6_list(bool answers, const struct f6_add *a, int at)
 {
 	struct f6_img	im;
 	char		raw[RAW];
 	int		l = 0;
 
+	if (a->st.state != HELPER_ADD_NONE) {
+		f6_add_line(raw, sizeof(raw), a, 953869);
+		body(l, raw);
+		l += 2;
+	}
 	(void)panel_status(raw, sizeof(raw), "Backup of work", "NOT enabled");
 	body(l, raw);
 	l += 2;
 	f6_disk_head(raw, sizeof(raw));
 	body(l++, raw);
-	f6_disk_line(raw, sizeof(raw), "nvme0n1", 488386, 312, 1433, false);
+	sel = 5 + l + at;
+	f6_disk_line(raw, sizeof(raw), "nvme0n1", 488386, 312, 1433, false,
+	    f6_use(&f6ds, a, "nvme0n1"));
 	body(l++, raw);
-	f6_disk_line(raw, sizeof(raw), "sda", 29510, 0, 0, true);
+	f6_disk_line(raw, sizeof(raw), "sdb", 953869, 0, 0, false,
+	    f6_use(&f6ds, a, "sdb"));
+	body(l++, raw);
+	f6_disk_line(raw, sizeof(raw), "sda", 29510, 0, 0, true,
+	    f6_use(&f6ds, a, "sda"));
 	body(l++, raw);
 	l++;
 	f6_mount_head(raw, sizeof(raw));
@@ -2963,7 +3009,6 @@ f6_list(bool answers)
 		(void)panel_status(raw, sizeof(raw), "Images",
 		    "monitor does not answer");
 		body(l, raw);
-		sel = 5 + 3;
 		return;
 	}
 	f6_img_head(raw, sizeof(raw), false);
@@ -2987,28 +3032,86 @@ f6_list(bool answers)
 	im.wr = 2048LL * 96;
 	f6_img_line(raw, sizeof(raw), &im, 0, false);
 	body(l++, raw);
-	sel = 5 + 3;	/* nvme0n1 */
 }
 
 static void
 render6(void)
 {
-	char	raw[RAW];
-	int	first = 0;
+	struct helper_disk_add_state	st;
+	struct panel_popup		p;
+	struct f6_add			a;
+	struct f6_ask			q;
+	char				raw[RAW];
+	int				first = 0;
 
 	screen = "F6";
+	f6_devs();
+	f6_add_open(&a);
+	memset(&q, 0, sizeof(q));
 	frame6();
-	f6_list(true);
+	f6_list(true, &a, 0);
 	put(ROWS - 1, 2, keys(&f6_keys_list, PANEL_S_ROWS, WIDTH, &first));
 	show("list");
 
 	frame6();
-	f6_list(false);
+	f6_list(true, &a, 1);
+	put(ROWS - 1, 2, keys(&f6_keys_list, PANEL_S_ROWS | F6_S_ADD, WIDTH,
+	    &first));
+	show("list, a new disk selected");
+
+	f6_ask_add(&q, &f6ds, &a, "sdb");
+	(void)f6_pop_answered(&q, PANEL_TYPED, "x", 1);
+	(void)f6_pop_answered(&q, PANEL_TYPED, "y", 1);
+	(void)f6_popup(&q, &p);
+	f5_popup(&p);
+	show("a on sdb, the password half typed");
+	f6_ask_end(&q);
+
+	frame6();
+	f6_list(true, &a, 2);
+	put(ROWS - 1, 2, keys(&f6_keys_list, PANEL_S_ROWS, WIDTH, &first));
+	f6_ask_add(&q, &f6ds, &a, "sda");
+	(void)f6_popup(&q, &p);
+	f5_popup(&p);
+	show("a on sda, a USB disk");
+	f6_ask_end(&q);
+
+	f6_add_sent(&a, "sdb");
+	frame6();
+	f6_list(true, &a, 1);
+	put(ROWS - 1, 2, keys(&f6_keys_list, PANEL_S_ROWS, WIDTH, &first));
+	show("adding sdb");
+
+	memset(&st, 0, sizeof(st));
+	st.state = HELPER_ADD_DONE;
+	(void)snprintf(st.name, sizeof(st.name), "sdb");
+	f6_add_answer(&a, 0, NULL);
+	f6_add_status(&a, &st);
+	f6ds.devs[1].use = HELPER_DEV_SYSTEM;
+	frame6();
+	f6_list(true, &a, 1);
+	put(ROWS - 1, 2, keys(&f6_keys_list, PANEL_S_ROWS, WIDTH, &first));
+	show("sdb added");
+
+	f6_add_sent(&a, "sdb");
+	f6_add_answer(&a, -1, "the password is wrong");
+	f6ds.devs[1].use = HELPER_DEV_NEW;
+	frame6();
+	f6_list(true, &a, 1);
+	put(ROWS - 1, 2, keys(&f6_keys_list, PANEL_S_ROWS | F6_S_ADD, WIDTH,
+	    &first));
+	show("sdb not added, the monitor refused it");
+
+	f6_add_open(&a);
+	f6ds.ndevs = 0;		/* no answer: no use */
+	frame6();
+	f6_list(false, &a, 0);
 	put(ROWS - 1, 2, keys(&f6_keys_list, PANEL_S_ROWS, WIDTH, &first));
 	show("list, monitor not answering");
 
 	frame6();
-	help_page(&f6_keys_list, PANEL_S_ROWS | PANEL_S_SCROLLS, WIDTH);
+	help_page(&f6_keys_list, PANEL_S_ROWS | PANEL_S_SCROLLS | F6_S_ADD,
+	    WIDTH);
 	show("help page, h on a list that scrolls");
 
 	frame6();
@@ -3050,9 +3153,12 @@ test_f6(void)
 	    strcmp(keys(&f6_keys_list, 0, WIDTH, &first),
 	    "Esc close    h help") == 0, "F6 list: Enter open on disks, "
 	    "PgUp/PgDn while it scrolls");
+	tally_check(strcmp(keys(&f6_keys_list, PANEL_S_ROWS | F6_S_ADD, WIDTH,
+	    &first), "Esc close    Up/Down select    Enter open    a add    "
+	    "h help") == 0, "F6 list: a add only on a new disk");
 	tally_check(strcmp(keys(&f6_keys_open, PANEL_S_BACK, WIDTH, &first),
 	    "Esc back    h help") == 0, "F6 disk opened: Esc back, h help");
-	f6_disk_line(raw, sizeof(raw), "sda", 1024, -1, 0, true);
+	f6_disk_line(raw, sizeof(raw), "sda", 1024, -1, 0, true, "");
 	tally_check(raw[0] == PANEL_DRILL && strstr(raw, "  -  ") != NULL &&
 	    strstr(raw, "  yes") != NULL, "F6 disk row: > first, an unread "
 	    "rate -, removable yes");
@@ -3508,7 +3614,7 @@ main(int argc, char *argv[])
 	while ((ch = getopt(argc, argv, "r")) != -1)
 		if (ch == 'r')
 			print = true;
-	tally_plan(160);
+	tally_plan(161);
 	test_keys();
 	test_help();
 	test_popup();

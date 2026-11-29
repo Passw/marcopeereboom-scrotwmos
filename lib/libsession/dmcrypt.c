@@ -400,41 +400,60 @@ fail:
  * inactive, then the device suspended with no filesystem freeze (every
  * sector it had maps as before, so the suspend only drains what is in
  * flight) and resumed on the new table.  Nothing between the two ioctls:
- * a write to a file on the device would wait on it.  0, or -1 said: not
- * suspended, the inactive table cleared, so no later resume takes it;
- * suspended, resumed (twice tried) either way.
+ * a write to a file on the device would wait on it.  The kernel refusing
+ * the new table at the resume resumes on the old: so the device's size
+ * after says which it took.  0; or -1 said: not suspended, the inactive
+ * table cleared, so no later resume takes it; resumed on the old table;
+ * or not resumed at all (twice tried), every writer on it waiting.
  */
 static int
-dm_swap(const char *name, const struct dm_tgt *t, size_t n)
+dm_swap(const struct dmcrypt *dc, const struct dm_tgt *t, size_t n)
 {
 	struct dm_ioctl	di;
-	int		cfd, rc = 0;
+	char		dir[sizeof("/sys/dev/block/4294967295:4294967295")];
+	uint64_t	want = 0;
+	size_t		i;
+	int		cfd;
 
-	if ((cfd = dmcrypt_control()) < 0 || dm_table(cfd, name, t, n, 0) != 0)
+	for (i = 0; i < n; i++)
+		want += t[i].len;
+	if ((cfd = dmcrypt_control()) < 0 ||
+	    dm_table(cfd, dc->name, t, n, 0) != 0)
 		return (-1);
-	if (dm_suspend_flags(cfd, name, DM_SUSPEND_FLAG |
+	if (dm_suspend_flags(cfd, dc->name, DM_SUSPEND_FLAG |
 	    DM_SKIP_LOCKFS_FLAG) != 0) {
 		memset(&di, 0, sizeof(di));
-		dm_hdr(&di, (uint32_t)sizeof(di), DM_SECURE_DATA_FLAG, name);
+		dm_hdr(&di, (uint32_t)sizeof(di), DM_SECURE_DATA_FLAG,
+		    dc->name);
 		(void)ioctl(cfd, DM_TABLE_CLEAR, &di);
 		return (-1);
 	}
-	if (dm_resume(cfd, name) != 0 && dm_resume(cfd, name) != 0)
-		rc = -1;
-	return (rc);
+	if (dm_resume(cfd, dc->name) != 0 && dm_resume(cfd, dc->name) != 0) {
+		warnx("dmcrypt: %s left suspended: power off", dc->name);
+		return (-1);
+	}
+	(void)snprintf(dir, sizeof(dir), "/sys/dev/block/%u:%u",
+	    major(dc->dev), minor(dc->dev));
+	if (sys_num(dir, "size", 0) != want) {
+		warnx("dmcrypt: %s: the new table not taken", dc->name);
+		return (-1);
+	}
+	return (0);
 }
 
-/* The crypt mapping of sectors of loopdev from dev_off up (dm_up). */
+/*
+ * A crypt target of sectors of loopdev from dev_off up into t, its params
+ * (the key in them, the caller wipes) in params (DMCRYPT_CRYPT_PARAMS).
+ * 0, or -1.
+ */
+#define DMCRYPT_CRYPT_PARAMS	(DMCRYPT_TABLE_FIXED + 2 * DMCRYPT_KEY_MAX + 1)
 static int
-crypt_up(struct dmcrypt *dc, const char *prefix, const char *node_path,
+crypt_target(struct dm_tgt *t, char params[DMCRYPT_CRYPT_PARAMS],
     uint64_t sectors, uint64_t dev_off, const char *loopdev,
-    const uint8_t *key, size_t keylen, int ro, int discard)
+    const uint8_t *key, size_t keylen, int discard)
 {
-	char		keyhex[2 * DMCRYPT_KEY_MAX + 1];
-	char		params[DMCRYPT_TABLE_FIXED + sizeof(keyhex)];
-	struct dm_tgt	t;
-	size_t		i, plen;
-	int		rc;
+	char	keyhex[2 * DMCRYPT_KEY_MAX + 1];
+	size_t	i, plen;
 
 	if (key == NULL || keylen == 0 || keylen > DMCRYPT_KEY_MAX)
 		return (-1);
@@ -451,25 +470,39 @@ crypt_up(struct dmcrypt *dc, const char *prefix, const char *node_path,
 	 * bytes and the mapping decrypts a cryptsetup-written image to garbage.
 	 * allow_discards: the caller's (dmcrypt_open_trim).
 	 */
-	plen = (size_t)snprintf(params, sizeof(params),
+	plen = (size_t)snprintf(params, DMCRYPT_CRYPT_PARAMS,
 	    "aes-xts-plain64 %s 0 %s %llu %d sector_size:%d%s", keyhex, loopdev,
 	    (unsigned long long)dev_off, discard ? 2 : 1, DMCRYPT_ENC_SECTOR,
 	    discard ? " allow_discards" : "");
 	explicit_bzero(keyhex, sizeof(keyhex));
-	if (plen >= sizeof(params)) {
-		explicit_bzero(params, sizeof(params));
+	if (plen >= DMCRYPT_CRYPT_PARAMS) {
+		explicit_bzero(params, DMCRYPT_CRYPT_PARAMS);
 		return (-1);
 	}
-	t.start = 0;
-	t.len = sectors;
-	t.type = "crypt";
-	t.params = params;
-	/* No node: dc's live table swapped (dmcrypt_grow). */
-	rc = node_path == NULL ? dm_swap(dc->name, &t, 1) :
-	    dm_up(dc, prefix, node_path, &t, 1, ro);
+	t->start = 0;
+	t->len = sectors;
+	t->type = "crypt";
+	t->params = params;
+	return (0);
+}
+
+/* The crypt mapping of sectors of loopdev from dev_off up (dm_up). */
+static int
+crypt_up(struct dmcrypt *dc, const char *prefix, const char *node_path,
+    uint64_t sectors, uint64_t dev_off, const char *loopdev,
+    const uint8_t *key, size_t keylen, int ro, int discard)
+{
+	char		params[DMCRYPT_CRYPT_PARAMS];
+	struct dm_tgt	t;
+	int		rc = -1;
+
+	if (crypt_target(&t, params, sectors, dev_off, loopdev, key, keylen,
+	    discard) == 0)
+		rc = dm_up(dc, prefix, node_path, &t, 1, ro);
 	explicit_bzero(params, sizeof(params));		/* held the key */
 	return (rc);
 }
+
 
 /*
  * DM_DEV_SUSPEND: flags 0 resumes (a device not suspended is left be,
@@ -778,24 +811,23 @@ dmcrypt_join_grow(struct dmcrypt *dc, const struct dmcrypt_seg *seg,
 
 	if (join_table(seg, n, params, t) == 0)
 		return (-1);
-	return (dm_swap(dc->name, t, n));
+	return (dm_swap(dc, t, n));
 }
 
 int
-dmcrypt_grow(struct dmcrypt *dc, dev_t under, uint64_t sectors)
+dmcrypt_grow(struct dmcrypt *dc, dev_t under, uint64_t sectors,
+    const uint8_t *key, size_t keylen)
 {
-	uint8_t	key[DMCRYPT_KEY_MAX];
-	char	dev[DMCRYPT_DEVPATH_MAX];
-	int	rc;
+	char		params[DMCRYPT_CRYPT_PARAMS];
+	char		dev[DMCRYPT_DEVPATH_MAX];
+	struct dm_tgt	t;
+	int		rc = -1;
 
-	if (dmcrypt_key_read(dc->name, key, sizeof(key)) != 0) {
-		warnx("dmcrypt: %s: its key not read back", dc->name);
-		return (-1);
-	}
 	(void)snprintf(dev, sizeof(dev), "%u:%u", major(under), minor(under));
-	rc = crypt_up(dc, NULL, NULL, sectors - sectors % DMCRYPT_SECTOR_RATIO,
-	    0, dev, key, sizeof(key), 0, 1);
-	explicit_bzero(key, sizeof(key));
+	if (crypt_target(&t, params, sectors - sectors % DMCRYPT_SECTOR_RATIO,
+	    0, dev, key, keylen, 1) == 0)
+		rc = dm_swap(dc, &t, 1);
+	explicit_bzero(params, sizeof(params));		/* held the key */
 	return (rc);
 }
 

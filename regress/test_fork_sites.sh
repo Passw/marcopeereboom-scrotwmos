@@ -44,6 +44,7 @@ bin/swm-wl/stubs.c|spawn_host|1|a spawn, an autorun among them|child_begin|close
 lib/libsession/driver_none.c|none_create|1|the session daemon, on the host|-|-|close-on-exec only
 lib/libsession/dbus.c|session_dbus_system_start|1|dbus-daemon|session_dbus_system_start|closefrom|
 lib/libsession/mon_scrub.c|hand_fork|1|the hand-off's work|hand_fork|closefrom|
+lib/libsession/mon_disk.c|mon_disk_add|1|F6's add: the disk's discard and tag|mon_disk_add|closefrom|
 lib/libsession/mon_warm.c|mon_warm_start|1|the VMs' blobs' warm|mon_warm_start|closefrom|
 lib/libsession/privsep.c|monitor_sense_start|1|the sensors' and batteries' reader|monitor_sense_start|closefrom|
 lib/libsession/privsep.c|monitor_gpu_note|1|a GPU note's writer|monitor_gpu_note|closefrom|

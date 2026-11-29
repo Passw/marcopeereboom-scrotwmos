@@ -75,41 +75,47 @@ int	swmdata_mount(const struct dom0_fstab_ent *e, struct swmdata *sd,
 	    const char *who);
 
 /*
- * The whole disk dev (a /dev path) added to swmdata sd, mounted at mnt,
- * while it runs: held
- * exclusive, erased by its discard, its tag written (model and serial,
- * the disk's own words, in it), the join and then the crypt swapped for
- * ones with it at the end, and XFS grown into it.  Refused, said in why:
- * the join full, dev in use, smaller than a gigabyte or not discarding.
- * Cut off after its tag, the disk joins at the next start and XFS grows
- * there; failed before XFS grows, its tag is wiped and the tables are as
- * they were.  0; or -1, why's words (whylen).
- */
-/*
  * Whether the whole disk name (of /sys/block) may be added to sd:
  * SWMDATA_DEV_SYSTEM, swmdata's own (its partition's disk, or added);
  * SWMDATA_DEV_NEW, it may; SWMDATA_DEV_NOT, it may not, why says (not a
- * disk, swmdata full, on USB, spinning or not as swmdata's disk is,
- * blocks over 4096 bytes, no discard, smaller than a gigabyte).
+ * disk, swmdata full, on USB, in use (disk_state), another machine's
+ * swmdata, spinning or not as swmdata's disk is, blocks over 4096 bytes,
+ * no discard, smaller than a gigabyte).  The values are DISK_STATUS's
+ * HELPER_DEV_* (helper.h).
  */
 #define SWMDATA_DEV_SYSTEM	1
 #define SWMDATA_DEV_NEW		2
 #define SWMDATA_DEV_NOT		3
 int	swmdata_may_add(const struct swmdata *sd, const char *name,
 	    char *why, size_t whylen);
-int	swmdata_add(struct swmdata *sd, const char *mnt, const char *dev,
-	    const char *model, const char *serial, char *why, size_t whylen);
+
 /*
- * swmdata_add in its two steps, so the long one (the discard of a whole
- * disk) runs in a child: swmdata_add_tag holds, erases and tags dev and
- * touches nothing of sd; swmdata_add_join, in sd's owner, takes a dev
- * whose tag opens as sd's next place, and joins it.  Each 0, or -1 said
- * in why.
+ * A disk added to swmdata sd, mounted at mnt, while it runs
+ *, in three steps; fd the
+ * disk, claimed (disk_claim) by the caller and held through all three, so
+ * no disk come in under its name since is taken.  swmdata_add_seal, in
+ * sd's owner: its tag sealed into tag, its sectors, model and serial (the
+ * disk's own words) in it; the key never leaves the owner.
+ * swmdata_add_erase, the long step, in a child that holds no key: the
+ * disk discarded whole, the tag written, its partitions dropped by the
+ * kernel.  A discard is no erase: an old disk's earlier data can stay
+ * readable by whoever takes the disk; what swmdata writes on it is
+ * encrypted.  swmdata_add_join, in the owner: the tag read back and
+ * opened as sd's next place, the join and then the crypt swapped for ones
+ * with the disk at the end, and XFS grown into it (the commit; the boot
+ * grows it if cut off).  Each 0, or -1 said in why; swmdata_add_join 1
+ * when the disk is in but XFS grows at the next start.  Any step but the
+ * seal that fails wipes the tag (swmdata_add_undo, fd's), so no boot
+ * takes a disk F6 says is not added.
  */
-int	swmdata_add_tag(const struct swmdata *sd, const char *dev,
-	    const char *model, const char *serial, char *why, size_t whylen);
-int	swmdata_add_join(struct swmdata *sd, const char *mnt, const char *dev,
+int	swmdata_add_seal(const struct swmdata *sd, int fd, const char *model,
+	    const char *serial, uint8_t tag[KEYS_MEMBER_TAG_LEN], char *why,
+	    size_t whylen);
+int	swmdata_add_erase(int fd, const uint8_t tag[KEYS_MEMBER_TAG_LEN],
 	    char *why, size_t whylen);
+int	swmdata_add_join(struct swmdata *sd, const char *mnt, int fd,
+	    char *why, size_t whylen);
+void	swmdata_add_undo(int fd);
 
 /* The crypt, then the join, removed, the fds closed.  0, or -1. */
 int	swmdata_close(struct swmdata *sd);

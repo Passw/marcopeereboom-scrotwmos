@@ -29,6 +29,13 @@
  *   cut      a long name cut with PANEL_CUT, its row's columns in place
  *   nav      the list's groups, all 8 mounts; PgUp/PgDn, Up/Down and the
  *            selection shown; Enter only on a disk shown; a disk gone
+ *   use      a disk's use from a fake DISK_STATUS: system, new, blank,
+ *            adding while its add runs; the graph's column past the row
+ *   add      the add's line: running, done with the disk's size, refused
+ *            and why; an end from before F6 opened not shown; an add
+ *            asked running until its answer, refused there with why
+ *   ask      a on a new disk the erase box, the password Enter's, its
+ *            seq the row's; on any other why; the password wiped
  */
 
 #include "bin/swm-wl/wl_f11.h"		/* panel_gib */
@@ -94,8 +101,9 @@ test_cut(void)
 	char		a[RAW], b[RAW];
 	bool		ok;
 
-	f6_disk_line(a, sizeof(a), "sda", 1024, 0, 0, false);
-	f6_disk_line(b, sizeof(b), "nvme10n1longname", 1024, 0, 0, false);
+	f6_disk_line(a, sizeof(a), "sda", 1024, 0, 0, false, "new");
+	f6_disk_line(b, sizeof(b), "nvme10n1longname", 1024, 0, 0, false,
+	    "adding");
 	ok = cols(a) == cols(b) && strstr(b, "nvme10n1l" PANEL_CUT " ") !=
 	    NULL;
 	f6_mount_line(a, sizeof(a), &m);
@@ -144,8 +152,8 @@ test_backup(void)
 static void
 test_nav(void)
 {
-	struct f6_have	h = { true, 2, 0, 8, 0, true, 3, 0 };
-	struct f6_have	none = { false, 0, 0, 8, 0, true, 3, 0 };
+	struct f6_have	h = { true, 2, 0, 8, 0, true, 3, 0, false };
+	struct f6_have	none = { false, 0, 0, 8, 0, true, 3, 0, false };
 	struct f6_at	a, b;
 	struct f6_nav	v;
 	bool		ok;
@@ -193,6 +201,162 @@ test_nav(void)
 	    "disk: none shown, Up and Down scroll");
 }
 
+/* A fake DISK_STATUS: nvme0n1 the system's, sdb new, sdc on USB. */
+static struct helper_disk_status	ds;
+
+static void
+ds_dev(const char *name, uint32_t use, const char *why, uint64_t seq)
+{
+	struct helper_disk_dev	*d = &ds.devs[ds.ndevs++];
+
+	(void)snprintf(d->name, sizeof(d->name), "%s", name);
+	(void)snprintf(d->why, sizeof(d->why), "%s", why);
+	d->use = use;
+	d->seq = seq;
+}
+
+static void
+test_use(void)
+{
+	struct f6_add	a;
+	char		raw[RAW];
+	bool		ok;
+
+	memset(&ds, 0, sizeof(ds));
+	ds_dev("nvme0n1", HELPER_DEV_SYSTEM, "", 1);
+	ds_dev("sdb", HELPER_DEV_NEW, "", 7);
+	ds_dev("sdc", HELPER_DEV_NOT, "a USB disk: plug in and out", 9);
+	f6_add_open(&a);
+	ok = strcmp(f6_use(&ds, &a, "nvme0n1"), "system") == 0 &&
+	    strcmp(f6_use(&ds, &a, "sdb"), "new") == 0 &&
+	    strcmp(f6_use(&ds, &a, "sdc"), "") == 0 &&
+	    strcmp(f6_use(&ds, &a, "sdz"), "") == 0;
+	f6_add_sent(&a, "sdb");
+	ok = ok && strcmp(f6_use(&ds, &a, "sdb"), "adding") == 0;
+	f6_disk_head(raw, sizeof(raw));
+	tally_detail("%s", raw);
+	/*
+	 * 66 columns of words: wl_panel.c's F6_GRAPH_COL 71, col 3, 66, 2;
+	 * the header's "last minute" over the graph.
+	 */
+	ok = ok && strstr(raw, "removable  use     last minute") != NULL &&
+	    strstr(raw, "last minute") - raw == 68;
+	f6_disk_line(raw, sizeof(raw), "sdb", 953869, 0, 0, false, "adding");
+	tally_detail("%s", raw);
+	ok = ok && cols(raw) == 66 && strcmp(raw + strlen(raw) - 8,
+	    "  adding") == 0;
+	tally_check(ok, "use: system, new, blank for one that may not be or "
+	    "not listed, adding while its add runs; the graph past it");
+}
+
+static void
+test_add(void)
+{
+	struct helper_disk_add_state	st;
+	struct f6_have			h = { true, 2, 0, 8, 0, true, 3, 0,
+					    true };
+	struct f6_at			at;
+	struct f6_add			a;
+	char				raw[RAW];
+	bool				ok;
+
+	memset(&st, 0, sizeof(st));
+	st.state = HELPER_ADD_DONE;
+	(void)snprintf(st.name, sizeof(st.name), "sdb");
+	f6_add_open(&a);
+	f6_add_status(&a, &st);
+	ok = a.st.state == HELPER_ADD_NONE;
+	st.state = HELPER_ADD_RUNNING;
+	f6_add_status(&a, &st);
+	f6_add_line(raw, sizeof(raw), &a, 953869);
+	ok = ok && strcmp(raw, "  Adding sdb...") == 0;
+	st.state = HELPER_ADD_DONE;
+	f6_add_status(&a, &st);
+	f6_add_line(raw, sizeof(raw), &a, 953869);
+	tally_detail("%s", raw);
+	ok = ok && strcmp(raw, "  sdb added: this machine has 931.5 GiB "
+	    "more.") == 0;
+	f6_layout(&at, &h);
+	ok = ok && at.add == 1 && at.place == 3 && at.disks == 5 &&
+	    at.n == 23;
+	tally_check(ok, "add: the list's first line, a blank under it; an "
+	    "end from before F6 opened not shown; a "
+	    "running one shown, then its end with the disk's size");
+
+	/* Asked again: the monitor's old end is not this add's. */
+	f6_add_sent(&a, "sdd");
+	f6_add_status(&a, &st);
+	f6_add_line(raw, sizeof(raw), &a, 1024);
+	ok = strcmp(raw, "  Adding sdd...") == 0;
+	f6_add_answer(&a, -1, "the password is wrong");
+	f6_add_status(&a, &st);
+	f6_add_line(raw, sizeof(raw), &a, 1024);
+	ok = ok && strcmp(raw, "  sdd not added: the password is wrong") == 0;
+	f6_add_sent(&a, "sdd");
+	f6_add_answer(&a, 0, NULL);
+	st.state = HELPER_ADD_REFUSED;
+	(void)snprintf(st.name, sizeof(st.name), "sdd");
+	(void)snprintf(st.why, sizeof(st.why), "sdd is in use");
+	f6_add_status(&a, &st);
+	f6_add_line(raw, sizeof(raw), &a, 1024);
+	ok = ok && strcmp(raw, "  sdd not added: sdd is in use") == 0;
+	f6_add_open(&a);
+	f6_add_status(&a, &st);
+	ok = ok && a.st.state == HELPER_ADD_NONE;
+	tally_check(ok, "add asked: running until answered, refused there "
+	    "with why, the monitor's end after; F6 opened again: gone");
+}
+
+static void
+test_ask(void)
+{
+	struct panel_popup	p;
+	struct f6_ask		q;
+	struct f6_add		a;
+	bool			ok;
+
+	memset(&q, 0, sizeof(q));
+	f6_add_open(&a);
+	f6_ask_add(&q, &ds, &a, "sdb");
+	ok = q.ask == F6_ASK_ADD && q.seq == 7 && f6_popup(&q, &p) &&
+	    strcmp(p.ask, "Erase sdb and add its space to this machine?") ==
+	    0 && strcmp(p.caution, "all on sdb is erased.  It cannot come "
+	    "out again.") == 0 && strcmp(p.body[0], "If it fails, all on "
+	    "this machine is lost; backups bring it back.") == 0 &&
+	    p.body[1] == NULL && strcmp(p.key, "Enter") == 0 &&
+	    strcmp(p.label, "erase and add") == 0 && p.field != NULL;
+	ok = ok && f6_pop_answered(&q, PANEL_YES, NULL, 0) == F6_DRAW &&
+	    q.ask == 0;
+	f6_ask_add(&q, &ds, &a, "sdb");
+	ok = ok && f6_pop_answered(&q, PANEL_TYPED, "y", 1) == F6_DRAW &&
+	    f6_pop_answered(&q, PANEL_TYPED, "k", 1) == F6_DRAW &&
+	    f6_popup(&q, &p) && strcmp(p.field, "Password: **_") == 0 &&
+	    f6_pop_answered(&q, PANEL_YES, NULL, 0) == F6_ADD &&
+	    strcmp(q.pw.pass, "yk") == 0;
+	f6_ask_end(&q);
+	ok = ok && q.ask == 0 && q.pw.len == 0 && q.pw.pass[0] == '\0' &&
+	    !f6_popup(&q, &p);
+	tally_check(ok, "a on a new disk: erase box, its seq the row's; "
+	    "Enter with none closes, y is the password's, Enter sends; "
+	    "ended, the password wiped");
+
+	f6_ask_add(&q, &ds, &a, "sdc");
+	ok = q.ask == F6_ASK_NOT && f6_popup(&q, &p) && strcmp(p.ask,
+	    "sdc: a USB disk: plug in and out") == 0 && p.key == NULL &&
+	    p.field == NULL && p.body[0] == NULL;
+	ok = ok && f6_pop_answered(&q, PANEL_CANCEL, NULL, 0) == F6_DRAW &&
+	    q.ask == 0;
+	f6_ask_add(&q, &ds, &a, "nvme0n1");
+	ok = ok && f6_popup(&q, &p) && strcmp(p.ask, "nvme0n1: already part "
+	    "of this machine") == 0;
+	f6_add_sent(&a, "sdb");
+	f6_ask_add(&q, &ds, &a, "sdb");
+	ok = ok && q.ask == F6_ASK_NOT && strcmp(q.pop[F6_POP_ASK],
+	    "sdb: wait until sdb is added") == 0;
+	tally_check(ok, "a on a disk that may not be added: its why, Esc's "
+	    "alone; the system's own; an add running: wait");
+}
+
 int
 main(void)
 {
@@ -203,7 +367,7 @@ main(void)
 	int		 kib[2];
 	bool		 ok;
 
-	tally_plan(12);
+	tally_plan(17);
 	if (mkdtemp(dir) == NULL) {
 		perror("mkdtemp");
 		return (1);
@@ -305,6 +469,9 @@ main(void)
 	test_cut();
 	test_backup();
 	test_nav();
+	test_use();
+	test_add();
+	test_ask();
 	(void)unlink(path);
 	(void)rmdir(dir);
 	return (tally_done());

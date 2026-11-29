@@ -262,6 +262,8 @@ session_name_valid(const char *name)
  * (installer/provision.c).
  */
 #define SESSION_SWMDATA_ROOT	"/swmdata"
+/* Its LUKS2 header's label, the installer's (PROVISION_SWMDATA_LABEL). */
+#define SESSION_SWMDATA_LABEL	"swmdata"
 /*
  * Where a rescue session sees dom0's tree, read-only (setup_rescue): its
  * swm-vmm and the signed blobs, which swmtool's place commands boot the

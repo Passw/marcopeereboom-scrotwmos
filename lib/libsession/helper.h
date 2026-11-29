@@ -580,6 +580,7 @@ struct helper_disk_dev {
 	char		name[HELPER_DEV_NAME];
 	uint32_t	use;		/* HELPER_DEV_* */
 	uint32_t	pad;
+	uint64_t	seq;		/* its diskseq: the disk, not its name */
 	char		why[HELPER_DEV_WHY];
 };
 #define HELPER_ADD_NONE		0
@@ -593,7 +594,7 @@ struct helper_disk_add_state {
 	char		name[HELPER_DEV_NAME];
 	char		why[HELPER_ADD_WHY];
 };
-_Static_assert(sizeof(struct helper_disk_dev) == HELPER_DEV_NAME + 8 +
+_Static_assert(sizeof(struct helper_disk_dev) == HELPER_DEV_NAME + 16 +
     HELPER_DEV_WHY, "helper_disk_dev is packed");
 _Static_assert(sizeof(struct helper_disk_add_state) == 8 + HELPER_DEV_NAME +
     HELPER_ADD_WHY, "helper_disk_add_state is packed");
@@ -925,8 +926,9 @@ _Static_assert(sizeof(struct helper_tm_set) == SESSION_NAME_MAX + 32 +
     "helper_tm_set is packed");
 
 /*
- * DISK_ADD: the whole disk name, one DISK_STATUS
- * says may be added, added to swmdata for good, with the screen's
+ * DISK_ADD: the whole disk name, its seq as
+ * DISK_STATUS gave it (a disk come in under that name since is not it),
+ * one DISK_STATUS says may be added, added to swmdata for good, with the screen's
  * password: pass, passlen its length, every byte after it zero; name
  * NUL-terminated, every byte after it zero.  The reply a status, or an
  * error string when refused (the password wrong, the disk not one that
@@ -935,11 +937,12 @@ _Static_assert(sizeof(struct helper_tm_set) == SESSION_NAME_MAX + 32 +
  */
 struct helper_disk_add {
 	char		name[HELPER_DEV_NAME];
+	uint64_t	seq;		/* DISK_STATUS's, of that disk */
 	uint32_t	passlen;	/* 1 to KEYS_SCREEN_PASS_MAX */
 	uint32_t	pad;
 	char		pass[HELPER_PASS];
 };
-_Static_assert(sizeof(struct helper_disk_add) == HELPER_DEV_NAME + 8 +
+_Static_assert(sizeof(struct helper_disk_add) == HELPER_DEV_NAME + 16 +
     HELPER_PASS, "helper_disk_add is packed");
 
 /*

@@ -24,6 +24,7 @@
 #include "lib/libcompat/strl.h"
 
 #include <limits.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -139,25 +140,225 @@ f6_img_line(char *raw, size_t len, const struct f6_img *im, time_t now,
 }
 
 /* The list's disk columns, the graph past them (wl_panel.c, F6_GRAPH_COL). */
-#define F6_DISK_ROW	"%c %s %10s %11s %11s  %-9s"
+#define F6_DISK_ROW	"%c %s %10s %11s %11s  %-9s  %-6s"
 
 void
 f6_disk_head(char *raw, size_t len)
 {
 	(void)snprintf(raw, len, F6_DISK_ROW "  last minute", ' ',
-	    "disk      ", "size", "read/s", "write/s", "removable");
+	    "disk      ", "size", "read/s", "write/s", "removable", "use");
 }
 
 void
 f6_disk_line(char *raw, size_t len, const char *name, long long mib, int rd,
-    int wr, bool removable)
+    int wr, bool removable, const char *use)
 {
 	char	a[32], b[32], c[32], n[NAME_MAX + 8];
 
 	(void)snprintf(raw, len, F6_DISK_ROW, PANEL_DRILL,
 	    f6_field(n, sizeof(n), name, 10), panel_gib(a, sizeof(a), mib),
 	    panel_rate(b, sizeof(b), rd), panel_rate(c, sizeof(c), wr),
-	    removable ? "yes" : "");
+	    removable ? "yes" : "", use);
+}
+
+void
+f6_add_open(struct f6_add *a)
+{
+	memset(a, 0, sizeof(*a));
+	a->old = true;
+}
+
+/*
+ * DISK_STATUS's add: a running one is shown, and its end after it; an
+ * end while old is from before, and an add asked not yet answered keeps
+ * its own line.
+ */
+void
+f6_add_status(struct f6_add *a, const struct helper_disk_add_state *st)
+{
+	if (st->state == HELPER_ADD_RUNNING)
+		a->old = false;
+	if (!a->old)
+		a->st = *st;
+}
+
+/* An add asked: running until its answer; the monitor's end is old. */
+void
+f6_add_sent(struct f6_add *a, const char *name)
+{
+	memset(&a->st, 0, sizeof(a->st));
+	a->st.state = HELPER_ADD_RUNNING;
+	(void)strlcpy(a->st.name, name, sizeof(a->st.name));
+	a->old = true;
+}
+
+/*
+ * Its answer: started, DISK_STATUS's from now; refused, why, unless F6
+ * was opened again meanwhile and shows no add asked.
+ */
+void
+f6_add_answer(struct f6_add *a, int rc, const char *err)
+{
+	if (rc == 0) {
+		a->old = false;
+		return;
+	}
+	if (a->st.state != HELPER_ADD_RUNNING)
+		return;
+	a->st.state = HELPER_ADD_REFUSED;
+	(void)strlcpy(a->st.why, err != NULL ? err : "", sizeof(a->st.why));
+}
+
+void
+f6_add_line(char *raw, size_t len, const struct f6_add *a, long long mib)
+{
+	char	words[HELPER_DEV_NAME + HELPER_ADD_WHY + 48], g[32];
+
+	words[0] = '\0';
+	if (a->st.state == HELPER_ADD_RUNNING)
+		(void)snprintf(words, sizeof(words), "Adding %s...",
+		    a->st.name);
+	else if (a->st.state == HELPER_ADD_DONE && mib >= 0)
+		(void)snprintf(words, sizeof(words), "%s added: this machine "
+		    "has %s more.", a->st.name, panel_gib(g, sizeof(g), mib));
+	else if (a->st.state == HELPER_ADD_DONE)
+		(void)snprintf(words, sizeof(words), "%s added.", a->st.name);
+	else if (a->st.state == HELPER_ADD_REFUSED && a->st.why[0] != '\0')
+		(void)snprintf(words, sizeof(words), "%s not added: %s",
+		    a->st.name, a->st.why);
+	else if (a->st.state == HELPER_ADD_REFUSED)
+		(void)snprintf(words, sizeof(words), "%s not added.",
+		    a->st.name);
+	(void)panel_status(raw, len, words, NULL);
+}
+
+const struct helper_disk_dev *
+f6_dev_of(const struct helper_disk_status *ds, const char *name)
+{
+	uint32_t	i;
+
+	for (i = 0; i < ds->ndevs && i < HELPER_DEVS; i++)
+		if (strcmp(ds->devs[i].name, name) == 0)
+			return (&ds->devs[i]);
+	return (NULL);
+}
+
+const char *
+f6_use(const struct helper_disk_status *ds, const struct f6_add *a,
+    const char *name)
+{
+	const struct helper_disk_dev	*d;
+
+	if (a->st.state == HELPER_ADD_RUNNING && strcmp(a->st.name, name) == 0)
+		return ("adding");
+	if ((d = f6_dev_of(ds, name)) == NULL)
+		return ("");
+	return (d->use == HELPER_DEV_SYSTEM ? "system" :
+	    d->use == HELPER_DEV_NEW ? "new" : "");
+}
+
+void
+f6_not(struct f6_ask *q, const char *fmt, ...)
+{
+	va_list	ap;
+
+	f6_ask_end(q);
+	q->ask = F6_ASK_NOT;
+	va_start(ap, fmt);
+	(void)vsnprintf(q->pop[F6_POP_ASK], sizeof(q->pop[F6_POP_ASK]), fmt,
+	    ap);
+	va_end(ap);
+}
+
+void
+f6_ask_add(struct f6_ask *q, const struct helper_disk_status *ds,
+    const struct f6_add *a, const char *name)
+{
+	const struct helper_disk_dev	*d = f6_dev_of(ds, name);
+
+	if (a->st.state == HELPER_ADD_RUNNING)
+		f6_not(q, "%s: wait until %s is added", name, a->st.name);
+	else if (d != NULL && d->use == HELPER_DEV_SYSTEM)
+		f6_not(q, "%s: already part of this machine", name);
+	else if (d != NULL && d->use == HELPER_DEV_NOT && d->why[0] != '\0')
+		f6_not(q, "%s: %s", name, d->why);
+	else if (d == NULL || d->use != HELPER_DEV_NEW)
+		f6_not(q, "%s: cannot be added now", name);
+	else {
+		f6_ask_end(q);
+		q->ask = F6_ASK_ADD;
+		(void)strlcpy(q->disk, name, sizeof(q->disk));
+		q->seq = d->seq;
+	}
+}
+
+void
+f6_ask_end(struct f6_ask *q)
+{
+	q->ask = 0;
+	ans_pass_clear(&q->pw);
+}
+
+/*
+ * The erase and add: the question, what a failure costs, the caution,
+ * the password starred; Enter's, the field takes the letters.  The why
+ * box: its one line, Esc's.
+ */
+bool
+f6_popup(struct f6_ask *q, struct panel_popup *p)
+{
+	if (q->ask == 0)
+		return (false);
+	memset(p, 0, sizeof(*p));
+	p->ask = q->pop[F6_POP_ASK];
+	if (q->ask == F6_ASK_NOT)
+		return (true);
+	(void)snprintf(q->pop[F6_POP_ASK], sizeof(q->pop[F6_POP_ASK]),
+	    "Erase %s and add its space to this machine?", q->disk);
+	(void)snprintf(q->pop[F6_POP_BODY], sizeof(q->pop[F6_POP_BODY]),
+	    "If it fails, all on this machine is lost; backups bring it "
+	    "back.");
+	(void)snprintf(q->pop[F6_POP_CAUTION], sizeof(q->pop[F6_POP_CAUTION]),
+	    "all on %s is erased.  It cannot come out again.", q->disk);
+	ans_pass_line(&q->pw, q->pop[F6_POP_FIELD],
+	    sizeof(q->pop[F6_POP_FIELD]));
+	p->body[0] = q->pop[F6_POP_BODY];
+	p->caution = q->pop[F6_POP_CAUTION];
+	p->field = q->pop[F6_POP_FIELD];
+	p->key = "Enter";
+	p->label = "erase and add";
+	return (true);
+}
+
+/*
+ * The popup's answer: on the why box any closes it; on the erase and add
+ * the password's keys, Enter with one typed F6_ADD, with none closed.
+ */
+enum f6_do
+f6_pop_answered(struct f6_ask *q, enum panel_answer a, const char *utf8,
+    size_t len)
+{
+	int	key;
+
+	if (q->ask == F6_ASK_NOT || a == PANEL_CANCEL) {
+		f6_ask_end(q);
+		return (F6_DRAW);
+	}
+	if (a == PANEL_PICK)
+		return (F6_NONE);
+	key = a == PANEL_YES ? ANS_PASS_ENTER : a == PANEL_ERASE ?
+	    ANS_PASS_BACK : ANS_PASS_CHAR;
+	switch (ans_pass_key(&q->pw, key, utf8, len)) {
+	case ANS_PASS_EMPTY:
+		f6_ask_end(q);
+		return (F6_DRAW);
+	case ANS_PASS_DONE:
+		return (F6_ADD);
+	case ANS_PASS_DRAW:
+		return (F6_DRAW);
+	default:
+		return (F6_NONE);
+	}
 }
 
 #define F6_MOUNT_ROW	"  %s %s %s %10s %10s %10s"
@@ -248,7 +449,11 @@ f6_layout(struct f6_at *a, const struct f6_have *h)
 	int	line;
 
 	line = 1;
-	a->place = -1;
+	a->add = a->place = -1;
+	if (h->add) {
+		a->add = line;
+		line += 2;
+	}
 	if (h->place) {
 		a->place = line;
 		line += 2;
@@ -329,9 +534,11 @@ f6_nav_shown(const struct f6_nav *v, int disks, const struct f6_at *a,
 static const struct panel_key	f6_list_key[] = {
 	{ "Enter", "open", "open selected disk: its partitions, read/s and "
 	    "write/s", PANEL_S_ROWS },
+	{ "a", "add", "erase selected new disk and add its space to this "
+	    "machine", F6_S_ADD },
 };
 
-const struct panel_keys	f6_keys_list = { f6_list_key, 1, NULL, 0,
-			    PANEL_S_ROWS | PANEL_S_SCROLLS };
+const struct panel_keys	f6_keys_list = { f6_list_key, 2, NULL, 0,
+			    PANEL_S_ROWS | PANEL_S_SCROLLS | F6_S_ADD };
 const struct panel_keys	f6_keys_open = { NULL, 0, NULL, 0,
 			    PANEL_S_BACK };
