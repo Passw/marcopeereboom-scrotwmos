@@ -1037,6 +1037,19 @@ disk_status_check(void *out, uint32_t arg, char *err, size_t errlen)
 	    (!s->share && s->share_place.state != HELPER_PLACE_NONE))
 		goto bad;
 	place_cut(&s->share_place);
+	/* F6's disks and its add: each use one the monitor gives, cut. */
+	if (s->ndevs > HELPER_DEVS || s->pad2 != 0 ||
+	    s->add.state > HELPER_ADD_REFUSED || s->add.pad != 0)
+		goto bad;
+	for (i = 0; i < s->ndevs; i++) {
+		if (s->devs[i].use < HELPER_DEV_SYSTEM ||
+		    s->devs[i].use > HELPER_DEV_NOT || s->devs[i].pad != 0)
+			goto bad;
+		s->devs[i].name[sizeof(s->devs[i].name) - 1] = '\0';
+		s->devs[i].why[sizeof(s->devs[i].why) - 1] = '\0';
+	}
+	s->add.name[sizeof(s->add.name) - 1] = '\0';
+	s->add.why[sizeof(s->add.why) - 1] = '\0';
 	return (0);
 bad:
 	(void)snprintf(err, errlen, "bad disk-status response");
@@ -1991,6 +2004,27 @@ privsep_async_tm_place(const char *session, int share, uint64_t dev,
 	b.share = share != 0;
 	b.dev = dev;
 	tm_send_async(&b, done, arg);
+}
+
+void
+privsep_async_disk_add(const char *name, const char *pass,
+    privsep_done_fn done, void *arg)
+{
+	struct helper_disk_add	b;
+	size_t			len;
+
+	memset(&b, 0, sizeof(b));
+	if (pass == NULL || (len = strlen(pass)) == 0 ||
+	    len > KEYS_SCREEN_PASS_MAX ||
+	    strlcpy(b.name, name, sizeof(b.name)) >= sizeof(b.name)) {
+		explicit_bzero(&b, sizeof(b));
+		PRIVSEP_REFUSE("a name or a password too long");
+	}
+	b.passlen = (uint32_t)len;
+	memcpy(b.pass, pass, len);
+	privsep_async_call(HELPER_OP_DISK_ADD, &b, sizeof(b), NULL, 0, 0, NULL,
+	    0, done, arg);
+	explicit_bzero(&b, sizeof(b));
 }
 
 void

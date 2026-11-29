@@ -85,8 +85,31 @@ int	swmdata_mount(const struct dom0_fstab_ent *e, struct swmdata *sd,
  * there; failed before XFS grows, its tag is wiped and the tables are as
  * they were.  0; or -1, why's words (whylen).
  */
+/*
+ * Whether the whole disk name (of /sys/block) may be added to sd:
+ * SWMDATA_DEV_SYSTEM, swmdata's own (its partition's disk, or added);
+ * SWMDATA_DEV_NEW, it may; SWMDATA_DEV_NOT, it may not, why says (not a
+ * disk, swmdata full, on USB, spinning or not as swmdata's disk is,
+ * blocks over 4096 bytes, no discard, smaller than a gigabyte).
+ */
+#define SWMDATA_DEV_SYSTEM	1
+#define SWMDATA_DEV_NEW		2
+#define SWMDATA_DEV_NOT		3
+int	swmdata_may_add(const struct swmdata *sd, const char *name,
+	    char *why, size_t whylen);
 int	swmdata_add(struct swmdata *sd, const char *mnt, const char *dev,
 	    const char *model, const char *serial, char *why, size_t whylen);
+/*
+ * swmdata_add in its two steps, so the long one (the discard of a whole
+ * disk) runs in a child: swmdata_add_tag holds, erases and tags dev and
+ * touches nothing of sd; swmdata_add_join, in sd's owner, takes a dev
+ * whose tag opens as sd's next place, and joins it.  Each 0, or -1 said
+ * in why.
+ */
+int	swmdata_add_tag(const struct swmdata *sd, const char *dev,
+	    const char *model, const char *serial, char *why, size_t whylen);
+int	swmdata_add_join(struct swmdata *sd, const char *mnt, const char *dev,
+	    char *why, size_t whylen);
 
 /* The crypt, then the join, removed, the fds closed.  0, or -1. */
 int	swmdata_close(struct swmdata *sd);

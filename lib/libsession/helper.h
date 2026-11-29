@@ -53,7 +53,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		68	/* v68: TM_LIST names its point;
+#define HELPER_VERSION		69	/* v69: DISK_STATUS's disks and add,
+					 * DISK_ADD, F6's;
+					 * v68: TM_LIST names its point;
 					 * v67: END, the box going down;
 					 * v66: a place's address and
 					 * the disk it was found on;
@@ -191,6 +193,7 @@
 #define HELPER_OP_NIC_MEASURE	21	/* F5: a NIC measured, approved */
 #define HELPER_OP_GPU_TOP	22	/* F2: the display GPU's busy */
 #define HELPER_OP_END		23	/* the box going down: F10, power */
+#define HELPER_OP_DISK_ADD	24	/* F6: a disk added to swmdata */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -560,6 +563,41 @@ struct helper_disk_session {
 	struct helper_disk_image img[HELPER_DISK_IMAGES];
 	struct helper_disk_place place;
 };
+/*
+ * DISK_STATUS's disks: each whole disk of the box
+ * (swmdata_disks', and swmdata's own), its name, its use, and when it may
+ * not be added the words why (swmdata_may_add); then the last add
+ * (DISK_ADD): its state, its disk and, refused, its words.  Every string
+ * NUL-terminated, the compositor makes sure.
+ */
+#define HELPER_DEVS		16
+#define HELPER_DEV_NAME		32
+#define HELPER_DEV_WHY		64
+#define HELPER_DEV_SYSTEM	1	/* swmdata's: its partition's, or added */
+#define HELPER_DEV_NEW		2	/* may be added */
+#define HELPER_DEV_NOT		3	/* may not be: why says */
+struct helper_disk_dev {
+	char		name[HELPER_DEV_NAME];
+	uint32_t	use;		/* HELPER_DEV_* */
+	uint32_t	pad;
+	char		why[HELPER_DEV_WHY];
+};
+#define HELPER_ADD_NONE		0
+#define HELPER_ADD_RUNNING	1
+#define HELPER_ADD_DONE		2
+#define HELPER_ADD_REFUSED	3
+#define HELPER_ADD_WHY		128
+struct helper_disk_add_state {
+	uint32_t	state;		/* HELPER_ADD_* */
+	uint32_t	pad;
+	char		name[HELPER_DEV_NAME];
+	char		why[HELPER_ADD_WHY];
+};
+_Static_assert(sizeof(struct helper_disk_dev) == HELPER_DEV_NAME + 8 +
+    HELPER_DEV_WHY, "helper_disk_dev is packed");
+_Static_assert(sizeof(struct helper_disk_add_state) == 8 + HELPER_DEV_NAME +
+    HELPER_ADD_WHY, "helper_disk_add_state is packed");
+
 struct helper_disk_status {
 	uint32_t			n;	/* <= HELPER_DISK_SESSIONS */
 	uint32_t			nimg;	/* the sessions' together */
@@ -568,6 +606,10 @@ struct helper_disk_status {
 	uint32_t			share;	/* 1: the world has one */
 	uint32_t			pad;
 	struct helper_disk_place	share_place;
+	uint32_t			ndevs;	/* <= HELPER_DEVS */
+	uint32_t			pad2;
+	struct helper_disk_dev		devs[HELPER_DEVS];
+	struct helper_disk_add_state	add;
 };
 _Static_assert(sizeof(struct helper_disk_place) ==
     40 + HELPER_PLACE_ADDR + 16,
@@ -578,7 +620,9 @@ _Static_assert(sizeof(struct helper_disk_session) ==
     "helper_disk_session is packed");
 _Static_assert(sizeof(struct helper_disk_status) ==
     8 + HELPER_DISK_SESSIONS * sizeof(struct helper_disk_session) + 16 +
-    sizeof(struct helper_disk_place),
+    sizeof(struct helper_disk_place) + 8 +
+    HELPER_DEVS * sizeof(struct helper_disk_dev) +
+    sizeof(struct helper_disk_add_state),
     "helper_disk_status is packed");
 
 /*
@@ -879,6 +923,24 @@ struct helper_tm_set {
 _Static_assert(sizeof(struct helper_tm_set) == SESSION_NAME_MAX + 32 +
     PATH_MAX + HELPER_PASS,
     "helper_tm_set is packed");
+
+/*
+ * DISK_ADD: the whole disk name, one DISK_STATUS
+ * says may be added, added to swmdata for good, with the screen's
+ * password: pass, passlen its length, every byte after it zero; name
+ * NUL-terminated, every byte after it zero.  The reply a status, or an
+ * error string when refused (the password wrong, the disk not one that
+ * may be added, an add under way); the add then runs, its end in
+ * DISK_STATUS's add.  Both sides wipe pass.
+ */
+struct helper_disk_add {
+	char		name[HELPER_DEV_NAME];
+	uint32_t	passlen;	/* 1 to KEYS_SCREEN_PASS_MAX */
+	uint32_t	pad;
+	char		pass[HELPER_PASS];
+};
+_Static_assert(sizeof(struct helper_disk_add) == HELPER_DEV_NAME + 8 +
+    HELPER_PASS, "helper_disk_add is packed");
 
 /*
  * TM_LIST: a page of the directory path beneath the point of hour mounted

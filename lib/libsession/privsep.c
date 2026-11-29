@@ -38,6 +38,7 @@
 #include "lib/libsession/alert.h"
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/swmdata.h"
+#include "lib/libsession/mon_disk.h"
 #include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/kernel_blob.h"
 #include "lib/libsession/gpu.h"
@@ -438,6 +439,13 @@ monitor_uplink_why(const struct gpu_fn **f)
  * net_time.h): the rules' state.
  */
 static int			monitor_swmdata_dir = -1;
+/* swmdata's own, over its disks (swmdata.h), at monitor_swm_at. */
+static struct swmdata	monitor_swmdata;
+static int		monitor_swm_at = -1;
+/* F6's add of a disk to it (mon_disk.h). */
+static struct mon_disk	monitor_disk = { .pid = -1, .fd = -1 };
+/* swmdata's partition, /dev/..., once open: the swap is on its disk. */
+static char		monitor_swm_dev[300];
 static struct net_time		monitor_time;
 static int			monitor_time_init;	/* the box's init */
 static int			monitor_time_synced;	/* net time taken */
@@ -4848,6 +4856,50 @@ handle_tm_set(int ctl_fd)
 }
 
 /*
+ * DISK_ADD: F6's disk added to swmdata for good (helper.h, mon_disk.h),
+ * after the screen's password, its backoff F11's.  The body checked
+ * whole first; the add then runs, its end in DISK_STATUS.
+ */
+static int
+handle_disk_add(int ctl_fd)
+{
+	struct helper_disk_add	 b;
+	const char		*why = NULL, *e;
+	size_t			 i;
+	int			 throttled, zeros = 1;
+
+	if (readn(ctl_fd, &b, sizeof(b)) != 0) {
+		explicit_bzero(&b, sizeof(b));	/* its password */
+		return (-1);	/* the stream is dead */
+	}
+	for (i = b.passlen <= sizeof(b.pass) ? b.passlen : 0;
+	    i < sizeof(b.pass); i++)
+		zeros = zeros && b.pass[i] == '\0';
+	e = memchr(b.name, '\0', sizeof(b.name));
+	for (; e != NULL && e < b.name + sizeof(b.name); e++)
+		zeros = zeros && *e == '\0';
+	if (e == NULL || b.name[0] == '\0' || !zeros || b.pad != 0 ||
+	    b.passlen == 0 || b.passlen > KEYS_SCREEN_PASS_MAX ||
+	    memchr(b.pass, '\0', b.passlen) != NULL)
+		why = "a request F6 does not make";
+	else if (monitor_swm_at < 0)
+		why = "swmdata is not open";
+	else if (!monitor_pass_check(b.pass, &throttled))
+		why = throttled ? "wait a moment, then try again" :
+		    "the password is wrong";
+	else
+		why = mon_disk_add(&monitor_disk, &monitor_swmdata, b.name);
+	explicit_bzero(b.pass, sizeof(b.pass));	/* held the password */
+	if (why != NULL) {
+		warnx("monitor: disk %s: not added: %s", e != NULL ? b.name :
+		    "?", why);
+		send_error(ctl_fd, why);
+		return (0);
+	}
+	return (send_status(ctl_fd, 0));
+}
+
+/*
  * SETTINGS: F12's, read from the world's record, or set in it whole
  * (helper.h): a SET's body checked first, the record's other fields kept,
  * its rename the commit before the answer.  The log says what, never a
@@ -5067,6 +5119,7 @@ handle_disk_status(int ctl_fd)
 	monitor_disk_stopped(&out);
 	out.phrase = monitor_disk_phrase();
 	/* A world whose pins share has a share, mapped or not: counted. */
+	mon_disk_status(&monitor_disk, &monitor_swmdata, monitor_swm_dev, &out);
 	out.share = (uint32_t)(tt_share_status(monitor_tt,
 	    &out.share_place) || monitor_world_shares());
 	return (send_record(ctl_fd, &out, sizeof(out)));
@@ -5275,6 +5328,10 @@ reap_sessions(void)
 		}
 		if (monitor_sense_reaped(pid, status))
 			continue;	/* its tick starts it again */
+		/* F6's add: the disk joined to swmdata, or not. */
+		if (mon_disk_reaped(&monitor_disk, &monitor_swmdata,
+		    SESSION_SWMDATA_ROOT, pid, status))
+			continue;
 		if (tt_reaped(monitor_tt, pid, status))	/* its tick finishes it */
 			continue;
 		/* The hand-off's take, probe or hold child. */
@@ -5570,13 +5627,8 @@ monitor_mark(int sync_fd)
  */
 #define MONITOR_DISKS_MAX	4
 static struct dmcrypt	monitor_disks[MONITOR_DISKS_MAX];
-/* swmdata's own, over its disks (swmdata.h), at monitor_swm_at. */
-static struct swmdata	monitor_swmdata;
-static int		monitor_swm_at = -1;
 static char		monitor_disk_mnt[MONITOR_DISKS_MAX][256];
 static int		monitor_ndisks;
-/* swmdata's partition, /dev/..., once open: the swap is on its disk. */
-static char		monitor_swm_dev[300];
 
 static void
 monitor_disks_open(int sync_fd)
@@ -10059,6 +10111,7 @@ static const struct {
 	{ HELPER_OP_TM_LIST, handle_tm_list },
 	{ HELPER_OP_SLEEP, handle_sleep },
 	{ HELPER_OP_END, handle_end },
+	{ HELPER_OP_DISK_ADD, handle_disk_add },
 	{ HELPER_OP_SCREEN_VERIFY, handle_screen_verify },
 };
 
