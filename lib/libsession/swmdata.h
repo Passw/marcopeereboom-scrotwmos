@@ -97,9 +97,10 @@ int	swmdata_may_add(const struct swmdata *sd, const char *name,
  * sd's owner: its tag sealed into tag, its sectors, model and serial (the
  * disk's own words) in it; the key never leaves the owner.
  * swmdata_add_erase, the long step, in a child that holds no key: the
- * disk discarded whole, the tag written, its partitions dropped by the
- * kernel.  A discard is no erase: an old disk's earlier data can stay
- * readable by whoever takes the disk; what swmdata writes on it is
+ * disk discarded whole (trim 0, a hot-plug disk's: tried, not
+ * needed), the tag written, its partitions dropped by the kernel.  A
+ * discard is no erase: an old disk's earlier data can stay readable by
+ * whoever takes the disk; what swmdata writes on it is
  * encrypted.  swmdata_add_join, in the owner: the tag read back and
  * opened as sd's next place, the join and then the crypt swapped for ones
  * with the disk at the end, and XFS grown into it (the commit; the boot
@@ -112,7 +113,7 @@ int	swmdata_add_seal(const struct swmdata *sd, int fd, const char *model,
 	    const char *serial, uint8_t tag[KEYS_MEMBER_TAG_LEN], char *why,
 	    size_t whylen);
 int	swmdata_add_erase(int fd, const uint8_t tag[KEYS_MEMBER_TAG_LEN],
-	    char *why, size_t whylen);
+	    int trim, char *why, size_t whylen);
 int	swmdata_add_join(struct swmdata *sd, const char *mnt, int fd,
 	    char *why, size_t whylen);
 void	swmdata_add_undo(int fd);

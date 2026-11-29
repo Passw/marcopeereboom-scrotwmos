@@ -60,6 +60,8 @@
 #define ALERT_SWMDATA_DISK	ALERT_CODE(1, ALERT_S_DISK, 1, 5)
 /* Another fstab line the dom0 did not mount. */
 #define ALERT_DISK_LINE		ALERT_CODE(0, ALERT_S_DISK, 2, 1)
+/* A hot-plug disk pulled while a VM session had it. */
+#define ALERT_HOTPLUG_PULLED	ALERT_CODE(0, ALERT_S_DISK, 3, 1)
 /* A session's end: all recoverable. */
 #define ALERT_END_HOSTILE	ALERT_CODE(0, ALERT_S_SESSION, 1, 2)
 #define ALERT_END_CRASH		ALERT_CODE(0, ALERT_S_SESSION, 1, 3)

@@ -785,48 +785,6 @@ point_mark(const struct points_job *j, int clean)
 	(void)close(fd);
 }
 
-static int64_t
-qz_now_ms(void)
-{
-	struct timespec	ts;
-
-	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
-}
-
-/*
- * One ask of the guest on fd: op sent under a nonce of its own, the
- * answer want with that nonce waited for wait_ms (another, a stale one,
- * dropped).  Its value (0 or 1), or -1: no answer.
- */
-static int
-qz_ask(int fd, uint8_t op, uint8_t want, int wait_ms)
-{
-	struct qz_msg	m, a;
-	struct pollfd	pfd;
-	int64_t		end = qz_now_ms() + wait_ms, left;
-
-	memset(&m, 0, sizeof(m));
-	m.op = op;
-	if (getrandom(&m.nonce, sizeof(m.nonce), 0) != sizeof(m.nonce))
-		return (-1);
-	while (recv(fd, &a, sizeof(a), MSG_DONTWAIT) > 0)
-		continue;	/* a hello, or an answer too late: stale */
-	if (send(fd, &m, sizeof(m), MSG_NOSIGNAL) != (ssize_t)sizeof(m))
-		return (-1);
-	while ((left = end - qz_now_ms()) > 0) {
-		pfd.fd = fd;
-		pfd.events = POLLIN;
-		if (poll(&pfd, 1, (int)left) <= 0)
-			continue;
-		if (recv(fd, &a, sizeof(a), MSG_DONTWAIT) != (ssize_t)sizeof(a))
-			return (-1);	/* the VMM gone */
-		if (a.op == want && a.nonce == m.nonce)
-			return (a.val != 0);
-	}
-	return (-1);
-}
-
 #define QZ_THAW_WAIT_MS	2000
 
 int

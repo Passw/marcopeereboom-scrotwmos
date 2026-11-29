@@ -1039,14 +1039,16 @@ disk_status_check(void *out, uint32_t arg, char *err, size_t errlen)
 	place_cut(&s->share_place);
 	/* F6's disks and its add: each use one the monitor gives, cut. */
 	if (s->ndevs > HELPER_DEVS || s->pad2 != 0 ||
-	    s->add.state > HELPER_ADD_REFUSED || s->add.pad != 0)
+	    s->add.state > HELPER_ADD_REFUSED || s->add.kind > HELPER_ADD_HOT)
 		goto bad;
 	for (i = 0; i < s->ndevs; i++) {
 		if (s->devs[i].use < HELPER_DEV_SYSTEM ||
-		    s->devs[i].use > HELPER_DEV_NOT || s->devs[i].pad != 0)
+		    s->devs[i].use > HELPER_DEV_NOT ||
+		    s->devs[i].hot > HELPER_HOT_BACKUPS)
 			goto bad;
 		s->devs[i].name[sizeof(s->devs[i].name) - 1] = '\0';
 		s->devs[i].why[sizeof(s->devs[i].why) - 1] = '\0';
+		s->devs[i].who[sizeof(s->devs[i].who) - 1] = '\0';
 	}
 	s->add.name[sizeof(s->add.name) - 1] = '\0';
 	s->add.why[sizeof(s->add.why) - 1] = '\0';
@@ -2007,8 +2009,8 @@ privsep_async_tm_place(const char *session, int share, uint64_t dev,
 }
 
 void
-privsep_async_disk_add(const char *name, uint64_t seq, const char *pass,
-    privsep_done_fn done, void *arg)
+privsep_async_disk_add(const char *name, uint64_t seq, uint32_t kind,
+    const char *pass, privsep_done_fn done, void *arg)
 {
 	struct helper_disk_add	b;
 	size_t			len;
@@ -2021,11 +2023,28 @@ privsep_async_disk_add(const char *name, uint64_t seq, const char *pass,
 		PRIVSEP_REFUSE("a name or a password too long");
 	}
 	b.seq = seq;
+	b.kind = kind;
 	b.passlen = (uint32_t)len;
 	memcpy(b.pass, pass, len);
 	privsep_async_call(HELPER_OP_DISK_ADD, &b, sizeof(b), NULL, 0, 0, NULL,
 	    0, done, arg);
 	explicit_bzero(&b, sizeof(b));
+}
+
+void
+privsep_async_disk_give(const char *name, uint64_t seq, const char *session,
+    uint32_t op, privsep_done_fn done, void *arg)
+{
+	struct helper_disk_give	b;
+
+	memset(&b, 0, sizeof(b));
+	if (strlcpy(b.name, name, sizeof(b.name)) >= sizeof(b.name) ||
+	    strlcpy(b.session, session, sizeof(b.session)) >= sizeof(b.session))
+		PRIVSEP_REFUSE("a disk or session name too long");
+	b.seq = seq;
+	b.op = op;
+	privsep_async_call(HELPER_OP_DISK_GIVE, &b, sizeof(b), NULL, 0, 0, NULL,
+	    0, done, arg);
 }
 
 void

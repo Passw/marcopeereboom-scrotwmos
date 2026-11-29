@@ -47,6 +47,15 @@ th(void *arg)
 	return (0);
 }
 
+static int	busy;
+
+static int
+lg(void *arg)
+{
+	(void)arg;
+	return (busy ? -1 : 0);
+}
+
 static struct qz_msg
 msg(uint8_t op, uint64_t nonce)
 {
@@ -63,9 +72,9 @@ main(void)
 {
 	struct qz_guest	g;
 	struct qz_msg	in, out;
-	int		r;
+	int		r, k;
 
-	tally_plan(9);
+	tally_plan(10);
 	memset(&g, 0, sizeof(g));
 	g.freeze = fz;
 	g.thaw = th;
@@ -109,5 +118,17 @@ main(void)
 	    qz_guest_take(&g, &in, 50000, &out) == 0 &&
 	    qz_guest_tick(&g, 60000) == -1 && nthaw == 4,
 	    "a freeze that fails: answered not frozen; a hello not answered");
+
+	/* The hot-plug slot let go: free, held, or no slot to look at. */
+	in = msg(QZ_LETGO, 7);
+	r = qz_guest_take(&g, &in, 70000, &out);
+	k = r == 1 && out.op == QZ_LET && out.val == 0 && out.nonce == 7;
+	g.letgo = lg;
+	r = qz_guest_take(&g, &in, 70000, &out);
+	k = k && r == 1 && out.val == 1;
+	busy = 1;
+	r = qz_guest_take(&g, &in, 70000, &out);
+	tally_check(k && r == 1 && out.op == QZ_LET && out.val == 0,
+	    "let go: 1 when no one holds the slot, 0 when one does or none is");
 	return (tally_done());
 }

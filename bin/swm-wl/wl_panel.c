@@ -6053,8 +6053,8 @@ f6_pop_answer(enum panel_answer a, const char *utf8, size_t len,
 	if (f6_pop_answered(&f6q, a, utf8, len) == F6_ADD) {
 		warnx("panel 6: adding disk %s", f6q.disk);
 		f6_add_sent(&f6a, f6q.disk);
-		privsep_async_disk_add(f6q.disk, f6q.seq, f6q.pw.pass,
-		    f6_add_done, strdup(f6q.disk));
+		privsep_async_disk_add(f6q.disk, f6q.seq, HELPER_ADD_SPACE,
+		    f6q.pw.pass, f6_add_done, strdup(f6q.disk));
 		f6_ask_end(&f6q);	/* the request has the password */
 	}
 	f6_pop_sync();

@@ -681,7 +681,8 @@ crypt_open(int ifd, const uint8_t *key, size_t keylen,
 		(void)close(ifd);
 		return (-1);
 	}
-	sectors = image_probe(ifd, data_offset, data_offset > 0, &blkdev);
+	sectors = image_probe(ifd, data_offset,
+	    data_offset == DMCRYPT_LUKS2_OFFSET_SECTORS, &blkdev);
 	if (sectors == 0 || (discard && blkdev == 0)) {
 		(void)close(ifd);
 		return (-1);

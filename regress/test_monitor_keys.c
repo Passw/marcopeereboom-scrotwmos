@@ -764,6 +764,65 @@ test_world_seal(const uint8_t blob[KEYS_HANDOFF_LEN],
 	(void)rmdir(root);
 }
 
+/*
+ * A hot-plug disk: its tag sealed and opened under
+ * the held world, none with no world; its record written and read, its
+ * count kept; no record is 1; a record of one id read for another opens
+ * nothing; the crypt's key the world's own.
+ */
+static void
+test_hot(const uint8_t blob[KEYS_HANDOFF_LEN],
+    const uint8_t master[KEYS_MASTER_LEN])
+{
+	struct keys_hotplug	h, back;
+	uint8_t			tag[KEYS_MEMBER_TAG_LEN];
+	uint8_t			k1[KEYS_DATA_KEY_LEN], k2[KEYS_DATA_KEY_LEN];
+	uint8_t			other[KEYS_HOTPLUG_ID_LEN];
+	char			dir[] = "/tmp/tmk.hot.XXXXXX";
+	char			name[KEYS_BLOB_NAME_LEN + 1];
+	char			from[PATH_MAX], to[PATH_MAX];
+	uint64_t		gen = 9;
+	int			dfd = -1;
+
+	printf("--- hot-plug disks ---\n");
+	memset(&h, 0, sizeof(h));
+	memset(h.id, 0x42, sizeof(h.id));
+	h.gen = 3;
+	tally_check(monitor_keys_hot_seal(&h, tag) == -1 &&
+	    monitor_keys_hot_rec(-1, h.id, &gen) == 1 && gen == 0,
+	    "hot: no world, no tag, no record");
+	tally_check(monitor_keys_ingest(blob, KEYS_HANDOFF_LEN) == 0 &&
+	    monitor_keys_hot_seal(&h, tag) == 0 &&
+	    monitor_keys_hot_open(tag, &back) == 0 && back.gen == 3 &&
+	    memcmp(back.id, h.id, sizeof(h.id)) == 0 &&
+	    keys_hotplug_open(master, tag, &back) == 0,
+	    "hot: the tag sealed and opened under the held world");
+	tally_check(mkdtemp(dir) != NULL && (dfd = open(dir, O_RDONLY |
+	    O_DIRECTORY)) >= 0 && monitor_keys_hot_rec(dfd, h.id, &gen) == 1 &&
+	    monitor_keys_hot_put(dfd, &h) == 0 &&
+	    monitor_keys_hot_rec(dfd, h.id, &gen) == 0 && gen == 3,
+	    "hot: no record is 1; one written reads its count back");
+	/* The record moved to another id's name opens as no record of it. */
+	memset(other, 0x43, sizeof(other));
+	(void)keys_hotplug_name(master, h.id, name);
+	(void)snprintf(from, sizeof(from), "%s/%s", dir, name);
+	(void)keys_hotplug_name(master, other, name);
+	(void)snprintf(to, sizeof(to), "%s/%s", dir, name);
+	tally_check(rename(from, to) == 0 &&
+	    monitor_keys_hot_rec(dfd, other, &gen) == -1,
+	    "hot: one disk's record under another's name opens nothing");
+	tally_check(monitor_keys_hot_key(h.id, k1) == 0 &&
+	    keys_hotplug_key(master, h.id, k2) == 0 &&
+	    memcmp(k1, k2, sizeof(k1)) == 0, "hot: the crypt's key the world's");
+	(void)unlink(to);
+	if (dfd >= 0)
+		(void)close(dfd);
+	(void)rmdir(dir);
+	monitor_keys_clear();
+	explicit_bzero(k1, sizeof(k1));
+	explicit_bzero(k2, sizeof(k2));
+}
+
 int
 main(void)
 {
@@ -775,7 +834,7 @@ main(void)
 	uint8_t	got[KEYS_DATA_KEY_LEN], want[KEYS_DATA_KEY_LEN];
 	char	kname[KEYS_BLOB_NAME_LEN + 1], kwant[KEYS_BLOB_NAME_LEN + 1];
 
-	tally_plan(86);
+	tally_plan(91);
 	printf("=== monitor_keys ===\n");
 
 	memset(master, 0x33, sizeof(master));
@@ -919,6 +978,7 @@ main(void)
 	test_share_blob(blob, master);
 	test_share_mount(blob, master);
 	test_world_seal(blob, master);
+	test_hot(blob, master);
 
 	return (tally_done());
 }

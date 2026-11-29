@@ -238,6 +238,8 @@ struct tt;
 void		 tt_off_none(struct tt *);
 /* 1: no point, copy, mount or re-wrap runs: a host may hold the image. */
 int		 tt_idle(const struct tt *);
+/* 1: the point child runs on slot's image, its quiesce socket its own. */
+int		 tt_point_running(const struct tt *, int slot);
 /*
  * src in sdfd cloned to name in dfd, whole: name.part written, given the
  * xattr mark, synced, then renamed to name, which must not be there.  A

@@ -447,15 +447,17 @@ swmdata_add_seal(const struct swmdata *sd, int fd, const char *model,
 }
 
 int
-swmdata_add_erase(int fd, const uint8_t tag[KEYS_MEMBER_TAG_LEN], char *why,
-    size_t whylen)
+swmdata_add_erase(int fd, const uint8_t tag[KEYS_MEMBER_TAG_LEN], int trim,
+    char *why, size_t whylen)
 {
 	uint64_t	range[2];
+	int		trimmed;
 
 	why[0] = '\0';
 	range[0] = 0;
-	if (ioctl(fd, BLKGETSIZE64, &range[1]) != 0 ||
-	    ioctl(fd, BLKDISCARD, range) != 0) {
+	trimmed = ioctl(fd, BLKGETSIZE64, &range[1]) == 0 &&
+	    ioctl(fd, BLKDISCARD, range) == 0;
+	if (trim && !trimmed) {
 		(void)snprintf(why, whylen, "it was not trimmed");
 		return (-1);
 	}

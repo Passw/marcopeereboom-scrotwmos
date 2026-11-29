@@ -3739,6 +3739,8 @@ session_bus_fds(const struct session_config *cfg, int *keep)
 		keep[n++] = cfg->disk_fd;
 	if (cfg->qz_fd > 0)
 		keep[n++] = cfg->qz_fd;		/* -Q, the quiesce */
+	if (cfg->hot_fd > 0)
+		keep[n++] = cfg->hot_fd;	/* -H, the hot-plug slot */
 	if (cfg->backup && cfg->backup_place > 0)
 		keep[n++] = cfg->backup_place;	/* -b, the place's disk */
 	if (cfg->backup && cfg->backup_point > 0)
@@ -3810,7 +3812,9 @@ argnum(int fd, char *buf, size_t len, size_t *off)
  * end pipe (-R -E), a whole GPU's container, group and functions (-C -V
  * -A), a share dirfd, its group and its sessions (-s -g -S), a NIC and
  * its ip= (-n -N), a VM's RAM (-m), its vcpus (-c), a VM's user (-u),
- * and the NULL end.
+ * and the NULL end.  A session VM's quiesce and hot-plug slot (-Q -H)
+ * are four more: they fit, as a whole GPU's six (-C -V -A) and a 3D
+ * path's six (-G -R -E) never come together.
  * The trunk's resolver (-D) and its time servers (-P), four, come only
  * where -G, -s, -g, -S, -N and -u, twelve, never do; its NICs (-C, a -V
  * a group, -A) as a whole GPU's, with up to SESSION_VFIO_GROUPS -V.
@@ -3818,9 +3822,10 @@ argnum(int fd, char *buf, size_t len, size_t *off)
  * text, each number at its longest: eleven descriptors (-f -k -i -b -M
  * -T -C and four -V), 12 bytes each with the NUL; the resolver, 16;
  * four time servers, 64; its RAM (-m), 21 -- 233 bytes.
- * A client's: eleven descriptors (-f -k -i -b -M -s -n -R -E -C -V),
- * 132; its group (-g), 11; its RAM, 21; its user (-u), a name of
- * SESSION_USER_MAX and two uids, 55; its vcpus (-c), 3 -- 222 bytes.
+ * A client's: eleven descriptors (-f -k -i -b -M -Q -H -s -n, and -R
+ * -E or -C -V: a whole GPU has no 3D path), 132; its group (-g), 11;
+ * its RAM, 21; its user (-u), a name of SESSION_USER_MAX and two uids,
+ * 55; its vcpus (-c), 3 -- 222 bytes.
  * vmm-gfx's (-R) is less.  Past the buffer, the argv fails, never
  * truncates.
  */
@@ -3935,6 +3940,11 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	if (cfg->qz_fd > 0) {
 		argv[ac++] = (char *)"-Q";
 		if ((argv[ac++] = argnum(cfg->qz_fd, buf, len, &off)) == NULL)
+			return (-1);
+	}
+	if (cfg->hot_fd > 0) {
+		argv[ac++] = (char *)"-H";
+		if ((argv[ac++] = argnum(cfg->hot_fd, buf, len, &off)) == NULL)
 			return (-1);
 	}
 	/* ttvm: headless, its place's disk, its point read-only. */

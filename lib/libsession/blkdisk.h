@@ -81,10 +81,13 @@ unsigned long long	disk_seq(const char *sysroot, const char *path);
  * and its name be given to another.  Opened read-only, or with
  * DISK_CLAIM_RW read-write; never through a symbolic link.  With
  * DISK_CLAIM_LOCK it is flock()ed too, and udev skips its events
- * meanwhile.  The fd, or -1 with the reason on stderr.
+ * meanwhile.  With DISK_CLAIM_GIVE the hold is the exclusive open itself,
+ * read-write and O_DSYNC: a disk given whole to a VM, which nothing else
+ * of the box's takes while it has it.  The fd, or -1 with the reason on stderr.
  */
 #define DISK_CLAIM_LOCK		0x1
 #define DISK_CLAIM_RW		0x2
+#define DISK_CLAIM_GIVE		0x4
 int	disk_claim(const char *path, unsigned long long seq, int flags);
 
 #endif /* _SESSION_BLKDISK_H_ */

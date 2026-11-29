@@ -18,21 +18,28 @@
  * The guest's quiesce (lib/libsession/qz.h): PID 1 opens port 2 of the
  * console before it forks, the one port that is the monitor's, and a
  * thread of its own serves it: hello, then each freeze (syncfs, then
- * FIFREEZE of the root) and thaw.  While the root is frozen the thread
- * touches only memory, the port and the clock: a write to the root
- * would wait for the thaw that only it makes.
+ * FIFREEZE of the root) and thaw, and each ask to let the hot-plug
+ * slot's disk go.  While the root is frozen the thread touches only
+ * memory, the port and the clock: a write to the root would wait for the
+ * thaw that only it makes.  A let-go reads sysfs and /dev, neither the
+ * root's.
  */
 
 #include "bin/scrotwmd/guest.h"
 #include "lib/libsession/qz.h"
+#include "lib/libsession/sysfs.h"
+#include "vmm/hot_wire.h"
 
 #include <linux/fs.h>
 #include <sys/ioctl.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -67,6 +74,46 @@ qz_thaw(void *arg)
 	return (ioctl(qz_root, FITHAW, 0) == 0 ? 0 : -1);
 }
 
+/*
+ * The hot-plug slot's disk let go (QZ_LETGO): the slot is the vd disk
+ * whose id is HOT_SLOT_ID.  A mount, a mapper or another exclusive
+ * holder refuses the exclusive open: -1, as with no slot.  Else what
+ * the guest's cache holds of it is written (BLKFLSBUF syncs it first),
+ * then 0.  A plain open holder, a raw writer, is not seen: its writes
+ * after are its own to lose.
+ */
+static int
+qz_letgo(void *arg)
+{
+	char		 dir[sizeof("/sys/block/") + NAME_MAX];
+	char		 id[sizeof(HOT_SLOT_ID) + 1];
+	char		 dev[sizeof("/dev/") + NAME_MAX];
+	struct dirent	*de;
+	DIR		*d;
+	int		 fd = -1, found = 0, ok;
+
+	(void)arg;
+	if ((d = opendir("/sys/block")) == NULL)
+		return (-1);
+	while (!found && (de = readdir(d)) != NULL) {
+		if (strncmp(de->d_name, "vd", 2) != 0)
+			continue;
+		(void)snprintf(dir, sizeof(dir), "/sys/block/%s", de->d_name);
+		if (sys_line(dir, "serial", id, sizeof(id)) != 0 ||
+		    strcmp(id, HOT_SLOT_ID) != 0)
+			continue;
+		found = 1;
+		(void)snprintf(dev, sizeof(dev), "/dev/%s", de->d_name);
+		fd = open(dev, O_RDONLY | O_EXCL | O_CLOEXEC);
+	}
+	(void)closedir(d);
+	if (fd < 0)
+		return (-1);
+	ok = fsync(fd) == 0 && ioctl(fd, BLKFLSBUF, 0) == 0;
+	(void)close(fd);
+	return (ok ? 0 : -1);
+}
+
 static int
 qz_send(const struct qz_msg *m)
 {
@@ -88,6 +135,7 @@ qz_thread(void *arg)
 	memset(&g, 0, sizeof(g));
 	g.freeze = qz_freeze;
 	g.thaw = qz_thaw;
+	g.letgo = qz_letgo;
 	memset(&out, 0, sizeof(out));
 	out.op = QZ_HELLO;
 	if (qz_send(&out) != 0)

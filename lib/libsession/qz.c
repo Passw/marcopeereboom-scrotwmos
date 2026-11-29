@@ -18,7 +18,12 @@
 
 #include "lib/libsession/qz.h"
 
+#include <sys/random.h>
+#include <sys/socket.h>
+
+#include <poll.h>
 #include <string.h>
+#include <time.h>
 
 static void
 qz_thaw(struct qz_guest *g)
@@ -49,6 +54,11 @@ qz_guest_take(struct qz_guest *g, const struct qz_msg *in, int64_t now_ms,
 		out->val = (uint8_t)g->frozen;
 		qz_thaw(g);
 		return (1);
+	case QZ_LETGO:
+		out->op = QZ_LET;
+		out->val = (uint8_t)(g->letgo != NULL &&
+		    g->letgo(g->arg) == 0);
+		return (1);
 	default:
 		return (0);
 	}
@@ -71,3 +81,41 @@ qz_guest_gone(struct qz_guest *g)
 {
 	qz_thaw(g);
 }
+
+static int64_t
+qz_now_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+int
+qz_ask(int fd, uint8_t op, uint8_t want, int wait_ms)
+{
+	struct qz_msg	m, a;
+	struct pollfd	pfd;
+	int64_t		end = qz_now_ms() + wait_ms, left;
+
+	memset(&m, 0, sizeof(m));
+	m.op = op;
+	if (getrandom(&m.nonce, sizeof(m.nonce), 0) != sizeof(m.nonce))
+		return (-1);
+	while (recv(fd, &a, sizeof(a), MSG_DONTWAIT) > 0)
+		continue;	/* a hello, or an answer too late: stale */
+	if (send(fd, &m, sizeof(m), MSG_NOSIGNAL) != (ssize_t)sizeof(m))
+		return (-1);
+	while ((left = end - qz_now_ms()) > 0) {
+		pfd.fd = fd;
+		pfd.events = POLLIN;
+		if (poll(&pfd, 1, (int)left) <= 0)
+			continue;
+		if (recv(fd, &a, sizeof(a), MSG_DONTWAIT) != (ssize_t)sizeof(a))
+			return (-1);	/* the VMM gone */
+		if (a.op == want && a.nonce == m.nonce)
+			return (a.val != 0);
+	}
+	return (-1);
+}
+

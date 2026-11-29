@@ -275,8 +275,8 @@ disk_claim(const char *path, unsigned long long seq, int flags)
 	 * -- a mount by any name, swap, a mapper, a RAID or btrfs member, a
 	 * loop device on it.  sysfs and the mounts file miss some of those.
 	 */
-	if ((fd = open(path, O_RDONLY | O_EXCL | O_CLOEXEC | O_NOFOLLOW)) <
-	    0) {
+	if ((fd = open(path, (flags & DISK_CLAIM_GIVE ? O_RDWR | O_DSYNC :
+	    O_RDONLY) | O_EXCL | O_CLOEXEC | O_NOFOLLOW)) < 0) {
 		if (errno == EBUSY)
 			warnx("disk %s is in use (kernel holds it); it is "
 			    "never overwritten", path);
@@ -290,6 +290,9 @@ disk_claim(const char *path, unsigned long long seq, int flags)
 		(void)close(fd);
 		return (-1);
 	}
+	/* Given whole: held as opened, exclusive. */
+	if (flags & DISK_CLAIM_GIVE)
+		return (fd);
 	(void)close(fd);
 	/*
 	 * Then held until the caller closes it, plain -- an exclusive hold

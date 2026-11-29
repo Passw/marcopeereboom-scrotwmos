@@ -53,7 +53,9 @@
 #define HELPER_MAGIC_REQ	0x53574D48U	/* "SWMH" */
 #define HELPER_MAGIC_RESP	0x53574D52U	/* "SWMR" */
 
-#define HELPER_VERSION		69	/* v69: DISK_STATUS's disks and add,
+#define HELPER_VERSION		70	/* v70: DISK_STATUS's hot-plug use
+					 * and who, DISK_ADD's kind, DISK_GIVE;
+					 * v69: DISK_STATUS's disks and add,
 					 * DISK_ADD, F6's;
 					 * v68: TM_LIST names its point;
 					 * v67: END, the box going down;
@@ -194,6 +196,7 @@
 #define HELPER_OP_GPU_TOP	22	/* F2: the display GPU's busy */
 #define HELPER_OP_END		23	/* the box going down: F10, power */
 #define HELPER_OP_DISK_ADD	24	/* F6: a disk added to swmdata */
+#define HELPER_OP_DISK_GIVE	25	/* F6: a hot-plug disk given, ejected */
 
 /* Maximum total size of the string table (64 KiB). */
 #define HELPER_STR_MAX		(64 * 1024)
@@ -566,7 +569,8 @@ struct helper_disk_session {
 /*
  * DISK_STATUS's disks: each whole disk of the box
  * (swmdata_disks', and swmdata's own), its name, its use, and when it may
- * not be added the words why (swmdata_may_add); then the last add
+ * not be added the words why (swmdata_may_add); its hot-plug use
+ * (mon_disk_status), given the session who has it; then the last add
  * (DISK_ADD): its state, its disk, done the space it added, and its words
  * (refused, why; done, its space to come at the next start).  Every
  * string NUL-terminated, the compositor makes sure.
@@ -577,12 +581,19 @@ struct helper_disk_session {
 #define HELPER_DEV_SYSTEM	1	/* swmdata's: its partition's, or added */
 #define HELPER_DEV_NEW		2	/* may be added */
 #define HELPER_DEV_NOT		3	/* may not be: why says */
+#define HELPER_HOT_NO		0	/* not for hot-plug: swmdata's, in use */
+#define HELPER_HOT_OTHER	1	/* not ours: erased for it, or given as is */
+#define HELPER_HOT_YOURS	2	/* this world's hot-plug disk */
+#define HELPER_HOT_GIVEN	3	/* given to the session who */
+#define HELPER_HOT_SAFE		4	/* ejected: safe to remove */
+#define HELPER_HOT_BACKUPS	5	/* a backup place's (F11): never given */
 struct helper_disk_dev {
 	char		name[HELPER_DEV_NAME];
 	uint32_t	use;		/* HELPER_DEV_* */
-	uint32_t	pad;
+	uint32_t	hot;		/* HELPER_HOT_* */
 	uint64_t	seq;		/* its diskseq: the disk, not its name */
 	char		why[HELPER_DEV_WHY];
+	char		who[SESSION_NAME_MAX];	/* GIVEN's session */
 };
 #define HELPER_ADD_NONE		0
 #define HELPER_ADD_RUNNING	1
@@ -591,13 +602,13 @@ struct helper_disk_dev {
 #define HELPER_ADD_WHY		128
 struct helper_disk_add_state {
 	uint32_t	state;		/* HELPER_ADD_* */
-	uint32_t	pad;
+	uint32_t	kind;		/* DISK_ADD's: HELPER_ADD_SPACE, _HOT */
 	uint64_t	sectors;	/* done: the space it added */
 	char		name[HELPER_DEV_NAME];
 	char		why[HELPER_ADD_WHY];
 };
 _Static_assert(sizeof(struct helper_disk_dev) == HELPER_DEV_NAME + 16 +
-    HELPER_DEV_WHY, "helper_disk_dev is packed");
+    HELPER_DEV_WHY + SESSION_NAME_MAX, "helper_disk_dev is packed");
 _Static_assert(sizeof(struct helper_disk_add_state) == 16 + HELPER_DEV_NAME +
     HELPER_ADD_WHY, "helper_disk_add_state is packed");
 
@@ -930,7 +941,9 @@ _Static_assert(sizeof(struct helper_tm_set) == SESSION_NAME_MAX + 32 +
 /*
  * DISK_ADD: the whole disk name, its seq as
  * DISK_STATUS gave it (a disk come in under that name since is not it),
- * one DISK_STATUS says may be added, added to swmdata for good, with the screen's
+ * one DISK_STATUS says may be: kind HELPER_ADD_SPACE, added to swmdata
+ * for good; HELPER_ADD_HOT, erased and tagged a hot-plug disk of this
+ * world's (one DISK_STATUS says is HELPER_HOT_OTHER); with the screen's
  * password: pass, passlen its length, every byte after it zero; name
  * NUL-terminated, every byte after it zero.  The reply a status, or an
  * error string when refused (the password wrong, the disk not one that
@@ -941,11 +954,34 @@ struct helper_disk_add {
 	char		name[HELPER_DEV_NAME];
 	uint64_t	seq;		/* DISK_STATUS's, of that disk */
 	uint32_t	passlen;	/* 1 to KEYS_SCREEN_PASS_MAX */
-	uint32_t	pad;
+	uint32_t	kind;		/* HELPER_ADD_SPACE, HELPER_ADD_HOT */
 	char		pass[HELPER_PASS];
 };
+#define HELPER_ADD_SPACE	0
+#define HELPER_ADD_HOT		1
 _Static_assert(sizeof(struct helper_disk_add) == HELPER_DEV_NAME + 16 +
     HELPER_PASS, "helper_disk_add is packed");
+
+/*
+ * DISK_GIVE: op HELPER_GIVE, the whole disk name of diskseq seq
+ * (DISK_STATUS's) given to the running VM session session, raw when not
+ * ours, through its crypt when this world's; HELPER_EJECT, the disk let
+ * go by the session that has it (its PID 1 first, session F6's word for
+ * who has it), or given to none: then it is safe to remove, and no
+ * device is deleted.  Strings NUL-terminated, every byte after zero.
+ * The reply a status, or the words why not.
+ */
+#define HELPER_GIVE		1
+#define HELPER_EJECT		2
+struct helper_disk_give {
+	char		name[HELPER_DEV_NAME];
+	uint64_t	seq;
+	char		session[SESSION_NAME_MAX];
+	uint32_t	op;		/* HELPER_GIVE, HELPER_EJECT */
+	uint32_t	pad;
+};
+_Static_assert(sizeof(struct helper_disk_give) == HELPER_DEV_NAME + 16 +
+    SESSION_NAME_MAX, "helper_disk_give is packed");
 
 /*
  * TM_LIST: a page of the directory path beneath the point of hour mounted

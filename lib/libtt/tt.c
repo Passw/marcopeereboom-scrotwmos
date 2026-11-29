@@ -4529,6 +4529,12 @@ tt_busy(struct tt *t, struct tt_home *h, struct tt_home *img, uint32_t mode)
 }
 
 int
+tt_point_running(const struct tt *t, int slot)
+{
+	return (t->point.pid != -1 && t->point.slot == slot);
+}
+
+int
 tt_idle(const struct tt *t)
 {
 	size_t	i;

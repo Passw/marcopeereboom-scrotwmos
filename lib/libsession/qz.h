@@ -20,7 +20,9 @@
  * (the monitor's SOCK_SEQPACKET; the guest reads its port QZ_MSG_LEN
  * bytes at a time).  The guest's rules are here so a host test drives
  * them: it freezes on the monitor's word and thaws on its word,
- * QZ_HOLD_MS after it froze, or when the monitor is gone.
+ * QZ_HOLD_MS after it froze, or when the monitor is gone.  The same port
+ * asks it to let the hot-plug slot's disk go: it says whether anyone in
+ * the guest still holds it.
  */
 #ifndef LIBSESSION_QZ_H
 #define LIBSESSION_QZ_H
@@ -33,6 +35,8 @@
 #define QZ_FROZEN	3	/* guest: frozen (val 1) or not (val 0) */
 #define QZ_THAW		4	/* monitor: FITHAW, answer */
 #define QZ_THAWED	5	/* guest: was still frozen (val 1) or not */
+#define QZ_LETGO	6	/* monitor: let the hot-plug slot's disk go */
+#define QZ_LET		7	/* guest: no one holds it (val 1), or one does */
 
 #define QZ_HOLD_MS	10000	/* the guest thaws by itself after this */
 #define QZ_WAIT_MS	5000	/* the monitor waits this for QZ_FROZEN */
@@ -50,6 +54,7 @@ _Static_assert(sizeof(struct qz_msg) == QZ_MSG_LEN, "qz_msg is the wire");
 struct qz_guest {
 	int		(*freeze)(void *);
 	int		(*thaw)(void *);
+	int		(*letgo)(void *);	/* 0: the slot free, NULL none */
 	void		*arg;
 	int		 frozen;
 	int64_t		 since_ms;	/* frozen at */
@@ -65,5 +70,11 @@ int	qz_guest_take(struct qz_guest *, const struct qz_msg *in,
 int	qz_guest_tick(struct qz_guest *, int64_t now_ms);
 /* The monitor gone: thawed, if frozen. */
 void	qz_guest_gone(struct qz_guest *);
+/*
+ * The monitor's side: op asked of the guest on fd under a nonce of its
+ * own, the answer want with that nonce waited for wait_ms (a stale one
+ * dropped).  Its value (0 or 1), or -1: no answer.
+ */
+int	qz_ask(int fd, uint8_t op, uint8_t want, int wait_ms);
 
 #endif

@@ -541,7 +541,7 @@ swmdata_join(int ok[6])
 			    sys_num(cdir, "diskseq", 0), DISK_CLAIM_RW)) >= 0 &&
 			    swmdata_add_seal(&sd, cfd, "TEST TWO", "T2", tag,
 			    why, sizeof(why)) == 0 && swmdata_add_erase(cfd,
-			    tag, why, sizeof(why)) == 0 &&
+			    tag, 1, why, sizeof(why)) == 0 &&
 			    (r = swmdata_add_join(&sd, mnt, cfd, why,
 			    sizeof(why))) == 0;
 			join_writer(g, 0, &stall);

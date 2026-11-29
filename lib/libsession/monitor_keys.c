@@ -29,8 +29,10 @@
 #include "lib/libsession/beneath.h"
 #include "lib/libsession/gpu_rom.h"
 #include "lib/libsession/mon_place.h"
+#include "lib/libsession/sealed.h"
 #include "lib/libsession/session.h"	/* SESSION_IMAGE_LABEL_MAX */
 #include "lib/libsession/world_mark.h"
+#include "lib/libcompat/le.h"
 
 _Static_assert(SESSION_IMAGE_LABEL_MAX == KEYS_DATA_ID_MAX,
     "an image label is a keys_data_key id");
@@ -450,6 +452,75 @@ monitor_keys_gpu_list(int dirfd, struct gpu_rom_rec *out, size_t max,
 	if (!monitor_keys_have())
 		return (1);
 	return (gpu_rom_rec_list(dirfd, ms->master, out, max, n, more));
+}
+
+int
+monitor_keys_hot_seal(const struct keys_hotplug *h, uint8_t *tag)
+{
+	if (!monitor_keys_have())
+		return (-1);
+	return (keys_hotplug_seal(ms->master, h, tag));
+}
+
+int
+monitor_keys_hot_open(const uint8_t *tag, struct keys_hotplug *h)
+{
+	memset(h, 0, sizeof(*h));
+	if (!monitor_keys_have())
+		return (-1);
+	return (keys_hotplug_open(ms->master, tag, h));
+}
+
+int
+monitor_keys_hot_key(const uint8_t *id, uint8_t *key)
+{
+	if (!monitor_keys_have())
+		return (-1);
+	return (keys_hotplug_key(ms->master, id, key));
+}
+
+/* The record's plaintext: a magic, the id (its own name's), the count. */
+#define HOT_REC_MAGIC	"SWHR"
+#define HOT_REC_LEN	(4 + KEYS_HOTPLUG_ID_LEN + 8)
+
+int
+monitor_keys_hot_rec(int dirfd, const uint8_t *id, uint64_t *gen)
+{
+	uint8_t	pt[HOT_REC_LEN];
+	char	name[KEYS_BLOB_NAME_LEN + 1];
+	int	rc;
+
+	*gen = 0;
+	if (!monitor_keys_have() || dirfd < 0)
+		return (1);
+	if (keys_hotplug_name(ms->master, id, name) != 0)
+		return (-1);
+	if ((rc = sealed_read(dirfd, ms->master, name, pt, sizeof(pt))) != 0)
+		return (rc);
+	if (memcmp(pt, HOT_REC_MAGIC, 4) != 0 ||
+	    memcmp(pt + 4, id, KEYS_HOTPLUG_ID_LEN) != 0)
+		return (-1);
+	*gen = le_get64(pt + 4 + KEYS_HOTPLUG_ID_LEN);
+	return (0);
+}
+
+int
+monitor_keys_hot_put(int dirfd, const struct keys_hotplug *h)
+{
+	uint8_t	pt[HOT_REC_LEN], blob[KEYS_BLOB_OVERHEAD + HOT_REC_LEN];
+	char	name[KEYS_BLOB_NAME_LEN + 1];
+	size_t	n;
+
+	if (!monitor_keys_have() || dirfd < 0 || keys_hotplug_name(ms->master,
+	    h->id, name) != 0)
+		return (-1);
+	memcpy(pt, HOT_REC_MAGIC, 4);
+	memcpy(pt + 4, h->id, KEYS_HOTPLUG_ID_LEN);
+	le_put64(pt + 4 + KEYS_HOTPLUG_ID_LEN, h->gen);
+	if ((n = keys_blob_seal(ms->master, name, pt, sizeof(pt), blob,
+	    sizeof(blob))) == 0)
+		return (-1);
+	return (sealed_put(dirfd, name, blob, n));
 }
 
 int

@@ -303,6 +303,7 @@ session_name_valid(const char *name)
  * is not there; the install writes its NICs' records in it.
  */
 #define SESSION_GPU_DIR		"gpu"
+#define SESSION_HOTPLUG_DIR	"hotplug"	/* hot-plug disks' records */
 /*
  * A container's root: SESSION_ROOTS_ROOT "/" and a label, root's store.  The
  * compositor names a root and the launcher, root until its drop, pivots into
@@ -468,7 +469,8 @@ int	session_store_stamp(int dirfd);
  * groups for a plain VM's GPU or the trunk's NICs, -W and -Y for the
  * gfx VM alone.  The bound is the gfx VM's:
  * its kernel, /dev/kvm, -W, three for each of four slots, and its
- * binary, sixteen; a plain VM keeps eleven and its binary.
+ * binary, sixteen; a plain VM keeps fewer, its quiesce and hot-plug
+ * slot (-Q -H) with them, and its binary.
  */
 #define SESSION_KEEP_MAX	16
 
@@ -671,6 +673,11 @@ struct session_config {
 	 * keeps the other.  0 none.
 	 */
 	int			 qz_fd;
+	/*
+	 * Its hot-plug slot's socket (-H), the VMM's end; the monitor
+	 * keeps the other.  0 none.
+	 */
+	int			 hot_fd;
 	/*
 	 * The session's start held for its home's point of the hour: a
 	 * container waits with its home mounted, before its PID 1 runs

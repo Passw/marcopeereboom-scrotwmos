@@ -358,10 +358,14 @@ void	privsep_async_tm_place(const char *session, int share, uint64_t dev,
 	    const char *pass, privsep_done_fn, void *);
 /*
  * DISK_ADD (helper.h): F6's disk name, of diskseq seq, added to swmdata
- * under the screen's password pass, wiped here once sent; its end in DISK_STATUS.
+ * (kind HELPER_ADD_SPACE) or made a hot-plug disk (HELPER_ADD_HOT) under
+ * the screen's password pass, wiped here once sent; its end in
+ * DISK_STATUS.  DISK_GIVE: the disk given to session, or ejected (op).
  */
-void	privsep_async_disk_add(const char *name, uint64_t seq, const char *pass,
-	    privsep_done_fn, void *);
+void	privsep_async_disk_add(const char *name, uint64_t seq, uint32_t kind,
+	    const char *pass, privsep_done_fn, void *);
+void	privsep_async_disk_give(const char *name, uint64_t seq,
+	    const char *session, uint32_t op, privsep_done_fn, void *);
 void	privsep_async_wifi(struct helper_wifi *, privsep_done_fn, void *);
 void	privsep_async_settings(struct helper_settings *, privsep_done_fn,
 	    void *);

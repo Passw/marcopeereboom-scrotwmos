@@ -18,6 +18,7 @@
 
 #include "lib/libsession/gpu_rom.h"
 #include "lib/libsession/gpu.h"
+#include "lib/libsession/sealed.h"
 #include "lib/libsession/sysfs.h"
 #include "lib/libdigest/sha256.h"
 #include "lib/libcompat/le.h"
@@ -41,9 +42,9 @@
 #define NOTE_MAGIC	"SGRN"		/* the note's */
 #define NIC_MAGIC	"SGNM"		/* a NIC measured here */
 #define ROM_VERSION	1
-_Static_assert(GPU_NIC_REC_LEN <= GPU_ROM_NOTE_LEN &&
-    GPU_ROM_REC_LEN <= GPU_ROM_NOTE_LEN,
-    "blob_open_named reads the note's length");
+_Static_assert(GPU_NIC_REC_LEN <= SEALED_PT_MAX &&
+    GPU_ROM_REC_LEN <= SEALED_PT_MAX && GPU_ROM_NOTE_LEN <= SEALED_PT_MAX,
+    "sealed_read reads each record");
 
 /* The ROM's walk (drivers/pci/rom.c). */
 #define ROM_SECTOR		512
@@ -352,40 +353,7 @@ blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 	return (0);
 }
 
-/*
- * The sealed file name under dirfd into pt (len bytes exactly): 0, 1 no
- * file, -1 one that does not open.
- */
-static int
-blob_open_named(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
-    const char *name, uint8_t *pt, size_t len)
-{
-	uint8_t		 blob[KEYS_BLOB_OVERHEAD + GPU_ROM_NOTE_LEN + 1], *p;
-	struct stat	 st;
-	size_t		 plen;
-	ssize_t		 r;
-	int		 fd, rv = -1;
-
-	/* O_NONBLOCK: a FIFO planted at the name cannot stall the open. */
-	if ((fd = openat(dirfd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
-	    O_CLOEXEC)) < 0)
-		return (errno == ENOENT ? 1 : -1);
-	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-		(void)close(fd);
-		return (-1);
-	}
-	r = read(fd, blob, sizeof(blob));
-	(void)close(fd);
-	if (r > 0 && keys_blob_open(master, name, blob, (size_t)r, &p,
-	    &plen) == 0 && plen == len) {
-		memcpy(pt, p, len);
-		rv = 0;
-	}
-	explicit_bzero(blob, sizeof(blob));
-	return (rv);
-}
-
-/* The sealed file of kind for id under dirfd: as blob_open_named. */
+/* The sealed file of kind for id under dirfd: as sealed_read. */
 static int
 blob_read(int dirfd, const uint8_t master[KEYS_MASTER_LEN], int kind,
     const struct gpu_rom_id *id, uint8_t *pt, size_t len)
@@ -394,7 +362,7 @@ blob_read(int dirfd, const uint8_t master[KEYS_MASTER_LEN], int kind,
 
 	if (blob_name(master, kind, id, name) != 0)
 		return (-1);
-	return (blob_open_named(dirfd, master, name, pt, len));
+	return (sealed_read(dirfd, master, name, pt, len));
 }
 
 int
@@ -419,7 +387,7 @@ gpu_rom_rec_list(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
 	}
 	while ((de = readdir(d)) != NULL) {
 		if (strlen(de->d_name) != KEYS_BLOB_NAME_LEN ||
-		    blob_open_named(dirfd, master, de->d_name, pt,
+		    sealed_read(dirfd, master, de->d_name, pt,
 		    sizeof(pt)) != 0 ||
 		    gpu_rom_rec_parse(pt, sizeof(pt), &rec) != 0 ||
 		    blob_name(master, KEYS_BLOB_GPU, &rec.id, name) != 0 ||
@@ -464,7 +432,7 @@ gpu_nic_rec_list(int dirfd, const uint8_t master[KEYS_MASTER_LEN],
 	}
 	while ((de = readdir(d)) != NULL) {
 		if (strlen(de->d_name) != KEYS_BLOB_NAME_LEN ||
-		    blob_open_named(dirfd, master, de->d_name, pt,
+		    sealed_read(dirfd, master, de->d_name, pt,
 		    sizeof(pt)) != 0 ||
 		    gpu_nic_rec_parse(pt, sizeof(pt), &rec) != 0 ||
 		    blob_name(master, KEYS_BLOB_NIC, &rec.id, name) != 0 ||

@@ -243,6 +243,22 @@ struct keys_place_rec	*monitor_keys_place_scratch(void);
 /* The flat anchor's name in the store for label's home, for its move. */
 int	monitor_keys_anchor_name(const char *label, char *out);
 
+struct keys_hotplug;
+/*
+ * A hot-plug disk of this world's (keys.h, keys_hotplug), the
+ * master never out of here.  monitor_keys_hot_seal: h's tag, 0 or -1.
+ * monitor_keys_hot_open: tag opened as this world's into *h, 0 or -1 (not
+ * this world's).  monitor_keys_hot_key: its crypt's key, 0 or -1.
+ * monitor_keys_hot_rec: the count its record in dirfd holds into *gen,
+ * 0, 1 none, -1 one that does not open.  monitor_keys_hot_put: its
+ * record, h's count, written in dirfd, 0 or -1.  No master: -1 (rec 1).
+ */
+int	monitor_keys_hot_seal(const struct keys_hotplug *h, uint8_t *tag);
+int	monitor_keys_hot_open(const uint8_t *tag, struct keys_hotplug *h);
+int	monitor_keys_hot_key(const uint8_t *id, uint8_t *key);
+int	monitor_keys_hot_rec(int dirfd, const uint8_t *id, uint64_t *gen);
+int	monitor_keys_hot_put(int dirfd, const struct keys_hotplug *h);
+
 /* The held screen hash into out (KEYS_SCREEN_HASH_LEN).  0, or -1. */
 int	monitor_keys_screen_hash(uint8_t *out, size_t outlen);
 

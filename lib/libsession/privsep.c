@@ -40,6 +40,7 @@
 #include "lib/libsession/swmdata.h"
 #include "lib/libsession/blkdisk.h"
 #include "lib/libsession/mon_disk.h"
+#include "lib/libsession/sealed.h"
 #include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/kernel_blob.h"
 #include "lib/libsession/gpu.h"
@@ -177,6 +178,11 @@ struct monitor_session {
 	 * none.
 	 */
 	int		qz_fd;
+	/*
+	 * Its hot-plug slot's socket, the monitor's end (its VMM's is -H),
+	 * made with the quiesce's: 0 none.
+	 */
+	int		hot_fd;
 	/*
 	 * Its start held for its home's point (monitor_gate_pair), the
 	 * monitor's end until libtt takes it.  0 none.
@@ -1400,6 +1406,12 @@ monitor_session_release(struct monitor_session *ms)
 		(void)dmcrypt_close(&ms->dc);
 		ms->have_dc = 0;
 	}
+	/* Its VMM gone: the disks given to it let go, its slot's socket. */
+	if (ms->hot_fd > 0) {
+		mon_disk_gone(&monitor_disk, ms->name);
+		(void)close(ms->hot_fd);
+		ms->hot_fd = 0;
+	}
 	if (ms->qz_fd > 0) {
 		(void)close(ms->qz_fd);
 		ms->qz_fd = 0;
@@ -2260,6 +2272,7 @@ static long long	uevent_relay_until;	/* ms: a wake's or a scan's */
 static long long	monitor_boot_until;	/* ms; 0 once the boot is in */
 static struct monitor_shut	monitor_shut;	/* the boot's SHUT, owed */
 static int		uevent_relay_open(void);
+static int		monitor_node_dir(char *, size_t);
 
 /*
  * The stamps of the dom0's devices: every USB device present when the
@@ -4873,9 +4886,10 @@ handle_tm_set(int ctl_fd)
 }
 
 /*
- * DISK_ADD: F6's disk added to swmdata for good (helper.h, mon_disk.h),
- * after the screen's password, its backoff F11's.  The body checked
- * whole first; the add then runs, its end in DISK_STATUS.
+ * DISK_ADD: F6's disk added to swmdata for good, or made a hot-plug disk
+ * (helper.h, mon_disk.h), after the screen's password, its backoff
+ * F11's.  The body checked whole first; the add then runs, its end in
+ * DISK_STATUS.
  */
 static int
 handle_disk_add(int ctl_fd)
@@ -4890,7 +4904,8 @@ handle_disk_add(int ctl_fd)
 	}
 	/* A kernel's disk name: no "/" reaches "/dev/%s". */
 	if (!str_field_ok(b.name, sizeof(b.name)) || !disk_name_ok(b.name) ||
-	    b.pad != 0 || !pass_field_ok(b.pass, sizeof(b.pass), b.passlen))
+	    b.kind > HELPER_ADD_HOT ||
+	    !pass_field_ok(b.pass, sizeof(b.pass), b.passlen))
 		why = "a request F6 does not make";
 	else if (monitor_swm_at < 0)
 		why = "this machine's disk is not open";
@@ -4900,13 +4915,63 @@ handle_disk_add(int ctl_fd)
 		explicit_bzero(b.pass, sizeof(b.pass));
 		why = !ok ? (throttled ? "wait a moment, then try again" :
 		    "the password is wrong") : mon_disk_add(&monitor_disk,
-		    &monitor_swmdata, b.name, b.seq);
+		    &monitor_swmdata, b.name, b.seq, b.kind);
 	}
 	explicit_bzero(b.pass, sizeof(b.pass));	/* held the password */
 	if (why != NULL) {
 		warnx("monitor: disk %s: not added: %s",
 		    str_field_ok(b.name, sizeof(b.name)) &&
 		    disk_name_ok(b.name) ? b.name : "?", why);
+		send_error(ctl_fd, why);
+		return (0);
+	}
+	return (send_status(ctl_fd, 0));
+}
+
+/*
+ * DISK_GIVE: F6's hot-plug disk given to a running VM session, or
+ * ejected (helper.h, mon_disk.h).  The session's by name: a container
+ * is refused, and so is
+ * a VM with no slot (none made: no quiesce, no -H).
+ */
+static int
+handle_disk_give(int ctl_fd)
+{
+	struct helper_disk_give		 b;
+	char				 err[128];
+	struct monitor_session		*s = NULL;
+	const char			*why;
+	int				 i;
+
+	if (readn(ctl_fd, &b, sizeof(b)) != 0)
+		return (-1);	/* the stream is dead */
+	if (!str_field_ok(b.name, sizeof(b.name)) || !disk_name_ok(b.name) ||
+	    !str_field_ok(b.session, sizeof(b.session)) || b.pad != 0 ||
+	    (b.op != HELPER_GIVE && b.op != HELPER_EJECT)) {
+		send_error(ctl_fd, "a request F6 does not make");
+		return (0);
+	}
+	for (i = 0; i < MONITOR_MAX_SESSIONS && s == NULL; i++)
+		if (msessions[i].active && b.session[0] != '\0' &&
+		    strcmp(msessions[i].name, b.session) == 0)
+			s = &msessions[i];
+	if (b.op == HELPER_GIVE && monitor_node_dir(err, sizeof(err)) != 0)
+		why = "no place for its crypt";
+	else if (b.op == HELPER_GIVE)
+		why = s == NULL ? "no such session runs" :
+		    s->kind != SESSION_KIND_VM ? "a container takes no disk" :
+		    mon_disk_give(&monitor_disk, b.name, b.seq, s->name,
+		    s->hot_fd > 0 ? s->hot_fd : -1);
+	else if (s != NULL && monitor_tt != NULL &&
+	    tt_point_running(monitor_tt, (int)(s - msessions)))
+		/* The point child asks on the quiesce socket now. */
+		why = "a point of it is being taken: try again in a minute";
+	else
+		why = mon_disk_eject(&monitor_disk, b.name, b.seq, b.session,
+		    s != NULL && s->qz_fd > 0 ? s->qz_fd : -1);
+	if (why != NULL) {
+		warnx("monitor: disk %s: %s: %s", b.name, b.op == HELPER_GIVE ?
+		    "not given" : "not ejected", why);
 		send_error(ctl_fd, why);
 		return (0);
 	}
@@ -5133,9 +5198,10 @@ handle_disk_status(int ctl_fd)
 	monitor_disk_stopped(&out);
 	out.phrase = monitor_disk_phrase();
 	/* A world whose pins share has a share, mapped or not: counted. */
-	mon_disk_status(&monitor_disk, &monitor_swmdata, monitor_swm_dev, &out);
 	out.share = (uint32_t)(tt_share_status(monitor_tt,
 	    &out.share_place) || monitor_world_shares());
+	/* After the places: their disks are never given or erased. */
+	mon_disk_status(&monitor_disk, &monitor_swmdata, monitor_swm_dev, &out);
 	return (send_record(ctl_fd, &out, sizeof(out)));
 }
 
@@ -6273,67 +6339,43 @@ monitor_scrub_rom(const struct gpu_rom_id *id, struct gpu_rom_rec *rec,
 }
 
 /*
- * /swmdata/gpu, the monitor's, 0700, made as the clock's floor's place
- * is: on a mounted swmdata only (PID 1), never through a link.  None: no
- * record is read, and every held GPU stays "no recorded ROM".
- */
-static void
-monitor_gpu_dir_open(void)
-{
-	struct stat	st;
-
-	if (monitor_swmdata_dir < 0)
-		return;
-	if (mkdirat(monitor_swmdata_dir, SESSION_GPU_DIR, 0700) != 0 &&
-	    errno != EEXIST) {
-		warn("gpu: %s/%s", SESSION_SWMDATA_ROOT, SESSION_GPU_DIR);
-		return;
-	}
-	if ((monitor_gpu_dir = openat(monitor_swmdata_dir, SESSION_GPU_DIR,
-	    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) < 0) {
-		warn("gpu: %s/%s", SESSION_SWMDATA_ROOT, SESSION_GPU_DIR);
-		return;
-	}
-	if (fstat(monitor_gpu_dir, &st) != 0 || st.st_uid != 0 ||
-	    (st.st_mode & 077) != 0) {
-		warnx("gpu: %s/%s is not root's alone: no record read",
-		    SESSION_SWMDATA_ROOT, SESSION_GPU_DIR);
-		(void)close(monitor_gpu_dir);
-		monitor_gpu_dir = -1;
-	}
-}
-
-/*
- * A sealed file of /swmdata/gpu, as the clock's floor is written: a new
- * file beside it, written and fsync'd, renamed over it, the directory
- * fsync'd.  0, or -1.
+ * A directory of the monitor's on swmdata (/swmdata/gpu, /swmdata/hotplug),
+ * 0700, made as the clock's floor's place is: on a mounted swmdata only
+ * (PID 1), never through a link.  Its fd, or -1: none, and no record of
+ * its is read or written (no GPU has a recorded ROM, no hot-plug disk is
+ * this world's).
  */
 static int
-monitor_gpu_put(int dir, const char *name, const uint8_t *blob, size_t n)
+monitor_subdir_open(const char *name)
 {
-	char	tmp[KEYS_BLOB_NAME_LEN + 8];
-	int	fd, ok;
+	struct stat	st;
+	int		fd;
 
-	if (snprintf(tmp, sizeof(tmp), "%s.new", name) >= (int)sizeof(tmp))
+	if (monitor_swmdata_dir < 0)
 		return (-1);
-	(void)unlinkat(dir, tmp, 0);
-	if ((fd = openat(dir, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
-	    O_CLOEXEC, 0600)) == -1)
-		return (-1);
-	ok = write(fd, blob, n) == (ssize_t)n && fsync(fd) == 0;
-	(void)close(fd);
-	if (!ok || renameat(dir, tmp, dir, name) != 0) {
-		(void)unlinkat(dir, tmp, 0);
+	if (mkdirat(monitor_swmdata_dir, name, 0700) != 0 && errno != EEXIST) {
+		warn("monitor: %s/%s", SESSION_SWMDATA_ROOT, name);
 		return (-1);
 	}
-	return (fsync(dir) == 0 ? 0 : -1);
+	if ((fd = openat(monitor_swmdata_dir, name, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC)) < 0) {
+		warn("monitor: %s/%s", SESSION_SWMDATA_ROOT, name);
+		return (-1);
+	}
+	if (fstat(fd, &st) != 0 || st.st_uid != 0 || (st.st_mode & 077) != 0) {
+		warnx("monitor: %s/%s is not root's alone: no record read",
+		    SESSION_SWMDATA_ROOT, name);
+		(void)close(fd);
+		return (-1);
+	}
+	return (fd);
 }
 
 /*
  * A GPU's note: sealed here, then written by a child of the monitor's,
- * which closes every descriptor but the directory's first
- * (monitor_gpu_put).  The give never waits for it; its child's reap is
- * the loop's.  No world, no directory: none written.
+ * which closes every descriptor but the directory's first (sealed_put).
+ * The give never waits for it; its child's reap is the loop's.  No
+ * world, no directory: none written.
  */
 static void
 monitor_gpu_note(const struct gpu_rom_note *note)
@@ -6357,7 +6399,7 @@ monitor_gpu_note(const struct gpu_rom_note *note)
 		if (dup2(monitor_gpu_dir, 3) != 3)
 			_exit(1);
 		closefrom(4);
-		_exit(monitor_gpu_put(3, name, blob, n) == 0 ? 0 : 1);
+		_exit(sealed_put(3, name, blob, n) == 0 ? 0 : 1);
 	}
 	explicit_bzero(blob, sizeof(blob));
 	warnx("gpu: %s: its note: %s%s", note->id.addr, note->session,
@@ -6379,7 +6421,7 @@ monitor_gpu_record(const struct gpu_rom_rec *rec)
 	if (monitor_gpu_dir < 0 || (n = monitor_keys_gpu_rec(rec, name, blob,
 	    sizeof(blob))) == 0)
 		return (-1);
-	rc = monitor_gpu_put(monitor_gpu_dir, name, blob, n);
+	rc = sealed_put(monitor_gpu_dir, name, blob, n);
 	explicit_bzero(blob, sizeof(blob));
 	warnx("gpu: %s: %s: its ROM (%s, %llu bytes, %llu watched, "
 	    "%02x%02x%02x%02x%02x%02x%02x%02x)", rec->id.addr, rc == 0 ?
@@ -6879,7 +6921,7 @@ monitor_nicm_record(const struct gpu_nic_rec *rec)
 	if (monitor_gpu_dir < 0 || (n = monitor_keys_nic_rec(rec, name, blob,
 	    sizeof(blob))) == 0)
 		return (-1);
-	rc = monitor_gpu_put(monitor_gpu_dir, name, blob, n);
+	rc = sealed_put(monitor_gpu_dir, name, blob, n);
 	explicit_bzero(blob, sizeof(blob));
 	warnx("nicm: %s %04x:%04x: %s", rec->id.addr, rec->id.vendor,
 	    rec->id.device, rc == 0 ? "approved in F5, recorded" :
@@ -7472,7 +7514,8 @@ monitor_gfxvm_client(struct monitor_session *ms, struct session_config *cfg,
  * mapped, not ttvm, the net VM or the gfx VM.  A SOCK_SEQPACKET pair:
  * the VMM's end -Q, cfg's until the launch; the monitor's on ms,
  * libtt's to use.  None made, no quiesce: its points are
- * crash-consistent.
+ * crash-consistent.  With it, its hot-plug slot's pair (-H) the same
+ * way, F6's to give to.
  */
 static void
 monitor_qz_pair(struct monitor_session *ms, struct session_config *cfg)
@@ -7488,6 +7531,13 @@ monitor_qz_pair(struct monitor_session *ms, struct session_config *cfg)
 	}
 	ms->qz_fd = sv[0];
 	cfg->qz_fd = sv[1];
+	/* The hot-plug slot, let go through PID 1: with the quiesce alone. */
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
+		warn("monitor: session %s: no hot-plug slot", ms->name);
+		return;
+	}
+	ms->hot_fd = sv[0];
+	cfg->hot_fd = sv[1];
 }
 
 /*
@@ -7881,6 +7931,10 @@ handle_create(int ctl_fd)
 	if (cfg.qz_fd > 0) {
 		(void)close(cfg.qz_fd);
 		cfg.qz_fd = 0;
+	}
+	if (cfg.hot_fd > 0) {
+		(void)close(cfg.hot_fd);
+		cfg.hot_fd = 0;
 	}
 	/* The session has its gate's end, or nobody does. */
 	if (cfg.point_gate > 0) {
@@ -8313,6 +8367,7 @@ uevent_relay_pump(void)
 {
 	struct sockaddr_nl	dst;
 	char			buf[8192];
+	char			pname[HELPER_DEV_NAME], pwho[SESSION_NAME_MAX];
 	ssize_t			n;
 
 	memset(&dst, 0, sizeof(dst));
@@ -8331,6 +8386,11 @@ uevent_relay_pump(void)
 			monitor_sense_uevent();
 		/* A disk come or gone: the backup place's (privsep.c). */
 		tt_uevent(monitor_tt, buf, (size_t)n);
+		/* A hot-plug disk pulled while a session had it. */
+		if (mon_disk_uevent(&monitor_disk, buf, (size_t)n, pname,
+		    pwho))
+			mon_async_raise(&monitor_alerts, ALERT_HOTPLUG_PULLED,
+			    ALERT_OBJ_NONE, pwho, (uint64_t)monitor_now_ms());
 		/* A started boot: a USB device's add holds it open. */
 		if (monitor_boot_until != 0 &&
 		    monitor_boot_until != MONITOR_BOOT_WAIT &&
@@ -10126,6 +10186,7 @@ static const struct {
 	{ HELPER_OP_SLEEP, handle_sleep },
 	{ HELPER_OP_END, handle_end },
 	{ HELPER_OP_DISK_ADD, handle_disk_add },
+	{ HELPER_OP_DISK_GIVE, handle_disk_give },
 	{ HELPER_OP_SCREEN_VERIFY, handle_screen_verify },
 };
 
@@ -10178,7 +10239,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	}
 	if (privsep_byol)
 		device_gpu_read("/sys", "/proc/iomem", "/proc/cmdline");
-	monitor_gpu_dir_open();
+	monitor_gpu_dir = monitor_subdir_open(SESSION_GPU_DIR);
 	/* The NICs measured here, before the gate says which has none. */
 	monitor_nic_here();
 	monitor_gpu_gate();
@@ -10273,6 +10334,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	/* The hand-off, on the box's held GPUs. */
 	mon_scrub_init(&monitor_scrub, &monitor_scrub_ops, "/sys", "/dev");
 	mon_disk_init(&monitor_disk);
+	/* Its hot-plug disks' records, and the nodes of their crypts. */
+	monitor_disk.hot_dir = monitor_subdir_open(SESSION_HOTPLUG_DIR);
+	(void)strlcpy(monitor_disk.node_dir, MONITOR_IMAGE_NODE_DIR,
+	    sizeof(monitor_disk.node_dir));
 	mon_nicm_init(&monitor_nicm, &monitor_nicm_ops);
 	mon_log_init(&monitor_nicm_out);
 	mon_log_init(&monitor_place_out);
