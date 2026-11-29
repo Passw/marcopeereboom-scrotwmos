@@ -1700,4 +1700,34 @@ void	keys_chunk_walk_init(struct keys_chunk_walk *w, const uint8_t *runs,
 int	keys_chunk_walk_next(struct keys_chunk_walk *w, uint64_t *c,
 	    uint64_t *k);
 
+/*
+ * A disk of swmdata past its first (keys_disk.c):
+ * its first KEYS_MEMBER_TAG_LEN bytes are its tag, sealed (secretbox)
+ * under a key from keys_member_master, from the disk key alone, so every
+ * world reads it and nothing but the box opens it.  Its plaintext: a
+ * magic, the disk's place (index, 1 on: the swmdata partition is 0) and
+ * the join's length (count), then for each disk of the join its sectors,
+ * model and serial (NUL-padded): the missing one is named from another's
+ * tag.  Nothing of the sector is in clear: it reads as random to whoever
+ * does not hold the key.  keys_member_seal: 0, or -1 (a bad
+ * index or count, a string too long).  keys_member_open: 0, or -1 (not
+ * this box's, changed, or not a tag), *m wiped then.
+ */
+#define KEYS_MEMBER_TAG_LEN	4096
+#define KEYS_MEMBERS_MAX	8
+#define KEYS_MEMBER_MODEL_LEN	41
+#define KEYS_MEMBER_SERIAL_LEN	21
+struct keys_member {
+	uint8_t		index, count;
+	struct {
+		uint64_t	sectors;
+		char		model[KEYS_MEMBER_MODEL_LEN];
+		char		serial[KEYS_MEMBER_SERIAL_LEN];
+	} d[KEYS_MEMBERS_MAX];
+};
+int	keys_member_seal(const uint8_t disk[KEYS_DISK_KEY_LEN],
+	    const struct keys_member *m, uint8_t tag[KEYS_MEMBER_TAG_LEN]);
+int	keys_member_open(const uint8_t disk[KEYS_DISK_KEY_LEN],
+	    const uint8_t tag[KEYS_MEMBER_TAG_LEN], struct keys_member *m);
+
 #endif /* LIBKEYS_KEYS_H */

@@ -78,6 +78,7 @@
 #include "lib/libsession/backup_vm.h"	/* swmtool place's ttvm */
 #include "lib/libsession/beneath.h"
 #include "lib/libsession/dmcrypt.h"	/* dmcrypt_open: open's mappings */
+#include "lib/libsession/swmdata.h"	/* swmdata_open: unlock's */
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_dev */
 #include "lib/libsession/gpu.h"	/* gpu_driver */
 #include "lib/libsession/gpu_rom.h"	/* GPU_ROM_NOTE_LEN */
@@ -1485,7 +1486,7 @@ unlock_node(const char *esp)
  * before, its node there till poweroff.  1 open, 0 not.
  */
 static int
-swmdata_open(const char *mnt, const char *node)
+swmdata_is_open(const char *mnt, const char *node)
 {
 	struct stat	sb;
 
@@ -1493,17 +1494,17 @@ swmdata_open(const char *mnt, const char *node)
 }
 
 /*
- * The swmdata a command opened at mnt, closed, done or not; dc's node
+ * The swmdata a command opened at mnt, closed, done or not; sd's node
  * empty, none.  0, or -1 said.
  */
 static int
-swmdata_shut(const char *mnt, struct dmcrypt *dc)
+swmdata_shut(const char *mnt, struct swmdata *sd)
 {
-	if (dc->node[0] == '\0')
+	if (sd->crypt.node[0] == '\0')
 		return (0);
 	if (umount2(mnt, UMOUNT_NOFOLLOW) != 0)
 		warn("umount %s", mnt);
-	if (dmcrypt_close(dc) != 0) {
+	if (swmdata_close(sd) != 0) {
 		warnx("swmdata: not closed; power off");
 		return (-1);
 	}
@@ -1511,28 +1512,19 @@ swmdata_shut(const char *mnt, struct dmcrypt *dc)
 }
 
 /*
- * The partition that holds the file system store is on, through its
- * mapping (swmdata is a crypt line: one slave), into part, and its disk
- * into disk (PATH_MAX).  0, or -1.
+ * The partition that holds the file system store is on, under its
+ * mappings (sys_under: swmdata a crypt over a join, its partition the
+ * join's), into part, and its disk into disk (PATH_MAX).  0, or -1.
  */
 static int
 store_disk(const char *store, char *disk, char part[NAME_MAX + 1])
 {
-	struct dirent	*de;
-	struct stat	 sb;
-	DIR		*d;
-	char		 p[PATH_MAX];
-	int		 n = 0;
+	struct stat	sb;
 
-	if (stat(store, &sb) != 0 || snprintf(p, sizeof(p),
-	    "/sys/dev/block/%u:%u/slaves", major(sb.st_dev),
-	    minor(sb.st_dev)) >= (int)sizeof(p) || (d = opendir(p)) == NULL)
+	if (stat(store, &sb) != 0 || sys_under(major(sb.st_dev),
+	    minor(sb.st_dev), part, NAME_MAX + 1) != 0)
 		return (-1);
-	while ((de = readdir(d)) != NULL)
-		if (de->d_name[0] != '.' && n++ == 0)
-			(void)snprintf(part, NAME_MAX + 1, "%s", de->d_name);
-	(void)closedir(d);
-	return (n == 1 ? sys_disk_of(UPGRADE_BLOCK, part, disk) : -1);
+	return (sys_disk_of(UPGRADE_BLOCK, part, disk));
 }
 
 /*
@@ -1715,7 +1707,7 @@ repo_ask(void)
 static int	byol_roots(const char *, const char *, const char *);
 static int	update_roots(const char *, const char *, const char *,
 		    const char *, const char *, char *, char *,
-		    struct dmcrypt *);
+		    struct swmdata *);
 
 /* upgrade_boot, on the ESP upgrade_mounted opened. */
 static int
@@ -2622,7 +2614,7 @@ cmd_upgrade(int argc, char **argv)
 {
 	struct upgrade_in	 in;
 	struct keys_image_hdr	 h;
-	struct dmcrypt		 dc;
+	struct swmdata		 dc;
 	char			 dev[UPGRADE_DEV_MAX];
 	char			*user[UPGRADE_SLOTS] = { NULL, NULL };
 	char			*pass[UPGRADE_SLOTS] = { NULL, NULL };
@@ -2645,8 +2637,7 @@ cmd_upgrade(int argc, char **argv)
 	int			 roots = strcmp(argv[0], "update") == 0;
 
 	memset(&in, 0, sizeof(in));
-	memset(&dc, 0, sizeof(dc));
-	dc.img_fd = dc.loop_fd = -1;
+	swmdata_init(&dc);
 	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--force") == 0)
 			in.downgrade = 1;
@@ -2714,7 +2705,7 @@ cmd_upgrade(int argc, char **argv)
 	 * already (an unlock's, rescue's) is refused before anything is
 	 * asked.  update-root takes one open.
 	 */
-	if (roots && swmdata_open(mnt = hook(esp, "SWM_SWMDATA",
+	if (roots && swmdata_is_open(mnt = hook(esp, "SWM_SWMDATA",
 	    SESSION_SWMDATA_ROOT, "swmdata mounts at"), unlock_node(esp))) {
 		warnx("update: swmdata open already: power off, or "
 		    "update-boot, then update-root");
@@ -4697,7 +4688,7 @@ early:
 
 static int	update_roots(const char *, const char *, const char *,
 		    const char *, const char *, char *, char *,
-		    struct dmcrypt *);
+		    struct swmdata *);
 static int	byol_session(const char *, const char *, const char *,
 		    const char *, const char *, int);
 
@@ -4709,7 +4700,7 @@ static int	byol_session(const char *, const char *, const char *,
  */
 static const char *
 store_opened(const char *esp, const char *efi, const char *user,
-    const char *pass, struct dmcrypt *dc, const char **mnt)
+    const char *pass, struct swmdata *dc, const char **mnt)
 {
 	const char	*store = NULL;
 	char		*u = NULL, *p = NULL;
@@ -4738,7 +4729,7 @@ cmd_session(int argc, char **argv)
 	char		*pass[UPGRADE_SLOTS] = { NULL, NULL };
 	const char	*passfile = NULL, *esp = NULL, *efi, *store;
 	const char	*mnt = NULL, *rel = NULL;
-	struct dmcrypt	 dc;
+	struct swmdata	 dc;
 	char		*self = NULL;
 	char		*ownp = NULL, *kernp = NULL, *kept = NULL, *cp;
 	size_t		 ulen[UPGRADE_SLOTS], plen[UPGRADE_SLOTS], n, klen = 0;
@@ -4747,7 +4738,7 @@ cmd_session(int argc, char **argv)
 	memset(&in, 0, sizeof(in));
 	memset(ulen, 0, sizeof(ulen));
 	memset(plen, 0, sizeof(plen));
-	memset(&dc, 0, sizeof(dc));
+	swmdata_init(&dc);
 	in.repo = INSTALL_REPO_DEFAULT;
 	for (i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--passwords") == 0 && i + 1 < argc)
@@ -5064,7 +5055,7 @@ gpu_dir_open(const char *swmdata, const char *unlock)
 {
 	int	fd, dfd;
 
-	if (!swmdata_open(swmdata, unlock))
+	if (!swmdata_is_open(swmdata, unlock))
 		return (-1);
 	if ((fd = open(swmdata, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) < 0 || (dfd = openat(fd, SESSION_GPU_DIR, O_RDONLY |
@@ -5152,7 +5143,7 @@ gpu_recs_del(const char *swmdata, const char *unlock,
 	int			gfd, rc;
 
 	memset(&l, 0, sizeof(l));
-	if (!swmdata_open(swmdata, unlock)) {
+	if (!swmdata_is_open(swmdata, unlock)) {
 		warnx("world: swmdata is not open: GPU records stay, "
 		    "opened by nothing");
 		return (0);
@@ -5735,7 +5726,7 @@ struct add_in {
 	int		 update;	/* swmtool update: every package */
 	int		 unlock;	/* swmtool unlock: swmdata */
 	char		 fstab[KEYS_CONFIG_FSTAB_MAX + 1];	/* unlock's */
-	struct dmcrypt	*dc;		/* update's unlock: closed by update */
+	struct swmdata	*dc;		/* update's unlock: closed by update */
 	uint8_t		*keys;		/* open's: root's, then home's */
 	char		 world[ADD_CONF_MAX], iso[ADD_CONF_MAX];
 	char		 img[ADD_CONF_MAX], home[ADD_CONF_MAX];
@@ -7101,9 +7092,12 @@ static int
 add_unlock(struct add_in *in, const char *esp, const char *efi)
 {
 	struct dom0_fstab_ent	 e;
-	struct dmcrypt		 dc;
+	struct swmdata		 dc;
 	const char		*mnt, *dev, *node = unlock_node(esp);
 	char			 src[300], dir[PATH_MAX];
+	char			 why[128];
+	char			 cand[SWMDATA_SCAN_MAX][NAME_MAX + 1];
+	size_t			 nd;
 	char			 part[DOM0_BOOT_PART_LEN];
 	FILE			*ff = NULL;
 	int			 ns, fd, r, got = 0, rc;
@@ -7137,7 +7131,7 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 	mnt = hook(esp, "SWM_SWMDATA", SESSION_SWMDATA_ROOT, "swmdata mounts "
 	    "at");
 	(void)snprintf(e.mnt, sizeof(e.mnt), "%s", mnt);
-	if (rc == 0 && swmdata_open(mnt, node)) {
+	if (rc == 0 && swmdata_is_open(mnt, node)) {
 		warnx("unlock: swmdata open already");
 		rc = 1;
 	}
@@ -7159,20 +7153,22 @@ add_unlock(struct add_in *in, const char *esp, const char *efi)
 	} else if (rc == 0 && dom0_fstab_resolve(&e, part, src,
 	    sizeof(src)) != 0)
 		src[0] = '\0';
+	/* Its disks past the partition, each by its tag, as the monitor. */
+	why[0] = '\0';
+	nd = rc == 0 && src[0] != '\0' ? swmdata_disks(src, cand,
+	    SWMDATA_SCAN_MAX) : 0;
 	if (rc == 0 && (src[0] == '\0' ||
 	    (fd = open(src, O_RDWR | O_NOFOLLOW | O_CLOEXEC)) < 0 ||
-	    dmcrypt_open(fd, in->keys, KEYS_DISK_KEY_LEN,
-	    DMCRYPT_LUKS2_OFFSET_SECTORS, node,
-	    DMCRYPT_OPEN_PREFIX, &dc) != 0)) {
-		warnx("unlock: swmdata: does not open");
+	    swmdata_open(fd, cand, nd, in->keys, KEYS_DISK_KEY_LEN, node,
+	    DMCRYPT_OPEN_PREFIX, &dc, why, sizeof(why)) != 0)) {
+		warnx("unlock: swmdata: does not open%s%s", why[0] != '\0' ?
+		    ": " : "", why);
 		rc = 1;
 	}
 	provision_pages_free(in->keys, KEYS_DISK_KEY_LEN);
 	in->keys = NULL;
-	if (rc == 0 && dom0_fstab_mount_one(&e, dc.node, "unlock") != 0) {
-		(void)dmcrypt_close(&dc);
+	if (rc == 0 && swmdata_mount(&e, &dc, "unlock") != 0)
 		rc = 1;
-	}
 	/* update's step said it; unlock's, session's, here. */
 	if (rc == 0 && !step_on())
 		printf("swmtool: swmdata: open at %s\n", mnt);
@@ -7575,7 +7571,7 @@ add_roots(struct add_in *in, const char *esp, const char *efi)
 static int
 update_roots(const char *esp, const char *efi, const char *own,
     const char *kernels, const char *repo, char *user, char *pass,
-    struct dmcrypt *dc)
+    struct swmdata *dc)
 {
 	static char *const	 none[] = { NULL };
 	struct add_in		 in;
@@ -11031,7 +11027,7 @@ cmd_add(int argc, char **argv)
 {
 	struct add_in	 in;
 	struct prov_sig	 sig;
-	struct dmcrypt	 dc;
+	struct swmdata	 dc;
 	char		*end;
 	char		 dev[UPGRADE_DEV_MAX], *p;
 	char		 top[PATH_MAX], *ownp = NULL, *asked = NULL;
@@ -11045,7 +11041,7 @@ cmd_add(int argc, char **argv)
 	int		 sh = strcmp(argv[0], "share") == 0, roots, opens;
 
 	memset(&in, 0, sizeof(in));
-	memset(&dc, 0, sizeof(dc));
+	swmdata_init(&dc);
 	in.sfd = -1;
 	for (n = 0; n < ADD_ROOTS_MAX; n++)
 		in.r[n].fd = -1;

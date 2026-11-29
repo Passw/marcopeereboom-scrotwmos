@@ -50,8 +50,8 @@ static int	hdr_seal(const struct keys_place *, uint8_t *);
 static int	copy_name_ok(const char *, size_t);
 
 /* A string field: s, NUL-padded to len; -1 when it does not fit. */
-static int
-put_str(uint8_t *p, size_t len, const char *s)
+int
+keys_put_str(uint8_t *p, size_t len, const char *s)
 {
 	size_t	n = strlen(s);
 
@@ -78,8 +78,8 @@ file_head_ok(const uint8_t *p, const char *magic, uint32_t version)
 }
 
 /* A string field back: NUL inside its len, or -1. */
-static int
-get_str(const uint8_t *p, size_t len, char *out)
+int
+keys_get_str(const uint8_t *p, size_t len, char *out)
 {
 	if (memchr(p, '\0', len) == NULL)
 		return (-1);
@@ -299,7 +299,7 @@ hdr_seal(const struct keys_place *p, uint8_t *out)
 	n += 8;
 	memcpy(pt + n, p->home, KEYS_HOME_KEY_LEN);
 	n += KEYS_HOME_KEY_LEN;
-	if (put_str(pt + n, KEYS_DATA_ID_MAX + 1, p->label) == 0 &&
+	if (keys_put_str(pt + n, KEYS_DATA_ID_MAX + 1, p->label) == 0 &&
 	    keys_blob_seal(p->master, HDR_BLOB, pt, sizeof(pt),
 	    out + HDR_OFF_SEALED, HDR_SEALED) == HDR_SEALED)
 		rv = 0;
@@ -378,7 +378,7 @@ keys_place_open(const uint8_t *hdr, size_t len, const char *pass,
 	n += 8;
 	memcpy(p->home, pt + n, KEYS_HOME_KEY_LEN);
 	n += KEYS_HOME_KEY_LEN;
-	if (get_str(pt + n, KEYS_DATA_ID_MAX + 1, p->label) != 0 ||
+	if (keys_get_str(pt + n, KEYS_DATA_ID_MAX + 1, p->label) != 0 ||
 	    p->label[0] == '\0' || p->gen == 0)
 		goto out;
 	rv = 0;
@@ -447,7 +447,7 @@ anchor_build(const struct keys_place_anchor *a, uint8_t *out)
 		return (-1);
 	memcpy(p, a->copy, KEYS_COPY_NAME_LEN);
 	p += KEYS_COPY_NAME_LEN;
-	if (put_str(p, 16, a->hour) != 0 || a->hour[0] == '\0')
+	if (keys_put_str(p, 16, a->hour) != 0 || a->hour[0] == '\0')
 		return (-1);
 	p += 16;
 	le_put64(p, a->seq);
@@ -474,7 +474,7 @@ anchor_parse(const uint8_t *in, struct keys_place_anchor *a)
 		return (-1);
 	memcpy(a->copy, p, KEYS_COPY_NAME_LEN);
 	p += KEYS_COPY_NAME_LEN;
-	if (get_str(p, 16, a->hour) != 0 || a->hour[0] == '\0')
+	if (keys_get_str(p, 16, a->hour) != 0 || a->hour[0] == '\0')
 		return (-1);
 	p += 16;
 	if ((a->seq = le_get64(p)) == 0)
@@ -696,9 +696,9 @@ keys_place_rec_build(const struct keys_place_rec *r, uint8_t *out)
 	le_put32(out + 4, r->kind);
 	le_put32(out + 8, r->flags);
 	n = 16;
-	if (put_str(out + n, KEYS_PLACE_ADDR_MAX, r->addr) != 0 ||
-	    put_str(out + n + KEYS_PLACE_ADDR_MAX, KEYS_PLACE_USER_MAX,
-	    r->user) != 0 || put_str(out + n + KEYS_PLACE_ADDR_MAX +
+	if (keys_put_str(out + n, KEYS_PLACE_ADDR_MAX, r->addr) != 0 ||
+	    keys_put_str(out + n + KEYS_PLACE_ADDR_MAX, KEYS_PLACE_USER_MAX,
+	    r->user) != 0 || keys_put_str(out + n + KEYS_PLACE_ADDR_MAX +
 	    KEYS_PLACE_USER_MAX, KEYS_PLACE_PASS_MAX, r->pass) != 0) {
 		explicit_bzero(out, KEYS_PLACE_REC_LEN);
 		return (-1);
@@ -786,9 +786,9 @@ keys_place_rec_parse(const uint8_t *in, size_t len, struct keys_place_rec *r)
 		return (0);
 	}
 	n = 16;
-	if (get_str(in + n, KEYS_PLACE_ADDR_MAX, r->addr) != 0 ||
-	    get_str(in + n + KEYS_PLACE_ADDR_MAX, KEYS_PLACE_USER_MAX,
-	    r->user) != 0 || get_str(in + n + KEYS_PLACE_ADDR_MAX +
+	if (keys_get_str(in + n, KEYS_PLACE_ADDR_MAX, r->addr) != 0 ||
+	    keys_get_str(in + n + KEYS_PLACE_ADDR_MAX, KEYS_PLACE_USER_MAX,
+	    r->user) != 0 || keys_get_str(in + n + KEYS_PLACE_ADDR_MAX +
 	    KEYS_PLACE_USER_MAX, KEYS_PLACE_PASS_MAX, r->pass) != 0 ||
 	    r->addr[0] == '\0')
 		goto bad;

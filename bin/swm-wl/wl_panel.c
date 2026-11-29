@@ -824,20 +824,16 @@ f6_sys(const char *name, const char *file)
 
 /*
  * A whole disk, not a partition (it has no partition file), not empty
- * (a drive with no medium, an unbound nbd), and not the kernel's own
- * loop, ram, zram or device-mapper nodes.
+ * (a drive with no medium), and not a node the kernel makes of its own
+ * (sys_not_disk).
  */
 static bool
 f6_disk(const char *name)
 {
-	static const char *const	 skip[] = { "loop", "ram", "zram",
-	    "dm-" };
-	size_t				 i;
-	long long			 sectors;
+	long long	sectors;
 
-	for (i = 0; i < sizeof(skip) / sizeof(skip[0]); i++)
-		if (strncmp(name, skip[i], strlen(skip[i])) == 0)
-			return (false);
+	if (sys_not_disk(name))
+		return (false);
 	sectors = f6_sys(name, "size");
 	return (f6_sys(name, "partition") == F2_NONE && sectors != F2_NONE &&
 	    sectors > 0);
@@ -909,35 +905,14 @@ f6_ring(void)
 
 /*
  * The block device maj:min, followed down through device-mapper to what
- * it sits on (a crypt mapping has one slave): its partition or whole
- * disk into part.  -1 for one on a loop device (an image's) or on
- * nothing the kernel names.
+ * it sits on (sys_under): its partition or whole disk into part.  -1 for
+ * one on a loop device (an image's) or on nothing the kernel names.
  */
 static int
 f6_dev(unsigned int maj, unsigned int min, char *part, size_t len)
 {
-	char		 path[PATH_MAX];
-	struct dirent	*de;
-	DIR		*d;
-	int		 depth;
-
-	if (sys_block_name(maj, min, part, len) != 0)
+	if (sys_under(maj, min, part, len) != 0)
 		return (-1);
-	for (depth = 0; depth < 4 && strncmp(part, "dm-", 3) == 0; depth++) {
-		(void)snprintf(path, sizeof(path), "/sys/class/block/%s/slaves",
-		    part);
-		if ((d = opendir(path)) == NULL)
-			return (-1);
-		part[0] = '\0';
-		while ((de = readdir(d)) != NULL)
-			if (de->d_name[0] != '.') {
-				(void)strlcpy(part, de->d_name, len);
-				break;
-			}
-		(void)closedir(d);
-		if (part[0] == '\0')
-			return (-1);
-	}
 	if (strncmp(part, "dm-", 3) == 0 || strncmp(part, "loop", 4) == 0)
 		return (-1);
 	return (0);

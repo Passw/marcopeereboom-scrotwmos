@@ -716,8 +716,8 @@ $(B)/test_net_dhcp: private CFLAGS += -DSWM_DOM0_DHCP
 $(B)/test_net_dhcp: private LDLIBS += \
     -Wl,--wrap=net_if_cands,--wrap=net_if_up_nov6,--wrap=nl_link_get,--wrap=clock_gettime
 
-$(B)/test_dmcrypt: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_dmcrypt.c $(RO)/tally.o -L$(BUILDDIR)/lib/libsession -lsession $(COMPAT)
-$(B)/test_dmcrypt: test_dmcrypt.c $(RO)/tally.o $(LIBSESSION) $(LIBCOMPAT) $(MKDEPS) | $(B)
+$(B)/test_dmcrypt: private cmd_cc = $(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_dmcrypt.c $(RO)/tally.o -L$(BUILDDIR)/lib/libsession -lsession $(LIBKEYS) $(COMPAT)
+$(B)/test_dmcrypt: test_dmcrypt.c $(RO)/tally.o $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) $(MKDEPS) | $(B)
 	$(cmd_cc)
 
 # libsession (mon_points): a home's point on a loop XFS (root).

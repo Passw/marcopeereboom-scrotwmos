@@ -51,6 +51,17 @@ int	keys_wrap_get(struct keys_wrap *kw,
 void	keys_secret_hash(uint8_t dg[KEYS_HASH_LEN], const uint8_t *m, size_t n);
 
 /*
+ * A string field: s NUL-padded to len (keys_put_str), and back, its NUL
+ * inside len (keys_get_str).  0, or -1.
+ */
+int	keys_put_str(uint8_t *p, size_t len, const char *s);
+int	keys_get_str(const uint8_t *p, size_t len, char *out);
+
+/* The key a disk of swmdata's tag is sealed under (keys_disk.c). */
+void	keys_member_master(const uint8_t disk[KEYS_DISK_KEY_LEN],
+	    uint8_t out[KEYS_MASTER_LEN]);
+
+/*
  * The keys a world file's master is sealed under (keys_place.c): the home
  * key's, and the recovery phrase's.
  */

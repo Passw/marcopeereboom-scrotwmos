@@ -57,20 +57,6 @@
 #define DISK_LOCK_TRIES		50
 #define DISK_LOCK_WAIT_NS	100000000L
 
-/* Devices that are not real disks we would install onto. */
-static int
-is_virtual(const char *name)
-{
-	static const char *const pfx[] = {
-		"loop", "ram", "zram", "sr", "md", "fd", "nbd", "dm",
-	};
-	size_t	i;
-
-	for (i = 0; i < sizeof(pfx) / sizeof(pfx[0]); i++)
-		if (strncmp(name, pfx[i], strlen(pfx[i])) == 0)
-			return (1);
-	return (0);
-}
 
 /* Does dir/holders name another device (dm, md, bcache) built on it? */
 static int
@@ -238,7 +224,8 @@ block_scan(const char *sysroot, const char *devroot, struct blockdev *out,
 
 		if (e->d_name[0] == '.')
 			continue;
-		if (is_virtual(e->d_name))
+		/* Not a real disk we would install onto. */
+		if (sys_not_disk(e->d_name))
 			continue;
 		if (snprintf(devdir, sizeof(devdir), "%s/%s", sysroot,
 		    e->d_name) >= (int)sizeof(devdir))

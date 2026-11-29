@@ -105,6 +105,14 @@ int	dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
 	    uint64_t data_offset, const char *node_path, const char *prefix,
 	    struct dmcrypt *dc);
 /*
+ * dmcrypt_open at offset 0 of a block device, its table with
+ * allow_discards: the discards of what sits on it reach the disk (TRIM).
+ * swmdata's alone: the holder of the disk then
+ * sees which blocks are free, not what wrote them.
+ */
+int	dmcrypt_open_trim(int ifd, const uint8_t *key, size_t keylen,
+	    const char *node_path, const char *prefix, struct dmcrypt *dc);
+/*
  * prefix: the name's 4 bytes before its tag and hex, NULL the monitor's
  * "swm-".  swmtool open's, in rescue, the monitor reaps as rescue ends:
  * every mapping named so with this process tree's tag removed, deferred,
@@ -118,6 +126,25 @@ int	dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
  * monitor's to remove, a killed child's too.
  */
 #define DMCRYPT_POINT_PREFIX	"swp-"
+/*
+ * A linear join of block devices, in order, each seg[i].fd's data from
+ * sector off on, len sectors (0: to its end, in whole 4096-byte sectors),
+ * its LUKS magic at byte 0 checked when luks: swmdata over more than one
+ * disk.  A crypt mapping then opens the join's node
+ * at offset 0 (dmcrypt_open), so its IV sectors run on across the disks.
+ * The caller keeps the fds, each one-writer locked (as dmcrypt_open's)
+ * while it holds it; a length given must be the device's own, so no
+ * sector moves.  Named, prefixed and noded as dmcrypt_open's;
+ * dmcrypt_close removes it.  0, or -1 said with nothing left set up.
+ */
+#define DMCRYPT_JOIN_MAX	8
+struct dmcrypt_seg {
+	int		fd;
+	uint64_t	off, len;
+	int		luks;
+};
+int	dmcrypt_join(const struct dmcrypt_seg *seg, size_t n,
+	    const char *node_path, const char *prefix, struct dmcrypt *dc);
 /*
  * The process tree's tag, DMCRYPT_TAG_LEN hex digits in every name it
  * maps, the one its reap takes: from SWM_DM_TAG when it holds one (the

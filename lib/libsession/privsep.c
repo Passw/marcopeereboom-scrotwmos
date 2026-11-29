@@ -37,6 +37,7 @@
 #include "lib/libsession/seccomp.h"
 #include "lib/libsession/alert.h"
 #include "lib/libsession/dmcrypt.h"
+#include "lib/libsession/swmdata.h"
 #include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/kernel_blob.h"
 #include "lib/libsession/gpu.h"
@@ -5569,6 +5570,9 @@ monitor_mark(int sync_fd)
  */
 #define MONITOR_DISKS_MAX	4
 static struct dmcrypt	monitor_disks[MONITOR_DISKS_MAX];
+/* swmdata's own, over its disks (swmdata.h), at monitor_swm_at. */
+static struct swmdata	monitor_swmdata;
+static int		monitor_swm_at = -1;
 static char		monitor_disk_mnt[MONITOR_DISKS_MAX][256];
 static int		monitor_ndisks;
 /* swmdata's partition, /dev/..., once open: the swap is on its disk. */
@@ -5582,6 +5586,9 @@ monitor_disks_open(int sync_fd)
 	uint8_t			 key[KEYS_DISK_KEY_LEN];
 	char			 src[300], node[SESSION_PATH_MAX], err[128];
 	char			 boot[DOM0_BOOT_PART_LEN];
+	char			 cand[SWMDATA_SCAN_MAX][NAME_MAX + 1];
+	const char		*on;
+	size_t			 nd;
 	int			 have, n = 0, fd, rc, swm, booted;
 
 	/*
@@ -5648,23 +5655,45 @@ monitor_disks_open(int sync_fd)
 			    ALERT_DISK_LINE);
 			continue;
 		}
-		/* dmcrypt_open owns fd (closes it on failure too). */
-		if (dmcrypt_open(fd, key, sizeof(key),
-		    DMCRYPT_LUKS2_OFFSET_SECTORS, node, NULL,
-		    &monitor_disks[n]) != 0) {
-			warnx("monitor: cannot open %s (%s)", e.dev, src);
-			monitor_disk_alert(sync_fd, swm ? ALERT_SWMDATA_KEY :
-			    ALERT_DISK_LINE);
-			continue;
+		if (swm) {
+			/* Over its disks, each by its tag; it owns fd. */
+			nd = swmdata_disks(src, cand, SWMDATA_SCAN_MAX);
+			rc = swmdata_open(fd, cand, nd, key, sizeof(key), node,
+			    NULL, &monitor_swmdata, err, sizeof(err));
+			if (rc != 0) {
+				warnx("monitor: cannot open %s (%s)", e.dev,
+				    src);
+				monitor_disk_alert(sync_fd, rc == -2 ?
+				    ALERT_SWMDATA_DISK : rc == -3 ?
+				    ALERT_SWMDATA_TWO : ALERT_SWMDATA_KEY);
+				continue;
+			}
+			if (swmdata_mount(&e, &monitor_swmdata,
+			    "dom0 init") != 0) {
+				monitor_disk_alert(sync_fd, ALERT_SWMDATA_OPEN);
+				continue;
+			}
+			on = monitor_swmdata.crypt.node;
+			monitor_swm_at = n;
+		} else {
+			/* dmcrypt_open owns fd (closes it on failure too). */
+			if (dmcrypt_open(fd, key, sizeof(key),
+			    DMCRYPT_LUKS2_OFFSET_SECTORS, node, NULL,
+			    &monitor_disks[n]) != 0) {
+				warnx("monitor: cannot open %s (%s)", e.dev,
+				    src);
+				monitor_disk_alert(sync_fd, ALERT_DISK_LINE);
+				continue;
+			}
+			if (dom0_fstab_mount_one(&e, monitor_disks[n].node,
+			    NULL, "dom0 init") != 0) {
+				(void)dmcrypt_close(&monitor_disks[n]);
+				monitor_disk_alert(sync_fd, ALERT_DISK_LINE);
+				continue;
+			}
+			on = monitor_disks[n].node;
 		}
-		if (dom0_fstab_mount_one(&e, monitor_disks[n].node,
-		    "dom0 init") != 0) {
-			(void)dmcrypt_close(&monitor_disks[n]);
-			monitor_disk_alert(sync_fd, swm ? ALERT_SWMDATA_OPEN :
-			    ALERT_DISK_LINE);
-			continue;
-		}
-		dom0_fstab_mounted(&e, monitor_disks[n].node);
+		dom0_fstab_mounted(&e, on);
 		(void)snprintf(monitor_disk_mnt[n], sizeof(monitor_disk_mnt[n]),
 		    "%s", e.mnt);
 		/* Its disk holds the swap (monitor_swap_open). */
@@ -10742,7 +10771,10 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		if (umount2(monitor_disk_mnt[monitor_ndisks], 0) != 0)
 			warn("monitor: umount %s",
 			    monitor_disk_mnt[monitor_ndisks]);
-		(void)dmcrypt_close(&monitor_disks[monitor_ndisks]);
+		if (monitor_ndisks == monitor_swm_at)
+			(void)swmdata_close(&monitor_swmdata);
+		else
+			(void)dmcrypt_close(&monitor_disks[monitor_ndisks]);
 	}
 
 	/*

@@ -1783,6 +1783,84 @@ test_keymap_cpio(void)
 	    "the largest within KEYS_KEYMAP_CPIO_MAX");
 }
 
+/* keys_firmware_master(0x5a x 64, 0x33 x 64): every box's, fixed. */
+static const uint8_t	fw_master_kat[KEYS_MASTER_LEN] = {
+	0xfd, 0x20, 0xa8, 0xbf, 0x71, 0xfb, 0x5c, 0x17,
+	0xcb, 0x5e, 0x4d, 0xd1, 0x7b, 0x16, 0x33, 0x22,
+	0x23, 0x98, 0xa9, 0xac, 0x6d, 0x4d, 0x64, 0x21,
+	0xba, 0x6c, 0xce, 0xa6, 0x6f, 0x4f, 0xf6, 0x9a,
+};
+
+/*
+ * A disk of swmdata's tag (keys_disk.c): it opens under the disk key it
+ * was sealed under and gives back what was sealed; a byte changed, the
+ * wrong key, a place or a count out of bounds, a zeroed or random sector
+ * do not open; two seals of one tag share no byte position's run (no
+ * field in clear); 510..511 never read as an MBR's 0x55 0xaa.
+ */
+static void
+test_member_tag(void)
+{
+	struct keys_member	m, back;
+	uint8_t			disk[KEYS_DISK_KEY_LEN];
+	uint8_t			other[KEYS_DISK_KEY_LEN];
+	uint8_t			t[KEYS_MEMBER_TAG_LEN], t2[KEYS_MEMBER_TAG_LEN];
+	size_t			i, same;
+	int			k, mbr = 0;
+
+	memset(disk, 0x5a, sizeof(disk));
+	memset(other, 0xa5, sizeof(other));
+	memset(&m, 0, sizeof(m));
+	m.index = 1;
+	m.count = 2;
+	m.d[0].sectors = 1000000;
+	m.d[1].sectors = 2000000;
+	(void)snprintf(m.d[1].model, sizeof(m.d[1].model), "WDC WD10EZEX");
+	(void)snprintf(m.d[1].serial, sizeof(m.d[1].serial), "WX12");
+	tally_check(keys_member_seal(disk, &m, t) == 0 &&
+	    keys_member_open(disk, t, &back) == 0 && back.index == 1 &&
+	    back.count == 2 && back.d[1].sectors == 2000000 &&
+	    strcmp(back.d[1].model, "WDC WD10EZEX") == 0 &&
+	    strcmp(back.d[1].serial, "WX12") == 0 &&
+	    back.d[0].sectors == 1000000,
+	    "member tag: opens under its disk key, what was sealed");
+	tally_check(keys_member_open(other, t, &back) == -1 &&
+	    back.count == 0, "member tag: another box's key opens nothing");
+	t[600] ^= 1;
+	tally_check(keys_member_open(disk, t, &back) == -1,
+	    "member tag: a byte changed, it does not open");
+	t[600] ^= 1;
+	memset(t2, 0, sizeof(t2));
+	tally_check(keys_member_open(disk, t2, &back) == -1 &&
+	    keys_random(t2, sizeof(t2)) == 0 &&
+	    keys_member_open(disk, t2, &back) == -1,
+	    "member tag: a zeroed or random sector is no tag");
+	m.index = 0;
+	k = keys_member_seal(disk, &m, t2) == -1;
+	m.index = 2;
+	k += keys_member_seal(disk, &m, t2) == -1;
+	m.index = 1;
+	m.count = KEYS_MEMBERS_MAX + 1;
+	k += keys_member_seal(disk, &m, t2) == -1;
+	m.count = 2;
+	tally_check(k == 3, "member tag: a place or count out of bounds "
+	    "is refused");
+	/* Fields in clear would sit at one place, the same in each seal. */
+	if (keys_member_seal(disk, &m, t2) == 0)
+		for (i = same = 0; i < sizeof(t); i++)
+			same += t[i] == t2[i];
+	else
+		same = sizeof(t);
+	tally_check(same < sizeof(t) / 64,
+	    "member tag: two seals of one tag share nothing in clear");
+	for (k = 0; k < 4096; k++)
+		if (keys_member_seal(disk, &m, t2) != 0 ||
+		    (t2[510] == 0x55 && t2[511] == 0xaa))
+			mbr = 1;
+	tally_check(!mbr, "member tag: never an MBR signature at 510");
+	explicit_bzero(&back, sizeof(back));
+}
+
 static void
 test_firmware(void)
 {
@@ -1824,6 +1902,9 @@ test_firmware(void)
 	tally_check(memcmp(fwm, fwm2, sizeof(fwm)) == 0 &&
 	    memcmp(fwm, disk, sizeof(fwm)) != 0,
 	    "firmware: its master is the disk key's, not the disk key");
+	/* SHA-512(disk || "swm-firmware-master" || digest), sha512sum's. */
+	tally_check(memcmp(fwm, fw_master_kat, sizeof(fwm)) == 0,
+	    "firmware: its master is the one every box sealed under");
 	fdg[0] ^= 1;
 	keys_firmware_master(disk, fdg, fwm2);
 	tally_check(memcmp(fwm, fwm2, sizeof(fwm)) != 0,
@@ -2412,7 +2493,7 @@ main(void)
 	uint8_t			buf[KEYS_WRAP_WIRE_LEN];
 	uint8_t			id1[KEYS_ID_LEN], id2[KEYS_ID_LEN];
 
-	tally_plan(389);
+	tally_plan(397);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -2446,6 +2527,7 @@ main(void)
 	test_config();
 	/* The machine's firmware, one blob for every world */
 	test_firmware();
+	test_member_tag();
 	test_keymap_cpio();
 
 	/* --- AEAD directly (with associated data) --- */

@@ -77,6 +77,7 @@ static const char place_name_label[] = "swm-place-blob-name";
 static const char copy_name_label[] = "swm-copy-name";
 static const char anchor_name_label[] = "swm-anchor-name";
 static const char fw_master_label[] = "swm-firmware-master";
+static const char member_master_label[] = "swm-member-master";
 static const char totp_mark_label[] = "swm-totp-mark";
 static const char phrase_label[] = "swm-phrase-key";
 static const char phrase_mark_label[] = "swm-phrase-mark";
@@ -984,25 +985,51 @@ keys_config_cpio(const struct keys_config *c, const uint8_t *part,
 	return ((size_t)(p - out));
 }
 
-void
-keys_firmware_master(const uint8_t disk[KEYS_DISK_KEY_LEN],
-    const uint8_t fw[KEYS_CONFIG_FW_LEN], uint8_t out[KEYS_MASTER_LEN])
+/*
+ * A key every world reaches, from the disk key: SHA-512(disk key || label
+ * || extra), its first KEYS_MASTER_LEN bytes.  The label is its use's own,
+ * so no two collide.
+ */
+#define DISK_LABEL_MAX	32
+_Static_assert(sizeof(fw_master_label) <= DISK_LABEL_MAX &&
+    sizeof(member_master_label) <= DISK_LABEL_MAX, "a disk label too long");
+
+static void
+disk_master(const uint8_t disk[KEYS_DISK_KEY_LEN], const char *label,
+    const uint8_t *extra, size_t extralen, uint8_t out[KEYS_MASTER_LEN])
 {
-	uint8_t	buf[KEYS_DISK_KEY_LEN + sizeof(fw_master_label) +
-		    KEYS_CONFIG_FW_LEN];
+	uint8_t	buf[KEYS_DISK_KEY_LEN + DISK_LABEL_MAX + KEYS_HASH_LEN];
 	uint8_t	dg[KEYS_HASH_LEN];
-	size_t	n = 0;
+	size_t	n = 0, ll = strlen(label);
 
 	memcpy(buf, disk, KEYS_DISK_KEY_LEN);
 	n += KEYS_DISK_KEY_LEN;
-	memcpy(buf + n, fw_master_label, sizeof(fw_master_label) - 1);
-	n += sizeof(fw_master_label) - 1;
-	memcpy(buf + n, fw, KEYS_CONFIG_FW_LEN);
-	n += KEYS_CONFIG_FW_LEN;
+	memcpy(buf + n, label, ll);
+	n += ll;
+	if (extralen > 0)
+		memcpy(buf + n, extra, extralen);
+	n += extralen;
 	keys_secret_hash(dg, buf, n);
 	memcpy(out, dg, KEYS_MASTER_LEN);
 	explicit_bzero(buf, sizeof(buf));	/* held the disk key */
 	explicit_bzero(dg, sizeof(dg));
+}
+
+_Static_assert(KEYS_CONFIG_FW_LEN <= KEYS_HASH_LEN,
+    "a firmware digest too long");
+
+void
+keys_firmware_master(const uint8_t disk[KEYS_DISK_KEY_LEN],
+    const uint8_t fw[KEYS_CONFIG_FW_LEN], uint8_t out[KEYS_MASTER_LEN])
+{
+	disk_master(disk, fw_master_label, fw, KEYS_CONFIG_FW_LEN, out);
+}
+
+void
+keys_member_master(const uint8_t disk[KEYS_DISK_KEY_LEN],
+    uint8_t out[KEYS_MASTER_LEN])
+{
+	disk_master(disk, member_master_label, NULL, 0, out);
 }
 
 /*

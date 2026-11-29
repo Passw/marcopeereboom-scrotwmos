@@ -19,6 +19,7 @@
 
 #include <sys/types.h>
 
+#include <stdint.h>
 #include <stdio.h>
 
 /*
@@ -116,9 +117,25 @@ int	dom0_label_dev(const char *who, const char *label, int kind,
  */
 int	dom0_label_of(const char *dev, int kind, char fn[DOM0_LABEL_MAX]);
 
-/* Make e->mnt and mount src there with e's flags.  0, or -1 said as who. */
+/*
+ * The XFS on fd, its superblocks read: its size in bytes (the larger of
+ * the primary's and the second AG's, which a grow writes at once while
+ * the primary waits on the log), its block size and its imaxpct.  0;
+ * 1 not XFS; -1 not read, or a superblock out of bounds.
+ */
+struct dom0_xfs {
+	uint64_t	bytes;
+	uint32_t	block;
+	uint8_t		imaxpct;
+};
+int	dom0_xfs_size(int fd, struct dom0_xfs *x);
+
+/*
+ * Make e->mnt and mount src there with e's flags and data (NULL none).
+ * 0, or -1 said as who.
+ */
 int	dom0_fstab_mount_one(const struct dom0_fstab_ent *e, const char *src,
-	    const char *who);
+	    const char *data, const char *who);
 /* dom0 init's line for e mounted from src: its device, place and flags. */
 void	dom0_fstab_mounted(const struct dom0_fstab_ent *e, const char *src);
 

@@ -8524,7 +8524,7 @@ firmware_legs(char *espdev, const char *efi)
 
 /* The mapping whose node is node, and only it, removed; the node too. */
 static void
-unlock_close(const char *node)
+unlock_close_one(const char *node)
 {
 	struct stat	 sb;
 	char		 p[128], name[160];
@@ -8547,6 +8547,17 @@ unlock_close(const char *node)
 		(void)fclose(f);
 	}
 	(void)unlink(node);
+}
+
+/* unlock's swmdata: its crypt at node, then its join (swmdata.h). */
+static void
+unlock_close(const char *node)
+{
+	char	join[160];
+
+	(void)snprintf(join, sizeof(join), "%s-join", node);
+	unlock_close_one(node);
+	unlock_close_one(join);
 }
 
 /*

@@ -57,6 +57,7 @@
 #define ALERT_SWMDATA_NONE	ALERT_CODE(1, ALERT_S_DISK, 1, 2)
 #define ALERT_SWMDATA_KEY	ALERT_CODE(1, ALERT_S_DISK, 1, 3)
 #define ALERT_SWMDATA_OPEN	ALERT_CODE(1, ALERT_S_DISK, 1, 4)
+#define ALERT_SWMDATA_DISK	ALERT_CODE(1, ALERT_S_DISK, 1, 5)
 /* Another fstab line the dom0 did not mount. */
 #define ALERT_DISK_LINE		ALERT_CODE(0, ALERT_S_DISK, 2, 1)
 /* A session's end: all recoverable. */

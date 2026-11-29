@@ -55,7 +55,15 @@
 #include <time.h>
 #include <unistd.h>
 
-/* XFS superblock: magic "XFSB" at 0, sb_fname[12] at 108. */
+/*
+ * XFS superblock, big-endian: magic "XFSB" at 0, its block size at 4,
+ * data blocks at 8, AG blocks at 84, sb_fname[12] at 108, imaxpct at 127.
+ */
+#define XFS_SB_READ		512
+#define XFS_BLOCKSIZE_OFF	4
+#define XFS_DBLOCKS_OFF		8
+#define XFS_AGBLOCKS_OFF	84
+#define XFS_IMAXPCT_OFF		127
 #define XFS_LABEL_OFF	108
 #define XFS_LABEL_LEN	12
 /*
@@ -241,6 +249,64 @@ dom0_label_of(const char *dev, int kind, char fn[DOM0_LABEL_MAX])
 	return (0);
 }
 
+/* A big-endian u32 or u64 of a superblock. */
+static uint64_t
+sb_be(const uint8_t *p, int n)
+{
+	uint64_t	v = 0;
+	int		i;
+
+	for (i = 0; i < n; i++)
+		v = v << 8 | p[i];
+	return (v);
+}
+
+/*
+ * One XFS superblock at off: its data blocks, block size, AG blocks and
+ * imaxpct.  0; 1 not XFS; -1 not read or out of bounds.
+ */
+static int
+xfs_sb(int fd, off_t off, uint64_t *dblocks, uint32_t *block,
+    uint32_t *agblocks, uint8_t *imaxpct)
+{
+	uint8_t	sb[XFS_SB_READ];
+
+	if (pread(fd, sb, sizeof(sb), off) != (ssize_t)sizeof(sb))
+		return (-1);
+	if (memcmp(sb, "XFSB", 4) != 0)
+		return (1);
+	*block = (uint32_t)sb_be(sb + XFS_BLOCKSIZE_OFF, 4);
+	*dblocks = sb_be(sb + XFS_DBLOCKS_OFF, 8);
+	*agblocks = (uint32_t)sb_be(sb + XFS_AGBLOCKS_OFF, 4);
+	*imaxpct = sb[XFS_IMAXPCT_OFF];
+	/* A block of 512 to 64 KiB, a power of two; a size that fits. */
+	if (*block < 512 || *block > 65536 || (*block & (*block - 1)) != 0 ||
+	    *agblocks == 0 || *dblocks > UINT64_MAX / *block)
+		return (-1);
+	return (0);
+}
+
+int
+dom0_xfs_size(int fd, struct dom0_xfs *x)
+{
+	uint64_t	d0, d1;
+	uint32_t	b0, b1, ag0, ag1;
+	uint8_t		i0, i1;
+	int		rc;
+
+	memset(x, 0, sizeof(*x));
+	if ((rc = xfs_sb(fd, 0, &d0, &b0, &ag0, &i0)) != 0)
+		return (rc);
+	/* AG 1's, when there is one and it is of this XFS. */
+	if (d0 > ag0 && xfs_sb(fd, (off_t)ag0 * b0, &d1, &b1, &ag1,
+	    &i1) == 0 && b1 == b0 && ag1 == ag0 && d1 > d0)
+		d0 = d1;
+	x->bytes = d0 * b0;
+	x->block = b0;
+	x->imaxpct = i0;
+	return (0);
+}
+
 /*
  * Resolve a label to a block device by reading the superblock label
  * directly -- the appliance has no udev / no /dev/disk/by-label, and on real
@@ -365,10 +431,10 @@ dom0_fstab_resolve(const struct dom0_fstab_ent *e, const char *boot,
 
 int
 dom0_fstab_mount_one(const struct dom0_fstab_ent *e, const char *src,
-    const char *who)
+    const char *data, const char *who)
 {
 	if (mkdir_beneath(AT_FDCWD, e->mnt, 0755) != 0 ||
-	    mount(src, e->mnt, e->fs, e->flags, NULL) != 0) {
+	    mount(src, e->mnt, e->fs, e->flags, data) != 0) {
 		warn("%s: mount %s (%s) at %s", who, e->dev, src, e->mnt);
 		return (-1);
 	}
@@ -433,7 +499,7 @@ dom0_fstab_mount_plain(void)
 		if (rc < 0 || e.crypt)
 			continue;	/* the monitor opens it with the key */
 		if (dom0_fstab_resolve(&e, bp, src, sizeof(src)) == 0 &&
-		    dom0_fstab_mount_one(&e, src, "dom0 init") == 0)
+		    dom0_fstab_mount_one(&e, src, NULL, "dom0 init") == 0)
 			dom0_fstab_mounted(&e, src);
 	}
 	(void)fclose(ff);

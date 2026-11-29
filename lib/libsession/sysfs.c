@@ -157,6 +157,57 @@ sys_block_name(unsigned int maj, unsigned int min, char *out, size_t len)
 }
 
 int
+sys_under(unsigned int maj, unsigned int min, char *out, size_t len)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 p[PATH_MAX], one[NAME_MAX + 1], pt[NAME_MAX + 1];
+	int		 depth, all, parts;
+
+	if (sys_block_name(maj, min, out, len) != 0)
+		return (-1);
+	for (depth = 0; depth <= SYS_MAP_DEPTH; depth++) {
+		(void)snprintf(p, sizeof(p), "/sys/class/block/%s/slaves", out);
+		if ((d = opendir(p)) == NULL)
+			return (0);		/* a partition has none */
+		all = parts = 0;
+		while ((de = readdir(d)) != NULL) {
+			if (de->d_name[0] == '.')
+				continue;
+			if (all++ == 0)
+				(void)strlcpy(one, de->d_name, sizeof(one));
+			(void)snprintf(p, sizeof(p),
+			    "/sys/class/block/%s/partition", de->d_name);
+			if (access(p, F_OK) == 0 && parts++ == 0)
+				(void)strlcpy(pt, de->d_name, sizeof(pt));
+		}
+		(void)closedir(d);
+		if (all == 0)
+			return (0);		/* a whole disk */
+		/* A mapping's one slave; of a join, its one partition. */
+		if (all > 1 && parts != 1)
+			return (-1);
+		if (strlcpy(out, all == 1 ? one : pt, len) >= len)
+			return (-1);
+	}
+	return (-1);
+}
+
+int
+sys_not_disk(const char *name)
+{
+	static const char *const	pfx[] = {
+		"loop", "ram", "zram", "dm-", "md", "nbd", "sr", "fd",
+	};
+	size_t				i;
+
+	for (i = 0; i < sizeof(pfx) / sizeof(pfx[0]); i++)
+		if (strncmp(name, pfx[i], strlen(pfx[i])) == 0)
+			return (1);
+	return (0);
+}
+
+int
 sys_disk_of(const char *sysroot, const char *name, char *out)
 {
 	char	p[PATH_MAX];

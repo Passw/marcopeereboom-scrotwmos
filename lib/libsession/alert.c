@@ -314,6 +314,10 @@ static const struct alert_words	table[] = {
 	    "swmdata opened, mount failed",
 	    "power on rescue world; check disk",
 	    "nothing: byol has no swmdata" },
+	{ ALERT_SWMDATA_DISK,
+	    "disk of this machine missing; world did not open",
+	    "attach it, or reinstall and restore from backup",
+	    "nothing: byol has no swmdata" },
 };
 
 const struct alert_words *

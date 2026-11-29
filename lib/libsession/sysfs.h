@@ -77,6 +77,23 @@ int	sys_block_name(unsigned int maj, unsigned int min, char *out,
 	    size_t len);
 
 /*
+ * The block device maj:min followed down through device-mapper to what
+ * it sits on, its name into out: a mapping's one slave, or of a join's
+ * (swmdata over its disks) its one partition.  0,
+ * or -1 (not named, a chain past SYS_MAP_DEPTH, a join of no partition
+ * or of two).
+ */
+#define SYS_MAP_DEPTH		4
+int	sys_under(unsigned int maj, unsigned int min, char *out, size_t len);
+
+/*
+ * 1 when name is a node the kernel makes of its own, not a disk: loop,
+ * ram, zram, device-mapper, md, nbd, an optical drive (sr), a floppy
+ * (fd); else 0.
+ */
+int	sys_not_disk(const char *name);
+
+/*
  * The whole disks under the file system fd is on, each disk's
  * /sys/class/block directory resolved (sys_disk_of's), into
  * out[0..max): *n of them.  Its block device, or each member of a

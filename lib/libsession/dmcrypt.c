@@ -71,9 +71,10 @@
 #define DMCRYPT_NAME_RND	8	/* random bytes in the dm name	*/
 #define DMCRYPT_TAG_ENV		"SWM_DM_TAG"
 #define DMCRYPT_DEVPATH_MAX	64	/* "/dev/loopN", "/dev/mapper/.."*/
-/* Fixed text of the crypt table around the key + loopdev: cipher, spaces,
- * iv_offset, a 20-digit device offset, and " 1 sector_size:4096", with slack. */
-#define DMCRYPT_TABLE_FIXED	128
+/* Fixed text of the crypt table around the key: cipher, spaces, iv_offset,
+ * the device (DMCRYPT_DEVPATH_MAX), a 20-digit device offset, and
+ * " 2 sector_size:4096 allow_discards", with slack. */
+#define DMCRYPT_TABLE_FIXED	192
 
 /* The LUKS2/LUKS1 binary superblock magic at byte 0. */
 static const unsigned char luks_magic[6] = { 'L', 'U', 'K', 'S', 0xba, 0xbe };
@@ -176,6 +177,8 @@ dmcrypt_name(struct dmcrypt *dc, const char *prefix)
  */
 #define DMCRYPT_LOOP_TRIES	8
 static int	loop_attach_once(int, int, int *, int *);
+static int	dm_resume(int, const char *);
+static int	dm_remove(int, const char *, uint32_t);
 
 int
 dmcrypt_loop_attach(int ifd, int ro, int *nr_out, int *fd_out)
@@ -295,17 +298,113 @@ dm_create(int cfd, const char *name, dev_t *dev_out)
 	return (0);
 }
 
+/*
+ * One target of a table: len sectors from start, of type, its params
+ * (a crypt's hold the key).
+ */
+struct dm_tgt {
+	uint64_t	 start, len;
+	const char	*type;
+	const char	*params;
+};
+
+/* A target spec's bytes, its params' NUL in them, 8-aligned. */
+#define DM_SPEC_LEN(p) \
+	((sizeof(struct dm_target_spec) + strlen(p) + 1 + 7) & ~(size_t)7)
+
+/*
+ * name's inactive table, its n targets in order, loaded:
+ * DM_SECURE_DATA_FLAG always, so the kernel scrubs its copy of a key, and
+ * the buffer wiped here.  The table's mode is the load's: read-only opens
+ * the device so.  0, or -1 said.
+ */
 static int
-dm_load(int cfd, const char *name, uint64_t sectors, uint64_t dev_off,
-    const char *loopdev, const uint8_t *key, size_t keylen, int ro)
+dm_table(int cfd, const char *name, const struct dm_tgt *t, size_t n, int ro)
 {
-	char			 keyhex[2 * DMCRYPT_KEY_MAX + 1];
-	char			 params[DMCRYPT_TABLE_FIXED + sizeof(keyhex)];
 	unsigned char		*buf;
 	struct dm_ioctl		*di;
 	struct dm_target_spec	*ts;
-	size_t			 i, plen, tsoff, poff, total;
+	size_t			 i, off, total;
 	int			 rc = -1;
+
+	total = sizeof(*di);
+	for (i = 0; i < n; i++)
+		total += DM_SPEC_LEN(t[i].params);
+	if ((buf = calloc(1, total)) == NULL) {
+		warn("dmcrypt: table %s", name);
+		return (-1);
+	}
+	di = (struct dm_ioctl *)buf;
+	dm_hdr(di, (uint32_t)total, DM_SECURE_DATA_FLAG |
+	    (ro ? DM_READONLY_FLAG : 0), name);
+	di->target_count = (uint32_t)n;
+	/* Each spec's next: the bytes from it to the one after it. */
+	for (i = 0, off = sizeof(*di); i < n; i++) {
+		ts = (struct dm_target_spec *)(buf + off);
+		ts->sector_start = t[i].start;
+		ts->length = t[i].len;
+		ts->next = (uint32_t)DM_SPEC_LEN(t[i].params);
+		(void)snprintf(ts->target_type, sizeof(ts->target_type), "%s",
+		    t[i].type);
+		memcpy(ts + 1, t[i].params, strlen(t[i].params));
+		off += ts->next;
+	}
+	if (ioctl(cfd, DM_TABLE_LOAD, buf) == 0)
+		rc = 0;
+	else
+		warn("dmcrypt: DM_TABLE_LOAD %s", name);
+	explicit_bzero(buf, total);			/* a key's copy */
+	free(buf);
+	return (rc);
+}
+
+/*
+ * A mapping of n targets up: dc named (dmcrypt_name, prefix), made,
+ * its table loaded and live, its node at node_path.  0; or -1 said,
+ * nothing of it left, dc->name "".
+ */
+static int
+dm_up(struct dmcrypt *dc, const char *prefix, const char *node_path,
+    const struct dm_tgt *t, size_t n, int ro)
+{
+	int	cfd;
+
+	if (dmcrypt_name(dc, prefix) != 0 || (cfd = dmcrypt_control()) < 0) {
+		dc->name[0] = '\0';
+		return (-1);
+	}
+	if (dm_create(cfd, dc->name, &dc->dev) != 0) {
+		dc->name[0] = '\0';
+		return (-1);
+	}
+	if (dm_table(cfd, dc->name, t, n, ro) != 0 ||
+	    dm_resume(cfd, dc->name) != 0)
+		goto fail;
+	(void)unlink(node_path);		/* a stale node, if any */
+	if (mknod(node_path, S_IFBLK | 0600, dc->dev) != 0) {
+		warn("dmcrypt: mknod %s", node_path);
+		goto fail;
+	}
+	(void)snprintf(dc->node, sizeof(dc->node), "%s", node_path);
+	return (0);
+fail:
+	/* Nothing has opened the device yet; an immediate remove is safe. */
+	(void)dm_remove(cfd, dc->name, 0);
+	dc->name[0] = '\0';
+	return (-1);
+}
+
+/* The crypt mapping of sectors of loopdev from dev_off up (dm_up). */
+static int
+crypt_up(struct dmcrypt *dc, const char *prefix, const char *node_path,
+    uint64_t sectors, uint64_t dev_off, const char *loopdev,
+    const uint8_t *key, size_t keylen, int ro, int discard)
+{
+	char		keyhex[2 * DMCRYPT_KEY_MAX + 1];
+	char		params[DMCRYPT_TABLE_FIXED + sizeof(keyhex)];
+	struct dm_tgt	t;
+	size_t		i, plen;
+	int		rc;
 
 	if (key == NULL || keylen == 0 || keylen > DMCRYPT_KEY_MAX)
 		return (-1);
@@ -316,47 +415,27 @@ dm_load(int cfd, const char *name, uint64_t sectors, uint64_t dev_off,
 	 * crypt target: <cipher> <key> <iv_offset> <device> <start_sector>
 	 * <opt_count> <opt...>.  iv_offset is 0 (LUKS numbers the IV from the
 	 * data start); the device start sector is dev_off, past the LUKS2 header
-	 * for a LUKS image (0 for a plain whole-device image).  The one optional
-	 * arg pins the encryption sector to 4096 to match cryptsetup's LUKS2
-	 * default -- without it the aes-xts tweak is numbered per 512 bytes and
-	 * the mapping decrypts a cryptsetup-written image to garbage.
+	 * for a LUKS image (0 for a plain whole-device image).  The first
+	 * optional arg pins the encryption sector to 4096 to match cryptsetup's
+	 * LUKS2 default -- without it the aes-xts tweak is numbered per 512
+	 * bytes and the mapping decrypts a cryptsetup-written image to garbage.
+	 * allow_discards: the caller's (dmcrypt_open_trim).
 	 */
 	plen = (size_t)snprintf(params, sizeof(params),
-	    "aes-xts-plain64 %s 0 %s %llu 1 sector_size:%d", keyhex, loopdev,
-	    (unsigned long long)dev_off, DMCRYPT_ENC_SECTOR);
+	    "aes-xts-plain64 %s 0 %s %llu %d sector_size:%d%s", keyhex, loopdev,
+	    (unsigned long long)dev_off, discard ? 2 : 1, DMCRYPT_ENC_SECTOR,
+	    discard ? " allow_discards" : "");
 	explicit_bzero(keyhex, sizeof(keyhex));
 	if (plen >= sizeof(params)) {
 		explicit_bzero(params, sizeof(params));
 		return (-1);
 	}
-
-	tsoff = sizeof(struct dm_ioctl);
-	poff = tsoff + sizeof(struct dm_target_spec);
-	total = (poff + plen + 1 + 7) & ~(size_t)7;	/* 8-align the payload */
-	buf = calloc(1, total);
-	if (buf == NULL) {
-		explicit_bzero(params, sizeof(params));
-		return (-1);
-	}
-	di = (struct dm_ioctl *)buf;
-	/* The table's mode is the load's: read-only opens the loop so. */
-	dm_hdr(di, (uint32_t)total, DM_SECURE_DATA_FLAG |
-	    (ro ? DM_READONLY_FLAG : 0), name);
-	di->target_count = 1;
-	ts = (struct dm_target_spec *)(buf + tsoff);
-	ts->sector_start = 0;
-	ts->length = sectors;
-	ts->next = (uint32_t)(total - tsoff);
-	(void)snprintf(ts->target_type, sizeof(ts->target_type), "%s", "crypt");
-	memcpy(buf + poff, params, plen);		/* calloc left the NUL */
+	t.start = 0;
+	t.len = sectors;
+	t.type = "crypt";
+	t.params = params;
+	rc = dm_up(dc, prefix, node_path, &t, 1, ro);
 	explicit_bzero(params, sizeof(params));		/* held the key */
-
-	if (ioctl(cfd, DM_TABLE_LOAD, buf) == 0)
-		rc = 0;
-	else
-		warn("dmcrypt: DM_TABLE_LOAD %s", name);
-	explicit_bzero(buf, total);			/* the key copy */
-	free(buf);
 	return (rc);
 }
 
@@ -402,15 +481,16 @@ dm_remove(int cfd, const char *name, uint32_t extra_flags)
 }
 
 /*
- * Open image (already opened as ifd, once) and, for a LUKS image, validate its
- * magic and size against the pinned data offset -- all off the SAME fd, so a
- * swapped path cannot make the magic check validate one file while dm-crypt
+ * Open image (already opened as ifd, once) and, for a LUKS image (luks),
+ * validate its magic, and its size against the data offset -- all off the
+ * SAME fd, so a swapped path cannot make the magic check validate one file
+ * while dm-crypt
  * maps another.  A regular file is sized by st_size; a block device (*blkdev
  * set to its st_rdev, else 0) by BLKGETSIZE64.  Returns the data-area length
  * in sectors, or 0 on error.
  */
 static uint64_t
-image_probe(int ifd, uint64_t data_offset, dev_t *blkdev)
+image_probe(int ifd, uint64_t data_offset, int luks, dev_t *blkdev)
 {
 	struct stat	st;
 	uint64_t	sectors, bytes;
@@ -437,7 +517,7 @@ image_probe(int ifd, uint64_t data_offset, dev_t *blkdev)
 		warnx("dmcrypt: image smaller than its data offset");
 		return (0);
 	}
-	if (data_offset > 0) {
+	if (luks) {
 		unsigned char	hdr[sizeof(luks_magic)];
 
 		if (pread(ifd, hdr, sizeof(hdr), 0) != (ssize_t)sizeof(hdr) ||
@@ -491,15 +571,15 @@ image_lock(int fd)
 	}
 }
 
-int
-dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
+static int
+crypt_open(int ifd, const uint8_t *key, size_t keylen,
     uint64_t data_offset, const char *node_path, const char *prefix,
-    struct dmcrypt *dc)
+    int discard, struct dmcrypt *dc)
 {
 	char		loopdev[DMCRYPT_DEVPATH_MAX];
 	uint64_t	sectors;
 	dev_t		blkdev;
-	int		cfd, fl, ro;
+	int		fl, ro;
 
 	memset(dc, 0, sizeof(*dc));
 	dc->img_fd = -1;
@@ -531,12 +611,8 @@ dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
 		(void)close(ifd);
 		return (-1);
 	}
-	sectors = image_probe(ifd, data_offset, &blkdev);
-	if (sectors == 0) {
-		(void)close(ifd);
-		return (-1);
-	}
-	if (dmcrypt_name(dc, prefix) != 0) {
+	sectors = image_probe(ifd, data_offset, data_offset > 0, &blkdev);
+	if (sectors == 0 || (discard && blkdev == 0)) {
 		(void)close(ifd);
 		return (-1);
 	}
@@ -554,29 +630,9 @@ dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
 		    dc->loop_nr);
 	}
 	dc->img_fd = ifd;			/* keep open: holds the flock */
-
-	if ((cfd = dmcrypt_control()) < 0)
-		goto fail_loop;
-	if (dm_create(cfd, dc->name, &dc->dev) != 0)
-		goto fail_loop;
-	if (dm_load(cfd, dc->name, sectors, data_offset, loopdev, key,
-	    keylen, ro) != 0)
-		goto fail_dm;
-	if (dm_resume(cfd, dc->name) != 0)
-		goto fail_dm;
-
-	(void)unlink(node_path);			/* a stale node, if any */
-	if (mknod(node_path, S_IFBLK | 0600, dc->dev) != 0) {
-		warn("dmcrypt: mknod %s", node_path);
-		goto fail_dm;
-	}
-	(void)snprintf(dc->node, sizeof(dc->node), "%s", node_path);
-	return (0);
-
-fail_dm:
-	/* Nothing has opened the device yet; an immediate remove is safe. */
-	(void)dm_remove(cfd, dc->name, 0);
-fail_loop:
+	if (crypt_up(dc, prefix, node_path, sectors, data_offset, loopdev,
+	    key, keylen, ro, discard) == 0)
+		return (0);
 	if (dc->loop_fd >= 0) {
 		(void)ioctl(dc->loop_fd, LOOP_CLR_FD, 0);
 		(void)close(dc->loop_fd);
@@ -588,6 +644,79 @@ fail_loop:
 	dc->loop_fd = -1;
 	dc->loop_nr = -1;
 	return (-1);
+}
+
+int
+dmcrypt_open(int ifd, const uint8_t *key, size_t keylen,
+    uint64_t data_offset, const char *node_path, const char *prefix,
+    struct dmcrypt *dc)
+{
+	return (crypt_open(ifd, key, keylen, data_offset, node_path, prefix,
+	    0, dc));
+}
+
+int
+dmcrypt_open_trim(int ifd, const uint8_t *key, size_t keylen,
+    const char *node_path, const char *prefix, struct dmcrypt *dc)
+{
+	return (crypt_open(ifd, key, keylen, 0, node_path, prefix, 1, dc));
+}
+
+int
+dmcrypt_join(const struct dmcrypt_seg *seg, size_t n, const char *node_path,
+    const char *prefix, struct dmcrypt *dc)
+{
+	char		params[DMCRYPT_JOIN_MAX][DMCRYPT_DEVPATH_MAX + 24];
+	struct dm_tgt	t[DMCRYPT_JOIN_MAX];
+	uint64_t	at = 0, len;
+	dev_t		blkdev;
+	size_t		i;
+
+	memset(dc, 0, sizeof(*dc));
+	dc->img_fd = -1;
+	dc->loop_fd = -1;
+	dc->loop_nr = -1;
+	if (n == 0 || n > DMCRYPT_JOIN_MAX ||
+	    strlen(node_path) >= sizeof(dc->node)) {
+		warnx("dmcrypt: join of %zu, or its node too long", n);
+		return (-1);
+	}
+	/*
+	 * Each segment a block device, its one-writer lock taken on the
+	 * caller's fd (held while the caller holds it, as dmcrypt_open's),
+	 * sized and its magic checked off that fd.
+	 */
+	for (i = 0; i < n; i++) {
+		if (image_lock(seg[i].fd) != 0) {
+			warn("dmcrypt: join: segment %zu is mapped (flock)", i);
+			return (-1);
+		}
+		if ((len = image_probe(seg[i].fd, seg[i].off, seg[i].luks,
+		    &blkdev)) == 0)
+			return (-1);
+		if (blkdev == 0) {
+			warnx("dmcrypt: join: segment %zu: not a block device",
+			    i);
+			return (-1);
+		}
+		/* A length given is the device's own: no sector moves. */
+		if (seg[i].len != 0 && seg[i].len != len) {
+			warnx("dmcrypt: join: segment %zu: %llu sectors, the "
+			    "device has %llu", i,
+			    (unsigned long long)seg[i].len,
+			    (unsigned long long)len);
+			return (-1);
+		}
+		(void)snprintf(params[i], sizeof(params[i]), "%u:%u %llu",
+		    major(blkdev), minor(blkdev),
+		    (unsigned long long)seg[i].off);
+		t[i].start = at;
+		t[i].len = len;
+		t[i].type = "linear";
+		t[i].params = params[i];
+		at += len;
+	}
+	return (dm_up(dc, prefix, node_path, t, n, 0));
 }
 
 int

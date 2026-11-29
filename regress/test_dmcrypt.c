@@ -36,12 +36,15 @@
  * anywhere -- same ioctl path the dom0 uses.
  */
 
+#include "lib/libkeys/keys.h"
 #include "lib/libsession/dmcrypt.h"
+#include "lib/libsession/swmdata.h"
 #include "tally.h"
 
 #include <sys/file.h>		/* flock */
 #include <sys/ioctl.h>
 #include <sys/mount.h>
+#include <sys/statfs.h>
 #include <sys/syscall.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>	/* major, minor */
@@ -294,6 +297,202 @@ all_val(const unsigned char *buf, unsigned char val)
 		if (buf[i] != val)
 			return (0);
 	return (1);
+}
+
+/*
+ * swmdata over a join (swmdata.c).  A partition P
+ * (LUKS magic at 0) with XFS made as every box made it, on a crypt
+ * straight over it, a file in it; a disk D tagged as its place 1.  Each
+ * step's answer into ok[]: [4] swmdata over P alone opens the old box
+ * as it was, the file there;
+ * [0] P and D open as one, XFS grows to the whole, the file reads back;
+ * [1] without D, a disk is missing (-2); [2] a copy of D's tag beside it
+ * is two disks in one place (-3); [3] D's tag under another key is not
+ * swmdata's: missing again (-2).  -1 no mkfs.xfs or no XFS here.
+ */
+#define JOIN_P_BYTES	(600LL << 20)
+#define JOIN_D_BYTES	(256LL << 20)
+
+static int
+join_file(const char *path, long long bytes)
+{
+	int	fd;
+
+	if ((fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC,
+	    0600)) < 0)
+		return (-1);
+	if (ftruncate(fd, bytes) != 0) {
+		(void)close(fd);
+		return (-1);
+	}
+	(void)close(fd);
+	return (0);
+}
+
+/* The tag t (D's own, or under key) at the head of the loop dev. */
+static int
+join_tag(const char *dev, const uint8_t *key, const struct keys_member *m)
+{
+	uint8_t	tag[KEYS_MEMBER_TAG_LEN];
+	int	fd, rc = -1;
+
+	if (keys_member_seal(key, m, tag) != 0 ||
+	    (fd = open(dev, O_RDWR | O_CLOEXEC)) < 0)
+		return (-1);
+	if (pwrite(fd, tag, sizeof(tag), 0) == (ssize_t)sizeof(tag) &&
+	    fsync(fd) == 0)
+		rc = 0;
+	(void)close(fd);
+	return (rc);
+}
+
+static int
+join_open(const char *pdev, char cand[][NAME_MAX + 1], size_t n,
+    const char *jn, struct swmdata *sd)
+{
+	char	why[128];
+	int	fd;
+
+	if ((fd = open(pdev, O_RDWR | O_CLOEXEC)) < 0)
+		return (-1);
+	return (swmdata_open(fd, cand, n, key_a, sizeof(key_a), jn, NULL, sd,
+	    why, sizeof(why)));
+}
+
+static int
+swmdata_join(int ok[5])
+{
+	static const char	 luks[6] = {
+	    'L', 'U', 'K', 'S', '\xba', '\xbe' };
+	struct keys_member	 m;
+	struct swmdata		 sd;
+	struct dmcrypt		 old;
+	struct dom0_fstab_ent	 e;
+	struct statfs		 st;
+	char			 p[160], d[160], c[160], jn[64];
+	char			 pdev[32], ddev[32], cdev[32];
+	char			 cand[2][NAME_MAX + 1];
+	char			 mnt[] = "/var/tmp/swmdata-mnt.XXXXXX", f[200];
+	unsigned char		 buf[PAT_LEN], back[PAT_LEN];
+	unsigned long long	 before = 0;
+	int			 lp = -1, ld = -1, lc = -1, fd, rc = 0;
+
+	memset(ok, 0, 5 * sizeof(int));
+	(void)snprintf(p, sizeof(p), "%s/join-p", dir);
+	(void)snprintf(d, sizeof(d), "%s/join-d", dir);
+	(void)snprintf(c, sizeof(c), "%s/join-c", dir);
+	(void)snprintf(jn, sizeof(jn), "/dev/swmdata-test-%d", (int)getpid());
+	if (join_file(p, JOIN_P_BYTES) != 0 || join_file(d, JOIN_D_BYTES) !=
+	    0 || join_file(c, JOIN_D_BYTES) != 0 || mkdtemp(mnt) == NULL)
+		goto out;
+	if ((fd = open(p, O_RDWR | O_CLOEXEC)) < 0)
+		goto out;
+	if (pwrite(fd, luks, sizeof(luks), 0) != (ssize_t)sizeof(luks)) {
+		(void)close(fd);
+		goto out;
+	}
+	(void)close(fd);
+	if ((lp = test_loop_attach(p, pdev, sizeof(pdev))) < 0 ||
+	    (ld = test_loop_attach(d, ddev, sizeof(ddev))) < 0 ||
+	    (lc = test_loop_attach(c, cdev, sizeof(cdev))) < 0)
+		goto out;
+	(void)snprintf(cand[0], sizeof(cand[0]), "%s", ddev + 5);
+	(void)snprintf(cand[1], sizeof(cand[1]), "%s", cdev + 5);
+	(void)snprintf(f, sizeof(f), "%s/f", mnt);
+
+	/*
+	 * [4] A box as it was: XFS on a crypt straight over P, a file in it;
+	 * swmdata over P alone opens it as it was, the file there.
+	 */
+	if ((fd = open(pdev, O_RDWR | O_CLOEXEC)) < 0 ||
+	    dmcrypt_open(fd, key_a, sizeof(key_a),
+	    DMCRYPT_LUKS2_OFFSET_SECTORS, jn, NULL, &old) != 0)
+		goto out;
+	if (mkfs_xfs(old.node) != 0) {
+		rc = -1;
+		(void)dmcrypt_close(&old);
+		goto out;
+	}
+	memset(buf, 0x3c, sizeof(buf));
+	if (mount(old.node, mnt, "xfs", 0, NULL) != 0 ||
+	    (fd = open(f, O_RDWR | O_CREAT | O_CLOEXEC, 0600)) < 0) {
+		(void)umount(mnt);
+		(void)dmcrypt_close(&old);
+		goto out;
+	}
+	if (pwrite(fd, buf, sizeof(buf), 0) == (ssize_t)sizeof(buf) &&
+	    statfs(mnt, &st) == 0)
+		before = (unsigned long long)st.f_blocks * st.f_bsize;
+	(void)close(fd);
+	if (umount(mnt) != 0 || dmcrypt_close(&old) != 0 || before == 0)
+		goto out;
+	memset(&e, 0, sizeof(e));
+	(void)snprintf(e.mnt, sizeof(e.mnt), "%s", mnt);
+	(void)snprintf(e.fs, sizeof(e.fs), "xfs");
+	if (join_open(pdev, NULL, 0, jn, &sd) != 0)
+		goto out;
+	memset(back, 0, sizeof(back));
+	if (swmdata_mount(&e, &sd, "test") == 0) {
+		ok[4] = sd.ndisks == 1 && sd.fs.bytes == sd.sectors * 512 &&
+		    read_head(f, back) == 0 && all_val(back, 0x3c);
+		(void)umount(mnt);
+	}
+	memset(&m, 0, sizeof(m));
+	m.index = 1;
+	m.count = 2;
+	m.d[0].sectors = sd.sectors;
+	m.d[1].sectors = (JOIN_D_BYTES - KEYS_MEMBER_TAG_LEN) / 512;
+	(void)snprintf(m.d[1].model, sizeof(m.d[1].model), "TEST DISK");
+	(void)snprintf(m.d[1].serial, sizeof(m.d[1].serial), "T1");
+	if (swmdata_close(&sd) != 0 || join_tag(ddev, key_a, &m) != 0)
+		goto out;
+
+	/* [0] P and D as one: grown at the mount, the file there. */
+	if (join_open(pdev, cand, 1, jn, &sd) == 0) {
+		ok[0] = sd.ndisks == 2 && sd.sectors == m.d[0].sectors +
+		    m.d[1].sectors && sd.fs.bytes < sd.sectors * 512;
+		if (swmdata_mount(&e, &sd, "test") == 0) {
+			ok[0] = ok[0] && statfs(mnt, &st) == 0 &&
+			    (unsigned long long)st.f_blocks * st.f_bsize >
+			    before + (JOIN_D_BYTES >> 1) &&
+			    read_head(f, buf) == 0 && all_val(buf, 0x3c);
+			(void)umount(mnt);
+		} else
+			ok[0] = 0;
+		(void)swmdata_close(&sd);
+	}
+	/* [1] D gone: XFS is past P's end. */
+	ok[1] = join_open(pdev, NULL, 0, jn, &sd) == -2;
+	/* [2] D's tag on C too: two disks in place 1. */
+	if ((fd = open(ddev, O_RDONLY | O_CLOEXEC)) >= 0) {
+		uint8_t	tag[KEYS_MEMBER_TAG_LEN];
+		int	cf;
+
+		if (pread(fd, tag, sizeof(tag), 0) == (ssize_t)sizeof(tag) &&
+		    (cf = open(cdev, O_RDWR | O_CLOEXEC)) >= 0) {
+			ok[2] = pwrite(cf, tag, sizeof(tag), 0) ==
+			    (ssize_t)sizeof(tag) && fsync(cf) == 0 &&
+			    join_open(pdev, cand, 2, jn, &sd) == -3;
+			(void)close(cf);
+		}
+		(void)close(fd);
+	}
+	/* [3] D's tag under another key: not swmdata's, so D is missing. */
+	ok[3] = join_tag(ddev, key_b, &m) == 0 &&
+	    join_open(pdev, cand, 1, jn, &sd) == -2;
+	rc = 1;
+out:
+	if (lp >= 0)
+		(void)ioctl(lp, LOOP_CLR_FD, 0), (void)close(lp);
+	if (ld >= 0)
+		(void)ioctl(ld, LOOP_CLR_FD, 0), (void)close(ld);
+	if (lc >= 0)
+		(void)ioctl(lc, LOOP_CLR_FD, 0), (void)close(lc);
+	(void)rmdir(mnt);
+	(void)unlink(p);
+	(void)unlink(d);
+	(void)unlink(c);
+	return (rc);
 }
 
 int
@@ -703,6 +902,33 @@ main(void)
 		break;
 	default:
 		FAILM("a mount failed under the probe, or the probe lied");
+	}
+
+	{
+		static const char *const	 jname[5] = {
+			"swmdata over a join: one, grown, its data kept",
+			"swmdata over a join: a disk missing is refused",
+			"swmdata over a join: two disks in one place refused",
+			"swmdata over a join: another box's tag is no disk",
+			"swmdata over its partition alone: an old box opens",
+		};
+		int				 j[5], k;
+
+		switch (swmdata_join(j)) {
+		case 1:
+			for (k = 0; k < 5; k++) {
+				TEST(jname[k]);
+				j[k] ? PASS() : FAILM("not as it should be");
+			}
+			break;
+		case -1:
+			TEST("swmdata over a join");
+			SKIPM("no mkfs.xfs or no XFS on this kernel");
+			break;
+		default:
+			TEST("swmdata over a join");
+			FAILM("could not be set up");
+		}
 	}
 
 	TEST("a suspend or resume of no mapping is refused");
