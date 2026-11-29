@@ -1861,6 +1861,54 @@ test_member_tag(void)
 	explicit_bzero(&back, sizeof(back));
 }
 
+/*
+ * A hot-plug disk's tag (keys_disk.c): it opens under the world master it
+ * was sealed under and gives back the id and the count; another world's
+ * master, a byte changed, do not open; its crypt's key is the id's alone,
+ * no image's data key of the same name; its record's name needs the id.
+ */
+static void
+test_hotplug_tag(void)
+{
+	struct keys_hotplug	h, back;
+	uint8_t			master[KEYS_MASTER_LEN], other[KEYS_MASTER_LEN];
+	uint8_t			t[KEYS_MEMBER_TAG_LEN];
+	uint8_t			k2[KEYS_DATA_KEY_LEN], k3[KEYS_DATA_KEY_LEN];
+	char			name[KEYS_BLOB_NAME_LEN + 1];
+	char			name2[KEYS_BLOB_NAME_LEN + 1];
+
+	memset(master, 0x3c, sizeof(master));
+	memset(other, 0xc3, sizeof(other));
+	memset(&h, 0, sizeof(h));
+	memset(h.id, 0x11, sizeof(h.id));
+	h.gen = 7;
+	tally_check(keys_hotplug_seal(master, &h, t) == 0 &&
+	    keys_hotplug_open(master, t, &back) == 0 &&
+	    memcmp(back.id, h.id, sizeof(h.id)) == 0 && back.gen == 7 &&
+	    !(t[510] == 0x55 && t[511] == 0xaa),
+	    "hot-plug tag: opens under its world, what was sealed");
+	tally_check(keys_hotplug_open(other, t, &back) == -1 &&
+	    back.gen == 0, "hot-plug tag: another world opens nothing");
+	t[700] ^= 1;
+	tally_check(keys_hotplug_open(master, t, &back) == -1,
+	    "hot-plug tag: a byte changed, it does not open");
+	h.id[0] = 0x12;
+	tally_check(keys_hotplug_key(master, h.id, k2) == 0 &&
+	    keys_data_key(master, "12111111111111111111111111111111", k3) ==
+	    0 && memcmp(k2, k3, sizeof(k2)) != 0 &&
+	    keys_hotplug_key(other, h.id, k3) == 0 &&
+	    memcmp(k2, k3, sizeof(k2)) != 0,
+	    "hot-plug key: the id's in its world alone, no data key");
+	tally_check(keys_blob_name(master, KEYS_BLOB_HOTPLUG, NULL, name) ==
+	    -1 && keys_hotplug_name(master, h.id, name) == 0 &&
+	    keys_blob_name(master, KEYS_BLOB_HOTPLUG,
+	    "12111111111111111111111111111111", name2) == 0 &&
+	    strcmp(name, name2) == 0,
+	    "hot-plug record: its name needs the id, in hex as the key's");
+	explicit_bzero(k2, sizeof(k2));
+	explicit_bzero(k3, sizeof(k3));
+}
+
 static void
 test_firmware(void)
 {
@@ -2493,7 +2541,7 @@ main(void)
 	uint8_t			buf[KEYS_WRAP_WIRE_LEN];
 	uint8_t			id1[KEYS_ID_LEN], id2[KEYS_ID_LEN];
 
-	tally_plan(397);
+	tally_plan(402);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -2528,6 +2576,7 @@ main(void)
 	/* The machine's firmware, one blob for every world */
 	test_firmware();
 	test_member_tag();
+	test_hotplug_tag();
 	test_keymap_cpio();
 
 	/* --- AEAD directly (with associated data) --- */

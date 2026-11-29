@@ -71,6 +71,7 @@ static const char fw_name_label[] = "swm-fw-blob-name";
 static const char gpu_name_label[] = "swm-gpu-blob-name";
 static const char gpu_note_label[] = "swm-gpu-note-name";
 static const char nic_name_label[] = "swm-nic-blob-name";
+static const char hotplug_name_label[] = "swm-hotplug-name";
 static const char kernels_name_label[] = "swm-kernel-blob-name";
 static const char point_name_label[] = "swm-point-name";
 static const char place_name_label[] = "swm-place-blob-name";
@@ -93,6 +94,7 @@ _Static_assert(sizeof(blob_name_label) <= NAME_LABEL_MAX &&
     sizeof(gpu_name_label) <= NAME_LABEL_MAX &&
     sizeof(gpu_note_label) <= NAME_LABEL_MAX &&
     sizeof(nic_name_label) <= NAME_LABEL_MAX &&
+    sizeof(hotplug_name_label) <= NAME_LABEL_MAX &&
     sizeof(kernels_name_label) <= NAME_LABEL_MAX &&
     sizeof(point_name_label) <= NAME_LABEL_MAX &&
     sizeof(place_name_label) <= NAME_LABEL_MAX &&
@@ -104,6 +106,7 @@ static const char blob_key_label[] = "swmstub-blob-key";
 static const char data_key_label[] = "swm-data-key";
 static const char tt_master_label[] = "swm-tt-master";
 static const char tt_dir_label[] = "swm-tt-dir";
+static const char hotplug_key_label[] = "swm-hotplug-key";
 #define KEYS_DERIVE_LABEL_MAX	16	/* the longest label above, NUL out */
 static const char screen_salt_label[] = "swm-screen-salt";
 static const char tpm_pw_label[] = "swm-tpm-password";
@@ -314,11 +317,13 @@ keys_blob_name(const uint8_t master[KEYS_MASTER_LEN], int kind,
 			return (-1);
 	} else if (kind == KEYS_BLOB_BOOT || kind == KEYS_BLOB_CONFIG ||
 	    kind == KEYS_BLOB_GPU || kind == KEYS_BLOB_GPU_NOTE ||
-	    kind == KEYS_BLOB_NIC) {
+	    kind == KEYS_BLOB_NIC || kind == KEYS_BLOB_HOTPLUG) {
 		label = kind == KEYS_BLOB_BOOT ? blob_name_label :
 		    kind == KEYS_BLOB_CONFIG ? config_name_label :
 		    kind == KEYS_BLOB_GPU ? gpu_name_label :
-		    kind == KEYS_BLOB_NIC ? nic_name_label : gpu_note_label;
+		    kind == KEYS_BLOB_NIC ? nic_name_label :
+		    kind == KEYS_BLOB_HOTPLUG ? hotplug_name_label :
+		    gpu_note_label;
 		if (user == NULL)
 			return (-1);
 	} else {
@@ -509,6 +514,27 @@ keys_data_key(const uint8_t master[KEYS_MASTER_LEN], const char *id,
 {
 	return (keys_derive(master, data_key_label, sizeof(data_key_label) - 1,
 	    id, key_out, KEYS_DATA_KEY_LEN));
+}
+
+int
+keys_hotplug_key(const uint8_t master[KEYS_MASTER_LEN],
+    const uint8_t id[KEYS_HOTPLUG_ID_LEN], uint8_t key[KEYS_DATA_KEY_LEN])
+{
+	char	hex[2 * KEYS_HOTPLUG_ID_LEN + 1];
+
+	name_hex(id, 2 * KEYS_HOTPLUG_ID_LEN, hex);
+	return (keys_derive(master, hotplug_key_label,
+	    sizeof(hotplug_key_label) - 1, hex, key, KEYS_DATA_KEY_LEN));
+}
+
+int
+keys_hotplug_name(const uint8_t master[KEYS_MASTER_LEN],
+    const uint8_t id[KEYS_HOTPLUG_ID_LEN], char out[KEYS_BLOB_NAME_LEN + 1])
+{
+	char	hex[2 * KEYS_HOTPLUG_ID_LEN + 1];
+
+	name_hex(id, 2 * KEYS_HOTPLUG_ID_LEN, hex);
+	return (keys_blob_name(master, KEYS_BLOB_HOTPLUG, hex, out));
 }
 
 int

@@ -383,6 +383,9 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
  *                   1 and 2 its place, moved into a session's directory;
  *                   a session's record is sealed
  *                   under keys_tt_master.
+ *   KEYS_BLOB_HOTPLUG a hot-plug disk's record,
+ *                   one per disk and master, the disk's id in hex as the
+ *                   user: its count, in /swmdata/hotplug.
  * Distinct labels make the names of one world unlinkable on the ESP.
  */
 #define KEYS_BLOB_NAME_LEN	16	/* hex chars (first 8 digest bytes) */
@@ -397,6 +400,7 @@ int	keys_deserialize(struct keys_wrap *kw, const uint8_t *buf,
 #define KEYS_BLOB_KERNELS	9
 #define KEYS_BLOB_PLACE		10
 #define KEYS_BLOB_NIC		11
+#define KEYS_BLOB_HOTPLUG	12
 #define KEYS_DISK_KEY_LEN	64	/* raw aes-256-xts volume key */
 #define KEYS_HOME_KEY_LEN	64	/* raw aes-256-xts volume key */
 #define KEYS_SHARE_KEY_LEN	64	/* raw aes-256-xts volume key */
@@ -411,8 +415,9 @@ _Static_assert(KEYS_HOME_KEY_LEN == KEYS_DISK_KEY_LEN,
  * chars plus a NUL).  user is the typed username for KEYS_BLOB_BOOT and
  * KEYS_BLOB_CONFIG, and the device's identity for KEYS_BLOB_GPU,
  * KEYS_BLOB_GPU_NOTE and KEYS_BLOB_NIC ("0000:01:00.0 10de:28b8
- * 1458:4108": its address, its ids and its subsystem's), no longer
- * than KEYS_WORLD_USER_MAX; it is framed by its length in the hash, as a
+ * 1458:4108": its address, its ids and its subsystem's), a hot-plug
+ * disk's id in hex for KEYS_BLOB_HOTPLUG, no longer than
+ * KEYS_WORLD_USER_MAX; it is framed by its length in the hash, as a
  * username is.  It must be NULL for KEYS_BLOB_DISK, KEYS_BLOB_HOME,
  * KEYS_BLOB_SHARE, KEYS_BLOB_KERNELS and KEYS_BLOB_FIRMWARE (whose
  * "master" is keys_firmware_master's).
@@ -1729,5 +1734,35 @@ int	keys_member_seal(const uint8_t disk[KEYS_DISK_KEY_LEN],
 	    const struct keys_member *m, uint8_t tag[KEYS_MEMBER_TAG_LEN]);
 int	keys_member_open(const uint8_t disk[KEYS_DISK_KEY_LEN],
 	    const uint8_t tag[KEYS_MEMBER_TAG_LEN], struct keys_member *m);
+
+/*
+ * A hot-plug disk of this world's (keys_disk.c): its first
+ * KEYS_MEMBER_TAG_LEN bytes are its tag, a disk tag's framing sealed
+ * under a key from the world master, so no other world and no thief
+ * tells it from random.  Its plaintext: a magic, the disk's id (random,
+ * made once) and its count, which goes up at each give; the world's
+ * record of the disk (KEYS_BLOB_HOTPLUG) holds the count, so an older
+ * copy is told.  keys_hotplug_seal: 0, or -1.
+ * keys_hotplug_open: 0, or -1 (not this world's, changed, or not a tag),
+ * *h wiped then.  keys_hotplug_key: the key of the crypt past the tag,
+ * the id's under a label of its own, so it is no image's data key.
+ * keys_hotplug_name: its record's file name, KEYS_BLOB_HOTPLUG's of the
+ * id in hex.  Each 0, or -1.
+ */
+#define KEYS_HOTPLUG_ID_LEN	16
+struct keys_hotplug {
+	uint8_t		id[KEYS_HOTPLUG_ID_LEN];
+	uint64_t	gen;
+};
+int	keys_hotplug_seal(const uint8_t master[KEYS_MASTER_LEN],
+	    const struct keys_hotplug *h, uint8_t tag[KEYS_MEMBER_TAG_LEN]);
+int	keys_hotplug_open(const uint8_t master[KEYS_MASTER_LEN],
+	    const uint8_t tag[KEYS_MEMBER_TAG_LEN], struct keys_hotplug *h);
+int	keys_hotplug_key(const uint8_t master[KEYS_MASTER_LEN],
+	    const uint8_t id[KEYS_HOTPLUG_ID_LEN],
+	    uint8_t key[KEYS_DATA_KEY_LEN]);
+int	keys_hotplug_name(const uint8_t master[KEYS_MASTER_LEN],
+	    const uint8_t id[KEYS_HOTPLUG_ID_LEN],
+	    char out[KEYS_BLOB_NAME_LEN + 1]);
 
 #endif /* LIBKEYS_KEYS_H */
