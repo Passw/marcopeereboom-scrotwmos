@@ -1584,13 +1584,15 @@ else
 	fail "gpu-fw: kernel-verify took a signed archive with an init"
 fi
 # A line of the index (the Makefile's index_line) moved forward and then
-# back to bytes already in it goes on top again, as the first line of a
-# name is the one taken; one already the first of its name, beside
-# another name written in turn, is left and the index not signed again.
+# back to bytes already in it goes on top of its name again, as the first
+# line of a name is the one taken; the names in order, so two names
+# written in either order make the same index, and the same lines written
+# again leave it and its signature.
 if [ ! -f "$KSEC" ]; then
 	skip_note "no kernel key at $KSEC to sign an index" 1
 else
-	mkdir "$WORK/il" && echo A > "$WORK/il/a" && echo B > "$WORK/il/b"
+	mkdir "$WORK/il" "$WORK/il2" && echo A > "$WORK/il/a" &&
+	    echo B > "$WORK/il/b"
 	printf '%s\n' 'il:' \
 	    '	$(call index_line,guest-std,6.1,$(KOUT)/a)' \
 	    '	$(call index_line,guest-std,6.2,$(KOUT)/b)' \
@@ -1598,17 +1600,25 @@ else
 	    '	$(call index_line,netvm,6.1,$(KOUT)/a)' \
 	    '	cp $(KOUT)/index.sig $(KOUT)/sig0' \
 	    '	$(call index_line,guest-std,6.1,$(KOUT)/a)' \
-	    '	$(call index_line,netvm,6.1,$(KOUT)/a)' |
-	    (cd "$ROOT" && make -s -f Makefile -f - KOUT="$WORK/il" il) > "$WORK/il.log" 2>&1
+	    '	$(call index_line,netvm,6.1,$(KOUT)/a)' \
+	    'il2:' \
+	    '	$(call index_line,netvm,6.1,$(KOUT)/a)' \
+	    '	$(call index_line,guest-std,6.2,$(KOUT)/b)' \
+	    '	$(call index_line,guest-std,6.1,$(KOUT)/a)' > "$WORK/il.mk"
+	cp "$WORK/il/a" "$WORK/il/b" "$WORK/il2/"
+	(cd "$ROOT" &&
+	    make -s -f Makefile -f "$WORK/il.mk" KOUT="$WORK/il" il &&
+	    make -s -f Makefile -f "$WORK/il.mk" KOUT="$WORK/il2" il2) \
+	    > "$WORK/il.log" 2>&1
 	_a=$(sha256sum < "$WORK/il/a" | cut -c1-64)
-	if [ "$(grep -m1 '^guest-std ' "$WORK/il/index")" = \
-	    "guest-std 6.1 $_a a" ] &&
-	    [ "$(sed -n 2p "$WORK/il/index")" = "guest-std 6.1 $_a a" ] &&
+	if [ "$(sed -n 1p "$WORK/il/index")" = "guest-std 6.1 $_a a" ] &&
+	    [ "$(sed -n 3p "$WORK/il/index")" = "netvm 6.1 $_a a" ] &&
+	    cmp -s "$WORK/il/index" "$WORK/il2/index" &&
 	    cmp -s "$WORK/il/sig0" "$WORK/il/index.sig"; then
-		pass "an index line moved back goes on top; the first stays"
+		pass "an index line moved back goes on top; either order, one index"
 	else
 		sed 's/^/    /' "$WORK/il/index" "$WORK/il.log" | head -8
-		fail "an index line moved back is not the first of its name"
+		fail "an index line not first of its name, or the order changes the index"
 	fi
 fi
 if ! sudo -n true 2> /dev/null; then

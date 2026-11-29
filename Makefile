@@ -902,11 +902,11 @@ $(KOUT)/Image-%-$(KVER).sig: $(KOUT)/Image-%-$(KVER) $(KPIN)
 
 # A line of the signed index: the name $(1), its version $(2), the file
 # $(3), newest first, every other entry kept; the index signed again only
-# when it changed, or its signature is not the kernel key's.  A line
-# already the first of its name is left where it is: two names written in
-# turn would otherwise swap places each time, and an index of the same
-# lines be signed again.  Any other line goes on top, as the first line of
-# a name is the one the launcher and swmtool kernel-verify take.
+# when it changed, or its signature is not the kernel key's.  The lines
+# are in the order of their names, the new line the first of its name, as
+# the first line of a name is the one the launcher and swmtool
+# kernel-verify take: the index is the same bytes whatever order the
+# flavors were made in, which -j changes from one build to the next.
 # The file a line goes in: the installer's is its own.  The byol tree on the
 # installer's media holds the index, so with the installer's line in it each
 # installer would remake the next.
@@ -925,9 +925,9 @@ define index_line
 	sha=$$(sha256sum $(3) | cut -d' ' -f1); i=$(KOUT)/$(KINDEX); \
 	l="$(1) $(2) $$sha $(notdir $(3))"; \
 	[ -f $$i ] || : > $$i; \
-	{ printf '%s\n' "$$l"; grep -v "^$(1) $(2) " $$i || :; } > $$i.tmp; \
-	if [ -f $$i.sig ] && \
-	    [ "$$(grep -m1 "^$(1) " $$i)" = "$$l" ] && \
+	{ printf '%s\n' "$$l"; grep -v "^$(1) $(2) " $$i || :; } | \
+	    LC_ALL=C sort -s -k1,1 > $$i.tmp; \
+	if [ -f $$i.sig ] && cmp -s $$i.tmp $$i && \
 	    signify -Vq -p $(KERNEL_PUB) -m $$i -x $$i.sig \
 	    2> /dev/null; then \
 		rm -f $$i.tmp; else \
