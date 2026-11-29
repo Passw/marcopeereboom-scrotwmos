@@ -140,7 +140,7 @@ f6_img_line(char *raw, size_t len, const struct f6_img *im, time_t now,
 }
 
 /* The list's disk columns, the graph past them (wl_panel.c, F6_GRAPH_COL). */
-#define F6_DISK_ROW	"%c %s %10s %11s %11s  %-9s  %-6s"
+#define F6_DISK_ROW	"%c %s %10s %11s %11s  %-9s  %-14.14s"
 
 void
 f6_disk_head(char *raw, size_t len)
@@ -176,19 +176,23 @@ f6_add_open(struct f6_add *a)
 void
 f6_add_status(struct f6_add *a, const struct helper_disk_add_state *st)
 {
-	if (st->state == HELPER_ADD_RUNNING)
+	if (st->state == HELPER_ADD_RUNNING) {
 		a->old = false;
+		a->said[0] = '\0';	/* a new add says itself */
+	}
 	if (!a->old)
 		a->st = *st;
 }
 
 /* An add asked: running until its answer; the monitor's end is old. */
 void
-f6_add_sent(struct f6_add *a, const char *name)
+f6_add_sent(struct f6_add *a, const char *name, uint32_t kind)
 {
 	memset(&a->st, 0, sizeof(a->st));
 	a->st.state = HELPER_ADD_RUNNING;
+	a->st.kind = kind;
 	(void)strlcpy(a->st.name, name, sizeof(a->st.name));
+	a->said[0] = '\0';
 	a->old = true;
 }
 
@@ -210,28 +214,45 @@ f6_add_answer(struct f6_add *a, int rc, const char *err)
 }
 
 void
+f6_said(struct f6_add *a, const char *words)
+{
+	(void)strlcpy(a->said, words, sizeof(a->said));
+}
+
+bool
+f6_add_shown(const struct f6_add *a)
+{
+	return (a->st.state != HELPER_ADD_NONE || a->said[0] != '\0');
+}
+
+void
 f6_add_line(char *raw, size_t len, const struct f6_add *a)
 {
-	char	words[HELPER_DEV_NAME + HELPER_ADD_WHY + 48], g[32];
+	char		 words[HELPER_DEV_NAME + HELPER_ADD_WHY + 48], g[32];
+	const char	*n = a->st.name;
+	bool		 hot = a->st.kind == HELPER_ADD_HOT;
 
 	words[0] = '\0';
-	if (a->st.state == HELPER_ADD_RUNNING)
-		(void)snprintf(words, sizeof(words), "Adding %s...",
-		    a->st.name);
+	if (a->said[0] != '\0')
+		(void)strlcpy(words, a->said, sizeof(words));
+	else if (a->st.state == HELPER_ADD_RUNNING)
+		(void)snprintf(words, sizeof(words), "%s %s...",
+		    hot ? "Preparing" : "Adding", n);
+	else if (a->st.state == HELPER_ADD_DONE && hot)
+		(void)snprintf(words, sizeof(words), "%s is ready to plug in "
+		    "and out.", n);
 	/* Its space not come: the monitor's words say when. */
 	else if (a->st.state == HELPER_ADD_DONE && a->st.why[0] != '\0')
-		(void)snprintf(words, sizeof(words), "%s added; %s.",
-		    a->st.name, a->st.why);
+		(void)snprintf(words, sizeof(words), "%s added; %s.", n,
+		    a->st.why);
 	else if (a->st.state == HELPER_ADD_DONE)
 		(void)snprintf(words, sizeof(words), "%s added: this machine "
-		    "has %s more.", a->st.name, panel_gib(g, sizeof(g),
+		    "has %s more.", n, panel_gib(g, sizeof(g),
 		    (long long)(a->st.sectors / 2048)));
-	else if (a->st.state == HELPER_ADD_REFUSED && a->st.why[0] != '\0')
-		(void)snprintf(words, sizeof(words), "%s not added: %s.",
-		    a->st.name, a->st.why);
 	else if (a->st.state == HELPER_ADD_REFUSED)
-		(void)snprintf(words, sizeof(words), "%s not added.",
-		    a->st.name);
+		(void)snprintf(words, sizeof(words), "%s not %s%s%s.", n,
+		    hot ? "prepared" : "added", a->st.why[0] != '\0' ? ": " :
+		    "", a->st.why);
 	(void)panel_status(raw, len, words, NULL);
 }
 
@@ -251,16 +272,29 @@ f6_use(const struct helper_disk_dev *d, const struct f6_add *a,
     const char *name)
 {
 	if (a->st.state == HELPER_ADD_RUNNING && strcmp(a->st.name, name) == 0)
-		return ("adding");
+		return (a->st.kind == HELPER_ADD_HOT ? "preparing" : "adding");
 	if (d == NULL)
 		return ("");
+	switch (d->hot) {
+	case HELPER_HOT_GIVEN:
+		return (d->who);
+	case HELPER_HOT_SAFE:
+		return ("safe to remove");
+	case HELPER_HOT_YOURS:
+		return ("yours");
+	case HELPER_HOT_BACKUPS:
+		return ("backups");
+	default:
+		break;
+	}
 	switch (d->use) {
 	case HELPER_DEV_SYSTEM:
 		return ("system");
 	case HELPER_DEV_NEW:
 		return ("new");
 	case HELPER_DEV_NOT:
-		return ("no");
+		/* Not for more space, but to plug in and out: new. */
+		return (d->hot == HELPER_HOT_OTHER ? "new" : "no");
 	default:
 		return ("");
 	}
@@ -279,62 +313,114 @@ f6_not(struct f6_ask *q, const char *name, const char *why)
 	    "");
 }
 
+/* q asks as ask of disk name, of size mib and model, diskseq seq. */
+static void
+f6_ask_as(struct f6_ask *q, int ask, const char *name, uint64_t seq,
+    long long mib, const char *model)
+{
+	f6_ask_end(q);
+	q->ask = ask;
+	(void)strlcpy(q->disk, name, sizeof(q->disk));
+	(void)strlcpy(q->model, model, sizeof(q->model));
+	q->seq = seq;
+	q->mib = mib;
+}
+
 void
 f6_ask_add(struct f6_ask *q, const struct helper_disk_dev *d,
     const struct f6_add *a, const char *name, long long mib,
-    const char *model)
+    const char *model, bool removable)
 {
 	char	w[HELPER_DEV_NAME + 32];
+	bool	space, hot;
 
+	space = d != NULL && d->use == HELPER_DEV_NEW;
+	hot = d != NULL && d->hot == HELPER_HOT_OTHER;
 	if (a->st.state == HELPER_ADD_RUNNING) {
-		(void)snprintf(w, sizeof(w), "wait until %s is added",
-		    a->st.name);
+		(void)snprintf(w, sizeof(w), "wait until %s is %s",
+		    a->st.name, a->st.kind == HELPER_ADD_HOT ? "prepared" :
+		    "added");
 		f6_not(q, name, w);
 	} else if (d != NULL && d->use == HELPER_DEV_SYSTEM)
 		f6_not(q, name, "it is already part of this machine");
+	else if (space || hot) {
+		f6_ask_as(q, space && hot ? F6_ASK_HOW : space ? F6_ASK_ADD :
+		    F6_ASK_HOT, name, d->seq, mib, model);
+		q->removable = removable;
+	} else if (d != NULL && d->hot == HELPER_HOT_YOURS)
+		f6_not(q, name, "it is ready to plug in and out already");
 	else if (d != NULL && d->use == HELPER_DEV_NOT && d->why[0] != '\0')
 		f6_not(q, name, d->why);
-	else if (d == NULL || d->use != HELPER_DEV_NEW)
+	else
 		f6_not(q, name, "its use is not known yet");
-	else {
-		f6_ask_end(q);
-		q->ask = F6_ASK_ADD;
-		(void)strlcpy(q->disk, name, sizeof(q->disk));
-		(void)strlcpy(q->model, model, sizeof(q->model));
-		q->seq = d->seq;
-		q->mib = mib;
+}
+
+void
+f6_ask_give(struct f6_ask *q, const struct helper_disk_dev *d,
+    const struct helper_disk_status *ds, const char *name)
+{
+	const struct helper_disk_session	*s;
+	uint32_t				 i;
+	int					 k = 0;
+
+	if (d == NULL || (d->hot != HELPER_HOT_OTHER &&
+	    d->hot != HELPER_HOT_YOURS && d->hot != HELPER_HOT_SAFE)) {
+		f6_not(q, name, d != NULL && d->hot == HELPER_HOT_GIVEN ?
+		    "a session has it: eject it first" :
+		    "it cannot be plugged in and out");
+		(void)snprintf(q->pop[F6_POP_ASK], sizeof(q->pop[F6_POP_ASK]),
+		    "%s cannot be given.", name);
+		return;
 	}
+	f6_ask_as(q, F6_ASK_GIVE, name, d->seq, 0, "");
+	/* The VMs to pick, then the containers that cannot have it. */
+	for (i = 0; i < ds->n && i < HELPER_DISK_SESSIONS &&
+	    k < F6_GIVE_MAX; i++) {
+		s = &ds->s[i];
+		if (s->stopped || s->kind != HELPER_DISK_VM)
+			continue;
+		(void)strlcpy(q->who[k], s->name, sizeof(q->who[k]));
+		(void)snprintf(q->pop[F6_POP_LIST + k],
+		    sizeof(q->pop[F6_POP_LIST + k]), "%d %-12s VM", k + 1,
+		    s->name);
+		k++;
+	}
+	q->nwho = k;
+	for (i = 0; i < ds->n && i < HELPER_DISK_SESSIONS &&
+	    k < F6_GIVE_MAX; i++) {
+		s = &ds->s[i];
+		if (s->stopped || s->kind != HELPER_DISK_CONTAINER)
+			continue;
+		(void)snprintf(q->pop[F6_POP_LIST + k],
+		    sizeof(q->pop[F6_POP_LIST + k]), "  %-12s container: "
+		    "not possible", s->name);
+		k++;
+	}
+	if (q->nwho == 0) {
+		f6_not(q, name, "no VM session runs to take it");
+		(void)snprintf(q->pop[F6_POP_ASK], sizeof(q->pop[F6_POP_ASK]),
+		    "%s cannot be given.", name);
+		return;
+	}
+	for (; k < F6_GIVE_MAX; k++)
+		q->pop[F6_POP_LIST + k][0] = '\0';
 }
 
 void
 f6_ask_end(struct f6_ask *q)
 {
 	q->ask = 0;
+	q->nwho = 0;
+	q->give[0] = '\0';
 	ans_pass_clear(&q->pw);
 }
 
-/*
- * The erase and add: the question, the disk's size and model, what its
- * failing costs, that it stays, whose password; the caution, the
- * password starred, Enter's: the field takes the letters.  The why box:
- * the disk, then why, Esc's.
- */
-bool
-f6_popup(struct f6_ask *q, struct panel_popup *p)
+/* The size and model lines of q's disk into p, from body line n: n after. */
+static int
+f6_pop_disk(struct f6_ask *q, struct panel_popup *p, int n)
 {
 	char	g[32];
-	int	n = 0;
 
-	if (q->ask == 0)
-		return (false);
-	memset(p, 0, sizeof(*p));
-	p->ask = q->pop[F6_POP_ASK];
-	if (q->ask == F6_ASK_NOT) {
-		p->body[0] = q->pop[F6_POP_BODY];
-		return (true);
-	}
-	(void)snprintf(q->pop[F6_POP_ASK], sizeof(q->pop[F6_POP_ASK]),
-	    "Erase %s and add its space to this machine?", q->disk);
 	(void)snprintf(q->pop[F6_POP_BODY], sizeof(q->pop[F6_POP_BODY]),
 	    "Size: %s", panel_gib(g, sizeof(g), q->mib));
 	p->body[n++] = q->pop[F6_POP_BODY];
@@ -343,12 +429,13 @@ f6_popup(struct f6_ask *q, struct panel_popup *p)
 		    sizeof(q->pop[F6_POP_MODEL]), "Model: %s", q->model);
 		p->body[n++] = q->pop[F6_POP_MODEL];
 	}
-	(void)snprintf(q->pop[F6_POP_BREAKS], sizeof(q->pop[F6_POP_BREAKS]),
-	    "If %s ever breaks, all on this machine is lost; backups bring "
-	    "it back.", q->disk);
-	p->body[n++] = q->pop[F6_POP_BREAKS];
-	p->body[n++] = "It can never be taken out again.";
-	p->body[n] = "Type your password to erase it.";
+	return (n);
+}
+
+/* The erase's password field, caution and Enter, label its action. */
+static void
+f6_pop_erase(struct f6_ask *q, struct panel_popup *p, const char *label)
+{
 	(void)snprintf(q->pop[F6_POP_CAUTION], sizeof(q->pop[F6_POP_CAUTION]),
 	    "all on %s is erased.", q->disk);
 	ans_pass_line(&q->pw, q->pop[F6_POP_FIELD],
@@ -356,20 +443,122 @@ f6_popup(struct f6_ask *q, struct panel_popup *p)
 	p->caution = q->pop[F6_POP_CAUTION];
 	p->field = q->pop[F6_POP_FIELD];
 	p->key = "Enter";
-	p->label = "erase and add";
+	p->label = label;
+}
+
+static const char *const	f6_give_key[F6_GIVE_MAX] = {
+	"1", "2", "3", "4"
+};
+
+/*
+ * The erase and add: the question, the disk's size and model, what its
+ * failing costs, that it stays, whose password; the caution, the
+ * password starred, Enter's: the field takes the letters.  The hot-plug
+ * erase the same, what it is for.  The how: the two picks, Enter the
+ * one the disk is for.  The give: the sessions, a VM's number its pick.
+ * The why box: the disk, then why, Esc's.
+ */
+bool
+f6_popup(struct f6_ask *q, struct panel_popup *p)
+{
+	int	n = 0, k;
+
+	if (q->ask == 0)
+		return (false);
+	memset(p, 0, sizeof(*p));
+	p->ask = q->pop[F6_POP_ASK];
+	switch (q->ask) {
+	case F6_ASK_NOT:
+		p->body[0] = q->pop[F6_POP_BODY];
+		return (true);
+	case F6_ASK_HOW:
+		(void)snprintf(q->pop[F6_POP_ASK], sizeof(q->pop[F6_POP_ASK]),
+		    "Add %s how?", q->disk);
+		(void)snprintf(q->pop[F6_POP_BREAKS],
+		    sizeof(q->pop[F6_POP_BREAKS]), "More space: %s joins this "
+		    "machine for good.", q->disk);
+		(void)snprintf(q->pop[F6_POP_CAUTION],
+		    sizeof(q->pop[F6_POP_CAUTION]), "Plug in and out: %s goes "
+		    "to one session at a time.", q->disk);
+		n = f6_pop_disk(q, p, n);
+		p->body[n++] = q->pop[F6_POP_BREAKS];
+		p->body[n] = q->pop[F6_POP_CAUTION];
+		p->key = "Enter";
+		p->label = q->removable ? "plug in and out" : "more space";
+		p->pick[0].key = "s";
+		p->pick[0].label = "more space";
+		p->pick[1].key = "p";
+		p->pick[1].label = "plug in and out";
+		return (true);
+	case F6_ASK_GIVE:
+		(void)snprintf(q->pop[F6_POP_ASK], sizeof(q->pop[F6_POP_ASK]),
+		    "Give %s to which session?", q->disk);
+		for (k = 0; k < F6_GIVE_MAX && q->pop[F6_POP_LIST + k][0] !=
+		    '\0'; k++)
+			p->body[k] = q->pop[F6_POP_LIST + k];
+		for (k = 0; k < q->nwho; k++) {
+			p->pick[k].key = f6_give_key[k];
+			p->pick[k].label = q->who[k];
+		}
+		return (true);
+	case F6_ASK_HOT:
+		(void)snprintf(q->pop[F6_POP_ASK], sizeof(q->pop[F6_POP_ASK]),
+		    "Erase %s to plug it in and out?", q->disk);
+		n = f6_pop_disk(q, p, n);
+		p->body[n++] = "Only this machine opens it; it is never backed "
+		    "up.";
+		p->body[n] = "Type your password to erase it.";
+		f6_pop_erase(q, p, "erase");
+		return (true);
+	default:
+		break;
+	}
+	(void)snprintf(q->pop[F6_POP_ASK], sizeof(q->pop[F6_POP_ASK]),
+	    "Erase %s and add its space to this machine?", q->disk);
+	n = f6_pop_disk(q, p, n);
+	(void)snprintf(q->pop[F6_POP_BREAKS], sizeof(q->pop[F6_POP_BREAKS]),
+	    "If %s ever breaks, all on this machine is lost; backups bring "
+	    "it back.", q->disk);
+	p->body[n++] = q->pop[F6_POP_BREAKS];
+	p->body[n++] = "It can never be taken out again.";
+	p->body[n] = "Type your password to erase it.";
+	f6_pop_erase(q, p, "erase and add");
 	return (true);
 }
 
 /*
- * The popup's answer: on the why box any closes it; on the erase and add
- * the password's keys (ans_pass_answer), Enter with one typed F6_ADD,
- * with none closed.
+ * The popup's answer: on the why box any closes it; on the how its
+ * picks, or Enter the one the disk is for, ask that erase; on the give a
+ * VM's number F6_GIVE, any other key closes it; on an erase the
+ * password's keys (ans_pass_answer), Enter with one typed F6_ADD, with
+ * none closed.
  */
 enum f6_do
 f6_pop_answered(struct f6_ask *q, enum panel_answer a, const char *utf8,
     size_t len)
 {
+	int	k;
+
 	if (q->ask == F6_ASK_NOT || a == PANEL_CANCEL) {
+		f6_ask_end(q);
+		return (F6_DRAW);
+	}
+	if (q->ask == F6_ASK_HOW) {
+		if (a == PANEL_YES || (a == PANEL_PICK && len == 1 &&
+		    (utf8[0] == 's' || utf8[0] == 'p'))) {
+			q->ask = (a == PANEL_YES ? q->removable :
+			    utf8[0] == 'p') ? F6_ASK_HOT : F6_ASK_ADD;
+			return (F6_DRAW);
+		}
+		return (F6_NONE);
+	}
+	if (q->ask == F6_ASK_GIVE) {
+		for (k = 0; a == PANEL_PICK && k < q->nwho; k++)
+			if (len == 1 && utf8[0] == f6_give_key[k][0]) {
+				(void)strlcpy(q->give, q->who[k],
+				    sizeof(q->give));
+				return (F6_GIVE);
+			}
 		f6_ask_end(q);
 		return (F6_DRAW);
 	}
@@ -561,13 +750,17 @@ f6_nav_shown(const struct f6_nav *v, int disks, const struct f6_at *a,
 static const struct panel_key	f6_list_key[] = {
 	{ "Enter", "open", "open selected disk: its partitions, read/s and "
 	    "write/s", PANEL_S_ROWS },
-	{ "a", "add", "erase selected new disk and add its space to this "
-	    "machine", F6_S_ADD },
+	{ "a", "add", "erase selected new disk: more space for this machine, "
+	    "or a disk to plug in and out", F6_S_ADD },
 	{ "a", "why", "say why selected disk cannot be added", F6_S_WHY },
+	{ "g", "give", "give selected disk to a VM session, to plug in and "
+	    "out", F6_S_GIVE },
+	{ "e", "eject", "take selected disk back from its session: then it "
+	    "is safe to remove", F6_S_EJECT },
 };
 
-const struct panel_keys	f6_keys_list = { f6_list_key, 3, NULL, 0,
+const struct panel_keys	f6_keys_list = { f6_list_key, 5, NULL, 0,
 			    PANEL_S_ROWS | PANEL_S_SCROLLS | F6_S_ADD |
-			    F6_S_WHY };
+			    F6_S_WHY | F6_S_GIVE | F6_S_EJECT };
 const struct panel_keys	f6_keys_open = { NULL, 0, NULL, 0,
 			    PANEL_S_BACK };

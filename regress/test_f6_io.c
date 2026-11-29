@@ -234,20 +234,20 @@ test_use(void)
 	ok = strcmp(USE("nvme0n1"), "system") == 0 &&
 	    strcmp(USE("sdb"), "new") == 0 && strcmp(USE("sdc"), "no") == 0 &&
 	    strcmp(USE("sdz"), "") == 0;
-	f6_add_sent(&a, "sdb");
+	f6_add_sent(&a, "sdb", HELPER_ADD_SPACE);
 	ok = ok && strcmp(USE("sdb"), "adding") == 0;
 	f6_disk_head(raw, sizeof(raw));
 	tally_detail("%s", raw);
 	/*
-	 * 66 columns of words: wl_panel.c's F6_GRAPH_COL 71, col 3, 66, 2;
+	 * 74 columns of words: wl_panel.c's F6_GRAPH_COL 79, col 3, 74, 2;
 	 * the header's "last minute" over the graph.
 	 */
-	ok = ok && strstr(raw, "removable  use     last minute") != NULL &&
-	    strstr(raw, "last minute") - raw == 68;
+	ok = ok && strstr(raw, "removable  use             last minute") !=
+	    NULL && strstr(raw, "last minute") - raw == 76;
 	f6_disk_line(raw, sizeof(raw), "sdb", 953869, 0, 0, false, "adding");
 	tally_detail("%s", raw);
-	ok = ok && cols(raw) == 66 && strcmp(raw + strlen(raw) - 8,
-	    "  adding") == 0;
+	ok = ok && cols(raw) == 74 && strcmp(raw + strlen(raw) - 16,
+	    "  adding        ") == 0;
 	tally_check(ok, "use: system, new, no for one that may not be, blank "
 	    "for one not listed, adding while its add runs; the graph past "
 	    "it");
@@ -297,7 +297,7 @@ test_add(void)
 	    "its end with the space it added, or when its space comes");
 
 	/* Asked again: the monitor's old end is not this add's. */
-	f6_add_sent(&a, "sdd");
+	f6_add_sent(&a, "sdd", HELPER_ADD_SPACE);
 	f6_add_status(&a, &st);
 	f6_add_line(raw, sizeof(raw), &a);
 	ok = strcmp(raw, "  Adding sdd...") == 0;
@@ -306,7 +306,7 @@ test_add(void)
 	f6_add_line(raw, sizeof(raw), &a);
 	ok = ok && strcmp(raw, "  sdd not added: the password is wrong.") ==
 	    0;
-	f6_add_sent(&a, "sdd");
+	f6_add_sent(&a, "sdd", HELPER_ADD_SPACE);
 	f6_add_answer(&a, 0, NULL);
 	st.state = HELPER_ADD_REFUSED;
 	(void)snprintf(st.name, sizeof(st.name), "sdd");
@@ -323,7 +323,7 @@ test_add(void)
 
 /* a on name, of the fake DISK_STATUS, 931.5 GiB, a WD's model. */
 #define ASK(name)	f6_ask_add(&q, f6_dev_of(&ds, (name)), &a, (name), \
-			    953869, "WDC WD10EZEX")
+			    953869, "WDC WD10EZEX", false)
 
 static void
 test_ask(void)
@@ -349,7 +349,7 @@ test_ask(void)
 	    strcmp(p.label, "erase and add") == 0 && p.field != NULL;
 	ok = ok && f6_pop_answered(&q, PANEL_YES, NULL, 0) == F6_DRAW &&
 	    q.ask == 0;
-	f6_ask_add(&q, f6_dev_of(&ds, "sdb"), &a, "sdb", 953869, "");
+	f6_ask_add(&q, f6_dev_of(&ds, "sdb"), &a, "sdb", 953869, "", false);
 	ok = ok && f6_popup(&q, &p) && strcmp(p.body[1], "If sdb ever "
 	    "breaks, all on this machine is lost; backups bring it back.") ==
 	    0;
@@ -378,16 +378,131 @@ test_ask(void)
 	ok = ok && f6_popup(&q, &p) && strcmp(p.ask, "nvme0n1 cannot be "
 	    "added.") == 0 && strcmp(p.body[0], "It is already part of this "
 	    "machine.") == 0;
-	f6_ask_add(&q, NULL, &a, "sdz", 1024, "");
+	f6_ask_add(&q, NULL, &a, "sdz", 1024, "", false);
 	ok = ok && f6_popup(&q, &p) && strcmp(p.body[0], "Its use is not "
 	    "known yet.") == 0;
-	f6_add_sent(&a, "sdb");
+	f6_add_sent(&a, "sdb", HELPER_ADD_SPACE);
 	ASK("sdb");
 	ok = ok && q.ask == F6_ASK_NOT && strcmp(q.pop[F6_POP_BODY],
 	    "Wait until sdb is added.") == 0;
 	tally_check(ok, "a on a disk that may not be added: the disk, then "
 	    "its why, Esc's alone; the system's own; not yet known; an add "
 	    "running: wait");
+}
+
+/*
+ * Hot-plug: the use words of a disk this world's,
+ * one a session has, one safe to remove, and one only to plug in and out
+ * (new); a on a disk for either asks how, Enter the one a removable disk
+ * is for, p the hot-plug erase; g the VM sessions, a container not
+ * possible, a VM's number the give; the list's line for each.
+ */
+static void
+test_hot(void)
+{
+	struct helper_disk_add_state	 st;
+	struct panel_popup		 p;
+	struct f6_ask			 q;
+	struct f6_add			 a;
+	struct helper_disk_dev		*d;
+	char				 raw[RAW];
+	bool				 ok;
+
+	memset(&ds, 0, sizeof(ds));
+	ds_dev("nvme0n1", HELPER_DEV_SYSTEM, "", 1);
+	ds_dev("sdb", HELPER_DEV_NEW, "", 7);
+	ds_dev("sdc", HELPER_DEV_NOT, "a USB disk: a pulled cable would stop "
+	    "this machine", 9);
+	ds_dev("sdd", HELPER_DEV_NOT, "in use", 11);
+	ds_dev("sde", HELPER_DEV_NOT, "a USB disk", 12);
+	ds_dev("sdf", HELPER_DEV_NOT, "a USB disk", 13);
+	ds.devs[1].hot = ds.devs[2].hot = HELPER_HOT_OTHER;
+	ds.devs[3].hot = HELPER_HOT_GIVEN;
+	(void)snprintf(ds.devs[3].who, sizeof(ds.devs[3].who), "work");
+	ds.devs[4].hot = HELPER_HOT_YOURS;
+	ds.devs[5].hot = HELPER_HOT_SAFE;
+	ds.n = 2;
+	(void)snprintf(ds.s[0].name, sizeof(ds.s[0].name), "mail");
+	ds.s[0].kind = HELPER_DISK_CONTAINER;
+	(void)snprintf(ds.s[1].name, sizeof(ds.s[1].name), "work");
+	ds.s[1].kind = HELPER_DISK_VM;
+	f6_add_open(&a);
+	ok = strcmp(USE("sdc"), "new") == 0 && strcmp(USE("sdd"), "work") ==
+	    0 && strcmp(USE("sde"), "yours") == 0 &&
+	    strcmp(USE("sdf"), "safe to remove") == 0;
+	ds.devs[0].hot = HELPER_HOT_BACKUPS;
+	ok = ok && strcmp(USE("nvme0n1"), "backups") == 0;
+	ds.devs[0].hot = HELPER_HOT_NO;
+	tally_check(ok, "hot: a disk only to plug in and out new, one a "
+	    "session has its name, this world's yours, one ejected safe, a "
+	    "place's backups");
+
+	memset(&q, 0, sizeof(q));
+	d = &ds.devs[1];
+	f6_ask_add(&q, d, &a, "sdb", 953869, "WDC WD10EZEX", false);
+	ok = q.ask == F6_ASK_HOW && f6_popup(&q, &p) &&
+	    strcmp(p.ask, "Add sdb how?") == 0 &&
+	    strcmp(p.label, "more space") == 0 &&
+	    strcmp(p.pick[0].key, "s") == 0 && strcmp(p.pick[1].key, "p") == 0;
+	ok = ok && f6_pop_answered(&q, PANEL_YES, NULL, 0) == F6_DRAW &&
+	    q.ask == F6_ASK_ADD;
+	f6_ask_add(&q, d, &a, "sdb", 953869, "", true);
+	ok = ok && f6_popup(&q, &p) && strcmp(p.label, "plug in and out") ==
+	    0 && f6_pop_answered(&q, PANEL_PICK, "s", 1) == F6_DRAW &&
+	    q.ask == F6_ASK_ADD;
+	f6_ask_add(&q, f6_dev_of(&ds, "sdc"), &a, "sdc", 29491, "", true);
+	ok = ok && q.ask == F6_ASK_HOT && f6_popup(&q, &p) &&
+	    strcmp(p.ask, "Erase sdc to plug it in and out?") == 0 &&
+	    strcmp(p.body[1], "Only this machine opens it; it is never backed "
+	    "up.") == 0 && strcmp(p.caution, "all on sdc is erased.") == 0 &&
+	    strcmp(p.label, "erase") == 0 &&
+	    f6_pop_answered(&q, PANEL_TYPED, "k", 1) == F6_DRAW &&
+	    f6_pop_answered(&q, PANEL_YES, NULL, 0) == F6_ADD;
+	f6_ask_end(&q);
+	f6_ask_add(&q, f6_dev_of(&ds, "sde"), &a, "sde", 29491, "", true);
+	ok = ok && q.ask == F6_ASK_NOT;
+	tally_check(ok, "hot: a on a disk for either asks how, Enter the one "
+	    "it is for, s more space; on one only to plug in and out its "
+	    "erase; on one ready, why not");
+
+	f6_ask_give(&q, f6_dev_of(&ds, "sde"), &ds, "sde");
+	ok = q.ask == F6_ASK_GIVE && q.nwho == 1 && f6_popup(&q, &p) &&
+	    strcmp(p.ask, "Give sde to which session?") == 0 &&
+	    strncmp(p.body[0], "1 work", 6) == 0 &&
+	    strstr(p.body[1], "mail") != NULL &&
+	    strstr(p.body[1], "container: not possible") != NULL &&
+	    p.body[2] == NULL && strcmp(p.pick[0].key, "1") == 0 &&
+	    p.pick[1].key == NULL && p.key == NULL &&
+	    f6_pop_answered(&q, PANEL_PICK, "1", 1) == F6_GIVE &&
+	    strcmp(q.give, "work") == 0;
+	f6_ask_give(&q, f6_dev_of(&ds, "sdd"), &ds, "sdd");
+	ok = ok && q.ask == F6_ASK_NOT && strcmp(q.pop[F6_POP_ASK],
+	    "sdd cannot be given.") == 0;
+	ds.s[1].kind = HELPER_DISK_CONTAINER;
+	f6_ask_give(&q, f6_dev_of(&ds, "sde"), &ds, "sde");
+	ok = ok && q.ask == F6_ASK_NOT && strcmp(q.pop[F6_POP_BODY],
+	    "No VM session runs to take it.") == 0;
+	tally_check(ok, "hot: g lists the VM sessions, a container not "
+	    "possible, a VM's number gives; one a session has, or no VM: "
+	    "why not");
+
+	memset(&st, 0, sizeof(st));
+	st.state = HELPER_ADD_RUNNING;
+	st.kind = HELPER_ADD_HOT;
+	(void)snprintf(st.name, sizeof(st.name), "sdc");
+	f6_add_status(&a, &st);
+	f6_add_line(raw, sizeof(raw), &a);
+	ok = strcmp(raw, "  Preparing sdc...") == 0 &&
+	    strcmp(USE("sdc"), "preparing") == 0;
+	st.state = HELPER_ADD_DONE;
+	f6_add_status(&a, &st);
+	f6_add_line(raw, sizeof(raw), &a);
+	ok = ok && strcmp(raw, "  sdc is ready to plug in and out.") == 0;
+	f6_said(&a, "sdc given to work.");
+	f6_add_line(raw, sizeof(raw), &a);
+	ok = ok && strcmp(raw, "  sdc given to work.") == 0;
+	tally_check(ok, "hot: the list's line: preparing, ready, then a "
+	    "give's words");
 }
 
 int
@@ -400,7 +515,7 @@ main(void)
 	int		 kib[2];
 	bool		 ok;
 
-	tally_plan(17);
+	tally_plan(21);
 	if (mkdtemp(dir) == NULL) {
 		perror("mkdtemp");
 		return (1);
@@ -505,6 +620,7 @@ main(void)
 	test_use();
 	test_add();
 	test_ask();
+	test_hot();
 	(void)unlink(path);
 	(void)rmdir(dir);
 	return (tally_done());

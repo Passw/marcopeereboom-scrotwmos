@@ -2978,7 +2978,7 @@ f6_list(bool answers, const struct f6_add *a, int at)
 	char		raw[RAW];
 	int		l = 0;
 
-	if (a->st.state != HELPER_ADD_NONE) {
+	if (f6_add_shown(a)) {
 		f6_add_line(raw, sizeof(raw), a);
 		body(l, raw);
 		l += 2;
@@ -3061,7 +3061,7 @@ render6(void)
 	show("list, a new disk selected");
 
 	f6_ask_add(&q, f6_dev_of(&f6ds, "sdb"), &a, "sdb", 953869,
-	    "WDC WD10EZEX-08W");
+	    "WDC WD10EZEX-08W", false);
 	(void)f6_pop_answered(&q, PANEL_TYPED, "x", 1);
 	(void)f6_pop_answered(&q, PANEL_TYPED, "y", 1);
 	(void)f6_popup(&q, &p);
@@ -3076,13 +3076,13 @@ render6(void)
 	show("list, a disk that may not be added selected");
 
 	f6_ask_add(&q, f6_dev_of(&f6ds, "sda"), &a, "sda", 29510,
-	    "Extreme");
+	    "Extreme", true);
 	(void)f6_popup(&q, &p);
 	f5_popup(&p);
 	show("a on sda, a USB disk");
 	f6_ask_end(&q);
 
-	f6_add_sent(&a, "sdb");
+	f6_add_sent(&a, "sdb", HELPER_ADD_SPACE);
 	frame6();
 	f6_list(true, &a, 1);
 	put(ROWS - 1, 2, keys(&f6_keys_list, PANEL_S_ROWS, WIDTH, &first));
@@ -3108,7 +3108,7 @@ render6(void)
 	put(ROWS - 1, 2, keys(&f6_keys_list, PANEL_S_ROWS, WIDTH, &first));
 	show("sdb added, XFS not grown");
 
-	f6_add_sent(&a, "sdb");
+	f6_add_sent(&a, "sdb", HELPER_ADD_SPACE);
 	f6_add_answer(&a, -1, "the password is wrong");
 	f6ds.devs[1].use = HELPER_DEV_NEW;
 	frame6();
@@ -3116,6 +3116,62 @@ render6(void)
 	put(ROWS - 1, 2, keys(&f6_keys_list, PANEL_S_ROWS | F6_S_ADD, WIDTH,
 	    &first));
 	show("sdb not added, the monitor refused it");
+
+	/* Hot-plug. */
+	f6_add_open(&a);
+	f6ds.devs[1].hot = f6ds.devs[2].hot = HELPER_HOT_OTHER;
+	f6ds.n = 2;
+	(void)snprintf(f6ds.s[0].name, sizeof(f6ds.s[0].name), "work");
+	f6ds.s[0].kind = HELPER_DISK_VM;
+	(void)snprintf(f6ds.s[1].name, sizeof(f6ds.s[1].name), "mail");
+	f6ds.s[1].kind = HELPER_DISK_CONTAINER;
+	frame6();
+	f6_list(true, &a, 1);
+	f6_ask_add(&q, f6_dev_of(&f6ds, "sdb"), &a, "sdb", 953869,
+	    "WDC WD10EZEX-08W", false);
+	(void)f6_popup(&q, &p);
+	f5_popup(&p);
+	show("a on sdb, for either: how");
+	f6_ask_end(&q);
+
+	frame6();
+	f6_list(true, &a, 2);
+	f6_ask_add(&q, f6_dev_of(&f6ds, "sda"), &a, "sda", 29510,
+	    "Extreme", true);
+	(void)f6_popup(&q, &p);
+	f5_popup(&p);
+	show("a on sda, a USB disk: its hot-plug erase");
+	f6_ask_end(&q);
+
+	f6ds.devs[2].hot = HELPER_HOT_YOURS;
+	frame6();
+	f6_list(true, &a, 2);
+	put(ROWS - 1, 2, keys(&f6_keys_list, PANEL_S_ROWS | F6_S_GIVE, WIDTH,
+	    &first));
+	show("sda yours, selected");
+
+	f6_ask_give(&q, f6_dev_of(&f6ds, "sda"), &f6ds, "sda");
+	(void)f6_popup(&q, &p);
+	f5_popup(&p);
+	show("g on sda: to which session");
+	f6_ask_end(&q);
+
+	f6ds.devs[2].hot = HELPER_HOT_GIVEN;
+	(void)snprintf(f6ds.devs[2].who, sizeof(f6ds.devs[2].who), "work");
+	f6_said(&a, "sda given to work.");
+	frame6();
+	f6_list(true, &a, 2);
+	put(ROWS - 1, 2, keys(&f6_keys_list, PANEL_S_ROWS | F6_S_EJECT, WIDTH,
+	    &first));
+	show("sda given to work");
+
+	f6ds.devs[2].hot = HELPER_HOT_SAFE;
+	f6_said(&a, "sda is safe to remove.");
+	frame6();
+	f6_list(true, &a, 2);
+	put(ROWS - 1, 2, keys(&f6_keys_list, PANEL_S_ROWS | F6_S_GIVE, WIDTH,
+	    &first));
+	show("sda ejected");
 
 	f6_add_open(&a);
 	f6ds.ndevs = 0;		/* no answer: no use */

@@ -774,7 +774,7 @@ f2_detail_line(char *raw, size_t len, int idx)
 #define F6_PARTS	8
 #define F6_IMAGES	10
 #define F6_DLINES	(6 + F6_PARTS + 1)
-#define F6_GRAPH_COL	71	/* the list's graph: col 3, 66 of words, 2 */
+#define F6_GRAPH_COL	79	/* the list's graph: col 3, 74 of words, 2 */
 /* An opened disk's two: col 3, a status line with an 11-cell rate, 2. */
 #define F6_DGRAPH_COL	(3 + PANEL_STATUS_COL + 11 + 2)
 #define F6_RATE_MIN	1024	/* KiB/s: a graph's least full height */
@@ -1219,7 +1219,7 @@ f6_at_now(struct f6_at *a)
 	h.images_ok = f6i_ok;
 	h.images = f6i_n;
 	h.images_more = f6i_more;
-	h.add = f6a.st.state != HELPER_ADD_NONE;
+	h.add = f6_add_shown(&f6a);
 	f6_layout(a, &h);
 }
 
@@ -1364,23 +1364,34 @@ f6_detail_line(char *raw, size_t len, int idx)
 
 /*
  * F6's own keys and *state (wl_fscreen.h): on the list, Enter on a disk,
- * a on a new one while no add runs, and PgUp/PgDn while its lines are
+ * a on a new one while no add runs, g on one to plug in and out, e on
+ * one a session has, and PgUp/PgDn while its lines are
  * more than the body; a disk opened, Esc back alone.
  */
 static const struct panel_keys *
 f6_keys_now(int *state)
 {
+	const struct helper_disk_dev	*d;
+
 	if (f6_open[0] != '\0') {
 		*state = PANEL_S_BACK;
 		return (&f6_keys_open);
 	}
 	*state = (f6_n > 0 ? PANEL_S_ROWS : 0) |
 	    (f6_lines() - 1 > panel_body ? PANEL_S_SCROLLS : 0);
-	if (f6_n > 0 && f6a.st.state != HELPER_ADD_RUNNING &&
-	    f6[f6v.sel].dev.use == HELPER_DEV_NEW)
+	if (f6_n == 0)
+		return (&f6_keys_list);
+	d = &f6[f6v.sel].dev;
+	if (f6a.st.state != HELPER_ADD_RUNNING && (d->use == HELPER_DEV_NEW ||
+	    d->hot == HELPER_HOT_OTHER))
 		*state |= F6_S_ADD;
-	if (f6_n > 0 && f6[f6v.sel].dev.use == HELPER_DEV_NOT)
+	else if (d->use == HELPER_DEV_NOT && d->hot == HELPER_HOT_NO)
 		*state |= F6_S_WHY;
+	if (d->hot == HELPER_HOT_OTHER || d->hot == HELPER_HOT_YOURS ||
+	    d->hot == HELPER_HOT_SAFE)
+		*state |= F6_S_GIVE;
+	if (d->hot == HELPER_HOT_GIVEN)
+		*state |= F6_S_EJECT;
 	return (&f6_keys_list);
 }
 /*
@@ -6035,6 +6046,55 @@ f6_add_done(int rc, const char *err, void *arg)
 		panel_draw();
 }
 
+/* A give or an eject asked: its disk and session, for its answer. */
+struct f6_req {
+	char		disk[HELPER_DEV_NAME];
+	char		who[SESSION_NAME_MAX];
+	uint32_t	op;
+};
+
+/* DISK_GIVE's answer: the list's first line says it. */
+static void
+f6_give_done(int rc, const char *err, void *arg)
+{
+	struct f6_req	*r = arg;
+	char		 w[sizeof(f6a.said)];
+
+	if (r == NULL)
+		return;
+	if (rc == 0 && r->op == HELPER_GIVE)
+		(void)snprintf(w, sizeof(w), "%s given to %s.", r->disk,
+		    r->who);
+	else if (rc == 0)
+		(void)snprintf(w, sizeof(w), "%s is safe to remove.", r->disk);
+	else
+		(void)snprintf(w, sizeof(w), "%s not %s: %s.", r->disk,
+		    r->op == HELPER_GIVE ? "given" : "ejected",
+		    err != NULL ? err : "");
+	f6_said(&f6a, w);
+	warnx("panel 6: %s", w);
+	free(r);
+	f6_images();
+	if (panel_open == 6)
+		panel_draw();
+}
+
+/* Disk of diskseq seq given to session who, or ejected from it (op). */
+static void
+f6_give(const char *disk, uint64_t seq, const char *who, uint32_t op)
+{
+	struct f6_req	*r;
+
+	if ((r = calloc(1, sizeof(*r))) == NULL)
+		return;
+	(void)strlcpy(r->disk, disk, sizeof(r->disk));
+	(void)strlcpy(r->who, who, sizeof(r->who));
+	r->op = op;
+	warnx("panel 6: disk %s: %s %s", disk, op == HELPER_GIVE ?
+	    "giving to" : "ejecting from", who);
+	privsep_async_disk_give(disk, seq, who, op, f6_give_done, r);
+}
+
 /*
  * F6's popup answered (panel_popup_key): a cancel at once; the rest
  * only from a keyboard the add needs, on an F6 a real keyboard opened
@@ -6044,18 +6104,30 @@ static void
 f6_pop_answer(enum panel_answer a, const char *utf8, size_t len,
     enum key_trust trust, void *arg)
 {
+	uint32_t	kind;
+
 	(void)arg;
 	if (a != PANEL_CANCEL &&
 	    !panel_may_act(trust, KEY_KEPT, panel_real, panel_drawn)) {
 		warnx("panel 6: this keyboard cannot add a disk");
 		return;
 	}
-	if (f6_pop_answered(&f6q, a, utf8, len) == F6_ADD) {
-		warnx("panel 6: adding disk %s", f6q.disk);
-		f6_add_sent(&f6a, f6q.disk);
-		privsep_async_disk_add(f6q.disk, f6q.seq, HELPER_ADD_SPACE,
-		    f6q.pw.pass, f6_add_done, strdup(f6q.disk));
+	kind = f6q.ask == F6_ASK_HOT ? HELPER_ADD_HOT : HELPER_ADD_SPACE;
+	switch (f6_pop_answered(&f6q, a, utf8, len)) {
+	case F6_ADD:
+		warnx("panel 6: %s disk %s", kind == HELPER_ADD_HOT ?
+		    "preparing" : "adding", f6q.disk);
+		f6_add_sent(&f6a, f6q.disk, kind);
+		privsep_async_disk_add(f6q.disk, f6q.seq, kind, f6q.pw.pass,
+		    f6_add_done, strdup(f6q.disk));
 		f6_ask_end(&f6q);	/* the request has the password */
+		break;
+	case F6_GIVE:
+		f6_give(f6q.disk, f6q.seq, f6q.give, HELPER_GIVE);
+		f6_ask_end(&f6q);
+		break;
+	default:
+		break;
 	}
 	f6_pop_sync();
 	panel_draw();
@@ -6072,7 +6144,8 @@ f6_add_key(enum key_trust key)
 	const char		*name = r->name;
 
 	if (panel_may_act(key, KEY_KEPT, panel_real, panel_drawn))
-		f6_ask_add(&f6q, &r->dev, &f6a, name, r->mib, r->model);
+		f6_ask_add(&f6q, &r->dev, &f6a, name, r->mib, r->model,
+		    r->removable);
 	else if (key != KEY_PROGRAM && panel_real && panel_drawn)
 		f6_not(&f6q, name, "this keyboard cannot add a disk: it was "
 		    "not there at boot or accepted on the USB screen");
@@ -6086,9 +6159,33 @@ f6_add_key(enum key_trust key)
 }
 
 /*
+ * g on F6's list: the selected disk's session asked (f6_ask_give); e:
+ * it ejected from the session that has it.  From a keyboard the add
+ * needs, as a's.
+ */
+static void
+f6_give_key(bool give, enum key_trust key)
+{
+	const struct f6_row	*r = &f6[f6v.sel];
+
+	if (!panel_may_act(key, KEY_KEPT, panel_real, panel_drawn)) {
+		warnx("panel 6: this keyboard cannot give or eject a disk");
+		return;
+	}
+	if (!give) {
+		if (r->dev.hot == HELPER_HOT_GIVEN)
+			f6_give(r->name, r->dev.seq, r->dev.who, HELPER_EJECT);
+		return;
+	}
+	f6_ask_give(&f6q, &r->dev, &f6ds, r->name);
+	f6_pop_sync();
+}
+
+/*
  * A key on F6: Up and Down select a disk, the list scrolled to show it
  * when drawn (f6_nav_view), and Enter opens it while it is shown and
- * still a disk; a asks to add it (f6_add_key); PgUp and PgDn scroll the
+ * still a disk; a asks to add it (f6_add_key), g to give it and e to
+ * eject it (f6_give_key); PgUp and PgDn scroll the
  * list a body at a time; no disk, Up and Down scroll (wl_f6.c).  A real
  * keyboard's only on an F6 a real keyboard opened, as F2's.  Opened, no
  * key but Esc (panel_key).
@@ -6124,6 +6221,12 @@ f6_key(xkb_keysym_t sym, enum key_trust key)
 		if (f6_n == 0 || !f6_nav_shown(&f6v, f6_n, &a, panel_body))
 			return;
 		f6_add_key(key);
+		break;
+	case XKB_KEY_g:
+	case XKB_KEY_e:
+		if (f6_n == 0 || !f6_nav_shown(&f6v, f6_n, &a, panel_body))
+			return;
+		f6_give_key(sym == XKB_KEY_g, key);
 		break;
 	case XKB_KEY_Up:
 	case XKB_KEY_Down:

@@ -105,23 +105,29 @@ void		 f6_more_line(char *, size_t, int);
 struct f6_add {
 	struct helper_disk_add_state	st;
 	bool				old;
+	char				said[HELPER_ADD_WHY + 64]; /* a give's, an eject's */
 };
 
 void		 f6_add_open(struct f6_add *);
 void		 f6_add_status(struct f6_add *,
 		    const struct helper_disk_add_state *);
-void		 f6_add_sent(struct f6_add *, const char *);
+void		 f6_add_sent(struct f6_add *, const char *, uint32_t);
 void		 f6_add_answer(struct f6_add *, int, const char *);
 /*
  * The list's add line: running; done, the space it added, or, its space
- * to come, the monitor's words; refused, why.
+ * to come, the monitor's words; a hot-plug disk made; refused, why; or
+ * the last give's or eject's words (said), set by f6_said.
  */
 void		 f6_add_line(char *, size_t, const struct f6_add *);
+void		 f6_said(struct f6_add *, const char *);
+/* Whether the list has that line now. */
+bool		 f6_add_shown(const struct f6_add *);
 
 /*
  * A disk's row in DISK_STATUS's devs, NULL none; the use word of disk
  * name on the list, from its row d (NULL: none): "adding" while its add
- * runs, "system", "new", "no" (may not be added), else "".
+ * runs, "system"; hot-plug, the session that has it, "safe to remove"
+ * or "yours" (this world's); else "new", "no" (may not be added), "".
  */
 const struct helper_disk_dev *f6_dev_of(const struct helper_disk_status *,
 		    const char *);
@@ -134,8 +140,12 @@ const char	*f6_use(const struct helper_disk_dev *, const struct f6_add *,
  * password; NOT why a disk may not be added, Esc's alone.  Its words in
  * pop, the password in pw until the request holds it (f6_ask_end).
  */
-#define F6_ASK_ADD	1
+#define F6_ASK_ADD	1	/* erase, its space to this machine */
 #define F6_ASK_NOT	2
+#define F6_ASK_HOW	3	/* the pick: more space, or plug in and out */
+#define F6_ASK_HOT	4	/* erase, a hot-plug disk of this world's */
+#define F6_ASK_GIVE	5	/* the pick: to which VM session */
+#define F6_GIVE_MAX	4	/* the picks a popup has */
 #define F6_POP_W	112
 #define F6_POP_ASK	0
 #define F6_POP_BODY	1	/* the size; NOT's why */
@@ -143,14 +153,19 @@ const char	*f6_use(const struct helper_disk_dev *, const struct f6_add *,
 #define F6_POP_BREAKS	3
 #define F6_POP_CAUTION	4
 #define F6_POP_FIELD	5
+#define F6_POP_LIST	6	/* GIVE's sessions, F6_GIVE_MAX lines */
 #define F6_MODEL	64
 struct f6_ask {
 	int		ask;		/* F6_ASK_*, 0 none */
+	bool		removable;	/* HOW's pick under Enter: p */
 	char		disk[HELPER_DEV_NAME];
 	char		model[F6_MODEL];
 	uint64_t	seq;		/* its row's diskseq, as shown */
 	long long	mib;
-	char		pop[F6_POP_FIELD + 1][F6_POP_W];
+	char		who[F6_GIVE_MAX][SESSION_NAME_MAX]; /* GIVE's VMs */
+	int		nwho;
+	char		give[SESSION_NAME_MAX];	/* the one picked */
+	char		pop[F6_POP_LIST + F6_GIVE_MAX][F6_POP_W];
 	struct ans_pass	pw;
 };
 
@@ -158,19 +173,25 @@ struct f6_ask {
 enum f6_do {
 	F6_NONE,
 	F6_DRAW,
-	F6_ADD		/* privsep_async_disk_add(disk, seq, pw), f6_ask_end */
+	F6_ADD,		/* privsep_async_disk_add(disk, seq, kind, pw), f6_ask_end */
+	F6_GIVE		/* privsep_async_disk_give(disk, seq, give), f6_ask_end */
 };
 
 /*
- * a on disk name, of size mib and model, its row d (DISK_STATUS's, NULL
- * none): the erase and add asked when d says it may be added and no add
- * runs, else why not.  f6_not: the why box of disk name, its why the
+ * a on disk name, of size mib and model, removable or not, its row d
+ * (DISK_STATUS's, NULL none), no add running: one that may be added and
+ * is another's asked how (more space, or plug in and out: Enter the one
+ * a removable disk is for), one of the two asked as itself, else why
+ * not.  g on it: the VM sessions of ds it may go to asked, up to
+ * F6_GIVE_MAX, or why not.  f6_not: the why box of disk name, its why the
  * caller's, lowercase, no stop.  f6_ask_end: no question, the password
  * wiped.
  */
 void		 f6_ask_add(struct f6_ask *, const struct helper_disk_dev *,
 		    const struct f6_add *, const char *, long long,
-		    const char *);
+		    const char *, bool);
+void		 f6_ask_give(struct f6_ask *, const struct helper_disk_dev *,
+		    const struct helper_disk_status *, const char *);
 void		 f6_not(struct f6_ask *, const char *, const char *);
 void		 f6_ask_end(struct f6_ask *);
 /* The question's popup, its answer and arg the caller's; false none. */
@@ -230,10 +251,14 @@ bool		 f6_nav_shown(const struct f6_nav *, int, const struct f6_at *,
 /*
  * F6's own keys (wl_fscreen.h): Enter opens a disk on the list, a adds
  * the selected one while it is new (F6_S_ADD), or says why it may not
- * be (F6_S_WHY); a disk opened, none but the common ones.
+ * be (F6_S_WHY), g gives one that may be plugged in and out to a VM
+ * session (F6_S_GIVE), e ejects one a session has (F6_S_EJECT); a disk
+ * opened, none but the common ones.
  */
 #define F6_S_ADD	PANEL_S_OWN(0)
 #define F6_S_WHY	PANEL_S_OWN(1)
+#define F6_S_GIVE	PANEL_S_OWN(2)
+#define F6_S_EJECT	PANEL_S_OWN(3)
 extern const struct panel_keys	f6_keys_list, f6_keys_open;
 
 #endif
