@@ -1333,6 +1333,27 @@ MUSL_PKGS = base-files base-devel bash bison coreutils curl dash diffutils \
 CLC_PKGS = llvm22-devel clang22-devel SPIRV-LLVM-Translator22-devel \
 	SPIRV-Tools-devel mesa-libclc glslang
 MUSL_ROOT_PKGS = $(MUSL_PKGS) $(CLC_PKGS)
+# The files the install of void_root's $(4) fetches, each .xbps with its
+# .sig2, fetched first into the cache $(5), XBPS_FETCH_JOBS at a time.
+# xbps fetches one file at a time, and the mirror's wait for each file,
+# not the bytes, is most of a cold root's time.  A file the cache has is
+# not fetched again.  The install then holds each file in the cache to
+# the index's sha256 and its .sig2 to the host's keys, as it holds a file
+# it fetches itself, so a fetch here trusts nothing more.
+XBPS_FETCH_JOBS ?= 32
+define void_fetch
+	sudo -n env XBPS_ARCH=$(2) xbps-install -S -i -r $(1) -c $(5) $(3) \
+	    >/dev/null
+	sudo -n install -d $(5)
+	sudo -n env XBPS_ARCH=$(2) xbps-install -n -y -i -r $(1) -c $(5) \
+	    $(3) $(4) | awk '$$2 == "install" || $$2 == "update" { \
+	    f = $$1 "." $$3 ".xbps"; print $$4 "/" f, f; \
+	    print $$4 "/" f ".sig2", f ".sig2" }' | \
+	    while read -r u f; do [ -e $(5)/$$f ] || echo "$$u $$f"; done | \
+	    xargs -r -n 2 -P $(XBPS_FETCH_JOBS) sh -c 'sudo -n curl -fsS \
+	    --retry 3 -o "$$0/$$2.part" "$$1" && \
+	    sudo -n mv "$$0/$$2.part" "$$0/$$2"' $(5)
+endef
 # A Void build root $(1) of XBPS_ARCH $(2): the packages $(4) from the
 # repositories $(3), the host's repo keys the only ones trusted, each
 # .xbps the install fetches kept with its .sig2 in the cache $(5); then
@@ -1346,6 +1367,7 @@ define void_root
 	sudo -n rm -f $@
 	sudo -n install -d $(1)/var/db/xbps/keys
 	sudo -n cp /var/db/xbps/keys/*.plist $(1)/var/db/xbps/keys/
+	$(call void_fetch,$(1),$(2),$(3),$(4),$(5))
 	sudo -n env XBPS_ARCH=$(2) xbps-install -y -S -i -r $(1) -c $(5) \
 	    $(3) $(4)
 	sudo -n env XBPS_ARCH=$(2) xbps-reconfigure -r $(1) \
