@@ -262,7 +262,10 @@ session_name_valid(const char *name)
  * (installer/provision.c).
  */
 #define SESSION_SWMDATA_ROOT	"/swmdata"
-/* Its LUKS2 header's label, the installer's (PROVISION_SWMDATA_LABEL). */
+/*
+ * Its name, one for each the installer gives (installer/provision.c): the
+ * GPT name of its partition, the label of its LUKS2 header and of its XFS.
+ */
 #define SESSION_SWMDATA_LABEL	"swmdata"
 /*
  * Where a rescue session sees dom0's tree, read-only (setup_rescue): its

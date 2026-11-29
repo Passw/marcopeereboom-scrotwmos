@@ -404,14 +404,15 @@ fail:
  * the new table at the resume resumes on the old: so the device's size
  * after says which it took.  0; or -1 said: not suspended, the inactive
  * table cleared, so no later resume takes it; resumed on the old table;
- * or not resumed at all (twice tried), every writer on it waiting.
+ * not resumed at all (twice tried), every writer on it waiting; or
+ * resumed, its size after not read.
  */
 static int
 dm_swap(const struct dmcrypt *dc, const struct dm_tgt *t, size_t n)
 {
 	struct dm_ioctl	di;
 	char		dir[sizeof("/sys/dev/block/4294967295:4294967295")];
-	uint64_t	want = 0;
+	uint64_t	want = 0, got;
 	size_t		i;
 	int		cfd;
 
@@ -434,7 +435,12 @@ dm_swap(const struct dmcrypt *dc, const struct dm_tgt *t, size_t n)
 	}
 	(void)snprintf(dir, sizeof(dir), "/sys/dev/block/%u:%u",
 	    major(dc->dev), minor(dc->dev));
-	if (sys_num(dir, "size", 0) != want) {
+	if ((got = sys_num(dir, "size", UINT64_MAX)) == UINT64_MAX) {
+		warnx("dmcrypt: %s: its size not read, so not known which "
+		    "table it took", dc->name);
+		return (-1);
+	}
+	if (got != want) {
 		warnx("dmcrypt: %s: the new table not taken", dc->name);
 		return (-1);
 	}
@@ -502,7 +508,6 @@ crypt_up(struct dmcrypt *dc, const char *prefix, const char *node_path,
 	explicit_bzero(params, sizeof(params));		/* held the key */
 	return (rc);
 }
-
 
 /*
  * DM_DEV_SUSPEND: flags 0 resumes (a device not suspended is left be,

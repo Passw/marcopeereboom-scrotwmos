@@ -112,35 +112,44 @@ void		 f6_add_status(struct f6_add *,
 		    const struct helper_disk_add_state *);
 void		 f6_add_sent(struct f6_add *, const char *);
 void		 f6_add_answer(struct f6_add *, int, const char *);
-/* The list's add line: mib the disk's size, F2_NONE not known. */
-void		 f6_add_line(char *, size_t, const struct f6_add *, long long);
+/*
+ * The list's add line: running; done, the space it added, or, its space
+ * to come, the monitor's words; refused, why.
+ */
+void		 f6_add_line(char *, size_t, const struct f6_add *);
 
 /*
- * A disk's row in DISK_STATUS's devs, NULL none; its use word on the
- * list: "adding" while its add runs, "system", "new", else "".
+ * A disk's row in DISK_STATUS's devs, NULL none; the use word of disk
+ * name on the list, from its row d (NULL: none): "adding" while its add
+ * runs, "system", "new", "no" (may not be added), else "".
  */
 const struct helper_disk_dev *f6_dev_of(const struct helper_disk_status *,
 		    const char *);
-const char	*f6_use(const struct helper_disk_status *,
-		    const struct f6_add *, const char *);
+const char	*f6_use(const struct helper_disk_dev *, const struct f6_add *,
+		    const char *);
 
 /*
  * F6's question as the F screens' popup (wl_fscreen.h), F11's way: ADD
- * the erase and add, with the screen's password; NOT why a disk may not
- * be added, Esc's alone.  Its words in pop, the password in pw until
- * the request holds it (f6_ask_end).
+ * the erase and add of disk, its size mib and model, with the screen's
+ * password; NOT why a disk may not be added, Esc's alone.  Its words in
+ * pop, the password in pw until the request holds it (f6_ask_end).
  */
 #define F6_ASK_ADD	1
 #define F6_ASK_NOT	2
-#define F6_POP_W	96
+#define F6_POP_W	112
 #define F6_POP_ASK	0
-#define F6_POP_BODY	1
-#define F6_POP_CAUTION	2
-#define F6_POP_FIELD	3
+#define F6_POP_BODY	1	/* the size; NOT's why */
+#define F6_POP_MODEL	2
+#define F6_POP_BREAKS	3
+#define F6_POP_CAUTION	4
+#define F6_POP_FIELD	5
+#define F6_MODEL	64
 struct f6_ask {
 	int		ask;		/* F6_ASK_*, 0 none */
 	char		disk[HELPER_DEV_NAME];
+	char		model[F6_MODEL];
 	uint64_t	seq;		/* its row's diskseq, as shown */
+	long long	mib;
 	char		pop[F6_POP_FIELD + 1][F6_POP_W];
 	struct ans_pass	pw;
 };
@@ -153,14 +162,16 @@ enum f6_do {
 };
 
 /*
- * a on disk name: the erase and add asked when DISK_STATUS says it may
- * be added and no add runs, else why not.  f6_not: the why box, its
- * words the caller's.  f6_ask_end: no question, the password wiped.
+ * a on disk name, of size mib and model, its row d (DISK_STATUS's, NULL
+ * none): the erase and add asked when d says it may be added and no add
+ * runs, else why not.  f6_not: the why box of disk name, its why the
+ * caller's, lowercase, no stop.  f6_ask_end: no question, the password
+ * wiped.
  */
-void		 f6_ask_add(struct f6_ask *, const struct helper_disk_status *,
-		    const struct f6_add *, const char *);
-void		 f6_not(struct f6_ask *, const char *, ...)
-		    __attribute__((format(printf, 2, 3)));
+void		 f6_ask_add(struct f6_ask *, const struct helper_disk_dev *,
+		    const struct f6_add *, const char *, long long,
+		    const char *);
+void		 f6_not(struct f6_ask *, const char *, const char *);
 void		 f6_ask_end(struct f6_ask *);
 /* The question's popup, its answer and arg the caller's; false none. */
 bool		 f6_popup(struct f6_ask *, struct panel_popup *);
@@ -218,10 +229,11 @@ bool		 f6_nav_shown(const struct f6_nav *, int, const struct f6_at *,
 
 /*
  * F6's own keys (wl_fscreen.h): Enter opens a disk on the list, a adds
- * the selected one while it is new (F6_S_ADD); a disk opened, none but
- * the common ones.
+ * the selected one while it is new (F6_S_ADD), or says why it may not
+ * be (F6_S_WHY); a disk opened, none but the common ones.
  */
 #define F6_S_ADD	PANEL_S_OWN(0)
+#define F6_S_WHY	PANEL_S_OWN(1)
 extern const struct panel_keys	f6_keys_list, f6_keys_open;
 
 #endif

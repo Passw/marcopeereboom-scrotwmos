@@ -16,8 +16,13 @@
 
 #include "bin/swm-wl/wl_answer.h"
 
+#include <sys/mman.h>
+
+#include <err.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 #include "lib/libcompat/strl.h"
 
 int
@@ -233,6 +238,43 @@ ans_pass_key(struct ans_pass *p, int key, const char *utf8, size_t utf8_len)
 		return (ANS_PASS_DRAW);
 	}
 	return (ANS_PASS_NONE);
+}
+
+int
+ans_pass_answer(enum panel_answer a)
+{
+	switch (a) {
+	case PANEL_YES:
+		return (ANS_PASS_ENTER);
+	case PANEL_ERASE:
+		return (ANS_PASS_BACK);
+	default:
+		return (ANS_PASS_CHAR);
+	}
+}
+
+void
+ans_pin(void *buf, size_t len, const char *who)
+{
+	if (mlock(buf, len) != 0)
+		warn("%s: mlock the password's buffer (it may page to swap)",
+		    who);
+#ifdef MADV_DONTDUMP
+	{
+		/* madvise wants whole pages: cover the buffer's. */
+		long		pg = sysconf(_SC_PAGESIZE);
+		uintptr_t	a, e;
+
+		if (pg > 0) {
+			a = (uintptr_t)buf & ~((uintptr_t)pg - 1);
+			e = ((uintptr_t)buf + len + (uintptr_t)pg - 1) &
+			    ~((uintptr_t)pg - 1);
+			if (madvise((void *)a, e - a, MADV_DONTDUMP) != 0)
+				warn("%s: madvise the password's buffer",
+				    who);
+		}
+	}
+#endif
 }
 
 void

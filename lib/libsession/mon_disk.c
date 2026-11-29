@@ -58,14 +58,14 @@ mon_disk_row(const struct swmdata *sd, const char *name,
     struct helper_disk_status *s)
 {
 	struct helper_disk_dev	*d;
-	char			 dir[sizeof("/sys/block/") + NAME_MAX];
+	char			 dev[sizeof("/dev/") + NAME_MAX];
 
 	if (s->ndevs >= HELPER_DEVS)
 		return;
 	d = &s->devs[s->ndevs++];
 	(void)strlcpy(d->name, name, sizeof(d->name));
-	(void)snprintf(dir, sizeof(dir), "/sys/block/%s", name);
-	d->seq = sys_num(dir, "diskseq", 0);
+	(void)snprintf(dev, sizeof(dev), "/dev/%s", name);
+	d->seq = disk_seq(NULL, dev);
 	d->use = (uint32_t)swmdata_may_add(sd, name, d->why, sizeof(d->why));
 }
 
@@ -109,26 +109,39 @@ mon_disk_add(struct mon_disk *md, const struct swmdata *sd, const char *name,
 	/* The disk F6 showed, by its diskseq, and held from here. */
 	(void)snprintf(dev, sizeof(dev), "/dev/%s", name);
 	if ((fd = disk_claim(dev, seq, DISK_CLAIM_RW)) < 0)
-		return ("not the disk shown, or in use: look again");
+		return ("it is in use, or not the disk shown");
 	(void)snprintf(dir, sizeof(dir), "/sys/block/%s/device", name);
-	if (sys_line(dir, "model", model, sizeof(model)) != 0)
+	if (sys_text(dir, "model", model, sizeof(model)) != 0 ||
+	    model[0] == '\0')
 		(void)strlcpy(model, name, sizeof(model));
-	if (sys_line(dir, "serial", serial, sizeof(serial)) != 0)
-		serial[0] = '\0';
+	(void)sys_text(dir, "serial", serial, sizeof(serial));
 	/* The tag sealed here: the child holds no key. */
 	if (swmdata_add_seal(sd, fd, model, serial, tag, why,
 	    sizeof(why)) != 0) {
 		(void)close(fd);
 		return (why);
 	}
+	pp[0] = pp[1] = -1;
 	if (pipe2(pp, O_CLOEXEC) != 0 || (pid = fork()) == -1) {
 		explicit_bzero(tag, sizeof(tag));
+		if (pp[0] >= 0) {
+			(void)close(pp[0]);
+			(void)close(pp[1]);
+		}
 		(void)close(fd);
 		return ("the add did not start");
 	}
 	if (pid == 0) {
-		/* Nothing of the monitor's but the disk and the pipe. */
-		if (dup2(fd, CHILD_DISK) != CHILD_DISK ||
+		/*
+		 * Its fds cut to the disk and the pipe, each moved above
+		 * both places first, so neither is closed under the other.
+		 * Its memory is a copy of the monitor's: the password was
+		 * wiped before (handle_disk_add), the key after sealing the
+		 * tag (swmdata_add_seal), and the tag is wiped once written.
+		 */
+		if ((fd = fcntl(fd, F_DUPFD, CHILD_WORDS + 1)) < 0 ||
+		    (pp[1] = fcntl(pp[1], F_DUPFD, CHILD_WORDS + 1)) < 0 ||
+		    dup2(fd, CHILD_DISK) != CHILD_DISK ||
 		    dup2(pp[1], CHILD_WORDS) != CHILD_WORDS)
 			_exit(1);
 		closefrom(CHILD_WORDS + 1);
@@ -153,8 +166,9 @@ int
 mon_disk_reaped(struct mon_disk *md, struct swmdata *sd, const char *mnt,
     pid_t pid, int status)
 {
-	ssize_t	n;
-	int	rc;
+	uint64_t	was = sd->sectors;
+	ssize_t		n;
+	int		rc;
 
 	if (pid != md->pid || pid == -1)
 		return (0);
@@ -178,6 +192,7 @@ mon_disk_reaped(struct mon_disk *md, struct swmdata *sd, const char *mnt,
 		(void)close(md->disk);
 	md->disk = -1;
 	md->st.state = rc < 0 ? HELPER_ADD_REFUSED : HELPER_ADD_DONE;
+	md->st.sectors = rc < 0 ? 0 : sd->sectors - was;
 	warnx("monitor: disk %s: %s%s%s", md->st.name, rc < 0 ? "not added" :
 	    "added", md->st.why[0] != '\0' ? ": " : "", md->st.why);
 	return (1);

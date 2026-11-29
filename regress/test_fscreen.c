@@ -2950,7 +2950,8 @@ f6_devs(void)
 	} d[] = {
 		{ "nvme0n1", HELPER_DEV_SYSTEM, "" },
 		{ "sdb", HELPER_DEV_NEW, "" },
-		{ "sda", HELPER_DEV_NOT, "a USB disk: plug in and out" },
+		{ "sda", HELPER_DEV_NOT, "a USB disk: a pulled cable would "
+		    "stop this machine" },
 	};
 	size_t	i;
 
@@ -2978,7 +2979,7 @@ f6_list(bool answers, const struct f6_add *a, int at)
 	int		l = 0;
 
 	if (a->st.state != HELPER_ADD_NONE) {
-		f6_add_line(raw, sizeof(raw), a, 953869);
+		f6_add_line(raw, sizeof(raw), a);
 		body(l, raw);
 		l += 2;
 	}
@@ -2989,13 +2990,13 @@ f6_list(bool answers, const struct f6_add *a, int at)
 	body(l++, raw);
 	sel = 5 + l + at;
 	f6_disk_line(raw, sizeof(raw), "nvme0n1", 488386, 312, 1433, false,
-	    f6_use(&f6ds, a, "nvme0n1"));
+	    f6_use(f6_dev_of(&f6ds, "nvme0n1"), a, "nvme0n1"));
 	body(l++, raw);
 	f6_disk_line(raw, sizeof(raw), "sdb", 953869, 0, 0, false,
-	    f6_use(&f6ds, a, "sdb"));
+	    f6_use(f6_dev_of(&f6ds, "sdb"), a, "sdb"));
 	body(l++, raw);
 	f6_disk_line(raw, sizeof(raw), "sda", 29510, 0, 0, true,
-	    f6_use(&f6ds, a, "sda"));
+	    f6_use(f6_dev_of(&f6ds, "sda"), a, "sda"));
 	body(l++, raw);
 	l++;
 	f6_mount_head(raw, sizeof(raw));
@@ -3059,7 +3060,8 @@ render6(void)
 	    &first));
 	show("list, a new disk selected");
 
-	f6_ask_add(&q, &f6ds, &a, "sdb");
+	f6_ask_add(&q, f6_dev_of(&f6ds, "sdb"), &a, "sdb", 953869,
+	    "WDC WD10EZEX-08W");
 	(void)f6_pop_answered(&q, PANEL_TYPED, "x", 1);
 	(void)f6_pop_answered(&q, PANEL_TYPED, "y", 1);
 	(void)f6_popup(&q, &p);
@@ -3069,8 +3071,12 @@ render6(void)
 
 	frame6();
 	f6_list(true, &a, 2);
-	put(ROWS - 1, 2, keys(&f6_keys_list, PANEL_S_ROWS, WIDTH, &first));
-	f6_ask_add(&q, &f6ds, &a, "sda");
+	put(ROWS - 1, 2, keys(&f6_keys_list, PANEL_S_ROWS | F6_S_WHY, WIDTH,
+	    &first));
+	show("list, a disk that may not be added selected");
+
+	f6_ask_add(&q, f6_dev_of(&f6ds, "sda"), &a, "sda", 29510,
+	    "Extreme");
 	(void)f6_popup(&q, &p);
 	f5_popup(&p);
 	show("a on sda, a USB disk");
@@ -3085,6 +3091,7 @@ render6(void)
 	memset(&st, 0, sizeof(st));
 	st.state = HELPER_ADD_DONE;
 	(void)snprintf(st.name, sizeof(st.name), "sdb");
+	st.sectors = 953869ULL * 2048;
 	f6_add_answer(&a, 0, NULL);
 	f6_add_status(&a, &st);
 	f6ds.devs[1].use = HELPER_DEV_SYSTEM;
@@ -3092,6 +3099,14 @@ render6(void)
 	f6_list(true, &a, 1);
 	put(ROWS - 1, 2, keys(&f6_keys_list, PANEL_S_ROWS, WIDTH, &first));
 	show("sdb added");
+
+	(void)snprintf(st.why, sizeof(st.why), "its space comes at the next "
+	    "start");
+	f6_add_status(&a, &st);
+	frame6();
+	f6_list(true, &a, 1);
+	put(ROWS - 1, 2, keys(&f6_keys_list, PANEL_S_ROWS, WIDTH, &first));
+	show("sdb added, XFS not grown");
 
 	f6_add_sent(&a, "sdb");
 	f6_add_answer(&a, -1, "the password is wrong");
@@ -3155,7 +3170,10 @@ test_f6(void)
 	    "PgUp/PgDn while it scrolls");
 	tally_check(strcmp(keys(&f6_keys_list, PANEL_S_ROWS | F6_S_ADD, WIDTH,
 	    &first), "Esc close    Up/Down select    Enter open    a add    "
-	    "h help") == 0, "F6 list: a add only on a new disk");
+	    "h help") == 0 && strcmp(keys(&f6_keys_list, PANEL_S_ROWS |
+	    F6_S_WHY, WIDTH, &first), "Esc close    Up/Down select    Enter "
+	    "open    a why    h help") == 0, "F6 list: a add only on a new "
+	    "disk, a why on one that may not be added");
 	tally_check(strcmp(keys(&f6_keys_open, PANEL_S_BACK, WIDTH, &first),
 	    "Esc back    h help") == 0, "F6 disk opened: Esc back, h help");
 	f6_disk_line(raw, sizeof(raw), "sda", 1024, -1, 0, true, "");

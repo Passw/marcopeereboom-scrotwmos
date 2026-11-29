@@ -54,6 +54,22 @@ sys_line(const char *dir, const char *file, char *buf, size_t len)
 	return (0);
 }
 
+int
+sys_text(const char *dir, const char *file, char *buf, size_t len)
+{
+	size_t	n;
+
+	if (sys_line(dir, file, buf, len) != 0)
+		return (-1);
+	for (n = strlen(buf); n > 0 && buf[n - 1] == ' '; n--)
+		buf[n - 1] = '\0';
+	/* A device names itself: no escape reaches a screen. */
+	for (n = 0; buf[n] != '\0'; n++)
+		if (buf[n] < 0x20 || buf[n] > 0x7e)
+			buf[n] = '?';
+	return (0);
+}
+
 unsigned long long
 sys_num(const char *dir, const char *file, unsigned long long def)
 {

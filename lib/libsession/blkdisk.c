@@ -17,12 +17,14 @@
 /* blkdisk.c -- a whole disk before it is written whole: see blkdisk.h. */
 
 #include "lib/libsession/blkdisk.h"
+#include "lib/libsession/sysfs.h"
 
 #include <sys/file.h>
 #include <sys/ioctl.h>
 
 #include <linux/fs.h>	/* BLKGETDISKSEQ */
 
+#include <ctype.h>
 #include <dirent.h>
 #include <err.h>
 #include <errno.h>
@@ -33,7 +35,6 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-
 
 /* Tries, DISK_LOCK_WAIT_NS apart, to lock a claimed disk (udev holds it). */
 #define DISK_LOCK_WAIT_NS	100000000L
@@ -60,41 +61,47 @@ held(const char *dir)
 	return (found);
 }
 
-/*
- * A device has partitions if a child dir is named <dev> plus more.  With
- * heldp, the walk goes on and says whether a partition has another device
- * built on it.
- */
 int
-disk_parts(const char *devdir, const char *name, int *heldp)
+disk_parts(const char *devdir, const char *name,
+    int (*each)(const char *, const char *, void *), void *arg)
 {
 	DIR		*d;
 	struct dirent	*e;
 	char		 pdir[PATH_MAX];
 	size_t		 nlen = strlen(name);
-	int		 found = 0;
+	int		 n = 0;
 
-	if (heldp != NULL)
-		*heldp = 0;
 	if ((d = opendir(devdir)) == NULL)
 		return (0);
 	while ((e = readdir(d)) != NULL) {
-		if (strncmp(e->d_name, name, nlen) != 0)
+		/* A partition child, e.g. sda1 or nvme0n1p1; not the disk. */
+		if (strncmp(e->d_name, name, nlen) != 0 ||
+		    e->d_name[nlen] == '\0')
 			continue;
-		if (e->d_name[nlen] == '\0')	/* the device itself */
-			continue;
-		/* A partition child, e.g. sda1 or nvme0n1p1. */
-		found = 1;
-		if (heldp == NULL)
+		n++;
+		if (each == NULL)
 			break;
 		if (snprintf(pdir, sizeof(pdir), "%s/%s", devdir,
-		    e->d_name) >= (int)sizeof(pdir) || held(pdir)) {
-			*heldp = 1;
+		    e->d_name) >= (int)sizeof(pdir)) {
+			n = -1;
 			break;
 		}
+		if (each(pdir, e->d_name, arg) != 0)
+			break;
 	}
 	(void)closedir(d);
-	return (found);
+	return (n);
+}
+
+/* disk_parts's walk: a partition with another device built on it. */
+static int
+held_part(const char *pdir, const char *part, void *heldp)
+{
+	(void)part;
+	if (!held(pdir))
+		return (0);
+	*(int *)heldp = 1;
+	return (1);
 }
 
 /*
@@ -190,7 +197,7 @@ disk_state(const char *name, const char *sysroot, const char *mounts,
     const char **why)
 {
 	char	devdir[PATH_MAX];
-	int	parts, held_part;
+	int	parts, heldp = 0;
 
 	if (snprintf(devdir, sizeof(devdir), "%s/%s", sysroot, name) >=
 	    (int)sizeof(devdir)) {
@@ -198,11 +205,11 @@ disk_state(const char *name, const char *sysroot, const char *mounts,
 		return (DISK_BUSY);
 	}
 	if (disk_mounted(name, mounts)) {
-		*why = "it has mounted filesystem";
+		*why = "a file system on it is mounted";
 		return (DISK_BUSY);
 	}
-	parts = disk_parts(devdir, name, &held_part);
-	if (held(devdir) || held_part) {
+	parts = disk_parts(devdir, name, held_part, &heldp);
+	if (held(devdir) || heldp || parts < 0) {
 		*why = "another device is built on it";
 		return (DISK_BUSY);
 	}
@@ -211,6 +218,38 @@ disk_state(const char *name, const char *sysroot, const char *mounts,
 		return (DISK_DATA);
 	}
 	return (DISK_BLANK);
+}
+
+int
+disk_name_ok(const char *name)
+{
+	const char	*p;
+
+	for (p = name; *p != '\0'; p++)
+		if (!isalnum((unsigned char)*p) && *p != '-' && *p != '_' &&
+		    *p != '!')
+			return (0);
+	return (p != name);
+}
+
+int
+disk_dir(const char *sysroot, const char *path, char *dir, size_t cap)
+{
+	if (strncmp(path, "/dev/", 5) != 0 || !disk_name_ok(path + 5) ||
+	    snprintf(dir, cap, "%s/%s", sysroot != NULL ? sysroot :
+	    "/sys/block", path + 5) >= (int)cap)
+		return (-1);
+	return (0);
+}
+
+unsigned long long
+disk_seq(const char *sysroot, const char *path)
+{
+	char	dir[PATH_MAX];
+
+	if (disk_dir(sysroot, path, dir, sizeof(dir)) != 0)
+		return (0);
+	return (sys_num(dir, "diskseq", 0));
 }
 
 int
@@ -236,7 +275,8 @@ disk_claim(const char *path, unsigned long long seq, int flags)
 	 * -- a mount by any name, swap, a mapper, a RAID or btrfs member, a
 	 * loop device on it.  sysfs and the mounts file miss some of those.
 	 */
-	if ((fd = open(path, O_RDONLY | O_EXCL | O_CLOEXEC)) < 0) {
+	if ((fd = open(path, O_RDONLY | O_EXCL | O_CLOEXEC | O_NOFOLLOW)) <
+	    0) {
 		if (errno == EBUSY)
 			warnx("disk %s is in use (kernel holds it); it is "
 			    "never overwritten", path);
@@ -245,23 +285,26 @@ disk_claim(const char *path, unsigned long long seq, int flags)
 		return (-1);
 	}
 	if (ioctl(fd, BLKGETDISKSEQ, &got) != 0 || got != seq) {
-		warnx("disk %s: not disk it was when it was chosen", path);
+		warnx("disk %s: not the disk it was when it was chosen",
+		    path);
 		(void)close(fd);
 		return (-1);
 	}
 	(void)close(fd);
 	/*
-	 * Then held to the end of the install, plain -- an exclusive hold
-	 * would fail sfdisk's re-read of the table (BLKRRPART) -- so the disk
-	 * cannot go and its name be given to another while it is laid down.
-	 * With DISK_CLAIM_LOCK, locked too, so udev leaves its table alone: it
-	 * skips the events of a disk someone holds locked, for good, so only
-	 * an install that needs no udev link to what it makes asks for it.
+	 * Then held until the caller closes it, plain -- an exclusive hold
+	 * would fail a re-read of its table (BLKRRPART: sfdisk's in an
+	 * install, the erase's in an add) -- so the disk cannot go and its
+	 * name be given to another while it is written.  DISK_CLAIM_RW: open
+	 * to write.  DISK_CLAIM_LOCK: locked too, so udev leaves its table
+	 * alone: it skips the events of a disk someone holds locked, for good,
+	 * so only a caller that needs no udev link to what it makes asks it.
 	 */
 	if ((fd = open(path, (flags & DISK_CLAIM_RW ? O_RDWR : O_RDONLY) |
-	    O_CLOEXEC)) < 0 ||
+	    O_CLOEXEC | O_NOFOLLOW)) < 0 ||
 	    ioctl(fd, BLKGETDISKSEQ, &got) != 0 || got != seq) {
-		warnx("disk %s: not disk it was when it was chosen", path);
+		warnx("disk %s: not the disk it was when it was chosen",
+		    path);
 		if (fd >= 0)
 			(void)close(fd);
 		return (-1);

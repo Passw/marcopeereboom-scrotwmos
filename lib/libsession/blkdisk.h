@@ -36,11 +36,14 @@
 void	disk_bus(const char *devdir, char *bus, size_t cap);
 
 /*
- * Whether the device at devdir, named name, has partitions (a child
- * directory named name and more); with heldp, the walk goes on and says
- * whether a partition has another device built on it.
+ * The partitions of the disk at devdir, named name: each a child
+ * directory named name and more.  With each NULL, 1 for the first, else
+ * 0: none.  With each, each one's directory and name to each until it
+ * says nonzero: the partitions walked, or -1 one whose directory's path
+ * does not fit.
  */
-int	disk_parts(const char *devdir, const char *name, int *heldp);
+int	disk_parts(const char *devdir, const char *name,
+	    int (*each)(const char *, const char *, void *), void *arg);
 
 /*
  * What a disk is, as sysfs (sysroot, /sys/block or a fixture) and the
@@ -55,14 +58,30 @@ enum disk_kind	disk_state(const char *name, const char *sysroot,
 		    const char *mounts, const char **why);
 
 /*
- * The kernel's word on a real disk: it is still the disk the gates passed
- * (its diskseq is seq, read when it was chosen), an exclusive open must
- * succeed -- EBUSY while anything holds the disk or a partition of it --
- * and then the disk is held, plain, until the caller closes the fd: it
- * cannot go and its name be given to another; read-only, or with
- * DISK_CLAIM_RW read-write (an erase).  With DISK_CLAIM_LOCK it is
- * flock()ed too, and udev skips its events meanwhile.  The fd, or -1 with
- * the reason on stderr.
+ * 1 when name may be a kernel's block device name: letters, digits, "-",
+ * "_" and "!" (sysfs's "/"), not empty; no "/", no ".".
+ */
+int	disk_name_ok(const char *name);
+
+/*
+ * The sysfs directory of the disk path, "/dev/<name>", under sysroot
+ * (NULL: /sys/block) into dir: 0, or -1 (not such a path, or too long).
+ */
+int	disk_dir(const char *sysroot, const char *path, char *dir, size_t cap);
+
+/* Its diskseq, read there (disk_claim's seq): 0 if unknown. */
+unsigned long long	disk_seq(const char *sysroot, const char *path);
+
+/*
+ * The kernel's word on the disk path, chosen by its caller (an install's
+ * disk, an F6 add's): it is still the disk chosen (its diskseq is seq,
+ * disk_seq's when it was chosen), an exclusive open must succeed --
+ * EBUSY while anything holds the disk or a partition of it -- and then
+ * the disk is held, plain, until the caller closes the fd: it cannot go
+ * and its name be given to another.  Opened read-only, or with
+ * DISK_CLAIM_RW read-write; never through a symbolic link.  With
+ * DISK_CLAIM_LOCK it is flock()ed too, and udev skips its events
+ * meanwhile.  The fd, or -1 with the reason on stderr.
  */
 #define DISK_CLAIM_LOCK		0x1
 #define DISK_CLAIM_RW		0x2

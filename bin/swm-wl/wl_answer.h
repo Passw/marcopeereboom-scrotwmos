@@ -24,6 +24,7 @@
  * test holds each rule (test_wl_answer).
  */
 
+#include "bin/swm-wl/wl_fscreen.h"	/* enum panel_answer */
 #include "lib/libbus/bus_msg.h"		/* bus_net_wifi_scan */
 #include "lib/libkeys/keys.h"		/* KEYS_SCREEN_PASS_MAX */
 
@@ -139,9 +140,9 @@ enum ans_lock_do ans_lock_verdict(struct ans_lock *, uintptr_t gen, int rc);
 const char	*ans_lock_status(const struct ans_lock *, bool fail, bool lost);
 
 /*
- * A password box (F11's off, delete and place; F9's ROM approval): a
- * character's bytes kept, one * shown for it; Backspace takes one back;
- * Enter is DONE with one typed, EMPTY with none.  Never past
+ * A password box (F11's off, delete and place; F9's ROM approval; F6's
+ * add): a character's bytes kept, one * shown for it; Backspace takes
+ * one back; Enter is DONE with one typed, EMPTY with none.  Never past
  * KEYS_SCREEN_PASS_MAX bytes; ans_pass_clear wipes it.
  */
 #define ANS_PASS_ENTER	1
@@ -155,6 +156,14 @@ enum ans_pass_do { ANS_PASS_NONE, ANS_PASS_DRAW, ANS_PASS_EMPTY,
 	ANS_PASS_DONE };
 enum ans_pass_do ans_pass_key(struct ans_pass *, int key, const char *utf8,
 		    size_t utf8_len);
+/* A popup's answer as a password box's key: YES Enter, ERASE Backspace. */
+int		ans_pass_answer(enum panel_answer);
+/*
+ * A password's buffer, len bytes at buf, pinned in memory and kept out
+ * of a core dump, once, before it holds a byte: best effort, a failure
+ * warned for who ("panel 6").
+ */
+void		ans_pin(void *buf, size_t len, const char *who);
 void		ans_pass_clear(struct ans_pass *);
 /* The box's line, "Password: ***_": at most ANS_PASS_STARS stars. */
 #define ANS_PASS_STARS	60

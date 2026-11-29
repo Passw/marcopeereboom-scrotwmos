@@ -45,7 +45,6 @@
 #include "lib/libswm/safe_text.h"
 #include "lib/libkeys/keys.h"		/* KEYS_SCREEN_PASS_MAX */
 
-#include <sys/mman.h>
 
 #include <ctype.h>
 #include <err.h>
@@ -1360,24 +1359,7 @@ dom0_lock_activate(void)
 	 * refusing to lock the screen over it would be the worse failure.
 	 */
 	if (!dom0_pinned) {
-		if (mlock(dom0_pass, sizeof(dom0_pass)) != 0)
-			warn("lock: mlock password buffer (may page to swap)");
-#ifdef MADV_DONTDUMP
-		{
-			/* madvise wants whole pages: cover the buffer's. */
-			long		pg = sysconf(_SC_PAGESIZE);
-			uintptr_t	a, e;
-
-			if (pg > 0) {
-				a = (uintptr_t)dom0_pass & ~((uintptr_t)pg - 1);
-				e = ((uintptr_t)dom0_pass + sizeof(dom0_pass) +
-				    (uintptr_t)pg - 1) & ~((uintptr_t)pg - 1);
-				if (madvise((void *)a, e - a,
-				    MADV_DONTDUMP) != 0)
-					warn("lock: madvise password buffer");
-			}
-		}
-#endif
+		ans_pin(dom0_pass, sizeof(dom0_pass), "lock");
 		dom0_pinned = true;
 	}
 

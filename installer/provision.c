@@ -2133,7 +2133,7 @@ swmdata_make(struct prov_keys *k)
 	    k->swmfd);
 	memcpy(k->vkey, k->disk, sizeof(k->vkey));
 	explicit_bzero(k->disk, sizeof(k->disk));
-	if (luks_make(k, path, PROVISION_SWMDATA_LABEL, name, k->swmmap) != 0 ||
+	if (luks_make(k, path, SESSION_SWMDATA_LABEL, name, k->swmmap) != 0 ||
 	    mount_private(mapper, MS_NOEXEC | MS_NOSUID | MS_NODEV,
 	    k->swmmnt) != 0)
 		return (-1);
@@ -2166,7 +2166,7 @@ int
 provision_store_fs(const char *mapping, const char *mnt, uint64_t *bytes)
 {
 	const char	*mkstore[] = { "mkfs.xfs", "-q", "-f", "-m",
-			    "reflink=1", "-L", INSTALL_LABEL_SWMDATA, mapping,
+			    "reflink=1", "-L", SESSION_SWMDATA_LABEL, mapping,
 			    NULL };
 	int		 fd, dfd = -1, sfd = -1;
 

@@ -567,8 +567,9 @@ struct helper_disk_session {
  * DISK_STATUS's disks: each whole disk of the box
  * (swmdata_disks', and swmdata's own), its name, its use, and when it may
  * not be added the words why (swmdata_may_add); then the last add
- * (DISK_ADD): its state, its disk and, refused, its words.  Every string
- * NUL-terminated, the compositor makes sure.
+ * (DISK_ADD): its state, its disk, done the space it added, and its words
+ * (refused, why; done, its space to come at the next start).  Every
+ * string NUL-terminated, the compositor makes sure.
  */
 #define HELPER_DEVS		16
 #define HELPER_DEV_NAME		32
@@ -591,12 +592,13 @@ struct helper_disk_dev {
 struct helper_disk_add_state {
 	uint32_t	state;		/* HELPER_ADD_* */
 	uint32_t	pad;
+	uint64_t	sectors;	/* done: the space it added */
 	char		name[HELPER_DEV_NAME];
 	char		why[HELPER_ADD_WHY];
 };
 _Static_assert(sizeof(struct helper_disk_dev) == HELPER_DEV_NAME + 16 +
     HELPER_DEV_WHY, "helper_disk_dev is packed");
-_Static_assert(sizeof(struct helper_disk_add_state) == 8 + HELPER_DEV_NAME +
+_Static_assert(sizeof(struct helper_disk_add_state) == 16 + HELPER_DEV_NAME +
     HELPER_ADD_WHY, "helper_disk_add_state is packed");
 
 struct helper_disk_status {

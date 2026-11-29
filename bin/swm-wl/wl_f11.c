@@ -1389,19 +1389,22 @@ f11_move(struct f11 *f, int d)
 }
 
 /*
- * A key of the password an off, a delete or a place asks (ans_pass_key):
- * Enter with one typed does it, F11_SET or F11_MAKE, nothing left asked.
+ * A key of the password an off, a delete or a place asks, ANS_PASS_*
+ * (ans_pass_key), from a keyboard may lets act, else nothing asked: Enter
+ * with one typed does it, F11_SET or F11_MAKE, nothing left asked.
  */
 static enum f11_do
-f11_typed(struct f11 *f, xkb_keysym_t sym, const char *utf8,
-    size_t utf8_len)
+f11_typed(struct f11 *f, int key, const char *utf8, size_t utf8_len,
+    f11_gate *may, void *arg)
 {
 	uint32_t	mode = f->ask;
 
-	switch (ans_pass_key(&f->pw, sym == XKB_KEY_Return ||
-	    sym == XKB_KEY_KP_Enter ? ANS_PASS_ENTER : sym ==
-	    XKB_KEY_BackSpace ? ANS_PASS_BACK : ANS_PASS_CHAR, utf8,
-	    utf8_len)) {
+	if (!may(f, f->ask, arg)) {
+		f->ask = 0;
+		ans_pass_clear(&f->pw);
+		return (F11_DRAW);
+	}
+	switch (ans_pass_key(&f->pw, key, utf8, utf8_len)) {
 	case ANS_PASS_EMPTY:
 		f->ask = 0;
 		return (F11_DRAW);
@@ -1448,14 +1451,11 @@ f11_press(struct f11 *f, xkb_keysym_t sym, const char *utf8,
 	char				 p[sizeof(f->path)];
 	int				 k;
 
-	if (HELPER_TM_ASKS(f->ask)) {
-		if (!may(f, f->ask, arg)) {
-			f->ask = 0;
-			ans_pass_clear(&f->pw);
-			return (F11_DRAW);
-		}
-		return (f11_typed(f, sym, utf8, utf8_len));
-	}
+	if (HELPER_TM_ASKS(f->ask))
+		return (f11_typed(f, sym == XKB_KEY_Return ||
+		    sym == XKB_KEY_KP_Enter ? ANS_PASS_ENTER : sym ==
+		    XKB_KEY_BackSpace ? ANS_PASS_BACK : ANS_PASS_CHAR, utf8,
+		    utf8_len, may, arg));
 	f->msg[0] = '\0';
 	/*
 	 * d's question: o deletes the old points now, as the next hour would,
@@ -1714,9 +1714,9 @@ f11_listed(struct f11 *f, int rc, const char *err)
 
 /*
  * The popup's answer (wl_fscreen.h) as the key F11 already handles, so
- * its gates and rules stay one (f11_press): a password's Enter, else y;
- * a pick's own letter; Backspace; a typed character.  A cancel is Esc's,
- * f11_back.
+ * its gates and rules stay one: a password box's, the F screens' own
+ * (ans_pass_answer, f11_typed); else as f11_press's y, a pick's own
+ * letter.  A cancel is Esc's, f11_back.
  */
 enum f11_do
 f11_pop_answered(struct f11 *f, enum panel_answer a, const char *utf8,
@@ -1724,24 +1724,19 @@ f11_pop_answered(struct f11 *f, enum panel_answer a, const char *utf8,
 {
 	xkb_keysym_t	sym = XKB_KEY_NoSymbol;
 
-	switch (a) {
-	case PANEL_CANCEL:
+	if (a == PANEL_CANCEL) {
 		(void)f11_back(f);
 		return (F11_DRAW);
-	case PANEL_YES:
-		sym = HELPER_TM_ASKS(f->ask) ? XKB_KEY_Return : XKB_KEY_y;
-		break;
-	case PANEL_PICK:
+	}
+	if (HELPER_TM_ASKS(f->ask))
+		return (f11_typed(f, ans_pass_answer(a), utf8, len, may, arg));
+	if (a == PANEL_YES)
+		sym = XKB_KEY_y;
+	else if (a == PANEL_PICK) {
 		/* A pick is one lowercase letter: its keysym is its code. */
 		if (len != 1 || utf8[0] < 'a' || utf8[0] > 'z')
 			return (F11_NONE);
 		sym = (xkb_keysym_t)utf8[0];
-		break;
-	case PANEL_ERASE:
-		sym = XKB_KEY_BackSpace;
-		break;
-	case PANEL_TYPED:
-		break;
 	}
 	return (f11_press(f, sym, utf8, len, may, arg));
 }

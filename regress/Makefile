@@ -1256,7 +1256,7 @@ $(B)/test_f7_detail: ../bin/swm-wl/wl_f7.c ../bin/swm-wl/wl_fscreen.c \
 
 # The monitor's answers judged on now (wl_answer.c): its callers' rules.
 $(B)/test_wl_answer: ../bin/swm-wl/wl_answer.c $(LIBCOMPAT) \
-    ../bin/swm-wl/wl_answer.h
+    ../bin/swm-wl/wl_answer.h ../bin/swm-wl/wl_fscreen.h
 
 # F9's device table on a NUC's functions and GPU_STATUS.
 $(B)/test_f9_table: ../bin/swm-wl/wl_f9.c ../bin/swm-wl/wl_answer.c \

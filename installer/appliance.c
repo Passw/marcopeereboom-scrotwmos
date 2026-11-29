@@ -924,7 +924,7 @@ appliance_worlds(const struct install_answer *ans, const char *fill,
 			    a->label[r], home, (int)i, &a->label[r + 1],
 			    shome)) == NULL ||
 			    asprintf(&a->fstab[n], "LABEL=%s %s xfs "
-			    "rw,noexec,crypt\n", PROVISION_SWMDATA_LABEL,
+			    "rw,noexec,crypt\n", SESSION_SWMDATA_LABEL,
 			    SESSION_SWMDATA_ROOT) < 0 ||
 			    (a->host[n] = strdup(ans->hostname)) == NULL) {
 				warnx("world %s: config", aw->name);

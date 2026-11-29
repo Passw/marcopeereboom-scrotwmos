@@ -32,84 +32,52 @@
 #include "lib/libsession/dom0_fstab.h"	/* dom0_label_of */
 #include "lib/libsession/sysfs.h"
 
-#include <sys/file.h>
-#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 
-#include <linux/fs.h>	/* BLKGETDISKSEQ */
-
-#include <limits.h>
-
 #include <dirent.h>
 #include <err.h>
-#include <errno.h>
-#include <fcntl.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <time.h>
 #include <unistd.h>
 
-/*
- * A small sysfs text file, its trailing space trimmed and anything but
- * printable ASCII shown as '?'; "" if absent.
- */
-static void
-read_str(const char *dir, const char *leaf, char *out, size_t cap)
-{
-	size_t	 n;
-
-	if (sys_line(dir, leaf, out, cap) != 0)
-		return;
-	for (n = strlen(out); n > 0 && out[n - 1] == ' '; n--)
-		out[n - 1] = '\0';
-	/* A device names itself: no escape reaches the wizard's list. */
-	for (n = 0; out[n] != '\0'; n++)
-		if (out[n] < 0x20 || out[n] > 0x7e)
-			out[n] = '?';
-}
-
+struct parts_of {
+	const char	*devroot;
+	struct blockdev	*b;
+};
 
 /*
- * What a disk's partitions say it is, into b: the install media (a FAT32
- * partition labelled as make install-media labels it), a scrotwmos install
- * (a GPT partition named swmdata, as the installer names it) and its ESP
- * (the FAT32 partition labelled as the installer labels it).  A label is
- * read from devroot's node; with devroot NULL, from none.
+ * disk_parts's walk, on the partition part at pdir: what it says its disk
+ * is, into o->b: the install media (a FAT32 partition labelled as make
+ * install-media labels it), a scrotwmos install (a GPT partition named
+ * swmdata, as the installer names it) and its ESP (the FAT32 partition
+ * labelled as the installer labels it).  A label is read from
+ * o->devroot's node; with it NULL, from none.
  */
-static void
-parts_of(const char *devdir, const char *devroot, struct blockdev *b)
+static int
+part_of(const char *pdir, const char *part, void *arg)
 {
-	DIR		*d;
-	struct dirent	*e;
-	size_t		 nlen = strlen(b->name);
+	struct parts_of	*o = arg;
+	struct blockdev	*b = o->b;
+	char		 p[PATH_MAX], fn[DOM0_LABEL_MAX];
 
-	if ((d = opendir(devdir)) == NULL)
-		return;
-	while ((e = readdir(d)) != NULL) {
-		char	 p[PATH_MAX], fn[DOM0_LABEL_MAX];
-
-		if (strncmp(e->d_name, b->name, nlen) != 0 ||
-		    e->d_name[nlen] == '\0')
-			continue;
-		if (snprintf(p, sizeof(p), "%s/%s", devdir, e->d_name) <
-		    (int)sizeof(p) && sys_uevent(p, "PARTNAME", fn,
-		    sizeof(fn)) == 0 && strcmp(fn, INSTALL_LABEL_SWMDATA) == 0)
-			b->install = 1;
-		if (devroot == NULL || snprintf(p, sizeof(p), "%s/%s",
-		    devroot, e->d_name) >= (int)sizeof(p) ||
-		    dom0_label_of(p, DOM0_LABEL_VFAT, fn) != 0)
-			continue;
-		if (strcmp(fn, INSTALL_LABEL_MEDIA) == 0)
-			b->media = 1;
-		else if (strcmp(fn, INSTALL_LABEL_ESP) == 0 &&
-		    b->esp[0] == '\0' && strlen(e->d_name) < sizeof(b->esp))
-			memcpy(b->esp, e->d_name, strlen(e->d_name) + 1);
-	}
-	(void)closedir(d);
+	if (sys_uevent(pdir, "PARTNAME", fn, sizeof(fn)) == 0 &&
+	    strcmp(fn, SESSION_SWMDATA_LABEL) == 0)
+		b->install = 1;
+	if (o->devroot == NULL || snprintf(p, sizeof(p), "%s/%s",
+	    o->devroot, part) >= (int)sizeof(p) ||
+	    dom0_label_of(p, DOM0_LABEL_VFAT, fn) != 0)
+		return (0);
+	if (strcmp(fn, INSTALL_LABEL_MEDIA) == 0)
+		b->media = 1;
+	else if (strcmp(fn, INSTALL_LABEL_ESP) == 0 && b->esp[0] == '\0' &&
+	    strlen(part) < sizeof(b->esp))
+		memcpy(b->esp, part, strlen(part) + 1);
+	return (0);
 }
 
 int
@@ -118,6 +86,7 @@ block_scan(const char *sysroot, const char *devroot, struct blockdev *out,
 {
 	DIR		*d;
 	struct dirent	*e;
+	struct parts_of	 o;
 	int		 n = 0, i, media = 0;
 
 	if ((d = opendir(sysroot)) == NULL) {
@@ -159,10 +128,13 @@ block_scan(const char *sysroot, const char *devroot, struct blockdev *out,
 		memcpy(b->name, e->d_name, strlen(e->d_name) + 1);
 		b->size = size;
 		b->is_nvme = strncmp(e->d_name, "nvme", 4) == 0;
-		b->has_parts = disk_parts(devdir, e->d_name, NULL);
-		parts_of(devdir, devroot, b);
-		read_str(devdir, "device/model", b->model, sizeof(b->model));
-		read_str(devdir, "device/type", type, sizeof(type));
+		b->has_parts = disk_parts(devdir, e->d_name, NULL, NULL);
+		o.devroot = devroot;
+		o.b = b;
+		(void)disk_parts(devdir, b->name, part_of, &o);
+		(void)sys_text(devdir, "device/model", b->model,
+		    sizeof(b->model));
+		(void)sys_text(devdir, "device/type", type, sizeof(type));
 		disk_bus(devdir, b->bus, sizeof(b->bus));
 		if (b->bus[0] == '\0' && b->is_nvme)
 			(void)snprintf(b->bus, sizeof(b->bus), "nvme");
@@ -217,9 +189,6 @@ pick_largest(struct blockdev *devs, int n, int nvme_only)
 	return (best);
 }
 
-
-
-
 /* Take the disk a rule or a path landed on, if disk_state lets it.  0: take. */
 static int
 disk_take(const char *path, const char *name, int force, const char *sysroot,
@@ -251,7 +220,6 @@ disk_is_block(const char *path)
 	return (stat(path, &st) == 0 && S_ISBLK(st.st_mode));
 }
 
-
 /*
  * Is part partition n of the disk whose device number is disk, by the
  * kernel: a block device whose sysfs entry, put in dir, says it is
@@ -270,7 +238,7 @@ part_sysfs(dev_t disk, const char *part, int n, char *dir, size_t cap)
 	    minor(p.st_rdev));
 	if (sys_num(dir, "partition", 0) != (unsigned long long)n)
 		return (0);
-	read_str(dir, "../dev", parent, sizeof(parent));
+	(void)sys_text(dir, "../dev", parent, sizeof(parent));
 	(void)snprintf(want, sizeof(want), "%u:%u", major(disk), minor(disk));
 	return (strcmp(parent, want) == 0);
 }
@@ -340,17 +308,6 @@ disk_part_beside(dev_t part, const char *name, char *out, size_t cap)
 	return (rc);
 }
 
-/* The sysfs directory of the disk /dev/<name> under sysroot into dir. */
-static int
-disk_dir(const char *sysroot, const char *path, char *dir, size_t cap)
-{
-	if (strncmp(path, "/dev/", 5) != 0 || strchr(path + 5, '/') != NULL ||
-	    snprintf(dir, cap, "%s/%s", sysroot != NULL ? sysroot :
-	    "/sys/block", path + 5) >= (int)cap)
-		return (-1);
-	return (0);
-}
-
 unsigned long long
 disk_bytes(const char *sysroot, const char *path)
 {
@@ -360,16 +317,6 @@ disk_bytes(const char *sysroot, const char *path)
 	if (disk_dir(sysroot, path, dir, sizeof(dir)) != 0)
 		return (0);
 	return (sys_num(dir, "size", 0) * 512);
-}
-
-unsigned long long
-disk_seq(const char *sysroot, const char *path)
-{
-	char	dir[PATH_MAX];
-
-	if (disk_dir(sysroot, path, dir, sizeof(dir)) != 0)
-		return (0);
-	return (sys_num(dir, "diskseq", 0));
 }
 
 int

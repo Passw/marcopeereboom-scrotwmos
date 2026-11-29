@@ -38,6 +38,7 @@
 #include "lib/libsession/alert.h"
 #include "lib/libsession/dmcrypt.h"
 #include "lib/libsession/swmdata.h"
+#include "lib/libsession/blkdisk.h"
 #include "lib/libsession/mon_disk.h"
 #include "lib/libsession/dom0_fstab.h"
 #include "lib/libsession/kernel_blob.h"
@@ -4727,20 +4728,51 @@ handle_gpu_status(int ctl_fd)
 }
 
 /*
- * A request's session field (helper.h, TM_STATUS): NUL-terminated, every
- * byte after it zero, a name session_name_valid takes.
+ * A request's fields, as the compositor must lay them: every byte of buf
+ * from off to cap zero (zeros_from); a string NUL-terminated, zeros
+ * after (nul_field_ok), and not empty (str_field_ok); a password,
+ * passlen 1 to KEYS_SCREEN_PASS_MAX bytes with no NUL, zeros after
+ * (pass_field_ok).
+ */
+static int
+zeros_from(const char *buf, size_t cap, size_t off)
+{
+	for (; off < cap; off++)
+		if (buf[off] != '\0')
+			return (0);
+	return (1);
+}
+
+static int
+nul_field_ok(const char *s, size_t cap)
+{
+	const char	*e = memchr(s, '\0', cap);
+
+	return (e != NULL && zeros_from(s, cap, (size_t)(e - s)));
+}
+
+static int
+str_field_ok(const char *s, size_t cap)
+{
+	return (s[0] != '\0' && nul_field_ok(s, cap));
+}
+
+static int
+pass_field_ok(const char *pass, size_t cap, uint32_t passlen)
+{
+	return (passlen > 0 && passlen <= KEYS_SCREEN_PASS_MAX &&
+	    passlen <= cap && memchr(pass, '\0', passlen) == NULL &&
+	    zeros_from(pass, cap, passlen));
+}
+
+/*
+ * A request's session field (helper.h, TM_STATUS): a string, as
+ * str_field_ok's, a name session_name_valid takes.
  */
 static int
 tm_session_ok(const char s[SESSION_NAME_MAX])
 {
-	const char	*e;
-
-	if ((e = memchr(s, '\0', SESSION_NAME_MAX)) == NULL)
-		return (0);
-	while (++e < s + SESSION_NAME_MAX)
-		if (*e != '\0')
-			return (0);
-	return (session_name_valid(s));
+	return (str_field_ok(s, SESSION_NAME_MAX) && session_name_valid(s));
 }
 
 /*
@@ -4774,18 +4806,15 @@ handle_tm_list(int ctl_fd)
 {
 	static struct helper_tm_list	 b;
 	static struct helper_tm_rows	 out;
-	const char			*why = NULL, *e;
+	const char			*why = NULL;
 	int				 rc;
 
 	if (readn(ctl_fd, &b, sizeof(b)) != 0)
 		return (-1);	/* the stream is dead */
+	/* Its path may be empty, unlike TM_SET's look. */
 	if (!tm_session_ok(b.session) || b.share > 1 ||
-	    (e = memchr(b.path, '\0', sizeof(b.path))) == NULL)
+	    !nul_field_ok(b.path, sizeof(b.path)))
 		why = "a request F11 does not make";
-	else
-		while (why == NULL && ++e < b.path + sizeof(b.path))
-			if (*e != '\0')
-				why = "a request F11 does not make";
 	if (why == NULL && (rc = tt_list(monitor_tt, b.session, (int)b.share,
 	    (time_t)b.hour, b.path, b.off, &out, &why)) < 0 && why == NULL)
 		why = "the point's directory did not answer";
@@ -4798,37 +4827,6 @@ handle_tm_list(int ctl_fd)
 		out.reading = 1;
 	}
 	return (send_record(ctl_fd, &out, sizeof(out)));
-}
-
-/*
- * A request's fields, as the compositor must lay them: every byte of buf
- * from off to cap zero (zeros_from); a string, not empty, NUL-terminated,
- * zeros after (str_field_ok); a password, passlen 1 to
- * KEYS_SCREEN_PASS_MAX bytes with no NUL, zeros after (pass_field_ok).
- */
-static int
-zeros_from(const char *buf, size_t cap, size_t off)
-{
-	for (; off < cap; off++)
-		if (buf[off] != '\0')
-			return (0);
-	return (1);
-}
-
-static int
-str_field_ok(const char *s, size_t cap)
-{
-	const char	*e = memchr(s, '\0', cap);
-
-	return (e != NULL && e != s && zeros_from(s, cap, (size_t)(e - s)));
-}
-
-static int
-pass_field_ok(const char *pass, size_t cap, uint32_t passlen)
-{
-	return (passlen > 0 && passlen <= KEYS_SCREEN_PASS_MAX &&
-	    passlen <= cap && memchr(pass, '\0', passlen) == NULL &&
-	    zeros_from(pass, cap, passlen));
 }
 
 /*
@@ -4890,8 +4888,9 @@ handle_disk_add(int ctl_fd)
 		explicit_bzero(&b, sizeof(b));	/* its password */
 		return (-1);	/* the stream is dead */
 	}
-	if (!str_field_ok(b.name, sizeof(b.name)) || b.pad != 0 ||
-	    !pass_field_ok(b.pass, sizeof(b.pass), b.passlen))
+	/* A kernel's disk name: no "/" reaches "/dev/%s". */
+	if (!str_field_ok(b.name, sizeof(b.name)) || !disk_name_ok(b.name) ||
+	    b.pad != 0 || !pass_field_ok(b.pass, sizeof(b.pass), b.passlen))
 		why = "a request F6 does not make";
 	else if (monitor_swm_at < 0)
 		why = "this machine's disk is not open";
@@ -4905,8 +4904,9 @@ handle_disk_add(int ctl_fd)
 	}
 	explicit_bzero(b.pass, sizeof(b.pass));	/* held the password */
 	if (why != NULL) {
-		warnx("monitor: disk %s: not added: %s", str_field_ok(b.name,
-		    sizeof(b.name)) ? b.name : "?", why);
+		warnx("monitor: disk %s: not added: %s",
+		    str_field_ok(b.name, sizeof(b.name)) &&
+		    disk_name_ok(b.name) ? b.name : "?", why);
 		send_error(ctl_fd, why);
 		return (0);
 	}

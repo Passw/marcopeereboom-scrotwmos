@@ -35,6 +35,12 @@
 int	sys_line(const char *dir, const char *file, char *buf, size_t len);
 
 /*
+ * sys_line's line as words a screen may show (a disk's model): its
+ * trailing spaces cut, each byte not printable ASCII a '?'.  0, or -1.
+ */
+int	sys_text(const char *dir, const char *file, char *buf, size_t len);
+
+/*
  * A sysfs file's number under dir, decimal as the kernel prints them:
  * def when there is no file, or no number in it.
  */

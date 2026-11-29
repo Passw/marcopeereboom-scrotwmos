@@ -58,7 +58,6 @@
 #include "lib/libsession/sysfs.h"	/* sys_block_name */
 #include "lib/libswm/safe_text.h"
 
-#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/statvfs.h>
 #include <sys/sysmacros.h>
@@ -132,6 +131,22 @@ static const struct panel_popup	*panel_pop;
 static void	panel_close(void);
 static void	panel_draw(void);
 static struct wlr_output *panel_where(void);
+
+/*
+ * A screen's popup p up, its answer answer, while up says so (its words
+ * built now); else gone, when it was the one up.
+ */
+static void
+panel_pop_show(struct panel_popup *p, bool up,
+    void (*answer)(enum panel_answer, const char *, size_t, enum key_trust,
+    void *))
+{
+	if (up) {
+		p->answer = answer;
+		panel_pop = p;
+	} else if (panel_pop == p)
+		panel_pop = NULL;
+}
 
 /*
  * F2 top: a row per session the config names, its numbers from the
@@ -764,9 +779,16 @@ f2_detail_line(char *raw, size_t len, int idx)
 #define F6_DGRAPH_COL	(3 + PANEL_STATUS_COL + 11 + 2)
 #define F6_RATE_MIN	1024	/* KiB/s: a graph's least full height */
 
+/*
+ * A disk: its name, size and model (sysfs); its row in the DISK_STATUS
+ * last answered (dev, zero none), what its use word and its add are
+ * from, so a shows what its row drew.
+ */
 struct f6_row {
 	char		name[NAME_MAX + 1];
 	long long	mib;
+	char		model[F6_MODEL];
+	struct helper_disk_dev dev;
 	bool		removable;
 	long long	rd, wr;		/* sectors read, written; F2_NONE */
 	int		rd_hist[PANEL_HIST];	/* KiB/s, oldest first */
@@ -815,7 +837,6 @@ static uint64_t			 f6i_ms;	/* the last asked */
 static struct f6_add		 f6a;
 static struct f6_ask		 f6q;
 static struct panel_popup	 f6_pop;
-static bool			 f6_pinned;
 
 /* A number read from /sys/class/block/name/file, or F2_NONE. */
 static long long
@@ -862,6 +883,7 @@ f6_sample(void)
 	struct f6_row	*r;
 	struct dirent	*de;
 	DIR		*d;
+	char		 dir[PATH_MAX];
 	int		 oldn = f6_n, i;
 
 	memcpy(old, f6, sizeof(old));
@@ -887,6 +909,9 @@ f6_sample(void)
 				*r = old[i];
 		r->mib = f6_sys(de->d_name, "size") / 2048;
 		r->removable = f6_sys(de->d_name, "removable") == 1;
+		(void)snprintf(dir, sizeof(dir), "/sys/class/block/%s/device",
+		    de->d_name);
+		(void)sys_text(dir, "model", r->model, sizeof(r->model));
 	}
 	(void)closedir(d);
 	f6_nav_disks(&f6v, f6_n);	/* a disk gone: the selection on one */
@@ -1005,6 +1030,7 @@ f6_images_done(int rc, const char *err, void *arg)
 {
 	struct f6_img				 old[F6_IMAGES], *im;
 	const struct helper_disk_session	*s;
+	const struct helper_disk_dev		*d;
 	char					 path[PATH_MAX];
 	uint64_t				 now, was;
 	uint32_t				 i;
@@ -1024,6 +1050,14 @@ f6_images_done(int rc, const char *err, void *arg)
 		memset(&f6ds, 0, sizeof(f6ds));
 	else
 		f6_add_status(&f6a, &f6ds.add);
+	/* Each disk's row of it, drawn and used from here. */
+	for (j = 0; j < f6_n; j++) {
+		d = f6_dev_of(&f6ds, f6[j].name);
+		if (d != NULL)
+			f6[j].dev = *d;
+		else
+			memset(&f6[j].dev, 0, sizeof(f6[j].dev));
+	}
 	for (i = 0; i < f6ds.n; i++) {
 		s = &f6ds.s[i];
 		if (s->stopped)		/* F11's disaster recovery's alone */
@@ -1243,10 +1277,9 @@ f6_line(char *raw, size_t len, int idx)
 	int			 i;
 
 	f6_at_now(&a);
-	if (idx == a.add) {
-		r = f6_row_of(f6a.st.name);
-		f6_add_line(raw, len, &f6a, r != NULL ? r->mib : F2_NONE);
-	} else if (idx == a.place) {
+	if (idx == a.add)
+		f6_add_line(raw, len, &f6a);
+	else if (idx == a.place) {
 		v = f6_place(name, sizeof(name));
 		(void)snprintf(label, sizeof(label), "Backup of %s", name);
 		(void)panel_status(raw, len, label, v);
@@ -1261,7 +1294,7 @@ f6_line(char *raw, size_t len, int idx)
 			f6_disk_line(raw, len, r->name, r->mib,
 			    F6_LAST(r->rd_hist, r->nhist),
 			    F6_LAST(r->wr_hist, r->nhist), r->removable,
-			    f6_use(&f6ds, &f6a, r->name));
+			    f6_use(&r->dev, &f6a, r->name));
 		} else
 			f6_more_line(raw, len, f6_more);
 	} else if (idx >= a.mounts && idx < a.images - 1) {
@@ -1344,8 +1377,10 @@ f6_keys_now(int *state)
 	*state = (f6_n > 0 ? PANEL_S_ROWS : 0) |
 	    (f6_lines() - 1 > panel_body ? PANEL_S_SCROLLS : 0);
 	if (f6_n > 0 && f6a.st.state != HELPER_ADD_RUNNING &&
-	    strcmp(f6_use(&f6ds, &f6a, f6[f6v.sel].name), "new") == 0)
+	    f6[f6v.sel].dev.use == HELPER_DEV_NEW)
 		*state |= F6_S_ADD;
+	if (f6_n > 0 && f6[f6v.sel].dev.use == HELPER_DEV_NOT)
+		*state |= F6_S_WHY;
 	return (&f6_keys_list);
 }
 /*
@@ -3514,7 +3549,6 @@ static void	f9_sample(void);
 static void	f9_sample_rest(unsigned);
 static void	f9_pop_sync(void);
 static struct ans_f9	f9_ans;	/* samples sent, y's, the card acted on */
-static bool		f9_pinned;	/* its password buffers mlocked */
 static void	f9_act(const struct f9_detail *);
 static void	f9_acted(void);
 
@@ -4444,7 +4478,6 @@ static struct panel_popup	f11_pop;
 static void	f11_pop_sync(void);
 static void	f11_pop_answer(enum panel_answer, const char *, size_t,
 	    enum key_trust, void *);
-static bool		f11_pinned;
 
 static struct helper_tm_status	f11_st_in;	/* the reply, as it comes */
 static struct helper_disk_status f11_ds_in;	/* DISK_STATUS's, for it */
@@ -4699,11 +4732,7 @@ f11_key(xkb_keysym_t sym, const char *utf8, size_t utf8_len,
 static void
 f11_pop_sync(void)
 {
-	if (f11_popup(&f11, &f11_pop)) {
-		f11_pop.answer = f11_pop_answer;
-		panel_pop = &f11_pop;
-	} else if (panel_pop == &f11_pop)
-		panel_pop = NULL;
+	panel_pop_show(&f11_pop, f11_popup(&f11, &f11_pop), f11_pop_answer);
 }
 
 /*
@@ -5984,23 +6013,23 @@ static void	f6_pop_answer(enum panel_answer, const char *, size_t,
 static void
 f6_pop_sync(void)
 {
-	if (f6_popup(&f6q, &f6_pop)) {
-		f6_pop.answer = f6_pop_answer;
-		panel_pop = &f6_pop;
-	} else if (panel_pop == &f6_pop)
-		panel_pop = NULL;
+	panel_pop_show(&f6_pop, f6_popup(&f6q, &f6_pop), f6_pop_answer);
 }
 
-/* DISK_ADD's answer: the add started, or refused and why. */
+/* DISK_ADD's answer for disk arg, its own copy: the add started, or why not. */
 static void
 f6_add_done(int rc, const char *err, void *arg)
 {
-	(void)arg;
+	char	*name = arg;
+
 	f6_add_answer(&f6a, rc, err);
 	if (rc != 0)
-		warnx("panel 6: disk %s not added: %s", f6a.st.name, err);
+		warnx("panel 6: disk %s not added: %s", name != NULL ? name :
+		    "?", err);
 	else
-		warnx("panel 6: disk %s being added", f6a.st.name);
+		warnx("panel 6: disk %s being added", name != NULL ? name :
+		    "?");
+	free(name);
 	f6_images();
 	if (panel_open == 6)
 		panel_draw();
@@ -6025,7 +6054,7 @@ f6_pop_answer(enum panel_answer a, const char *utf8, size_t len,
 		warnx("panel 6: adding disk %s", f6q.disk);
 		f6_add_sent(&f6a, f6q.disk);
 		privsep_async_disk_add(f6q.disk, f6q.seq, f6q.pw.pass,
-		    f6_add_done, NULL);
+		    f6_add_done, strdup(f6q.disk));
 		f6_ask_end(&f6q);	/* the request has the password */
 	}
 	f6_pop_sync();
@@ -6039,13 +6068,14 @@ f6_pop_answer(enum panel_answer a, const char *utf8, size_t len,
 static void
 f6_add_key(enum key_trust key)
 {
-	const char	*name = f6[f6v.sel].name;
+	const struct f6_row	*r = &f6[f6v.sel];
+	const char		*name = r->name;
 
 	if (panel_may_act(key, KEY_KEPT, panel_real, panel_drawn))
-		f6_ask_add(&f6q, &f6ds, &f6a, name);
+		f6_ask_add(&f6q, &r->dev, &f6a, name, r->mib, r->model);
 	else if (key != KEY_PROGRAM && panel_real && panel_drawn)
-		f6_not(&f6q, "This keyboard cannot add a disk: it was not "
-		    "there at boot or accepted on the USB screen");
+		f6_not(&f6q, name, "this keyboard cannot add a disk: it was "
+		    "not there at boot or accepted on the USB screen");
 	else {
 		warnx("panel 6: a client's keyboard cannot add a disk");
 		return;
@@ -6725,12 +6755,6 @@ panel_toggle(int n, bool real)
 		f2_gpu_sample(true);
 		break;
 	case 6:
-		/* Its password's buffer pinned once, as F11's. */
-		if (!f6_pinned) {
-			if (mlock(f6q.pw.pass, sizeof(f6q.pw.pass)) != 0)
-				warn("panel 6: mlock the password's buffer");
-			f6_pinned = true;
-		}
 		memset(&f6v, 0, sizeof(f6v));
 		f6_open[0] = '\0';
 		f6_ask_end(&f6q);
@@ -6752,13 +6776,6 @@ panel_toggle(int n, bool real)
 		f8_sample();
 		break;
 	case 9:
-		/* Its passwords' buffers pinned once, as F11's. */
-		if (!f9_pinned) {
-			if (mlock(f9d.pw.pass, sizeof(f9d.pw.pass)) != 0 ||
-			    mlock(f9_ans.pass, sizeof(f9_ans.pass)) != 0)
-				warn("panel 9: mlock the password's buffers");
-			f9_pinned = true;
-		}
 		memset(&f9v, 0, sizeof(f9v));
 		f9v.opened = true;
 		memset(&f9d, 0, sizeof(f9d));
@@ -6790,12 +6807,6 @@ panel_toggle(int n, bool real)
 		f5_sample();
 		break;
 	case 11:
-		/* Its password's buffer pinned once, as the lock's. */
-		if (!f11_pinned) {
-			if (mlock(f11.pw.pass, sizeof(f11.pw.pass)) != 0)
-				warn("panel 11: mlock the password's buffer");
-			f11_pinned = true;
-		}
 		f11_reset(&f11);
 		panel_session(f11.session, sizeof(f11.session));
 		f11_sample();
@@ -7047,6 +7058,11 @@ panel_setup(struct wlr_scene_tree *root)
 		errx(1, "panel_setup: wlr_scene_tree_create failed");
 	if (PANEL_RINGS)
 		f2_arm(true);	/* the graphs' rings, from the start */
+	/* The screens' password buffers pinned before they hold a byte. */
+	ans_pin(f6q.pw.pass, sizeof(f6q.pw.pass), "panel 6");
+	ans_pin(f9d.pw.pass, sizeof(f9d.pw.pass), "panel 9");
+	ans_pin(f9_ans.pass, sizeof(f9_ans.pass), "panel 9");
+	ans_pin(f11.pw.pass, sizeof(f11.pw.pass), "panel 11");
 }
 
 /* Before the display goes; the tree goes with the scene. */

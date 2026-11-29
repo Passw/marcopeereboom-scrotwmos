@@ -26,7 +26,7 @@
 #include <string.h>	/* xstrdup */
 
 #include "installer/step.h"	/* the steps on the screen */
-#include "lib/libsession/blkdisk.h"	/* disk_claim, disk_state */
+#include "lib/libsession/blkdisk.h"	/* disk_claim, disk_seq, disk_state */
 #include "lib/libsession/session.h"	/* SESSION_STORE_* */
 
 /*
@@ -513,8 +513,6 @@ struct plan {
 /* The filesystem labels the plan assigns and then refers to. */
 #define INSTALL_LABEL_ESP	"ESP"
 #define INSTALL_LABEL_ROOT	"void-root"
-/* The appliance's data partition's GPT name; provision labels its LUKS2. */
-#define INSTALL_LABEL_SWMDATA	"swmdata"
 /*
  * The ESP's twin: the appliance's last partition's GPT name and its vfat
  * label, never the ESP's.
@@ -953,7 +951,7 @@ int	disk_is_loop(const char *path);
 /* True if path is a block device (stat + S_ISBLK): a real install target. */
 int	disk_is_block(const char *path);
 
-/* disk_claim, disk_state: lib/libsession/blkdisk.h. */
+/* disk_claim, disk_seq, disk_state: lib/libsession/blkdisk.h. */
 /*
  * Is part partition n of the disk held open as diskfd, by the kernel
  * (sysfs: its number, and its parent's device number), starting at start
@@ -966,8 +964,6 @@ int	disk_part_of(int diskfd, const char *part, int n,
  * disk_resolve read it: sysroot (NULL: /sys/block).  0 if unknown.
  */
 unsigned long long	disk_bytes(const char *sysroot, const char *path);
-/* Its diskseq, read the same way; 0 if unknown. */
-unsigned long long	disk_seq(const char *sysroot, const char *path);
 /*
  * The extent of part, partition n of the disk held open as diskfd by the
  * kernel (as disk_part_of), its GPT name name (NULL: any), in 512-byte

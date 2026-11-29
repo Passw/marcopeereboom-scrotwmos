@@ -57,7 +57,7 @@
  * header || image], already release-signed: the installer never holds that
  * key) and the sealed world config; per world the sealed disk key, and the
  * sealed home key if it has one; with a swmdata, LUKS2-format it under the
- * disk key (labelled PROVISION_SWMDATA_LABEL, xfs inside, the same label),
+ * disk key (labelled SESSION_SWMDATA_LABEL, xfs inside, the same label),
  * mount it, and make SESSION_IMAGE_STORE in it; make each image there and
  * LUKS2-format it the way the daemonless dom0 opens it (aes-xts-plain64,
  * 512-bit key, data at 32768 512-byte sectors, 4096-byte sector, xfs inside)
@@ -108,8 +108,6 @@
 #define PROVISION_IMAGE_DEFAULT_BYTES	(1ULL << 30)
 /* The LUKS2 header (16 MiB) and the smallest xfs mkfs.xfs makes (300 MiB). */
 #define PROVISION_IMAGE_MIN_BYTES	((16ULL + 300) << 20)
-/* The LUKS2 and xfs label the dom0 finds swmdata by. */
-#define PROVISION_SWMDATA_LABEL		"swmdata"
 /* Where swmdata and each image mount while provision fills them (mkdtemp). */
 #define PROVISION_MNT_TEMPLATE		"/tmp/.swmmntXXXXXX"
 /* The words of a fill command, before the mount path is added. */

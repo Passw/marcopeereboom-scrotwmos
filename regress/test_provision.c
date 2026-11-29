@@ -2564,7 +2564,7 @@ main(void)
 		/* LUKS2 binary header: magic, version 2, label at 24. */
 		ok = pread(fd, buf, 512, 0) == 512 &&
 		    memcmp(buf, "LUKS\xba\xbe\0\2", 8) == 0 &&
-		    strcmp((char *)buf + 24, PROVISION_SWMDATA_LABEL) == 0;
+		    strcmp((char *)buf + 24, SESSION_SWMDATA_LABEL) == 0;
 		(void)close(fd);
 	}
 	if (ok && open_blob(esp, master[0], KEYS_BLOB_DISK, NULL, disk,
@@ -2590,7 +2590,7 @@ main(void)
 		if (ok) {
 			ok = pread(fd, buf, 512, 0) == 512 &&
 			    strncmp((char *)buf + 108,
-			    PROVISION_SWMDATA_LABEL, 12) == 0;
+			    SESSION_SWMDATA_LABEL, 12) == 0;
 			(void)close(fd);
 		}
 	} else
