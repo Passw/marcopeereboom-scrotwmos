@@ -240,12 +240,24 @@ CONFIG_CRYPTO_AES=y
 
 # Filesystems the dom0 touches: XFS (swmdata data pool) and vfat (the ESP the
 # stub read the PE from; the running dom0 mounts it to update slots -- as plain
-# files on the vfat, NOT via EFI boot variables).
+# files on the vfat, NOT via EFI boot variables).  The base's ext4 and
+# iso9660 go: each is a parser of a disk that is plugged in.  A USB place's
+# ext4 is ttvm's to mount (ttvm.fragment), on the whole disk dom0 opens.
 CONFIG_XFS_FS=y
 CONFIG_VFAT_FS=y
 CONFIG_FAT_FS=y
 CONFIG_NLS_CODEPAGE_437=y
 CONFIG_NLS_ISO8859_1=y
+# CONFIG_EXT4_FS is not set
+# CONFIG_ISO9660_FS is not set
+# A mounted block device does not open for write, and one open for write
+# does not mount (block/bdev.c bdev_writes_blocked).  Nothing in the dom0
+# or the installer writes to a mounted device.
+# CONFIG_BLK_DEV_WRITE_MOUNTED is not set
+# No SCSI generic and no CD-ROM driver: nothing sends a raw SCSI command
+# or reads an optical disc.  A SATA or USB disk is sd's.
+# CONFIG_CHR_DEV_SG is not set
+# CONFIG_BLK_DEV_SR is not set
 
 # efivarfs: OFF.  Nothing in the dom0 reads or writes an EFI variable: slot
 # selection uses no EFI boot variables (no efibootmgr / BootNext / BootOrder),
