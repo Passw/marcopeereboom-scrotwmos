@@ -179,6 +179,7 @@ dmcrypt_name(struct dmcrypt *dc, const char *prefix)
 static int	loop_attach_once(int, int, int *, int *);
 static int	dm_resume(int, const char *);
 static int	dm_remove(int, const char *, uint32_t);
+static int	dm_suspend_flags(int, const char *, uint32_t);
 
 int
 dmcrypt_loop_attach(int ifd, int ro, int *nr_out, int *fd_out)
@@ -394,6 +395,35 @@ fail:
 	return (-1);
 }
 
+/*
+ * name's table swapped for t[0..n) while what sits on it runs: loaded
+ * inactive, then the device suspended with no filesystem freeze (every
+ * sector it had maps as before, so the suspend only drains what is in
+ * flight) and resumed on the new table.  Nothing between the two ioctls:
+ * a write to a file on the device would wait on it.  0, or -1 said: not
+ * suspended, the inactive table cleared, so no later resume takes it;
+ * suspended, resumed (twice tried) either way.
+ */
+static int
+dm_swap(const char *name, const struct dm_tgt *t, size_t n)
+{
+	struct dm_ioctl	di;
+	int		cfd, rc = 0;
+
+	if ((cfd = dmcrypt_control()) < 0 || dm_table(cfd, name, t, n, 0) != 0)
+		return (-1);
+	if (dm_suspend_flags(cfd, name, DM_SUSPEND_FLAG |
+	    DM_SKIP_LOCKFS_FLAG) != 0) {
+		memset(&di, 0, sizeof(di));
+		dm_hdr(&di, (uint32_t)sizeof(di), DM_SECURE_DATA_FLAG, name);
+		(void)ioctl(cfd, DM_TABLE_CLEAR, &di);
+		return (-1);
+	}
+	if (dm_resume(cfd, name) != 0 && dm_resume(cfd, name) != 0)
+		rc = -1;
+	return (rc);
+}
+
 /* The crypt mapping of sectors of loopdev from dev_off up (dm_up). */
 static int
 crypt_up(struct dmcrypt *dc, const char *prefix, const char *node_path,
@@ -434,7 +464,9 @@ crypt_up(struct dmcrypt *dc, const char *prefix, const char *node_path,
 	t.len = sectors;
 	t.type = "crypt";
 	t.params = params;
-	rc = dm_up(dc, prefix, node_path, &t, 1, ro);
+	/* No node: dc's live table swapped (dmcrypt_grow). */
+	rc = node_path == NULL ? dm_swap(dc->name, &t, 1) :
+	    dm_up(dc, prefix, node_path, &t, 1, ro);
 	explicit_bzero(params, sizeof(params));		/* held the key */
 	return (rc);
 }
@@ -662,42 +694,40 @@ dmcrypt_open_trim(int ifd, const uint8_t *key, size_t keylen,
 	return (crypt_open(ifd, key, keylen, 0, node_path, prefix, 1, dc));
 }
 
-int
-dmcrypt_join(const struct dmcrypt_seg *seg, size_t n, const char *node_path,
-    const char *prefix, struct dmcrypt *dc)
+/* A join's params, one segment each: "major:minor offset". */
+#define JOIN_PARAM_LEN	(DMCRYPT_DEVPATH_MAX + 24)
+
+/*
+ * The join of seg[0..n) as targets into t, their params in params: each
+ * segment a block device, its one-writer lock taken on the caller's fd
+ * (held while the caller holds it, as dmcrypt_open's; taken again on the
+ * same fd it is held already), sized and its magic checked off that fd.
+ * Its sectors, or 0 said.
+ */
+static uint64_t
+join_table(const struct dmcrypt_seg *seg, size_t n,
+    char params[][JOIN_PARAM_LEN], struct dm_tgt *t)
 {
-	char		params[DMCRYPT_JOIN_MAX][DMCRYPT_DEVPATH_MAX + 24];
-	struct dm_tgt	t[DMCRYPT_JOIN_MAX];
 	uint64_t	at = 0, len;
 	dev_t		blkdev;
 	size_t		i;
 
-	memset(dc, 0, sizeof(*dc));
-	dc->img_fd = -1;
-	dc->loop_fd = -1;
-	dc->loop_nr = -1;
-	if (n == 0 || n > DMCRYPT_JOIN_MAX ||
-	    strlen(node_path) >= sizeof(dc->node)) {
-		warnx("dmcrypt: join of %zu, or its node too long", n);
-		return (-1);
+	if (n == 0 || n > DMCRYPT_JOIN_MAX) {
+		warnx("dmcrypt: a join of %zu", n);
+		return (0);
 	}
-	/*
-	 * Each segment a block device, its one-writer lock taken on the
-	 * caller's fd (held while the caller holds it, as dmcrypt_open's),
-	 * sized and its magic checked off that fd.
-	 */
 	for (i = 0; i < n; i++) {
 		if (image_lock(seg[i].fd) != 0) {
 			warn("dmcrypt: join: segment %zu is mapped (flock)", i);
-			return (-1);
+			return (0);
 		}
 		if ((len = image_probe(seg[i].fd, seg[i].off, seg[i].luks,
 		    &blkdev)) == 0)
-			return (-1);
+			return (0);
 		if (blkdev == 0) {
 			warnx("dmcrypt: join: segment %zu: not a block device",
 			    i);
-			return (-1);
+			return (0);
 		}
 		/* A length given is the device's own: no sector moves. */
 		if (seg[i].len != 0 && seg[i].len != len) {
@@ -705,9 +735,9 @@ dmcrypt_join(const struct dmcrypt_seg *seg, size_t n, const char *node_path,
 			    "device has %llu", i,
 			    (unsigned long long)seg[i].len,
 			    (unsigned long long)len);
-			return (-1);
+			return (0);
 		}
-		(void)snprintf(params[i], sizeof(params[i]), "%u:%u %llu",
+		(void)snprintf(params[i], JOIN_PARAM_LEN, "%u:%u %llu",
 		    major(blkdev), minor(blkdev),
 		    (unsigned long long)seg[i].off);
 		t[i].start = at;
@@ -716,7 +746,57 @@ dmcrypt_join(const struct dmcrypt_seg *seg, size_t n, const char *node_path,
 		t[i].params = params[i];
 		at += len;
 	}
+	return (at);
+}
+
+int
+dmcrypt_join(const struct dmcrypt_seg *seg, size_t n, const char *node_path,
+    const char *prefix, struct dmcrypt *dc)
+{
+	char		params[DMCRYPT_JOIN_MAX][JOIN_PARAM_LEN];
+	struct dm_tgt	t[DMCRYPT_JOIN_MAX];
+
+	memset(dc, 0, sizeof(*dc));
+	dc->img_fd = -1;
+	dc->loop_fd = -1;
+	dc->loop_nr = -1;
+	if (strlen(node_path) >= sizeof(dc->node)) {
+		warnx("dmcrypt: join: its node too long");
+		return (-1);
+	}
+	if (join_table(seg, n, params, t) == 0)
+		return (-1);
 	return (dm_up(dc, prefix, node_path, t, n, 0));
+}
+
+int
+dmcrypt_join_grow(struct dmcrypt *dc, const struct dmcrypt_seg *seg,
+    size_t n)
+{
+	char		params[DMCRYPT_JOIN_MAX][JOIN_PARAM_LEN];
+	struct dm_tgt	t[DMCRYPT_JOIN_MAX];
+
+	if (join_table(seg, n, params, t) == 0)
+		return (-1);
+	return (dm_swap(dc->name, t, n));
+}
+
+int
+dmcrypt_grow(struct dmcrypt *dc, dev_t under, uint64_t sectors)
+{
+	uint8_t	key[DMCRYPT_KEY_MAX];
+	char	dev[DMCRYPT_DEVPATH_MAX];
+	int	rc;
+
+	if (dmcrypt_key_read(dc->name, key, sizeof(key)) != 0) {
+		warnx("dmcrypt: %s: its key not read back", dc->name);
+		return (-1);
+	}
+	(void)snprintf(dev, sizeof(dev), "%u:%u", major(under), minor(under));
+	rc = crypt_up(dc, NULL, NULL, sectors - sectors % DMCRYPT_SECTOR_RATIO,
+	    0, dev, key, sizeof(key), 0, 1);
+	explicit_bzero(key, sizeof(key));
+	return (rc);
 }
 
 int

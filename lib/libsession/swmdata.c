@@ -22,8 +22,10 @@
 
 #include "lib/libsession/swmdata.h"
 #include "lib/libsession/sysfs.h"
+#include "lib/libcompat/strl.h"
 
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/statfs.h>
 
 #include <dirent.h>
@@ -205,6 +207,13 @@ swmdata_open(int pfd, char disks[][NAME_MAX + 1], size_t ndisks,
 		goto out;
 	}
 	sd->sectors /= 512;
+	/* The join's disks as mapped, for an add's tag. */
+	if (list != NULL)
+		sd->join_list = *list;
+	else
+		sd->join_list.d[0].sectors = sd->sectors;
+	sd->join_list.count = (uint8_t)n;
+	sd->join_list.index = 0;
 	if (sd->fs.bytes > sd->sectors * 512) {
 		if (list != NULL && n < list->count)
 			(void)snprintf(why, whylen, "disk %s %s of %llu GiB "
@@ -225,22 +234,22 @@ out:
 	return (rc);
 }
 
-/* XFS at mnt grown to the whole mapping, when it is smaller. */
-static void
-swmdata_grow(const char *mnt, const struct swmdata *sd)
+/* XFS at mnt grown to the whole mapping, when it is smaller.  0, or -1. */
+static int
+swmdata_grow(const char *mnt, struct swmdata *sd)
 {
 	struct xfs_growfs_data	g;
 	struct statfs		before, after;
-	int			fd;
+	int			fd, rc = 0;
 
 	if (sd->fs.block == 0 || sd->fs.bytes >= sd->sectors * 512)
-		return;
+		return (0);
 	memset(&g, 0, sizeof(g));
 	g.newblocks = sd->sectors * 512 / sd->fs.block;
 	g.imaxpct = sd->fs.imaxpct;
 	if ((fd = open(mnt, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
 		warn("swmdata: %s", mnt);
-		return;
+		return (-1);
 	}
 	/*
 	 * Too little past the last AG for one of its own, the kernel grows
@@ -248,16 +257,19 @@ swmdata_grow(const char *mnt, const struct swmdata *sd)
 	 */
 	if (fstatfs(fd, &before) != 0 ||
 	    ioctl(fd, XFS_IOC_FSGROWFSDATA, &g) != 0 ||
-	    fstatfs(fd, &after) != 0)
+	    fstatfs(fd, &after) != 0) {
 		warn("swmdata: grow %s to %llu blocks", mnt,
 		    (unsigned long long)g.newblocks);
-	else if (after.f_blocks > before.f_blocks)
+		rc = -1;
+	} else if (after.f_blocks > before.f_blocks) {
+		sd->fs.bytes = g.newblocks * sd->fs.block;
 		warnx("swmdata: %s grown to %llu MiB", mnt,
 		    (unsigned long long)(sd->sectors >> 11));
-	else
+	} else
 		warnx("swmdata: %s: the space past it too small to grow into",
 		    mnt);
 	(void)close(fd);
+	return (rc);
 }
 
 int
@@ -268,10 +280,139 @@ swmdata_mount(const struct dom0_fstab_ent *e, struct swmdata *sd,
 		(void)swmdata_close(sd);
 		return (-1);
 	}
-	swmdata_grow(e->mnt, sd);
+	(void)swmdata_grow(e->mnt, sd);
 	return (0);
 }
 
+
+/* The smallest disk added: a gigabyte past its tag. */
+#define MEMBER_MIN	(1ULL << 21)
+
+/* A zeroed tag at the head of fd: the disk no disk of swmdata again. */
+static void
+swmdata_untag(int fd)
+{
+	uint8_t	zero[KEYS_MEMBER_TAG_LEN];
+
+	memset(zero, 0, sizeof(zero));
+	if (pwrite(fd, zero, sizeof(zero), 0) != (ssize_t)sizeof(zero) ||
+	    fsync(fd) != 0)
+		warn("swmdata: the tag of a disk not added left on it");
+}
+
+int
+swmdata_add(struct swmdata *sd, const char *mnt, const char *dev,
+    const char *model, const char *serial, char *why, size_t whylen)
+{
+	struct dmcrypt_seg	seg[KEYS_MEMBERS_MAX];
+	struct keys_member	m;
+	uint8_t			key[KEYS_DISK_KEY_LEN];
+	uint8_t			tag[KEYS_MEMBER_TAG_LEN];
+	uint64_t		bytes, range[2], len, old;
+	struct stat		a, b;
+	int			fd, jfd, i, n = sd->ndisks, rc = -1;
+
+	why[0] = '\0';
+	if (n >= KEYS_MEMBERS_MAX) {
+		(void)snprintf(why, whylen, "swmdata has %d disks, the most",
+		    n);
+		return (-1);
+	}
+	/* Held exclusive: a disk mounted, mapped or in use is refused. */
+	if ((fd = open(dev, O_RDWR | O_EXCL | O_CLOEXEC | O_NOFOLLOW)) < 0) {
+		(void)snprintf(why, whylen, "%s is in use", dev);
+		return (-1);
+	}
+	if (ioctl(fd, BLKGETSIZE64, &bytes) != 0 ||
+	    (len = bytes / 512) < MEMBER_OFF + MEMBER_MIN) {
+		(void)snprintf(why, whylen, "%s is smaller than a gigabyte",
+		    dev);
+		(void)close(fd);
+		return (-1);
+	}
+	len -= MEMBER_OFF;
+	len -= len % (KEYS_MEMBER_TAG_LEN / 512);
+	/* Erased whole by its discard: a disk that cannot is refused. */
+	range[0] = 0;
+	range[1] = bytes;
+	if (ioctl(fd, BLKDISCARD, range) != 0) {
+		(void)snprintf(why, whylen, "%s does not discard", dev);
+		(void)close(fd);
+		return (-1);
+	}
+	m = sd->join_list;
+	m.index = (uint8_t)n;
+	m.count = (uint8_t)(n + 1);
+	m.d[n].sectors = len;
+	if (strlcpy(m.d[n].model, model, sizeof(m.d[n].model)) >=
+	    sizeof(m.d[n].model))
+		m.d[n].model[sizeof(m.d[n].model) - 1] = '\0';
+	if (strlcpy(m.d[n].serial, serial, sizeof(m.d[n].serial)) >=
+	    sizeof(m.d[n].serial))
+		m.d[n].serial[sizeof(m.d[n].serial) - 1] = '\0';
+	if (dmcrypt_key_read(sd->crypt.name, key, sizeof(key)) != 0 ||
+	    keys_member_seal(key, &m, tag) != 0 ||
+	    pwrite(fd, tag, sizeof(tag), 0) != (ssize_t)sizeof(tag) ||
+	    fsync(fd) != 0) {
+		explicit_bzero(key, sizeof(key));
+		(void)snprintf(why, whylen, "%s: its tag not written", dev);
+		swmdata_untag(fd);
+		(void)close(fd);
+		return (-1);
+	}
+	explicit_bzero(key, sizeof(key));
+	/*
+	 * The join's own hold is exclusive too: its fd one opened while ours
+	 * is held, the same disk, ours let go.
+	 */
+	if ((jfd = open(dev, O_RDWR | O_CLOEXEC | O_NOFOLLOW)) < 0 ||
+	    fstat(fd, &a) != 0 || fstat(jfd, &b) != 0 ||
+	    a.st_rdev != b.st_rdev) {
+		(void)snprintf(why, whylen, "%s changed under the add", dev);
+		swmdata_untag(fd);
+		if (jfd >= 0)
+			(void)close(jfd);
+		(void)close(fd);
+		return (-1);
+	}
+	(void)close(fd);
+	fd = jfd;
+	/* The tag is on it: from here a boot would join it.  The join, then. */
+	for (i = 0; i <= n; i++) {
+		seg[i].fd = i < n ? sd->fd[i] : fd;
+		seg[i].off = i == 0 ? DMCRYPT_LUKS2_OFFSET_SECTORS :
+		    MEMBER_OFF;
+		seg[i].len = m.d[i].sectors;
+		seg[i].luks = i == 0;
+	}
+	old = sd->sectors;
+	if (dmcrypt_join_grow(&sd->join, seg, (size_t)n + 1) != 0) {
+		(void)snprintf(why, whylen, "the join did not take %s", dev);
+		swmdata_untag(fd);
+		(void)close(fd);
+		return (-1);
+	}
+	if (dmcrypt_grow(&sd->crypt, sd->join.dev, old + len) != 0) {
+		(void)snprintf(why, whylen, "swmdata did not take %s", dev);
+		(void)dmcrypt_join_grow(&sd->join, seg, (size_t)n);
+		swmdata_untag(fd);
+		(void)close(fd);
+		return (-1);
+	}
+	sd->fd[n] = fd;
+	sd->ndisks = n + 1;
+	sd->sectors = old + len;
+	sd->join_list = m;
+	sd->join_list.index = 0;
+	sd->join_list.count = (uint8_t)(n + 1);
+	/* The commit: XFS grown into it.  Cut off, the next mount grows. */
+	rc = swmdata_grow(mnt, sd);
+	if (rc != 0)
+		(void)snprintf(why, whylen, "%s added; XFS grows at the next "
+		    "start", dev);
+	explicit_bzero(tag, sizeof(tag));
+	return (rc);
+}
 int
 swmdata_close(struct swmdata *sd)
 {

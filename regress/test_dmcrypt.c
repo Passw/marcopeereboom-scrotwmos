@@ -308,10 +308,12 @@ all_val(const unsigned char *buf, unsigned char val)
  * [0] P and D open as one, XFS grows to the whole, the file reads back;
  * [1] without D, a disk is missing (-2); [2] a copy of D's tag beside it
  * is two disks in one place (-3); [3] D's tag under another key is not
- * swmdata's: missing again (-2).  -1 no mkfs.xfs or no XFS here.
+ * swmdata's: missing again (-2); [5] a disk C added while it runs and is
+ * written to (swmdata_add), then the three opened as one.  -1 no
+ * mkfs.xfs or no XFS here.
  */
 #define JOIN_P_BYTES	(600LL << 20)
-#define JOIN_D_BYTES	(256LL << 20)
+#define JOIN_D_BYTES	(1280LL << 20)	/* past swmdata_add's gigabyte */
 
 static int
 join_file(const char *path, long long bytes)
@@ -360,7 +362,7 @@ join_open(const char *pdev, char cand[][NAME_MAX + 1], size_t n,
 }
 
 static int
-swmdata_join(int ok[5])
+swmdata_join(int ok[6])
 {
 	static const char	 luks[6] = {
 	    'L', 'U', 'K', 'S', '\xba', '\xbe' };
@@ -377,7 +379,7 @@ swmdata_join(int ok[5])
 	unsigned long long	 before = 0;
 	int			 lp = -1, ld = -1, lc = -1, fd, rc = 0;
 
-	memset(ok, 0, 5 * sizeof(int));
+	memset(ok, 0, 6 * sizeof(int));
 	(void)snprintf(p, sizeof(p), "%s/join-p", dir);
 	(void)snprintf(d, sizeof(d), "%s/join-d", dir);
 	(void)snprintf(c, sizeof(c), "%s/join-c", dir);
@@ -459,6 +461,41 @@ swmdata_join(int ok[5])
 			(void)umount(mnt);
 		} else
 			ok[0] = 0;
+		(void)swmdata_close(&sd);
+	}
+	/*
+	 * [5] C added to P and D while mounted and written to: grown, every
+	 * file there, one written after it; then opened again, the three
+	 * as one, by their tags.
+	 */
+	if (join_open(pdev, cand, 1, jn, &sd) == 0) {
+		char	why[128], g[200];
+
+		(void)snprintf(g, sizeof(g), "%s/g", mnt);
+		if (swmdata_mount(&e, &sd, "test") == 0) {
+			ok[5] = statfs(mnt, &st) == 0;
+			before = (unsigned long long)st.f_blocks * st.f_bsize;
+			ok[5] = ok[5] && swmdata_add(&sd, mnt, cdev, "TEST TWO",
+			    "T2", why, sizeof(why)) == 0 && sd.ndisks == 3 &&
+			    statfs(mnt, &st) == 0 &&
+			    (unsigned long long)st.f_blocks * st.f_bsize >
+			    before + (JOIN_D_BYTES >> 1) &&
+			    read_head(f, buf) == 0 && all_val(buf, 0x3c) &&
+			    (fd = open(g, O_RDWR | O_CREAT | O_CLOEXEC,
+			    0600)) >= 0 && pwrite(fd, buf, sizeof(buf), 0) ==
+			    (ssize_t)sizeof(buf) && close(fd) == 0;
+			if (!ok[5])
+				printf("    the add: %s\n", why);
+			(void)umount(mnt);
+		}
+		(void)swmdata_close(&sd);
+		ok[5] = ok[5] && join_open(pdev, cand, 2, jn, &sd) == 0 &&
+		    sd.ndisks == 3 && sd.fs.bytes <= sd.sectors * 512;
+		if (ok[5] && swmdata_mount(&e, &sd, "test") == 0) {
+			ok[5] = read_head(g, back) == 0 && all_val(back, 0x3c);
+			(void)umount(mnt);
+		} else
+			ok[5] = 0;
 		(void)swmdata_close(&sd);
 	}
 	/* [1] D gone: XFS is past P's end. */
@@ -905,18 +942,19 @@ main(void)
 	}
 
 	{
-		static const char *const	 jname[5] = {
+		static const char *const	 jname[6] = {
 			"swmdata over a join: one, grown, its data kept",
 			"swmdata over a join: a disk missing is refused",
 			"swmdata over a join: two disks in one place refused",
 			"swmdata over a join: another box's tag is no disk",
 			"swmdata over its partition alone: an old box opens",
+			"swmdata: a disk added while it runs, written to",
 		};
-		int				 j[5], k;
+		int				 j[6], k;
 
 		switch (swmdata_join(j)) {
 		case 1:
-			for (k = 0; k < 5; k++) {
+			for (k = 0; k < 6; k++) {
 				TEST(jname[k]);
 				j[k] ? PASS() : FAILM("not as it should be");
 			}

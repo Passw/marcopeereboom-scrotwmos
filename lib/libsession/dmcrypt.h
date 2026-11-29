@@ -146,6 +146,19 @@ struct dmcrypt_seg {
 int	dmcrypt_join(const struct dmcrypt_seg *seg, size_t n,
 	    const char *node_path, const char *prefix, struct dmcrypt *dc);
 /*
+ * A disk added to a live join and the crypt on it:
+ * dmcrypt_join_grow swaps the join dc's table
+ * for seg[0..n) as dmcrypt_join builds it; dmcrypt_grow then the crypt
+ * dc's for one of sectors over under (the join), its key read back from
+ * its own table (dmcrypt_key_read), discards passed.  Every sector each
+ * had maps as before: each is suspended with no filesystem freeze, a
+ * moment, and resumed.  The caller does nothing on the devices between.
+ * 0, or -1 said, each as it was.
+ */
+int	dmcrypt_join_grow(struct dmcrypt *dc, const struct dmcrypt_seg *seg,
+	    size_t n);
+int	dmcrypt_grow(struct dmcrypt *dc, dev_t under, uint64_t sectors);
+/*
  * The process tree's tag, DMCRYPT_TAG_LEN hex digits in every name it
  * maps, the one its reap takes: from SWM_DM_TAG when it holds one (the
  * monitor gives rescue its own, for swmtool open), else random, made at

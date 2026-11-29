@@ -39,6 +39,7 @@ struct swmdata {
 	int		 ndisks;	/* the join's, its partition one */
 	uint64_t	 sectors;	/* the crypt mapping's */
 	struct dom0_xfs	 fs;		/* XFS's own; 0 bytes not XFS */
+	struct keys_member join_list;	/* its disks, count of them mapped */
 };
 void	swmdata_init(struct swmdata *sd);
 
@@ -72,6 +73,20 @@ int	swmdata_open(int pfd, char disks[][NAME_MAX + 1], size_t ndisks,
  */
 int	swmdata_mount(const struct dom0_fstab_ent *e, struct swmdata *sd,
 	    const char *who);
+
+/*
+ * The whole disk dev (a /dev path) added to swmdata sd, mounted at mnt,
+ * while it runs: held
+ * exclusive, erased by its discard, its tag written (model and serial,
+ * the disk's own words, in it), the join and then the crypt swapped for
+ * ones with it at the end, and XFS grown into it.  Refused, said in why:
+ * the join full, dev in use, smaller than a gigabyte or not discarding.
+ * Cut off after its tag, the disk joins at the next start and XFS grows
+ * there; failed before XFS grows, its tag is wiped and the tables are as
+ * they were.  0; or -1, why's words (whylen).
+ */
+int	swmdata_add(struct swmdata *sd, const char *mnt, const char *dev,
+	    const char *model, const char *serial, char *why, size_t whylen);
 
 /* The crypt, then the join, removed, the fds closed.  0, or -1. */
 int	swmdata_close(struct swmdata *sd);
