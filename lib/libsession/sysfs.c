@@ -28,6 +28,7 @@
 #include <linux/btrfs.h>	/* BTRFS_IOC_FS_INFO */
 #include <linux/magic.h>	/* BTRFS_SUPER_MAGIC */
 
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -399,6 +400,56 @@ sys_iommu(const char *sysroot)
 		on = de->d_name[0] != '.';
 	(void)closedir(d);
 	return (on);
+}
+
+int
+sys_usb_port_ok(const char *s)
+{
+	size_t	n = strlen(s);
+
+	return (n > 2 && n < SYS_USB_PORT && isdigit((unsigned char)s[0]) &&
+	    strspn(s, "0123456789-.") == n && strchr(s, '-') ==
+	    strrchr(s, '-') && strchr(s, '-') != NULL && strstr(s, "-.") ==
+	    NULL && strstr(s, "..") == NULL && s[n - 1] != '-' &&
+	    s[n - 1] != '.');
+}
+
+int
+sys_usb_under(const char *sysroot, const char *addr,
+    char port[][SYS_USB_PORT], size_t max, size_t *n)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 p[PATH_MAX], real[PATH_MAX], dev[PATH_MAX];
+	size_t		 len;
+	int		 rv = 0;
+
+	*n = 0;
+	if (snprintf(p, sizeof(p), "%s/bus/pci/devices/%s", sysroot, addr) >=
+	    (int)sizeof(p) || realpath(p, real) == NULL ||
+	    snprintf(p, sizeof(p), "%s/bus/usb/devices", sysroot) >=
+	    (int)sizeof(p) || (d = opendir(p)) == NULL)
+		return (-1);
+	len = strlen(real);
+	while ((errno = 0, de = readdir(d)) != NULL) {
+		if (!sys_usb_port_ok(de->d_name))
+			continue;
+		/* One whose path does not resolve may be under it. */
+		if (snprintf(p, sizeof(p), "%s/bus/usb/devices/%s", sysroot,
+		    de->d_name) >= (int)sizeof(p) || realpath(p, dev) == NULL)
+			rv = -1;
+		else if (strncmp(dev, real, len) == 0 && dev[len] == '/') {
+			if (*n < max)
+				(void)strlcpy(port[*n], de->d_name,
+				    SYS_USB_PORT);
+			(*n)++;
+		}
+	}
+	/* A list cut short may hide one. */
+	if (errno != 0)
+		rv = -1;
+	(void)closedir(d);
+	return (rv);
 }
 
 /*

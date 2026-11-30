@@ -2318,18 +2318,8 @@ static struct {
 } device_stamps[DEVICE_STAMPS];
 static int	device_nstamps;
 
-/* A USB device's port, "B-P" or "B-P.P...": digits, one '-', dots. */
-static int
-device_port_ok(const char *s)
-{
-	size_t	n = strlen(s);
-
-	return (n > 2 && n < HELPER_DEVICE_NAME && isdigit((unsigned char)s[0])
-	    && strspn(s, "0123456789-.") == n && strchr(s, '-') ==
-	    strrchr(s, '-') && strchr(s, '-') != NULL && strstr(s, "-.") ==
-	    NULL && strstr(s, "..") == NULL && s[n - 1] != '-' &&
-	    s[n - 1] != '.');
-}
+/* A port's name fits DEVICE's name (sys_usb_port_ok). */
+_Static_assert(SYS_USB_PORT == HELPER_DEVICE_NAME, "a USB port's name");
 
 /*
  * The stamp of the device name names, under sysroot (/sys), SHA-256: an
@@ -2362,7 +2352,7 @@ device_stamp(const char *sysroot, const char *name, int strings,
 	ssize_t				 n;
 	int				 fd, r, port;
 
-	port = device_port_ok(name);
+	port = sys_usb_port_ok(name);
 	if (!port && (strncmp(name, "event", 5) != 0 || name[5] == '\0' ||
 	    strspn(name + 5, "0123456789") != strlen(name + 5) ||
 	    strlen(name + 5) > 9))
@@ -2551,7 +2541,7 @@ device_shut(const char *sysroot, int again)
 			    de->d_name);
 			if (device_off(sysroot, rel, again) != 0)
 				no = 1;
-		} else if (!again && device_port_ok(de->d_name))
+		} else if (!again && sys_usb_port_ok(de->d_name))
 			(void)device_stamp_keep(sysroot, de->d_name,
 			    HELPER_DEVICE_TAKE);
 	}
@@ -2602,7 +2592,7 @@ device_accept(const char *sysroot, const char *port, uint32_t id,
 	ssize_t				 n;
 	int				 fd, on;
 
-	if (!device_port_ok(port))
+	if (!sys_usb_port_ok(port))
 		return (1);
 	for (i = 0; i < sizeof(at) / sizeof(at[0]); i++) {
 		if (snprintf(path, sizeof(path), "%s/bus/usb/devices/%s/%s",
@@ -2761,7 +2751,7 @@ handle_device(int ctl_fd)
 	else if (body.mode == HELPER_DEVICE_REMOVE && monitor_time_init)
 		no = device_accept("/sys", body.name, body.id, body.mode);
 	else if (plain && body.mode == HELPER_DEVICE_KEPT &&
-	    device_port_ok(body.name))
+	    sys_usb_port_ok(body.name))
 		no = device_stamp_keep("/sys", body.name, HELPER_DEVICE_CHECK);
 	warnx("monitor: device %s: %s: %s", body.name,
 	    body.mode <= HELPER_DEVICE_KEPT ? what[body.mode] : what[0],
@@ -3300,55 +3290,28 @@ device_gpu_gate(const char *sysroot)
 static int
 devvm_usb_under(const char *sysroot, const struct dev_box *box, size_t g)
 {
-	struct dirent	*de;
-	DIR		*d;
-	char		 p[PATH_MAX], real[PATH_MAX], dev[PATH_MAX];
-	size_t		 j, len;
-	int		 under = 0;
+	size_t	j, n;
 
-	for (j = 0; j < box->n && !under; j++) {
-		if (!dev_of_unit(box, g, j))
-			continue;
-		if (snprintf(p, sizeof(p), "%s/bus/pci/devices/%s", sysroot,
-		    box->fn[j].addr) >= (int)sizeof(p) ||
-		    realpath(p, real) == NULL ||
-		    snprintf(p, sizeof(p), "%s/bus/usb/devices", sysroot) >=
-		    (int)sizeof(p) || (d = opendir(p)) == NULL)
+	for (j = 0; j < box->n; j++)
+		if (dev_of_unit(box, g, j) && (sys_usb_under(sysroot,
+		    box->fn[j].addr, NULL, 0, &n) != 0 || n > 0))
 			return (1);
-		len = strlen(real);
-		while (!under && (errno = 0, de = readdir(d)) != NULL) {
-			if (!device_port_ok(de->d_name))
-				continue;
-			/* One whose path does not resolve may be under it. */
-			if (snprintf(p, sizeof(p), "%s/bus/usb/devices/%s",
-			    sysroot, de->d_name) >= (int)sizeof(p) ||
-			    realpath(p, dev) == NULL)
-				under = 1;
-			else
-				under = strncmp(dev, real, len) == 0 &&
-				    dev[len] == '/';
-		}
-		/* A list cut short may hide one. */
-		if (!under && errno != 0)
-			under = 1;
-		(void)closedir(d);
-	}
-	return (under);
+	return (0);
 }
 
 /*
  * dev.vm's units of the box at the boot window's close (dev_vm=1 in
- * dom0.conf): each xHCI's, not on Thunderbolt,
- * its group what dev.vm may take (dev_usb_alone), with no USB device on
- * it, and the gate refusing it nothing a hold answers, held whole as a
- * NIC's is, then gated; the cycle readies it.  What was there at boot
- * stays the dom0's, as allow_hotplug=0 keeps it: the keyboard, the
- * mouse, the stick the dom0 booted from, a backup place; and one the
- * gate refuses, which no VM could take.  Said.  Once a boot, in the
- * loop: each unbind is xhci_hcd's.
+ * dom0.conf): each xHCI's, not on Thunderbolt, its group what dev.vm may
+ * take (dev_usb_alone), with no USB device on it, and the gate refusing it
+ * nothing a hold answers, held whole as a NIC's is, then gated; the cycle
+ * readies it.  What was there at boot stays the dom0's, as allow_hotplug=0
+ * keeps it: the keyboard, the mouse, the stick the dom0 booted from, a
+ * backup place; and one the gate refuses, which no VM could take.  Said.
+ * Each xHCI's place recorded (HELPER_USB_*), with dev_vm=0 (on 0) as off.
+ * Once a boot, in the loop: each unbind is xhci_hcd's.
  */
 void
-device_devvm_hold(const char *sysroot)
+device_devvm_hold(const char *sysroot, int on)
 {
 	struct dev_box	*box = &devs;
 	const char	*addr;
@@ -3359,25 +3322,35 @@ device_devvm_hold(const char *sysroot)
 		if (box->g[g].where != GPU_USB || !dev_box_usable(box, g))
 			continue;
 		addr = box->fn[box->g[g].fi].addr;
+		if (!on) {
+			box->g[g].usb = HELPER_USB_OFF;
+			continue;
+		}
 		if (!dev_usb_alone(box, g, &with)) {
+			box->g[g].usb = with >= 0 ? HELPER_USB_GROUP :
+			    HELPER_USB_NO_GROUP;
 			warnx("dev.vm: %s: %s%s: the dom0's", addr, with >= 0 ?
 			    "its IOMMU group holds " : "no IOMMU group",
 			    with >= 0 ? box->fn[with].addr : "");
 			continue;
 		}
 		if (devvm_usb_under(sysroot, box, g)) {
+			box->g[g].usb = HELPER_USB_BOOT;
 			warnx("dev.vm: %s: a USB device on it at boot: the "
 			    "dom0's", addr);
 			continue;
 		}
 		gpu_gate(sysroot, box, g, GPU_EXPECT_STUB);
 		if ((box->g[g].fails & ~GPU_GATE_BY_HOLD) != 0) {
+			box->g[g].usb = HELPER_USB_GATE;
 			gpu_report_gate(box, g);
 			warnx("dev.vm: %s: the gate refuses it: the dom0's",
 			    addr);
 			continue;
 		}
-		warnx("dev.vm: %s %s", addr, dev_hold_unit(sysroot, box, g) ?
+		box->g[g].usb = dev_hold_unit(sysroot, box, g) ?
+		    HELPER_USB_DEVVM : HELPER_USB_GATE;
+		warnx("dev.vm: %s %s", addr, box->g[g].usb == HELPER_USB_DEVVM ?
 		    "held, its IOMMU group whole" : "not held whole: the gate "
 		    "refuses it");
 		/* Its rows as held: the boot's, on xhci_hcd, matched none. */
@@ -10737,8 +10710,8 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 			    privsep_allow_hotplug ? "allowed" : "refused",
 			    privsep_allow_hotplug ? 1 : 0);
 			monitor_shut.owed = !privsep_allow_hotplug;
-			if (privsep_dev_vm && !devs.nohold)
-				device_devvm_hold("/sys");
+			if (!devs.nohold)
+				device_devvm_hold("/sys", privsep_dev_vm);
 		}
 		monitor_shut_tick(&monitor_shut, &monitor_alerts, "/sys",
 		    (uint64_t)monitor_now_ms());

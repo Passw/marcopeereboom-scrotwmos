@@ -421,6 +421,11 @@ CONFIG_VMD=y
 # CONFIG_WLAN is not set
 # CONFIG_WIRELESS is not set
 
+# No USB printer: a parser of what the device sends, for a class the dom0
+# never uses.  The dom0's USB is its keyboard and mouse, its update stick and
+# a backup place: HID and storage.
+# CONFIG_USB_PRINTER is not set
+
 # The machine's firmware (KEYS_BLOB_FIRMWARE, served by the stub as an
 # initrd): Void ships it zstd'd (name.fw.zst), and the installer lays it
 # down as shipped; the loader takes the .zst when the plain name is not

@@ -55,7 +55,7 @@
 #include "lib/libsession/privsep.h"
 #include "lib/libsession/net_relay.h"
 #include "lib/libsession/session.h"
-#include "lib/libsession/sysfs.h"	/* sys_block_name */
+#include "lib/libsession/sysfs.h"	/* sys_block_name, sys_usb_port_ok */
 #include "lib/libswm/safe_text.h"
 
 #include <sys/socket.h>
@@ -1436,7 +1436,7 @@ struct f7_in {
 struct f7_usb {
 	char		port[NAME_MAX + 1];
 	unsigned int	vid, pid, cls;
-	char		what[96];	/* its classes' words */
+	char		what[F7_CLASSES];	/* its classes' words */
 	bool		waiting;	/* unauthorized: no driver yet */
 	bool		removed;	/* waiting, F7 put it out */
 };
@@ -1493,7 +1493,7 @@ f7_sample(void)
 	DIR				*d;
 	char				 path[PATH_MAX], v[16], w[4];
 	int				 i, j, n;
-	bool				 disk, hid;
+	unsigned char			 seen[F7_SEEN];
 
 	/* The record, newest first: a device refused now is never "more". */
 	rec = input_recs(&n);
@@ -1524,8 +1524,7 @@ f7_sample(void)
 	f7u_n = f7u_more = f7u_wait = 0;
 	if ((d = opendir("/sys/bus/usb/devices")) != NULL) {
 		while ((de = readdir(d)) != NULL) {
-			if (strchr(de->d_name, '-') == NULL ||
-			    strchr(de->d_name, ':') != NULL)
+			if (!sys_usb_port_ok(de->d_name))
 				continue;
 			(void)snprintf(path, sizeof(path),
 			    "/sys/bus/usb/devices/%s/bDeviceClass", de->d_name);
@@ -1564,7 +1563,7 @@ f7_sample(void)
 			f7_read(path, v, sizeof(v));
 			f7u[i].pid = (unsigned int)strtoul(v, NULL, 16);
 			f7_classes("/sys", de->d_name, f7u[i].what,
-			    sizeof(f7u[i].what), &disk, &hid);
+			    sizeof(f7u[i].what), seen);
 		}
 		(void)closedir(d);
 	}
@@ -3647,11 +3646,15 @@ f9_appr_build(void)
 static void
 f9_detail_sample(void)
 {
+	static struct f9_usbs	usb;
+
 	if (f9d.addr[0] == '\0')
 		return;
+	/* The open row's USB devices, when it is an xHCI the dom0 keeps. */
+	f9_usb_read(&usb, "/sys", f9d.addr, f9_gs_ok ? &f9_gs : NULL);
 	f9_detail_fill(&f9d, &f9t, f9_gs_ok ? &f9_gs : NULL, f9_roms_ok ?
-	    &f9_roms : NULL, f9_preempt, strcmp(f9_answer_at, f9d.addr) ==
-	    0 ? f9_answer : NULL);
+	    &f9_roms : NULL, &usb, f9_preempt, strcmp(f9_answer_at,
+	    f9d.addr) == 0 ? f9_answer : NULL);
 }
 
 /* Units by name, a number's digits counted first: dmar2 before dmar10. */

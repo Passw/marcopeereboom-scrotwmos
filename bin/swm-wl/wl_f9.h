@@ -29,9 +29,11 @@
 #define SWM_WL_F9_H
 
 #include "bin/swm-wl/wl_answer.h"	/* ans_pass */
+#include "bin/swm-wl/wl_f7.h"		/* F7_SEEN */
 #include "bin/swm-wl/wl_fscreen.h"	/* struct panel_keys */
 #include "lib/libsession/gpu.h"		/* struct gpu_fn */
 #include "lib/libsession/helper.h"	/* struct helper_gpu_status */
+#include "lib/libsession/sysfs.h"	/* SYS_USB_PORT */
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -206,17 +208,43 @@ int	f9_detail_open(struct f9_detail *, const struct f9_table *, int);
 int	f9_detail_rec(struct f9_detail *, const struct helper_gpu_roms *,
 	    int);
 /*
+ * The USB devices on an xHCI the dom0 keeps for its boot keyboard: each
+ * one's port, its classes in words and as bits (f7_classes), whether it is
+ * let in (authorized); past F9_USBS counted; unread: one may be missed.
+ */
+#define F9_USBS		16
+struct f9_usbs {
+	struct {
+		char		port[SYS_USB_PORT];
+		char		what[F7_CLASSES];
+		unsigned char	seen[F7_SEEN];
+		bool		in;
+	}		u[F9_USBS];
+	int		n, more;
+	bool		unread;
+};
+/*
+ * Into u, from sysroot, the USB devices under the PCI function addr when
+ * GPU_STATUS gs (NULL: not read) has it an xHCI the dom0 keeps; else
+ * none, unread.
+ */
+void	f9_usb_read(struct f9_usbs *, const char *, const char *,
+	    const struct helper_gpu_status *);
+
+/*
  * d's lines for its row in t: what it is, its group's functions, who has
  * it; a network function's state and measure, any's in GPU_STATUS gs its
  * role, ATS, row, paths, gate and cycle (F9's GPU part's, moved), its
- * record in roms (NULL: not read); the display GPU's preempt (the
- * panel's, "" none) and gs's hangs.  answer: the last answer of this
- * row, or NULL.  "<addr> gone" for a row no longer in t.  A record's:
- * each of its fields, its state and the device it binds in t.
+ * record in roms (NULL: not read); an xHCI's place, and when the dom0's,
+ * each device on it in usb (NULL: not read) with what dom0 does with it;
+ * the display GPU's preempt (the panel's, "" none) and gs's hangs.
+ * answer: the last answer of this row, or NULL.  "<addr> gone" for a row
+ * no longer in t.  A record's: each of its fields, its state and the
+ * device it binds in t.
  */
 void	f9_detail_fill(struct f9_detail *, const struct f9_table *,
 	    const struct helper_gpu_status *, const struct helper_gpu_roms *,
-	    const char *, const char *);
+	    const struct f9_usbs *, const char *, const char *);
 /* d's lines wrapped at the body's w columns. */
 int	f9_detail_lines(const struct f9_detail *, int);
 /* d's screen line i of rows at w columns. */

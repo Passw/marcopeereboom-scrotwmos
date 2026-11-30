@@ -2017,9 +2017,27 @@ test_f9(void)
 	h->cls = GPU_CLASS_DISPLAY;
 	check(gpu_status_check(&st) == 0, "a held GPU of an allowed VFIO "
 	    "row: taken as it is");
-	h->pad = 1;
-	check(gpu_status_check(&st) != 0, "a pad byte not 0: refused");
-	h->pad = 0;
+	h->usb = HELPER_USB_DEVVM;
+	check(gpu_status_check(&st) != 0, "a GPU with an xHCI's place: "
+	    "refused");
+	h->usb = 0;
+	h->where = GPU_USB;
+	h->cls = GPU_CLASS_SERIAL;
+	h->paths = 0;
+	h->row[2] = GPU_ROW_NONE;
+	check(gpu_status_check(&st) != 0, "an xHCI with no place: refused");
+	h->usb = HELPER_USB_MAX + 1;
+	check(gpu_status_check(&st) != 0, "an xHCI's place past the last: "
+	    "refused");
+	h->usb = HELPER_USB_BOOT;
+	check(gpu_status_check(&st) == 0 && strcmp(gpu_usb_words(h->usb),
+	    "USB device at boot") == 0, "an xHCI kept by a device "
+	    "at boot: taken, said so");
+	h->usb = 0;
+	h->where = GPU_SECOND;
+	h->cls = GPU_CLASS_DISPLAY;
+	h->paths = GPU_VFIO;
+	h->row[2] = (uint16_t)r;
 	h->fails = 1U << GPU_GATE_HELD;
 	h->first = GPU_GATE_HELD;
 	gpu_hand_status_line(h, b, sizeof(b));
@@ -3221,7 +3239,7 @@ test_nicm_seam(void)
 int
 main(void)
 {
-	tally_plan(220);
+	tally_plan(223);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();

@@ -563,8 +563,11 @@ struct dev_box;
 const struct dev_box	*device_box(void);
 /* The gate on each held GPU of that box, each said (privsep.c). */
 void	device_gpu_gate(const char *sysroot);
-/* dev.vm's units of that box held and gated, at the boot's close. */
-void	device_devvm_hold(const char *sysroot);
+/*
+ * dev.vm's units of that box held and gated, at the boot's close; on 0
+ * (dev_vm=0), none, each xHCI's place off.
+ */
+void	device_devvm_hold(const char *sysroot, int on);
 int	device_accept(const char *sysroot, const char *port, uint32_t id,
 	    uint32_t mode);
 int	uevent_wake_pass(const char *sysroot, const char *buf, size_t len);

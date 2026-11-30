@@ -957,6 +957,22 @@ gpu_net_words(uint32_t why)
 	return (why <= HELPER_NET_UPLINK_MAX ? w[why] : NULL);
 }
 
+const char *
+gpu_usb_words(uint32_t usb)
+{
+	static const char *const	w[HELPER_USB_MAX + 1] = {
+		[HELPER_USB_UNSET] = "not decided yet",
+		[HELPER_USB_OFF] = "off",
+		[HELPER_USB_GROUP] = "IOMMU group shared",
+		[HELPER_USB_NO_GROUP] = "no IOMMU group",
+		[HELPER_USB_BOOT] = "USB device at boot",
+		[HELPER_USB_GATE] = "failed DMA checks",
+		[HELPER_USB_DEVVM] = "in dev.vm",
+	};
+
+	return (usb <= HELPER_USB_MAX ? w[usb] : NULL);
+}
+
 /* Function f as NET_STATUS carries it: address, ids, class. */
 static void
 net_fn_card(const struct gpu_fn *f, struct helper_net_card *c)
@@ -2172,6 +2188,8 @@ gpu_status_pack(const struct dev_box *box, const int *trunk, size_t n,
 		h->net = gpu_is_net(f) ? (uint8_t)dev_net_state(box, trunk, n,
 		    measuring, i, &with) : 0;
 		h->wifi = net_unwired(f);
+		h->usb = o->where == GPU_USB ? (o->usb != 0 ? o->usb :
+		    HELPER_USB_UNSET) : 0;
 		h->where = o->where;
 		h->held = f->held ? 1 : 0;
 		h->first = o->first;
@@ -2590,7 +2608,9 @@ gpu_status_check(struct helper_gpu_status *s)
 		    (h->cls == GPU_CLASS_NETWORK ?
 		    h->net < HELPER_NET_UPLINK_HELD ||
 		    h->net > HELPER_NET_UPLINK_MAX : h->net != 0) ||
-		    h->wifi > (h->cls == GPU_CLASS_NETWORK) || h->pad != 0 ||
+		    h->wifi > (h->cls == GPU_CLASS_NETWORK) ||
+		    (h->where == GPU_USB ? h->usb < HELPER_USB_UNSET ||
+		    h->usb > HELPER_USB_MAX : h->usb != 0) ||
 		    gpu_hand_check(h) != 0)
 			return (-1);
 		for (p = 0; p < HELPER_GPU_PATHS; p++)

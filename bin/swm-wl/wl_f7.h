@@ -104,9 +104,14 @@ void	f7_input_port(const char *, const char *, char *, size_t);
  * port's classes as words onto buf, from sysroot: its own, else, class 00
  * or ef, each interface descriptor's, every configuration's, each once,
  * as the kernel cached them at enumeration (no lock); "unknown" none.
- * Whether one is mass storage, *disk, or human interface, *hid.
+ * Each one a bit of seen, by its code (F7_HAS).
  */
-void	f7_classes(const char *, const char *, char *, size_t, bool *, bool *);
+#define F7_CLASSES	96	/* the words' bytes */
+#define F7_SEEN		32	/* 256 classes, a bit each */
+#define F7_HAS(seen, c)	(((seen)[(c) / 8] >> ((c) % 8)) & 1)
+#define F7_SET(seen, c)	((seen)[(c) / 8] |= (unsigned char)(1 << (c) % 8))
+void	f7_classes(const char *, const char *, char *, size_t,
+	    unsigned char [F7_SEEN]);
 
 /*
  * F7's own keys (wl_fscreen.h), on the list and on a device opened.  The

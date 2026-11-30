@@ -1251,8 +1251,9 @@ $(B)/test_f6_io: ../bin/swm-wl/wl_f6.c ../bin/swm-wl/wl_f11.c \
 
 # F7's USB device detail on a fake sysfs.
 $(B)/test_f7_detail: ../bin/swm-wl/wl_f7.c ../bin/swm-wl/wl_fscreen.c \
-    ../lib/libswm/safe_text.c $(LIBCOMPAT) ../bin/swm-wl/wl_f7.h \
-    ../bin/swm-wl/wl_fscreen.h ../lib/libswm/safe_text.h
+    ../lib/libswm/safe_text.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) \
+    ../bin/swm-wl/wl_f7.h ../bin/swm-wl/wl_fscreen.h \
+    ../lib/libswm/safe_text.h
 
 # The monitor's answers judged on now (wl_answer.c): its callers' rules.
 $(B)/test_wl_answer: ../bin/swm-wl/wl_answer.c $(LIBCOMPAT) \
@@ -1260,9 +1261,9 @@ $(B)/test_wl_answer: ../bin/swm-wl/wl_answer.c $(LIBCOMPAT) \
 
 # F9's device table on a NUC's functions and GPU_STATUS.
 $(B)/test_f9_table: ../bin/swm-wl/wl_f9.c ../bin/swm-wl/wl_answer.c \
-    ../bin/swm-wl/wl_fscreen.c ../lib/libswm/safe_text.c \
-    $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) \
-    ../bin/swm-wl/wl_f9.h ../bin/swm-wl/wl_answer.h \
+    ../bin/swm-wl/wl_f7.c ../bin/swm-wl/wl_fscreen.c \
+    ../lib/libswm/safe_text.c $(LIBSESSION) $(LIBKEYS) $(LIBCOMPAT) \
+    ../bin/swm-wl/wl_f9.h ../bin/swm-wl/wl_f7.h ../bin/swm-wl/wl_answer.h \
     ../bin/swm-wl/wl_fscreen.h
 
 $(B)/test_vmm_serial: ../vmm/serial.c ../vmm/vmm.h

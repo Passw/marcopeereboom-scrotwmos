@@ -25,6 +25,7 @@
  */
 
 #include "bin/swm-wl/wl_f7.h"
+#include "lib/libsession/sysfs.h"	/* sys_usb_port_ok */
 
 #include <sys/stat.h>
 
@@ -95,21 +96,11 @@ f7_class(unsigned int cls)
 	}
 }
 
-/* A device's name: B-P or B-P.P..., digits, no interface's ':'. */
-static bool
-f7_port_ok(const char *p)
-{
-	size_t	n = strlen(p);
-
-	return (n > 2 && n <= NAME_MAX && strchr(p, '-') != NULL &&
-	    strspn(p, "0123456789-.") == n && p[0] != '-' && p[0] != '.');
-}
-
 int
 f7_detail_open(struct f7_detail *d, const char *port)
 {
 	memset(d, 0, sizeof(*d));
-	if (!f7_port_ok(port))
+	if (!sys_usb_port_ok(port))
 		return (-1);
 	(void)strlcpy(d->port, port, sizeof(d->port));
 	return (0);
@@ -154,7 +145,7 @@ f7_detail_safe(const char *sysroot, const char *port)
 {
 	char	dev[PATH_MAX], v[8];
 
-	if (!f7_port_ok(port) || snprintf(dev, sizeof(dev),
+	if (!sys_usb_port_ok(port) || snprintf(dev, sizeof(dev),
 	    "%s/bus/usb/devices/%s", sysroot, port) >= (int)sizeof(dev))
 		return (false);
 	f7_dread(dev, "authorized", v, sizeof(v));
@@ -586,7 +577,7 @@ f7_input_port(const char *sysroot, const char *sysname, char *buf,
 			continue;
 		(void)memcpy(seg, p, n);
 		seg[n] = '\0';
-		if (f7_port_ok(seg)) {
+		if (sys_usb_port_ok(seg)) {
 			(void)strlcpy(buf, seg, len);
 			return;
 		}
@@ -622,27 +613,25 @@ const struct panel_keys	f7_keys_open = { NULL, 0, NULL, 0,
 
 void
 f7_classes(const char *sysroot, const char *port, char *buf, size_t len,
-    bool *disk, bool *hid)
+    unsigned char seen[F7_SEEN])
 {
-	unsigned char	db[F7_DESC], seen[32];
+	unsigned char	db[F7_DESC];
 	char		dev[PATH_MAX], path[PATH_MAX], v[8];
 	unsigned int	cls;
 	size_t		dn = 0, o;
 	FILE		*f;
 
 	(void)strlcpy(buf, "unknown", len);
-	*disk = *hid = false;
-	if (!f7_port_ok(port) || snprintf(dev, sizeof(dev),
+	memset(seen, 0, F7_SEEN);
+	if (!sys_usb_port_ok(port) || snprintf(dev, sizeof(dev),
 	    "%s/bus/usb/devices/%s", sysroot, port) >= (int)sizeof(dev))
 		return;
 	buf[0] = '\0';
-	memset(seen, 0, sizeof(seen));
 	f7_dread(dev, "bDeviceClass", v, sizeof(v));
 	cls = (unsigned int)strtoul(v, NULL, 16);
-	if (v[0] != '\0' && cls != 0x00 && cls != 0xef) {
+	if (v[0] != '\0' && cls != 0x00 && cls != 0xef && cls < 256) {
 		f7_cat(buf, len, f7_class(cls));
-		*disk = cls == 0x08;
-		*hid = cls == 0x03;
+		F7_SET(seen, cls);
 		return;
 	}
 	if (snprintf(path, sizeof(path), "%s/descriptors", dev) <
@@ -652,13 +641,10 @@ f7_classes(const char *sysroot, const char *port, char *buf, size_t len,
 	}
 	for (o = 18; o + 2 <= dn && db[o] >= 2; o += db[o]) {
 		if (db[o + 1] != 0x04 || db[o] < 9 || o + 9 > dn ||
-		    (seen[db[o + 5] / 8] &
-		    (1 << db[o + 5] % 8)) != 0)
+		    F7_HAS(seen, db[o + 5]))
 			continue;
-		seen[db[o + 5] / 8] |= (unsigned char)(1 << db[o + 5] % 8);
+		F7_SET(seen, db[o + 5]);
 		f7_cat(buf, len, f7_class(db[o + 5]));
-		*disk = *disk || db[o + 5] == 0x08;
-		*hid = *hid || db[o + 5] == 0x03;
 	}
 	if (buf[0] == '\0')
 		(void)strlcpy(buf, "unknown", len);
@@ -669,20 +655,20 @@ f7_ask_fill(struct f7_ask *a, const char *sysroot, const char *port,
     uint32_t id, const struct f7_take *take, int ntake, bool accept)
 {
 	struct f7_detail	 tmp;
-	char			 dev[PATH_MAX], cls[96], hold[F7_HOLD];
+	char			 dev[PATH_MAX], cls[F7_CLASSES], hold[F7_HOLD];
 	char			 maker[F7_DSTR + 8], product[F7_DSTR + 8];
+	unsigned char		 seen[F7_SEEN];
 	int			 n;
-	bool			 disk, hid;
 
 	memset(a, 0, sizeof(*a));
-	if (!f7_port_ok(port) || snprintf(dev, sizeof(dev),
+	if (!sys_usb_port_ok(port) || snprintf(dev, sizeof(dev),
 	    "%s/bus/usb/devices/%s", sysroot, port) >= (int)sizeof(dev) ||
 	    access(dev, F_OK) != 0)
 		return (-1);
 	(void)strlcpy(a->port, port, sizeof(a->port));
 	a->id = id;
 	a->accept = accept;
-	f7_classes(sysroot, port, cls, sizeof(cls), &disk, &hid);
+	f7_classes(sysroot, port, cls, sizeof(cls), seen);
 	/* Its own words, a BadUSB's choice: only with no probe holding it. */
 	maker[0] = product[0] = '\0';
 	if (f7_detail_safe(sysroot, port)) {
@@ -708,7 +694,8 @@ f7_ask_fill(struct f7_ask *a, const char *sysroot, const char *port,
 		a->p.body[n++] = a->says;
 	a->p.key = "y";
 	if (accept) {
-		a->p.caution = hid ? "a false keyboard can type commands" :
+		a->p.caution = F7_HAS(seen, 0x03) ?
+		    "a false keyboard can type commands" :
 		    NULL;
 		a->p.label = "accept";
 		return (0);
@@ -721,7 +708,7 @@ f7_ask_fill(struct f7_ask *a, const char *sysroot, const char *port,
 		(void)snprintf(a->cost, sizeof(a->cost), "Stops: %s", hold);
 		a->p.body[n] = a->cost;
 	}
-	a->p.caution = disk ? "unmount its disk first" : NULL;
+	a->p.caution = F7_HAS(seen, 0x08) ? "unmount its disk first" : NULL;
 	a->p.label = "remove";
 	return (0);
 }

@@ -376,6 +376,19 @@ _Static_assert(sizeof(struct helper_log_tail) ==
 #define HELPER_NET_UPLINK_MAX	16
 
 /*
+ * An xHCI's place (device_devvm_hold), GPU_STATUS's: the dom0's and why, or
+ * dev.vm's.
+ */
+#define HELPER_USB_UNSET	1	/* the boot window still open */
+#define HELPER_USB_OFF		2	/* dev_vm = 0 in dom0.conf */
+#define HELPER_USB_GROUP	3	/* its group has what dev.vm may not take */
+#define HELPER_USB_NO_GROUP	4	/* in no IOMMU group */
+#define HELPER_USB_BOOT		5	/* a USB device on it at boot */
+#define HELPER_USB_GATE		6	/* the gate refuses it */
+#define HELPER_USB_DEVVM	7	/* held for dev.vm */
+#define HELPER_USB_MAX		7
+
+/*
  * A NIC measured on its box (mon_nicm.h): how far the measurement came,
  * in its order; FAILED with the step it did not reach.
  */
@@ -1236,10 +1249,11 @@ struct helper_gpu {
 	 * A network function's HELPER_NET_UPLINK_* (gpu.h dev_net_state):
 	 * MEASURING, HELD in the net VM's trunk, else why not; 0 for any
 	 * other.  wifi: 1 for each network function not wired, F9's "wifi".
+	 * usb: an xHCI's HELPER_USB_*, its place; 0 for any other.
 	 */
 	uint8_t		net;
 	uint8_t		wifi;
-	uint8_t		pad;		/* 0 */
+	uint8_t		usb;
 	/*
 	 * Its hand-off: gpu.h GPU_HAND_* and GPU_HELD_*, the check a hold
 	 * names, the ROM's source (gpu_rom.h GPU_ROM_SRC_*), the last

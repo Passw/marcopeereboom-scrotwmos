@@ -32,6 +32,7 @@
 #include "lib/libsession/privsep.h"
 #include "lib/libsession/net_rec.h"	/* net_fds_send */
 #include "lib/libsession/session_uid.h"	/* SENSE_UID */
+#include "lib/libsession/sysfs.h"	/* sys_usb_under */
 #include "tally.h"
 
 #include <sys/socket.h>
@@ -6292,10 +6293,12 @@ box_cases(void)
 		    gs.g[f].cls == GPU_CLASS_SERIAL && gs.g[f].where == GPU_USB,
 		    "GPU_STATUS carries the xHCI at GPU_USB");
 		gs.g[f].where = GPU_DISPLAY;
+		gs.g[f].usb = 0;	/* the class rule alone refuses it */
 		ASSERT(gpu_status_check(&gs) != 0, "an xHCI as the display: "
 		    "refused");
 		gpu_status_pack(&b, NULL, 0, -1, &gs);
 		gs.g[0].where = GPU_USB;
+		gs.g[0].usb = HELPER_USB_UNSET;
 		ASSERT(gpu_status_check(&gs) != 0 && gs.g[0].cls ==
 		    GPU_CLASS_DISPLAY, "a GPU at GPU_USB: refused");
 	}
@@ -6356,7 +6359,7 @@ box_cases(void)
 	    "%s/devices/pci0000:00/0000:00:0f.0/driver", r);
 	ASSERT(ok && unlink(rel) == 0, "the lone xHCI at boot: on xhci_hcd, "
 	    "no row");
-	device_devvm_hold(r);
+	device_devvm_hold(r, 1);
 	ASSERT_STR(pci_got(r, "0000:00:0d.0", "driver_override"), "",
 	    "the bare xHCI with no reset of its own: the gate refuses it, "
 	    "the dom0's");
@@ -6396,6 +6399,45 @@ box_cases(void)
 	ASSERT(ok == 7, "check 5: the lone xHCI by HCRST, its class row as "
 	    "held; one with FLR by FLR first; one with its SRAM, none of its "
 	    "own");
+	{
+		static const struct {
+			const char	*addr;
+			uint8_t		 usb;
+		} place[] = {
+			{ "0000:00:14.0", HELPER_USB_BOOT },
+			{ "0000:00:0d.0", HELPER_USB_GATE },
+			{ "0000:00:0e.0", HELPER_USB_GROUP },
+			{ "0000:00:0f.0", HELPER_USB_DEVVM },
+			{ "0000:00:10.0", HELPER_USB_DEVVM },
+		};
+		char		port[2][SYS_USB_PORT];
+		size_t		n;
+		uint32_t	k;
+
+		gpu_status_pack(kb, NULL, 0, -1, &gs);
+		for (ok = 1, i = 0; i < (int)(sizeof(place) / sizeof(place[0]));
+		    i++) {
+			for (k = 0; k < gs.n &&
+			    strcmp(gs.g[k].addr, place[i].addr) != 0; k++)
+				;
+			ok = ok && k < gs.n && gs.g[k].usb == place[i].usb;
+		}
+		ASSERT(ok && gpu_status_check(&gs) == 0, "GPU_STATUS: each "
+		    "xHCI's place, the dom0's with why, or dev.vm's");
+		ASSERT(sys_usb_under(r, "0000:00:14.0", port, 2, &n) == 0 &&
+		    n == 1 && strcmp(port[0], "1-1") == 0 &&
+		    sys_usb_under(r, "0000:00:0d.0", port, 2, &n) == 0 &&
+		    n == 0 && sys_usb_under(r, "0000:00:99.0", port, 2,
+		    &n) == -1, "the USB devices under a function: its "
+		    "device, never a root hub; none read, -1");
+		/* dev_vm=0: no hold, each xHCI's place off. */
+		device_devvm_hold(r, 0);
+		gpu_status_pack(kb, NULL, 0, -1, &gs);
+		for (ok = 1, k = 0; k < gs.n; k++)
+			ok = ok && (gs.g[k].where != GPU_USB ||
+			    gs.g[k].usb == HELPER_USB_OFF);
+		ASSERT(ok, "dev_vm=0: each xHCI's place off");
+	}
 	PASS("gpu: dev.vm's hold: the bare xHCI alone, its group whole");
 
 	/* More GPUs than DEV_MAX: the rest held, no row, counted. */

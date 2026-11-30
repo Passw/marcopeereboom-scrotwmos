@@ -492,6 +492,7 @@ struct dev_one {
 	uint64_t		 rom_bar;	/* its ROM region's size */
 	int			 ready[2];	/* container, group; -1 */
 	uint8_t			 alone;		/* the probe: alone on its bus */
+	uint8_t			 usb;		/* an xHCI's HELPER_USB_*, 0 */
 	uint32_t		 end_alert;	/* raised after the hold */
 	char			 user[GPU_ROM_SESSION];	/* given to, last */
 	uint8_t			 ats;	/* GPU_CFG_*, GPU_STATUS's */
@@ -625,6 +626,8 @@ int	dev_net_unwired(const struct dev_box *box, const int *trunk,
 const char	*gpu_kind(unsigned int cls);
 /* dev_net_why's words, HELD's too; NULL for any other code. */
 const char	*gpu_net_words(uint32_t why);
+/* An xHCI's place (helper.h HELPER_USB_*) in words; NULL for none. */
+const char	*gpu_usb_words(uint32_t usb);
 struct helper_net_card;
 struct helper_net_status;
 /*

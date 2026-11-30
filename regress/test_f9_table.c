@@ -71,6 +71,7 @@
 
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define WIDTH	106	/* PANEL_COLS less the frame */
@@ -275,7 +276,7 @@ open_at(const char *addr, const char *preempt, const char *answer)
 		;
 	if (f9_detail_open(&d, &t, i) != 0)
 		return (false);
-	f9_detail_fill(&d, &t, &gs, &roms, preempt, answer);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, preempt, answer);
 	n = f9_detail_lines(&d, WIDTH);
 	tally_detail("%s, %d lines:", addr, n);
 	for (i = -1; i < n; i++) {
@@ -297,7 +298,7 @@ rec_open(int k)
 
 	if (f9_detail_rec(&d, &roms, k) != 0)
 		return (false);
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL);
 	n = f9_detail_lines(&d, WIDTH);
 	tally_detail("record %d, %d lines:", k, n);
 	for (i = -1; i < n; i++) {
@@ -443,6 +444,7 @@ static void	rom_add(const char *, uint16_t, uint16_t, uint32_t);
 static void	measure_tests(void);
 static void	words_tests(void);
 static void	gate_tests(void);
+static void	usb_tests(void);
 
 int
 main(void)
@@ -454,7 +456,7 @@ main(void)
 	bool		 ok, above, below;
 	int		 i, k, rows;
 
-	tally_plan(38);
+	tally_plan(40);
 	nuc_fill();
 	nuc_status();
 	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
@@ -685,7 +687,158 @@ main(void)
 	measure_tests();
 	words_tests();
 	gate_tests();
+	usb_tests();
 	return (tally_done());
+}
+
+/* Whether a line of d, all its lines shown, is want. */
+static bool
+detail_has(const char *want)
+{
+	char	raw[RAW];
+	int	i, n = f9_detail_lines(&d, WIDTH);
+
+	for (i = 0; i < n; i++) {
+		f9_detail_line(&d, WIDTH, n, i, raw, sizeof(raw));
+		if (strcmp(raw, want) == 0)
+			return (true);
+	}
+	tally_detail("no line \"%s\" in:", want);
+	for (i = 0; i < n; i++) {
+		f9_detail_line(&d, WIDTH, n, i, raw, sizeof(raw));
+		tally_detail("%s", raw);
+	}
+	return (false);
+}
+
+/* u's next device: port, classes as words, its class codes, let in. */
+static void
+usb_add(struct f9_usbs *u, const char *port, const char *what,
+    unsigned int c0, unsigned int c1, bool in)
+{
+	(void)snprintf(u->u[u->n].port, sizeof(u->u[u->n].port), "%s", port);
+	(void)snprintf(u->u[u->n].what, sizeof(u->u[u->n].what), "%s", what);
+	memset(u->u[u->n].seen, 0, sizeof(u->u[u->n].seen));
+	F7_SET(u->u[u->n].seen, c0);
+	F7_SET(u->u[u->n].seen, c1);
+	u->u[u->n].in = in;
+	u->n++;
+}
+
+static char	root[200];	/* usb_tree's sysfs root */
+
+/*
+ * A sysfs root with the NUC's xHCI at 0000:00:14.0 and a keyboard on it,
+ * let in (bus/pci and bus/usb links into devices, as sysfs has them).
+ * 0, or -1.
+ */
+static int
+usb_tree(void)
+{
+	const char	*tmp = getenv("TMPDIR");
+	char		 cmd[1024];
+
+	(void)snprintf(root, sizeof(root), "%s/test_f9_table.XXXXXX",
+	    tmp != NULL && tmp[0] != '\0' ? tmp : "/var/tmp");
+	if (mkdtemp(root) == NULL)
+		return (-1);
+	(void)snprintf(cmd, sizeof(cmd), "cd '%s' && "
+	    "d=devices/pci0000:00/0000:00:14.0 && "
+	    "mkdir -p $d/usb1/1-2 bus/pci/devices bus/usb/devices && "
+	    "echo 1 > $d/usb1/1-2/authorized && "
+	    "echo 03 > $d/usb1/1-2/bDeviceClass && "
+	    "ln -s ../../../$d bus/pci/devices/0000:00:14.0 && "
+	    "ln -s ../../../$d/usb1 bus/usb/devices/usb1 && "
+	    "ln -s ../../../$d/usb1/1-2 bus/usb/devices/1-2", root);
+	return (system(cmd) == 0 ? 0 : -1);
+}
+
+static void
+usb_tree_rm(void)
+{
+	char	cmd[sizeof(root) + 16];
+
+	(void)snprintf(cmd, sizeof(cmd), "rm -rf -- '%s'", root);
+	(void)system(cmd);
+}
+
+/*
+ * The NUC's xHCI: kept by a device at boot, each device on it with what the
+ * dom0 does with it; once dev.vm's, none.
+ */
+static void
+usb_tests(void)
+{
+	struct f9_usbs		 u;
+	struct helper_gpu	*h;
+	bool			 ok;
+	int			 i;
+
+	nuc_fill();
+	nuc_status();
+	h = gs_add("0000:00:14.0", GPU_CLASS_SERIAL, GPU_USB, 0);
+	h->usb = HELPER_USB_BOOT;
+	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
+	memset(&u, 0, sizeof(u));
+	usb_add(&u, "1-2", "human interface", 0x03, 0xff, true);
+	usb_add(&u, "1-3", "wireless", 0xe0, 0xe0, false);
+	usb_add(&u, "1-4", "video, audio", 0x0e, 0x01, false);
+	usb_add(&u, "1-5", "mass storage", 0x08, 0x08, true);
+	usb_add(&u, "1-6", "human interface", 0x03, 0x03, false);
+	usb_add(&u, "1-7", "printer", 0x07, 0x07, false);
+	usb_add(&u, "1-8", "hub", 0x09, 0x09, true);
+	usb_add(&u, "1-9", "hub", 0x09, 0x09, false);
+	usb_add(&u, "1-10", "audio, human interface", 0x01, 0x03, true);
+	usb_add(&u, "1-11", "unknown", 0x00, 0x00, false);
+	u.more = 2;
+	for (i = 0; i < t.n && strcmp(t.d[i].addr, "0000:00:14.0") != 0; i++)
+		;
+	ok = f9_detail_open(&d, &t, i) == 0;
+	f9_detail_fill(&d, &t, &gs, &roms, &u, NULL, NULL);
+	ok = ok && detail_has("  not in dev.vm   USB device at boot") &&
+	    detail_has("  devices         1-2  human interface  must be in "
+	    "dom0") &&
+	    detail_has("                  1-3  wireless  needs a second USB "
+	    "controller") &&
+	    detail_has("                  1-4  video, audio  no driver in "
+	    "dom0") &&
+	    detail_has("                  1-5  mass storage") &&
+	    detail_has("                  1-6  human interface  waits for F7") &&
+	    detail_has("                  1-7  printer  no driver in dom0") &&
+	    detail_has("                  1-8  hub") &&
+	    detail_has("                  1-9  hub  waits for F7") &&
+	    detail_has("                  1-10  audio, human interface  no "
+	    "driver in dom0") &&
+	    detail_has("                  1-11  unknown") &&
+	    detail_has("                  and 2 more");
+	tally_check(ok, "an xHCI kept by a device at boot: why, each device "
+	    "on it with its rule: must, a second controller, no driver, F7; "
+	    "none for classes unknown");
+
+	/* A tree with a keyboard under 14.0: read for the dom0's alone. */
+	ok = usb_tree() == 0;
+	f9_usb_read(&u, root, "0000:00:14.0", &gs);
+	ok = ok && u.n == 1 && !u.unread && u.more == 0 &&
+	    strcmp(u.u[0].port, "1-2") == 0 && u.u[0].in &&
+	    F7_HAS(u.u[0].seen, 0x03);
+	h->usb = HELPER_USB_DEVVM;
+	f9_detail_fill(&d, &t, &gs, &roms, &u, NULL, NULL);
+	for (i = 0; i < d.n; i++)
+		ok = ok && strstr(d.l[i], "dev.vm") == NULL &&
+		    strstr(d.l[i], "devices") == NULL;
+	f9_usb_read(&u, root, "0000:00:14.0", &gs);
+	ok = ok && u.n == 0 && u.unread;
+	usb_tree_rm();
+	u.unread = true;
+	h->usb = HELPER_USB_NO_GROUP;
+	f9_detail_fill(&d, &t, &gs, &roms, &u, NULL, NULL);
+	ok = ok && detail_has("  not in dev.vm   no IOMMU group") &&
+	    detail_has("  devices         not read");
+	h->usb = HELPER_USB_OFF;
+	f9_detail_fill(&d, &t, &gs, &roms, &u, NULL, NULL);
+	ok = ok && detail_has("  dev.vm          off");
+	tally_check(ok, "dev.vm's xHCI: no lines of its own, none read; the "
+	    "dom0's: why, its devices unread; dev_vm=0: off");
 }
 
 static void
@@ -771,7 +924,7 @@ detail_tests(void)
 	    (const char *[]){ "ROM record: 62 KiB, from card", NULL });
 	/* Approved: the answer under the device, its ask gone. */
 	gs.g[0].hand = GPU_HAND_READY;
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, gpu_approve_words(
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, gpu_approve_words(
 	    HELPER_APPROVE_OK));
 	ok = ok && d.act == F9_ACT_NONE && !d.ask &&
 	    dline_is(20, -1, "Esc back    h help") &&
@@ -810,12 +963,12 @@ detail_tests(void)
 	    "World password: *_") &&
 	    f9_detail_press(&d, F9_ENTER, NULL, 0, true, WIDTH, 20) ==
 	    F9_DK_APPROVE && !d.ask && strcmp(d.pw.pass, "y") == 0;
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL);
 	ok = ok && f9_detail_confirm(&d);
 	/* Ready in the sample after y: it waits no more, not approved. */
 	gs.g[0].hand = GPU_HAND_READY;
 	f9_table_fill(&t, fn, TOWER, &gs, &roms, NULL);
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL);
 	ok = ok && !f9_detail_confirm(&d);
 	/* Another card at its address while asked: the question gone. */
 	tower_fill();
@@ -824,7 +977,7 @@ detail_tests(void)
 	fn[1].device = 0x2704;
 	gs.g[0].device = 0x2704;
 	f9_table_fill(&t, fn, TOWER, &gs, &roms, NULL);
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL);
 	ok = ok && d.act == F9_ACT_ROM && !d.ask && !f9_detail_confirm(&d);
 	/* Gone while asked: the question gone, nothing confirmed. */
 	tower_fill();
@@ -832,7 +985,7 @@ detail_tests(void)
 	(void)f9_detail_press(&d, F9_ENTER, NULL, 0, true, WIDTH, 20);
 	gs.n = 0;
 	f9_table_fill(&t, fn, 1, &gs, &roms, NULL);
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL);
 	ok = ok && !d.ask && d.act == F9_ACT_NONE &&
 	    !f9_detail_confirm(&d);
 	tally_check(ok, "keys: program's Enter refused; Enter, password, Enter "
@@ -906,7 +1059,7 @@ detail_tests(void)
 	    "  state           no driver",
 	    NULL });
 	f9_table_fill(&t, fn, 5, &gs, &roms, NULL);
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL);
 	ok = ok && detail_is("Esc back    h help", (const char *const[]){
 	    "  device          0000:00:1f.3 gone", NULL });
 	tally_check(ok, "detail: accel not in table; audio: class, driver, "
@@ -929,7 +1082,7 @@ detail_tests(void)
 	ok = ok && f9_view_rec(&v, &t) == -1 &&
 	    f9_detail_open(&d, &t, f9_view_dev(&v, &t)) == 0 &&
 	    strcmp(d.addr, "0000:00:14.3") == 0 && d.top == 0 && !d.ask;
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL);
 	d.addr[0] = '\0';	/* Esc, as wl_panel.c's */
 	f9_view_fix(&v, &t, 20, 12);
 	ok = ok && f9_view_dev(&v, &t) == 5 && line_is(&v, 20, 12,
@@ -1003,7 +1156,7 @@ detail_tests(void)
 	f9_table_fill(&t, fn, NUC, &gs, &roms, NULL);
 	for (ok = true, i = 0; i < t.n; i++) {
 		(void)f9_detail_open(&d, &t, i);
-		f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+		f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL);
 		n = f9_detail_lines(&d, WIDTH);
 		for (k = -1; k < n; k++) {
 			f9_detail_line(&d, WIDTH, n, k, raw, sizeof(raw));
@@ -1335,7 +1488,7 @@ measure_tests(void)
 	    d.ask && dline_is(20, -1, "Measure network card 0000:00:14.3?") &&
 	    f9_detail_press(&d, F9_YES, NULL, 0, true, WIDTH, 20) ==
 	    F9_DK_APPROVE;
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL);
 	ok = ok && f9_detail_confirm(&d) && d.ask_act == F9_ACT_MEASURE &&
 	    ask_pop_is("Measure network card 0000:00:14.3?",
 	    (const char *[]){ "Time: up to 120 s", "Sleep: blocked until done",
@@ -1369,7 +1522,7 @@ measure_tests(void)
 	    strcmp(row("0000:00:14.3")->state, "measuring: given again") ==
 	    0 && strcmp(row("0000:00:14.3")->given, "measure VM") == 0;
 	/* Its group wraps under it: its measure on line 5. */
-	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL);
+	f9_detail_fill(&d, &t, &gs, &roms, NULL, NULL, NULL);
 	ok = ok && d.act == F9_ACT_NONE && !d.ask &&
 	    !f9_detail_confirm(&d) && dline_is(20, -1, "Esc back    h help") &&
 	    dline_is(20, 5, "  measure         given again");

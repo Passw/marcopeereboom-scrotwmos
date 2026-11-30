@@ -129,6 +129,24 @@ int	sys_render_minor(const char *sysroot, const char *addr);
 int	sys_iommu(const char *sysroot);
 
 /*
+ * A USB device's port name, "B-P" or "B-P.P...": digits, one '-', dots;
+ * never a root hub's ("usbN") or an interface's (':').  Its bytes with
+ * the NUL: SYS_USB_PORT at most.
+ */
+#define SYS_USB_PORT	32
+int	sys_usb_port_ok(const char *s);
+
+/*
+ * The USB devices under the PCI function addr (dddd:bb:dd.f) in sysroot,
+ * by their port names, in bus/usb/devices order: the first max into
+ * port, all counted into *n.  0, or -1 when the function or the list is
+ * unread, the list cut short, or a device's path unresolved: one may be
+ * under it, uncounted.
+ */
+int	sys_usb_under(const char *sysroot, const char *addr,
+	    char port[][SYS_USB_PORT], size_t max, size_t *n);
+
+/*
  * Into the directory dir, the part of sysroot that libdrm's device scan
  * reads for render node minor (xf86drm.c, its Linux paths): the link
  * dev/char/226:minor, the node's directory under devices/ with its

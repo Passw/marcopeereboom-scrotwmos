@@ -28,6 +28,7 @@
 #include "lib/libsession/mon_nicm.h"	/* mon_nicm_words */
 #include "lib/libsession/session.h"	/* NET_TRUNK_NAME */
 
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -938,6 +939,96 @@ f9_drecord(struct f9_detail *d, const struct f9_dev *v,
 		f9_dadd(d, "record", "none");
 }
 
+void
+f9_usb_read(struct f9_usbs *u, const char *sysroot, const char *addr,
+    const struct helper_gpu_status *gs)
+{
+	const struct helper_gpu	*h = f9_status(gs, addr);
+	char			 port[F9_USBS][SYS_USB_PORT], dev[PATH_MAX];
+	char			 v[4];
+	size_t			 n;
+	int			 i;
+
+	memset(u, 0, sizeof(*u));
+	u->unread = true;
+	if (h == NULL || h->where != GPU_USB || h->usb == HELPER_USB_DEVVM)
+		return;
+	u->unread = sys_usb_under(sysroot, addr, port, F9_USBS, &n) != 0;
+	u->n = n < F9_USBS ? (int)n : F9_USBS;
+	u->more = (int)n - u->n;
+	for (i = 0; i < u->n; i++) {
+		(void)strlcpy(u->u[i].port, port[i], sizeof(u->u[i].port));
+		f7_classes(sysroot, port[i], u->u[i].what,
+		    sizeof(u->u[i].what), u->u[i].seen);
+		(void)snprintf(dev, sizeof(dev), "%s/bus/usb/devices/%s",
+		    sysroot, port[i]);
+		u->u[i].in = sys_line(dev, "authorized", v, sizeof(v)) == 0 &&
+		    strcmp(v, "1") == 0;
+	}
+}
+
+/*
+ * What the dom0 does with a device on a controller it keeps, by its classes:
+ * a radio or a network adapter needs dev.vm; a class the dom0's kernel has
+ * no driver for (a camera, audio, a printer, a smart card) has none, a
+ * headset's buttons beside its audio too; a keyboard or mouse it let in is
+ * its own; one not let in, a disk or a hub too, waits for F7.  NULL for a
+ * disk or a hub let in, and for classes unread or the vendor's own: nothing
+ * known to say.
+ */
+static const char *
+f9_usb_rule(const unsigned char seen[F7_SEEN], bool in)
+{
+	static const uint8_t	none[] = { 0x01, 0x06, 0x07, 0x0b, 0x0d,
+				    0x0e, 0x0f, 0x10, 0x13 };
+	size_t			i;
+
+	if (F7_HAS(seen, 0xe0) || F7_HAS(seen, 0x02) || F7_HAS(seen, 0x0a))
+		return ("needs a second USB controller");
+	for (i = 0; i < sizeof(none); i++)
+		if (F7_HAS(seen, none[i]))
+			return ("no driver in dom0");
+	if (F7_HAS(seen, 0x03))
+		return (in ? "must be in dom0" : "waits for F7");
+	if (F7_HAS(seen, 0x08) || F7_HAS(seen, 0x09))
+		return (in ? NULL : "waits for F7");
+	return (NULL);
+}
+
+/*
+ * An xHCI's lines (h): why it is not dev.vm's; on a controller the dom0
+ * keeps, each device on it in usb, its classes and its rule.  dev.vm's
+ * says so in "given to".
+ */
+static void
+f9_dusb(struct f9_detail *d, const struct helper_gpu *h,
+    const struct f9_usbs *usb)
+{
+	const char	*w = gpu_usb_words(h->usb), *rule;
+	int		 i;
+
+	if (h->usb == HELPER_USB_DEVVM)
+		return;
+	f9_dadd(d, h->usb <= HELPER_USB_OFF ? "dev.vm" : "not in dev.vm",
+	    "%s", w != NULL ? w : "-");
+	if (usb == NULL || (usb->unread && usb->n == 0)) {
+		f9_dadd(d, "devices", "not read");
+		return;
+	}
+	if (usb->n == 0)
+		f9_dadd(d, "devices", "none");
+	for (i = 0; i < usb->n; i++) {
+		rule = f9_usb_rule(usb->u[i].seen, usb->u[i].in);
+		f9_dadd(d, i == 0 ? "devices" : "", "%s  %s%s%s",
+		    usb->u[i].port, usb->u[i].what, rule != NULL ? "  " : "",
+		    rule != NULL ? rule : "");
+	}
+	if (usb->more > 0)
+		f9_dadd(d, "", "and %d more", usb->more);
+	if (usb->unread)
+		f9_dadd(d, "", "and others not read");
+}
+
 /* A digest in hex, whole. */
 static void
 f9_hex(const uint8_t *b, size_t n, char *buf, size_t len)
@@ -1027,7 +1118,7 @@ f9_unask(struct f9_detail *d)
 void
 f9_detail_fill(struct f9_detail *d, const struct f9_table *t,
     const struct helper_gpu_status *gs, const struct helper_gpu_roms *roms,
-    const char *preempt, const char *answer)
+    const struct f9_usbs *usb, const char *preempt, const char *answer)
 {
 	const struct f9_dev	*v = NULL;
 	const struct helper_gpu	*h;
@@ -1073,6 +1164,8 @@ f9_detail_fill(struct f9_detail *d, const struct f9_table *t,
 		f9_dadd(d, "state", "%s", v->state);
 	if (v->meas_w[0] != '\0')
 		f9_dadd(d, "measure", "%s", v->meas_w);
+	if (h != NULL && h->where == GPU_USB)
+		f9_dusb(d, h, usb);
 	if (h != NULL)
 		f9_dgpu(d, h);
 	f9_drecord(d, v, h, roms);
