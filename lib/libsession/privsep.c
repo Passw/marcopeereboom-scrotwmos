@@ -5970,8 +5970,8 @@ monitor_disks_open(int sync_fd)
 	if ((booted = dom0_boot_part(boot, sizeof(boot)) == 0))
 		warnx("monitor: the boot partition: %s", boot);
 	else
-		warnx("monitor: no boot partition named: swmdata may be on "
-		    "any disk");
+		warnx("monitor: no boot partition named: no disk's table is "
+		    "read, swmdata only on a whole disk");
 	while ((rc = dom0_fstab_next(ff, &e)) != 0) {
 		if (rc < 0) {
 			monitor_disk_alert(sync_fd, ALERT_DISK_LINE);

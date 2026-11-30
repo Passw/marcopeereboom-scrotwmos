@@ -27,6 +27,8 @@
  */
 
 #include "installer/install.h"
+#include "lib/libcompat/le.h"
+#include "lib/libkeys/keys.h"
 #include "tally.h"
 
 #include <sys/file.h>
@@ -35,6 +37,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -575,13 +578,145 @@ esp_tests(const char *fx, const char *dv)
 		errx(1, "%s", q);
 }
 
+
+#define GPT_IMG		65536	/* a test image, 128 sectors */
+#define GPT_LAST	127	/* its last LBA */
+
+/*
+ * A GPT_IMG disk image at path, a GPT header at hlba as given: its
+ * entries at lba, n of them, each esz bytes; entry 1 the GUID 00..0f,
+ * entry 0 empty.
+ */
+static void
+gpt_image(const char *path, uint64_t hlba, uint64_t lba, uint32_t n,
+    uint32_t esz)
+{
+	uint8_t	img[GPT_IMG], *h = img + hlba * 512;
+	int	fd;
+	size_t	i;
+
+	memset(img, 0, sizeof(img));
+	memcpy(h, "EFI PART", 8);
+	le_put64(h + 24, hlba);
+	le_put64(h + 72, lba);
+	le_put32(h + 80, n);
+	le_put32(h + 84, esz);
+	for (i = 0; i < 16; i++)
+		img[1024 + 128 + GPT_ENTRY_UNIQUE + i] = (uint8_t)i;
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0 ||
+	    write(fd, img, sizeof(img)) != (ssize_t)sizeof(img) ||
+	    close(fd) != 0)
+		err(1, "%s", path);
+}
+
+static int	gpt_seen;	/* gpt_count's entries walked */
+
+/* disk_gpt's walk: counts the entries; 1 at one whose GUID opens 00 01. */
+static int
+gpt_count(const uint8_t *ent, const void *arg)
+{
+	(void)arg;
+	gpt_seen++;
+	return (ent[GPT_ENTRY_UNIQUE] == 0 && ent[GPT_ENTRY_UNIQUE + 1] == 1);
+}
+
+/* disk_gpt's walk: 1 at the entry named swmdata whose GUID is arg's. */
+static int
+gpt_named(const uint8_t *ent, const void *arg)
+{
+	uint8_t	v[KEYS_CONFIG_PART_LEN];
+	size_t	i;
+
+	keys_guid_text(ent + GPT_ENTRY_UNIQUE, v);
+	for (i = 0; i < sizeof("swmdata"); i++)
+		if (ent[GPT_ENTRY_NAME + 2 * i] != (uint8_t)"swmdata"[i])
+			return (0);
+	return (memcmp(v, arg, sizeof(v) - 1) == 0);
+}
+
+/* disk_gpt's rc on the image at path, gpt_seen its entries walked. */
+static int
+gpt_on(const char *path)
+{
+	int	fd, rc;
+
+	gpt_seen = 0;
+	if ((fd = open(path, O_RDONLY)) < 0)
+		err(1, "%s", path);
+	rc = disk_gpt(fd, gpt_count, NULL);
+	(void)close(fd);
+	return (rc);
+}
+
+/* disk_gpt: what a disk's GPT header may say, and what it may not. */
+static void
+gpt_legs(void)
+{
+	static const char	 uuid[] = "0a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d";
+	char			 dir[] = "/tmp/gpt.XXXXXX", p[PATH_MAX];
+	char			 cmd[2 * PATH_MAX + 256];
+	int			 fd, rc;
+
+	if (mkdtemp(dir) == NULL)
+		err(1, "mkdtemp");
+	(void)snprintf(p, sizeof(p), "%s/gpt.img", dir);
+	gpt_image(p, 1, 2, 128, 128);
+	tally_check(gpt_on(p) == 1 && gpt_seen == 2,
+	    "gpt: the walk stops at the entry it looks for");
+	gpt_image(p, 1, 2, 1, 128);
+	tally_check(gpt_on(p) == 0 && gpt_seen == 1,
+	    "gpt: the header's count is walked, no more");
+	gpt_image(p, GPT_LAST, 2, 128, 128);
+	tally_check(gpt_on(p) == 1 && gpt_seen == 2,
+	    "gpt: no header at LBA 1, its copy at the last LBA walked");
+	gpt_image(p, 1, 2, 129, 128);
+	tally_check(gpt_on(p) == -1 && gpt_seen == 0,
+	    "gpt: 129 entries refused");
+	gpt_image(p, 1, 2, 128, 256);
+	tally_check(gpt_on(p) == -1 && gpt_seen == 0,
+	    "gpt: an entry that is not 128 bytes refused");
+	gpt_image(p, 1, 1, 128, 128);
+	tally_check(gpt_on(p) == -1 && gpt_seen == 0,
+	    "gpt: entries over the header refused");
+	gpt_image(p, 1, 100, 128, 128);
+	tally_check(gpt_on(p) == -1 && gpt_seen == 0,
+	    "gpt: entries past the disk's end refused");
+	gpt_image(p, 1, (uint64_t)1 << 60, 128, 128);
+	tally_check(gpt_on(p) == -1 && gpt_seen == 0,
+	    "gpt: an entry LBA that overflows refused");
+	gpt_image(p, 1, 2, 128, 128);
+	if ((fd = open(p, O_WRONLY)) < 0 ||
+	    pwrite(fd, "EFI PARX", 8, 512) != 8 || close(fd) != 0)
+		err(1, "%s", p);
+	tally_check(gpt_on(p) == -1 && gpt_seen == 0,
+	    "gpt: no signature, no GPT");
+
+	/* sfdisk's GPT: its GUID as the kernel spells PARTUUID, its name. */
+	(void)unlink(p);
+	(void)snprintf(cmd, sizeof(cmd), "truncate -s 8M '%s' && printf "
+	    "'label: gpt\\nstart=2048, size=4096, uuid=%s, name=swmdata\\n' | "
+	    "sfdisk -q '%s' >/dev/null 2>&1", p, uuid, p);
+	if (system(cmd) != 0)
+		tally_skip_note(1, "no sfdisk to make a GPT");
+	else {
+		if ((fd = open(p, O_RDONLY)) < 0)
+			err(1, "%s", p);
+		rc = disk_gpt(fd, gpt_named, uuid);
+		(void)close(fd);
+		tally_check(rc == 1, "gpt: sfdisk's partition found by its "
+		    "PARTUUID text and its name");
+	}
+	(void)unlink(p);
+	(void)rmdir(dir);
+}
+
 int
 main(void)
 {
 	struct sigaction	sa;
 	char			mpath[64];
 
-	tally_plan(94);
+	tally_plan(104);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);
@@ -1016,6 +1151,8 @@ main(void)
 		(void)snprintf(cmd, sizeof(cmd), "rm -rf '%s'", fx);
 		(void)system(cmd);
 	}
+
+	gpt_legs();
 
 	/* --- the kernel's word: an exclusive open (root, loop devices) --- */
 	if (geteuid() != 0)

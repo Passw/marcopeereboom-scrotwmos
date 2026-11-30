@@ -16,11 +16,13 @@
 
 /* blkdisk.c -- a whole disk before it is written whole: see blkdisk.h. */
 
+#include "lib/libcompat/le.h"
 #include "lib/libsession/blkdisk.h"
 #include "lib/libsession/sysfs.h"
 
 #include <sys/file.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 
 #include <linux/fs.h>	/* BLKGETDISKSEQ */
 
@@ -91,6 +93,85 @@ disk_parts(const char *devdir, const char *name,
 	}
 	(void)closedir(d);
 	return (n);
+}
+
+/*
+ * The GPT header at lba of a disk of bytes in sectors of bs, into hdr:
+ * 0 when it names itself, entries of GPT_ENTRY_LEN, no more than
+ * GPT_ENTRIES_MAX, and those past LBA 1 and inside the disk; else -1.
+ */
+static int
+gpt_hdr(int fd, int bs, uint64_t bytes, uint64_t lba,
+    uint8_t hdr[GPT_HDR_LEN])
+{
+	uint64_t	ent;
+	uint32_t	n;
+
+	if (pread(fd, hdr, GPT_HDR_LEN, (off_t)(lba * (uint64_t)bs)) !=
+	    GPT_HDR_LEN)
+		return (-1);
+	if (memcmp(hdr, "EFI PART", 8) != 0 || le_get64(hdr + 24) != lba ||
+	    le_get32(hdr + 84) != GPT_ENTRY_LEN)
+		return (-1);
+	ent = le_get64(hdr + 72);
+	n = le_get32(hdr + 80);
+	if (n > GPT_ENTRIES_MAX || ent < 2 || ent > bytes / (uint64_t)bs)
+		return (-1);
+	if (bytes - ent * (uint64_t)bs < (uint64_t)n * GPT_ENTRY_LEN)
+		return (-1);
+	return (0);
+}
+
+int
+disk_gpt(int fd, int (*each)(const uint8_t *, const void *),
+    const void *arg)
+{
+	struct stat	 st;
+	uint8_t		 hdr[GPT_HDR_LEN], ent[GPT_ENTRIES_MAX * GPT_ENTRY_LEN];
+	uint64_t	 bytes, last;
+	size_t		 len;
+	uint32_t	 i;
+	int		 bs, rc = 0;
+
+	/* A disk's sectors as it says; an image's 512 bytes. */
+	if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+		bs = 512;
+		bytes = (uint64_t)st.st_size;
+	} else if (ioctl(fd, BLKSSZGET, &bs) != 0 ||
+	    ioctl(fd, BLKGETSIZE64, &bytes) != 0)
+		return (-1);
+	if (bs < GPT_HDR_LEN || bytes / (uint64_t)bs < 3)
+		return (-1);
+	/* The header at LBA 1, else its copy at the last LBA. */
+	last = bytes / (uint64_t)bs - 1;
+	if (gpt_hdr(fd, bs, bytes, 1, hdr) != 0 &&
+	    gpt_hdr(fd, bs, bytes, last, hdr) != 0)
+		return (-1);
+	len = (size_t)le_get32(hdr + 80) * GPT_ENTRY_LEN;
+	if (pread(fd, ent, len, (off_t)(le_get64(hdr + 72) * (uint64_t)bs)) !=
+	    (ssize_t)len)
+		return (-1);
+	for (i = 0; i * GPT_ENTRY_LEN < len && rc == 0; i++)
+		rc = each(ent + (size_t)i * GPT_ENTRY_LEN, arg);
+	return (rc);
+}
+
+int
+disk_gpt_dev(const char *name, int (*each)(const uint8_t *, const void *),
+    const void *arg, int *fdp)
+{
+	char	dev[sizeof("/dev/") + NAME_MAX];
+	int	fd, rc;
+
+	if (snprintf(dev, sizeof(dev), "/dev/%s", name) >= (int)sizeof(dev) ||
+	    (fd = open(dev, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)) < 0)
+		return (-1);
+	rc = disk_gpt(fd, each, arg);
+	if (rc == 1 && fdp != NULL)
+		*fdp = fd;
+	else
+		(void)close(fd);
+	return (rc);
 }
 
 /* disk_parts's walk: a partition with another device built on it. */

@@ -761,6 +761,29 @@ int	keys_rootkey_cpio(const uint8_t disk_key[KEYS_DISK_KEY_LEN],
 #define KEYS_CONFIG_PART_FILE	"etc/scrotwmos/boot-partuuid"
 #define KEYS_GPT_GUID_LEN	16
 #define KEYS_CONFIG_PART_LEN	37	/* 8-4-4-4-12 hex, "\n" */
+/*
+ * The GUID at g as text, the kernel's way (%pUl): its first three fields
+ * little-endian, the last two in byte order, lower-case hex, then "\n";
+ * no NUL.  The stub's boot partition, and the dom0's GPT read of it.
+ */
+static inline void
+keys_guid_text(const uint8_t g[KEYS_GPT_GUID_LEN],
+    uint8_t out[KEYS_CONFIG_PART_LEN])
+{
+	static const char	 hex[] = "0123456789abcdef";
+	static const uint8_t	 order[KEYS_GPT_GUID_LEN] = { 3, 2, 1, 0,
+				    5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15 };
+	size_t			 i, n = 0;
+
+	for (i = 0; i < KEYS_GPT_GUID_LEN; i++) {
+		if (i == 4 || i == 6 || i == 8 || i == 10)
+			out[n++] = '-';
+		out[n++] = (uint8_t)hex[g[order[i]] >> 4];
+		out[n++] = (uint8_t)hex[g[order[i]] & 0xf];
+	}
+	out[n] = '\n';
+}
+
 #define KEYS_CONFIG_CPIO_MAX \
 	(KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_ETC_DIR)) + \
 	 KEYS_CPIO_ALIGN(KEYS_CPIO_HDR_LEN + sizeof(KEYS_CONFIG_CONF_DIR)) + \

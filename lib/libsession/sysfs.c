@@ -585,3 +585,13 @@ fail:
 	    sysroot, minor, strerror(errno));
 	return (-1);
 }
+
+int
+sys_whole_disk(const char *sysroot, const char *name)
+{
+	char	p[PATH_MAX];
+
+	return (name[0] != '.' && (strncmp(name, "loop", 4) == 0 ||
+	    !sys_not_disk(name)) && snprintf(p, sizeof(p), "%s/%s/partition",
+	    sysroot, name) < (int)sizeof(p) && access(p, F_OK) != 0);
+}

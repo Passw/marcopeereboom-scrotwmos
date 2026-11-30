@@ -100,6 +100,13 @@ int	sys_under(unsigned int maj, unsigned int min, char *out, size_t len);
 int	sys_not_disk(const char *name);
 
 /*
+ * 1 when sysroot/name (a /sys/class/block entry) is a whole disk: not a
+ * partition, and a disk's or a loop's (a test's disk), not a node
+ * sys_not_disk names.  Else 0.
+ */
+int	sys_whole_disk(const char *sysroot, const char *name);
+
+/*
  * The whole disks under the file system fd is on, each disk's
  * /sys/class/block directory resolved (sys_disk_of's), into
  * out[0..max): *n of them.  Its block device, or each member of a

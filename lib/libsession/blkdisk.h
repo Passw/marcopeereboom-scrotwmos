@@ -25,6 +25,7 @@
  */
 
 #include <stddef.h>
+#include <stdint.h>
 
 /*
  * The bus a disk is on, from its sysfs entry devdir: a link into the
@@ -44,6 +45,29 @@ void	disk_bus(const char *devdir, char *bus, size_t cap);
  */
 int	disk_parts(const char *devdir, const char *name,
 	    int (*each)(const char *, const char *, void *), void *arg);
+
+/*
+ * The GPT entries of the disk open on fd (or of a disk image, its
+ * sectors 512 bytes), as the header at LBA 1 places them, or its copy
+ * at the last LBA when that one is not one: each GPT_ENTRY_LEN bytes to
+ * each until it says nonzero.  Nothing but a header's place, entry size
+ * and count is believed, and those only inside the disk: the dom0 reads
+ * this on a disk its kernel was not asked to parse.
+ * each's value; 0 all walked; -1 no GPT, or one
+ * out of bounds.  disk_gpt_dev: of /dev/name, opened read-only; on 1,
+ * with fdp, the fd is left open in *fdp, the disk that answered.
+ */
+#define GPT_HDR_LEN		92
+#define GPT_ENTRY_LEN		128
+#define GPT_ENTRIES_MAX		128
+#define GPT_ENTRY_UNIQUE	16	/* its unique GUID, 16 bytes */
+#define GPT_ENTRY_NAME		56	/* its name, GPT_NAME_UNITS UTF-16LE */
+#define GPT_NAME_UNITS		36
+int	disk_gpt(int fd, int (*each)(const uint8_t *, const void *),
+	    const void *arg);
+int	disk_gpt_dev(const char *name,
+	    int (*each)(const uint8_t *, const void *), const void *arg,
+	    int *fdp);
 
 /*
  * What a disk is, as sysfs (sysroot, /sys/block or a fixture) and the

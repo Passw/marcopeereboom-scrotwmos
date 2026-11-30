@@ -934,28 +934,6 @@ bad:
 	return (-1);
 }
 
-/*
- * The GUID at g as text, the kernel's way (%pUl): its first three fields
- * little-endian, the last two in byte order, lower-case hex, then "\n".
- */
-static void
-guid_text(const uint8_t g[KEYS_GPT_GUID_LEN],
-    uint8_t out[KEYS_CONFIG_PART_LEN])
-{
-	static const char	 hex[] = "0123456789abcdef";
-	static const uint8_t	 order[KEYS_GPT_GUID_LEN] = { 3, 2, 1, 0,
-				    5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15 };
-	size_t			 i, n = 0;
-
-	for (i = 0; i < KEYS_GPT_GUID_LEN; i++) {
-		if (i == 4 || i == 6 || i == 8 || i == 10)
-			out[n++] = '-';
-		out[n++] = (uint8_t)hex[g[order[i]] >> 4];
-		out[n++] = (uint8_t)hex[g[order[i]] & 0xf];
-	}
-	out[n] = '\n';
-}
-
 size_t
 keys_config_cpio(const struct keys_config *c, const uint8_t *part,
     uint8_t *out, size_t outcap)
@@ -1003,7 +981,7 @@ keys_config_cpio(const struct keys_config *c, const uint8_t *part,
 		p = cpio_entry(p, 4 + KEYS_CONFIG_NFILES, 0100644,
 		    KEYS_CONFIG_PART_LEN, KEYS_CONFIG_PART_FILE,
 		    sizeof(KEYS_CONFIG_PART_FILE));
-		guid_text(part, p);
+		keys_guid_text(part, p);
 		p = cpio_pad(p, KEYS_CONFIG_PART_LEN);
 	}
 	p = cpio_entry(p, 0, 0, 0, KEYS_CPIO_TRAILER,

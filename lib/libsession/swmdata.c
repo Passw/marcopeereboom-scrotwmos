@@ -336,18 +336,25 @@ swmdata_fd_name(int fd, char out[NAME_MAX + 1])
 	    NAME_MAX + 1) == 0 ? 0 : -1);
 }
 
-/* disk_parts's walk: *found set when partition part is another swmdata. */
-static int
-swmdata_other(const char *pdir, const char *part, void *found)
-{
-	char	dev[sizeof("/dev/") + NAME_MAX], fn[DOM0_LABEL_MAX];
+_Static_assert(sizeof(SESSION_SWMDATA_LABEL) <= GPT_NAME_UNITS,
+    "the swmdata label fits a GPT name");
 
-	(void)pdir;
-	(void)snprintf(dev, sizeof(dev), "/dev/%s", part);
-	if (dom0_label_of(dev, DOM0_LABEL_LUKS2, fn) != 0 ||
-	    strcmp(fn, SESSION_SWMDATA_LABEL) != 0)
-		return (0);
-	*(int *)found = 1;
+/*
+ * disk_gpt's walk: 1 for an entry named as the installer names swmdata,
+ * another install's disk.  Its entries are read, not the kernel's
+ * partitions: the dom0 asks the boot disk's table alone.
+ */
+static int
+swmdata_other(const uint8_t *ent, const void *arg)
+{
+	const char	*l = SESSION_SWMDATA_LABEL;
+	size_t		 i;
+
+	(void)arg;
+	for (i = 0; i < sizeof(SESSION_SWMDATA_LABEL); i++)
+		if (ent[GPT_ENTRY_NAME + 2 * i] != (uint8_t)l[i] ||
+		    ent[GPT_ENTRY_NAME + 2 * i + 1] != 0)
+			return (0);
 	return (1);
 }
 
@@ -358,7 +365,7 @@ swmdata_may_add(const struct swmdata *sd, const char *name, char *why,
 	char			 p[PATH_MAX + 8], dir[PATH_MAX], own[PATH_MAX];
 	char			 q[PATH_MAX + 8], bn[PATH_MAX], bus[16];
 	const char		*busy;
-	int			 i, other = 0;
+	int			 i;
 
 	why[0] = '\0';
 	own[0] = '\0';
@@ -392,7 +399,7 @@ swmdata_may_add(const struct swmdata *sd, const char *name, char *why,
 	else if (disk_state(name, "/sys/block", "/proc/self/mounts",
 	    &busy) == DISK_BUSY)
 		(void)snprintf(why, whylen, "%s", busy);
-	else if (disk_parts(dir, name, swmdata_other, &other) < 0 || other)
+	else if (disk_gpt_dev(name, swmdata_other, NULL, NULL) == 1)
 		(void)snprintf(why, whylen, "another machine's disk");
 	else if (sys_num(q, "rotational", 2) != sys_num(p, "rotational", 3))
 		(void)snprintf(why, whylen, "%s, this machine's is %s",
@@ -467,8 +474,6 @@ swmdata_add_erase(int fd, const uint8_t tag[KEYS_MEMBER_TAG_LEN], int trim,
 		swmdata_add_undo(fd);
 		return (-1);
 	}
-	/* Its partitions gone from the kernel too: no node writes past it. */
-	(void)ioctl(fd, BLKRRPART, 0);
 	return (0);
 }
 
