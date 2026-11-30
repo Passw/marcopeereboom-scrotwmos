@@ -6153,7 +6153,7 @@ f6_add_key(enum key_trust key)
 		warnx("panel 6: a client's keyboard cannot add a disk");
 		return;
 	}
-	warnx("panel 6: %s %s", f6q.ask == F6_ASK_ADD ? "asking to add" :
+	warnx("panel 6: %s %s", f6q.ask != F6_ASK_NOT ? "asking to add" :
 	    "cannot add", name);
 	f6_pop_sync();
 }
