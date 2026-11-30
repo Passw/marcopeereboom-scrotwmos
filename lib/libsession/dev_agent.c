@@ -25,6 +25,11 @@
 
 _Static_assert(BUS_DEV_PORT == SYS_USB_PORT, "a USB port's name");
 
+/* An input event node's name, and its number's digits at most. */
+#define DEV_EVENT		"input/event"
+#define DEV_EVENT_LEN		(sizeof(DEV_EVENT) - 1)
+#define DEV_EVENT_DIGITS	4
+
 /* The stamp's attributes, then its strings, in their order. */
 static const char *const	dev_attr[BUS_DEV_ATTRS] = { "idVendor",
 	"idProduct", "bcdDevice", "bDeviceClass", "bDeviceSubClass",
@@ -122,4 +127,53 @@ dev_agent_msg(const char *sysroot, const struct bus_msg *in,
 	    vid, pid, a->on ? "authorized" : "no longer authorized");
 	say(line);
 	return (1);
+}
+
+int
+dev_agent_input_node(const char *buf, size_t n, char *node, size_t len)
+{
+	const char	*action, *name, *path;
+
+	if (strcmp(sys_uevent_field(buf, n, "SUBSYSTEM"), "input") != 0)
+		return (0);
+	name = sys_uevent_field(buf, n, "DEVNAME");
+	path = sys_uevent_field(buf, n, "DEVPATH");
+	/* A USB device's, under a root hub: never the VM's power button. */
+	if (strncmp(name, DEV_EVENT, DEV_EVENT_LEN) != 0 ||
+	    name[DEV_EVENT_LEN] == '\0' || strspn(name + DEV_EVENT_LEN,
+	    "0123456789") != strlen(name + DEV_EVENT_LEN) ||
+	    strlen(name + DEV_EVENT_LEN) > DEV_EVENT_DIGITS ||
+	    strstr(path, "/usb") == NULL ||
+	    snprintf(node, len, "/dev/%s", name) >= (int)len)
+		return (0);
+	action = sys_uevent_field(buf, n, "ACTION");
+	return (strcmp(action, "add") == 0 ? 1 :
+	    strcmp(action, "remove") == 0 ? 2 : 0);
+}
+
+void
+dev_agent_input_init(struct bus_msg *out)
+{
+	memset(out, 0, sizeof(*out));
+	out->hdr.type = BUS_MSG_DEV_INPUT;
+	out->hdr.len = sizeof(out->u.dev_input);
+}
+
+int
+dev_agent_input_add(struct bus_msg *out, uint16_t type, uint16_t code,
+    int32_t value)
+{
+	struct bus_dev_input	*in = &out->u.dev_input;
+	struct bus_dev_event	*e;
+
+	/* A frame's end in it, but for one empty: nothing to end. */
+	if (type == BUS_EV_SYN && (code != 0 || in->n == 0))
+		return (0);
+	if (!bus_msg_dev_event_ok(type, code, value))
+		return (0);
+	e = &in->ev[in->n++];
+	e->type = type;
+	e->code = code;
+	e->value = value;
+	return (type == BUS_EV_SYN || in->n == BUS_DEV_EVENTS);
 }

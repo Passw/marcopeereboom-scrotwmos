@@ -5348,9 +5348,11 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	/*
 	 * VT switch: Ctrl+Alt+F1..F12 → wlr_session_change_vt().
 	 * Must be checked before the session-lock guard — VT
-	 * switching should always work, even while locked.
+	 * switching should always work, even while locked.  A device's
+	 * keys alone: never a program's (a client's virtual keyboard,
+	 * dev.vm's).
 	 */
-	if (session != NULL && nsyms == 1 &&
+	if (session != NULL && nsyms == 1 && wlkb->trust != KEY_PROGRAM &&
 	    event->state == WL_KEYBOARD_KEY_STATE_PRESSED &&
 	    syms[0] >= XKB_KEY_XF86Switch_VT_1 &&
 	    syms[0] <= XKB_KEY_XF86Switch_VT_12) {
@@ -5411,6 +5413,12 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 			    (uint32_t)sym);
 		if (bp != NULL && bp->action == FN_POWEROFF) {
 			key_set_pressed(wlkb, event->keycode, true);
+			/* A device's key alone: never a program's (dev.vm's). */
+			if (wlkb->trust == KEY_PROGRAM) {
+				warnx("power: the key from a program's keyboard, "
+				    "refused");
+				return;
+			}
 			/* The press that woke it, or one soon after. */
 			if (dom0_sleep_quiet()) {
 				warnx("power: the key, ignored: a sleep is near");
@@ -7087,16 +7095,21 @@ new_virtual_keyboard_handler(struct wl_listener *listener, void *data)
 
 /* The virtual pointers are the manager's own list: pointer_is_virtual. */
 static struct wlr_virtual_pointer_manager_v1	*vptr_mgr;
+/* A program's pointer of the compositor's own making: dev.vm's. */
+static struct wlr_pointer			*program_pointer;
 
 /*
- * Whether a pointer is a client's (virtual-pointer-v1), not a device:
- * the dom0's band takes no continue from one.
+ * Whether a pointer is a program's -- a client's (virtual-pointer-v1) or
+ * dev.vm's -- not a device of the dom0's: the dom0's band takes no
+ * continue from one.
  */
 static bool
 pointer_is_virtual(struct wlr_pointer *p)
 {
 	struct wlr_virtual_pointer_v1	*vp;
 
+	if (p == program_pointer)
+		return (true);
 	if (vptr_mgr == NULL)
 		return (false);
 	wl_list_for_each(vp, &vptr_mgr->virtual_pointers, link)
@@ -7120,6 +7133,28 @@ new_virtual_pointer_handler(struct wl_listener *listener, void *data)
 	wlr_cursor_attach_input_device(cursor, &event->new_pointer->pointer.base);
 	wlr_seat_set_capabilities(seat,
 	    WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD);
+}
+
+/*
+ * A program's keyboard and pointer of the compositor's own making, dev.vm's:
+ * the keyboard KEY_PROGRAM as a virtual one is, the pointer on the cursor as
+ * a virtual one and a program's (pointer_is_virtual); input_program_gone
+ * before their finish.
+ */
+void
+input_program_add(struct wlr_keyboard *kb, struct wlr_pointer *p)
+{
+	new_keyboard(&kb->base, KEY_PROGRAM);
+	program_pointer = p;
+	wlr_cursor_attach_input_device(cursor, &p->base);
+	wlr_seat_set_capabilities(seat,
+	    WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD);
+}
+
+void
+input_program_gone(void)
+{
+	program_pointer = NULL;
 }
 
 /* --- Output management (wlr-output-management-unstable-v1) --------------- */

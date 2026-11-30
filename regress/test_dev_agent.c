@@ -223,7 +223,8 @@ test_table(void)
 	ok = ok && devvm_take(&t, &m, line, sizeof(line)) == 1 && t.n == 1;
 	m.u.dev_usb.authorized = 1;
 	ok = ok && devvm_take(&t, &m, line, sizeof(line)) == 1 && t.n == 1 &&
-	    t.d[0].authorized == 1 && strstr(line, ", authorized") != NULL;
+	    t.d[0].authorized == 1 && devvm_bound(&t) &&
+	    strstr(line, ", authorized") != NULL;
 	devvm_auth(&t.d[0], 0, &a);
 	ok = ok && a.hdr.type == BUS_MSG_DEV_AUTH &&
 	    a.hdr.len == sizeof(a.u.dev_auth) &&
@@ -236,6 +237,7 @@ test_table(void)
 	ok = ok && devvm_take(&t, &g, line, sizeof(line)) == 1 && t.n == 0 &&
 	    strcmp(line, "usb 1-4 0627:0001 removed") == 0;
 	ok = ok && devvm_take(&t, &g, line, sizeof(line)) == 0 && line[0] == 0;
+	ok = ok && !devvm_bound(&t);
 	ok = ok && devvm_same(&t, &m.u.dev_usb) == NULL;
 	(void)devvm_take(&t, &m, line, sizeof(line));
 	ok = ok && devvm_same(&t, &m.u.dev_usb) == &t.d[0];
@@ -286,13 +288,169 @@ test_table(void)
 	    "each ends the bus, nothing taken");
 }
 
+/* An input uevent's payload: its header, then each field, NUL each. */
+static size_t
+input_uevent(char *buf, size_t len, const char *action, const char *name,
+    const char *path)
+{
+	int	n;
+
+	n = snprintf(buf, len, "%s@%s%cACTION=%s%cDEVPATH=%s%cSUBSYSTEM=input"
+	    "%cDEVNAME=%s%c", action, path, 0, action, 0, path, 0, 0, name, 0);
+	return (n > 0 && (size_t)n < len ? (size_t)n : 0);
+}
+
+static void
+test_input(void)
+{
+	struct bus_msg	m;
+	char		ev[512], node[32];
+	size_t		n;
+	int		i, ok;
+
+	n = input_uevent(ev, sizeof(ev), "add", "input/event3",
+	    "/devices/pci0000:00/0000:00:1d.0/usb1/1-1/1-1:1.0/0003:0627:0001"
+	    ".0001/input/input5/event3");
+	ok = dev_agent_input_node(ev, n, node, sizeof(node)) == 1 &&
+	    strcmp(node, "/dev/input/event3") == 0;
+	n = input_uevent(ev, sizeof(ev), "remove", "input/event3",
+	    "/devices/pci0000:00/0000:00:1d.0/usb1/1-1/1-1:1.0/0003:0627:0001"
+	    ".0001/input/input5/event3");
+	ok = ok && dev_agent_input_node(ev, n, node, sizeof(node)) == 2;
+	n = input_uevent(ev, sizeof(ev), "add", "input/event0",
+	    "/devices/LNXSYSTM:00/LNXPWRBN:00/input/input0/event0");
+	ok = ok && dev_agent_input_node(ev, n, node, sizeof(node)) == 0;
+	n = input_uevent(ev, sizeof(ev), "add", "input/mouse0",
+	    "/devices/pci0000:00/0000:00:1d.0/usb1/1-1/input/input5/mouse0");
+	ok = ok && dev_agent_input_node(ev, n, node, sizeof(node)) == 0;
+	n = input_uevent(ev, sizeof(ev), "add", "input/event../x",
+	    "/devices/pci0000:00/0000:00:1d.0/usb1/1-1/input/input5/x");
+	ok = ok && dev_agent_input_node(ev, n, node, sizeof(node)) == 0;
+	tally_check(ok, "agent: a USB input's event node, its add and remove; "
+	    "the VM's power button, a mouse node, a name with a path, not");
+
+	dev_agent_input_init(&m);
+	ok = dev_agent_input_add(&m, BUS_EV_SYN, 0, 0) == 0 &&
+	    dev_agent_input_add(&m, BUS_EV_KEY, 30, 2) == 0 &&
+	    dev_agent_input_add(&m, 4, 4, 30) == 0 &&
+	    dev_agent_input_add(&m, BUS_EV_REL, 11, 120) == 0 &&
+	    dev_agent_input_add(&m, BUS_EV_REL, BUS_REL_X, BUS_DEV_REL_MAX + 1)
+	    == 0 &&
+	    m.u.dev_input.n == 0;
+	ok = ok && dev_agent_input_add(&m, BUS_EV_KEY, 30, 1) == 0 &&
+	    dev_agent_input_add(&m, BUS_EV_REL, BUS_REL_X, 3) == 0 &&
+	    dev_agent_input_add(&m, BUS_EV_SYN, 0, 0) == 1 &&
+	    m.u.dev_input.n == 3 && m.hdr.type == BUS_MSG_DEV_INPUT &&
+	    bus_msg_validate_dev_input(&m.u.dev_input) == 0;
+	dev_agent_input_init(&m);
+	for (i = 0; i < BUS_DEV_EVENTS - 1; i++)
+		ok = dev_agent_input_add(&m, BUS_EV_REL, BUS_REL_Y, 1) == 0 &&
+		    ok;
+	ok = ok && dev_agent_input_add(&m, BUS_EV_REL, BUS_REL_Y, 1) == 1 &&
+	    bus_msg_validate_dev_input(&m.u.dev_input) == 0;
+	tally_check(ok, "agent: an empty frame not sent; a repeat, another "
+	    "type, a hi-res wheel, a motion past its bound dropped; a frame sent at its end, a full "
+	    "one at once");
+}
+
+/* What the translator gave, in order, as text. */
+static char	got[256];
+
+static void
+got_key(void *arg, uint32_t code, bool down)
+{
+	(void)arg;
+	(void)snprintf(got + strlen(got), sizeof(got) - strlen(got),
+	    "k%u%c ", code, down ? '+' : '-');
+}
+
+static void
+got_button(void *arg, uint32_t code, bool down)
+{
+	(void)arg;
+	(void)snprintf(got + strlen(got), sizeof(got) - strlen(got),
+	    "b%x%c ", code, down ? '+' : '-');
+}
+
+static void
+got_motion(void *arg, int32_t dx, int32_t dy)
+{
+	(void)arg;
+	(void)snprintf(got + strlen(got), sizeof(got) - strlen(got),
+	    "m%d,%d ", dx, dy);
+}
+
+static void
+got_axis(void *arg, bool h, int32_t v)
+{
+	(void)arg;
+	(void)snprintf(got + strlen(got), sizeof(got) - strlen(got),
+	    "%c%d ", h ? 'h' : 'v', v);
+}
+
+static void
+got_frame(void *arg)
+{
+	(void)arg;
+	(void)strlcat(got, "| ", sizeof(got));
+}
+
+static void
+test_translate(void)
+{
+	static const struct devvm_input_ops	ops = { got_key, got_button,
+		got_motion, got_axis, got_frame };
+	struct devvm_motion	mo = { 0, 0 };
+	struct bus_msg		m;
+	int			i, ok;
+
+	dev_agent_input_init(&m);
+	(void)dev_agent_input_add(&m, BUS_EV_KEY, 30, 1);
+	(void)dev_agent_input_add(&m, BUS_EV_KEY, 0x110, 1);
+	(void)dev_agent_input_add(&m, BUS_EV_KEY, 0x120, 1);
+	(void)dev_agent_input_add(&m, BUS_EV_KEY, 0x161, 0);
+	(void)dev_agent_input_add(&m, BUS_EV_REL, BUS_REL_X, 3);
+	(void)dev_agent_input_add(&m, BUS_EV_REL, BUS_REL_X, 2);
+	(void)dev_agent_input_add(&m, BUS_EV_REL, BUS_REL_WHEEL, -1);
+	(void)dev_agent_input_add(&m, BUS_EV_SYN, 0, 0);
+	m.u.dev_input.ev[m.u.dev_input.n++] =
+	    (struct bus_dev_event){ BUS_EV_REL, BUS_REL_Y, 4 };
+	got[0] = '\0';
+	ok = devvm_input(&m, &mo, &ops, NULL) == 0 &&
+	    strcmp(got, "k30+ b110+ k353- v-1 m5,0 | ") == 0 &&
+	    mo.dx == 0 && mo.dy == 4;
+	dev_agent_input_init(&m);
+	(void)dev_agent_input_add(&m, BUS_EV_REL, BUS_REL_HWHEEL, 2);
+	(void)dev_agent_input_add(&m, BUS_EV_SYN, 0, 0);
+	got[0] = '\0';
+	ok = ok && devvm_input(&m, &mo, &ops, NULL) == 0 &&
+	    strcmp(got, "h2 m0,4 | ") == 0;
+	dev_agent_input_init(&m);
+	m.u.dev_input.n = 3;
+	for (i = 0; i < 3; i++)
+		m.u.dev_input.ev[i] = (struct bus_dev_event){ BUS_EV_REL,
+		    BUS_REL_X, BUS_DEV_REL_MAX };
+	got[0] = '\0';
+	ok = ok && devvm_input(&m, &mo, &ops, NULL) == 0 &&
+	    mo.dx == DEVVM_MOTION_MAX && got[0] == '\0';
+	m.u.dev_input.ev[0].type = 9;
+	ok = ok && devvm_input(&m, &mo, &ops, NULL) == -1;
+	m.hdr.type = BUS_MSG_DEV_USB;
+	ok = ok && devvm_input(&m, &mo, &ops, NULL) == -1;
+	if (!ok)
+		tally_detail("got \"%s\", dx %d dy %d", got, mo.dx, mo.dy);
+	tally_check(ok, "table: input as keys and mouse buttons (others "
+	    "dropped), motion summed to the frame's end and carried, wheels, "
+	    "a sum held; a message not valid or not INPUT ends the bus");
+}
+
 int
 main(void)
 {
 	const char	*tmp = getenv("TMPDIR");
 	char		 rm[sizeof(root) + 16];
 
-	tally_plan(8);
+	tally_plan(11);
 	(void)snprintf(root, sizeof(root), "%s/test_dev_agent.XXXXXX",
 	    tmp != NULL && tmp[0] != '\0' ? tmp : "/var/tmp");
 	if (mkdtemp(root) == NULL) {
@@ -308,6 +466,8 @@ main(void)
 	}
 	test_agent();
 	test_table();
+	test_input();
+	test_translate();
 	(void)snprintf(rm, sizeof(rm), "rm -rf -- '%s'", root);
 	if (system(rm) != 0)
 		tally_detail("%s left", root);

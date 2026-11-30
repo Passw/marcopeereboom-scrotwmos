@@ -850,6 +850,65 @@ test_dev_records(void)
 }
 
 /*
+ * dev.vm's input: n 1 to 32, each event of n a key or button pressed or
+ * released, a motion or wheel, a frame's end; past n zeros.
+ */
+static void
+test_dev_input(void)
+{
+	static const struct bus_dev_event	 bad[] = {
+		{ BUS_EV_SYN, 1, 0 }, { BUS_EV_SYN, 0, 1 },
+		{ BUS_EV_KEY, BUS_DEV_KEY_MAX + 1, 1 }, { BUS_EV_KEY, 30, 2 },
+		{ BUS_EV_KEY, 30, -1 }, { BUS_EV_REL, 3, 1 }, { 3, 0, 0 },
+		{ BUS_EV_REL, BUS_REL_X, BUS_DEV_REL_MAX + 1 },
+		{ BUS_EV_REL, BUS_REL_WHEEL, -BUS_DEV_REL_MAX - 1 },
+	};
+	static const struct bus_dev_event	 past[] = {
+		{ 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 },
+	};
+	struct bus_dev_input	in, v;
+	size_t			i;
+	int			ok = 1;
+
+	memset(&in, 0, sizeof(in));
+	in.n = 7;
+	in.ev[0] = (struct bus_dev_event){ BUS_EV_KEY, 30, 1 };
+	in.ev[1] = (struct bus_dev_event){ BUS_EV_KEY, BUS_DEV_KEY_MAX, 0 };
+	in.ev[2] = (struct bus_dev_event){ BUS_EV_REL, BUS_REL_X, -5 };
+	in.ev[3] = (struct bus_dev_event){ BUS_EV_REL, BUS_REL_Y, 7 };
+	in.ev[4] = (struct bus_dev_event){ BUS_EV_REL, BUS_REL_WHEEL, 1 };
+	in.ev[5] = (struct bus_dev_event){ BUS_EV_REL, BUS_REL_HWHEEL, -1 };
+	in.ev[6] = (struct bus_dev_event){ BUS_EV_SYN, 0, 0 };
+	tally_check(bus_msg_validate_dev_input(&in) == 0,
+	    "dev input: keys, motion, wheels, a frame's end");
+	v = in;
+	v.n = 0;
+	tally_check(bus_msg_validate_dev_input(&v) == -1 &&
+	    bus_msg_validate_dev_input(NULL) == -1, "dev input: none, NULL");
+	v = in;
+	v.n = BUS_DEV_EVENTS + 1;
+	tally_check(bus_msg_validate_dev_input(&v) == -1,
+	    "dev input: past its events");
+	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		v = in;
+		v.ev[0] = bad[i];
+		ok = bus_msg_validate_dev_input(&v) == -1 && ok;
+	}
+	tally_check(ok, "dev input: a SYN not a report, a key past the codes "
+	    "or repeated, a REL not motion or a wheel or past its bound, another "
+	    "type");
+	for (i = 0; i < sizeof(past) / sizeof(past[0]); i++) {
+		v = in;
+		v.ev[BUS_DEV_EVENTS - 1] = past[i];
+		ok = bus_msg_validate_dev_input(&v) == -1 && ok;
+	}
+	tally_check(ok, "dev input: a byte past n");
+	tally_check(dev_only(BUS_MSG_DEV_INPUT) &&
+	    bus_msg_direction(BUS_MSG_DEV_INPUT) == BUS_DIR_TO_COMPOSITOR,
+	    "dev input: dev.vm's alone, up");
+}
+
+/*
  * NET_STATS (F5's network top): the net VM's alone; a count held has its
  * ifindex, one not held is zeros, held within the ports.
  */
@@ -2350,7 +2409,7 @@ test_buf_bounds(void)
 int
 main(void)
 {
-	tally_plan(421);
+	tally_plan(427);
 	fprintf(stderr, "--- test_bus_msg ---\n");
 
 	test_payload_len_known();
@@ -2379,6 +2438,7 @@ main(void)
 	test_net_stats();
 	test_net_uplink_mode();
 	test_dev_records();
+	test_dev_input();
 	test_buf_records();
 	test_buf_give_records();
 	test_scene();

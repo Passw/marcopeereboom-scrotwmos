@@ -129,6 +129,8 @@ static const struct msg_info msg_table[] = {
 	    "DEV_GONE",		BUS_DIR_TO_COMPOSITOR },
 	{ BUS_MSG_DEV_AUTH,		sizeof(struct bus_dev_auth),
 	    "DEV_AUTH",		BUS_DIR_TO_SESSION },
+	{ BUS_MSG_DEV_INPUT,		sizeof(struct bus_dev_input),
+	    "DEV_INPUT",	BUS_DIR_TO_COMPOSITOR },
 };
 
 #define MSG_TABLE_LEN	(sizeof(msg_table) / sizeof(msg_table[0]))
@@ -547,8 +549,8 @@ bus_msg_vm_only(uint64_t type)
 	    type == BUS_MSG_NET_WIFI_SCAN || type == BUS_MSG_NET_WIFI_LINK ||
 	    type == BUS_MSG_NET_UPLINK || type == BUS_MSG_NET_STATS)
 		return (BUS_VM_NET);
-	return (type == BUS_MSG_DEV_USB || type == BUS_MSG_DEV_GONE ?
-	    BUS_VM_DEV : 0);
+	return (type == BUS_MSG_DEV_USB || type == BUS_MSG_DEV_GONE ||
+	    type == BUS_MSG_DEV_INPUT ? BUS_VM_DEV : 0);
 }
 
 /* A string of a device message: NUL-terminated in len, 0 after it. */
@@ -859,4 +861,42 @@ bus_msg_carries_fd(uint64_t type)
 	return (type == BUS_MSG_SHM_CREATE || type == BUS_MSG_BUF_ADD ||
 	    type == BUS_MSG_BUF_GIVE ||
 	    type == BUS_MSG_SRC_ADD);
+}
+
+int
+bus_msg_validate_dev_input(const struct bus_dev_input *in)
+{
+	const struct bus_dev_event	*e;
+	uint64_t			 i;
+
+	if (in == NULL || in->n < 1 || in->n > BUS_DEV_EVENTS)
+		return (-1);
+	for (i = 0; i < BUS_DEV_EVENTS; i++) {
+		e = &in->ev[i];
+		if (i >= in->n) {
+			if (e->type != 0 || e->code != 0 || e->value != 0)
+				return (-1);
+			continue;
+		}
+		if (!bus_msg_dev_event_ok(e->type, e->code, e->value))
+			return (-1);
+	}
+	return (0);
+}
+
+int
+bus_msg_dev_event_ok(uint16_t type, uint16_t code, int32_t value)
+{
+	switch (type) {
+	case BUS_EV_SYN:
+		return (code == 0 && value == 0);
+	case BUS_EV_KEY:
+		return (code <= BUS_DEV_KEY_MAX && (value == 0 || value == 1));
+	case BUS_EV_REL:
+		return ((code == BUS_REL_X || code == BUS_REL_Y ||
+		    code == BUS_REL_WHEEL || code == BUS_REL_HWHEEL) &&
+		    value >= -BUS_DEV_REL_MAX && value <= BUS_DEV_REL_MAX);
+	default:
+		return (0);
+	}
 }

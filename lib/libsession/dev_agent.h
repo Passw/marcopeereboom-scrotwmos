@@ -18,11 +18,11 @@
 #define _DEV_AGENT_H_
 
 /*
- * dev_agent -- dev.vm's PID 1 on its bus, a
- * uevent or a message at a time: it says each USB device its sysfs has
- * (DEV_USB) and each one removed (DEV_GONE), and carries out the
- * compositor's AUTH.  It decides nothing and keeps nothing: the devices
- * are its sysfs's, the policy the dom0's.  Each reads under sysroot,
+ * dev_agent -- dev.vm's PID 1 on its bus, a uevent or a message at a time:
+ * it says each USB device its sysfs has (DEV_USB) and each one removed
+ * (DEV_GONE), carries out the compositor's AUTH, and sends the events of its
+ * input devices (DEV_INPUT).  It decides nothing and keeps nothing: the
+ * devices are its sysfs's, the policy the dom0's.  Each reads under sysroot,
  * /sys, so a fake tree in a test reads the same.
  */
 
@@ -56,5 +56,25 @@ int	dev_agent_uevent(const char *sysroot, const char *buf, size_t n,
  */
 int	dev_agent_msg(const char *sysroot, const struct bus_msg *in,
 	    struct bus_msg *out, void (*say)(const char *));
+
+/*
+ * A kernel uevent of an input event node of a USB device (DEVNAME
+ * input/eventN, DEVPATH under a root hub): its node, /dev/input/eventN,
+ * into node; 1 for its add, 2 for its remove, 0 for any other uevent or
+ * input, the VM's own power button among them.
+ */
+int	dev_agent_input_node(const char *buf, size_t n, char *node, size_t len);
+
+/*
+ * The events of the USB input devices, an INPUT at a time: *out begun
+ * with no event (dev_agent_input_init), then each evdev event added: a
+ * key or a button pressed or released, a motion or a wheel kept, any
+ * other dropped (a key's repeat: the compositor repeats its own), a
+ * frame's end kept, an empty one's dropped.  1 when *out is to be sent
+ * now, at a frame's end or full; then begun again.
+ */
+void	dev_agent_input_init(struct bus_msg *out);
+int	dev_agent_input_add(struct bus_msg *out, uint16_t type, uint16_t code,
+	    int32_t value);
 
 #endif /* _DEV_AGENT_H_ */

@@ -15,11 +15,11 @@
  */
 
 /*
- * wl_devvm.h -- dev.vm's USB devices as its bus says them:
- * a table the compositor keeps of each device's
- * last DEV_USB, which F7 lists, and empties when the bus closes.  dev.vm
- * is hostile: what it says is a claim, held to the bus's bounds and to
- * a port's name, never a decision.  No compositor in it
+ * wl_devvm.h -- dev.vm's USB devices as its bus says them: a table the
+ * compositor keeps of each device's last DEV_USB, which F7 lists, and
+ * empties when the bus closes; and its input, translated (devvm_input).
+ * dev.vm is hostile: what it says is a claim, held to the bus's bounds and
+ * to a port's name, never a decision.  No compositor in it
  * (regress/test_dev_agent.c).
  */
 
@@ -70,5 +70,36 @@ void	devvm_auth(const struct bus_dev_usb *u, int on, struct bus_msg *out);
  */
 const struct bus_dev_usb	*devvm_same(const struct devvm_usbs *t,
 				    const struct bus_dev_usb *u);
+
+/* Whether a device in t is authorized: one the dom0 let bind. */
+bool	devvm_bound(const struct devvm_usbs *t);
+
+/*
+ * dev.vm's input (DEV_INPUT), a message at a time, as one keyboard and
+ * one pointer: a key (evdev's code, below BTN_MISC or from KEY_OK up) to
+ * key, a mouse button (BTN_LEFT to BTN_TASK) to button, any other button
+ * dropped; REL_X and REL_Y summed into *mo till the frame's end, then one
+ * motion if not 0; a wheel to axis (horizontal for REL_HWHEEL, its
+ * detents); SYN_REPORT to frame.  The sums are held within
+ * DEVVM_MOTION_MAX, and carried across messages: a frame split across
+ * two.  0, or -1 for a message not an INPUT or not valid: the bus ends.
+ */
+#define DEVVM_BTN_MISC		0x100
+#define DEVVM_BTN_LEFT		0x110
+#define DEVVM_BTN_TASK		0x117
+#define DEVVM_KEY_OK		0x160
+#define DEVVM_MOTION_MAX	65536
+struct devvm_motion {
+	int32_t	dx, dy;
+};
+struct devvm_input_ops {
+	void	(*key)(void *, uint32_t, bool);
+	void	(*button)(void *, uint32_t, bool);
+	void	(*motion)(void *, int32_t, int32_t);
+	void	(*axis)(void *, bool, int32_t);
+	void	(*frame)(void *);
+};
+int	devvm_input(const struct bus_msg *m, struct devvm_motion *mo,
+	    const struct devvm_input_ops *ops, void *arg);
 
 #endif /* SWM_WL_DEVVM_H */

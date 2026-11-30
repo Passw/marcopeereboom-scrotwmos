@@ -65,6 +65,8 @@
 #include <sys/ioctl.h>
 #include <wlr/interfaces/wlr_buffer.h>
 #include <wlr/types/wlr_buffer.h>
+#include <wlr/interfaces/wlr_keyboard.h>
+#include <wlr/interfaces/wlr_pointer.h>
 
 /* --- constants ----------------------------------------------------------- */
 
@@ -2800,10 +2802,96 @@ static struct {
 	int			 fd;		/* -1: none */
 	struct wl_event_source	*source;
 	bool			 ready;		/* its HELLO_ACK taken */
+	/*
+	 * Its input, a program's (input_program_add): made at its ready,
+	 * finished at its bus's close; its motion summed till a frame's end.
+	 */
+	struct wlr_keyboard	 kb;
+	struct wlr_pointer	 ptr;
+	struct devvm_motion	 mo;
+	bool			 heard;		/* its first input said */
 	uint32_t		 mask;		/* its source's */
 	int			 said;		/* lines said of it */
 	struct devvm_usbs	 usbs;
 } devvm = { .fd = -1, .conn = { .fd = -1, .recv_fd = -1 } };
+
+/*
+ * dev.vm's input into wlroots as a device's: its keyboard's keys
+ * (wlr_keyboard_notify_key, which keeps its modifiers), its pointer's
+ * buttons, motion, wheels and frames on its signals, the time of each
+ * now's, CLOCK_MONOTONIC's ms, as libinput's.
+ */
+static const struct wlr_keyboard_impl	devvm_kb_impl = { .name = "dev.vm" };
+static const struct wlr_pointer_impl	devvm_ptr_impl = { .name = "dev.vm" };
+
+static uint32_t
+devvm_ms(void)
+{
+	struct timespec	ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ((uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000));
+}
+
+static void
+devvm_key(void *arg, uint32_t code, bool down)
+{
+	struct wlr_keyboard_key_event	ev = { .time_msec = devvm_ms(),
+	    .keycode = code, .update_state = true, .state = down ?
+	    WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED };
+
+	(void)arg;
+	wlr_keyboard_notify_key(&devvm.kb, &ev);
+}
+
+static void
+devvm_button(void *arg, uint32_t code, bool down)
+{
+	struct wlr_pointer_button_event	ev = { .pointer = &devvm.ptr,
+	    .time_msec = devvm_ms(), .button = code, .state = down ?
+	    WL_POINTER_BUTTON_STATE_PRESSED : WL_POINTER_BUTTON_STATE_RELEASED };
+
+	(void)arg;
+	wlr_pointer_notify_button(&devvm.ptr, &ev);
+}
+
+static void
+devvm_motion(void *arg, int32_t dx, int32_t dy)
+{
+	struct wlr_pointer_motion_event	ev = { .pointer = &devvm.ptr,
+	    .time_msec = devvm_ms(), .delta_x = dx, .delta_y = dy,
+	    .unaccel_dx = dx, .unaccel_dy = dy };
+
+	(void)arg;
+	wl_signal_emit_mutable(&devvm.ptr.events.motion, &ev);
+}
+
+/* A wheel's detents: up is negative on Wayland, 15 a detent, 120ths. */
+static void
+devvm_axis(void *arg, bool horizontal, int32_t v)
+{
+	struct wlr_pointer_axis_event	ev = { .pointer = &devvm.ptr,
+	    .time_msec = devvm_ms(), .source = WL_POINTER_AXIS_SOURCE_WHEEL,
+	    .orientation = horizontal ? WL_POINTER_AXIS_HORIZONTAL_SCROLL :
+	    WL_POINTER_AXIS_VERTICAL_SCROLL,
+	    .relative_direction = WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL,
+	    .delta = horizontal ? 15.0 * v : -15.0 * v,
+	    .delta_discrete = horizontal ? 120 * v : -120 * v };
+
+	(void)arg;
+	wl_signal_emit_mutable(&devvm.ptr.events.axis, &ev);
+}
+
+static void
+devvm_frame(void *arg)
+{
+	(void)arg;
+	wl_signal_emit_mutable(&devvm.ptr.events.frame, &devvm.ptr);
+}
+
+static const struct devvm_input_ops	devvm_input_ops = {
+	devvm_key, devvm_button, devvm_motion, devvm_axis, devvm_frame
+};
 
 static void
 devvm_close(const char *why)
@@ -2818,7 +2906,13 @@ devvm_close(const char *why)
 	bus_conn_close(&devvm.conn);
 	(void)close(devvm.fd);
 	devvm.fd = -1;
-	devvm.ready = false;
+	/* The finishes release what is held, still a program's. */
+	if (devvm.ready) {
+		wlr_keyboard_finish(&devvm.kb);
+		wlr_pointer_finish(&devvm.ptr);
+		input_program_gone();
+	}
+	devvm.ready = devvm.heard = false;
 	devvm.said = 0;
 	devvm.usbs.n = 0;
 }
@@ -2937,7 +3031,25 @@ devvm_msg(void *arg, struct bus_msg *msg)
 		    devvm.conn.peer_minor < BUS_MINOR_DEV)
 			return (-1);
 		devvm.ready = true;
+		wlr_keyboard_init(&devvm.kb, &devvm_kb_impl, "dev.vm");
+		wlr_pointer_init(&devvm.ptr, &devvm_ptr_impl, "dev.vm");
+		memset(&devvm.mo, 0, sizeof(devvm.mo));
+		input_program_add(&devvm.kb, &devvm.ptr);
 		return (0);
+	}
+	/*
+	 * Its input only while a device of it is authorized, one F7 or a
+	 * kept stamp let in (or allow_hotplug=1): with none, it has no
+	 * input device the dom0 let bind, whatever it says.
+	 */
+	if (msg->hdr.type == BUS_MSG_DEV_INPUT) {
+		if (!devvm_bound(&devvm.usbs))
+			return (bus_msg_validate_dev_input(
+			    &msg->u.dev_input) == 0 ? 0 : -1);
+		if (!devvm.heard)
+			warnx("dev.vm: its first input, a program's");
+		devvm.heard = true;
+		return (devvm_input(msg, &devvm.mo, &devvm_input_ops, NULL));
 	}
 	if ((rv = devvm_take(&devvm.usbs, msg, line, sizeof(line))) < 0)
 		return (-1);

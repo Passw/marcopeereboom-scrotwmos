@@ -472,6 +472,11 @@ const struct net_relay	*trunk_relay(void);
 struct devvm_usbs;
 struct bus_dev_usb;
 const struct devvm_usbs	*devvm_devices(void);
+/* dev.vm's keyboard and pointer, a program's (main.c). */
+struct wlr_keyboard;
+struct wlr_pointer;
+void	input_program_add(struct wlr_keyboard *, struct wlr_pointer *);
+void	input_program_gone(void);
 int			 devvm_set(const struct bus_dev_usb *, int);
 void			 trunk_wifi_again(void);
 struct bus_wifi_net;

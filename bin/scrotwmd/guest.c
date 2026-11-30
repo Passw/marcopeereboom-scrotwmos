@@ -101,6 +101,7 @@
 #include <net/if_arp.h>
 
 #include <linux/capability.h>
+#include <linux/input.h>
 #include <linux/netlink.h>
 #include <linux/seccomp.h>
 #include <linux/module.h>
@@ -3484,17 +3485,91 @@ gfx_serve(int s, int exe)
 }
 
 /*
- * The device VM's role (swm_dev=usb, which only -O
- * writes): its kernel held to what dev.vm is given -- no
- * modules, and no USB device authorized at its arrival on any of the
- * controllers' root hubs, read back from sysfs as 0 -- then its bus, on
- * which the compositor's handshake comes first, each device said
- * (dev_agent.h) and each AUTH carried out.  The kernel's uevents are
- * heard before the walk, so no device comes unsaid between them; one
- * said twice the compositor takes as its state.  The policy is the
- * dom0's: dev.vm binds nothing it was not told to.  PID 1 reaps, and
- * powers off on anything that fails, the bus's end too.  No user, no
- * share, no compositor of its own.
+ * dev.vm's input nodes, its USB input devices' (dev_agent_input_node):
+ * opened at their add, closed at their remove or when a read fails; one
+ * past DEV_INPUTS said and not read.
+ */
+#define DEV_INPUTS	16
+static struct {
+	int	fd;		/* -1: none */
+	char	node[32];
+} dev_in[DEV_INPUTS];
+
+static void
+dev_input_uevent(const char *buf, size_t n)
+{
+	char	node[sizeof(dev_in[0].node)];
+	int	i, r;
+
+	if ((r = dev_agent_input_node(buf, n, node, sizeof(node))) == 0)
+		return;
+	for (i = 0; i < DEV_INPUTS; i++) {
+		if (r == 2 && dev_in[i].fd >= 0 &&
+		    strcmp(dev_in[i].node, node) == 0) {
+			(void)close(dev_in[i].fd);
+			dev_in[i].fd = -1;
+			return;
+		}
+		if (r == 1 && dev_in[i].fd < 0) {
+			if ((dev_in[i].fd = open(node, O_RDONLY | O_NONBLOCK |
+			    O_CLOEXEC)) < 0)
+				say_err(node, errno);
+			else
+				(void)strlcpy(dev_in[i].node, node,
+				    sizeof(dev_in[i].node));
+			return;
+		}
+	}
+	if (r == 1)
+		guest_say("dev: input nodes full: one not read\n");
+}
+
+/*
+ * Input node i's events on the bus, an INPUT at each frame's end or full,
+ * what is left at the read's end: a frame split across reads is the
+ * compositor's to join.  0, or -1 when the bus failed.  A node that
+ * fails its read is closed: its device is gone.
+ */
+static int
+dev_input_read(int i, struct bus_conn *bus)
+{
+	static struct bus_msg	out;
+	struct input_event	ev[64];
+	ssize_t			n;
+	size_t			k;
+
+	if ((n = read(dev_in[i].fd, ev, sizeof(ev))) <= 0) {
+		if (n == 0 || (errno != EAGAIN && errno != EINTR)) {
+			(void)close(dev_in[i].fd);
+			dev_in[i].fd = -1;
+		}
+		return (0);
+	}
+	dev_agent_input_init(&out);
+	for (k = 0; k < (size_t)n / sizeof(ev[0]); k++)
+		if (dev_agent_input_add(&out, ev[k].type, ev[k].code,
+		    ev[k].value) == 1) {
+			if (bus_conn_send(bus, &out) != 0)
+				return (-1);
+			dev_agent_input_init(&out);
+		}
+	if (out.u.dev_input.n > 0 && bus_conn_send(bus, &out) != 0)
+		return (-1);
+	return (0);
+}
+
+/*
+ * The device VM's role (swm_dev=usb, which only -O writes): its kernel held
+ * to what dev.vm is given -- no modules, and no USB device authorized at its
+ * arrival on any of the controllers' root hubs, read back from sysfs as 0 --
+ * then its bus, on which the compositor's handshake comes first, each device
+ * said (dev_agent.h) and each AUTH carried out.  The kernel's uevents are
+ * heard before the walk, so no device comes unsaid between them; one said
+ * twice the compositor takes as its state.  The policy is the dom0's: dev.vm
+ * binds nothing it was not told to.  The input nodes of the devices it was
+ * told to bind are read, their events on the bus (dev_input_read).  PID 1
+ * reaps, and powers off on anything that fails, the bus's end too.  No user,
+ * no share, no compositor of its own.
  */
 static void __attribute__((__noreturn__))
 guest_dev_usb(void)
@@ -3503,13 +3578,13 @@ guest_dev_usb(void)
 	static char		 ev[8192];
 	struct sockaddr_nl	 sa;
 	struct bus_conn		 bus;
-	struct pollfd		 pfd[2];
+	struct pollfd		 pfd[2 + DEV_INPUTS];
 	struct dirent		*e;
 	DIR			*d;
 	socklen_t		 salen;
 	ssize_t			 n;
 	char			 p[PATH_MAX], v[16], line[96];
-	int			 hubs = 0, devs = 0, st, fd, ufd, rc;
+	int			 hubs = 0, devs = 0, st, fd, ufd, rc, i;
 
 	if (access("/proc/modules", F_OK) == 0) {
 		guest_say("dev: a kernel with modules\n");
@@ -3572,10 +3647,16 @@ guest_dev_usb(void)
 	guest_say("dev: on the bus\n");
 	pfd[0].fd = fd;
 	pfd[1].fd = ufd;
+	for (i = 0; i < DEV_INPUTS; i++)
+		dev_in[i].fd = -1;
 	for (;;) {
-		pfd[0].events = pfd[1].events = POLLIN;
-		pfd[0].revents = pfd[1].revents = 0;
-		if (poll(pfd, 2, 1000) < 0 && errno != EINTR) {
+		for (i = 0; i < 2 + DEV_INPUTS; i++) {
+			if (i >= 2)
+				pfd[i].fd = dev_in[i - 2].fd;
+			pfd[i].events = POLLIN;
+			pfd[i].revents = 0;
+		}
+		if (poll(pfd, 2 + DEV_INPUTS, 1000) < 0 && errno != EINTR) {
 			say_err("dev: poll", errno);
 			guest_halt(RB_POWER_OFF);
 		}
@@ -3585,9 +3666,17 @@ guest_dev_usb(void)
 		salen = sizeof(sa);
 		if (pfd[1].revents != 0 && (n = recvfrom(ufd, ev, sizeof(ev),
 		    MSG_DONTWAIT, (struct sockaddr *)&sa, &salen)) > 0 &&
-		    sa.nl_pid == 0 &&
-		    dev_agent_uevent("/sys", ev, (size_t)n, &out) == 1 &&
-		    bus_conn_send(&bus, &out) != 0)
+		    sa.nl_pid == 0) {
+			dev_input_uevent(ev, (size_t)n);
+			if (dev_agent_uevent("/sys", ev, (size_t)n, &out) ==
+			    1 && bus_conn_send(&bus, &out) != 0)
+				break;
+		}
+		for (i = 0; i < DEV_INPUTS; i++)
+			if (pfd[2 + i].revents != 0 && dev_in[i].fd >= 0 &&
+			    dev_input_read(i, &bus) != 0)
+				break;
+		if (i < DEV_INPUTS)
 			break;
 		if (pfd[0].revents == 0)
 			continue;

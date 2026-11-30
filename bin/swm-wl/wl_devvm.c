@@ -103,3 +103,65 @@ devvm_same(const struct devvm_usbs *t, const struct bus_dev_usb *u)
 		return (NULL);
 	return (&t->d[i]);
 }
+
+/* v added to *acc, held within DEVVM_MOTION_MAX either way. */
+static void
+devvm_add(int32_t *acc, int32_t v)
+{
+	int64_t	s = (int64_t)*acc + v;
+
+	*acc = (int32_t)(s > DEVVM_MOTION_MAX ? DEVVM_MOTION_MAX :
+	    s < -DEVVM_MOTION_MAX ? -DEVVM_MOTION_MAX : s);
+}
+
+int
+devvm_input(const struct bus_msg *m, struct devvm_motion *mo,
+    const struct devvm_input_ops *ops, void *arg)
+{
+	const struct bus_dev_event	*e;
+	uint64_t			 i;
+
+	if (m->hdr.type != BUS_MSG_DEV_INPUT ||
+	    bus_msg_validate_dev_input(&m->u.dev_input) != 0)
+		return (-1);
+	for (i = 0; i < m->u.dev_input.n; i++) {
+		e = &m->u.dev_input.ev[i];
+		switch (e->type) {
+		case BUS_EV_KEY:
+			if (e->code >= DEVVM_BTN_LEFT &&
+			    e->code <= DEVVM_BTN_TASK)
+				ops->button(arg, e->code, e->value == 1);
+			else if (e->code < DEVVM_BTN_MISC ||
+			    e->code >= DEVVM_KEY_OK)
+				ops->key(arg, e->code, e->value == 1);
+			break;
+		case BUS_EV_REL:
+			if (e->code == BUS_REL_X)
+				devvm_add(&mo->dx, e->value);
+			else if (e->code == BUS_REL_Y)
+				devvm_add(&mo->dy, e->value);
+			else
+				ops->axis(arg, e->code == BUS_REL_HWHEEL,
+				    e->value);
+			break;
+		default:			/* BUS_EV_SYN: the frame's end */
+			if (mo->dx != 0 || mo->dy != 0)
+				ops->motion(arg, mo->dx, mo->dy);
+			mo->dx = mo->dy = 0;
+			ops->frame(arg);
+			break;
+		}
+	}
+	return (0);
+}
+
+bool
+devvm_bound(const struct devvm_usbs *t)
+{
+	size_t	i;
+
+	for (i = 0; i < t->n; i++)
+		if (t->d[i].authorized)
+			return (true);
+	return (false);
+}

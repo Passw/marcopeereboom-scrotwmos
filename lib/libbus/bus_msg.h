@@ -50,7 +50,8 @@
 					 * standby lease; 12: NET_STATS;
 					 * 13: NET_STATS's NICs;
 					 * 14: MENU, POINTER on surface 0;
-					 * 15: DEV_USB, DEV_GONE, DEV_AUTH */
+					 * 15: DEV_USB, DEV_GONE, DEV_AUTH,
+					 * DEV_INPUT */
 /* The minor the net VM's Wi-Fi types need, both ways (see below). */
 #define BUS_MINOR_NET_WIFI	10
 /* The minor NET_UPLINK needs from the compositor (see below). */
@@ -308,6 +309,12 @@
 #define BUS_MSG_DEV_USB		0x0800	/* dev.vm -> compositor */
 #define BUS_MSG_DEV_GONE	0x0801	/* dev.vm -> compositor */
 #define BUS_MSG_DEV_AUTH	0x0802	/* compositor -> dev.vm */
+/*
+ * And INPUT, dev.vm's PID 1 alone: the events its USB input devices
+ * read, keys, buttons, motion and wheels, which the compositor takes as
+ * one keyboard and one pointer of a program's (KEY_PROGRAM).
+ */
+#define BUS_MSG_DEV_INPUT	0x0803	/* dev.vm -> compositor */
 
 /* --- Pixel formats ------------------------------------------------------- */
 
@@ -954,6 +961,36 @@ struct bus_dev_auth {
 	uint64_t	id;
 	uint64_t	on;
 };
+/*
+ * BUS_MSG_DEV_INPUT -- n events, as evdev reads them, past n zeros: a
+ * key or a button pressed (value 1) or released (0), code at most
+ * BUS_DEV_KEY_MAX; a motion or a wheel (REL_X, REL_Y, REL_WHEEL,
+ * REL_HWHEEL), at most BUS_DEV_REL_MAX either way; a frame's end
+ * (SYN_REPORT, 0).  Linux's
+ * codes, named here so the bus needs no Linux header.
+ */
+#define BUS_DEV_EVENTS		32
+#define BUS_EV_SYN		0
+#define BUS_EV_KEY		1
+#define BUS_EV_REL		2
+#define BUS_REL_X		0
+#define BUS_REL_Y		1
+#define BUS_REL_HWHEEL		6
+#define BUS_REL_WHEEL		8
+#define BUS_DEV_KEY_MAX		0x2ff
+#define BUS_DEV_REL_MAX		32767	/* a motion's or a wheel's, either way */
+struct bus_dev_event {
+	uint16_t	type;		/* BUS_EV_* */
+	uint16_t	code;
+	int32_t		value;
+};
+struct bus_dev_input {
+	uint64_t		n;	/* 1 to BUS_DEV_EVENTS */
+	struct bus_dev_event	ev[BUS_DEV_EVENTS];
+};
+_Static_assert(sizeof(struct bus_dev_event) == 8 &&
+    sizeof(struct bus_dev_input) == 8 + 8 * BUS_DEV_EVENTS,
+    "the input message is packed");
 _Static_assert(sizeof(struct bus_dev_usb) == BUS_DEV_PORT + BUS_DEV_ATTRS *
     BUS_DEV_ATTR + BUS_DEV_STRS * BUS_DEV_STR + 8 &&
     sizeof(struct bus_dev_gone) == BUS_DEV_PORT &&
@@ -1054,6 +1091,7 @@ struct bus_msg {
 		struct bus_dev_usb		dev_usb;
 		struct bus_dev_gone		dev_gone;
 		struct bus_dev_auth		dev_auth;
+		struct bus_dev_input		dev_input;
 	} u;
 };
 _Static_assert(sizeof(struct bus_wifi_net) == 40 &&
@@ -1318,7 +1356,8 @@ int		bus_msg_carries_fd(uint64_t type);
 /*
  * Which VM alone sends type: the net VM's agent NET_PORT_DROPPED,
  * NET_TIME, NET_WIFI_SCAN, NET_WIFI_LINK, NET_UPLINK and NET_STATS
- * (BUS_VM_NET); dev.vm's PID 1 DEV_USB and DEV_GONE (BUS_VM_DEV); 0 for
+ * (BUS_VM_NET); dev.vm's PID 1 DEV_USB, DEV_GONE and DEV_INPUT
+ * (BUS_VM_DEV); 0 for
  * any other.  Any other session that sends one loses its bus.
  */
 #define BUS_VM_NET	1
@@ -1334,6 +1373,10 @@ int		bus_msg_vm_only(uint64_t type);
 int		bus_msg_validate_dev_usb(const struct bus_dev_usb *u);
 int		bus_msg_validate_dev_gone(const struct bus_dev_gone *g);
 int		bus_msg_validate_dev_auth(const struct bus_dev_auth *a);
+/* INPUT: n within, each event of n one INPUT names, past n zeros.  0 or -1. */
+int		bus_msg_validate_dev_input(const struct bus_dev_input *in);
+/* Whether an event is one an INPUT names (its sender's check too).  1 or 0. */
+int		bus_msg_dev_event_ok(uint16_t type, uint16_t code, int32_t value);
 
 /*
  * Validate a buffer range (buf_offset + buf_len) against a shared

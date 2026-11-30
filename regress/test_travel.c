@@ -86,13 +86,14 @@
  *   esp       a copy of the disk, its ESP's head zeroed, made again
  *             from its twin by swmtool esp restore (no password), and
  *             booted (30)
- *   devvm     dev_vm added to the first world's
- *             sealed config; boot 31 with an xHCI with nothing on it
- *             (--usb-hcd) and the place in: the empty one held, gated and
- *             given whole to dev.vm, its agent's root hub authorizing
- *             none; a USB keyboard plugged into it said on its bus,
- *             not authorized until F7's scan and accept; the place's
- *             stays the dom0's; the line dropped after
+ *   devvm     dev_vm added to the first world's sealed config; boot 31
+ *             with an xHCI with nothing on it (--usb-hcd) and the place
+ *             in: the empty one held, gated and given whole to dev.vm,
+ *             its agent's root hub authorizing none; a USB mouse plugged
+ *             into it said on its bus, not authorized until F7's scan
+ *             and accept, then its motion into the compositor as a
+ *             program's; the place's stays the dom0's; dev_vm removed
+ *             again after
  *   hotdisk   boot 32, a blank USB disk plugged past the boot's window:
  *             F6 (MOD+F6), the disk, a (no how: it cannot be more space),
  *             the password: "made a hot-plug disk"; g, 1: "given to vm1,
@@ -208,11 +209,13 @@
 #define DEVVM_BOOT	31		/* devvm: dev.vm given an empty xHCI */
 /* The devvm leg's line, as an install that answered dev_vm = yes writes it. */
 #define DEVVM_LINE	"dev_vm\t\t\t= 1\n"
-/* qemu's usb-kbd in dev.vm, as the compositor says it (wl_devvm.c). */
-#define DEVVM_KBD	"0627:0001 class 00, not authorized"
+/* qemu's usb-mouse in dev.vm, as the compositor says it (wl_devvm.c). */
+#define DEVVM_MOUSE	"0627:0001 class 00, not authorized"
 /* F7's accept of it in the monitor, then dev.vm's agent authorizing it. */
 #define DEVVM_ACCEPT	"monitor: device dev.vm 1-1: accept: yes"
 #define DEVVM_AUTH	"dev: 1-1 0627:0001 authorized"
+/* Its motion, through dev.vm's bus into the compositor (wl_session.c). */
+#define DEVVM_INPUT	"dev.vm: its first input, a program's"
 #define HOT_BOOT	32		/* hotdisk: a blank disk made ours, given */
 #define FAT_BOOT	33		/* foreign: a FAT given as it is */
 #define SMB_BOOT	20		/* the smb leg's first */
@@ -1618,7 +1621,7 @@ f7_why(char *why, size_t len)
 }
 
 /*
- * devvm's order: dev.vm authorized the keyboard only after F7's accept
+ * devvm's order: dev.vm authorized the mouse only after F7's accept
  * (allow_hotplug off: nothing binds before it).  Why not, or "".
  */
 static void
@@ -1633,7 +1636,7 @@ devvm_why(char *why, size_t len)
 	a = strstr(t, DEVVM_ACCEPT);
 	v = strstr(t, DEVVM_AUTH);
 	if (a == NULL || v == NULL || v < a)
-		(void)snprintf(why, len, "dev.vm authorized the keyboard "
+		(void)snprintf(why, len, "dev.vm authorized the mouse "
 		    "before F7's accept");
 	free(t);
 }
@@ -3137,18 +3140,19 @@ main(int argc, char *argv[])
 	    "as the ESP refused%s%s", why[0] != '\0' ? ": " : "", why);
 
 	/*
-	 * devvm: dev_vm on in the first world's
-	 * config, a boot with an xHCI with nothing on it (qemu_console
-	 * --usb-hcd, 00:1d.0, its record the install's): at the boot
-	 * window's close it is held, gated, readied and given whole to
-	 * dev.vm, whose agent reads its root hub as authorizing none; the
-	 * NVMe disk's and the place's controllers stay the dom0's.  On its
-	 * bus, a USB keyboard plugged into it (--usb-plug) comes to the
-	 * compositor as a device not authorized: allow_hotplug is off, and
-	 * nothing binds before F7.  F7's scan and accept (r, a, y) stamp it
-	 * in the monitor, and dev.vm authorizes it.  At the power off,
-	 * dev.vm stopped and its controller back to the hold.  The line out
-	 * again after.
+	 * devvm: dev_vm on in the first world's config, a boot with an xHCI
+	 * with nothing on it (qemu_console --usb-hcd, 00:1d.0, its record
+	 * the install's): at the boot window's close it is held, gated,
+	 * readied and given whole to dev.vm, whose agent reads its root hub
+	 * as authorizing none; the NVMe disk's and the place's controllers
+	 * stay the dom0's.  On its bus, a USB mouse plugged into it
+	 * (--usb-plug; a mouse, as qemu gives the console's keys to the
+	 * keyboard plugged last) comes to the compositor as a device not
+	 * authorized: allow_hotplug is off, and nothing binds before F7.
+	 * F7's scan and accept (r, a, y) stamp it in the monitor, and dev.vm
+	 * authorizes it; its motion (--usb-move) comes into the compositor
+	 * as a program's.  At the power off, dev.vm stopped and its
+	 * controller back to the hold.  The line out again after.
 	 */
 	if (conf_edit(NULL, DEVVM_LINE, "devvm-on") != 0)
 		say(&boots[DEVVM_BOOT], "dev_vm not added to the config (see "
@@ -3157,16 +3161,16 @@ main(int argc, char *argv[])
 		boot(DEVVM_BOOT, WORLD, pass1, "session ab: launched", 0,
 		    (const char *[]){ "--usb-hcd", "--until", "dev.vm: started",
 		    "--until", "dev: on the bus", "--usb-plug", "--until",
-		    DEVVM_KBD, "--key", "meta_l f7", "--wait", "3", "--key",
+		    DEVVM_MOUSE, "--key", "meta_l f7", "--wait", "3", "--key",
 		    "r", "--wait", "3", "--key", "a", "--wait", "2", "--key",
-		    "y", "--until", DEVVM_AUTH, "--key", "esc", "--powerdown",
-		    NULL },
+		    "y", "--until", DEVVM_AUTH, "--key", "esc", "--wait", "3",
+		    "--usb-move", "--until", DEVVM_INPUT, "--powerdown", NULL },
 		    (const char *[]){
 		    "dev.vm: 0000:00:1d.0 held, its IOMMU group whole",
 		    "dev.vm: 0000:00:1d.0 given whole", "dev.vm: started",
 		    "dev: 2 root hub(s), 0 device(s), authorization off",
-		    "dev: on the bus", DEVVM_KBD, "panel 7: scanning",
-		    DEVVM_ACCEPT, DEVVM_AUTH,
+		    "dev: on the bus", DEVVM_MOUSE, "panel 7: scanning",
+		    DEVVM_ACCEPT, DEVVM_AUTH, DEVVM_INPUT,
 		    "0627:0001 class 00, authorized",
 		    "a USB device on it at boot: the dom0's",
 		    "dev.vm: stopped", "dev.vm: 0000:00:1d.0 back: the hold next",
@@ -3183,9 +3187,9 @@ main(int argc, char *argv[])
 		devvm_why(why, sizeof(why));
 	tally_check(why[0] == '\0', "devvm: an empty xHCI held at the boot "
 	    "window's close, given whole to dev.vm, its root hub authorizing "
-	    "none; a keyboard plugged into it said on its bus, not "
-	    "authorized until F7 accepted it%s%s", why[0] != '\0' ? ": " : "",
-	    why);
+	    "none; a mouse plugged into it said on its bus, not authorized "
+	    "until F7 accepted it, then its motion a program's%s%s",
+	    why[0] != '\0' ? ": " : "", why);
 
 	if (only_local)
 		goto done;
