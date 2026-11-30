@@ -119,6 +119,10 @@ LIBS_virglrenderer = libepoxy libdrm
 LIBS_libressl =
 LIBS_libnl =
 LIBS_wpa_supplicant = libressl libnl
+LIBS_liburcu =
+LIBS_util-linux =
+LIBS_libinih =
+LIBS_xfsprogs = liburcu util-linux libinih
 $(foreach n,$(NAMES),$(if $(filter undefined,$(origin LIBS_$(n))),$(error \
 	mk/agent.mk: no LIBS_$(n): what $(n) builds against)))
 
@@ -178,6 +182,22 @@ OPT_libnl = --disable-cli --disable-debug CFLAGS="$(CFLAGS) -fPIE"
 OPT_wpa_supplicant =
 WANT_wpa_supplicant = config $(shell sha256sum $(dir $(PINS))wpa_supplicant.config | \
 	cut -c1-16)
+# The VM session's mkfs.xfs's: its libraries static, with no program,
+# translation or binding of their own (liburcu still installs its docs
+# and examples, util-linux its pages: neither has an option for them);
+# xfsprogs with no gettext, scrub or healer, mkfs and what it links alone
+# built (STYLE xfs).
+OPT_liburcu =
+OPT_util-linux = --disable-all-programs --enable-libuuid --enable-libblkid \
+	--disable-nls --disable-asciidoc --disable-poman \
+	--disable-bash-completion --without-python --without-systemd \
+	--without-udev --without-ncursesw --without-readline \
+	--without-libmagic --without-econf --without-cryptsetup
+OPT_libinih = -Ddistro_install=true -Dwith_INIReader=false -Dtests=false
+OPT_xfsprogs = --enable-gettext=no --enable-scrub=no --enable-healer=no \
+	--enable-libicu=no --enable-editline=no \
+	CFLAGS="$(CFLAGS) -I$(PREFIX)/include" \
+	CXXFLAGS="$(CXXFLAGS) -I$(PREFIX)/include" LDFLAGS=-L$(PREFIX)/lib
 # dom0's vmm-gfx's: native context alone, no Venus; Venus runs in the gfx
 # VM's build below.
 OPT_virglrenderer = -Dvenus=false \
@@ -664,10 +684,14 @@ STYLE_libressl = gnu
 STYLE_libnl = gnu
 STYLE_libudev-zero = make
 STYLE_wpa_supplicant = wpa
+STYLE_liburcu = gnu
+STYLE_util-linux = gnu
+STYLE_xfsprogs = xfs
+STYLES = meson gnu make wpa xfs
 $(foreach n,$(NAMES),$(if $(STYLE_$(n)),,$(eval STYLE_$(n) := meson)))
-$(foreach n,$(NAMES),$(if $(filter meson gnu make wpa,$(STYLE_$(n))),,\
-	$(error mk/agent.mk: STYLE_$(n): '$(STYLE_$(n))' is not meson, gnu, \
-	make or wpa)))
+$(foreach n,$(NAMES),$(if $(filter $(STYLES),$(STYLE_$(n))),,\
+	$(error mk/agent.mk: STYLE_$(n): '$(STYLE_$(n))' is not one of \
+	$(STYLES))))
 # A plain Makefile's targets: what it builds, then what installs it.
 ALL_TARGET_libudev-zero = libudev.a libudev.pc
 INSTALL_TARGET_libudev-zero = install-static
@@ -845,12 +869,35 @@ define DO_INSTALL_wpa
 	    $(STAGE)$(PREFIX)/sbin/wpa_supplicant
 endef
 
+# xfsprogs: configured as autotools are, its headers, then mkfs and the
+# libraries it links alone, by its own make, libtool linking it whole
+# static; the one program installed (the kernel's copy holds it static).
+define DO_CONFIGURE_xfs
+	$(DO_CONFIGURE_gnu)
+endef
+define DO_BUILD_xfs
+	@( cd $(WRKSRC) && $(MAKE) headers && \
+	  $(MAKE) mkfs LLDFLAGS=-all-static ) \
+	  > $(OUT)/$(NAME).build.log 2>&1 || \
+	    { echo "agent: build of xfsprogs failed: see" \
+	    "$(OUT)/$(NAME).build.log" >&2; exit 1; }
+endef
+define DO_INSTALL_xfs
+	install -D -m 0755 $(WRKSRC)/mkfs/mkfs.xfs \
+	    $(STAGE)$(PREFIX)/sbin/mkfs.xfs
+endef
+
 # A style's text is in the want of each library of that style: a change
-# to it builds those again, and no other.
-style_sum = $(shell printf '%s' '$(subst ','\'',$(value DO_CONFIGURE_$(1)) \
-	$(value DO_BUILD_$(1)) $(value DO_INSTALL_$(1)))' | sha256sum | \
-	cut -c1-16)
-$(foreach s,meson gnu make wpa,$(eval STYLE_SUM_$(s) := $(call style_sum,$(s))))
+# to it builds those again, and no other.  A phase that is another
+# style's ($(DO_CONFIGURE_gnu) in DO_CONFIGURE_xfs) has that phase's text
+# in its sum, and no more of that style's.
+style_text = $(value DO_CONFIGURE_$(1)) $(value DO_BUILD_$(1)) \
+	$(value DO_INSTALL_$(1))
+style_uses = $(strip $(foreach v,$(filter DO_%,$(.VARIABLES)),$(if \
+	$(findstring $$($(v)),$(call style_text,$(1))),$(value $(v)))))
+style_sum = $(shell printf '%s' '$(subst ','\'',$(call style_text,$(1))$(call \
+	style_uses,$(1)))' | sha256sum | cut -c1-16)
+$(foreach s,$(STYLES),$(eval STYLE_SUM_$(s) := $(call style_sum,$(s))))
 
 # --- the hooks ----------------------------------------------------------------
 

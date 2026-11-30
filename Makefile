@@ -280,7 +280,8 @@ agent: $(BUILDDIR)/agent/scrotwmd
 # will (swmtool kernel-verify).  A step that fails leaves its target unmade,
 # and the next make starts there.
 #
-#   guest-std   a guest's: the static agent as /init
+#   guest-std   a guest's: the static agent as /init and the
+#               static mkfs.xfs (MUSL_XFS), for a disk plugged in
 #   netvm       guest-std's config and kernel/netvm.fragment (802.1Q, no
 #               IPv6, the NICs' and radios' drivers); the agent, the static
 #               swm-ntp and the static wpa_supplicant (MUSL_WPA)
@@ -600,10 +601,11 @@ $(KBASE): | $(KSRC)/Makefile
 
 # A program into the kernel's tree, a guest's /init or the net VM's
 # swm-ntp: static, and copied.  The lists are written only when their
-# lines change: kbuild names them as the cpio's prerequisites.
+# lines change: kbuild names them as the cpio's prerequisites.  What
+# readelf cannot read (a libtool wrapper script) is not static either.
 define static_check
-@! readelf -l $< | grep -q INTERP || \
-    { echo "kernel: $< is not static" >&2; exit 1; }
+@h=$$(readelf -l $<) && ! printf '%s\n' "$$h" | grep -q INTERP || \
+    { echo "kernel: $< is not a static ELF" >&2; exit 1; }
 endef
 define kcopy
 mkdir -p $(@D)
@@ -659,13 +661,14 @@ KMODDIR = $(KOUT)/modules
 KMODREL = $(KOBJ)/guest-std/include/config/kernel.release
 kmod_rel = $(shell cat $(KMODREL) 2>/dev/null)
 kmod_lines = dir /lib 0755 0 0\ndir /lib/modules 0755 0 0\ndir /lib/modules/$(kmod_rel) 0755 0 0\n$(foreach m,$(KMODS),file /lib/modules/$(kmod_rel)/$(m).ko $(KMODDIR)/$(m).ko 0644 0 0\n)file /modules.gpu $(KMODDIR)/modules.gpu 0644 0 0\nfile /modules.compute $(KMODDIR)/modules.compute 0644 0 0\nfile /modules.kernel $(KMODDIR)/modules.kernel 0644 0 0\n
-KLIST_STD = $(KLIST)$(subst \n file,\nfile,$(kmod_lines))
+KLIST_GUEST = $(KLIST)file /mkfs.xfs $(KOUT)/mkfs.xfs 0755 0 0\n
+KLIST_STD = $(KLIST_GUEST)$(subst \n file,\nfile,$(kmod_lines))
 # A list is made again when a file it names, or the value file of its
 # lines, is newer.  guest-std's lines with the modules are known only
 # once they are built: its value file holds what names them, its list
 # the lines, after the modules' lists.
-KLIST_MODS = $(KLIST) $(KMODS)
-$(KOUT)/initramfs.list: $(KOUT)/init $(KMODDIR)/modules.gpu \
+KLIST_MODS = $(KLIST_GUEST) $(KMODS)
+$(KOUT)/initramfs.list: $(KOUT)/init $(KOUT)/mkfs.xfs $(KMODDIR)/modules.gpu \
     $(call value_file,$(KOUT)/.list-std,KLIST_MODS)
 	@printf '$(KLIST_STD)' > $@
 # Made again from its inputs alone, the config and the source (the graft
@@ -1293,6 +1296,8 @@ MUSL_GFX = $(MUSLTREE)/bin/vmm-gfx/vmm-gfx
 MUSL_GFXVM = $(MUSLTREE)/bin/vmm-gfx/gfxvm/vmm-gfx
 # The net VM's supplicant, the prefix's own (mk/agent.mk).
 MUSL_WPA = $(MUSLPREFIX)/prefix/sbin/wpa_supplicant
+# The VM session's mkfs.xfs, the prefix's own too.
+MUSL_XFS = $(MUSLPREFIX)/prefix/sbin/mkfs.xfs
 
 # A build in a build root (mk/chroot.mk): root_chroot, and root_build, a
 # make of its own that runs it, so this make shows its output as it comes
@@ -2415,9 +2420,12 @@ $(KOUT)/vmm-gfx: $(MUSL_GFXVM)
 	$(static_check)
 	mkdir -p $(@D)
 	objcopy --strip-all $< $@
-# The net VM's supplicant, from the prefix the musl root builds.
-$(MUSL_WPA): $(MUSL_PREFIX_DONE) ;
+# The net VM's supplicant and the VM session's mkfs.xfs (guest-std's
+# /mkfs.xfs), from the prefix the musl root builds, stripped.
+$(MUSL_WPA) $(MUSL_XFS): $(MUSL_PREFIX_DONE) ;
 $(KOUT)/wpa_supplicant: $(MUSL_WPA)
+$(KOUT)/mkfs.xfs: $(MUSL_XFS)
+$(KOUT)/wpa_supplicant $(KOUT)/mkfs.xfs:
 	test -x $<
 	$(static_check)
 	mkdir -p $(@D)
