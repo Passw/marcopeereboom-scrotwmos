@@ -2098,14 +2098,16 @@ privsep_sleep_line(char *msg, size_t len, const char *err)
 }
 
 void
-privsep_async_device(const char *name, uint32_t mode, uint32_t id,
-    privsep_done_fn done, void *arg)
+privsep_async_device(const char *name, const struct bus_dev_usb *vm,
+    uint32_t mode, uint32_t id, privsep_done_fn done, void *arg)
 {
 	struct helper_device	body;
 
 	memset(&body, 0, sizeof(body));
 	body.mode = mode;
 	body.id = id;
+	if (vm != NULL)
+		body.vm = *vm;
 	if (strlcpy(body.name, name, sizeof(body.name)) >= sizeof(body.name))
 		PRIVSEP_REFUSE("a name, a path or a password too long");
 	privsep_async_call(HELPER_OP_DEVICE, &body, sizeof(body), NULL,

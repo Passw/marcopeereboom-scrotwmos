@@ -2334,6 +2334,11 @@ _Static_assert(SYS_USB_PORT == HELPER_DEVICE_NAME, "a USB port's name");
  * inputN's name and id, into both.  An attribute absent counts as empty.  0,
  * 1 when name is neither or lies outside devices, -1 when unreadable.
  */
+static void	device_hash(const char *, const char *, const char *const [],
+		    size_t, size_t, uint8_t [SHA256_LEN], uint8_t [SHA256_LEN]);
+static int	device_stamps_do(const char *, uint32_t, const uint8_t [SHA256_LEN],
+		    const uint8_t [SHA256_LEN]);
+
 static int
 device_stamp(const char *sysroot, const char *name, int strings,
     uint8_t cheap[SHA256_LEN], uint8_t full[SHA256_LEN])
@@ -2344,14 +2349,18 @@ device_stamp(const char *sysroot, const char *name, int strings,
 	static const char *const	 inp[] = { "name", "id/bustype",
 		"id/vendor", "id/product", "id/version" };
 	const char *const		*attr;
-	struct sha256_ctx		 c, s;
-	char				 path[PATH_MAX], ev[PATH_MAX];
-	char				 dev[PATH_MAX], top[PATH_MAX], buf[256];
+	const char			*v[BUS_DEV_ATTRS + BUS_DEV_STRS];
+	char				 path[PATH_MAX], ev[PATH_MAX], where[PATH_MAX];
+	char				 dev[PATH_MAX], top[PATH_MAX];
+	char				 buf[BUS_DEV_ATTRS + BUS_DEV_STRS][256];
 	char				*p;
 	size_t				 i, toplen, nattr, ncheap;
 	ssize_t				 n;
 	int				 fd, r, port;
 
+	_Static_assert(sizeof(usb) / sizeof(usb[0]) == BUS_DEV_ATTRS +
+	    BUS_DEV_STRS && sizeof(inp) / sizeof(inp[0]) <= sizeof(usb) /
+	    sizeof(usb[0]), "a stamp's values, a record's fields");
 	port = sys_usb_port_ok(name);
 	if (!port && (strncmp(name, "event", 5) != 0 || name[5] == '\0' ||
 	    strspn(name + 5, "0123456789") != strlen(name + 5) ||
@@ -2380,14 +2389,11 @@ device_stamp(const char *sysroot, const char *name, int strings,
 		if (strlen(dev) <= toplen)
 			dev[0] = '\0';		/* devices reached: not USB */
 	}
-	sha256_init(&c);
 	if (dev[0] != '\0') {
 		attr = usb;
 		nattr = sizeof(usb) / sizeof(usb[0]);
 		ncheap = 6;			/* the strings after */
-		sha256_update(&c, "usb", 4);
-		p = strrchr(dev, '/') + 1;
-		sha256_update(&c, p, strlen(p) + 1);
+		(void)strlcpy(where, strrchr(dev, '/') + 1, sizeof(where));
 	} else {
 		attr = inp;
 		nattr = ncheap = sizeof(inp) / sizeof(inp[0]);
@@ -2397,32 +2403,55 @@ device_stamp(const char *sysroot, const char *name, int strings,
 		if ((size_t)(p - dev) <= toplen)
 			return (1);
 		*p = '\0';			/* its parent */
-		sha256_update(&c, "input", 6);
-		sha256_update(&c, dev + toplen, strlen(dev + toplen) + 1);
+		(void)strlcpy(where, dev + toplen, sizeof(where));
 		*p = '/';
 	}
+	if (!strings)
+		nattr = ncheap;
 	for (i = 0; i < nattr; i++) {
-		if (i == ncheap) {
-			s = c;
-			sha256_final(&s, cheap);
-			if (!strings)
-				return (0);
-		}
-		buf[0] = '\0';
+		buf[i][0] = '\0';
+		v[i] = buf[i];
 		r = snprintf(path, sizeof(path), "%s/%s", dev, attr[i]);
 		if (r >= 0 && (size_t)r < sizeof(path) &&
 		    (fd = open(path, O_RDONLY | O_CLOEXEC)) >= 0) {
-			n = read(fd, buf, sizeof(buf) - 1);
+			n = read(fd, buf[i], sizeof(buf[i]) - 1);
 			(void)close(fd);
-			buf[n > 0 ? n : 0] = '\0';
-			buf[strcspn(buf, "\n")] = '\0';
+			buf[i][n > 0 ? n : 0] = '\0';
+			buf[i][strcspn(buf[i], "\n")] = '\0';
 		}
-		sha256_update(&c, buf, strlen(buf) + 1);
+	}
+	device_hash(attr == usb ? "usb" : "input", where, v, nattr, ncheap,
+	    cheap, full);
+	return (0);
+}
+
+/*
+ * The stamp of what a device is (tag), where (its port, or its input's
+ * parent) and its values, SHA-256, each with its NUL: tag, where and the
+ * first ncheap of the n values into cheap, then on with the rest into
+ * full; with no more than ncheap, cheap is full.
+ */
+static void
+device_hash(const char *tag, const char *where, const char *const v[],
+    size_t n, size_t ncheap, uint8_t cheap[SHA256_LEN],
+    uint8_t full[SHA256_LEN])
+{
+	struct sha256_ctx	c, s;
+	size_t			i;
+
+	sha256_init(&c);
+	sha256_update(&c, tag, strlen(tag) + 1);
+	sha256_update(&c, where, strlen(where) + 1);
+	for (i = 0; i < n; i++) {
+		if (i == ncheap) {
+			s = c;
+			sha256_final(&s, cheap);
+		}
+		sha256_update(&c, v[i], strlen(v[i]) + 1);
 	}
 	sha256_final(&c, full);
-	if (ncheap == nattr)
+	if (n <= ncheap)
 		memcpy(cheap, full, SHA256_LEN);
-	return (0);
 }
 
 /*
@@ -2444,17 +2473,75 @@ device_stamp_keep(const char *sysroot, const char *name, uint32_t mode)
 			if (memcmp(cheap, device_stamps[i].cheap,
 			    SHA256_LEN) == 0)
 				break;
-		if (i == device_nstamps ||
-		    device_stamp(sysroot, name, 1, cheap, full) != 0)
+		if (i == device_nstamps)
 			return (1);
-		for (i = 0; i < device_nstamps; i++)
-			if (memcmp(full, device_stamps[i].full,
-			    SHA256_LEN) == 0)
-				return (0);
-		return (1);
 	}
-	if ((mode != HELPER_DEVICE_TAKE && mode != HELPER_DEVICE_REMOVE) ||
-	    device_stamp(sysroot, name, 1, cheap, full) != 0)
+	if (device_stamp(sysroot, name, 1, cheap, full) != 0)
+		return (1);
+	return (device_stamps_do(name, mode, cheap, full));
+}
+
+/*
+ * A dev.vm device's stamp, of its record as the compositor holds it
+ * (bus_dev_usb's fields, in device_stamp's order, "devvm" for "usb": no
+ * port of dev.vm's is the dom0's), kept, dropped or checked as
+ * device_stamp_keep's.  0 for taken, dropped or kept, 1 for no or a
+ * record not valid.
+ */
+int
+device_vm_keep(const struct bus_dev_usb *u, uint32_t mode)
+{
+	const char	*v[BUS_DEV_ATTRS + BUS_DEV_STRS];
+	uint8_t		 cheap[SHA256_LEN], full[SHA256_LEN];
+	size_t		 i;
+
+	if (bus_msg_validate_dev_usb(u) != 0 || !sys_usb_port_ok(u->port))
+		return (1);
+	for (i = 0; i < BUS_DEV_ATTRS; i++)
+		v[i] = u->attr[i];
+	for (i = 0; i < BUS_DEV_STRS; i++)
+		v[BUS_DEV_ATTRS + i] = u->str[i];
+	device_hash("devvm", u->port, v, BUS_DEV_ATTRS + BUS_DEV_STRS,
+	    BUS_DEV_ATTRS, cheap, full);
+	return (device_stamps_do(u->port, mode, cheap, full));
+}
+
+/*
+ * ACCEPT, REMOVE of dev.vm's device u, as device_accept of the dom0's:
+ * one not authorized (ACCEPT) or authorized (REMOVE), still the id F7
+ * drew, stamped or its stamp dropped (device_vm_keep); dev.vm is told by
+ * the compositor on the yes.  0, or 1 for no.
+ */
+int
+device_vm_accept(const struct bus_dev_usb *u, uint32_t id, uint32_t mode)
+{
+	uint32_t	have;
+	int		on = mode == HELPER_DEVICE_ACCEPT;
+
+	if (bus_msg_validate_dev_usb(u) != 0 || (mode != HELPER_DEVICE_ACCEPT &&
+	    mode != HELPER_DEVICE_REMOVE) || (u->authorized != 0) == on)
+		return (1);
+	have = (uint32_t)strtoul(u->attr[BUS_DEV_VENDOR], NULL, 16) << 16 |
+	    (uint32_t)strtoul(u->attr[BUS_DEV_PRODUCT], NULL, 16);
+	if (id == 0 || id != have)
+		return (1);
+	return (device_vm_keep(u, on ? HELPER_DEVICE_TAKE :
+	    HELPER_DEVICE_REMOVE));
+}
+
+/*
+ * The kept stamps: TAKE keeps (cheap, full), REMOVE drops it, CHECK
+ * finds it, by full; name the device's, for a full set's words.  0 for
+ * taken, dropped or found, 1 for no.
+ */
+static int
+device_stamps_do(const char *name, uint32_t mode,
+    const uint8_t cheap[SHA256_LEN], const uint8_t full[SHA256_LEN])
+{
+	int	i;
+
+	if (mode != HELPER_DEVICE_CHECK && mode != HELPER_DEVICE_TAKE &&
+	    mode != HELPER_DEVICE_REMOVE)
 		return (1);
 	for (i = 0; i < device_nstamps; i++)
 		if (memcmp(full, device_stamps[i].full, SHA256_LEN) == 0) {
@@ -2463,6 +2550,8 @@ device_stamp_keep(const char *sysroot, const char *name, uint32_t mode)
 				    device_stamps[--device_nstamps];
 			return (0);
 		}
+	if (mode == HELPER_DEVICE_CHECK)
+		return (1);
 	if (mode == HELPER_DEVICE_REMOVE)
 		return (0);		/* none kept: none to drop */
 	if (device_nstamps == DEVICE_STAMPS) {
@@ -2712,7 +2801,7 @@ handle_device(int ctl_fd)
 				    "shut", "scan", "accept", "end", "remove", "kept" };
 	struct helper_device	body;
 	long long		now;
-	int			no = 1, gated, plain;
+	int			no = 1, gated, plain, vm;
 
 	if (readn(ctl_fd, &body, sizeof(body)) != 0) {
 		warnx("monitor: failed to read DEVICE body");
@@ -2722,14 +2811,29 @@ handle_device(int ctl_fd)
 	now = monitor_now_ms();
 	gated = monitor_time_init && !privsep_allow_hotplug;
 	plain = body.id == 0;		/* every mode's but ACCEPT's, REMOVE's */
-	if (plain && body.mode == HELPER_DEVICE_CHECK &&
+	/*
+	 * dev.vm's device (vm, its port not ""): name "", its record valid
+	 * before a field is read, under the same windows; never the boot's
+	 * (dev.vm starts after its window), never a scan's start or end.
+	 */
+	body.vm.port[sizeof(body.vm.port) - 1] = '\0';
+	vm = body.vm.port[0] != '\0';
+	if (vm && (body.name[0] != '\0' ||
+	    bus_msg_validate_dev_usb(&body.vm) != 0 ||
+	    !sys_usb_port_ok(body.vm.port)))
+		no = 1;
+	else if (plain && body.mode == HELPER_DEVICE_CHECK &&
 	    monitor_boot_until != 0) {
-		no = device_stamp_keep("/sys", body.name, HELPER_DEVICE_TAKE);
-		monitor_boot_until = now + MONITOR_BOOT_MS;	/* an input in */
+		if (!vm) {
+			no = device_stamp_keep("/sys", body.name,
+			    HELPER_DEVICE_TAKE);
+			monitor_boot_until = now + MONITOR_BOOT_MS;
+		}
 	} else if (plain && body.mode == HELPER_DEVICE_CHECK &&
 	    now < uevent_wake_until)
-		no = device_stamp_keep("/sys", body.name, body.mode);
-	else if (plain && body.mode == HELPER_DEVICE_SCAN && gated) {
+		no = vm ? device_vm_keep(&body.vm, body.mode) :
+		    device_stamp_keep("/sys", body.name, body.mode);
+	else if (!vm && plain && body.mode == HELPER_DEVICE_SCAN && gated) {
 		if (uevent_fd < 0)
 			uevent_fd = uevent_relay_open();
 		if (uevent_fd >= 0) {
@@ -2739,21 +2843,24 @@ handle_device(int ctl_fd)
 				uevent_relay_until = now + MONITOR_SCAN_MS;
 			no = 0;
 		}
-	} else if (plain && body.mode == HELPER_DEVICE_END && gated) {
+	} else if (!vm && plain && body.mode == HELPER_DEVICE_END && gated) {
 		if (uevent_wake_until > now)
 			uevent_wake_until = now;
 		if (uevent_relay_until > now)
 			uevent_relay_until = now;	/* nothing relayed */
 		no = 0;
-	} else if (body.mode == HELPER_DEVICE_ACCEPT && gated &&
-	    now < uevent_relay_until)
-		no = device_accept("/sys", body.name, body.id, body.mode);
-	else if (body.mode == HELPER_DEVICE_REMOVE && monitor_time_init)
-		no = device_accept("/sys", body.name, body.id, body.mode);
+	} else if ((body.mode == HELPER_DEVICE_ACCEPT && gated &&
+	    now < uevent_relay_until) || (body.mode == HELPER_DEVICE_REMOVE &&
+	    monitor_time_init))
+		no = vm ? device_vm_accept(&body.vm, body.id, body.mode) :
+		    device_accept("/sys", body.name, body.id, body.mode);
 	else if (plain && body.mode == HELPER_DEVICE_KEPT &&
-	    sys_usb_port_ok(body.name))
-		no = device_stamp_keep("/sys", body.name, HELPER_DEVICE_CHECK);
-	warnx("monitor: device %s: %s: %s", body.name,
+	    (vm || sys_usb_port_ok(body.name)))
+		no = vm ? device_vm_keep(&body.vm, HELPER_DEVICE_CHECK) :
+		    device_stamp_keep("/sys", body.name, HELPER_DEVICE_CHECK);
+	warnx("monitor: device %s%s: %s: %s", body.vm.port[0] != '\0' ?
+	    "dev.vm " : "", body.vm.port[0] == '\0' ? body.name :
+	    sys_usb_port_ok(body.vm.port) ? body.vm.port : "?",
 	    body.mode <= HELPER_DEVICE_KEPT ? what[body.mode] : what[0],
 	    no ? "no" : "yes");
 	return (send_status(ctl_fd, no ? 1 : 0));

@@ -464,6 +464,15 @@ void	panel_refresh(void);
  */
 struct net_relay;
 const struct net_relay	*trunk_relay(void);
+/*
+ * dev.vm's devices, as its bus last said them (wl_devvm.h), F7's; and
+ * the AUTH of one, on or off, sent while its port is still that id (a
+ * record F7 drew): 0, or -1 (gone, another id, no bus).
+ */
+struct devvm_usbs;
+struct bus_dev_usb;
+const struct devvm_usbs	*devvm_devices(void);
+int			 devvm_set(const struct bus_dev_usb *, int);
 void			 trunk_wifi_again(void);
 struct bus_wifi_net;
 void			 trunk_wifi_pick(const struct bus_wifi_net *);

@@ -383,16 +383,87 @@ f7_desc(struct f7_detail *d, const char *dev, bool superspeed, bool lines,
 		f7_dadd(d, "", "and %d more", nif - F7_DIFS);
 }
 
+/*
+ * The lines a device's record has, the dom0's read from sysfs or dev.vm's
+ * as its bus said it: its port, where (" in dev.vm", or ""), its id,
+ * firmware and class from at (idVendor, idProduct, bcdDevice,
+ * bDeviceClass, in hex), and its maker, product and serial, s in that
+ * order ("" none; s NULL: not read, its driver starts).
+ */
+static void
+f7_detail_id(struct f7_detail *d, const char *where, const char *const *at,
+    const char *const *s)
+{
+	static const char *const	 label[] = { "maker", "product",
+		"serial" };
+	char				 one[F7_DSTR + 8];
+	unsigned long			 bcd, cls;
+	size_t				 k;
+
+	f7_dadd(d, "port", "%s%s", d->port, where);
+	f7_dadd(d, "id", "%04lx:%04lx", strtoul(at[0], NULL, 16) & 0xffff,
+	    strtoul(at[1], NULL, 16) & 0xffff);
+	bcd = strtoul(at[2], NULL, 16);
+	f7_dadd(d, "firmware", "%lx.%02lx", bcd >> 8 & 0xff, bcd & 0xff);
+	for (k = 0; k < sizeof(label) / sizeof(label[0]); k++) {
+		if (s == NULL) {
+			f7_dadd(d, label[k], "not read: driver starts");
+			continue;
+		}
+		(void)strlcpy(one, s[k], sizeof(one));
+		if (strlen(one) > F7_DSTR)
+			f7_cut(one, F7_DSTR + 1);
+		f7_dadd(d, label[k], "%s", one[0] != '\0' ? one : "-");
+	}
+	cls = strtoul(at[3], NULL, 16);
+	f7_dadd(d, "class", "%s", cls == 0x00 ? "by interface" :
+	    f7_class((unsigned int)cls));
+}
+
+/* The state lines: blocked, removed or accepted, and its stamp. */
+static void
+f7_detail_state(struct f7_detail *d, bool waiting, bool removed, int kept)
+{
+	f7_dadd(d, "state", "%s", removed && waiting ? "removed" : waiting ?
+	    "blocked" : "accepted");
+	f7_dadd(d, "remembered", "%s", kept == F7_KEPT ? "yes" :
+	    kept == F7_KEPT_NONE ? "no" : "not read: driver starts");
+}
+
+_Static_assert(BUS_DEV_VENDOR == 0 && BUS_DEV_PRODUCT == 1 &&
+    BUS_DEV_CLASS == 3, "a record's attributes: vendor, product, bcd, class");
+
+void
+f7_detail_fill_vm(struct f7_detail *d, const struct bus_dev_usb *u,
+    bool removed, int kept)
+{
+	const char	*at[4], *s[3];
+	size_t		 k;
+
+	d->n = 0;
+	if (u == NULL) {
+		f7_dadd(d, "port", "%s  gone", d->port);
+		return;
+	}
+	for (k = 0; k < 4; k++)
+		at[k] = u->attr[k];	/* vendor, product, bcd, class */
+	s[0] = u->str[BUS_DEV_MAKER];
+	s[1] = u->str[BUS_DEV_NAME];
+	s[2] = u->str[0];
+	f7_detail_id(d, "  in dev.vm", at, s);
+	f7_detail_state(d, !u->authorized, removed, kept);
+}
+
 void
 f7_detail_fill(struct f7_detail *d, const char *sysroot,
     const struct f7_take *take, int ntake, bool removed, int kept)
 {
-	char		dev[PATH_MAX], v[16], w[16], s[F7_DSTR + 8];
-	char		hold[F7_HOLD], drv[16];
-	const char	*ver;
-	static const char *const	 str[][2] = { { "manufacturer",
-		"maker" }, { "product", "product" }, { "serial", "serial" } };
-	unsigned long	cls, ms;
+	static const char *const	 str[] = { "manufacturer", "product",
+		"serial" };
+	char		dev[PATH_MAX], v[16], w[16], s[3][F7_DSTR + 8];
+	char		hold[F7_HOLD], drv[16], id[4][16];
+	const char	*ver, *sp[3], *ip[4];
+	unsigned long	ms;
 	size_t		k;
 	int		ma;
 	bool		safe, waiting, self, ss;
@@ -406,35 +477,25 @@ f7_detail_fill(struct f7_detail *d, const char *sysroot,
 	f7_dread(dev, "authorized", v, sizeof(v));
 	waiting = strcmp(v, "0") == 0;
 	safe = f7_detail_safe(sysroot, d->port);
-	f7_dadd(d, "port", "%s", d->port);
-	f7_dread(dev, "idVendor", v, sizeof(v));
-	f7_dread(dev, "idProduct", w, sizeof(w));
-	f7_dadd(d, "id", "%04lx:%04lx", strtoul(v, NULL, 16) & 0xffff,
-	    strtoul(w, NULL, 16) & 0xffff);
-	f7_dread(dev, "bcdDevice", v, sizeof(v));
-	f7_dadd(d, "firmware", "%lx.%02lx", strtoul(v, NULL, 16) >> 8 & 0xff,
-	    strtoul(v, NULL, 16) & 0xff);
 	for (k = 0; k < sizeof(str) / sizeof(str[0]); k++) {
-		if (!safe) {
-			f7_dadd(d, str[k][1], "not read: driver starts");
-			continue;
-		}
-		f7_dread(dev, str[k][0], s, sizeof(s));
-		if (strlen(s) > F7_DSTR) {
-			f7_cut(s, F7_DSTR + 1);
-		}
-		f7_dadd(d, str[k][1], "%s", s[0] != '\0' ? s : "-");
+		s[k][0] = '\0';
+		if (safe)
+			f7_dread(dev, str[k], s[k], sizeof(s[k]));
+		sp[k] = s[k];
 	}
+	f7_dread(dev, "idVendor", id[0], sizeof(id[0]));
+	f7_dread(dev, "idProduct", id[1], sizeof(id[1]));
+	f7_dread(dev, "bcdDevice", id[2], sizeof(id[2]));
+	f7_dread(dev, "bDeviceClass", id[3], sizeof(id[3]));
+	for (k = 0; k < 4; k++)
+		ip[k] = id[k];
+	f7_detail_id(d, "", ip, safe ? sp : NULL);
 	f7_dread(dev, "speed", v, sizeof(v));
 	f7_dread(dev, "version", w, sizeof(w));
 	ss = strtoul(v, NULL, 10) >= 5000;
 	ver = w + strspn(w, " ");
 	f7_dadd(d, "speed", "%s%s  USB %s", v[0] != '\0' ? v : "-",
 	    v[0] != '\0' ? " Mb/s" : "", ver[0] != '\0' ? ver : "-");
-	f7_dread(dev, "bDeviceClass", v, sizeof(v));
-	cls = strtoul(v, NULL, 16);
-	f7_dadd(d, "class", "%s", cls == 0x00 ? "by interface" :
-	    f7_class((unsigned int)cls));
 	hold[0] = '\0';
 	k = (size_t)f7_ifaces(d, dev, take, ntake, hold, sizeof(hold));
 	f7_desc(d, dev, ss, k == 0, &ma, &self);
@@ -446,10 +507,7 @@ f7_detail_fill(struct f7_detail *d, const char *sysroot,
 	f7_driver(dev, drv, sizeof(drv));
 	f7_dadd(d, "used by", "%s%s%s", hold[0] != '\0' || drv[0] != '\0' ?
 	    "dom0" : "none", hold[0] != '\0' ? ": " : "", hold);
-	f7_dadd(d, "state", "%s", removed && waiting ? "removed" : waiting ?
-	    "blocked" : "accepted");
-	f7_dadd(d, "remembered", "%s", kept == F7_KEPT ? "yes" :
-	    kept == F7_KEPT_NONE ? "no" : "not read: driver starts");
+	f7_detail_state(d, waiting, removed, kept);
 	f7_dread(dev, "power/connected_duration", v, sizeof(v));
 	ms = strtoul(v, NULL, 10) / 1000;
 	if (v[0] == '\0')
@@ -650,6 +708,10 @@ f7_classes(const char *sysroot, const char *port, char *buf, size_t len,
 		(void)strlcpy(buf, "unknown", len);
 }
 
+static void	f7_ask_words(struct f7_ask *, const char *, const char *,
+		    const unsigned char [F7_SEEN], const char *, const char *,
+		    const char *);
+
 int
 f7_ask_fill(struct f7_ask *a, const char *sysroot, const char *port,
     uint32_t id, const struct f7_take *take, int ntake, bool accept)
@@ -658,7 +720,6 @@ f7_ask_fill(struct f7_ask *a, const char *sysroot, const char *port,
 	char			 dev[PATH_MAX], cls[F7_CLASSES], hold[F7_HOLD];
 	char			 maker[F7_DSTR + 8], product[F7_DSTR + 8];
 	unsigned char		 seen[F7_SEEN];
-	int			 n;
 
 	memset(a, 0, sizeof(*a));
 	if (!sys_usb_port_ok(port) || snprintf(dev, sizeof(dev),
@@ -679,36 +740,80 @@ f7_ask_fill(struct f7_ask *a, const char *sysroot, const char *port,
 		if (strlen(product) > F7_DSTR)
 			f7_cut(product, F7_DSTR + 1);
 	}
-	/* The facts first; its own words marked as its claim. */
-	(void)snprintf(a->what, sizeof(a->what), "%04x:%04x  %s", id >> 16,
-	    id & 0xffff, cls);
+	hold[0] = '\0';
+	if (!accept) {
+		tmp.n = 0;
+		(void)strlcpy(tmp.port, port, sizeof(tmp.port));
+		(void)f7_ifaces(&tmp, dev, take, ntake, hold, sizeof(hold));
+	}
+	f7_ask_words(a, "", cls, seen, maker, product, hold);
+	return (0);
+}
+
+/*
+ * a's words, its port, id and accept set: the facts first, its classes
+ * (cls, seen) and where (" in dev.vm", or ""); its own words, maker and
+ * product, marked as its claim; what removing it stops (hold); and a
+ * CAUTION, a keyboard's or a disk's.
+ */
+static void
+f7_ask_words(struct f7_ask *a, const char *where, const char *cls,
+    const unsigned char seen[F7_SEEN], const char *maker,
+    const char *product, const char *hold)
+{
+	int	n = 0;
+
+	(void)snprintf(a->what, sizeof(a->what), "%04x:%04x  %s%s",
+	    a->id >> 16, a->id & 0xffff, cls, where);
 	if (maker[0] != '\0' || product[0] != '\0')
 		(void)snprintf(a->says, sizeof(a->says), "says: %s%s%s", maker,
 		    maker[0] != '\0' && product[0] != '\0' ? " " : "", product);
-	(void)snprintf(a->ask, sizeof(a->ask), "%s USB device %s?",
-	    accept ? "Accept" : "Remove", port);
+	(void)snprintf(a->ask, sizeof(a->ask), "%s USB device %.32s?",
+	    a->accept ? "Accept" : "Remove", a->port);
 	a->p.ask = a->ask;
-	n = 0;
 	a->p.body[n++] = a->what;
 	if (a->says[0] != '\0')
 		a->p.body[n++] = a->says;
 	a->p.key = "y";
-	if (accept) {
+	if (a->accept) {
 		a->p.caution = F7_HAS(seen, 0x03) ?
 		    "a false keyboard can type commands" :
 		    NULL;
 		a->p.label = "accept";
-		return (0);
+		return;
 	}
-	hold[0] = '\0';
-	tmp.n = 0;
-	(void)strlcpy(tmp.port, port, sizeof(tmp.port));
-	(void)f7_ifaces(&tmp, dev, take, ntake, hold, sizeof(hold));
 	if (hold[0] != '\0') {
 		(void)snprintf(a->cost, sizeof(a->cost), "Stops: %s", hold);
 		a->p.body[n] = a->cost;
 	}
 	a->p.caution = F7_HAS(seen, 0x08) ? "unmount its disk first" : NULL;
 	a->p.label = "remove";
-	return (0);
+}
+
+void
+f7_ask_fill_vm(struct f7_ask *a, const struct bus_dev_usb *u, uint32_t id,
+    bool accept)
+{
+	char		maker[F7_DSTR + 8], product[F7_DSTR + 8];
+	unsigned char	seen[F7_SEEN];
+	unsigned int	cls = (unsigned int)strtoul(u->attr[BUS_DEV_CLASS],
+			    NULL, 16);
+
+	memset(a, 0, sizeof(*a));
+	memset(seen, 0, sizeof(seen));
+	(void)strlcpy(a->port, u->port, sizeof(a->port));
+	a->id = id;
+	a->accept = accept;
+	F7_SET(seen, cls);
+	/* By interface: none read before it binds; it can be a keyboard. */
+	if (cls == 0x00)
+		F7_SET(seen, 0x03);
+	(void)strlcpy(maker, u->str[BUS_DEV_MAKER], sizeof(maker));
+	(void)strlcpy(product, u->str[BUS_DEV_NAME], sizeof(product));
+	if (strlen(maker) > F7_DSTR)
+		f7_cut(maker, F7_DSTR + 1);
+	if (strlen(product) > F7_DSTR)
+		f7_cut(product, F7_DSTR + 1);
+	f7_ask_words(a, "  in dev.vm", cls == 0x00 ? "by interface" :
+	    f7_class(cls), seen, maker, product, "");
 }

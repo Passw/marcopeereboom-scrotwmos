@@ -7059,7 +7059,7 @@ new_input_handler(struct wl_listener *listener, void *data)
 		h->device = device;
 		h->destroy.notify = input_held_gone;
 		wl_signal_add(&device->events.destroy, &h->destroy);
-		privsep_async_device(sys, HELPER_DEVICE_CHECK, 0,
+		privsep_async_device(sys, NULL, HELPER_DEVICE_CHECK, 0,
 		    input_held_done, h);
 		return;
 	}

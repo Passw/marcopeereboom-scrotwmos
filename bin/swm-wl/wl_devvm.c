@@ -52,6 +52,7 @@ devvm_take(struct devvm_usbs *t, const struct bus_msg *m, char *line,
 		(void)snprintf(line, len, "usb %s %s:%s removed", port,
 		    t->d[i].attr[BUS_DEV_VENDOR], t->d[i].attr[BUS_DEV_PRODUCT]);
 		t->d[i] = t->d[--t->n];
+		t->asked[i] = t->asked[t->n];
 		return (1);
 	}
 	if (m->hdr.type != BUS_MSG_DEV_USB || bus_msg_validate_dev_usb(u) != 0 ||
@@ -64,6 +65,7 @@ devvm_take(struct devvm_usbs *t, const struct bus_msg *m, char *line,
 			return (0);
 		}
 		t->n++;
+		t->asked[i] = false;
 		rv = 2;
 	} else if (t->d[i].authorized == u->authorized) {
 		t->d[i] = *u;
@@ -88,4 +90,16 @@ devvm_auth(const struct bus_dev_usb *u, int on, struct bus_msg *out)
 	out->u.dev_auth.on = on != 0;
 	out->hdr.type = BUS_MSG_DEV_AUTH;
 	out->hdr.len = sizeof(out->u.dev_auth);
+}
+
+const struct bus_dev_usb *
+devvm_same(const struct devvm_usbs *t, const struct bus_dev_usb *u)
+{
+	size_t	i = devvm_at(t, u->port);
+
+	/* Every field the stamp has: the device the monitor judged. */
+	if (i == t->n || memcmp(t->d[i].attr, u->attr, sizeof(u->attr)) != 0 ||
+	    memcmp(t->d[i].str, u->str, sizeof(u->str)) != 0)
+		return (NULL);
+	return (&t->d[i]);
 }

@@ -27,6 +27,7 @@
 #define SWM_WL_F7_H
 
 #include "bin/swm-wl/wl_fscreen.h"
+#include "lib/libbus/bus_msg.h"		/* struct bus_dev_usb */
 
 #include <limits.h>			/* NAME_MAX */
 #include <stdbool.h>
@@ -75,6 +76,14 @@ bool	f7_detail_safe(const char *, const char *);
  */
 void	f7_detail_fill(struct f7_detail *, const char *,
 	    const struct f7_take *, int, bool, int);
+/*
+ * d's lines of dev.vm's device u, as its bus said it: the lines its
+ * record has (port, id, firmware, maker, product, serial, class), where it
+ * is, its state and its stamp; none of sysfs's, which is dev.vm's.  u
+ * NULL: gone.
+ */
+void	f7_detail_fill_vm(struct f7_detail *, const struct bus_dev_usb *, bool,
+	    int);
 /* Line idx of d into raw: from 1 a line each; 0, the keys line's, "". */
 void	f7_detail_line(const struct f7_detail *, int, char *, size_t);
 
@@ -147,5 +156,12 @@ struct f7_ask {
  */
 int	f7_ask_fill(struct f7_ask *, const char *, const char *, uint32_t,
 	    const struct f7_take *, int, bool);
+/*
+ * a's words for dev.vm's device u, the id id drawn, from its record:
+ * class by interface is none read before it binds, so it can be a
+ * keyboard, and its CAUTION says so.
+ */
+void	f7_ask_fill_vm(struct f7_ask *, const struct bus_dev_usb *, uint32_t,
+	    bool);
 
 #endif /* SWM_WL_F7_H */

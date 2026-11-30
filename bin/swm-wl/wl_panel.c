@@ -39,6 +39,7 @@
 #include "bin/swm-wl/wl_f4.h"
 #include "bin/swm-wl/wl_f5.h"
 #include "bin/swm-wl/wl_f6.h"
+#include "bin/swm-wl/wl_devvm.h"
 #include "bin/swm-wl/wl_f7.h"
 #include "bin/swm-wl/wl_f8.h"
 #include "bin/swm-wl/wl_f9.h"
@@ -1409,18 +1410,21 @@ f6_keys_now(int *state)
  * interfaces' classes are shown, every configuration's, from its
  * descriptors as the kernel cached them at enumeration -- read without the
  * device's lock, a blocked one's too: what an accept binds.  A class not
- * known, or none read: "unknown".  Then the outputs, each its name, make
- * and model, mode and scale, and the one with the focus.  Nothing from
- * inside a world.  Sampled on open.  The rows' words are wl_f7.c's, its
- * keys too (wl_fscreen.h): Up and Down select a USB device, PgUp and PgDn
- * scroll.  r asks the monitor for a 30 s scan window: the USB devices
- * plugged in since the boot, unauthorized -- no driver -- are listed first
- * as blocked, sampled each tick while it lasts; a accepts the one selected,
- * after its popup; s stops the scan, and so does Esc, closing F7.  d
- * removes the one selected, after its popup: its authorization off, shown
- * removed until a scan brings it back.  A real keyboard's alone.  F7 is not
- * open under the lock, so neither is its scan.  Enter on a USB row opens
- * its detail (wl_f7.c); Esc goes back.
+ * known, or none read: "unknown".  Then dev.vm's devices, as its bus said
+ * them, "in dev.vm" in their class: its port names, its record's lines
+ * (wl_devvm.h); accepted, the monitor keeps its stamp and dev.vm
+ * authorizes it; removed, dev.vm puts it out.  Then the outputs, each
+ * its name, make and model, mode and scale, and the one with the focus.
+ * Nothing from inside a world.  Sampled on open.  The rows' words are
+ * wl_f7.c's, its keys too (wl_fscreen.h): Up and Down select a USB device,
+ * PgUp and PgDn scroll.  r asks the monitor for a 30 s scan window: the USB
+ * devices plugged in since the boot, unauthorized -- no driver -- are listed
+ * first as blocked, sampled each tick while it lasts; a accepts the one
+ * selected, after its popup; s stops the scan, and so does Esc, closing F7.
+ * d removes the one selected, after its popup: its authorization off,
+ * shown removed until a scan brings it back.  A real keyboard's alone.
+ * F7 is not open under the lock, so neither is its scan.  Enter on a USB
+ * row opens its detail (wl_f7.c); Esc goes back.
  */
 #define F7_USBS		32
 #define F7_OUTS		8
@@ -1433,12 +1437,23 @@ struct f7_in {
 	bool		refused, gone;
 };
 
+/*
+ * A USB device, the dom0's or dev.vm's (vm, its record rec as its bus last
+ * said it).  dev.vm's ports name its own buses, so a port is a device's with
+ * vm beside it (f7_key).
+ */
 struct f7_usb {
-	char		port[NAME_MAX + 1];
-	unsigned int	vid, pid, cls;
-	char		what[F7_CLASSES];	/* its classes' words */
-	bool		waiting;	/* unauthorized: no driver yet */
-	bool		removed;	/* waiting, F7 put it out */
+	char			port[NAME_MAX + 1];
+	unsigned int		vid, pid, cls;
+	char			what[F7_CLASSES];	/* its classes' words */
+	bool			waiting;	/* unauthorized: no driver yet */
+	bool			removed;	/* waiting, F7 put it out */
+	bool			vm;
+	struct bus_dev_usb	rec;
+};
+struct f7_key {
+	char	port[HELPER_DEVICE_NAME];
+	bool	vm;
 };
 
 struct f7_out {
@@ -1454,17 +1469,19 @@ static int		f7i_n;
 static struct f7_usb	f7u[F7_USBS];
 static int		f7u_n, f7u_more;
 static int		f7u_wait, f7_sel;	/* waiting rows, the marked */
-static char		f7_mark[NAME_MAX + 1];	/* the marked one's port */
-static char		f7_gone[F7_USBS][HELPER_DEVICE_NAME]; /* removed */
+static struct f7_key	f7_mark;		/* the marked one */
+static struct f7_key	f7_gone[F7_USBS];	/* removed */
 static int		f7_ngone;
 static uint64_t		f7_scan_until;		/* session_now_ms; 0 for none */
 #define F7_SCAN_MS	30000			/* the monitor's window */
 static struct f7_out	f7o[F7_OUTS];
 static int		f7o_n, f7o_more;
 static struct f7_detail	f7d;		/* the USB device Enter opened */
+static struct f7_usb	f7d_u;		/* its row, as opened */
 static int		f7_top, f7d_top;	/* lines scrolled past */
 static char		f7_err[96];	/* the last act's error, "" */
 static struct f7_ask	f7_pop;		/* d's or a's popup */
+static struct f7_usb	f7_pop_u;	/* the row the question is on */
 
 /* The first line of path into buf, its newline cut; "" if none. */
 static void
@@ -1481,6 +1498,52 @@ f7_read(const char *path, char *buf, size_t len)
 	(void)fclose(f);
 }
 
+/* Whether k names u: its port, the dom0's or dev.vm's. */
+static bool
+f7_is(const struct f7_key *k, const struct f7_usb *u)
+{
+	return (k->vm == u->vm && strcmp(k->port, u->port) == 0);
+}
+
+/* k naming u. */
+static void
+f7_key_of(struct f7_key *k, const struct f7_usb *u)
+{
+	(void)strlcpy(k->port, u->port, sizeof(k->port));
+	k->vm = u->vm;
+}
+
+/*
+ * The row for the device at port (vm: dev.vm's), zeroed, its port, vm,
+ * waiting and removed (F7 put it out, f7_gone) set: the next one, or with
+ * the list full a taken one's row a waiting one takes; counted in "more"
+ * then, and NULL when there is none to give up.
+ */
+static struct f7_usb *
+f7_row(const char *port, bool vm, bool waiting)
+{
+	struct f7_usb	*r;
+	int		 i = f7u_n;
+
+	if (f7u_n == F7_USBS) {
+		for (i = 0; i < F7_USBS && (!waiting || f7u[i].waiting); i++)
+			;
+		f7u_more++;
+		if (i == F7_USBS)
+			return (NULL);
+	} else
+		f7u_n++;
+	r = &f7u[i];
+	memset(r, 0, sizeof(*r));
+	(void)strlcpy(r->port, port, sizeof(r->port));
+	r->vm = vm;
+	r->waiting = waiting;
+	for (i = 0; i < f7_ngone && !f7_is(&f7_gone[i], r); i++)
+		;
+	r->removed = waiting && i < f7_ngone;
+	return (r);
+}
+
 static void
 f7_sample(void)
 {
@@ -1488,11 +1551,13 @@ f7_sample(void)
 	struct wlr_output_layout_output	*lo;
 	struct wlr_output		*focus = panel_where();
 	struct f7_in			 t;
-	struct f7_usb			 u;
+	const struct devvm_usbs		*vm;
+	struct f7_usb			 u, *r;
 	struct dirent			*de;
 	DIR				*d;
 	char				 path[PATH_MAX], v[16], w[4];
 	int				 i, j, n;
+	size_t				 k;
 	unsigned char			 seen[F7_SEEN];
 
 	/* The record, newest first: a device refused now is never "more". */
@@ -1517,9 +1582,10 @@ f7_sample(void)
 		}
 
 	/*
-	 * The USB devices: B-P, not an interface (B-P:C.I), not a hub.  A
-	 * waiting one (authorized 0) is listed first and never one of the
-	 * "more": a full list gives a taken one's row up for it.
+	 * The USB devices: B-P, not an interface (B-P:C.I), not a hub; then
+	 * dev.vm's, as its bus said them.  A waiting one (authorized 0) is
+	 * listed first and never one of the "more": a full list gives a taken
+	 * one's row up for it (f7_row).
 	 */
 	f7u_n = f7u_more = f7u_wait = 0;
 	if ((d = opendir("/sys/bus/usb/devices")) != NULL) {
@@ -1536,36 +1602,38 @@ f7_sample(void)
 			if (v[0] == '\0' || (strtoul(v, NULL, 16) == 0x09 &&
 			    w[0] != '0'))
 				continue;
-			i = f7u_n;
-			if (f7u_n == F7_USBS) {
-				for (i = 0; i < F7_USBS && (w[0] != '0' ||
-				    f7u[i].waiting); i++)
-					;
-				f7u_more++;
-				if (i == F7_USBS)
-					continue;
-			} else
-				f7u_n++;
-			(void)strlcpy(f7u[i].port, de->d_name,
-			    sizeof(f7u[i].port));
-			f7u[i].cls = (unsigned int)strtoul(v, NULL, 16);
-			f7u[i].waiting = w[0] == '0';
-			for (j = 0; j < f7_ngone && strcmp(f7_gone[j],
-			    de->d_name) != 0; j++)
-				;
-			f7u[i].removed = f7u[i].waiting && j < f7_ngone;
+			if ((r = f7_row(de->d_name, false, w[0] == '0')) == NULL)
+				continue;
+			r->cls = (unsigned int)strtoul(v, NULL, 16);
 			(void)snprintf(path, sizeof(path),
 			    "/sys/bus/usb/devices/%s/idVendor", de->d_name);
 			f7_read(path, v, sizeof(v));
-			f7u[i].vid = (unsigned int)strtoul(v, NULL, 16);
+			r->vid = (unsigned int)strtoul(v, NULL, 16);
 			(void)snprintf(path, sizeof(path),
 			    "/sys/bus/usb/devices/%s/idProduct", de->d_name);
 			f7_read(path, v, sizeof(v));
-			f7u[i].pid = (unsigned int)strtoul(v, NULL, 16);
-			f7_classes("/sys", de->d_name, f7u[i].what,
-			    sizeof(f7u[i].what), seen);
+			r->pid = (unsigned int)strtoul(v, NULL, 16);
+			f7_classes("/sys", de->d_name, r->what,
+			    sizeof(r->what), seen);
 		}
 		(void)closedir(d);
+	}
+	vm = devvm_devices();
+	for (k = 0; k < vm->n; k++) {
+		if ((r = f7_row(vm->d[k].port, true,
+		    !vm->d[k].authorized)) == NULL)
+			continue;
+		r->rec = vm->d[k];
+		r->vid = (unsigned int)strtoul(r->rec.attr[BUS_DEV_VENDOR], NULL,
+		    16);
+		r->pid = (unsigned int)strtoul(r->rec.attr[BUS_DEV_PRODUCT],
+		    NULL, 16);
+		r->cls = (unsigned int)strtoul(r->rec.attr[BUS_DEV_CLASS], NULL,
+		    16);
+		/* Its interfaces are dev.vm's: its own class, or none. */
+		(void)snprintf(r->what, sizeof(r->what), "%s%s", r->cls == 0 ?
+		    "" : f7_class(r->cls), r->cls == 0 ? "in dev.vm" :
+		    ", in dev.vm");
 	}
 	for (i = 0; i < f7u_n; i++)
 		if (f7u[i].waiting) {
@@ -1573,16 +1641,16 @@ f7_sample(void)
 			f7u[i] = f7u[f7u_wait];
 			f7u[f7u_wait++] = u;
 		}
-	/* The mark is a port: a device come since keeps it where it was. */
-	for (i = 0; i < f7u_n && strcmp(f7u[i].port, f7_mark) != 0; i++)
+	/* The mark is a device: one come since keeps it where it was. */
+	for (i = 0; i < f7u_n && !f7_is(&f7_mark, &f7u[i]); i++)
 		;
 	if (i < f7u_n)
 		f7_sel = i;
 	else if (f7_sel >= f7u_n)
 		f7_sel = f7u_n > 0 ? f7u_n - 1 : 0;
-	f7_mark[0] = '\0';
+	f7_mark.port[0] = '\0';
 	if (f7_sel < f7u_n)
-		(void)strlcpy(f7_mark, f7u[f7_sel].port, sizeof(f7_mark));
+		f7_key_of(&f7_mark, &f7u[f7_sel]);
 
 	/* The outputs, as the layout has them. */
 	f7o_n = f7o_more = 0;
@@ -1690,6 +1758,8 @@ f7_stat(char *raw, size_t len, int k)
 		for (i = 0; i < f7u_wait; i++) {
 			if (i > 0)
 				(void)strlcat(v, ", ", sizeof(v));
+			if (f7u[i].vm)
+				(void)strlcat(v, "dev.vm ", sizeof(v));
 			(void)strlcat(v, f7u[i].port, sizeof(v));
 		}
 		(void)panel_status(raw, len, "blocked", v[0] != '\0' ? v :
@@ -6276,15 +6346,20 @@ f7_detail_fill_now(int kept)
 	int			 i, n;
 	bool			 removed = false;
 
-	i = f7_takes(take);
 	for (n = 0; n < f7_ngone; n++)
-		if (strcmp(f7_gone[n], f7d.port) == 0)
+		if (f7_is(&f7_gone[n], &f7d_u))
 			removed = true;
+	if (f7d_u.vm) {
+		f7_detail_fill_vm(&f7d, devvm_same(devvm_devices(),
+		    &f7d_u.rec), removed, kept);
+		return;
+	}
+	i = f7_takes(take);
 	f7_detail_fill(&f7d, "/sys", take, i, removed, kept);
 }
 
-static char	f7_kept_port[sizeof(f7d.port)];	/* KEPT asked of */
-static int	f7_kept_last = F7_KEPT_UNREAD;	/* its last answer */
+static struct f7_key	f7_kept;		/* KEPT asked of */
+static int		f7_kept_last = F7_KEPT_UNREAD;	/* its last answer */
 
 /* DEVICE KEPT's answer: the detail filled, if its device is still open. */
 static void
@@ -6292,7 +6367,7 @@ f7_kept_done(int rc, const char *err, void *arg)
 {
 	(void)err;
 	(void)arg;
-	if (strcmp(f7d.port, f7_kept_port) != 0)
+	if (!f7_is(&f7_kept, &f7d_u))
 		return;
 	f7_kept_last = rc == 0 ? F7_KEPT : F7_KEPT_NONE;
 	f7_detail_fill_now(f7_kept_last);
@@ -6308,15 +6383,15 @@ f7_kept_done(int rc, const char *err, void *arg)
 static void
 f7_detail_sample(void)
 {
-	if (strcmp(f7d.port, f7_kept_port) != 0)
+	if (!f7_is(&f7_kept, &f7d_u))
 		f7_kept_last = F7_KEPT_UNREAD;
 	f7_detail_fill_now(f7_kept_last);
-	if (!f7_detail_safe("/sys", f7d.port) ||
+	if ((!f7d_u.vm && !f7_detail_safe("/sys", f7d.port)) ||
 	    privsep_async_pending(f7_kept_done))
 		return;
-	(void)strlcpy(f7_kept_port, f7d.port, sizeof(f7_kept_port));
-	(void)privsep_async_device(f7d.port, HELPER_DEVICE_KEPT, 0,
-	    f7_kept_done, NULL);
+	f7_key_of(&f7_kept, &f7d_u);
+	(void)privsep_async_device(f7d_u.vm ? "" : f7d.port, f7d_u.vm ?
+	    &f7d_u.rec : NULL, HELPER_DEVICE_KEPT, 0, f7_kept_done, NULL);
 }
 
 /*
@@ -6326,13 +6401,14 @@ f7_detail_sample(void)
 static struct {
 	uint32_t	mode;
 	uint32_t	id;
-	char		port[sizeof(f7d.port)];
+	struct f7_usb	u;		/* the row asked of; port "": none */
 } f7_act_ctx;
 
 static void
 f7_act_done(int rc, const char *err, void *arg)
 {
 	uint32_t	id = f7_act_ctx.id;
+	bool		told;
 
 	(void)err;
 	(void)arg;
@@ -6348,30 +6424,44 @@ f7_act_done(int rc, const char *err, void *arg)
 		f7_scan_until = session_now_ms() + F7_SCAN_MS;
 		f7_ngone = 0;		/* a rescan brings them back */
 		f7_sel = 0;
-		f7_mark[0] = '\0';
+		f7_mark.port[0] = '\0';
 		break;
 	case HELPER_DEVICE_ACCEPT:
-		warnx("panel 7: usb %s %04x:%04x: %s", f7_act_ctx.port,
-		    id >> 16, id & 0xffff, rc == 0 ? "accepted" :
-		    "the monitor refused it");
+		/*
+		 * dev.vm's: the monitor's yes is its stamp, kept; dev.vm
+		 * binds it on the AUTH, not sent if the device changed or
+		 * its bus is gone.
+		 */
+		told = rc != 0 || !f7_act_ctx.u.vm ||
+		    devvm_set(&f7_act_ctx.u.rec, 1) == 0;
+		warnx("panel 7: usb %s%s %04x:%04x: %s", f7_act_ctx.u.vm ?
+		    "dev.vm " : "", f7_act_ctx.u.port, id >> 16, id & 0xffff,
+		    rc != 0 ? "the monitor refused it" : told ? "accepted" :
+		    "stamped, but dev.vm not told: changed, or its bus gone");
+		if (!told)
+			(void)snprintf(f7_err, sizeof(f7_err), "accept of %.16s:"
+			    " changed in dev.vm, or dev.vm gone",
+			    f7_act_ctx.u.port);
 		if (rc != 0)
 			(void)snprintf(f7_err, sizeof(f7_err), "accept of %.16s"
 			    " refused: device changed or scan over",
-			    f7_act_ctx.port);
+			    f7_act_ctx.u.port);
 		break;
 	case HELPER_DEVICE_REMOVE:
 		if (rc != 0) {
 			warnx("panel 7: usb %s %04x:%04x: the monitor refused "
-			    "it", f7_act_ctx.port, id >> 16, id & 0xffff);
+			    "it", f7_act_ctx.u.port, id >> 16, id & 0xffff);
 			(void)snprintf(f7_err, sizeof(f7_err), "remove of %.16s"
-			    " refused by monitor", f7_act_ctx.port);
+			    " refused by monitor", f7_act_ctx.u.port);
 			break;
 		}
-		warnx("panel 7: usb %s %04x:%04x: removed", f7_act_ctx.port,
-		    id >> 16, id & 0xffff);
+		if (f7_act_ctx.u.vm && devvm_set(&f7_act_ctx.u.rec, 0) != 0)
+			warnx("panel 7: usb dev.vm %s: gone, or its bus",
+			    f7_act_ctx.u.port);
+		warnx("panel 7: usb %s%s %04x:%04x: removed", f7_act_ctx.u.vm ?
+		    "dev.vm " : "", f7_act_ctx.u.port, id >> 16, id & 0xffff);
 		if (f7_ngone < F7_USBS)
-			(void)strlcpy(f7_gone[f7_ngone++], f7_act_ctx.port,
-			    sizeof(f7_gone[0]));
+			f7_key_of(&f7_gone[f7_ngone++], &f7_act_ctx.u);
 		break;
 	default:
 		return;
@@ -6392,9 +6482,9 @@ f7_end_done(int rc, const char *err, void *arg)
 		warnx("panel 7: the monitor did not end the scan");
 }
 
-/* A DEVICE act asked of port, never waited on; one out, refused. */
+/* A DEVICE act asked of u (NULL: none), never waited on; one out, refused. */
 static void
-f7_act(uint32_t mode, const char *port, uint32_t id)
+f7_act(uint32_t mode, const struct f7_usb *u, uint32_t id)
 {
 	if (privsep_async_pending(f7_act_done)) {
 		warnx("panel 7: busy: the last act not answered yet");
@@ -6404,8 +6494,12 @@ f7_act(uint32_t mode, const char *port, uint32_t id)
 	}
 	f7_act_ctx.mode = mode;
 	f7_act_ctx.id = id;
-	(void)strlcpy(f7_act_ctx.port, port, sizeof(f7_act_ctx.port));
-	privsep_async_device(port, mode, id, f7_act_done, NULL);
+	memset(&f7_act_ctx.u, 0, sizeof(f7_act_ctx.u));
+	if (u != NULL)
+		f7_act_ctx.u = *u;
+	privsep_async_device(f7_act_ctx.u.vm ? "" : f7_act_ctx.u.port,
+	    f7_act_ctx.u.vm ? &f7_act_ctx.u.rec : NULL, mode, id, f7_act_done,
+	    NULL);
 }
 
 /* A scan ended by s or F7 closing: the monitor's window with it. */
@@ -6413,7 +6507,7 @@ static void
 f7_scan_end(void)
 {
 	if (session_now_ms() < f7_scan_until)
-		privsep_async_device("", HELPER_DEVICE_END, 0, f7_end_done,
+		privsep_async_device("", NULL, HELPER_DEVICE_END, 0, f7_end_done,
 		    NULL);
 	f7_scan_until = 0;
 }
@@ -6436,7 +6530,7 @@ f7_answer(enum panel_answer a, const char *utf8, size_t len,
 		warnx("panel 7: usb %s: %s", f7_pop.port, f7_pop.accept ?
 		    "accepting" : "removing");
 		f7_act(f7_pop.accept ? HELPER_DEVICE_ACCEPT :
-		    HELPER_DEVICE_REMOVE, f7_pop.port, f7_pop.id);
+		    HELPER_DEVICE_REMOVE, &f7_pop_u, f7_pop.id);
 	} else
 		warnx("panel 7: usb %s kept as it was", f7_pop.port);
 	panel_draw();
@@ -6449,7 +6543,10 @@ f7_ask(bool accept, uint32_t id)
 	struct f7_take	take[INPUT_RECS];
 	int		n = f7_takes(take);
 
-	if (f7_ask_fill(&f7_pop, "/sys", f7u[f7_sel].port, id, take, n,
+	f7_pop_u = f7u[f7_sel];
+	if (f7_pop_u.vm)
+		f7_ask_fill_vm(&f7_pop, &f7_pop_u.rec, id, accept);
+	else if (f7_ask_fill(&f7_pop, "/sys", f7u[f7_sel].port, id, take, n,
 	    accept) != 0) {
 		(void)snprintf(f7_err, sizeof(f7_err), "%s gone",
 		    f7u[f7_sel].port);
@@ -6515,7 +6612,7 @@ f7_key(xkb_keysym_t sym, bool real)
 	case XKB_KEY_r:
 		if (allow_hotplug || scan || !f7_drawn())
 			return;
-		f7_act(HELPER_DEVICE_SCAN, "", 0);
+		f7_act(HELPER_DEVICE_SCAN, NULL, 0);
 		break;
 	case XKB_KEY_s:
 		if (!scan || !f7_drawn())
@@ -6528,6 +6625,7 @@ f7_key(xkb_keysym_t sym, bool real)
 		if (f7_sel >= f7u_n ||
 		    f7_detail_open(&f7d, f7u[f7_sel].port) != 0)
 			return;
+		f7d_u = f7u[f7_sel];
 		warnx("panel 7: opening usb %s", f7d.port);
 		f7d_top = 0;
 		f7_detail_sample();
@@ -6552,7 +6650,7 @@ f7_key(xkb_keysym_t sym, bool real)
 			break;
 		}
 		f7_sel = panel_step(f7_sel, d, f7u_n - 1);
-		(void)strlcpy(f7_mark, f7u[f7_sel].port, sizeof(f7_mark));
+		f7_key_of(&f7_mark, &f7u[f7_sel]);
 		f7_sample();
 		break;
 	}

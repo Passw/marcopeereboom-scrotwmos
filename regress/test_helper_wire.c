@@ -3059,10 +3059,77 @@ test_device(void)
 	(void)nftw(root, fake_sys_rm, 16, FTW_DEPTH | FTW_PHYS);
 }
 
+/*
+ * dev.vm's devices' stamps (device_vm_keep): of the record the compositor
+ * holds, the same table as the dom0's, each field its own; a record not
+ * valid, a root hub, another mode refused.
+ */
+static void
+test_device_vm(void)
+{
+	static const char *const	 at[] = { "0627", "0001", "0111", "00",
+		"00", "00" };
+	struct bus_dev_usb		 u, w;
+	size_t				 i;
+
+	memset(&u, 0, sizeof(u));
+	(void)strlcpy(u.port, "1-1", sizeof(u.port));
+	for (i = 0; i < BUS_DEV_ATTRS; i++)
+		(void)strlcpy(u.attr[i], at[i], sizeof(u.attr[i]));
+	(void)strlcpy(u.str[BUS_DEV_NAME], "QEMU USB Keyboard",
+	    sizeof(u.str[BUS_DEV_NAME]));
+	ASSERT(device_vm_keep(&u, HELPER_DEVICE_CHECK) == 1,
+	    "dev.vm: nothing kept: no");
+	ASSERT(device_vm_keep(&u, HELPER_DEVICE_TAKE) == 0 &&
+	    device_vm_keep(&u, HELPER_DEVICE_CHECK) == 0,
+	    "dev.vm: a keyboard taken, and kept");
+	w = u;
+	w.authorized = 1;
+	ASSERT(device_vm_keep(&w, HELPER_DEVICE_CHECK) == 0,
+	    "dev.vm: authorized or not, its stamp is the same");
+	w = u;
+	(void)strlcpy(w.str[0], "S1", sizeof(w.str[0]));
+	ASSERT(device_vm_keep(&w, HELPER_DEVICE_CHECK) == 1,
+	    "dev.vm: another serial: no");
+	w = u;
+	(void)strlcpy(w.port, "1-2", sizeof(w.port));
+	ASSERT(device_vm_keep(&w, HELPER_DEVICE_CHECK) == 1,
+	    "dev.vm: on another port: no");
+	w = u;
+	(void)strlcpy(w.port, "usb1", sizeof(w.port));
+	ASSERT(device_vm_keep(&w, HELPER_DEVICE_TAKE) == 1,
+	    "dev.vm: a root hub refused");
+	w = u;
+	w.attr[0][0] = 'X';
+	ASSERT(device_vm_keep(&w, HELPER_DEVICE_TAKE) == 1,
+	    "dev.vm: a record not valid refused");
+	ASSERT(device_vm_keep(&u, HELPER_DEVICE_SCAN) == 1,
+	    "dev.vm: no mode but take, check and remove");
+	ASSERT(device_vm_accept(&u, 0x06270002, HELPER_DEVICE_ACCEPT) == 1 &&
+	    device_vm_accept(&u, 0, HELPER_DEVICE_ACCEPT) == 1,
+	    "dev.vm: an accept of another id, or of none, refused");
+	w = u;
+	w.authorized = 1;
+	ASSERT(device_vm_accept(&w, 0x06270001, HELPER_DEVICE_ACCEPT) == 1 &&
+	    device_vm_accept(&u, 0x06270001, HELPER_DEVICE_REMOVE) == 1,
+	    "dev.vm: an accept of one authorized, a remove of one not, refused");
+	ASSERT(device_vm_accept(&w, 0x06270001, HELPER_DEVICE_REMOVE) == 0 &&
+	    device_vm_keep(&u, HELPER_DEVICE_CHECK) == 1 &&
+	    device_vm_accept(&u, 0x06270001, HELPER_DEVICE_ACCEPT) == 0 &&
+	    device_vm_keep(&u, HELPER_DEVICE_CHECK) == 0,
+	    "dev.vm: a remove drops its stamp, an accept takes it again");
+	ASSERT(device_vm_keep(&u, HELPER_DEVICE_REMOVE) == 0 &&
+	    device_vm_keep(&u, HELPER_DEVICE_CHECK) == 1,
+	    "dev.vm: removed, no longer kept");
+	ASSERT(device_vm_keep(&u, HELPER_DEVICE_REMOVE) == 0,
+	    "dev.vm: a remove of none kept: done");
+	PASS("test_device_vm");
+}
+
 int
 main(void)
 {
-	tally_plan(97);
+	tally_plan(98);
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
@@ -3108,6 +3175,7 @@ main(void)
 	test_sleep();
 	test_device_wire();
 	test_screen_scene_wire();
+	test_device_vm();	/* before test_device fills the stamps */
 	test_device();
 	test_gpu_hold();
 
@@ -4337,7 +4405,7 @@ async_session_cases(void)
 	t0 = sense_now();
 	privsep_async_create(&cfg, &c, async_done,
 	    (void *)(uintptr_t)HELPER_OP_CREATE);
-	privsep_async_device("1-1", HELPER_DEVICE_CHECK, 0, async_done,
+	privsep_async_device("1-1", NULL, HELPER_DEVICE_CHECK, 0, async_done,
 	    (void *)(uintptr_t)HELPER_OP_DEVICE);
 	privsep_async_end(async_done, (void *)(uintptr_t)HELPER_OP_END);
 	took = sense_now() - t0;

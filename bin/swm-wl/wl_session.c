@@ -2852,11 +2852,75 @@ devvm_send(const struct bus_msg *m)
 	return (0);
 }
 
+const struct devvm_usbs *
+devvm_devices(void)
+{
+	return (&devvm.usbs);
+}
+
+int
+devvm_set(const struct bus_dev_usb *u, int on)
+{
+	const struct bus_dev_usb	*d;
+	struct bus_msg			 out;
+
+	if (devvm.fd == -1 || (d = devvm_same(&devvm.usbs, u)) == NULL)
+		return (-1);
+	devvm_auth(d, on, &out);
+	if (devvm_send(&out) != 0) {
+		devvm_close("its bus failed");
+		return (-1);
+	}
+	return (0);
+}
+
+/*
+ * While devices wait (allow_hotplug=0), the monitor asked of each that
+ * came, once and one at a time, whether its stamp is kept (DEVICE
+ * CHECK): a yes, while it is still that device, its AUTH on.  The monitor
+ * says yes only inside a scan's window, so a kept device waits for F7's
+ * scan, as the dom0's do.  One CHECK out at most: dev.vm cannot fill the
+ * helper's queue F7's acts share.
+ */
+static struct bus_dev_usb	devvm_asked;	/* the CHECK out's record */
+static void	devvm_check_done(int, const char *, void *);
+
+static void
+devvm_check(void)
+{
+	size_t	i;
+
+	if (devvm.fd == -1 || allow_hotplug ||
+	    privsep_async_pending(devvm_check_done))
+		return;
+	for (i = 0; i < devvm.usbs.n; i++)
+		if (!devvm.usbs.asked[i] && !devvm.usbs.d[i].authorized) {
+			devvm.usbs.asked[i] = true;
+			devvm_asked = devvm.usbs.d[i];
+			privsep_async_device("", &devvm_asked,
+			    HELPER_DEVICE_CHECK, 0, devvm_check_done, NULL);
+			return;
+		}
+}
+
+static void
+devvm_check_done(int rc, const char *err, void *arg)
+{
+	(void)err;
+	(void)arg;
+	if (rc == 0 && devvm_set(&devvm_asked, 1) == 0)
+		warnx("dev.vm: usb %s %s:%s stamped: authorized",
+		    devvm_asked.port, devvm_asked.attr[BUS_DEV_VENDOR],
+		    devvm_asked.attr[BUS_DEV_PRODUCT]);
+	devvm_check();
+}
+
 /*
  * One message from dev.vm: its HELLO_ACK first, at BUS_MINOR_DEV or
  * more, then its devices' (devvm_take).  Anything else ends its bus.
  * With allow_hotplug=1 a device that comes is let in, as the dom0's
- * are: its AUTH on, once, at its arrival.  What changed is said,
+ * are: its AUTH on, once, at its arrival; with 0 the monitor asked if
+ * it is kept (devvm_check).  What changed is said,
  * DEVVM_SAID lines a bus: a dev.vm that churns does not fill the log.
  */
 static int
@@ -2889,6 +2953,8 @@ devvm_msg(void *arg, struct bus_msg *msg)
 		if (devvm_send(&out) != 0)
 			return (-1);
 	}
+	if (rv == 2)
+		devvm_check();
 	return (0);
 }
 

@@ -314,12 +314,13 @@ main(void)
 {
 	struct f7_detail	d;
 	struct f7_ask		a;
+	struct bus_dev_usb	u;
 	const char		*tmp = getenv("TMPDIR");
 	char			raw[RAW], rm[sizeof(root) + 16];
 	bool			ok;
 	int			i;
 
-	tally_plan(11);
+	tally_plan(12);
 	(void)snprintf(root, sizeof(root), "%s/test_f7_detail.XXXXXX",
 	    tmp != NULL && tmp[0] != '\0' ? tmp : "/var/tmp");
 	if (mkdtemp(root) == NULL) {
@@ -459,6 +460,41 @@ main(void)
 		    strstr(a.p.body[i], " r scan") == NULL;
 	tally_check(ok, "popups: remove a disk, accept a keyboard, remove one "
 	    "not in use, one gone");
+
+	/* dev.vm's device, from its record: none of sysfs's lines. */
+	memset(&u, 0, sizeof(u));
+	(void)strlcpy(u.port, "1-1", sizeof(u.port));
+	for (i = 0; i < BUS_DEV_ATTRS; i++)
+		(void)strlcpy(u.attr[i], (const char *[]){ "0627", "0001",
+		    "0111", "00", "00", "00" }[i], sizeof(u.attr[i]));
+	(void)strlcpy(u.str[BUS_DEV_MAKER], "QEMU", sizeof(u.str[0]));
+	(void)strlcpy(u.str[BUS_DEV_NAME], "QEMU USB Keyboard",
+	    sizeof(u.str[0]));
+	(void)f7_detail_open(&d, "1-1");
+	f7_detail_fill_vm(&d, &u, false, F7_KEPT_NONE);
+	ok = has(&d, "port", "1-1  in dev.vm") && has(&d, "id", "0627:0001") &&
+	    has(&d, "firmware", "1.11") && has(&d, "maker", "QEMU") &&
+	    has(&d, "product", "QEMU USB Keyboard") && has(&d, "serial", "-") &&
+	    has(&d, "class", "by interface") && has(&d, "state", "blocked") &&
+	    has(&d, "remembered", "no") && lacks(&d, "speed") &&
+	    lacks(&d, "used by") && lacks(&d, "plugged in");
+	f7_detail_fill_vm(&d, NULL, false, F7_KEPT);
+	ok = ok && d.n == 1 && has(&d, "port", "1-1  gone");
+	f7_ask_fill_vm(&a, &u, 0x06270001, true);
+	ok = ok && strcmp(a.p.ask, "Accept USB device 1-1?") == 0 &&
+	    strcmp(a.p.body[0], "0627:0001  by interface  in dev.vm") == 0 &&
+	    strcmp(a.p.body[1], "says: QEMU QEMU USB Keyboard") == 0 &&
+	    a.p.body[2] == NULL && a.p.caution != NULL &&
+	    strcmp(a.p.caution, "a false keyboard can type commands") == 0;
+	u.authorized = 1;
+	(void)strlcpy(u.attr[BUS_DEV_CLASS], "08", sizeof(u.attr[0]));
+	f7_ask_fill_vm(&a, &u, 0x06270001, false);
+	ok = ok && strcmp(a.p.ask, "Remove USB device 1-1?") == 0 &&
+	    strcmp(a.p.body[0], "0627:0001  mass storage  in dev.vm") == 0 &&
+	    a.p.caution != NULL &&
+	    strcmp(a.p.caution, "unmount its disk first") == 0;
+	tally_check(ok, "dev.vm: a device's lines from its record, one gone, "
+	    "its accept a keyboard's, a disk's remove");
 
 	f7_input_port(root, "event5", raw, sizeof(raw));
 	ok = strcmp(raw, "1-2") == 0;

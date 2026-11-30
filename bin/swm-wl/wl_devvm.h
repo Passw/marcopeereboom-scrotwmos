@@ -26,6 +26,7 @@
 #ifndef SWM_WL_DEVVM_H
 #define SWM_WL_DEVVM_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -33,8 +34,13 @@
 
 #define DEVVM_USBS	32	/* devices held; one more refused, said */
 
+/*
+ * The devices, each its last DEV_USB, and whether the monitor was asked
+ * if it is kept (DEVICE CHECK), once, at its arrival.
+ */
 struct devvm_usbs {
 	struct bus_dev_usb	d[DEVVM_USBS];
+	bool			asked[DEVVM_USBS];
 	size_t			n;
 };
 
@@ -55,5 +61,14 @@ int	devvm_take(struct devvm_usbs *t, const struct bus_msg *m, char *line,
  * on (1) or off (0).
  */
 void	devvm_auth(const struct bus_dev_usb *u, int on, struct bus_msg *out);
+
+/*
+ * The device in t at u's port while it is still u: its attributes and
+ * strings, every field of its stamp, the same (authorized may differ).
+ * A record the monitor judged is acted on only if its device is still
+ * there.  NULL else.
+ */
+const struct bus_dev_usb	*devvm_same(const struct devvm_usbs *t,
+				    const struct bus_dev_usb *u);
 
 #endif /* SWM_WL_DEVVM_H */

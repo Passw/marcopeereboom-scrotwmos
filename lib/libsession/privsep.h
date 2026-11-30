@@ -385,8 +385,9 @@ void	privsep_async_sleep(char *why, privsep_done_fn, void *);
  */
 void	privsep_async_end(privsep_done_fn, void *);
 void	privsep_sleep_line(char *msg, size_t len, const char *err);
-void	privsep_async_device(const char *name, uint32_t mode, uint32_t id,
-	    privsep_done_fn, void *);
+/* DEVICE of name, or with vm not NULL of that dev.vm device (name ""). */
+void	privsep_async_device(const char *name, const struct bus_dev_usb *vm,
+	    uint32_t mode, uint32_t id, privsep_done_fn, void *);
 void	privsep_async_screen_scene(const char *const *names, size_t n,
 	    privsep_done_fn, void *);
 void	privsep_async_gpu_approve(const char *addr, uint16_t vendor,
@@ -570,6 +571,10 @@ void	device_gpu_gate(const char *sysroot);
 void	device_devvm_hold(const char *sysroot, int on);
 int	device_accept(const char *sysroot, const char *port, uint32_t id,
 	    uint32_t mode);
+/* A dev.vm device's stamp, of its record (privsep.c), as device_stamp_keep. */
+int	device_vm_keep(const struct bus_dev_usb *u, uint32_t mode);
+/* And its ACCEPT or REMOVE, of that id, as device_accept's. */
+int	device_vm_accept(const struct bus_dev_usb *u, uint32_t id, uint32_t mode);
 int	uevent_wake_pass(const char *sysroot, const char *buf, size_t len);
 
 /*

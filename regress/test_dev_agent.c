@@ -236,8 +236,24 @@ test_table(void)
 	ok = ok && devvm_take(&t, &g, line, sizeof(line)) == 1 && t.n == 0 &&
 	    strcmp(line, "usb 1-4 0627:0001 removed") == 0;
 	ok = ok && devvm_take(&t, &g, line, sizeof(line)) == 0 && line[0] == 0;
+	ok = ok && devvm_same(&t, &m.u.dev_usb) == NULL;
+	(void)devvm_take(&t, &m, line, sizeof(line));
+	ok = ok && devvm_same(&t, &m.u.dev_usb) == &t.d[0];
+	(void)strlcpy(m.u.dev_usb.attr[BUS_DEV_PRODUCT], "0002",
+	    sizeof(m.u.dev_usb.attr[0]));
+	ok = ok && devvm_same(&t, &m.u.dev_usb) == NULL;
+	(void)strlcpy(m.u.dev_usb.attr[BUS_DEV_PRODUCT], "0001",
+	    sizeof(m.u.dev_usb.attr[0]));
+	(void)strlcpy(m.u.dev_usb.str[0], "S2", sizeof(m.u.dev_usb.str[0]));
+	ok = ok && devvm_same(&t, &m.u.dev_usb) == NULL;
+	m.u.dev_usb.str[0][0] = m.u.dev_usb.str[0][1] = '\0';
+	m.u.dev_usb.authorized = !m.u.dev_usb.authorized;
+	ok = ok && devvm_same(&t, &m.u.dev_usb) == &t.d[0];
+	m.u.dev_usb.authorized = !m.u.dev_usb.authorized;
+	(void)devvm_take(&t, &g, line, sizeof(line));
 	tally_check(ok, "table: a device added, said again as its state, its "
-	    "AUTH made, removed; a removal of none no change");
+	    "AUTH made, removed; a removal of none no change; found only while "
+	    "every field of its stamp is the same");
 
 	for (i = 0; i < DEVVM_USBS + 1; i++) {
 		(void)snprintf(port, sizeof(port), "2-%d", i + 1);

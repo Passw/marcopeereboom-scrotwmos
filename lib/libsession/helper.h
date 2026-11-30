@@ -762,11 +762,15 @@ _Static_assert(sizeof(struct helper_gpu_top) == 64 + 40 * HELPER_GPU_ENGINES +
  * ACCEPT, a port and the id F7 drew there, vendor << 16 | product: that
  * unauthorized USB device, if it still is that id, stamped and authorized,
  * inside a window.  REMOVE, the same: that authorized one, its stamp dropped
- * and its authorization off.  KEPT, a port: whether its stamp is kept, at any
- * time, nothing taken (F7's detail).  id is 0 for every other mode.  TAKE and
- * SHUT are the monitor's alone, refused on the wire.  The reply is a plain
- * helper_resp, status 0 for done, 1 for no (a full set, a bad body, another
- * id, outside a window), no fd, no error.
+ * and its authorization off.  KEPT, a port: whether its stamp is kept, at
+ * any time, nothing taken (F7's detail).  id is 0 for every other mode.
+ * TAKE and SHUT are the monitor's alone, refused on the wire.  With vm (its
+ * port not "") the device is dev.vm's, its record as the compositor holds
+ * it, name "": CHECK, ACCEPT, REMOVE and KEPT on its stamp alone
+ * (device_vm_keep), under the same windows, ACCEPT of one not authorized,
+ * REMOVE of one authorized, each of that id; the compositor sends its AUTH
+ * on a yes.  The reply is a plain helper_resp, status 0 for done, 1 for no
+ * (a full set, a bad body, another id, outside a window), no fd, no error.
  */
 #define HELPER_DEVICE_TAKE	1
 #define HELPER_DEVICE_CHECK	2
@@ -1093,12 +1097,14 @@ struct helper_wifi {
 };
 
 struct helper_device {
-	uint32_t	mode;		/* HELPER_DEVICE_* */
-	uint32_t	id;		/* ACCEPT's vendor << 16 | product */
-	char		name[HELPER_DEVICE_NAME];	/* NUL-terminated */
+	uint32_t		mode;	/* HELPER_DEVICE_* */
+	uint32_t		id;	/* ACCEPT's vendor << 16 | product */
+	char			name[HELPER_DEVICE_NAME];	/* NUL-terminated */
+	struct bus_dev_usb	vm;	/* dev.vm's device; port "": none */
 };
 _Static_assert(sizeof(struct helper_device) ==
-    8 + HELPER_DEVICE_NAME, "helper_device is packed");
+    8 + HELPER_DEVICE_NAME + sizeof(struct bus_dev_usb),
+    "helper_device is packed");
 
 /*
  * SENSOR_STATUS (the dom0's F8 panel): the body, helper_sensor_req: f8 1

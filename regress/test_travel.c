@@ -91,8 +91,8 @@
  *             (--usb-hcd) and the place in: the empty one held, gated and
  *             given whole to dev.vm, its agent's root hub authorizing
  *             none; a USB keyboard plugged into it said on its bus,
- *             not authorized; the place's stays the dom0's; the line
- *             dropped after
+ *             not authorized until F7's scan and accept; the place's
+ *             stays the dom0's; the line dropped after
  *   hotdisk   boot 32, a blank USB disk plugged past the boot's window:
  *             F6 (MOD+F6), the disk, a (no how: it cannot be more space),
  *             the password: "made a hot-plug disk"; g, 1: "given to vm1,
@@ -210,6 +210,9 @@
 #define DEVVM_LINE	"dev_vm\t\t\t= 1\n"
 /* qemu's usb-kbd in dev.vm, as the compositor says it (wl_devvm.c). */
 #define DEVVM_KBD	"0627:0001 class 00, not authorized"
+/* F7's accept of it in the monitor, then dev.vm's agent authorizing it. */
+#define DEVVM_ACCEPT	"monitor: device dev.vm 1-1: accept: yes"
+#define DEVVM_AUTH	"dev: 1-1 0627:0001 authorized"
 #define HOT_BOOT	32		/* hotdisk: a blank disk made ours, given */
 #define FAT_BOOT	33		/* foreign: a FAT given as it is */
 #define SMB_BOOT	20		/* the smb leg's first */
@@ -1612,6 +1615,27 @@ f7_why(char *why, size_t len)
 		(void)snprintf(why, len, "copy of %s does not hold boot "
 		    "12's press", hours[14]);
 	free(c);
+}
+
+/*
+ * devvm's order: dev.vm authorized the keyboard only after F7's accept
+ * (allow_hotplug off: nothing binds before it).  Why not, or "".
+ */
+static void
+devvm_why(char *why, size_t len)
+{
+	char	*t, *a, *v;
+
+	if ((t = slurp(boots[DEVVM_BOOT].log)) == NULL) {
+		(void)snprintf(why, len, "no log of boot %d", DEVVM_BOOT);
+		return;
+	}
+	a = strstr(t, DEVVM_ACCEPT);
+	v = strstr(t, DEVVM_AUTH);
+	if (a == NULL || v == NULL || v < a)
+		(void)snprintf(why, len, "dev.vm authorized the keyboard "
+		    "before F7's accept");
+	free(t);
 }
 
 /* Why boot b failed, or "": a boot never run failed too. */
@@ -3121,8 +3145,10 @@ main(int argc, char *argv[])
 	 * NVMe disk's and the place's controllers stay the dom0's.  On its
 	 * bus, a USB keyboard plugged into it (--usb-plug) comes to the
 	 * compositor as a device not authorized: allow_hotplug is off, and
-	 * nothing binds before F7.  At the power off, dev.vm stopped and its
-	 * controller back to the hold.  The line out again after.
+	 * nothing binds before F7.  F7's scan and accept (r, a, y) stamp it
+	 * in the monitor, and dev.vm authorizes it.  At the power off,
+	 * dev.vm stopped and its controller back to the hold.  The line out
+	 * again after.
 	 */
 	if (conf_edit(NULL, DEVVM_LINE, "devvm-on") != 0)
 		say(&boots[DEVVM_BOOT], "dev_vm not added to the config (see "
@@ -3131,27 +3157,35 @@ main(int argc, char *argv[])
 		boot(DEVVM_BOOT, WORLD, pass1, "session ab: launched", 0,
 		    (const char *[]){ "--usb-hcd", "--until", "dev.vm: started",
 		    "--until", "dev: on the bus", "--usb-plug", "--until",
-		    DEVVM_KBD, "--powerdown", NULL },
+		    DEVVM_KBD, "--key", "meta_l f7", "--wait", "3", "--key",
+		    "r", "--wait", "3", "--key", "a", "--wait", "2", "--key",
+		    "y", "--until", DEVVM_AUTH, "--key", "esc", "--powerdown",
+		    NULL },
 		    (const char *[]){
 		    "dev.vm: 0000:00:1d.0 held, its IOMMU group whole",
 		    "dev.vm: 0000:00:1d.0 given whole", "dev.vm: started",
 		    "dev: 2 root hub(s), 0 device(s), authorization off",
-		    "dev: on the bus", DEVVM_KBD,
+		    "dev: on the bus", DEVVM_KBD, "panel 7: scanning",
+		    DEVVM_ACCEPT, DEVVM_AUTH,
+		    "0627:0001 class 00, authorized",
 		    "a USB device on it at boot: the dom0's",
 		    "dev.vm: stopped", "dev.vm: 0000:00:1d.0 back: the hold next",
 		    NULL }, (const char *[]){ "dev.vm: the launch failed",
 		    "dev.vm: no controller given", "launch failed",
 		    "sent what is not dev.vm's", "could not be handed its bus",
-		    "0627:0001 authorized", NULL });
+		    "monitor refused", "not the device to authorize", NULL });
 		if (conf_edit(DEVVM_LINE, NULL, "devvm-off") != 0)
 			say(&boots[DEVVM_BOOT], "dev_vm not dropped from the "
 			    "config (see %s/devvm-off.out)", outdir);
 	}
 	(void)snprintf(why, sizeof(why), "%s", boot_why(DEVVM_BOOT));
+	if (why[0] == '\0')
+		devvm_why(why, sizeof(why));
 	tally_check(why[0] == '\0', "devvm: an empty xHCI held at the boot "
 	    "window's close, given whole to dev.vm, its root hub authorizing "
 	    "none; a keyboard plugged into it said on its bus, not "
-	    "authorized%s%s", why[0] != '\0' ? ": " : "", why);
+	    "authorized until F7 accepted it%s%s", why[0] != '\0' ? ": " : "",
+	    why);
 
 	if (only_local)
 		goto done;
