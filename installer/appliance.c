@@ -436,7 +436,10 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 	 * And its MOD+Shift+F7: chmod and chgrp in /share -- its own file
 	 * 640, to its own group (said), to group 0, back to the share's;
 	 * every other's chmod and chgrp tried -- into /share/<uid>.cgl, and
-	 * every session's into its home.
+	 * every session's into its home.  And its MOD+Shift+F2: the hot-plug
+	 * disk as the session has it -- its mount, a line added to its
+	 * hot.log, that file, the owner and mode of its top -- added to
+	 * /share/hot.dlog, and that into its home as hot.probe.
 	 */
 	fprintf(f,
 	    "boot_log\t\t= 1\n"
@@ -485,7 +488,13 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 		    "for o in *.cg;do [ $o = $f ]||{ chmod 666 $o;"
 		    "chgrp $s $o;};done;stat -c\"%%n %%a %%g\" *.cg;}"
 		    ">$s.cgl 2>&1;cat *.cgl>~/cg.probe'\n"
-		    "bind[chprobe]\t\t= MOD+Shift+F7\n", APPLIANCE_SHARE_GID);
+		    "bind[chprobe]\t\t= MOD+Shift+F7\n"
+		    "program[hotprobe]\t= sh -c 'cd /share;umask 7;{ echo == "
+		    "`id -u`;grep \" /run/disk \" /proc/mounts&&"
+		    "echo hot>>/run/disk/hot.log;cat /run/disk/hot.log;"
+		    "stat -c\"%%u %%a\" /run/disk;}>>hot.dlog 2>&1;"
+		    "cp hot.dlog ~/hot.probe'\n"
+		    "bind[hotprobe]\t\t= MOD+Shift+F2\n", APPLIANCE_SHARE_GID);
 #endif
 	if (strcmp(ans->allow_hotplug, "yes") == 0)
 		fprintf(f, "allow_hotplug\t\t= 1\n");

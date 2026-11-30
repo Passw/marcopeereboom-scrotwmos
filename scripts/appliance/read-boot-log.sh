@@ -240,12 +240,13 @@ if [ -n "${READ_HOME:-}" ]; then
 	# session wrote (an application's profile lives in ~/.config/...).
 	(cd "$W/home" && find . -maxdepth 4 -printf '%U %G %m %p\n' |
 	    sort) > "$OUTDIR/home.ls"
-	# The stick's probes (MOD+Shift+F9, F10, F11, F8, F7), when they ran:
-	# mounts, the network, the internet, the share, its chmod and chgrp.
+	# The stick's probes (MOD+Shift+F9, F10, F11, F8, F7, F2), when they
+	# ran: mounts, the network, the internet, the share, its chmod and
+	# chgrp, a hot-plug disk.
 	# Their mtimes kept: the caller tells this boot's from an earlier
 	# one's.
 	for _p in mnt.probe net.probe web.probe share.probe cg.probe \
-	    travel.log; do
+	    hot.probe travel.log; do
 		[ -f "$W/home/$_p" ] && [ ! -L "$W/home/$_p" ] || continue
 		cp -p "$W/home/$_p" "$OUTDIR/$_p"
 	done
@@ -254,10 +255,11 @@ if [ -n "${READ_HOME:-}" ]; then
 	chmod 0644 "$OUTDIR/points.list" "$OUTDIR/point.ls" 2>/dev/null || true
 	chown "${SUDO_USER:-root}" "$OUTDIR/home.ls" "$OUTDIR/mnt.probe" \
 	    "$OUTDIR/net.probe" "$OUTDIR/web.probe" "$OUTDIR/share.probe" \
-	    "$OUTDIR/cg.probe" "$OUTDIR/travel.log" 2>/dev/null || true
+	    "$OUTDIR/cg.probe" "$OUTDIR/hot.probe" "$OUTDIR/travel.log" \
+	    2>/dev/null || true
 	chmod 0644 "$OUTDIR/home.ls" "$OUTDIR/mnt.probe" "$OUTDIR/net.probe" \
 	    "$OUTDIR/web.probe" "$OUTDIR/share.probe" "$OUTDIR/cg.probe" \
-	    "$OUTDIR/travel.log" 2>/dev/null || true
+	    "$OUTDIR/hot.probe" "$OUTDIR/travel.log" 2>/dev/null || true
 	echo "read-boot-log: the home ($HOME_IMG) listed in $OUTDIR/home.ls"
 fi
 if [ -n "${READ_KERNELS:-}" ]; then

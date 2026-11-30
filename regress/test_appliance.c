@@ -10083,7 +10083,10 @@ lay_down(struct built *b)
 		    "bind[shareprobe]\t= MOD+Shift+F8\n") != NULL) &&
 		    (strstr(b->app.conf[i], "share_dir\t\t= ") != NULL) ==
 		    (strstr(b->app.conf[i],
-		    "bind[chprobe]\t\t= MOD+Shift+F7\n") != NULL);
+		    "bind[chprobe]\t\t= MOD+Shift+F7\n") != NULL) &&
+		    (strstr(b->app.conf[i], "share_dir\t\t= ") != NULL) ==
+		    (strstr(b->app.conf[i],
+		    "bind[hotprobe]\t\t= MOD+Shift+F2\n") != NULL);
 	if (ok)
 		PASS();
 	else

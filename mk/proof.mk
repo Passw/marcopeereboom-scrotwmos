@@ -34,7 +34,7 @@
 #   question means the plan was not taken: refused at once.  A dom0's
 #   second box (newbox) is the same plan installed again, under keys of
 #   its own: time travel's dead-box restore takes it.
-# Phase 2, dom0: four legs, each on its own copy of the installed disk
+# Phase 2, dom0: five legs, each on its own copy of the installed disk
 #   (a reflink where the file system has them), at once under -j, each
 #   machine in a slot:
 #   disk        the full verifier on the installed disk
@@ -46,6 +46,9 @@
 #               a USB backup place over boots an hour apart
 #   travel-net  its network legs, NFS and SMB through the net VM, and the
 #               dead box's home back on the second install
+#   hotdisk     F6's hot-plug disks (test_travel.c's hotdisk and foreign):
+#               a blank USB disk made ours, given to vm1, ejected, given
+#               again and pulled; a FAT the host made given as it is
 #   PHASE2=0: none.
 # Phase 2, byol (BASE=byol): the disk booted through its amber stub on a
 #   NIC, the login typed at the stub's prompts, then its root opened with
@@ -278,7 +281,7 @@ define proof_run
 endef
 # A leg, L: its own copy of the installed disk, $(PW)/<leg>.leg.img, the
 # leg's command $(1) run, its output <leg>.log; the copy gone either way.
-PROOF_LEGS = disk stick travel travel-net
+PROOF_LEGS = disk stick travel travel-net hotdisk
 PROOF_LEG_IMG = $(PW)/$(L).leg.img
 define proof_leg
 	@cp --reflink=auto --sparse=always $(PROOF_DISK) $(PROOF_LEG_IMG)
@@ -291,7 +294,7 @@ endef
 VERIFY_MEDIA = $(MEDIA_OUT)
 proof_verify = DISK_BUS=$(1) MEDIA=$(VERIFY_MEDIA) $(2) \
     sh scripts/appliance/verify-appliance-usb.sh $(4) $(3)
-# test_travel's half, local or nfs, on the leg's copy, as root.
+# test_travel's part, local, nfs or hotdisk, on the leg's copy, as root.
 # FAIL_ON_SKIP: a leg that cannot run fails the proof, never passes it.
 proof_travel = FAIL_ON_SKIP=1 OVMF=$(OVMF) \
     OVMF_VARS=$(OVMF_VARS) TRAVEL_ONLY=$(1) TRAVEL_NEWBOX=$(2) sudo -n \
@@ -487,6 +490,9 @@ $(PROOF_OUT)/travel-net.ok: $(PROOF_LEG_IN) $(PW)/newbox.img \
 	@cp --reflink=auto --sparse=always $(PW)/newbox.img \
 	    $(PW)/travel-net.newbox.img
 	$(call proof_leg,$(call proof_travel,nfs,$(PW)/travel-net.newbox.img))
+$(PROOF_OUT)/hotdisk.ok: $(PROOF_LEG_IN) $(BUILDDIR)/regress/test_travel
+	@mkdir -p $(PROOF_OUT)/hotdisk
+	$(call proof_leg,$(call proof_travel,hotdisk,))
 
 # --- phase 2, byol -------------------------------------------------------
 

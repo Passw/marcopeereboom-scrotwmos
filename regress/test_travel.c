@@ -86,6 +86,18 @@
  *   esp       a copy of the disk, its ESP's head zeroed, made again
  *             from its twin by swmtool esp restore (no password), and
  *             booted (30)
+ *   hotdisk   boot 31, a blank USB disk plugged past the boot's window:
+ *             F6 (MOD+F6), the disk, a (no how: it cannot be more space),
+ *             the password: "made a hot-plug disk"; g, 1: "given to vm1,
+ *             mounted there", vm1's MOD+Shift+F2 sees it XFS at
+ *             /run/disk, its top the session's user's, and adds a line;
+ *             F6's e: "safe to remove"; g again and the probe again: the
+ *             line still there; the disk pulled while vm1 has it: "pulled
+ *             while vm1 had it" and alert #01030001.  ab's MOD+Shift+F2
+ *             copies the probe through /share into its home, read back
+ *   foreign   boot 32, a USB disk with a FAT the host made, a file on it:
+ *             g, 1: "given to vm1 as it is, mounted there", vm1 reads the
+ *             file and adds a line, the top its user's; e: "safe to remove"
  *   nfs       the rig's network (regress/netplace.c): the
  *             NFS server on its bridge, the box's uplink on tap1 leased
  *             by dhcp_serve (no time server: the clock stays the test's),
@@ -145,8 +157,9 @@
  *        TRAVEL_NEWBOX  the second install's disk, written by the leg
  *        TRAVEL_ONLY=nfs  the nfs, nonet, smb, newbox, sameback and dr
  *                         legs alone
- *        TRAVEL_ONLY=local  every leg but those, the two halves
- *                         apart run at once on copies of one disk
+ *        TRAVEL_ONLY=hotdisk  the hotdisk and foreign legs alone
+ *        TRAVEL_ONLY=local  every leg but those, the three parts apart
+ *                         run at once on copies of one disk
  */
 
 #ifndef _GNU_SOURCE
@@ -177,17 +190,22 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PLAN		19
-#define BOOTS		31
+#define PLAN		21
+#define NFS_PLAN	6		/* TRAVEL_ONLY=nfs: its checks */
+#define HOT_PLAN	2		/* TRAVEL_ONLY=hotdisk: its checks */
+#define BOOTS		33
 #define QZ_BOOT		27		/* the quiesce's: an hour passes in it */
 #define ROOT_BOOT	28		/* the root's copy to the place */
 #define DR_BOOT		29		/* dr: the dead box's world, restored */
 #define ESP_BOOT	30		/* esp: a dead ESP made again */
+#define HOT_BOOT	31		/* hotdisk: a blank disk made ours, given */
+#define FAT_BOOT	32		/* foreign: a FAT given as it is */
 #define SMB_BOOT	20		/* the smb leg's first */
 #define SMB_END		24		/* past its last */
 #define BOOT_S		900	/* a boot's deadline: qemu_console's own is 300 */
 #define CMD_S		600	/* a host tool's: a restore reads the copy */
 #define PLACE_SIZE	(4LL * 1024 * 1024 * 1024)
+#define HOT_SIZE	(1LL * 1024 * 1024 * 1024)
 #define WORLD		"marco"
 #define SESSION		"ab"	/* marco's own session: its place's directory */
 #define DECOY		"decoy"
@@ -214,6 +232,7 @@ static time_t		 t0;
 static int		 nokvm;
 static int		 only_nfs;	/* TRAVEL_ONLY=nfs */
 static int		 only_local;	/* TRAVEL_ONLY=local */
+static int		 only_hot;	/* TRAVEL_ONLY=hotdisk */
 
 /* What a boot leaves: its log's path and whether it ran clean. */
 struct boot {
@@ -341,10 +360,11 @@ cmd_typed(const char *const *argv, const char *const *env, const char *out,
 {
 	struct e2e_tty	 t;
 	char		 path[512], *envp[16], exe[PATH_MAX];
-	const char	*av[96];
+	const char	*av[160];
 	int		 fd = -1, st, n = 0;
 
-	for (st = 0; argv[st] != NULL && st < 95; st++)
+	for (st = 0; argv[st] != NULL &&
+	    st < (int)(sizeof(av) / sizeof(av[0])) - 1; st++)
 		av[st] = argv[st];
 	av[st] = NULL;
 	if (on_path(argv[0], exe, sizeof(exe)) != 0)
@@ -544,6 +564,21 @@ fail:
 	return (-1);
 }
 
+/* A sparse file of size bytes at path, nothing in it, as a new disk: 0, -1. */
+static int
+blank_disk(const char *path, off_t size)
+{
+	int	fd, rc;
+
+	if ((fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC,
+	    0644)) < 0)
+		return (-1);
+	rc = ftruncate(fd, size);
+	if (close(fd) != 0)
+		rc = -1;
+	return (rc == 0 ? 0 : -1);
+}
+
 /*
  * The place: an XFS image with a directory backups, made the world's
  * by swmtool place init on the disk's store (its ESP the disk's, its
@@ -568,8 +603,7 @@ place_init(void)
 	if ((fd = open(pr, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0 ||
 	    write(fd, proto, sizeof(proto) - 1) != sizeof(proto) - 1 ||
 	    close(fd) != 0 ||
-	    (fd = open(place, O_RDWR | O_CREAT | O_TRUNC, 0644)) < 0 ||
-	    ftruncate(fd, PLACE_SIZE) != 0 || close(fd) != 0 ||
+	    blank_disk(place, PLACE_SIZE) != 0 ||
 	    cmd((const char *[]){ "mkfs.xfs", "-q", "-f", "-m", "reflink=1",
 	    "-p", pr, place, NULL }, NULL, out, CMD_S) != 0) {
 		printf("    the place's file system (see %s)\n", out);
@@ -845,11 +879,9 @@ static int
 place_blank(const char *path)
 {
 	char	out[PATH_MAX + 32];
-	int	fd;
 
 	(void)snprintf(out, sizeof(out), "%s/place-blank.out", outdir);
-	if ((fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644)) < 0 ||
-	    ftruncate(fd, PLACE_SIZE) != 0 || close(fd) != 0 ||
+	if (blank_disk(path, PLACE_SIZE) != 0 ||
 	    cmd((const char *[]){ "mkfs.xfs", "-q", "-f", "-m", "reflink=1",
 	    path, NULL }, NULL, out, CMD_S) != 0) {
 		printf("    the blank place's file system (see %s)\n", out);
@@ -1193,6 +1225,8 @@ hour_of(int k)
 		return (t0 + 31 * 3600);
 	if (k == ESP_BOOT)
 		return (t0 + 32 * 3600);
+	if (k >= HOT_BOOT)
+		return (t0 + (time_t)(33 + k - HOT_BOOT) * 3600);
 	/* An hour past sameback's (25), the last on the NFS place. */
 	if (k == DR_BOOT)
 		return (hour_of(SMB_BOOT + 5) + 3600);
@@ -1236,7 +1270,7 @@ boot(int k, const char *user, const char *pass, const char *done,
     const char *const *never)
 {
 	struct boot	*b = &boots[k];
-	const char	*av[96];
+	const char	*av[160];
 	char		 vars[PATH_MAX + 32], rtc[32], penv[160], *t;
 	time_t		 h = hour_of(k) + 300;
 	struct tm	 tm;
@@ -1331,7 +1365,8 @@ boot(int k, const char *user, const char *pass, const char *done,
 	av[n++] = "no screen VM this boot";
 	av[n++] = "--key";
 	av[n++] = "esc";
-	for (; *extra != NULL && n < 94; extra++)
+	for (; *extra != NULL &&
+	    n < (int)(sizeof(av) / sizeof(av[0])) - 2; extra++)
 		av[n++] = *extra;
 	av[n] = NULL;
 	(void)snprintf(penv, sizeof(penv), "SWM_TEST_PASS=%s", pass);
@@ -2227,6 +2262,273 @@ esp_why(char *why, size_t len)
 	(void)unlink(copy);
 }
 
+/*
+ * A run of MOD+Shift+F2 in a session as the probe wrote it: its uid
+ * ("== <uid>"), /run/disk's file system (its line in /proc/mounts; none:
+ * not mounted, as in ab, whose run copies the probe home), the lines of
+ * its hot.log ("hot" the probe's, "fat" the host's), and its top's owner.
+ */
+struct hot_run {
+	char	uid[16];
+	char	fs[16];
+	char	owner[16];
+	int	hot;
+	int	fat;
+};
+
+/* r into *out when it is run n (*k so far) that saw /run/disk: 1, 0. */
+static int
+hot_took(const struct hot_run *r, int n, int *k, struct hot_run *out)
+{
+	int	seen;
+
+	if (r->uid[0] == '\0' || r->fs[0] == '\0')
+		return (0);
+	seen = (*k)++;
+	if (n >= 0 && seen != n)
+		return (0);
+	*out = *r;
+	return (1);
+}
+
+/* Run n of t that saw /run/disk mounted, the last when n is -1: 0, -1. */
+static int
+hot_run(const char *t, int n, struct hot_run *out)
+{
+	struct hot_run	 r;
+	const char	*l, *e;
+	char		 line[256], a[16], m[16], p[16];
+	int		 k = 0, found = -1;
+
+	memset(&r, 0, sizeof(r));
+	for (l = t; *l != '\0'; l = *e != '\0' ? e + 1 : e) {
+		e = strchrnul(l, '\n');
+		(void)snprintf(line, sizeof(line), "%.*s", (int)(e - l), l);
+		if (strncmp(line, "== ", 3) == 0) {
+			if (hot_took(&r, n, &k, out))
+				found = 0;
+			memset(&r, 0, sizeof(r));
+			(void)sscanf(line, "== %15s", r.uid);
+		} else if (sscanf(line, "%*s %15s %15s", p, m) == 2 &&
+		    strcmp(p, "/run/disk") == 0)
+			(void)snprintf(r.fs, sizeof(r.fs), "%s", m);
+		else if (strcmp(line, "hot") == 0)
+			r.hot++;
+		else if (strcmp(line, "fat") == 0)
+			r.fat++;
+		else if (sscanf(line, "%15[0-9] %15[0-7]", a, m) == 2)
+			(void)snprintf(r.owner, sizeof(r.owner), "%s", a);
+	}
+	if (hot_took(&r, n, &k, out))
+		found = 0;
+	return (found);
+}
+
+/*
+ * ab's hot.probe after boot b, off its home as read-boot-log.sh reads
+ * it, its log replayed: the boot's last writes may be only there.  The
+ * script's output in bootlog-<b>.  NULL when the disk does not open.
+ */
+static char *
+hot_probe(int b)
+{
+	char	dir[PATH_MAX + 32], out[PATH_MAX + 32], f[PATH_MAX + 48];
+	char	sh[PATH_MAX + 64], penv[160], uenv[64], *t;
+	int	rc;
+
+	(void)snprintf(dir, sizeof(dir), "%s/bootlog-%d", outdir, b);
+	(void)snprintf(out, sizeof(out), "%s/bootlog-%d.out", outdir, b);
+	(void)snprintf(sh, sizeof(sh), "%s/scripts/appliance/read-boot-log.sh",
+	    tree);
+	(void)snprintf(penv, sizeof(penv), "SWM_WPASS=%s", pass1);
+	/* Its copies the caller's, as the script gives them. */
+	(void)snprintf(uenv, sizeof(uenv), "SUDO_USER=%s",
+	    getenv("SUDO_USER") != NULL ? getenv("SUDO_USER") : "root");
+	rc = cmd((const char *[]){ "sh", sh, img, WORLD, dir, NULL },
+	    (const char *[]){ penv, "READ_HOME=1", uenv, NULL }, out, CMD_S);
+	explicit_bzero(penv, sizeof(penv));
+	if (rc != 0)
+		return (NULL);
+	(void)snprintf(f, sizeof(f), "%s/hot.probe", dir);
+	return ((t = slurp(f)) != NULL ? t : strdup("none\n"));
+}
+
+/*
+ * Why run n of the probe t did not see /run/disk as fs, its top its
+ * user's, its hot.log hot of the probe's lines and fat of the host's.
+ */
+static void
+hot_run_why(const char *t, int n, const char *fs, int hot, int fat,
+    char *why, size_t len)
+{
+	struct hot_run	r;
+
+	if (hot_run(t, n, &r) != 0)
+		(void)snprintf(why, len, "vm1's probe %d never saw /run/disk "
+		    "mounted: %.120s", n, t);
+	else if (strcmp(r.fs, fs) != 0)
+		(void)snprintf(why, len, "/run/disk is %s, not %s", r.fs, fs);
+	else if (strcmp(r.owner, r.uid) != 0 || strcmp(r.uid, "0") == 0)
+		(void)snprintf(why, len, "its top is uid %s's, not the "
+		    "session's (%s)", r.owner[0] != '\0' ? r.owner : "?",
+		    r.uid);
+	else if (r.hot != hot || r.fat != fat)
+		(void)snprintf(why, len, "its hot.log holds %d of the probe's "
+		    "lines and %d of the host's, not %d and %d", r.hot, r.fat,
+		    hot, fat);
+}
+
+/* The probe's runs, after the boot b: why its run n is not as it should be. */
+static void
+hot_why(int b, int n, const char *fs, int hot, int fat, char *why,
+    size_t len)
+{
+	char	*t;
+
+	(void)snprintf(why, len, "%s", boot_why(b));
+	if (why[0] != '\0')
+		return;
+	if ((t = hot_probe(b)) == NULL) {
+		(void)snprintf(why, len, "the disk does not open (see "
+		    "bootlog-%d.out)", b);
+		return;
+	}
+	hot_run_why(t, n, fs, hot, fat, why, len);
+	if (why[0] == '\0' && n == 1)
+		hot_run_why(t, 0, fs, hot - 1, fat, why, len);
+	free(t);
+}
+
+/* A FAT the host made on path, its hot.log "fat": NULL, or why not. */
+static const char *
+fat_made(const char *path)
+{
+	char	out[PATH_MAX + 32], pt[PATH_MAX + 32], f[PATH_MAX + 48];
+	char	dev[64];
+	int	fd, ok;
+
+	(void)snprintf(out, sizeof(out), "%s/fat.out", outdir);
+	(void)snprintf(pt, sizeof(pt), "%s/pt", w);
+	(void)snprintf(f, sizeof(f), "%s/hot.log", pt);
+	if (blank_disk(path, HOT_SIZE) != 0 ||
+	    cmd((const char *[]){ "mkfs.vfat", "-n", "HOTFAT", path, NULL },
+	    NULL, out, CMD_S) != 0 || attach(path, 0, dev, sizeof(dev)) != 0)
+		return ("no FAT made (see fat.out)");
+	if (mount(dev, pt, "vfat", MS_NODEV | MS_NOSUID | MS_NOEXEC,
+	    NULL) != 0) {
+		detach(dev);
+		return ("the FAT not mounted");
+	}
+	ok = (fd = open(f, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
+	    0644)) >= 0 && write(fd, "fat\n", 4) == 4;
+	if (fd >= 0 && close(fd) != 0)
+		ok = 0;
+	if (umount(pt) != 0)
+		ok = 0;
+	detach(dev);
+	return (ok ? NULL : "no file on the FAT");
+}
+
+/*
+ * The hot-plug legs, each disk the
+ * boot's USB one, out until plugged past the boot's window; F6's keys
+ * select it, the list's last.  vm1's probe, and ab's, which copies it
+ * home through /share.
+ */
+static void
+hot_legs(void)
+{
+	const char	*was = bplace, *e;
+	char		 hot[PATH_MAX + 32], fat[PATH_MAX + 32];
+	char		 shot[4][PATH_MAX + 32], why[512];
+	size_t		 i;
+
+	(void)snprintf(hot, sizeof(hot), "%s/hot.img", w);
+	(void)snprintf(fat, sizeof(fat), "%s/fat.img", w);
+	for (i = 0; i < sizeof(shot) / sizeof(shot[0]); i++)
+		(void)snprintf(shot[i], sizeof(shot[i]), "%s/hot-%zu.ppm",
+		    outdir, i);
+	bplace = hot;
+	if (blank_disk(hot, HOT_SIZE) != 0)
+		(void)snprintf(why, sizeof(why), "no blank disk");
+	else {
+		boot(HOT_BOOT, WORLD, pass1, "session ab: launched", 1,
+		    (const char *[]){ "--until", "session vm3: launched",
+		    "--wait", "10", "--plug", "--wait", "10", "--key",
+		    "meta_l f6", "--wait", "3", "--key", "down", "--wait", "2",
+		    "--keyshot", shot[0], "--key", "a", "--wait", "2",
+		    "--keyshot", shot[1], "--type-env", "SWM_TEST_PASS",
+		    "--within", "60", "--until", "made a hot-plug disk",
+		    "--wait", "3", "--key", "g", "--wait", "2", "--key", "1",
+		    "--within", "120", "--until", "given to vm1, mounted there",
+		    "--key", "esc", "--key", "meta_l 2", "--wait", "3",
+		    "--key", "meta_l shift f2", "--wait", "8", "--key",
+		    "meta_l f6", "--wait", "3", "--key", "down", "--wait", "2",
+		    "--keyshot", shot[2], "--key", "e", "--within", "60",
+		    "--until", "safe to remove",
+		    "--key", "g", "--wait", "2", "--key", "1", "--wait", "10",
+		    "--key", "esc", "--key", "meta_l 2", "--wait", "3",
+		    "--key", "meta_l shift f2", "--wait", "8", "--key",
+		    "meta_l 1", "--wait", "3", "--key", "meta_l shift f2",
+		    "--wait", "8", "--unplug", "--within", "60", "--until",
+		    "pulled while vm1 had it", "--within", "60", "--until",
+		    "alert #01030001", "--powerdown", NULL }, (const char *[]){
+		    "panel 6: asking to add sda",
+		    "monitor: disk sda: made a hot-plug disk",
+		    "panel 6: disk sda: giving to vm1",
+		    "monitor: disk sda: given to vm1, mounted there",
+		    "monitor: disk sda: safe to remove",
+		    "monitor: disk sda: pulled while vm1 had it",
+		    "alert #01030001.FFFFFFFF vm1: hot-plug disk pulled", NULL },
+		    (const char *[]){ "launch failed", "sda not prepared",
+		    "sda not given", "sda not ejected", "vm1 as it is",
+		    "not mounted there", "no word from it",
+		    "vm1, no answer", NULL });
+		hot_why(HOT_BOOT, 1, "xfs", 2, 0, why, sizeof(why));
+	}
+	tally_check(why[0] == '\0', "hotdisk: a blank USB disk plugged in "
+	    "made a hot-plug disk by F6 and the password, given to vm1, "
+	    "mounted at /run/disk as XFS, its top vm1's user's, written; "
+	    "ejected safe to remove, given again, the line still there; "
+	    "pulled while given, said and alerted%s%s",
+	    why[0] != '\0' ? ": " : "", why);
+
+	/* foreign: a FAT the host made, a file on it, given as it is. */
+	bplace = fat;
+	if ((e = fat_made(fat)) != NULL)
+		(void)snprintf(why, sizeof(why), "%s", e);
+	else {
+		boot(FAT_BOOT, WORLD, pass1, "session ab: launched", 1,
+		    (const char *[]){ "--until", "session vm3: launched",
+		    "--wait", "10", "--plug", "--wait", "10", "--key",
+		    "meta_l f6", "--wait", "3", "--key", "down", "--wait", "2",
+		    "--key", "g", "--wait", "2", "--key", "1", "--within",
+		    "120", "--until", "given to vm1 as it is, mounted there",
+		    "--key", "esc", "--key", "meta_l 2", "--wait", "3",
+		    "--key", "meta_l shift f2", "--wait", "8", "--key",
+		    "meta_l f6", "--wait", "3", "--key", "down", "--wait", "2",
+		    "--keyshot", shot[3], "--key", "e", "--within", "60",
+		    "--until", "safe to remove", "--key", "esc", "--key",
+		    "meta_l 1", "--wait", "3", "--key", "meta_l shift f2",
+		    "--wait", "8",
+		    "--powerdown", NULL }, (const char *[]){
+		    "monitor: disk sda: given to vm1 as it is, mounted there",
+		    "monitor: disk sda: safe to remove", NULL },
+		    (const char *[]){ "launch failed", "sda not given",
+		    "sda not ejected", "made a hot-plug disk",
+		    "not mounted there", "no word from it", "vm1, no answer",
+		    "pulled while", NULL });
+		hot_why(FAT_BOOT, -1, "vfat", 1, 1, why, sizeof(why));
+	}
+	tally_check(why[0] == '\0', "foreign: a FAT the host made, given to "
+	    "vm1 as it is, mounted at /run/disk, its file read and written, "
+	    "its top vm1's user's; ejected safe to remove%s%s",
+	    why[0] != '\0' ? ": " : "", why);
+	bplace = was;
+	(void)unlink(hot);
+	(void)unlink(fat);
+}
+
 int
 main(int argc, char *argv[])
 {
@@ -2250,7 +2552,10 @@ main(int argc, char *argv[])
 	    strcmp(getenv("TRAVEL_ONLY"), "nfs") == 0;
 	only_local = getenv("TRAVEL_ONLY") != NULL &&
 	    strcmp(getenv("TRAVEL_ONLY"), "local") == 0;
-	plan = only_nfs ? 6 : only_local ? PLAN - 6 : PLAN;
+	only_hot = getenv("TRAVEL_ONLY") != NULL &&
+	    strcmp(getenv("TRAVEL_ONLY"), "hotdisk") == 0;
+	plan = only_nfs ? NFS_PLAN : only_local ? PLAN - NFS_PLAN - HOT_PLAN :
+	    only_hot ? HOT_PLAN : PLAN;
 	tally_plan(plan);
 	e2e_signals();
 	if (argc != 3) {
@@ -2338,6 +2643,8 @@ main(int argc, char *argv[])
 		(void)strftime(hours[k], sizeof(hours[k]), "%Y%m%dT%HZ", &tm);
 	}
 
+	if (only_hot)
+		goto hot_leg;
 	/*
 	 * nfs's own disk, a copy before the USB place: rescue makes a place
 	 * only for a world with none, as a user who starts with NFS has.
@@ -2350,10 +2657,7 @@ main(int argc, char *argv[])
 		smbimg[0] = '\0';
 	/* The boots' USB disk, blank: no USB place made in this mode. */
 	if (only_nfs) {
-		int	pf;
-
-		if ((pf = open(place, O_RDWR | O_CREAT | O_TRUNC, 0644)) < 0 ||
-		    ftruncate(pf, PLACE_SIZE) != 0 || close(pf) != 0)
+		if (blank_disk(place, PLACE_SIZE) != 0)
 			nfsimg[0] = '\0';
 		goto nfs_leg;
 	}
@@ -2793,6 +3097,10 @@ main(int argc, char *argv[])
 	    "as the ESP refused%s%s", why[0] != '\0' ? ": " : "", why);
 
 	if (only_local)
+		goto done;
+hot_leg:
+	hot_legs();
+	if (only_hot)
 		goto done;
 
 	/* nfs: the place over the network, through the net VM. */
