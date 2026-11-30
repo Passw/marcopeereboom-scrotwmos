@@ -61,6 +61,10 @@
 #   lone: the pair's nvme alone, its function 1 and no function 0 in
 #      -A (a Wi-Fi card at 00:14.3, alone): FLR, L2 finds it at 00:02.0,
 #      binds nvme and reads its disk;
+#   xhci: a qemu-xhci on bus 0, beside no bridge, no reset method:
+#      VFIO resets nothing and no hot reset reaches it, so the VMM's
+#      line names the xHCI class reset, HCRST, and L2 finds it at
+#      00:02.0;
 #   intx: an sdhci-pci with an SD card, which has no MSI capability, so
 #      its driver takes the line (pci=nomsi cannot be had: the VMM writes
 #      L2's command line): L2 binds sdhci-pci on GSI 16 and reads 1 MiB
@@ -82,7 +86,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=76
+PLAN=81
 
 [ $# -eq 3 ] || { echo "usage: test_vfio_boot.sh <kernel source> <out dir>" \
     "<build dir>" >&2; exit 1; }
@@ -258,7 +262,8 @@ done
 # (Count=1/1, Maskable-, 64bit+), behind the third; an nvme, MSI-X,
 # behind the fourth; both on one slot, one group, behind the fifth; an
 # sdhci-pci with an SD card, no MSI capability, behind the sixth.  Each
-# root port alone on its slot of bus 0, so the buses are 1 to 6.
+# root port alone on its slot of bus 0, so the buses are 1 to 6;
+# and a qemu-xhci on bus 0 itself, as a chipset's.
 set -- -device "$RNG,bus=rp1,addr=0x0" \
     -device "$RP,id=rp2,chassis=2,slot=2,addr=0x5" \
     -device "$RNG,bus=rp2,addr=0x0.0,multifunction=on" \
@@ -279,7 +284,8 @@ set -- -device "$RNG,bus=rp1,addr=0x0" \
     -device "$RP,id=rp6,chassis=6,slot=6,addr=0x9" \
     -drive "file=$OUT/sd.img,if=none,id=s0,format=raw" \
     -device sdhci-pci,bus=rp6,addr=0x0,id=sdhci \
-    -device sd-card,drive=s0
+    -device sd-card,drive=s0 \
+    -device qemu-xhci,bus=pcie.0,addr=0xa
 
 boot main on "$@"
 if ! grep -q '^vfioinit: done' "$OUT/main.log"; then
@@ -460,6 +466,17 @@ hasnt_re "$OUT/intx.leg" 'DMAR.*[Ff]ault|AER:' \
     "intx: no DMAR fault or AER line in L1"
 has "$OUT/intx.leg" "vfioinit: intx exit 0" "intx: the VMM ends clean"
 
+# The xHCI on bus 0: no FLR and no bridge to reset it, so the class
+# reset (vmm/vfio.c xhci_reset), as a chipset's xHCI.
+leg main xhci
+has "$OUT/xhci.leg" "vfioinit: xhci reset_method none" \
+    "xhci: the kernel knows no reset method for it"
+has "$OUT/xhci.leg" "vfio: 0000:00:0a.0 xHCI HCRST ok, " \
+    "xhci: no hot reset reaches it, the VMM's line names HCRST"
+has "$OUT/xhci.leg" "pci_client: function 0000:00:02.0 1b36:000d driver none" \
+    "xhci: L2 finds it at 00:02.0"
+has "$OUT/xhci.leg" "vfioinit: xhci exit 0" "xhci: the VMM ends clean"
+
 # The census build under every leg: the same legs, the VMM's filter
 # logging what it would refuse, the kernel's audit lines (type=1326)
 # read in each; a leg that ends before the filter has none to log.  The
@@ -472,7 +489,7 @@ else
 	fail "census: L1's kernel logs a call a filter logs (type=1326)" \
 	    "$(grep 'census control' "$OUT/census.log")"
 fi
-for _l in setup limit hot group unbind msi storm msix pair lone intx; do
+for _l in setup limit hot group unbind msi storm msix pair lone intx xhci; do
 	leg census "$_l" "census-$_l"
 	_x=$(sed -n "s/^vfioinit: $_l exit \([0-9]*\)\$/\1/p" "$OUT/$_l.leg")
 	_y=$(sed -n "s/^vfioinit: $_l exit \([0-9]*\)\$/\1/p" \

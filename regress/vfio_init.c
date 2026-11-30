@@ -87,6 +87,7 @@
 #define VI_DUO		"0000:05:00.0,0000:05:00.1"	/* both, one slot */
 #define VI_LONE		"0000:05:00.1"	/* the second alone, no function 0 */
 #define VI_SDHCI	"0000:06:00.0"	/* an SD card's host, the sixth */
+#define VI_XHCI		"0000:00:0a.0"	/* an xHCI on bus 0, no bridge */
 
 static void
 off(void)
@@ -406,6 +407,12 @@ prepare(const struct leg *l)
 			continue;
 		(void)snprintf(path, sizeof(path),
 		    "/sys/bus/pci/devices/%s/reset_method", addr);
+		/* Emptied, and the kernel knows no method: it has none. */
+		if (l->reset[0] == '\0' && access(path, F_OK) != 0 &&
+		    errno == ENOENT) {
+			say(l->name, "reset_method none");
+			continue;
+		}
 		if (put(path, l->reset[0] != '\0' ? l->reset : "\n") != 0) {
 			say(l->name, "FAIL reset_method %s: %s", l->reset,
 			    strerror(errno));
@@ -667,6 +674,7 @@ main(void)
 		{ "pair", VI_DUO, "", VI_RAM, 0, NULL, 0 },
 		{ "lone", VI_LONE, "flr", VI_RAM, 0, NULL, 0 },
 		{ "intx", VI_SDHCI, NULL, VI_RAM, 0, NULL, 1 },
+		{ "xhci", VI_XHCI, "", VI_RAM, 0, NULL, 0 },
 	};
 	static const struct leg	ir_leg = { "ir", VI_DEV, NULL, VI_RAM, 0, NULL,
 				    0 };

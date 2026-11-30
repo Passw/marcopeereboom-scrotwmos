@@ -102,6 +102,17 @@
 #define VFIO_CAP_TTL	48
 /* The most devices a hot reset's probe may list: -A's and a margin. */
 #define VFIO_HOT_MAX	32
+/* xHCI 1.2, 5.3 and 5.4: its class, CAPLENGTH's least, the registers. */
+#define XHCI_CLASS	0x0c0330
+#define XHCI_CAP_MIN	0x20
+#define XHCI_USBCMD	0x00
+#define XHCI_USBSTS	0x04
+#define XHCI_CMD_RUN	(1U << 0)
+#define XHCI_CMD_HCRST	(1U << 1)
+#define XHCI_STS_HCH	(1U << 0)
+#define XHCI_STS_CNR	(1U << 11)
+/* Each wait's most: Linux's long reset wait is 10 s, its usual 250 ms. */
+#define XHCI_WAIT_MS	1000
 /* The most VFIO_IOMMU_GET_INFO's answer may be, its capabilities too. */
 #define VFIO_INFO_MAX	65536
 /* The thread's descriptors: two a function, and its stop. */
@@ -181,12 +192,32 @@ ms_since(const struct timespec *t0)
 	    (t1.tv_nsec - t0->tv_nsec) / 1000000);
 }
 
-/* Little-endian, as config space is, whatever the host. */
+/* Little-endian, as config space and registers are, whatever the host. */
+static uint32_t
+get32(const uint8_t *p, size_t off)
+{
+	return ((uint32_t)p[off] | (uint32_t)p[off + 1] << 8 |
+	    (uint32_t)p[off + 2] << 16 | (uint32_t)p[off + 3] << 24);
+}
+
+static void
+put16(uint8_t *p, size_t off, uint16_t v)
+{
+	p[off] = (uint8_t)v;
+	p[off + 1] = (uint8_t)(v >> 8);
+}
+
+static void
+put32(uint8_t *p, size_t off, uint32_t v)
+{
+	put16(p, off, (uint16_t)v);
+	put16(p, off + 2, (uint16_t)(v >> 16));
+}
+
 static uint32_t
 cfg32(const struct vfio_fn *f, size_t off)
 {
-	return ((uint32_t)f->cfg[off] | (uint32_t)f->cfg[off + 1] << 8 |
-	    (uint32_t)f->cfg[off + 2] << 16 | (uint32_t)f->cfg[off + 3] << 24);
+	return (get32(f->cfg, off));
 }
 
 static uint16_t
@@ -563,34 +594,161 @@ out:
 }
 
 /*
+ * A 32-bit register of f's region bar, at off: read into *v, or *v
+ * written.  0, or -1 when the region refuses or is short, *v unchanged.
+ */
+static int
+reg32(const struct vfio_fn *f, int bar, uint64_t off, uint32_t *v,
+    int is_write)
+{
+	const struct vfio_region_info	*r = &f->region[bar];
+	uint8_t				 b[4];
+	off_t				 at = (off_t)(r->offset + off);
+
+	if (off > r->size || r->size - off < sizeof(b))
+		return (-1);
+	if (is_write) {
+		put32(b, 0, *v);
+		return (pwrite(f->fd, b, sizeof(b), at) == (ssize_t)sizeof(b) ?
+		    0 : -1);
+	}
+	if (pread(f->fd, b, sizeof(b), at) != (ssize_t)sizeof(b))
+		return (-1);
+	*v = get32(b, 0);
+	return (0);
+}
+
+/*
+ * Wait for the operational register at reg (op its base) to read as want
+ * in its bits mask, XHCI_WAIT_MS at most.  0, or -1 with *v the last
+ * read.
+ */
+static int
+xhci_wait(const struct vfio_fn *f, uint64_t reg, uint32_t mask,
+    uint32_t want, uint32_t *v)
+{
+	struct timespec	t0, nap = { 0, 1000000 };
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &t0);
+	for (;;) {
+		if (reg32(f, VFIO_PCI_BAR0_REGION_INDEX, reg, v, 0) != 0)
+			return (-1);
+		if ((*v & mask) == want)
+			return (0);
+		if (ms_since(&t0) > XHCI_WAIT_MS)
+			return (-1);
+		(void)nanosleep(&nap, NULL);
+	}
+}
+
+/*
+ * The xHCI class reset (xHCI 1.2, 4.2, 5.4.1 and 5.4.2), for a
+ * controller neither VFIO reset reaches, the one function of its slot,
+ * through BAR0, its operational registers past CAPLENGTH, as Linux's
+ * xhci_reset: Run/Stop cleared and the halt awaited; HCRST set, 1 ms (an
+ * Intel controller's), HCRST awaited clear, then Controller Not Ready.
+ * It resets the controller's registers, its rings and its ports; its
+ * config space the VMM reads after it.
+ */
+static int
+xhci_reset(const struct vfio_fn *f)
+{
+	struct timespec	t0, nap = { 0, 1000000 };
+	uint32_t	cap, cmd, v = 0;
+	uint64_t	op;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &t0);
+	if (reg32(f, VFIO_PCI_BAR0_REGION_INDEX, 0, &cap, 0) != 0 ||
+	    (op = cap & 0xff) < XHCI_CAP_MIN ||
+	    reg32(f, VFIO_PCI_BAR0_REGION_INDEX, op + XHCI_USBCMD, &cmd,
+	    0) != 0) {
+		warnx("vfio: no reset: %s: xHCI registers unread", f->addr);
+		return (VMM_EXIT_GPU_RESET);
+	}
+	cmd &= ~XHCI_CMD_RUN;
+	if (reg32(f, VFIO_PCI_BAR0_REGION_INDEX, op + XHCI_USBCMD, &cmd,
+	    1) != 0 || xhci_wait(f, op + XHCI_USBSTS, XHCI_STS_HCH,
+	    XHCI_STS_HCH, &v) != 0) {
+		warnx("vfio: no reset: %s: xHCI did not halt (USBSTS 0x%x)",
+		    f->addr, v);
+		return (VMM_EXIT_GPU_RESET);
+	}
+	cmd |= XHCI_CMD_HCRST;
+	if (reg32(f, VFIO_PCI_BAR0_REGION_INDEX, op + XHCI_USBCMD, &cmd,
+	    1) != 0) {
+		warnx("vfio: no reset: %s: xHCI HCRST not written", f->addr);
+		return (VMM_EXIT_GPU_RESET);
+	}
+	(void)nanosleep(&nap, NULL);
+	if (xhci_wait(f, op + XHCI_USBCMD, XHCI_CMD_HCRST, 0, &v) != 0 ||
+	    xhci_wait(f, op + XHCI_USBSTS, XHCI_STS_CNR, 0, &v) != 0) {
+		warnx("vfio: no reset: %s: xHCI HCRST did not end (0x%x)",
+		    f->addr, v);
+		return (VMM_EXIT_GPU_RESET);
+	}
+	warnx("vfio: %s xHCI HCRST ok, %lld ms", f->addr, ms_since(&t0));
+	return (0);
+}
+
+/* Whether f is an xHCI by its class, read from its config space. */
+static int
+is_xhci(const struct vfio_fn *f)
+{
+	uint32_t	v;
+
+	return (reg32(f, VFIO_PCI_CONFIG_REGION_INDEX, PCI_CLASS_REVISION,
+	    &v, 0) == 0 && (v >> 8) == XHCI_CLASS);
+}
+
+/*
+ * The reset when VFIO cannot reset a slot's functions one by one: the
+ * hot reset; when it reaches none, and the slot is one xHCI (n its
+ * functions, f0 the first), the class reset.
+ */
+static int
+reset_hard(const struct vfio_fn *f0, int n, const char *why)
+{
+	int	rv;
+
+	if ((rv = hot_reset(f0, why)) != VMM_EXIT_GPU_RESET || n != 1 ||
+	    !is_xhci(f0))
+		return (rv);
+	return (xhci_reset(f0));
+}
+
+/*
  * The reset before start, a device at a time in slot order:
  * VFIO_DEVICE_RESET of each of its functions in -A's order when VFIO reset
- * each at its open (VFIO_DEVICE_FLAGS_RESET); else, or when one fails, the
- * hot reset.
+ * each at its open (VFIO_DEVICE_FLAGS_RESET); else, or when one fails,
+ * reset_hard.
  */
 static int
 reset_slot(int slot)
 {
 	struct timespec	 t0;
 	struct vfio_fn	*f0 = NULL;
-	int		 i;
+	int		 i, n = 0, alone = 1;
 
 	for (i = 0; i < vf.nfn; i++) {
 		if (vf.fn[i].slot != slot)
 			continue;
 		if (f0 == NULL)
 			f0 = &vf.fn[i];
+		n++;
 		if (!(vf.fn[i].info.flags & VFIO_DEVICE_FLAGS_RESET))
-			return (hot_reset(f0, "a function VFIO cannot reset "
-			    "alone"));
+			alone = 0;
 	}
+	if (!alone)
+		return (reset_hard(f0, n, "a function VFIO cannot reset "
+		    "alone"));
 	for (i = 0; i < vf.nfn; i++) {
 		if (vf.fn[i].slot != slot)
 			continue;
 		(void)clock_gettime(CLOCK_MONOTONIC, &t0);
 		if (ioctl(vf.fn[i].fd, VFIO_DEVICE_RESET) != 0) {
 			warn("vfio: %s: VFIO_DEVICE_RESET", vf.fn[i].addr);
-			return (hot_reset(f0, "a VFIO_DEVICE_RESET failed"));
+			return (reset_hard(f0, n, "a VFIO_DEVICE_RESET "
+			    "failed"));
 		}
 		warnx("vfio: %s VFIO_DEVICE_RESET ok, %lld ms", vf.fn[i].addr,
 		    ms_since(&t0));
@@ -700,21 +858,6 @@ dma_map(struct vm *vm, int container)
 	    "pinned in %lld ms", (unsigned long long)(vm->ram_size - 1),
 	    vm->ram_size >> 20, ms_since(&t0));
 	return (0);
-}
-
-/* Little-endian stores into a copy of config space. */
-static void
-put16(uint8_t *p, size_t off, uint16_t v)
-{
-	p[off] = (uint8_t)v;
-	p[off + 1] = (uint8_t)(v >> 8);
-}
-
-static void
-put32(uint8_t *p, size_t off, uint32_t v)
-{
-	put16(p, off, (uint16_t)v);
-	put16(p, off + 2, (uint16_t)(v >> 16));
 }
 
 /*
