@@ -1,0 +1,62 @@
+# The device VM: guest-std (guest-std.fragment, merged first) and what only
+# dev.vm's guest needs.  A symbol stated here wins over guest-std's
+# (kconfig_check checks this line).  Its initramfs is guest-std's, the agent
+# as /init, which dev.vm's VMM tells its role (swm_dev=usb).  The VM is as
+# hostile as its worst device: the controllers of the IOMMU groups that mix
+# roles, given whole by VFIO, and every device plugged into them.
+
+# The controllers: xHCI on PCI, the bus a passed group's function sits
+# on.  USB, which guest-std has off, back on for them alone.
+CONFIG_USB_SUPPORT=y
+CONFIG_USB=y
+CONFIG_USB_PCI=y
+CONFIG_USB_XHCI_HCD=y
+CONFIG_USB_XHCI_PCI=y
+# No other controller: no device of theirs is passed.
+# CONFIG_USB_EHCI_HCD is not set
+# CONFIG_USB_OHCI_HCD is not set
+# CONFIG_USB_UHCI_HCD is not set
+
+# No device binds until dom0 says it may: the policy (the stamps, the
+# kept decision, F7's accept) is dom0's, and dev.vm carries it out.
+# Mode 0: no device is authorized at its arrival, internal or not, so
+# nothing binds before the agent hears dom0.
+CONFIG_USB_DEFAULT_AUTHORIZATION_MODE=0
+
+# Keyboards and mice, the classes this step carries (their events, as
+# fixed records to dom0).  evdev is what the agent reads them through.
+CONFIG_HID=y
+CONFIG_HID_GENERIC=y
+CONFIG_USB_HID=y
+CONFIG_INPUT_EVDEV=y
+
+# Nothing that would make a USB device more than its class: no gadget,
+# no USB over IP, no serial, no USB4 (a guest's tunnels would open PCIe
+# paths onto the host's root ports), no PCIe hotplug.
+# CONFIG_USB_GADGET is not set
+# CONFIG_USBIP_CORE is not set
+# CONFIG_USB_SERIAL is not set
+# CONFIG_USB4 is not set
+# CONFIG_HOTPLUG_PCI is not set
+
+# No IP stack: dev.vm has no network of its own (its bus to dom0 is the
+# VMM's virtio console).
+# CONFIG_INET is not set
+# CONFIG_IP_PNP is not set
+
+# dev.vm runs no user program, so no user namespaces (guest-std has
+# them for the browser's sandbox).
+# CONFIG_USER_NS is not set
+
+# No modules: the kernel is the signed blob, whole.  guest-std's are
+# NVIDIA's driver alone, stated off below with what goes with them.
+# CONFIG_MODULES is not set
+# CONFIG_STRICT_MODULE_RWX is not set
+# CONFIG_MODPROBE_PATH is not set
+
+# No screen: its VMM makes no pixel window, so no GPU device.
+# CONFIG_DRM is not set
+# CONFIG_DRM_VIRTIO_GPU is not set
+# CONFIG_DRM_VIRTIO_GPU_KMS is not set
+# CONFIG_DRM_NVIDIA_OPEN is not set
+# CONFIG_DRM_NOUVEAU is not set

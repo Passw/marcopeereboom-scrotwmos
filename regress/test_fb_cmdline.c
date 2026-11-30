@@ -102,7 +102,7 @@ main(void)
 	size_t		i;
 	int		ok = 1;
 
-	tally_plan(36);
+	tally_plan(40);
 	printf("--- test_fb_cmdline ---\n");
 
 	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
@@ -306,8 +306,29 @@ main(void)
 	    gfx_role_cmdline("swm_gfx=trunk swm_share=600") == -1 &&
 	    gfx_role_cmdline("swm_gfx=trunk swm_user=a:500000:500000") ==
 	    -1 && gfx_role_cmdline("swm_fb=8192K@0x100000000 swm_gfx=trunk")
-	    == -1,
+	    == -1 && gfx_role_cmdline("swm_gfx=trunk swm_dev=usb") == -1,
 	    "the gfx role beside another machine's word is refused");
+
+	/* The device VM's role: only -O writes it, alone of the roles. */
+	tally_check(dev_role_cmdline("console=hvc0 panic=-1 swm_dev=usb") ==
+	    DEV_ROLE_USB && dev_role_cmdline("swm_dev=usb\n") == DEV_ROLE_USB,
+	    "swm_dev=usb is the device VM");
+	tally_check(dev_role_cmdline("console=hvc0 swm_net=trunk") ==
+	    DEV_ROLE_NONE && dev_role_cmdline("noswm_dev=usb") ==
+	    DEV_ROLE_NONE && dev_role_cmdline(NULL) == DEV_ROLE_NONE,
+	    "no swm_dev token is no device role");
+	tally_check(dev_role_cmdline("swm_dev=usbX") == -1 &&
+	    dev_role_cmdline("swm_dev=") == -1 &&
+	    dev_role_cmdline("swm_dev=usb swm_dev=usb") == -1,
+	    "an unknown, tailed, empty or repeated device role is refused");
+	tally_check(dev_role_cmdline("swm_dev=usb swm_net=trunk") == -1 &&
+	    dev_role_cmdline("swm_dns=9.9.9.9 swm_dev=usb") == -1 &&
+	    dev_role_cmdline("swm_dev=usb swm_ntp=1.1.1.1") == -1 &&
+	    dev_role_cmdline("swm_dev=usb swm_gfx=trunk") == -1 &&
+	    dev_role_cmdline("swm_dev=usb swm_share=600") == -1 &&
+	    dev_role_cmdline("swm_dev=usb swm_user=a:500000:500000") == -1 &&
+	    dev_role_cmdline("swm_fb=8192K@0x100000000 swm_dev=usb") == -1,
+	    "the device role beside another machine's word is refused");
 
 	/* The clients' resolver the operator named: absent, one, bad. */
 	{

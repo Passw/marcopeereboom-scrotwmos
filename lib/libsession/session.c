@@ -1371,7 +1371,7 @@ static int
 monitor_vm(const struct session_config *cfg)
 {
 	return (cfg->net == SESSION_NET_TRUNK || cfg->gfxvm || cfg->backup ||
-	    (cfg->screen && cfg->kind == SESSION_KIND_VM));
+	    cfg->devvm || (cfg->screen && cfg->kind == SESSION_KIND_VM));
 }
 
 /* A file's length from its descriptor, 0 for none. */
@@ -1445,7 +1445,8 @@ gfxvm_role_bad(const struct session_config *cfg)
 	    cfg->initrd_path != NULL || cfg->disk_path != NULL ||
 	    cfg->image != NULL || cfg->share || cfg->vm_gpu != NULL ||
 	    cfg->gfx_fd != 0 || cfg->gfx_end != 0 || cfg->vfio_group[0] != 0 ||
-	    cfg->vfio_container != 0 || cfg->backup || cfg->rescue);
+	    cfg->vfio_container != 0 || cfg->backup || cfg->rescue ||
+	    cfg->devvm);
 }
 
 /* Whether cfg breaks the screen VM role's rules (session_config_validate). */
@@ -1458,7 +1459,7 @@ screen_role_bad(const struct session_config *cfg)
 		    strcmp(cfg->name, SCREEN_GFX_NAME) == 0 ||
 		    cfg->session_uid == SCREEN_UID ||
 		    cfg->session_uid == SCREEN_GFX_UID);
-	if (cfg->gfxvm || cfg->backup || cfg->rescue)
+	if (cfg->gfxvm || cfg->backup || cfg->rescue || cfg->devvm)
 		return (1);
 	if (cfg->kind == SESSION_KIND_GFX)
 		return (strcmp(cfg->name, SCREEN_GFX_NAME) != 0 ||
@@ -2041,6 +2042,31 @@ session_config_validate(const struct session_config *cfg,
 	}
 
 	/*
+	 * The device VM is the monitor's own, as ttvm is: a VM with its name
+	 * and uid, the tree's signed devvm image, its groups (the monitor's,
+	 * after the gate), and nothing else a guest could reach -- no
+	 * network, share, disk, image, kernel or initramfs of its own, no
+	 * GPU path.  Its name and uid, given without it, are refused too.
+	 */
+	if ((cfg->devvm && (cfg->kind != SESSION_KIND_VM ||
+	    cfg->net != SESSION_NET_NONE || cfg->kernel_path != NULL ||
+	    cfg->initrd_path != NULL || cfg->disk_path != NULL ||
+	    cfg->image != NULL || cfg->share || cfg->vm_gpu != NULL ||
+	    cfg->vfio_group[0] <= 0 || cfg->vfio_container <= 0 ||
+	    cfg->backup || cfg->rescue || cfg->gfxvm || cfg->screen ||
+	    strcmp(cfg->name, DEVVM_NAME) != 0 ||
+	    cfg->session_uid != DEVVM_UID || cfg->run_uid != DEVVM_UID ||
+	    cfg->run_gid != DEVVM_UID)) ||
+	    (!cfg->devvm && (cfg->session_uid == DEVVM_UID ||
+	    strcmp(cfg->name, DEVVM_NAME) == 0))) {
+		if (errbuf != NULL)
+			snprintf(errbuf, errlen, "dev.vm is the monitor's: a "
+			    "VM with its own name and uid, the signed devvm "
+			    "image, its groups, and nothing else");
+		return (-1);
+	}
+
+	/*
 	 * The gfx VM's role is the monitor's own, as the trunk is.  Its VMM:
 	 * a VM with its name and uid, the tree's signed gfxvm image, -W and
 	 * its slots' devices, all four or none, and nothing a guest could
@@ -2559,6 +2585,17 @@ session_backup_config(struct session_config *cfg, const char *daemon,
 }
 
 int
+session_devvm_config(struct session_config *cfg, const char *daemon,
+    char *errbuf, size_t errlen)
+{
+	if (session_monitor_vm_config(cfg, DEVVM_NAME, daemon, DEVVM_UID,
+	    "dev.vm", DEVVM_RAM, DEVVM_VMM_MEM, errbuf, errlen) != 0)
+		return (-1);
+	cfg->devvm = 1;
+	return (0);
+}
+
+int
 session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 {
 	struct as_session	 as;
@@ -2592,7 +2629,7 @@ session_vm_files_open(struct session_config *cfg, char *errbuf, size_t errlen)
 		if (session_blob_open(cfg, name, cfg->net == SESSION_NET_TRUNK ?
 		    "netvm" : cfg->gfxvm ? "gfxvm" :
 		    cfg->screen ? "screen" : cfg->backup ? "ttvm" :
-		    "guest-std", errbuf, errlen) != 0)
+		    cfg->devvm ? "devvm" : "guest-std", errbuf, errlen) != 0)
 			return (-1);
 	}
 	/*
@@ -3995,10 +4032,12 @@ session_bus_argv(const struct session_config *cfg, char **argv, char *buf,
 	}
 	/*
 	 * Whole devices, the monitor's after the gate: the container, each
-	 * group and the devices' functions -- a plain VM's GPU, or the net
-	 * VM's NICs.
+	 * group and the devices' functions -- a plain VM's GPU, the net
+	 * VM's NICs, or the device VM's controllers, -O its role.
 	 */
 	if (cfg->kind == SESSION_KIND_VM && cfg->vfio_group[0] > 0) {
+		if (cfg->devvm)
+			argv[ac++] = (char *)"-O";
 		argv[ac++] = (char *)"-C";
 		if ((argv[ac++] = argnum(cfg->vfio_container, buf, len,
 		    &off)) == NULL)
@@ -6317,7 +6356,7 @@ session_bus_pair(const struct session_config *cfg, int sv[2])
 	 * checks.  A container's or a daemon's end takes the frame buffers
 	 * dom0 gives it, each beside its BUF_GIVE; dom0 sends no other.
 	 */
-	if (cfg->net == SESSION_NET_TRUNK || cfg->backup)
+	if (cfg->net == SESSION_NET_TRUNK || cfg->backup || cfg->devvm)
 		return (net_rights_pair(SOCK_STREAM, NET_RIGHTS_OFF_BOTH, sv));
 	return (net_rights_pair(SOCK_STREAM, cfg->kind == SESSION_KIND_VM ?
 	    NET_RIGHTS_OFF_1 : 0, sv));

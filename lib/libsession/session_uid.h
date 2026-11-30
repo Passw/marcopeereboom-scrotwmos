@@ -142,6 +142,16 @@ _Static_assert(SENSE_UID < TTVM_UID &&
     "the sensors' reader's uid is its own");
 
 /*
+ * The device VM's: its VMM's uid, the monitor's alone, so no session's
+ * config names one and a VM a hostile USB device took over owns nothing of
+ * any world's.
+ */
+#define DEVVM_UID		(SESSION_UID_FLOOR - 9U)
+_Static_assert(DEVVM_UID < SENSE_UID &&
+    DEVVM_UID > SESSION_GFX_UID_BASE + SESSION_GFX_UIDS,
+    "the device VM's uid is its own");
+
+/*
  * A session name that can also be a user name and a home directory:
  * one path component of [A-Za-z0-9._-], 1..SESSION_USER_MAX bytes,
  * not starting with '-' (an option to anything) or '.' (hidden, or

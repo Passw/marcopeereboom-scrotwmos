@@ -3482,6 +3482,74 @@ gfx_serve(int s, int exe)
 }
 
 /*
+ * The device VM's role (swm_dev=usb, which only -O
+ * writes): its kernel held to what dev.vm is given -- no
+ * modules, and no USB device authorized at its arrival on any of the
+ * controllers' root hubs, read back from sysfs as 0 -- then each device
+ * the controllers found said, none of them bound.  The policy is the root
+ * monitor's; until it is carried here dev.vm binds nothing.  PID 1 reaps
+ * and powers off on anything before it that fails.  No user, no share,
+ * no compositor.
+ */
+static void __attribute__((__noreturn__))
+guest_dev_usb(void)
+{
+	struct dirent	*e;
+	DIR		*d;
+	char		 p[PATH_MAX], v[16], pr[16], line[NAME_MAX + 64];
+	int		 hubs = 0, devs = 0, st;
+
+	if (access("/proc/modules", F_OK) == 0) {
+		guest_say("dev: a kernel with modules\n");
+		guest_halt(RB_POWER_OFF);
+	}
+	if (mount_one("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NODEV |
+	    MS_NOEXEC, NULL, 0555) != 0 ||
+	    (d = opendir("/sys/bus/usb/devices")) == NULL) {
+		say_err("dev: /sys/bus/usb/devices", errno);
+		guest_halt(RB_POWER_OFF);
+	}
+	while ((e = readdir(d)) != NULL) {
+		if (e->d_name[0] == '.' || strchr(e->d_name, ':') != NULL)
+			continue;
+		if (strncmp(e->d_name, "usb", 3) == 0) {
+			/* A root hub: its devices wait for dom0's word. */
+			if (snprintf(p, sizeof(p), "/sys/bus/usb/devices/%s",
+			    e->d_name) >= (int)sizeof(p) ||
+			    sys_line(p, "authorized_default", v,
+			    sizeof(v)) != 0 || strcmp(v, "0") != 0) {
+				guest_say("dev: a root hub authorizes its "
+				    "devices\n");
+				guest_halt(RB_POWER_OFF);
+			}
+			hubs++;
+			continue;
+		}
+		if (snprintf(p, sizeof(p), "/sys/bus/usb/devices/%s",
+		    e->d_name) >= (int)sizeof(p) ||
+		    sys_line(p, "idVendor", v, sizeof(v)) != 0 ||
+		    sys_line(p, "idProduct", pr, sizeof(pr)) != 0)
+			continue;
+		(void)snprintf(line, sizeof(line), "dev: %s %s:%s, not bound\n",
+		    e->d_name, v, pr);
+		guest_say(line);
+		devs++;
+	}
+	(void)closedir(d);
+	if (hubs == 0) {
+		guest_say("dev: no root hub\n");
+		guest_halt(RB_POWER_OFF);
+	}
+	/* Each xHCI has two root hubs: USB 2's and USB 3's. */
+	(void)snprintf(line, sizeof(line), "dev: %d root hub(s), %d "
+	    "device(s), authorization off\n", hubs, devs);
+	guest_say(line);
+	for (;;)
+		if (waitpid(-1, &st, 0) < 0 && errno == ECHILD)
+			(void)pause();
+}
+
+/*
  * The gfx VM's role (swm_gfx=trunk, which only -W writes): its kernel
  * held to what the gfx VM is given -- no modules, and virtio-gpu's
  * virglhack read back from sysfs as 1, its counter that never reuses
@@ -3651,6 +3719,17 @@ guest_init(void)
 	 * root is its initramfs, and it does not wait for a disk to come.
 	 */
 	gfx = gfx_role_cmdline(cmdline);
+	/* The device VM has neither: its devices are the controllers'. */
+	switch (dev_role_cmdline(cmdline)) {
+	case DEV_ROLE_NONE:
+		break;
+	case DEV_ROLE_USB:
+		guest_dev_usb();
+		/* NOTREACHED */
+	default:
+		guest_say("dev: a bad swm_dev, or beside another's word\n");
+		guest_halt(RB_POWER_OFF);
+	}
 	oldroot = gfx == GFX_ROLE_NONE ?
 	    open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
 	/*

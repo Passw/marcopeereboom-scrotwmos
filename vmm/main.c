@@ -518,8 +518,8 @@ parse_user(const char *s, const char *what, struct guest_user *u)
 static void
 build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
     const char *peers, const struct guest_user *user, const char *ipcfg,
-    int trunk, int gfx, uint32_t dns, const uint32_t *ntp, int nntp, int hvc,
-    int compute)
+    int trunk, int gfx, int dev, uint32_t dns, const uint32_t *ntp, int nntp,
+    int hvc, int compute)
 {
 	struct in_addr	in;
 	char		a[INET_ADDRSTRLEN];
@@ -663,11 +663,12 @@ build_cmdline(char *buf, size_t len, int fb, int share, unsigned share_gid,
 	 * nvidia-uvm and makes its nodes.
 	 */
 	n = snprintf(buf, len,
-	    "console=%s panic=-1 reboot=acpi%s%s%s%s%s%s%s%s%s",
+	    "console=%s panic=-1 reboot=acpi%s%s%s%s%s%s%s%s%s%s",
 	    hvc ? "hvc0" : "ttyS0", fbarg, usrarg, sharearg, iparg, trunk ?
 	    " quiet clocksource=kvm-clock initramfs_options=size=100% "
 	    NET_ROLE_KEY NET_ROLE_TRUNK_WORD :
-	    "", gfx ? " " GFX_ROLE_KEY GFX_ROLE_TRUNK_WORD : "", dnsarg,
+	    "", gfx ? " " GFX_ROLE_KEY GFX_ROLE_TRUNK_WORD : "",
+	    dev ? " " DEV_ROLE_KEY DEV_ROLE_USB_WORD : "", dnsarg,
 	    ntparg, compute ? " swm_gpu=compute" : "");
 	if (n < 0 || n >= (int)len)
 		errx(VMM_EXIT_FAILURE, "cmdline too long");
@@ -713,6 +714,7 @@ main(int argc, char **argv)
 	int			 vfg[VFIO_GROUP_MAX];	/* -V: the groups */
 	int			 nvfg = 0;
 	int			 compute = 0;	/* -U: and for computing */
+	int			 devvm = 0;	/* -O: the device VM */
 	int			 place = 0;	/* -p: ttvm */
 	const char		*vfa = NULL;	/* -A: its functions */
 	int			 vfd[VFIO_FN_MAX], nvfd = 0;
@@ -766,7 +768,7 @@ main(int argc, char **argv)
 	for (i = 0; i < VGPU_DEVS; i++)
 		yrfd[i] = yffd[i] = yefd[i] = -1;
 	while ((ch = getopt(argc, argv,
-	    "A:Bb:C:c:D:d:E:F:f:G:g:H:I:i:K:k:M:m:N:n:P:pQ:R:r:S:s:T:t:Uu:V:W:Y:"))
+	    "A:Bb:C:c:D:d:E:F:f:G:g:H:I:i:K:k:M:m:N:n:OP:pQ:R:r:S:s:T:t:Uu:V:W:Y:"))
 	    != -1) {
 		switch (ch) {
 		case 'A':
@@ -786,6 +788,9 @@ main(int argc, char **argv)
 			break;
 		case 'U':
 			compute = 1;
+			break;
+		case 'O':
+			devvm = 1;
 			break;
 		case 'D':
 			if (inet_pton(AF_INET, optarg, &dns) != 1 ||
@@ -915,7 +920,9 @@ main(int argc, char **argv)
 			    " [[-f fd] [-s fd -g gid [-S peers]] [-n fd [-N ip]]"
 			    " [-Q fd [-H fd]] |"
 			    " -T fd [-D resolver] [-P servers] |"
-			    " -W fd [-Y n:fd:fd:fd ...]]");
+			    " -W fd [-Y n:fd:fd:fd ...] |"
+			    " -O -C fd -V fd [-V fd ...] -A addr[,addr...]"
+			    " [-f fd]]");
 		}
 	}
 	/* One kernel: the verified blob, or a file taken as it is. */
@@ -1030,6 +1037,25 @@ main(int argc, char **argv)
 	if (wct >= 0 && user != NULL)
 		errx(VMM_EXIT_FAILURE,
 		    "-W takes no -u: the gfx VM runs no user's programs");
+	/* dev.vm's: its groups, a bus, no more. */
+	if (devvm && (ctl >= 0 || wct >= 0 || place))
+		errx(VMM_EXIT_FAILURE,
+		    "-O takes no -T, -W or -p: the device VM is none of them");
+	if (devvm && (gpath != NULL || gfx >= 0 || efd >= 0 || compute))
+		errx(VMM_EXIT_FAILURE,
+		    "-O takes no -G, -R, -E or -U: the device VM has no GPU");
+	if (devvm && (net >= 0 || netip != NULL || share >= 0 ||
+	    share_gid != 0 || peers != NULL))
+		errx(VMM_EXIT_FAILURE,
+		    "-O takes no -n, -N, -s, -g or -S: the device VM has no "
+		    "network and no share");
+	if (devvm && (disk >= 0 || user != NULL))
+		errx(VMM_EXIT_FAILURE,
+		    "-O takes no -b or -u: the device VM's image is signed and "
+		    "runs no user's programs");
+	if (devvm && nvfg == 0)
+		errx(VMM_EXIT_FAILURE,
+		    "-O needs -V: the device VM's devices are its groups");
 	if (ny > 0 && wct < 0)
 		errx(VMM_EXIT_FAILURE,
 		    "-Y needs -W: the slots' devices are the gfx VM's");
@@ -1049,7 +1075,7 @@ main(int argc, char **argv)
 		err(VMM_EXIT_FAILURE, "PR_SET_TIMERSLACK");
 	if (flavor == NULL)
 		flavor = ctl >= 0 ? "netvm" : wct >= 0 ? "gfxvm" :
-		    place ? "ttvm" : "guest-std";
+		    place ? "ttvm" : devvm ? "devvm" : "guest-std";
 	as_is = kernel >= 0;
 
 	/* Every descriptor option, before anything is opened. */
@@ -1213,8 +1239,8 @@ main(int argc, char **argv)
 	 */
 	/*
 	 * The trunk's guest, the net VM, is headless: its bus carries the
-	 * port plan and no window.  So is the gfx VM, and ttvm
-	 * (-r), whose bus carries vmm/backup_wire.h's records.
+	 * port plan and no window.  So is the gfx VM, ttvm (-r), whose
+	 * bus carries vmm/backup_wire.h's records, and dev.vm (-O).
 	 */
 	fb = 0;
 	if (bus >= 0) {
@@ -1222,7 +1248,7 @@ main(int argc, char **argv)
 		if (vcon_check_fd(bus) != 0)
 			errx(VMM_EXIT_FAILURE, "wire setup failed");
 	}
-	if (bus >= 0 && ctl < 0 && wct < 0 && !place) {
+	if (bus >= 0 && ctl < 0 && wct < 0 && !place && !devvm) {
 		if (vm_fb(&vm) != 0 || fb_announce(bus, &vm) != 0)
 			errx(VMM_EXIT_FAILURE,
 			    "pixel window: refusing to boot a blind guest");
@@ -1242,8 +1268,8 @@ main(int argc, char **argv)
 	if (ny > 0 && vgpu_slots_start(&vm, yrfd, yffd, yefd) != 0)
 		errx(VMM_EXIT_FAILURE, "GPU device setup failed");
 	build_cmdline(cmdline, sizeof(cmdline), fb, share, share_gid, peers,
-	    user, netip, ctl >= 0, wct >= 0, ntohl(dns.s_addr), ntp, nntp,
-	    !as_is || signed_blob, compute);
+	    user, netip, ctl >= 0, wct >= 0, devvm, ntohl(dns.s_addr), ntp,
+	    nntp, !as_is || signed_blob, compute);
 	/* Part of the record: what the guest was told, on our stream. */
 	warnx("cmdline: %s", cmdline);
 	devs = ACPI_DEV_CONSOLE;	/* hvc0; port 0 is the bus, if any */

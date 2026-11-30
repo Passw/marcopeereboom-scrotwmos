@@ -34,7 +34,7 @@
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/regress/tally.sh"
-PLAN=32
+PLAN=37
 
 [ $# -eq 1 ] || { echo "usage: test_vmm_args.sh swm-vmm" >&2; exit 1; }
 VMM=$1
@@ -106,6 +106,13 @@ refused "-Q without -b" "$QNO" -Q 9
 refused "-Q with -W" "$QNO" -Q 9 -W 7 -b 8
 # The hot-plug slot: let go through PID 1, so -Q too.
 refused "-H without -Q" "-H needs -Q" -H 9 -b 8
+# The device VM: its groups and a bus, none of another VM's devices, network
+# or share.
+refused "-O without -V" "-O needs -V" -O
+refused "-O with -T" "-O takes no -T, -W or -p" -O -T 9
+refused "-O with -G" "-O takes no -G, -R, -E or -U" -O -G none
+refused "-O with -n" "-O takes no -n, -N, -s, -g or -S" -O -n 9
+refused "-O with -b" "-O takes no -b or -u" -O -b 8
 
 # A container open for reading alone is not one the VMM can use.
 timeout 30 "$VMM" -C 6 -V 8 -A "$FN" -t 1 6< /dev/null 8<> "$WORK/b" \

@@ -304,8 +304,8 @@ int
 gfx_role_cmdline(const char *line)
 {
 	static const char *const	 other[] = {
-		NET_ROLE_KEY, NET_DNS_KEY, NET_NTP_KEY, "swm_share=",
-		"swm_user=", "swm_fb="
+		NET_ROLE_KEY, NET_DNS_KEY, NET_NTP_KEY, DEV_ROLE_KEY,
+		"swm_share=", "swm_user=", "swm_fb="
 	};
 	size_t				 i;
 	int				 r;
@@ -316,6 +316,29 @@ gfx_role_cmdline(const char *line)
 		if (cmdline_token(line, other[i]) != NULL)
 			return (-1);
 	return (GFX_ROLE_TRUNK);
+}
+
+/*
+ * The device VM's role: the token "swm_dev=usb", whole, once, which only
+ * its VMM writes (-O), and none of the words it never writes beside it.
+ * Absent is DEV_ROLE_NONE, every other machine; anything else is -1.
+ */
+int
+dev_role_cmdline(const char *line)
+{
+	static const char *const	 other[] = {
+		NET_ROLE_KEY, NET_DNS_KEY, NET_NTP_KEY, GFX_ROLE_KEY,
+		"swm_share=", "swm_user=", "swm_fb="
+	};
+	size_t				 i;
+	int				 r;
+
+	if ((r = role_word(line, DEV_ROLE_KEY, DEV_ROLE_USB_WORD)) <= 0)
+		return (r == 0 ? DEV_ROLE_NONE : -1);
+	for (i = 0; i < sizeof(other) / sizeof(other[0]); i++)
+		if (cmdline_token(line, other[i]) != NULL)
+			return (-1);
+	return (DEV_ROLE_USB);
 }
 
 /*

@@ -329,9 +329,13 @@ KIMAGE = $(if $(filter aarch64,$(KHOSTARCH)),Image,bzImage)
 KBASE = kernel/config.base.$(KHOSTARCH)
 SWM_KEYMAP_LAYOUT ?= us
 
+# The VMs whose kernel is guest-std's with an overlay of their own,
+# kernel/<role>.fragment: the net VM, the gfx VM, the screen VM, ttvm and
+# the device VM.
+KROLES = netvm gfxvm screen ttvm devvm
 # A flavor's config flavor, fragment, per-arch fragment, overlay.
-kcfg = $(if $(filter installer,$(1)),host,$(if $(filter netvm \
-	gfxvm screen ttvm,$(1)),guest-std,$(1)))
+kcfg = $(if $(filter installer,$(1)),host,$(if $(filter $(KROLES),\
+	$(1)),guest-std,$(1)))
 kfrag = $(or $(if $(filter guest-std,$(call kcfg,$(1))),$(KERNEL_FRAGMENT)), \
 	kernel/$(call kcfg,$(1)).fragment)
 karch = $(wildcard kernel/$(call kcfg,$(1)).fragment.$(KHOSTARCH))
@@ -340,12 +344,12 @@ kover = $(if $(filter $(1),$(call kcfg,$(1))),,kernel/$(1).fragment)
 # guest (its entries root's), a tree the build user owns for the dom0 and
 # the installer.
 kisrc = $(if $(filter guest-std,$(1)),$(KOUT)/initramfs.list,$(if \
-	$(filter netvm gfxvm screen ttvm,$(1)),$(KOUT)/initramfs-$(1).list,$(if \
+	$(filter $(KROLES),$(1)),$(KOUT)/initramfs-$(1).list,$(if \
 	$(filter host,$(1)),$(KOUT)/dom0root $(KOUT)/dom0.devnodes,$(strip \
 	$(KOUT)/installer.list $(KOUT)/installer.devnodes))))
-kiuid = $(if $(filter guest-std netvm gfxvm screen ttvm,$(1)),0,$(shell \
+kiuid = $(if $(filter guest-std $(KROLES),$(1)),0,$(shell \
 	id -u))
-kigid = $(if $(filter guest-std netvm gfxvm screen ttvm,$(1)),0,$(shell \
+kigid = $(if $(filter guest-std $(KROLES),$(1)),0,$(shell \
 	id -g))
 KBLOB = $(KOUT)/Image-$(1)-$(KVER)
 KDONE = $(KOUT)/.indexed-$(1)
@@ -708,6 +712,7 @@ NETVM_LIST = $(KLIST)file /swm-ntp $(KOUT)/swm-ntp 0755 0 0\nfile \
 GFXVM_LIST = $(KLIST)file /vmm-gfx $(KOUT)/vmm-gfx 0755 0 0\n
 SCREEN_LIST = $(call klist,$(KOUT)/swm-screen)
 TTVM_LIST = $(call klist,$(KOUT)/swm-tt)
+DEVVM_LIST = $(KLIST)
 $(KOUT)/initramfs-netvm.list: $(KOUT)/init $(KOUT)/swm-ntp \
     $(KOUT)/wpa_supplicant $(call value_file,$(KOUT)/.list-netvm,NETVM_LIST)
 	@printf '$(NETVM_LIST)' > $@
@@ -720,6 +725,9 @@ $(KOUT)/initramfs-screen.list: $(KOUT)/swm-screen \
 $(KOUT)/initramfs-ttvm.list: $(KOUT)/swm-tt \
     $(call value_file,$(KOUT)/.list-ttvm,TTVM_LIST)
 	@printf '$(TTVM_LIST)' > $@
+$(KOUT)/initramfs-devvm.list: $(KOUT)/init \
+    $(call value_file,$(KOUT)/.list-devvm,DEVVM_LIST)
+	@printf '$(DEVVM_LIST)' > $@
 $(KOUT)/%.devnodes:
 	mkdir -p $(@D)
 	printf 'nod /dev/console 0600 0 0 c 5 1\n' > $@
@@ -744,7 +752,7 @@ $(KOUT)/mkkeymap: regress/mkkeymap.c lib/libkeys/keys_layout.h $(MKDEPS)
 # A flavor's config, by its inputs' times: the base, its fragments, the
 # check, and a value file (mk/cc.mk) of the fragments' names and the
 # initramfs lines, so a KERNEL_FRAGMENT given or gone is a new config.
-KFLAVORS = guest-std netvm gfxvm screen ttvm host installer
+KFLAVORS = guest-std $(KROLES) host installer
 kilines = CONFIG_INITRAMFS_SOURCE="$(call kisrc,$(1))"\nCONFIG_INITRAMFS_ROOT_UID=$(call kiuid,$(1))\nCONFIG_INITRAMFS_ROOT_GID=$(call kigid,$(1))\n
 kfrags = $(call kfrag,$(1)) $(call karch,$(1)) $(call kover,$(1))
 $(foreach f,$(KFLAVORS),$(eval kcfg_$(f) = $(KBASE) $(call kfrags,$(f)) \
@@ -792,7 +800,7 @@ $(KOBJ)/%/.config: $(KSRC)/Makefile
 # give identical bytes (the blob is signed and its digest is the
 # index's): no clock, user, host or link count in UTS_VERSION.
 kifiles = $(if $(wildcard $(1)),$(shell awk '$$1 == "file" { print $$3 }' $(1)))
-$(foreach f,guest-std netvm gfxvm screen ttvm,$(eval \
+$(foreach f,guest-std $(KROLES),$(eval \
 	$(KOBJ)/$(f)/arch/$(KARCH)/boot/$(KIMAGE): $(call kifiles,$(call kisrc,$(f)))))
 # zstd -9 on every core, for the initramfs and the image
 # (kernel/patches/0014): the installer's 632 MB initramfs in 2.8 s where
@@ -841,10 +849,8 @@ define kcache_keep
 endef
 # Each flavor's initramfs, there before kbuild packs it.
 $(KOBJ)/guest-std/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs.list
-$(KOBJ)/netvm/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-netvm.list
-$(KOBJ)/gfxvm/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-gfxvm.list
-$(KOBJ)/screen/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-screen.list
-$(KOBJ)/ttvm/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/initramfs-ttvm.list
+$(foreach r,$(KROLES),$(eval $(KOBJ)/$(r)/arch/$(KARCH)/boot/$(KIMAGE): \
+    $(KOUT)/initramfs-$(r).list))
 $(KOBJ)/installer/arch/$(KARCH)/boot/$(KIMAGE): $(KOUT)/installer.devnodes
 
 # The blob.
@@ -958,7 +964,7 @@ SCREEN_MAX = 18996736
 $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
     $(KOBJ)/%/.config $(KVERIFY_SRCS) | $(SWMTOOL_BIN)
 	rm -f $@
-	@case $* in guest-std|netvm|ttvm) n=$$(wc -c < $<); \
+	@case $* in guest-std|netvm|ttvm|devvm) n=$$(wc -c < $<); \
 	    [ "$$n" -le $(GUEST_STD_MAX) ] || { echo "kernel: $* is $$n" \
 	    "bytes, more than $(GUEST_STD_MAX) (GUEST_STD_MAX): read what" \
 	    "is new" >&2; exit 1; } ;; gfxvm) n=$$(wc -c < $<); \
@@ -981,15 +987,15 @@ $(KOUT)/.indexed-%: $(KOUT)/Image-%-$(KVER) $(KOUT)/Image-%-$(KVER).sig \
     $(KOBJ)/%/arch/$(KARCH)/boot/$(KIMAGE) $(KOUT)/Image-%-$(KVER) \
     $(KOUT)/Image-%-$(KVER).sig $(KOUT)/.indexed-%
 
-# Every VM's kernel: guest-std, the net VM's (the trunk, -T), ttvm, and
-# on x86_64 the gfx VM's (-W), whose image carries the gfx VM's static
-# vmm-gfx: on x86_64 make kernel builds the musl root's whole static
-# Mesa prefix first, when it is not there.  And the screen VM's, whose
-# swm-screen draws on the display GPU through native context, Intel's
-# alone.
+# Every VM's kernel: guest-std, the net VM's (the trunk, -T), ttvm, the
+# device VM's, and on x86_64 the gfx VM's (-W), whose image carries the
+# gfx VM's static vmm-gfx: on x86_64 make kernel builds the musl root's
+# whole static Mesa prefix first, when it is not there.  And the screen
+# VM's, whose swm-screen draws on the display GPU through native
+# context, Intel's alone.
 KX86 = $(if $(filter x86_64,$(KHOSTARCH)),gfxvm screen)
 kernel: $(call KDONE,guest-std) $(call KDONE,netvm) $(call KDONE,ttvm) \
-    $(foreach f,$(KX86),$(call KDONE,$(f)))
+    $(call KDONE,devvm) $(foreach f,$(KX86),$(call KDONE,$(f)))
 
 # The kernel targets' own properties (regress/test_build.sh), after the
 # kernels: it runs make kernel again, so make test does not.
@@ -2514,11 +2520,11 @@ PKGVER = scrotwmos-0.$(PKG_COUNT)_1
 # release's kernels/ ($(REL)/kernels), which swmtool lays in each world's
 # kernel store; the package carries none.  VM_LINES prints the first line
 # of each, as the launcher takes it.
-VM_FLAVORS = guest-std netvm ttvm screen gfxvm nctx-mesa \
+VM_FLAVORS = guest-std netvm ttvm devvm screen gfxvm nctx-mesa \
 	nctx-mesa-manifest $(addprefix gpu-fw-,$(GPUFW_FAMS))
 VM_KDONE = $(call KDONE,guest-std) $(call KDONE,netvm) $(call KDONE,ttvm) \
-	$(call KDONE,screen) $(call KDONE,gfxvm) $(KOUT)/.indexed-nctx-mesa \
-	$(KOUT)/.indexed-gpu-fw
+	$(call KDONE,devvm) $(call KDONE,screen) $(call KDONE,gfxvm) \
+	$(KOUT)/.indexed-nctx-mesa $(KOUT)/.indexed-gpu-fw
 VM_LINES = awk -v f='$(VM_FLAVORS)' 'BEGIN { n = split(f, a, " "); \
 	for (i = 1; i <= n; i++) w[a[i]] = 1 } ($$1 in w) && !s[$$1]++' \
 	$(KOUT)/index

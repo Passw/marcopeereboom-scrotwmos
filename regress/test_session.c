@@ -781,6 +781,91 @@ test_gpufw_open(void)
 }
 
 /*
+ * The device VM's config: the monitor's, fixed in code, valid once its
+ * groups are given; its argv -O with the container, its groups and their
+ * functions, the devvm blob's flavor, no -u, no -G; a bus that takes no
+ * descriptor; and the refusals: on another kind, with a NIC, a share, a
+ * kernel, a disk path, a GPU device or no group, as another role, under
+ * another name or uid; its name or uid without it.
+ */
+static void
+test_devvm_config(void)
+{
+	struct session_config	cfg, c;
+	char			*argv[SESSION_ARGV_MAX], buf[SESSION_ARGBUF_MAX];
+	char			errbuf[256];
+	int			i, h = -1, cc = -1, v = -1, a = -1, u = -1, g = -1;
+
+	tests_run++;
+	ASSERT(session_devvm_config(&cfg, "/usr/bin/swm-vmm", errbuf,
+	    sizeof(errbuf)) == 0, "devvm: the config");
+	ASSERT(strcmp(cfg.name, DEVVM_NAME) == 0 && cfg.devvm &&
+	    cfg.kind == SESSION_KIND_VM && cfg.net == SESSION_NET_NONE &&
+	    cfg.session_uid == DEVVM_UID && cfg.run_uid == DEVVM_UID &&
+	    cfg.run_gid == DEVVM_UID && cfg.vm_ram == DEVVM_RAM &&
+	    cfg.cg_mem_max == DEVVM_RAM + DEVVM_VMM_MEM && cfg.bus_fd == -1,
+	    "devvm: its fields as fixed");
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) != 0,
+	    "devvm: refused with no group");
+	cfg.vfio_container = 20;
+	cfg.vfio_group[0] = 21;
+	cfg.vfio_fns = "0000:00:14.0";
+	ASSERT(session_config_validate(&cfg, errbuf, sizeof(errbuf)) == 0,
+	    errbuf);
+
+	c = cfg;
+	c.bus_fd = 5;
+	c.kernel_fd = 6;
+	memset(c.kernel_hash, 'a', 64);
+	c.kvm_fd = 9;
+	ASSERT(session_bus_argv(&c, argv, buf, sizeof(buf)) == 0,
+	    "devvm: the argv fits");
+	for (i = 0; argv[i] != NULL; i++) {
+		if (strcmp(argv[i], "-O") == 0)
+			h = i;
+		else if (strcmp(argv[i], "-C") == 0)
+			cc = i;
+		else if (strcmp(argv[i], "-V") == 0)
+			v = i;
+		else if (strcmp(argv[i], "-A") == 0)
+			a = i;
+		else if (strcmp(argv[i], "-u") == 0)
+			u = i;
+		else if (strcmp(argv[i], "-G") == 0)
+			g = i;
+	}
+	ASSERT(h > 0 && cc == h + 1 && strcmp(argv[cc + 1], "20") == 0 &&
+	    v == cc + 2 && strcmp(argv[v + 1], "21") == 0 && a > v &&
+	    strcmp(argv[a + 1], "0000:00:14.0") == 0,
+	    "devvm: -O, then its container, group and functions");
+	ASSERT(u == -1 && g == -1, "devvm: no -u, no -G");
+
+#define DEVVM_REFUSED(what, mut) do {					\
+		c = cfg;						\
+		mut;							\
+		ASSERT(session_config_validate(&c, errbuf,		\
+		    sizeof(errbuf)) != 0, "devvm: refused " what);	\
+	} while (0)
+	DEVVM_REFUSED("on a container", c.kind = SESSION_KIND_CONTAINER);
+	DEVVM_REFUSED("with a NIC", c.net = SESSION_NET_NAT);
+	DEVVM_REFUSED("as the net VM", c.net = SESSION_NET_TRUNK);
+	DEVVM_REFUSED("with a share", (c.share = 1, c.share_dir = "/srv"));
+	DEVVM_REFUSED("with its own kernel", c.kernel_path = "/boot/k");
+	DEVVM_REFUSED("with a disk path", c.disk_path = "/srv/d");
+	DEVVM_REFUSED("with a GPU device", c.vm_gpu = "none");
+	DEVVM_REFUSED("as ttvm", c.backup = 1);
+	DEVVM_REFUSED("under another name", c.name = "devices");
+	DEVVM_REFUSED("under another uid",
+	    c.session_uid = c.run_uid = c.run_gid = 500100);
+	DEVVM_REFUSED("its uid without it", c.devvm = 0);
+	DEVVM_REFUSED("its name without it",
+	    (c.devvm = 0, c.session_uid = c.run_uid = c.run_gid = 500100));
+#undef DEVVM_REFUSED
+	tests_passed++;
+	printf("PASS: devvm: its config fixed, its argv, its refusals\n");
+}
+
+/*
  * ttvm's config: fixed in code, valid as it is; its argv the blob, -p, the
  * place's disk on -b and the point on -r, its RAM and one vCPU, no -u; the
  * idle I/O class; and the refusals: on another kind, with a NIC, a share, a
@@ -10247,6 +10332,7 @@ main(int argc, char *argv[])
 	test_nctx_open();
 	test_gpufw_open();
 	test_backup_config();
+	test_devvm_config();
 	test_launcher_tree();
 	test_tree_file_ok();
 	test_launcher_tree_self();

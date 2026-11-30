@@ -91,13 +91,26 @@ int	net_role_cmdline(const char *line);
  * (-W) writes: GFX_ROLE_NONE when absent, GFX_ROLE_TRUNK for "trunk", -1
  * for anything else -- a role unknown or with a tail, a second token, or
  * beside a word only another machine is given (swm_net, swm_dns,
- * swm_ntp, swm_share, swm_user, swm_fb): the guest powers off.
+ * swm_ntp, swm_dev, swm_share, swm_user, swm_fb): the guest powers off.
  */
 #define GFX_ROLE_KEY		"swm_gfx="
 #define GFX_ROLE_TRUNK_WORD	"trunk"
 #define GFX_ROLE_NONE	0
 #define GFX_ROLE_TRUNK	1
 int	gfx_role_cmdline(const char *line);
+
+/*
+ * The device VM's role, from swm_dev=<role>, which only dev.vm's VMM (-O)
+ * writes: DEV_ROLE_NONE when absent, DEV_ROLE_USB for "usb", -1 for
+ * anything else -- a role unknown or with a tail, a second token, or
+ * beside a word only another machine is given (swm_net, swm_dns,
+ * swm_ntp, swm_gfx, swm_share, swm_user, swm_fb): the guest powers off.
+ */
+#define DEV_ROLE_KEY		"swm_dev="
+#define DEV_ROLE_USB_WORD	"usb"
+#define DEV_ROLE_NONE	0
+#define DEV_ROLE_USB	1
+int	dev_role_cmdline(const char *line);
 
 /*
  * The clients' resolver the operator named (net_dns), from

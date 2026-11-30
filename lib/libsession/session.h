@@ -75,6 +75,14 @@
 #define TTVM_VMM_MEM		(64ULL << 20)
 #define TTVM_CPU_WEIGHT	50
 /*
+ * The device VM's: its name, outside the wire's grammar as the trunk's, its
+ * RAM (the kernel, its USB stack and the classes it carries, pinned whole by
+ * VFIO), and its VMM's own over it.
+ */
+#define DEVVM_NAME		"dev.vm"
+#define DEVVM_RAM		(384ULL << 20)
+#define DEVVM_VMM_MEM		(64ULL << 20)
+/*
  * The gfx VM's: its VMM's name, outside the wire's grammar as the
  * trunk's; and its slots' vmm-gfx, "gfxvm-slot1" to "gfxvm-slot4", inside
  * it, as vmm-gfx's -n takes only a session's name, and refused to any
@@ -647,6 +655,12 @@ struct session_config {
 	int			 vfio_group[SESSION_VFIO_GROUPS];
 	const char		*vfio_fns;
 	/*
+	 * The device VM: the monitor's own, as ttvm is,
+	 * session_devvm_config's; no file, command line or bus message sets
+	 * it.
+	 */
+	int			 devvm;
+	/*
 	 * ttvm: the monitor's own VM, made by session_backup_config alone:
 	 * the signed "ttvm" image, -p, the place's disk (-b; 0 for a
 	 * network place) and the point (-r; 0 for a scrub), both opened by
@@ -972,6 +986,17 @@ int	session_gpufw_open(const char *root, struct session_config *cfg,
  */
 int	session_backup_config(struct session_config *cfg, const char *daemon,
 	    int place, int point, int reach, char *errbuf, size_t errlen);
+
+/*
+ * The device VM's config, fixed in code as the trunk's: DEVVM_NAME, a VM,
+ * uid and gid DEVVM_UID, DEVVM_RAM, memory.max DEVVM_RAM + DEVVM_VMM_MEM,
+ * the "devvm" blob and -O, no network, no share, no disk; its groups (-C,
+ * -V, -A) the caller's, given before the launch, and a bus that takes no
+ * descriptor either way.  0, or -1 with errbuf: the uid is a real user's or
+ * group's.
+ */
+int	session_devvm_config(struct session_config *cfg, const char *daemon,
+	    char *errbuf, size_t errlen);
 
 /*
  * Bring up a VM's NIC as the monitor, before the launch fork, on the
