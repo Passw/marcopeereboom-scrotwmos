@@ -51,6 +51,18 @@ panel_may_act(enum key_trust key, enum key_trust need, bool opened_real,
 }
 
 /*
+ * Whether the dom0 lock takes a key: a device's, never a program's.  The
+ * lock's password is the world's, the disk key's, so a client's virtual
+ * keyboard (and a device VM's) types nothing into it
+ * (regress/test_panel_gate.c).
+ */
+static inline bool
+lock_may_take(enum key_trust key)
+{
+	return (key != KEY_PROGRAM);
+}
+
+/*
  * What F11's act needs: "on", a point mounted in the session or
  * unmounted, and a point taken now, a real keyboard; off, Delete, a
  * consolidate and a place lose history or write to a disk, so a keyboard

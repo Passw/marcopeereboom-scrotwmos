@@ -19,7 +19,7 @@
  * F2's end and F11's "on" act only on a real keyboard's key, F11's off,
  * d (every point deleted) and place only on a kept keyboard's, on a panel
  * a real keyboard opened and drew.  Every other row of the table acts on
- * nothing.
+ * nothing.  The dom0 lock takes a device's keys, never a program's.
  */
 
 #include "bin/swm-wl/wl_gate.h"
@@ -54,7 +54,7 @@ main(void)
 	bool				opened, drawn, want;
 	int				a, k, i;
 
-	tally_plan(NACTS * 3 * 4);
+	tally_plan(NACTS * 3 * 4 + 3);
 	for (a = 0; a < NACTS; a++) {
 		need = act[a].mode == 0 ? KEY_REAL :
 		    f11_act_needs((uint32_t)act[a].mode);
@@ -72,5 +72,10 @@ main(void)
 				    "acts on nothing");
 			}
 	}
+	/* The dom0 lock: a device's keys, kept or not; a program's none. */
+	for (k = 0; k < 3; k++)
+		tally_check(lock_may_take(keys[k]) == (keys[k] != KEY_PROGRAM),
+		    "the dom0 lock, %s: %s", keyname[k], keys[k] != KEY_PROGRAM ?
+		    "typed" : "typed into nothing");
 	return (tally_done());
 }

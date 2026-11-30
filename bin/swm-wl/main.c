@@ -5493,7 +5493,8 @@ keyboard_handle_key(struct wl_listener *listener, void *data)
 	 */
 	if (session_locked()) {
 		if (dom0_lock_active()) {
-			if (!key_is_pressed(wlkb, event->keycode)) {
+			if (lock_may_take(wlkb->trust) &&
+			    !key_is_pressed(wlkb, event->keycode)) {
 				char		 utf8[8];
 				xkb_keysym_t	 sym;
 				int		 n;
