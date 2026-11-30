@@ -72,7 +72,7 @@ struct mon_scrub_job {
 	char			fn[MON_SCRUB_FNS][MON_SCRUB_ADDR];
 	size_t			nfn;
 	int			group;		/* its IOMMU group */
-	int			flr;		/* check 5 passed by FLR */
+	int			reset;		/* GPU_RESET_*, check 5's */
 	char			bridge[MON_SCRUB_ADDR];	/* its bus's reset */
 	char			root[MON_SCRUB_ADDR];	/* its root port, or "" */
 	int			alone;		/* alone on its bus */
@@ -327,11 +327,12 @@ uint32_t	mon_scrub_net_wifi(const struct dev_box *, const int *trunk,
 		    size_t n, int *g, int *with);
 
 /*
- * Whether every NIC that goes round the cycle has come to rest: ready,
- * held or in use, none taken, probed or held mid-way.  The trunk starts
- * only then, as it takes its NICs once, at its start.  1 or 0.
+ * Whether every unit of role (GPU_ROLE_NET, GPU_ROLE_DEV) that goes round
+ * the cycle has come to rest: ready, held or in use, none taken, probed
+ * or held mid-way.  The trunk and dev.vm start only then, as each takes
+ * its units once, at its start.  1 or 0.
  */
-int	mon_scrub_net_settled(const struct dev_box *);
+int	mon_scrub_settled(const struct dev_box *, int role);
 
 /*
  * The GPU the cycle takes next: held, its gate run at boot with no check

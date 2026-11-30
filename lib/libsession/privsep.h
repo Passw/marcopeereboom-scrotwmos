@@ -182,6 +182,14 @@ extern int	privsep_dhcp;
 #define PRIVSEP_RESCUE_MAX	64	/* SESSION_NAME_MAX */
 extern char	privsep_rescue[PRIVSEP_RESCUE_MAX];
 /*
+ * dev_vm = 1 in dom0.conf (default 0): at the boot window's close the
+ * monitor holds each xHCI with no input behind it, its IOMMU group whole,
+ * for dev.vm.  Set before privsep_init(), like privsep_allow_hotplug.  Fail
+ * closed: unset or 0 is off.
+ */
+extern int	privsep_dev_vm;
+
+/*
  * points in dom0.conf: whether the monitor keeps a home's points.  Set
  * before privsep_init(), like privsep_allow_hotplug; on unless an
  * explicit 0.
@@ -555,6 +563,8 @@ struct dev_box;
 const struct dev_box	*device_box(void);
 /* The gate on each held GPU of that box, each said (privsep.c). */
 void	device_gpu_gate(const char *sysroot);
+/* dev.vm's units of that box held and gated, at the boot's close. */
+void	device_devvm_hold(const char *sysroot);
 int	device_accept(const char *sysroot, const char *port, uint32_t id,
 	    uint32_t mode);
 int	uevent_wake_pass(const char *sysroot, const char *buf, size_t len);

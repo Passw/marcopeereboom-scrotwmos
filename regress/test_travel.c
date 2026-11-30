@@ -86,7 +86,12 @@
  *   esp       a copy of the disk, its ESP's head zeroed, made again
  *             from its twin by swmtool esp restore (no password), and
  *             booted (30)
- *   hotdisk   boot 31, a blank USB disk plugged past the boot's window:
+ *   devvm     dev_vm added to the first world's
+ *             sealed config; boot 31 with an xHCI with nothing on it
+ *             (--usb-hcd) and the place in: the empty one held, gated and
+ *             given whole to dev.vm, its agent's root hub authorizing
+ *             none; the place's stays the dom0's; the line dropped after
+ *   hotdisk   boot 32, a blank USB disk plugged past the boot's window:
  *             F6 (MOD+F6), the disk, a (no how: it cannot be more space),
  *             the password: "made a hot-plug disk"; g, 1: "given to vm1,
  *             mounted there", vm1's MOD+Shift+F2 sees it XFS at
@@ -95,7 +100,7 @@
  *             line still there; the disk pulled while vm1 has it: "pulled
  *             while vm1 had it" and alert #01030001.  ab's MOD+Shift+F2
  *             copies the probe through /share into its home, read back
- *   foreign   boot 32, a USB disk with a FAT the host made, a file on it:
+ *   foreign   boot 33, a USB disk with a FAT the host made, a file on it:
  *             g, 1: "given to vm1 as it is, mounted there", vm1 reads the
  *             file and adds a line, the top its user's; e: "safe to remove"
  *   nfs       the rig's network (regress/netplace.c): the
@@ -190,16 +195,19 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PLAN		21
+#define PLAN		22
 #define NFS_PLAN	6		/* TRAVEL_ONLY=nfs: its checks */
 #define HOT_PLAN	2		/* TRAVEL_ONLY=hotdisk: its checks */
-#define BOOTS		33
+#define BOOTS		34
 #define QZ_BOOT		27		/* the quiesce's: an hour passes in it */
 #define ROOT_BOOT	28		/* the root's copy to the place */
 #define DR_BOOT		29		/* dr: the dead box's world, restored */
 #define ESP_BOOT	30		/* esp: a dead ESP made again */
-#define HOT_BOOT	31		/* hotdisk: a blank disk made ours, given */
-#define FAT_BOOT	32		/* foreign: a FAT given as it is */
+#define DEVVM_BOOT	31		/* devvm: dev.vm given an empty xHCI */
+/* The devvm leg's line, as an install that answered dev_vm = yes writes it. */
+#define DEVVM_LINE	"dev_vm\t\t\t= 1\n"
+#define HOT_BOOT	32		/* hotdisk: a blank disk made ours, given */
+#define FAT_BOOT	33		/* foreign: a FAT given as it is */
 #define SMB_BOOT	20		/* the smb leg's first */
 #define SMB_END		24		/* past its last */
 #define BOOT_S		900	/* a boot's deadline: qemu_console's own is 300 */
@@ -1225,8 +1233,8 @@ hour_of(int k)
 		return (t0 + 31 * 3600);
 	if (k == ESP_BOOT)
 		return (t0 + 32 * 3600);
-	if (k >= HOT_BOOT)
-		return (t0 + (time_t)(33 + k - HOT_BOOT) * 3600);
+	if (k >= DEVVM_BOOT)
+		return (t0 + (time_t)(33 + k - DEVVM_BOOT) * 3600);
 	/* An hour past sameback's (25), the last on the NFS place. */
 	if (k == DR_BOOT)
 		return (hour_of(SMB_BOOT + 5) + 3600);
@@ -1507,22 +1515,23 @@ place_sum(char *out, size_t len)
 }
 
 /*
- * The first world's config with allow_hotplug off, as an install that
- * answered no (the default) writes it: its dom0.conf out of the sealed
- * config (keys_open_disk -c), the line dropped, sealed back (-C) on the
- * disk's ESP.  0, or -1.
+ * The first world's config changed: its dom0.conf out of the sealed
+ * config (keys_open_disk -c), the line drop dropped (NULL: none; one
+ * not there fails), add added at its end (NULL: none), sealed back (-C)
+ * on the disk's ESP, the tools' lines in <outdir>/<tag>.out.  f7's
+ * allow_hotplug off, as an install that answered no writes it; the
+ * devvm leg's dev_vm on and off again.  0, or -1.
  */
 static int
-hotplug_off(void)
+conf_edit(const char *drop, const char *add, const char *tag)
 {
-	static const char	 line[] = "allow_hotplug\t\t= 1\n";
 	char			 out[PATH_MAX + 32], conf[PATH_MAX + 32];
 	char			 esp[PATH_MAX + 32], loop[64], part[80];
 	char			 penv[160], *c = NULL, *l;
 	size_t			 n;
 	int			 fd, on = 0, rc = -1;
 
-	(void)snprintf(out, sizeof(out), "%s/hotplug-off.out", outdir);
+	(void)snprintf(out, sizeof(out), "%s/%s.out", outdir, tag);
 	(void)snprintf(conf, sizeof(conf), "%s/dom0.conf", w);
 	(void)snprintf(esp, sizeof(esp), "%s/esp", w);
 	(void)snprintf(penv, sizeof(penv), "SWM_WPASS=%s", pass1);
@@ -1541,15 +1550,18 @@ hotplug_off(void)
 	on = 1;
 	if (cmd((const char *[]){ keys_open, "-c", esp, WORLD, conf, NULL },
 	    (const char *[]){ penv, NULL }, out, CMD_S) != 0 ||
-	    (c = slurp(conf)) == NULL || (l = strstr(c, line)) == NULL)
+	    (c = slurp(conf)) == NULL ||
+	    (drop != NULL && (l = strstr(c, drop)) == NULL))
 		goto out;
-	memmove(l, l + sizeof(line) - 1, strlen(l + sizeof(line) - 1) + 1);
+	if (drop != NULL)
+		memmove(l, l + strlen(drop), strlen(l + strlen(drop)) + 1);
 	(void)unlink(conf);
 	n = strlen(c);
 	if ((fd = open(conf, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
 	    0600)) < 0)
 		goto out;
-	if (write(fd, c, n) != (ssize_t)n) {
+	if (write(fd, c, n) != (ssize_t)n || (add != NULL &&
+	    write(fd, add, strlen(add)) != (ssize_t)strlen(add))) {
 		(void)close(fd);
 		goto out;
 	}
@@ -3016,7 +3028,7 @@ main(int argc, char *argv[])
 	    "disk its place, the hour's point copied whole and read back off "
 	    "it, the password alone%s%s", why[0] != '\0' ? ": " : "", why);
 	/* f7: a box that takes no device after its boot, as installed. */
-	if (hotplug_off() != 0)
+	if (conf_edit("allow_hotplug\t\t= 1\n", NULL, "hotplug-off") != 0)
 		say(&boots[14], "allow_hotplug not dropped from the config "
 		    "(see %s/hotplug-off.out)", outdir);
 	else
@@ -3095,6 +3107,40 @@ main(int argc, char *argv[])
 	tally_check(why[0] == '\0', "esp: a dead ESP made again from its twin, "
 	    "no password asked, and the world boots off it; swmdata named "
 	    "as the ESP refused%s%s", why[0] != '\0' ? ": " : "", why);
+
+	/*
+	 * devvm: dev_vm on in the first world's
+	 * config, a boot with an xHCI with nothing on it (qemu_console
+	 * --usb-hcd, 00:1d.0, its record the install's): at the boot
+	 * window's close it is held, gated, readied and given whole to
+	 * dev.vm, whose agent reads its root hub as authorizing none; the
+	 * NVMe disk's and the place's controllers stay the dom0's.  At the
+	 * power off, dev.vm stopped and its controller back to the hold.
+	 * The line out again after.
+	 */
+	if (conf_edit(NULL, DEVVM_LINE, "devvm-on") != 0)
+		say(&boots[DEVVM_BOOT], "dev_vm not added to the config (see "
+		    "%s/devvm-on.out)", outdir);
+	else {
+		boot(DEVVM_BOOT, WORLD, pass1, "session ab: launched", 0,
+		    (const char *[]){ "--usb-hcd", "--until", "dev.vm: started",
+		    "--until", "authorization off", "--powerdown", NULL },
+		    (const char *[]){
+		    "dev.vm: 0000:00:1d.0 held, its IOMMU group whole",
+		    "dev.vm: 0000:00:1d.0 given whole", "dev.vm: started",
+		    "dev: 2 root hub(s), 0 device(s), authorization off",
+		    "a USB device on it at boot: the dom0's",
+		    "dev.vm: stopped", "dev.vm: 0000:00:1d.0 back: the hold next",
+		    NULL }, (const char *[]){ "dev.vm: the launch failed",
+		    "dev.vm: no controller given", "launch failed", NULL });
+		if (conf_edit(DEVVM_LINE, NULL, "devvm-off") != 0)
+			say(&boots[DEVVM_BOOT], "dev_vm not dropped from the "
+			    "config (see %s/devvm-off.out)", outdir);
+	}
+	(void)snprintf(why, sizeof(why), "%s", boot_why(DEVVM_BOOT));
+	tally_check(why[0] == '\0', "devvm: an empty xHCI held at the boot "
+	    "window's close, given whole to dev.vm, its root hub authorizing "
+	    "none%s%s", why[0] != '\0' ? ": " : "", why);
 
 	if (only_local)
 		goto done;

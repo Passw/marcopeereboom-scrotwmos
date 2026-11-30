@@ -1702,9 +1702,11 @@ main(int argc, char **argv)
 		/* An xHCI controller present at boot but NO device: the security
 		 * test hot-adds a usb-kbd onto it AFTER the compositor is up
 		 * (--hotplug-after-marker), to prove a post-boot USB insertion is
-		 * NOT accepted (the BadUSB vector must be closed). */
+		 * NOT accepted (the BadUSB vector must be closed).  At 00:1d.0
+		 * every run, so the install's record of it (gpu_rom_bare) holds
+		 * at a later boot: the one dev.vm takes (test_travel's devvm). */
 		qadd(qargv, &qn, (char *)"-device");
-		qadd(qargv, &qn, (char *)"qemu-xhci,id=xhci0");
+		qadd(qargv, &qn, (char *)"qemu-xhci,id=xhci0,addr=0x1d");
 	}
 	if (shot != NULL || nsteps > 0 || hotplug) {
 		/* A QMP socket so we can, once the marker is reached, screendump

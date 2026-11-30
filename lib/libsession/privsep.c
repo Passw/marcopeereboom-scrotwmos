@@ -248,6 +248,7 @@ static struct timespec		screen_notbefore;
  * the uevent relay below.  Fail closed: anything but an explicit 1 leaves it 0.
  */
 int				privsep_allow_hotplug;
+int				privsep_dev_vm;
 int				privsep_byol;
 
 const char *
@@ -401,11 +402,40 @@ static int			monitor_trunk_off;
 static uid_t			monitor_trunk_owner;	/* the operator */
 /* A VM's vmm-gfx, in the monitor's own tree ("" when none). */
 static char			monitor_gfx_bin[SESSION_PATH_MAX];
-/* The trunk's NICs, each its index in the box, -1 past the last. */
-static int			monitor_trunk_nic[SESSION_VFIO_GROUPS] = {
-				    -1, -1, -1, -1 };
-static char			monitor_trunk_fns[SESSION_VFIO_GROUPS *
-				    MON_SCRUB_FNS * MON_SCRUB_ADDR];
+/*
+ * The units a VM was given whole: each its index in the box, -1 past the
+ * last, and their functions, -F's list.  The trunk's NICs; dev.vm's xHCIs.
+ */
+struct monitor_units {
+	int	g[SESSION_VFIO_GROUPS];
+	char	fns[SESSION_VFIO_GROUPS * MON_SCRUB_FNS * MON_SCRUB_ADDR];
+};
+static struct monitor_units	monitor_trunk_units = { { -1, -1, -1, -1 },
+				    "" };
+static struct monitor_units	monitor_devvm_units = { { -1, -1, -1, -1 },
+				    "" };
+
+/* How many units u has. */
+static size_t
+monitor_units_n(const struct monitor_units *u)
+{
+	size_t	n;
+
+	for (n = 0; n < SESSION_VFIO_GROUPS && u->g[n] >= 0; n++)
+		;
+	return (n);
+}
+
+/*
+ * dev.vm: its VMM, -1 none; its bus, the
+ * monitor's end, kept for its life; its stderr; and whether it ran this
+ * boot.  Once a boot: after it its controllers stay held till power off
+ * (the hold after a guest), and nothing starts it again.
+ */
+static pid_t			monitor_devvm_pid = -1;
+static int			monitor_devvm_bus = -1;
+static struct mon_log		monitor_devvm_out;
+static int			monitor_devvm_ran;
 
 /*
  * Whether the net VM has a NIC to route through: the world has a network
@@ -485,7 +515,8 @@ static void	monitor_screen_stop(void);
 static void	monitor_gfxvm_end(const char *why);
 static int	monitor_trunk_can_run(void);
 static void	monitor_gfx_find(void);
-static void	monitor_trunk_nics_end(int status);
+static void	monitor_units_end(struct monitor_units *, const char *, int);
+static void	monitor_devvm_gone(int status);
 static void	monitor_trunk_gone(int status, uint32_t code, int raise);
 static uint32_t	monitor_nic_revoke(const struct gpu_rom_id *id);
 static void	monitor_nicm_gone(void);
@@ -2160,22 +2191,22 @@ handle_net_status(int ctl_fd)
 	 * NIC's address, if any (mon_scrub_net_uplink).
 	 */
 	out.uplink = HELPER_NET_UPLINK_NONE;
-	if (privsep_uplink || monitor_trunk_nic[0] >= 0) {
-		out.uplink = mon_scrub_net_uplink(&devs, monitor_trunk_nic[0],
-		    mon_nicm_busy(&monitor_nicm) ? monitor_nicm.g : -1, &i,
-		    &with);
+	if (privsep_uplink || monitor_trunk_units.g[0] >= 0) {
+		out.uplink = mon_scrub_net_uplink(&devs,
+		    monitor_trunk_units.g[0], mon_nicm_busy(&monitor_nicm) ?
+		    monitor_nicm.g : -1, &i, &with);
 		if (i >= 0)
 			dev_net_card(&devs, (size_t)i, with, &out.up);
 	}
 	/* The Wi-Fi card F5 names: the trunk's, or why no VM has it. */
-	out.wifi = mon_scrub_net_wifi(&devs, monitor_trunk_nic,
+	out.wifi = mon_scrub_net_wifi(&devs, monitor_trunk_units.g,
 	    SESSION_VFIO_GROUPS, &wifi, &with);
 	if (wifi >= 0)
 		dev_net_card(&devs, (size_t)wifi, with, &out.wifi_card);
 	/* Each network function the trunk has, a row of F5's network top. */
-	if (monitor_trunk_nic[0] >= 0)
-		out.nnic = dev_net_trunk(&devs, monitor_trunk_fns, out.nic,
-		    out.nic_at);
+	if (monitor_trunk_units.g[0] >= 0)
+		out.nnic = dev_net_trunk(&devs, monitor_trunk_units.fns,
+		    out.nic, out.nic_at);
 	/* The NIC measured on this box, this boot's last. */
 	if (monitor_nicm.g >= 0) {
 		(void)strlcpy(out.measure_addr, monitor_nicm.id.addr,
@@ -2757,7 +2788,7 @@ monitor_trunk_sleep_end(void)
 	uint32_t	 code;
 	int		 status, ms;
 
-	if (pid == -1 || monitor_trunk_nic[0] < 0)
+	if (pid == -1 || monitor_trunk_units.g[0] < 0)
 		return (0);
 	monitor_trunk_kill("ends for the sleep, which cuts its NICs' power");
 	for (ms = 0; ms < MONITOR_SLEEP_TRUNK_MS; ms += 10) {
@@ -3107,6 +3138,8 @@ gpu_hold_fn(const char *sysroot, struct gpu_fn *f)
 	    f->addr);
 	if (device_write(sysroot, rel, "pci-stub") != 0)
 		return;
+	/* Its driver now: one may have bound since the scan (dev.vm's xHCI). */
+	gpu_driver(sysroot, f->addr, f->drv, sizeof(f->drv));
 	if (f->drv[0] != '\0') {
 		(void)snprintf(rel, sizeof(rel), "bus/pci/drivers/%s/unbind",
 		    f->drv);
@@ -3155,6 +3188,22 @@ gpu_hold_slots(const char *sysroot, struct gpu_fn *fn, size_t n)
 	}
 }
 
+/* Each function of unit g held: 1 when each is, else 0. */
+static int
+dev_hold_unit(const char *sysroot, struct dev_box *box, size_t g)
+{
+	size_t	j;
+	int	held = 1;
+
+	for (j = 0; j < box->n; j++)
+		if (dev_of_unit(box, g, j)) {
+			if (!box->fn[j].held)
+				gpu_hold_fn(sysroot, &box->fn[j]);
+			held = held && box->fn[j].held;
+		}
+	return (held);
+}
+
 /*
  * Every NIC's unit, its IOMMU group, display GPU or none: the dom0 has
  * no NIC driver, and the net VM takes them.  Only a group of network
@@ -3165,7 +3214,7 @@ static void
 net_hold_groups(const char *sysroot, struct dev_box *box)
 {
 	struct dev_one	*o;
-	size_t		 g, j;
+	size_t		 g;
 	int		 with;
 
 	for (g = 0; g < box->ng; g++) {
@@ -3178,9 +3227,7 @@ net_hold_groups(const char *sysroot, struct dev_box *box)
 			    "holds more than NICs" : "no IOMMU group");
 			continue;
 		}
-		for (j = 0; j < box->n; j++)
-			if (!box->fn[j].held && dev_of_unit(box, g, j))
-				gpu_hold_fn(sysroot, &box->fn[j]);
+		(void)dev_hold_unit(sysroot, box, g);
 	}
 }
 
@@ -3243,6 +3290,101 @@ device_gpu_gate(const char *sysroot)
 			gpu_gate(sysroot, box, i, GPU_EXPECT_STUB);
 			gpu_report_gate(box, i);
 		}
+}
+
+/*
+ * Whether a USB device of <sysroot>/bus/usb/devices (a port's, not a root
+ * hub's or an interface's) sits under a member of unit g.  A member whose
+ * path does not resolve, or a list unread, may have one: 1, fail closed.
+ */
+static int
+devvm_usb_under(const char *sysroot, const struct dev_box *box, size_t g)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 p[PATH_MAX], real[PATH_MAX], dev[PATH_MAX];
+	size_t		 j, len;
+	int		 under = 0;
+
+	for (j = 0; j < box->n && !under; j++) {
+		if (!dev_of_unit(box, g, j))
+			continue;
+		if (snprintf(p, sizeof(p), "%s/bus/pci/devices/%s", sysroot,
+		    box->fn[j].addr) >= (int)sizeof(p) ||
+		    realpath(p, real) == NULL ||
+		    snprintf(p, sizeof(p), "%s/bus/usb/devices", sysroot) >=
+		    (int)sizeof(p) || (d = opendir(p)) == NULL)
+			return (1);
+		len = strlen(real);
+		while (!under && (errno = 0, de = readdir(d)) != NULL) {
+			if (!device_port_ok(de->d_name))
+				continue;
+			/* One whose path does not resolve may be under it. */
+			if (snprintf(p, sizeof(p), "%s/bus/usb/devices/%s",
+			    sysroot, de->d_name) >= (int)sizeof(p) ||
+			    realpath(p, dev) == NULL)
+				under = 1;
+			else
+				under = strncmp(dev, real, len) == 0 &&
+				    dev[len] == '/';
+		}
+		/* A list cut short may hide one. */
+		if (!under && errno != 0)
+			under = 1;
+		(void)closedir(d);
+	}
+	return (under);
+}
+
+/*
+ * dev.vm's units of the box at the boot window's close (dev_vm=1 in
+ * dom0.conf): each xHCI's, not on Thunderbolt,
+ * its group what dev.vm may take (dev_usb_alone), with no USB device on
+ * it, and the gate refusing it nothing a hold answers, held whole as a
+ * NIC's is, then gated; the cycle readies it.  What was there at boot
+ * stays the dom0's, as allow_hotplug=0 keeps it: the keyboard, the
+ * mouse, the stick the dom0 booted from, a backup place; and one the
+ * gate refuses, which no VM could take.  Said.  Once a boot, in the
+ * loop: each unbind is xhci_hcd's.
+ */
+void
+device_devvm_hold(const char *sysroot)
+{
+	struct dev_box	*box = &devs;
+	const char	*addr;
+	size_t		 g;
+	int		 with;
+
+	for (g = 0; g < box->ng; g++) {
+		if (box->g[g].where != GPU_USB || !dev_box_usable(box, g))
+			continue;
+		addr = box->fn[box->g[g].fi].addr;
+		if (!dev_usb_alone(box, g, &with)) {
+			warnx("dev.vm: %s: %s%s: the dom0's", addr, with >= 0 ?
+			    "its IOMMU group holds " : "no IOMMU group",
+			    with >= 0 ? box->fn[with].addr : "");
+			continue;
+		}
+		if (devvm_usb_under(sysroot, box, g)) {
+			warnx("dev.vm: %s: a USB device on it at boot: the "
+			    "dom0's", addr);
+			continue;
+		}
+		gpu_gate(sysroot, box, g, GPU_EXPECT_STUB);
+		if ((box->g[g].fails & ~GPU_GATE_BY_HOLD) != 0) {
+			gpu_report_gate(box, g);
+			warnx("dev.vm: %s: the gate refuses it: the dom0's",
+			    addr);
+			continue;
+		}
+		warnx("dev.vm: %s %s", addr, dev_hold_unit(sysroot, box, g) ?
+		    "held, its IOMMU group whole" : "not held whole: the gate "
+		    "refuses it");
+		/* Its rows as held: the boot's, on xhci_hcd, matched none. */
+		dev_box_unit_rows(box, g);
+		gpu_gate(sysroot, box, g, GPU_EXPECT_STUB);
+		gpu_report_gate(box, g);
+	}
 }
 
 /*
@@ -4722,9 +4864,8 @@ handle_gpu_status(int ctl_fd)
 	struct helper_gpu_status	s;
 	size_t				n;
 
-	for (n = 0; n < SESSION_VFIO_GROUPS && monitor_trunk_nic[n] >= 0; n++)
-		;
-	gpu_status_pack(&devs, monitor_trunk_nic, n,
+	n = monitor_units_n(&monitor_trunk_units);
+	gpu_status_pack(&devs, monitor_trunk_units.g, n,
 	    mon_nicm_busy(&monitor_nicm) ? monitor_nicm.g : -1, &s);
 	gpu_status_ats("/sys", &devs, mon_scrub_resetting(&monitor_scrub,
 	    &devs), &s);
@@ -5378,7 +5519,7 @@ monitor_trunk_gone(int status, uint32_t code, int raise)
 		    session_cgroup_oom(NET_TRUNK_NAME) : ALERT_OBJ_NONE,
 		    MON_ASYNC_NAME_NONE, (uint64_t)monitor_now_ms());
 	monitor_out_close(&monitor_trunk_out);
-	monitor_trunk_nics_end(status);
+	monitor_units_end(&monitor_trunk_units, "trunk", status);
 	if (raise)
 		monitor_trunk_capped();
 	(void)session_cleanup(NET_TRUNK_NAME);
@@ -5429,6 +5570,10 @@ reap_sessions(void)
 		    (uint64_t)monitor_now_ms())) != 0) {
 			monitor_trunk_gone(status, code, 1);
 			continue;	/* the tick starts the next */
+		}
+		if (pid == monitor_devvm_pid) {
+			monitor_devvm_gone(status);
+			continue;
 		}
 		/* The gfx VM's VMM or a slot's vmm-gfx (monitor_gfxvm_reaped). */
 		if (monitor_gfxvm_reaped(pid, status))
@@ -5501,8 +5646,13 @@ kill_all_sessions(void)
 		(void)net_trunk_reaped(&monitor_trunk, monitor_trunk.pid, 0,
 		    (uint64_t)monitor_now_ms());
 		monitor_out_close(&monitor_trunk_out);
-		monitor_trunk_nics_end(0);
+		monitor_units_end(&monitor_trunk_units, "trunk", 0);
 		(void)session_cleanup(NET_TRUNK_NAME);
+	}
+	/* dev.vm, for good. */
+	if (monitor_devvm_pid != -1) {
+		(void)session_kill(monitor_devvm_pid, 0, 5000, NULL);
+		monitor_devvm_gone(-1);
 	}
 	monitor_held_free_all();
 	/* A NIC's measurement's scratch VM, for good. */
@@ -6737,14 +6887,15 @@ monitor_vm_whole(struct session_config *cfg, struct gpu_pick *pick,
 }
 
 /*
- * The NICs for the trunk: each "ready" one gpu_name names, given as a guest's
- * GPU is (monitor_give_whole).  The first one's container is the VMM's, each
- * group its own -V, every function in one list.  One its gate holds, the
- * next; one that stays ready ends the list.  The trunk starts with the
- * rest.
+ * The units of role for the VM who, its lines tag's: each "ready" one
+ * gpu_name names, given as a guest's GPU is (monitor_give_whole), into u.
+ * The first one's container is the VMM's, each group its own -V, every
+ * function in one list.  One its gate holds, the next; one that stays
+ * ready ends the list.  The VM starts with the rest.
  */
 static void
-monitor_trunk_nics(struct session_config *cfg)
+monitor_units_give(struct session_config *cfg, int role, const char *tag,
+    const char *who, struct monitor_units *u)
 {
 	struct gpu_pick	 pick;
 	char		 fns[MON_SCRUB_FNS * MON_SCRUB_ADDR];
@@ -6752,12 +6903,11 @@ monitor_trunk_nics(struct session_config *cfg)
 	int		 g, c, gr;
 	uint8_t		 held;
 
-	monitor_trunk_fns[0] = '\0';
-	while (privsep_uplink && n < SESSION_VFIO_GROUPS &&
-	    (g = gpu_name(&devs, GPU_ROLE_NET)) >= 0) {
+	u->fns[0] = '\0';
+	while (n < SESSION_VFIO_GROUPS && (g = gpu_name(&devs, role)) >= 0) {
 		held = devs.g[g].hand;
-		if (monitor_give_whole((size_t)g, "trunk", NET_TRUNK_NAME,
-		    &pick, &c, &gr, fns, sizeof(fns)) != 0) {
+		if (monitor_give_whole((size_t)g, tag, who, &pick, &c, &gr,
+		    fns, sizeof(fns)) != 0) {
 			/* Held by its gate, the next; else it stays ready. */
 			if (devs.g[g].hand != held)
 				continue;
@@ -6769,23 +6919,23 @@ monitor_trunk_nics(struct session_config *cfg)
 		else
 			(void)close(c);
 		cfg->vfio_group[n] = gr;
-		off += (size_t)snprintf(monitor_trunk_fns + off,
-		    sizeof(monitor_trunk_fns) - off, "%s%s", n != 0 ? "," : "",
-		    fns);
-		monitor_trunk_nic[n++] = g;
-		warnx("trunk: %s given whole", devs.fn[devs.g[g].fi].addr);
+		off += (size_t)snprintf(u->fns + off, sizeof(u->fns) - off,
+		    "%s%s", n != 0 ? "," : "", fns);
+		u->g[n++] = g;
+		warnx("%s: %s given whole", tag, devs.fn[devs.g[g].fi].addr);
 	}
 	if (n != 0)
-		cfg->vfio_fns = monitor_trunk_fns;
+		cfg->vfio_fns = u->fns;
 }
 
 /*
- * The trunk's end, its VMM's raw wait status, or -1 for a launch that
- * never ran: each of its NICs to the hold, as a VM's GPU
- * (monitor_vm_gpu_end); after it, a NIC is to check again.
+ * The end of the VM that has u, its VMM's raw wait status, or -1 for a
+ * launch that never ran: each unit to the hold, as a VM's GPU
+ * (monitor_vm_gpu_end); after it, a NIC is to check again, any other
+ * held till power off.
  */
 static void
-monitor_trunk_nics_end(int status)
+monitor_units_end(struct monitor_units *u, const char *tag, int status)
 {
 	uint32_t	alert = 0;
 	size_t		i;
@@ -6793,14 +6943,87 @@ monitor_trunk_nics_end(int status)
 
 	if (status != -1)
 		why = mon_scrub_end_why(status, &check, &alert);
-	for (i = 0; i < SESSION_VFIO_GROUPS && monitor_trunk_nic[i] >= 0;
-	    i++) {
-		mon_scrub_end(&devs, (size_t)monitor_trunk_nic[i], why, check,
-		    alert);
-		warnx("trunk: %s back: the hold next",
-		    devs.fn[devs.g[monitor_trunk_nic[i]].fi].addr);
-		monitor_trunk_nic[i] = -1;
+	for (i = 0; i < SESSION_VFIO_GROUPS && u->g[i] >= 0; i++) {
+		mon_scrub_end(&devs, (size_t)u->g[i], why, check, alert);
+		warnx("%s: %s back: the hold next", tag,
+		    devs.fn[devs.g[u->g[i]].fi].addr);
+		u->g[i] = -1;
 	}
+}
+
+/*
+ * dev.vm's start (dev_vm=1), once a boot: when an
+ * xHCI is ready and every one that goes round the cycle is at rest, each
+ * ready one given whole (monitor_units_give), the tree's swm-vmm as the
+ * net VM's (monitor_trunk_vmm), its bus kept.  None given, or a launch
+ * that fails: said, and none again this boot.
+ */
+static void
+monitor_devvm_tick(void)
+{
+	struct session_config	cfg;
+	char			errbuf[256], bad[SESSION_PATH_MAX] = "";
+
+	if (!privsep_dev_vm || monitor_devvm_ran ||
+	    !mon_scrub_settled(&devs, GPU_ROLE_DEV) ||
+	    gpu_name(&devs, GPU_ROLE_DEV) < 0)
+		return;
+	monitor_devvm_ran = 1;
+	if (!monitor_tree_bin_ok(monitor_trunk_vmm, bad, sizeof(bad))) {
+		warnx("dev.vm: no swm-vmm it may run%s%s",
+		    bad[0] != '\0' ? ": " : "", bad);
+		return;
+	}
+	if (session_devvm_config(&cfg, monitor_trunk_vmm, errbuf,
+	    sizeof(errbuf)) != 0 ||
+	    session_vm_files_open(&cfg, errbuf, sizeof(errbuf)) != 0) {
+		warnx("dev.vm: %s", errbuf);
+		return;
+	}
+	monitor_units_give(&cfg, GPU_ROLE_DEV, "dev.vm", DEVVM_NAME,
+	    &monitor_devvm_units);
+	if (monitor_devvm_units.g[0] < 0) {
+		session_vm_files_close(&cfg);
+		warnx("dev.vm: no controller given");
+		return;
+	}
+	monitor_devvm_pid = monitor_launch(&cfg);
+	session_vm_files_close(&cfg);
+	if (monitor_devvm_pid < 0) {
+		monitor_units_end(&monitor_devvm_units, "dev.vm", -1);
+		(void)session_cleanup(DEVVM_NAME);
+		warnx("dev.vm: the launch failed");
+		return;
+	}
+	monitor_devvm_bus = cfg.bus_fd;
+	monitor_out_take(&monitor_devvm_out, &monitor_out_main, "dev.vm");
+	warnx("dev.vm: started (pid %d)", (int)monitor_devvm_pid);
+}
+
+/*
+ * dev.vm reaped, its VMM's raw wait status, or -1 stopped by the
+ * monitor's end: said; its controllers to the hold, held till power off;
+ * its bus and cgroup gone.  Never again this boot: its devices are gone
+ * until power off.
+ */
+static void
+monitor_devvm_gone(int status)
+{
+	if (status == -1)
+		warnx("dev.vm: stopped");
+	else if (WIFSIGNALED(status))
+		warnx("dev.vm: killed by signal %d; its devices gone until "
+		    "power off", WTERMSIG(status));
+	else
+		warnx("dev.vm: exited %d; its devices gone until power off",
+		    WEXITSTATUS(status));
+	monitor_out_close(&monitor_devvm_out);
+	monitor_units_end(&monitor_devvm_units, "dev.vm", status);
+	if (monitor_devvm_bus >= 0)
+		(void)close(monitor_devvm_bus);
+	monitor_devvm_bus = -1;
+	monitor_devvm_pid = -1;
+	(void)session_cleanup(DEVVM_NAME);
 }
 
 /* A VM's functions on -F for the scratch VM of a NIC's measurement. */
@@ -7087,7 +7310,7 @@ monitor_nic_revoke(const struct gpu_rom_id *id)
 	if (devs.g[g].hand == GPU_HAND_READY)
 		mon_scrub_end(&devs, g, GPU_HELD_NONE, 0, 0);
 	for (i = 0; i < SESSION_VFIO_GROUPS; i++)
-		if (monitor_trunk_nic[i] == (int)g)
+		if (monitor_trunk_units.g[i] == (int)g)
 			monitor_trunk_kill("ends: a NIC's record deleted "
 			    "in F9");
 	return (HELPER_REVOKE_OK);
@@ -7155,13 +7378,12 @@ monitor_card_why(const char *addr)
 	size_t	g, n;
 	int	with;
 
-	for (n = 0; n < SESSION_VFIO_GROUPS && monitor_trunk_nic[n] >= 0; n++)
-		;
+	n = monitor_units_n(&monitor_trunk_units);
 	for (g = 0; g < devs.ng; g++)
 		if (gpu_is_net(&devs.fn[devs.g[g].fi]) &&
 		    strcmp(devs.fn[devs.g[g].fi].addr, addr) == 0)
-			return (dev_net_state(&devs, monitor_trunk_nic, n, -1,
-			    g, &with));
+			return (dev_net_state(&devs, monitor_trunk_units.g,
+			    n, -1, g, &with));
 	return (HELPER_NET_UPLINK_NONE);
 }
 
@@ -9197,7 +9419,7 @@ monitor_trunk_can_run(void)
 /*
  * The trunk, each pass of the loop: read what the compositor relayed and
  * judge the relay's deadlines; start one when a switch port is live, its
- * NICs are at rest (mon_scrub_net_settled) and the wait is over, and
+ * NICs are at rest (mon_scrub_settled) and the wait is over, and
  * hand the compositor its bus; then send every live port it was not
  * sent, on the control socket and, once READY, on the sync channel
  * (net_trunk.c).  A CREATE of a switch session never waits on it.  The
@@ -9244,7 +9466,8 @@ monitor_trunk_tick(void)
 	 * allowed for them: a trunk started meanwhile would take it.  One
 	 * that runs keeps running.
 	 */
-	startable = monitor_trunk_can_run() && mon_scrub_net_settled(&devs) &&
+	startable = monitor_trunk_can_run() &&
+	    mon_scrub_settled(&devs, GPU_ROLE_NET) &&
 	    !mon_nicm_busy(&monitor_nicm);
 	if (startable && net_trunk_due_ms(&monitor_trunk, live, now) == 0) {
 		pid = -1;
@@ -9260,7 +9483,9 @@ monitor_trunk_tick(void)
 			warnx("trunk: %s", errbuf);
 			session_vm_files_close(&cfg);
 		} else {
-			monitor_trunk_nics(&cfg);
+			if (privsep_uplink)
+				monitor_units_give(&cfg, GPU_ROLE_NET, "trunk",
+				    NET_TRUNK_NAME, &monitor_trunk_units);
 			if (cfg.vfio_group[0] > 0) {
 				/* Their firmware, the NICs' alone (mon_netfw.h). */
 				if (mon_netfw_open("/" KEYS_FIRMWARE_DIR
@@ -9274,7 +9499,8 @@ monitor_trunk_tick(void)
 			}
 			pid = monitor_launch(&cfg);
 			if (pid < 0)
-				monitor_trunk_nics_end(-1);
+				monitor_units_end(&monitor_trunk_units,
+				    "trunk", -1);
 			ctl = cfg.net_port;	/* the monitor's control end */
 			cfg.net_port = 0;
 			session_vm_files_close(&cfg);
@@ -10103,7 +10329,8 @@ monitor_hang_pass(void)
 #define MONITOR_PFD_SCREEN	(MONITOR_PFD_GFXVM + 1 + 2 * GFXVM_SLOTS)
 #define MONITOR_PFD_PLACE	(MONITOR_PFD_SCREEN + 3)	/* its VMM's */
 #define MONITOR_PFD_NICM	(MONITOR_PFD_PLACE + 1)	/* a measure's VMM's */
-#define MONITOR_PFD_N		(MONITOR_PFD_NICM + 1)
+#define MONITOR_PFD_DEVVM	(MONITOR_PFD_NICM + 1)	/* dev.vm's VMM's */
+#define MONITOR_PFD_N		(MONITOR_PFD_DEVVM + 1)
 
 /*
  * One pass of the sessions' output (mon_log.h): each pipe the poll found
@@ -10146,6 +10373,10 @@ monitor_out_pass(const struct pollfd *pfd)
 	k = MONITOR_PFD_NICM;
 	if (pfd[k].fd >= 0 && pfd[k].revents != 0)
 		(void)mon_log_read(&monitor_nicm_out, now, &pass,
+		    monitor_out_line, NULL);
+	k = MONITOR_PFD_DEVVM;
+	if (pfd[k].fd >= 0 && pfd[k].revents != 0)
+		(void)mon_log_read(&monitor_devvm_out, now, &pass,
 		    monitor_out_line, NULL);
 	for (j = 0; j < MONITOR_MAX_SESSIONS; j++) {
 		i = (next + j) % MONITOR_MAX_SESSIONS;
@@ -10343,6 +10574,7 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 	mon_nicm_init(&monitor_nicm, &monitor_nicm_ops);
 	mon_log_init(&monitor_nicm_out);
 	mon_log_init(&monitor_place_out);
+	mon_log_init(&monitor_devvm_out);
 	/* Its mappings' tag, before a child that maps one is forked. */
 	if (dmcrypt_tag() == NULL)
 		warnx("monitor: no tag for its mappings");
@@ -10505,9 +10737,12 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 			    privsep_allow_hotplug ? "allowed" : "refused",
 			    privsep_allow_hotplug ? 1 : 0);
 			monitor_shut.owed = !privsep_allow_hotplug;
+			if (privsep_dev_vm && !devs.nohold)
+				device_devvm_hold("/sys");
 		}
 		monitor_shut_tick(&monitor_shut, &monitor_alerts, "/sys",
 		    (uint64_t)monitor_now_ms());
+		monitor_devvm_tick();
 		pfd[5].fd = net_trunk_wants_write(&monitor_trunk) ?
 		    monitor_trunk.ctl : -1;
 		pfd[5].events = POLLOUT;
@@ -10613,6 +10848,12 @@ monitor_loop(int ctl_fd, pid_t compositor_pid, int seat_fd, int chan_fd,
 		k = MONITOR_PFD_NICM;
 		pfd[k].fd = mon_log_wants(&monitor_nicm_out, lnow) ?
 		    monitor_nicm_out.fd : -1;
+		pfd[k].events = POLLIN;
+		pfd[k].revents = 0;
+		/* dev.vm's VMM's stderr. */
+		k = MONITOR_PFD_DEVVM;
+		pfd[k].fd = mon_log_wants(&monitor_devvm_out, lnow) ?
+		    monitor_devvm_out.fd : -1;
 		pfd[k].events = POLLIN;
 		pfd[k].revents = 0;
 

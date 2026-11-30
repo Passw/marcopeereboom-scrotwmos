@@ -77,11 +77,13 @@ struct mon_vfio_ops {
 /*
  * The probe of the card whose functions are fn (nfn, the GPU first), in
  * IOMMU group group, on the take's container and group descriptors;
- * flr when check 5 passed by FLR, else the card has a bus reset only.
+ * reset how check 5 passed (GPU_RESET_*): FLR, the bus, or HCRST, the
+ * VMM's at its start, which needs neither VFIO's reset flag nor a hot
+ * reset.
  * Its answer into *a.  Root's, in the child; no sysfs write.
  */
 void	mon_probe_run(const char *sysroot, const char (*fn)[MON_PROBE_ADDR],
-	    size_t nfn, int group, int flr, int container, int grp,
+	    size_t nfn, int group, int reset, int container, int grp,
 	    const struct mon_vfio_ops *ops, struct mon_probe_ans *a);
 
 /*

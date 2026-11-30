@@ -1430,7 +1430,7 @@ _Static_assert(KEYS_SCREEN_HASH_LEN <= KEYS_DISK_KEY_LEN,
  * handoff"; installer/provision.c, nic_records), laid down before each
  * start: /swm-handoff, root's, 0400, the run's world master, which the
  * monitor reads and unlinks; and /swmdata/gpu, root's, 0700, each NIC
- * with no ROM image (gpu_rom_nics) its record sealed under that master,
+ * with no ROM image (gpu_rom_bare) its record sealed under that master,
  * as the install seals one, so its probe finds it approved and the net
  * VM takes it; swmdata a bind of the scratch disk's, as the dom0 opens
  * only a mount there.  L1's root is its own (vmsw_l1).  0, or -1.
@@ -1440,7 +1440,7 @@ dom0_lay(void)
 {
 	static const uint8_t	 zero[KEYS_DISK_KEY_LEN];
 	static int		 bound;
-	struct gpu_rom_id	 nic[GPU_ROM_NICS_MAX];
+	struct gpu_rom_id	 nic[GPU_ROM_BARE_MAX];
 	struct gpu_rom_rec	 rec;
 	uint8_t			 buf[KEYS_HANDOFF_LEN], env[512];
 	char			 name[KEYS_BLOB_NAME_LEN + 1];
@@ -1468,7 +1468,7 @@ dom0_lay(void)
 	    errno != EEXIST) || (gfd = open(SESSION_SWMDATA_ROOT "/"
 	    SESSION_GPU_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC)) == -1 ||
-	    (n = gpu_rom_nics("/sys", nic, sizeof(nic) / sizeof(nic[0]))) < 0)
+	    (n = gpu_rom_bare("/sys", nic, sizeof(nic) / sizeof(nic[0]))) < 0)
 		goto out;
 	for (i = 0; i < n; i++) {
 		memset(&rec, 0, sizeof(rec));

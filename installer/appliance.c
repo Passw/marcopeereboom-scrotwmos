@@ -498,6 +498,8 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 #endif
 	if (strcmp(ans->allow_hotplug, "yes") == 0)
 		fprintf(f, "allow_hotplug\t\t= 1\n");
+	if (strcmp(ans->dev_vm, "yes") == 0)
+		fprintf(f, "dev_vm\t\t\t= 1\n");
 	/*
 	 * A home's points, each hour: off.  The decoy's always: it has
 	 * none, its VM's disk neither.

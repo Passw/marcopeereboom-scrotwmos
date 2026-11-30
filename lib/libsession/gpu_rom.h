@@ -227,15 +227,16 @@ const char	*gpu_rom_words(int answer);
 const char	*gpu_rom_src_words(uint32_t src);
 
 /*
- * The machine's network functions under sysroot (/sys) with no ROM image
- * (no rom file: VFIO's ROM region is empty too, so the probe reads "no
- * ROM image"), their identities into out, at most max: the records the
- * install, and the add of a world, seal (installer/provision.c).  How
- * many, or -1 when sysfs cannot be read.  GPU_ROM_NICS_MAX: the most a
+ * The machine's network functions and xHCIs under sysroot (/sys) with no
+ * ROM image (no rom file: VFIO's ROM region is empty too, so the probe
+ * reads "no ROM image"), their identities into out, at most max: the
+ * records the install, and the add of a world, seal
+ * (installer/provision.c), so no question is asked of them.  How many,
+ * or -1 when sysfs cannot be read.  GPU_ROM_BARE_MAX: the most a
  * box records.
  */
-#define GPU_ROM_NICS_MAX	16
-int	gpu_rom_nics(const char *sysroot, struct gpu_rom_id *out,
+#define GPU_ROM_BARE_MAX	16
+int	gpu_rom_bare(const char *sysroot, struct gpu_rom_id *out,
 	    size_t max);
 
 /*

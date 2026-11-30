@@ -46,6 +46,8 @@ _Static_assert(DEV_MAX == HELPER_GPUS, "GPU_STATUS carries every GPU kept");
 
 #define PCI_CLASS_BRIDGE_PCI	0x0604		/* base and subclass */
 #define PCI_SUBCLASS_HDA	0x0403		/* base and subclass */
+#define PCI_SUBCLASS_USB	0x0c03		/* base and subclass: any USB */
+#define PCI_BASE_MEMORY		0x05		/* a memory controller: SRAM */
 #define PCI_CLASS_XHCI		0x0c0330	/* the whole class */
 #define PCI_CLASS_UCSI		0x0c8000
 #define PCI_CLASS_MASK		0xffffff	/* class, subclass, prog-if */
@@ -636,7 +638,7 @@ int
 dev_box_usable(const struct dev_box *box, size_t g)
 {
 	return (box->box == GPU_BOX_READ || (box->box == GPU_BOX_NO_DISPLAY &&
-	    g < box->ng && 
+	    g < box->ng &&
 	    gpu_role_of(&box->fn[box->g[g].fi]) != GPU_ROLE_GUEST));
 }
 
@@ -647,32 +649,36 @@ dev_box_shares(const struct dev_box *box)
 }
 
 void
-dev_box_rows(struct dev_box *box)
+dev_box_unit_rows(struct dev_box *box, size_t i)
 {
 	static const uint8_t	 path[GPU_PATHS] = {
 		GPU_NCTX, GPU_VENUS, GPU_VFIO, GPU_SRIOV, GPU_GFXVM
 	};
-	struct dev_one		*g;
-	const struct gpu_fn	*f;
-	size_t			 i, p, r;
+	struct dev_one		*g = &box->g[i];
+	const struct gpu_fn	*f = &box->fn[g->fi];
+	size_t			 p, r;
 
-	for (i = 0; i < box->ng; i++) {
-		g = &box->g[i];
-		f = &box->fn[g->fi];
-		if (g->where != GPU_EXTERNAL)
-			g->where = (int)g->fi == box->disp ? GPU_DISPLAY :
-			    gpu_is_net(f) ? GPU_NET : gpu_is_usb(f) ? GPU_USB :
-			    f->parent == GPU_PARENT_ROOT ? GPU_ONBOARD :
-			    GPU_SECOND;
-		g->release = NULL;
-		for (p = 0; p < GPU_PATHS; p++) {
-			g->row[p] = NULL;
-			for (r = 0; r < gpu_nrows && g->row[p] == NULL; r++)
-				if ((gpu_rows[r].paths & path[p]) &&
-				    gpu_row_match(&gpu_rows[r], f, g->where))
-					g->row[p] = &gpu_rows[r];
-		}
+	if (g->where != GPU_EXTERNAL)
+		g->where = (int)g->fi == box->disp ? GPU_DISPLAY :
+		    gpu_is_net(f) ? GPU_NET : gpu_is_usb(f) ? GPU_USB :
+		    f->parent == GPU_PARENT_ROOT ? GPU_ONBOARD : GPU_SECOND;
+	g->release = NULL;
+	for (p = 0; p < GPU_PATHS; p++) {
+		g->row[p] = NULL;
+		for (r = 0; r < gpu_nrows && g->row[p] == NULL; r++)
+			if ((gpu_rows[r].paths & path[p]) &&
+			    gpu_row_match(&gpu_rows[r], f, g->where))
+				g->row[p] = &gpu_rows[r];
 	}
+}
+
+void
+dev_box_rows(struct dev_box *box)
+{
+	size_t	i;
+
+	for (i = 0; i < box->ng; i++)
+		dev_box_unit_rows(box, i);
 }
 
 /* g's release row for VFIO: the one gpu_row_here stands in for. */
@@ -734,8 +740,13 @@ dev_box_installable(const struct dev_box *box, size_t g)
 	return (1);
 }
 
-int
-dev_net_alone(const struct dev_box *box, size_t g, int *with)
+/*
+ * Unit g's group of members that are each ok: 1, else 0 and the
+ * lowest-address member that is not in *with (-1 for no group at all).
+ */
+static int
+dev_group_alone(const struct dev_box *box, size_t g, int *with,
+    int (*ok)(const struct gpu_fn *))
 {
 	const struct gpu_fn	*gf = &box->fn[box->g[g].fi], *f;
 	size_t			 j;
@@ -743,14 +754,59 @@ dev_net_alone(const struct dev_box *box, size_t g, int *with)
 	*with = -1;
 	for (j = 0; j < box->n; j++) {
 		f = &box->fn[j];
-		/* A member whose class did not read: not a NIC, fail closed. */
+		/* A member whose class did not read: not ok, fail closed. */
 		if (((gf->group >= 0 && f->group == gf->group && !f->cls_ok) ||
-		    (dev_of_unit(box, g, j) && !gpu_is_net(f))) &&
+		    (dev_of_unit(box, g, j) && !ok(f))) &&
 		    (*with < 0 ||
 		    strcmp(f->addr, box->fn[*with].addr) < 0))
 			*with = (int)j;
 	}
 	return (*with < 0 && gf->group >= 0);
+}
+
+int
+dev_net_alone(const struct dev_box *box, size_t g, int *with)
+{
+	return (dev_group_alone(box, g, with, gpu_is_net));
+}
+
+/*
+ * What dev.vm may take beside an xHCI, dev_usb_alone's, each class
+ * named: another xHCI, a network function, a memory controller (the
+ * xHCI's SRAM).  Not a companion UHCI, OHCI or EHCI, which the devvm
+ * kernel has no driver for, nor USB4's NHI, nor the rest of 0x0c80,
+ * I2C controllers among them: a keyboard there is the boot's.
+ */
+static int
+dev_usb_member(const struct gpu_fn *f)
+{
+	return (gpu_is_usb(f) || gpu_is_net(f) ||
+	    (f->cls >> 16) == PCI_BASE_MEMORY);
+}
+
+int
+dev_usb_alone(const struct dev_box *box, size_t g, int *with)
+{
+	return (dev_group_alone(box, g, with, dev_usb_member));
+}
+
+int
+dev_unit_reset(const char *sysroot, const struct dev_box *box, size_t g)
+{
+	size_t	j, n = 0;
+	int	flr = 1;
+
+	for (j = 0; j < box->n; j++)
+		if (dev_of_unit(box, g, j)) {
+			n++;
+			if (gpu_flr(sysroot, box->fn[j].addr) == NULL)
+				flr = 0;
+		}
+	if (flr)
+		return (GPU_RESET_FLR);
+	return (n == 1 && gpu_is_usb(&box->fn[box->g[g].fi]) &&
+	    box->fn[box->g[g].fi].parent == GPU_PARENT_ROOT ?
+	    GPU_RESET_HCRST : GPU_RESET_BUS);
 }
 
 uint32_t
@@ -1693,22 +1749,18 @@ gpu_flr(const char *sysroot, const char *addr)
 }
 
 /*
- * 5: reset on its own.  Every card function with FLR: passed.  Else the
- * bus: none on a root bus, none on a bus shared with another function;
- * otherwise unproven until the kernel's hot-reset probe answers.
+ * 5: reset on its own, by the kind gpu_gate decided (dev_unit_reset).
+ * FLR, or an xHCI's HCRST: passed.  Else the bus: none on a root bus,
+ * none on a bus shared with another function; otherwise unproven until
+ * the kernel's hot-reset probe answers.
  */
 static int
 gpu_check_reset(const char *sysroot, const struct dev_box *box, size_t g)
 {
 	const struct gpu_fn	*gf = &box->fn[box->g[g].fi];
 	size_t			 j;
-	int			 flr = 1;
 
-	for (j = 0; j < box->n; j++)
-		if (dev_of_unit(box, g, j) && gpu_flr(sysroot,
-		    box->fn[j].addr) == NULL)
-			flr = 0;
-	if (flr)
+	if (box->g[g].reset != GPU_RESET_BUS)
 		return (GPU_PASS);
 	if (gf->parent < 0)	/* a root bus, or a bus not found */
 		return (GPU_FAIL);
@@ -1959,6 +2011,7 @@ gpu_gate(const char *sysroot, struct dev_box *box, size_t g, int expect)
 	o->expect = (uint8_t)expect;
 	o->why7 = gpu_topology(sysroot, box, g, o->topo, sizeof(o->topo)) ==
 	    0 ? GPU_WHY7_NONE : GPU_WHY7_TOPOLOGY;
+	o->reset = (uint8_t)dev_unit_reset(sysroot, box, g);
 	for (i = 0; i < gpu_nchecks; i++) {
 		r = gpu_checks[i].fn(sysroot, box, g);
 		if (r == GPU_UNPROVEN)
@@ -2522,6 +2575,9 @@ gpu_status_check(struct helper_gpu_status *s)
 		    h->cls != GPU_CLASS_ACCEL && h->cls != GPU_CLASS_NETWORK &&
 		    h->cls != GPU_CLASS_SERIAL) ||
 		    h->where < GPU_EXTERNAL || h->where > GPU_USB ||
+		    /* An xHCI at GPU_USB, or on Thunderbolt; none else there. */
+		    (h->where == GPU_USB) != (h->cls == GPU_CLASS_SERIAL &&
+		    h->where != GPU_EXTERNAL) ||
 		    h->held > 1 ||
 		    (h->first > GPU_GATE_ATS && h->first != GPU_GATE_NOT_RUN) ||
 		    (h->paths & ~(GPU_NCTX | GPU_GFXVM | GPU_VFIO)) != 0 ||

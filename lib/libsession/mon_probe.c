@@ -285,7 +285,7 @@ rom_read(const char *sysroot, const struct mon_vfio_ops *ops, int dev,
 
 void
 mon_probe_run(const char *sysroot, const char (*fn)[MON_PROBE_ADDR],
-    size_t nfn, int group, int flr, int container, int grp,
+    size_t nfn, int group, int reset, int container, int grp,
     const struct mon_vfio_ops *vops, struct mon_probe_ans *a)
 {
 	struct mon_vfio_ops	ops;
@@ -354,7 +354,8 @@ mon_probe_run(const char *sysroot, const char (*fn)[MON_PROBE_ADDR],
 			note(a, "%s: no info", fn[i]);
 			goto out;
 		}
-		if (flr && !(info.flags & VFIO_DEVICE_FLAGS_RESET)) {
+		if (reset == GPU_RESET_FLR &&
+		    !(info.flags & VFIO_DEVICE_FLAGS_RESET)) {
 			note(a, "%s: no reset flag after its open", fn[i]);
 			a->refused |= 1U << GPU_GATE_RESET;
 		}
@@ -362,8 +363,10 @@ mon_probe_run(const char *sysroot, const char (*fn)[MON_PROBE_ADDR],
 	/* 6: the hot-reset probe; for a bus-only card, it decides check 5. */
 	r = hot_alone(&ops, dev[0], fn, nfn, group, a);
 	a->alone = r == 1;
-	if (!flr && r != 1)
+	if (reset == GPU_RESET_BUS && r != 1)
 		a->refused |= 1U << GPU_GATE_RESET;
+	if (reset == GPU_RESET_HCRST)
+		note(a, "reset: the VMM's HCRST");
 	if (!(a->refused & (1U << GPU_GATE_RESET)))
 		a->proven |= 1U << GPU_GATE_RESET;
 	/* 7: ATS Control, for the log: check 8 was decided at boot. */

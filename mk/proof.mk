@@ -122,13 +122,14 @@ proof-preflight:
 
 # One machine: OVMF, the media $(2) a read-only USB stick on xHCI, the
 # blank or installed NVMe disk $(3), qemu's user network on the NIC every
-# boot of the disk has, four CPUs and 6 GiB, behind an IOMMU (no dom0
-# installs without one), in a slot; $(4) the run's own words (fw_cfg,
+# boot of the disk has, an xHCI with nothing on it (its record sealed at
+# install, for test_travel's devvm), four CPUs and 6 GiB, behind an IOMMU
+# (no dom0 installs without one), in a slot; $(4) the run's own words (fw_cfg,
 # markers); the serial to $(5), qemu_console's to $(6).  An hour, then
 # the guest must power off by itself, qemu exit 0.
 proof_machine = $(call proof_slot,$(QC) --ovmf $(OVMF) --vars $(1) \
-    --img $(2) --usb-disk --ro --target $(3) --net --nic e1000e --smp 4 \
-    --mem 6144 --viommu $(4) --off --timeout 3600 > $(5) 2> $(6))
+    --img $(2) --usb-disk --ro --target $(3) --net --nic e1000e --usb-hcd \
+    --smp 4 --mem 6144 --viommu $(4) --off --timeout 3600 > $(5) 2> $(6))
 
 # --- phase 1 -------------------------------------------------------------
 

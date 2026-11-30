@@ -232,6 +232,8 @@ struct install_answer {
 	char	*dns;		/* static: "192.168.1.1" or "a,b"	*/
 	char	*allow_hotplug;	/* "yes"/"no" (default no): devices after
 				   boot, input and NICs alike		*/
+	char	*dev_vm;	/* "yes"/"no" (default no): the empty USB
+				   controllers to dev.vm		*/
 	char	*points;	/* "yes"/"no" (default yes): a home's
 				   points, each hour			*/
 	char	*backup_disk;	/* dom0: a /dev/disk/by-id/ disk erased

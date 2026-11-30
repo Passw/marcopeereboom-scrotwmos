@@ -213,6 +213,18 @@ struct dev_box;
 #define GPU_GATE_FIXED		6
 #define GPU_GATE_GROUP		7
 #define GPU_GATE_ATS		8
+/* The checks only a hold answers: whether held, its slot's held too. */
+#define GPU_GATE_BY_HOLD	((1U << GPU_GATE_HELD) | (1U << GPU_GATE_GROUP))
+
+/*
+ * How a unit is reset (check 5, and the hand-off's take, probe and hold):
+ * its bridge's secondary bus reset, each function's FLR, or, one xHCI
+ * function alone on a root bus, its class's, the VMM's HCRST at each
+ * start (vmm/vfio.c xhci_reset).
+ */
+#define GPU_RESET_FLR		0
+#define GPU_RESET_BUS		1
+#define GPU_RESET_HCRST		2
 
 /*
  * The driver the gate reads back on a held GPU's card (checks 1 and 7):
@@ -462,6 +474,7 @@ struct dev_one {
 	size_t			 fi;		/* its index in box->fn[] */
 	uint8_t			 where;		/* GPU_EXTERNAL, ... */
 	const struct gpu_row	*row[GPU_PATHS];	/* per path, or NULL */
+	uint8_t			 reset;		/* GPU_RESET_*, the gate's */
 	uint16_t		 fails;		/* bit N: check N failed */
 	uint16_t		 unproven;	/* bit N: check N not proven */
 	uint8_t			 first;		/* lowest failed, 0, NOT_RUN */
@@ -520,6 +533,8 @@ int	dev_box_usable(const struct dev_box *box, size_t g);
  * not (GPU_BOX_READ, GPU_BOX_SHARED).  1 or 0.
  */
 int	dev_box_shares(const struct dev_box *box);
+/* Unit g's where and its row per path, on drv as now read.  Pure. */
+void	dev_box_unit_rows(struct dev_box *box, size_t g);
 /* Each GPU's where and its row per path, on drv as now read.  Pure. */
 void	dev_box_rows(struct dev_box *box);
 /*
@@ -562,6 +577,22 @@ int	dev_box_installable(const struct dev_box *box, size_t g);
  * else 0: *with names the sharer, -1 for no group at all.
  */
 int	dev_net_alone(const struct dev_box *box, size_t g, int *with);
+/*
+ * dev.vm's rule for xHCI g's group (device_devvm_hold): each member
+ * (dev_of_unit) an xHCI, a network function or a memory controller (the
+ * xHCI's SRAM), its class read; never a companion controller, the
+ * display GPU, a disk's controller or the chipset.  1, else 0 and the
+ * lowest-address member that is not in *with (-1 for no group at all).
+ */
+int	dev_usb_alone(const struct dev_box *box, size_t g, int *with);
+/*
+ * How unit g resets (GPU_RESET_*), decided once by gpu_gate into its
+ * reset, which check 5 and the hand-off read: FLR when each function
+ * has it; else HCRST for one xHCI function alone on a root bus; else its
+ * bridge's bus reset.
+ */
+int	dev_unit_reset(const char *sysroot, const struct dev_box *box,
+	    size_t g);
 /*
  * Why network function g goes to no VM (helper.h HELPER_NET_UPLINK_*,
  * UNREAD to NOT), in the order a NIC gets there: its box (unread, the

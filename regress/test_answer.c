@@ -150,7 +150,7 @@ test_worlds(void)
 	    streq(ans.world[1].isolation, "container") &&
 	    streq(ans.world[2].isolation, "vm") &&
 	    streq(ans.network, "dhcp") && streq(ans.allow_hotplug, "no") &&
-	    streq(ans.points, "yes"),
+	    streq(ans.dev_vm, "no") && streq(ans.points, "yes"),
 	    "worlds: A/B, rescue and decoy parse, with their defaults");
 	answer_free(&ans);
 	tally_check(streq(answer_pkgset_packages("chromium"),
@@ -178,9 +178,9 @@ test_worlds(void)
 	    "worlds: a dom0 with no world is refused, a login or not");
 	tally_check(parses(B) && parses(B "swap = 1G\n") &&
 	    parses("base = byol\n" D "user = u\n") &&
-	    !parses(B "allow_hotplug = no\n"),
+	    !parses(B "allow_hotplug = no\n") && !parses(B "dev_vm = no\n"),
 	    "byol: swap taken, a plan with no hash taken (install asks), "
-	    "allow_hotplug refused (a dom0's)");
+	    "allow_hotplug and dev_vm refused (a dom0's)");
 	tally_check(refused_with("base = byol\n" D "user = u\n"
 	    "password_hash = $6$rounds=5000$salt$x\n",
 	    "password_hash: fewer than " INSTALL_HASH_ROUNDS_S " rounds") &&
@@ -906,6 +906,10 @@ test_network(void)
 	tally_check(parse(DW "allow_hotplug = yes\n", &ans) == 0 &&
 	    streq(ans.allow_hotplug, "yes"), "allow_hotplug = yes is taken");
 	answer_free(&ans);
+	tally_check(parse(DW "dev_vm = yes\n", &ans) == 0 &&
+	    streq(ans.dev_vm, "yes") && !parses(DW "dev_vm = maybe\n"),
+	    "dev_vm = yes is taken, a word but yes or no refused");
+	answer_free(&ans);
 	/* erase and unattended: yes or no, no by default. */
 	tally_check(parse(DW, &ans) == 0 && streq(ans.erase, "no") &&
 	    streq(ans.unattended, "no"),
@@ -1018,7 +1022,7 @@ main(void)
 	struct install_answer	ans;
 	struct sigaction	sa;
 
-	tally_plan(163);
+	tally_plan(164);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = fatal_handler;
 	(void)sigaction(SIGSEGV, &sa, NULL);

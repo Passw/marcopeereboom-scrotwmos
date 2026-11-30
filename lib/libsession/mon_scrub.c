@@ -135,7 +135,7 @@ take_child(const struct mon_scrub *s, int ch)
 
 	memset(&a, 0, sizeof(a));
 	a.code = HAND_FAIL;
-	for (i = 0; s->job.flr && i < s->job.nfn; i++) {
+	for (i = 0; s->job.reset == GPU_RESET_FLR && i < s->job.nfn; i++) {
 		word = gpu_flr(s->sysroot, s->job.fn[i]);
 		(void)snprintf(rel, sizeof(rel),
 		    "bus/pci/devices/%s/reset_method", s->job.fn[i]);
@@ -312,13 +312,24 @@ hold_reset(const struct mon_scrub *s, char *text)
 	size_t		i;
 	int		rc = 0, n;
 
-	for (i = 0; s->job.flr && i < s->job.nfn; i++) {
+	for (i = 0; s->job.reset == GPU_RESET_FLR && i < s->job.nfn; i++) {
 		(void)snprintf(rel, sizeof(rel), "bus/pci/devices/%s/reset",
 		    s->job.fn[i]);
 		if (hand_write(s, text, rel, "1") != 0)
 			rc = -1;
 	}
-	if (s->job.flr && (!s->job.alone || s->job.bridge[0] == '\0'))
+	/*
+	 * HCRST is the VMM's, at a start, before any guest's code; dev.vm
+	 * starts once a boot, so after its end the controller stays held
+	 * with no reset and goes to no VM.
+	 */
+	if (s->job.reset == GPU_RESET_HCRST) {
+		mon_text_add(text, MON_SCRUB_TEXT, "no reset here: HCRST is "
+		    "the VMM's at a start");
+		return (0);
+	}
+	if (s->job.reset == GPU_RESET_FLR && (!s->job.alone ||
+	    s->job.bridge[0] == '\0'))
 		return (rc);
 	if (s->job.bridge[0] == '\0') {
 		mon_text_add(text, MON_SCRUB_TEXT,
@@ -469,7 +480,7 @@ probe_child(const struct mon_scrub *s, int ch)
 
 	mon_probe_run(s->sysroot, (const char (*)[MON_PROBE_ADDR])s->job.fn,
 	    s->job.nfn,
-	    s->job.group, s->job.flr, HAND_FD + 1, HAND_FD + 2, s->ops->vfio,
+	    s->job.group, s->job.reset, HAND_FD + 1, HAND_FD + 2, s->ops->vfio,
 	    &a);
 	while (send(ch, &a, sizeof(a), MSG_NOSIGNAL) == -1 && errno == EINTR)
 		continue;
@@ -1174,13 +1185,13 @@ mon_scrub_net_wifi(const struct dev_box *box, const int *trunk, size_t n,
 }
 
 int
-mon_scrub_net_settled(const struct dev_box *box)
+mon_scrub_settled(const struct dev_box *box, int role)
 {
 	size_t	g;
 	uint8_t	h;
 
 	for (g = 0; g < box->ng; g++) {
-		if (!gpu_is_net(&box->fn[box->g[g].fi]) ||
+		if (gpu_role_of(&box->fn[box->g[g].fi]) != role ||
 		    !mon_scrub_cycles(box, g))
 			continue;
 		h = box->g[g].hand;
@@ -1231,8 +1242,9 @@ mon_scrub_job_of(const struct dev_box *box, size_t g, struct mon_scrub_job *job)
 	(void)strlcpy(job->id.addr, gf->addr, sizeof(job->id.addr));
 	job->id.vendor = gf->vendor;
 	job->id.device = gf->device;
-	/* Check 5 passed, not unproven: every function has FLR. */
-	job->flr = !(o->unproven & (1U << GPU_GATE_RESET));
+	/* The gate's reset; check 5 unproven: its bus only. */
+	job->reset = (o->unproven & (1U << GPU_GATE_RESET)) ? GPU_RESET_BUS :
+	    o->reset;
 	if (gf->parent >= 0)
 		(void)strlcpy(job->bridge, box->fn[gf->parent].addr,
 		    sizeof(job->bridge));
@@ -1738,7 +1750,9 @@ mon_scrub_start(struct mon_scrub *s, const struct mon_scrub_job *job,
 		n += (size_t)snprintf(s->fns + n, sizeof(s->fns) - n, "%s%s",
 		    i != 0 ? "," : "", s->job.fn[i]);
 	say(s, "starts: %zu functions (%s), group %d, %s", s->job.nfn, s->fns,
-	    s->job.group, s->job.flr ? "FLR" : "the bridge's reset");
+	    s->job.group, s->job.reset == GPU_RESET_FLR ? "FLR" :
+	    s->job.reset == GPU_RESET_HCRST ? "the VMM's HCRST" :
+	    "the bridge's reset");
 	if (hand_fork(s, take_child, 0) != 0) {
 		say(s, "no take child: %s", strerror(errno));
 		held_for(s, GPU_HELD_HANDOFF, 0,

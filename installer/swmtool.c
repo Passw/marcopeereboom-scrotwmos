@@ -504,6 +504,8 @@ where_words(int where)
 		return ("second");
 	case GPU_NET:
 		return ("network");
+	case GPU_USB:
+		return ("usb");
 	}
 	return ("?");
 }

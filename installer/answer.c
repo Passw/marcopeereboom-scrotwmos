@@ -936,6 +936,7 @@ static const struct field fields[] = {
 	{ "gateway",		offsetof(struct install_answer, gateway),	0, v_host },
 	{ "dns",		offsetof(struct install_answer, dns),		0, v_dns },
 	{ "allow_hotplug",	offsetof(struct install_answer, allow_hotplug),	0, v_yesno },
+	{ "dev_vm",		offsetof(struct install_answer, dev_vm),	0, v_yesno },
 	{ "points",		offsetof(struct install_answer, points),	0, v_yesno },
 	{ "backup_disk",	offsetof(struct install_answer, backup_disk),	0, v_byid },
 	{ "swap",		offsetof(struct install_answer, swap),		0, v_swap },
@@ -1680,7 +1681,13 @@ answer_parse(const char *path, struct install_answer *ans)
 		answer_free(ans);
 		return (-1);
 	}
+	if (ans->dev_vm != NULL && !dom0) {
+		warnx("%s: dev_vm is dom0's", path);
+		answer_free(ans);
+		return (-1);
+	}
 	answer_default(&ans->allow_hotplug, "no");
+	answer_default(&ans->dev_vm, "no");
 	answer_default(&ans->erase, "no");
 	answer_default(&ans->unattended, "no");
 	/* A home's points: the monitor's, a dom0's (byol's home is a dir). */
@@ -1771,6 +1778,7 @@ answer_free(struct install_answer *ans)
 	free(ans->gateway);
 	free(ans->dns);
 	free(ans->allow_hotplug);
+	free(ans->dev_vm);
 	free(ans->erase);
 	free(ans->unattended);
 	free(ans->points);

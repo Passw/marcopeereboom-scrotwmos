@@ -147,7 +147,7 @@ struct appliance {
 	int			 diskfd;	/* it, held (disk_claim), or -1 */
 	char			*esp;		/* where it mounts */
 	uint8_t			*fw;		/* in.fw: firmware_collect's */
-	struct gpu_rom_id	 nic[GPU_ROM_NICS_MAX];	/* in.nic */
+	struct gpu_rom_id	 nic[GPU_ROM_BARE_MAX];	/* in.nic */
 	struct gpu_rom_rec	 rom[INSTALL_DEVS_MAX];	/* in.rom */
 	struct gpu_nic_rec	 nicrec[INSTALL_DEVS_MAX]; /* in.nicrec */
 };

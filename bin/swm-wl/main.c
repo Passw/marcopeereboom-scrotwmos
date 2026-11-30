@@ -10424,6 +10424,8 @@ main(int argc, char **argv)
 		/* Tell the monitor (pre-fork) whether to relay hotplug uevents. */
 		privsep_allow_hotplug = conf_early_bool(conf_file,
 		    "allow_hotplug");
+		/* And whether to hold the xHCIs with no input for dev.vm. */
+		privsep_dev_vm = conf_early_bool(conf_file, "dev_vm");
 		/* Whether to take a wired address itself (net_dhcp). */
 		privsep_dhcp = dn.dhcp;
 		/* Whether to keep points of the homes: on but for 0. */

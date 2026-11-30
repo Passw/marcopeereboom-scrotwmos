@@ -961,8 +961,8 @@ cmd_install(int argc, char **argv)
 		 * box's (box_sys); a dry run records none.
 		 */
 		nics = dry ? NULL : boxsys;
-		if (nics != NULL && (n = gpu_rom_nics(nics, app.nic,
-		    GPU_ROM_NICS_MAX)) > 0) {
+		if (nics != NULL && (n = gpu_rom_bare(nics, app.nic,
+		    GPU_ROM_BARE_MAX)) > 0) {
 			app.in.nic = app.nic;
 			app.in.nnic = (size_t)n;
 		}

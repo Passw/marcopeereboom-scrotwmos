@@ -643,7 +643,7 @@ gpu_rom_id_read(const char *sysroot, const char *addr, struct gpu_rom_id *id)
 }
 
 int
-gpu_rom_nics(const char *sysroot, struct gpu_rom_id *out, size_t max)
+gpu_rom_bare(const char *sysroot, struct gpu_rom_id *out, size_t max)
 {
 	struct gpu_fn	*fn;
 	char		 rom[PATH_MAX];
@@ -653,7 +653,7 @@ gpu_rom_nics(const char *sysroot, struct gpu_rom_id *out, size_t max)
 	if ((fn = gpu_scan(sysroot, &n)) == NULL)
 		return (-1);
 	for (i = 0; i < n && (size_t)k < max; i++) {
-		if (!fn[i].cls_ok || !gpu_is_net(&fn[i]) ||
+		if (!fn[i].cls_ok || gpu_role_of(&fn[i]) == GPU_ROLE_GUEST ||
 		    snprintf(rom, sizeof(rom), "%s/bus/pci/devices/%s/rom",
 		    sysroot, fn[i].addr) >= (int)sizeof(rom))
 			continue;

@@ -793,7 +793,7 @@ job_set(void)
 	(void)strlcpy(job.fn[1], AUD0, sizeof(job.fn[1]));
 	job.nfn = 2;
 	job.group = GROUP;
-	job.flr = 1;
+	job.reset = GPU_RESET_FLR;
 	(void)strlcpy(job.bridge, BRIDGE, sizeof(job.bridge));
 	(void)strlcpy(job.root, BRIDGE, sizeof(job.root));
 	memset(&one, 0, sizeof(one));
@@ -1038,8 +1038,14 @@ test_probe(void)
 	PROBE("no reset flag after the open, with FLR: check 5 refused",
 	    f_noreset = 1, GPU_HELD_REFUSED, ALERT_GPU_CHECK(5));
 	PROBE("bus only, a hot reset that reaches another device: check 5 "
-	    "refused", (f_hot_other = 1, job.flr = 0), GPU_HELD_REFUSED,
-	    ALERT_GPU_CHECK(5));
+	    "refused", (f_hot_other = 1, job.reset = GPU_RESET_BUS),
+	    GPU_HELD_REFUSED, ALERT_GPU_CHECK(5));
+	PROBE("HCRST: no reset flag, no hot reset alone: check 5 the VMM's, "
+	    "the ROM next", (f_noreset = 1, f_hot_other = 1,
+	    job.reset = GPU_RESET_HCRST, f_rec_rc = 1), GPU_HELD_NO_RECORD,
+	    ALERT_GPU_ROM_NEW);
+	check(strstr((writes(w, sizeof(w), &mine), w), "reset") == NULL,
+	    "HCRST: no reset_method, reset or reset_subordinate written");
 	PROBE("a member of the group not the card's: refused", {
 		(void)snprintf(t, sizeof(t), "kernel/iommu_groups/%d/devices/"
 		    "0000:01:00.2", GROUP);
@@ -1725,26 +1731,27 @@ test_pick(void)
 	box.g[1].where = GPU_NET;
 	box.g[0].hand = GPU_HAND_PROBING;
 	box.g[1].hand = GPU_HAND_READY;
-	check(mon_scrub_net_settled(&box), "a GPU mid-cycle: the NICs at rest");
+	check(mon_scrub_settled(&box, GPU_ROLE_NET),
+	    "a GPU mid-cycle: the NICs at rest");
 	box.g[1].hand = GPU_HAND_TAKING;
-	ok = !mon_scrub_net_settled(&box);
+	ok = !mon_scrub_settled(&box, GPU_ROLE_NET);
 	box.g[1].hand = GPU_HAND_PROBING;
-	ok = ok && !mon_scrub_net_settled(&box);
+	ok = ok && !mon_scrub_settled(&box, GPU_ROLE_NET);
 	box.g[1].hand = GPU_HAND_CHECK;
-	ok = ok && !mon_scrub_net_settled(&box);
+	ok = ok && !mon_scrub_settled(&box, GPU_ROLE_NET);
 	box.g[1].hand = GPU_HAND_ENDED;
-	ok = ok && !mon_scrub_net_settled(&box);
+	ok = ok && !mon_scrub_settled(&box, GPU_ROLE_NET);
 	check(ok, "a NIC to check, taken, probed or ended: not at rest");
 	box.g[1].hand = GPU_HAND_READY;
-	ok = mon_scrub_net_settled(&box);
+	ok = mon_scrub_settled(&box, GPU_ROLE_NET);
 	box.g[1].hand = GPU_HAND_HELD;
-	ok = ok && mon_scrub_net_settled(&box);
+	ok = ok && mon_scrub_settled(&box, GPU_ROLE_NET);
 	box.g[1].hand = GPU_HAND_IN_USE;
-	ok = ok && mon_scrub_net_settled(&box);
+	ok = ok && mon_scrub_settled(&box, GPU_ROLE_NET);
 	check(ok, "a NIC ready, held or in use: at rest");
 	box.g[1].hand = GPU_HAND_TAKING;
 	box.g[1].first = GPU_GATE_IRQ;
-	check(mon_scrub_net_settled(&box), "a NIC that goes round no cycle: "
+	check(mon_scrub_settled(&box, GPU_ROLE_NET), "a NIC that goes round no cycle: "
 	    "nothing to wait on");
 
 	/* No display GPU found: its GPUs held back, its NICs still go. */
@@ -1890,11 +1897,17 @@ test_pick(void)
 	box_of(&box, fn, 1);
 	check(mon_scrub_job_of(&box, 0, &j) == 0 && j.nfn == 1 &&
 	    strcmp(j.fn[0], "0000:01:00.0") == 0 && j.group == 20 &&
-	    j.flr && j.bridge[0] == '\0',
+	    j.reset == GPU_RESET_FLR && j.bridge[0] == '\0',
 	    "its job: the card, its group, FLR");
 	box.g[0].unproven = 1U << GPU_GATE_RESET;
-	check(mon_scrub_job_of(&box, 0, &j) == 0 && !j.flr,
+	check(mon_scrub_job_of(&box, 0, &j) == 0 && j.reset == GPU_RESET_BUS,
 	    "check 5 unproven: the bridge's reset");
+	box.g[0].reset = GPU_RESET_HCRST;
+	check(mon_scrub_job_of(&box, 0, &j) == 0 && j.reset == GPU_RESET_BUS,
+	    "the gate's HCRST, check 5 unproven: the bridge's reset");
+	box.g[0].unproven = 0;
+	check(mon_scrub_job_of(&box, 0, &j) == 0 &&
+	    j.reset == GPU_RESET_HCRST, "the gate's HCRST: the job's");
 	fn[0].group = -1;
 	check(mon_scrub_job_of(&box, 0, &j) == -1, "no group: no job");
 
@@ -3058,7 +3071,7 @@ seam_trunk(struct dev_box *box, struct mon_scrub *s)
 	int	g, ok, gives = seam_gives;
 
 	ok = box->g[0].hand == GPU_HAND_READY && mon_scrub_cycles(box, 0) &&
-	    mon_scrub_net_settled(box) &&
+	    mon_scrub_settled(box, GPU_ROLE_NET) &&
 	    mon_scrub_net_uplink(box, -1, -1, &g, NULL) ==
 	    HELPER_NET_UPLINK_HELD &&
 	    g == 0 && mon_scrub_uplink(box, &g, NULL) == HELPER_NET_UPLINK_NOT;
@@ -3208,7 +3221,7 @@ test_nicm_seam(void)
 int
 main(void)
 {
-	tally_plan(216);
+	tally_plan(220);
 	printf("the monitor's GPU hand-off:\n");
 	test_routine();
 	test_probe();

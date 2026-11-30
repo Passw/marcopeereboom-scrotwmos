@@ -3061,7 +3061,7 @@ test_device(void)
 int
 main(void)
 {
-	tally_plan(96);
+	tally_plan(97);
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
@@ -6069,11 +6069,31 @@ fake_probe(const char *r, const char *addr, const char *drv)
 }
 
 /* The box on fake trees: read, matched, and kept by the hold. */
+/*
+ * A USB device or root hub at devices/pci0000:00/<path>, linked from
+ * bus/usb/devices/<name> as the kernel links it.
+ */
+static int
+usb_dev(const char *r, const char *path, const char *name)
+{
+	char	rel[PATH_MAX], lnk[PATH_MAX], tgt[PATH_MAX];
+
+	(void)snprintf(rel, sizeof(rel), "devices/pci0000:00/%s/idVendor",
+	    path);
+	if (fake_sys(r, rel, "1d6b") != 0 ||
+	    fake_sys(r, "bus/usb/devices/.keep", "") != 0)
+		return (-1);
+	(void)snprintf(lnk, sizeof(lnk), "%s/bus/usb/devices/%s", r, name);
+	(void)snprintf(tgt, sizeof(tgt), "%s/devices/pci0000:00/%s", r, path);
+	return (symlink(tgt, lnk));
+}
+
 static void
 box_cases(void)
 {
 	const struct dev_box	*kb;
 	struct dev_box		 b;
+	struct helper_gpu_status gs;
 	const struct gpu_row	*rw;
 	char			 r[96], io[96], rel[PATH_MAX];
 	pid_t			 pid;
@@ -6250,9 +6270,133 @@ box_cases(void)
 		    gpu_name(&b, GPU_ROLE_GUEST) != (int)x &&
 		    gpu_name(&b, GPU_ROLE_NET) != (int)x,
 		    "gpu_name: the xHCI dev.vm's alone");
+		ASSERT(dev_usb_alone(&b, x, &with) && with == -1,
+		    "its SRAM and its Wi-Fi: dev.vm may take them");
+		for (f = 0; f < b.n &&
+		    strcmp(b.fn[f].addr, "0000:00:14.2") != 0; f++)
+			;
+		b.fn[f].cls = 0x0c8000;
+		ok = !dev_usb_alone(&b, x, &with) && with == (int)f;
+		b.fn[f].cls = 0x0c0340;
+		ok = ok && !dev_usb_alone(&b, x, &with) && with == (int)f;
+		b.fn[f].cls = 0x0c0320;
+		ok = ok && !dev_usb_alone(&b, x, &with) && with == (int)f;
+		b.fn[f].cls = 0x050000;
+		ASSERT(ok, "an I2C controller, USB4's NHI or an EHCI beside it: "
+		    "the dom0's");
+		gpu_status_pack(&b, NULL, 0, -1, &gs);
+		for (f = 0; f < gs.n && strcmp(gs.g[f].addr, "0000:00:14.0") != 0;
+		    f++)
+			;
+		ASSERT(gpu_status_check(&gs) == 0 && f < gs.n &&
+		    gs.g[f].cls == GPU_CLASS_SERIAL && gs.g[f].where == GPU_USB,
+		    "GPU_STATUS carries the xHCI at GPU_USB");
+		gs.g[f].where = GPU_DISPLAY;
+		ASSERT(gpu_status_check(&gs) != 0, "an xHCI as the display: "
+		    "refused");
+		gpu_status_pack(&b, NULL, 0, -1, &gs);
+		gs.g[0].where = GPU_USB;
+		ASSERT(gpu_status_check(&gs) != 0 && gs.g[0].cls ==
+		    GPU_CLASS_DISPLAY, "a GPU at GPU_USB: refused");
 	}
 	dev_box_free(&b);
 	PASS("gpu: an xHCI's unit its group, dev.vm's by its class");
+
+	/*
+	 * dev.vm's hold: an xHCI with a device on it; one with its root hub
+	 * alone and its SRAM, no reset of its own; one whose group holds a
+	 * SATA controller; one alone, HCRST's; one with FLR.  Only the bare
+	 * ones the gate passes held, each group whole.
+	 */
+	ASSERT(gpu_root(r, io, sizeof(r)) == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:02.0", "0x030000", "0x8086",
+	    "0x9a49", "1", -1, "pci-stub") == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:14.0", "0x0c0330", "0x8086",
+	    "0x7ae0", "", 2, "xhci_hcd") == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:14.2", "0x050000", "0x8086",
+	    "0x7aa7", "", 2, "") == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:0d.0", "0x0c0330", "0x8086",
+	    "0x7ec0", "", 3, "xhci_hcd") == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:0d.2", "0x050000", "0x8086",
+	    "0x7ec2", "", 3, "") == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:0e.0", "0x0c0330", "0x8086",
+	    "0x7ae0", "", 5, "xhci_hcd") == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:0e.1", "0x010601", "0x8086",
+	    "0x7ae2", "", 5, "ahci") == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:0f.0", "0x0c0330", "0x1b36",
+	    "0x000d", "", 6, "xhci_hcd") == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:10.0", "0x0c0330", "0x1b36",
+	    "0x000d", "", 7, "xhci_hcd") == 0 &&
+	    fake_sys(r, "devices/pci0000:00/0000:00:10.0/reset_method",
+	    "flr") == 0 &&
+	    usb_dev(r, "0000:00:14.0/usb1/1-1", "1-1") == 0 &&
+	    usb_dev(r, "0000:00:14.0/usb1", "usb1") == 0 &&
+	    usb_dev(r, "0000:00:0d.0/usb2", "usb2") == 0 &&
+	    fake_sys(r, "kernel/iommu_groups/3/reserved_regions", "") == 0 &&
+	    fake_sys(r, "kernel/iommu_groups/6/reserved_regions", "") == 0 &&
+	    fake_sys(r, "kernel/iommu_groups/7/reserved_regions", "") == 0 &&
+	    fake_sys(r, "kernel/irq/24/chip_name", "IR-PCI-MSI") == 0 &&
+	    fake_sys(r, "class/iommu/dmar0/x", "") == 0 &&
+	    fake_sys(r, "module/vfio_iommu_type1/parameters/"
+	    "allow_unsafe_interrupts", "N") == 0 &&
+	    fake_sys(r, "cmdline", "ro pci=realloc,noats") == 0, "five xHCIs, "
+	    "a device on the first, the second's root hub alone; remapping "
+	    "live, no direct region");
+	(void)snprintf(rel, sizeof(rel), "%s/cmdline", r);
+	(void)device_gpu_hold(r, io, rel);
+	/*
+	 * 00:0f.0 off xhci_hcd, as the kernel's unbind leaves it (the fake
+	 * tree's cannot): its rows were the boot's, on xhci_hcd, none.
+	 */
+	kb = device_box();
+	for (ok = 0, i = 0; i < (int)kb->ng; i++)
+		ok |= strcmp(kb->fn[kb->g[i].fi].addr, "0000:00:0f.0") == 0 &&
+		    kb->g[i].row[gpu_path_slot(GPU_VFIO)] == NULL;
+	(void)snprintf(rel, sizeof(rel),
+	    "%s/devices/pci0000:00/0000:00:0f.0/driver", r);
+	ASSERT(ok && unlink(rel) == 0, "the lone xHCI at boot: on xhci_hcd, "
+	    "no row");
+	device_devvm_hold(r);
+	ASSERT_STR(pci_got(r, "0000:00:0d.0", "driver_override"), "",
+	    "the bare xHCI with no reset of its own: the gate refuses it, "
+	    "the dom0's");
+	ASSERT_STR(pci_got(r, "0000:00:0d.2", "driver_override"), "",
+	    "its SRAM: the dom0's");
+	ASSERT_STR(pci_got(r, "0000:00:10.0", "driver_override"), "pci-stub",
+	    "the bare xHCI with FLR: held");
+	ASSERT(fake_get(r, "bus/pci/drivers/xhci_hcd/unbind", rel,
+	    sizeof(rel)) == 0 && strcmp(rel, "0000:00:10.0") == 0,
+	    "the bare xHCI with FLR: unbound from dom0's driver, it alone");
+	ASSERT_STR(pci_got(r, "0000:00:14.0", "driver_override"), "",
+	    "the xHCI with a device on it: the dom0's");
+	ASSERT_STR(pci_got(r, "0000:00:14.2", "driver_override"), "",
+	    "its SRAM: the dom0's");
+	ASSERT_STR(pci_got(r, "0000:00:0e.0", "driver_override"), "",
+	    "an xHCI beside a SATA controller: the dom0's");
+	ASSERT_STR(pci_got(r, "0000:00:0e.1", "driver_override"), "",
+	    "the SATA controller: the dom0's");
+	ASSERT_STR(pci_got(r, "0000:00:0f.0", "driver_override"), "pci-stub",
+	    "an xHCI alone: held");
+	kb = device_box();
+	for (ok = 0, i = 0; i < (int)kb->ng; i++)
+		if (strcmp(kb->fn[kb->g[i].fi].addr, "0000:00:0f.0") == 0)
+			ok |= !(kb->g[i].fails & (1U << GPU_GATE_RESET)) &&
+			    kb->g[i].reset == GPU_RESET_HCRST &&
+			    kb->g[i].row[gpu_path_slot(GPU_VFIO)] != NULL &&
+			    kb->g[i].row[gpu_path_slot(GPU_VFIO)]->state ==
+			    GPU_ALLOWED;
+		else if (strcmp(kb->fn[kb->g[i].fi].addr,
+		    "0000:00:0d.0") == 0)
+			ok |= ((kb->g[i].fails & (1U << GPU_GATE_RESET)) != 0 &&
+			    kb->g[i].reset == GPU_RESET_BUS) << 1;
+		else if (strcmp(kb->fn[kb->g[i].fi].addr,
+		    "0000:00:10.0") == 0)
+			ok |= (!(kb->g[i].fails & (1U << GPU_GATE_RESET)) &&
+			    kb->g[i].reset == GPU_RESET_FLR) << 2;
+	ASSERT(ok == 7, "check 5: the lone xHCI by HCRST, its class row as "
+	    "held; one with FLR by FLR first; one with its SRAM, none of its "
+	    "own");
+	PASS("gpu: dev.vm's hold: the bare xHCI alone, its group whole");
 
 	/* More GPUs than DEV_MAX: the rest held, no row, counted. */
 	ASSERT(gpu_root(r, io, sizeof(r)) == 0 &&
