@@ -103,9 +103,12 @@
  *             line still there; the disk pulled while vm1 has it: "pulled
  *             while vm1 had it" and alert #01030001.  ab's MOD+Shift+F2
  *             copies the probe through /share into its home, read back
- *   foreign   boot 33, a USB disk with a FAT the host made, a file on it:
- *             g, 1: "given to vm1 as it is, mounted there", vm1 reads the
- *             file and adds a line, the top its user's; e: "safe to remove"
+ *   foreign   boot 33, a USB disk with a GPT the host made, a FAT on its
+ *             first partition, a file on it: g, 1: "given to vm1 as it
+ *             is, mounted there", vm1 reads the file at /run/disk/1 and
+ *             adds a line, the top its user's; e: "safe to remove"; the
+ *             dom0 kernel asked the boot disk's table alone: its line
+ *             for the boot disk, none for the USB disk's partition
  *   nfs       the rig's network (regress/netplace.c): the
  *             NFS server on its bridge, the box's uplink on tap1 leased
  *             by dhcp_serve (no time server: the clock stays the test's),
@@ -198,9 +201,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PLAN		22
+#define PLAN		23
 #define NFS_PLAN	6		/* TRAVEL_ONLY=nfs: its checks */
-#define HOT_PLAN	2		/* TRAVEL_ONLY=hotdisk: its checks */
+#define HOT_PLAN	3		/* TRAVEL_ONLY=hotdisk: its checks */
 #define BOOTS		34
 #define QZ_BOOT		27		/* the quiesce's: an hour passes in it */
 #define ROOT_BOOT	28		/* the root's copy to the place */
@@ -2307,9 +2310,10 @@ esp_why(char *why, size_t len)
 
 /*
  * A run of MOD+Shift+F2 in a session as the probe wrote it: its uid
- * ("== <uid>"), /run/disk's file system (its line in /proc/mounts; none:
- * not mounted, as in ab, whose run copies the probe home), the lines of
- * its hot.log ("hot" the probe's, "fat" the host's), and its top's owner.
+ * ("== <uid>"), /run/disk's file system, or its first partition's at
+ * /run/disk/1 (its line in /proc/mounts; none: not mounted, as in ab,
+ * whose run copies the probe home), the lines of its hot.log ("hot" the
+ * probe's, "fat" the host's), and its top's owner.
  */
 struct hot_run {
 	char	uid[16];
@@ -2353,7 +2357,8 @@ hot_run(const char *t, int n, struct hot_run *out)
 			memset(&r, 0, sizeof(r));
 			(void)sscanf(line, "== %15s", r.uid);
 		} else if (sscanf(line, "%*s %15s %15s", p, m) == 2 &&
-		    strcmp(p, "/run/disk") == 0)
+		    (strcmp(p, "/run/disk") == 0 ||
+		    strcmp(p, "/run/disk/1") == 0))
 			(void)snprintf(r.fs, sizeof(r.fs), "%s", m);
 		else if (strcmp(line, "hot") == 0)
 			r.hot++;
@@ -2442,22 +2447,35 @@ hot_why(int b, int n, const char *fs, int hot, int fat, char *why,
 	free(t);
 }
 
-/* A FAT the host made on path, its hot.log "fat": NULL, or why not. */
+/*
+ * A GPT the host made on path, a FAT on its first partition (the host's
+ * kernel reads the table, the loop's partition scan), its hot.log "fat":
+ * NULL, or why not.
+ */
 static const char *
 fat_made(const char *path)
 {
 	char	out[PATH_MAX + 32], pt[PATH_MAX + 32], f[PATH_MAX + 48];
-	char	dev[64];
+	char	dev[64], part[64];
 	int	fd, ok;
 
 	(void)snprintf(out, sizeof(out), "%s/fat.out", outdir);
 	(void)snprintf(pt, sizeof(pt), "%s/pt", w);
 	(void)snprintf(f, sizeof(f), "%s/hot.log", pt);
 	if (blank_disk(path, HOT_SIZE) != 0 ||
-	    cmd((const char *[]){ "mkfs.vfat", "-n", "HOTFAT", path, NULL },
-	    NULL, out, CMD_S) != 0 || attach(path, 0, dev, sizeof(dev)) != 0)
-		return ("no FAT made (see fat.out)");
-	if (mount(dev, pt, "vfat", MS_NODEV | MS_NOSUID | MS_NOEXEC,
+	    cmd_typed((const char *[]){ "sfdisk", "-q", path, NULL }, NULL, out,
+	    CMD_S, "label: gpt\ntype=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, "
+	    "name=hotfat\n", 0) != 0)
+		return ("no partition table made (see fat.out)");
+	if (attach(path, 0, dev, sizeof(dev)) != 0)
+		return ("the disk not attached");
+	if (part_named(dev, "hotfat", part, sizeof(part)) != 0 ||
+	    cmd((const char *[]){ "mkfs.vfat", "-n", "HOTFAT", part, NULL },
+	    NULL, out, CMD_S) != 0) {
+		detach(dev);
+		return ("no FAT made on its partition (see fat.out)");
+	}
+	if (mount(part, pt, "vfat", MS_NODEV | MS_NOSUID | MS_NOEXEC,
 	    NULL) != 0) {
 		detach(dev);
 		return ("the FAT not mounted");
@@ -2470,6 +2488,34 @@ fat_made(const char *path)
 		ok = 0;
 	detach(dev);
 	return (ok ? NULL : "no file on the FAT");
+}
+
+/*
+ * Why boot b's log says the dom0 kernel read a table other than the boot
+ * disk's, or "": PID 1 asked the boot disk's, the kernel listed its
+ * partitions, and none of the USB disk's, whose first partition the host
+ * made.
+ */
+static void
+parts_why(int b, char *why, size_t len)
+{
+	char	*t;
+
+	(void)snprintf(why, len, "%s", boot_why(b));
+	if (why[0] != '\0')
+		return;
+	if ((t = slurp(boots[b].log)) == NULL)
+		(void)snprintf(why, len, "no log");
+	else if (!log_has(t, "the boot disk /dev/nvme0n1: its partitions "
+	    "asked"))
+		(void)snprintf(why, len, "never \"the boot disk /dev/nvme0n1: "
+		    "its partitions asked\"");
+	else if (!log_has(t, " nvme0n1: p1 p2"))
+		(void)snprintf(why, len, "no kernel line lists nvme0n1's "
+		    "partitions");
+	else if (log_has(t, " sda: sda1"))
+		(void)snprintf(why, len, "the dom0 kernel made sda1");
+	free(t);
 }
 
 /*
@@ -2536,7 +2582,10 @@ hot_legs(void)
 	    "pulled while given, said and alerted%s%s",
 	    why[0] != '\0' ? ": " : "", why);
 
-	/* foreign: a FAT the host made, a file on it, given as it is. */
+	/*
+	 * foreign: a GPT the host made, a FAT on its first partition, a file
+	 * on it, given as it is.
+	 */
 	bplace = fat;
 	if ((e = fat_made(fat)) != NULL)
 		(void)snprintf(why, sizeof(why), "%s", e);
@@ -2563,10 +2612,15 @@ hot_legs(void)
 		    "pulled while", NULL });
 		hot_why(FAT_BOOT, -1, "vfat", 1, 1, why, sizeof(why));
 	}
-	tally_check(why[0] == '\0', "foreign: a FAT the host made, given to "
-	    "vm1 as it is, mounted at /run/disk, its file read and written, "
-	    "its top vm1's user's; ejected safe to remove%s%s",
-	    why[0] != '\0' ? ": " : "", why);
+	tally_check(why[0] == '\0', "foreign: a FAT the host made on its GPT's "
+	    "first partition, given to vm1 as it is, mounted at /run/disk/1, "
+	    "its file read and written, its top vm1's user's; ejected safe to "
+	    "remove%s%s", why[0] != '\0' ? ": " : "", why);
+	if (e == NULL)
+		parts_why(FAT_BOOT, why, sizeof(why));
+	tally_check(why[0] == '\0', "foreign: the dom0 kernel read the boot "
+	    "disk's table alone, as PID 1 asked: its partitions listed, the "
+	    "USB disk's none%s%s", why[0] != '\0' ? ": " : "", why);
 	bplace = was;
 	(void)unlink(hot);
 	(void)unlink(fat);

@@ -490,9 +490,9 @@ slot_conf(const struct install_answer *ans, const struct install_world *w,
 		    ">$s.cgl 2>&1;cat *.cgl>~/cg.probe'\n"
 		    "bind[chprobe]\t\t= MOD+Shift+F7\n"
 		    "program[hotprobe]\t= sh -c 'cd /share;umask 7;{ echo == "
-		    "`id -u`;grep \" /run/disk \" /proc/mounts&&"
-		    "echo hot>>/run/disk/hot.log;cat /run/disk/hot.log;"
-		    "stat -c\"%%u %%a\" /run/disk;}>>hot.dlog 2>&1;"
+		    "`id -u`;d=/run/disk;[ -d $d/1 ]&&d=$d/1;grep \" $d \" "
+		    "/proc/mounts&&echo hot>>$d/hot.log;cat $d/hot.log;"
+		    "stat -c\"%%u %%a\" $d;}>>hot.dlog 2>&1;"
 		    "cp hot.dlog ~/hot.probe'\n"
 		    "bind[hotprobe]\t\t= MOD+Shift+F2\n", APPLIANCE_SHARE_GID);
 #endif
