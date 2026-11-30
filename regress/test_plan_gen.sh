@@ -71,7 +71,7 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 . "$ROOT/regress/tally.sh"
-PLAN=81
+PLAN=83
 
 [ -x "$SWMTOOL" ] || skip "swmtool not built (make -C installer)"
 
@@ -126,6 +126,8 @@ echo nvidia-libs > "$W/query-nf.ok"
 printf '%s\n' '# pci.ids' '10ec  Realtek Semiconductor Co., Ltd.' \
     '8086  Intel Corporation' "$(printf '\t')15f3  Ethernet Controller I225-V" \
     > "$W/pci.ids"
+# The box's sysfs (-G): no GPU, an IOMMU on (a group); noiommu has none.
+mkdir -p "$W/nogpu/kernel/iommu_groups/0" "$W/noiommu"
 show() { sed 's/^/    /' "$1"; }
 # <in> <out> [plan]: run the wizard; its rc in _rc.
 # The release directory beside the wizard, REL, and the media's mark,
@@ -183,8 +185,10 @@ wizard "$W/dom0.in" "$W/dom0.out" "$W/dom0.plan"
 ! grep -q "for this VM?" "$W/dom0.out" && ! grep -q "_gpu\[" "$W/dom0.plan" &&
     pass "dom0: no GPU past the display GPU: no question, no line" ||
     fail "dom0: a held GPU asked of a box with none"
-# <dir> <vendor>: a box of an Intel display GPU and a second GPU.
+# <dir> <vendor>: a box of an Intel display GPU and a second GPU,
+# behind an IOMMU (a group, its GPUs in none).
 gpu_box() {
+	mkdir -p "$1/kernel/iommu_groups/0"
 	for _f in "0000:00:02.0 0x8086 1" "0000:01:00.0 $2 0"; do
 		set -- "$1" "$2" $_f
 		_d="$1/bus/pci/devices/$3"
@@ -490,7 +494,31 @@ unset MEDIA_KBD
     [ ! -e "$W/kbdx.plan" ] &&
     pass "dom0: a layout given (-K) the release did not compile: refused" ||
     { show "$W/kbdx.out"; fail "dom0: -K took a layout not on the media"; }
-if "$SWMTOOL" plan -S "$W/sys" -R "$W/norel" -M "$W/media" \
+# No IOMMU, no dom0: the stick's dom0
+# (-B) refused before a question, the owner told what to turn on; off the
+# stick the wizard offers byol alone.
+GPUS=$W/noiommu
+wizard "$W/dom0.in" "$W/noiommu.out" "$W/noiommu.plan"
+[ "$_rc" = 1 ] &&
+    grep -q "This machine has no IOMMU: no dom0 install" "$W/noiommu.out" &&
+    grep -q "Turn on VT-d or AMD-Vi in the firmware setup for a dom0" \
+    "$W/noiommu.out" &&
+    grep -q "\-B dom0: this machine has no IOMMU" "$W/noiommu.out" &&
+    ! grep -q "Disk\|hostname" "$W/noiommu.out" &&
+    [ ! -e "$W/noiommu.plan" ] &&
+    pass "dom0 on a box with no IOMMU: refused, VT-d or AMD-Vi named" ||
+    { show "$W/noiommu.out"; fail "dom0: a box with no IOMMU was taken"; }
+off_media
+printf '%s\n' dom0 > "$W/noiommu.in"
+wizard "$W/noiommu.in" "$W/noiommu2.out"
+on_media
+unset GPUS
+grep -q "Install? (B)yol \[b\]" "$W/noiommu2.out" &&
+    ! grep -q "(D)om0" "$W/noiommu2.out" &&
+    pass "no IOMMU: the wizard offers byol alone" ||
+    { show "$W/noiommu2.out"; fail "no IOMMU: the wizard offered dom0"; }
+if "$SWMTOOL" plan -S "$W/sys" -G "$W/nogpu" -R "$W/norel" \
+    -M "$W/media" \
     -o "$W/norel.plan" < "$W/dom0.in" > "$W/norel.out" 2>&1; then
 	fail "dom0: the wizard ran with no keymaps on the media"
 else

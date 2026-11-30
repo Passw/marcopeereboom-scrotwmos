@@ -122,12 +122,13 @@ proof-preflight:
 
 # One machine: OVMF, the media $(2) a read-only USB stick on xHCI, the
 # blank or installed NVMe disk $(3), qemu's user network on the NIC every
-# boot of the disk has, four CPUs and 6 GiB, in a slot; $(4) the run's
-# own words (fw_cfg, markers); the serial to $(5), qemu_console's to $(6).
-# An hour, then the guest must power off by itself, qemu exit 0.
+# boot of the disk has, four CPUs and 6 GiB, behind an IOMMU (no dom0
+# installs without one), in a slot; $(4) the run's own words (fw_cfg,
+# markers); the serial to $(5), qemu_console's to $(6).  An hour, then
+# the guest must power off by itself, qemu exit 0.
 proof_machine = $(call proof_slot,$(QC) --ovmf $(OVMF) --vars $(1) \
     --img $(2) --usb-disk --ro --target $(3) --net --nic e1000e --smp 4 \
-    --mem 6144 $(4) --off --timeout 3600 > $(5) 2> $(6))
+    --mem 6144 --viommu $(4) --off --timeout 3600 > $(5) 2> $(6))
 
 # --- phase 1 -------------------------------------------------------------
 
@@ -733,11 +734,11 @@ neg_written = ! $(neg_zero) || \
     loader) $(call neg_die,the ESP has the loader: the failed install boots) ;; \
     *) $(call neg_die,cannot read the target's ESP) ;; esac
 # The machine: OVMF, the media a read-only USB stick on xHCI, the blank
-# NVMe target, two CPUs and 2 GiB, in a slot; up past the marker, and
-# never off by itself, which the leg reads in qemu_console's log (not
-# proof_machine, whose NIC, size and power-off all differ).  A leg that
-# fails keeps its <leg>.img and <leg>.vars to read; its rerun makes them
-# new.
+# NVMe target, two CPUs and 2 GiB, behind an IOMMU, in a slot; up past
+# the marker, and never off by itself, which the leg reads in
+# qemu_console's log (not proof_machine, whose NIC, size and power-off
+# all differ).  A leg that fails keeps its <leg>.img and <leg>.vars to
+# read; its rerun makes them new.
 $(NEG_STAMPS): $(NEG)/%.ok: $(PROOF_IN) | $(NEG) proof-preflight
 	@echo "install-negative[$*]: booting"
 	@cp $(OVMF_VARS) $(NEG)/$*.vars
@@ -747,7 +748,7 @@ $(NEG_STAMPS): $(NEG)/%.ok: $(PROOF_IN) | $(NEG) proof-preflight
 	    $(neg_net.$*) --fw-cfg name=opt/swmplan$(comma)file=$(neg_plan.$*) \
 	    $(if $(neg_pass.$*),--fw-cfg \
 	    name=opt/swmpass$(comma)file=$(neg_pass.$*)) \
-	    --smp 2 --mem 2048 --done '$(neg_failed)' $(neg_want.$*) \
+	    --smp 2 --mem 2048 --viommu --done '$(neg_failed)' $(neg_want.$*) \
 	    --wait 20 --timeout 900 > $(NEG)/$*.serial 2> $(NEG)/$*.log) || \
 	    $(call neg_die,no '$(neg_failed)' with its reason)
 	@! grep -q '^qemu_console: qemu exited' $(NEG)/$*.log || \

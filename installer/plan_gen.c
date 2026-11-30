@@ -30,6 +30,7 @@
 #include "installer/install.h"
 #include "lib/libcompat/rw.h"
 #include "lib/libsession/gpu.h"
+#include "lib/libsession/sysfs.h"
 
 #include <sys/select.h>		/* a prompt waits, SIGINT let in */
 #include <sys/stat.h>		/* fchmod on the plan file */
@@ -1764,6 +1765,7 @@ int
 cmd_plan(int argc, char **argv)
 {
 	const char	*const bases[] = { "dom0", "byol", NULL };
+	const char	*const byol[] = { "byol", NULL };
 	const char	*out = NULL, *sysroot = "/sys/block", *release = NULL;
 	const char	*devroot = NULL, *gpusys = "/sys";
 	const char	*ids = GPU_PCI_IDS;
@@ -1775,7 +1777,7 @@ cmd_plan(int argc, char **argv)
 	char		*rel, *repo;
 	size_t		 plen = 0, i;
 	FILE		*f;
-	int		 ai, dom0, media, decoy = 0, rc = 0, adv;
+	int		 ai, dom0, media, decoy = 0, rc = 0, adv, iommu;
 
 	for (ai = 1; ai < argc; ai++) {
 		if (strcmp(argv[ai], "-o") == 0 && ai + 1 < argc)
@@ -1843,12 +1845,24 @@ cmd_plan(int argc, char **argv)
 	media = access(mark, F_OK) == 0;
 	if (!media)
 		printf("swmtool plan: %s\n", out != NULL ? out : "stdout");
-	/* The base given (-B: the stick asked it first), or asked. */
+	/*
+	 * The base given (-B: the stick asked it first), or asked.  A box
+	 * with no IOMMU is offered byol alone, and a dom0 given is refused:
+	 * no device's DMA is kept from its memory.
+	 */
+	iommu = sys_iommu(gpusys);
+	if (!iommu && (given == NULL || strcmp(given, "dom0") == 0))
+		printf("This machine has no IOMMU: no dom0 install.\n"
+		    "Turn on VT-d or AMD-Vi in the firmware setup for a "
+		    "dom0.\n");
 	if (given != NULL) {
+		if (!iommu && strcmp(given, "dom0") == 0)
+			errx(1, "-B dom0: this machine has no IOMMU");
 		if ((base = strdup(given)) == NULL)
 			err(1, "strdup");
 	} else
-		base = wizard(ask_choice("Install?", bases, "dom0"));
+		base = wizard(ask_choice("Install?", iommu ? bases : byol,
+		    iommu ? "dom0" : "byol"));
 	dom0 = strcmp(base, "dom0") == 0;
 	/*
 	 * The keyboard, a dom0's as a byol's, here: one the boot reads its

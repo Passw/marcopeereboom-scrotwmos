@@ -7287,7 +7287,7 @@ caught_approvals(const struct install_answer *ans, const char *sys,
 /*
  * name, a box of two network functions, as SWM_SYS: an RTL8111 with no ROM
  * image, which the install records, and a Wi-Fi card with one, which it
- * leaves to F9.
+ * leaves to F9; behind an IOMMU (a group), as a dom0 must be.
  */
 static void
 nic_sys(const char *name)
@@ -7301,6 +7301,8 @@ nic_sys(const char *name)
 
 	at(name, d, sizeof(d));
 	(void)setenv("SWM_SYS", d, 1);
+	(void)snprintf(p, sizeof(p), "%s/kernel/iommu_groups/0", d);
+	(void)mkdirs(p, 0755);
 	for (i = 0; i < 2; i++) {
 		(void)snprintf(p, sizeof(p), "%s/bus/pci/devices/%s", d, fn[i]);
 		(void)mkdirs(p, 0755);
@@ -15123,7 +15125,7 @@ install_loop(struct built *b)
 			ok = ok && no_mappers() &&
 			    logged("l5", "SWM_RELEASE: test hook") &&
 			    logged("l5", "SWM_FILL: test hook") &&
-			    logged("l5", "SWM_SYS: test hook: NICs") &&
+			    logged("l5", "SWM_SYS: test hook: the box") &&
 			    logged("l5", "totp: no tty; codes not offered");
 		}
 		if (ok)

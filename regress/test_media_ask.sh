@@ -46,7 +46,7 @@ set -u
 MEDIA_INIT="$(cd "$(dirname "$0")" && pwd)/../scripts/appliance/media-init"
 
 . "$(dirname "$0")/tally.sh"
-PLAN=54
+PLAN=56
 
 [ -r "$MEDIA_INIT" ] || skip "no media-init"
 
@@ -93,6 +93,9 @@ wifi_join() { echo "joined${1:+, back}" >> "$OUT"; }
 ip() { echo "ip $*" >> "$OUT"; }
 net_try() { echo "tried" >> "$OUT"; }
 console_keyboard() { [ -f "$KEYMAPS/$1.xkb" ]; }
+# survey --iommu: an IOMMU on unless NOIOMMU.
+SWMTOOL=swmtool
+swmtool() { [ "$1 $2" = "survey --iommu" ] && [ -z "$NOIOMMU" ]; }
 EOF
 
 # ask <answers> <function> [radio] [address]: the function run, its
@@ -105,6 +108,7 @@ ask() {
 	rm -f "$W/run/"*
 	MEDIA_INIT=$MEDIA_INIT RUN=$W/run BLOCK=$W/block KEYMAPS=$W/keymaps \
 	    OUT=$W/out RADIO=${3:-} ADDR=${4:-} TASK=$T NOWIRED=$NOW \
+	    NOIOMMU=${NOIOMMU:-} \
 	    sh -c '. "$1"; exec 5< "$2"; '"$2" sh "$W/h.sh" "$W/in" \
 	    > /dev/null 2>&1
 	RC=$?
@@ -135,6 +139,18 @@ ask 'shell\n' ask_task
 grep -q '(U)pdate, (D)om0 install, (B)yol install or (S)hell? \[u\] ' \
     "$W/out" && pass "task: asked as one menu line" ||
     fail "task: $(cat "$W/out")"
+# No IOMMU: no dom0 offered, d refused,
+# what to turn on said once.
+NOIOMMU=1
+task 'd\nb\n' byol "no IOMMU: d refused, b taken"
+NOIOMMU=
+grep -q "This machine has no IOMMU: no dom0 install." "$W/out" &&
+    grep -q "Turn on VT-d or AMD-Vi in the firmware setup" "$W/out" &&
+    grep -q "'d' is not an answer. Type u, b or s." "$W/out" &&
+    grep -q '(U)pdate, (B)yol install or (S)hell? \[u\] ' "$W/out" &&
+    ! grep -q '(D)om0' "$W/out" &&
+    pass "task: no IOMMU: dom0 not offered, VT-d or AMD-Vi named" ||
+    fail "task: no IOMMU: $(cat "$W/out")"
 
 # The network: an update is offered none; an install is not (it needs
 # the mirror).

@@ -122,6 +122,13 @@ int	sys_fd_disks(int fd, char out[][PATH_MAX], size_t max, size_t *n);
 int	sys_render_minor(const char *sysroot, const char *addr);
 
 /*
+ * Whether the box under sysroot (a sysfs root, /sys) has an IOMMU on: a
+ * group in kernel/iommu_groups.  No IOMMU, no dom0: no device is kept
+ * from dom0's memory.
+ */
+int	sys_iommu(const char *sysroot);
+
+/*
  * Into the directory dir, the part of sysroot that libdrm's device scan
  * reads for render node minor (xf86drm.c, its Linux paths): the link
  * dev/char/226:minor, the node's directory under devices/ with its

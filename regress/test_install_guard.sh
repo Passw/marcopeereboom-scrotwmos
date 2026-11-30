@@ -39,7 +39,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWMTOOL="${1:-$ROOT/build/installer/swmtool}"
 
 . "$ROOT/regress/tally.sh"
-PLAN=50
+PLAN=53
 
 [ -x "$SWMTOOL" ] || skip "no swmtool (make -C installer)"
 command -v openssl > /dev/null 2>&1 || skip "no openssl"
@@ -149,6 +149,38 @@ rc=$?
     > /dev/null 2>&1
 [ $? -eq 2 ] && pass "--which-disk with --dry-run is a misuse (exit 2)" ||
 	fail "--which-disk with --dry-run was not a misuse"
+
+# 3e2: a dom0 on a box with no IOMMU is refused before its disk is
+#      named; behind one it is taken.
+#      The box is SWM_SYS's under the fixture.
+mkdir -p "$WORK/noiommu" "$WORK/iommu/kernel/iommu_groups/0"
+printf '%s\n' 'base = dom0' 'keyboard = us' \
+    'disk = /dev/swmtool-guard-not-a-real-disk' 'timezone = UTC' \
+    'hostname = guardbox' 'world[ab] = ab' 'world_users[ab] = guard,guardb' \
+    > "$WORK/dom0"
+out=$(SWM_SYS="$WORK/noiommu" "$SWMTOOL" install -S "$WORK/sys" \
+    --which-disk "$WORK/dom0" 2>&1)
+rc=$?
+{ [ $rc -eq 3 ] && echo "$out" | grep -q "base = dom0: no IOMMU" &&
+    ! echo "$out" | grep -qx /dev/swmtool-guard-not-a-real-disk; } &&
+	pass "a dom0 on a box with no IOMMU is refused (exit 3)" ||
+	fail "a dom0 on a box with no IOMMU was taken (exit $rc)" "$out"
+out=$(SWM_SYS="$WORK/iommu" "$SWMTOOL" install -S "$WORK/sys" \
+    --which-disk "$WORK/dom0" 2> /dev/null)
+rc=$?
+[ $rc -eq 0 ] && [ "$out" = /dev/swmtool-guard-not-a-real-disk ] &&
+	pass "a dom0 behind an IOMMU: its disk named (exit 0)" ||
+	fail "a dom0 behind an IOMMU exited $rc" "$out"
+# 3e3: the install itself, on a loop target (no fixture), refuses it too,
+#      before the root check: nothing asked, nothing written.
+sed 's|^disk = .*|disk = /dev/loop987|' "$WORK/dom0" > "$WORK/dom0loop"
+out=$(SWM_SYS="$WORK/noiommu" "$SWMTOOL" install "$WORK/dom0loop" \
+    < /dev/null 2>&1)
+rc=$?
+{ [ $rc -eq 3 ] && echo "$out" | grep -q "base = dom0: no IOMMU" &&
+    ! echo "$out" | grep -q "must run as root"; } &&
+	pass "the install refuses a dom0 with no IOMMU before the root check" ||
+	fail "the install took a dom0 with no IOMMU (exit $rc)" "$out"
 
 # 3f: a disk holding data is refused (3); erase = yes takes it, as --force.
 mkdir -p "$WORK/sys/swmguarddata/swmguarddata1"

@@ -270,7 +270,7 @@ read_facts(struct facts *fa)
 		(void)fclose(f);
 	}
 
-	fa->iommu = dir_nonempty("/sys/kernel/iommu_groups");
+	fa->iommu = sys_iommu(sysroot);
 	fa->iommu_kind[0] = '\0';
 	if (fa->iommu) {
 		/* Intel exposes dmar*, AMD ivhd* under /sys/class/iommu. */
@@ -983,7 +983,8 @@ cmd_store(int argc, char **argv)
 static void
 survey_usage(void)
 {
-	fprintf(stderr, "usage: swmtool survey [--json | --nic <address>]\n");
+	fprintf(stderr, "usage: swmtool survey [--json | --nic <address> | "
+	    "--iommu]\n");
 }
 
 /*
@@ -1059,7 +1060,7 @@ help(void)
 	    "or out\n"
 	    "  firmware scan|refresh     firmware this machine needs; "
 	    "fetch it\n"
-	    "  survey [--json]           what this machine has\n"
+	    "  survey [--json|--iommu]   what this machine has\n"
 	    "  keyboard LAYOUT|-p PLAN   console's keys: LAYOUT or the plan's\n"
 	    "  plan [-B base] [-K kbd]   install's questions, answers "
 	    "plan\n"
@@ -1116,6 +1117,7 @@ int
 main(int argc, char **argv)
 {
 	const char	*nic = NULL;
+	int		 iommu = 0;
 	int		 i, nul;
 
 	/* A container's lan0 DHCP engine (ct_run.c): it never returns. */
@@ -1153,6 +1155,8 @@ main(int argc, char **argv)
 			else if (strcmp(argv[i], "--nic") == 0 &&
 			    i + 1 < argc)
 				nic = argv[++i];
+			else if (strcmp(argv[i], "--iommu") == 0)
+				iommu = 1;
 			else if (strcmp(argv[i], "--sys") == 0 &&
 			    i + 1 < argc && survey_sys_ok())
 				sysroot = argv[++i];
@@ -1161,10 +1165,13 @@ main(int argc, char **argv)
 				return (2);
 			}
 		}
-		if (nic != NULL && want_json) {
+		if (want_json + (nic != NULL) + iommu > 1) {
 			survey_usage();
 			return (2);
 		}
+		/* --iommu, the stick's first question: a dom0 here, or not. */
+		if (iommu)
+			return (sys_iommu(sysroot) ? 0 : 1);
 		return (nic != NULL ? cmd_nic(nic) : cmd_survey());
 	}
 	if (strcmp(argv[1], "install") == 0)

@@ -48,6 +48,9 @@ command -v script > /dev/null 2>&1 || skip "no script"
 
 W=$(mktemp -d "${TMPDIR:-/tmp}/prompts.XXXXXX") || exit 1
 trap 'rm -rf "$W"' EXIT
+# The box's sysfs for the wizard (-G): an IOMMU on, so dom0 is offered
+# on any host.
+mkdir -p "$W/sys/kernel/iommu_groups/0"
 trap 'exit 1' INT TERM HUP
 
 # pty <log> <prompt> <typed> <command>: the command on a pty, then the
@@ -111,7 +114,7 @@ for k in line secret phrase; do
 done
 
 pty "$W/plan.log" "Install (dom0/byol)" '\003' \
-    "sh -c \"trap '' INT; exec $SW plan -o $W/plan.out\""
+    "sh -c \"trap '' INT; exec $SW plan -G $W/sys -o $W/plan.out\""
 ! grep -q "rc=0" "$W/plan.log" && grep -q "rc=" "$W/plan.log" &&
     grep -q "interrupted: nothing taken" "$W/plan.log" &&
     [ ! -e "$W/plan.out" ] && sane "$W/plan.log" &&

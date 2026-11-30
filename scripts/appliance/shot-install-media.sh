@@ -95,11 +95,13 @@ QMP="$BUILD/regress/qmp"
 truncate -s 16G "$W/disk.img"
 
 # [qemu option...]: boot the media, its serial to $SER, QMP on
-# $W/qmp.sock; the NIC's device id is nic0.
+# $W/qmp.sock; the NIC's device id is nic0.  Behind an Intel vIOMMU, ahead
+# of every other device: the wizard takes no dom0 on a box without one.
 boot() {
 	cp "$OVMF_VARS" "$W/vars.fd"
 	rm -f "$W/qmp.sock"
-	qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 2 -m 3G \
+	qemu-system-x86_64 -enable-kvm -machine q35,kernel-irqchip=split \
+	    -cpu host -smp 2 -m 3G -device intel-iommu,intremap=on \
 	    -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
 	    -drive if=pflash,format=raw,file="$W/vars.fd" \
 	    -device qemu-xhci \

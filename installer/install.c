@@ -26,6 +26,7 @@
 #include "installer/firmware.h"
 #include "installer/install.h"
 #include "lib/libcompat/timingsafe.h"
+#include "lib/libsession/sysfs.h"
 
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -556,6 +557,37 @@ out:
 	return (rc);
 }
 
+/*
+ * The box's sysfs: the machine's on a real disk; under a fixture (-S)
+ * or on a loop device (a test) SWM_SYS's alone, said, or none.  A loop
+ * device is an image for another box, or a test: this box is not its box,
+ * so with no SWM_SYS none is read.
+ */
+static const char *
+box_sys(const char *sysroot, const char *disk)
+{
+	if (sysroot == NULL && !disk_is_loop(disk))
+		return ("/sys");
+	if (getenv("SWM_SYS") != NULL)
+		warnx("SWM_SYS: test hook: the box is read from %s",
+		    getenv("SWM_SYS"));
+	return (getenv("SWM_SYS"));
+}
+
+/*
+ * A dom0 on a box (sysfs sys) with no IOMMU: refused, said, -1
+ * (a device's DMA would reach its memory).  0 for byol, or with no
+ * box to read.
+ */
+static int
+iommu_refused(const struct install_answer *a, const char *sys)
+{
+	if (strcmp(a->base, "dom0") != 0 || sys == NULL || sys_iommu(sys))
+		return (0);
+	warnx("base = dom0: no IOMMU; turn on VT-d or AMD-Vi in firmware");
+	return (-1);
+}
+
 int
 cmd_install(int argc, char **argv)
 {
@@ -568,6 +600,7 @@ cmd_install(int argc, char **argv)
 	const char		*target, *passfile = NULL, *sysroot = NULL;
 	const char		*wpassfile = NULL, *logpath = NULL;
 	const char		*placefile = NULL, *why;
+	const char		*boxsys;
 	char			*placepw = NULL;
 	const char		*devroot = NULL;
 	char			*disk = NULL, *passphrase = NULL;
@@ -707,7 +740,8 @@ cmd_install(int argc, char **argv)
 		if ((disk = disk_resolve(ans.disk, force, sysroot,
 		    sysroot != NULL ? "/dev/null" : NULL, devroot)) == NULL ||
 		    (ans.backup_disk != NULL && (backup = backup_resolve(&ans,
-		    disk, force, sysroot, devroot)) == NULL))
+		    disk, force, sysroot, devroot)) == NULL) ||
+		    iommu_refused(&ans, box_sys(sysroot, disk)) != 0)
 			goto out;
 		printf("%s\n", disk);
 		if (backup != NULL)
@@ -744,6 +778,8 @@ cmd_install(int argc, char **argv)
 			goto out;
 		backupseq = disk_seq(sysroot, backup);
 	}
+	if (iommu_refused(&ans, boxsys = box_sys(sysroot, disk)) != 0)
+		goto out;
 
 	/*
 	 * What the install lays down from: the release beside this binary
@@ -922,17 +958,9 @@ cmd_install(int argc, char **argv)
 		app.in.fw = app.fw;
 		/*
 		 * The NICs with no ROM image, recorded as approved: the
-		 * machine's, or on a loop device (a test) SWM_SYS's alone,
-		 * said; a dry run records none.
+		 * box's (box_sys); a dry run records none.
 		 */
-		nics = NULL;
-		if (!dry && !disk_is_loop(disk))
-			nics = "/sys";
-		else if (!dry && getenv("SWM_SYS") != NULL) {
-			nics = getenv("SWM_SYS");
-			warnx("SWM_SYS: test hook: NICs are read from %s",
-			    nics);
-		}
+		nics = dry ? NULL : boxsys;
 		if (nics != NULL && (n = gpu_rom_nics(nics, app.nic,
 		    GPU_ROM_NICS_MAX)) > 0) {
 			app.in.nic = app.nic;

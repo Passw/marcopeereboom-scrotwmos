@@ -384,6 +384,23 @@ sys_render_minor(const char *sysroot, const char *addr)
 	return (minor);
 }
 
+int
+sys_iommu(const char *sysroot)
+{
+	struct dirent	*de;
+	DIR		*d;
+	char		 p[PATH_MAX];
+	int		 on = 0;
+
+	if (snprintf(p, sizeof(p), "%s/kernel/iommu_groups", sysroot) >=
+	    (int)sizeof(p) || (d = opendir(p)) == NULL)
+		return (0);
+	while (!on && (de = readdir(d)) != NULL)
+		on = de->d_name[0] != '.';
+	(void)closedir(d);
+	return (on);
+}
+
 /*
  * The file sysroot/d/name copied to d/name under dir, 0444: one sysfs
  * attribute, a page at most.  0, or -1 with errno.

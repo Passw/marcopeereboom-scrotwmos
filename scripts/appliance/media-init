@@ -623,20 +623,32 @@ ask_keyboard() {
 }
 
 # The step "task", the wizard's second question: update, dom0 or byol,
-# into /run/task, by its letter or its word.  Exit 0; $TOSHELL for the
-# shell, as Ctrl-C gives; or $WIZARD at the end of input.
+# into /run/task, by its letter or its word.  A machine with no IOMMU
+# (swmtool survey --iommu) is offered no dom0, and told what to turn on:
+# no device's DMA is kept from its memory.  Exit 0; $TOSHELL for the shell, as
+# Ctrl-C gives; or $WIZARD at the end of input.
 ask_task() {
+	_dom0=dom0/ _d=", (D)om0 install" _k="u, d, b or s"
+	if ! "$SWMTOOL" survey --iommu 2>/dev/null; then
+		_dom0= _d= _k="u, b or s"
+		say "IOMMU: none: no dom0" \
+		    "This machine has no IOMMU: no dom0 install."
+		show "Turn on VT-d or AMD-Vi in the firmware setup, then boot" \
+		    "the stick again."
+	fi
 	while :; do
-		tell "install: update/dom0/byol"
-		printf '\033[0;32m    %s ' "(U)pdate, (D)om0 install, (B)yol\
- install or (S)hell? [u]" > "$TTY"
+		tell "install: update/${_dom0}byol"
+		printf '\033[0;32m    %s ' "(U)pdate$_d, (B)yol install or\
+ (S)hell? [u]" > "$TTY"
 		read -r _t < "$TTY" || exit "$WIZARD"
 		case $_t in
 		'' | [uU] | update) _t=update ;;
-		[dD] | dom0) _t=dom0 ;;
+		[dD] | dom0)
+			[ -n "$_dom0" ] || { no_answer "$_t" "$_k"; continue; }
+			_t=dom0 ;;
 		[bB] | byol) _t=byol ;;
 		[sS] | shell) tell "install: shell"; exit "$TOSHELL" ;;
-		*) no_answer "$_t" "u, d, b or s"; continue ;;
+		*) no_answer "$_t" "$_k"; continue ;;
 		esac
 		tell "install: $_t"
 		echo "$_t" > /run/task

@@ -49,7 +49,8 @@
 #     out and Wi-Fi carries on its own lease, with no new one
 #     ($OUTDIR/f5-both-out.ppm), the cable in and wired again; then
 #     wired first again, as the world's settings started.
-#   stick: the install media booted with the card and no wired NIC; its
+#   stick: the install media booted with the card and no wired NIC,
+#     behind a vIOMMU (no dom0 is offered without one); its
 #     network step: wifi, the network's number WIFI_NUM (read off
 #     $OUTDIR/stick-list.ppm, or a scan leg's list), the passphrase from
 #     WIFI_PASS; then the media's lease on the radio.  [image] is the
@@ -224,8 +225,8 @@ if [ "$LEG" = stick ]; then
 	done
 	echo "verify-appliance-wifi[stick]: booting the media with $WIFI_HOST"
 	timeout --foreground 900 "$DRIVER" --img "$W/media.img" --usb-disk \
-	    --no-nic --hostdev "$WIFI_HOST" --ovmf "$OVMF" --vars "$W/vars.fd" \
-	    --mem 4096 --done "swm-install: keyboards: " \
+	    --no-nic --hostdev "$WIFI_HOST" --viommu --ovmf "$OVMF" \
+	    --vars "$W/vars.fd" --mem 4096 --done "swm-install: keyboards: " \
 	    --timeout 300 --wait 2 --key ret \
 	    --until-next "swm-install: install: update/dom0/byol" \
 	    --wait 2 --key d --key o --key m --key 0 --key ret \
