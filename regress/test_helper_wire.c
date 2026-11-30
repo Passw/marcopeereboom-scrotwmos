@@ -3061,7 +3061,7 @@ test_device(void)
 int
 main(void)
 {
-	tally_plan(95);
+	tally_plan(96);
 	printf("=== helper_wire round-trip tests ===\n");
 
 	test_bus_mode_minimal();
@@ -6184,6 +6184,75 @@ box_cases(void)
 	}
 	dev_box_free(&b);
 	PASS("gpu: a NIC's ports in one group, one unit");
+
+	/*
+	 * A chipset's xHCI, its SRAM and a CNVi Wi-Fi in one group, and a
+	 * GPU card's own xHCI met before its GPU: the chipset's xHCI a
+	 * unit, dev.vm's by its class, its group whole; the Wi-Fi a unit for
+	 * why it goes nowhere; the card's xHCI the card's.
+	 */
+	ASSERT(gpu_root(r, io, sizeof(r)) == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:02.0", "0x030000", "0x8086",
+	    "0x9a49", "1", -1, "i915") == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:01.0", "0x060400", "0x8086",
+	    "0x9a0f", "", -1, "pcieport") == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:01.0/0000:01:00.2", "0x0c0330",
+	    "0x10de", "0x1ad6", "", 9, "") == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:01.0/0000:01:00.0", "0x030000",
+	    "0x10de", "0x1e87", "0", 9, "") == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:14.0", "0x0c0330", "0x8086",
+	    "0x7ae0", "", 2, "") == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:14.2", "0x050000", "0x8086",
+	    "0x7aa7", "", 2, "") == 0 &&
+	    fake_topo(r, "pci0000:00/0000:00:14.3", "0x028000", "0x8086",
+	    "0x7af0", "", 2, "") == 0, "an xHCI's group of three, a GPU "
+	    "card with its own xHCI");
+	ASSERT(dev_box_read(r, NULL, &b) == 0 && b.ng == 4, "its box read");
+	dev_box_rows(&b);
+	{
+		size_t		 g, x = b.ng, w = b.ng, c = b.ng, f;
+		int		 with;
+
+		for (g = 0; g < b.ng; g++) {
+			if (strcmp(b.fn[b.g[g].fi].addr, "0000:00:14.0") == 0)
+				x = g;
+			else if (strcmp(b.fn[b.g[g].fi].addr,
+			    "0000:00:14.3") == 0)
+				w = g;
+			else if (strcmp(b.fn[b.g[g].fi].addr,
+			    "0000:01:00.0") == 0)
+				c = g;
+		}
+		ASSERT(x < b.ng && w < b.ng && c < b.ng, "the xHCI, the "
+		    "Wi-Fi and the GPU units; the card's xHCI none");
+		ASSERT(gpu_role_of(&b.fn[b.g[x].fi]) == GPU_ROLE_DEV &&
+		    gpu_role_of(&b.fn[b.g[w].fi]) == GPU_ROLE_NET &&
+		    gpu_role_of(&b.fn[b.g[c].fi]) == GPU_ROLE_GUEST,
+		    "each unit's role");
+		ASSERT(b.g[x].where == GPU_USB &&
+		    (rw = row_of(&b, x, GPU_VFIO)) != NULL &&
+		    rw->state == GPU_ALLOWED &&
+		    strcmp(rw->gpu, "Any xHCI controller") == 0,
+		    "the xHCI: its class row, allowed");
+		for (ok = 0, f = 0; f < b.n; f++)
+			ok += dev_of_unit(&b, x, f);
+		ASSERT(ok == 3, "the xHCI's unit: its group whole");
+		for (f = 0; f < b.n &&
+		    strcmp(b.fn[f].addr, "0000:01:00.2") != 0; f++)
+			;
+		ASSERT(f < b.n && dev_of_unit(&b, c, f) &&
+		    !dev_of_unit(&b, x, f), "the card's xHCI: the card's");
+		ASSERT(dev_net_why(&b, w, &with) == HELPER_NET_UPLINK_GROUP &&
+		    with >= 0 && strcmp(b.fn[with].addr, "0000:00:14.0") == 0,
+		    "the Wi-Fi: no VM, its group the xHCI's");
+		b.g[x].hand = GPU_HAND_READY;
+		ASSERT(gpu_name(&b, GPU_ROLE_DEV) == (int)x &&
+		    gpu_name(&b, GPU_ROLE_GUEST) != (int)x &&
+		    gpu_name(&b, GPU_ROLE_NET) != (int)x,
+		    "gpu_name: the xHCI dev.vm's alone");
+	}
+	dev_box_free(&b);
+	PASS("gpu: an xHCI's unit its group, dev.vm's by its class");
 
 	/* More GPUs than DEV_MAX: the rest held, no row, counted. */
 	ASSERT(gpu_root(r, io, sizeof(r)) == 0 &&

@@ -65,6 +65,19 @@ gpu_is_net(const struct gpu_fn *f)
 }
 
 int
+gpu_is_usb(const struct gpu_fn *f)
+{
+	return (f->cls == PCI_CLASS_XHCI);
+}
+
+int
+gpu_role_of(const struct gpu_fn *f)
+{
+	return (gpu_is_net(f) ? GPU_ROLE_NET : gpu_is_usb(f) ? GPU_ROLE_DEV :
+	    GPU_ROLE_GUEST);
+}
+
+int
 gpu_is_card_fn(const struct gpu_fn *gpu, const struct gpu_fn *f)
 {
 	return (f->vendor == gpu->vendor &&
@@ -463,6 +476,10 @@ const struct gpu_row	gpu_rows[] = {
 	{ GPU_VENDOR_ANY, ANYID, GPU_NET, GPU_DRV_HELD, GPU_VFIO, GPU_UNMEASURED,
 	    "Any PCI network function", "not measured; the net VM's, its "
 	    "IOMMU group whole", NULL },
+	/* By its class: no option ROM, a defined reset (HCRST). */
+	{ GPU_VENDOR_ANY, ANYID, GPU_USB, GPU_DRV_HELD, GPU_VFIO, GPU_ALLOWED,
+	    "Any xHCI controller", "by its class: dev.vm's, its IOMMU group "
+	    "whole, reset by its bridge or HCRST", NULL },
 	/* dev_box_here's alone: the last, matching no device. */
 	{ GPU_VENDOR_ANY, ANYID, GPU_HERE, GPU_DRV_HELD, GPU_VFIO, GPU_ALLOWED,
 	    "Network card measured on this box", "held, gated, given whole, "
@@ -527,6 +544,7 @@ gpu_row_match(const struct gpu_row *r, const struct gpu_fn *f, int where)
 	int	id = 0;
 
 	if (r->where != where || (where == GPU_NET) != gpu_is_net(f) ||
+	    (where == GPU_USB) != gpu_is_usb(f) ||
 	    (r->vendor != GPU_VENDOR_ANY && r->vendor != f->vendor))
 		return (0);
 	if (r->ids != NULL) {
@@ -566,22 +584,25 @@ dev_box_keep(const char *sysroot, struct dev_box *box, size_t i)
 }
 
 /*
- * Whether fn[i], a network function, is a kept NIC's: a NIC's unit is
- * its group (dev_of_unit), so the second port of a card in one group is
- * the first's, never a unit of its own whose hand-off would take the
- * same group.
+ * Whether fn[i], a NIC or an xHCI, is a kept unit's: a NIC's or an
+ * xHCI's unit is its group (dev_of_unit), so the second port of a card
+ * in one group, or a second controller, is the first's, never a unit of
+ * its own whose hand-off would take the same group; and a GPU card's
+ * own xHCI (its USB-C) is the card's.  A NIC in an xHCI's group stays a
+ * unit, for why it goes to no VM (dev_net_why).
  */
 static int
-dev_box_net_kept(const struct dev_box *box, size_t i)
+dev_box_kept(const struct dev_box *box, size_t i)
 {
-	size_t	g;
+	const struct gpu_fn	*u;
+	size_t			 g;
 
-	if (!gpu_is_net(&box->fn[i]))
-		return (0);
-	for (g = 0; g < box->ng; g++)
-		if (gpu_is_net(&box->fn[box->g[g].fi]) &&
-		    dev_of_unit(box, g, i))
+	for (g = 0; g < box->ng; g++) {
+		u = &box->fn[box->g[g].fi];
+		if (dev_of_unit(box, g, i) && (gpu_is_gpu(u) ||
+		    gpu_role_of(u) == gpu_role_of(&box->fn[i])))
 			return (1);
+	}
 	return (0);
 }
 
@@ -589,6 +610,7 @@ int
 dev_box_read(const char *sysroot, const char *iomem, struct dev_box *box)
 {
 	size_t	i;
+	int	pass;
 
 	memset(box, 0, sizeof(*box));
 	box->disp = -1;
@@ -600,10 +622,13 @@ dev_box_read(const char *sysroot, const char *iomem, struct dev_box *box)
 	box->box = box->disp >= 0 ? GPU_BOX_READ : GPU_BOX_NO_DISPLAY;
 	if (box->disp >= 0)
 		dev_box_keep(sysroot, box, (size_t)box->disp);
-	for (i = 0; i < box->n; i++)
-		if ((gpu_is_gpu(&box->fn[i]) || gpu_is_net(&box->fn[i])) &&
-		    (int)i != box->disp && !dev_box_net_kept(box, i))
-			dev_box_keep(sysroot, box, i);
+	/* The GPUs first: a card's own xHCI is the card's (dev_box_kept). */
+	for (pass = 0; pass < 2; pass++)
+		for (i = 0; i < box->n; i++)
+			if ((pass == 0 ? gpu_is_gpu(&box->fn[i]) :
+			    gpu_role_of(&box->fn[i]) != GPU_ROLE_GUEST) &&
+			    (int)i != box->disp && !dev_box_kept(box, i))
+				dev_box_keep(sysroot, box, i);
 	return (0);
 }
 
@@ -611,7 +636,8 @@ int
 dev_box_usable(const struct dev_box *box, size_t g)
 {
 	return (box->box == GPU_BOX_READ || (box->box == GPU_BOX_NO_DISPLAY &&
-	    g < box->ng && gpu_is_net(&box->fn[box->g[g].fi])));
+	    g < box->ng && 
+	    gpu_role_of(&box->fn[box->g[g].fi]) != GPU_ROLE_GUEST));
 }
 
 int
@@ -635,7 +661,7 @@ dev_box_rows(struct dev_box *box)
 		f = &box->fn[g->fi];
 		if (g->where != GPU_EXTERNAL)
 			g->where = (int)g->fi == box->disp ? GPU_DISPLAY :
-			    gpu_is_net(f) ? GPU_NET :
+			    gpu_is_net(f) ? GPU_NET : gpu_is_usb(f) ? GPU_USB :
 			    f->parent == GPU_PARENT_ROOT ? GPU_ONBOARD :
 			    GPU_SECOND;
 		g->release = NULL;
@@ -1126,11 +1152,11 @@ gpu_name(const struct dev_box *box, int role)
 {
 	size_t	g;
 
-	if (role != GPU_ROLE_GUEST && role != GPU_ROLE_NET)
+	if (role == GPU_ROLE_GFX)
 		return (-1);
 	for (g = 0; g < box->ng; g++)
 		if (dev_box_usable(box, g) && box->g[g].hand == GPU_HAND_READY &&
-		    gpu_is_net(&box->fn[box->g[g].fi]) == (role == GPU_ROLE_NET))
+		    gpu_role_of(&box->fn[box->g[g].fi]) == role)
 			return ((int)g);
 	return (-1);
 }
@@ -1570,7 +1596,7 @@ dev_of_unit(const struct dev_box *box, size_t g, size_t j)
 
 	if (j == box->g[g].fi)
 		return (1);
-	if (gpu_is_net(gf))
+	if (gpu_role_of(gf) != GPU_ROLE_GUEST)
 		return (dev_group_fn(gf, f));
 	return (gpu_same_slot(gf->addr, f->addr) && !gpu_is_gpu(f) &&
 	    gpu_is_card_fn(gf, f));
@@ -2493,8 +2519,9 @@ gpu_status_check(struct helper_gpu_status *s)
 		h->drv[sizeof(h->drv) - 1] = '\0';
 		if (memchr(h->addr, '\0', sizeof(h->addr)) == NULL ||
 		    !gpu_addr_ok(h->addr) || (h->cls != GPU_CLASS_DISPLAY &&
-		    h->cls != GPU_CLASS_ACCEL && h->cls != GPU_CLASS_NETWORK) ||
-		    h->where < GPU_EXTERNAL || h->where > GPU_NET ||
+		    h->cls != GPU_CLASS_ACCEL && h->cls != GPU_CLASS_NETWORK &&
+		    h->cls != GPU_CLASS_SERIAL) ||
+		    h->where < GPU_EXTERNAL || h->where > GPU_USB ||
 		    h->held > 1 ||
 		    (h->first > GPU_GATE_ATS && h->first != GPU_GATE_NOT_RUN) ||
 		    (h->paths & ~(GPU_NCTX | GPU_GFXVM | GPU_VFIO)) != 0 ||

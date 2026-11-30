@@ -40,6 +40,8 @@
 #define GPU_CLASS_ACCEL		0x12
 /* A network function's: its unit is its IOMMU group, not a card. */
 #define GPU_CLASS_NETWORK	0x02
+/* A serial bus controller's, an xHCI's: its unit is its group too. */
+#define GPU_CLASS_SERIAL	0x0c
 /*
  * Its base and subclass when wired (Ethernet).  Any other is "other":
  * 0x0280 is Wi-Fi only with a wireless driver, and the dom0 binds none.
@@ -64,6 +66,10 @@ struct gpu_fn {
 int	gpu_is_gpu(const struct gpu_fn *f);
 /* A network function (cls 0, none, when not read). */
 int	gpu_is_net(const struct gpu_fn *f);
+/* An xHCI, by its whole class (cls 0, none, when not read). */
+int	gpu_is_usb(const struct gpu_fn *f);
+/* The VM role a function goes to: GPU_ROLE_NET, GPU_ROLE_DEV, else GUEST. */
+int	gpu_role_of(const struct gpu_fn *f);
 /* A function of gpu's card: its vendor's audio, USB-C or UCSI. */
 int	gpu_is_card_fn(const struct gpu_fn *gpu, const struct gpu_fn *f);
 /* Whether a is a PCI address as sysfs names one: "dddd:bb:dd.f". */
@@ -106,7 +112,8 @@ int	gpu_is_held(const char *sysroot, const struct gpu_fn *f);
 #define GPU_ONBOARD		3	/* held, on a root bus */
 #define GPU_SECOND		4	/* held, behind a bridge */
 #define GPU_NET			5	/* a network function, not on Thunderbolt */
-#define GPU_HERE		6	/* no device: dev_box_here's alone */
+#define GPU_USB			6	/* an xHCI, not on Thunderbolt: dev.vm's */
+#define GPU_HERE		7	/* no device: dev_box_here's alone */
 
 /* The paths, a set in a row; one in a pick. */
 #define GPU_NONE		0x00	/* the guest draws with its CPU */
@@ -442,11 +449,13 @@ struct gpu_attach {
 
 /*
  * Who asks gpu_name for a device: a guest VM is named a GPU, the net VM
- * its NICs; vmm-gfx's and the gfx and screen VMs never.
+ * its NICs, dev.vm its xHCIs; vmm-gfx's and the gfx and screen VMs
+ * never.
  */
 #define GPU_ROLE_GUEST		0
 #define GPU_ROLE_NET		1
 #define GPU_ROLE_GFX		3
+#define GPU_ROLE_DEV		4
 
 /* One GPU or network function of the box. */
 struct dev_one {
