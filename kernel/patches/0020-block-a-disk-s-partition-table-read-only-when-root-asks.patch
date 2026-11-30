@@ -1,0 +1,107 @@
+block: a disk's partition table read only when root asks
+
+The kernel reads the partition table of every disk that arrives: a USB
+stick plugged into dom0 is parsed by the MSDOS and EFI parsers, in the
+kernel, before any process has looked at it.  dom0 needs one table, the
+boot disk's: its ESP, its swap and swmdata.  Every other disk goes to a
+VM whole (a USB place to ttvm, a hot-plug disk to a session), and that
+VM's kernel reads it.
+
+With BLK_PART_SCAN_ASKED, disk_has_partscan() is false until a process
+with CAP_SYS_ADMIN asks for the disk's table with BLKRRPART.  An
+arrival, an open or a media change before that reads nothing; after it,
+the disk is scanned as before.  The flag is a new state bit,
+GD_PART_SCAN_ASKED, not GD_SUPPRESS_PART_SCAN, which the loop, ublk and
+nvme multipath drivers set and clear as their own, and not
+GENHD_FL_NO_PART, which gives the disk one minor for good.
+
+dom0's PID 1 finds its boot disk by the ESP's GPT GUID, which the stub
+names, and asks that disk alone (lib/libsession/dom0_fstab.c).
+
+A media change, or a loop device let go (__loop_clr_fd), clears the
+bit: the next media, or the next file on the loop, is not asked.
+
+The cost, where it is on (host.fragment; the installer and every guest
+leave it off): a loop device's LO_FLAGS_PARTSCAN reads no table until
+the loop is asked too, and a disk that is not asked shows no partitions
+in sysfs or /dev.
+
+Check: block/ioctl.c 		set_bit(GD_PART_SCAN_ASKED, &bdev->bd_disk->state);
+
+--- a/block/Kconfig
++++ b/block/Kconfig
+@@ -94,6 +94,23 @@
+ 	storage stack. If in doubt, say Y. The configuration can be overridden
+ 	with the bdev_allow_write_mounted boot option.
+ 
++config BLK_PART_SCAN_ASKED
++	bool "Read a disk's partition table only when root asks"
++	help
++	  With Y, the kernel reads no disk's partition table when the
++	  disk arrives, is opened or changes its media: the table of a
++	  disk is read first when a process with CAP_SYS_ADMIN asks for
++	  it with the BLKRRPART ioctl.
++	  A disk not asked gets no partitions from its table, so a disk
++	  from anywhere reaches no partition parser; root may still add
++	  a partition by hand (BLKPG).  A media change, or a loop device
++	  let go, makes the disk not asked again.  The loop driver's
++	  partition scan (LO_FLAGS_PARTSCAN) is a scan too: a loop
++	  device must be asked as well.
++
++	  Say N unless userspace asks each disk it needs, as the
++	  scrotwmos dom0 asks its boot disk.
++
+ config BLK_DEV_ZONED
+ 	bool "Zoned block device support"
+ 	help
+--- a/block/disk-events.c
++++ b/block/disk-events.c
+@@ -276,6 +276,7 @@
+ 	events = disk_clear_events(disk, DISK_EVENT_MEDIA_CHANGE |
+ 				   DISK_EVENT_EJECT_REQUEST);
+ 	if (events & DISK_EVENT_MEDIA_CHANGE) {
++		clear_bit(GD_PART_SCAN_ASKED, &disk->state);
+ 		set_bit(GD_NEED_PART_SCAN, &disk->state);
+ 		return true;
+ 	}
+--- a/block/ioctl.c
++++ b/block/ioctl.c
+@@ -710,6 +710,7 @@
+ 			return -EACCES;
+ 		if (bdev_is_partition(bdev))
+ 			return -EINVAL;
++		set_bit(GD_PART_SCAN_ASKED, &bdev->bd_disk->state);
+ 		return disk_scan_partitions(bdev->bd_disk,
+ 				mode | BLK_OPEN_STRICT_SCAN);
+ 	case BLKTRACESTART:
+--- a/drivers/block/loop.c
++++ b/drivers/block/loop.c
+@@ -1197,6 +1197,7 @@
+ 	lo->lo_flags = 0;
+ 	if (!part_shift)
+ 		set_bit(GD_SUPPRESS_PART_SCAN, &lo->lo_disk->state);
++	clear_bit(GD_PART_SCAN_ASKED, &lo->lo_disk->state);
+ 	mutex_lock(&lo->lo_mutex);
+ 	WRITE_ONCE(lo->lo_state, Lo_unbound);
+ 	mutex_unlock(&lo->lo_mutex);
+--- a/include/linux/blkdev.h
++++ b/include/linux/blkdev.h
+@@ -175,6 +175,7 @@
+ #define GD_OWNS_QUEUE			6
+ #define GD_ZONE_APPEND_USED		7
+ #define GD_ERROR_INJECT			8
++#define GD_PART_SCAN_ASKED		9
+ 
+ 	struct mutex open_mutex;	/* open/close mutex */
+ 	unsigned open_partitions;	/* number of open partitions */
+@@ -259,7 +260,9 @@
+ static inline bool disk_has_partscan(struct gendisk *disk)
+ {
+ 	return !(disk->flags & (GENHD_FL_NO_PART | GENHD_FL_HIDDEN)) &&
+-		!test_bit(GD_SUPPRESS_PART_SCAN, &disk->state);
++		!test_bit(GD_SUPPRESS_PART_SCAN, &disk->state) &&
++		(!IS_ENABLED(CONFIG_BLK_PART_SCAN_ASKED) ||
++		 test_bit(GD_PART_SCAN_ASKED, &disk->state));
+ }
+ 
+ /*

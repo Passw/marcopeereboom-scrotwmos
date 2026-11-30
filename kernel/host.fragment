@@ -444,3 +444,10 @@ CONFIG_VMD=y
 # there.
 CONFIG_FW_LOADER_COMPRESS=y
 CONFIG_FW_LOADER_COMPRESS_ZSTD=y
+
+# No partition table read on a disk until PID 1 asks for it (patch 0020):
+# PID 1 asks the boot disk alone, found by the ESP's GPT GUID the stub
+# names (dom0_fstab.c).  Every other disk goes to a VM whole, and that
+# VM's kernel reads its table; a USB stick's reaches no partition parser
+# here.
+CONFIG_BLK_PART_SCAN_ASKED=y

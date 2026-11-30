@@ -7,6 +7,10 @@
 # proof, test only); the dom0 never reads it, so only this flavor has it.
 CONFIG_FW_CFG_SYSFS=y
 
+# The installer reads every disk's table: the stick's, to know it, and the
+# target's, to show what is on it (patch 0020 is the dom0's alone).
+# CONFIG_BLK_PART_SCAN_ASKED is not set
+
 # The media has no init system: poweroff, halt and reboot (media-power)
 # and the power button ask the kernel by sysrq.
 CONFIG_MAGIC_SYSRQ=y

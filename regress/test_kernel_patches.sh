@@ -36,7 +36,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export LC_ALL=C
 . "$ROOT/regress/tally.sh"
 BUILDDIR=${1:-$ROOT/build}
-PLAN=45
+PLAN=47
 
 # The patches, by name: what each keeps dom0's frame from.
 PURGE=0001-i915-no-purge-of-a-shared-object.patch
@@ -79,8 +79,12 @@ RAPL_GPU=0017-powercap-the-graphics-plane-kept-before-its-GPU-has-run.patch
 # rest of nfnetlink, reached by a user namespace and a net namespace of
 # its own.  The cost: netfilter in a user namespace, rootless, is gone.
 NFNL_INIT=0018-netfilter-nfnetlink-s-commands-from-the-init-user-namespace-alone.patch
+# What it keeps dom0's kernel from: the partition table of a disk it
+# was not asked to read, a USB stick's as it arrives.
+PART_ASKED=0020-block-a-disk-s-partition-table-read-only-when-root-asks.patch
 NAMED="$PURGE $ASYNC $HVCLIST $PANIC $SHUTDOWN $BOOTWAIT $BLAME $NVHOOK
-    $ITS_ROX $VFIO_S2IDLE $ZSTD_LEVEL $DEP_COLON $NUC_EC $RAPL_GPU $NFNL_INIT"
+    $ITS_ROX $VFIO_S2IDLE $ZSTD_LEVEL $DEP_COLON $NUC_EC $RAPL_GPU $NFNL_INIT
+    $PART_ASKED"
 
 # The BLAME patch's other three lines, each file and the line it adds:
 # the error state's lookup, the notice ahead of mark_guilty's returns,
